@@ -23,6 +23,7 @@ import {
 } from './cockpit/crtDisplay';
 import { FlightHud } from './render/hud';
 import { WorldRenderer } from './render/worldRenderer';
+import { nextFlightLawMode } from './sim/avionics';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
@@ -170,7 +171,9 @@ type CockpitHotspotId =
   | 'alt'
   | 'grav'
   | 'compass'
-  | 'mirror';
+  | 'mirror'
+  | 'anti_ice'
+  | 'flight_law';
 
 interface CockpitHotspotBox {
   readonly id: CockpitHotspotId;
@@ -282,6 +285,8 @@ class LaminarApp {
 
   private readonly pressedCodes = new Set<string>();
   private pendingGovernorToggle = false;
+  private pendingAntiIceToggle = false;
+  private pendingCycleFlightLaw = false;
   private pendingTrimReset = false;
   private cruiseThrottleActive = false;
   private flapLatchActive = false;
@@ -390,6 +395,7 @@ class LaminarApp {
     ]);
     const mirrorBowPt = bowCurve.getPoint(0.61);
     const compassBowPt = bowCurve.getPoint(0.39);
+    const avBowPt = bowCurve.getPoint(0.5);
 
     const sharedCrt = makeHotspotBox('crt', 0, -0.268, -0.68, 0.188, 0.124, 0.055, -0.34, 0, 0, -0.015);
     const sharedGrav = makeHotspotBox(
@@ -428,6 +434,32 @@ class LaminarApp {
       0.245,
       0.22,
       0
+    );
+    const sharedAntiIce = makeHotspotBox(
+      'anti_ice',
+      avBowPt.x - 0.032,
+      avBowPt.y - 0.034,
+      avBowPt.z + 0.012,
+      0.034,
+      0.024,
+      0.032,
+      0.26,
+      0,
+      0,
+      -0.012
+    );
+    const sharedFlightLaw = makeHotspotBox(
+      'flight_law',
+      avBowPt.x + 0.032,
+      avBowPt.y - 0.034,
+      avBowPt.z + 0.012,
+      0.034,
+      0.024,
+      0.032,
+      0.26,
+      0,
+      0,
+      -0.012
     );
 
     const t1Vhf = makeHotspotBox(
@@ -528,6 +560,8 @@ class LaminarApp {
         sharedGrav,
         sharedMirror,
         sharedCompass,
+        sharedAntiIce,
+        sharedFlightLaw,
         makeHotspotBox('ias', -0.268, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, 0.22, 0),
         makeHotspotBox('alt', 0.268, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, -0.22, 0),
         makeHotspotBox('trim', -0.228, -0.292, -0.462, 0.052, 0.068, 0.084, 0, 0, 0, -0.008),
@@ -542,6 +576,8 @@ class LaminarApp {
         sharedGrav,
         sharedMirror,
         sharedCompass,
+        sharedAntiIce,
+        sharedFlightLaw,
         makeHotspotBox('trim', -0.195, -0.298, -0.49, 0.05, 0.058, 0.072),
         makeHotspotBox('throttle', -0.275, -0.272, -0.455, 0.072, 0.112, 0.076),
         makeHotspotBox('flap', -0.282, -0.238, -0.635, 0.088, 0.068, 0.038, 0, 0.28, 0),
@@ -554,6 +590,8 @@ class LaminarApp {
         sharedGrav,
         sharedMirror,
         sharedCompass,
+        sharedAntiIce,
+        sharedFlightLaw,
         makeHotspotBox('trim', -0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, 0.36, 0),
         makeHotspotBox('throttle', -0.28, -0.228, -0.46, 0.078, 0.088, 0.078),
         makeHotspotBox('flap', 0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, -0.36, 0),
@@ -716,18 +754,11 @@ class LaminarApp {
         }
 
         if (e.code === 'KeyH' && !e.repeat) {
-          this.pendingGovernorToggle = true;
-          const p = this.sim.getPlayer();
-          if (p && p.tier === 'sol_drifter') {
-            const nextSas = !p.controls.governorActive;
-            this.transmitRadioBark(
-              nextSas
-                ? '1979 HYDROMECHANICAL SAS // ENGAGED (PIO DAMPING & WING-LEVELLER ACTIVE)'
-                : 'SAS GOVERNOR // DISENGAGED (RAW GOMAN-KHRABROV FLICK AUTHORITY)',
-              3.4,
-              false
-            );
-          }
+          this.triggerCycleFlightLaw();
+        }
+
+        if (e.code === 'KeyI' && !e.repeat) {
+          this.triggerAntiIceToggle();
         }
 
         if (e.code === 'KeyB' && !e.repeat) {
@@ -1198,11 +1229,15 @@ class LaminarApp {
       resonanceLock: c.has('KeyF') || c.has('KeyJ'),
       fireDisc: c.has('KeyK') || c.has('Enter'),
       toggleGovernor: this.pendingGovernorToggle,
+      toggleAntiIce: this.pendingAntiIceToggle,
+      cycleFlightLaw: this.pendingCycleFlightLaw,
       trimUp: c.has('KeyT') || wheelTrimUp,
       trimDown: c.has('KeyG') || wheelTrimDown,
       trimReset: this.pendingTrimReset,
     };
     this.pendingGovernorToggle = false;
+    this.pendingAntiIceToggle = false;
+    this.pendingCycleFlightLaw = false;
     this.pendingTrimReset = false;
     return raw;
   }
@@ -1852,10 +1887,14 @@ class LaminarApp {
       case 'ias': {
         this.playCockpitFoley('crt');
         if (player) {
-          const iasKt = Math.round(player.aero.airspeed * 1.94384);
-          const marginPct = Math.round(player.aero.stallMargin * 100);
+          const iasKt = Math.round(
+            (player.aero.indicatedAirspeedMs ?? player.aero.airspeed) * 1.94384
+          );
+          const tasKt = Math.round((player.aero.trueAirspeedMs ?? player.aero.airspeed) * 1.94384);
+          const mach = (player.aero.machNumber ?? player.aero.airspeed / 340.3).toFixed(2);
+          const pitotWarn = (player.aero.pitotIcingFactor ?? 0) > 0.25 ? ' • PITOT ICED [I]' : '';
           this.transmitRadioBark(
-            `ANALOG IAS // ${iasKt} KT • STALL MARGIN ${marginPct}% • OPTIMAL L/D GLIDE AT +4.5° α`,
+            `PITOT-STATIC // IAS ${iasKt} KT • TAS ${tasKt} KT • M${mach}${pitotWarn}`,
             3.2,
             false
           );
@@ -1867,17 +1906,53 @@ class LaminarApp {
         if (player) {
           const altM = Math.round(player.pos.y);
           const aglM = Math.round(player.aero.agl ?? player.pos.y);
+          const daM = Math.round(player.aero.densityAltitudeM ?? player.pos.y);
           const esM = Math.round(player.aero.specificEnergy);
           this.transmitRadioBark(
-            `ALT & ENERGY // MSL ${altM}M • AGL ${aglM}M • SPECIFIC ENERGY ${esM}M`,
+            `ALT & ENERGY // MSL ${altM}M • AGL ${aglM}M • DA ${daM >= 0 ? '+' : ''}${daM}M • Es ${esM}M`,
             3.2,
             false
           );
         }
         break;
       }
+      case 'anti_ice':
+        this.triggerAntiIceToggle();
+        break;
+      case 'flight_law':
+        this.triggerCycleFlightLaw();
+        break;
     }
     this.updateHoverCallout();
+  }
+
+  private triggerAntiIceToggle(): void {
+    this.pendingAntiIceToggle = true;
+    this.playCockpitFoley('latch');
+    const p = this.sim.getPlayer();
+    const nextOn = !(p?.controls.antiIceEnabled ?? false);
+    this.transmitRadioBark(
+      nextOn
+        ? 'BLEED-AIR ANTI-ICE & PITOT HEAT // ENGAGED (-8% THRUST BLEED • MELTING ICE & FROST)'
+        : 'BLEED-AIR ANTI-ICE // OFF (100% FULL THRUST RESTORED)',
+      3.4,
+      false
+    );
+  }
+
+  private triggerCycleFlightLaw(): void {
+    this.pendingCycleFlightLaw = true;
+    this.playCockpitFoley('crt');
+    const p = this.sim.getPlayer();
+    const curMode = p?.controls.flightLaw ?? (p?.controls.governorActive ? 'SAS' : 'DIRECT');
+    const nextMode = nextFlightLawMode(curMode);
+    const desc =
+      nextMode === 'TRIM_HOLD'
+        ? 'FLIGHT LAW // TRIM-HOLD (HANDS-OFF ATTITUDE & BANK HOLD + RATE DAMPING)'
+        : nextMode === 'SAS'
+          ? 'FLIGHT LAW // SAS (1979 HYDROMECHANICAL PIO DAMPING & WING-LEVELLER)'
+          : 'FLIGHT LAW // DIRECT (RAW MANUAL AUTHORITY — ZERO AUGMENTATION)';
+    this.transmitRadioBark(desc, 3.4, false);
   }
 
   private updateHoverCallout(): void {
@@ -1932,16 +2007,38 @@ class LaminarApp {
           break;
         }
         case 'ias': {
-          const iasKt = Math.round((player?.aero.airspeed ?? 0) * 1.94384);
+          const iasKt = Math.round(
+            (player?.aero.indicatedAirspeedMs ?? player?.aero.airspeed ?? 0) * 1.94384
+          );
+          const tasKt = Math.round(
+            (player?.aero.trueAirspeedMs ?? player?.aero.airspeed ?? 0) * 1.94384
+          );
           const qKpa = ((player?.aero.dynamicPressure ?? 0) / 1000).toFixed(1);
-          text = `COCKPIT // [IAS DIAL] ${iasKt} KT • Q ${qKpa} kPa • CLICK: GLIDE BRIEF`;
+          const iced = (player?.aero.pitotIcingFactor ?? 0) > 0.25 ? ' • PITOT ICED!' : '';
+          text = `COCKPIT // [IAS DIAL] ${iasKt} KT (TAS ${tasKt}) • Q ${qKpa} kPa${iced}`;
           break;
         }
         case 'alt': {
           const altM = Math.round(player?.pos.y ?? 0);
           const aglM = Math.round(player?.aero.agl ?? 0);
-          const eRate = (player?.aero.energyRate ?? 0).toFixed(0);
-          text = `COCKPIT // [ALT / ENERGY] ${altM}M MSL • ${aglM}M AGL • dE/dt ${Number(eRate) >= 0 ? '+' : ''}${eRate} m/s`;
+          const daM = Math.round(player?.aero.densityAltitudeM ?? altM);
+          text = `COCKPIT // [ALT / ENERGY] ${altM}M MSL • ${aglM}M AGL • DA ${daM >= 0 ? '+' : ''}${daM}M`;
+          break;
+        }
+        case 'anti_ice': {
+          const on = Boolean(player?.controls.antiIceEnabled);
+          const iced = (player?.aero.pitotIcingFactor ?? 0) > 0.18 || (player?.aero.icingFactor ?? 0) > 0.1;
+          text = on
+            ? 'COCKPIT // [BLEED ANTI-ICE: ON (-8% THR)] CLICK OR [I]: TURN OFF FOR FULL THRUST'
+            : iced
+              ? 'COCKPIT // [BLEED ANTI-ICE: OFF — ICING!] CLICK OR [I]: ENGAGE DE-ICE & PITOT HEAT'
+              : 'COCKPIT // [BLEED ANTI-ICE & PITOT HEAT: OFF] CLICK OR [I]: ENGAGE (-8% THRUST)';
+          break;
+        }
+        case 'flight_law': {
+          const mode =
+            player?.controls.flightLaw ?? (player?.controls.governorActive ? 'SAS' : 'DIRECT');
+          text = `COCKPIT // [FLIGHT LAW: ${mode}] CLICK OR [H]: CYCLE SAS → TRIM-HOLD → DIRECT`;
           break;
         }
         case 'grav': {
@@ -2579,7 +2676,8 @@ class LaminarApp {
           <tr><td><kbd>Space</kbd></td><td>Craft Signature Fluid Verb (T1 Flap/Air-Brake • T2 Coandă Overblow • T3 Sculpt Neon Vortex Ring)</td></tr>
           <tr><td><kbd>F</kbd> or <kbd>J</kbd> (Hold)</td><td><strong>Resonance Lock</strong> — hold rival in cone while laminar to decohere their Harmony</td></tr>
           <tr><td><kbd>K</kbd> or <kbd>Enter</kbd> (Tap)</td><td><strong>Harmonic Toroid Disc</strong> — fluid-advected Magnus spinning disc (tap on 120 BPM beat for Gold Overdrive!)</td></tr>
-          <tr><td><kbd>H</kbd></td><td>Toggle 1979 <strong>Hydromechanical SAS Governor</strong> (Sol-Drifter PIO damping &amp; wing-leveller ON vs. raw dynamic-stall authority)</td></tr>
+          <tr><td><kbd>H</kbd> / <strong>Overhead LAW Switch</strong></td><td>Cycle 3-Mode <strong>Flight Control Law</strong> (<code>SAS</code> PIO damping → <code>TRIM-HOLD</code> hands-off attitude/bank hold → <code>DIRECT</code> raw manual authority)</td></tr>
+          <tr><td><kbd>I</kbd> / <strong>Overhead DE-ICE Switch</strong></td><td>Toggle <strong>Bleed-Air Anti-Ice &amp; Pitot Heat</strong> (diverts 8% engine thrust to actively melt alpine wing ice, demist canopy frost &amp; thaw frozen pitot-static airspeed)</td></tr>
           <tr><td><kbd>V</kbd></td><td>Toggle <strong>Pure Flow Mode</strong> (Collimated helmet visor HMD optics off — fly by physical cockpit instruments, headset acoustics &amp; streamlines!)</td></tr>
           <tr><td><kbd>F1</kbd> / <kbd>?</kbd></td><td>Fold / Unfold <strong>1979 Laminated Pilot Kneeboard</strong> checklist card (stowed cleanly away during flight)</td></tr>
         </tbody>

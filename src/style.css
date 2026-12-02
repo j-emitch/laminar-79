@@ -605,12 +605,14 @@ body {
   text-shadow: var(--hmd-shadow-cyan);
 }
 
+.tape-val.warn-amber,
 .tape-mini-val.warn-amber,
 .tape-mini-val.full-flow {
   color: var(--hmd-amber);
   text-shadow: var(--hmd-shadow-amber);
 }
 
+.tape-val.warn-crimson,
 .tape-mini-val.warn-crimson {
   color: var(--hmd-crimson);
   text-shadow: var(--hmd-shadow-crimson);

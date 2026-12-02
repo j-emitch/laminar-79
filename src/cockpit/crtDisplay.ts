@@ -2341,6 +2341,14 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
 
     const machNum = craft.aero.machNumber ?? craft.aero.airspeed / 340.3;
+    const iasKt = Math.round((craft.aero.indicatedAirspeedMs ?? craft.aero.airspeed) * 1.94384);
+    const tasKt = Math.round((craft.aero.trueAirspeedMs ?? craft.aero.airspeed) * 1.94384);
+    const pitotIce = clamp(craft.aero.pitotIcingFactor ?? 0, 0, 1);
+    const antiIceOn = Boolean(craft.controls.antiIceEnabled);
+    const lawMode = craft.controls.flightLaw ?? (craft.controls.governorActive ? 'SAS' : 'DIRECT');
+    const lawShort = lawMode === 'TRIM_HOLD' ? 'HLD' : lawMode === 'SAS' ? 'SAS' : 'DIR';
+    const lawColor =
+      lawMode === 'TRIM_HOLD' ? '#ffd166' : lawMode === 'SAS' ? '#00f5ff' : '#ff3ea5';
 
     if (craft.tier === 'velvet_saucer') {
       ctx.fillStyle = '#ff3ea5';
@@ -2394,12 +2402,34 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.textAlign = 'left';
 
       if (isGliding) {
-        this.drawGlideBanner(ctx, x + 9, y + 109, w - 18, 15, beatPhase);
+        const glideTag =
+          pitotIce > 0.25
+            ? 'GLIDE • PITOT ICE!'
+            : antiIceOn
+              ? `GLIDE • DE-ICE · ${lawShort}`
+              : `GLIDE • LAW:${lawShort}`;
+        this.drawGlideBanner(
+          ctx,
+          x + 9,
+          y + 109,
+          w - 18,
+          15,
+          beatPhase,
+          glideTag,
+          pitotIce > 0.25 ? '#ff9f1c' : undefined
+        );
       } else {
-        const sasAuth = clamp(craft.controls.sasAuthority ?? 0, 0, 1);
-        ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
-        ctx.fillStyle = '#9eefff';
-        ctx.fillText(cruiseLatch ? 'CRUISE LATCH' : `SAS ${Math.round(sasAuth * 100)}%`, x + 9, y + 121);
+        ctx.font = 'bold 9px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = pitotIce > 0.25 ? '#ff9f1c' : antiIceOn ? '#42ffd2' : lawColor;
+        const leftTag =
+          pitotIce > 0.25
+            ? 'PITOT ICE!'
+            : antiIceOn
+              ? `DE-ICE • ${lawShort}`
+              : cruiseLatch
+                ? `CRS • ${lawShort}`
+                : `LAW:${lawShort} I${iasKt}`;
+        ctx.fillText(leftTag, x + 9, y + 121);
         ctx.fillStyle = thr > 0.85 || cruiseLatch ? '#ffd166' : '#00f5ff';
         ctx.textAlign = 'right';
         ctx.fillText(`THR ${Math.round(thr * 100)}%`, x + w - 9, y + 121);
@@ -2471,15 +2501,34 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.textAlign = 'left';
 
       if (isGliding) {
-        this.drawGlideBanner(ctx, x + 9, y + 109, w - 18, 15, beatPhase);
-      } else {
-        ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
-        ctx.fillStyle = '#9eefff';
-        ctx.fillText(
-          cruiseLatch ? 'CRUISE LATCH' : `WAKE Γ:${(craft.aero.wakeIntensity ?? 0).toFixed(0)}`,
+        const glideTag =
+          pitotIce > 0.25
+            ? 'GLIDE • PITOT ICE!'
+            : antiIceOn
+              ? `GLIDE • DE-ICE · ${lawShort}`
+              : `GLIDE • LAW:${lawShort}`;
+        this.drawGlideBanner(
+          ctx,
           x + 9,
-          y + 121
+          y + 109,
+          w - 18,
+          15,
+          beatPhase,
+          glideTag,
+          pitotIce > 0.25 ? '#ff9f1c' : undefined
         );
+      } else {
+        ctx.font = 'bold 9px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = pitotIce > 0.25 ? '#ff9f1c' : antiIceOn ? '#42ffd2' : lawColor;
+        const leftTag =
+          pitotIce > 0.25
+            ? 'PITOT ICE!'
+            : antiIceOn
+              ? `DE-ICE • ${lawShort}`
+              : cruiseLatch
+                ? `CRS • ${lawShort}`
+                : `LAW:${lawShort} I${iasKt}`;
+        ctx.fillText(leftTag, x + 9, y + 121);
         ctx.fillStyle = thr > 0.85 || cruiseLatch ? '#ffd166' : '#00f5ff';
         ctx.textAlign = 'right';
         ctx.fillText(`THR ${Math.round(thr * 100)}%`, x + w - 9, y + 121);
@@ -2496,7 +2545,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.textAlign = 'left';
       }
 
-      const iasKt = Math.round(craft.aero.airspeed * 1.94384);
       this.drawSegmentedBar(
         ctx,
         x + 9,
@@ -2504,8 +2552,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         w - 18,
         8.5,
         clamp(iasKt / 300, 0, 1),
-        iasKt < 58 ? '#ff3ea5' : iasKt > 215 ? '#ffd166' : '#00f5ff',
-        `IAS ${iasKt} KT • M${machNum.toFixed(2)}`,
+        pitotIce > 0.25 ? '#ff9f1c' : iasKt < 58 ? '#ff3ea5' : iasKt > 215 ? '#ffd166' : '#00f5ff',
+        pitotIce > 0.25 ? `PITOT ICE ${iasKt}K` : `IAS ${iasKt}•T${tasKt} M${machNum.toFixed(2)}`,
         `${(craft.aero.gLoad ?? 1).toFixed(1)}G`
       );
 
@@ -2534,22 +2582,29 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         `${eRate >= 0 ? '+' : ''}${eRate.toFixed(0)} m/s`
       );
 
-      // Dual GOV + SAS status strip
-      const govOn = craft.controls.governorActive ?? true;
+      // 3-Mode Flight Law + Bleed-Air Anti-Ice + SAS authority strip
       const sasAuth = clamp(craft.controls.sasAuthority ?? 0, 0, 1);
 
-      ctx.fillStyle = govOn ? '#ffd166' : '#00f5ff';
+      ctx.fillStyle = lawColor;
       ctx.fillRect(x + 9, y + 92, 7.5, 7.5);
       ctx.fillStyle = '#dce8f8';
-      ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(govOn ? 'GOV: ON' : 'GOV: RAW', x + 20, y + 99);
+      ctx.font = '8.5px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(`LAW:${lawShort}`, x + 19, y + 99);
 
-      ctx.fillStyle = sasAuth > 0.08 ? '#00f5ff' : 'rgba(0, 245, 255, 0.35)';
-      ctx.fillText('SAS', x + 100, y + 99);
+      if (pitotIce > 0.25) {
+        ctx.fillStyle = '#ff9f1c';
+        ctx.fillText('PITOT!', x + 68, y + 99);
+      } else if (antiIceOn) {
+        ctx.fillStyle = '#42ffd2';
+        ctx.fillText('ICE:ON', x + 68, y + 99);
+      } else {
+        ctx.fillStyle = sasAuth > 0.08 ? '#00f5ff' : 'rgba(0, 245, 255, 0.35)';
+        ctx.fillText('SAS', x + 76, y + 99);
+      }
       ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-      ctx.fillRect(x + 124, y + 92, 62, 7.5);
-      ctx.fillStyle = sasAuth > 0.7 ? '#ffd166' : '#00f5ff';
-      ctx.fillRect(x + 124, y + 92, 62 * sasAuth, 7.5);
+      ctx.fillRect(x + 114, y + 92, 72, 7.5);
+      ctx.fillStyle = sasAuth > 0.7 ? '#ffd166' : lawColor;
+      ctx.fillRect(x + 114, y + 92, 72 * sasAuth, 7.5);
 
       // Zero-Thrust Glide Indicator OR Cruise Latch OR Live Thrust Bar
       if (isGliding) {
@@ -2611,10 +2666,14 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       '#ffd166'
     );
 
-    // Shared Flow & Specific Energy Footer (well inside panel border y = 296!)
-    ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
+    // Shared Flow, ISA Density Altitude & Specific Energy Footer (well inside panel border y = 296!)
+    const daMeters = Math.round(craft.aero.densityAltitudeM ?? craft.pos.y);
+    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = craft.aero.laminarFlowScore > 0.72 ? '#00f5ff' : '#ffd166';
     ctx.fillText(`FLOW ${Math.round(craft.aero.laminarFlowScore * 100)}%`, x + 9, RIGHT_Y + RIGHT_H - 12);
+    ctx.fillStyle = daMeters > 800 ? '#ffd166' : '#9eefff';
+    ctx.textAlign = 'center';
+    ctx.fillText(`DA ${daMeters >= 0 ? '+' : ''}${daMeters}m`, x + w * 0.52, RIGHT_Y + RIGHT_H - 12);
     ctx.fillStyle = '#ffd166';
     ctx.textAlign = 'right';
     ctx.fillText(`Es ${Math.round(craft.aero.specificEnergy)}m`, x + w - 9, RIGHT_Y + RIGHT_H - 12);
@@ -2627,19 +2686,25 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     py: number,
     pw: number,
     ph: number,
-    beatPhase: number
+    beatPhase: number,
+    label = 'GLIDE (0% THRUST)',
+    accentHex?: string
   ): void {
     const pulse = 0.5 + 0.5 * Math.cos(beatPhase * Math.PI * 2);
-    ctx.fillStyle = `rgba(0, 245, 255, ${(0.1 + pulse * 0.08).toFixed(2)})`;
+    ctx.fillStyle = accentHex
+      ? `rgba(255, 159, 28, ${(0.14 + pulse * 0.1).toFixed(2)})`
+      : `rgba(0, 245, 255, ${(0.1 + pulse * 0.08).toFixed(2)})`;
     ctx.fillRect(px, py, pw, ph);
-    ctx.strokeStyle = `rgba(0, 245, 255, ${(0.55 + pulse * 0.3).toFixed(2)})`;
+    ctx.strokeStyle = accentHex
+      ? `rgba(255, 159, 28, ${(0.65 + pulse * 0.3).toFixed(2)})`
+      : `rgba(0, 245, 255, ${(0.55 + pulse * 0.3).toFixed(2)})`;
     ctx.lineWidth = 1.2;
     ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
 
     ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillStyle = '#8efaff';
+    ctx.fillStyle = accentHex ?? '#8efaff';
     ctx.textAlign = 'center';
-    ctx.fillText('GLIDE (0% THRUST)', px + pw * 0.5, py + ph - 4.2);
+    ctx.fillText(label, px + pw * 0.5, py + ph - 4.2);
     ctx.textAlign = 'left';
   }
 

@@ -527,8 +527,12 @@ export class FlightHud {
     // Update Canopy Glass Pitch Ladder, Boresight, FPM, and Integrated Circular Harmony/Lock Arcs
     this.updateCanopyGlass(renderer, player, signals, dt);
 
-    // Left Optical Rail: IAS, GLIDE/THR, AoA, Trim, SAS & Gravity
-    this.speedEl.textContent = `${Math.round(player.aero.airspeed * 1.9438)}`;
+    // Left Optical Rail: Pitot-Lagged IAS, GLIDE/THR, AoA, Trim, 3-Mode Flight Law & Gravity
+    const iasMs = player.aero.indicatedAirspeedMs ?? player.aero.airspeed;
+    const pitotIced = (player.aero.pitotIcingFactor ?? 0) > 0.25;
+    this.speedEl.textContent = `${Math.round(iasMs * 1.94384)}`;
+    this.speedEl.classList.toggle('warn-amber', pitotIced);
+    this.speedEl.classList.toggle('warn-crimson', false);
     const thrVal = clamp(player.controls.throttle ?? 0, 0, 1);
     const isGliding = thrVal < 0.04;
     this.thrustChipEl.textContent = isGliding ? 'GLIDE' : `THR ${Math.round(thrVal * 100)}%`;
@@ -546,16 +550,21 @@ export class FlightHud {
     this.trimPipEl.classList.toggle('active-trim', player.controls.trimRateDir !== 0);
     this.trimTrackEl.classList.toggle('focus-pulse', signals.tutorialFocus === 'trim');
 
+    const lawMode =
+      player.controls.flightLaw ?? (player.controls.governorActive ? 'SAS' : 'DIRECT');
+    const lawShort = lawMode === 'TRIM_HOLD' ? 'HLD' : lawMode === 'SAS' ? 'SAS' : 'DIR';
+    const antiIceTag = player.controls.antiIceEnabled ? '·ICE' : '';
     if (player.tier === 'sol_drifter') {
-      const sasOn = Boolean(player.controls.governorActive);
-      this.sasChipEl.textContent = sasOn ? 'SAS' : 'RAW';
-      this.sasChipEl.classList.toggle('raw', !sasOn);
+      this.sasChipEl.textContent = `${lawShort}${antiIceTag}`;
+      this.sasChipEl.classList.toggle('raw', lawMode === 'DIRECT');
     } else if (player.tier === 'velvet_saucer') {
-      this.sasChipEl.textContent = 'COANDĂ';
-      this.sasChipEl.classList.remove('raw');
+      this.sasChipEl.textContent =
+        lawMode === 'DIRECT' ? `COANDĂ${antiIceTag}` : `CND·${lawShort}${antiIceTag}`;
+      this.sasChipEl.classList.toggle('raw', lawMode === 'DIRECT');
     } else {
-      this.sasChipEl.textContent = 'MHD';
-      this.sasChipEl.classList.add('raw');
+      this.sasChipEl.textContent =
+        lawMode === 'DIRECT' ? `MHD${antiIceTag}` : `MHD·${lawShort}${antiIceTag}`;
+      this.sasChipEl.classList.toggle('raw', lawMode === 'DIRECT');
     }
 
     const localG =

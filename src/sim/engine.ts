@@ -11,6 +11,12 @@ import {
   stepAeroThermodynamics,
   type AeroThermoInput,
 } from './thermodynamics';
+import {
+  cloneAvionicsState,
+  createAvionicsState,
+  stepAvionics,
+  type AvionicsStepInput,
+} from './avionics';
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
@@ -129,6 +135,21 @@ export class FluidSimEngine {
     biome: 'aurelia_mesa',
     biomeWeights: undefined,
     dt: 0,
+  };
+  private readonly _avionicsInput: AvionicsStepInput = {
+    airspeedMs: 0,
+    dynamicPressurePa: 0,
+    machNumber: 0,
+    rhoKgM3: 1.225,
+    altitudeM: 0,
+    tempC: 15,
+    frostOnGlass: 0,
+    icingFactor: 0,
+    buffet: 0,
+    rotorTurbulence: 0,
+    antiIceEnabled: false,
+    dt: 0,
+    simTime: 0,
   };
 
   constructor(seed = 1979) {
@@ -308,6 +329,25 @@ export class FluidSimEngine {
     this._thermoInput.dt = 0;
     stepAeroThermodynamics(initThermo, this._thermoInput);
 
+    const initControls = createInitialControlState(
+      cfg.tier === 'sol_drifter' && !cfg.upgrades.governorStripped
+    );
+    const initAvionics = createAvionicsState();
+    this._avionicsInput.airspeedMs = speed;
+    this._avionicsInput.dynamicPressurePa = 0.5 * rho * speed * speed;
+    this._avionicsInput.machNumber = machNumber;
+    this._avionicsInput.rhoKgM3 = rho;
+    this._avionicsInput.altitudeM = cfg.pos.y;
+    this._avionicsInput.tempC = cSample.tempC;
+    this._avionicsInput.frostOnGlass = cSample.frostOnGlass;
+    this._avionicsInput.icingFactor = 0;
+    this._avionicsInput.buffet = 0;
+    this._avionicsInput.rotorTurbulence = 0;
+    this._avionicsInput.antiIceEnabled = initControls.antiIceEnabled;
+    this._avionicsInput.dt = 0;
+    this._avionicsInput.simTime = this.simTime;
+    stepAvionics(initAvionics, this._avionicsInput);
+
     return {
       id: cfg.id,
       name: cfg.name,
@@ -328,7 +368,7 @@ export class FluidSimEngine {
       lockProgress: 0,
       lockedTargetId: null,
       discCooldown: 0,
-      controls: createInitialControlState(cfg.tier === 'sol_drifter' && !cfg.upgrades.governorStripped),
+      controls: initControls,
       aero: {
         airspeed: speed,
         dynamicPressure: 0.5 * rho * speed * speed,
@@ -392,6 +432,14 @@ export class FluidSimEngine {
         surfaceWakeIntensity: initThermo.surfaceWakeIntensity,
         surfaceWakeKind: initThermo.surfaceWakeKind,
         surfaceWakeRadiusM: initThermo.surfaceWakeRadiusM,
+        indicatedAirspeedMs: initAvionics.indicatedAirspeedMs,
+        trueAirspeedMs: initAvionics.trueAirspeedMs,
+        densityAltitudeM: initAvionics.densityAltitudeM,
+        pitotIcingFactor: initAvionics.pitotIceBlockage,
+        antiIceActive: initControls.antiIceEnabled,
+        flightLawMode: initControls.flightLaw,
+        bleedThrustLossFrac: initAvionics.bleedThrustLossFrac,
+        needleJitterRad: initAvionics.needleJitterRad,
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -426,6 +474,7 @@ export class FluidSimEngine {
       _tailDownwashRad: cfg.tier === 'sol_drifter' ? 0.032 : 0,
       _aeroelastic: createAeroelasticWingState(),
       _aeroThermo: initThermo,
+      _avionics: initAvionics,
       prevPos: vClone(cfg.pos),
       prevQuat: qClone(quat),
     };
@@ -496,6 +545,9 @@ export class FluidSimEngine {
         roll: 0,
         yaw: 0,
         signature: 0,
+        flightLaw: 'DIRECT',
+        governorActive: false,
+        _holdEngaged: false,
       },
       upgrades: { ...craft.upgrades },
       _coandaAttachment: [...craft._coandaAttachment],
@@ -504,6 +556,7 @@ export class FluidSimEngine {
       _tailDownwashRad: craft._tailDownwashRad ?? 0.032,
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
+      _avionics: cloneAvionicsState(craft._avionics),
     };
 
     let alpha = 0.01;
@@ -661,6 +714,31 @@ export class FluidSimEngine {
     craft.aero.surfaceWakeIntensity = trimThermo.surfaceWakeIntensity;
     craft.aero.surfaceWakeKind = trimThermo.surfaceWakeKind;
     craft.aero.surfaceWakeRadiusM = trimThermo.surfaceWakeRadiusM;
+    if (!craft._avionics) craft._avionics = createAvionicsState();
+    this._avionicsInput.airspeedMs = airspeed;
+    this._avionicsInput.dynamicPressurePa = qDyn;
+    this._avionicsInput.machNumber = finalWrench.machNumber;
+    this._avionicsInput.rhoKgM3 = centerFlow.density;
+    this._avionicsInput.altitudeM = craft.pos.y;
+    this._avionicsInput.tempC = trimClimate.tempC;
+    this._avionicsInput.frostOnGlass = craft.controls.antiIceEnabled
+      ? trimClimate.frostOnGlass * 0.22
+      : trimClimate.frostOnGlass;
+    this._avionicsInput.icingFactor = craft._icingFactor ?? 0;
+    this._avionicsInput.buffet = 0;
+    this._avionicsInput.rotorTurbulence = centerFlow.rotorTurbulence ?? 0;
+    this._avionicsInput.antiIceEnabled = craft.controls.antiIceEnabled;
+    this._avionicsInput.dt = 0;
+    this._avionicsInput.simTime = this.simTime;
+    const trimAv = stepAvionics(craft._avionics, this._avionicsInput);
+    craft.aero.indicatedAirspeedMs = trimAv.indicatedAirspeedMs;
+    craft.aero.trueAirspeedMs = trimAv.trueAirspeedMs;
+    craft.aero.densityAltitudeM = trimAv.densityAltitudeM;
+    craft.aero.pitotIcingFactor = trimAv.pitotIceBlockage;
+    craft.aero.antiIceActive = craft.controls.antiIceEnabled;
+    craft.aero.flightLawMode = craft.controls.flightLaw;
+    craft.aero.bleedThrustLossFrac = trimAv.bleedThrustLossFrac;
+    craft.aero.needleJitterRad = trimAv.needleJitterRad;
     if (this.flowField.shearLayers.length > 0) {
       craft._lastShearSide = craft.pos.y >= this.flowField.shearLayers[0].altitude ? 1 : -1;
     }
@@ -686,9 +764,10 @@ export class FluidSimEngine {
     const axes = bodyAxes(craft.quat);
     const fwdHorizLen = Math.hypot(axes.forward.x, axes.forward.z);
     if (fwdHorizLen < 0.25 || craft.aero.airspeed < 20) {
-      // Near vertical or stalled — simply neutralize trim wheel cleanly
+      // Near vertical or stalled — simply neutralize trim wheel & clear stale TRIM_HOLD latch cleanly
       craft.controls.trimPitch = 0;
       craft.controls.trimWheelAngle += (0 - prevTrim) * 14.0;
+      craft.controls._holdEngaged = false;
       return;
     }
     const fwdHoriz = vec3(axes.forward.x / fwdHorizLen, 0, axes.forward.z / fwdHorizLen);
@@ -705,6 +784,9 @@ export class FluidSimEngine {
         roll: 0,
         yaw: 0,
         signature: 0,
+        flightLaw: 'DIRECT',
+        governorActive: false,
+        _holdEngaged: false,
       },
       upgrades: { ...craft.upgrades },
       _coandaAttachment: Array(8).fill(1),
@@ -713,6 +795,7 @@ export class FluidSimEngine {
       _tailDownwashRad: craft._tailDownwashRad ?? 0.032,
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
+      _avionics: cloneAvionicsState(craft._avionics),
     };
 
     const weight = Math.max(100, -gSample.accel.y * craft.mass);
@@ -759,6 +842,8 @@ export class FluidSimEngine {
     // Smoothly arrest residual pitch/roll angular rate so in-flight re-trim converges without a pitch jerk
     craft.omega.x *= 0.65;
     craft.omega.z *= 0.72;
+    // Release any prior TRIM_HOLD attitude latch so TRIM_HOLD cleanly re-captures the newly trimmed flight attitude
+    craft.controls._holdEngaged = false;
   }
 
   public getEnemies(): AircraftState[] {
@@ -1102,9 +1187,14 @@ export class FluidSimEngine {
         postAirspeed
       );
 
-      // Alpine Wing Icing Accumulation & Melting ODE (coupled to freezing humid frostOnGlass, melts fast when tempC > 2°C)
+      // Alpine Wing Icing Accumulation & Melting ODE (bleed-air anti-ice actively melts ice even below 0°C!)
+      const antiIceOn = Boolean(craft.controls.antiIceEnabled);
+      const effFrostOnGlass = antiIceOn ? cSample.frostOnGlass * 0.22 : cSample.frostOnGlass;
       let icingFactor = clamp(craft._icingFactor ?? 0, 0, 1);
-      if (cSample.tempC > 2.0) {
+      if (antiIceOn) {
+        // Active compressor bleed-air heating clears wing ice even in -6°C alpine clouds!
+        icingFactor = Math.max(0, icingFactor - 0.55 * dt);
+      } else if (cSample.tempC > 2.0) {
         const meltRate = 0.45 + clamp((cSample.tempC - 2.0) * 0.08, 0, 1.2);
         icingFactor = Math.max(0, icingFactor - meltRate * dt);
       } else if (cSample.frostOnGlass > 0.01) {
@@ -1327,6 +1417,22 @@ export class FluidSimEngine {
       this._thermoInput.dt = dt;
       const thermo = stepAeroThermodynamics(craft._aeroThermo, this._thermoInput);
 
+      if (!craft._avionics) craft._avionics = createAvionicsState();
+      this._avionicsInput.airspeedMs = airspeed;
+      this._avionicsInput.dynamicPressurePa = qDyn;
+      this._avionicsInput.machNumber = wrench.machNumber;
+      this._avionicsInput.rhoKgM3 = centerFlow.density;
+      this._avionicsInput.altitudeM = craft.pos.y;
+      this._avionicsInput.tempC = cSample.tempC;
+      this._avionicsInput.frostOnGlass = cSample.frostOnGlass;
+      this._avionicsInput.icingFactor = icingFactor;
+      this._avionicsInput.buffet = icedBuffet;
+      this._avionicsInput.rotorTurbulence = centerFlow.rotorTurbulence ?? 0;
+      this._avionicsInput.antiIceEnabled = antiIceOn;
+      this._avionicsInput.dt = dt;
+      this._avionicsInput.simTime = this.simTime;
+      const av = stepAvionics(craft._avionics, this._avionicsInput);
+
       craft.aero = {
         airspeed,
         dynamicPressure: qDyn,
@@ -1364,7 +1470,7 @@ export class FluidSimEngine {
         rainOnGlass: cSample.rainOnGlass,
         mistOnGlass: cSample.mistOnGlass,
         seaSprayOnGlass: cSample.seaSprayOnGlass,
-        frostOnGlass: cSample.frostOnGlass,
+        frostOnGlass: effFrostOnGlass,
         dustOnGlass: cSample.dustOnGlass,
         inCloudFactor: cSample.inCloudFactor,
         overWater: cSample.overWater,
@@ -1390,6 +1496,14 @@ export class FluidSimEngine {
         surfaceWakeIntensity: thermo.surfaceWakeIntensity,
         surfaceWakeKind: thermo.surfaceWakeKind,
         surfaceWakeRadiusM: thermo.surfaceWakeRadiusM,
+        indicatedAirspeedMs: av.indicatedAirspeedMs,
+        trueAirspeedMs: av.trueAirspeedMs,
+        densityAltitudeM: av.densityAltitudeM,
+        pitotIcingFactor: av.pitotIceBlockage,
+        antiIceActive: antiIceOn,
+        flightLawMode: craft.controls.flightLaw,
+        bleedThrustLossFrac: av.bleedThrustLossFrac,
+        needleJitterRad: av.needleJitterRad,
       };
     }
 

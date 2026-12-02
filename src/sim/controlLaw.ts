@@ -1,3 +1,4 @@
+import { nextFlightLawMode } from './avionics';
 import { clamp } from './math';
 import type { ControlState, CraftTierId, RawKeyState } from './types';
 
@@ -25,6 +26,11 @@ export function createInitialControlState(governorActive = true): ControlState {
     trimResetPulse: false,
     fireHeld: false,
     sasAuthority: 0,
+    antiIceEnabled: false,
+    flightLaw: governorActive ? 'SAS' : 'DIRECT',
+    _holdPitchRad: 0,
+    _holdBankRad: 0,
+    _holdEngaged: false,
   };
 }
 
@@ -42,6 +48,8 @@ export function createEmptyRawKeys(): RawKeyState {
     resonanceLock: false,
     fireDisc: false,
     toggleGovernor: false,
+    toggleAntiIce: false,
+    cycleFlightLaw: false,
     trimUp: false,
     trimDown: false,
     trimReset: false,
@@ -170,8 +178,20 @@ export function updateControlLaw(
   // B: auto-trim request (the engine solves the level-flight trim and applies it)
   state.trimResetPulse = Boolean(raw.trimReset);
 
-  if (raw.toggleGovernor && governorCanToggle) {
+  if (raw.toggleAntiIce) {
+    state.antiIceEnabled = !state.antiIceEnabled;
+  }
+
+  if (raw.cycleFlightLaw) {
+    state.flightLaw = nextFlightLawMode(state.flightLaw);
+    state.governorActive = state.flightLaw !== 'DIRECT';
+    if (state.flightLaw !== 'TRIM_HOLD') {
+      state._holdEngaged = false;
+    }
+  } else if (raw.toggleGovernor && governorCanToggle) {
     state.governorActive = !state.governorActive;
+    state.flightLaw = state.governorActive ? 'SAS' : 'DIRECT';
+    state._holdEngaged = false;
   }
 
   // Stick shaker amplitude driven by real aerodynamic stall margin & buffet

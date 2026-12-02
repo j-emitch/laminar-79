@@ -1,5 +1,6 @@
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
+import type { AvionicsState } from './avionics';
 import type { AeroThermoState } from './thermodynamics';
 import type {
   BiomeWeights,
@@ -49,6 +50,7 @@ export type {
 
 export type CraftTierId = 'sol_drifter' | 'velvet_saucer' | 'stardust';
 export type SurfaceWakeKind = 'none' | 'water' | 'snow' | 'sand' | 'foliage';
+export type FlightLawMode = 'SAS' | 'TRIM_HOLD' | 'DIRECT';
 
 export interface RawKeyState {
   pitchUp: boolean;
@@ -63,6 +65,8 @@ export interface RawKeyState {
   resonanceLock: boolean; // F / J: Hold to Resonance Lock
   fireDisc: boolean; // K / Enter: Fire fluid-advected Harmonic Toroid Disc
   toggleGovernor?: boolean;
+  toggleAntiIce?: boolean; // I: toggle bleed-air anti-ice / pitot-heat (edge)
+  cycleFlightLaw?: boolean; // H: cycle 3-mode flight law SAS -> TRIM_HOLD -> DIRECT (edge)
   trimUp?: boolean; // T: roll the pitch-trim wheel nose-up (held)
   trimDown?: boolean; // G: roll the pitch-trim wheel nose-down (held)
   trimReset?: boolean; // B: auto-level / re-trim for level laminar flight (edge)
@@ -92,6 +96,12 @@ export interface ControlState {
   trimResetPulse: boolean; // true for 1 tick when B re-trim was requested
   fireHeld: boolean; // Raw K held (thumb trigger squeeze animation)
   sasAuthority: number; // 0..1 live magnitude of SAS series-actuator command (cockpit lamp)
+  // --- Interactive bleed-air anti-ice & 3-mode flight control law (Item 4) ---
+  antiIceEnabled: boolean; // Bleed-air wing/canopy anti-ice + pitot heat (-8% thrust)
+  flightLaw: FlightLawMode; // 'SAS' | 'TRIM_HOLD' | 'DIRECT'
+  _holdPitchRad?: number; // Latched pitch attitude for TRIM_HOLD (rad)
+  _holdBankRad?: number; // Latched bank angle for TRIM_HOLD (rad)
+  _holdEngaged?: boolean; // True when stick is neutral & TRIM_HOLD is actively holding attitude
 }
 
 export interface CraftUpgrades {
@@ -223,6 +233,15 @@ export interface AircraftAeroTelemetry {
   surfaceWakeIntensity?: number; // 0..1 ground-effect spray/snow/sand/foliage wake intensity
   surfaceWakeKind?: SurfaceWakeKind; // Active surface medium stirred by wing downwash
   surfaceWakeRadiusM?: number; // m lateral spread radius of counter-rotating wake track
+  // --- Pitot-static pneumatic instrumentation & bleed-air avionics telemetry (Item 4) ---
+  indicatedAirspeedMs?: number; // Pitot-lagged, compressibility-corrected & pitot-ice-affected IAS (m/s)
+  trueAirspeedMs?: number; // True airspeed TAS (m/s)
+  densityAltitudeM?: number; // True ISA density altitude from local air density (m)
+  pitotIcingFactor?: number; // 0..1 pitot-probe blockage when anti-ice is OFF in freezing clouds
+  antiIceActive?: boolean; // True when bleed-air anti-ice / pitot-heat switch is ON
+  flightLawMode?: FlightLawMode; // Active flight control law ('SAS' | 'TRIM_HOLD' | 'DIRECT')
+  bleedThrustLossFrac?: number; // Fractional thrust diverted to bleed-air anti-ice (0 or 0.08)
+  needleJitterRad?: number; // Aerodynamic buffet + rotor mechanical dial needle tremor (rad)
 }
 
 export interface AircraftState {
@@ -266,6 +285,7 @@ export interface AircraftState {
   _tailDownwashRad?: number; // Convectively lagged horizontal tail downwash angle (rad)
   _aeroelastic?: AeroelasticWingState; // Damped 2nd-order port/starboard wing bending & flutter state
   _aeroThermo?: AeroThermoState; // Persistent dewpoint vapor & ground-effect downwash state
+  _avionics?: AvionicsState; // Persistent pitot-static lag & pitot-icing avionics state
   // Previous frame pose for smooth 120Hz -> monitor interpolation
   prevPos: Vec3;
   prevQuat: Quat;

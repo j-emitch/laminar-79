@@ -18,6 +18,11 @@ import {
   stepAeroelasticWings,
   stepTailDownwashLag,
 } from './aeroelastic';
+import {
+  BLEED_ANTI_ICE_THRUST_FRACTION,
+  computeFlightLawAugmentation,
+  createFlightLawAugmentation,
+} from './avionics';
 import type { FlowField } from './flowField';
 import { computeWieselsbergerFactor } from './terrain';
 import type { AircraftState, FlowSample } from './types';
@@ -269,49 +274,7 @@ export interface SasAugmentation {
  * Returns zero augmentation when the governor is disengaged (H / stripped).
  */
 export function computeSasAugmentation(craft: AircraftState, alpha: number, qBody: number): SasAugmentation {
-  const ctl = craft.controls;
-  if (!ctl.governorActive || craft.tier !== 'sol_drifter') {
-    ctl.sasAuthority = 0;
-    return { pitch: 0, roll: 0, yaw: 0, authority: 0 };
-  }
-  // Gain schedule: control power grows with q, so damper gains fall off as 1/q (bounded)
-  const sched = clamp(3600 / Math.max(600, qBody), 0.45, 1.6);
-  const w = craft.omega;
-
-  // Rate dampers (sign conventions: +pitch -> +omega.x, +roll -> -omega.z, +yaw -> -omega.y)
-  // Note: beta < 0 when nose is right of flight path -> negative yawCmd yaws nose left back into wind!
-  let pitch = -0.44 * sched * w.x;
-  let roll = 0.32 * sched * w.z;
-  let yaw = 0.35 * sched * w.y + 0.24 * craft.aero.beta;
-
-  // Wing-leveller near neutral stick + subtle banked-turn elevator support to prevent unintentional nose-drop
-  const right = qRotateVec(craft.quat, { x: 1, y: 0, z: 0 });
-  const up = qRotateVec(craft.quat, { x: 0, y: 1, z: 0 });
-  const pitchCos = Math.hypot(right.y, up.y); // Smoothly -> 0 at ±90° vertical pitch (prevents gimbal roll twitch)
-  const attitudeValid = clamp((pitchCos - 0.25) / 0.35, 0, 1);
-  const bank = Math.atan2(-right.y, up.y); // + = right wing down
-  const neutral = clamp(1 - Math.abs(ctl.roll) / 0.18, 0, 1);
-  const bankWindow = clamp(1 - (Math.abs(bank) - 0.75) / 0.35, 0, 1) * attitudeValid; // fades out past ~43-63 deg
-  roll -= 0.55 * bank * neutral * bankWindow;
-  if (Math.abs(bank) > 0.06 && Math.abs(ctl.pitch) < 0.35) {
-    pitch += 0.08 * Math.sin(Math.abs(bank)) * bankWindow * (1 - Math.abs(ctl.pitch) / 0.35);
-  }
-
-  // Soft AoA cushion near the stall break: resists casual over-pull, but bounded by ±35% series-servo limit
-  // so a determined pilot pulling full back-stick (S) always overrides it to explore dynamic stall!
-  if (alpha > 0.22 && ctl.pitch > 0) {
-    pitch -= ctl.pitch * clamp((alpha - 0.22) / 0.12, 0, 0.35);
-  } else if (alpha < -0.2 && ctl.pitch < 0) {
-    pitch -= ctl.pitch * clamp((-alpha - 0.2) / 0.12, 0, 0.35);
-  }
-
-  const lim = 0.35;
-  pitch = clamp(pitch, -lim, lim);
-  roll = clamp(roll, -lim, lim);
-  yaw = clamp(yaw, -lim, lim);
-  const authority = clamp(Math.max(Math.abs(pitch), Math.abs(roll), Math.abs(yaw)) / lim, 0, 1);
-  ctl.sasAuthority = authority;
-  return { pitch, roll, yaw, authority };
+  return computeFlightLawAugmentation(createFlightLawAugmentation(), craft, alpha, qBody);
 }
 
 /**
@@ -321,6 +284,7 @@ export function computeSasAugmentation(craft: AircraftState, alpha: number, qBod
  */
 export class BladeElementAero implements AeroModel {
   private readonly maxThrust = 9200; // N
+  private readonly _lawAug = createFlightLawAugmentation();
 
   public computeWrench(
     craft: AircraftState,
@@ -379,7 +343,7 @@ export class BladeElementAero implements AeroModel {
     // Pilot command + 1970s hydromechanical SAS (Mechanical Governor) series-actuator augmentation.
     // The SAS only moves the real control surfaces (limited authority) — every force below still
     // comes from the blade-element airflow, so stall, wake and dynamic soaring stay 100% physical.
-    const sas = computeSasAugmentation(craft, alpha, 0.5 * rho * airspeed * airspeed);
+    const sas = computeFlightLawAugmentation(this._lawAug, craft, alpha, 0.5 * rho * airspeed * airspeed);
     const pitchCmd = clamp(craft.controls.pitch + sas.pitch, -1.25, 1.25);
     const rollCmd = clamp(craft.controls.roll + sas.roll, -1.25, 1.25);
     const yawCmd = clamp(craft.controls.yaw + sas.yaw, -1.25, 1.25);
@@ -623,8 +587,13 @@ export class BladeElementAero implements AeroModel {
       totalDrag += fFuseMag;
     }
 
-    // Ducted-fan axial thrust along -Z_body (literally 0 N when throttle === 0!)
-    const thrust = Math.max(0, craft.controls.throttle) * this.maxThrust * (0.45 + 0.55 * (rho / 1.225));
+    // Ducted-fan axial thrust along -Z_body (literally 0 N when throttle === 0! Bleed-air anti-ice diverts 8% thrust)
+    const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
+    const thrust =
+      Math.max(0, craft.controls.throttle) *
+      this.maxThrust *
+      (0.45 + 0.55 * (rho / 1.225)) *
+      bleedThrustScale;
     forceBody.z -= thrust;
 
     // Stall buffet: band-limited deterministic harmonic noise on roll/pitch moments as flow separates
@@ -699,6 +668,7 @@ export class CoandaRadialAero implements AeroModel {
   private readonly discRadius = 4.6; // m
   private readonly maxJetThrust = 17200; // N total radial jet momentum flux at full throttle
   private readonly rotorAngMomentum = 1650; // kg*m^2/s (creates authentic Avrocar precession!)
+  private readonly _lawAug = createFlightLawAugmentation();
 
   public computeWrench(
     craft: AircraftState,
@@ -717,13 +687,19 @@ export class CoandaRadialAero implements AeroModel {
     const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
     craft._prevAlpha = alpha;
 
-    // Trim wheel biases the radial rim blowing & aerodynamic elevon balance
-    const pitchCmd = clamp(craft.controls.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS, -1.3, 1.3);
-    craft.controls.sasAuthority = 0;
-    const rollCmd = craft.controls.roll;
+    // Trim wheel biases the radial rim blowing & aerodynamic elevon balance; optional SAS/TRIM-HOLD augmentation
+    const qBodyPre = 0.5 * rho * airspeed * airspeed;
+    const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBodyPre);
+    const pitchCmd = clamp(
+      craft.controls.pitch + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      -1.3,
+      1.3
+    );
+    const rollCmd = clamp(craft.controls.roll + lawAug.roll, -1.3, 1.3);
     const slideCmd = craft.controls.yaw; // Q/E = holonomic lateral Coandă vectoring!
     const throttle = Math.max(0, craft.controls.throttle);
     const overblow = craft.controls.signature; // Space = Coandă Rim Overblow Burst!
+    const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
 
     // True Wieselsberger Ground Effect & smooth Avrocar ground air-cushion boost (< 16m AGL)
     const agl = centerFlow.terrainAgl ?? 999;
@@ -745,7 +721,8 @@ export class CoandaRadialAero implements AeroModel {
     // Strictly ZERO jet force when throttle === 0 and overblow === 0 (no phantom zero-throttle hover crutch!)
     const jetPower = clamp(throttle + overblow * 0.48, 0, 1.48);
     const rhoRotorScale = 0.55 + 0.45 * (rho / 1.225);
-    const baseSectorJet = (jetPower * this.maxJetThrust * rhoRotorScale) / this.numSectors;
+    const baseSectorJet =
+      (jetPower * this.maxJetThrust * rhoRotorScale * bleedThrustScale) / this.numSectors;
     // Hover-to-forward-flight Coandă transition: vertical annular cushion smoothly sweeps into circulation + thrust
     const hoverTransition = 1 / (1 + (airspeed / 58) ** 2);
     const verticalCushionScale = 0.38 + 0.62 * hoverTransition;
@@ -958,6 +935,7 @@ export class CoandaRadialAero implements AeroModel {
 export class PlasmaSheathAero implements AeroModel {
   private readonly maxThrust = 11800; // N
   private sculptCooldown = 0;
+  private readonly _lawAug = createFlightLawAugmentation();
 
   public computeWrench(
     craft: AircraftState,
@@ -1029,8 +1007,9 @@ export class PlasmaSheathAero implements AeroModel {
       forceBody = vAdd(vScale(lHat, liftMag), vScale(dHat, dragMag));
     }
 
-    // MHD vector thrust (literally 0 N when throttle === 0!) + lateral circulation slip via Q/E
-    const thrust = Math.max(0, craft.controls.throttle) * this.maxThrust;
+    // MHD vector thrust (literally 0 N when throttle === 0! Bleed-air anti-ice diverts 8% thrust)
+    const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
+    const thrust = Math.max(0, craft.controls.throttle) * this.maxThrust * bleedThrustScale;
     forceBody.z -= thrust;
     forceBody.x += craft.controls.yaw * (2800 + clamp(qBody, 0, 9000) * 0.35) - vRelBody.x * 55 * (1 - Math.abs(craft.controls.yaw));
 
@@ -1055,15 +1034,23 @@ export class PlasmaSheathAero implements AeroModel {
       wingWakeAsym = rightTipW - leftTipW;
     }
 
-    // Razor-sharp control authority with high-G AoA pitch damping (kills snap-overshoot without dulling feel)
+    // Razor-sharp control authority with high-G AoA pitch damping & optional SAS/TRIM-HOLD augmentation
+    const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBody);
     const qCapped = clamp(qBody, 0, 12000);
     const authority = 1 + clamp(qCapped / 5000, 0.35, 1.5);
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.8, 0, 0.55);
+    const pitchCmdT3 = clamp(
+      craft.controls.pitch + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      -1.3,
+      1.3
+    );
+    const rollCmdT3 = clamp(craft.controls.roll + lawAug.roll, -1.3, 1.3);
+    const yawCmdT3 = clamp(craft.controls.yaw + lawAug.yaw, -1.3, 1.3);
     const torqueBody = vec3(
-      clamp(craft.controls.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS, -1.3, 1.3) * 8200 * authority -
+      pitchCmdT3 * 8200 * authority -
         craft.omega.x * (3600 + qCapped * 0.32) * highAoADamp - alpha * qCapped * 0.85,
-      -craft.controls.yaw * 6400 * authority - craft.omega.y * (3100 + qCapped * 0.28) - beta * qCapped * 1.2,
-      -craft.controls.roll * 10500 * authority - craft.omega.z * (3900 + qCapped * 0.34) + wingWakeAsym * 310
+      -yawCmdT3 * 6400 * authority - craft.omega.y * (3100 + qCapped * 0.28) - beta * qCapped * 1.2,
+      -rollCmdT3 * 10500 * authority - craft.omega.z * (3900 + qCapped * 0.34) + wingWakeAsym * 310
     );
 
     // Positive beta (right sideslip) & positive wingWakeAsym (rightTipW > leftTipW) both raise starboard AoA,

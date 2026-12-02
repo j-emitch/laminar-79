@@ -858,7 +858,8 @@ function createMasterWarningPanel(
       const stallActive = Boolean(craft.aero.isStalled || signals.playerStalled);
       const iceActive =
         (signals.icingFactor ?? craft.aero.icingFactor ?? 0) > 0.12 ||
-        (signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0) > 0.2;
+        (signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0) > 0.2 ||
+        (craft.aero.pitotIcingFactor ?? 0) > 0.2;
       const overGActive = Math.abs(gLoad) > 4.2;
       const shearActive =
         (signals.playerSoarPulse ?? craft.aero.soarBoostPulse ?? 0) > 0.25 ||
@@ -1793,6 +1794,101 @@ function createPeripheralCockpitHardware(
     devCardHolder
   );
 
+  // --- 4B. Overhead Canopy-Bow Interactive Avionics Switch Pod (DE-ICE [I] & LAW [H]) ---
+  // Clamped solidly at center of bowCurve (t = 0.50), cleanly between Whiskey Compass (0.39)
+  // and Rear-View Mirror (0.61), shared across ALL three craft tiers!
+  const avBowPt = bowCurve.getPoint(0.5);
+  const avBowTan = bowCurve.getTangent(0.5);
+  const avClamp = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0215, 0.0215, 0.026, 14),
+    darkAnodizedMat
+  );
+  avClamp.position.copy(avBowPt);
+  avClamp.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), avBowTan);
+  periphGroup.add(avClamp);
+
+  const avPodGroup = new THREE.Group();
+  avPodGroup.position.set(avBowPt.x, avBowPt.y - 0.034, avBowPt.z + 0.006);
+  avPodGroup.rotation.set(0.26, 0, 0);
+  periphGroup.add(avPodGroup);
+
+  const avStalk = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.026, 0.014), darkAnodizedMat);
+  avStalk.position.set(0, 0.022, -0.004);
+  const avHousing = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.034, 0.022), darkAnodizedMat);
+  avHousing.castShadow = true;
+  avHousing.receiveShadow = true;
+
+  const avCanvas = document.createElement('canvas');
+  avCanvas.width = 256;
+  avCanvas.height = 64;
+  const avCtx = avCanvas.getContext('2d');
+  if (avCtx) {
+    avCtx.fillStyle = '#12161e';
+    avCtx.fillRect(0, 0, 256, 64);
+    avCtx.strokeStyle = 'rgba(0, 245, 255, 0.35)';
+    avCtx.lineWidth = 2;
+    avCtx.strokeRect(2, 2, 252, 60);
+    avCtx.beginPath();
+    avCtx.moveTo(128, 6);
+    avCtx.lineTo(128, 58);
+    avCtx.stroke();
+    avCtx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
+    avCtx.fillStyle = '#e8f5ff';
+    avCtx.textAlign = 'center';
+    avCtx.fillText('DE-ICE [I]', 64, 18);
+    avCtx.fillText('LAW [H]', 192, 18);
+    avCtx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+    avCtx.fillStyle = '#ffd166';
+    avCtx.fillText('BLEED -8%', 64, 56);
+    avCtx.fillStyle = '#8ef6ff';
+    avCtx.fillText('HLD·SAS·DIR', 192, 56);
+  }
+  const avFaceTex = new THREE.CanvasTexture(avCanvas);
+  avFaceTex.colorSpace = THREE.SRGBColorSpace;
+  const avFaceMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.126, 0.03),
+    new THREE.MeshStandardMaterial({
+      map: avFaceTex,
+      roughness: 0.42,
+      metalness: 0.18,
+      emissive: 0x0b1620,
+      emissiveIntensity: 0.4,
+    })
+  );
+  avFaceMesh.position.z = 0.0114;
+
+  const buildAvToggle = (xPos: number) => {
+    const nut = new THREE.Mesh(toggleNutGeo, satinChromeMat);
+    nut.rotation.x = Math.PI * 0.5;
+    nut.position.set(xPos, -0.001, 0.012);
+    const pivot = new THREE.Group();
+    pivot.position.set(xPos, -0.001, 0.013);
+    const bat = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0022, 0.0032, 0.018, 10),
+      satinChromeMat
+    );
+    bat.rotation.x = Math.PI * 0.5;
+    bat.position.z = 0.009;
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 8, 8), satinChromeMat);
+    tip.position.z = 0.018;
+    pivot.add(bat, tip);
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: 0x16222c,
+      emissive: 0x00f5ff,
+      emissiveIntensity: 0.15,
+      roughness: 0.22,
+      metalness: 0.15,
+    });
+    const led = new THREE.Mesh(new THREE.SphereGeometry(0.0034, 8, 8), ledMat);
+    led.position.set(xPos + (xPos < 0 ? -0.022 : 0.022), -0.001, 0.012);
+    avPodGroup.add(nut, pivot, led);
+    return { pivot, ledMat };
+  };
+
+  const antiIceSwitch = buildAvToggle(-0.032);
+  const lawSwitch = buildAvToggle(0.032);
+  avPodGroup.add(avStalk, avHousing, avFaceMesh);
+
   // --- 5. Twin Brushed-Chrome Canopy Locking Latch Handles anchored cleanly on Left & Right A-Pillars ---
   for (const side of [-1, 1] as const) {
     const latchGroup = new THREE.Group();
@@ -2164,6 +2260,40 @@ function createPeripheralCockpitHardware(
           climateLedMats[3].emissive.setHex(0xf0be4d);
           climateLedMats[3].emissiveIntensity = dust > 0.1 ? 0.46 + dust * 0.36 : 0.06;
         }
+      }
+
+      // 4. Overhead Canopy-Bow Interactive Switch Positions & Status LEDs (DE-ICE [I] & LAW [H])
+      const antiIceOn = Boolean(craft.controls.antiIceEnabled);
+      const pitotIce = clamp(craft.aero.pitotIcingFactor ?? 0, 0, 1);
+      const wingIce = clamp(craft.aero.icingFactor ?? signals.icingFactor ?? 0, 0, 1);
+      const targetAntiIceRot = antiIceOn ? -0.42 : 0.38; // -X tilts protruding +Z bat UP toward canopy!
+      antiIceSwitch.pivot.rotation.x +=
+        (targetAntiIceRot - antiIceSwitch.pivot.rotation.x) * Math.min(1, dt * 16);
+      if (antiIceOn) {
+        antiIceSwitch.ledMat.emissive.setHex(0x42ffd2);
+        antiIceSwitch.ledMat.emissiveIntensity = 0.85;
+      } else if (pitotIce > 0.18 || wingIce > 0.12) {
+        const flash = 0.55 + 0.4 * Math.sin(signals.simTime * 14);
+        antiIceSwitch.ledMat.emissive.setHex(0xff9f1c);
+        antiIceSwitch.ledMat.emissiveIntensity = flash;
+      } else {
+        antiIceSwitch.ledMat.emissive.setHex(0x203240);
+        antiIceSwitch.ledMat.emissiveIntensity = 0.08;
+      }
+
+      const lawMode = craft.controls.flightLaw ?? (craft.controls.governorActive ? 'SAS' : 'DIRECT');
+      const targetLawRot = lawMode === 'TRIM_HOLD' ? -0.44 : lawMode === 'SAS' ? 0.0 : 0.44;
+      lawSwitch.pivot.rotation.x +=
+        (targetLawRot - lawSwitch.pivot.rotation.x) * Math.min(1, dt * 16);
+      if (lawMode === 'TRIM_HOLD') {
+        lawSwitch.ledMat.emissive.setHex(0xffd166);
+        lawSwitch.ledMat.emissiveIntensity = 0.85;
+      } else if (lawMode === 'SAS') {
+        lawSwitch.ledMat.emissive.setHex(0x00f5ff);
+        lawSwitch.ledMat.emissiveIntensity = 0.72;
+      } else {
+        lawSwitch.ledMat.emissive.setHex(0xff3ea5);
+        lawSwitch.ledMat.emissiveIntensity = 0.78;
       }
     },
   };
@@ -3967,17 +4097,21 @@ function buildSolDrifterCockpit(
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 
-      // 1. Analog Dials: IAS (left) + Vertical Energy & G-Load (right)
-      const iasKt = clamp((craft.aero.airspeed ?? 0) * 1.94384, 0, 300);
+      // 1. Analog Dials: Pitot-Lagged IAS (left) + Vertical Energy & G-Load (right) with Buffet Jitter!
+      const pitotIce = clamp(craft.aero.pitotIcingFactor ?? 0, 0, 1);
+      const jitterRad = craft.aero.needleJitterRad ?? 0;
+      const iasMs = craft.aero.indicatedAirspeedMs ?? craft.aero.airspeed ?? 0;
+      const iasKt = clamp(iasMs * 1.94384, 0, 300);
       const iasClockRad = ((-135 + (iasKt / 300) * 270) * Math.PI) / 180;
-      iasDial.primaryPivot.rotation.z = -iasClockRad;
-      const iasHex = iasKt < 56 ? 0xff3ea5 : iasKt > 218 ? 0xffd166 : 0x00f5ff;
+      iasDial.primaryPivot.rotation.z = -iasClockRad + jitterRad;
+      const iasHex =
+        pitotIce > 0.25 ? 0xff9f1c : iasKt < 56 ? 0xff3ea5 : iasKt > 218 ? 0xffd166 : 0x00f5ff;
       iasDial.primaryNeedleMat.color.setHex(iasHex);
       iasDial.primaryNeedleMat.emissive.setHex(iasHex);
 
       const eRate = clamp(craft.aero.energyRate ?? 0, -30, 30);
       const eClockRad = (((eRate / 30) * 130) * Math.PI) / 180;
-      energyDial.primaryPivot.rotation.z = -eClockRad;
+      energyDial.primaryPivot.rotation.z = -eClockRad + jitterRad * 0.7;
       const eHex =
         eRate > 2.5 || craft.aero.soarBoostPulse > 0.2
           ? 0xffd166
@@ -4073,11 +4207,14 @@ function buildSolDrifterCockpit(
       triggerBtnMat.emissive.setHex(trigHex);
       triggerBtnMat.emissiveIntensity = 0.9 + triggerAnim * 1.35;
 
-      // 6. Dual SAS / GOVERNOR Lamps & SAS Authority Micro-Needle
-      const govActive = craft.controls.governorActive ?? true;
-      const govHex = govActive ? 0xffd166 : 0x00f5ff;
+      // 6. Dual 3-Mode Flight Law / SAS Lamps & SAS Authority Micro-Needle
+      const lawMode =
+        craft.controls.flightLaw ?? (craft.controls.governorActive ? 'SAS' : 'DIRECT');
+      const govHex =
+        lawMode === 'TRIM_HOLD' ? 0xffd166 : lawMode === 'SAS' ? 0x00f5ff : 0xff3ea5;
       govLampMat.color.setHex(govHex);
       govLampMat.emissive.setHex(govHex);
+      govLampMat.emissiveIntensity = lawMode === 'DIRECT' ? 0.55 : 1.15;
 
       const sasAuth = clamp(craft.controls.sasAuthority ?? 0, 0, 1);
       sasLampMat.emissiveIntensity = 0.25 + sasAuth * 1.85;
