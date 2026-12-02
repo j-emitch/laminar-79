@@ -58,6 +58,7 @@ export interface PropulsionInput {
   ridgeLift: number; // m/s
   inPeriapsisZone: boolean;
   slingshotPulse: number; // 0..1
+  tidalSaddleFactor?: number; // 0..1 micro-G tidal saddle boost capacitor harvest
   glocIncapacitated?: boolean; // Optional G-LOC incapacitation override (suppresses active boost)
 }
 
@@ -159,6 +160,10 @@ export function stepPropulsionAndBoost(
   const groundEffect = Number.isFinite(input.groundEffectFactor) ? clamp(input.groundEffectFactor, 0, 1) : 0;
   const ridgeLift = Number.isFinite(input.ridgeLift) ? Math.max(0, input.ridgeLift) : 0;
   const slingshot = Number.isFinite(input.slingshotPulse) ? clamp(input.slingshotPulse, 0, 1) : 0;
+  const tidalSaddle =
+    typeof input.tidalSaddleFactor === 'number' && Number.isFinite(input.tidalSaddleFactor)
+      ? clamp(input.tidalSaddleFactor, 0, 1)
+      : 0;
 
   // Sanitize state fields against external NaN corruption
   if (!Number.isFinite(state.boostCharge)) state.boostCharge = 1;
@@ -246,8 +251,9 @@ export function stepPropulsionAndBoost(
   const geHarvest = groundEffect > 0.2 ? 0.14 * groundEffect : 0;
   const ridgeHarvest = ridgeLift > 1.5 ? clamp((ridgeLift - 1.5) / 10, 0, 1) * 0.16 : 0;
   const gravHarvest = input.inPeriapsisZone || slingshot > 0.2 ? 0.28 : 0;
+  const saddleHarvest = tidalSaddle > 0.25 ? 0.22 * tidalSaddle : 0;
   const flowHarvest = flowScore > 0.78 && !input.isStalled ? 0.08 : 0;
-  const envHarvestPerSec = shearHarvest + geHarvest + ridgeHarvest + gravHarvest + flowHarvest;
+  const envHarvestPerSec = shearHarvest + geHarvest + ridgeHarvest + gravHarvest + saddleHarvest + flowHarvest;
   state.harvestRate = clamp(envHarvestPerSec / 0.45, 0, 1);
 
   if (canBurn) {

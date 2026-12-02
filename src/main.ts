@@ -113,6 +113,13 @@ const FALLBACK_PLANET_META: Record<
     climateLabel: 'Arid Desert (+44°C • Thermal Dust)',
     orbitLabel: 'Chronos-79 (Singularity)',
   },
+  roche_slingshot: {
+    planetName: 'ORION-79 // ROCHE',
+    surfaceG: '0.68g (6.7 m/s²)',
+    biomeLabel: 'Alpine Peaks / Binary Gravity Wells',
+    climateLabel: 'Alpine (+8°C • Tidal Zero-G Saddle)',
+    orbitLabel: 'Castor-79 & Pollux-79',
+  },
   free_flight: {
     planetName: 'GAIA-79',
     surfaceG: '0.90g (8.8 m/s²)',
@@ -1395,6 +1402,10 @@ class LaminarApp {
       let latchedGlocEnter = false;
       let latchedGlocWakeUp = false;
       let latchedSlingshotPulse = 0;
+      let latchedOberthWindow = 0;
+      let latchedOberthMult = 1;
+      let latchedTidalSaddle = 0;
+      let latchedSlingshotChain = 0;
       let latchedWaterfallProx = 0;
       let latchedRainOnGlass = 0;
       let latchedMistOnGlass = 0;
@@ -1446,6 +1457,10 @@ class LaminarApp {
           latchedSlingshotPulse,
           stepSig.playerSlingshotPulse ?? 0
         );
+        latchedOberthWindow = Math.max(latchedOberthWindow, stepSig.playerOberthWindow ?? 0);
+        latchedOberthMult = Math.max(latchedOberthMult, stepSig.playerOberthMultiplier ?? 1);
+        latchedTidalSaddle = Math.max(latchedTidalSaddle, stepSig.playerTidalSaddle ?? 0);
+        latchedSlingshotChain = Math.max(latchedSlingshotChain, stepSig.playerSlingshotChain ?? 0);
         latchedWaterfallProx = Math.max(latchedWaterfallProx, stepSig.waterfallProximity ?? 0);
         latchedRainOnGlass = Math.max(latchedRainOnGlass, stepSig.rainOnGlass ?? 0);
         latchedMistOnGlass = Math.max(latchedMistOnGlass, stepSig.mistOnGlass ?? 0);
@@ -1468,6 +1483,10 @@ class LaminarApp {
           recentGlocEnter: latchedGlocEnter,
           recentGlocWakeUp: latchedGlocWakeUp,
           playerSlingshotPulse: latchedSlingshotPulse,
+          playerOberthWindow: latchedOberthWindow,
+          playerOberthMultiplier: latchedOberthMult,
+          playerTidalSaddle: latchedTidalSaddle,
+          playerSlingshotChain: latchedSlingshotChain,
           waterfallProximity: Math.max(stepSig.waterfallProximity ?? 0, latchedWaterfallProx),
           rainOnGlass: Math.max(stepSig.rainOnGlass ?? 0, latchedRainOnGlass),
           mistOnGlass: Math.max(stepSig.mistOnGlass ?? 0, latchedMistOnGlass),
@@ -2450,10 +2469,10 @@ class LaminarApp {
           this.transmitRadioBark('CHORUS HONOR WARNING // STRUCK STALLED RIVAL (-HONOR)', 4.2);
         } else if (evt.kind === 'orbital_slingshot') {
           this.lastSlingshotRadioTime = this.sim.simTime;
-          const bodyName = (player.aero.dominantBodyName ?? 'GRAVITY WELL').toUpperCase();
+          const boostTag = evt.delta > 8 ? ' • 100% BOOST REFILL!' : '';
           this.transmitRadioBark(
-            `ORBITAL PERIAPSIS SLINGSHOT // ${bodyName} OBERTH BOOST HARVESTED (+8 HONOR)`,
-            4.4
+            `${evt.description.toUpperCase()} (+${Math.round(evt.delta)} HONOR${boostTag})`,
+            4.8
           );
         }
       }

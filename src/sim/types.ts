@@ -277,6 +277,13 @@ export interface AircraftAeroTelemetry {
   earMuffleFactor?: number; // 0..1 audio muffling & arterial heartbeat prominence
   glocActive?: boolean; // True while pilot is unconscious & controls are slumped/unresponsive
   glocRecovering?: boolean; // True during post-blackout ALOC wake-up recovery window
+  // --- Expanded Gravity-Well, Tidal Saddle & Binary Slingshot telemetry (Item C) ---
+  oberthWindowFactor?: number; // 0..1 live Oberth periapsis burn readiness inside shell
+  oberthMultiplier?: number; // 1.0..2.2 live kinetic delta-V multiplier inside periapsis shell
+  tidalSaddleFactor?: number; // 0..1 micro-G / zero-G tidal cancellation pocket between planet & moon(s)
+  binaryTidalStrength?: number; // 0..1 competing multi-body gravitational gradient intensity
+  dominantBodyCircularSpeed?: number; // m/s local circular orbital speed around dominant moon
+  slingshotChain?: number; // 0..4 consecutive chained orbital slingshots (escalates on binary body hops!)
 }
 
 export interface AircraftState {
@@ -452,6 +459,11 @@ export interface SimSignals {
   playerGlocActive?: boolean; // True while pilot is blacked out
   recentGlocEnter?: boolean; // One-tick edge when entering G-LOC blackout
   recentGlocWakeUp?: boolean; // One-tick edge when regaining consciousness after G-LOC
+  // --- Item C: Expanded Gravity-Well, Tidal Saddle & Binary Slingshot signals ---
+  playerOberthWindow?: number; // 0..1 periapsis burn window readiness
+  playerOberthMultiplier?: number; // 1.0..2.2 live Oberth burn multiplier
+  playerTidalSaddle?: number; // 0..1 micro-G / zero-G tidal saddle pocket intensity
+  playerSlingshotChain?: number; // 0..4 active chained binary slingshot count
 }
 
 export interface EncounterRuntimeState {

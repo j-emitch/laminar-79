@@ -58,6 +58,7 @@ export function createDefaultDossier(): PlayerDossier {
       studio_54b: 'curious',
       studio_54c: 'curious',
       grand_harmonic: 'curious',
+      periapsis_79: 'curious',
     },
     lastManeuvers: [],
     breakLeftCount: 1,

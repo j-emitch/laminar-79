@@ -2220,26 +2220,40 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.strokeRect(pX + 0.5, pY + 0.5, pW - 1, pH - 1);
 
     const slingPulse = craft.aero.slingshotPulse ?? 0;
-    const statusLabel =
+    const tidalSaddle = craft.aero.tidalSaddleFactor ?? 0;
+    const oberthMult = craft.aero.oberthMultiplier ?? 1;
+    const slingChain = craft.aero.slingshotChain ?? 0;
+    const binaryTidal = craft.aero.binaryTidalStrength ?? 0;
+    const circSpeed = craft.aero.dominantBodyCircularSpeed ?? 0;
+    const boostFull = (craft.aero.boostCharge ?? 0) >= 0.94;
+    const statusLine =
       slingPulse > 0.2
-        ? 'OBERTH BOOST ACTIVE!'
-        : inCorridor
-          ? 'IN CORRIDOR — BURN!'
-          : domBody && alignScore > 0.72
-            ? 'TANGENT ALIGNED'
-            : domBody
-              ? 'APPROACH WELL'
-              : 'PLANETARY 1-BODY';
+        ? slingChain > 1
+          ? boostFull
+            ? `CHAIN: BINARY ×${slingChain}! (+100% BOOST)`
+            : `CHAIN: BINARY SLINGSHOT ×${slingChain}!`
+          : `OBERTH: ×${oberthMult.toFixed(1)} SLINGSHOT BURN!`
+        : tidalSaddle > 0.25
+          ? `GRAV: TIDAL 0G SADDLE (${(tidalSaddle * 100).toFixed(0)}%)`
+          : inCorridor
+            ? `OBERTH: ×${oberthMult.toFixed(1)} [CTRL/RMB BOOST]`
+            : domBody && alignScore > 0.72
+              ? 'OBERTH: TANGENT ALIGNED'
+              : domBody
+                ? 'OBERTH: APPROACH WELL'
+                : 'GRAV: PLANETARY 1-BODY';
     const statusColor =
       slingPulse > 0.2 || inCorridor
         ? '#ffd166'
-        : alignScore > 0.72
-          ? '#42ffd2'
-          : '#9eefff';
+        : tidalSaddle > 0.25
+          ? '#c77dff'
+          : alignScore > 0.72
+            ? '#42ffd2'
+            : '#9eefff';
 
-    ctx.font = 'bold 8.8px ui-monospace, SFMono-Regular, monospace';
+    ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = statusColor;
-    ctx.fillText(`OBERTH: ${statusLabel}`, pX + 6, pY + 13);
+    ctx.fillText(statusLine, pX + 6, pY + 13);
 
     // Predicted ΔV Gain readout on right
     ctx.textAlign = 'right';
@@ -2271,21 +2285,24 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.fillText(`ALN ${Math.round(alignScore * 100)}%`, pX + pW - 6, pY + 30);
     ctx.textAlign = 'left';
 
-    // Optimal Tangent Heading & Dominant Moon Surface Clearance
-    ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
+    // Optimal Tangent Heading, Circular Orbital Speed Vc, Binary Tidal & Surface Clearance
+    ctx.font = 'bold 9.0px ui-monospace, SFMono-Regular, monospace';
     if (domBody && hasTangentSolution) {
       const surfClr = Math.max(0, Math.round(domDist - domBody.radius));
+      const vcTag = circSpeed > 1 ? ` • Vc ${Math.round(circSpeed)}m/s` : '';
+      const tidalTag =
+        binaryTidal > 0.25 ? ` • TIDAL ${Math.round(binaryTidal * 100)}%` : '';
       ctx.fillStyle = '#42ffd2';
-      ctx.fillText(`OPT TANGENT HDG: ${formatBearing3(optTangentHdg)}°`, pX + 6, pY + 47);
+      ctx.fillText(`OPT HDG ${formatBearing3(optTangentHdg)}°${vcTag}`, pX + 6, pY + 47);
       ctx.fillStyle = '#ffe599';
       ctx.textAlign = 'right';
       ctx.fillText(`CLR ${surfClr}M`, pX + pW - 6, pY + 47);
       ctx.textAlign = 'left';
 
-      ctx.font = '8.2px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '8.0px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
       ctx.fillText(
-        `TARGET: ${domBody.name.toUpperCase()} • SKIM BEHIND ORBIT + SHIFT`,
+        `${domBody.name.toUpperCase()} • SKIM + [CTRL/RMB] BOOST${tidalTag}`,
         pX + 6,
         pY + 60
       );
@@ -2298,7 +2315,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       );
       ctx.font = '8px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = 'rgba(255, 224, 148, 0.72)';
-      ctx.fillText('VISIT CALYPSO / PELAGIA / SAHARA FOR MOONS', pX + 6, pY + 60);
+      ctx.fillText('VISIT ROCHE / CALYPSO / PELAGIA / SAHARA', pX + 6, pY + 60);
     }
   }
 

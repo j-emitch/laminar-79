@@ -720,10 +720,33 @@ export class FlightHud {
       this.hazardSubEl.textContent = hazardSub;
     }
 
+    const oberthWindowAmt = signals.playerOberthWindow ?? player.aero.oberthWindowFactor ?? 0;
+    const oberthMultVal = signals.playerOberthMultiplier ?? player.aero.oberthMultiplier ?? 1;
+    const tidalSaddleAmt = signals.playerTidalSaddle ?? player.aero.tidalSaddleFactor ?? 0;
+    const slingshotChainVal = signals.playerSlingshotChain ?? player.aero.slingshotChain ?? 0;
+
+    const boostFull = (signals.playerBoostCharge ?? player.aero.boostCharge ?? 0) >= 0.94;
+
     let cueText = '';
     let cueTone = '';
     if (slingshotPulse > 0.2) {
-      cueText = 'HMD // ORBITAL SLINGSHOT +OBERTH';
+      cueText =
+        slingshotChainVal > 1
+          ? boostFull
+            ? `HMD // BINARY SLINGSHOT CHAIN ×${slingshotChainVal} (+100% BOOST)`
+            : `HMD // BINARY SLINGSHOT CHAIN ×${slingshotChainVal}`
+          : oberthMultVal > 1.08
+            ? `HMD // OBERTH SLINGSHOT ×${oberthMultVal.toFixed(1)} BURN`
+            : 'HMD // ORBITAL SLINGSHOT +OBERTH';
+      cueTone = 'cue-gold';
+    } else if (tidalSaddleAmt > 0.28) {
+      cueText = `HMD // TIDAL 0G SADDLE (${localG.toFixed(2)}G) — MICRO-G HARVEST`;
+      cueTone = 'cue-cyan';
+    } else if (oberthWindowAmt > 0.22) {
+      cueText =
+        oberthMultVal > 1.08
+          ? `HMD // OBERTH PERIAPSIS ×${oberthMultVal.toFixed(1)} BURN`
+          : 'HMD // OBERTH WINDOW — FIRE [CTRL/RMB] BOOST';
       cueTone = 'cue-gold';
     } else if (player.aero.soarBoostPulse > 0.35) {
       cueText = 'HMD // SHEAR SURGE +FLOW';
