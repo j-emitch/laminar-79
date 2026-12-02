@@ -1,4 +1,10 @@
 import { createAeroModel, type AeroModel } from './aero';
+import {
+  cloneAeroelasticWingState,
+  computePrandtlGlauertFactor,
+  computeSpeedOfSound,
+  createAeroelasticWingState,
+} from './aeroelastic';
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
@@ -250,6 +256,9 @@ export class FluidSimEngine {
     const gSurface = Math.max(1.0, this.gravity.system.surfaceGravity);
     const specificEnergy = cfg.pos.y + (speed * speed) / (2 * gSurface);
     const rho = cSample.airDensityKgM3 * (this.gravity.system.seaLevelDensity / 1.225);
+    const speedOfSound = computeSpeedOfSound(cSample.tempC);
+    const machNumber = speed / Math.max(100, speedOfSound);
+    const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
 
     return {
       id: cfg.id,
@@ -314,6 +323,16 @@ export class FluidSimEngine {
         waterfallProximity: cSample.waterfallProximity,
         climateId: this.climate.config.id,
         icingFactor: 0,
+        machNumber,
+        speedOfSound,
+        prandtlGlauertFactor,
+        tailDownwashRad: 0.032,
+        leftWingSepX: 1,
+        rightWingSepX: 1,
+        wingBendLeftRad: 0,
+        wingBendRightRad: 0,
+        wingFlutterLeftRad: 0,
+        wingFlutterRightRad: 0,
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -341,6 +360,10 @@ export class FluidSimEngine {
       _flowStreakSec: 0,
       _stalledTimer: 0,
       _icingFactor: 0,
+      _stripSeparationX: [1, 1, 1, 1, 1, 1],
+      _stripPrevAlpha: [0, 0, 0, 0, 0, 0],
+      _tailDownwashRad: 0.032,
+      _aeroelastic: createAeroelasticWingState(),
       prevPos: vClone(cfg.pos),
       prevQuat: qClone(quat),
     };
@@ -414,11 +437,20 @@ export class FluidSimEngine {
       },
       upgrades: { ...craft.upgrades },
       _coandaAttachment: [...craft._coandaAttachment],
+      _stripSeparationX: [1, 1, 1, 1, 1, 1],
+      _stripPrevAlpha: [0, 0, 0, 0, 0, 0],
+      _tailDownwashRad: craft._tailDownwashRad ?? 0.032,
+      _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
     };
 
     let alpha = 0.01;
     let trim = 0;
     let throttle = 0.25;
+
+    const weight = Math.max(100, -gSample.accel.y * craft.mass);
+    const airspeedRef = vLen(vSub(craft.vel, centerFlow.velocity));
+    const qWingRef = Math.max(10, 0.5 * centerFlow.density * airspeedRef * airspeedRef * craft.wingArea);
+    const eqDownwash = clamp((2 * clamp(weight / qWingRef, -2.0, 2.2)) / (Math.PI * 6.5), -0.22, 0.26);
 
     const evalTrial = (a: number, tr: number, thr: number) => {
       trial.quat = qMul(baseQuat, qFromAxisAngle(vec3(1, 0, 0), a));
@@ -428,10 +460,12 @@ export class FluidSimEngine {
       trial._gkSeparationX = 1.0;
       trial._wagnerClLag = 0.2;
       trial._coandaAttachment.fill(1.0);
+      trial._stripSeparationX!.fill(1.0);
+      trial._stripPrevAlpha!.fill(a);
+      trial._tailDownwashRad = eqDownwash;
       return aeroModel.computeWrench(trial, this.flowField, centerFlow, FIXED_DT, this.simTime);
     };
 
-    const weight = Math.max(100, -gSample.accel.y * craft.mass);
     const gravFwd = vDot(gSample.accel, fwdHoriz) * craft.mass;
     for (let outer = 0; outer < 3; outer++) {
       // 1. Solve alpha for vertical equilibrium (F_world.y = -m * g_y)
@@ -486,6 +520,10 @@ export class FluidSimEngine {
     craft._prevAlpha = finalWrench.alpha;
     craft._wagnerClLag = steadyCl;
     craft._gkSeparationX = finalWrench.separationX;
+    craft._stripSeparationX = [1, 1, 1, 1, 1, 1];
+    craft._stripPrevAlpha = Array(6).fill(finalWrench.alpha);
+    craft._tailDownwashRad = finalWrench.tailDownwashRad;
+    craft._aeroelastic = createAeroelasticWingState();
 
     const gSurface = Math.max(1.0, this.gravity.system.surfaceGravity);
     const specificEnergy = craft.pos.y + (airspeed * airspeed) / (2 * gSurface);
@@ -510,6 +548,16 @@ export class FluidSimEngine {
     craft.aero.gravityWellPull = gSample.gravityWellPull;
     craft.aero.dominantBodyDir = gSample.dominantBodyDir;
     craft.aero.dominantBodyName = gSample.dominantBodyName;
+    craft.aero.machNumber = finalWrench.machNumber;
+    craft.aero.speedOfSound = finalWrench.speedOfSound;
+    craft.aero.prandtlGlauertFactor = finalWrench.prandtlGlauertFactor;
+    craft.aero.tailDownwashRad = finalWrench.tailDownwashRad;
+    craft.aero.leftWingSepX = finalWrench.leftWingSepX;
+    craft.aero.rightWingSepX = finalWrench.rightWingSepX;
+    craft.aero.wingBendLeftRad = 0;
+    craft.aero.wingBendRightRad = 0;
+    craft.aero.wingFlutterLeftRad = 0;
+    craft.aero.wingFlutterRightRad = 0;
     if (this.flowField.shearLayers.length > 0) {
       craft._lastShearSide = craft.pos.y >= this.flowField.shearLayers[0].altitude ? 1 : -1;
     }
@@ -557,9 +605,15 @@ export class FluidSimEngine {
       },
       upgrades: { ...craft.upgrades },
       _coandaAttachment: Array(8).fill(1),
+      _stripSeparationX: [1, 1, 1, 1, 1, 1],
+      _stripPrevAlpha: [0, 0, 0, 0, 0, 0],
+      _tailDownwashRad: craft._tailDownwashRad ?? 0.032,
+      _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
     };
 
     const weight = Math.max(100, -gSample.accel.y * craft.mass);
+    const qWingTarget = Math.max(10, 0.5 * centerFlow.density * targetSpeed * targetSpeed * craft.wingArea);
+    const eqDownwash = clamp((2 * clamp(weight / qWingTarget, -2.0, 2.2)) / (Math.PI * 6.5), -0.22, 0.26);
     let alpha = 0.01;
     let trim = 0;
     const evalTrial = (a: number, tr: number) => {
@@ -569,6 +623,9 @@ export class FluidSimEngine {
       trial._gkSeparationX = 1.0;
       trial._wagnerClLag = 0.2;
       trial._coandaAttachment.fill(1.0);
+      trial._stripSeparationX!.fill(1.0);
+      trial._stripPrevAlpha!.fill(a);
+      trial._tailDownwashRad = eqDownwash;
       return aeroModel.computeWrench(trial, this.flowField, centerFlow, FIXED_DT, this.simTime);
     };
 
@@ -1185,6 +1242,16 @@ export class FluidSimEngine {
         waterfallProximity: cSample.waterfallProximity,
         climateId: this.climate.config.id,
         icingFactor,
+        machNumber: wrench.machNumber,
+        speedOfSound: wrench.speedOfSound,
+        prandtlGlauertFactor: wrench.prandtlGlauertFactor,
+        tailDownwashRad: wrench.tailDownwashRad,
+        leftWingSepX: wrench.leftWingSepX,
+        rightWingSepX: wrench.rightWingSepX,
+        wingBendLeftRad: wrench.wingBendLeftRad,
+        wingBendRightRad: wrench.wingBendRightRad,
+        wingFlutterLeftRad: wrench.wingFlutterLeftRad,
+        wingFlutterRightRad: wrench.wingFlutterRightRad,
       };
     }
 

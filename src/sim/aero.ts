@@ -11,6 +11,13 @@ import {
   vec3,
   type Vec3,
 } from './math';
+import {
+  computePrandtlGlauertFactor,
+  computeSpeedOfSound,
+  createAeroelasticWingState,
+  stepAeroelasticWings,
+  stepTailDownwashLag,
+} from './aeroelastic';
 import type { FlowField } from './flowField';
 import { computeWieselsbergerFactor } from './terrain';
 import type { AircraftState, FlowSample } from './types';
@@ -30,6 +37,16 @@ export interface WrenchResult {
   buffet: number;
   coandaSectors: number[];
   sculptRingTriggered: boolean;
+  machNumber: number;
+  speedOfSound: number;
+  prandtlGlauertFactor: number;
+  tailDownwashRad: number;
+  leftWingSepX: number;
+  rightWingSepX: number;
+  wingBendLeftRad: number;
+  wingBendRightRad: number;
+  wingFlutterLeftRad: number;
+  wingFlutterRightRad: number;
 }
 
 export interface AeroModel {
@@ -209,7 +226,7 @@ const SOL_DRIFTER_STRIPS: StripSpec[] = [
     area: 3.3,
     spanAxis: vec3(1, 0, 0),
     chordAxis: vec3(0, 0, -1),
-    camberCl0: -0.105, // Trims wing nose-down moment cleanly at cruise alpha ~ +0.8 deg
+    camberCl0: 0.02, // Geometric tail incidence balanced against explicit convective wing downwash eps(Cl)!
     liftSlope: 4.2,
     cd0: 0.012,
     aspectRatio: 4.4,
@@ -328,8 +345,36 @@ export class BladeElementAero implements AeroModel {
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
     const stallAngle = 0.265 - 0.061 * icingFactor; // ~15.2 deg clean -> ~11.7 deg fully iced
     const iceLiftScale = 1 - 0.16 * icingFactor;
-    const sepX = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.15, 0.13);
-    craft._gkSeparationX = sepX;
+
+    // Local thermodynamics -> exact ideal-gas speed of sound a(T) & Prandtl-Glauert compressibility
+    const localTempC = craft.aero?.tempC ?? 15;
+    const speedOfSound = computeSpeedOfSound(localTempC);
+    const machNumber = airspeed / speedOfSound;
+    const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
+    const waveDragAdd = machNumber > 0.62 ? 0.42 * (machNumber - 0.62) ** 2 : 0;
+
+    // Persistent per-strip separation, previous-alpha, downwash & aeroelastic states (zero per-tick alloc once initialized)
+    if (!craft._stripSeparationX || craft._stripSeparationX.length !== 6) {
+      craft._stripSeparationX = [
+        craft._gkSeparationX,
+        craft._gkSeparationX,
+        craft._gkSeparationX,
+        craft._gkSeparationX,
+        craft._gkSeparationX,
+        craft._gkSeparationX,
+      ];
+    }
+    if (!craft._stripPrevAlpha || craft._stripPrevAlpha.length !== 6) {
+      craft._stripPrevAlpha = [alpha, alpha, alpha, alpha, alpha, alpha];
+    }
+    if (!craft._aeroelastic) {
+      craft._aeroelastic = createAeroelasticWingState();
+    }
+    const stripSepArr = craft._stripSeparationX;
+    const stripPrevAlphaArr = craft._stripPrevAlpha;
+
+    // Convectively lagged wing downwash angle seen by horizontal stabilizer
+    const tailDownwashRad = craft._tailDownwashRad ?? 0;
 
     // Pilot command + 1970s hydromechanical SAS (Mechanical Governor) series-actuator augmentation.
     // The SAS only moves the real control surfaces (limited authority) — every force below still
@@ -359,6 +404,12 @@ export class BladeElementAero implements AeroModel {
     let rawWingLift = 0;
     let tailLift = 0;
     let totalDrag = 0;
+    let leftSepAreaSum = 0;
+    let leftAreaSum = 0;
+    let rightSepAreaSum = 0;
+    let rightAreaSum = 0;
+    let bendMomentLeft = 0;
+    let bendMomentRight = 0;
 
     // Reference ambient+wake velocity at CG so strip queries add ONLY spatial wake/shear delta
     // without erasing terrain ridge lift (+18 m/s), canyon Venturi speedup, or cloud/volcano updrafts!
@@ -367,8 +418,9 @@ export class BladeElementAero implements AeroModel {
         ? field.sample(craft.pos, simTime, craft.id).velocity
         : centerFlow.velocity;
 
-    // Evaluate all 8 lifting strips
-    for (const strip of SOL_DRIFTER_STRIPS) {
+    // Evaluate all 8 lifting strips (0..2 = port wing, 3..5 = starboard wing, 6 = H-tail, 7 = V-fin)
+    for (let idx = 0; idx < SOL_DRIFTER_STRIPS.length; idx++) {
+      const strip = SOL_DRIFTER_STRIPS[idx];
       let localWindWorld = centerFlow.velocity;
       if (strip.sampleWake && field.segments.length > 0) {
         const stripWorldPos = vAdd(craft.pos, qRotateVec(craft.quat, strip.posBody));
@@ -391,8 +443,15 @@ export class BladeElementAero implements AeroModel {
       if (v2d < 0.8) continue;
 
       let stripAlpha = Math.atan2(-vNorm, Math.max(0.5, vChord));
+      const isTail = strip.controlType === 'elevator' || strip.controlType === 'rudder';
 
-      // Apply physical control-surface effective incidence deflections
+      // Swept-wing dihedral sideslip coupling: slipping right (beta > 0) raises windward right-wing AoA
+      // (stabilizing Cl_beta at cruise, authentic windward wing-drop & incipient spin when pushed past stall!)
+      if (!isTail) {
+        stripAlpha += Math.sign(strip.posBody.x) * beta * 0.28;
+      }
+
+      // Apply physical control-surface effective incidence deflections & lagged tail downwash
       let camberBoost = 0;
       if (strip.controlType === 'aileron_L') {
         // Roll right (+rollCmd) -> left wing trailing edge down (+alpha) -> lift up on left wing -> -omega_z!
@@ -404,28 +463,57 @@ export class BladeElementAero implements AeroModel {
         camberBoost = sig * 0.28;
       } else if (strip.controlType === 'elevator') {
         // Pitch up (+pitchCmd) -> tail trailing edge UP -> downward lift on tail behind CG -> +omega_x!
-        stripAlpha -= pitchCmd * 0.27 + trimIncidence;
+        // Plus real convectively lagged wing downwash reducing horizontal tail effective AoA
+        stripAlpha -= pitchCmd * 0.27 + trimIncidence + tailDownwashRad;
       } else if (strip.controlType === 'rudder') {
         // nHat is -X (left). Yaw right (+yawCmd) -> push tail LEFT (-X = +nHat) -> -omega_y!
         stripAlpha += yawCmd * 0.25;
       }
 
-      // Use main wing's Goman-Khrabrov separation state for wing strips; static polar for tail
-      const isTail = strip.controlType === 'elevator' || strip.controlType === 'rudder';
-      const stripSep = isTail ? gomanKhrabrovStaticX0(stripAlpha, 0.34 - 0.04 * icingFactor) : sepX;
+      // Independent per-strip Goman-Khrabrov separation state for all 6 main wing strips!
+      let stripSep: number;
+      if (!isTail && idx < 6) {
+        const stripAlphaDot = dt > 1e-5 ? (stripAlpha - stripPrevAlphaArr[idx]) / dt : 0;
+        stripPrevAlphaArr[idx] = stripAlpha;
+        // Outboard wingtip strips stall slightly earlier under tip vortex loading (~0.8° margin)
+        const tipPenalty = idx === 0 || idx === 5 ? 0.014 : 0;
+        stripSep = stepGomanKhrabrov(
+          stripSepArr[idx],
+          stripAlpha,
+          stripAlphaDot,
+          dt,
+          stallAngle - tipPenalty,
+          0.15,
+          0.13
+        );
+        stripSepArr[idx] = stripSep;
+        if (strip.posBody.x < 0) {
+          leftSepAreaSum += stripSep * strip.area;
+          leftAreaSum += strip.area;
+        } else {
+          rightSepAreaSum += stripSep * strip.area;
+          rightAreaSum += strip.area;
+        }
+      } else {
+        stripSep = gomanKhrabrovStaticX0(stripAlpha, 0.34 - 0.04 * icingFactor);
+      }
 
       const polar = evaluateAirfoilPolar(
         stripAlpha,
         stripSep,
         strip.camberCl0 + camberBoost,
-        strip.liftSlope,
-        strip.cd0,
+        strip.liftSlope * prandtlGlauertFactor,
+        strip.cd0 + (isTail ? 0 : waveDragAdd),
         strip.aspectRatio,
         0.82,
         isTail ? 1.0 : groundEffectPhi
       );
 
-      const qLocal = 0.5 * rho * v2d * v2d;
+      const qLocalBase = 0.5 * rho * v2d * v2d;
+      // High-AoA stalled wing wake partially blankets the dorsal vertical fin (physical spin-entry mechanism!)
+      const finWakeScale =
+        strip.controlType === 'rudder' ? 0.45 + 0.55 * craft._gkSeparationX : 1.0;
+      const qLocal = qLocalBase * finWakeScale;
       const stripCl = isTail ? polar.cl : polar.cl * iceLiftScale;
       const liftMag = qLocal * strip.area * stripCl;
       const dragMag = qLocal * strip.area * polar.cd;
@@ -447,6 +535,13 @@ export class BladeElementAero implements AeroModel {
         wingLiftForceBody = vAdd(wingLiftForceBody, fLift);
         wingLiftTorqueBody = vAdd(wingLiftTorqueBody, vCross(strip.posBody, fLift));
         rawWingLift += liftMag;
+        // Integrate real spanwise root bending moment M_bend = sum(|y_i| * L_i)
+        const armM = Math.abs(strip.posBody.x);
+        if (strip.posBody.x < 0) {
+          bendMomentLeft += armM * liftMag;
+        } else {
+          bendMomentRight += armM * liftMag;
+        }
       } else {
         forceBody = vAdd(forceBody, fLift);
         torqueBody = vAdd(torqueBody, vCross(strip.posBody, fLift));
@@ -466,10 +561,18 @@ export class BladeElementAero implements AeroModel {
       totalDrag += dragMag;
     }
 
+    const leftWingSepX =
+      leftAreaSum > 0 ? clamp(leftSepAreaSum / leftAreaSum, 0, 1) : craft._gkSeparationX;
+    const rightWingSepX =
+      rightAreaSum > 0 ? clamp(rightSepAreaSum / rightAreaSum, 0, 1) : craft._gkSeparationX;
+    const sepX = clamp(0.5 * (leftWingSepX + rightWingSepX), 0, 1);
+    craft._gkSeparationX = sepX;
+
     // Physical Wagner unsteady circulation build-up lag on main wing lift (85%..100% transient build-up on pitch/gust,
     // 1.00 identically in steady level trim/glide when alphaDot === 0)
     const qBody = 0.5 * rho * airspeed * airspeed;
     const qWing = Math.max(10, qBody * craft.wingArea);
+    const wingOnlyCl = clamp(rawWingLift / qWing, -2.5, 2.8);
     const rawCl = clamp((rawWingLift + tailLift) / qWing, -2.5, 2.8);
     if (Math.abs(alphaDot) < 1e-4) {
       craft._wagnerClLag = rawCl;
@@ -481,6 +584,31 @@ export class BladeElementAero implements AeroModel {
     const lagRatio =
       Math.abs(rawCl) > 0.08 ? clamp(craft._wagnerClLag / rawCl, 0.85, 1.08) : 1.0;
     const wagnerLiftMult = 1 + (lagRatio - 1) * unsteadyGate;
+
+    // Update convectively lagged tail downwash for next tick (AR = 6.5, tail moment arm l_t = 4.45m)
+    const nextTailDownwash = stepTailDownwashLag(
+      tailDownwashRad,
+      wingOnlyCl * wagnerLiftMult,
+      6.5,
+      4.45,
+      airspeed,
+      dt
+    );
+    craft._tailDownwashRad = nextTailDownwash;
+
+    // Step damped 2nd-order aeroelastic wing bending & stall-buffet flutter
+    const elastic = stepAeroelasticWings(
+      craft._aeroelastic,
+      craft.tier,
+      bendMomentLeft * wagnerLiftMult,
+      bendMomentRight * wagnerLiftMult,
+      leftWingSepX,
+      rightWingSepX,
+      qBody,
+      centerFlow.turbulence,
+      dt,
+      simTime
+    );
 
     forceBody = vAdd(forceBody, vScale(wingLiftForceBody, wagnerLiftMult));
     torqueBody = vAdd(torqueBody, vScale(wingLiftTorqueBody, wagnerLiftMult));
@@ -500,7 +628,8 @@ export class BladeElementAero implements AeroModel {
     forceBody.z -= thrust;
 
     // Stall buffet: band-limited deterministic harmonic noise on roll/pitch moments as flow separates
-    const buffet = clamp((1 - sepX) * 0.95 + centerFlow.turbulence * 0.5, 0, 1);
+    const minWingSep = Math.min(leftWingSepX, rightWingSepX);
+    const buffet = clamp((1 - minWingSep) * 0.95 + centerFlow.turbulence * 0.5, 0, 1);
     if (buffet > 0.05 && airspeed > 12) {
       const vibA = Math.sin(simTime * 37.0) + 0.6 * Math.sin(simTime * 61.3);
       const vibB = Math.cos(simTime * 43.7) + 0.5 * Math.sin(simTime * 73.1);
@@ -512,7 +641,7 @@ export class BladeElementAero implements AeroModel {
     const effectiveCd = clamp(totalDrag / qWing, 0.01, 2.5);
     const stallRef = Math.max(0.24, stallAngle + 0.075);
     const stallMargin = clamp(
-      sepX * (1 - clamp(Math.abs(alpha) / stallRef, 0, 0.65)) * (1 - 0.12 * icingFactor),
+      minWingSep * (1 - clamp(Math.abs(alpha) / stallRef, 0, 0.65)) * (1 - 0.12 * icingFactor),
       0,
       1
     );
@@ -530,8 +659,27 @@ export class BladeElementAero implements AeroModel {
       separationX: sepX,
       stallMargin,
       buffet,
-      coandaSectors: [sepX, sepX, sepX, sepX, sepX, sepX, sepX, sepX],
+      coandaSectors: [
+        stripSepArr[0],
+        stripSepArr[1],
+        stripSepArr[2],
+        sepX,
+        sepX,
+        stripSepArr[3],
+        stripSepArr[4],
+        stripSepArr[5],
+      ],
       sculptRingTriggered: false,
+      machNumber,
+      speedOfSound,
+      prandtlGlauertFactor,
+      tailDownwashRad: nextTailDownwash,
+      leftWingSepX,
+      rightWingSepX,
+      wingBendLeftRad: elastic.bendLeftRad,
+      wingBendRightRad: elastic.bendRightRad,
+      wingFlutterLeftRad: elastic.flutterLeftRad,
+      wingFlutterRightRad: elastic.flutterRightRad,
     };
   }
 }
@@ -684,13 +832,16 @@ export class CoandaRadialAero implements AeroModel {
     const polhamusCd =
       0.036 + 0.17 * (polhamusClBase * polhamusClBase) * groundEffectPhi + 0.85 * sinA * sinA;
 
+    const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
+    const machNumber = airspeed / speedOfSound;
+    const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
+
     let aeroLift = 0;
     let aeroDrag = 0;
     if (airspeed > 2.0) {
       // Transonic compressibility wave-drag rise past Mach 0.55 prevents unphysical runaway speed
-      const mach = airspeed / 330;
-      const waveDrag = mach > 0.55 ? 0.45 * (mach - 0.55) ** 2 : 0;
-      aeroLift = qBody * discArea * polhamusCl;
+      const waveDrag = machNumber > 0.55 ? 0.45 * (machNumber - 0.55) ** 2 : 0;
+      aeroLift = qBody * discArea * polhamusCl * (1 + (prandtlGlauertFactor - 1) * 0.45);
       aeroDrag = qBody * discArea * (polhamusCd + waveDrag);
 
       const v2d = Math.hypot(uFwd, vRelBody.y) || 1;
@@ -726,6 +877,7 @@ export class CoandaRadialAero implements AeroModel {
 
     // Wake vortex asymmetric roll sampling across left & right rim edges
     // Add centerFlow delta so both rim edges preserve full terrain ridge lift, Venturi & thermal updrafts!
+    let rimWakeAsym = 0;
     if (field.segments.length > 0) {
       const centerWakeY = field.sample(craft.pos, simTime, craft.id).velocity.y;
       const baseDeltaY = centerFlow.velocity.y - centerWakeY;
@@ -733,8 +885,14 @@ export class CoandaRadialAero implements AeroModel {
       const rightRimWorld = vAdd(craft.pos, qRotateVec(craft.quat, vec3(this.discRadius, 0, 0)));
       const wL = field.sample(leftRimWorld, simTime, craft.id).velocity.y + baseDeltaY;
       const wR = field.sample(rightRimWorld, simTime, craft.id).velocity.y + baseDeltaY;
-      torqueBody.z += (wR - wL) * 420;
+      rimWakeAsym = wR - wL;
+      torqueBody.z += rimWakeAsym * 420;
     }
+
+    // Derive port/starboard Coandă attachment from starboard (+X: sectors 1,2,3) vs port (-X: sectors 5,6,7)
+    // (sector 0 is pure nose -Z and sector 4 is pure tail +Z)
+    const rightWingSepX = clamp((sectors[1] + sectors[2] + sectors[3]) / 3, 0, 1);
+    const leftWingSepX = clamp((sectors[5] + sectors[6] + sectors[7]) / 3, 0, 1);
 
     // Update separation state tracking from Coandă attachment
     craft._gkSeparationX = avgAttach;
@@ -745,6 +903,20 @@ export class CoandaRadialAero implements AeroModel {
     }
 
     const totalLift = aeroLift + coandaLiftTotal;
+    if (!craft._aeroelastic) craft._aeroelastic = createAeroelasticWingState();
+    const halfRimMoment = totalLift * 0.5 * (this.discRadius * 0.62);
+    const elastic = stepAeroelasticWings(
+      craft._aeroelastic,
+      craft.tier,
+      halfRimMoment - rimWakeAsym * 320,
+      halfRimMoment + rimWakeAsym * 320,
+      leftWingSepX,
+      rightWingSepX,
+      qBody,
+      centerFlow.turbulence,
+      dt,
+      simTime
+    );
     const stallMargin = clamp(avgAttach * (1 - clamp(Math.abs(alpha) / 0.65, 0, 0.5)), 0, 1);
 
     return {
@@ -762,6 +934,16 @@ export class CoandaRadialAero implements AeroModel {
       buffet,
       coandaSectors: sectors,
       sculptRingTriggered: false,
+      machNumber,
+      speedOfSound,
+      prandtlGlauertFactor,
+      tailDownwashRad: 0,
+      leftWingSepX,
+      rightWingSepX,
+      wingBendLeftRad: elastic.bendLeftRad,
+      wingBendRightRad: elastic.bendRightRad,
+      wingFlutterLeftRad: elastic.flutterLeftRad,
+      wingFlutterRightRad: elastic.flutterRightRad,
     };
   }
 }
@@ -815,11 +997,22 @@ export class PlasmaSheathAero implements AeroModel {
       : 1.0;
 
     // Ultra-clean blended MHD wing with Lorentz induced-drag suppression (70% reduction -> L/D ~ 16-22+ in glide!)
-    // Plus realistic transonic compressibility wave-drag rise past Mach 0.52
-    const mach = airspeed / 330;
-    const waveDrag = mach > 0.52 ? 0.55 * (mach - 0.52) ** 2 : 0;
+    // Plus real temperature-dependent Mach number, Prandtl-Glauert lift scaling & transonic wave-drag rise
+    const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
+    const machNumber = airspeed / speedOfSound;
+    const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
+    const waveDrag = machNumber > 0.52 ? 0.55 * (machNumber - 0.52) ** 2 : 0;
     const cd0Mhd = 0.018;
-    const polar = evaluateAirfoilPolar(alpha, sepX, 0.14, 5.2, cd0Mhd, 8.2, 0.94, groundEffectPhi);
+    const polar = evaluateAirfoilPolar(
+      alpha,
+      sepX,
+      0.14,
+      5.2 * (1 + (prandtlGlauertFactor - 1) * 0.55),
+      cd0Mhd,
+      8.2,
+      0.94,
+      groundEffectPhi
+    );
     const inducedSuppression = 0.3; // Plasma sheath cancels 70% of vortex induced drag!
     const cd = cd0Mhd + Math.max(0, polar.cd - cd0Mhd) * inducedSuppression + waveDrag;
     const cl = clamp(polar.cl * (1 + craft.controls.signature * 0.18) * iceLiftScale, -2.2, 2.4);
@@ -851,6 +1044,17 @@ export class PlasmaSheathAero implements AeroModel {
       forceBody.z -= 6500;
     }
 
+    // Differential wake sampling across port/starboard delta wingtips for asymmetric flex & separation
+    let wingWakeAsym = 0;
+    if (field.segments.length > 0) {
+      const centerWakeY = field.sample(craft.pos, simTime, craft.id).velocity.y;
+      const baseDeltaY = centerFlow.velocity.y - centerWakeY;
+      const halfSpan = craft.wingspan * 0.42;
+      const leftTipW = field.sample(vAdd(craft.pos, qRotateVec(craft.quat, vec3(-halfSpan, 0, 0.2))), simTime, craft.id).velocity.y + baseDeltaY;
+      const rightTipW = field.sample(vAdd(craft.pos, qRotateVec(craft.quat, vec3(halfSpan, 0, 0.2))), simTime, craft.id).velocity.y + baseDeltaY;
+      wingWakeAsym = rightTipW - leftTipW;
+    }
+
     // Razor-sharp control authority with high-G AoA pitch damping (kills snap-overshoot without dulling feel)
     const qCapped = clamp(qBody, 0, 12000);
     const authority = 1 + clamp(qCapped / 5000, 0.35, 1.5);
@@ -859,10 +1063,32 @@ export class PlasmaSheathAero implements AeroModel {
       clamp(craft.controls.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS, -1.3, 1.3) * 8200 * authority -
         craft.omega.x * (3600 + qCapped * 0.32) * highAoADamp - alpha * qCapped * 0.85,
       -craft.controls.yaw * 6400 * authority - craft.omega.y * (3100 + qCapped * 0.28) - beta * qCapped * 1.2,
-      -craft.controls.roll * 10500 * authority - craft.omega.z * (3900 + qCapped * 0.34)
+      -craft.controls.roll * 10500 * authority - craft.omega.z * (3900 + qCapped * 0.34) + wingWakeAsym * 310
     );
 
-    const buffet = clamp((1 - sepX) * 0.65 + centerFlow.turbulence * 0.35, 0, 1);
+    // Positive beta (right sideslip) & positive wingWakeAsym (rightTipW > leftTipW) both raise starboard AoA,
+    // so starboard separation decreases while port stays more attached, and starboard bending increases!
+    const asymShift = clamp((beta * 0.25 + wingWakeAsym * 0.015) * (1 - sepX + 0.15), -0.25, 0.25);
+    const leftWingSepX = clamp(sepX + asymShift, 0.2, 1.0);
+    const rightWingSepX = clamp(sepX - asymShift, 0.2, 1.0);
+    if (!craft._aeroelastic) craft._aeroelastic = createAeroelasticWingState();
+    const halfSpanArm = craft.wingspan * 0.24;
+    const rollLoadShift =
+      (craft.controls.roll * 0.18 - wingWakeAsym * 0.02) * Math.abs(liftMag) * halfSpanArm;
+    const elastic = stepAeroelasticWings(
+      craft._aeroelastic,
+      craft.tier,
+      liftMag * 0.5 * halfSpanArm + rollLoadShift,
+      liftMag * 0.5 * halfSpanArm - rollLoadShift,
+      leftWingSepX,
+      rightWingSepX,
+      qBody,
+      centerFlow.turbulence,
+      dt,
+      simTime
+    );
+
+    const buffet = clamp((1 - Math.min(leftWingSepX, rightWingSepX)) * 0.65 + centerFlow.turbulence * 0.35, 0, 1);
     const stallMargin = clamp(sepX * (1 - clamp(Math.abs(alpha) / 0.62, 0, 0.45)), 0, 1);
 
     return {
@@ -880,6 +1106,16 @@ export class PlasmaSheathAero implements AeroModel {
       buffet,
       coandaSectors: Array(8).fill(sepX),
       sculptRingTriggered,
+      machNumber,
+      speedOfSound,
+      prandtlGlauertFactor,
+      tailDownwashRad: 0,
+      leftWingSepX,
+      rightWingSepX,
+      wingBendLeftRad: elastic.bendLeftRad,
+      wingBendRightRad: elastic.bendRightRad,
+      wingFlutterLeftRad: elastic.flutterLeftRad,
+      wingFlutterRightRad: elastic.flutterRightRad,
     };
   }
 }

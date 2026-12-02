@@ -56,6 +56,10 @@ const CRT_W = 512;
 const CRT_H = 320;
 const MAX_HISTORY = 110;
 
+function wingSepColor(v: number): string {
+  return v < 0.45 ? '#ff3ea5' : v < 0.74 ? '#ffd166' : '#00f5ff';
+}
+
 // Top Phosphor Mode Header Bar (y = 4..20, spans both panes cleanly)
 const HEADER_X = 12;
 const HEADER_Y = 4;
@@ -810,6 +814,57 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = '#7ef9ff';
     ctx.fillText('CLB', clbX + 6, clbY - 2);
+
+    // --- Split Port / Starboard Wing Attachment Bar (live asymmetric stall & wing-drop monitor!) ---
+    const leftSep = clamp(craft.aero.leftWingSepX ?? craft.aero.separationX ?? 1, 0, 1);
+    const rightSep = clamp(craft.aero.rightWingSepX ?? craft.aero.separationX ?? 1, 0, 1);
+    const wingAsym = Math.abs(leftSep - rightSep);
+    const lrBoxW = 104;
+    const lrBoxH = 14;
+    const lrBoxX = plotX + plotW - lrBoxW - 4;
+    const lrBoxY = plotY + plotH - lrBoxH - 3;
+    ctx.fillStyle = 'rgba(4, 14, 24, 0.82)';
+    ctx.fillRect(lrBoxX, lrBoxY, lrBoxW, lrBoxH);
+    ctx.strokeStyle =
+      Math.min(leftSep, rightSep) < 0.45
+        ? '#ff3ea5'
+        : wingAsym > 0.12
+          ? '#ffd166'
+          : 'rgba(0, 245, 255, 0.36)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(lrBoxX + 0.5, lrBoxY + 0.5, lrBoxW - 1, lrBoxH - 1);
+
+    const segW = 34;
+    const segH = 5.5;
+    const segY = lrBoxY + 4.2;
+    ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = wingSepColor(leftSep);
+    ctx.fillText('L', lrBoxX + 3.5, lrBoxY + 9.8);
+    ctx.fillStyle = 'rgba(0, 245, 255, 0.14)';
+    ctx.fillRect(lrBoxX + 11, segY, segW, segH);
+    ctx.fillStyle = wingSepColor(leftSep);
+    ctx.fillRect(lrBoxX + 11 + segW * (1 - leftSep), segY, segW * leftSep, segH);
+
+    // Center fuselage separator tick
+    ctx.fillStyle = 'rgba(210, 245, 255, 0.72)';
+    ctx.fillRect(lrBoxX + 49.5, lrBoxY + 2.5, 1.5, lrBoxH - 5);
+
+    ctx.fillStyle = 'rgba(0, 245, 255, 0.14)';
+    ctx.fillRect(lrBoxX + 55, segY, segW, segH);
+    ctx.fillStyle = wingSepColor(rightSep);
+    ctx.fillRect(lrBoxX + 55, segY, segW * rightSep, segH);
+    ctx.fillStyle = wingSepColor(rightSep);
+    ctx.fillText('R', lrBoxX + 93, lrBoxY + 9.8);
+
+    // Highlight asymmetric wing-drop alert tag directly above the L/R bar when one wing stalls first
+    if (wingAsym > 0.14 && Math.min(leftSep, rightSep) < 0.65) {
+      const asymTag = leftSep < rightSep ? 'L-WING DROP' : 'R-WING DROP';
+      ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#ff3ea5';
+      ctx.textAlign = 'right';
+      ctx.fillText(asymTag, lrBoxX + lrBoxW - 2, lrBoxY - 3);
+      ctx.textAlign = 'left';
+    }
 
     // --- Live Trim Vertical Rail (left edge of scope) ---
     const railX = SCOPE_X + 8;
@@ -2239,9 +2294,17 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
 
+    const machNum = craft.aero.machNumber ?? craft.aero.airspeed / 340.3;
+
     if (craft.tier === 'velvet_saucer') {
       ctx.fillStyle = '#ff3ea5';
       ctx.fillText('8-SECTOR COANDĂ EQ', x + 9, y + 13);
+      ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#9eefff';
+      ctx.textAlign = 'right';
+      ctx.fillText(`M${machNum.toFixed(2)}`, x + w - 9, y + 13);
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
 
       const barW = 15;
       const gap = 6;
@@ -2299,6 +2362,12 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     } else if (craft.tier === 'stardust') {
       ctx.fillStyle = '#ffd166';
       ctx.fillText('MHD PLASMA SHEATH', x + 9, y + 13);
+      ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#9eefff';
+      ctx.textAlign = 'right';
+      ctx.fillText(`M${machNum.toFixed(2)}`, x + w - 9, y + 13);
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
 
       const rx = x + w * 0.5;
       const ry = y + 57;
@@ -2382,6 +2451,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       }
 
       const iasKt = Math.round(craft.aero.airspeed * 1.94384);
+      const machNum = craft.aero.machNumber ?? craft.aero.airspeed / 340.3;
       this.drawSegmentedBar(
         ctx,
         x + 9,
@@ -2390,7 +2460,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         8.5,
         clamp(iasKt / 300, 0, 1),
         iasKt < 58 ? '#ff3ea5' : iasKt > 215 ? '#ffd166' : '#00f5ff',
-        `IAS ${iasKt} KT`,
+        `IAS ${iasKt} KT • M${machNum.toFixed(2)}`,
         `${(craft.aero.gLoad ?? 1).toFixed(1)}G`
       );
 

@@ -2417,6 +2417,13 @@ function createExteriorWings(
         const sig = clamp(craft.controls.signature ?? 0, 0, 1);
         const yaw = craft.controls.yaw ?? 0;
         const roll = craft.controls.roll ?? 0;
+        const bendL = craft.aero.wingBendLeftRad ?? 0;
+        const bendR = craft.aero.wingBendRightRad ?? 0;
+        const flutL = craft.aero.wingFlutterLeftRad ?? 0;
+        const flutR = craft.aero.wingFlutterRightRad ?? 0;
+        // Subtle lenticular monocoque saucer rim flex & buffet micro-shudder
+        wingRoot.rotation.z = clamp((bendR - bendL) * 0.45 + (flutR - flutL) * 0.6, -0.04, 0.04);
+        wingRoot.position.y = clamp((bendL + bendR) * 0.14 + (flutL + flutR) * 0.08, -0.015, 0.02);
         for (let i = 0; i < louverVanes.length; i++) {
           const isStarboard = i >= 6;
           const sideSign = isStarboard ? 1 : -1;
@@ -2460,12 +2467,15 @@ function createExteriorWings(
     });
 
     const elevons: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
+    const deltaWingGroups: Array<{ group: THREE.Group; baseDihedral: number; side: -1 | 1 }> = [];
 
     for (const side of [-1, 1] as const) {
       const wingGroup = new THREE.Group();
       wingGroup.position.set(side * 1.04, -0.34, -0.22);
-      wingGroup.rotation.z = side * 0.04; // Subtle upward dihedral
+      const baseDihedral = side * 0.04;
+      wingGroup.rotation.z = baseDihedral; // Subtle upward dihedral
       wingRoot.add(wingGroup);
+      deltaWingGroups.push({ group: wingGroup, baseDihedral, side });
 
       // Swept tapered delta planform spanning x = 0..2.82m (world |x| = 1.04..3.86m)
       const deltaShape = new THREE.Shape();
@@ -2627,6 +2637,13 @@ function createExteriorWings(
         plasmaChannelMat.emissive.setHex(hex);
         plasmaChannelMat.emissiveIntensity = 0.44 + sig * 0.48;
 
+        for (const w of deltaWingGroups) {
+          const bend = w.side === -1 ? (craft.aero.wingBendLeftRad ?? 0) : (craft.aero.wingBendRightRad ?? 0);
+          const flutter = w.side === -1 ? (craft.aero.wingFlutterLeftRad ?? 0) : (craft.aero.wingFlutterRightRad ?? 0);
+          w.group.rotation.z = w.baseDihedral + w.side * (bend + flutter);
+          w.group.rotation.x = flutter * 0.55;
+        }
+
         for (const e of elevons) {
           // Pitch up raises both trailing edges; roll right raises right elevon & lowers left elevon
           const deflect = clamp(-pitch * 0.34 - e.side * roll * 0.36, -0.52, 0.52);
@@ -2666,12 +2683,15 @@ function createExteriorWings(
 
   const ailerons: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
   const flaps: THREE.Group[] = [];
+  const t1WingGroups: Array<{ group: THREE.Group; baseDihedral: number; side: -1 | 1 }> = [];
 
   for (const side of [-1, 1] as const) {
     const wingGroup = new THREE.Group();
     wingGroup.position.set(side * 1.05, -0.34, -0.18);
-    wingGroup.rotation.z = side * 0.065; // Classic laminar dihedral (+3.7°)
+    const baseDihedral = side * 0.065;
+    wingGroup.rotation.z = baseDihedral; // Classic laminar dihedral (+3.7°)
     wingRoot.add(wingGroup);
+    t1WingGroups.push({ group: wingGroup, baseDihedral, side });
 
     // Swept tapered laminar wing planform spanning x = 0..2.85m (world |x| = 1.05..3.90m!)
     const wingShape = new THREE.Shape();
@@ -2840,6 +2860,13 @@ function createExteriorWings(
       updateWingtipStrobes(signals.simTime ?? 0);
       const roll = craft.controls.roll ?? 0;
       const sig = clamp(craft.controls.signature ?? 0, 0, 1);
+      for (const w of t1WingGroups) {
+        const bend = w.side === -1 ? (craft.aero.wingBendLeftRad ?? 0) : (craft.aero.wingBendRightRad ?? 0);
+        const flutter = w.side === -1 ? (craft.aero.wingFlutterLeftRad ?? 0) : (craft.aero.wingFlutterRightRad ?? 0);
+        // Positive bend rotates BOTH wings upward (+Z on starboard, -Z on port) + stall-buffet torsional twist
+        w.group.rotation.z = w.baseDihedral + w.side * (bend + flutter);
+        w.group.rotation.x = flutter * 0.6;
+      }
       for (const a of ailerons) {
         // Right roll (+1): right aileron deflects UP (-X), left aileron deflects DOWN (+X)
         a.pivot.rotation.x = clamp(-a.side * roll * 0.44 + sig * 0.12, -0.52, 0.52);

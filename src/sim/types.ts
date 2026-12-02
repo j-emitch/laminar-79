@@ -1,4 +1,5 @@
 import type { Quat, Vec3 } from './math';
+import type { AeroelasticWingState } from './aeroelastic';
 import type {
   BiomeWeights,
   ScenicLandmarkDef,
@@ -195,6 +196,17 @@ export interface AircraftAeroTelemetry {
   waterfallProximity?: number; // 0..1 proximity to nearest plunging cliff waterfall mist zone
   climateId?: WorldClimateId; // Active world climate preset ID
   icingFactor?: number; // 0..1 active alpine wing icing severity
+  // --- Aeroelasticity, compressibility & asymmetric per-strip stall telemetry ---
+  machNumber?: number; // Local true Mach number V / a(T)
+  speedOfSound?: number; // Local ideal-gas speed of sound a(T) (m/s)
+  prandtlGlauertFactor?: number; // Subsonic compressibility lift-slope multiplier 1 / sqrt(1 - M^2)
+  tailDownwashRad?: number; // Convectively lagged wing downwash angle at horizontal tail (rad)
+  leftWingSepX?: number; // Port wing area-weighted attached flow fraction [0, 1]
+  rightWingSepX?: number; // Starboard wing area-weighted attached flow fraction [0, 1]
+  wingBendLeftRad?: number; // Port cantilever aeroelastic dihedral bend deflection (rad, + = upward)
+  wingBendRightRad?: number; // Starboard cantilever aeroelastic dihedral bend deflection (rad, + = upward)
+  wingFlutterLeftRad?: number; // Port aeroelastic stall-buffet flutter deflection (rad)
+  wingFlutterRightRad?: number; // Starboard aeroelastic stall-buffet flutter deflection (rad)
 }
 
 export interface AircraftState {
@@ -233,6 +245,10 @@ export interface AircraftState {
   _flowStreakSec: number; // Consecutive seconds in clean laminar flow
   _stalledTimer: number; // Seconds spent currently stalled
   _icingFactor?: number; // Accumulated wing icing severity in [0, 1]
+  _stripSeparationX?: number[]; // Independent per-strip Goman-Khrabrov separation x (6 main wing strips)
+  _stripPrevAlpha?: number[]; // Independent per-strip previous AoA for local d(alpha)/dt
+  _tailDownwashRad?: number; // Convectively lagged horizontal tail downwash angle (rad)
+  _aeroelastic?: AeroelasticWingState; // Damped 2nd-order port/starboard wing bending & flutter state
   // Previous frame pose for smooth 120Hz -> monitor interpolation
   prevPos: Vec3;
   prevQuat: Quat;
