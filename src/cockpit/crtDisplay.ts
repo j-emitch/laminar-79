@@ -866,6 +866,36 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.textAlign = 'left';
     }
 
+    // Dewpoint vapor condensation & ground-effect surface wake readout (bottom-left of scope,
+    // shifted cleanly above the ICE +XX% CD warning box whenever icing/frost is active!)
+    const condInt = clamp(craft.aero.condensationIntensity ?? 0, 0, 1);
+    const wakeInt = clamp(craft.aero.surfaceWakeIntensity ?? 0, 0, 1);
+    const wakeKind = craft.aero.surfaceWakeKind ?? 'none';
+    if (condInt > 0.15 || (wakeInt > 0.15 && wakeKind !== 'none')) {
+      const frost = craft.aero.frostOnGlass ?? signals?.frostOnGlass ?? 0;
+      const iceWarning = icing > 0.08 || frost > 0.15;
+      ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
+      let tagY = iceWarning ? plotY + plotH - 22 : plotY + plotH - 5;
+      if (wakeInt > 0.15 && wakeKind !== 'none') {
+        const wakeTag =
+          wakeKind === 'water'
+            ? 'WAKE SPRAY'
+            : wakeKind === 'snow'
+              ? 'WAKE SNOW'
+              : wakeKind === 'sand'
+                ? 'WAKE SAND'
+                : 'WAKE MIST';
+        ctx.fillStyle = wakeKind === 'sand' ? '#ffd166' : '#7ef9ff';
+        ctx.fillText(wakeTag, plotX + 18, tagY);
+        tagY -= 10;
+      }
+      if (condInt > 0.15) {
+        const dpVal = Math.round(craft.aero.dewpointC ?? 10);
+        ctx.fillStyle = '#d8f6ff';
+        ctx.fillText(`VAPOR DP ${dpVal >= 0 ? '+' : ''}${dpVal}°`, plotX + 18, tagY);
+      }
+    }
+
     // --- Live Trim Vertical Rail (left edge of scope) ---
     const railX = SCOPE_X + 8;
     const railTop = plotY + 10;
@@ -2451,7 +2481,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       }
 
       const iasKt = Math.round(craft.aero.airspeed * 1.94384);
-      const machNum = craft.aero.machNumber ?? craft.aero.airspeed / 340.3;
       this.drawSegmentedBar(
         ctx,
         x + 9,

@@ -5,6 +5,12 @@ import {
   computeSpeedOfSound,
   createAeroelasticWingState,
 } from './aeroelastic';
+import {
+  cloneAeroThermoState,
+  createAeroThermoState,
+  stepAeroThermodynamics,
+  type AeroThermoInput,
+} from './thermodynamics';
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
@@ -104,6 +110,26 @@ export class FluidSimEngine {
   private recentSlingshot = false;
   private hitBurstPos: Vec3 | null = null;
   private wasPlayerStalled = false;
+  private readonly _thermoInput: AeroThermoInput = {
+    tier: 'sol_drifter',
+    tempC: 15,
+    humidity: 0.5,
+    rho: 1.225,
+    airspeed: 0,
+    dynamicPressure: 0,
+    cl: 0,
+    prandtlGlauertFactor: 1,
+    separationX: 1,
+    liftTotalN: 0,
+    wingspanM: 10,
+    throttle: 0,
+    aglM: 200,
+    overWater: false,
+    climateId: 'alpine_mountains',
+    biome: 'aurelia_mesa',
+    biomeWeights: undefined,
+    dt: 0,
+  };
 
   constructor(seed = 1979) {
     this.rng = new SeededRNG(seed);
@@ -259,6 +285,28 @@ export class FluidSimEngine {
     const speedOfSound = computeSpeedOfSound(cSample.tempC);
     const machNumber = speed / Math.max(100, speedOfSound);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
+    const initThermo = createAeroThermoState();
+    // TerrainField.sample() already measures agl above the water surface when overWater === true
+    const initSurfaceAgl = Math.max(0, tSample.agl);
+    this._thermoInput.tier = cfg.tier;
+    this._thermoInput.tempC = cSample.tempC;
+    this._thermoInput.humidity = cSample.humidity;
+    this._thermoInput.rho = rho;
+    this._thermoInput.airspeed = speed;
+    this._thermoInput.dynamicPressure = 0.5 * rho * speed * speed;
+    this._thermoInput.cl = 0.2;
+    this._thermoInput.prandtlGlauertFactor = prandtlGlauertFactor;
+    this._thermoInput.separationX = 1;
+    this._thermoInput.liftTotalN = specs.mass * Math.max(1, gSample.localG * GRAVITY);
+    this._thermoInput.wingspanM = specs.wingspan;
+    this._thermoInput.throttle = 0.25;
+    this._thermoInput.aglM = initSurfaceAgl;
+    this._thermoInput.overWater = tSample.overWater;
+    this._thermoInput.climateId = this.climate.config.id;
+    this._thermoInput.biome = this.terrain.config.biome;
+    this._thermoInput.biomeWeights = tSample.biomeMix;
+    this._thermoInput.dt = 0;
+    stepAeroThermodynamics(initThermo, this._thermoInput);
 
     return {
       id: cfg.id,
@@ -326,13 +374,22 @@ export class FluidSimEngine {
         machNumber,
         speedOfSound,
         prandtlGlauertFactor,
-        tailDownwashRad: 0.032,
+        tailDownwashRad: cfg.tier === 'sol_drifter' ? 0.032 : 0,
         leftWingSepX: 1,
         rightWingSepX: 1,
         wingBendLeftRad: 0,
         wingBendRightRad: 0,
         wingFlutterLeftRad: 0,
         wingFlutterRightRad: 0,
+        dewpointC: initThermo.dewpointC,
+        suctionTempC: initThermo.suctionTempC,
+        condensationIntensity: initThermo.condensationIntensity,
+        tipVortexCondensation: initThermo.tipVortexCondensation,
+        condensationSpanFraction: initThermo.condensationSpanFraction,
+        downwashSpeedMs: initThermo.downwashSpeedMs,
+        surfaceWakeIntensity: initThermo.surfaceWakeIntensity,
+        surfaceWakeKind: initThermo.surfaceWakeKind,
+        surfaceWakeRadiusM: initThermo.surfaceWakeRadiusM,
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -362,8 +419,9 @@ export class FluidSimEngine {
       _icingFactor: 0,
       _stripSeparationX: [1, 1, 1, 1, 1, 1],
       _stripPrevAlpha: [0, 0, 0, 0, 0, 0],
-      _tailDownwashRad: 0.032,
+      _tailDownwashRad: cfg.tier === 'sol_drifter' ? 0.032 : 0,
       _aeroelastic: createAeroelasticWingState(),
+      _aeroThermo: initThermo,
       prevPos: vClone(cfg.pos),
       prevQuat: qClone(quat),
     };
@@ -441,6 +499,7 @@ export class FluidSimEngine {
       _stripPrevAlpha: [0, 0, 0, 0, 0, 0],
       _tailDownwashRad: craft._tailDownwashRad ?? 0.032,
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
+      _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
     };
 
     let alpha = 0.01;
@@ -558,6 +617,44 @@ export class FluidSimEngine {
     craft.aero.wingBendRightRad = 0;
     craft.aero.wingFlutterLeftRad = 0;
     craft.aero.wingFlutterRightRad = 0;
+    if (!craft._aeroThermo) craft._aeroThermo = createAeroThermoState();
+    // TerrainField.sample() already measures agl above the water surface when overWater === true
+    const trimSurfaceAgl = Math.max(0, tSample.agl);
+    const trimClimate = this.climate.sample(
+      craft.pos,
+      tSample.agl,
+      tSample.overWater,
+      this.simTime,
+      airspeed
+    );
+    this._thermoInput.tier = craft.tier;
+    this._thermoInput.tempC = trimClimate.tempC;
+    this._thermoInput.humidity = trimClimate.humidity;
+    this._thermoInput.rho = centerFlow.density;
+    this._thermoInput.airspeed = airspeed;
+    this._thermoInput.dynamicPressure = qDyn;
+    this._thermoInput.cl = steadyCl;
+    this._thermoInput.prandtlGlauertFactor = finalWrench.prandtlGlauertFactor;
+    this._thermoInput.separationX = finalWrench.separationX;
+    this._thermoInput.liftTotalN = finalWrench.liftTotal;
+    this._thermoInput.wingspanM = craft.wingspan;
+    this._thermoInput.throttle = craft.controls.throttle;
+    this._thermoInput.aglM = trimSurfaceAgl;
+    this._thermoInput.overWater = tSample.overWater;
+    this._thermoInput.climateId = this.climate.config.id;
+    this._thermoInput.biome = this.terrain.config.biome;
+    this._thermoInput.biomeWeights = tSample.biomeMix;
+    this._thermoInput.dt = 0;
+    const trimThermo = stepAeroThermodynamics(craft._aeroThermo, this._thermoInput);
+    craft.aero.dewpointC = trimThermo.dewpointC;
+    craft.aero.suctionTempC = trimThermo.suctionTempC;
+    craft.aero.condensationIntensity = trimThermo.condensationIntensity;
+    craft.aero.tipVortexCondensation = trimThermo.tipVortexCondensation;
+    craft.aero.condensationSpanFraction = trimThermo.condensationSpanFraction;
+    craft.aero.downwashSpeedMs = trimThermo.downwashSpeedMs;
+    craft.aero.surfaceWakeIntensity = trimThermo.surfaceWakeIntensity;
+    craft.aero.surfaceWakeKind = trimThermo.surfaceWakeKind;
+    craft.aero.surfaceWakeRadiusM = trimThermo.surfaceWakeRadiusM;
     if (this.flowField.shearLayers.length > 0) {
       craft._lastShearSide = craft.pos.y >= this.flowField.shearLayers[0].altitude ? 1 : -1;
     }
@@ -609,6 +706,7 @@ export class FluidSimEngine {
       _stripPrevAlpha: [0, 0, 0, 0, 0, 0],
       _tailDownwashRad: craft._tailDownwashRad ?? 0.032,
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
+      _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
     };
 
     const weight = Math.max(100, -gSample.accel.y * craft.mass);
@@ -1200,6 +1298,29 @@ export class FluidSimEngine {
       const icedStallMargin = clamp(wrench.stallMargin * (1 - 0.12 * icingFactor), 0, 1);
       const icedBuffet = clamp(wrench.buffet + 0.08 * icingFactor, 0, 1);
 
+      if (!craft._aeroThermo) craft._aeroThermo = createAeroThermoState();
+      // TerrainField.sample() already measures agl above the water surface when overWater === true
+      const surfaceAgl = Math.max(0, tSample.agl);
+      this._thermoInput.tier = craft.tier;
+      this._thermoInput.tempC = cSample.tempC;
+      this._thermoInput.humidity = cSample.humidity;
+      this._thermoInput.rho = centerFlow.density;
+      this._thermoInput.airspeed = airspeed;
+      this._thermoInput.dynamicPressure = qDyn;
+      this._thermoInput.cl = wrench.effectiveCl;
+      this._thermoInput.prandtlGlauertFactor = wrench.prandtlGlauertFactor;
+      this._thermoInput.separationX = wrench.separationX;
+      this._thermoInput.liftTotalN = wrench.liftTotal;
+      this._thermoInput.wingspanM = craft.wingspan;
+      this._thermoInput.throttle = craft.controls.throttle;
+      this._thermoInput.aglM = surfaceAgl;
+      this._thermoInput.overWater = tSample.overWater;
+      this._thermoInput.climateId = this.climate.config.id;
+      this._thermoInput.biome = this.terrain.config.biome;
+      this._thermoInput.biomeWeights = tSample.biomeMix;
+      this._thermoInput.dt = dt;
+      const thermo = stepAeroThermodynamics(craft._aeroThermo, this._thermoInput);
+
       craft.aero = {
         airspeed,
         dynamicPressure: qDyn,
@@ -1252,6 +1373,15 @@ export class FluidSimEngine {
         wingBendRightRad: wrench.wingBendRightRad,
         wingFlutterLeftRad: wrench.wingFlutterLeftRad,
         wingFlutterRightRad: wrench.wingFlutterRightRad,
+        dewpointC: thermo.dewpointC,
+        suctionTempC: thermo.suctionTempC,
+        condensationIntensity: thermo.condensationIntensity,
+        tipVortexCondensation: thermo.tipVortexCondensation,
+        condensationSpanFraction: thermo.condensationSpanFraction,
+        downwashSpeedMs: thermo.downwashSpeedMs,
+        surfaceWakeIntensity: thermo.surfaceWakeIntensity,
+        surfaceWakeKind: thermo.surfaceWakeKind,
+        surfaceWakeRadiusM: thermo.surfaceWakeRadiusM,
       };
     }
 

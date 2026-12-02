@@ -46,6 +46,7 @@ import {
   buildScenicLandmarksAndLife,
   type ScenicLandmarksHandle,
 } from './scenicLandmarks';
+import { AeroVisualsSystem } from './aeroVisuals';
 
 type SimWithPlanetaryFields = FluidSimEngine & {
   terrain?: TerrainField;
@@ -270,6 +271,7 @@ export class WorldRenderer {
   private activeClimate: ClimateConfig = DEFAULT_CLIMATE_CONFIG;
 
   private activeCockpit: ActiveCockpit;
+  private readonly aeroVisuals = new AeroVisualsSystem();
   private helmetVisor: HelmetVisorSystem | null = null;
   private radioRxActive = false;
   private terrainHandle: TerrainVisualHandle | null = null;
@@ -467,10 +469,12 @@ export class WorldRenderer {
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
+    this.playerAnchor.add(this.aeroVisuals.craftVaporGroup);
     this.mountHelmetVisor('sol_drifter');
     this.scene.add(this.playerAnchor);
     this.scene.add(this.worldGroup);
     this.scene.add(this.dynamicGroup);
+    this.scene.add(this.aeroVisuals.surfaceWakeGroup);
 
     // Selective post-processing bloom (high 0.94 threshold so bright sunlit skies/snow/clouds stay crisp!)
     this.composer = new EffectComposer(this.renderer);
@@ -1974,6 +1978,7 @@ export class WorldRenderer {
     }
     this.resetHitBursts();
     this.resetCondensationRibbons();
+    this.aeroVisuals.reset();
 
     // 0A. Resolve Living World Climate & Update Rayleigh + Mie Sky, Sun/Hemisphere Lights & PMREM
     const climate = this.resolveClimateConfig(simExt);
@@ -3413,36 +3418,34 @@ export class WorldRenderer {
     this.prevPlayerY = pPos.y;
     this.prevPlayerZ = pPos.z;
 
-    // Alpha proportional to G-load above ~2.5G + speed + humid atmospheric feel (shear/thermal/cloud-deck)
-    const gMag = Math.abs(player.aero.gLoad);
-    const gFactor = smoothstep(2.25, 5.2, gMag);
-    const speedFactor = smoothstep(38, 86, player.aero.airspeed);
-    const altHumidity = clamp(1.0 - (pPos.y - 120) / 720, 0.45, 1.0);
-    const localHumidity = clamp(
-      player.flowSample.shearProximity * 0.45 + (player.flowSample.thermalUpdraft > 1.0 ? 0.25 : 0),
-      0,
-      0.55
-    );
-    const tipAlpha = clamp(gFactor * speedFactor * (altHumidity + localHumidity), 0, 1);
+    // Dewpoint-driven wingtip vortex condensation intensity (Magnus-Tetens + isentropic vortex-core cooling)
+    const tipAlpha = clamp(player.aero.tipVortexCondensation ?? 0, 0, 1);
 
     // Wingtip / forward-strake condensation emitter positions in craft-local frame,
-    // tuned to emerge cleanly outside the wide-FOV canopy struts so trails are vivid when banking!
+    // flexing dynamically with port/starboard aeroelastic wing bending & stall flutter!
     const halfSpan = clamp(player.wingspan * 0.31, 2.75, 3.25);
     const tipY = player.tier === 'stardust' ? -0.12 : -0.16;
     const tipZ = player.tier === 'velvet_saucer' ? -2.25 : -2.35;
+    const flexGain = player.tier === 'velvet_saucer' ? 0.35 : 1.0;
+    const bendLeft = (player.aero.wingBendLeftRad ?? 0) + (player.aero.wingFlutterLeftRad ?? 0);
+    const bendRight = (player.aero.wingBendRightRad ?? 0) + (player.aero.wingFlutterRightRad ?? 0);
 
     this.scratchQuatA.set(pQuat.x, pQuat.y, pQuat.z, pQuat.w);
     this.camera.getWorldPosition(this.scratchCamWorldPos);
 
     // Left wingtip world position
-    this.scratchVecA.set(-halfSpan, tipY, tipZ).applyQuaternion(this.scratchQuatA);
+    this.scratchVecA
+      .set(-halfSpan, tipY + halfSpan * Math.sin(bendLeft) * flexGain, tipZ)
+      .applyQuaternion(this.scratchQuatA);
     this.scratchVecA.x += pPos.x;
     this.scratchVecA.y += pPos.y;
     this.scratchVecA.z += pPos.z;
     this.stepCondensationRibbon(this.leftRibbon, this.scratchVecA, tipAlpha, dt);
 
     // Right wingtip world position
-    this.scratchVecA.set(halfSpan, tipY, tipZ).applyQuaternion(this.scratchQuatA);
+    this.scratchVecA
+      .set(halfSpan, tipY + halfSpan * Math.sin(bendRight) * flexGain, tipZ)
+      .applyQuaternion(this.scratchQuatA);
     this.scratchVecA.x += pPos.x;
     this.scratchVecA.y += pPos.y;
     this.scratchVecA.z += pPos.z;
@@ -4182,8 +4185,22 @@ export class WorldRenderer {
     }
     this.updateHitBursts(dt, signals.simTime);
 
-    // 8. Update Wingtip High-G Condensation Ribbons (visible from cockpit when banking)
+    // 8. Update Dewpoint Wing/LEX Vapor Cones, Tip Ribbons & Ground-Effect Downwash Surface Wakes
     this.updateWingtipCondensation(player, pPos, pQuat, dt, signals.simTime);
+    const wakeGroundY = simExt.terrain
+      ? simExt.terrain.heightAt(pPos.x, pPos.z)
+      : pPos.y - (player.aero.agl ?? 200);
+    const wakeWaterY = simExt.terrain ? simExt.terrain.waterHeightAt(pPos.x, pPos.z) : waterY;
+    const wakeSurfaceY = Math.max(wakeGroundY, wakeWaterY > -900 ? wakeWaterY : -9999);
+    this.aeroVisuals.update(
+      player,
+      pPos,
+      pQuat,
+      wakeSurfaceY,
+      this.sunDir,
+      this.sunLight.color,
+      dt
+    );
 
     // 9. Update Biot-Savart Twisted Neon Wake Vortices & Crow Rings
     this.updateVortexVisuals(sim, player, signals.simTime);
@@ -4473,6 +4490,7 @@ export class WorldRenderer {
       this.helmetVisor.dispose();
       this.helmetVisor = null;
     }
+    this.aeroVisuals.dispose();
     this.mirrorRT.dispose();
     this.composer.dispose();
     this.renderer.dispose();

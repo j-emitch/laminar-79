@@ -1,5 +1,6 @@
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
+import type { AeroThermoState } from './thermodynamics';
 import type {
   BiomeWeights,
   ScenicLandmarkDef,
@@ -47,6 +48,7 @@ export type {
 };
 
 export type CraftTierId = 'sol_drifter' | 'velvet_saucer' | 'stardust';
+export type SurfaceWakeKind = 'none' | 'water' | 'snow' | 'sand' | 'foliage';
 
 export interface RawKeyState {
   pitchUp: boolean;
@@ -207,6 +209,16 @@ export interface AircraftAeroTelemetry {
   wingBendRightRad?: number; // Starboard cantilever aeroelastic dihedral bend deflection (rad, + = upward)
   wingFlutterLeftRad?: number; // Port aeroelastic stall-buffet flutter deflection (rad)
   wingFlutterRightRad?: number; // Starboard aeroelastic stall-buffet flutter deflection (rad)
+  // --- Aerodynamic thermodynamics & ground-effect downwash surface wakes ---
+  dewpointC?: number; // Magnus-Tetens local dewpoint temperature (°C)
+  suctionTempC?: number; // Isentropic cooled air temperature at upper-wing/LEX suction peak (°C)
+  condensationIntensity?: number; // 0..1 dewpoint-driven wing/LEX vapor cone intensity
+  tipVortexCondensation?: number; // 0..1 wingtip vortex-core condensation intensity
+  condensationSpanFraction?: number; // 0..1 spanwise wing condensation coverage
+  downwashSpeedMs?: number; // m/s induced downwash speed reaching local terrain/water surface
+  surfaceWakeIntensity?: number; // 0..1 ground-effect spray/snow/sand/foliage wake intensity
+  surfaceWakeKind?: SurfaceWakeKind; // Active surface medium stirred by wing downwash
+  surfaceWakeRadiusM?: number; // m lateral spread radius of counter-rotating wake track
 }
 
 export interface AircraftState {
@@ -249,6 +261,7 @@ export interface AircraftState {
   _stripPrevAlpha?: number[]; // Independent per-strip previous AoA for local d(alpha)/dt
   _tailDownwashRad?: number; // Convectively lagged horizontal tail downwash angle (rad)
   _aeroelastic?: AeroelasticWingState; // Damped 2nd-order port/starboard wing bending & flutter state
+  _aeroThermo?: AeroThermoState; // Persistent dewpoint vapor & ground-effect downwash state
   // Previous frame pose for smooth 120Hz -> monitor interpolation
   prevPos: Vec3;
   prevQuat: Quat;
