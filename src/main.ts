@@ -10,7 +10,7 @@ import {
 } from './ai/dossier';
 import { JevCortexClient } from './ai/jevClient';
 import { computeAiVirtualKeys } from './ai/maneuvers';
-import { DiscoSynthAudio } from './audio/discoSynth';
+import { DiscoSynthAudio, type FlightAcousticsContext } from './audio/discoSynth';
 import { CRAFT_CATALOG, UPGRADE_CATALOG } from './campaign/crafts';
 import { ENCOUNTERS, facingQuatTowardOrigin, type EncounterDefinition } from './campaign/encounters';
 import {
@@ -260,6 +260,7 @@ class LaminarApp {
   private readonly sim = new FluidSimEngine(1979);
   private readonly jev = new JevCortexClient();
   private readonly audio = new DiscoSynthAudio();
+  private readonly acousticsCtx: FlightAcousticsContext = {};
   private readonly viewportEl: HTMLElement;
   private readonly renderer: WorldRenderer;
   private readonly hud: FlightHud;
@@ -2200,11 +2201,22 @@ class LaminarApp {
     const player = this.sim.getPlayer();
     if (!player) return;
 
-    // Compute live volcano caldera proximity & stereo pan + ridge/Venturi & flap/airbrake state for cabinBus acoustics
+    // Compute live volcano caldera 360° body-frame azimuth (right + forward) using pure scalar quaternion math (zero-GC!)
+    const qx = player.quat.x;
+    const qy = player.quat.y;
+    const qz = player.quat.z;
+    const qw = player.quat.w;
+    const rx = 1 - 2 * (qy * qy + qz * qz);
+    const ry = 2 * (qx * qy + qw * qz);
+    const rz = 2 * (qx * qz - qw * qy);
+    const fx = -2 * (qx * qz + qw * qy);
+    const fy = 2 * (qw * qx - qy * qz);
+    const fz = -(1 - 2 * (qx * qx + qy * qy));
+
     let volcanoProximity = 0;
     let volcanoPan = 0;
+    let volcanoForward = 0;
     if (this.activeLandmarks.length > 0) {
-      const rightAxis = bodyAxes(player.quat).right;
       for (let i = 0; i < this.activeLandmarks.length; i++) {
         const lm = this.activeLandmarks[i];
         if (lm.kind !== 'volcano_vent') continue;
@@ -2215,34 +2227,35 @@ class LaminarApp {
         const prox = clamp(1 - dist / 640, 0, 1);
         if (prox > volcanoProximity) {
           volcanoProximity = prox;
-          const fullDist = Math.max(25, Math.hypot(dx, dy, dz));
-          volcanoPan = clamp(
-            (dx * rightAxis.x + dy * rightAxis.y + dz * rightAxis.z) / fullDist,
-            -0.88,
-            0.88
-          );
+          const invDist = 1 / Math.max(25, Math.hypot(dx, dy, dz));
+          volcanoPan = clamp((dx * rx + dy * ry + dz * rz) * invDist, -1, 1);
+          volcanoForward = clamp((dx * fx + dy * fy + dz * fz) * invDist, -1, 1);
         }
       }
     }
 
+    const ctx = this.acousticsCtx;
+    ctx.flapDeployment = player.controls.signature ?? 0;
+    ctx.flapKeyHeld = this.pressedCodes.has('Space') || this.flapLatchActive;
+    ctx.volcanoProximity = volcanoProximity;
+    ctx.volcanoPan = volcanoPan;
+    ctx.volcanoForward = volcanoForward;
+    ctx.waterfallForward = this.lastSignals.waterfallForward;
+    ctx.headLookYaw = this.renderer.getHeadLookYaw();
+    ctx.thermalUpdraft = player.flowSample.thermalUpdraft ?? 0;
+    ctx.ridgeLift =
+      this.lastSignals.playerRidgeLift ??
+      player.aero.ridgeLift ??
+      player.flowSample.ridgeLift ??
+      0;
+    ctx.venturiBoost =
+      this.lastSignals.playerVenturiBoost ??
+      player.aero.venturiBoost ??
+      player.flowSample.venturiBoost ??
+      0;
+
     this.audio.setPlayerThrottle(player.controls.throttle ?? 0);
-    this.audio.update(this.lastSignals, {
-      flapDeployment: player.controls.signature ?? 0,
-      flapKeyHeld: this.pressedCodes.has('Space') || this.flapLatchActive,
-      volcanoProximity,
-      volcanoPan,
-      thermalUpdraft: player.flowSample.thermalUpdraft ?? 0,
-      ridgeLift:
-        this.lastSignals.playerRidgeLift ??
-        player.aero.ridgeLift ??
-        player.flowSample.ridgeLift ??
-        0,
-      venturiBoost:
-        this.lastSignals.playerVenturiBoost ??
-        player.aero.venturiBoost ??
-        player.flowSample.venturiBoost ??
-        0,
-    });
+    this.audio.update(this.lastSignals, ctx);
 
     // Record player behavior into persistent Dossier every 0.7s
     if (this.sim.simTime - this.lastManeuverSampleTime >= 0.7) {

@@ -4,6 +4,12 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { buildCockpitForTier, type ActiveCockpit } from '../cockpit/cockpitBuilder';
+import {
+  createPilotHeadState,
+  resetPilotHeadState,
+  stepPilotHeadKinematics,
+  type PilotHeadInput,
+} from '../cockpit/headKinematics';
 import { createHelmetVisor, type HelmetVisorSystem } from '../cockpit/helmetVisor';
 import {
   buildLenticularCloudAnchors,
@@ -294,13 +300,34 @@ export class WorldRenderer {
   private horizonPlanetVisual: HorizonPlanetVisual | null = null;
   private orbitingPlanetVisuals: OrbitingPlanetVisual[] = [];
 
-  // Smooth pilot peripheral wing-check head turn (Z/M) + optional mouse-drag free-look
+  // Smooth pilot peripheral wing-check head turn (Z/M) + mouse-drag free-look + inertial head-kinematics
   private targetGlanceYaw = 0;
-  private currentGlanceYaw = 0;
   private targetHeadLookYaw = 0;
-  private currentHeadLookYaw = 0;
   private targetHeadLookPitch = 0;
-  private currentHeadLookPitch = 0;
+  private readonly headState = createPilotHeadState();
+  private readonly headInput: PilotHeadInput = {
+    gLoad: 1,
+    longAccelG: 0,
+    bankRad: 0,
+    rollCmd: 0,
+    yawCmd: 0,
+    alphaRad: 0,
+    betaRad: 0,
+    buffet: 0,
+    rotorTurbulence: 0,
+    targetGlanceYaw: 0,
+    targetHeadLookYaw: 0,
+    targetHeadLookPitch: 0,
+    dt: 1 / 60,
+    simTime: 0,
+  };
+  private prevHeadVelValid = false;
+  private prevHeadVelX = 0;
+  private prevHeadVelY = 0;
+  private prevHeadVelZ = 0;
+  private prevHeadSimTime = 0;
+  private lastMeasuredDvLongG = 0;
+  private smoothLongAccelG = 0;
 
   // Live Rear-View Mirror RenderTarget (256x96) & rear-facing camera rendered every 2nd frame
   private readonly mirrorRT: THREE.WebGLRenderTarget;
@@ -1988,6 +2015,10 @@ export class WorldRenderer {
     this.resetHitBursts();
     this.resetCondensationRibbons();
     this.aeroVisuals.reset();
+    resetPilotHeadState(this.headState);
+    this.prevHeadVelValid = false;
+    this.lastMeasuredDvLongG = 0;
+    this.smoothLongAccelG = 0;
 
     // 0A. Resolve Living World Climate & Update Rayleigh + Mie Sky, Sun/Hemisphere Lights & PMREM
     const climate = this.resolveClimateConfig(simExt);
@@ -3635,32 +3666,80 @@ export class WorldRenderer {
     this.playerAnchor.position.set(pPos.x, pPos.y, pPos.z);
     this.playerAnchor.quaternion.set(pQuat.x, pQuat.y, pQuat.z, pQuat.w);
 
-    // Subtle tactile camera look-into-velocity-vector + wing-check glance (Z/M) + G-cushion + buffet shimmer
-    const buffetAmp = player.aero.buffet > 0.35 ? (player.aero.buffet - 0.35) * 0.0042 : 0;
-    const bufX = buffetAmp > 0 ? Math.sin(signals.simTime * 59) * buffetAmp : 0;
-    const bufY = buffetAmp > 0 ? Math.cos(signals.simTime * 71) * buffetAmp : 0;
+    // Physics-coupled 2nd-order inertial pilot head-kinematics (headrest press, G-sag/float,
+    // coordinated-turn apex lean, buffet/rotor tremor & neck-pivot Z/M/free-look parallax; zero-GC!)
+    const qx = pQuat.x;
+    const qy = pQuat.y;
+    const qz = pQuat.z;
+    const qw = pQuat.w;
+    // Craft body forward (-Z rotated by quat) & bank angle via pure scalar quaternion math
+    const fwdX = -2 * (qx * qz + qw * qy);
+    const fwdY = 2 * (qw * qx - qy * qz);
+    const fwdZ = -(1 - 2 * (qx * qx + qy * qy));
+    const rightY = 2 * (qx * qy + qw * qz);
+    const upY = 1 - 2 * (qx * qx + qz * qz);
+    const bankRad = Math.atan2(-rightY, upY);
 
-    this.currentGlanceYaw += (this.targetGlanceYaw - this.currentGlanceYaw) * Math.min(1, dt * 11);
-    this.currentHeadLookYaw +=
-      (this.targetHeadLookYaw - this.currentHeadLookYaw) * Math.min(1, dt * 12);
-    this.currentHeadLookPitch +=
-      (this.targetHeadLookPitch - this.currentHeadLookPitch) * Math.min(1, dt * 12);
+    // Exact coordinate-free Einsteinian proper longitudinal acceleration along craft forward axis:
+    //   a_felt_long = g_local * fwdY + dot(dv_world / simDt, fwd) / 9.80665
+    // Differentiating world velocity over simDt (rather than render dt) avoids false cos(alpha)
+    // pitch-rate braking artifacts AND 144Hz/240Hz render-vs-120Hz physics quantization jitter!
+    const safeDt = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 1 / 60;
+    const simTimeNow = Number.isFinite(signals.simTime) ? signals.simTime : 0;
+    const simDt = simTimeNow - this.prevHeadSimTime;
+    const velFinite =
+      Number.isFinite(player.vel.x) &&
+      Number.isFinite(player.vel.y) &&
+      Number.isFinite(player.vel.z);
+    if (!velFinite || !this.prevHeadVelValid || simDt < 0 || simDt > 0.5) {
+      this.prevHeadVelValid = velFinite;
+      this.prevHeadVelX = velFinite ? player.vel.x : 0;
+      this.prevHeadVelY = velFinite ? player.vel.y : 0;
+      this.prevHeadVelZ = velFinite ? player.vel.z : 0;
+      this.prevHeadSimTime = simTimeNow;
+      this.lastMeasuredDvLongG = 0;
+    } else if (simDt > 1e-4) {
+      const dvx = player.vel.x - this.prevHeadVelX;
+      const dvy = player.vel.y - this.prevHeadVelY;
+      const dvz = player.vel.z - this.prevHeadVelZ;
+      const dvMag = Math.hypot(dvx, dvy, dvz);
+      if (Number.isFinite(dvMag) && dvMag < 45) {
+        const dvLong = dvx * fwdX + dvy * fwdY + dvz * fwdZ;
+        const measured = dvLong / (simDt * 9.80665);
+        this.lastMeasuredDvLongG = Number.isFinite(measured) ? clamp(measured, -3.2, 3.8) : 0;
+      } else {
+        this.lastMeasuredDvLongG = 0;
+      }
+      this.prevHeadVelX = player.vel.x;
+      this.prevHeadVelY = player.vel.y;
+      this.prevHeadVelZ = player.vel.z;
+      this.prevHeadSimTime = simTimeNow;
+    }
+    const rawLocalG = player.aero.localG;
+    const safeLocalG = typeof rawLocalG === 'number' && Number.isFinite(rawLocalG) ? rawLocalG : 1;
+    const rawLongAccelG = safeLocalG * fwdY + this.lastMeasuredDvLongG;
+    if (!Number.isFinite(this.smoothLongAccelG)) this.smoothLongAccelG = 0;
+    const safeRawLongG = Number.isFinite(rawLongAccelG) ? clamp(rawLongAccelG, -4.5, 5.0) : 0;
+    this.smoothLongAccelG += (safeRawLongG - this.smoothLongAccelG) * Math.min(1, safeDt * 10);
 
-    const totalHeadYaw = clamp(this.currentGlanceYaw + this.currentHeadLookYaw, -1.35, 1.35);
-    const glanceLateralShift = -Math.sin(totalHeadYaw) * 0.032;
+    this.headInput.gLoad = player.aero.gLoad ?? 1;
+    this.headInput.longAccelG = this.smoothLongAccelG;
+    this.headInput.bankRad = bankRad;
+    this.headInput.rollCmd = player.controls.roll ?? 0;
+    this.headInput.yawCmd = player.controls.yaw ?? 0;
+    this.headInput.alphaRad = player.aero.alpha ?? 0;
+    this.headInput.betaRad = player.aero.beta ?? 0;
+    this.headInput.buffet = player.aero.buffet ?? 0;
+    this.headInput.rotorTurbulence = player.aero.rotorTurbulence ?? 0;
+    this.headInput.targetGlanceYaw = this.targetGlanceYaw;
+    this.headInput.targetHeadLookYaw = this.targetHeadLookYaw;
+    this.headInput.targetHeadLookPitch = this.targetHeadLookPitch;
+    this.headInput.dt = dt;
+    this.headInput.simTime = signals.simTime;
 
-    const targetCamX = clamp(player.controls.roll * 0.034, -0.042, 0.042) + glanceLateralShift + bufX;
-    const targetCamY = 0.06 - clamp((player.aero.gLoad - 1) * 0.0075, -0.032, 0.042) + bufY;
-    const targetRotY =
-      clamp(-player.controls.roll * 0.032 - player.controls.yaw * 0.022, -0.048, 0.048) +
-      totalHeadYaw;
-    const targetRotX = clamp(player.aero.alpha * 0.11, -0.035, 0.045) + this.currentHeadLookPitch;
-
-    const camLerp = Math.min(1, dt * 10);
-    this.camera.position.x += (targetCamX - this.camera.position.x) * camLerp;
-    this.camera.position.y += (targetCamY - this.camera.position.y) * camLerp;
-    this.camera.rotation.y += (targetRotY - this.camera.rotation.y) * Math.min(1, dt * 10);
-    this.camera.rotation.x += (targetRotX - this.camera.rotation.x) * Math.min(1, dt * 9);
+    const head = stepPilotHeadKinematics(this.headState, this.headInput);
+    this.camera.position.set(head.camX, head.camY, head.camZ);
+    this.camera.rotation.set(head.rotX, head.rotY, head.rotZ, 'YXZ');
 
     const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
     const soarFovSurge =
@@ -4476,6 +4555,10 @@ export class WorldRenderer {
 
     (this.probeGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     (this.probeGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  public getHeadLookYaw(): number {
+    return this.headState.totalHeadYaw;
   }
 
   public projectWorldToScreen(pos: { x: number; y: number; z: number }): {

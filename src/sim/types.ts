@@ -400,6 +400,7 @@ export interface SimSignals {
   overWater?: boolean;
   waterfallProximity?: number;
   waterfallPan?: number; // -1 full left ear to +1 full right ear relative to player cockpit
+  waterfallForward?: number; // -1 directly aft to +1 directly ahead relative to player cockpit (for 360° binaural head tracking)
   recentWaterSplash?: boolean; // Hydrodynamic water-skip splash event (distinct from rock scrape)
   icingFactor?: number; // 0..1 active alpine wing icing severity
   climateId?: WorldClimateId;

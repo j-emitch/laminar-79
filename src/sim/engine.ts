@@ -1679,11 +1679,14 @@ export class FluidSimEngine {
     // 7. Build SimSignals Bus for Procedural Audio, Cockpit Hands, CRT & HUD
     const p = player;
 
-    // Stereo waterfall pan (-1 full left ear .. +1 full right ear) from closest active waterfall
+    // Stereo waterfall pan (-1 full left ear .. +1 full right ear) & forward projection (-1 aft .. +1 ahead)
+    // from closest active waterfall via zero-GC inline scalar quaternion math & smooth 3D elevation attenuation
     let waterfallPan = 0;
+    let waterfallForward = 0;
     if (p && this.climate.config.waterfalls.length > 0) {
       let minDist = Infinity;
       let bestDx = 0;
+      let bestDy = 0;
       let bestDz = 0;
       let bestMistR = 90;
       for (const wf of this.climate.config.waterfalls) {
@@ -1702,17 +1705,31 @@ export class FluidSimEngine {
         if (dist < minDist) {
           minDist = dist;
           bestDx = dx;
+          bestDy = dy;
           bestDz = dz;
           bestMistR = Math.max(60, wf.mistRadius);
         }
       }
       const maxStereoRange = Math.max(420, bestMistR * 4.5);
       const rangeGain = 1 - smoothstep(maxStereoRange * 0.72, maxStereoRange, minDist);
-      const horizDist = Math.hypot(bestDx, bestDz);
-      if (rangeGain > 0.001 && horizDist > 1.0) {
-        const dirXZ = vec3(bestDx / horizDist, 0, bestDz / horizDist);
-        const rightWorld = bodyAxes(p.quat).right;
-        waterfallPan = clamp(vDot(dirXZ, rightWorld) * rangeGain, -1, 1);
+      if (rangeGain > 0.001 && Number.isFinite(minDist)) {
+        const invDist = 1 / Math.max(25, minDist);
+        const qx = p.quat.x;
+        const qy = p.quat.y;
+        const qz = p.quat.z;
+        const qw = p.quat.w;
+        const rx = 1 - 2 * (qy * qy + qz * qz);
+        const ry = 2 * (qx * qy + qw * qz);
+        const rz = 2 * (qx * qz - qw * qy);
+        const fwdX = -2 * (qx * qz + qw * qy);
+        const fwdY = 2 * (qw * qx - qy * qz);
+        const fwdZ = -(1 - 2 * (qx * qx + qy * qy));
+        waterfallPan = clamp((bestDx * rx + bestDy * ry + bestDz * rz) * invDist * rangeGain, -1, 1);
+        waterfallForward = clamp(
+          (bestDx * fwdX + bestDy * fwdY + bestDz * fwdZ) * invDist * rangeGain,
+          -1,
+          1
+        );
       }
     }
 
@@ -1769,6 +1786,7 @@ export class FluidSimEngine {
       overWater: p?.aero.overWater ?? false,
       waterfallProximity: p?.aero.waterfallProximity ?? 0,
       waterfallPan,
+      waterfallForward,
       icingFactor: p?.aero.icingFactor ?? 0,
       climateId: p?.aero.climateId ?? this.climate.config.id,
     };

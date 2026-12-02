@@ -1,3 +1,4 @@
+import { rotateBinauralPan, rotateScalarPanByHeadYaw } from '../cockpit/headKinematics';
 import { clamp } from '../sim/math';
 import type { SimSignals } from '../sim/types';
 
@@ -10,6 +11,12 @@ export interface FlightAcousticsContext {
   volcanoProximity?: number;
   /** Stereo azimuth pan (-1 port .. +1 starboard) of nearest volcanic caldera relative to cockpit */
   volcanoPan?: number;
+  /** Forward-axis projection (-1 behind .. +1 ahead) of nearest volcanic caldera for 360° head tracking */
+  volcanoForward?: number;
+  /** Forward-axis projection (-1 behind .. +1 ahead) of nearest waterfall for 360° head tracking */
+  waterfallForward?: number;
+  /** Live pilot head yaw angle (rad, + = looking left) for head-tracked binaural exterior panning */
+  headLookYaw?: number;
   /** Local upward thermal / geothermal plume velocity (m/s) */
   thermalUpdraft?: number;
   /** Orographic upward ridge lift experienced by craft (m/s) */
@@ -975,7 +982,12 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.lockOsc.frequency, lockFreq, now, 0.04);
     }
 
-    // Dynamic stereo Lamb-Oseen wake vortex phaser swoosh (cabinBus)
+    // Live pilot head-look yaw (rad, + = looking left) for true head-tracked binaural exterior panning
+    // (Rotates world/cabinBus sources across earcups while keeping sealed headsetBus 100% ear-locked!)
+    const rawHeadYaw = acousticsCtx?.headLookYaw ?? 0;
+    const safeHeadYaw = Number.isFinite(rawHeadYaw) ? clamp(rawHeadYaw, -Math.PI, Math.PI) : 0;
+
+    // Dynamic stereo Lamb-Oseen wake vortex phaser swoosh (cabinBus, head-tracked)
     if (this.wakeGain && this.wakeFilterL && this.wakeFilterR) {
       const wakeAmt = clamp(safeInWake, 0, 1);
       const wakeTarget = wakeAmt * 0.22 + safeBuffet * 0.045;
@@ -987,8 +999,10 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.wakeFilterR.frequency, phaserR, now, 0.04);
 
       const swirl = Math.sin(safeTime * 2.35) * 0.18;
-      this.safeSetTarget(this.wakePannerL?.pan, clamp(-0.68 + swirl, -0.92, -0.25), now, 0.07);
-      this.safeSetTarget(this.wakePannerR?.pan, clamp(0.68 - swirl, 0.25, 0.92), now, 0.07);
+      const wakePanL = rotateScalarPanByHeadYaw(clamp(-0.68 + swirl, -0.92, -0.25), safeHeadYaw, 1, 0.92);
+      const wakePanR = rotateScalarPanByHeadYaw(clamp(0.68 - swirl, 0.25, 0.92), safeHeadYaw, 1, 0.92);
+      this.safeSetTarget(this.wakePannerL?.pan, wakePanL, now, 0.06);
+      this.safeSetTarget(this.wakePannerR?.pan, wakePanR, now, 0.06);
     }
 
     if (this.buffetGain && this.buffetFilter) {
@@ -1045,8 +1059,10 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.ridgeHowlToneGain.gain, whistleVol, now, 0.06);
 
       const gustPan = Math.sin(safeTime * 1.35) * 0.22;
-      this.safeSetTarget(this.ridgeHowlPannerL?.pan, clamp(-0.72 + gustPan, -0.92, -0.25), now, 0.08);
-      this.safeSetTarget(this.ridgeHowlPannerR?.pan, clamp(0.72 - gustPan, 0.25, 0.92), now, 0.08);
+      const howlPanL = rotateScalarPanByHeadYaw(clamp(-0.72 + gustPan, -0.92, -0.25), safeHeadYaw, 1, 0.92);
+      const howlPanR = rotateScalarPanByHeadYaw(clamp(0.72 - gustPan, 0.25, 0.92), safeHeadYaw, 1, 0.92);
+      this.safeSetTarget(this.ridgeHowlPannerL?.pan, howlPanL, now, 0.06);
+      this.safeSetTarget(this.ridgeHowlPannerR?.pan, howlPanR, now, 0.06);
     }
 
     // Deep Sub-Bass Geothermal Caldera Rumble (volcano_vent proximity / strong geothermal updraft -> cabinBus)
@@ -1056,7 +1072,12 @@ export class DiscoSynthAudio {
     const safeThermalNorm = Number.isFinite(rawThermalUp) ? clamp(Math.max(0, rawThermalUp - 1.2) / 14, 0, 0.78) : 0;
     const geothermalAmt = clamp(Math.max(safeVolcanoProx, safeThermalNorm), 0, 1);
     const rawVolcanoPan = acousticsCtx?.volcanoPan ?? signals.volcanoPan ?? 0;
-    const safeVolcanoPan = Number.isFinite(rawVolcanoPan) ? clamp(rawVolcanoPan, -0.88, 0.88) : 0;
+    const safeVolcanoBodyPan = Number.isFinite(rawVolcanoPan) ? clamp(rawVolcanoPan, -1, 1) : 0;
+    const rawVolcanoFwd = acousticsCtx?.volcanoForward;
+    const safeVolcanoPan =
+      typeof rawVolcanoFwd === 'number' && Number.isFinite(rawVolcanoFwd)
+        ? rotateBinauralPan(safeVolcanoBodyPan, rawVolcanoFwd, safeHeadYaw, 0.9)
+        : rotateScalarPanByHeadYaw(safeVolcanoBodyPan, safeHeadYaw, 1, 0.9);
 
     if (this.calderaGain && this.calderaSubFilter && this.calderaBoilFilter && this.calderaSubOsc) {
       if (geothermalAmt > 0.015) {
@@ -1202,8 +1223,10 @@ export class DiscoSynthAudio {
 
       const betaBias = clamp(safeBeta * 0.75, -0.22, 0.22);
       const gentleSpread = Math.sin(safeTime * 0.85) * 0.08;
-      this.safeSetTarget(this.windSheenPannerL?.pan, clamp(-0.62 + betaBias + gentleSpread, -0.9, -0.22), now, 0.08);
-      this.safeSetTarget(this.windSheenPannerR?.pan, clamp(0.62 + betaBias - gentleSpread, 0.22, 0.9), now, 0.08);
+      const windPanL = rotateScalarPanByHeadYaw(clamp(-0.62 + betaBias + gentleSpread, -0.9, -0.22), safeHeadYaw, 1, 0.92);
+      const windPanR = rotateScalarPanByHeadYaw(clamp(0.62 + betaBias - gentleSpread, 0.22, 0.9), safeHeadYaw, 1, 0.92);
+      this.safeSetTarget(this.windSheenPannerL?.pan, windPanL, now, 0.06);
+      this.safeSetTarget(this.windSheenPannerR?.pan, windPanR, now, 0.06);
     }
 
     // (b) Authentic Subtle Twin-Harmonic Turbine Spool Whine (340–980 Hz, silky volume <= 0.045)
@@ -1224,10 +1247,15 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.turbineGain.gain, turbVol, now, rawThr > 0.03 ? 0.08 : 0.16);
     }
 
-    // (c) True Stereo Spatialized Thundering Waterfall Rush (tracks signals.waterfallPan in [-1, +1]!)
+    // (c) True Stereo Spatialized Thundering Waterfall Rush (tracks paired signals.waterfallPan/Forward + pilot head yaw!)
     const safeWaterfall = Number.isFinite(signals.waterfallProximity)
       ? clamp(signals.waterfallProximity!, 0, 1)
       : 0;
+    const rawWfFwd = acousticsCtx?.waterfallForward ?? signals.waterfallForward;
+    const trackedWfPan =
+      typeof rawWfFwd === 'number' && Number.isFinite(rawWfFwd)
+        ? rotateBinauralPan(safeWaterfallPan, rawWfFwd, safeHeadYaw, 0.9)
+        : rotateScalarPanByHeadYaw(safeWaterfallPan, safeHeadYaw, 1, 0.9);
     if (this.waterfallGain && this.waterfallLowFilter && this.waterfallMidFilter) {
       const wfGain =
         safeWaterfall > 0.015 ? clamp(Math.pow(safeWaterfall, 1.1) * 0.25, 0.0001, 0.26) : 0.0001;
@@ -1236,7 +1264,7 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.waterfallGain.gain, wfGain, now, 0.065);
       this.safeSetTarget(this.waterfallLowFilter.frequency, wfLowFreq, now, 0.06);
       this.safeSetTarget(this.waterfallMidFilter.frequency, wfMidFreq, now, 0.06);
-      this.safeSetTarget(this.waterfallPanner?.pan, safeWaterfallPan, now, 0.055);
+      this.safeSetTarget(this.waterfallPanner?.pan, trackedWfPan, now, 0.055);
     }
 
     // (d) Ocean Surf Shimmer (overWater && agl < 65) / Desert Canyon Sand Hiss (dustOnGlass > 0.25)
@@ -1262,7 +1290,8 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.biomeTexGain.gain, texGain, now, 0.07);
       this.safeSetTarget(this.biomeTexFilter.frequency, texFreq, now, 0.06);
       this.safeSetTarget(this.biomeTexFilter.Q, texQ, now, 0.06);
-      this.safeSetTarget(this.biomeTexPanner?.pan, Math.sin(safeTime * 0.62) * 0.26, now, 0.12);
+      const biomePan = rotateScalarPanByHeadYaw(Math.sin(safeTime * 0.62) * 0.26, safeHeadYaw, 1, 0.88);
+      this.safeSetTarget(this.biomeTexPanner?.pan, biomePan, now, 0.08);
     }
 
     // (e) Stereo Canopy Dome Rain, Waterfall Mist & Ocean Sea-Spray Droplet Patter ([-0.85, +0.85] -> cabinBus)
@@ -1276,7 +1305,7 @@ export class DiscoSynthAudio {
       if (Math.random() < dropProb) {
         this.lastDropletTime = now;
         const mistDominated = safeMist * 0.85 >= Math.max(safeRain, safeSpray) && safeWaterfall > 0.15;
-        const panBias = mistDominated ? safeWaterfallPan * 0.35 : 0;
+        const panBias = mistDominated ? trackedWfPan * 0.35 : 0;
         this.triggerCanopyDropletPatter(now, canopyWetness, speedFactor, panBias, safeSpray > safeRain);
       }
     }
