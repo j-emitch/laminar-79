@@ -1,0 +1,5970 @@
+import * as THREE from 'three';
+import { clamp, smoothstep } from '../sim/math';
+import type { TerrainField } from '../sim/terrain';
+import type { ClimateConfig, ScenicLandmarkDef } from '../sim/types';
+import { NOISE_GLSL, SKY_SCATTER_GLSL } from './environmentBuilders';
+
+export interface ScenicLandmarksHandle {
+  group: THREE.Group;
+  update(simTime: number, playerPos: THREE.Vector3): void;
+  setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
+}
+
+// ============================================================================
+// Shared Helpers: Deterministic Math, World Transforms & Atmospheric Config
+// ============================================================================
+
+function resolveHazeDensity(climate: ClimateConfig): number {
+  if (typeof climate.hazeDensity === 'number' && Number.isFinite(climate.hazeDensity) && climate.hazeDensity > 0) {
+    return climate.hazeDensity;
+  }
+  return 0.00018 + climate.baseHumidity * 0.0001 + climate.dustIntensity * 0.00014;
+}
+
+function makeRng(seed: number): () => number {
+  let state = (seed >>> 0) || 19790711;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+function hashStringSeed(id: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function hash3(x: number, y: number, z: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function valueNoise3D(x: number, y: number, z: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const uz = fz * fz * (3 - 2 * fz);
+
+  const n000 = hash3(ix, iy, iz);
+  const n100 = hash3(ix + 1, iy, iz);
+  const n010 = hash3(ix, iy + 1, iz);
+  const n110 = hash3(ix + 1, iy + 1, iz);
+  const n001 = hash3(ix, iy, iz + 1);
+  const n101 = hash3(ix + 1, iy, iz + 1);
+  const n011 = hash3(ix, iy + 1, iz + 1);
+  const n111 = hash3(ix + 1, iy + 1, iz + 1);
+
+  const nx00 = n000 + (n100 - n000) * ux;
+  const nx10 = n010 + (n110 - n010) * ux;
+  const nx01 = n001 + (n101 - n001) * ux;
+  const nx11 = n011 + (n111 - n011) * ux;
+  const nxy0 = nx00 + (nx10 - nx00) * uy;
+  const nxy1 = nx01 + (nx11 - nx01) * uy;
+  return nxy0 + (nxy1 - nxy0) * uz;
+}
+
+function fbm3D(x: number, y: number, z: number): number {
+  let v = 0.56 * valueNoise3D(x, y, z);
+  v += 0.29 * valueNoise3D(x * 2.04 + 13.7, y * 2.04 + 7.1, z * 2.04 + 19.3);
+  v += 0.15 * valueNoise3D(x * 4.11 + 29.2, y * 4.11 + 17.5, z * 4.11 + 5.8);
+  return v;
+}
+
+function ridged3D(x: number, y: number, z: number): number {
+  return 1.0 - Math.abs(valueNoise3D(x, y, z) * 2.0 - 1.0);
+}
+
+/**
+ * Transform local landmark coordinates (lx, lz) with rotation.y = lm.yaw into world XZ.
+ * Matches Three.js Object3D rotation.y convention:
+ *   wx = cx + lx * cos(yaw) + lz * sin(yaw)
+ *   wz = cz - lx * sin(yaw) + lz * cos(yaw)
+ */
+function localToWorldXZ(
+  lm: ScenicLandmarkDef,
+  lx: number,
+  lz: number
+): { wx: number; wz: number } {
+  const cy = Math.cos(lm.yaw);
+  const sy = Math.sin(lm.yaw);
+  return {
+    wx: lm.pos.x + lx * cy + lz * sy,
+    wz: lm.pos.z - lx * sy + lz * cy,
+  };
+}
+
+/**
+ * Sample minimum ground elevation in a multi-ring disk around a local footprint offset so buried
+ * footings NEVER float above sloped terrain, dunes, cliffs, or deep coral seabeds.
+ */
+function sampleMinLocalGroundY(
+  terrain: TerrainField,
+  lm: ScenicLandmarkDef,
+  lx: number,
+  lz: number,
+  footprintRadius: number
+): number {
+  const center = localToWorldXZ(lm, lx, lz);
+  let minY = terrain.heightAt(center.wx, center.wz);
+  const innerRings = 8;
+  for (let i = 0; i < innerRings; i++) {
+    const a = (i / innerRings) * Math.PI * 2;
+    const p = localToWorldXZ(
+      lm,
+      lx + Math.cos(a) * footprintRadius * 0.72,
+      lz + Math.sin(a) * footprintRadius * 0.72
+    );
+    const h = terrain.heightAt(p.wx, p.wz);
+    if (h < minY) minY = h;
+  }
+  const outerRings = 16;
+  for (let i = 0; i < outerRings; i++) {
+    const a = (i / outerRings) * Math.PI * 2;
+    const p = localToWorldXZ(
+      lm,
+      lx + Math.cos(a) * footprintRadius * 1.15,
+      lz + Math.sin(a) * footprintRadius * 1.15
+    );
+    const h = terrain.heightAt(p.wx, p.wz);
+    if (h < minY) minY = h;
+  }
+  return minY - lm.pos.y;
+}
+
+function createFallbackWhiteShadowTexture(): THREE.DataTexture {
+  const data = new Uint8Array([255, 255, 255, 255]);
+  const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+interface SharedEnvUniforms {
+  sunDir: THREE.Vector3;
+  sunColor: THREE.Color;
+  skyZenith: THREE.Color;
+  skyHorizon: THREE.Color;
+  hazeColor: THREE.Color;
+  hazeDensity: number;
+  valleyBaseY: number;
+  groundBounce: THREE.Color;
+  dustFactor: number;
+  humidity: number;
+  cloudDensity: number;
+  cloudBaseY: number;
+  waterLevel: number;
+  fallbackShadowTex: THREE.DataTexture;
+}
+
+function createSharedEnvUniforms(
+  climate: ClimateConfig,
+  terrain: TerrainField,
+  disposables: Array<{ dispose(): void }>
+): SharedEnvUniforms {
+  const waterLevel = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const fallbackShadowTex = createFallbackWhiteShadowTexture();
+  disposables.push(fallbackShadowTex);
+  return {
+    sunDir: new THREE.Vector3(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z).normalize(),
+    sunColor: new THREE.Color(climate.sunColorHex),
+    skyZenith: new THREE.Color(climate.skyZenithHex),
+    skyHorizon: new THREE.Color(climate.skyHorizonHex),
+    hazeColor: new THREE.Color(climate.hazeColorHex),
+    hazeDensity: resolveHazeDensity(climate),
+    valleyBaseY: waterLevel > -900 ? waterLevel : terrain.config.baseAltitude,
+    groundBounce: new THREE.Color(climate.groundBounceHex),
+    dustFactor: climate.dustIntensity,
+    humidity: climate.baseHumidity,
+    cloudDensity: climate.cloudDensity,
+    cloudBaseY: climate.cloudBaseY,
+    waterLevel,
+    fallbackShadowTex,
+  };
+}
+
+/**
+ * Shared 3x3 PCF Real-Time Sun Shadow Sampler with smooth frustum-edge fade (0.85..1.0).
+ * Unpacks Three.js RGBADepthPacking shadow map texels cleanly without reserved GLSL ES words.
+ */
+const SUN_SHADOW_PCF_GLSL = /* glsl */ `
+uniform sampler2D uSunShadowMap;
+uniform mat4 uSunShadowMatrix;
+uniform float uHasSunShadow;
+
+float unpackSunShadowDepth(const in vec4 rgba) {
+  const float UnpackDownscale = 255.0 / 256.0;
+  const vec4 PackFactors = vec4(1.0, 256.0, 256.0 * 256.0, 256.0 * 256.0 * 256.0);
+  const vec4 UnpackFactors4 = vec4(UnpackDownscale / PackFactors.rgb, 1.0 / PackFactors.a);
+  return dot(rgba, UnpackFactors4);
+}
+
+float evalRealSunShadowPCF(vec3 worldPos, vec3 worldNorm, vec3 sunDir) {
+  if (uHasSunShadow < 0.5) return 1.0;
+  float cosTheta = clamp(dot(worldNorm, sunDir), 0.0, 1.0);
+  vec3 biasedPos = worldPos + worldNorm * mix(1.05, 0.32, cosTheta);
+  vec4 sc4 = uSunShadowMatrix * vec4(biasedPos, 1.0);
+  vec3 sc = sc4.xyz / max(sc4.w, 0.0001);
+  vec2 ndcAbs = abs(sc.xy * 2.0 - 1.0);
+  float maxEdge = max(ndcAbs.x, max(ndcAbs.y, abs(sc.z * 2.0 - 1.0)));
+  if (maxEdge >= 0.995) return 1.0;
+  float edgeFade = smoothstep(0.85, 0.99, maxEdge);
+  float depthBias = mix(0.0018, 0.00045, cosTheta);
+  float refDepth = sc.z - depthBias;
+  float texel = 1.0 / 2048.0;
+  float litSum = 0.0;
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      vec2 uvOff = sc.xy + vec2(float(dx), float(dy)) * texel;
+      float mapDepth = unpackSunShadowDepth(texture2D(uSunShadowMap, uvOff));
+      litSum += (refDepth <= mapDepth) ? 1.0 : 0.0;
+    }
+  }
+  float pcf = litSum / 9.0;
+  return mix(pcf, 1.0, edgeFade);
+}
+`;
+
+// ============================================================================
+// 1. Museum-Grade Triplanar Geological Landmark PBR Shader
+//    Styles: 0 = ice_arch | 1 = karst_bridge | 2 = sea_arch
+//            3 = desert_arch | 4 = volcano_vent
+// ============================================================================
+
+function createGeologicalLandmarkMaterial(
+  styleId: number,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  shadowUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.ShaderMaterial {
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uStyle: { value: styleId },
+    uWaterLevel: { value: env.waterLevel },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
+    uCloudDensity: { value: env.cloudDensity },
+    uCloudBaseY: { value: env.cloudBaseY },
+    uSunShadowMap: { value: env.fallbackShadowTex },
+    uSunShadowMatrix: { value: new THREE.Matrix4() },
+    uHasSunShadow: { value: 0.0 },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute float aPart;
+      attribute float aArchT;
+      attribute float aRockAO;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vPart;
+      varying float vArchT;
+      varying float vRockAO;
+
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vPart = aPart;
+        vArchT = aArchT;
+        vRockAO = aRockAO;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uStyle;
+      uniform float uWaterLevel;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+      uniform float uCloudDensity;
+      uniform float uCloudBaseY;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vPart;
+      varying float vArchT;
+      varying float vRockAO;
+
+      ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${SUN_SHADOW_PCF_GLSL}
+
+      float triFbm(vec3 wp, vec3 tw, float sc) {
+        return
+          fbm2Fast(wp.xy * sc) * tw.z +
+          fbm2Fast(wp.zy * sc) * tw.x +
+          fbm2Fast(wp.xz * sc) * tw.y;
+      }
+
+      float triCrag(vec3 wp, vec3 tw, float sc) {
+        float cXY = ridgedNoise2(wp.xy * sc + vec2(0.0, wp.z * sc * 0.32));
+        float cZY = ridgedNoise2(wp.zy * sc + vec2(wp.x * sc * 0.32, 0.0));
+        float cXZ = ridgedNoise2(wp.xz * sc);
+        return cXY * tw.z + cZY * tw.x + cXZ * tw.y;
+      }
+
+      // 2D Hexagonal columnar basalt cleavage lattice:
+      // returns vec4(jointCrack, cellHash, facetGradX, facetGradZ)
+      vec4 evalHexBasalt(vec2 p) {
+        vec2 sc = vec2(1.0, 1.7320508);
+        vec2 mid = sc * 0.5;
+        vec2 cellA = mod(p, sc) - mid;
+        vec2 cellB = mod(p - mid, sc) - mid;
+        vec2 gv = dot(cellA, cellA) < dot(cellB, cellB) ? cellA : cellB;
+        vec2 cellCenter = p - gv;
+        vec2 ag = abs(gv);
+        float dHoriz = ag.x;
+        float dDiag = dot(ag, normalize(sc));
+        float hexEdge = max(dHoriz, dDiag);
+        float joint = smoothstep(0.415, 0.495, hexEdge);
+        float cid = hash12(floor(cellCenter * 2.0 + 0.5));
+        vec2 fDir = dHoriz > dDiag
+          ? vec2(gv.x >= 0.0 ? 1.0 : -1.0, 0.0)
+          : vec2(gv.x >= 0.0 ? 0.5 : -0.5, gv.y >= 0.0 ? 0.8660254 : -0.8660254);
+        float bevel = smoothstep(0.30, 0.49, hexEdge);
+        return vec4(joint, cid, fDir.x * bevel, fDir.y * bevel);
+      }
+
+      // Fragment-space micro-relief normal perturbation via dFdx/dFdy height derivatives
+      vec3 perturbNormalDeriv(vec3 worldPos, vec3 surfN, float heightVal, float strength) {
+        vec3 dPdx = dFdx(worldPos);
+        vec3 dPdy = dFdy(worldPos);
+        vec3 r1 = cross(dPdy, surfN);
+        vec3 r2 = cross(surfN, dPdx);
+        float det = dot(dPdx, r1);
+        if (abs(det) < 1e-6) return surfN;
+        float dHdx = dFdx(heightVal);
+        float dHdy = dFdy(heightVal);
+        vec3 surfGrad = (r1 * dHdx + r2 * dHdy) / det;
+        float gradLen = length(surfGrad);
+        if (gradLen > 2.2) surfGrad *= 2.2 / gradLen;
+        return normalize(surfN - surfGrad * strength);
+      }
+
+      void main() {
+        vec3 smoothN = normalize(vWorldNormal);
+        vec3 dPdx = dFdx(vWorldPos);
+        vec3 dPdy = dFdy(vWorldPos);
+        vec3 rawFace = cross(dPdx, dPdy);
+        float rawFaceLen = length(rawFace);
+        vec3 faceN = rawFaceLen > 1e-6 ? (rawFace / rawFaceLen) : smoothN;
+        if (dot(faceN, smoothN) < 0.0) faceN = -faceN;
+
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 viewDir = -V;
+
+        // Blend sculpted angular triangle facets into base normal so natural arches read as chiseled rock/ice
+        float facetFade = 1.0 - smoothstep(420.0, 1550.0, distToCam) * 0.42;
+        float facetMix = uStyle < 0.5
+          ? 0.40
+          : (uStyle < 1.5 ? 0.22 : (uStyle < 2.5 ? 0.62 : (uStyle < 3.5 ? 0.44 : 0.34)));
+        vec3 baseN = normalize(mix(smoothN, faceN, facetMix * facetFade));
+
+        vec3 triW = pow(abs(baseN), vec3(4.0));
+        triW /= max(triW.x + triW.y + triW.z, 0.0001);
+
+        float broadN = fbm2Fast(vWorldPos.xz * 0.012);
+        vec3 warpPos = vWorldPos + vec3((broadN - 0.5) * 14.0, (broadN - 0.5) * 8.0, (broadN - 0.5) * 14.0);
+        float triBase = triFbm(warpPos, triW, 0.042);
+        float triFracture = triCrag(warpPos * vec3(1.0, 0.62, 1.0), triW, 0.095);
+        float triFine = triCrag(vWorldPos, triW, 0.24);
+        float crevice = smoothstep(0.62, 0.94, triFracture);
+        float aboveWater = uWaterLevel > -500.0 ? (vWorldPos.y - uWaterLevel) : 999.0;
+
+        vec3 albedo = vec3(0.4);
+        float roughness = 0.82;
+        float specStrength = 0.14;
+        float sssWeight = 0.0;
+        vec3 sssTint = vec3(0.0);
+        vec3 extraGlow = vec3(0.0);
+        vec3 waterBounceLight = vec3(0.0);
+        float fresnelBoost = 0.06;
+        float derivHeight = triFine * 0.55 + triFracture * 0.45;
+        float derivStrength = 0.18;
+        vec3 extraNormalBias = vec3(0.0);
+
+        if (uStyle < 0.5) {
+          // ---- Style 0: ICE ARCH (Fractured Alpine Granite Abutments + Faceted Glacial Blue-White Ice + Crisp Snow Shelves) ----
+          float granJoint = ridgedNoise2(vec2((vWorldPos.x - vWorldPos.z) * 0.115, vWorldPos.y * 0.042 + broadN * 1.4));
+          float granStrata = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.055, vWorldPos.y * 0.22));
+          float sharpCrack = smoothstep(0.64, 0.94, max(granJoint, triFracture));
+          vec3 granDark = vec3(0.11, 0.135, 0.18);
+          vec3 granMid = vec3(0.32, 0.345, 0.385);
+          vec3 granLight = vec3(0.55, 0.565, 0.585);
+          vec3 granCol = mix(granDark, granMid, clamp(triBase * 0.62 + granStrata * 0.38, 0.0, 1.0));
+          granCol = mix(granCol, granLight, smoothstep(0.44, 0.86, triFine) * 0.56);
+          granCol *= 1.0 - sharpCrack * 0.44;
+
+          // Faceted blue-white glacial ice keystone with crisp crystalline cleavage planes
+          float iceBlend = clamp(smoothstep(0.16, 0.74, vPart + (triBase - 0.5) * 0.24), 0.0, 1.0);
+          float iceCleavage = ridgedNoise2(vec2(vWorldPos.x * 0.145 + vWorldPos.y * 0.095, vWorldPos.z * 0.145 - vWorldPos.y * 0.085));
+          float iceVein = ridgedNoise2(vWorldPos.xy * 0.095 + vec2(vWorldPos.z * 0.065));
+          vec3 iceDeep = vec3(0.16, 0.49, 0.82);
+          vec3 iceBright = vec3(0.80, 0.93, 0.99);
+          vec3 iceCol = mix(iceDeep, iceBright, clamp(0.34 + 0.42 * iceCleavage + 0.28 * triFine + 0.18 * iceVein, 0.0, 1.0));
+          iceCol *= 1.0 - smoothstep(0.74, 0.96, iceVein) * 0.26;
+          albedo = mix(granCol, iceCol, iceBlend);
+
+          // Crisp slope-driven alpine snow ledges anchored to flat granite/ice shelves
+          float ledgeUp = max(baseN.y, faceN.y * 0.96);
+          float topSnow = smoothstep(0.46, 0.78, ledgeUp + (triBase - 0.5) * 0.18) * smoothstep(-0.18, 0.42, vRockAO);
+          vec3 snowCol = mix(vec3(0.76, 0.86, 0.96), vec3(0.95, 0.98, 1.0), 0.48 + 0.44 * triFine);
+          albedo = mix(albedo, snowCol, topSnow * 0.88);
+
+          roughness = mix(0.82, 0.13, iceBlend * (1.0 - topSnow * 0.72));
+          specStrength = mix(0.12, 0.82, iceBlend * (1.0 - topSnow * 0.58));
+          sssWeight = iceBlend * 0.52;
+          sssTint = vec3(0.16, 0.62, 0.95);
+          fresnelBoost = mix(0.07, 0.38, iceBlend);
+          derivHeight = mix(granJoint * 0.55 + granStrata * 0.45, iceCleavage * 0.62 + iceVein * 0.38, iceBlend);
+          derivStrength = mix(0.28, 0.22, topSnow);
+        } else if (uStyle < 1.5) {
+          // ---- Style 1: KARST BRIDGE (Zhangjiajie Limestone Arch + Emerald Moss Crown + Wet Rock Seepage) ----
+          float vertStreak = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.075, vWorldPos.y * 0.022));
+          float strata = triFbm(vec3(warpPos.x * 0.26, warpPos.y * 1.45, warpPos.z * 0.26), triW, 0.055);
+          vec3 limeDark = vec3(0.14, 0.16, 0.155);
+          vec3 limeMid = vec3(0.36, 0.38, 0.35);
+          vec3 limePale = vec3(0.56, 0.55, 0.48);
+          vec3 karstRock = mix(limeDark, limeMid, clamp(triBase * 0.58 + strata * 0.42, 0.0, 1.0));
+          karstRock = mix(karstRock, limePale, smoothstep(0.54, 0.88, triFine) * 0.38);
+          karstRock *= 1.0 - crevice * 0.42;
+
+          // Dark wet tropical seepage streaks weeping down limestone faces & underside soffit
+          float wetSeep = smoothstep(0.46, 0.84, vertStreak) * (0.45 + 0.55 * smoothstep(0.35, -0.35, baseN.y));
+          karstRock *= mix(1.0, 0.54, wetSeep * 0.75);
+
+          // Velvety emerald jungle moss blanketing upper bridge crown & cliff ledges
+          float mossMask = smoothstep(0.28, 0.68, baseN.y + (triBase - 0.48) * 0.32 + vPart * 0.25);
+          vec3 mossDeep = vec3(0.045, 0.165, 0.055);
+          vec3 mossSun = vec3(0.135, 0.32, 0.088);
+          vec3 mossCol = mix(mossDeep, mossSun, clamp(triFine * 0.6 + broadN * 0.4, 0.0, 1.0));
+
+          albedo = mix(karstRock, mossCol, mossMask * 0.92);
+          roughness = mix(mix(0.76, 0.22, wetSeep), 0.88, mossMask);
+          specStrength = mix(mix(0.12, 0.52, wetSeep), 0.05, mossMask);
+          fresnelBoost = mix(0.06, 0.24, wetSeep * (1.0 - mossMask));
+          derivHeight = strata * 0.55 + triFine * 0.45;
+          derivStrength = mix(0.22, 0.08, mossMask);
+        } else if (uStyle < 2.5) {
+          // ---- Style 2: SEA ARCH (Hexagonal Columnar Volcanic Basalt + +8m Glossy Wet Tidal Spray + Lagoon Bounce + Lichen) ----
+          vec2 hexCoord = vWorldPos.xz * 0.34 + vec2((broadN - 0.5) * 0.55, (0.5 - broadN) * 0.48);
+          vec4 hexData = evalHexBasalt(hexCoord);
+          float hexJoint = hexData.x;
+          float colTone = hexData.y;
+          // Horizontal stepped basalt cooling joints staggered per hexagonal column!
+          float coolPhase = fract(vWorldPos.y * 0.23 + colTone * 3.9 + broadN * 0.65);
+          float coolJoint = smoothstep(0.435, 0.50, abs(coolPhase - 0.5));
+          float sideMask = clamp(1.0 - abs(baseN.y) * 0.78, 0.22, 1.0);
+          float basaltCols = triCrag(vec3(vWorldPos.x * 1.65, vWorldPos.y * 0.18, vWorldPos.z * 1.65), triW, 0.16);
+          float rockChip = triCrag(vWorldPos * 1.45, triW, 0.34);
+
+          vec3 bObsidian = vec3(0.038, 0.044, 0.058);
+          vec3 bMid = vec3(0.125, 0.138, 0.156);
+          vec3 bHighlight = vec3(0.265, 0.262, 0.254);
+          vec3 bIronRust = vec3(0.24, 0.185, 0.135);
+
+          vec3 basalt = mix(bObsidian, bMid, clamp(triBase * 0.55 + colTone * 0.30 + basaltCols * 0.15, 0.0, 1.0));
+          basalt = mix(basalt, bHighlight, smoothstep(0.50, 0.88, basaltCols * 0.62 + rockChip * 0.38) * 0.52);
+          // Subtle oxidized volcanic iron staining on high windward crags
+          float ironMask = smoothstep(14.0, 48.0, aboveWater) * smoothstep(0.52, 0.86, triBase) * (1.0 - hexJoint);
+          basalt = mix(basalt, bIronRust, ironMask * 0.26);
+          // Deep crisp hexagonal cleavage cracks & stepped horizontal cooling breaks
+          basalt *= 1.0 - crevice * 0.46;
+          basalt *= 1.0 - hexJoint * sideMask * 0.58;
+          basalt *= 1.0 - coolJoint * 0.44;
+          // Per-column volcanic mineral albedo contrast
+          basalt *= 0.84 + 0.32 * colTone;
+
+          // Wind-sculpted high-crown coastal volcanic lichen flecks (golden-olive lichen + dark cliff moss on upper steps)
+          float windLichenN = ridgedNoise2(vec2(vWorldPos.x * 0.19 + vWorldPos.z * 0.08, vWorldPos.z * 0.26));
+          float crownUp = smoothstep(0.42, 0.78, max(baseN.y, faceN.y * 0.94));
+          float crownAlt = smoothstep(22.0, 46.0, aboveWater);
+          float lichenFleck = crownAlt * crownUp * smoothstep(0.42, 0.78, windLichenN * 0.65 + triFine * 0.35);
+          vec3 lichenGold = vec3(0.34, 0.36, 0.14);
+          vec3 cliffMoss = vec3(0.085, 0.195, 0.082);
+          vec3 crownBio = mix(cliffMoss, lichenGold, smoothstep(0.38, 0.78, rockChip));
+          basalt = mix(basalt, crownBio, lichenFleck * 0.68);
+
+          // Rich dark glossy wet tidal spray zone (0..+8.5m above ocean) + animated rising wave-splash wet line!
+          float surgeWave =
+            sin(uTime * 2.1 + vWorldPos.x * 0.14 + vWorldPos.z * 0.12) * 0.85 +
+            cos(uTime * 1.35 - vWorldPos.x * 0.09 + vWorldPos.z * 0.17) * 0.48 +
+            (triFine - 0.45) * 1.85;
+          float tideH = aboveWater - surgeWave;
+          float wetBand = smoothstep(8.6, 1.8, tideH) * smoothstep(-10.0, -1.2, tideH);
+          float drenchCore = smoothstep(4.8, 0.3, tideH) * smoothstep(-10.0, -0.8, tideH);
+          float sprayBand = clamp(max(wetBand, drenchCore), 0.0, 1.0);
+          // Subtle pale barnacle & sea-salt mineral line right above surge (+1.5..+4.4m)
+          float saltRim = smoothstep(4.4, 1.7, tideH) * smoothstep(0.6, 1.6, tideH) * smoothstep(0.50, 0.84, rockChip);
+          basalt = mix(basalt, vec3(0.30, 0.32, 0.31), saltRim * 0.18);
+          // Deep glossy obsidian-wet darkening across tidal spray band (0..+8.5m)
+          basalt *= mix(1.0, 0.24, clamp(wetBand * 0.86 + drenchCore * 0.14, 0.0, 1.0));
+          basalt = mix(basalt, basalt * vec3(0.84, 0.96, 1.08), wetBand * 0.56);
+
+          // Crisp lacy white sea-foam splash line clinging to basalt rock crevices & rising with surf surge!
+          float foamLaceA = ridgedNoise2(vWorldPos.xz * 0.36 + vec2(uTime * 0.36, -uTime * 0.28));
+          float foamLaceB = vnoise2(vWorldPos.xz * 1.05 - vec2(uTime * 0.48, uTime * 0.24));
+          float splashCrest = smoothstep(3.15, 0.05, abs(tideH - 0.72));
+          float waterContact = smoothstep(1.35, -0.25, tideH) * smoothstep(-2.4, -0.35, tideH);
+          float foamDrive = foamLaceA * 0.58 + foamLaceB * 0.42 + hexJoint * 0.22 + waterContact * 0.52;
+          float splashLine = clamp(
+            max(splashCrest * smoothstep(0.28, 0.72, foamDrive), waterContact * smoothstep(0.18, 0.58, foamDrive) * 0.92),
+            0.0,
+            1.0
+          );
+          vec3 seaFoamCol = vec3(0.88, 0.97, 0.99);
+          albedo = mix(basalt, seaFoamCol, splashLine * 0.90);
+
+          // Turquoise coral-lagoon upward caustic bounce light kissing wet tidal basalt & overhanging sea-cave soffit!
+          float causticShim = 0.74 + 0.26 * sin(vWorldPos.x * 0.38 + uTime * 1.9) * cos(vWorldPos.z * 0.38 - uTime * 1.6);
+          float soffitUpMask = smoothstep(0.38, -0.58, baseN.y);
+          float lagoonBounce = smoothstep(26.0, 0.0, max(aboveWater, 0.0)) * (0.34 + 0.66 * soffitUpMask);
+          float sprayBounce = sprayBand * (0.52 + 0.48 * (1.0 - abs(baseN.y)));
+          waterBounceLight = vec3(0.055, 0.44, 0.52) * max(lagoonBounce * 0.92, sprayBounce * 0.76) * causticShim;
+
+          roughness = mix(0.86, 0.075, sprayBand * 0.96 * (1.0 - splashLine * 0.86));
+          specStrength = mix(0.14, 0.96, sprayBand * (1.0 - splashLine * 0.82));
+          fresnelBoost = mix(0.08, 0.60, sprayBand * (1.0 - splashLine * 0.72));
+          derivHeight = basaltCols * 0.42 + rockChip * 0.34 - hexJoint * 0.52 * sideMask - coolJoint * 0.38;
+          derivStrength = 0.34 * (1.0 - splashLine * 0.55);
+          extraNormalBias = vec3(hexData.z * sideMask * 0.55, (coolPhase - 0.5) * coolJoint * 0.45, hexData.w * sideMask * 0.55);
+        } else if (uStyle < 3.5) {
+          // ---- Style 3: DESERT ARCH (Sharply Stratified Navajo Terracotta Sandstone + Wind-Sculpted Sedimentary Ledges) ----
+          vec3 strataP = vec3(warpPos.x * 0.14, warpPos.y * 2.85 + broadN * 4.2, warpPos.z * 0.14);
+          float bandA = triFbm(strataP, triW, 0.062);
+          float bandB = triCrag(vec3(warpPos.x * 0.24, warpPos.y * 2.15, warpPos.z * 0.24), triW, 0.105);
+          // Crisp horizontal sedimentary rock-bed step lines
+          float bedPhase = fract(warpPos.y * 0.36 + broadN * 1.45);
+          float bedJoint = smoothstep(0.41, 0.495, abs(bedPhase - 0.5));
+          float vertJoint = smoothstep(0.68, 0.95, ridgedNoise2(vec2((vWorldPos.x - vWorldPos.z) * 0.11, vWorldPos.y * 0.032)));
+          float varnish = smoothstep(0.58, 0.88, ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.085, vWorldPos.y * 0.025)));
+
+          vec3 redDeep = vec3(0.37, 0.125, 0.064);
+          vec3 terraMid = vec3(0.70, 0.295, 0.138);
+          vec3 navajoBuff = vec3(0.85, 0.56, 0.31);
+          vec3 sandCol = mix(redDeep, terraMid, smoothstep(0.16, 0.78, bandA));
+          sandCol = mix(sandCol, navajoBuff, smoothstep(0.44, 0.84, bandB * 0.65 + triFine * 0.35) * 0.68);
+          sandCol *= 1.0 - crevice * 0.44;
+          sandCol *= 1.0 - bedJoint * 0.34;
+          sandCol *= 1.0 - vertJoint * 0.38;
+          // Dark vertical manganese desert varnish streaks on wind-sheltered flanks
+          sandCol *= mix(1.0, 0.64, varnish * 0.48 * (1.0 - abs(baseN.y)));
+
+          // Subtle pale sand dusting settled on flat top caprock shelves
+          float sandCap = smoothstep(0.62, 0.90, max(baseN.y, faceN.y * 0.94)) * smoothstep(0.42, 0.80, triBase);
+          albedo = mix(sandCol, vec3(0.87, 0.65, 0.39), sandCap * 0.40);
+          roughness = 0.87;
+          specStrength = 0.09;
+          derivHeight = bandB * 0.48 + triFine * 0.28 - bedJoint * 0.46 - vertJoint * 0.34;
+          derivStrength = 0.32;
+          extraNormalBias = vec3(0.0, (bedPhase - 0.5) * bedJoint * 0.58, 0.0);
+        } else {
+          // ---- Style 4: VOLCANO VENT (Scorched Volcanic Caldera Rim & Glowing Geothermal Fissures) ----
+          vec3 charDark = vec3(0.045, 0.045, 0.052);
+          vec3 ashMid = vec3(0.14, 0.135, 0.13);
+          vec3 sulfurCrust = vec3(0.46, 0.41, 0.22);
+          albedo = mix(charDark, ashMid, triBase * 0.72 + triFine * 0.28);
+          float sulfurMask = smoothstep(0.55, 0.88, triFine) * smoothstep(0.25, 0.75, vPart) * smoothstep(0.15, 0.65, baseN.y);
+          albedo = mix(albedo, sulfurCrust, sulfurMask * 0.42);
+          albedo *= 1.0 - crevice * 0.46;
+          roughness = 0.88;
+          specStrength = 0.08;
+
+          // Deep glowing geothermal magma fissures inside the sunken caldera bowl (vPart > 0.55)
+          float fissureCrack = smoothstep(0.70, 0.95, triCrag(vWorldPos * 1.15, triW, 0.14));
+          float pulse = 0.78 + 0.22 * sin(uTime * 1.35 + broadN * 6.283);
+          float magmaMask = smoothstep(0.45, 0.92, vPart) * fissureCrack;
+          extraGlow = mix(vec3(0.85, 0.16, 0.02), vec3(1.18, 0.46, 0.08), fissureCrack) * magmaMask * pulse;
+          derivHeight = triFracture * 0.6 + triFine * 0.4;
+          derivStrength = 0.26;
+        }
+
+        // ---- Triplanar + Screen-Space Fragment Derivative Micro-Normal Crag & Cleavage Relief ----
+        float detailFade = 1.0 - smoothstep(280.0, 1500.0, distToCam);
+        float eps = 0.62;
+        float cragBase = triCrag(vWorldPos, triW, 0.18);
+        float dX = triCrag(vWorldPos + vec3(eps, 0.0, 0.0), triW, 0.18) - cragBase;
+        float dY = triCrag(vWorldPos + vec3(0.0, eps, 0.0), triW, 0.18) - cragBase;
+        float dZ = triCrag(vWorldPos + vec3(0.0, 0.0, eps), triW, 0.18) - cragBase;
+        float bumpScale = (uStyle < 0.5 ? 1.42 : (uStyle > 1.5 && uStyle < 2.5 ? 1.92 : 1.62)) * detailFade;
+        vec3 N = normalize(baseN - vec3(dX, dY, dZ) * bumpScale + extraNormalBias * detailFade);
+        N = perturbNormalDeriv(vWorldPos, N, derivHeight, derivStrength * detailFade);
+
+        // ---- Daylight PBR Lighting + Live Cloud Shadow + 3x3 PCF Real Sun Shadow + Ambient Occlusion ----
+        float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
+        float sunShadow = evalRealSunShadowPCF(vWorldPos, baseN, uSunDir);
+        float totalSunVis = cloudShadow * sunShadow;
+        float ndl = max(dot(N, uSunDir), 0.0);
+        float macroVis = smoothstep(-0.18, 0.26, dot(baseN, uSunDir));
+        float ao = clamp(0.46 + 0.54 * vRockAO, 0.34, 1.0);
+        vec3 sunKey = uSunColor * (ndl * 1.62 * totalSunVis * mix(0.26, 1.0, macroVis));
+        vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.46) * 0.72;
+        vec3 hemiFill = mix(uGroundBounce * 0.62, skyFill, N.y * 0.5 + 0.5) * ao;
+
+        vec3 H = normalize(uSunDir + V);
+        float specExp = mix(14.0, 128.0, clamp(1.0 - roughness, 0.0, 1.0));
+        float spec = pow(max(dot(N, H), 0.0), specExp) * specStrength * totalSunVis * macroVis;
+        float fresnel = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 4.0);
+
+        vec3 lit = albedo * (hemiFill + sunKey * (0.68 + 0.32 * ao) + waterBounceLight);
+        lit += uSunColor * spec * 0.88;
+        lit += mix(uSkyHorizon, uHazeColor, 0.45) * fresnel * fresnelBoost * ao;
+        lit += waterBounceLight * (0.14 + 0.24 * fresnel);
+
+        // Glacial ice internal forward-scattered turquoise subsurface radiance
+        if (sssWeight > 0.01) {
+          float backScatter = pow(max(dot(viewDir, uSunDir), 0.0), 2.8) * 0.55 + (1.0 - ndl) * 0.32;
+          lit += sssTint * sssWeight * backScatter * uSunColor * (0.45 + 0.55 * totalSunVis);
+        }
+
+        // Crisp Exponential Valley Mist & Aerial Perspective (onset > 200m, matching terrain!)
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 finalCol = mix(lit, hazeCol, totalHaze);
+        // Disciplined daylight ceiling (< 0.94) + controlled volcanic caldera ember vein warmth
+        finalCol = min(finalCol, vec3(0.93)) + extraGlow * (1.0 - totalHaze * 0.65);
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+  });
+
+  disposables.push(mat);
+  timeUniforms.push(uniforms);
+  shadowUniforms.push(uniforms);
+  return mat;
+}
+
+// ============================================================================
+// 1B. Unified Terrain-Matched Architectural Landmark PBR Shader
+//     Used by observatory_dome, ocean_rig & solar_array so metallic, painted-steel,
+//     concrete & glass structures share identical evalCloudShadow, 3x3 PCF sun shadows,
+//     and exponential valleyMist + skyAerial perspective with the surrounding terrain!
+// ============================================================================
+
+interface ArchitecturalPbrOptions {
+  color: number | THREE.Color;
+  roughness: number;
+  metalness: number;
+  emissive?: THREE.Color;
+  side?: THREE.Side;
+  weathering?:
+    | 'none'
+    | 'marine_steel'
+    | 'marine_hull'
+    | 'helipad_deck'
+    | 'marine_white'
+    | 'alpine_granite_concrete';
+}
+
+function createArchitecturalLandmarkMaterial(
+  opts: ArchitecturalPbrOptions,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  shadowUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.ShaderMaterial {
+  const baseColor = opts.color instanceof THREE.Color ? opts.color.clone() : new THREE.Color(opts.color);
+  const emissiveColor = opts.emissive ? opts.emissive.clone() : new THREE.Color(0, 0, 0);
+  const weatherMode =
+    opts.weathering === 'marine_steel'
+      ? 1.0
+      : opts.weathering === 'marine_hull'
+        ? 2.0
+        : opts.weathering === 'helipad_deck'
+          ? 3.0
+          : opts.weathering === 'marine_white'
+            ? 4.0
+            : opts.weathering === 'alpine_granite_concrete'
+              ? 5.0
+              : 0.0;
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uBaseColor: { value: baseColor },
+    uRoughness: { value: clamp(opts.roughness, 0.06, 0.98) },
+    uMetalness: { value: clamp(opts.metalness, 0.0, 1.0) },
+    uEmissive: { value: emissiveColor },
+    uWeatherMode: { value: weatherMode },
+    uWaterLevel: { value: env.waterLevel },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
+    uCloudDensity: { value: env.cloudDensity },
+    uCloudBaseY: { value: env.cloudBaseY },
+    uSunShadowMap: { value: env.fallbackShadowTex },
+    uSunShadowMatrix: { value: new THREE.Matrix4() },
+    uHasSunShadow: { value: 0.0 },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    fog: false,
+    side: opts.side ?? THREE.FrontSide,
+    uniforms,
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      void main() {
+        vec3 localPos = position;
+        vec3 localNorm = normal;
+        #ifdef USE_INSTANCING
+          localPos = (instanceMatrix * vec4(localPos, 1.0)).xyz;
+          mat3 im = mat3(instanceMatrix);
+          mat3 instNormalMat = mat3(
+            cross(im[1], im[2]),
+            cross(im[2], im[0]),
+            cross(im[0], im[1])
+          );
+          localNorm = normalize(instNormalMat * localNorm);
+        #endif
+        vec4 wp = modelMatrix * vec4(localPos, 1.0);
+        vWorldPos = wp.xyz;
+        mat3 mm = mat3(modelMatrix);
+        mat3 worldNormMat = mat3(
+          cross(mm[1], mm[2]),
+          cross(mm[2], mm[0]),
+          cross(mm[0], mm[1])
+        );
+        vWorldNormal = normalize(worldNormMat * localNorm);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uBaseColor;
+      uniform float uRoughness;
+      uniform float uMetalness;
+      uniform vec3 uEmissive;
+      uniform float uWeatherMode;
+      uniform float uWaterLevel;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+      uniform float uCloudDensity;
+      uniform float uCloudBaseY;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${SUN_SHADOW_PCF_GLSL}
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        if (!gl_FrontFacing) N = -N;
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 viewDir = -V;
+
+        // Subtle architectural surface patination / brushed-metal grain
+        float grain = fbm2Fast(vWorldPos.xz * 0.22 + vec2(vWorldPos.y * 0.18));
+        vec3 surfaceAlbedo = uBaseColor * mix(0.95 + 0.10 * grain, 0.90 + 0.18 * grain, uRoughness);
+        float effRough = uRoughness;
+        float effMetal = uMetalness;
+
+        if (uWeatherMode > 0.5) {
+          float aboveWater = uWaterLevel > -500.0 ? (vWorldPos.y - uWaterLevel) : 999.0;
+          float fineRustN = fbm2Fast(vWorldPos.xz * 0.55 + vec2(vWorldPos.y * 0.42));
+          float streakN = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.36, vWorldPos.y * 0.095));
+          float plateX = smoothstep(0.46, 0.50, abs(fract(vWorldPos.x * 0.38) - 0.5));
+          float plateZ = smoothstep(0.46, 0.50, abs(fract(vWorldPos.z * 0.38) - 0.5));
+          float plateY = smoothstep(0.45, 0.50, abs(fract(vWorldPos.y * 0.44) - 0.5));
+          float panelSeam = max(plateY, max(plateX, plateZ) * (1.0 - abs(N.y) * 0.5));
+
+          vec3 rustOxide = vec3(0.32, 0.125, 0.055);
+          vec3 saltChalk = vec3(0.76, 0.79, 0.80);
+
+          float weatherReliefH = fineRustN * 0.55 - panelSeam * 0.65;
+          float weatherReliefStrength = 0.12;
+
+          if (uWeatherMode < 1.5) {
+            // Mode 1: Dark slate-navy offshore structural steel + rust-oxide streaks + waterline biofouling!
+            float rustPatch = smoothstep(0.54, 0.86, fineRustN * 0.55 + streakN * 0.45);
+            surfaceAlbedo = mix(surfaceAlbedo, rustOxide, rustPatch * 0.46);
+            surfaceAlbedo *= 1.0 - panelSeam * 0.26;
+            // Sea-salt mineral dry-spray bloom in mid-air zone (+4..+16m)
+            float saltZone = smoothstep(18.0, 5.0, aboveWater) * smoothstep(2.0, 5.5, aboveWater) * smoothstep(0.55, 0.85, grain);
+            surfaceAlbedo = mix(surfaceAlbedo, saltChalk, saltZone * 0.22);
+            // Dark olive-charcoal algae/barnacle biofouling + wet splash sheen at waterline (-5..+4.2m)!
+            float bioBand = smoothstep(4.2, 0.2, aboveWater) * smoothstep(-6.0, -0.5, aboveWater);
+            vec3 bioFoul = mix(vec3(0.032, 0.068, 0.048), vec3(0.075, 0.105, 0.055), fineRustN);
+            surfaceAlbedo = mix(surfaceAlbedo, bioFoul, bioBand * 0.82);
+            effRough = mix(mix(effRough, 0.88, rustPatch * 0.55), 0.16, bioBand * 0.86);
+            effMetal = mix(effMetal, 0.18, max(rustPatch * 0.65, bioBand * 0.85));
+          } else if (uWeatherMode < 2.5) {
+            // Mode 2: Salt-weathered burnt-ochre 1979 industrial hull & bulkhead steel
+            float corrRib = 0.5 + 0.5 * sin((vWorldPos.x + vWorldPos.z) * 5.2);
+            float rustDrip = smoothstep(0.50, 0.84, streakN * 0.65 + fineRustN * 0.35) * (1.0 - abs(N.y) * 0.7);
+            float saltFade = smoothstep(0.56, 0.88, grain * 0.65 + fineRustN * 0.35);
+            surfaceAlbedo *= 0.88 + 0.16 * corrRib * (1.0 - abs(N.y));
+            surfaceAlbedo = mix(surfaceAlbedo, rustOxide * 0.82, rustDrip * 0.42);
+            surfaceAlbedo = mix(surfaceAlbedo, mix(surfaceAlbedo, saltChalk, 0.32), saltFade * 0.34);
+            surfaceAlbedo *= 1.0 - panelSeam * 0.24;
+            effRough = clamp(effRough + rustDrip * 0.28 + saltFade * 0.16, 0.28, 0.94);
+          } else if (uWeatherMode < 3.5) {
+            // Mode 3: Weathered oil-stained industrial helipad non-skid deck grating
+            float grate = max(
+              smoothstep(0.40, 0.50, abs(fract(vWorldPos.x * 1.4) - 0.5)),
+              smoothstep(0.40, 0.50, abs(fract(vWorldPos.z * 1.4) - 0.5))
+            );
+            float oilPatch = smoothstep(0.38, 0.78, fbm2Fast(vWorldPos.xz * 0.24 + vec2(4.2, -3.1)));
+            float scuff = smoothstep(0.56, 0.86, ridgedNoise2(vWorldPos.xz * 0.65));
+            surfaceAlbedo *= mix(1.0, 0.52, oilPatch * 0.68);
+            surfaceAlbedo = mix(surfaceAlbedo, vec3(0.36, 0.39, 0.41), scuff * 0.22);
+            surfaceAlbedo *= 1.0 - grate * 0.18 - panelSeam * 0.22;
+            effRough = mix(0.84, 0.32, oilPatch * 0.65);
+          } else if (uWeatherMode < 4.5) {
+            // Mode 4: Salt-weathered marine off-white painted steel (bulkheads & lighthouse bands)
+            float weep = smoothstep(0.55, 0.88, streakN * 0.62 + fineRustN * 0.38) * (1.0 - abs(N.y) * 0.65);
+            float grime = smoothstep(0.42, 0.82, grain);
+            surfaceAlbedo = mix(surfaceAlbedo, vec3(0.62, 0.64, 0.63), grime * 0.32);
+            surfaceAlbedo = mix(surfaceAlbedo, rustOxide * 1.15, weep * 0.34);
+            surfaceAlbedo *= 1.0 - panelSeam * 0.22;
+            effRough = clamp(effRough + weep * 0.24 + grime * 0.14, 0.24, 0.92);
+          } else {
+            // Mode 5: Weathered dark alpine granite-concrete (#2f353e-#484f58) with triplanar rock weathering
+            vec3 triW = pow(abs(N), vec3(4.0));
+            triW /= max(triW.x + triW.y + triW.z, 0.0001);
+            float triMacro =
+              fbm2Fast(vWorldPos.xy * 0.052) * triW.z +
+              fbm2Fast(vWorldPos.zy * 0.052) * triW.x +
+              fbm2Fast(vWorldPos.xz * 0.052) * triW.y;
+            float triCrag =
+              ridgedNoise2(vWorldPos.xy * 0.125 + vec2(0.0, vWorldPos.z * 0.04)) * triW.z +
+              ridgedNoise2(vWorldPos.zy * 0.125 + vec2(vWorldPos.x * 0.04, 0.0)) * triW.x +
+              ridgedNoise2(vWorldPos.xz * 0.125) * triW.y;
+            float triChip =
+              ridgedNoise2(vWorldPos.xy * 0.28) * triW.z +
+              ridgedNoise2(vWorldPos.zy * 0.28) * triW.x +
+              ridgedNoise2(vWorldPos.xz * 0.28) * triW.y;
+            float rockCrevice = smoothstep(0.60, 0.92, triCrag);
+            float freezeStreak = smoothstep(0.48, 0.84, streakN * 0.62 + fineRustN * 0.38) * (1.0 - abs(N.y) * 0.72);
+            vec3 graniteDeep = uBaseColor * vec3(0.62, 0.65, 0.70);
+            vec3 graniteWeathered = uBaseColor * vec3(1.28, 1.30, 1.32);
+            surfaceAlbedo = mix(graniteDeep, uBaseColor, clamp(triMacro * 0.64 + triChip * 0.36, 0.0, 1.0));
+            surfaceAlbedo = mix(surfaceAlbedo, graniteWeathered, smoothstep(0.52, 0.88, triChip * 0.6 + triMacro * 0.4) * 0.52);
+            surfaceAlbedo *= 1.0 - rockCrevice * 0.42;
+            surfaceAlbedo *= 1.0 - freezeStreak * 0.28;
+            surfaceAlbedo *= 1.0 - panelSeam * 0.18;
+            effRough = clamp(mix(0.84, 0.96, triMacro * 0.55 + rockCrevice * 0.45), 0.78, 0.97);
+            effMetal = 0.04;
+            weatherReliefH = triCrag * 0.56 + triChip * 0.32 - panelSeam * 0.34;
+            weatherReliefStrength = 0.24;
+          }
+
+          // Subtle micro-normal weathering relief on marine steel, corrugated plates & alpine granite-concrete
+          float wDetailFade = 1.0 - smoothstep(180.0, 920.0, distToCam);
+          vec3 dPdx = dFdx(vWorldPos);
+          vec3 dPdy = dFdy(vWorldPos);
+          vec3 r1 = cross(dPdy, N);
+          vec3 r2 = cross(N, dPdx);
+          float det = dot(dPdx, r1);
+          if (abs(det) > 1e-6) {
+            vec3 sg = (r1 * dFdx(weatherReliefH) + r2 * dFdy(weatherReliefH)) / det;
+            float sLen = length(sg);
+            if (sLen > 1.5) sg *= 1.5 / sLen;
+            N = normalize(N - sg * weatherReliefStrength * wDetailFade);
+          }
+        }
+
+        float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
+        float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir);
+        float totalSunVis = cloudShadow * sunShadow;
+
+        float ndl = max(dot(N, uSunDir), 0.0);
+        float ndv = max(dot(N, V), 0.0);
+        vec3 F0 = mix(vec3(0.04), surfaceAlbedo, effMetal);
+        vec3 F = F0 + (max(vec3(1.0 - effRough), F0) - F0) * pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
+        vec3 diffuseCol = surfaceAlbedo * (1.0 - effMetal * 0.80);
+
+        vec3 sunKey = uSunColor * (ndl * 1.54 * totalSunVis);
+        vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.48) * 0.74;
+        vec3 hemiFill = mix(uGroundBounce * 0.58, skyFill, N.y * 0.5 + 0.5);
+
+        // Climate-matched Rayleigh+Mie sky reflection on brushed titanium, glass viewports & marine steel
+        vec3 R = reflect(-V, N);
+        vec3 skyRefl = evalRayleighMieSky(
+          vec3(R.x, max(R.y, 0.02), R.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        float envSpecWeight = mix(0.18, 0.88, 1.0 - effRough);
+        vec3 envRefl = skyRefl * F * envSpecWeight * (0.52 + 0.48 * cloudShadow);
+
+        vec3 H = normalize(uSunDir + V);
+        float specExp = mix(18.0, 168.0, 1.0 - effRough);
+        float specLobe = pow(max(dot(N, H), 0.0), specExp) * mix(0.16, 1.24, 1.0 - effRough) * totalSunVis;
+
+        vec3 lit = diffuseCol * (hemiFill + sunKey) + envRefl + uSunColor * F * specLobe;
+
+        // Crisp Exponential Valley Mist & Aerial Perspective (onset > 200m, 100% matched to terrain!)
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 finalCol = mix(lit, hazeCol, totalHaze);
+        finalCol = min(finalCol, vec3(0.93)) + uEmissive * (1.0 - totalHaze * 0.78);
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+  });
+
+  disposables.push(mat);
+  timeUniforms.push(uniforms);
+  shadowUniforms.push(uniforms);
+  return mat;
+}
+
+/**
+ * Emissive beacon / lantern / control-room slit material that attenuates naturally
+ * into unified terrain-matched skyAerial distance haze instead of glowing unattenuated at 2000m.
+ */
+function createHazeFadedEmissiveMaterial(
+  initialColor: THREE.Color,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>
+): { mat: THREE.ShaderMaterial; colorValue: THREE.Color } {
+  const colorValue = initialColor.clone();
+  const mat = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms: {
+      uGlowColor: { value: colorValue },
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uGlowColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+      varying vec3 vWorldPos;
+
+      ${SKY_SCATTER_GLSL}
+
+      void main() {
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 viewDir = -toCam / max(distToCam, 0.001);
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 finalCol = mix(uGlowColor, hazeCol, totalHaze * 0.86);
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+  });
+  disposables.push(mat);
+  return { mat, colorValue };
+}
+
+// ============================================================================
+// 2. Sculpted Smooth-Normal Natural Arch Tube & Bedrock Buttress Builder
+// ============================================================================
+
+interface ArchSculptSpec {
+  span: number;
+  height: number;
+  leftBottomY: number;
+  rightBottomY: number;
+  seed: number;
+  pierThicknessX: number; // radial half-width along span at ground
+  crownThicknessY: number; // radial half-height at keystone
+  depthZBase: number; // radial half-depth along flight axis at ground
+  depthZCrown: number; // radial half-depth at keystone
+  cragAmp: number;
+  fluteFreq: number; // vertical/radial fluting (e.g. columnar basalt or eroded sandstone)
+  partMode: 'ice' | 'karst' | 'basalt' | 'sandstone';
+  flatTopCrown: number; // 0..1 flattens upper bridge deck for karst foliage
+}
+
+interface ArchCenterSample {
+  x: number;
+  y: number;
+  z: number;
+  tx: number;
+  ty: number;
+  tz: number;
+  radN: number;
+  radB: number;
+}
+
+function evalArchSpine(spec: ArchSculptSpec, u: number): ArchCenterSample {
+  const halfSpan = spec.span * 0.5;
+  const keystoneCenterY = spec.height * 1.04;
+  // Asymmetric subtle organic twist so every arch feels hand-carved by geology
+  const zSway = Math.sin(u * Math.PI * 2.0 + spec.seed * 0.13) * (spec.span * 0.045);
+
+  let x = 0;
+  let y = 0;
+  if (u < 0.22) {
+    // Left buried bedrock footing rising smoothly up into left haunch
+    const t = u / 0.22;
+    const ease = t * t * (3 - 2 * t);
+    x = -halfSpan * (1.10 - 0.16 * ease);
+    y = spec.leftBottomY + (spec.height * 0.34 - spec.leftBottomY) * t;
+  } else if (u > 0.78) {
+    // Right haunch plunging solidly down into right buried footing
+    const t = (u - 0.78) / 0.22;
+    const ease = t * t * (3 - 2 * t);
+    x = halfSpan * (0.94 + 0.16 * ease);
+    y = spec.height * 0.34 + (spec.rightBottomY - spec.height * 0.34) * t;
+  } else {
+    // Sweeping catenary-parabolic sky arch spanning wide open fly-through aperture!
+    const s = ((u - 0.22) / 0.56) * 2.0 - 1.0; // -1 .. +1
+    const s2 = s * s;
+    const s4 = s2 * s2;
+    x = s * halfSpan * 0.94;
+    // Broad shoulder clearance near s = ±0.7 keeps horizontal aperture inviting & generous
+    const archCurve = 1.0 - (0.68 * s2 + 0.32 * s4);
+    const asymCrown = Math.sin(s * Math.PI) * (spec.height * 0.025) * Math.cos(spec.seed);
+    y = spec.height * 0.34 + (keystoneCenterY - spec.height * 0.34) * archCurve + asymCrown;
+  }
+
+  // Cross-section thickness profile: wide buttressed footings tapering gracefully to sculpted keystone
+  const distFromCenter = Math.abs(u - 0.5) * 2.0; // 0 at keystone, 1 at buried foot
+  const footFlare = smoothstep(0.32, 0.95, distFromCenter);
+  const radN = spec.crownThicknessY + (spec.pierThicknessX - spec.crownThicknessY) * footFlare;
+  const radB = spec.depthZCrown + (spec.depthZBase - spec.depthZCrown) * footFlare;
+
+  return { x, y, z: zSway, tx: 1, ty: 0, tz: 0, radN, radB };
+}
+
+function buildSculptedArchGeometry(spec: ArchSculptSpec): {
+  geo: THREE.BufferGeometry;
+  spine: ArchCenterSample[];
+} {
+  const isBasalt = spec.partMode === 'basalt';
+  const isIce = spec.partMode === 'ice';
+  const isSandstone = spec.partMode === 'sandstone';
+  const segU = isBasalt ? 68 : 60;
+  const segV = isBasalt ? 32 : 28;
+  const rows = segU + 1;
+  const cols = segV + 1;
+
+  // Precompute centerline samples & smooth tangents
+  const spine: ArchCenterSample[] = [];
+  for (let iu = 0; iu < rows; iu++) {
+    spine.push(evalArchSpine(spec, iu / segU));
+  }
+  for (let iu = 0; iu < rows; iu++) {
+    const prev = spine[Math.max(0, iu - 1)];
+    const next = spine[Math.min(segU, iu + 1)];
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const dz = next.z - prev.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    spine[iu].tx = dx / len;
+    spine[iu].ty = dy / len;
+    spine[iu].tz = dz / len;
+  }
+
+  const vertCount = rows * cols;
+  const positions = new Float32Array(vertCount * 3);
+  const parts = new Float32Array(vertCount);
+  const archTs = new Float32Array(vertCount);
+  const rockAOs = new Float32Array(vertCount);
+
+  const seedX = (spec.seed % 97) * 0.37;
+  const seedZ = ((spec.seed * 7) % 89) * 0.41;
+  const peakU = spec.seed % 2 === 0 ? 0.39 : 0.61;
+  const subPeakU = spec.seed % 2 === 0 ? 0.65 : 0.35;
+
+  for (let iu = 0; iu < rows; iu++) {
+    const u = iu / segU;
+    const c = spine[iu];
+    // Outward-upward normal in XY plane perpendicular to tangent (for left-to-right arch, (-ty, tx, 0) points outward/up!)
+    let nx = -c.ty;
+    let ny = c.tx;
+    let nz = 0;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nLen;
+    ny /= nLen;
+    // Binormal along Z (cross(T, N))
+    let bx = c.ty * nz - c.tz * ny;
+    let by = c.tz * nx - c.tx * nz;
+    let bz = c.tx * ny - c.ty * nx;
+    const bLen = Math.hypot(bx, by, bz) || 1;
+    bx /= bLen;
+    by /= bLen;
+    bz /= bLen;
+
+    const archSpanWeight = smoothstep(0.18, 0.38, u) * smoothstep(0.82, 0.62, u);
+    const pierWeight = 1.0 - archSpanWeight;
+
+    for (let iv = 0; iv < cols; iv++) {
+      const vIdx = iv % segV; // exact periodic seam matching at iv === segV
+      const ang = (vIdx / segV) * Math.PI * 2;
+      const cosA = Math.cos(ang); // +1 = extrados (top/outer), -1 = intrados (inner/underside)
+      const sinA = Math.sin(ang); // ±1 = front/back faces along Z
+
+      let rN = c.radN;
+      let rB = c.radB;
+
+      // Angular polygonal cross-section shaping so natural arches read as chiseled rock/ice crags, never smooth balloons!
+      let shapedCos = cosA;
+      let shapedSin = sinA;
+      let crownVerticalLift = 0.0;
+
+      if (isBasalt) {
+        // Faceted hexagonal/polygonal volcanic cliff cross-section: flat sheared side slabs + terraced crown + ribbed sea-cave soffit
+        const hexSector = Math.PI / 3;
+        const localAng = ((ang % hexSector) + hexSector) % hexSector;
+        const hexFlatten = 0.86 / Math.max(0.76, Math.cos(localAng - hexSector * 0.5));
+        // Push side walls into steep angular slabs rather than a round hose
+        const signS = sinA >= 0 ? 1 : -1;
+        shapedSin = signS * Math.pow(Math.abs(sinA), 0.74) * (0.94 + 0.14 * hexFlatten);
+        shapedCos = (cosA >= 0 ? 1 : -1) * Math.pow(Math.abs(cosA), 0.86) * (0.92 + 0.12 * hexFlatten);
+
+        // Stepped asymmetric volcanic pinnacle crown strictly on upper extrados (zero loss of fly-through clearance!)
+        if (cosA > 0.10) {
+          const extradosW = smoothstep(0.10, 0.72, cosA);
+          const ridgePinA = Math.exp(-Math.pow((u - peakU) / 0.105, 2));
+          const ridgePinB = Math.exp(-Math.pow((u - subPeakU) / 0.085, 2));
+          const steppedCrag = Math.floor(ridged3D(u * 15.0 + seedX, 2.3, seedZ) * 4.0) * 1.65;
+          const spineNarrow = 1.0 - 0.34 * Math.abs(sinA) * ridgePinA;
+          crownVerticalLift =
+            (ridgePinA * 14.5 + ridgePinB * 7.8 + steppedCrag) * archSpanWeight * extradosW * spineNarrow;
+          // Terraced basalt steps along upper flanks
+          const terrace = Math.floor((cosA * 3.2 + 0.5) * 2.0) / 2.0;
+          shapedCos = shapedCos * 0.84 + (terrace / 3.2) * 0.16;
+        }
+
+        // Wave-carved jagged sea-cave soffit ribs recessed gently upward so aperture stays vast & cavernous!
+        if (cosA < -0.12) {
+          const soffitW = smoothstep(-0.12, -0.68, cosA) * archSpanWeight;
+          const ribTooth = Math.abs(((u * 18.0 + seedX * 0.5) % 1.0) - 0.5) * 2.0;
+          const ribRecess = ribTooth > 0.45 ? 0.16 : -0.03;
+          rN *= 0.88 - ribRecess * soffitW;
+        }
+      } else if (isIce) {
+        // Faceted crystalline glacial serac & chiseled granite cross-section
+        const hexSector = Math.PI / 3;
+        const localAng = ((ang % hexSector) + hexSector) % hexSector;
+        const crystalFacet = 0.89 / Math.max(0.79, Math.cos(localAng - hexSector * 0.5));
+        shapedCos = (cosA >= 0 ? 1 : -1) * Math.pow(Math.abs(cosA), 0.88) * crystalFacet;
+        shapedSin = (sinA >= 0 ? 1 : -1) * Math.pow(Math.abs(sinA), 0.82) * crystalFacet;
+        if (cosA > 0.18 && archSpanWeight > 0.05) {
+          // Jagged asymmetric alpine serac crest rising cleanly along top ridge
+          const seracPeak = Math.exp(-Math.pow((u - peakU) / 0.14, 2)) * 8.2;
+          const seracTeeth = (Math.floor(ridged3D(u * 13.0 + seedX, 1.4, seedZ) * 3.0) * 1.5);
+          crownVerticalLift = (seracPeak + seracTeeth) * archSpanWeight * smoothstep(0.18, 0.78, cosA);
+        }
+        if (cosA < -0.15) {
+          rN *= 0.90;
+        }
+      } else if (isSandstone) {
+        // Flat weathered caprock shelf + recessed wind-carved Navajo sandstone soffit
+        if (cosA > 0.22 && archSpanWeight > 0.08) {
+          shapedCos = 0.22 + (cosA - 0.22) * (1.0 - spec.flatTopCrown * 0.52 * archSpanWeight);
+          shapedSin *= 1.0 + 0.18 * spec.flatTopCrown * archSpanWeight;
+        }
+        if (cosA < -0.16) {
+          rN *= 0.84;
+        }
+      } else if (spec.flatTopCrown > 0.01 && cosA > 0.25 && archSpanWeight > 0.1) {
+        // Flatten upper deck gently for mossy karst bridges
+        shapedCos = 0.25 + (cosA - 0.25) * (1.0 - spec.flatTopCrown * 0.42 * archSpanWeight);
+        shapedSin *= 1.0 + 0.16 * spec.flatTopCrown * archSpanWeight;
+      }
+
+      const rawX = c.x + nx * (shapedCos * rN) + bx * (shapedSin * rB);
+      const rawY = c.y + ny * (shapedCos * rN) + by * (shapedSin * rB) + crownVerticalLift;
+      const rawZ = c.z + nz * (shapedCos * rN) + bz * (shapedSin * rB);
+
+      // Multi-octave angular geological sculpting (clamped cleanly on inner soffit so fly-through aperture stays HUGE!)
+      const nMacro = fbm3D(rawX * 0.034 + seedX, rawY * 0.032, rawZ * 0.034 + seedZ) - 0.5;
+      const nCrag = ridged3D(rawX * 0.092 + seedX, rawY * 0.068, rawZ * 0.092 + seedZ) - 0.48;
+
+      let structuralDisp = 0.0;
+      if (isBasalt) {
+        // Vertical fractured columnar basalt pilasters & stepped cooling ledges breaking the horizontal tube!
+        const colCoord = rawX * 0.24 + rawZ * 0.14 + seedX;
+        const colIdx = Math.floor(colCoord);
+        const colFrac = colCoord - colIdx;
+        const colStep = (hash3(colIdx, Math.floor(rawY * 0.085), sinA >= 0 ? 5.0 : -5.0) - 0.48) * 2.0;
+        const cleft = Math.min(colFrac, 1.0 - colFrac) < 0.16 ? -0.62 : 0.14;
+        const flankW = Math.min(1.0, Math.abs(sinA) * 1.15 + pierWeight * 0.55);
+        structuralDisp = (colStep * 0.62 + cleft * 0.42) * flankW;
+      } else if (isSandstone) {
+        // Crisp horizontal stepped sedimentary rock-bed ledges along sandstone flanks
+        const strataCell = Math.floor(rawY * 0.28 + nMacro * 1.4);
+        const strataLedge = (hash3(strataCell, 4.7, seedZ) - 0.48) * 1.65;
+        structuralDisp = strataLedge * (0.45 + 0.55 * Math.abs(sinA));
+      } else if (isIce) {
+        // Diagonal crystalline crevasse & granite fracture ridges
+        const diagFlute = Math.abs(((ang * 3.0 / Math.PI + rawY * 0.04) % 1.0) - 0.5) * 2.0 - 0.5;
+        structuralDisp = diagFlute * 0.48;
+      } else if (spec.fluteFreq > 0.01) {
+        structuralDisp =
+          Math.sin(ang * spec.fluteFreq + fbm3D(rawX * 0.05, rawY * 0.025, rawZ * 0.05) * 3.2) * 0.14;
+      }
+
+      // Keep underside soffit (cosA < -0.15) cleanly recessed rather than jutting downward into flight path
+      const soffitClamp = cosA < -0.15 ? 0.42 : 1.0;
+      const radialDisp = (nMacro * 0.56 + nCrag * 0.54 + structuralDisp * 0.62) * spec.cragAmp * soffitClamp;
+
+      const fx = rawX + (nx * cosA + bx * sinA) * radialDisp;
+      const fy = rawY + (ny * cosA + by * sinA) * radialDisp;
+      const fz = rawZ + (nz * cosA + bz * sinA) * radialDisp;
+
+      const idx = iu * cols + iv;
+      positions[idx * 3] = fx;
+      positions[idx * 3 + 1] = fy;
+      positions[idx * 3 + 2] = fz;
+
+      // Material part blend per arch type
+      if (isIce) {
+        // Granite abutments smoothly transitioning into glistening blue-white glacial ice keystone!
+        parts[idx] = clamp(archSpanWeight * (0.72 + 0.35 * (cosA * 0.5 + 0.5)), 0, 1);
+      } else if (spec.partMode === 'karst') {
+        parts[idx] = clamp(smoothstep(0.15, 0.85, cosA) * (0.45 + 0.55 * archSpanWeight), 0, 1);
+      } else {
+        parts[idx] = clamp(0.5 + 0.5 * cosA, 0, 1);
+      }
+
+      archTs[idx] = u;
+      // Soffit underside gets natural ambient occlusion; upper crown faces open sky
+      rockAOs[idx] = clamp(0.42 + 0.58 * (cosA * 0.65 + 0.35), 0.14, 1.0);
+    }
+  }
+
+  const indices = new Uint32Array(segU * segV * 6);
+  let ptr = 0;
+  for (let iu = 0; iu < segU; iu++) {
+    const rowA = iu * cols;
+    const rowB = (iu + 1) * cols;
+    for (let iv = 0; iv < segV; iv++) {
+      const a = rowA + iv;
+      const b = a + 1;
+      const c = rowB + iv;
+      const d = c + 1;
+      // Right-handed outward-facing CCW winding: cross(b - a, c - a) = cross(+B, +T) = +N (outward)
+      indices[ptr++] = a;
+      indices[ptr++] = b;
+      indices[ptr++] = c;
+      indices[ptr++] = b;
+      indices[ptr++] = d;
+      indices[ptr++] = c;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
+  geo.setAttribute('aArchT', new THREE.BufferAttribute(archTs, 1));
+  geo.setAttribute('aRockAO', new THREE.BufferAttribute(rockAOs, 1));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeVertexNormals();
+
+  // Seam-average normals at iv === 0 & iv === segV for continuous topology without seam splits
+  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+  for (let iu = 0; iu < rows; iu++) {
+    const i0 = iu * cols;
+    const i1 = iu * cols + segV;
+    const sx = normAttr.getX(i0) + normAttr.getX(i1);
+    const sy = normAttr.getY(i0) + normAttr.getY(i1);
+    const sz = normAttr.getZ(i0) + normAttr.getZ(i1);
+    const len = Math.hypot(sx, sy, sz) || 1;
+    normAttr.setXYZ(i0, sx / len, sy / len, sz / len);
+    normAttr.setXYZ(i1, sx / len, sy / len, sz / len);
+  }
+  normAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
+
+  return { geo, spine };
+}
+
+/**
+ * Build true hard-edged 6-sided hexagonal columnar basalt clusters framing sea_arch landmarks:
+ *  - Stepped wave-battered Giant's Causeway sea-stack footings plunging deep into the seabed
+ *  - Bundled vertical hexagonal buttress pilasters clasping both arch legs
+ *  - Jagged asymmetric volcanic basalt pinnacle spires crowning the upper arch ridge
+ *  - Wave-carved sea-cave soffit haunch corbel ribs preserving vast fly-through clearance!
+ */
+function buildHexBasaltColumnClusterGeometry(
+  spec: ArchSculptSpec,
+  spine: ArchCenterSample[],
+  waterLocalY: number
+): THREE.BufferGeometry {
+  const rng = makeRng((spec.seed ^ 0xb45a17) >>> 0);
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const aPart: number[] = [];
+  const aArchT: number[] = [];
+  const aRockAO: number[] = [];
+
+  const pushTri = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    partVal: number, archT: number, aoA: number, aoB: number, aoC: number
+  ) => {
+    if (
+      !Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az) ||
+      !Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz) ||
+      !Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)
+    ) {
+      return;
+    }
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx - ax;
+    const vy = cy - ay;
+    const vz = cz - az;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (!Number.isFinite(len) || len < 1e-6) return;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    aPart.push(partVal, partVal, partVal);
+    aArchT.push(archT, archT, archT);
+    aRockAO.push(aoA, aoB, aoC);
+  };
+
+  const pushRingStrip = (
+    lowRing: Array<[number, number, number]>,
+    highRing: Array<[number, number, number]>,
+    partVal: number,
+    archT: number,
+    lowAO: number,
+    highAO: number
+  ) => {
+    for (let s = 0; s < 6; s++) {
+      const n = (s + 1) % 6;
+      const b0 = lowRing[s];
+      const b1 = lowRing[n];
+      const t0 = highRing[s];
+      const t1 = highRing[n];
+      pushTri(b0[0], b0[1], b0[2], t0[0], t0[1], t0[2], b1[0], b1[1], b1[2], partVal, archT, lowAO, highAO, lowAO);
+      pushTri(t0[0], t0[1], t0[2], t1[0], t1[1], t1[2], b1[0], b1[1], b1[2], partVal, archT, highAO, highAO, lowAO);
+    }
+  };
+
+  const addHexPrism = (
+    cx: number,
+    cz: number,
+    bottomY: number,
+    topY: number,
+    radiusBot: number,
+    radiusTop: number,
+    rotY: number,
+    leanX: number,
+    leanZ: number,
+    capSlopeX: number,
+    capSlopeZ: number,
+    archT: number,
+    baseAO: number,
+    splashFlare = 0.0
+  ) => {
+    const h = topY - bottomY;
+    if (!Number.isFinite(h) || h < 0.8 || radiusBot < 0.4 || radiusTop < 0.35) return;
+    const topCx = cx + leanX;
+    const topCz = cz + leanZ;
+
+    const makeRing = (
+      fracY: number,
+      ringY: number,
+      rad: number,
+      applyCapSlope: boolean,
+      jaggedAmp = 0.0
+    ): Array<[number, number, number]> => {
+      const ringCx = cx + leanX * fracY;
+      const ringCz = cz + leanZ * fracY;
+      const out: Array<[number, number, number]> = [];
+      for (let s = 0; s < 6; s++) {
+        const a = rotY + (s / 6) * Math.PI * 2;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const jag = jaggedAmp > 0 ? 1.0 + (hash3(cx * 0.27 + s, ringY * 0.19, cz * 0.27) - 0.42) * jaggedAmp : 1.0;
+        const rHere = rad * jag;
+        const vx = ringCx + ca * rHere;
+        const vz = ringCz + sa * rHere;
+        const vy = applyCapSlope ? ringY + (ca * capSlopeX + sa * capSlopeZ) * rad : ringY;
+        out.push([vx, vy, vz]);
+      }
+      return out;
+    };
+
+    const topAO = clamp(baseAO + 0.24, 0.35, 1.0);
+    const botAO = clamp(baseAO - 0.20, 0.20, 0.90);
+    const midAO = clamp(baseAO - 0.06, 0.28, 0.94);
+
+    // Taper & flare lower hexagonal basalt splash-zone footings below waterLocalY + 4m!
+    const splashShoulderY = waterLocalY + 4.0;
+    const subShelfY = waterLocalY - 3.2;
+    const hasSplashFlare =
+      splashFlare > 0.01 &&
+      bottomY < splashShoulderY - 1.5 &&
+      topY > waterLocalY - 1.0;
+
+    let topRing: Array<[number, number, number]>;
+    if (hasSplashFlare && topY > splashShoulderY + 1.2) {
+      const fSub = clamp((subShelfY - bottomY) / h, 0.06, 0.72);
+      const fSplash = clamp((splashShoulderY - bottomY) / h, fSub + 0.06, 0.90);
+      const rAtSplash = radiusBot + (radiusTop - radiusBot) * fSplash;
+      const rSub = radiusBot * (1.0 + splashFlare * 1.12);
+      const rDeep = radiusBot * (1.0 + splashFlare * 1.38);
+
+      const botRing = makeRing(0.0, bottomY, rDeep, false, 0.14);
+      const subRing = makeRing(fSub, bottomY + fSub * h, rSub, false, 0.12);
+      const splashRing = makeRing(fSplash, bottomY + fSplash * h, rAtSplash * (1.0 + splashFlare * 0.16), false, 0.04);
+      topRing = makeRing(1.0, topY, radiusTop, true, 0.0);
+
+      pushRingStrip(botRing, subRing, 0.32, archT, botAO, botAO);
+      pushRingStrip(subRing, splashRing, 0.38, archT, botAO, midAO);
+      pushRingStrip(splashRing, topRing, 0.45, archT, midAO, topAO);
+    } else if (hasSplashFlare) {
+      // Low tide-washed splash-zone stepping columns (topY <= waterY + 5.2m): broad organically flared footing!
+      const fSub = clamp((subShelfY - bottomY) / h, 0.12, 0.78);
+      const rSub = radiusBot * (1.0 + splashFlare * 1.18);
+      const rDeep = radiusBot * (1.0 + splashFlare * 1.46);
+      const botRing = makeRing(0.0, bottomY, rDeep, false, 0.16);
+      const subRing = makeRing(fSub, bottomY + fSub * h, rSub, false, 0.14);
+      topRing = makeRing(1.0, topY, radiusTop * (1.0 + splashFlare * 0.24), true, 0.06);
+
+      pushRingStrip(botRing, subRing, 0.30, archT, botAO, botAO);
+      pushRingStrip(subRing, topRing, 0.40, archT, botAO, topAO);
+    } else {
+      const botRing = makeRing(0.0, bottomY, radiusBot, false, 0.0);
+      topRing = makeRing(1.0, topY, radiusTop, true, 0.0);
+      pushRingStrip(botRing, topRing, 0.45, archT, botAO, topAO);
+    }
+
+    const capCenterY = topY + 0.18 * radiusTop;
+    for (let s = 0; s < 6; s++) {
+      const n = (s + 1) % 6;
+      const t0 = topRing[s];
+      const t1 = topRing[n];
+      // Upward fractured hexagonal cap triangle (CCW upward: Center -> T1 -> T0)
+      pushTri(topCx, capCenterY, topCz, t1[0], t1[1], t1[2], t0[0], t0[1], t0[2], 0.85, archT, topAO, topAO, topAO);
+    }
+  };
+
+  const halfSpan = spec.span * 0.5;
+  const peakU = spec.seed % 2 === 0 ? 0.39 : 0.61;
+
+  // 1. Rugged Wave-Battered Hexagonal Sea-Stack Footings & Organ-Pipe Pier Buttresses (BOTH legs!)
+  const legDefs: Array<{ sign: -1 | 1; bottomY: number }> = [
+    { sign: -1, bottomY: spec.leftBottomY - 6 },
+    { sign: 1, bottomY: spec.rightBottomY - 6 },
+  ];
+
+  for (const leg of legDefs) {
+    const s = leg.sign;
+    const pierX = s * halfSpan * 1.02;
+
+    // 1A. Outer Giant's Causeway stepped hexagonal sea-stack footings (tide-washed low steps -> tall outer crags)
+    const stackCols = 28;
+    for (let k = 0; k < stackCols; k++) {
+      const ringFrac = k / stackCols;
+      const ang = ringFrac * Math.PI * 2 * 2.618 + rng() * 0.45;
+      const radialDist = spec.pierThicknessX * (0.68 + Math.sqrt(ringFrac) * 1.38);
+      // Bias slightly outboard away from central fly-through aperture!
+      let lx = pierX + Math.cos(ang) * radialDist + s * (3.5 + ringFrac * 8.5);
+      const lz = Math.sin(ang) * radialDist * 1.18 + (rng() - 0.5) * 4.5;
+      // Strict fly-through lane guard: never intrude past ±halfSpan * 0.82
+      if (s < 0 && lx > -halfSpan * 0.82) lx = -halfSpan * 0.82 - rng() * 6.0;
+      if (s > 0 && lx < halfSpan * 0.82) lx = halfSpan * 0.82 + rng() * 6.0;
+
+      const distFromPier = Math.hypot(lx - pierX, lz);
+      const prox = clamp(1.0 - distFromPier / (spec.pierThicknessX * 2.35), 0.05, 1.0);
+      // Dramatic stepped organ-pipe terraces: low wave-washed basalt steps (+2.5..+14m) rising to rugged cliff stacks (+22..+44m)!
+      const tierStep = Math.floor(rng() * 5) * 4.2;
+      const topY = waterLocalY + 2.4 + prox * spec.height * 0.46 + tierStep * (0.45 + prox * 0.55);
+      const rad = 2.6 + rng() * 2.8 + prox * 1.4;
+      const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.14;
+      const outerFlare = 0.22 + (1.0 - prox) * 0.18;
+      addHexPrism(
+        lx,
+        lz,
+        leg.bottomY,
+        topY,
+        rad * 1.14,
+        rad * 0.94,
+        rot,
+        (rng() - 0.5) * 1.8,
+        (rng() - 0.5) * 1.8,
+        (rng() - 0.5) * 0.42,
+        (rng() - 0.5) * 0.42,
+        s < 0 ? 0.08 : 0.92,
+        0.56 + prox * 0.22,
+        outerFlare
+      );
+    }
+
+    // 1B. Tall Fractured Vertical Basalt Buttress Pilasters rising tightly up both pier flanks & front/back faces
+    const pilasterCount = 16;
+    for (let k = 0; k < pilasterCount; k++) {
+      const a = (k / pilasterCount) * Math.PI * 2 + rng() * 0.25;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      // Skip inner-facing sector so fly-through throat stays wide open!
+      if (s * ca < -0.32) continue;
+      const lx = s * halfSpan * 0.96 + ca * spec.pierThicknessX * (0.68 + rng() * 0.34);
+      const lz = sa * spec.depthZBase * (0.72 + rng() * 0.38);
+      const topY = spec.height * (0.42 + rng() * 0.44);
+      const rad = 2.4 + rng() * 2.3;
+      const leanTowardCenter = -s * (1.2 + rng() * 2.2) * (topY / Math.max(40, spec.height));
+      addHexPrism(
+        lx,
+        lz,
+        leg.bottomY,
+        topY,
+        rad * 1.14,
+        rad * 0.90,
+        (rng() - 0.5) * 0.22,
+        leanTowardCenter,
+        (rng() - 0.5) * 1.4,
+        (rng() - 0.5) * 0.52,
+        (rng() - 0.5) * 0.52,
+        s < 0 ? 0.16 : 0.84,
+        0.64,
+        0.26
+      );
+    }
+
+    // 1C. Low Wave-Washed Outer Tidal Basalt Splash-Zone Reef Shelves (below waterY + 4.5m)
+    //     Organically tapering the outer Giant's Causeway perimeter down into breaking surf collars!
+    const reefStepCount = 14;
+    for (let k = 0; k < reefStepCount; k++) {
+      const ang = (k / reefStepCount) * Math.PI * 2 + (rng() - 0.5) * 0.28;
+      const radialDist = spec.pierThicknessX * (1.72 + rng() * 0.82);
+      let lx = pierX + Math.cos(ang) * radialDist + s * (6.5 + rng() * 6.5);
+      const lz = Math.sin(ang) * radialDist * 1.14 + (rng() - 0.5) * 3.8;
+      // Keep fly-through lagoon channel strictly clear!
+      if (s < 0 && lx > -halfSpan * 0.78) lx = -halfSpan * 0.78 - rng() * 5.0;
+      if (s > 0 && lx < halfSpan * 0.78) lx = halfSpan * 0.78 + rng() * 5.0;
+
+      const topY = waterLocalY + 0.75 + rng() * 3.25;
+      const rad = 3.1 + rng() * 2.4;
+      const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.2;
+      addHexPrism(
+        lx,
+        lz,
+        leg.bottomY,
+        topY,
+        rad * 1.24,
+        rad * 0.92,
+        rot,
+        (rng() - 0.5) * 1.2,
+        (rng() - 0.5) * 1.2,
+        (rng() - 0.5) * 0.34,
+        (rng() - 0.5) * 0.34,
+        s < 0 ? 0.04 : 0.96,
+        0.46,
+        0.38
+      );
+    }
+  }
+
+  // 2. Stepped Asymmetric Volcanic Basalt Pinnacle Crown (strictly rooted atop upper arch extrados!)
+  const crownCount = 18;
+  for (let k = 0; k < crownCount; k++) {
+    const t = k / Math.max(1, crownCount - 1);
+    const u = 0.25 + t * 0.50;
+    const sIdx = clamp(Math.round(u * (spine.length - 1)), 1, spine.length - 2);
+    const c = spine[sIdx];
+    const peakBoost = Math.exp(-Math.pow((u - peakU) / 0.11, 2));
+    const zOff = (rng() - 0.5) * c.radB * 1.15;
+    const xOff = (rng() - 0.5) * 3.8;
+    const rad = 2.1 + rng() * 2.4 + peakBoost * 1.6;
+    // Root securely inside upper half of arch cross-section (never protruding beneath soffit!)
+    const botY = c.y + c.radN * 0.12;
+    const spireH = 6.5 + rng() * 9.5 + peakBoost * 18.5;
+    const topY = c.y + c.radN * 0.95 + spireH;
+    addHexPrism(
+      c.x + xOff,
+      c.z + zOff,
+      botY,
+      topY,
+      rad * 1.15,
+      rad * 0.78,
+      rng() * Math.PI,
+      (rng() - 0.5) * 1.6,
+      (rng() - 0.5) * 1.2,
+      (rng() - 0.5) * 0.62,
+      (rng() - 0.5) * 0.62,
+      u,
+      0.82
+    );
+  }
+
+  // 3. Wave-Carved Sea-Cave Soffit Haunch Corbel Ribs (strictly flanking outer haunches, aperture 100% clear!)
+  for (const haunchSign of [-1, 1] as const) {
+    for (let r = 0; r < 5; r++) {
+      const u = haunchSign < 0 ? 0.23 + r * 0.024 : 0.77 - r * 0.024;
+      const sIdx = clamp(Math.round(u * (spine.length - 1)), 1, spine.length - 2);
+      const c = spine[sIdx];
+      // Strict inner aperture safety check
+      if (Math.abs(c.x) < halfSpan * 0.66) continue;
+      for (const zSide of [-1, 1] as const) {
+        const lz = c.z + zSide * c.radB * (0.58 + rng() * 0.22);
+        const rad = 2.0 + rng() * 1.5;
+        const botY = c.y - c.radN * (0.76 - r * 0.05);
+        const topY = c.y + c.radN * 0.35;
+        addHexPrism(
+          c.x,
+          lz,
+          botY,
+          topY,
+          rad * 0.88,
+          rad * 1.10,
+          (r * Math.PI) / 6,
+          haunchSign * 0.8,
+          0,
+          (rng() - 0.5) * 0.3,
+          (rng() - 0.5) * 0.3,
+          u,
+          0.34
+        );
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(norm), 3));
+  geo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(aPart), 1));
+  geo.setAttribute('aArchT', new THREE.BufferAttribute(new Float32Array(aArchT), 1));
+  geo.setAttribute('aRockAO', new THREE.BufferAttribute(new Float32Array(aRockAO), 1));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Build a rugged rock buttress / boulder mound with buried footings.
+ * Supports smooth organic (karst), faceted alpine crag (ice_arch), and stepped sedimentary strata (desert_arch).
+ */
+function buildSculptedRockMoundGeometry(
+  rx: number,
+  ryTop: number,
+  ryBottom: number,
+  rz: number,
+  seed: number,
+  partVal: number,
+  cragAmt = 0.24,
+  angularMode: 'smooth' | 'faceted' | 'stratified' = 'smooth'
+): THREE.BufferGeometry {
+  const segW = angularMode === 'smooth' ? 20 : 14;
+  const segH = angularMode === 'smooth' ? 14 : 11;
+  const geo = new THREE.SphereGeometry(1.0, segW, segH);
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+  const count = posAttr.count;
+  const aPart = new Float32Array(count);
+  const aArchT = new Float32Array(count);
+  const aRockAO = new Float32Array(count);
+
+  const sx = (seed % 73) * 0.43;
+  const sz = ((seed * 13) % 67) * 0.31;
+
+  for (let i = 0; i < count; i++) {
+    const nx = posAttr.getX(i);
+    const ny = posAttr.getY(i);
+    const nz = posAttr.getZ(i);
+
+    const n1 = fbm3D(nx * 2.2 + sx, ny * 2.0, nz * 2.2 + sz) - 0.5;
+    const n2 = ridged3D(nx * 4.1 + sx, ny * 3.4, nz * 4.1 + sz) - 0.5;
+    let disp = 1.0 + (n1 * 0.62 + n2 * 0.42) * cragAmt * 2.1;
+
+    let baseFlare = ny < 0 ? 1.0 + Math.abs(ny) * 0.36 : 1.0 - ny * 0.14;
+    let py = ny >= 0 ? ny * ryTop * disp : ny * Math.abs(ryBottom);
+
+    if (angularMode === 'faceted') {
+      // Sharp faceted alpine granite & glacial crag facets
+      const ang = Math.atan2(nz, nx);
+      const sec = Math.PI / 3;
+      const loc = ((ang % sec) + sec) % sec;
+      const hexFac = 0.88 / Math.max(0.76, Math.cos(loc - sec * 0.5));
+      disp *= hexFac;
+      if (ny > 0.35) {
+        py = ny * ryTop * (disp * 1.08);
+        baseFlare *= 0.86;
+      }
+    } else if (angularMode === 'stratified') {
+      // Terraced horizontal Navajo sandstone benches with flat weathered mesa cap
+      const tier = Math.floor((ny + 1.0) * 3.5);
+      const shelf = 0.86 + hash3(tier, sx, sz) * 0.28;
+      disp *= shelf;
+      if (ny > 0.62) {
+        py = (0.62 + (ny - 0.62) * 0.34) * ryTop * disp;
+      }
+    }
+
+    const px = nx * rx * baseFlare * disp;
+    const pz = nz * rz * baseFlare * disp;
+    posAttr.setXYZ(i, px, py, pz);
+
+    aPart[i] = partVal;
+    aArchT[i] = 0.0;
+    aRockAO[i] = clamp(0.42 + 0.58 * (ny * 0.5 + 0.5), 0.2, 1.0);
+  }
+
+  geo.setAttribute('aPart', new THREE.BufferAttribute(aPart, 1));
+  geo.setAttribute('aArchT', new THREE.BufferAttribute(aArchT, 1));
+  geo.setAttribute('aRockAO', new THREE.BufferAttribute(aRockAO, 1));
+  geo.computeVertexNormals();
+
+  // Seamless UV seam normal averaging
+  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+  const cols = segW + 1;
+  for (let row = 0; row <= segH; row++) {
+    const i0 = row * cols;
+    const i1 = row * cols + segW;
+    const ax = normAttr.getX(i0) + normAttr.getX(i1);
+    const ay = normAttr.getY(i0) + normAttr.getY(i1);
+    const az = normAttr.getZ(i0) + normAttr.getZ(i1);
+    const len = Math.hypot(ax, ay, az) || 1;
+    normAttr.setXYZ(i0, ax / len, ay / len, az / len);
+    normAttr.setXYZ(i1, ax / len, ay / len, az / len);
+  }
+  normAttr.needsUpdate = true;
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+// ============================================================================
+// 3. Natural Arch Feature Builders: Icicles, Swaying Vines, Crown Canopy, Surf Collars
+// ============================================================================
+
+/**
+ * Translucent glacial icicle fringes suspended cleanly beneath the ice arch soffit
+ * (kept compact <= 7% of arch height so the fly-through aperture stays vast & open!).
+ */
+function buildIcicleFringeMesh(
+  spine: ArchCenterSample[],
+  lm: ScenicLandmarkDef,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>
+): THREE.Mesh {
+  const rng = makeRng(hashStringSeed(lm.id) ^ 0x51c1c1e);
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const fracY: number[] = [];
+  const sides = 5;
+
+  for (let i = 13; i <= spine.length - 14; i++) {
+    const c = spine[i];
+    const u = i / (spine.length - 1);
+    const centerFactor = 1.0 - Math.abs(u - 0.5) * 2.0; // 1 at keystone
+    const countHere = 2 + Math.floor(rng() * 2);
+
+    for (let k = 0; k < countHere; k++) {
+      const zOff = (rng() - 0.5) * c.radB * 1.15;
+      const xOff = (rng() - 0.5) * 3.8;
+      // Shorter icicles right in center apex so aperture clearance stays huge!
+      const icicleLen = (3.4 + rng() * 5.8) * (0.65 + (1.0 - centerFactor) * 0.55);
+      const icicleRad = 0.55 + rng() * 0.72;
+      const topY = c.y - c.radN * 0.74;
+      const tipY = topY - icicleLen;
+      const cx = c.x + xOff;
+      const cz = c.z + zOff;
+
+      for (let s = 0; s < sides; s++) {
+        const a0 = (s / sides) * Math.PI * 2;
+        const a1 = ((s + 1) / sides) * Math.PI * 2;
+        const x0 = cx + Math.cos(a0) * icicleRad;
+        const z0 = cz + Math.sin(a0) * icicleRad;
+        const x1 = cx + Math.cos(a1) * icicleRad;
+        const z1 = cz + Math.sin(a1) * icicleRad;
+        const n0x = Math.cos(a0);
+        const n0z = Math.sin(a0);
+        const n1x = Math.cos(a1);
+        const n1z = Math.sin(a1);
+        const nmX = Math.cos((a0 + a1) * 0.5);
+        const nmZ = Math.sin((a0 + a1) * 0.5);
+
+        pos.push(x0, topY, z0, x1, topY, z1, cx, tipY, cz);
+        norm.push(n0x, -0.18, n0z, n1x, -0.18, n1z, nmX, -0.45, nmZ);
+        fracY.push(0.0, 0.0, 1.0);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(norm), 3));
+  geo.setAttribute('aTipFrac', new THREE.BufferAttribute(new Float32Array(fracY), 1));
+  geo.computeBoundingSphere();
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    uniforms: {
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aTipFrac;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vTipFrac;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vTipFrac = aTipFrac;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vTipFrac;
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 H = normalize(uSunDir + V);
+
+        float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.5);
+        float spec = pow(max(abs(dot(N, H)), 0.0), 92.0) * 0.95;
+        float backGlow = pow(max(dot(-V, uSunDir), 0.0), 3.0) * 0.42;
+
+        vec3 iceBase = mix(vec3(0.48, 0.78, 0.95), vec3(0.86, 0.95, 1.0), 0.4 + 0.45 * fres + 0.15 * vTipFrac);
+        vec3 col = iceBase * mix(vec3(0.75, 0.86, 0.95), uSunColor, 0.52) + uSunColor * (spec + backGlow);
+
+        float effDist = max(0.0, distToCam - 200.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.86);
+        col = mix(col, uHazeColor, fogF);
+        col = min(col, vec3(0.93));
+
+        float alpha = clamp(mix(0.78, 0.48, vTipFrac) + fres * 0.22, 0.0, 0.88);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  disposables.push(geo, mat);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 2;
+  return mesh;
+}
+
+/**
+ * Swaying dark-emerald hanging jungle vines draping gracefully along the karst_bridge piers & soffit edges
+ * (shortened carefully across center span to keep the wide fly-through aperture 100% open!).
+ */
+function buildHangingJungleVinesMesh(
+  spine: ArchCenterSample[],
+  lm: ScenicLandmarkDef,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.Mesh {
+  const rng = makeRng(hashStringSeed(lm.id) ^ 0x71e5);
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uvArr: number[] = [];
+  const swayArr: number[] = []; // x: hangFrac (0 top..1 tip), y: phase
+
+  const addVineRibbon = (
+    topX: number,
+    topY: number,
+    topZ: number,
+    vineLen: number,
+    vineW: number,
+    yaw: number,
+    phase: number
+  ) => {
+    const segs = 7;
+    const dx = Math.cos(yaw) * vineW * 0.5;
+    const dz = Math.sin(yaw) * vineW * 0.5;
+    const nx = -Math.sin(yaw);
+    const nz = Math.cos(yaw);
+
+    for (let s = 0; s < segs; s++) {
+      const f0 = s / segs;
+      const f1 = (s + 1) / segs;
+      const w0 = 1.0 - f0 * 0.55;
+      const w1 = 1.0 - f1 * 0.55;
+      const y0 = topY - f0 * vineLen;
+      const y1 = topY - f1 * vineLen;
+      const curl0 = Math.sin(f0 * 4.5 + phase) * 0.45;
+      const curl1 = Math.sin(f1 * 4.5 + phase) * 0.45;
+
+      const ax = topX + curl0 - dx * w0;
+      const az = topZ - dz * w0;
+      const bx = topX + curl0 + dx * w0;
+      const bz = topZ + dz * w0;
+      const cx = topX + curl1 - dx * w1;
+      const cz = topZ - dz * w1;
+      const ex = topX + curl1 + dx * w1;
+      const ez = topZ + dz * w1;
+
+      pos.push(ax, y0, az, cx, y1, cz, bx, y0, bz, bx, y0, bz, cx, y1, cz, ex, y1, ez);
+      for (let k = 0; k < 6; k++) norm.push(nx, 0.15, nz);
+      uvArr.push(0, f0, 0, f1, 1, f0, 1, f0, 0, f1, 1, f1);
+      swayArr.push(f0, phase, f1, phase, f0, phase, f0, phase, f1, phase, f1, phase);
+    }
+  };
+
+  for (let i = 9; i <= spine.length - 10; i++) {
+    const c = spine[i];
+    const u = i / (spine.length - 1);
+    const edgeBias = Math.abs(u - 0.5) * 2.0; // 0 at center apex, ~0.7 at haunches
+    const countHere = edgeBias > 0.35 ? 3 : 2;
+    for (let k = 0; k < countHere; k++) {
+      const sideSign = rng() < 0.5 ? -1 : 1;
+      // Hang primarily off front/back outer soffit edges so middle aperture stays pristine!
+      const zOff = sideSign * (c.radB * (0.58 + rng() * 0.40));
+      const xOff = (rng() - 0.5) * 3.5;
+      const topY = c.y - c.radN * (0.45 + rng() * 0.25);
+      // Long theatrical curtain vines on outer haunches (14..28m), short wispy fringe at center (5..10m)
+      const vineLen =
+        edgeBias > 0.38
+          ? 12.0 + rng() * 18.0
+          : 4.8 + rng() * 6.2;
+      const vineW = 1.05 + rng() * 1.15;
+      const yaw = rng() * Math.PI * 2;
+      const phase = rng() * Math.PI * 2;
+      addVineRibbon(c.x + xOff, topY, c.z + zOff, vineLen, vineW, yaw, phase);
+      // Crossed second plane for 3D volumetric leafy-vine thickness from every angle
+      addVineRibbon(c.x + xOff, topY, c.z + zOff, vineLen * 0.92, vineW * 0.9, yaw + Math.PI * 0.5, phase);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(norm), 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvArr), 2));
+  geo.setAttribute('aSway', new THREE.BufferAttribute(new Float32Array(swayArr), 2));
+  geo.computeBoundingSphere();
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uGroundBounce: { value: env.groundBounce.clone() },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute vec2 aSway;
+      uniform float uTime;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vHang;
+
+      void main() {
+        vec3 p = position;
+        float hang = aSway.x;
+        float phase = aSway.y;
+        // Graceful jungle breeze pendulum sway increasing toward vine tips
+        float breeze = sin(uTime * 1.35 + phase + hang * 2.4) * 1.45 * hang * hang;
+        float gust = cos(uTime * 0.85 + phase * 1.7) * 0.72 * hang;
+        p.x += breeze;
+        p.z += gust;
+
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vUv = uv;
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vHang = hang;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform vec3 uGroundBounce;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vHang;
+
+      ${NOISE_GLSL}
+
+      void main() {
+        // Organic serrated leafy vine silhouette cutout (zero rectangular ribbon blocks!)
+        float centerX = abs(vUv.x - 0.5) * 2.0;
+        float leafWave = 0.5 + 0.5 * sin(vUv.y * 28.0 + vnoise2(vWorldPos.xz * 0.4) * 5.0);
+        float stemWidth = mix(0.24, 0.96, leafWave) * (1.0 - vHang * 0.45);
+        float edgeNoise = vnoise2(vec2(vUv.x * 6.0, vUv.y * 16.0));
+        if (centerX > stemWidth * (0.72 + 0.38 * edgeNoise)) discard;
+
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 viewDir = -toCam / max(distToCam, 0.001);
+
+        float ndl = max((abs(dot(N, uSunDir)) + 0.35) / 1.35, 0.0);
+        float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.5) * 0.34;
+        vec3 deepEmerald = vec3(0.032, 0.14, 0.048);
+        vec3 sunlitMoss = vec3(0.11, 0.31, 0.078);
+        vec3 albedo = mix(deepEmerald, sunlitMoss, clamp(0.32 + 0.48 * leafWave + 0.25 * vHang, 0.0, 1.0));
+        vec3 hemi = mix(uGroundBounce * 0.45, mix(uSkyHorizon, uSkyZenith, 0.45) * 0.65, 0.55);
+        vec3 col = albedo * (hemi + uSunColor * (ndl * 1.38 + sss));
+
+        float effDist = max(0.0, distToCam - 200.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 1.05), 0.0, 0.88);
+        col = mix(col, uHazeColor, fogF);
+        col = min(col, vec3(0.90));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  disposables.push(geo, mat);
+  timeUniforms.push(uniforms);
+  return new THREE.Mesh(geo, mat);
+}
+
+/**
+ * Lush smooth-normal mossy rainforest foliage crown domes perched along the top ridge
+ * of each karst_bridge landmark!
+ */
+function buildArchCrownFoliageMesh(
+  spine: ArchCenterSample[],
+  lm: ScenicLandmarkDef,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.Mesh {
+  const rng = makeRng(hashStringSeed(lm.id) ^ 0x4ca90);
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const tint: number[] = [];
+  const hFrac: number[] = [];
+
+  const addDome = (
+    cx: number,
+    cy: number,
+    cz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    rCol: number,
+    gCol: number,
+    bCol: number,
+    sd: number
+  ) => {
+    const segU = 12;
+    const segV = 7;
+    const vert = (iu: number, iv: number): [number, number, number, number, number, number, number] => {
+      const uIdx = iu % segU;
+      const phi = (uIdx / segU) * Math.PI * 2;
+      const theta = (iv / segV) * Math.PI;
+      const sinT = Math.sin(theta);
+      const cosT = Math.cos(theta);
+      const nx = sinT * Math.cos(phi);
+      let ny = cosT;
+      const nz = sinT * Math.sin(phi);
+      if (ny < -0.15) ny = -0.15 + (ny + 0.15) * 0.45;
+      const j = iv === 0 || iv === segV ? 1.0 : 0.85 + hash3(uIdx + sd, iv, sd) * 0.28;
+      const vx = cx + nx * rx * j;
+      const vy = cy + ny * ry * j;
+      const vz = cz + nz * rz * j;
+      const nl = Math.hypot(nx, ny * 1.15, nz) || 1;
+      return [vx, vy, vz, nx / nl, (ny * 1.15) / nl, nz / nl, clamp(ny * 0.5 + 0.5, 0, 1)];
+    };
+    const pushT = (
+      a: [number, number, number, number, number, number, number],
+      b: [number, number, number, number, number, number, number],
+      c: [number, number, number, number, number, number, number]
+    ) => {
+      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      norm.push(a[3], a[4], a[5], b[3], b[4], b[5], c[3], c[4], c[5]);
+      tint.push(rCol, gCol, bCol, rCol, gCol, bCol, rCol, gCol, bCol);
+      hFrac.push(a[6], b[6], c[6]);
+    };
+    for (let iv = 0; iv < segV; iv++) {
+      for (let iu = 0; iu < segU; iu++) {
+        const v00 = vert(iu, iv);
+        const v10 = vert(iu + 1, iv);
+        const v01 = vert(iu, iv + 1);
+        const v11 = vert(iu + 1, iv + 1);
+        if (iv > 0) pushT(v00, v10, v01);
+        if (iv < segV - 1) pushT(v10, v11, v01);
+      }
+    }
+  };
+
+  for (let i = 10; i <= spine.length - 11; i += 2) {
+    const c = spine[i];
+    const clusterCount = 2 + Math.floor(rng() * 2);
+    for (let k = 0; k < clusterCount; k++) {
+      const zOff = (rng() - 0.5) * c.radB * 1.35;
+      const xOff = (rng() - 0.5) * 6.5;
+      const radXZ = 5.5 + rng() * 6.5;
+      const radY = 3.6 + rng() * 4.4;
+      const topY = c.y + c.radN * 0.72 + radY * 0.45;
+      const shade = 0.76 + rng() * 0.42;
+      const rCol = (0.055 + rng() * 0.085) * shade;
+      const gCol = (0.24 + rng() * 0.14) * shade;
+      const bCol = (0.065 + rng() * 0.045) * shade;
+      addDome(c.x + xOff, topY, c.z + zOff, radXZ, radY, radXZ * 0.92, rCol, gCol, bCol, i * 17 + k * 31);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(norm), 3));
+  geo.setAttribute('aTint', new THREE.BufferAttribute(new Float32Array(tint), 3));
+  geo.setAttribute('aHFrac', new THREE.BufferAttribute(new Float32Array(hFrac), 1));
+  geo.computeBoundingSphere();
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uCloudDensity: { value: env.cloudDensity },
+    uCloudBaseY: { value: env.cloudBaseY },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute vec3 aTint;
+      attribute float aHFrac;
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vTint;
+      varying float vHFrac;
+
+      void main() {
+        vec3 p = position;
+        float sway = sin(uTime * 1.45 + position.x * 0.09 + position.z * 0.07) * 0.45 * aHFrac;
+        p.x += sway;
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vTint = aTint;
+        vHFrac = aHFrac;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uCloudDensity;
+      uniform float uCloudBaseY;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vTint;
+      varying float vHFrac;
+
+      ${NOISE_GLSL}
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 viewDir = -toCam / max(distToCam, 0.001);
+
+        float leafMacro = fbm3Fast(vWorldPos * 0.24);
+        float leafFine = vnoise3(vWorldPos * 0.95);
+        float leafMicro = vnoise3(vWorldPos * 2.2);
+        float rimView = 1.0 - clamp(abs(dot(N, -viewDir)), 0.0, 1.0);
+        if (rimView > 0.34 && distToCam < 650.0) {
+          if (leafFine * 0.62 + leafMicro * 0.38 < smoothstep(0.34, 0.95, rimView) * 0.74) discard;
+        }
+
+        vec3 leafPerturb = vec3(
+          vnoise3(vWorldPos * 0.85 + vec3(2.9, 0.0, 0.0)) - 0.5,
+          vnoise3(vWorldPos * 0.85 + vec3(0.0, 5.3, 0.0)) - 0.5,
+          vnoise3(vWorldPos * 0.85 + vec3(0.0, 0.0, 7.9)) - 0.5
+        ) * (0.72 * smoothstep(900.0, 80.0, distToCam));
+        N = normalize(N + leafPerturb);
+
+        float leafDapple = 0.48 + 0.28 * leafMacro + 0.22 * leafFine + 0.14 * leafMicro;
+        vec3 sunLeaf = vTint * vec3(1.22, 1.18, 0.78);
+        vec3 albedo = mix(vTint * 0.45, sunLeaf, clamp(vHFrac * 0.68 + leafFine * 0.32, 0.0, 1.0)) * leafDapple;
+
+        float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
+        float wrapNdl = max((dot(N, uSunDir) + 0.38) / 1.38, 0.0);
+        float leafSSS = pow(max(dot(viewDir, uSunDir), 0.0), 3.0) * 0.26 * vHFrac * cloudShadow;
+        vec3 hemi = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
+        vec3 lit = albedo * (hemi * (0.48 + 0.52 * vHFrac) + uSunColor * (wrapNdl * 1.44 * cloudShadow + leafSSS));
+
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * (0.38 + 1.12 * valleyMist)), 0.0, 0.88);
+        vec3 col = mix(lit, uHazeColor, fogF);
+        col = min(col, vec3(0.92));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  disposables.push(geo, mat);
+  timeUniforms.push(uniforms);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/**
+ * Animated frothy breaking white ocean surf collar aprons encircling ocean piers
+ * (sea_arch hexagonal basalt column clusters & ocean_rig caissons).
+ * Conforms directly to the ocean's live Gerstner swell so breaking white surf NEVER clips
+ * beneath ocean wave crests, with organic domain-warped radial lacy erosion (ZERO hard circles!).
+ */
+interface SurfCollarWaveOpts {
+  terrain: TerrainField;
+  lm: ScenicLandmarkDef;
+  offsetX: number;
+  offsetZ: number;
+  scaleX: number;
+  scaleZ: number;
+  isSeaArch?: boolean;
+}
+
+function buildSurfFoamCollarMesh(
+  innerR: number,
+  outerR: number,
+  seed: number,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  waveOpts?: SurfCollarWaveOpts
+): THREE.Mesh {
+  const isSeaArch = Boolean(waveOpts?.isSeaArch);
+  const safeInnerR = Math.max(0.25, innerR);
+  const safeOuterR = Math.max(safeInnerR + 0.5, outerR);
+  const geo = new THREE.RingGeometry(safeInnerR, safeOuterR, isSeaArch ? 64 : 44, isSeaArch ? 14 : 6);
+  geo.rotateX(-Math.PI * 0.5);
+
+  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
+  const depthAttenArr = new Float32Array(posAttr.count);
+  const waterWorldY = env.waterLevel > -900 ? env.waterLevel : (waveOpts?.lm.pos.y ?? 0);
+  for (let i = 0; i < posAttr.count; i++) {
+    if (waveOpts) {
+      const lx = waveOpts.offsetX + posAttr.getX(i) * waveOpts.scaleX;
+      const lz = waveOpts.offsetZ + posAttr.getZ(i) * waveOpts.scaleZ;
+      const wXZ = localToWorldXZ(waveOpts.lm, lx, lz);
+      const signedDepth = waterWorldY - waveOpts.terrain.heightAt(wXZ.wx, wXZ.wz);
+      depthAttenArr[i] = smoothstep(0.0, 11.0, signedDepth);
+    } else {
+      depthAttenArr[i] = 0.55;
+    }
+  }
+  geo.setAttribute('aDepthAtten', new THREE.BufferAttribute(depthAttenArr, 1));
+  geo.computeBoundingSphere();
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSeed: { value: seed },
+    uInnerR: { value: safeInnerR },
+    uOuterR: { value: safeOuterR },
+    uIsSeaArch: { value: isSeaArch ? 1.0 : 0.0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute float aDepthAtten;
+      uniform float uTime;
+      uniform float uInnerR;
+      uniform float uOuterR;
+      uniform float uIsSeaArch;
+
+      varying vec3 vLocalPos;
+      varying vec3 vWorldPos;
+      varying float vRadialT;
+
+      void addOceanGerstner(
+        vec2 p,
+        vec2 dir,
+        float steepness,
+        float wavelength,
+        float speed,
+        float ampScale,
+        inout vec3 disp
+      ) {
+        float k = 6.2831853 / wavelength;
+        float c = sqrt(9.81 / k) * speed;
+        vec2 d = normalize(dir);
+        float f = k * (dot(d, p) - c * uTime);
+        float a = (steepness / k) * ampScale;
+        disp.x += d.x * (a * cos(f));
+        disp.y += a * sin(f);
+        disp.z += d.y * (a * cos(f));
+      }
+
+      void main() {
+        vLocalPos = position;
+        float r = length(position.xz);
+        float t = clamp((r - uInnerR) / max(uOuterR - uInnerR, 0.01), 0.0, 1.0);
+        vRadialT = t;
+
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vec3 waveDisp = vec3(0.0);
+        if (aDepthAtten > 0.005) {
+          addOceanGerstner(wp.xz, vec2(0.84, 0.54), 0.18, 122.0, 1.08, aDepthAtten, waveDisp);
+          addOceanGerstner(wp.xz, vec2(-0.42, 0.91), 0.15, 74.0, 1.15, aDepthAtten, waveDisp);
+          addOceanGerstner(wp.xz, vec2(0.95, -0.31), 0.12, 42.0, 1.24, aDepthAtten, waveDisp);
+        }
+
+        // Ride cleanly atop the live ocean surface + gentle breaking surf swell near basalt rock!
+        float swellSway = smoothstep(0.08, 0.52, t) * 0.55;
+        float breakerLift = mix(0.12, 0.34, uIsSeaArch) * (1.0 - smoothstep(0.45, 0.96, t)) *
+          (0.65 + 0.35 * sin(t * 11.0 - uTime * 2.8 + wp.x * 0.06));
+        wp.x += waveDisp.x * swellSway;
+        wp.z += waveDisp.z * swellSway;
+        wp.y += waveDisp.y + breakerLift;
+
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uSeed;
+      uniform float uInnerR;
+      uniform float uOuterR;
+      uniform float uIsSeaArch;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+
+      varying vec3 vLocalPos;
+      varying vec3 vWorldPos;
+      varying float vRadialT;
+
+      ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+
+      void main() {
+        float rawT = clamp(vRadialT, 0.0, 1.0);
+        float ang = atan(vLocalPos.z, vLocalPos.x);
+        vec2 angDir = vec2(cos(ang), sin(ang));
+
+        // Organic jagged rocky-coastline radial domain warping so ZERO circular edge ever reads!
+        float coastLobeA = fbm2Fast(angDir * 2.1 + vec2(uSeed * 1.37, -uSeed * 0.83) + vWorldPos.xz * 0.018);
+        float coastLobeB = fbm2Fast(angDir * 4.6 - vec2(uTime * 0.14, -uTime * 0.11) + vWorldPos.xz * 0.045);
+        float shoreBreak = ridgedNoise2(vWorldPos.xz * 0.095 - angDir * uTime * 0.36 + vec2(uSeed));
+        float radialWarp = (coastLobeA - 0.5) * 0.28 + (coastLobeB - 0.5) * 0.15 + (shoreBreak - 0.5) * 0.10;
+        float t = clamp(rawT + radialWarp, 0.0, 1.0);
+
+        // Multi-octave lacy sea-foam web & aerated bubble breakup
+        vec2 driftFlow = angDir * (uTime * 0.62);
+        float lacyA = ridgedNoise2(vWorldPos.xz * 0.16 - driftFlow + vec2(coastLobeA * 1.6, -coastLobeB * 1.4));
+        float lacyB = ridgedNoise2(vWorldPos.xz * 0.36 + driftFlow * 0.65 + vec2(uTime * 0.28, -uTime * 0.34));
+        float bubbles = vnoise2(vWorldPos.xz * 0.92 - vec2(uTime * 0.52, uTime * 0.38));
+        float lacy = clamp(lacyA * 0.50 + lacyB * 0.35 + bubbles * 0.15, 0.0, 1.0);
+        float fineWeb = smoothstep(0.36, 0.84, lacyA * 0.56 + lacyB * 0.44);
+
+        // Surging concentric breaking wave fronts expanding and receding around the basalt columns!
+        float waveFreqA = mix(14.0, 18.5, uIsSeaArch);
+        float waveFreqB = mix(22.0, 29.0, uIsSeaArch);
+        float swashA = smoothstep(0.24, 0.82, 0.5 + 0.5 * sin(t * waveFreqA - uTime * 3.05 + coastLobeA * 5.2));
+        float swashB = smoothstep(0.30, 0.86, 0.5 + 0.5 * sin(t * waveFreqB - uTime * 4.35 - coastLobeB * 4.1));
+        float swashC = smoothstep(0.42, 0.90, 0.5 + 0.5 * sin(t * 11.5 + uTime * 2.15 + shoreBreak * 3.6));
+
+        // Dense churning whitewater apron hugging both sea-arch basalt column clusters vs compact rig leg collar
+        float innerCoreEnd = mix(0.34, 0.60, uIsSeaArch);
+        float innerApron = (1.0 - smoothstep(0.02, innerCoreEnd, t)) * mix(0.94, 1.0, uIsSeaArch);
+        float breakerRing = max(swashA, max(swashB * 0.86, swashC * 0.68)) *
+          smoothstep(0.02, 0.14, t) * smoothstep(0.96, mix(0.34, 0.52, uIsSeaArch), t);
+
+        // Soft lacy erosion mask so outer tendrils dissolve gossamer-thin with ZERO ring boundary!
+        float outerFeather = smoothstep(0.98, 0.56, t) * smoothstep(1.0, 0.84, rawT);
+        float erosionGate = smoothstep(0.14, 0.60, lacy * 0.58 + coastLobeB * 0.30 + innerApron * 0.62);
+        float whiteCrest = clamp((innerApron * (0.72 + 0.38 * fineWeb) + breakerRing * (0.58 + 0.62 * fineWeb)) * erosionGate, 0.0, 1.0);
+        // Turbulent turquoise-aqua aerated under-foam glowing right around breaking surf
+        float aquaChurn = clamp(
+          (innerApron * 0.78 + breakerRing * 0.55) * smoothstep(0.12, 0.52, coastLobeA * 0.55 + lacy * 0.45) * outerFeather,
+          0.0,
+          1.0
+        );
+
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 viewDir = -toCam / max(distToCam, 0.001);
+
+        vec3 aquaCol = vec3(0.24, 0.86, 0.88);
+        vec3 crispWhite = vec3(0.96, 0.99, 1.0);
+        vec3 foamBase = mix(aquaCol, crispWhite, smoothstep(0.16, 0.66, whiteCrest));
+        vec3 litFoam = foamBase * mix(vec3(0.84, 0.90, 0.94), uSunColor * 1.04, 0.54);
+
+        // Unified terrain-matched distance aerial perspective
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 finalCol = mix(litFoam, hazeCol, totalHaze);
+        finalCol = min(finalCol, vec3(0.94));
+
+        float alpha = clamp(max(whiteCrest * 0.94, aquaChurn * 0.52) * outerFeather, 0.0, 0.92);
+        if (alpha < 0.015) discard;
+        gl_FragColor = vec4(finalCol, alpha);
+      }
+    `,
+  });
+
+  disposables.push(geo, mat);
+  timeUniforms.push(uniforms);
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 3;
+  return mesh;
+}
+
+// ============================================================================
+// 4. Individual Hero Landmark Assemblers (All 8 ScenicLandmarkKind Variants)
+// ============================================================================
+
+function buildNaturalArchLandmark(
+  lm: ScenicLandmarkDef,
+  terrain: TerrainField,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  shadowUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.Group {
+  const root = new THREE.Group();
+  root.position.set(lm.pos.x, lm.pos.y, lm.pos.z);
+  root.rotation.y = lm.yaw;
+
+  const seed = hashStringSeed(lm.id);
+  const halfSpan = lm.span * 0.5;
+  const leftGroundLocalY = sampleMinLocalGroundY(terrain, lm, -halfSpan * 1.06, 0, 24);
+  const rightGroundLocalY = sampleMinLocalGroundY(terrain, lm, halfSpan * 1.06, 0, 24);
+  // Plunge buried footings deeply below sampled terrain/seabed so ZERO floating bases ever occur!
+  const leftBottomY = Math.min(-22, leftGroundLocalY - 24);
+  const rightBottomY = Math.min(-22, rightGroundLocalY - 24);
+
+  const isIce = lm.kind === 'ice_arch';
+  const isKarst = lm.kind === 'karst_bridge';
+  const isSea = lm.kind === 'sea_arch';
+
+  const styleId = isIce ? 0.0 : isKarst ? 1.0 : isSea ? 2.0 : 3.0;
+  const rockMat = createGeologicalLandmarkMaterial(styleId, env, disposables, timeUniforms, shadowUniforms);
+
+  const spec: ArchSculptSpec = {
+    span: lm.span,
+    height: lm.height,
+    leftBottomY,
+    rightBottomY,
+    seed,
+    pierThicknessX: clamp(lm.span * (isSea ? 0.128 : 0.145), 13.5, 21),
+    crownThicknessY: clamp(lm.height * (isIce ? 0.095 : isKarst ? 0.115 : isSea ? 0.102 : 0.105), 8.0, 13.0),
+    depthZBase: clamp(lm.span * (isKarst ? 0.175 : isSea ? 0.165 : 0.155), 16, 24),
+    depthZCrown: clamp(lm.span * (isKarst ? 0.125 : isSea ? 0.108 : 0.095), 9.5, 16.5),
+    cragAmp: isIce ? 4.4 : isSea ? 5.6 : 4.8,
+    fluteFreq: isSea ? 12.0 : isIce ? 6.0 : isKarst ? 5.0 : 7.0,
+    partMode: isIce ? 'ice' : isKarst ? 'karst' : isSea ? 'basalt' : 'sandstone',
+    flatTopCrown: isKarst ? 0.85 : isIce ? 0.12 : isSea ? 0.20 : 0.45,
+  };
+
+  const { geo: archGeo, spine } = buildSculptedArchGeometry(spec);
+  disposables.push(archGeo);
+  const archMesh = new THREE.Mesh(archGeo, rockMat);
+  archMesh.castShadow = true;
+  archMesh.receiveShadow = true;
+  root.add(archMesh);
+
+  const waterLocalY = (env.waterLevel > -900 ? env.waterLevel : lm.pos.y) - lm.pos.y;
+
+  if (isSea) {
+    // Dramatic Giant's Causeway hexagonal columnar basalt pilasters, flared splash-zone sea-stack footings,
+    // stepped asymmetric volcanic pinnacle crown & wave-carved sea-cave haunch ribs!
+    const hexClusterGeo = buildHexBasaltColumnClusterGeometry(spec, spine, waterLocalY);
+    disposables.push(hexClusterGeo);
+    const hexClusterMesh = new THREE.Mesh(hexClusterGeo, rockMat);
+    hexClusterMesh.castShadow = true;
+    hexClusterMesh.receiveShadow = true;
+    root.add(hexClusterMesh);
+  } else {
+    // Sculpted flanking rock abutment shoulders deeply anchored around BOTH legs
+    const moundMode = isIce ? 'faceted' : isKarst ? 'smooth' : 'stratified';
+    const shoulderSides: Array<{ sign: -1 | 1; bottomY: number; sdOff: number }> = [
+      { sign: -1, bottomY: leftBottomY, sdOff: 17 },
+      { sign: 1, bottomY: rightBottomY, sdOff: 43 },
+    ];
+    for (const s of shoulderSides) {
+      const moundGeo = buildSculptedRockMoundGeometry(
+        spec.pierThicknessX * 1.18,
+        lm.height * (isKarst ? 0.42 : 0.36),
+        Math.max(26, Math.abs(s.bottomY) + 12),
+        spec.depthZBase * 1.24,
+        seed + s.sdOff,
+        0.0,
+        isIce ? 0.30 : 0.28,
+        moundMode
+      );
+      disposables.push(moundGeo);
+      const mound = new THREE.Mesh(moundGeo, rockMat);
+      mound.position.set(s.sign * halfSpan * 1.18, 0, s.sign * 2.5);
+      mound.castShadow = true;
+      mound.receiveShadow = true;
+      root.add(mound);
+    }
+  }
+
+  // Biome-specific signature craft details!
+  if (isIce) {
+    root.add(buildIcicleFringeMesh(spine, lm, env, disposables));
+  } else if (isKarst) {
+    root.add(buildHangingJungleVinesMesh(spine, lm, env, disposables, timeUniforms));
+    root.add(buildArchCrownFoliageMesh(spine, lm, env, disposables, timeUniforms));
+  } else if (isSea) {
+    // Animated frothy breaking white ocean surf collar aprons hugging BOTH left & right basalt abutment clusters!
+    const surfY = waterLocalY + 0.35;
+    for (const sign of [-1, 1] as const) {
+      const collarX = sign * (halfSpan * 1.08 + 5.0);
+      const scaleX = 1.14;
+      const scaleZ = 1.08;
+      const collar = buildSurfFoamCollarMesh(
+        spec.pierThicknessX * 0.32,
+        spec.pierThicknessX * 3.18,
+        (seed % 100) * 0.17 + sign * 3.1,
+        env,
+        disposables,
+        timeUniforms,
+        {
+          terrain,
+          lm,
+          offsetX: collarX,
+          offsetZ: 0,
+          scaleX,
+          scaleZ,
+          isSeaArch: true,
+        }
+      );
+      collar.position.set(collarX, surfY, 0);
+      collar.scale.set(scaleX, 1.0, scaleZ);
+      root.add(collar);
+    }
+  } else {
+    // Desert Arch: clustered stratified red Navajo sandstone talus slabs grounded at both footings!
+    const rng = makeRng(seed ^ 0xde5e7);
+    for (const sign of [-1, 1] as const) {
+      for (let b = 0; b < 5; b++) {
+        const ang = (b / 5) * Math.PI * 2 + rng() * 0.65;
+        const rad = spec.pierThicknessX * (0.95 + rng() * 0.85);
+        const lx = sign * halfSpan * 1.08 + Math.cos(ang) * rad;
+        const lz = Math.sin(ang) * rad * 1.1;
+        const wXZ = localToWorldXZ(lm, lx, lz);
+        const localGroundY = terrain.heightAt(wXZ.wx, wXZ.wz) - lm.pos.y;
+        const bRx = 4.2 + rng() * 5.8;
+        const bRy = 3.6 + rng() * 5.2;
+        const bRz = 3.8 + rng() * 5.4;
+        const bGeo = buildSculptedRockMoundGeometry(
+          bRx,
+          bRy,
+          bRy + 6.5,
+          bRz,
+          seed + b * 29 + sign * 11,
+          0.25,
+          0.32,
+          'stratified'
+        );
+        disposables.push(bGeo);
+        const bMesh = new THREE.Mesh(bGeo, rockMat);
+        bMesh.position.set(lx, localGroundY - 0.8, lz);
+        bMesh.rotation.y = rng() * Math.PI * 2;
+        bMesh.castShadow = true;
+        bMesh.receiveShadow = true;
+        root.add(bMesh);
+      }
+    }
+  }
+
+  return root;
+}
+
+/**
+ * 1979 Retro-Futurist High-Altitude Weather Observatory Dome & Rotating Parabolic Radar Spire:
+ * Monumental geodesic dome with deeply buried concrete foundation piers, geodesic structural ribs,
+ * slit telescope aperture, warm amber control-room glow slit, and crisp red aviation warning strobe.
+ */
+function buildObservatoryDomeLandmark(
+  lm: ScenicLandmarkDef,
+  terrain: TerrainField,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  shadowUniforms: Array<Record<string, THREE.IUniform>>,
+  updaters: Array<(simTime: number) => void>
+): THREE.Group {
+  const root = new THREE.Group();
+  root.position.set(lm.pos.x, lm.pos.y, lm.pos.z);
+  root.rotation.y = lm.yaw;
+
+  const explicitScale = (lm as ScenicLandmarkDef & { scale?: number }).scale ?? 1.0;
+  const sizeBoost = explicitScale > 1.01 ? explicitScale : lm.span < 36 ? 1.52 : 1.0;
+  const rBase = Math.max(20, lm.span * 0.56 * sizeBoost);
+  const totalH = Math.max(44, lm.height * sizeBoost);
+  const minRimLocalY = sampleMinLocalGroundY(terrain, lm, 0, 0, rBase * 1.42);
+  const plinthBottomY = Math.min(-28, minRimLocalY - 26);
+  const plinthTopY = 6.2;
+  const plinthH = plinthTopY - plinthBottomY;
+
+  // Unified terrain-matched architectural PBR materials with live evalCloudShadow + 3x3 PCF sun shadows!
+  // Weathered dark alpine granite-concrete (#2f353e-#484f58) with triplanar rock weathering so the
+  // observatory's octagonal buttresses & deep anchor skirt merge seamlessly into dark alpine granite spurs!
+  const foundationGraniteMat = createArchitecturalLandmarkMaterial(
+    { color: 0x3b424c, roughness: 0.90, metalness: 0.05, weathering: 'alpine_granite_concrete' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const terraceConcreteMat = createArchitecturalLandmarkMaterial(
+    { color: 0x484f58, roughness: 0.86, metalness: 0.08, weathering: 'alpine_granite_concrete' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const titaniumMat = createArchitecturalLandmarkMaterial(
+    { color: 0xcbd4dc, roughness: 0.30, metalness: 0.58 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const darkSteelMat = createArchitecturalLandmarkMaterial(
+    { color: 0x353c46, roughness: 0.44, metalness: 0.74 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const accentOrangeMat = createArchitecturalLandmarkMaterial(
+    { color: 0xc25b2a, roughness: 0.42, metalness: 0.26 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const glassMat = createArchitecturalLandmarkMaterial(
+    { color: 0x162636, roughness: 0.12, metalness: 0.88 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const controlSlitMat = createArchitecturalLandmarkMaterial(
+    {
+      color: 0x3a2510,
+      roughness: 0.22,
+      metalness: 0.45,
+      emissive: new THREE.Color(0.95, 0.58, 0.18),
+    },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const { mat: beaconMat, colorValue: beaconColor } = createHazeFadedEmissiveMaterial(
+    new THREE.Color(1.55, 0.16, 0.08),
+    env,
+    disposables
+  );
+
+  // 1. Deeply buried octagonal dark alpine granite-concrete anchor skirt + 8 radial foundation buttress piers
+  //    (individually terrain-sampled & flared outward so the foundation merges seamlessly into alpine granite spurs!)
+  const plinthGeo = new THREE.CylinderGeometry(rBase * 1.02, rBase * 1.44, plinthH, 10);
+  disposables.push(plinthGeo);
+  const plinthMesh = new THREE.Mesh(plinthGeo, foundationGraniteMat);
+  plinthMesh.position.y = plinthBottomY + plinthH * 0.5;
+  plinthMesh.castShadow = true;
+  plinthMesh.receiveShadow = true;
+  root.add(plinthMesh);
+
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const px = Math.cos(a) * rBase * 1.14;
+    const pz = Math.sin(a) * rBase * 1.14;
+    const pierMinGroundY = sampleMinLocalGroundY(terrain, lm, px, pz, 8.5);
+    const pierBottomY = Math.min(plinthBottomY - 8, pierMinGroundY - 28);
+    const pierTopY = plinthTopY + 0.6;
+    const pierH = pierTopY - pierBottomY;
+    const pierGeo = new THREE.BoxGeometry(rBase * 0.26, pierH, rBase * 0.46);
+    disposables.push(pierGeo);
+    const pierMesh = new THREE.Mesh(pierGeo, foundationGraniteMat);
+    pierMesh.position.set(px, pierBottomY + pierH * 0.5, pz);
+    pierMesh.rotation.y = -a + Math.PI * 0.5;
+    pierMesh.castShadow = true;
+    pierMesh.receiveShadow = true;
+    root.add(pierMesh);
+
+    // Lower flared granite-concrete haunch footing gripping the steep mountain spur flank
+    const haunchH = Math.max(8.0, pierH * 0.58);
+    const haunchGeo = new THREE.CylinderGeometry(rBase * 0.16, rBase * 0.34, haunchH, 6);
+    disposables.push(haunchGeo);
+    const haunchMesh = new THREE.Mesh(haunchGeo, foundationGraniteMat);
+    haunchMesh.position.set(
+      Math.cos(a) * rBase * 1.24,
+      pierBottomY + haunchH * 0.5,
+      Math.sin(a) * rBase * 1.24
+    );
+    haunchMesh.rotation.y = -a;
+    haunchMesh.castShadow = true;
+    haunchMesh.receiveShadow = true;
+    root.add(haunchMesh);
+  }
+
+  // Upper weathered alpine granite-concrete terrace deck pad
+  const padGeo = new THREE.CylinderGeometry(rBase * 1.08, rBase * 1.05, 1.8, 16);
+  disposables.push(padGeo);
+  const padMesh = new THREE.Mesh(padGeo, terraceConcreteMat);
+  padMesh.position.y = plinthTopY + 0.9;
+  padMesh.castShadow = true;
+  padMesh.receiveShadow = true;
+  root.add(padMesh);
+
+  // 2. Main Observatory Cylindrical Drum + Panoramic Glass + Warm Amber Control-Room Glow Slit
+  const domeR = rBase * 0.66;
+  const drumH = totalH * 0.28;
+  const drumBaseY = plinthTopY + 1.8;
+
+  const drumGeo = new THREE.CylinderGeometry(domeR, domeR * 1.05, drumH, 24);
+  disposables.push(drumGeo);
+  const drumMesh = new THREE.Mesh(drumGeo, titaniumMat);
+  drumMesh.position.y = drumBaseY + drumH * 0.5;
+  drumMesh.castShadow = true;
+  drumMesh.receiveShadow = true;
+  root.add(drumMesh);
+
+  // Recessed panoramic dark glass viewport band encircling the drum
+  const windowBandGeo = new THREE.CylinderGeometry(domeR * 1.024, domeR * 1.024, drumH * 0.28, 24);
+  disposables.push(windowBandGeo);
+  const windowBand = new THREE.Mesh(windowBandGeo, glassMat);
+  windowBand.position.y = drumBaseY + drumH * 0.62;
+  windowBand.castShadow = true;
+  windowBand.receiveShadow = true;
+  root.add(windowBand);
+
+  // Warm amber control-room glow slit nestled inside the panoramic observation deck!
+  const glowSlitGeo = new THREE.CylinderGeometry(domeR * 1.029, domeR * 1.029, drumH * 0.11, 24);
+  disposables.push(glowSlitGeo);
+  const glowSlitMesh = new THREE.Mesh(glowSlitGeo, controlSlitMat);
+  glowSlitMesh.position.y = drumBaseY + drumH * 0.61;
+  glowSlitMesh.castShadow = false;
+  glowSlitMesh.receiveShadow = true;
+  root.add(glowSlitMesh);
+
+  // Retro-futurist 1979 aerospace orange trim band around upper drum collar
+  const trimBandGeo = new THREE.CylinderGeometry(domeR * 1.04, domeR * 1.04, drumH * 0.10, 24);
+  disposables.push(trimBandGeo);
+  const trimBand = new THREE.Mesh(trimBandGeo, accentOrangeMat);
+  trimBand.position.y = drumBaseY + drumH * 0.92;
+  trimBand.castShadow = true;
+  trimBand.receiveShadow = true;
+  root.add(trimBand);
+
+  // 3. Cantilevered Steel Catwalk Balcony & Guardrail Ring (solid 3D slab visible from above & below!)
+  const catwalkY = drumBaseY + drumH * 0.34;
+  const catwalkGeo = new THREE.CylinderGeometry(domeR * 1.32, domeR * 1.28, 0.76, 28);
+  disposables.push(catwalkGeo);
+  const catwalkMesh = new THREE.Mesh(catwalkGeo, darkSteelMat);
+  catwalkMesh.position.y = catwalkY;
+  catwalkMesh.castShadow = true;
+  catwalkMesh.receiveShadow = true;
+  root.add(catwalkMesh);
+
+  const railGeo = new THREE.TorusGeometry(domeR * 1.30, 0.18, 6, 32);
+  railGeo.rotateX(Math.PI * 0.5);
+  disposables.push(railGeo);
+  const railMesh = new THREE.Mesh(railGeo, darkSteelMat);
+  railMesh.position.y = catwalkY + 1.3;
+  railMesh.castShadow = true;
+  railMesh.receiveShadow = true;
+  root.add(railMesh);
+
+  // Support struts under catwalk
+  const strutGeo = new THREE.BoxGeometry(0.36, 2.4, domeR * 0.34);
+  disposables.push(strutGeo);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const strut = new THREE.Mesh(strutGeo, darkSteelMat);
+    strut.position.set(Math.sin(a) * domeR * 1.14, catwalkY - 0.95, Math.cos(a) * domeR * 1.14);
+    strut.rotation.y = a;
+    strut.rotation.x = 0.48;
+    strut.castShadow = true;
+    strut.receiveShadow = true;
+    root.add(strut);
+  }
+
+  // 4. Sculpted Geodesic Brushed-Titanium Observatory Hemisphere + Rich Geodesic Structural Ribs + Slit Telescope Aperture
+  const domeCenterY = drumBaseY + drumH;
+  const domeGeo = new THREE.SphereGeometry(domeR, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52);
+  disposables.push(domeGeo);
+  const domeMesh = new THREE.Mesh(domeGeo, titaniumMat);
+  domeMesh.position.y = domeCenterY;
+  domeMesh.castShadow = true;
+  domeMesh.receiveShadow = true;
+  root.add(domeMesh);
+
+  // Rich 3D Geodesic Meridian & Latitude Structural Ribs wrapping the dome hemisphere!
+  const meridianRibGeo = new THREE.TorusGeometry(domeR * 1.008, domeR * 0.022, 6, 28, Math.PI);
+  disposables.push(meridianRibGeo);
+  for (let i = 0; i < 6; i++) {
+    const gRib = new THREE.Mesh(meridianRibGeo, darkSteelMat);
+    gRib.position.y = domeCenterY;
+    gRib.rotation.y = (i / 6) * Math.PI;
+    gRib.castShadow = true;
+    gRib.receiveShadow = true;
+    root.add(gRib);
+  }
+  for (const latDeg of [26, 52]) {
+    const latRad = (latDeg * Math.PI) / 180;
+    const ringR = Math.cos(latRad) * domeR * 1.008;
+    const ringY = domeCenterY + Math.sin(latRad) * domeR;
+    const latRibGeo = new THREE.TorusGeometry(ringR, domeR * 0.020, 6, 32);
+    latRibGeo.rotateX(Math.PI * 0.5);
+    disposables.push(latRibGeo);
+    const latRib = new THREE.Mesh(latRibGeo, darkSteelMat);
+    latRib.position.y = ringY;
+    latRib.castShadow = true;
+    latRib.receiveShadow = true;
+    root.add(latRib);
+  }
+
+  // Slit shutter dark arched housing + twin shutter rail ribs + optical Cassegrain telescope barrel!
+  const slitArcGeo = new THREE.TorusGeometry(domeR * 1.022, domeR * 0.062, 8, 22, Math.PI * 0.54);
+  disposables.push(slitArcGeo);
+  for (const offset of [-domeR * 0.165, domeR * 0.165]) {
+    const rib = new THREE.Mesh(slitArcGeo, darkSteelMat);
+    rib.position.set(offset, domeCenterY, 0);
+    rib.rotation.y = Math.PI * 0.5;
+    rib.rotation.z = Math.PI * 0.02;
+    rib.castShadow = true;
+    rib.receiveShadow = true;
+    root.add(rib);
+  }
+  const slitVoidGeo = new THREE.BoxGeometry(domeR * 0.28, domeR * 0.92, domeR * 0.98);
+  disposables.push(slitVoidGeo);
+  const slitVoid = new THREE.Mesh(slitVoidGeo, glassMat);
+  slitVoid.position.set(0, domeCenterY + domeR * 0.44, domeR * 0.18);
+  slitVoid.castShadow = true;
+  slitVoid.receiveShadow = true;
+  root.add(slitVoid);
+
+  const scopeGeo = new THREE.CylinderGeometry(domeR * 0.115, domeR * 0.135, domeR * 0.88, 16);
+  const scopeRingGeo = new THREE.TorusGeometry(domeR * 0.122, domeR * 0.02, 6, 16);
+  scopeRingGeo.rotateX(Math.PI * 0.5);
+  disposables.push(scopeGeo, scopeRingGeo);
+  const scopeMesh = new THREE.Mesh(scopeGeo, darkSteelMat);
+  scopeMesh.position.set(0, domeCenterY + domeR * 0.48, domeR * 0.43);
+  scopeMesh.rotation.x = Math.PI * 0.28;
+  scopeMesh.castShadow = true;
+  scopeMesh.receiveShadow = true;
+  const scopeRing = new THREE.Mesh(scopeRingGeo, accentOrangeMat);
+  scopeRing.position.y = domeR * 0.42;
+  scopeRing.castShadow = true;
+  scopeMesh.add(scopeRing);
+  root.add(scopeMesh);
+
+  // 5. Flanking Radar Spire Tower + Rotating Aerospace Parabolic Dish + Blinking Aviation Red Beacon!
+  const spireX = rBase * 0.68;
+  const spireZ = -rBase * 0.42;
+  const spireH = Math.max(18, totalH - 6);
+  const spireGeo = new THREE.CylinderGeometry(0.72, 1.68, spireH, 8);
+  disposables.push(spireGeo);
+  const spireMesh = new THREE.Mesh(spireGeo, darkSteelMat);
+  spireMesh.position.set(spireX, plinthTopY + spireH * 0.5, spireZ);
+  spireMesh.castShadow = true;
+  spireMesh.receiveShadow = true;
+  root.add(spireMesh);
+
+  // Rotating parabolic aerospace radar dish assembly
+  const dishPivot = new THREE.Group();
+  dishPivot.position.set(spireX, plinthTopY + spireH * 0.72, spireZ);
+  const dishPts: THREE.Vector2[] = [];
+  const dishR = clamp(rBase * 0.34, 4.8, 8.6);
+  for (let i = 0; i <= 10; i++) {
+    const t = i / 10;
+    const rad = t * dishR;
+    const depth = t * t * dishR * 0.34;
+    dishPts.push(new THREE.Vector2(rad, depth));
+  }
+  const dishGeo = new THREE.LatheGeometry(dishPts, 20);
+  const dishMat = createArchitecturalLandmarkMaterial(
+    { color: 0xd0d8df, roughness: 0.26, metalness: 0.66, side: THREE.DoubleSide },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  disposables.push(dishGeo);
+  const dishMesh = new THREE.Mesh(dishGeo, dishMat);
+  dishMesh.rotation.x = Math.PI * 0.34; // tilted upward scanning the sky!
+  dishMesh.castShadow = true;
+  dishMesh.receiveShadow = true;
+  dishPivot.add(dishMesh);
+
+  // Parabolic feed-horn mast
+  const feedGeo = new THREE.CylinderGeometry(0.16, 0.28, dishR * 0.62, 6);
+  disposables.push(feedGeo);
+  const feedMesh = new THREE.Mesh(feedGeo, accentOrangeMat);
+  feedMesh.position.set(0, dishR * 0.24, dishR * 0.28);
+  feedMesh.rotation.x = Math.PI * 0.34;
+  feedMesh.castShadow = true;
+  feedMesh.receiveShadow = true;
+  dishPivot.add(feedMesh);
+  root.add(dishPivot);
+
+  // Crisp Blinking Aviation Red Obstruction Beacons (Radar Spire Apex + Geodesic Dome Crown)
+  const beaconApexY = plinthTopY + spireH + 1.0;
+  const beaconGeo = new THREE.SphereGeometry(0.78, 12, 8);
+  disposables.push(beaconGeo);
+  const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
+  beaconMesh.position.set(spireX, beaconApexY, spireZ);
+  const domeBeaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
+  domeBeaconMesh.position.set(0, domeCenterY + domeR + 0.55, -domeR * 0.14);
+  domeBeaconMesh.scale.setScalar(0.75);
+  root.add(beaconMesh, domeBeaconMesh);
+
+  const phaseOffset = (hashStringSeed(lm.id) % 100) * 0.0628;
+  updaters.push((simTime: number) => {
+    dishPivot.rotation.y = simTime * 0.55 + phaseOffset;
+    // Crisp aviation beacon blink cadence (~0.85 Hz double-sharp pulse)
+    const blinkCycle = (simTime * 0.85 + phaseOffset) % 1.0;
+    const flash = blinkCycle < 0.20 ? Math.sin((blinkCycle / 0.20) * Math.PI) : 0.10;
+    beaconColor.setRGB(0.45 + flash * 1.45, 0.04 + flash * 0.14, 0.02 + flash * 0.06);
+  });
+
+  return root;
+}
+
+/**
+ * Museum-Grade 1979 Offshore Oceanographic Research Platform, Latticework Pedestal Crane,
+ * 2-Story Telemetry Bridge, Helipad ('H') & Architectural Fresnel Lighthouse
+ */
+function buildOceanRigLandmark(
+  lm: ScenicLandmarkDef,
+  terrain: TerrainField,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  shadowUniforms: Array<Record<string, THREE.IUniform>>,
+  updaters: Array<(simTime: number) => void>
+): THREE.Group {
+  const root = new THREE.Group();
+  root.position.set(lm.pos.x, lm.pos.y, lm.pos.z);
+  root.rotation.y = lm.yaw;
+
+  const legSpread = clamp(lm.span * 0.36, 12, 18);
+  const deckY = 19.5;
+  const cellarY = deckY - 3.8;
+  const mainDeckTopY = deckY + 1.55;
+  const towerTopY = Math.max(60, lm.height);
+  const waterLocalY = (env.waterLevel > -900 ? env.waterLevel : lm.pos.y) - lm.pos.y;
+
+  const legOffsets: Array<[number, number]> = [
+    [-legSpread, -legSpread],
+    [legSpread, -legSpread],
+    [legSpread, legSpread],
+    [-legSpread, legSpread],
+  ];
+
+  // Sample deepest seabed elevation across the full rig footprint AND each individual caisson leg!
+  let minSeabedLocalY = sampleMinLocalGroundY(terrain, lm, 0, 0, legSpread * 1.65);
+  for (let i = 0; i < legOffsets.length; i++) {
+    const [lx, lz] = legOffsets[i];
+    const legGroundY = sampleMinLocalGroundY(terrain, lm, lx, lz, 8.5);
+    if (legGroundY < minSeabedLocalY) minSeabedLocalY = legGroundY;
+  }
+  const legBottomY = Math.min(waterLocalY - 32, minSeabedLocalY - 18);
+  const legH = deckY - legBottomY;
+
+  // ---- Weather-Patina 1979 Marine Architectural PBR Materials ----
+  const slateSteelMat = createArchitecturalLandmarkMaterial(
+    { color: 0x2a3541, roughness: 0.54, metalness: 0.72, weathering: 'marine_steel' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const darkTrussMat = createArchitecturalLandmarkMaterial(
+    { color: 0x1e2730, roughness: 0.58, metalness: 0.74, weathering: 'marine_steel' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const weatheredOchreMat = createArchitecturalLandmarkMaterial(
+    { color: 0x9b4622, roughness: 0.52, metalness: 0.24, weathering: 'marine_hull' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const marineWhiteMat = createArchitecturalLandmarkMaterial(
+    { color: 0xbec5c8, roughness: 0.46, metalness: 0.20, weathering: 'marine_white' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const helipadDeckMat = createArchitecturalLandmarkMaterial(
+    { color: 0x262f36, roughness: 0.78, metalness: 0.28, weathering: 'helipad_deck' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const safetyYellowMat = createArchitecturalLandmarkMaterial(
+    { color: 0xc99a24, roughness: 0.48, metalness: 0.16, weathering: 'marine_hull' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const marineGlassMat = createArchitecturalLandmarkMaterial(
+    { color: 0x0d2130, roughness: 0.10, metalness: 0.90 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const brassMat = createArchitecturalLandmarkMaterial(
+    { color: 0xb98d3c, roughness: 0.22, metalness: 0.88 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const copperRoofMat = createArchitecturalLandmarkMaterial(
+    { color: 0x3b5852, roughness: 0.48, metalness: 0.58, weathering: 'marine_steel' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const amberSlitMat = createArchitecturalLandmarkMaterial(
+    {
+      color: 0x3b2410,
+      roughness: 0.22,
+      metalness: 0.40,
+      emissive: new THREE.Color(1.05, 0.62, 0.18),
+    },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const { mat: lanternGlowMat } = createHazeFadedEmissiveMaterial(
+    new THREE.Color(1.52, 1.12, 0.54),
+    env,
+    disposables
+  );
+  const { mat: amberNavMat, colorValue: amberNavColor } = createHazeFadedEmissiveMaterial(
+    new THREE.Color(1.38, 0.82, 0.18),
+    env,
+    disposables
+  );
+  const { mat: redBeaconMat, colorValue: redBeaconColor } = createHazeFadedEmissiveMaterial(
+    new THREE.Color(1.52, 0.16, 0.08),
+    env,
+    disposables
+  );
+
+  // Shared unit primitives (exact normals via cofactor worldNormMat in createArchitecturalLandmarkMaterial!)
+  const unitCyl6Geo = new THREE.CylinderGeometry(1, 1, 1, 6);
+  const unitCyl8Geo = new THREE.CylinderGeometry(1, 1, 1, 8);
+  const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  disposables.push(unitCyl6Geo, unitCyl8Geo, unitBoxGeo);
+
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const tmpA = new THREE.Vector3();
+  const tmpB = new THREE.Vector3();
+  const tmpDir = new THREE.Vector3();
+  const tmpMid = new THREE.Vector3();
+
+  const addStrut = (
+    parent: THREE.Object3D,
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    radius: number,
+    mat: THREE.Material,
+    highSegs = false,
+    castShadow = true
+  ) => {
+    tmpA.set(ax, ay, az);
+    tmpB.set(bx, by, bz);
+    tmpDir.subVectors(tmpB, tmpA);
+    const len = tmpDir.length();
+    if (len < 1e-4) return;
+    tmpMid.addVectors(tmpA, tmpB).multiplyScalar(0.5);
+    const mesh = new THREE.Mesh(highSegs ? unitCyl8Geo : unitCyl6Geo, mat);
+    mesh.position.copy(tmpMid);
+    mesh.scale.set(radius, len, radius);
+    mesh.quaternion.setFromUnitVectors(upVec, tmpDir.normalize());
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = true;
+    parent.add(mesh);
+  };
+
+  const addBox = (
+    parent: THREE.Object3D,
+    x: number,
+    y: number,
+    z: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    mat: THREE.Material,
+    castShadow = true
+  ): THREE.Mesh => {
+    const m = new THREE.Mesh(unitBoxGeo, mat);
+    m.position.set(x, y, z);
+    m.scale.set(sx, sy, sz);
+    m.castShadow = castShadow;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
+  };
+
+  // =========================================================================
+  // 1. Open Cross-Braced X-Truss Jacket Legs, Submerged Pile Footings & Moonpool Riser
+  // =========================================================================
+  const legGeo = new THREE.CylinderGeometry(1.65, 2.35, legH, 12);
+  const pileGeo = new THREE.CylinderGeometry(3.2, 4.2, 11.0, 10);
+  const collarRingGeo = new THREE.CylinderGeometry(2.15, 2.22, 1.05, 12);
+  disposables.push(legGeo, pileGeo, collarRingGeo);
+
+  const jacketTiers = [waterLocalY - 9.5, waterLocalY + 4.2, cellarY - 0.5];
+
+  for (let i = 0; i < legOffsets.length; i++) {
+    const [lx, lz] = legOffsets[i];
+    const leg = new THREE.Mesh(legGeo, slateSteelMat);
+    leg.position.set(lx, legBottomY + legH * 0.5, lz);
+    leg.castShadow = true;
+    leg.receiveShadow = true;
+    root.add(leg);
+
+    // Welded steel collar sleeves at each truss joint elevation
+    for (const ty of jacketTiers) {
+      const sleeve = new THREE.Mesh(collarRingGeo, darkTrussMat);
+      sleeve.position.set(lx, ty, lz);
+      sleeve.castShadow = true;
+      sleeve.receiveShadow = true;
+      root.add(sleeve);
+    }
+
+    // Submerged seabed pile anchor footing at base of each caisson
+    const localSeabedY = sampleMinLocalGroundY(terrain, lm, lx, lz, 4.5);
+    const pile = new THREE.Mesh(pileGeo, darkTrussMat);
+    pile.position.set(lx, localSeabedY - 2.0, lz);
+    pile.castShadow = true;
+    pile.receiveShadow = true;
+    root.add(pile);
+
+    // Animated frothy ocean surf collar lapping each jacket leg at water level!
+    const collar = buildSurfFoamCollarMesh(2.15, 9.8, i * 4.3 + 1.7, env, disposables, timeUniforms, {
+      terrain,
+      lm,
+      offsetX: lx,
+      offsetZ: lz,
+      scaleX: 1.0,
+      scaleZ: 1.0,
+      isSeaArch: false,
+    });
+    collar.position.set(lx, waterLocalY + 0.35, lz);
+    root.add(collar);
+  }
+
+  // Central oceanographic moonpool / deep-sea sensor riser pipe cluster descending from cellar deck into ocean!
+  const riserH = cellarY - (waterLocalY - 22.0);
+  const riserCenterY = (cellarY + (waterLocalY - 22.0)) * 0.5;
+  for (const [rx, rz, rr] of [
+    [0, 0, 0.92],
+    [1.65, 0.65, 0.44],
+    [-1.55, -0.75, 0.44],
+  ] as const) {
+    addStrut(root, rx, riserCenterY - riserH * 0.5, rz, rx, riserCenterY + riserH * 0.5, rz, rr, darkTrussMat, true);
+  }
+  const riserCollar = buildSurfFoamCollarMesh(1.4, 6.2, 19.4, env, disposables, timeUniforms, {
+    terrain,
+    lm,
+    offsetX: 0,
+    offsetZ: 0,
+    scaleX: 1.0,
+    scaleZ: 1.0,
+    isSeaArch: false,
+  });
+  riserCollar.position.set(0, waterLocalY + 0.35, 0);
+  root.add(riserCollar);
+
+  // Horizontal perimeter ring girders + 2-tier open X-truss diagonal bracing + interior cross-ties to moonpool riser
+  for (const ty of jacketTiers) {
+    for (let side = 0; side < 4; side++) {
+      const [ax, az] = legOffsets[side];
+      const [bx, bz] = legOffsets[(side + 1) % 4];
+      addStrut(root, ax, ty, az, bx, ty, bz, 0.46, slateSteelMat, true);
+    }
+    // Interior X tie-beams linking all 4 jacket legs into the central riser shaft
+    addStrut(root, -legSpread, ty, -legSpread, legSpread, ty, legSpread, 0.34, darkTrussMat);
+    addStrut(root, legSpread, ty, -legSpread, -legSpread, ty, legSpread, 0.34, darkTrussMat);
+  }
+
+  // Two full open X-truss diagonal tiers (submerged/splash tier + above-water air tier!)
+  const diagTierPairs: Array<[number, number]> = [
+    [jacketTiers[0], jacketTiers[1]],
+    [jacketTiers[1], jacketTiers[2]],
+  ];
+  for (const [yLow, yHigh] of diagTierPairs) {
+    for (let side = 0; side < 4; side++) {
+      const [ax, az] = legOffsets[side];
+      const [bx, bz] = legOffsets[(side + 1) % 4];
+      addStrut(root, ax, yLow, az, bx, yHigh, bz, 0.36, slateSteelMat);
+      addStrut(root, bx, yLow, bz, ax, yHigh, az, 0.36, slateSteelMat);
+    }
+  }
+
+  // Boat-landing bumper fender frame on the +Z leg face descending to waterline
+  const fZ = legSpread + 1.45;
+  addStrut(root, -3.4, waterLocalY - 1.5, fZ, -3.4, cellarY, fZ, 0.24, safetyYellowMat);
+  addStrut(root, 3.4, waterLocalY - 1.5, fZ, 3.4, cellarY, fZ, 0.24, safetyYellowMat);
+  for (let fy = waterLocalY + 1.5; fy <= cellarY - 1.0; fy += 3.2) {
+    addStrut(root, -3.4, fy, fZ, 3.4, fy, fZ, 0.16, darkTrussMat);
+  }
+
+  // =========================================================================
+  // 2. Multi-Deck Structural Truss Framework (Cellar Deck + Open Warren Truss + Main Ops Deck)
+  // =========================================================================
+  const deckW = legSpread * 2.38;
+  const halfDeck = deckW * 0.5;
+  const cellarW = deckW * 0.88;
+
+  // Lower Cellar Equipment Deck slab (dark weathered slate-navy)
+  addBox(root, 0, cellarY, 0, cellarW, 0.85, cellarW, darkTrussMat);
+
+  // Open Perimeter Warren-Truss Web spanning between Cellar Deck (cellarY) and Main Deck (deckY + 0.6)!
+  const trussBotY = cellarY + 0.25;
+  const trussTopY = deckY + 0.65;
+  const trussEdge = halfDeck - 0.65;
+  const bayCount = 6;
+
+  // 4 upper & 4 lower perimeter chord I-beams + open vertical stanchions + zigzag diagonal truss bars
+  const trussCorners: Array<[number, number]> = [
+    [-trussEdge, -trussEdge],
+    [trussEdge, -trussEdge],
+    [trussEdge, trussEdge],
+    [-trussEdge, trussEdge],
+  ];
+  for (let side = 0; side < 4; side++) {
+    const [ax, az] = trussCorners[side];
+    const [bx, bz] = trussCorners[(side + 1) % 4];
+    addStrut(root, ax, trussBotY, az, bx, trussBotY, bz, 0.34, slateSteelMat);
+    addStrut(root, ax, trussTopY, az, bx, trussTopY, bz, 0.38, slateSteelMat);
+    for (let b = 0; b <= bayCount; b++) {
+      const f = b / bayCount;
+      const px = ax + (bx - ax) * f;
+      const pz = az + (bz - az) * f;
+      addStrut(root, px, trussBotY, pz, px, trussTopY, pz, 0.24, darkTrussMat);
+      if (b < bayCount) {
+        const fNext = (b + 1) / bayCount;
+        const nx = ax + (bx - ax) * fNext;
+        const nz = az + (bz - az) * fNext;
+        if (b % 2 === 0) {
+          addStrut(root, px, trussBotY, pz, nx, trussTopY, nz, 0.21, slateSteelMat);
+        } else {
+          addStrut(root, px, trussTopY, pz, nx, trussBotY, nz, 0.21, slateSteelMat);
+        }
+      }
+    }
+  }
+
+  // Cellar-deck industrial equipment tucked inside the open truss bay (fuel/ballast drums + manifold skids)
+  const tankGeo = new THREE.CylinderGeometry(1.45, 1.45, 8.6, 12);
+  tankGeo.rotateZ(Math.PI * 0.5);
+  disposables.push(tankGeo);
+  for (const [tx, tz, tMat] of [
+    [-6.5, -5.8, weatheredOchreMat],
+    [-6.5, -2.2, marineWhiteMat],
+    [5.8, -4.5, slateSteelMat],
+  ] as const) {
+    const tank = new THREE.Mesh(tankGeo, tMat);
+    tank.position.set(tx, cellarY + 1.95, tz);
+    tank.castShadow = true;
+    tank.receiveShadow = true;
+    root.add(tank);
+  }
+  addBox(root, 4.5, cellarY + 1.55, 5.4, 6.2, 2.2, 4.4, slateSteelMat);
+
+  // Main Operations Deck Plate (dark weathered slate-navy non-skid steel — NOT a flat orange block!)
+  addBox(root, 0, deckY + 1.05, 0, deckW, 0.95, deckW, slateSteelMat);
+
+  // Salt-weathered burnt-ochre structural outer fascia coaming girders trimming the deck perimeter
+  const fasciaH = 1.15;
+  const fasciaT = 0.42;
+  addBox(root, 0, deckY + 1.02, -halfDeck - 0.08, deckW + 0.3, fasciaH, fasciaT, weatheredOchreMat);
+  addBox(root, 0, deckY + 1.02, halfDeck + 0.08, deckW + 0.3, fasciaH, fasciaT, weatheredOchreMat);
+  addBox(root, -halfDeck - 0.08, deckY + 1.02, 0, fasciaT, fasciaH, deckW + 0.3, weatheredOchreMat);
+  addBox(root, halfDeck + 0.08, deckY + 1.02, 0, fasciaT, fasciaH, deckW + 0.3, weatheredOchreMat);
+
+  // Perimeter Safety-Yellow Walkway Stripes & 3D Industrial Steel Hand-Railing Posts!
+  const walkInset = halfDeck - 0.92;
+  const walkY = mainDeckTopY + 0.04;
+  addBox(root, 0, walkY, -walkInset, deckW - 1.2, 0.08, 1.05, safetyYellowMat, false);
+  addBox(root, 0, walkY, walkInset, deckW - 1.2, 0.08, 1.05, safetyYellowMat, false);
+  addBox(root, -walkInset, walkY, 0, 1.05, 0.08, deckW - 2.4, safetyYellowMat, false);
+  addBox(root, walkInset, walkY, 0, 1.05, 0.08, deckW - 2.4, safetyYellowMat, false);
+
+  const railEdge = halfDeck - 0.22;
+  const railTopY = mainDeckTopY + 1.42;
+  const railMidY = mainDeckTopY + 0.74;
+  const railSegments: Array<[number, number, number, number]> = [
+    [-railEdge, -railEdge, railEdge, -railEdge], // North (-Z)
+    [-railEdge, railEdge, railEdge * 0.42, railEdge], // South (+Z, clear of helipad gangway)
+    [-railEdge, -railEdge, -railEdge, railEdge], // West (-X)
+    [railEdge, -railEdge, railEdge, -1.8], // East (+X north of helipad)
+  ];
+  for (const [ax, az, bx, bz] of railSegments) {
+    addStrut(root, ax, railTopY, az, bx, railTopY, bz, 0.09, safetyYellowMat, false, false);
+    addStrut(root, ax, railMidY, az, bx, railMidY, bz, 0.065, darkTrussMat, false, false);
+    const segLen = Math.hypot(bx - ax, bz - az);
+    const posts = Math.max(2, Math.round(segLen / 3.4));
+    for (let p = 0; p <= posts; p++) {
+      const f = p / posts;
+      const px = ax + (bx - ax) * f;
+      const pz = az + (bz - az) * f;
+      addStrut(root, px, mainDeckTopY, pz, px, railTopY, pz, 0.075, darkTrussMat, false, false);
+    }
+  }
+
+  // =========================================================================
+  // 3. 2-Story Oceanographic Operations Cabin, Recessed Amber Control-Room Slits & Radar Mast
+  // =========================================================================
+  const cabX = -2.2;
+  const cabZ = -7.2;
+  const cabW = 16.0;
+  const cabD = 10.6;
+  const story1H = 4.8;
+  const story1Y = mainDeckTopY + story1H * 0.5;
+
+  // Story 1: Lower steel wainscot + marine off-white corrugated lab bulkhead + external structural ribs
+  addBox(root, cabX, mainDeckTopY + 0.85, cabZ, cabW + 0.25, 1.7, cabD + 0.25, slateSteelMat);
+  addBox(root, cabX, story1Y + 0.65, cabZ, cabW, story1H - 1.3, cabD, marineWhiteMat);
+  for (let rx = -cabW * 0.42; rx <= cabW * 0.43; rx += 3.2) {
+    addBox(root, cabX + rx, story1Y, cabZ + cabD * 0.5 + 0.14, 0.34, story1H, 0.28, slateSteelMat);
+    addBox(root, cabX + rx, story1Y, cabZ - cabD * 0.5 - 0.14, 0.34, story1H, 0.28, slateSteelMat);
+  }
+  // Recessed warm-amber Story 1 telemetry lab window slits with dark overhanging steel storm hoods!
+  const addWindowSlitBand = (
+    cx: number,
+    cy: number,
+    cz: number,
+    w: number,
+    h: number,
+    facingAxis: 'z+' | 'z-' | 'x+' | 'x-'
+  ) => {
+    const out = facingAxis === 'z+' || facingAxis === 'x+' ? 1 : -1;
+    const isZ = facingAxis === 'z+' || facingAxis === 'z-';
+    if (isZ) {
+      // Dark outer steel frame + overhanging storm eyebrow hood
+      addBox(root, cx, cy, cz + out * 0.10, w + 0.55, h + 0.42, 0.26, darkTrussMat);
+      addBox(root, cx, cy + h * 0.5 + 0.22, cz + out * 0.32, w + 0.72, 0.18, 0.58, darkTrussMat);
+      // Recessed tinted marine glass + warm-amber interior instrument slit
+      addBox(root, cx, cy, cz + out * 0.19, w, h, 0.14, marineGlassMat, false);
+      addBox(root, cx, cy - h * 0.08, cz + out * 0.24, w * 0.94, h * 0.48, 0.08, amberSlitMat, false);
+      // Crisp dark vertical window mullions dividing the slit into 1979 ship-bridge panes
+      const panes = Math.max(2, Math.round(w / 2.2));
+      for (let p = 1; p < panes; p++) {
+        const mx = cx - w * 0.5 + (p / panes) * w;
+        addBox(root, mx, cy, cz + out * 0.27, 0.14, h + 0.1, 0.14, darkTrussMat, false);
+      }
+    } else {
+      addBox(root, cx + out * 0.10, cy, cz, 0.26, h + 0.42, w + 0.55, darkTrussMat);
+      addBox(root, cx + out * 0.32, cy + h * 0.5 + 0.22, cz, 0.58, 0.18, w + 0.72, darkTrussMat);
+      addBox(root, cx + out * 0.19, cy, cz, 0.14, h, w, marineGlassMat, false);
+      addBox(root, cx + out * 0.24, cy - h * 0.08, cz, 0.08, h * 0.48, w * 0.94, amberSlitMat, false);
+      const panes = Math.max(2, Math.round(w / 2.2));
+      for (let p = 1; p < panes; p++) {
+        const mz = cz - w * 0.5 + (p / panes) * w;
+        addBox(root, cx + out * 0.27, cy, mz, 0.14, h + 0.1, 0.14, darkTrussMat, false);
+      }
+    }
+  };
+  addWindowSlitBand(cabX - 1.2, mainDeckTopY + 3.05, cabZ + cabD * 0.5, 9.6, 1.05, 'z+');
+  addWindowSlitBand(cabX + cabW * 0.5, mainDeckTopY + 3.05, cabZ, 6.4, 1.05, 'x+');
+  addWindowSlitBand(cabX - cabW * 0.5, mainDeckTopY + 3.05, cabZ, 6.4, 1.05, 'x-');
+
+  // Story 2: Stepped-back 1979 Command Bridge House + Cantilevered Catwalk Deck + Wrap-Around Amber Bridge Slits!
+  const deck2Y = mainDeckTopY + story1H;
+  const bridgeW = 13.4;
+  const bridgeD = 8.4;
+  const bridgeH = 4.1;
+  addBox(root, cabX, deck2Y + 0.25, cabZ + 0.35, cabW + 1.4, 0.48, cabD + 1.6, slateSteelMat);
+  // Exterior Story 2 steel balcony handrail
+  const bHalfX = (cabW + 1.2) * 0.5;
+  const bHalfZ = (cabD + 1.4) * 0.5;
+  addStrut(root, cabX - bHalfX, deck2Y + 1.48, cabZ + 0.35 + bHalfZ, cabX + bHalfX, deck2Y + 1.48, cabZ + 0.35 + bHalfZ, 0.07, safetyYellowMat, false, false);
+  // Exterior steel companionway stair linking Main Deck to Story 2 Bridge Catwalk
+  addStrut(root, cabX + cabW * 0.5 + 0.95, mainDeckTopY + 0.2, cabZ + 3.6, cabX + cabW * 0.5 + 0.95, deck2Y + 0.2, cabZ - 1.6, 0.18, darkTrussMat);
+  addStrut(root, cabX + cabW * 0.5 + 1.95, mainDeckTopY + 0.2, cabZ + 3.6, cabX + cabW * 0.5 + 1.95, deck2Y + 0.2, cabZ - 1.6, 0.18, darkTrussMat);
+
+  addBox(root, cabX, deck2Y + 0.48 + bridgeH * 0.5, cabZ - 0.2, bridgeW, bridgeH, bridgeD, slateSteelMat);
+  // Weathered burnt-ochre 1979 identification stripe & brow visor crowning the command bridge
+  addBox(root, cabX, deck2Y + 0.48 + bridgeH + 0.28, cabZ - 0.05, bridgeW + 0.85, 0.62, bridgeD + 0.95, weatheredOchreMat);
+  addWindowSlitBand(cabX, deck2Y + 2.68, cabZ - 0.2 + bridgeD * 0.5, 11.2, 1.22, 'z+');
+  addWindowSlitBand(cabX + bridgeW * 0.5, deck2Y + 2.68, cabZ - 0.2, 5.8, 1.15, 'x+');
+  addWindowSlitBand(cabX - bridgeW * 0.5, deck2Y + 2.68, cabZ - 0.2, 5.8, 1.15, 'x-');
+  addWindowSlitBand(cabX, deck2Y + 2.68, cabZ - 0.2 - bridgeD * 0.5, 8.8, 1.05, 'z-');
+
+  // Aft diesel generator exhaust stacks + rooftop HVAC unit + leeward enclosed survival lifeboat capsule!
+  const roofY = deck2Y + 0.48 + bridgeH + 0.58;
+  for (const exOff of [-4.4, -2.6]) {
+    addStrut(root, cabX + exOff, mainDeckTopY + 1.0, cabZ - cabD * 0.5 - 0.75, cabX + exOff, roofY + 3.6, cabZ - cabD * 0.5 - 0.75, 0.36, darkTrussMat, true);
+  }
+  addBox(root, cabX + 4.0, roofY + 0.85, cabZ - 0.8, 3.6, 1.65, 2.8, marineWhiteMat);
+  // Enclosed burnt-ochre offshore survival lifeboat capsule slung from twin steel davits on the -Z edge
+  const boatGeo = new THREE.CapsuleGeometry(1.15, 3.6, 6, 10);
+  boatGeo.rotateZ(Math.PI * 0.5);
+  disposables.push(boatGeo);
+  const lifeboat = new THREE.Mesh(boatGeo, weatheredOchreMat);
+  lifeboat.position.set(cabX - 1.5, mainDeckTopY + 2.2, -halfDeck - 1.55);
+  lifeboat.castShadow = true;
+  lifeboat.receiveShadow = true;
+  root.add(lifeboat);
+  for (const dx of [-2.2, 2.2]) {
+    addStrut(root, cabX - 1.5 + dx, mainDeckTopY, -halfDeck + 0.2, cabX - 1.5 + dx, mainDeckTopY + 3.6, -halfDeck - 1.6, 0.16, darkTrussMat);
+  }
+
+  // ---- Communications Lattice Radar Mast & Parabolic Microwave Dishes atop Command Bridge ----
+  const mastX = cabX - 1.2;
+  const mastZ = cabZ - 0.4;
+  const mastH = 14.8;
+  const mastBaseR = 1.65;
+  const mastTopR = 0.52;
+  const mastLegs: Array<[number, number]> = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ];
+  const mastTiers = 4;
+  for (let i = 0; i < 4; i++) {
+    const [sx, sz] = mastLegs[i];
+    addStrut(
+      root,
+      mastX + sx * mastBaseR,
+      roofY,
+      mastZ + sz * mastBaseR,
+      mastX + sx * mastTopR,
+      roofY + mastH,
+      mastZ + sz * mastTopR,
+      0.13,
+      slateSteelMat
+    );
+  }
+  for (let t = 0; t < mastTiers; t++) {
+    const f0 = t / mastTiers;
+    const f1 = (t + 1) / mastTiers;
+    const y0 = roofY + f0 * mastH;
+    const y1 = roofY + f1 * mastH;
+    const r0 = mastBaseR + (mastTopR - mastBaseR) * f0;
+    const r1 = mastBaseR + (mastTopR - mastBaseR) * f1;
+    for (let side = 0; side < 4; side++) {
+      const [ax, az] = mastLegs[side];
+      const [bx, bz] = mastLegs[(side + 1) % 4];
+      addStrut(root, mastX + ax * r1, y1, mastZ + az * r1, mastX + bx * r1, y1, mastZ + bz * r1, 0.085, darkTrussMat);
+      addStrut(root, mastX + ax * r0, y0, mastZ + az * r0, mastX + bx * r1, y1, mastZ + bz * r1, 0.075, darkTrussMat);
+    }
+  }
+  // Cross-arm telemetry yardarm + whip antennas
+  const yardY = roofY + mastH * 0.72;
+  addStrut(root, mastX - 3.6, yardY, mastZ, mastX + 3.6, yardY, mastZ, 0.09, slateSteelMat);
+  for (const wx of [-3.3, 3.3]) {
+    addStrut(root, mastX + wx, yardY, mastZ, mastX + wx, yardY + 3.8, mastZ, 0.045, marineWhiteMat, false, false);
+  }
+
+  // Twin Parabolic Microwave Telemetry Dishes mounted on the communications mast
+  const mwPts: THREE.Vector2[] = [];
+  const mwR = 2.15;
+  for (let i = 0; i <= 8; i++) {
+    const f = i / 8;
+    mwPts.push(new THREE.Vector2(f * mwR, f * f * mwR * 0.36));
+  }
+  const mwDishGeo = new THREE.LatheGeometry(mwPts, 18);
+  const mwDishMat = createArchitecturalLandmarkMaterial(
+    { color: 0xc8cfd4, roughness: 0.34, metalness: 0.42, side: THREE.DoubleSide, weathering: 'marine_white' },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  disposables.push(mwDishGeo);
+  for (const dishCfg of [
+    { dy: roofY + mastH * 0.56, dx: 1.55, dz: 0.55, yaw: 0.65, scale: 1.0 },
+    { dy: roofY + mastH * 0.42, dx: -1.45, dz: 0.95, yaw: -0.95, scale: 0.78 },
+  ]) {
+    const dishGrp = new THREE.Group();
+    dishGrp.position.set(mastX + dishCfg.dx, dishCfg.dy, mastZ + dishCfg.dz);
+    dishGrp.rotation.y = dishCfg.yaw;
+    const dishM = new THREE.Mesh(mwDishGeo, mwDishMat);
+    dishM.rotation.x = Math.PI * 0.5;
+    dishM.scale.setScalar(dishCfg.scale);
+    dishM.castShadow = true;
+    dishM.receiveShadow = true;
+    dishGrp.add(dishM);
+    addStrut(dishGrp, 0, 0, 0.1, 0, 0, 1.25 * dishCfg.scale, 0.08, weatheredOchreMat);
+    root.add(dishGrp);
+  }
+
+  // Spinning Marine X-Band Radar Scanner mounted at mast top + Blinking Aviation Red Beacon!
+  const radarPivot = new THREE.Group();
+  radarPivot.position.set(mastX, roofY + mastH + 0.85, mastZ);
+  addBox(radarPivot, 0, 0.45, 0, 5.4, 0.38, 0.52, marineWhiteMat);
+  addBox(radarPivot, 0, -0.15, 0, 0.95, 0.75, 0.95, slateSteelMat);
+  root.add(radarPivot);
+
+  const beaconGeo = new THREE.SphereGeometry(0.46, 10, 8);
+  disposables.push(beaconGeo);
+  const mastBeacon = new THREE.Mesh(beaconGeo, redBeaconMat);
+  mastBeacon.position.set(mastX, roofY + mastH + 3.2, mastZ);
+  addStrut(root, mastX, roofY + mastH + 0.8, mastZ, mastX, roofY + mastH + 3.0, mastZ, 0.07, darkTrussMat);
+  root.add(mastBeacon);
+
+  // =========================================================================
+  // 4. Articulated Latticework Pedestal Deck Crane with Angled Boom & Cable Jib
+  // =========================================================================
+  const craneGrp = new THREE.Group();
+  craneGrp.position.set(12.6, mainDeckTopY, -11.4);
+  craneGrp.rotation.y = Math.PI * 0.72; // Angles cleanly out over open water (+X, -Z), 100% clear of cabin/helipad/lighthouse!
+
+  // Cylindrical slewing pedestal + ring collar
+  const pedGeo = new THREE.CylinderGeometry(1.75, 2.05, 5.4, 14);
+  const slewRingGeo = new THREE.CylinderGeometry(2.15, 2.15, 0.55, 14);
+  disposables.push(pedGeo, slewRingGeo);
+  const pedMesh = new THREE.Mesh(pedGeo, slateSteelMat);
+  pedMesh.position.y = 2.7;
+  pedMesh.castShadow = true;
+  pedMesh.receiveShadow = true;
+  const slewMesh = new THREE.Mesh(slewRingGeo, darkTrussMat);
+  slewMesh.position.y = 5.45;
+  slewMesh.castShadow = true;
+  craneGrp.add(pedMesh, slewMesh);
+
+  // Crane rotating machinery cab house + side operator window + rear counterweight + A-frame gantry mast
+  const cabBaseY = 5.75;
+  addBox(craneGrp, 0, cabBaseY + 1.45, -0.45, 3.6, 2.8, 5.2, weatheredOchreMat);
+  addBox(craneGrp, 0, cabBaseY + 1.35, -3.45, 3.3, 2.2, 1.3, slateSteelMat); // counterweight
+  addBox(craneGrp, 1.88, cabBaseY + 1.55, 1.15, 0.22, 1.45, 1.85, marineGlassMat); // operator window
+  // Twin steel A-frame gantry mast rising above crane house
+  const gantryTopY = cabBaseY + 8.6;
+  const gantryTopZ = -1.6;
+  for (const gx of [-1.25, 1.25]) {
+    addStrut(craneGrp, gx, cabBaseY + 2.6, -2.5, gx * 0.62, gantryTopY, gantryTopZ, 0.16, slateSteelMat);
+    addStrut(craneGrp, gx, cabBaseY + 2.6, 1.2, gx * 0.62, gantryTopY, gantryTopZ, 0.14, slateSteelMat);
+  }
+  addStrut(craneGrp, -0.82, gantryTopY, gantryTopZ, 0.82, gantryTopY, gantryTopZ, 0.18, darkTrussMat);
+
+  // Articulated Open 3D Latticework Crane Boom (+Z along boom length, pitched upward 34°!)
+  const boomLen = 23.5;
+  const boomPitch = 0.59; // ~34 degrees upward elevation
+  const boomPivotY = cabBaseY + 1.2;
+  const boomPivotZ = 1.95;
+  const boomGrp = new THREE.Group();
+  boomGrp.position.set(0, boomPivotY, boomPivotZ);
+  boomGrp.rotation.x = -boomPitch;
+
+  const boomBays = 9;
+  const bW0 = 0.72;
+  const bH0 = 0.68;
+  const bW1 = 0.34;
+  const bH1 = 0.34;
+  const boomCornerSigns: Array<[number, number]> = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ];
+  // 4 tapered main tubular steel chord rails
+  for (const [sx, sy] of boomCornerSigns) {
+    addStrut(boomGrp, sx * bW0, sy * bH0, 0, sx * bW1, sy * bH1, boomLen, 0.11, safetyYellowMat);
+  }
+  // Open zigzag latticework cross-bracing across all 4 boom faces
+  for (let b = 0; b < boomBays; b++) {
+    const f0 = b / boomBays;
+    const f1 = (b + 1) / boomBays;
+    const z0 = f0 * boomLen;
+    const z1 = f1 * boomLen;
+    const w0 = bW0 + (bW1 - bW0) * f0;
+    const h0 = bH0 + (bH1 - bH0) * f0;
+    const w1 = bW0 + (bW1 - bW0) * f1;
+    const h1 = bH0 + (bH1 - bH0) * f1;
+    for (let s = 0; s < 4; s++) {
+      const [ax, ay] = boomCornerSigns[s];
+      const [bx, by] = boomCornerSigns[(s + 1) % 4];
+      addStrut(boomGrp, ax * w1, ay * h1, z1, bx * w1, by * h1, z1, 0.065, darkTrussMat, false, false);
+      if (b % 2 === 0) {
+        addStrut(boomGrp, ax * w0, ay * h0, z0, bx * w1, by * h1, z1, 0.06, darkTrussMat, false, false);
+      } else {
+        addStrut(boomGrp, bx * w0, by * h0, z0, ax * w1, ay * h1, z1, 0.06, darkTrussMat, false, false);
+      }
+    }
+  }
+  // Boom-tip jib pulley sheave head
+  addBox(boomGrp, 0, 0, boomLen + 0.55, 0.85, 0.95, 1.15, weatheredOchreMat);
+  craneGrp.add(boomGrp);
+
+  // Taut luffing gantry stay cables from gantry peak to boom tip + hanging vertical steel hoist cable & hook block!
+  const tipLocalY = boomPivotY + Math.sin(boomPitch) * (boomLen + 0.45);
+  const tipLocalZ = boomPivotZ + Math.cos(boomPitch) * (boomLen + 0.45);
+  for (const cx of [-0.55, 0.55]) {
+    addStrut(craneGrp, cx, gantryTopY, gantryTopZ, cx * 0.65, tipLocalY + 0.35, tipLocalZ, 0.055, darkTrussMat, false, false);
+  }
+  const hookDropY = tipLocalY - 12.5;
+  addStrut(craneGrp, 0, tipLocalY - 0.35, tipLocalZ, 0, hookDropY, tipLocalZ, 0.05, darkTrussMat, false, false);
+  // Suspended crane headache-ball & yellow/black hook block
+  addBox(craneGrp, 0, hookDropY - 0.55, tipLocalZ, 0.72, 1.15, 0.58, safetyYellowMat);
+  addBox(craneGrp, 0, hookDropY - 1.35, tipLocalZ, 0.38, 0.55, 0.38, darkTrussMat);
+  root.add(craneGrp);
+
+  // =========================================================================
+  // 5. Weathered Oil-Stained Industrial Helipad Deck ('H' Circle + Safety Catch-Net + Amber Nav Lights)
+  // =========================================================================
+  const heliR = 10.4;
+  const heliX = legSpread * 1.18;
+  const heliY = deckY + 3.05;
+  const heliZ = legSpread * 0.55;
+
+  const heliPadGeo = new THREE.CylinderGeometry(heliR, heliR * 0.96, 0.82, 8);
+  const heliRingGeo = new THREE.RingGeometry(heliR * 0.69, heliR * 0.78, 32);
+  heliRingGeo.rotateX(-Math.PI * 0.5);
+  const hBarVGeo = new THREE.BoxGeometry(1.12, 0.12, 6.9);
+  const hBarHGeo = new THREE.BoxGeometry(4.6, 0.12, 1.12);
+  const navLightGeo = new THREE.SphereGeometry(0.28, 8, 6);
+  disposables.push(heliPadGeo, heliRingGeo, hBarVGeo, hBarHGeo, navLightGeo);
+
+  const heliPad = new THREE.Mesh(heliPadGeo, helipadDeckMat);
+  heliPad.position.set(heliX, heliY, heliZ);
+  heliPad.castShadow = true;
+  heliPad.receiveShadow = true;
+  root.add(heliPad);
+
+  // Heavy diagonal open steel truss struts bracing cantilevered helipad cleanly to jacket leg & cellar deck
+  for (const zOff of [-4.4, 0.0, 4.4]) {
+    addStrut(root, legSpread * 0.88, cellarY + 0.3, heliZ + zOff * 0.72, heliX + 4.8, heliY - 0.45, heliZ + zOff, 0.34, slateSteelMat);
+    addStrut(root, legSpread * 1.02, mainDeckTopY - 0.2, heliZ + zOff * 0.85, heliX + 6.2, heliY - 0.42, heliZ + zOff, 0.24, darkTrussMat);
+  }
+  // Access gangway steps from main deck up to helideck
+  addStrut(root, halfDeck - 0.8, mainDeckTopY + 0.1, heliZ - 2.6, heliX - heliR * 0.76, heliY + 0.2, heliZ - 2.6, 0.22, darkTrussMat);
+  addStrut(root, halfDeck - 0.8, mainDeckTopY + 0.1, heliZ - 0.8, heliX - heliR * 0.76, heliY + 0.2, heliZ - 0.8, 0.22, darkTrussMat);
+
+  const heliRing = new THREE.Mesh(heliRingGeo, safetyYellowMat);
+  heliRing.position.set(heliX, heliY + 0.46, heliZ);
+  heliRing.receiveShadow = true;
+  root.add(heliRing);
+
+  const hLeft = new THREE.Mesh(hBarVGeo, marineWhiteMat);
+  hLeft.position.set(heliX - 2.2, heliY + 0.46, heliZ);
+  hLeft.receiveShadow = true;
+  const hRight = new THREE.Mesh(hBarVGeo, marineWhiteMat);
+  hRight.position.set(heliX + 2.2, heliY + 0.46, heliZ);
+  hRight.receiveShadow = true;
+  const hCross = new THREE.Mesh(hBarHGeo, marineWhiteMat);
+  hCross.position.set(heliX, heliY + 0.46, heliZ);
+  hCross.receiveShadow = true;
+  root.add(hLeft, hRight, hCross);
+
+  // Outward-canted perimeter safety catch-netting frames + 8 Perimeter Amber Helideck Nav Lights!
+  const netOuterR = heliR + 1.55;
+  const netInnerR = heliR * 0.96;
+  for (let i = 0; i < 8; i++) {
+    const a0 = ((i + 0.5) / 8) * Math.PI * 2;
+    const a1 = ((i + 1.5) / 8) * Math.PI * 2;
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+    // Outrigger support bars + canted outer catch-net rim rail
+    addStrut(root, heliX + c0 * netInnerR, heliY + 0.15, heliZ + s0 * netInnerR, heliX + c0 * netOuterR, heliY + 0.65, heliZ + s0 * netOuterR, 0.09, darkTrussMat, false, false);
+    addStrut(root, heliX + c0 * netOuterR, heliY + 0.65, heliZ + s0 * netOuterR, heliX + c1 * netOuterR, heliY + 0.65, heliZ + s1 * netOuterR, 0.085, slateSteelMat, false, false);
+    // Mid-rail along catch-net
+    const midR = (netInnerR + netOuterR) * 0.5;
+    addStrut(root, heliX + c0 * midR, heliY + 0.40, heliZ + s0 * midR, heliX + c1 * midR, heliY + 0.40, heliZ + s1 * midR, 0.055, darkTrussMat, false, false);
+    // Perimeter amber helipad navigation light perched cleanly on each octagonal vertex!
+    const navLight = new THREE.Mesh(navLightGeo, amberNavMat);
+    navLight.position.set(heliX + c0 * (heliR * 0.92), heliY + 0.66, heliZ + s0 * (heliR * 0.92));
+    root.add(navLight);
+  }
+
+  // =========================================================================
+  // 6. Architectural Steel-Plate Lighthouse Tower, Gallery Catwalk,
+  //    Glass Fresnel Lantern Room w/ Dark Mullions & Rotating Brass Optic Core
+  // =========================================================================
+  const lhX = -11.2;
+  const lhZ = 9.4;
+  const lhBaseY = mainDeckTopY;
+  const lhShaftH = Math.max(25, towerTopY - lhBaseY - 9.0);
+  const lanternY = lhBaseY + lhShaftH;
+
+  // Heavy octagonal steel foundation collar + tapered riveted marine-steel daymark shaft
+  const lhPlinthGeo = new THREE.CylinderGeometry(4.0, 4.45, 2.8, 8);
+  const lhLowerGeo = new THREE.CylinderGeometry(3.05, 3.85, lhShaftH * 0.44, 16);
+  const lhBandGeo = new THREE.CylinderGeometry(2.65, 3.05, lhShaftH * 0.28, 16);
+  const lhUpperGeo = new THREE.CylinderGeometry(2.38, 2.65, lhShaftH * 0.28, 16);
+  const lhFlangeGeo = new THREE.CylinderGeometry(3.38, 3.38, 0.42, 16);
+  const galleryDeckGeo = new THREE.CylinderGeometry(4.25, 3.95, 0.68, 16);
+  const parapetGeo = new THREE.CylinderGeometry(2.65, 2.75, 1.35, 16);
+  const cupolaDomeGeo = new THREE.SphereGeometry(2.72, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.54);
+  const cupolaEaveGeo = new THREE.CylinderGeometry(3.08, 3.12, 0.34, 16);
+  const finialBallGeo = new THREE.SphereGeometry(0.55, 12, 8);
+  disposables.push(
+    lhPlinthGeo,
+    lhLowerGeo,
+    lhBandGeo,
+    lhUpperGeo,
+    lhFlangeGeo,
+    galleryDeckGeo,
+    parapetGeo,
+    cupolaDomeGeo,
+    cupolaEaveGeo,
+    finialBallGeo
+  );
+
+  const lhPlinth = new THREE.Mesh(lhPlinthGeo, slateSteelMat);
+  lhPlinth.position.set(lhX, lhBaseY + 1.4, lhZ);
+  lhPlinth.castShadow = true;
+  lhPlinth.receiveShadow = true;
+
+  const lhLower = new THREE.Mesh(lhLowerGeo, marineWhiteMat);
+  lhLower.position.set(lhX, lhBaseY + lhShaftH * 0.22, lhZ);
+  lhLower.castShadow = true;
+  lhLower.receiveShadow = true;
+
+  const lhBand = new THREE.Mesh(lhBandGeo, weatheredOchreMat);
+  lhBand.position.set(lhX, lhBaseY + lhShaftH * 0.58, lhZ);
+  lhBand.castShadow = true;
+  lhBand.receiveShadow = true;
+
+  const lhUpper = new THREE.Mesh(lhUpperGeo, marineWhiteMat);
+  lhUpper.position.set(lhX, lhBaseY + lhShaftH * 0.86, lhZ);
+  lhUpper.castShadow = true;
+  lhUpper.receiveShadow = true;
+  root.add(lhPlinth, lhLower, lhBand, lhUpper);
+
+  // Horizontal bolted steel flange collar rings + recessed stair portholes + vertical exterior ladder spine
+  for (const [frac, scaleR] of [
+    [0.44, 0.96],
+    [0.72, 0.84],
+    [0.96, 0.78],
+  ] as const) {
+    const fl = new THREE.Mesh(lhFlangeGeo, darkTrussMat);
+    fl.position.set(lhX, lhBaseY + lhShaftH * frac, lhZ);
+    fl.scale.set(scaleR, 1.0, scaleR);
+    fl.castShadow = true;
+    fl.receiveShadow = true;
+    root.add(fl);
+  }
+  for (const pFrac of [0.30, 0.58, 0.82]) {
+    const rAtH = 3.85 - pFrac * 1.45;
+    addBox(root, lhX + rAtH * 0.96, lhBaseY + lhShaftH * pFrac, lhZ, 0.28, 1.35, 0.72, darkTrussMat);
+    addBox(root, lhX + rAtH * 1.01, lhBaseY + lhShaftH * pFrac, lhZ, 0.14, 1.05, 0.46, amberSlitMat, false);
+  }
+  addStrut(root, lhX - 3.65, lhBaseY + 2.2, lhZ - 0.35, lhX - 2.65, lanternY - 0.4, lhZ - 0.35, 0.08, darkTrussMat);
+  addStrut(root, lhX - 3.65, lhBaseY + 2.2, lhZ + 0.35, lhX - 2.65, lanternY - 0.4, lhZ + 0.35, 0.08, darkTrussMat);
+
+  // Detailed Cantilevered Steel Gallery Catwalk + 12 Radial Corbel Brackets + Full 3D Guardrail!
+  const galleryDeck = new THREE.Mesh(galleryDeckGeo, slateSteelMat);
+  galleryDeck.position.set(lhX, lanternY + 0.34, lhZ);
+  galleryDeck.castShadow = true;
+  galleryDeck.receiveShadow = true;
+  root.add(galleryDeck);
+
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    addStrut(
+      root,
+      lhX + ca * 2.42,
+      lanternY - 2.15,
+      lhZ + sa * 2.42,
+      lhX + ca * 4.02,
+      lanternY + 0.12,
+      lhZ + sa * 4.02,
+      0.13,
+      darkTrussMat
+    );
+  }
+
+  const galRailTopGeo = new THREE.TorusGeometry(4.12, 0.085, 6, 32);
+  galRailTopGeo.rotateX(Math.PI * 0.5);
+  const galRailMidGeo = new THREE.TorusGeometry(4.12, 0.062, 6, 32);
+  galRailMidGeo.rotateX(Math.PI * 0.5);
+  disposables.push(galRailTopGeo, galRailMidGeo);
+  const galRailTop = new THREE.Mesh(galRailTopGeo, safetyYellowMat);
+  galRailTop.position.set(lhX, lanternY + 1.85, lhZ);
+  const galRailMid = new THREE.Mesh(galRailMidGeo, darkTrussMat);
+  galRailMid.position.set(lhX, lanternY + 1.18, lhZ);
+  root.add(galRailTop, galRailMid);
+  for (let i = 0; i < 16; i++) {
+    const a = (i / 16) * Math.PI * 2;
+    addStrut(
+      root,
+      lhX + Math.cos(a) * 4.12,
+      lanternY + 0.62,
+      lhZ + Math.sin(a) * 4.12,
+      lhX + Math.cos(a) * 4.12,
+      lanternY + 1.88,
+      lhZ + Math.sin(a) * 4.12,
+      0.062,
+      darkTrussMat,
+      false,
+      false
+    );
+  }
+
+  // Watchroom Parapet + Translucent Cylindrical Glass Fresnel Lantern Room + 12 Dark Mullions!
+  const parapet = new THREE.Mesh(parapetGeo, darkTrussMat);
+  parapet.position.set(lhX, lanternY + 1.35, lhZ);
+  parapet.castShadow = true;
+  parapet.receiveShadow = true;
+  root.add(parapet);
+
+  const glassCenterY = lanternY + 3.92;
+  const glassH = 3.85;
+  const glassR = 2.52;
+  const lanternGlassGeo = new THREE.CylinderGeometry(glassR, glassR, glassH, 24, 1, true);
+  const lanternGlassMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    uniforms: {
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        if (!gl_FrontFacing) N = -N;
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 H = normalize(uSunDir + V);
+
+        float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
+        float spec = pow(max(dot(N, H), 0.0), 110.0) * 1.15;
+        vec3 col = mix(vec3(0.32, 0.48, 0.56), uSkyHorizon * 0.92, fres) + uSunColor * spec;
+        float effDist = max(0.0, distToCam - 200.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.85);
+        col = min(mix(col, uHazeColor, fogF), vec3(0.93));
+        float alpha = clamp(0.18 + fres * 0.34 + spec * 0.25, 0.16, 0.56);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  disposables.push(lanternGlassGeo, lanternGlassMat);
+  const lanternGlass = new THREE.Mesh(lanternGlassGeo, lanternGlassMat);
+  lanternGlass.position.set(lhX, glassCenterY, lhZ);
+  lanternGlass.renderOrder = 3;
+  root.add(lanternGlass);
+
+  // 12 crisp dark slate-steel vertical lantern mullions + 2 astragal compression rings
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const mx = lhX + Math.cos(a) * (glassR + 0.04);
+    const mz = lhZ + Math.sin(a) * (glassR + 0.04);
+    addStrut(root, mx, glassCenterY - glassH * 0.5, mz, mx, glassCenterY + glassH * 0.5, mz, 0.085, darkTrussMat);
+  }
+  const astragalGeo = new THREE.TorusGeometry(glassR + 0.05, 0.075, 6, 28);
+  astragalGeo.rotateX(Math.PI * 0.5);
+  disposables.push(astragalGeo);
+  for (const ry of [glassCenterY - glassH * 0.18, glassCenterY + glassH * 0.18]) {
+    const ring = new THREE.Mesh(astragalGeo, darkTrussMat);
+    ring.position.set(lhX, ry, lhZ);
+    root.add(ring);
+  }
+
+  // Curved Architectural Copper-Patina Cupola Dome + Eaves Cornice + Brass Ventilator Finial & Lightning Rod!
+  const cupolaBaseY = glassCenterY + glassH * 0.5;
+  const cupolaEave = new THREE.Mesh(cupolaEaveGeo, darkTrussMat);
+  cupolaEave.position.set(lhX, cupolaBaseY + 0.16, lhZ);
+  cupolaEave.castShadow = true;
+  const cupolaDome = new THREE.Mesh(cupolaDomeGeo, copperRoofMat);
+  cupolaDome.position.set(lhX, cupolaBaseY + 0.25, lhZ);
+  cupolaDome.castShadow = true;
+  cupolaDome.receiveShadow = true;
+  const finialBall = new THREE.Mesh(finialBallGeo, brassMat);
+  finialBall.position.set(lhX, cupolaBaseY + 3.25, lhZ);
+  finialBall.castShadow = true;
+  addStrut(root, lhX, cupolaBaseY + 3.2, lhZ, lhX, cupolaBaseY + 6.4, lhZ, 0.065, brassMat);
+  root.add(cupolaEave, cupolaDome, finialBall);
+
+  // ---- Rotating Brass Fresnel Reflector Core + Whisper-Subtle Daylight Atmospheric Glint ----
+  const beamPivot = new THREE.Group();
+  beamPivot.position.set(lhX, glassCenterY, lhZ);
+
+  // Physical rotating multi-tier brass Fresnel optic drum & twin opposing bullseye condenser lenses!
+  const fresnelRingGeo = new THREE.TorusGeometry(1.32, 0.11, 6, 18);
+  fresnelRingGeo.rotateX(Math.PI * 0.5);
+  const bullseyeGeo = new THREE.CylinderGeometry(0.76, 0.92, 0.42, 14);
+  bullseyeGeo.rotateX(Math.PI * 0.5);
+  const lampCoreGeo = new THREE.SphereGeometry(0.92, 14, 10);
+  disposables.push(fresnelRingGeo, bullseyeGeo, lampCoreGeo);
+
+  const lampCore = new THREE.Mesh(lampCoreGeo, lanternGlowMat);
+  beamPivot.add(lampCore);
+  for (const ry of [-1.05, 0.0, 1.05]) {
+    const bRing = new THREE.Mesh(fresnelRingGeo, brassMat);
+    bRing.position.y = ry;
+    beamPivot.add(bRing);
+  }
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    addStrut(beamPivot, Math.cos(a) * 1.28, -1.15, Math.sin(a) * 1.28, Math.cos(a) * 1.28, 1.15, Math.sin(a) * 1.28, 0.075, brassMat);
+  }
+  for (const zSign of [-1, 1] as const) {
+    const bullseye = new THREE.Mesh(bullseyeGeo, brassMat);
+    bullseye.position.set(0, 0, zSign * 1.25);
+    if (zSign < 0) bullseye.rotation.y = Math.PI;
+    const lensGlint = new THREE.Mesh(lampCoreGeo, lanternGlowMat);
+    lensGlint.position.set(0, 0, zSign * 1.38);
+    lensGlint.scale.set(0.62, 0.62, 0.28);
+    beamPivot.add(bullseye, lensGlint);
+  }
+
+  // Whisper-Subtle Daylight Volumetric Fresnel Glint (~75-80% opacity reduction, single-sided cone,
+  // zero milky solid cone cutting across bright Pelagia-54 daylight ocean!)
+  const beamLen = 190;
+  const beamRad = 18.0;
+  const beamGeo = new THREE.ConeGeometry(beamRad, beamLen, 24, 1, true);
+  // Shift cone so narrow apex starts cleanly at the Fresnel lens bullseye and fans outward along +Z
+  beamGeo.translate(0, -beamLen * 0.5, 0);
+  beamGeo.rotateX(-Math.PI * 0.5);
+
+  const beamUniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uBeamLen: { value: beamLen },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
+  };
+  const beamMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+    fog: false,
+    uniforms: beamUniforms,
+    vertexShader: /* glsl */ `
+      varying vec3 vLocalPos;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vBeamAxis;
+      void main() {
+        vLocalPos = position;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vBeamAxis = normalize(mat3(modelMatrix) * vec3(0.0, 0.0, 1.0));
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uBeamLen;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+      varying vec3 vLocalPos;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vBeamAxis;
+
+      ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+
+      void main() {
+        float axial = clamp(vLocalPos.z / max(uBeamLen, 1.0), 0.0, 1.0);
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 viewDir = -V;
+
+        // Feather-soft edge Fresnel + steep distance attenuation + view-angle atmospheric scatter fade
+        float edgeSoft = pow(clamp(dot(N, V), 0.0, 1.0), 2.45);
+        float startFade = smoothstep(0.0, 0.055, axial);
+        float distAtten = pow(1.0 - axial, 2.35);
+        // Subtle Mie forward-glint when beam sweeps near pilot sightline, ultra-faint when viewed broadside in daylight!
+        float angleGlint = 0.42 + 0.58 * pow(clamp(abs(dot(V, normalize(vBeamAxis))), 0.0, 1.0), 1.6);
+        float mistMotes = 0.80 + 0.20 * fbm3Fast(vWorldPos * 0.032 + vec3(uTime * 0.30, 0.0, uTime * 0.20));
+
+        // Unified terrain-matched skyAerial distance-haze fade
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        float hazeFade = 1.0 - totalHaze * 0.90;
+
+        vec3 warmGlint = mix(vec3(0.96, 0.78, 0.44), vec3(0.84, 0.60, 0.26), axial);
+        warmGlint = mix(warmGlint, hazeCol * 0.42, totalHaze * 0.65) * hazeFade;
+        // ~75-80% daylight attenuation vs prior milky cone: whisper-subtle translucent atmospheric glint!
+        float alpha = clamp(edgeSoft * startFade * distAtten * angleGlint * mistMotes * 0.062 * hazeFade, 0.0, 0.066);
+        if (alpha < 0.002) discard;
+        gl_FragColor = vec4(warmGlint, alpha);
+      }
+    `,
+  });
+
+  disposables.push(beamGeo, beamMat);
+  timeUniforms.push(beamUniforms);
+
+  const beamA = new THREE.Mesh(beamGeo, beamMat);
+  beamA.position.z = 1.4;
+  beamA.rotation.x = 0.055;
+  const beamB = new THREE.Mesh(beamGeo, beamMat);
+  beamB.position.z = -1.4;
+  beamB.rotation.y = Math.PI;
+  beamB.rotation.x = 0.055;
+  beamA.renderOrder = 4;
+  beamB.renderOrder = 4;
+  beamPivot.add(beamA, beamB);
+  root.add(beamPivot);
+
+  const phaseOff = (hashStringSeed(lm.id) % 100) * 0.0628;
+  updaters.push((simTime: number) => {
+    beamPivot.rotation.y = simTime * 0.42 + phaseOff;
+    radarPivot.rotation.y = -simTime * 2.15;
+    // Gentle marine amber nav-light breathing + crisp red aviation mast strobe
+    const navPulse = 0.82 + 0.18 * Math.sin(simTime * 2.2 + phaseOff);
+    amberNavColor.setRGB(1.32 * navPulse, 0.78 * navPulse, 0.16 * navPulse);
+    const blinkCycle = (simTime * 0.88 + phaseOff) % 1.0;
+    const flash = blinkCycle < 0.18 ? Math.sin((blinkCycle / 0.18) * Math.PI) : 0.08;
+    redBeaconColor.setRGB(0.42 + flash * 1.48, 0.04 + flash * 0.14, 0.02 + flash * 0.05);
+  });
+
+  return root;
+}
+
+/**
+ * 1979 Concentrating Solar-Mirror Collector Tower & Concentric Brushed-Mirror Heliostat Rings
+ * (Standing dramatically on the mirror-flat Bonneville / Salar de Uyuni Salt Playa!)
+ */
+function buildSolarArrayLandmark(
+  lm: ScenicLandmarkDef,
+  terrain: TerrainField,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  shadowUniforms: Array<Record<string, THREE.IUniform>>,
+  updaters: Array<(simTime: number) => void>
+): THREE.Group {
+  const root = new THREE.Group();
+  root.position.set(lm.pos.x, lm.pos.y, lm.pos.z);
+  root.rotation.y = lm.yaw;
+
+  const towerH = Math.max(72, lm.height);
+  const collectorY = towerH * 0.85;
+  const minGroundLocalY = sampleMinLocalGroundY(terrain, lm, 0, 0, 16);
+  const plinthBottomY = Math.min(-14, minGroundLocalY - 14);
+
+  // Unified terrain-matched architectural PBR materials with live evalCloudShadow + 3x3 PCF sun shadows!
+  const towerConcreteMat = createArchitecturalLandmarkMaterial(
+    { color: 0xc2c6ca, roughness: 0.62, metalness: 0.16 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const titaniumTrimMat = createArchitecturalLandmarkMaterial(
+    { color: 0xd0d8de, roughness: 0.24, metalness: 0.78 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const steelDarkMat = createArchitecturalLandmarkMaterial(
+    { color: 0x383e46, roughness: 0.44, metalness: 0.74 },
+    env,
+    disposables,
+    timeUniforms,
+    shadowUniforms
+  );
+  const { mat: beaconMat, colorValue: beaconColor } = createHazeFadedEmissiveMaterial(
+    new THREE.Color(1.5, 0.22, 0.10),
+    env,
+    disposables
+  );
+
+  // 1. Sleek Tapered Central Receiver Tower + Buried Foundation Plinth
+  const plinthH = 4.0 - plinthBottomY;
+  const plinthGeo = new THREE.CylinderGeometry(8.5, 11.5, plinthH, 12);
+  const shaftGeo = new THREE.CylinderGeometry(3.4, 6.2, towerH * 0.74, 16);
+  const collarGeo = new THREE.CylinderGeometry(5.2, 4.4, 2.4, 16);
+  const crownCapGeo = new THREE.CylinderGeometry(3.8, 5.1, 3.6, 16);
+  const mastGeo = new THREE.CylinderGeometry(0.18, 0.35, 9.5, 8);
+  const beaconGeo = new THREE.SphereGeometry(0.62, 10, 8);
+  disposables.push(plinthGeo, shaftGeo, collarGeo, crownCapGeo, mastGeo, beaconGeo);
+
+  const plinth = new THREE.Mesh(plinthGeo, towerConcreteMat);
+  plinth.position.y = plinthBottomY + plinthH * 0.5;
+  plinth.castShadow = true;
+  plinth.receiveShadow = true;
+  const shaft = new THREE.Mesh(shaftGeo, towerConcreteMat);
+  shaft.position.y = 4.0 + towerH * 0.37;
+  shaft.castShadow = true;
+  shaft.receiveShadow = true;
+  const lowerCollar = new THREE.Mesh(collarGeo, titaniumTrimMat);
+  lowerCollar.position.y = towerH * 0.78;
+  lowerCollar.castShadow = true;
+  lowerCollar.receiveShadow = true;
+  const crownCap = new THREE.Mesh(crownCapGeo, titaniumTrimMat);
+  crownCap.position.y = towerH * 0.94;
+  crownCap.castShadow = true;
+  crownCap.receiveShadow = true;
+  const mast = new THREE.Mesh(mastGeo, steelDarkMat);
+  mast.position.y = towerH + 3.2;
+  mast.castShadow = true;
+  mast.receiveShadow = true;
+  const beacon = new THREE.Mesh(beaconGeo, beaconMat);
+  beacon.position.y = towerH + 8.2;
+  root.add(plinth, shaft, lowerCollar, crownCap, mast, beacon);
+
+  // 2. Glowing Sunlit Golden Thermal Collector Core (with terrain-matched skyAerial distance-haze fade!)
+  const collectorH = towerH * 0.135;
+  const collectorGeo = new THREE.CylinderGeometry(4.05, 4.05, collectorH, 24);
+  const collectorUniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
+  };
+  const collectorMat = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms: collectorUniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      ${SKY_SCATTER_GLSL}
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 viewDir = -V;
+
+        // Vertical absorber tube louvers glowing hot golden-white from concentrated heliostat flux!
+        float ribs = 0.72 + 0.28 * sin(vUv.x * 113.097);
+        float verticalHeat = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
+        float shimmer = 0.94 + 0.06 * sin(uTime * 3.1 + vUv.y * 9.0);
+        float centerGlow = 0.65 + 0.35 * clamp(abs(dot(N, V)), 0.0, 1.0);
+
+        vec3 hotGold = mix(vec3(0.92, 0.56, 0.16), vec3(1.52, 1.24, 0.76), verticalHeat * centerGlow) * ribs * shimmer;
+
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 col = mix(hotGold, hazeCol, totalHaze * 0.82);
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  disposables.push(collectorGeo, collectorMat);
+  timeUniforms.push(collectorUniforms);
+  const collectorMesh = new THREE.Mesh(collectorGeo, collectorMat);
+  collectorMesh.position.y = collectorY;
+  collectorMesh.castShadow = true;
+  collectorMesh.receiveShadow = true;
+  root.add(collectorMesh);
+
+  // Subtle Atmospheric Solar Glare Halo encircling the sunlit thermal receiver
+  // with Unified Terrain-Matched skyAerial Distance-Haze Fade!
+  const haloGeo = new THREE.SphereGeometry(9.8, 18, 12);
+  const haloMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    uniforms: {
+      uSunDir: { value: env.sunDir.clone() },
+      uSunColor: { value: env.sunColor.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
+      uSkyHorizon: { value: env.skyHorizon.clone() },
+      uHazeColor: { value: env.hazeColor.clone() },
+      uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      ${SKY_SCATTER_GLSL}
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 viewDir = -V;
+
+        float core = pow(clamp(abs(dot(N, V)), 0.0, 1.0), 3.2);
+
+        // Unified terrain-matched skyAerial distance-haze fade so halo dissolves naturally into atmospheric mist!
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        float hazeFade = 1.0 - totalHaze * 0.88;
+
+        vec3 col = mix(vec3(1.0, 0.78, 0.34), uSunColor, 0.45);
+        col = mix(col, hazeCol * 0.65, totalHaze * 0.65) * hazeFade;
+        float alpha = core * 0.34 * hazeFade;
+        if (alpha < 0.003) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+  disposables.push(haloGeo, haloMat);
+  const haloMesh = new THREE.Mesh(haloGeo, haloMat);
+  haloMesh.position.y = collectorY;
+  haloMesh.renderOrder = 3;
+  root.add(haloMesh);
+
+  // 3. Concentric Rings of Angled Brushed-Mirror Heliostat Panels (GPU-Instanced!)
+  const ringConfigs: Array<{ radius: number; count: number }> = [
+    { radius: Math.max(24, lm.span * 0.56), count: 14 },
+    { radius: Math.max(42, lm.span * 0.96), count: 22 },
+    { radius: Math.max(62, lm.span * 1.40), count: 28 },
+  ];
+  const totalHelios = ringConfigs.reduce((acc, r) => acc + r.count, 0);
+
+  // Pre-bake physical (8.0, 5.2, 0.22) panel dimensions directly into BufferGeometry so instanceMatrix
+  // is pure rigid rotation + translation (unit scale 1,1,1), AND compute exact inverse-transpose normal in GLSL!
+  const panelGeo = new THREE.BoxGeometry(8.0, 5.2, 0.22);
+  const pylonGeo = new THREE.CylinderGeometry(0.28, 0.42, 6.2, 6);
+
+  const mirrorUniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
+    uCloudDensity: { value: env.cloudDensity },
+    uCloudBaseY: { value: env.cloudBaseY },
+    uSunShadowMap: { value: env.fallbackShadowTex },
+    uSunShadowMatrix: { value: new THREE.Matrix4() },
+    uHasSunShadow: { value: 0.0 },
+  };
+  const mirrorMat = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms: mirrorUniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      void main() {
+        vUv = uv;
+        vec4 localP = instanceMatrix * vec4(position, 1.0);
+        vec4 wp = modelMatrix * localP;
+        vWorldPos = wp.xyz;
+        // Exact inverse-transpose (cofactor) normal transform for instanced heliostat panels:
+        mat3 im = mat3(instanceMatrix);
+        mat3 instNormalMat = mat3(
+          cross(im[1], im[2]),
+          cross(im[2], im[0]),
+          cross(im[0], im[1])
+        );
+        vWorldNormal = normalize(mat3(modelMatrix) * normalize(instNormalMat * normal));
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
+      uniform float uCloudDensity;
+      uniform float uCloudBaseY;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${SUN_SHADOW_PCF_GLSL}
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+        vec3 viewDir = -V;
+
+        float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
+        float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir);
+        float totalSunVis = cloudShadow * sunShadow;
+
+        // Panel mullion frame seams (4x2 mirror sub-panes)
+        float borderX = smoothstep(0.03, 0.07, vUv.x) * smoothstep(0.03, 0.07, 1.0 - vUv.x);
+        float borderY = smoothstep(0.04, 0.09, vUv.y) * smoothstep(0.04, 0.09, 1.0 - vUv.y);
+        float seamX = 1.0 - smoothstep(0.012, 0.032, abs(fract(vUv.x * 4.0) - 0.5));
+        float seamY = 1.0 - smoothstep(0.015, 0.040, abs(fract(vUv.y * 2.0) - 0.5));
+        float isMirror = borderX * borderY * (1.0 - max(seamX, seamY) * 0.72);
+
+        vec3 R = reflect(-V, N);
+        R.y = max(R.y, 0.02);
+        vec3 skyRefl = evalRayleighMieSky(
+          R,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+
+        vec3 H = normalize(uSunDir + V);
+        // Razor-crisp brushed heliostat sun glint catching the eye across the white Salt Playa!
+        float ndoth = max(dot(N, H), 0.0);
+        float sunGlint = (pow(ndoth, 180.0) * 1.45 + pow(ndoth, 28.0) * 0.35) * totalSunVis;
+
+        vec3 frameCol = vec3(0.22, 0.24, 0.27) * (0.48 + 0.52 * max(dot(N, uSunDir), 0.0) * totalSunVis);
+        vec3 mirrorCol = skyRefl * (0.58 + 0.28 * cloudShadow) + uSunColor * sunGlint;
+        vec3 lit = mix(frameCol, mirrorCol, isMirror);
+
+        // Unified terrain-matched valleyMist + skyAerial perspective
+        float effDist = max(0.0, distToCam - 200.0);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
+        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        vec3 skyAerial = evalRayleighMieSky(
+          vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity,
+          false
+        );
+        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 col = mix(lit, hazeCol, totalHaze);
+        // Allow crisp heliostat sun glints slightly above 0.94 while base mirror stays disciplined!
+        col = min(col, vec3(1.18));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  disposables.push(panelGeo, pylonGeo, mirrorMat);
+  timeUniforms.push(mirrorUniforms);
+  shadowUniforms.push(mirrorUniforms);
+  const mirrorInst = new THREE.InstancedMesh(panelGeo, mirrorMat, totalHelios);
+  mirrorInst.castShadow = true;
+  mirrorInst.receiveShadow = true;
+  const pylonInst = new THREE.InstancedMesh(pylonGeo, steelDarkMat, totalHelios);
+  pylonInst.castShadow = true;
+  pylonInst.receiveShadow = true;
+
+  // Transform world sunDir into landmark local coordinates so heliostats physically aim the sun into collectorY!
+  const invYaw = -lm.yaw;
+  const cInv = Math.cos(invYaw);
+  const sInv = Math.sin(invYaw);
+  const localSunDir = new THREE.Vector3(
+    env.sunDir.x * cInv + env.sunDir.z * sInv,
+    env.sunDir.y,
+    -env.sunDir.x * sInv + env.sunDir.z * cInv
+  ).normalize();
+
+  const dummyPos = new THREE.Vector3();
+  const dummyQuat = new THREE.Quaternion();
+  const unitScale = new THREE.Vector3(1.0, 1.0, 1.0);
+  const dummyMat = new THREE.Matrix4();
+  const toReceiver = new THREE.Vector3();
+  const bisector = new THREE.Vector3();
+  const zForward = new THREE.Vector3(0, 0, 1);
+
+  let idx = 0;
+  for (let rIdx = 0; rIdx < ringConfigs.length; rIdx++) {
+    const rc = ringConfigs[rIdx];
+    const phase = rIdx * 0.23;
+    for (let k = 0; k < rc.count; k++) {
+      const ang = (k / rc.count) * Math.PI * 2 + phase;
+      const lx = Math.cos(ang) * rc.radius;
+      const lz = Math.sin(ang) * rc.radius;
+      const wXZ = localToWorldXZ(lm, lx, lz);
+      const localGroundY = terrain.heightAt(wXZ.wx, wXZ.wz) - lm.pos.y;
+
+      // Grounded vertical steel pylon buried -2.2m into the playa floor
+      dummyPos.set(lx, localGroundY + 0.9, lz);
+      dummyQuat.identity();
+      dummyMat.compose(dummyPos, dummyQuat, unitScale);
+      pylonInst.setMatrixAt(idx, dummyMat);
+
+      // Angled mirror panel physically bisecting sunDir & vector to central receiver core (pure rigid transform!)
+      const mountY = localGroundY + 3.9;
+      toReceiver.set(-lx, collectorY - mountY, -lz).normalize();
+      bisector.copy(toReceiver).add(localSunDir).normalize();
+      if (bisector.y < 0.18) {
+        bisector.y = 0.18;
+        bisector.normalize();
+      }
+      dummyQuat.setFromUnitVectors(zForward, bisector);
+      dummyPos.set(lx, mountY, lz);
+      dummyMat.compose(dummyPos, dummyQuat, unitScale);
+      mirrorInst.setMatrixAt(idx, dummyMat);
+      idx++;
+    }
+  }
+  pylonInst.instanceMatrix.needsUpdate = true;
+  mirrorInst.instanceMatrix.needsUpdate = true;
+  root.add(pylonInst, mirrorInst);
+
+  updaters.push((simTime: number) => {
+    const blink = (simTime * 0.9) % 1.0;
+    const f = blink < 0.16 ? Math.sin((blink / 0.16) * Math.PI) : 0.06;
+    beaconColor.setRGB(0.4 + f * 1.4, 0.05 + f * 0.15, 0.02 + f * 0.05);
+  });
+
+  return root;
+}
+
+/**
+ * Pelagia-54 Steaming Volcanic Caldera Peak:
+ * Scorched volcanic crater rim with subtle glowing geothermal magma fissures +
+ * 48 GPU-instanced smooth indexed spheres forming towering billowing sunlit geothermal steam plumes!
+ */
+function buildVolcanoVentLandmark(
+  lm: ScenicLandmarkDef,
+  terrain: TerrainField,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>,
+  shadowUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.Group {
+  const root = new THREE.Group();
+  root.position.set(lm.pos.x, lm.pos.y, lm.pos.z);
+  root.rotation.y = lm.yaw;
+
+  const seed = hashStringSeed(lm.id);
+  const rng = makeRng(seed ^ 0x701ca0);
+  const rimR = Math.max(36, lm.span * 0.88);
+  const rockMat = createGeologicalLandmarkMaterial(4.0, env, disposables, timeUniforms, shadowUniforms);
+
+  // 1. Sculpted Scorched Volcanic Crater Rim Crags & Inner Glowing Geothermal Fissure Bed
+  const segAng = 40;
+  const segRad = 12;
+  const rows = segRad + 1;
+  const cols = segAng + 1;
+  const vertCount = rows * cols;
+  const positions = new Float32Array(vertCount * 3);
+  const parts = new Float32Array(vertCount);
+  const archTs = new Float32Array(vertCount);
+  const rockAOs = new Float32Array(vertCount);
+
+  for (let ir = 0; ir < rows; ir++) {
+    const t = ir / segRad; // 0 = crater throat center, 1 = outer caldera rim apron
+    const r = t * rimR * 1.28;
+    for (let ia = 0; ia < cols; ia++) {
+      const aIdx = ia % segAng;
+      const ang = (aIdx / segAng) * Math.PI * 2;
+      const lx = Math.cos(ang) * r;
+      const lz = Math.sin(ang) * r;
+      const wXZ = localToWorldXZ(lm, lx, lz);
+      const localTerrainY = terrain.heightAt(wXZ.wx, wXZ.wz) - lm.pos.y;
+
+      // Sculpt craggy raised scorched rim collar around t = 0.65..0.85, tapering smoothly into mountain slope at outer edge!
+      const rimCrest = Math.exp(-Math.pow((t - 0.72) / 0.17, 2));
+      const crag = ridged3D(lx * 0.055 + 3.1, 1.2, lz * 0.055 + 7.4);
+      const innerFloorLift = (1.0 - smoothstep(0.0, 0.45, t)) * 2.2;
+      const outerSink = smoothstep(0.84, 1.0, t) * -7.5;
+      const ly = localTerrainY + rimCrest * (10.5 + crag * 11.5) + innerFloorLift + outerSink;
+
+      const idx = ir * cols + ia;
+      positions[idx * 3] = lx;
+      positions[idx * 3 + 1] = ly;
+      positions[idx * 3 + 2] = lz;
+      // High aPart inside sunken crater throat drives glowing deep geothermal magma fissure veins!
+      parts[idx] = clamp(1.0 - smoothstep(0.18, 0.68, t), 0, 1);
+      archTs[idx] = t;
+      rockAOs[idx] = clamp(0.32 + 0.68 * smoothstep(0.15, 0.78, t), 0.25, 1.0);
+    }
+  }
+
+  const indices = new Uint32Array(segRad * segAng * 6);
+  let ptr = 0;
+  for (let ir = 0; ir < segRad; ir++) {
+    const rA = ir * cols;
+    const rB = (ir + 1) * cols;
+    for (let ia = 0; ia < segAng; ia++) {
+      const a = rA + ia;
+      const b = a + 1;
+      const c = rB + ia;
+      const d = c + 1;
+      indices[ptr++] = a;
+      indices[ptr++] = b;
+      indices[ptr++] = c;
+      indices[ptr++] = b;
+      indices[ptr++] = d;
+      indices[ptr++] = c;
+    }
+  }
+
+  const calderaGeo = new THREE.BufferGeometry();
+  calderaGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  calderaGeo.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
+  calderaGeo.setAttribute('aArchT', new THREE.BufferAttribute(archTs, 1));
+  calderaGeo.setAttribute('aRockAO', new THREE.BufferAttribute(rockAOs, 1));
+  calderaGeo.setIndex(new THREE.BufferAttribute(indices, 1));
+  calderaGeo.computeVertexNormals();
+  // Seam-average crater normals along ia === 0 & ia === segAng
+  const cNorm = calderaGeo.getAttribute('normal') as THREE.BufferAttribute;
+  for (let ir = 0; ir < rows; ir++) {
+    const i0 = ir * cols;
+    const i1 = ir * cols + segAng;
+    const ax = cNorm.getX(i0) + cNorm.getX(i1);
+    const ay = cNorm.getY(i0) + cNorm.getY(i1);
+    const az = cNorm.getZ(i0) + cNorm.getZ(i1);
+    const len = Math.hypot(ax, ay, az) || 1;
+    cNorm.setXYZ(i0, ax / len, ay / len, az / len);
+    cNorm.setXYZ(i1, ax / len, ay / len, az / len);
+  }
+  cNorm.needsUpdate = true;
+  calderaGeo.computeBoundingSphere();
+
+  disposables.push(calderaGeo);
+  const calderaMesh = new THREE.Mesh(calderaGeo, rockMat);
+  calderaMesh.castShadow = true;
+  calderaMesh.receiveShadow = true;
+  root.add(calderaMesh);
+
+  // 2. Tall, Billowing, Sunlit White-Amber Geothermal Steam Plumes (48 smooth INDEXED spheres!)
+  const puffCount = 48;
+  const puffGeo = new THREE.SphereGeometry(1.0, 22, 16);
+  const aOrigin = new Float32Array(puffCount * 4); // lx, ly, lz, baseRadius
+  const aMotion = new Float32Array(puffCount * 4); // riseHeight, driftX, driftZ, speed
+  const aSeed = new Float32Array(puffCount * 4); // phase, swirlAmp, spinOff, opacity
+
+  for (let i = 0; i < puffCount; i++) {
+    const ang = rng() * Math.PI * 2;
+    const rad = Math.sqrt(rng()) * rimR * 0.42;
+    const i4 = i * 4;
+    aOrigin[i4] = Math.cos(ang) * rad;
+    aOrigin[i4 + 1] = 2.0 + rng() * 8.0;
+    aOrigin[i4 + 2] = Math.sin(ang) * rad;
+    aOrigin[i4 + 3] = 14.0 + rng() * 14.0; // base radius at throat
+
+    // Rise 240..360m right up into Pelagia-54's cumulus cloud deck with prevailing trade-wind drift!
+    aMotion[i4] = 245.0 + rng() * 115.0;
+    aMotion[i4 + 1] = 68.0 + rng() * 64.0;
+    aMotion[i4 + 2] = 38.0 + rng() * 52.0;
+    aMotion[i4 + 3] = 0.036 + rng() * 0.024;
+
+    aSeed[i4] = i / puffCount + rng() * 0.04;
+    aSeed[i4 + 1] = 10.0 + rng() * 14.0;
+    aSeed[i4 + 2] = rng() * Math.PI * 2;
+    aSeed[i4 + 3] = 0.56 + rng() * 0.30;
+  }
+
+  puffGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(aOrigin, 4));
+  puffGeo.setAttribute('aMotion', new THREE.InstancedBufferAttribute(aMotion, 4));
+  puffGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(aSeed, 4));
+
+  const steamUniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+  };
+
+  const steamMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    uniforms: steamUniforms,
+    vertexShader: /* glsl */ `
+      attribute vec4 aOrigin;
+      attribute vec4 aMotion;
+      attribute vec4 aSeed;
+      uniform float uTime;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vLife;
+      varying float vEnv;
+      varying float vPhase;
+      varying float vOpacity;
+
+      void main() {
+        float life = fract(aSeed.x + uTime * aMotion.w);
+        float envAlpha = smoothstep(0.0, 0.14, life) * smoothstep(1.0, 0.42, life);
+
+        // Convective turbulent plume column expanding gracefully into a high sunlit anvil drift
+        float driftCurve = pow(life, 1.38);
+        float swirlX = sin(uTime * 0.65 + aSeed.z + life * 4.8) * aSeed.y * life;
+        float swirlZ = cos(uTime * 0.58 + aSeed.z * 1.4 + life * 4.2) * aSeed.y * life;
+        vec3 center = vec3(
+          aOrigin.x + aMotion.y * driftCurve + swirlX,
+          aOrigin.y + aMotion.x * pow(life, 0.84),
+          aOrigin.z + aMotion.z * driftCurve + swirlZ
+        );
+
+        float puffScale = aOrigin.w * (0.72 + pow(life, 0.78) * 3.15);
+        vec3 localP = vec3(
+          position.x * puffScale * (1.0 + life * 0.35),
+          position.y * puffScale * (0.94 - life * 0.18),
+          position.z * puffScale * (1.0 + life * 0.35)
+        );
+        vec4 wp = modelMatrix * vec4(center + localP, 1.0);
+        vWorldPos = wp.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * position);
+        vLife = life;
+        vEnv = envAlpha;
+        vPhase = aSeed.z;
+        vOpacity = aSeed.w;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vLife;
+      varying float vEnv;
+      varying float vPhase;
+      varying float vOpacity;
+
+      ${NOISE_GLSL}
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+
+        float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        // Ultra-feathered Gaussian geothermal vapor wisps (ZERO hard spheres or polygons!)
+        float billowA = fbm3Fast(vWorldPos * 0.026 + vec3(vPhase, -vLife * 2.4, vPhase * 0.7));
+        float billowB = vnoise3(vWorldPos * 0.068 - vec3(vPhase * 1.3));
+        float wisp = 0.44 + 0.38 * billowA + 0.18 * billowB;
+        float softEdge = pow(ndotv, 2.25) * smoothstep(0.11, 0.56, ndotv * wisp);
+        float nearFade = smoothstep(10.0, 38.0, distToCam);
+        if (softEdge * vEnv * nearFade < 0.008) discard;
+
+        float sunLit = smoothstep(-0.38, 0.86, dot(N, uSunDir) + (billowA - 0.5) * 0.42);
+        float silverRim = pow(max(dot(-V, uSunDir), 0.0), 4.5) * 0.32 * pow(1.0 - ndotv, 1.6);
+
+        // Sunlit warm white-amber billowing steam with subtle geothermal glow near the crater throat!
+        vec3 coolShadow = mix(uSkyZenith * 0.38 + vec3(0.24, 0.28, 0.34), uHazeColor * 0.72, 0.45);
+        vec3 sunlitSteam = mix(vec3(0.96, 0.94, 0.90), uSunColor * 1.06, 0.52);
+        vec3 col = mix(coolShadow, sunlitSteam, 0.28 + 0.72 * sunLit) + uSunColor * silverRim;
+
+        // Warm geothermal amber under-scatter on low steam puffs emerging directly out of the caldera!
+        float throatGlow = (1.0 - smoothstep(0.0, 0.28, vLife)) * smoothstep(0.25, -0.75, N.y);
+        col += vec3(0.95, 0.36, 0.08) * throatGlow * 0.48;
+
+        float effDist = max(0.0, distToCam - 220.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.88), 0.0, 0.86);
+        col = mix(col, uHazeColor, fogF * 0.78);
+        col = min(col, vec3(0.93));
+
+        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity * 0.62, 0.0, 0.64);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  disposables.push(puffGeo, steamMat);
+  timeUniforms.push(steamUniforms);
+
+  const steamMesh = new THREE.InstancedMesh(puffGeo, steamMat, puffCount);
+  steamMesh.frustumCulled = false;
+  steamMesh.renderOrder = 4;
+  const ident = new THREE.Matrix4();
+  for (let i = 0; i < puffCount; i++) {
+    steamMesh.setMatrixAt(i, ident);
+  }
+  steamMesh.instanceMatrix.needsUpdate = true;
+  root.add(steamMesh);
+
+  return root;
+}
+
+// ============================================================================
+// 5. Living Ambient World Wildlife & Atmospheric Spectacles (GPU-Instanced!)
+// ============================================================================
+
+/**
+ * Sleek aerodynamic sculpted bird geometry with articulated inner/outer gull-wings & forked tail.
+ * Local axes: +Z = forward beak, +X/-X = wingspan, +Y = dorsal back.
+ */
+function createFlappingBirdGeometry(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const wingW: number[] = []; // 0 body -> 1 wingtip (drives GPU articulated flap bend!)
+  const partAttr: number[] = []; // 0 body, 1 primary wing, 2 wingtip/tail accent
+
+  const pushTri = (
+    ax: number, ay: number, az: number, aw: number, ap: number,
+    bx: number, by: number, bz: number, bw: number, bp: number,
+    cx: number, cy: number, cz: number, cw: number, cp: number
+  ) => {
+    const ux = bx - ax;
+    const uy = by - ay;
+    const uz = bz - az;
+    const vx = cx - ax;
+    const vy = cy - ay;
+    const vz = cz - az;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l;
+    ny /= l;
+    nz /= l;
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    norm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    wingW.push(aw, bw, cw);
+    partAttr.push(ap, bp, cp);
+  };
+
+  // Streamlined avian body (beak at +0.72, tail base at -0.58)
+  pushTri(0, 0.04, 0.72, 0, 0, -0.14, 0.02, 0.05, 0, 0, 0.14, 0.02, 0.05, 0, 0);
+  pushTri(-0.14, 0.02, 0.05, 0, 0, 0, 0.0, -0.58, 0, 0, 0.14, 0.02, 0.05, 0, 0);
+  // Forked tail feathers
+  pushTri(0, 0.0, -0.45, 0.05, 2, -0.26, 0.02, -0.96, 0.12, 2, 0, 0.01, -0.74, 0.08, 2);
+  pushTri(0, 0.0, -0.45, 0.05, 2, 0, 0.01, -0.74, 0.08, 2, 0.26, 0.02, -0.96, 0.12, 2);
+
+  // Articulated swept gull-wings (both sides: inner shoulder -> mid elbow -> swept primary wingtip)
+  for (const s of [-1, 1] as const) {
+    const r0x = s * 0.12;
+    const mX = s * 0.68;
+    const tX = s * 1.48;
+    // Inner wing panel
+    pushTri(r0x, 0.02, 0.28, 0.06, 1, mX, 0.08, 0.22, 0.52, 1, r0x, 0.0, -0.24, 0.06, 1);
+    pushTri(r0x, 0.0, -0.24, 0.06, 1, mX, 0.08, 0.22, 0.52, 1, mX, 0.04, -0.18, 0.52, 1);
+    // Outer primary swept feathers
+    pushTri(mX, 0.08, 0.22, 0.52, 1, tX, 0.02, -0.22, 1.0, 2, mX, 0.04, -0.18, 0.52, 1);
+    pushTri(mX, 0.04, -0.18, 0.52, 1, tX, 0.02, -0.22, 1.0, 2, s * 1.18, 0.0, -0.34, 0.85, 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(norm), 3));
+  geo.setAttribute('aWingW', new THREE.BufferAttribute(new Float32Array(wingW), 1));
+  geo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(partAttr), 1));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+interface BirdFlockCenter {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  count: number;
+  style: 'macaw' | 'seabird';
+}
+
+function buildLivingBirdFlocks(
+  landmarks: ScenicLandmarkDef[],
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.InstancedMesh | null {
+  const flocks: BirdFlockCenter[] = [];
+  const waterY = env.waterLevel > -900 ? env.waterLevel : terrain.config.baseAltitude;
+
+  if (climate.id === 'tropical_jungle' || climate.id === 'grand_traverse') {
+    const karstLms = landmarks.filter((l) => l.kind === 'karst_bridge');
+    if (karstLms.length > 0) {
+      for (let i = 0; i < karstLms.length; i++) {
+        const k = karstLms[i];
+        flocks.push({
+          x: k.pos.x + (i % 2 === 0 ? -38 : 42),
+          y: k.pos.y + k.height * 0.92 + 24,
+          z: k.pos.z - 22,
+          radius: 78 + i * 18,
+          count: climate.id === 'tropical_jungle' ? 20 : 18,
+          style: 'macaw',
+        });
+      }
+    }
+    if (climate.id === 'tropical_jungle') {
+      // Third high thermal flock wheeling above the sunlit Tepui escarpment & delta basin!
+      const rx = terrain.riverCenterX(-340);
+      flocks.push({
+        x: rx + 65,
+        y: waterY + 135,
+        z: -340,
+        radius: 105,
+        count: 16,
+        style: 'macaw',
+      });
+    }
+  }
+
+  if (climate.id === 'open_ocean' || climate.id === 'grand_traverse') {
+    const seaLms = landmarks.filter((l) => l.kind === 'sea_arch' || l.kind === 'ocean_rig');
+    for (let i = 0; i < Math.min(3, seaLms.length); i++) {
+      const s = seaLms[i];
+      flocks.push({
+        x: s.pos.x,
+        y: s.pos.y + s.height * 0.96 + 18,
+        z: s.pos.z,
+        radius: 82 + i * 16,
+        count: 14,
+        style: 'seabird',
+      });
+    }
+  }
+
+  const totalBirds = flocks.reduce((acc, f) => acc + f.count, 0);
+  if (totalBirds === 0) return null;
+
+  const rng = makeRng((terrain.config.seed | 0) ^ 0xb14d5);
+  const aOrbit = new Float32Array(totalBirds * 4); // cx, cy, cz, orbitRadius
+  const aKin = new Float32Array(totalBirds * 4);   // angSpeed, phase, flapFreq, scale
+  const aColA = new Float32Array(totalBirds * 3);  // primary plumage RGB
+  const aColB = new Float32Array(totalBirds * 3);  // wingtip/tail accent RGB
+
+  const macawPalettes: Array<[[number, number, number], [number, number, number]]> = [
+    [[0.82, 0.16, 0.12], [0.92, 0.74, 0.14]], // Scarlet-gold macaw
+    [[0.08, 0.62, 0.30], [0.88, 0.76, 0.16]], // Emerald-gold amazon parrot
+    [[0.10, 0.48, 0.78], [0.92, 0.68, 0.15]], // Blue-and-gold macaw
+  ];
+
+  let idx = 0;
+  for (let fIdx = 0; fIdx < flocks.length; fIdx++) {
+    const fl = flocks[fIdx];
+    const cwSign = fIdx % 2 === 0 ? 1 : -1;
+    for (let k = 0; k < fl.count; k++) {
+      const i4 = idx * 4;
+      const i3 = idx * 3;
+      const spreadR = fl.radius * (0.68 + rng() * 0.52);
+      aOrbit[i4] = fl.x + (rng() - 0.5) * 32;
+      aOrbit[i4 + 1] = fl.y + (rng() - 0.5) * 28;
+      aOrbit[i4 + 2] = fl.z + (rng() - 0.5) * 32;
+      aOrbit[i4 + 3] = spreadR;
+
+      // Angular velocity ~16..24 m/s thermal wheeling
+      const linSpeed = fl.style === 'macaw' ? 18.0 + rng() * 6.0 : 21.0 + rng() * 7.0;
+      aKin[i4] = (linSpeed / Math.max(25, spreadR)) * cwSign;
+      aKin[i4 + 1] = (k / fl.count) * Math.PI * 2 + rng() * 0.45;
+      aKin[i4 + 2] = fl.style === 'macaw' ? 7.8 + rng() * 2.4 : 4.8 + rng() * 1.6;
+      aKin[i4 + 3] = fl.style === 'macaw' ? 1.55 + rng() * 0.75 : 2.1 + rng() * 0.85;
+
+      if (fl.style === 'macaw') {
+        const pal = macawPalettes[(k + fIdx) % macawPalettes.length];
+        aColA[i3] = pal[0][0];
+        aColA[i3 + 1] = pal[0][1];
+        aColA[i3 + 2] = pal[0][2];
+        aColB[i3] = pal[1][0];
+        aColB[i3 + 1] = pal[1][1];
+        aColB[i3 + 2] = pal[1][2];
+      } else {
+        // Ivory-white coastal albatross / tropical tern with slate wingtips
+        aColA[i3] = 0.88;
+        aColA[i3 + 1] = 0.90;
+        aColA[i3 + 2] = 0.92;
+        aColB[i3] = 0.22;
+        aColB[i3 + 1] = 0.26;
+        aColB[i3 + 2] = 0.32;
+      }
+      idx++;
+    }
+  }
+
+  const baseGeo = createFlappingBirdGeometry();
+  baseGeo.setAttribute('aOrbit', new THREE.InstancedBufferAttribute(aOrbit, 4));
+  baseGeo.setAttribute('aKin', new THREE.InstancedBufferAttribute(aKin, 4));
+  baseGeo.setAttribute('aColA', new THREE.InstancedBufferAttribute(aColA, 3));
+  baseGeo.setAttribute('aColB', new THREE.InstancedBufferAttribute(aColB, 3));
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute float aWingW;
+      attribute float aPart;
+      attribute vec4 aOrbit;
+      attribute vec4 aKin;
+      attribute vec3 aColA;
+      attribute vec3 aColB;
+      uniform float uTime;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vColor;
+
+      void main() {
+        float angSpeed = aKin.x;
+        float phase = aKin.y;
+        float flapFreq = aKin.z;
+        float birdScale = aKin.w;
+        float rad = aOrbit.w;
+
+        float theta = phase + uTime * angSpeed;
+        float ct = cos(theta);
+        float st = sin(theta);
+
+        // Smooth thermal spiral orbit + gentle vertical soaring undulation
+        float ellipZ = 0.84;
+        vec3 center = vec3(
+          aOrbit.x + ct * rad,
+          aOrbit.y + sin(theta * 2.0 + phase * 1.3) * 11.5,
+          aOrbit.z + st * rad * ellipZ
+        );
+
+        // Exact analytical tangent velocity for flight alignment
+        vec3 velDir = normalize(vec3(
+          -st * rad * angSpeed,
+          cos(theta * 2.0 + phase * 1.3) * 23.0 * angSpeed,
+          ct * rad * ellipZ * angSpeed
+        ));
+
+        // Natural banking roll inward toward thermal center
+        float bankAngle = sign(angSpeed) * 0.42;
+        vec3 upRef = vec3(0.0, 1.0, 0.0);
+        vec3 rightBase = normalize(cross(upRef, velDir));
+        vec3 upBase = cross(velDir, rightBase);
+        float cb = cos(bankAngle);
+        float sb = sin(bankAngle);
+        vec3 rightVec = rightBase * cb + upBase * sb;
+        vec3 upVec = -rightBase * sb + upBase * cb;
+
+        // Articulated gull-wing flap-and-glide cadence (alternates energetic wingbeats with thermal glides!)
+        float glideCycle = smoothstep(-0.35, 0.45, sin(uTime * 0.65 + phase * 2.3));
+        float flapWave = sin(uTime * flapFreq + phase * 3.1 - aWingW * 0.85);
+        float wingLift = mix(0.14 * aWingW, flapWave * 0.68 * pow(aWingW, 1.25), glideCycle);
+
+        vec3 lp = position;
+        lp.y += wingLift;
+        lp.x *= 1.0 - abs(wingLift) * 0.18;
+        lp *= birdScale;
+
+        vec3 wp = center + rightVec * lp.x + upVec * lp.y + velDir * lp.z;
+        vec3 wn = normalize(rightVec * normal.x + upVec * normal.y + velDir * normal.z);
+
+        vWorldPos = wp;
+        vWorldNormal = wn;
+        vColor = aPart > 1.5 ? aColB : mix(aColA, aColB, aPart * 0.25);
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying vec3 vColor;
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        float distToCam = length(cameraPosition - vWorldPos);
+        float ndl = max((abs(dot(N, uSunDir)) + 0.32) / 1.32, 0.0);
+        vec3 lit = vColor * (uSkyHorizon * 0.48 + uSunColor * ndl * 1.18);
+
+        float effDist = max(0.0, distToCam - 200.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 1.05), 0.0, 0.88);
+        vec3 col = mix(lit, uHazeColor, fogF);
+        col = min(col, vec3(0.92));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+
+  disposables.push(baseGeo, mat);
+  timeUniforms.push(uniforms);
+
+  const mesh = new THREE.InstancedMesh(baseGeo, mat, totalBirds);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+  const ident = new THREE.Matrix4();
+  for (let i = 0; i < totalBirds; i++) {
+    mesh.setMatrixAt(i, ident);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  return mesh;
+}
+
+/**
+ * Smooth graceful giant manta-ray silhouette mesh for submerged Bora-Bora coral atoll shadows.
+ * Local axes: +Z = forward head, ±X = sweeping pectoral wingtips.
+ */
+function createMantaRaySilhouetteGeometry(): THREE.BufferGeometry {
+  const segX = 16;
+  const segZ = 14;
+  const cols = segX + 1;
+  const rows = segZ + 1;
+  const positions = new Float32Array(cols * rows * 3);
+  const uvs = new Float32Array(cols * rows * 2);
+
+  for (let iz = 0; iz < rows; iz++) {
+    const v = iz / segZ; // 0 tail -> 1 nose
+    const z = (v - 0.42) * 2.0; // -0.84..+1.16
+    for (let ix = 0; ix < cols; ix++) {
+      const u = ix / segX; // 0 left -> 1 right
+      const x = (u - 0.5) * 2.6; // -1.3..+1.3
+      const idx = iz * cols + ix;
+      positions[idx * 3] = x;
+      positions[idx * 3 + 1] = 0;
+      positions[idx * 3 + 2] = z;
+      uvs[idx * 2] = u;
+      uvs[idx * 2 + 1] = v;
+    }
+  }
+
+  const indices = new Uint16Array(segX * segZ * 6);
+  let ptr = 0;
+  for (let iz = 0; iz < segZ; iz++) {
+    const rA = iz * cols;
+    const rB = (iz + 1) * cols;
+    for (let ix = 0; ix < segX; ix++) {
+      const a = rA + ix;
+      const b = a + 1;
+      const c = rB + ix;
+      const d = c + 1;
+      indices[ptr++] = a;
+      indices[ptr++] = c;
+      indices[ptr++] = b;
+      indices[ptr++] = b;
+      indices[ptr++] = c;
+      indices[ptr++] = d;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(new THREE.BufferAttribute(indices, 1));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Translucent giant manta-ray & whale shadows gliding smoothly ~3m beneath the glowing
+ * turquoise coral atoll surface in Pelagia-54 (`open_ocean`) and Southern Gaia-79 (`grand_traverse`).
+ */
+function buildUnderwaterMarineLife(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.InstancedMesh | null {
+  if ((climate.id !== 'open_ocean' && climate.id !== 'grand_traverse') || env.waterLevel <= -900) {
+    return null;
+  }
+
+  const waterY = env.waterLevel;
+  const rng = makeRng((terrain.config.seed | 0) ^ 0xaa17a);
+
+  interface MarineSpec {
+    cx: number;
+    cz: number;
+    radX: number;
+    radZ: number;
+    speed: number;
+    phase: number;
+    scale: number;
+    species: number; // 0 = giant manta ray, 1 = graceful reef whale silhouette
+  }
+
+  const specs: MarineSpec[] = [];
+  const candidates: Array<[number, number, number, number, number, number]> =
+    climate.id === 'open_ocean'
+      ? [
+          // Glowing Bora-Bora turquoise coral lagoon interior & sea-arch passes!
+          [40, -340, 88, 66, 9.5, 0],
+          [-25, -420, 74, 58, 10.5, 0],
+          [110, -290, 66, 54, 8.8, 0],
+          [-80, -260, 72, 60, 9.2, 0],
+          [145, -180, 58, 48, 8.4, 0],
+          [-135, -395, 64, 52, 9.6, 0],
+          [15, -210, 78, 62, 10.0, 0],
+          [85, -455, 68, 56, 8.6, 0],
+          [-35, -125, 84, 68, 13.5, 1], // Deep channel gentle whale shadow
+          [190, -75, 92, 74, 15.0, 1],  // Outer coral reef whale shadow
+          [12, -310, 56, 46, 12.8, 1],  // Lagoon whale-shark silhouette
+        ]
+      : [
+          // Gaia-79 Southern Coral Atoll Lagoon!
+          [20, 390, 76, 54, 9.2, 0],
+          [120, 435, 68, 52, 9.8, 0],
+          [-95, 420, 72, 56, 8.8, 0],
+          [210, 495, 84, 62, 13.8, 1],
+          [-30, 515, 80, 58, 14.2, 1],
+          [75, 360, 54, 42, 8.5, 0],
+          [-165, 480, 76, 56, 9.4, 0],
+          [165, 395, 58, 44, 9.0, 0],
+        ];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const [cx, cz, rx, rz, scale, species] = candidates[i];
+    // Verify entire elliptical swim path stays strictly over water (depth >= 1.8m) so shadows NEVER cross dry rock!
+    let clearWater = true;
+    for (let s = 0; s < 12; s++) {
+      const a = (s / 12) * Math.PI * 2;
+      const px = cx + Math.cos(a) * rx;
+      const pz = cz + Math.sin(a) * rz;
+      if (waterY - terrain.heightAt(px, pz) < 1.8) {
+        clearWater = false;
+        break;
+      }
+    }
+    if (!clearWater) continue;
+    const cw = i % 2 === 0 ? 1 : -1;
+    const linVel = species > 0.5 ? 5.8 + rng() * 2.4 : 7.5 + rng() * 3.2;
+    specs.push({
+      cx,
+      cz,
+      radX: rx,
+      radZ: rz,
+      speed: (linVel / Math.max(30, rx)) * cw,
+      phase: rng() * Math.PI * 2,
+      scale,
+      species,
+    });
+  }
+
+  if (specs.length === 0) return null;
+
+  const count = specs.length;
+  const aPath = new Float32Array(count * 4); // cx, cz, radX, radZ
+  const aMeta = new Float32Array(count * 4); // angSpeed, phase, scale, species
+
+  for (let i = 0; i < count; i++) {
+    const s = specs[i];
+    const i4 = i * 4;
+    aPath[i4] = s.cx;
+    aPath[i4 + 1] = s.cz;
+    aPath[i4 + 2] = s.radX;
+    aPath[i4 + 3] = s.radZ;
+    aMeta[i4] = s.speed;
+    aMeta[i4 + 1] = s.phase;
+    aMeta[i4 + 2] = s.scale;
+    aMeta[i4 + 3] = s.species;
+  }
+
+  const baseGeo = createMantaRaySilhouetteGeometry();
+  baseGeo.setAttribute('aPath', new THREE.InstancedBufferAttribute(aPath, 4));
+  baseGeo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(aMeta, 4));
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uWaterLevel: { value: waterY },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute vec4 aPath;
+      attribute vec4 aMeta;
+      uniform float uTime;
+      uniform float uWaterLevel;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vSpecies;
+      varying float vPhase;
+
+      float shallowWaveY(vec2 p) {
+        float w1 = sin(6.2831853 / 122.0 * (dot(normalize(vec2(0.84, 0.54)), p) - sqrt(9.81 * 122.0 / 6.2831853) * 1.08 * uTime));
+        float w2 = sin(6.2831853 / 74.0 * (dot(normalize(vec2(-0.42, 0.91)), p) - sqrt(9.81 * 74.0 / 6.2831853) * 1.15 * uTime));
+        return (w1 * 0.45 + w2 * 0.30) * 0.52;
+      }
+
+      void main() {
+        float speed = aMeta.x;
+        float phase = aMeta.y;
+        float sc = aMeta.z;
+        float species = aMeta.w;
+
+        float theta = phase + uTime * speed;
+        float ct = cos(theta);
+        float st = sin(theta);
+
+        vec2 centerXZ = vec2(aPath.x + ct * aPath.z, aPath.y + st * aPath.w);
+        vec2 fwdXZ = normalize(vec2(-st * aPath.z * speed, ct * aPath.w * speed));
+        vec2 rightXZ = vec2(fwdXZ.y, -fwdXZ.x);
+
+        // Hypnotic travelling sinusoidal pectoral-fin swimming undulation
+        vec3 lp = position;
+        float swimWave = sin(lp.z * 2.2 - uTime * (species > 0.5 ? 1.65 : 2.55) + phase);
+        if (species < 0.5) {
+          lp.z += swimWave * abs(lp.x) * 0.14;
+        } else {
+          // Graceful whale lateral fluke sweep
+          lp.x += swimWave * smoothstep(0.2, -0.8, lp.z) * 0.24;
+        }
+        lp *= sc;
+
+        vec2 wxz = centerXZ + rightXZ * lp.x + fwdXZ * lp.z;
+        // Conform seamlessly to the lagoon wave surface while rendering Snell-refracted 3m-deep silhouette!
+        float wy = uWaterLevel + shallowWaveY(wxz) + 0.16;
+        vec3 wp = vec3(wxz.x, wy, wxz.y);
+
+        vUv = uv;
+        vWorldPos = wp;
+        vSpecies = species;
+        vPhase = phase;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying float vSpecies;
+      varying float vPhase;
+
+      ${NOISE_GLSL}
+
+      void main() {
+        // Signed coordinates: x in [-1, 1] across wingspan, z in [-1, 1] tail -> nose
+        float x = abs(vUv.x - 0.5) * 2.0;
+        float z = vUv.y * 2.0 - 1.0;
+
+        float bodyMask = 0.0;
+        if (vSpecies < 0.5) {
+          // Iconic diamond-swept giant manta-ray pectoral silhouette + cephalic horns + slender whip tail!
+          float wingSweepZ = 0.18 - x * 0.36;
+          float leadEdge = 0.62 - x * 0.68;
+          float trailEdge = -0.34 + pow(x, 0.72) * 0.38;
+          float inWings = smoothstep(leadEdge + 0.08, leadEdge - 0.06, z) * smoothstep(trailEdge - 0.08, trailEdge + 0.06, z);
+          float wingSpanEnv = smoothstep(0.98, 0.80, x);
+          // Graceful curved trailing tips
+          float wingShape = inWings * wingSpanEnv * smoothstep(0.62, 0.18, abs(z - wingSweepZ) / max(0.32, 1.0 - x * 0.65));
+          // Slender whip tail trailing behind
+          float tail = smoothstep(0.055, 0.015, x) * smoothstep(-0.98, -0.78, z) * smoothstep(-0.18, -0.36, z);
+          // Subtle cephalic lobe notch at nose
+          float headNotch = smoothstep(0.14, 0.04, x) * smoothstep(0.52, 0.64, z);
+          bodyMask = clamp(max(wingShape * (1.0 - headNotch * 0.55), tail * 0.82), 0.0, 1.0);
+        } else {
+          // Graceful gliding baleen whale / whale-shark silhouette with broad pectoral flippers & crescent fluke!
+          float hullW = 0.24 * smoothstep(0.95, 0.55, z) * smoothstep(-0.85, 0.25, z);
+          float hull = smoothstep(hullW + 0.05, hullW - 0.03, x);
+          float flipper = smoothstep(0.72, 0.18, x) * smoothstep(0.28, 0.12, abs(z - (0.28 - x * 0.42)));
+          float fluke = smoothstep(0.42, 0.10, x) * smoothstep(0.14, 0.03, abs(z - (-0.82 - x * 0.14)));
+          bodyMask = clamp(max(hull, max(flipper * 0.82, fluke * 0.88)), 0.0, 1.0);
+        }
+
+        if (bodyMask < 0.02) discard;
+
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+
+        // Realistic Snell underwater visibility: crisp when banking above the lagoon, fading at grazing Fresnel!
+        float lookDown = clamp(V.y, 0.0, 1.0);
+        float snellVis = smoothstep(0.08, 0.44, lookDown);
+        float distFade = 1.0 - smoothstep(420.0, 1050.0, distToCam);
+
+        // Subtle dappled ocean caustic light dancing over the submerged creature's back (~3m underwater)
+        float caust = pow(0.5 + 0.5 * sin(vWorldPos.x * 0.42 + uTime * 1.4 + vPhase) * cos(vWorldPos.z * 0.42 - uTime * 1.1), 2.5);
+        vec3 deepShadow = mix(vec3(0.012, 0.072, 0.145), vec3(0.045, 0.22, 0.27), caust * 0.35 + (1.0 - bodyMask) * 0.25);
+
+        float effDist = max(0.0, distToCam - 200.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.85);
+        vec3 col = mix(deepShadow, uHazeColor, fogF * 0.72);
+
+        float alpha = clamp(bodyMask * snellVis * distFade * 0.54, 0.0, 0.56);
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  disposables.push(baseGeo, mat);
+  timeUniforms.push(uniforms);
+
+  const mesh = new THREE.InstancedMesh(baseGeo, mat, count);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 2;
+  const ident = new THREE.Matrix4();
+  for (let i = 0; i < count; i++) {
+    mesh.setMatrixAt(i, ident);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  return mesh;
+}
+
+/**
+ * Subtle drifting high-altitude wind-blown spindrift snow plumes streaming off
+ * jagged alpine granite summits & ice_arch crowns in Aurelia-79 & Northern Gaia-79!
+ */
+function buildAlpineSpindriftPlumes(
+  landmarks: ScenicLandmarkDef[],
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  env: SharedEnvUniforms,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>
+): THREE.InstancedMesh | null {
+  if (climate.id !== 'alpine_mountains' && climate.id !== 'grand_traverse') {
+    return null;
+  }
+
+  const emitters: Array<{ x: number; y: number; z: number; span: number }> = [];
+
+  // 1. Stream crisp spindrift banners directly off every ice_arch crown ridge!
+  for (const lm of landmarks) {
+    if (lm.kind === 'ice_arch') {
+      emitters.push({
+        x: lm.pos.x,
+        y: lm.pos.y + lm.height * 1.12,
+        z: lm.pos.z,
+        span: lm.span * 0.42,
+      });
+    }
+  }
+
+  // 2. Auto-detect high prominent alpine granite peaks flanking the glacial cirque
+  const peakCandidates: Array<{ x: number; y: number; z: number; prom: number }> = [];
+  for (let z = -1050; z <= 50; z += 110) {
+    for (let x = -720; x <= 720; x += 110) {
+      const bw = terrain.biomeWeightsAt(x, z);
+      if (bw.alpine < 0.55) continue;
+      const h = terrain.heightAt(x, z);
+      if (h < 205) continue;
+      const avgNear =
+        0.25 *
+        (terrain.heightAt(x - 65, z) +
+          terrain.heightAt(x + 65, z) +
+          terrain.heightAt(x, z - 65) +
+          terrain.heightAt(x, z + 65));
+      const prom = h - avgNear;
+      if (prom > 14) {
+        peakCandidates.push({ x, y: h + 3, z, prom });
+      }
+    }
+  }
+  peakCandidates.sort((a, b) => b.y + b.prom * 1.5 - (a.y + a.prom * 1.5));
+  const maxPeaks = climate.id === 'alpine_mountains' ? 10 : 5;
+  for (let i = 0; i < Math.min(maxPeaks, peakCandidates.length); i++) {
+    const p = peakCandidates[i];
+    emitters.push({ x: p.x, y: p.y, z: p.z, span: 24 });
+  }
+
+  if (emitters.length === 0) return null;
+
+  const wispsPerEmitter = 8;
+  const totalWisps = emitters.length * wispsPerEmitter;
+  const rng = makeRng((terrain.config.seed | 0) ^ 0x591d7);
+
+  const aOrigin = new Float32Array(totalWisps * 4); // x, y, z, scaleXZ
+  const aStream = new Float32Array(totalWisps * 4); // windDistX, windLiftY, windDistZ, speed
+  const aSeed = new Float32Array(totalWisps * 4);   // phase, scaleY, swirl, opacity
+
+  // High-altitude alpine jet stream streaming WSW -> ENE off serrated peaks
+  const jetX = 0.86;
+  const jetZ = 0.51;
+
+  let idx = 0;
+  for (let e = 0; e < emitters.length; e++) {
+    const em = emitters[e];
+    for (let w = 0; w < wispsPerEmitter; w++) {
+      const i4 = idx * 4;
+      aOrigin[i4] = em.x + (rng() - 0.5) * em.span;
+      aOrigin[i4 + 1] = em.y + (rng() - 0.35) * 8.0;
+      aOrigin[i4 + 2] = em.z + (rng() - 0.5) * em.span;
+      aOrigin[i4 + 3] = 18.0 + rng() * 18.0;
+
+      const streamLen = 115.0 + rng() * 95.0;
+      aStream[i4] = jetX * streamLen;
+      aStream[i4 + 1] = 8.0 + rng() * 18.0;
+      aStream[i4 + 2] = jetZ * streamLen;
+      aStream[i4 + 3] = 0.085 + rng() * 0.055;
+
+      aSeed[i4] = w / wispsPerEmitter + rng() * 0.1;
+      aSeed[i4 + 1] = 5.5 + rng() * 6.5;
+      aSeed[i4 + 2] = rng() * Math.PI * 2;
+      aSeed[i4 + 3] = 0.24 + rng() * 0.18;
+      idx++;
+    }
+  }
+
+  const baseGeo = new THREE.SphereGeometry(1.0, 16, 12);
+  baseGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(aOrigin, 4));
+  baseGeo.setAttribute('aStream', new THREE.InstancedBufferAttribute(aStream, 4));
+  baseGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(aSeed, 4));
+
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+  };
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      attribute vec4 aOrigin;
+      attribute vec4 aStream;
+      attribute vec4 aSeed;
+      uniform float uTime;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vEnv;
+      varying float vPhase;
+      varying float vOpacity;
+
+      void main() {
+        float life = fract(aSeed.x + uTime * aStream.w);
+        float envAlpha = smoothstep(0.0, 0.18, life) * smoothstep(1.0, 0.32, life);
+
+        float wave = sin(uTime * 1.15 + aSeed.z + life * 4.5) * 6.5 * life;
+        vec3 center = vec3(
+          aOrigin.x + aStream.x * life,
+          aOrigin.y + aStream.y * sin(life * 2.4) + wave * 0.45,
+          aOrigin.z + aStream.z * life + wave * 0.55
+        );
+
+        // Elongate snow plume along jet-stream vector into crisp wind-blown spindrift banner
+        float stretch = (0.85 + life * 1.65);
+        vec3 lp = vec3(
+          position.x * aOrigin.w * stretch * 1.45,
+          position.y * aSeed.y * (0.75 + life * 0.85),
+          position.z * aOrigin.w * stretch * 0.72
+        );
+        // Align elongated X axis with jet stream (0.86, 0.51)
+        vec3 rotP = vec3(lp.x * 0.86 - lp.z * 0.51, lp.y, lp.x * 0.51 + lp.z * 0.86);
+        vec3 wp = center + rotP;
+
+        vWorldPos = wp;
+        vWorldNormal = normalize(position);
+        vEnv = envAlpha;
+        vPhase = aSeed.z;
+        vOpacity = aSeed.w;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+      varying float vEnv;
+      varying float vPhase;
+      varying float vOpacity;
+
+      ${NOISE_GLSL}
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 V = toCam / max(distToCam, 0.001);
+
+        float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float wisp = 0.45 + 0.55 * fbm3Fast(vWorldPos * 0.045 + vec3(vPhase));
+        float softEdge = pow(ndotv, 2.35) * smoothstep(0.14, 0.58, ndotv * wisp);
+        float nearFade = smoothstep(14.0, 48.0, distToCam);
+        if (softEdge * vEnv * nearFade < 0.006) discard;
+
+        float sunLit = 0.58 + 0.42 * max(dot(N, uSunDir), 0.0);
+        float silver = pow(max(dot(-V, uSunDir), 0.0), 4.0) * 0.28;
+        vec3 col = mix(vec3(0.78, 0.88, 0.98), vec3(0.96, 0.98, 1.0), sunLit) * mix(vec3(0.86), uSunColor, 0.42) + uSunColor * silver;
+
+        float effDist = max(0.0, distToCam - 220.0);
+        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.9), 0.0, 0.85);
+        col = mix(col, uHazeColor, fogF * 0.65);
+        col = min(col, vec3(0.92));
+
+        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity, 0.0, 0.34);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  disposables.push(baseGeo, mat);
+  timeUniforms.push(uniforms);
+
+  const mesh = new THREE.InstancedMesh(baseGeo, mat, totalWisps);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 4;
+  const ident = new THREE.Matrix4();
+  for (let i = 0; i < totalWisps; i++) {
+    mesh.setMatrixAt(i, ident);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  return mesh;
+}
+
+// ============================================================================
+// 6. Main Public Entrypoint: Build All Scenic Landmarks & Living Wildlife
+// ============================================================================
+
+export function buildScenicLandmarksAndLife(
+  landmarks: ScenicLandmarkDef[],
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  disposables: Array<{ dispose(): void }>
+): ScenicLandmarksHandle | null {
+  if (landmarks.length === 0 && terrain.config.maxRelief <= 0.001) {
+    return null;
+  }
+
+  const group = new THREE.Group();
+  const env = createSharedEnvUniforms(climate, terrain, disposables);
+  const timeUniforms: Array<Record<string, THREE.IUniform>> = [];
+  const shadowUniforms: Array<Record<string, THREE.IUniform>> = [];
+  const updaters: Array<(simTime: number) => void> = [];
+
+  for (let i = 0; i < landmarks.length; i++) {
+    const lm = landmarks[i];
+    switch (lm.kind) {
+      case 'ice_arch':
+      case 'karst_bridge':
+      case 'sea_arch':
+      case 'desert_arch':
+        group.add(buildNaturalArchLandmark(lm, terrain, env, disposables, timeUniforms, shadowUniforms));
+        break;
+      case 'observatory_dome':
+        group.add(
+          buildObservatoryDomeLandmark(lm, terrain, env, disposables, timeUniforms, shadowUniforms, updaters)
+        );
+        break;
+      case 'ocean_rig':
+        group.add(
+          buildOceanRigLandmark(lm, terrain, env, disposables, timeUniforms, shadowUniforms, updaters)
+        );
+        break;
+      case 'solar_array':
+        group.add(
+          buildSolarArrayLandmark(lm, terrain, env, disposables, timeUniforms, shadowUniforms, updaters)
+        );
+        break;
+      case 'volcano_vent':
+        group.add(buildVolcanoVentLandmark(lm, terrain, env, disposables, timeUniforms, shadowUniforms));
+        break;
+    }
+  }
+
+  // Living Ambient World Wildlife & High-Altitude Atmospheric Spectacles (100% GPU-Instanced!)
+  if (terrain.config.maxRelief > 0.001) {
+    const birds = buildLivingBirdFlocks(landmarks, terrain, climate, env, disposables, timeUniforms);
+    if (birds) group.add(birds);
+
+    const marine = buildUnderwaterMarineLife(terrain, climate, env, disposables, timeUniforms);
+    if (marine) group.add(marine);
+
+    const spindrift = buildAlpineSpindriftPlumes(landmarks, terrain, climate, env, disposables, timeUniforms);
+    if (spindrift) group.add(spindrift);
+  }
+
+  if (group.children.length === 0) {
+    return null;
+  }
+
+  return {
+    group,
+    update(simTime: number, _playerPos: THREE.Vector3): void {
+      for (let i = 0; i < timeUniforms.length; i++) {
+        timeUniforms[i].uTime.value = simTime;
+      }
+      for (let i = 0; i < updaters.length; i++) {
+        updaters[i](simTime);
+      }
+    },
+    setSunShadow(
+      shadowMap: THREE.Texture | null,
+      shadowMatrix: THREE.Matrix4,
+      enabled: boolean
+    ): void {
+      const resolvedTex = shadowMap ?? env.fallbackShadowTex;
+      const enabledFlag = enabled && shadowMap !== null ? 1.0 : 0.0;
+      for (let i = 0; i < shadowUniforms.length; i++) {
+        const u = shadowUniforms[i];
+        u.uSunShadowMap.value = resolvedTex;
+        (u.uSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
+        u.uHasSunShadow.value = enabledFlag;
+      }
+    },
+  };
+}

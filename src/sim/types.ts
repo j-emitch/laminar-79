@@ -1,0 +1,375 @@
+import type { Quat, Vec3 } from './math';
+import type {
+  BiomeWeights,
+  ScenicLandmarkDef,
+  ScenicLandmarkKind,
+  TerrainBiomeId,
+  TerrainConfig,
+  TerrainSample,
+  WaterfallClearProfileSample,
+} from './terrain';
+import type {
+  ClimateConfig,
+  ClimateSample,
+  ClimateTreeStyle,
+  WaterfallDef,
+  WorldClimateId,
+} from './climate';
+import type {
+  GravitySample,
+  HorizonPlanetDef,
+  OrbitingBodyDef,
+  OrbitingBodyRuntime,
+  PlanetAppearanceId,
+  PlanetarySystemDef,
+} from './gravity';
+
+export type {
+  BiomeWeights,
+  ScenicLandmarkDef,
+  ScenicLandmarkKind,
+  TerrainBiomeId,
+  TerrainConfig,
+  TerrainSample,
+  WaterfallClearProfileSample,
+  WorldClimateId,
+  ClimateTreeStyle,
+  WaterfallDef,
+  ClimateConfig,
+  ClimateSample,
+  PlanetAppearanceId,
+  OrbitingBodyDef,
+  OrbitingBodyRuntime,
+  HorizonPlanetDef,
+  PlanetarySystemDef,
+  GravitySample,
+};
+
+export type CraftTierId = 'sol_drifter' | 'velvet_saucer' | 'stardust';
+
+export interface RawKeyState {
+  pitchUp: boolean;
+  pitchDown: boolean;
+  rollLeft: boolean;
+  rollRight: boolean;
+  yawLeft: boolean;
+  yawRight: boolean;
+  throttleUp: boolean;
+  throttleDown: boolean;
+  signature: boolean; // Space: T1 Air-brake/Flap-snap | T2 Coanda Vector Burst | T3 Plasma-Sheath Sculpt
+  resonanceLock: boolean; // F / J: Hold to Resonance Lock
+  fireDisc: boolean; // K / Enter: Fire fluid-advected Harmonic Toroid Disc
+  toggleGovernor?: boolean;
+  trimUp?: boolean; // T: roll the pitch-trim wheel nose-up (held)
+  trimDown?: boolean; // G: roll the pitch-trim wheel nose-down (held)
+  trimReset?: boolean; // B: auto-level / re-trim for level laminar flight (edge)
+}
+
+export interface ControlState {
+  pitch: number; // -1 (nose down) .. +1 (nose up)
+  roll: number; // -1 (roll left) .. +1 (roll right)
+  yaw: number; // -1 (yaw left / slide left) .. +1 (yaw right / slide right)
+  throttle: number; // 0 .. 1
+  signature: number; // 0 .. 1 smoothly ramped craft signature verb
+  resonanceLock: boolean;
+  firePressed: boolean;
+  governorActive: boolean;
+  qStiffness: number; // 0..1 dynamic-pressure control heaviness (drives IK hand effort)
+  stickShaker: number; // 0..1 physical stall shaker amplitude
+  wingRockSalutePulse: boolean; // true for 1 tick when rapid A-D-A salute completes
+  saluteProgress: number; // internal tracking
+  _saluteSeq: number;
+  _saluteTimer: number;
+  _lastRollDir: number;
+  _prevFireRaw: boolean;
+  // --- Pitch trim & hydromechanical SAS (fidelity pass) ---
+  trimPitch: number; // -1 (full nose-down trim) .. +1 (full nose-up trim); physically biases elevator / rim balance
+  trimWheelAngle: number; // Accumulated trim-wheel rotation (rad) for cockpit animation
+  trimRateDir: number; // -1, 0, +1 — current trim wheel motion (drives left-hand flick)
+  trimResetPulse: boolean; // true for 1 tick when B re-trim was requested
+  fireHeld: boolean; // Raw K held (thumb trigger squeeze animation)
+  sasAuthority: number; // 0..1 live magnitude of SAS series-actuator command (cockpit lamp)
+}
+
+export interface CraftUpgrades {
+  governorStripped: boolean;
+  counterRotatingRotor: boolean; // T2: cancels Avrocar gyroscopic precession
+  harmonicCapacitor: boolean; // Faster disc recharge + stronger beat overdrive
+  vortexSculptor: boolean; // Stronger trailing wake & sculpted rings
+}
+
+export interface FlowSample {
+  velocity: Vec3; // World-space ambient + wake fluid velocity (m/s)
+  density: number; // Local air density rho (kg/m^3)
+  turbulence: number; // 0..1 local shear / wake core turbulence intensity
+  shearProximity: number; // 0..1 proximity to a disco shear floor boundary
+  shearDeltaU: number; // Wind-speed jump across nearest shear layer (m/s)
+  thermalUpdraft: number; // Local upward thermal velocity (m/s)
+  wakeUpwash: number; // Positive when riding outboard vortex upwash (goose-formation)
+  wakeCoreHazard: number; // 0..1 when inside a rival's spinning vortex core
+  wakeOwnerId: string | null; // Owner of strongest influencing wake
+  // --- Planetary terrain aerodynamic flow additions ---
+  ridgeLift?: number; // Orographic upward deflection wind from ridges (m/s)
+  venturiBoost?: number; // Canyon Venturi airflow speedup magnitude (m/s)
+  terrainAgl?: number; // Altitude above local terrain elevation (m)
+}
+
+export interface VortexSegment {
+  id: number;
+  ownerId: string;
+  p0: Vec3;
+  p1: Vec3;
+  gamma: number; // Circulation Γ (m^2/s), signed (+ right tip, - left tip)
+  coreRadius: number; // Lamb-Oseen core radius r_c (m)
+  age: number; // Seconds since shed
+  maxAge: number;
+  isRing: boolean; // True when Crow instability pinches into neon ring or T3 sculpted ring
+  ringCenter?: Vec3;
+  ringNormal?: Vec3;
+  ringRadius?: number;
+}
+
+export interface ShearLayerDef {
+  id: string;
+  altitude: number; // Y coordinate (m)
+  thickness: number; // Transition half-thickness (m)
+  upperWind: Vec3; // Wind velocity above the disco floor
+  lowerWind: Vec3; // Wind velocity below the disco floor
+  radius: number; // Horizontal extent of the light-up disco floor
+  centerX: number;
+  centerZ: number;
+  phaseOffset: number;
+}
+
+export interface ThermalColumnDef {
+  id: string;
+  x: number;
+  z: number;
+  baseY: number;
+  topY: number;
+  radius: number;
+  peakUpdraft: number; // m/s
+}
+
+export interface AircraftAeroTelemetry {
+  airspeed: number; // |v_rel| (m/s)
+  dynamicPressure: number; // q = 0.5 * rho * V^2 (Pa)
+  alpha: number; // Angle of attack (rad)
+  beta: number; // Sideslip angle (rad)
+  alphaDot: number; // d(alpha)/dt (rad/s)
+  cl: number; // Net effective lift coefficient
+  cd: number; // Net effective drag coefficient
+  separationX: number; // Goman-Khrabrov attached flow fraction x in [0, 1] (1 = attached, 0 = separated)
+  stallMargin: number; // 0..1 (1 = deep laminar, 0 = stalled)
+  buffet: number; // 0..1 stall buffet vibration
+  gLoad: number; // Normal G-load
+  specificEnergy: number; // h + V^2 / (2g) (m)
+  energyRate: number; // dE/dt (m/s) — positive during dynamic soaring / upwash!
+  laminarFlowScore: number; // 0..1 instantaneous flow harmony metric
+  coandaSectors: number[]; // Length 8: per-sector attachment 0..1 (real data for T2 EQ bars!)
+  wakeIntensity: number; // Current shed Γ magnitude
+  isStalled: boolean;
+  soarBoostPulse: number; // Decaying pulse when harvesting shear crossing energy
+  // --- Planetary terrain & gravity telemetry additions ---
+  agl?: number; // Altitude above local terrain elevation (m)
+  groundEffectFactor?: number; // 0..1 Wieselsberger ground-effect proximity metric
+  ridgeLift?: number; // Orographic ridge updraft experienced by craft (m/s)
+  venturiBoost?: number; // Canyon Venturi airflow speedup experienced by craft (m/s)
+  localG?: number; // Composite local gravity magnitude in standard g (|g_vec| / 9.80665)
+  gravityWellPull?: number; // 0..1 normalized pull intensity of dominant orbiting planetoid
+  dominantBodyDir?: Vec3; // Unit vector from craft toward strongest orbiting planetoid
+  dominantBodyName?: string | null; // Display name of strongest orbiting planetoid
+  slingshotPulse?: number; // Decaying pulse when harvesting periapsis orbital slingshot energy
+  terrainProximityWarn?: boolean; // True when terrain clearance or forward closure triggers GPWS warning
+  forwardTerrainProfile?: number[]; // Forward-looking relative elevations (terrainHeight - pos.y) in m for CRT radar
+  // --- Living world climate & hydrology telemetry additions ---
+  tempC?: number; // Local outside air temperature (°C)
+  humidity?: number; // Local relative humidity (0..1)
+  rainOnGlass?: number; // 0..1 canopy raindrop streak intensity
+  mistOnGlass?: number; // 0..1 canopy mist/condensation intensity
+  seaSprayOnGlass?: number; // 0..1 sea/river spray on canopy when skimming low over water
+  frostOnGlass?: number; // 0..1 canopy ice/frost buildup when tempC < -1°C & humid
+  dustOnGlass?: number; // 0..1 desert dust/sand film intensity
+  inCloudFactor?: number; // 0..1 volumetric cumulus cloud immersion
+  overWater?: boolean; // True when flying over river, lagoon, oasis, or ocean surface
+  waterfallProximity?: number; // 0..1 proximity to nearest plunging cliff waterfall mist zone
+  climateId?: WorldClimateId; // Active world climate preset ID
+  icingFactor?: number; // 0..1 active alpine wing icing severity
+}
+
+export interface AircraftState {
+  id: string;
+  name: string;
+  isPlayer: boolean;
+  tier: CraftTierId;
+  upgrades: CraftUpgrades;
+  pos: Vec3;
+  vel: Vec3;
+  quat: Quat;
+  omega: Vec3; // Body-frame angular velocity (rad/s)
+  mass: number;
+  inertia: Vec3; // Diagonal principal moments of inertia (Ix, Iy, Iz)
+  wingspan: number;
+  wingArea: number;
+  harmony: number; // 0..100 (replaces HP — reaches 0 => Decoherence!)
+  maxHarmony: number;
+  decohered: boolean;
+  lockProgress: number; // 0..1 Resonance Lock intensity currently being applied by this craft
+  lockedTargetId: string | null;
+  discCooldown: number; // Seconds until next Harmonic Disc shot
+  controls: ControlState;
+  aero: AircraftAeroTelemetry;
+  flowSample: FlowSample;
+  // Persistent aerodynamic internal state
+  _gkSeparationX: number; // Goman-Khrabrov separation state x
+  _wagnerClLag: number; // Unsteady Wagner lift lag state
+  _prevAlpha: number;
+  _prevSpecificEnergy: number;
+  _lastShearSide: number; // -1 below, +1 above nearest shear floor
+  _coandaAttachment: number[]; // Length 8 hysteresis state for T2 Avrocar
+  _vortexEmitAccum: number;
+  _prevLeftTip: Vec3 | null;
+  _prevRightTip: Vec3 | null;
+  _flowStreakSec: number; // Consecutive seconds in clean laminar flow
+  _stalledTimer: number; // Seconds spent currently stalled
+  _icingFactor?: number; // Accumulated wing icing severity in [0, 1]
+  // Previous frame pose for smooth 120Hz -> monitor interpolation
+  prevPos: Vec3;
+  prevQuat: Quat;
+}
+
+export interface HarmonicDiscProjectile {
+  id: number;
+  ownerId: string;
+  pos: Vec3;
+  prevPos: Vec3;
+  vel: Vec3;
+  spinAxis: Vec3; // Spin vector for aerodynamic Magnus curve!
+  spinRate: number; // rad/s
+  radius: number;
+  age: number;
+  maxAge: number;
+  overdrive: boolean; // True when fired on musical downbeat or high laminar Flow (Gold!)
+  harmonyImpact: number; // Harmony disruption on hit
+  torqueImpulse: number; // Real aerodynamic disturbance torque applied on hit
+  trail: Vec3[];
+}
+
+export interface CalibrationRing {
+  id: string;
+  pos: Vec3;
+  normal: Vec3;
+  radius: number;
+  passed: boolean;
+  requiresDiscHit?: boolean;
+  label: string;
+  /** Visual / tutorial role of the gate (drives renderer styling & cockpit highlight). */
+  kind?: 'entry' | 'bank' | 'soar' | 'ridge' | 'disc';
+  /** Visual bank angle of the hoop (rad, + = right wing down) for banked chevron gates. */
+  bankAngle?: number;
+  /** Diegetic flight-instructor radio prompt shown when this gate becomes the active step. */
+  instructorPrompt?: string;
+}
+
+export type TutorialFocus = 'fpm' | 'trim' | 'roll' | 'soar' | 'crt' | 'disc' | null;
+
+export interface HonorEvent {
+  time: number;
+  kind:
+    | 'wing_rock_salute'
+    | 'spared_stalled_rival'
+    | 'struck_stalled_rival'
+    | 'clean_laminar_pass'
+    | 'wake_tumble'
+    | 'soar_harvest'
+    | 'orbital_slingshot';
+  delta: number;
+  description: string;
+}
+
+export interface SimSignals {
+  simTime: number;
+  bpm: number;
+  beatPhase: number; // 0..1 within current quarter-note beat
+  barIndex: number;
+  isDownbeatWindow: boolean; // True within +/- 110ms of a beat!
+  playerAirspeed: number;
+  playerAlpha: number;
+  playerCl: number;
+  playerSeparationX: number;
+  playerStallMargin: number;
+  playerBuffet: number;
+  playerEnergyRate: number;
+  playerFlowScore: number;
+  playerInWake: number;
+  playerSoarPulse: number;
+  playerResonanceLocking: boolean;
+  playerFullFlow: boolean; // Sustained high flow -> triggers Chorus Vocoder Choir!
+  playerStalled: boolean;
+  recentDiscFire: boolean;
+  recentDiscOverdrive: boolean;
+  recentHitConfirm: boolean;
+  recentSalute: boolean;
+  // --- Fidelity pass additions ---
+  playerTrimPitch: number; // -1..1
+  playerSasActive: boolean;
+  playerBeta: number; // sideslip (rad) — slip/skid ball
+  playerGLoad: number;
+  tutorialStep: number; // index of active calibration gate (0-based), -1 when not in a tutorial
+  tutorialFocus: TutorialFocus; // which cockpit instrument the instructor is pointing at
+  recentDiscHitRing: boolean; // a disc struck a calibration target this tick (hit-burst VFX)
+  hitBurstPos: Vec3 | null; // world position of the latest Harmonic Disc impact (rival or target), else null
+  // --- Planetary terrain & gravity signal additions ---
+  playerAgl?: number; // Player altitude above ground level (m)
+  playerGroundEffect?: number; // 0..1 Wieselsberger ground-effect proximity
+  playerRidgeLift?: number; // Orographic ridge updraft (m/s)
+  playerVenturiBoost?: number; // Canyon Venturi wind speedup (m/s)
+  playerLocalG?: number; // Local composite gravity in standard g
+  playerGravityPull?: number; // 0..1 orbiting planetoid gravity well pull
+  playerSlingshotPulse?: number; // 0..1 decaying periapsis slingshot harvest pulse
+  playerTerrainWarn?: boolean; // GPWS terrain proximity warning active
+  recentTerrainScrape?: boolean; // One-tick edge when craft scraped/bounced off terrain surface
+  recentSlingshot?: boolean; // One-tick edge when craft completed an orbital periapsis slingshot
+  // --- Living world climate & hydrology signal additions ---
+  tempC?: number;
+  humidity?: number;
+  rainOnGlass?: number;
+  mistOnGlass?: number;
+  seaSprayOnGlass?: number;
+  frostOnGlass?: number;
+  dustOnGlass?: number;
+  inCloudFactor?: number;
+  overWater?: boolean;
+  waterfallProximity?: number;
+  waterfallPan?: number; // -1 full left ear to +1 full right ear relative to player cockpit
+  recentWaterSplash?: boolean; // Hydrodynamic water-skip splash event (distinct from rock scrape)
+  icingFactor?: number; // 0..1 active alpine wing icing severity
+  climateId?: WorldClimateId;
+}
+
+export interface EncounterRuntimeState {
+  encounterId: string;
+  title: string;
+  subtitle: string;
+  phase: 'intro' | 'active' | 'victory' | 'decohered';
+  elapsed: number;
+  honorScore: number; // 0..100 starting at 50
+  honorEvents: HonorEvent[];
+  calibrationRings: CalibrationRing[];
+  stallRecoveryCompleted: boolean;
+  soarCrossingsCompleted: number;
+  saluteAcknowledged: boolean;
+  hudDisabledPureFlow: boolean;
+  skylabActive: boolean;
+  skylabProgress: number; // 0..1 across sky
+  xpEarned: number;
+  creditsEarned: number;
+  // --- Planetary & technical terrain runtime metadata ---
+  planetName?: string;
+  planetSubtitle?: string;
+  surfaceGravity?: number;
+  terrainBiome?: TerrainBiomeId;
+  slingshotsCompleted?: number;
+  canyonVenturiTime?: number;
+  ridgeLiftTime?: number;
+}

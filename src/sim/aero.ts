@@ -1,0 +1,897 @@
+import {
+  clamp,
+  qInvRotateVec,
+  qRotateVec,
+  vAdd,
+  vCross,
+  vDot,
+  vLen,
+  vScale,
+  vSub,
+  vec3,
+  type Vec3,
+} from './math';
+import type { FlowField } from './flowField';
+import { computeWieselsbergerFactor } from './terrain';
+import type { AircraftState, FlowSample } from './types';
+
+export interface WrenchResult {
+  forceWorld: Vec3;
+  torqueBody: Vec3;
+  liftTotal: number;
+  dragTotal: number;
+  effectiveCl: number;
+  effectiveCd: number;
+  alpha: number;
+  beta: number;
+  alphaDot: number;
+  separationX: number;
+  stallMargin: number;
+  buffet: number;
+  coandaSectors: number[];
+  sculptRingTriggered: boolean;
+}
+
+export interface AeroModel {
+  computeWrench(
+    craft: AircraftState,
+    field: FlowField,
+    centerFlow: FlowSample,
+    dt: number,
+    simTime: number
+  ): WrenchResult;
+}
+
+/**
+ * Full ±180 deg airfoil polar with Viterna/flat-plate post-stall extrapolation
+ * blended via Goman-Khrabrov attached-flow fraction x in [0, 1].
+ */
+export function evaluateAirfoilPolar(
+  alphaRad: number,
+  separationX: number,
+  camberCl0: number,
+  liftSlope: number,
+  cd0: number,
+  aspectRatio: number,
+  oswaldE = 0.82,
+  groundEffectPhi = 1.0
+): { cl: number; cd: number; cm: number } {
+  const sinA = Math.sin(alphaRad);
+  const cosA = Math.cos(alphaRad);
+
+  // Attached-flow thin-airfoil lift (extended smoothly via sin(alpha)*cos(alpha) for large alpha safety)
+  const clAttached = camberCl0 + liftSlope * sinA * Math.max(0.25, Math.abs(cosA));
+  // Fully separated flat-plate / Viterna post-stall lift: ~ 1.05 * sin(2*alpha)
+  const clSeparated = 0.98 * Math.sin(2 * alphaRad);
+
+  // Normalized Kirchhoff-Goman-Khrabrov blending: 0.0 at x=0 (fully separated) -> 1.0 at x=1 (fully attached)
+  const sx = clamp(separationX, 0, 1);
+  const blend = ((1 + Math.sqrt(sx)) ** 2 - 1) / 3;
+  const clBase = clSeparated + (clAttached - clSeparated) * blend;
+  const phi = clamp(groundEffectPhi, 0.45, 1.0);
+  const cl = clBase * (1 + (1 - phi) * 0.18);
+
+  // Induced drag + parasitic drag + separated form drag (zero at attached x=1, ~2*sin^2(a) when stalled!)
+  const cdInduced = ((clBase * clBase) / (Math.PI * oswaldE * Math.max(1.2, aspectRatio))) * phi;
+  const cdSep = 1.95 * sinA * sinA * (1 - clamp(separationX, 0, 1));
+  const cd = cd0 + cdInduced * blend + cdSep;
+
+  // Pitching moment (subtle nose-down camber moment + stall pitch-break)
+  const cm = -0.04 * camberCl0 - 0.14 * (1 - blend) * Math.sign(alphaRad) * Math.abs(sinA);
+
+  return { cl, cd, cm };
+}
+
+/**
+ * Static separation function x0(alpha_eff) for Goman-Khrabrov dynamic stall model:
+ * returns 1.0 for clean attached flow (|alpha| < stallAngle) and drops smoothly to 0 past stall.
+ */
+export function gomanKhrabrovStaticX0(alphaEffRad: number, stallAngleRad = 0.265): number {
+  const absA = Math.abs(alphaEffRad);
+  // Smooth sigmoid centered at stallAngleRad (~15.2 deg)
+  const k = 18.0;
+  return 1 / (1 + Math.exp(k * (absA - stallAngleRad)));
+}
+
+/**
+ * Step the Goman-Khrabrov ODE:
+ *   tau1 * dx/dt = x0(alpha - tau2 * alphaDot) - x
+ * Gives real dynamic lift overshoot (~0.25-0.35s) and Cl-alpha hysteresis loops!
+ */
+export function stepGomanKhrabrov(
+  currentX: number,
+  alphaRad: number,
+  alphaDotRad: number,
+  dt: number,
+  stallAngleRad = 0.265,
+  tau1 = 0.15,
+  tau2 = 0.13
+): number {
+  // Clamp extreme alphaDot spikes from single-tick gusts
+  const clampedAlphaDot = clamp(alphaDotRad, -6, 6);
+  const alphaEff = alphaRad - tau2 * clampedAlphaDot;
+  const x0 = gomanKhrabrovStaticX0(alphaEff, stallAngleRad);
+  const dx = (x0 - currentX) / Math.max(0.02, tau1);
+  return clamp(currentX + dx * dt, 0.02, 1.0);
+}
+
+interface StripSpec {
+  posBody: Vec3; // Lever arm from CG in body coordinates (m)
+  area: number; // Strip area (m^2)
+  spanAxis: Vec3; // Unit span vector in body frame
+  chordAxis: Vec3; // Unit forward chord vector in body frame (default 0,0,-1)
+  camberCl0: number;
+  liftSlope: number;
+  cd0: number;
+  aspectRatio: number;
+  controlType: 'aileron_L' | 'aileron_R' | 'elevator' | 'rudder' | 'wing_inner';
+  sampleWake: boolean; // Sample 3D wake at root/mid/tip for real induced-roll moments
+}
+
+const SOL_DRIFTER_STRIPS: StripSpec[] = [
+  // Left Wing (3 strips: outer, mid, inner)
+  {
+    posBody: vec3(-4.2, 0.05, 0.08),
+    area: 2.35,
+    spanAxis: vec3(1, 0, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: 0.21,
+    liftSlope: 4.85,
+    cd0: 0.013,
+    aspectRatio: 6.5,
+    controlType: 'aileron_L',
+    sampleWake: true,
+  },
+  {
+    posBody: vec3(-2.6, 0.02, 0.06),
+    area: 2.85,
+    spanAxis: vec3(1, 0, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: 0.23,
+    liftSlope: 4.95,
+    cd0: 0.013,
+    aspectRatio: 6.5,
+    controlType: 'wing_inner',
+    sampleWake: true,
+  },
+  {
+    posBody: vec3(-1.15, 0.0, 0.04),
+    area: 2.8,
+    spanAxis: vec3(1, 0, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: 0.23,
+    liftSlope: 4.95,
+    cd0: 0.014,
+    aspectRatio: 6.5,
+    controlType: 'wing_inner',
+    sampleWake: false,
+  },
+  // Right Wing (3 strips: inner, mid, outer)
+  {
+    posBody: vec3(1.15, 0.0, 0.04),
+    area: 2.8,
+    spanAxis: vec3(1, 0, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: 0.23,
+    liftSlope: 4.95,
+    cd0: 0.014,
+    aspectRatio: 6.5,
+    controlType: 'wing_inner',
+    sampleWake: false,
+  },
+  {
+    posBody: vec3(2.6, 0.02, 0.06),
+    area: 2.85,
+    spanAxis: vec3(1, 0, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: 0.23,
+    liftSlope: 4.95,
+    cd0: 0.013,
+    aspectRatio: 6.5,
+    controlType: 'wing_inner',
+    sampleWake: true,
+  },
+  {
+    posBody: vec3(4.2, 0.05, 0.08),
+    area: 2.35,
+    spanAxis: vec3(1, 0, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: 0.21,
+    liftSlope: 4.85,
+    cd0: 0.013,
+    aspectRatio: 6.5,
+    controlType: 'aileron_R',
+    sampleWake: true,
+  },
+  // Horizontal Stabilizer (behind CG at +Z = +4.45m -> longitudinal static stability & level cruise trim!)
+  {
+    posBody: vec3(0, 0.25, 4.45),
+    area: 3.3,
+    spanAxis: vec3(1, 0, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: -0.105, // Trims wing nose-down moment cleanly at cruise alpha ~ +0.8 deg
+    liftSlope: 4.2,
+    cd0: 0.012,
+    aspectRatio: 4.4,
+    controlType: 'elevator',
+    sampleWake: false,
+  },
+  // Vertical Tail Fin (behind CG at +Z = +4.35m -> natural directional weathercock stability!)
+  {
+    posBody: vec3(0, 1.05, 4.35),
+    area: 2.55,
+    spanAxis: vec3(0, 1, 0),
+    chordAxis: vec3(0, 0, -1),
+    camberCl0: 0,
+    liftSlope: 4.0,
+    cd0: 0.012,
+    aspectRatio: 3.2,
+    controlType: 'rudder',
+    sampleWake: false,
+  },
+];
+
+/** Elevator trim-tab authority for the Sol-Drifter (rad of tail incidence at trim = ±1). */
+export const TRIM_ELEVATOR_RAD = 0.095;
+/** Fraction of full stick a full trim wind adds to the T2/T3 pitch channel (rim balance / sheath bias). */
+export const TRIM_PITCH_BIAS = 0.3;
+
+export interface SasAugmentation {
+  pitch: number;
+  roll: number;
+  yaw: number;
+  authority: number; // 0..1 magnitude of series-actuator command
+}
+
+/**
+ * Authentic 1970s hydromechanical Stability Augmentation System (the Sol-Drifter "Mechanical Governor").
+ * - Pitch / roll / yaw rate dampers (washout-free, gain-scheduled on dynamic pressure) kill PIO.
+ * - Gentle wing-leveller only near neutral stick and moderate bank.
+ * - Soft AoA limiter (the original governor) near the stall break.
+ * - Limited ±35% series-actuator authority: a determined pilot can always override it.
+ * Returns zero augmentation when the governor is disengaged (H / stripped).
+ */
+export function computeSasAugmentation(craft: AircraftState, alpha: number, qBody: number): SasAugmentation {
+  const ctl = craft.controls;
+  if (!ctl.governorActive || craft.tier !== 'sol_drifter') {
+    ctl.sasAuthority = 0;
+    return { pitch: 0, roll: 0, yaw: 0, authority: 0 };
+  }
+  // Gain schedule: control power grows with q, so damper gains fall off as 1/q (bounded)
+  const sched = clamp(3600 / Math.max(600, qBody), 0.45, 1.6);
+  const w = craft.omega;
+
+  // Rate dampers (sign conventions: +pitch -> +omega.x, +roll -> -omega.z, +yaw -> -omega.y)
+  // Note: beta < 0 when nose is right of flight path -> negative yawCmd yaws nose left back into wind!
+  let pitch = -0.44 * sched * w.x;
+  let roll = 0.32 * sched * w.z;
+  let yaw = 0.35 * sched * w.y + 0.24 * craft.aero.beta;
+
+  // Wing-leveller near neutral stick + subtle banked-turn elevator support to prevent unintentional nose-drop
+  const right = qRotateVec(craft.quat, { x: 1, y: 0, z: 0 });
+  const up = qRotateVec(craft.quat, { x: 0, y: 1, z: 0 });
+  const pitchCos = Math.hypot(right.y, up.y); // Smoothly -> 0 at ±90° vertical pitch (prevents gimbal roll twitch)
+  const attitudeValid = clamp((pitchCos - 0.25) / 0.35, 0, 1);
+  const bank = Math.atan2(-right.y, up.y); // + = right wing down
+  const neutral = clamp(1 - Math.abs(ctl.roll) / 0.18, 0, 1);
+  const bankWindow = clamp(1 - (Math.abs(bank) - 0.75) / 0.35, 0, 1) * attitudeValid; // fades out past ~43-63 deg
+  roll -= 0.55 * bank * neutral * bankWindow;
+  if (Math.abs(bank) > 0.06 && Math.abs(ctl.pitch) < 0.35) {
+    pitch += 0.08 * Math.sin(Math.abs(bank)) * bankWindow * (1 - Math.abs(ctl.pitch) / 0.35);
+  }
+
+  // Soft AoA cushion near the stall break: resists casual over-pull, but bounded by ±35% series-servo limit
+  // so a determined pilot pulling full back-stick (S) always overrides it to explore dynamic stall!
+  if (alpha > 0.22 && ctl.pitch > 0) {
+    pitch -= ctl.pitch * clamp((alpha - 0.22) / 0.12, 0, 0.35);
+  } else if (alpha < -0.2 && ctl.pitch < 0) {
+    pitch -= ctl.pitch * clamp((-alpha - 0.2) / 0.12, 0, 0.35);
+  }
+
+  const lim = 0.35;
+  pitch = clamp(pitch, -lim, lim);
+  roll = clamp(roll, -lim, lim);
+  yaw = clamp(yaw, -lim, lim);
+  const authority = clamp(Math.max(Math.abs(pitch), Math.abs(roll), Math.abs(yaw)) / lim, 0, 1);
+  ctl.sasAuthority = authority;
+  return { pitch, roll, yaw, authority };
+}
+
+/**
+ * TIER 1 — MK-I "Sol-Drifter"
+ * Multi-element Blade-Element Aerodynamics + Goman-Khrabrov Dynamic Stall
+ * + Wagner Unsteady Lift Lag + Strippable Mechanical Yoke Governor.
+ */
+export class BladeElementAero implements AeroModel {
+  private readonly maxThrust = 9200; // N
+
+  public computeWrench(
+    craft: AircraftState,
+    field: FlowField,
+    centerFlow: FlowSample,
+    dt: number,
+    simTime: number
+  ): WrenchResult {
+    const rho = centerFlow.density;
+    const vRelWorld = vSub(craft.vel, centerFlow.velocity);
+    const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
+    const airspeed = vLen(vRelBody);
+    const uFwd = -vRelBody.z;
+    const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
+    const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
+    const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
+    craft._prevAlpha = alpha;
+
+    // Step Goman-Khrabrov separation state x in [0, 1]
+    // Alpine wing icing physically roughens the leading edge, lowering critical stall AoA by up to 3.5° (0.061 rad)
+    // and degrading effective Cl_max by up to 16%!
+    const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
+    const stallAngle = 0.265 - 0.061 * icingFactor; // ~15.2 deg clean -> ~11.7 deg fully iced
+    const iceLiftScale = 1 - 0.16 * icingFactor;
+    const sepX = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.15, 0.13);
+    craft._gkSeparationX = sepX;
+
+    // Pilot command + 1970s hydromechanical SAS (Mechanical Governor) series-actuator augmentation.
+    // The SAS only moves the real control surfaces (limited authority) — every force below still
+    // comes from the blade-element airflow, so stall, wake and dynamic soaring stay 100% physical.
+    const sas = computeSasAugmentation(craft, alpha, 0.5 * rho * airspeed * airspeed);
+    const pitchCmd = clamp(craft.controls.pitch + sas.pitch, -1.25, 1.25);
+    const rollCmd = clamp(craft.controls.roll + sas.roll, -1.25, 1.25);
+    const yawCmd = clamp(craft.controls.yaw + sas.yaw, -1.25, 1.25);
+    // Elevator trim tab: ±1 trim ≈ ±5.4° of tail incidence (≈ 1/3 of full stick authority)
+    const trimIncidence = clamp(craft.controls.trimPitch ?? 0, -1, 1) * TRIM_ELEVATOR_RAD;
+    const sig = craft.controls.signature; // Air-brake + flap snap (camber boost + speedbrake drag)
+
+    // True Wieselsberger Ground Effect when flying within 1.4 wingspans of terrain
+    const agl = centerFlow.terrainAgl ?? 999;
+    const inGroundEffect = agl < 1.4 * craft.wingspan;
+    const groundEffectPhi = inGroundEffect
+      ? Math.min(
+          computeWieselsbergerFactor(agl, craft.wingspan),
+          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
+        )
+      : 1.0;
+
+    let forceBody = vec3(0, 0, 0);
+    let torqueBody = vec3(0, 0, 0);
+    let wingLiftForceBody = vec3(0, 0, 0);
+    let wingLiftTorqueBody = vec3(0, 0, 0);
+    let rawWingLift = 0;
+    let tailLift = 0;
+    let totalDrag = 0;
+
+    // Reference ambient+wake velocity at CG so strip queries add ONLY spatial wake/shear delta
+    // without erasing terrain ridge lift (+18 m/s), canyon Venturi speedup, or cloud/volcano updrafts!
+    const centerAmbientWakeVel =
+      field.segments.length > 0
+        ? field.sample(craft.pos, simTime, craft.id).velocity
+        : centerFlow.velocity;
+
+    // Evaluate all 8 lifting strips
+    for (const strip of SOL_DRIFTER_STRIPS) {
+      let localWindWorld = centerFlow.velocity;
+      if (strip.sampleWake && field.segments.length > 0) {
+        const stripWorldPos = vAdd(craft.pos, qRotateVec(craft.quat, strip.posBody));
+        const stripAmbientWakeVel = field.sample(stripWorldPos, simTime, craft.id).velocity;
+        localWindWorld = vAdd(
+          centerFlow.velocity,
+          vSub(stripAmbientWakeVel, centerAmbientWakeVel)
+        );
+      }
+
+      const vCgRelBody = qInvRotateVec(craft.quat, vSub(craft.vel, localWindWorld));
+      // v_local = v_cg_rel + omega x r_strip
+      const vRot = vCross(craft.omega, strip.posBody);
+      const vLocal = vAdd(vCgRelBody, vRot);
+
+      const nHat = vCross(strip.spanAxis, strip.chordAxis); // Wing: +Y; Fin: -X
+      const vChord = vDot(vLocal, strip.chordAxis);
+      const vNorm = vDot(vLocal, nHat);
+      const v2d = Math.hypot(vChord, vNorm);
+      if (v2d < 0.8) continue;
+
+      let stripAlpha = Math.atan2(-vNorm, Math.max(0.5, vChord));
+
+      // Apply physical control-surface effective incidence deflections
+      let camberBoost = 0;
+      if (strip.controlType === 'aileron_L') {
+        // Roll right (+rollCmd) -> left wing trailing edge down (+alpha) -> lift up on left wing -> -omega_z!
+        stripAlpha += rollCmd * 0.24;
+      } else if (strip.controlType === 'aileron_R') {
+        stripAlpha -= rollCmd * 0.24;
+      } else if (strip.controlType === 'wing_inner') {
+        // Flap snap on Space boosts camber cleanly for tight flick turns
+        camberBoost = sig * 0.28;
+      } else if (strip.controlType === 'elevator') {
+        // Pitch up (+pitchCmd) -> tail trailing edge UP -> downward lift on tail behind CG -> +omega_x!
+        stripAlpha -= pitchCmd * 0.27 + trimIncidence;
+      } else if (strip.controlType === 'rudder') {
+        // nHat is -X (left). Yaw right (+yawCmd) -> push tail LEFT (-X = +nHat) -> -omega_y!
+        stripAlpha += yawCmd * 0.25;
+      }
+
+      // Use main wing's Goman-Khrabrov separation state for wing strips; static polar for tail
+      const isTail = strip.controlType === 'elevator' || strip.controlType === 'rudder';
+      const stripSep = isTail ? gomanKhrabrovStaticX0(stripAlpha, 0.34 - 0.04 * icingFactor) : sepX;
+
+      const polar = evaluateAirfoilPolar(
+        stripAlpha,
+        stripSep,
+        strip.camberCl0 + camberBoost,
+        strip.liftSlope,
+        strip.cd0,
+        strip.aspectRatio,
+        0.82,
+        isTail ? 1.0 : groundEffectPhi
+      );
+
+      const qLocal = 0.5 * rho * v2d * v2d;
+      const stripCl = isTail ? polar.cl : polar.cl * iceLiftScale;
+      const liftMag = qLocal * strip.area * stripCl;
+      const dragMag = qLocal * strip.area * polar.cd;
+
+      // Lift unit vector perpendicular to v2d in (chordAxis, nHat) plane
+      const lHat = vScale(
+        vAdd(vScale(strip.chordAxis, -vNorm), vScale(nHat, vChord)),
+        1 / v2d
+      );
+      const dHat = vScale(
+        vAdd(vScale(strip.chordAxis, -vChord), vScale(nHat, -vNorm)),
+        1 / v2d
+      );
+
+      const fLift = vScale(lHat, liftMag);
+      const fDrag = vScale(dHat, dragMag);
+
+      if (!isTail) {
+        wingLiftForceBody = vAdd(wingLiftForceBody, fLift);
+        wingLiftTorqueBody = vAdd(wingLiftTorqueBody, vCross(strip.posBody, fLift));
+        rawWingLift += liftMag;
+      } else {
+        forceBody = vAdd(forceBody, fLift);
+        torqueBody = vAdd(torqueBody, vCross(strip.posBody, fLift));
+        if (strip.controlType !== 'rudder') {
+          tailLift += liftMag;
+        }
+      }
+
+      forceBody = vAdd(forceBody, fDrag);
+      torqueBody = vAdd(torqueBody, vCross(strip.posBody, fDrag));
+
+      // Local airfoil pitching moment around span axis
+      const chordLen = 1.6;
+      const mAero = qLocal * strip.area * chordLen * polar.cm;
+      torqueBody = vAdd(torqueBody, vScale(strip.spanAxis, mAero));
+
+      totalDrag += dragMag;
+    }
+
+    // Physical Wagner unsteady circulation build-up lag on main wing lift (85%..100% transient build-up on pitch/gust,
+    // 1.00 identically in steady level trim/glide when alphaDot === 0)
+    const qBody = 0.5 * rho * airspeed * airspeed;
+    const qWing = Math.max(10, qBody * craft.wingArea);
+    const rawCl = clamp((rawWingLift + tailLift) / qWing, -2.5, 2.8);
+    if (Math.abs(alphaDot) < 1e-4) {
+      craft._wagnerClLag = rawCl;
+    } else {
+      const wagnerAlpha = 1 - Math.exp(-dt / 0.045);
+      craft._wagnerClLag += (rawCl - craft._wagnerClLag) * wagnerAlpha;
+    }
+    const unsteadyGate = clamp(Math.abs(alphaDot) / 0.35, 0, 1);
+    const lagRatio =
+      Math.abs(rawCl) > 0.08 ? clamp(craft._wagnerClLag / rawCl, 0.85, 1.08) : 1.0;
+    const wagnerLiftMult = 1 + (lagRatio - 1) * unsteadyGate;
+
+    forceBody = vAdd(forceBody, vScale(wingLiftForceBody, wagnerLiftMult));
+    torqueBody = vAdd(torqueBody, vScale(wingLiftTorqueBody, wagnerLiftMult));
+    const totalLift = rawWingLift * wagnerLiftMult + tailLift;
+
+    // Fuselage parasitic drag + mechanical air-brake (Space)
+    if (airspeed > 0.5) {
+      const fDragArea = 0.16 + sig * 1.45; // Sleek retro-interceptor + air-brake petals on Space!
+      const fFuseMag = qBody * fDragArea;
+      const fFuse = vScale(vRelBody, -fFuseMag / airspeed);
+      forceBody = vAdd(forceBody, fFuse);
+      totalDrag += fFuseMag;
+    }
+
+    // Ducted-fan axial thrust along -Z_body (literally 0 N when throttle === 0!)
+    const thrust = Math.max(0, craft.controls.throttle) * this.maxThrust * (0.45 + 0.55 * (rho / 1.225));
+    forceBody.z -= thrust;
+
+    // Stall buffet: band-limited deterministic harmonic noise on roll/pitch moments as flow separates
+    const buffet = clamp((1 - sepX) * 0.95 + centerFlow.turbulence * 0.5, 0, 1);
+    if (buffet > 0.05 && airspeed > 12) {
+      const vibA = Math.sin(simTime * 37.0) + 0.6 * Math.sin(simTime * 61.3);
+      const vibB = Math.cos(simTime * 43.7) + 0.5 * Math.sin(simTime * 73.1);
+      const scale = buffet * clamp(qBody / 1800, 0.2, 2.2);
+      torqueBody.x += vibA * 290 * scale;
+      torqueBody.z += vibB * 480 * scale;
+    }
+
+    const effectiveCd = clamp(totalDrag / qWing, 0.01, 2.5);
+    const stallRef = Math.max(0.24, stallAngle + 0.075);
+    const stallMargin = clamp(
+      sepX * (1 - clamp(Math.abs(alpha) / stallRef, 0, 0.65)) * (1 - 0.12 * icingFactor),
+      0,
+      1
+    );
+
+    return {
+      forceWorld: qRotateVec(craft.quat, forceBody),
+      torqueBody,
+      liftTotal: totalLift,
+      dragTotal: totalDrag,
+      effectiveCl: craft._wagnerClLag,
+      effectiveCd,
+      alpha,
+      beta,
+      alphaDot,
+      separationX: sepX,
+      stallMargin,
+      buffet,
+      coandaSectors: [sepX, sepX, sepX, sepX, sepX, sepX, sepX, sepX],
+      sculptRingTriggered: false,
+    };
+  }
+}
+
+/**
+ * TIER 2 — Type-77 "Velvet Saucer"
+ * Grounded in the 1959 Avro VZ-9 Avrocar:
+ * - N = 8 radial Coandă blowing jet sectors over a convex toroidal rim
+ * - Per-sector windward detachment & reattachment hysteresis (real data for cockpit 8-bar disco EQ!)
+ * - Holonomic lateral translation via Q/E differential sector blowing (slide without banking!)
+ * - Central turborotor gyroscopic precession (cancelled by Counter-Rotating Rotor upgrade)
+ * - High-speed transition to low-aspect-ratio lifting body with Polhamus vortex lift:
+ *     C_L = Kp*sin(alpha)*cos^2(alpha) + Kv*sin^2(alpha)*cos(alpha)
+ */
+export class CoandaRadialAero implements AeroModel {
+  private readonly numSectors = 8;
+  private readonly discRadius = 4.6; // m
+  private readonly maxJetThrust = 17200; // N total radial jet momentum flux at full throttle
+  private readonly rotorAngMomentum = 1650; // kg*m^2/s (creates authentic Avrocar precession!)
+
+  public computeWrench(
+    craft: AircraftState,
+    field: FlowField,
+    centerFlow: FlowSample,
+    dt: number,
+    simTime: number
+  ): WrenchResult {
+    const rho = centerFlow.density;
+    const vRelWorld = vSub(craft.vel, centerFlow.velocity);
+    const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
+    const airspeed = vLen(vRelBody);
+    const uFwd = -vRelBody.z;
+    const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
+    const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
+    const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
+    craft._prevAlpha = alpha;
+
+    // Trim wheel biases the radial rim blowing & aerodynamic elevon balance
+    const pitchCmd = clamp(craft.controls.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS, -1.3, 1.3);
+    craft.controls.sasAuthority = 0;
+    const rollCmd = craft.controls.roll;
+    const slideCmd = craft.controls.yaw; // Q/E = holonomic lateral Coandă vectoring!
+    const throttle = Math.max(0, craft.controls.throttle);
+    const overblow = craft.controls.signature; // Space = Coandă Rim Overblow Burst!
+
+    // True Wieselsberger Ground Effect & smooth Avrocar ground air-cushion boost (< 16m AGL)
+    const agl = centerFlow.terrainAgl ?? 999;
+    const inGroundEffect = agl < 1.4 * craft.wingspan;
+    const groundEffectPhi = inGroundEffect
+      ? Math.min(
+          computeWieselsbergerFactor(agl, craft.wingspan),
+          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
+        )
+      : 1.0;
+    const groundLiftBoost = inGroundEffect ? 1 + (1 - groundEffectPhi) * 0.18 : 1.0;
+    // C1-smooth ground-cushion ramp (no hard jump at agl === 16m!)
+    const hoverCushionBoost = 1 + 0.22 * Math.pow(clamp(1 - agl / 16, 0, 1), 1.5);
+
+    let forceBody = vec3(0, 0, 0);
+    let torqueBody = vec3(0, 0, 0);
+
+    // 1. Evaluate N = 8 radial Coandă rim jet sectors
+    // Strictly ZERO jet force when throttle === 0 and overblow === 0 (no phantom zero-throttle hover crutch!)
+    const jetPower = clamp(throttle + overblow * 0.48, 0, 1.48);
+    const rhoRotorScale = 0.55 + 0.45 * (rho / 1.225);
+    const baseSectorJet = (jetPower * this.maxJetThrust * rhoRotorScale) / this.numSectors;
+    // Hover-to-forward-flight Coandă transition: vertical annular cushion smoothly sweeps into circulation + thrust
+    const hoverTransition = 1 / (1 + (airspeed / 58) ** 2);
+    const verticalCushionScale = 0.38 + 0.62 * hoverTransition;
+    let avgAttach = 0;
+    let coandaLiftTotal = 0;
+    const sectors: number[] = [];
+
+    for (let k = 0; k < this.numSectors; k++) {
+      // Sector angle: k=0 is nose (-Z), rotating clockwise around +Y
+      const theta = (k / this.numSectors) * Math.PI * 2;
+      const sx = Math.sin(theta);
+      const sz = -Math.cos(theta);
+      const rSector = vec3(sx * this.discRadius, 0, sz * this.discRadius);
+
+      // Differential sector blowing driven by twin gimbal levers
+      // Pitch up (+pitchCmd): boost nose (-Z) lift, reduce aft (+Z) lift
+      // Roll right (+rollCmd): boost left (-X) lift, reduce right (+X) lift
+      const diffMod = 1 + pitchCmd * (-sz) * 0.34 + rollCmd * (-sx) * 0.36;
+      const sectorJet = Math.max(0, baseSectorJet * diffMod);
+
+      // Local freestream & normal AoA inflow opposing this sector's rim boundary layer
+      const vLocal = vAdd(vRelBody, vCross(craft.omega, rSector));
+      const windwardSpeed = Math.max(0, vLocal.x * sx + vLocal.z * sz);
+      const aoaLoad = Math.abs(vLocal.y) * 2.35 + centerFlow.turbulence * 22;
+      // Blowing momentum coefficient proxy: tangential jet momentum vs windward + high-AoA boundary-layer load
+      const jetVelocityProxy = 28 + throttle * 60 + overblow * 52;
+      const blowingRatio = jetVelocityProxy / Math.max(12, windwardSpeed * 0.48 + aoaLoad);
+
+      // Authentic Coandă detachment / reattachment hysteresis!
+      // Detaches when blowingRatio < 0.72; requires blowingRatio > 0.96 to cleanly reattach!
+      const prevAtt = craft._coandaAttachment[k] ?? 1;
+      let targetAtt = prevAtt;
+      if (overblow > 0.45) {
+        targetAtt = 1.0; // Overblow burst forces boundary-layer reattachment!
+      } else if (prevAtt > 0.5) {
+        // Currently attached: stays attached down to lower threshold (0.72)
+        targetAtt = blowingRatio < 0.72 ? clamp((blowingRatio - 0.42) / 0.3, 0.15, 1) : 1.0;
+      } else {
+        // Currently detached: hysteresis requires higher blowing (0.96) to reattach!
+        targetAtt = blowingRatio > 0.96 ? 1.0 : clamp((blowingRatio - 0.45) / 0.51, 0.12, 0.75);
+      }
+      const nextAtt = clamp(prevAtt + (targetAtt - prevAtt) * (1 - Math.exp(-dt / 0.11)), 0.12, 1.0);
+      craft._coandaAttachment[k] = nextAtt;
+      sectors.push(nextAtt);
+      avgAttach += nextAtt;
+
+      if (sectorJet > 0) {
+        // Coandă turning efficiency: attached jet curves downward over convex rim generating +Y lift
+        const liftY = sectorJet * (0.48 + 0.52 * nextAtt) * verticalCushionScale * hoverCushionBoost;
+        // Forward propulsion vectoring from aft sectors + snappy holonomic lateral slide from side sectors!
+        const forwardPush = sectorJet * 0.74 * (0.55 + 0.45 * throttle);
+        const lateralPush = slideCmd * sectorJet * 1.65 * (0.4 + 0.6 * nextAtt);
+
+        const fSec = vec3(lateralPush / 2.0, liftY, -forwardPush / 2.2);
+        forceBody = vAdd(forceBody, fSec);
+        coandaLiftTotal += liftY;
+
+        // Vertical rim lift creates pitch/roll torque (bounded passive imbalance so gimbal & trim retain full authority)
+        const torqueLiftY = sectorJet * (0.48 + 0.52 * (0.62 + 0.38 * nextAtt));
+        torqueBody = vAdd(torqueBody, vCross(rSector, vec3(0, torqueLiftY, 0)));
+      }
+    }
+    avgAttach /= this.numSectors;
+
+    // Holonomic slide arrest: when Q/E is released, radial Coandă curtain / body drag damps residual lateral drift smoothly
+    forceBody.x -= vRelBody.x * 75 * (1 - Math.abs(slideCmd));
+
+    // 2. High-Speed Low-Aspect-Ratio Lifting Body with Polhamus Vortex Lift:
+    //    C_L = Kp * sin(alpha) * cos^2(alpha) + Kv * sin^2(alpha) * cos(alpha)
+    //    Unpowered (jetPower = 0), flies purely on real low-AR circular-disc aerodynamics (L/D ~ 4.4-5.2)!
+    const qBody = 0.5 * rho * airspeed * airspeed;
+    const discArea = craft.wingArea; // 22.5 m^2 lenticular planform
+    const sinA = Math.sin(alpha);
+    const cosA = Math.cos(alpha);
+    const Kp = 1.85; // Potential flow lift constant for circular planform
+    const Kv = 2.95; // Polhamus leading-edge vortex lift constant!
+    const jetCircBonus = 0.05 * clamp(jetPower, 0, 1) * avgAttach;
+    const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
+    const iceLiftScale = 1 - 0.16 * icingFactor;
+    const polhamusClBase =
+      (Kp * sinA * cosA * cosA + Kv * sinA * Math.abs(sinA) * cosA + 0.02 + jetCircBonus) *
+      iceLiftScale;
+    const polhamusCl = polhamusClBase * groundLiftBoost;
+    const polhamusCd =
+      0.036 + 0.17 * (polhamusClBase * polhamusClBase) * groundEffectPhi + 0.85 * sinA * sinA;
+
+    let aeroLift = 0;
+    let aeroDrag = 0;
+    if (airspeed > 2.0) {
+      // Transonic compressibility wave-drag rise past Mach 0.55 prevents unphysical runaway speed
+      const mach = airspeed / 330;
+      const waveDrag = mach > 0.55 ? 0.45 * (mach - 0.55) ** 2 : 0;
+      aeroLift = qBody * discArea * polhamusCl;
+      aeroDrag = qBody * discArea * (polhamusCd + waveDrag);
+
+      const v2d = Math.hypot(uFwd, vRelBody.y) || 1;
+      // Exact unit vector orthogonal to vRel2d = (0, vRelBody.y, -uFwd): dot = 0 identically!
+      const lHat = vec3(0, uFwd / v2d, vRelBody.y / v2d);
+      const dHat = vScale(vRelBody, -1 / airspeed);
+      forceBody = vAdd(forceBody, vAdd(vScale(lHat, aeroLift), vScale(dHat, aeroDrag)));
+
+      // Reflex lenticular rim self-trims near 1-G cruise while aerodynamic center behind CG gives restoring pitch stability
+      torqueBody.x += qBody * discArea * 0.0042 - aeroLift * 0.095 * cosA;
+      // Positive weathervane yaw stability from dorsal disco keel fin (fades during active Q/E holonomic slide)
+      torqueBody.y -= qBody * 2.2 * beta * (1 - Math.abs(slideCmd) * 0.72);
+    }
+
+    // Physical aerodynamic rim elevons & dorsal louver vanes (real dynamic-pressure control even during 0% glide!)
+    const qCtrl = clamp(qBody, 0, 9500);
+    torqueBody.x += pitchCmd * qCtrl * 1.15;
+    torqueBody.z -= rollCmd * qCtrl * 1.25;
+    torqueBody.y -= slideCmd * (620 * clamp(jetPower, 0, 1.2) + qCtrl * 0.28);
+
+    // Natural aerodynamic + active Coandă rate damping
+    torqueBody.x -= craft.omega.x * (2100 + qBody * 0.25);
+    torqueBody.y -= craft.omega.y * (1900 + qBody * 0.2);
+    torqueBody.z -= craft.omega.z * (2100 + qBody * 0.25);
+
+    // 3. Central Turborotor Gyroscopic Precession: tau_gyro = -omega x L_rotor
+    // Pitching the saucer couples into roll — cancelled when Counter-Rotating Rotor upgrade is installed!
+    if (!craft.upgrades.counterRotatingRotor) {
+      const Lrotor = vec3(0, this.rotorAngMomentum * (0.45 + 0.55 * throttle), 0);
+      const tauGyro = vScale(vCross(craft.omega, Lrotor), -1);
+      torqueBody = vAdd(torqueBody, tauGyro);
+    }
+
+    // Wake vortex asymmetric roll sampling across left & right rim edges
+    // Add centerFlow delta so both rim edges preserve full terrain ridge lift, Venturi & thermal updrafts!
+    if (field.segments.length > 0) {
+      const centerWakeY = field.sample(craft.pos, simTime, craft.id).velocity.y;
+      const baseDeltaY = centerFlow.velocity.y - centerWakeY;
+      const leftRimWorld = vAdd(craft.pos, qRotateVec(craft.quat, vec3(-this.discRadius, 0, 0)));
+      const rightRimWorld = vAdd(craft.pos, qRotateVec(craft.quat, vec3(this.discRadius, 0, 0)));
+      const wL = field.sample(leftRimWorld, simTime, craft.id).velocity.y + baseDeltaY;
+      const wR = field.sample(rightRimWorld, simTime, craft.id).velocity.y + baseDeltaY;
+      torqueBody.z += (wR - wL) * 420;
+    }
+
+    // Update separation state tracking from Coandă attachment
+    craft._gkSeparationX = avgAttach;
+    const buffet = clamp((1 - avgAttach) * 1.1 + centerFlow.turbulence * 0.45, 0, 1);
+    if (buffet > 0.08) {
+      torqueBody.x += Math.sin(simTime * 48) * 320 * buffet;
+      torqueBody.z += Math.cos(simTime * 53) * 360 * buffet;
+    }
+
+    const totalLift = aeroLift + coandaLiftTotal;
+    const stallMargin = clamp(avgAttach * (1 - clamp(Math.abs(alpha) / 0.65, 0, 0.5)), 0, 1);
+
+    return {
+      forceWorld: qRotateVec(craft.quat, forceBody),
+      torqueBody,
+      liftTotal: totalLift,
+      dragTotal: aeroDrag,
+      effectiveCl: polhamusCl,
+      effectiveCd: polhamusCd,
+      alpha,
+      beta,
+      alphaDot,
+      separationX: avgAttach,
+      stallMargin,
+      buffet,
+      coandaSectors: sectors,
+      sculptRingTriggered: false,
+    };
+  }
+}
+
+/**
+ * TIER 3 — Vortex-9 "Stardust"
+ * Active Plasma-Sheath Boundary-Layer Separation & Circulation Control:
+ * - Directly controls separation point x via Lorentz skin body force
+ * - Cancels up to 70% of induced drag in laminar flow
+ * - Space triggers Vortex Sculptor: sheds high-circulation neon vortex rings as aerial terrain & traps!
+ */
+export class PlasmaSheathAero implements AeroModel {
+  private readonly maxThrust = 11800; // N
+  private sculptCooldown = 0;
+
+  public computeWrench(
+    craft: AircraftState,
+    field: FlowField,
+    centerFlow: FlowSample,
+    dt: number,
+    simTime: number
+  ): WrenchResult {
+    const rho = centerFlow.density;
+    const vRelWorld = vSub(craft.vel, centerFlow.velocity);
+    const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
+    const airspeed = vLen(vRelBody);
+    const uFwd = -vRelBody.z;
+    const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
+    const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
+    const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
+    craft._prevAlpha = alpha;
+
+    // Active Plasma-Sheath Separation Control: pushes separation point x toward 1.0 even at high AoA!
+    const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
+    const stallAngle = 0.44 - 0.061 * icingFactor;
+    const iceLiftScale = 1 - 0.16 * icingFactor;
+    const rawGk = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.1, 0.16);
+    const sheathAuth = 0.72 + 0.28 * craft.controls.signature;
+    const sepX = clamp(rawGk + (1 - rawGk) * sheathAuth * 0.78, 0.25, 1.0);
+    craft._gkSeparationX = sepX;
+
+    const qBody = 0.5 * rho * airspeed * airspeed;
+    // True Wieselsberger Ground Effect when flying within 1.4 wingspans of terrain
+    const agl = centerFlow.terrainAgl ?? 999;
+    const inGroundEffect = agl < 1.4 * craft.wingspan;
+    const groundEffectPhi = inGroundEffect
+      ? Math.min(
+          computeWieselsbergerFactor(agl, craft.wingspan),
+          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
+        )
+      : 1.0;
+
+    // Ultra-clean blended MHD wing with Lorentz induced-drag suppression (70% reduction -> L/D ~ 16-22+ in glide!)
+    // Plus realistic transonic compressibility wave-drag rise past Mach 0.52
+    const mach = airspeed / 330;
+    const waveDrag = mach > 0.52 ? 0.55 * (mach - 0.52) ** 2 : 0;
+    const cd0Mhd = 0.018;
+    const polar = evaluateAirfoilPolar(alpha, sepX, 0.14, 5.2, cd0Mhd, 8.2, 0.94, groundEffectPhi);
+    const inducedSuppression = 0.3; // Plasma sheath cancels 70% of vortex induced drag!
+    const cd = cd0Mhd + Math.max(0, polar.cd - cd0Mhd) * inducedSuppression + waveDrag;
+    const cl = clamp(polar.cl * (1 + craft.controls.signature * 0.18) * iceLiftScale, -2.2, 2.4);
+
+    const liftMag = qBody * craft.wingArea * cl;
+    const dragMag = qBody * craft.wingArea * cd;
+
+    let forceBody = vec3(0, 0, 0);
+    if (airspeed > 1.0) {
+      const v2d = Math.hypot(uFwd, vRelBody.y) || 1;
+      // Exact unit lift vector strictly orthogonal to vRel2d = (0, vRelBody.y, -uFwd)!
+      const lHat = vec3(0, uFwd / v2d, vRelBody.y / v2d);
+      const dHat = vScale(vRelBody, -1 / airspeed);
+      forceBody = vAdd(vScale(lHat, liftMag), vScale(dHat, dragMag));
+    }
+
+    // MHD vector thrust (literally 0 N when throttle === 0!) + lateral circulation slip via Q/E
+    const thrust = Math.max(0, craft.controls.throttle) * this.maxThrust;
+    forceBody.z -= thrust;
+    forceBody.x += craft.controls.yaw * (2800 + clamp(qBody, 0, 9000) * 0.35) - vRelBody.x * 55 * (1 - Math.abs(craft.controls.yaw));
+
+    // Sculpted Vortex Ring Shedding (Space)
+    this.sculptCooldown = Math.max(0, this.sculptCooldown - dt);
+    let sculptRingTriggered = false;
+    if (craft.controls.signature > 0.72 && this.sculptCooldown <= 0) {
+      sculptRingTriggered = true;
+      this.sculptCooldown = craft.upgrades.vortexSculptor ? 1.35 : 2.1;
+      // Clean reaction impulse forward when shedding a sculpted plasma ring!
+      forceBody.z -= 6500;
+    }
+
+    // Razor-sharp control authority with high-G AoA pitch damping (kills snap-overshoot without dulling feel)
+    const qCapped = clamp(qBody, 0, 12000);
+    const authority = 1 + clamp(qCapped / 5000, 0.35, 1.5);
+    const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.8, 0, 0.55);
+    const torqueBody = vec3(
+      clamp(craft.controls.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS, -1.3, 1.3) * 8200 * authority -
+        craft.omega.x * (3600 + qCapped * 0.32) * highAoADamp - alpha * qCapped * 0.85,
+      -craft.controls.yaw * 6400 * authority - craft.omega.y * (3100 + qCapped * 0.28) - beta * qCapped * 1.2,
+      -craft.controls.roll * 10500 * authority - craft.omega.z * (3900 + qCapped * 0.34)
+    );
+
+    const buffet = clamp((1 - sepX) * 0.65 + centerFlow.turbulence * 0.35, 0, 1);
+    const stallMargin = clamp(sepX * (1 - clamp(Math.abs(alpha) / 0.62, 0, 0.45)), 0, 1);
+
+    return {
+      forceWorld: qRotateVec(craft.quat, forceBody),
+      torqueBody,
+      liftTotal: liftMag,
+      dragTotal: dragMag,
+      effectiveCl: cl,
+      effectiveCd: cd,
+      alpha,
+      beta,
+      alphaDot,
+      separationX: sepX,
+      stallMargin,
+      buffet,
+      coandaSectors: Array(8).fill(sepX),
+      sculptRingTriggered,
+    };
+  }
+}
+
+export function createAeroModel(tier: AircraftState['tier']): AeroModel {
+  switch (tier) {
+    case 'velvet_saucer':
+      return new CoandaRadialAero();
+    case 'stardust':
+      return new PlasmaSheathAero();
+    case 'sol_drifter':
+    default:
+      return new BladeElementAero();
+  }
+}

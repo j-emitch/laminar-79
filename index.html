@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LAMINAR // 79 — Fluid Mechanics Disco-UFO Flight</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="viewport"></div>
+      <div id="hud-root"></div>
+
+      <div class="corner-micro-strip" id="corner-micro-strip">
+        <button
+          type="button"
+          id="open-hangar-btn"
+          class="corner-micro-btn"
+          title="Open Hangar & Campaign Console (Esc)"
+        >
+          [ESC] HANGAR
+        </button>
+        <span class="corner-micro-sep" aria-hidden="true">•</span>
+        <button
+          type="button"
+          id="toggle-kneeboard-btn"
+          class="corner-micro-btn"
+          title="Toggle 1979 Pilot Kneeboard Checklist (F1 or ?)"
+          aria-expanded="false"
+          aria-controls="pilot-kneeboard"
+        >
+          [F1] KNEEBOARD
+        </button>
+      </div>
+
+      <!-- Diegetic 1979 Laminated Spiral-Bound Pilot Kneeboard Checklist (hidden by default in live flight!) -->
+      <aside
+        id="pilot-kneeboard"
+        class="pilot-kneeboard"
+        aria-label="1979 Pilot Flight Kneeboard Checklist"
+        hidden
+      >
+        <div class="kneeboard-spiral" aria-hidden="true"></div>
+        <div class="kneeboard-sheet">
+          <header class="kneeboard-header">
+            <div>
+              <div class="kneeboard-stamp">AEROSPACE FLIGHT CHECKLIST // REV 07-79</div>
+              <h2 class="kneeboard-title">PILOT KNEEBOARD — LAMINAR // 79</h2>
+            </div>
+            <button
+              type="button"
+              id="close-kneeboard-btn"
+              class="kneeboard-close-btn"
+              title="Fold Kneeboard Away (F1 / ?)"
+            >
+              STOW [F1]
+            </button>
+          </header>
+
+          <div class="kneeboard-grid">
+            <section class="kneeboard-sec">
+              <h3>01 // PRIMARY FLIGHT CONTROLS</h3>
+              <dl class="kb-list">
+                <div><dt>W / S (↑/↓)</dt><dd>Pitch Nose Down / Pull Up</dd></div>
+                <div><dt>A / D (←/→)</dt><dd>Roll Bank • <strong>A-D-A</strong> Wing-Rock Salute</dd></div>
+                <div><dt>Q / E</dt><dd>Rudder Yaw (T2: Coandă Lateral Slide)</dd></div>
+                <div><dt>HOLD SHIFT / R</dt><dd>Turbine Thrust (Release = Laminar Glide)</dd></div>
+                <div><dt>X</dt><dd>Cut Throttle to Silent Glide</dd></div>
+                <div><dt>T / G / B</dt><dd>Pitch Trim Wheel Up/Down • <strong>B</strong> Auto-Trim</dd></div>
+              </dl>
+            </section>
+
+            <section class="kneeboard-sec">
+              <h3>02 // FLUID VERBS &amp; TACTICAL</h3>
+              <dl class="kb-list">
+                <div><dt>SPACE</dt><dd>Signature Verb: T1 Flap/Brake • T2 Coandă • T3 Vortex</dd></div>
+                <div><dt>HOLD F / J</dt><dd>Resonance Lock (Decohere Rival in Cone)</dd></div>
+                <div><dt>TAP K / ENTER</dt><dd>Harmonic Magnus Disc (Gold Beat Overdrive)</dd></div>
+                <div><dt>H</dt><dd>1979 Hydromechanical SAS Governor Toggle</dd></div>
+              </dl>
+            </section>
+
+            <section class="kneeboard-sec">
+              <h3>03 // HELMET OPTICS &amp; CANOPY VIEW</h3>
+              <dl class="kb-list">
+                <div><dt>HOLD Z / M</dt><dd>Peripheral Wing-Glance (±42° Side Canopy)</dd></div>
+                <div><dt>DRAG + C</dt><dd>Bubble-Canopy Free-Look • <strong>C</strong> Lock / Center</dd></div>
+                <div><dt>V</dt><dd>Pure Flow Mode (Strip Visor HMD Optics)</dd></div>
+                <div><dt>F1 / ? • ESC</dt><dd>Fold Kneeboard • Open Hangar Console</dd></div>
+              </dl>
+            </section>
+
+            <section class="kneeboard-sec">
+              <h3>04 // COCKPIT CWP &amp; HEADSET COMMS</h3>
+              <dl class="kb-list">
+                <div><dt>▲ TERRAIN</dt><dd>GPWS Whoop-Whoop • Pull Up &amp; Ride Cushion</dd></div>
+                <div><dt>⚠ STALL</dt><dd>Reed Horn + Stick Shaker • Unload Nose [W]</dd></div>
+                <div><dt>❄ ICE / ⚡ G</dt><dd>Master Caution Chime • Descend / Ease Pull</dd></div>
+                <div><dt>VHF 243.0 RX</dt><dd>Chorus Flight Lead &amp; Jev Rival Headset</dd></div>
+              </dl>
+            </section>
+          </div>
+
+          <footer class="kneeboard-footer">
+            <span>STRAP-LOCKED RIGHT THIGH • LAMINATED REFERENCE</span>
+            <span id="kneeboard-craft-tag">CRAFT: MK-I SOL-DRIFTER</span>
+          </footer>
+        </div>
+      </aside>
+
+      <!-- Native modal <dialog> following modern web guidance (no redundant role/aria-modal) -->
+      <dialog id="hangar-dialog" aria-labelledby="hangar-title">
+        <div class="dialog-shell">
+          <header class="dialog-header">
+            <div>
+              <p class="eyebrow">STRATOSPHERIC CIRCUIT // JULY 1979</p>
+              <h1 id="hangar-title">LAMINAR // 79</h1>
+            </div>
+            <div class="wallet-strip">
+              <span class="pill cyan" id="ui-xp">0 XP</span>
+              <span class="pill gold" id="ui-credits">200 CR</span>
+              <span class="pill magenta" id="ui-readability">READ: 74%</span>
+            </div>
+          </header>
+
+          <div id="debrief-banner" class="debrief-banner" hidden></div>
+
+          <nav class="tab-bar" aria-label="Hangar Sections">
+            <button type="button" class="tab-btn active" data-tab="missions">MISSIONS</button>
+            <button type="button" class="tab-btn" data-tab="hangar">CRAFT &amp; UPGRADES</button>
+            <button type="button" class="tab-btn" data-tab="jev">JEV CORTEX &amp; DOSSIER</button>
+            <button type="button" class="tab-btn" data-tab="controls">CONTROLS &amp; AUDIO</button>
+          </nav>
+
+          <section class="tab-panel active" id="panel-missions"></section>
+          <section class="tab-panel" id="panel-hangar"></section>
+          <section class="tab-panel" id="panel-jev"></section>
+          <section class="tab-panel" id="panel-controls"></section>
+
+          <footer class="dialog-footer">
+            <div class="footer-status" id="footer-status">
+              Active Craft: MK-I Sol-Drifter • Keyboard-Only 120 Hz Fluid Sim
+            </div>
+            <form method="dialog" class="footer-actions">
+              <button type="button" id="btn-restart-flight" class="btn-secondary">RESTART SORTIE</button>
+              <button value="resume" id="btn-launch-resume" class="btn-primary" autofocus>
+                LAUNCH INTO THE CURRENT
+              </button>
+            </form>
+          </footer>
+        </div>
+      </dialog>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

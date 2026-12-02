@@ -1,0 +1,2764 @@
+import * as THREE from 'three';
+import { bodyAxes, clamp, type Vec3 } from '../sim/math';
+import type {
+  AircraftState,
+  CalibrationRing,
+  OrbitingBodyRuntime,
+  ScenicLandmarkDef,
+  ScenicLandmarkKind,
+  SimSignals,
+  ThermalColumnDef,
+} from '../sim/types';
+
+export type CrtDisplayMode = 'aero' | 'nav' | 'orbit';
+
+export interface CrtTacticalContext {
+  landmarks: readonly ScenicLandmarkDef[];
+  thermals: readonly ThermalColumnDef[];
+  rings: readonly CalibrationRing[];
+  rivals: readonly AircraftState[];
+  orbitingBodies: readonly OrbitingBodyRuntime[];
+  windVec: Vec3;
+  surfaceGravity?: number;
+  planetName?: string;
+  /** Remaining seconds of active CWP / CRT Built-In Test (BITE) flash */
+  biteTestRemaining?: number;
+  /** Hands-free 68% cruise throttle latch engaged via 3D cockpit throttle click */
+  cruiseThrottleActive?: boolean;
+  /** High-lift split flap / airbrake latch engaged via 3D cockpit flap lever click */
+  flapLatchActive?: boolean;
+}
+
+export interface CrtDisplaySystem {
+  readonly canvas: HTMLCanvasElement;
+  readonly texture: THREE.CanvasTexture;
+  update(
+    craft: AircraftState,
+    beatPhase: number,
+    dt: number,
+    signals?: SimSignals,
+    radioRxActive?: boolean
+  ): void;
+  getMode?: () => CrtDisplayMode;
+  setMode?: (mode: CrtDisplayMode) => void;
+  cycleMode?: () => CrtDisplayMode;
+  setTacticalContext?: (ctx: CrtTacticalContext) => void;
+}
+
+interface LissajousSample {
+  alphaDeg: number;
+  cl: number;
+  sepX: number;
+  soar: number;
+}
+
+const CRT_W = 512;
+const CRT_H = 320;
+const MAX_HISTORY = 110;
+
+// Top Phosphor Mode Header Bar (y = 4..20, spans both panes cleanly)
+const HEADER_X = 12;
+const HEADER_Y = 4;
+const HEADER_W = 488;
+const HEADER_H = 16;
+
+// Main Pane Layout (512x320) — bottom border at y = 296 (24px clear of lower CRT chrome bezel lip)
+const SCOPE_X = 12;
+const SCOPE_Y = 23;
+const SCOPE_W = 284;
+const SCOPE_H = 273; // y = 23..296
+
+const SCOPE_PLOT_X = SCOPE_X + 20;
+const SCOPE_PLOT_Y = SCOPE_Y + 18; // y = 41
+const SCOPE_PLOT_W = SCOPE_W - 26;
+const SCOPE_PLOT_H = 168; // y = 41..209
+
+const RADAR_STRIP_X = SCOPE_X + 8;
+const RADAR_STRIP_Y = SCOPE_Y + 190; // y = 213
+const RADAR_STRIP_W = SCOPE_W - 16;
+const RADAR_STRIP_H = 62; // y = 213..275
+
+const RIGHT_X = 304;
+const RIGHT_Y = 23;
+const RIGHT_W = 196;
+const RIGHT_H = 273; // y = 23..296
+
+const RIGHT_DIV1_Y = RIGHT_Y + 129; // y = 152
+const RIGHT_DIV2_Y = RIGHT_Y + 194; // y = 217
+
+const EMPTY_PROFILE: readonly number[] = [];
+const MODE_ORDER: readonly CrtDisplayMode[] = ['aero', 'nav', 'orbit'];
+
+// Module-level singleton CRT tactical state so main.ts can switch CRT mode & stream live world data
+// without modifying cockpitBuilder.ts or worldRenderer.ts!
+let globalCrtMode: CrtDisplayMode = 'aero';
+let globalCrtModeSeq = 0;
+let globalCrtTacticalContext: CrtTacticalContext | null = null;
+
+export function getGlobalCrtMode(): CrtDisplayMode {
+  return globalCrtMode;
+}
+
+export function setGlobalCrtMode(mode: CrtDisplayMode): CrtDisplayMode {
+  globalCrtMode = mode;
+  globalCrtModeSeq += 1;
+  return globalCrtMode;
+}
+
+export function cycleGlobalCrtMode(): CrtDisplayMode {
+  const idx = MODE_ORDER.indexOf(globalCrtMode);
+  const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+  globalCrtMode = next;
+  globalCrtModeSeq += 1;
+  return next;
+}
+
+export function setGlobalCrtTacticalContext(ctx: CrtTacticalContext | null): void {
+  globalCrtTacticalContext = ctx;
+}
+
+function evalRefPolarCl(deg: number): number {
+  const rad = (deg * Math.PI) / 180;
+  const x0 = 1 / (1 + Math.exp(18 * (Math.abs(rad) - 0.265)));
+  const blend = ((1 + Math.sqrt(x0)) ** 2 - 1) / 3;
+  const clAtt = 0.18 + 5.1 * Math.sin(rad) * Math.max(0.25, Math.abs(Math.cos(rad)));
+  const clSep = 0.98 * Math.sin(2 * rad);
+  return clamp(clSep + (clAtt - clSep) * blend, -1.6, 2.35);
+}
+
+function formatBearing3(deg: number): string {
+  const norm = ((Math.round(deg) % 360) + 360) % 360;
+  if (norm < 10) return `00${norm}`;
+  if (norm < 100) return `0${norm}`;
+  return String(norm);
+}
+
+function landmarkShortTag(kind: ScenicLandmarkKind): string {
+  switch (kind) {
+    case 'ice_arch':
+    case 'karst_bridge':
+    case 'sea_arch':
+    case 'desert_arch':
+      return 'ARCH';
+    case 'observatory_dome':
+      return 'OBS';
+    case 'ocean_rig':
+      return 'RIG';
+    case 'solar_array':
+      return 'SOL';
+    case 'volcano_vent':
+      return 'VENT';
+    default:
+      return 'LMK';
+  }
+}
+
+/**
+ * 70s Retro-CRT 3-Mode Interactive Tactical Cockpit MFD (512x320 CanvasTexture):
+ * - Header Bar: [1:AERO] [2:NAV RADAR] [3:ORBIT] [TAB/CLICK] + live RX & BITE status
+ * - MODE 1 (AERO): Real-time Goman-Khrabrov CL-alpha hysteresis scope with green L/D MAX glide diamond
+ *   (+4.5°), cyan CLIMB carrot (+8.5°), live icing-degraded stall knee, and Forward Terrain Radar with
+ *   4.0-second velocity-projected terrain-clearance trajectory line.
+ * - MODE 2 (NAV RADAR): 360° heading-up Doppler Lift, Landmark & Rival Scope (800m / 1600m rings)
+ *   showing emerald thermal/volcano updraft plumes, gold scenic arches/landmarks, cyan active gate
+ *   steering vector, magenta rival targets with velocity leaders, and bottom vector readout.
+ * - MODE 3 (ORBIT): Gravitational Potential & Oberth Periapsis Slingshot Planner plotting orbiting
+ *   moons/planetoids, dotted periapsis slingshot corridors, optimal prograde behind-body tangent heading,
+ *   dominant gravity vector, and predicted ΔV gain meter.
+ * - Right Pane (all modes): Tier-specific telemetry, ALT/AGL, STALL MARGIN, dE/dt, THR/GLIDE/CRUISE,
+ *   Slip/Shear wind compass, LOC-G, 4 phenomenon status pills, and FLOW/Es footer.
+ * Zero per-frame heap allocations.
+ */
+export class CockpitCrtDisplay implements CrtDisplaySystem {
+  public readonly canvas: HTMLCanvasElement;
+  public readonly texture: THREE.CanvasTexture;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly aeroBackdropCanvas: HTMLCanvasElement;
+  private readonly radarBackdropCanvas: HTMLCanvasElement;
+  private readonly scanlineCanvas: HTMLCanvasElement;
+
+  // Fixed ring buffer — zero per-frame object allocations
+  private readonly history: LissajousSample[];
+  private historyHead = 0;
+  private historyCount = 0;
+
+  // Peak-hold memory for T2 8-sector Coanda EQ
+  private readonly eqPeaks = new Float32Array(8);
+  private accumDraw = 0;
+  private simTimeClock = 0;
+  private modeOverride: CrtDisplayMode | null = null;
+  private lastSeenGlobalModeSeq = globalCrtModeSeq;
+  private localTacticalCtx: CrtTacticalContext | null = null;
+
+  constructor() {
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = CRT_W;
+    this.canvas.height = CRT_H;
+    const ctx = this.canvas.getContext('2d');
+    if (!ctx) throw new Error('2D context unavailable for CRT display');
+    this.ctx = ctx;
+
+    this.history = new Array<LissajousSample>(MAX_HISTORY);
+    for (let i = 0; i < MAX_HISTORY; i++) {
+      this.history[i] = { alphaDeg: 0, cl: 0, sepX: 1, soar: 0 };
+    }
+
+    this.aeroBackdropCanvas = this.buildStaticBackdrop(true);
+    this.radarBackdropCanvas = this.buildStaticBackdrop(false);
+    this.scanlineCanvas = this.buildScanlineOverlay();
+
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.texture.minFilter = THREE.LinearFilter;
+    this.texture.magFilter = THREE.LinearFilter;
+  }
+
+  public getMode(): CrtDisplayMode {
+    if (this.lastSeenGlobalModeSeq !== globalCrtModeSeq) {
+      this.modeOverride = null;
+      this.lastSeenGlobalModeSeq = globalCrtModeSeq;
+    }
+    return this.modeOverride ?? globalCrtMode;
+  }
+
+  public setMode(mode: CrtDisplayMode): void {
+    this.modeOverride = mode;
+    globalCrtMode = mode;
+    globalCrtModeSeq += 1;
+    this.lastSeenGlobalModeSeq = globalCrtModeSeq;
+    this.accumDraw = 1;
+  }
+
+  public cycleMode(): CrtDisplayMode {
+    const next = cycleGlobalCrtMode();
+    this.modeOverride = null;
+    this.lastSeenGlobalModeSeq = globalCrtModeSeq;
+    this.accumDraw = 1;
+    return next;
+  }
+
+  public setTacticalContext(ctx: CrtTacticalContext): void {
+    this.localTacticalCtx = ctx;
+    globalCrtTacticalContext = ctx;
+  }
+
+  private buildStaticBackdrop(withAeroScope: boolean): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.width = CRT_W;
+    c.height = CRT_H;
+    const g = c.getContext('2d');
+    if (!g) return c;
+
+    // Deep dark CRT phosphor glass base
+    g.fillStyle = '#040710';
+    g.fillRect(0, 0, CRT_W, CRT_H);
+
+    // Subtle phosphor tube vignette
+    const vignette = g.createRadialGradient(
+      CRT_W * 0.48,
+      CRT_H * 0.48,
+      24,
+      CRT_W * 0.5,
+      CRT_H * 0.5,
+      CRT_W * 0.62
+    );
+    vignette.addColorStop(0, 'rgba(0, 245, 255, 0.085)');
+    vignette.addColorStop(0.65, 'rgba(12, 16, 36, 0.14)');
+    vignette.addColorStop(1, 'rgba(0, 0, 0, 0.58)');
+    g.fillStyle = vignette;
+    g.fillRect(0, 0, CRT_W, CRT_H);
+
+    // Subtle full-screen micro phosphor grid (16px cells)
+    g.strokeStyle = 'rgba(0, 245, 255, 0.042)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (let gx = 16; gx < CRT_W; gx += 16) {
+      g.moveTo(gx + 0.5, 0);
+      g.lineTo(gx + 0.5, CRT_H);
+    }
+    for (let gy = 16; gy < CRT_H; gy += 16) {
+      g.moveTo(0, gy + 0.5);
+      g.lineTo(CRT_W, gy + 0.5);
+    }
+    g.stroke();
+
+    if (withAeroScope) {
+      // --- Static Left CL-α Scope Frame, Stall Zone Shading & Reference Polar ---
+      const plotX = SCOPE_PLOT_X;
+      const plotY = SCOPE_PLOT_Y;
+      const plotW = SCOPE_PLOT_W;
+      const plotH = SCOPE_PLOT_H;
+      const cx = plotX + plotW * 0.5;
+      const cy = plotY + plotH * 0.63;
+      const stallHalfW = (15.2 / 32) * (plotW * 0.47);
+
+      // Attached laminar zone (-15.2..+15.2 deg): subtle cyan phosphor tint
+      g.fillStyle = 'rgba(0, 245, 255, 0.05)';
+      g.fillRect(cx - stallHalfW, plotY, stallHalfW * 2, plotH);
+
+      // Post-stall separated zones (< -15.2 deg and > +15.2 deg): magenta gradient wash
+      const rightStallGrad = g.createLinearGradient(cx + stallHalfW, 0, plotX + plotW, 0);
+      rightStallGrad.addColorStop(0, 'rgba(255, 62, 165, 0.09)');
+      rightStallGrad.addColorStop(1, 'rgba(255, 62, 165, 0.24)');
+      g.fillStyle = rightStallGrad;
+      g.fillRect(cx + stallHalfW, plotY, plotX + plotW - (cx + stallHalfW), plotH);
+
+      const leftStallGrad = g.createLinearGradient(cx - stallHalfW, 0, plotX, 0);
+      leftStallGrad.addColorStop(0, 'rgba(255, 62, 165, 0.09)');
+      leftStallGrad.addColorStop(1, 'rgba(255, 62, 165, 0.24)');
+      g.fillStyle = leftStallGrad;
+      g.fillRect(plotX, plotY, cx - stallHalfW - plotX, plotH);
+
+      // Scope graticule subdivisions & central axes
+      g.strokeStyle = 'rgba(0, 245, 255, 0.11)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let deg = -24; deg <= 24; deg += 8) {
+        const gx = cx + (deg / 32) * (plotW * 0.47);
+        g.moveTo(gx, plotY);
+        g.lineTo(gx, plotY + plotH);
+      }
+      for (let clTick = -1.0; clTick <= 2.0; clTick += 0.5) {
+        const gy = cy - (clTick / 2.4) * (plotH * 0.54);
+        if (gy >= plotY && gy <= plotY + plotH) {
+          g.moveTo(plotX, gy);
+          g.lineTo(plotX + plotW, gy);
+        }
+      }
+      g.stroke();
+
+      // Main zero axes (CL=0, alpha=0)
+      g.strokeStyle = 'rgba(0, 245, 255, 0.34)';
+      g.lineWidth = 1.25;
+      g.beginPath();
+      g.moveTo(plotX, cy);
+      g.lineTo(plotX + plotW, cy);
+      g.moveTo(cx, plotY);
+      g.lineTo(cx, plotY + plotH);
+      g.stroke();
+
+      // Static reference airfoil polar ghost curve (shows dynamic lift overshoot above static curve!)
+      g.save();
+      g.setLineDash([3, 3]);
+      g.strokeStyle = 'rgba(0, 245, 255, 0.30)';
+      g.lineWidth = 1.3;
+      g.beginPath();
+      for (let deg = -30; deg <= 30; deg += 2) {
+        const clRef = evalRefPolarCl(deg);
+        const px = cx + (deg / 32) * (plotW * 0.47);
+        const py = cy - (clRef / 2.4) * (plotH * 0.54);
+        if (deg === -30) g.moveTo(px, py);
+        else g.lineTo(px, py);
+      }
+      g.stroke();
+      g.restore();
+
+      // Critical +/- 15.2 deg nominal stall boundary dashed lines
+      g.save();
+      g.setLineDash([5, 4]);
+      g.strokeStyle = 'rgba(255, 62, 165, 0.62)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      g.moveTo(cx + stallHalfW, plotY + 2);
+      g.lineTo(cx + stallHalfW, plotY + plotH - 2);
+      g.moveTo(cx - stallHalfW, plotY + 2);
+      g.lineTo(cx - stallHalfW, plotY + plotH - 2);
+      g.stroke();
+      g.restore();
+
+      // Small static zone labels
+      g.font = '8.5px ui-monospace, SFMono-Regular, monospace';
+      g.fillStyle = 'rgba(255, 62, 165, 0.78)';
+      g.fillText('+15°', cx + stallHalfW + 3, plotY + 10);
+      g.fillText('-15°', cx - stallHalfW - 25, plotY + 10);
+      g.fillStyle = 'rgba(0, 245, 255, 0.55)';
+      g.fillText('CL', cx + 4, plotY + 10);
+      g.fillText('α', plotX + plotW - 10, cy - 4);
+
+      // Left pane title for Mode 1
+      g.fillStyle = '#00f5ff';
+      g.font = 'bold 10px ui-monospace, SFMono-Regular, monospace';
+      g.fillText('CL-α POLAR', SCOPE_X + 8, SCOPE_Y + 13);
+    }
+
+    // Outer panel bezels
+    g.strokeStyle = 'rgba(0, 245, 255, 0.42)';
+    g.lineWidth = 1.5;
+    g.strokeRect(SCOPE_X, SCOPE_Y, SCOPE_W, SCOPE_H);
+
+    g.strokeStyle = 'rgba(255, 209, 102, 0.42)';
+    g.lineWidth = 1.5;
+    g.strokeRect(RIGHT_X, RIGHT_Y, RIGHT_W, RIGHT_H);
+
+    // Divider lines in right panel above Slip/Wind compass & above Terrain/Gravity telemetry footer
+    g.strokeStyle = 'rgba(0, 245, 255, 0.24)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(RIGHT_X + 8, RIGHT_DIV1_Y);
+    g.lineTo(RIGHT_X + RIGHT_W - 8, RIGHT_DIV1_Y);
+    g.moveTo(RIGHT_X + 8, RIGHT_DIV2_Y);
+    g.lineTo(RIGHT_X + RIGHT_W - 8, RIGHT_DIV2_Y);
+    g.stroke();
+
+    return c;
+  }
+
+  private buildScanlineOverlay(): HTMLCanvasElement {
+    const c = document.createElement('canvas');
+    c.width = CRT_W;
+    c.height = CRT_H;
+    const g = c.getContext('2d');
+    if (!g) return c;
+
+    g.fillStyle = 'rgba(0, 0, 0, 0.2)';
+    for (let y = 0; y < CRT_H; y += 3) {
+      g.fillRect(0, y, CRT_W, 1);
+    }
+
+    // Subtle glass corner darkening for authentic curved 1979 CRT tube feel
+    const corner = g.createRadialGradient(
+      CRT_W * 0.5,
+      CRT_H * 0.5,
+      CRT_H * 0.42,
+      CRT_W * 0.5,
+      CRT_H * 0.5,
+      CRT_W * 0.62
+    );
+    corner.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    corner.addColorStop(1, 'rgba(2, 3, 9, 0.42)');
+    g.fillStyle = corner;
+    g.fillRect(0, 0, CRT_W, CRT_H);
+    return c;
+  }
+
+  public update(
+    craft: AircraftState,
+    beatPhase: number,
+    dt: number,
+    signals?: SimSignals,
+    radioRxActive = false
+  ): void {
+    const safeDt = clamp(dt, 0.001, 0.05);
+    this.simTimeClock += safeDt;
+
+    // Push latest sample into fixed-size ring buffer without allocating
+    const alphaDeg = (craft.aero.alpha * 180) / Math.PI;
+    const slot = this.history[this.historyHead];
+    slot.alphaDeg = clamp(alphaDeg, -32, 32);
+    slot.cl = clamp(craft.aero.cl, -1.6, 2.4);
+    slot.sepX = craft.aero.separationX;
+    slot.soar = craft.aero.soarBoostPulse;
+    this.historyHead = (this.historyHead + 1) % MAX_HISTORY;
+    if (this.historyCount < MAX_HISTORY) this.historyCount++;
+
+    // Decay T2 EQ peak-hold bars smoothly
+    for (let i = 0; i < 8; i++) {
+      const val = clamp(craft.aero.coandaSectors[i] ?? 1, 0, 1);
+      if (val >= this.eqPeaks[i]) {
+        this.eqPeaks[i] = val;
+      } else {
+        this.eqPeaks[i] = Math.max(val, this.eqPeaks[i] - safeDt * 0.48);
+      }
+    }
+
+    // Immediate repaint when global CRT mode switches; otherwise throttle repaint to ~30Hz
+    const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
+    const activeMode = this.getMode();
+    this.accumDraw += safeDt;
+    if (!modeChanged && this.accumDraw < 0.032) return;
+    this.accumDraw = 0;
+
+    const tactical = globalCrtTacticalContext ?? this.localTacticalCtx;
+    const ctx = this.ctx;
+    ctx.drawImage(
+      activeMode === 'aero' ? this.aeroBackdropCanvas : this.radarBackdropCanvas,
+      0,
+      0
+    );
+
+    this.drawModeHeaderBar(ctx, activeMode, radioRxActive, tactical, beatPhase);
+
+    if (activeMode === 'aero') {
+      this.drawClimateHeaderStrip(ctx, craft, signals);
+      this.drawLissajousScope(ctx, craft, signals);
+      this.drawForwardTerrainProfile(ctx, craft, beatPhase);
+    } else if (activeMode === 'nav') {
+      this.drawDopplerNavRadar(ctx, craft, tactical, beatPhase);
+    } else {
+      this.drawOrbitGravPlanner(ctx, craft, tactical, beatPhase);
+    }
+
+    this.drawRightPanel(ctx, craft, beatPhase, tactical);
+    this.drawSlipAndWindVector(ctx, craft, beatPhase);
+
+    ctx.drawImage(this.scanlineCanvas, 0, 0);
+    this.texture.needsUpdate = true;
+  }
+
+  /**
+   * Crisp top Phosphor Mode Selector Bar: [1:AERO] [2:NAV RADAR] [3:ORBIT] [TAB/CLICK]
+   * plus live VHF RX / CWP BITE TEST status chips.
+   */
+  private drawModeHeaderBar(
+    ctx: CanvasRenderingContext2D,
+    mode: CrtDisplayMode,
+    radioRxActive: boolean,
+    tactical: CrtTacticalContext | null,
+    beatPhase: number
+  ): void {
+    ctx.fillStyle = 'rgba(3, 12, 24, 0.92)';
+    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, HEADER_H);
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.34)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(HEADER_X + 0.5, HEADER_Y + 0.5, HEADER_W - 1, HEADER_H - 1);
+
+    const drawTab = (
+      tx: number,
+      tw: number,
+      label: string,
+      active: boolean,
+      accent: string,
+      fillRgba: string
+    ) => {
+      if (active) {
+        ctx.fillStyle = fillRgba;
+        ctx.fillRect(tx, HEADER_Y + 1.5, tw, HEADER_H - 3);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(tx + 0.5, HEADER_Y + 1.5, tw - 1, HEADER_H - 3);
+      }
+      ctx.font = active
+        ? 'bold 9.2px ui-monospace, SFMono-Regular, monospace'
+        : '8.8px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = active ? '#ffffff' : 'rgba(130, 212, 232, 0.58)';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, tx + tw * 0.5, HEADER_Y + 11.4);
+      ctx.textAlign = 'left';
+    };
+
+    drawTab(HEADER_X + 3, 74, '1:AERO', mode === 'aero', '#00f5ff', 'rgba(0, 245, 255, 0.24)');
+    drawTab(
+      HEADER_X + 81,
+      98,
+      '2:NAV RADAR',
+      mode === 'nav',
+      '#42ffd2',
+      'rgba(66, 255, 210, 0.24)'
+    );
+    drawTab(
+      HEADER_X + 183,
+      78,
+      '3:ORBIT',
+      mode === 'orbit',
+      '#ffd166',
+      'rgba(255, 209, 102, 0.24)'
+    );
+
+    const biteActive = (tactical?.biteTestRemaining ?? 0) > 0;
+    if (biteActive) {
+      const pulse = beatPhase < 0.5;
+      const bx = HEADER_X + 270;
+      const bw = 114;
+      ctx.fillStyle = pulse ? 'rgba(66, 255, 210, 0.30)' : 'rgba(255, 209, 102, 0.30)';
+      ctx.fillRect(bx, HEADER_Y + 1.5, bw, HEADER_H - 3);
+      ctx.strokeStyle = pulse ? '#42ffd2' : '#ffd166';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(bx + 0.5, HEADER_Y + 1.5, bw - 1, HEADER_H - 3);
+      ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText('BITE: 10CH NOMINAL', bx + bw * 0.5, HEADER_Y + 11.2);
+      ctx.textAlign = 'left';
+    } else if (radioRxActive) {
+      const rxX = HEADER_X + 272;
+      ctx.fillStyle = 'rgba(255, 174, 32, 0.28)';
+      ctx.fillRect(rxX, HEADER_Y + 2, 74, HEADER_H - 4);
+      ctx.strokeStyle = '#ffba24';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(rxX + 0.5, HEADER_Y + 2, 73, HEADER_H - 4);
+      ctx.font = 'bold 8.2px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#ffe599';
+      ctx.textAlign = 'center';
+      ctx.fillText('VHF 243 RX', rxX + 37, HEADER_Y + 11.2);
+      ctx.textAlign = 'left';
+    }
+
+    // Crisp right-aligned mode switch hint
+    ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = 'rgba(158, 239, 255, 0.82)';
+    ctx.textAlign = 'right';
+    ctx.fillText('[TAB/CLICK]', HEADER_X + HEADER_W - 6, HEADER_Y + 11.2);
+    ctx.textAlign = 'left';
+  }
+
+  /**
+   * Live atmospheric OAT temperature (°C), Relative Humidity (%), and active weather micro-badge
+   * cleanly seated in the top-right header of the CL-α scope.
+   */
+  private drawClimateHeaderStrip(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    signals?: SimSignals
+  ): void {
+    const tempC = craft.aero.tempC ?? signals?.tempC ?? 8;
+    const humidity = clamp(craft.aero.humidity ?? signals?.humidity ?? 0.55, 0, 1);
+    const icing = clamp(craft.aero.icingFactor ?? signals?.icingFactor ?? 0, 0, 1);
+    const frost = craft.aero.frostOnGlass ?? signals?.frostOnGlass ?? 0;
+    const rain = craft.aero.rainOnGlass ?? signals?.rainOnGlass ?? 0;
+    const inCloud = craft.aero.inCloudFactor ?? signals?.inCloudFactor ?? 0;
+    const spray = craft.aero.seaSprayOnGlass ?? signals?.seaSprayOnGlass ?? 0;
+    const mist = craft.aero.mistOnGlass ?? signals?.mistOnGlass ?? 0;
+    const dust = craft.aero.dustOnGlass ?? signals?.dustOnGlass ?? 0;
+
+    let wxTag = 'CLR';
+    let wxColor = 'rgba(130, 224, 245, 0.78)';
+    let wxBg = 'rgba(0, 245, 255, 0.08)';
+    let wxBorder = 'rgba(0, 245, 255, 0.28)';
+
+    const iceWarning = icing > 0.08 || frost > 0.15;
+
+    if (iceWarning) {
+      wxTag = 'ICE';
+      wxColor = '#ffe08a';
+      wxBg = 'rgba(255, 174, 32, 0.28)';
+      wxBorder = '#ffba24';
+    } else if (frost > 0.06) {
+      wxTag = 'FRST';
+      wxColor = '#d6f7ff';
+      wxBg = 'rgba(130, 225, 255, 0.22)';
+      wxBorder = '#9ef3ff';
+    } else if (rain > 0.14) {
+      wxTag = 'RAIN';
+      wxColor = '#8ef6ff';
+      wxBg = 'rgba(0, 215, 255, 0.22)';
+      wxBorder = '#00f5ff';
+    } else if (inCloud > 0.18) {
+      wxTag = 'CLD';
+      wxColor = '#e6f4ff';
+      wxBg = 'rgba(190, 225, 255, 0.2)';
+      wxBorder = '#a8d8ff';
+    } else if (spray > 0.08) {
+      wxTag = 'SPRY';
+      wxColor = '#7efce8';
+      wxBg = 'rgba(0, 240, 210, 0.22)';
+      wxBorder = '#36f5d8';
+    } else if (mist > 0.2) {
+      wxTag = 'MIST';
+      wxColor = '#a6f9ff';
+      wxBg = 'rgba(0, 235, 245, 0.18)';
+      wxBorder = '#5ceeff';
+    } else if (dust > 0.14) {
+      wxTag = 'DUST';
+      wxColor = '#ffe29c';
+      wxBg = 'rgba(255, 196, 86, 0.24)';
+      wxBorder = '#ffd166';
+    }
+
+    const badgeW = 33;
+    const badgeH = 11.5;
+    const badgeX = SCOPE_X + SCOPE_W - badgeW - 6;
+    const badgeY = SCOPE_Y + 3.5;
+    ctx.fillStyle = wxBg;
+    ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+    ctx.strokeStyle = wxBorder;
+    ctx.lineWidth = iceWarning ? 1.3 : 1;
+    ctx.strokeRect(badgeX + 0.5, badgeY + 0.5, badgeW - 1, badgeH - 1);
+
+    ctx.font = 'bold 7.8px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = wxColor;
+    ctx.textAlign = 'center';
+    ctx.fillText(wxTag, badgeX + badgeW * 0.5, badgeY + 8.6);
+
+    const tempRound = Math.round(tempC);
+    const tempSign = tempRound >= 0 ? '+' : '';
+    const humPct = Math.round(humidity * 100);
+    const oatColor =
+      iceWarning ? '#ffd166' : tempC <= -1 ? '#b8f2ff' : tempC >= 32 ? '#ffd166' : '#9eefff';
+
+    ctx.font = 'bold 9px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(158, 239, 255, 0.85)';
+    ctx.fillText(`HUM ${humPct}%`, badgeX - 6, SCOPE_Y + 12.6);
+
+    ctx.fillStyle = oatColor;
+    ctx.fillText(`OAT ${tempSign}${tempRound}°C`, badgeX - 56, SCOPE_Y + 12.6);
+    ctx.textAlign = 'left';
+
+    // Amber wing-icing drag penalty & accretion severity micro-indicator inside lower-left scope corner
+    if (iceWarning) {
+      const severity = clamp(Math.max(icing, frost * 0.72), 0.08, 1);
+      const dragPenaltyPct = Math.max(1, Math.round(severity * 18));
+      const boxX = SCOPE_PLOT_X + 5;
+      const boxY = SCOPE_PLOT_Y + SCOPE_PLOT_H - 17;
+      const boxW = 122;
+      const boxH = 14;
+
+      ctx.fillStyle = 'rgba(38, 24, 6, 0.86)';
+      ctx.fillRect(boxX, boxY, boxW, boxH);
+      ctx.strokeStyle = '#ffba24';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+
+      ctx.font = 'bold 7.8px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#ffe08a';
+      ctx.fillText(`ICE +${dragPenaltyPct}% CD`, boxX + 5, boxY + 9.6);
+
+      const barX = boxX + 75;
+      const barY = boxY + 4;
+      const barW = 41;
+      const barH = 6;
+      ctx.fillStyle = 'rgba(255, 190, 50, 0.18)';
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.fillStyle = severity > 0.55 ? '#ff9f1c' : '#ffd166';
+      ctx.fillRect(barX, barY, barW * severity, barH);
+    }
+  }
+
+  /**
+   * MODE 1 (AERO): Real-time CL-α Goman-Khrabrov Hysteresis Scope with:
+   * - Green L/D MAX optimal glide diamond (α ≈ +4.5°) on the lift curve
+   * - Cyan CLIMB carrot (α ≈ +8.5°) on the lift curve
+   * - Live icing-degraded stall knee (α_stall) shifting inward dynamically with wing icing
+   * - Live trim vertical rail + α-axis trim caret
+   */
+  private drawLissajousScope(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    signals?: SimSignals
+  ): void {
+    const plotX = SCOPE_PLOT_X;
+    const plotY = SCOPE_PLOT_Y;
+    const plotW = SCOPE_PLOT_W;
+    const plotH = SCOPE_PLOT_H;
+    const cx = plotX + plotW * 0.5;
+    const cy = plotY + plotH * 0.63;
+
+    const trimPitch = clamp(craft.controls.trimPitch ?? 0, -1, 1);
+    const trimDir = craft.controls.trimRateDir ?? 0;
+    const liveAlphaDeg = (craft.aero.alpha * 180) / Math.PI;
+    const icing = clamp(craft.aero.icingFactor ?? signals?.icingFactor ?? 0, 0, 1);
+
+    // --- Live Icing-Degraded Stall Knee (α_stall shifts inward from 15.2° when wing icing builds!) ---
+    const liveStallDeg = 15.2 * (1 - 0.28 * icing);
+    if (icing > 0.04) {
+      const iceStallHalfW = (liveStallDeg / 32) * (plotW * 0.47);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = icing > 0.35 ? '#ff9f1c' : '#ffd166';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx + iceStallHalfW, plotY + 2);
+      ctx.lineTo(cx + iceStallHalfW, plotY + plotH - 2);
+      ctx.moveTo(cx - iceStallHalfW, plotY + 2);
+      ctx.lineTo(cx - iceStallHalfW, plotY + plotH - 2);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#ffe08a';
+      ctx.fillText(`αs ${liveStallDeg.toFixed(1)}°`, cx + iceStallHalfW - 34, plotY + 20);
+    }
+
+    // --- Green L/D MAX Optimal Glide Diamond (α ≈ +4.5°) plotted directly on the lift curve ---
+    const ldAlphaDeg = 4.5;
+    const ldCl = evalRefPolarCl(ldAlphaDeg);
+    const ldX = cx + (ldAlphaDeg / 32) * (plotW * 0.47);
+    const ldY = cy - (ldCl / 2.4) * (plotH * 0.54);
+    const onLdSweetSpot = Math.abs(liveAlphaDeg - ldAlphaDeg) < 1.6 && !craft.aero.isStalled;
+
+    if (onLdSweetSpot) {
+      ctx.fillStyle = 'rgba(66, 255, 210, 0.22)';
+      ctx.beginPath();
+      ctx.arc(ldX, ldY, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#42ffd2';
+    ctx.fillStyle = onLdSweetSpot ? '#42ffd2' : 'rgba(66, 255, 210, 0.32)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(ldX, ldY - 5.2);
+    ctx.lineTo(ldX + 5.2, ldY);
+    ctx.lineTo(ldX, ldY + 5.2);
+    ctx.lineTo(ldX - 5.2, ldY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#42ffd2';
+    ctx.fillText('L/D', ldX - 24, ldY - 5);
+
+    // --- Cyan CLIMB Carrot (α ≈ +8.5°) plotted directly on the lift curve ---
+    const climbAlphaDeg = 8.5;
+    const climbCl = evalRefPolarCl(climbAlphaDeg);
+    const clbX = cx + (climbAlphaDeg / 32) * (plotW * 0.47);
+    const clbY = cy - (climbCl / 2.4) * (plotH * 0.54);
+    const onClimbSweetSpot = Math.abs(liveAlphaDeg - climbAlphaDeg) < 1.6 && !craft.aero.isStalled;
+
+    ctx.strokeStyle = '#00f5ff';
+    ctx.fillStyle = onClimbSweetSpot ? '#00f5ff' : 'rgba(0, 245, 255, 0.34)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(clbX, clbY - 5.8);
+    ctx.lineTo(clbX + 4.8, clbY + 3.4);
+    ctx.lineTo(clbX, clbY + 1.1);
+    ctx.lineTo(clbX - 4.8, clbY + 3.4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#7ef9ff';
+    ctx.fillText('CLB', clbX + 6, clbY - 2);
+
+    // --- Live Trim Vertical Rail (left edge of scope) ---
+    const railX = SCOPE_X + 8;
+    const railTop = plotY + 10;
+    const railH = plotH - 20;
+    const railMidY = railTop + railH * 0.5;
+
+    ctx.fillStyle = 'rgba(255, 209, 102, 0.14)';
+    ctx.fillRect(railX - 2, railTop, 4, railH);
+    ctx.fillStyle = 'rgba(0, 245, 255, 0.65)';
+    ctx.fillRect(railX - 5, railMidY - 0.5, 10, 1.5);
+
+    const trimY = railMidY - trimPitch * (railH * 0.46);
+    ctx.fillStyle = trimDir !== 0 ? '#ffe599' : '#ffd166';
+    const barMinY = Math.min(railMidY, trimY);
+    ctx.fillRect(railX - 2, barMinY, 4, Math.abs(trimY - railMidY));
+
+    ctx.beginPath();
+    ctx.moveTo(railX + 9, trimY);
+    ctx.lineTo(railX + 3, trimY - 3.8);
+    ctx.lineTo(railX + 3, trimY + 3.8);
+    ctx.closePath();
+    ctx.fill();
+
+    // --- Live Trim Tick along horizontal alpha axis + active trim guide line ---
+    const trimAlphaDeg = trimPitch * 12;
+    const trimAxisX = cx + (trimAlphaDeg / 32) * (plotW * 0.47);
+    if (trimDir !== 0) {
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(255, 209, 102, 0.42)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(railX + 9, trimY);
+      ctx.lineTo(trimAxisX, trimY);
+      ctx.lineTo(trimAxisX, cy);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.fillStyle = trimDir !== 0 ? '#ffe599' : '#ffd166';
+    ctx.beginPath();
+    ctx.moveTo(trimAxisX, cy - 2);
+    ctx.lineTo(trimAxisX - 4.8, cy - 8.5);
+    ctx.lineTo(trimAxisX + 4.8, cy - 8.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(trimAxisX - 0.75, cy - 2, 1.5, 6);
+
+    // --- Goman-Khrabrov Hysteresis Phosphor Loop ---
+    if (this.historyCount > 1) {
+      const startIdx = this.historyCount < MAX_HISTORY ? 0 : this.historyHead;
+
+      let prevIdx = startIdx;
+      for (let step = 1; step < this.historyCount; step++) {
+        const curIdx = (startIdx + step) % MAX_HISTORY;
+        const p0 = this.history[prevIdx];
+        const p1 = this.history[curIdx];
+        prevIdx = curIdx;
+
+        const ageFrac = step / this.historyCount;
+        const x0 = cx + (p0.alphaDeg / 32) * (plotW * 0.47);
+        const y0 = cy - (p0.cl / 2.4) * (plotH * 0.54);
+        const x1 = cx + (p1.alphaDeg / 32) * (plotW * 0.47);
+        const y1 = cy - (p1.cl / 2.4) * (plotH * 0.54);
+
+        const isAttached = p1.sepX > 0.65;
+        const isSoar = isAttached && p1.soar > 0.25;
+        const alphaCore = 0.14 + ageFrac * 0.86;
+
+        if (ageFrac > 0.45) {
+          ctx.strokeStyle = isSoar
+            ? `rgba(255, 209, 102, ${ageFrac * 0.24})`
+            : isAttached
+              ? `rgba(0, 245, 255, ${ageFrac * 0.24})`
+              : `rgba(255, 62, 165, ${ageFrac * 0.28})`;
+          ctx.lineWidth = 4.4 + ageFrac * 2.0;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = isSoar
+          ? `rgba(255, 209, 102, ${alphaCore})`
+          : isAttached
+            ? `rgba(0, 245, 255, ${alphaCore})`
+            : `rgba(255, 62, 165, ${alphaCore})`;
+        ctx.lineWidth = 1.4 + ageFrac * 1.7;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+      }
+
+      // Live electron beam dot + fine crosshair
+      const lastIdx = (this.historyHead - 1 + MAX_HISTORY) % MAX_HISTORY;
+      const last = this.history[lastIdx];
+      const lx = cx + (last.alphaDeg / 32) * (plotW * 0.47);
+      const ly = cy - (last.cl / 2.4) * (plotH * 0.54);
+      const beamColor = last.sepX > 0.65 ? '#00f5ff' : '#ff3ea5';
+
+      ctx.strokeStyle = last.sepX > 0.65 ? 'rgba(0, 245, 255, 0.55)' : 'rgba(255, 62, 165, 0.7)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 7.2, 0, Math.PI * 2);
+      ctx.moveTo(lx - 10.5, ly);
+      ctx.lineTo(lx - 5, ly);
+      ctx.moveTo(lx + 5, ly);
+      ctx.lineTo(lx + 10.5, ly);
+      ctx.moveTo(lx, ly - 10.5);
+      ctx.lineTo(lx, ly - 5);
+      ctx.moveTo(lx, ly + 5);
+      ctx.lineTo(lx, ly + 10.5);
+      ctx.stroke();
+
+      ctx.fillStyle = last.sepX > 0.65 ? (onLdSweetSpot ? '#8cffea' : '#ccfaff') : beamColor;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Bottom numeric telemetry strip inside scope
+    const aDeg = liveAlphaDeg.toFixed(1);
+    const trmPct = Math.round(trimPitch * 100);
+    const trmStr = `${trmPct >= 0 ? '+' : ''}${trmPct}%`;
+    ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = craft.aero.isStalled ? '#ff3ea5' : onLdSweetSpot ? '#42ffd2' : '#9eefff';
+    ctx.fillText(
+      `α:${aDeg}°  CL:${craft.aero.cl.toFixed(2)}  X:${Math.round(craft.aero.separationX * 100)}%`,
+      SCOPE_X + 9,
+      SCOPE_Y + SCOPE_H - 6
+    );
+    ctx.fillStyle = trimDir !== 0 ? '#ffe599' : '#ffd166';
+    ctx.textAlign = 'right';
+    ctx.fillText(`TRM:${trmStr}`, SCOPE_X + SCOPE_W - 9, SCOPE_Y + SCOPE_H - 6);
+    ctx.textAlign = 'left';
+  }
+
+  /**
+   * 1979 Vector Forward-Looking Terrain Elevation Profile strip + 4.0-Second Velocity-Projected
+   * Trajectory Vector showing immediately whether the current flight path clears the terrain crest ahead!
+   */
+  private drawForwardTerrainProfile(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    beatPhase: number
+  ): void {
+    const stripX = RADAR_STRIP_X;
+    const stripY = RADAR_STRIP_Y;
+    const stripW = RADAR_STRIP_W;
+    const stripH = RADAR_STRIP_H;
+
+    const headerH = 11;
+    const axisBandH = 10;
+    const topCeilY = stripY + headerH + 2;
+    const floorBottomY = stripY + stripH - axisBandH;
+    const datumY = topCeilY + 12;
+    const plotLeft = stripX + 12;
+    const plotSpanW = stripW - 18;
+
+    ctx.fillStyle = 'rgba(2, 8, 19, 0.88)';
+    ctx.fillRect(stripX, stripY, stripW, stripH);
+
+    ctx.fillStyle = 'rgba(0, 245, 255, 0.08)';
+    ctx.fillRect(stripX + 1, stripY + 1, stripW - 2, headerH);
+
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.36)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(stripX, stripY, stripW, stripH);
+
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.22)';
+    ctx.beginPath();
+    ctx.moveTo(stripX + 1, stripY + headerH + 0.5);
+    ctx.lineTo(stripX + stripW - 1, stripY + headerH + 0.5);
+    ctx.moveTo(plotLeft, floorBottomY + 0.5);
+    ctx.lineTo(plotLeft + plotSpanW, floorBottomY + 0.5);
+    ctx.stroke();
+
+    // Vertical range gridlines & crisp numeric range ticks (200..800m across 35..840m sweep)
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.13)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let t = 1; t <= 4; t++) {
+      const rangeM = t * 200;
+      const frac = clamp((rangeM - 35) / 805, 0, 1);
+      const tx = Math.round(plotLeft + frac * plotSpanW) + 0.5;
+      ctx.moveTo(tx, topCeilY);
+      ctx.lineTo(tx, floorBottomY + 2.5);
+    }
+    ctx.stroke();
+
+    ctx.font = 'bold 7.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = 'rgba(136, 234, 248, 0.78)';
+    ctx.textAlign = 'center';
+    for (let t = 1; t <= 4; t++) {
+      const rangeM = t * 200;
+      const frac = clamp((rangeM - 35) / 805, 0, 1);
+      const tx = plotLeft + frac * plotSpanW;
+      const label = t === 4 ? '800m' : `${rangeM}`;
+      ctx.fillText(label, t === 4 ? tx - 4 : tx, stripY + stripH - 2);
+    }
+    ctx.textAlign = 'left';
+
+    // Craft altitude datum line (0m relative elevation)
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.62)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(plotLeft, datumY);
+    ctx.lineTo(plotLeft + plotSpanW, datumY);
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp craft nose reference chevron on left edge of datum line
+    ctx.fillStyle = '#5cfaff';
+    ctx.beginPath();
+    ctx.moveTo(stripX + 10.5, datumY);
+    ctx.lineTo(stripX + 3, datumY - 3.4);
+    ctx.lineTo(stripX + 4.8, datumY);
+    ctx.lineTo(stripX + 3, datumY + 3.4);
+    ctx.closePath();
+    ctx.fill();
+
+    const profile = craft.aero.forwardTerrainProfile ?? EMPTY_PROFILE;
+    const hasProfile = profile.length >= 2;
+    const fallbackRel = -Math.max(0, craft.aero.agl ?? craft.pos.y);
+    const count = hasProfile ? profile.length : 16;
+
+    let minRel = Infinity;
+    let maxRel = -Infinity;
+    let maxAbs = 0;
+    let peakIdx = 0;
+    for (let i = 0; i < count; i++) {
+      const v = hasProfile ? (profile[i] ?? fallbackRel) : fallbackRel;
+      if (v < minRel) minRel = v;
+      if (v > maxRel) {
+        maxRel = v;
+        peakIdx = i;
+      }
+      const av = Math.abs(v);
+      if (av > maxAbs) maxAbs = av;
+    }
+    if (!Number.isFinite(minRel)) {
+      minRel = fallbackRel;
+      maxRel = fallbackRel;
+      maxAbs = Math.abs(fallbackRel);
+    }
+
+    const span = Math.max(90, maxAbs * 1.15);
+    const reliefSpan = Math.max(18, maxRel - minRel);
+    const scanPhase = (craft.pos.z * 0.018 + craft.pos.x * 0.012) % (Math.PI * 2);
+    const flatPlateau = maxRel - minRel < 14;
+    const invCountMinus1 = 1 / Math.max(1, count - 1);
+    const proximityWeight = clamp(1 - -maxRel / 140, 0.25, 0.85);
+    const upCap = Math.min(95, span * 0.65);
+
+    // 1. Fill mountain silhouette below profile
+    ctx.fillStyle = 'rgba(0, 238, 210, 0.26)';
+    ctx.beginPath();
+    ctx.moveTo(plotLeft, floorBottomY);
+    for (let i = 0; i < count; i++) {
+      const frac = i * invCountMinus1;
+      const raw = hasProfile ? (profile[i] ?? fallbackRel) : fallbackRel;
+      const relH = flatPlateau
+        ? raw +
+          Math.sin(frac * Math.PI * 2.6 + scanPhase) * 6.5 +
+          Math.cos(frac * Math.PI * 5.2 - scanPhase * 0.7) * 3.2
+        : raw;
+      const px = plotLeft + frac * plotSpanW;
+      const py = this.mapRadarElevToY(
+        relH,
+        datumY,
+        topCeilY,
+        floorBottomY,
+        span,
+        upCap,
+        maxRel,
+        reliefSpan,
+        proximityWeight
+      );
+      ctx.lineTo(px, py);
+    }
+    ctx.lineTo(plotLeft + plotSpanW, floorBottomY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 2a. Soft phosphor halo along ridge silhouette
+    ctx.strokeStyle = 'rgba(0, 245, 212, 0.3)';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const frac = i * invCountMinus1;
+      const raw = hasProfile ? (profile[i] ?? fallbackRel) : fallbackRel;
+      const relH = flatPlateau
+        ? raw +
+          Math.sin(frac * Math.PI * 2.6 + scanPhase) * 6.5 +
+          Math.cos(frac * Math.PI * 5.2 - scanPhase * 0.7) * 3.2
+        : raw;
+      const px = plotLeft + frac * plotSpanW;
+      const py = this.mapRadarElevToY(
+        relH,
+        datumY,
+        topCeilY,
+        floorBottomY,
+        span,
+        upCap,
+        maxRel,
+        reliefSpan,
+        proximityWeight
+      );
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // 2b. Primary high-contrast emerald-cyan vector ridge trace
+    ctx.strokeStyle = '#3effe4';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const frac = i * invCountMinus1;
+      const raw = hasProfile ? (profile[i] ?? fallbackRel) : fallbackRel;
+      const relH = flatPlateau
+        ? raw +
+          Math.sin(frac * Math.PI * 2.6 + scanPhase) * 6.5 +
+          Math.cos(frac * Math.PI * 5.2 - scanPhase * 0.7) * 3.2
+        : raw;
+      const px = plotLeft + frac * plotSpanW;
+      const py = this.mapRadarElevToY(
+        relH,
+        datumY,
+        topCeilY,
+        floorBottomY,
+        span,
+        upCap,
+        maxRel,
+        reliefSpan,
+        proximityWeight
+      );
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // 3. Highlight ridge peaks within 30m of craft altitude in gold & above nose in hot-magenta
+    const warnThreshY = this.mapRadarElevToY(
+      -30,
+      datumY,
+      topCeilY,
+      floorBottomY,
+      span,
+      upCap,
+      maxRel,
+      reliefSpan,
+      proximityWeight
+    );
+    const terrainWarnFlag = Boolean(craft.aero.terrainProximityWarn);
+    for (let i = 1; i < count; i++) {
+      const f0 = (i - 1) * invCountMinus1;
+      const f1 = i * invCountMinus1;
+      const r0 = hasProfile ? (profile[i - 1] ?? fallbackRel) : fallbackRel;
+      const r1 = hasProfile ? (profile[i] ?? fallbackRel) : fallbackRel;
+      const h0 = flatPlateau
+        ? r0 +
+          Math.sin(f0 * Math.PI * 2.6 + scanPhase) * 6.5 +
+          Math.cos(f0 * Math.PI * 5.2 - scanPhase * 0.7) * 3.2
+        : r0;
+      const h1 = flatPlateau
+        ? r1 +
+          Math.sin(f1 * Math.PI * 2.6 + scanPhase) * 6.5 +
+          Math.cos(f1 * Math.PI * 5.2 - scanPhase * 0.7) * 3.2
+        : r1;
+      if (h0 > -30 || h1 > -30) {
+        const x0 = plotLeft + f0 * plotSpanW;
+        const y0 = this.mapRadarElevToY(
+          h0,
+          datumY,
+          topCeilY,
+          floorBottomY,
+          span,
+          upCap,
+          maxRel,
+          reliefSpan,
+          proximityWeight
+        );
+        const x1 = plotLeft + f1 * plotSpanW;
+        const y1 = this.mapRadarElevToY(
+          h1,
+          datumY,
+          topCeilY,
+          floorBottomY,
+          span,
+          upCap,
+          maxRel,
+          reliefSpan,
+          proximityWeight
+        );
+        const aboveNose = h0 > 0 || h1 > 0 || terrainWarnFlag;
+
+        ctx.fillStyle = aboveNose
+          ? 'rgba(255, 62, 165, 0.36)'
+          : 'rgba(255, 209, 102, 0.3)';
+        ctx.beginPath();
+        ctx.moveTo(x0, Math.min(floorBottomY, warnThreshY));
+        ctx.lineTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x1, Math.min(floorBottomY, warnThreshY));
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = aboveNose ? '#ff3ea5' : '#ffd166';
+        ctx.lineWidth = aboveNose ? 2.2 : 1.9;
+        ctx.beginPath();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.stroke();
+      }
+    }
+
+    // 4. Peak-crest diamond pip
+    const peakFrac = peakIdx * invCountMinus1;
+    const peakX = plotLeft + peakFrac * plotSpanW;
+    const peakY = this.mapRadarElevToY(
+      maxRel,
+      datumY,
+      topCeilY,
+      floorBottomY,
+      span,
+      upCap,
+      maxRel,
+      reliefSpan,
+      proximityWeight
+    );
+    ctx.fillStyle = maxRel > 0 ? '#ff3ea5' : maxRel > -30 ? '#ffd166' : '#7ef9ff';
+    ctx.beginPath();
+    ctx.moveTo(peakX, peakY - 2.6);
+    ctx.lineTo(peakX + 2.6, peakY);
+    ctx.lineTo(peakX, peakY + 2.6);
+    ctx.lineTo(peakX - 2.6, peakY);
+    ctx.closePath();
+    ctx.fill();
+
+    // 5. NEW: 4.0-Second Velocity-Projected Trajectory Line (clears or impacts terrain crest!)
+    const vHoriz = Math.max(18, Math.hypot(craft.vel.x, craft.vel.z));
+    const vy = craft.vel.y;
+    const maxSampleDist = 840;
+    const projHoriz4s = Math.min(maxSampleDist, vHoriz * 4.0);
+    const tEnd = projHoriz4s / vHoriz;
+    let minPathClearance = Infinity;
+    let impactT = -1;
+    const trajSteps = 8;
+
+    for (let s = 1; s <= trajSteps; s++) {
+      const t = (tEnd * s) / trajSteps;
+      const distM = vHoriz * t;
+      const pathRelY = vy * t;
+      // Interpolate forwardTerrainProfile at distM (sample i is at (i+1)*35m)
+      const fIdx = clamp(distM / 35 - 1, 0, count - 1);
+      const i0 = Math.floor(fIdx);
+      const i1 = Math.min(count - 1, i0 + 1);
+      const fracI = fIdx - i0;
+      const t0 = hasProfile ? (profile[i0] ?? fallbackRel) : fallbackRel;
+      const t1 = hasProfile ? (profile[i1] ?? fallbackRel) : fallbackRel;
+      const terrainRelAtDist = t0 + (t1 - t0) * fracI;
+      const clr = pathRelY - terrainRelAtDist;
+      if (clr < minPathClearance) {
+        minPathClearance = clr;
+      }
+      if (impactT < 0 && clr < 10) {
+        impactT = t;
+      }
+    }
+
+    const pathConflict = impactT >= 0 || minPathClearance < 10;
+    const pathTight = !pathConflict && minPathClearance < 28;
+    const trajColor = pathConflict
+      ? beatPhase < 0.5
+        ? '#ff3ea5'
+        : '#ffd166'
+      : pathTight
+        ? '#ffd166'
+        : '#42ffd2';
+
+    const endDistFrac = clamp((projHoriz4s - 35) / 805, 0.08, 1);
+    const endX = plotLeft + endDistFrac * plotSpanW;
+    const endRelY = vy * tEnd;
+    const endY = this.mapRadarElevToY(
+      endRelY,
+      datumY,
+      topCeilY,
+      floorBottomY,
+      span,
+      upCap,
+      maxRel,
+      reliefSpan,
+      proximityWeight
+    );
+
+    ctx.save();
+    ctx.strokeStyle = trajColor;
+    ctx.lineWidth = pathConflict ? 2.1 : 1.75;
+    ctx.beginPath();
+    ctx.moveTo(plotLeft, datumY);
+    for (let s = 1; s <= trajSteps; s++) {
+      const t = (tEnd * s) / trajSteps;
+      const d = vHoriz * t;
+      const fx = clamp((d - 35) / 805, 0, 1);
+      const px = plotLeft + fx * plotSpanW;
+      const py = this.mapRadarElevToY(
+        vy * t,
+        datumY,
+        topCeilY,
+        floorBottomY,
+        span,
+        upCap,
+        maxRel,
+        reliefSpan,
+        proximityWeight
+      );
+      ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // 4s Trajectory Endpoint Pip (or X impact marker)
+    if (pathConflict) {
+      const impDist = clamp((vHoriz * Math.max(0.4, impactT) - 35) / 805, 0.05, 1);
+      const ix = plotLeft + impDist * plotSpanW;
+      const iy = this.mapRadarElevToY(
+        vy * Math.max(0.4, impactT),
+        datumY,
+        topCeilY,
+        floorBottomY,
+        span,
+        upCap,
+        maxRel,
+        reliefSpan,
+        proximityWeight
+      );
+      ctx.strokeStyle = '#ff3ea5';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(ix - 3.5, iy - 3.5);
+      ctx.lineTo(ix + 3.5, iy + 3.5);
+      ctx.moveTo(ix + 3.5, iy - 3.5);
+      ctx.lineTo(ix - 3.5, iy + 3.5);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = trajColor;
+      ctx.beginPath();
+      ctx.arc(endX, endY, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = 'bold 7px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText('4s', Math.min(plotLeft + plotSpanW - 12, endX + 3), Math.max(topCeilY + 7, endY - 2));
+    }
+    ctx.restore();
+
+    // Header micro-labels inside radar strip
+    ctx.font = 'bold 8.3px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#7ef9ff';
+    ctx.fillText('FWD TERRAIN • 4s PATH', stripX + 6, stripY + 9);
+
+    ctx.textAlign = 'right';
+    if (terrainWarnFlag || pathConflict) {
+      ctx.fillStyle = beatPhase < 0.5 ? '#ff3ea5' : '#ffd166';
+      ctx.fillText(pathConflict ? '4s PULL UP!' : 'TERRAIN PULL UP', stripX + stripW - 6, stripY + 9);
+    } else {
+      const domName = craft.aero.dominantBodyName;
+      if (domName && (craft.aero.gravityWellPull ?? 0) > 0.12) {
+        ctx.fillStyle = '#ffd166';
+        ctx.fillText(`WELL:${domName.toUpperCase().slice(0, 9)}`, stripX + stripW - 6, stripY + 9);
+      } else {
+        const minClr = Math.round(minPathClearance);
+        ctx.fillStyle = pathTight ? '#ffd166' : '#42ffd2';
+        ctx.fillText(`4s CLR ${minClr >= 0 ? '+' : ''}${minClr}M`, stripX + stripW - 6, stripY + 9);
+      }
+    }
+    ctx.textAlign = 'left';
+  }
+
+  /**
+   * MODE 2 (NAV RADAR): 360° Heading-Up Rotating Phosphor Doppler Lift, Landmark & Rival Scope
+   * (800M / 1600M rings) + Nearest Lift / Landmark Digital Vector Readout.
+   */
+  private drawDopplerNavRadar(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    tactical: CrtTacticalContext | null,
+    beatPhase: number
+  ): void {
+    const axes = bodyAxes(craft.quat);
+    const fLen = Math.hypot(axes.forward.x, axes.forward.z);
+    const hx = fLen > 1e-4 ? axes.forward.x / fLen : 0;
+    const hz = fLen > 1e-4 ? axes.forward.z / fLen : -1;
+    // Starboard right unit vector in XZ plane (clockwise 90° from forward looking down +Y)
+    const rxAxis = -hz;
+    const rzAxis = hx;
+    const hdgRad = Math.atan2(hx, -hz); // 0 = North (-Z), +PI/2 = East (+X)
+    const hdgDeg = ((hdgRad * 180) / Math.PI + 360) % 360;
+
+    // Header bar inside left pane
+    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#42ffd2';
+    ctx.fillText('DOPPLER LIFT & NAV', SCOPE_X + 8, SCOPE_Y + 13);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#9eefff';
+    ctx.fillText(`1600M  HDG ${formatBearing3(hdgDeg)}°`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
+    ctx.textAlign = 'left';
+
+    const cx = SCOPE_X + SCOPE_W * 0.5;
+    const cy = SCOPE_Y + 123;
+    const radarR = 96;
+    const maxRangeM = 1600;
+
+    // Deep radar dish fill
+    ctx.fillStyle = 'rgba(2, 12, 22, 0.9)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, radarR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotating phosphor Doppler sweep wedge
+    const sweepAng = (this.simTimeClock * 1.65) % (Math.PI * 2);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, radarR, 0, Math.PI * 2);
+    ctx.clip();
+
+    for (let s = 0; s < 5; s++) {
+      const a0 = sweepAng - s * 0.085;
+      const a1 = a0 - 0.085;
+      ctx.fillStyle = `rgba(66, 255, 210, ${(0.085 - s * 0.015).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radarR, a1, a0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(66, 255, 210, 0.58)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(sweepAng) * radarR, cy + Math.sin(sweepAng) * radarR);
+    ctx.stroke();
+
+    // Crosshairs & 800M / 1600M range rings
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - radarR, cy);
+    ctx.lineTo(cx + radarR, cy);
+    ctx.moveTo(cx, cy - radarR);
+    ctx.lineTo(cx, cy + radarR);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = 'rgba(66, 255, 210, 0.34)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, radarR * 0.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Range ring micro-labels
+    ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = 'rgba(130, 232, 240, 0.62)';
+    ctx.fillText('800', cx + 3, cy - radarR * 0.5 + 8);
+    ctx.fillText('1600', cx + 3, cy - radarR + 10);
+
+    // Track nearest lift & landmark & active target for bottom digital vector readout
+    let bestLiftUpdraft = 0;
+    let bestLiftDist = Infinity;
+    let bestLiftBrg = 0;
+
+    let bestArchDist = Infinity;
+    let bestArchBrg = 0;
+    let bestArchTag = 'ARCH';
+
+    let bestLmkDist = Infinity;
+    let bestLmkBrg = 0;
+    let bestLmkTag = 'LMK';
+
+    // 1. Plot Thermal & Volcano Updraft Plumes (pulsing emerald-green lift circles +m/s)
+    const thermals = tactical?.thermals;
+    const pulseWave = 0.5 + 0.5 * Math.sin(beatPhase * Math.PI * 2);
+    if (thermals) {
+      for (let i = 0; i < thermals.length; i++) {
+        const th = thermals[i];
+        const dx = th.x - craft.pos.x;
+        const dz = th.z - craft.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const brg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+
+        if (
+          dist < 1900 &&
+          (bestLiftDist === Infinity ||
+            th.peakUpdraft / Math.max(120, dist) > bestLiftUpdraft / Math.max(120, bestLiftDist))
+        ) {
+          bestLiftUpdraft = th.peakUpdraft;
+          bestLiftDist = dist;
+          bestLiftBrg = brg;
+        }
+
+        if (dist > maxRangeM + th.radius) continue;
+        const fwdD = dx * hx + dz * hz;
+        const rightD = dx * rxAxis + dz * rzAxis;
+        const px = cx + (rightD / maxRangeM) * radarR;
+        const py = cy - (fwdD / maxRangeM) * radarR;
+        const radPx = clamp((th.radius / maxRangeM) * radarR, 5.5, 16);
+
+        ctx.fillStyle = `rgba(66, 255, 210, ${(0.16 + pulseWave * 0.14).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(px, py, radPx * (0.92 + pulseWave * 0.18), 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#42ffd2';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(px, py, radPx, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = '#9dffea';
+        ctx.textAlign = 'center';
+        ctx.fillText(`+${Math.round(th.peakUpdraft)}`, px, py + 2.5);
+        ctx.textAlign = 'left';
+      }
+    }
+
+    // 2. Plot Monumental 3D Scenic Landmarks & Arches (crisp gold vector icons + short tags)
+    const landmarks = tactical?.landmarks;
+    if (landmarks) {
+      for (let i = 0; i < landmarks.length; i++) {
+        const lm = landmarks[i];
+        const dx = lm.pos.x - craft.pos.x;
+        const dz = lm.pos.z - craft.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const brg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+        const tag = landmarkShortTag(lm.kind);
+
+        if (tag === 'ARCH' && dist < bestArchDist) {
+          bestArchDist = dist;
+          bestArchBrg = brg;
+          bestArchTag = 'ARCH';
+        }
+        if (dist < bestLmkDist) {
+          bestLmkDist = dist;
+          bestLmkBrg = brg;
+          bestLmkTag = tag;
+        }
+
+        if (dist > maxRangeM) continue;
+        const fwdD = dx * hx + dz * hz;
+        const rightD = dx * rxAxis + dz * rzAxis;
+        const px = cx + (rightD / maxRangeM) * radarR;
+        const py = cy - (fwdD / maxRangeM) * radarR;
+
+        ctx.strokeStyle = '#ffd166';
+        ctx.fillStyle = '#ffd166';
+        ctx.lineWidth = 1.4;
+        if (tag === 'ARCH') {
+          ctx.beginPath();
+          ctx.arc(px, py + 1.5, 4.5, Math.PI, 0);
+          ctx.stroke();
+        } else if (tag === 'VENT') {
+          ctx.beginPath();
+          ctx.moveTo(px, py - 4.5);
+          ctx.lineTo(px + 4.2, py + 3.2);
+          ctx.lineTo(px - 4.2, py + 3.2);
+          ctx.closePath();
+          ctx.stroke();
+        } else if (tag === 'OBS') {
+          ctx.beginPath();
+          ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillRect(px - 1, py - 1, 2, 2);
+        } else {
+          ctx.strokeRect(px - 3.2, py - 3.2, 6.4, 6.4);
+        }
+
+        ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = '#ffe599';
+        ctx.fillText(tag, px + 5.5, py + 2.5);
+      }
+    }
+
+    // 3. Plot Active Calibration Gate / Waypoint (cyan chevron + dotted course-steering line)
+    let activeGateDist = Infinity;
+    let activeGateBrg = 0;
+    const rings = tactical?.rings;
+    if (rings) {
+      let activeRing: CalibrationRing | null = null;
+      for (let i = 0; i < rings.length; i++) {
+        if (!rings[i].passed) {
+          activeRing = rings[i];
+          break;
+        }
+      }
+      if (activeRing) {
+        const dx = activeRing.pos.x - craft.pos.x;
+        const dz = activeRing.pos.z - craft.pos.z;
+        const dist = Math.hypot(dx, dz);
+        activeGateDist = dist;
+        activeGateBrg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+
+        const fwdD = dx * hx + dz * hz;
+        const rightD = dx * rxAxis + dz * rzAxis;
+        let gx = (rightD / maxRangeM) * radarR;
+        let gy = -(fwdD / maxRangeM) * radarR;
+        const gRad = Math.hypot(gx, gy);
+        const clampedEdge = gRad > radarR - 7;
+        if (clampedEdge && gRad > 1e-4) {
+          const s = (radarR - 7) / gRad;
+          gx *= s;
+          gy *= s;
+        }
+        const px = cx + gx;
+        const py = cy + gy;
+
+        // Dotted course-steering line from center aircraft icon
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = 'rgba(0, 245, 255, 0.72)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.restore();
+
+        // Cyan waypoint chevron
+        const ang = Math.atan2(gy, gx);
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(ang + Math.PI * 0.5);
+        ctx.strokeStyle = '#00f5ff';
+        ctx.fillStyle = clampedEdge ? '#00f5ff' : 'rgba(0, 245, 255, 0.35)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(0, -5.5);
+        ctx.lineTo(4.8, 4.2);
+        ctx.lineTo(0, 1.8);
+        ctx.lineTo(-4.8, 4.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = '#8efaff';
+        ctx.fillText('WPT', px + 5, py - 4);
+      }
+    }
+
+    // 4. Plot Rival Craft (magenta diamond targets with velocity leader lines)
+    let nearestRivalDist = Infinity;
+    let nearestRivalBrg = 0;
+    const rivals = tactical?.rivals;
+    if (rivals) {
+      for (let i = 0; i < rivals.length; i++) {
+        const rv = rivals[i];
+        if (rv.decohered) continue;
+        const dx = rv.pos.x - craft.pos.x;
+        const dz = rv.pos.z - craft.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const brg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+        if (dist < nearestRivalDist) {
+          nearestRivalDist = dist;
+          nearestRivalBrg = brg;
+        }
+
+        const fwdD = dx * hx + dz * hz;
+        const rightD = dx * rxAxis + dz * rzAxis;
+        let gx = (rightD / maxRangeM) * radarR;
+        let gy = -(fwdD / maxRangeM) * radarR;
+        const gRad = Math.hypot(gx, gy);
+        if (gRad > radarR - 7 && gRad > 1e-4) {
+          const s = (radarR - 7) / gRad;
+          gx *= s;
+          gy *= s;
+        }
+        const px = cx + gx;
+        const py = cy + gy;
+
+        // Rival velocity leader line projected into heading-up scope
+        const vFwd = rv.vel.x * hx + rv.vel.z * hz;
+        const vRight = rv.vel.x * rxAxis + rv.vel.z * rzAxis;
+        const vMag = Math.hypot(vFwd, vRight);
+        if (vMag > 5) {
+          const leadLen = clamp(vMag / 8, 5, 16);
+          ctx.strokeStyle = 'rgba(255, 62, 165, 0.85)';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(px + (vRight / vMag) * leadLen, py - (vFwd / vMag) * leadLen);
+          ctx.stroke();
+        }
+
+        // Magenta diamond target
+        ctx.fillStyle = '#ff3ea5';
+        ctx.strokeStyle = '#ffd1ea';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(px, py - 4.6);
+        ctx.lineTo(px + 4.6, py);
+        ctx.lineTo(px, py + 4.6);
+        ctx.lineTo(px - 4.6, py);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore(); // End radar circle clip
+
+    // Crisp Outer Scope Ring + Rotating N / E / S / W Compass Rim Letters
+    ctx.strokeStyle = 'rgba(66, 255, 210, 0.64)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radarR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Lubber triangle at 12 o'clock (craft nose heading)
+    ctx.fillStyle = '#00f5ff';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - radarR - 1);
+    ctx.lineTo(cx - 4, cy - radarR - 7);
+    ctx.lineTo(cx + 4, cy - radarR - 7);
+    ctx.closePath();
+    ctx.fill();
+
+    // Rotating cardinal letters around the outer rim (heading-up!)
+    ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'center';
+    for (let cIdx = 0; cIdx < 4; cIdx++) {
+      const cardDeg = cIdx * 90;
+      const relRad = ((cardDeg - hdgDeg) * Math.PI) / 180;
+      const lx = cx + Math.sin(relRad) * (radarR + 8.5);
+      const ly = cy - Math.cos(relRad) * (radarR + 8.5) + 3;
+      const ch = cIdx === 0 ? 'N' : cIdx === 1 ? 'E' : cIdx === 2 ? 'S' : 'W';
+      ctx.fillStyle = cIdx === 0 ? '#ffd166' : 'rgba(158, 239, 255, 0.72)';
+      ctx.fillText(ch, lx, ly);
+    }
+    ctx.textAlign = 'left';
+
+    // Center Aircraft Vector Silhouette (heading up)
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 6.5);
+    ctx.lineTo(cx, cy + 5.5);
+    ctx.moveTo(cx - 6.5, cy + 0.5);
+    ctx.lineTo(cx + 6.5, cy + 0.5);
+    ctx.moveTo(cx - 3, cy + 4.8);
+    ctx.lineTo(cx + 3, cy + 4.8);
+    ctx.stroke();
+
+    // Bottom Digital Tactical Vector Readout Box
+    const boxX = SCOPE_X + 7;
+    const boxY = SCOPE_Y + 230;
+    const boxW = SCOPE_W - 14;
+    const boxH = 36;
+    ctx.fillStyle = 'rgba(2, 10, 22, 0.9)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = 'rgba(66, 255, 210, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
+
+    ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
+    if (bestLiftDist < Infinity) {
+      ctx.fillStyle = '#42ffd2';
+      ctx.fillText(
+        `NEAR LIFT: +${Math.round(bestLiftUpdraft)}M/S ${formatBearing3(bestLiftBrg)}° ${Math.round(bestLiftDist)}M`,
+        boxX + 6,
+        boxY + 13.5
+      );
+    } else {
+      const rdg = craft.aero.ridgeLift ?? 0;
+      ctx.fillStyle = rdg > 0.8 ? '#42ffd2' : 'rgba(130, 224, 245, 0.75)';
+      ctx.fillText(
+        rdg > 0.8
+          ? `RIDGE LIFT ACTIVE: +${rdg.toFixed(1)}M/S`
+          : 'NEAR LIFT: SCANNING RIDGE/SHEAR',
+        boxX + 6,
+        boxY + 13.5
+      );
+    }
+
+    const pickDist = bestArchDist < Infinity ? bestArchDist : bestLmkDist;
+    const pickBrg = bestArchDist < Infinity ? bestArchBrg : bestLmkBrg;
+    const pickTag = bestArchDist < Infinity ? bestArchTag : bestLmkTag;
+
+    ctx.font = 'bold 8.8px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#ffd166';
+    const lmkPart =
+      pickDist < Infinity
+        ? `${pickTag}: ${formatBearing3(pickBrg)}° ${Math.round(pickDist)}M`
+        : 'LMK: OPEN SKY';
+    ctx.fillText(lmkPart, boxX + 6, boxY + 28.5);
+
+    ctx.textAlign = 'right';
+    if (nearestRivalDist < Infinity) {
+      ctx.fillStyle = '#ff3ea5';
+      ctx.fillText(
+        `RVL: ${formatBearing3(nearestRivalBrg)}° ${Math.round(nearestRivalDist)}M`,
+        boxX + boxW - 6,
+        boxY + 28.5
+      );
+    } else if (activeGateDist < Infinity) {
+      ctx.fillStyle = '#00f5ff';
+      ctx.fillText(
+        `WPT: ${formatBearing3(activeGateBrg)}° ${Math.round(activeGateDist)}M`,
+        boxX + boxW - 6,
+        boxY + 28.5
+      );
+    } else {
+      ctx.fillStyle = 'rgba(158, 239, 255, 0.72)';
+      ctx.fillText('FREE NAV', boxX + boxW - 6, boxY + 28.5);
+    }
+    ctx.textAlign = 'left';
+  }
+
+  /**
+   * MODE 3 (ORBIT): Live Gravitational Potential & Oberth Periapsis Slingshot Planner
+   * - Dominant planetary gravity vector (g m/s²)
+   * - Orbiting moons/planetoids + dotted Oberth Periapsis Slingshot Corridor Ring
+   * - Optimal behind-velocity tangent heading + live Slingshot Alignment & Predicted ΔV Gain Meter
+   */
+  private drawOrbitGravPlanner(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    tactical: CrtTacticalContext | null,
+    beatPhase: number
+  ): void {
+    const axes = bodyAxes(craft.quat);
+    const fLen = Math.hypot(axes.forward.x, axes.forward.z);
+    const hx = fLen > 1e-4 ? axes.forward.x / fLen : 0;
+    const hz = fLen > 1e-4 ? axes.forward.z / fLen : -1;
+    const rxAxis = -hz;
+    const rzAxis = hx;
+
+    const localG = craft.aero.localG ?? 1.0;
+    const localGMs2 = localG * 9.80665;
+    const planetLabel = (tactical?.planetName ?? 'PLANET').toUpperCase().slice(0, 12);
+
+    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText('OBERTH GRAV PLANNER', SCOPE_X + 8, SCOPE_Y + 13);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffe599';
+    ctx.fillText(`${planetLabel} ${localGMs2.toFixed(1)}m/s²`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
+    ctx.textAlign = 'left';
+
+    const cx = SCOPE_X + SCOPE_W * 0.5;
+    const cy = SCOPE_Y + 110;
+    const scopeR = 82;
+
+    // Deep orbital scope well
+    ctx.fillStyle = 'rgba(8, 6, 18, 0.92)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, scopeR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Find nearest / dominant orbiting planetoid
+    const bodies = tactical?.orbitingBodies;
+    let domBody: OrbitingBodyRuntime | null = null;
+    let domDist = Infinity;
+    if (bodies && bodies.length > 0) {
+      for (let i = 0; i < bodies.length; i++) {
+        const b = bodies[i];
+        const d = Math.hypot(b.pos.x - craft.pos.x, b.pos.y - craft.pos.y, b.pos.z - craft.pos.z);
+        if (d < domDist) {
+          domDist = d;
+          domBody = b;
+        }
+      }
+    }
+
+    const scopeRangeM = domBody
+      ? clamp(Math.max(1200, (domDist + domBody.periapsisShellRadius) * 1.18), 1200, 3200)
+      : 1600;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, scopeR, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Concentric gravitational potential grid rings
+    ctx.strokeStyle = 'rgba(255, 209, 102, 0.14)';
+    ctx.lineWidth = 1;
+    for (const frac of [0.33, 0.66]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, scopeR * frac, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx - scopeR, cy);
+    ctx.lineTo(cx + scopeR, cy);
+    ctx.moveTo(cx, cy - scopeR);
+    ctx.lineTo(cx, cy + scopeR);
+    ctx.stroke();
+
+    // Range scale label
+    ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = 'rgba(255, 224, 148, 0.62)';
+    ctx.fillText(`${Math.round(scopeRangeM)}M`, cx + 3, cy - scopeR + 10);
+
+    let predDeltaV = 0;
+    let optTangentHdg = 0;
+    let hasTangentSolution = false;
+    let inCorridor = false;
+    let alignScore = 0;
+
+    if (bodies && bodies.length > 0) {
+      const craftSpeed = Math.max(25, Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z));
+      const pulse = 0.5 + 0.5 * Math.sin(beatPhase * Math.PI * 2);
+
+      for (let i = 0; i < bodies.length; i++) {
+        const b = bodies[i];
+        const dx = b.pos.x - craft.pos.x;
+        const dy = b.pos.y - craft.pos.y;
+        const dz = b.pos.z - craft.pos.z;
+        const dist3D = Math.hypot(dx, dy, dz);
+        const fwdD = dx * hx + dz * hz;
+        const rightD = dx * rxAxis + dz * rzAxis;
+        const bx = cx + (rightD / scopeRangeM) * scopeR;
+        const by = cy - (fwdD / scopeRangeM) * scopeR;
+
+        const bodyPx = clamp((b.radius / scopeRangeM) * scopeR, 5, 18);
+        const shellPx = clamp((b.periapsisShellRadius / scopeRangeM) * scopeR, bodyPx + 6, 40);
+
+        // Soft gravitational potential well glow
+        const wellGrad = ctx.createRadialGradient(bx, by, bodyPx * 0.5, bx, by, shellPx * 1.35);
+        wellGrad.addColorStop(0, 'rgba(255, 209, 102, 0.32)');
+        wellGrad.addColorStop(0.6, 'rgba(255, 209, 102, 0.12)');
+        wellGrad.addColorStop(1, 'rgba(255, 209, 102, 0)');
+        ctx.fillStyle = wellGrad;
+        ctx.beginPath();
+        ctx.arc(bx, by, shellPx * 1.35, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dotted Oberth Periapsis Slingshot Corridor Ring!
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle =
+          b === domBody
+            ? `rgba(255, 209, 102, ${(0.72 + pulse * 0.25).toFixed(2)})`
+            : 'rgba(255, 209, 102, 0.48)';
+        ctx.lineWidth = b === domBody ? 1.6 : 1.1;
+        ctx.beginPath();
+        ctx.arc(bx, by, shellPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
+        // Solid moon/planetoid sphere
+        ctx.fillStyle = b === domBody ? '#ffd166' : '#c8a85e';
+        ctx.beginPath();
+        ctx.arc(bx, by, bodyPx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff3c4';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // Orbital velocity vector arrow on moon
+        const bVelMag = Math.hypot(b.vel.x, b.vel.z);
+        if (bVelMag > 1) {
+          const vFwd = b.vel.x * hx + b.vel.z * hz;
+          const vRight = b.vel.x * rxAxis + b.vel.z * rzAxis;
+          const vLen2 = Math.max(1e-4, Math.hypot(vFwd, vRight));
+          const vx = (vRight / vLen2) * (shellPx + 9);
+          const vy = -(vFwd / vLen2) * (shellPx + 9);
+          ctx.strokeStyle = 'rgba(0, 245, 255, 0.72)';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(bx, by);
+          ctx.lineTo(bx + vx, by + vy);
+          ctx.stroke();
+        }
+
+        // Body name tag
+        ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = '#ffe599';
+        ctx.textAlign = 'center';
+        ctx.fillText(b.name.toUpperCase().slice(0, 10), bx, by - shellPx - 3);
+        ctx.textAlign = 'left';
+
+        // Compute optimal Oberth periapsis tangent aiming point for dominant body:
+        // Optimal gravity assist passes BEHIND the body's orbital velocity vector at r_target ≈ 0.5*(R + shellR)!
+        if (b === domBody) {
+          const targetR = b.radius + (b.periapsisShellRadius - b.radius) * 0.45;
+          inCorridor = dist3D > b.radius * 0.92 && dist3D <= b.periapsisShellRadius;
+
+          // Tangent offset vector in XZ pointing behind body orbital motion (or perpendicular if body slow)
+          let offX = 0;
+          let offZ = 0;
+          const xzDist = Math.max(1, Math.hypot(dx, dz));
+          if (bVelMag > 2) {
+            offX = (-b.vel.x / bVelMag) * targetR;
+            offZ = (-b.vel.z / bVelMag) * targetR;
+          } else {
+            offX = (-dz / xzDist) * targetR;
+            offZ = (dx / xzDist) * targetR;
+          }
+          const aimX = dx + offX;
+          const aimZ = dz + offZ;
+          optTangentHdg = ((Math.atan2(aimX, -aimZ) * 180) / Math.PI + 360) % 360;
+          hasTangentSolution = true;
+
+          // Draw optimal slingshot entry tangent line on scope
+          const aimFwd = aimX * hx + aimZ * hz;
+          const aimRight = aimX * rxAxis + aimZ * rzAxis;
+          const tx = cx + (aimRight / scopeRangeM) * scopeR;
+          const ty = cy - (aimFwd / scopeRangeM) * scopeR;
+
+          ctx.save();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = '#42ffd2';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(tx, ty);
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.fillStyle = '#42ffd2';
+          ctx.beginPath();
+          ctx.arc(tx, ty, 3, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Heading alignment to optimal tangent (0..1)
+          const aimLen = Math.max(1, Math.hypot(aimX, aimZ));
+          const cosAlign = (hx * aimX + hz * aimZ) / aimLen;
+          alignScore = clamp((cosAlign - 0.3) / 0.7, 0, 1);
+
+          // Real Oberth potential + gravity-assist ΔV estimate (m/s)
+          const eps = Math.max(1, b.softeningRadius, b.radius * 1.15);
+          const rEval = Math.min(dist3D, targetR);
+          const gWell = Math.min(
+            18,
+            (rEval * b.mu) / Math.pow(rEval * rEval + eps * eps, 1.5)
+          );
+          const deltaPhi = gWell * Math.max(b.radius, rEval);
+          const oberthDv = Math.sqrt(craftSpeed * craftSpeed + 2 * deltaPhi) - craftSpeed;
+          const assistBonus = bVelMag * 0.28;
+          predDeltaV = clamp(oberthDv + assistBonus, 4, 65);
+        }
+      }
+    } else {
+      // No orbiting moons in this encounter: show planetary gravitational field lines & horizon vector
+      ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = 'rgba(255, 224, 148, 0.84)';
+      ctx.textAlign = 'center';
+      ctx.fillText('UNIFORM PLANETARY WELL', cx, cy - 34);
+      ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
+      ctx.fillText(`g(h) = ${localGMs2.toFixed(2)} m/s²`, cx, cy + 44);
+      ctx.textAlign = 'left';
+    }
+
+    // Dominant Gravity Vector arrow from craft center (projected in body/heading frame)
+    const domDir = craft.aero.dominantBodyDir;
+    const gravPull = clamp(craft.aero.gravityWellPull ?? 0, 0, 1);
+    if (domDir && gravPull > 0.03) {
+      const gFwd = domDir.x * hx + domDir.z * hz;
+      const gRight = domDir.x * rxAxis + domDir.z * rzAxis;
+      const gLen = Math.hypot(gFwd, gRight);
+      if (gLen > 0.05) {
+        const lenPx = 14 + gravPull * 28;
+        const gx = cx + (gRight / gLen) * lenPx;
+        const gy = cy - (gFwd / gLen) * lenPx;
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(gx, gy);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore(); // End orbital scope clip
+
+    // Outer Gold Scope Ring
+    ctx.strokeStyle = 'rgba(255, 209, 102, 0.62)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, scopeR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Center craft icon
+    ctx.fillStyle = '#00f5ff';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 5.5);
+    ctx.lineTo(cx + 4.5, cy + 4.5);
+    ctx.lineTo(cx, cy + 2);
+    ctx.lineTo(cx - 4.5, cy + 4.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // --- Bottom Oberth Window, Pull % & Predicted ΔV Gain Readout Panel ---
+    const pX = SCOPE_X + 7;
+    const pY = SCOPE_Y + 199;
+    const pW = SCOPE_W - 14;
+    const pH = 67;
+
+    ctx.fillStyle = 'rgba(10, 8, 22, 0.92)';
+    ctx.fillRect(pX, pY, pW, pH);
+    ctx.strokeStyle = 'rgba(255, 209, 102, 0.42)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pX + 0.5, pY + 0.5, pW - 1, pH - 1);
+
+    const slingPulse = craft.aero.slingshotPulse ?? 0;
+    const statusLabel =
+      slingPulse > 0.2
+        ? 'OBERTH BOOST ACTIVE!'
+        : inCorridor
+          ? 'IN CORRIDOR — BURN!'
+          : domBody && alignScore > 0.72
+            ? 'TANGENT ALIGNED'
+            : domBody
+              ? 'APPROACH WELL'
+              : 'PLANETARY 1-BODY';
+    const statusColor =
+      slingPulse > 0.2 || inCorridor
+        ? '#ffd166'
+        : alignScore > 0.72
+          ? '#42ffd2'
+          : '#9eefff';
+
+    ctx.font = 'bold 8.8px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = statusColor;
+    ctx.fillText(`OBERTH: ${statusLabel}`, pX + 6, pY + 13);
+
+    // Predicted ΔV Gain readout on right
+    ctx.textAlign = 'right';
+    ctx.fillStyle = predDeltaV > 0 ? '#42ffd2' : 'rgba(158, 239, 255, 0.6)';
+    ctx.fillText(
+      predDeltaV > 0 ? `EST ΔV +${Math.round(predDeltaV)} m/s` : `g=${localGMs2.toFixed(1)} m/s²`,
+      pX + pW - 6,
+      pY + 13
+    );
+    ctx.textAlign = 'left';
+
+    // Pull % & Alignment Meter Bar
+    const pullPct = Math.round(gravPull * 100);
+    ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(`PULL ${pullPct}%`, pX + 6, pY + 30);
+
+    const barX = pX + 62;
+    const barY = pY + 23;
+    const barW = pW - 122;
+    const barH = 8;
+    ctx.fillStyle = 'rgba(255, 209, 102, 0.14)';
+    ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = inCorridor || slingPulse > 0.2 ? '#42ffd2' : '#ffd166';
+    ctx.fillRect(barX, barY, barW * clamp(Math.max(gravPull, alignScore * 0.65), 0, 1), barH);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#9eefff';
+    ctx.fillText(`ALN ${Math.round(alignScore * 100)}%`, pX + pW - 6, pY + 30);
+    ctx.textAlign = 'left';
+
+    // Optimal Tangent Heading & Dominant Moon Surface Clearance
+    ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
+    if (domBody && hasTangentSolution) {
+      const surfClr = Math.max(0, Math.round(domDist - domBody.radius));
+      ctx.fillStyle = '#42ffd2';
+      ctx.fillText(`OPT TANGENT HDG: ${formatBearing3(optTangentHdg)}°`, pX + 6, pY + 47);
+      ctx.fillStyle = '#ffe599';
+      ctx.textAlign = 'right';
+      ctx.fillText(`CLR ${surfClr}M`, pX + pW - 6, pY + 47);
+      ctx.textAlign = 'left';
+
+      ctx.font = '8.2px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
+      ctx.fillText(
+        `TARGET: ${domBody.name.toUpperCase()} • SKIM BEHIND ORBIT + SHIFT`,
+        pX + 6,
+        pY + 60
+      );
+    } else {
+      ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
+      ctx.fillText(
+        `ALT ${Math.round(craft.pos.y)}M • LOC-G ${localG.toFixed(2)}g`,
+        pX + 6,
+        pY + 48
+      );
+      ctx.font = '8px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = 'rgba(255, 224, 148, 0.72)';
+      ctx.fillText('VISIT CALYPSO / PELAGIA / SAHARA FOR MOONS', pX + 6, pY + 60);
+    }
+  }
+
+  private mapRadarElevToY(
+    relMeters: number,
+    datumY: number,
+    topCeilY: number,
+    floorBottomY: number,
+    span: number,
+    upCap: number,
+    maxRel: number,
+    reliefSpan: number,
+    proximityWeight: number
+  ): number {
+    if (relMeters >= 0) {
+      const upFrac = clamp(relMeters / upCap, 0, 1);
+      return datumY - upFrac * (datumY - topCeilY);
+    }
+    const globalFrac = clamp(-relMeters / span, 0, 1);
+    const localNorm = clamp((maxRel - relMeters) / (reliefSpan * 1.25), 0, 1);
+    const combinedDepth =
+      0.14 + (globalFrac * proximityWeight + localNorm * (1 - proximityWeight)) * 0.76;
+    return datumY + clamp(combinedDepth, 0.08, 0.94) * (floorBottomY - datumY);
+  }
+
+  private drawRightPanel(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    beatPhase: number,
+    tactical: CrtTacticalContext | null
+  ): void {
+    const x = RIGHT_X;
+    const y = RIGHT_Y;
+    const w = RIGHT_W;
+    const thr = clamp(craft.controls.throttle, 0, 1);
+    const isGliding = thr < 0.04;
+    const cruiseLatch = Boolean(tactical?.cruiseThrottleActive);
+    const flapLatch = Boolean(tactical?.flapLatchActive);
+
+    ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
+
+    if (craft.tier === 'velvet_saucer') {
+      ctx.fillStyle = '#ff3ea5';
+      ctx.fillText('8-SECTOR COANDĂ EQ', x + 9, y + 13);
+
+      const barW = 15;
+      const gap = 6;
+      const baseBottom = y + 92;
+      const maxBarH = 70;
+      const sigBoost = (craft.controls.signature ?? 0) > 0.25;
+
+      for (let i = 0; i < 8; i++) {
+        const val = clamp(craft.aero.coandaSectors[i] ?? 1, 0, 1);
+        const bx = x + 15 + i * (barW + gap);
+        const segments = Math.round(val * 10);
+        for (let s = 0; s < 10; s++) {
+          const sy = baseBottom - (s + 1) * 7.0;
+          if (s < segments) {
+            ctx.fillStyle =
+              val > 0.72
+                ? sigBoost || s >= 8
+                  ? '#ffd166'
+                  : '#00f5ff'
+                : '#ff3ea5';
+          } else {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.07)';
+          }
+          ctx.fillRect(bx, sy, barW, 5.0);
+        }
+        const peakY = baseBottom - clamp(this.eqPeaks[i], 0.05, 1) * maxBarH;
+        ctx.fillStyle = '#ffd166';
+        ctx.fillRect(bx, peakY - 2, barW, 2);
+      }
+
+      ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = craft.upgrades.counterRotatingRotor ? '#00f5ff' : '#ffd166';
+      ctx.fillText(
+        craft.upgrades.counterRotatingRotor ? 'ROTOR: COUNTER-SYNC' : 'ROTOR: GYRO PRECESS',
+        x + 9,
+        y + 104
+      );
+      ctx.fillStyle = '#ffd166';
+      ctx.textAlign = 'right';
+      ctx.fillText(`G ${(craft.aero.gLoad ?? 1).toFixed(1)}`, x + w - 9, y + 104);
+      ctx.textAlign = 'left';
+
+      if (isGliding) {
+        this.drawGlideBanner(ctx, x + 9, y + 109, w - 18, 15, beatPhase);
+      } else {
+        const sasAuth = clamp(craft.controls.sasAuthority ?? 0, 0, 1);
+        ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = '#9eefff';
+        ctx.fillText(cruiseLatch ? 'CRUISE LATCH' : `SAS ${Math.round(sasAuth * 100)}%`, x + 9, y + 121);
+        ctx.fillStyle = thr > 0.85 || cruiseLatch ? '#ffd166' : '#00f5ff';
+        ctx.textAlign = 'right';
+        ctx.fillText(`THR ${Math.round(thr * 100)}%`, x + w - 9, y + 121);
+        ctx.textAlign = 'left';
+      }
+    } else if (craft.tier === 'stardust') {
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('MHD PLASMA SHEATH', x + 9, y + 13);
+
+      const rx = x + w * 0.5;
+      const ry = y + 57;
+      const pulse = 1 + (1 - beatPhase) * 0.06;
+
+      ctx.strokeStyle = 'rgba(0, 245, 255, 0.14)';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 33, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 209, 102, 0.14)';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 21, 0, Math.PI * 2);
+      ctx.stroke();
+
+      const sepX = clamp(craft.aero.separationX, 0, 1);
+      ctx.strokeStyle = sepX > 0.62 ? '#00f5ff' : '#ff3ea5';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 33 * pulse, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * sepX);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(
+        rx,
+        ry,
+        21,
+        -Math.PI * 0.5,
+        -Math.PI * 0.5 + Math.PI * 2 * clamp(craft.aero.laminarFlowScore, 0, 1)
+      );
+      ctx.stroke();
+
+      const sig = clamp(craft.controls.signature ?? 0, 0, 1);
+      ctx.strokeStyle = sig > 0.15 ? '#ffd166' : 'rgba(0, 245, 255, 0.65)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 10 + sig * 5, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#c8f8ff';
+      ctx.font = 'bold 9px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${Math.round(sepX * 100)}%`, rx, ry + 3);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#ffd166';
+      ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText('IND-DRAG: -75% MHD', x + 9, y + 104);
+      ctx.textAlign = 'right';
+      ctx.fillText(`G:${(craft.aero.gLoad ?? 1).toFixed(1)}`, x + w - 9, y + 104);
+      ctx.textAlign = 'left';
+
+      if (isGliding) {
+        this.drawGlideBanner(ctx, x + 9, y + 109, w - 18, 15, beatPhase);
+      } else {
+        ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = '#9eefff';
+        ctx.fillText(
+          cruiseLatch ? 'CRUISE LATCH' : `WAKE Γ:${(craft.aero.wakeIntensity ?? 0).toFixed(0)}`,
+          x + 9,
+          y + 121
+        );
+        ctx.fillStyle = thr > 0.85 || cruiseLatch ? '#ffd166' : '#00f5ff';
+        ctx.textAlign = 'right';
+        ctx.fillText(`THR ${Math.round(thr * 100)}%`, x + w - 9, y + 121);
+        ctx.textAlign = 'left';
+      }
+    } else {
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('MK-I SOL-DRIFTER', x + 9, y + 13);
+      if (flapLatch || (craft.controls.signature ?? 0) > 0.35) {
+        ctx.font = 'bold 8px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = '#42ffd2';
+        ctx.textAlign = 'right';
+        ctx.fillText('FLAP ON', x + w - 8, y + 13);
+        ctx.textAlign = 'left';
+      }
+
+      const iasKt = Math.round(craft.aero.airspeed * 1.94384);
+      this.drawSegmentedBar(
+        ctx,
+        x + 9,
+        y + 28,
+        w - 18,
+        8.5,
+        clamp(iasKt / 300, 0, 1),
+        iasKt < 58 ? '#ff3ea5' : iasKt > 215 ? '#ffd166' : '#00f5ff',
+        `IAS ${iasKt} KT`,
+        `${(craft.aero.gLoad ?? 1).toFixed(1)}G`
+      );
+
+      this.drawSegmentedBar(
+        ctx,
+        x + 9,
+        y + 52,
+        w - 18,
+        8.5,
+        craft.aero.stallMargin,
+        craft.aero.stallMargin > 0.45 ? '#00f5ff' : '#ff3ea5',
+        `STALL MARGIN`,
+        `${Math.round(craft.aero.stallMargin * 100)}%`
+      );
+
+      const eRate = craft.aero.energyRate ?? 0;
+      this.drawBipolarBar(
+        ctx,
+        x + 9,
+        y + 76,
+        w - 18,
+        8.5,
+        clamp(eRate / 32, -1, 1),
+        eRate >= 2 ? '#ffd166' : eRate < -6 ? '#ff3ea5' : '#00f5ff',
+        `dE/dt`,
+        `${eRate >= 0 ? '+' : ''}${eRate.toFixed(0)} m/s`
+      );
+
+      // Dual GOV + SAS status strip
+      const govOn = craft.controls.governorActive ?? true;
+      const sasAuth = clamp(craft.controls.sasAuthority ?? 0, 0, 1);
+
+      ctx.fillStyle = govOn ? '#ffd166' : '#00f5ff';
+      ctx.fillRect(x + 9, y + 92, 7.5, 7.5);
+      ctx.fillStyle = '#dce8f8';
+      ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(govOn ? 'GOV: ON' : 'GOV: RAW', x + 20, y + 99);
+
+      ctx.fillStyle = sasAuth > 0.08 ? '#00f5ff' : 'rgba(0, 245, 255, 0.35)';
+      ctx.fillText('SAS', x + 100, y + 99);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fillRect(x + 124, y + 92, 62, 7.5);
+      ctx.fillStyle = sasAuth > 0.7 ? '#ffd166' : '#00f5ff';
+      ctx.fillRect(x + 124, y + 92, 62 * sasAuth, 7.5);
+
+      // Zero-Thrust Glide Indicator OR Cruise Latch OR Live Thrust Bar
+      if (isGliding) {
+        this.drawGlideBanner(ctx, x + 9, y + 107, w - 18, 16, beatPhase);
+      } else {
+        const thrPct = Math.round(thr * 100);
+        const thrColor = cruiseLatch ? '#42ffd2' : thr > 0.85 ? '#ffd166' : '#00f5ff';
+        ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = thrColor;
+        ctx.fillText(cruiseLatch ? `CRS ${thrPct}%` : `THR ${thrPct}%`, x + 9, y + 119);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+        ctx.fillRect(x + 68, y + 111, w - 77, 9);
+        ctx.fillStyle = thrColor;
+        ctx.fillRect(x + 68, y + 111, (w - 77) * thr, 9);
+      }
+    }
+
+    // --- Unified Planetary Altitude (ALT / AGL) & Gravity Telemetry Strip + 4 Phenomenon Status Pills ---
+    const altMeters = Math.max(0, Math.round(craft.pos.y));
+    const aglMeters = Math.max(0, Math.round(craft.aero.agl ?? craft.pos.y));
+    const localG = craft.aero.localG ?? 1.0;
+    const gndEff = craft.aero.groundEffectFactor ?? 0;
+    const ridgeLift = craft.aero.ridgeLift ?? 0;
+    const venturiBoost = craft.aero.venturiBoost ?? 0;
+    const slingshotPulse = craft.aero.slingshotPulse ?? 0;
+    const gravPull = craft.aero.gravityWellPull ?? 0;
+    const terrainWarn = Boolean(craft.aero.terrainProximityWarn);
+
+    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = terrainWarn
+      ? '#ff3ea5'
+      : gndEff > 0.25
+        ? '#ffd166'
+        : '#00f5ff';
+    ctx.fillText(`ALT ${altMeters} • AGL ${aglMeters}`, x + 8, RIGHT_DIV2_Y + 14);
+
+    ctx.fillStyle =
+      slingshotPulse > 0.2 || gravPull > 0.15 || Math.abs(localG - 1.0) > 0.08
+        ? '#ffd166'
+        : '#9eefff';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${localG.toFixed(2)}g`, x + w - 8, RIGHT_DIV2_Y + 14);
+    ctx.textAlign = 'left';
+
+    // 4 Glowing Micro-Status Pills: GND EFF | RIDGE | VENTURI | SLINGSHOT
+    const pillY = RIGHT_DIV2_Y + 23;
+    const pillH = 17;
+    this.drawMicroStatusPill(ctx, x + 7, pillY, 44, pillH, 'GND EFF', gndEff > 0.25, '#ffd166');
+    this.drawMicroStatusPill(ctx, x + 54, pillY, 38, pillH, 'RIDGE', ridgeLift > 0.8, '#00f5ff');
+    this.drawMicroStatusPill(ctx, x + 95, pillY, 45, pillH, 'VENTURI', venturiBoost > 1.0, '#00f5d4');
+    this.drawMicroStatusPill(
+      ctx,
+      x + 143,
+      pillY,
+      46,
+      pillH,
+      'SLINGSHOT',
+      slingshotPulse > 0.2 || gravPull > 0.32,
+      '#ffd166'
+    );
+
+    // Shared Flow & Specific Energy Footer (well inside panel border y = 296!)
+    ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = craft.aero.laminarFlowScore > 0.72 ? '#00f5ff' : '#ffd166';
+    ctx.fillText(`FLOW ${Math.round(craft.aero.laminarFlowScore * 100)}%`, x + 9, RIGHT_Y + RIGHT_H - 12);
+    ctx.fillStyle = '#ffd166';
+    ctx.textAlign = 'right';
+    ctx.fillText(`Es ${Math.round(craft.aero.specificEnergy)}m`, x + w - 9, RIGHT_Y + RIGHT_H - 12);
+    ctx.textAlign = 'left';
+  }
+
+  private drawGlideBanner(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    pw: number,
+    ph: number,
+    beatPhase: number
+  ): void {
+    const pulse = 0.5 + 0.5 * Math.cos(beatPhase * Math.PI * 2);
+    ctx.fillStyle = `rgba(0, 245, 255, ${(0.1 + pulse * 0.08).toFixed(2)})`;
+    ctx.fillRect(px, py, pw, ph);
+    ctx.strokeStyle = `rgba(0, 245, 255, ${(0.55 + pulse * 0.3).toFixed(2)})`;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+
+    ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#8efaff';
+    ctx.textAlign = 'center';
+    ctx.fillText('GLIDE (0% THRUST)', px + pw * 0.5, py + ph - 4.2);
+    ctx.textAlign = 'left';
+  }
+
+  private drawMicroStatusPill(
+    ctx: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    pw: number,
+    ph: number,
+    label: string,
+    active: boolean,
+    colorHex: string
+  ): void {
+    ctx.fillStyle = active
+      ? colorHex === '#ffd166'
+        ? 'rgba(255, 209, 102, 0.32)'
+        : colorHex === '#00f5d4'
+          ? 'rgba(0, 245, 212, 0.28)'
+          : 'rgba(0, 245, 255, 0.28)'
+      : 'rgba(5, 16, 32, 0.82)';
+    ctx.fillRect(px, py, pw, ph);
+
+    ctx.strokeStyle = active ? colorHex : 'rgba(0, 245, 255, 0.32)';
+    ctx.lineWidth = active ? 1.5 : 1.0;
+    ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+
+    if (active) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.fillRect(px + 2, py + 1.5, pw - 4, 1.5);
+    }
+
+    ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = active ? (colorHex === '#ffd166' ? '#fff3c4' : '#d8ffff') : 'rgba(176, 228, 255, 0.62)';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, px + pw * 0.5, py + 11.4);
+    ctx.textAlign = 'left';
+  }
+
+  /**
+   * Mini Slip (beta) + Body-Frame Ambient/Shear Wind Vector Arrow compass.
+   */
+  private drawSlipAndWindVector(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    beatPhase: number
+  ): void {
+    const cx = RIGHT_X + 38;
+    const cy = RIGHT_DIV1_Y + 32;
+    const r = 21;
+
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.38)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - r, cy);
+    ctx.lineTo(cx + r, cy);
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx, cy + r);
+    ctx.stroke();
+
+    // Nose marker at 12 o'clock
+    ctx.fillStyle = 'rgba(0, 245, 255, 0.78)';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r - 3.2);
+    ctx.lineTo(cx - 3, cy - r + 2);
+    ctx.lineTo(cx + 3, cy - r + 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Inline conjugate quaternion rotation: v_body = q^-1 * flowVel * q
+    const fv = craft.flowSample?.velocity;
+    let bx = 0;
+    let bz = 0;
+    let windSpeed = 0;
+    if (fv) {
+      const vx = fv.x;
+      const vy = fv.y;
+      const vz = fv.z;
+      windSpeed = Math.hypot(vx, vy, vz);
+      const qx = -craft.quat.x;
+      const qy = -craft.quat.y;
+      const qz = -craft.quat.z;
+      const qw = craft.quat.w;
+      const tx = 2 * (qy * vz - qz * vy);
+      const ty = 2 * (qz * vx - qx * vz);
+      const tz = 2 * (qx * vy - qy * vx);
+      bx = vx + qw * tx + (qy * tz - qz * ty);
+      bz = vz + qw * tz + (qx * ty - qy * tx);
+    }
+
+    const shearDeltaU = craft.flowSample?.shearDeltaU ?? 0;
+    const shearProx = craft.flowSample?.shearProximity ?? 0;
+
+    // Gold Wind / Shear Vector Arrow
+    const horizWind = Math.hypot(bx, bz);
+    if (horizWind > 0.4) {
+      const scale = clamp(horizWind / 28, 0.25, 1.0) * (r - 4);
+      const nx = bx / horizWind;
+      const ny = bz / horizWind;
+      const wx = cx + nx * scale;
+      const wy = cy + ny * scale;
+      const bright = shearProx > 0.25 || shearDeltaU > 6 ? 0.95 : 0.78;
+      ctx.strokeStyle = `rgba(255, 209, 102, ${bright})`;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(wx, wy);
+      ctx.stroke();
+
+      const ang = Math.atan2(wy - cy, wx - cx);
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.moveTo(wx, wy);
+      ctx.lineTo(wx - Math.cos(ang - 0.5) * 5.2, wy - Math.sin(ang - 0.5) * 5.2);
+      ctx.lineTo(wx - Math.cos(ang + 0.5) * 5.2, wy - Math.sin(ang + 0.5) * 5.2);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Cyan/Magenta Sideslip (beta) Vector Arrow
+    const beta = craft.aero.beta ?? 0;
+    const betaClamped = clamp(beta, -0.6, 0.6);
+    const slipLen = r - 3.5;
+    const sx = cx + Math.sin(betaClamped * 1.8) * slipLen;
+    const sy = cy - Math.cos(betaClamped * 1.8) * slipLen;
+    const slipHigh = Math.abs(beta) > 0.14;
+    ctx.strokeStyle = slipHigh ? '#ff3ea5' : '#00f5ff';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(sx, sy);
+    ctx.stroke();
+
+    ctx.fillStyle = slipHigh ? '#ff3ea5' : '#00f5ff';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Right-side Slip / Shear numeric telemetry
+    const tx = RIGHT_X + 74;
+    ctx.font = 'bold 8.8px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#00f5ff';
+    ctx.fillText('SLIP / SHEAR', tx, RIGHT_DIV1_Y + 13);
+
+    const betaDeg = (beta * 180) / Math.PI;
+    ctx.font = '9.8px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = slipHigh ? '#ff3ea5' : '#9eefff';
+    ctx.fillText(`β ${betaDeg >= 0 ? '+' : ''}${betaDeg.toFixed(1)}°`, tx, RIGHT_DIV1_Y + 26);
+
+    ctx.fillStyle = shearDeltaU > 4 ? '#ffd166' : '#9eefff';
+    ctx.fillText(`ΔU ${shearDeltaU.toFixed(0)}m/s`, tx, RIGHT_DIV1_Y + 39);
+
+    const thermal = craft.flowSample?.thermalUpdraft ?? 0;
+    const upwash = craft.flowSample?.wakeUpwash ?? 0;
+    const ridge = craft.aero.ridgeLift ?? 0;
+    if (thermal > 1.8 || upwash > 1.2 || ridge > 1.2) {
+      const pulseHex = beatPhase < 0.35 ? '#ffe599' : '#ffd166';
+      ctx.fillStyle = pulseHex;
+      const tag =
+        ridge >= thermal && ridge >= upwash
+          ? `RDG +${ridge.toFixed(0)}`
+          : thermal >= upwash
+            ? `THM +${thermal.toFixed(0)}`
+            : `UPW +${upwash.toFixed(0)}`;
+      ctx.fillText(tag, tx, RIGHT_DIV1_Y + 52);
+    } else {
+      ctx.fillStyle = 'rgba(158, 239, 255, 0.74)';
+      ctx.fillText(`WND ${windSpeed.toFixed(0)}m/s`, tx, RIGHT_DIV1_Y + 52);
+    }
+  }
+
+  private drawSegmentedBar(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    frac: number,
+    color: string,
+    leftLabel: string,
+    rightLabel: string
+  ): void {
+    const segs = 14;
+    const gap = 2;
+    const segW = (w - gap * (segs - 1)) / segs;
+    const lit = Math.round(clamp(frac, 0, 1) * segs);
+    for (let i = 0; i < segs; i++) {
+      ctx.fillStyle = i < lit ? color : 'rgba(255, 255, 255, 0.08)';
+      ctx.fillRect(x + i * (segW + gap), y, segW, h);
+    }
+    ctx.font = '9.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#dce8f8';
+    ctx.fillText(leftLabel, x, y - 3.5);
+    ctx.fillStyle = color;
+    ctx.textAlign = 'right';
+    ctx.fillText(rightLabel, x + w, y - 3.5);
+    ctx.textAlign = 'left';
+  }
+
+  private drawBipolarBar(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    signedFrac: number,
+    color: string,
+    leftLabel: string,
+    rightLabel: string
+  ): void {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.fillRect(x, y, w, h);
+    const mid = x + w * 0.5;
+    const span = clamp(signedFrac, -1, 1) * (w * 0.5);
+    ctx.fillStyle = color;
+    if (span >= 0) {
+      ctx.fillRect(mid, y, span, h);
+    } else {
+      ctx.fillRect(mid + span, y, -span, h);
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.fillRect(mid - 0.75, y - 1, 1.5, h + 2);
+
+    ctx.font = '9.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#dce8f8';
+    ctx.fillText(leftLabel, x, y - 3.5);
+    ctx.fillStyle = color;
+    ctx.textAlign = 'right';
+    ctx.fillText(rightLabel, x + w, y - 3.5);
+    ctx.textAlign = 'left';
+  }
+}
