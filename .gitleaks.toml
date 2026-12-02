@@ -1,0 +1,9 @@
+title = "LAMINAR public contribution checks"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "local-user-home"
+description = "Local account name embedded in an absolute home directory"
+regex = '''(?:/(?:Users|home)/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\)'''

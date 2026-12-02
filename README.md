@@ -67,3 +67,7 @@ Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY` (kept strictly server-s
 npm test       # Runs Vitest suite (physics + hyper-realism verification)
 npm run build  # TypeScript type-check + Vite production bundle
 ```
+
+## Contributing
+
+Bug reports, flight-model corrections, accessibility improvements, and documentation are welcome. The [contributor guide](CONTRIBUTING.md) explains how to propose changes and run the checks. The project code is available under the [MIT license](LICENSE).
