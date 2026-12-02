@@ -344,8 +344,9 @@ export class BladeElementAero implements AeroModel {
     // The SAS only moves the real control surfaces (limited authority) — every force below still
     // comes from the blade-element airflow, so stall, wake and dynamic soaring stay 100% physical.
     const sas = computeFlightLawAugmentation(this._lawAug, craft, alpha, 0.5 * rho * airspeed * airspeed);
-    const pitchCmd = clamp(craft.controls.pitch + sas.pitch, -1.25, 1.25);
-    const rollCmd = clamp(craft.controls.roll + sas.roll, -1.25, 1.25);
+    const crispMult = 1 + (craft._propulsion?.controlCrispness ?? 0);
+    const pitchCmd = clamp(craft.controls.pitch * crispMult + sas.pitch, -1.28, 1.28);
+    const rollCmd = clamp(craft.controls.roll * crispMult + sas.roll, -1.28, 1.28);
     const yawCmd = clamp(craft.controls.yaw + sas.yaw, -1.25, 1.25);
     // Elevator trim tab: ±1 trim ≈ ±5.4° of tail incidence (≈ 1/3 of full stick authority)
     const trimIncidence = clamp(craft.controls.trimPitch ?? 0, -1, 1) * TRIM_ELEVATOR_RAD;
@@ -587,12 +588,17 @@ export class BladeElementAero implements AeroModel {
       totalDrag += fFuseMag;
     }
 
-    // Ducted-fan axial thrust along -Z_body (literally 0 N when throttle === 0! Bleed-air anti-ice diverts 8% thrust)
+    // Ducted-fan axial thrust along -Z_body (literally 0 N when throttle === 0 and boost === 0! Bleed-air anti-ice diverts 8% thrust)
     const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
+    const prop = craft._propulsion;
+    const boostExtra = prop
+      ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
+      : 0;
+    const rhoThrustScale = 0.45 + 0.55 * (rho / 1.225);
     const thrust =
-      Math.max(0, craft.controls.throttle) *
+      (Math.max(0, craft.controls.throttle) + boostExtra) *
       this.maxThrust *
-      (0.45 + 0.55 * (rho / 1.225)) *
+      rhoThrustScale *
       bleedThrustScale;
     forceBody.z -= thrust;
 
@@ -690,12 +696,13 @@ export class CoandaRadialAero implements AeroModel {
     // Trim wheel biases the radial rim blowing & aerodynamic elevon balance; optional SAS/TRIM-HOLD augmentation
     const qBodyPre = 0.5 * rho * airspeed * airspeed;
     const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBodyPre);
+    const crispMultT2 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmd = clamp(
-      craft.controls.pitch + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
-      -1.3,
-      1.3
+      craft.controls.pitch * crispMultT2 + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      -1.32,
+      1.32
     );
-    const rollCmd = clamp(craft.controls.roll + lawAug.roll, -1.3, 1.3);
+    const rollCmd = clamp(craft.controls.roll * crispMultT2 + lawAug.roll, -1.32, 1.32);
     const slideCmd = craft.controls.yaw; // Q/E = holonomic lateral Coandă vectoring!
     const throttle = Math.max(0, craft.controls.throttle);
     const overblow = craft.controls.signature; // Space = Coandă Rim Overblow Burst!
@@ -718,11 +725,18 @@ export class CoandaRadialAero implements AeroModel {
     let torqueBody = vec3(0, 0, 0);
 
     // 1. Evaluate N = 8 radial Coandă rim jet sectors
-    // Strictly ZERO jet force when throttle === 0 and overblow === 0 (no phantom zero-throttle hover crutch!)
+    // Strictly ZERO jet force when throttle === 0, overblow === 0, and boost === 0 (no phantom hover crutch!)
+    const prop = craft._propulsion;
+    const boostExtra = prop
+      ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
+      : 0;
     const jetPower = clamp(throttle + overblow * 0.48, 0, 1.48);
     const rhoRotorScale = 0.55 + 0.45 * (rho / 1.225);
     const baseSectorJet =
       (jetPower * this.maxJetThrust * rhoRotorScale * bleedThrustScale) / this.numSectors;
+    if (boostExtra > 0) {
+      forceBody.z -= boostExtra * this.maxJetThrust * 0.62 * rhoRotorScale * bleedThrustScale;
+    }
     // Hover-to-forward-flight Coandă transition: vertical annular cushion smoothly sweeps into circulation + thrust
     const hoverTransition = 1 / (1 + (airspeed / 58) ** 2);
     const verticalCushionScale = 0.38 + 0.62 * hoverTransition;
@@ -1007,9 +1021,13 @@ export class PlasmaSheathAero implements AeroModel {
       forceBody = vAdd(vScale(lHat, liftMag), vScale(dHat, dragMag));
     }
 
-    // MHD vector thrust (literally 0 N when throttle === 0! Bleed-air anti-ice diverts 8% thrust)
+    // MHD vector thrust (literally 0 N when throttle === 0 and boost === 0! Bleed-air anti-ice diverts 8% thrust)
     const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
-    const thrust = Math.max(0, craft.controls.throttle) * this.maxThrust * bleedThrustScale;
+    const prop = craft._propulsion;
+    const boostExtra = prop
+      ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
+      : 0;
+    const thrust = (Math.max(0, craft.controls.throttle) + boostExtra) * this.maxThrust * bleedThrustScale;
     forceBody.z -= thrust;
     forceBody.x += craft.controls.yaw * (2800 + clamp(qBody, 0, 9000) * 0.35) - vRelBody.x * 55 * (1 - Math.abs(craft.controls.yaw));
 
@@ -1039,12 +1057,13 @@ export class PlasmaSheathAero implements AeroModel {
     const qCapped = clamp(qBody, 0, 12000);
     const authority = 1 + clamp(qCapped / 5000, 0.35, 1.5);
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.8, 0, 0.55);
+    const crispMultT3 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmdT3 = clamp(
-      craft.controls.pitch + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
-      -1.3,
-      1.3
+      craft.controls.pitch * crispMultT3 + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      -1.32,
+      1.32
     );
-    const rollCmdT3 = clamp(craft.controls.roll + lawAug.roll, -1.3, 1.3);
+    const rollCmdT3 = clamp(craft.controls.roll * crispMultT3 + lawAug.roll, -1.32, 1.32);
     const yawCmdT3 = clamp(craft.controls.yaw + lawAug.yaw, -1.3, 1.3);
     const torqueBody = vec3(
       pitchCmdT3 * 8200 * authority -

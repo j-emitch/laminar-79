@@ -1,6 +1,7 @@
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
 import type { AvionicsState } from './avionics';
+import type { PropulsionState, ThrottleDetentId } from './propulsion';
 import type { LightingTimePreset } from './shadowProbe';
 import type { AeroThermoState } from './thermodynamics';
 import type {
@@ -63,6 +64,9 @@ export interface RawKeyState {
   yawRight: boolean;
   throttleUp: boolean;
   throttleDown: boolean;
+  throttleCut?: boolean; // Instant idle cut (0% GLIDE) when in persistent throttle mode
+  throttleMode?: 'persistent' | 'momentary'; // Persistent holds lever setting on release; momentary preserves legacy spool-down
+  boost?: boolean; // Cohesive Laminar Afterburner Boost (Ctrl / Right-Click / Double-Tap Shift)
   signature: boolean; // Space: T1 Air-brake/Flap-snap | T2 Coanda Vector Burst | T3 Plasma-Sheath Sculpt
   resonanceLock: boolean; // F / J: Hold to Resonance Lock
   fireDisc: boolean; // K / Enter: Fire fluid-advected Harmonic Toroid Disc
@@ -78,7 +82,9 @@ export interface ControlState {
   pitch: number; // -1 (nose down) .. +1 (nose up)
   roll: number; // -1 (roll left) .. +1 (roll right)
   yaw: number; // -1 (yaw left / slide left) .. +1 (yaw right / slide right)
-  throttle: number; // 0 .. 1
+  throttle: number; // 0 .. 1 live spooled turbine power output
+  throttleLever?: number; // 0 .. 1 persistent cockpit throttle quadrant lever setting
+  boostRequested?: boolean; // Live boost button state
   signature: number; // 0 .. 1 smoothly ramped craft signature verb
   resonanceLock: boolean;
   firePressed: boolean;
@@ -104,6 +110,9 @@ export interface ControlState {
   _holdPitchRad?: number; // Latched pitch attitude for TRIM_HOLD (rad)
   _holdBankRad?: number; // Latched bank angle for TRIM_HOLD (rad)
   _holdEngaged?: boolean; // True when stick is neutral & TRIM_HOLD is actively holding attitude
+  _rawPitch?: number; // Linear pre-shaped pitch axis state (-1..+1)
+  _rawRoll?: number; // Linear pre-shaped roll axis state (-1..+1)
+  _rawYaw?: number; // Linear pre-shaped yaw axis state (-1..+1)
 }
 
 export interface CraftUpgrades {
@@ -247,6 +256,17 @@ export interface AircraftAeroTelemetry {
   // --- Solar cliff/arch occlusion & desert heat-haze telemetry (Item 5) ---
   directSunlight?: number; // 0..1 direct sunlight reaching cockpit (0 = cliff/arch shade, 1 = sunlit)
   heatShimmer?: number; // 0..1 convective desert heat-haze shimmer over sunlit floor
+  // --- Persistent Throttle, Cohesive Boost & Apex-Style Energy Chain telemetry (Item A) ---
+  throttleLever?: number; // 0..1 physical persistent throttle quadrant lever setting
+  throttleDetent?: ThrottleDetentId; // Active quadrant detent ('IDLE' | 'CRUISE' | 'MIL' | 'MAX')
+  boostCharge?: number; // 0..1 rechargeable laminar boost capacitor
+  boostLevel?: number; // 0..1 live ramped afterburner output
+  boostActive?: boolean; // True while afterburner boost is actively burning
+  boostOverheated?: boolean; // True during post-depletion cooldown lockout
+  whipCarvePulse?: number; // 0..1 decaying Apex Whip-Carve turn-exit snap-surge pulse
+  whipPrimed?: boolean; // True when high-G carve / signature verb has primed an Apex Whip window
+  momentumChain?: number; // 0..3 Flow Momentum chained skill level
+  boostHarvestRate?: number; // 0..1 normalized environmental/gravity capacitor recharge intensity
 }
 
 export interface AircraftState {
@@ -291,6 +311,7 @@ export interface AircraftState {
   _aeroelastic?: AeroelasticWingState; // Damped 2nd-order port/starboard wing bending & flutter state
   _aeroThermo?: AeroThermoState; // Persistent dewpoint vapor & ground-effect downwash state
   _avionics?: AvionicsState; // Persistent pitot-static lag & pitot-icing avionics state
+  _propulsion?: PropulsionState; // Persistent boost capacitor, Apex Whip-Carve & Flow Momentum state
   // Previous frame pose for smooth 120Hz -> monitor interpolation
   prevPos: Vec3;
   prevQuat: Quat;
@@ -404,6 +425,12 @@ export interface SimSignals {
   recentWaterSplash?: boolean; // Hydrodynamic water-skip splash event (distinct from rock scrape)
   icingFactor?: number; // 0..1 active alpine wing icing severity
   climateId?: WorldClimateId;
+  // --- Item A: Persistent Throttle, Boost & Apex Whip signals ---
+  playerBoostLevel?: number; // 0..1 live afterburner boost intensity
+  playerBoostCharge?: number; // 0..1 boost capacitor charge
+  playerMomentumChain?: number; // 0..3 active Flow Momentum chain
+  recentWhipCarve?: boolean; // One-tick edge when an Apex Whip-Carve snaps
+  recentThrottleDetent?: boolean; // One-tick edge when throttle lever crosses a quadrant detent
 }
 
 export interface EncounterRuntimeState {

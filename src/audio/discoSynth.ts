@@ -1229,22 +1229,31 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.windSheenPannerR?.pan, windPanR, now, 0.06);
     }
 
-    // (b) Authentic Subtle Twin-Harmonic Turbine Spool Whine (340–980 Hz, silky volume <= 0.045)
+    // (b) Authentic Subtle Twin-Harmonic Turbine Spool Whine + Afterburner Boost Surge (340–1320 Hz)
+    const safeBoostLevel =
+      typeof signals.playerBoostLevel === 'number' && Number.isFinite(signals.playerBoostLevel)
+        ? clamp(signals.playerBoostLevel, 0, 1)
+        : 0;
     if (this.turbineGain && this.turbineOsc1 && this.turbineOsc2 && this.turbineFilter) {
       const rawThr = clamp(this.playerThrottle, 0, 1);
       const spoolRate = rawThr > this.turbineSpool ? 0.11 : 0.065;
       this.turbineSpool = clamp(this.turbineSpool + (rawThr - this.turbineSpool) * spoolRate, 0, 1);
-      const f1 = 340 + this.turbineSpool * 315;
-      const f2 = 425 + this.turbineSpool * 555;
-      const lpFreq = 680 + this.turbineSpool * 1050;
+      const f1 = 340 + this.turbineSpool * 315 + safeBoostLevel * 185;
+      const f2 = 425 + this.turbineSpool * 555 + safeBoostLevel * 320;
+      const lpFreq = 680 + this.turbineSpool * 1050 + safeBoostLevel * 920;
       const turbVol =
-        rawThr > 0.03 || this.turbineSpool > 0.025
-          ? clamp(this.turbineSpool * 0.041, 0.0001, 0.044)
+        rawThr > 0.03 || this.turbineSpool > 0.025 || safeBoostLevel > 0.02
+          ? clamp(this.turbineSpool * 0.041 + safeBoostLevel * 0.048, 0.0001, 0.092)
           : 0.0001;
-      this.safeSetTarget(this.turbineOsc1.frequency, f1, now, 0.06);
-      this.safeSetTarget(this.turbineOsc2.frequency, f2, now, 0.06);
-      this.safeSetTarget(this.turbineFilter.frequency, lpFreq, now, 0.06);
-      this.safeSetTarget(this.turbineGain.gain, turbVol, now, rawThr > 0.03 ? 0.08 : 0.16);
+      this.safeSetTarget(this.turbineOsc1.frequency, f1, now, 0.05);
+      this.safeSetTarget(this.turbineOsc2.frequency, f2, now, 0.05);
+      this.safeSetTarget(this.turbineFilter.frequency, lpFreq, now, 0.05);
+      this.safeSetTarget(
+        this.turbineGain.gain,
+        turbVol,
+        now,
+        rawThr > 0.03 || safeBoostLevel > 0.02 ? 0.06 : 0.16
+      );
     }
 
     // (c) True Stereo Spatialized Thundering Waterfall Rush (tracks paired signals.waterfallPan/Forward + pilot head yaw!)
@@ -1340,6 +1349,9 @@ export class DiscoSynthAudio {
 
     if (signals.recentSlingshot) {
       this.triggerSlingshotThereminSweep(now);
+    }
+    if (signals.recentWhipCarve) {
+      this.triggerApexWhipSnap(now);
     }
     if (signals.recentWaterSplash && now - this.lastWaterSplashTime >= 0.18) {
       this.lastWaterSplashTime = now;
@@ -2064,6 +2076,51 @@ export class DiscoSynthAudio {
     };
     osc.start(time);
     osc.stop(time + 0.14);
+  }
+
+  private triggerApexWhipSnap(time: number): void {
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    if (!this.ctx || !cabinDest || !headsetDest || !Number.isFinite(time)) return;
+
+    // 1. Tactile afterburner ignition punch (cabinBus)
+    const punch = this.ctx.createOscillator();
+    const pg = this.ctx.createGain();
+    punch.type = 'sawtooth';
+    punch.frequency.setValueAtTime(165, time);
+    punch.frequency.exponentialRampToValueAtTime(62, time + 0.14);
+    pg.gain.setValueAtTime(0.001, time);
+    pg.gain.linearRampToValueAtTime(0.14, time + 0.015);
+    pg.gain.exponentialRampToValueAtTime(0.0008, time + 0.18);
+    punch.connect(pg);
+    pg.connect(cabinDest);
+    punch.onended = () => {
+      punch.disconnect();
+      pg.disconnect();
+    };
+    punch.start(time);
+    punch.stop(time + 0.2);
+
+    // 2. Crisp rising harmonic two-tone Apex Whip confirmation inside headset (headsetBus)
+    const freqs = [587.33, 880.0];
+    for (let i = 0; i < freqs.length; i++) {
+      const t = time + i * 0.045;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.14);
+      osc.connect(g);
+      g.connect(headsetDest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.16);
+    }
   }
 
   private triggerSlingshotThereminSweep(time: number): void {

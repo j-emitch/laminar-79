@@ -17,6 +17,13 @@ import {
   stepAvionics,
   type AvionicsStepInput,
 } from './avionics';
+import {
+  createPropulsionState,
+  resolveThrottleDetentIndex,
+  resolveThrottleDetentLabel,
+  stepPropulsionAndBoost,
+  type PropulsionInput,
+} from './propulsion';
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
@@ -125,8 +132,28 @@ export class FluidSimEngine {
   private recentTerrainScrape = false;
   private recentWaterSplash = false;
   private recentSlingshot = false;
+  private recentWhipCarve = false;
+  private recentThrottleDetent = false;
   private hitBurstPos: Vec3 | null = null;
   private wasPlayerStalled = false;
+  private readonly _propulsionInput: PropulsionInput = {
+    dt: 0,
+    tier: 'sol_drifter',
+    boostRequested: false,
+    throttleLever: 0,
+    signature: 0,
+    airspeed: 0,
+    gLoad: 1,
+    bankAbsRad: 0,
+    isStalled: false,
+    decohered: false,
+    laminarFlowScore: 0,
+    soarBoostPulse: 0,
+    groundEffectFactor: 0,
+    ridgeLift: 0,
+    inPeriapsisZone: false,
+    slingshotPulse: 0,
+  };
   private readonly _thermoInput: AeroThermoInput = {
     tier: 'sol_drifter',
     tempC: 15,
@@ -218,6 +245,8 @@ export class FluidSimEngine {
     this.recentTerrainScrape = false;
     this.recentWaterSplash = false;
     this.recentSlingshot = false;
+    this.recentWhipCarve = false;
+    this.recentThrottleDetent = false;
 
     this.terrain.reset(params.terrainConfig);
     this.landmarks.length = 0;
@@ -466,6 +495,16 @@ export class FluidSimEngine {
         needleJitterRad: initAvionics.needleJitterRad,
         directSunlight: solarInit.directSunlight,
         heatShimmer: solarInit.heatShimmer,
+        throttleLever: initControls.throttleLever ?? initControls.throttle,
+        throttleDetent: resolveThrottleDetentLabel(initControls.throttleLever ?? initControls.throttle),
+        boostCharge: 1,
+        boostLevel: 0,
+        boostActive: false,
+        boostOverheated: false,
+        whipCarvePulse: 0,
+        whipPrimed: false,
+        momentumChain: 0,
+        boostHarvestRate: 0,
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -501,6 +540,7 @@ export class FluidSimEngine {
       _aeroelastic: createAeroelasticWingState(),
       _aeroThermo: initThermo,
       _avionics: initAvionics,
+      _propulsion: createPropulsionState(initControls.throttle),
       prevPos: vClone(cfg.pos),
       prevQuat: qClone(quat),
     };
@@ -610,6 +650,7 @@ export class FluidSimEngine {
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
       _avionics: cloneAvionicsState(craft._avionics),
+      _propulsion: undefined,
     };
 
     let alpha = 0.01;
@@ -678,6 +719,18 @@ export class FluidSimEngine {
     craft.controls.trimPitch = clamp(trim, -1, 1);
     craft.controls.trimWheelAngle = craft.controls.trimPitch * 14.0;
     craft.controls.throttle = clamp(throttle, 0.0, 1.0);
+    craft.controls.throttleLever = craft.controls.throttle;
+    const trimDetentIdx = resolveThrottleDetentIndex(craft.controls.throttle);
+    const trimDetentLabel = resolveThrottleDetentLabel(craft.controls.throttle);
+    if (!craft._propulsion) {
+      craft._propulsion = createPropulsionState(craft.controls.throttle);
+    } else {
+      craft._propulsion._prevDetentIdx = trimDetentIdx;
+      craft._propulsion.detentLabel = trimDetentLabel;
+      craft._propulsion.detentCrossedThisTick = false;
+    }
+    craft.aero.throttleLever = craft.controls.throttle;
+    craft.aero.throttleDetent = trimDetentLabel;
     const airspeed = vLen(vSub(craft.vel, centerFlow.velocity));
     const qDyn = 0.5 * centerFlow.density * airspeed * airspeed;
     const qWing = Math.max(10, qDyn * craft.wingArea);
@@ -849,6 +902,7 @@ export class FluidSimEngine {
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
       _avionics: cloneAvionicsState(craft._avionics),
+      _propulsion: undefined,
     };
 
     const weight = Math.max(100, -gSample.accel.y * craft.mass);
@@ -929,6 +983,8 @@ export class FluidSimEngine {
     this.recentTerrainScrape = false;
     this.recentWaterSplash = false;
     this.recentSlingshot = false;
+    this.recentWhipCarve = false;
+    this.recentThrottleDetent = false;
     this.hitBurstPos = null;
 
     const beat = this.getBeatInfo();
@@ -988,6 +1044,40 @@ export class FluidSimEngine {
 
       if (craft.isPlayer && craft.controls.wingRockSalutePulse) {
         this.recentSalute = true;
+      }
+
+      // Step persistent throttle detent tracker, laminar afterburner Boost & Apex Whip-Carve energy chain (zero-GC!)
+      if (!craft._propulsion) {
+        craft._propulsion = createPropulsionState(craft.controls.throttleLever ?? craft.controls.throttle);
+      }
+      const pqx = craft.quat.x;
+      const pqy = craft.quat.y;
+      const pqz = craft.quat.z;
+      const pqw = craft.quat.w;
+      const pRightY = 2 * (pqx * pqy + pqw * pqz);
+      const pUpY = 1 - 2 * (pqx * pqx + pqz * pqz);
+      const pBankAbs = Math.abs(Math.atan2(-pRightY, pUpY));
+      const pIn = this._propulsionInput;
+      pIn.dt = dt;
+      pIn.tier = craft.tier;
+      pIn.boostRequested = Boolean(craft.controls.boostRequested);
+      pIn.throttleLever = craft.controls.throttleLever ?? craft.controls.throttle;
+      pIn.signature = craft.controls.signature;
+      pIn.airspeed = craft.aero.airspeed;
+      pIn.gLoad = craft.aero.gLoad;
+      pIn.bankAbsRad = pBankAbs;
+      pIn.isStalled = craft.aero.isStalled;
+      pIn.decohered = craft.decohered;
+      pIn.laminarFlowScore = craft.aero.laminarFlowScore;
+      pIn.soarBoostPulse = craft.aero.soarBoostPulse;
+      pIn.groundEffectFactor = craft.aero.groundEffectFactor ?? 0;
+      pIn.ridgeLift = centerFlow.ridgeLift ?? 0;
+      pIn.inPeriapsisZone = gSample.inPeriapsisSlingshotZone;
+      pIn.slingshotPulse = craft.aero.slingshotPulse ?? 0;
+      const prop = stepPropulsionAndBoost(craft._propulsion, pIn);
+      if (craft.isPlayer) {
+        if (prop.whipTriggeredThisTick) this.recentWhipCarve = true;
+        if (prop.detentCrossedThisTick) this.recentThrottleDetent = true;
       }
 
       // Compute real scientific aerodynamic forces & moments
@@ -1080,20 +1170,26 @@ export class FluidSimEngine {
         }
 
         // 2. True Oberth Periapsis Kinetic Power Bonus:
-        //    Thrusting (throttle > 0.55) prograde deep inside a gravity well compounds with local
+        //    Thrusting (throttle > 0.55 or active Boost) prograde deep inside a gravity well compounds with local
         //    potential depth ΔΦ: Δv_pot = sqrt(v^2 + 2ΔΦ) - v, delivering extra specific kinetic power!
         let oberthActive = false;
-        if (craft.controls.throttle > 0.55 && tangencyQuality > 0 && speedWorld > 25 && deltaPhi > 10) {
+        const effOberthThrottle = clamp(
+          craft.controls.throttle + (prop.boostLevel > 0.05 ? prop.boostLevel * 0.65 : 0),
+          0,
+          1.65
+        );
+        if (effOberthThrottle > 0.55 && tangencyQuality > 0 && speedWorld > 25 && deltaPhi > 10) {
           const preAxes = bodyAxes(craft.quat);
           const vHat = vScale(craft.vel, 1 / speedWorld);
           const progradeAlign = clamp(vDot(preAxes.forward, vHat), 0, 1);
           if (progradeAlign > 0.35) {
-            const thrustFrac = clamp((craft.controls.throttle - 0.55) / 0.45, 0, 1);
+            const thrustFrac = clamp((effOberthThrottle - 0.55) / 0.45, 0, 1.65);
             const nomThrust =
               craft.tier === 'stardust' ? 11800 : craft.tier === 'velvet_saucer' ? 17200 : 9200;
-            const aThrustNom = (craft.controls.throttle * nomThrust) / craft.mass;
+            const aThrustNom = (effOberthThrottle * nomThrust) / craft.mass;
             const oberthPotentialRatio =
               (Math.sqrt(speedWorld * speedWorld + 2 * deltaPhi) - speedWorld) / Math.max(25, speedWorld);
+            const boostOberthMult = 1 + prop.boostLevel * 0.48;
             const oberthAccel = clamp(
               aThrustNom *
                 oberthPotentialRatio *
@@ -1101,9 +1197,10 @@ export class FluidSimEngine {
                 tangencyQuality *
                 (0.55 + 0.45 * shellDepth) *
                 progradeAlign *
+                boostOberthMult *
                 5.2,
               0,
-              12.5
+              18.5
             );
             if (oberthAccel > 0.05) {
               craft.vel = vAddScaled(craft.vel, vHat, oberthAccel * speedHeadroom * dt);
@@ -1570,6 +1667,16 @@ export class FluidSimEngine {
         needleJitterRad: av.needleJitterRad,
         directSunlight: solarSample.directSunlight,
         heatShimmer: solarSample.heatShimmer,
+        throttleLever: craft.controls.throttleLever ?? craft.controls.throttle,
+        throttleDetent: prop.detentLabel,
+        boostCharge: prop.boostCharge,
+        boostLevel: prop.boostLevel,
+        boostActive: prop.boostActive,
+        boostOverheated: prop.boostOverheated,
+        whipCarvePulse: prop.whipCarvePulse,
+        whipPrimed: prop.whipWindowSec > 0.05,
+        momentumChain: prop.momentumChain,
+        boostHarvestRate: prop.harvestRate,
       };
     }
 
@@ -1789,6 +1896,11 @@ export class FluidSimEngine {
       waterfallForward,
       icingFactor: p?.aero.icingFactor ?? 0,
       climateId: p?.aero.climateId ?? this.climate.config.id,
+      playerBoostLevel: p?.aero.boostLevel ?? 0,
+      playerBoostCharge: p?.aero.boostCharge ?? 1,
+      playerMomentumChain: p?.aero.momentumChain ?? 0,
+      recentWhipCarve: this.recentWhipCarve,
+      recentThrottleDetent: this.recentThrottleDetent,
     };
   }
 }

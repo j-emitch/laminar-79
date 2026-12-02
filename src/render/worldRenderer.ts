@@ -3742,15 +3742,33 @@ export class WorldRenderer {
     this.camera.rotation.set(head.rotX, head.rotY, head.rotZ, 'YXZ');
 
     const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
-    const soarFovSurge =
-      clamp(player.aero.soarBoostPulse, 0, 1) * 3.8 + slingshotPulse * 4.4;
-    const targetFov = 84 + clamp((player.aero.airspeed - 50) / 110, 0, 1) * 11.5 + soarFovSurge;
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    const boostLevel = clamp(signals.playerBoostLevel ?? player.aero.boostLevel ?? 0, 0, 1);
+    const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
+    const soarFovSurge = Math.min(
+      11.5,
+      clamp(player.aero.soarBoostPulse, 0, 1) * 3.6 +
+        slingshotPulse * 4.4 +
+        boostLevel * 7.2 +
+        whipPulse * 4.8
+    );
+    const targetFov = clamp(
+      84 + clamp((player.aero.airspeed - 50) / 110, 0, 1) * 10.0 + soarFovSurge,
+      84,
+      104
+    );
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 7);
     this.camera.updateProjectionMatrix();
 
-    // Subtle bloom warmth pulse when harvesting disco shear or orbital slingshot energy
+    // Subtle bloom warmth pulse when harvesting disco shear, boosting, Apex-whipping, or slingshotting
     const targetBloom =
-      0.36 + Math.max(clamp(player.aero.soarBoostPulse, 0, 1), slingshotPulse) * 0.08;
+      0.36 +
+      Math.max(
+        clamp(player.aero.soarBoostPulse, 0, 1),
+        slingshotPulse,
+        boostLevel * 0.85,
+        whipPulse
+      ) *
+        0.095;
     this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, dt * 8);
     this.playerAnchor.updateMatrixWorld(true);
     this.camera.updateMatrixWorld();

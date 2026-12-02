@@ -255,7 +255,6 @@ class LaminarApp {
   private static readonly MIN_HEAD_PITCH_RAD = (-22 * Math.PI) / 180;
   private static readonly MAX_HEAD_PITCH_RAD = (45 * Math.PI) / 180;
   private static readonly HEAD_LOOK_SENSITIVITY = 0.0042;
-  private static readonly CRUISE_THROTTLE_TARGET = 0.68;
 
   private readonly sim = new FluidSimEngine(1979);
   private readonly jev = new JevCortexClient();
@@ -293,6 +292,12 @@ class LaminarApp {
   private pendingAntiIceToggle = false;
   private pendingCycleFlightLaw = false;
   private pendingTrimReset = false;
+  private pendingThrottleCut = false;
+  private rightMouseBoostHeld = false;
+  private shiftDoubleTapBoostHeld = false;
+  private lastShiftDownMs = 0;
+  private lastXDownMs = 0;
+  private lastLatchFoleyMs = -1000;
   private cruiseThrottleActive = false;
   private flapLatchActive = false;
   private biteTestRemaining = 0;
@@ -663,12 +668,16 @@ class LaminarApp {
 
     window.addEventListener('blur', () => {
       this.pressedCodes.clear();
+      this.rightMouseBoostHeld = false;
+      this.shiftDoubleTapBoostHeld = false;
       this.endFreeLookDrag();
     });
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.pressedCodes.clear();
+        this.rightMouseBoostHeld = false;
+        this.shiftDoubleTapBoostHeld = false;
         this.endFreeLookDrag();
       }
     });
@@ -787,12 +796,33 @@ class LaminarApp {
           );
         }
 
-        if (
-          e.code === 'ShiftLeft' ||
-          e.code === 'ShiftRight' ||
-          e.code === 'KeyX'
-        ) {
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
           this.cruiseThrottleActive = false;
+          if (!e.repeat) {
+            const nowMs = performance.now();
+            if (nowMs - this.lastShiftDownMs <= 320) {
+              this.shiftDoubleTapBoostHeld = true;
+            }
+            this.lastShiftDownMs = nowMs;
+          }
+        }
+
+        if (e.code === 'KeyX') {
+          this.cruiseThrottleActive = false;
+          if (!e.repeat) {
+            const nowMs = performance.now();
+            if (nowMs - this.lastXDownMs <= 320) {
+              this.pendingThrottleCut = true;
+              this.playCockpitFoley('latch');
+            }
+            this.lastXDownMs = nowMs;
+          }
+        }
+
+        if ((e.code === 'Backspace' || e.code === 'Digit0') && !e.repeat) {
+          this.cruiseThrottleActive = false;
+          this.pendingThrottleCut = true;
+          this.playCockpitFoley('latch');
         }
 
         if (e.code === 'Space' && !e.repeat && this.flapLatchActive) {
@@ -804,7 +834,26 @@ class LaminarApp {
           e.code === 'ArrowUp' ||
           e.code === 'ArrowDown' ||
           e.code === 'ArrowLeft' ||
-          e.code === 'ArrowRight'
+          e.code === 'ArrowRight' ||
+          (e.ctrlKey &&
+            !e.metaKey &&
+            (e.code === 'KeyW' ||
+              e.code === 'KeyA' ||
+              e.code === 'KeyS' ||
+              e.code === 'KeyD' ||
+              e.code === 'KeyQ' ||
+              e.code === 'KeyE' ||
+              e.code === 'KeyX' ||
+              e.code === 'KeyF' ||
+              e.code === 'KeyG' ||
+              e.code === 'KeyT' ||
+              e.code === 'KeyN' ||
+              e.code === 'KeyJ' ||
+              e.code === 'KeyK' ||
+              e.code === 'Equal' ||
+              e.code === 'Minus' ||
+              e.code === 'Digit0' ||
+              e.code === 'Backspace'))
         ) {
           e.preventDefault();
         }
@@ -815,6 +864,13 @@ class LaminarApp {
       true
     );
 
+    // Right-click on viewport engages Cohesive Laminar Boost (Apex-ergonomic mouse boost!)
+    this.viewportEl.addEventListener('contextmenu', (e: MouseEvent) => {
+      if (!this.paused && !this.dialog.open) {
+        e.preventDefault();
+      }
+    });
+
     // Interactive 3D Cockpit Raycast Click/Hover + Smooth Bubble-Canopy Free-Look Drag (±75° yaw, -22°..+45° pitch)
     this.viewportEl.addEventListener('pointerdown', (e: PointerEvent) => {
       if (document.activeElement instanceof HTMLElement) {
@@ -822,6 +878,11 @@ class LaminarApp {
       }
       this.audio.unlock();
       if (this.paused || this.dialog.open) return;
+      if (e.pointerType === 'mouse' && e.button === 2) {
+        e.preventDefault();
+        this.rightMouseBoostHeld = true;
+        return;
+      }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
       this.activeLookPointerId = e.pointerId;
@@ -911,6 +972,10 @@ class LaminarApp {
     });
 
     window.addEventListener('pointerup', (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button === 2) {
+        this.rightMouseBoostHeld = false;
+        return;
+      }
       if (this.activeLookPointerId !== e.pointerId) return;
 
       const maxClickDist = this.pointerDownHotspotId ? 12 : 6;
@@ -933,6 +998,7 @@ class LaminarApp {
     });
 
     this.viewportEl.addEventListener('pointercancel', (e: PointerEvent) => {
+      this.rightMouseBoostHeld = false;
       this.endFreeLookDrag(e.pointerId);
     });
 
@@ -973,6 +1039,9 @@ class LaminarApp {
 
     window.addEventListener('keyup', (e) => {
       this.pressedCodes.delete(e.code);
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+        this.shiftDoubleTapBoostHeld = false;
+      }
     });
 
     this.openHangarBtn.addEventListener('click', () => {
@@ -1086,6 +1155,11 @@ class LaminarApp {
     this.paused = true;
     this.setKneeboardOpen(false);
     this.pressedCodes.clear();
+    this.rightMouseBoostHeld = false;
+    this.shiftDoubleTapBoostHeld = false;
+    this.pendingThrottleCut = false;
+    this.lastShiftDownMs = 0;
+    this.lastXDownMs = 0;
     this.endFreeLookDrag();
     this.clearHoverState();
     this.audio.setPaused(true);
@@ -1115,6 +1189,11 @@ class LaminarApp {
     this.lastSlingshotRadioTime = -10;
     this.lastTerrainRadioTime = -10;
     this.cruiseThrottleActive = false;
+    this.rightMouseBoostHeld = false;
+    this.shiftDoubleTapBoostHeld = false;
+    this.pendingThrottleCut = false;
+    this.lastShiftDownMs = 0;
+    this.lastXDownMs = 0;
     this.flapLatchActive = false;
     this.biteTestRemaining = 0;
     this.wheelTrimTimer = 0;
@@ -1211,16 +1290,19 @@ class LaminarApp {
     const pitchUp = this.invertPitch ? wDown : sDown;
     const pitchDown = this.invertPitch ? sDown : wDown;
 
-    const shiftHeld = c.has('ShiftLeft') || c.has('ShiftRight');
-    const cutHeld = c.has('KeyX');
+    const shiftHeld =
+      c.has('ShiftLeft') || c.has('ShiftRight') || c.has('Equal') || c.has('NumpadAdd');
+    const cutHeld = c.has('KeyX') || c.has('Minus') || c.has('NumpadSubtract');
     if (shiftHeld || cutHeld) {
       this.cruiseThrottleActive = false;
     }
 
-    const player = this.sim.getPlayer();
-    const cruiseNeedsUp =
-      this.cruiseThrottleActive &&
-      (player?.controls.throttle ?? 0) < LaminarApp.CRUISE_THROTTLE_TARGET;
+    const boostHeld =
+      c.has('ControlLeft') ||
+      c.has('ControlRight') ||
+      c.has('KeyN') ||
+      this.rightMouseBoostHeld ||
+      this.shiftDoubleTapBoostHeld;
 
     const wheelTrimUp = this.wheelTrimTimer > 0 && this.wheelTrimDir > 0;
     const wheelTrimDown = this.wheelTrimTimer > 0 && this.wheelTrimDir < 0;
@@ -1232,8 +1314,11 @@ class LaminarApp {
       rollRight: c.has('KeyD') || c.has('ArrowRight'),
       yawLeft: c.has('KeyQ'),
       yawRight: c.has('KeyE'),
-      throttleUp: shiftHeld || cruiseNeedsUp,
+      throttleUp: shiftHeld,
       throttleDown: cutHeld,
+      throttleCut: this.pendingThrottleCut,
+      throttleMode: 'persistent',
+      boost: boostHeld,
       signature: c.has('Space') || this.flapLatchActive,
       resonanceLock: c.has('KeyF') || c.has('KeyJ'),
       fireDisc: c.has('KeyK') || c.has('Enter'),
@@ -1248,6 +1333,7 @@ class LaminarApp {
     this.pendingAntiIceToggle = false;
     this.pendingCycleFlightLaw = false;
     this.pendingTrimReset = false;
+    this.pendingThrottleCut = false;
     return raw;
   }
 
@@ -1304,6 +1390,8 @@ class LaminarApp {
       let latchedTerrainScrape = false;
       let latchedWaterSplash = false;
       let latchedSlingshot = false;
+      let latchedWhipCarve = false;
+      let latchedThrottleDetent = false;
       let latchedSlingshotPulse = 0;
       let latchedWaterfallProx = 0;
       let latchedRainOnGlass = 0;
@@ -1348,6 +1436,8 @@ class LaminarApp {
         latchedTerrainScrape = latchedTerrainScrape || Boolean(stepSig.recentTerrainScrape);
         latchedWaterSplash = latchedWaterSplash || Boolean(stepSig.recentWaterSplash);
         latchedSlingshot = latchedSlingshot || Boolean(stepSig.recentSlingshot);
+        latchedWhipCarve = latchedWhipCarve || Boolean(stepSig.recentWhipCarve);
+        latchedThrottleDetent = latchedThrottleDetent || Boolean(stepSig.recentThrottleDetent);
         latchedSlingshotPulse = Math.max(
           latchedSlingshotPulse,
           stepSig.playerSlingshotPulse ?? 0
@@ -1369,6 +1459,8 @@ class LaminarApp {
           recentTerrainScrape: latchedTerrainScrape,
           recentWaterSplash: latchedWaterSplash,
           recentSlingshot: latchedSlingshot,
+          recentWhipCarve: latchedWhipCarve,
+          recentThrottleDetent: latchedThrottleDetent,
           playerSlingshotPulse: latchedSlingshotPulse,
           waterfallProximity: Math.max(stepSig.waterfallProximity ?? 0, latchedWaterfallProx),
           rainOnGlass: Math.max(stepSig.rainOnGlass ?? 0, latchedRainOnGlass),
@@ -1421,8 +1513,13 @@ class LaminarApp {
 
     const player = this.sim.getPlayer();
     if (player) {
-      // Keep T1 front flap/airbrake paddle hotspot synced to live sliding throttle handle position
-      const thr = clamp(player.controls.throttle, 0, 1);
+      // Keep T1 front flap/airbrake paddle hotspot synced to live persistent throttle + boost handle position
+      const thr = clamp(
+        (player.controls.throttleLever ?? player.controls.throttle) +
+          (player.aero.boostLevel ?? 0) * 0.14,
+        0,
+        1.14
+      );
       const handleZ = -0.365 - thr * 0.175;
       this.t1FlapHotspot.center.set(-0.326, -0.244, handleZ - 0.032);
 
@@ -1826,17 +1923,23 @@ class LaminarApp {
           false
         );
         break;
-      case 'throttle':
-        this.cruiseThrottleActive = !this.cruiseThrottleActive;
+      case 'throttle': {
+        const curLever = player?.controls.throttleLever ?? player?.controls.throttle ?? 0;
+        const nextLever = curLever < 0.45 ? 0.65 : curLever < 0.8 ? 0.85 : 0.0;
+        if (player) {
+          player.controls.throttleLever = nextLever;
+        }
+        this.cruiseThrottleActive = nextLever > 0.05;
         this.playCockpitFoley('latch');
+        const detentName =
+          nextLever === 0 ? 'IDLE GLIDE (0%)' : nextLever < 0.8 ? 'CRUISE DETENT (65%)' : 'MIL POWER (85%)';
         this.transmitRadioBark(
-          this.cruiseThrottleActive
-            ? 'THROTTLE QUADRANT // HANDS-FREE CRUISE LATCH ENGAGED (68% THRUST — SHIFT TO OVERRIDE)'
-            : 'THROTTLE QUADRANT // CRUISE LATCH RELEASED — SILENT LAMINAR GLIDE',
+          `THROTTLE QUADRANT // LOCKED AT ${detentName} — [SHIFT/X] ADJUSTS & HOLDS • [CTRL/RMB] BOOST`,
           3.2,
           false
         );
         break;
+      }
       case 'flap': {
         this.flapLatchActive = !this.flapLatchActive;
         // Immediate tactile toggle detent; DiscoSynthAudio.update() fires the synchronized cabinBus
@@ -2009,10 +2112,9 @@ class LaminarApp {
           break;
         }
         case 'throttle': {
-          const thrPct = Math.round((player?.controls.throttle ?? 0) * 100);
-          text = this.cruiseThrottleActive
-            ? `COCKPIT // [THROTTLE ${thrPct}% CRUISE] CLICK: RELEASE TO SILENT GLIDE`
-            : `COCKPIT // [THROTTLE ${thrPct}%] CLICK: ENGAGE HANDS-FREE 68% CRUISE LATCH`;
+          const leverPct = Math.round((player?.controls.throttleLever ?? player?.controls.throttle ?? 0) * 100);
+          const detent = player?.aero.throttleDetent ?? 'CRUISE';
+          text = `COCKPIT // [THROTTLE ${leverPct}% ${detent}] CLICK: CYCLE DETENT • [SHIFT/X] HOLD POWER • [CTRL/RMB] BOOST`;
           break;
         }
         case 'flap': {
@@ -2101,6 +2203,11 @@ class LaminarApp {
    */
   private playCockpitFoley(kind: 'crt' | 'cwp_chime' | 'latch' | 'trim_up' | 'trim_down'): void {
     if (this.audio.isMuted() || this.paused) return;
+    if (kind === 'latch') {
+      const nowMs = performance.now();
+      if (nowMs - this.lastLatchFoleyMs < 75) return;
+      this.lastLatchFoleyMs = nowMs;
+    }
     try {
       const AudioCtx =
         window.AudioContext ||
@@ -2253,6 +2360,10 @@ class LaminarApp {
       player.aero.venturiBoost ??
       player.flowSample.venturiBoost ??
       0;
+
+    if (this.lastSignals.recentThrottleDetent) {
+      this.playCockpitFoley('latch');
+    }
 
     this.audio.setPlayerThrottle(player.controls.throttle ?? 0);
     this.audio.update(this.lastSignals, ctx);
@@ -2702,7 +2813,8 @@ class LaminarApp {
           <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>T1: Rudder Yaw • <strong>T2 Velvet Saucer: Holonomic Coandă Lateral Slide!</strong> • T3: MHD Slip</td></tr>
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -22°..+45° pitch to inspect clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
-          <tr><td><kbd>Shift</kbd> / <kbd>X</kbd></td><td>Smooth Sliding Throttle Quadrant Up / Down (Hold <kbd>Shift</kbd> = Turbine Thrust, Release = Silent Laminar Glide; or <strong>Click 3D Throttle</strong> for 68% Cruise Latch)</td></tr>
+          <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
+          <tr><td><kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd> / <kbd>N</kbd></td><td><strong>Laminar Afterburner BOOST &amp; Apex Whip-Carve</strong> — high-impulse thrust surge; fire exiting a high-G carve or <kbd>Space</kbd> feather to snap an <strong>Apex Whip-Carve</strong>, or inside a moon periapsis for <strong>2× Oberth Slingshot</strong>!</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (CL-α &amp; 4s Terrain Path) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
           <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td><strong>Live VHF Tactical Vector</strong> — Request Chorus thermal updraft, nearest scenic arch &amp; target bearing advisory</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
