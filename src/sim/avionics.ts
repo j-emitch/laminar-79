@@ -229,7 +229,7 @@ export function computeFlightLawAugmentation(
   const ctl = craft.controls;
   const mode: FlightLawMode = ctl.flightLaw ?? (ctl.governorActive ? 'SAS' : 'DIRECT');
 
-  if (mode === 'DIRECT') {
+  if (mode === 'DIRECT' || craft._physiology?.glocActive) {
     ctl._holdEngaged = false;
     ctl.sasAuthority = 0;
     out.pitch = 0;
@@ -288,18 +288,21 @@ export function computeFlightLawAugmentation(
       if (Math.abs(bankRad) > 0.06 && Math.abs(ctlPitch) < 0.35) {
         pitch += 0.08 * Math.sin(Math.abs(bankRad)) * bankWindow * (1 - Math.abs(ctlPitch) / 0.35);
       }
-      // Soft AoA cushion near stall break (bounded so full back-stick still overrides into dynamic stall)
-      if (safeAlpha > 0.22 && ctlPitch > 0) {
-        pitch -= ctlPitch * clamp((safeAlpha - 0.22) / 0.12, 0, 0.35);
-      } else if (safeAlpha < -0.2 && ctlPitch < 0) {
-        pitch -= ctlPitch * clamp((-safeAlpha - 0.2) / 0.12, 0, 0.35);
+      // Soft AoA cushion near stall break (bounded so full back-stick still overrides into dynamic stall;
+      // suspended during G-LOC so an unconscious slumped stick genuinely departs into stall!)
+      if (!craft._physiology?.glocActive) {
+        if (safeAlpha > 0.22 && ctlPitch > 0) {
+          pitch -= ctlPitch * clamp((safeAlpha - 0.22) / 0.12, 0, 0.35);
+        } else if (safeAlpha < -0.2 && ctlPitch < 0) {
+          pitch -= ctlPitch * clamp((-safeAlpha - 0.2) / 0.12, 0, 0.35);
+        }
       }
     }
   } else {
-    // TRIM_HOLD mode: active hands-off pitch & bank attitude hold!
+    // TRIM_HOLD mode: active hands-off pitch & bank attitude hold (disabled during G-LOC blackout!)
     lim = isT1 ? 0.42 : 0.32;
     const stickNeutral = Math.abs(ctlPitch) < 0.12 && Math.abs(ctlRoll) < 0.12;
-    if (stickNeutral && attitudeValid > 0.35) {
+    if (stickNeutral && attitudeValid > 0.35 && !craft._physiology?.glocActive) {
       if (!ctl._holdEngaged) {
         ctl._holdEngaged = true;
         ctl._holdPitchRad = clamp(pitchRad, -0.48, 0.48);

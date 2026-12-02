@@ -1392,6 +1392,8 @@ class LaminarApp {
       let latchedSlingshot = false;
       let latchedWhipCarve = false;
       let latchedThrottleDetent = false;
+      let latchedGlocEnter = false;
+      let latchedGlocWakeUp = false;
       let latchedSlingshotPulse = 0;
       let latchedWaterfallProx = 0;
       let latchedRainOnGlass = 0;
@@ -1438,6 +1440,8 @@ class LaminarApp {
         latchedSlingshot = latchedSlingshot || Boolean(stepSig.recentSlingshot);
         latchedWhipCarve = latchedWhipCarve || Boolean(stepSig.recentWhipCarve);
         latchedThrottleDetent = latchedThrottleDetent || Boolean(stepSig.recentThrottleDetent);
+        latchedGlocEnter = latchedGlocEnter || Boolean(stepSig.recentGlocEnter);
+        latchedGlocWakeUp = latchedGlocWakeUp || Boolean(stepSig.recentGlocWakeUp);
         latchedSlingshotPulse = Math.max(
           latchedSlingshotPulse,
           stepSig.playerSlingshotPulse ?? 0
@@ -1461,6 +1465,8 @@ class LaminarApp {
           recentSlingshot: latchedSlingshot,
           recentWhipCarve: latchedWhipCarve,
           recentThrottleDetent: latchedThrottleDetent,
+          recentGlocEnter: latchedGlocEnter,
+          recentGlocWakeUp: latchedGlocWakeUp,
           playerSlingshotPulse: latchedSlingshotPulse,
           waterfallProximity: Math.max(stepSig.waterfallProximity ?? 0, latchedWaterfallProx),
           rainOnGlass: Math.max(stepSig.rainOnGlass ?? 0, latchedRainOnGlass),
@@ -1469,6 +1475,23 @@ class LaminarApp {
         };
         this.accumulator -= FIXED_DT;
         steps++;
+      }
+
+      if (steps === 0) {
+        // On >120Hz displays where a render frame executes 0 physics substeps, clear one-tick edge flags
+        // so edge-triggered audio/comms never double-fire on stale prior-frame latches!
+        this.lastSignals.recentDiscFire = false;
+        this.lastSignals.recentDiscOverdrive = false;
+        this.lastSignals.recentHitConfirm = false;
+        this.lastSignals.recentSalute = false;
+        this.lastSignals.recentDiscHitRing = false;
+        this.lastSignals.recentTerrainScrape = false;
+        this.lastSignals.recentWaterSplash = false;
+        this.lastSignals.recentSlingshot = false;
+        this.lastSignals.recentWhipCarve = false;
+        this.lastSignals.recentThrottleDetent = false;
+        this.lastSignals.recentGlocEnter = false;
+        this.lastSignals.recentGlocWakeUp = false;
       }
 
       this.postPhysicsFrameUpdates(frameDt);
@@ -1712,7 +1735,8 @@ class LaminarApp {
     if (player?.aero.terrainProximityWarn) activeWarnings.push('TERRAIN');
     if (player?.aero.isStalled) activeWarnings.push('STALL');
     if ((player?.aero.icingFactor ?? 0) > 0.08) activeWarnings.push('ICE');
-    if (Math.abs(player?.aero.gLoad ?? 1) > 4.2) activeWarnings.push('OVER-G');
+    const biteG = player?.aero.gLoad ?? 1;
+    if (biteG > 7.2 || biteG < -2.4 || Boolean(player?.aero.glocActive)) activeWarnings.push('OVER-G');
 
     const msg =
       activeWarnings.length > 0
@@ -2363,6 +2387,13 @@ class LaminarApp {
 
     if (this.lastSignals.recentThrottleDetent) {
       this.playCockpitFoley('latch');
+    }
+    if (this.lastSignals.recentGlocWakeUp) {
+      this.transmitRadioBark(
+        'G-LOC RECOVERY // UNLOAD NOSE [W] • ROLL LEVEL [A/D] • ADVANCE THROTTLE [SHIFT]!',
+        4.6,
+        true
+      );
     }
 
     this.audio.setPlayerThrottle(player.controls.throttle ?? 0);

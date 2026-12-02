@@ -1,6 +1,7 @@
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
 import type { AvionicsState } from './avionics';
+import type { PilotPhysiologyState } from './pilotPhysiology';
 import type { PropulsionState, ThrottleDetentId } from './propulsion';
 import type { LightingTimePreset } from './shadowProbe';
 import type { AeroThermoState } from './thermodynamics';
@@ -267,6 +268,15 @@ export interface AircraftAeroTelemetry {
   whipPrimed?: boolean; // True when high-G carve / signature verb has primed an Apex Whip window
   momentumChain?: number; // 0..3 Flow Momentum chained skill level
   boostHarvestRate?: number; // 0..1 normalized environmental/gravity capacitor recharge intensity
+  // --- Two-Stage High-G Physiology & Ultra-G G-LOC Blackout telemetry (Item B) ---
+  cerebralPerfusion?: number; // 0..1 arterial G-tolerance reserve (1.0 healthy -> 0.0 G-LOC)
+  adrenalineIntensity?: number; // 0..1 visceral exhilaration in 3.2G..7.5G sweet spot (no vision dimming!)
+  greyoutFactor?: number; // 0..1 ultra-G (>7.5G) tunnel greyout progression
+  blackoutFactor?: number; // 0..1 full G-LOC blackout + ALOC wake-up bloom
+  redoutFactor?: number; // 0..1 harsh negative-G (<-2.6G) redout haze
+  earMuffleFactor?: number; // 0..1 audio muffling & arterial heartbeat prominence
+  glocActive?: boolean; // True while pilot is unconscious & controls are slumped/unresponsive
+  glocRecovering?: boolean; // True during post-blackout ALOC wake-up recovery window
 }
 
 export interface AircraftState {
@@ -312,6 +322,7 @@ export interface AircraftState {
   _aeroThermo?: AeroThermoState; // Persistent dewpoint vapor & ground-effect downwash state
   _avionics?: AvionicsState; // Persistent pitot-static lag & pitot-icing avionics state
   _propulsion?: PropulsionState; // Persistent boost capacitor, Apex Whip-Carve & Flow Momentum state
+  _physiology?: PilotPhysiologyState; // Persistent two-stage high-G adrenaline & G-LOC blackout state
   // Previous frame pose for smooth 120Hz -> monitor interpolation
   prevPos: Vec3;
   prevQuat: Quat;
@@ -431,6 +442,16 @@ export interface SimSignals {
   playerMomentumChain?: number; // 0..3 active Flow Momentum chain
   recentWhipCarve?: boolean; // One-tick edge when an Apex Whip-Carve snaps
   recentThrottleDetent?: boolean; // One-tick edge when throttle lever crosses a quadrant detent
+  // --- Item B: Two-Stage High-G Physiology & G-LOC signals ---
+  playerAdrenaline?: number; // 0..1 visceral 3.2G..7.5G adrenaline intensity
+  playerCerebralPerfusion?: number; // 0..1 arterial G-tolerance reserve
+  playerGreyout?: number; // 0..1 >7.5G tunnel greyout
+  playerBlackout?: number; // 0..1 G-LOC blackout + wake bloom
+  playerRedout?: number; // 0..1 negative-G redout
+  playerEarMuffle?: number; // 0..1 physiological audio low-pass muffle
+  playerGlocActive?: boolean; // True while pilot is blacked out
+  recentGlocEnter?: boolean; // One-tick edge when entering G-LOC blackout
+  recentGlocWakeUp?: boolean; // One-tick edge when regaining consciousness after G-LOC
 }
 
 export interface EncounterRuntimeState {

@@ -18,9 +18,15 @@ import {
   type AvionicsStepInput,
 } from './avionics';
 import {
+  createPilotPhysiologyState,
+  stepPilotPhysiology,
+  type PilotPhysiologyInput,
+} from './pilotPhysiology';
+import {
   createPropulsionState,
   resolveThrottleDetentIndex,
   resolveThrottleDetentLabel,
+  shapeControlAxis,
   stepPropulsionAndBoost,
   type PropulsionInput,
 } from './propulsion';
@@ -134,8 +140,17 @@ export class FluidSimEngine {
   private recentSlingshot = false;
   private recentWhipCarve = false;
   private recentThrottleDetent = false;
+  private recentGlocEnter = false;
+  private recentGlocWakeUp = false;
   private hitBurstPos: Vec3 | null = null;
   private wasPlayerStalled = false;
+  private readonly _physiologyInput: PilotPhysiologyInput = {
+    dt: 0,
+    gLoad: 1,
+    bankRad: 0,
+    aglM: 200,
+    decohered: false,
+  };
   private readonly _propulsionInput: PropulsionInput = {
     dt: 0,
     tier: 'sol_drifter',
@@ -247,6 +262,8 @@ export class FluidSimEngine {
     this.recentSlingshot = false;
     this.recentWhipCarve = false;
     this.recentThrottleDetent = false;
+    this.recentGlocEnter = false;
+    this.recentGlocWakeUp = false;
 
     this.terrain.reset(params.terrainConfig);
     this.landmarks.length = 0;
@@ -505,6 +522,14 @@ export class FluidSimEngine {
         whipPrimed: false,
         momentumChain: 0,
         boostHarvestRate: 0,
+        cerebralPerfusion: 1,
+        adrenalineIntensity: 0,
+        greyoutFactor: 0,
+        blackoutFactor: 0,
+        redoutFactor: 0,
+        earMuffleFactor: 0,
+        glocActive: false,
+        glocRecovering: false,
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -541,6 +566,7 @@ export class FluidSimEngine {
       _aeroThermo: initThermo,
       _avionics: initAvionics,
       _propulsion: createPropulsionState(initControls.throttle),
+      _physiology: createPilotPhysiologyState(),
       prevPos: vClone(cfg.pos),
       prevQuat: qClone(quat),
     };
@@ -651,6 +677,7 @@ export class FluidSimEngine {
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
       _avionics: cloneAvionicsState(craft._avionics),
       _propulsion: undefined,
+      _physiology: undefined,
     };
 
     let alpha = 0.01;
@@ -903,6 +930,7 @@ export class FluidSimEngine {
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
       _avionics: cloneAvionicsState(craft._avionics),
       _propulsion: undefined,
+      _physiology: undefined,
     };
 
     const weight = Math.max(100, -gSample.accel.y * craft.mass);
@@ -985,6 +1013,8 @@ export class FluidSimEngine {
     this.recentSlingshot = false;
     this.recentWhipCarve = false;
     this.recentThrottleDetent = false;
+    this.recentGlocEnter = false;
+    this.recentGlocWakeUp = false;
     this.hitBurstPos = null;
 
     const beat = this.getBeatInfo();
@@ -1028,27 +1058,9 @@ export class FluidSimEngine {
         }
       }
 
-      // Update shared Keyboard -> Continuous Control Law
-      // H toggles the hydromechanical SAS governor on T1 Sol-Drifter anytime; Hangar strip disables it by default
-      const canToggleGov = craft.tier === 'sol_drifter';
-      updateControlLaw(
-        craft.controls,
-        rawKeys,
-        dt,
-        craft.tier,
-        craft.aero.dynamicPressure,
-        craft.aero.buffet,
-        craft.aero.stallMargin,
-        canToggleGov
-      );
-
-      if (craft.isPlayer && craft.controls.wingRockSalutePulse) {
-        this.recentSalute = true;
-      }
-
-      // Step persistent throttle detent tracker, laminar afterburner Boost & Apex Whip-Carve energy chain (zero-GC!)
-      if (!craft._propulsion) {
-        craft._propulsion = createPropulsionState(craft.controls.throttleLever ?? craft.controls.throttle);
+      // Step two-stage High-G Adrenaline & Ultra-High-G Stoll-Mosely G-LOC Physiology BEFORE control law (zero-GC!)
+      if (!craft._physiology) {
+        craft._physiology = createPilotPhysiologyState();
       }
       const pqx = craft.quat.x;
       const pqy = craft.quat.y;
@@ -1056,7 +1068,98 @@ export class FluidSimEngine {
       const pqw = craft.quat.w;
       const pRightY = 2 * (pqx * pqy + pqw * pqz);
       const pUpY = 1 - 2 * (pqx * pqx + pqz * pqz);
-      const pBankAbs = Math.abs(Math.atan2(-pRightY, pUpY));
+      const pBankRad = Math.atan2(-pRightY, pUpY);
+      const pBankAbs = Math.abs(pBankRad);
+
+      const physIn = this._physiologyInput;
+      physIn.dt = dt;
+      physIn.gLoad = craft.aero.gLoad;
+      physIn.bankRad = pBankRad;
+      physIn.aglM = craft.aero.agl ?? centerFlow.terrainAgl ?? craft.pos.y;
+      physIn.decohered = craft.decohered;
+      const phys = stepPilotPhysiology(craft._physiology, physIn);
+      const playerBlackedOut = phys.glocActive && craft.isPlayer && !craft.decohered;
+      if (craft.isPlayer) {
+        if (phys.glocEnteredThisTick) this.recentGlocEnter = true;
+        if (phys.glocWokeUpThisTick) this.recentGlocWakeUp = true;
+      }
+
+      // Update shared Keyboard -> Continuous Control Law when conscious; while blacked out in G-LOC,
+      // bypass spring-return control law completely and integrate limp-stick slump directly on _raw*
+      // (timestep-invariant, full stall/departure authority, zero TRIM_HOLD recapture!).
+      if (playerBlackedOut) {
+        const qRef =
+          craft.tier === 'stardust' ? 11000 : craft.tier === 'velvet_saucer' ? 8200 : 6800;
+        craft.controls.qStiffness = clamp((craft.aero.dynamicPressure - 1400) / qRef, 0, 1);
+        craft.controls.stickShaker = clamp(
+          (1 - craft.aero.stallMargin) * 0.75 + craft.aero.buffet * 0.65,
+          0,
+          1
+        );
+        const slumpAlpha = 1 - Math.exp(-dt * 6.5);
+        const prevRawP =
+          typeof craft.controls._rawPitch === 'number' && Number.isFinite(craft.controls._rawPitch)
+            ? craft.controls._rawPitch
+            : craft.controls.pitch;
+        const prevRawR =
+          typeof craft.controls._rawRoll === 'number' && Number.isFinite(craft.controls._rawRoll)
+            ? craft.controls._rawRoll
+            : craft.controls.roll;
+        const prevRawY =
+          typeof craft.controls._rawYaw === 'number' && Number.isFinite(craft.controls._rawYaw)
+            ? craft.controls._rawYaw
+            : craft.controls.yaw;
+        craft.controls._rawPitch = clamp(prevRawP + (phys.limpPitchCmd - prevRawP) * slumpAlpha, -1, 1);
+        craft.controls._rawRoll = clamp(prevRawR + (phys.limpRollCmd - prevRawR) * slumpAlpha, -1, 1);
+        craft.controls._rawYaw = clamp(prevRawY + (phys.limpYawCmd - prevRawY) * slumpAlpha, -1, 1);
+        craft.controls.pitch = shapeControlAxis(craft.controls._rawPitch);
+        craft.controls.roll = shapeControlAxis(craft.controls._rawRoll);
+        craft.controls.yaw = shapeControlAxis(craft.controls._rawYaw);
+        craft.controls.boostRequested = false;
+        craft.controls.firePressed = false;
+        craft.controls.fireHeld = false;
+        craft.controls.resonanceLock = false;
+        craft.controls.trimResetPulse = false;
+        craft.controls.trimRateDir = 0;
+        craft.controls.wingRockSalutePulse = false;
+        craft.controls.signature = Math.max(0, craft.controls.signature - dt * 3.0);
+        craft.controls._holdEngaged = false;
+        const idleSlip = 1 - Math.exp(-dt * 1.15);
+        const curLever =
+          typeof craft.controls.throttleLever === 'number' && Number.isFinite(craft.controls.throttleLever)
+            ? craft.controls.throttleLever
+            : craft.controls.throttle;
+        craft.controls.throttleLever = clamp(curLever + (0.04 - curLever) * idleSlip, 0, 1);
+        craft.controls.throttle = clamp(craft.controls.throttle + (0.04 - craft.controls.throttle) * idleSlip, 0, 1);
+        // Unconscious arm weight gently drags trim slightly nose-up so craft genuinely crosses stall break
+        if (phys.limpPitchCmd > 0.65) {
+          const prevTrim = Number.isFinite(craft.controls.trimPitch) ? craft.controls.trimPitch : 0;
+          const nextTrim = clamp(prevTrim + (0.52 - prevTrim) * (1 - Math.exp(-dt * 1.4)), -1, 1);
+          craft.controls.trimPitch = nextTrim;
+          craft.controls.trimWheelAngle += (nextTrim - prevTrim) * 14.0;
+        }
+      } else {
+        const canToggleGov = craft.tier === 'sol_drifter';
+        updateControlLaw(
+          craft.controls,
+          rawKeys,
+          dt,
+          craft.tier,
+          craft.aero.dynamicPressure,
+          craft.aero.buffet,
+          craft.aero.stallMargin,
+          canToggleGov
+        );
+
+        if (craft.isPlayer && craft.controls.wingRockSalutePulse) {
+          this.recentSalute = true;
+        }
+      }
+
+      // Step persistent throttle detent tracker, laminar afterburner Boost & Apex Whip-Carve energy chain (zero-GC!)
+      if (!craft._propulsion) {
+        craft._propulsion = createPropulsionState(craft.controls.throttleLever ?? craft.controls.throttle);
+      }
       const pIn = this._propulsionInput;
       pIn.dt = dt;
       pIn.tier = craft.tier;
@@ -1074,6 +1177,7 @@ export class FluidSimEngine {
       pIn.ridgeLift = centerFlow.ridgeLift ?? 0;
       pIn.inPeriapsisZone = gSample.inPeriapsisSlingshotZone;
       pIn.slingshotPulse = craft.aero.slingshotPulse ?? 0;
+      pIn.glocIncapacitated = phys.glocActive && craft.isPlayer;
       const prop = stepPropulsionAndBoost(craft._propulsion, pIn);
       if (craft.isPlayer) {
         if (prop.whipTriggeredThisTick) this.recentWhipCarve = true;
@@ -1677,6 +1781,14 @@ export class FluidSimEngine {
         whipPrimed: prop.whipWindowSec > 0.05,
         momentumChain: prop.momentumChain,
         boostHarvestRate: prop.harvestRate,
+        cerebralPerfusion: phys.cerebralPerfusion,
+        adrenalineIntensity: phys.adrenalineIntensity,
+        greyoutFactor: phys.greyoutFactor,
+        blackoutFactor: phys.blackoutFactor,
+        redoutFactor: phys.redoutFactor,
+        earMuffleFactor: phys.earMuffleFactor,
+        glocActive: phys.glocActive,
+        glocRecovering: phys.glocRecoveryTimerSec > 0,
       };
     }
 
@@ -1901,6 +2013,15 @@ export class FluidSimEngine {
       playerMomentumChain: p?.aero.momentumChain ?? 0,
       recentWhipCarve: this.recentWhipCarve,
       recentThrottleDetent: this.recentThrottleDetent,
+      playerAdrenaline: p?.aero.adrenalineIntensity ?? 0,
+      playerCerebralPerfusion: p?.aero.cerebralPerfusion ?? 1,
+      playerGreyout: p?.aero.greyoutFactor ?? 0,
+      playerBlackout: p?.aero.blackoutFactor ?? 0,
+      playerRedout: p?.aero.redoutFactor ?? 0,
+      playerEarMuffle: p?.aero.earMuffleFactor ?? 0,
+      playerGlocActive: Boolean(p?.aero.glocActive),
+      recentGlocEnter: this.recentGlocEnter,
+      recentGlocWakeUp: this.recentGlocWakeUp,
     };
   }
 }

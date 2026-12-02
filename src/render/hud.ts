@@ -591,15 +591,14 @@ export class FlightHud {
     this.aglEl.classList.toggle('terrain-warn', terrainWarn);
 
     const gVal = player.aero.gLoad;
-    const absG = Math.abs(gVal);
-    const overG = absG > 4.6;
+    const overG = gVal > 7.2 || gVal < -2.4 || Boolean(player.aero.glocActive);
     // Sanitize near-zero so a crisp "0.0" never carries a stray minus sign (e.g. gVal ≈ -0.03)
     const dispG = Math.abs(gVal) < 0.05 ? 0 : gVal;
     const dispGStr = dispG.toFixed(1);
     this.gLoadEl.textContent = dispGStr === '-0.0' ? '0.0' : dispGStr;
-    const genuineNegG = gVal < -0.25;
-    const highG = gVal > 4.2;
-    const crimsonG = genuineNegG || highG;
+    const genuineNegG = gVal < -2.2;
+    const ultraHighG = gVal > 7.2 || Boolean(player.aero.glocActive);
+    const crimsonG = genuineNegG || ultraHighG;
     this.gLoadEl.classList.toggle('warn-amber', !crimsonG && gVal > 3.6);
     this.gLoadEl.classList.toggle('warn-crimson', crimsonG);
 

@@ -934,7 +934,7 @@ function createMasterWarningPanel(
         (signals.icingFactor ?? craft.aero.icingFactor ?? 0) > 0.12 ||
         (signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0) > 0.2 ||
         (craft.aero.pitotIcingFactor ?? 0) > 0.2;
-      const overGActive = Math.abs(gLoad) > 4.2;
+      const overGActive = gLoad > 7.2 || gLoad < -2.4 || Boolean(craft.aero.glocActive);
       const shearActive =
         (signals.playerSoarPulse ?? craft.aero.soarBoostPulse ?? 0) > 0.25 ||
         (craft.flowSample?.shearProximity ?? 0) > 0.55;
@@ -4198,10 +4198,16 @@ function buildSolDrifterCockpit(
         1.35 + (craft.aero.soarBoostPulse ?? 0) * 0.9;
 
       if (energyDial.secondaryPivot && energyDial.secondaryNeedleMat) {
-        const gLoad = clamp(craft.aero.gLoad ?? 1, -2, 8);
-        const gClockRad = ((-130 + ((gLoad + 2) / 10) * 260) * Math.PI) / 180;
+        const rawGLoad = craft.aero.gLoad ?? 1;
+        const gDial = clamp(rawGLoad, -2, 8);
+        const gClockRad = ((-130 + ((gDial + 2) / 10) * 260) * Math.PI) / 180;
         energyDial.secondaryPivot.rotation.z = -gClockRad;
-        const gHex = gLoad > 5.2 || gLoad < -0.5 ? 0xff3ea5 : gLoad > 3.2 ? 0xffd166 : 0x00f5ff;
+        const gHex =
+          rawGLoad > 7.2 || rawGLoad < -2.2 || Boolean(craft.aero.glocActive)
+            ? 0xff3ea5
+            : rawGLoad > 3.2
+              ? 0xffd166
+              : 0x00f5ff;
         energyDial.secondaryNeedleMat.color.setHex(gHex);
         energyDial.secondaryNeedleMat.emissive.setHex(gHex);
       }
