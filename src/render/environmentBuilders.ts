@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { computeWaterfallWindDeflection } from '../sim/atmosphereDynamics';
 import {
   CLOUD_FIELD_SPAN,
   CLOUD_WIND_VX,
@@ -223,7 +224,7 @@ export interface WaterVisualHandle {
 export interface WaterfallVisualHandle {
   group: THREE.Group;
   uniformsList: Record<string, THREE.IUniform>[];
-  update(simTime: number): void;
+  update(simTime: number, windX?: number, windZ?: number, gravityMs2?: number): void;
 }
 
 export interface VolumetricGodRaysHandle {
@@ -2146,6 +2147,8 @@ export function buildWaterfallsAndMist(
 
   const group = new THREE.Group();
   const uniformsList: Record<string, THREE.IUniform>[] = [];
+  const windEntries: Array<{ uniform: THREE.Vector3; wf: WaterfallDef }> = [];
+  const scratchDrift = { x: 0, y: 0, z: 0 };
 
   const sunVec = new THREE.Vector3(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z).normalize();
   const sunCol = new THREE.Color(climate.sunColorHex);
@@ -2269,10 +2272,12 @@ export function buildWaterfallsAndMist(
       curtainGeo.setIndex(new THREE.BufferAttribute(idxArr, 1));
       curtainGeo.computeVertexNormals();
 
+      const windDriftVec = new THREE.Vector3(0, 0, 0);
       const curtainUniforms: Record<string, THREE.IUniform> = {
         uTime: { value: 0 },
         uSeed: { value: wIdx * 13.7 + (isOuterVeil ? 41.3 : 0.0) },
         uVeilMode: { value: isOuterVeil ? 1.0 : 0.0 },
+        uWindDrift: { value: windDriftVec },
         uSunDir: { value: sunVec.clone() },
         uSunColor: { value: sunCol.clone() },
         uWaterDeep: { value: deepCol.clone() },
@@ -2294,12 +2299,21 @@ export function buildWaterfallsAndMist(
         fog: false,
         uniforms: curtainUniforms,
         vertexShader: /* glsl */ `
+          uniform float uTime;
+          uniform float uSeed;
+          uniform float uVeilMode;
+          uniform vec3 uWindDrift;
           varying vec2 vUv;
           varying vec3 vWorldPos;
           varying vec3 vWorldNormal;
           void main() {
             vUv = uv;
             vec4 wp = modelMatrix * vec4(position, 1.0);
+            // Physical parabolic wind bending (displacement ~ t_fall^2 ~ v^2); outer spray veil bends further!
+            float bend = uv.y * uv.y * (1.0 + uVeilMode * 0.65);
+            float gust = 0.86 + 0.14 * sin(uTime * 1.45 + uSeed + uv.y * 4.2);
+            wp.x += uWindDrift.x * bend * gust;
+            wp.z += uWindDrift.z * bend * gust;
             vWorldPos = wp.xyz;
             vWorldNormal = normalize(mat3(modelMatrix) * normal);
             gl_Position = projectionMatrix * viewMatrix * wp;
@@ -2421,6 +2435,7 @@ export function buildWaterfallsAndMist(
       curtainMesh.frustumCulled = false;
       curtainMesh.renderOrder = isOuterVeil ? 4 : 3;
       uniformsList.push(curtainUniforms);
+      windEntries.push({ uniform: windDriftVec, wf });
       return curtainMesh;
     };
 
@@ -2882,9 +2897,21 @@ export function buildWaterfallsAndMist(
   return {
     group,
     uniformsList,
-    update(simTime: number): void {
+    update(simTime: number, windX = 0, windZ = 0, gravityMs2 = 9.80665): void {
       for (let i = 0; i < uniformsList.length; i++) {
         uniformsList[i].uTime.value = simTime;
+      }
+      for (let i = 0; i < windEntries.length; i++) {
+        const e = windEntries[i];
+        computeWaterfallWindDeflection(
+          scratchDrift,
+          windX,
+          windZ,
+          e.wf.facingDir,
+          e.wf.dropHeight,
+          gravityMs2
+        );
+        e.uniform.set(scratchDrift.x, 0, scratchDrift.z);
       }
     },
   };

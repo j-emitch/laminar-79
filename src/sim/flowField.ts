@@ -1,3 +1,8 @@
+import {
+  createOrographicWaveResult,
+  evalOrographicWave,
+  type OrographicWaveResult,
+} from './atmosphereDynamics';
 import type { ClimateField } from './climate';
 import type { GravityField } from './gravity';
 import {
@@ -54,6 +59,7 @@ export class FlowField {
   private nextSegmentId = 1;
   private spatialHash = new Map<string, VortexSegment[]>();
   private hashDirty = true;
+  private readonly _waveScratch: OrographicWaveResult = createOrographicWaveResult();
 
   public reset(
     shearLayers: ShearLayerDef[],
@@ -288,6 +294,13 @@ export class FlowField {
    * without wake vortex induction.
    */
   public sampleAmbientWind(pos: Vec3, simTime: number): Vec3 {
+    return this.sampleAmbientWindInto(pos, simTime, vec3(0, 0, 0));
+  }
+
+  /**
+   * Zero-allocation variant of `sampleAmbientWind` writing directly into `out`.
+   */
+  public sampleAmbientWindInto(pos: Vec3, simTime: number, out: Vec3): Vec3 {
     let vx = 0;
     let vy = 0;
     let vz = 0;
@@ -338,29 +351,48 @@ export class FlowField {
       vz += (dx / (th.radius + 1)) * 2.2 * radial * verticalEnv;
     }
 
-    // 3. Skylab 1979 Hypersonic Wake Corridor (intense sweeping diagonal shear & lift tube)
+    // 3. Skylab 1979 Hypersonic Wake Corridor (intense sweeping diagonal shear & lift tube, strictly zero-GC scalar math!)
     if (this.skylabEnabled) {
-      const d = vSub(pos, this.skylabOrigin);
-      const dirLen = vLen(this.skylabDir) || 1;
-      const dir = vScale(this.skylabDir, 1 / dirLen);
-      const along = vDot(d, dir);
+      const dx = pos.x - this.skylabOrigin.x;
+      const dy = pos.y - this.skylabOrigin.y;
+      const dz = pos.z - this.skylabOrigin.z;
+      const dirLen = Math.hypot(this.skylabDir.x, this.skylabDir.y, this.skylabDir.z) || 1;
+      const invDir = 1 / dirLen;
+      const dirX = this.skylabDir.x * invDir;
+      const dirY = this.skylabDir.y * invDir;
+      const dirZ = this.skylabDir.z * invDir;
+      const along = dx * dirX + dy * dirY + dz * dirZ;
       if (along > -200 && along < 3600) {
-        const proj = vAdd(this.skylabOrigin, vScale(dir, along));
-        const perp = vSub(pos, proj);
-        const dist = vLen(perp);
+        const perpX = dx - dirX * along;
+        const perpY = dy - dirY * along;
+        const perpZ = dz - dirZ * along;
+        const dist = Math.hypot(perpX, perpY, perpZ);
         if (dist < 140) {
           const coreFalloff = Math.exp(-(dist * dist) / (55 * 55));
-          // Tangential swirl + downstream jet pull along Skylab's re-entry trajectory
-          const tang = vCross(dir, perp);
-          const tangNorm = dist > 0.5 ? vScale(tang, 1 / dist) : vec3(0, 1, 0);
-          vx += (dir.x * 24 + tangNorm.x * 18) * coreFalloff;
-          vy += (dir.y * 24 + tangNorm.y * 18 + 6) * coreFalloff;
-          vz += (dir.z * 24 + tangNorm.z * 18) * coreFalloff;
+          // Tangential swirl = dir x perp, normalized by dist
+          const tangX = dirY * perpZ - dirZ * perpY;
+          const tangY = dirZ * perpX - dirX * perpZ;
+          const tangZ = dirX * perpY - dirY * perpX;
+          let tnX = 0;
+          let tnY = 1;
+          let tnZ = 0;
+          if (dist > 0.5) {
+            const invDist = 1 / dist;
+            tnX = tangX * invDist;
+            tnY = tangY * invDist;
+            tnZ = tangZ * invDist;
+          }
+          vx += (dirX * 24 + tnX * 18) * coreFalloff;
+          vy += (dirY * 24 + tnY * 18 + 6) * coreFalloff;
+          vz += (dirZ * 24 + tnZ * 18) * coreFalloff;
         }
       }
     }
 
-    return vec3(vx, vy, vz);
+    out.x = vx;
+    out.y = vy;
+    out.z = vz;
+    return out;
   }
 
   /**
@@ -387,6 +419,8 @@ export class FlowField {
     let wakeOwnerId: string | null = null;
     let maxWakeEffect = 0;
     let ridgeLift = 0;
+    let leeSink = 0;
+    let rotorTurbulence = 0;
     let venturiBoost = 0;
     let terrainAgl: number | undefined;
     let ts: TerrainSample | undefined;
@@ -411,17 +445,26 @@ export class FlowField {
           venturiBoost = ts.venturiFactor;
         }
 
-        // Orographic Ridge Lift & Leeward Rotor Turbulence
-        const slopeDot = vel.x * ts.slopeGradX + vel.z * ts.slopeGradZ;
-        const atten = Math.exp(-Math.max(0, ts.agl) / 140);
-        if (slopeDot > 0) {
-          ridgeLift = clamp(slopeDot * 0.85 * atten, 0, 18);
-          vel.y += ridgeLift;
-        } else if (slopeDot < -2.5) {
-          const leeDownwash = clamp(-slopeDot * 0.45 * atten, 0, 12);
-          vel.y -= leeDownwash;
-          turbulence = Math.max(turbulence, clamp((-slopeDot / 18) * atten * 0.72, 0, 0.85));
-        }
+        // Orographic Ridge Lift, Leeward Mountain-Wave Sink & Trapped Hydraulic Rotor Turbulence
+        const wave = evalOrographicWave(
+          this._waveScratch,
+          vel.x,
+          vel.z,
+          ts.slopeGradX,
+          ts.slopeGradZ,
+          ts.agl,
+          ts.ridgeIntensity,
+          pos.x,
+          pos.z,
+          simTime
+        );
+        ridgeLift = wave.ridgeLift;
+        leeSink = wave.leeSink;
+        rotorTurbulence = wave.rotorTurbulence;
+        vel.x += wave.velX;
+        vel.y += wave.velY;
+        vel.z += wave.velZ;
+        turbulence = Math.max(turbulence, wave.rotorTurbulence);
       }
     }
 
@@ -617,6 +660,8 @@ export class FlowField {
       wakeCoreHazard: clamp(wakeCoreHazard, 0, 1),
       wakeOwnerId,
       ridgeLift,
+      leeSink,
+      rotorTurbulence,
       venturiBoost,
       terrainAgl,
     };

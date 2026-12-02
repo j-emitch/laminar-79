@@ -5,6 +5,10 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { buildCockpitForTier, type ActiveCockpit } from '../cockpit/cockpitBuilder';
 import { createHelmetVisor, type HelmetVisorSystem } from '../cockpit/helmetVisor';
+import {
+  buildLenticularCloudAnchors,
+  buildLivingThermalCues,
+} from '../sim/atmosphereDynamics';
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
 import type { FluidSimEngine } from '../sim/engine';
 import type { GravityField } from '../sim/gravity';
@@ -47,6 +51,7 @@ import {
   type ScenicLandmarksHandle,
 } from './scenicLandmarks';
 import { AeroVisualsSystem } from './aeroVisuals';
+import { SkyPhenomenaSystem } from './skyPhenomena';
 
 type SimWithPlanetaryFields = FluidSimEngine & {
   terrain?: TerrainField;
@@ -272,6 +277,9 @@ export class WorldRenderer {
 
   private activeCockpit: ActiveCockpit;
   private readonly aeroVisuals = new AeroVisualsSystem();
+  private readonly skyPhenomena = new SkyPhenomenaSystem();
+  private readonly ambientWindProbePos = { x: 0, y: 140, z: 0 };
+  private readonly ambientWindScratch = { x: 0, y: 0, z: 0 };
   private helmetVisor: HelmetVisorSystem | null = null;
   private radioRxActive = false;
   private terrainHandle: TerrainVisualHandle | null = null;
@@ -475,6 +483,7 @@ export class WorldRenderer {
     this.scene.add(this.worldGroup);
     this.scene.add(this.dynamicGroup);
     this.scene.add(this.aeroVisuals.surfaceWakeGroup);
+    this.scene.add(this.skyPhenomena.root);
 
     // Selective post-processing bloom (high 0.94 threshold so bright sunlit skies/snow/clouds stay crisp!)
     this.composer = new EffectComposer(this.renderer);
@@ -2030,6 +2039,20 @@ export class WorldRenderer {
 
       this.buildRidgeLiftWisps(terrain);
     }
+
+    // 0C. Living-Sky Lenticular Cap Clouds, Soaring Thermal Birds, Desert Dust Whorls & Cumulus Caps
+    const prevailingWind = sim.flowField.sampleAmbientWind({ x: 0, y: 240, z: 0 }, sim.simTime);
+    const lenticularAnchors = buildLenticularCloudAnchors(
+      hasReliefTerrain ? terrain : undefined,
+      climate,
+      prevailingWind
+    );
+    const livingThermalCues = buildLivingThermalCues(
+      sim.flowField.thermals,
+      climate,
+      hasReliefTerrain ? terrain : undefined
+    );
+    this.skyPhenomena.rebuild(lenticularAnchors, livingThermalCues, climate);
 
     if (terrain) {
       const landmarksHandle = buildScenicLandmarksAndLife(
@@ -3724,8 +3747,15 @@ export class WorldRenderer {
       this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
     }
     if (this.waterfallHandle) {
-      this.waterfallHandle.update(signals.simTime);
+      const wfWind = sim.flowField.sampleAmbientWindInto(
+        this.ambientWindProbePos,
+        signals.simTime,
+        this.ambientWindScratch
+      );
+      const wfGrav = simExt.gravity?.system.surfaceGravity ?? 9.80665;
+      this.waterfallHandle.update(signals.simTime, wfWind.x, wfWind.z, wfGrav);
     }
+    this.skyPhenomena.update(signals.simTime);
     this.scenicLandmarks?.update(signals.simTime, this.playerAnchor.position);
     if (this.biomePropsHandle) {
       this.biomePropsHandle.update(signals.simTime);
@@ -4491,6 +4521,7 @@ export class WorldRenderer {
       this.helmetVisor = null;
     }
     this.aeroVisuals.dispose();
+    this.skyPhenomena.dispose();
     this.mirrorRT.dispose();
     this.composer.dispose();
     this.renderer.dispose();

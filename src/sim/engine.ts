@@ -351,6 +351,8 @@ export class FluidSimEngine {
         agl: tSample.agl,
         groundEffectFactor: tSample.groundEffectFactor,
         ridgeLift: 0,
+        leeSink: 0,
+        rotorTurbulence: 0,
         venturiBoost: tSample.venturiFactor,
         localG: gSample.localG,
         gravityWellPull: gSample.gravityWellPull,
@@ -402,6 +404,8 @@ export class FluidSimEngine {
         wakeCoreHazard: 0,
         wakeOwnerId: null,
         ridgeLift: 0,
+        leeSink: 0,
+        rotorTurbulence: 0,
         venturiBoost: tSample.venturiFactor,
         terrainAgl: tSample.agl,
       },
@@ -602,6 +606,8 @@ export class FluidSimEngine {
     craft.aero.agl = tSample.agl;
     craft.aero.groundEffectFactor = tSample.groundEffectFactor;
     craft.aero.ridgeLift = centerFlow.ridgeLift ?? 0;
+    craft.aero.leeSink = centerFlow.leeSink ?? 0;
+    craft.aero.rotorTurbulence = centerFlow.rotorTurbulence ?? 0;
     craft.aero.venturiBoost = centerFlow.venturiBoost ?? tSample.venturiFactor;
     craft.aero.localG = gSample.localG;
     craft.aero.gravityWellPull = gSample.gravityWellPull;
@@ -1343,6 +1349,8 @@ export class FluidSimEngine {
         agl: tSample.agl,
         groundEffectFactor: tSample.groundEffectFactor,
         ridgeLift: centerFlow.ridgeLift ?? 0,
+        leeSink: centerFlow.leeSink ?? 0,
+        rotorTurbulence: centerFlow.rotorTurbulence ?? 0,
         venturiBoost: centerFlow.venturiBoost ?? tSample.venturiFactor,
         localG: postGSample.localG,
         gravityWellPull: postGSample.gravityWellPull,

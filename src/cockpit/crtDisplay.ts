@@ -866,6 +866,22 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.textAlign = 'left';
     }
 
+    // Leeward mountain-wave rotor turbulence / sink indicator (upper-right at plotY + 31,
+    // cleanly below both static +15° at plotY + 10 and live icing αs at plotY + 20!)
+    const rotorTurb = clamp(craft.aero.rotorTurbulence ?? 0, 0, 1);
+    const leeSink = Math.max(0, craft.aero.leeSink ?? 0);
+    if (rotorTurb > 0.25 || leeSink > 3.2) {
+      const leeLabel =
+        rotorTurb > 0.35
+          ? `LEE ROTOR -${Math.round(leeSink)}M/S`
+          : `LEE SINK -${Math.round(leeSink)}M/S`;
+      ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = rotorTurb > 0.55 ? '#ff7a3d' : '#ffd166';
+      ctx.textAlign = 'right';
+      ctx.fillText(leeLabel, plotX + plotW - 5, plotY + 31);
+      ctx.textAlign = 'left';
+    }
+
     // Dewpoint vapor condensation & ground-effect surface wake readout (bottom-left of scope,
     // shifted cleanly above the ICE +XX% CD warning box whenever icing/frost is active!)
     const condInt = clamp(craft.aero.condensationIntensity ?? 0, 0, 1);

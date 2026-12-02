@@ -113,6 +113,8 @@ export interface FlowSample {
   wakeOwnerId: string | null; // Owner of strongest influencing wake
   // --- Planetary terrain aerodynamic flow additions ---
   ridgeLift?: number; // Orographic upward deflection wind from ridges (m/s)
+  leeSink?: number; // Leeward mountain-wave downward sink magnitude (m/s)
+  rotorTurbulence?: number; // 0..1 trapped leeward hydraulic rotor turbulence severity
   venturiBoost?: number; // Canyon Venturi airflow speedup magnitude (m/s)
   terrainAgl?: number; // Altitude above local terrain elevation (m)
 }
@@ -177,6 +179,8 @@ export interface AircraftAeroTelemetry {
   agl?: number; // Altitude above local terrain elevation (m)
   groundEffectFactor?: number; // 0..1 Wieselsberger ground-effect proximity metric
   ridgeLift?: number; // Orographic ridge updraft experienced by craft (m/s)
+  leeSink?: number; // Leeward mountain-wave sink experienced by craft (m/s)
+  rotorTurbulence?: number; // 0..1 leeward trapped rotor turbulence severity
   venturiBoost?: number; // Canyon Venturi airflow speedup experienced by craft (m/s)
   localG?: number; // Composite local gravity magnitude in standard g (|g_vec| / 9.80665)
   gravityWellPull?: number; // 0..1 normalized pull intensity of dominant orbiting planetoid
