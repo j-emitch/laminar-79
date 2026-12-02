@@ -492,13 +492,62 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
   root.add(sunBounceLight, sunTarget);
   sunBounceLight.target = sunTarget;
 
+  // Volumetric Interior Cockpit Sun-Beam Shafts (ultra-delicate additive grazing rays that stream
+  // across the dash in direct sunlight and vanish crisply when diving into cliff/arch shadows!)
+  const sunBeamUniforms = {
+    uColor: { value: new THREE.Color(0xffe8c0) },
+    uIntensity: { value: 0.0 },
+  };
+  const sunBeamMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: sunBeamUniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vBeamUv;
+      void main() {
+        vBeamUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uIntensity;
+      varying vec2 vBeamUv;
+      void main() {
+        if (uIntensity < 0.004) discard;
+        float across = sin(vBeamUv.x * 3.14159265);
+        across = across * across;
+        float along = smoothstep(0.0, 0.25, vBeamUv.y) * (1.0 - smoothstep(0.45, 1.0, vBeamUv.y));
+        float alpha = across * along * uIntensity * 0.085;
+        if (alpha < 0.002) discard;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+  const sunBeamGroup = new THREE.Group();
+  sunBeamGroup.position.set(0, -0.16, -0.44);
+  const beamGeo = new THREE.PlaneGeometry(0.44, 0.92);
+  const beamPlaneA = new THREE.Mesh(beamGeo, sunBeamMat);
+  const beamPlaneB = new THREE.Mesh(beamGeo, sunBeamMat);
+  beamPlaneB.rotation.y = Math.PI * 0.5;
+  beamPlaneA.renderOrder = 3;
+  beamPlaneB.renderOrder = 3;
+  sunBeamGroup.add(beamPlaneA, beamPlaneB);
+  root.add(sunBeamGroup);
+
   let cachedClimateId: string | null = null;
   let cachedPreset: ClimateConfig = getClimatePreset('alpine_mountains');
+  let sunSmooth = 1.0;
   const targetSunCol = new THREE.Color(0xfff4dc);
   const targetSkyCol = new THREE.Color(0xb0cfe8);
   const targetGroundCol = new THREE.Color(0x5c6e7c);
   const cloudDiffuseSky = new THREE.Color(0xc2d6ea);
   const cloudDiffuseGround = new THREE.Color(0x72869a);
+  const canyonShadeSky = new THREE.Color(0x6c8cb0);
+  const beamDirScratch = new THREE.Vector3(0, 1, 0);
+  const beamUpAxis = new THREE.Vector3(0, 1, 0);
 
   return {
     update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
@@ -535,17 +584,42 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
         -0.46 + lz * lightDist
       );
 
-      // Attenuate direct sun naturally when sun is below the fuselage floor or inside cumulus clouds
+      // Dynamic Cliff-Shadow & Arch Occlusion Cockpit Contrast!
+      // Smoothly attenuates cockpit sun key inside Tepui/Matterhorn/arch shadows so glowing CRT & dials POP!
       const inCloud = clamp(signals.inCloudFactor ?? craft.aero.inCloudFactor ?? 0, 0, 1);
+      const directSunRaw = clamp(craft.aero.directSunlight ?? 1 - inCloud * 0.68, 0, 1);
+      sunSmooth += (directSunRaw - sunSmooth) * (1 - Math.exp(-safeDt * 10.5));
       const aboveHorizon = clamp((ly + 0.35) / 0.85, 0.16, 1.0);
       const baseSunInt = tier === 'stardust' ? 0.96 : 1.24; // Strictly <= 1.65 -> rich crisp shadows, zero blowout!
-      sunBounceLight.intensity = clamp(baseSunInt * aboveHorizon * (1 - inCloud * 0.68), 0.12, 1.62);
+      sunBounceLight.intensity = clamp(
+        baseSunInt * aboveHorizon * (0.12 + 0.88 * sunSmooth),
+        0.08,
+        1.62
+      );
 
-      // Smoothly blend interior world-bounce colors from climate preset
+      // Align & modulate interior volumetric sun-beam shaft along sunLocalDir
+      beamDirScratch.set(lx, ly, lz);
+      if (beamDirScratch.lengthSq() > 1e-5) {
+        beamDirScratch.normalize();
+        sunBeamGroup.quaternion.setFromUnitVectors(beamUpAxis, beamDirScratch);
+      }
+      const beamVis =
+        clamp((sunSmooth - 0.35) / 0.65, 0, 1) *
+        clamp((ly - 0.04) / 0.24, 0, 1) *
+        clamp((0.55 - lz) / 0.9, 0.2, 1.0) *
+        (1 - inCloud * 0.85);
+      sunBeamUniforms.uIntensity.value = beamVis;
+      sunBeamUniforms.uColor.value.copy(sunBounceLight.color);
+      sunBeamGroup.visible = beamVis > 0.02;
+
+      // Smoothly blend interior world-bounce colors from climate preset & canyon shadow tone
       const blend = 1 - Math.exp(-safeDt * 3.5);
       targetSunCol.set(cachedPreset.sunColorHex);
       targetSkyCol.set(cachedPreset.skyHorizonHex);
       targetGroundCol.set(cachedPreset.groundBounceHex);
+      if (sunSmooth < 0.85) {
+        targetSkyCol.lerp(canyonShadeSky, (1 - sunSmooth) * 0.45);
+      }
       if (inCloud > 0.05) {
         targetSkyCol.lerp(cloudDiffuseSky, inCloud * 0.65);
         targetGroundCol.lerp(cloudDiffuseGround, inCloud * 0.55);
@@ -554,7 +628,7 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
       sunBounceLight.color.lerp(targetSunCol, blend);
       hemiBounce.color.lerp(targetSkyCol, blend);
       hemiBounce.groundColor.lerp(targetGroundCol, blend);
-      hemiBounce.intensity = 0.48 + inCloud * 0.16;
+      hemiBounce.intensity = 0.36 + 0.14 * sunSmooth + inCloud * 0.16;
     },
   };
 }

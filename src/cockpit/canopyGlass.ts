@@ -34,6 +34,8 @@ const CANOPY_FRAG = /* glsl */ `
   uniform float uFrost;
   uniform float uDust;
   uniform float uInCloud;
+  uniform float uDirectSun;
+  uniform float uHeatShimmer;
   uniform float uTierStyle;
   uniform vec3 uSunDirLocal;
   uniform vec3 uSunColor;
@@ -230,17 +232,10 @@ const CANOPY_FRAG = /* glsl */ `
     vec3 accumCol = glassCol;
     float accumAlpha = acrylicMask * 0.25;
 
-    // 1b. Subtle Interior CRT / Cockpit Instrument Ghost Reflection on Lower Curved Windshield
-    float crtGhostHoriz = smoothstep(0.45, 0.08, abs(vLocalPos.x));
-    float crtGhostVert = smoothstep(-0.15, 0.02, vLocalPos.y) * smoothstep(0.28, 0.04, vLocalPos.y);
-    float crtScanBar = 0.72 + 0.28 * sin(vLocalPos.y * 140.0 + uTime * 2.5);
-    float crtGhostMask = crtGhostHoriz * crtGhostVert * (0.24 + fresnel * 0.76) * (1.0 - centerClear * 0.20);
-    vec3 crtGhostCol = mix(vec3(0.08, 0.52, 0.58), vec3(0.56, 0.44, 0.18), smoothstep(-0.08, 0.18, vLocalPos.x));
-    blendOver(accumCol, accumAlpha, crtGhostCol * crtScanBar, crtGhostMask * 0.085 * (1.0 - max(0.0, dot(viewDir, sunDirN)) * 0.45));
-
     // 2. Dynamic Solar Glare Bloom + Delicate Micro-Scratch Acrylic Solar Starburst
+    //    Attenuated directly by cliff/arch/cloud solar occlusion (uDirectSun) so glare never shines through rock!
     float sunDot = max(0.0, dot(viewDir, sunDirN));
-    float sunAtten = 1.0 - uInCloud * 0.72;
+    float sunAtten = clamp(uDirectSun, 0.0, 1.0);
     float sunHalo = pow(sunDot, 14.0) * 0.16 * (0.22 + 0.78 * centerClear);
     float sunCore = pow(sunDot, 76.0) * 0.24 * (0.18 + 0.82 * centerClear);
     vec3 specHalfVec = normalize(V + sunDirN);
@@ -351,6 +346,37 @@ const CANOPY_FRAG = /* glsl */ `
       float cloudMask = uInCloud * (0.28 + 0.72 * edgeBand) * (0.72 + 0.28 * cloudWisp);
       vec3 cloudCol = mix(vec3(0.46, 0.53, 0.60), uSunColor * 0.58, 0.24 + sunDot * 0.20);
       blendOver(accumCol, accumAlpha, cloudCol, cloudMask * 0.34);
+    }
+
+    // 6B. Consolidated Fresnel-Weighted Inner-Canopy Instrument Reflection (subtle CRT cyan & CWP amber
+    //     ghost on lower-forward curved acrylic dome, naturally brightening in cliff shadows & Alpenglow!)
+    //     All smoothstep calls use strictly ascending (edge0 < edge1) per GLSL ES specification.
+    float shadeContrast = 0.22 + 0.78 * (1.0 - clamp(uDirectSun, 0.0, 1.0));
+    float lowerArc = smoothstep(-0.10, 0.06, vLocalPos.y) * (1.0 - smoothstep(0.16, 0.40, vLocalPos.y));
+    float absX = abs(vLocalPos.x);
+    float fwdDepth = 1.0 - smoothstep(-0.68, -0.22, vLocalPos.z);
+    float sideDepth = 1.0 - smoothstep(-0.60, -0.25, vLocalPos.z);
+    float fwdCenter = (1.0 - smoothstep(0.08, 0.48, absX)) * fwdDepth;
+    float sidePods = smoothstep(0.14, 0.32, absX) * (1.0 - smoothstep(0.36, 0.56, absX)) * sideDepth;
+    float angleGain = (0.24 + fresnel * 0.76) * (1.0 - sunDot * 0.35 * sunAtten);
+    float crtScanBar = 0.78 + 0.22 * sin(vLocalPos.y * 140.0 + uTime * 2.5);
+    float crtGlowRefl = lowerArc * fwdCenter * shadeContrast * angleGain;
+    float cwpGlowRefl = lowerArc * sidePods * shadeContrast * angleGain;
+    float reflTotal = (crtGlowRefl * 0.11 + cwpGlowRefl * 0.068) * (1.0 - uInCloud * 0.55);
+    if (reflTotal > 0.003) {
+      float sideMix = clamp(cwpGlowRefl / max(0.001, crtGlowRefl + cwpGlowRefl), 0.0, 1.0);
+      vec3 dashReflCol = mix(vec3(0.08, 0.84, 0.94) * crtScanBar, vec3(0.96, 0.74, 0.30), sideMix);
+      blendOver(accumCol, accumAlpha, dashReflCol, clamp(reflTotal, 0.0, 0.13));
+    }
+
+    // 6C. Sahara-Prime +42°C Convective Heat-Haze Shimmer (crisscrossing upward-rising buoyancy ripples)
+    if (uHeatShimmer > 0.04) {
+      float horizBand = smoothstep(0.04, 0.18, vCanopyUv.y) * (1.0 - smoothstep(0.24, 0.48, vCanopyUv.y));
+      float waveA = sin(vCanopyUv.x * 58.0 + vCanopyUv.y * 42.0 - uTime * 9.5);
+      float waveB = sin(-vCanopyUv.x * 92.0 + vCanopyUv.y * 64.0 - uTime * 13.2);
+      float shimmer = (0.5 + 0.5 * (waveA * 0.58 + waveB * 0.42)) * horizBand * uHeatShimmer;
+      vec3 mirageCol = mix(uSunColor * 0.86, vec3(0.95, 0.82, 0.62), 0.5);
+      blendOver(accumCol, accumAlpha, mirageCol, shimmer * 0.068);
     }
 
     // 7. Dark Vulcanized Rubber Canopy Perimeter Seal Vignette (seats glass naturally into bow & A-pillars)
@@ -480,6 +506,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
     uFrost: { value: 0 },
     uDust: { value: 0 },
     uInCloud: { value: 0 },
+    uDirectSun: { value: 1 },
+    uHeatShimmer: { value: 0 },
     uTierStyle: { value: tierStyle },
     uSunDirLocal: { value: new THREE.Vector3(-0.4, 0.6, -0.7).normalize() },
     uSunColor: { value: new THREE.Color(0xfff4dc) },
@@ -508,6 +536,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
   let frostSmooth = 0;
   let dustSmooth = 0;
   let cloudSmooth = 0;
+  let directSunSmooth = 1;
+  let heatShimmerSmooth = 0;
 
   let cachedClimateId: string | null = null;
   let cachedPreset: ClimateConfig = getClimatePreset('alpine_mountains');
@@ -539,6 +569,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       const frostRaw = clamp(signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0, 0, 1);
       const dustRaw = clamp(signals.dustOnGlass ?? craft.aero.dustOnGlass ?? 0, 0, 1);
       const cloudRaw = clamp(signals.inCloudFactor ?? craft.aero.inCloudFactor ?? 0, 0, 1);
+      const sunRaw = clamp(craft.aero.directSunlight ?? 1 - cloudRaw * 0.7, 0, 1);
+      const shimmerRaw = clamp(craft.aero.heatShimmer ?? 0, 0, 1);
 
       const fastRate = 1 - Math.exp(-safeDt * 4.5);
       const frostRate = 1 - Math.exp(-safeDt * 1.4); // Frost creeps/melts realistically slower!
@@ -549,6 +581,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       frostSmooth += (frostRaw - frostSmooth) * frostRate;
       dustSmooth += (dustRaw - dustSmooth) * fastRate;
       cloudSmooth += (cloudRaw - cloudSmooth) * (1 - Math.exp(-safeDt * 5.0));
+      directSunSmooth += (sunRaw - directSunSmooth) * (1 - Math.exp(-safeDt * 9.0));
+      heatShimmerSmooth += (shimmerRaw - heatShimmerSmooth) * fastRate;
 
       uniforms.uTime.value = signals.simTime;
       uniforms.uAirspeed.value = clamp(craft.aero.airspeed ?? signals.playerAirspeed ?? 65, 0, 260);
@@ -560,6 +594,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       uniforms.uFrost.value = frostSmooth;
       uniforms.uDust.value = dustSmooth;
       uniforms.uInCloud.value = cloudSmooth;
+      uniforms.uDirectSun.value = directSunSmooth;
+      uniforms.uHeatShimmer.value = heatShimmerSmooth;
 
       // Rotate world sunDir into craft body-local frame via inline conjugate quaternion (zero alloc!)
       const sx = cachedPreset.sunDir.x;

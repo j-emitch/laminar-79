@@ -47,6 +47,13 @@ import {
   type Vec3,
 } from './math';
 import { spawnHarmonicDisc, stepHarmonicDiscs } from './projectiles';
+import {
+  applyLightingPresetToClimate,
+  createSolarOcclusionSample,
+  sampleSolarOcclusion,
+  type LightingTimePreset,
+  type SolarOcclusionSample,
+} from './shadowProbe';
 import { getClimateIdForBiome, TerrainField } from './terrain';
 import type {
   AircraftState,
@@ -101,8 +108,12 @@ export class FluidSimEngine {
   public simTime = 0;
   public tickCount = 0;
   public bpm = 120;
+  public lightingPreset: LightingTimePreset = 'golden_hour';
   public inputLog: InputLogEntry[] = [];
   public readonly rng: SeededRNG;
+
+  private baseClimateConfig: ClimateConfig | null = null;
+  private readonly _solarScratch: SolarOcclusionSample = createSolarOcclusionSample();
 
   private aeroModels = new Map<string, AeroModel>();
   private honorCooldowns = new Map<string, number>();
@@ -223,7 +234,7 @@ export class FluidSimEngine {
       !params.climateConfig!.waterfalls!.every((wf) =>
         presetClimate.waterfalls.some((pw) => pw.id === wf.id)
       );
-    this.climate.reset({
+    const mergedClimate: ClimateConfig = {
       ...presetClimate,
       ...params.climateConfig,
       id: resolvedClimateId,
@@ -232,7 +243,9 @@ export class FluidSimEngine {
         : autoWaterfalls.length > 0
           ? autoWaterfalls
           : params.climateConfig?.waterfalls ?? presetClimate.waterfalls,
-    });
+    };
+    this.baseClimateConfig = mergedClimate;
+    this.climate.reset(applyLightingPresetToClimate(mergedClimate, this.lightingPreset));
     this.gravity.reset(params.planetarySystem);
     // Synthesize genuine geothermal updraft plumes above any steaming volcano_vent landmarks
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
@@ -300,17 +313,28 @@ export class FluidSimEngine {
     const gSample = this.gravity.sample(cfg.pos);
     const tSample = this.terrain.sample(cfg.pos, specs.wingspan);
     const cSample = this.climate.sample(cfg.pos, tSample.agl, tSample.overWater, this.simTime, speed);
+    const solarInit = sampleSolarOcclusion(
+      this._solarScratch,
+      cfg.pos,
+      this.climate.config.sunDir,
+      cSample.tempC,
+      Math.max(0, tSample.agl),
+      cSample.inCloudFactor,
+      this.terrain,
+      this.landmarks
+    );
+    const initTempC = cSample.tempC + solarInit.shadeOatDropC;
     const gSurface = Math.max(1.0, this.gravity.system.surfaceGravity);
     const specificEnergy = cfg.pos.y + (speed * speed) / (2 * gSurface);
     const rho = cSample.airDensityKgM3 * (this.gravity.system.seaLevelDensity / 1.225);
-    const speedOfSound = computeSpeedOfSound(cSample.tempC);
+    const speedOfSound = computeSpeedOfSound(initTempC);
     const machNumber = speed / Math.max(100, speedOfSound);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const initThermo = createAeroThermoState();
     // TerrainField.sample() already measures agl above the water surface when overWater === true
     const initSurfaceAgl = Math.max(0, tSample.agl);
     this._thermoInput.tier = cfg.tier;
-    this._thermoInput.tempC = cSample.tempC;
+    this._thermoInput.tempC = initTempC;
     this._thermoInput.humidity = cSample.humidity;
     this._thermoInput.rho = rho;
     this._thermoInput.airspeed = speed;
@@ -338,7 +362,7 @@ export class FluidSimEngine {
     this._avionicsInput.machNumber = machNumber;
     this._avionicsInput.rhoKgM3 = rho;
     this._avionicsInput.altitudeM = cfg.pos.y;
-    this._avionicsInput.tempC = cSample.tempC;
+    this._avionicsInput.tempC = initTempC;
     this._avionicsInput.frostOnGlass = cSample.frostOnGlass;
     this._avionicsInput.icingFactor = 0;
     this._avionicsInput.buffet = 0;
@@ -401,7 +425,7 @@ export class FluidSimEngine {
         slingshotPulse: 0,
         terrainProximityWarn: false,
         forwardTerrainProfile: this.terrain.sampleForwardProfile(cfg.pos, bodyAxes(quat).forward),
-        tempC: cSample.tempC,
+        tempC: initTempC,
         humidity: cSample.humidity,
         rainOnGlass: cSample.rainOnGlass,
         mistOnGlass: cSample.mistOnGlass,
@@ -440,6 +464,8 @@ export class FluidSimEngine {
         flightLawMode: initControls.flightLaw,
         bleedThrustLossFrac: initAvionics.bleedThrustLossFrac,
         needleJitterRad: initAvionics.needleJitterRad,
+        directSunlight: solarInit.directSunlight,
+        heatShimmer: solarInit.heatShimmer,
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -514,6 +540,33 @@ export class FluidSimEngine {
 
   public getPlayer(): AircraftState | undefined {
     return this.aircraft.find((a) => a.isPlayer);
+  }
+
+  public setLightingPreset(preset: LightingTimePreset): void {
+    this.lightingPreset = preset;
+    if (this.baseClimateConfig) {
+      this.climate.reset(applyLightingPresetToClimate(this.baseClimateConfig, preset));
+    }
+    // Immediately refresh solar occlusion, radiative shade OAT, and heat shimmer on live craft
+    // so paused Hangar lighting changes reflect instantaneously in cockpit shading & reflections!
+    for (let i = 0; i < this.aircraft.length; i++) {
+      const craft = this.aircraft[i];
+      const ts = this.terrain.sample(craft.pos, craft.wingspan);
+      const cs = this.climate.sample(craft.pos, ts.agl, ts.overWater, this.simTime, craft.aero.airspeed);
+      const sol = sampleSolarOcclusion(
+        this._solarScratch,
+        craft.pos,
+        this.climate.config.sunDir,
+        cs.tempC,
+        Math.max(0, ts.agl),
+        cs.inCloudFactor,
+        this.terrain,
+        this.landmarks
+      );
+      craft.aero.directSunlight = sol.directSunlight;
+      craft.aero.heatShimmer = sol.heatShimmer;
+      craft.aero.tempC = cs.tempC + sol.shadeOatDropC;
+    }
   }
 
   /**
@@ -1186,6 +1239,17 @@ export class FluidSimEngine {
         this.simTime,
         postAirspeed
       );
+      const solarSample = sampleSolarOcclusion(
+        this._solarScratch,
+        craft.pos,
+        this.climate.config.sunDir,
+        cSample.tempC,
+        Math.max(0, tSample.agl),
+        cSample.inCloudFactor,
+        this.terrain,
+        this.landmarks
+      );
+      const effTempC = cSample.tempC + solarSample.shadeOatDropC;
 
       // Alpine Wing Icing Accumulation & Melting ODE (bleed-air anti-ice actively melts ice even below 0°C!)
       const antiIceOn = Boolean(craft.controls.antiIceEnabled);
@@ -1194,8 +1258,8 @@ export class FluidSimEngine {
       if (antiIceOn) {
         // Active compressor bleed-air heating clears wing ice even in -6°C alpine clouds!
         icingFactor = Math.max(0, icingFactor - 0.55 * dt);
-      } else if (cSample.tempC > 2.0) {
-        const meltRate = 0.45 + clamp((cSample.tempC - 2.0) * 0.08, 0, 1.2);
+      } else if (effTempC > 2.0) {
+        const meltRate = 0.45 + clamp((effTempC - 2.0) * 0.08, 0, 1.2);
         icingFactor = Math.max(0, icingFactor - meltRate * dt);
       } else if (cSample.frostOnGlass > 0.01) {
         const targetIce = clamp(cSample.frostOnGlass * 1.15, 0, 1);
@@ -1398,7 +1462,7 @@ export class FluidSimEngine {
       // TerrainField.sample() already measures agl above the water surface when overWater === true
       const surfaceAgl = Math.max(0, tSample.agl);
       this._thermoInput.tier = craft.tier;
-      this._thermoInput.tempC = cSample.tempC;
+      this._thermoInput.tempC = effTempC;
       this._thermoInput.humidity = cSample.humidity;
       this._thermoInput.rho = centerFlow.density;
       this._thermoInput.airspeed = airspeed;
@@ -1423,7 +1487,7 @@ export class FluidSimEngine {
       this._avionicsInput.machNumber = wrench.machNumber;
       this._avionicsInput.rhoKgM3 = centerFlow.density;
       this._avionicsInput.altitudeM = craft.pos.y;
-      this._avionicsInput.tempC = cSample.tempC;
+      this._avionicsInput.tempC = effTempC;
       this._avionicsInput.frostOnGlass = cSample.frostOnGlass;
       this._avionicsInput.icingFactor = icingFactor;
       this._avionicsInput.buffet = icedBuffet;
@@ -1465,7 +1529,7 @@ export class FluidSimEngine {
         slingshotPulse,
         terrainProximityWarn,
         forwardTerrainProfile,
-        tempC: cSample.tempC,
+        tempC: effTempC,
         humidity: cSample.humidity,
         rainOnGlass: cSample.rainOnGlass,
         mistOnGlass: cSample.mistOnGlass,
@@ -1504,6 +1568,8 @@ export class FluidSimEngine {
         flightLawMode: craft.controls.flightLaw,
         bleedThrustLossFrac: av.bleedThrustLossFrac,
         needleJitterRad: av.needleJitterRad,
+        directSunlight: solarSample.directSunlight,
+        heatShimmer: solarSample.heatShimmer,
       };
     }
 

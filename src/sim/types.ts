@@ -1,6 +1,7 @@
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
 import type { AvionicsState } from './avionics';
+import type { LightingTimePreset } from './shadowProbe';
 import type { AeroThermoState } from './thermodynamics';
 import type {
   BiomeWeights,
@@ -29,6 +30,7 @@ import type {
 
 export type {
   BiomeWeights,
+  LightingTimePreset,
   ScenicLandmarkDef,
   ScenicLandmarkKind,
   TerrainBiomeId,
@@ -242,6 +244,9 @@ export interface AircraftAeroTelemetry {
   flightLawMode?: FlightLawMode; // Active flight control law ('SAS' | 'TRIM_HOLD' | 'DIRECT')
   bleedThrustLossFrac?: number; // Fractional thrust diverted to bleed-air anti-ice (0 or 0.08)
   needleJitterRad?: number; // Aerodynamic buffet + rotor mechanical dial needle tremor (rad)
+  // --- Solar cliff/arch occlusion & desert heat-haze telemetry (Item 5) ---
+  directSunlight?: number; // 0..1 direct sunlight reaching cockpit (0 = cliff/arch shade, 1 = sunlit)
+  heatShimmer?: number; // 0..1 convective desert heat-haze shimmer over sunlit floor
 }
 
 export interface AircraftState {

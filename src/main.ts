@@ -24,6 +24,10 @@ import {
 import { FlightHud } from './render/hud';
 import { WorldRenderer } from './render/worldRenderer';
 import { nextFlightLawMode } from './sim/avionics';
+import {
+  formatLightingPresetLabel,
+  nextLightingPreset,
+} from './sim/shadowProbe';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
@@ -759,6 +763,10 @@ class LaminarApp {
 
         if (e.code === 'KeyI' && !e.repeat) {
           this.triggerAntiIceToggle();
+        }
+
+        if (e.code === 'KeyL' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          this.cycleLightingPresetWithFeedback();
         }
 
         if (e.code === 'KeyB' && !e.repeat) {
@@ -1955,6 +1963,18 @@ class LaminarApp {
     this.transmitRadioBark(desc, 3.4, false);
   }
 
+  private cycleLightingPresetWithFeedback(): void {
+    const nextPreset = nextLightingPreset(this.sim.lightingPreset);
+    this.sim.setLightingPreset(nextPreset);
+    this.renderer.syncEncounterWorld(this.sim);
+    this.playCockpitFoley('crt');
+    this.transmitRadioBark(
+      `TIME OF DAY // ${formatLightingPresetLabel(nextPreset)} (SOLAR ANGLE, CLIFF SHADOWS & SKY UPDATED)`,
+      3.0,
+      false
+    );
+  }
+
   private updateHoverCallout(): void {
     if (this.paused || this.dialog.open || this.kneeboardOpen || this.pointerDragged) {
       if (this.lastHoverCalloutText !== '') {
@@ -2678,12 +2698,16 @@ class LaminarApp {
           <tr><td><kbd>K</kbd> or <kbd>Enter</kbd> (Tap)</td><td><strong>Harmonic Toroid Disc</strong> — fluid-advected Magnus spinning disc (tap on 120 BPM beat for Gold Overdrive!)</td></tr>
           <tr><td><kbd>H</kbd> / <strong>Overhead LAW Switch</strong></td><td>Cycle 3-Mode <strong>Flight Control Law</strong> (<code>SAS</code> PIO damping → <code>TRIM-HOLD</code> hands-off attitude/bank hold → <code>DIRECT</code> raw manual authority)</td></tr>
           <tr><td><kbd>I</kbd> / <strong>Overhead DE-ICE Switch</strong></td><td>Toggle <strong>Bleed-Air Anti-Ice &amp; Pitot Heat</strong> (diverts 8% engine thrust to actively melt alpine wing ice, demist canopy frost &amp; thaw frozen pitot-static airspeed)</td></tr>
+          <tr><td><kbd>L</kbd> / <strong>Hangar Lighting</strong></td><td>Cycle <strong>Time-of-Day Lighting Preset</strong> (<code>GOLDEN HOUR</code> → <code>HIGH NOON</code> → <code>ALPENGLOW</code> — dynamically shifts sun angle, cliff/arch shadows &amp; cockpit sun-beams)</td></tr>
           <tr><td><kbd>V</kbd></td><td>Toggle <strong>Pure Flow Mode</strong> (Collimated helmet visor HMD optics off — fly by physical cockpit instruments, headset acoustics &amp; streamlines!)</td></tr>
           <tr><td><kbd>F1</kbd> / <kbd>?</kbd></td><td>Fold / Unfold <strong>1979 Laminated Pilot Kneeboard</strong> checklist card (stowed cleanly away during flight)</td></tr>
         </tbody>
       </table>
 
       <div class="toggle-row">
+        <button type="button" class="btn-secondary" id="btn-lighting-preset">
+          LIGHTING: ${formatLightingPresetLabel(this.sim.lightingPreset)}
+        </button>
         <button type="button" class="btn-secondary" id="btn-invert-pitch">
           PITCH MODE: ${this.invertPitch ? 'ARCADE (W = UP)' : 'FLIGHT YOKE (S = PULL UP)'}
         </button>
@@ -2701,6 +2725,11 @@ class LaminarApp {
         </button>
       </div>
     `;
+
+    panel.querySelector('#btn-lighting-preset')?.addEventListener('click', () => {
+      this.cycleLightingPresetWithFeedback();
+      this.renderDialogUI();
+    });
 
     panel.querySelector('#btn-invert-pitch')?.addEventListener('click', () => {
       this.invertPitch = !this.invertPitch;
