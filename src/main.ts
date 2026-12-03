@@ -1276,6 +1276,14 @@ class LaminarApp {
 
     this.renderer.setCockpitTier(playerTier);
     this.renderer.syncEncounterWorld(this.sim);
+    this.hud.notifyEncounterLoaded({
+      encounterId: enc.id,
+      title: enc.title,
+      planetName: extEnc.planetarySystem?.planetName ?? 'AURELIA-79',
+      hasOrbitingMoons: (extEnc.planetarySystem?.orbitingBodies?.length ?? 0) > 0,
+      rivalCount: enc.rivals.length,
+      calibrationGateCount: enc.calibrationRings?.length ?? 0,
+    });
 
     this.lastTutorialStep = enc.id === 'calibration' ? 0 : -1;
     if (enc.rivals.length > 0) {
@@ -1535,7 +1543,7 @@ class LaminarApp {
       this.lastSignals,
       this.dossier,
       this.jev.telemetry,
-      frameDt
+      this.paused ? 0 : frameDt
     );
   }
 

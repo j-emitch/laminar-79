@@ -1,5 +1,10 @@
 import type { PlayerDossier } from '../ai/dossier';
 import type { JevTelemetrySnapshot } from '../ai/jevClient';
+import {
+  DirectiveDirector,
+  type DirectiveFrameInput,
+  type EncounterDirectiveSeed,
+} from '../hud/directiveDirector';
 import type { FluidSimEngine } from '../sim/engine';
 import { bodyAxes, clamp, vLen, vNorm, vSub } from '../sim/math';
 import type { OrbitingBodyRuntime, SimSignals } from '../sim/types';
@@ -150,23 +155,44 @@ export class FlightHud {
   private readonly fpmEl: SVGGElement;
   private readonly aoaTetherEl: SVGLineElement;
   private readonly speedEl: HTMLElement;
+  private readonly machEl: HTMLElement;
   private readonly thrustChipEl: HTMLElement;
+  private readonly thrSpoolEl: HTMLElement;
+  private readonly thrLeverEl: HTMLElement;
+  private readonly boostFillEl: HTMLElement;
+  private readonly boostChipEl: HTMLElement;
   private readonly altEl: HTMLElement;
   private readonly aglEl: HTMLElement;
   private readonly aoaEl: HTMLElement;
   private readonly gLoadEl: HTMLElement;
+  private readonly gZoneEl: HTMLElement;
+  private readonly perfFillEl: HTMLElement;
   private readonly trimValEl: HTMLElement;
   private readonly trimTrackEl: HTMLElement;
   private readonly trimPipEl: HTMLElement;
   private readonly sasChipEl: HTMLElement;
   private readonly gravChipEl: HTMLElement;
   private readonly flowEl: HTMLElement;
+  private readonly chainChipEl: HTMLElement;
   private readonly missionMetaEl: HTMLElement;
   private readonly objectiveEl: HTMLElement;
   private readonly planetChipEl: HTMLElement;
   private readonly submersionStripEl: HTMLElement;
   private readonly submersionPipsEl: HTMLElement;
   private readonly submersionCueEl: HTMLElement;
+  private readonly directiveBannerEl: HTMLElement;
+  private readonly directiveCatEl: HTMLElement;
+  private readonly directiveHeadlineEl: HTMLElement;
+  private readonly directiveBodyEl: HTMLElement;
+  private readonly directiveKeysEl: HTMLElement;
+  private readonly directiveDockTextEl: HTMLElement;
+  private readonly directiveProgressEl: HTMLElement;
+  private readonly insightEl: HTMLElement;
+  private readonly insightCatEl: HTMLElement;
+  private readonly insightHeadlineEl: HTMLElement;
+  private readonly insightBodyEl: HTMLElement;
+  private readonly insightKeysEl: HTMLElement;
+  private readonly insightProgressEl: HTMLElement;
   private readonly radioEl: HTMLElement;
   private readonly radioTextEl: HTMLElement;
   private readonly jevBadgeEl: HTMLElement;
@@ -179,6 +205,86 @@ export class FlightHud {
   private readonly pitchRungs: PitchRungSlot[];
   private readonly markerPool: MarkerPoolSlot[];
   private readonly markerDescriptors: ProjectedMarkerDescriptor[];
+  private readonly director = new DirectiveDirector();
+  private readonly directiveInput: DirectiveFrameInput = {
+    simTime: 0,
+    encounterId: '',
+    activeHazard: false,
+    terrainHazard: false,
+    overGHazard: false,
+    calibrationGateIndex: -1,
+    calibrationGateTotal: 0,
+    calibrationGateKind: '',
+    calibrationGateLabel: '',
+    calibrationComplete: false,
+    aliveRivals: 0,
+    initialRivals: 0,
+    throttleLever: 0.55,
+    recentThrottleDetent: false,
+    boostOverheated: false,
+    whipWindowSec: 0,
+    recentWhipCarve: false,
+    gLoad: 1,
+    greyoutLevel: 0,
+    cerebralPerfusion: 1,
+    glocActive: false,
+    alocRecovery: 0,
+    recentGlocWakeUp: false,
+    isStalled: false,
+    localG: 1,
+    oberthWindow: 0,
+    oberthMultiplier: 1,
+    tidalSaddle: 0,
+    slingshotChain: 0,
+    recentSlingshot: false,
+    dominantBodyName: '',
+    groundEffect: 0,
+    soarBoostPulse: 0,
+    leewardRotor: 0,
+    icingFactor: 0,
+    antiIceEnabled: false,
+    agl: 200,
+  };
+  private lastEncounterId = '';
+  private initialRivalCount = 0;
+  private lastDirStage = '';
+  private lastDirTone = '';
+  private lastDirVis = false;
+  private lastDirSuppressed = false;
+  private lastDirCat = '';
+  private lastDirHeadline = '';
+  private lastDirBody = '';
+  private lastDirKeys = '';
+  private lastDirDock = '';
+  private lastDirProgQ = -1;
+  private lastInsVis = false;
+  private lastInsTone = '';
+  private lastInsId = '';
+  private lastInsProgQ = -1;
+  // Zero-churn dirty-check cache for optical rail & alert DOM widgets
+  private lastSpeedKts = -9999;
+  private lastMach100 = -1;
+  private lastThrSpoolQ = -1;
+  private lastThrLeverQ = -1;
+  private lastThrChip = '';
+  private lastBoostPct = -1;
+  private lastBoostChip = '';
+  private lastAoa10 = -9999;
+  private lastTrimPct = -9999;
+  private lastSasChip = '';
+  private lastGravChip = '';
+  private lastAltM = -99999;
+  private lastAglM = -99999;
+  private lastG10 = -9999;
+  private lastGZone = '';
+  private lastPerfPct = -1;
+  private lastFlowPct = -1;
+  private lastChainText = '';
+  private lastHazardKind = '';
+  private lastHazardPrimary = '';
+  private lastHazardSub = '';
+  private lastCueText = '';
+  private lastCueTone = '';
 
   private radioTimeout = 0;
   private smoothFpmOffsetX = 0;
@@ -303,13 +409,25 @@ export class FlightHud {
         <div class="jev-badge" id="hud-jev-badge" hidden></div>
       </div>
 
-      <!-- Left Optical Visor Rail (Pure Fighter-Jet Vector Bracket, ZERO card background!) -->
+      <!-- Left Optical Visor Rail (Pure Fighter-Jet Vector Bracket + Persistent Throttle & Boost Bar) -->
       <div class="hud-left-tape hud-hideable">
         <div class="optical-row">
           <span class="tape-label">IAS</span>
           <span class="tape-val" id="hud-speed">150</span>
         </div>
-        <div class="tape-thrust-chip glide" id="hud-thrust-chip">GLIDE</div>
+        <div class="tape-mach-chip" id="hud-mach">M 0.23</div>
+        <div class="tape-thrust-chip" id="hud-thrust-chip">CRUISE 55%</div>
+        <div class="hud-bar-track thr-track" title="Persistent Throttle Quadrant (Bar = Turbine Spool, Tick = Lever Target)">
+          <div class="hud-bar-fill thr-spool" id="hud-thr-spool"></div>
+          <div class="hud-thr-lever-tick" id="hud-thr-lever"></div>
+        </div>
+        <div class="optical-row optical-compact boost-row">
+          <span class="tape-label">BST</span>
+          <span class="tape-boost-chip" id="hud-boost-chip">100%</span>
+        </div>
+        <div class="hud-bar-track boost-track" title="Laminar Afterburner Boost Capacitor">
+          <div class="hud-bar-fill boost-fill" id="hud-boost-fill"></div>
+        </div>
         <div class="optical-row optical-compact">
           <span class="tape-label">α</span>
           <span class="tape-mini-val" id="hud-aoa">+0.0°</span>
@@ -328,7 +446,7 @@ export class FlightHud {
         </div>
       </div>
 
-      <!-- Right Optical Visor Rail (Pure Fighter-Jet Vector Bracket, ZERO card background!) -->
+      <!-- Right Optical Visor Rail (Altitude, Two-Stage High-G & Perfusion Bar, Flow Momentum Chain) -->
       <div class="hud-right-tape hud-hideable">
         <div class="optical-row">
           <span class="tape-val" id="hud-alt">240</span>
@@ -338,14 +456,47 @@ export class FlightHud {
         <div class="optical-row optical-compact">
           <span class="tape-mini-val" id="hud-gload">1.0</span>
           <span class="tape-label">G</span>
+          <span class="tape-gzone-chip" id="hud-gzone"></span>
+        </div>
+        <div class="hud-bar-track perf-track" title="Cerebral Perfusion & Ultra-G Tolerance (>7.5G Drains)">
+          <div class="hud-bar-fill perf-fill" id="hud-perf-fill"></div>
         </div>
         <div class="optical-row optical-compact">
           <span class="tape-mini-val" id="hud-flow">72%</span>
           <span class="tape-label">FLOW</span>
         </div>
+        <div class="tape-chain-chip" id="hud-chain-chip" hidden></div>
       </div>
 
-      <!-- Collimated Helmet Visor Hazard Warnings & Whisper-Crisp Atmospheric Cues (ZERO sky pills!) -->
+      <!-- Tier 1: Attention-Tiered Dominant Directive Banner (HERO sweep on entry/zone -> sleek DOCKED pin!) -->
+      <div class="hud-directive-banner hud-hideable stage-idle" id="hud-directive-banner" aria-live="polite">
+        <div class="directive-hero-shell">
+          <div class="directive-category" id="hud-directive-cat">WORLD ENTRY</div>
+          <div class="directive-headline" id="hud-directive-headline"></div>
+          <div class="directive-body" id="hud-directive-body"></div>
+          <div class="directive-keys" id="hud-directive-keys"></div>
+          <div class="directive-progress-track">
+            <div class="directive-progress-bar" id="hud-directive-progress"></div>
+          </div>
+        </div>
+        <div class="directive-dock-shell">
+          <span class="directive-dock-dot" aria-hidden="true"></span>
+          <span class="directive-dock-text" id="hud-directive-dock-text"></span>
+        </div>
+      </div>
+
+      <!-- Tier 2: Contextual Pilot-Skill & World-Physics Coaching Insight Rail (Never overlaps Hazards or HERO!) -->
+      <aside class="hud-pilot-insight hud-hideable" id="hud-pilot-insight" aria-live="polite">
+        <div class="insight-cat" id="hud-insight-cat">PILOT TECH</div>
+        <div class="insight-headline" id="hud-insight-headline"></div>
+        <div class="insight-body" id="hud-insight-body"></div>
+        <div class="insight-keys" id="hud-insight-keys"></div>
+        <div class="insight-progress-track">
+          <div class="insight-progress-bar" id="hud-insight-progress"></div>
+        </div>
+      </aside>
+
+      <!-- Tier 0: Collimated Helmet Visor Hazard Warnings & Whisper-Crisp Atmospheric Cues -->
       <div class="hud-alert-stack">
         <div class="hud-hazard-vector" id="hud-hazard-vector" aria-live="assertive">
           <div class="hazard-primary" id="hud-hazard-primary"></div>
@@ -373,21 +524,42 @@ export class FlightHud {
     this.fpmEl = root.querySelector('#hud-fpm')!;
     this.aoaTetherEl = root.querySelector('#hud-aoa-tether')!;
     this.speedEl = root.querySelector('#hud-speed')!;
+    this.machEl = root.querySelector('#hud-mach')!;
     this.thrustChipEl = root.querySelector('#hud-thrust-chip')!;
+    this.thrSpoolEl = root.querySelector('#hud-thr-spool')!;
+    this.thrLeverEl = root.querySelector('#hud-thr-lever')!;
+    this.boostFillEl = root.querySelector('#hud-boost-fill')!;
+    this.boostChipEl = root.querySelector('#hud-boost-chip')!;
     this.altEl = root.querySelector('#hud-alt')!;
     this.aglEl = root.querySelector('#hud-agl')!;
     this.aoaEl = root.querySelector('#hud-aoa')!;
     this.gLoadEl = root.querySelector('#hud-gload')!;
+    this.gZoneEl = root.querySelector('#hud-gzone')!;
+    this.perfFillEl = root.querySelector('#hud-perf-fill')!;
     this.trimValEl = root.querySelector('#hud-trim-val')!;
     this.trimTrackEl = root.querySelector('#hud-trim-track')!;
     this.trimPipEl = root.querySelector('#hud-trim-pip')!;
     this.sasChipEl = root.querySelector('#hud-sas-chip')!;
     this.gravChipEl = root.querySelector('#hud-grav-chip')!;
     this.flowEl = root.querySelector('#hud-flow')!;
+    this.chainChipEl = root.querySelector('#hud-chain-chip')!;
     this.missionMetaEl = root.querySelector('#hud-mission-meta')!;
     this.objectiveEl = root.querySelector('#hud-objective')!;
     this.planetChipEl = root.querySelector('#hud-planet-chip')!;
     this.submersionStripEl = root.querySelector('#hud-submersion-strip')!;
+    this.directiveBannerEl = root.querySelector('#hud-directive-banner')!;
+    this.directiveCatEl = root.querySelector('#hud-directive-cat')!;
+    this.directiveHeadlineEl = root.querySelector('#hud-directive-headline')!;
+    this.directiveBodyEl = root.querySelector('#hud-directive-body')!;
+    this.directiveKeysEl = root.querySelector('#hud-directive-keys')!;
+    this.directiveDockTextEl = root.querySelector('#hud-directive-dock-text')!;
+    this.directiveProgressEl = root.querySelector('#hud-directive-progress')!;
+    this.insightEl = root.querySelector('#hud-pilot-insight')!;
+    this.insightCatEl = root.querySelector('#hud-insight-cat')!;
+    this.insightHeadlineEl = root.querySelector('#hud-insight-headline')!;
+    this.insightBodyEl = root.querySelector('#hud-insight-body')!;
+    this.insightKeysEl = root.querySelector('#hud-insight-keys')!;
+    this.insightProgressEl = root.querySelector('#hud-insight-progress')!;
     this.submersionPipsEl = root.querySelector('#hud-submersion-pips')!;
     this.submersionCueEl = root.querySelector('#hud-submersion-cue')!;
     this.radioEl = root.querySelector('#hud-radio')!;
@@ -482,6 +654,26 @@ export class FlightHud {
     }
   }
 
+  public notifyEncounterLoaded(seed: EncounterDirectiveSeed): void {
+    this.lastEncounterId = seed.encounterId;
+    this.initialRivalCount = seed.rivalCount;
+    this.lastDirStage = '';
+    this.lastDirTone = '';
+    this.lastDirVis = false;
+    this.lastDirSuppressed = false;
+    this.lastDirCat = '';
+    this.lastDirHeadline = '';
+    this.lastDirBody = '';
+    this.lastDirKeys = '';
+    this.lastDirDock = '';
+    this.lastDirProgQ = -1;
+    this.lastInsVis = false;
+    this.lastInsTone = '';
+    this.lastInsId = '';
+    this.lastInsProgQ = -1;
+    this.director.resetForEncounter(seed);
+  }
+
   public showRadioBark(text: string, durationSec = 5.2): void {
     const clean = text.trim();
     const formatted = clean.startsWith('[VHF') ? clean : `[VHF 243.0 RX] ${clean}`;
@@ -527,26 +719,102 @@ export class FlightHud {
     // Update Canopy Glass Pitch Ladder, Boresight, FPM, and Integrated Circular Harmony/Lock Arcs
     this.updateCanopyGlass(renderer, player, signals, dt);
 
-    // Left Optical Rail: Pitot-Lagged IAS, GLIDE/THR, AoA, Trim, 3-Mode Flight Law & Gravity
+    // Left Optical Rail: Pitot-Lagged IAS, Mach, Persistent Throttle Quadrant, Laminar Boost Bar, AoA, Trim, Law & Gravity
     const iasMs = player.aero.indicatedAirspeedMs ?? player.aero.airspeed;
     const pitotIced = (player.aero.pitotIcingFactor ?? 0) > 0.25;
-    this.speedEl.textContent = `${Math.round(iasMs * 1.94384)}`;
+    const speedKts = Math.round(iasMs * 1.94384);
+    if (speedKts !== this.lastSpeedKts) {
+      this.lastSpeedKts = speedKts;
+      this.speedEl.textContent = `${speedKts}`;
+    }
     this.speedEl.classList.toggle('warn-amber', pitotIced);
     this.speedEl.classList.toggle('warn-crimson', false);
-    const thrVal = clamp(player.controls.throttle ?? 0, 0, 1);
-    const isGliding = thrVal < 0.04;
-    this.thrustChipEl.textContent = isGliding ? 'GLIDE' : `THR ${Math.round(thrVal * 100)}%`;
-    this.thrustChipEl.classList.toggle('glide', isGliding);
-    this.thrustChipEl.classList.toggle('overdrive', !isGliding && thrVal > 0.85);
 
-    const aoaDeg = (player.aero.alpha * 180) / Math.PI;
-    this.aoaEl.textContent = `${aoaDeg >= 0 ? '+' : ''}${aoaDeg.toFixed(1)}°`;
+    const machVal = player.aero.machNumber ?? iasMs / 340.3;
+    const mach100 = Math.round(clamp(Number.isFinite(machVal) ? machVal : 0, 0, 9.99) * 100);
+    if (mach100 !== this.lastMach100) {
+      this.lastMach100 = mach100;
+      this.machEl.textContent = `M ${(mach100 / 100).toFixed(2)}`;
+    }
+
+    const thrSpool = clamp(player.controls.throttle ?? 0, 0, 1);
+    const thrLever = clamp(player.controls.throttleLever ?? player.aero.throttleLever ?? thrSpool, 0, 1);
+    const detentTag =
+      player.aero.throttleDetent ??
+      (thrLever < 0.06 ? 'IDLE' : thrLever > 0.92 ? 'MAX' : thrLever > 0.72 ? 'MIL' : 'CRUISE');
+    const isGliding = thrLever < 0.04 && thrSpool < 0.06;
+    const thrLeverPct = Math.round(thrLever * 100);
+    const thrChipStr = isGliding ? 'IDLE GLIDE' : `${detentTag} ${thrLeverPct}%`;
+    if (thrChipStr !== this.lastThrChip) {
+      this.lastThrChip = thrChipStr;
+      this.thrustChipEl.textContent = thrChipStr;
+    }
+    this.thrustChipEl.classList.toggle('glide', isGliding);
+    this.thrustChipEl.classList.toggle('overdrive', !isGliding && thrLever > 0.85);
+
+    const thrSpoolQ = Math.round(thrSpool * 200); // 0.5% resolution
+    if (thrSpoolQ !== this.lastThrSpoolQ) {
+      this.lastThrSpoolQ = thrSpoolQ;
+      this.thrSpoolEl.style.width = `${(thrSpoolQ * 0.5).toFixed(1)}%`;
+    }
+    this.thrSpoolEl.classList.toggle('max-power', thrSpool > 0.85);
+
+    const thrLeverQ = Math.round(thrLever * 200);
+    if (thrLeverQ !== this.lastThrLeverQ) {
+      this.lastThrLeverQ = thrLeverQ;
+      this.thrLeverEl.style.left = `${(thrLeverQ * 0.5).toFixed(1)}%`;
+    }
+
+    // Laminar Boost Capacitor Bar & Apex Whip-Carve Readiness
+    const boostCharge = clamp(signals.playerBoostCharge ?? player.aero.boostCharge ?? 1, 0, 1);
+    const boostActive = Boolean(player.aero.boostActive);
+    const boostOverheated = Boolean(player.aero.boostOverheated);
+    const whipPrimed = Boolean(player.aero.whipPrimed);
+    const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
+    const harvestRate = clamp(player.aero.boostHarvestRate ?? 0, 0, 1);
+    const boostPct = Math.round(boostCharge * 100);
+    if (boostPct !== this.lastBoostPct) {
+      this.lastBoostPct = boostPct;
+      this.boostFillEl.style.width = `${boostPct}%`;
+    }
+    this.boostFillEl.classList.toggle('overheat', boostOverheated);
+    this.boostFillEl.classList.toggle('burning', boostActive && !boostOverheated);
+    this.boostFillEl.classList.toggle('whip-ready', (whipPrimed || whipPulse > 0.2) && !boostOverheated);
+    this.boostFillEl.classList.toggle('harvesting', harvestRate > 0.25 && !boostActive && !boostOverheated);
+    const boostChipStr = boostOverheated
+      ? 'COOLING'
+      : whipPulse > 0.25
+        ? 'APEX WHIP!'
+        : whipPrimed
+          ? 'WHIP RDY'
+          : boostActive
+            ? `BURN ${boostPct}%`
+            : `${boostPct}%`;
+    if (boostChipStr !== this.lastBoostChip) {
+      this.lastBoostChip = boostChipStr;
+      this.boostChipEl.textContent = boostChipStr;
+    }
+    this.boostChipEl.classList.toggle('warn-crimson', boostOverheated);
+    this.boostChipEl.classList.toggle(
+      'warn-amber',
+      !boostOverheated && (boostActive || whipPrimed || whipPulse > 0.2)
+    );
+
+    const aoa10 = Math.round(((player.aero.alpha * 180) / Math.PI) * 10);
+    if (aoa10 !== this.lastAoa10) {
+      this.lastAoa10 = aoa10;
+      const aoaVal = aoa10 / 10;
+      this.aoaEl.textContent = `${aoaVal >= 0 ? '+' : ''}${aoaVal.toFixed(1)}°`;
+    }
     this.aoaEl.classList.toggle('warn-crimson', player.aero.isStalled);
 
     const trimPct = Math.round((player.controls.trimPitch ?? 0) * 100);
-    this.trimValEl.textContent = `${trimPct > 0 ? '+' : ''}${trimPct}%`;
-    const trimLeft = clamp(50 + (player.controls.trimPitch ?? 0) * 46, 4, 96);
-    this.trimPipEl.style.left = `${trimLeft.toFixed(1)}%`;
+    if (trimPct !== this.lastTrimPct) {
+      this.lastTrimPct = trimPct;
+      this.trimValEl.textContent = `${trimPct > 0 ? '+' : ''}${trimPct}%`;
+      const trimLeft = clamp(50 + (player.controls.trimPitch ?? 0) * 46, 4, 96);
+      this.trimPipEl.style.left = `${trimLeft.toFixed(1)}%`;
+    }
     this.trimPipEl.classList.toggle('active-trim', player.controls.trimRateDir !== 0);
     this.trimTrackEl.classList.toggle('focus-pulse', signals.tutorialFocus === 'trim');
 
@@ -554,18 +822,21 @@ export class FlightHud {
       player.controls.flightLaw ?? (player.controls.governorActive ? 'SAS' : 'DIRECT');
     const lawShort = lawMode === 'TRIM_HOLD' ? 'HLD' : lawMode === 'SAS' ? 'SAS' : 'DIR';
     const antiIceTag = player.controls.antiIceEnabled ? '·ICE' : '';
-    if (player.tier === 'sol_drifter') {
-      this.sasChipEl.textContent = `${lawShort}${antiIceTag}`;
-      this.sasChipEl.classList.toggle('raw', lawMode === 'DIRECT');
-    } else if (player.tier === 'velvet_saucer') {
-      this.sasChipEl.textContent =
-        lawMode === 'DIRECT' ? `COANDĂ${antiIceTag}` : `CND·${lawShort}${antiIceTag}`;
-      this.sasChipEl.classList.toggle('raw', lawMode === 'DIRECT');
-    } else {
-      this.sasChipEl.textContent =
-        lawMode === 'DIRECT' ? `MHD${antiIceTag}` : `MHD·${lawShort}${antiIceTag}`;
-      this.sasChipEl.classList.toggle('raw', lawMode === 'DIRECT');
+    const sasStr =
+      player.tier === 'sol_drifter'
+        ? `${lawShort}${antiIceTag}`
+        : player.tier === 'velvet_saucer'
+          ? lawMode === 'DIRECT'
+            ? `COANDĂ${antiIceTag}`
+            : `CND·${lawShort}${antiIceTag}`
+          : lawMode === 'DIRECT'
+            ? `MHD${antiIceTag}`
+            : `MHD·${lawShort}${antiIceTag}`;
+    if (sasStr !== this.lastSasChip) {
+      this.lastSasChip = sasStr;
+      this.sasChipEl.textContent = sasStr;
     }
+    this.sasChipEl.classList.toggle('raw', lawMode === 'DIRECT');
 
     const localG =
       signals.playerLocalG ??
@@ -573,11 +844,33 @@ export class FlightHud {
       (sim.encounter.surfaceGravity ?? 9.80665) / 9.80665;
     const gravPull = signals.playerGravityPull ?? player.aero.gravityWellPull ?? 0;
     const slingshotPulse = signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0;
-    this.gravChipEl.textContent = `${localG.toFixed(2)}G`;
-    this.gravChipEl.classList.toggle('well-pull', gravPull > 0.15 || slingshotPulse > 0.2);
+    const oberthWindowAmt = signals.playerOberthWindow ?? player.aero.oberthWindowFactor ?? 0;
+    const oberthMultVal = signals.playerOberthMultiplier ?? player.aero.oberthMultiplier ?? 1;
+    const tidalSaddleAmt = signals.playerTidalSaddle ?? player.aero.tidalSaddleFactor ?? 0;
+    const slingshotChainVal = signals.playerSlingshotChain ?? player.aero.slingshotChain ?? 0;
 
-    // Right Optical Rail: ALT, AGL, G-LOAD, FLOW
-    this.altEl.textContent = `${Math.round(player.pos.y)}`;
+    const gravChipStr =
+      oberthMultVal > 1.12
+        ? `OB ×${oberthMultVal.toFixed(1)}`
+        : tidalSaddleAmt > 0.28
+          ? '0G SDL'
+          : `${localG.toFixed(2)}G`;
+    if (gravChipStr !== this.lastGravChip) {
+      this.lastGravChip = gravChipStr;
+      this.gravChipEl.textContent = gravChipStr;
+    }
+    this.gravChipEl.classList.toggle(
+      'well-pull',
+      gravPull > 0.15 || slingshotPulse > 0.2 || oberthMultVal > 1.12
+    );
+    this.gravChipEl.classList.toggle('saddle-glow', tidalSaddleAmt > 0.28);
+
+    // Right Optical Rail: ALT, AGL, Two-Stage High-G & Perfusion Bar, FLOW & Momentum/Binary Chain
+    const altM = Math.round(player.pos.y);
+    if (altM !== this.lastAltM) {
+      this.lastAltM = altM;
+      this.altEl.textContent = `${altM}`;
+    }
     const aglVal = Math.max(
       0,
       Math.round(signals.playerAgl ?? player.aero.agl ?? player.flowSample.terrainAgl ?? player.pos.y)
@@ -586,24 +879,86 @@ export class FlightHud {
       Boolean(signals.playerTerrainWarn ?? player.aero.terrainProximityWarn) || aglVal < 12;
     const groundEffectAmt = signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0;
     const inGroundEffect = (aglVal >= 12 && aglVal <= 42) || groundEffectAmt > 0.18;
-    this.aglEl.textContent = `AGL ${aglVal}`;
+    if (aglVal !== this.lastAglM) {
+      this.lastAglM = aglVal;
+      this.aglEl.textContent = `AGL ${aglVal}`;
+    }
     this.aglEl.classList.toggle('ground-effect', inGroundEffect && !terrainWarn);
     this.aglEl.classList.toggle('terrain-warn', terrainWarn);
 
     const gVal = player.aero.gLoad;
-    const overG = gVal > 7.2 || gVal < -2.4 || Boolean(player.aero.glocActive);
-    // Sanitize near-zero so a crisp "0.0" never carries a stray minus sign (e.g. gVal ≈ -0.03)
+    const glocActive = Boolean(player.aero.glocActive);
+    const glocRecovering = Boolean(player.aero.glocRecovering);
+    const perfusion = clamp(player.aero.cerebralPerfusion ?? 1, 0, 1);
+    const greyoutAmt = clamp(signals.playerGreyout ?? player.aero.greyoutFactor ?? 0, 0, 1);
+    const overG = gVal > 7.5 || gVal < -2.6 || glocActive;
+    // Sanitize near-zero so a crisp "0.0" never carries a stray minus sign
     const dispG = Math.abs(gVal) < 0.05 ? 0 : gVal;
-    const dispGStr = dispG.toFixed(1);
-    this.gLoadEl.textContent = dispGStr === '-0.0' ? '0.0' : dispGStr;
-    const genuineNegG = gVal < -2.2;
-    const ultraHighG = gVal > 7.2 || Boolean(player.aero.glocActive);
+    const g10 = Math.round(dispG * 10);
+    if (g10 !== this.lastG10) {
+      this.lastG10 = g10;
+      const gOut = g10 === 0 ? 0 : g10 / 10;
+      this.gLoadEl.textContent = gOut.toFixed(1);
+    }
+    const genuineNegG = gVal < -2.6;
+    const ultraHighG = gVal > 7.5 || glocActive;
+    const adrenalineG = !ultraHighG && !genuineNegG && gVal >= 3.2;
     const crimsonG = genuineNegG || ultraHighG;
-    this.gLoadEl.classList.toggle('warn-amber', !crimsonG && gVal > 3.6);
+    this.gLoadEl.classList.toggle('warn-amber', adrenalineG);
     this.gLoadEl.classList.toggle('warn-crimson', crimsonG);
 
-    this.flowEl.textContent = `${Math.round(player.aero.laminarFlowScore * 100)}%`;
+    const gZoneStr = glocActive
+      ? 'G-LOC'
+      : glocRecovering
+        ? 'ALOC'
+        : ultraHighG
+          ? 'ULTRA'
+          : genuineNegG
+            ? 'NEG-G'
+            : adrenalineG
+              ? 'RUSH'
+              : '';
+    if (gZoneStr !== this.lastGZone) {
+      this.lastGZone = gZoneStr;
+      this.gZoneEl.textContent = gZoneStr;
+    }
+    this.gZoneEl.classList.toggle('zone-gold', (adrenalineG || glocRecovering) && !crimsonG);
+    this.gZoneEl.classList.toggle('zone-crimson', crimsonG);
+
+    const perfPct = Math.round(perfusion * 100);
+    if (perfPct !== this.lastPerfPct) {
+      this.lastPerfPct = perfPct;
+      this.perfFillEl.style.width = `${perfPct}%`;
+    }
+    this.perfFillEl.classList.toggle('perf-rush', adrenalineG && perfusion > 0.78);
+    this.perfFillEl.classList.toggle('perf-amber', perfusion <= 0.78 && perfusion > 0.38);
+    this.perfFillEl.classList.toggle('perf-crimson', perfusion <= 0.38 || glocActive);
+
+    const flowPct = Math.round(player.aero.laminarFlowScore * 100);
+    if (flowPct !== this.lastFlowPct) {
+      this.lastFlowPct = flowPct;
+      this.flowEl.textContent = `${flowPct}%`;
+    }
     this.flowEl.classList.toggle('full-flow', Boolean(signals.playerFullFlow));
+
+    const momentumChain = player.aero.momentumChain ?? 0;
+    const chainText =
+      slingshotChainVal > 1
+        ? `BINARY ×${slingshotChainVal}`
+        : momentumChain > 0
+          ? `FLOW ×${momentumChain}`
+          : '';
+    if (chainText !== this.lastChainText) {
+      this.lastChainText = chainText;
+      if (chainText) {
+        this.chainChipEl.hidden = false;
+        this.chainChipEl.textContent = chainText;
+        this.chainChipEl.className =
+          slingshotChainVal > 1 ? 'tape-chain-chip chain-gold' : 'tape-chain-chip chain-cyan';
+      } else {
+        this.chainChipEl.hidden = true;
+      }
+    }
 
     // Top-Left Visor Optical Heading & World Climate Micro-Line (strictly clear of Mirror & Whiskey Compass!)
     // Tracks the pilot's live look-azimuth computed in updateCanopyGlass() from renderer.camera.matrixWorld
@@ -630,41 +985,56 @@ export class FlightHud {
     const tempVal = Math.round(Number.isFinite(rawTempC) ? rawTempC : 8);
     const oatStr = `${tempVal >= 0 ? '+' : ''}${tempVal}°C`;
 
+    // Zero-GC single-pass calibration & rival counts (shared by Top-Left Meta and DirectiveDirector!)
+    const calRings = sim.encounter.calibrationRings;
+    let nextGateIdx = -1;
+    let doneCount = 0;
+    let nextGateKind = '';
+    let nextGateLabel = '';
+    for (let i = 0; i < calRings.length; i++) {
+      if (calRings[i].passed) {
+        doneCount++;
+      } else if (nextGateIdx === -1) {
+        nextGateIdx = i;
+        nextGateKind = calRings[i].kind ?? '';
+        nextGateLabel = calRings[i].label;
+      }
+    }
+    const enemiesList = sim.getEnemies();
+    let aliveRivalCount = 0;
+    for (let i = 0; i < enemiesList.length; i++) {
+      if (!enemiesList[i].decohered) aliveRivalCount++;
+    }
+
     if (sim.encounter.encounterId === 'calibration') {
-      const rings = sim.encounter.calibrationRings;
-      const nextRing = rings.find((r) => !r.passed);
-      const doneCount = rings.filter((r) => r.passed).length;
-      const stepNum = Math.min(rings.length, doneCount + (nextRing ? 1 : 0));
-      // Line 1 stays crisp (never ends with a dangling "•"); ACT progress lives in #hud-objective
+      const stepNum = Math.min(calRings.length, doneCount + (nextGateIdx >= 0 ? 1 : 0));
       this.planetChipEl.textContent = `HDG ${hdgStr}° • ${cleanPlanetName} • ${oatStr} • ${localG.toFixed(2)}G`;
-      const actTag = `ACT 00 ${stepNum}/${rings.length}`;
-      const objLabel = nextRing
-        ? nextRing.label.replace(/^GATE\s*\d+\s*\/\/\s*/i, '').trim()
-        : 'CALIBRATION COMPLETE';
+      const actTag = `ACT 00 ${stepNum}/${calRings.length}`;
+      const objLabel =
+        nextGateIdx >= 0
+          ? nextGateLabel.replace(/^GATE\s*\d+\s*\/\/\s*/i, '').trim()
+          : 'CALIBRATION COMPLETE';
       this.objectiveEl.textContent = objLabel ? `${actTag} • ${objLabel}` : actTag;
       this.missionMetaEl.textContent = `${climateLabel} • HON ${Math.round(sim.encounter.honorScore)} • RD ${dossier.readabilityPct}%`;
 
       this.submersionStripEl.hidden = false;
-      const activeIdx = rings.findIndex((r) => !r.passed);
-      const pipKey = `${doneCount}:${activeIdx}:${rings.length}`;
+      const pipKey = `${doneCount}:${nextGateIdx}:${calRings.length}`;
       if (this.submersionPipsEl.dataset.key !== pipKey) {
         this.submersionPipsEl.dataset.key = pipKey;
-        this.submersionPipsEl.innerHTML = rings
+        this.submersionPipsEl.innerHTML = calRings
           .map(
             (r, i) =>
-              `<span class="sub-pip ${r.passed ? 'done' : i === activeIdx ? 'active' : ''}"></span>`
+              `<span class="sub-pip ${r.passed ? 'done' : i === nextGateIdx ? 'active' : ''}"></span>`
           )
           .join('');
       }
-      const cueKey = nextRing?.kind ?? '';
-      this.submersionCueEl.textContent = SUBMERSION_CUES[cueKey] ?? 'ALL GATES COMPLETE';
+      this.submersionCueEl.textContent = SUBMERSION_CUES[nextGateKind] ?? 'ALL GATES COMPLETE';
     } else {
       this.submersionStripEl.hidden = true;
-      const alive = sim.getEnemies().filter((e) => !e.decohered);
       this.planetChipEl.textContent = `HDG ${hdgStr}° • ${cleanPlanetName} • ${oatStr} • ${localG.toFixed(2)}G`;
       this.objectiveEl.textContent =
-        alive.length > 0
-          ? `${sim.encounter.title} • ${alive.length} RIVAL${alive.length > 1 ? 'S' : ''}`
+        aliveRivalCount > 0
+          ? `${sim.encounter.title} • ${aliveRivalCount} RIVAL${aliveRivalCount > 1 ? 'S' : ''}`
           : `${sim.encounter.title} • CLEAR`;
       this.missionMetaEl.textContent = `${climateLabel} • HON ${Math.round(sim.encounter.honorScore)} • RD ${dossier.readabilityPct}%`;
     }
@@ -694,7 +1064,11 @@ export class FlightHud {
     let hazardKind = '';
     let hazardPrimary = '';
     let hazardSub = '';
-    if (terrainWarn) {
+    if (glocActive) {
+      hazardKind = 'hazard-overg';
+      hazardPrimary = '⚡ G-LOC BLACKOUT';
+      hazardSub = 'CONTROLS LIMP — STAND BY';
+    } else if (terrainWarn) {
       hazardKind = 'hazard-terrain';
       hazardPrimary = '▲ PULL UP ▲';
       hazardSub = `TERRAIN // AGL ${aglVal}M`;
@@ -704,86 +1078,227 @@ export class FlightHud {
       hazardSub = 'UNLOAD NOSE [W]';
     } else if (overG) {
       hazardKind = 'hazard-overg';
-      hazardPrimary = '⚡ OVER-G';
-      hazardSub = `${gVal.toFixed(1)}G // EASE PULL`;
+      hazardPrimary = '⚡ ULTRA-G';
+      hazardSub = `${gVal.toFixed(1)}G // EASE PULL [W]`;
     } else if (icingAmt > 0.25) {
       hazardKind = 'hazard-icing';
       hazardPrimary = '❄ AIRFRAME ICE';
-      hazardSub = 'ANTI-ICE // DESCEND';
+      hazardSub = 'PRESS [I] ANTI-ICE // DESCEND';
     }
 
-    this.hazardVectorEl.className = `hud-hazard-vector ${hazardKind} ${
-      hazardKind ? 'visible' : ''
-    }`.trim();
-    if (hazardKind) {
+    // Auto-sync encounter seed if notifyEncounterLoaded wasn't called yet
+    if (sim.encounter.encounterId !== this.lastEncounterId) {
+      const simGrav = sim as FluidSimEngine & { gravity?: { bodies?: OrbitingBodyRuntime[] } };
+      this.notifyEncounterLoaded({
+        encounterId: sim.encounter.encounterId,
+        title: sim.encounter.title,
+        planetName: rawPlanetName,
+        hasOrbitingMoons: (simGrav.gravity?.bodies?.length ?? 0) > 0,
+        rivalCount: enemiesList.length,
+        calibrationGateCount: calRings.length,
+      });
+    }
+
+    // Feed zero-GC DirectiveFrameInput into Attention-Tiered DirectiveDirector
+    const dIn = this.directiveInput;
+    dIn.simTime = signals.simTime;
+    dIn.encounterId = sim.encounter.encounterId;
+    dIn.activeHazard = Boolean(hazardKind);
+    dIn.terrainHazard = terrainWarn;
+    dIn.overGHazard = overG;
+    dIn.calibrationGateIndex = nextGateIdx;
+    dIn.calibrationGateTotal = calRings.length;
+    dIn.calibrationGateKind = nextGateKind;
+    dIn.calibrationGateLabel = nextGateLabel;
+    dIn.calibrationComplete = calRings.length > 0 && nextGateIdx === -1;
+    dIn.aliveRivals = aliveRivalCount;
+    dIn.initialRivals = this.initialRivalCount;
+    dIn.throttleLever = thrLever;
+    dIn.recentThrottleDetent = Boolean(signals.recentThrottleDetent);
+    dIn.boostOverheated = boostOverheated;
+    dIn.whipWindowSec = whipPrimed ? 0.5 : 0;
+    dIn.recentWhipCarve = Boolean(signals.recentWhipCarve);
+    dIn.gLoad = gVal;
+    dIn.greyoutLevel = greyoutAmt;
+    dIn.cerebralPerfusion = perfusion;
+    dIn.glocActive = glocActive;
+    dIn.alocRecovery = glocRecovering ? 0.8 : 0;
+    dIn.recentGlocWakeUp = Boolean(signals.recentGlocWakeUp);
+    dIn.isStalled = player.aero.isStalled;
+    dIn.localG = localG;
+    dIn.oberthWindow = oberthWindowAmt;
+    dIn.oberthMultiplier = oberthMultVal;
+    dIn.tidalSaddle = tidalSaddleAmt;
+    dIn.slingshotChain = slingshotChainVal;
+    dIn.recentSlingshot = Boolean(signals.recentSlingshot);
+    dIn.dominantBodyName = player.aero.dominantBodyName ?? '';
+    dIn.groundEffect = groundEffectAmt;
+    dIn.soarBoostPulse = player.aero.soarBoostPulse;
+    dIn.leewardRotor = player.aero.rotorTurbulence ?? player.flowSample.rotorTurbulence ?? 0;
+    dIn.icingFactor = icingAmt;
+    dIn.antiIceEnabled = Boolean(player.controls.antiIceEnabled);
+    dIn.agl = aglVal;
+
+    const dirSnap = this.director.update(dIn, dt);
+    const dirView = dirSnap.directive;
+
+    // When Emergency Post-G-LOC Recovery HERO is active, suppress redundant stall/icing vector (hard hazards already override!)
+    if (
+      dirView.visible &&
+      dirView.stage === 'hero' &&
+      dirView.category === 'EMERGENCY RECOVERY' &&
+      (hazardKind === 'hazard-stall' || hazardKind === 'hazard-icing')
+    ) {
+      hazardKind = '';
+      hazardPrimary = '';
+      hazardSub = '';
+    }
+
+    // Single dirty-checked write for Tier 0 Hazard Vector (tracks primary & sub independently so ULTRA-G -> G-LOC updates cleanly!)
+    if (hazardKind !== this.lastHazardKind) {
+      this.lastHazardKind = hazardKind;
+      this.hazardVectorEl.className = `hud-hazard-vector ${hazardKind} ${
+        hazardKind ? 'visible' : ''
+      }`.trim();
+    }
+    if (hazardKind && hazardPrimary !== this.lastHazardPrimary) {
+      this.lastHazardPrimary = hazardPrimary;
       this.hazardPrimaryEl.textContent = hazardPrimary;
+    }
+    if (hazardKind && hazardSub !== this.lastHazardSub) {
+      this.lastHazardSub = hazardSub;
       this.hazardSubEl.textContent = hazardSub;
     }
 
-    const oberthWindowAmt = signals.playerOberthWindow ?? player.aero.oberthWindowFactor ?? 0;
-    const oberthMultVal = signals.playerOberthMultiplier ?? player.aero.oberthMultiplier ?? 1;
-    const tidalSaddleAmt = signals.playerTidalSaddle ?? player.aero.tidalSaddleFactor ?? 0;
-    const slingshotChainVal = signals.playerSlingshotChain ?? player.aero.slingshotChain ?? 0;
+    if (
+      dirView.stage !== this.lastDirStage ||
+      dirView.tone !== this.lastDirTone ||
+      dirView.visible !== this.lastDirVis ||
+      dirView.suppressedByHazard !== this.lastDirSuppressed
+    ) {
+      this.lastDirStage = dirView.stage;
+      this.lastDirTone = dirView.tone;
+      this.lastDirVis = dirView.visible;
+      this.lastDirSuppressed = dirView.suppressedByHazard;
+      this.directiveBannerEl.className = `hud-directive-banner hud-hideable stage-${dirView.stage} tone-${dirView.tone} ${
+        dirView.visible ? 'visible' : ''
+      } ${dirView.suppressedByHazard ? 'suppressed' : ''}`.trim();
+    }
+    if (
+      dirView.category !== this.lastDirCat ||
+      dirView.headline !== this.lastDirHeadline ||
+      dirView.body !== this.lastDirBody ||
+      dirView.keyHint !== this.lastDirKeys ||
+      dirView.dockLabel !== this.lastDirDock
+    ) {
+      this.lastDirCat = dirView.category;
+      this.lastDirHeadline = dirView.headline;
+      this.lastDirBody = dirView.body;
+      this.lastDirKeys = dirView.keyHint;
+      this.lastDirDock = dirView.dockLabel;
+      this.directiveCatEl.textContent = dirView.category;
+      this.directiveHeadlineEl.textContent = dirView.headline;
+      this.directiveBodyEl.textContent = dirView.body;
+      this.directiveKeysEl.textContent = dirView.keyHint;
+      this.directiveDockTextEl.textContent = dirView.dockLabel;
+    }
+    if (dirView.stage === 'hero') {
+      const dirProgQ = Math.round(clamp(dirView.progress, 0, 1) * 200);
+      if (dirProgQ !== this.lastDirProgQ) {
+        this.lastDirProgQ = dirProgQ;
+        this.directiveProgressEl.style.transform = `scaleX(${(dirProgQ / 200).toFixed(3)})`;
+      }
+    }
 
-    const boostFull = (signals.playerBoostCharge ?? player.aero.boostCharge ?? 0) >= 0.94;
+    const insView = dirSnap.insight;
+    if (insView.visible !== this.lastInsVis || insView.tone !== this.lastInsTone) {
+      this.lastInsVis = insView.visible;
+      this.lastInsTone = insView.tone;
+      this.insightEl.className = `hud-pilot-insight hud-hideable tone-${insView.tone} ${
+        insView.visible ? 'visible' : ''
+      }`.trim();
+    }
+    if (insView.visible && insView.id !== this.lastInsId) {
+      this.lastInsId = insView.id;
+      this.insightCatEl.textContent = `INSIGHT // ${insView.category}`;
+      this.insightHeadlineEl.textContent = insView.headline;
+      this.insightBodyEl.textContent = insView.body;
+      this.insightKeysEl.textContent = insView.keyHint;
+    }
+    if (insView.visible) {
+      const insProgQ = Math.round(clamp(insView.progress, 0, 1) * 200);
+      if (insProgQ !== this.lastInsProgQ) {
+        this.lastInsProgQ = insProgQ;
+        this.insightProgressEl.style.transform = `scaleX(${(insProgQ / 200).toFixed(3)})`;
+      }
+    }
+
+    const boostFull = boostCharge >= 0.94;
+    const heroDirectiveShowing = dirView.visible && dirView.stage === 'hero' && !dirView.suppressedByHazard;
 
     let cueText = '';
     let cueTone = '';
-    if (slingshotPulse > 0.2) {
-      cueText =
-        slingshotChainVal > 1
-          ? boostFull
-            ? `HMD // BINARY SLINGSHOT CHAIN ×${slingshotChainVal} (+100% BOOST)`
-            : `HMD // BINARY SLINGSHOT CHAIN ×${slingshotChainVal}`
-          : oberthMultVal > 1.08
-            ? `HMD // OBERTH SLINGSHOT ×${oberthMultVal.toFixed(1)} BURN`
-            : 'HMD // ORBITAL SLINGSHOT +OBERTH';
-      cueTone = 'cue-gold';
-    } else if (tidalSaddleAmt > 0.28) {
-      cueText = `HMD // TIDAL 0G SADDLE (${localG.toFixed(2)}G) — MICRO-G HARVEST`;
-      cueTone = 'cue-cyan';
-    } else if (oberthWindowAmt > 0.22) {
-      cueText =
-        oberthMultVal > 1.08
-          ? `HMD // OBERTH PERIAPSIS ×${oberthMultVal.toFixed(1)} BURN`
-          : 'HMD // OBERTH WINDOW — FIRE [CTRL/RMB] BOOST';
-      cueTone = 'cue-gold';
-    } else if (player.aero.soarBoostPulse > 0.35) {
-      cueText = 'HMD // SHEAR SURGE +FLOW';
-      cueTone = 'cue-gold';
-    } else if (waterfallProx > 0.22) {
-      cueText = 'HMD // WATERFALL MIST SHEAR';
-      cueTone = 'cue-cyan';
-    } else if (seaSprayAmt > 0.08 || (overWater && inGroundEffect)) {
-      cueText = 'HMD // SEA SPRAY SKIM';
-      cueTone = 'cue-cyan';
-    } else if (inGroundEffect) {
-      cueText = 'HMD // GROUND EFFECT -42% DRAG';
-      cueTone = 'cue-gold';
-    } else if (inCloudAmt > 0.24) {
-      cueText = 'HMD // CUMULUS IFR LAYER';
-      cueTone = 'cue-ice';
-    } else if (frostAmt > 0.2) {
-      cueText = 'HMD // ALPINE CANOPY FROST';
-      cueTone = 'cue-ice';
-    } else if (dustAmt > 0.28) {
-      cueText = 'HMD // DESERT THERMAL VORTEX';
-      cueTone = 'cue-amber';
-    } else if (ridgeLiftAmt > 1.8) {
-      cueText = 'HMD // RIDGE LIFT +UPWASH';
-      cueTone = 'cue-gold';
-    } else if (venturiAmt > 0.18) {
-      cueText = resolveVenturiCue(climateId, biomeId);
-      cueTone = 'cue-cyan';
+    if (!heroDirectiveShowing) {
+      if (slingshotPulse > 0.2) {
+        cueText =
+          slingshotChainVal > 1
+            ? boostFull
+              ? `HMD // BINARY SLINGSHOT CHAIN ×${slingshotChainVal} (+100% BOOST)`
+              : `HMD // BINARY SLINGSHOT CHAIN ×${slingshotChainVal}`
+            : oberthMultVal > 1.08
+              ? `HMD // OBERTH SLINGSHOT ×${oberthMultVal.toFixed(1)} BURN`
+              : 'HMD // ORBITAL SLINGSHOT +OBERTH';
+        cueTone = 'cue-gold';
+      } else if (tidalSaddleAmt > 0.28) {
+        cueText = `HMD // TIDAL 0G SADDLE (${localG.toFixed(2)}G) — MICRO-G HARVEST`;
+        cueTone = 'cue-cyan';
+      } else if (oberthWindowAmt > 0.22) {
+        cueText =
+          oberthMultVal > 1.08
+            ? `HMD // OBERTH PERIAPSIS ×${oberthMultVal.toFixed(1)} BURN`
+            : 'HMD // OBERTH WINDOW — FIRE [CTRL/RMB] BOOST';
+        cueTone = 'cue-gold';
+      } else if (player.aero.soarBoostPulse > 0.35) {
+        cueText = 'HMD // SHEAR SURGE +FLOW';
+        cueTone = 'cue-gold';
+      } else if (waterfallProx > 0.22) {
+        cueText = 'HMD // WATERFALL MIST SHEAR';
+        cueTone = 'cue-cyan';
+      } else if (seaSprayAmt > 0.08 || (overWater && inGroundEffect)) {
+        cueText = 'HMD // SEA SPRAY SKIM';
+        cueTone = 'cue-cyan';
+      } else if (inGroundEffect) {
+        cueText = 'HMD // GROUND EFFECT -42% DRAG';
+        cueTone = 'cue-gold';
+      } else if (inCloudAmt > 0.24) {
+        cueText = 'HMD // CUMULUS IFR LAYER';
+        cueTone = 'cue-ice';
+      } else if (frostAmt > 0.2) {
+        cueText = 'HMD // ALPINE CANOPY FROST';
+        cueTone = 'cue-ice';
+      } else if (dustAmt > 0.28) {
+        cueText = 'HMD // DESERT THERMAL VORTEX';
+        cueTone = 'cue-amber';
+      } else if (ridgeLiftAmt > 1.8) {
+        cueText = 'HMD // RIDGE LIFT +UPWASH';
+        cueTone = 'cue-gold';
+      } else if (venturiAmt > 0.18) {
+        cueText = resolveVenturiCue(climateId, biomeId);
+        cueTone = 'cue-cyan';
+      }
     }
 
-    this.phenomenonCueEl.className = `hud-phenomenon-cue ${cueTone} ${
-      cueText ? 'visible' : ''
-    }`.trim();
-    if (cueText) {
-      this.phenomenonCueEl.textContent = cueText;
+    if (cueText !== this.lastCueText || cueTone !== this.lastCueTone) {
+      this.lastCueText = cueText;
+      this.lastCueTone = cueTone;
+      this.phenomenonCueEl.className = `hud-phenomenon-cue ${cueTone} ${
+        cueText ? 'visible' : ''
+      }`.trim();
+      if (cueText) {
+        this.phenomenonCueEl.textContent = cueText;
+      }
     }
-    this.alertStackActive = Boolean(hazardKind || cueText);
+    this.alertStackActive = Boolean(hazardKind || cueText || heroDirectiveShowing);
 
     // Headset VHF Radio Comms timer
     if (this.radioTimeout > 0) {
@@ -1130,35 +1645,43 @@ export class FlightHud {
       }
     }
 
-    // 2. Active .hud-alert-stack (Hazard Warning / Atmospheric HMD Cue) zero-collision exclusion band
-    const alertActive = this.isAlertStackVisible();
-    const alertLeft = w * 0.28;
-    const alertRight = w * 0.72;
-    const alertSafeY = Math.max(242, Math.round(h * 0.305)) + Math.max(0, m.topExtent - 14);
+    // 2. Active .hud-alert-stack / Tier 1 HERO Directive Banner zero-collision exclusion band
+    const heroActive = this.lastDirVis && this.lastDirStage === 'hero' && !this.lastDirSuppressed;
+    const alertActive = this.isAlertStackVisible() || heroActive;
+    const alertLeft = w * 0.24;
+    const alertRight = w * 0.76;
+    const alertSafeY =
+      (heroActive ? Math.max(272, Math.round(h * 0.365)) : Math.max(242, Math.round(h * 0.305))) +
+      Math.max(0, m.topExtent - 14);
     if (alertActive && m.x + m.halfW * 0.6 > alertLeft && m.x - m.halfW * 0.6 < alertRight) {
       if (m.y < alertSafeY) {
         m.y = alertSafeY;
       }
     }
 
-    // 3. Inset Top-Left optical micro-line & Top-Right corner micro-strip guard
+    // 3. Inset Top-Left optical micro-line & Top-Right corner micro-strip + Active Tier 2 Pilot Insight Rail guard
     const topLeftInsetY = Math.max(56, Math.round(h * 0.078));
     const topLeftRight = Math.min(440, Math.max(92, w * 0.086) + Math.min(318, w * 0.27) + 12);
     const topLeftBottom = topLeftInsetY + (this.submersionStripEl.hidden ? 56 : 94);
     if (m.x - m.halfW * 0.65 < topLeftRight && m.y - m.topExtent < topLeftBottom) {
       m.y = Math.max(m.y, topLeftBottom + m.topExtent + 6);
     }
-    const topRightLeft = w - Math.max(92, w * 0.086) - 165;
-    const topRightBottom = topLeftInsetY + (this.jevBadgeEl.hidden ? 30 : 52);
+    const topRightPadX = Math.max(92, w * 0.086);
+    const topRightLeft = this.lastInsVis
+      ? w - topRightPadX - Math.min(286, w * 0.24) - 14
+      : w - topRightPadX - 165;
+    const topRightBottom = this.lastInsVis
+      ? Math.max(106, Math.round(h * 0.135)) + 128
+      : topLeftInsetY + (this.jevBadgeEl.hidden ? 30 : 52);
     if (m.x + m.halfW * 0.65 > topRightLeft && m.y - m.topExtent < topRightBottom) {
       m.y = Math.max(m.y, topRightBottom + m.topExtent + 6);
     }
 
-    // 4. Inset Left IAS optical rail & Right ALT optical rail in middle vertical band [22%..72%]
+    // 4. Inset Left IAS/Throttle/Boost optical rail & Right ALT/G/Perfusion optical rail in middle band [22%..72%]
     const midBandTop = h * 0.22;
     const midBandBot = h * 0.72;
     if (m.y + m.botExtent > midBandTop && m.y - m.topExtent < midBandBot) {
-      const railOuterEdge = Math.max(54, w * 0.048) + 98;
+      const railOuterEdge = Math.max(54, w * 0.048) + 114;
       const leftSafeX = Math.min(w * 0.34, railOuterEdge + m.halfW);
       const rightSafeX = Math.max(w * 0.66, w - railOuterEdge - m.halfW);
       if (m.x < leftSafeX) {
@@ -1438,15 +1961,16 @@ export class FlightHud {
       this.markerDescriptors[j + 1] = cur;
     }
 
-    // 6. Deterministic vertical de-overlap pass
+    // 6. Deterministic vertical de-overlap pass (synced 1:1 with applyMarkerExclusionZones!)
     const mirrorLeft = w * 0.26;
     const mirrorRight = w * 0.74;
-    const alertActive = this.isAlertStackVisible();
-    const alertLeft = w * 0.28;
-    const alertRight = w * 0.72;
+    const heroActive = this.lastDirVis && this.lastDirStage === 'hero' && !this.lastDirSuppressed;
+    const alertActive = this.isAlertStackVisible() || heroActive;
+    const alertLeft = w * 0.24;
+    const alertRight = w * 0.76;
     const baseMinY = Math.max(56, Math.round(h * 0.076));
     const baseMirrorY = Math.max(188, Math.round(h * 0.245));
-    const baseAlertY = Math.max(242, Math.round(h * 0.305));
+    const baseAlertY = heroActive ? Math.max(272, Math.round(h * 0.365)) : Math.max(242, Math.round(h * 0.305));
     for (let pass = 0; pass < 6; pass++) {
       let moved = false;
       for (let i = 0; i < count; i++) {
