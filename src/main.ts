@@ -384,7 +384,6 @@ class LaminarApp {
     this.renderer = new WorldRenderer(viewport);
     this.hud = new FlightHud(hudRoot);
     this.hoverCalloutEl = this.createCockpitHoverCallout(hudRoot);
-    this.injectKneeboardCockpitHints();
 
     this.lastSignals = this.sim.step({}, FIXED_DT);
     this.loadEncounter(ENCOUNTERS[0], true);
@@ -642,30 +641,6 @@ class LaminarApp {
     ].join(';');
     hudRoot.appendChild(el);
     return el;
-  }
-
-  private injectKneeboardCockpitHints(): void {
-    // Update the kneeboard throttle label (R is now Live VHF Tactical Vector) & inject interactive cockpit hint cleanly
-    const dts = this.kneeboardEl.querySelectorAll('dt');
-    for (const dt of dts) {
-      if (dt.textContent?.trim() === 'HOLD SHIFT / R') {
-        dt.textContent = 'HOLD SHIFT';
-      }
-    }
-
-    const sections = this.kneeboardEl.querySelectorAll<HTMLElement>('.kneeboard-sec .kb-list');
-    const commsList = sections[3];
-    if (commsList) {
-      const row = document.createElement('div');
-      row.innerHTML =
-        '<dt>TAB / 1-3 / R</dt><dd><strong>[TAB]</strong> or <strong>[1/2/3]</strong> CRT Mode • <strong>[R]</strong> Tac-Vector • Click 3D Cockpit</dd>';
-      commsList.appendChild(row);
-    }
-
-    const footerFirstSpan = this.kneeboardEl.querySelector('.kneeboard-footer span');
-    if (footerFirstSpan) {
-      footerFirstSpan.textContent = '[TAB / 1-3] CRT MODE • [R] TAC-VECTOR • CLICK 3D COCKPIT';
-    }
   }
 
   private bindEvents(): void {
@@ -2872,7 +2847,8 @@ class LaminarApp {
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -22°..+45° pitch to inspect clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
-          <tr><td><kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd> / <kbd>N</kbd></td><td><strong>Laminar Afterburner BOOST &amp; Apex Whip-Carve</strong> — high-impulse thrust surge; fire exiting a high-G carve or <kbd>Space</kbd> feather to snap an <strong>Apex Whip-Carve</strong>, or inside a moon periapsis for <strong>2× Oberth Slingshot</strong>!</td></tr>
+          <tr><td><kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd> / <kbd>N</kbd></td><td><strong>Laminar Afterburner BOOST &amp; Apex Whip-Carve</strong> — high-impulse thrust surge; fire exiting a 3G+ carve to snap an <strong>Apex Whip-Carve</strong>, or inside a moon periapsis for <strong>2.2× Oberth Slingshot</strong> &amp; <strong>Binary Chains</strong> (+100% Boost refill)!</td></tr>
+          <tr><td><strong>High-G &amp; Tidal Saddles</strong></td><td><strong>3.2–7.5G</strong> Gold Adrenaline Rush (zero blackout) • Sustained <strong>&gt;7.5G</strong> drains cerebral perfusion → <strong>G-LOC Blackout</strong> &amp; stall departure (recover with <kbd>W</kbd>/<kbd>A</kbd>/<kbd>D</kbd>) • Surf <strong>L1 Tidal Zero-G Saddles</strong> for weightless flips &amp; Boost harvest!</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (CL-α &amp; 4s Terrain Path) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
           <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td><strong>Live VHF Tactical Vector</strong> — Request Chorus thermal updraft, nearest scenic arch &amp; target bearing advisory</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>

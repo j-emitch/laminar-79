@@ -138,9 +138,9 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         radius: 34,
         passed: false,
         kind: 'entry',
-        label: 'STEP 01 // LAMINAR ENTRY & GLIDE',
+        label: 'STEP 01 // PERSISTENT THROTTLE & TRIM',
         instructorPrompt:
-          'CHORUS FLIGHT LEAD: "Release Shift to feel pure unpowered gliding down the alpine glacial river into Gate 01 — hold Shift whenever you want turbine thrust, and tap T/G to trim your Flight-Path Vector."',
+          'CHORUS FLIGHT LEAD: "Dial smooth power with Shift/X — throttle holds where you set it! Double-tap X or 0 for silent glide, tap T/G to trim your Flight-Path Vector into Gate 01, and fire Ctrl/RMB for Boost."',
       },
       {
         id: 'r2',

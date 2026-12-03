@@ -886,7 +886,7 @@ export class FlightHud {
     this.aglEl.classList.toggle('ground-effect', inGroundEffect && !terrainWarn);
     this.aglEl.classList.toggle('terrain-warn', terrainWarn);
 
-    const gVal = player.aero.gLoad;
+    const gVal = Number.isFinite(player.aero.gLoad) ? player.aero.gLoad : 1;
     const glocActive = Boolean(player.aero.glocActive);
     const glocRecovering = Boolean(player.aero.glocRecovering);
     const perfusion = clamp(player.aero.cerebralPerfusion ?? 1, 0, 1);
@@ -1651,7 +1651,7 @@ export class FlightHud {
     const alertLeft = w * 0.24;
     const alertRight = w * 0.76;
     const alertSafeY =
-      (heroActive ? Math.max(272, Math.round(h * 0.365)) : Math.max(242, Math.round(h * 0.305))) +
+      (heroActive ? Math.max(286, Math.round(h * 0.375)) : Math.max(242, Math.round(h * 0.305))) +
       Math.max(0, m.topExtent - 14);
     if (alertActive && m.x + m.halfW * 0.6 > alertLeft && m.x - m.halfW * 0.6 < alertRight) {
       if (m.y < alertSafeY) {
@@ -1970,7 +1970,7 @@ export class FlightHud {
     const alertRight = w * 0.76;
     const baseMinY = Math.max(56, Math.round(h * 0.076));
     const baseMirrorY = Math.max(188, Math.round(h * 0.245));
-    const baseAlertY = heroActive ? Math.max(272, Math.round(h * 0.365)) : Math.max(242, Math.round(h * 0.305));
+    const baseAlertY = heroActive ? Math.max(286, Math.round(h * 0.375)) : Math.max(242, Math.round(h * 0.305));
     for (let pass = 0; pass < 6; pass++) {
       let moved = false;
       for (let i = 0; i < count; i++) {
