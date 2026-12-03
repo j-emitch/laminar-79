@@ -78,17 +78,38 @@ export function createDefaultDossier(): PlayerDossier {
   };
 }
 
+const VALID_MANEUVERS = new Set<ManeuverToken>([
+  'break_L',
+  'break_R',
+  'vertical',
+  'extend',
+  'wake_ride',
+  'soar',
+]);
+
 export function loadDossier(): PlayerDossier {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
     if (!raw) return createDefaultDossier();
-    const parsed = JSON.parse(raw) as Partial<PlayerDossier>;
+    const parsedRaw: unknown = JSON.parse(raw);
+    if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+      return createDefaultDossier();
+    }
+    const parsed = parsedRaw as Partial<PlayerDossier>;
     const def = createDefaultDossier();
+    const safeManeuvers = Array.isArray(parsed.lastManeuvers)
+      ? parsed.lastManeuvers.filter((m): m is ManeuverToken => VALID_MANEUVERS.has(m as ManeuverToken)).slice(-24)
+      : def.lastManeuvers;
+    const safeCompleted = Array.isArray(parsed.completedEncounters)
+      ? parsed.completedEncounters.filter((id): id is string => typeof id === 'string')
+      : def.completedEncounters;
     return {
       ...def,
       ...parsed,
       upgrades: { ...def.upgrades, ...(parsed.upgrades ?? {}) },
       rivalMoods: { ...def.rivalMoods, ...(parsed.rivalMoods ?? {}) },
+      lastManeuvers: safeManeuvers,
+      completedEncounters: safeCompleted,
       unlockedTiers:
         Array.isArray(parsed.unlockedTiers) && parsed.unlockedTiers.length > 0
           ? parsed.unlockedTiers

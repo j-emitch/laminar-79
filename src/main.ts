@@ -2763,12 +2763,23 @@ class LaminarApp {
     });
   }
 
+  private escapeHtml(raw: unknown): string {
+    return String(raw ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   private renderJevTab(): void {
     const panel = document.getElementById('panel-jev')!;
     const t = this.jev.telemetry;
     const pol = t.latestPolicy;
     const totalBreaks = Math.max(1, this.dossier.breakLeftCount + this.dossier.breakRightCount);
     const leftBias = Math.round((this.dossier.breakLeftCount / totalBreaks) * 100);
+    const esc = (v: unknown) => this.escapeHtml(v);
+    const safeManeuvers = this.dossier.lastManeuvers.map((m) => esc(m)).join(', ') || 'none';
 
     panel.innerHTML = `
       <div class="stat-grid">
@@ -2802,18 +2813,18 @@ class LaminarApp {
       <div class="code-callout">
         ${
           pol
-            ? `Source: <strong>${pol.source}</strong> • Predicted Next Player Move: <strong>${pol.playerNextMove}</strong> (P_reverse: ${(
+            ? `Source: <strong>${esc(pol.source)}</strong> • Predicted Next Player Move: <strong>${esc(pol.playerNextMove)}</strong> (P_reverse: ${(
                 pol.pPlayerReverses * 100
               ).toFixed(0)}%)<br/>
-               Contingencies: Break-L → <strong>${pol.counterIfBreakL}</strong> | Break-R → <strong>${pol.counterIfBreakR}</strong> | Vertical → <strong>${pol.counterIfVertical}</strong><br/>
-               Rhythm Timing: <strong>${pol.fireTiming}</strong> • Threat: <strong>${pol.threat}/5</strong> • Honor Judge: <strong>${pol.honorRating}</strong> • Weather Director: <strong>${t.lastWeatherDirective}</strong>`
+               Contingencies: Break-L → <strong>${esc(pol.counterIfBreakL)}</strong> | Break-R → <strong>${esc(pol.counterIfBreakR)}</strong> | Vertical → <strong>${esc(pol.counterIfVertical)}</strong><br/>
+               Rhythm Timing: <strong>${esc(pol.fireTiming)}</strong> • Threat: <strong>${esc(pol.threat)}/5</strong> • Honor Judge: <strong>${esc(pol.honorRating)}</strong> • Weather Director: <strong>${esc(t.lastWeatherDirective)}</strong>`
             : 'Launch a duel against Velvet Shear, Studio 54-B/C, or Grand Harmonic to inspect live contingency policies.'
         }
       </div>
 
       <div class="section-heading">PERSISTENT PLAYER DOSSIER (READ ACROSS SESSIONS)</div>
       <div class="code-callout">
-        Recent Maneuvers: [${this.dossier.lastManeuvers.join(', ') || 'none'}] • Break-Left Bias: ${leftBias}% • Dynamic Soars: ${
+        Recent Maneuvers: [${safeManeuvers}] • Break-Left Bias: ${leftBias}% • Dynamic Soars: ${
           this.dossier.soarCount
         } • Stalls: ${this.dossier.stallCount}<br/>
         Honor Ledger: Wing-Rock Salutes: ${this.dossier.salutesGiven} • Spared Stalled Rivals: ${
