@@ -17,7 +17,7 @@ import {
 } from '../sim/atmosphereDynamics';
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
 import type { FluidSimEngine } from '../sim/engine';
-import type { GravityField } from '../sim/gravity';
+import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
 import { clamp, qSlerp, smoothstep, vLerp } from '../sim/math';
 import { getClimateIdForBiome, type TerrainField } from '../sim/terrain';
 import type {
@@ -149,6 +149,8 @@ interface OrbitingPlanetVisual {
   planetUniforms: Record<string, THREE.IUniform>;
   ringUniforms: Record<string, THREE.IUniform> | null;
   shellUniforms: Record<string, THREE.IUniform>;
+  periapsisRingMat: THREE.MeshBasicMaterial;
+  periapsisRingMesh: THREE.Mesh;
   radius: number;
   periapsisShellRadius: number;
   spinSpeed: number;
@@ -299,6 +301,11 @@ export class WorldRenderer {
   private ridgeWispUniforms: Record<string, THREE.IUniform> | null = null;
   private horizonPlanetVisual: HorizonPlanetVisual | null = null;
   private orbitingPlanetVisuals: OrbitingPlanetVisual[] = [];
+  private tidalSaddleGroup: THREE.Group | null = null;
+  private tidalSaddleRingMat: THREE.MeshBasicMaterial | null = null;
+  private readonly tidalSaddleProbe = createTidalSaddleProbe();
+  private tidalSaddleHasPos = false;
+  private tidalSaddleVisOpacity = 0;
 
   // Smooth pilot peripheral wing-check head turn (Z/M) + mouse-drag free-look + inertial head-kinematics
   private targetGlanceYaw = 0;
@@ -1876,6 +1883,21 @@ export class WorldRenderer {
     shellMesh.scale.setScalar(shellRadius);
     root.add(shellMesh);
 
+    // Readable Equatorial Periapsis Slingshot Target Ring (guides pilot into exact tangent Oberth burn altitude!)
+    const periapsisRingGeo = new THREE.TorusGeometry(shellRadius, Math.max(1.1, shellRadius * 0.0085), 8, 72);
+    const periapsisRingMat = new THREE.MeshBasicMaterial({
+      color: COLOR_CYAN,
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const periapsisRingMesh = new THREE.Mesh(periapsisRingGeo, periapsisRingMat);
+    periapsisRingMesh.rotation.x = Math.PI * 0.5;
+    periapsisRingMesh.frustumCulled = false;
+    root.add(periapsisRingMesh);
+    this.encounterDisposables.push(periapsisRingGeo, periapsisRingMat);
+
     this.worldGroup.add(root);
 
     // Exact Analytical Orbital Path Ring matching GravityField.step() trajectory!
@@ -1914,6 +1936,8 @@ export class WorldRenderer {
       planetUniforms,
       ringUniforms,
       shellUniforms,
+      periapsisRingMat,
+      periapsisRingMesh,
       radius: body.radius,
       periapsisShellRadius: shellRadius,
       spinSpeed: 0.08 + (body.orbitSpeed >= 0 ? 0.04 : -0.04),
@@ -2000,6 +2024,11 @@ export class WorldRenderer {
     this.ridgeWispUniforms = null;
     this.horizonPlanetVisual = null;
     this.orbitingPlanetVisuals = [];
+    this.tidalSaddleGroup = null;
+    this.tidalSaddleRingMat = null;
+    this.tidalSaddleHasPos = false;
+    this.tidalSaddleVisOpacity = 0;
+    this.tidalSaddleProbe.found = false;
     this.shearMeshes = [];
     this.thermalVisuals = [];
     this.thermalDiamondsMesh = null;
@@ -2115,6 +2144,29 @@ export class WorldRenderer {
     const orbitingBodies = simExt.gravity?.bodies ?? [];
     for (const body of orbitingBodies) {
       this.orbitingPlanetVisuals.push(this.buildOrbitingPlanetoid(body));
+    }
+    if (orbitingBodies.length >= 1) {
+      // Dynamic L1 / Binary Tidal Zero-G Saddle Shimmer Ring placed at physically verified micro-G saddles!
+      const saddleGroup = new THREE.Group();
+      const saddleGeo = new THREE.TorusGeometry(62, 1.4, 8, 56);
+      const saddleInnerGeo = new THREE.TorusGeometry(42, 0.9, 8, 48);
+      const saddleMat = new THREE.MeshBasicMaterial({
+        color: 0x9b5de5,
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const outerMesh = new THREE.Mesh(saddleGeo, saddleMat);
+      outerMesh.rotation.x = Math.PI * 0.5;
+      const innerMesh = new THREE.Mesh(saddleInnerGeo, saddleMat);
+      innerMesh.rotation.y = Math.PI * 0.5;
+      saddleGroup.add(outerMesh, innerMesh);
+      saddleGroup.visible = false;
+      this.worldGroup.add(saddleGroup);
+      this.encounterDisposables.push(saddleGeo, saddleInnerGeo, saddleMat);
+      this.tidalSaddleGroup = saddleGroup;
+      this.tidalSaddleRingMat = saddleMat;
     }
 
     // 1. Delicate Wispy Atmospheric Wind-Shear / Lenticular Airflow Ribbons
@@ -3742,15 +3794,33 @@ export class WorldRenderer {
     this.camera.rotation.set(head.rotX, head.rotY, head.rotZ, 'YXZ');
 
     const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
-    const soarFovSurge =
-      clamp(player.aero.soarBoostPulse, 0, 1) * 3.8 + slingshotPulse * 4.4;
-    const targetFov = 84 + clamp((player.aero.airspeed - 50) / 110, 0, 1) * 11.5 + soarFovSurge;
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    const boostLevel = clamp(signals.playerBoostLevel ?? player.aero.boostLevel ?? 0, 0, 1);
+    const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
+    const soarFovSurge = Math.min(
+      11.5,
+      clamp(player.aero.soarBoostPulse, 0, 1) * 3.6 +
+        slingshotPulse * 4.4 +
+        boostLevel * 7.2 +
+        whipPulse * 4.8
+    );
+    const targetFov = clamp(
+      84 + clamp((player.aero.airspeed - 50) / 110, 0, 1) * 10.0 + soarFovSurge,
+      84,
+      104
+    );
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 7);
     this.camera.updateProjectionMatrix();
 
-    // Subtle bloom warmth pulse when harvesting disco shear or orbital slingshot energy
+    // Subtle bloom warmth pulse when harvesting disco shear, boosting, Apex-whipping, or slingshotting
     const targetBloom =
-      0.36 + Math.max(clamp(player.aero.soarBoostPulse, 0, 1), slingshotPulse) * 0.08;
+      0.36 +
+      Math.max(
+        clamp(player.aero.soarBoostPulse, 0, 1),
+        slingshotPulse,
+        boostLevel * 0.85,
+        whipPulse
+      ) *
+        0.095;
     this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, dt * 8);
     this.playerAnchor.updateMatrixWorld(true);
     this.camera.updateMatrixWorld();
@@ -3911,8 +3981,11 @@ export class WorldRenderer {
         const distToBody = Math.hypot(dx, dy, dz);
         const zoneProximity =
           1 - smoothstep(vis.periapsisShellRadius * 0.9, vis.periapsisShellRadius * 2.1, distToBody);
+        const isSlingshotTarget =
+          player.aero.dominantBodyName === body.name || zoneProximity > 0.25;
+        const bodySlingshotPulse = isSlingshotTarget ? slingshotPulse : 0;
         const shellGold = clamp(
-          Math.max(slingshotPulse, zoneProximity * 0.85 + globalPull * zoneProximity * 0.35),
+          Math.max(bodySlingshotPulse, zoneProximity * 0.85 + globalPull * zoneProximity * 0.35),
           0,
           1
         );
@@ -3926,6 +3999,85 @@ export class WorldRenderer {
         vis.shellUniforms.uBeat.value = signals.beatPhase;
         vis.shellUniforms.uSlingshotIntensity.value = shellGold;
         vis.shellUniforms.uGravityPull.value = shellPull;
+
+        // Equatorial Periapsis Slingshot Target Ring glows Cyan -> luminous Gold ONLY for the approached/slung moon!
+        vis.periapsisRingMesh.rotation.z = signals.simTime * 0.14;
+        const ringHot = clamp(Math.max(bodySlingshotPulse, zoneProximity), 0, 1);
+        vis.periapsisRingMat.color
+          .setHex(COLOR_CYAN)
+          .lerp(this.scratchColorA.setHex(COLOR_GOLD), ringHot);
+        vis.periapsisRingMat.opacity = clamp(
+          0.16 + zoneProximity * 0.34 + bodySlingshotPulse * 0.32,
+          0.14,
+          0.78
+        );
+      }
+
+      // Position & animate Tidal Zero-G Saddle Shimmer Ring ONLY at a physically verified terrain-clear micro-G saddle!
+      if (this.tidalSaddleGroup && this.tidalSaddleRingMat && simExt.gravity) {
+        const probe = simExt.gravity.findTidalSaddle(
+          this.tidalSaddleProbe,
+          105,
+          simExt.terrain,
+          pPos.x,
+          pPos.y,
+          pPos.z
+        );
+        const playerSaddle = clamp(
+          signals.playerTidalSaddle ?? player.aero.tidalSaddleFactor ?? 0,
+          0,
+          1
+        );
+        const targetOpacity =
+          probe.found && probe.factor > 0.25
+            ? clamp(probe.factor * 0.38 + playerSaddle * 0.36, 0.08, 0.76)
+            : 0;
+
+        if (probe.found && probe.factor > 0.25) {
+          if (!this.tidalSaddleHasPos) {
+            this.tidalSaddleGroup.position.set(probe.x, probe.y, probe.z);
+            this.tidalSaddleHasPos = true;
+          } else {
+            const cur = this.tidalSaddleGroup.position;
+            const jumpDist = Math.hypot(probe.x - cur.x, probe.y - cur.y, probe.z - cur.z);
+            if (jumpDist > 75) {
+              // Smoothly fade completely invisible BEFORE relocating to another moon's L1 pocket (zero visible teleports!)
+              this.tidalSaddleVisOpacity = Math.max(0, this.tidalSaddleVisOpacity - dt * 2.6);
+              if (this.tidalSaddleVisOpacity <= 0.01) {
+                this.tidalSaddleVisOpacity = 0;
+                cur.set(probe.x, probe.y, probe.z);
+              }
+            } else {
+              const followAlpha = 1 - Math.exp(-dt * 8.0);
+              cur.set(
+                cur.x + (probe.x - cur.x) * followAlpha,
+                cur.y + (probe.y - cur.y) * followAlpha,
+                cur.z + (probe.z - cur.z) * followAlpha
+              );
+              const opAlpha = 1 - Math.exp(-dt * 6.0);
+              this.tidalSaddleVisOpacity += (targetOpacity - this.tidalSaddleVisOpacity) * opAlpha;
+            }
+          }
+          const tint = clamp(playerSaddle * 0.75 + probe.binaryStrength * 0.35, 0, 1);
+          this.tidalSaddleRingMat.color
+            .setHex(0x9b5de5)
+            .lerp(this.scratchColorA.setHex(COLOR_CYAN), tint);
+        } else {
+          this.tidalSaddleVisOpacity = Math.max(0, this.tidalSaddleVisOpacity - dt * 2.6);
+          if (this.tidalSaddleVisOpacity <= 0.01) {
+            this.tidalSaddleVisOpacity = 0;
+            this.tidalSaddleHasPos = false;
+          }
+        }
+
+        if (this.tidalSaddleVisOpacity > 0.015) {
+          this.tidalSaddleGroup.visible = true;
+          this.tidalSaddleGroup.rotation.y = signals.simTime * 0.55;
+          this.tidalSaddleGroup.rotation.z = Math.sin(signals.simTime * 0.9) * 0.28;
+          this.tidalSaddleRingMat.opacity = this.tidalSaddleVisOpacity;
+        } else {
+          this.tidalSaddleGroup.visible = false;
+        }
       }
     }
 

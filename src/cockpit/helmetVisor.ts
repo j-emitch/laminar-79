@@ -89,7 +89,10 @@ const VISOR_FRAG = /* glsl */ `
   uniform float uPhotochromic;
   uniform float uBreathCondense;
   uniform float uBreathWave;
+  uniform float uAdrenaline;
   uniform float uGloc;
+  uniform float uBlackout;
+  uniform float uRedout;
   uniform float uWarnLevel;
   uniform vec3 uWarnColor;
   uniform float uAdvisoryLevel;
@@ -236,22 +239,58 @@ const VISOR_FRAG = /* glsl */ `
       }
     }
 
-    // 5. Authentic Smooth Peripheral G-LOC Greyout / Tunnel Vignette (ONLY during sustained > 5.2G pulls!)
+    // 5A. Exhilarating High-G Adrenaline Peripheral Energy Rush (3.2G..7.5G — crystal-clear center, zero dimming!)
+    if (uAdrenaline > 0.01 && radOval > 0.74) {
+      float adrenRim = smoothstep(0.74, 1.04, radOval);
+      float streakAngle = atan(ndc.y, ndc.x);
+      float streakWave = 0.55 + 0.45 * sin(streakAngle * 18.0 + uTime * 22.0);
+      float streakMask = smoothstep(0.45, 0.98, streakWave);
+      vec3 adrenCol = mix(vec3(0.18, 0.78, 0.86), vec3(0.86, 0.68, 0.24), clamp(uAdrenaline * 1.15, 0.0, 1.0));
+      float adrenAlpha = clamp(adrenRim * (0.06 + 0.14 * streakMask) * uAdrenaline, 0.0, 0.22);
+      if (adrenAlpha > 0.002) {
+        blendLayer(accumCol, accumAlpha, adrenCol, adrenAlpha);
+      }
+    }
+
+    // 5B. Ultra-High-G (>7.5G) Peripheral Greyout / Tunnel Vision (strictly 0 in the fun 3.2G..7.5G zone!)
     if (uGloc > 0.005) {
-      float tunnelInner = mix(0.96, 0.28, uGloc);
-      float tunnelOuter = mix(1.18, 0.74, uGloc);
+      float tunnelInner = mix(0.92, 0.24, uGloc);
+      float tunnelOuter = mix(1.16, 0.72, uGloc);
       float glocRing = smoothstep(tunnelInner, tunnelOuter, radOval);
       float opticGrain = (valNoise(vVisorUv * 90.0 + vec2(uTime * 19.0, -uTime * 13.0)) - 0.5) * 0.06 * uGloc;
-      float glocAlpha = clamp(glocRing * (0.28 + uGloc * 0.66) + uGloc * uGloc * 0.18 + opticGrain, 0.0, 0.88);
-      vec3 glocCol = vec3(0.045, 0.052, 0.064);
+      float glocAlpha = clamp(glocRing * (0.30 + uGloc * 0.64) + uGloc * uGloc * 0.22 + opticGrain, 0.0, 0.88);
+      vec3 glocCol = vec3(0.055, 0.060, 0.072);
       blendLayer(accumCol, accumAlpha, glocCol, glocAlpha);
+    }
+
+    // 5C. Harsh Negative-G (<-2.6G) Venous Redout Peripheral Haze
+    if (uRedout > 0.005) {
+      float redRing = smoothstep(0.32, 1.08, radOval);
+      float redAlpha = clamp((redRing * 0.58 + uRedout * 0.28) * uRedout, 0.0, 0.82);
+      vec3 redCol = vec3(0.54, 0.05, 0.07);
+      blendLayer(accumCol, accumAlpha, redCol, redAlpha);
+    }
+
+    // 5D. True G-LOC Total Blackout & Post-Blackout ALOC Wake-Up Bloom
+    float maxOutAlpha = 0.88;
+    if (uBlackout > 0.005) {
+      float blkEdge = smoothstep(0.0, 0.85, radOval);
+      float blkAlpha = clamp(uBlackout * (0.86 + 0.14 * blkEdge) + uBlackout * uBlackout * 0.14, 0.0, 0.985);
+      vec3 blkCol = vec3(0.012, 0.014, 0.020);
+      float prevA = accumAlpha;
+      float outA = blkAlpha + prevA * (1.0 - blkAlpha);
+      if (outA > 0.0005) {
+        accumCol = (blkCol * blkAlpha + accumCol * prevA * (1.0 - blkAlpha)) / outA;
+      }
+      accumAlpha = outA;
+      maxOutAlpha = mix(0.88, 0.985, clamp(uBlackout * 1.4, 0.0, 1.0));
     }
 
     if (accumAlpha < 0.003) discard;
 
     // Strictly sub-bloom RGB clamp (<= 0.86 < 0.94 threshold -> crisp optics, zero whiteout bloom!)
     vec3 finalRgb = clamp(accumCol, 0.0, 0.86);
-    gl_FragColor = vec4(finalRgb, clamp(accumAlpha, 0.0, 0.88));
+    gl_FragColor = vec4(finalRgb, clamp(accumAlpha, 0.0, maxOutAlpha));
   }
 `;
 
@@ -627,7 +666,10 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
     uPhotochromic: { value: 0 },
     uBreathCondense: { value: 0 },
     uBreathWave: { value: 0 },
+    uAdrenaline: { value: 0 },
     uGloc: { value: 0 },
+    uBlackout: { value: 0 },
+    uRedout: { value: 0 },
     uWarnLevel: { value: 0 },
     uWarnColor: { value: new THREE.Color(0xd81c30) },
     uAdvisoryLevel: { value: 0 },
@@ -1002,18 +1044,22 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 1.8));
       const breathExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.75);
 
-      // 6. Authentic Smooth Peripheral G-LOC Greyout (ONLY during sustained extreme > 5.2G pulls!)
-      if (gLoad > 5.2) {
-        const gExcess = gLoad - 5.2;
-        glocLevel = clamp(glocLevel + safeDt * (0.14 + gExcess * 0.36), 0, 1);
-      } else {
-        glocLevel = Math.max(0, glocLevel - safeDt * 0.68);
-      }
+      // 6. Two-Stage Visceral High-G Adrenaline vs Ultra-High-G (>7.5G) Greyout & Full G-LOC Blackout
+      const simAdrenaline = clamp(
+        craft.aero.adrenalineIntensity ?? signals.playerAdrenaline ?? clamp((gLoad - 3.2) / 3.8, 0, 1),
+        0,
+        1
+      );
+      const simGreyout = clamp(craft.aero.greyoutFactor ?? signals.playerGreyout ?? 0, 0, 1);
+      const simBlackout = clamp(craft.aero.blackoutFactor ?? signals.playerBlackout ?? 0, 0, 1);
+      const simRedout = clamp(craft.aero.redoutFactor ?? signals.playerRedout ?? 0, 0, 1);
+      glocLevel = simGreyout;
 
       // 7. Peripheral Visor Optical Warning Bezel Glow (Crimson / Amber / Emerald-Cyan)
+      //    Keep 3.2G..7.2G exhilarating without screaming crimson; trigger Over-G crimson only near ultra-G (>7.2G / <-2.4G) or active G-LOC!
       const terrainWarn = Boolean(craft.aero.terrainProximityWarn ?? signals.playerTerrainWarn);
       const stallWarn = Boolean(craft.aero.isStalled || signals.playerStalled);
-      const overGWarn = absG > 4.6;
+      const overGWarn = gLoad > 7.2 || gLoad < -2.4 || simGreyout > 0.15 || Boolean(craft.aero.glocActive);
       const icingWarn =
         (signals.icingFactor ?? craft.aero.icingFactor ?? 0) > 0.12 ||
         (signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0) > 0.18;
@@ -1080,7 +1126,10 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       visorUniforms.uPhotochromic.value = photochromicSmooth;
       visorUniforms.uBreathCondense.value = breathCondenseSmooth;
       visorUniforms.uBreathWave.value = breathExhale;
+      visorUniforms.uAdrenaline.value = simAdrenaline;
       visorUniforms.uGloc.value = glocLevel;
+      visorUniforms.uBlackout.value = simBlackout;
+      visorUniforms.uRedout.value = simRedout;
       visorUniforms.uWarnLevel.value = warnLevelSmooth;
       visorUniforms.uAdvisoryLevel.value = advisoryLevelSmooth;
     },

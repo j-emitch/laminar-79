@@ -17,6 +17,19 @@ import {
   stepAvionics,
   type AvionicsStepInput,
 } from './avionics';
+import {
+  createPilotPhysiologyState,
+  stepPilotPhysiology,
+  type PilotPhysiologyInput,
+} from './pilotPhysiology';
+import {
+  createPropulsionState,
+  resolveThrottleDetentIndex,
+  resolveThrottleDetentLabel,
+  shapeControlAxis,
+  stepPropulsionAndBoost,
+  type PropulsionInput,
+} from './propulsion';
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
@@ -125,8 +138,40 @@ export class FluidSimEngine {
   private recentTerrainScrape = false;
   private recentWaterSplash = false;
   private recentSlingshot = false;
+  private recentWhipCarve = false;
+  private recentThrottleDetent = false;
+  private recentGlocEnter = false;
+  private recentGlocWakeUp = false;
+  private lastSlingshotBodyId: string | null = null;
+  private slingshotChain = 0;
+  private slingshotChainTimer = 0;
   private hitBurstPos: Vec3 | null = null;
   private wasPlayerStalled = false;
+  private readonly _physiologyInput: PilotPhysiologyInput = {
+    dt: 0,
+    gLoad: 1,
+    bankRad: 0,
+    aglM: 200,
+    decohered: false,
+  };
+  private readonly _propulsionInput: PropulsionInput = {
+    dt: 0,
+    tier: 'sol_drifter',
+    boostRequested: false,
+    throttleLever: 0,
+    signature: 0,
+    airspeed: 0,
+    gLoad: 1,
+    bankAbsRad: 0,
+    isStalled: false,
+    decohered: false,
+    laminarFlowScore: 0,
+    soarBoostPulse: 0,
+    groundEffectFactor: 0,
+    ridgeLift: 0,
+    inPeriapsisZone: false,
+    slingshotPulse: 0,
+  };
   private readonly _thermoInput: AeroThermoInput = {
     tier: 'sol_drifter',
     tempC: 15,
@@ -218,6 +263,13 @@ export class FluidSimEngine {
     this.recentTerrainScrape = false;
     this.recentWaterSplash = false;
     this.recentSlingshot = false;
+    this.recentWhipCarve = false;
+    this.recentThrottleDetent = false;
+    this.recentGlocEnter = false;
+    this.recentGlocWakeUp = false;
+    this.lastSlingshotBodyId = null;
+    this.slingshotChain = 0;
+    this.slingshotChainTimer = 0;
 
     this.terrain.reset(params.terrainConfig);
     this.landmarks.length = 0;
@@ -466,6 +518,30 @@ export class FluidSimEngine {
         needleJitterRad: initAvionics.needleJitterRad,
         directSunlight: solarInit.directSunlight,
         heatShimmer: solarInit.heatShimmer,
+        throttleLever: initControls.throttleLever ?? initControls.throttle,
+        throttleDetent: resolveThrottleDetentLabel(initControls.throttleLever ?? initControls.throttle),
+        boostCharge: 1,
+        boostLevel: 0,
+        boostActive: false,
+        boostOverheated: false,
+        whipCarvePulse: 0,
+        whipPrimed: false,
+        momentumChain: 0,
+        boostHarvestRate: 0,
+        cerebralPerfusion: 1,
+        adrenalineIntensity: 0,
+        greyoutFactor: 0,
+        blackoutFactor: 0,
+        redoutFactor: 0,
+        earMuffleFactor: 0,
+        glocActive: false,
+        glocRecovering: false,
+        oberthWindowFactor: gSample.oberthWindowFactor ?? 0,
+        oberthMultiplier: 1,
+        tidalSaddleFactor: gSample.tidalSaddleFactor ?? 0,
+        binaryTidalStrength: gSample.binaryTidalStrength ?? 0,
+        dominantBodyCircularSpeed: gSample.dominantBodyCircularSpeed ?? 0,
+        slingshotChain: 0,
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -501,6 +577,8 @@ export class FluidSimEngine {
       _aeroelastic: createAeroelasticWingState(),
       _aeroThermo: initThermo,
       _avionics: initAvionics,
+      _propulsion: createPropulsionState(initControls.throttle),
+      _physiology: createPilotPhysiologyState(),
       prevPos: vClone(cfg.pos),
       prevQuat: qClone(quat),
     };
@@ -610,6 +688,8 @@ export class FluidSimEngine {
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
       _avionics: cloneAvionicsState(craft._avionics),
+      _propulsion: undefined,
+      _physiology: undefined,
     };
 
     let alpha = 0.01;
@@ -678,6 +758,18 @@ export class FluidSimEngine {
     craft.controls.trimPitch = clamp(trim, -1, 1);
     craft.controls.trimWheelAngle = craft.controls.trimPitch * 14.0;
     craft.controls.throttle = clamp(throttle, 0.0, 1.0);
+    craft.controls.throttleLever = craft.controls.throttle;
+    const trimDetentIdx = resolveThrottleDetentIndex(craft.controls.throttle);
+    const trimDetentLabel = resolveThrottleDetentLabel(craft.controls.throttle);
+    if (!craft._propulsion) {
+      craft._propulsion = createPropulsionState(craft.controls.throttle);
+    } else {
+      craft._propulsion._prevDetentIdx = trimDetentIdx;
+      craft._propulsion.detentLabel = trimDetentLabel;
+      craft._propulsion.detentCrossedThisTick = false;
+    }
+    craft.aero.throttleLever = craft.controls.throttle;
+    craft.aero.throttleDetent = trimDetentLabel;
     const airspeed = vLen(vSub(craft.vel, centerFlow.velocity));
     const qDyn = 0.5 * centerFlow.density * airspeed * airspeed;
     const qWing = Math.max(10, qDyn * craft.wingArea);
@@ -719,6 +811,12 @@ export class FluidSimEngine {
     craft.aero.gravityWellPull = gSample.gravityWellPull;
     craft.aero.dominantBodyDir = gSample.dominantBodyDir;
     craft.aero.dominantBodyName = gSample.dominantBodyName;
+    craft.aero.oberthWindowFactor = gSample.oberthWindowFactor ?? 0;
+    craft.aero.oberthMultiplier = 1;
+    craft.aero.tidalSaddleFactor = gSample.tidalSaddleFactor ?? 0;
+    craft.aero.binaryTidalStrength = gSample.binaryTidalStrength ?? 0;
+    craft.aero.dominantBodyCircularSpeed = gSample.dominantBodyCircularSpeed ?? 0;
+    craft.aero.slingshotChain = 0;
     craft.aero.machNumber = finalWrench.machNumber;
     craft.aero.speedOfSound = finalWrench.speedOfSound;
     craft.aero.prandtlGlauertFactor = finalWrench.prandtlGlauertFactor;
@@ -849,6 +947,8 @@ export class FluidSimEngine {
       _aeroelastic: cloneAeroelasticWingState(craft._aeroelastic),
       _aeroThermo: cloneAeroThermoState(craft._aeroThermo),
       _avionics: cloneAvionicsState(craft._avionics),
+      _propulsion: undefined,
+      _physiology: undefined,
     };
 
     const weight = Math.max(100, -gSample.accel.y * craft.mass);
@@ -929,6 +1029,10 @@ export class FluidSimEngine {
     this.recentTerrainScrape = false;
     this.recentWaterSplash = false;
     this.recentSlingshot = false;
+    this.recentWhipCarve = false;
+    this.recentThrottleDetent = false;
+    this.recentGlocEnter = false;
+    this.recentGlocWakeUp = false;
     this.hitBurstPos = null;
 
     const beat = this.getBeatInfo();
@@ -937,6 +1041,13 @@ export class FluidSimEngine {
     this.gravity.step(this.simTime);
     this.flowField.step(dt, this.simTime);
     this.encounter.skylabProgress = this.flowField.skylabProgress;
+    if (this.slingshotChainTimer > 0) {
+      this.slingshotChainTimer = Math.max(0, this.slingshotChainTimer - dt);
+      if (this.slingshotChainTimer === 0) {
+        this.slingshotChain = 0;
+        this.lastSlingshotBodyId = null;
+      }
+    }
 
     // 2. Step each aircraft's control law, aerodynamics, 6DOF rigid body, and wake shedding
     for (const craft of this.aircraft) {
@@ -972,22 +1083,131 @@ export class FluidSimEngine {
         }
       }
 
-      // Update shared Keyboard -> Continuous Control Law
-      // H toggles the hydromechanical SAS governor on T1 Sol-Drifter anytime; Hangar strip disables it by default
-      const canToggleGov = craft.tier === 'sol_drifter';
-      updateControlLaw(
-        craft.controls,
-        rawKeys,
-        dt,
-        craft.tier,
-        craft.aero.dynamicPressure,
-        craft.aero.buffet,
-        craft.aero.stallMargin,
-        canToggleGov
-      );
+      // Step two-stage High-G Adrenaline & Ultra-High-G Stoll-Mosely G-LOC Physiology BEFORE control law (zero-GC!)
+      if (!craft._physiology) {
+        craft._physiology = createPilotPhysiologyState();
+      }
+      const pqx = craft.quat.x;
+      const pqy = craft.quat.y;
+      const pqz = craft.quat.z;
+      const pqw = craft.quat.w;
+      const pRightY = 2 * (pqx * pqy + pqw * pqz);
+      const pUpY = 1 - 2 * (pqx * pqx + pqz * pqz);
+      const pBankRad = Math.atan2(-pRightY, pUpY);
+      const pBankAbs = Math.abs(pBankRad);
 
-      if (craft.isPlayer && craft.controls.wingRockSalutePulse) {
-        this.recentSalute = true;
+      const physIn = this._physiologyInput;
+      physIn.dt = dt;
+      physIn.gLoad = craft.aero.gLoad;
+      physIn.bankRad = pBankRad;
+      physIn.aglM = craft.aero.agl ?? centerFlow.terrainAgl ?? craft.pos.y;
+      physIn.decohered = craft.decohered;
+      const phys = stepPilotPhysiology(craft._physiology, physIn);
+      const playerBlackedOut = phys.glocActive && craft.isPlayer && !craft.decohered;
+      if (craft.isPlayer) {
+        if (phys.glocEnteredThisTick) this.recentGlocEnter = true;
+        if (phys.glocWokeUpThisTick) this.recentGlocWakeUp = true;
+      }
+
+      // Update shared Keyboard -> Continuous Control Law when conscious; while blacked out in G-LOC,
+      // bypass spring-return control law completely and integrate limp-stick slump directly on _raw*
+      // (timestep-invariant, full stall/departure authority, zero TRIM_HOLD recapture!).
+      if (playerBlackedOut) {
+        const qRef =
+          craft.tier === 'stardust' ? 11000 : craft.tier === 'velvet_saucer' ? 8200 : 6800;
+        craft.controls.qStiffness = clamp((craft.aero.dynamicPressure - 1400) / qRef, 0, 1);
+        craft.controls.stickShaker = clamp(
+          (1 - craft.aero.stallMargin) * 0.75 + craft.aero.buffet * 0.65,
+          0,
+          1
+        );
+        const slumpAlpha = 1 - Math.exp(-dt * 6.5);
+        const prevRawP =
+          typeof craft.controls._rawPitch === 'number' && Number.isFinite(craft.controls._rawPitch)
+            ? craft.controls._rawPitch
+            : craft.controls.pitch;
+        const prevRawR =
+          typeof craft.controls._rawRoll === 'number' && Number.isFinite(craft.controls._rawRoll)
+            ? craft.controls._rawRoll
+            : craft.controls.roll;
+        const prevRawY =
+          typeof craft.controls._rawYaw === 'number' && Number.isFinite(craft.controls._rawYaw)
+            ? craft.controls._rawYaw
+            : craft.controls.yaw;
+        craft.controls._rawPitch = clamp(prevRawP + (phys.limpPitchCmd - prevRawP) * slumpAlpha, -1, 1);
+        craft.controls._rawRoll = clamp(prevRawR + (phys.limpRollCmd - prevRawR) * slumpAlpha, -1, 1);
+        craft.controls._rawYaw = clamp(prevRawY + (phys.limpYawCmd - prevRawY) * slumpAlpha, -1, 1);
+        craft.controls.pitch = shapeControlAxis(craft.controls._rawPitch);
+        craft.controls.roll = shapeControlAxis(craft.controls._rawRoll);
+        craft.controls.yaw = shapeControlAxis(craft.controls._rawYaw);
+        craft.controls.boostRequested = false;
+        craft.controls.firePressed = false;
+        craft.controls.fireHeld = false;
+        craft.controls.resonanceLock = false;
+        craft.controls.trimResetPulse = false;
+        craft.controls.trimRateDir = 0;
+        craft.controls.wingRockSalutePulse = false;
+        craft.controls.signature = Math.max(0, craft.controls.signature - dt * 3.0);
+        craft.controls._holdEngaged = false;
+        const idleSlip = 1 - Math.exp(-dt * 1.15);
+        const curLever =
+          typeof craft.controls.throttleLever === 'number' && Number.isFinite(craft.controls.throttleLever)
+            ? craft.controls.throttleLever
+            : craft.controls.throttle;
+        craft.controls.throttleLever = clamp(curLever + (0.04 - curLever) * idleSlip, 0, 1);
+        craft.controls.throttle = clamp(craft.controls.throttle + (0.04 - craft.controls.throttle) * idleSlip, 0, 1);
+        // Unconscious arm weight gently drags trim slightly nose-up so craft genuinely crosses stall break
+        if (phys.limpPitchCmd > 0.65) {
+          const prevTrim = Number.isFinite(craft.controls.trimPitch) ? craft.controls.trimPitch : 0;
+          const nextTrim = clamp(prevTrim + (0.52 - prevTrim) * (1 - Math.exp(-dt * 1.4)), -1, 1);
+          craft.controls.trimPitch = nextTrim;
+          craft.controls.trimWheelAngle += (nextTrim - prevTrim) * 14.0;
+        }
+      } else {
+        const canToggleGov = craft.tier === 'sol_drifter';
+        updateControlLaw(
+          craft.controls,
+          rawKeys,
+          dt,
+          craft.tier,
+          craft.aero.dynamicPressure,
+          craft.aero.buffet,
+          craft.aero.stallMargin,
+          canToggleGov
+        );
+
+        if (craft.isPlayer && craft.controls.wingRockSalutePulse) {
+          this.recentSalute = true;
+        }
+      }
+
+      // Step persistent throttle detent tracker, laminar afterburner Boost & Apex Whip-Carve energy chain (zero-GC!)
+      if (!craft._propulsion) {
+        craft._propulsion = createPropulsionState(craft.controls.throttleLever ?? craft.controls.throttle);
+      }
+      const pIn = this._propulsionInput;
+      pIn.dt = dt;
+      pIn.tier = craft.tier;
+      pIn.boostRequested = Boolean(craft.controls.boostRequested);
+      pIn.throttleLever = craft.controls.throttleLever ?? craft.controls.throttle;
+      pIn.signature = craft.controls.signature;
+      pIn.airspeed = craft.aero.airspeed;
+      pIn.gLoad = craft.aero.gLoad;
+      pIn.bankAbsRad = pBankAbs;
+      pIn.isStalled = craft.aero.isStalled;
+      pIn.decohered = craft.decohered;
+      pIn.laminarFlowScore = craft.aero.laminarFlowScore;
+      pIn.soarBoostPulse = craft.aero.soarBoostPulse;
+      pIn.groundEffectFactor = craft.aero.groundEffectFactor ?? 0;
+      pIn.ridgeLift = centerFlow.ridgeLift ?? 0;
+      pIn.inPeriapsisZone = gSample.inPeriapsisSlingshotZone;
+      pIn.slingshotPulse = craft.aero.slingshotPulse ?? 0;
+      pIn.tidalSaddleFactor = gSample.tidalSaddleFactor ?? 0;
+      pIn.glocIncapacitated = phys.glocActive && craft.isPlayer;
+      const prop = stepPropulsionAndBoost(craft._propulsion, pIn);
+      if (craft.isPlayer) {
+        if (prop.whipTriggeredThisTick) this.recentWhipCarve = true;
+        if (prop.detentCrossedThisTick) this.recentThrottleDetent = true;
       }
 
       // Compute real scientific aerodynamic forces & moments
@@ -1028,8 +1248,11 @@ export class FluidSimEngine {
       const accWorld = vScale(totalForceWorld, 1 / craft.mass);
       craft.vel = vAddScaled(craft.vel, accWorld, dt);
 
-      // Orbital Periapsis Mechanics: True Oberth Kinetic Power Bonus + Moving-Body Gravity Assist
+      // Orbital Periapsis Mechanics: True Oberth Kinetic Power Bonus + Moving-Body Gravity Assist + Binary Chain
       let slingshotPulse = Math.max(0, (craft.aero.slingshotPulse ?? 0) - dt * 1.25);
+      const oberthWindowPre = gSample.oberthWindowFactor ?? 0;
+      let oberthMultiplierNow = 1.0;
+
       if (gSample.inPeriapsisSlingshotZone && gSample.dominantBodyId && !craft.decohered) {
         const bodyVel = gSample.dominantBodyVel ?? vec3(0, 0, 0);
         const bodyR = gSample.dominantBodyRadius ?? 70;
@@ -1047,9 +1270,9 @@ export class FluidSimEngine {
         const tangencyQuality = clamp(1 - radialFrac / 0.55, 0, 1);
         const tangentialSpeed = speedRelOrb * Math.sqrt(Math.max(0, 1 - radialFrac * radialFrac));
 
-        // Proximity inside periapsis shell (1.0 near surface skim -> 0.15 at outer shell boundary)
+        // Proximity inside periapsis shell (1.0 near surface skim -> 0.0 at outer shell boundary)
         const shellSpan = Math.max(20, shellR - bodyR);
-        const shellDepth = clamp(1 - Math.max(0, gSample.dominantBodyDist) / shellSpan, 0.15, 1.0);
+        const shellDepth = clamp(1 - Math.max(0, gSample.dominantBodyDist) / shellSpan, 0, 1);
         // Smooth high-speed saturation envelope keeps orbital slingshots strictly finite & bounded
         const speedHeadroom = clamp(1 - (speedWorld - 135) / 80, 0, 1);
 
@@ -1080,39 +1303,58 @@ export class FluidSimEngine {
         }
 
         // 2. True Oberth Periapsis Kinetic Power Bonus:
-        //    Thrusting (throttle > 0.55) prograde deep inside a gravity well compounds with local
-        //    potential depth ΔΦ: Δv_pot = sqrt(v^2 + 2ΔΦ) - v, delivering extra specific kinetic power!
+        //    Thrusting (throttle > 0.55 or active Boost) prograde & tangent deep inside a gravity well
+        //    compounds with local potential depth ΔΦ: Δv_pot = sqrt(v^2 + 2ΔΦ) - v!
+        //    oberthMultiplierNow is BOTH the real physical acceleration multiplier AND the live cockpit readout!
         let oberthActive = false;
-        if (craft.controls.throttle > 0.55 && tangencyQuality > 0 && speedWorld > 25 && deltaPhi > 10) {
+        const effOberthThrottle = clamp(
+          craft.controls.throttle + (prop.boostLevel > 0.05 ? prop.boostLevel * 0.65 : 0),
+          0,
+          1.65
+        );
+        if (effOberthThrottle > 0.55 && tangencyQuality > 0 && speedWorld > 25 && deltaPhi > 10) {
           const preAxes = bodyAxes(craft.quat);
           const vHat = vScale(craft.vel, 1 / speedWorld);
           const progradeAlign = clamp(vDot(preAxes.forward, vHat), 0, 1);
           if (progradeAlign > 0.35) {
-            const thrustFrac = clamp((craft.controls.throttle - 0.55) / 0.45, 0, 1);
+            const thrustFrac = clamp((effOberthThrottle - 0.55) / 0.45, 0, 1.65);
             const nomThrust =
               craft.tier === 'stardust' ? 11800 : craft.tier === 'velvet_saucer' ? 17200 : 9200;
-            const aThrustNom = (craft.controls.throttle * nomThrust) / craft.mass;
+            const aThrustNom = (effOberthThrottle * nomThrust) / craft.mass;
             const oberthPotentialRatio =
               (Math.sqrt(speedWorld * speedWorld + 2 * deltaPhi) - speedWorld) / Math.max(25, speedWorld);
+            const candOberthMult = clamp(
+              1 +
+                oberthWindowPre *
+                  tangencyQuality *
+                  progradeAlign *
+                  (0.45 * clamp(thrustFrac, 0, 1) + 0.75 * prop.boostLevel),
+              1,
+              2.2
+            );
             const oberthAccel = clamp(
               aThrustNom *
                 oberthPotentialRatio *
                 (0.4 + 0.6 * thrustFrac) *
                 tangencyQuality *
-                (0.55 + 0.45 * shellDepth) *
+                (0.45 + 0.55 * shellDepth) *
                 progradeAlign *
-                5.2,
+                candOberthMult *
+                4.8,
               0,
-              12.5
+              19.5
             );
-            if (oberthAccel > 0.05) {
-              craft.vel = vAddScaled(craft.vel, vHat, oberthAccel * speedHeadroom * dt);
+            const effectiveOberthAccel = oberthAccel * speedHeadroom;
+            if (effectiveOberthAccel > 0.05) {
+              craft.vel = vAddScaled(craft.vel, vHat, effectiveOberthAccel * dt);
+              oberthMultiplierNow = candOberthMult;
               oberthActive = true;
             }
           }
         }
 
         // Reward skillful high-speed tangential periapsis passes (Oberth burn or moving-body gravity assist)
+        // Per-body cooldown allows immediate Binary Slingshot Chains (hopping Moon A -> Moon B)!
         const skillfulPass =
           tangencyQuality > 0 &&
           tangentialSpeed > 52 &&
@@ -1121,19 +1363,40 @@ export class FluidSimEngine {
 
         if (skillfulPass) {
           slingshotPulse = 1.0;
-          if (craft.isPlayer && !this.honorCooldowns.has('orbital_slingshot')) {
+          if (craft.isPlayer && !this.honorCooldowns.has('orbital_slingshot_global')) {
+            const bodyCooldownKey = `orbital_slingshot_${gSample.dominantBodyId}`;
+            if (!this.honorCooldowns.has(bodyCooldownKey)) {
             this.recentSlingshot = true;
             this.encounter.slingshotsCompleted = (this.encounter.slingshotsCompleted ?? 0) + 1;
-            this.encounter.honorScore = clamp(this.encounter.honorScore + 8, 0, 100);
-            const maneuverLabel = oberthActive ? 'Oberth Slingshot' : 'Orbital Slingshot';
+            const hoppedBody =
+              this.slingshotChainTimer > 0 &&
+              this.lastSlingshotBodyId !== null &&
+              this.lastSlingshotBodyId !== gSample.dominantBodyId;
+            this.slingshotChain = hoppedBody ? Math.min(4, this.slingshotChain + 1) : 1;
+            this.lastSlingshotBodyId = gSample.dominantBodyId;
+            this.slingshotChainTimer = 18.0;
+
+            const chainBonus = (this.slingshotChain - 1) * 4;
+            const honorDelta = 8 + chainBonus;
+            this.encounter.honorScore = clamp(this.encounter.honorScore + honorDelta, 0, 100);
+            if (hoppedBody && craft._propulsion) {
+              // Binary slingshot hop surges Boost capacitor to 100% & clears overheat!
+              craft._propulsion.boostCharge = 1.0;
+              craft._propulsion.boostOverheated = false;
+            }
+            const chainPrefix =
+              this.slingshotChain > 1 ? `${this.slingshotChain}× Binary ` : '';
+            const maneuverLabel = oberthActive ? `${chainPrefix}Oberth Slingshot` : `${chainPrefix}Orbital Slingshot`;
             this.encounter.honorEvents.push({
               time: this.simTime,
               kind: 'orbital_slingshot',
-              delta: 8,
-              description: `${maneuverLabel} around ${gSample.dominantBodyName ?? 'Planetoid'} (+8 Honor)`,
+              delta: honorDelta,
+              description: `${maneuverLabel} around ${gSample.dominantBodyName ?? 'Planetoid'}`,
             });
             if (this.encounter.honorEvents.length > 32) this.encounter.honorEvents.shift();
-            this.honorCooldowns.set('orbital_slingshot', 6.0);
+            this.honorCooldowns.set(bodyCooldownKey, 6.0);
+            this.honorCooldowns.set('orbital_slingshot_global', 1.2);
+            }
           }
         }
       }
@@ -1570,6 +1833,30 @@ export class FluidSimEngine {
         needleJitterRad: av.needleJitterRad,
         directSunlight: solarSample.directSunlight,
         heatShimmer: solarSample.heatShimmer,
+        throttleLever: craft.controls.throttleLever ?? craft.controls.throttle,
+        throttleDetent: prop.detentLabel,
+        boostCharge: prop.boostCharge,
+        boostLevel: prop.boostLevel,
+        boostActive: prop.boostActive,
+        boostOverheated: prop.boostOverheated,
+        whipCarvePulse: prop.whipCarvePulse,
+        whipPrimed: prop.whipWindowSec > 0.05,
+        momentumChain: prop.momentumChain,
+        boostHarvestRate: prop.harvestRate,
+        cerebralPerfusion: phys.cerebralPerfusion,
+        adrenalineIntensity: phys.adrenalineIntensity,
+        greyoutFactor: phys.greyoutFactor,
+        blackoutFactor: phys.blackoutFactor,
+        redoutFactor: phys.redoutFactor,
+        earMuffleFactor: phys.earMuffleFactor,
+        glocActive: phys.glocActive,
+        glocRecovering: phys.glocRecoveryTimerSec > 0,
+        oberthWindowFactor: postGSample.oberthWindowFactor ?? 0,
+        oberthMultiplier: postGSample.inPeriapsisSlingshotZone ? oberthMultiplierNow : 1.0,
+        tidalSaddleFactor: postGSample.tidalSaddleFactor ?? 0,
+        binaryTidalStrength: postGSample.binaryTidalStrength ?? 0,
+        dominantBodyCircularSpeed: postGSample.dominantBodyCircularSpeed ?? 0,
+        slingshotChain: craft.isPlayer ? this.slingshotChain : 0,
       };
     }
 
@@ -1789,6 +2076,24 @@ export class FluidSimEngine {
       waterfallForward,
       icingFactor: p?.aero.icingFactor ?? 0,
       climateId: p?.aero.climateId ?? this.climate.config.id,
+      playerBoostLevel: p?.aero.boostLevel ?? 0,
+      playerBoostCharge: p?.aero.boostCharge ?? 1,
+      playerMomentumChain: p?.aero.momentumChain ?? 0,
+      recentWhipCarve: this.recentWhipCarve,
+      recentThrottleDetent: this.recentThrottleDetent,
+      playerAdrenaline: p?.aero.adrenalineIntensity ?? 0,
+      playerCerebralPerfusion: p?.aero.cerebralPerfusion ?? 1,
+      playerGreyout: p?.aero.greyoutFactor ?? 0,
+      playerBlackout: p?.aero.blackoutFactor ?? 0,
+      playerRedout: p?.aero.redoutFactor ?? 0,
+      playerEarMuffle: p?.aero.earMuffleFactor ?? 0,
+      playerGlocActive: Boolean(p?.aero.glocActive),
+      recentGlocEnter: this.recentGlocEnter,
+      recentGlocWakeUp: this.recentGlocWakeUp,
+      playerOberthWindow: p?.aero.oberthWindowFactor ?? 0,
+      playerOberthMultiplier: p?.aero.oberthMultiplier ?? 1,
+      playerTidalSaddle: p?.aero.tidalSaddleFactor ?? 0,
+      playerSlingshotChain: this.slingshotChain,
     };
   }
 }

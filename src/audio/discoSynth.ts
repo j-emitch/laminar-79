@@ -46,6 +46,7 @@ export class DiscoSynthAudio {
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private cabinBus: GainNode | null = null;
+  private glocMuffleFilter: BiquadFilterNode | null = null;
   private headsetBus: GainNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
   private choirGain: GainNode | null = null;
@@ -158,6 +159,9 @@ export class DiscoSynthAudio {
   private lastMasterCautionTime = -10;
   private prevMasterCautionActive = false;
   private lastRadioSquelchTime = -10;
+  private lastWhipSnapTime = -10;
+  private lastHeartbeatTime = -10;
+  private lastGlocWakeTime = -10;
   private prevAbsG = 1;
   private breathPhase = 0;
   private lastUpdateAudioTime = -1;
@@ -398,10 +402,17 @@ export class DiscoSynthAudio {
     master.connect(comp);
     this.masterGain = master;
 
-    // BUS 1: cabinBus -> feeds 135ms pressurized acrylic-cockpit ConvolverNode reflection + dry cabin mix!
+    // BUS 1: cabinBus -> physiological G-LOC low-pass muffle filter (20kHz transparent when conscious -> 260Hz underwater during blackout!) -> master
+    const glocMuffleFilter = ctx.createBiquadFilter();
+    glocMuffleFilter.type = 'lowpass';
+    glocMuffleFilter.frequency.value = 20000;
+    glocMuffleFilter.Q.value = 0.7;
+    glocMuffleFilter.connect(master);
+    this.glocMuffleFilter = glocMuffleFilter;
+
     const cabinBus = ctx.createGain();
     cabinBus.gain.value = 1.0;
-    cabinBus.connect(master);
+    cabinBus.connect(glocMuffleFilter);
     this.cabinBus = cabinBus;
 
     // BUS 2: headsetBus -> routes DIRECTLY to master output (100% DRY inside sealed acoustic earcups, BYPASSING cabinConvolver!)
@@ -436,7 +447,7 @@ export class DiscoSynthAudio {
       cabinBus.connect(cabinHp);
       cabinHp.connect(cabinConvolver);
       cabinConvolver.connect(cabinWet);
-      cabinWet.connect(master);
+      cabinWet.connect(glocMuffleFilter);
     } catch {
       // Graceful fallback if browser AudioContext omits ConvolverNode
     }
@@ -1205,6 +1216,29 @@ export class DiscoSynthAudio {
       }
     }
 
+    // 1A-3. Ultra-High-G Physiological Cabin Muffling, Arterial Lub-Dub Heartbeat & G-LOC Wake-Up Gasp
+    const safeEarMuffle =
+      typeof signals.playerEarMuffle === 'number' && Number.isFinite(signals.playerEarMuffle)
+        ? clamp(signals.playerEarMuffle, 0, 1)
+        : 0;
+    if (this.glocMuffleFilter) {
+      // Exponential frequency sweep: 20000 Hz transparent -> 260 Hz deep underwater blackout muffle!
+      const muffleCutoff = 20000 * Math.pow(260 / 20000, safeEarMuffle);
+      this.safeSetTarget(this.glocMuffleFilter.frequency, muffleCutoff, now, 0.08);
+    }
+    if (safeEarMuffle > 0.22) {
+      const bpmHeart = 76 + safeEarMuffle * 42;
+      const beatInterval = 60 / bpmHeart;
+      if (now - this.lastHeartbeatTime >= beatInterval) {
+        this.lastHeartbeatTime = now;
+        this.triggerArterialHeartbeat(now, safeEarMuffle);
+      }
+    }
+    if (signals.recentGlocWakeUp && now - this.lastGlocWakeTime >= 0.45) {
+      this.lastGlocWakeTime = now;
+      this.triggerGlocWakeGasp(now);
+    }
+
     // 1B. Hyper-Realistic Flight & Climate Environmental Acoustics (cabinBus)
     // (a) True Dynamic-Pressure Slipstream Wind Roar + Dynamic Stereo Sheen (pink noise)
     if (this.windGain && this.windFilter && this.windSheenFilterL && this.windSheenFilterR) {
@@ -1229,22 +1263,31 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.windSheenPannerR?.pan, windPanR, now, 0.06);
     }
 
-    // (b) Authentic Subtle Twin-Harmonic Turbine Spool Whine (340–980 Hz, silky volume <= 0.045)
+    // (b) Authentic Subtle Twin-Harmonic Turbine Spool Whine + Afterburner Boost Surge (340–1320 Hz)
+    const safeBoostLevel =
+      typeof signals.playerBoostLevel === 'number' && Number.isFinite(signals.playerBoostLevel)
+        ? clamp(signals.playerBoostLevel, 0, 1)
+        : 0;
     if (this.turbineGain && this.turbineOsc1 && this.turbineOsc2 && this.turbineFilter) {
       const rawThr = clamp(this.playerThrottle, 0, 1);
       const spoolRate = rawThr > this.turbineSpool ? 0.11 : 0.065;
       this.turbineSpool = clamp(this.turbineSpool + (rawThr - this.turbineSpool) * spoolRate, 0, 1);
-      const f1 = 340 + this.turbineSpool * 315;
-      const f2 = 425 + this.turbineSpool * 555;
-      const lpFreq = 680 + this.turbineSpool * 1050;
+      const f1 = 340 + this.turbineSpool * 315 + safeBoostLevel * 185;
+      const f2 = 425 + this.turbineSpool * 555 + safeBoostLevel * 320;
+      const lpFreq = 680 + this.turbineSpool * 1050 + safeBoostLevel * 920;
       const turbVol =
-        rawThr > 0.03 || this.turbineSpool > 0.025
-          ? clamp(this.turbineSpool * 0.041, 0.0001, 0.044)
+        rawThr > 0.03 || this.turbineSpool > 0.025 || safeBoostLevel > 0.02
+          ? clamp(this.turbineSpool * 0.041 + safeBoostLevel * 0.048, 0.0001, 0.092)
           : 0.0001;
-      this.safeSetTarget(this.turbineOsc1.frequency, f1, now, 0.06);
-      this.safeSetTarget(this.turbineOsc2.frequency, f2, now, 0.06);
-      this.safeSetTarget(this.turbineFilter.frequency, lpFreq, now, 0.06);
-      this.safeSetTarget(this.turbineGain.gain, turbVol, now, rawThr > 0.03 ? 0.08 : 0.16);
+      this.safeSetTarget(this.turbineOsc1.frequency, f1, now, 0.05);
+      this.safeSetTarget(this.turbineOsc2.frequency, f2, now, 0.05);
+      this.safeSetTarget(this.turbineFilter.frequency, lpFreq, now, 0.05);
+      this.safeSetTarget(
+        this.turbineGain.gain,
+        turbVol,
+        now,
+        rawThr > 0.03 || safeBoostLevel > 0.02 ? 0.06 : 0.16
+      );
     }
 
     // (c) True Stereo Spatialized Thundering Waterfall Rush (tracks paired signals.waterfallPan/Forward + pilot head yaw!)
@@ -1341,6 +1384,9 @@ export class DiscoSynthAudio {
     if (signals.recentSlingshot) {
       this.triggerSlingshotThereminSweep(now);
     }
+    if (signals.recentWhipCarve) {
+      this.triggerApexWhipSnap(now);
+    }
     if (signals.recentWaterSplash && now - this.lastWaterSplashTime >= 0.18) {
       this.lastWaterSplashTime = now;
       this.triggerWaterSplash(now, safeSpeed);
@@ -1357,9 +1403,10 @@ export class DiscoSynthAudio {
       }
     }
 
-    // Master Caution Dual-Chime (880 / 660 Hz) on Airframe Icing > 0.25 or Over-G |gLoad| > 4.6 (100% DRY -> headsetBus!)
+    // Master Caution Dual-Chime (880 / 660 Hz) on Airframe Icing > 0.25 or Ultra-G (>7.4G / <-2.5G / G-LOC) -> headsetBus!
     const safeIcing = Number.isFinite(signals.icingFactor) ? clamp(signals.icingFactor!, 0, 1) : 0;
-    const masterCautionNow = safeIcing > 0.25 || absG > 4.6;
+    const masterCautionNow =
+      safeIcing > 0.25 || safeGLoad > 7.4 || safeGLoad < -2.5 || Boolean(signals.playerGlocActive);
     if (masterCautionNow) {
       const freshEntry = !this.prevMasterCautionActive && now - this.lastMasterCautionTime >= 1.8;
       const periodicReminder = now - this.lastMasterCautionTime >= 4.8;
@@ -2064,6 +2111,110 @@ export class DiscoSynthAudio {
     };
     osc.start(time);
     osc.stop(time + 0.14);
+  }
+
+  private triggerApexWhipSnap(time: number): void {
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    if (!this.ctx || !cabinDest || !headsetDest || !Number.isFinite(time)) return;
+    if (time - this.lastWhipSnapTime < 0.12) return;
+    this.lastWhipSnapTime = time;
+
+    // 1. Tactile afterburner ignition punch (cabinBus)
+    const punch = this.ctx.createOscillator();
+    const pg = this.ctx.createGain();
+    punch.type = 'sawtooth';
+    punch.frequency.setValueAtTime(165, time);
+    punch.frequency.exponentialRampToValueAtTime(62, time + 0.14);
+    pg.gain.setValueAtTime(0.001, time);
+    pg.gain.linearRampToValueAtTime(0.14, time + 0.015);
+    pg.gain.exponentialRampToValueAtTime(0.0008, time + 0.18);
+    punch.connect(pg);
+    pg.connect(cabinDest);
+    punch.onended = () => {
+      punch.disconnect();
+      pg.disconnect();
+    };
+    punch.start(time);
+    punch.stop(time + 0.2);
+
+    // 2. Crisp rising harmonic two-tone Apex Whip confirmation inside headset (headsetBus)
+    const freqs = [587.33, 880.0];
+    for (let i = 0; i < freqs.length; i++) {
+      const t = time + i * 0.045;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.14);
+      osc.connect(g);
+      g.connect(headsetDest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.16);
+    }
+  }
+
+  private triggerArterialHeartbeat(time: number, intensity: number): void {
+    const dest = this.headsetBus ?? this.masterGain;
+    if (!this.ctx || !dest || !Number.isFinite(time)) return;
+    const safeInt = clamp(Number.isFinite(intensity) ? intensity : 0.4, 0.1, 1);
+    const pulses = [
+      { offset: 0, startF: 68, endF: 40, gain: 0.14 * safeInt },
+      { offset: 0.14, startF: 58, endF: 36, gain: 0.095 * safeInt },
+    ];
+    for (let i = 0; i < pulses.length; i++) {
+      const p = pulses[i];
+      const t = time + p.offset;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.startF, t);
+      osc.frequency.exponentialRampToValueAtTime(p.endF, t + 0.09);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(clamp(p.gain, 0.005, 0.18), t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.11);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.125);
+    }
+  }
+
+  private triggerGlocWakeGasp(time: number): void {
+    const dest = this.headsetBus ?? this.masterGain;
+    if (!this.ctx || !dest || !Number.isFinite(time)) return;
+    if (this.flapHydraulicBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.flapHydraulicBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(860, time);
+      bp.frequency.exponentialRampToValueAtTime(1650, time + 0.18);
+      bp.Q.value = 2.1;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, time);
+      g.gain.linearRampToValueAtTime(0.12, time + 0.035);
+      g.gain.exponentialRampToValueAtTime(0.0008, time + 0.24);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(dest);
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        g.disconnect();
+      };
+      src.start(time);
+    }
   }
 
   private triggerSlingshotThereminSweep(time: number): void {

@@ -1,5 +1,6 @@
 import { nextFlightLawMode } from './avionics';
 import { clamp } from './math';
+import { shapeControlAxis } from './propulsion';
 import type { ControlState, CraftTierId, RawKeyState } from './types';
 
 export function createInitialControlState(governorActive = true): ControlState {
@@ -8,6 +9,8 @@ export function createInitialControlState(governorActive = true): ControlState {
     roll: 0,
     yaw: 0,
     throttle: 0.58,
+    throttleLever: 0.58,
+    boostRequested: false,
     signature: 0,
     resonanceLock: false,
     firePressed: false,
@@ -31,6 +34,9 @@ export function createInitialControlState(governorActive = true): ControlState {
     _holdPitchRad: 0,
     _holdBankRad: 0,
     _holdEngaged: false,
+    _rawPitch: 0,
+    _rawRoll: 0,
+    _rawYaw: 0,
   };
 }
 
@@ -127,28 +133,62 @@ export function updateControlLaw(
   const yawTarget = (raw.yawRight ? 1 : 0) - (raw.yawLeft ? 1 : 0);
 
   const effAttack = tuning.tauAttack / qRateScale;
-  state.pitch = stepAxis(state.pitch, pitchTarget, dt, effAttack, tuning.tauRelease);
-  state.roll = stepAxis(state.roll, rollTarget, dt, effAttack, tuning.tauRelease);
-  state.yaw = stepAxis(state.yaw, yawTarget, dt, effAttack * 1.1, tuning.tauRelease * 1.1);
+  // Integrate linear internal stick axes cleanly to full [-1, +1] authority, then apply odd-symmetric
+  // progressive shaping (silky micro-precision near center + crisp full-deflection snap, zero fixed-point sag!)
+  const prevRawPitch = typeof state._rawPitch === 'number' && Number.isFinite(state._rawPitch) ? state._rawPitch : state.pitch;
+  const prevRawRoll = typeof state._rawRoll === 'number' && Number.isFinite(state._rawRoll) ? state._rawRoll : state.roll;
+  const prevRawYaw = typeof state._rawYaw === 'number' && Number.isFinite(state._rawYaw) ? state._rawYaw : state.yaw;
+  state._rawPitch = stepAxis(prevRawPitch, pitchTarget, dt, effAttack, tuning.tauRelease);
+  state._rawRoll = stepAxis(prevRawRoll, rollTarget, dt, effAttack, tuning.tauRelease);
+  state._rawYaw = stepAxis(prevRawYaw, yawTarget, dt, effAttack * 1.1, tuning.tauRelease * 1.1);
+  state.pitch = shapeControlAxis(state._rawPitch);
+  state.roll = shapeControlAxis(state._rawRoll);
+  state.yaw = shapeControlAxis(state._rawYaw);
 
-  // Active thrust quadrant with authentic turbine spool-down to 0.0 (literally 0 N unpowered glide/fall):
-  // - Holding Shift (throttleUp) spools thrust up smoothly toward 1.0.
-  // - Pressing X/C (throttleDown) cuts thrust rapidly to 0.0.
-  // - Releasing Shift smoothly spools the engine down to 0.0 so craft glide & fall
-  //   according to their real weight, size, shape, and local planetary/planetoid gravity.
-  if (raw.throttleDown) {
-    const cutAlpha = 1 - Math.exp(-dt / 0.14);
-    state.throttle *= 1 - cutAlpha;
-  } else if (raw.throttleUp) {
-    state.throttle = clamp(state.throttle + tuning.throttleRate * dt, 0, 1);
+  // Persistent Smooth Throttle Quadrant vs Legacy Momentary Spool-Down:
+  // - In 'persistent' mode (default for human pilots): Shift advances `throttleLever` and HOLDS that
+  //   exact power setting on release; X retards `throttleLever` and holds (all the way down to 0% IDLE GLIDE);
+  //   `throttleCut` snaps lever immediately to 0.0. Live engine `throttle` spools smoothly toward `throttleLever`.
+  // - In 'momentary' mode (default when omitted for legacy tests / AI): preserves exact turbine spool-down to 0.0.
+  if (raw.throttleMode === 'persistent') {
+    const safeCurThrottle = Number.isFinite(state.throttle) ? clamp(state.throttle, 0, 1) : 0;
+    let lever =
+      typeof state.throttleLever === 'number' && Number.isFinite(state.throttleLever)
+        ? clamp(state.throttleLever, 0, 1)
+        : safeCurThrottle;
+    if (raw.throttleCut) {
+      lever = 0;
+    } else if (raw.throttleDown) {
+      lever = clamp(lever - 0.95 * dt, 0, 1);
+    } else if (raw.throttleUp) {
+      lever = clamp(lever + tuning.throttleRate * dt, 0, 1);
+    }
+    state.throttleLever = lever;
+
+    const spoolTau = lever >= safeCurThrottle ? 0.22 : 0.34;
+    const spoolAlpha = dt > 0 ? 1 - Math.exp(-dt / spoolTau) : 1;
+    state.throttle = clamp(safeCurThrottle + (lever - safeCurThrottle) * spoolAlpha, 0, 1);
+    if (lever <= 1e-4 && state.throttle < 1e-4) {
+      state.throttle = 0;
+    }
   } else {
-    const spoolAlpha = 1 - Math.exp(-dt / tuning.tauSpoolDown);
-    state.throttle *= 1 - spoolAlpha;
+    if (raw.throttleDown || raw.throttleCut) {
+      const cutAlpha = 1 - Math.exp(-dt / 0.14);
+      state.throttle *= 1 - cutAlpha;
+    } else if (raw.throttleUp) {
+      state.throttle = clamp(state.throttle + tuning.throttleRate * dt, 0, 1);
+    } else {
+      const spoolAlpha = 1 - Math.exp(-dt / tuning.tauSpoolDown);
+      state.throttle *= 1 - spoolAlpha;
+    }
+    if (!raw.throttleUp && state.throttle < 1e-4) {
+      state.throttle = 0;
+    }
+    state.throttle = clamp(state.throttle, 0, 1);
+    state.throttleLever = state.throttle;
   }
-  if (!raw.throttleUp && state.throttle < 1e-4) {
-    state.throttle = 0;
-  }
-  state.throttle = clamp(state.throttle, 0, 1);
+
+  state.boostRequested = Boolean(raw.boost);
 
   // Craft signature verb (Space) smooth ramp
   const sigTarget = raw.signature ? 1 : 0;

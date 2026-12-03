@@ -1,0 +1,263 @@
+/**
+ * Cohesive Two-Stage Visceral High-G & Ultra-High-G Stoll–Mosely Pilot Physiology Module (Item B).
+ *
+ * Pure TypeScript — zero Three.js, DOM, or WebAudio dependencies.
+ * Strictly zero per-tick heap allocations (in-place mutation on PilotPhysiologyState),
+ * with full Number.isFinite guards before every clamp.
+ *
+ * Three physically grounded flight-physiology bands:
+ *  - Band 1 (3.2G .. 7.5G): Exhilarating High-G Adrenaline Zone — ZERO greyout or blackout!
+ *    Drives visceral speed/vapor/headrest/anti-G-suit/O2-breathing immersion.
+ *  - Band 2 (> 7.5G sustained +G, or < -2.6G sustained -G): Ultra-High-G Perfusion Drain —
+ *    Stoll–Mosely cerebral perfusion reserve drains nonlinearly, triggering progressive
+ *    greyout/tunnel vision (or negative-G redout) and muffled arterial heartbeat warning.
+ *  - Band 3 (cerebralPerfusion <= 0): True G-LOC Blackout Incapacitation (~3.0s unconscious +
+ *    1.2s ALOC wake-up bloom). Pilot hands go limp, controls slump asymmetrically, Boost locks
+ *    out, and the craft genuinely departs into an aerodynamic stall or spiral dive for a
+ *    dramatic wake-up recovery!
+ */
+
+import { clamp } from './math';
+
+export const HIGH_G_ADRENALINE_START = 3.2;
+export const ULTRA_G_DRAIN_THRESHOLD = 7.5;
+export const NEG_G_REDOUT_THRESHOLD = -2.6;
+export const GLOC_INCAPACITATION_SEC = 3.0;
+export const GLOC_WAKE_BLOOM_SEC = 1.25;
+
+export interface PilotPhysiologyState {
+  cerebralPerfusion: number; // 1.0 = full arterial perfusion, 0.0 = G-LOC threshold
+  adrenalineIntensity: number; // 0..1 visceral exhilaration intensity in 3.2G..7.5G sweet spot
+  greyoutFactor: number; // 0..1 progressive tunnel-vision greyout (>7.5G perfusion drop)
+  blackoutFactor: number; // 0..1 full visual blackout during G-LOC + ALOC wake bloom
+  redoutFactor: number; // 0..1 negative-G venous redout haze (<-2.6G)
+  earMuffleFactor: number; // 0..1 physiological audio low-pass muffling & heartbeat prominence
+  glocActive: boolean; // True while pilot is unconscious (controls limp / unresponsive!)
+  glocTimerSec: number; // Remaining unconsciousness duration (s)
+  glocRecoveryTimerSec: number; // Remaining ALOC wake-up bloom duration (s)
+  glocSlumpRollSign: 1 | -1; // Deterministic wing-drop slump direction captured on G-LOC entry
+  glocEnteredThisTick: boolean; // One-tick edge when pilot blacks out
+  glocWokeUpThisTick: boolean; // One-tick edge when pilot regains consciousness
+  limpPitchCmd: number; // Slumped uncontrolled pitch command while glocActive (-1..+1)
+  limpRollCmd: number; // Slumped asymmetric roll command while glocActive (-1..+1)
+  limpYawCmd: number; // Slumped rudder drift while glocActive (-1..+1)
+}
+
+export interface PilotPhysiologyInput {
+  dt: number;
+  gLoad: number; // Normal felt G-load (+1G level, >7.5G ultra-G, <-2.6G negative G)
+  bankRad: number; // Current craft bank angle (rad, + = right wing down)
+  aglM: number; // Current altitude above ground/water (m) for recoverable wake-up safeguard
+  decohered: boolean;
+}
+
+export function createPilotPhysiologyState(): PilotPhysiologyState {
+  return {
+    cerebralPerfusion: 1.0,
+    adrenalineIntensity: 0,
+    greyoutFactor: 0,
+    blackoutFactor: 0,
+    redoutFactor: 0,
+    earMuffleFactor: 0,
+    glocActive: false,
+    glocTimerSec: 0,
+    glocRecoveryTimerSec: 0,
+    glocSlumpRollSign: 1,
+    glocEnteredThisTick: false,
+    glocWokeUpThisTick: false,
+    limpPitchCmd: 0,
+    limpRollCmd: 0,
+    limpYawCmd: 0,
+  };
+}
+
+export function resetPilotPhysiologyState(state: PilotPhysiologyState): PilotPhysiologyState {
+  state.cerebralPerfusion = 1.0;
+  state.adrenalineIntensity = 0;
+  state.greyoutFactor = 0;
+  state.blackoutFactor = 0;
+  state.redoutFactor = 0;
+  state.earMuffleFactor = 0;
+  state.glocActive = false;
+  state.glocTimerSec = 0;
+  state.glocRecoveryTimerSec = 0;
+  state.glocSlumpRollSign = 1;
+  state.glocEnteredThisTick = false;
+  state.glocWokeUpThisTick = false;
+  state.limpPitchCmd = 0;
+  state.limpRollCmd = 0;
+  state.limpYawCmd = 0;
+  return state;
+}
+
+/**
+ * Advances the two-stage pilot G-physiology & G-LOC blackout state strictly in place on `state`
+ * (zero heap allocations, full NaN/Infinity guards).
+ */
+export function stepPilotPhysiology(
+  state: PilotPhysiologyState,
+  input: PilotPhysiologyInput
+): PilotPhysiologyState {
+  const dt = Number.isFinite(input.dt) ? clamp(input.dt, 0, 0.1) : 0;
+  const gLoad = Number.isFinite(input.gLoad) ? clamp(input.gLoad, -6, 14) : 1;
+  const bankRad = Number.isFinite(input.bankRad) ? clamp(input.bankRad, -Math.PI, Math.PI) : 0;
+  const aglM = Number.isFinite(input.aglM) ? Math.max(0, input.aglM) : 200;
+
+  // Sanitize state fields against external NaN corruption
+  if (!Number.isFinite(state.cerebralPerfusion)) state.cerebralPerfusion = 1;
+  if (!Number.isFinite(state.adrenalineIntensity)) state.adrenalineIntensity = 0;
+  if (!Number.isFinite(state.greyoutFactor)) state.greyoutFactor = 0;
+  if (!Number.isFinite(state.blackoutFactor)) state.blackoutFactor = 0;
+  if (!Number.isFinite(state.redoutFactor)) state.redoutFactor = 0;
+  if (!Number.isFinite(state.earMuffleFactor)) state.earMuffleFactor = 0;
+  if (!Number.isFinite(state.glocTimerSec)) state.glocTimerSec = 0;
+  if (!Number.isFinite(state.glocRecoveryTimerSec)) state.glocRecoveryTimerSec = 0;
+
+  state.glocEnteredThisTick = false;
+  state.glocWokeUpThisTick = false;
+
+  if (input.decohered) {
+    state.glocActive = false;
+    state.glocTimerSec = 0;
+    state.glocRecoveryTimerSec = 0;
+    state.cerebralPerfusion = clamp(state.cerebralPerfusion + dt * 0.65, 0, 1);
+    state.adrenalineIntensity = Math.max(0, state.adrenalineIntensity - dt * 2.0);
+    state.greyoutFactor = Math.max(0, state.greyoutFactor - dt * 1.5);
+    state.blackoutFactor = Math.max(0, state.blackoutFactor - dt * 1.2);
+    state.redoutFactor = Math.max(0, state.redoutFactor - dt * 1.8);
+    state.earMuffleFactor = Math.max(0, state.earMuffleFactor - dt * 1.5);
+    state.limpPitchCmd = 0;
+    state.limpRollCmd = 0;
+    state.limpYawCmd = 0;
+    return state;
+  }
+
+  // 1. Band 1 — Visceral High-G Adrenaline Sweet Spot (3.2G .. 7.5G+, NO vision dimming!)
+  const rawAdrenaline = clamp((gLoad - HIGH_G_ADRENALINE_START) / 3.8, 0, 1);
+  const adrenAlpha = 1 - Math.exp(-dt * 7.5);
+  state.adrenalineIntensity = clamp(
+    state.adrenalineIntensity + (rawAdrenaline - state.adrenalineIntensity) * adrenAlpha,
+    0,
+    1
+  );
+
+  // 2. Band 2 & Band 3 — Ultra-High-G Stoll–Mosely Cerebral Perfusion & G-LOC Blackout
+  if (state.glocActive) {
+    // Pilot is unconscious: timer counts down; perfusion gradually restores once G relaxes
+    state.glocTimerSec = Math.max(0, state.glocTimerSec - dt);
+    if (gLoad < 5.5) {
+      state.cerebralPerfusion = clamp(state.cerebralPerfusion + dt * 0.24, 0, 0.68);
+    }
+
+    // Blackout ramps swiftly to full 1.0 total darkness while unconscious
+    const blkAlpha = 1 - Math.exp(-dt * 9.5);
+    state.blackoutFactor = clamp(state.blackoutFactor + (1.0 - state.blackoutFactor) * blkAlpha, 0, 1);
+    state.greyoutFactor = clamp(Math.max(state.greyoutFactor, 0.85), 0, 1);
+    state.earMuffleFactor = clamp(state.earMuffleFactor + (1.0 - state.earMuffleFactor) * blkAlpha, 0, 1);
+
+    // Uncontrolled limp-stick slump while unconscious:
+    // Pulls stick strongly aft & asymmetrically banked so craft genuinely bleeds airspeed into an
+    // authentic aerodynamic stall / steep spiral departure — eased safely below 70m AGL so the
+    // pilot always wakes up with an intense, recoverable save!
+    const lowAltSafe = clamp((aglM - 40) / 45, 0, 1);
+    const phaseFrac = clamp(state.glocTimerSec / GLOC_INCAPACITATION_SEC, 0, 1);
+    // First ~1.9s: limp full aft-stick haul bleeds airspeed nose-high straight into stall break;
+    // final ~1.1s: asymmetric wing-drop roll departure!
+    const pullProfile = phaseFrac > 0.36 ? 1.0 : 0.62;
+    const rollProfile = phaseFrac > 0.36 ? 0.26 : 0.66;
+    state.limpPitchCmd = pullProfile * (0.18 + 0.82 * lowAltSafe);
+    state.limpRollCmd = state.glocSlumpRollSign * (rollProfile * (0.35 + 0.65 * lowAltSafe));
+    state.limpYawCmd = state.glocSlumpRollSign * (phaseFrac > 0.36 ? 0.18 : 0.42);
+
+    if (state.glocTimerSec <= 0) {
+      state.glocActive = false;
+      state.glocRecoveryTimerSec = GLOC_WAKE_BLOOM_SEC;
+      state.glocWokeUpThisTick = true;
+      // Restore partial perfusion on wake-up so pilot isn't instantly re-blacked-out on frame 1 of recovery
+      state.cerebralPerfusion = Math.max(state.cerebralPerfusion, 0.58);
+      state.limpPitchCmd = 0;
+      state.limpRollCmd = 0;
+      state.limpYawCmd = 0;
+    }
+  } else {
+    // Conscious pilot: integrate cerebral perfusion reserve
+    if (gLoad > ULTRA_G_DRAIN_THRESHOLD) {
+      const excessG = gLoad - ULTRA_G_DRAIN_THRESHOLD;
+      // Nonlinear Stoll-Mosely curve: 8.5G drains ~0.24/s (~4s), 9.5G drains ~0.65/s (~1.5s), 11G drains ~1.4/s (<0.8s)
+      const drainPerSec = 0.24 * Math.pow(excessG, 1.45);
+      state.cerebralPerfusion = clamp(state.cerebralPerfusion - drainPerSec * dt, 0, 1);
+    } else if (gLoad < 5.6) {
+      // Rapid arterial re-perfusion once pilot unloads below 5.6G
+      const unloadBonus = clamp((5.6 - Math.max(0, gLoad)) / 4.6, 0.2, 1.0);
+      const recoverPerSec = 0.36 + unloadBonus * 0.42;
+      state.cerebralPerfusion = clamp(state.cerebralPerfusion + recoverPerSec * dt, 0, 1);
+    }
+
+    // Trigger G-LOC blackout when perfusion hits 0.0!
+    if (state.cerebralPerfusion <= 0.001) {
+      const lowAltSafe = clamp((aglM - 40) / 45, 0, 1);
+      state.cerebralPerfusion = 0;
+      state.glocActive = true;
+      state.glocTimerSec = GLOC_INCAPACITATION_SEC;
+      state.glocRecoveryTimerSec = 0;
+      state.glocSlumpRollSign = bankRad >= 0 ? 1 : -1;
+      state.glocEnteredThisTick = true;
+      state.limpPitchCmd = 1.0 * (0.18 + 0.82 * lowAltSafe);
+      state.limpRollCmd = state.glocSlumpRollSign * (0.62 * (0.35 + 0.65 * lowAltSafe));
+      state.limpYawCmd = state.glocSlumpRollSign * 0.38;
+      state.blackoutFactor = Math.max(state.blackoutFactor, 0.55);
+      state.greyoutFactor = 1.0;
+      state.earMuffleFactor = Math.max(state.earMuffleFactor, 0.72);
+    } else {
+      // Conscious ALOC wake-up bloom decay
+      if (state.glocRecoveryTimerSec > 0) {
+        state.glocRecoveryTimerSec = Math.max(0, state.glocRecoveryTimerSec - dt);
+      }
+
+      // Greyout ONLY engages once perfusion drops below 0.62 (STRICTLY 0 in the 3.2G..7.5G adrenaline zone!)
+      const targetGrey =
+        state.cerebralPerfusion < 0.62
+          ? clamp((0.62 - state.cerebralPerfusion) / 0.54, 0, 1)
+          : 0;
+      const greyAlpha = 1 - Math.exp(-dt * (targetGrey > state.greyoutFactor ? 7.0 : 4.2));
+      state.greyoutFactor = clamp(state.greyoutFactor + (targetGrey - state.greyoutFactor) * greyAlpha, 0, 1);
+
+      // Blackout blooms smoothly back to 0 during wake-up recovery (or stays 0 when healthy)
+      const targetBlackout =
+        state.glocRecoveryTimerSec > 0
+          ? clamp(Math.pow(state.glocRecoveryTimerSec / GLOC_WAKE_BLOOM_SEC, 1.35), 0, 0.92)
+          : state.cerebralPerfusion < 0.14
+            ? clamp((0.14 - state.cerebralPerfusion) / 0.14, 0, 0.45)
+            : 0;
+      const blkAlpha = 1 - Math.exp(-dt * 5.2);
+      state.blackoutFactor = clamp(
+        state.blackoutFactor + (targetBlackout - state.blackoutFactor) * blkAlpha,
+        0,
+        1
+      );
+
+      // Ear muffling follows greyout & blackout recovery
+      const targetMuffle = clamp(Math.max(state.greyoutFactor * 0.78, state.blackoutFactor), 0, 1);
+      const mufAlpha = 1 - Math.exp(-dt * 6.0);
+      state.earMuffleFactor = clamp(
+        state.earMuffleFactor + (targetMuffle - state.earMuffleFactor) * mufAlpha,
+        0,
+        1
+      );
+
+      state.limpPitchCmd = 0;
+      state.limpRollCmd = 0;
+      state.limpYawCmd = 0;
+    }
+  }
+
+  // 3. Harsh Negative-G Venous Redout (< -2.6G)
+  if (gLoad < NEG_G_REDOUT_THRESHOLD) {
+    const negExcess = NEG_G_REDOUT_THRESHOLD - gLoad;
+    state.redoutFactor = clamp(state.redoutFactor + (0.28 + negExcess * 0.45) * dt, 0, 1);
+  } else {
+    state.redoutFactor = Math.max(0, state.redoutFactor - dt * 0.95);
+  }
+
+  return state;
+}

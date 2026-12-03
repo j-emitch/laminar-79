@@ -80,6 +80,26 @@ export interface GravitySample {
   dominantBodyShellRadius?: number; // Periapsis slingshot shell outer radius (m)
   dominantBodyPullAccel?: number; // Local gravitational pull magnitude from dominant planetoid (m/s^2)
   dominantBodyPotentialDepth?: number; // Local effective gravitational potential depth ΔΦ = g_well * r (m^2/s^2)
+  // --- Item C: Expanded Gravity-Well, Tidal Saddle & Oberth Window Telemetry ---
+  dominantBodyCircularSpeed?: number; // Local circular orbital speed sqrt(g_well * r) (m/s)
+  oberthWindowFactor?: number; // 0..1 live Oberth periapsis burn readiness (peaks near inner periapsis shell)
+  tidalSaddleFactor?: number; // 0..1 micro-G / zero-G tidal cancellation pocket (planet vs overhead/binary moons)
+  binaryTidalStrength?: number; // 0..1 multi-body competing gravitational gradient intensity (>= 2 active wells)
+  activeWellCount?: number; // Number of orbiting bodies exerting > 0.35 m/s^2 local pull
+}
+
+export interface TidalSaddleProbe {
+  found: boolean;
+  x: number;
+  y: number;
+  z: number;
+  factor: number; // 0..1 true GravityField tidalSaddleFactor at (x, y, z)
+  localG: number; // Composite local g at (x, y, z)
+  binaryStrength: number; // 0..1 competing binary gradient at (x, y, z)
+}
+
+export function createTidalSaddleProbe(): TidalSaddleProbe {
+  return { found: false, x: 0, y: 0, z: 0, factor: 0, localG: 1, binaryStrength: 0 };
 }
 
 /**
@@ -205,7 +225,11 @@ export class GravityField {
     let dominantBodyShellRadius = 0;
     let dominantBodyPullAccel = 0;
     let dominantBodyPotentialDepth = 0;
+    let dominantBodyCircularSpeed = 0;
+    let oberthWindowFactor = 0;
     let maxBodyPull = -1;
+    let secondBodyPull = 0;
+    let activeWellCount = 0;
     let inPeriapsisSlingshotZone = false;
 
     for (const body of this.bodies) {
@@ -247,8 +271,14 @@ export class GravityField {
       }
 
       const clearance = r - body.radius;
+      if (pullMag > 0.35) {
+        activeWellCount += 1;
+      }
 
       if (pullMag > maxBodyPull || (pullMag === maxBodyPull && clearance < dominantBodyDist)) {
+        if (maxBodyPull > secondBodyPull) {
+          secondBodyPull = maxBodyPull;
+        }
         maxBodyPull = pullMag;
         dominantBodyId = body.id;
         dominantBodyName = body.name;
@@ -262,10 +292,19 @@ export class GravityField {
         dominantBodyPullAccel = pullMag;
         // Effective local potential depth ΔΦ = |Φ(r)| = g_well(r) * r_eff (m^2/s^2)
         dominantBodyPotentialDepth = pullMag * Math.max(body.radius, r);
+        dominantBodyCircularSpeed = Math.sqrt(Math.max(0, pullMag * Math.max(body.radius, r)));
+      } else if (pullMag > secondBodyPull) {
+        secondBodyPull = pullMag;
       }
 
       if (r > body.radius * 0.92 && r <= body.periapsisShellRadius) {
         inPeriapsisSlingshotZone = true;
+        const span = Math.max(15, body.periapsisShellRadius - body.radius);
+        // Smooth C0-continuous ramp from 0.0 at outer periapsisShellRadius to 1.0 near surface skim
+        const depth = clamp(1 - Math.max(0, clearance) / span, 0, 1);
+        if (depth > oberthWindowFactor) {
+          oberthWindowFactor = depth;
+        }
       }
     }
 
@@ -284,6 +323,19 @@ export class GravityField {
         ? clamp(1 - Math.exp(-maxBodyPull / (STANDARD_GRAVITY * 1.1)), 0, 1)
         : 0;
 
+    // Binary tidal gradient strength (peaks when >= 2 orbiting bodies exert substantial competing pulls)
+    const binaryTidalStrength =
+      secondBodyPull > 0.35
+        ? clamp((secondBodyPull / Math.max(1.5, gPlanet * 0.65)) * 1.15, 0, 1)
+        : 0;
+
+    // Micro-G / Zero-G Tidal Saddle detection:
+    // Triggers when orbiting moon(s) substantially cancel planetary downward gravity so net |a_grav|
+    // drops well below surface gravity (enabling weightless acrobatic micro-G maneuvers!)
+    const surfaceGRef = Math.max(2.0, gPlanet);
+    const cancelRatio = maxBodyPull > 0.35 ? clamp(1 - magnitude / surfaceGRef, 0, 1) : 0;
+    const tidalSaddleFactor = clamp((cancelRatio - 0.32) / 0.52, 0, 1);
+
     return {
       accel: vec3(ax, ay, az),
       magnitude,
@@ -300,6 +352,312 @@ export class GravityField {
       dominantBodyShellRadius,
       dominantBodyPullAccel,
       dominantBodyPotentialDepth,
+      dominantBodyCircularSpeed,
+      oberthWindowFactor,
+      tidalSaddleFactor,
+      binaryTidalStrength,
+      activeWellCount,
     };
+  }
+
+  /**
+   * Zero-GC scalar locator for the strongest physically verified micro-G Tidal Saddle pocket
+   * beneath orbiting moons (or their binary midpoint). Mutates `out` in place and returns `out`.
+   * Sets `out.found = true` strictly when true `tidalSaddleFactor > 0.25` at `(out.x, out.y, out.z)`.
+   * When `terrain` is provided, enforces >= 56m AGL clearance so 3D saddle markers never clip terrain.
+   * When `preferX/Y/Z` are provided, breaks strong-saddle ties by proximity to the pilot so the
+   * nearest moon's L1 pocket tracks smoothly with zero cross-moon aliasing.
+   */
+  public findTidalSaddle(
+    out: TidalSaddleProbe,
+    minAltitudeY = 95,
+    terrain?: { heightAt(x: number, z: number): number },
+    preferX?: number,
+    preferY?: number,
+    preferZ?: number
+  ): TidalSaddleProbe {
+    const prevFound = out.found;
+    const prevX = out.x;
+    const prevY = out.y;
+    const prevZ = out.z;
+    out.found = false;
+    out.factor = 0;
+    out.localG = Number.POSITIVE_INFINITY;
+    out.binaryStrength = 0;
+    const n = this.bodies.length;
+    const surfG = Math.max(0, this.system.surfaceGravity);
+    if (n === 0) {
+      out.localG = surfG / STANDARD_GRAVITY;
+      return out;
+    }
+
+    const minY = Number.isFinite(minAltitudeY) ? Math.max(30, minAltitudeY) : 95;
+    const R = Math.max(1000, this.system.planetRadiusMeters);
+    const maxTotalMag = STANDARD_GRAVITY * 3.12;
+    const hasPrefer =
+      preferX !== undefined &&
+      preferZ !== undefined &&
+      Number.isFinite(preferX) &&
+      Number.isFinite(preferZ);
+    const prefX = hasPrefer ? preferX : 0;
+    const prefY = hasPrefer && preferY !== undefined && Number.isFinite(preferY) ? preferY : 240;
+    const prefZ = hasPrefer ? preferZ : 0;
+
+    // 1. Scan beneath binary midpoint when >= 2 moons exist
+    if (n >= 2) {
+      const b0 = this.bodies[0];
+      const b1 = this.bodies[1];
+      const mx = (b0.pos.x + b1.pos.x) * 0.5;
+      const my = (b0.pos.y + b1.pos.y) * 0.5;
+      const mz = (b0.pos.z + b1.pos.z) * 0.5;
+      const floorY = terrain ? Math.max(minY, terrain.heightAt(mx, mz) + 56) : minY;
+      const topY = my - 40;
+      if (topY > floorY) {
+        this.scanTidalSaddleColumn(
+          out,
+          mx,
+          mz,
+          floorY,
+          topY,
+          floorY,
+          R,
+          surfG,
+          maxTotalMag,
+          hasPrefer,
+          prefX,
+          prefY,
+          prefZ,
+          prevFound,
+          prevX,
+          prevY,
+          prevZ
+        );
+      }
+    }
+
+    // 2. Scan directly beneath each individual moon for crisp single-moon L1 micro-G pockets
+    for (let i = 0; i < n; i++) {
+      const b = this.bodies[i];
+      const floorY = terrain ? Math.max(minY, terrain.heightAt(b.pos.x, b.pos.z) + 56) : minY;
+      const topY = b.pos.y - b.radius - 28;
+      const botY = Math.max(floorY, b.pos.y - b.periapsisShellRadius * 1.65);
+      if (topY <= botY) continue;
+      this.scanTidalSaddleColumn(
+        out,
+        b.pos.x,
+        b.pos.z,
+        botY,
+        topY,
+        floorY,
+        R,
+        surfG,
+        maxTotalMag,
+        hasPrefer,
+        prefX,
+        prefY,
+        prefZ,
+        prevFound,
+        prevX,
+        prevY,
+        prevZ
+      );
+    }
+
+    if (!out.found) {
+      out.localG = surfG / STANDARD_GRAVITY;
+    }
+    return out;
+  }
+
+  // Zero-GC scratch fields for per-column 2-pass L1 root refinement
+  private _colFound = false;
+  private _colY = 0;
+  private _colFactor = 0;
+  private _colLocalG = Number.POSITIVE_INFINITY;
+  private _colBinary = 0;
+
+  /**
+   * Zero-GC 2-pass vertical column scanner: locks consistently onto the outer/lower flyable
+   * L1 micro-G root (preventing upper/lower Plummer root oscillation) and refines it to < 1.5m.
+   */
+  private scanTidalSaddleColumn(
+    out: TidalSaddleProbe,
+    px: number,
+    pz: number,
+    botY: number,
+    topY: number,
+    minClearY: number,
+    R: number,
+    surfG: number,
+    maxTotalMag: number,
+    hasPrefer: boolean,
+    prefX: number,
+    prefY: number,
+    prefZ: number,
+    prevFound: boolean,
+    prevX: number,
+    prevY: number,
+    prevZ: number
+  ): void {
+    this._colFound = false;
+    this._colFactor = 0;
+    this._colLocalG = Number.POSITIVE_INFINITY;
+    this._colBinary = 0;
+
+    const coarseSteps = 16;
+    const coarseDz = (topY - botY) / coarseSteps;
+    let enteredLowG = false;
+    let prevLocalG = Number.POSITIVE_INFINITY;
+
+    // Pass 1: Scan upward from botY to find the first (lowest/outer) L1 micro-G minimum
+    for (let step = 0; step <= coarseSteps; step++) {
+      const py = botY + coarseDz * step;
+      const localG = this.evalTidalSaddleScalar(px, py, pz, minClearY, R, surfG, maxTotalMag);
+      if (!Number.isFinite(localG)) continue;
+      // Stop once we pass the first strong micro-G minimum and start climbing back up toward the upper Plummer root
+      if (enteredLowG && localG > prevLocalG + 0.04) {
+        break;
+      }
+      if (this._colFound && this._colFactor >= 0.75) {
+        enteredLowG = true;
+      }
+      prevLocalG = localG;
+    }
+
+    if (!this._colFound) return;
+
+    // Pass 2: Fine 8-step bracket refinement around the coarse minimum (< 1.5m vertical resolution)
+    const refineLo = Math.max(botY, this._colY - coarseDz);
+    const refineHi = Math.min(topY, this._colY + coarseDz);
+    if (refineHi > refineLo + 0.1) {
+      const fineDz = (refineHi - refineLo) / 8;
+      for (let step = 0; step <= 8; step++) {
+        this.evalTidalSaddleScalar(px, refineLo + fineDz * step, pz, minClearY, R, surfG, maxTotalMag);
+      }
+    }
+
+    // Compare this column's refined root against the global best `out` with spatial hysteresis
+    let isBetter = !out.found;
+    if (!isBetter) {
+      if (hasPrefer) {
+        const bothStrong = this._colFactor >= 0.85 && out.factor >= 0.85;
+        const closeFactor = Math.abs(this._colFactor - out.factor) <= 0.08;
+        if (bothStrong || closeFactor) {
+          let candDistSq =
+            (px - prefX) * (px - prefX) +
+            (this._colY - prefY) * (this._colY - prefY) +
+            (pz - prefZ) * (pz - prefZ);
+          let curDistSq =
+            (out.x - prefX) * (out.x - prefX) +
+            (out.y - prefY) * (out.y - prefY) +
+            (out.z - prefZ) * (out.z - prefZ);
+          if (prevFound) {
+            const candPrevSq =
+              (px - prevX) * (px - prevX) +
+              (this._colY - prevY) * (this._colY - prevY) +
+              (pz - prevZ) * (pz - prevZ);
+            const curPrevSq =
+              (out.x - prevX) * (out.x - prevX) +
+              (out.y - prevY) * (out.y - prevY) +
+              (out.z - prevZ) * (out.z - prevZ);
+            // Sticky hysteresis (~28% distance advantage) prevents equal-distance chatter between moons
+            if (candPrevSq < 85 * 85) candDistSq *= 0.52;
+            if (curPrevSq < 85 * 85) curDistSq *= 0.52;
+          }
+          isBetter = candDistSq < curDistSq;
+        } else {
+          isBetter = this._colFactor > out.factor;
+        }
+      } else {
+        isBetter =
+          this._colFactor > out.factor + 1e-4 ||
+          (Math.abs(this._colFactor - out.factor) <= 1e-4 && this._colLocalG < out.localG);
+      }
+    }
+
+    if (isBetter) {
+      out.found = true;
+      out.x = px;
+      out.y = this._colY;
+      out.z = pz;
+      out.factor = this._colFactor;
+      out.localG = this._colLocalG;
+      out.binaryStrength = this._colBinary;
+    }
+  }
+
+  /** Zero-GC helper evaluating one candidate coordinate into column scratch fields; returns localG or NaN. */
+  private evalTidalSaddleScalar(
+    px: number,
+    py: number,
+    pz: number,
+    minClearY: number,
+    R: number,
+    surfG: number,
+    maxTotalMag: number
+  ): number {
+    if (py < minClearY) return Number.NaN;
+    const n = this.bodies.length;
+    const h = Math.max(0, py);
+    const altRatio = R / (R + h);
+    const gPlanet = surfG * altRatio * altRatio;
+    let ax = 0;
+    let ay = -gPlanet;
+    let az = 0;
+    let maxPull = 0;
+    let secondPull = 0;
+
+    for (let i = 0; i < n; i++) {
+      const body = this.bodies[i];
+      const dx = body.pos.x - px;
+      const dy = body.pos.y - py;
+      const dz = body.pos.z - pz;
+      const r2 = dx * dx + dy * dy + dz * dz;
+      const r = Math.sqrt(r2);
+      // Reject points inside or grazing a moon's surface clearance
+      if (r < body.radius + 26) return Number.NaN;
+      const eps = Math.max(1, body.softeningRadius, body.radius * 1.15);
+      const softDistSq = r2 + eps * eps;
+      const softDist = Math.sqrt(softDistSq);
+      const rawPull = (r * Math.max(0, body.mu)) / (softDistSq * softDist);
+      const shellR = Math.max(body.radius * 1.5, body.periapsisShellRadius);
+      const hillEnv = 1 - smoothstep(shellR * 1.55, shellR * 2.45, r);
+      const isSing =
+        body.id === 'chronos_79' || (body.appearance === 'singularity_gold' && body.id !== 'kepler_b');
+      const maxBodyAccel = isSing ? 19.8 : 10.8;
+      const pullMag = maxBodyAccel * Math.tanh(rawPull / maxBodyAccel) * hillEnv;
+      if (r > 1e-6 && pullMag > 0) {
+        const s = pullMag / r;
+        ax += dx * s;
+        ay += dy * s;
+        az += dz * s;
+      }
+      if (pullMag > maxPull) {
+        secondPull = maxPull;
+        maxPull = pullMag;
+      } else if (pullMag > secondPull) {
+        secondPull = pullMag;
+      }
+    }
+
+    const mag = Math.min(maxTotalMag, Math.hypot(ax, ay, az));
+    const localG = mag / STANDARD_GRAVITY;
+    const cancelRatio = maxPull > 0.35 ? clamp(1 - mag / Math.max(2.0, gPlanet), 0, 1) : 0;
+    const factor = clamp((cancelRatio - 0.32) / 0.52, 0, 1);
+    if (factor > 0.25) {
+      const colBetter =
+        !this._colFound ||
+        factor > this._colFactor + 1e-4 ||
+        (Math.abs(factor - this._colFactor) <= 1e-4 && localG < this._colLocalG);
+      if (colBetter) {
+        this._colFound = true;
+        this._colY = py;
+        this._colFactor = factor;
+        this._colLocalG = localG;
+        this._colBinary =
+          secondPull > 0.35 ? clamp((secondPull / Math.max(1.5, gPlanet * 0.65)) * 1.15, 0, 1) : 0;
+      }
+    }
+    return localG;
   }
 }

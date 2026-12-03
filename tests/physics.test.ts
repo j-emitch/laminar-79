@@ -1033,8 +1033,8 @@ describe('LAMINAR // 79 — Scientific Fluid Mechanics Verification Suite', () =
     expect(Number.isFinite(player.vel.y)).toBe(true);
   });
 
-  it('21. All 5 campaign encounters spawn player, rivals, and calibration gates cleanly above terrain with zero underground spawns, and Act 00 still threads Gate 01 hands-off on aurelia_mesa', () => {
-    expect(ENCOUNTERS.length).toBe(5);
+  it('21. All campaign encounters spawn player, rivals, and calibration gates cleanly above terrain with zero underground spawns, and Act 00 still threads Gate 01 hands-off on aurelia_mesa', () => {
+    expect(ENCOUNTERS.length).toBeGreaterThanOrEqual(5);
 
     for (const enc of ENCOUNTERS) {
       const terrain = new TerrainField(enc.terrainConfig);

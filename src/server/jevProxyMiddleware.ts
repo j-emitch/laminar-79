@@ -29,28 +29,88 @@ interface SessionStats {
 // TypeSafe Jev pricing: ~$0.042 per 1M input tokens, $0.00 output tokens
 const COST_PER_INPUT_TOKEN = 0.042 / 1_000_000;
 
+function isLocalHostHeader(host: string | undefined): boolean {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  return (
+    h === 'localhost' ||
+    h.startsWith('localhost:') ||
+    h === '127.0.0.1' ||
+    h.startsWith('127.0.0.1:') ||
+    h === '[::1]' ||
+    h.startsWith('[::1]:')
+  );
+}
+
+function isAllowedLocalOrigin(origin: string | undefined): boolean {
+  if (!origin) return true; // Same-origin/non-browser local requests omit Origin
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    return (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]' ||
+      parsed.hostname === '::1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeApiUrl(raw: string): string {
+  const fallback = 'https://api.typesafe.ai/v1/systemone';
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:') return u.toString();
+    if (
+      u.protocol === 'http:' &&
+      (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1')
+    ) {
+      return u.toString();
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     req.on('data', (chunk: Buffer) => {
+      if (settled) return;
       size += chunk.length;
       if (size > 256 * 1024) {
-        reject(new Error('Payload too large'));
+        fail(new Error('Payload too large'));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (settled) return;
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
-        resolve(raw ? JSON.parse(raw) : {});
+        const parsed: unknown = raw ? JSON.parse(raw) : {};
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          fail(new Error('Expected JSON object body'));
+          return;
+        }
+        settled = true;
+        resolve(parsed as Record<string, unknown>);
       } catch (err) {
-        reject(err);
+        fail(err instanceof Error ? err : new Error('Invalid JSON'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => fail(err));
   });
 }
 
@@ -85,12 +145,20 @@ function appendDistillationLog(logDir: string, entry: Record<string, unknown>): 
 export function createJevProxyPlugin(mode: string): Plugin {
   const env = loadEnv(mode, process.cwd(), '');
 
+  const rawBudget = Number(env.JEV_SESSION_TOKEN_BUDGET || 250_000);
+  const rawTimeout = Number(env.JEV_TIMEOUT_MS || 650);
   const config: JevProxyConfig = {
     apiKey: env.TYPESAFE_API_KEY || process.env.TYPESAFE_API_KEY || '',
-    apiUrl: env.JEV_API_URL || process.env.JEV_API_URL || 'https://api.typesafe.ai/v1/systemone',
+    apiUrl: sanitizeApiUrl(
+      env.JEV_API_URL || process.env.JEV_API_URL || 'https://api.typesafe.ai/v1/systemone'
+    ),
     model: env.JEV_MODEL || process.env.JEV_MODEL || 'jev-latest',
-    sessionTokenBudget: Number(env.JEV_SESSION_TOKEN_BUDGET || 250_000),
-    timeoutMs: Number(env.JEV_TIMEOUT_MS || 650),
+    sessionTokenBudget: Number.isFinite(rawBudget)
+      ? Math.max(0, Math.min(10_000_000, Math.floor(rawBudget)))
+      : 250_000,
+    timeoutMs: Number.isFinite(rawTimeout)
+      ? Math.max(100, Math.min(15_000, Math.floor(rawTimeout)))
+      : 650,
     logDir: path.resolve(process.cwd(), '.jev-logs'),
   };
 
@@ -112,6 +180,13 @@ export function createJevProxyPlugin(mode: string): Plugin {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         if (!req.url) return next();
+
+        if (req.url === '/api/jev-status' || req.url === '/api/jev-brain' || req.url === '/api/jev-weather') {
+          if (!isLocalHostHeader(req.headers.host) || !isAllowedLocalOrigin(req.headers.origin)) {
+            sendJson(res, 403, { ok: false, error: 'Forbidden cross-origin or non-local host request' });
+            return;
+          }
+        }
 
         if (req.url === '/api/jev-status' && req.method === 'GET') {
           sendJson(res, 200, {

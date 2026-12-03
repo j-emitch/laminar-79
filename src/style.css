@@ -504,12 +504,12 @@ body {
 .hud-left-tape,
 .hud-right-tape {
   position: absolute;
-  top: 41%;
+  top: 45%;
   transform: translateY(-50%);
-  width: 92px;
+  width: 108px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
@@ -897,6 +897,399 @@ body {
   text-align: center;
   overflow: visible;
   text-overflow: clip;
+}
+
+/* ==================== ITEM D: UPGRADED OPTICAL FLIGHT RAILS, DOMINANT DIRECTIVES & PILOT INSIGHTS ==================== */
+.tape-mach-chip {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(154, 255, 236, 0.76);
+  text-shadow: var(--hmd-shadow-cyan);
+  margin-top: -2px;
+}
+
+.hud-bar-track {
+  position: relative;
+  width: 78px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(66, 255, 210, 0.18);
+  border: 0.75px solid rgba(66, 255, 210, 0.34);
+  overflow: visible;
+  margin: 1px 0 3px;
+}
+
+.hud-bar-fill {
+  height: 100%;
+  width: 55%;
+  border-radius: 1.5px;
+  background: var(--hmd-phosphor);
+  box-shadow: 0 0 6px rgba(66, 255, 210, 0.7);
+  transition: width 0.06s linear, background 0.12s ease;
+}
+
+.hud-bar-fill.thr-spool.max-power {
+  background: var(--hmd-amber);
+  box-shadow: 0 0 8px rgba(255, 202, 88, 0.85);
+}
+
+.hud-thr-lever-tick {
+  position: absolute;
+  top: -3px;
+  left: 55%;
+  width: 2.5px;
+  height: 10px;
+  margin-left: -1.25px;
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.95);
+  transition: left 0.04s linear;
+}
+
+.boost-row {
+  margin-top: 1px;
+}
+
+.tape-boost-chip {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  font-variant-numeric: tabular-nums;
+  color: var(--hmd-cyan);
+  text-shadow: var(--hmd-shadow-cyan);
+}
+
+.tape-boost-chip.warn-amber {
+  color: var(--hmd-amber);
+  text-shadow: var(--hmd-shadow-amber);
+}
+
+.tape-boost-chip.warn-crimson {
+  color: var(--hmd-crimson);
+  text-shadow: var(--hmd-shadow-crimson);
+  animation: hmd-warn-blink 0.55s infinite ease-in-out;
+}
+
+.hud-bar-fill.boost-fill {
+  width: 100%;
+  background: #00f5ff;
+  box-shadow: 0 0 7px rgba(0, 245, 255, 0.78);
+}
+
+.hud-bar-fill.boost-fill.burning,
+.hud-bar-fill.boost-fill.whip-ready,
+.hud-bar-fill.boost-fill.harvesting {
+  background: var(--hmd-amber);
+  box-shadow: 0 0 9px rgba(255, 209, 102, 0.92);
+}
+
+.hud-bar-fill.boost-fill.overheat {
+  background: var(--hmd-crimson);
+  box-shadow: 0 0 8px rgba(255, 62, 130, 0.85);
+}
+
+.tape-grav-chip.saddle-glow {
+  color: #d7a6ff;
+  text-shadow: 0 0 6px rgba(199, 125, 255, 0.88), 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.tape-gzone-chip {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  text-shadow: var(--hmd-shadow-cyan);
+}
+
+.tape-gzone-chip.zone-gold {
+  color: var(--hmd-amber);
+  text-shadow: var(--hmd-shadow-amber);
+}
+
+.tape-gzone-chip.zone-crimson {
+  color: var(--hmd-crimson);
+  text-shadow: var(--hmd-shadow-crimson);
+  animation: hmd-warn-blink 0.4s infinite ease-in-out;
+}
+
+.hud-bar-fill.perf-fill {
+  width: 100%;
+  background: #42ffd2;
+  box-shadow: 0 0 6px rgba(66, 255, 210, 0.72);
+}
+
+.hud-bar-fill.perf-fill.perf-rush {
+  background: var(--hmd-amber);
+  box-shadow: 0 0 8px rgba(255, 209, 102, 0.85);
+}
+
+.hud-bar-fill.perf-fill.perf-amber {
+  background: #ff9f43;
+  box-shadow: 0 0 8px rgba(255, 159, 67, 0.88);
+}
+
+.hud-bar-fill.perf-fill.perf-crimson {
+  background: var(--hmd-crimson);
+  box-shadow: 0 0 10px rgba(255, 62, 130, 0.92);
+}
+
+.tape-chain-chip {
+  margin-top: 2px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+}
+
+.tape-chain-chip[hidden] {
+  display: none;
+}
+
+.tape-chain-chip.chain-cyan {
+  color: var(--hmd-cyan);
+  text-shadow: var(--hmd-shadow-cyan);
+}
+
+.tape-chain-chip.chain-gold {
+  color: var(--hmd-amber);
+  text-shadow: var(--hmd-shadow-amber);
+}
+
+/* --- Tier 1: Dominant Directive & Arrival Banner (HERO Focal Sweep -> Sleek DOCKED Objective Strip) --- */
+.hud-directive-banner {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.24s ease, top 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s ease;
+  z-index: 9;
+  --dir-accent: #42ffd2;
+  --dir-glow: rgba(66, 255, 210, 0.52);
+}
+
+.hud-directive-banner.tone-gold {
+  --dir-accent: #ffd166;
+  --dir-glow: rgba(255, 209, 102, 0.58);
+}
+
+.hud-directive-banner.tone-violet {
+  --dir-accent: #c77dff;
+  --dir-glow: rgba(199, 125, 255, 0.58);
+}
+
+.hud-directive-banner.tone-crimson {
+  --dir-accent: #ff5ca8;
+  --dir-glow: rgba(255, 62, 130, 0.65);
+}
+
+.hud-directive-banner.visible {
+  opacity: 1;
+}
+
+.hud-directive-banner.stage-idle {
+  opacity: 0;
+}
+
+.hud-directive-banner.stage-hero {
+  top: max(154px, 20.6%);
+  width: min(540px, 54vw);
+}
+
+.hud-directive-banner.stage-docked {
+  top: max(14px, 1.8%);
+  width: auto;
+  max-width: min(400px, 42vw);
+}
+
+.directive-hero-shell {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  padding: 12px 20px 10px;
+  background: linear-gradient(180deg, rgba(4, 12, 22, 0.78) 0%, rgba(4, 10, 18, 0.64) 100%);
+  border-top: 1.5px solid var(--dir-accent);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 3px solid var(--dir-accent);
+  border-right: 3px solid var(--dir-accent);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 18px var(--dir-glow);
+  backdrop-filter: blur(5px);
+}
+
+.hud-directive-banner.stage-hero .directive-hero-shell {
+  display: flex;
+}
+
+.directive-category {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  color: var(--dir-accent);
+  text-shadow: 0 0 8px var(--dir-glow);
+}
+
+.directive-headline {
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+  color: #f4fffb;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95), 0 0 10px var(--dir-glow);
+}
+
+.directive-body {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.38;
+  letter-spacing: 0.02em;
+  color: rgba(226, 248, 255, 0.94);
+  text-wrap: balance;
+  max-width: 500px;
+}
+
+.directive-keys {
+  margin-top: 2px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.13em;
+  color: var(--dir-accent);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+}
+
+.directive-progress-track {
+  width: 100%;
+  height: 2px;
+  margin-top: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.directive-progress-bar {
+  width: 100%;
+  height: 100%;
+  background: var(--dir-accent);
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+
+.directive-dock-shell {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 2px 10px;
+  background: rgba(4, 10, 18, 0.36);
+  border-left: 2px solid var(--dir-accent);
+  border-right: 2px solid var(--dir-accent);
+}
+
+.hud-directive-banner.stage-docked .directive-dock-shell {
+  display: inline-flex;
+}
+
+.directive-dock-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dir-accent);
+  box-shadow: 0 0 6px var(--dir-glow);
+}
+
+.directive-dock-text {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  color: rgba(235, 252, 255, 0.92);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
+}
+
+/* --- Tier 2: Contextual Pilot-Skill & World-Physics Coaching Insight Rail (Top-Right Open Aperture) --- */
+.hud-pilot-insight {
+  position: absolute;
+  top: max(106px, 13.5%);
+  right: max(92px, 8.6%);
+  width: min(286px, 24vw);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 11px 7px;
+  background: linear-gradient(90deg, rgba(4, 12, 22, 0.72) 0%, rgba(4, 10, 18, 0.56) 100%);
+  border-right: 2.5px solid var(--ins-accent, #42ffd2);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(12px);
+  transition: opacity 0.24s ease, transform 0.24s ease;
+  z-index: 8;
+  --ins-accent: #42ffd2;
+}
+
+.hud-pilot-insight.tone-gold {
+  --ins-accent: #ffd166;
+}
+
+.hud-pilot-insight.tone-violet {
+  --ins-accent: #c77dff;
+}
+
+.hud-pilot-insight.tone-crimson {
+  --ins-accent: #ff5ca8;
+}
+
+.hud-pilot-insight.visible {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.insight-cat {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: var(--ins-accent);
+}
+
+.insight-headline {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.09em;
+  color: #f4fffb;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+}
+
+.insight-body {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.32;
+  color: rgba(218, 244, 255, 0.9);
+}
+
+.insight-keys {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--ins-accent);
+}
+
+.insight-progress-track {
+  width: 100%;
+  height: 1.5px;
+  margin-top: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.insight-progress-bar {
+  width: 100%;
+  height: 100%;
+  background: var(--ins-accent);
+  transform-origin: left center;
+  transform: scaleX(1);
 }
 
 /* ==================== 1979 LAMINATED SPIRAL-BOUND PILOT KNEEBOARD (F1 / ?) ==================== */
