@@ -96,7 +96,7 @@ describe('stock Sol-Drifter · real fixed-step inputs', () => {
 });
 
 // The shared baseline has only surface skips. Drive the Depths contract in tests until integration.
-function passage(depth = 8, clearance = 12, x = 42, run = 100) {
+function passage(depth = 8, clearance = 12, x = 42, run = 100, shallowAfter = Infinity) {
   const { sim, f, p, judge } = sortie('twin_mirrors');
   f.chart = readFlightChart({ qualifications: ['ridge'] });
   const s = sim.step({});
@@ -110,12 +110,13 @@ function passage(depth = 8, clearance = 12, x = 42, run = 100) {
   p.controls.pitch = -0.5;
   tick();
   f.medium = 'entering';
-  tick();
+  tick({ recentWaterSplash: true, hitBurstPos: { ...p.pos } });
   f.medium = 'submerged';
   f.depthM = depth;
   f.bottomClearanceM = clearance;
   p.controls.pitch = 0;
   for (let i = 0; i < 180; i++) {
+    if (i >= shallowAfter) f.depthM = 0.5;
     p.pos.z -= run / 180;
     tick();
   }
@@ -157,6 +158,12 @@ describe('deep channel · Depths telemetry fixture', () => {
       for (let i = 0; i < 200; i++) tick();
       expect(supportRating(f.chart)).toBe(9);
     });
+
+  it('does not combine a short deep run and a longer surface skim', () => {
+    const { f, tick } = passage(8, 12, 0, 80, 93);
+    for (let i = 0; i < 200; i++) tick();
+    expect(supportRating(f.chart)).toBe(9);
+  });
 
   it.each(['recentTerrainScrape', 'recentGlocEnter', 'recentWaterSplash', 'playerGlocActive'] as const)(
     'invalidates the whole pending exit on %s', event => {
@@ -229,7 +236,7 @@ describe('practice approaches', () => {
     expect(retryApproach(sim, judge)).toBe(true);
     expect(p.pos.z).toBeGreaterThanOrEqual(400);
     expect(p.vel.z).toBeLessThan(0);
-    expect(p.aero.agl).toBeCloseTo(18);
+    expect(p.aero.agl).toBeCloseTo(4.5);
   });
 
   it('teaches one bank, respects pitch inversion and reports zero, next and complete', () => {

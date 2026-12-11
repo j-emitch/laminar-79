@@ -19,17 +19,21 @@ type Attempt =
   | { stage: 'climb'; altitude: number }
   | { stage: 'dive' }
   | { stage: 'channel'; x: number; z: number; deep: number }
-  | { stage: 'surface' }
+  | { stage: 'vent' }
+  | { stage: 'surface'; breached: boolean }
   | { stage: 'hop'; first: string; aimed: boolean }
   | { stage: 'recover'; stable: number; vx: number; vz: number };
 
 const HOLD_SECONDS = 0.9;
 
-function lostControl(p: AircraftState, s: SimSignals): boolean {
+function lostControl(p: AircraftState, s: SimSignals, f: FlightState): boolean {
+  // Depths emits both splash and burst on the first frame of an intentional entry.
+  const entry = f.medium === 'entering' && s.recentWaterSplash && p.vel.y < 0;
+
   const hit = s.hitBurstPos;
   // A moon strike has a burst at the craft but no terrain-scrape flag.
   const impact = hit && Math.hypot(hit.x - p.pos.x, hit.y - p.pos.y, hit.z - p.pos.z) < 2;
-  return Boolean(impact || s.recentTerrainScrape || s.recentWaterSplash || p.decohered ||
+  return Boolean((!entry && (impact || s.recentWaterSplash)) || s.recentTerrainScrape || p.decohered ||
     s.recentGlocEnter || s.recentGlocWakeUp || s.playerGlocActive || p.aero.glocActive ||
     p.aero.glocRecovering || (p.aero.blackoutFactor ?? 0) > 0.05 || (s.playerBlackout ?? 0) > 0.05);
 }
@@ -106,7 +110,7 @@ export class FlightJudge {
     const { controls, quat: q, aero } = p;
     const ignition = Boolean(controls.boostRequested && !this.boosted);
     this.boosted = Boolean(controls.boostRequested);
-    if (lostControl(p, s) || (line !== 'breach' && f.medium !== 'air') ||
+    if (lostControl(p, s, f) || (line !== 'breach' && f.medium !== 'air') ||
         (f.medium !== 'air' && (f.bottomClearanceM ?? Infinity) <= 1)) {
       if (this.attempt.stage !== 'approach') this.retry('RESET WINGS');
       this.steerTime = -Infinity;
@@ -123,7 +127,7 @@ export class FlightJudge {
     } else {
       this.binary(p, s, ignition);
     }
-    f.cue = this.time < this.messageUntil ? this.message : this.coach(line, f, s);
+    f.cue = this.time < this.messageUntil ? this.message : this.coach(line, f, s, p);
   }
 
   private ridge(p: AircraftState, s: SimSignals, bank: number, ignition: boolean): void {
@@ -169,16 +173,27 @@ export class FlightJudge {
       }
     } else if (a.stage === 'channel') {
       if (age > 18 || medium === 'air' || medium === 'entering') return this.retry('FOLLOW THE CURRENT');
-      if (medium === 'submerged' && depthM >= 4 && (bottomClearanceM ?? 0) > 2) a.deep += FIXED_DT;
-      const run = Math.hypot(p.pos.x - a.x, p.pos.z - a.z);
-      // A broad plume approach also permits a shifted vent with measured updraft.
-      const plume = Math.hypot(p.pos.x, p.pos.z - 100) < 155 || p.flowSample.thermalUpdraft > 1;
-      if (a.deep >= 0.75 && run >= 45 && plume && p.controls.pitch > 0.12 && p.vel.y > 1) {
-        this.begin({ stage: 'surface' });
-      } else if (medium === 'breaching') this.retry('PULL UP AT VENT');
+      if (medium !== 'submerged' || !(depthM >= 4 && (bottomClearanceM ?? 0) > 2)) {
+        return this.retry('HOLD DEPTH FOR 45 M');
+      }
+      a.deep += FIXED_DT;
+      if (a.deep >= 0.75 && Math.hypot(p.pos.x - a.x, p.pos.z - a.z) >= 45) {
+        this.begin({ stage: 'vent' });
+      }
+    } else if (a.stage === 'vent') {
+      if (age > 15 || medium !== 'submerged') return this.retry('PULL UP AT VENT');
+      // Allow a wide approach and a moving plume measured in the submerged flow.
+      const plume = Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1;
+      if (plume && p.controls.pitch > 0.12 && p.vel.y > 1) {
+        this.begin({ stage: 'surface', breached: false });
+      }
     } else if (a.stage === 'surface') {
       if (age > 4 || medium === 'entering') return this.retry('RISE WITH VENT');
-      if (medium === 'air' && depthM === 0 && p.vel.y > 1) this.recover();
+      if (medium === 'breaching' && p.vel.y > 0) a.breached = true;
+      if (medium === 'air') {
+        if (a.breached && depthM === 0 && p.vel.y > 1) this.recover();
+        else this.retry('RISE WITH VENT');
+      }
     }
   }
 
@@ -225,7 +240,7 @@ export class FlightJudge {
     }
   }
 
-  private coach(line: Qualification, f: FlightState, s: SimSignals): string {
+  private coach(line: Qualification, f: FlightState, s: SimSignals, p: AircraftState): string {
     const a = this.attempt;
     switch (a.stage) {
       case 'approach':
@@ -238,8 +253,10 @@ export class FlightJudge {
       case 'bank': return a.loaded >= 0.08 ? 'EASE OFF' : 'HOLD THE BANK';
       case 'release': return 'TAP N · BOOST';
       case 'climb': return 'CLIMB THROUGH SHEAR';
-      case 'dive': return 'DIVE TO 4 M';
-      case 'channel': return a.deep < 0.75 ? 'FOLLOW THE CURRENT' : 'PULL UP AT VENT';
+      case 'dive': return f.medium === 'air' ? 'HOLD TO WATER' : 'RELEASE · RIDE CURRENT';
+      case 'channel': return 'FOLLOW THE CURRENT';
+      case 'vent': return Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1
+        ? 'PULL UP AT VENT' : 'FOLLOW THE CURRENT';
       case 'surface': return 'RISE THROUGH SWELL';
       case 'hop': return a.first === 'Castor-79' ? 'SKIM POLLUX' : 'SKIM CASTOR';
       case 'recover': return a.stable > 0 ? 'HOLD HEADING' : 'LEVEL WINGS · EASE OFF';

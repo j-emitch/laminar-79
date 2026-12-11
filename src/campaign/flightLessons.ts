@@ -14,7 +14,7 @@ export function hangarProgress(chart: FlightChart, inverted: boolean): string {
   const down = inverted ? 'S' : 'W';
   const guide = {
     ridge: `Below the shear, bank with A or D and pull ${up}. Release both, tap N, then climb through the bright layer.`,
-    breach: `Ease down with ${down}. Follow the current at least 4 m deep for 45 m. Pull ${up} in the vent plume.`,
+    breach: `Hold ${down} to the splash, then release. Ride 45 m at least 4 m deep. Pull ${up} in the vent plume.`,
     binary: 'Use 3 for orbit view. Steer or tap N as you skim one moon. Graze the other within 18 seconds and fly clear.',
   };
   return `
@@ -55,10 +55,10 @@ export function retryApproach(sim: FluidSimEngine, judge: FlightJudge): boolean 
   if (!line || LESSONS[line].world !== f.world || f.transit > 0) return false;
 
   const setup = line === 'binary' ? orbitalApproach(sim) : line === 'breach'
-    ? { pos: vec3(0, sim.terrain.waterHeightAt(0, 440) + 18, 440), vel: vec3(0, 0, -68) }
+    ? { pos: vec3(0, sim.terrain.waterHeightAt(0, 440) + 4.5, 440), vel: vec3(0, 0, -60) }
     : { pos: vec3(72, 208, -620), vel: vec3(0, 0, -82) };
   if (!setup || sim.gravity.sample(setup.pos).dominantBodyDist < 50 ||
-      sim.terrain.sample(setup.pos, p.wingspan).agl < 12) return false;
+      sim.terrain.sample(setup.pos, p.wingspan).agl < (line === 'breach' ? 4 : 12)) return false;
 
   // Keep the live craft, pilot, charge, support, encounter and chart. A position jump
   // must neither sweep through a gate nor draw a vortex from the previous wing tips.
