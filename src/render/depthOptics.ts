@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { VENT } from '../sim/depths';
+import { TIDE, VENT } from '../sim/depths';
 import type { TerrainField } from '../sim/terrain';
 
 /** Shared water-column optics, in world metres. Reuse the region's actual terrain vertices. */
@@ -13,6 +13,7 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
       biome === 'orrery_lab' ? 0x244a87 : 0x035378) },
     vent: { value: new THREE.Vector2(VENT.x, VENT.z) },
     ocean: { value: biome === 'saturnia_spires' ? 1 : 0 },
+    tide: { value: new THREE.Vector2(TIDE.radiansPerSecond, TIDE.radiansPerMetre) },
     drift: { value: new THREE.Vector3() },
   };
   const common = /* glsl */ `
@@ -88,12 +89,21 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
     uniforms, side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       uniform float t;
+      uniform vec2 tide;
+      attribute vec4 flow;
       varying vec3 wp, tint;
       varying float tip;
       void main() {
         wp = (instanceMatrix*vec4(position,1.)).xyz;
         tip = uv.y;
-        wp.xz += tip*tip * vec2(sin(wp.z*.52+t+tip*1.8), cos(wp.x*.34+t))*.76;
+        float phase = dot(tide, vec2(t, instanceMatrix[3].z));
+        vec2 surge = flow.xy + flow.zw * sin(phase);
+        vec2 wave = vec2(sin(wp.z*.52+t+tip*1.8), cos(wp.x*.34+t));
+        vec2 bend = surge * .115 + wave * .075;
+        bend *= inversesqrt(1. + dot(bend,bend));
+        float lengthM = length(instanceMatrix[1].xyz);
+        wp.xz += tip*tip * lengthM * bend;
+        wp.y -= tip*tip*tip * lengthM * dot(bend,bend) * .64;
         tint = instanceColor;
         gl_Position = projectionMatrix * viewMatrix * vec4(wp,1.);
       }
@@ -104,6 +114,7 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
       void main() {
         float filaments = .75+.25*sin(52.*tip + t);
         vec3 light = tint*(.16+tip*tip*filaments + 2.4*smoothstep(.9,1.,tip));
+        light += (1.-ocean)*vec3(.6,1.,.65)*smoothstep(.69,.88,tip)*filaments;
         gl_FragColor = vec4(scatter(light,length(wp-cameraPosition)),1.);
       }
     `,

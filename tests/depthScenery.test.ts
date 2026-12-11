@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import { region } from '../src/campaign/expedition';
+import { waterCurrent } from '../src/sim/depths';
 import { buildDepthScenery } from '../src/render/depthScenery';
 import { TerrainField, type TerrainBiomeId } from '../src/sim/terrain';
 
@@ -45,4 +47,40 @@ describe('submerged encounter ownership', () => {
     expect(borrowed).not.toHaveBeenCalled();
     for (const dispose of owned) expect(dispose).toHaveBeenCalledOnce();
   });
+});
+
+it.each([
+  ['free_flight', 0, 940],
+  ['velvet_shear', 160, 700],
+  ['twin_mirrors', 0, 280],
+] as const)('bends rooted fronds and drifts suspension with local flow on %s', (id, x, z) => {
+  const terrain = new TerrainField(region(id).terrainConfig);
+  const depth = buildDepthScenery(terrain, new THREE.Mesh(), new THREE.Mesh(), new THREE.Vector3(0, 1, 0));
+  const forest = depth.root.children.find(obj => obj instanceof THREE.InstancedMesh);
+  if (!forest || !(forest.material instanceof THREE.ShaderMaterial)) throw Error('missing underwater forest');
+  const flow = forest.geometry.getAttribute('flow');
+  const { tide, drift } = forest.material.uniforms;
+  const camera = new THREE.Vector3(x, terrain.waterHeightAt(x, z) - 10, z);
+  const matrix = new THREE.Matrix4();
+  const root = new THREE.Vector3();
+  for (const time of [2.13, 8.67]) {
+    depth.update(camera, time, 10);
+    const before = drift.value.clone();
+    depth.update(camera, time + 0.05, 10);
+    const current = waterCurrent(terrain.config.biome, camera, time + 0.05);
+    expect(drift.value.distanceTo(before.addScaledVector(current, 0.05))).toBeLessThan(1e-6);
+    let visible = 0;
+    for (let i = 0; i < forest.count; i++) {
+      forest.getMatrixAt(i, matrix);
+      root.setFromMatrixPosition(matrix);
+      if (root.distanceTo(camera) > 85 || root.z > z) continue;
+      const local = waterCurrent(terrain.config.biome, root, time);
+      const phase = Math.sin(tide.value.x * time + tide.value.y * root.z);
+      expect(flow.getX(i) + flow.getZ(i) * phase).toBeCloseTo(local.x, 4);
+      expect(flow.getY(i) + flow.getW(i) * phase).toBeCloseTo(local.z, 4);
+      visible++;
+    }
+    expect(visible).toBeGreaterThan(10);
+  }
+  depth.dispose();
 });

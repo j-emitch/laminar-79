@@ -40,10 +40,16 @@ export function seabedProfile(terrain: TerrainField, craft: AircraftState, forwa
   return profile;
 }
 
+export const TIDE = { radiansPerSecond: 0.48, radiansPerMetre: 0.024 };
+
 /** One field for transport, vent lift and drifting particles. Velocities in m/s. */
 export function waterCurrent(biome: TerrainBiomeId, pos: Vec3, time: number) {
+  return currentAtTide(biome, pos, Math.sin(time * TIDE.radiansPerSecond + pos.z * TIDE.radiansPerMetre));
+}
+
+/** Linear in tide so rooted plants can cache the local mean and amplitude. */
+export function currentAtTide(biome: TerrainBiomeId, pos: Vec3, tide: number) {
   const { x, z } = pos;
-  const tide = Math.sin(time * 0.48 + z * 0.024);
   if (biome === 'saturnia_spires') {
     const jet = (1 - smoothstep(14, 62, Math.abs(x))) * smoothstep(40, 140, z)
       * (1 - smoothstep(365, 490, z));
