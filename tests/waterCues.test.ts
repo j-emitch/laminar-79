@@ -3,6 +3,8 @@ import { createDefaultDossier, hydrateChart } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import { retryApproach } from '../src/campaign/flightLessons';
 import { instruments, timedAction } from '../src/cockpit/flightInstruments';
+import { DirectiveDirector } from '../src/hud/directiveDirector';
+import { helmetChannel, RadioCaption } from '../src/hud/helmetChannel';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
@@ -33,6 +35,8 @@ function channel(tier: CraftTierId) {
 describe.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('%s water instruments', tier => {
   it('shows the run-in and the vent in time for a 300 ms reaction', () => {
     const tick = channel(tier);
+    const radio = new RadioCaption();
+    const snapshot = new DirectiveDirector().getSnapshot();
     let pull = Infinity, earned = false, amber = false;
     for (let i = 0; i < 1100; i++) {
       const { panel, signals } = tick(i, 71, pull);
@@ -47,8 +51,18 @@ describe.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('%s water i
       }
       if (panel.flight?.cue === 'PULL UP AT VENT' && pull === Infinity) {
         expect(cue).toBe('PULL UP AT VENT');
+        // Last tick's explicit bearing arrived before this step. A second
+        // request in the new context still cannot cover the timed action.
+        expect(radio.requested).toBe(true);
+        expect(radio.advance(1 / 120, panel.flight)).toBe('');
+        radio.tune('Depth report', 4, true, true, panel.flight);
+        const fresh = radio.advance(1 / 120, panel.flight);
+        expect(helmetChannel(snapshot, panel.hazard, cue, fresh, false, radio.requested, !!cue)).toBe('guidance');
         pull = i + 37;
         amber = panel.lowBed;
+      }
+      if (panel.flight?.cue === 'FOLLOW THE CURRENT') {
+        radio.tune(panel.flight.cue, 4, true, true, panel.flight);
       }
       expect(signals.recentTerrainScrape).toBe(false);
       if (panel.rating === 12) { earned = true; break; }

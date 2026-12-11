@@ -1575,13 +1575,13 @@ class LaminarApp {
     if (!player) return;
 
     if (flightOf(player).expedition) {
-      this.hud.showRequestedReport(expeditionVector(this.sim), 6);
+      this.hud.showRequestedReport(expeditionVector(this.sim), 6, true, player.flight);
       return;
     }
 
     const panel = instruments(this.lastSignals, player);
     if (!panel.air) {
-      this.hud.showRequestedReport([mediumReport(panel), panel.flight?.cue].filter(Boolean).join(' • '), 4);
+      this.hud.showRequestedReport([mediumReport(panel), panel.flight?.cue].filter(Boolean).join(' • '), 4, true, player.flight);
       return;
     }
 
@@ -1700,7 +1700,7 @@ class LaminarApp {
         : 'Optimal glide trim +4.5° α.';
 
     const advisory = `CHORUS TAC-NAV: "${parts.join(' ')}${targetClause} ${glideHint}"`;
-    this.hud.showRequestedReport(advisory, 6.4);
+    this.hud.showRequestedReport(advisory, 6.4, true, player.flight);
   }
 
   private triggerCwpBiteTest(): void {
@@ -2009,7 +2009,7 @@ class LaminarApp {
         if (player) {
           const panel = instruments(this.lastSignals, player);
           if (!panel.air) {
-            this.hud.showRequestedReport(mediumReport(panel), 3.2, false);
+            this.hud.showRequestedReport(mediumReport(panel), 3.2, false, player.flight);
             break;
           }
           const altM = Math.round(player.pos.y);

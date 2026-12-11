@@ -8,6 +8,7 @@ import {
   type DirectiveFrameInput,
   type EncounterDirectiveSeed,
 } from '../hud/directiveDirector';
+import type { FlightState } from '../sim/flightMastery';
 import type { FluidSimEngine } from '../sim/engine';
 import { bodyAxes, clamp, vLen, vNorm, vSub } from '../sim/math';
 import type { OrbitingBodyRuntime, SimSignals } from '../sim/types';
@@ -683,8 +684,8 @@ export class FlightHud {
     this.radio.tune(instructorTemplate(text), durationSec, squelch);
   }
 
-  public showRequestedReport(text: string, durationSec: number, squelch = true): void {
-    this.radio.tune(text, durationSec, squelch, true);
+  public showRequestedReport(text: string, durationSec: number, squelch = true, source?: Readonly<FlightState>): void {
+    this.radio.tune(text, durationSec, squelch, true, source);
   }
 
   public canShowHover(): boolean {
@@ -1178,7 +1179,7 @@ export class FlightHud {
       : mediumReport(panel));
     const caption = this.radio.advance(dt, flight);
     const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
-      sim.encounter.hudDisabledPureFlow, this.radio.requested && !timing);
+      sim.encounter.hudDisabledPureFlow, this.radio.requested, !!timing);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
     this.receiving = channel === 'radio';
     if (this.receiving) {
