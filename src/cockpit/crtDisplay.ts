@@ -199,6 +199,11 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private readonly eqPeaks = new Float32Array(8);
   private readonly loads = new LoadScope();
   private accumDraw = 0;
+  private lastRecovery?: string;
+  private lastCue?: string;
+  private lastCarve?: string;
+  private lastMedium?: string;
+  private lastRadio = false;
   private simTimeClock = 0;
   private modeOverride: CrtDisplayMode | null = null;
   private lastSeenGlobalModeSeq = globalCrtModeSeq;
@@ -488,11 +493,22 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         craft.decohered || !!craft.aero.glocRecovering || !!impact, steady);
     }
 
-    // Immediate repaint when global CRT mode switches; otherwise throttle repaint to ~30Hz
+    // Never hold an expired instruction on glass for the rest of a 30 Hz
+    // refresh interval. FlightState mutates in place, so compare the values.
+    const recovery = data && recoveryAction(data);
+    const flight = data?.flight;
+    const changed = recovery !== this.lastRecovery || flight?.cue !== this.lastCue ||
+      flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
+      radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
     const activeMode = this.getMode();
     this.accumDraw += safeDt;
-    if (!modeChanged && this.accumDraw < 0.032) return;
+    if (!changed && !modeChanged && this.accumDraw < 0.032) return;
+    this.lastRecovery = recovery;
+    this.lastCue = flight?.cue;
+    this.lastCarve = flight?.carve;
+    this.lastMedium = flight?.medium;
+    this.lastRadio = radioRxActive;
     this.accumDraw = 0;
 
     const ctx = this.ctx;
@@ -502,7 +518,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    const recovery = data && recoveryAction(data);
     this.drawModeHeaderBar(ctx, activeMode, radioRxActive && !recovery, tactical, beatPhase);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
