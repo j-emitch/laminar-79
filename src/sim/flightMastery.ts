@@ -1,0 +1,105 @@
+/** A world key selects geography. Expedition visits do not complete its campaign sortie. */
+export const FLIGHT_WORLDS = [
+  'calibration', 'twin_mirrors', 'roche_slingshot', 'grand_harmonic', 'velvet_shear', 'free_flight',
+] as const;
+export type FlightWorld = typeof FLIGHT_WORLDS[number];
+
+export function isFlightWorld(value: unknown): value is FlightWorld {
+  return FLIGHT_WORLDS.some(world => world === value);
+}
+
+export function adjacentWorld(world: FlightWorld, direction: -1 | 1): FlightWorld {
+  const count = FLIGHT_WORLDS.length;
+  return FLIGHT_WORLDS[(FLIGHT_WORLDS.indexOf(world) + direction + count) % count];
+}
+
+export const QUALIFICATIONS = ['ridge', 'breach', 'binary'] as const;
+export type Qualification = typeof QUALIFICATIONS[number];
+const RATINGS = [7.5, 9, 12, 15] as const;
+export type SupportRating = typeof RATINGS[number];
+
+/** Only validated, permanent achievements belong in the dossier. Never persist a pending maneuver. */
+export interface FlightChart {
+  discoveries: FlightWorld[];
+  qualifications: Qualification[];
+}
+
+export function discoverWorld(chart: FlightChart, world: FlightWorld): boolean {
+  if (chart.discoveries.includes(world)) return false;
+  chart.discoveries.push(world);
+  return true;
+}
+
+export function nextQualification(chart: FlightChart): Qualification | null {
+  return QUALIFICATIONS[chart.qualifications.length] ?? null;
+}
+
+/** Call only after the flight judge verifies the complete maneuver and recovery. */
+export function qualifyFlight(chart: FlightChart, line: Qualification): boolean {
+  if (line !== nextQualification(chart)) return false;
+  chart.qualifications.push(line);
+  return true;
+}
+
+export function supportRating(chart: FlightChart): SupportRating {
+  return RATINGS[chart.qualifications.length] ?? RATINGS[0];
+}
+
+export function readFlightChart(value: unknown): FlightChart {
+  const chart: FlightChart = { discoveries: [], qualifications: [] };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return chart;
+  if ('discoveries' in value && Array.isArray(value.discoveries)) {
+    for (const world of value.discoveries) {
+      if (isFlightWorld(world)) discoverWorld(chart, world);
+      if (chart.discoveries.length === FLIGHT_WORLDS.length) break;
+    }
+  }
+  if ('qualifications' in value && Array.isArray(value.qualifications)) {
+    // Accept only the valid prefix. A later or forged rating cannot bypass an earlier flight.
+    for (const line of QUALIFICATIONS) {
+      if (value.qualifications[chart.qualifications.length] !== line) break;
+      qualifyFlight(chart, line);
+    }
+  }
+  return chart;
+}
+
+/** Mutable fixed-step state. Each producer owns its fields. Presentation only reads them. */
+export interface FlightState {
+  chart: FlightChart;
+  world: FlightWorld;
+  expedition: boolean;
+  destination: FlightWorld | null;
+  transit: number; // 0..1 progress along a steerable passage
+  hullG: number; // signed proper acceleration, in standard g
+  pilotG: number; // signed acceleration after cradle support
+  reserve: number; // 0..1 remaining support
+  carve: 'ready' | 'loaded' | 'released' | 'exit';
+  medium: 'air' | 'entering' | 'submerged' | 'breaching';
+  depthM: number; // below local surface, zero in air
+  bottomClearanceM: number | null;
+  cue: string; // current lesson, superseded by urgent warnings
+}
+
+export function createFlight(world: FlightWorld = 'calibration', chart?: FlightChart): FlightState {
+  return {
+    chart: readFlightChart(chart),
+    world, expedition: false, destination: null, transit: 0,
+    hullG: 1, pilotG: 1, reserve: 1, carve: 'ready',
+    medium: 'air', depthM: 0, bottomClearanceM: null, cue: '',
+  };
+}
+
+export function flightOf(craft: { flight?: FlightState }): FlightState {
+  return craft.flight ??= createFlight();
+}
+
+/** Called at an airborne boundary. Pose, controls, propulsion and physiology travel separately. */
+export function carryFlight(from: FlightState, world: FlightWorld): FlightState {
+  const next = createFlight(world, from.chart);
+  next.expedition = from.expedition;
+  next.reserve = Number.isFinite(from.reserve) ? Math.max(0, Math.min(1, from.reserve)) : 0;
+  next.hullG = from.hullG;
+  next.pilotG = from.pilotG;
+  return next;
+}

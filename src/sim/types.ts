@@ -1,3 +1,4 @@
+import type { FlightState } from './flightMastery';
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
 import type { AvionicsState } from './avionics';
@@ -287,6 +288,7 @@ export interface AircraftAeroTelemetry {
 }
 
 export interface AircraftState {
+  flight?: FlightState;
   id: string;
   name: string;
   isPlayer: boolean;
@@ -385,6 +387,7 @@ export interface HonorEvent {
 }
 
 export interface SimSignals {
+  flight?: Readonly<FlightState>;
   simTime: number;
   bpm: number;
   beatPhase: number; // 0..1 within current quarter-note beat
