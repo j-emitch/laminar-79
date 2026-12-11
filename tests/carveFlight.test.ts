@@ -97,6 +97,36 @@ describe('stock Sol-Drifter, automatic trim, persistent throttle', () => {
     expect(staggered.exits).toEqual([125]);
   });
 
+  it('offers only usable ignition ticks while the capacitor recovers from a full burn', () => {
+    function fly(ignite: number) {
+      const sim = calibration();
+      const p = sim.getPlayer()!;
+      const offers: number[] = [];
+      const exits: number[] = [];
+      let cooled = -1;
+      let overheated = false;
+      let relit = false;
+      for (let i = 0; i < 600; i++) {
+        const sig = sim.step({ player: keys({
+          boost: i < 410 || (i >= ignite && i < ignite + 22),
+          pitchUp: i >= 410 && i < 480, rollLeft: i >= 410 && i < 480,
+        }) });
+        if (p.aero.boostOverheated) overheated = true;
+        if (overheated && !p.aero.boostOverheated && cooled < 0) cooled = i;
+        if (p.aero.whipPrimed) offers.push(i);
+        if (i >= ignite && p.aero.boostActive) relit = true;
+        if (sig.recentWhipCarve) exits.push(i);
+      }
+      return { offers, exits, cooled, relit };
+    }
+    const coast = fly(Infinity);
+    expect(coast.cooled).toBeGreaterThan(527); // The wing unloads before the capacitor cools.
+    expect(coast.offers[0]).toBe(coast.cooled);
+    const firstBurn = coast.cooled + 1;
+    expect(fly(firstBurn).exits).toEqual([firstBurn]);
+    expect(fly(firstBurn - 1)).toMatchObject({ offers: [], exits: [], relit: true });
+  });
+
   it('cancels a released turn when a world change preserves the propulsion state', () => {
     const sim = calibration();
     const p = sim.getPlayer()!;

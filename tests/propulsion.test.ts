@@ -435,6 +435,31 @@ describe('carve timing boundaries', () => {
     expect(state.momentumChain).toBe(1);
   });
 
+  it('spends the same release window while cooling and cannot store an exit for later', () => {
+    for (const charge of [0.03, 0.20, 1]) {
+      const state = createPropulsionState();
+      state.boostCharge = charge;
+      state.boostOverheated = charge < 1;
+      advance(state, 12, load);
+      advance(state, 3, release);
+      const offers: number[] = [];
+      for (let i = 0; i < 54; i++) {
+        if (state.carve === 'released') offers.push(i);
+        advance(state, 1, release);
+      }
+      if (charge === 0.03) expect(offers).toEqual([]);
+      else {
+        expect(offers[0]).toBe(charge === 1 ? 0 : 29);
+        expect(offers.at(-1)).toBe(52); // Last signal before the final valid ignition step.
+      }
+      expect(state.carve).toBe('ready');
+      advance(state, 240, release);
+      advance(state, 1, { ...release, boostRequested: true });
+      expect(state.boostActive).toBe(true);
+      expect(state.whipTriggeredThisTick).toBe(false);
+    }
+  });
+
   it('keeps low-g signature turns deliberate and automatic relight ordinary', () => {
     const state = createPropulsionState();
     advance(state, 20, { signature: 1, bankAbsRad: 0.7 });
