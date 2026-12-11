@@ -1,5 +1,5 @@
 import {
-  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, waterContact,
+  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
 } from './depths';
 import { blendWaterWrench, createAeroModel, type AeroModel } from './aero';
 import {
@@ -1806,13 +1806,11 @@ export class FluidSimEngine {
             : this.terrain.sampleForwardProfile(craft.pos, axes.forward)
           : craft.aero.forwardTerrainProfile;
 
-      const forwardRisingHazard =
-        this.terrain.config.maxRelief > 0 &&
-        (wet || craft.vel.y < -6) &&
-        forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2);
-      const terrainProximityWarn = forwardRisingHazard || (wet
-        ? agl < 12 || agl - HULL_CLEARANCE <= -craft.vel.y
-        : agl < 7.8 || (agl < 10 && craft.vel.y <= -6) || (agl < 38 && craft.vel.y < -12));
+      const terrainProximityWarn = wet
+        ? seabedWarning(agl, craft.vel.y, forwardTerrainProfile)
+        : agl < 7.8 || (agl < 10 && craft.vel.y <= -6) || (agl < 38 && craft.vel.y < -12) ||
+          (this.terrain.config.maxRelief > 0 && craft.vel.y < -6 &&
+            forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2));
 
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
       const icedStallMargin = clamp(wrench.stallMargin * (1 - 0.12 * icingFactor), 0, 1);

@@ -7,16 +7,22 @@ import { flightOf } from '../src/sim/flightMastery';
 import { qFromAxisAngle, qMul, vec3 } from '../src/sim/math';
 import type { CraftTierId } from '../src/sim/types';
 
-function approach(tier: CraftTierId, x: number, yaw: number, react: boolean, pelagia = false) {
+const lines = {
+  reef: { id: 'free_flight', speed: 110, z: 990, throttle: 85, down: 17, up: 75, delay: 37 },
+  vent: { id: 'twin_mirrors', speed: 74, z: 400, throttle: 85, down: 28, up: 48, delay: 0 },
+  shoal: { id: 'twin_mirrors', speed: 67, z: 350, throttle: 80, down: 18, up: 76, delay: 46 },
+} as const;
+
+function approach(tier: CraftTierId, x: number, yaw: number, react: boolean, line: keyof typeof lines = 'reef') {
+  const vent = line === 'vent';
   const sim = new FluidSimEngine(1979);
-  const id = pelagia ? 'twin_mirrors' : 'free_flight';
+  const { id, speed, z, throttle, down, up, delay } = lines[line];
   const world = region(id);
-  const speed = pelagia ? 74 : 110;
   sim.initWorld({
     ...world, expedition: true, encounterId: id, spawns: [{
       id: 'pilot', name: 'Pilot', isPlayer: true, tier,
       upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
-      pos: vec3(x, world.terrainConfig.waterLevel! + 4, pelagia ? 400 : 990),
+      pos: vec3(x, world.terrainConfig.waterLevel! + 4, z),
       vel: vec3(speed * Math.sin(yaw), -9, -speed * Math.cos(yaw)),
       quat: qMul(qFromAxisAngle(vec3(0, 1, 0), -yaw), qFromAxisAngle(vec3(1, 0, 0), -0.1)),
     }],
@@ -25,12 +31,12 @@ function approach(tier: CraftTierId, x: number, yaw: number, react: boolean, pel
   let first = Infinity, last = -1, gap = 0, hit = Infinity, pull = Infinity;
   let depth = 0, splashes = 0, exit = Infinity, disagree = 0;
   for (let i = 0; i < 950; i++) {
-    if (pelagia && p.pos.z < 135) pull = Math.min(pull, i);
+    if (vent && p.pos.z < 135) pull = Math.min(pull, i);
     const s = sim.step({ pilot: {
-      ...createEmptyRawKeys(), throttleMode: 'persistent', throttleUp: i < 85,
-      pitchDown: i < (pelagia ? 28 : 17), pitchUp: i >= pull && i < pull + (pelagia ? 48 : 75),
-      signature: pelagia && tier !== 'stardust' && i >= pull && i < pull + 40,
-      boost: pelagia && tier === 'stardust' && i >= pull && i < pull + 55,
+      ...createEmptyRawKeys(), throttleMode: 'persistent', throttleUp: i < throttle,
+      pitchDown: i < down, pitchUp: i >= pull && i < pull + up,
+      signature: vent && tier !== 'stardust' && i >= pull && i < pull + 40,
+      boost: vent && tier === 'stardust' && i >= pull && i < pull + 55,
     } });
     if (s.recentWaterSplash) splashes++;
     if (s.recentTerrainScrape) { hit = i; break; }
@@ -45,11 +51,24 @@ function approach(tier: CraftTierId, x: number, yaw: number, react: boolean, pel
       if (last >= 0) gap = Math.max(gap, i - last - 1);
       first = Math.min(first, i);
       last = i;
-      if (react && !pelagia) pull = first + 37;
+      if (react && !vent) pull = first + delay;
     }
   }
   return { first, last, hit, depth, splashes, exit, gap, disagree };
 }
+
+it('warns early enough for the keel to clear a low Pelagia shoal after a delayed pull', () => {
+  const miss = approach('sol_drifter', 125, 0, false, 'shoal');
+  expect(miss.hit).toBeLessThan(700);
+  expect(miss.hit - miss.first).toBeGreaterThan(180);
+  expect(miss.disagree).toBe(0);
+  const recovered = approach('sol_drifter', 125, 0, true, 'shoal');
+  expect(recovered.depth).toBeGreaterThan(7);
+  expect(recovered.exit).toBeLessThan(miss.hit);
+  expect(recovered.hit).toBe(Infinity);
+  expect(recovered.splashes).toBe(1);
+  expect(recovered.disagree).toBe(0);
+});
 
 it('holds a continuous warning across successive range cells on the opposite tack', () => {
   const miss = approach('sol_drifter', 0, 0.1, false);
@@ -75,7 +94,7 @@ describe.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('%s underwa
   });
 
   it('keeps both the model and the instruments quiet on a clean powered vent line', () => {
-    const pass = approach(tier, 0, 0, true, true);
+    const pass = approach(tier, 0, 0, true, 'vent');
     expect(pass.exit).toBeLessThan(900);
     expect(pass.first).toBe(Infinity);
     expect(pass.disagree).toBe(0);

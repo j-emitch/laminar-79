@@ -39,7 +39,7 @@ describe.each(stock)('%s stock hull', tier => {
       const judge = new FlightJudge();
       expect(retryApproach(sim, judge)).toBe(true);
       const media = [flight.medium];
-      let splash = 0, pull = Infinity, depth = 0;
+      let splash = 0, pull = Infinity, depth = 0, amber = 0;
       for (let i = 0; i < (abort ? 350 : 1250) && flight.chart.qualifications.length === 1; i++) {
         const signals = step({
           throttleUp: i >= 18 && i < 103, pitchDown: i >= 24 && i < 71 && i < pull,
@@ -48,7 +48,12 @@ describe.each(stock)('%s stock hull', tier => {
         judge.step(p, signals);
         // The seabed warning takes priority. React 300 ms after the scope
         // can actually show the vent cue, even on a deep Stardust pass.
-        if (!abort && flight.cue === 'PULL UP AT VENT' && !instruments(signals, p).hazard) {
+        const panel = instruments(signals, p);
+        if (panel.wet && panel.lowBed && !panel.near) {
+          expect(signals.playerTerrainWarn).toBe(false);
+          amber++;
+        }
+        if (!abort && flight.cue === 'PULL UP AT VENT' && !panel.hazard) {
           pull = Math.min(pull, i + 37);
         }
         if (signals.recentWaterSplash) {
@@ -66,6 +71,7 @@ describe.each(stock)('%s stock hull', tier => {
         expect(flight.bottomClearanceM).toBeNull();
         expect(flight.chart.qualifications).toEqual(['ridge']);
       } else {
+        if (tier === 'stardust') expect(amber).toBeGreaterThan(120);
         expect(Number.isFinite(pull)).toBe(true);
         expect(media).toEqual(['air', 'entering', 'submerged', 'breaching', 'air']);
         expect(depth).toBeGreaterThan(4);

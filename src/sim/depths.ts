@@ -40,6 +40,18 @@ export function seabedProfile(terrain: TerrainField, craft: AircraftState, forwa
   return profile;
 }
 
+/** The bed echo is relative to the hull centre, but the keel strikes first.
+ * A 12 m amber reading is advisory. Reserve the pull-up for a real threat. */
+export function seabedWarning(clearance: number, climb: number, profile?: readonly number[]): boolean {
+  if (clearance < 2 * HULL_CLEARANCE || clearance - HULL_CLEARANCE <= -climb) return true;
+  if (profile) {
+    for (let i = 0; i < 5 && i < profile.length; i++) {
+      if (profile[i] >= -HULL_CLEARANCE) return true;
+    }
+  }
+  return false;
+}
+
 export const TIDE = { radiansPerSecond: 0.48, radiansPerMetre: 0.024 };
 
 /** One field for transport, vent lift and drifting particles. Velocities in m/s. */
