@@ -100,6 +100,31 @@ describe('Expedition scenery preparation', () => {
     prep.dispose();
   }, 30_000);
 
+  it.each(['unavailable', 'failed'] as const)('prepares exits in slices with a %s worker and cancels on exit', mode => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const prep = new RegionPreparation();
+    try {
+      if (mode === 'unavailable') vi.stubGlobal('Worker', undefined);
+      const start = visit('calibration').request;
+      prep.enter(start, 'golden_hour');
+      if (mode === 'failed') TestWorker.all[0].onerror?.();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersToNextTimer();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.runAllTimers();
+      const south = prep.enter(visit('free_flight').request, 'golden_hour');
+      // Only ahead-of-time samples contain all three shadow masks.
+      expect(south?.shadows.size).toBe(3);
+      if (mode === 'failed') TestWorker.all[1].onerror?.();
+      expect(vi.getTimerCount()).toBe(1);
+      prep.enter(undefined, 'golden_hour');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      prep.dispose();
+      vi.useRealTimers();
+    }
+  }, 30_000);
+
   it('rejects late, mismatched and failed work and stops on leaving expedition', () => {
     const prep = new RegionPreparation();
     const start = visit('calibration').request;

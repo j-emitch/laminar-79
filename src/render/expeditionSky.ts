@@ -14,9 +14,34 @@ const surfaces: Record<FlightWorld, [number, number]> = {
   free_flight: [0x165d8f, 0xb9d06e],
 };
 
+// The navigation meter resets instantly on abort. Retain just the apparent
+// approach of each disc through the turn, including a quick recapture.
+class DiscApproach {
+  private from = 0;
+  private releasedAt = -Infinity;
+  private last = 0;
+  private tracking = false;
+
+  update(progress: number, time: number): number {
+    if (this.tracking && progress === 0) {
+      this.from = this.last;
+      this.releasedAt = time;
+    }
+    this.tracking = progress > 0;
+    const retreat = this.from * (1 - smoothstep(0, 1.25, time - this.releasedAt));
+    this.last = Math.max(progress, retreat);
+    return this.last;
+  }
+}
+
+function skyMotion(sim: FluidSimEngine) {
+  return { passage: sim.passage, north: new DiscApproach(), south: new DiscApproach() };
+}
+
 /** A continuous celestial sphere. The last outbound frame and the first
  * inbound frame share the same disc, heading, noise phase and starfield. */
-export function expeditionSky(sim: FluidSimEngine) {
+export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof skyMotion>) {
+  const motion = previous?.passage === sim.passage ? previous : skyMotion(sim);
   const player = sim.getPlayer()!;
   const f = flightOf(player);
   const north = adjacentWorld(f.world, 1);
@@ -24,7 +49,7 @@ export function expeditionSky(sim: FluidSimEngine) {
   const inboundSign = sim.passage.arrivalSign ?? Math.sign(player.vel.z);
   const uniforms = {
     uBlend: { value: 0 }, uProgress: { value: 0 }, uTime: { value: 0 },
-    uDirection: { value: 0 }, uArrival: { value: 0 },
+    uDirection: { value: 0 }, uOpposite: { value: 0 }, uArrival: { value: 0 },
     uNorth: { value: new THREE.Color() }, uSouth: { value: new THREE.Color() },
     uNorthLand: { value: new THREE.Color() }, uSouthLand: { value: new THREE.Color() },
     uAir: { value: new THREE.Color(sim.climate.config.skyHorizonHex) },
@@ -39,7 +64,7 @@ export function expeditionSky(sim: FluidSimEngine) {
       }`,
     fragmentShader: `
       varying vec3 ray;
-      uniform float uBlend, uProgress, uTime, uDirection, uArrival;
+      uniform float uBlend, uProgress, uTime, uDirection, uOpposite, uArrival;
       uniform vec3 uNorth, uSouth, uNorthLand, uSouthLand, uAir;
       ${NOISE_GLSL}
 
@@ -55,7 +80,7 @@ export function expeditionSky(sim: FluidSimEngine) {
         bool north = signZ < 0.;
         vec3 sea = north ? uNorth : uSouth;
         vec3 land = north ? uNorthLand : uSouthLand;
-        float p = uDirection == signZ ? uProgress : 0.;
+        float p = uDirection == signZ ? uProgress : uOpposite;
         float band = exp(-abs(d.y - .24 * d.x - .24) * 7.);
         vec3 sky = vec3(.003,.005,.02) + vec3(.09,.04,.14) * band * fbm3Fast(d * 12.);
         sky += vec3(.8,.91,1.) * (stars(d * 80.) * 2.1 + stars(d * 153.) * .82);
@@ -98,7 +123,7 @@ export function expeditionSky(sim: FluidSimEngine) {
   // Draw over transparent oceans and cloud decks throughout the fade.
   mesh.renderOrder = 20;
   return {
-    mesh,
+    mesh, motion,
     update(pos: Vec3) {
       const inbound = sim.passage.inbound;
       const a = inbound && inboundSign < 0 ? f.world : north;
@@ -107,8 +132,12 @@ export function expeditionSky(sim: FluidSimEngine) {
       uniforms.uNorthLand.value.setHex(surfaces[a][1]);
       uniforms.uSouth.value.setHex(surfaces[b][0]);
       uniforms.uSouthLand.value.setHex(surfaces[b][1]);
-      uniforms.uDirection.value = inbound ? inboundSign : f.destination === north ? -1 : 1;
-      uniforms.uProgress.value = inbound ? 1 : f.transit;
+      const n = motion.north.update(f.destination === north ? f.transit : 0, sim.simTime);
+      const s = motion.south.update(f.destination === south ? f.transit : 0, sim.simTime);
+      const northbound = f.destination ? f.destination === north : n > s;
+      uniforms.uDirection.value = inbound ? inboundSign : northbound ? -1 : 1;
+      uniforms.uProgress.value = inbound ? 1 : northbound ? n : s;
+      uniforms.uOpposite.value = inbound ? 0 : northbound ? s : n;
       uniforms.uTime.value = sim.simTime;
       uniforms.uArrival.value = inbound ? clamp((SPACE_ALTITUDE - pos.y) / 280, 0, 1) : 0;
       uniforms.uBlend.value = smoothstep(820, SPACE_ALTITUDE, pos.y);

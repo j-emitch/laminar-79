@@ -56,6 +56,51 @@ describe('Expedition passage', () => {
     }
   }, 15_000);
 
+  it('recedes smoothly on a late breakaway without lending progress to the next approach', () => {
+    const sim = launch();
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    let sky = expeditionSky(sim);
+    let peak = 0;
+    let abort = -1;
+    let reacquired = false;
+    for (let i = 0; i < 120 * 25; i++) {
+      const t = i / 120;
+      const previous = f.transit;
+      sim.step({ p: { ...keys, throttleUp: true, boost: t > 1 && t < 4,
+        pitchUp: t > 1 && t < 2, pitchDown: t > 14 && t < 16.44,
+        yawRight: t > 20.9 && abort < 0, yawLeft: abort >= 0 && i - abort < 135 } });
+      sky.update(p.pos);
+      const shown = sky.mesh.material.uniforms.uProgress.value;
+      if (previous > 0.8 && !f.destination && abort < 0) {
+        peak = previous;
+        abort = i;
+        expect(f.transit).toBe(0);
+        expect(transfer(sim)).toBeNull();
+        expect(shown).toBeCloseTo(previous);
+        expect(sky.mesh.material.uniforms.uDirection.value).toBe(-1);
+        sky.mesh.geometry.dispose();
+        sky.mesh.material.dispose();
+        sky = expeditionSky(sim, sky.motion);
+      }
+      if (abort < 0) continue;
+      if (i === abort + 15) {
+        expect(shown).toBeLessThan(peak);
+        expect(shown).toBeGreaterThan(0.9 * peak);
+      }
+      if (!reacquired && f.destination) {
+        expect(f.transit).toBeLessThan(0.003);
+        expect(shown).toBeGreaterThan(f.transit);
+        reacquired = true;
+      }
+      if (i > abort + 150) expect(shown).toBe(f.transit);
+    }
+    expect(peak).toBeGreaterThan(0.85);
+    expect(reacquired).toBe(true);
+    sky.mesh.geometry.dispose();
+    sky.mesh.material.dispose();
+  });
+
   it.each([1, -1] as const)('flies a continuous six-leg circuit with keys only, direction %i', direction => {
     const sim = launch();
     const reverse = direction < 0;

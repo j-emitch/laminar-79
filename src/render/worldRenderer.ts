@@ -43,8 +43,6 @@ import {
   createClimateEnvironmentMap,
   NOISE_GLSL,
   SKY_SCATTER_GLSL,
-  TERRAIN_CENTER_X,
-  TERRAIN_CENTER_Z,
   type BiomePropsHandle,
   type CloudDeckHandle,
   type SkyDomeHandle,
@@ -62,6 +60,9 @@ import { AeroVisualsSystem } from './aeroVisuals';
 import { DUST_COLUMN } from '../sim/worldSurvey';
 import { expeditionSky } from './expeditionSky';
 import { outerTerrain } from './outerTerrain';
+import { ArrivalViews } from './arrivalViews';
+import { ridgeSites } from './ridgeSites';
+import { finishSampling } from './sampling';
 import { RegionPreparation } from './regionPreparation';
 import { unpack } from './regionScenery';
 import { surveyScenery } from './surveyScenery';
@@ -361,7 +362,8 @@ export class WorldRenderer {
   private rivalVisuals = new Map<string, RivalVisual>();
   private discVisuals = new Map<number, DiscVisual>();
   private skylabGroup: THREE.Group | null = null;
-  private readonly regions = new RegionPreparation();
+  private readonly arrivals = new ArrivalViews(climate => createClimateEnvironmentMap(this.renderer, climate));
+  private readonly regions = new RegionPreparation((request, data) => this.arrivals.stage(request, data));
   private encounterDisposables: Array<{ dispose(): void }> = [];
 
   // Shared immutable geometries & materials (reused across encounters -> zero churn)
@@ -821,9 +823,9 @@ export class WorldRenderer {
     this.rightRibbon = this.createCondensationRibbon();
   }
 
-  private rebuildClimateEnvironmentMap(climate: ClimateConfig): void {
+  private rebuildClimateEnvironmentMap(climate: ClimateConfig, prepared?: THREE.WebGLRenderTarget): void {
     const prevRT = this.envRenderTarget;
-    const envRT = createClimateEnvironmentMap(this.renderer, climate);
+    const envRT = prepared ?? createClimateEnvironmentMap(this.renderer, climate);
     this.envRenderTarget = envRT;
     this.scene.environment = envRT.texture;
     this.scene.environmentIntensity = 0.78;
@@ -1075,7 +1077,7 @@ export class WorldRenderer {
     return climate.waterfalls;
   }
 
-  private applyClimateAtmosphere(climate: ClimateConfig, rebuildEnv = true): void {
+  private applyClimateAtmosphere(climate: ClimateConfig, rebuildEnv = true, prepared?: THREE.WebGLRenderTarget): void {
     this.activeClimate = climate;
 
     // 1. Update shared sun direction vector & Rayleigh+Mie atmospheric sky dome
@@ -1113,44 +1115,17 @@ export class WorldRenderer {
 
     // 5. Rebuild climate-matched PMREM cubemap on encounter swap for realistic sunlit chrome reflections
     if (rebuildEnv) {
-      this.rebuildClimateEnvironmentMap(climate);
+      this.rebuildClimateEnvironmentMap(climate, prepared);
     }
   }
 
-  private buildRidgeLiftWisps(terrain: TerrainField): void {
+  private buildRidgeLiftWisps(terrain: TerrainField, candidates = finishSampling(ridgeSites(terrain))): void {
     const cfg = terrain.config;
     if (cfg.maxRelief <= 0.001) return;
 
-    // Scan deterministic grid over the active arena to find elevated ridge crests & canyon rims
-    const candidates: Array<{ x: number; y: number; z: number; strength: number }> = [];
-    const invMaxRelief = 1 / Math.max(1, cfg.maxRelief);
-    const scanStep = 85;
-    for (let z = TERRAIN_CENTER_Z - 1450; z <= TERRAIN_CENTER_Z + 1450; z += scanStep) {
-      for (let x = TERRAIN_CENTER_X - 1450; x <= TERRAIN_CENTER_X + 1450; x += scanStep) {
-        const h = terrain.heightAt(x, z);
-        const elevNorm = (h - cfg.baseAltitude) * invMaxRelief;
-        if (elevNorm < 0.34) continue;
-        const n = terrain.normalAt(x, z);
-        const steep = 1 - n.y;
-        const avgAround =
-          0.25 *
-          (terrain.heightAt(x - 65, z) +
-            terrain.heightAt(x + 65, z) +
-            terrain.heightAt(x, z - 65) +
-            terrain.heightAt(x, z + 65));
-        const prominence = clamp((h - avgAround) / Math.max(14, cfg.maxRelief * 0.25), 0, 1);
-        const score = elevNorm * 0.55 + prominence * 0.75 + steep * 0.45;
-        if (score >= 0.48) {
-          candidates.push({ x, y: h, z, strength: clamp(score, 0.35, 1.0) });
-        }
-      }
-    }
-
     if (candidates.length === 0) return;
 
-    // Select up to 340 strongest ridge-crest sites (deterministic LCG shuffle/stride)
-    candidates.sort((a, b) => b.strength - a.strength);
-    const maxWisps = Math.min(340, candidates.length);
+    const maxWisps = candidates.length;
     const instGeo = this.ridgeWispBaseGeo.clone();
     const aOrigin = new Float32Array(maxWisps * 4);
     const aSeed = new Float32Array(maxWisps * 4);
@@ -2016,6 +1991,7 @@ export class WorldRenderer {
     const simExt = sim as SimWithPlanetaryFields;
 
     // Cleanly remove & dispose previous per-encounter GPU resources
+    const skyMotion = this.passageSky?.motion;
     this.passageSky = undefined;
     this.surveyVisual = undefined;
     this.worldGroup.visible = this.skyPhenomena.root.visible = true;
@@ -2076,12 +2052,14 @@ export class WorldRenderer {
 
     // 0A. Resolve Living World Climate & Update Rayleigh + Mie Sky, Sun/Hemisphere Lights & PMREM
     const climate = this.resolveClimateConfig(simExt);
-    this.applyClimateAtmosphere(climate, true);
     const planetarySystem = simExt.gravity?.system;
     const terrain = simExt.terrain;
 
     const world = sim.survey && !sim.encounter.calibrationRings.length && sim.getPlayer()?.flight?.world;
     const ready = this.regions.enter(world && terrain ? { world, terrain: terrain.config, climate } : undefined, sim.lightingPreset);
+
+    const views = this.arrivals.enter(ready, climate, this.encounterDisposables);
+    this.applyClimateAtmosphere(climate, true, views?.reflections);
 
     // 0B. Photo-Realistic Multi-Biome PBR Terrain, Gerstner Water, Waterfalls, Instanced Forests & Clouds!
     const hasReliefTerrain = Boolean(terrain && terrain.config.maxRelief > 0);
@@ -2094,19 +2072,19 @@ export class WorldRenderer {
     }
 
     if (hasReliefTerrain && terrain) {
-      this.terrainHandle = buildHyperRealTerrain(terrain, climate, this.encounterDisposables, ready && unpack(ready.land));
+      this.terrainHandle = views?.land ?? buildHyperRealTerrain(terrain, climate, this.encounterDisposables, ready && unpack(ready.land));
       this.worldGroup.add(this.terrainHandle.mesh);
 
-      this.waterHandle = buildHyperRealWater(terrain, climate, this.encounterDisposables, ready?.water && unpack(ready.water));
+      this.waterHandle = views ? views.water : buildHyperRealWater(terrain, climate, this.encounterDisposables, ready?.water && unpack(ready.water));
       if (this.waterHandle) {
         this.worldGroup.add(this.waterHandle.mesh);
-        this.depths = buildDepthScenery(terrain, this.terrainHandle.mesh, this.waterHandle.mesh, this.sunDir);
+        this.depths = views?.depths ?? buildDepthScenery(terrain, this.terrainHandle.mesh, this.waterHandle.mesh, this.sunDir);
         this.worldGroup.add(this.depths.root);
-        this.encounterDisposables.push(this.depths);
+        if (!views) this.encounterDisposables.push(this.depths);
       }
 
       const waterfalls = this.resolveWaterfalls(climate, terrain);
-      this.waterfallHandle = buildWaterfallsAndMist(
+      this.waterfallHandle = views ? views.waterfalls : buildWaterfallsAndMist(
         waterfalls,
         terrain,
         climate,
@@ -2116,7 +2094,7 @@ export class WorldRenderer {
         this.worldGroup.add(this.waterfallHandle.group);
       }
 
-      this.biomePropsHandle = buildInstancedBiomeProps(
+      this.biomePropsHandle = views ? views.props : buildInstancedBiomeProps(
         terrain,
         climate,
         sim.encounter.calibrationRings,
@@ -2129,7 +2107,7 @@ export class WorldRenderer {
         }
       }
 
-      this.buildRidgeLiftWisps(terrain);
+      this.buildRidgeLiftWisps(terrain, ready?.ridges);
     }
 
     // 0C. Living-Sky Lenticular Cap Clouds, Soaring Thermal Birds, Desert Dust Whorls & Cumulus Caps
@@ -2137,7 +2115,7 @@ export class WorldRenderer {
     // static column or a cloud cap at its original coordinates.
     const thermals = sim.flowField.thermals.filter(t => t.id !== DUST_COLUMN);
     if (sim.survey && terrain) {
-      this.passageSky = expeditionSky(sim);
+      this.passageSky = expeditionSky(sim, skyMotion);
       const sky = this.passageSky.mesh;
       this.scene.add(sky);
       this.encounterDisposables.push(sky.geometry, sky.material, { dispose: () => sky.removeFromParent() });
@@ -2167,7 +2145,7 @@ export class WorldRenderer {
     this.skyPhenomena.rebuild(lenticularAnchors, livingThermalCues, climate);
 
     if (terrain) {
-      const landmarksHandle = buildScenicLandmarksAndLife(
+      const landmarksHandle = views ? views.landmarks : buildScenicLandmarksAndLife(
         sim.landmarks,
         terrain,
         this.activeClimate,
@@ -4811,6 +4789,7 @@ export class WorldRenderer {
 
   public dispose(): void {
     this.regions.dispose();
+    this.arrivals.dispose();
     for (const d of this.encounterDisposables) {
       d.dispose();
     }
