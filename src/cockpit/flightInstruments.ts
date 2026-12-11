@@ -62,3 +62,11 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
 }
 
 export type Instruments = ReturnType<typeof instruments>;
+
+export function mediumReport(data: Instruments): string {
+  if (data.wet) {
+    const bed = data.clearance === null ? '—' : Math.round(data.clearance) + 'M';
+    return 'DEPTH ' + Math.round(data.depth) + 'M • BED ' + bed;
+  }
+  return routeLabel(data.flight);
+}

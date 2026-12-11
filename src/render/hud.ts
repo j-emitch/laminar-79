@@ -1,4 +1,4 @@
-import { instruments, routeLabel } from '../cockpit/flightInstruments';
+import { instruments, mediumReport, routeLabel } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
 import type { PlayerDossier } from '../ai/dossier';
 import type { JevTelemetrySnapshot } from '../ai/jevClient';
@@ -282,6 +282,7 @@ export class FlightHud {
 
   private readonly radio = new RadioCaption();
   private receiving = false;
+  private hoverAvailable = false;
   private readonly altitudeLabelEl: HTMLElement;
   private readonly supportEl: HTMLElement;
   private lastWet = false;
@@ -679,6 +680,14 @@ export class FlightHud {
 
   public showRadioBark(text: string, durationSec = 5.2, squelch = true): void {
     this.radio.tune(text, durationSec, squelch);
+  }
+
+  public showRequestedReport(text: string, durationSec: number, squelch = true): void {
+    this.radio.tune(text, durationSec, squelch, true);
+  }
+
+  public canShowHover(): boolean {
+    return this.hoverAvailable;
   }
 
   public isRadioRxActive(): boolean {
@@ -1160,9 +1169,11 @@ export class FlightHud {
     }
 
     const guidance = flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
-      : wet ? 'DEPTH ' + altM + 'M  •  ' + this.aglEl.textContent : route);
+      : mediumReport(panel));
     const caption = this.radio.advance(dt);
-    const channel = helmetChannel(dirSnap, hazardKind, guidance, caption, sim.encounter.hudDisabledPureFlow);
+    const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
+      sim.encounter.hudDisabledPureFlow, this.radio.requested);
+    this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
     this.receiving = channel === 'radio';
     if (this.receiving) {
       const text = 'VHF 243 • ' + caption;

@@ -408,6 +408,22 @@ describe('One helmet channel', () => {
     expect(helmetChannel(snapshot, '', '', '', false)).toBe('insight');
   });
 
+  it('keeps requested vectors above routine depth or transit, below hazards and off in Pure Flow', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed());
+    const snapshot = dir.update(makeInput(), 0.1);
+    const radio = new RadioCaption();
+    radio.tune('DEPTH 33M • BED 25M', 3, true, true);
+    radio.tune('ambient', 5);
+    const report = radio.advance(1);
+    expect(report).toBe('DEPTH 33M • BED 25M');
+    expect(helmetChannel(snapshot, '', 'Current', report, false, radio.requested)).toBe('radio');
+    expect(helmetChannel(snapshot, 'SEABED', 'Current', report, false, radio.requested)).toBe('hazard');
+    expect(helmetChannel(snapshot, '', '→ ORION', report, true, radio.requested)).toBe('off');
+    expect(radio.advance(2)).toBe('');
+    expect(radio.requested).toBe(false);
+  });
+
   it('pages captions on flight time, pauses, replaces and clears without stale words', () => {
     const radio = new RadioCaption();
     radio.tune('A'.repeat(72) + ' second', 6);

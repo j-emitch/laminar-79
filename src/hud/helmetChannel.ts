@@ -4,11 +4,14 @@ import type { DirectiveSnapshot } from './directiveDirector';
 export class RadioCaption {
   private pages: string[] = [];
   private elapsed = 0;
-  private seconds = 0;
+  private seconds = 1;
   squelch = false;
+  requested = false;
 
-  tune(text: string, duration: number, squelch = true) {
+  tune(text: string, duration: number, squelch = true, requested = false) {
+    if (this.requested && !requested) return;
     this.clear();
+    this.requested = requested;
     this.squelch = squelch;
     for (const word of text.trim().replace(/^\[VHF[^\]]*\]\s*/, '').split(/\s+/)) {
       if (!word) continue;
@@ -22,23 +25,28 @@ export class RadioCaption {
   clear() {
     this.pages.length = 0;
     this.elapsed = 0;
+    this.requested = false;
   }
 
   advance(dt: number) {
     this.elapsed += dt;
     const page = Math.floor(this.elapsed / this.seconds);
-    return this.pages[page] ?? '';
+    const value = this.pages[page];
+    if (!value) this.clear();
+    return value ?? '';
   }
 }
 
 export function helmetChannel(
-  snapshot: DirectiveSnapshot, hazard: string, guidance: string, caption: string, pure: boolean,
+  snapshot: DirectiveSnapshot, hazard: string, guidance: string, caption: string, pure: boolean, requested = false,
 ) {
   const dir = snapshot.directive;
   if (pure) return 'off';
   if (hazard) return 'hazard';
   const hero = dir.visible && dir.stage === 'hero' && !dir.suppressedByHazard;
   if (hero && dir.category === 'EMERGENCY RECOVERY') return 'directive';
+  // An explicit vector request replaces routine guidance until its last page.
+  if (requested && caption) return 'radio';
   if (guidance) return 'guidance';
   if (hero) return 'directive';
   if (caption) return 'radio';

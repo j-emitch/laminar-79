@@ -1,5 +1,5 @@
 import './style.css';
-import { instruments } from './cockpit/flightInstruments';
+import { instruments, mediumReport } from './cockpit/flightInstruments';
 import * as THREE from 'three';
 import {
   classifyPlayerManeuver,
@@ -626,7 +626,7 @@ class LaminarApp {
     el.style.cssText = [
       'position:fixed',
       'left:50%',
-      'bottom:35.5%',
+      'top:18%',
       'transform:translateX(-50%)',
       'pointer-events:none',
       'z-index:25',
@@ -639,7 +639,6 @@ class LaminarApp {
       'white-space:nowrap',
       'text-shadow:0 0 8px rgba(0,245,255,0.65),0 1px 2px rgba(2,6,14,0.98),0 0 2px rgba(0,0,0,0.95)',
       'opacity:0',
-      'transition:opacity 0.12s ease',
     ].join(';');
     hudRoot.appendChild(el);
     return el;
@@ -1498,7 +1497,6 @@ class LaminarApp {
     const alpha = this.paused ? 1 : Math.min(1, this.accumulator / FIXED_DT);
     // Zero-allocation live tactical world feed to the 3-mode cockpit CRT MFD + live cockpit hover telemetry
     this.syncCrtTacticalContext(frameDt);
-    this.updateHoverCallout();
 
     this.renderer.render(this.sim, this.lastSignals, alpha, frameDt);
     this.hud.update(
@@ -1509,6 +1507,7 @@ class LaminarApp {
       this.jev.telemetry,
       this.paused ? 0 : frameDt
     );
+    this.updateHoverCallout();
     const radioRxActive = this.hud.isRadioRxActive();
     if (radioRxActive !== this.prevRadioRxActive && !this.paused) {
       this.audio.triggerHeadsetRadioSquelch(!radioRxActive);
@@ -1608,7 +1607,7 @@ class LaminarApp {
 
     const panel = instruments(this.lastSignals, player);
     if (!panel.air) {
-      this.hud.showRadioBark(panel.flight?.cue || (panel.wet ? 'CHECK SEABED CLEARANCE' : 'FOLLOW THE TRANSIT ARC'));
+      this.hud.showRequestedReport([mediumReport(panel), panel.flight?.cue].filter(Boolean).join(' • '), 4);
       return;
     }
 
@@ -1727,7 +1726,7 @@ class LaminarApp {
         : 'Optimal glide trim +4.5° α.';
 
     const advisory = `CHORUS TAC-NAV: "${parts.join(' ')}${targetClause} ${glideHint}"`;
-    this.hud.showRadioBark(advisory, 6.4);
+    this.hud.showRequestedReport(advisory, 6.4);
   }
 
   private triggerCwpBiteTest(): void {
@@ -2040,6 +2039,11 @@ class LaminarApp {
       case 'alt': {
         this.playCockpitFoley('crt');
         if (player) {
+          const panel = instruments(this.lastSignals, player);
+          if (!panel.air) {
+            this.hud.showRequestedReport(mediumReport(panel), 3.2, false);
+            break;
+          }
           const altM = Math.round(player.pos.y);
           const aglM = Math.round(player.aero.agl ?? player.pos.y);
           const daM = Math.round(player.aero.densityAltitudeM ?? player.pos.y);
@@ -2104,7 +2108,7 @@ class LaminarApp {
   }
 
   private updateHoverCallout(): void {
-    if (this.paused || this.dialog.open || this.kneeboardOpen || this.pointerDragged) {
+    if (!this.hud.canShowHover() || this.paused || this.dialog.open || this.kneeboardOpen || this.pointerDragged) {
       if (this.lastHoverCalloutText !== '') {
         this.lastHoverCalloutText = '';
         this.hoverCalloutEl.style.opacity = '0';
@@ -2166,6 +2170,11 @@ class LaminarApp {
           break;
         }
         case 'alt': {
+          const panel = instruments(this.lastSignals, player);
+          if (!panel.air) {
+            text = mediumReport(panel);
+            break;
+          }
           const altM = Math.round(player?.pos.y ?? 0);
           const aglM = Math.round(player?.aero.agl ?? 0);
           const daM = Math.round(player?.aero.densityAltitudeM ?? altM);
