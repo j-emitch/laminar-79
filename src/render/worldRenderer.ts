@@ -59,6 +59,10 @@ import {
 } from './scenicLandmarks';
 import { buildDepthScenery } from './depthScenery';
 import { AeroVisualsSystem } from './aeroVisuals';
+import { DUST_COLUMN } from '../sim/worldSurvey';
+import { expeditionSky } from './expeditionSky';
+import { outerTerrain } from './outerTerrain';
+import { surveyScenery } from './surveyScenery';
 import { SkyPhenomenaSystem } from './skyPhenomena';
 
 type SimWithPlanetaryFields = FluidSimEngine & {
@@ -278,6 +282,8 @@ export class WorldRenderer {
 
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
+  private passageSky?: ReturnType<typeof expeditionSky>;
+  private surveyVisual?: ReturnType<typeof surveyScenery>;
   private skyDome!: SkyDomeHandle;
   private starPoints: THREE.Points | null = null;
   private flatFloorGrid!: THREE.GridHelper;
@@ -2002,6 +2008,11 @@ export class WorldRenderer {
     const simExt = sim as SimWithPlanetaryFields;
 
     // Cleanly remove & dispose previous per-encounter GPU resources
+    this.passageSky = undefined;
+    this.surveyVisual = undefined;
+    this.worldGroup.visible = this.skyPhenomena.root.visible = true;
+    this.skyDome.mesh.visible = true;
+    if (this.starPoints) this.starPoints.visible = true;
     while (this.worldGroup.children.length > 0) {
       this.worldGroup.remove(this.worldGroup.children[0]);
     }
@@ -2048,10 +2059,12 @@ export class WorldRenderer {
     this.resetHitBursts();
     this.resetCondensationRibbons();
     this.aeroVisuals.reset();
-    resetPilotHeadState(this.headState);
-    this.prevHeadVelValid = false;
-    this.lastMeasuredDvLongG = 0;
-    this.smoothLongAccelG = 0;
+    if (!sim.passage.inbound) {
+      resetPilotHeadState(this.headState);
+      this.prevHeadVelValid = false;
+      this.lastMeasuredDvLongG = 0;
+      this.smoothLongAccelG = 0;
+    }
 
     // 0A. Resolve Living World Climate & Update Rayleigh + Mie Sky, Sun/Hemisphere Lights & PMREM
     const climate = this.resolveClimateConfig(simExt);
@@ -2108,6 +2121,24 @@ export class WorldRenderer {
     }
 
     // 0C. Living-Sky Lenticular Cap Clouds, Soaring Thermal Birds, Desert Dust Whorls & Cumulus Caps
+    // The moving dust source has its own live emitter, never bake a second
+    // static column or a cloud cap at its original coordinates.
+    const thermals = sim.flowField.thermals.filter(t => t.id !== DUST_COLUMN);
+    if (sim.survey && terrain) {
+      this.passageSky = expeditionSky(sim);
+      const sky = this.passageSky.mesh;
+      this.scene.add(sky);
+      this.encounterDisposables.push(sky.geometry, sky.material, { dispose: () => sky.removeFromParent() });
+      this.surveyVisual = surveyScenery(sim);
+      this.encounterDisposables.push(this.surveyVisual);
+      this.worldGroup.add(this.surveyVisual.root);
+      for (const handle of [this.terrainHandle, this.waterHandle]) {
+        if (!handle) continue;
+        const rim = outerTerrain(handle.mesh, terrain, handle === this.waterHandle);
+        this.worldGroup.add(rim);
+        this.encounterDisposables.push(rim.geometry);
+      }
+    }
     const prevailingWind = sim.flowField.sampleAmbientWind({ x: 0, y: 240, z: 0 }, sim.simTime);
     const lenticularAnchors = buildLenticularCloudAnchors(
       hasReliefTerrain ? terrain : undefined,
@@ -2115,7 +2146,7 @@ export class WorldRenderer {
       prevailingWind
     );
     const livingThermalCues = buildLivingThermalCues(
-      sim.flowField.thermals,
+      thermals,
       climate,
       hasReliefTerrain ? terrain : undefined
     );
@@ -2152,7 +2183,7 @@ export class WorldRenderer {
     for (const body of orbitingBodies) {
       this.orbitingPlanetVisuals.push(this.buildOrbitingPlanetoid(body));
     }
-    if (orbitingBodies.length >= 1) {
+    if (orbitingBodies.length >= 1 && !(sim.survey && sim.getPlayer()?.flight?.world === 'roche_slingshot')) {
       // Dynamic L1 / Binary Tidal Zero-G Saddle Shimmer Ring placed at physically verified micro-G saddles!
       const saddleGroup = new THREE.Group();
       const saddleGeo = new THREE.TorusGeometry(62, 1.4, 8, 56);
@@ -2321,7 +2352,6 @@ export class WorldRenderer {
 
     // 2. Climate-Adapted Convective Thermals: Sunlit Desert Dust-Devil Vortex Plumes on Sahara-Prime,
     //    or Refined Atmospheric Convective Updraft Columns + Rising Sparkling Motes elsewhere!
-    const thermals = sim.flowField.thermals;
     const isDesertClimate = climate.id === 'arid_desert';
     if (thermals.length > 0) {
       const diamondsPerThermal = 68;
@@ -2643,6 +2673,13 @@ export class WorldRenderer {
     for (const enemy of sim.getEnemies()) {
       this.rivalVisuals.set(enemy.id, this.createRivalMesh(enemy));
     }
+
+    // Geometry disposal alone does not free instanceMatrix or instanceColor.
+    this.worldGroup.traverse(obj => {
+      if (obj instanceof THREE.InstancedMesh && !this.encounterDisposables.includes(obj)) {
+        this.encounterDisposables.push(obj);
+      }
+    });
   }
 
   private createCalibrationGateVisual(ring: CalibrationRing): GateVisual {
@@ -3887,6 +3924,17 @@ export class WorldRenderer {
 
     // 1B. Animate Hyper-Real Sky, Multi-Biome Terrain, Gerstner Water, Waterfalls, Forests, Clouds & Weather!
     this.skyDome.update(signals.simTime);
+    if (this.passageSky) {
+      const atmosphere = this.passageSky.update(pPos) < 1;
+      this.worldGroup.visible = this.skyPhenomena.root.visible = atmosphere;
+      this.skyDome.mesh.visible = atmosphere;
+      if (this.starPoints) this.starPoints.visible = atmosphere;
+      this.surveyVisual?.update();
+      // Haze now follows the pilot across the outer land and sea grids.
+      for (const handle of [this.terrainHandle, this.waterHandle]) {
+        handle?.uniforms.uMeshCenterXZ.value.set(pPos.x, pPos.z);
+      }
+    }
 
     const playerAgl =
       signals.playerAgl ??

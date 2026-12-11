@@ -1,0 +1,63 @@
+import type { CraftSpawnConfig, FluidSimEngine } from '../sim/engine';
+import { carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
+import { clamp, vec3 } from '../sim/math';
+import { ENCOUNTERS, type EncounterDefinition } from './encounters';
+
+export const REGION_NAMES: Record<FlightWorld, string> = {
+  calibration: 'Aurelia', twin_mirrors: 'Pelagia', roche_slingshot: 'Orion',
+  grand_harmonic: 'Sahara', velvet_shear: 'Calypso', free_flight: 'Gaia',
+};
+
+export function region(world: FlightWorld): EncounterDefinition {
+  const enc = ENCOUNTERS.find(e => e.id === world)!;
+  return {
+    ...enc, title: 'Expedition', actLabel: REGION_NAMES[world],
+    rewardXp: 0, rewardCredits: 0, rivals: [], calibrationRings: [], skylabActive: false,
+  };
+}
+
+/** Called between frames. Only translation changes reference frame. Keep airframe
+ * history, re-sample local fields and seed energy in the new gravity datum. */
+export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
+  const before = sim.getPlayer();
+  if (!before || before.decohered || sim.encounter.phase !== 'active') return null;
+  const from = flightOf(before);
+  if (!from.expedition || !from.destination || from.transit !== 1) return null;
+  const enc = region(from.destination);
+  const { id, name, tier, upgrades, harmony, vel, quat } = before;
+  // Project the current course back from the central basin. Shallow entries need more runway.
+  const lead = clamp((before.pos.y - 500) / Math.max(1, -vel.y), 6, 3100 / Math.max(1, Math.hypot(vel.x, vel.z)));
+  const pos = vec3(-vel.x * lead, before.pos.y, -vel.z * lead);
+  const spawn: CraftSpawnConfig = { id, name, tier, upgrades, harmony, vel, quat, pos, isPlayer: true };
+  const honor = sim.encounter.honorScore;
+  sim.initWorld({
+    ...enc, encounterId: enc.id, expedition: true, arrivalTick: sim.tickCount,
+    hudDisabledPureFlow: sim.encounter.hudDisabledPureFlow, spawns: [spawn],
+  });
+  sim.encounter.honorScore = honor;
+  const next = sim.getPlayer()!;
+  const local = next.aero;
+  Object.assign(next, {
+    flight: carryFlight(from, from.destination), maxHarmony: before.maxHarmony,
+    controls: before.controls, omega: before.omega, discCooldown: before.discCooldown,
+    _physiology: before._physiology, _propulsion: before._propulsion,
+    _icingFactor: before._icingFactor, _avionics: before._avionics,
+    _aeroelastic: before._aeroelastic, _gkSeparationX: before._gkSeparationX,
+    _wagnerClLag: before._wagnerClLag, _prevAlpha: before._prevAlpha,
+    _stripSeparationX: before._stripSeparationX, _stripPrevAlpha: before._stripPrevAlpha,
+    _coandaAttachment: before._coandaAttachment, _tailDownwashRad: before._tailDownwashRad,
+  } satisfies Partial<typeof next>);
+  // Keep earned momentum and heat. A pending turn cannot complete across a boundary.
+  if (next._propulsion) next._propulsion.whipWindowSec = 0;
+  const a = before.aero;
+  Object.assign(local, {
+    dynamicPressure: 0, gLoad: a.gLoad, alpha: a.alpha, beta: a.beta, icingFactor: a.icingFactor,
+    throttleLever: a.throttleLever, throttleDetent: a.throttleDetent, flightLawMode: a.flightLawMode,
+    antiIceActive: a.antiIceActive, boostCharge: a.boostCharge, boostLevel: a.boostLevel,
+    boostActive: a.boostActive, boostOverheated: a.boostOverheated, momentumChain: a.momentumChain,
+    cerebralPerfusion: a.cerebralPerfusion, adrenalineIntensity: a.adrenalineIntensity,
+    greyoutFactor: a.greyoutFactor, blackoutFactor: a.blackoutFactor, redoutFactor: a.redoutFactor,
+    earMuffleFactor: a.earMuffleFactor, glocActive: a.glocActive, glocRecovering: a.glocRecovering,
+  } satisfies Partial<typeof local>);
+  return enc;
+}

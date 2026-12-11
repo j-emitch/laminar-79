@@ -1,0 +1,123 @@
+import type { WrenchResult } from './aero';
+import { adjacentWorld, flightOf } from './flightMastery';
+import { bodyAxes, clamp, smoothstep, vDot, vec3, vLen, vLerp, vScale, vSub } from './math';
+import type { AircraftState, ClimateSample, FlowSample } from './types';
+
+export const SPACE_ALTITUDE = 1200;
+export const PASSAGE_LENGTH = 900;
+export const REGION_RADIUS = 4200;
+
+export function spaceBlend(y: number): number {
+  return smoothstep(760, SPACE_ALTITUDE, y);
+}
+
+export function thinAtmosphere(flow: FlowSample, blend: number): void {
+  flow.density *= 1 - blend;
+  flow.velocity = vScale(flow.velocity, 1 - blend);
+  const air = 1 - blend;
+  flow.turbulence *= air;
+  flow.shearDeltaU *= air;
+  flow.shearProximity *= air;
+  flow.thermalUpdraft *= air;
+  flow.wakeCoreHazard *= air;
+  flow.wakeUpwash *= air;
+  flow.ridgeLift = (flow.ridgeLift ?? 0) * air;
+  flow.leeSink = (flow.leeSink ?? 0) * air;
+  flow.venturiBoost = (flow.venturiBoost ?? 0) * air;
+  flow.rotorTurbulence = (flow.rotorTurbulence ?? 0) * air;
+}
+
+export function thinClimate(sample: ClimateSample, blend: number): void {
+  const air = 1 - blend;
+  sample.airDensityKgM3 *= air;
+  sample.humidity *= air;
+  sample.frostOnGlass *= air;
+  sample.rainOnGlass *= air;
+  sample.mistOnGlass *= air;
+  sample.seaSprayOnGlass *= air;
+  sample.dustOnGlass *= air;
+  sample.inCloudFactor *= air;
+  sample.waterfallProximity *= air;
+}
+
+/** Blend from aerodynamic authority to rate-controlled jets. Gravity stays live.
+ * Powered vectoring damps slip and supports weight. At idle the trajectory is ballistic.
+ * Apply to the wrench so physiology sees the actual thrust, including lateral corrections. */
+export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend: number, gravity: number): void {
+  const { controls, inertia, omega, vel, mass } = craft;
+  const { forward } = bodyAxes(craft.quat);
+  const thrust = controls.throttle + (craft._propulsion?.boostThrustFraction ?? 0);
+  const power = craft.decohered ? 0 : Math.min(1, thrust * 2);
+  const along = vDot(forward, vel);
+  const slip = vSub(vel, vScale(forward, along));
+  const jets = vScale(slip, -power * Math.min(0.95, 46 / Math.max(1, vLen(slip))));
+  jets.y += gravity * power;
+  const drive = craft.decohered ? 0 : thrust * 14 * clamp((165 - along) / 60, 0, 1);
+  jets.x += forward.x * drive;
+  jets.y += forward.y * drive;
+  jets.z += forward.z * drive;
+  wrench.forceWorld = vLerp(wrench.forceWorld, vScale(jets, mass), blend);
+  const torque = vec3(
+    (controls.pitch * 0.64 - omega.x) * inertia.x * 5,
+    (-controls.yaw * 0.72 - omega.y) * inertia.y * 5,
+    (-controls.roll * 1.25 - omega.z) * inertia.z * 5
+  );
+  wrench.torqueBody = vLerp(wrench.torqueBody, torque, blend);
+}
+
+/** Soft return inside an expanded landscape, with a hard guard for extreme speeds.
+ * Space is unbounded horizontally. Re-enter over the nearest covered approach. */
+export function containRegion(craft: AircraftState, dt: number): void {
+  const { pos, vel } = craft;
+  if (pos.y > 3200) {
+    vel.y -= ((pos.y - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
+  }
+  if (pos.y >= SPACE_ALTITUDE) return;
+  const radius = Math.hypot(pos.x, pos.z);
+  if (radius <= REGION_RADIUS - 500) return;
+  const x = pos.x / radius;
+  const z = pos.z / radius;
+  const outward = Math.max(0, vel.x * x + vel.z * z);
+  const pull = (radius - REGION_RADIUS + 500) * 0.25 + outward * 0.65;
+  const brake = radius >= REGION_RADIUS ? outward : pull * dt;
+  vel.x -= x * brake;
+  vel.z -= z * brake;
+  if (radius >= REGION_RADIUS) {
+    pos.x = x * REGION_RADIUS;
+    pos.z = z * REGION_RADIUS;
+    craft.prevPos = { ...pos };
+  }
+}
+
+/** North advances the circuit, south retraces it. Count displacement, never time.
+ * A pilot can break away right up to the descent. Arrival re-arms below the clouds. */
+export class Passage {
+  private meters = 0;
+
+  constructor(public inbound = false) {}
+
+  step(player: AircraftState): void {
+    const f = flightOf(player);
+    if (!f.expedition || f.transit === 1) return;
+    if (player.pos.y < 850) this.inbound = false;
+    const nose = bodyAxes(player.quat).forward;
+    const direction = nose.z < 0 ? 1 : -1;
+    const destination = adjacentWorld(f.world, direction);
+    const progress = (player.prevPos.z - player.pos.z) * direction;
+    if (this.inbound || player.pos.y < SPACE_ALTITUDE || player.decohered ||
+        player.aero.glocActive || Math.abs(nose.z) < 0.55 ||
+        Math.abs(nose.x) > Math.abs(nose.z) || f.destination && f.destination !== destination) {
+      this.meters = 0;
+      f.destination = null;
+      f.transit = 0;
+      return;
+    }
+    if (progress <= 0 && !f.destination) return;
+    f.destination = destination;
+    this.meters = clamp(this.meters + progress, 0, PASSAGE_LENGTH);
+    f.transit = Math.min(0.99, this.meters / PASSAGE_LENGTH);
+    if (this.meters >= PASSAGE_LENGTH && progress > 0 && nose.y < -0.12 && player.vel.y < -6) {
+      f.transit = 1;
+    }
+  }
+}
