@@ -1,5 +1,7 @@
+import { HULL_CLEARANCE } from '../sim/depths';
 import { supportRating, type FlightState, type FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
+import { SPACE_ALTITUDE } from '../sim/passage';
 import type { AircraftState, SimSignals } from '../sim/types';
 
 const destinations: Record<FlightWorld, string> = {
@@ -13,14 +15,41 @@ export function routeLabel(flight?: Readonly<FlightState>): string {
   return '→ ' + destinations[flight.destination] + ' ' + pct + '%';
 }
 
-export function airWarnings(flight?: Readonly<FlightState>): boolean {
-  return !flight || (flight.medium === 'air' && flight.transit <= 0);
+export function routeAction(flight: Readonly<FlightState>): string {
+  if (flight.transit >= 1) return 'CROSSING';
+  return flight.transit >= 0.99 ? 'LOWER NOSE TO CROSS' : 'HOLD COURSE • E/W TO ABORT';
 }
 
-export function clearanceWarning(flight: Readonly<FlightState> | undefined, terrain: boolean): boolean {
-  if (airWarnings(flight)) return terrain;
+// Breaking off a route and arriving at a new world both clear transit while still in space.
+export function airWarnings(flight?: Readonly<FlightState>, altitude = 0): boolean {
+  return !flight || (flight.medium === 'air' && flight.transit <= 0 &&
+    !(flight.expedition && altitude >= SPACE_ALTITUDE));
+}
+
+function risingObstacleAhead({ aero }: AircraftState): boolean {
+  const profile = aero.forwardTerrainProfile;
+  if (!profile) return false;
+  for (let i = 0; i < 5 && i < profile.length; i++) {
+    if (profile[i] > 2) return true;
+  }
+  return false;
+}
+
+function clearWaterSurface(craft: AircraftState): boolean {
+  // A positive climb or a commanded dive can take the craft through the waterline.
+  // Shoals, high closure and solid obstacles ahead still warrant a pull-up.
+  const { aero, vel } = craft;
+  return !!aero.overWater && finite(aero.waterDepth, 0) >= 12 && !craft.decohered &&
+    (vel.y > 0 || (!!aero.diveHeld && vel.y >= -12)) && !risingObstacleAhead(craft);
+}
+
+export function clearanceWarning(flight: Readonly<FlightState> | undefined, terrain: boolean, craft?: AircraftState): boolean {
+  if (airWarnings(flight, craft?.pos.y)) return terrain && !(craft && clearWaterSurface(craft));
   const bottom = flight?.bottomClearanceM;
-  return flight?.medium !== 'air' && bottom != null && Number.isFinite(bottom) && bottom < 12;
+  if (flight?.medium === 'air' || bottom == null || !Number.isFinite(bottom)) return false;
+  // Fast deliberate entries naturally exceed the air sink-rate threshold. Warn
+  // for the actual bed, a projected strike within a second, or a wall ahead.
+  return bottom < 12 || !!craft && (bottom - HULL_CLEARANCE <= -craft.vel.y || risingObstacleAhead(craft));
 }
 
 export function loadWarning(g: number): boolean {
@@ -37,13 +66,13 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   const aero = craft?.aero;
   const hull = finite(flight?.hullG, finite(aero?.gLoad, finite(signals.playerGLoad, 1)));
   const seat = finite(flight?.pilotG, hull);
-  const air = airWarnings(flight);
+  const air = airWarnings(flight, craft?.pos.y);
   const wet = !!flight && flight.medium !== 'air';
   const agl = aero?.agl ?? signals.playerAgl ?? craft?.flowSample.terrainAgl;
   const bottom = flight?.bottomClearanceM;
   const clearance = wet ? bottom : air ? agl : null;
   const near = clearanceWarning(flight, !!(signals.playerTerrainWarn || aero?.terrainProximityWarn)
-    || (agl != null && agl < 12));
+    || (agl != null && agl < 12), craft);
   const stalled = air && !!(aero?.isStalled || signals.playerStalled);
   const icing = air && (signals.icingFactor ?? aero?.icingFactor ?? 0) > 0.25;
   const blackout = !!(signals.playerGlocActive || aero?.glocActive);
@@ -68,5 +97,5 @@ export function mediumReport(data: Instruments): string {
     const bed = data.clearance === null ? '—' : Math.round(data.clearance) + 'M';
     return 'DEPTH ' + Math.round(data.depth) + 'M • BED ' + bed;
   }
-  return routeLabel(data.flight);
+  return data.flight?.destination ? routeLabel(data.flight) + ' • ' + routeAction(data.flight) : '';
 }

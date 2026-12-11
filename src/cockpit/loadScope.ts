@@ -1,6 +1,6 @@
 import { clamp } from '../sim/math';
 import type { SimSignals } from '../sim/types';
-import { routeLabel, type Instruments } from './flightInstruments';
+import { routeAction, routeLabel, type Instruments } from './flightInstruments';
 
 const SPAN = 6;
 const SIZE = SPAN * 30 + 1;
@@ -172,8 +172,8 @@ export class LoadScope {
       ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
     label(status, 16, 262, 30, data.near ? red : cyan);
-    const action = hazard || flight?.cue.trim() || (data.wet ? flight?.medium.toUpperCase()
-      : route ? 'TRANSIT' : '1 • POLAR');
+    const action = hazard || (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
+      (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
     label(action ?? '', 16, 301, 30, hazard ? red : gold);
     ctx.restore();
   }

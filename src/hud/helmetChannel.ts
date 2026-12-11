@@ -10,13 +10,15 @@ export class RadioCaption {
   private medium?: FlightState['medium'];
   private destination?: FlightState['destination'];
   private cue?: string;
-  private inTransit = false;
+  private passage: 'local' | 'transit' | 'crossing' = 'local';
+  private fresh = false;
   squelch = false;
   requested = false;
 
   tune(text: string, duration: number, squelch = true, requested = false) {
     if (this.requested && !requested) return;
     this.clear();
+    this.fresh = true;
     this.requested = requested;
     this.squelch = squelch;
     for (const word of text.trim().replace(/^\[VHF[^\]]*\]\s*/, '').split(/\s+/)) {
@@ -32,16 +34,21 @@ export class RadioCaption {
     this.pages.length = 0;
     this.elapsed = 0;
     this.requested = false;
+    this.fresh = false;
   }
 
   advance(dt: number, flight?: Readonly<FlightState>) {
     // The contract mutates in place. Remember values, never the FlightState reference.
-    const inTransit = (flight?.transit ?? 0) > 0;
-    if (this.pages.length && (inTransit !== this.inTransit || flight?.world !== this.world || flight?.medium !== this.medium ||
-        flight?.destination !== this.destination || flight?.cue !== this.cue)) {
+    const transit = flight?.transit ?? 0;
+    const passage = transit >= 0.99 ? 'crossing' : transit > 0 ? 'transit' : 'local';
+    // Physics can queue a new arrival or bearing before this frame's first HUD update.
+    // Bind that caption to the new context, then invalidate on subsequent changes.
+    if (this.pages.length && !this.fresh && (passage !== this.passage || flight?.world !== this.world ||
+        flight?.medium !== this.medium || flight?.destination !== this.destination || flight?.cue !== this.cue)) {
       this.clear();
     }
-    this.inTransit = inTransit;
+    this.fresh = false;
+    this.passage = passage;
     this.world = flight?.world;
     this.medium = flight?.medium;
     this.destination = flight?.destination;
