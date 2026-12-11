@@ -1,4 +1,4 @@
-import type { CraftSpawnConfig, FluidSimEngine } from '../sim/engine';
+import { FIXED_DT, type CraftSpawnConfig, type FluidSimEngine } from '../sim/engine';
 import { carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
 import { approachPosition } from '../sim/passage';
 import { ENCOUNTERS, type EncounterDefinition } from './encounters';
@@ -14,6 +14,12 @@ export function region(world: FlightWorld): EncounterDefinition {
     ...enc, title: 'Expedition', actLabel: REGION_NAMES[world],
     rewardXp: 0, rewardCredits: 0, rivals: [], calibrationRings: [], skylabActive: false,
   };
+}
+
+/** A nominal 120 Hz frame can fall just below one tick when subtracting
+ * timestamps. The boundary and physics loop must agree on the same frame. */
+export function flightStepDue(accumulator: number): boolean {
+  return accumulator + 1e-9 >= FIXED_DT;
 }
 
 /** Called between frames. Only translation changes reference frame. Keep airframe

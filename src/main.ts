@@ -26,7 +26,7 @@ import {
   type CrtDisplayMode,
   type CrtTacticalContext,
 } from './cockpit/crtDisplay';
-import { region, REGION_NAMES, transfer } from './campaign/expedition';
+import { flightStepDue, region, REGION_NAMES, transfer } from './campaign/expedition';
 import { expeditionVector, routeBoard } from './campaign/routeBoard';
 import { FLIGHT_WORLDS, flightOf } from './sim/flightMastery';
 import { FlightHud } from './render/hud';
@@ -1312,7 +1312,7 @@ class LaminarApp {
       this.accumulator += frameDt;
       // Finish the departure frame with its own signals. Build exactly once,
       // before the first destination tick, even on displays faster than physics.
-      if (this.accumulator >= FIXED_DT && this.sim.getPlayer()?.flight?.transit === 1) {
+      if (flightStepDue(this.accumulator) && this.sim.getPlayer()?.flight?.transit === 1) {
         const arrival = transfer(this.sim);
         if (arrival) {
           this.currentEncounter = arrival;
@@ -1350,7 +1350,7 @@ class LaminarApp {
       let latchedSeaSprayOnGlass = 0;
       const extSim = this.sim as ExtendedSimEngine;
 
-      while (this.accumulator + 1e-9 >= FIXED_DT && steps < maxStepsPerFrame) {
+      while (flightStepDue(this.accumulator) && steps < maxStepsPerFrame) {
         const inputs: Record<string, RawKeyState> = {};
         const player = this.sim.getPlayer();
         if (player) {

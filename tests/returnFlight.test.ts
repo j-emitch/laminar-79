@@ -1,9 +1,18 @@
 import { expect, it } from 'vitest';
-import { region, transfer } from '../src/campaign/expedition';
+import { flightStepDue, region, transfer } from '../src/campaign/expedition';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine } from '../src/sim/engine';
 import { flightOf } from '../src/sim/flightMastery';
 import { SPACE_ALTITUDE } from '../src/sim/passage';
+
+it('admits the next 120 Hz boundary frame despite timestamp rounding and waits on a half frame', () => {
+  const now = 25_000;
+  const next = now + 1000 / 120;
+  const elapsed = (next - now) / 1000;
+  expect(elapsed).toBeLessThan(1 / 120);
+  expect(flightStepDue(elapsed)).toBe(true);
+  expect(flightStepDue(elapsed / 2)).toBe(false);
+});
 
 it.each([19, 40, 55])('returns from an orbital diversion at %i s without striking the invisible rim', start => {
   const sim = new FluidSimEngine(1979);
