@@ -1,4 +1,4 @@
-import { HULL_CLEARANCE, publishDepth, sampleImmersion, waterContact } from './depths';
+import { HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, waterContact } from './depths';
 import { blendWaterWrench, createAeroModel, type AeroModel } from './aero';
 import {
   cloneAeroelasticWingState,
@@ -1483,10 +1483,18 @@ export class FluidSimEngine {
 
       // Real Terrain Cushion, Water Surface Skimming & Scrape Bounce Recovery
       let tSample = this.terrain.sample(craft.pos, craft.wingspan);
+      // Resolve the bed before classifying a steep bank as a dry landing.
+      const bedStrike = immersion && craft.pos.y < tSample.height + HULL_CLEARANCE
+        ? seabedContact(this.terrain, craft.prevPos, craft.pos) : null;
+      if (bedStrike) {
+        craft.pos = bedStrike.pos;
+        tSample = this.terrain.sample(craft.pos, craft.wingspan);
+      }
       const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
-      const contact = waterContact(craft, tSample, diveHeld);
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
-      if (contact !== 'clear' && !this.touchingWater.has(craft)) {
+      const touchingWater = this.touchingWater.has(craft);
+      const contact = waterContact(craft, tSample, diveHeld, touchingWater);
+      if (contact !== 'clear' && !touchingWater) {
         this.touchingWater.add(craft);
         if (contact === 'skip') craft.harmony = Math.max(1, craft.harmony - 3);
         if (craft.isPlayer) {
@@ -1504,18 +1512,19 @@ export class FluidSimEngine {
         craft.omega.x = Math.max(craft.omega.x, 0.32);
         craft.omega.z *= 0.65;
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
-      } else if (craft.pos.y < hFloor) {
+      } else if (bedStrike || craft.pos.y < hFloor) {
         beforeImpact ??= vClone(craft.vel);
-        const pen = hFloor - craft.pos.y;
-        const nY = Math.max(0.35, tSample.normal.y);
-        craft.pos = vAddScaled(craft.pos, tSample.normal, pen / nY);
-        const recheckH = this.terrain.heightAt(craft.pos.x, craft.pos.z) + 2.8;
-        if (craft.pos.y < recheckH) {
-          craft.pos.y = recheckH;
+        if (!bedStrike) {
+          const pen = hFloor - craft.pos.y;
+          const nY = Math.max(0.35, tSample.normal.y);
+          craft.pos = vAddScaled(craft.pos, tSample.normal, pen / nY);
+          const recheckH = this.terrain.heightAt(craft.pos.x, craft.pos.z) + HULL_CLEARANCE;
+          if (craft.pos.y < recheckH) craft.pos.y = recheckH;
         }
-        const vInward = vDot(craft.vel, tSample.normal);
+        const normal = bedStrike?.normal ?? tSample.normal;
+        const vInward = vDot(craft.vel, normal);
         if (vInward < 0) {
-          craft.vel = vAddScaled(craft.vel, tSample.normal, -(1 + 0.35) * vInward);
+          craft.vel = vAddScaled(craft.vel, normal, -(1 + ROCK_RESTITUTION) * vInward);
         }
         if (craft.vel.y < 2.0) {
           craft.vel.y = 2.0;

@@ -1,20 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
+import { retryApproach } from '../src/campaign/flightLessons';
+import { instruments } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
-import { waterCurrent } from '../src/sim/depths';
-import { FluidSimEngine } from '../src/sim/engine';
+import { HULL_CLEARANCE, waterCurrent } from '../src/sim/depths';
+import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
+import { FlightJudge } from '../src/sim/flightJudge';
 import { flightOf } from '../src/sim/flightMastery';
-import { bodyAxes, qFromAxisAngle, vec3 } from '../src/sim/math';
+import { bodyAxes, qFromAxisAngle, vec3, vLen, vSub } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 const stock = ['sol_drifter', 'velvet_saucer', 'stardust'] as const;
 
-function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirrors', autoTrim = false) {
+function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirrors', autoTrim = false, expedition = false) {
   const world = ENCOUNTERS.find(e => e.id === id)!;
   const sim = new FluidSimEngine(1979);
   const surface = world.terrainConfig.waterLevel!;
   sim.initWorld({
-    ...world, encounterId: id,
+    ...world, encounterId: id, expedition,
     spawns: [{
       tier, id: 'pilot', name: 'Pilot', isPlayer: true,
       upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
@@ -29,6 +32,48 @@ function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirr
 }
 
 describe.each(stock)('%s stock hull', tier => {
+  it('can abort or complete the vent line starting the dive 200 ms after retry', () => {
+    for (const abort of [true, false]) {
+      const { sim, flight, p, step } = approach(tier, 4, 0, 400, 'twin_mirrors', true, true);
+      flight.chart.qualifications.push('ridge');
+      const judge = new FlightJudge();
+      expect(retryApproach(sim, judge)).toBe(true);
+      const media = [flight.medium];
+      let splash = 0, pull = Infinity, depth = 0;
+      for (let i = 0; i < (abort ? 350 : 1250) && flight.chart.qualifications.length === 1; i++) {
+        const signals = step({
+          throttleUp: i >= 18 && i < 103, pitchDown: i >= 24 && i < 71 && i < pull,
+          pitchUp: i >= pull && i < pull + (abort ? 58 : 80),
+        });
+        judge.step(p, signals);
+        // The seabed warning takes priority. React 300 ms after the scope
+        // can actually show the vent cue, even on a deep Stardust pass.
+        if (!abort && flight.cue === 'PULL UP AT VENT' && !instruments(signals, p).hazard) {
+          pull = Math.min(pull, i + 37);
+        }
+        if (signals.recentWaterSplash) {
+          splash++;
+          if (abort) pull = i + 1;
+        }
+        if (media.at(-1) !== flight.medium) media.push(flight.medium);
+        depth = Math.max(depth, flight.depthM);
+        expect(signals.recentTerrainScrape).toBe(false);
+      }
+      expect(splash).toBe(1);
+      if (abort) {
+        expect(media.at(-1)).toBe('air');
+        expect(depth).toBeLessThan(2);
+        expect(flight.bottomClearanceM).toBeNull();
+        expect(flight.chart.qualifications).toEqual(['ridge']);
+      } else {
+        expect(Number.isFinite(pull)).toBe(true);
+        expect(media).toEqual(['air', 'entering', 'submerged', 'breaching', 'air']);
+        expect(depth).toBeGreaterThan(4);
+        expect(flight.chart.qualifications).toEqual(['ridge', 'breach']);
+      }
+    }
+  });
+
   it.each([false, true])('recovers on heading after a powered vent exit, autoTrim=%s', autoTrim => {
     const { p, flight, sim, step, surface } = approach(tier, 4, 0, 400, 'twin_mirrors', autoTrim);
     const phases = [flight.medium];
@@ -136,6 +181,33 @@ describe.each(stock)('%s stock hull', tier => {
     }
   });
 
+  it('can clear Gaia’s shelf or scrape it without jumping across the reef', () => {
+    for (const pull of [130, Infinity]) {
+      const { p, step, flight, sim } = approach(tier, 4, 0, 990, 'free_flight');
+      let splashes = 0, scrape = -1, depth = 0;
+      for (let i = 0; i < 1350; i++) {
+        const before = vLen(p.vel);
+        const s = step({ pitchDown: i < 22, throttleUp: i < 85, pitchUp: i >= pull && i < pull + 75 });
+        if (s.recentWaterSplash) splashes++;
+        if (s.recentTerrainScrape && scrape < 0) scrape = i;
+        depth = Math.max(depth, flight.depthM);
+        if (scrape >= 0) {
+          const travel = vLen(vSub(p.pos, p.prevPos));
+          expect(travel).toBeLessThanOrEqual(before * FIXED_DT + 0.01);
+          const clearance = p.pos.y - sim.terrain.heightAt(p.pos.x, p.pos.z);
+          expect(clearance).toBeGreaterThanOrEqual(HULL_CLEARANCE - 1e-6);
+          if (flight.medium === 'air') break;
+          expect(flight.bottomClearanceM).toBeCloseTo(clearance);
+        }
+        if (i > pull + 320) break;
+      }
+      expect(depth).toBeGreaterThan(8);
+      expect(splashes).toBe(1);
+      expect(scrape >= 0).toBe(pull === Infinity);
+      expect(flight.medium).toBe('air');
+    }
+  });
+
   it('distinguishes a low pass from holding the dive through a seabed strike', () => {
     for (const impact of [false, true]) {
       const { p, step, flight, sim } = approach(tier);
@@ -183,6 +255,54 @@ describe.each(stock)('%s stock hull', tier => {
     }
   });
 });
+
+it('requires continued intent on the return from a Stardust skip', () => {
+  for (const held of [true, false]) {
+    const { sim, flight, p, step } = approach('stardust');
+    flight.chart.qualifications.push('ridge');
+    expect(retryApproach(sim, new FlightJudge())).toBe(true);
+    let splash = 0;
+    for (let i = 0; i < 140; i++) {
+      const signals = step({ throttleUp: i >= 18 && i < 103, pitchDown: i >= 24 && (held || i < 48) });
+      if (signals.recentWaterSplash) splash++;
+      if (i === 27) expect(flight.medium).toBe('air');
+      if (i === 48) {
+        expect(p.controls.pitch).toBeLessThan(-0.38);
+        expect(p.aero.diveHeld).toBe(held);
+        expect(flight.medium).toBe(held ? 'entering' : 'air');
+      }
+    }
+    expect(flight.medium).toBe(held ? 'submerged' : 'air');
+    expect(splash).toBe(1);
+  }
+});
+
+it.each([['velvet_saucer', 50], ['stardust', 68]] as const)(
+  'requires a fresh command after a low %s breach without repeating the splash', (tier, hold) => {
+    const { p, flight, step, surface } = approach(tier, 4, 680, 900);
+    let lower = Infinity, clear = false, skipped = false, splashes = 0;
+    for (let i = 0; i < 1200 && !skipped; i++) {
+      // Level off just as the hull emerges, then let it fall back hands-off.
+      if (flight.medium === 'breaching' && p.pos.y >= surface + 2.1) lower = Math.min(lower, i);
+      const descending = p.vel.y < 0;
+      const s = step({
+        throttleUp: i < 85, pitchDown: i < 22 || (i >= lower && i < lower + 20),
+        pitchUp: i >= 240 && i < 240 + hold,
+      });
+      if (s.recentWaterSplash) splashes++;
+      expect(s.recentTerrainScrape).toBe(false);
+      if (i >= lower && p.pos.y >= surface + HULL_CLEARANCE) clear = true;
+      if (clear) {
+        expect(flight.medium).toBe('air');
+        expect(flight.bottomClearanceM).toBeNull();
+        expect(p.pos.y - surface).toBeLessThan(4);
+        skipped = descending && p.vel.y >= 2 && !p.aero.diveHeld;
+      }
+    }
+    expect(skipped).toBe(true);
+    expect(splashes).toBe(1);
+  }
+);
 
 it('separates Pelagia’s jet and vent from open ocean and the volcanic island', () => {
   const { sim } = approach('sol_drifter');

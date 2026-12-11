@@ -1,10 +1,11 @@
 import { flightOf } from './flightMastery';
-import { smoothstep, vec3, vLerp, type Vec3 } from './math';
+import { smoothstep, vAddScaled, vDot, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
 import type { TerrainBiomeId, TerrainField, TerrainSample } from './terrain';
 import type { AircraftState, FlowSample } from './types';
 
 export const VENT = { x: 0, z: 100, radius: 47 };
 export const HULL_CLEARANCE = 2.8;
+export const ROCK_RESTITUTION = 0.35;
 const MIN_COLUMN = 12;
 
 /** One field for transport, vent lift and drifting particles. Velocities in m/s. */
@@ -42,19 +43,45 @@ export function sampleImmersion(craft: AircraftState, terrain: TerrainField, flo
   return { fraction, current };
 }
 
-/** Decide at the planing plane, before resolving solid contact. A released key cannot start a dive. */
-export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean) {
-  const flight = flightOf(craft);
-  if (!terrain.overWater || terrain.agl >= 4) {
-    flight.medium = 'air';
-    return 'clear';
+/** A near-vertical reef can rise many metres in one step. Bracket contact
+ * along the actual path instead of projecting that rise along the normal. */
+export function seabedContact(terrain: TerrainField, from: Vec3, to: Vec3) {
+  let safe = from, inside = to;
+  for (let i = 0; i < 12; i++) {
+    const mid = vLerp(safe, inside, 0.5);
+    if (mid.y >= terrain.heightAt(mid.x, mid.z) + HULL_CLEARANCE) safe = mid;
+    else inside = mid;
   }
-  if (flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
+  // TerrainSample smooths slopes over 4 m for airflow. On a narrower ledge
+  // that normal can point into the wall and pin a sliding hull in place.
+  const { x, z } = safe;
+  const d = 0.02;
+  const normal = vNorm(vec3(
+    terrain.heightAt(x - d, z) - terrain.heightAt(x + d, z),
+    2 * d,
+    terrain.heightAt(x, z - d) - terrain.heightAt(x, z + d)
+  ));
+  // Carry the tangential part of the remaining step along the face. At a
+  // concave corner, keep the safe point but still permit an upward escape.
+  const inward = Math.min(0, vDot(vSub(to, safe), normal));
+  const slide = vAddScaled(to, normal, -(1 + ROCK_RESTITUTION) * inward);
+  const pos = slide.y >= terrain.heightAt(slide.x, slide.z) + HULL_CLEARANCE
+    ? slide : vec3(safe.x, Math.max(safe.y, to.y), safe.z);
+  return { pos, normal };
+}
+
+/** Decide at the planing plane, before resolving solid contact. A released key cannot start a dive. */
+export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean, planing: boolean) {
+  const flight = flightOf(craft);
+  if (!terrain.overWater || flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
   const minSink = craft.tier === 'velvet_saucer' ? 1.5 : craft.tier === 'stardust' ? 3 : 2;
   // Require developed stick travel as well as the raw key: reject brief pulses
   // and the spring return after release without maintaining a second input timer.
   const committed = diveHeld && craft.controls.pitch < -0.38 && !craft.decohered;
-  if (committed && craft.vel.y < -minSink && terrain.waterDepth >= MIN_COLUMN) {
+  // A skip rebounds at just 2 m/s. Its damped return can never meet Stardust's
+  // first-contact threshold. Require deeper stick travel to push through it.
+  const pushingThrough = planing && craft.controls.pitch < -0.8 && craft.vel.y < -1;
+  if (committed && (craft.vel.y < -minSink || pushingThrough) && terrain.waterDepth >= MIN_COLUMN) {
     flight.medium = 'entering';
     return 'dive';
   }
@@ -64,7 +91,9 @@ export function waterContact(craft: AircraftState, terrain: TerrainSample, diveH
 /** Re-sample after rock or skip resolution. Never publish penetration or negative depth. */
 export function publishDepth(craft: AircraftState, sample: TerrainSample) {
   const flight = flightOf(craft);
-  if (!sample.overWater || sample.agl >= 4) flight.medium = 'air';
+  // Once the whole hull clears the surface, a return needs fresh intent.
+  // The engine separately waits for 4 m to rearm splash effects and damage.
+  if (!sample.overWater || sample.agl >= HULL_CLEARANCE) flight.medium = 'air';
   if (flight.medium === 'air') {
     flight.depthM = 0;
     flight.bottomClearanceM = null;
@@ -74,9 +103,4 @@ export function publishDepth(craft: AircraftState, sample: TerrainSample) {
   flight.bottomClearanceM = Math.max(0, craft.pos.y - sample.height);
   if (flight.depthM >= 2) flight.medium = 'submerged';
   else if (flight.medium === 'submerged' && flight.depthM < 0.9) flight.medium = 'breaching';
-  // A shallow aborted entry never becomes a successful breach.
-  else if (flight.medium === 'entering' && sample.agl >= HULL_CLEARANCE && craft.vel.y > 0) {
-    flight.medium = 'air';
-    flight.bottomClearanceM = null;
-  }
 }
