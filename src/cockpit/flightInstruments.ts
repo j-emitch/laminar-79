@@ -1,3 +1,4 @@
+import { stallMotion } from '../hud/pitchGuidance';
 import { HULL_CLEARANCE } from '../sim/depths';
 import { supportRating, type FlightState, type FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
@@ -81,6 +82,8 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
     : stalled ? 'STALL' : overload ? (seat < 0 ? 'NEGATIVE G' : 'EASE LOAD') : icing ? 'ICE' : '';
   return {
     flight, hull, seat, air, wet, near, stalled, blackout, overload, hazard,
+    recovering: !!(aero?.glocRecovering || signals.recentGlocWakeUp),
+    alpha: finite(aero?.alpha, finite(signals.playerAlpha, 0)),
     depth: Math.max(0, finite(flight?.depthM, 0)),
     clearance: clearance != null && Number.isFinite(clearance) ? Math.max(0, clearance) : null,
     rating: flight ? supportRating(flight.chart) : null,
@@ -91,6 +94,20 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
 }
 
 export type Instruments = ReturnType<typeof instruments>;
+
+// Physical guidance remains available with both visor and sound off.
+export function recoveryAction(data: Instruments): string {
+  switch (data.hazard) {
+    case 'BLACKOUT': return 'G-LOC · STAND BY';
+    case 'TERRAIN': return 'TERRAIN · PULL UP';
+    case 'SEABED': return 'SEABED · PULL UP';
+    case 'STALL': return 'STALL · ' + stallMotion(data.alpha);
+    case 'NEGATIVE G': return '−G · EASE PUSH';
+    case 'EASE LOAD': return '+G · EASE PULL';
+  }
+  if (data.recovering) return 'AWAKE · LEVEL WINGS';
+  return data.hazard === 'ICE' ? 'ICE · ANTI-ICE [I]' : '';
+}
 
 export function mediumReport(data: Instruments): string {
   if (data.wet) {

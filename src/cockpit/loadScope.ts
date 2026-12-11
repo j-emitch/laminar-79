@@ -117,7 +117,7 @@ export class LoadScope {
   }
 
   draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number) {
-    const { flight, hull, seat, reserve, rating, hazard } = data;
+    const { flight, hull, seat, reserve, rating } = data;
     const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
     const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
       ctx.font = 'bold ' + size + 'px monospace';
@@ -172,9 +172,10 @@ export class LoadScope {
       ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
     label(status, 16, 262, 30, data.near ? red : cyan);
-    const action = hazard || (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
+    // The full-width emergency strip is composited last, in every CRT mode.
+    const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
-    label(action ?? '', 16, 301, 30, hazard ? red : gold);
+    if (!data.hazard && !data.recovering) label(action ?? '', 16, 302, 34, gold);
     ctx.restore();
   }
 }

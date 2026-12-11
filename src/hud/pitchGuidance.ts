@@ -8,10 +8,17 @@ export function pitchKeys(inverted = false) {
 
 // Separation can persist through neutral incidence. Don't command a reverse
 // departure as the wing reattaches, or push deeper into a negative-alpha stall.
-export function stallAction(alpha: number, inverted = false) {
-  if (alpha > 0.1) return inverted ? 'NOSE DOWN [S]' : 'NOSE DOWN [W]';
-  if (alpha < -0.1) return inverted ? 'NOSE UP [W]' : 'NOSE UP [S]';
+export function stallMotion(alpha: number) {
+  if (alpha > 0.1) return 'NOSE DOWN';
+  if (alpha < -0.1) return 'NOSE UP';
   return 'CENTER STICK';
+}
+
+export function stallAction(alpha: number, inverted = false) {
+  const motion = stallMotion(alpha);
+  if (motion === 'CENTER STICK') return motion;
+  const keys = pitchKeys(inverted);
+  return motion + ' [' + (motion === 'NOSE DOWN' ? keys.down : keys.up) + ']';
 }
 
 // Adapt the two authored calibration callouts before pagination. Leave compass
