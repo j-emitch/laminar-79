@@ -1415,7 +1415,7 @@ export class DiscoSynthAudio {
       }
     }
 
-    const releasing = panel.carve === 'released';
+    const releasing = panel.releaseReady;
     const breaching = panel.flight?.medium === 'breaching';
     if (!panel.hazard && now - this.lastCueTime > 0.28) {
       if (breaching && !this.breaching) this.triggerCockpitPulse(now, 360, 920);

@@ -1,3 +1,4 @@
+import { seatDialDegrees } from './loadForecast';
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
@@ -3209,19 +3210,20 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
       ctx.fillText('KNOTS', cx, cy + 44);
     } else {
       // Right Dual Dial: Outer = Vertical Energy Rate dE/dt (-30..+30 m/s, 0 at 12 o'clock)
-      // Inner arc = Normal G-Load (-2..+8G)
+      // Inner arc = Protected seat load (±16g)
       drawArc(-130, -18, r - 8, 6.5, 'rgba(255, 62, 165, 0.65)'); // Energy bleed
       drawArc(-18, 18, r - 8, 6.5, 'rgba(0, 245, 255, 0.72)'); // Neutral laminar
       drawArc(18, 130, r - 8, 6.5, 'rgba(255, 209, 102, 0.88)'); // Dynamic soar harvest
 
-      // Inner G-load reference ring (-2..+8G across -130..+130 deg) + 1G / 4G index ticks
-      drawArc(-130, -52, r - 30, 4, 'rgba(255, 62, 165, 0.45)');
-      drawArc(-52, 52, r - 30, 4, 'rgba(0, 245, 255, 0.5)');
-      drawArc(52, 130, r - 30, 4, 'rgba(255, 209, 102, 0.7)');
-      for (const gTick of [1, 4]) {
-        const gDeg = -130 + ((gTick + 2) / 10) * 260;
+      // Use the same signed sweep and warning limits as the live seat needle.
+      drawArc(-130, seatDialDegrees(-2.6), r - 30, 6, '#ff5890');
+      drawArc(seatDialDegrees(-2.6), seatDialDegrees(3.2), r - 30, 6, '#54ffeb');
+      drawArc(seatDialDegrees(3.2), seatDialDegrees(7.5), r - 30, 6, '#ffcf65');
+      drawArc(seatDialDegrees(7.5), 130, r - 30, 6, '#ff5890');
+      for (const gTick of [-16, -12, -8, -4, 0, 1, 4, 8, 12, 16]) {
+        const gDeg = seatDialDegrees(gTick);
         const gAng = -Math.PI * 0.5 + (gDeg * Math.PI) / 180;
-        ctx.strokeStyle = gTick === 1 ? '#00f5ff' : '#ffd166';
+        ctx.strokeStyle = gTick === 1 ? '#00f5ff' : '#ffffff';
         ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(gAng) * (r - 36), cy + Math.sin(gAng) * (r - 36));
@@ -3258,7 +3260,7 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
       ctx.fillText('dE/dt', cx, cy - 22);
       ctx.fillStyle = '#00f5ff';
       ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('SOAR / G', cx, cy + 44);
+      ctx.fillText('SEAT ±16g', cx, cy + 44);
     }
   }
 
@@ -4198,8 +4200,7 @@ function buildSolDrifterCockpit(
 
       if (energyDial.secondaryPivot && energyDial.secondaryNeedleMat) {
         const rawGLoad = panel.seat;
-        const gDial = clamp(rawGLoad, -2, 8);
-        const gClockRad = ((-130 + ((gDial + 2) / 10) * 260) * Math.PI) / 180;
+        const gClockRad = seatDialDegrees(rawGLoad) * Math.PI / 180;
         energyDial.secondaryPivot.rotation.z = -gClockRad;
         const gHex =
           panel.overload || panel.blackout

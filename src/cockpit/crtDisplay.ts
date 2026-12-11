@@ -1,4 +1,4 @@
-import { clearanceWarning, instruments, recoveryAction } from './flightInstruments';
+import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
 import { bodyAxes, clamp, type Vec3 } from '../sim/math';
@@ -199,6 +199,12 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private readonly eqPeaks = new Float32Array(8);
   private readonly loads = new LoadScope();
   private accumDraw = 0;
+  private lastRecovery?: string;
+  private lastCue?: string;
+  private lastTiming?: string;
+  private lastCarve?: string;
+  private lastMedium?: string;
+  private lastRadio = false;
   private simTimeClock = 0;
   private modeOverride: CrtDisplayMode | null = null;
   private lastSeenGlobalModeSeq = globalCrtModeSeq;
@@ -488,11 +494,24 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         craft.decohered || !!craft.aero.glocRecovering || !!impact, steady);
     }
 
-    // Immediate repaint when global CRT mode switches; otherwise throttle repaint to ~30Hz
+    // Never hold an expired instruction on glass for the rest of a 30 Hz
+    // refresh interval. FlightState mutates in place, so compare the values.
+    const recovery = data && recoveryAction(data);
+    const timing = data && timedAction(data);
+    const flight = data?.flight;
+    const changed = timing !== this.lastTiming || recovery !== this.lastRecovery || flight?.cue !== this.lastCue ||
+      flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
+      radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
     const activeMode = this.getMode();
     this.accumDraw += safeDt;
-    if (!modeChanged && this.accumDraw < 0.032) return;
+    if (!changed && !modeChanged && this.accumDraw < 0.032) return;
+    this.lastRecovery = recovery;
+    this.lastCue = flight?.cue;
+    this.lastTiming = timing;
+    this.lastCarve = flight?.carve;
+    this.lastMedium = flight?.medium;
+    this.lastRadio = radioRxActive;
     this.accumDraw = 0;
 
     const ctx = this.ctx;
@@ -502,8 +521,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    const recovery = data && recoveryAction(data);
-    this.drawModeHeaderBar(ctx, activeMode, radioRxActive && !recovery, tactical, beatPhase);
+    this.drawModeHeaderBar(ctx, activeMode, radioRxActive && !recovery && !timing, tactical, beatPhase);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
@@ -520,7 +538,30 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       this.drawOrbitGravPlanner(ctx, craft, tactical, beatPhase);
     }
 
-    if (signals && data && activeMode !== 'aero' && !data.air) {
+    // A scaled copy of the full scope makes depth and bed indistinguishable
+    // at cockpit distance. Give each a full-width dial beside the map.
+    const waterPanel = data?.wet && activeMode !== 'aero';
+    if (waterPanel) {
+      const x = RIGHT_X + RIGHT_W / 2;
+      const value = (m: number | null) => m === null ? '—' : Math.round(m) + 'm';
+      ctx.save();
+      ctx.fillStyle = '#03131b';
+      ctx.fillRect(RIGHT_X, RIGHT_Y, RIGHT_W, RIGHT_H);
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 31px monospace';
+      ctx.fillStyle = '#f1ffff';
+      ctx.fillText('DEPTH', x, 57);
+      ctx.fillText('BED', x, 150);
+      ctx.font = 'bold 52px monospace';
+      ctx.fillStyle = '#54ffeb';
+      ctx.fillText(value(data.depth), x, 108, RIGHT_W - 8);
+      ctx.fillStyle = data.near ? '#ff5890' : data.lowBed ? '#ffcf65' : '#54ffeb';
+      ctx.fillText(value(data.clearance), x, 201, RIGHT_W - 8);
+      ctx.font = 'bold 34px monospace';
+      ctx.fillStyle = data.reserve !== null && data.reserve < 0.2 ? '#ff5890' : '#f1ffff';
+      ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
+      ctx.restore();
+    } else if (signals && data && activeMode !== 'aero' && !data.air) {
       ctx.save();
       ctx.translate(RIGHT_X, RIGHT_Y - 20);
       ctx.scale(RIGHT_W / CRT_W, RIGHT_H / 299);
@@ -533,17 +574,25 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     // A single luminous strip on the physical glass, even on the nav,
     // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
-    if (recovery) {
+    const mapOrPolar = activeMode !== 'aero' || (showingPolar() && data?.air);
+    const strip = recovery || timing || (mapOrPolar && flight?.cue.trim()) ||
+      (waterPanel && flight?.medium.toUpperCase());
+    if (strip && data) {
       ctx.save();
-      ctx.fillStyle = '#480e22';
+      const release = data.releaseReady || timing === 'PULL UP AT VENT';
+      ctx.fillStyle = recovery ? '#480e22' : release ? '#08413a' : '#45300b';
       ctx.fillRect(4, 269, CRT_W - 8, 47);
-      ctx.fillStyle = '#ff6891';
+      ctx.fillStyle = recovery ? '#ff6891' : release ? '#58ffae' : '#ffcf65';
+      if (release && data.windowSec > 0) {
+        // The propulsion window counts down in simulation time.
+        ctx.fillRect(11, 309, (CRT_W - 22) * clamp(data.windowSec / 0.45, 0, 1), 7);
+      }
       ctx.fillRect(4, 269, 7, 47);
       ctx.fillRect(CRT_W - 11, 269, 7, 47);
       ctx.textAlign = 'center';
       ctx.font = 'bold 37px monospace';
       ctx.fillStyle = '#fff2dd';
-      ctx.fillText(recovery, CRT_W / 2, 305, CRT_W - 36);
+      ctx.fillText(strip, CRT_W / 2, 303, CRT_W - 36);
       ctx.restore();
     }
     ctx.drawImage(this.scanlineCanvas, 0, 0);

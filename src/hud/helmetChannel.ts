@@ -15,7 +15,7 @@ export class RadioCaption {
   squelch = false;
   requested = false;
 
-  tune(text: string, duration: number, squelch = true, requested = false) {
+  tune(text: string, duration: number, squelch = true, requested = false, source?: Readonly<FlightState>) {
     if (this.requested && !requested) return;
     this.clear();
     this.fresh = true;
@@ -28,6 +28,9 @@ export class RadioCaption {
       else this.pages[index] += ' ' + word;
     }
     this.seconds = Math.max(1.6, duration / Math.max(1, this.pages.length));
+    // R can arrive before this frame's simulation steps. Snapshot its origin
+    // now, so the first display cannot inherit a report from a different cue.
+    if (source) this.advance(0, source);
   }
 
   clear() {
@@ -63,13 +66,14 @@ export class RadioCaption {
 }
 
 export function helmetChannel(
-  snapshot: DirectiveSnapshot, hazard: string, guidance: string, caption: string, pure: boolean, requested = false,
+  snapshot: DirectiveSnapshot, hazard: string, guidance: string, caption: string, pure: boolean, requested = false, timed = false,
 ) {
   const dir = snapshot.directive;
   if (pure) return 'off';
   if (hazard) return 'hazard';
   const hero = dir.visible && dir.stage === 'hero' && !dir.suppressedByHazard;
   if (hero && dir.category === 'EMERGENCY RECOVERY') return 'directive';
+  if (timed && guidance) return 'guidance';
   // An explicit vector request replaces routine guidance until its last page.
   if (requested && caption) return 'radio';
   if (guidance) return 'guidance';

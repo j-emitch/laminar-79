@@ -1074,7 +1074,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
         const pulse = 0.55 + 0.45 * Math.sin(simTime * pulseHz);
         warnTarget = 0.65 + pulse * 0.35;
         targetWarnColor.setRGB(0.86, 0.10, 0.18);
-      } else if (panel.air && (icingWarn || shearWarn)) {
+      } else if (panel.air && (icingWarn || (shearWarn && !panel.releaseReady))) {
         const pulse = 0.62 + 0.38 * Math.sin(simTime * 6.5);
         warnTarget = 0.48 + pulse * 0.34;
         targetWarnColor.setRGB(0.86, 0.56, 0.10);
@@ -1093,7 +1093,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       let advTarget = 0;
       if (warnTarget > 0) {
         advTarget = 0;
-      } else if (panel.carve === 'released' || panel.flight?.medium === 'breaching') {
+      } else if (panel.releaseReady || panel.flight?.medium === 'breaching') {
         advTarget = 0.42 + 0.12 * Math.sin(simTime * 18);
         targetAdvisoryColor.setRGB(0.12, 0.95, 0.76);
       } else if (radioRxActive) {
