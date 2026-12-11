@@ -157,7 +157,7 @@ export class FlightJudge {
       const carve = flightOf(p).carve;
       if (!ignition) a.ready = carve === 'released' || (carve === 'ready' && aero.gLoad <= 2.4);
       if (ignition && a.ready && s.recentWhipCarve) this.begin({ stage: 'climb', altitude: p.pos.y });
-      else if (ignition) this.retry('BUILD MORE LOAD');
+      else if (ignition) this.retry(a.ready ? 'BOOST SOONER' : 'WAIT FOR UNLOAD');
     } else if (a.stage === 'climb') {
       if (age > 6 || aero.isStalled) return this.retry('CLIMB THROUGH SHEAR');
       // The engine emits exactly 1 on the crossing tick, then decays the pulse.

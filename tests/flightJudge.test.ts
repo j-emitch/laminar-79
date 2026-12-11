@@ -80,6 +80,7 @@ describe('stock Sol-Drifter · real fixed-step inputs', () => {
       keys.boost = mode === 'held' ? [53, 83, 113].some(t => i >= t && i < t + 12)
         : mode === 'early' ? i >= 90 && i < 110 : mode === 'late' && i >= 250 && i < 270;
       tick();
+      if (mode === 'early' && i === 90) expect(f.cue).toBe('WAIT FOR UNLOAD · Y RETRY');
     }
     expect(f.chart.qualifications).toEqual([]);
   });
