@@ -525,7 +525,11 @@ body {
 }
 
 .hud-right-tape {
-  right: max(54px, 4.8%);
+  /* Grow outwards so the seat, zone and reserve stay on their own lines
+     without moving the bracket towards the sightline. */
+  width: 136px;
+  right: max(26px, calc(4.8% - 28px));
+  white-space: nowrap;
   padding-left: 10px;
   align-items: flex-start;
   border-left: 1.25px solid rgba(66, 255, 210, 0.48) !important;
