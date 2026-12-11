@@ -52,7 +52,9 @@ The shared signal object is live per craft. Airframe g stays on aero.gLoad, seat
 
 ## Review flights
 
-Each climb gets two independent improvement loops before final integration. Start from the shared rehearsal build. In each loop, fly a target line, miss it deliberately and try a shortcut. Have a fresh reviewer challenge the result. Fix the weakest reproducible case, save a regression test and fly a different sequence. Record the change, both outcomes and the commit in the matching draft review. Use the combined pull request for the single merge to main.
+The current round starts from dc81036. Each thread owns at least two improvement loops and recruits a different independent reviewer for each one. In every loop, fly a target line, miss it deliberately and try a shortcut. Give the reviewer a baseline and candidate without the author's score. Fix the weakest reproducible case, save a regression test and have the reviewer verify the fix on a different sequence. Record both outcomes, review verdict, commit and open risks. Return unresolved findings to the same thread.
+
+The integration owner checks the reviews and source types, repeats the shared journeys, and audits the combined game independently. Keep separate reviews for the six areas and use the combined pull request for the single merge to main.
 
 | Climb | A flight for the reviewer | A failure to look for |
 | --- | --- | --- |
@@ -69,10 +71,19 @@ Use a separate browser profile for each fresh save. Keep the original player pro
 
 - Five new pilots try a controlled exit up to three times. Count those who recover without impact or blackout, then those who transfer the skill to a mirrored line.
 - Five experienced pilots try the craft in shuffled order without seeing the selection or labels. Ask them to identify the craft and call the moment to unload before seeing the traces. Repeat with sound muted or the helmet overlay disabled.
-- Record the first unreadable cue, misleading instrument or unexpected impulse for each affected climb. Keep unobserved items open. Record the six scores separately against the standard below. A strong result elsewhere cannot compensate for a climb below 9.5.
+- Record the first unreadable cue, misleading instrument or unexpected impulse for each affected climb. Keep unobserved items open. Record the six scores separately against the standard below. A strong result elsewhere cannot compensate for a climb below 9.85.
 
-### Independent 9.5 / 10 standard
+### Independent 9.85 / 10 standard
 
-Score each climb separately. Four points for the flight result, three for pilot perception and repeatability, two for regressions and edge cases, one for integration. Fresh reviewers get the baseline and candidate, an input sequence, a near miss and a shortcut, without the author's rating. Record and fix the weakest reproducible counterexample. Recheck with a different sequence. Require the full suite, strict build, a real browser pass for visual work, and evidence on the integrated route. Keep human outcomes pending until tested. Target four of five first-time pilots completing a controlled recovery in three tries, three transferring it to a mirrored line, and four of five experienced pilots recognizing craft and unload cues blind. Unmeasured results cannot earn points.
+Score each climb separately on the combined revision. Require the full suite, strict build, real browser flights and evidence on the integrated route. Report the evidence behind each deduction. Leave the total pending whenever any component lacks evidence. A passing test count alone cannot establish a pilot score. Never round up to the threshold.
+
+| Component | Points | Evidence |
+| --- | ---: | --- |
+| Flight result | 4 | Reproducible goal, changed conditions, controlled exit and a distinct benefit for the pilot |
+| Pilot perception and repeatability | 3 | Observed recognition, repeatability and transfer on the relevant line. Keep human outcomes pending until tested. |
+| Regressions and edge cases | 2 | Denied shortcuts and near misses, preserved saves and supported controls |
+| Integration | 1 | Independent verification on the same combined build across flight boundaries |
+
+The minimum trial outcomes are four of five first-time pilots recovering in three tries, three transferring to a mirrored line and four of five experienced pilots recognizing the craft and unload cues blind. Record those counts independently of the score. A trial about turning cannot establish that pilots can read a submerged reef. Collect observations for each distinct climb.
 
 Keep commits small. Review and combine on feat/flight-mastery first. Run CI against main through the integration pull request. Preserve existing progress and keep individual changes reversible. Keep credentials, local paths, user data and session exports out of Git.
