@@ -32,7 +32,8 @@ export function expeditionVector(sim: FluidSimEngine): string {
   const f = flightOf(player);
   if (sim.passage.inbound) return `${REGION_NAMES[f.world]} · Descend below 850 m to reopen both routes.`;
   if (f.destination) {
-    return `${REGION_NAMES[f.destination]} · ${Math.floor(f.transit * 100)}% · Ease nose down to cross. Turn east or west to abort.`;
+    const cue = f.transit >= 0.99 ? 'Ease nose down to cross.' : 'Hold course. Dip as the planet grows.';
+    return `${REGION_NAMES[f.destination]} · ${cue} Turn east or west to abort.`;
   }
   if (player.pos.y >= 760) {
     return `Above ${SPACE_ALTITUDE} m · 000° ${REGION_NAMES[adjacentWorld(f.world, 1)]} · 180° ${REGION_NAMES[adjacentWorld(f.world, -1)]} · Level out at full power.`;

@@ -59,9 +59,10 @@ export function expeditionSky(sim: FluidSimEngine) {
         float band = exp(-abs(d.y - .24 * d.x - .24) * 7.);
         vec3 sky = vec3(.003,.005,.02) + vec3(.09,.04,.14) * band * fbm3Fast(d * 12.);
         sky += vec3(.8,.91,1.) * (stars(d * 80.) * 2.1 + stars(d * 153.) * .82);
-        float horizon = smoothstep(-.08,.08,-d.y);
-        sky = mix(sky, uAir * .13, horizon);
-        sky += uAir * .5 * exp(-abs(d.y + .08) * 36.);
+        vec3 air = mix(vec3(.09,.33,.65), uAir, .12);
+        float horizon = smoothstep(.16,.48,-d.y);
+        sky = mix(sky, air * .04, horizon);
+        sky += air * .24 * exp(-abs(d.y + .38) * 34.);
 
         // Broken orbit traces converge on cardinal bearings. Their lit beads
         // travel in the direction of flight, even when viewed through the mirror.
@@ -72,7 +73,7 @@ export function expeditionSky(sim: FluidSimEngine) {
         sky += route * (.16 + .84 * bead) * exp(-abs(trace) * 390.) * (1. - smoothstep(.55,1.4,abs(heading)));
 
         vec3 axis = normalize(vec3(0., -.17 - .13 * p, signZ));
-        float radius = .083 + .47 * p * p + .43 * uArrival;
+        float radius = .083 + .47 * p * p + .43 * uArrival * p;
         vec2 uv = vec2(d.x, dot(d, vec3(0.,abs(axis.z),-axis.y * signZ))) / radius;
         float r = length(uv);
         if (dot(d,axis) > 0.) {
