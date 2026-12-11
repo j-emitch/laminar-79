@@ -58,11 +58,17 @@ The flight uses regional coordinates and a visual handoff. Velocity, orientation
 | 12 g | Pelagia | Add power with `Shift`, hold `W` to the splash and release. Follow the channel for at least 45 m at least 4 m deep. Pull `S` at the vent, break the surface and ease off. |
 | 15 g | Orion | Use `3` to track the moons. Steer or boost inside one close pass, skim the other within 18 seconds and leave the gravity well. |
 
-Finish each line with level wings and a steady heading for about a second. In the world for the next qualification, `Y` sets up another approach without refilling the cradle. The rating is temporary protection from positive load. A sustained pull can still overwhelm the pilot. Watch gold hull load separate from cyan seat load on the scope, then unload to rebuild reserve.
+Finish each line with level wings and a steady heading for about a second. Press `Y` in that region to retry while learning or to practice after qualifying. Practice keeps your earned rating. It gives no extra reward, and a retry keeps the pilot's exposure and remaining reserve.
+
+The rating gives temporary protection from positive load. Watch gold hull load separate from cyan seat load on the scope. The forecast estimates the seat load after another half second at the same pull. Ease off to rebuild reserve. Sustained negative load can still overwhelm the pilot.
+
+Changes made in the hangar during a flight apply on the next launch. Resume keeps your current craft and flight state. Test-Pilot Lab previews last until reload and leave your owned craft intact.
 
 ### Crossing the waterline
 
-A neutral approach skips off the surface. Commit nose-down over deep water to enter. Once submerged, use the bed clearance and depth readings together. On **Sol-Drifter**, tap `Space` to brake and lift with the flaps. On **Velvet Saucer**, slide across the current with `Q` and `E`, then use `Space` to direct the jets upward. **Stardust** needs more sink speed. Release pitch early and use short boosts to reduce drag on the way out.
+A neutral approach skips off the surface. Commit nose-down over deep water to enter. Once submerged, read depth from the surface and clearance from the bed. Look for fronds bending with the current. `T` and `G` adjust underwater trim. `B` centers it, and the craft restores your air trim on breach.
+
+On **Sol-Drifter**, tap `Space` to brake and lift with the flaps. On **Velvet Saucer**, slide across the current with `Q` and `E`, then use `Space` to direct the jets upward. **Stardust** needs more sink speed. Release pitch early and use short boosts to reduce drag on the way out.
 
 ### Optional Server-Side Jev System One Proxy
 Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY` (kept strictly server-side in Vite's proxy middleware, never exposed to the browser).
@@ -78,7 +84,7 @@ Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY` (kept strictly server-s
 | `Q` / `E` | Yaw left / right |
 | `Shift` / `X` / `0` | Increase power / decrease power / idle. Releasing the lever holds power. |
 | `N` / `Ctrl` / right mouse | Boost. A fresh load, release and ignition earn a turn exit. |
-| `Y` | Retry the next qualification in its region |
+| `Y` | Retry the next qualification or practice a completed line in its region |
 | `T` / `G` / `B` | Pitch trim up / down / Auto-Trim (or click/scroll 3D Trim Wheel) |
 | `Space` | Craft action, from Sol flaps to Velvet jets and Stardust vortex rings |
 | `1` / `2` / `3` / `Tab` | Switch 3D CRT MFD mode (`AERO` / `NAV RADAR` / `ORBIT`, or click 3D CRT) |
