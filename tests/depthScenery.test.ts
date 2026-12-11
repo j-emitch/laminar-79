@@ -29,7 +29,7 @@ describe('submerged encounter ownership', () => {
     });
     expect([...geometry].some(g => g instanceof THREE.TubeGeometry)).toBe(biome === 'saturnia_spires');
     expect(instances[0].count).toBeGreaterThan(0);
-    expect(geometry.delete(bed.geometry)).toBe(true);
+    expect(geometry.delete(bed.geometry)).toBe(biome !== 'orrery_lab');
     expect(water.children.length).toBe(biome === 'saturnia_spires' ? 1 : 0);
     const glints = water.children[0];
     if (glints instanceof THREE.Mesh) materials.add(glints.material);
@@ -101,6 +101,37 @@ it('occludes the airborne survey plume at the physical waterline while leaving t
     };
     expect(aim(5)[0].point.y).toBeCloseTo(surface);
     expect(aim(-3)).toHaveLength(0);
+  }
+  depth.dispose();
+});
+
+it('resolves narrow Gaia crests on approach, after lateral shifts and on a return from a distant reef', () => {
+  const terrain = new TerrainField(region('free_flight').terrainConfig);
+  const water = new THREE.Mesh(), bed = new THREE.Mesh();
+  const depth = buildDepthScenery(terrain, bed, water, new THREE.Vector3(0, 1, 0));
+  const camera = new THREE.Vector3(0, 30, 940);
+  const height = vi.spyOn(terrain, 'heightAt');
+  for (let i = 0; i < 50; i++) depth.update(camera, i / 60, 0);
+  const floor = depth.root.children.find(obj => obj instanceof THREE.Mesh && obj.geometry instanceof THREE.PlaneGeometry &&
+    obj.material.side === THREE.FrontSide);
+  if (!(floor instanceof THREE.Mesh)) throw Error('missing reef floor');
+  height.mockClear();
+  camera.set(0, 16, 938);
+  depth.update(camera, 1, 10);
+  // The central peaks sit in a gap of over 20 m in the atmospheric mesh.
+  expect(height.mock.calls.length).toBeLessThanOrEqual(200);
+  expect(height.mock.calls.length).toBeGreaterThan(0);
+  height.mockRestore();
+  const ray = new THREE.Raycaster();
+  for (const [x, z] of [[0, 938], [-21, 826], [12, 808], [630, 1100], [8, 864]]) {
+    camera.set(x, 16, z);
+    depth.update(camera, 2, 10);
+    if (x === 630) continue;
+    for (const [rx, rz] of [[-10, 790], [-12, 788], [0, 820], [18, 850]]) {
+      ray.set(new THREE.Vector3(rx, 300, rz), new THREE.Vector3(0, -1, 0));
+      const contact = ray.intersectObject(floor)[0];
+      expect(contact.point.y).toBeCloseTo(terrain.heightAt(rx, rz), 4);
+    }
   }
   depth.dispose();
 });

@@ -3,6 +3,7 @@ import { currentAtTide, VENT, waterCurrent } from '../sim/depths';
 import { SeededRNG, type Vec3 } from '../sim/math';
 import type { TerrainField } from '../sim/terrain';
 import { depthOptics, markSurfaceCurrent } from './depthOptics';
+import { reefFloor } from './reefFloor';
 
 type Optics = ReturnType<typeof depthOptics>;
 
@@ -142,7 +143,11 @@ export function buildDepthScenery(
   underside.rotation.x = -Math.PI / 2;
   const forest = buildFronds(terrain, optics, rng);
   const particles = buildSuspension(optics, rng);
-  root.add(new THREE.Mesh(bed.geometry, optics.floor), ceiling, underside, forest, particles);
+  const reef = terrain.config.biome === 'orrery_lab' ? reefFloor(terrain) : null;
+  const floor = new THREE.Mesh(reef?.grid ?? bed.geometry, optics.floor);
+  // The rolling grid always encloses the camera.
+  floor.frustumCulled = !reef;
+  root.add(floor, ceiling, underside, forest, particles);
   const pelagia = terrain.config.biome === 'saturnia_spires';
   if (pelagia) buildPassage(root, optics);
   const clearGlints = pelagia ? markSurfaceCurrent(water) : undefined;
@@ -156,6 +161,7 @@ export function buildDepthScenery(
         root.visible = active;
         water.visible = bed.visible = !active;
       }
+      if (reef && (active || pos.y < optics.uniforms.surface.value + 16)) reef.update(pos, active);
       if (!active) return;
       ceiling.position.copy(pos);
       underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
