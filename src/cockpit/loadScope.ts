@@ -1,3 +1,4 @@
+import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
@@ -144,8 +145,8 @@ export class LoadScope {
     label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, 233);
     label('SEAT ' + seat.toFixed(1) + 'g', 267, 60, 35, data.overload ? red : cyan, 231);
 
-    const y = (g: number) => 155 - clamp(g, -5, 18) * 4.7;
-    for (const g of [0, 5, 10, 15]) {
+    const y = (g: number) => 124 - clamp(g, -16, 16) * 3.25;
+    for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
       ctx.fillStyle = g === 0 ? '#377078' : '#16343f';
       ctx.fillRect(16, y(g), 480, 2);
     }
@@ -162,8 +163,8 @@ export class LoadScope {
       }
       ctx.stroke();
     };
-    plot(this.live, this.live.hull, now - SPAN, gold, 10);
-    plot(this.live, this.live.seat, now - SPAN, cyan, 5);
+    plot(this.live, this.live.hull, now - SPAN, gold, 8);
+    plot(this.live, this.live.seat, now - SPAN, cyan, 4);
     const best = this.best;
     if (best) {
       // A dashed reference remains visible even when following it exactly.
@@ -174,19 +175,25 @@ export class LoadScope {
       label('BEST', 22, 96, 26, '#decaf3');
     }
     const reserveColor = reserve !== null && reserve < 0.2 ? red : cyan;
-    label(rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g', 16, 212, 30, white, 234);
-    label(reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 270, 212, 30, reserveColor, 205);
+    label(rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g', 16, 212, 33, white, 234);
+    label(reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 265, 212, 35, reserveColor, 226);
     ctx.fillStyle = '#254854';
     ctx.fillRect(16, 220, 480, 9);
     ctx.fillStyle = reserveColor;
     if (reserve !== null) ctx.fillRect(16, 220, 480 * reserve, 9);
 
+    const held = seatIfHeld(data);
     const route = routeLabel(flight);
     const stage = data.carve.toUpperCase();
     const status = data.wet
       ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
-    label(status, 16, 262, 30, data.near ? red : cyan);
+    if (held !== null && !route) {
+      const risk = held > 7.5 && !data.overload;
+      label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
+    } else {
+      label(status, 16, 262, 30, data.near ? red : cyan);
+    }
     // The full-width emergency strip is composited last, in every CRT mode.
     const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
