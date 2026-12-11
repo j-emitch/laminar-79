@@ -51,7 +51,10 @@ export function waterContact(craft: AircraftState, terrain: TerrainSample, diveH
   }
   if (flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
   const minSink = craft.tier === 'velvet_saucer' ? 1.5 : craft.tier === 'stardust' ? 3 : 2;
-  if (diveHeld && craft.controls.pitch < -0.14 && !craft.decohered && craft.vel.y < -minSink && terrain.waterDepth >= MIN_COLUMN) {
+  // Require developed stick travel as well as the raw key: reject brief pulses
+  // and the spring return after release without maintaining a second input timer.
+  const committed = diveHeld && craft.controls.pitch < -0.38 && !craft.decohered;
+  if (committed && craft.vel.y < -minSink && terrain.waterDepth >= MIN_COLUMN) {
     flight.medium = 'entering';
     return 'dive';
   }

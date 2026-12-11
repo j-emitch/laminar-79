@@ -9,7 +9,7 @@ import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 const stock = ['sol_drifter', 'velvet_saucer', 'stardust'] as const;
 
-function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirrors') {
+function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirrors', autoTrim = false) {
   const world = ENCOUNTERS.find(e => e.id === id)!;
   const sim = new FluidSimEngine(1979);
   const surface = world.terrainConfig.waterLevel!;
@@ -18,8 +18,8 @@ function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirr
     spawns: [{
       tier, id: 'pilot', name: 'Pilot', isPlayer: true,
       upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
-      pos: vec3(x, surface + height, z), vel: vec3(0, -9, -74),
-      quat: qFromAxisAngle(vec3(1, 0, 0), -0.1),
+      autoTrim, pos: vec3(x, surface + height, z), vel: vec3(0, -9, -74),
+      quat: autoTrim ? undefined : qFromAxisAngle(vec3(1, 0, 0), -0.1),
     }],
   });
   const p = sim.getPlayer()!;
@@ -29,8 +29,8 @@ function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirr
 }
 
 describe.each(stock)('%s stock hull', tier => {
-  it('glides through the channel and recovers on heading after a powered vent exit', () => {
-    const { p, flight, sim, step, surface } = approach(tier);
+  it.each([false, true])('recovers on heading after a powered vent exit, autoTrim=%s', autoTrim => {
+    const { p, flight, sim, step, surface } = approach(tier, 4, 0, 400, 'twin_mirrors', autoTrim);
     const phases = [flight.medium];
     let splash = 0, strikes = 0, depth = 0, plume = 0, clearance = Infinity;
     let pull = Infinity, exit = Infinity;
@@ -95,17 +95,32 @@ describe.each(stock)('%s stock hull', tier => {
     }
   });
 
-  it('rejects a single down pulse at contact and a released stick still returning to centre', () => {
-    for (const pulse of [true, false]) {
+  it('rejects brief down pulses at contact and a released stick still returning to centre', () => {
+    for (const pulse of [0, 1, 2, 3]) {
       const { step, flight } = approach(tier);
       let splash = 0;
       for (let i = 0; i < 40; i++) {
-        const down = pulse ? i === (tier === 'stardust' ? 17 : 16) : i < 12;
+        const contact = tier === 'stardust' ? 17 : 16;
+        const down = pulse ? i > contact - pulse && i <= contact : i < 12;
         if (step({ throttleUp: true, pitchDown: down }).recentWaterSplash) splash++;
         expect(flight.medium).toBe('air');
       }
       expect(splash).toBe(1);
     }
+  });
+
+  it('keeps a fully developed dive out of the lagoon shoal', () => {
+    const { step, flight, p, sim } = approach(tier, 4, 140, -35);
+    let splash = false;
+    for (let i = 0; i < 32; i++) {
+      if (step({ pitchDown: true }).recentWaterSplash) {
+        expect(sim.terrain.sample(p.pos).waterDepth).toBeLessThan(12);
+        expect(p.controls.pitch).toBeLessThan(-0.38);
+        splash = true;
+      }
+      expect(flight.medium).toBe('air');
+    }
+    expect(splash).toBe(true);
   });
 
   it('banks across the current in either direction without striking the floor', () => {
@@ -180,7 +195,7 @@ it('separates Pelagia’s jet and vent from open ocean and the volcanic island',
 
 it.each([['velvet_shear', 160, 800], ['free_flight', 0, 990]] as const)(
   'flies the %s channel with local current', (id, x, z) => {
-    const { sim, p, step, flight } = approach('sol_drifter', 3, x, z, id);
+    const { sim, p, step, flight } = approach('sol_drifter', 4, x, z, id);
     for (let i = 0; i < 150; i++) {
       const s = step({ pitchDown: i < 22 });
       expect(s.recentTerrainScrape).toBe(false);
