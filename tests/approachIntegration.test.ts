@@ -316,6 +316,36 @@ describe('connected flight qualifications', () => {
     expect(f.cue).toContain('SKIM GOLD RING');
   });
 
+  it('keeps the coached exit clear of Castor after a first-moon retry and a passive pair', () => {
+    const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    for (let i = 0; i < 714; i++) tick({});
+    expect(p.aero.slingshotChain).toBe(1);
+    expect(retryApproach(sim, judge)).toBe(true);
+    for (let i = 0; i < 1682; i++) tick({});
+    expect(p.aero.slingshotChain).toBe(2);
+    expect(f.cue).toContain('STEER INTO PASS');
+    expect(supportRating(dossier.chart)).toBe(12);
+
+    expect(retryApproach(sim, judge)).toBe(true);
+    const passes: string[] = [];
+    let fire = Infinity, last = Infinity;
+    for (let i = 0; i < 2200 && supportRating(f.chart) === 12; i++) {
+      if (f.cueAction === 'steer') fire = Math.min(fire, i + 30);
+      const s = tick({ boost: i >= fire && i < fire + 33 });
+      if (s.hitBurstPos) throw new Error('Impact during the coached exit at ' + sim.tickCount);
+      if (s.recentSlingshot) {
+        passes.push(p.aero.dominantBodyName!);
+        expect(s.playerSlingshotChain).toBe(passes.length);
+        last = sim.tickCount;
+      }
+    }
+    expect(passes).toEqual(['Castor-79', 'Pollux-79']);
+    expect(sim.tickCount - last).toBeGreaterThanOrEqual(108);
+    expect(supportRating(dossier.chart)).toBe(15);
+  });
+
   it('starts a fresh binary chain on Y and saves the refill for the second moon', () => {
     const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
     const p = sim.getPlayer()!;
