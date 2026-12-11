@@ -299,6 +299,11 @@ class LaminarApp {
   private currentEncounter: EncounterDefinition = ENCOUNTERS[0];
   private activeTab: 'missions' | 'hangar' | 'jev' | 'controls' = 'missions';
   private labPreviewAllCraft = false;
+  private trialTier?: CraftTierId;
+
+  private get nextTier(): CraftTierId {
+    return this.trialTier ?? this.dossier.selectedTier;
+  }
   private invertPitch = false; // Default: W = pitch down (push yoke forward), S = pitch up (pull back)
   private paused = true;
   private kneeboardOpen = false;
@@ -1168,7 +1173,7 @@ class LaminarApp {
     this.debriefBanner.hidden = true;
     this.jev.resetForEncounter();
 
-    const playerTier: CraftTierId = this.dossier.selectedTier;
+    const playerTier = this.nextTier;
     const spawns: CraftSpawnConfig[] = [
       {
         id: 'player',
@@ -2580,7 +2585,7 @@ class LaminarApp {
     document.getElementById('ui-credits')!.textContent = `${this.dossier.credits} CR`;
     document.getElementById('ui-readability')!.textContent = `READ: ${this.dossier.readabilityPct}%`;
 
-    const craftEntry = CRAFT_CATALOG.find((c) => c.id === this.dossier.selectedTier)!;
+    const craftEntry = CRAFT_CATALOG.find((c) => c.id === this.nextTier)!;
     const worldSummary = getEncounterWorldSummary(this.currentEncounter);
     this.footerStatus.textContent = `Active Craft: ${craftEntry.codeName} ${craftEntry.title} • World: ${worldSummary.planetName} (${worldSummary.surfaceG}) • Sortie: ${this.currentEncounter.title}`;
     if (this.kneeboardCraftTagEl) {
@@ -2669,7 +2674,7 @@ class LaminarApp {
       <div class="card-grid">
         ${CRAFT_CATALOG.map((craft) => {
           const owned = this.dossier.unlockedTiers.includes(craft.id) || this.labPreviewAllCraft;
-          const active = this.dossier.selectedTier === craft.id;
+          const active = this.nextTier === craft.id;
           const canBuy =
             !owned &&
             this.dossier.credits >= craft.costCredits &&
@@ -2730,9 +2735,15 @@ class LaminarApp {
 
     for (const btn of panel.querySelectorAll<HTMLButtonElement>('[data-select-craft]')) {
       btn.addEventListener('click', () => {
-        const tier = btn.dataset.selectCraft as CraftTierId;
-        this.dossier.selectedTier = tier;
-        saveDossier(this.dossier);
+        const tier = CRAFT_CATALOG.find(c => c.id === btn.dataset.selectCraft)?.id;
+        if (!tier) return;
+        if (this.dossier.unlockedTiers.includes(tier)) {
+          this.trialTier = undefined;
+          this.dossier.selectedTier = tier;
+          saveDossier(this.dossier);
+        } else if (this.labPreviewAllCraft) {
+          this.trialTier = tier;
+        } else return;
         this.loadEncounter(this.currentEncounter, true);
         this.renderDialogUI();
       });
@@ -2747,6 +2758,7 @@ class LaminarApp {
         if (!this.dossier.unlockedTiers.includes(craft.id)) {
           this.dossier.unlockedTiers.push(craft.id);
         }
+        this.trialTier = undefined;
         this.dossier.selectedTier = craft.id;
         saveDossier(this.dossier);
         this.loadEncounter(this.currentEncounter, true);
@@ -2768,6 +2780,10 @@ class LaminarApp {
 
     panel.querySelector('#btn-toggle-lab-preview')?.addEventListener('click', () => {
       this.labPreviewAllCraft = !this.labPreviewAllCraft;
+      if (!this.labPreviewAllCraft && this.trialTier) {
+        this.trialTier = undefined;
+        this.loadEncounter(this.currentEncounter, true);
+      }
       this.renderDialogUI();
     });
   }
@@ -2937,6 +2953,8 @@ class LaminarApp {
     });
 
     panel.querySelector('#btn-reset-dossier')?.addEventListener('click', () => {
+      this.trialTier = undefined;
+      this.labPreviewAllCraft = false;
       this.dossier = createDefaultDossier();
       saveDossier(this.dossier);
       this.loadEncounter(ENCOUNTERS[0], true);

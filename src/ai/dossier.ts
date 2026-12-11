@@ -121,9 +121,9 @@ export function loadDossier(): PlayerDossier {
       def[key] = n;
     }
     for (const { id } of CRAFT_CATALOG) {
-      if (parsed.selectedTier === id) def.selectedTier = id;
       if (Array.isArray(parsed.unlockedTiers) && parsed.unlockedTiers.includes(id) &&
           !def.unlockedTiers.includes(id)) def.unlockedTiers.push(id);
+      if (parsed.selectedTier === id && def.unlockedTiers.includes(id)) def.selectedTier = id;
     }
     for (const { id } of UPGRADE_CATALOG) def.upgrades[id] = parsed.upgrades?.[id] === true;
     for (const id of Object.keys(def.rivalMoods)) {

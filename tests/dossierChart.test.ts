@@ -30,6 +30,17 @@ describe('v1 flight chart', () => {
     expect(loadDossier()).toEqual(dossier);
   });
 
+  it('restores only owned craft when an old lab preview was saved', () => {
+    raw = JSON.stringify({
+      selectedTier: 'stardust', unlockedTiers: ['velvet_saucer'],
+      chart: { qualifications: ['ridge', 'breach'] }, credits: 399,
+    });
+    expect(loadDossier()).toMatchObject({
+      selectedTier: 'sol_drifter', unlockedTiers: ['sol_drifter', 'velvet_saucer'],
+      chart: { qualifications: ['ridge', 'breach'] }, credits: 399,
+    });
+  });
+
   it('rejects bad craft, malformed counts, unknown discoveries and out-of-order awards', () => {
     raw = '{';
     expect(loadDossier()).toEqual(createDefaultDossier());
