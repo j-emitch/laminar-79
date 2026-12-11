@@ -3,7 +3,7 @@ import { createDefaultDossier } from '../src/ai/dossier';
 import { flightStepDue, region } from '../src/campaign/expedition';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
-import { FlightKeys, MAX_FLIGHT_STEPS_PER_FRAME } from '../src/sim/flightKeys';
+import { FlightKeys } from '../src/sim/flightKeys';
 import { flightOf } from '../src/sim/flightMastery';
 import { resetCarve } from '../src/sim/propulsion';
 
@@ -30,6 +30,7 @@ function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1], duration =
   const salutes: number[] = [];
   const burns: number[] = [];
   const releases: number[] = [];
+  const expiredOffers: number[] = [];
   let earned = -1;
   let pending = 0;
   let elapsed = 0;
@@ -49,7 +50,7 @@ function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1], duration =
       if (player._propulsion) resetCarve(player._propulsion);
       flightOf(player).carve = 'ready';
     }
-    for (let step = 0; step < MAX_FLIGHT_STEPS_PER_FRAME && flightStepDue(pending); step++) {
+    while (flightStepDue(pending)) {
       const tick = sim.tickCount;
       const prior = flightOf(player).carve;
       const sig = sim.step({ player: keys.sample(now - (pending - FIXED_DT) * 1000) });
@@ -61,9 +62,15 @@ function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1], duration =
       if (earned < 0 && flightOf(player).chart.qualifications.includes('ridge')) earned = tick;
       pending = Math.max(0, pending - FIXED_DT);
     }
+    // The next keydown can only reach the tick after all whole pending steps.
+    // Neither the instruments nor the coach should invite an expired ignition.
+    if ((flightOf(player).cue.includes('TAP N') || player.aero.whipPrimed) &&
+        player._propulsion!.whipWindowSec <= pending + FIXED_DT + 1e-9) {
+      expiredOffers.push(elapsed);
+    }
   }
   expect(sim.tickCount).toBe(duration);
-  return { releases, exits, salutes, burns, earned, pos: player.pos, velocity: player.vel };
+  return { releases, exits, salutes, burns, expiredOffers, earned, pos: player.pos, velocity: player.vel };
 }
 
 describe('flight input across display hitches', () => {
@@ -86,6 +93,20 @@ describe('flight input across display hitches', () => {
     const normal = fly(strokes);
     expect(normal.salutes).toContain(25);
     expect(fly(strokes, 20, 12)).toEqual(normal);
+  });
+
+  it('presents the current ignition window after a hitch and honors an in-flight press', () => {
+    const turn = (ignite: number): Stroke[] => [
+      ['KeyS', 0, 74], ['KeyA', 0, 82], ['KeyN', ignite, ignite + 18],
+    ];
+    const late = fly(turn(171), 136, 34, [4], 216);
+    expect(late.releases).toEqual([111]);
+    expect(late.expiredOffers).toEqual([]);
+    expect(late.exits).toEqual([]);
+    expect(late.burns).toHaveLength(18);
+    const timed = fly(turn(158), 136, 34, [4], 216);
+    expect(timed.exits).toEqual([158]);
+    expect(timed).toEqual(fly(turn(158), -1, 1, [1], 216));
   });
 
   it('links three left-first exits under timing scatter and distinguishes a missed middle turn from shear', () => {
