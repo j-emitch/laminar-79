@@ -101,6 +101,7 @@ export class JevCortexClient {
   public async checkServerStatus(): Promise<void> {
     if (this.statusChecked) return;
     this.statusChecked = true;
+    if (globalThis.location?.protocol === 'file:') return;
     try {
       const res = await fetch('/api/jev-status');
       if (!res.ok) return;
