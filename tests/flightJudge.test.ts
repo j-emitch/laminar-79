@@ -236,6 +236,26 @@ describe('practice approaches', () => {
     expect(f.chart.qualifications).toEqual(['ridge', 'breach', 'binary']);
   });
 
+  it('allows a quick retry after Castor without reusing or suppressing its event', () => {
+    const { sim, judge, f, p, keys, tick } = sortie('roche_slingshot');
+    f.chart = readFlightChart({ qualifications: ['ridge', 'breach'] });
+    expect(retryApproach(sim, judge)).toBe(true);
+    for (let i = 0; i < 350; i++) {
+      keys.boost = i >= 300 && i < 328;
+      tick();
+    }
+    expect(sim.encounter.slingshotsCompleted).toBe(1);
+    expect(retryApproach(sim, judge)).toBe(true);
+    const passes: number[] = [];
+    for (let i = 0; i < 2400; i++) {
+      keys.boost = i >= 300 && i < 328;
+      if (tick().recentSlingshot && p.aero.dominantBodyName === 'Castor-79') passes.push(i);
+    }
+    expect(passes.length).toBeGreaterThan(0);
+    expect(passes[0]).toBeGreaterThan(680);
+    expect(supportRating(f.chart)).toBe(12);
+  });
+
   it('protects blackouts and passages, and puts a conscious pilot above the deep channel', () => {
     const { sim, judge, p, f } = sortie('twin_mirrors');
     expect(retryApproach(sim, judge)).toBe(false);

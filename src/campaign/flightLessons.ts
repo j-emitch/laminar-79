@@ -31,15 +31,20 @@ export function hangarProgress(chart: FlightChart, inverted: boolean): string {
 /** Lead both moving wells without rewinding the world clock or the player's consumables. */
 function orbitalApproach(sim: FluidSimEngine) {
   const prediction = new GravityField(sim.gravity.system);
-  prediction.step(sim.simTime + 3);
+  // A harvested body stays on cooldown for six seconds. Leave a longer run-in
+  // after a recent pass, including a margin for entering the shell before its centre.
+  const recentPass = sim.encounter.honorEvents.some(event =>
+    event.kind === 'orbital_slingshot' && sim.simTime - event.time < 5);
+  const lead = recentPass ? 8 : 3;
+  prediction.step(sim.simTime + lead);
   const castor = prediction.bodies.find(b => b.id === 'castor_79');
   if (!castor) return;
   const first = vClone(castor.pos);
-  prediction.step(sim.simTime + 11);
+  prediction.step(sim.simTime + lead + 8);
   const pollux = prediction.bodies.find(b => b.id === 'pollux_79');
   if (!pollux) return;
   const axis = vNorm(vec3(pollux.pos.x - first.x, 0, pollux.pos.z - first.z));
-  const pos = vAddScaled(first, axis, -375);
+  const pos = vAddScaled(first, axis, -lead * 125);
   pos.x -= axis.z * 52;
   pos.z += axis.x * 52;
   pos.y = Math.max(295, sim.terrain.heightAt(pos.x, pos.z) + 70);
