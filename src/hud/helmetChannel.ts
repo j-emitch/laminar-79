@@ -1,3 +1,4 @@
+import type { FlightState } from '../sim/flightMastery';
 import type { DirectiveSnapshot } from './directiveDirector';
 
 // Never resume half a bearing or a stale call after another instruction takes priority.
@@ -5,6 +6,10 @@ export class RadioCaption {
   private pages: string[] = [];
   private elapsed = 0;
   private seconds = 1;
+  private world?: FlightState['world'];
+  private medium?: FlightState['medium'];
+  private destination?: FlightState['destination'];
+  private cue?: string;
   squelch = false;
   requested = false;
 
@@ -28,7 +33,17 @@ export class RadioCaption {
     this.requested = false;
   }
 
-  advance(dt: number) {
+  advance(dt: number, flight?: Readonly<FlightState>) {
+    // The contract mutates in place. Remember values, never the FlightState reference.
+    if (this.pages.length && (flight?.world !== this.world || flight?.medium !== this.medium ||
+        flight?.destination !== this.destination || flight?.cue !== this.cue)) {
+      this.clear();
+    }
+    this.world = flight?.world;
+    this.medium = flight?.medium;
+    this.destination = flight?.destination;
+    this.cue = flight?.cue;
+    if (!this.pages.length) return '';
     this.elapsed += dt;
     const page = Math.floor(this.elapsed / this.seconds);
     const value = this.pages[page];

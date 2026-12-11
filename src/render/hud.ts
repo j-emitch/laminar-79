@@ -1170,7 +1170,7 @@ export class FlightHud {
 
     const guidance = flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
       : mediumReport(panel));
-    const caption = this.radio.advance(dt);
+    const caption = this.radio.advance(dt, flight);
     const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
       sim.encounter.hudDisabledPureFlow, this.radio.requested);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');

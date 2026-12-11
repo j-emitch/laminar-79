@@ -1,3 +1,4 @@
+import { createFlight } from '../src/sim/flightMastery';
 import { helmetChannel, RadioCaption } from '../src/hud/helmetChannel';
 import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
@@ -422,6 +423,25 @@ describe('One helmet channel', () => {
     expect(helmetChannel(snapshot, '', '→ ORION', report, true, radio.requested)).toBe('off');
     expect(radio.advance(2)).toBe('');
     expect(radio.requested).toBe(false);
+  });
+
+  it('drops a stale vector across entry, changing lessons, breach and handoff', () => {
+    const radio = new RadioCaption();
+    const flight = createFlight('twin_mirrors');
+    radio.advance(0, flight);
+    for (const change of [
+      () => { flight.medium = 'submerged'; },
+      () => { flight.cue = 'PULL UP AT VENT'; },
+      () => { flight.medium = 'breaching'; },
+      () => { flight.destination = 'roche_slingshot'; },
+      () => { flight.world = 'roche_slingshot'; },
+    ]) {
+      radio.tune('previous vector', 4, true, true);
+      expect(radio.advance(0.1, flight)).toBe('previous vector');
+      change();
+      expect(radio.advance(0.1, flight)).toBe('');
+      expect(radio.requested).toBe(false);
+    }
   });
 
   it('pages captions on flight time, pauses, replaces and clears without stale words', () => {
