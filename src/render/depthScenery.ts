@@ -145,6 +145,7 @@ export function buildDepthScenery(
   const particles = buildSuspension(optics, rng);
   const reef = terrain.config.biome === 'orrery_lab' ? reefFloor(terrain) : null;
   const floor = new THREE.Mesh(reef?.grid ?? bed.geometry, optics.floor);
+  floor.name = 'Seabed';
   // The rolling grid always encloses the camera.
   floor.frustumCulled = !reef;
   root.add(floor, ceiling, underside, forest, particles);
