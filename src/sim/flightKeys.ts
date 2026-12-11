@@ -1,7 +1,6 @@
 import type { RawKeyState } from './types';
 
-// Catch up short display stalls in bounded batches without moving key edges.
-export const MAX_FLIGHT_STEPS_PER_FRAME = 12;
+// One catch-up bound for input and physics, equivalent to 36 steps at 120 Hz.
 const MAX_BACKLOG_SEC = 0.3;
 
 interface KeyChange {

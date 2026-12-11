@@ -38,7 +38,7 @@ import {
 } from './sim/shadowProbe';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
-import { FlightKeys, MAX_FLIGHT_STEPS_PER_FRAME } from './sim/flightKeys';
+import { FlightKeys } from './sim/flightKeys';
 import { FlightJudge } from './sim/flightJudge';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
@@ -1378,7 +1378,9 @@ class LaminarApp {
       let latchedSeaSprayOnGlass = 0;
       const extSim = this.sim as ExtendedSimEngine;
 
-      while (flightStepDue(this.accumulator) && steps < MAX_FLIGHT_STEPS_PER_FRAME) {
+      // retainBacklog already bounds the work. Drain all due input before
+      // presenting a timed cue, or the next press can arrive after its expiry.
+      while (flightStepDue(this.accumulator)) {
         const inputs: Record<string, RawKeyState> = {};
         const player = this.sim.getPlayer();
         if (player) {
