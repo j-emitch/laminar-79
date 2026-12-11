@@ -39,7 +39,8 @@ export function expeditionVector(sim: FluidSimEngine): string {
     return `Above ${SPACE_ALTITUDE} m · 000° ${REGION_NAMES[adjacentWorld(f.world, 1)]} · 180° ${REGION_NAMES[adjacentWorld(f.world, -1)]} · Level out at full power.`;
   }
   const survey = sim.survey!;
-  if (!survey.available) return 'Binary saddle · Watch for the violet pocket as Castor and Pollux converge.';
+  const opensAt = survey.binary?.opensAt;
+  if (!survey.available && opensAt === undefined) return 'Binary saddle · Watch for the violet pocket below the moons.';
   const target = survey.target;
   const dx = target.x - player.pos.x;
   const dz = target.z - player.pos.z;
@@ -47,5 +48,18 @@ export function expeditionVector(sim: FluidSimEngine): string {
   const height = f.world === 'twin_mirrors'
     ? `${Math.round(sim.terrain.waterHeightAt(target.x, target.z) - target.y)} m deep`
     : `${Math.round(target.y)} m altitude`;
-  return `${SURVEY_LINES[f.world]} · ${String(degrees).padStart(3, '0')}° · ${Math.round(Math.hypot(dx, dz))} m · ${height}`;
+  // Put direction, range and height together on the first radio page.
+  const bearing = `${String(degrees).padStart(3, '0')}° · ${Math.round(Math.hypot(dx, dz))} m · ${height}`;
+  if (opensAt !== undefined) {
+    return `${bearing} · Saddle in ~${Math.ceil(opensAt - sim.simTime)} s · Wait for violet`;
+  }
+  const cue = {
+    calibration: 'Ride the east plume',
+    twin_mirrors: survey.index ? 'Follow the current to the vent' : 'Enter the channel northbound',
+    roche_slingshot: 'Saddle open · Fly through violet',
+    grand_harmonic: 'Ride the dust spiral',
+    velvet_shear: 'Skim under the mist bridge',
+    free_flight: ['Alpine · Enter southbound', 'Continue south to the forest', 'Descend toward the ocean'][survey.index],
+  };
+  return `${bearing} · ${cue[f.world]}`;
 }

@@ -27,14 +27,14 @@ function approach(world: FlightWorld, x: number, y: number, z: number, vz: numbe
   let writes = 0;
   let first = '';
   let closest = Infinity;
+  let previewDistance = Infinity;
   for (let i = 0; i < (world === 'free_flight' ? 1900 : 720); i++) {
-    const input = { ...keys, throttleMode: 'persistent' } as const;
     const channel = world === 'twin_mirrors';
     const south = world === 'free_flight';
     const descending = p.pos.z >= -130;
     const height = descending ? 270 - 0.24 * (p.pos.z + 130) : 270;
     const pitch = (height - p.pos.y) * 0.01 - (descending ? 0.22 : 0) - bodyAxes(p.quat).forward.y - p.omega.x * 0.35;
-    const signals = sim.step({ p: { ...input, throttleUp: channel && i >= 18 && i < 103,
+    const signals = sim.step({ p: { ...keys, throttleMode: 'persistent', throttleUp: channel && i >= 18 && i < 103,
       pitchDown: channel ? i >= 18 && i < 71 : south && pitch < -0.11, pitchUp: south && pitch > 0.11 } });
     judge.step(p, signals);
     const before = dossier.chart;
@@ -43,6 +43,10 @@ function approach(world: FlightWorld, x: number, y: number, z: number, vz: numbe
     if (!i) first = expeditionVector(sim);
     if (signals.recentTerrainScrape || signals.playerGlocActive) contacts++;
     if (world === 'roche_slingshot') {
+      if (!sim.survey!.available) {
+        const mark = sim.survey!.target;
+        previewDistance = Math.min(previewDistance, Math.hypot(p.pos.x - mark.x, p.pos.y - mark.y, p.pos.z - mark.z));
+      }
       const [a, b] = sim.gravity.bodies;
       if ((p.aero.tidalSaddleFactor ?? 0) > 0.25 && (p.aero.binaryTidalStrength ?? 0) > 0) {
         closest = Math.min(closest, Math.hypot((a.pos.x + b.pos.x) / 2 - p.pos.x, (a.pos.z + b.pos.z) / 2 - p.pos.z));
@@ -52,7 +56,7 @@ function approach(world: FlightWorld, x: number, y: number, z: number, vz: numbe
   }
   expect(dossier.chart).toEqual(f.chart);
   expect(sim.encounter).toMatchObject({ phase: 'active', xpEarned: 0, creditsEarned: 0 });
-  return { first, writes, contacts, closest, chart: dossier.chart };
+  return { first, writes, contacts, closest, previewDistance, chart: dossier.chart };
 }
 
 it.each([
@@ -65,7 +69,14 @@ it.each([
   expect(result.closest).toBeLessThan(35);
   expect(result.chart.discoveries).toEqual(['roche_slingshot']);
   expect(result.writes).toBe(1);
-  expect(result.first).toMatch(/\d{3}°/);
+  expect(result.first).toMatch(/^\d{3}° .*Saddle open/);
+});
+
+it('shows the next saddle before opening without awarding its preview', () => {
+  const early = approach('roche_slingshot', 46, 263, 10, -80, 0);
+  expect(early.previewDistance).toBeLessThan(20);
+  expect(early.first).toMatch(/^000° .*Saddle in ~6 s/);
+  expect(early.writes).toBe(0);
 });
 
 it('rejects a pass to the east of the moving saddle', () => {
@@ -82,6 +93,7 @@ it.each([
   ['free_flight', -315, 275, -850, 84],
 ] as const)('flies the %s survey through the live fields', (world, x, y, z, vz) => {
   const result = approach(world, x, y, z, vz, 0);
+  expect(result.first.length).toBeLessThan(76);
   expect(result.contacts).toBe(0);
   expect(result.chart).toEqual({ discoveries: [world], qualifications: [] });
   expect(result.writes).toBe(1);
