@@ -2597,9 +2597,12 @@ class LaminarApp {
     const active = CRAFT_CATALOG.find(c => c.id === player.tier)!;
     const next = CRAFT_CATALOG.find(c => c.id === this.nextTier)!;
     const worldSummary = getEncounterWorldSummary(this.currentEncounter);
-    const pending = active.id !== next.id ||
-      UPGRADE_CATALOG.some(u => player.upgrades[u.id] !== this.dossier.upgrades[u.id]);
-    const detail = pending ? `Next launch · ${next.title}${this.trialTier ? ' (Lab)' : ''}`
+    const queued = UPGRADE_CATALOG.filter(u => player.upgrades[u.id] !== this.dossier.upgrades[u.id]);
+    const changes = [
+      active.id !== next.id ? next.title + (this.trialTier ? ' (Lab)' : '') : '',
+      queued.length ? `${queued.length} upgrade${queued.length === 1 ? '' : 's'}` : '',
+    ].filter(Boolean);
+    const detail = changes.length ? 'Next launch · ' + changes.join(' + ')
       : this.sim.survey ? 'Expedition' : this.currentEncounter.title;
     this.footerStatus.textContent = `${active.title} · ${worldSummary.planetName} · ${detail}`;
     if (this.kneeboardCraftTagEl) {
@@ -2712,17 +2715,18 @@ class LaminarApp {
       <div class="section-heading">AVIONICS &amp; GOVERNOR UPGRADES</div>
       <div class="card-grid">
         ${UPGRADE_CATALOG.map((upg) => {
-          const installed = this.dossier.upgrades[upg.id];
-          const canBuy = !installed && this.dossier.credits >= upg.costCredits;
+          const owned = this.dossier.upgrades[upg.id];
+          const installed = this.sim.getPlayer()?.upgrades[upg.id];
+          const canBuy = !owned && this.dossier.credits >= upg.costCredits;
           return `
-            <article class="card ${installed ? 'selected' : ''}">
+            <article class="card ${owned ? 'selected' : ''}">
               <div class="card-kicker">${upg.tierHint}</div>
               <h3>${upg.name}</h3>
               <p>${upg.description}</p>
               <div class="card-actions">
                 <button type="button" class="btn-small gold" data-buy-upgrade="${upg.id}" ${
-                  installed || !canBuy ? 'disabled' : ''
-                }>${installed ? 'INSTALLED ✓' : `INSTALL (${upg.costCredits} CR)`}</button>
+                  canBuy ? '' : 'disabled'
+                }>${installed ? 'INSTALLED ✓' : owned ? 'NEXT LAUNCH' : `INSTALL (${upg.costCredits} CR)`}</button>
               </div>
             </article>
           `;
