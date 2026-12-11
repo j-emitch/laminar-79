@@ -24,6 +24,7 @@ import {
 } from './pilotPhysiology';
 import {
   createPropulsionState,
+  resetCarve,
   resolveThrottleDetentIndex,
   resolveThrottleDetentLabel,
   shapeControlAxis,
@@ -1198,6 +1199,7 @@ export class FluidSimEngine {
       pIn.signature = craft.controls.signature;
       pIn.airspeed = craft.aero.airspeed;
       pIn.gLoad = craft.aero.gLoad;
+      pIn.pitch = craft.controls.pitch;
       pIn.bankAbsRad = pBankAbs;
       pIn.isStalled = craft.aero.isStalled;
       pIn.decohered = craft.decohered;
@@ -1209,7 +1211,14 @@ export class FluidSimEngine {
       pIn.slingshotPulse = craft.aero.slingshotPulse ?? 0;
       pIn.tidalSaddleFactor = gSample.tidalSaddleFactor ?? 0;
       pIn.glocIncapacitated = phys.glocActive && craft.isPlayer;
+      const flight = flightOf(craft);
+      // Propulsion can travel with the craft. A pending turn belongs to its original world.
+      if (craft._propulsion.carveWorld !== flight.world) {
+        resetCarve(craft._propulsion);
+        craft._propulsion.carveWorld = flight.world;
+      }
       const prop = stepPropulsionAndBoost(craft._propulsion, pIn);
+      flight.carve = prop.carve;
       if (craft.isPlayer) {
         if (prop.whipTriggeredThisTick) this.recentWhipCarve = true;
         if (prop.detentCrossedThisTick) this.recentThrottleDetent = true;
@@ -1858,7 +1867,7 @@ export class FluidSimEngine {
         boostActive: prop.boostActive,
         boostOverheated: prop.boostOverheated,
         whipCarvePulse: prop.whipCarvePulse,
-        whipPrimed: prop.whipWindowSec > 0.05,
+        whipPrimed: prop.carve === 'released',
         momentumChain: prop.momentumChain,
         boostHarvestRate: prop.harvestRate,
         cerebralPerfusion: phys.cerebralPerfusion,
