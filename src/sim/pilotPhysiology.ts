@@ -22,6 +22,9 @@ import { clamp } from './math';
 export const HIGH_G_ADRENALINE_START = 3.2;
 export const ULTRA_G_DRAIN_THRESHOLD = 7.5;
 export const NEG_G_REDOUT_THRESHOLD = -2.6;
+// Game tuning: one full redout of warning, then about 2.8 s of continuous
+// −15 g or 6.4 s of −7.5 g to spend a fresh pilot's remaining perfusion.
+const REDOUT_EXPOSURE_TO_BLACKOUT = 16;
 export const GLOC_INCAPACITATION_SEC = 3.0;
 export const GLOC_WAKE_BLOOM_SEC = 1.25;
 
@@ -145,6 +148,13 @@ export function stepPilotPhysiology(
   // for recovery, the wake transition and the visible response.
   const redoutLoad = gLoad < NEG_G_REDOUT_THRESHOLD;
   const overload = gLoad > ULTRA_G_DRAIN_THRESHOLD;
+  // The visible haze saturates, exposure does not. Integrate the fraction of
+  // the crossing tick beyond full redout too. Releasing briefly clears only
+  // the elapsed portion of the haze, even on an immediate second push.
+  const redout = redoutLoad
+    ? state.redoutFactor + (0.28 + (NEG_G_REDOUT_THRESHOLD - gLoad) * 0.45) * dt
+    : state.redoutFactor - dt * 0.95;
+  state.redoutFactor = clamp(redout, 0, 1);
 
   // 2. Band 2 & Band 3 — Ultra-High-G Stoll–Mosely Cerebral Perfusion & G-LOC Blackout
   if (state.glocActive) {
@@ -191,7 +201,10 @@ export function stepPilotPhysiology(
       // Nonlinear Stoll-Mosely curve: 8.5G drains ~0.24/s (~4s), 9.5G drains ~0.65/s (~1.5s), 11G drains ~1.4/s (<0.8s)
       const drainPerSec = 0.24 * Math.pow(excessG, 1.45);
       state.cerebralPerfusion = clamp(state.cerebralPerfusion - drainPerSec * dt, 0, 1);
-    } else if (!redoutLoad && gLoad < 5.6) {
+    } else if (redoutLoad) {
+      const loss = Math.max(0, redout - 1) / REDOUT_EXPOSURE_TO_BLACKOUT;
+      state.cerebralPerfusion = clamp(state.cerebralPerfusion - loss, 0, 1);
+    } else if (gLoad < 5.6) {
       // Rapid arterial re-perfusion once pilot unloads below 5.6G
       const unloadBonus = clamp((5.6 - Math.max(0, gLoad)) / 4.6, 0.2, 1.0);
       const recoverPerSec = 0.36 + unloadBonus * 0.42;
@@ -254,14 +267,6 @@ export function stepPilotPhysiology(
       state.limpRollCmd = 0;
       state.limpYawCmd = 0;
     }
-  }
-
-  // 3. Harsh Negative-G Venous Redout (< -2.6G)
-  if (redoutLoad) {
-    const negExcess = NEG_G_REDOUT_THRESHOLD - gLoad;
-    state.redoutFactor = clamp(state.redoutFactor + (0.28 + negExcess * 0.45) * dt, 0, 1);
-  } else {
-    state.redoutFactor = Math.max(0, state.redoutFactor - dt * 0.95);
   }
 
   return state;
