@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest';
+import { ENCOUNTERS } from '../src/campaign/encounters';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { waterCurrent } from '../src/sim/depths';
+import { FluidSimEngine } from '../src/sim/engine';
+import { flightOf } from '../src/sim/flightMastery';
+import { bodyAxes, qFromAxisAngle, vec3 } from '../src/sim/math';
+import type { CraftTierId, RawKeyState } from '../src/sim/types';
+
+const stock = ['sol_drifter', 'velvet_saucer', 'stardust'] as const;
+
+function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirrors', autoTrim = false) {
+  const world = ENCOUNTERS.find(e => e.id === id)!;
+  const sim = new FluidSimEngine(1979);
+  const surface = world.terrainConfig.waterLevel!;
+  sim.initWorld({
+    ...world, encounterId: id,
+    spawns: [{
+      tier, id: 'pilot', name: 'Pilot', isPlayer: true,
+      upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+      autoTrim, pos: vec3(x, surface + height, z), vel: vec3(0, -9, -74),
+      quat: autoTrim ? undefined : qFromAxisAngle(vec3(1, 0, 0), -0.1),
+    }],
+  });
+  const p = sim.getPlayer()!;
+  const step = (keys: Partial<RawKeyState> = {}) =>
+    sim.step({ pilot: { ...createEmptyRawKeys(), throttleMode: 'persistent', ...keys } });
+  return { sim, p, step, surface, flight: flightOf(p) };
+}
+
+describe.each(stock)('%s stock hull', tier => {
+  it.each([false, true])('recovers on heading after a powered vent exit, autoTrim=%s', autoTrim => {
+    const { p, flight, sim, step, surface } = approach(tier, 4, 0, 400, 'twin_mirrors', autoTrim);
+    const phases = [flight.medium];
+    let splash = 0, strikes = 0, depth = 0, plume = 0, clearance = Infinity;
+    let pull = Infinity, exit = Infinity;
+    for (let i = 0; i < 960 && i < exit + 120; i++) {
+      if (p.pos.z < 135) pull = Math.min(i, pull);
+      const elapsed = i - pull;
+      const signals = step({
+        pitchDown: i < 28, throttleUp: i < 85, pitchUp: elapsed >= 0 && elapsed < 48,
+        signature: tier !== 'stardust' && elapsed >= 0 && elapsed < 40,
+        boost: tier === 'stardust' && elapsed >= 0 && elapsed < 55,
+      });
+      if (phases.at(-1) !== flight.medium) {
+        phases.push(flight.medium);
+        if (flight.medium === 'air') exit = i;
+      }
+      if (signals.recentWaterSplash) splash++;
+      if (signals.recentTerrainScrape) strikes++;
+      if (flight.medium === 'submerged') {
+        plume = Math.max(plume, p.flowSample.velocity.y);
+        clearance = Math.min(clearance, flight.bottomClearanceM!);
+        depth = Math.max(depth, flight.depthM);
+        expect(flight.depthM).toBeCloseTo(surface - p.pos.y);
+        expect(flight.bottomClearanceM).toBeCloseTo(p.pos.y - sim.terrain.heightAt(p.pos.x, p.pos.z));
+        expect(p.aero.agl).toBe(flight.bottomClearanceM);
+        if (i === 300) {
+          expect(p.aero.forwardTerrainProfile![0]).toBeLessThan(-5);
+          expect(p.aero.terrainProximityWarn).toBe(false);
+          expect(p.flowSample.velocity.z).toBeCloseTo(-11);
+        }
+      }
+      expect(p.aero.glocActive).toBe(false);
+    }
+    expect(phases).toEqual(['air', 'entering', 'submerged', 'breaching', 'air']);
+    expect([splash, strikes, flight.depthM, flight.bottomClearanceM]).toEqual([1, 0, 0, null]);
+    expect(depth).toBeGreaterThan(10);
+    expect(clearance).toBeGreaterThan(8);
+    expect(plume).toBeGreaterThan(10);
+    expect(p.pos.y - surface).toBeGreaterThan(9);
+    expect(Math.abs(p.pos.x)).toBeLessThan(6);
+    expect(bodyAxes(p.quat).forward.z).toBeLessThan(-0.92);
+    expect(Math.abs(p.omega.x)).toBeLessThan(0.3);
+  });
+
+  it('skips on release or coral, emits one splash until clear, and rearms', () => {
+    for (const shoal of [false, true]) {
+      const { p, step, surface, flight, sim } = approach(tier, 1.4, shoal ? 160 : 0, shoal ? -660 : 400);
+      expect(sim.terrain.sample(p.pos).waterDepth < 12).toBe(shoal);
+      for (let i = 0; i < 3; i++) {
+        p.pos.y = surface + 1.4;
+        p.vel.y = -12;
+        const s = step({ pitchDown: shoal });
+        expect(s.recentWaterSplash).toBe(i === 0);
+        expect(s.recentTerrainScrape).toBe(false);
+        expect(p.vel.y).toBeGreaterThanOrEqual(2);
+        expect(flight.medium).toBe('air');
+      }
+      expect(p.harmony).toBe(97);
+      p.pos.y = surface + 5;
+      step();
+      p.pos.y = surface + 1;
+      expect(step().recentWaterSplash).toBe(true);
+    }
+  });
+
+  it('rejects brief down pulses at contact and a released stick still returning to centre', () => {
+    for (const pulse of [0, 1, 2, 3]) {
+      const { step, flight } = approach(tier);
+      let splash = 0;
+      for (let i = 0; i < 40; i++) {
+        const contact = tier === 'stardust' ? 17 : 16;
+        const down = pulse ? i > contact - pulse && i <= contact : i < 12;
+        if (step({ throttleUp: true, pitchDown: down }).recentWaterSplash) splash++;
+        expect(flight.medium).toBe('air');
+      }
+      expect(splash).toBe(1);
+    }
+  });
+
+  it('keeps a fully developed dive out of the lagoon shoal', () => {
+    const { step, flight, p, sim } = approach(tier, 4, 140, -35);
+    let splash = false;
+    for (let i = 0; i < 32; i++) {
+      if (step({ pitchDown: true }).recentWaterSplash) {
+        expect(sim.terrain.sample(p.pos).waterDepth).toBeLessThan(12);
+        expect(p.controls.pitch).toBeLessThan(-0.38);
+        splash = true;
+      }
+      expect(flight.medium).toBe('air');
+    }
+    expect(splash).toBe(true);
+  });
+
+  it('banks across the current in either direction without striking the floor', () => {
+    for (const right of [true, false]) {
+      const { step, p, flight } = approach(tier);
+      for (let i = 0; i < 430; i++) {
+        const roll = i >= 151 && i < 240;
+        const s = step({ throttleUp: i < 85, pitchDown: i < 28, rollLeft: roll && !right, rollRight: roll && right });
+        expect(s.recentTerrainScrape).toBe(false);
+      }
+      expect(flight.medium).toBe('submerged');
+      expect((right ? 1 : -1) * p.pos.x).toBeGreaterThan(7);
+    }
+  });
+
+  it('distinguishes a low pass from holding the dive through a seabed strike', () => {
+    for (const impact of [false, true]) {
+      const { p, step, flight, sim } = approach(tier);
+      let warned = false, hits = 0, splash = 0;
+      const release = impact ? 95 : tier === 'stardust' ? 48 : 60;
+      for (let i = 0; i < 360; i++) {
+        const s = step({ pitchDown: i < release, throttleUp: i < 85 });
+        if (s.recentTerrainScrape) hits++;
+        if (s.recentWaterSplash) splash++;
+        if (flight.medium === 'submerged') {
+          if (p.aero.terrainProximityWarn && !hits) warned = true;
+          expect(p.pos.y - sim.terrain.heightAt(p.pos.x, p.pos.z)).toBeGreaterThanOrEqual(2.8 - 1e-6);
+        }
+      }
+      expect(warned).toBe(true);
+      expect(hits > 0).toBe(impact);
+      expect(splash).toBe(1);
+      expect(p.harmony < 100).toBe(impact);
+    }
+  });
+
+  it.each([false, true])('measures distinct pilot inputs against a matched glide, wet=%s', wet => {
+    const run = (active: boolean) => {
+      const { step, p, flight } = approach(tier, wet ? 4 : 140);
+      if (wet) for (let i = 0; i < 240; i++) step({ pitchDown: i < 28, throttleUp: i < 85 });
+      for (let i = 0; i < 54; i++) step({
+        signature: active && tier !== 'stardust',
+        yawRight: active && tier === 'velvet_saucer',
+        boost: active && tier === 'stardust',
+      });
+      expect(flight.medium).toBe(wet ? 'submerged' : 'air');
+      return p;
+    };
+    const glide = run(false), active = run(true);
+    if (tier === 'sol_drifter') {
+      expect(active.vel.z - glide.vel.z).toBeGreaterThan(0.6);
+      expect(active.vel.y).toBeGreaterThan(glide.vel.y);
+    } else if (tier === 'velvet_saucer') {
+      expect(active.vel.x - glide.vel.x).toBeGreaterThan(2);
+      expect(active.vel.y).toBeGreaterThan(glide.vel.y);
+      if (wet) expect(Math.abs(bodyAxes(active.quat).forward.x)).toBeLessThan(0.05);
+    } else {
+      expect(active.aero.boostCharge!).toBeLessThan(glide.aero.boostCharge!);
+      expect(glide.vel.z - active.vel.z).toBeGreaterThan(2);
+    }
+  });
+});
+
+it('separates Pelagia’s jet and vent from open ocean and the volcanic island', () => {
+  const { sim } = approach('sol_drifter');
+  const vent = sim.landmarks.find(l => l.kind === 'volcano_vent')!;
+  expect(sim.terrain.sample(vent.pos).overWater).toBe(false);
+  expect(waterCurrent('saturnia_spires', vent.pos, 0).y).toBeLessThan(1);
+  expect(waterCurrent('saturnia_spires', vec3(80, 28, 100), 0).y).toBeLessThan(1);
+  expect(waterCurrent('saturnia_spires', vec3(80, 28, 250), 0).z).toBeGreaterThan(-3);
+});
+
+it.each([['velvet_shear', 160, 800], ['free_flight', 0, 990]] as const)(
+  'flies the %s channel with local current', (id, x, z) => {
+    const { sim, p, step, flight } = approach('sol_drifter', 4, x, z, id);
+    for (let i = 0; i < 150; i++) {
+      const s = step({ pitchDown: i < 22 });
+      expect(s.recentTerrainScrape).toBe(false);
+    }
+    expect(flight.medium).toBe('submerged');
+    expect(sim.terrain.sample(p.pos).waterDepth).toBeGreaterThan(15);
+    if (id === 'velvet_shear') expect(p.flowSample.velocity.z).toBeGreaterThan(3);
+    else expect(p.flowSample.velocity.x).toBeLessThan(-2);
+  }
+);

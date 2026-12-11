@@ -1,4 +1,5 @@
-import { createAeroModel, type AeroModel } from './aero';
+import { HULL_CLEARANCE, publishDepth, sampleImmersion, waterContact } from './depths';
+import { blendWaterWrench, createAeroModel, type AeroModel } from './aero';
 import {
   cloneAeroelasticWingState,
   computePrandtlGlauertFactor,
@@ -141,6 +142,7 @@ export class FluidSimEngine {
   private recentDiscHitRing = false;
   private recentTerrainScrape = false;
   private recentWaterSplash = false;
+  private readonly touchingWater = new WeakSet<AircraftState>();
   private recentSlingshot = false;
   private recentWhipCarve = false;
   private recentThrottleDetent = false;
@@ -1076,6 +1078,7 @@ export class FluidSimEngine {
         this.gravity,
         this.climate
       );
+      const immersion = sampleImmersion(craft, this.terrain, centerFlow, this.simTime);
       craft.flowSample = centerFlow;
       const gSample = this.gravity.sample(craft.pos);
 
@@ -1231,6 +1234,10 @@ export class FluidSimEngine {
         this.solveInFlightTrim(craft, aeroModel);
       }
       const wrench = aeroModel.computeWrench(craft, this.flowField, centerFlow, dt, this.simTime);
+
+      if (immersion) {
+        blendWaterWrench(craft, wrench, immersion.current, immersion.fraction, gSample.accel.y);
+      }
 
       // Decohered craft lose harmony authority and glide down smoothly out of the Current
       let totalForceWorld = vClone(wrench.forceWorld);
@@ -1444,77 +1451,63 @@ export class FluidSimEngine {
 
       // Real Terrain Cushion, Water Surface Skimming & Scrape Bounce Recovery
       let tSample = this.terrain.sample(craft.pos, craft.wingspan);
-      const waterSurfaceY = tSample.overWater
-        ? this.terrain.waterHeightAt(craft.pos.x, craft.pos.z)
-        : -999;
-      const effectiveSurfaceFloor = Math.max(tSample.height, waterSurfaceY);
-      const hFloor = effectiveSurfaceFloor + 2.8;
-      if (craft.pos.y < hFloor) {
-        if (tSample.overWater && waterSurfaceY >= tSample.height) {
-          // Hydrodynamic water-skip / planing lift + soft water damping (restitution = 0.35, mild speed drag)
-          craft.pos.y = hFloor;
-          const recheckGround = this.terrain.heightAt(craft.pos.x, craft.pos.z) + 2.8;
-          if (craft.pos.y < recheckGround) {
-            craft.pos.y = recheckGround;
-          }
-          if (craft.vel.y < 0) {
-            craft.vel.y = Math.max(2.0, -craft.vel.y * 0.35);
-          } else if (craft.vel.y < 2.0) {
-            craft.vel.y = 2.0;
-          }
-          // Soft hydrodynamic hull-spray drag (mild horizontal damping)
-          craft.vel.x *= 0.96;
-          craft.vel.z *= 0.96;
-          craft.omega.x = Math.max(craft.omega.x, 0.32);
-          craft.omega.z *= 0.65;
-
-          const splashKey = `water_splash_${craft.id}`;
-          if (!this.honorCooldowns.has(splashKey)) {
-            craft.harmony = Math.max(1, craft.harmony - 3);
-            this.honorCooldowns.set(splashKey, 1.2);
-          }
-          if (craft.isPlayer) {
-            // Distinct hydrodynamic splash event — strictly NOT rock scrape!
-            this.recentWaterSplash = true;
-          }
+      const contact = waterContact(craft, tSample, rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut);
+      if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
+      if (contact !== 'clear' && !this.touchingWater.has(craft)) {
+        this.touchingWater.add(craft);
+        if (contact === 'skip') craft.harmony = Math.max(1, craft.harmony - 3);
+        if (craft.isPlayer) {
+          this.recentWaterSplash = true;
           this.hitBurstPos = vClone(craft.pos);
-          tSample = this.terrain.sample(craft.pos, craft.wingspan);
-        } else {
-          const pen = hFloor - craft.pos.y;
-          const nY = Math.max(0.35, tSample.normal.y);
-          craft.pos = vAddScaled(craft.pos, tSample.normal, pen / nY);
-          const recheckH = this.terrain.heightAt(craft.pos.x, craft.pos.z) + 2.8;
-          if (craft.pos.y < recheckH) {
-            craft.pos.y = recheckH;
-          }
-          const vInward = vDot(craft.vel, tSample.normal);
-          if (vInward < 0) {
-            craft.vel = vAddScaled(craft.vel, tSample.normal, -(1 + 0.35) * vInward);
-          }
-          if (craft.vel.y < 2.0) {
-            craft.vel.y = 2.0;
-          }
-          // Gentle upward aerodynamic pull-up pitch recovery
-          craft.omega.x = Math.max(craft.omega.x, 0.45);
-          craft.omega.z *= 0.55;
-
-          const scrapeKey = `terrain_scrape_${craft.id}`;
-          if (!this.honorCooldowns.has(scrapeKey)) {
-            craft.harmony = Math.max(1, craft.harmony - 12);
-            this.honorCooldowns.set(scrapeKey, 1.4);
-          }
-          if (craft.isPlayer) {
-            this.recentTerrainScrape = true;
-          }
-          this.hitBurstPos = vClone(craft.pos);
-          tSample = this.terrain.sample(craft.pos, craft.wingspan);
         }
+      }
+      const hFloor = tSample.height + HULL_CLEARANCE;
+      if (contact === 'skip') {
+        craft.pos.y = hFloor + tSample.waterDepth;
+        craft.vel.y = Math.max(2, -craft.vel.y * 0.35);
+        craft.vel.x *= 0.96;
+        craft.vel.z *= 0.96;
+        craft.omega.x = Math.max(craft.omega.x, 0.32);
+        craft.omega.z *= 0.65;
+        tSample = this.terrain.sample(craft.pos, craft.wingspan);
+      } else if (craft.pos.y < hFloor) {
+        const pen = hFloor - craft.pos.y;
+        const nY = Math.max(0.35, tSample.normal.y);
+        craft.pos = vAddScaled(craft.pos, tSample.normal, pen / nY);
+        const recheckH = this.terrain.heightAt(craft.pos.x, craft.pos.z) + 2.8;
+        if (craft.pos.y < recheckH) {
+          craft.pos.y = recheckH;
+        }
+        const vInward = vDot(craft.vel, tSample.normal);
+        if (vInward < 0) {
+          craft.vel = vAddScaled(craft.vel, tSample.normal, -(1 + 0.35) * vInward);
+        }
+        if (craft.vel.y < 2.0) {
+          craft.vel.y = 2.0;
+        }
+        // Gentle upward aerodynamic pull-up pitch recovery
+        craft.omega.x = Math.max(craft.omega.x, 0.45);
+        craft.omega.z *= 0.55;
+        const scrapeKey = `terrain_scrape_${craft.id}`;
+        if (!this.honorCooldowns.has(scrapeKey)) {
+          craft.harmony = Math.max(1, craft.harmony - 12);
+          this.honorCooldowns.set(scrapeKey, 1.4);
+        }
+        if (craft.isPlayer) {
+          this.recentTerrainScrape = true;
+        }
+        this.hitBurstPos = vClone(craft.pos);
+        tSample = this.terrain.sample(craft.pos, craft.wingspan);
       } else if (craft.pos.y > 1100) {
         craft.pos.y = 1100;
         if (craft.vel.y > 0) craft.vel.y *= 0.6;
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
       }
 
+      publishDepth(craft, tSample);
+      const clearance = craft.flight?.bottomClearanceM;
+      const wet = clearance != null;
+      const agl = clearance ?? tSample.agl;
       const postVRel = vSub(craft.vel, centerFlow.velocity);
       const postAirspeed = vLen(postVRel);
       const cSample = this.climate.sample(
@@ -1632,7 +1625,7 @@ export class FluidSimEngine {
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,
       // and triggers earlier when alpine wing icing lowers effective stallAngle & Cl_max!)
-      const isStalled = wrench.separationX < 0.48 || (craft.tier !== 'velvet_saucer' && airspeed < 14 * (1 + 0.09 * icingFactor));
+      const isStalled = wrench.separationX < 0.48 || (!wet && craft.tier !== 'velvet_saucer' && airspeed < 14 * (1 + 0.09 * icingFactor));
       if (isStalled) {
         craft._stalledTimer += dt;
         craft._flowStreakSec = 0;
@@ -1729,8 +1722,8 @@ export class FluidSimEngine {
       }
 
       const forwardTerrainProfile =
-        this.tickCount % 4 === 0 || !craft.aero.forwardTerrainProfile
-          ? this.terrain.sampleForwardProfile(craft.pos, axes.forward)
+        this.tickCount % 4 === 0 || !craft.aero.forwardTerrainProfile || wet !== Boolean(immersion)
+          ? this.terrain.sampleForwardProfile(craft.pos, axes.forward, 24, 35, wet)
           : craft.aero.forwardTerrainProfile;
 
       const forwardRisingHazard =
@@ -1738,9 +1731,9 @@ export class FluidSimEngine {
         craft.vel.y < -6 &&
         forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2);
       const terrainProximityWarn =
-        tSample.agl < 7.8 ||
-        (tSample.agl < 10 && craft.vel.y <= -6) ||
-        (tSample.agl < 38 && craft.vel.y < -12) ||
+        agl < 7.8 ||
+        (agl < 10 && craft.vel.y <= -6) ||
+        (agl < 38 && craft.vel.y < -12) ||
         forwardRisingHazard;
 
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
@@ -1806,8 +1799,8 @@ export class FluidSimEngine {
         wakeIntensity: Math.abs(gamma),
         isStalled,
         soarBoostPulse,
-        agl: tSample.agl,
-        groundEffectFactor: tSample.groundEffectFactor,
+        agl,
+        groundEffectFactor: wet ? 0 : tSample.groundEffectFactor,
         ridgeLift: centerFlow.ridgeLift ?? 0,
         leeSink: centerFlow.leeSink ?? 0,
         rotorTurbulence: centerFlow.rotorTurbulence ?? 0,

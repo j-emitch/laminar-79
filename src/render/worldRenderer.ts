@@ -56,6 +56,7 @@ import {
   buildScenicLandmarksAndLife,
   type ScenicLandmarksHandle,
 } from './scenicLandmarks';
+import { buildDepthScenery } from './depthScenery';
 import { AeroVisualsSystem } from './aeroVisuals';
 import { SkyPhenomenaSystem } from './skyPhenomena';
 
@@ -291,6 +292,7 @@ export class WorldRenderer {
   private helmetVisor: HelmetVisorSystem | null = null;
   private radioRxActive = false;
   private terrainHandle: TerrainVisualHandle | null = null;
+  private depths: ReturnType<typeof buildDepthScenery> | null = null;
   private waterHandle: WaterVisualHandle | null = null;
   private waterfallHandle: WaterfallVisualHandle | null = null;
   private scenicLandmarks: ScenicLandmarksHandle | null = null;
@@ -2015,6 +2017,7 @@ export class WorldRenderer {
     this.encounterDisposables = [];
     this.terrainHandle = null;
     this.waterHandle = null;
+    this.depths = null;
     this.waterfallHandle = null;
     this.scenicLandmarks = null;
     this.biomePropsHandle = null;
@@ -2072,6 +2075,9 @@ export class WorldRenderer {
       this.waterHandle = buildHyperRealWater(terrain, climate, this.encounterDisposables);
       if (this.waterHandle) {
         this.worldGroup.add(this.waterHandle.mesh);
+        this.depths = buildDepthScenery(terrain, this.terrainHandle.mesh, this.waterHandle.mesh, this.sunDir);
+        this.worldGroup.add(this.depths.root);
+        this.encounterDisposables.push(this.depths);
       }
 
       const waterfalls = this.resolveWaterfalls(climate, terrain);
@@ -3894,6 +3900,7 @@ export class WorldRenderer {
     }
     if (this.waterHandle) {
       this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
+      this.depths?.update(pPos, signals.simTime, player.flight?.depthM ?? 0);
     }
     if (this.waterfallHandle) {
       const wfWind = sim.flowField.sampleAmbientWindInto(
