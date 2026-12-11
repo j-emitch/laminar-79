@@ -97,6 +97,7 @@ export function retryApproach(sim: FluidSimEngine, judge: FlightJudge): boolean 
   const { governorActive, flightLaw, antiIceEnabled } = p.controls;
   p.controls = { ...createInitialControlState(governorActive), flightLaw, antiIceEnabled };
   sim.solveLevelTrim(p, createAeroModel(p.tier));
+  sim.resetSlingshotChain();
   judge.reset(f, true);
   return true;
 }

@@ -248,6 +248,13 @@ export class FluidSimEngine {
     };
   }
 
+  /** End the current line without refunding charge or clearing per-body cooldowns. */
+  public resetSlingshotChain(): void {
+    this.lastSlingshotBodyId = null;
+    this.slingshotChain = 0;
+    this.slingshotChainTimer = 0;
+  }
+
   public initWorld(params: {
     encounterId: string;
     title: string;
@@ -281,9 +288,7 @@ export class FluidSimEngine {
     this.recentThrottleDetent = false;
     this.recentGlocEnter = false;
     this.recentGlocWakeUp = false;
-    this.lastSlingshotBodyId = null;
-    this.slingshotChain = 0;
-    this.slingshotChainTimer = 0;
+    this.resetSlingshotChain();
 
     this.terrain.extended = Boolean(params.expedition);
     this.terrain.reset(params.terrainConfig);
@@ -1072,10 +1077,7 @@ export class FluidSimEngine {
     this.encounter.skylabProgress = this.flowField.skylabProgress;
     if (this.slingshotChainTimer > 0) {
       this.slingshotChainTimer = Math.max(0, this.slingshotChainTimer - dt);
-      if (this.slingshotChainTimer === 0) {
-        this.slingshotChain = 0;
-        this.lastSlingshotBodyId = null;
-      }
+      if (this.slingshotChainTimer === 0) this.resetSlingshotChain();
     }
 
     // 2. Step each aircraft's control law, aerodynamics, 6DOF rigid body, and wake shedding

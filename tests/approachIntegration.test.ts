@@ -16,6 +16,7 @@ function expedition(world: FlightWorld, tier: CraftTierId) {
   const judge = new FlightJudge();
   const dossier = createDefaultDossier();
   if (world === 'twin_mirrors') dossier.chart.qualifications.push('ridge');
+  if (world === 'roche_slingshot') dossier.chart.qualifications.push('ridge', 'breach');
   const enc = region(world);
   sim.initWorld({ ...enc, encounterId: world, expedition: true, spawns: [{
     id: 'player', name: 'Operator', isPlayer: true, tier, autoTrim: true,
@@ -106,6 +107,36 @@ describe('connected flight qualifications', () => {
     expect(retryApproach(sim, judge)).toBe(true);
     expect(p.controls.boostRequested).toBe(false);
     expect(p._propulsion).toMatchObject({ boostActive: false, boostCharge: charge, boostLevel: 0 });
+  });
+
+  it('starts a fresh binary chain on Y and saves the refill for the second moon', () => {
+    const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
+    const p = sim.getPlayer()!;
+    expect(retryApproach(sim, judge)).toBe(true);
+    for (let i = 0; i <= 1157; i++) tick({});
+    expect(p.aero.slingshotChain).toBe(2);
+    expect(flightOf(p).cue).toContain('STEER INTO PASS');
+    expect(supportRating(dossier.chart)).toBe(12);
+
+    expect(retryApproach(sim, judge)).toBe(true);
+    expect(sim.encounter.slingshotsCompleted).toBe(2);
+    expect(tick({}).playerSlingshotChain).toBe(0);
+    expect(p.aero.slingshotChain).toBe(0);
+    const passes: string[] = [];
+    for (let i = 1; i < 2100 && supportRating(dossier.chart) === 12; i++) {
+      const s = tick({ boost: i >= 781 && i <= 969 });
+      if (!s.recentSlingshot) continue;
+      passes.push(p.aero.dominantBodyName!);
+      expect(s.playerSlingshotChain).toBe(passes.length);
+      if (passes.length === 1) expect(s.playerBoostCharge).toBeLessThan(0.8);
+      else expect(s.playerBoostCharge).toBe(1);
+    }
+    expect(passes).toEqual(['Castor-79', 'Pollux-79']);
+    expect(sim.encounter.honorEvents.filter(e => e.kind === 'orbital_slingshot').map(e => e.delta))
+      .toEqual([8, 12, 8, 12]);
+    expect(supportRating(dossier.chart)).toBe(15);
+    expect(retryApproach(sim, judge)).toBe(false);
+    expect(tick({}).playerSlingshotChain).toBe(2);
   });
 
   it.each(['velvet_saucer', 'stardust'] as const)('discovers the vent and earns 12 g on %s', tier => {
