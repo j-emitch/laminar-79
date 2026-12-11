@@ -42,7 +42,7 @@ function clearWaterSurface(craft: AircraftState): boolean {
   const { aero, vel, flight } = craft;
   // The coached run-in begins just above the water, before the pilot can
   // physically move the stick. Keep the dive instruction on a clear column.
-  const approach = flight?.cue === '1/3 · DIVE INTO CURRENT' && vel.y >= -8;
+  const approach = flight?.cueAction === 'dive' && vel.y >= -8;
   return !!aero.overWater && finite(aero.waterDepth, 0) >= 12 && !craft.decohered &&
     (approach || vel.y > 0 || (!!aero.diveHeld && vel.y >= -12)) && !risingObstacleAhead(craft);
 }
@@ -116,9 +116,11 @@ export function timedAction(data: Instruments): string {
   const cue = data.flight?.cue.trim();
   if (data.wet && (cue === 'PULL UP AT VENT' || cue === 'RELEASE · RIDE CURRENT' ||
       cue === 'RISE THROUGH SWELL')) return cue;
+  // A bearing request must not mask the moment to enter, roll level or steer.
+  // Orbital steering also applies above the atmosphere.
+  if (cue && data.flight?.cueAction) return cue;
   if (!data.air) return '';
-  if (cue === 'HOLD TO WATER' || (cue === '1/3 · DIVE INTO CURRENT' &&
-      data.clearance !== null && data.clearance < 12)) return cue;
+  if (cue === 'HOLD TO WATER') return cue;
   // Surfacing starts the recovery. A steep exit needs correction before
   // the judge can start counting a steady heading, even with R held.
   if (cue === 'LOWER NOSE GENTLY' || cue === 'RAISE NOSE GENTLY' ||

@@ -80,6 +80,7 @@ export interface FlightState {
   depthM: number; // below local surface, zero in air
   bottomClearanceM: number | null;
   cue: string; // current lesson, superseded by urgent warnings
+  cueAction?: 'dive' | 'counterRoll' | 'steer'; // short windows independent of the lesson label
 }
 
 export function createFlight(world: FlightWorld = 'calibration', chart?: FlightChart): FlightState {

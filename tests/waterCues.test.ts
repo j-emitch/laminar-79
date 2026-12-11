@@ -10,11 +10,12 @@ import { FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
 import type { CraftTierId } from '../src/sim/types';
 
-function channel(tier: CraftTierId) {
+function channel(tier: CraftTierId, practice = false) {
   const sim = new FluidSimEngine(1979);
   const judge = new FlightJudge();
   const dossier = createDefaultDossier();
   dossier.chart.qualifications.push('ridge');
+  if (practice) dossier.chart.qualifications.push('breach');
   const enc = region('twin_mirrors');
   sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [{
     id: 'player', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
@@ -43,7 +44,7 @@ describe.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('%s water i
       const cue = timedAction(panel);
       if (i < 18) {
         expect(panel.hazard).toBe('');
-        expect(cue).toContain('DIVE INTO CURRENT');
+        expect(cue).toBe('12 G · SHIFT + DIVE');
       }
       if (panel.wet) {
         expect(panel.depth).toBeCloseTo(panel.flight!.depthM);
@@ -69,6 +70,18 @@ describe.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('%s water i
     }
     expect(earned).toBe(true);
     if (tier === 'stardust') expect(amber).toBe(true);
+  });
+
+  it('keeps the practiced entry visible and drops the approach action after commitment', () => {
+    const tick = channel(tier, true);
+    for (let i = 0; i < 80; i++) {
+      const { panel } = tick(i, 71);
+      if (i < 18) {
+        expect(panel.hazard).toBe('');
+        expect(timedAction(panel)).toBe('PRACTICE · SHIFT + DIVE');
+      }
+      if (panel.wet) expect(panel.flight?.cueAction).toBeUndefined();
+    }
   });
 
   it('preserves actual bed alarms and rejects a sustained dive', () => {

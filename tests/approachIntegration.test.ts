@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultDossier, hydrateChart, loadDossier, saveChartChanges } from '../src/ai/dossier';
 import { region, transfer } from '../src/campaign/expedition';
 import { hangarProgress, retryApproach } from '../src/campaign/flightLessons';
+import { instruments, timedAction } from '../src/cockpit/flightInstruments';
+import { DirectiveDirector } from '../src/hud/directiveDirector';
+import { helmetChannel } from '../src/hud/helmetChannel';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
@@ -30,6 +33,16 @@ function expedition(world: FlightWorld, tier: CraftTierId, dossier = createDefau
     const s = sim.step({ player: { ...createEmptyRawKeys(), throttleMode: 'persistent', ...input } });
     const player = sim.getPlayer()!;
     judge.step(player, s);
+    const flight = flightOf(player);
+    if (flight.cueAction === 'counterRoll' || flight.cueAction === 'steer') {
+      const panel = instruments(s, player);
+      if (!panel.hazard && !panel.recovering) {
+        const action = timedAction(panel);
+        expect(action).toBe(flight.cue);
+        expect(helmetChannel(new DirectiveDirector().getSnapshot(), '', action, 'Bearing', false, true, !!action))
+          .toBe('guidance');
+      }
+    }
     saveChartChanges(player, dossier);
     return s;
   }
@@ -109,7 +122,10 @@ describe('ridge recovery in the faster hulls', () => {
     for (let i = 0; i < 1200 && !dossier.chart.qualifications.length; i++) {
       if (f.cue === 'EASE OFF') release = Math.min(release, i + delay);
       if (f.cue === 'TAP N · BOOST') fire = Math.min(fire, i + delay);
-      if (f.cue === (right ? 'A · ROLL LEVEL' : 'D · ROLL LEVEL')) level = Math.min(level, i + delay);
+      if (f.cue === (right ? 'A · ROLL LEVEL' : 'D · ROLL LEVEL')) {
+        expect(f.cueAction).toBe('counterRoll');
+        level = Math.min(level, i + delay);
+      }
       const turn = i >= 120 && i < release;
       // Follow the roll cue, then steer by the horizon and bright layer.
       const correct = i >= level && i < level + 270;
@@ -265,7 +281,10 @@ describe('connected flight qualifications', () => {
       const passes: string[] = [];
       let ignite = Infinity, lower = Infinity;
       for (let i = 0; i < 1850 && supportRating(dossier.chart) === 12; i++) {
-        if (f.cue === 'STEER OR HOLD N') ignite = Math.min(ignite, i + delay);
+        if (f.cue === 'STEER OR HOLD N') {
+          expect(f.cueAction).toBe('steer');
+          ignite = Math.min(ignite, i + delay);
+        }
         if (f.cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + delay);
         const s = tick({ boost: i >= ignite && i < ignite + burn, pitchDown: i >= lower && i < lower + 35 });
         if (s.recentSlingshot) passes.push(p.aero.dominantBodyName!);

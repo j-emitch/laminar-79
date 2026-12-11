@@ -34,7 +34,8 @@ type Attempt =
 const HOLD_SECONDS = 0.9;
 const FIRST_EXIT_SECONDS = 0.75;
 
-function steeringCue(p: AircraftState): string {
+function steeringCue(p: AircraftState, f: FlightState): string {
+  f.cueAction = 'steer';
   return p.aero.boostOverheated ? 'STEER IN RING' : 'STEER OR HOLD N';
 }
 
@@ -85,6 +86,7 @@ export class FlightJudge {
     this.boosted = false;
     this.attempt = { stage: 'approach' };
     this.message = f.cue = '';
+    f.cueAction = undefined;
     this.messageUntil = 0;
     this.completed = undefined;
     this.practicing = practicing;
@@ -118,6 +120,7 @@ export class FlightJudge {
     this.time = s.simTime;
     const line = localLesson(f, this.practicing);
     f.cue = '';
+    f.cueAction = undefined;
     if (f.transit > 0) {
       if (this.attempt.stage !== 'approach' || this.practicing || this.message) this.reset(f);
       return;
@@ -313,13 +316,14 @@ export class FlightJudge {
             (p.aero.agl ?? Infinity) <= 12 && p.vel.y >= -12;
           if (nearSurface && p.aero.diveHeld && p.vel.y < 0) return 'HOLD TO WATER';
           if (nearSurface && Math.abs(p.pos.x) < 70 && p.pos.z > 180 && p.pos.z < 520 && p.vel.z < 0) {
+            f.cueAction = 'dive';
             return label + ' · SHIFT + DIVE';
           }
           if (this.time - this.since > 12) return '';
           return label + (f.expedition && this.time - this.since < 6 ? ' · R FOR CHANNEL' : ' · Y FOR APPROACH');
         }
         if (line === 'binary') {
-          if ((p.aero.oberthWindowFactor ?? 0) > 0) return steeringCue(p);
+          if ((p.aero.oberthWindowFactor ?? 0) > 0) return steeringCue(p, f);
           return this.time - this.since > 12 ? '' : label + ' · SKIM GOLD RING';
         }
         if (this.time - this.since > 12 || (!this.practicing && !f.expedition && s.tutorialStep < 2)) return '';
@@ -331,7 +335,10 @@ export class FlightJudge {
         return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
       case 'climb':
         // Near knife-edge or inverted, pulling won't carry the pilot up through the layer.
-        if (Math.abs(roll) > 1.35) return (roll < 0 ? 'A' : 'D') + ' · ROLL LEVEL';
+        if (Math.abs(roll) > 1.35) {
+          f.cueAction = 'counterRoll';
+          return (roll < 0 ? 'A' : 'D') + ' · ROLL LEVEL';
+        }
         return 'CLIMB THROUGH SHEAR';
       case 'dive': return 'RELEASE · RIDE CURRENT';
       case 'channel': return 'FOLLOW THE CURRENT';
@@ -343,7 +350,7 @@ export class FlightJudge {
         // Keep teaching the burn while steering can still direct that exit.
         if (!a.aimed && (p.aero.oberthWindowFactor ?? 0) > 0 &&
             (this.time - this.since < FIRST_EXIT_SECONDS || p.aero.dominantBodyName !== a.first)) {
-          return steeringCue(p);
+          return steeringCue(p, f);
         }
         return a.first === 'Castor-79' ? 'SKIM POLLUX' : 'SKIM CASTOR';
       case 'recover': {
