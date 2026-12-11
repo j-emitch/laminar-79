@@ -152,7 +152,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         bankAngle: 0.32,
         label: 'STEP 02 // BANK & ROLL AUTHORITY',
         instructorPrompt:
-          'CHORUS FLIGHT LEAD: "Roll smoothly (A/D) into the banked chevron gate ahead. Feeling balanced? Flash a rapid A-D-A Wing-Rock Salute to greet the Chorus."',
+          'CHORUS FLIGHT LEAD: "Bank right with D toward Gate 02. Ease off as the chevrons line up."',
       },
       {
         id: 'r3',

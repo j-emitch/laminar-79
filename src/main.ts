@@ -3,8 +3,10 @@ import * as THREE from 'three';
 import {
   classifyPlayerManeuver,
   createDefaultDossier,
+  hydrateChart,
   loadDossier,
   recordPlayerManeuver,
+  saveChartChanges,
   saveDossier,
   type PlayerDossier,
 } from './ai/dossier';
@@ -13,6 +15,7 @@ import { computeAiVirtualKeys } from './ai/maneuvers';
 import { DiscoSynthAudio, type FlightAcousticsContext } from './audio/discoSynth';
 import { CRAFT_CATALOG, UPGRADE_CATALOG } from './campaign/crafts';
 import { ENCOUNTERS, facingQuatTowardOrigin, type EncounterDefinition } from './campaign/encounters';
+import { hangarProgress, retryApproach } from './campaign/flightLessons';
 import {
   cycleGlobalCrtMode,
   getGlobalCrtMode,
@@ -30,6 +33,7 @@ import {
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
 import { FlightKeys } from './sim/flightKeys';
+import { FlightJudge } from './sim/flightJudge';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
 import { resetCarve } from './sim/propulsion';
@@ -265,6 +269,7 @@ class LaminarApp {
   private static readonly HEAD_LOOK_SENSITIVITY = 0.0042;
 
   private readonly sim = new FluidSimEngine(1979);
+  private readonly flightJudge = new FlightJudge();
   private readonly jev = new JevCortexClient();
   private readonly audio = new DiscoSynthAudio();
   private readonly acousticsCtx: FlightAcousticsContext = {};
@@ -705,6 +710,13 @@ class LaminarApp {
                 ? 'nav'
                 : 'orbit';
           this.setCrtModeWithFeedback(targetMode);
+          return;
+        }
+
+        if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
+          if (retryApproach(this.sim, this.flightJudge)) {
+            this.cruiseThrottleActive = this.flapLatchActive = false;
+          }
           return;
         }
 
@@ -1200,6 +1212,8 @@ class LaminarApp {
       ...(extEnc.climateConfig ? { climateConfig: extEnc.climateConfig } : {}),
     };
     this.sim.initWorld(initParams);
+    const launched = this.sim.getPlayer();
+    if (launched) hydrateChart(launched, enc.id, this.dossier);
     this.activeLandmarks = (this.sim as ExtendedSimEngine).terrain?.placeLandmarksForBiome() ?? [];
 
     this.renderer.setCockpitTier(playerTier);
@@ -1335,6 +1349,7 @@ class LaminarApp {
         }
 
         const stepSig = this.sim.step(inputs, FIXED_DT);
+        if (player) this.flightJudge.step(player, stepSig);
         latchedDiscFire = latchedDiscFire || stepSig.recentDiscFire;
         latchedDiscOverdrive = latchedDiscOverdrive || stepSig.recentDiscOverdrive;
         latchedHitConfirm = latchedHitConfirm || stepSig.recentHitConfirm;
@@ -2243,6 +2258,8 @@ class LaminarApp {
     const player = this.sim.getPlayer();
     if (!player) return;
 
+    saveChartChanges(player, this.dossier);
+
     // Compute live volcano caldera 360° body-frame azimuth (right + forward) using pure scalar quaternion math (zero-GC!)
     const qx = player.quat.x;
     const qy = player.quat.y;
@@ -2565,6 +2582,7 @@ class LaminarApp {
   private renderHangarTab(): void {
     const panel = document.getElementById('panel-hangar')!;
     panel.innerHTML = `
+      ${hangarProgress(this.dossier.chart, this.invertPitch)}
       <div class="section-heading">AIRCRAFT PROGRESSION (RIDE → REDIRECT → AUTHOR THE FLOW)</div>
       <div class="card-grid">
         ${CRAFT_CATALOG.map((craft) => {

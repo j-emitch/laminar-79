@@ -1,0 +1,286 @@
+import { FIXED_DT } from './engine';
+import {
+  flightOf, nextQualification, qualifyFlight, supportRating,
+  type FlightState, type FlightWorld, type Qualification,
+} from './flightMastery';
+import { vDot, vLen } from './math';
+import type { AircraftState, SimSignals } from './types';
+
+export const LESSONS = {
+  ridge: { world: 'calibration', title: 'Aurelia · Ridge', target: 9 },
+  breach: { world: 'twin_mirrors', title: 'Pelagia · Breach', target: 12 },
+  binary: { world: 'roche_slingshot', title: 'Orion · Binary', target: 15 },
+} as const satisfies Record<Qualification, { world: FlightWorld; title: string; target: number }>;
+
+type Attempt =
+  | { stage: 'approach' }
+  | { stage: 'bank'; loaded: number }
+  | { stage: 'release'; ready: boolean }
+  | { stage: 'climb'; altitude: number }
+  | { stage: 'dive' }
+  | { stage: 'channel'; x: number; z: number; deep: number }
+  | { stage: 'vent' }
+  | { stage: 'surface'; breached: boolean }
+  | { stage: 'hop'; first: string; aimed: boolean }
+  | { stage: 'recover'; stable: number; vx: number; vz: number };
+
+const HOLD_SECONDS = 0.9;
+
+function lostControl(p: AircraftState, s: SimSignals, f: FlightState): boolean {
+  // Depths emits both splash and burst on the first frame of an intentional entry.
+  const entry = f.medium === 'entering' && s.recentWaterSplash && p.vel.y < 0;
+
+  const hit = s.hitBurstPos;
+  // A moon strike has a burst at the craft but no terrain-scrape flag.
+  const impact = hit && Math.hypot(hit.x - p.pos.x, hit.y - p.pos.y, hit.z - p.pos.z) < 2;
+  return Boolean((!entry && (impact || s.recentWaterSplash)) || s.recentTerrainScrape || p.decohered ||
+    s.recentGlocEnter || s.recentGlocWakeUp || s.playerGlocActive || p.aero.glocActive ||
+    p.aero.glocRecovering || (p.aero.blackoutFactor ?? 0) > 0.05 || (s.playerBlackout ?? 0) > 0.05);
+}
+
+function steady(p: AircraftState, bank: number): boolean {
+  const { aero, vel, controls } = p;
+  const speed = Math.hypot(vel.x, vel.z);
+  return !aero.isStalled && !aero.terrainProximityWarn && (aero.agl ?? 0) > 8 &&
+    speed > 25 && aero.airspeed > 30 && Math.abs(vel.y) < speed * 0.4 &&
+    bank < 0.38 && vLen(p.omega) < 0.4 && Math.abs(aero.beta) < 0.3 &&
+    aero.gLoad > -0.4 && aero.gLoad < 2.6 && !controls.boostRequested &&
+    Math.max(Math.abs(controls.pitch), Math.abs(controls.roll), Math.abs(controls.yaw)) < 0.35;
+}
+
+/** One judge per active pilot. No pending state crosses a handoff, retry or missing tick. */
+export class FlightJudge {
+  private flight?: FlightState;
+  private world?: FlightWorld;
+  private attempt: Attempt = { stage: 'approach' };
+  private time = -1;
+  private since = 0;
+  private steerTime = -Infinity;
+  private steering = 0;
+  private boosted = false;
+  private message = '';
+  private messageUntil = 0;
+  private practicing = false;
+
+  reset(f: FlightState, practicing = false): void {
+    this.flight = f;
+    this.world = f.world;
+    this.time = -1;
+    this.since = 0;
+    this.steerTime = -Infinity;
+    this.steering = 0;
+    this.boosted = false;
+    this.attempt = { stage: 'approach' };
+    this.message = f.cue = '';
+    this.messageUntil = 0;
+    this.practicing = practicing;
+  }
+
+  private begin(attempt: Attempt): void {
+    this.since = this.time;
+    this.attempt = attempt;
+    this.message = '';
+    this.messageUntil = 0;
+  }
+
+  private retry(hint: string): void {
+    this.begin({ stage: 'approach' });
+    this.steerTime = -Infinity;
+    this.steering = 0;
+    this.message = hint + ' · Y RETRY';
+    this.messageUntil = this.time + 4;
+  }
+
+  private recover(): void {
+    this.begin({ stage: 'recover', stable: 0, vx: 0, vz: 0 });
+  }
+
+  step(p: AircraftState, s: SimSignals): void {
+    const f = flightOf(p);
+    if (this.flight !== f || this.world !== f.world) this.reset(f);
+    if (s.simTime <= this.time) return;
+    if (this.time < 0) this.since = s.simTime;
+    else if (s.simTime - this.time > FIXED_DT * 1.5) this.reset(f);
+    this.time = s.simTime;
+    const line = nextQualification(f.chart);
+    f.cue = '';
+    if (f.transit > 0 || !line || LESSONS[line].world !== f.world) {
+      if (this.attempt.stage !== 'approach') this.reset(f);
+      if (!f.transit && this.time < this.messageUntil) f.cue = this.message;
+      return;
+    }
+
+    const { controls, quat: q, aero } = p;
+    const ignition = Boolean(controls.boostRequested && !this.boosted);
+    this.boosted = Boolean(controls.boostRequested);
+    if (lostControl(p, s, f) || (line !== 'breach' && f.medium !== 'air') ||
+        (f.medium !== 'air' && (f.bottomClearanceM ?? Infinity) <= 1)) {
+      if (this.attempt.stage !== 'approach') this.retry('RESET WINGS');
+      this.steerTime = -Infinity;
+      this.steering = 0;
+      return;
+    }
+
+    const bank = Math.abs(Math.atan2(2 * (q.x * q.y + q.w * q.z), 1 - 2 * (q.x ** 2 + q.z ** 2)));
+    if (this.attempt.stage === 'recover') {
+      this.settle(p, s, f, line, bank);
+    } else if (line === 'ridge') {
+      this.ridge(p, s, bank, ignition);
+    } else if (line === 'breach') {
+      this.breach(p, f);
+    } else {
+      this.binary(p, s);
+    }
+    f.cue = this.time < this.messageUntil ? this.message : this.coach(line, f, s, p);
+  }
+
+  private ridge(p: AircraftState, s: SimSignals, bank: number, ignition: boolean): void {
+    const a = this.attempt;
+    const age = this.time - this.since;
+    const { controls, aero } = p;
+    const released = Math.abs(controls.pitch) < 0.35 && Math.abs(controls.roll) < 0.35;
+    if (a.stage === 'approach') {
+      if (!aero.isStalled && aero.airspeed >= 40 && !controls.boostRequested &&
+          bank > 0.18 && Math.abs(controls.roll) > 0.28 && controls.pitch > 0.2) {
+        this.begin({ stage: 'bank', loaded: 0 });
+      }
+    } else if (a.stage === 'bank') {
+      if (ignition || age > 3 || aero.isStalled) return this.retry('EASE OFF FIRST');
+      if (bank >= 0.42 && aero.gLoad >= 2.6) a.loaded += FIXED_DT;
+      else if (a.loaded < 0.075) a.loaded = 0;
+      if (released && a.loaded >= 0.075) this.begin({ stage: 'release', ready: false });
+      else if (released) this.retry('HOLD THE BANK');
+    } else if (a.stage === 'release') {
+      if (age > 1 || !released || aero.isStalled) return this.retry('BOOST ON RELEASE');
+      // Respect the input producer's measured release when present. Standalone
+      // sorties also need to wait for the load to fall after the stick centres.
+      const carve = flightOf(p).carve;
+      if (!ignition) a.ready = carve === 'released' || (carve === 'ready' && aero.gLoad <= 2.4);
+      if (ignition && a.ready && s.recentWhipCarve) this.begin({ stage: 'climb', altitude: p.pos.y });
+      else if (ignition) this.retry(a.ready ? 'BOOST SOONER' : 'WAIT FOR UNLOAD');
+    } else if (a.stage === 'climb') {
+      if (age > 6 || aero.isStalled) return this.retry('CLIMB THROUGH SHEAR');
+      // The engine emits exactly 1 on the crossing tick, then decays the pulse.
+      if (s.playerSoarPulse === 1 && aero.energyRate > 2.5 && p.vel.y > 2 &&
+          p.pos.y > a.altitude + 2) this.recover();
+    }
+  }
+
+  private breach(p: AircraftState, f: FlightState): void {
+    const a = this.attempt;
+    const age = this.time - this.since;
+    const { medium, depthM, bottomClearanceM } = f;
+    if (a.stage === 'approach') {
+      if ((medium === 'air' || medium === 'entering') && p.controls.pitch < -0.15 && p.vel.y < -1) {
+        this.begin({ stage: 'dive' });
+      }
+    } else if (a.stage === 'dive') {
+      if (age > 8 || medium === 'breaching') return this.retry('DIVE BELOW SWELL');
+      if (medium === 'submerged' && depthM >= 4 && (bottomClearanceM ?? 0) > 2) {
+        this.begin({ stage: 'channel', x: p.pos.x, z: p.pos.z, deep: 0 });
+      }
+    } else if (a.stage === 'channel') {
+      if (age > 18 || medium === 'air' || medium === 'entering') return this.retry('FOLLOW THE CURRENT');
+      if (medium !== 'submerged' || !(depthM >= 4 && (bottomClearanceM ?? 0) > 2)) {
+        return this.retry('HOLD DEPTH FOR 45 M');
+      }
+      a.deep += FIXED_DT;
+      if (a.deep >= 0.75 && Math.hypot(p.pos.x - a.x, p.pos.z - a.z) >= 45) {
+        this.begin({ stage: 'vent' });
+      }
+    } else if (a.stage === 'vent') {
+      if (age > 15 || medium !== 'submerged') return this.retry('PULL UP AT VENT');
+      // Allow a wide approach and a moving plume measured in the submerged flow.
+      const plume = Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1;
+      if (plume && p.controls.pitch > 0.12 && p.vel.y > 1) {
+        this.begin({ stage: 'surface', breached: false });
+      }
+    } else if (a.stage === 'surface') {
+      if (age > 4 || medium === 'entering') return this.retry('RISE WITH VENT');
+      if (medium === 'breaching' && p.vel.y > 0) a.breached = true;
+      if (medium === 'air') {
+        if (a.breached && depthM === 0 && p.vel.y > 1) this.recover();
+        else this.retry('RISE WITH VENT');
+      }
+    }
+  }
+
+  private binary(p: AircraftState, s: SimSignals): void {
+    const a = this.attempt;
+    const { aero, controls } = p;
+    const steering = Math.max(Math.abs(controls.roll), Math.abs(controls.pitch), Math.abs(controls.yaw)) > 0.25;
+    const burn = controls.boostRequested && aero.boostActive;
+    this.steering = !aero.isStalled && (aero.oberthWindowFactor ?? 0) > 0 && (steering || burn)
+      ? this.steering + FIXED_DT : 0;
+    if (this.steering >= 0.08) {
+      this.steerTime = this.time;
+      if (a.stage === 'hop' && this.time - this.since < 0.75) a.aimed = true;
+    }
+    if (a.stage === 'hop' && this.time - this.since > 18) return this.retry('LINK BOTH MOONS');
+    if (!s.recentSlingshot || aero.isStalled) return;
+    const moon = aero.dominantBodyName;
+    if (moon !== 'Castor-79' && moon !== 'Pollux-79') return;
+    const aimed = this.time - this.steerTime < 1.5;
+    if (a.stage === 'hop' && a.first !== moon && (s.playerSlingshotChain ?? 0) >= 2) {
+      if (a.aimed || aimed) this.recover();
+      else this.retry('STEER INTO PASS');
+    } else {
+      this.begin({ stage: 'hop', first: moon, aimed });
+    }
+  }
+
+  private settle(p: AircraftState, s: SimSignals, f: FlightState, line: Qualification, bank: number): void {
+    const a = this.attempt;
+    if (a.stage !== 'recover') return;
+    if (this.time - this.since > 8 || f.medium !== 'air') return this.retry('ROLL LEVEL');
+    const { vel, aero } = p;
+    const toward = aero.dominantBodyDir;
+    const leaving = line !== 'binary' || (toward && vDot(vel, toward) < 0);
+    if (!leaving || !steady(p, bank) || s.recentWhipCarve || s.recentSlingshot || s.playerSoarPulse === 1) {
+      a.stable = 0;
+      return;
+    }
+    const speed = Math.hypot(vel.x, vel.z);
+    if ((a.vx * vel.x + a.vz * vel.z) / speed < 0.98) {
+      a.stable = 0;
+      a.vx = vel.x / speed;
+      a.vz = vel.z / speed;
+    }
+    a.stable += FIXED_DT;
+    if (a.stable + 1e-9 >= HOLD_SECONDS && qualifyFlight(f.chart, line)) {
+      this.begin({ stage: 'approach' });
+      this.message = f.chart.qualifications.length + '/3 · ' + supportRating(f.chart) + ' G CRADLE EARNED';
+      this.messageUntil = this.time + 5;
+    }
+  }
+
+  private coach(line: Qualification, f: FlightState, s: SimSignals, p: AircraftState): string {
+    const a = this.attempt;
+    switch (a.stage) {
+      case 'approach':
+        if (this.time - this.since > 12) return '';
+        if (line === 'ridge') {
+          if (!this.practicing && !f.expedition && s.tutorialStep < 2) return '';
+          return '0/3 · BANK + PULL';
+        }
+        if (line === 'breach') return '1/3 · DIVE INTO CURRENT';
+        return (p.aero.oberthWindowFactor ?? 0) > 0 ? 'STEER OR HOLD N' : '2/3 · SKIM FIRST MOON';
+      case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
+      case 'release': return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
+      case 'climb': return 'CLIMB THROUGH SHEAR';
+      case 'dive': return f.medium === 'air' ? 'HOLD TO WATER' : 'RELEASE · RIDE CURRENT';
+      case 'channel': return 'FOLLOW THE CURRENT';
+      case 'vent': return Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1
+        ? 'PULL UP AT VENT' : 'FOLLOW THE CURRENT';
+      case 'surface': return 'RISE THROUGH SWELL';
+      case 'hop': return a.first === 'Castor-79' ? 'SKIM POLLUX' : 'SKIM CASTOR';
+      case 'recover': {
+        if (a.stable > 0) return 'HOLD HEADING';
+        const slope = p.vel.y / Math.max(1, Math.hypot(p.vel.x, p.vel.z));
+        if (slope >= 0.4) return 'LOWER NOSE GENTLY';
+        if (slope <= -0.4) return 'RAISE NOSE GENTLY';
+        return 'LEVEL WINGS · EASE OFF';
+      }
+    }
+  }
+}

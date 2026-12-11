@@ -1,3 +1,5 @@
+import { CRAFT_CATALOG, UPGRADE_CATALOG } from '../campaign/crafts';
+import { createFlight, flightOf, isFlightWorld, readFlightChart, type FlightChart } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import type { AircraftState, CraftTierId, CraftUpgrades } from '../sim/types';
 
@@ -12,6 +14,7 @@ export type ManeuverToken =
 export type RivalMood = 'curious' | 'respectful' | 'obsessed' | 'grudging_ally';
 
 export interface PlayerDossier {
+  chart: FlightChart;
   xp: number;
   credits: number;
   selectedTier: CraftTierId;
@@ -42,6 +45,7 @@ const STORAGE_KEY = 'laminar79_player_dossier_v1';
 
 export function createDefaultDossier(): PlayerDossier {
   return {
+    chart: readFlightChart(null),
     xp: 0,
     credits: 200,
     selectedTier: 'sol_drifter',
@@ -103,21 +107,56 @@ export function loadDossier(): PlayerDossier {
     const safeCompleted = Array.isArray(parsed.completedEncounters)
       ? parsed.completedEncounters.filter((id): id is string => typeof id === 'string')
       : def.completedEncounters;
-    return {
-      ...def,
-      ...parsed,
-      upgrades: { ...def.upgrades, ...(parsed.upgrades ?? {}) },
-      rivalMoods: { ...def.rivalMoods, ...(parsed.rivalMoods ?? {}) },
-      lastManeuvers: safeManeuvers,
-      completedEncounters: safeCompleted,
-      unlockedTiers:
-        Array.isArray(parsed.unlockedTiers) && parsed.unlockedTiers.length > 0
-          ? parsed.unlockedTiers
-          : def.unlockedTiers,
-    };
+    // Never spread untrusted saves into the live model. Preserve valid v1 fields independently.
+    for (const key of [
+      'xp', 'credits', 'breakLeftCount', 'breakRightCount', 'verticalCount', 'soarCount',
+      'stallCount', 'feintAttempts', 'feintBites', 'salutesGiven', 'stalledRivalsSpared',
+      'stalledRivalsStruck', 'predictionSamples', 'brierSum', 'avgAoAAggression', 'readabilityPct',
+    ] as const) {
+      const n = parsed[key];
+      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) continue;
+      if (key === 'avgAoAAggression' && n > 1) continue;
+      if (key === 'readabilityPct' && n > 100) continue;
+      if (key !== 'avgAoAAggression' && key !== 'brierSum' && !Number.isSafeInteger(n)) continue;
+      def[key] = n;
+    }
+    for (const { id } of CRAFT_CATALOG) {
+      if (parsed.selectedTier === id) def.selectedTier = id;
+      if (Array.isArray(parsed.unlockedTiers) && parsed.unlockedTiers.includes(id) &&
+          !def.unlockedTiers.includes(id)) def.unlockedTiers.push(id);
+    }
+    for (const { id } of UPGRADE_CATALOG) def.upgrades[id] = parsed.upgrades?.[id] === true;
+    for (const id of Object.keys(def.rivalMoods)) {
+      const mood = parsed.rivalMoods?.[id];
+      if (mood === 'curious' || mood === 'respectful' || mood === 'obsessed' || mood === 'grudging_ally') {
+        def.rivalMoods[id] = mood;
+      }
+    }
+    def.lastManeuvers = safeManeuvers;
+    def.completedEncounters = safeCompleted;
+    def.chart = readFlightChart(parsed.chart);
+    return def;
   } catch {
     return createDefaultDossier();
   }
+}
+
+export function hydrateChart(player: Pick<AircraftState, 'flight'>, world: string, dossier: PlayerDossier) {
+  player.flight ??= createFlight(isFlightWorld(world) ? world : undefined);
+  const flight = flightOf(player);
+  flight.chart = readFlightChart(dossier.chart);
+  return flight;
+}
+
+/** Compare against a detached snapshot after all substeps, including any world handoff. */
+export function saveChartChanges(player: Pick<AircraftState, 'flight'>, dossier: PlayerDossier): void {
+  const live = flightOf(player).chart;
+  const saved = dossier.chart;
+  if (live.qualifications.length === saved.qualifications.length &&
+      live.discoveries.length === saved.discoveries.length &&
+      live.discoveries.every((world, i) => world === saved.discoveries[i])) return;
+  dossier.chart = readFlightChart(live);
+  saveDossier(dossier);
 }
 
 export function saveDossier(dossier: PlayerDossier): void {
