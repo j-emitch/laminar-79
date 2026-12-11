@@ -184,7 +184,7 @@ export class LoadScope {
 
     const held = seatIfHeld(data);
     const route = routeLabel(flight);
-    const stage = data.carve.toUpperCase();
+    const stage = data.carve === 'released' && !data.releaseReady ? 'UNLOADED' : data.carve.toUpperCase();
     const status = data.wet
       ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);

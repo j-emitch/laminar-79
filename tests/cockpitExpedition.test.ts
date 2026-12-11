@@ -21,7 +21,10 @@ function launch(dossier = createDefaultDossier()) {
   hydrateChart(p, 'calibration', dossier);
   function tick(...events: string[]) {
     const time = sim.tickCount * FIXED_DT * 1000;
-    for (const event of events) keys.enqueue('Key' + event.replace('-', ''), !event.startsWith('-'), time);
+    for (const event of events) {
+      const name = event.replace('-', '');
+      keys.enqueue(name === 'Space' ? name : 'Key' + name, !event.startsWith('-'), time);
+    }
     const signals = sim.step({ player: keys.sample(time, true) });
     judge.step(p, signals);
     return { signals, data: instruments(signals, p) };
@@ -30,6 +33,21 @@ function launch(dossier = createDefaultDossier()) {
 }
 
 describe('silent flight on the physical panel', () => {
+  it('does not flash ignition during a failed bank even when flaps open the propulsion window', () => {
+    const { tick } = launch();
+    let conflict = 0;
+    for (let i = 0; i < 155; i++) {
+      const events = i === 0 ? ['W', 'A', 'Space'] : i === 52 ? ['-W', '-A', '-Space'] : [];
+      const { data } = tick(...events);
+      if (data.carve !== 'released') continue;
+      expect(data.flight?.cue).toContain('Y RETRY');
+      expect(data.releaseReady).toBe(false);
+      expect(data.windowSec).toBe(0);
+      conflict++;
+    }
+    expect(conflict).toBeGreaterThan(40);
+  });
+
   it('keeps signed stall, blackout, wake and terrain corrections on the glass', () => {
     const { tick } = launch();
     const actions: string[] = [];

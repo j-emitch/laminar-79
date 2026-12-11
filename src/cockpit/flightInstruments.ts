@@ -81,8 +81,10 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   const hazard = blackout ? 'BLACKOUT' : near ? (wet ? 'SEABED' : 'TERRAIN')
     : stalled ? 'STALL' : overload ? (seat < 0 ? 'NEGATIVE G' : 'EASE LOAD') : icing ? 'ICE' : '';
   const recovering = !!(aero?.glocRecovering || signals.recentGlocWakeUp);
+  // A signature maneuver may open the propulsion window even though the
+  // current lesson rejected the bank. Never invite ignition over a retry.
   const releaseReady = !hazard && !recovering && air && !aero?.boostOverheated &&
-    flight?.carve === 'released';
+    flight?.carve === 'released' && (!flight.cue || flight.cue === 'TAP N · BOOST');
   return {
     flight, hull, seat, air, wet, near, stalled, blackout, overload, hazard,
     recovering, releaseReady,
@@ -105,7 +107,7 @@ export function timedAction(data: Instruments): string {
   if (data.hazard || data.recovering || !data.air) return '';
   const cue = data.flight?.cue.trim();
   if (cue === 'EASE OFF' || cue === 'WAIT FOR UNLOAD' || cue === 'BOOST COOLING') return cue;
-  if (data.releaseReady && (!cue || cue === 'TAP N · BOOST')) return 'TAP N · BOOST';
+  if (data.releaseReady) return 'TAP N · BOOST';
   return !cue && data.carve === 'loaded' ? 'EASE OFF' : '';
 }
 
