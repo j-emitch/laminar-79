@@ -2016,6 +2016,7 @@ export class WorldRenderer {
     const simExt = sim as SimWithPlanetaryFields;
 
     // Cleanly remove & dispose previous per-encounter GPU resources
+    const skyMotion = this.passageSky?.motion;
     this.passageSky = undefined;
     this.surveyVisual = undefined;
     this.worldGroup.visible = this.skyPhenomena.root.visible = true;
@@ -2137,7 +2138,7 @@ export class WorldRenderer {
     // static column or a cloud cap at its original coordinates.
     const thermals = sim.flowField.thermals.filter(t => t.id !== DUST_COLUMN);
     if (sim.survey && terrain) {
-      this.passageSky = expeditionSky(sim);
+      this.passageSky = expeditionSky(sim, skyMotion);
       const sky = this.passageSky.mesh;
       this.scene.add(sky);
       this.encounterDisposables.push(sky.geometry, sky.material, { dispose: () => sky.removeFromParent() });
