@@ -1481,9 +1481,10 @@ export class FluidSimEngine {
       // Real Terrain Cushion, Water Surface Skimming & Scrape Bounce Recovery
       let tSample = this.terrain.sample(craft.pos, craft.wingspan);
       const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
-      const contact = waterContact(craft, tSample, diveHeld);
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
-      if (contact !== 'clear' && !this.touchingWater.has(craft)) {
+      const touchingWater = this.touchingWater.has(craft);
+      const contact = waterContact(craft, tSample, diveHeld, touchingWater);
+      if (contact !== 'clear' && !touchingWater) {
         this.touchingWater.add(craft);
         if (contact === 'skip') craft.harmony = Math.max(1, craft.harmony - 3);
         if (craft.isPlayer) {

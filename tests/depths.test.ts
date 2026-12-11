@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
+import { retryApproach } from '../src/campaign/flightLessons';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { waterCurrent } from '../src/sim/depths';
 import { FluidSimEngine } from '../src/sim/engine';
+import { FlightJudge } from '../src/sim/flightJudge';
 import { flightOf } from '../src/sim/flightMastery';
 import { bodyAxes, qFromAxisAngle, vec3 } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
@@ -29,6 +31,43 @@ function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirr
 }
 
 describe.each(stock)('%s stock hull', tier => {
+  it('can abort or complete the vent line starting the dive 200 ms after retry', () => {
+    for (const abort of [true, false]) {
+      const { sim, flight, p, step } = approach(tier);
+      flight.chart.qualifications.push('ridge');
+      const judge = new FlightJudge();
+      expect(retryApproach(sim, judge)).toBe(true);
+      const media = [flight.medium];
+      let splash = 0, pull = Infinity, depth = 0;
+      for (let i = 0; i < (abort ? 350 : 1100) && flight.chart.qualifications.length === 1; i++) {
+        if (!abort && flight.cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 36);
+        const signals = step({
+          throttleUp: i >= 18 && i < 103, pitchDown: i >= 24 && i < 71 && i < pull,
+          pitchUp: i >= pull && i < pull + (abort ? 58 : 80),
+        });
+        judge.step(p, signals);
+        if (signals.recentWaterSplash) {
+          splash++;
+          if (abort) pull = i + 1;
+        }
+        if (media.at(-1) !== flight.medium) media.push(flight.medium);
+        depth = Math.max(depth, flight.depthM);
+        expect(signals.recentTerrainScrape).toBe(false);
+      }
+      expect(splash).toBe(1);
+      if (abort) {
+        expect(media.at(-1)).toBe('air');
+        expect(depth).toBeLessThan(2);
+        expect(flight.bottomClearanceM).toBeNull();
+        expect(flight.chart.qualifications).toEqual(['ridge']);
+      } else {
+        expect(media).toEqual(['air', 'entering', 'submerged', 'breaching', 'air']);
+        expect(depth).toBeGreaterThan(4);
+        expect(flight.chart.qualifications).toEqual(['ridge', 'breach']);
+      }
+    }
+  });
+
   it.each([false, true])('recovers on heading after a powered vent exit, autoTrim=%s', autoTrim => {
     const { p, flight, sim, step, surface } = approach(tier, 4, 0, 400, 'twin_mirrors', autoTrim);
     const phases = [flight.medium];
@@ -182,6 +221,27 @@ describe.each(stock)('%s stock hull', tier => {
       expect(glide.vel.z - active.vel.z).toBeGreaterThan(2);
     }
   });
+});
+
+it('requires continued intent on the return from a Stardust skip', () => {
+  for (const held of [true, false]) {
+    const { sim, flight, p, step } = approach('stardust');
+    flight.chart.qualifications.push('ridge');
+    expect(retryApproach(sim, new FlightJudge())).toBe(true);
+    let splash = 0;
+    for (let i = 0; i < 140; i++) {
+      const signals = step({ throttleUp: i >= 18 && i < 103, pitchDown: i >= 24 && (held || i < 48) });
+      if (signals.recentWaterSplash) splash++;
+      if (i === 27) expect(flight.medium).toBe('air');
+      if (i === 48) {
+        expect(p.controls.pitch).toBeLessThan(-0.38);
+        expect(p.aero.diveHeld).toBe(held);
+        expect(flight.medium).toBe(held ? 'entering' : 'air');
+      }
+    }
+    expect(flight.medium).toBe(held ? 'submerged' : 'air');
+    expect(splash).toBe(1);
+  }
 });
 
 it('separates Pelagia’s jet and vent from open ocean and the volcanic island', () => {

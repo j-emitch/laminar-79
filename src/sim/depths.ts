@@ -43,7 +43,7 @@ export function sampleImmersion(craft: AircraftState, terrain: TerrainField, flo
 }
 
 /** Decide at the planing plane, before resolving solid contact. A released key cannot start a dive. */
-export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean) {
+export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean, planing: boolean) {
   const flight = flightOf(craft);
   if (!terrain.overWater || terrain.agl >= 4) {
     flight.medium = 'air';
@@ -54,7 +54,10 @@ export function waterContact(craft: AircraftState, terrain: TerrainSample, diveH
   // Require developed stick travel as well as the raw key: reject brief pulses
   // and the spring return after release without maintaining a second input timer.
   const committed = diveHeld && craft.controls.pitch < -0.38 && !craft.decohered;
-  if (committed && craft.vel.y < -minSink && terrain.waterDepth >= MIN_COLUMN) {
+  // A skip rebounds at just 2 m/s. Its damped return can never meet Stardust's
+  // first-contact threshold. Require deeper stick travel to push through it.
+  const pushingThrough = planing && craft.controls.pitch < -0.8 && craft.vel.y < -1;
+  if (committed && (craft.vel.y < -minSink || pushingThrough) && terrain.waterDepth >= MIN_COLUMN) {
     flight.medium = 'entering';
     return 'dive';
   }
