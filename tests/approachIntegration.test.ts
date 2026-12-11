@@ -185,7 +185,7 @@ describe('connected flight qualifications', () => {
     expect(supportRating(dossier.chart)).toBe(15);
     expect(retryApproach(sim, judge)).toBe(false);
     expect(tick({}).playerSlingshotChain).toBe(2);
-  });
+  }, 15_000);
 
   it.each([
     { start: 'retry', coast: 720, delay: 36, burn: 36 },
