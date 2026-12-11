@@ -96,6 +96,24 @@ describe('Signed acceleration and limited pilot protection', () => {
     expect(run.minReserve).toBe(1);
   });
 
+  it('stops recharging when a push through zero g becomes a negative load', () => {
+    const { sim, flight } = calibration(3);
+    const keys = { ...createEmptyRawKeys(), throttleMode: 'persistent' as const, throttleUp: true, boost: true };
+    let negativeTicks = 0;
+    for (let tick = 0; tick < 550; tick++) {
+      keys.pitchUp = tick >= 420 && tick < 478;
+      keys.pitchDown = tick >= 478 && tick < 523;
+      const before = flight.reserve;
+      sim.step({ player: keys });
+      if (flight.hullG <= -1) {
+        expect(before).toBeLessThan(1);
+        expect(flight.reserve).toBe(before);
+        negativeTicks++;
+      }
+    }
+    expect(negativeTicks).toBeGreaterThan(5);
+  });
+
   it('reads near zero in free fall even under strong ambient gravity', () => {
     const sim = new FluidSimEngine();
     sim.initWorld({

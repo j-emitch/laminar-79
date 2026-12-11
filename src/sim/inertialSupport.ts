@@ -16,8 +16,8 @@ export function stepInertialSupport(flight: FlightState, hullG: number, dt: numb
   flight.hullG = hullG;
   flight.pilotG = hullG - relief * Math.min(1, reserve / 0.2);
 
-  // Exposure taxes the same reservoir at every rating. No recharge in a
-  // loaded turn or during a negative-g push. Boost has its own capacitor.
-  const unload = clamp((2.5 - Math.abs(hullG)) / 1.5, 0, 1);
+  // Recharge fully at 0..1 g and taper to zero at −1 or +2.5 g.
+  // Pushing over into negative load cannot sustain a series of hard pulls.
+  const unload = clamp(Math.min(1 + hullG, (2.5 - hullG) / 1.5), 0, 1);
   flight.reserve = clamp(reserve + dt * (unload / RECHARGE_SECONDS - excess / EXCESS_G_SECONDS), 0, 1);
 }
