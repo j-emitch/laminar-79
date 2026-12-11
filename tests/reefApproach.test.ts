@@ -8,6 +8,7 @@ import { qFromAxisAngle, qMul, vec3 } from '../src/sim/math';
 import type { CraftTierId } from '../src/sim/types';
 
 const lines = {
+  wall: { id: 'free_flight', speed: 107, z: 987, throttle: 83, down: 18, up: 75, delay: 37 },
   reef: { id: 'free_flight', speed: 110, z: 990, throttle: 85, down: 17, up: 75, delay: 37 },
   vent: { id: 'twin_mirrors', speed: 74, z: 400, throttle: 85, down: 28, up: 48, delay: 0 },
   shoal: { id: 'twin_mirrors', speed: 67, z: 350, throttle: 80, down: 18, up: 76, delay: 46 },
@@ -30,7 +31,8 @@ function approach(tier: CraftTierId, x: number, yaw: number, react: boolean, lin
   const p = sim.getPlayer()!, f = flightOf(p);
   let first = Infinity, last = -1, gap = 0, hit = Infinity, pull = Infinity;
   let depth = 0, splashes = 0, exit = Infinity, disagree = 0;
-  for (let i = 0; i < 950; i++) {
+  let contacts = 0, constrained = 0;
+  for (let i = 0; i < (line === 'wall' ? 1350 : 950); i++) {
     if (vent && p.pos.z < 135) pull = Math.min(pull, i);
     const s = sim.step({ pilot: {
       ...createEmptyRawKeys(), throttleMode: 'persistent', throttleUp: i < throttle,
@@ -39,7 +41,12 @@ function approach(tier: CraftTierId, x: number, yaw: number, react: boolean, lin
       boost: vent && tier === 'stardust' && i >= pull && i < pull + 55,
     } });
     if (s.recentWaterSplash) splashes++;
-    if (s.recentTerrainScrape) { hit = i; break; }
+    if (s.recentTerrainScrape) {
+      hit = Math.min(hit, i);
+      contacts++;
+      if (line !== 'wall') break;
+    }
+    if (f.medium !== 'air' && p.aero.energyBudget?.constraints) constrained++;
     if (f.medium === 'air') {
       if (depth > 2) { exit = i; break; }
       continue;
@@ -54,8 +61,17 @@ function approach(tier: CraftTierId, x: number, yaw: number, react: boolean, lin
       if (react && !vent) pull = first + delay;
     }
   }
-  return { first, last, hit, depth, splashes, exit, gap, disagree };
+  return { first, last, hit, depth, splashes, exit, gap, disagree, contacts, constrained };
 }
+
+it('distinguishes separate impacts from sustained contact on a glancing Gaia wall', () => {
+  const slide = approach('sol_drifter', 32, -0.17, false, 'wall');
+  expect(slide.constrained).toBeGreaterThan(250);
+  expect(slide.contacts).toBeGreaterThan(1);
+  expect(slide.contacts).toBeLessThan(10);
+  expect(slide.exit).toBeLessThan(1350);
+  expect(slide.splashes).toBe(1);
+});
 
 it('warns early enough for the keel to clear a low Pelagia shoal after a delayed pull', () => {
   const miss = approach('sol_drifter', 125, 0, false, 'shoal');

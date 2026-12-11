@@ -150,6 +150,7 @@ export class FluidSimEngine {
   private recentTerrainScrape = false;
   private recentWaterSplash = false;
   private readonly touchingWater = new WeakSet<AircraftState>();
+  private readonly scrapingBed = new WeakSet<AircraftState>();
   private readonly airTrim = new WeakMap<AircraftState, number>();
   private recentSlingshot = false;
   private recentWhipCarve = false;
@@ -1507,6 +1508,11 @@ export class FluidSimEngine {
         craft.pos = bedStrike.pos;
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
       }
+      // A glancing contact can last hundreds of physics steps. Keep solving
+      // the slide, but rearm the impact cue only after half a metre of daylight.
+      if (!immersion || (!bedStrike && craft.pos.y - tSample.height > HULL_CLEARANCE + 0.5)) {
+        this.scrapingBed.delete(craft);
+      }
       const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
       const touchingWater = this.touchingWater.has(craft);
@@ -1559,10 +1565,11 @@ export class FluidSimEngine {
           craft.harmony = Math.max(1, craft.harmony - 12);
           this.honorCooldowns.set(scrapeKey, 1.4);
         }
-        if (craft.isPlayer) {
-          this.recentTerrainScrape = true;
+        if (!this.scrapingBed.has(craft)) {
+          if (craft.isPlayer) this.recentTerrainScrape = true;
+          this.hitBurstPos = vClone(craft.pos);
         }
-        this.hitBurstPos = vClone(craft.pos);
+        if (bedStrike) this.scrapingBed.add(craft);
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
       } else if (!expedition && craft.pos.y > 1100) {
         craft.pos.y = 1100;
@@ -2033,7 +2040,7 @@ export class FluidSimEngine {
       if (player.decohered) {
         this.encounter.phase = 'decohered';
       } else if (player.flight?.expedition) {
-        this.survey?.step(this, player, this.recentTerrainScrape || this.recentWaterSplash);
+        this.survey?.step(this, player, this.recentTerrainScrape || this.recentWaterSplash || this.scrapingBed.has(player));
         this.passage.step(player);
       } else if (this.encounter.encounterId === 'calibration') {
         const allRings = this.encounter.calibrationRings.every((r) => r.passed);
