@@ -846,6 +846,18 @@ class LaminarApp {
       }
     });
 
+    // With multiple buttons held, intermediate presses/releases arrive as pointermove.
+    window.addEventListener('pointermove', (e: PointerEvent) => {
+      if (this.paused || this.dialog.open || e.pointerType !== 'mouse') return;
+      if (e.button === 2) {
+        const down = (e.buttons & 2) !== 0;
+        if (!down || (e.target instanceof Node && this.viewportEl.contains(e.target))) {
+          this.flightKeys.enqueue('MouseBoost', down, e.timeStamp);
+        }
+      }
+      if (e.button === 0 && !(e.buttons & 1)) this.endFreeLookDrag(e.pointerId);
+    }, true);
+
     this.viewportEl.addEventListener('pointermove', (e: PointerEvent) => {
       if (this.paused || this.dialog.open) {
         this.clearHoverState();
@@ -909,9 +921,9 @@ class LaminarApp {
     });
 
     window.addEventListener('pointerup', (e: PointerEvent) => {
-      if (e.pointerType === 'mouse' && e.button === 2) {
+      if (e.pointerType === 'mouse' && !this.paused) {
         this.flightKeys.enqueue('MouseBoost', false, e.timeStamp);
-        return;
+        if (e.button === 2) return;
       }
       if (this.activeLookPointerId !== e.pointerId) return;
 
