@@ -1040,6 +1040,9 @@ class LaminarApp {
       const val = this.dialog.returnValue;
       this.dialog.returnValue = '';
       if (val === 'resume' || val === '') {
+        // The primary action launches again after a debrief. An ordinary
+        // pause must keep its exact flight, including pending seat forces.
+        if (this.outcomeHandled) this.loadEncounter(this.currentEncounter, false);
         this.paused = false;
         this.audio.unlock();
         this.audio.setPaused(false);
