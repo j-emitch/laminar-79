@@ -94,6 +94,9 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
     flight?.carve === 'released' && (!flight.cue || flight.cue === 'TAP N · BOOST');
   return {
     flight, hull, seat, air, wet, near, stalled, blackout, overload, hazard,
+    // retryApproach replaces the control state while retaining craft, chart
+    // and clock. Its identity marks a continuous run even between repaints.
+    run: craft?.controls,
     recovering, releaseReady,
     lowBed: wet && clearance != null && clearance < 12,
     windowSec: releaseReady ? finite(craft?._propulsion?.whipWindowSec, 0) : 0,

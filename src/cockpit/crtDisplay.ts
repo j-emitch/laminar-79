@@ -21,6 +21,7 @@ export interface CrtTacticalContext {
   rivals: readonly AircraftState[];
   orbitingBodies: readonly OrbitingBodyRuntime[];
   windVec: Vec3;
+  report?: readonly string[];
   surfaceGravity?: number;
   planetName?: string;
   /** Remaining seconds of active CWP / CRT Built-In Test (BITE) flash */
@@ -205,6 +206,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private lastCarve?: string;
   private lastMedium?: string;
   private lastRadio = false;
+  private lastReport?: readonly string[];
   private simTimeClock = 0;
   private modeOverride: CrtDisplayMode | null = null;
   private lastSeenGlobalModeSeq = globalCrtModeSeq;
@@ -499,8 +501,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const recovery = data && recoveryAction(data);
     const timing = data && timedAction(data);
     const flight = data?.flight;
-    const changed = timing !== this.lastTiming || recovery !== this.lastRecovery || flight?.cue !== this.lastCue ||
-      flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
+    const report = !recovery && !timing ? tactical?.report : undefined;
+    const changed = report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
+      flight?.cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
     const activeMode = this.getMode();
@@ -512,6 +515,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     this.lastCarve = flight?.carve;
     this.lastMedium = flight?.medium;
     this.lastRadio = radioRxActive;
+    this.lastReport = report;
     this.accumDraw = 0;
 
     const ctx = this.ctx;
@@ -521,13 +525,13 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    this.drawModeHeaderBar(ctx, activeMode, radioRxActive && !recovery && !timing, tactical, beatPhase);
+    this.drawModeHeaderBar(ctx, activeMode, !!report || (radioRxActive && !recovery && !timing), tactical, beatPhase);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
     // In water or transit never paint an air-only stall polar or terrain projection.
-    if (signals && data && activeMode === 'aero' && (!showingPolar() || !data.air)) {
-      this.loads.draw(ctx, data, signals.simTime);
+    if (signals && data && (report || (activeMode === 'aero' && (!showingPolar() || !data.air)))) {
+      this.loads.draw(ctx, data, signals.simTime, report);
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);
@@ -538,6 +542,11 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       this.drawOrbitGravPlanner(ctx, craft, tactical, beatPhase);
     }
 
+    if (report && data) {
+      ctx.drawImage(this.scanlineCanvas, 0, 0);
+      this.texture.needsUpdate = true;
+      return;
+    }
     // A scaled copy of the full scope makes depth and bed indistinguishable
     // at cockpit distance. Give each a full-width dial beside the map.
     const waterPanel = data?.wet && activeMode !== 'aero';

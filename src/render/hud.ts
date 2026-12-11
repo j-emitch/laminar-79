@@ -675,9 +675,13 @@ export class FlightHud {
     this.lastInsTone = '';
     this.lastInsId = '';
     this.lastInsProgQ = -1;
+    this.clearRadio();
+    this.director.resetForEncounter(seed);
+  }
+
+  public clearRadio(): void {
     this.radio.clear();
     this.receiving = false;
-    this.director.resetForEncounter(seed);
   }
 
   public showRadioBark(text: string, durationSec = 5.2, squelch = true): void {
@@ -690,6 +694,10 @@ export class FlightHud {
 
   public canShowHover(): boolean {
     return this.hoverAvailable;
+  }
+
+  public cockpitReport(flight?: Readonly<FlightState>) {
+    return this.radio.cockpitReport(flight);
   }
 
   public isRadioRxActive(): boolean {
@@ -1186,7 +1194,9 @@ export class FlightHud {
       const recovery = stalled ? stallAction(player.aero.alpha, invertPitch) : 'STEADY PITCH';
       const text = 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
       if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
-    } else if (caption) {
+    } else if (caption && !(channel === 'off' && this.radio.requested &&
+        !timing && !hazardKind && !panel.hazard && !panel.recovering)) {
+      // Pure Flow sends explicit requests to the physical glass only.
       this.radio.clear();
     }
     this.radioEl.classList.toggle('visible', this.receiving);

@@ -728,6 +728,8 @@ class LaminarApp {
 
         if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
           if (retryApproach(this.sim, this.flightJudge)) {
+            // The cue can stay unchanged while the bearing moves hundreds of metres.
+            this.hud.clearRadio();
             this.clearFlightInput();
             this.cruiseThrottleActive = this.flapLatchActive = false;
           }
@@ -1561,6 +1563,8 @@ class LaminarApp {
     this.crtTacticalCtx.surfaceGravity = extSim.gravity?.system.surfaceGravity ?? STANDARD_GRAVITY;
     this.crtTacticalCtx.planetName =
       this.sim.encounter.planetName ?? extSim.gravity?.system.planetName ?? 'AURELIA-79';
+    this.crtTacticalCtx.report = this.sim.encounter.hudDisabledPureFlow
+      ? this.hud.cockpitReport(player?.flight) : undefined;
     this.crtTacticalCtx.biteTestRemaining = this.biteTestRemaining;
     this.crtTacticalCtx.cruiseThrottleActive = this.cruiseThrottleActive;
     this.crtTacticalCtx.flapLatchActive = this.flapLatchActive;

@@ -38,6 +38,8 @@ export class LoadScope {
   private stable = -1;
   private peak = 0;
   private qualifications = 0;
+  private run?: Instruments['run'];
+  private cleanPractice = false;
   private previous: Instruments['carve'] = 'ready';
 
   get best() { return this.references.get(this.region); }
@@ -45,7 +47,13 @@ export class LoadScope {
   update(data: Instruments, signals: SimSignals, region: string, unsafe: boolean, steady = true) {
     const now = signals.simTime;
     const count = data.flight?.chart.qualifications.length ?? 0;
-    if (region !== this.region || now < this.last || now - this.last > 0.5) {
+    // The judge announces a clean replay without changing the chart. Take
+    // one sample of that transition, never the subsequent seconds of cruise.
+    const clean = data.flight?.cue.startsWith('PRACTICE · CLEAN ') ?? false;
+    if (region !== this.region || data.run !== this.run || now < this.last || now - this.last > 0.5) {
+      // A retry abandons this run, but keeps prior completed comparisons.
+      this.run = data.run;
+      this.cleanPractice = clean;
       this.region = region;
       this.qualifications = count;
       this.lastSample = -Infinity;
@@ -59,6 +67,8 @@ export class LoadScope {
       this.lastSample = now;
     }
     const earned = count === this.qualifications + 1;
+    const replay = clean && !this.cleanPractice;
+    this.cleanPractice = clean;
     this.qualifications = count;
     const edge = data.carve !== this.previous;
     this.previous = data.carve;
@@ -70,12 +80,12 @@ export class LoadScope {
     }
     // A newly validated qualification is also a clean completion. A breach or a
     // binary flyby need not use a carve. Never count an existing chart on load.
-    if (earned && this.live.count > 1) {
+    if ((earned || replay) && this.live.count > 1) {
       // Anchor ridge timing to the measured load, never to an arbitrary
       // six-second window ending at qualification. A short first run would
       // otherwise have several empty seconds at the start of its replay.
       const first = this.live.time[(this.live.head + SIZE - this.live.count) % SIZE];
-      const ridge = data.flight?.chart.qualifications[count - 1] === 'ridge';
+      const ridge = data.flight?.world === LESSONS.ridge.world;
       this.capture(ridge && this.entry >= first ? this.entry : first, region);
       this.phase = 'ready';
       return;
@@ -109,7 +119,7 @@ export class LoadScope {
     // return to straight flight mid-exit without completing the maneuver.
     const flight = data.flight;
     const pending = flight && nextQualification(flight.chart);
-    if (flight && pending && LESSONS[pending].world === flight.world) return;
+    if (flight?.cue || (flight && pending && LESSONS[pending].world === flight.world)) return;
     this.capture(this.entry, region);
   }
 
@@ -130,7 +140,7 @@ export class LoadScope {
     this.scores.set(region, peak);
   }
 
-  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number) {
+  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[]) {
     const { flight, hull, seat, reserve, rating } = data;
     const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
     const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
@@ -174,6 +184,15 @@ export class LoadScope {
       ctx.setLineDash([]);
       label('BEST', 22, 96, 26, '#decaf3');
     }
+    if (report) {
+      // The requested answer temporarily uses only the plot. The live trace
+      // continues sampling and the signed loads, reserve and bed remain visible.
+      ctx.fillStyle = '#082633';
+      ctx.fillRect(8, 64, 496, 115);
+      const row = report.length <= 3 ? 36 : 28;
+      const first = 121 - (report.length - 1) * row / 2 + row / 3;
+      report.forEach((line, i) => label(line, 16, first + i * row, row, white, 480));
+    }
     const reserveColor = reserve !== null && reserve < 0.2 ? red : cyan;
     label(rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g', 16, 212, 33, white, 234);
     label(reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 265, 212, 35, reserveColor, 226);
@@ -197,7 +216,8 @@ export class LoadScope {
     // The full-width emergency strip is composited last, in every CRT mode.
     const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
-    if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 34, gold);
+    if (report) label('VHF 243 · R TO REPEAT', 16, 302, 34, gold);
+    else if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 34, gold);
     ctx.restore();
   }
 }
