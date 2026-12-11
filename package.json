@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:portable": "npm run build && node scripts/build-portable.ts",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"

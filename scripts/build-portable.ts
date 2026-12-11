@@ -1,0 +1,46 @@
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+// Package Vite's production output. Reject changes to the asset layout so a
+// pilot never receives a file that silently depends on the rest of dist/.
+const output = join('dist', 'Laminar-79.html');
+const included = new Set([output]);
+function readAsset(name: string): string {
+  const path = join('dist', name);
+  included.add(path);
+  return readFileSync(path, 'utf8');
+}
+
+const html = readAsset('index.html');
+const entry = html.match(/<script type="module" crossorigin src="\/(assets\/index-[\w-]+\.js)"><\/script>/);
+const style = html.match(/<link rel="stylesheet" crossorigin href="\/(assets\/index-[\w-]+\.css)">/);
+if (!entry || !style || /\s(?:src|href|srcset)\s*=/i.test(html.replace(entry[0], '').replace(style[0], ''))) {
+  throw new Error('Unsupported assets in dist/index.html');
+}
+
+const css = readAsset(style[1]);
+if (/@import|url\s*\(|<\/style/i.test(css)) throw new Error(`Unsupported CSS in ${style[1]}`);
+
+let js = readAsset(entry[1]);
+const worker = js.match(/new URL\("\/(assets\/region\.worker-[\w-]+\.js)",\s*import\.meta\.url\)/);
+if (worker) {
+  // One page-scoped URL serves every region. Worker lifetime stays with the game.
+  const source = JSON.stringify(readAsset(worker[1]));
+  const url = `const portableRegionURL = URL.createObjectURL(new Blob([${source}], {type:"text/javascript"}));`;
+  js = url + '\n' + js.replace(worker[0], 'portableRegionURL');
+}
+if (/\/assets\/|\bimport\b/.test(js)) throw new Error('Unsupported JavaScript asset or import');
+
+for (const file of readdirSync('dist', { recursive: true, withFileTypes: true })) {
+  const path = join(file.parentPath, file.name);
+  if (!file.isDirectory() && !included.has(path)) throw new Error(`Unsupported asset ${path}`);
+}
+
+const licenses = ['LICENSE', 'node_modules/three/LICENSE'].map(path => readFileSync(path, 'utf8')).join('\n');
+// Use callbacks so replacement tokens in the generated code (e.g. $&) stay literal.
+const script = js.replace(/<(?=\/?script)/gi, '\\x3c');
+const portable = html
+  .replace(style[0], () => `<style>${css}</style>`)
+  .replace(entry[0], () => `<!--\n${licenses}-->\n<script type="module">\n${script}\n</script>`);
+writeFileSync(output, portable);
+console.log(`Wrote ${output}`);

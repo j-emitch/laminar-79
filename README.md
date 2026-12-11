@@ -38,6 +38,8 @@ npm run dev
 
 Use Node.js 24. Open `http://localhost:5173/` in a WebGL 2 browser. The game works without a proxy key.
 
+For an offline copy, run `npm run build:portable` and open `dist/Laminar-79.html` in Chrome. This single file includes the game, local opponent model and licenses. It uses the browser's local storage when available. Treat a different file path or browser profile as a fresh save.
+
 ## First expedition
 
 Choose **Missions → Launch from Aurelia**. Check **Craft & Upgrades → Flight Chart** for your next qualification. The starting Sol-Drifter can fly the whole circuit. Discoveries and qualifications save separately in this browser. You can explore any route with the original 7.5 g cradle.
