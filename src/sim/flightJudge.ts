@@ -30,7 +30,7 @@ type Attempt =
   | { stage: 'surface'; breached: boolean }
   | { stage: 'hop'; first: string; aimed: boolean }
   | { stage: 'clearRing' }
-  | { stage: 'recover'; stable: number; vx: number; vz: number };
+  | { stage: 'recover'; stable: number; vx: number; vz: number; entrySlope?: number; lower?: boolean };
 
 const HOLD_SECONDS = 0.9;
 const FIRST_EXIT_SECONDS = 0.75;
@@ -372,10 +372,16 @@ export class FlightJudge {
       case 'recover': {
         if (a.stable > 0) return 'HOLD HEADING';
         const slope = p.vel.y / Math.max(1, Math.hypot(p.vel.x, p.vel.z));
-        // A shallow breach can shed the last of its updraft before a pilot
-        // could respond. Keep steep exits actionable from the first frame.
-        const surfacing = line === 'breach' && this.time - this.since < 0.15;
-        if (slope >= (surfacing ? 0.5 : 0.4)) return 'LOWER NOSE GENTLY';
+        // Let a decaying plume settle naturally if the measured trend puts
+        // it inside the stable envelope within one heading hold. Once given,
+        // keep the correction until level. This never advances the hold.
+        if (line === 'breach') {
+          a.entrySlope ??= slope;
+          const age = this.time - this.since;
+          const sustained = age > 0 && slope + (slope - a.entrySlope) * HOLD_SECONDS / age >= 0.4;
+          a.lower = slope >= 0.4 && (a.lower === true || slope >= 0.8 || sustained);
+          if (a.lower) return 'LOWER NOSE GENTLY';
+        } else if (slope >= 0.4) return 'LOWER NOSE GENTLY';
         if (slope <= -0.4) return 'RAISE NOSE GENTLY';
         return 'LEVEL WINGS · EASE OFF';
       }

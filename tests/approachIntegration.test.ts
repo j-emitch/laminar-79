@@ -415,24 +415,36 @@ describe('connected flight qualifications', () => {
     expedition('twin_mirrors', tier).flyChannel();
   });
 
-  it('lets the brief nose-up impulse settle without asking for a push back into the swell', () => {
+  it.each([
+    { start: 15, delay: 16, duration: 80, correct: false },
+    { start: 16, delay: 27, duration: 100, correct: false },
+    { start: 16, delay: 27, duration: 122, correct: false },
+    { start: 16, delay: 27, duration: 158, correct: true },
+  ])('distinguishes settling lift from a steep exit after a $duration tick vent pull', ({
+    start, delay, duration, correct,
+  }) => {
     const { sim, judge, tick, dossier } = expedition('twin_mirrors', 'stardust');
     const p = sim.getPlayer()!;
     const f = flightOf(p);
     expect(retryApproach(sim, judge)).toBe(true);
     let release = Infinity, pull = Infinity, lower = Infinity;
+    let corrections = 0, pushing = false;
     for (let i = 0; i < 1150 && supportRating(f.chart) === 9; i++) {
       const s = tick({
-        throttleUp: i >= 15 && i < 100,
-        pitchDown: (i >= 15 && i < release) || (i >= lower && i < lower + 35),
-        pitchUp: i >= pull && i < pull + 80,
+        throttleUp: i >= start && i < start + 86,
+        pitchDown: (i >= start && i < release) || (i >= lower && i < lower + 16),
+        pitchUp: i >= pull && i < pull + duration,
       });
       const cue = timedAction(instruments(s, p));
-      if (cue === 'RELEASE · RIDE CURRENT') release = Math.min(release, i + 16);
-      if (cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 16);
-      if (cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + 16);
+      if (cue === 'RELEASE · RIDE CURRENT') release = Math.min(release, i + delay);
+      if (cue === 'PULL UP AT VENT') pull = Math.min(pull, i + delay);
+      if (cue === 'LOWER NOSE GENTLY') {
+        if (!pushing) corrections++;
+        lower = Math.min(lower, i + delay);
+      }
+      pushing = cue === 'LOWER NOSE GENTLY';
     }
-    expect(lower).toBe(Infinity);
+    expect(corrections).toBe(correct ? 1 : 0);
     expect(supportRating(dossier.chart)).toBe(12);
   });
 
