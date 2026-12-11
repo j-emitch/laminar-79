@@ -69,9 +69,10 @@ function ridge(scope: LoadScope, phase: number, dossier = createDefaultDossier()
   const events: Record<number, string[]> = {
     0: ['W', 'D'], 72: ['-W', '-D'], 126: ['N'], 150: ['-N'], 318: ['S'], 342: ['-S'],
   };
+  let firstBest = -1;
   let loaded = -1;
   let visible = 0;
-  for (let i = 0; i < (replay ? 126 : 500); i++) {
+  for (let i = 0; i < (replay && !retry ? 126 : 500); i++) {
     if (retry && i === 195) {
       expect(retryApproach(sim, judge)).toBe(true);
       keys.clear();
@@ -82,6 +83,7 @@ function ridge(scope: LoadScope, phase: number, dossier = createDefaultDossier()
     const steady = !controls.boostRequested && Math.hypot(omega.x, omega.y, omega.z) < 0.4 &&
       Math.max(Math.abs(controls.pitch), Math.abs(controls.roll), Math.abs(controls.yaw)) < 0.35;
     scope.update(data, signals, 'calibration', false, steady);
+    if (scope.best && firstBest < 0) firstBest = i;
     if (loaded < 0 && data.carve === 'loaded') loaded = signals.simTime;
     if (replay && data.carve === 'released' && scope.best) {
       // The rolling plot's right edge corresponds to elapsed time since loading.
@@ -91,7 +93,7 @@ function ridge(scope: LoadScope, phase: number, dossier = createDefaultDossier()
     if (!replay && data.rating === 7.5) expect(scope.best).toBeUndefined();
   }
   saveChartChanges(p, dossier);
-  return { visible, chart: dossier.chart };
+  return { visible, firstBest, chart: dossier.chart };
 }
 
 describe('best clean ridge trace', () => {
@@ -99,6 +101,43 @@ describe('best clean ridge trace', () => {
     const scope = new LoadScope();
     expect(ridge(scope, 1, createDefaultDossier(), true).chart.qualifications).toEqual([]);
     expect(scope.best).toBeUndefined();
+  });
+
+  it.each([1, 0])('discards an interrupted earned ridge at 60 Hz phase %i', phase => {
+    const scope = new LoadScope();
+    const dossier = createDefaultDossier();
+    dossier.chart.qualifications.push('ridge');
+    expect(ridge(scope, phase, dossier, true).firstBest).toBe(-1);
+    expect(scope.best).toBeUndefined();
+    expect(dossier.chart.qualifications).toEqual(['ridge']);
+  });
+
+  it('records a coached replay only after the judged exit and keeps it across retries', () => {
+    const scope = new LoadScope();
+    const dossier = createDefaultDossier();
+    dossier.chart.qualifications.push('ridge');
+    const { tick, sim, judge, p } = launch(dossier);
+    for (let i = 0; i < 100; i++) tick();
+    expect(retryApproach(sim, judge)).toBe(true);
+    let ignite = Infinity, lower = Infinity;
+    for (let i = 0; i < 1200; i++) {
+      const cue = p.flight!.cue;
+      if (cue === 'TAP N · BOOST') ignite = Math.min(ignite, i + 24);
+      if (cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + 24);
+      const events = i === 120 ? ['W', 'A'] : i === 210 ? ['-W', '-A']
+        : i === ignite ? ['N'] : i === ignite + 24 ? ['-N']
+        : i === lower ? ['S'] : i === lower + 35 ? ['-S'] : [];
+      const { data, signals } = tick(...events);
+      if (i % 4 !== 3) continue;
+      scope.update(data, signals, 'calibration', false);
+      if (p.flight!.cue === 'PRACTICE · CLEAN RIDGE') break;
+      expect(scope.best).toBeUndefined();
+    }
+    expect(p.flight!.cue).toBe('PRACTICE · CLEAN RIDGE');
+    const ref = scope.best;
+    expect(ref).toBeDefined();
+    ridge(scope, 1, dossier, true);
+    expect(scope.best).toBe(ref);
   });
 
   it.each([0, 1])('shows the completed trace during the next release at 60 Hz phase %i', phase => {

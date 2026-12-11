@@ -38,6 +38,8 @@ export class LoadScope {
   private stable = -1;
   private peak = 0;
   private qualifications = 0;
+  private run?: Instruments['run'];
+  private cleanPractice = false;
   private previous: Instruments['carve'] = 'ready';
 
   get best() { return this.references.get(this.region); }
@@ -45,7 +47,13 @@ export class LoadScope {
   update(data: Instruments, signals: SimSignals, region: string, unsafe: boolean, steady = true) {
     const now = signals.simTime;
     const count = data.flight?.chart.qualifications.length ?? 0;
-    if (region !== this.region || now < this.last || now - this.last > 0.5) {
+    // The judge announces a clean replay without changing the chart. Take
+    // one sample of that transition, never the subsequent seconds of cruise.
+    const clean = data.flight?.cue.startsWith('PRACTICE · CLEAN ') ?? false;
+    if (region !== this.region || data.run !== this.run || now < this.last || now - this.last > 0.5) {
+      // A retry abandons this run, but keeps prior completed comparisons.
+      this.run = data.run;
+      this.cleanPractice = clean;
       this.region = region;
       this.qualifications = count;
       this.lastSample = -Infinity;
@@ -59,6 +67,8 @@ export class LoadScope {
       this.lastSample = now;
     }
     const earned = count === this.qualifications + 1;
+    const replay = clean && !this.cleanPractice;
+    this.cleanPractice = clean;
     this.qualifications = count;
     const edge = data.carve !== this.previous;
     this.previous = data.carve;
@@ -70,12 +80,12 @@ export class LoadScope {
     }
     // A newly validated qualification is also a clean completion. A breach or a
     // binary flyby need not use a carve. Never count an existing chart on load.
-    if (earned && this.live.count > 1) {
+    if ((earned || replay) && this.live.count > 1) {
       // Anchor ridge timing to the measured load, never to an arbitrary
       // six-second window ending at qualification. A short first run would
       // otherwise have several empty seconds at the start of its replay.
       const first = this.live.time[(this.live.head + SIZE - this.live.count) % SIZE];
-      const ridge = data.flight?.chart.qualifications[count - 1] === 'ridge';
+      const ridge = data.flight?.world === LESSONS.ridge.world;
       this.capture(ridge && this.entry >= first ? this.entry : first, region);
       this.phase = 'ready';
       return;
@@ -109,7 +119,7 @@ export class LoadScope {
     // return to straight flight mid-exit without completing the maneuver.
     const flight = data.flight;
     const pending = flight && nextQualification(flight.chart);
-    if (flight && pending && LESSONS[pending].world === flight.world) return;
+    if (flight?.cue || (flight && pending && LESSONS[pending].world === flight.world)) return;
     this.capture(this.entry, region);
   }
 
