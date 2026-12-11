@@ -100,7 +100,8 @@ const TIER_TUNING: Record<CraftTierId, ControlTuning> = {
 
 function stepAxis(current: number, target: number, dt: number, tauAttack: number, tauRelease: number): number {
   const isReturning = target === 0 || Math.sign(target) !== Math.sign(current);
-  const tau = isReturning ? tauRelease : tauAttack;
+  // Opposite pressure actively recenters the stick. Keep a neutral release and first tap unchanged.
+  const tau = current * target < 0 ? tauRelease * 0.75 : isReturning ? tauRelease : tauAttack;
   const alpha = 1 - Math.exp(-dt / Math.max(0.01, tau));
   const next = current + (target - current) * alpha;
   return Math.abs(next) < 1e-4 && target === 0 ? 0 : clamp(next, -1, 1);

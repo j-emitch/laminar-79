@@ -30,6 +30,7 @@ import {
 } from './sim/shadowProbe';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
+import { FlightKeys } from './sim/flightKeys';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
 import type {
@@ -295,15 +296,10 @@ class LaminarApp {
   private lastManeuverSampleTime = 0;
 
   private readonly pressedCodes = new Set<string>();
-  private pendingGovernorToggle = false;
+  private readonly flightKeys = new FlightKeys();
   private pendingAntiIceToggle = false;
   private pendingCycleFlightLaw = false;
   private pendingTrimReset = false;
-  private pendingThrottleCut = false;
-  private rightMouseBoostHeld = false;
-  private shiftDoubleTapBoostHeld = false;
-  private lastShiftDownMs = 0;
-  private lastXDownMs = 0;
   private lastLatchFoleyMs = -1000;
   private cruiseThrottleActive = false;
   private flapLatchActive = false;
@@ -643,25 +639,24 @@ class LaminarApp {
     return el;
   }
 
+  private clearFlightInput(): void {
+    this.flightKeys.clear();
+    this.pressedCodes.clear();
+    this.pendingAntiIceToggle = this.pendingCycleFlightLaw = this.pendingTrimReset = false;
+    this.wheelTrimDir = 0;
+    this.wheelTrimTimer = 0;
+    this.accumulator = 0;
+    this.endFreeLookDrag();
+  }
+
   private bindEvents(): void {
     window.addEventListener('resize', () => {
       this.renderer.resize(window.innerWidth, window.innerHeight);
     });
 
-    window.addEventListener('blur', () => {
-      this.pressedCodes.clear();
-      this.rightMouseBoostHeld = false;
-      this.shiftDoubleTapBoostHeld = false;
-      this.endFreeLookDrag();
-    });
-
+    window.addEventListener('blur', () => this.clearFlightInput());
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        this.pressedCodes.clear();
-        this.rightMouseBoostHeld = false;
-        this.shiftDoubleTapBoostHeld = false;
-        this.endFreeLookDrag();
-      }
+      if (document.hidden) this.clearFlightInput();
     });
 
     // Capture-phase Escape / P handler so Hangar ALWAYS opens reliably regardless of focused element!
@@ -749,22 +744,8 @@ class LaminarApp {
           return;
         }
 
-        if (e.code === 'KeyH' && !e.repeat) {
-          this.triggerCycleFlightLaw();
-        }
-
-        if (e.code === 'KeyI' && !e.repeat) {
-          this.triggerAntiIceToggle();
-        }
-
         if (e.code === 'KeyL' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
           this.cycleLightingPresetWithFeedback();
-        }
-
-        if (e.code === 'KeyB' && !e.repeat) {
-          this.pendingTrimReset = true;
-          this.audio.triggerAutoTrimLock();
-          this.transmitRadioBark('PITCH TRIM WHEEL // AUTO-TRIMMED FOR CURRENT AIRSPEED', 2.4, false);
         }
 
         if (e.code === 'KeyV' && !e.repeat) {
@@ -776,39 +757,6 @@ class LaminarApp {
             3.0,
             false
           );
-        }
-
-        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-          this.cruiseThrottleActive = false;
-          if (!e.repeat) {
-            const nowMs = performance.now();
-            if (nowMs - this.lastShiftDownMs <= 320) {
-              this.shiftDoubleTapBoostHeld = true;
-            }
-            this.lastShiftDownMs = nowMs;
-          }
-        }
-
-        if (e.code === 'KeyX') {
-          this.cruiseThrottleActive = false;
-          if (!e.repeat) {
-            const nowMs = performance.now();
-            if (nowMs - this.lastXDownMs <= 320) {
-              this.pendingThrottleCut = true;
-              this.playCockpitFoley('latch');
-            }
-            this.lastXDownMs = nowMs;
-          }
-        }
-
-        if ((e.code === 'Backspace' || e.code === 'Digit0') && !e.repeat) {
-          this.cruiseThrottleActive = false;
-          this.pendingThrottleCut = true;
-          this.playCockpitFoley('latch');
-        }
-
-        if (e.code === 'Space' && !e.repeat && this.flapLatchActive) {
-          this.flapLatchActive = false;
         }
 
         if (
@@ -841,7 +789,10 @@ class LaminarApp {
         }
 
         this.audio.unlock();
-        this.pressedCodes.add(e.code);
+        if (!e.repeat && !this.paused) {
+          this.pressedCodes.add(e.code);
+          this.flightKeys.enqueue(e.code, true, e.timeStamp);
+        }
       },
       true
     );
@@ -862,7 +813,7 @@ class LaminarApp {
       if (this.paused || this.dialog.open) return;
       if (e.pointerType === 'mouse' && e.button === 2) {
         e.preventDefault();
-        this.rightMouseBoostHeld = true;
+        this.flightKeys.enqueue('MouseBoost', true, e.timeStamp);
         return;
       }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -955,7 +906,7 @@ class LaminarApp {
 
     window.addEventListener('pointerup', (e: PointerEvent) => {
       if (e.pointerType === 'mouse' && e.button === 2) {
-        this.rightMouseBoostHeld = false;
+        this.flightKeys.enqueue('MouseBoost', false, e.timeStamp);
         return;
       }
       if (this.activeLookPointerId !== e.pointerId) return;
@@ -980,7 +931,7 @@ class LaminarApp {
     });
 
     this.viewportEl.addEventListener('pointercancel', (e: PointerEvent) => {
-      this.rightMouseBoostHeld = false;
+      this.flightKeys.enqueue('MouseBoost', false, e.timeStamp);
       this.endFreeLookDrag(e.pointerId);
     });
 
@@ -1020,10 +971,7 @@ class LaminarApp {
     );
 
     window.addEventListener('keyup', (e) => {
-      this.pressedCodes.delete(e.code);
-      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
-        this.shiftDoubleTapBoostHeld = false;
-      }
+      if (this.pressedCodes.delete(e.code)) this.flightKeys.enqueue(e.code, false, e.timeStamp);
     });
 
     this.openHangarBtn.addEventListener('click', () => {
@@ -1136,13 +1084,7 @@ class LaminarApp {
   private openHangar(): void {
     this.paused = true;
     this.setKneeboardOpen(false);
-    this.pressedCodes.clear();
-    this.rightMouseBoostHeld = false;
-    this.shiftDoubleTapBoostHeld = false;
-    this.pendingThrottleCut = false;
-    this.lastShiftDownMs = 0;
-    this.lastXDownMs = 0;
-    this.endFreeLookDrag();
+    this.clearFlightInput();
     this.clearHoverState();
     this.audio.setPaused(true);
     this.renderDialogUI();
@@ -1171,11 +1113,7 @@ class LaminarApp {
     this.lastSlingshotRadioTime = -10;
     this.lastTerrainRadioTime = -10;
     this.cruiseThrottleActive = false;
-    this.rightMouseBoostHeld = false;
-    this.shiftDoubleTapBoostHeld = false;
-    this.pendingThrottleCut = false;
-    this.lastShiftDownMs = 0;
-    this.lastXDownMs = 0;
+    this.clearFlightInput();
     this.flapLatchActive = false;
     this.biteTestRemaining = 0;
     this.wheelTrimTimer = 0;
@@ -1273,64 +1211,31 @@ class LaminarApp {
     this.renderDialogUI();
   }
 
-  private samplePlayerRawKeys(): RawKeyState {
-    const c = this.pressedCodes;
-    const wDown = c.has('KeyW') || c.has('ArrowUp');
-    const sDown = c.has('KeyS') || c.has('ArrowDown');
-    const pitchUp = this.invertPitch ? wDown : sDown;
-    const pitchDown = this.invertPitch ? sDown : wDown;
-
-    const shiftHeld =
-      c.has('ShiftLeft') || c.has('ShiftRight') || c.has('Equal') || c.has('NumpadAdd');
-    const cutHeld = c.has('KeyX') || c.has('Minus') || c.has('NumpadSubtract');
-    if (shiftHeld || cutHeld) {
-      this.cruiseThrottleActive = false;
+  private samplePlayerRawKeys(untilMs: number): RawKeyState {
+    const raw = this.flightKeys.sample(untilMs, this.invertPitch);
+    if (raw.throttleUp || raw.throttleDown || raw.throttleCut) this.cruiseThrottleActive = false;
+    if (raw.signature) this.flapLatchActive = false;
+    if (raw.throttleCut) this.playCockpitFoley('latch');
+    if (raw.cycleFlightLaw) this.triggerCycleFlightLaw();
+    if (raw.toggleAntiIce) this.triggerAntiIceToggle();
+    if (raw.trimReset) {
+      this.audio.triggerAutoTrimLock();
+      this.transmitRadioBark('PITCH TRIM WHEEL // AUTO-TRIMMED FOR CURRENT AIRSPEED', 2.4, false);
     }
-
-    const boostHeld =
-      c.has('ControlLeft') ||
-      c.has('ControlRight') ||
-      c.has('KeyN') ||
-      this.rightMouseBoostHeld ||
-      this.shiftDoubleTapBoostHeld;
-
-    const wheelTrimUp = this.wheelTrimTimer > 0 && this.wheelTrimDir > 0;
-    const wheelTrimDown = this.wheelTrimTimer > 0 && this.wheelTrimDir < 0;
-
-    const raw: RawKeyState = {
-      pitchUp,
-      pitchDown,
-      rollLeft: c.has('KeyA') || c.has('ArrowLeft'),
-      rollRight: c.has('KeyD') || c.has('ArrowRight'),
-      yawLeft: c.has('KeyQ'),
-      yawRight: c.has('KeyE'),
-      throttleUp: shiftHeld,
-      throttleDown: cutHeld,
-      throttleCut: this.pendingThrottleCut,
-      throttleMode: 'persistent',
-      boost: boostHeld,
-      signature: c.has('Space') || this.flapLatchActive,
-      resonanceLock: c.has('KeyF') || c.has('KeyJ'),
-      fireDisc: c.has('KeyK') || c.has('Enter'),
-      toggleGovernor: this.pendingGovernorToggle,
-      toggleAntiIce: this.pendingAntiIceToggle,
-      cycleFlightLaw: this.pendingCycleFlightLaw,
-      trimUp: c.has('KeyT') || wheelTrimUp,
-      trimDown: c.has('KeyG') || wheelTrimDown,
-      trimReset: this.pendingTrimReset,
-    };
-    this.pendingGovernorToggle = false;
-    this.pendingAntiIceToggle = false;
-    this.pendingCycleFlightLaw = false;
-    this.pendingTrimReset = false;
-    this.pendingThrottleCut = false;
+    raw.signature ||= this.flapLatchActive;
+    raw.toggleAntiIce ||= this.pendingAntiIceToggle;
+    raw.cycleFlightLaw ||= this.pendingCycleFlightLaw;
+    raw.trimUp ||= this.wheelTrimTimer > 0 && this.wheelTrimDir > 0;
+    raw.trimDown ||= this.wheelTrimTimer > 0 && this.wheelTrimDir < 0;
+    raw.trimReset ||= this.pendingTrimReset;
+    this.pendingAntiIceToggle = this.pendingCycleFlightLaw = this.pendingTrimReset = false;
     return raw;
   }
 
   private loop(nowMs: number): void {
     requestAnimationFrame((t) => this.loop(t));
 
-    const frameDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    const frameDt = Math.min(0.05, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
 
     // Smooth Pilot Peripheral Wing-Glance (Z = +42 deg left, M = -42 deg right, spring-return on release)
@@ -1395,11 +1300,12 @@ class LaminarApp {
       let latchedSeaSprayOnGlass = 0;
       const extSim = this.sim as ExtendedSimEngine;
 
-      while (this.accumulator >= FIXED_DT && steps < maxStepsPerFrame) {
+      while (this.accumulator + 1e-9 >= FIXED_DT && steps < maxStepsPerFrame) {
         const inputs: Record<string, RawKeyState> = {};
         const player = this.sim.getPlayer();
         if (player) {
-          inputs[player.id] = this.samplePlayerRawKeys();
+          // End of this substep in browser time, including a partial tick carried from the last frame.
+          inputs[player.id] = this.samplePlayerRawKeys(nowMs - (this.accumulator - FIXED_DT) * 1000);
 
           // Every AI rival executes Jev's active contingency branch via VIRTUAL KEYS into the same control law!
           const enemies = this.sim.getEnemies();
@@ -1475,7 +1381,7 @@ class LaminarApp {
           mistOnGlass: Math.max(stepSig.mistOnGlass ?? 0, latchedMistOnGlass),
           seaSprayOnGlass: Math.max(stepSig.seaSprayOnGlass ?? 0, latchedSeaSprayOnGlass),
         };
-        this.accumulator -= FIXED_DT;
+        this.accumulator = Math.max(0, this.accumulator - FIXED_DT);
         steps++;
       }
 
