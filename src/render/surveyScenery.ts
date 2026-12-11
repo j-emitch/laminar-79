@@ -49,19 +49,36 @@ export function surveyScenery(sim: FluidSimEngine) {
   root.add(plume);
 
   // Pairs of sunlit dashes bound the opening. They remain visible in Pure Flow.
-  const marks = new THREE.BufferGeometry();
-  const points: THREE.Vector3[] = [];
-  for (const side of [-1, 1]) {
-    for (let i = -4; i <= 4; i++) {
-      for (const a of [i * 0.14, i * 0.14 + 0.08]) {
-        points.push(new THREE.Vector3(side * Math.cos(a), Math.sin(a), 0));
-      }
-    }
-  }
-  marks.setFromPoints(points);
-  const marker = new THREE.LineSegments(marks, new THREE.LineBasicMaterial({
-    color: 0xffdb80, transparent: true, depthWrite: false, opacity: 0.85,
+  const marks = new THREE.PlaneGeometry(2.4, 2.4);
+  const glow = { value: new THREE.Color() };
+  const intensity = { value: 1 };
+  const marker = new THREE.Mesh(marks, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { glow, intensity },
+    vertexShader: `
+      varying vec2 local;
+      void main() {
+        local = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+      }`,
+    fragmentShader: `
+      varying vec2 local;
+      uniform vec3 glow;
+      uniform float intensity;
+      void main() {
+        float r = length(local);
+        float pixel = max(fwidth(r), .003);
+        float turn = atan(local.y, abs(local.x));
+        float dash = abs(fract(turn / .17 + .5) - .5) * .17;
+        // A dark edge against sunlit cloud, a bright core against shadow.
+        float dist = max(abs(r - 1.) - .009, dash - .047) / pixel;
+        float ink = 1. - smoothstep(.65, 1.65, dist);
+        float core = 1. - smoothstep(-.2, .75, dist);
+        float fade = 1. - smoothstep(.64, .74, abs(turn));
+        gl_FragColor = vec4(mix(vec3(.02,.01,.04), glow * 1.8, core), intensity * ink * fade);
+      }`,
   }));
+  marker.renderOrder = 9;
   root.add(marker);
   const seeds = Array.from({ length: count }, () => ({
     phase: random.next(), theta: random.next() * 2 * Math.PI,
@@ -75,11 +92,19 @@ export function surveyScenery(sim: FluidSimEngine) {
     update() {
       const t = sim.simTime;
       const target = survey.target;
-      root.visible = survey.available && player.pos.y < 1200;
+      const preview = survey.binary?.opensAt !== undefined;
+      root.visible = (survey.available || preview) && player.pos.y < 1200;
       if (!root.visible) return;
       marker.position.set(target.x, target.y, target.z);
+      marker.lookAt(player.pos.x, player.pos.y, player.pos.z);
       marker.scale.setScalar(target.radius);
-      marker.material.color.setHex(f.chart.discoveries.includes(world) ? 0x65ffdf : 0xffdb80);
+      // Amber brackets pulse at the predicted opening. Only the live field
+      // carries a violet plume, so the timing remains visible with the visor off.
+      intensity.value = preview ? 0.76 + 0.2 * Math.cos(t * 4) : 0.93;
+      glow.value.setHex(preview ? 0xffb74a
+        : f.chart.discoveries.includes(world) ? 0x65ffdf : binary ? 0xd4a2ff : 0xffdb80);
+      plume.visible = !preview;
+      if (preview) return;
       // Surface glint only. The submerged channel belongs to the underwater scene.
       marker.visible = !water;
       const centerY = water ? sim.terrain.waterHeightAt(target.x, target.z) + 5 : target.y;
@@ -107,7 +132,7 @@ export function surveyScenery(sim: FluidSimEngine) {
         const y = base + level * span + wind.y * travel;
         const z = r * Math.sin(a) + wind.z * travel;
         position.setXYZ(i, x, water ? Math.max(-4, y) : y, z);
-        size.setX(i, (dust ? 45 : binary ? 8 : 22) * (0.45 + s.size) * Math.sin(age * Math.PI));
+        size.setX(i, (dust ? 45 : binary ? 18 : 22) * (0.45 + s.size) * Math.sin(age * Math.PI));
       }
       position.needsUpdate = size.needsUpdate = true;
     },

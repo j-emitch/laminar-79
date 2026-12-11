@@ -1,6 +1,6 @@
-import type { CraftSpawnConfig, FluidSimEngine } from '../sim/engine';
+import { FIXED_DT, type CraftSpawnConfig, type FluidSimEngine } from '../sim/engine';
 import { carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
-import { clamp, vec3 } from '../sim/math';
+import { approachPosition } from '../sim/passage';
 import { ENCOUNTERS, type EncounterDefinition } from './encounters';
 
 export const REGION_NAMES: Record<FlightWorld, string> = {
@@ -16,6 +16,12 @@ export function region(world: FlightWorld): EncounterDefinition {
   };
 }
 
+/** A nominal 120 Hz frame can fall just below one tick when subtracting
+ * timestamps. The boundary and physics loop must agree on the same frame. */
+export function flightStepDue(accumulator: number): boolean {
+  return accumulator + 1e-9 >= FIXED_DT;
+}
+
 /** Called between frames. Only translation changes reference frame. Keep airframe
  * history, re-sample local fields and seed energy in the new gravity datum. */
 export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
@@ -25,9 +31,7 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   if (!from.expedition || !from.destination || from.transit !== 1) return null;
   const enc = region(from.destination);
   const { id, name, tier, upgrades, harmony, vel, quat } = before;
-  // Project the current course back from the central basin. Shallow entries need more runway.
-  const lead = clamp((before.pos.y - 500) / Math.max(1, -vel.y), 6, 3100 / Math.max(1, Math.hypot(vel.x, vel.z)));
-  const pos = vec3(-vel.x * lead, before.pos.y, -vel.z * lead);
+  const pos = approachPosition(before.pos.y, vel);
   const spawn: CraftSpawnConfig = { id, name, tier, upgrades, harmony, vel, quat, pos, isPlayer: true };
   const honor = sim.encounter.honorScore;
   sim.initWorld({

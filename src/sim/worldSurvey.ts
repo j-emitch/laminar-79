@@ -1,6 +1,6 @@
 import type { FluidSimEngine } from './engine';
 import { discoverWorld, flightOf, type FlightWorld } from './flightMastery';
-import { createTidalSaddleProbe } from './gravity';
+import { BinarySurvey } from './binarySurvey';
 import type { Vec3 } from './math';
 import type { AircraftState, ThermalColumnDef } from './types';
 
@@ -24,13 +24,13 @@ function fix(x: number, y: number, z: number, radius: number): Fix {
  * This is navigation only. No rating, boost, license or currency is awarded. */
 export class WorldSurvey {
   readonly marks: Fix[] = [];
-  private readonly saddle = createTidalSaddleProbe();
+  readonly binary?: BinarySurvey;
   private column?: ThermalColumnDef;
   private lastMark = -Infinity;
   index = 0;
   available = true;
 
-  constructor(sim: FluidSimEngine, private readonly world: FlightWorld) {
+  constructor(sim: FluidSimEngine, world: FlightWorld) {
     switch (world) {
       case 'calibration':
         this.marks.push(fix(320, 230, -530, 64));
@@ -44,6 +44,7 @@ export class WorldSurvey {
         break;
       }
       case 'roche_slingshot':
+        this.binary = new BinarySurvey(sim);
         this.marks.push(fix(0, 0, 0, 70));
         break;
       case 'grand_harmonic':
@@ -73,12 +74,8 @@ export class WorldSurvey {
     if (this.column) {
       target.x = this.column.x = 340 + Math.sin(sim.simTime * 0.14) * 78;
       target.z = this.column.z = -240 + Math.cos(sim.simTime * 0.14) * 52;
-    } else if (this.world === 'roche_slingshot') {
-      const probe = sim.gravity.findTidalSaddle(this.saddle, 105, sim.terrain);
-      this.available = probe.found && probe.binaryStrength > 0;
-      target.x = probe.x;
-      target.y = probe.y;
-      target.z = probe.z;
+    } else if (this.binary) {
+      this.available = this.binary.move(sim, target);
     }
   }
 
