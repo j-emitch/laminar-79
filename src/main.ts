@@ -32,6 +32,7 @@ import {
 } from './sim/shadowProbe';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
+import { FlightJudge } from './sim/flightJudge';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
 import type {
@@ -266,6 +267,7 @@ class LaminarApp {
   private static readonly HEAD_LOOK_SENSITIVITY = 0.0042;
 
   private readonly sim = new FluidSimEngine(1979);
+  private readonly flightJudge = new FlightJudge();
   private readonly jev = new JevCortexClient();
   private readonly audio = new DiscoSynthAudio();
   private readonly acousticsCtx: FlightAcousticsContext = {};
@@ -1425,6 +1427,7 @@ class LaminarApp {
         }
 
         const stepSig = this.sim.step(inputs, FIXED_DT);
+        if (player) this.flightJudge.step(player, stepSig);
         latchedDiscFire = latchedDiscFire || stepSig.recentDiscFire;
         latchedDiscOverdrive = latchedDiscOverdrive || stepSig.recentDiscOverdrive;
         latchedHitConfirm = latchedHitConfirm || stepSig.recentHitConfirm;
