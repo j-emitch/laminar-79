@@ -4,6 +4,8 @@ import type { DirectiveSnapshot } from './directiveDirector';
 // Never resume half a bearing or a stale call after another instruction takes priority.
 export class RadioCaption {
   private pages: string[] = [];
+  private panelText = '';
+  private panelLines: string[] = [];
   private elapsed = 0;
   private seconds = 1;
   private world?: FlightState['world'];
@@ -31,6 +33,29 @@ export class RadioCaption {
     // R can arrive before this frame's simulation steps. Snapshot its origin
     // now, so the first display cannot inherit a report from a different cue.
     if (source) this.advance(0, source);
+  }
+
+  // The physical display paints before the helmet. Peek at the same
+  // requested page without ticking its clock twice or resuming stale data.
+  cockpitReport(flight?: Readonly<FlightState>): readonly string[] | undefined {
+    if (!this.requested) return;
+    const text = this.advance(0, flight);
+    if (!text) return;
+    if (text !== this.panelText) {
+      this.panelText = text;
+      // A caption page holds at most 76 characters. Four short rows fit
+      // between the live loads and the reserve scale at cockpit distance.
+      this.panelLines = [];
+      let rest = text;
+      while (rest.length > 26 && this.panelLines.length < 3) {
+        const space = rest.lastIndexOf(' ', 26);
+        const end = space > 0 ? space : 26;
+        this.panelLines.push(rest.slice(0, end));
+        rest = rest.slice(end).trimStart();
+      }
+      this.panelLines.push(rest);
+    }
+    return this.panelLines;
   }
 
   clear() {
