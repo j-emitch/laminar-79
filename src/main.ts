@@ -2366,6 +2366,7 @@ class LaminarApp {
     }
 
     const ctx = this.acousticsCtx;
+    ctx.craft = player;
     ctx.flapDeployment = player.controls.signature ?? 0;
     ctx.flapKeyHeld = this.pressedCodes.has('Space') || this.flapLatchActive;
     ctx.volcanoProximity = volcanoProximity;
