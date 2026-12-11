@@ -73,6 +73,7 @@ export interface FlightState {
   transit: number; // 0..1 progress along a steerable passage
   hullG: number; // signed proper acceleration, in standard g
   pilotG: number; // signed acceleration after cradle support
+  seatShockG?: number; // decaying impact load, local to the current flight
   reserve: number; // 0..1 remaining support
   carve: 'ready' | 'loaded' | 'released' | 'exit';
   medium: 'air' | 'entering' | 'submerged' | 'breaching';

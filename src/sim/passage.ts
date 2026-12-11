@@ -1,11 +1,13 @@
 import type { WrenchResult } from './aero';
 import { adjacentWorld, flightOf } from './flightMastery';
-import { bodyAxes, clamp, smoothstep, vDot, vec3, vLen, vLerp, vScale, vSub } from './math';
+import { bodyAxes, clamp, smoothstep, vDot, vec3, vLen, vLerp, vScale, vSub, type Vec3 } from './math';
 import type { AircraftState, ClimateSample, FlowSample } from './types';
 
 export const SPACE_ALTITUDE = 1200;
 export const PASSAGE_LENGTH = 900;
 export const REGION_RADIUS = 4200;
+// Keep assisted returns near three g even at full bank or an inverted ceiling pass.
+const RETURN_ACCEL_LIMIT = 30; // m/s²
 
 export function spaceBlend(y: number): number {
   return smoothstep(760, SPACE_ALTITUDE, y);
@@ -56,7 +58,14 @@ export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend:
   jets.x += forward.x * drive;
   jets.y += forward.y * drive;
   jets.z += forward.z * drive;
-  wrench.forceWorld = vLerp(wrench.forceWorld, vScale(jets, mass), blend);
+  const powered = vScale(jets, mass);
+  // At full vacuum all translational forces come from the thrusters. Avoid
+  // leaving a small residual from cancelling two different atmospheric loads.
+  wrench.forceWorld = blend === 1 ? powered : vLerp(wrench.forceWorld, powered, blend);
+  wrench.poweredWorld = blend === 1 ? powered : vLerp(wrench.poweredWorld, powered, blend);
+  wrench.liftTotal *= 1 - blend;
+  wrench.dragTotal *= 1 - blend;
+  if (blend === 1) wrench.sculptRingTriggered = false;
   const torque = vec3(
     (controls.pitch * 0.64 - omega.x) * inertia.x * 5,
     (-controls.yaw * 0.72 - omega.y) * inertia.y * 5,
@@ -66,11 +75,12 @@ export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend:
 }
 
 /** Soft return inside an expanded landscape, with a hard guard for extreme speeds.
+ * Return the velocity just before a hard impact so the seat can absorb it.
  * Space is unbounded horizontally. Re-enter over the nearest covered approach. */
-export function containRegion(craft: AircraftState, dt: number): void {
+export function containRegion(craft: AircraftState, dt: number): Vec3 | undefined {
   const { pos, vel } = craft;
   if (pos.y > 3200) {
-    vel.y -= ((pos.y - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
+    vel.y -= Math.min(RETURN_ACCEL_LIMIT, (pos.y - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
   }
   if (pos.y >= SPACE_ALTITUDE) return;
   const radius = Math.hypot(pos.x, pos.z);
@@ -79,7 +89,8 @@ export function containRegion(craft: AircraftState, dt: number): void {
   const z = pos.z / radius;
   const outward = Math.max(0, vel.x * x + vel.z * z);
   const pull = (radius - REGION_RADIUS + 500) * 0.25 + outward * 0.65;
-  const brake = radius >= REGION_RADIUS ? outward : pull * dt;
+  const beforeImpact = radius >= REGION_RADIUS && outward > 0 ? { ...vel } : undefined;
+  const brake = radius >= REGION_RADIUS ? outward : Math.min(RETURN_ACCEL_LIMIT, pull) * dt;
   vel.x -= x * brake;
   vel.z -= z * brake;
   if (radius >= REGION_RADIUS) {
@@ -87,6 +98,7 @@ export function containRegion(craft: AircraftState, dt: number): void {
     pos.z = z * REGION_RADIUS;
     craft.prevPos = { ...pos };
   }
+  return beforeImpact;
 }
 
 /** North advances the circuit, south retraces it. Count displacement, never time.

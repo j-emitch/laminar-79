@@ -508,6 +508,8 @@ export class FluidSimEngine {
         dustOnGlass: cSample.dustOnGlass,
         inCloudFactor: cSample.inCloudFactor,
         overWater: cSample.overWater,
+        waterDepth: tSample.waterDepth,
+        diveHeld: false,
         waterfallProximity: cSample.waterfallProximity,
         climateId: this.climate.config.id,
         icingFactor: 0,
@@ -825,6 +827,9 @@ export class FluidSimEngine {
     craft.aero.energyRate = 0;
     craft.aero.gLoad = hullG;
     craft.aero.agl = tSample.agl;
+    craft.aero.overWater = tSample.overWater;
+    craft.aero.waterDepth = tSample.waterDepth;
+    craft.aero.diveHeld = false;
     craft.aero.groundEffectFactor = tSample.groundEffectFactor;
     craft.aero.ridgeLift = centerFlow.ridgeLift ?? 0;
     craft.aero.leeSink = centerFlow.leeSink ?? 0;
@@ -1453,7 +1458,7 @@ export class FluidSimEngine {
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
 
       const beforeConstraints = kinetic(craft.vel);
-      if (expedition) containRegion(craft, dt);
+      let beforeImpact = expedition ? containRegion(craft, dt) : undefined;
 
       // Orbiting Planetoid Atmospheric Surface Clearance
       let postGSample = this.gravity.bodies.length > 0 ? this.gravity.sample(craft.pos) : gSample;
@@ -1466,6 +1471,7 @@ export class FluidSimEngine {
         craft.pos = vAddScaled(craft.pos, outwardDir, pushOut);
         const vInward = vDot(craft.vel, postGSample.dominantBodyDir);
         if (vInward > 0) {
+          beforeImpact ??= vClone(craft.vel);
           craft.vel = vAddScaled(craft.vel, postGSample.dominantBodyDir, -1.35 * vInward);
         }
         this.hitBurstPos = vClone(craft.pos);
@@ -1474,7 +1480,8 @@ export class FluidSimEngine {
 
       // Real Terrain Cushion, Water Surface Skimming & Scrape Bounce Recovery
       let tSample = this.terrain.sample(craft.pos, craft.wingspan);
-      const contact = waterContact(craft, tSample, rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut);
+      const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
+      const contact = waterContact(craft, tSample, diveHeld);
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
       if (contact !== 'clear' && !this.touchingWater.has(craft)) {
         this.touchingWater.add(craft);
@@ -1486,6 +1493,7 @@ export class FluidSimEngine {
       }
       const hFloor = tSample.height + HULL_CLEARANCE;
       if (contact === 'skip') {
+        beforeImpact ??= vClone(craft.vel);
         craft.pos.y = hFloor + tSample.waterDepth;
         craft.vel.y = Math.max(2, -craft.vel.y * 0.35);
         craft.vel.x *= 0.96;
@@ -1494,6 +1502,7 @@ export class FluidSimEngine {
         craft.omega.z *= 0.65;
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
       } else if (craft.pos.y < hFloor) {
+        beforeImpact ??= vClone(craft.vel);
         const pen = hFloor - craft.pos.y;
         const nY = Math.max(0.35, tSample.normal.y);
         craft.pos = vAddScaled(craft.pos, tSample.normal, pen / nY);
@@ -1523,10 +1532,16 @@ export class FluidSimEngine {
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
       } else if (!expedition && craft.pos.y > 1100) {
         craft.pos.y = 1100;
-        if (craft.vel.y > 0) craft.vel.y *= 0.6;
+        if (craft.vel.y > 0) {
+          beforeImpact ??= vClone(craft.vel);
+          craft.vel.y *= 0.6;
+        }
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
       }
 
+      // Isolate instantaneous contact corrections from sustained loads, including
+      // the soft arena return. The work and hull readings keep the full impulse.
+      const impactVelocity = beforeImpact && vSub(craft.vel, beforeImpact);
       publishDepth(craft, tSample);
       const clearance = craft.flight?.bottomClearanceM;
       const wet = clearance != null;
@@ -1645,7 +1660,8 @@ export class FluidSimEngine {
       const normalAccel = dt > 0
         ? (vDot(vSub(craft.vel, velocityBefore), axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
         : craft.aero.gLoad;
-      stepInertialSupport(flightOf(craft), normalAccel, dt);
+      const impactG = impactVelocity && dt > 0 ? vDot(impactVelocity, axes.up) / (GRAVITY * dt) : 0;
+      stepInertialSupport(flight, normalAccel, dt, impactG);
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,
       // and triggers earlier when alpine wing icing lowers effective stallAngle & Cl_max!)
@@ -1846,6 +1862,8 @@ export class FluidSimEngine {
         dustOnGlass: cSample.dustOnGlass,
         inCloudFactor: cSample.inCloudFactor,
         overWater: cSample.overWater,
+        waterDepth: tSample.waterDepth,
+        diveHeld,
         waterfallProximity: cSample.waterfallProximity,
         climateId: this.climate.config.id,
         icingFactor,
