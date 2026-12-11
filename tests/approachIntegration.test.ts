@@ -1,20 +1,20 @@
-import { describe, expect, it } from 'vitest';
-import { createDefaultDossier, hydrateChart, saveChartChanges } from '../src/ai/dossier';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultDossier, hydrateChart, loadDossier, saveChartChanges } from '../src/ai/dossier';
 import { region, transfer } from '../src/campaign/expedition';
-import { retryApproach } from '../src/campaign/flightLessons';
+import { hangarProgress, retryApproach } from '../src/campaign/flightLessons';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
+import { FlightKeys } from '../src/sim/flightKeys';
 import { flightOf, supportRating, type FlightWorld } from '../src/sim/flightMastery';
 import { bodyAxes } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 // Use the same fixed-step judge, Y approaches and passage handoffs as the app.
 // No position changes, simulated signals or clock skips after launch.
-function expedition(world: FlightWorld, tier: CraftTierId) {
+function expedition(world: FlightWorld, tier: CraftTierId, dossier = createDefaultDossier()) {
   const sim = new FluidSimEngine(1979);
   const judge = new FlightJudge();
-  const dossier = createDefaultDossier();
   if (world === 'twin_mirrors') dossier.chart.qualifications.push('ridge');
   if (world === 'roche_slingshot') dossier.chart.qualifications.push('ridge', 'breach');
   const enc = region(world);
@@ -91,6 +91,54 @@ function expedition(world: FlightWorld, tier: CraftTierId) {
   }
   return { sim, judge, dossier, tick, flyNorth, flyChannel };
 }
+
+describe('returning pilot with a chartless v1 save', () => {
+  const previous = { xp: 380, credits: 10, completedEncounters: ['calibration'] };
+  beforeEach(() => {
+    const store = new Map([['laminar79_player_dossier_v1', JSON.stringify(previous)]]);
+    vi.stubGlobal('localStorage', { getItem: store.get.bind(store), setItem: store.set.bind(store) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { coast: 180, bank: 'KeyD', pull: 'S', inverted: false },
+    { coast: 900, bank: 'KeyA', pull: 'W', inverted: true },
+  ])('earns and reloads the ridge on $bank with pitch inversion $inverted', ({ coast, bank, pull, inverted }) => {
+    const { sim, judge, dossier, tick } = expedition('calibration', 'sol_drifter', loadDossier());
+    expect(supportRating(dossier.chart)).toBe(7.5);
+    expect(hangarProgress(dossier.chart, inverted)).toContain('pull ' + pull);
+    for (let i = 0; i < coast; i++) tick({});
+    expect(retryApproach(sim, judge)).toBe(true);
+    const keys = new FlightKeys();
+    const f = flightOf(sim.getPlayer()!);
+    keys.enqueue(bank, true, 1000);
+    keys.enqueue('Key' + pull, true, 1000);
+    let previousCue = '';
+    for (let i = 0; i < 1000 && !dossier.chart.qualifications.length; i++) {
+      const ms = i * 1000 / 120;
+      if (f.cue !== previousCue) {
+        previousCue = f.cue;
+        // Respond 200 ms after each visible instruction, in either pitch mode.
+        if (f.cue === 'EASE OFF') {
+          keys.enqueue(bank, false, ms + 200);
+          keys.enqueue('Key' + pull, false, ms + 200);
+        } else if (f.cue === 'TAP N · BOOST') {
+          keys.enqueue('KeyN', true, ms + 200);
+          keys.enqueue('KeyN', false, ms + 400);
+        } else if (f.cue === 'LOWER NOSE GENTLY') {
+          const down = inverted ? 'KeyS' : 'KeyW';
+          keys.enqueue(down, true, ms + 200);
+          keys.enqueue(down, false, ms + 490);
+        }
+      }
+      tick(keys.sample(ms, inverted));
+    }
+    const saved = loadDossier();
+    expect(saved).toMatchObject(previous);
+    expect(saved.chart.qualifications).toEqual(['ridge']);
+    expect(hangarProgress(saved.chart, inverted)).toContain('Pelagia');
+  });
+});
 
 describe('connected flight qualifications', () => {
   it('cancels an armed turn on retry without granting a whip or recharging the boost', () => {
