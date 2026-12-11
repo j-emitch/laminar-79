@@ -6,6 +6,7 @@ import {
   vCross,
   vDot,
   vLen,
+  vLerp,
   vScale,
   vSub,
   vec3,
@@ -1136,4 +1137,51 @@ export function createAeroModel(tier: AircraftState['tier']): AeroModel {
     default:
       return new BladeElementAero();
   }
+}
+
+/**
+ * Submerged hulls displace their mass in local gravity. Narrow wetted drag areas
+ * model a ventilated wake. Crossflow is much harder to push through than surge.
+ * Rates are body-relative and the righting moment comes from buoyancy above CG.
+ */
+export function blendWaterWrench(
+  craft: AircraftState, wrench: WrenchResult, current: Vec3, wet: number, gravityY: number
+): void {
+  const { controls, mass, quat, inertia, omega, tier } = craft;
+  const sol = tier === 'sol_drifter';
+  const velvet = tier === 'velvet_saucer';
+  const boost = craft._propulsion?.boostLevel ?? 0;
+  const sheath = tier === 'stardust' ? boost : 0;
+  const flap = sol ? controls.signature : 0;
+  const jets = velvet ? controls.signature : 0;
+  const rel = qInvRotateVec(quat, vSub(craft.vel, current));
+  const speed = vLen(rel);
+  const area = (sol ? 0.009 : velvet ? 0.014 : 0.012) * (1 + 1.6 * flap - 0.56 * sheath);
+  const drag = 0.5 * 1025 * area * speed;
+  const drive = (controls.throttle + boost * 0.85) * (sol ? 10100 : velvet ? 14300 : 13900);
+  const sideRate = velvet ? 1.15 - 0.7 * Math.abs(controls.yaw) : 1.8;
+  const normalRate = 1.2 + Math.min(2.4, speed * 0.038) + flap * 1.4 + jets;
+  const force = vec3(
+    -rel.x * (drag + mass * sideRate) + (velvet ? controls.yaw * drive * (1.1 + jets) : 0),
+    -rel.y * (drag + mass * normalRate) + flap * Math.min(8500, speed * speed * 4) + jets * drive * 0.86,
+    -rel.z * drag - drive * (1 - jets * 0.38)
+  );
+  const world = qRotateVec(quat, force);
+  world.y -= mass * gravityY * 1.015;
+  const vertical = qInvRotateVec(quat, vec3(0, 1, 0));
+  const pitchRate = sol ? 0.83 + flap * 0.35 : velvet ? 1.03 + jets * 0.42 : 1.19 + sheath * 0.4;
+  const torque = vec3(
+    inertia.x * 8 * (pitchRate * controls.pitch + 1.48 * vertical.z - omega.x),
+    inertia.y * 6 * (-(velvet ? 0 : 0.72 * controls.yaw) + 0.55 * vertical.x - omega.y),
+    inertia.z * 7 * (-1.48 * controls.roll - 1.25 * vertical.x - omega.z)
+  );
+  wrench.forceWorld = vLerp(wrench.forceWorld, world, wet);
+  wrench.torqueBody = vLerp(wrench.torqueBody, torque, wet);
+  // Atmospheric wake circulation, stall and ring emission fade out with the exposed wing.
+  wrench.liftTotal *= 1 - wet;
+  wrench.dragTotal *= 1 - wet;
+  wrench.separationX += (1 - wrench.separationX) * wet;
+  wrench.stallMargin += (1 - wrench.stallMargin) * wet;
+  wrench.buffet *= 1 - wet;
+  wrench.sculptRingTriggered = false;
 }
