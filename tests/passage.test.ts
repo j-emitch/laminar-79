@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { region, transfer } from '../src/campaign/expedition';
 import { retryApproach } from '../src/campaign/flightLessons';
+import { expeditionSky } from '../src/render/expeditionSky';
 import { FlightJudge } from '../src/sim/flightJudge';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine, FIXED_DT } from '../src/sim/engine';
@@ -143,6 +144,28 @@ describe('Expedition passage', () => {
       expect(n._propulsion!.boostCharge).toBeLessThan(0.1);
     }
     expect(world).toBe('calibration');
+  });
+
+  it.each([1, -1] as const)('keeps the arrival disc fixed when relighting after a reversal north/south %i', direction => {
+    const sim = launch();
+    const p = sim.getPlayer()!;
+    p.pos = vec3(0, 1800, 0);
+    p.vel = vec3(0, -24, -120 * direction);
+    p.quat = qMul(qFromAxisAngle(vec3(0, 1), direction === 1 ? 0 : Math.PI), qFromAxisAngle(vec3(1), -0.2));
+    p.controls.throttle = p.controls.throttleLever = 0.85;
+    for (let i = 0; i < 1200 && flightOf(p).transit < 1; i++) sim.step({ p: keys });
+    expect(transfer(sim)).not.toBeNull();
+    const inbound = sim.getPlayer()!;
+    expect(sim.passage.inbound).toBe(true);
+    for (let i = 0; i < 800; i++) sim.step({ p: { ...keys, throttleUp: true, yawRight: i < 517 } });
+    expect(inbound.vel.z * direction).toBeGreaterThan(0);
+    expect(inbound.pos.y).toBeGreaterThan(1200);
+    sim.setLightingPreset('alpenglow');
+    const sky = expeditionSky(sim);
+    sky.update(inbound.pos);
+    expect(sky.mesh.material.uniforms.uDirection.value).toBe(-direction);
+    sky.mesh.geometry.dispose();
+    sky.mesh.material.dispose();
   });
 
   it.each(FLIGHT_WORLDS)('cannot harvest air or accrete ice in %s vacuum', world => {

@@ -21,7 +21,7 @@ export function expeditionSky(sim: FluidSimEngine) {
   const f = flightOf(player);
   const north = adjacentWorld(f.world, 1);
   const south = adjacentWorld(f.world, -1);
-  const inboundSign = Math.sign(player.vel.z);
+  const inboundSign = sim.passage.arrivalSign ?? Math.sign(player.vel.z);
   const uniforms = {
     uBlend: { value: 0 }, uProgress: { value: 0 }, uTime: { value: 0 },
     uDirection: { value: 0 }, uArrival: { value: 0 },
