@@ -165,7 +165,7 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
   state._prevBoostRequested = boostRequested;
   state.whipTriggeredThisTick = false;
 
-  if (input.isStalled || input.glocIncapacitated || input.decohered || !(input.airspeed >= 40) ||
+  if (input.isStalled || input.glocIncapacitated || input.decohered || input.airspeed < 40 ||
       !Number.isFinite(input.airspeed) || !Number.isFinite(gLoad) || !Number.isFinite(input.bankAbsRad) ||
       !Number.isFinite(input.signature) || !Number.isFinite(pitch ?? 0) || dt <= 0 || gLoad < -1.5) {
     resetCarve(state);
@@ -180,7 +180,7 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
   }
 
   // A held stick in gusts cannot supply the release. A key-up alone cannot supply it either.
-  const eased = (pitch === undefined || pitch <= 0.28) && input.signature < 0.25;
+  const eased = (pitch === undefined || Math.abs(pitch) <= 0.28) && input.signature < 0.25;
   const unloaded = eased && gLoad <= Math.min(2.4, state._peakG * 0.68);
   if (state.carve === 'released') {
     state.whipWindowSec = Math.max(0, state.whipWindowSec - dt);

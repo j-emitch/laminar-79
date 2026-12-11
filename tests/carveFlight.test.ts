@@ -57,6 +57,20 @@ describe('stock Sol-Drifter, automatic trim, persistent throttle', () => {
     expect(burned).toBe(36);
   });
 
+  it.each([true, false])('distinguishes easing off from a sustained opposite push (push = %s)', push => {
+    const sim = calibration();
+    const exits: number[] = [];
+    for (let i = 0; i < 150; i++) {
+      const sig = sim.step({ player: keys({
+        pitchUp: i < 77, rollLeft: i < 70, pitchDown: push && i >= 90,
+        boost: i >= 137,
+      }) });
+      if (sig.recentWhipCarve) exits.push(i);
+    }
+    expect(exits).toEqual(push ? [] : [137]);
+    expect(sim.getPlayer()!.aero.boostActive).toBe(true);
+  });
+
   it('cancels a released turn when a world change preserves the propulsion state', () => {
     const sim = calibration();
     const p = sim.getPlayer()!;
