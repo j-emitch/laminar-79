@@ -73,11 +73,7 @@ export function seabedContact(terrain: TerrainField, from: Vec3, to: Vec3) {
 /** Decide at the planing plane, before resolving solid contact. A released key cannot start a dive. */
 export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean, planing: boolean) {
   const flight = flightOf(craft);
-  if (!terrain.overWater || terrain.agl >= 4) {
-    flight.medium = 'air';
-    return 'clear';
-  }
-  if (flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
+  if (!terrain.overWater || flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
   const minSink = craft.tier === 'velvet_saucer' ? 1.5 : craft.tier === 'stardust' ? 3 : 2;
   // Require developed stick travel as well as the raw key: reject brief pulses
   // and the spring return after release without maintaining a second input timer.
@@ -95,7 +91,9 @@ export function waterContact(craft: AircraftState, terrain: TerrainSample, diveH
 /** Re-sample after rock or skip resolution. Never publish penetration or negative depth. */
 export function publishDepth(craft: AircraftState, sample: TerrainSample) {
   const flight = flightOf(craft);
-  if (!sample.overWater || sample.agl >= 4) flight.medium = 'air';
+  // Once the whole hull clears the surface, a return needs fresh intent.
+  // The engine separately waits for 4 m to rearm splash effects and damage.
+  if (!sample.overWater || sample.agl >= HULL_CLEARANCE) flight.medium = 'air';
   if (flight.medium === 'air') {
     flight.depthM = 0;
     flight.bottomClearanceM = null;
@@ -105,9 +103,4 @@ export function publishDepth(craft: AircraftState, sample: TerrainSample) {
   flight.bottomClearanceM = Math.max(0, craft.pos.y - sample.height);
   if (flight.depthM >= 2) flight.medium = 'submerged';
   else if (flight.medium === 'submerged' && flight.depthM < 0.9) flight.medium = 'breaching';
-  // A shallow aborted entry never becomes a successful breach.
-  else if (flight.medium === 'entering' && sample.agl >= HULL_CLEARANCE && craft.vel.y > 0) {
-    flight.medium = 'air';
-    flight.bottomClearanceM = null;
-  }
 }

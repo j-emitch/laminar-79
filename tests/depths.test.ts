@@ -271,6 +271,33 @@ it('requires continued intent on the return from a Stardust skip', () => {
   }
 });
 
+it.each([['velvet_saucer', 50], ['stardust', 68]] as const)(
+  'requires a fresh command after a low %s breach without repeating the splash', (tier, hold) => {
+    const { p, flight, step, surface } = approach(tier, 4, 680, 900);
+    let lower = Infinity, clear = false, skipped = false, splashes = 0;
+    for (let i = 0; i < 1200 && !skipped; i++) {
+      // Level off just as the hull emerges, then let it fall back hands-off.
+      if (flight.medium === 'breaching' && p.pos.y >= surface + 2.1) lower = Math.min(lower, i);
+      const descending = p.vel.y < 0;
+      const s = step({
+        throttleUp: i < 85, pitchDown: i < 22 || (i >= lower && i < lower + 20),
+        pitchUp: i >= 240 && i < 240 + hold,
+      });
+      if (s.recentWaterSplash) splashes++;
+      expect(s.recentTerrainScrape).toBe(false);
+      if (i >= lower && p.pos.y >= surface + HULL_CLEARANCE) clear = true;
+      if (clear) {
+        expect(flight.medium).toBe('air');
+        expect(flight.bottomClearanceM).toBeNull();
+        expect(p.pos.y - surface).toBeLessThan(4);
+        skipped = descending && p.vel.y >= 2 && !p.aero.diveHeld;
+      }
+    }
+    expect(skipped).toBe(true);
+    expect(splashes).toBe(1);
+  }
+);
+
 it('separates Pelagia’s jet and vent from open ocean and the volcanic island', () => {
   const { sim } = approach('sol_drifter');
   const vent = sim.landmarks.find(l => l.kind === 'volcano_vent')!;
