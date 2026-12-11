@@ -626,7 +626,7 @@ class LaminarApp {
     el.style.cssText = [
       'position:fixed',
       'left:50%',
-      'top:18%',
+      'top:22%',
       'transform:translateX(-50%)',
       'pointer-events:none',
       'z-index:25',

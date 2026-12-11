@@ -740,7 +740,7 @@ body {
 /* --- Collimated Helmet Visor Hazard Warning Optics & Whisper-Crisp Atmospheric Cues (ZERO pills!) --- */
 .hud-alert-stack {
   position: absolute;
-  top: max(122px, 16%);
+  top: 22%;
   width: min(560px, 54vw);
   text-align: center;
   left: 50%;
@@ -852,7 +852,7 @@ body {
 /* Shared upper visor band keeps radio off the flight path. */
 .hud-radio {
   position: absolute;
-  top: max(132px, 18%);
+  top: 22%;
   left: 50%;
   transform: translateX(-50%);
   max-width: min(720px, 72vw);
@@ -866,7 +866,7 @@ body {
   box-shadow: none !important;
   backdrop-filter: none !important;
   color: #ffe7a8;
-  font-size: 11px;
+  font-size: clamp(11px, 0.84vw, 14px);
   font-weight: 700;
   letter-spacing: 0.06em;
   text-align: center;
@@ -894,7 +894,7 @@ body {
   white-space: normal;
   text-wrap: balance;
   line-height: 1.32;
-  max-width: min(700px, 68vw);
+  max-width: min(600px, 46vw);
   text-align: center;
   overflow: visible;
   text-overflow: clip;
@@ -1094,7 +1094,7 @@ body {
 }
 
 .hud-directive-banner.stage-hero {
-  top: max(110px, 15.5%);
+  top: 21%;
   width: min(540px, 54vw);
 }
 
@@ -1109,8 +1109,8 @@ body {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 5px;
-  padding: 12px 20px 10px;
+  gap: 3px;
+  padding: 8px 20px;
   background: linear-gradient(180deg, rgba(4, 12, 22, 0.78) 0%, rgba(4, 10, 18, 0.64) 100%);
   border-top: 1.5px solid var(--dir-accent);
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
