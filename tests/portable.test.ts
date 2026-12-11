@@ -45,15 +45,20 @@ describe('portable Vite build', () => {
     expect(runInNewContext(script + '\nlabel')).toBe('Pilot $& </script>');
   });
 
-  it('resolves subsequent regions to the same local worker source', async () => {
+  it('reuses one classic worker URL on file origins that reject blob modules', async () => {
     const worker = 'self.postMessage("Écho $& </script>");';
     write('dist/assets/region.worker-c.js', worker);
     write('dist/assets/index-a.js', 'function prepare(){return new Worker(' +
       'new URL("/assets/region.worker-c.js",import.meta.url),{type:"module"})}');
     const { script } = packaged();
+    class FileWorker {
+      constructor(public url: string, options?: WorkerOptions) {
+        if (options?.type === 'module') throw new Error('Module worker blocked on file origin');
+      }
+    }
     const [first, second]: string[] = runInNewContext(
       script + '\n[prepare().url,prepare().url]',
-      { URL, Blob, Worker: class { constructor(public url: string) {} } },
+      { URL, Blob, Worker: FileWorker },
     );
     try {
       expect(first).toMatch(/^blob:/);
@@ -66,6 +71,7 @@ describe('portable Vite build', () => {
 
   it.each([
     ['dist/assets/extra.js', 'export const extra = true'],
+    ['dist/assets/index-a.js', 'import("./extra.js")'],
     ['dist/assets/index-b.css', 'body { background: url(https://example.invalid/art.png) }'],
     ['dist/index.html', '<script type="module" src="https://example.invalid/app.js"></script>'],
   ])('rejects an unsupported asset in %s before writing', (path, content) => {

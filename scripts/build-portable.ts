@@ -22,14 +22,15 @@ const css = readAsset(style[1]);
 if (/@import|url\s*\(|<\/style/i.test(css)) throw new Error(`Unsupported CSS in ${style[1]}`);
 
 let js = readAsset(entry[1]);
-const worker = js.match(/new URL\("\/(assets\/region\.worker-[\w-]+\.js)",\s*import\.meta\.url\)/);
+const worker = js.match(/new Worker\(new URL\("\/(assets\/region\.worker-[\w-]+\.js)",\s*import\.meta\.url\),\s*\{type:"module"\}\)/);
 if (worker) {
-  // One page-scoped URL serves every region. Worker lifetime stays with the game.
+  // Chrome rejects module blob workers on file origins. Vite bundles this
+  // worker as a standalone classic script. Reuse its URL for every region.
   const source = JSON.stringify(readAsset(worker[1]));
   const url = `const portableRegionURL = URL.createObjectURL(new Blob([${source}], {type:"text/javascript"}));`;
-  js = url + '\n' + js.replace(worker[0], 'portableRegionURL');
+  js = url + '\n' + js.replace(worker[0], 'new Worker(portableRegionURL)');
 }
-if (/\/assets\/|\bimport\b/.test(js)) throw new Error('Unsupported JavaScript asset or import');
+if (/\/assets\/|\b(?:import|export|importScripts)\b/.test(js)) throw new Error('Unsupported JavaScript asset or module');
 
 for (const file of readdirSync('dist', { recursive: true, withFileTypes: true })) {
   const path = join(file.parentPath, file.name);
