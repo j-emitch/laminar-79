@@ -55,6 +55,19 @@ describe('Expedition passage', () => {
     }
   });
 
+  it('turns the stock climb south for the reverse passage into Gaia', () => {
+    const sim = launch();
+    const f = flightOf(sim.getPlayer()!);
+    for (let i = 0; i < 120 * 38 && f.transit < 1; i++) {
+      const t = i * FIXED_DT;
+      sim.step({ p: { ...keys, throttleUp: true, boost: t > 1 && t < 4, pitchUp: t > 1 && t < 2,
+        pitchDown: (t >= 14 && t < 16) || (t > 24 && t < 24.6), yawRight: t >= 17 && t < 21.4 } });
+    }
+    expect(transfer(sim)?.id).toBe('free_flight');
+    expect(sim.getPlayer()!.vel.z).toBeGreaterThan(0);
+    expect(sim.passage.inbound).toBe(true);
+  });
+
   it.each([1, -1] as const)('crosses all six boundaries in direction %i without resetting the craft', direction => {
     const sim = launch();
     let world: FlightWorld = 'calibration';
