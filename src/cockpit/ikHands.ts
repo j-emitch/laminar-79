@@ -573,7 +573,7 @@ export class EmbodiedPilotRig {
     const panel = instruments(signals, craft);
     const gLoad = panel.seat;
     const demand = clamp((Math.abs(panel.hull) - 1.4) / 4, 0, 1);
-    const releasing = panel.carve === 'released';
+    const releasing = panel.releaseReady;
     const effort = releasing ? 0 : Math.max(demand, panel.carve === 'loaded' ? 0.75 : 0);
     this.gripEffort += (effort - this.gripEffort) * (1 - Math.exp(-safeDt * 17));
     const boost = craft.controls.boostRequested ? 1 : craft.aero.boostLevel ?? 0;
@@ -696,11 +696,12 @@ export class EmbodiedPilotRig {
     // Refined non-blooming jewel LED intensities (0.52..0.98) — crisp color, zero white bloom blowout!
     const beatPulse = 0.52 + Math.pow(1 - signals.beatPhase, 2.2) * 0.24 + gravGoldPulse;
     let colorHex = 0x00d8ec;
-    if (panel.hazard || (panel.air && craft.aero.stallMargin < 0.32)) {
+    if (panel.hazard || panel.recovering) {
       colorHex = 0xf23898;
     } else if (releasing || panel.flight?.medium === 'breaching') {
       colorHex = 0x58ffae;
     } else if (
+      (panel.air && craft.aero.stallMargin < 0.32) ||
       this.gripEffort > 0.42 ||
       craft.aero.soarBoostPulse > 0.2 ||
       craft.aero.energyRate > 5.5 ||
@@ -723,7 +724,7 @@ export class EmbodiedPilotRig {
     this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost, 0.45, 0.96);
 
     this.ledMatR.color.setHex(
-      this.fireBlend > 0.45 && colorHex !== 0xf23898 ? 0xf0be4d : colorHex
+      this.fireBlend > 0.45 && colorHex === 0x00d8ec ? 0xf0be4d : colorHex
     );
     this.ledMatR.emissive.copy(this.ledMatR.color);
     this.ledMatR.emissiveIntensity = clamp(beatPulse + rightBoost, 0.45, 0.96);

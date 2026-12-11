@@ -3,7 +3,7 @@ import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import type { SimSignals } from '../sim/types';
-import { routeAction, routeLabel, type Instruments } from './flightInstruments';
+import { routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
 
 const SPAN = 6;
 const SIZE = SPAN * 30 + 1;
@@ -197,7 +197,7 @@ export class LoadScope {
     // The full-width emergency strip is composited last, in every CRT mode.
     const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
-    if (!data.hazard && !data.recovering) label(action ?? '', 16, 302, 34, gold);
+    if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 34, gold);
     ctx.restore();
   }
 }

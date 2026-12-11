@@ -1,5 +1,5 @@
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
-import { instruments, mediumReport, routeLabel } from '../cockpit/flightInstruments';
+import { instruments, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
 import type { PlayerDossier } from '../ai/dossier';
 import type { JevTelemetrySnapshot } from '../ai/jevClient';
@@ -778,7 +778,7 @@ export class FlightHud {
     const boostCharge = clamp(signals.playerBoostCharge ?? player.aero.boostCharge ?? 1, 0, 1);
     const boostActive = Boolean(player.aero.boostActive);
     const boostOverheated = Boolean(player.aero.boostOverheated);
-    const whipPrimed = panel.carve === 'released';
+    const whipPrimed = panel.releaseReady;
     const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
     const harvestRate = clamp(player.aero.boostHarvestRate ?? 0, 0, 1);
     const boostPct = Math.round(boostCharge * 100);
@@ -1132,7 +1132,7 @@ export class FlightHud {
     dIn.throttleLever = thrLever;
     dIn.recentThrottleDetent = Boolean(signals.recentThrottleDetent);
     dIn.boostOverheated = boostOverheated;
-    dIn.whipWindowSec = whipPrimed ? 0.5 : 0;
+    dIn.whipWindowSec = panel.windowSec;
     dIn.recentWhipCarve = Boolean(signals.recentWhipCarve);
     dIn.gLoad = gVal;
     dIn.greyoutLevel = greyoutAmt;
@@ -1173,11 +1173,12 @@ export class FlightHud {
       hazardSub = '';
     }
 
-    const guidance = flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
+    const timing = timedAction(panel);
+    const guidance = timing || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
       : mediumReport(panel));
     const caption = this.radio.advance(dt, flight);
     const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
-      sim.encounter.hudDisabledPureFlow, this.radio.requested);
+      sim.encounter.hudDisabledPureFlow, this.radio.requested && !timing);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
     this.receiving = channel === 'radio';
     if (this.receiving) {

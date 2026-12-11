@@ -80,9 +80,13 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   const overload = loadWarning(seat);
   const hazard = blackout ? 'BLACKOUT' : near ? (wet ? 'SEABED' : 'TERRAIN')
     : stalled ? 'STALL' : overload ? (seat < 0 ? 'NEGATIVE G' : 'EASE LOAD') : icing ? 'ICE' : '';
+  const recovering = !!(aero?.glocRecovering || signals.recentGlocWakeUp);
+  const releaseReady = !hazard && !recovering && air && !aero?.boostOverheated &&
+    flight?.carve === 'released';
   return {
     flight, hull, seat, air, wet, near, stalled, blackout, overload, hazard,
-    recovering: !!(aero?.glocRecovering || signals.recentGlocWakeUp),
+    recovering, releaseReady,
+    windowSec: releaseReady ? finite(craft?._propulsion?.whipWindowSec, 0) : 0,
     alpha: finite(aero?.alpha, finite(signals.playerAlpha, 0)),
     depth: Math.max(0, finite(flight?.depthM, 0)),
     clearance: clearance != null && Number.isFinite(clearance) ? Math.max(0, clearance) : null,
@@ -94,6 +98,16 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
 }
 
 export type Instruments = ReturnType<typeof instruments>;
+
+// Keep short opportunities above a requested bearing, even on another CRT page.
+// The judge owns lesson timing. Free flight gets the same measured release cue.
+export function timedAction(data: Instruments): string {
+  if (data.hazard || data.recovering || !data.air) return '';
+  const cue = data.flight?.cue.trim();
+  if (cue === 'EASE OFF' || cue === 'WAIT FOR UNLOAD' || cue === 'BOOST COOLING') return cue;
+  if (data.releaseReady && (!cue || cue === 'TAP N · BOOST')) return 'TAP N · BOOST';
+  return !cue && data.carve === 'loaded' ? 'EASE OFF' : '';
+}
 
 // Physical guidance remains available with both visor and sound off.
 export function recoveryAction(data: Instruments): string {

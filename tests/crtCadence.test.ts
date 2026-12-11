@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import { CockpitCrtDisplay } from '../src/cockpit/crtDisplay';
-import { instruments, recoveryAction } from '../src/cockpit/flightInstruments';
+import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
@@ -53,13 +53,20 @@ describe('the physical display between ordinary repaints', () => {
         display.update(p, s.beatPhase, FIXED_DT * stride, s);
         const data = instruments(s, p);
         const recovery = recoveryAction(data);
-        if (recovery) expect(glass).toContain(recovery);
+        if (recovery) {
+          expect(glass).toContain(recovery);
+          expect(timedAction(data)).toBe('');
+          expect(data.releaseReady).toBe(false);
+        }
         if (overload) {
           seen ||= data.overload;
           withdrawn ||= data.blackout;
         } else {
           const live = data.carve === 'released';
-          expect(glass.includes('TAP N · BOOST')).toBe(live);
+          expect(data.windowSec > 0).toBe(live);
+          expect(data.releaseReady).toBe(live);
+          expect(timedAction(data) === 'TAP N · BOOST').toBe(live);
+          expect(glass.filter(text => text === 'TAP N · BOOST')).toHaveLength(live ? 1 : 0);
           seen ||= live;
           withdrawn ||= seen && !live;
         }
