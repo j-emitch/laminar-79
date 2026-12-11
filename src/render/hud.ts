@@ -675,9 +675,13 @@ export class FlightHud {
     this.lastInsTone = '';
     this.lastInsId = '';
     this.lastInsProgQ = -1;
+    this.clearRadio();
+    this.director.resetForEncounter(seed);
+  }
+
+  public clearRadio(): void {
     this.radio.clear();
     this.receiving = false;
-    this.director.resetForEncounter(seed);
   }
 
   public showRadioBark(text: string, durationSec = 5.2, squelch = true): void {

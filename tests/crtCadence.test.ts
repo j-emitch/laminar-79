@@ -53,6 +53,40 @@ describe('the physical display between ordinary repaints', () => {
     vi.unstubAllGlobals();
   });
 
+  it('withdraws a cleared bearing even if retry leaves the exact same lesson cue', () => {
+    const sim = new FluidSimEngine(1979);
+    const judge = new FlightJudge();
+    const enc = region('calibration');
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, hudDisabledPureFlow: true, spawns: [{
+      id: 'player', name: 'Pilot', isPlayer: true, tier: 'sol_drifter', autoTrim: true,
+      pos: enc.playerSpawnPos, vel: enc.playerSpawnVel, upgrades: createDefaultDossier().upgrades,
+    }] });
+    const p = sim.getPlayer()!;
+    const radio = new RadioCaption();
+    const frame = () => {
+      const s = sim.step({});
+      judge.step(p, s);
+      setGlobalCrtTacticalContext({
+        landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+        windVec: { x: 0, y: 0, z: 0 }, report: radio.cockpitReport(p.flight),
+      });
+      display.update(p, s.beatPhase, FIXED_DT, s);
+    };
+    for (let i = 0; i < 360; i++) frame();
+    const cue = p.flight!.cue;
+    const bearing = expeditionVector(sim);
+    radio.tune(bearing, 6, true, true, p.flight);
+    frame();
+    expect(glass).toContain('VHF 243 · R TO REPEAT');
+    expect(retryApproach(sim, judge)).toBe(true);
+    radio.clear();
+    frame();
+    expect(p.flight!.cue).toBe(cue);
+    expect(expeditionVector(sim)).not.toBe(bearing);
+    expect(glass).not.toContain('VHF 243 · R TO REPEAT');
+    expect(glass).toContain(cue);
+  });
+
   it.each(['aero', 'nav', 'orbit'] as const)('answers a Pure Flow arrival request on %s until a timed dive', mode => {
     const { sim, judge, p } = waterFlight('velvet_saucer', true);
     const radio = new RadioCaption();

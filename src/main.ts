@@ -728,6 +728,8 @@ class LaminarApp {
 
         if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
           if (retryApproach(this.sim, this.flightJudge)) {
+            // The cue can stay unchanged while the bearing moves hundreds of metres.
+            this.hud.clearRadio();
             this.clearFlightInput();
             this.cruiseThrottleActive = this.flapLatchActive = false;
           }
