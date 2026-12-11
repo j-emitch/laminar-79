@@ -1,4 +1,5 @@
 import './style.css';
+import { instruments, mediumReport } from './cockpit/flightInstruments';
 import * as THREE from 'three';
 import {
   classifyPlayerManeuver,
@@ -20,6 +21,7 @@ import {
   cycleGlobalCrtMode,
   getGlobalCrtMode,
   setGlobalCrtMode,
+  showingPolar,
   setGlobalCrtTacticalContext,
   type CrtDisplayMode,
   type CrtTacticalContext,
@@ -625,7 +627,7 @@ class LaminarApp {
     el.style.cssText = [
       'position:fixed',
       'left:50%',
-      'bottom:35.5%',
+      'top:22%',
       'transform:translateX(-50%)',
       'pointer-events:none',
       'z-index:25',
@@ -638,7 +640,6 @@ class LaminarApp {
       'white-space:nowrap',
       'text-shadow:0 0 8px rgba(0,245,255,0.65),0 1px 2px rgba(2,6,14,0.98),0 0 2px rgba(0,0,0,0.95)',
       'opacity:0',
-      'transition:opacity 0.12s ease',
     ].join(';');
     hudRoot.appendChild(el);
     return el;
@@ -1102,10 +1103,7 @@ class LaminarApp {
   }
 
   private transmitRadioBark(text: string, durationSec = 5.2, withSquelch = true): void {
-    this.hud.showRadioBark(text, durationSec);
-    if (withSquelch && !this.paused) {
-      this.audio.triggerHeadsetRadioSquelch(false);
-    }
+    this.hud.showRadioBark(text, durationSec, withSquelch);
   }
 
   private openHangar(): void {
@@ -1127,9 +1125,6 @@ class LaminarApp {
     this.paused = false;
     if (this.dialog.open) {
       this.dialog.close('resume');
-    }
-    if (this.hud.isRadioRxActive()) {
-      this.audio.triggerHeadsetRadioSquelch(false);
     }
   }
 
@@ -1430,16 +1425,8 @@ class LaminarApp {
     }
 
     const alpha = this.paused ? 1 : Math.min(1, this.accumulator / FIXED_DT);
-    const radioRxActive = this.hud.isRadioRxActive();
-    if (this.prevRadioRxActive && !radioRxActive && !this.paused) {
-      this.audio.triggerHeadsetRadioSquelch(true);
-    }
-    this.prevRadioRxActive = radioRxActive;
-    extRenderer.setRadioRxActive?.(radioRxActive);
-
     // Zero-allocation live tactical world feed to the 3-mode cockpit CRT MFD + live cockpit hover telemetry
     this.syncCrtTacticalContext(frameDt);
-    this.updateHoverCallout();
 
     this.renderer.render(this.sim, this.lastSignals, alpha, frameDt);
     this.hud.update(
@@ -1450,6 +1437,13 @@ class LaminarApp {
       this.jev.telemetry,
       this.paused ? 0 : frameDt
     );
+    this.updateHoverCallout();
+    const radioRxActive = this.hud.isRadioRxActive();
+    if (radioRxActive !== this.prevRadioRxActive && !this.paused) {
+      this.audio.triggerHeadsetRadioSquelch(!radioRxActive);
+    }
+    this.prevRadioRxActive = radioRxActive;
+    extRenderer.setRadioRxActive?.(radioRxActive);
   }
 
   private syncCrtTacticalContext(dt: number): void {
@@ -1512,7 +1506,9 @@ class LaminarApp {
     this.playCockpitFoley('crt');
     const summary =
       mode === 'aero'
-        ? 'CRT MFD [1:AERO] // CL-α POLAR & 4s TERRAIN PATH'
+        ? showingPolar()
+          ? '1 • CL-α POLAR / TERRAIN   •   PRESS 1 FOR LOADS'
+          : '1 • HULL / SEAT   •   PRESS 1 FOR POLAR'
         : mode === 'nav'
           ? 'CRT MFD [2:NAV RADAR] // 360° DOPPLER LIFT, LANDMARK & RIVAL SCOPE'
           : 'CRT MFD [3:ORBIT] // GRAV-WELL & OBERTH PERIAPSIS SLINGSHOT PLANNER';
@@ -1539,7 +1535,11 @@ class LaminarApp {
     const player = this.sim.getPlayer();
     if (!player) return;
 
-    this.audio.triggerHeadsetRadioSquelch(true);
+    const panel = instruments(this.lastSignals, player);
+    if (!panel.air) {
+      this.hud.showRequestedReport([mediumReport(panel), panel.flight?.cue].filter(Boolean).join(' • '), 4);
+      return;
+    }
 
     // 1. Strongest nearby thermal / volcano updraft column
     let bestThermalDist = Infinity;
@@ -1656,7 +1656,7 @@ class LaminarApp {
         : 'Optimal glide trim +4.5° α.';
 
     const advisory = `CHORUS TAC-NAV: "${parts.join(' ')}${targetClause} ${glideHint}"`;
-    this.hud.showRadioBark(advisory, 6.4);
+    this.hud.showRequestedReport(advisory, 6.4);
   }
 
   private triggerCwpBiteTest(): void {
@@ -1664,11 +1664,8 @@ class LaminarApp {
     this.playCockpitFoley('cwp_chime');
     const player = this.sim.getPlayer();
     const activeWarnings: string[] = [];
-    if (player?.aero.terrainProximityWarn) activeWarnings.push('TERRAIN');
-    if (player?.aero.isStalled) activeWarnings.push('STALL');
-    if ((player?.aero.icingFactor ?? 0) > 0.08) activeWarnings.push('ICE');
-    const biteG = player?.aero.gLoad ?? 1;
-    if (biteG > 7.2 || biteG < -2.4 || Boolean(player?.aero.glocActive)) activeWarnings.push('OVER-G');
+    const panel = instruments(this.lastSignals, player);
+    if (panel.hazard) activeWarnings.push(panel.hazard);
 
     const msg =
       activeWarnings.length > 0
@@ -1966,6 +1963,11 @@ class LaminarApp {
       case 'alt': {
         this.playCockpitFoley('crt');
         if (player) {
+          const panel = instruments(this.lastSignals, player);
+          if (!panel.air) {
+            this.hud.showRequestedReport(mediumReport(panel), 3.2, false);
+            break;
+          }
           const altM = Math.round(player.pos.y);
           const aglM = Math.round(player.aero.agl ?? player.pos.y);
           const daM = Math.round(player.aero.densityAltitudeM ?? player.pos.y);
@@ -2030,7 +2032,7 @@ class LaminarApp {
   }
 
   private updateHoverCallout(): void {
-    if (this.paused || this.dialog.open || this.kneeboardOpen || this.pointerDragged) {
+    if (!this.hud.canShowHover() || this.paused || this.dialog.open || this.kneeboardOpen || this.pointerDragged) {
       if (this.lastHoverCalloutText !== '') {
         this.lastHoverCalloutText = '';
         this.hoverCalloutEl.style.opacity = '0';
@@ -2045,7 +2047,7 @@ class LaminarApp {
       switch (this.hoveredHotspotId) {
         case 'crt': {
           const cur = getGlobalCrtMode().toUpperCase();
-          text = `COCKPIT // [CRT MFD: ${cur}] CLICK OR [TAB / 1-3]: AERO / DOPPLER NAV / ORBIT RADAR`;
+          text = `COCKPIT // [CRT MFD: ${cur}] TAB TO CYCLE • 1 LOADS / POLAR • 2 NAV • 3 ORBIT`;
           break;
         }
         case 'vhf':
@@ -2092,6 +2094,11 @@ class LaminarApp {
           break;
         }
         case 'alt': {
+          const panel = instruments(this.lastSignals, player);
+          if (!panel.air) {
+            text = mediumReport(panel);
+            break;
+          }
           const altM = Math.round(player?.pos.y ?? 0);
           const aglM = Math.round(player?.aero.agl ?? 0);
           const daM = Math.round(player?.aero.densityAltitudeM ?? altM);
@@ -2294,6 +2301,7 @@ class LaminarApp {
     }
 
     const ctx = this.acousticsCtx;
+    ctx.craft = player;
     ctx.flapDeployment = player.controls.signature ?? 0;
     ctx.flapKeyHeld = this.pressedCodes.has('Space') || this.flapLatchActive;
     ctx.volcanoProximity = volcanoProximity;
@@ -2787,7 +2795,7 @@ class LaminarApp {
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
           <tr><td><kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd> / <kbd>N</kbd></td><td><strong>Laminar Afterburner BOOST &amp; Apex Whip-Carve</strong> — high-impulse thrust surge; fire exiting a 3G+ carve to snap an <strong>Apex Whip-Carve</strong>, or inside a moon periapsis for <strong>2.2× Oberth Slingshot</strong> &amp; <strong>Binary Chains</strong> (+100% Boost refill)!</td></tr>
           <tr><td><strong>High-G &amp; Tidal Saddles</strong></td><td><strong>3.2–7.5G</strong> Gold Adrenaline Rush (zero blackout) • Sustained <strong>&gt;7.5G</strong> drains cerebral perfusion → <strong>G-LOC Blackout</strong> &amp; stall departure (recover with <kbd>W</kbd>/<kbd>A</kbd>/<kbd>D</kbd>) • Surf <strong>L1 Tidal Zero-G Saddles</strong> for weightless flips &amp; Boost harvest!</td></tr>
-          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (CL-α &amp; 4s Terrain Path) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
+          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
           <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td><strong>Live VHF Tactical Vector</strong> — Request Chorus thermal updraft, nearest scenic arch &amp; target bearing advisory</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
           <tr><td><kbd>Space</kbd></td><td>Craft Signature Fluid Verb (T1 Flap/Air-Brake • T2 Coandă Overblow • T3 Sculpt Neon Vortex Ring)</td></tr>

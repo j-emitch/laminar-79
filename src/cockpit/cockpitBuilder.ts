@@ -1,3 +1,4 @@
+import { airWarnings, instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
 import { clamp, type Vec3 } from '../sim/math';
@@ -230,9 +231,7 @@ function createGravitometerBrowCluster(
         0,
         1
       );
-      const terrainProximityWarn = Boolean(
-        craft.aero.terrainProximityWarn ?? signals.playerTerrainWarn ?? false
-      );
+      const terrainProximityWarn = instruments(signals, craft).near;
 
       // Zero-allocation inline qInvRotateVec(craft.quat, dominantBodyDir) into scratchBodyDir
       const worldDir = craft.aero.dominantBodyDir ?? DEFAULT_WORLD_DOWN;
@@ -926,15 +925,14 @@ function createMasterWarningPanel(
     update(craft: AircraftState, signals: SimSignals, dt: number) {
       const safeDt = clamp(dt, 0.001, 0.05);
       const simTime = signals.simTime ?? 0;
-      const gLoad = craft.aero.gLoad ?? signals.playerGLoad ?? 1.0;
-
-      const terrainActive = Boolean(craft.aero.terrainProximityWarn ?? signals.playerTerrainWarn);
-      const stallActive = Boolean(craft.aero.isStalled || signals.playerStalled);
+      const panel = instruments(signals, craft);
+      const terrainActive = panel.near;
+      const stallActive = panel.stalled;
       const iceActive =
         (signals.icingFactor ?? craft.aero.icingFactor ?? 0) > 0.12 ||
         (signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0) > 0.2 ||
         (craft.aero.pitotIcingFactor ?? 0) > 0.2;
-      const overGActive = gLoad > 7.2 || gLoad < -2.4 || Boolean(craft.aero.glocActive);
+      const overGActive = panel.overload || panel.blackout;
       const shearActive =
         (signals.playerSoarPulse ?? craft.aero.soarBoostPulse ?? 0) > 0.25 ||
         (craft.flowSample?.shearProximity ?? 0) > 0.55;
@@ -966,25 +964,25 @@ function createMasterWarningPanel(
             active = stallActive;
             break;
           case 'ice':
-            active = iceActive;
+            active = panel.air && iceActive;
             break;
           case 'overG':
             active = overGActive;
             break;
           case 'shear':
-            active = shearActive;
+            active = panel.air && shearActive;
             break;
           case 'gndEff':
-            active = gndEffActive;
+            active = panel.air && gndEffActive;
             break;
           case 'spray':
             active = sprayActive;
             break;
           case 'venturi':
-            active = venturiActive;
+            active = panel.air && venturiActive;
             break;
           case 'ridge':
-            active = ridgeActive;
+            active = panel.air && ridgeActive;
             break;
           case 'sling':
             active = slingActive;
@@ -2311,7 +2309,7 @@ function createPeripheralCockpitHardware(
         );
         const cloud = clamp(signals.inCloudFactor ?? craft.aero.inCloudFactor ?? 0, 0, 1);
         const dust = clamp(signals.dustOnGlass ?? craft.aero.dustOnGlass ?? 0, 0, 1);
-        const warn = Boolean(craft.aero.terrainProximityWarn ?? signals.playerTerrainWarn);
+        const warn = instruments(signals, craft).near;
 
         // [0] ICE anti-ice indicator (amber when active icing/frost!)
         const iceOn = icing > 0.08 || frost > 0.12;
@@ -2836,7 +2834,7 @@ function createExteriorWings(
         const pitch = craft.controls.pitch ?? 0;
         const roll = craft.controls.roll ?? 0;
         const sig = clamp(craft.controls.signature ?? 0, 0, 1);
-        const hex = craft.aero.isStalled ? 0xf03898 : sig > 0.25 ? 0xf0be4d : 0x00d8ec;
+        const hex = instruments(signals, craft).stalled ? 0xf03898 : sig > 0.25 ? 0xf0be4d : 0x00d8ec;
         plasmaChannelMat.color.setHex(hex);
         plasmaChannelMat.emissive.setHex(hex);
         plasmaChannelMat.emissiveIntensity = 0.44 + sig * 0.48;
@@ -4024,8 +4022,8 @@ function buildSolDrifterCockpit(
 
   // Visible Red/Gold Thumb Trigger mounted on inboard shoulder of right yoke horn!
   const triggerPod = new THREE.Group();
-  triggerPod.position.set(0.058, 0.076, 0.016);
-  triggerPod.rotation.set(0.22, -0.32, -0.18);
+  triggerPod.position.set(0.082, 0.104, 0.012);
+  triggerPod.rotation.set(0.12, -0.28, -0.18);
 
   const triggerCollarGeo = new THREE.CylinderGeometry(0.0138, 0.0155, 0.014, 14);
   triggerCollarGeo.rotateX(Math.PI * 0.5);
@@ -4133,17 +4131,17 @@ function buildSolDrifterCockpit(
   // Pre-allocated zero-GC scratch objects for update()
   const gripRightLocal = new THREE.Vector3();
   const gripLeftLocal = new THREE.Vector3();
-  const trimTargetLocal = new THREE.Vector3(-0.228, -0.222, -0.448);
+  const trimTargetLocal = new THREE.Vector3(-0.228, -0.205, -0.409);
   const trimTargetRot = new THREE.Euler(-0.32, 0.24, -0.35);
   const leftRot = new THREE.Euler();
   const rightRot = new THREE.Euler();
   const handTargets: HandPoseTargets = {
     leftPos: gripLeftLocal,
     leftRot,
-    leftGrip: 0.94,
+    leftGrip: 0.72,
     rightPos: gripRightLocal,
     rightRot,
-    rightGrip: 0.96,
+    rightGrip: 0.74,
     leftTrimTargetPos: trimTargetLocal,
     leftTrimTargetRot: trimTargetRot,
     rightThumbFire: 0,
@@ -4171,6 +4169,7 @@ function buildSolDrifterCockpit(
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 
+      const panel = instruments(signals, craft);
       // 1. Analog Dials: Pitot-Lagged IAS (left) + Vertical Energy & G-Load (right) with Buffet Jitter!
       const pitotIce = clamp(craft.aero.pitotIcingFactor ?? 0, 0, 1);
       const jitterRad = craft.aero.needleJitterRad ?? 0;
@@ -4179,7 +4178,7 @@ function buildSolDrifterCockpit(
       const iasClockRad = ((-135 + (iasKt / 300) * 270) * Math.PI) / 180;
       iasDial.primaryPivot.rotation.z = -iasClockRad + jitterRad;
       const iasHex =
-        pitotIce > 0.25 ? 0xff9f1c : iasKt < 56 ? 0xff3ea5 : iasKt > 218 ? 0xffd166 : 0x00f5ff;
+        pitotIce > 0.25 ? 0xff9f1c : panel.air && iasKt < 56 ? 0xff3ea5 : iasKt > 218 ? 0xffd166 : 0x00f5ff;
       iasDial.primaryNeedleMat.color.setHex(iasHex);
       iasDial.primaryNeedleMat.emissive.setHex(iasHex);
 
@@ -4198,12 +4197,12 @@ function buildSolDrifterCockpit(
         1.35 + (craft.aero.soarBoostPulse ?? 0) * 0.9;
 
       if (energyDial.secondaryPivot && energyDial.secondaryNeedleMat) {
-        const rawGLoad = craft.aero.gLoad ?? 1;
+        const rawGLoad = panel.seat;
         const gDial = clamp(rawGLoad, -2, 8);
         const gClockRad = ((-130 + ((gDial + 2) / 10) * 260) * Math.PI) / 180;
         energyDial.secondaryPivot.rotation.z = -gClockRad;
         const gHex =
-          rawGLoad > 7.2 || rawGLoad < -2.2 || Boolean(craft.aero.glocActive)
+          panel.overload || panel.blackout
             ? 0xff3ea5
             : rawGLoad > 3.2
               ? 0xffd166
@@ -4266,12 +4265,12 @@ function buildSolDrifterCockpit(
       }
 
       // 5. Physical Yoke Pitch/Roll + Rudder-Interconnect Yaw Twist + Stick-Shaker + Red/Gold Thumb Trigger Depress
-      const shake = craft.controls.stickShaker * 0.035 * Math.sin(signals.simTime * 58);
+      const shake = panel.air ? craft.controls.stickShaker * 0.035 * Math.sin(signals.simTime * 58) : 0;
       yokePivot.rotation.x = clamp(craft.controls.pitch * 0.36 + shake, -0.45, 0.45);
       yokePivot.rotation.y = -yawCmd * 0.12;
       yokeWheelGroup.rotation.z = clamp(-craft.controls.roll * 0.85 + shake * 1.4, -1.0, 1.0);
 
-      const hubHex = craft.aero.isStalled
+      const hubHex = panel.hazard
         ? 0xff3ea5
         : craft.controls.resonanceLock
           ? 0xffd166
@@ -4279,7 +4278,7 @@ function buildSolDrifterCockpit(
       hubLedMat.color.setHex(hubHex);
       hubLedMat.emissive.setHex(hubHex);
       hubLedMat.emissiveIntensity =
-        craft.aero.isStalled || craft.controls.resonanceLock ? 0.84 : 0.68;
+        panel.hazard || craft.controls.resonanceLock ? 0.84 : 0.68;
 
       const fireTarget =
         craft.controls.fireHeld || craft.controls.firePressed || signals.recentDiscFire ? 1 : 0;
@@ -4308,18 +4307,15 @@ function buildSolDrifterCockpit(
       yokePivot.updateMatrix();
       yokeWheelGroup.updateMatrix();
       gripRightLocal
-        .set(0.088, 0.056, 0.026)
+        .set(0.122, 0.061, 0.051)
         .applyMatrix4(yokeWheelGroup.matrix)
         .applyMatrix4(yokePivot.matrix);
 
-      gripLeftLocal.set(
-        throttleHandle.position.x,
-        throttleHandle.position.y + 0.028,
-        throttleHandle.position.z + 0.024
-      );
-
-      leftRot.set(-0.18 - sig * 0.34, 0.08, 0.05);
-      rightRot.set(craft.controls.pitch * 0.35, -0.14, -craft.controls.roll * 0.72);
+      throttleHandle.updateMatrix();
+      gripLeftLocal.set(0, 0.048, 0.053).applyMatrix4(throttleHandle.matrix);
+      leftRot.set(throttleHandle.rotation.x, 0, 0);
+      // Rotate the palm inward around the vertical horn and follow its exact roll/yaw.
+      rightRot.set(yokePivot.rotation.x, yokePivot.rotation.y, yokeWheelGroup.rotation.z - 1.36);
       handTargets.rightThumbFire = triggerAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
@@ -4960,7 +4956,7 @@ function buildVelvetSaucerCockpit(
       rightGimbal.rMid.rotation.y += dt * (1.9 + sig * 4.5);
 
       const vecHex =
-        sig > 0.25 ? 0xffd166 : craft.aero.isStalled ? 0xff3ea5 : 0x00f5ff;
+        sig > 0.25 ? 0xffd166 : instruments(signals, craft).stalled ? 0xff3ea5 : 0x00f5ff;
       leftGimbal.ringMatB.color.setHex(vecHex);
       leftGimbal.ringMatB.emissive.setHex(vecHex);
       rightGimbal.ringMatB.color.setHex(vecHex);
@@ -5044,8 +5040,8 @@ function buildVelvetSaucerCockpit(
       // 5. Pure cockpit-local matrix transform for twin-gimbal IK hands
       leftGimbal.pivot.updateMatrix();
       rightGimbal.pivot.updateMatrix();
-      lPos.set(0, 0.165, 0.028).applyMatrix4(leftGimbal.pivot.matrix);
-      rPos.set(0, 0.165, 0.028).applyMatrix4(rightGimbal.pivot.matrix);
+      lPos.set(0, 0.191, 0.053).applyMatrix4(leftGimbal.pivot.matrix);
+      rPos.set(0, 0.191, 0.053).applyMatrix4(rightGimbal.pivot.matrix);
       lRot.set(leftGimbal.pivot.rotation.x - 0.12, 0.15, leftGimbal.pivot.rotation.z);
       rRot.set(rightGimbal.pivot.rotation.x - 0.12, -0.15, rightGimbal.pivot.rotation.z);
       handTargets.rightThumbFire = fireAnim;
@@ -5787,7 +5783,7 @@ function buildStardustCockpit(
 
       // 3. Pulsing Harmonic Plasma Filaments connecting orbs directly to gloves!
       const beatAmp = 0.008 + (1 - signals.beatPhase) * 0.011;
-      const stallFlag = craft.aero.isStalled || craft.aero.stallMargin < 0.32;
+      const stallFlag = airWarnings(craft.flight ?? signals.flight) && (craft.aero.isStalled || craft.aero.stallMargin < 0.32);
       const leftFilHex = stallFlag
         ? 0xff3ea5
         : sig > 0.28 || craft.aero.soarBoostPulse > 0.2

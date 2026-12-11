@@ -1,3 +1,5 @@
+import { instruments, mediumReport, routeLabel } from '../cockpit/flightInstruments';
+import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
 import type { PlayerDossier } from '../ai/dossier';
 import type { JevTelemetrySnapshot } from '../ai/jevClient';
 import {
@@ -9,14 +11,6 @@ import type { FluidSimEngine } from '../sim/engine';
 import { bodyAxes, clamp, vLen, vNorm, vSub } from '../sim/math';
 import type { OrbitingBodyRuntime, SimSignals } from '../sim/types';
 import type { WorldRenderer } from './worldRenderer';
-
-const SUBMERSION_CUES: Record<string, string> = {
-  entry: 'LEVEL TRIM • ALIGN FPM TO NOSE • [T/G] TRIM • [B] AUTO',
-  bank: 'COORDINATED BANK • [A/D] ROLL • [A-D-A] SALUTE',
-  soar: 'DYNAMIC SOAR • [S] CLIMB ACROSS SHEAR FLOOR',
-  ridge: 'BOUNDARY LAYER • WATCH CL-α CRT • [W] UNLOAD STALL',
-  disc: 'MAGNUS CURVE • TAP [K] ON GOLD BEAT PULSE',
-};
 
 const BIOME_HUD_SHORT: Record<string, string> = {
   aurelia_mesa: 'ALPINE',
@@ -286,7 +280,12 @@ export class FlightHud {
   private lastCueText = '';
   private lastCueTone = '';
 
-  private radioTimeout = 0;
+  private readonly radio = new RadioCaption();
+  private receiving = false;
+  private hoverAvailable = false;
+  private readonly altitudeLabelEl: HTMLElement;
+  private readonly supportEl: HTMLElement;
+  private lastWet = false;
   private smoothFpmOffsetX = 0;
   private smoothFpmOffsetY = 0;
   private fpmInitialized = false;
@@ -450,14 +449,15 @@ export class FlightHud {
       <div class="hud-right-tape hud-hideable">
         <div class="optical-row">
           <span class="tape-val" id="hud-alt">240</span>
-          <span class="tape-label">ALT</span>
+          <span class="tape-label" id="hud-alt-label">ALT</span>
         </div>
         <div class="tape-agl-chip" id="hud-agl">AGL 240</div>
         <div class="optical-row optical-compact">
           <span class="tape-mini-val" id="hud-gload">1.0</span>
-          <span class="tape-label">G</span>
+          <span class="tape-label">SEAT G</span>
           <span class="tape-gzone-chip" id="hud-gzone"></span>
         </div>
+        <div class="tape-agl-chip" id="hud-support" hidden></div>
         <div class="hud-bar-track perf-track" title="Cerebral Perfusion & Ultra-G Tolerance (>7.5G Drains)">
           <div class="hud-bar-fill perf-fill" id="hud-perf-fill"></div>
         </div>
@@ -497,7 +497,7 @@ export class FlightHud {
       </aside>
 
       <!-- Tier 0: Collimated Helmet Visor Hazard Warnings & Whisper-Crisp Atmospheric Cues -->
-      <div class="hud-alert-stack">
+      <div class="hud-alert-stack hud-hideable">
         <div class="hud-hazard-vector" id="hud-hazard-vector" aria-live="assertive">
           <div class="hazard-primary" id="hud-hazard-primary"></div>
           <div class="hazard-sub" id="hud-hazard-sub"></div>
@@ -506,7 +506,7 @@ export class FlightHud {
       </div>
 
       <!-- Headset VHF Radio Comms Optical Line (Single Whisper-Clean Translucent Line at Lower Visor Curve!) -->
-      <div class="hud-radio" id="hud-radio" aria-live="polite">
+      <div class="hud-radio hud-hideable" id="hud-radio" aria-live="polite">
         <span class="radio-rx-dot" aria-hidden="true"></span>
         <span class="radio-rx-text" id="hud-radio-text"></span>
       </div>
@@ -530,6 +530,8 @@ export class FlightHud {
     this.thrLeverEl = root.querySelector('#hud-thr-lever')!;
     this.boostFillEl = root.querySelector('#hud-boost-fill')!;
     this.boostChipEl = root.querySelector('#hud-boost-chip')!;
+    this.altitudeLabelEl = root.querySelector('#hud-alt-label')!;
+    this.supportEl = root.querySelector('#hud-support')!;
     this.altEl = root.querySelector('#hud-alt')!;
     this.aglEl = root.querySelector('#hud-agl')!;
     this.aoaEl = root.querySelector('#hud-aoa')!;
@@ -671,22 +673,25 @@ export class FlightHud {
     this.lastInsTone = '';
     this.lastInsId = '';
     this.lastInsProgQ = -1;
+    this.radio.clear();
+    this.receiving = false;
     this.director.resetForEncounter(seed);
   }
 
-  public showRadioBark(text: string, durationSec = 5.2): void {
-    const clean = text.trim();
-    const formatted = clean.startsWith('[VHF') ? clean : `[VHF 243.0 RX] ${clean}`;
-    this.radioTextEl.textContent = formatted;
-    this.radioEl.classList.add('visible');
-    this.radioTimeout = Math.max(0.5, durationSec);
+  public showRadioBark(text: string, durationSec = 5.2, squelch = true): void {
+    this.radio.tune(text, durationSec, squelch);
   }
 
-  /**
-   * Exposed so main.ts can pulse the physical 3D cockpit VHF RX lamp & helmet visor RX rim 1:1!
-   */
+  public showRequestedReport(text: string, durationSec: number, squelch = true): void {
+    this.radio.tune(text, durationSec, squelch, true);
+  }
+
+  public canShowHover(): boolean {
+    return this.hoverAvailable;
+  }
+
   public isRadioRxActive(): boolean {
-    return this.radioTimeout > 0;
+    return this.receiving && this.radio.squelch;
   }
 
   public update(
@@ -700,11 +705,13 @@ export class FlightHud {
     const player = sim.getPlayer();
     if (!player) return;
 
+    const panel = instruments(signals, player);
+    const { flight, wet, air, stalled, blackout: glocActive, seat: gVal, near: terrainWarn } = panel;
     // Pure Flow HUD-off mode (V key or Finale exam)
     this.root.classList.toggle('pure-flow-hud-off', sim.encounter.hudDisabledPureFlow);
 
     // Subtle peripheral stall-margin / soar visor edge tint (never dims or boxes the scenery)
-    const danger = clamp((0.5 - player.aero.stallMargin) / 0.5, 0, 1);
+    const danger = air ? clamp((0.5 - player.aero.stallMargin) / 0.5, 0, 1) : 0;
     const soarGlow = clamp(player.aero.soarBoostPulse, 0, 1);
     if (danger > 0.12) {
       this.vignetteEl.style.boxShadow = `inset 0 0 ${Math.round(70 + danger * 95)}px rgba(255, 62, 130, ${(
@@ -717,7 +724,7 @@ export class FlightHud {
     }
 
     // Update Canopy Glass Pitch Ladder, Boresight, FPM, and Integrated Circular Harmony/Lock Arcs
-    this.updateCanopyGlass(renderer, player, signals, dt);
+    this.updateCanopyGlass(renderer, player, signals, dt, air);
 
     // Left Optical Rail: Pitot-Lagged IAS, Mach, Persistent Throttle Quadrant, Laminar Boost Bar, AoA, Trim, Law & Gravity
     const iasMs = player.aero.indicatedAirspeedMs ?? player.aero.airspeed;
@@ -769,7 +776,7 @@ export class FlightHud {
     const boostCharge = clamp(signals.playerBoostCharge ?? player.aero.boostCharge ?? 1, 0, 1);
     const boostActive = Boolean(player.aero.boostActive);
     const boostOverheated = Boolean(player.aero.boostOverheated);
-    const whipPrimed = Boolean(player.aero.whipPrimed);
+    const whipPrimed = panel.carve === 'released';
     const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
     const harvestRate = clamp(player.aero.boostHarvestRate ?? 0, 0, 1);
     const boostPct = Math.round(boostCharge * 100);
@@ -806,7 +813,7 @@ export class FlightHud {
       const aoaVal = aoa10 / 10;
       this.aoaEl.textContent = `${aoaVal >= 0 ? '+' : ''}${aoaVal.toFixed(1)}°`;
     }
-    this.aoaEl.classList.toggle('warn-crimson', player.aero.isStalled);
+    this.aoaEl.classList.toggle('warn-crimson', stalled);
 
     const trimPct = Math.round((player.controls.trimPitch ?? 0) * 100);
     if (trimPct !== this.lastTrimPct) {
@@ -866,28 +873,29 @@ export class FlightHud {
     this.gravChipEl.classList.toggle('saddle-glow', tidalSaddleAmt > 0.28);
 
     // Right Optical Rail: ALT, AGL, Two-Stage High-G & Perfusion Bar, FLOW & Momentum/Binary Chain
-    const altM = Math.round(player.pos.y);
-    if (altM !== this.lastAltM) {
+    const altM = Math.round(wet ? panel.depth : player.pos.y);
+    if (altM !== this.lastAltM || wet !== this.lastWet) {
       this.lastAltM = altM;
-      this.altEl.textContent = `${altM}`;
+      this.altitudeLabelEl.textContent = wet ? 'DEPTH M' : 'ALT';
+      this.altEl.textContent = String(altM);
     }
-    const aglVal = Math.max(
-      0,
-      Math.round(signals.playerAgl ?? player.aero.agl ?? player.flowSample.terrainAgl ?? player.pos.y)
-    );
-    const terrainWarn =
-      Boolean(signals.playerTerrainWarn ?? player.aero.terrainProximityWarn) || aglVal < 12;
-    const groundEffectAmt = signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0;
-    const inGroundEffect = (aglVal >= 12 && aglVal <= 42) || groundEffectAmt > 0.18;
-    if (aglVal !== this.lastAglM) {
+    const aglVal = panel.clearance === null ? -1 : Math.round(panel.clearance);
+    const groundEffectAmt = air ? signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0 : 0;
+    const inGroundEffect = air && ((aglVal >= 12 && aglVal <= 42) || groundEffectAmt > 0.18);
+    if (aglVal !== this.lastAglM || wet !== this.lastWet) {
       this.lastAglM = aglVal;
-      this.aglEl.textContent = `AGL ${aglVal}`;
+      this.aglEl.textContent = (wet ? 'BED ' : 'AGL ') + (aglVal < 0 ? '—' : aglVal + 'M');
     }
+    this.lastWet = wet;
     this.aglEl.classList.toggle('ground-effect', inGroundEffect && !terrainWarn);
     this.aglEl.classList.toggle('terrain-warn', terrainWarn);
+    this.supportEl.hidden = !flight;
+    if (flight) {
+      const reserve = panel.reserve === null ? '—' : Math.round(panel.reserve * 100) + '%';
+      const text = panel.rating + 'G • RSV ' + reserve;
+      if (this.supportEl.textContent !== text) this.supportEl.textContent = text;
+    }
 
-    const gVal = Number.isFinite(player.aero.gLoad) ? player.aero.gLoad : 1;
-    const glocActive = Boolean(player.aero.glocActive);
     const glocRecovering = Boolean(player.aero.glocRecovering);
     const perfusion = clamp(player.aero.cerebralPerfusion ?? 1, 0, 1);
     const greyoutAmt = clamp(signals.playerGreyout ?? player.aero.greyoutFactor ?? 0, 0, 1);
@@ -1028,7 +1036,7 @@ export class FlightHud {
           )
           .join('');
       }
-      this.submersionCueEl.textContent = SUBMERSION_CUES[nextGateKind] ?? 'ALL GATES COMPLETE';
+      this.submersionCueEl.hidden = true;
     } else {
       this.submersionStripEl.hidden = true;
       this.planetChipEl.textContent = `HDG ${hdgStr}° • ${cleanPlanetName} • ${oatStr} • ${localG.toFixed(2)}G`;
@@ -1037,6 +1045,12 @@ export class FlightHud {
           ? `${sim.encounter.title} • ${aliveRivalCount} RIVAL${aliveRivalCount > 1 ? 'S' : ''}`
           : `${sim.encounter.title} • CLEAR`;
       this.missionMetaEl.textContent = `${climateLabel} • HON ${Math.round(sim.encounter.honorScore)} • RD ${dossier.readabilityPct}%`;
+    }
+
+    const route = routeLabel(flight);
+    if (flight) {
+      this.missionMetaEl.textContent = [flight.chart.qualifications.length + '/3 QUALIFIED',
+        flight.chart.discoveries.length + '/6 CHARTED', route].filter(Boolean).join(' • ');
     }
 
     // Minimal pure optical JEV LIVE micro-tag when live server is active
@@ -1071,16 +1085,16 @@ export class FlightHud {
     } else if (terrainWarn) {
       hazardKind = 'hazard-terrain';
       hazardPrimary = '▲ PULL UP ▲';
-      hazardSub = `TERRAIN // AGL ${aglVal}M`;
-    } else if (player.aero.isStalled) {
+      hazardSub = panel.hazard + ' • ' + aglVal + 'M';
+    } else if (stalled) {
       hazardKind = 'hazard-stall';
       hazardPrimary = '⚠ STALL';
       hazardSub = 'UNLOAD NOSE [W]';
     } else if (overG) {
       hazardKind = 'hazard-overg';
-      hazardPrimary = '⚡ ULTRA-G';
-      hazardSub = `${gVal.toFixed(1)}G // EASE PULL [W]`;
-    } else if (icingAmt > 0.25) {
+      hazardPrimary = panel.hazard;
+      hazardSub = gVal.toFixed(1) + 'G SEAT • ' + (gVal < 0 ? 'EASE FORWARD PRESSURE' : 'RELAX BACK PRESSURE');
+    } else if (panel.hazard === 'ICE') {
       hazardKind = 'hazard-icing';
       hazardPrimary = '❄ AIRFRAME ICE';
       hazardSub = 'PRESS [I] ANTI-ICE // DESCEND';
@@ -1124,7 +1138,7 @@ export class FlightHud {
     dIn.glocActive = glocActive;
     dIn.alocRecovery = glocRecovering ? 0.8 : 0;
     dIn.recentGlocWakeUp = Boolean(signals.recentGlocWakeUp);
-    dIn.isStalled = player.aero.isStalled;
+    dIn.isStalled = stalled;
     dIn.localG = localG;
     dIn.oberthWindow = oberthWindowAmt;
     dIn.oberthMultiplier = oberthMultVal;
@@ -1135,7 +1149,7 @@ export class FlightHud {
     dIn.groundEffect = groundEffectAmt;
     dIn.soarBoostPulse = player.aero.soarBoostPulse;
     dIn.leewardRotor = player.aero.rotorTurbulence ?? player.flowSample.rotorTurbulence ?? 0;
-    dIn.icingFactor = icingAmt;
+    dIn.icingFactor = air ? icingAmt : 0;
     dIn.antiIceEnabled = Boolean(player.controls.antiIceEnabled);
     dIn.agl = aglVal;
 
@@ -1153,6 +1167,23 @@ export class FlightHud {
       hazardPrimary = '';
       hazardSub = '';
     }
+
+    const guidance = flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
+      : mediumReport(panel));
+    const caption = this.radio.advance(dt, flight);
+    const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
+      sim.encounter.hudDisabledPureFlow, this.radio.requested);
+    this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
+    this.receiving = channel === 'radio';
+    if (this.receiving) {
+      const text = 'VHF 243 • ' + caption;
+      if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
+    } else if (caption) {
+      this.radio.clear();
+    }
+    this.radioEl.classList.toggle('visible', this.receiving);
+    const showDirective = channel === 'directive';
+    const showInsight = channel === 'insight';
 
     // Single dirty-checked write for Tier 0 Hazard Vector (tracks primary & sub independently so ULTRA-G -> G-LOC updates cleanly!)
     if (hazardKind !== this.lastHazardKind) {
@@ -1173,15 +1204,15 @@ export class FlightHud {
     if (
       dirView.stage !== this.lastDirStage ||
       dirView.tone !== this.lastDirTone ||
-      dirView.visible !== this.lastDirVis ||
+      showDirective !== this.lastDirVis ||
       dirView.suppressedByHazard !== this.lastDirSuppressed
     ) {
       this.lastDirStage = dirView.stage;
       this.lastDirTone = dirView.tone;
-      this.lastDirVis = dirView.visible;
+      this.lastDirVis = showDirective;
       this.lastDirSuppressed = dirView.suppressedByHazard;
       this.directiveBannerEl.className = `hud-directive-banner hud-hideable stage-${dirView.stage} tone-${dirView.tone} ${
-        dirView.visible ? 'visible' : ''
+        showDirective ? 'visible' : ''
       } ${dirView.suppressedByHazard ? 'suppressed' : ''}`.trim();
     }
     if (
@@ -1211,21 +1242,21 @@ export class FlightHud {
     }
 
     const insView = dirSnap.insight;
-    if (insView.visible !== this.lastInsVis || insView.tone !== this.lastInsTone) {
-      this.lastInsVis = insView.visible;
+    if (showInsight !== this.lastInsVis || insView.tone !== this.lastInsTone) {
+      this.lastInsVis = showInsight;
       this.lastInsTone = insView.tone;
       this.insightEl.className = `hud-pilot-insight hud-hideable tone-${insView.tone} ${
-        insView.visible ? 'visible' : ''
+        showInsight ? 'visible' : ''
       }`.trim();
     }
-    if (insView.visible && insView.id !== this.lastInsId) {
+    if (showInsight && insView.id !== this.lastInsId) {
       this.lastInsId = insView.id;
       this.insightCatEl.textContent = `INSIGHT // ${insView.category}`;
       this.insightHeadlineEl.textContent = insView.headline;
       this.insightBodyEl.textContent = insView.body;
       this.insightKeysEl.textContent = insView.keyHint;
     }
-    if (insView.visible) {
+    if (showInsight) {
       const insProgQ = Math.round(clamp(insView.progress, 0, 1) * 200);
       if (insProgQ !== this.lastInsProgQ) {
         this.lastInsProgQ = insProgQ;
@@ -1234,11 +1265,14 @@ export class FlightHud {
     }
 
     const boostFull = boostCharge >= 0.94;
-    const heroDirectiveShowing = dirView.visible && dirView.stage === 'hero' && !dirView.suppressedByHazard;
+    const heroDirectiveShowing = showDirective && dirView.stage === 'hero';
 
     let cueText = '';
     let cueTone = '';
-    if (!heroDirectiveShowing) {
+    if (channel === 'guidance') {
+      cueText = guidance;
+      cueTone = 'cue-cyan';
+    } else if (channel === 'ambient') {
       if (slingshotPulse > 0.2) {
         cueText =
           slingshotChainVal > 1
@@ -1300,15 +1334,6 @@ export class FlightHud {
     }
     this.alertStackActive = Boolean(hazardKind || cueText || heroDirectiveShowing);
 
-    // Headset VHF Radio Comms timer
-    if (this.radioTimeout > 0) {
-      this.radioTimeout -= dt;
-      if (this.radioTimeout <= 0) {
-        this.radioTimeout = 0;
-        this.radioEl.classList.remove('visible');
-      }
-    }
-
     // Update 3D->2D Projected Pure Optical Vector Cueing Brackets (zero-GC pooled slots)
     this.renderTargetMarkers(sim, renderer, player);
   }
@@ -1326,7 +1351,8 @@ export class FlightHud {
       aero: { airspeed: number; isStalled: boolean; stallMargin: number; soarBoostPulse: number };
     },
     signals: SimSignals,
-    dt: number
+    dt: number,
+    air: boolean
   ): void {
     const domEl = renderer.renderer?.domElement;
     const w = (domEl && domEl.clientWidth > 0 ? domEl.clientWidth : window.innerWidth) || 1280;
@@ -1459,7 +1485,7 @@ export class FlightHud {
       ? '#ffd166'
       : signals.isDownbeatWindow
       ? '#ffd166'
-      : player.aero.isStalled
+      : air && player.aero.isStalled
       ? '#ff4b86'
       : 'rgba(66, 255, 210, 0.65)';
     this.beatTicksEl.setAttribute('stroke', tickColor);
@@ -1594,7 +1620,7 @@ export class FlightHud {
     const fpmColor =
       player.aero.soarBoostPulse > 0.25
         ? '#ffd166'
-        : player.aero.isStalled || player.aero.stallMargin < 0.35
+        : air && (player.aero.isStalled || player.aero.stallMargin < 0.35)
         ? '#ff4b86'
         : '#42ffd2';
     this.fpmEl.setAttribute('stroke', fpmColor);

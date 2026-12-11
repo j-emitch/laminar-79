@@ -10,6 +10,7 @@ import {
   stepPilotHeadKinematics,
   type PilotHeadInput,
 } from '../cockpit/headKinematics';
+import { instruments } from '../cockpit/flightInstruments';
 import { createHelmetVisor, type HelmetVisorSystem } from '../cockpit/helmetVisor';
 import {
   buildLenticularCloudAnchors,
@@ -3780,14 +3781,15 @@ export class WorldRenderer {
     const safeRawLongG = Number.isFinite(rawLongAccelG) ? clamp(rawLongAccelG, -4.5, 5.0) : 0;
     this.smoothLongAccelG += (safeRawLongG - this.smoothLongAccelG) * Math.min(1, safeDt * 10);
 
-    this.headInput.gLoad = player.aero.gLoad ?? 1;
+    const panel = instruments(signals, player);
+    this.headInput.gLoad = panel.seat;
     this.headInput.longAccelG = this.smoothLongAccelG;
     this.headInput.bankRad = bankRad;
     this.headInput.rollCmd = player.controls.roll ?? 0;
     this.headInput.yawCmd = player.controls.yaw ?? 0;
     this.headInput.alphaRad = player.aero.alpha ?? 0;
     this.headInput.betaRad = player.aero.beta ?? 0;
-    this.headInput.buffet = player.aero.buffet ?? 0;
+    this.headInput.buffet = panel.air ? player.aero.buffet ?? 0 : 0;
     this.headInput.rotorTurbulence = player.aero.rotorTurbulence ?? 0;
     this.headInput.targetGlanceYaw = this.targetGlanceYaw;
     this.headInput.targetHeadLookYaw = this.targetHeadLookYaw;
@@ -3796,7 +3798,9 @@ export class WorldRenderer {
     this.headInput.simTime = signals.simTime;
 
     const head = stepPilotHeadKinematics(this.headState, this.headInput);
-    this.camera.position.set(head.camX, head.camY, head.camZ);
+    // Short-travel cushion vibration follows transmitted load independently of airframe buffet.
+    const seatTravel = clamp((Math.abs(panel.seat) - 2) / 6, 0, 1) * 0.0018;
+    this.camera.position.set(head.camX, head.camY + seatTravel * Math.sin(simTimeNow * 49), head.camZ);
     this.camera.rotation.set(head.rotX, head.rotY, head.rotZ, 'YXZ');
 
     const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
