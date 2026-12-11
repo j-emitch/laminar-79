@@ -1,3 +1,4 @@
+import { instructorTemplate, pitchText } from '../src/hud/pitchGuidance';
 import { createFlight } from '../src/sim/flightMastery';
 import { helmetChannel, RadioCaption } from '../src/hud/helmetChannel';
 import { describe, expect, it } from 'vitest';
@@ -216,6 +217,7 @@ describe('Item D — Attention-Tiered HUD DirectiveDirector & Contextual Pilot C
         alocRecovery: 0.85,
         recentGlocWakeUp: true,
         isStalled: true,
+        alpha: 0.32,
       }),
       0.1
     );
@@ -395,7 +397,76 @@ describe('Item D — Attention-Tiered HUD DirectiveDirector & Contextual Pilot C
   });
 });
 
+describe('Live pitch guidance', () => {
+  it('updates both calibration gates, even during a paused hero and a paged instructor call', () => {
+    const dir = new DirectiveDirector();
+    const rings = ENCOUNTERS.find(e => e.id === 'calibration')!.calibrationRings!;
+    dir.resetForEncounter(makeSeed({ encounterId: 'calibration', calibrationGateCount: rings.length }));
+    for (let i = 0; i < 3; i++) dir.update(makeInput(), 0.2);
+    for (const index of [2, 3]) {
+      const gate = rings[index];
+      const input = makeInput({ encounterId: 'calibration', calibrationGateIndex: index, calibrationGateKind: gate.kind });
+      const view = dir.update(input, 0.1).directive;
+      const progress = view.progress;
+      const caption = new RadioCaption();
+      caption.tune(instructorTemplate(gate.instructorPrompt!), 6);
+      let page = caption.advance(0);
+      while (page && !page.includes('{')) page = caption.advance(0.2);
+      for (const invertPitch of [false, true, false]) {
+        const key = (index === 2) === invertPitch ? 'W' : 'S';
+        dir.update({ ...input, invertPitch }, 0);
+        expect(view.progress).toBe(progress);
+        expect(view.keyHint).toContain(`[${key}]`);
+        if (index === 3) expect(view.body).toContain(`[${key}]`);
+        expect(pitchText(caption.advance(0), invertPitch)).toContain(index === 2 ? `(${key})` : `push ${key}`);
+      }
+    }
+    expect(pitchText(instructorTemplate('Heading (W) or (S)'), true)).toBe('Heading (W) or (S)');
+  });
+
+  it('refreshes a live greyout insight, then follows wing incidence through wake and reattachment', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed());
+    for (let i = 0; i < 31; i++) dir.update(makeInput({ greyoutLevel: 0.4 }), 0.25);
+    const { insight, directive } = dir.getSnapshot();
+    expect(insight.keyHint).toContain('[W]');
+    const input = makeInput({ invertPitch: true, alpha: 0.3, isStalled: true });
+    dir.update(input, 0);
+    expect(insight.keyHint).toContain('[S]');
+    expect(insight.body).toContain('[S]');
+    dir.update({ ...input, recentGlocWakeUp: true }, 0.1);
+    expect(directive.body).toContain('NOSE DOWN [S]');
+    dir.update({ ...input, invertPitch: false }, 0);
+    expect(directive.body).toContain('NOSE DOWN [W]');
+    dir.update({ ...input, alpha: -0.3 }, 0.1);
+    expect(directive.body).toContain('NOSE UP [W]');
+    dir.update({ ...input, alpha: 0.01 }, 0.1);
+    expect(directive.body).toContain('CENTER');
+    dir.update({ ...input, isStalled: false }, 0.1);
+    expect(directive.body + directive.keyHint).not.toMatch(/STALL|\[[WS]\]/);
+  });
+});
+
 describe('One helmet channel', () => {
+  it('holds recovery over a new gate and R, yields to terrain and then delivers the pending gate', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed({ encounterId: 'calibration', calibrationGateCount: 5 }));
+    const input = makeInput({ encounterId: 'calibration', calibrationGateIndex: 0, calibrationGateTotal: 5 });
+    for (let i = 0; i < 6; i++) dir.update(input, 0.1);
+    const wake = dir.update({ ...input, recentGlocWakeUp: true }, 0.1);
+    const gate = { ...input, calibrationGateIndex: 1, calibrationGateKind: 'bank', alocRecovery: 0.8 };
+    for (let i = 0; i < 43; i++) {
+      const terrain = i === 2;
+      dir.update({ ...gate, terrainHazard: terrain, activeHazard: terrain, oberthWindow: 0.8 }, 0.1);
+      expect(wake.directive.category).toBe('EMERGENCY RECOVERY');
+      expect(helmetChannel(wake, terrain ? 'TERRAIN' : '', 'course', 'bearing', false, true))
+        .toBe(terrain ? 'hazard' : 'directive');
+    }
+    dir.update({ ...gate, alocRecovery: 0 }, 0.2);
+    expect(wake.directive.headline).toContain('GATE 02');
+    expect(wake.directive.stage).toBe('hero');
+  });
+
   it('interrupts live guidance, radio and insights on a hazard and strips the overlay in Pure Flow', () => {
     const dir = new DirectiveDirector();
     dir.resetForEncounter(makeSeed());

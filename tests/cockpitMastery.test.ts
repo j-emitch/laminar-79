@@ -133,7 +133,7 @@ describe('Physical flight instruments', () => {
 
   it('holds only the cleanest completed line per region, rejecting shortcuts, impacts and blackout', () => {
     const signals = launch().step({}, FIXED_DT);
-    const f = createFlight();
+    const f = createFlight('free_flight');
     signals.flight = f;
     const scope = new LoadScope();
     const step = (carve: FlightState['carve'], g = 1, region = 'ridge') => {

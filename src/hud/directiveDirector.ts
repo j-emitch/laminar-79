@@ -1,3 +1,4 @@
+import { pitchText, stallAction } from './pitchGuidance';
 import { clamp } from '../sim/math';
 
 export type DirectiveTone = 'cyan' | 'gold' | 'violet' | 'crimson';
@@ -78,6 +79,8 @@ export interface DirectiveFrameInput {
   alocRecovery: number;
   recentGlocWakeUp: boolean;
   isStalled: boolean;
+  alpha?: number;
+  invertPitch?: boolean;
   // Gravity & Atmosphere
   localG: number;
   oberthWindow: number;
@@ -164,13 +167,13 @@ const CALIBRATION_GATE_BRIEFS: Record<string, CalibrationGateBrief> = {
   soar: {
     headline: 'GATE 03 // DYNAMIC WIND-SHEAR SOARING',
     body: 'Pull smoothly up through the shimmering wind-shear altitude to harvest free airspeed and Flow Momentum.',
-    keyHint: '[S] PULL CLIMB • WATCH SHEAR RIBBONS',
+    keyHint: '[{up}] PULL CLIMB • WATCH SHEAR RIBBONS',
     dockLabel: 'GATE 3: CLIMB ACROSS SHEAR FLOOR',
   },
   ridge: {
     headline: 'GATE 04 // BOUNDARY LAYER & STALL RECOVERY',
-    body: 'Watch angle-of-attack (α) on the left rail — if buffet or Stall Horn fires, push nose down [W] immediately.',
-    keyHint: '[W] UNLOAD NOSE • [I] ANTI-ICE IF ICING',
+    body: 'Watch α on the left rail. If you stall in the climb, ease the nose down [{down}] and center.',
+    keyHint: '[{down}] UNLOAD CLIMB • [I] ANTI-ICE IF ICING',
     dockLabel: 'GATE 4: HOLD LAMINAR FLOW & CLEAR RIDGE',
   },
   disc: {
@@ -233,8 +236,8 @@ const INSIGHT_CATALOG: Record<string, InsightDef> = {
     category: 'PILOT TECH',
     tone: 'crimson',
     headline: 'ULTRA-G GREYOUT — PERFUSION DRAINING',
-    body: 'Sustained >7.5G starves cerebral perfusion! Ease back-stick [W] now or G-LOC will cut controls into a stall.',
-    keyHint: '[W] UNLOAD G-LOAD IMMEDIATELY',
+    body: 'Relax the pull. If the seat stays above 7.5G, ease the nose down [{down}] to restore perfusion.',
+    keyHint: '[{down}] EASE POSITIVE LOAD',
     durationSec: 5.5,
   },
   oberth_boost_physics: {
@@ -332,6 +335,9 @@ export class DirectiveDirector {
   private readonly snapshot: DirectiveSnapshot = createDirectiveSnapshot();
 
   // Tier 1 directive timers & tracking
+  private inverted = false;
+  private bodyTemplate = '';
+  private hintTemplate = '';
   private heroTimer = 0;
   private heroDuration = 4.6;
   private stickyDockLabel = '';
@@ -417,6 +423,18 @@ export class DirectiveDirector {
   public update(input: DirectiveFrameInput, rawDt: number): DirectiveSnapshot {
     const dt = Number.isFinite(rawDt) ? clamp(rawDt, 0, 0.25) : 0;
     this.encounterElapsed += dt;
+    // A paused pitch-mode change must also update already scheduled messages.
+    if (this.inverted !== !!input.invertPitch) {
+      this.inverted = !!input.invertPitch;
+      this.snapshot.directive.body = pitchText(this.bodyTemplate, this.inverted);
+      this.snapshot.directive.keyHint = pitchText(this.hintTemplate, this.inverted);
+      const insight = this.snapshot.insight;
+      const def = INSIGHT_CATALOG[insight.id];
+      if (def) {
+        insight.body = pitchText(def.body, this.inverted);
+        insight.keyHint = pitchText(def.keyHint, this.inverted);
+      }
+    }
 
     // Sanitize ALL numeric inputs up front so NaN/Infinity can NEVER leak into HUD text or timers
     const simTime = Number.isFinite(input.simTime) ? input.simTime : this.encounterElapsed;
@@ -475,7 +493,10 @@ export class DirectiveDirector {
     }
 
     // --- 2. Evaluate Tier 1 Dominant Directive Triggers (Strict Priority, Non-Swallowing) ---
-    let directiveTriggered = false;
+    // Reserve the full wake window, including frames when a hard hazard
+    // temporarily docks it. Gate and completion edges remain unconsumed.
+    let directiveTriggered = this.heroTimer > 0 &&
+      this.snapshot.directive.category === 'EMERGENCY RECOVERY';
 
     // 2A. Emergency G-LOC Wake-Up Recovery Directive (Highest Directive Priority!)
     if (
@@ -489,10 +510,8 @@ export class DirectiveDirector {
         'EMERGENCY RECOVERY',
         'crimson',
         'CONSCIOUSNESS RESTORED — RECOVER CRAFT!',
-        input.isStalled
-          ? 'Wing stalled during G-LOC! Push nose down [W], level wings [A/D], and recover airspeed.'
-          : 'ALOC wake-up disorientation — level wings [A/D] and stabilize pitch trim.',
-        '[W] UNLOAD STALL • [A/D] LEVEL WINGS • [SHIFT] POWER',
+        'Steady the pitch and level the wings.',
+        '[A/D] LEVEL WINGS • [SHIFT] POWER',
         this.stickyDockLabel || 'STABILIZE CRAFT',
         4.4
       );
@@ -632,6 +651,9 @@ export class DirectiveDirector {
     // EMERGENCY RECOVERY yields to re-entering G-LOC, GPWS terrain, or fresh Ultra-G; stays dominant over stall/icing.
     const dir = this.snapshot.directive;
     const isEmergencyRecovery = this.heroTimer > 0 && dir.category === 'EMERGENCY RECOVERY';
+    if (isEmergencyRecovery) {
+      dir.body = input.isStalled ? stallAction(input.alpha ?? 0, this.inverted) + ' • STALL' : this.bodyTemplate;
+    }
     const hardHazardOverride = input.glocActive || input.terrainHazard || input.overGHazard;
     const hazardActive = Boolean(input.activeHazard) || input.glocActive;
     const suppressDirective = isEmergencyRecovery ? hardHazardOverride : hazardActive;
@@ -715,8 +737,10 @@ export class DirectiveDirector {
     dir.category = category;
     dir.tone = tone;
     dir.headline = headline;
-    dir.body = body;
-    dir.keyHint = keyHint;
+    this.bodyTemplate = body;
+    this.hintTemplate = keyHint;
+    dir.body = pitchText(body, this.inverted);
+    dir.keyHint = pitchText(keyHint, this.inverted);
     dir.dockLabel = dockLabel;
     dir.stage = 'hero';
     dir.visible = true;
@@ -736,8 +760,8 @@ export class DirectiveDirector {
     ins.tone = def.tone;
     ins.category = def.category;
     ins.headline = def.headline;
-    ins.body = def.body;
-    ins.keyHint = def.keyHint;
+    ins.body = pitchText(def.body, this.inverted);
+    ins.keyHint = pitchText(def.keyHint, this.inverted);
     ins.progress = 1;
   }
 }
