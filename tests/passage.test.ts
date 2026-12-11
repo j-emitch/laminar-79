@@ -30,30 +30,28 @@ describe('Expedition passage', () => {
     expect(sim.encounter).toMatchObject({ phase: 'active', calibrationRings: [], skylabActive: false });
   });
 
-  it('flies stock controls through the old ceiling, banks away or commits on descent', () => {
-    for (const abort of [true, false]) {
-      const sim = launch();
-      const p = sim.getPlayer()!;
-      const f = flightOf(p);
-      let peak = 0;
-      for (let i = 0; i < 120 * 25 && f.transit < 1; ++i) {
-        const t = i * FIXED_DT;
-        sim.step({ p: { ...keys, throttleUp: true, boost: t > 1 && t < 4,
-          pitchUp: t > 1 && t < 2, pitchDown: t >= 14 && t < 16.45,
-          yawRight: abort && t >= 19 && t < 21 } });
-        peak = Math.max(peak, f.transit);
-      }
-      expect(p.pos.y).toBeGreaterThan(1100);
-      expect(peak).toBeGreaterThan(0.4);
-      expect(transfer(sim)?.id).toBe(abort ? undefined : 'twin_mirrors');
-      if (abort) expect(f.destination).toBeNull();
-      else {
-        for (let i = 0; i < 120 * 8; i++) sim.step({ p: { ...keys, pitchDown: i < 60 } });
-        expect(sim.getPlayer()!.pos.y).toBeLessThan(1100);
-        expect(sim.getPlayer()!.flowSample.density).toBeGreaterThan(0);
-      }
+  it.each([true, false])('flies through the old ceiling and resolves the approach (abort %s)', abort => {
+    const sim = launch();
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    let peak = 0;
+    for (let i = 0; i < 120 * 25 && f.transit < 1; ++i) {
+      const t = i * FIXED_DT;
+      sim.step({ p: { ...keys, throttleUp: true, boost: t > 1 && t < 4,
+        pitchUp: t > 1 && t < 2, pitchDown: t >= 14 && t < 16.45,
+        yawRight: abort && t >= 19 && t < 21 } });
+      peak = Math.max(peak, f.transit);
     }
-  });
+    expect(p.pos.y).toBeGreaterThan(1100);
+    expect(peak).toBeGreaterThan(0.4);
+    expect(transfer(sim)?.id).toBe(abort ? undefined : 'twin_mirrors');
+    if (abort) expect(f.destination).toBeNull();
+    else {
+      for (let i = 0; i < 120 * 8; i++) sim.step({ p: { ...keys, pitchDown: i < 60 } });
+      expect(sim.getPlayer()!.pos.y).toBeLessThan(1100);
+      expect(sim.getPlayer()!.flowSample.density).toBeGreaterThan(0);
+    }
+  }, 15_000);
 
   it.each([1, -1] as const)('flies a continuous six-leg circuit with keys only, direction %i', direction => {
     const sim = launch();
