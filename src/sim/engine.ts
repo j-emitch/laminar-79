@@ -1228,6 +1228,7 @@ export class FluidSimEngine {
       pIn.airspeed = craft.aero.airspeed;
       pIn.gLoad = craft.aero.gLoad;
       pIn.pitch = craft.controls.pitch;
+      pIn.roll = craft.controls.roll;
       pIn.bankAbsRad = pBankAbs;
       pIn.isStalled = craft.aero.isStalled;
       pIn.decohered = craft.decohered;

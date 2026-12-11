@@ -57,6 +57,7 @@ export interface PropulsionInput {
   airspeed: number; // m/s
   gLoad: number; // Signed airframe load, independent of pilot support
   pitch?: number; // Shaped stick, when available
+  roll?: number;
   bankAbsRad: number; // |bank angle| (rad)
   isStalled: boolean;
   decohered: boolean;
@@ -76,6 +77,8 @@ interface TierPropulsionTuning {
   passiveRegen: number; // Baseline capacitor regen per second when not boosting
   whipBonusFrac: number; // Apex Whip-Carve turn-exit surge fraction
 }
+
+const RELIGHT_CHARGE = 0.24;
 
 const TIER_PROPULSION: Record<CraftTierId, TierPropulsionTuning> = {
   sol_drifter: {
@@ -160,14 +163,15 @@ export function resetCarve(state: PropulsionState): void {
 }
 
 function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): void {
-  const { gLoad, pitch, boostRequested } = input;
+  const { gLoad, pitch, roll = 0, boostRequested } = input;
   const ignition = boostRequested && !state._prevBoostRequested && state.boostActive;
   state._prevBoostRequested = boostRequested;
   state.whipTriggeredThisTick = false;
 
   if (input.isStalled || input.glocIncapacitated || input.decohered || input.airspeed < 40 ||
       !Number.isFinite(input.airspeed) || !Number.isFinite(gLoad) || !Number.isFinite(input.bankAbsRad) ||
-      !Number.isFinite(input.signature) || !Number.isFinite(pitch ?? 0) || dt <= 0 || gLoad < -1.5) {
+      !Number.isFinite(input.signature) || !Number.isFinite(pitch ?? 0) || !Number.isFinite(roll) ||
+      dt <= 0 || gLoad < -1.5) {
     resetCarve(state);
     state.whipCarvePulse = 0;
     return;
@@ -180,12 +184,15 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
   }
 
   // A held stick in gusts cannot supply the release. A key-up alone cannot supply it either.
-  const eased = (pitch === undefined || Math.abs(pitch) <= 0.28) && input.signature < 0.25;
+  // Match the ridge judge's roll tolerance. The wing may still be banked as the stick centers.
+  const eased = Math.abs(roll) < 0.35 && Math.abs(pitch ?? 0) <= 0.28 && input.signature < 0.25;
   const unloaded = eased && gLoad <= Math.min(2.4, state._peakG * 0.68);
-  if (state.carve === 'released') {
+  // The 450 ms starts on physical unload, even while cooling. Only signal 'released'
+  // when a fresh press on the next step can actually ignite within that same window.
+  if (state.whipWindowSec > 0) {
     state.whipWindowSec = Math.max(0, state.whipWindowSec - dt);
-    if (!unloaded || state.whipWindowSec < 1e-9 || boostRequested) {
-      const success = unloaded && state.whipWindowSec >= 1e-9 && ignition;
+    if (!unloaded || state.whipWindowSec <= dt + 1e-9 || boostRequested) {
+      const success = state.carve === 'released' && unloaded && state.whipWindowSec >= 1e-9 && ignition;
       resetCarve(state);
       if (success) {
         state.carve = 'exit';
@@ -194,6 +201,8 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
         state.momentumChain = Math.min(3, state.momentumChain + 1);
         state.momentumTimer = 6.5;
       }
+    } else if (!state.boostOverheated) {
+      state.carve = 'released';
     }
     return;
   }
@@ -219,7 +228,7 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
     state._unloadedSec = unloaded ? state._unloadedSec + dt : 0;
     if (state._easeSec > 0.65) resetCarve(state);
     else if (state._unloadedSec >= 0.025) {
-      state.carve = 'released';
+      if (!state.boostOverheated) state.carve = 'released';
       state.whipWindowSec = 0.45;
     }
   } else if (state._loadSec > 0) {
@@ -266,10 +275,7 @@ export function stepPropulsionAndBoost(
   state.detentLabel = THROTTLE_DETENTS[detentIdx].id;
 
   // 2. Determine Boost activation & overheat hysteresis
-  if (state.boostOverheated && state.boostCharge >= 0.24) {
-    state.boostOverheated = false;
-  }
-
+  if (state.boostCharge >= RELIGHT_CHARGE) state.boostOverheated = false;
   const canBurn =
     Boolean(input.boostRequested) &&
     !input.decohered &&
@@ -320,6 +326,8 @@ export function stepPropulsionAndBoost(
   } else {
     const regenRate = tuning.passiveRegen + envHarvestPerSec;
     state.boostCharge = clamp(state.boostCharge + regenRate * dt, 0, 1);
+    // Clear the cockpit lockout on the step that restores enough charge for the next press.
+    if (state.boostCharge >= RELIGHT_CHARGE) state.boostOverheated = false;
   }
 
   // 4. Judge the actual ignition after depletion and lockout checks.
