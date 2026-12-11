@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { retryApproach } from '../src/campaign/flightLessons';
+import { instruments } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { HULL_CLEARANCE, waterCurrent } from '../src/sim/depths';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -11,12 +12,12 @@ import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 const stock = ['sol_drifter', 'velvet_saucer', 'stardust'] as const;
 
-function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirrors', autoTrim = false) {
+function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirrors', autoTrim = false, expedition = false) {
   const world = ENCOUNTERS.find(e => e.id === id)!;
   const sim = new FluidSimEngine(1979);
   const surface = world.terrainConfig.waterLevel!;
   sim.initWorld({
-    ...world, encounterId: id,
+    ...world, encounterId: id, expedition,
     spawns: [{
       tier, id: 'pilot', name: 'Pilot', isPlayer: true,
       upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
@@ -33,19 +34,23 @@ function approach(tier: CraftTierId, height = 4, x = 0, z = 400, id = 'twin_mirr
 describe.each(stock)('%s stock hull', tier => {
   it('can abort or complete the vent line starting the dive 200 ms after retry', () => {
     for (const abort of [true, false]) {
-      const { sim, flight, p, step } = approach(tier);
+      const { sim, flight, p, step } = approach(tier, 4, 0, 400, 'twin_mirrors', true, true);
       flight.chart.qualifications.push('ridge');
       const judge = new FlightJudge();
       expect(retryApproach(sim, judge)).toBe(true);
       const media = [flight.medium];
       let splash = 0, pull = Infinity, depth = 0;
-      for (let i = 0; i < (abort ? 350 : 1100) && flight.chart.qualifications.length === 1; i++) {
-        if (!abort && flight.cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 36);
+      for (let i = 0; i < (abort ? 350 : 1250) && flight.chart.qualifications.length === 1; i++) {
         const signals = step({
           throttleUp: i >= 18 && i < 103, pitchDown: i >= 24 && i < 71 && i < pull,
           pitchUp: i >= pull && i < pull + (abort ? 58 : 80),
         });
         judge.step(p, signals);
+        // The seabed warning takes priority. React 300 ms after the scope
+        // can actually show the vent cue, even on a deep Stardust pass.
+        if (!abort && flight.cue === 'PULL UP AT VENT' && !instruments(signals, p).hazard) {
+          pull = Math.min(pull, i + 37);
+        }
         if (signals.recentWaterSplash) {
           splash++;
           if (abort) pull = i + 1;
@@ -61,6 +66,7 @@ describe.each(stock)('%s stock hull', tier => {
         expect(flight.bottomClearanceM).toBeNull();
         expect(flight.chart.qualifications).toEqual(['ridge']);
       } else {
+        expect(Number.isFinite(pull)).toBe(true);
         expect(media).toEqual(['air', 'entering', 'submerged', 'breaching', 'air']);
         expect(depth).toBeGreaterThan(4);
         expect(flight.chart.qualifications).toEqual(['ridge', 'breach']);
