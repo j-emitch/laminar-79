@@ -70,7 +70,8 @@ import {
   type LightingTimePreset,
   type SolarOcclusionSample,
 } from './shadowProbe';
-import { getClimateIdForBiome, TerrainField } from './terrain';
+import { getClimateIdForBiome } from './terrain';
+import { RegionTerrain } from './regionTerrain';
 import type {
   AircraftState,
   CalibrationRing,
@@ -114,7 +115,7 @@ export interface InputLogEntry {
 
 export class FluidSimEngine {
   public readonly flowField = new FlowField();
-  public readonly terrain = new TerrainField();
+  public readonly terrain = new RegionTerrain();
   public readonly gravity = new GravityField();
   public readonly climate = new ClimateField();
   public readonly landmarks: ScenicLandmarkDef[] = [];
@@ -279,6 +280,7 @@ export class FluidSimEngine {
     this.slingshotChain = 0;
     this.slingshotChainTimer = 0;
 
+    this.terrain.extended = Boolean(params.expedition);
     this.terrain.reset(params.terrainConfig);
     this.landmarks.length = 0;
     this.landmarks.push(...this.terrain.placeLandmarksForBiome());
