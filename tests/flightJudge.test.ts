@@ -212,6 +212,19 @@ describe('practice approaches', () => {
     expect(retryApproach(sim, judge)).toBe(false);
   });
 
+  it('rejects a single tick of thrust on an otherwise passive binary pass', () => {
+    const { sim, judge, f, keys, tick } = sortie('roche_slingshot');
+    f.chart = readFlightChart({ qualifications: ['ridge', 'breach'] });
+    expect(retryApproach(sim, judge)).toBe(true);
+    let passes = 0;
+    for (let i = 0; i < 1600; i++) {
+      keys.boost = i === 295;
+      if (tick().recentSlingshot) passes++;
+    }
+    expect(passes).toBe(2);
+    expect(supportRating(f.chart)).toBe(12);
+  });
+
   it('lines up the moving binary on a live clock for stock practice', () => {
     const { sim, judge, f, keys, tick } = sortie('roche_slingshot');
     f.chart = readFlightChart({ qualifications: ['ridge', 'breach'] });

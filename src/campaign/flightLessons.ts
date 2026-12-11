@@ -15,7 +15,7 @@ export function hangarProgress(chart: FlightChart, inverted: boolean): string {
   const guide = {
     ridge: `Below the shear, bank with A or D and pull ${up}. Release both, tap N, then climb through the bright layer.`,
     breach: `Hold ${down} to the splash, then release. Ride 45 m at least 4 m deep. Pull ${up} in the vent plume.`,
-    binary: 'Use 3 for orbit view. Steer or tap N as you skim one moon. Graze the other within 18 seconds and fly clear.',
+    binary: 'Use 3 for orbit view. Steer or hold N briefly inside a moon’s gold ring. Graze the other within 18 seconds and fly clear.',
   };
   return `
     <div class="section-heading">FLIGHT CHART &nbsp; // &nbsp; ${supportRating(chart)} g CRADLE</div>

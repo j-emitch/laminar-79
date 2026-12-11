@@ -56,6 +56,7 @@ export class FlightJudge {
   private time = -1;
   private since = 0;
   private steerTime = -Infinity;
+  private steering = 0;
   private boosted = false;
   private message = '';
   private messageUntil = 0;
@@ -67,6 +68,7 @@ export class FlightJudge {
     this.time = -1;
     this.since = 0;
     this.steerTime = -Infinity;
+    this.steering = 0;
     this.boosted = false;
     this.attempt = { stage: 'approach' };
     this.message = f.cue = '';
@@ -84,6 +86,7 @@ export class FlightJudge {
   private retry(hint: string): void {
     this.begin({ stage: 'approach' });
     this.steerTime = -Infinity;
+    this.steering = 0;
     this.message = hint + ' · Y RETRY';
     this.messageUntil = this.time + 4;
   }
@@ -114,6 +117,7 @@ export class FlightJudge {
         (f.medium !== 'air' && (f.bottomClearanceM ?? Infinity) <= 1)) {
       if (this.attempt.stage !== 'approach') this.retry('RESET WINGS');
       this.steerTime = -Infinity;
+      this.steering = 0;
       return;
     }
 
@@ -125,7 +129,7 @@ export class FlightJudge {
     } else if (line === 'breach') {
       this.breach(p, f);
     } else {
-      this.binary(p, s, ignition);
+      this.binary(p, s);
     }
     f.cue = this.time < this.messageUntil ? this.message : this.coach(line, f, s, p);
   }
@@ -197,11 +201,17 @@ export class FlightJudge {
     }
   }
 
-  private binary(p: AircraftState, s: SimSignals, ignition: boolean): void {
+  private binary(p: AircraftState, s: SimSignals): void {
     const a = this.attempt;
     const { aero, controls } = p;
-    if ((ignition && aero.boostActive) || Math.max(Math.abs(controls.roll), Math.abs(controls.pitch),
-        Math.abs(controls.yaw)) > 0.25) this.steerTime = this.time;
+    const steering = Math.max(Math.abs(controls.roll), Math.abs(controls.pitch), Math.abs(controls.yaw)) > 0.25;
+    const burn = controls.boostRequested && aero.boostActive;
+    this.steering = !aero.isStalled && (aero.oberthWindowFactor ?? 0) > 0 && (steering || burn)
+      ? this.steering + FIXED_DT : 0;
+    if (this.steering >= 0.08) {
+      this.steerTime = this.time;
+      if (a.stage === 'hop' && this.time - this.since < 0.75) a.aimed = true;
+    }
     if (a.stage === 'hop' && this.time - this.since > 18) return this.retry('LINK BOTH MOONS');
     if (!s.recentSlingshot || aero.isStalled) return;
     const moon = aero.dominantBodyName;
@@ -249,7 +259,8 @@ export class FlightJudge {
           if (!this.practicing && !f.expedition && s.tutorialStep < 2) return '';
           return '0/3 · BANK + PULL';
         }
-        return line === 'breach' ? '1/3 · DIVE INTO CURRENT' : '2/3 · SKIM FIRST MOON';
+        if (line === 'breach') return '1/3 · DIVE INTO CURRENT';
+        return (p.aero.oberthWindowFactor ?? 0) > 0 ? 'STEER OR HOLD N' : '2/3 · SKIM FIRST MOON';
       case 'bank': return a.loaded >= 0.08 ? 'EASE OFF' : 'HOLD THE BANK';
       case 'release': return 'TAP N · BOOST';
       case 'climb': return 'CLIMB THROUGH SHEAR';
