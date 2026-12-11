@@ -9,13 +9,13 @@ import { resetCarve } from '../src/sim/propulsion';
 
 type Stroke = readonly [string, number, number];
 
-function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1]) {
+function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1], duration = 600) {
   const sim = new FluidSimEngine(1979);
   const world = region('calibration');
   sim.initWorld({
     ...world, encounterId: world.id, expedition: true,
     spawns: [{
-      id: 'player', isPlayer: true, tier: 'sol_drifter', autoTrim: true,
+      id: 'player', name: 'Pilot', isPlayer: true, tier: 'sol_drifter', autoTrim: true,
       upgrades: createDefaultDossier().upgrades, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
     }],
   });
@@ -29,12 +29,13 @@ function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1]) {
   const exits: number[] = [];
   const salutes: number[] = [];
   const burns: number[] = [];
+  const releases: number[] = [];
   let earned = -1;
   let pending = 0;
   let elapsed = 0;
   let previousMs = 0;
-  for (let frame = 0; elapsed < 600; frame++) {
-    const dt = Math.min(600 - elapsed, elapsed === hitchAt ? gap : cadence[frame % cadence.length]);
+  for (let frame = 0; elapsed < duration; frame++) {
+    const dt = Math.min(duration - elapsed, elapsed === hitchAt ? gap : cadence[frame % cadence.length]);
     elapsed += dt;
     const now = elapsed * (FIXED_DT * 1000);
     while (events.length && events[0].ms <= now) {
@@ -50,8 +51,10 @@ function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1]) {
     }
     for (let step = 0; step < MAX_FLIGHT_STEPS_PER_FRAME && flightStepDue(pending); step++) {
       const tick = sim.tickCount;
+      const prior = flightOf(player).carve;
       const sig = sim.step({ player: keys.sample(now - (pending - FIXED_DT) * 1000) });
       judge.step(player, sig);
+      if (prior !== 'released' && flightOf(player).carve === 'released') releases.push(tick);
       if (sig.recentWhipCarve) exits.push(tick);
       if (sig.recentSalute) salutes.push(tick);
       if (player.aero.boostActive) burns.push(tick);
@@ -59,8 +62,8 @@ function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1]) {
       pending = Math.max(0, pending - FIXED_DT);
     }
   }
-  expect(sim.tickCount).toBe(600);
-  return { exits, salutes, burns, earned, pos: player.pos, velocity: player.vel };
+  expect(sim.tickCount).toBe(duration);
+  return { releases, exits, salutes, burns, earned, pos: player.pos, velocity: player.vel };
 }
 
 describe('flight input across display hitches', () => {
@@ -83,6 +86,27 @@ describe('flight input across display hitches', () => {
     const normal = fly(strokes);
     expect(normal.salutes).toContain(25);
     expect(fly(strokes, 20, 12)).toEqual(normal);
+  });
+
+  it('links three left-first exits under timing scatter and distinguishes a missed middle turn from shear', () => {
+    // Stagger stick release and vary reaction by 158–208 ms. Shear can
+    // contribute momentum, so count actual ignitions instead of the chain HUD.
+    const strokes = (middle: number): Stroke[] => [
+      ['KeyS', 0, 66], ['KeyA', 0, 55], ['KeyN', 124, 137],
+      ['KeyD', 169, 274], ['KeyS', 214, 274], ['KeyN', middle, middle + 9],
+      ['KeyA', 354, 472], ['KeyS', 418, 476], ['KeyN', 545, 562],
+      ['KeyW', 565, 618], ['KeyW', 650, 702],
+    ];
+    const goal = fly(strokes(344), -1, 1, [1], 864);
+    expect(goal.releases).toEqual([105, 323, 520]);
+    expect(goal.exits).toEqual([124, 344, 545]);
+    expect(goal.earned).toBeGreaterThan(545);
+    expect(goal.burns).toHaveLength(39);
+    const uneven = [4, 1, 0.5, 2.5, 14, 2];
+    expect(fly(strokes(344), -1, 1, uneven, 864)).toEqual(goal);
+    const miss = fly(strokes(377), -1, 1, uneven, 864);
+    expect(miss.exits).toEqual([124, 545]);
+    expect(miss.burns).toHaveLength(39);
   });
 
   it('keeps a turn exactly at the 300 ms catch-up boundary despite fractional tick residue', () => {
