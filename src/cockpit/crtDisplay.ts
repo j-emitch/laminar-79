@@ -1,3 +1,5 @@
+import { instruments } from './flightInstruments';
+import { LoadScope } from './loadScope';
 import * as THREE from 'three';
 import { bodyAxes, clamp, type Vec3 } from '../sim/math';
 import type {
@@ -97,6 +99,11 @@ const MODE_ORDER: readonly CrtDisplayMode[] = ['aero', 'nav', 'orbit'];
 // without modifying cockpitBuilder.ts or worldRenderer.ts!
 let globalCrtMode: CrtDisplayMode = 'aero';
 let globalCrtModeSeq = 0;
+let polarSelected = false;
+
+export function showingPolar(): boolean {
+  return globalCrtMode === 'aero' && polarSelected;
+}
 let globalCrtTacticalContext: CrtTacticalContext | null = null;
 
 export function getGlobalCrtMode(): CrtDisplayMode {
@@ -104,6 +111,7 @@ export function getGlobalCrtMode(): CrtDisplayMode {
 }
 
 export function setGlobalCrtMode(mode: CrtDisplayMode): CrtDisplayMode {
+  polarSelected = mode === 'aero' && globalCrtMode === 'aero' && !polarSelected;
   globalCrtMode = mode;
   globalCrtModeSeq += 1;
   return globalCrtMode;
@@ -112,6 +120,7 @@ export function setGlobalCrtMode(mode: CrtDisplayMode): CrtDisplayMode {
 export function cycleGlobalCrtMode(): CrtDisplayMode {
   const idx = MODE_ORDER.indexOf(globalCrtMode);
   const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+  polarSelected = false;
   globalCrtMode = next;
   globalCrtModeSeq += 1;
   return next;
@@ -188,6 +197,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
   // Peak-hold memory for T2 8-sector Coanda EQ
   private readonly eqPeaks = new Float32Array(8);
+  private readonly loads = new LoadScope();
   private accumDraw = 0;
   private simTimeClock = 0;
   private modeOverride: CrtDisplayMode | null = null;
@@ -465,6 +475,13 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       }
     }
 
+    const tactical = globalCrtTacticalContext ?? this.localTacticalCtx;
+    const data = signals && instruments(signals, craft);
+    if (signals && data) {
+      const region = data.flight?.world ?? tactical?.planetName ?? '';
+      this.loads.update(data, signals, region + craft.tier, craft.decohered || !!craft.aero.glocRecovering);
+    }
+
     // Immediate repaint when global CRT mode switches; otherwise throttle repaint to ~30Hz
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
     const activeMode = this.getMode();
@@ -472,7 +489,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     if (!modeChanged && this.accumDraw < 0.032) return;
     this.accumDraw = 0;
 
-    const tactical = globalCrtTacticalContext ?? this.localTacticalCtx;
     const ctx = this.ctx;
     ctx.drawImage(
       activeMode === 'aero' ? this.aeroBackdropCanvas : this.radarBackdropCanvas,
@@ -482,7 +498,10 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     this.drawModeHeaderBar(ctx, activeMode, radioRxActive, tactical, beatPhase);
 
-    if (activeMode === 'aero') {
+    // In water or transit never paint an air-only stall polar or terrain projection.
+    if (signals && data && activeMode === 'aero' && (!showingPolar() || !data.air)) {
+      this.loads.draw(ctx, data, signals.simTime);
+    } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);
       this.drawForwardTerrainProfile(ctx, craft, beatPhase);
@@ -492,8 +511,16 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       this.drawOrbitGravPlanner(ctx, craft, tactical, beatPhase);
     }
 
-    this.drawRightPanel(ctx, craft, beatPhase, tactical);
-    this.drawSlipAndWindVector(ctx, craft, beatPhase);
+    if (signals && data && activeMode !== 'aero' && !data.air) {
+      ctx.save();
+      ctx.translate(RIGHT_X, RIGHT_Y - 20);
+      ctx.scale(RIGHT_W / CRT_W, RIGHT_H / 299);
+      this.loads.draw(ctx, data, signals.simTime);
+      ctx.restore();
+    } else if (activeMode !== 'aero' || !data || (showingPolar() && data.air)) {
+      this.drawRightPanel(ctx, craft, beatPhase, tactical);
+      this.drawSlipAndWindVector(ctx, craft, beatPhase);
+    }
 
     ctx.drawImage(this.scanlineCanvas, 0, 0);
     this.texture.needsUpdate = true;

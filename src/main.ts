@@ -17,6 +17,7 @@ import {
   cycleGlobalCrtMode,
   getGlobalCrtMode,
   setGlobalCrtMode,
+  showingPolar,
   setGlobalCrtTacticalContext,
   type CrtDisplayMode,
   type CrtTacticalContext,
@@ -1582,7 +1583,9 @@ class LaminarApp {
     this.playCockpitFoley('crt');
     const summary =
       mode === 'aero'
-        ? 'CRT MFD [1:AERO] // CL-α POLAR & 4s TERRAIN PATH'
+        ? showingPolar()
+          ? '1 • CL-α POLAR / TERRAIN   •   PRESS 1 FOR LOADS'
+          : '1 • HULL / SEAT   •   PRESS 1 FOR POLAR'
         : mode === 'nav'
           ? 'CRT MFD [2:NAV RADAR] // 360° DOPPLER LIFT, LANDMARK & RIVAL SCOPE'
           : 'CRT MFD [3:ORBIT] // GRAV-WELL & OBERTH PERIAPSIS SLINGSHOT PLANNER';
@@ -2121,7 +2124,7 @@ class LaminarApp {
       switch (this.hoveredHotspotId) {
         case 'crt': {
           const cur = getGlobalCrtMode().toUpperCase();
-          text = `COCKPIT // [CRT MFD: ${cur}] CLICK OR [TAB / 1-3]: AERO / DOPPLER NAV / ORBIT RADAR`;
+          text = `COCKPIT // [CRT MFD: ${cur}] TAB TO CYCLE • 1 LOADS / POLAR • 2 NAV • 3 ORBIT`;
           break;
         }
         case 'vhf':
@@ -2860,7 +2863,7 @@ class LaminarApp {
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
           <tr><td><kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd> / <kbd>N</kbd></td><td><strong>Laminar Afterburner BOOST &amp; Apex Whip-Carve</strong> — high-impulse thrust surge; fire exiting a 3G+ carve to snap an <strong>Apex Whip-Carve</strong>, or inside a moon periapsis for <strong>2.2× Oberth Slingshot</strong> &amp; <strong>Binary Chains</strong> (+100% Boost refill)!</td></tr>
           <tr><td><strong>High-G &amp; Tidal Saddles</strong></td><td><strong>3.2–7.5G</strong> Gold Adrenaline Rush (zero blackout) • Sustained <strong>&gt;7.5G</strong> drains cerebral perfusion → <strong>G-LOC Blackout</strong> &amp; stall departure (recover with <kbd>W</kbd>/<kbd>A</kbd>/<kbd>D</kbd>) • Surf <strong>L1 Tidal Zero-G Saddles</strong> for weightless flips &amp; Boost harvest!</td></tr>
-          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (CL-α &amp; 4s Terrain Path) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
+          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
           <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td><strong>Live VHF Tactical Vector</strong> — Request Chorus thermal updraft, nearest scenic arch &amp; target bearing advisory</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
           <tr><td><kbd>Space</kbd></td><td>Craft Signature Fluid Verb (T1 Flap/Air-Brake • T2 Coandă Overblow • T3 Sculpt Neon Vortex Ring)</td></tr>
