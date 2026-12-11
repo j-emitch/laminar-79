@@ -13,6 +13,8 @@ export class RegionPreparation {
   private cancelFallback?: () => void;
   private readonly ready = new Map<string, RegionScenery>();
 
+  constructor(private readonly stage?: (request: RegionRequest, scene: RegionScenery) => void) {}
+
   enter(current: RegionRequest | undefined, preset: LightingTimePreset): RegionScenery | undefined {
     if (!current) {
       this.dispose();
@@ -48,7 +50,10 @@ export class RegionPreparation {
       const worker = new Worker(new URL('./region.worker.ts', import.meta.url), { type: 'module' });
       this.worker = worker;
       worker.onmessage = ({ data }: MessageEvent<RegionScenery>) => {
-        if (this.worker !== worker || !pending.delete(data.key)) return;
+        const request = pending.get(data.key);
+        if (this.worker !== worker || !request) return;
+        pending.delete(data.key);
+        this.stage?.(request, data);
         this.ready.set(data.key, data);
         if (!pending.size) this.stop();
       };
@@ -65,6 +70,7 @@ export class RegionPreparation {
   private *sampleRemaining(pending: Map<string, RegionRequest>) {
     for (const [key, request] of pending) {
       const scene = yield* regionSteps(request, []);
+      this.stage?.(request, scene);
       this.ready.set(key, scene);
     }
     this.cancelFallback = undefined;

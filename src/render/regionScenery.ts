@@ -4,6 +4,7 @@ import type { FlightWorld } from '../sim/flightMastery';
 import type { ClimateConfig, TerrainConfig } from '../sim/types';
 import { biomeSteps, landSteps, landSunVisibility, placeBiomeProps, sunSteps, waterSteps } from './environmentBuilders';
 import { outerSteps, perimeterIndex } from './outerTerrain';
+import { ridgeSites } from './ridgeSites';
 import { finishSampling } from './sampling';
 
 export interface RegionRequest {
@@ -35,6 +36,7 @@ export interface RegionScenery {
   water: Grid | null;
   waterRim: Grid | null;
   props: ReturnType<typeof placeBiomeProps>;
+  ridges: Array<{ x: number; y: number; z: number; strength: number }>;
 }
 
 // Transfer just the sampled arrays. The live renderer owns every GPU resource.
@@ -85,6 +87,7 @@ export function* regionSteps(request: RegionRequest, buffers: Transferable[]): G
     landRim: pack(yield* outerSteps(land, field, false), buffers),
     water: water && pack(water, buffers),
     waterRim: water && pack(yield* outerSteps(water, field, true), buffers),
+    ridges: yield* ridgeSites(field),
     props: yield* biomeSteps(field, request.climate, []),
   };
 }
