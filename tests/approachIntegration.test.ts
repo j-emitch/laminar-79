@@ -15,8 +15,10 @@ import type { CraftTierId, RawKeyState } from '../src/sim/types';
 function expedition(world: FlightWorld, tier: CraftTierId, dossier = createDefaultDossier()) {
   const sim = new FluidSimEngine(1979);
   const judge = new FlightJudge();
-  if (world === 'twin_mirrors') dossier.chart.qualifications.push('ridge');
-  if (world === 'roche_slingshot') dossier.chart.qualifications.push('ridge', 'breach');
+  if (!dossier.chart.qualifications.length) {
+    if (world === 'twin_mirrors') dossier.chart.qualifications.push('ridge');
+    if (world === 'roche_slingshot') dossier.chart.qualifications.push('ridge', 'breach');
+  }
   const enc = region(world);
   sim.initWorld({ ...enc, encounterId: world, expedition: true, spawns: [{
     id: 'player', name: 'Operator', isPlayer: true, tier, autoTrim: true,
@@ -96,9 +98,43 @@ describe('returning pilot with a chartless v1 save', () => {
   const previous = { xp: 380, credits: 10, completedEncounters: ['calibration'] };
   beforeEach(() => {
     const store = new Map([['laminar79_player_dossier_v1', JSON.stringify(previous)]]);
-    vi.stubGlobal('localStorage', { getItem: store.get.bind(store), setItem: store.set.bind(store) });
+    vi.stubGlobal('localStorage', { getItem: store.get.bind(store), setItem: vi.fn(store.set.bind(store)) });
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it('offers a mirrored practice run after reload, with coaching and no second award or save', () => {
+    const first = expedition('calibration', 'sol_drifter', loadDossier());
+    const cues = new Set<string>();
+    for (let i = 0; i < 1600; i++) {
+      first.tick({ pitchUp: i < 70, rollRight: i < 70, boost: i >= 125 && i < 147, pitchDown: i >= 320 && i < 345 });
+      cues.add(flightOf(first.sim.getPlayer()!).cue);
+    }
+    expect(cues).toContain('1/3 · 9 G CRADLE EARNED');
+    expect(cues).toContain('NEXT · PELAGIA · BREACH');
+    expect(cues).toContain('Y · PRACTICE RIDGE');
+    const { sim, judge, tick, dossier } = expedition('calibration', 'sol_drifter', loadDossier());
+    const f = flightOf(sim.getPlayer()!);
+    for (let i = 0; i < 100; i++) tick({});
+    expect(f.cue).toBe('');
+    expect(retryApproach(sim, judge)).toBe(true);
+    for (let i = 0; i < 180; i++) tick({ pitchUp: i < 70, rollLeft: i < 70, boost: i >= 55 && i < 77 });
+    expect(f.cue).toContain('Y RETRY');
+    expect(retryApproach(sim, judge)).toBe(true);
+    let ignite = Infinity, lower = Infinity, crossing = Infinity;
+    for (let i = 0; i < 1200 && !f.cue.includes('CLEAN'); i++) {
+      const turn = i >= 120 && i < 210;
+      if (f.cue === 'TAP N · BOOST') ignite = Math.min(ignite, i + 24);
+      if (f.cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + 24);
+      const s = tick({ pitchUp: turn, rollLeft: turn, boost: i >= ignite && i < ignite + 24,
+        pitchDown: i >= lower && i < lower + 35 });
+      if (s.playerSoarPulse === 1) crossing = sim.tickCount;
+    }
+    expect(sim.tickCount - crossing).toBeGreaterThanOrEqual(108);
+    expect(f.cue).toBe('PRACTICE · CLEAN RIDGE');
+    expect(dossier).toEqual(first.dossier);
+    expect(localStorage.setItem).toHaveBeenCalledTimes(1);
+    expect(sim.encounter).toMatchObject({ xpEarned: 0, creditsEarned: 0 });
+  }, 15_000);
 
   it.each([
     { coast: 180, bank: 'KeyD', pull: 'S', inverted: false },
@@ -228,8 +264,11 @@ describe('connected flight qualifications', () => {
     expect(sim.encounter.honorEvents.filter(e => e.kind === 'orbital_slingshot').map(e => e.delta))
       .toEqual([8, 12, 8, 12]);
     expect(supportRating(dossier.chart)).toBe(15);
-    expect(retryApproach(sim, judge)).toBe(false);
     expect(tick({}).playerSlingshotChain).toBe(2);
+    expect(retryApproach(sim, judge)).toBe(true);
+    expect(tick({}).playerSlingshotChain).toBe(0);
+    expect(flightOf(p).cue).toContain('PRACTICE');
+    expect(supportRating(dossier.chart)).toBe(15);
   }, 15_000);
 
   it.each([

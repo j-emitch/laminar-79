@@ -12,6 +12,13 @@ export const LESSONS = {
   binary: { world: 'roche_slingshot', title: 'Orion · Binary', target: 15 },
 } as const satisfies Record<Qualification, { world: FlightWorld; title: string; target: number }>;
 
+/** Free flight stays quiet on earned lines. Y explicitly opts into another coached run. */
+export function localLesson(f: FlightState, practice: boolean): Qualification | undefined {
+  const next = nextQualification(f.chart);
+  if (next && LESSONS[next].world === f.world) return next;
+  if (practice) return f.chart.qualifications.find(line => LESSONS[line].world === f.world);
+}
+
 type Attempt =
   | { stage: 'approach' }
   | { stage: 'bank'; loaded: number }
@@ -65,6 +72,7 @@ export class FlightJudge {
   private boosted = false;
   private message = '';
   private messageUntil = 0;
+  private completed?: Qualification;
   private practicing = false;
 
   reset(f: FlightState, practicing = false): void {
@@ -78,6 +86,7 @@ export class FlightJudge {
     this.attempt = { stage: 'approach' };
     this.message = f.cue = '';
     this.messageUntil = 0;
+    this.completed = undefined;
     this.practicing = practicing;
   }
 
@@ -107,11 +116,22 @@ export class FlightJudge {
     if (this.time < 0) this.since = s.simTime;
     else if (s.simTime - this.time > FIXED_DT * 1.5) this.reset(f);
     this.time = s.simTime;
-    const line = nextQualification(f.chart);
+    const line = localLesson(f, this.practicing);
     f.cue = '';
-    if (f.transit > 0 || !line || LESSONS[line].world !== f.world) {
+    if (f.transit > 0) {
+      if (this.attempt.stage !== 'approach' || this.practicing || this.message) this.reset(f);
+      return;
+    }
+    if (!line) {
       if (this.attempt.stage !== 'approach') this.reset(f);
-      if (!f.transit && this.time < this.messageUntil) f.cue = this.message;
+      if (this.completed) {
+        const elapsed = this.time - this.messageUntil;
+        const next = nextQualification(f.chart);
+        if (elapsed < 0) f.cue = this.message;
+        else if (elapsed < 3 && next) f.cue = 'NEXT · ' + LESSONS[next].title.toUpperCase();
+        else if (elapsed < (next ? 6 : 3)) f.cue = 'Y · PRACTICE ' + this.completed.toUpperCase();
+        else this.completed = undefined;
+      }
       return;
     }
 
@@ -270,34 +290,40 @@ export class FlightJudge {
       a.vz = vel.z / speed;
     }
     a.stable += FIXED_DT;
-    if (a.stable + 1e-9 >= HOLD_SECONDS && qualifyFlight(f.chart, line)) {
-      this.begin({ stage: 'approach' });
-      this.message = f.chart.qualifications.length + '/3 · ' + supportRating(f.chart) + ' G CRADLE EARNED';
-      this.messageUntil = this.time + 5;
-    }
+    if (a.stable + 1e-9 < HOLD_SECONDS) return;
+    const replay = this.practicing && f.chart.qualifications.includes(line);
+    if (!replay && !qualifyFlight(f.chart, line)) return;
+    this.begin({ stage: 'approach' });
+    this.practicing = false;
+    this.completed = line;
+    this.message = replay ? 'PRACTICE · CLEAN ' + line.toUpperCase()
+      : f.chart.qualifications.length + '/3 · ' + supportRating(f.chart) + ' G CRADLE EARNED';
+    this.messageUntil = this.time + 3;
   }
 
   private coach(line: Qualification, f: FlightState, s: SimSignals, p: AircraftState): string {
     const a = this.attempt;
     switch (a.stage) {
-      case 'approach':
+      case 'approach': {
+        const label = f.chart.qualifications.includes(line) ? 'PRACTICE' : LESSONS[line].target + ' G';
         if (line === 'breach') {
           if (f.medium !== 'air') return '';
           const nearSurface = p.aero.overWater && (p.aero.waterDepth ?? 0) >= 12 &&
             (p.aero.agl ?? Infinity) <= 12 && p.vel.y >= -12;
           if (nearSurface && p.aero.diveHeld && p.vel.y < 0) return 'HOLD TO WATER';
           if (nearSurface && Math.abs(p.pos.x) < 70 && p.pos.z > 180 && p.pos.z < 520 && p.vel.z < 0) {
-            return '12 G · SHIFT + DIVE';
+            return label + ' · SHIFT + DIVE';
           }
           if (this.time - this.since > 12) return '';
-          return f.expedition && this.time - this.since < 6 ? '12 G · R FOR CHANNEL' : '12 G · Y FOR APPROACH';
+          return label + (f.expedition && this.time - this.since < 6 ? ' · R FOR CHANNEL' : ' · Y FOR APPROACH');
         }
         if (line === 'binary') {
           if ((p.aero.oberthWindowFactor ?? 0) > 0) return steeringCue(p);
-          return this.time - this.since > 12 ? '' : '15 G · SKIM GOLD RING';
+          return this.time - this.since > 12 ? '' : label + ' · SKIM GOLD RING';
         }
         if (this.time - this.since > 12 || (!this.practicing && !f.expedition && s.tutorialStep < 2)) return '';
-        return '9 G · BANK A/D + PULL';
+        return label + ' · BANK A/D + PULL';
+      }
       case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
       case 'release':
         if (p.aero.boostOverheated) return 'BOOST COOLING';
