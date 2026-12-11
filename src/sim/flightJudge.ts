@@ -372,7 +372,10 @@ export class FlightJudge {
       case 'recover': {
         if (a.stable > 0) return 'HOLD HEADING';
         const slope = p.vel.y / Math.max(1, Math.hypot(p.vel.x, p.vel.z));
-        if (slope >= 0.4) return 'LOWER NOSE GENTLY';
+        // A shallow breach can shed the last of its updraft before a pilot
+        // could respond. Keep steep exits actionable from the first frame.
+        const surfacing = line === 'breach' && this.time - this.since < 0.15;
+        if (slope >= (surfacing ? 0.5 : 0.4)) return 'LOWER NOSE GENTLY';
         if (slope <= -0.4) return 'RAISE NOSE GENTLY';
         return 'LEVEL WINGS · EASE OFF';
       }

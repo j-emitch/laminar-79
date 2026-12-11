@@ -415,6 +415,27 @@ describe('connected flight qualifications', () => {
     expedition('twin_mirrors', tier).flyChannel();
   });
 
+  it('lets the brief nose-up impulse settle without asking for a push back into the swell', () => {
+    const { sim, judge, tick, dossier } = expedition('twin_mirrors', 'stardust');
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    expect(retryApproach(sim, judge)).toBe(true);
+    let release = Infinity, pull = Infinity, lower = Infinity;
+    for (let i = 0; i < 1150 && supportRating(f.chart) === 9; i++) {
+      const s = tick({
+        throttleUp: i >= 15 && i < 100,
+        pitchDown: (i >= 15 && i < release) || (i >= lower && i < lower + 35),
+        pitchUp: i >= pull && i < pull + 80,
+      });
+      const cue = timedAction(instruments(s, p));
+      if (cue === 'RELEASE · RIDE CURRENT') release = Math.min(release, i + 16);
+      if (cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 16);
+      if (cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + 16);
+    }
+    expect(lower).toBe(Infinity);
+    expect(supportRating(dossier.chart)).toBe(12);
+  });
+
   it('earns 9, 12 and 15 g on one stock Sol-Drifter expedition from a fresh chart', () => {
     const { sim, judge, dossier, tick, flyNorth, flyChannel } = expedition('calibration', 'sol_drifter');
     expect(supportRating(dossier.chart)).toBe(7.5);
