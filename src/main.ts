@@ -1,4 +1,5 @@
 import './style.css';
+import { instruments } from './cockpit/flightInstruments';
 import * as THREE from 'three';
 import {
   classifyPlayerManeuver,
@@ -1128,10 +1129,7 @@ class LaminarApp {
   }
 
   private transmitRadioBark(text: string, durationSec = 5.2, withSquelch = true): void {
-    this.hud.showRadioBark(text, durationSec);
-    if (withSquelch && !this.paused) {
-      this.audio.triggerHeadsetRadioSquelch(false);
-    }
+    this.hud.showRadioBark(text, durationSec, withSquelch);
   }
 
   private openHangar(): void {
@@ -1159,9 +1157,6 @@ class LaminarApp {
     this.paused = false;
     if (this.dialog.open) {
       this.dialog.close('resume');
-    }
-    if (this.hud.isRadioRxActive()) {
-      this.audio.triggerHeadsetRadioSquelch(false);
     }
   }
 
@@ -1501,13 +1496,6 @@ class LaminarApp {
     }
 
     const alpha = this.paused ? 1 : Math.min(1, this.accumulator / FIXED_DT);
-    const radioRxActive = this.hud.isRadioRxActive();
-    if (this.prevRadioRxActive && !radioRxActive && !this.paused) {
-      this.audio.triggerHeadsetRadioSquelch(true);
-    }
-    this.prevRadioRxActive = radioRxActive;
-    extRenderer.setRadioRxActive?.(radioRxActive);
-
     // Zero-allocation live tactical world feed to the 3-mode cockpit CRT MFD + live cockpit hover telemetry
     this.syncCrtTacticalContext(frameDt);
     this.updateHoverCallout();
@@ -1521,6 +1509,12 @@ class LaminarApp {
       this.jev.telemetry,
       this.paused ? 0 : frameDt
     );
+    const radioRxActive = this.hud.isRadioRxActive();
+    if (radioRxActive !== this.prevRadioRxActive && !this.paused) {
+      this.audio.triggerHeadsetRadioSquelch(!radioRxActive);
+    }
+    this.prevRadioRxActive = radioRxActive;
+    extRenderer.setRadioRxActive?.(radioRxActive);
   }
 
   private syncCrtTacticalContext(dt: number): void {
@@ -1612,7 +1606,11 @@ class LaminarApp {
     const player = this.sim.getPlayer();
     if (!player) return;
 
-    this.audio.triggerHeadsetRadioSquelch(true);
+    const panel = instruments(this.lastSignals, player);
+    if (!panel.air) {
+      this.hud.showRadioBark(panel.flight?.cue || (panel.wet ? 'CHECK SEABED CLEARANCE' : 'FOLLOW THE TRANSIT ARC'));
+      return;
+    }
 
     // 1. Strongest nearby thermal / volcano updraft column
     let bestThermalDist = Infinity;
@@ -1737,11 +1735,8 @@ class LaminarApp {
     this.playCockpitFoley('cwp_chime');
     const player = this.sim.getPlayer();
     const activeWarnings: string[] = [];
-    if (player?.aero.terrainProximityWarn) activeWarnings.push('TERRAIN');
-    if (player?.aero.isStalled) activeWarnings.push('STALL');
-    if ((player?.aero.icingFactor ?? 0) > 0.08) activeWarnings.push('ICE');
-    const biteG = player?.aero.gLoad ?? 1;
-    if (biteG > 7.2 || biteG < -2.4 || Boolean(player?.aero.glocActive)) activeWarnings.push('OVER-G');
+    const panel = instruments(this.lastSignals, player);
+    if (panel.hazard) activeWarnings.push(panel.hazard);
 
     const msg =
       activeWarnings.length > 0

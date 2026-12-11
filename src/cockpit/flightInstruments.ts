@@ -39,7 +39,7 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   const seat = finite(flight?.pilotG, hull);
   const air = airWarnings(flight);
   const wet = !!flight && flight.medium !== 'air';
-  const agl = signals.playerAgl ?? aero?.agl ?? craft?.flowSample.terrainAgl;
+  const agl = aero?.agl ?? signals.playerAgl ?? craft?.flowSample.terrainAgl;
   const bottom = flight?.bottomClearanceM;
   const clearance = wet ? bottom : air ? agl : null;
   const near = clearanceWarning(flight, !!(signals.playerTerrainWarn || aero?.terrainProximityWarn)

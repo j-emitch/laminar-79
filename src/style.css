@@ -740,7 +740,9 @@ body {
 /* --- Collimated Helmet Visor Hazard Warning Optics & Whisper-Crisp Atmospheric Cues (ZERO pills!) --- */
 .hud-alert-stack {
   position: absolute;
-  top: max(168px, 18.5%);
+  top: max(122px, 16%);
+  width: min(560px, 54vw);
+  text-align: center;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -815,10 +817,10 @@ body {
 }
 
 .hud-phenomenon-cue {
-  font-size: 10px;
+  font-size: clamp(12px, 1vw, 16px);
   font-weight: 700;
   letter-spacing: 0.16em;
-  white-space: nowrap;
+  text-wrap: balance;
   opacity: 0;
   background: transparent !important;
   border: none !important;
@@ -847,10 +849,10 @@ body {
   text-shadow: var(--hmd-shadow-cyan);
 }
 
-/* --- Headset VHF Radio Comms Optical Line (Lower Visor Curve, Strictly Above Cockpit Glareshield, Balanced 2-Line Wrap!) --- */
+/* Shared upper visor band keeps radio off the flight path. */
 .hud-radio {
   position: absolute;
-  top: clamp(52%, calc(50% + 62px), 55.6%);
+  top: max(132px, 18%);
   left: 50%;
   transform: translateX(-50%);
   max-width: min(720px, 72vw);
@@ -870,7 +872,6 @@ body {
   text-align: center;
   text-shadow: var(--hmd-shadow-amber);
   opacity: 0;
-  transition: opacity 0.22s ease;
   pointer-events: none;
 }
 
@@ -1062,7 +1063,7 @@ body {
   transform: translateX(-50%);
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.24s ease, top 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s ease;
+  visibility: hidden;
   z-index: 9;
   --dir-accent: #42ffd2;
   --dir-glow: rgba(66, 255, 210, 0.52);
@@ -1084,6 +1085,7 @@ body {
 }
 
 .hud-directive-banner.visible {
+  visibility: visible;
   opacity: 1;
 }
 
@@ -1092,7 +1094,7 @@ body {
 }
 
 .hud-directive-banner.stage-hero {
-  top: max(154px, 20.6%);
+  top: max(110px, 15.5%);
   width: min(540px, 54vw);
 }
 
@@ -1240,6 +1242,14 @@ body {
 
 .hud-pilot-insight.tone-crimson {
   --ins-accent: #ff5ca8;
+}
+
+.hud-pilot-insight:not(.visible),
+.hud-phenomenon-cue:not(.visible),
+.hud-hazard-vector:not(.visible),
+.hud-radio:not(.visible),
+#hud-support[hidden] {
+  display: none;
 }
 
 .hud-pilot-insight.visible {

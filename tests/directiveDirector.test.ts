@@ -1,3 +1,4 @@
+import { helmetChannel, RadioCaption } from '../src/hud/helmetChannel';
 import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import {
@@ -178,7 +179,9 @@ describe('Item D — Attention-Tiered HUD DirectiveDirector & Contextual Pilot C
     );
     expect(gate2.directive.stage).toBe('hero');
     expect(gate2.directive.category).toBe('FLIGHT DIRECTIVE');
-    expect(gate2.directive.headline).toContain('APEX WHIP');
+    expect(gate2.directive.headline).toContain('BANK RIGHT');
+    expect(gate2.directive.keyHint).toBe('[D] ROLL RIGHT');
+    expect(JSON.stringify(gate2.directive)).not.toMatch(/SALUTE|WHIP|BOOST/i);
 
     // Complete all 5 gates -> SORTIE COMPLETE gold hero banner
     const done = dir.update(
@@ -388,5 +391,34 @@ describe('Item D — Attention-Tiered HUD DirectiveDirector & Contextual Pilot C
     );
     expect(nanGate.directive.dockLabel).not.toContain('NaN');
     expect(nanGate.directive.headline).not.toContain('NaN');
+  });
+});
+
+describe('One helmet channel', () => {
+  it('interrupts live guidance, radio and insights on a hazard and strips the overlay in Pure Flow', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed());
+    const snapshot = dir.update(makeInput(), 0.1);
+    expect(helmetChannel(snapshot, '', '', 'radio', false)).toBe('directive');
+    expect(helmetChannel(snapshot, '', 'Release', 'radio', false)).toBe('guidance');
+    expect(helmetChannel(snapshot, 'STALL', 'Release', 'radio', false)).toBe('hazard');
+    expect(helmetChannel(snapshot, 'STALL', 'Release', 'radio', true)).toBe('off');
+    for (let i = 0; i < 80; i++) dir.update(makeInput({ recentThrottleDetent: true }), 0.1);
+    expect(helmetChannel(snapshot, '', '', 'radio', false)).toBe('radio');
+    expect(helmetChannel(snapshot, '', '', '', false)).toBe('insight');
+  });
+
+  it('pages captions on flight time, pauses, replaces and clears without stale words', () => {
+    const radio = new RadioCaption();
+    radio.tune('A'.repeat(72) + ' second', 6);
+    expect(radio.advance(2.9)).toBe('A'.repeat(72));
+    expect(radio.advance(0)).toBe('A'.repeat(72));
+    expect(radio.advance(0.1)).toBe('second');
+    expect(radio.advance(3)).toBe('');
+    radio.tune('new', 5, false);
+    expect(radio.advance(0)).toBe('new');
+    expect(radio.squelch).toBe(false);
+    radio.clear();
+    expect(radio.advance(0)).toBe('');
   });
 });

@@ -156,10 +156,10 @@ interface CalibrationGateBrief {
 
 const CALIBRATION_GATE_BRIEFS: Record<string, CalibrationGateBrief> = {
   bank: {
-    headline: 'GATE 02 // HIGH-G CARVE & APEX WHIP',
-    body: 'Roll smoothly into a 3G+ turn — release bank & tap [CTRL/RMB] BOOST to snap into an Apex Whip-Carve!',
-    keyHint: '[A/D] BANK • [CTRL/RMB] WHIP BOOST • [A-D-A] SALUTE',
-    dockLabel: 'GATE 2: COORDINATED BANK & WHIP-CARVE',
+    headline: 'GATE 02 // BANK RIGHT',
+    body: 'Roll right to match the chevron. Ease off as the ring lines up.',
+    keyHint: '[D] ROLL RIGHT',
+    dockLabel: 'GATE 02 • [D] MATCH THE BANK',
   },
   soar: {
     headline: 'GATE 03 // DYNAMIC WIND-SHEAR SOARING',
