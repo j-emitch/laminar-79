@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { region } from '../src/campaign/expedition';
+import { region, transfer } from '../src/campaign/expedition';
 import { retryApproach } from '../src/campaign/flightLessons';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
-import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
+import { FIXED_DT, FluidSimEngine, GRAVITY, type CraftSpawnConfig } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
 import { flightOf, type FlightWorld } from '../src/sim/flightMastery';
-import { vec3 } from '../src/sim/math';
+import { bodyAxes, qFromAxisAngle, vDot, vec3, vScale, vSub } from '../src/sim/math';
 import type { RawKeyState } from '../src/sim/types';
 
 function expedition(world: FlightWorld, spawn: Partial<CraftSpawnConfig> = {}) {
@@ -39,6 +39,7 @@ describe('Seat exposure between physics samples', () => {
     const next = tick();
     expect(next.playerGlocActive).toBe(false);
     expect(next.playerCerebralPerfusion).toBeLessThan(before);
+    expect(next.playerCerebralPerfusion).toBeCloseTo(0.02786, 4);
     expect(tick().playerCerebralPerfusion).toBeGreaterThan(next.playerCerebralPerfusion!);
   });
 
@@ -85,6 +86,42 @@ describe('Seat exposure between physics samples', () => {
 });
 
 describe('Overload recovery under reversing controls', () => {
+  it('carries negative exposure and partial reserve through a powered vacuum crossing', () => {
+    // Start depleted at altitude. Fly the entire passage without editing the
+    // state at the boundary. A steady cruise would refill before arrival.
+    const { sim, tick } = expedition('calibration', {
+      autoTrim: false, pos: vec3(0, 2350, 0), vel: vec3(0, -20, -150),
+      quat: qFromAxisAngle(vec3(1), -0.58),
+    });
+    const player = sim.getPlayer()!;
+    const flight = flightOf(player);
+    flight.reserve = 0;
+    let maxError = 0, maxRefill = 0;
+    for (let i = 0; i < 1000 && flight.transit < 1; i++) {
+      const pos = { ...player.pos }, vel = { ...player.vel }, before = flight.reserve;
+      const pitchUp = i % 380 < 190;
+      tick({ pitchUp, pitchDown: !pitchUp, throttleUp: true, boost: i % 4 === 0 });
+      const acceleration = vScale(vSub(player.vel, vel), 1 / FIXED_DT);
+      const proper = vSub(acceleration, sim.gravity.sample(pos).accel);
+      const measured = vDot(proper, bodyAxes(player.quat).up) / GRAVITY;
+      maxError = Math.max(maxError, Math.abs(measured - flight.pilotG));
+      maxRefill = Math.max(maxRefill, flight.reserve - before);
+    }
+    expect(player.flowSample.density).toBe(0);
+    expect(maxError).toBeLessThan(1e-9);
+    expect(maxRefill).toBeCloseTo(FIXED_DT / 4, 9);
+    const { hullG, pilotG, reserve } = flight;
+    const redout = player.aero.redoutFactor!;
+    expect(reserve).toBeGreaterThan(0);
+    expect(reserve).toBeLessThan(0.5);
+    expect(pilotG).toBeLessThan(-2.6);
+    expect(transfer(sim)?.id).toBe('twin_mirrors');
+    const arrival = sim.getPlayer()!;
+    expect(flightOf(arrival)).toMatchObject({ hullG, pilotG, reserve });
+    expect(arrival.aero.redoutFactor).toBe(redout);
+    expect(tick().playerRedout).toBeGreaterThan(redout);
+  });
+
   it.each([30, 45])('requires a real unload before the next %i-tick pull', duration => {
     const { sim, tick } = expedition('calibration');
     const player = sim.getPlayer()!;
