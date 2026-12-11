@@ -131,6 +131,8 @@ export function containRegion(craft: AircraftState, dt: number): Vec3 | undefine
  * A pilot can break away right up to the descent. Arrival re-arms below the clouds. */
 export class Passage {
   private meters = 0;
+  // The disc stays on the entry bearing even if the pilot turns in vacuum.
+  arrivalSign?: -1 | 1;
 
   constructor(public inbound = false) {}
 

@@ -4,12 +4,17 @@ import { REGION_RADIUS } from '../sim/passage';
 import type { TerrainField } from '../sim/terrain';
 import { TERRAIN_CENTER_X, TERRAIN_CENTER_Z, TERRAIN_SPAN } from './environmentBuilders';
 
+export function perimeterIndex(i: number, cols: number): number {
+  const side = cols - 1;
+  const j = i % side;
+  return [j, side + j * cols, cols * cols - 1 - j, (side - j) * cols][Math.floor(i / side)];
+}
+
 /** Extend the existing clustered land/water grids without sacrificing detail in
  * the central basin. The inner row shares every perimeter sample with its parent.
  * Both meshes use the parent's live lighting, waves, shore and wake uniforms. */
-export function outerTerrain(inner: THREE.Mesh, field: TerrainField, water: boolean): THREE.Mesh {
+export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, water: boolean): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
-  const source = inner.geometry;
   const positions = source.getAttribute('position');
   const cols = Math.sqrt(positions.count);
   const side = cols - 1;
@@ -24,8 +29,7 @@ export function outerTerrain(inner: THREE.Mesh, field: TerrainField, water: bool
   }
 
   for (let i = 0; i < stride; i++) {
-    const j = i % side;
-    const edge = [j, side + j * cols, cols * cols - 1 - j, (side - j) * cols][Math.floor(i / side)];
+    const edge = perimeterIndex(i, cols);
     for (const [name, attr] of Object.entries(attrs)) {
       const input = source.getAttribute(name);
       if (input instanceof THREE.BufferAttribute) attr.copyAt(i, input, edge);
@@ -74,6 +78,13 @@ export function outerTerrain(inner: THREE.Mesh, field: TerrainField, water: bool
     geo.computeVertexNormals();
     for (let i = 0; i < count; i++) attrs.aDetail.setY(i, 1 - attrs.normal.getY(i));
   }
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+export function outerTerrain(
+  inner: THREE.Mesh, field: TerrainField, water: boolean, geo = outerGrid(inner.geometry, field, water)
+): THREE.Mesh {
   const mesh = new THREE.Mesh(geo, inner.material);
   mesh.renderOrder = inner.renderOrder;
   return mesh;

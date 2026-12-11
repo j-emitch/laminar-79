@@ -1,5 +1,5 @@
 import { FIXED_DT, type CraftSpawnConfig, type FluidSimEngine } from '../sim/engine';
-import { carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
+import { adjacentWorld, carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
 import { approachPosition } from '../sim/passage';
 import { ENCOUNTERS, type EncounterDefinition } from './encounters';
 
@@ -39,6 +39,7 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
     hudDisabledPureFlow: sim.encounter.hudDisabledPureFlow, spawns: [spawn],
   });
   sim.encounter.honorScore = honor;
+  sim.passage.arrivalSign = from.destination === adjacentWorld(from.world, 1) ? -1 : 1;
   const next = sim.getPlayer()!;
   const local = next.aero;
   Object.assign(next, {
