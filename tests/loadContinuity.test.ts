@@ -4,7 +4,7 @@ import { retryApproach } from '../src/campaign/flightLessons';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine, GRAVITY, type CraftSpawnConfig } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
-import { flightOf, type FlightWorld } from '../src/sim/flightMastery';
+import { flightOf, QUALIFICATIONS, qualifyFlight, type FlightWorld } from '../src/sim/flightMastery';
 import { bodyAxes, qFromAxisAngle, vDot, vec3, vScale, vSub } from '../src/sim/math';
 import type { RawKeyState } from '../src/sim/types';
 
@@ -86,6 +86,76 @@ describe('Seat exposure between physics samples', () => {
 });
 
 describe('Overload recovery under reversing controls', () => {
+  it.each([
+    { held: 20, period: 840, earned: 3, losesControl: false },
+    { held: 120, period: 120, earned: 3, losesControl: true },
+    { held: 108, period: 120, earned: 2, losesControl: true },
+  ])('tracks redout exposure for $held ticks of push per $period ticks', ({ held, period, earned, losesControl }) => {
+    const { sim, tick } = expedition('calibration', { tier: 'stardust' });
+    const player = sim.getPlayer()!;
+    const flight = flightOf(player);
+    for (const line of QUALIFICATIONS.slice(0, earned)) qualifyFlight(flight.chart, line);
+    let peakRedout = 0, lowest = 0, minPerfusion = 1, blackout = false;
+    for (let i = 0; i < 840; i++) {
+      const seat = flight.pilotG;
+      const s = tick({
+        throttleUp: true, boost: true,
+        pitchDown: i >= 420 && (i - 420) % period < held,
+      });
+      peakRedout = Math.max(peakRedout, s.playerRedout!);
+      lowest = Math.min(lowest, flight.pilotG);
+      minPerfusion = Math.min(minPerfusion, s.playerCerebralPerfusion!);
+      if (s.recentGlocEnter) {
+        expect(seat).toBeLessThan(-7.5);
+        expect(player.aero.boostActive).toBe(false);
+        blackout = true;
+        break;
+      }
+    }
+    expect(flight.seatShockG ?? 0).toBe(0);
+    expect(peakRedout).toBeGreaterThan(0.8);
+    expect(lowest).toBeLessThan(-8);
+    expect(minPerfusion).toBe(losesControl ? 0 : 1);
+    expect(blackout).toBe(losesControl);
+  });
+
+  it.each([1, 2, 3])('gives Stardust a flown recovery before impact with %i qualifications', earned => {
+    const { sim, tick } = expedition('calibration', { tier: 'stardust' });
+    const player = sim.getPlayer()!;
+    const flight = flightOf(player);
+    for (const line of QUALIFICATIONS.slice(0, earned)) qualifyFlight(flight.chart, line);
+    let blackout = -1, wake = -1, minClearance = Infinity, waiting = 0;
+    for (let i = 0; i < 1600; i++) {
+      const seat = flight.pilotG;
+      // Release everything at 470. Allow half a second after waking to react,
+      // then roll out of the departure without assist, retry or a trim reset.
+      const s = tick({
+        throttleUp: i < 470, boost: i < 470, pitchUp: i >= 420 && i < 470,
+        rollRight: wake >= 0 && i - wake > 60 && i - wake <= 150,
+      });
+      if (s.recentGlocEnter) {
+        expect(blackout).toBe(-1);
+        blackout = i;
+      }
+      if (s.playerGlocActive && player._physiology!.glocTimerSec === 0) {
+        waiting++;
+        expect(seat).toBeGreaterThan(7.5);
+      }
+      if (s.recentGlocWakeUp) {
+        expect(seat).toBeLessThanOrEqual(7.5);
+        expect(seat).toBeGreaterThanOrEqual(-2.6);
+        wake = i;
+      }
+      minClearance = Math.min(minClearance, player.aero.agl!);
+    }
+    expect(blackout).toBeGreaterThan(420);
+    expect(waiting).toBeGreaterThan(0);
+    expect(wake - blackout).toBeGreaterThanOrEqual(360);
+    expect(wake - blackout).toBeLessThan(480);
+    expect(minClearance).toBeGreaterThan(30);
+    expect(player.aero.glocRecovering).toBe(false);
+  });
+
   it('carries negative exposure and partial reserve through a powered vacuum crossing', () => {
     // Start depleted at altitude. Fly the entire passage without editing the
     // state at the boundary. A steady cruise would refill before arrival.

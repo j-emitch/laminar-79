@@ -7,17 +7,31 @@ import { ULTRA_G_DRAIN_THRESHOLD } from './pilotPhysiology';
 const EXCESS_G_SECONDS = 6;
 const RECHARGE_SECONDS = 4;
 const CONTACT_DECAY_SECONDS = 0.18;
-const MAX_CONTACT_G = 8;
+const CONTACT_YIELD_G = 8;
+const CONTACT_TRAVEL_G = 7;
+const CONTACT_RISE_G = 1;
+
+// The suspension starts yielding at 8 g. While it compresses, each 8 g of
+// filtered input adds 1 g at the seat and stores 7 g for the rebound. Once
+// travel runs out, further load passes through the ordinary damper.
+function compression(load: number, width: number): number {
+  return Math.sign(load) * clamp((Math.abs(load) - CONTACT_YIELD_G) / width, 0, 1);
+}
 
 /** The cradle affects the pilot only. Over-rating load passes straight through. */
 export function stepInertialSupport(flight: FlightState, hullG: number, dt: number, impactG = 0): void {
   // The solver resolves a skip or wall strike in one tick. Spread only that
   // impulse through the seat suspension. Sustained manoeuvre loads pass unchanged.
   const previous = flight.seatShockG ?? 0;
-  if (previous || impactG) {
-    const decay = Math.exp(-dt / CONTACT_DECAY_SECONDS);
-    const shock = previous * decay + impactG * (1 - decay);
-    flight.seatShockG = dt > 0 && Math.abs(shock) > 0.001 ? clamp(shock, -MAX_CONTACT_G, MAX_CONTACT_G) : 0;
+  if (dt > 0 && (previous || impactG)) {
+    // Reconstruct the stored load from the previous seat reading. Integrating
+    // input minus output preserves signed impulse at fixed dt, so sustained
+    // contact converges to the full load even across repeated bounces.
+    const stored = previous + CONTACT_TRAVEL_G * compression(previous, CONTACT_RISE_G);
+    const response = 1 - Math.exp(-dt / CONTACT_DECAY_SECONDS);
+    const load = stored + (impactG - previous) * response;
+    const shock = load - CONTACT_TRAVEL_G * compression(load, CONTACT_RISE_G + CONTACT_TRAVEL_G);
+    flight.seatShockG = Math.abs(shock) > 1e-6 ? shock : 0;
   }
   const seatG = hullG - impactG + (flight.seatShockG ?? 0);
   const rating = supportRating(flight.chart);
