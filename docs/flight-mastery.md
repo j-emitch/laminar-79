@@ -50,6 +50,27 @@ The shared signal object is live per craft. Airframe g stays on aero.gLoad, seat
 - At 1280 by 720 Gate 02 asks for a carve while the radio suggests a salute. Keep one actionable cue. Check 1920 by 1080, overlay off, audio off, and a hazard during coaching.
 - The previous 12 g reporting ceiling, 14 g physiology clamp, water bounce and 1,100 m altitude cap are implementation limits. Prove the new range using flown inputs. Freeze the state before and after a transfer to catch refills or resets.
 
+## Review flights
+
+Each climb gets two independent improvement loops before final integration. Start from the shared rehearsal build. In each loop, fly a target line, miss it deliberately and try a shortcut. Have a fresh reviewer challenge the result. Fix the weakest reproducible case, save a regression test and fly a different sequence. Record the change, both outcomes and the commit in the matching draft review. Use the combined pull request for the single merge to main.
+
+| Climb | A flight for the reviewer | A failure to look for |
+| --- | --- | --- |
+| Physics | Compare hull and seat through a loaded turn, a skip and a transfer. | Retry on the tick after a hard pull. Check for free reserve or erased exposure. |
+| Worlds | Take a route, abort, return and find a survey mark from a different approach. | Try entering on a shallow heading after a long diversion. Check for a sudden stop or a repeat reward. |
+| Controls | Earn an exit to each side, with pitch and roll released in a different order. | Hold roll, spam ignition or try a depleted capacitor. A cue must correspond to a usable action. |
+| Progression | Fly the three lines in order, reload, then inspect the chart. | Retry after the first moon. A previous pass must never count toward the new chain. |
+| Cockpit | Recover with the overlay off and then with audio muted. Reverse pitch for the next run. | Call the radio during a warning. Read the actual control direction and check the hands and instruments. |
+| Depths | Try a neutral skip, deliberate dive and controlled exit in each craft. | Release just before contact and try a shallow inlet. Compare surface, depth and bed readings. |
+
+### Pilot trials
+
+Use a separate browser profile for each fresh save. Keep the original player profile intact. Give pilots the objective, normal hangar and in-game instructions. Keep the test input timings hidden. Alternate starting sides and craft order. Record only anonymous counts, the build revision and short observations.
+
+- Five new pilots try a controlled exit up to three times. Count those who recover without impact or blackout, then those who transfer the skill to a mirrored line.
+- Five experienced pilots try the craft in shuffled order without seeing the selection or labels. Ask them to identify the craft and call the moment to unload before seeing the traces. Repeat with sound muted or the helmet overlay disabled.
+- Record the first unreadable cue, misleading instrument or unexpected impulse for each affected climb. Keep unobserved items open. Record the six scores separately against the standard below. A strong result elsewhere cannot compensate for a climb below 9.5.
+
 ### Independent 9.5 / 10 standard
 
 Score each climb separately. Four points for the flight result, three for pilot perception and repeatability, two for regressions and edge cases, one for integration. Fresh reviewers get the baseline and candidate, an input sequence, a near miss and a shortcut, without the author's rating. Record and fix the weakest reproducible counterexample. Recheck with a different sequence. Require the full suite, strict build, a real browser pass for visual work, and evidence on the integrated route. Keep human outcomes pending until tested. Target four of five first-time pilots completing a controlled recovery in three tries, three transferring it to a mirrored line, and four of five experienced pilots recognizing craft and unload cues blind. Unmeasured results cannot earn points.
