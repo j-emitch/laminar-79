@@ -57,6 +57,38 @@ describe('stock Sol-Drifter, automatic trim, persistent throttle', () => {
     expect(burned).toBe(36);
   });
 
+  it('cannot multiply ordinary thrust by splitting the same centered burn into taps', () => {
+    function fly(period: number) {
+      const sim = calibration();
+      const p = sim.getPlayer()!;
+      let spent = 0;
+      let impulse = 0;
+      let burning = 0;
+      for (let i = 0; i < 550; i++) {
+        // Common run-up, then 120 paid ticks centered on the same instant.
+        const phase = (i - 250) % period;
+        const pulse = i >= 250 && i < 490 && phase >= period / 4 && phase < 3 * period / 4;
+        const before = p.aero.boostCharge!;
+        sim.step({ player: keys({ throttleUp: i < 120, boost: (i >= 120 && i < 210) || pulse }) });
+        spent += Math.max(0, before - p.aero.boostCharge!);
+        impulse += p._propulsion!.boostThrustFraction * FIXED_DT;
+        if (p.aero.boostActive) burning++;
+      }
+      expect(burning).toBe(210);
+      expect(p.aero.momentumChain).toBe(0);
+      return { spent, impulse, speed: vLen(p.vel), charge: p.aero.boostCharge! };
+    }
+    const continuous = fly(240);
+    expect(continuous.impulse).toBeCloseTo(1.68, 4);
+    for (const period of [24, 20, 4]) {
+      const taps = fly(period);
+      expect(taps.spent).toBeCloseTo(continuous.spent, 8);
+      expect(taps.charge).toBeCloseTo(continuous.charge, 8);
+      expect(taps.impulse).toBeCloseTo(continuous.impulse, 4);
+      expect(taps.speed).toBeCloseTo(continuous.speed, 1);
+    }
+  });
+
   it.each([true, false])('distinguishes easing off from a sustained opposite push (push = %s)', push => {
     const sim = calibration();
     const exits: number[] = [];

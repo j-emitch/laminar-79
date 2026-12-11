@@ -345,8 +345,10 @@ export function stepPropulsionAndBoost(
 
   // 5. Smoothly ramp afterburner level & compute physical thrust additions
   const targetBoostLevel = state.boostActive ? 1 : 0;
-  const tau = state.boostActive ? 0.055 : 0.095;
-  const alpha = dt > 0 ? 1 - Math.exp(-dt / tau) : 1;
+  // Match pilot-controlled rise and fall so taps cannot multiply paid thrust.
+  // Preserve the slower forced spool-down on depletion, when relight is locked.
+  const tau = state.boostOverheated ? 0.095 : 0.055;
+  const alpha = 1 - Math.exp(-dt / tau);
   state.boostLevel = clamp(state.boostLevel + (targetBoostLevel - state.boostLevel) * alpha, 0, 1);
   if (!state.boostActive && state.boostLevel < 1e-4) {
     state.boostLevel = 0;
