@@ -136,9 +136,13 @@ export function buildDepthScenery(
   const optics = depthOptics(terrain, sun);
   const rng = new SeededRNG(terrain.config.seed);
   const ceiling = new THREE.Mesh(new THREE.SphereGeometry(165, 32, 20), optics.ceiling);
+  // Write depth at the waterline too. Otherwise airborne spray inside the
+  // distant sphere draws over Snell's window and hides the submerged vent.
+  const underside = new THREE.Mesh(new THREE.PlaneGeometry(330, 330), optics.ceiling);
+  underside.rotation.x = -Math.PI / 2;
   const forest = buildFronds(terrain, optics, rng);
   const particles = buildSuspension(optics, rng);
-  root.add(new THREE.Mesh(bed.geometry, optics.floor), ceiling, forest, particles);
+  root.add(new THREE.Mesh(bed.geometry, optics.floor), ceiling, underside, forest, particles);
   const pelagia = terrain.config.biome === 'saturnia_spires';
   if (pelagia) buildPassage(root, optics);
   const clearGlints = pelagia ? markSurfaceCurrent(water) : undefined;
@@ -154,6 +158,7 @@ export function buildDepthScenery(
       }
       if (!active) return;
       ceiling.position.copy(pos);
+      underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
       const v = waterCurrent(terrain.config.biome, pos, time);
       optics.uniforms.drift.value.addScaledVector(drift.copy(v), Math.min(.1, Math.max(0, time - lastTime)));
       optics.uniforms.t.value = lastTime = time;

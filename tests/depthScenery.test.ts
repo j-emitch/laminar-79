@@ -84,3 +84,23 @@ it.each([
   }
   depth.dispose();
 });
+
+it('occludes the airborne survey plume at the physical waterline while leaving the submerged vent visible', () => {
+  const terrain = new TerrainField(region('twin_mirrors').terrainConfig);
+  const depth = buildDepthScenery(terrain, new THREE.Mesh(), new THREE.Mesh(), new THREE.Vector3(0, 1, 0));
+  const surface = terrain.waterHeightAt(0, 100);
+  const underside = depth.root.children.find(obj => obj instanceof THREE.Mesh && obj.geometry instanceof THREE.PlaneGeometry);
+  if (!(underside instanceof THREE.Mesh)) throw Error('missing waterline');
+  for (const z of [220, 165]) {
+    const eye = new THREE.Vector3(0, surface - 18, z);
+    depth.update(eye, 2, 18);
+    depth.root.updateMatrixWorld();
+    const aim = (y: number) => {
+      const ray = new THREE.Vector3(0, surface + y, 100).sub(eye);
+      return new THREE.Raycaster(eye, ray.clone().normalize(), 0, ray.length()).intersectObject(underside);
+    };
+    expect(aim(5)[0].point.y).toBeCloseTo(surface);
+    expect(aim(-3)).toHaveLength(0);
+  }
+  depth.dispose();
+});
