@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { region, transfer } from '../src/campaign/expedition';
+import { retryApproach } from '../src/campaign/flightLessons';
+import { FlightJudge } from '../src/sim/flightJudge';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine, FIXED_DT } from '../src/sim/engine';
 import { adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightWorld } from '../src/sim/flightMastery';
@@ -179,7 +181,7 @@ describe('Expedition passage', () => {
 });
 
 describe('Expedition discoveries', () => {
-  it.each(FLIGHT_WORLDS)('checks physical conditions at the %s line, once only', world => {
+  it.each(FLIGHT_WORLDS.filter(w => w !== 'twin_mirrors'))('checks physical conditions at the %s line, once only', world => {
     const sim = launch(world);
     const survey = sim.survey!;
     if (world === 'roche_slingshot') {
@@ -202,25 +204,34 @@ describe('Expedition discoveries', () => {
         const south = world === 'free_flight';
         p.vel = vec3(0, 0, south ? 70 : -70);
         p.quat = qFromAxisAngle(vec3(0, 1), south ? Math.PI : 0);
-        if (world === 'twin_mirrors') {
-          // Water contact is supplied by the depths branch.
-          p.prevPos.z++;
-          f.medium = 'air';
-          expect(survey.step(sim, p, false)).toBe(false);
-          f.medium = 'submerged';
-          f.depthM = sim.terrain.waterHeightAt(x, z) - y;
-          hits.push(survey.step(sim, p, false));
-        } else {
-          const count = f.chart.discoveries.length;
-          sim.step({ p: keys });
-          hits.push(f.chart.discoveries.length > count);
-        }
+        const count = f.chart.discoveries.length;
+        sim.step({ p: keys });
+        hits.push(f.chart.discoveries.length > count);
       }
       expect(f.chart.discoveries).toEqual([world]);
     }
     expect(hits.filter(Boolean)).toHaveLength(1);
     expect(f.chart.qualifications).toEqual([]);
     expect(sim.encounter.phase).toBe('active');
+  });
+
+  it('requires a real dive and charts the vent only once across two approaches', () => {
+    const sim = launch('twin_mirrors');
+    const p = sim.getPlayer()!;
+    const flight = flightOf(p);
+    const judge = new FlightJudge();
+    flight.chart.qualifications.push('ridge');
+    const writes: number[] = [];
+    for (const dive of [false, true, true]) {
+      expect(retryApproach(sim, judge)).toBe(true);
+      const before = flight.chart.discoveries.length;
+      for (let i = 0; i < 620; i++) {
+        sim.step({ p: { ...keys, pitchDown: dive && i >= 18 && i < 71, throttleUp: i >= 18 && i < 103 } });
+      }
+      writes.push(flight.chart.discoveries.length - before);
+    }
+    expect(writes).toEqual([0, 1, 0]);
+    expect(flight.chart.discoveries).toEqual(['twin_mirrors']);
   });
 
   it('keeps moving dust on the active updraft without mutating the campaign', () => {
