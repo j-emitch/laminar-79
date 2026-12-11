@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { DiscoSynthAudio } from '../src/audio/discoSynth';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
+import { flightOf } from '../src/sim/flightMastery';
+import { stepInertialSupport } from '../src/sim/inertialSupport';
 import { qFromAxisAngle, vec3 } from '../src/sim/math';
 import {
   createPilotPhysiologyState,
@@ -150,6 +152,8 @@ describe('Item B — Two-Stage Visceral High-G Physiology & Ultra-High-G G-LOC B
     player.controls.governorActive = true;
     player._physiology!.cerebralPerfusion = 0.0005;
     player.aero.gLoad = 9.5;
+    // The pilot now receives the previous seat sample, independently of the hull dial.
+    stepInertialSupport(flightOf(player), player.aero.gLoad, 0);
 
     let enteredSig = false;
     let wokeSig = false;
