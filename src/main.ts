@@ -23,7 +23,6 @@ import {
 } from './cockpit/crtDisplay';
 import { FlightHud } from './render/hud';
 import { WorldRenderer } from './render/worldRenderer';
-import { nextFlightLawMode } from './sim/avionics';
 import {
   formatLightingPresetLabel,
   nextLightingPreset,
@@ -1231,13 +1230,6 @@ class LaminarApp {
     const raw = this.flightKeys.sample(untilMs, this.invertPitch);
     if (raw.throttleUp || raw.throttleDown || raw.throttleCut) this.cruiseThrottleActive = false;
     if (raw.signature) this.flapLatchActive = false;
-    if (raw.throttleCut) this.playCockpitFoley('latch');
-    if (raw.cycleFlightLaw) this.triggerCycleFlightLaw();
-    if (raw.toggleAntiIce) this.triggerAntiIceToggle();
-    if (raw.trimReset) {
-      this.audio.triggerAutoTrimLock();
-      this.transmitRadioBark('PITCH TRIM WHEEL // AUTO-TRIMMED FOR CURRENT AIRSPEED', 2.4, false);
-    }
     raw.signature ||= this.flapLatchActive;
     raw.toggleAntiIce ||= this.pendingAntiIceToggle;
     raw.cycleFlightLaw ||= this.pendingCycleFlightLaw;
@@ -1397,6 +1389,7 @@ class LaminarApp {
           mistOnGlass: Math.max(stepSig.mistOnGlass ?? 0, latchedMistOnGlass),
           seaSprayOnGlass: Math.max(stepSig.seaSprayOnGlass ?? 0, latchedSeaSprayOnGlass),
         };
+        if (player && !stepSig.playerGlocActive) this.confirmControls(inputs[player.id], player);
         this.accumulator = Math.max(0, this.accumulator - FIXED_DT);
         steps++;
       }
@@ -1864,12 +1857,6 @@ class LaminarApp {
         break;
       case 'trim':
         this.pendingTrimReset = true;
-        this.audio.triggerAutoTrimLock();
-        this.transmitRadioBark(
-          'PITCH TRIM WHEEL // AUTO-TRIMMED FOR CURRENT AIRSPEED (SCROLL WHEEL TO FINE-TRIM)',
-          2.8,
-          false
-        );
         break;
       case 'throttle': {
         const curLever = player?.controls.throttleLever ?? player?.controls.throttle ?? 0;
@@ -1977,35 +1964,35 @@ class LaminarApp {
         break;
       }
       case 'anti_ice':
-        this.triggerAntiIceToggle();
+        this.pendingAntiIceToggle = true;
         break;
       case 'flight_law':
-        this.triggerCycleFlightLaw();
+        this.pendingCycleFlightLaw = true;
         break;
     }
     this.updateHoverCallout();
   }
 
-  private triggerAntiIceToggle(): void {
-    this.pendingAntiIceToggle = true;
-    this.playCockpitFoley('latch');
-    const p = this.sim.getPlayer();
-    const nextOn = !(p?.controls.antiIceEnabled ?? false);
-    this.transmitRadioBark(
-      nextOn
-        ? 'BLEED-AIR ANTI-ICE & PITOT HEAT // ENGAGED (-8% THRUST BLEED • MELTING ICE & FROST)'
-        : 'BLEED-AIR ANTI-ICE // OFF (100% FULL THRUST RESTORED)',
-      3.4,
-      false
-    );
-  }
-
-  private triggerCycleFlightLaw(): void {
-    this.pendingCycleFlightLaw = true;
+  // Confirm only commands the pilot could execute on this step, using the resulting switch positions.
+  private confirmControls(raw: RawKeyState, player: AircraftState): void {
+    if (raw.throttleCut) this.playCockpitFoley('latch');
+    if (raw.trimReset) {
+      this.audio.triggerAutoTrimLock();
+      this.transmitRadioBark('PITCH TRIM WHEEL // AUTO-TRIMMED FOR CURRENT AIRSPEED', 2.4, false);
+    }
+    if (raw.toggleAntiIce) {
+      this.playCockpitFoley('latch');
+      this.transmitRadioBark(
+        player.controls.antiIceEnabled
+          ? 'BLEED-AIR ANTI-ICE & PITOT HEAT // ENGAGED (-8% THRUST BLEED • MELTING ICE & FROST)'
+          : 'BLEED-AIR ANTI-ICE // OFF (100% FULL THRUST RESTORED)',
+        3.4,
+        false
+      );
+    }
+    if (!raw.cycleFlightLaw) return;
     this.playCockpitFoley('crt');
-    const p = this.sim.getPlayer();
-    const curMode = p?.controls.flightLaw ?? (p?.controls.governorActive ? 'SAS' : 'DIRECT');
-    const nextMode = nextFlightLawMode(curMode);
+    const nextMode = player.controls.flightLaw;
     const desc =
       nextMode === 'TRIM_HOLD'
         ? 'FLIGHT LAW // TRIM-HOLD (HANDS-OFF ATTITUDE & BANK HOLD + RATE DAMPING)'
