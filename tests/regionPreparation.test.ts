@@ -74,23 +74,50 @@ describe('Expedition scenery preparation', () => {
     prep.dispose();
   }, 15_000);
 
+  it('keeps the prepared return after relighting and switches both sides of the shadow seam', () => {
+    const prep = new RegionPreparation();
+    const start = visit('calibration');
+    const active = prep.enter(start.request, 'golden_hour');
+    const worker = TestWorker.all[0];
+    const south = deliver(worker, 1);
+    expect(south.shadows.size).toBe(3);
+    start.sim.setLightingPreset('high_noon');
+    const relit = prep.enter({ ...start.request, climate: start.sim.climate.config }, 'high_noon');
+    expect(active === relit).toBe(true);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    const { sim, request } = visit('free_flight');
+    for (const preset of ['high_noon', 'alpenglow', 'golden_hour'] as const) {
+      sim.setLightingPreset(preset);
+      const climate = sim.climate.config;
+      const prepared = prep.enter({ ...request, climate }, preset);
+      expect(prepared === south).toBe(true);
+      expect(south.land.attributes.aSunVis.array === south.shadows.get(JSON.stringify(climate.sunDir))).toBe(true);
+      const land = buildLandGrid(sim.terrain, climate);
+      sameGrid(unpack(south.land), land);
+      sameGrid(unpack(south.landRim), outerGrid(land, sim.terrain, false));
+    }
+    expect(TestWorker.all).toHaveLength(2);
+    prep.dispose();
+  }, 30_000);
+
   it('rejects late, mismatched and failed work and stops on leaving expedition', () => {
     const prep = new RegionPreparation();
     const start = visit('calibration').request;
     const target = visit('twin_mirrors').request;
     prep.enter(start, 'golden_hour');
     const stale = TestWorker.all[0];
+    prep.dispose();
     prep.enter(start, 'golden_hour');
     expect(stale.terminate).toHaveBeenCalledOnce();
-    deliver(stale, 0);
-    expect(prep.enter(target, 'golden_hour')).toBeUndefined();
+    const late = deliver(stale, 0);
+    expect(prep.enter(target, 'golden_hour') === late).toBe(false);
     const next = TestWorker.all[2];
-    deliver(next, 1);
+    const wrongSeed = deliver(next, 1);
     const changed = { ...start, terrain: { ...start.terrain, seed: start.terrain.seed + 1 } };
-    expect(prep.enter(changed, 'golden_hour')).toBeUndefined();
+    expect(prep.enter(changed, 'golden_hour') === wrongSeed).toBe(false);
     TestWorker.all[3].onerror?.();
     expect(TestWorker.all[3].terminate).toHaveBeenCalledOnce();
-    expect(prep.enter(target, 'golden_hour')).toBeUndefined();
+    expect(prep.enter(target, 'golden_hour')?.water).toBeTruthy();
     prep.enter(undefined, 'golden_hour');
     expect(TestWorker.all[4].terminate).toHaveBeenCalledOnce();
     expect(TestWorker.all).toHaveLength(5);

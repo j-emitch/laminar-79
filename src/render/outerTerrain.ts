@@ -4,6 +4,12 @@ import { REGION_RADIUS } from '../sim/passage';
 import type { TerrainField } from '../sim/terrain';
 import { TERRAIN_CENTER_X, TERRAIN_CENTER_Z, TERRAIN_SPAN } from './environmentBuilders';
 
+export function perimeterIndex(i: number, cols: number): number {
+  const side = cols - 1;
+  const j = i % side;
+  return [j, side + j * cols, cols * cols - 1 - j, (side - j) * cols][Math.floor(i / side)];
+}
+
 /** Extend the existing clustered land/water grids without sacrificing detail in
  * the central basin. The inner row shares every perimeter sample with its parent.
  * Both meshes use the parent's live lighting, waves, shore and wake uniforms. */
@@ -23,8 +29,7 @@ export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, wat
   }
 
   for (let i = 0; i < stride; i++) {
-    const j = i % side;
-    const edge = [j, side + j * cols, cols * cols - 1 - j, (side - j) * cols][Math.floor(i / side)];
+    const edge = perimeterIndex(i, cols);
     for (const [name, attr] of Object.entries(attrs)) {
       const input = source.getAttribute(name);
       if (input instanceof THREE.BufferAttribute) attr.copyAt(i, input, edge);

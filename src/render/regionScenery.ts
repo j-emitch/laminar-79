@@ -2,20 +2,21 @@ import { BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three';
 import { RegionTerrain } from '../sim/regionTerrain';
 import type { FlightWorld } from '../sim/flightMastery';
 import type { ClimateConfig, TerrainConfig } from '../sim/types';
-import { buildLandGrid, buildWaterGrid, placeBiomeProps } from './environmentBuilders';
-import { outerGrid } from './outerTerrain';
+import { buildLandGrid, buildWaterGrid, landSunVisibility, placeBiomeProps } from './environmentBuilders';
+import { outerGrid, perimeterIndex } from './outerTerrain';
 
 export interface RegionRequest {
   world: FlightWorld;
   terrain: TerrainConfig;
   climate: ClimateConfig;
+  alternateSuns?: ClimateConfig['sunDir'][];
 }
 
 // Only values used by the sampler belong in this key. Waterfalls and landmarks
 // are derived from the terrain, and the live shader palettes are bound on arrival.
 export function sceneryKey({ terrain, climate, world }: RegionRequest): string {
-  const { waterLevel, hasOcean, hasRiver, sunDir } = climate;
-  return JSON.stringify([world, terrain, waterLevel, hasOcean, hasRiver, sunDir]);
+  const { waterLevel, hasOcean, hasRiver } = climate;
+  return JSON.stringify([world, terrain, waterLevel, hasOcean, hasRiver]);
 }
 
 interface Grid {
@@ -29,6 +30,7 @@ export interface RegionScenery {
   key: string;
   land: Grid;
   landRim: Grid;
+  shadows: Map<string, Float32Array>;
   water: Grid | null;
   waterRim: Grid | null;
   props: ReturnType<typeof placeBiomeProps>;
@@ -64,12 +66,42 @@ export function sampleRegion(request: RegionRequest, buffers: Transferable[]): R
   field.extended = true;
   const land = buildLandGrid(field, request.climate);
   const water = buildWaterGrid(field, request.climate);
+  const grid = pack(land, buffers);
+  const shadows = new Map([[JSON.stringify(request.climate.sunDir), grid.attributes.aSunVis.array]]);
+  for (const sun of request.alternateSuns ?? []) {
+    const mask = landSunVisibility(field, sun, grid.attributes.position.array);
+    shadows.set(JSON.stringify(sun), mask);
+    buffers.push(mask.buffer);
+  }
   return {
     key: sceneryKey(request),
-    land: pack(land, buffers),
+    shadows,
+    land: grid,
     landRim: pack(outerGrid(land, field, false), buffers),
     water: water && pack(water, buffers),
     waterRim: water && pack(outerGrid(water, field, true), buffers),
     props: placeBiomeProps(field, request.climate, []),
   };
+}
+
+// A relight reuses all sampled arrays except the shadow mask. Copy the matching
+// perimeter into the rim too, so no lighting seam forms at the central grid.
+export function relight(scene: RegionScenery, request: RegionRequest): RegionScenery {
+  const { sunDir } = request.climate;
+  const key = JSON.stringify(sunDir);
+  let mask = scene.shadows.get(key);
+  if (!mask) {
+    // A cold launch samples only its initial sun to keep startup work unchanged.
+    const field = new RegionTerrain(request.terrain);
+    field.extended = true;
+    mask = landSunVisibility(field, sunDir, scene.land.attributes.position.array);
+    if (scene.shadows.size < 3) scene.shadows.set(key, mask);
+  }
+  if (scene.land.attributes.aSunVis.array !== mask) {
+    scene.land.attributes.aSunVis.array = mask;
+    const edge = scene.landRim.attributes.aSunVis.array;
+    const cols = Math.sqrt(mask.length);
+    for (let i = 0; i < 4 * (cols - 1); i++) edge[i] = mask[perimeterIndex(i, cols)];
+  }
+  return scene;
 }

@@ -2008,6 +2008,11 @@ export class WorldRenderer {
    * - Whisper-translucent 70s disco shear layers, sunlit dust-devil / convective thermals, gates & UFOs!
    */
   public syncEncounterWorld(sim: FluidSimEngine): void {
+    // The next fixed step replaces this opaque departure sky. A lighting
+    // change here belongs to the arrival, never rebuild the outgoing scene.
+    const departure = sim.getPlayer();
+    if (sim.survey && departure?.flight?.transit === 1 && departure.flight.destination &&
+        !departure.decohered && sim.encounter.phase === 'active') return;
     const simExt = sim as SimWithPlanetaryFields;
 
     // Cleanly remove & dispose previous per-encounter GPU resources

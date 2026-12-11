@@ -756,6 +756,74 @@ export function createClimateEnvironmentMap(
 // 2. Photo-Realistic Multi-Biome Procedural PBR Terrain (ZERO Neon Grid!)
 // ============================================================================
 
+/** Reuse sampled heights for each solar elevation. Only this one scalar
+ * per vertex changes when the pilot switches the time of day. */
+export function landSunVisibility(
+  terrain: TerrainField, sunDir: ClimateConfig['sunDir'], positions: Float32Array, heights?: Float32Array
+): Float32Array {
+  const segs = TERRAIN_SEGMENTS;
+  const cols = segs + 1;
+  const halfSpan = TERRAIN_SPAN * 0.5;
+  const sunVis = new Float32Array(cols * cols);
+  if (!heights) {
+    heights = new Float32Array(cols * cols);
+    for (let i = 0; i < heights.length; i++) heights[i] = positions[i * 3 + 1];
+  }
+
+  // Sun-horizon ray-march direction (6 steps along sunDir)
+  const sunLen = Math.hypot(sunDir.x, sunDir.y, sunDir.z) || 1;
+  const sdx = sunDir.x / sunLen;
+  const sdy = Math.max(0.08, sunDir.y / sunLen);
+  const sdz = sunDir.z / sunLen;
+  const sHoriz = Math.hypot(sdx, sdz) || 1;
+  const shx = sdx / sHoriz;
+  const shz = sdz / sHoriz;
+  const sunSlope = sdy / sHoriz;
+  const raySteps = [22, 54, 102, 174, 278, 425];
+
+  // Fast bilinear height lookup into the precomputed 257×257 radial-clustered grid (for O(1) sun-horizon ray-march)
+  const invHalfSpan = 1 / halfSpan;
+  const sampleGridHeight = (qx: number, qz: number): number => {
+    const sx = (qx - TERRAIN_CENTER_X) * invHalfSpan;
+    const sz = (qz - TERRAIN_CENTER_Z) * invHalfSpan;
+    if (sx < -1 || sx > 1 || sz < -1 || sz > 1) {
+      return terrain.heightAt(qx, qz);
+    }
+    const fx = (inverseRadialCluster(sx) * 0.5 + 0.5) * segs;
+    const fz = (inverseRadialCluster(sz) * 0.5 + 0.5) * segs;
+    const x0 = Math.min(segs - 1, Math.max(0, Math.floor(fx)));
+    const z0 = Math.min(segs - 1, Math.max(0, Math.floor(fz)));
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const r0 = z0 * cols + x0;
+    const r1 = r0 + cols;
+    const h0 = heights[r0] + (heights[r0 + 1] - heights[r0]) * tx;
+    const h1 = heights[r1] + (heights[r1 + 1] - heights[r1]) * tx;
+    return h0 + (h1 - h0) * tz;
+  };
+
+  for (let idx = 0; idx < heights.length; idx++) {
+    const wx = positions[idx * 3];
+    const wz = positions[idx * 3 + 2];
+    const h = heights[idx];
+    // Bake per-vertex directional sun-horizon self-shadow (6 ray-march steps along climate.sunDir)
+    let maxOcc = 0;
+    for (let s = 0; s < 6; s++) {
+      const d = raySteps[s];
+      const occH = sampleGridHeight(wx + shx * d, wz + shz * d);
+      const rayY = h + sunSlope * d;
+      const excess = occH - rayY;
+      if (excess > 0) {
+        const penumbra = clamp(excess / (5.5 + d * 0.082), 0, 1);
+        if (penumbra > maxOcc) maxOcc = penumbra;
+        if (maxOcc >= 0.99) break;
+      }
+    }
+    sunVis[idx] = clamp(1.0 - maxOcc * 0.85, 0.15, 1.0);
+  }
+  return sunVis;
+}
+
 export function buildLandGrid(
   terrain: TerrainField,
   climate: ClimateConfig
@@ -773,7 +841,6 @@ export function buildLandGrid(
   const rivers = new Float32Array(vertCount);
   const saltPlayas = new Float32Array(vertCount);
   const details = new Float32Array(vertCount * 4); // x: elevNorm, y: steepness, z: valleyAO, w: signedWaterDepth
-  const sunVis = new Float32Array(vertCount); // Precomputed directional sun-horizon self-shadow [0.15..1.0]
 
   const invMaxRelief = 1 / Math.max(1, cfg.maxRelief);
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
@@ -787,17 +854,6 @@ export function buildLandGrid(
     axisX[g] = TERRAIN_CENTER_X + clustered;
     axisZ[g] = TERRAIN_CENTER_Z + clustered;
   }
-
-  // Sun-horizon ray-march direction (6 steps along climate.sunDir)
-  const sunLen = Math.hypot(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z) || 1;
-  const sdx = climate.sunDir.x / sunLen;
-  const sdy = Math.max(0.08, climate.sunDir.y / sunLen);
-  const sdz = climate.sunDir.z / sunLen;
-  const sHoriz = Math.hypot(sdx, sdz) || 1;
-  const shx = sdx / sHoriz;
-  const shz = sdz / sHoriz;
-  const sunSlope = sdy / sHoriz;
-  const raySteps = [22, 54, 102, 174, 278, 425];
 
   // Pass 1: Sample heights, biome weights & river masks across the 256×256 radial-clustered grid
   for (let gz = 0; gz < cols; gz++) {
@@ -828,30 +884,8 @@ export function buildLandGrid(
     }
   }
 
-  // Fast bilinear height lookup into the precomputed 257×257 radial-clustered grid (for O(1) sun-horizon ray-march)
-  const invHalfSpan = 1 / halfSpan;
-  const sampleGridHeight = (qx: number, qz: number): number => {
-    const sx = (qx - TERRAIN_CENTER_X) * invHalfSpan;
-    const sz = (qz - TERRAIN_CENTER_Z) * invHalfSpan;
-    if (sx < -1 || sx > 1 || sz < -1 || sz > 1) {
-      return terrain.heightAt(qx, qz);
-    }
-    const fx = (inverseRadialCluster(sx) * 0.5 + 0.5) * segs;
-    const fz = (inverseRadialCluster(sz) * 0.5 + 0.5) * segs;
-    const x0 = Math.min(segs - 1, Math.max(0, Math.floor(fx)));
-    const z0 = Math.min(segs - 1, Math.max(0, Math.floor(fz)));
-    const tx = fx - x0;
-    const tz = fz - z0;
-    const r0 = z0 * cols + x0;
-    const r1 = r0 + cols;
-    const h0 = heights[r0] + (heights[r0 + 1] - heights[r0]) * tx;
-    const h1 = heights[r1] + (heights[r1 + 1] - heights[r1]) * tx;
-    return h0 + (h1 - h0) * tz;
-  };
-
-  // Pass 2: Compute exact grid normals, multi-scale valley/cavity AO & 6-step directional sun-horizon self-shadows!
+  // Pass 2: Compute exact grid normals and multi-scale valley/cavity AO.
   for (let gz = 0; gz < cols; gz++) {
-    const wz = axisZ[gz];
     const gzM1 = Math.max(0, gz - 1);
     const gzP1 = Math.min(segs, gz + 1);
     const dzSpan = Math.max(0.5, axisZ[gzP1] - axisZ[gzM1]);
@@ -864,7 +898,6 @@ export function buildLandGrid(
     const rowOffset = gz * cols;
 
     for (let gx = 0; gx < cols; gx++) {
-      const wx = axisX[gx];
       const gxM1 = Math.max(0, gx - 1);
       const gxP1 = Math.min(segs, gx + 1);
       const dxSpan = Math.max(0.5, axisX[gxP1] - axisX[gxM1]);
@@ -919,24 +952,10 @@ export function buildLandGrid(
       details[i4 + 1] = steepness;
       details[i4 + 2] = valleyAO;
       details[i4 + 3] = signedWaterDepth;
-
-      // Bake per-vertex directional sun-horizon self-shadow (6 ray-march steps along climate.sunDir)
-      let maxOcc = 0;
-      for (let s = 0; s < 6; s++) {
-        const d = raySteps[s];
-        const occH = sampleGridHeight(wx + shx * d, wz + shz * d);
-        const rayY = h + sunSlope * d;
-        const excess = occH - rayY;
-        if (excess > 0) {
-          const penumbra = clamp(excess / (5.5 + d * 0.082), 0, 1);
-          if (penumbra > maxOcc) maxOcc = penumbra;
-          if (maxOcc >= 0.99) break;
-        }
-      }
-      sunVis[idx] = clamp(1.0 - maxOcc * 0.85, 0.15, 1.0);
     }
   }
 
+  const sunVis = landSunVisibility(terrain, climate.sunDir, positions, heights);
   const indices = new Uint32Array(segs * segs * 6);
   let ptr = 0;
   for (let gz = 0; gz < segs; gz++) {
