@@ -33,6 +33,9 @@ import {
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
+import { forceWork, kinetic } from './flightEnergy';
+import { flightOf } from './flightMastery';
+import { stepInertialSupport } from './inertialSupport';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
 import {
@@ -456,7 +459,7 @@ export class FluidSimEngine {
         separationX: 1,
         stallMargin: 1,
         buffet: 0,
-        gLoad: gSample.localG,
+        gLoad: 0, // No force sample yet on untrimmed spawns
         specificEnergy,
         energyRate: 0,
         laminarFlowScore: 0.7,
@@ -789,7 +792,8 @@ export class FluidSimEngine {
     const gSurface = Math.max(1.0, this.gravity.system.surfaceGravity);
     const specificEnergy = craft.pos.y + (airspeed * airspeed) / (2 * gSurface);
     const trimAxes = bodyAxes(craft.quat);
-    const feltGLoad = clamp(vDot(finalWrench.forceWorld, trimAxes.up) / (craft.mass * GRAVITY), -6, 12);
+    const hullG = vDot(finalWrench.forceWorld, trimAxes.up) / (craft.mass * GRAVITY);
+    stepInertialSupport(flightOf(craft), hullG, 0);
     craft._prevSpecificEnergy = specificEnergy;
     craft.flowSample = centerFlow;
     craft.aero.airspeed = airspeed;
@@ -800,7 +804,7 @@ export class FluidSimEngine {
     craft.aero.cd = finalWrench.effectiveCd;
     craft.aero.specificEnergy = specificEnergy;
     craft.aero.energyRate = 0;
-    craft.aero.gLoad = feltGLoad;
+    craft.aero.gLoad = hullG;
     craft.aero.agl = tSample.agl;
     craft.aero.groundEffectFactor = tSample.groundEffectFactor;
     craft.aero.ridgeLift = centerFlow.ridgeLift ?? 0;
@@ -1098,7 +1102,8 @@ export class FluidSimEngine {
 
       const physIn = this._physiologyInput;
       physIn.dt = dt;
-      physIn.gLoad = craft.aero.gLoad;
+      // Controls consume the previous completed step, including its seat exposure.
+      physIn.gLoad = craft.flight?.pilotG ?? craft.aero.gLoad;
       physIn.bankRad = pBankRad;
       physIn.aglM = craft.aero.agl ?? centerFlow.terrainAgl ?? craft.pos.y;
       physIn.decohered = craft.decohered;
@@ -1232,6 +1237,7 @@ export class FluidSimEngine {
         }
       }
 
+      const nonGravityForce = totalForceWorld;
       totalForceWorld = vAddScaled(totalForceWorld, gSample.accel, craft.mass);
 
       let torqueBody = vClone(wrench.torqueBody);
@@ -1245,8 +1251,10 @@ export class FluidSimEngine {
       }
 
       // Semi-implicit Euler 6DOF integration
+      const velocityBefore = craft.vel;
       const accWorld = vScale(totalForceWorld, 1 / craft.mass);
       craft.vel = vAddScaled(craft.vel, accWorld, dt);
+      const energyBudget = forceWork(craft, wrench, velocityBefore, nonGravityForce, gSample.accel, dt);
 
       // Orbital Periapsis Mechanics: True Oberth Kinetic Power Bonus + Moving-Body Gravity Assist + Binary Chain
       let slingshotPulse = Math.max(0, (craft.aero.slingshotPulse ?? 0) - dt * 1.25);
@@ -1298,8 +1306,10 @@ export class FluidSimEngine {
           const bodyVelHat = vScale(bodyVel, 1 / bodySpeed);
           const vWorldHat = speedWorld > 1 ? vScale(craft.vel, 1 / speedWorld) : bodyVelHat;
           // Combine orbital momentum transfer (along body.vel) and hyperbolic kinetic energy transfer (along v_craft)
+          const beforeAssist = kinetic(craft.vel);
           craft.vel = vAddScaled(craft.vel, bodyVelHat, boundedAssist * 0.55 * dt);
           craft.vel = vAddScaled(craft.vel, vWorldHat, boundedAssist * 0.45 * dt);
+          energyBudget.moonAssist = kinetic(craft.vel) - beforeAssist;
         }
 
         // 2. True Oberth Periapsis Kinetic Power Bonus:
@@ -1346,7 +1356,9 @@ export class FluidSimEngine {
             );
             const effectiveOberthAccel = oberthAccel * speedHeadroom;
             if (effectiveOberthAccel > 0.05) {
+              const beforeBurn = kinetic(craft.vel);
               craft.vel = vAddScaled(craft.vel, vHat, effectiveOberthAccel * dt);
+              energyBudget.oberthAssist = kinetic(craft.vel) - beforeBurn;
               oberthMultiplierNow = candOberthMult;
               oberthActive = true;
             }
@@ -1403,6 +1415,7 @@ export class FluidSimEngine {
 
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
 
+      const beforeConstraints = kinetic(craft.vel);
       // Orbiting Planetoid Atmospheric Surface Clearance
       let postGSample = this.gravity.bodies.length > 0 ? this.gravity.sample(craft.pos) : gSample;
       if (postGSample.dominantBodyId && postGSample.dominantBodyDist < 8) {
@@ -1546,6 +1559,9 @@ export class FluidSimEngine {
         craft.vel.z -= (craft.pos.z / horizDist) * pull * dt * 6;
       }
 
+      energyBudget.constraints = kinetic(craft.vel) - beforeConstraints;
+      energyBudget.kineticDelta = kinetic(craft.vel) - kinetic(velocityBefore);
+
       // Euler's rotational equations in principal body axes: I*wDot = tau - w x (I*w)
       const Iw = vec3(
         craft.inertia.x * craft.omega.x,
@@ -1571,7 +1587,7 @@ export class FluidSimEngine {
       const airspeed = vLen(vRelNow);
       const qDyn = 0.5 * centerFlow.density * airspeed * airspeed;
       // Air-relative specific energy E_s = h + V_air^2 / (2 * g_surface) uses the planet's surface gravity
-      // consistently so dE/dt stays conservative during zoom climbs and never drops spuriously inside moon wells!
+      // for the legacy soaring cue. Use energyBudget for unclipped world-frame work.
       const gSurface = Math.max(1.0, this.gravity.system.surfaceGravity);
       const specificEnergy = craft.pos.y + (airspeed * airspeed) / (2 * gSurface);
       const energyRate = clamp((specificEnergy - craft._prevSpecificEnergy) / dt, -80, 120);
@@ -1597,12 +1613,13 @@ export class FluidSimEngine {
         craft._lastShearSide = side;
       }
 
-      // True Einsteinian proper normal acceleration felt in the seat:
-      //   a_felt = (F_total - m * g) / m = F_aero+thrust / m -> n_z = (F_aero+thrust · u_hat) / (m * 9.80665)
-      // Level trimmed flight reads ~0.57G on Saturnia, ~0.86G on Calypso, ~1.00G on Aurelia, ~1.28G on Hyperion;
-      // ballistic freefall (F_aero+thrust = 0) reads 0.0G!
+      // Project the actual velocity impulse on the reported body axis. Remove
+      // the gravity vector used by the integrator, including moving moon wells.
       const axes = bodyAxes(craft.quat);
-      const normalAccel = vDot(wrench.forceWorld, axes.up) / (craft.mass * GRAVITY);
+      const normalAccel = dt > 0
+        ? (vDot(vSub(craft.vel, velocityBefore), axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
+        : craft.aero.gLoad;
+      stepInertialSupport(flightOf(craft), normalAccel, dt);
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,
       // and triggers earlier when alpine wing icing lowers effective stallAngle & Cl_max!)
@@ -1771,7 +1788,8 @@ export class FluidSimEngine {
         separationX: wrench.separationX,
         stallMargin: icedStallMargin,
         buffet: icedBuffet,
-        gLoad: clamp(normalAccel, -6, 12),
+        gLoad: normalAccel,
+        energyBudget,
         specificEnergy,
         energyRate,
         laminarFlowScore,
@@ -2047,6 +2065,7 @@ export class FluidSimEngine {
       playerSasActive: Boolean(p?.controls.governorActive),
       playerBeta: p?.aero.beta ?? 0,
       playerGLoad: p?.aero.gLoad ?? 1,
+      flight: p?.flight,
       tutorialStep,
       tutorialFocus,
       recentDiscHitRing: this.recentDiscHitRing,
