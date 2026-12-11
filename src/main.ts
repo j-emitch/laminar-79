@@ -29,6 +29,7 @@ import {
 import { region, REGION_NAMES, transfer } from './campaign/expedition';
 import { expeditionVector, routeBoard } from './campaign/routeBoard';
 import { FLIGHT_WORLDS, flightOf } from './sim/flightMastery';
+import { pitchKeys } from './hud/pitchGuidance';
 import { FlightHud } from './render/hud';
 import { WorldRenderer } from './render/worldRenderer';
 import {
@@ -1100,6 +1101,9 @@ class LaminarApp {
     this.kneeboardEl.hidden = !open;
     this.toggleKneeboardBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) {
+      const { down, up, downArrow, upArrow } = pitchKeys(this.invertPitch);
+      this.kneeboardEl.querySelector('[data-pitch-keys]')!.textContent = `${down} / ${up} (${downArrow}/${upArrow})`;
+      this.kneeboardEl.querySelector('[data-pitch-down]')!.textContent = `[${down}]`;
       this.clearHoverState();
     }
   }
@@ -1469,7 +1473,8 @@ class LaminarApp {
       this.lastSignals,
       this.dossier,
       this.jev.telemetry,
-      this.paused ? 0 : frameDt
+      this.paused ? 0 : frameDt,
+      this.invertPitch
     );
     this.updateHoverCallout();
     const radioRxActive = this.hud.isRadioRxActive();
@@ -2365,7 +2370,7 @@ class LaminarApp {
     }
     if (this.lastSignals.recentGlocWakeUp) {
       this.transmitRadioBark(
-        'G-LOC RECOVERY // UNLOAD NOSE [W] • ROLL LEVEL [A/D] • ADVANCE THROTTLE [SHIFT]!',
+        'G-LOC RECOVERY // {recover} • LEVEL [A/D] • POWER [SHIFT]',
         4.6,
         true
       );
@@ -2848,7 +2853,7 @@ class LaminarApp {
         </thead>
         <tbody>
           <tr><td><kbd>W</kbd> / <kbd>S</kbd> (or Up/Down)</td><td>Pitch ${
-            this.invertPitch ? '(W = Nose Up, S = Nose Down)' : '(W = Nose Down / Unload Stall, S = Pull Nose Up)'
+            this.invertPitch ? '(W = Nose Up, S = Nose Down)' : '(W = Nose Down, S = Nose Up)'
           }</td></tr>
           <tr><td><kbd>A</kbd> / <kbd>D</kbd> (or Left/Right)</td><td>Roll Left / Right • Rapid <strong>A-D-A</strong> = Physical Wing-Rock Honor Salute!</td></tr>
           <tr><td><kbd>T</kbd> / <kbd>G</kbd> / <kbd>B</kbd></td><td><strong>Physical Pitch-Trim Wheel</strong> — <kbd>T</kbd> trim nose-up, <kbd>G</kbd> trim nose-down, <kbd>B</kbd> auto-trim for current airspeed!</td></tr>
@@ -2857,7 +2862,7 @@ class LaminarApp {
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -22°..+45° pitch to inspect clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
           <tr><td><kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd> / <kbd>N</kbd></td><td><strong>Laminar Afterburner BOOST &amp; Apex Whip-Carve</strong> — high-impulse thrust surge; fire exiting a 3G+ carve to snap an <strong>Apex Whip-Carve</strong>, or inside a moon periapsis for <strong>2.2× Oberth Slingshot</strong> &amp; <strong>Binary Chains</strong> (+100% Boost refill)!</td></tr>
-          <tr><td><strong>High-G &amp; Tidal Saddles</strong></td><td><strong>3.2–7.5G</strong> Gold Adrenaline Rush (zero blackout) • Sustained <strong>&gt;7.5G</strong> drains cerebral perfusion → <strong>G-LOC Blackout</strong> &amp; stall departure (recover with <kbd>W</kbd>/<kbd>A</kbd>/<kbd>D</kbd>) • Surf <strong>L1 Tidal Zero-G Saddles</strong> for weightless flips &amp; Boost harvest!</td></tr>
+          <tr><td><strong>High-G &amp; Tidal Saddles</strong></td><td><strong>3.2–7.5G</strong> Gold Adrenaline Rush (zero blackout) • Sustained <strong>&gt;7.5G</strong> drains cerebral perfusion → <strong>G-LOC Blackout</strong> &amp; stall departure (ease pull, <kbd>${pitchKeys(this.invertPitch).down}</kbd> nose down, level <kbd>A</kbd>/<kbd>D</kbd>) • Surf <strong>L1 Tidal Zero-G Saddles</strong> for weightless flips &amp; Boost harvest!</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
           <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td><strong>Live VHF Tactical Vector</strong> — Request Chorus thermal updraft, nearest scenic arch &amp; target bearing advisory</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>

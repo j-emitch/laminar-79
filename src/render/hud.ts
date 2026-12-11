@@ -1,3 +1,4 @@
+import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
 import { instruments, mediumReport, routeLabel } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
 import type { PlayerDossier } from '../ai/dossier';
@@ -679,7 +680,7 @@ export class FlightHud {
   }
 
   public showRadioBark(text: string, durationSec = 5.2, squelch = true): void {
-    this.radio.tune(text, durationSec, squelch);
+    this.radio.tune(instructorTemplate(text), durationSec, squelch);
   }
 
   public showRequestedReport(text: string, durationSec: number, squelch = true): void {
@@ -700,7 +701,8 @@ export class FlightHud {
     signals: SimSignals,
     dossier: PlayerDossier,
     jev: JevTelemetrySnapshot,
-    dt: number
+    dt: number,
+    invertPitch = false
   ): void {
     const player = sim.getPlayer();
     if (!player) return;
@@ -1089,7 +1091,7 @@ export class FlightHud {
     } else if (stalled) {
       hazardKind = 'hazard-stall';
       hazardPrimary = '⚠ STALL';
-      hazardSub = 'UNLOAD NOSE [W]';
+      hazardSub = stallAction(player.aero.alpha, invertPitch);
     } else if (overG) {
       hazardKind = 'hazard-overg';
       hazardPrimary = panel.hazard;
@@ -1139,6 +1141,9 @@ export class FlightHud {
     dIn.alocRecovery = glocRecovering ? 0.8 : 0;
     dIn.recentGlocWakeUp = Boolean(signals.recentGlocWakeUp);
     dIn.isStalled = stalled;
+    dIn.alpha = player.aero.alpha;
+    if (dIn.invertPitch !== invertPitch) this.lastInsId = '';
+    dIn.invertPitch = invertPitch;
     dIn.localG = localG;
     dIn.oberthWindow = oberthWindowAmt;
     dIn.oberthMultiplier = oberthMultVal;
@@ -1176,7 +1181,8 @@ export class FlightHud {
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
     this.receiving = channel === 'radio';
     if (this.receiving) {
-      const text = 'VHF 243 • ' + caption;
+      const recovery = stalled ? stallAction(player.aero.alpha, invertPitch) : 'STEADY PITCH';
+      const text = 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
       if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
     } else if (caption) {
       this.radio.clear();
