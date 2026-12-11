@@ -192,7 +192,7 @@ export class LoadScope {
       const risk = held > 7.5 && !data.overload;
       label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
     } else {
-      label(status, 16, 262, 30, data.near ? red : cyan);
+      label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
     // The full-width emergency strip is composited last, in every CRT mode.
     const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||

@@ -889,7 +889,7 @@ export class FlightHud {
       this.aglEl.textContent = (wet ? 'BED ' : 'AGL ') + (aglVal < 0 ? '—' : aglVal + 'M');
     }
     this.lastWet = wet;
-    this.aglEl.classList.toggle('ground-effect', inGroundEffect && !terrainWarn);
+    this.aglEl.classList.toggle('ground-effect', (inGroundEffect || panel.lowBed) && !terrainWarn);
     this.aglEl.classList.toggle('terrain-warn', terrainWarn);
     this.supportEl.hidden = !flight;
     if (flight) {

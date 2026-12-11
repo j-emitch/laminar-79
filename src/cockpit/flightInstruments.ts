@@ -39,9 +39,12 @@ function risingObstacleAhead({ aero }: AircraftState): boolean {
 function clearWaterSurface(craft: AircraftState): boolean {
   // A positive climb or a commanded dive can take the craft through the waterline.
   // Shoals, high closure and solid obstacles ahead still warrant a pull-up.
-  const { aero, vel } = craft;
+  const { aero, vel, flight } = craft;
+  // The coached run-in begins just above the water, before the pilot can
+  // physically move the stick. Keep the dive instruction on a clear column.
+  const approach = flight?.cue === '1/3 · DIVE INTO CURRENT' && vel.y >= -8;
   return !!aero.overWater && finite(aero.waterDepth, 0) >= 12 && !craft.decohered &&
-    (vel.y > 0 || (!!aero.diveHeld && vel.y >= -12)) && !risingObstacleAhead(craft);
+    (approach || vel.y > 0 || (!!aero.diveHeld && vel.y >= -12)) && !risingObstacleAhead(craft);
 }
 
 export function clearanceWarning(flight: Readonly<FlightState> | undefined, terrain: boolean, craft?: AircraftState): boolean {
@@ -50,7 +53,11 @@ export function clearanceWarning(flight: Readonly<FlightState> | undefined, terr
   if (flight?.medium === 'air' || bottom == null || !Number.isFinite(bottom)) return false;
   // Fast deliberate entries naturally exceed the air sink-rate threshold. Warn
   // for the actual bed, a projected strike within a second, or a wall ahead.
-  return bottom < 12 || !!craft && (bottom - HULL_CLEARANCE <= -craft.vel.y || risingObstacleAhead(craft));
+  // Within 12 m, keep an amber clearance reading. A level pass can cross
+  // the vent there. Red is for less than one spare hull clearance, a strike
+  // within a second or rising rock. Without velocity, keep the cautious limit.
+  if (!craft) return bottom < 12;
+  return bottom < 2 * HULL_CLEARANCE || bottom - HULL_CLEARANCE <= -craft.vel.y || risingObstacleAhead(craft);
 }
 
 export function loadWarning(g: number): boolean {
@@ -88,6 +95,7 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   return {
     flight, hull, seat, air, wet, near, stalled, blackout, overload, hazard,
     recovering, releaseReady,
+    lowBed: wet && clearance != null && clearance < 12,
     windowSec: releaseReady ? finite(craft?._propulsion?.whipWindowSec, 0) : 0,
     alpha: finite(aero?.alpha, finite(signals.playerAlpha, 0)),
     depth: Math.max(0, finite(flight?.depthM, 0)),
@@ -104,8 +112,13 @@ export type Instruments = ReturnType<typeof instruments>;
 // Keep short opportunities above a requested bearing, even on another CRT page.
 // The judge owns lesson timing. Free flight gets the same measured release cue.
 export function timedAction(data: Instruments): string {
-  if (data.hazard || data.recovering || !data.air) return '';
+  if (data.hazard || data.recovering) return '';
   const cue = data.flight?.cue.trim();
+  if (data.wet && (cue === 'PULL UP AT VENT' || cue === 'RELEASE · RIDE CURRENT' ||
+      cue === 'RISE THROUGH SWELL')) return cue;
+  if (!data.air) return '';
+  if (cue === 'HOLD TO WATER' || (cue === '1/3 · DIVE INTO CURRENT' &&
+      data.clearance !== null && data.clearance < 12)) return cue;
   if (cue === 'EASE OFF' || cue === 'WAIT FOR UNLOAD' || cue === 'BOOST COOLING') return cue;
   if (data.releaseReady) return 'TAP N · BOOST';
   return !cue && data.carve === 'loaded' ? 'EASE OFF' : '';
