@@ -342,8 +342,9 @@ export class FluidSimEngine {
       const aeroModel = createAeroModel(craft.tier);
       this.aeroModels.set(craft.id, aeroModel);
       if (cfg.autoTrim) {
-        this.solveLevelTrim(craft, aeroModel);
+        craft.aero.gLoad = this.solveLevelTrim(craft, aeroModel);
       }
+      stepInertialSupport(craft.flight, craft.aero.gLoad, 0);
       return craft;
     });
 
@@ -675,8 +676,10 @@ export class FluidSimEngine {
    * Solve genuine aerodynamic 1-G, zero-pitch-torque, zero-surge level flight equilibrium
    * using the craft's actual AeroModel in the live ambient flowField.
    * Sets craft.quat (pitch attitude = alphaTrim), craft.controls.trimPitch, and craft.controls.throttle.
+   * Return the equilibrium load for spawn only. A live retry takes no simulation
+   * time, so the previous seat sample and contact impulse still belong to the pilot.
    */
-  public solveLevelTrim(craft: AircraftState, aeroModel: AeroModel): void {
+  public solveLevelTrim(craft: AircraftState, aeroModel: AeroModel): number {
     const centerFlow = this.flowField.sample(
       craft.pos,
       this.simTime,
@@ -812,9 +815,6 @@ export class FluidSimEngine {
 
     const gSurface = Math.max(1.0, this.gravity.system.surfaceGravity);
     const specificEnergy = craft.pos.y + (airspeed * airspeed) / (2 * gSurface);
-    const trimAxes = bodyAxes(craft.quat);
-    const hullG = vDot(finalWrench.forceWorld, trimAxes.up) / (craft.mass * GRAVITY);
-    stepInertialSupport(flightOf(craft), hullG, 0);
     craft._prevSpecificEnergy = specificEnergy;
     craft.flowSample = centerFlow;
     craft.aero.airspeed = airspeed;
@@ -825,7 +825,6 @@ export class FluidSimEngine {
     craft.aero.cd = finalWrench.effectiveCd;
     craft.aero.specificEnergy = specificEnergy;
     craft.aero.energyRate = 0;
-    craft.aero.gLoad = hullG;
     craft.aero.agl = tSample.agl;
     craft.aero.overWater = tSample.overWater;
     craft.aero.waterDepth = tSample.waterDepth;
@@ -921,6 +920,7 @@ export class FluidSimEngine {
     if (this.flowField.shearLayers.length > 0) {
       craft._lastShearSide = craft.pos.y >= this.flowField.shearLayers[0].altitude ? 1 : -1;
     }
+    return vDot(finalWrench.forceWorld, bodyAxes(craft.quat).up) / (craft.mass * GRAVITY);
   }
 
   /**
