@@ -33,6 +33,7 @@ import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
 import { FlightKeys } from './sim/flightKeys';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
+import { resetCarve } from './sim/propulsion';
 import type {
   ScenicLandmarkDef,
   ScenicLandmarkKind,
@@ -641,6 +642,9 @@ class LaminarApp {
 
   private clearFlightInput(): void {
     this.flightKeys.clear();
+    const player = this.sim.getPlayer();
+    if (player?._propulsion) resetCarve(player._propulsion);
+    if (player?.flight) player.flight.carve = 'ready';
     this.pressedCodes.clear();
     this.pendingAntiIceToggle = this.pendingCycleFlightLaw = this.pendingTrimReset = false;
     this.wheelTrimDir = 0;

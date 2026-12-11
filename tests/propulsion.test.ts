@@ -154,9 +154,17 @@ describe('Item A — Persistent Smooth Throttle Quadrant, Cohesive Boost & Apex-
   it('4. Apex Whip-Carve primes during high-G banked turns/flaps, snaps on Boost exit, builds Momentum Chain & harvests capacitor', () => {
     const state = createPropulsionState(0.7);
 
-    // Carve hard at 4.2G and 55° bank -> primes Apex Whip window
-    stepPropulsionAndBoost(state, makePropInput({ gLoad: 4.2, bankAbsRad: 0.96, airspeed: 78 }));
-    expect(state.whipWindowSec).toBeGreaterThan(0.5);
+    // Sustain the load, then actually unload before the ignition window opens.
+    for (let i = 0; i < 12; i++) {
+      stepPropulsionAndBoost(state, makePropInput({ gLoad: 4.2, bankAbsRad: 0.96, airspeed: 78 }));
+    }
+    expect(state.carve).toBe('loaded');
+    expect(state.whipWindowSec).toBe(0);
+    for (let i = 0; i < 3; i++) {
+      stepPropulsionAndBoost(state, makePropInput({ gLoad: 1.5, bankAbsRad: 0.2 }));
+    }
+    expect(state.carve).toBe('released');
+    expect(state.whipWindowSec).toBeGreaterThan(0);
 
     // Snap Boost right on turn exit -> triggers Apex Whip-Carve + increments Momentum Chain!
     stepPropulsionAndBoost(state, makePropInput({ boostRequested: true, gLoad: 1.5, bankAbsRad: 0.2 }));
@@ -377,5 +385,69 @@ describe('Item A — Persistent Smooth Throttle Quadrant, Cohesive Boost & Apex-
     expect(Number.isFinite(rec.boostThrustFraction)).toBe(true);
     expect(Number.isFinite(rec.whipBonusThrustFraction)).toBe(true);
     expect(Number.isFinite(rec.controlCrispness)).toBe(true);
+  });
+});
+
+describe('carve timing boundaries', () => {
+  const load = { gLoad: 15.8, pitch: 0.85, bankAbsRad: 0.7 };
+  const release = { gLoad: 1.2, pitch: 0.1, bankAbsRad: 0.7 };
+
+  function advance(state: ReturnType<typeof createPropulsionState>, count: number, input: Partial<PropulsionInput>) {
+    for (let i = 0; i < count; i++) stepPropulsionAndBoost(state, makePropInput(input));
+  }
+
+  it('requires sustained load, stick release and measured unloading even beyond 12 g', () => {
+    const state = createPropulsionState();
+    advance(state, 1, load);
+    advance(state, 4, release);
+    expect(state.carve).toBe('ready');
+    advance(state, 12, load);
+    expect(state._peakG).toBe(15.8);
+    advance(state, 12, { ...load, gLoad: 1.1 });
+    advance(state, 12, { ...release, gLoad: 4.1 });
+    advance(state, 2, release);
+    expect(state.carve).toBe('loaded');
+    advance(state, 1, release);
+    expect(state.carve).toBe('released');
+    advance(state, 1, { ...load, boostRequested: true });
+    expect(state.boostActive).toBe(true);
+    expect(state.whipTriggeredThisTick).toBe(false);
+  });
+
+  it.each([
+    { isStalled: true }, { glocIncapacitated: true }, { decohered: true },
+    { airspeed: 30 }, { gLoad: NaN }, { gLoad: -4 },
+  ])('cancels on %o and requires a fresh maneuver after recovery', interruption => {
+    const state = createPropulsionState();
+    advance(state, 12, load);
+    advance(state, 4, release);
+    advance(state, 1, { ...release, ...interruption });
+    expect(state.carve).toBe('ready');
+    advance(state, 1, { ...release, boostRequested: true });
+    expect(state.momentumChain).toBe(0);
+    advance(state, 12, load);
+    advance(state, 4, release);
+    advance(state, 1, { ...release, boostRequested: true });
+    expect(state.whipTriggeredThisTick).toBe(true);
+    advance(state, 1, { glocIncapacitated: true, boostRequested: true, soarBoostPulse: 1 });
+    expect(state.boostActive).toBe(false);
+    expect(state.whipCarvePulse).toBe(0);
+    expect(state.momentumChain).toBe(1);
+  });
+
+  it('keeps low-g signature turns deliberate and automatic relight ordinary', () => {
+    const state = createPropulsionState();
+    advance(state, 20, { signature: 1, bankAbsRad: 0.7 });
+    expect(state.carve).toBe('ready');
+    advance(state, 12, { signature: 1, bankAbsRad: 0.7, gLoad: 2 });
+    advance(state, 4, release);
+    expect(state.carve).toBe('released');
+    state.boostOverheated = true;
+    state.boostCharge = 0.2399;
+    advance(state, 1, { ...release, boostRequested: true });
+    expect(state.boostActive).toBe(false);
+    advance(state, 1, { ...release, boostRequested: true });
+    expect(state.boostActive).toBe(true);
+    expect(state.momentumChain).toBe(0);
   });
 });
