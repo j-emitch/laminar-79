@@ -1,7 +1,7 @@
 import { createAeroModel } from '../sim/aero';
 import { createInitialControlState } from '../sim/controlLaw';
 import type { FluidSimEngine } from '../sim/engine';
-import { LESSONS, type FlightJudge } from '../sim/flightJudge';
+import { LESSONS, localLesson, type FlightJudge } from '../sim/flightJudge';
 import {
   FLIGHT_WORLDS, QUALIFICATIONS, flightOf, nextQualification, supportRating, type FlightChart,
 } from '../sim/flightMastery';
@@ -24,8 +24,10 @@ export function hangarProgress(chart: FlightChart, inverted: boolean): string {
       <div class="card-meta">${chart.discoveries.length}/${FLIGHT_WORLDS.length} DISCOVERIES &nbsp; · &nbsp; ${chart.qualifications.length}/${QUALIFICATIONS.length} QUALIFICATIONS</div>
       ${next ? `<strong>NEXT &nbsp; ${LESSONS[next].title} → ${LESSONS[next].target} g</strong>
         &nbsp; ${guide[next]} Level the wings and hold your heading for a second.<br>
-        <kbd>Y</kbd> Retry the approach in the named world. Ratings are optional for travel.`
-        : '<strong>All three lines flown.</strong> Short bursts of 15 g support available. Explore the circuit freely.'}
+        <kbd>Y</kbd> Retry in the named world. Ratings are optional for travel.`
+        : '<strong>All three lines flown.</strong> Short bursts of 15 g support available.'}
+      ${chart.qualifications.length ? `<div class="card-meta">PRACTICE &nbsp; ${chart.qualifications.map(line =>
+        LESSONS[line].title).join(' &nbsp; / &nbsp; ')} &nbsp; · &nbsp; Press <kbd>Y</kbd> there to fly it again.</div>` : ''}
     </div>`;
 }
 
@@ -74,15 +76,18 @@ export function retryApproach(sim: FluidSimEngine, judge: FlightJudge): boolean 
   if (!p || p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
       sim.encounter.phase !== 'active') return false;
   const f = flightOf(p);
-  const line = nextQualification(f.chart);
-  if (!line || LESSONS[line].world !== f.world || f.transit > 0) return false;
+  const line = localLesson(f, true);
+  if (!line || f.transit > 0) return false;
 
   // Give Stardust less time to pitch into the bed before the splash.
   // The other hulls can use a shallower run-in and a longer decision window.
   const descent = p.tier === 'stardust' ? vec3(0, -7.5, -72) : vec3(0, -4, -62);
+  // The quicker rollers need time to unload before they turn inverted.
+  // Offset Stardust from the near slope to leave room for a left exit.
+  const ridgeStart = p.tier === 'stardust' ? vec3(95, 211, -620) : vec3(72, 208, -620);
   const setup = line === 'binary' ? orbitalApproach(sim) : line === 'breach'
     ? { pos: vec3(0, sim.terrain.waterHeightAt(0, 400) + 4.5, 400), vel: descent }
-    : { pos: vec3(72, 208, -620), vel: vec3(0, 0, -82) };
+    : { pos: ridgeStart, vel: vec3(0, 0, p.tier === 'sol_drifter' ? -82 : -62) };
   if (!setup || sim.gravity.sample(setup.pos).dominantBodyDist < 50 ||
       sim.terrain.sample(setup.pos, p.wingspan).agl < (line === 'breach' ? 4 : 12)) return false;
 

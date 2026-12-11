@@ -245,7 +245,10 @@ describe('practice approaches', () => {
       tick();
     }
     expect(f.chart.qualifications).toEqual(['ridge']);
-    expect(retryApproach(sim, judge)).toBe(false);
+    expect(retryApproach(sim, judge)).toBe(true);
+    tick();
+    expect(f.cue).toContain('PRACTICE');
+    expect(supportRating(f.chart)).toBe(9);
   });
 
   it('rejects a single tick of thrust on an otherwise passive binary pass', () => {
