@@ -73,6 +73,20 @@ describe('stock Sol-Drifter · real fixed-step inputs', () => {
       expect(f.cue).toBe('');
     });
 
+  it('offers boost only while the measured release window is still open', () => {
+    const { f, keys, tick } = sortie();
+    const cues = new Set<string>();
+    for (let i = 0; i < 235; i++) {
+      keys.rollRight = keys.pitchUp = i < 70;
+      tick();
+      if (f.cue === 'TAP N · BOOST') expect(f.carve).toBe('released');
+      cues.add(f.cue);
+    }
+    expect(cues).toContain('TAP N · BOOST');
+    expect(cues).toContain('BOOST SOONER · Y RETRY');
+    expect(f.chart.qualifications).toEqual([]);
+  });
+
   it.each(['held', 'early', 'late', 'no boost'])('refuses a %s shortcut even with high loads', mode => {
     const { f, keys, tick } = sortie();
     for (let i = 0; i < 850; i++) {
@@ -98,7 +112,7 @@ describe('stock Sol-Drifter · real fixed-step inputs', () => {
   });
 });
 
-// The shared baseline has only surface skips. Drive the Depths contract in tests until integration.
+// Isolate the judge's failure boundaries. Approach integration tests exercise live water.
 function passage(depth = 8, clearance = 12, x = 42, run = 100, shallowAfter = Infinity) {
   const { sim, f, p, judge } = sortie('twin_mirrors');
   f.chart = readFlightChart({ qualifications: ['ridge'] });

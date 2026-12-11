@@ -152,10 +152,12 @@ export class FlightJudge {
       else if (released) this.retry('HOLD THE BANK');
     } else if (a.stage === 'release') {
       if (age > 1 || !released || aero.isStalled) return this.retry('BOOST ON RELEASE');
-      // Respect the input producer's measured release when present. Standalone
-      // sorties also need to wait for the load to fall after the stick centres.
-      const carve = flightOf(p).carve;
-      if (!ignition) a.ready = carve === 'released' || (carve === 'ready' && aero.gLoad <= 2.4);
+      // A low g reading can outlast the actual ignition window. Follow propulsion's
+      // measured release until it expires or the ignition edge consumes it.
+      if (!ignition) {
+        if (a.ready && flightOf(p).carve !== 'released') return this.retry('BOOST SOONER');
+        a.ready = flightOf(p).carve === 'released';
+      }
       if (ignition && a.ready && s.recentWhipCarve) this.begin({ stage: 'climb', altitude: p.pos.y });
       else if (ignition) this.retry(a.ready ? 'BOOST SOONER' : 'WAIT FOR UNLOAD');
     } else if (a.stage === 'climb') {
