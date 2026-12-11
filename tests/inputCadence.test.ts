@@ -5,6 +5,7 @@ import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
 import { FlightKeys, MAX_FLIGHT_STEPS_PER_FRAME } from '../src/sim/flightKeys';
 import { flightOf } from '../src/sim/flightMastery';
+import { resetCarve } from '../src/sim/propulsion';
 
 type Stroke = readonly [string, number, number];
 
@@ -31,15 +32,22 @@ function fly(strokes: Stroke[], hitchAt = -1, gap = 1, cadence = [1]) {
   let earned = -1;
   let pending = 0;
   let elapsed = 0;
+  let previousMs = 0;
   for (let frame = 0; elapsed < 600; frame++) {
     const dt = Math.min(600 - elapsed, elapsed === hitchAt ? gap : cadence[frame % cadence.length]);
     elapsed += dt;
-    const now = elapsed * FIXED_DT * 1000;
+    const now = elapsed * (FIXED_DT * 1000);
     while (events.length && events[0].ms <= now) {
       const e = events.shift()!;
       keys.enqueue(e.code, e.down, e.ms);
     }
-    pending = keys.retainBacklog(pending + dt * FIXED_DT, now);
+    const backlog = pending + (now - previousMs) / 1000;
+    previousMs = now;
+    pending = keys.retainBacklog(backlog, now);
+    if (pending < backlog) {
+      if (player._propulsion) resetCarve(player._propulsion);
+      flightOf(player).carve = 'ready';
+    }
     for (let step = 0; step < MAX_FLIGHT_STEPS_PER_FRAME && flightStepDue(pending); step++) {
       const tick = sim.tickCount;
       const sig = sim.step({ player: keys.sample(now - (pending - FIXED_DT) * 1000) });
@@ -75,6 +83,14 @@ describe('flight input across display hitches', () => {
     const normal = fly(strokes);
     expect(normal.salutes).toContain(25);
     expect(fly(strokes, 20, 12)).toEqual(normal);
+  });
+
+  it('keeps a turn exactly at the 300 ms catch-up boundary despite fractional tick residue', () => {
+    const strokes: Stroke[] = [['KeyS', 0, 66], ['KeyA', 0, 66], ['KeyN', 126, 148], ['KeyW', 320, 345]];
+    const normal = fly(strokes);
+    expect(normal.exits).toEqual([126]);
+    expect(fly(strokes, 110, 36)).toEqual(normal);
+    expect(fly(strokes, 114, 36)).toEqual(normal);
   });
 
   it('bounds a suspended frame, preserving held inputs without replaying old taps', () => {

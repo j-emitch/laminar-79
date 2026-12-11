@@ -36,7 +36,8 @@ export class FlightKeys {
   }
 
   retainBacklog(seconds: number, nowMs: number): number {
-    if (seconds <= MAX_BACKLOG_SEC) return seconds;
+    // Match flightStepDue's tolerance when subtracting absolute frame timestamps.
+    if (seconds <= MAX_BACKLOG_SEC + 1e-9) return seconds;
     // Resynchronize held keys, discarding completed taps in time we cannot simulate.
     this.sample(nowMs - MAX_BACKLOG_SEC * 1000);
     return MAX_BACKLOG_SEC;
