@@ -448,6 +448,25 @@ describe('Live pitch guidance', () => {
 });
 
 describe('One helmet channel', () => {
+  it('holds recovery over a new gate and R, yields to terrain and then delivers the pending gate', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed({ encounterId: 'calibration', calibrationGateCount: 5 }));
+    const input = makeInput({ encounterId: 'calibration', calibrationGateIndex: 0, calibrationGateTotal: 5 });
+    for (let i = 0; i < 6; i++) dir.update(input, 0.1);
+    const wake = dir.update({ ...input, recentGlocWakeUp: true }, 0.1);
+    const gate = { ...input, calibrationGateIndex: 1, calibrationGateKind: 'bank', alocRecovery: 0.8 };
+    for (let i = 0; i < 43; i++) {
+      const terrain = i === 2;
+      dir.update({ ...gate, terrainHazard: terrain, activeHazard: terrain, oberthWindow: 0.8 }, 0.1);
+      expect(wake.directive.category).toBe('EMERGENCY RECOVERY');
+      expect(helmetChannel(wake, terrain ? 'TERRAIN' : '', 'course', 'bearing', false, true))
+        .toBe(terrain ? 'hazard' : 'directive');
+    }
+    dir.update({ ...gate, alocRecovery: 0 }, 0.2);
+    expect(wake.directive.headline).toContain('GATE 02');
+    expect(wake.directive.stage).toBe('hero');
+  });
+
   it('interrupts live guidance, radio and insights on a hazard and strips the overlay in Pure Flow', () => {
     const dir = new DirectiveDirector();
     dir.resetForEncounter(makeSeed());

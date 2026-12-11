@@ -493,7 +493,10 @@ export class DirectiveDirector {
     }
 
     // --- 2. Evaluate Tier 1 Dominant Directive Triggers (Strict Priority, Non-Swallowing) ---
-    let directiveTriggered = false;
+    // Reserve the full wake window, including frames when a hard hazard
+    // temporarily docks it. Gate and completion edges remain unconsumed.
+    let directiveTriggered = this.heroTimer > 0 &&
+      this.snapshot.directive.category === 'EMERGENCY RECOVERY';
 
     // 2A. Emergency G-LOC Wake-Up Recovery Directive (Highest Directive Priority!)
     if (
