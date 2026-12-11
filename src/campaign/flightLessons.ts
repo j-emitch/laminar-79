@@ -41,7 +41,10 @@ function orbitalApproach(sim: FluidSimEngine) {
   const castor = prediction.bodies.find(b => b.id === 'castor_79');
   if (!castor) return;
   const first = vClone(castor.pos);
-  prediction.step(sim.simTime + lead + 8);
+  // On the long run-in the Drifter reaches Castor later and slower. Aim one
+  // second farther along Pollux's orbit to skim its shell clear of the surface.
+  const crossing = recentPass ? 9 : 8;
+  prediction.step(sim.simTime + lead + crossing);
   const pollux = prediction.bodies.find(b => b.id === 'pollux_79');
   if (!pollux) return;
   const axis = vNorm(vec3(pollux.pos.x - first.x, 0, pollux.pos.z - first.z));

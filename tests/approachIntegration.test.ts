@@ -139,6 +139,31 @@ describe('connected flight qualifications', () => {
     expect(tick({}).playerSlingshotChain).toBe(2);
   });
 
+  it.each([[720, 36, 36], [1158, 24, 24], [1218, 24, 24]])(
+    'clears both moving moons following the burn cue after %i passive ticks', (coast, delay, burn) => {
+      const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
+      const p = sim.getPlayer()!;
+      expect(retryApproach(sim, judge)).toBe(true);
+      for (let i = 0; i < coast; i++) tick({});
+      expect(supportRating(dossier.chart)).toBe(12);
+      expect(retryApproach(sim, judge)).toBe(true);
+      let ignite = Infinity, last = Infinity, impacts = 0;
+      const passes: string[] = [];
+      for (let i = 0; i < 2350 && supportRating(dossier.chart) === 12; i++) {
+        if (flightOf(p).cue === 'STEER OR HOLD N') ignite = Math.min(ignite, i + delay);
+        const s = tick({ boost: i >= ignite && i < ignite + burn });
+        if (s.hitBurstPos) impacts++;
+        if (s.recentSlingshot) {
+          passes.push(p.aero.dominantBodyName!);
+          last = sim.tickCount;
+        }
+      }
+      expect(impacts).toBe(0);
+      expect(passes).toEqual(['Castor-79', 'Pollux-79']);
+      expect(sim.tickCount - last).toBeGreaterThanOrEqual(108);
+      expect(supportRating(dossier.chart)).toBe(15);
+    }, 15_000);
+
   it.each(['velvet_saucer', 'stardust'] as const)('discovers the vent and earns 12 g on %s', tier => {
     expedition('twin_mirrors', tier).flyChannel();
   });
