@@ -1144,9 +1144,17 @@ class LaminarApp {
     }
   }
 
+  private refreshHangarLoadout(): void {
+    // Before takeoff a preview can replace the showroom craft. Once airborne
+    // even a single tick can have a pending seat load, charge drain or shock.
+    if (this.sim.survey || (this.sim.tickCount > 0 && !this.outcomeHandled)) {
+      this.renderDialogUI();
+      return;
+    }
+    this.loadEncounter(this.currentEncounter, true);
+  }
+
   private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false): void {
-    // Hangar changes equip the next launch. Do not respawn or recharge an expedition.
-    if (keepPaused && this.sim.survey && enc === this.currentEncounter) return;
     this.lastManeuverSampleTime = 0;
     this.currentEncounter = enc;
     this.outcomeHandled = false;
@@ -2585,23 +2593,22 @@ class LaminarApp {
     document.getElementById('ui-credits')!.textContent = `${this.dossier.credits} CR`;
     document.getElementById('ui-readability')!.textContent = `READ: ${this.dossier.readabilityPct}%`;
 
-    const craftEntry = CRAFT_CATALOG.find((c) => c.id === this.nextTier)!;
+    const player = this.sim.getPlayer()!;
+    const active = CRAFT_CATALOG.find(c => c.id === player.tier)!;
+    const next = CRAFT_CATALOG.find(c => c.id === this.nextTier)!;
     const worldSummary = getEncounterWorldSummary(this.currentEncounter);
-    this.footerStatus.textContent = `Active Craft: ${craftEntry.codeName} ${craftEntry.title} • World: ${worldSummary.planetName} (${worldSummary.surfaceG}) • Sortie: ${this.currentEncounter.title}`;
+    const pending = active.id !== next.id ||
+      UPGRADE_CATALOG.some(u => player.upgrades[u.id] !== this.dossier.upgrades[u.id]);
+    const detail = pending ? `Next launch · ${next.title}${this.trialTier ? ' (Lab)' : ''}`
+      : this.sim.survey ? 'Expedition' : this.currentEncounter.title;
+    this.footerStatus.textContent = `${active.title} · ${worldSummary.planetName} · ${detail}`;
     if (this.kneeboardCraftTagEl) {
-      this.kneeboardCraftTagEl.textContent = `CRAFT: ${craftEntry.codeName.toUpperCase()} ${craftEntry.title.toUpperCase()}`;
-    }
-    if (this.sim.survey) {
-      const active = CRAFT_CATALOG.find(c => c.id === this.sim.getPlayer()!.tier)!;
-      this.footerStatus.textContent = `${active.title} · ${worldSummary.planetName} · Changes apply on next launch`;
-      if (this.kneeboardCraftTagEl) {
-        this.kneeboardCraftTagEl.textContent = `CRAFT: ${active.codeName.toUpperCase()} ${active.title.toUpperCase()}`;
-      }
+      this.kneeboardCraftTagEl.textContent = `CRAFT: ${active.codeName.toUpperCase()} ${active.title.toUpperCase()}`;
     }
     this.restartBtn.textContent = this.sim.survey ? 'RESTART EXPEDITION' : 'RESTART SORTIE';
     this.launchResumeBtn.textContent = this.sim.survey
       ? 'RESUME EXPEDITION'
-      : this.sim.simTime > 0.25 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
+      : this.sim.tickCount > 0 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
 
     // Update active tab styling
     for (const btn of this.dialog.querySelectorAll<HTMLButtonElement>('.tab-btn')) {
@@ -2691,7 +2698,7 @@ class LaminarApp {
                   owned
                     ? `<button type="button" class="btn-small" data-select-craft="${craft.id}" ${
                         active ? 'disabled' : ''
-                      }>${active ? 'EQUIPPED' : 'EQUIP CRAFT'}</button>`
+                      }>${active ? (this.sim.getPlayer()?.tier === craft.id ? 'EQUIPPED' : 'NEXT LAUNCH') : 'EQUIP CRAFT'}</button>`
                     : `<button type="button" class="btn-small gold" data-buy-craft="${craft.id}" ${
                         canBuy ? '' : 'disabled'
                       }>UNLOCK (${craft.costCredits} CR • ${craft.requiredXp} XP)</button>`
@@ -2744,8 +2751,7 @@ class LaminarApp {
         } else if (this.labPreviewAllCraft) {
           this.trialTier = tier;
         } else return;
-        this.loadEncounter(this.currentEncounter, true);
-        this.renderDialogUI();
+        this.refreshHangarLoadout();
       });
     }
 
@@ -2761,8 +2767,7 @@ class LaminarApp {
         this.trialTier = undefined;
         this.dossier.selectedTier = craft.id;
         saveDossier(this.dossier);
-        this.loadEncounter(this.currentEncounter, true);
-        this.renderDialogUI();
+        this.refreshHangarLoadout();
       });
     }
 
@@ -2773,8 +2778,7 @@ class LaminarApp {
         this.dossier.credits -= upg.costCredits;
         this.dossier.upgrades[upg.id] = true;
         saveDossier(this.dossier);
-        this.loadEncounter(this.currentEncounter, true);
-        this.renderDialogUI();
+        this.refreshHangarLoadout();
       });
     }
 
@@ -2782,9 +2786,8 @@ class LaminarApp {
       this.labPreviewAllCraft = !this.labPreviewAllCraft;
       if (!this.labPreviewAllCraft && this.trialTier) {
         this.trialTier = undefined;
-        this.loadEncounter(this.currentEncounter, true);
-      }
-      this.renderDialogUI();
+        this.refreshHangarLoadout();
+      } else this.renderDialogUI();
     });
   }
 
