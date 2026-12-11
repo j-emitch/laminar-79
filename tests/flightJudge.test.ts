@@ -87,6 +87,25 @@ describe('stock Sol-Drifter · real fixed-step inputs', () => {
     expect(f.chart.qualifications).toEqual([]);
   });
 
+  it('coaches cooldown instead of asking for an unusable boost after retry', () => {
+    const { sim, p, f, judge, keys, tick } = sortie();
+    keys.boost = true;
+    for (let i = 0; i < 600 && !p.aero.boostOverheated; ++i) tick();
+    expect(p.aero.boostOverheated).toBe(true);
+    expect(retryApproach(sim, judge)).toBe(true);
+    const cues = new Set<string>();
+    keys.boost = false;
+    for (let i = 0; i < 260; ++i) {
+      keys.rollLeft = keys.pitchUp = i < 70;
+      tick();
+      if (p.aero.boostOverheated) expect(f.cue).not.toContain('TAP N');
+      cues.add(f.cue);
+    }
+    expect(cues).toContain('BOOST COOLING');
+    expect(cues).toContain('LET BOOST COOL · Y RETRY');
+    expect(f.chart.qualifications).toEqual([]);
+  });
+
   it.each(['held', 'early', 'late', 'no boost'])('refuses a %s shortcut even with high loads', mode => {
     const { f, keys, tick } = sortie();
     for (let i = 0; i < 850; i++) {

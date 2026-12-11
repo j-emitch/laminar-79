@@ -151,6 +151,13 @@ export class FlightJudge {
       if (released && a.loaded >= 0.075) this.begin({ stage: 'release', ready: false });
       else if (released) this.retry('HOLD THE BANK');
     } else if (a.stage === 'release') {
+      if (aero.boostOverheated) {
+        a.ready = false;
+        if (ignition || age > 1 || !released || aero.isStalled || flightOf(p).carve === 'ready') {
+          return this.retry('LET BOOST COOL');
+        }
+        return;
+      }
       if (age > 1 || !released || aero.isStalled) return this.retry('BOOST ON RELEASE');
       // A low g reading can outlast the actual ignition window. Follow propulsion's
       // measured release until it expires or the ignition edge consumes it.
@@ -268,7 +275,9 @@ export class FlightJudge {
         if (line === 'breach') return '1/3 · DIVE INTO CURRENT';
         return (p.aero.oberthWindowFactor ?? 0) > 0 ? 'STEER OR HOLD N' : '2/3 · SKIM FIRST MOON';
       case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
-      case 'release': return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
+      case 'release':
+        if (p.aero.boostOverheated) return 'BOOST COOLING';
+        return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
       case 'climb': return 'CLIMB THROUGH SHEAR';
       case 'dive': return f.medium === 'air' ? 'HOLD TO WATER' : 'RELEASE · RIDE CURRENT';
       case 'channel': return 'FOLLOW THE CURRENT';
