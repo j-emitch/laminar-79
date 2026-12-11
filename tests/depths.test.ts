@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { retryApproach } from '../src/campaign/flightLessons';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
-import { waterCurrent } from '../src/sim/depths';
-import { FluidSimEngine } from '../src/sim/engine';
+import { HULL_CLEARANCE, waterCurrent } from '../src/sim/depths';
+import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
 import { flightOf } from '../src/sim/flightMastery';
-import { bodyAxes, qFromAxisAngle, vec3 } from '../src/sim/math';
+import { bodyAxes, qFromAxisAngle, vec3, vLen, vSub } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 const stock = ['sol_drifter', 'velvet_saucer', 'stardust'] as const;
@@ -172,6 +172,33 @@ describe.each(stock)('%s stock hull', tier => {
       }
       expect(flight.medium).toBe('submerged');
       expect((right ? 1 : -1) * p.pos.x).toBeGreaterThan(7);
+    }
+  });
+
+  it('can clear Gaia’s shelf or scrape it without jumping across the reef', () => {
+    for (const pull of [130, Infinity]) {
+      const { p, step, flight, sim } = approach(tier, 4, 0, 990, 'free_flight');
+      let splashes = 0, scrape = -1, depth = 0;
+      for (let i = 0; i < 1350; i++) {
+        const before = vLen(p.vel);
+        const s = step({ pitchDown: i < 22, throttleUp: i < 85, pitchUp: i >= pull && i < pull + 75 });
+        if (s.recentWaterSplash) splashes++;
+        if (s.recentTerrainScrape && scrape < 0) scrape = i;
+        depth = Math.max(depth, flight.depthM);
+        if (scrape >= 0) {
+          const travel = vLen(vSub(p.pos, p.prevPos));
+          expect(travel).toBeLessThanOrEqual(before * FIXED_DT + 0.01);
+          const clearance = p.pos.y - sim.terrain.heightAt(p.pos.x, p.pos.z);
+          expect(clearance).toBeGreaterThanOrEqual(HULL_CLEARANCE - 1e-6);
+          if (flight.medium === 'air') break;
+          expect(flight.bottomClearanceM).toBeCloseTo(clearance);
+        }
+        if (i > pull + 320) break;
+      }
+      expect(depth).toBeGreaterThan(8);
+      expect(splashes).toBe(1);
+      expect(scrape >= 0).toBe(pull === Infinity);
+      expect(flight.medium).toBe('air');
     }
   });
 
