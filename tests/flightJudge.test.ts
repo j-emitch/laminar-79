@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultDossier, hydrateChart } from '../src/ai/dossier';
+import { hangarProgress, retryApproach } from '../src/campaign/flightLessons';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -170,5 +171,75 @@ describe('deep channel · Depths telemetry fixture', () => {
     p.flight = carryFlight(carryFlight(f, 'free_flight'), 'twin_mirrors');
     for (let i = 0; i < 200; i++) tick();
     expect(supportRating(p.flight.chart)).toBe(9);
+  });
+});
+
+describe('practice approaches', () => {
+  it('clears a pending shear exit without refilling, rewinding, or advancing gates', () => {
+    const { sim, p, judge, f, tick, keys } = sortie();
+    for (let i = 0; i < 305; i++) {
+      keys.pitchUp = keys.rollRight = i < 70;
+      keys.boost = i >= 90 && i < 112;
+      tick();
+    }
+    expect(f.cue).toMatch(/HOLD HEADING|LEVEL WINGS/);
+    const time = sim.simTime;
+    f.reserve = 0.16;
+    const before = [p._propulsion!.boostCharge, p._physiology!.cerebralPerfusion, p.harmony];
+    expect(retryApproach(sim, judge)).toBe(true);
+    expect(sim.simTime).toBe(time);
+    expect(p.flight).toBe(f);
+    expect(f.reserve).toBe(0.16);
+    expect([p._propulsion!.boostCharge, p._physiology!.cerebralPerfusion, p.harmony]).toEqual(before);
+    for (let i = 0; i < 220; i++) tick();
+    expect(sim.encounter.calibrationRings.some(r => r.passed)).toBe(false);
+    expect(f.chart.qualifications).toEqual([]);
+    expect(retryApproach(sim, judge)).toBe(true);
+    for (let i = 0; i < 1000; i++) {
+      keys.pitchUp = keys.rollRight = i >= 120 && i < 190;
+      keys.boost = i >= 210 && i < 232;
+      keys.pitchDown = i >= 420 && i < 460;
+      tick();
+    }
+    expect(f.chart.qualifications).toEqual(['ridge']);
+    expect(retryApproach(sim, judge)).toBe(false);
+  });
+
+  it('lines up the moving binary on a live clock for stock practice', () => {
+    const { sim, judge, f, keys, tick } = sortie('roche_slingshot');
+    f.chart = readFlightChart({ qualifications: ['ridge', 'breach'] });
+    expect(retryApproach(sim, judge)).toBe(true);
+    for (let i = 0; i < 1600; i++) {
+      keys.boost = i >= 300 && i < 328;
+      tick();
+    }
+    expect(f.chart.qualifications).toEqual(['ridge', 'breach', 'binary']);
+  });
+
+  it('protects blackouts and passages, and puts a conscious pilot above the deep channel', () => {
+    const { sim, judge, p, f } = sortie('twin_mirrors');
+    expect(retryApproach(sim, judge)).toBe(false);
+    f.chart = readFlightChart({ qualifications: ['ridge'] });
+    f.transit = 0.2;
+    expect(retryApproach(sim, judge)).toBe(false);
+    f.transit = 0;
+    p.aero.glocActive = true;
+    expect(retryApproach(sim, judge)).toBe(false);
+    p.aero.glocActive = false;
+    expect(retryApproach(sim, judge)).toBe(true);
+    expect(p.pos.z).toBeGreaterThanOrEqual(400);
+    expect(p.vel.z).toBeLessThan(0);
+    expect(p.aero.agl).toBeCloseTo(18);
+  });
+
+  it('teaches one bank, respects pitch inversion and reports zero, next and complete', () => {
+    const gate = ENCOUNTERS[0].calibrationRings![1].instructorPrompt!;
+    expect(gate).toMatch(/bank right/i);
+    expect(gate).not.toMatch(/salute/i);
+    expect(hangarProgress(readFlightChart(null), true)).toMatch(/0\/6 DISCOVERIES.*0\/3 QUALIFICATIONS/);
+    expect(hangarProgress(readFlightChart(null), true)).toContain('pull W');
+    expect(hangarProgress(readFlightChart({ qualifications: ['ridge'] }), false)).toContain('Pelagia');
+    expect(hangarProgress(readFlightChart({ qualifications: ['ridge', 'breach', 'binary'] }), false))
+      .toContain('All three lines flown');
   });
 });

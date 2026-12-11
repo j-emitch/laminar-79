@@ -15,6 +15,7 @@ import { computeAiVirtualKeys } from './ai/maneuvers';
 import { DiscoSynthAudio, type FlightAcousticsContext } from './audio/discoSynth';
 import { CRAFT_CATALOG, UPGRADE_CATALOG } from './campaign/crafts';
 import { ENCOUNTERS, facingQuatTowardOrigin, type EncounterDefinition } from './campaign/encounters';
+import { hangarProgress, retryApproach } from './campaign/flightLessons';
 import {
   cycleGlobalCrtMode,
   getGlobalCrtMode,
@@ -711,6 +712,15 @@ class LaminarApp {
                 ? 'nav'
                 : 'orbit';
           this.setCrtModeWithFeedback(targetMode);
+          return;
+        }
+
+        if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
+          if (retryApproach(this.sim, this.flightJudge)) {
+            this.pressedCodes.clear();
+            this.rightMouseBoostHeld = this.shiftDoubleTapBoostHeld = false;
+            this.cruiseThrottleActive = this.flapLatchActive = false;
+          }
           return;
         }
 
@@ -2665,6 +2675,7 @@ class LaminarApp {
   private renderHangarTab(): void {
     const panel = document.getElementById('panel-hangar')!;
     panel.innerHTML = `
+      ${hangarProgress(this.dossier.chart, this.invertPitch)}
       <div class="section-heading">AIRCRAFT PROGRESSION (RIDE → REDIRECT → AUTHOR THE FLOW)</div>
       <div class="card-grid">
         ${CRAFT_CATALOG.map((craft) => {
