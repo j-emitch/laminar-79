@@ -146,15 +146,14 @@ export class LoadScope {
     if (reserve !== null) ctx.fillRect(16, 220, 480 * reserve, 9);
 
     const route = routeLabel(flight);
-    const stage = data.carve === 'released' ? 'RELEASE' : data.carve.toUpperCase();
+    const stage = data.carve.toUpperCase();
     const status = data.wet
       ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
     label(status, 16, 262, 30, data.near ? red : cyan);
-    const action = hazard || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY'
-      : data.carve === 'released' ? 'BOOST [N]' : data.carve === 'loaded' ? 'EASE OFF'
-      : data.carve === 'exit' ? 'STEADY' : data.wet ? 'SUBMERGED' : '1 • POLAR');
-    label(action, 16, 301, 30, hazard ? red : gold);
+    const action = hazard || flight?.cue.trim() || (data.wet ? flight?.medium.toUpperCase()
+      : route ? 'TRANSIT' : '1 • POLAR');
+    label(action ?? '', 16, 301, 30, hazard ? red : gold);
     ctx.restore();
   }
 }

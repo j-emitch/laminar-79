@@ -31,12 +31,33 @@ describe('Physical flight instruments', () => {
       const signals = sim.step({ player: keys }, FIXED_DT);
       const data = instruments(signals, p);
       expect(data.hull).toBeCloseTo(p.aero.gLoad);
+      // A legacy capacitor may prime mid-pull. This is not a release edge.
+      expect(data.carve).not.toBe('released');
       peak = Math.max(peak, data.hull);
       scope.update(data, signals, 'calibration', false);
     }
     expect(peak).toBeGreaterThan(3);
     expect(scope.best).toBeUndefined();
     expect(scope.live.count).toBe(40);
+  });
+
+  it('does not flash release on a primed legacy capacitor or repeated boost taps', () => {
+    const sim = launch();
+    const p = sim.getPlayer()!;
+    const keys = { ...createEmptyRawKeys(), pitchUp: true, rollRight: true, boost: false };
+    for (let tick = 0; tick < 135; tick++) {
+      keys.boost = [53, 83, 113].some(start => tick >= start && tick < start + 12);
+      const signals = sim.step({ player: keys }, FIXED_DT);
+      expect(instruments(signals, p).carve).not.toBe('released');
+    }
+    const signals = sim.step({}, FIXED_DT);
+    signals.flight = undefined;
+    p.flight = undefined;
+    p.aero.whipPrimed = true;
+    expect(instruments(signals, p).carve).toBe('ready');
+    p.flight = createFlight();
+    p.flight.carve = 'released';
+    expect(instruments(signals, p).carve).toBe('released');
   });
 
   it('reads the live contract, including zero reserve and negative g, with an honest legacy fallback', () => {

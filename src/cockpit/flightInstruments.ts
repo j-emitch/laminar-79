@@ -56,7 +56,8 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
     clearance: clearance != null && Number.isFinite(clearance) ? Math.max(0, clearance) : null,
     rating: flight ? supportRating(flight.chart) : null,
     reserve: flight && Number.isFinite(flight.reserve) ? clamp(flight.reserve, 0, 1) : null,
-    carve: flight?.carve ?? (aero?.whipPrimed ? 'released' : 'ready'),
+    // Legacy whipPrimed also fires while holding back pressure.
+    carve: flight?.carve ?? 'ready',
   };
 }
 
