@@ -7,6 +7,7 @@ import {
 } from '../sim/flightMastery';
 import { GravityField } from '../sim/gravity';
 import { qFromAxisAngle, vAddScaled, vClone, vNorm, vScale, vec3 } from '../sim/math';
+import { resetCarve } from '../sim/propulsion';
 
 export function hangarProgress(chart: FlightChart, inverted: boolean): string {
   const next = nextQualification(chart);
@@ -14,7 +15,7 @@ export function hangarProgress(chart: FlightChart, inverted: boolean): string {
   const down = inverted ? 'S' : 'W';
   const guide = {
     ridge: `Below the shear, bank with A or D and pull ${up}. Release both. As the load eases, tap N and climb through the bright layer.`,
-    breach: `Hold ${down} to the splash, then release. Ride 45 m at least 4 m deep. Pull ${up} in the vent plume.`,
+    breach: `Add power with Shift. Hold ${down} to the splash, then release. Ride 45 m at least 4 m deep. Pull ${up} in the vent plume.`,
     binary: 'Use 3 for orbit view. Steer or hold N briefly inside a moon’s gold ring. Graze the other within 18 seconds and fly clear.',
   };
   return `
@@ -59,8 +60,9 @@ export function retryApproach(sim: FluidSimEngine, judge: FlightJudge): boolean 
   const line = nextQualification(f.chart);
   if (!line || LESSONS[line].world !== f.world || f.transit > 0) return false;
 
+  // Allow about 0.4 s to commit to the dive and leave room to level above the bed.
   const setup = line === 'binary' ? orbitalApproach(sim) : line === 'breach'
-    ? { pos: vec3(0, sim.terrain.waterHeightAt(0, 440) + 4.5, 440), vel: vec3(0, 0, -60) }
+    ? { pos: vec3(0, sim.terrain.waterHeightAt(0, 400) + 4.5, 400), vel: vec3(0, -4, -62) }
     : { pos: vec3(72, 208, -620), vel: vec3(0, 0, -82) };
   if (!setup || sim.gravity.sample(setup.pos).dominantBodyDist < 50 ||
       sim.terrain.sample(setup.pos, p.wingspan).agl < (line === 'breach' ? 4 : 12)) return false;
@@ -73,6 +75,23 @@ export function retryApproach(sim: FluidSimEngine, judge: FlightJudge): boolean 
   p.quat = qFromAxisAngle(vec3(0, 1, 0), Math.atan2(-p.vel.x, -p.vel.z));
   p.omega = vec3();
   p._prevLeftTip = p._prevRightTip = null;
+  // Clear the abandoned maneuver before solving air trim, including the first
+  // frame after a submerged retry. Keep earned momentum and capacitor heat.
+  f.medium = 'air';
+  f.depthM = 0;
+  f.bottomClearanceM = null;
+  f.carve = 'ready';
+  if (sim.survey) sim.survey.index = 0;
+  const prop = p._propulsion;
+  if (prop) {
+    resetCarve(prop);
+    prop._prevBoostRequested = prop.boostActive = false;
+    prop.boostLevel = prop.boostThrustFraction = 0;
+    prop.whipCarvePulse = prop.whipBonusThrustFraction = 0;
+  }
+  p.aero.boostActive = p.aero.whipPrimed = false;
+  p.aero.boostLevel = 0;
+  p.aero.whipCarvePulse = p.aero.soarBoostPulse = p.aero.slingshotPulse = 0;
   const { governorActive, flightLaw, antiIceEnabled } = p.controls;
   p.controls = { ...createInitialControlState(governorActive), flightLaw, antiIceEnabled };
   sim.solveLevelTrim(p, createAeroModel(p.tier));

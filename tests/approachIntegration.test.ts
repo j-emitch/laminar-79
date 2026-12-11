@@ -1,0 +1,143 @@
+import { describe, expect, it } from 'vitest';
+import { createDefaultDossier, hydrateChart, saveChartChanges } from '../src/ai/dossier';
+import { region, transfer } from '../src/campaign/expedition';
+import { retryApproach } from '../src/campaign/flightLessons';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { FluidSimEngine } from '../src/sim/engine';
+import { FlightJudge } from '../src/sim/flightJudge';
+import { flightOf, supportRating, type FlightWorld } from '../src/sim/flightMastery';
+import { bodyAxes } from '../src/sim/math';
+import type { CraftTierId, RawKeyState } from '../src/sim/types';
+
+// Use the same fixed-step judge, Y approaches and passage handoffs as the app.
+// No position changes, simulated signals or clock skips after launch.
+function expedition(world: FlightWorld, tier: CraftTierId) {
+  const sim = new FluidSimEngine(1979);
+  const judge = new FlightJudge();
+  const dossier = createDefaultDossier();
+  if (world === 'twin_mirrors') dossier.chart.qualifications.push('ridge');
+  const enc = region(world);
+  sim.initWorld({ ...enc, encounterId: world, expedition: true, spawns: [{
+    id: 'player', name: 'Operator', isPlayer: true, tier, autoTrim: true,
+    upgrades: dossier.upgrades, harmony: 100, pos: enc.playerSpawnPos, vel: enc.playerSpawnVel,
+  }] });
+  hydrateChart(sim.getPlayer()!, world, dossier);
+
+  function tick(input: Partial<RawKeyState>) {
+    const s = sim.step({ player: { ...createEmptyRawKeys(), throttleMode: 'persistent', ...input } });
+    const player = sim.getPlayer()!;
+    judge.step(player, s);
+    saveChartChanges(player, dossier);
+    return s;
+  }
+
+  function flyNorth(turnAltitude: number, destination: FlightWorld) {
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    let descending = false;
+    for (let i = 0; i < 5000 && f.transit < 1; i++) {
+      if (p.pos.y > turnAltitude) descending = true;
+      const { forward, right } = bodyAxes(p.quat);
+      const pitch = (descending ? -0.22 : 0.38) - forward.y - (p.pos.y < 1100 ? 0.48 : 0.2) * p.omega.x;
+      const bank = right.y + p.omega.z * 0.25;
+      const drift = forward.x - p.omega.y * 0.25;
+      tick({
+        throttleUp: true, boost: i > 10 && i < 260,
+        pitchDown: pitch < -0.07, pitchUp: pitch > 0.07,
+        rollRight: bank > 0.07, rollLeft: bank < -0.07,
+        yawRight: drift < -0.07, yawLeft: drift > 0.07,
+      });
+    }
+    expect(transfer(sim)?.id).toBe(destination);
+    expect(flightOf(sim.getPlayer()!).chart).toEqual(dossier.chart);
+  }
+
+  function flyChannel() {
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    expect(retryApproach(sim, judge)).toBe(true);
+    // Start pitching 150 ms after Y and release shortly after the splash.
+    const dive = (i: number) => ({ pitchDown: i >= 18 && i < 71, throttleUp: i >= 18 && i < 103 });
+    // Abandon the first dive after the first survey mark, while still submerged.
+    for (let i = 0; i < 280; i++) tick(dive(i));
+    expect(f.medium).toBe('submerged');
+    expect(sim.survey?.index).toBe(1);
+    expect(retryApproach(sim, judge)).toBe(true);
+    expect(sim.survey?.index).toBe(0);
+    expect(f).toMatchObject({ medium: 'air', depthM: 0, bottomClearanceM: null, carve: 'ready' });
+    expect(p.aero.agl).toBeCloseTo(4.5);
+    expect(p.prevPos).toEqual(p.pos);
+    expect(p.prevQuat).toEqual(p.quat);
+
+    const media = [f.medium];
+    let pull = Infinity, splashes = 0, scrapes = 0, exit = Infinity;
+    for (let i = 0; i < 1300 && supportRating(f.chart) === 9; i++) {
+      // Give the pilot 300 ms to react to the vent cue.
+      if (f.cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 36);
+      const s = tick({ ...dive(i), pitchUp: i >= pull && i < pull + 80 });
+      if (s.recentWaterSplash) splashes++;
+      if (s.recentTerrainScrape) scrapes++;
+      if (f.medium !== media.at(-1)) {
+        media.push(f.medium);
+        if (f.medium === 'air') exit = sim.tickCount;
+      }
+    }
+    expect(media).toEqual(['air', 'entering', 'submerged', 'breaching', 'air']);
+    expect([splashes, scrapes]).toEqual([1, 0]);
+    expect(sim.tickCount - exit).toBeGreaterThanOrEqual(108);
+    expect(dossier.chart).toEqual({ discoveries: ['twin_mirrors'], qualifications: ['ridge', 'breach'] });
+    expect(supportRating(f.chart)).toBe(12);
+  }
+  return { sim, judge, dossier, tick, flyNorth, flyChannel };
+}
+
+describe('connected flight qualifications', () => {
+  it('cancels an armed turn on retry without granting a whip or recharging the boost', () => {
+    const { sim, judge, tick } = expedition('calibration', 'sol_drifter');
+    const p = sim.getPlayer()!;
+    for (let i = 0; i < 125; i++) tick({ pitchUp: i < 70, rollRight: i < 70 });
+    expect(flightOf(p).carve).toBe('released');
+    expect(retryApproach(sim, judge)).toBe(true);
+    expect(p._propulsion).toMatchObject({ carve: 'ready', whipWindowSec: 0 });
+    expect(p.aero.whipPrimed).toBe(false);
+    expect(tick({ boost: true }).recentWhipCarve).toBe(false);
+    expect(p.aero.boostActive).toBe(true);
+    const charge = p._propulsion!.boostCharge;
+    expect(retryApproach(sim, judge)).toBe(true);
+    expect(p.controls.boostRequested).toBe(false);
+    expect(p._propulsion).toMatchObject({ boostActive: false, boostCharge: charge, boostLevel: 0 });
+  });
+
+  it.each(['velvet_saucer', 'stardust'] as const)('discovers the vent and earns 12 g on %s', tier => {
+    expedition('twin_mirrors', tier).flyChannel();
+  });
+
+  it('earns 9, 12 and 15 g on one stock Sol-Drifter expedition from a fresh chart', () => {
+    const { sim, judge, dossier, tick, flyNorth, flyChannel } = expedition('calibration', 'sol_drifter');
+    expect(supportRating(dossier.chart)).toBe(7.5);
+    for (let i = 0; i < 1000 && !dossier.chart.qualifications.length; i++) {
+      tick({ pitchUp: i < 70, rollRight: i < 70, boost: i >= 125 && i < 147, pitchDown: i >= 320 && i < 345 });
+    }
+    expect(supportRating(dossier.chart)).toBe(9);
+    flyNorth(1500, 'twin_mirrors');
+    flyChannel();
+    flyNorth(1540, 'roche_slingshot');
+
+    const p = sim.getPlayer()!;
+    expect(retryApproach(sim, judge)).toBe(true);
+    const passes: string[] = [];
+    let lastPass = Infinity;
+    for (let i = 0; i < 2100 && supportRating(dossier.chart) === 12; i++) {
+      const s = tick({ boost: i >= 300 && i < 328 });
+      if (s.recentSlingshot) {
+        passes.push(p.aero.dominantBodyName!);
+        lastPass = sim.tickCount;
+      }
+    }
+    expect(passes).toEqual(['Castor-79', 'Pollux-79']);
+    expect(sim.tickCount - lastPass).toBeGreaterThanOrEqual(108);
+    expect(dossier.chart.qualifications).toEqual(['ridge', 'breach', 'binary']);
+    expect(supportRating(dossier.chart)).toBe(15);
+    expect(sim.encounter).toMatchObject({ phase: 'active', xpEarned: 0, creditsEarned: 0 });
+  }, 20_000);
+});
