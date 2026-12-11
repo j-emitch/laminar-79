@@ -139,11 +139,18 @@ describe('connected flight qualifications', () => {
     expect(tick({}).playerSlingshotChain).toBe(2);
   });
 
-  it.each([[720, 36, 36], [1158, 24, 24], [1218, 24, 24]])(
-    'clears both moving moons following the burn cue after %i passive ticks', (coast, delay, burn) => {
+  it.each([
+    { start: 'retry', coast: 720, delay: 36, burn: 36 },
+    { start: 'retry', coast: 1158, delay: 24, burn: 24 },
+    { start: 'retry', coast: 1218, delay: 24, burn: 24 },
+    { start: 'spawn', coast: 540, delay: 24, burn: 24 }, // overlapping shells
+    { start: 'spawn', coast: 2400, delay: 24, burn: 24 }, // high Pollux
+    { start: 'spawn', coast: 4800, delay: 24, burn: 24 }, // mountain across the run-in
+  ])('clears both moving moons on cue after $coast passive ticks from $start',
+    ({ start, coast, delay, burn }) => {
       const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
       const p = sim.getPlayer()!;
-      expect(retryApproach(sim, judge)).toBe(true);
+      if (start === 'retry') expect(retryApproach(sim, judge)).toBe(true);
       for (let i = 0; i < coast; i++) tick({});
       expect(supportRating(dossier.chart)).toBe(12);
       expect(retryApproach(sim, judge)).toBe(true);
