@@ -1312,7 +1312,10 @@ class LaminarApp {
       this.accumulator += frameDt;
       // Finish the departure frame with its own signals. Build exactly once,
       // before the first destination tick, even on displays faster than physics.
-      if (this.accumulator >= FIXED_DT && this.sim.getPlayer()?.flight?.transit === 1) {
+      // Use the same rounding tolerance for arrival and stepping. At 120 Hz
+      // a frame can be a fraction of a nanosecond short of one fixed tick.
+      const stepThreshold = FIXED_DT - 1e-9;
+      if (this.accumulator >= stepThreshold && this.sim.getPlayer()?.flight?.transit === 1) {
         const arrival = transfer(this.sim);
         if (arrival) {
           this.currentEncounter = arrival;
@@ -1350,7 +1353,7 @@ class LaminarApp {
       let latchedSeaSprayOnGlass = 0;
       const extSim = this.sim as ExtendedSimEngine;
 
-      while (this.accumulator + 1e-9 >= FIXED_DT && steps < maxStepsPerFrame) {
+      while (this.accumulator >= stepThreshold && steps < maxStepsPerFrame) {
         const inputs: Record<string, RawKeyState> = {};
         const player = this.sim.getPlayer();
         if (player) {
