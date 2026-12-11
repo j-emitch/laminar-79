@@ -1245,7 +1245,8 @@ class LaminarApp {
 
     if (f.expedition) {
       this.lastTutorialStep = -1;
-      this.transmitRadioBark(expeditionVector(this.sim), 6, !keepPaused);
+      if (this.sim.passage.inbound) this.hud.showRequestedReport(expeditionVector(this.sim), 6, !keepPaused);
+      else this.transmitRadioBark(expeditionVector(this.sim), 6, !keepPaused);
       return;
     }
     this.lastTutorialStep = enc.id === 'calibration' ? 0 : -1;
@@ -2462,7 +2463,7 @@ class LaminarApp {
         4.2
       );
     } else if (
-      this.lastSignals.recentWaterSplash &&
+      flight.medium === 'air' && this.lastSignals.recentWaterSplash &&
       this.sim.simTime - this.lastTerrainRadioTime >= 3.0
     ) {
       this.lastTerrainRadioTime = this.sim.simTime;

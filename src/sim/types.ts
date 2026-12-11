@@ -225,6 +225,7 @@ export interface AircraftAeroTelemetry {
   inCloudFactor?: number; // 0..1 volumetric cumulus cloud immersion
   overWater?: boolean; // True when flying over river, lagoon, oasis, or ocean surface
   waterDepth?: number; // Local surface-to-bed distance in metres, including while airborne
+  diveHeld?: boolean; // Conscious nose-down input at contact, before stick smoothing
   waterfallProximity?: number; // 0..1 proximity to nearest plunging cliff waterfall mist zone
   climateId?: WorldClimateId; // Active world climate preset ID
   icingFactor?: number; // 0..1 active alpine wing icing severity
