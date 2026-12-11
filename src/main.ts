@@ -38,7 +38,7 @@ import {
 } from './sim/shadowProbe';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
-import { FlightKeys } from './sim/flightKeys';
+import { FlightKeys, MAX_FLIGHT_STEPS_PER_FRAME } from './sim/flightKeys';
 import { FlightJudge } from './sim/flightJudge';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
@@ -672,6 +672,7 @@ class LaminarApp {
     window.addEventListener('blur', () => this.clearFlightInput());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.clearFlightInput();
+      else this.lastFrameMs = performance.now();
     });
 
     // Capture-phase Escape / P handler so Hangar ALWAYS opens reliably regardless of focused element!
@@ -1280,7 +1281,8 @@ class LaminarApp {
   private loop(nowMs: number): void {
     requestAnimationFrame((t) => this.loop(t));
 
-    const frameDt = Math.min(0.05, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
+    const elapsed = Math.max(0, (nowMs - this.lastFrameMs) / 1000);
+    const frameDt = Math.min(0.05, elapsed);
     this.lastFrameMs = nowMs;
 
     // Smooth Pilot Peripheral Wing-Glance (Z = +42 deg left, M = -42 deg right, spring-return on release)
@@ -1313,7 +1315,14 @@ class LaminarApp {
     extRenderer.setHeadLook?.(this.headLookYaw, this.headLookPitch);
 
     if (!this.paused) {
-      this.accumulator += frameDt;
+      const backlog = this.accumulator + elapsed;
+      this.accumulator = this.flightKeys.retainBacklog(backlog, nowMs);
+      if (this.accumulator < backlog) {
+        // An omitted interval cannot prove a continuous load or a timely release.
+        const player = this.sim.getPlayer();
+        if (player?._propulsion) resetCarve(player._propulsion);
+        if (player?.flight) player.flight.carve = 'ready';
+      }
       // Finish the departure frame with its own signals. Build exactly once,
       // before the first destination tick, even on displays faster than physics.
       if (flightStepDue(this.accumulator) && this.sim.getPlayer()?.flight?.transit === 1) {
@@ -1324,7 +1333,6 @@ class LaminarApp {
         }
       }
       let steps = 0;
-      const maxStepsPerFrame = 6;
       const beatNow = this.sim.getBeatInfo();
       const primaryShearAlt = this.sim.flowField.shearLayers[0]?.altitude ?? 250;
 
@@ -1354,7 +1362,7 @@ class LaminarApp {
       let latchedSeaSprayOnGlass = 0;
       const extSim = this.sim as ExtendedSimEngine;
 
-      while (flightStepDue(this.accumulator) && steps < maxStepsPerFrame) {
+      while (flightStepDue(this.accumulator) && steps < MAX_FLIGHT_STEPS_PER_FRAME) {
         const inputs: Record<string, RawKeyState> = {};
         const player = this.sim.getPlayer();
         if (player) {
