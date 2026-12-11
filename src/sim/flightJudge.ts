@@ -25,6 +25,11 @@ type Attempt =
   | { stage: 'recover'; stable: number; vx: number; vz: number };
 
 const HOLD_SECONDS = 0.9;
+const FIRST_EXIT_SECONDS = 0.75;
+
+function steeringCue(p: AircraftState): string {
+  return p.aero.boostOverheated ? 'STEER IN RING' : 'STEER OR HOLD N';
+}
 
 function lostControl(p: AircraftState, s: SimSignals, f: FlightState): boolean {
   // Depths emits both splash and burst on the first frame of an intentional entry.
@@ -232,7 +237,7 @@ export class FlightJudge {
       ? this.steering + FIXED_DT : 0;
     if (this.steering >= 0.08) {
       this.steerTime = this.time;
-      if (a.stage === 'hop' && this.time - this.since < 0.75) a.aimed = true;
+      if (a.stage === 'hop' && this.time - this.since < FIRST_EXIT_SECONDS) a.aimed = true;
     }
     if (a.stage === 'hop' && this.time - this.since > 18) return this.retry('LINK BOTH MOONS');
     if (!s.recentSlingshot || aero.isStalled) return;
@@ -287,12 +292,12 @@ export class FlightJudge {
           if (this.time - this.since > 12) return '';
           return f.expedition && this.time - this.since < 6 ? '12 G · R FOR CHANNEL' : '12 G · Y FOR APPROACH';
         }
-        if (this.time - this.since > 12) return '';
-        if (line === 'ridge') {
-          if (!this.practicing && !f.expedition && s.tutorialStep < 2) return '';
-          return '9 G · BANK A/D + PULL';
+        if (line === 'binary') {
+          if ((p.aero.oberthWindowFactor ?? 0) > 0) return steeringCue(p);
+          return this.time - this.since > 12 ? '' : '15 G · SKIM GOLD RING';
         }
-        return (p.aero.oberthWindowFactor ?? 0) > 0 ? 'STEER OR HOLD N' : '2/3 · SKIM FIRST MOON';
+        if (this.time - this.since > 12 || (!this.practicing && !f.expedition && s.tutorialStep < 2)) return '';
+        return '9 G · BANK A/D + PULL';
       case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
       case 'release':
         if (p.aero.boostOverheated) return 'BOOST COOLING';
@@ -303,7 +308,14 @@ export class FlightJudge {
       case 'vent': return Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1
         ? 'PULL UP AT VENT' : 'FOLLOW THE CURRENT';
       case 'surface': return 'RISE THROUGH SWELL';
-      case 'hop': return a.first === 'Castor-79' ? 'SKIM POLLUX' : 'SKIM CASTOR';
+      case 'hop':
+        // A glancing pass can count on the very first tick in the shell.
+        // Keep teaching the burn while steering can still direct that exit.
+        if (!a.aimed && (p.aero.oberthWindowFactor ?? 0) > 0 &&
+            (this.time - this.since < FIRST_EXIT_SECONDS || p.aero.dominantBodyName !== a.first)) {
+          return steeringCue(p);
+        }
+        return a.first === 'Castor-79' ? 'SKIM POLLUX' : 'SKIM CASTOR';
       case 'recover': {
         if (a.stable > 0) return 'HOLD HEADING';
         const slope = p.vel.y / Math.max(1, Math.hypot(p.vel.x, p.vel.z));

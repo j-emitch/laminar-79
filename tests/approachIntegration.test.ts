@@ -180,6 +180,28 @@ describe('connected flight qualifications', () => {
     expect(p._propulsion).toMatchObject({ boostActive: false, boostCharge: charge, boostLevel: 0 });
   });
 
+  it.each([
+    { tier: 'sol_drifter', delay: 24, burn: 24, expected: 15 },
+    { tier: 'velvet_saucer', delay: 30, burn: 26, expected: 15 },
+    { tier: 'sol_drifter', delay: 24, burn: 1, expected: 12 },
+  ] as const)('teaches the Pollux-first entry without Y on $tier with a $burn tick burn',
+    ({ tier, delay, burn, expected }) => {
+      const { sim, tick, dossier } = expedition('roche_slingshot', tier);
+      const p = sim.getPlayer()!;
+      const f = flightOf(p);
+      const passes: string[] = [];
+      let ignite = Infinity, lower = Infinity;
+      for (let i = 0; i < 1850 && supportRating(dossier.chart) === 12; i++) {
+        if (f.cue === 'STEER OR HOLD N') ignite = Math.min(ignite, i + delay);
+        if (f.cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + delay);
+        const s = tick({ boost: i >= ignite && i < ignite + burn, pitchDown: i >= lower && i < lower + 35 });
+        if (s.recentSlingshot) passes.push(p.aero.dominantBodyName!);
+      }
+      expect(ignite).toBeLessThan(850);
+      expect(passes).toEqual(['Pollux-79', 'Castor-79']);
+      expect(supportRating(dossier.chart)).toBe(expected);
+    }, 15_000);
+
   it('starts a fresh binary chain on Y and saves the refill for the second moon', () => {
     const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
     const p = sim.getPlayer()!;
