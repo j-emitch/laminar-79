@@ -2,13 +2,15 @@ import { region } from '../campaign/expedition';
 import { ClimateField } from '../sim/climate';
 import { adjacentWorld } from '../sim/flightMastery';
 import { applyLightingPresetToClimate, nextLightingPreset, type LightingTimePreset } from '../sim/shadowProbe';
-import { relight, sampleRegion, sceneryKey, type RegionRequest, type RegionScenery } from './regionScenery';
+import { regionSteps, relight, sampleRegion, sceneryKey, type RegionRequest, type RegionScenery } from './regionScenery';
+import { sampleInBackground } from './sampling';
 
 /** Sample both courses while the pilot is flying. No waiting at the boundary:
- * a cold arrival or unavailable worker uses the identical synchronous builders. */
+ * the fallback schedules the same samples in short slices between frames. */
 export class RegionPreparation {
   private active?: RegionScenery;
   private worker?: Worker;
+  private cancelFallback?: () => void;
   private readonly ready = new Map<string, RegionScenery>();
 
   enter(current: RegionRequest | undefined, preset: LightingTimePreset): RegionScenery | undefined {
@@ -22,38 +24,55 @@ export class RegionPreparation {
     const hit = this.ready.get(key);
     this.dispose();
     this.active = hit ? relight(hit, current) : sampleRegion(current, []);
-    if (typeof Worker === 'undefined') return this.active;
+    const pending = new Map<string, RegionRequest>();
+    for (const direction of [1, -1] as const) {
+      const world = adjacentWorld(current.world, direction);
+      const { terrainConfig: terrain, climateConfig } = region(world);
+      const lit = (time: LightingTimePreset) => new ClimateField(applyLightingPresetToClimate(climateConfig, time)).config;
+      const next = nextLightingPreset(preset);
+      const request: RegionRequest = {
+        world, terrain, climate: lit(preset),
+        alternateSuns: [lit(next).sunDir, lit(nextLightingPreset(next)).sunDir],
+      };
+      pending.set(sceneryKey(request), request);
+    }
+    const fallback = () => {
+      this.stop();
+      this.cancelFallback = sampleInBackground(this.sampleRemaining(pending));
+    };
+    if (typeof Worker === 'undefined') {
+      fallback();
+      return this.active;
+    }
     try {
       const worker = new Worker(new URL('./region.worker.ts', import.meta.url), { type: 'module' });
       this.worker = worker;
-      const pending = new Set<string>();
       worker.onmessage = ({ data }: MessageEvent<RegionScenery>) => {
         if (this.worker !== worker || !pending.delete(data.key)) return;
         this.ready.set(data.key, data);
         if (!pending.size) this.stop();
       };
       worker.onerror = worker.onmessageerror = () => {
-        if (this.worker === worker) this.stop();
+        if (this.worker === worker) fallback();
       };
-      for (const direction of [1, -1] as const) {
-        const world = adjacentWorld(current.world, direction);
-        const { terrainConfig: terrain, climateConfig } = region(world);
-        const lit = (time: LightingTimePreset) => new ClimateField(applyLightingPresetToClimate(climateConfig, time)).config;
-        const next = nextLightingPreset(preset);
-        const request: RegionRequest = {
-          world, terrain, climate: lit(preset),
-          alternateSuns: [lit(next).sunDir, lit(nextLightingPreset(next)).sunDir],
-        };
-        pending.add(sceneryKey(request));
-        worker.postMessage(request);
-      }
+      for (const request of pending.values()) worker.postMessage(request);
     } catch {
-      this.stop();
+      fallback();
     }
     return this.active;
   }
 
+  private *sampleRemaining(pending: Map<string, RegionRequest>) {
+    for (const [key, request] of pending) {
+      const scene = yield* regionSteps(request, []);
+      this.ready.set(key, scene);
+    }
+    this.cancelFallback = undefined;
+  }
+
   private stop(): void {
+    this.cancelFallback?.();
+    this.cancelFallback = undefined;
     this.worker?.terminate();
     this.worker = undefined;
   }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { finishSampling } from './sampling';
 import { clamp } from '../sim/math';
 import { REGION_RADIUS } from '../sim/passage';
 import type { TerrainField } from '../sim/terrain';
@@ -14,6 +15,10 @@ export function perimeterIndex(i: number, cols: number): number {
  * the central basin. The inner row shares every perimeter sample with its parent.
  * Both meshes use the parent's live lighting, waves, shore and wake uniforms. */
 export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, water: boolean): THREE.BufferGeometry {
+  return finishSampling(outerSteps(source, field, water));
+}
+
+export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, water: boolean) {
   const geo = new THREE.BufferGeometry();
   const positions = source.getAttribute('position');
   const cols = Math.sqrt(positions.count);
@@ -40,6 +45,7 @@ export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, wat
   const half = TERRAIN_SPAN / 2;
   let cursor = 0;
   for (let row = 1; row <= rows; row++) {
+    yield;
     const scale = 1 + (extent / half - 1) * row / rows;
     for (let i = 0; i < stride; i++) {
       const k = row * stride + i;
@@ -75,6 +81,7 @@ export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, wat
   }
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   if (!water) {
+    yield;
     geo.computeVertexNormals();
     for (let i = 0; i < count; i++) attrs.aDetail.setY(i, 1 - attrs.normal.getY(i));
   }

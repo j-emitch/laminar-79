@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { finishSampling } from './sampling';
 import { computeWaterfallWindDeflection } from '../sim/atmosphereDynamics';
 import {
   CLOUD_FIELD_SPAN,
@@ -761,6 +762,12 @@ export function createClimateEnvironmentMap(
 export function landSunVisibility(
   terrain: TerrainField, sunDir: ClimateConfig['sunDir'], positions: Float32Array, heights?: Float32Array
 ): Float32Array {
+  return finishSampling(sunSteps(terrain, sunDir, positions, heights));
+}
+
+export function* sunSteps(
+  terrain: TerrainField, sunDir: ClimateConfig['sunDir'], positions: Float32Array, heights?: Float32Array
+) {
   const segs = TERRAIN_SEGMENTS;
   const cols = segs + 1;
   const halfSpan = TERRAIN_SPAN * 0.5;
@@ -803,6 +810,7 @@ export function landSunVisibility(
   };
 
   for (let idx = 0; idx < heights.length; idx++) {
+    if (idx % 512 === 0) yield;
     const wx = positions[idx * 3];
     const wz = positions[idx * 3 + 2];
     const h = heights[idx];
@@ -828,6 +836,13 @@ export function buildLandGrid(
   terrain: TerrainField,
   climate: ClimateConfig
 ): THREE.BufferGeometry {
+  return finishSampling(landSteps(terrain, climate));
+}
+
+export function* landSteps(
+  terrain: TerrainField,
+  climate: ClimateConfig
+) {
   const cfg = terrain.config;
   const segs = TERRAIN_SEGMENTS;
   const cols = segs + 1;
@@ -857,6 +872,7 @@ export function buildLandGrid(
 
   // Pass 1: Sample heights, biome weights & river masks across the 256×256 radial-clustered grid
   for (let gz = 0; gz < cols; gz++) {
+    yield;
     const wz = axisZ[gz];
     const rowOffset = gz * cols;
     for (let gx = 0; gx < cols; gx++) {
@@ -886,6 +902,7 @@ export function buildLandGrid(
 
   // Pass 2: Compute exact grid normals and multi-scale valley/cavity AO.
   for (let gz = 0; gz < cols; gz++) {
+    yield;
     const gzM1 = Math.max(0, gz - 1);
     const gzP1 = Math.min(segs, gz + 1);
     const dzSpan = Math.max(0.5, axisZ[gzP1] - axisZ[gzM1]);
@@ -955,7 +972,7 @@ export function buildLandGrid(
     }
   }
 
-  const sunVis = landSunVisibility(terrain, climate.sunDir, positions, heights);
+  const sunVis = yield* sunSteps(terrain, climate.sunDir, positions, heights);
   const indices = new Uint32Array(segs * segs * 6);
   let ptr = 0;
   for (let gz = 0; gz < segs; gz++) {
@@ -1618,6 +1635,13 @@ export function buildWaterGrid(
   terrain: TerrainField,
   climate: ClimateConfig
 ): THREE.BufferGeometry | null {
+  return finishSampling(waterSteps(terrain, climate));
+}
+
+export function* waterSteps(
+  terrain: TerrainField,
+  climate: ClimateConfig
+) {
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
   if ((!climate.hasOcean && !climate.hasRiver) || waterY <= -900 || terrain.config.maxRelief <= 0.001) {
     return null;
@@ -1644,6 +1668,7 @@ export function buildWaterGrid(
   }
 
   for (let gz = 0; gz < cols; gz++) {
+    yield;
     const wz = axisZ[gz];
     const rowOffset = gz * cols;
     // River flows along +Z (from northern mountains toward southern valley/ocean)
@@ -1680,6 +1705,7 @@ export function buildWaterGrid(
   // Exact physical-meter 2-pass 2D Chamfer Distance Transform to nearest dry rock / sea-cliff shoreline!
   // Guarantees crisp white breaking surf collars & glowing turquoise coral shoals even around 90° sheer sea-stacks!
   for (let gz = 0; gz < cols; gz++) {
+    yield;
     const rowOffset = gz * cols;
     const dzPrev = gz > 0 ? Math.abs(axisZ[gz] - axisZ[gz - 1]) : 999;
     for (let gx = 0; gx < cols; gx++) {
@@ -3705,6 +3731,14 @@ export function placeBiomeProps(
   climate: ClimateConfig,
   rings: CalibrationRing[]
 ) {
+  return finishSampling(biomeSteps(terrain, climate, rings));
+}
+
+export function* biomeSteps(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  rings: CalibrationRing[]
+) {
   const cfg = terrain.config;
   if (cfg.maxRelief <= 0.001) return null;
 
@@ -3829,6 +3863,7 @@ export function placeBiomeProps(
     };
 
     for (let z = -1520; z <= 1180; z += 44) {
+      yield;
       for (const side of [-1, 1]) {
         // Organic grove probability creates natural alternating sandy point-bars & dense lush palm oases!
         if (nextRand() < 0.24) continue;
@@ -3866,6 +3901,7 @@ export function placeBiomeProps(
       const oasisCz = -420;
       const sectorCount = 46;
       for (let s = 0; s < sectorCount; s++) {
+        yield;
         // Leave occasional inviting sandy beach coves around the emerald spring shoreline
         if (nextRand() < 0.10) continue;
         const baseAng = (s / sectorCount) * Math.PI * 2 + (nextRand() - 0.5) * 0.11;
@@ -4024,6 +4060,7 @@ export function placeBiomeProps(
   // flooded basin get rich foliage even where riverMaskAt remains high!
   if (cfg.biome === 'calypso_canyon' && waterY > -900) {
     for (let z = -1020; z <= 240; z += 14) {
+      yield;
       const rCx = terrain.riverCenterX(z);
       for (let lat = -220; lat <= 220; lat += 14) {
         if (jungleCount >= maxJungleCount) break;
@@ -4049,6 +4086,7 @@ export function placeBiomeProps(
   const xMaxScan = cfg.biome === 'calypso_canyon' ? 1120 : TERRAIN_CENTER_X + halfSpan;
 
   for (let gz = zMaxScan; gz >= zMinScan; gz -= gridStep) {
+    yield;
     for (let gx = xMinScan; gx <= xMaxScan; gx += gridStep) {
       if (jungleCount >= maxJungleCount && otherCount >= maxOtherCount) break;
 

@@ -2,8 +2,9 @@ import { BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three';
 import { RegionTerrain } from '../sim/regionTerrain';
 import type { FlightWorld } from '../sim/flightMastery';
 import type { ClimateConfig, TerrainConfig } from '../sim/types';
-import { buildLandGrid, buildWaterGrid, landSunVisibility, placeBiomeProps } from './environmentBuilders';
-import { outerGrid, perimeterIndex } from './outerTerrain';
+import { biomeSteps, landSteps, landSunVisibility, placeBiomeProps, sunSteps, waterSteps } from './environmentBuilders';
+import { outerSteps, perimeterIndex } from './outerTerrain';
+import { finishSampling } from './sampling';
 
 export interface RegionRequest {
   world: FlightWorld;
@@ -62,14 +63,18 @@ export function unpack(grid: Grid): BufferGeometry {
 }
 
 export function sampleRegion(request: RegionRequest, buffers: Transferable[]): RegionScenery {
+  return finishSampling(regionSteps(request, buffers));
+}
+
+export function* regionSteps(request: RegionRequest, buffers: Transferable[]): Generator<void, RegionScenery> {
   const field = new RegionTerrain(request.terrain);
   field.extended = true;
-  const land = buildLandGrid(field, request.climate);
-  const water = buildWaterGrid(field, request.climate);
+  const land = yield* landSteps(field, request.climate);
+  const water = yield* waterSteps(field, request.climate);
   const grid = pack(land, buffers);
   const shadows = new Map([[JSON.stringify(request.climate.sunDir), grid.attributes.aSunVis.array]]);
   for (const sun of request.alternateSuns ?? []) {
-    const mask = landSunVisibility(field, sun, grid.attributes.position.array);
+    const mask = yield* sunSteps(field, sun, grid.attributes.position.array);
     shadows.set(JSON.stringify(sun), mask);
     buffers.push(mask.buffer);
   }
@@ -77,10 +82,10 @@ export function sampleRegion(request: RegionRequest, buffers: Transferable[]): R
     key: sceneryKey(request),
     shadows,
     land: grid,
-    landRim: pack(outerGrid(land, field, false), buffers),
+    landRim: pack(yield* outerSteps(land, field, false), buffers),
     water: water && pack(water, buffers),
-    waterRim: water && pack(outerGrid(water, field, true), buffers),
-    props: placeBiomeProps(field, request.climate, []),
+    waterRim: water && pack(yield* outerSteps(water, field, true), buffers),
+    props: yield* biomeSteps(field, request.climate, []),
   };
 }
 
