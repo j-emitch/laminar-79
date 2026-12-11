@@ -479,7 +479,13 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const data = signals && instruments(signals, craft);
     if (signals && data) {
       const region = data.flight?.world ?? tactical?.planetName ?? '';
-      this.loads.update(data, signals, region + craft.tier, craft.decohered || !!craft.aero.glocRecovering);
+      const hit = signals.hitBurstPos;
+      const impact = hit && Math.hypot(hit.x - craft.pos.x, hit.y - craft.pos.y, hit.z - craft.pos.z) < 2;
+      const { controls, omega } = craft;
+      const steady = !controls.boostRequested && Math.hypot(omega.x, omega.y, omega.z) < 0.4 &&
+        Math.max(Math.abs(controls.pitch), Math.abs(controls.roll), Math.abs(controls.yaw)) < 0.35;
+      this.loads.update(data, signals, region + craft.tier,
+        craft.decohered || !!craft.aero.glocRecovering || !!impact, steady);
     }
 
     // Immediate repaint when global CRT mode switches; otherwise throttle repaint to ~30Hz

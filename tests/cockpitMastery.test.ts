@@ -104,6 +104,33 @@ describe('Physical flight instruments', () => {
     expect(instruments(signals).hazard).toBe('TERRAIN');
   });
 
+  it('captures an earned non-carve qualification but never a chart loaded on restart', () => {
+    const signals = launch().step({}, FIXED_DT);
+    const f = createFlight('twin_mirrors');
+    signals.flight = f;
+    qualifyFlight(f.chart, 'ridge');
+    const scope = new LoadScope();
+    const frame = () => {
+      signals.simTime += 0.05;
+      scope.update(instruments(signals), signals, f.world, false);
+    };
+    frame();
+    f.hullG = 9;
+    f.pilotG = 4;
+    frame();
+    expect(scope.best).toBeUndefined();
+    f.hullG = f.pilotG = 1;
+    qualifyFlight(f.chart, 'breach');
+    frame();
+    expect(scope.best?.hull[1]).toBe(9);
+    expect(scope.best?.seat[1]).toBe(4);
+    const ref = scope.best;
+    signals.simTime = 0;
+    frame();
+    expect(scope.live.count).toBe(1);
+    expect(scope.best).toBe(ref);
+  });
+
   it('holds only the cleanest completed line per region, rejecting shortcuts, impacts and blackout', () => {
     const signals = launch().step({}, FIXED_DT);
     const f = createFlight();
@@ -126,7 +153,7 @@ describe('Physical flight instruments', () => {
     step('exit');
     settle();
     expect(scope.best).toBeUndefined();
-    for (const key of ['recentTerrainScrape', 'recentGlocEnter'] as const) {
+    for (const key of ['recentTerrainScrape', 'recentGlocEnter', 'recentWaterSplash'] as const) {
       step('loaded', 5);
       step('released', 3);
       signals[key] = true;

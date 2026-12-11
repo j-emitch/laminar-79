@@ -34,14 +34,17 @@ export class LoadScope {
   private entry = -1;
   private stable = -1;
   private peak = 0;
+  private qualifications = 0;
   private previous: Instruments['carve'] = 'ready';
 
   get best() { return this.references.get(this.region); }
 
-  update(data: Instruments, signals: SimSignals, region: string, unsafe: boolean) {
+  update(data: Instruments, signals: SimSignals, region: string, unsafe: boolean, steady = true) {
     const now = signals.simTime;
+    const count = data.flight?.chart.qualifications.length ?? 0;
     if (region !== this.region || now < this.last || now - this.last > 0.5) {
       this.region = region;
+      this.qualifications = count;
       this.lastSample = -Infinity;
       this.live.count = 0;
       this.phase = this.previous = 'ready';
@@ -51,10 +54,20 @@ export class LoadScope {
       this.live.push(now, data.hull, data.seat);
       this.lastSample = now;
     }
+    const earned = count === this.qualifications + 1;
+    this.qualifications = count;
     const edge = data.carve !== this.previous;
     this.previous = data.carve;
     if (unsafe || data.hazard || signals.recentGlocEnter || signals.recentTerrainScrape ||
+        signals.recentWaterSplash || (signals.playerBlackout ?? 0) > 0.05 ||
         signals.recentGlocWakeUp || (data.flight?.transit ?? 0) > 0) {
+      this.phase = 'ready';
+      return;
+    }
+    // A newly validated qualification is also a clean completion. A breach or a
+    // binary flyby need not use a carve. Never count an existing chart on load.
+    if (earned && this.live.count > 1) {
+      this.capture(now - SPAN, region);
       this.phase = 'ready';
       return;
     }
@@ -76,23 +89,31 @@ export class LoadScope {
       if (data.carve !== this.phase) this.phase = 'ready';
       return;
     }
-    if (Math.abs(data.hull - 1) > 0.65 || Math.abs(data.seat - 1) > 0.65) {
+    if (!steady || Math.abs(data.hull - 1) > 0.65 || Math.abs(data.seat - 1) > 0.65) {
       this.stable = -1;
       return;
     }
     if (this.stable < 0) this.stable = now;
     if (now - this.stable < 0.75) return;
     this.phase = 'ready';
+    this.capture(this.entry, region);
+  }
+
+  private capture(start: number, region: string) {
     // Lowest peak transmitted load among clean exits wins. Keep one per world and tier.
-    if (this.peak >= (this.scores.get(region) ?? Infinity)) return;
     const ref = new Trace();
+    let peak = start === this.entry ? this.peak : 0;
     for (let j = this.live.count; j > 0; j--) {
       const i = (this.live.head + SIZE - j) % SIZE;
-      const t = this.live.time[i] - this.entry;
-      if (t >= -0.35) ref.push(t, this.live.hull[i], this.live.seat[i]);
+      const t = this.live.time[i] - start;
+      if (t >= -0.35) {
+        ref.push(t, this.live.hull[i], this.live.seat[i]);
+        peak = Math.max(peak, Math.abs(this.live.seat[i] - 1));
+      }
     }
+    if (peak >= (this.scores.get(region) ?? Infinity)) return;
     this.references.set(region, ref);
-    this.scores.set(region, this.peak);
+    this.scores.set(region, peak);
   }
 
   draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number) {
@@ -131,7 +152,7 @@ export class LoadScope {
     const best = this.best;
     // Roll the previous pass alongside this one, aligned to the load edge.
     if (best) {
-      const offset = this.phase === 'ready' ? -0.4 : now - this.entry - SPAN;
+      const offset = this.phase === 'ready' ? Math.min(0, best.time[0]) : now - this.entry - SPAN;
       plot(best, best.hull, offset, 'rgba(227,210,255,0.5)', 5);
     }
     plot(this.live, this.live.hull, now - SPAN, gold, 10);
