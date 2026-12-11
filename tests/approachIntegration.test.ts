@@ -294,6 +294,28 @@ describe('connected flight qualifications', () => {
       expect(supportRating(dossier.chart)).toBe(expected);
     }, 15_000);
 
+  it('withdraws the burn cue on a first-body strike until clear or retried', () => {
+    const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
+    const f = flightOf(sim.getPlayer()!);
+    expect(retryApproach(sim, judge)).toBe(true);
+    let hit = Infinity, passes = 0;
+    for (let i = 0; i < 520; i++) {
+      const s = tick({ pitchUp: i >= 66 && i < 115 });
+      if (s.hitBurstPos) hit = Math.min(hit, i);
+      if (s.recentSlingshot && i < hit) passes++;
+      if (i >= hit) {
+        expect(f.cue).toBe('CLEAR RING · Y RETRY');
+        expect(f.cueAction).toBeUndefined();
+      }
+    }
+    expect(hit).toBeLessThan(400);
+    expect(passes).toBe(0);
+    expect(supportRating(dossier.chart)).toBe(12);
+    expect(retryApproach(sim, judge)).toBe(true);
+    tick({});
+    expect(f.cue).toContain('SKIM GOLD RING');
+  });
+
   it('starts a fresh binary chain on Y and saves the refill for the second moon', () => {
     const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
     const p = sim.getPlayer()!;
