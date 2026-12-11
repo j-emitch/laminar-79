@@ -1,4 +1,6 @@
-import { HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, waterContact } from './depths';
+import {
+  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, waterContact,
+} from './depths';
 import { blendWaterWrench, createAeroModel, type AeroModel } from './aero';
 import {
   cloneAeroelasticWingState,
@@ -148,6 +150,7 @@ export class FluidSimEngine {
   private recentTerrainScrape = false;
   private recentWaterSplash = false;
   private readonly touchingWater = new WeakSet<AircraftState>();
+  private readonly airTrim = new WeakMap<AircraftState, number>();
   private recentSlingshot = false;
   private recentWhipCarve = false;
   private recentThrottleDetent = false;
@@ -928,6 +931,11 @@ export class FluidSimEngine {
     return vDot(finalWrench.forceWorld, bodyAxes(craft.quat).up) / (craft.mass * GRAVITY);
   }
 
+  private setTrim(craft: AircraftState, trim: number) {
+    craft.controls.trimWheelAngle += (trim - craft.controls.trimPitch) * 14;
+    craft.controls.trimPitch = trim;
+  }
+
   /**
    * In-flight auto-trim (B key): solves the 1-G pitch-torque equilibrium trimPitch for the
    * craft's current airspeed without cheating orientation or velocity.
@@ -1259,9 +1267,18 @@ export class FluidSimEngine {
       // (craft._icingFactor physically degrades effective stallAngle by up to -3.5° and Cl_max by up to -16% inside computeWrench)
       const aeroModel = this.aeroModels.get(craft.id) ?? createAeroModel(craft.tier);
       if (craft.controls.trimResetPulse) {
-        this.solveInFlightTrim(craft, aeroModel);
+        if (immersion) {
+          // Neutral tab lets buoyancy level the hull without changing angular momentum.
+          this.setTrim(craft, 0);
+          craft.controls._holdPitchRad = 0;
+          craft.controls._holdBankRad = 0;
+        } else {
+          this.solveInFlightTrim(craft, aeroModel);
+        }
       }
-      const wrench = aeroModel.computeWrench(craft, this.flowField, centerFlow, dt, this.simTime);
+      const wrench = aeroModel.computeWrench(
+        craft, this.flowField, centerFlow, dt, this.simTime, immersion ? this.airTrim.get(craft) : undefined
+      );
 
       if (immersion) {
         blendWaterWrench(craft, wrench, immersion.current, immersion.fraction, gSample.accel.y);
@@ -1494,6 +1511,11 @@ export class FluidSimEngine {
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
       const touchingWater = this.touchingWater.has(craft);
       const contact = waterContact(craft, tSample, diveHeld, touchingWater);
+      if (contact === 'dive') {
+        // Keep the air setting on the exposed wing during both transitions.
+        this.airTrim.set(craft, craft.controls.trimPitch);
+        this.setTrim(craft, 0);
+      }
       if (contact !== 'clear' && !touchingWater) {
         this.touchingWater.add(craft);
         if (contact === 'skip') craft.harmony = Math.max(1, craft.harmony - 3);
@@ -1557,6 +1579,10 @@ export class FluidSimEngine {
       publishDepth(craft, tSample);
       const clearance = craft.flight?.bottomClearanceM;
       const wet = clearance != null;
+      if (immersion && !wet) {
+        this.setTrim(craft, this.airTrim.get(craft) ?? 0);
+        this.airTrim.delete(craft);
+      }
       const agl = clearance ?? tSample.agl;
       const postVRel = vSub(craft.vel, centerFlow.velocity);
       const postAirspeed = vLen(postVRel);
@@ -1776,18 +1802,17 @@ export class FluidSimEngine {
 
       const forwardTerrainProfile =
         this.tickCount % 4 === 0 || !craft.aero.forwardTerrainProfile || wet !== Boolean(immersion)
-          ? this.terrain.sampleForwardProfile(craft.pos, axes.forward, 24, 35, wet)
+          ? wet ? seabedProfile(this.terrain, craft, axes.forward)
+            : this.terrain.sampleForwardProfile(craft.pos, axes.forward)
           : craft.aero.forwardTerrainProfile;
 
       const forwardRisingHazard =
         this.terrain.config.maxRelief > 0 &&
-        craft.vel.y < -6 &&
+        (wet || craft.vel.y < -6) &&
         forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2);
-      const terrainProximityWarn =
-        agl < 7.8 ||
-        (agl < 10 && craft.vel.y <= -6) ||
-        (agl < 38 && craft.vel.y < -12) ||
-        forwardRisingHazard;
+      const terrainProximityWarn = forwardRisingHazard || (wet
+        ? agl < 12 || agl - HULL_CLEARANCE <= -craft.vel.y
+        : agl < 7.8 || (agl < 10 && craft.vel.y <= -6) || (agl < 38 && craft.vel.y < -12));
 
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
       const icedStallMargin = clamp(wrench.stallMargin * (1 - 0.12 * icingFactor), 0, 1);

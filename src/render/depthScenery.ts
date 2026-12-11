@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { VENT, waterCurrent } from '../sim/depths';
+import { currentAtTide, VENT, waterCurrent } from '../sim/depths';
 import { SeededRNG, type Vec3 } from '../sim/math';
 import type { TerrainField } from '../sim/terrain';
 import { depthOptics, markSurfaceCurrent } from './depthOptics';
@@ -43,24 +43,36 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
   const ocean = biome === 'saturnia_spires';
   const blade = new THREE.ConeGeometry(.42, 1, 5, 5, true).translate(0, .5, 0);
   const forest = new THREE.InstancedMesh(blade, optics.vegetation, 3600);
+  const flow = new THREE.InstancedBufferAttribute(new Float32Array(forest.count * 4), 4);
+  blade.setAttribute('flow', flow);
   const node = new THREE.Object3D();
   const tint = new THREE.Color();
   let count = 0;
   for (let k = 0; k < 720; k++) {
     const passage = ocean && k < 180;
-    const z = passage ? 85 + rng.next() * 320 : delta ? rng.signed() * 1150 : 740 + rng.signed() * 710;
-    const x = passage ? (k % 2 ? 1 : -1) * (21 + rng.next() * 18)
+    const reef = biome === 'orrery_lab' && k < 200;
+    const z = passage ? 85 + rng.next() * 320 : reef ? 705 + rng.next() * 410
+      : delta ? rng.signed() * 1150 : 740 + rng.signed() * 710;
+    const x = passage || reef ? (k % 2 ? 1 : -1) * (reef ? 13 + rng.next() * 27 : 21 + rng.next() * 18)
       : delta ? terrain.riverCenterX(z) + rng.signed() * 52 : rng.signed() * 1150;
     const bed = terrain.heightAt(x, z);
     const depth = optics.uniforms.surface.value - bed;
     if (depth < 8) continue;
-    const height = Math.min(depth - 4, passage ? 9 + 14 * rng.next() : (delta ? 13 : 8) * rng.next() + 2);
+    const height = Math.min(depth - 4, reef ? 17 + 11 * rng.next()
+      : passage ? 9 + 14 * rng.next() : (delta ? 15 : 8) * rng.next() + 2);
     tint.setHex(delta ? 0x39bc7b : ocean ? 0x138eab : 0x766de8);
     if (k % 6 === 0) tint.setHex(delta ? 0xc1b749 : 0xf97977);
     for (let j = -2; j <= 2; j++) {
-      node.position.set(x + j * .29, bed - 1, z + rng.signed());
-      node.rotation.set(rng.signed() * .25, rng.next() * 6, j * .16);
-      node.scale.set(1.8, height * (.65 + rng.next() * .35), 1);
+      const px = x + j * .29, pz = z + rng.signed();
+      const root = terrain.heightAt(px, pz) - 1;
+      const limit = optics.uniforms.surface.value - root - 4;
+      if (limit < 3) continue;
+      node.position.set(px, root, pz);
+      node.rotation.set(rng.signed() * .11, rng.next() * 6, j * .08);
+      node.scale.set(ocean ? 1.8 : 2.5, Math.min(height, limit) * (.65 + rng.next() * .35), 1);
+      const mean = currentAtTide(biome, node.position, 0);
+      const high = currentAtTide(biome, node.position, 1);
+      flow.setXYZW(count, mean.x, mean.z, high.x - mean.x, high.z - mean.z);
       node.updateMatrix();
       forest.setMatrixAt(count, node.matrix);
       forest.setColorAt(count++, tint);
@@ -124,9 +136,13 @@ export function buildDepthScenery(
   const optics = depthOptics(terrain, sun);
   const rng = new SeededRNG(terrain.config.seed);
   const ceiling = new THREE.Mesh(new THREE.SphereGeometry(165, 32, 20), optics.ceiling);
+  // Write depth at the waterline too. Otherwise airborne spray inside the
+  // distant sphere draws over Snell's window and hides the submerged vent.
+  const underside = new THREE.Mesh(new THREE.PlaneGeometry(330, 330), optics.ceiling);
+  underside.rotation.x = -Math.PI / 2;
   const forest = buildFronds(terrain, optics, rng);
   const particles = buildSuspension(optics, rng);
-  root.add(new THREE.Mesh(bed.geometry, optics.floor), ceiling, forest, particles);
+  root.add(new THREE.Mesh(bed.geometry, optics.floor), ceiling, underside, forest, particles);
   const pelagia = terrain.config.biome === 'saturnia_spires';
   if (pelagia) buildPassage(root, optics);
   const clearGlints = pelagia ? markSurfaceCurrent(water) : undefined;
@@ -142,6 +158,7 @@ export function buildDepthScenery(
       }
       if (!active) return;
       ceiling.position.copy(pos);
+      underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
       const v = waterCurrent(terrain.config.biome, pos, time);
       optics.uniforms.drift.value.addScaledVector(drift.copy(v), Math.min(.1, Math.max(0, time - lastTime)));
       optics.uniforms.t.value = lastTime = time;

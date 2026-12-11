@@ -8,10 +8,48 @@ export const HULL_CLEARANCE = 2.8;
 export const ROCK_RESTITUTION = 0.35;
 const MIN_COLUMN = 12;
 
+/** Keep the scope's 35 m range cells, but report the highest actual return in
+ * each of its five warning cells. A reef can be narrower than a single hull.
+ * Follow ground track, including slip and current, across both tips and keel. */
+export function seabedProfile(terrain: TerrainField, craft: AircraftState, forward: Vec3) {
+  const { pos, vel, wingspan } = craft;
+  const speed = Math.hypot(vel.x, vel.z);
+  const track = speed > 1 ? vel : forward;
+  const len = Math.max(1e-6, Math.hypot(track.x, track.z));
+  const dx = track.x / len, dz = track.z / len;
+  const sx = -dz * wingspan * 0.5, sz = dx * wingspan * 0.5;
+  const profile = terrain.sampleForwardProfile(pos, track, 24, 35, true);
+  for (let i = 0; i < 5; i++) {
+    const start = 35 * i, end = start + 35;
+    let peak = -Infinity, range = start, side = 0;
+    for (let offset = -1; offset <= 1; offset++) {
+      const x = pos.x + offset * sx, z = pos.z + offset * sz;
+      for (let d = start; d <= end; d += 2.5) {
+        const h = terrain.heightAt(x + d * dx, z + d * dz);
+        if (h > peak) { peak = h; range = d; side = offset; }
+      }
+    }
+    // Refine only the strongest return so a moving scan doesn't flicker
+    // across a sharp crest or pay for sub-metre spacing in open water.
+    const x = pos.x + side * sx, z = pos.z + side * sz;
+    for (let d = Math.max(start, range - 2.25); d <= Math.min(end, range + 2.25); d += 0.25) {
+      peak = Math.max(peak, terrain.heightAt(x + d * dx, z + d * dz));
+    }
+    profile[i] = peak - pos.y;
+  }
+  return profile;
+}
+
+export const TIDE = { radiansPerSecond: 0.48, radiansPerMetre: 0.024 };
+
 /** One field for transport, vent lift and drifting particles. Velocities in m/s. */
 export function waterCurrent(biome: TerrainBiomeId, pos: Vec3, time: number) {
+  return currentAtTide(biome, pos, Math.sin(time * TIDE.radiansPerSecond + pos.z * TIDE.radiansPerMetre));
+}
+
+/** Linear in tide so rooted plants can cache the local mean and amplitude. */
+export function currentAtTide(biome: TerrainBiomeId, pos: Vec3, tide: number) {
   const { x, z } = pos;
-  const tide = Math.sin(time * 0.48 + z * 0.024);
   if (biome === 'saturnia_spires') {
     const jet = (1 - smoothstep(14, 62, Math.abs(x))) * smoothstep(40, 140, z)
       * (1 - smoothstep(365, 490, z));

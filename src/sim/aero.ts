@@ -62,7 +62,8 @@ export interface AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch?: number
   ): WrenchResult;
 }
 
@@ -293,7 +294,8 @@ export class BladeElementAero implements AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
@@ -351,7 +353,7 @@ export class BladeElementAero implements AeroModel {
     const rollCmd = clamp(craft.controls.roll * crispMult + sas.roll, -1.28, 1.28);
     const yawCmd = clamp(craft.controls.yaw + sas.yaw, -1.25, 1.25);
     // Elevator trim tab: ±1 trim ≈ ±5.4° of tail incidence (≈ 1/3 of full stick authority)
-    const trimIncidence = clamp(craft.controls.trimPitch ?? 0, -1, 1) * TRIM_ELEVATOR_RAD;
+    const trimIncidence = clamp(airTrimPitch, -1, 1) * TRIM_ELEVATOR_RAD;
     const sig = craft.controls.signature; // Air-brake + flap snap (camber boost + speedbrake drag)
 
     // True Wieselsberger Ground Effect when flying within 1.4 wingspans of terrain
@@ -684,7 +686,8 @@ export class CoandaRadialAero implements AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
@@ -701,7 +704,7 @@ export class CoandaRadialAero implements AeroModel {
     const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBodyPre);
     const crispMultT2 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmd = clamp(
-      craft.controls.pitch * crispMultT2 + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      craft.controls.pitch * crispMultT2 + lawAug.pitch + airTrimPitch * TRIM_PITCH_BIAS,
       -1.32,
       1.32
     );
@@ -962,7 +965,8 @@ export class PlasmaSheathAero implements AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
@@ -1066,7 +1070,7 @@ export class PlasmaSheathAero implements AeroModel {
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.8, 0, 0.55);
     const crispMultT3 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmdT3 = clamp(
-      craft.controls.pitch * crispMultT3 + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      craft.controls.pitch * crispMultT3 + lawAug.pitch + airTrimPitch * TRIM_PITCH_BIAS,
       -1.32,
       1.32
     );
@@ -1182,10 +1186,18 @@ export function blendWaterWrench(
   world.y -= mass * gravityY * 1.015;
   const vertical = qInvRotateVec(quat, vec3(0, 1, 0));
   const pitchRate = sol ? 0.83 + flap * 0.35 : velvet ? 1.03 + jets * 0.42 : 1.19 + sheath * 0.4;
+  // The wet trim tab loses authority as flow over the hull dies away.
+  // Hold uses the same targets latched by the flight computer above water.
+  const tab = controls.trimPitch * TRIM_PITCH_BIAS * Math.min(1, speed / 25);
+  const holding = controls.flightLaw === 'TRIM_HOLD' && controls._holdEngaged;
+  const pitch = holding ? controls._holdPitchRad ?? 0 : 0;
+  const bank = holding ? controls._holdBankRad ?? 0 : 0;
+  const pitchError = vertical.z + Math.sin(pitch);
+  const bankError = vertical.x + Math.sin(bank) * Math.cos(pitch);
   const torque = vec3(
-    inertia.x * 8 * (pitchRate * controls.pitch + 1.48 * vertical.z - omega.x),
+    inertia.x * 8 * (pitchRate * (controls.pitch + tab) + 1.48 * pitchError - omega.x),
     inertia.y * 6 * (-(velvet ? 0 : 0.72 * controls.yaw) + 0.55 * vertical.x - omega.y),
-    inertia.z * 7 * (-1.48 * controls.roll - 1.25 * vertical.x - omega.z)
+    inertia.z * 7 * (-1.48 * controls.roll - 1.25 * bankError - omega.z)
   );
   wrench.forceWorld = vLerp(wrench.forceWorld, world, wet);
   wrench.poweredWorld = vLerp(wrench.poweredWorld, qRotateVec(quat, poweredBody), wet);
