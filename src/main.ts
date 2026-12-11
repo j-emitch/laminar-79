@@ -3,8 +3,10 @@ import * as THREE from 'three';
 import {
   classifyPlayerManeuver,
   createDefaultDossier,
+  hydrateChart,
   loadDossier,
   recordPlayerManeuver,
+  saveChartChanges,
   saveDossier,
   type PlayerDossier,
 } from './ai/dossier';
@@ -1247,6 +1249,8 @@ class LaminarApp {
       ...(extEnc.climateConfig ? { climateConfig: extEnc.climateConfig } : {}),
     };
     this.sim.initWorld(initParams);
+    const launched = this.sim.getPlayer();
+    if (launched) hydrateChart(launched, enc.id, this.dossier);
     this.activeLandmarks = (this.sim as ExtendedSimEngine).terrain?.placeLandmarksForBiome() ?? [];
 
     this.renderer.setCockpitTier(playerTier);
@@ -2333,6 +2337,8 @@ class LaminarApp {
   private postPhysicsFrameUpdates(_dt: number): void {
     const player = this.sim.getPlayer();
     if (!player) return;
+
+    saveChartChanges(player, this.dossier);
 
     // Compute live volcano caldera 360° body-frame azimuth (right + forward) using pure scalar quaternion math (zero-GC!)
     const qx = player.quat.x;
