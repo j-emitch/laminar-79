@@ -1,3 +1,4 @@
+import type { FlightEnergy } from './flightEnergy';
 import type { FlightState } from './flightMastery';
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
@@ -190,7 +191,8 @@ export interface AircraftAeroTelemetry {
   separationX: number; // Goman-Khrabrov attached flow fraction x in [0, 1] (1 = attached, 0 = separated)
   stallMargin: number; // 0..1 (1 = deep laminar, 0 = stalled)
   buffet: number; // 0..1 stall buffet vibration
-  gLoad: number; // Normal G-load
+  gLoad: number; // Signed hull proper acceleration in standard g
+  energyBudget?: FlightEnergy; // Available after the first integrated step
   specificEnergy: number; // h + V^2 / (2g) (m)
   energyRate: number; // dE/dt (m/s) — positive during dynamic soaring / upwash!
   laminarFlowScore: number; // 0..1 instantaneous flow harmony metric

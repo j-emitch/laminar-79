@@ -33,6 +33,7 @@ import {
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
+import { forceWork, kinetic } from './flightEnergy';
 import { flightOf } from './flightMastery';
 import { stepInertialSupport } from './inertialSupport';
 import { FlowField } from './flowField';
@@ -1236,6 +1237,7 @@ export class FluidSimEngine {
         }
       }
 
+      const nonGravityForce = totalForceWorld;
       totalForceWorld = vAddScaled(totalForceWorld, gSample.accel, craft.mass);
 
       let torqueBody = vClone(wrench.torqueBody);
@@ -1252,6 +1254,7 @@ export class FluidSimEngine {
       const velocityBefore = craft.vel;
       const accWorld = vScale(totalForceWorld, 1 / craft.mass);
       craft.vel = vAddScaled(craft.vel, accWorld, dt);
+      const energyBudget = forceWork(craft, wrench, velocityBefore, nonGravityForce, gSample.accel, dt);
 
       // Orbital Periapsis Mechanics: True Oberth Kinetic Power Bonus + Moving-Body Gravity Assist + Binary Chain
       let slingshotPulse = Math.max(0, (craft.aero.slingshotPulse ?? 0) - dt * 1.25);
@@ -1303,8 +1306,10 @@ export class FluidSimEngine {
           const bodyVelHat = vScale(bodyVel, 1 / bodySpeed);
           const vWorldHat = speedWorld > 1 ? vScale(craft.vel, 1 / speedWorld) : bodyVelHat;
           // Combine orbital momentum transfer (along body.vel) and hyperbolic kinetic energy transfer (along v_craft)
+          const beforeAssist = kinetic(craft.vel);
           craft.vel = vAddScaled(craft.vel, bodyVelHat, boundedAssist * 0.55 * dt);
           craft.vel = vAddScaled(craft.vel, vWorldHat, boundedAssist * 0.45 * dt);
+          energyBudget.moonAssist = kinetic(craft.vel) - beforeAssist;
         }
 
         // 2. True Oberth Periapsis Kinetic Power Bonus:
@@ -1351,7 +1356,9 @@ export class FluidSimEngine {
             );
             const effectiveOberthAccel = oberthAccel * speedHeadroom;
             if (effectiveOberthAccel > 0.05) {
+              const beforeBurn = kinetic(craft.vel);
               craft.vel = vAddScaled(craft.vel, vHat, effectiveOberthAccel * dt);
+              energyBudget.oberthAssist = kinetic(craft.vel) - beforeBurn;
               oberthMultiplierNow = candOberthMult;
               oberthActive = true;
             }
@@ -1408,6 +1415,7 @@ export class FluidSimEngine {
 
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
 
+      const beforeConstraints = kinetic(craft.vel);
       // Orbiting Planetoid Atmospheric Surface Clearance
       let postGSample = this.gravity.bodies.length > 0 ? this.gravity.sample(craft.pos) : gSample;
       if (postGSample.dominantBodyId && postGSample.dominantBodyDist < 8) {
@@ -1551,6 +1559,9 @@ export class FluidSimEngine {
         craft.vel.z -= (craft.pos.z / horizDist) * pull * dt * 6;
       }
 
+      energyBudget.constraints = kinetic(craft.vel) - beforeConstraints;
+      energyBudget.kineticDelta = kinetic(craft.vel) - kinetic(velocityBefore);
+
       // Euler's rotational equations in principal body axes: I*wDot = tau - w x (I*w)
       const Iw = vec3(
         craft.inertia.x * craft.omega.x,
@@ -1576,7 +1587,7 @@ export class FluidSimEngine {
       const airspeed = vLen(vRelNow);
       const qDyn = 0.5 * centerFlow.density * airspeed * airspeed;
       // Air-relative specific energy E_s = h + V_air^2 / (2 * g_surface) uses the planet's surface gravity
-      // consistently so dE/dt stays conservative during zoom climbs and never drops spuriously inside moon wells!
+      // for the legacy soaring cue. Use energyBudget for unclipped world-frame work.
       const gSurface = Math.max(1.0, this.gravity.system.surfaceGravity);
       const specificEnergy = craft.pos.y + (airspeed * airspeed) / (2 * gSurface);
       const energyRate = clamp((specificEnergy - craft._prevSpecificEnergy) / dt, -80, 120);
@@ -1778,6 +1789,7 @@ export class FluidSimEngine {
         stallMargin: icedStallMargin,
         buffet: icedBuffet,
         gLoad: normalAccel,
+        energyBudget,
         specificEnergy,
         energyRate,
         laminarFlowScore,
