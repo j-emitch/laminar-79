@@ -41,14 +41,31 @@ function orbitalApproach(sim: FluidSimEngine) {
   const castor = prediction.bodies.find(b => b.id === 'castor_79');
   if (!castor) return;
   const first = vClone(castor.pos);
-  prediction.step(sim.simTime + lead + 8);
+  // On the long run-in the Drifter reaches Castor later and slower. Aim one
+  // second farther along Pollux's orbit to skim its shell clear of the surface.
+  const crossing = recentPass ? 9 : 8;
+  prediction.step(sim.simTime + lead + crossing);
   const pollux = prediction.bodies.find(b => b.id === 'pollux_79');
   if (!pollux) return;
+  // With overlapping shells the short approach carries us to Pollux sooner.
+  const gap = Math.hypot(pollux.pos.x - first.x, pollux.pos.z - first.z);
+  if (!recentPass && gap < castor.periapsisShellRadius + pollux.periapsisShellRadius) {
+    prediction.step(sim.simTime + lead + crossing - 1);
+  }
   const axis = vNorm(vec3(pollux.pos.x - first.x, 0, pollux.pos.z - first.z));
-  const pos = vAddScaled(first, axis, -lead * 125);
+  const runIn = lead * 125;
+  const pos = vAddScaled(first, axis, -runIn);
   pos.x -= axis.z * 52;
   pos.z += axis.x * 52;
-  pos.y = Math.max(295, sim.terrain.heightAt(pos.x, pos.z) + 70);
+  // Mirror the line above Castor when the fast exit rises into high Pollux
+  // or a ridge blocks the low approach before the pilot gets a burn cue.
+  const lower = castor.orbitCenter.y - 115;
+  const upper = castor.orbitCenter.y + 115;
+  pos.y = !recentPass && pollux.pos.y > pollux.orbitCenter.y ? upper : lower;
+  for (let d = 0; d <= runIn; d += 25) {
+    const floor = sim.terrain.heightAt(pos.x + axis.x * d, pos.z + axis.z * d) + 70;
+    if (floor > pos.y) pos.y = Math.max(upper, floor);
+  }
   return { pos, vel: vScale(axis, 110) };
 }
 
@@ -97,6 +114,7 @@ export function retryApproach(sim: FluidSimEngine, judge: FlightJudge): boolean 
   const { governorActive, flightLaw, antiIceEnabled } = p.controls;
   p.controls = { ...createInitialControlState(governorActive), flightLaw, antiIceEnabled };
   sim.solveLevelTrim(p, createAeroModel(p.tier));
+  sim.resetSlingshotChain();
   judge.reset(f, true);
   return true;
 }
