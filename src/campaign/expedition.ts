@@ -1,6 +1,6 @@
 import type { CraftSpawnConfig, FluidSimEngine } from '../sim/engine';
 import { carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
-import { clamp, vec3 } from '../sim/math';
+import { approachPosition } from '../sim/passage';
 import { ENCOUNTERS, type EncounterDefinition } from './encounters';
 
 export const REGION_NAMES: Record<FlightWorld, string> = {
@@ -25,9 +25,7 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   if (!from.expedition || !from.destination || from.transit !== 1) return null;
   const enc = region(from.destination);
   const { id, name, tier, upgrades, harmony, vel, quat } = before;
-  // Project the current course back from the central basin. Shallow entries need more runway.
-  const lead = clamp((before.pos.y - 500) / Math.max(1, -vel.y), 6, 3100 / Math.max(1, Math.hypot(vel.x, vel.z)));
-  const pos = vec3(-vel.x * lead, before.pos.y, -vel.z * lead);
+  const pos = approachPosition(before.pos.y, vel);
   const spawn: CraftSpawnConfig = { id, name, tier, upgrades, harmony, vel, quat, pos, isPlayer: true };
   const honor = sim.encounter.honorScore;
   sim.initWorld({

@@ -74,9 +74,17 @@ export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend:
   wrench.torqueBody = vLerp(wrench.torqueBody, torque, blend);
 }
 
+/** Project the approach through the central basin. Shallow descents need
+ * more runway, but must still start inside the covered landscape. */
+export function approachPosition(height: number, vel: Vec3): Vec3 {
+  const lead = Math.min(3100 / Math.max(1, Math.hypot(vel.x, vel.z)),
+    Math.max(6, (height - 500) / Math.max(1, -vel.y)));
+  return vec3(-vel.x * lead, height, -vel.z * lead);
+}
+
 /** Soft return inside an expanded landscape, with a hard guard for extreme speeds.
  * Return the velocity just before a hard impact so the seat can absorb it.
- * Space is unbounded horizontally. Re-enter over the nearest covered approach. */
+ * Space is unbounded horizontally. Re-enter over a covered approach. */
 export function containRegion(craft: AircraftState, dt: number): Vec3 | undefined {
   const { pos, vel } = craft;
   if (pos.y > 3200) {
@@ -85,6 +93,14 @@ export function containRegion(craft: AircraftState, dt: number): Vec3 | undefine
   if (pos.y >= SPACE_ALTITUDE) return;
   const radius = Math.hypot(pos.x, pos.z);
   if (radius <= REGION_RADIUS - 500) return;
+  if (craft.prevPos.y >= SPACE_ALTITUDE) {
+    // Aborting a distant orbit is a change of coordinates, just like an
+    // arrival. Rebase under the opaque sky before testing atmospheric walls.
+    craft.pos = approachPosition(pos.y, vel);
+    craft.prevPos = { ...craft.pos };
+    craft._prevLeftTip = craft._prevRightTip = null;
+    return;
+  }
   const x = pos.x / radius;
   const z = pos.z / radius;
   const outward = Math.max(0, vel.x * x + vel.z * z);
