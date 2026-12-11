@@ -2585,10 +2585,16 @@ class LaminarApp {
       this.kneeboardCraftTagEl.textContent = `CRAFT: ${craftEntry.codeName.toUpperCase()} ${craftEntry.title.toUpperCase()}`;
     }
     if (this.sim.survey) {
-      this.footerStatus.textContent = `Flying ${this.sim.getPlayer()!.tier.replaceAll('_', ' ')} · ${worldSummary.planetName} · Hangar changes apply on next launch`;
+      const active = CRAFT_CATALOG.find(c => c.id === this.sim.getPlayer()!.tier)!;
+      this.footerStatus.textContent = `${active.title} · ${worldSummary.planetName} · Changes apply on next launch`;
+      if (this.kneeboardCraftTagEl) {
+        this.kneeboardCraftTagEl.textContent = `CRAFT: ${active.codeName.toUpperCase()} ${active.title.toUpperCase()}`;
+      }
     }
-    this.launchResumeBtn.textContent =
-      this.sim.simTime > 0.25 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
+    this.restartBtn.textContent = this.sim.survey ? 'RESTART EXPEDITION' : 'RESTART SORTIE';
+    this.launchResumeBtn.textContent = this.sim.survey
+      ? 'RESUME EXPEDITION'
+      : this.sim.simTime > 0.25 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
 
     // Update active tab styling
     for (const btn of this.dialog.querySelectorAll<HTMLButtonElement>('.tab-btn')) {
@@ -2859,12 +2865,12 @@ class LaminarApp {
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -22°..+45° pitch to inspect clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
-          <tr><td><kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd> / <kbd>N</kbd></td><td><strong>Laminar Afterburner BOOST &amp; Apex Whip-Carve</strong> — high-impulse thrust surge; fire exiting a 3G+ carve to snap an <strong>Apex Whip-Carve</strong>, or inside a moon periapsis for <strong>2.2× Oberth Slingshot</strong> &amp; <strong>Binary Chains</strong> (+100% Boost refill)!</td></tr>
-          <tr><td><strong>High-G &amp; Tidal Saddles</strong></td><td><strong>3.2–7.5G</strong> Gold Adrenaline Rush (zero blackout) • Sustained <strong>&gt;7.5G</strong> drains cerebral perfusion → <strong>G-LOC Blackout</strong> &amp; stall departure (recover with <kbd>W</kbd>/<kbd>A</kbd>/<kbd>D</kbd>) • Surf <strong>L1 Tidal Zero-G Saddles</strong> for weightless flips &amp; Boost harvest!</td></tr>
+          <tr><td><kbd>N</kbd> / <kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd></td><td><strong>Boost</strong> — Bank and pull, release both, then ignite as the load falls to earn a whip-carve. Early thrust still accelerates the craft.</td></tr>
+          <tr><td><kbd>Y</kbd> / <strong>Flight Chart</strong></td><td>Retry the next approach in its world. Earn <strong>9, 12 and 15 g</strong> of short-burst support. Unload to refill the cradle. Above 7.5 g at the seat, sustained load can cause blackout.</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
-          <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td><strong>Live VHF Tactical Vector</strong> — Request Chorus thermal updraft, nearest scenic arch &amp; target bearing advisory</td></tr>
+          <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td>Request a survey bearing or passage instructions in an expedition. Ask for local lift and landmarks in a sortie.</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
-          <tr><td><kbd>Space</kbd></td><td>Craft Signature Fluid Verb (T1 Flap/Air-Brake • T2 Coandă Overblow • T3 Sculpt Neon Vortex Ring)</td></tr>
+          <tr><td><kbd>Space</kbd> / <strong>Water entry</strong></td><td>Hold nose down over deep water to dive, then ease off. Use Space for Sol flaps or Velvet jets. On Stardust, use <kbd>N</kbd> to cut drag underwater and Space for a vortex ring in air.</td></tr>
           <tr><td><kbd>F</kbd> or <kbd>J</kbd> (Hold)</td><td><strong>Resonance Lock</strong> — hold rival in cone while laminar to decohere their Harmony</td></tr>
           <tr><td><kbd>K</kbd> or <kbd>Enter</kbd> (Tap)</td><td><strong>Harmonic Toroid Disc</strong> — fluid-advected Magnus spinning disc (tap on 120 BPM beat for Gold Overdrive!)</td></tr>
           <tr><td><kbd>H</kbd> / <strong>Overhead LAW Switch</strong></td><td>Cycle 3-Mode <strong>Flight Control Law</strong> (<code>SAS</code> PIO damping → <code>TRIM-HOLD</code> hands-off attitude/bank hold → <code>DIRECT</code> raw manual authority)</td></tr>
