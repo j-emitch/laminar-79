@@ -119,6 +119,10 @@ export function timedAction(data: Instruments): string {
   if (!data.air) return '';
   if (cue === 'HOLD TO WATER' || (cue === '1/3 · DIVE INTO CURRENT' &&
       data.clearance !== null && data.clearance < 12)) return cue;
+  // Surfacing starts the recovery. A steep exit needs correction before
+  // the judge can start counting a steady heading, even with R held.
+  if (cue === 'LOWER NOSE GENTLY' || cue === 'RAISE NOSE GENTLY' ||
+      cue === 'LEVEL WINGS · EASE OFF' || cue === 'HOLD HEADING') return cue;
   if (cue === 'EASE OFF' || cue === 'WAIT FOR UNLOAD' || cue === 'BOOST COOLING') return cue;
   if (data.releaseReady) return 'TAP N · BOOST';
   return !cue && data.carve === 'loaded' ? 'EASE OFF' : '';

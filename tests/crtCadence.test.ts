@@ -8,6 +8,21 @@ import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
 
+function waterFlight(tier: 'stardust' | 'velvet_saucer') {
+  const sim = new FluidSimEngine(1979);
+  const judge = new FlightJudge();
+  const enc = region('twin_mirrors');
+  const dossier = createDefaultDossier();
+  dossier.chart.qualifications.push('ridge');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [{
+    id: 'player', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
+    pos: enc.playerSpawnPos, vel: enc.playerSpawnVel, upgrades: dossier.upgrades,
+  }] });
+  const p = sim.getPlayer()!;
+  hydrateChart(p, enc.id, dossier);
+  return { sim, judge, p };
+}
+
 describe('the physical display between ordinary repaints', () => {
   let display: CockpitCrtDisplay;
   let glass: string[];
@@ -34,17 +49,7 @@ describe('the physical display between ordinary repaints', () => {
   });
 
   it.each(['nav', 'orbit'] as const)('keeps actual depth and bed beside the %s map', mode => {
-    const sim = new FluidSimEngine(1979);
-    const judge = new FlightJudge();
-    const enc = region('twin_mirrors');
-    const dossier = createDefaultDossier();
-    dossier.chart.qualifications.push('ridge');
-    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [{
-      id: 'player', name: 'Pilot', isPlayer: true, tier: 'stardust', autoTrim: true,
-      pos: enc.playerSpawnPos, vel: enc.playerSpawnVel, upgrades: dossier.upgrades,
-    }] });
-    const p = sim.getPlayer()!;
-    hydrateChart(p, enc.id, dossier);
+    const { sim, judge, p } = waterFlight('stardust');
     expect(retryApproach(sim, judge)).toBe(true);
     setGlobalCrtMode(mode);
     for (let i = 0; i < 600; i++) {
@@ -60,6 +65,35 @@ describe('the physical display between ordinary repaints', () => {
       return;
     }
     throw new Error('Vent missed');
+  });
+
+  it.each(['nav', 'orbit'] as const)('carries a steep breach into a recoverable %s exit', mode => {
+    const { sim, judge, p } = waterFlight('velvet_saucer');
+    const raw = { ...createEmptyRawKeys(), throttleMode: 'persistent' } as const;
+    for (let i = 0; i < 53; i++) judge.step(p, sim.step({ player: raw }));
+    expect(retryApproach(sim, judge)).toBe(true);
+    setGlobalCrtMode(mode);
+    let pull = Infinity, lower = Infinity, heading = false;
+    for (let i = 0; i < 1700; i++) {
+      const signals = sim.step({ player: { ...raw, throttleUp: i >= 14 && i < 95,
+        pitchDown: (i >= 14 && i < 61) || (i >= lower && i < lower + 42),
+        pitchUp: i >= pull && i < pull + 108,
+      } });
+      judge.step(p, signals);
+      const cue = p.flight!.cue;
+      if (cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 32);
+      if (cue !== 'LOWER NOSE GENTLY' && cue !== 'HOLD HEADING' && !cue.includes('CRADLE EARNED')) continue;
+      display.update(p, signals.beatPhase, FIXED_DT, signals);
+      expect(glass).toContain(cue);
+      if (cue.includes('CRADLE EARNED')) {
+        expect(Number.isFinite(lower) && heading).toBe(true);
+        return;
+      }
+      expect(timedAction(instruments(signals, p))).toBe(cue);
+      if (cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + 25);
+      else heading = true;
+    }
+    throw new Error('No recovery after correcting the breach');
   });
 
   it.each([1, 2, 4, 6])('withdraws boost and overrides the old cue on the first frame (stride %i)', stride => {

@@ -574,7 +574,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     // A single luminous strip on the physical glass, even on the nav,
     // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
-    const strip = recovery || timing || (waterPanel && (flight?.cue.trim() || flight?.medium.toUpperCase()));
+    const mapOrPolar = activeMode !== 'aero' || (showingPolar() && data?.air);
+    const strip = recovery || timing || (mapOrPolar && flight?.cue.trim()) ||
+      (waterPanel && flight?.medium.toUpperCase());
     if (strip && data) {
       ctx.save();
       const release = data.releaseReady || timing === 'PULL UP AT VENT';
