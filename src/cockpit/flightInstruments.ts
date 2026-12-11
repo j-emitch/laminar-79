@@ -57,7 +57,8 @@ export function clearanceWarning(flight: Readonly<FlightState> | undefined, terr
   // the vent there. Red is for less than one spare hull clearance, a strike
   // within a second or rising rock. Without velocity, keep the cautious limit.
   if (!craft) return bottom < 12;
-  return seabedWarning(bottom, craft.vel.y, craft.aero.forwardTerrainProfile);
+  // The live model also measures unloading between physics ticks.
+  return craft.aero.terrainProximityWarn ?? seabedWarning(bottom, craft.vel.y, craft.aero.forwardTerrainProfile);
 }
 
 export function loadWarning(g: number): boolean {

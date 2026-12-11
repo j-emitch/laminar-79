@@ -42,8 +42,14 @@ export function seabedProfile(terrain: TerrainField, craft: AircraftState, forwa
 
 /** The bed echo is relative to the hull centre, but the keel strikes first.
  * A 12 m amber reading is advisory. Reserve the pull-up for a real threat. */
-export function seabedWarning(clearance: number, climb: number, profile?: readonly number[]): boolean {
-  if (clearance < 2 * HULL_CLEARANCE || clearance - HULL_CLEARANCE <= -climb) return true;
+export function seabedWarning(
+  clearance: number, climb: number, profile?: readonly number[], recoveryAccel = 0
+): boolean {
+  // Project one second of sink. During an observed pull-out, credit only
+  // half the measured deceleration, capped at a quarter of current sink.
+  const sink = Math.max(0, -climb);
+  const projected = sink - 0.25 * Math.min(sink, Math.max(0, recoveryAccel));
+  if (clearance < 2 * HULL_CLEARANCE || clearance - HULL_CLEARANCE <= projected) return true;
   if (profile) {
     for (let i = 0; i < 5 && i < profile.length; i++) {
       if (profile[i] >= -HULL_CLEARANCE) return true;

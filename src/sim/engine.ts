@@ -1813,8 +1813,10 @@ export class FluidSimEngine {
             : this.terrain.sampleForwardProfile(craft.pos, axes.forward)
           : craft.aero.forwardTerrainProfile;
 
+      const recoveryAccel = wet && !beforeImpact && craft.controls.pitch > -0.08 && craft.omega.x > 0
+        ? (craft.vel.y - velocityBefore.y) / dt : 0;
       const terrainProximityWarn = wet
-        ? seabedWarning(agl, craft.vel.y, forwardTerrainProfile)
+        ? seabedWarning(agl, craft.vel.y, forwardTerrainProfile, recoveryAccel)
         : agl < 7.8 || (agl < 10 && craft.vel.y <= -6) || (agl < 38 && craft.vel.y < -12) ||
           (this.terrain.config.maxRelief > 0 && craft.vel.y < -6 &&
             forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2));

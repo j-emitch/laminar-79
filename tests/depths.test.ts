@@ -332,3 +332,31 @@ it.each([['velvet_shear', 160, 800], ['free_flight', 0, 990]] as const)(
     else expect(p.flowSample.velocity.x).toBeLessThan(-2);
   }
 );
+
+it('keeps an unloaded Stardust approach clear but warns for a later release before the bed strike', () => {
+  for (const release of [68, 90]) {
+    const { sim, flight, p, step } = approach('stardust', 4, 0, 400, 'twin_mirrors', true, true);
+    flight.chart.qualifications.push('ridge');
+    const judge = new FlightJudge();
+    expect(retryApproach(sim, judge)).toBe(true);
+    let first = Infinity, hit = Infinity, lowest = Infinity;
+    for (let i = 0; i < 420; i++) {
+      const s = step({ throttleUp: i >= 14 && i < 102, pitchDown: i >= 19 && i < release });
+      judge.step(p, s);
+      if (s.recentTerrainScrape) { hit = i; break; }
+      if (flight.medium !== 'submerged') continue;
+      lowest = Math.min(lowest, flight.bottomClearanceM!);
+      const panel = instruments(s, p);
+      if (panel.hazard === 'SEABED') first = Math.min(first, i);
+      expect(s.playerTerrainWarn).toBe(panel.near);
+    }
+    if (release === 68) {
+      expect(lowest).toBeGreaterThan(7);
+      expect(lowest).toBeLessThan(9);
+      expect([first, hit]).toEqual([Infinity, Infinity]);
+    } else {
+      expect(hit).toBeLessThan(400);
+      expect(hit - first).toBeGreaterThan(60);
+    }
+  }
+});
