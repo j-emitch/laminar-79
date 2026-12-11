@@ -1,7 +1,6 @@
 import type { CraftSpawnConfig, FluidSimEngine } from '../sim/engine';
 import { carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
 import { clamp, vec3 } from '../sim/math';
-import { thinAtmosphere } from '../sim/passage';
 import { ENCOUNTERS, type EncounterDefinition } from './encounters';
 
 export const REGION_NAMES: Record<FlightWorld, string> = {
@@ -38,7 +37,6 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   sim.encounter.honorScore = honor;
   const next = sim.getPlayer()!;
   const local = next.aero;
-  thinAtmosphere(next.flowSample, 1);
   Object.assign(next, {
     flight: carryFlight(from, from.destination), maxHarmony: before.maxHarmony,
     controls: before.controls, omega: before.omega, discCooldown: before.discCooldown,

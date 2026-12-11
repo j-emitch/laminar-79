@@ -34,7 +34,7 @@ import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
 import { createFlight, isFlightWorld } from './flightMastery';
-import { containRegion, Passage, spaceBlend, thinAtmosphere, vectorInSpace } from './passage';
+import { containRegion, Passage, spaceBlend, thinAtmosphere, thinClimate, vectorInSpace } from './passage';
 import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
@@ -329,7 +329,7 @@ export class FluidSimEngine {
     this.survey = params.expedition && isFlightWorld(params.encounterId)
       ? new WorldSurvey(this, params.encounterId) : undefined;
     this.aircraft = params.spawns.map((cfg) => {
-      const craft = this.createAircraftState(cfg);
+      const craft = this.createAircraftState(cfg, params.expedition);
       craft.flight = createFlight(isFlightWorld(params.encounterId) ? params.encounterId : undefined);
       craft.flight.expedition = Boolean(params.expedition);
       const aeroModel = createAeroModel(craft.tier);
@@ -371,13 +371,15 @@ export class FluidSimEngine {
     };
   }
 
-  private createAircraftState(cfg: CraftSpawnConfig): AircraftState {
+  private createAircraftState(cfg: CraftSpawnConfig, expedition = false): AircraftState {
     const specs = this.getTierPhysicalSpecs(cfg.tier);
     const quat = cfg.quat ? qClone(cfg.quat) : quatIdentity();
     const speed = vLen(cfg.vel);
     const gSample = this.gravity.sample(cfg.pos);
     const tSample = this.terrain.sample(cfg.pos, specs.wingspan);
     const cSample = this.climate.sample(cfg.pos, tSample.agl, tSample.overWater, this.simTime, speed);
+    const space = expedition ? spaceBlend(cfg.pos.y) : 0;
+    if (space > 0) thinClimate(cSample, space);
     const solarInit = sampleSolarOcclusion(
       this._solarScratch,
       cfg.pos,
@@ -472,7 +474,7 @@ export class FluidSimEngine {
         gLoad: gSample.localG,
         specificEnergy,
         energyRate: 0,
-        laminarFlowScore: 0.7,
+        laminarFlowScore: 0.7 * (1 - space),
         coandaSectors: Array(8).fill(1),
         wakeIntensity: 0,
         isStalled: false,
@@ -1213,8 +1215,8 @@ export class FluidSimEngine {
       pIn.bankAbsRad = pBankAbs;
       pIn.isStalled = craft.aero.isStalled;
       pIn.decohered = craft.decohered;
-      pIn.laminarFlowScore = craft.aero.laminarFlowScore;
-      pIn.soarBoostPulse = craft.aero.soarBoostPulse;
+      pIn.laminarFlowScore = space === 1 ? 0 : craft.aero.laminarFlowScore;
+      pIn.soarBoostPulse = craft.aero.soarBoostPulse * (1 - space);
       pIn.groundEffectFactor = craft.aero.groundEffectFactor ?? 0;
       pIn.ridgeLift = centerFlow.ridgeLift ?? 0;
       pIn.inPeriapsisZone = gSample.inPeriapsisSlingshotZone;
@@ -1523,6 +1525,7 @@ export class FluidSimEngine {
         this.simTime,
         postAirspeed
       );
+      if (space > 0) thinClimate(cSample, space);
       const solarSample = sampleSolarOcclusion(
         this._solarScratch,
         craft.pos,
@@ -1627,7 +1630,8 @@ export class FluidSimEngine {
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,
       // and triggers earlier when alpine wing icing lowers effective stallAngle & Cl_max!)
-      const isStalled = wrench.separationX < 0.48 || (craft.tier !== 'velvet_saucer' && airspeed < 14 * (1 + 0.09 * icingFactor));
+      const isStalled = space < 1 && (wrench.separationX < 0.48 ||
+        (craft.tier !== 'velvet_saucer' && airspeed < 14 * (1 + 0.09 * icingFactor)));
       if (isStalled) {
         craft._stalledTimer += dt;
         craft._flowStreakSec = 0;
@@ -1653,7 +1657,7 @@ export class FluidSimEngine {
         0,
         0.38
       );
-      const laminarFlowScore = clamp(
+      const laminarFlowScore = (1 - space) * clamp(
         attachedFactor * 0.55 + speedFactor * 0.35 + boostFactor - centerFlow.wakeCoreHazard * 0.45,
         0,
         1
@@ -1740,7 +1744,7 @@ export class FluidSimEngine {
 
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
       const icedStallMargin = clamp(wrench.stallMargin * (1 - 0.12 * icingFactor), 0, 1);
-      const icedBuffet = clamp(wrench.buffet + 0.08 * icingFactor, 0, 1);
+      const icedBuffet = (1 - space) * clamp(wrench.buffet + 0.08 * icingFactor, 0, 1);
 
       if (!craft._aeroThermo) craft._aeroThermo = createAeroThermoState();
       // TerrainField.sample() already measures agl above the water surface when overWater === true
@@ -1773,7 +1777,7 @@ export class FluidSimEngine {
       this._avionicsInput.altitudeM = craft.pos.y;
       this._avionicsInput.tempC = effTempC;
       this._avionicsInput.frostOnGlass = cSample.frostOnGlass;
-      this._avionicsInput.icingFactor = icingFactor;
+      this._avionicsInput.icingFactor = icingFactor * (1 - space);
       this._avionicsInput.buffet = icedBuffet;
       this._avionicsInput.rotorTurbulence = centerFlow.rotorTurbulence ?? 0;
       this._avionicsInput.antiIceEnabled = antiIceOn;

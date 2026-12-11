@@ -1,7 +1,7 @@
 import type { WrenchResult } from './aero';
 import { adjacentWorld, flightOf } from './flightMastery';
 import { bodyAxes, clamp, smoothstep, vDot, vec3, vLen, vLerp, vScale, vSub } from './math';
-import type { AircraftState, FlowSample } from './types';
+import type { AircraftState, ClimateSample, FlowSample } from './types';
 
 export const SPACE_ALTITUDE = 1200;
 export const PASSAGE_LENGTH = 900;
@@ -14,7 +14,30 @@ export function spaceBlend(y: number): number {
 export function thinAtmosphere(flow: FlowSample, blend: number): void {
   flow.density *= 1 - blend;
   flow.velocity = vScale(flow.velocity, 1 - blend);
-  flow.turbulence *= 1 - blend;
+  const air = 1 - blend;
+  flow.turbulence *= air;
+  flow.shearDeltaU *= air;
+  flow.shearProximity *= air;
+  flow.thermalUpdraft *= air;
+  flow.wakeCoreHazard *= air;
+  flow.wakeUpwash *= air;
+  flow.ridgeLift = (flow.ridgeLift ?? 0) * air;
+  flow.leeSink = (flow.leeSink ?? 0) * air;
+  flow.venturiBoost = (flow.venturiBoost ?? 0) * air;
+  flow.rotorTurbulence = (flow.rotorTurbulence ?? 0) * air;
+}
+
+export function thinClimate(sample: ClimateSample, blend: number): void {
+  const air = 1 - blend;
+  sample.airDensityKgM3 *= air;
+  sample.humidity *= air;
+  sample.frostOnGlass *= air;
+  sample.rainOnGlass *= air;
+  sample.mistOnGlass *= air;
+  sample.seaSprayOnGlass *= air;
+  sample.dustOnGlass *= air;
+  sample.inCloudFactor *= air;
+  sample.waterfallProximity *= air;
 }
 
 /** Blend from aerodynamic authority to rate-controlled jets. Gravity stays live.

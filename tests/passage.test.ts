@@ -103,6 +103,26 @@ describe('Expedition passage', () => {
     expect(world).toBe('calibration');
   });
 
+  it.each(FLIGHT_WORLDS)('cannot harvest air or accrete ice in %s vacuum', world => {
+    const sim = launch(world);
+    const p = sim.getPlayer()!;
+    p.pos = vec3(0, 1800, 0);
+    p.vel = vec3(0, 0, -120);
+    p.quat = qFromAxisAngle(vec3(0, 1), 0);
+    p.controls.throttle = p.controls.throttleLever = 1;
+    p._icingFactor = 0.2;
+    sim.step({ p: keys });
+    expect(p.aero.icingFactor).toBeGreaterThan(0.18);
+    expect(p._avionics!.pitotIceBlockage).toBe(0);
+    for (let i = 1; i < 1200; i++) sim.step({ p: keys });
+    expect(p.flowSample.density).toBe(0);
+    expect(p.aero).toMatchObject({ frostOnGlass: 0, icingFactor: 0, humidity: 0,
+      laminarFlowScore: 0, boostHarvestRate: 0 });
+    expect(p._avionics!.pitotIceBlockage).toBe(0);
+    expect(flightOf(p).transit).toBe(0.99);
+    expect(transfer(sim)).toBeNull();
+  });
+
   it('bounds re-entry over rendered terrain and allows distant flight', () => {
     const p = launch().getPlayer()!;
     p.pos = vec3(0, 500, -2800);
