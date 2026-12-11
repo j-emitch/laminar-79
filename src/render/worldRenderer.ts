@@ -2055,10 +2055,12 @@ export class WorldRenderer {
     this.resetHitBursts();
     this.resetCondensationRibbons();
     this.aeroVisuals.reset();
-    resetPilotHeadState(this.headState);
-    this.prevHeadVelValid = false;
-    this.lastMeasuredDvLongG = 0;
-    this.smoothLongAccelG = 0;
+    if (!sim.passage.inbound) {
+      resetPilotHeadState(this.headState);
+      this.prevHeadVelValid = false;
+      this.lastMeasuredDvLongG = 0;
+      this.smoothLongAccelG = 0;
+    }
 
     // 0A. Resolve Living World Climate & Update Rayleigh + Mie Sky, Sun/Hemisphere Lights & PMREM
     const climate = this.resolveClimateConfig(simExt);

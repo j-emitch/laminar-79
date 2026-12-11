@@ -95,7 +95,8 @@ export function expeditionSky(sim: FluidSimEngine) {
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(18, 48, 32), material);
   mesh.frustumCulled = false;
-  mesh.renderOrder = 1;
+  // Draw over transparent oceans and cloud decks throughout the fade.
+  mesh.renderOrder = 20;
   return {
     mesh,
     update(pos: Vec3) {
