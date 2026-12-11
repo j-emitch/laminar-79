@@ -10,6 +10,7 @@ export class RadioCaption {
   private medium?: FlightState['medium'];
   private destination?: FlightState['destination'];
   private cue?: string;
+  private inTransit = false;
   squelch = false;
   requested = false;
 
@@ -35,10 +36,12 @@ export class RadioCaption {
 
   advance(dt: number, flight?: Readonly<FlightState>) {
     // The contract mutates in place. Remember values, never the FlightState reference.
-    if (this.pages.length && (flight?.world !== this.world || flight?.medium !== this.medium ||
+    const inTransit = (flight?.transit ?? 0) > 0;
+    if (this.pages.length && (inTransit !== this.inTransit || flight?.world !== this.world || flight?.medium !== this.medium ||
         flight?.destination !== this.destination || flight?.cue !== this.cue)) {
       this.clear();
     }
+    this.inTransit = inTransit;
     this.world = flight?.world;
     this.medium = flight?.medium;
     this.destination = flight?.destination;

@@ -434,6 +434,9 @@ describe('One helmet channel', () => {
       () => { flight.cue = 'PULL UP AT VENT'; },
       () => { flight.medium = 'breaching'; },
       () => { flight.destination = 'roche_slingshot'; },
+      () => { flight.medium = 'air'; },
+      () => { flight.transit = 0.03; },
+      () => { flight.transit = 0; },
       () => { flight.world = 'roche_slingshot'; },
     ]) {
       radio.tune('previous vector', 4, true, true);
