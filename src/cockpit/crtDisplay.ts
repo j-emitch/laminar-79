@@ -538,7 +538,30 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       this.drawOrbitGravPlanner(ctx, craft, tactical, beatPhase);
     }
 
-    if (signals && data && activeMode !== 'aero' && !data.air) {
+    // A scaled copy of the full scope makes depth and bed indistinguishable
+    // at cockpit distance. Give each a full-width dial beside the map.
+    const waterPanel = data?.wet && activeMode !== 'aero';
+    if (waterPanel) {
+      const x = RIGHT_X + RIGHT_W / 2;
+      const value = (m: number | null) => m === null ? '—' : Math.round(m) + 'm';
+      ctx.save();
+      ctx.fillStyle = '#03131b';
+      ctx.fillRect(RIGHT_X, RIGHT_Y, RIGHT_W, RIGHT_H);
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 31px monospace';
+      ctx.fillStyle = '#f1ffff';
+      ctx.fillText('DEPTH', x, 57);
+      ctx.fillText('BED', x, 150);
+      ctx.font = 'bold 52px monospace';
+      ctx.fillStyle = '#54ffeb';
+      ctx.fillText(value(data.depth), x, 108, RIGHT_W - 8);
+      ctx.fillStyle = data.near ? '#ff5890' : data.lowBed ? '#ffcf65' : '#54ffeb';
+      ctx.fillText(value(data.clearance), x, 201, RIGHT_W - 8);
+      ctx.font = 'bold 34px monospace';
+      ctx.fillStyle = data.reserve !== null && data.reserve < 0.2 ? '#ff5890' : '#f1ffff';
+      ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
+      ctx.restore();
+    } else if (signals && data && activeMode !== 'aero' && !data.air) {
       ctx.save();
       ctx.translate(RIGHT_X, RIGHT_Y - 20);
       ctx.scale(RIGHT_W / CRT_W, RIGHT_H / 299);
@@ -551,10 +574,10 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     // A single luminous strip on the physical glass, even on the nav,
     // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
-    const strip = recovery || timing;
+    const strip = recovery || timing || (waterPanel && (flight?.cue.trim() || flight?.medium.toUpperCase()));
     if (strip && data) {
       ctx.save();
-      const release = data.releaseReady;
+      const release = data.releaseReady || timing === 'PULL UP AT VENT';
       ctx.fillStyle = recovery ? '#480e22' : release ? '#08413a' : '#45300b';
       ctx.fillRect(4, 269, CRT_W - 8, 47);
       ctx.fillStyle = recovery ? '#ff6891' : release ? '#58ffae' : '#ffcf65';

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultDossier } from '../src/ai/dossier';
+import { createDefaultDossier, hydrateChart } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
-import { CockpitCrtDisplay } from '../src/cockpit/crtDisplay';
+import { retryApproach } from '../src/campaign/flightLessons';
+import { CockpitCrtDisplay, setGlobalCrtMode } from '../src/cockpit/crtDisplay';
 import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -27,8 +28,38 @@ describe('the physical display between ordinary repaints', () => {
     display = new CockpitCrtDisplay();
   });
   afterEach(() => {
+    setGlobalCrtMode('aero');
     display.texture.dispose();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['nav', 'orbit'] as const)('keeps actual depth and bed beside the %s map', mode => {
+    const sim = new FluidSimEngine(1979);
+    const judge = new FlightJudge();
+    const enc = region('twin_mirrors');
+    const dossier = createDefaultDossier();
+    dossier.chart.qualifications.push('ridge');
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [{
+      id: 'player', name: 'Pilot', isPlayer: true, tier: 'stardust', autoTrim: true,
+      pos: enc.playerSpawnPos, vel: enc.playerSpawnVel, upgrades: dossier.upgrades,
+    }] });
+    const p = sim.getPlayer()!;
+    hydrateChart(p, enc.id, dossier);
+    expect(retryApproach(sim, judge)).toBe(true);
+    setGlobalCrtMode(mode);
+    for (let i = 0; i < 600; i++) {
+      const signals = sim.step({ player: { ...createEmptyRawKeys(), throttleMode: 'persistent',
+        pitchDown: i >= 17 && i < 65, throttleUp: i >= 17 && i < 99,
+      } });
+      judge.step(p, signals);
+      const flight = p.flight!;
+      if (flight.cue !== 'PULL UP AT VENT') continue;
+      display.update(p, signals.beatPhase, FIXED_DT, signals);
+      expect(glass).toEqual(expect.arrayContaining(['DEPTH', Math.round(flight.depthM) + 'm',
+        'BED', Math.round(flight.bottomClearanceM!) + 'm', 'RSV 100%', flight.cue]));
+      return;
+    }
+    throw new Error('Vent missed');
   });
 
   it.each([1, 2, 4, 6])('withdraws boost and overrides the old cue on the first frame (stride %i)', stride => {
