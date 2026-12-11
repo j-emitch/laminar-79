@@ -13,7 +13,7 @@ export function hangarProgress(chart: FlightChart, inverted: boolean): string {
   const up = inverted ? 'W' : 'S';
   const down = inverted ? 'S' : 'W';
   const guide = {
-    ridge: `Below the shear, bank with A or D and pull ${up}. Release both, tap N, then climb through the bright layer.`,
+    ridge: `Below the shear, bank with A or D and pull ${up}. Release both. As the load eases, tap N and climb through the bright layer.`,
     breach: `Hold ${down} to the splash, then release. Ride 45 m at least 4 m deep. Pull ${up} in the vent plume.`,
     binary: 'Use 3 for orbit view. Steer or hold N briefly inside a moon’s gold ring. Graze the other within 18 seconds and fly clear.',
   };
@@ -23,7 +23,7 @@ export function hangarProgress(chart: FlightChart, inverted: boolean): string {
       <div class="card-meta">${chart.discoveries.length}/${FLIGHT_WORLDS.length} DISCOVERIES &nbsp; · &nbsp; ${chart.qualifications.length}/${QUALIFICATIONS.length} QUALIFICATIONS</div>
       ${next ? `<strong>NEXT &nbsp; ${LESSONS[next].title} → ${LESSONS[next].target} g</strong>
         &nbsp; ${guide[next]} Level the wings and hold your heading for a second.<br>
-        <kbd>Y</kbd> Retry the approach in this world. Ratings are optional for travel.`
+        <kbd>Y</kbd> Retry the approach in the named world. Ratings are optional for travel.`
         : '<strong>All three lines flown.</strong> Short bursts of 15 g support available. Explore the circuit freely.'}
     </div>`;
 }

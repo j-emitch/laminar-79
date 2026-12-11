@@ -15,7 +15,7 @@ export const LESSONS = {
 type Attempt =
   | { stage: 'approach' }
   | { stage: 'bank'; loaded: number }
-  | { stage: 'release' }
+  | { stage: 'release'; ready: boolean }
   | { stage: 'climb'; altitude: number }
   | { stage: 'dive' }
   | { stage: 'channel'; x: number; z: number; deep: number }
@@ -146,13 +146,17 @@ export class FlightJudge {
       }
     } else if (a.stage === 'bank') {
       if (ignition || age > 3 || aero.isStalled) return this.retry('EASE OFF FIRST');
-      if (bank > 0.32 && aero.gLoad >= 2) a.loaded += FIXED_DT;
-      else if (a.loaded < 0.08) a.loaded = 0;
-      if (released && a.loaded >= 0.08) this.begin({ stage: 'release' });
+      if (bank >= 0.42 && aero.gLoad >= 2.6) a.loaded += FIXED_DT;
+      else if (a.loaded < 0.075) a.loaded = 0;
+      if (released && a.loaded >= 0.075) this.begin({ stage: 'release', ready: false });
       else if (released) this.retry('HOLD THE BANK');
     } else if (a.stage === 'release') {
       if (age > 1 || !released || aero.isStalled) return this.retry('BOOST ON RELEASE');
-      if (ignition && s.recentWhipCarve) this.begin({ stage: 'climb', altitude: p.pos.y });
+      // Respect the input producer's measured release when present. Standalone
+      // sorties also need to wait for the load to fall after the stick centres.
+      const carve = flightOf(p).carve;
+      if (!ignition) a.ready = carve === 'released' || (carve === 'ready' && aero.gLoad <= 2.4);
+      if (ignition && a.ready && s.recentWhipCarve) this.begin({ stage: 'climb', altitude: p.pos.y });
       else if (ignition) this.retry('BUILD MORE LOAD');
     } else if (a.stage === 'climb') {
       if (age > 6 || aero.isStalled) return this.retry('CLIMB THROUGH SHEAR');
@@ -261,8 +265,8 @@ export class FlightJudge {
         }
         if (line === 'breach') return '1/3 · DIVE INTO CURRENT';
         return (p.aero.oberthWindowFactor ?? 0) > 0 ? 'STEER OR HOLD N' : '2/3 · SKIM FIRST MOON';
-      case 'bank': return a.loaded >= 0.08 ? 'EASE OFF' : 'HOLD THE BANK';
-      case 'release': return 'TAP N · BOOST';
+      case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
+      case 'release': return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
       case 'climb': return 'CLIMB THROUGH SHEAR';
       case 'dive': return f.medium === 'air' ? 'HOLD TO WATER' : 'RELEASE · RIDE CURRENT';
       case 'channel': return 'FOLLOW THE CURRENT';
@@ -270,7 +274,13 @@ export class FlightJudge {
         ? 'PULL UP AT VENT' : 'FOLLOW THE CURRENT';
       case 'surface': return 'RISE THROUGH SWELL';
       case 'hop': return a.first === 'Castor-79' ? 'SKIM POLLUX' : 'SKIM CASTOR';
-      case 'recover': return a.stable > 0 ? 'HOLD HEADING' : 'LEVEL WINGS · EASE OFF';
+      case 'recover': {
+        if (a.stable > 0) return 'HOLD HEADING';
+        const slope = p.vel.y / Math.max(1, Math.hypot(p.vel.x, p.vel.z));
+        if (slope >= 0.4) return 'LOWER NOSE GENTLY';
+        if (slope <= -0.4) return 'RAISE NOSE GENTLY';
+        return 'LEVEL WINGS · EASE OFF';
+      }
     }
   }
 }

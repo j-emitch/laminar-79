@@ -717,8 +717,6 @@ class LaminarApp {
 
         if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
           if (retryApproach(this.sim, this.flightJudge)) {
-            this.pressedCodes.clear();
-            this.rightMouseBoostHeld = this.shiftDoubleTapBoostHeld = false;
             this.cruiseThrottleActive = this.flapLatchActive = false;
           }
           return;

@@ -46,7 +46,7 @@ describe('stock Sol-Drifter · real fixed-step inputs', () => {
     expect(f.chart.qualifications).toEqual([]);
   });
 
-  it.each([['right', 70, 90], ['left', 65, 98]] as const)(
+  it.each([['right', 70, 125], ['left', 66, 126]] as const)(
     'banks %s, releases, whips, crosses rising shear, then holds the exit', (side, end, boost) => {
       const { f, keys, tick } = sortie();
       const cues = new Set<string>();
@@ -67,16 +67,18 @@ describe('stock Sol-Drifter · real fixed-step inputs', () => {
       expect(shear).toBeGreaterThan(whip);
       expect(earned).toBeGreaterThanOrEqual(shear + 108);
       expect(f.chart.qualifications).toEqual(['ridge']);
+      expect(cues).toContain('WAIT FOR UNLOAD');
+      expect(cues).toContain('TAP N · BOOST');
       expect(cues).toContain('HOLD HEADING');
       expect(f.cue).toBe('');
     });
 
-  it.each(['held', 'late', 'no boost'])('refuses a %s shortcut even with high loads', mode => {
+  it.each(['held', 'early', 'late', 'no boost'])('refuses a %s shortcut even with high loads', mode => {
     const { f, keys, tick } = sortie();
     for (let i = 0; i < 850; i++) {
       keys.rollRight = keys.pitchUp = i < (mode === 'held' ? 140 : 70);
       keys.boost = mode === 'held' ? [53, 83, 113].some(t => i >= t && i < t + 12)
-        : mode === 'late' && i >= 250 && i < 270;
+        : mode === 'early' ? i >= 90 && i < 110 : mode === 'late' && i >= 250 && i < 270;
       tick();
     }
     expect(f.chart.qualifications).toEqual([]);
@@ -186,7 +188,7 @@ describe('practice approaches', () => {
     const { sim, p, judge, f, tick, keys } = sortie();
     for (let i = 0; i < 305; i++) {
       keys.pitchUp = keys.rollRight = i < 70;
-      keys.boost = i >= 90 && i < 112;
+      keys.boost = i >= 125 && i < 147;
       tick();
     }
     expect(f.cue).toMatch(/HOLD HEADING|LEVEL WINGS/);
@@ -204,7 +206,7 @@ describe('practice approaches', () => {
     expect(retryApproach(sim, judge)).toBe(true);
     for (let i = 0; i < 1000; i++) {
       keys.pitchUp = keys.rollRight = i >= 120 && i < 190;
-      keys.boost = i >= 210 && i < 232;
+      keys.boost = i >= 245 && i < 267;
       keys.pitchDown = i >= 420 && i < 460;
       tick();
     }
