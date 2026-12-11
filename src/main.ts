@@ -21,6 +21,9 @@ import {
   type CrtDisplayMode,
   type CrtTacticalContext,
 } from './cockpit/crtDisplay';
+import { region, REGION_NAMES, transfer } from './campaign/expedition';
+import { expeditionVector, routeBoard } from './campaign/routeBoard';
+import { FLIGHT_WORLDS, flightOf } from './sim/flightMastery';
 import { FlightHud } from './render/hud';
 import { WorldRenderer } from './render/worldRenderer';
 import { nextFlightLawMode } from './sim/avionics';
@@ -328,6 +331,8 @@ class LaminarApp {
   private hoveredHotspotId: CockpitHotspotId | null = null;
   private lastHoverCalloutText = '';
   private lastTutorialStep = -1;
+  private lastRouteEvent = '';
+  private lastSurveyCount = 0;
   private lastProcessedHonorEventTime = 0;
   private lastSlingshotRadioTime = -10;
   private lastTerrainRadioTime = -10;
@@ -1042,7 +1047,8 @@ class LaminarApp {
     });
 
     this.restartBtn.addEventListener('click', () => {
-      this.loadEncounter(this.currentEncounter, false);
+      if (this.sim.survey) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
+      else this.loadEncounter(this.currentEncounter, false);
       this.closeHangarAndFly();
     });
 
@@ -1164,7 +1170,10 @@ class LaminarApp {
     }
   }
 
-  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean): void {
+  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false): void {
+    // Hangar changes equip the next launch. Do not respawn or recharge an expedition.
+    if (keepPaused && this.sim.survey && enc === this.currentEncounter) return;
+    this.lastManeuverSampleTime = 0;
     this.currentEncounter = enc;
     this.outcomeHandled = false;
     this.lastProcessedHonorEventTime = 0;
@@ -1232,6 +1241,7 @@ class LaminarApp {
       planetarySystem?: PlanetarySystemDef;
       climateConfig?: Partial<ClimateConfig>;
     } = {
+      expedition,
       encounterId: enc.id,
       title: enc.title,
       subtitle: enc.subtitle,
@@ -1247,19 +1257,34 @@ class LaminarApp {
       ...(extEnc.climateConfig ? { climateConfig: extEnc.climateConfig } : {}),
     };
     this.sim.initWorld(initParams);
-    this.activeLandmarks = (this.sim as ExtendedSimEngine).terrain?.placeLandmarksForBiome() ?? [];
+    this.presentWorld(enc, keepPaused);
+    this.paused = keepPaused;
+    this.renderDialogUI();
+  }
 
-    this.renderer.setCockpitTier(playerTier);
+  private presentWorld(enc: EncounterDefinition, keepPaused: boolean): void {
+    const player = this.sim.getPlayer()!;
+    const f = flightOf(player);
+    this.activeLandmarks = this.sim.landmarks;
+    this.lastRouteEvent = '';
+    this.lastSurveyCount = f.chart.discoveries.length;
+
+    this.renderer.setCockpitTier(player.tier);
     this.renderer.syncEncounterWorld(this.sim);
     this.hud.notifyEncounterLoaded({
-      encounterId: enc.id,
+      encounterId: this.sim.encounter.encounterId,
       title: enc.title,
-      planetName: extEnc.planetarySystem?.planetName ?? 'AURELIA-79',
-      hasOrbitingMoons: (extEnc.planetarySystem?.orbitingBodies?.length ?? 0) > 0,
+      planetName: enc.planetarySystem?.planetName ?? 'AURELIA-79',
+      hasOrbitingMoons: (enc.planetarySystem?.orbitingBodies?.length ?? 0) > 0,
       rivalCount: enc.rivals.length,
       calibrationGateCount: enc.calibrationRings?.length ?? 0,
     });
 
+    if (f.expedition) {
+      this.lastTutorialStep = -1;
+      this.transmitRadioBark(expeditionVector(this.sim), 6, !keepPaused);
+      return;
+    }
     this.lastTutorialStep = enc.id === 'calibration' ? 0 : -1;
     if (enc.rivals.length > 0) {
       this.transmitRadioBark(enc.rivals[0].introBark, 6.2, !keepPaused);
@@ -1268,9 +1293,6 @@ class LaminarApp {
     } else {
       this.transmitRadioBark(`${enc.actLabel} // ${enc.subtitle}`, 5.0, !keepPaused);
     }
-
-    this.paused = keepPaused;
-    this.renderDialogUI();
   }
 
   private samplePlayerRawKeys(): RawKeyState {
@@ -1364,6 +1386,15 @@ class LaminarApp {
 
     if (!this.paused) {
       this.accumulator += frameDt;
+      // Finish the departure frame with its own signals. Build exactly once,
+      // before the first destination tick, even on displays faster than physics.
+      if (this.accumulator >= FIXED_DT && this.sim.getPlayer()?.flight?.transit === 1) {
+        const arrival = transfer(this.sim);
+        if (arrival) {
+          this.currentEncounter = arrival;
+          this.presentWorld(arrival, false);
+        }
+      }
       let steps = 0;
       const maxStepsPerFrame = 6;
       const beatNow = this.sim.getBeatInfo();
@@ -1477,6 +1508,7 @@ class LaminarApp {
         };
         this.accumulator -= FIXED_DT;
         steps++;
+        if (player?.flight?.transit === 1) break;
       }
 
       if (steps === 0) {
@@ -1610,6 +1642,11 @@ class LaminarApp {
     if (!player) return;
 
     this.audio.triggerHeadsetRadioSquelch(true);
+
+    if (flightOf(player).expedition) {
+      this.hud.showRadioBark(expeditionVector(this.sim), 6);
+      return;
+    }
 
     // 1. Strongest nearby thermal / volcano updraft column
     let bestThermalDist = Infinity;
@@ -2401,6 +2438,20 @@ class LaminarApp {
     this.audio.setPlayerThrottle(player.controls.throttle ?? 0);
     this.audio.update(this.lastSignals, ctx);
 
+    const flight = flightOf(player);
+    if (flight.expedition) {
+      const routeEvent = this.sim.passage.inbound ? 'arrival'
+        : flight.transit >= 0.99 ? 'descend' : flight.destination ?? (player.pos.y >= 760 ? 'climb' : '');
+      if (flight.chart.discoveries.length > this.lastSurveyCount) {
+        this.lastSurveyCount = flight.chart.discoveries.length;
+        this.transmitRadioBark(`${REGION_NAMES[flight.world]} charted · ${this.lastSurveyCount}/6 · Climb above 1,200 m for the next arc.`, 5);
+      } else if (this.lastRouteEvent !== routeEvent && routeEvent !== 'arrival') {
+        this.transmitRadioBark(expeditionVector(this.sim), 5);
+      }
+      this.lastRouteEvent = routeEvent;
+      return;
+    }
+
     // Record player behavior into persistent Dossier every 0.7s
     if (this.sim.simTime - this.lastManeuverSampleTime >= 0.7) {
       this.lastManeuverSampleTime = this.sim.simTime;
@@ -2594,6 +2645,9 @@ class LaminarApp {
     if (this.kneeboardCraftTagEl) {
       this.kneeboardCraftTagEl.textContent = `CRAFT: ${craftEntry.codeName.toUpperCase()} ${craftEntry.title.toUpperCase()}`;
     }
+    if (this.sim.survey) {
+      this.footerStatus.textContent = `Flying ${this.sim.getPlayer()!.tier.replaceAll('_', ' ')} · ${worldSummary.planetName} · Hangar changes apply on next launch`;
+    }
     this.launchResumeBtn.textContent =
       this.sim.simTime > 0.25 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
 
@@ -2613,10 +2667,12 @@ class LaminarApp {
 
   private renderMissionsTab(): void {
     const panel = document.getElementById('panel-missions')!;
+    const f = flightOf(this.sim.getPlayer()!);
     panel.innerHTML = `
+      ${routeBoard(f)}
       <div class="card-grid">
         ${ENCOUNTERS.map((enc) => {
-          const isSelected = enc.id === this.currentEncounter.id;
+          const isSelected = !f.expedition && enc.id === this.currentEncounter.id;
           const isDone = this.dossier.completedEncounters.includes(enc.id);
           const world = getEncounterWorldSummary(enc);
           return `
@@ -2642,6 +2698,11 @@ class LaminarApp {
         }).join('')}
       </div>
     `;
+
+    panel.querySelector('[data-expedition]')?.addEventListener('click', () => {
+      if (!f.expedition) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
+      this.closeHangarAndFly();
+    });
 
     for (const btn of panel.querySelectorAll<HTMLButtonElement>('[data-launch-enc]')) {
       btn.addEventListener('click', () => {

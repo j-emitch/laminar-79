@@ -1,0 +1,28 @@
+.expedition {
+  background: linear-gradient(105deg, #18334b88, #19102f88);
+  border-block: 1px solid var(--border-subtle);
+  margin-bottom: 16px;
+  padding: 14px 16px;
+}
+.expedition-header, .expedition ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.expedition h3 { margin: 4px 0 0; font-size: 18px; }
+.expedition ol {
+  list-style: none;
+  padding: 0;
+  margin: 14px 0 8px;
+  text-transform: uppercase;
+  font: 600 12px var(--font-mono);
+  letter-spacing: .08em;
+}
+.expedition li { display: flex; align-items: center; gap: 8px; }
+.expedition li::before { content: '◇'; font-size: 17px; color: var(--cyan); }
+.expedition [aria-current] { color: var(--gold); }
+.expedition [aria-current]::before { content: '◆'; color: inherit; }
+.expedition p { font-size: 13px; line-height: 1.5; margin: 0 0 8px; color: var(--text-muted); }
+.expedition strong { color: #fff; }
