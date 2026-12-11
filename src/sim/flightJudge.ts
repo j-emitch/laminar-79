@@ -29,7 +29,8 @@ type Attempt =
   | { stage: 'vent' }
   | { stage: 'surface'; breached: boolean }
   | { stage: 'hop'; first: string; aimed: boolean }
-  | { stage: 'recover'; stable: number; vx: number; vz: number };
+  | { stage: 'clearRing' }
+  | { stage: 'recover'; stable: number; vx: number; vz: number; entrySlope?: number; lower?: boolean };
 
 const HOLD_SECONDS = 0.9;
 const FIRST_EXIT_SECONDS = 0.75;
@@ -148,9 +149,23 @@ export class FlightJudge {
     const { controls, quat: q, aero } = p;
     const ignition = Boolean(controls.boostRequested && !this.boosted);
     this.boosted = Boolean(controls.boostRequested);
+    // A rebound in the same shell is still part of the failed pass, even
+    // when contact happened before the first slingshot could register.
+    const inRing = line === 'binary' && (aero.oberthWindowFactor ?? 0) > 0;
+    if (this.attempt.stage === 'clearRing') {
+      if (inRing || this.time < this.messageUntil) {
+        f.cue = this.message;
+        return;
+      }
+      this.begin({ stage: 'approach' });
+    }
     if (lostControl(p, s, f) || (line !== 'breach' && f.medium !== 'air') ||
         (f.medium !== 'air' && (f.bottomClearanceM ?? Infinity) <= 1)) {
-      if (this.attempt.stage !== 'approach') this.retry('RESET WINGS');
+      if (inRing) {
+        this.retry('CLEAR RING');
+        this.attempt = { stage: 'clearRing' };
+        f.cue = this.message;
+      } else if (this.attempt.stage !== 'approach') this.retry('RESET WINGS');
       this.steerTime = -Infinity;
       this.steering = 0;
       return;
@@ -345,6 +360,7 @@ export class FlightJudge {
       case 'vent': return Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1
         ? 'PULL UP AT VENT' : 'FOLLOW THE CURRENT';
       case 'surface': return 'RISE THROUGH SWELL';
+      case 'clearRing': return this.message;
       case 'hop':
         // A glancing pass can count on the very first tick in the shell.
         // Keep teaching the burn while steering can still direct that exit.
@@ -356,7 +372,16 @@ export class FlightJudge {
       case 'recover': {
         if (a.stable > 0) return 'HOLD HEADING';
         const slope = p.vel.y / Math.max(1, Math.hypot(p.vel.x, p.vel.z));
-        if (slope >= 0.4) return 'LOWER NOSE GENTLY';
+        // Let a decaying plume settle naturally if the measured trend puts
+        // it inside the stable envelope within one heading hold. Once given,
+        // keep the correction until level. This never advances the hold.
+        if (line === 'breach') {
+          a.entrySlope ??= slope;
+          const age = this.time - this.since;
+          const sustained = age > 0 && slope + (slope - a.entrySlope) * HOLD_SECONDS / age >= 0.4;
+          a.lower = slope >= 0.4 && (a.lower === true || slope >= 0.8 || sustained);
+          if (a.lower) return 'LOWER NOSE GENTLY';
+        } else if (slope >= 0.4) return 'LOWER NOSE GENTLY';
         if (slope <= -0.4) return 'RAISE NOSE GENTLY';
         return 'LEVEL WINGS · EASE OFF';
       }

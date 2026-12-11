@@ -49,9 +49,9 @@ function orbitalApproach(sim: FluidSimEngine) {
   prediction.step(sim.simTime + lead + crossing);
   const pollux = prediction.bodies.find(b => b.id === 'pollux_79');
   if (!pollux) return;
-  // With overlapping shells the short approach carries us to Pollux sooner.
+  // Overlapping shells shorten the hop on either run-in.
   const gap = Math.hypot(pollux.pos.x - first.x, pollux.pos.z - first.z);
-  if (!recentPass && gap < castor.periapsisShellRadius + pollux.periapsisShellRadius) {
+  if (gap < castor.periapsisShellRadius + pollux.periapsisShellRadius) {
     prediction.step(sim.simTime + lead + crossing - 1);
   }
   const axis = vNorm(vec3(pollux.pos.x - first.x, 0, pollux.pos.z - first.z));
@@ -63,7 +63,14 @@ function orbitalApproach(sim: FluidSimEngine) {
   // or a ridge blocks the low approach before the pilot gets a burn cue.
   const lower = castor.orbitCenter.y - 115;
   const upper = castor.orbitCenter.y + 115;
-  pos.y = !recentPass && pollux.pos.y > pollux.orbitCenter.y ? upper : lower;
+  const highExit = pollux.pos.y > pollux.orbitCenter.y;
+  pos.y = !recentPass && highExit ? upper : lower;
+  // On a long climb toward high Pollux a low Castor can cross the nose
+  // before the burn. Enter above its orbit, leaving room to rise inside
+  // the shell instead of climbing past the top of the steering window.
+  if (recentPass && highExit && first.y < castor.orbitCenter.y) {
+    pos.y = castor.orbitCenter.y + castor.radius;
+  }
   for (let d = 0; d <= runIn; d += 25) {
     const floor = sim.terrain.heightAt(pos.x + axis.x * d, pos.z + axis.z * d) + 70;
     if (floor > pos.y) pos.y = Math.max(upper, floor);

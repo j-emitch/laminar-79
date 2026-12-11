@@ -294,6 +294,58 @@ describe('connected flight qualifications', () => {
       expect(supportRating(dossier.chart)).toBe(expected);
     }, 15_000);
 
+  it('withdraws the burn cue on a first-body strike until clear or retried', () => {
+    const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
+    const f = flightOf(sim.getPlayer()!);
+    expect(retryApproach(sim, judge)).toBe(true);
+    let hit = Infinity, passes = 0;
+    for (let i = 0; i < 520; i++) {
+      const s = tick({ pitchUp: i >= 66 && i < 115 });
+      if (s.hitBurstPos) hit = Math.min(hit, i);
+      if (s.recentSlingshot && i < hit) passes++;
+      if (i >= hit) {
+        expect(f.cue).toBe('CLEAR RING · Y RETRY');
+        expect(f.cueAction).toBeUndefined();
+      }
+    }
+    expect(hit).toBeLessThan(400);
+    expect(passes).toBe(0);
+    expect(supportRating(dossier.chart)).toBe(12);
+    expect(retryApproach(sim, judge)).toBe(true);
+    tick({});
+    expect(f.cue).toContain('SKIM GOLD RING');
+  });
+
+  it('keeps the coached exit clear of Castor after a first-moon retry and a passive pair', () => {
+    const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    for (let i = 0; i < 714; i++) tick({});
+    expect(p.aero.slingshotChain).toBe(1);
+    expect(retryApproach(sim, judge)).toBe(true);
+    for (let i = 0; i < 1682; i++) tick({});
+    expect(p.aero.slingshotChain).toBe(2);
+    expect(f.cue).toContain('STEER INTO PASS');
+    expect(supportRating(dossier.chart)).toBe(12);
+
+    expect(retryApproach(sim, judge)).toBe(true);
+    const passes: string[] = [];
+    let fire = Infinity, last = Infinity;
+    for (let i = 0; i < 2200 && supportRating(f.chart) === 12; i++) {
+      if (f.cueAction === 'steer') fire = Math.min(fire, i + 30);
+      const s = tick({ boost: i >= fire && i < fire + 33 });
+      if (s.hitBurstPos) throw new Error('Impact during the coached exit at ' + sim.tickCount);
+      if (s.recentSlingshot) {
+        passes.push(p.aero.dominantBodyName!);
+        expect(s.playerSlingshotChain).toBe(passes.length);
+        last = sim.tickCount;
+      }
+    }
+    expect(passes).toEqual(['Castor-79', 'Pollux-79']);
+    expect(sim.tickCount - last).toBeGreaterThanOrEqual(108);
+    expect(supportRating(dossier.chart)).toBe(15);
+  });
+
   it('starts a fresh binary chain on Y and saves the refill for the second moon', () => {
     const { sim, judge, tick, dossier } = expedition('roche_slingshot', 'sol_drifter');
     const p = sim.getPlayer()!;
@@ -361,6 +413,39 @@ describe('connected flight qualifications', () => {
 
   it.each(['velvet_saucer', 'stardust'] as const)('discovers the vent and earns 12 g on %s', tier => {
     expedition('twin_mirrors', tier).flyChannel();
+  });
+
+  it.each([
+    { start: 15, delay: 16, duration: 80, correct: false },
+    { start: 16, delay: 27, duration: 100, correct: false },
+    { start: 16, delay: 27, duration: 122, correct: false },
+    { start: 16, delay: 27, duration: 158, correct: true },
+  ])('distinguishes settling lift from a steep exit after a $duration tick vent pull', ({
+    start, delay, duration, correct,
+  }) => {
+    const { sim, judge, tick, dossier } = expedition('twin_mirrors', 'stardust');
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    expect(retryApproach(sim, judge)).toBe(true);
+    let release = Infinity, pull = Infinity, lower = Infinity;
+    let corrections = 0, pushing = false;
+    for (let i = 0; i < 1150 && supportRating(f.chart) === 9; i++) {
+      const s = tick({
+        throttleUp: i >= start && i < start + 86,
+        pitchDown: (i >= start && i < release) || (i >= lower && i < lower + 16),
+        pitchUp: i >= pull && i < pull + duration,
+      });
+      const cue = timedAction(instruments(s, p));
+      if (cue === 'RELEASE · RIDE CURRENT') release = Math.min(release, i + delay);
+      if (cue === 'PULL UP AT VENT') pull = Math.min(pull, i + delay);
+      if (cue === 'LOWER NOSE GENTLY') {
+        if (!pushing) corrections++;
+        lower = Math.min(lower, i + delay);
+      }
+      pushing = cue === 'LOWER NOSE GENTLY';
+    }
+    expect(corrections).toBe(correct ? 1 : 0);
+    expect(supportRating(dossier.chart)).toBe(12);
   });
 
   it('earns 9, 12 and 15 g on one stock Sol-Drifter expedition from a fresh chart', () => {
