@@ -141,6 +141,29 @@ describe('returning pilot with a chartless v1 save', () => {
 });
 
 describe('connected flight qualifications', () => {
+  it('keeps the Pelagia dive lesson fresh through a long atmospheric arrival', () => {
+    const { sim, tick, dossier, flyNorth } = expedition('calibration', 'sol_drifter');
+    for (let i = 0; i < 1000 && !dossier.chart.qualifications.length; i++) {
+      const bank = i >= 24 && i < 108;
+      tick({ pitchUp: bank, rollRight: bank, boost: i >= 170 && i < 194, pitchDown: i >= 420 && i < 455 });
+    }
+    expect(supportRating(dossier.chart)).toBe(9);
+    flyNorth(1500, 'twin_mirrors');
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    expect(p.pos.y).toBeGreaterThan(1200);
+    const cues = new Set<string>();
+    for (let i = 0; i < 2400; i++) {
+      // A small descent correction after the six-second radio call is not a dive.
+      tick({ pitchDown: i >= 750 && i < 810 });
+      if (f.cue) cues.add(f.cue);
+      if (p.pos.y < 760) break;
+    }
+    expect(sim.passage.inbound).toBe(false);
+    expect([...cues]).toEqual(['12 G · R FOR CHANNEL']);
+    expect(supportRating(dossier.chart)).toBe(9);
+  }, 20_000);
+
   it('cancels an armed turn on retry without granting a whip or recharging the boost', () => {
     const { sim, judge, tick } = expedition('calibration', 'sol_drifter');
     const p = sim.getPlayer()!;

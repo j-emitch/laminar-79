@@ -110,6 +110,13 @@ export class FlightJudge {
       return;
     }
 
+    // R gives route instructions above the atmosphere. Leave the arrival call
+    // alone and start the local lesson clock when R can give a survey bearing.
+    if (f.expedition && this.attempt.stage === 'approach' && p.pos.y >= 760) {
+      this.since = this.time;
+      return;
+    }
+
     const { controls, quat: q, aero } = p;
     const ignition = Boolean(controls.boostRequested && !this.boosted);
     this.boosted = Boolean(controls.boostRequested);
@@ -180,11 +187,13 @@ export class FlightJudge {
     const age = this.time - this.since;
     const { medium, depthM, bottomClearanceM } = f;
     if (a.stage === 'approach') {
-      if ((medium === 'air' || medium === 'entering') && p.controls.pitch < -0.15 && p.vel.y < -1) {
+      // Depths only enters water on a committed descent. Airborne pitch
+      // corrections cannot start the underwater timer or consume an attempt.
+      if (medium === 'entering' && p.controls.pitch < -0.15 && p.vel.y < -1) {
         this.begin({ stage: 'dive' });
       }
     } else if (a.stage === 'dive') {
-      if (age > 8 || medium === 'breaching') return this.retry('DIVE BELOW SWELL');
+      if (age > 8 || medium === 'air' || medium === 'breaching') return this.retry('DIVE BELOW SWELL');
       if (medium === 'submerged' && depthM >= 4 && (bottomClearanceM ?? 0) > 2) {
         this.begin({ stage: 'channel', x: p.pos.x, z: p.pos.z, deep: 0 });
       }
@@ -267,19 +276,29 @@ export class FlightJudge {
     const a = this.attempt;
     switch (a.stage) {
       case 'approach':
+        if (line === 'breach') {
+          if (f.medium !== 'air') return '';
+          const nearSurface = p.aero.overWater && (p.aero.waterDepth ?? 0) >= 12 &&
+            (p.aero.agl ?? Infinity) <= 12 && p.vel.y >= -12;
+          if (nearSurface && p.aero.diveHeld && p.vel.y < 0) return 'HOLD TO WATER';
+          if (nearSurface && Math.abs(p.pos.x) < 70 && p.pos.z > 180 && p.pos.z < 520 && p.vel.z < 0) {
+            return '12 G · SHIFT + DIVE';
+          }
+          if (this.time - this.since > 12) return '';
+          return f.expedition && this.time - this.since < 6 ? '12 G · R FOR CHANNEL' : '12 G · Y FOR APPROACH';
+        }
         if (this.time - this.since > 12) return '';
         if (line === 'ridge') {
           if (!this.practicing && !f.expedition && s.tutorialStep < 2) return '';
-          return '0/3 · BANK + PULL';
+          return '9 G · BANK A/D + PULL';
         }
-        if (line === 'breach') return '1/3 · DIVE INTO CURRENT';
         return (p.aero.oberthWindowFactor ?? 0) > 0 ? 'STEER OR HOLD N' : '2/3 · SKIM FIRST MOON';
       case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
       case 'release':
         if (p.aero.boostOverheated) return 'BOOST COOLING';
         return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
       case 'climb': return 'CLIMB THROUGH SHEAR';
-      case 'dive': return f.medium === 'air' ? 'HOLD TO WATER' : 'RELEASE · RIDE CURRENT';
+      case 'dive': return 'RELEASE · RIDE CURRENT';
       case 'channel': return 'FOLLOW THE CURRENT';
       case 'vent': return Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1
         ? 'PULL UP AT VENT' : 'FOLLOW THE CURRENT';
