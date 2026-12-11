@@ -99,7 +99,7 @@ export function stepPilotPhysiology(
   input: PilotPhysiologyInput
 ): PilotPhysiologyState {
   const dt = Number.isFinite(input.dt) ? clamp(input.dt, 0, 0.1) : 0;
-  const gLoad = Number.isFinite(input.gLoad) ? clamp(input.gLoad, -6, 14) : 1;
+  const gLoad = Number.isFinite(input.gLoad) ? input.gLoad : 1;
   const bankRad = Number.isFinite(input.bankRad) ? clamp(input.bankRad, -Math.PI, Math.PI) : 0;
   const aglM = Number.isFinite(input.aglM) ? Math.max(0, input.aglM) : 200;
 
