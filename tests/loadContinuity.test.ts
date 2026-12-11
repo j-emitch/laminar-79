@@ -83,3 +83,62 @@ describe('Seat exposure between physics samples', () => {
     expect(flight.reserve).toBeLessThan(reserve);
   });
 });
+
+describe('Overload recovery under reversing controls', () => {
+  it.each([30, 45])('requires a real unload before the next %i-tick pull', duration => {
+    const { sim, tick } = expedition('calibration');
+    const player = sim.getPlayer()!;
+    const flight = flightOf(player);
+    let exposed = 0, perfusionGain = 0, redout = 0, peak = 0, blackout = false;
+    for (let i = 0; i < 725; i++) {
+      // Physiology consumes the previous tick. The cradle pays for the new sample.
+      const seat = flight.pilotG, reserve = flight.reserve, perfusion = player.aero.cerebralPerfusion!;
+      const s = tick({
+        throttleUp: true, boost: true,
+        pitchUp: (i >= 420 && i < 473) || (i >= 569 && i < 569 + duration),
+        pitchDown: i >= 473 && i < 569,
+      });
+      if (seat < -2.6) {
+        exposed++;
+        perfusionGain += Math.max(0, s.playerCerebralPerfusion! - perfusion);
+      }
+      if (flight.pilotG < -2.6) expect(flight.reserve).toBe(reserve);
+      peak = Math.max(peak, flight.pilotG);
+      redout = Math.max(redout, s.playerRedout!);
+      if (s.recentGlocEnter) {
+        blackout = true;
+        break;
+      }
+    }
+    expect(peak).toBeGreaterThan(15);
+    expect(exposed).toBeGreaterThan(70);
+    expect(redout).toBe(1);
+    expect(perfusionGain).toBe(0);
+    expect(blackout).toBe(duration === 45);
+  });
+
+  it('holds the wake transition until the seat clears overload, then restores control', () => {
+    const { sim, tick } = expedition('calibration');
+    const p = sim.getPlayer()!;
+    let held = false, woke = false;
+    for (let i = 0; i < 1800; i++) {
+      const seat = flightOf(p).pilotG;
+      const s = tick({
+        throttleUp: true, boost: true, pitchUp: i >= 875 && i < 975, pitchDown: i >= 975,
+      });
+      if (s.recentGlocWakeUp) {
+        expect(seat).toBeLessThanOrEqual(7.5);
+        expect(seat).toBeGreaterThanOrEqual(-2.6);
+        expect(s.playerGlocActive).toBe(false);
+        woke = true;
+        break;
+      }
+      if (s.playerGlocActive && p._physiology!.glocTimerSec === 0) {
+        expect(s.playerCerebralPerfusion).toBe(0);
+        held = true;
+      }
+    }
+    expect(held).toBe(true);
+    expect(woke).toBe(true);
+  });
+});
