@@ -95,6 +95,32 @@ describe.each(stock)('%s stock hull', tier => {
     }
   });
 
+  it('rejects a single down pulse at contact and a released stick still returning to centre', () => {
+    for (const pulse of [true, false]) {
+      const { step, flight } = approach(tier);
+      let splash = 0;
+      for (let i = 0; i < 40; i++) {
+        const down = pulse ? i === (tier === 'stardust' ? 17 : 16) : i < 12;
+        if (step({ throttleUp: true, pitchDown: down }).recentWaterSplash) splash++;
+        expect(flight.medium).toBe('air');
+      }
+      expect(splash).toBe(1);
+    }
+  });
+
+  it('banks across the current in either direction without striking the floor', () => {
+    for (const right of [true, false]) {
+      const { step, p, flight } = approach(tier);
+      for (let i = 0; i < 430; i++) {
+        const roll = i >= 151 && i < 240;
+        const s = step({ throttleUp: i < 85, pitchDown: i < 28, rollLeft: roll && !right, rollRight: roll && right });
+        expect(s.recentTerrainScrape).toBe(false);
+      }
+      expect(flight.medium).toBe('submerged');
+      expect((right ? 1 : -1) * p.pos.x).toBeGreaterThan(7);
+    }
+  });
+
   it('distinguishes a low pass from holding the dive through a seabed strike', () => {
     for (const impact of [false, true]) {
       const { p, step, flight, sim } = approach(tier);

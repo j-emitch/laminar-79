@@ -51,7 +51,7 @@ export function waterContact(craft: AircraftState, terrain: TerrainSample, diveH
   }
   if (flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
   const minSink = craft.tier === 'velvet_saucer' ? 1.5 : craft.tier === 'stardust' ? 3 : 2;
-  if (diveHeld && !craft.decohered && craft.vel.y < -minSink && terrain.waterDepth >= MIN_COLUMN) {
+  if (diveHeld && craft.controls.pitch < -0.14 && !craft.decohered && craft.vel.y < -minSink && terrain.waterDepth >= MIN_COLUMN) {
     flight.medium = 'entering';
     return 'dive';
   }
