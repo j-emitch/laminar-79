@@ -756,11 +756,10 @@ export function createClimateEnvironmentMap(
 // 2. Photo-Realistic Multi-Biome Procedural PBR Terrain (ZERO Neon Grid!)
 // ============================================================================
 
-export function buildHyperRealTerrain(
+export function buildLandGrid(
   terrain: TerrainField,
-  climate: ClimateConfig,
-  disposables: Array<{ dispose(): void }>
-): TerrainVisualHandle {
+  climate: ClimateConfig
+): THREE.BufferGeometry {
   const cfg = terrain.config;
   const segs = TERRAIN_SEGMENTS;
   const cols = segs + 1;
@@ -778,8 +777,6 @@ export function buildHyperRealTerrain(
 
   const invMaxRelief = 1 / Math.max(1, cfg.maxRelief);
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
-  const valleyBaseY = waterY > -900 ? waterY : cfg.baseAltitude;
-  const hazeDensity = resolveHazeDensity(climate);
 
   // Precompute 1D radial-clustered world coordinates along X and Z
   const axisX = new Float32Array(cols);
@@ -969,7 +966,18 @@ export function buildHyperRealTerrain(
   geo.setAttribute('aSunVis', new THREE.BufferAttribute(sunVis, 1));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingSphere();
+  return geo;
+}
 
+export function buildHyperRealTerrain(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  disposables: Array<{ dispose(): void }>,
+  geo = buildLandGrid(terrain, climate)
+): TerrainVisualHandle {
+  const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const valleyBaseY = waterY > -900 ? waterY : terrain.config.baseAltitude;
+  const hazeDensity = resolveHazeDensity(climate);
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uPlayerPos: { value: new THREE.Vector3(0, 200, 0) },
@@ -1587,11 +1595,10 @@ export function buildHyperRealTerrain(
 // 3. Hyper-Realistic Animated Water: Gerstner Ocean Swells & Winding Rivers
 // ============================================================================
 
-export function buildHyperRealWater(
+export function buildWaterGrid(
   terrain: TerrainField,
-  climate: ClimateConfig,
-  disposables: Array<{ dispose(): void }>
-): WaterVisualHandle | null {
+  climate: ClimateConfig
+): THREE.BufferGeometry | null {
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
   if ((!climate.hasOcean && !climate.hasRiver) || waterY <= -900 || terrain.config.maxRelief <= 0.001) {
     return null;
@@ -1601,7 +1608,6 @@ export function buildHyperRealWater(
   const cols = segs + 1;
   const vertCount = cols * cols;
   const halfSpan = TERRAIN_SPAN * 0.5;
-  const hazeDensity = resolveHazeDensity(climate);
 
   const positions = new Float32Array(vertCount * 3);
   const signedDepths = new Float32Array(vertCount);
@@ -1724,7 +1730,18 @@ export function buildHyperRealWater(
   geo.setAttribute('aFlowDir', new THREE.BufferAttribute(flowDirs, 2));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingSphere();
+  return geo;
+}
 
+export function buildHyperRealWater(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  disposables: Array<{ dispose(): void }>,
+  geo = buildWaterGrid(terrain, climate)
+): WaterVisualHandle | null {
+  if (!geo) return null;
+  const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const hazeDensity = resolveHazeDensity(climate);
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uWaterLevel: { value: waterY },
@@ -3664,17 +3681,15 @@ function createPropInstancedMesh(
   return { mesh, uniforms };
 }
 
-export function buildInstancedBiomeProps(
+export function placeBiomeProps(
   terrain: TerrainField,
   climate: ClimateConfig,
-  rings: CalibrationRing[],
-  disposables: Array<{ dispose(): void }>
-): BiomePropsHandle | null {
+  rings: CalibrationRing[]
+) {
   const cfg = terrain.config;
   if (cfg.maxRelief <= 0.001) return null;
 
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
-  const valleyBaseY = waterY > -900 ? waterY : cfg.baseAltitude;
   const safeHalfW = Math.min(72, Math.max(54, cfg.safeCorridorWidth * 0.28));
 
   const pines: PropPlacement[] = [];
@@ -4215,7 +4230,20 @@ export function buildInstancedBiomeProps(
       }
     }
   }
+  return { pines, jungleEmergents, jungleMidstory, palms, sandstoneSpires, sandstoneFins, sandstoneTalus };
+}
 
+export function buildInstancedBiomeProps(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  rings: CalibrationRing[],
+  disposables: Array<{ dispose(): void }>,
+  placements = placeBiomeProps(terrain, climate, rings)
+): BiomePropsHandle | null {
+  if (!placements) return null;
+  const { pines, jungleEmergents, jungleMidstory, palms, sandstoneSpires, sandstoneFins, sandstoneTalus } = placements;
+  const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const valleyBaseY = waterY > -900 ? waterY : terrain.config.baseAltitude;
   const meshes: THREE.InstancedMesh[] = [];
   const uniformsList: Record<string, THREE.IUniform>[] = [];
 

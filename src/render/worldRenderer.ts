@@ -62,6 +62,8 @@ import { AeroVisualsSystem } from './aeroVisuals';
 import { DUST_COLUMN } from '../sim/worldSurvey';
 import { expeditionSky } from './expeditionSky';
 import { outerTerrain } from './outerTerrain';
+import { RegionPreparation } from './regionPreparation';
+import { unpack } from './regionScenery';
 import { surveyScenery } from './surveyScenery';
 import { SkyPhenomenaSystem } from './skyPhenomena';
 
@@ -359,6 +361,7 @@ export class WorldRenderer {
   private rivalVisuals = new Map<string, RivalVisual>();
   private discVisuals = new Map<number, DiscVisual>();
   private skylabGroup: THREE.Group | null = null;
+  private readonly regions = new RegionPreparation();
   private encounterDisposables: Array<{ dispose(): void }> = [];
 
   // Shared immutable geometries & materials (reused across encounters -> zero churn)
@@ -2072,6 +2075,9 @@ export class WorldRenderer {
     const planetarySystem = simExt.gravity?.system;
     const terrain = simExt.terrain;
 
+    const world = sim.survey && !sim.encounter.calibrationRings.length && sim.getPlayer()?.flight?.world;
+    const ready = this.regions.enter(world && terrain ? { world, terrain: terrain.config, climate } : undefined, sim.lightingPreset);
+
     // 0B. Photo-Realistic Multi-Biome PBR Terrain, Gerstner Water, Waterfalls, Instanced Forests & Clouds!
     const hasReliefTerrain = Boolean(terrain && terrain.config.maxRelief > 0);
     this.flatFloorGrid.visible = !hasReliefTerrain;
@@ -2083,10 +2089,10 @@ export class WorldRenderer {
     }
 
     if (hasReliefTerrain && terrain) {
-      this.terrainHandle = buildHyperRealTerrain(terrain, climate, this.encounterDisposables);
+      this.terrainHandle = buildHyperRealTerrain(terrain, climate, this.encounterDisposables, ready && unpack(ready.land));
       this.worldGroup.add(this.terrainHandle.mesh);
 
-      this.waterHandle = buildHyperRealWater(terrain, climate, this.encounterDisposables);
+      this.waterHandle = buildHyperRealWater(terrain, climate, this.encounterDisposables, ready?.water && unpack(ready.water));
       if (this.waterHandle) {
         this.worldGroup.add(this.waterHandle.mesh);
         this.depths = buildDepthScenery(terrain, this.terrainHandle.mesh, this.waterHandle.mesh, this.sunDir);
@@ -2109,7 +2115,8 @@ export class WorldRenderer {
         terrain,
         climate,
         sim.encounter.calibrationRings,
-        this.encounterDisposables
+        this.encounterDisposables,
+        ready?.props
       );
       if (this.biomePropsHandle) {
         for (const propMesh of this.biomePropsHandle.meshes) {
@@ -2134,7 +2141,9 @@ export class WorldRenderer {
       this.worldGroup.add(this.surveyVisual.root);
       for (const handle of [this.terrainHandle, this.waterHandle]) {
         if (!handle) continue;
-        const rim = outerTerrain(handle.mesh, terrain, handle === this.waterHandle);
+        const water = handle === this.waterHandle;
+        const grid = water ? ready?.waterRim : ready?.landRim;
+        const rim = outerTerrain(handle.mesh, terrain, water, grid ? unpack(grid) : undefined);
         this.worldGroup.add(rim);
         this.encounterDisposables.push(rim.geometry);
       }
@@ -4796,6 +4805,7 @@ export class WorldRenderer {
   }
 
   public dispose(): void {
+    this.regions.dispose();
     for (const d of this.encounterDisposables) {
       d.dispose();
     }
