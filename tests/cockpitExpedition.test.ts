@@ -1,17 +1,18 @@
+import { retryApproach } from '../src/campaign/flightLessons';
+import { LoadScope } from '../src/cockpit/loadScope';
 import { describe, expect, it } from 'vitest';
-import { createDefaultDossier, hydrateChart } from '../src/ai/dossier';
+import { createDefaultDossier, hydrateChart, saveChartChanges } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import { instruments, recoveryAction } from '../src/cockpit/flightInstruments';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FlightJudge } from '../src/sim/flightJudge';
 import { FlightKeys } from '../src/sim/flightKeys';
 
-function launch() {
+function launch(dossier = createDefaultDossier()) {
   const sim = new FluidSimEngine(1979);
   const judge = new FlightJudge();
   const keys = new FlightKeys();
   const enc = region('calibration');
-  const dossier = createDefaultDossier();
   sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [{
     id: 'player', name: 'Pilot', isPlayer: true, tier: 'sol_drifter', autoTrim: true,
     upgrades: dossier.upgrades, pos: enc.playerSpawnPos, vel: enc.playerSpawnVel,
@@ -41,5 +42,54 @@ describe('silent flight on the physical panel', () => {
     }
     expect(actions).toContain('STALL · NOSE UP');
     expect(actions.slice(-3)).toEqual(['G-LOC · STAND BY', 'AWAKE · LEVEL WINGS', 'TERRAIN · PULL UP']);
+  });
+});
+
+function ridge(scope: LoadScope, phase: number, dossier = createDefaultDossier(), retry = false) {
+  const { tick, sim, judge, p, keys } = launch(dossier);
+  const replay = dossier.chart.qualifications.includes('ridge');
+  const events: Record<number, string[]> = {
+    0: ['W', 'D'], 72: ['-W', '-D'], 126: ['N'], 150: ['-N'], 318: ['S'], 342: ['-S'],
+  };
+  let loaded = -1;
+  let visible = 0;
+  for (let i = 0; i < (replay ? 126 : 500); i++) {
+    if (retry && i === 195) {
+      expect(retryApproach(sim, judge)).toBe(true);
+      keys.clear();
+    }
+    const { data, signals } = tick(...(events[i] ?? []));
+    if (i % 2 !== phase) continue;
+    const { controls, omega } = p;
+    const steady = !controls.boostRequested && Math.hypot(omega.x, omega.y, omega.z) < 0.4 &&
+      Math.max(Math.abs(controls.pitch), Math.abs(controls.roll), Math.abs(controls.yaw)) < 0.35;
+    scope.update(data, signals, 'calibration', false, steady);
+    if (loaded < 0 && data.carve === 'loaded') loaded = signals.simTime;
+    if (replay && data.carve === 'released' && scope.best) {
+      // The rolling plot's right edge corresponds to elapsed time since loading.
+      const elapsed = signals.simTime - loaded;
+      visible = scope.best.time.slice(0, scope.best.count).filter(t => t <= elapsed && t >= elapsed - 6).length;
+    }
+    if (!replay && data.rating === 7.5) expect(scope.best).toBeUndefined();
+  }
+  saveChartChanges(p, dossier);
+  return { visible, chart: dossier.chart };
+}
+
+describe('best clean ridge trace', () => {
+  it('does not promote the straight flight after Y midway through an exit', () => {
+    const scope = new LoadScope();
+    expect(ridge(scope, 1, createDefaultDossier(), true).chart.qualifications).toEqual([]);
+    expect(scope.best).toBeUndefined();
+  });
+
+  it.each([0, 1])('shows the completed trace during the next release at 60 Hz phase %i', phase => {
+    const scope = new LoadScope();
+    const dossier = createDefaultDossier();
+    expect(ridge(scope, phase, dossier).chart.qualifications).toEqual(['ridge']);
+    const reference = scope.best;
+    expect(reference).toBeDefined();
+    expect(ridge(scope, phase, dossier).visible).toBeGreaterThan(10);
+    expect(scope.best).toBe(reference);
   });
 });
