@@ -57,6 +57,7 @@ export interface PropulsionInput {
   airspeed: number; // m/s
   gLoad: number; // Signed airframe load, independent of pilot support
   pitch?: number; // Shaped stick, when available
+  roll?: number;
   bankAbsRad: number; // |bank angle| (rad)
   isStalled: boolean;
   decohered: boolean;
@@ -160,14 +161,15 @@ export function resetCarve(state: PropulsionState): void {
 }
 
 function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): void {
-  const { gLoad, pitch, boostRequested } = input;
+  const { gLoad, pitch, roll = 0, boostRequested } = input;
   const ignition = boostRequested && !state._prevBoostRequested && state.boostActive;
   state._prevBoostRequested = boostRequested;
   state.whipTriggeredThisTick = false;
 
   if (input.isStalled || input.glocIncapacitated || input.decohered || input.airspeed < 40 ||
       !Number.isFinite(input.airspeed) || !Number.isFinite(gLoad) || !Number.isFinite(input.bankAbsRad) ||
-      !Number.isFinite(input.signature) || !Number.isFinite(pitch ?? 0) || dt <= 0 || gLoad < -1.5) {
+      !Number.isFinite(input.signature) || !Number.isFinite(pitch ?? 0) || !Number.isFinite(roll) ||
+      dt <= 0 || gLoad < -1.5) {
     resetCarve(state);
     state.whipCarvePulse = 0;
     return;
@@ -180,7 +182,8 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
   }
 
   // A held stick in gusts cannot supply the release. A key-up alone cannot supply it either.
-  const eased = (pitch === undefined || Math.abs(pitch) <= 0.28) && input.signature < 0.25;
+  // Match the ridge judge's roll tolerance. The wing may still be banked as the stick centers.
+  const eased = Math.abs(roll) < 0.35 && Math.abs(pitch ?? 0) <= 0.28 && input.signature < 0.25;
   const unloaded = eased && gLoad <= Math.min(2.4, state._peakG * 0.68);
   if (state.carve === 'released') {
     state.whipWindowSec = Math.max(0, state.whipWindowSec - dt);

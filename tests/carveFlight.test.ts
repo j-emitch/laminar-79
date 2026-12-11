@@ -71,6 +71,32 @@ describe('stock Sol-Drifter, automatic trim, persistent throttle', () => {
     expect(sim.getPlayer()!.aero.boostActive).toBe(true);
   });
 
+  it.each(['rollRight', 'rollLeft'] as const)('waits for the pilot to ease %s before offering or awarding the exit', roll => {
+    function fly(rollEnd: number, reapply = false) {
+      const sim = calibration();
+      const p = sim.getPlayer()!;
+      const exits: number[] = [];
+      const offers: number[] = [];
+      let burns = 0;
+      for (let i = 0; i < 147; i++) {
+        const sig = sim.step({ player: keys({
+          pitchUp: i < 70, [roll]: i < rollEnd || (reapply && i >= 111), boost: i >= 125,
+        }) });
+        if (p.aero.whipPrimed) offers.push(i);
+        if (sig.recentWhipCarve) exits.push(i);
+        if (p.aero.boostActive) burns++;
+      }
+      return { offers, exits, burns };
+    }
+    expect(fly(147)).toEqual({ offers: [], exits: [], burns: 22 });
+    const interrupted = fly(70, true);
+    expect(interrupted.offers.length).toBeGreaterThan(0);
+    expect(interrupted.exits).toEqual([]);
+    const staggered = fly(104);
+    expect(staggered.offers[0]).toBeGreaterThan(104);
+    expect(staggered.exits).toEqual([125]);
+  });
+
   it('cancels a released turn when a world change preserves the propulsion state', () => {
     const sim = calibration();
     const p = sim.getPlayer()!;
