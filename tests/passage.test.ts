@@ -4,7 +4,7 @@ import { region, transfer } from '../src/campaign/expedition';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine, FIXED_DT } from '../src/sim/engine';
 import { adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightWorld } from '../src/sim/flightMastery';
-import { qFromAxisAngle, qMul, vec3 } from '../src/sim/math';
+import { bodyAxes, qFromAxisAngle, qMul, vec3 } from '../src/sim/math';
 import { containRegion, REGION_RADIUS } from '../src/sim/passage';
 
 function launch(world: FlightWorld = 'calibration', expedition = true) {
@@ -55,18 +55,47 @@ describe('Expedition passage', () => {
     }
   });
 
-  it('turns the stock climb south for the reverse passage into Gaia', () => {
+  it.each([1, -1] as const)('flies a continuous six-leg circuit with keys only, direction %i', direction => {
     const sim = launch();
-    const f = flightOf(sim.getPlayer()!);
-    for (let i = 0; i < 120 * 38 && f.transit < 1; i++) {
-      const t = i * FIXED_DT;
-      sim.step({ p: { ...keys, throttleUp: true, boost: t > 1 && t < 4, pitchUp: t > 1 && t < 2,
-        pitchDown: (t >= 14 && t < 16) || (t > 24 && t < 24.6), yawRight: t >= 17 && t < 21.4 } });
+    const reverse = direction < 0;
+    const visits: FlightWorld[] = [];
+    let descended = false;
+    let high = false;
+    for (let i = 0; i < 120 * 190 && visits.length < 6; i++) {
+      const t = i / 120;
+      const p = sim.getPlayer()!;
+      const input = { ...keys, throttleUp: true, boost: t > 1 && t < 4, pitchUp: t > 1 && t < 2,
+        pitchDown: reverse ? (t >= 14 && t < 16) || (t > 24 && t < 24.6) : t >= 14 && t < 16.45,
+        yawRight: reverse && t >= 17 && t < 21.4, yawLeft: false, rollRight: false, rollLeft: false };
+      if (visits.length) {
+        // A test pilot follows the attitude indicator. Dive to rearm, climb through
+        // the atmosphere, level the wings in space and dip toward the next disc.
+        if (p.pos.y < 850) descended = true;
+        if (descended && p.pos.y > 1400) high = true;
+        const { forward, right } = bodyAxes(p.quat);
+        const aim = !descended ? -0.36 : high ? -0.22 : 0.32;
+        const pitch = aim - forward.y - (p.pos.y < 1100 ? 0.48 : 0.2) * p.omega.x;
+        input.pitchDown = pitch < -0.07;
+        input.pitchUp = pitch > 0.07;
+        if (p.pos.y > 1150) {
+          const bank = right.y + p.omega.z * 0.25;
+          const drift = direction * forward.x - p.omega.y * 0.25;
+          input.rollRight = bank > 0.07;
+          input.rollLeft = bank < -0.07;
+          input.yawRight = drift < -0.07;
+          input.yawLeft = drift > 0.07;
+        }
+      }
+      sim.step({ p: input });
+      if (flightOf(p).transit !== 1) continue;
+      expect(transfer(sim)).not.toBeNull();
+      visits.push(flightOf(sim.getPlayer()!).world);
+      descended = high = false;
     }
-    expect(transfer(sim)?.id).toBe('free_flight');
-    expect(sim.getPlayer()!.vel.z).toBeGreaterThan(0);
-    expect(sim.passage.inbound).toBe(true);
-  });
+    const expected = FLIGHT_WORLDS.slice(1);
+    expect(visits).toEqual([...(reverse ? expected.reverse() : expected), 'calibration']);
+    expect(sim.encounter).toMatchObject({ phase: 'active', xpEarned: 0, creditsEarned: 0 });
+  }, 30_000);
 
   it.each([1, -1] as const)('crosses all six boundaries in direction %i without resetting the craft', direction => {
     const sim = launch();
