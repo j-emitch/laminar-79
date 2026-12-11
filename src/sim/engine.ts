@@ -33,6 +33,8 @@ import {
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
+import { createFlight, isFlightWorld } from './flightMastery';
+import { containRegion, Passage, spaceBlend, thinAtmosphere, vectorInSpace } from './passage';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
 import {
@@ -118,6 +120,7 @@ export class FluidSimEngine {
   public aircraft: AircraftState[] = [];
   public projectiles: HarmonicDiscProjectile[] = [];
   public encounter: EncounterRuntimeState;
+  public passage = new Passage();
   public simTime = 0;
   public tickCount = 0;
   public bpm = 120;
@@ -251,9 +254,12 @@ export class FluidSimEngine {
     climateConfig?: Partial<ClimateConfig>;
     planetarySystem?: PlanetarySystemDef;
     spawns: CraftSpawnConfig[];
+    expedition?: boolean;
+    arrivalTick?: number;
   }): void {
-    this.simTime = 0;
-    this.tickCount = 0;
+    this.passage = new Passage(params.arrivalTick !== undefined);
+    this.tickCount = params.arrivalTick ?? 0;
+    this.simTime = this.tickCount * FIXED_DT;
     this.bpm = params.bpm;
     this.projectiles = [];
     this.inputLog = [];
@@ -299,6 +305,7 @@ export class FluidSimEngine {
     this.baseClimateConfig = mergedClimate;
     this.climate.reset(applyLightingPresetToClimate(mergedClimate, this.lightingPreset));
     this.gravity.reset(params.planetarySystem);
+    this.gravity.step(this.simTime);
     // Synthesize genuine geothermal updraft plumes above any steaming volcano_vent landmarks
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
       .filter((lm) => lm.kind === 'volcano_vent')
@@ -319,6 +326,8 @@ export class FluidSimEngine {
 
     this.aircraft = params.spawns.map((cfg) => {
       const craft = this.createAircraftState(cfg);
+      craft.flight = createFlight(isFlightWorld(params.encounterId) ? params.encounterId : undefined);
+      craft.flight.expedition = Boolean(params.expedition);
       const aeroModel = createAeroModel(craft.tier);
       this.aeroModels.set(craft.id, aeroModel);
       if (cfg.autoTrim) {
@@ -328,7 +337,7 @@ export class FluidSimEngine {
     });
 
     this.encounter = {
-      encounterId: params.encounterId,
+      encounterId: params.expedition ? 'expedition' : params.encounterId,
       title: params.title,
       subtitle: params.subtitle,
       phase: 'active',
@@ -1071,6 +1080,9 @@ export class FluidSimEngine {
         this.gravity,
         this.climate
       );
+      const expedition = craft.flight?.expedition;
+      const space = expedition ? spaceBlend(craft.pos.y) : 0;
+      if (space > 0) thinAtmosphere(centerFlow, space);
       craft.flowSample = centerFlow;
       const gSample = this.gravity.sample(craft.pos);
 
@@ -1217,6 +1229,8 @@ export class FluidSimEngine {
         this.solveInFlightTrim(craft, aeroModel);
       }
       const wrench = aeroModel.computeWrench(craft, this.flowField, centerFlow, dt, this.simTime);
+
+      if (space > 0) vectorInSpace(craft, wrench, space, this.gravity.system.surfaceGravity);
 
       // Decohered craft lose harmony authority and glide down smoothly out of the Current
       let totalForceWorld = vClone(wrench.forceWorld);
@@ -1403,6 +1417,8 @@ export class FluidSimEngine {
 
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
 
+      if (expedition) containRegion(craft, dt);
+
       // Orbiting Planetoid Atmospheric Surface Clearance
       let postGSample = this.gravity.bodies.length > 0 ? this.gravity.sample(craft.pos) : gSample;
       if (postGSample.dominantBodyId && postGSample.dominantBodyDist < 8) {
@@ -1487,7 +1503,7 @@ export class FluidSimEngine {
           this.hitBurstPos = vClone(craft.pos);
           tSample = this.terrain.sample(craft.pos, craft.wingspan);
         }
-      } else if (craft.pos.y > 1100) {
+      } else if (!expedition && craft.pos.y > 1100) {
         craft.pos.y = 1100;
         if (craft.vel.y > 0) craft.vel.y *= 0.6;
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
@@ -1540,7 +1556,7 @@ export class FluidSimEngine {
 
       // Soft horizontal arena dome (radius 1950m) gently curves straying craft back into the Current
       const horizDist = Math.hypot(craft.pos.x, craft.pos.z);
-      if (horizDist > 1950) {
+      if (!expedition && horizDist > 1950) {
         const pull = (horizDist - 1950) * 0.08;
         craft.vel.x -= (craft.pos.x / horizDist) * pull * dt * 6;
         craft.vel.z -= (craft.pos.z / horizDist) * pull * dt * 6;
@@ -1934,9 +1950,11 @@ export class FluidSimEngine {
     if (this.encounter.phase === 'active' && player) {
       if (player.decohered) {
         this.encounter.phase = 'decohered';
+      } else if (player.flight?.expedition) {
+        this.passage.step(player);
       } else if (this.encounter.encounterId === 'calibration') {
         const allRings = this.encounter.calibrationRings.every((r) => r.passed);
-        if (allRings) {
+        if (allRings && this.encounter.calibrationRings.length > 0) {
           this.encounter.phase = 'victory';
         }
       } else if (this.encounter.encounterId !== 'free_flight') {

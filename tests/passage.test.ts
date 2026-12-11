@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest';
+import { ENCOUNTERS } from '../src/campaign/encounters';
+import { region, transfer } from '../src/campaign/expedition';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { FluidSimEngine, FIXED_DT } from '../src/sim/engine';
+import { adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightWorld } from '../src/sim/flightMastery';
+import { qFromAxisAngle, qMul, vec3 } from '../src/sim/math';
+import { containRegion, REGION_RADIUS } from '../src/sim/passage';
+
+function launch(world: FlightWorld = 'calibration', expedition = true) {
+  const sim = new FluidSimEngine(1979);
+  const enc = expedition ? region(world) : ENCOUNTERS.find(e => e.id === world)!;
+  sim.initWorld({ ...enc, encounterId: world, expedition, spawns: [{
+    id: 'p', name: 'Pilot', tier: 'sol_drifter', isPlayer: true, autoTrim: true,
+    upgrades: { governorStripped: false, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
+    pos: enc.playerSpawnPos, vel: enc.playerSpawnVel,
+  }] });
+  return sim;
+}
+
+const keys = { ...createEmptyRawKeys(), throttleMode: 'persistent' } as const;
+
+describe('Expedition passage', () => {
+  it.each(FLIGHT_WORLDS)('assigns %s to sorties and separates their objectives', world => {
+    const sortie = launch(world, false);
+    expect(flightOf(sortie.getPlayer()!)).toMatchObject({ world, expedition: false });
+    const sim = launch(world);
+    expect(sim.getEnemies()).toHaveLength(0);
+    expect(sim.step({}).tutorialStep).toBe(-1);
+    expect(sim.encounter).toMatchObject({ phase: 'active', calibrationRings: [], skylabActive: false });
+  });
+
+  it('flies stock controls through the old ceiling, banks away or commits on descent', () => {
+    for (const abort of [true, false]) {
+      const sim = launch();
+      const p = sim.getPlayer()!;
+      const f = flightOf(p);
+      let peak = 0;
+      for (let i = 0; i < 120 * 25 && f.transit < 1; ++i) {
+        const t = i * FIXED_DT;
+        sim.step({ p: { ...keys, throttleUp: true, boost: t > 1 && t < 4,
+          pitchUp: t > 1 && t < 2, pitchDown: t >= 14 && t < 16.45,
+          yawRight: abort && t >= 19 && t < 21 } });
+        peak = Math.max(peak, f.transit);
+      }
+      expect(p.pos.y).toBeGreaterThan(1100);
+      expect(peak).toBeGreaterThan(0.4);
+      expect(transfer(sim)?.id).toBe(abort ? undefined : 'twin_mirrors');
+      if (abort) expect(f.destination).toBeNull();
+      else {
+        for (let i = 0; i < 120 * 8; i++) sim.step({ p: { ...keys, pitchDown: i < 60 } });
+        expect(sim.getPlayer()!.pos.y).toBeLessThan(1100);
+        expect(sim.getPlayer()!.flowSample.density).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it.each([1, -1] as const)('crosses all six boundaries in direction %i without resetting the craft', direction => {
+    const sim = launch();
+    let world: FlightWorld = 'calibration';
+    for (let leg = 0; leg < 6; leg++) {
+      const p = sim.getPlayer()!;
+      // Isolate each approach. Fly the entire passage at the normal tick rate.
+      p.pos = vec3(0, 1800, 0);
+      p.vel = vec3(0, -24, -120 * direction);
+      p.quat = qMul(qFromAxisAngle(vec3(0, 1), direction === 1 ? 0 : Math.PI), qFromAxisAngle(vec3(1), -0.2));
+      p.controls.throttle = p.controls.throttleLever = 0.85;
+      sim.passage.inbound = false;
+      const f = flightOf(p);
+      for (let i = 0; i < 1200 && f.transit < 1; i++) sim.step({ p: keys });
+      world = adjacentWorld(world, direction);
+      expect(f.destination).toBe(world);
+      expect(Math.abs(p.pos.z)).toBeGreaterThanOrEqual(900);
+      f.chart.discoveries = ['calibration'];
+      f.reserve = 0.19;
+      f.carve = 'released';
+      f.pilotG = -2;
+      p.harmony = 28;
+      p._physiology!.cerebralPerfusion = 0.46;
+      p._propulsion!.boostCharge = 0.09;
+      p._propulsion!.boostOverheated = true;
+      p.lockedTargetId = 'old';
+      sim.encounter.hudDisabledPureFlow = true;
+      const snapshot = structuredClone(p);
+      const tick = sim.tickCount;
+      expect(transfer(sim)?.id).toBe(world);
+      const n = sim.getPlayer()!;
+      expect(sim.tickCount).toBe(tick);
+      expect(n).toMatchObject({ vel: snapshot.vel, quat: snapshot.quat, omega: snapshot.omega,
+        controls: snapshot.controls, harmony: 28, maxHarmony: 100, _physiology: snapshot._physiology,
+        _propulsion: snapshot._propulsion, prevPos: n.pos, lockedTargetId: null, _prevLeftTip: null });
+      expect(n.pos.y).toBe(snapshot.pos.y);
+      expect(n.pos.y - sim.terrain.heightAt(n.pos.x, n.pos.z)).toBeGreaterThan(500);
+      expect(n.aero.localG).toBe(sim.gravity.sample(n.pos).localG);
+      expect(flightOf(n)).toMatchObject({ world, reserve: 0.19, pilotG: -2, carve: 'ready',
+        chart: snapshot.flight!.chart, destination: null, transit: 0 });
+      expect(sim.encounter).toMatchObject({ phase: 'active', hudDisabledPureFlow: true, xpEarned: 0, creditsEarned: 0 });
+      expect(transfer(sim)).toBeNull();
+      sim.step({ p: keys });
+      expect(flightOf(n).destination).toBeNull();
+      expect(n._propulsion!.boostCharge).toBeLessThan(0.1);
+    }
+    expect(world).toBe('calibration');
+  });
+
+  it('bounds re-entry over rendered terrain and allows distant flight', () => {
+    const p = launch().getPlayer()!;
+    p.pos = vec3(0, 500, -2800);
+    p.vel = vec3(0, 0, -140);
+    containRegion(p, FIXED_DT);
+    expect(p.vel.z).toBe(-140);
+    p.pos.z = -12000;
+    containRegion(p, FIXED_DT);
+    expect(p.pos.z).toBe(-REGION_RADIUS);
+    expect(p.prevPos).toEqual(p.pos);
+  });
+});
