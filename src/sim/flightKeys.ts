@@ -1,5 +1,9 @@
 import type { RawKeyState } from './types';
 
+// Catch up short display stalls in bounded batches without moving key edges.
+export const MAX_FLIGHT_STEPS_PER_FRAME = 12;
+const MAX_BACKLOG_SEC = 0.3;
+
 interface KeyChange {
   code: string;
   down: boolean;
@@ -29,6 +33,14 @@ export class FlightKeys {
     let at = this.changes.length;
     while (at > 0 && this.changes[at - 1].timeMs > timeMs) at--;
     this.changes.splice(at, 0, { code, down, timeMs });
+  }
+
+  retainBacklog(seconds: number, nowMs: number): number {
+    // Match flightStepDue's tolerance when subtracting absolute frame timestamps.
+    if (seconds <= MAX_BACKLOG_SEC + 1e-9) return seconds;
+    // Resynchronize held keys, discarding completed taps in time we cannot simulate.
+    this.sample(nowMs - MAX_BACKLOG_SEC * 1000);
+    return MAX_BACKLOG_SEC;
   }
 
   private shiftHeld(): boolean {
