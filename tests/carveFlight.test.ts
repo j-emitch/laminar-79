@@ -4,7 +4,7 @@ import { ENCOUNTERS } from '../src/campaign/encounters';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
 import { FlightKeys } from '../src/sim/flightKeys';
-import { flightOf } from '../src/sim/flightMastery';
+import { carryFlight, flightOf } from '../src/sim/flightMastery';
 import { bodyAxes, vLen } from '../src/sim/math';
 import type { RawKeyState } from '../src/sim/types';
 
@@ -55,6 +55,22 @@ describe('stock Sol-Drifter, automatic trim, persistent throttle', () => {
       expect(sig.playerMomentumChain).toBe(0);
     }
     expect(burned).toBe(36);
+  });
+
+  it('cancels a released turn when a world change preserves the propulsion state', () => {
+    const sim = calibration();
+    const p = sim.getPlayer()!;
+    for (let i = 0; i < 120; i++) {
+      sim.step({ player: keys({ pitchUp: i < 72, rollRight: i < 65 }) });
+    }
+    expect(flightOf(p).carve).toBe('released');
+    p.flight = carryFlight(flightOf(p), 'twin_mirrors');
+    for (let i = 120; i < 137; i++) {
+      const sig = sim.step({ player: keys({ boost: i >= 125 }) });
+      expect(p.flight.carve).toBe('ready');
+      expect(sig.recentWhipCarve).toBe(false);
+    }
+    expect(p.aero.boostActive).toBe(true);
   });
 
   it('exits faster for the same measured capacitor draw than early, held-through and late burns', () => {

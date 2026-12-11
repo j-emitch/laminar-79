@@ -38,6 +38,7 @@ export interface PropulsionState {
   detentCrossedThisTick: boolean; // One-tick edge when throttle lever crosses CRUISE/MIL/IDLE/MAX detent
   _prevDetentIdx: number;
   carve: FlightState['carve'];
+  carveWorld?: FlightState['world'];
   _loadSec: number;
   _peakG: number;
   _easeSec: number;
