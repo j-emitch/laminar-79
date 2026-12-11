@@ -1,4 +1,4 @@
-import { airWarnings, instruments } from './flightInstruments';
+import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
 import { clamp, type Vec3 } from '../sim/math';
@@ -2300,6 +2300,7 @@ function createPeripheralCockpitHardware(
         .normalize();
 
       // 3. Subtle Right-Console Climate & System Micro-Annunciator Lamps (strictly sub-bloom!)
+      const panel = instruments(signals, craft);
       if (climateLedMats.length === 4) {
         const icing = clamp(signals.icingFactor ?? craft.aero.icingFactor ?? 0, 0, 1);
         const frost = clamp(signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0, 0, 1);
@@ -2309,10 +2310,9 @@ function createPeripheralCockpitHardware(
         );
         const cloud = clamp(signals.inCloudFactor ?? craft.aero.inCloudFactor ?? 0, 0, 1);
         const dust = clamp(signals.dustOnGlass ?? craft.aero.dustOnGlass ?? 0, 0, 1);
-        const warn = instruments(signals, craft).near;
 
         // [0] ICE anti-ice indicator (amber when active icing/frost!)
-        const iceOn = icing > 0.08 || frost > 0.12;
+        const iceOn = panel.air && (icing > 0.08 || frost > 0.12);
         climateLedMats[0].emissive.setHex(iceOn ? 0xffb720 : 0x70d4e8);
         climateLedMats[0].emissiveIntensity = iceOn ? 0.58 + Math.max(icing, frost) * 0.35 : 0.06;
 
@@ -2325,7 +2325,7 @@ function createPeripheralCockpitHardware(
         climateLedMats[2].emissiveIntensity = cloud > 0.15 ? 0.48 + cloud * 0.34 : 0.06;
 
         // [3] DUST / GPWS caution indicator
-        if (warn) {
+        if (panel.near) {
           climateLedMats[3].emissive.setHex(0xf03898);
           climateLedMats[3].emissiveIntensity = 0.72 + 0.25 * Math.sin(signals.simTime * 18);
         } else {
@@ -2344,7 +2344,7 @@ function createPeripheralCockpitHardware(
       if (antiIceOn) {
         antiIceSwitch.ledMat.emissive.setHex(0x42ffd2);
         antiIceSwitch.ledMat.emissiveIntensity = 0.85;
-      } else if (pitotIce > 0.18 || wingIce > 0.12) {
+      } else if (panel.air && (pitotIce > 0.18 || wingIce > 0.12)) {
         const flash = 0.55 + 0.4 * Math.sin(signals.simTime * 14);
         antiIceSwitch.ledMat.emissive.setHex(0xff9f1c);
         antiIceSwitch.ledMat.emissiveIntensity = flash;
@@ -4178,7 +4178,7 @@ function buildSolDrifterCockpit(
       const iasClockRad = ((-135 + (iasKt / 300) * 270) * Math.PI) / 180;
       iasDial.primaryPivot.rotation.z = -iasClockRad + jitterRad;
       const iasHex =
-        pitotIce > 0.25 ? 0xff9f1c : panel.air && iasKt < 56 ? 0xff3ea5 : iasKt > 218 ? 0xffd166 : 0x00f5ff;
+        !panel.air ? 0x00f5ff : pitotIce > 0.25 ? 0xff9f1c : iasKt < 56 ? 0xff3ea5 : iasKt > 218 ? 0xffd166 : 0x00f5ff;
       iasDial.primaryNeedleMat.color.setHex(iasHex);
       iasDial.primaryNeedleMat.emissive.setHex(iasHex);
 
@@ -5783,7 +5783,8 @@ function buildStardustCockpit(
 
       // 3. Pulsing Harmonic Plasma Filaments connecting orbs directly to gloves!
       const beatAmp = 0.008 + (1 - signals.beatPhase) * 0.011;
-      const stallFlag = airWarnings(craft.flight ?? signals.flight) && (craft.aero.isStalled || craft.aero.stallMargin < 0.32);
+      const panel = instruments(signals, craft);
+      const stallFlag = panel.stalled || (panel.air && craft.aero.stallMargin < 0.32);
       const leftFilHex = stallFlag
         ? 0xff3ea5
         : sig > 0.28 || craft.aero.soarBoostPulse > 0.2

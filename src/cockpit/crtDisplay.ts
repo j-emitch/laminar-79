@@ -1,4 +1,4 @@
-import { instruments } from './flightInstruments';
+import { clearanceWarning, instruments } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
 import { bodyAxes, clamp, type Vec3 } from '../sim/math';
@@ -503,6 +503,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     );
 
     this.drawModeHeaderBar(ctx, activeMode, radioRxActive, tactical, beatPhase);
+    const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
+      !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
     // In water or transit never paint an air-only stall polar or terrain projection.
     if (signals && data && activeMode === 'aero' && (!showingPolar() || !data.air)) {
@@ -510,7 +512,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);
-      this.drawForwardTerrainProfile(ctx, craft, beatPhase);
+      this.drawForwardTerrainProfile(ctx, craft, beatPhase, terrainWarn);
     } else if (activeMode === 'nav') {
       this.drawDopplerNavRadar(ctx, craft, tactical, beatPhase);
     } else {
@@ -524,7 +526,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       this.loads.draw(ctx, data, signals.simTime);
       ctx.restore();
     } else if (activeMode !== 'aero' || !data || (showingPolar() && data.air)) {
-      this.drawRightPanel(ctx, craft, beatPhase, tactical);
+      this.drawRightPanel(ctx, craft, beatPhase, tactical, terrainWarn);
       this.drawSlipAndWindVector(ctx, craft, beatPhase);
     }
 
@@ -1089,7 +1091,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private drawForwardTerrainProfile(
     ctx: CanvasRenderingContext2D,
     craft: AircraftState,
-    beatPhase: number
+    beatPhase: number,
+    terrainWarnFlag: boolean
   ): void {
     const stripX = RADAR_STRIP_X;
     const stripY = RADAR_STRIP_Y;
@@ -1196,7 +1199,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const span = Math.max(90, maxAbs * 1.15);
     const reliefSpan = Math.max(18, maxRel - minRel);
     const scanPhase = (craft.pos.z * 0.018 + craft.pos.x * 0.012) % (Math.PI * 2);
-    const flatPlateau = maxRel - minRel < 14;
+    const flatPlateau = !craft.aero.overWater && maxRel - minRel < 14;
     const invCountMinus1 = 1 / Math.max(1, count - 1);
     const proximityWeight = clamp(1 - -maxRel / 140, 0.25, 0.85);
     const upCap = Math.min(95, span * 0.65);
@@ -1301,7 +1304,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       reliefSpan,
       proximityWeight
     );
-    const terrainWarnFlag = Boolean(craft.aero.terrainProximityWarn);
     for (let i = 1; i < count; i++) {
       const f0 = (i - 1) * invCountMinus1;
       const f1 = i * invCountMinus1;
@@ -1387,7 +1389,19 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.closePath();
     ctx.fill();
 
-    // 5. NEW: 4.0-Second Velocity-Projected Trajectory Line (clears or impacts terrain crest!)
+    // Airborne radar samples the surface. A straight-line projection into that
+    // surface cannot predict a seabed strike during a cleared dive or breach.
+    if (!terrainWarnFlag && craft.aero.overWater && (craft.aero.agl ?? Infinity) < 12 && craft.aero.waterDepth != null) {
+      ctx.font = 'bold 8.3px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#42ffd2';
+      ctx.fillText('WATERLINE', stripX + 6, stripY + 9);
+      ctx.textAlign = 'right';
+      ctx.fillText(`COLUMN ${Math.round(craft.aero.waterDepth)}M`, stripX + stripW - 6, stripY + 9);
+      ctx.textAlign = 'left';
+      return;
+    }
+
+    // 5. 4.0-Second Velocity-Projected Trajectory Line (clears or impacts terrain crest!)
     const vHoriz = Math.max(18, Math.hypot(craft.vel.x, craft.vel.z));
     const vy = craft.vel.y;
     const maxSampleDist = 840;
@@ -2378,7 +2392,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx: CanvasRenderingContext2D,
     craft: AircraftState,
     beatPhase: number,
-    tactical: CrtTacticalContext | null
+    tactical: CrtTacticalContext | null,
+    terrainWarn: boolean
   ): void {
     const x = RIGHT_X;
     const y = RIGHT_Y;
@@ -2681,7 +2696,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const venturiBoost = craft.aero.venturiBoost ?? 0;
     const slingshotPulse = craft.aero.slingshotPulse ?? 0;
     const gravPull = craft.aero.gravityWellPull ?? 0;
-    const terrainWarn = Boolean(craft.aero.terrainProximityWarn);
 
     ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = terrainWarn
