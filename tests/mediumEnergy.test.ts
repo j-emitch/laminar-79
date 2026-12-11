@@ -3,7 +3,8 @@ import { ENCOUNTERS } from '../src/campaign/encounters';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine, GRAVITY } from '../src/sim/engine';
 import { kinetic } from '../src/sim/flightEnergy';
-import { flightOf } from '../src/sim/flightMastery';
+import { createFlight, flightOf, QUALIFICATIONS, qualifyFlight } from '../src/sim/flightMastery';
+import { stepInertialSupport } from '../src/sim/inertialSupport';
 import { bodyAxes, qFromAxisAngle, quatIdentity, vDot, vec3, vLerp, vSub, type Vec3 } from '../src/sim/math';
 import { REGION_RADIUS, SPACE_ALTITUDE } from '../src/sim/passage';
 import type { AircraftState, CraftTierId, RawKeyState } from '../src/sim/types';
@@ -122,4 +123,62 @@ it('bounds the ceiling return independently of jet thrust on an inverted climb',
   expect(work.constraints).toBeLessThan(0);
   expect(flight.hullG).toBeCloseTo(30 / GRAVITY, 6);
   expect(flight.pilotG).toBe(flight.hullG);
+});
+
+it.each([60, 120, 240])('conserves the signed contact impulse across rebounds at %i Hz', hz => {
+  const flight = createFlight();
+  let delivered = 0;
+  for (let i = 0; i < 5 * hz; i++) {
+    // Two opposed hits before the suspension settles, then a smaller skip.
+    const hit = i === 0 ? 90 : i === hz / 10 ? -115 : i === hz / 2 ? 12 : 0;
+    const contactG = hit * hz / GRAVITY;
+    stepInertialSupport(flight, contactG, 1 / hz, contactG);
+    delivered += flight.pilotG * GRAVITY / hz;
+  }
+  expect(flight.seatShockG).toBe(0);
+  expect(delivered).toBeCloseTo(90 - 115 + 12, 4);
+});
+
+it('transmits a sustained contact load after the initial suspension travel', () => {
+  const flight = createFlight();
+  for (let i = 0; i < 240; i++) stepInertialSupport(flight, 18, FIXED_DT, 18);
+  expect(flight.pilotG).toBeCloseTo(18, 2);
+  expect(flight.reserve).toBe(0);
+});
+
+it('charges a hard flown Pelagia skip and its rebounds even at the highest rating', () => {
+  const sim = new FluidSimEngine(1979);
+  sim.initWorld({
+    ...pelagia, encounterId: pelagia.id, expedition: true,
+    spawns: [{
+      id: 'player', name: 'Pilot', isPlayer: true, tier: 'stardust', autoTrim: true,
+      pos: pelagia.playerSpawnPos, vel: pelagia.playerSpawnVel,
+      upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+    }],
+  });
+  const player = sim.getPlayer()!;
+  const flight = flightOf(player);
+  for (const line of QUALIFICATIONS) qualifyFlight(flight.chart, line);
+  let firstSeat = 0, contacts = 0, minReserve = 1, minPerfusion = 1;
+  for (let i = 0; i < 850; i++) {
+    const before = { ...player.vel };
+    const s = sim.step({ player: {
+      ...createEmptyRawKeys(), throttleMode: 'persistent', throttleUp: true, boost: true,
+      pitchDown: i >= 100 && i < 145,
+    } });
+    if (player.aero.energyBudget!.constraints !== 0) contacts++;
+    if (s.recentWaterSplash && !firstSeat) {
+      expect(before.y).toBeLessThan(-100);
+      expect(audit(player, before).constraints).toBeLessThan(0);
+      expect(flight.hullG).toBeGreaterThan(1000);
+      firstSeat = flight.pilotG;
+    }
+    minReserve = Math.min(minReserve, flight.reserve);
+    minPerfusion = Math.min(minPerfusion, s.playerCerebralPerfusion!);
+  }
+  expect(contacts).toBeGreaterThan(30);
+  expect(firstSeat).toBeGreaterThan(15);
+  expect(firstSeat).toBeLessThan(60);
+  expect(minReserve).toBeLessThan(0.8);
+  expect(minPerfusion).toBeLessThan(0.5);
 });
