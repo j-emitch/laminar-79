@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { VENT, waterCurrent } from '../sim/depths';
 import { SeededRNG, type Vec3 } from '../sim/math';
 import type { TerrainField } from '../sim/terrain';
-import { depthOptics } from './depthOptics';
+import { depthOptics, markSurfaceCurrent } from './depthOptics';
 
 type Optics = ReturnType<typeof depthOptics>;
 
@@ -114,7 +114,7 @@ function buildSuspension(optics: Optics, rng: SeededRNG) {
   return points;
 }
 
-/** Owned by one encounter. Borrow only the bed geometry, and restore the surface on exit. */
+/** Owned by one encounter. Borrow terrain and water geometry, and restore the surface on exit. */
 export function buildDepthScenery(
   terrain: TerrainField, bed: THREE.Mesh, water: THREE.Mesh, sun: THREE.Vector3
 ) {
@@ -127,7 +127,9 @@ export function buildDepthScenery(
   const forest = buildFronds(terrain, optics, rng);
   const particles = buildSuspension(optics, rng);
   root.add(new THREE.Mesh(bed.geometry, optics.floor), ceiling, forest, particles);
-  if (terrain.config.biome === 'saturnia_spires') buildPassage(root, optics);
+  const pelagia = terrain.config.biome === 'saturnia_spires';
+  if (pelagia) buildPassage(root, optics);
+  const clearGlints = pelagia ? markSurfaceCurrent(water) : undefined;
   const drift = new THREE.Vector3();
   let lastTime = 0;
   return {
@@ -146,6 +148,7 @@ export function buildDepthScenery(
     },
     dispose() {
       if (root.visible) water.visible = bed.visible = true;
+      clearGlints?.();
       root.removeFromParent();
       root.traverse(obj => {
         if (obj instanceof THREE.Mesh && obj.geometry !== bed.geometry) obj.geometry.dispose();

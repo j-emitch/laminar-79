@@ -132,3 +132,38 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
   });
   return { uniforms, floor, ceiling, vegetation, ribbons };
 }
+
+/** Borrow the water's own displacement shader so the entry glints follow every swell. */
+export function markSurfaceCurrent(water: THREE.Mesh) {
+  if (!(water.material instanceof THREE.ShaderMaterial)) return;
+  const material = new THREE.ShaderMaterial({
+    vertexShader: water.material.vertexShader,
+    uniforms: { ...water.material.uniforms, vent: { value: new THREE.Vector2(VENT.x, VENT.z) } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec2 vent;
+      varying vec3 vWorldPos;
+      varying float vSignedDepth;
+      void main() {
+        vec2 p = vWorldPos.xz - vent;
+        if (abs(p.x)>45. || p.y < -40. || p.y > 340. || vSignedDepth < 12.) discard;
+        float tide = p.y + 11.*uTime;
+        float stream = abs(p.x+2.5*sin(tide*.081)+1.2*cos(tide*.17));
+        float streak = exp(-abs(stream-14.)*.27) + .2*exp(-stream*.07);
+        float pulse = .22+.78*pow(.5+.5*cos(tide*.17),3.);
+        float lane = streak*pulse*smoothstep(0.,42.,p.y)*(1.-smoothstep(293.,340.,p.y));
+        float r = length(p);
+        float boil = (1.-smoothstep(4.,34.,r))*(.45+.34*sin(.81*r-3.*uTime));
+        gl_FragColor = vec4(vec3(.05,1.4,1.6)*lane + vec3(1.8,.86,.18)*boil,.8);
+      }
+    `,
+  });
+  const current = new THREE.Mesh(water.geometry, material);
+  current.renderOrder = water.renderOrder + 1;
+  water.add(current);
+  return () => {
+    current.removeFromParent();
+    material.dispose();
+  };
+}
