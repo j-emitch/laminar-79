@@ -94,6 +94,43 @@ function expedition(world: FlightWorld, tier: CraftTierId, dossier = createDefau
   return { sim, judge, dossier, tick, flyNorth, flyChannel };
 }
 
+describe('ridge recovery in the faster hulls', () => {
+  it.each([
+    { tier: 'stardust', right: true, delay: 24 },
+    { tier: 'stardust', right: false, delay: 18 },
+    { tier: 'velvet_saucer', right: true, delay: 24 },
+    { tier: 'velvet_saucer', right: false, delay: 18 },
+  ] as const)('teaches the counter-roll on $tier, right bank $right', ({ tier, right, delay }) => {
+    const { sim, judge, tick, dossier } = expedition('calibration', tier);
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    expect(retryApproach(sim, judge)).toBe(true);
+    let release = Infinity, fire = Infinity, level = Infinity, crossing = Infinity;
+    for (let i = 0; i < 1200 && !dossier.chart.qualifications.length; i++) {
+      if (f.cue === 'EASE OFF') release = Math.min(release, i + delay);
+      if (f.cue === 'TAP N · BOOST') fire = Math.min(fire, i + delay);
+      if (f.cue === (right ? 'A · ROLL LEVEL' : 'D · ROLL LEVEL')) level = Math.min(level, i + delay);
+      const turn = i >= 120 && i < release;
+      // Follow the roll cue, then steer by the horizon and bright layer.
+      const correct = i >= level && i < level + 270;
+      const axes = bodyAxes(p.quat);
+      const bank = Math.atan2(axes.right.y, axes.up.y) + p.omega.z * 0.32;
+      const pitch = (i < crossing && p.pos.y < 245 ? 0.24 : 0) - axes.forward.y - p.omega.x * 0.4;
+      const s = tick({
+        rollRight: (turn && right) || (correct && bank > 0.09),
+        rollLeft: (turn && !right) || (correct && bank < -0.09),
+        pitchUp: turn || (correct && pitch > 0.09), pitchDown: correct && pitch < -0.09,
+        boost: i >= fire && i < fire + 24,
+      });
+      if (s.playerSoarPulse === 1) crossing = sim.tickCount;
+      if (s.hitBurstPos || f.cue.includes('Y RETRY')) break;
+    }
+    expect(level).toBeLessThan(crossing);
+    expect(sim.tickCount - crossing).toBeGreaterThanOrEqual(108);
+    expect(supportRating(dossier.chart)).toBe(9);
+  }, 15_000);
+});
+
 describe('returning pilot with a chartless v1 save', () => {
   const previous = { xp: 380, credits: 10, completedEncounters: ['calibration'] };
   beforeEach(() => {

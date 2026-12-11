@@ -153,7 +153,8 @@ export class FlightJudge {
       return;
     }
 
-    const bank = Math.abs(Math.atan2(2 * (q.x * q.y + q.w * q.z), 1 - 2 * (q.x ** 2 + q.z ** 2)));
+    const roll = Math.atan2(2 * (q.x * q.y + q.w * q.z), 1 - 2 * (q.x ** 2 + q.z ** 2));
+    const bank = Math.abs(roll);
     if (this.attempt.stage === 'recover') {
       this.settle(p, s, f, line, bank);
     } else if (line === 'ridge') {
@@ -163,7 +164,7 @@ export class FlightJudge {
     } else {
       this.binary(p, s);
     }
-    f.cue = this.time < this.messageUntil ? this.message : this.coach(line, f, s, p);
+    f.cue = this.time < this.messageUntil ? this.message : this.coach(line, f, s, p, roll);
   }
 
   private ridge(p: AircraftState, s: SimSignals, bank: number, ignition: boolean): void {
@@ -301,7 +302,7 @@ export class FlightJudge {
     this.messageUntil = this.time + 3;
   }
 
-  private coach(line: Qualification, f: FlightState, s: SimSignals, p: AircraftState): string {
+  private coach(line: Qualification, f: FlightState, s: SimSignals, p: AircraftState, roll: number): string {
     const a = this.attempt;
     switch (a.stage) {
       case 'approach': {
@@ -322,13 +323,16 @@ export class FlightJudge {
           return this.time - this.since > 12 ? '' : label + ' · SKIM GOLD RING';
         }
         if (this.time - this.since > 12 || (!this.practicing && !f.expedition && s.tutorialStep < 2)) return '';
-        return label + ' · BANK A/D + PULL';
+        return label + (p.tier === 'sol_drifter' ? ' · BANK A/D + PULL' : ' · BANK D + PULL');
       }
       case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
       case 'release':
         if (p.aero.boostOverheated) return 'BOOST COOLING';
         return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
-      case 'climb': return 'CLIMB THROUGH SHEAR';
+      case 'climb':
+        // Near knife-edge or inverted, pulling won't carry the pilot up through the layer.
+        if (Math.abs(roll) > 1.35) return (roll < 0 ? 'A' : 'D') + ' · ROLL LEVEL';
+        return 'CLIMB THROUGH SHEAR';
       case 'dive': return 'RELEASE · RIDE CURRENT';
       case 'channel': return 'FOLLOW THE CURRENT';
       case 'vent': return Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1

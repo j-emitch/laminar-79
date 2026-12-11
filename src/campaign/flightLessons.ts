@@ -82,9 +82,12 @@ export function retryApproach(sim: FluidSimEngine, judge: FlightJudge): boolean 
   // Give Stardust less time to pitch into the bed before the splash.
   // The other hulls can use a shallower run-in and a longer decision window.
   const descent = p.tier === 'stardust' ? vec3(0, -7.5, -72) : vec3(0, -4, -62);
+  // The quicker rollers need time to unload before they turn inverted.
+  // Offset Stardust from the near slope to leave room for a left exit.
+  const ridgeStart = p.tier === 'stardust' ? vec3(95, 211, -620) : vec3(72, 208, -620);
   const setup = line === 'binary' ? orbitalApproach(sim) : line === 'breach'
     ? { pos: vec3(0, sim.terrain.waterHeightAt(0, 400) + 4.5, 400), vel: descent }
-    : { pos: vec3(72, 208, -620), vel: vec3(0, 0, -82) };
+    : { pos: ridgeStart, vel: vec3(0, 0, p.tier === 'sol_drifter' ? -82 : -62) };
   if (!setup || sim.gravity.sample(setup.pos).dominantBodyDist < 50 ||
       sim.terrain.sample(setup.pos, p.wingspan).agl < (line === 'breach' ? 4 : 12)) return false;
 
