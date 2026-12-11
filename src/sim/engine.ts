@@ -35,6 +35,7 @@ import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
 import { createFlight, isFlightWorld } from './flightMastery';
 import { containRegion, Passage, spaceBlend, thinAtmosphere, vectorInSpace } from './passage';
+import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
 import {
@@ -121,6 +122,7 @@ export class FluidSimEngine {
   public projectiles: HarmonicDiscProjectile[] = [];
   public encounter: EncounterRuntimeState;
   public passage = new Passage();
+  public survey?: WorldSurvey;
   public simTime = 0;
   public tickCount = 0;
   public bpm = 120;
@@ -324,6 +326,8 @@ export class FluidSimEngine {
         : params.thermals;
     this.flowField.reset(params.shearLayers, combinedThermals, Boolean(params.skylabActive));
 
+    this.survey = params.expedition && isFlightWorld(params.encounterId)
+      ? new WorldSurvey(this, params.encounterId) : undefined;
     this.aircraft = params.spawns.map((cfg) => {
       const craft = this.createAircraftState(cfg);
       craft.flight = createFlight(isFlightWorld(params.encounterId) ? params.encounterId : undefined);
@@ -1048,6 +1052,7 @@ export class FluidSimEngine {
 
     // 1. Step orbital planetary system, ambient atmosphere & Biot-Savart trailing wake vortices
     this.gravity.step(this.simTime);
+    this.survey?.move(this);
     this.flowField.step(dt, this.simTime);
     this.encounter.skylabProgress = this.flowField.skylabProgress;
     if (this.slingshotChainTimer > 0) {
@@ -1951,6 +1956,7 @@ export class FluidSimEngine {
       if (player.decohered) {
         this.encounter.phase = 'decohered';
       } else if (player.flight?.expedition) {
+        this.survey?.step(this, player, this.recentTerrainScrape || this.recentWaterSplash);
         this.passage.step(player);
       } else if (this.encounter.encounterId === 'calibration') {
         const allRings = this.encounter.calibrationRings.every((r) => r.passed);

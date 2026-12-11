@@ -115,3 +115,60 @@ describe('Expedition passage', () => {
     expect(p.prevPos).toEqual(p.pos);
   });
 });
+
+describe('Expedition discoveries', () => {
+  it.each(FLIGHT_WORLDS)('checks physical conditions at the %s line, once only', world => {
+    const sim = launch(world);
+    const survey = sim.survey!;
+    if (world === 'roche_slingshot') {
+      expect(survey.available).toBe(false);
+      sim.simTime = 11;
+      sim.gravity.step(sim.simTime);
+      survey.move(sim);
+    }
+    const p = sim.getPlayer()!;
+    const f = flightOf(p);
+    const hits: boolean[] = [];
+    for (let pass = 0; pass < 2; pass++) {
+      for (const mark of survey.marks) {
+        const { x, y, z } = mark;
+        expect(survey.available).toBe(true);
+        expect(sim.terrain.heightAt(x, z)).toBeLessThan(y - 5);
+        p.pos = vec3(x, y, z);
+        p.prevPos = { ...p.pos };
+        expect(survey.step(sim, p, false)).toBe(false);
+        const south = world === 'free_flight';
+        p.vel = vec3(0, 0, south ? 70 : -70);
+        p.quat = qFromAxisAngle(vec3(0, 1), south ? Math.PI : 0);
+        if (world === 'twin_mirrors') {
+          // Water contact is supplied by the depths branch.
+          p.prevPos.z++;
+          f.medium = 'air';
+          expect(survey.step(sim, p, false)).toBe(false);
+          f.medium = 'submerged';
+          f.depthM = sim.terrain.waterHeightAt(x, z) - y;
+          hits.push(survey.step(sim, p, false));
+        } else {
+          const count = f.chart.discoveries.length;
+          sim.step({ p: keys });
+          hits.push(f.chart.discoveries.length > count);
+        }
+      }
+      expect(f.chart.discoveries).toEqual([world]);
+    }
+    expect(hits.filter(Boolean)).toHaveLength(1);
+    expect(f.chart.qualifications).toEqual([]);
+    expect(sim.encounter.phase).toBe('active');
+  });
+
+  it('keeps moving dust on the active updraft without mutating the campaign', () => {
+    const sim = launch('grand_harmonic');
+    const column = sim.flowField.thermals.find(t => t.id === 'playa_spiral')!;
+    const start = column.x;
+    sim.simTime = 10;
+    sim.step({});
+    expect(column.x).not.toEqual(start);
+    expect(sim.survey!.target).toMatchObject({ x: column.x, z: column.z });
+    expect(launch('grand_harmonic', false).flowField.thermals.some(t => t.id === column.id)).toBe(false);
+  });
+});
