@@ -160,19 +160,22 @@ export function stepPilotPhysiology(
     state.greyoutFactor = clamp(Math.max(state.greyoutFactor, 0.85), 0, 1);
     state.earMuffleFactor = clamp(state.earMuffleFactor + (1.0 - state.earMuffleFactor) * blkAlpha, 0, 1);
 
-    // Uncontrolled limp-stick slump while unconscious:
-    // Pulls stick strongly aft & asymmetrically banked so craft genuinely bleeds airspeed into an
-    // authentic aerodynamic stall / steep spiral departure — eased safely below 70m AGL so the
-    // pilot always wakes up with an intense, recoverable save!
+    // The slump lasts only for the incapacitation interval. If the pilot is
+    // still loaded afterwards, let the stick spring back through the engine's
+    // input filter. Holding it aft until wake can sustain the blackout itself.
     const lowAltSafe = clamp((aglM - 40) / 45, 0, 1);
     const phaseFrac = clamp(state.glocTimerSec / GLOC_INCAPACITATION_SEC, 0, 1);
-    // First ~1.9s: limp full aft-stick haul bleeds airspeed nose-high straight into stall break;
-    // final ~1.1s: asymmetric wing-drop roll departure!
-    const pullProfile = phaseFrac > 0.36 ? 1.0 : 0.62;
-    const rollProfile = phaseFrac > 0.36 ? 0.26 : 0.66;
-    state.limpPitchCmd = pullProfile * (0.18 + 0.82 * lowAltSafe);
-    state.limpRollCmd = state.glocSlumpRollSign * (rollProfile * (0.35 + 0.65 * lowAltSafe));
-    state.limpYawCmd = state.glocSlumpRollSign * (phaseFrac > 0.36 ? 0.18 : 0.42);
+    if (phaseFrac > 0) {
+      const pullProfile = phaseFrac > 0.36 ? 1.0 : 0.62;
+      const rollProfile = phaseFrac > 0.36 ? 0.26 : 0.66;
+      state.limpPitchCmd = pullProfile * (0.18 + 0.82 * lowAltSafe);
+      state.limpRollCmd = state.glocSlumpRollSign * (rollProfile * (0.35 + 0.65 * lowAltSafe));
+      state.limpYawCmd = state.glocSlumpRollSign * (phaseFrac > 0.36 ? 0.18 : 0.42);
+    } else {
+      state.limpPitchCmd = 0;
+      state.limpRollCmd = 0;
+      state.limpYawCmd = 0;
+    }
 
     if (state.glocTimerSec <= 0 && !redoutLoad && !overload) {
       state.glocActive = false;
@@ -180,9 +183,6 @@ export function stepPilotPhysiology(
       state.glocWokeUpThisTick = true;
       // Restore partial perfusion on wake-up so pilot isn't instantly re-blacked-out on frame 1 of recovery
       state.cerebralPerfusion = Math.max(state.cerebralPerfusion, 0.58);
-      state.limpPitchCmd = 0;
-      state.limpRollCmd = 0;
-      state.limpYawCmd = 0;
     }
   } else {
     // Conscious pilot: integrate cerebral perfusion reserve
