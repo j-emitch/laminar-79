@@ -48,6 +48,8 @@ export interface PilotHeadState {
 }
 
 export interface PilotHeadInput {
+  breathLift?: number;
+  exertion?: number;
   gLoad: number; // Normal felt G-load (+1G level, >1 pull-up, <=0 float)
   longAccelG: number; // Longitudinal felt accel in g (+ = accelerating forward -> head pressed back +Z)
   bankRad: number; // Craft bank angle (rad, + = right wing down)
@@ -212,10 +214,12 @@ export function stepPilotHeadKinematics(
 
   //    - Vertical G-sag under high +G (-Y into seat cushion) & negative-G harness float (+Y!)
   const gDelta = gLoad - 1.0;
-  const targetOffY =
-    gDelta >= 0
+  const breath = Number.isFinite(input.breathLift) ? clamp(input.breathLift!, -1, 1) : 0;
+  const effort = Number.isFinite(input.exertion) ? clamp(input.exertion!, 0, 1) : 0;
+  const targetOffY = breath * (0.0012 + 0.0022 * effort) - 0.003 * effort +
+    (gDelta >= 0
       ? -clamp(gDelta * 0.0095, 0, 0.044)
-      : clamp(-gDelta * 0.016, 0, 0.034);
+      : clamp(-gDelta * 0.016, 0, 0.034));
 
   //    - Longitudinal headrest press (+Z back into headrest on +accel, -Z lean forward on braking!)
   const targetOffZ =

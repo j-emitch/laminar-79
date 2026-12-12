@@ -168,7 +168,6 @@ export class DiscoSynthAudio {
   private releasing = false;
   private breaching = false;
   private lastCueTime = -10;
-  private breathPhase = 0;
   private lastUpdateAudioTime = -1;
 
   // D Dorian 1979 cosmic-disco bassline (16 steps, Hz)
@@ -1181,13 +1180,10 @@ export class DiscoSynthAudio {
     const seatStress = clamp((Math.abs(panel.seat) - 3.2) / 3.3, 0, 1);
 
     if (this.o2BreathGain && this.o2BreathFilter) {
-      // Continuous pressurized O2 regulator inhale/exhale cadence:
-      // Whisper-subtle calm baseline (~15 breaths/min = 0.25 Hz) that deepens & accelerates under G-load (~36 breaths/min = 0.60 Hz)
-      const exertionNorm = clamp(Math.max(0, Math.abs(panel.seat) - 1.6) / 4.2, 0, 1);
-      const breathHz = 0.25 + exertionNorm * 0.35;
-      this.breathPhase = (this.breathPhase + audioDt * breathHz) % 1;
-      const inhale = this.breathPhase < 0.44;
-      const phaseU = inhale ? this.breathPhase / 0.44 : (this.breathPhase - 0.44) / 0.56;
+      // The valve opens on the same fixed-step breath as the shoulder rise.
+      const exertionNorm = panel.exertion;
+      const inhale = panel.cycle < 0.44;
+      const phaseU = inhale ? panel.cycle / 0.44 : (panel.cycle - 0.44) / 0.56;
       const envelope = Math.sin(phaseU * Math.PI);
       const baseBreathVol = 0.0055 + exertionNorm * 0.014 + seatStress * 0.048;
       const o2Vol = clamp(
@@ -1215,7 +1211,7 @@ export class DiscoSynthAudio {
         const suitFreq = 2500 + seatStress * 1150 + inflateSurge * 780;
         this.safeSetTarget(this.gSuitGain.gain, suitVol, now, 0.045);
         this.safeSetTarget(this.gSuitFilter.frequency, suitFreq, now, 0.04);
-      } else if (prevG > 2.6 && gRate < -1.8) {
+      } else if (prevG > 3.2 && gRate < -1.8) {
         // Brief pneumatic dump-valve sigh as pilot unloads high G
         this.safeSetTarget(this.gSuitGain.gain, 0.022, now, 0.06);
         this.safeSetTarget(this.gSuitFilter.frequency, 1520, now, 0.06);
@@ -1232,7 +1228,7 @@ export class DiscoSynthAudio {
     if (this.glocMuffleFilter) {
       // Exponential frequency sweep: 20000 Hz transparent -> 260 Hz deep underwater blackout muffle!
       const muffleCutoff = 20000 * Math.pow(260 / 20000, safeEarMuffle);
-      const mediumCutoff = panel.flight?.medium === 'submerged' ? 680 : panel.wet ? 2350 : 20000;
+      const mediumCutoff = panel.wet ? 580 + 1770 * Math.exp(-panel.depth / 4) : 20000;
       this.safeSetTarget(this.glocMuffleFilter.frequency, Math.min(muffleCutoff, mediumCutoff), now, 0.08);
     }
     if (safeEarMuffle > 0.22) {
@@ -1251,7 +1247,8 @@ export class DiscoSynthAudio {
     // 1B. Hyper-Realistic Flight & Climate Environmental Acoustics (cabinBus)
     // (a) True Dynamic-Pressure Slipstream Wind Roar + Dynamic Stereo Sheen (pink noise)
     if (this.windGain && this.windFilter && this.windSheenFilterL && this.windSheenFilterR) {
-      const qNorm = clamp((safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
+      const densityRatio = !panel.air || !craft ? 1 : clamp(craft.flowSample.density / 1.225, 0, 1.3);
+      const qNorm = clamp(densityRatio * (safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
       const qClamped = clamp(qNorm, 0, 1);
       const windCutoff = 180 + qClamped * 1220;
       const sheenBase = 760 + qClamped * 1840;
@@ -1262,7 +1259,7 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.windFilter.frequency, windCutoff, now, 0.055);
       this.safeSetTarget(this.windSheenFilterL.frequency, sheenBase * 0.93 + sheenDrift, now, 0.06);
       this.safeSetTarget(this.windSheenFilterR.frequency, sheenBase * 1.07 - sheenDrift, now, 0.06);
-      this.safeSetTarget(this.windGain.gain, panel.air ? windVol : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
+      this.safeSetTarget(this.windGain.gain, panel.air ? windVol * Math.min(1, densityRatio * 3) : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
 
       const betaBias = clamp(safeBeta * 0.75, -0.22, 0.22);
       const gentleSpread = Math.sin(safeTime * 0.85) * 0.08;

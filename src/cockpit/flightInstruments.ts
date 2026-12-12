@@ -86,6 +86,11 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   const icing = air && (signals.icingFactor ?? aero?.icingFactor ?? 0) > 0.25;
   const blackout = !!(signals.playerGlocActive || aero?.glocActive);
   const overload = loadWarning(seat);
+  const cycle = clamp(finite(craft?._physiology?.breathCycle, (signals.simTime * 0.22) % 1), 0, 1);
+  const exertion = clamp(finite(craft?._physiology?.exertion, 0), 0, 1);
+  const perfusion = clamp(finite(aero?.cerebralPerfusion, finite(signals.playerCerebralPerfusion, 1)), 0, 1);
+  const redout = clamp(finite(aero?.redoutFactor, finite(signals.playerRedout, 0)), 0, 1);
+  const pitchCommand = finite(craft?.controls.pitchCommand, finite(craft?.controls.pitch, 0));
   const hazard = blackout ? 'BLACKOUT' : near ? (wet ? 'SEABED' : 'TERRAIN')
     : stalled ? 'STALL' : overload ? (seat < 0 ? 'NEGATIVE G' : 'EASE LOAD') : icing ? 'ICE' : '';
   const recovering = !!(aero?.glocRecovering || signals.recentGlocWakeUp);
@@ -97,7 +102,10 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
     flight, hull, seat, air, wet, near, stalled, blackout, overload, hazard,
     // retryApproach replaces the control state while retaining craft, chart
     // and clock. Its identity marks a continuous run even between repaints.
-    run: craft?.controls,
+    run: craft?.controls, pitchCommand,
+    cycle, exertion, perfusion, redout,
+    // 44% inhale, 56% exhale. The mask closes briefly at each reversal.
+    breathLift: -Math.cos(Math.PI * (cycle < 0.44 ? cycle / 0.44 : 1 + (cycle - 0.44) / 0.56)),
     recovering, releaseReady,
     lowBed: wet && clearance != null && clearance < 12,
     windowSec: releaseReady ? finite(craft?._propulsion?.whipWindowSec, 0) : 0,
@@ -141,8 +149,8 @@ export function recoveryAction(data: Instruments): string {
     case 'TERRAIN': return 'TERRAIN · PULL UP';
     case 'SEABED': return 'SEABED · PULL UP';
     case 'STALL': return 'STALL · ' + stallMotion(data.alpha);
-    case 'NEGATIVE G': return '−G · EASE PUSH';
-    case 'EASE LOAD': return '+G · EASE PULL';
+    case 'NEGATIVE G': return data.pitchCommand < -0.05 ? '−G · EASE PUSH' : '−G · STICK FREE';
+    case 'EASE LOAD': return data.pitchCommand > 0.05 ? '+G · EASE PULL' : '+G · STICK FREE';
   }
   if (data.recovering) return 'AWAKE · LEVEL WINGS';
   return data.hazard === 'ICE' ? 'ICE · ANTI-ICE [I]' : '';

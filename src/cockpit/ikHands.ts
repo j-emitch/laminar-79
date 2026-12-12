@@ -92,7 +92,6 @@ export class EmbodiedPilotRig {
   private gStrainSmooth = 0;
   private gripEffort = 0;
   private boostPress = 0;
-  private breathPhase = 0;
 
   // Zero-allocation scratch math objects
   private readonly tmpLeft = new THREE.Vector3();
@@ -574,19 +573,18 @@ export class EmbodiedPilotRig {
     const gLoad = panel.seat;
     const demand = clamp((Math.abs(panel.hull) - 1.4) / 4, 0, 1);
     const releasing = panel.releaseReady;
-    const effort = releasing ? 0 : Math.max(demand, panel.carve === 'loaded' ? 0.75 : 0);
+    const effort = releasing || panel.blackout ? 0 :
+      Math.max(demand, panel.carve === 'loaded' ? 0.75 : 0, 0.35 * panel.exertion);
     this.gripEffort += (effort - this.gripEffort) * (1 - Math.exp(-safeDt * 17));
     const boost = craft.controls.boostRequested ? 1 : craft.aero.boostLevel ?? 0;
     this.boostPress += (boost - this.boostPress) * (1 - Math.exp(-safeDt * 25));
     const gStrainTarget = clamp((gLoad - 1.0) / 4.2, -0.35, 1.0);
     this.gStrainSmooth += (gStrainTarget - this.gStrainSmooth) * (1 - Math.exp(-safeDt * 6.5));
-    const gIsometricTremor = clamp((gLoad - 3.6) / 3.5, 0, 1) * 0.0022;
+    const gIsometricTremor = panel.blackout ? 0 :
+      Math.max(panel.exertion * 0.45, clamp((Math.abs(gLoad) - 3.6) / 3.5, 0, 1)) * 0.0022;
 
-    // Subtle anatomical pilot breathing cadence (0.22 Hz resting -> 0.46 Hz high-G exertion, synced with helmet visor!)
-    const gExert = clamp((Math.abs(gLoad) - 3.2) / 2.6, 0, 1);
-    this.breathPhase = (this.breathPhase + safeDt * (0.22 + gExert * 0.24) * Math.PI * 2) % (Math.PI * 2);
-    const breathLift = Math.sin(this.breathPhase) * (0.0046 + gExert * 0.0022);
-    const breathFwd = Math.cos(this.breathPhase) * (0.0022 + gExert * 0.0012);
+    const breathLift = panel.breathLift * (0.0046 + panel.exertion * 0.0022);
+    const breathFwd = panel.breathLift * (0.0022 + panel.exertion * 0.0012);
 
     const tremor = (panel.air ? craft.controls.stickShaker * 0.0025 : 0) + gIsometricTremor;
     const tx = Math.sin(signals.simTime * 54) * tremor;
@@ -598,7 +596,13 @@ export class EmbodiedPilotRig {
     // Low gravity (0.57g Saturnia) or 0g pushover poises elbows slightly lighter.
     const localG = craft.aero.localG ?? signals.playerLocalG ?? 1.0;
     const gravSink = clamp((localG - 1) * 0.012 + this.gStrainSmooth * 0.016, -0.01, 0.022);
-    const gripDelta = this.gripEffort * 0.26 + craft.controls.qStiffness * 0.06 - (releasing ? 0.15 : 0);
+    // Sol's split-flap catch, the saucer's sliding vector controls and
+    // Stardust's boost detent put effort in different hands.
+    const thumbPressure = craft.tier === 'sol_drifter' ? sigVal * 0.14 :
+      craft.tier === 'stardust' ? this.boostPress * 0.18 : 0;
+    const wristPressure = craft.tier === 'velvet_saucer' ? Math.abs(craft.controls.yaw) * 0.19 :
+      craft.controls.qStiffness * Math.abs(craft.controls.roll) * 0.1;
+    const gripDelta = panel.blackout ? -0.44 : this.gripEffort * 0.26 + craft.controls.qStiffness * 0.06 - (releasing ? 0.15 : 0);
 
     // Compose left hand target (blending smoothly toward trim wheel with clearance arc + wheel-roll flick!)
     this.tmpLeft.copy(targets.leftPos);
@@ -649,7 +653,7 @@ export class EmbodiedPilotRig {
       this.leftArm,
       this.tmpLeft,
       this.tmpLeftRot,
-      clamp(targets.leftGrip + gripDelta, 0, 1),
+      clamp(targets.leftGrip + (panel.blackout ? 0 : thumbPressure) + gripDelta, 0, 1),
       0,
       Math.max(sigVal, this.boostPress * 0.8),
       this.lockBlend * 0.55,
@@ -664,7 +668,7 @@ export class EmbodiedPilotRig {
       this.rightArm,
       this.tmpRight,
       this.tmpRightRot,
-      clamp(targets.rightGrip + gripDelta, 0, 1),
+      clamp(targets.rightGrip + (panel.blackout ? 0 : wristPressure) + gripDelta, 0, 1),
       this.fireBlend,
       0,
       this.lockBlend,
@@ -698,6 +702,8 @@ export class EmbodiedPilotRig {
     let colorHex = 0x00d8ec;
     if (panel.hazard || panel.recovering) {
       colorHex = 0xf23898;
+    } else if (panel.redout > 0.1 || panel.perfusion < 0.9) {
+      colorHex = 0xff7440;
     } else if (releasing || panel.flight?.medium === 'breaching') {
       colorHex = 0x58ffae;
     } else if (

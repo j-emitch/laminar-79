@@ -3814,6 +3814,8 @@ export class WorldRenderer {
     this.smoothLongAccelG += (safeRawLongG - this.smoothLongAccelG) * Math.min(1, safeDt * 10);
 
     const panel = instruments(signals, player);
+    this.headInput.breathLift = panel.breathLift;
+    this.headInput.exertion = panel.exertion;
     this.headInput.gLoad = panel.seat;
     this.headInput.longAccelG = this.smoothLongAccelG;
     this.headInput.bankRad = bankRad;

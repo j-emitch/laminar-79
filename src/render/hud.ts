@@ -1,6 +1,6 @@
 import { chorusGuidance, hasContact } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
-import { instruments, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
+import { instruments, recoveryAction, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
 import type { PlayerDossier } from '../ai/dossier';
 import type { JevTelemetrySnapshot } from '../ai/jevClient';
@@ -1130,7 +1130,7 @@ export class FlightHud {
     } else if (overG) {
       hazardKind = 'hazard-overg';
       hazardPrimary = panel.hazard;
-      hazardSub = gVal.toFixed(1) + 'G SEAT • ' + (gVal < 0 ? 'EASE FORWARD PRESSURE' : 'RELAX BACK PRESSURE');
+      hazardSub = gVal.toFixed(1) + 'G SEAT • ' + recoveryAction(panel).split(' · ').pop();
     } else if (panel.hazard === 'ICE') {
       hazardKind = 'hazard-icing';
       hazardPrimary = '❄ AIRFRAME ICE';

@@ -204,7 +204,13 @@ export class LoadScope {
       report.forEach((line, i) => label(line, 16, first + i * row, row, white, 480));
     }
     const reserveColor = reserve !== null && reserve < 0.2 ? red : cyan;
-    label(rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g', 16, 212, 33, white, 234);
+    const stress = Math.max(1 - data.perfusion, data.redout);
+    const effort = data.exertion;
+    const gauge = 1 - data.perfusion > 0.04 ? 'PERF ' + Math.round(100 * data.perfusion) + '%'
+      : data.redout > 0.04 ? 'RED ' + Math.round(100 * data.redout) + '%'
+      : effort > 0.2 ? 'EFFORT ' + Math.round(100 * effort) + '%'
+      : rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g';
+    label(gauge, 16, 212, 33, stress > 0.04 ? red : effort > 0.2 ? gold : white, 234);
     label(reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 265, 212, 35, reserveColor, 226);
     ctx.fillStyle = '#254854';
     ctx.fillRect(16, 220, 480, 9);
