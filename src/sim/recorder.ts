@@ -115,12 +115,12 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
         const side = drift > 0 ? 'LEFT' : 'RIGHT';
         return cue((p.tier === 'velvet_saucer' ? 'SLIDE ' : 'BANK ') + side);
       }
-      if (distance > 80) {
-        const pressure = Math.round(1.025 * sim.gravity.system.surfaceGravity * f.depthM);
-        return cue(`RIDE JET · ${pressure} KPA`);
-      }
+      // Hold gauge pressure through final approach. The left value is the
+      // target depth, with live range at right and actual depth on the sonar.
+      const pressure = Math.round(1.025 * sim.gravity.system.surfaceGravity * f.depthM);
+      if (distance > 80) return cue(`RIDE JET · ${pressure} KPA`);
       if (speed >= 65) return cue('REDUCE POWER');
-      return cue(`14 M DEEP · ${Math.round(distance)} M`);
+      return cue(`14M · ${pressure} KPA · ${Math.round(distance)}M`);
     }
   }
   // Count a real assisted climb. The thermal extends beyond the water jet

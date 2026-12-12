@@ -22,16 +22,20 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
   const c = new ChorusFlight('practice', 'twin_mirrors');
   f.chorus = c;
   const cues = new Set<string>();
+  let pressureTicks = 0;
   let pull = Infinity, lift = false, nearest = Infinity;
   let liftSpeed = 0, charge = 0, descending = 0, supported = 0, breach = 0;
   for (let i = 0; i < 1350; i++) {
+    const dive = i >= wait && i < (early ? 28 : tier === 'stardust' ? 48 : 65);
     if (abort ? p.pos.z < 133 : p.pos.z <= (early ? 218 : 135)) pull = Math.min(i, pull);
+    const rise = i >= pull && i < pull + (abort ? 9 : early ? 109 : 85);
     const s = sim.step({ p: {
-      ...createEmptyRawKeys(), throttleMode:'persistent', throttleUp: i >= wait && i < (abort ? 106 : early ? 102 : 101),
-      pitchDown: i >= wait && i < (early ? 28 : tier === 'stardust' ? 48 : 65) && miss !== 'idle' || abort && i >= 586 && i < 626,
+      ...createEmptyRawKeys(), throttleMode:'persistent',
+      throttleUp: i >= wait && i < (abort ? 106 : early ? 102 : 101),
+      pitchDown: (dive && miss !== 'idle') || (abort && i >= 586 && i < 626),
       boost: ring !== undefined && i >= pull && i < pull + 115,
       signature: ring === true && i >= pull && i < pull + 115,
-      pitchUp: abort ? i >= pull && i < pull + 9 || p.pos.z < 50 && p.pos.z > 14 : i >= pull && i < pull + (early ? 109 : 85) && miss !== 'sink',
+      pitchUp: (rise && miss !== 'sink') || (abort && p.pos.z < 50 && p.pos.z > 14),
     }});
     if (i === pull + 93) {
       liftSpeed = p.vel.y;
@@ -47,15 +51,17 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
     if (!breach && f.medium === 'breaching') breach = Math.hypot(p.pos.x, p.pos.z - 100);
     if (f.medium !== 'air') nearest = Math.min(nearest, Math.hypot(p.pos.x, p.pos.z - 100));
     if (f.medium !== 'air' && c.recorder) throw Error('premature recovery');
+    if (c.oceanCue.includes(' KPA')) pressureTicks++;
     cues.add(c.oceanCue);
     if (c.oceanCue.startsWith('LOCKED')) lift = true;
     if (c.recorder || i > 800 && !lift) break;
   }
-  return { c, f, lift, cues, nearest, liftSpeed, charge, supported, descending, breach };
+  return { c, f, lift, cues, pressureTicks, nearest, liftSpeed, charge, supported, descending, breach };
 }
 
 it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recorder and clears the vent in a %s', tier => {
-  const { c, f, lift, cues } = fly(tier);
+  const { c, f, lift, cues, pressureTicks } = fly(tier);
+  expect(pressureTicks).toBeGreaterThanOrEqual(150);
   expect(lift).toBe(true);
   expect(cues.has('PULL UP AT VENT')).toBe(true);
   expect([...cues].some(cue => /RIDE JET · [1-9][0-9]* KPA/.test(cue))).toBe(true);
