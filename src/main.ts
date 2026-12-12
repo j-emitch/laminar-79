@@ -2752,7 +2752,7 @@ class LaminarApp {
       </div>
     `;
 
-    bindReplay(panel, f.chorus?.tape.snapshot() ?? this.dossier.chorus.tape);
+    bindReplay(panel, this.dossier.chorus, f.chorus);
     for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-rescue]')) {
       button.addEventListener('click', () => {
         const direction = button.dataset.rescue;

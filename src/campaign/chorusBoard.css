@@ -15,3 +15,14 @@
 }
 .chorus-tape line, .chorus-tape polyline { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
 .chorus-tape input { accent-color: var(--gold); cursor: ew-resize; }
+.chorus-tape select {
+  font: inherit;
+  color: var(--gold);
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  margin: 6px 0;
+  padding: 5px;
+  max-width: 100%;
+  background: #162434;
+}
+.chorus-tape output { display: block; margin-top: 6px; }

@@ -1,6 +1,6 @@
 import { FLIGHT_WORLDS, supportRating, type FlightChart, type FlightWorld } from '../sim/flightMastery';
 import type { ChorusFlight } from '../sim/chorus';
-import { FINISH, leg, type Direction, type RescueLog, type Tape } from './rescueLog';
+import { FINISH, leg, type Direction, type Maneuver, type RescueLog, type Tape } from './rescueLog';
 import { BRIEFING, dispatch } from './rescue';
 import { REGION_NAMES } from './expedition';
 import './chorusBoard.css';
@@ -31,13 +31,47 @@ function analysis(tape: Tape, index: number): string {
     · power ${power}% · pitch ${pitch}% · roll ${roll}% · ${advice}`;
 }
 
-function replay(tape?: Tape) {
-  if (!tape) return '';
+const takeNames: Record<Maneuver, string> = {
+  soar: 'Shear return', recorder: 'Recorder', match: 'Lock', lift: 'Dust column', exchange: 'Mist',
+  divide: 'Divide', home: 'Salute', depart: 'Departure', follow: 'Mist', receive: 'Dust column',
+  drift: 'Drift', lagoon: 'Lagoon', return: 'Salute',
+};
+
+interface Take {
+  label: string;
+  tape: Tape;
+  caption: string;
+}
+
+function takes(log: RescueLog, active?: ChorusFlight) {
+  const list: Take[] = [];
+  const current = active?.tape.snapshot();
+  if (current && (current.samples.length > 1 || !log.tape)) {
+    list.push({ label: 'Current flight', tape: current, caption: '' });
+  }
+  for (const recording of log.archive ?? []) {
+    const { direction, index, opening, finish, route } = recording;
+    const { maneuver } = leg(direction, index);
+    const title = direction === 'rescue' ? 'Rescue' : 'Reverse';
+    const label = title + ' · ' + REGION_NAMES[finish.world] + ' · ';
+    const caption = dispatch(maneuver, route);
+    const name = route ? route === 'pass' ? 'Ice arch' : 'Sea arch' : takeNames[maneuver];
+    list.push({ label: label + name, tape: finish, caption });
+    if (opening) {
+      const start = maneuver === 'exchange' ? 'Lead exchange' : 'Wingtip lift';
+      list.push({ label: label + start, tape: opening, caption: BRIEFING[maneuver] });
+    }
+  }
+  if (!log.archive?.length && log.tape) list.push({ label: 'Last flight', tape: log.tape, caption: '' });
+  return list;
+}
+
+function scope(take: Take) {
+  const { tape, caption } = take;
   const max = tape.samples.length - 1;
   const trace = (channel: 1 | 3) => tape.samples.map((row, i) =>
     `${100 * i / Math.max(1, max)},${100 - Math.min(100, row[channel] / (channel === 1 ? 2 : 1))}`).join(' ');
-  return `<details class="chorus-tape"><summary>${REGION_NAMES[tape.world]} · Flight tape · ${(max / 4).toFixed(2)} s</summary>
-    <div class="card-meta"><strong>Speed 0–200 m/s</strong> · Reserve 0–100%</div>
+  return `<div class="card-meta"><strong>Speed 0–200 m/s</strong> · Reserve 0–100% · ${(max / 4).toFixed(2)} s</div>
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
       <polyline points="${trace(1)}" stroke="var(--gold)"/>
       <polyline points="${trace(3)}" stroke="var(--cyan)"/>
@@ -45,22 +79,52 @@ function replay(tape?: Tape) {
     </svg>
     <input type="range" aria-label="Scrub flight tape" min="0" max="${max}" value="${max}" step="1">
     <output>${analysis(tape, max)}</output>
+    <div class="card-meta">${caption}</div>`;
+}
+
+function replay(list: Take[]) {
+  if (!list.length) return '';
+  return `<details class="chorus-tape"><summary>Flight tape · ${list.length} ${list.length === 1 ? 'recording' : 'recordings'}</summary>
+    <select aria-label="Choose flight recording">${list.map(t => `<option>${t.label}</option>`).join('')}</select>
+    <button type="button" class="btn-small" data-seek="load">Peak g</button>
+    <button type="button" class="btn-small" data-seek="speed">Top speed</button>
+    <button type="button" class="btn-small" data-seek="wake">Peak wake</button>
+    <div class="chorus-scope">${scope(list[0])}</div>
   </details>`;
 }
 
-export function bindReplay(panel: HTMLElement, tape?: Tape) {
-  if (!tape) return;
-  const slider = panel.querySelector<HTMLInputElement>('.chorus-tape input');
-  const output = panel.querySelector('.chorus-tape output');
-  const cursor = panel.querySelector('.chorus-tape line');
-  if (!slider || !output || !cursor) return;
-  slider.addEventListener('input', () => {
-    const index = slider.valueAsNumber;
-    output.textContent = analysis(tape, index);
-    const x = String(index * 100 / Math.max(1, tape.samples.length - 1));
-    cursor.setAttribute('x1', x);
-    cursor.setAttribute('x2', x);
-  });
+export function bindReplay(panel: HTMLElement, log: RescueLog, active?: ChorusFlight) {
+  const list = takes(log, active);
+  const selector = panel.querySelector<HTMLSelectElement>('.chorus-tape select');
+  const display = panel.querySelector<HTMLElement>('.chorus-scope');
+  if (!list.length || !selector || !display) return;
+  function displayTake(take: Take) {
+    const { tape } = take;
+    const slider = display!.querySelector('input')!;
+    const output = display!.querySelector('output')!;
+    const cursor = display!.querySelector('line')!;
+    function seek(index: number) {
+      slider.valueAsNumber = index;
+      output.textContent = analysis(tape, index);
+      const x = String(index * 100 / Math.max(1, tape.samples.length - 1));
+      cursor.setAttribute('x1', x);
+      cursor.setAttribute('x2', x);
+    }
+    slider.oninput = () => seek(slider.valueAsNumber);
+    for (const btn of panel.querySelectorAll<HTMLButtonElement>('.chorus-tape [data-seek]')) {
+      const channel = btn.dataset.seek === 'load' ? 2 : btn.dataset.seek === 'speed' ? 1 : 7;
+      const values = tape.samples.map(row => channel === 2 ? Math.abs(row[channel]) : row[channel]);
+      const peak = Math.max(...values);
+      btn.hidden = channel === 7 && peak <= 0;
+      btn.onclick = () => seek(values.indexOf(peak));
+    }
+  }
+  selector.onchange = () => {
+    const take = list[selector.selectedIndex];
+    display.innerHTML = scope(take);
+    displayTake(take);
+  };
+  displayTake(list[0]);
 }
 
 export function chorusBoard(chart: FlightChart, log: RescueLog, active?: ChorusFlight): string {
@@ -90,6 +154,6 @@ export function chorusBoard(chart: FlightChart, log: RescueLog, active?: ChorusF
     ${FLIGHT_WORLDS.map(w => `<button type="button" class="btn-small ${w === (active?.start ?? 'grand_harmonic') ? 'gold' : ''}"
       data-practice="${w}">${exercises[w]}</button>`).join('')}
     </div>
-    ${replay(active?.tape.snapshot() ?? log.tape)}
+    ${replay(takes(log, active))}
   </section>`;
 }

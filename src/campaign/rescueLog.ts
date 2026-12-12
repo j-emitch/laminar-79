@@ -62,10 +62,21 @@ export interface Tape {
   world: FlightWorld;
   samples: Sample[];
 }
+/** One recording per local objective and direction. Keep the wake or lead
+ * exchange separately when the flight to the next landmark outlasts the reel. */
+export interface Recording {
+  direction: Direction;
+  index: number;
+  finish: Tape;
+  opening?: Tape;
+  route?: Route;
+}
+
 export interface RescueLog {
   rescue: Stamp[];
   reverse: Stamp[];
   tape?: Tape;
+  archive?: Recording[];
 }
 const CAPACITY = 96;
 
@@ -116,17 +127,46 @@ function readRoute(raw: unknown, direction: Direction): Stamp[] {
   return result;
 }
 
+function readTape(tape?: Tape): Tape | undefined {
+  if (!tape || !isFlightWorld(tape.world) || !Array.isArray(tape.samples) ||
+    tape.samples.length === 0 || tape.samples.length > CAPACITY || !tape.samples.every(
+      row => Array.isArray(row) && row.length === 10 && row.every(n => Number.isInteger(n) && Math.abs(n) < 1e7)
+    )) return;
+  return { world: tape.world, samples: tape.samples.map(row => [...row]) };
+}
+
 export function readRescueLog(raw: unknown, qualified: boolean): RescueLog {
   const value = raw && typeof raw === 'object' ? raw as Partial<RescueLog> : {};
   const rescue = qualified ? readRoute(value.rescue, 'rescue') : [];
   const reverse = rescue.length === FINISH ? readRoute(value.reverse, 'reverse') : [];
   const log: RescueLog = { rescue, reverse };
-  const tape = value.tape;
-  if (tape && isFlightWorld(tape.world) && Array.isArray(tape.samples) &&
-    tape.samples.length > 0 && tape.samples.length <= CAPACITY && tape.samples.every(
-      row => Array.isArray(row) && row.length === 10 && row.every(n => Number.isInteger(n) && Math.abs(n) < 1e7)
-    )) log.tape = { world: tape.world, samples: tape.samples.map(row => [...row]) };
+  const tape = readTape(value.tape);
+  if (tape) log.tape = tape;
+  if (Array.isArray(value.archive)) {
+    for (const clip of value.archive.slice(0, OUT.length + BACK.length)) {
+      if (!clip || typeof clip !== 'object') continue;
+      const { direction, index } = clip;
+      if ((direction !== 'rescue' && direction !== 'reverse') || !Number.isInteger(index) ||
+        index % 2 !== 0 || index < 0 || index >= log[direction].length ||
+        log.archive?.some(r => r.index === index && r.direction === direction)) continue;
+      const { world, maneuver } = leg(direction, index);
+      const finish = readTape(clip.finish);
+      if (!finish || finish.world !== world || finish.samples.length < 2) continue;
+      const opening = readTape(clip.opening);
+      const saved: Recording = { direction, index, finish };
+      if (maneuver === 'divide' && (clip.route === 'pass' || clip.route === 'coast')) saved.route = clip.route;
+      if (opening?.world === world && opening.samples.length > 1 &&
+          (maneuver === 'lift' || maneuver === 'receive' || maneuver === 'exchange')) saved.opening = opening;
+      (log.archive ??= []).push(saved);
+    }
+  }
   return log;
+}
+
+// JSON serializes negative zero as zero. Keep the in-flight and restored
+// samples exactly equal even while the direction of closure changes.
+function sample(value: number) {
+  return Math.round(value) + 0;
 }
 
 /** Last 24 simulation seconds, sampled at 4 Hz. A handoff starts a new tape
@@ -146,10 +186,10 @@ export class FlightTape {
     }
     if (tick % 30) return;
     this.frames[this.head] = [
-      Math.round(p.pos.y), Math.round(Math.hypot(p.vel.x, p.vel.y, p.vel.z)),
-      Math.round(10 * f.pilotG), Math.round(100 * f.reserve), Math.round(100 * p.controls.throttle),
-      Number.isFinite(c.range) ? Math.round(c.range) : -1, Math.round(c.closing), Math.round(c.wakePower),
-      Math.round(p.controls.pitch * 100), Math.round(p.controls.roll * 100),
+      sample(p.pos.y), sample(Math.hypot(p.vel.x, p.vel.y, p.vel.z)),
+      sample(10 * f.pilotG), sample(100 * f.reserve), sample(100 * p.controls.throttle),
+      Number.isFinite(c.range) ? sample(c.range) : -1, sample(c.closing), sample(c.wakePower),
+      sample(p.controls.pitch * 100), sample(p.controls.roll * 100),
     ];
     this.head = (this.head + 1) % CAPACITY;
   }

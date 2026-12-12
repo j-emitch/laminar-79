@@ -3,7 +3,7 @@ import { flightOf, supportRating, type FlightChart } from '../sim/flightMastery'
 import { bodyAxes, type Vec3 } from '../sim/math';
 import type { AircraftState, RawKeyState, SimSignals } from '../sim/types';
 import { REGION_NAMES } from './expedition';
-import { condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp } from './rescueLog';
+import { condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp, type Tape } from './rescueLog';
 
 export const BRIEFING: Record<Maneuver, string> = {
   soar: 'Drive lost. Cross the shear twice at idle and return faster.',
@@ -149,6 +149,7 @@ export class Journey {
   }
   coastalApproach = false;
   lastWasCrossing = false;
+  opening?: Tape;
   dirty = false;
   message = '';
 
@@ -170,6 +171,7 @@ export class Journey {
     const { mark, maneuver, crossing } = this.current;
     const memory = wing && p.flight?.chorus?.crewMemory;
     this.lastWasCrossing = crossing;
+    if (crossing) this.opening = undefined;
     this.stamps.push({
       mark, player: condition(p), wing: wing && condition(wing), route: this.route,
       crewMemory: memory && { ...memory },
@@ -280,6 +282,7 @@ export class Journey {
           this.prompt = c.pilotCue;
           break;
         }
+        if (maneuver === 'exchange') this.opening ??= c.tape.snapshot();
         // Both aircraft must encounter real spray in sequence. The broad
         // curtain also supports a high pass above the karst bridge.
         if ((p.aero.waterfallProximity ?? 0) > 0.2) this.lastPlume = tick;
@@ -294,6 +297,7 @@ export class Journey {
           this.prompt = c.pilotCue;
           break;
         }
+        this.opening ??= c.tape.snapshot();
         if (p.flowSample.thermalUpdraft > 4 && p.vel.y > 0) this.lastPlume = tick;
         if (wing.flowSample.thermalUpdraft > 4 && wing.vel.y > 0) this.lastWingPlume = tick;
         this.prompt = 'Dust · below 400 m' + vector(p, target);
@@ -364,6 +368,16 @@ export function reportJourney(c: ChorusFlight, log: RescueLog): boolean {
   if (!j?.dirty) return false;
   j.dirty = false;
   if (j.stamps.length >= log[j.direction].length) log[j.direction] = j.stamps.slice();
-  log.tape = c.tape.snapshot() ?? log.tape;
+  // A handoff can save just one frame in the new world. Keep the last
+  // earned reel available until another local maneuver has been flown.
+  const finish = j.lastWasCrossing ? undefined : c.tape.snapshot();
+  if (finish && finish.samples.length > 1) {
+    const index = j.stamps.length - 1;
+    const direction = j.direction;
+    const clip = { direction, index, finish, opening: j.opening, route: j.stamps[index].route };
+    const archive = log.archive ?? [];
+    log.archive = [clip, ...archive.filter(r => r.index !== index || r.direction !== direction)];
+    log.tape = finish;
+  }
   return true;
 }

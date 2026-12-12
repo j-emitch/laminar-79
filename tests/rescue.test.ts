@@ -247,3 +247,35 @@ it('gives a named transfer course and a descent cue after a paired crossing', ()
   expect(c.objective).toContain('850');
   expect(f.cue).toBe(c.objective);
 });
+
+it('archives the earned maneuver and its opening, even when a crossing saves only one frame', () => {
+  const before = chain('rescue', empty(), 6);
+  const lift = approach(before, 'rescue');
+  lift.fly(180);
+  lift.maneuver();
+  reportJourney(lift.c, before);
+  const earned = before.tape;
+  expect(earned?.world).toBe('grand_harmonic');
+  expect(before.archive?.[0].opening?.samples.length).toBe(6);
+  const crossing = approach(before, 'rescue');
+  crossing.fly(26);
+  crossing.cross();
+  expect(crossing.c.tape.snapshot()?.samples.length).toBe(1);
+  expect(reportJourney(crossing.c, before)).toBe(true);
+  const saved = readRescueLog(JSON.parse(JSON.stringify(before)), true);
+  expect(saved.tape).toEqual(earned);
+  expect(saved.archive?.[0]).toMatchObject({ direction: 'rescue', index: 6, finish: earned });
+  const finished = chain('reverse', chain('rescue', saved));
+  expect(finished.archive).toHaveLength(14);
+  expect(finished.archive?.find(r => r.direction === 'rescue' && r.index === 6)?.finish).toEqual(earned);
+  const clip = saved.archive![0];
+  const bad = [
+    { ...clip, index: 3 }, { ...clip, index: 12 }, { ...clip, direction: 'reverse' },
+    { ...clip, finish: { ...clip.finish, world: 'calibration' } },
+    { ...clip, finish: { ...clip.finish, samples: [['<svg>']] } },
+    { ...clip, finish: { ...clip.finish, samples: Array(97).fill(clip.finish.samples[0]) } },
+  ];
+  expect(readRescueLog({ ...saved, archive: bad }, true).archive).toBeUndefined();
+  expect(readRescueLog({ ...saved, archive: [clip, clip] }, true).archive).toHaveLength(1);
+  expect(readRescueLog(saved, false).archive).toBeUndefined();
+});
