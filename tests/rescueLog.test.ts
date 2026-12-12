@@ -80,7 +80,7 @@ describe('Chorus checkpoint log', () => {
     expect(tape.samples.at(-1)?.[0]).toEqual(Math.round(craft.pos.y));
     expect(readRescueLog({ tape }, false).tape).toEqual(tape);
     expect(readRescueLog({ tape: { ...tape, samples: [['<svg>']] } }, true).tape).toBeUndefined();
-  });
+  }, 30_000); // 3,000 real physics ticks, including slow shared CI workers.
 });
 
 it('keeps the next seat impulse, depleted charge and exposure on every airborne retry', () => {
