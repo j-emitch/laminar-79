@@ -718,3 +718,32 @@ it('holds the reverse line from the first wingtip transfer to a shared dust cros
   expect(separation).toBeLessThan(55);
   expect(w.harmony).toBe(65);
 }, 30000);
+
+it('distinguishes a short lever tap from spooling, velocity convergence and the actual hold', () => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'velvet_shear')] });
+  const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  let released = 0, matched = 0, traded = 0;
+  for (let i = 0; i < 1670; i++) {
+    const inputs = { player: { ...trim, rollLeft: i < 25 || (i >= 75 && i < 100),
+      rollRight: i >= 25 && i < 75, throttleUp: (i >= 960 && i < 966) || (i >= 990 && i < 1002) } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    if (i === 958) expect(c.pilotCue).toContain('TAP SHIFT');
+    if (i === 989) expect(c.pilotCue).toBe('SHIFT · MORE POWER');
+    if (!released && c.pilotCue.includes('RELEASE SHIFT')) released = i;
+    if (i === 1002) expect(c.pilotCue).toBe('THRUST · SPOOLING');
+    if (i === 1130) {
+      expect(c.pilotCue).toBe('POWER SET · WAIT');
+      expect(c.exchanged || c.wingmate.matched).toBe(false);
+    }
+    if (!matched && c.wingmate.matched) matched = i;
+    if (!traded && c.exchanged) traded = i;
+    if (released && !traded) expect(c.pilotCue).not.toContain('TAP SHIFT');
+  }
+  expect(released).toBe(993);
+  expect(matched).toBeGreaterThan(1130);
+  expect(traded).toBeGreaterThanOrEqual(matched + 119);
+}, 20000);

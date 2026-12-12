@@ -513,6 +513,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     }
     m.acknowledged = false;
   }
+  let powerCue = '';
   if (m.requested && c.leading !== m.wasLeading && !c.exchanged) {
     // The signal asks to trade places. Earn the exchange by arresting
     // the opening rate with a powered correction after the actual pass.
@@ -538,8 +539,16 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
         m.correction = undefined;
         m.matched = false;
       } else {
-        m.matched = excursion > 0.055 && burn.applied >= 48 &&
+        // A lever movement is immediate. The turbine spools up first,
+        // then the actual velocity difference must fall before the hold.
+        const sufficient = excursion > 0.055;
+        m.matched = sufficient && burn.applied >= 48 &&
           c.relativeSpeed <= burn.speed - Math.max(1, burn.speed * 0.18);
+        if (c.leading) {
+          powerCue = !sufficient ? 'SHIFT · MORE POWER' :
+            advance > 0 ? 'RELEASE SHIFT · WAIT' :
+            burn.applied < 48 ? 'THRUST · SPOOLING' : 'POWER SET · WAIT';
+        }
       }
     }
     m.stable = m.matched && safe && ahead > 16 && c.relativeSpeed < 8 ? m.stable + 1 : 0;
@@ -583,8 +592,9 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     signalNeeded && m.roll.cue ? m.roll.cue :
     attempt ? attempt :
     m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
-      m.matched ? 'CHORUS · HOLD FORM' :
-      c.leading ? (m.crossed ? 'CHORUS · TAP SHIFT' : 'CHORUS · HOLD POWER') : 'CHORUS · TAKE LEAD') :
+      m.matched ? 'CHORUS · HOLD FORM' : powerCue || (
+        !c.leading ? 'CHORUS · TAKE LEAD' : !m.crossed ? 'CHORUS · HOLD POWER' :
+        c.relativeSpeed <= 2 ? 'CHORUS · LET ME OPEN' : 'CHORUS · TAP SHIFT')) :
     m.closer && m.gratitude <= 150 && (!m.requested || c.exchanged) ?
       (c.leading ? `FOLLOW · ${m.offset}M OFFSET` : `TRUST · ${m.offset}M OFFSET`) :
     m.gratitude ? (m.liftShared && m.world === 'grand_harmonic' ?
