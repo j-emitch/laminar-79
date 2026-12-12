@@ -1,7 +1,7 @@
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { bindReplay, chorusBoard } from './campaign/chorusBoard';
 import { launchRescue, reportJourney } from './campaign/rescue';
-import { restoreCondition } from './campaign/rescueLog';
+import { mayRetry, restoreCondition, retainCrew } from './campaign/rescueLog';
 import './style.css';
 import { instruments, mediumReport } from './cockpit/flightInstruments';
 import * as THREE from 'three';
@@ -1172,18 +1172,22 @@ class LaminarApp {
   private relaunchChorus(): boolean {
     const current = this.sim.getPlayer()?.flight?.chorus;
     if (!current) return false;
+    if (!mayRetry(this.sim.aircraft)) {
+      this.transmitRadioBark('Crew recovering · relaunch checkpoint in Missions', 4);
+      return true;
+    }
     const log = this.dossier.chorus;
     const next = current.mode === 'practice' ? new ChorusFlight('practice', current.start) :
       launchRescue(this.dossier.chart, { ...log, [current.mode]: current.journey?.stamps ?? [] }, current.mode);
     if (next) {
       const pureFlow = this.sim.encounter.hudDisabledPureFlow;
-      this.loadEncounter(region(next.start), false, true, next);
+      this.loadEncounter(region(next.start), false, true, next, this.sim.aircraft);
       this.sim.encounter.hudDisabledPureFlow = pureFlow;
     }
     return true;
   }
 
-  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight): void {
+  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight, retry?: AircraftState[]): void {
     this.lastManeuverSampleTime = 0;
     this.currentEncounter = enc;
     this.outcomeHandled = false;
@@ -1210,14 +1214,15 @@ class LaminarApp {
     this.debriefBanner.hidden = true;
     this.jev.resetForEncounter();
 
-    const playerTier = this.nextTier;
+    const active = retry?.find(a => a.isPlayer);
+    const playerTier = active?.tier ?? this.nextTier;
     const spawns: CraftSpawnConfig[] = [
       {
         id: 'player',
         name: 'Operator',
         isPlayer: true,
         tier: playerTier,
-        upgrades: this.dossier.upgrades,
+        upgrades: active?.upgrades ?? this.dossier.upgrades,
         pos: enc.playerSpawnPos,
         vel: enc.playerSpawnVel,
         harmony: 100,
@@ -1253,7 +1258,11 @@ class LaminarApp {
         const wing = wingSpawn(spawns[0], chorus.start);
         if (chorus.joined && (chorus.leading || chorus.start === 'roche_slingshot')) {
           const player = spawns[0];
-          wing.pos = { ...player.pos, x: player.pos.x + 10, z: player.pos.z + (chorus.leading ? -38 : 38) };
+          const offset = chorus.start === 'grand_harmonic';
+          wing.pos = {
+            ...player.pos, x: player.pos.x + (offset ? 18 : 10),
+            z: player.pos.z + (offset ? -32 : chorus.leading ? -38 : 38),
+          };
           wing.vel = { ...player.vel };
         }
         spawns.push(wing);
@@ -1283,7 +1292,12 @@ class LaminarApp {
     this.sim.initWorld(initParams);
     const launched = this.sim.getPlayer();
     if (launched) hydrateChart(launched, enc.id, this.dossier).chorus = chorus;
-    if (chorus?.journey && launched) {
+    if (retry) {
+      for (const craft of this.sim.aircraft) {
+        const before = retry.find(a => a.id === craft.id);
+        if (before) retainCrew(before, craft);
+      }
+    } else if (chorus?.journey && launched) {
       const last = chorus.journey.stamps.at(-1);
       restoreCondition(launched, last?.player);
       if (this.sim.aircraft[1]) restoreCondition(this.sim.aircraft[1], last?.wing);

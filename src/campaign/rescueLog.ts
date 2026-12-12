@@ -142,3 +142,27 @@ export class FlightTape {
     };
   }
 }
+
+/** A Y approach resets local flight geometry. It is not a checkpoint launch.
+ * The seat consumes last tick's exposure before any new control input. */
+export function retainCrew(before: AircraftState, next: AircraftState) {
+  if (!before.flight || !next.flight || before.id !== next.id) return;
+  restoreCondition(next, condition(before));
+  next._physiology = before._physiology;
+  next._icingFactor = before._icingFactor;
+  next.flight.pilotG = before.flight.pilotG;
+  next.flight.hullG = before.flight.hullG;
+  next.flight.seatShockG = before.flight.seatShockG;
+  next.controls.antiIceEnabled = before.controls.antiIceEnabled;
+  next.controls.flightLaw = before.controls.flightLaw;
+  next.controls.governorActive = before.controls.governorActive;
+  next.aero.gLoad = before.aero.gLoad;
+  next.aero.blackoutFactor = before.aero.blackoutFactor;
+  next.aero.redoutFactor = before.aero.redoutFactor;
+  next.aero.greyoutFactor = before.aero.greyoutFactor;
+}
+
+export function mayRetry(crew: AircraftState[]) {
+  return crew.length > 0 && crew.every(a => !a.decohered && a.harmony > 0 &&
+    !a.aero.glocActive && !a.aero.glocRecovering);
+}

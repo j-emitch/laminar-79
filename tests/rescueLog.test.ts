@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultDossier, loadDossier, saveDossier } from '../src/ai/dossier';
-import { condition, FINISH, FlightTape, leg, readRescueLog, restoreCondition, type Direction, type Stamp } from '../src/campaign/rescueLog';
+import { condition, mayRetry, retainCrew, FINISH, FlightTape, leg, readRescueLog, restoreCondition, type Direction, type Stamp } from '../src/campaign/rescueLog';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight } from '../src/sim/chorus';
 import { FluidSimEngine } from '../src/sim/engine';
@@ -80,4 +80,21 @@ describe('Chorus checkpoint log', () => {
     expect(readRescueLog({ tape }, false).tape).toEqual(tape);
     expect(readRescueLog({ tape: { ...tape, samples: [['<svg>']] } }, true).tape).toBeUndefined();
   });
+});
+
+it('keeps the next seat impulse, depleted charge and exposure on every airborne retry', () => {
+  const { craft } = start();
+  const next = start();
+  const f = flightOf(craft);
+  restoreCondition(craft, player);
+  f.pilotG = 21;
+  f.seatShockG = 8;
+  const phys = craft._physiology;
+  expect(mayRetry([craft])).toBe(true);
+  retainCrew(craft, next.craft);
+  expect(flightOf(next.craft)).toMatchObject({ pilotG: 21, seatShockG: 8 });
+  expect(next.craft._physiology).toBe(phys);
+  expect(condition(next.craft)).toEqual(player);
+  next.craft.aero.glocActive = true;
+  expect(mayRetry([craft, next.craft])).toBe(false);
 });

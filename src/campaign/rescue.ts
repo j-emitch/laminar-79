@@ -44,6 +44,7 @@ export function launchRescue(chart: FlightChart, saved: RescueLog, direction: Di
   const c = new ChorusFlight(direction, current.world);
   c.journey = new Journey(direction, stamps);
   c.joined = direction === 'reverse' || stamps.length >= 5;
+  c.matchedSeconds = c.joined && direction === 'rescue' ? 5 : 0;
   c.leading = direction === 'reverse' || stamps.length >= 9;
   c.soaring = direction === 'rescue' && stamps.length >= 1;
   c.recorder = direction === 'rescue' && stamps.length >= 3;

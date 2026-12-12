@@ -13,7 +13,7 @@ const exercises: Record<FlightWorld, string> = {
 function button(log: RescueLog, direction: Direction) {
   const stamps = log[direction];
   const { world } = leg(direction, stamps.length);
-  const label = stamps.length === FINISH ? 'Fly again' : stamps.length ? 'Continue' : 'Launch';
+  const label = stamps.length === FINISH ? 'Fly again' : stamps.length ? 'Launch checkpoint' : 'Launch';
   return `<button type="button" class="btn-small gold" data-rescue="${direction}">
     ${label} ${direction} · ${REGION_NAMES[world]}</button>`;
 }
@@ -79,7 +79,7 @@ export function chorusBoard(chart: FlightChart, log: RescueLog, active?: ChorusF
       ${unlocked ? button(log, 'reverse') : ''}
     </div>
     <p>${ready ? `${last} <strong>${stamps.length === FINISH ? '' : active?.objective || next}</strong>
-      <br>Fly each line and crossing. Y relaunches from your last checkpoint. R requests a vector.` :
+      <br>Fly each line and crossing. Y retries with current crew and equipment. Checkpoint launches restore saved condition. R requests a vector.` :
       'Velvet lost her drive. Try Sahara first. Ease one wingspan sideways and watch her rise in the mirror.'}</p>
     <div class="card-meta">PRACTICE &nbsp; // &nbsp; Each launch starts a separate flight</div>
     <div class="expedition-header">
