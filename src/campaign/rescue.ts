@@ -3,7 +3,7 @@ import { flightOf, supportRating, type FlightChart } from '../sim/flightMastery'
 import { bodyAxes, type Vec3 } from '../sim/math';
 import type { AircraftState, RawKeyState, SimSignals } from '../sim/types';
 import { REGION_NAMES } from './expedition';
-import { checkpoints, condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp, type Tape } from './rescueLog';
+import { checkpoints, condition, FINISH, iceLimit, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp, type Tape } from './rescueLog';
 
 export const BRIEFING: Record<Maneuver, string> = {
   soar: 'Drive lost. Cross the shear twice at idle and return faster.',
@@ -120,9 +120,8 @@ function passSpeed(p: AircraftState) {
 }
 
 function passLimit(p: AircraftState) {
-  if (p.harmony < 40) return 'Hull damaged';
-  if ((p.flight?.reserve ?? 0) <= 0.35) return 'Support ≤35%';
-  if (p.aero.boostOverheated) return 'Drive hot';
+  const limit = iceLimit(p.harmony, p.flight?.reserve ?? 0, !!p.aero.boostOverheated);
+  if (limit) return limit;
   if (Math.hypot(p.vel.x, p.vel.z) < passSpeed(p)) return `Pass needs ${Math.ceil(passSpeed(p))} m/s`;
   return '';
 }
@@ -133,6 +132,18 @@ function vector(p: AircraftState, target?: Vec3) {
   const z = target.z - p.pos.z;
   const degrees = (Math.round(Math.atan2(x, -z) * 180 / Math.PI) + 360) % 360;
   return ` · ${String(degrees).padStart(3, '0')}° ${Math.round(Math.hypot(x, z))} m`;
+}
+
+// In vacuum the rudder jets coast for a fraction of a second after release.
+// Call the throttle change on the predicted heading. Once aligned, hold the
+// nose steady while the northbound velocity unwinds into a southern track.
+function southTurn(p: AircraftState) {
+  const { forward, up } = bodyAxes(p.quat);
+  if (up.y < 0.6) return 'Level wings · turn 180°';
+  const error = Math.atan2(forward.x, forward.z) + 0.32 * p.omega.y;
+  if (Math.abs(error) < 0.075) return 'Centre · 180° · 50% power';
+  const key = error > 0 ? 'E' : 'Q';
+  return key + ' · turn 180° · ' + (Math.abs(error) > 0.5 ? '18%' : '50%') + ' power';
 }
 
 function level(p: AircraftState) {
@@ -178,6 +189,7 @@ export class Journey {
   coastalApproach = false;
   lastWasCrossing = false;
   opening?: Tape;
+  finish?: Tape;
   dirty = false;
   message = '';
 
@@ -189,6 +201,10 @@ export class Journey {
   // On that first frame and until the coast is earned, hold orbital height.
   get awaitingDrift() {
     return this.current.crossing ? this.current.maneuver === 'receive' : this.current.maneuver === 'drift';
+  }
+
+  get departing() {
+    return this.current.crossing;
   }
 
   get approachingLagoon() {
@@ -209,6 +225,9 @@ export class Journey {
     const { mark, maneuver, crossing } = this.current;
     const memory = wing && p.flight?.chorus?.crewMemory;
     this.lastWasCrossing = crossing;
+    // The render frame may run several more steps before reporting. Capture
+    // the moment of achievement, before the new formation orders take effect.
+    this.finish = crossing ? undefined : p.flight?.chorus?.tape.snapshot(true);
     if (crossing) this.opening = undefined;
     this.stamps.push({
       mark, player: condition(p), wing: wing && condition(wing), route: this.route,
@@ -281,6 +300,8 @@ export class Journey {
         this.prompt = to + ' · ' + course + ' · ' + status;
       } else if (c.orbitJets) {
         this.prompt = 'Release Space · ' + (p.pos.y >= 1200 ? 'turn ' + course : 'climb');
+      } else if (this.direction === 'reverse') {
+        this.prompt = p.pos.y < 1250 ? '180° · climb to 1,250 m · 57%' : southTurn(p);
       } else if (p.pos.y >= 1200) {
         this.prompt = to + ' · turn ' + course + ' · hold for 900 m';
       } else {
@@ -468,7 +489,7 @@ export function reportJourney(c: ChorusFlight, log: RescueLog): boolean {
   }
   // A handoff can save just one frame in the new world. Keep the last
   // earned reel available until another local maneuver has been flown.
-  const finish = j.lastWasCrossing ? undefined : c.tape.snapshot(true);
+  const finish = j.finish;
   if (finish && finish.samples.length > 1) {
     const index = j.stamps.length - 1;
     const direction = j.direction;

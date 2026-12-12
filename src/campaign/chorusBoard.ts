@@ -1,7 +1,7 @@
 import { workSplit } from '../sim/crosswindPanel';
 import { FLIGHT_WORLDS, supportRating, type FlightChart, type FlightWorld } from '../sim/flightMastery';
 import type { ChorusFlight } from '../sim/chorus';
-import { checkpoints, FINISH, leg, sampleTick, type Direction, type Maneuver, type RescueLog, type Tape } from './rescueLog';
+import { checkpoints, FINISH, leg, LOCK_LIMITS, sampleTick, type Attempt, type Direction, type Maneuver, type RescueLog, type Tape } from './rescueLog';
 import { BRIEFING, dispatch } from './rescue';
 import { REGION_NAMES } from './expedition';
 import './chorusBoard.css';
@@ -93,13 +93,27 @@ function analysis(tape: Tape, index: number): string {
   const time = ((sampleTick(tape, index) - sampleTick(tape)) / 120).toFixed(2);
   const crew = range < 0 ? '' : ` · ${range} m apart · closing ${closure} m/s · wake ${wake} W/kg`;
   const row = tape.samples[index];
+  let match = '';
+  if (row.length === 14) {
+    const [speed, lock, lost, reason] = row.slice(10);
+    if (speed >= 0) match = ' · Δv ' + (speed / 100).toFixed(2) + ' m/s';
+    if (lost) match += ' · Lost ' + (lost / 120).toFixed(2) + ' s hold';
+    if (reason) match += ' · ' + LOCK_LIMITS[reason];
+    if (lock > 0) match += ' · Held ' + (lock / 120).toFixed(2) + ' / 5 s';
+  }
   const work = row.length === 15 ? row[14] === 0 ? ' · Waiting for idle' :
     ' · ' + ['Idle', 'Glide', 'Last glide', 'Return'][row[14]] +
     ' ' + (row[13] > 0 ? '+' : '') + row[13] + ' J/kg · ' + workSplit(row[10], row[10] + row[11], row[12]) : '';
   const advice = reserve < 30 ? 'Ease off to rebuild support.' :
-    wake < 0 ? 'Slide out of the core.' : closure > 8 && range < 80 ? 'Brake sooner on the next pass.' :
+    wake < 0 ? 'Slide out of the core.' :
+    row.length === 14 && row[13] === 3 ? 'Ease rotation before the hold.' :
+    row.length === 14 && row[13] === 2 && Math.abs(closure) <= 3 && row[10] > 300 ? 'Check sideways drift. Low closure can hide a fast pass.' :
+    tape.world === 'roche_slingshot' && range >= 0 && closure < -3 ? 'Gap opening. Check Closest for the overshoot.' :
+    row.length === 14 && row[13] === 1 ? 'Close to station and stay 16–75 m apart.' :
+    row.length === 14 && row[11] > 0 ? 'Compare the approach at the start of the hold.' :
+    range >= 0 && range < 80 && closure > 3 ? 'Brake sooner on the next pass.' :
     wake > 0 ? 'Rising edge. Compare the pitch and bank here.' : 'Compare speed against height as you ease the throttle.';
-  return `${time} s · ${altitude} m · ${speed} m/s · peak ${(seat / 10).toFixed(1)} g · ${reserve}% reserve${crew}
+  return `${time} s · ${altitude} m · ${speed} m/s · peak ${(seat / 10).toFixed(1)} g · ${reserve}% reserve${crew}${match}
     · power ${power}% · pitch ${pitch}% · roll ${roll}%${work} · ${advice}`;
 }
 
@@ -115,13 +129,31 @@ interface Take {
   caption: string;
   plot?: Plot;
   live?: boolean;
+  attempt?: Attempt;
+  pinned?: boolean;
+}
+
+function pinnedTake({ tape, direction, index }: Attempt): Take {
+  const label = direction === 'practice' ? 'Practice' : direction === 'rescue' ? 'Rescue' : 'Reverse';
+  const course = direction !== 'practice' ? leg(direction, index) : undefined;
+  const caption = !course ? station[tape.world].brief : course.crossing ?
+    'Crossing to ' + REGION_NAMES[course.destination] : BRIEFING[course.maneuver];
+  return { label: 'Reference · ' + label + ' · ' + REGION_NAMES[tape.world], tape, caption, pinned: true };
 }
 
 function takes(log: RescueLog, active?: ChorusFlight) {
   const list: Take[] = [];
   const current = active?.tape.snapshot(true);
   if (current && (current.samples.length > 1 || !log.tape)) {
-    list.push({ label: 'Current flight', tape: current, caption: '', live: true });
+    const live: Take = { label: 'Current flight', tape: current, caption: '', live: true };
+    const j = active?.journey;
+    if (j && j.stamps.length < FINISH && leg(j.direction, j.stamps.length).world === current.world) {
+      live.attempt = { direction: j.direction, index: j.stamps.length, tape: current };
+    } else if (active?.mode === 'practice' && active.start === current.world &&
+        !active.openWater && !active.surf && !active.lyraChallenge && active.glide.exercise === 'wave') {
+      live.attempt = { direction: 'practice', index: FLIGHT_WORLDS.indexOf(current.world), tape: current };
+    }
+    list.push(live);
   }
   for (const recording of log.archive ?? []) {
     const { direction, index, opening, finish, route } = recording;
@@ -130,15 +162,17 @@ function takes(log: RescueLog, active?: ChorusFlight) {
     const label = title + ' · ' + REGION_NAMES[finish.world] + ' · ';
     const caption = dispatch(maneuver, route);
     const name = route ? route === 'pass' ? 'Ice arch' : 'Sea arch' : takeNames[maneuver];
-    list.push({ label: label + name, tape: finish, caption, plot: maneuverPlot[maneuver] });
+    list.push({ label: label + name, tape: finish, caption, plot: maneuverPlot[maneuver],
+      attempt: { direction, index, tape: finish } });
     if (opening) {
       const start = maneuver === 'exchange' ? 'Lead exchange' : 'Wingtip lift';
       list.push({ label: label + start, tape: opening, caption: BRIEFING[maneuver],
-        plot: maneuver === 'exchange' ? 'contact' : 'wake' });
+        plot: maneuver === 'exchange' ? 'contact' : 'wake', attempt: { direction, index, tape: opening } });
     }
   }
   if (!log.archive?.length && log.tape) list.push({ label: 'Last flight', tape: log.tape, caption: '' });
   if (log.pinnedGlide) list.push({ label: 'Pinned · Crosswind', tape: log.pinnedGlide, caption: '' });
+  if (log.attempt) list.push(pinnedTake(log.attempt));
   return list;
 }
 
@@ -164,18 +198,24 @@ function cursorPosition(tape: Tape, index: number) {
 
 // Signed quantities share a zero line. Other traces use the actual range
 // flown, with a minimum scale so a near-steady 1 m drift looks steady.
-function trace(tape: Tape, channel: Channel, sharedPeak = 1) {
+function trace(tape: Tape, channel: Channel, sharedPeak: number, reference?: Tape, offset = 0) {
   const signed = channel === 2 || channel >= 6;
-  const values = tape.samples.map(row => (row[channel] ?? 0) / (channel === 2 ? 10 : 1));
-  const low = Math.min(...values);
-  const high = Math.max(...values);
+  const read = (t: Tape) => t.samples.map(row => (row[channel] ?? 0) / (channel === 2 ? 10 : 1));
+  const values = read(tape);
+  const other = reference ? read(reference) : [];
+  const low = Math.min(...values, ...other);
+  const high = Math.max(...values, ...other);
   const peak = Math.ceil(Math.max(sharedPeak, Math.abs(low), Math.abs(high)));
   const floor = signed ? -peak : channel === 3 || channel === 4 ? 0 : Math.floor(low / 5) * 5;
   const ceiling = signed ? peak : channel === 3 || channel === 4 ? 100 : Math.max(floor + 10, Math.ceil(high / 5) * 5);
   const label = channels[channel] + ' ' + floor + '…' + (signed ? '+' : '') + ceiling + ' ' + units[channel];
   const points = values.map((value, i) =>
     `${cursorPosition(tape, i)},${96 - 92 * (value - floor) / (ceiling - floor)}`).join(' ');
-  return { label, points, signed };
+  const ghost = reference && other.map((value, i) => {
+    const x = 100 * (sampleTick(reference, i) + offset) / sampleTick(tape);
+    return x + ',' + (96 - 92 * (value - floor) / (ceiling - floor));
+  }).join(' ');
+  return { label, points, signed, ghost };
 }
 
 function defaultPlot(tape: Tape): Plot {
@@ -188,23 +228,69 @@ function defaultPlot(tape: Tape): Plot {
   return 'energy';
 }
 
-function chart(tape: Tape, plot: Plot) {
+type Alignment = 'end' | 'start' | 'off';
+
+function referenceFor(take: Take, reference?: Attempt) {
+  const { attempt } = take;
+  if (reference && attempt && attempt.direction === reference.direction && attempt.index === reference.index &&
+      take.tape !== reference.tape && take.tape.samples.length > 1) return reference.tape;
+}
+
+function offset(tape: Tape, reference: Tape, align: Alignment) {
+  return align === 'end' ? sampleTick(tape) - sampleTick(reference) : 0;
+}
+
+/** Compare observations, never inferred peaks between samples. The final
+ * sample can land one tick past a regular interval, so use the real clock. */
+function differences(tape: Tape, cursor: number, plot: Plot, reference?: Tape, align: Alignment = 'end') {
+  if (!reference || align === 'off') return '';
+  const wanted = sampleTick(tape, cursor) - offset(tape, reference, align);
+  if (wanted < 0 || wanted > sampleTick(reference)) return 'Outside reference recording.';
+  let nearest = 0;
+  for (let i = 1; i < reference.samples.length; i++) {
+    if (Math.abs(sampleTick(reference, i) - wanted) < Math.abs(sampleTick(reference, nearest) - wanted)) nearest = i;
+  }
+  const before = reference.samples[nearest];
+  const after = tape.samples[cursor];
+  const changes = plots[plot].map(channel => {
+    const a = after[channel]!;
+    const b = before[channel]!;
+    if ((channel === 5 || channel === 6) && (after[5] < 0 || before[5] < 0)) return channels[channel] + ' unavailable';
+    const show = (n: number) => channel === 2 ? (n / 10).toFixed(1) : String(n);
+    return channels[channel] + ' ' + show(b) + ' → ' + show(a) + ' ' + units[channel] +
+      ' (' + (a > b ? '+' : '') + show(a - b) + ')';
+  });
+  if (plot === 'contact' && after.length === 14 && before.length === 14 && before[10] >= 0 && after[10] >= 0) {
+    changes.push('Δv ' + (before[10] / 100).toFixed(2) + ' → ' + (after[10] / 100).toFixed(2) + ' m/s');
+  }
+  const seconds = (sampleTick(reference, nearest) - sampleTick(reference)) / 120;
+  return 'Reference ' + seconds.toFixed(2) + ' s → selected · ' + changes.join(' · ');
+}
+
+function chart(tape: Tape, plot: Plot, reference?: Tape, align: Alignment = 'end') {
   // Work channels have the same units. Rescaling them independently
   // makes a lossy return look like it kept every joule from the wind.
   const peak = plot === 'shear' || plot === 'losses'
     ? Math.max(1, ...tape.samples.flatMap(row => plots[plot].map(i => Math.abs(row[i] ?? 0)))) : 1;
-  const [gold, cyan] = plots[plot].map(channel => trace(tape, channel, peak));
+  const earlier = align === 'off' ? undefined : reference;
+  const shift = earlier ? offset(tape, earlier, align) : 0;
+  const [gold, cyan] = plots[plot].map(channel => trace(tape, channel, peak, earlier, shift));
   const seconds = (sampleTick(tape) / 120).toFixed(2);
   return `<div class="card-meta"><strong>${gold.label}</strong> · ${cyan.label} · ${seconds} s</div>
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
       ${gold.signed || cyan.signed ? '<path d="M0 50H100" stroke="#8397a5" stroke-dasharray="1 1"/>' : ''}
+      ${earlier ? `<g stroke-dasharray="4 4" opacity=".7">
+        <polyline points="${gold.ghost}" stroke="var(--gold)"/>
+        <polyline points="${cyan.ghost}" stroke="var(--cyan)"/>
+      </g>` : ''}
       <polyline points="${gold.points}" stroke="var(--gold)"/>
       <polyline points="${cyan.points}" stroke="var(--cyan)"/>
       <line x1="100" x2="100" y1="0" y2="100" stroke="white"/>
     </svg>`;
 }
 
-function scope(take: Take) {
+function scope(take: Take, attempt?: Attempt) {
+  const reference = referenceFor(take, attempt);
   const { tape, caption } = take;
   const max = tape.samples.length - 1;
   const plot = take.plot ?? defaultPlot(tape);
@@ -217,16 +303,24 @@ function scope(take: Take) {
   return `<select aria-label="Graph channels">${choices.map(k =>
       `<option value="${k}" ${plot === k ? 'selected' : ''}>${plots[k].map(i => channels[i]).join(' + ')}</option>`
     ).join('')}</select>
-    <div class="chorus-graph">${chart(tape, plot)}</div>
+    ${reference ? `<label>Dashed reference
+      <select aria-label="Compare attempts" data-align>
+        <option value="end">Align stops</option><option value="start">Align first samples</option>
+        <option value="off">Hide</option>
+      </select></label>` : ''}
+    <div class="chorus-graph">${chart(tape, plot, reference)}</div>
     <input type="range" aria-label="Scrub flight tape" min="0" max="${max}" value="${max}" step="1">
     <output>${analysis(tape, max)}</output>
+    ${reference ? `<div class="card-meta" data-difference>${differences(tape, max, plot, reference)}</div>` : ''}
+    ${take.live && take.attempt && max > 0 ? `<button type="button" class="btn-small" data-pin-attempt>
+      ${attempt ? 'Replace reference' : 'Save reference'}</button> Compare this line after a retry.` : ''}
     ${glide ? '<div class="card-meta">H horizontal wind · V vertical wind · D drag. Compare net work at the crest and on return.</div>' : ''}
     ${glide && take.live && tape.samples.some(row => row[14]) ?
       '<button type="button" class="btn-small" data-pin-glide>Pin this glide</button>' : ''}
     <div class="card-meta">${caption}</div>`;
 }
 
-function replay(list: Take[]) {
+function replay(list: Take[], attempt?: Attempt) {
   if (!list.length) return '';
   return `<details class="chorus-tape"><summary>Flight tape · ${list.length} ${list.length === 1 ? 'recording' : 'recordings'}</summary>
     <select aria-label="Choose flight recording">${list.map(t => `<option>${t.label}</option>`).join('')}</select>
@@ -234,7 +328,8 @@ function replay(list: Take[]) {
     <button type="button" class="btn-small" data-seek="speed">Top speed</button>
     <button type="button" class="btn-small" data-seek="wake">Peak wake</button>
     <button type="button" class="btn-small" data-seek="range">Closest</button>
-    <div class="chorus-scope">${scope(list[0])}</div>
+    <button type="button" class="btn-small" data-seek="lost" hidden>Lost hold</button>
+    <div class="chorus-scope">${scope(list[0], attempt)}</div>
   </details>`;
 }
 
@@ -245,6 +340,30 @@ export function bindReplay(panel: HTMLElement, log: RescueLog, active?: ChorusFl
   if (!list.length || !selector || !display) return;
   function displayTake(take: Take) {
     const { tape } = take;
+    const mark = display!.querySelector<HTMLButtonElement>('[data-pin-attempt]');
+    if (mark && take.attempt) {
+      const attempt = take.attempt;
+      if (log.attempt === attempt) {
+        mark.disabled = true;
+        mark.textContent = 'Saved';
+      }
+      mark.onclick = () => {
+        log.attempt = attempt;
+        save?.();
+        const pinned = pinnedTake(attempt);
+        const i = list.findIndex(item => item.pinned);
+        if (i < 0) {
+          list.push(pinned);
+          selector!.add(new Option(pinned.label));
+          panel.querySelector('.chorus-tape summary')!.textContent = 'Flight tape · ' + list.length + ' recordings';
+        } else {
+          list[i] = pinned;
+          selector!.options[i].textContent = pinned.label;
+        }
+        display!.innerHTML = scope(take, attempt);
+        displayTake(take);
+      };
+    }
     const pin = display!.querySelector<HTMLButtonElement>('[data-pin-glide]');
     if (pin) {
       if (log.pinnedGlide === tape) {
@@ -270,15 +389,24 @@ export function bindReplay(panel: HTMLElement, log: RescueLog, active?: ChorusFl
     const output = display!.querySelector('output')!;
     const graph = display!.querySelector<HTMLElement>('.chorus-graph')!;
     const plot = display!.querySelector('select')!;
-    plot.onchange = () => {
+    const reference = referenceFor(take, log.attempt);
+    const compare = display!.querySelector<HTMLSelectElement>('[data-align]');
+    const delta = display!.querySelector<HTMLElement>('[data-difference]');
+    const alignment = (): Alignment => compare?.value === 'start' ? 'start' : compare?.value === 'off' ? 'off' : 'end';
+    let channelPair = take.plot ?? defaultPlot(tape);
+    function update() {
       const selected = (Object.keys(plots) as Plot[]).find(k => k === plot.value);
       if (!selected) return;
-      graph.innerHTML = chart(tape, selected);
+      channelPair = selected;
+      graph.innerHTML = chart(tape, selected, reference, alignment());
       seek(slider.valueAsNumber);
-    };
+    }
+    plot.onchange = update;
+    if (compare) compare.onchange = update;
     function seek(index: number) {
       slider.valueAsNumber = index;
       output.textContent = analysis(tape, index);
+      if (delta) delta.textContent = differences(tape, index, channelPair, reference, alignment());
       const x = String(cursorPosition(tape, index));
       const cursor = graph.querySelector('line')!;
       cursor.setAttribute('x1', x);
@@ -286,6 +414,13 @@ export function bindReplay(panel: HTMLElement, log: RescueLog, active?: ChorusFl
     }
     slider.oninput = () => seek(slider.valueAsNumber);
     for (const btn of panel.querySelectorAll<HTMLButtonElement>('.chorus-tape [data-seek]')) {
+      if (btn.dataset.seek === 'lost') {
+        const lost = tape.samples.map(row => row.length === 14 ? row[12] : 0);
+        const longest = Math.max(...lost);
+        btn.hidden = longest === 0;
+        btn.onclick = () => seek(lost.indexOf(longest));
+        continue;
+      }
       const channel = btn.dataset.seek === 'load' ? 2 : btn.dataset.seek === 'speed' ? 1 :
         btn.dataset.seek === 'range' ? 5 : 7;
       const values = tape.samples.map(row => channel === 2 ? Math.abs(row[channel]) :
@@ -297,7 +432,7 @@ export function bindReplay(panel: HTMLElement, log: RescueLog, active?: ChorusFl
   }
   selector.onchange = () => {
     const take = list[selector.selectedIndex];
-    display.innerHTML = scope(take);
+    display.innerHTML = scope(take, log.attempt);
     displayTake(take);
   };
   displayTake(list[0]);
@@ -327,6 +462,6 @@ export function chorusBoard(chart: FlightChart, log: RescueLog, active?: ChorusF
       <br>Fly each line and crossing. Y retries with current crew and equipment. Checkpoint launches restore saved condition. R requests a vector.` :
       'Velvet lost drive power. Try Lift over Sahara and watch for a wing rock. To earn the cradles, choose Launch from Aurelia in the solo expedition.'}</p>
     ${flightSchool(active)}
-    ${replay(takes(log, active))}
+    ${replay(takes(log, active), log.attempt)}
   </section>`;
 }

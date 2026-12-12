@@ -76,3 +76,35 @@ it('plots horizontal versus net work and retains signed losses on the Crosswind 
   expect(html).not.toContain('data-pin-glide');
   expect(render({ world: 'calibration', samples })).not.toContain('Vertical + Drag');
 });
+
+it('compares like attempts at their real stops with shared scales and signed changes', () => {
+  const tape: Tape = { world: 'roche_slingshot', samples: [
+    [1550, 80, 10, 100, 58, 50, 0, 0, 0, 0, 10, 559, 0, 0],
+    [1550, 95, 8, 100, 58, 20, -15, 0, 0, 0, 1501, 0, 579, 2],
+  ], tailTicks: 5 };
+  const reference = { direction: 'rescue' as const, index: 4, tape };
+  const finish: Tape = { world: tape.world, samples: [
+    [1550, 72, 10, 100, 58, 52, 0, 0, 0, 0, 31, 570, 0, 0],
+    [1550, 72, 10, 100, 58, 52, 0, 0, 0, 0, 2, 600, 0, 0],
+  ] };
+  function take(attempt = reference) {
+    return chorusBoard(chart, { rescue: [], reverse: [], attempt, archive: [
+      { direction: 'rescue', index: 4, finish },
+    ] });
+  }
+  expect(take()).toContain('Range 20…55 m');
+  expect(take()).toContain('Closing -15…+15 m/s');
+  expect(take()).toContain('Range 20 → 52 m (+32)');
+  expect(take()).toContain('Closing -15 → 0 m/s (+15)');
+  expect(take()).toContain('Δv 15.01 → 0.02 m/s');
+  expect(take()).toContain('Align first samples');
+  expect(take()).toContain('Held 5.00 / 5 s');
+  expect(take()).not.toMatch(/NaN|Infinity/);
+  expect(take({ ...reference, index: 5 })).not.toContain('data-align');
+  const miss = chorusBoard(chart, { rescue: [], reverse: [], attempt: reference });
+  expect(miss).toContain('Lost 4.83 s hold');
+  expect(miss).toContain('Δv over 3 m/s');
+  expect(miss).toContain('Gap opening');
+  const legacy = render({ world: tape.world, samples });
+  expect(legacy).not.toMatch(/Δv |Held [0-9]|data-align/);
+});

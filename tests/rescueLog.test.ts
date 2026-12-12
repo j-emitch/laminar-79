@@ -14,7 +14,7 @@ function stamps(d: Direction): Stamp[] {
     const current = leg(d, i);
     return {
       mark: current.mark, player, wing: d === 'reverse' || i >= 3 ? wing : undefined,
-      route: current.maneuver === 'divide' && !current.crossing ? 'pass' : undefined,
+      route: current.maneuver === 'divide' && !current.crossing ? 'coast' : undefined,
     };
   });
 }
@@ -63,6 +63,31 @@ describe('Chorus checkpoint log', () => {
       const log = readRescueLog({rescue, reverse: stamps('reverse')}, true);
       expect(log.rescue).toHaveLength(i);
       expect(log.reverse).toHaveLength(0);
+    }
+  });
+
+  it('validates both pilots at the ice arch on first flights and reruns without restricting the coast', () => {
+    const cool = { support: 0.350001, harmony: 40, charge: 0, hot: false };
+    for (const d of ['rescue', 'reverse'] as const) {
+      const at = d === 'rescue' ? 10 : 2;
+      const route = stamps(d);
+      const saved = { rescue: stamps('rescue'), reverse: stamps('reverse') };
+      const read = () => readRescueLog({ ...saved, [d]: route }, true);
+      expect(read()[d]).toEqual(route); // both hot and depleted, flying the sea arch
+      route[at] = { mark: 'divide', player: cool, wing: cool, route: 'pass' };
+      expect(read()[d]).toEqual(route);
+      for (const pilot of ['player', 'wing'] as const) {
+        for (const invalid of [{ support: 0.35 }, { hot: true }, { harmony: 39.99 }]) {
+          route[at][pilot] = { ...cool, ...invalid };
+          const prefix = route.slice(0, at);
+          expect(read()[d]).toEqual(prefix);
+          const rerun = readRescueLog({ ...saved, rerun: { [d]: route.slice(0, at + 1) } }, true);
+          expect(rerun.rerun?.[d]).toEqual(prefix);
+          expect(rerun.rescue).toEqual(saved.rescue);
+          expect(rerun.reverse).toEqual(saved.reverse);
+          route[at][pilot] = cool;
+        }
+      }
     }
   });
 
@@ -186,4 +211,54 @@ it('times a stop one physics tick after sampling, including across ring wrap and
   tape.record(craft, 3030);
   expect(sampleTick(tape.snapshot(true)!)).toBe(95 * 30);
   expect(tape.snapshot(true)?.tailTicks).toBeUndefined();
+});
+
+it('keeps the failing tick of an interrupted hold even if the crew rematches before the next sample', () => {
+  const { craft } = start();
+  const flight = flightOf(craft);
+  flight.world = 'roche_slingshot';
+  const c = flight.chorus!;
+  c.range = 52;
+  c.relativeSpeed = 0.1;
+  for (let i = 1; i <= 90; i++) {
+    // A sideways slip with zero radial closure breaks the hold for one tick.
+    c.matchedSeconds = (i < 37 ? 480 + i : i - 37) / 120;
+    c.relativeSpeed = i === 37 ? 3.01 : 0.1;
+    c.tape.record(craft, i);
+  }
+  const tape = c.tape.snapshot()!;
+  expect(tape.samples.map(row => row.slice(10))).toEqual([
+    [10, 510, 0, 0], [10, 23, 516, 2], [10, 53, 0, 0],
+  ]);
+  const rescue = stamps('rescue').slice(0, 4);
+  const attempt = { direction: 'rescue', index: 4, tape };
+  const loaded = readRescueLog(JSON.parse(JSON.stringify({ rescue, attempt })), true);
+  expect(loaded).toEqual({ rescue, reverse: [], attempt });
+  expect(loaded.attempt?.tape.samples[1]).not.toBe(tape.samples[1]);
+  const invalid = [
+    { direction: 'reverse' }, { index: 0 }, { index: 5 }, { index: { toString: 1 } },
+    { tape: { ...tape, samples: tape.samples.slice(0, 1) } },
+    ...[[10, 601, 0, 0], [10, 0, 600, 2], [10, 0, 3, 10], [10, 0, 3]].map(end =>
+      ({ tape: { ...tape, samples: tape.samples.map(row => [...row.slice(0, 10), ...end]) } })),
+  ];
+  for (const bad of invalid) {
+    expect(readRescueLog({ rescue, attempt: { ...attempt, ...bad } }, true)).toEqual({ rescue, reverse: [] });
+  }
+  expect(readRescueLog({ rescue, attempt }, false)).toEqual({ rescue: [], reverse: [] });
+  const school = { direction: 'practice', index: 2, tape };
+  expect(readRescueLog({ attempt: school }, false)).toEqual({ rescue: [], reverse: [], attempt: school });
+});
+
+it('anchors a stop before the first quarter-second to the actual observations', () => {
+  const { craft } = start();
+  const tape = new FlightTape();
+  tape.record(craft, 16);
+  expect(tape.snapshot(true)?.samples).toHaveLength(1);
+  craft.pos.y++;
+  tape.record(craft, 17);
+  const short = tape.snapshot(true)!;
+  expect(short.samples[1][0] - short.samples[0][0]).toBe(1);
+  expect(sampleTick(short)).toBe(1);
+  tape.record(craft, 30);
+  expect(tape.snapshot(true)?.samples).toHaveLength(1);
 });
