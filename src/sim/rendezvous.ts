@@ -1,3 +1,4 @@
+import { avoidContact } from './orbitalContact';
 import { ORBIT_CLEARANCE, plotApproach, VELVET_JET_GAIN, velvetClimb } from './highOrbit';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
@@ -31,7 +32,7 @@ const crewFit = (p: AircraftState): boolean => !p.decohered && p.harmony > 0 &&
 
 export function pairedApproach(p: AircraftState, wing: AircraftState): boolean {
   const gap = vLen(vSub(p.pos, wing.pos));
-  return crewFit(p) && crewFit(wing) && Math.min(p.pos.y, wing.pos.y) >= SPACE_ALTITUDE &&
+  return !p.flight?.chorus?.orbitStruck && crewFit(p) && crewFit(wing) && Math.min(p.pos.y, wing.pos.y) >= SPACE_ALTITUDE &&
     gap >= 12 && gap <= 140 && vLen(vSub(p.vel, wing.vel)) < 24;
 }
 
@@ -59,7 +60,7 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
     const correction = vScale(error, Math.min(0.62, 18 / Math.max(1, vLen(error))));
     desired = vAdd(p.vel, correction);
   } else {
-    desired = vec3(wing.vel.x, velvetClimb(wing.pos.y), wing.vel.z);
+    desired = avoidContact(c, p, wing, vec3(wing.vel.x, velvetClimb(wing.pos.y), wing.vel.z));
   }
   const aim = vNorm(desired);
   const pitch = vDot(aim, axes.up) - wing.omega.x * 0.25;
@@ -187,6 +188,16 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
     c.orbitReport = undefined;
     return;
   }
+  // An elastic rebound can leave both pilots drifting at nearly
+  // matching speed. Require an actual corrective input before a lock.
+  if (c.orbitStruck && Math.min(p.pos.y, wing.pos.y) >= SPACE_ALTITUDE) {
+    if (!c.joined && orion) predict(sim, c, p, wing);
+    if (f.transit === 1) f.transit = 0.99;
+    const burn = action(c);
+    c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
+      : 'CONTACT · ' + (c.joined || burn.includes('TRIM') ? 'SPACE + Q' : burn);
+    return;
+  }
   if (c.joined) {
     if (sim.passage.inbound) {
       entryGuide(c, p, sim.tickCount);
@@ -223,6 +234,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   if (c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
     c.matchedSeconds = 0;
     c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
+      : c.breakaway ? 'VEER · ' + action(c)
       : c.range < 16 ? 'BREAK · ' + (c.range < 0.1 ? 'SPACE + Q' : action(c))
       : action(c) + ' · ' + c.relativeSpeed.toFixed(1) + ' M/S';
     return;

@@ -1,0 +1,62 @@
+import type { ChorusFlight } from './chorus';
+import { vAddScaled, vDot, vec3, vLenSq, vNorm, vScale, vSub, type Vec3 } from './math';
+import { SPACE_ALTITUDE } from './passage';
+import type { AircraftState } from './types';
+
+/** The rim envelope of a freely rotating saucer is a sphere of radius
+ * half its span. Sweep in the shared inertial frame, before either ship
+ * takes its next step. Only resolve incoming normal motion. */
+function sweep(player: AircraftState, wing: AircraftState, horizon: number) {
+  if (Math.min(player.pos.y, wing.pos.y) < SPACE_ALTITUDE) return;
+  const offset = vSub(wing.pos, player.pos);
+  const relative = vSub(wing.vel, player.vel);
+  const inward = -vDot(offset, relative);
+  if (inward <= 0) return;
+  const radius = (player.wingspan + wing.wingspan) / 2;
+  const gap = vLenSq(offset) - radius * radius;
+  const determinant = inward * inward - vLenSq(relative) * gap;
+  if (determinant <= 0) return;
+  // Stable first root, including a shallow overlap left by acceleration.
+  const time = Math.max(0, gap / (inward + Math.sqrt(determinant)));
+  if (time > horizon) return;
+  return { time, offset, relative };
+}
+
+/** A central, frictionless impulse. Equal and opposite momentum leaves
+ * tangent motion alone and dissipates (1-e²) of normal collision energy. */
+export function orbitalContact(player: AircraftState, wing: AircraftState, dt: number) {
+  const hit = sweep(player, wing, dt);
+  if (!hit) return;
+  const normal = vNorm(vAddScaled(hit.offset, hit.relative, hit.time));
+  const speed = -vDot(normal, hit.relative);
+  const impulse = 1.42 * speed / (1 / player.mass + 1 / wing.mass);
+  return {
+    time: hit.time,
+    player: vScale(normal, -impulse / player.mass),
+    wing: vScale(normal, impulse / wing.mass),
+  };
+}
+
+export interface Breakaway {
+  side: Vec3;
+  coast: number;
+  ticks: number;
+}
+
+/** Velvet predicts a rim strike up to 2.5 s ahead. She chooses the
+ * shorter lateral exit and asks her own jets to slide across, then
+ * return to the old course. No guarantees if the pilot chases her. */
+export function avoidContact(c: ChorusFlight, player: AircraftState, wing: AircraftState, desired: Vec3): Vec3 {
+  if (!c.breakaway) {
+    const hit = sweep(player, wing, 2.5);
+    if (!hit || hit.time < 0.05) return desired;
+    let side = vNorm(vec3(hit.relative.z, 0, -hit.relative.x));
+    if (vLenSq(side) < 0.5) side = vec3(1, 0, 0);
+    if (vDot(side, hit.offset) < 0) side = vScale(side, -1);
+    c.breakaway = { side, coast: vDot(wing.vel, side), ticks: 0 };
+  }
+  const move = c.breakaway;
+  const lateral = move.coast + (move.ticks < 216 ? 8 : 0);
+  if (++move.ticks >= 600) c.breakaway = undefined;
+  return vAddScaled(desired, move.side, lateral - vDot(wing.vel, move.side));
+}

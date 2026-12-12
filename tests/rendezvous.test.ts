@@ -1,4 +1,5 @@
 import { lyraApproach } from '../src/sim/highOrbit';
+import { orbitalContact } from '../src/sim/orbitalContact';
 import { FlightKeys } from '../src/sim/flightKeys';
 import { expect, it } from 'vitest';
 import { region, transfer } from '../src/campaign/expedition';
@@ -6,7 +7,7 @@ import { CHORUS, chorusInputs, chorusStep, ChorusFlight, wingSpawn } from '../sr
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { type CraftSpawnConfig, FluidSimEngine } from '../src/sim/engine';
 import { flightOf } from '../src/sim/flightMastery';
-import { vLen, vSub, vec3, bodyAxes, qFromAxisAngle } from '../src/sim/math';
+import { vAdd, vAddScaled, vDot, vLen, vScale, vSub, vec3, bodyAxes, qFromAxisAngle } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 function launch(tier: CraftTierId = 'sol_drifter', speed = 80, lyra = false) {
@@ -81,13 +82,36 @@ it.each([['sol_drifter', 80], ['stardust', 94]] as const)(
   }, 30000);
 
 it('does not bank an unbraked flyby, then recovers from behind without restarting', () => {
-  const { c, step } = launch();
+  const { c, step, sim } = launch();
+  // The old straight tracks still intersect to sub-metre precision.
+  // Fly those tracks independently with no crew or collision solver.
+  const free = launch().sim;
+  free.getPlayer()!.flight!.chorus = undefined;
+  const coast = { ...createEmptyRawKeys(), throttleMode: 'persistent' as const, jets: vec3() };
   let nearest = Infinity;
+  let actual = Infinity;
+  let projected = Infinity;
+  let counterthrust = 0;
+  let maxHold = 0;
+  let work = 0;
   for (let i = 0; i < 23 * 120; i++) {
+    free.step({ player: coast, [CHORUS]: coast });
+    nearest = Math.min(nearest, vLen(vSub(free.aircraft[1].pos, free.aircraft[0].pos)));
     step({ signature: true });
-    nearest = Math.min(nearest, c.range);
+    if (!c.breakaway) projected = Math.min(projected, c.missM);
+    actual = Math.min(actual, c.range);
+    maxHold = Math.max(maxHold, c.matchedSeconds);
+    work += Math.abs(sim.aircraft[1].aero.energyBudget!.constraints);
+    counterthrust += Math.abs(sim.aircraft[1].aero.energyBudget!.thrust);
   }
   expect(nearest).toBeLessThan(1);
+  expect(projected).toBeLessThan(1);
+  expect(actual).toBeGreaterThan(12);
+  expect(actual).toBeLessThan(16);
+  expect(maxHold).toBe(0);
+  expect(counterthrust).toBeGreaterThan(40);
+  expect(work).toBe(0);
+  expect(Math.abs(sim.aircraft[1].vel.x)).toBeLessThan(0.05);
   expect(c.joined).toBe(false);
   expect(c.ahead).toBeLessThan(-50);
   expect(c.burnAhead).toBeLessThan(0);
@@ -95,6 +119,84 @@ it('does not bank an unbraked flyby, then recovers from behind without restartin
   for (let i = 0; i < 600; i++) step({ signature: true });
   expect(c.joined).toBe(true);
 }, 15000);
+
+// Aim at the other rim halfway through the very next fixed step.
+function incoming(x: number, y: number, closure: number) {
+  const flight = launch();
+  const [p, w] = flight.sim.aircraft;
+  const radius = (p.wingspan + w.wingspan) / 2;
+  const offset = vec3(x, y, -Math.sqrt(radius ** 2 - x ** 2 - y ** 2));
+  w.pos = vAdd(p.pos, offset);
+  w.pos.z -= closure / 240;
+  w.prevPos = { ...w.pos };
+  w.vel.z = p.vel.z + closure;
+  return { ...flight, p, w, radius, normal: vScale(offset, 1 / radius) };
+}
+
+it.each([[4, 3, 48], [-4, -3, 48], [0, 0, 72]])(
+  'exchanges rim momentum at (%i, %i), %i m/s and recovers through the jets', (x, y, closure) => {
+    const { p, w, c, sim, step, normal, radius } = incoming(x, y, closure);
+    const free = incoming(x, y, closure);
+    const keys = { player: { ...createEmptyRawKeys(), throttleMode: 'persistent' as const, signature: true } };
+    chorusInputs(free.sim, keys);
+    free.p.flight!.chorus = undefined;
+    free.sim.step(keys);
+    step({ signature: true });
+    const dp = vSub(p.vel, free.p.vel), dw = vSub(w.vel, free.w.vel);
+    const approach = -normal.z * closure;
+    const lost = 0.5 * (1 - 0.42 ** 2) * approach ** 2 / (1 / p.mass + 1 / w.mass);
+    const work = (a: typeof p) => a.mass * a.aero.energyBudget!.constraints;
+    expect(work(p) + work(w)).toBeCloseTo(-lost, 5);
+    expect(vLen(vAddScaled(vScale(dp, p.mass), dw, w.mass))).toBeLessThan(1e-7);
+    expect(vLen(vAddScaled(vSub(dw, dp), normal, -1.42 * approach))).toBeLessThan(1e-8);
+    expect(c.range).toBeGreaterThan(radius);
+    for (const [body, unimpeded, dv] of [[p, free.p, dp], [w, free.w, dw]] as const) {
+      expect(vLen(vSub(body.pos, vAddScaled(unimpeded.pos, dv, 1 / 240)))).toBeLessThan(1e-8);
+      const e = body.aero.energyBudget!;
+      expect(e.kineticDelta).toBeCloseTo(e.gravity + e.thrust + e.constraints, 7);
+      if (y) {
+        const hull = body.flight!.hullG;
+        expect(Math.abs(hull)).toBeGreaterThan(100);
+        expect(Math.sign(body.flight!.seatShockG!)).toBe(Math.sign(hull));
+        expect(Math.abs(body.flight!.pilotG)).toBeLessThan(10);
+      }
+    }
+    expect(c.pairReady).toBe(false);
+    expect(c.orbitCue).toContain('CONTACT');
+    let command = jetCommand('');
+    for (let i = 1; i < 15 * 120 && !c.joined; ++i) {
+      if (i >= 60 && !(i % 30)) command = jetCommand(c.orbitCue);
+      step(command);
+    }
+    expect(sim.tickCount).toBeGreaterThan(600);
+    expect(c.joined).toBe(true);
+    expect(c.matchedSeconds).toBe(5);
+  }, 15000);
+
+it('does not accept a slow rebound as a voluntary match', () => {
+  const { step, c } = incoming(0, 0, 5);
+  for (let i = 0; i < 1200; ++i) step({ signature: true });
+  expect(c.relativeSpeed).toBeLessThan(3);
+  expect(c.range).toBeGreaterThan(20);
+  expect(c.range).toBeLessThan(75);
+  expect(c.matchedSeconds).toBe(0);
+  expect(c.pairReady).toBe(false);
+  expect(c.joined).toBe(false);
+  expect(c.orbitCue).toContain('CONTACT');
+});
+
+it('sweeps a fast crossing but ignores a clear pass, receding vessels and atmospheric flight', () => {
+  const { p, w, radius } = incoming(0, 0, 5400);
+  expect(orbitalContact(p, w, 1 / 120)?.time).toBeCloseTo(1 / 240, 10);
+  w.pos.x = radius + 0.01;
+  expect(orbitalContact(p, w, 1 / 120)).toBeUndefined();
+  w.pos.x = 0;
+  w.vel.z = -100;
+  expect(orbitalContact(p, w, 1 / 120)).toBeUndefined();
+  w.vel.z = 5300;
+  w.pos.y = p.pos.y = 900;
+  expect(orbitalContact(p, w, 1 / 120)).toBeUndefined();
+});
 
 it('can yaw through ninety degrees at idle without redirecting the velocity vector', () => {
   const { sim, c, step } = launch();
