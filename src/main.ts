@@ -1,3 +1,4 @@
+import { soarApproach } from './sim/soaring';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -1164,6 +1165,10 @@ class LaminarApp {
   }
 
   private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight): void {
+    if (chorus?.start === 'calibration' && !chorus.joined) {
+      enc = { ...enc, ...soarApproach(enc.shearLayers[0]) };
+      chorus.energyCue = '0 · CUT POWER';
+    }
     this.lastManeuverSampleTime = 0;
     this.currentEncounter = enc;
     this.outcomeHandled = false;

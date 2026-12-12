@@ -318,6 +318,22 @@ export class FlowField {
       const maxR = layer.radius * 1.45;
       if (r2 > maxR * maxR) continue;
 
+      // A finite train of standing billows in a mountain shear layer.
+      // Streamfunction psi = U/k (sin(kz) - 1) exp(-(x²/L² + y²/H²)/2).
+      // (d psi/dz, -d psi/dy) gives upflow, sink and return flow with
+      // zero divergence and zero velocity at both ends of the train.
+      const wave = layer.billows;
+      if (wave) {
+        const distance = pos.z - wave.crestZ;
+        if (distance <= 0.25 * wave.wavelength && distance >= -2.75 * wave.wavelength) {
+          const k = 2 * Math.PI / wave.wavelength;
+          const h = (pos.y - layer.altitude) / wave.depth;
+          const u = wave.peak * Math.exp(-0.5 * (h * h + (dx / wave.span) ** 2));
+          vy += u * Math.cos(k * distance);
+          vz += u * (Math.sin(k * distance) - 1) * h / (k * wave.depth);
+        }
+      }
+
       const radialFade = clamp(1 - Math.sqrt(r2) / maxR, 0, 1);
       const smoothFade = radialFade * radialFade * (3 - 2 * radialFade);
       const s = Math.tanh((pos.y - layer.altitude) / Math.max(1, layer.thickness));

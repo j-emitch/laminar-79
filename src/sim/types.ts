@@ -169,6 +169,7 @@ export interface ShearLayerDef {
   centerX: number;
   centerZ: number;
   phaseOffset: number;
+  billows?: { crestZ: number; wavelength: number; depth: number; peak: number; span: number };
 }
 
 export interface ThermalColumnDef {

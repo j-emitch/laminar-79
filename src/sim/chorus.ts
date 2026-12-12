@@ -1,3 +1,4 @@
+import { SoaringLine } from './soaring';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { createEmptyRawKeys } from './controlLaw';
 import { bodyAxes, vDot, vLen, vSub } from './math';
@@ -17,6 +18,7 @@ export class ChorusFlight {
   above = 0;
   ahead = 0;
   // Environmental energy
+  readonly glide = new SoaringLine();
   soaring = false;
   netWork = 0;
   energyCue = '';
@@ -89,6 +91,8 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   const wing = sim.aircraft.find(a => a.id === CHORUS);
   measureFormation(c, p, wing);
   // Energy observation
+  c.glide.observe(sim, p, c, signals);
+  if (c.energyCue && p.flight) p.flight.cue = c.energyCue;
   // Ocean observation
   // Orbital observation
   // Pilot observation
