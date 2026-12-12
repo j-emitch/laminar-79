@@ -1,3 +1,4 @@
+import { computeCalibratedAirspeedMs } from './avionics';
 import { dustColumnAt } from './worldSurvey';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
@@ -293,6 +294,16 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   return k;
 }
 
+// The formation controller flies true airspeed in m/s. Call the position
+// on the player's IAS dial in knots, including local density and compression.
+function indicatedTarget(p: AircraftState, speed: number): string {
+  if ((p.aero.pitotIcingFactor ?? 0) > 0.25) return 'DEICE PITOT';
+  const pressure = 0.5 * p.flowSample.density * speed * speed;
+  const mach = speed / (p.aero.speedOfSound ?? 340);
+  const knots = Math.round(computeCalibratedAirspeedMs(pressure, mach) * 1.94384);
+  return `IAS ${knots} KT`;
+}
+
 /** Integrate a consecutive, controlled interval of positive energy exchange.
  * A close pass, a thermal or the unsigned arcade wake meter cannot award it. */
 export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftState | undefined, tick: number): void {
@@ -421,11 +432,11 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
     m.highApproach ? 'DUST · DESCEND TO 210M' :
-    m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : 'CHORUS · SLOW TO 75') :
+    m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : `SLOW · ${indicatedTarget(p, 75)}`) :
     c.joined && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
-      p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : 'HOT · HOLD 65 M/S') :
+      p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
     m.replying ? 'CHORUS · COPY' :
     m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
       m.matched ? 'CHORUS · HOLD FORM' :

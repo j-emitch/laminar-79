@@ -406,16 +406,20 @@ it('gives a flyable cooling action, then reports the tighter echelon after trust
   const [p, w] = sim.aircraft;
   const c = p.flight!.chorus = new ChorusFlight('practice', 'grand_harmonic');
   c.wingmate.strain = 0.7;
-  let cooled = false, maxRange = 0;
+  let coolingTarget = 0, maxRange = 0;
   for (let i = 0; i < 1050; i++) {
     const inputs = { player: { ...trim, throttleCut: i === 2 } };
     chorusInputs(sim, inputs);
     chorusStep(sim, sim.step(inputs));
     if (i === 1) expect(c.pilotCue).toContain('0 FOR IDLE');
-    if (c.pilotCue.includes('65 M/S')) cooled = true;
+    const target = /^HOT · IAS (\d+) KT$/.exec(c.pilotCue);
+    if (target) coolingTarget = Number(target[1]);
     maxRange = Math.max(maxRange, c.range);
   }
-  expect(cooled).toBe(true);
+  // At 65 m/s true airspeed this hot approach reads 117 kt on the dial.
+  expect(coolingTarget).toBe(117);
+  expect(Math.abs(p.aero.indicatedAirspeedMs! * 1.94384 - coolingTarget)).toBeLessThan(2);
+  expect(Math.abs(p.aero.airspeed - 65)).toBeLessThan(1);
   expect(c.wingmate.strain).toBeLessThan(0.1);
   expect(maxRange).toBeLessThan(50);
   expect(w.aero.airspeed).toBeGreaterThan(60);
@@ -424,3 +428,21 @@ it('gives a flyable cooling action, then reports the tighter echelon after trust
   expect(pass.wingmate.offset).toBe(16.5);
   expect(pass.pilotCue).toContain('16.5M OFFSET');
 }, 20000);
+
+it('recomputes a hot-drive target in knots for a denser atmosphere', () => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('free_flight');
+  const player = spawn('free_flight');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'free_flight')] });
+  const p = sim.getPlayer()!;
+  const c = p.flight!.chorus = new ChorusFlight('practice', 'free_flight');
+  c.wingmate.strain = 0.7;
+  for (let i = 0; i < 1050; i++) {
+    const inputs = { player: { ...trim, throttleCut: i === 2 } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    if (i === 240) expect(c.pilotCue).toBe('HOT · IAS 125 KT');
+  }
+  expect(Math.abs(p.aero.indicatedAirspeedMs! * 1.94384 - 125)).toBeLessThan(1);
+  expect(Math.abs(p.aero.airspeed - 65)).toBeLessThan(1);
+});
