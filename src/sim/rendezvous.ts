@@ -79,7 +79,7 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
     const distance = Math.round(near ? c.lyraClearance : c.missM);
     const when = (near ? c.lyraIn : c.interceptSec).toFixed(1);
     const pass = near ? 'LYRA' : 'PASS';
-    c.orbitReport = distance < 0 ? `LYRA IMPACT IN ${when}S · BREAK AWAY`
+    c.orbitReport = c.lyraClearance < 0 ? `LYRA IMPACT IN ${when}S · BREAK AWAY`
       : `${pass} ${distance}M IN ${when}S · BEND ${bend}M/S`;
   }
   const radial = clamp((c.range - 45) / 4, -7, 16);
@@ -102,6 +102,13 @@ function action(c: ChorusFlight): string {
   if (y > x && y > z) return c.burnUp > 0 ? 'SPACE · LIFT' : 'SPACE · SINK';
   if (x > z) return c.burnRight > 0 ? 'SPACE + E' : 'SPACE + Q';
   return c.burnAhead > 0 ? 'SPACE + SHIFT' : 'SPACE + X';
+}
+
+function avoidLyra(c: ChorusFlight, p: AircraftState): string {
+  const { x, y, z } = project(c.lyraEscape, p);
+  if (Math.abs(z) > Math.max(Math.abs(x), Math.abs(y))) return z > 0 ? 'LYRA · SPACE + SHIFT' : 'LYRA · SPACE + X';
+  if (Math.abs(y) > Math.abs(x)) return y > 0 ? 'LYRA · SPACE · LIFT' : 'LYRA · SPACE · SINK';
+  return x > 0 ? 'LYRA · SPACE + E' : 'LYRA · SPACE + Q';
 }
 
 /** Advise on attitude through the transition back to lifting flight.
@@ -184,8 +191,8 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
       c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
     c.matchedSeconds = 0;
     c.orbitCue = p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
-      : c.lyraClearance < 8 ? 'LYRA · BREAK AWAY'
-      : c.range < 16 ? 'SEPARATE · JETS'
+      : c.lyraClearance < 8 ? avoidLyra(c, p)
+      : c.range < 16 ? 'BREAK · ' + (c.range < 0.1 ? 'SPACE + Q' : action(c))
       : action(c) + ' · ' + c.relativeSpeed.toFixed(1) + ' M/S';
     return;
   }

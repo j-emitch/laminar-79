@@ -1,6 +1,6 @@
 import { GravityField, type OrbitingBodyDef } from './gravity';
 import type { CraftSpawnConfig } from './engine';
-import { vAddScaled, vec3, vLen, vSub, type Vec3 } from './math';
+import { vAddScaled, vDot, vec3, vLen, vNorm, vSub, type Vec3 } from './math';
 import type { AircraftState } from './types';
 
 /** An optional outer shepherd for the rescue corridor. From the centreline
@@ -16,8 +16,8 @@ export const LYRA: OrbitingBodyDef = {
   periapsisShellRadius: 90,
 };
 
-/** Start both pilots inside the reach of Lyra on different incoming
- * asymptotes. Neither receives a special controller or a scripted impulse. */
+/** Aim both pilots through Lyra's field on different incoming tracks.
+ * Neither receives a special controller or a scripted impulse. */
 export function lyraApproach(player: CraftSpawnConfig, wing: CraftSpawnConfig): void {
   player.pos.x = 85;
   wing.pos = vec3(130, 1610, 135);
@@ -29,6 +29,7 @@ export interface Prediction {
   interceptSec: number;
   lyraClearance: number;
   lyraIn: number;
+  lyraEscape: Vec3;
   gravityDrift: Vec3;
 }
 
@@ -67,10 +68,17 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
       out.interceptSec = i * dt;
     }
     if (lyra) {
-      const gap = vLen(vSub(pp, vAddScaled(lyra.pos, lyra.vel, dt / 2))) - lyra.radius;
+      const offset = vSub(pp, vAddScaled(lyra.pos, lyra.vel, dt / 2));
+      const gap = vLen(offset) - lyra.radius;
       if (gap < out.lyraClearance) {
         out.lyraClearance = gap;
         out.lyraIn = i * dt;
+        if (gap < 8) {
+          // Remove the along-track component even when the projected
+          // collision truncates the path before closest approach.
+          const track = vNorm(vSub(pv, lyra.vel));
+          out.lyraEscape = vAddScaled(offset, track, -vDot(offset, track));
+        }
       }
       // A collision invalidates the rest of the coast forecast.
       if (gap < 0) break;

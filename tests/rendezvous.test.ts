@@ -395,3 +395,21 @@ it.each([false, true])('flies the Lyra offset by instrument at 4 Hz, delayed int
     expect(changes).toBeLessThan(22);
   }
 }, 30000);
+
+it('flies out of a predicted Lyra impact and catches the moving contact on the same pass', () => {
+  const { sim, c, step } = launch('sol_drifter', 80, true);
+  const moon = sim.gravity.bodies.find(a => a.id === 'lyra_79')!;
+  const p = sim.getPlayer()!;
+  for (let i = 0; i < 144; ++i) step({ signature: true, yawRight: true });
+  expect(c.orbitReport).toContain('LYRA IMPACT');
+  expect(c.orbitCue).toBe('LYRA · SPACE + Q');
+  let min = Infinity;
+  let keys = jetCommand(c.orbitCue);
+  for (let i = 0; i < 25 * 120 && !c.joined; ++i) {
+    if (!(i % 30)) keys = jetCommand(c.orbitCue);
+    step(keys);
+    min = Math.min(min, vLen(vSub(p.pos, moon.pos)) - moon.radius);
+  }
+  expect(min).toBeGreaterThan(20);
+  expect(c.joined).toBe(true);
+}, 30000);

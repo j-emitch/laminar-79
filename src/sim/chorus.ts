@@ -33,6 +33,7 @@ export class ChorusFlight {
   interceptSec = 0;
   lyraClearance = Infinity;
   lyraIn = 0;
+  lyraEscape = { x: 0, y: 0, z: 0 };
   gravityDrift = { x: 0, y: 0, z: 0 };
   missM = Infinity;
   burnAhead = 0;
