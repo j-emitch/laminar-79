@@ -22,6 +22,7 @@ export class RollGuide {
   private correction = '';
   private turnPull = '';
   private flare = '';
+  flareSink = 0;
   private finish = '';
   private lastTrack = 0;
   private lastTime = -1;
@@ -31,6 +32,7 @@ export class RollGuide {
 
   reset() {
     this.started = -1;
+    this.flareSink = 0;
     this.reaction = undefined;
     this.trackPulse = '';
     this.lastTime = -1;
@@ -140,10 +142,18 @@ export class RollGuide {
     // because the pilot is also rolling back against the jet.
     const sink = -p.vel.y;
     if (!this.flare && height > flareHeight(fast, sink)) return 'RELEASE ' + work;
-    if (sink > (fast ? 7 : 9)) {
-      if (!this.flare) this.flare = fast
-        ? 'TAP PULL ' + Math.min(0.13, Math.max(0.09, 0.121 + 0.006 * (sink - 15))).toFixed(2) + 's'
-        : oppose + (sink > 19 ? ' + PULL 0.39s' : ' + PULL 0.36s');
+    // A slow pull can leave significant roll correction outstanding
+    // while the descent is still being checked. Lead the turn back to
+    // level as the ground track comes within half a second of north.
+    const nearCourse = fast && this.flare && p.controls.pitch > 0.2 && bank < -25 &&
+      track * side < 6 && sink < 12;
+    if (!nearCourse && !this.finish && sink > (fast ? 7 : 9)) {
+      if (!this.flare) {
+        this.flareSink = sink;
+        this.flare = fast
+          ? 'TAP PULL ' + Math.min(0.13, Math.max(0.09, 0.121 + 0.006 * (sink - 15))).toFixed(2) + 's'
+          : oppose + (sink > 19 ? ' + PULL 0.39s' : ' + PULL 0.36s');
+      }
       return this.flare;
     }
     if (!fast && p.vel.y < -0.45 && bank < -25) return 'RELEASE ' + work;

@@ -5,11 +5,11 @@ import { FlightKeys } from '../src/sim/flightKeys';
 import { FluidSimEngine } from '../src/sim/engine';
 import { crosswindApproach, type GlacierJet } from '../src/sim/soaring';
 
-/** Follow the two visible lines with actual keyboard events. The pilot
- * chooses a direction and a digit. Only the sustained bank uses a timer.
- * The interval the operator holds a key never selects its stop. */
+/** Follow the displayed lines with actual keyboard events. A digit selects
+ * a cam. In manual mode use O when offered and time all releases by hand. */
 function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: number, stretch: number,
-    error: number, inverted = false, frame = 2, skipFlare = false) {
+    error: number, inverted = false, frame = 2, skipFlare = false,
+    manual?: { entry: number; flare: number; level: number }) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier, jet);
@@ -58,12 +58,21 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     if (!stop || first === 'TRK' && seen.has('TRK')) continue;
     seen.add(cue);
     if (first === 'TRK') seen.add('TRK');
-    tape.push([i,cue,target].join(':'));
+    const fine = manual && c.glide.fine;
+    tape.push([i,cue,target,fine].join(':'));
+    let ticks = stretch;
+    if (manual) {
+      ticks = Math.round(120 * (fine ? Number(fine.match(/(0\.\d+)s/)?.[1]) : seconds));
+      if (first === 'PULL') ticks += manual.entry;
+      if (cue.startsWith('TAP PULL')) ticks += manual.flare;
+      if (first === 'TAP' && second !== 'PULL' && seconds >= 0.14) ticks += manual.level;
+    }
     const press = (key: string) => {
       event(key, true, i + reaction);
-      event(key, false, i + reaction + stretch);
+      event(key, false, i + reaction + ticks);
     };
-    press('Digit' + stop);
+    if (!manual) press('Digit' + stop);
+    else if (fine) press('KeyO');
     if (cue.includes('PULL')) press(inverted ? 'KeyW' : 'KeyS');
     if (first === 'TAP' && second !== 'PULL' || first === 'TRK') press(steer(second));
     if (first === 'LEFT' || first === 'RIGHT') press(steer(first));
@@ -92,4 +101,32 @@ it('a missed flare stays a miss with the work split still visible', () => {
   expect(c.soaring).toBe(false);
   expect(c.glide.receipt).toContain('D-');
   expect(c.glide.receipt).toContain('H+' + Math.round(c.glide.horizontalWind));
+});
+
+// Use the primary call for the sustained manual pull and time every other
+// press from the second line. Change each hand-flown pressure in isolation.
+it.each([
+  ['east', 30, -8, 0, 0, 0], ['east', 30, 8, 0, 0, 0],
+  ['east', 30, 0, -6, 0, 0], ['east', 30, 0, 6, 0, 0],
+  ['east', 30, 0, 0, -10, 0], ['east', 30, 0, 0, 10, 0],
+  ['east', 30, 0, 0, 0, -6], ['east', 30, 0, 0, 0, 6],
+  ['west', 36, 0, 0, 0, 0], ['light', 24, 0, 0, 0, 0],
+] as const)('manual Stardust %s, lag %i, opening %i, flare %i, level %i, bank error %i',
+  (jet, lag, entry, flare, level, error) => {
+    const { c, peak, tape, impulse } = school('stardust', jet, lag, 0, error, jet === 'west', 2, false,
+      { entry, flare, level });
+    expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+    expect(tape[0]).toContain('O + PULL 0.23s');
+    expect(tape.some(line => line.includes(jet === 'west' ? 'O + LEFT' : 'O + RIGHT'))).toBe(true);
+    expect(peak).toBeLessThan(8.2);
+    expect(impulse).toBe(0);
+    expect(c.glide.fine).toBe('');
+    expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(45);
+  }
+);
+
+it('holding light pitch through the opening does not earn a crossing', () => {
+  const { c } = school('stardust', 'east', 30, 0, 0, false, 2, false,
+    { entry: 150, flare: 0, level: 0 });
+  expect(c.soaring).toBe(false);
 });

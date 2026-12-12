@@ -1,6 +1,6 @@
 import type { ChorusFlight } from './chorus';
 import type { FluidSimEngine } from './engine';
-import { crosswindTarget, workSplit } from './crosswindPanel';
+import { crosswindTarget, fineStroke, workSplit } from './crosswindPanel';
 import { RollGuide, lateralJump } from './rollGuide';
 import { SunColumn } from './sunColumn';
 import { LiftChain } from './liftChain';
@@ -120,6 +120,7 @@ export class SoaringLine {
   jet: GlacierJet = 'east';
   target = '';
   receipt = '';
+  fine = '';
   private altitude = 0;
   private heading = 0;
   private track = 0;
@@ -150,6 +151,7 @@ export class SoaringLine {
   }
 
   observe(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, signals: SimSignals) {
+    this.fine = '';
     const layer = sim.flowField.shearLayers[0];
     const b = p.aero.energyBudget;
     const column = this.exercise === 'column' && c.mode === 'practice';
@@ -299,6 +301,7 @@ export class SoaringLine {
     }
     if (this.crosswind) {
       this.peak = Math.max(this.peak, c.netWork);
+      if (fast) this.fine = fineStroke(c.energyCue, this.rollGuide.flareSink);
       this.receipt = workSplit(this.horizontalWind, this.wind, this.drag);
       this.target = crosswindTarget(p.tier, c.energyCue, lateralJump(layer, this.track), bank,
         heightError, p.vel.y, track, layer.altitude + 4 - this.altitude, this.exiting,

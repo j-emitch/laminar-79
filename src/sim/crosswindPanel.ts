@@ -49,3 +49,19 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
   }
   return stop + aim;
 }
+
+/** Longer hand-flown alternatives for the fast wing's short pressures.
+ * The reduced throw slows the onset of normal load. Leave extra time to
+ * check a steep descent, while reserving full travel for the inverted pull. */
+export function fineStroke(cue: string, flareSink: number) {
+  if (cue.startsWith('PULL ')) return 'O + PULL 0.23s';
+  const tap = cue.match(/^TAP (PULL|RIGHT|LEFT) (0\.\d+)s/);
+  if (!tap) return '';
+  const seconds = Number(tap[2]);
+  // The full throw tops out at 0.13 s. With gentle pressure, budget
+  // another 50 ms for each m/s of excess sink above 16 m/s.
+  const steep = Math.max(0, flareSink - 16);
+  const duration = tap[1] === 'PULL'
+    ? Math.min(0.41, 0.27 + 1.75 * (seconds - 0.09) + 0.05 * steep) : seconds * 1.9;
+  return 'O + ' + tap[1] + ' ' + duration.toFixed(2) + 's';
+}
