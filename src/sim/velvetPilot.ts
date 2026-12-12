@@ -40,6 +40,7 @@ export class Wingmate {
   // An accepted signal authorizes a pass. The established lead changes
   // only after physical crossing, speed correction and a stable hold.
   passing = false;
+  leveling = false;
   passRise = 0;
   wasLeading = false;
   stable = 0;
@@ -184,7 +185,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.roll = new Rock();
   m.reply = new Rock();
   if (m.requested && !c.exchanged) c.leading = m.wasLeading;
-  m.passing = m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
+  m.leveling = m.passing = m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
   m.retry = m.shift = m.correction = undefined;
   m.resting = m.highApproach = false;
   m.moon = m.gust = m.passRise = 0;
@@ -602,10 +603,20 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     if (!m.passing && !c.exchanged) m.requested = false;
     m.acknowledged = false;
   }
+  let levelCue = '';
   let powerCue = '';
   if (m.passing) {
     // The signal asks to trade places. Earn the exchange by arresting
     // the opening rate with a powered correction after the actual pass.
+    // A long rudder input can roll a saucer onto its side. The scope
+    // will then read an abeam wing as a height error. Recover the bank
+    // first, leaving room for stick lag before calling for power.
+    const axis = bodyAxes(p.quat);
+    const bank = Math.atan2(-axis.right.y, axis.up.y);
+    const uncoordinated = Math.abs(p.controls.yaw) > 0.2 || Math.abs(c.above) >= 8;
+    if (Math.abs(bank) > 0.58 && uncoordinated) m.leveling = true;
+    if (Math.abs(bank) < 0.3) m.leveling = false;
+    if (m.leveling) levelCue = bank > 0 ? 'BANK · A TO LEVEL' : 'BANK · D TO LEVEL';
     const ahead = m.wasLeading ? -c.ahead : c.ahead;
     const lever = p.controls.throttleLever ?? p.controls.throttle;
     const direction = m.wasLeading ? -1 : 1;
@@ -637,14 +648,14 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
           // A second short tap can close a fast-opening gap sooner.
           // Avoid prompting when the jets are already catching up.
           const opening = burn.age >= 180 && c.ahead > 16 && c.closing < -4 &&
-            c.relativeSpeed > 8.5 && excursion < 0.19 && lever < 0.45;
+            vDot(axis.forward, vSub(w.vel, p.vel)) > 1 && c.relativeSpeed > 8.5 && excursion < 0.19 && lever < 0.45;
           powerCue = !sufficient ? 'SHIFT · MORE POWER' : opening ? 'SHIFT · TAP TO CLOSE' :
             advance > 0 ? 'RELEASE SHIFT · WAIT' :
             burn.applied < 48 ? 'THRUST · SPOOLING' : 'POWER SET · WAIT';
         }
       }
     }
-    m.stable = m.matched && safe && ahead > 16 && c.relativeSpeed < 8 ? m.stable + 1 : 0;
+    m.stable = m.matched && safe && !m.leveling && ahead > 16 && c.relativeSpeed < 8 ? m.stable + 1 : 0;
     if (m.stable >= 120) {
       m.traded = c.exchanged = true;
       c.leading = !m.wasLeading;
@@ -685,6 +696,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : `SLOW · ${indicatedTarget(p, 75)}`) :
     c.joined && !m.passing && !newLead && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
+    levelCue ? levelCue :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
     m.salute ? 'CHORUS · WATCH ME ROCK' :

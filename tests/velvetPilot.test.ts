@@ -965,3 +965,48 @@ it('calls a second tap only on a fast opening and rewards it with an earlier, ti
   expect(twice.range).toBeLessThan(once.range - 2);
   expect(twice.speed).toBeLessThan(once.speed);
 }, 20000);
+
+it.each([1, -1])('coaches the opposite wing after a prolonged yaw through the pass on side %i', side => {
+  const sim = new FluidSimEngine(20261);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear');
+  const wing = wingSpawn(player, 'velvet_shear');
+  wing.pos.x = player.pos.x + 18 * side;
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+  const p = sim.getPlayer()!;
+  const c = p.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  c.joined = true;
+  const yawAt = side > 0 ? 515 : 490;
+  let broken = false, advice = 0, recover = Infinity, tap = Infinity;
+  for (let i = 0; i < 1800 && !c.exchanged; i++) {
+    const t = i - 13;
+    const rock = t < 0 || t >= 92 ? 0 : t < 23 || t >= 69 ? -side : side;
+    const yaw = i >= yawAt && i < yawAt + 380;
+    const roll = i >= recover && i < recover + 122 ? -side : rock;
+    const inputs = { player: { ...trim, rollLeft: roll < 0, rollRight: roll > 0,
+      yawRight: yaw && side > 0, yawLeft: yaw && side < 0, throttleUp: i >= tap && i < tap + 18 } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    expect(c.range).toBeGreaterThan(16);
+    broken ||= !!c.wingmate.breakaway;
+    // Ignore the first call and fly the full yaw. The instruction must
+    // still be available after the urgent breakaway has cleared.
+    if (c.pilotCue.includes('TO LEVEL')) {
+      expect(c.pilotCue).toBe(side > 0 ? 'BANK · A TO LEVEL' : 'BANK · D TO LEVEL');
+      if (broken) {
+        advice++;
+        if (i % 19 === 4) recover = Math.min(recover, i + 40);
+      }
+    }
+    if (i < recover) expect(c.pilotCue).not.toContain('SHIFT');
+    if (c.pilotCue.includes('TAP SHIFT') && i % 19 === 4) {
+      expect(Math.abs(bodyAxes(p.quat).right.y)).toBeLessThan(0.3);
+      tap = Math.min(tap, i + 31);
+    }
+  }
+  expect(advice).toBeGreaterThan(120);
+  expect(recover).toBeLessThan(1100);
+  expect(tap).toBeGreaterThan(recover + 85);
+  expect(c.exchanged && c.leading).toBe(true);
+  expect(c.wingmate.stable).toBe(120);
+}, 20000);
