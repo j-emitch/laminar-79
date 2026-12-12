@@ -137,3 +137,35 @@ it('uses a common translation for a distant re-entry after a missed passage', ()
   expect(Math.abs(sim.aircraft[0].pos.z)).toBeLessThan(3300);
   expect(vLen(vSub(vSub(sim.aircraft[1].pos, sim.aircraft[0].pos), offset))).toBeLessThan(0.1);
 });
+
+it('lets a braked 31 m/s Pelagia arrival catch a moving contact, with all of Orion to retry', () => {
+  const { sim, c, step } = launch();
+  const world = 'twin_mirrors';
+  sim.initWorld({ ...region(world), encounterId: world, expedition: true, spawns: [{
+    id: 'player', name: 'Pilot', tier: 'sol_drifter', isPlayer: true,
+    upgrades: sim.getPlayer()!.upgrades, pos: vec3(-120, 1388, -2600), vel: vec3(-0.638, -6.0765, -30.8463),
+  }] });
+  const f = flightOf(sim.getPlayer()!);
+  f.destination = 'roche_slingshot';
+  f.chorus = c;
+  c.recorder = true;
+  f.transit = 1;
+  expect(transfer(sim)?.id).toBe('roche_slingshot');
+  expect(vLen(sim.aircraft[1].vel)).toBeCloseTo(42);
+  for (let i = 0; i < 3600 && !c.joined; i++) {
+    step({ signature: true, throttleUp: c.burnAhead > 1.4, throttleDown: c.burnAhead < -1.4,
+      yawLeft: c.burnRight < -1.4, yawRight: c.burnRight > 1.4, pitchUp: c.burnUp > 1.4, pitchDown: c.burnUp < -1.4 });
+  }
+  expect(c.joined).toBe(true);
+}, 15000);
+
+it('requires a fresh five seconds after the browser drops time', () => {
+  const { c, step } = launch();
+  for (let i = 0; i < 1750; i++) step({ signature: true, throttleDown: i >= 1140 && i < 1200 });
+  expect(c.matchedSeconds).toBeGreaterThan(4.7);
+  c.lastOrbitTick = -1;
+  for (let i = 0; i < 599; i++) step({ signature: true });
+  expect(c.joined).toBe(false);
+  step({ signature: true });
+  expect(c.joined).toBe(true);
+}, 15000);

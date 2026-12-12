@@ -1,7 +1,7 @@
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { manualJets, rendezvous, velvetOrbit } from './rendezvous';
 import { createEmptyRawKeys } from './controlLaw';
-import { bodyAxes, vDot, vLen, vSub } from './math';
+import { bodyAxes, clamp, vDot, vLen, vSub } from './math';
 import type { FlightWorld } from './flightMastery';
 import type { AircraftState, RawKeyState, SimSignals } from './types';
 
@@ -51,11 +51,16 @@ export function wingSpawn(player: CraftSpawnConfig, world: FlightWorld): CraftSp
   const pos = { ...player.pos };
   const vel = { ...player.vel };
   if (world === 'roche_slingshot') {
-    const speed = Math.max(1, Math.hypot(vel.x, vel.z));
-    pos.z += 130 * vel.z / speed;
-    pos.x += 130 * vel.x / speed;
-    vel.x *= 1 - 8 / speed;
-    vel.z *= 1 - 8 / speed;
+    // An orbital contact has its own viable cruise envelope, even on a
+    // last-second braking approach. Do not inherit a reversed or parked track.
+    const speed = Math.hypot(vel.x, vel.z);
+    const courseX = speed > 1 ? vel.x / speed : 0;
+    const courseZ = speed > 1 ? vel.z / speed : -1;
+    const cruise = clamp(speed - 8, 42, 148);
+    pos.z += 130 * courseZ;
+    pos.x += 130 * courseX;
+    vel.x = cruise * courseX;
+    vel.z = cruise * courseZ;
     vel.y = 0;
   } else {
     pos.z += 32;

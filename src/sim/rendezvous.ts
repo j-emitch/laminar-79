@@ -126,7 +126,9 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   c.lastOrbitTick = sim.tickCount;
   if (!continuous) c.matchedSeconds = 0;
   predict(sim, c, p, wing);
-  if (Math.min(p.pos.y, wing.pos.y) < SPACE_ALTITUDE || Math.min(vLen(p.vel), vLen(wing.vel)) < 30 ||
+  // Formation is defined by relative velocity. A slow conjunction has
+  // exactly the same five-second station-keeping requirement as a fast one.
+  if (Math.min(p.pos.y, wing.pos.y) < SPACE_ALTITUDE ||
       c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
     c.matchedSeconds = 0;
     c.orbitCue = p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
