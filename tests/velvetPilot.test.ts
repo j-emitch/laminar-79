@@ -7,7 +7,7 @@ import type { FlightWorld } from '../src/sim/flightMastery';
 import { kinetic } from '../src/sim/flightEnergy';
 import { bodyAxes, vLen, vSub } from '../src/sim/math';
 import type { RawKeyState } from '../src/sim/types';
-import { calypsoApproach, saharaApproach } from '../src/sim/velvetPilot';
+import { calypsoApproach, resetVelvet, saharaApproach } from '../src/sim/velvetPilot';
 
 function spawn(world: FlightWorld, speed?: number) {
   const p: CraftSpawnConfig = {
@@ -67,21 +67,44 @@ it.each([74, 79])('transfers signed energy on both sides of the trailing pair at
   }
 });
 
-function fly(world: FlightWorld, ticks: number, roll: (i: number) => number) {
+interface Run {
+  mirror?: boolean;
+  reverse?: boolean;
+  power?: number;
+  drop?: number;
+  aft?: number;
+  startX?: number;
+  startZ?: number;
+  altitude?: number;
+  solo?: boolean;
+}
+function fly(world: FlightWorld, ticks: number, roll: (i: number) => number, run: Run = {}) {
   const sim = new FluidSimEngine(1979);
   const p = spawn(world);
   const enc = region(world);
-  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, wingSpawn(p, world)] });
+  if (run.startX !== undefined) p.pos.x = run.startX;
+  if (run.startZ !== undefined) p.pos.z = run.startZ;
+  if (run.altitude !== undefined) p.pos.y = run.altitude;
+  const spawnWing = wingSpawn(p, world);
+  if (run.mirror) spawnWing.pos.x = p.pos.x - 18;
+  if (run.reverse || run.aft) spawnWing.pos.z = p.pos.z + (run.aft ?? -32);
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: run.solo ? [p] : [p, spawnWing] });
   const [lead, wing] = sim.aircraft;
-  const c = lead.flight!.chorus = new ChorusFlight('practice', world);
+  const c = lead.flight!.chorus = new ChorusFlight(run.reverse ? 'reverse' : 'practice', world);
+  let regroup = false, detour = false, responseCount = 0;
   let minRange = Infinity, maxStep = 0, left = 0, right = 0, peak = 0, power = 0;
   for (let i = 0; i < ticks; i++) {
     const inputs: Record<string, RawKeyState> = {
-      player: { ...trim, rollRight: roll(i) > 0, rollLeft: roll(i) < 0, resonanceLock: true },
+      player: { ...trim, throttleUp: i >= 960 && i < 960 + (run.power ?? 0), rollRight: roll(i) > 0, rollLeft: roll(i) < 0, resonanceLock: true },
     };
     chorusInputs(sim, inputs);
-    const before = { ...wing.pos };
+    const before = { ...(wing ?? lead).pos };
+    if (i === run.drop) resetVelvet(c);
     chorusStep(sim, sim.step(inputs));
+    if (!wing) continue;
+    if (c.wingmate.answerTick === sim.tickCount) responseCount++;
+    regroup ||= c.wingmate.regroup;
+    detour ||= c.wingmate.steering !== 0;
     minRange = Math.min(minRange, c.range);
     maxStep = Math.max(maxStep, vLen(vSub(wing.pos, before)));
     peak = Math.max(peak, c.wakePower);
@@ -96,7 +119,7 @@ function fly(world: FlightWorld, ticks: number, roll: (i: number) => number) {
   expect(lead.lockedTargetId).toBeFalsy();
   expect(maxStep).toBeLessThan(1.2);
   expect(power).toBeLessThan(0.83);
-  return { c, minRange, peak, left, right };
+  return { c, minRange, peak, left, right, regroup, detour, responseCount };
 }
 
 it('lets the leader close the last span, rewards real lift with a physical rock and resists passive completion', () => {
@@ -118,8 +141,104 @@ it('recognizes a real Calypso lead exchange only after flying the response', () 
   const reply = fly('velvet_shear', 360, signal);
   expect(reply.c.answered && reply.c.leading).toBe(true);
   expect(reply.c.exchanged).toBe(false);
-  const pass = fly('velvet_shear', 1680, signal);
+  const passive = fly('velvet_shear', 1680, signal);
+  expect(passive.c.exchanged).toBe(false);
+  const pass = fly('velvet_shear', 1680, signal, { power: 18 });
   expect(pass.c.exchanged).toBe(true);
   expect(pass.c.ahead).toBeGreaterThan(16);
   expect(pass.minRange).toBeGreaterThan(14);
 });
+
+
+it.each([340, 322])('denies hands-off Sahara even when the wind closes the gap at x=%i', startX => {
+  const { c } = fly('grand_harmonic', 4200, () => 0, { startX });
+  expect(c.sharedLift).toBe(false);
+  expect(c.wingmate.rapport).toBe(0);
+});
+
+it('requires a flown correction, works on the other wing and in reverse, and forgets a broken line', () => {
+  const player = (i: number) => i < 35 ? 1 : 0;
+  const mirror = fly('grand_harmonic', 650, i => -player(i), { mirror: true });
+  expect(mirror.c.sharedLift).toBe(true);
+  const reverse = fly('grand_harmonic', 650, i => i < 20 ? 1 : 0, { reverse: true });
+  expect(reverse.c.leading && reverse.c.sharedLift).toBe(true);
+  expect(fly('grand_harmonic', 650, player, { drop: 300 }).c.sharedLift).toBe(false);
+  expect(fly('grand_harmonic', 650, i => i === 0 ? 1 : 0).c.sharedLift).toBe(false);
+});
+
+it('stays quiet when flying the two intentional solo legs', () => {
+  for (const world of ['calibration', 'twin_mirrors'] as const) {
+    expect(fly(world, 30, () => 0, { solo: true }).c.pilotCue).toBe('');
+  }
+});
+
+it('grants trust once even when Velvet replies to repeated salutes', () => {
+  const run = fly('grand_harmonic', 1080, tick => {
+    const i = tick % 390;
+    return i < 25 ? -1 : i < 75 ? 1 : i < 100 ? -1 : 0;
+  });
+  expect(run.responseCount).toBeGreaterThanOrEqual(2);
+  expect(run.c.wingmate.rapport).toBe(1);
+});
+
+it('recovers from an extended gap by flying the longitudinal intercept', () => {
+  const run = fly('grand_harmonic', 1920, () => 0, { aft: 120 });
+  expect(run.regroup).toBe(true);
+  expect(run.c.wingmate.regroup).toBe(false);
+  expect(run.c.range).toBeLessThan(65);
+});
+
+it('looks ahead over the dunes and breaks toward a clear flank', () => {
+  const run = fly('grand_harmonic', 18, () => 0, { startX: -1460, startZ: 518, altitude: 100 });
+  expect(run.detour).toBe(true);
+  expect(run.c.wingmate.breakaway).toBeGreaterThan(0);
+  expect(run.c.sharedLift).toBe(false);
+});
+
+it.each(['grand_harmonic', 'velvet_shear', 'free_flight'] as const)(
+  'climbs on the remaining rim jets with a stock leader over %s', world => {
+    const sim = new FluidSimEngine(1979);
+    const enc = region(world);
+    const p = spawn(world);
+    if (world === 'free_flight') {
+      p.pos = enc.playerSpawnPos;
+      p.vel = enc.playerSpawnVel;
+    }
+    const w = wingSpawn(p, world);
+    if (world !== 'grand_harmonic') w.pos = { ...p.pos, x: p.pos.x + 10, z: p.pos.z - 38 };
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, w] });
+    const [player, wing] = sim.aircraft;
+    const c = player.flight!.chorus = new ChorusFlight('rescue', world);
+    c.joined = true;
+    c.sharedLift = true;
+    c.leading = c.exchanged = world !== 'grand_harmonic';
+    let rimWork = 0;
+    let stalled = false;
+    let peakRange = 0;
+    for (let i = 0; i < 5900 && wing.pos.y < 1100; i++) {
+      const { forward, right } = bodyAxes(player.quat);
+      const pitch = 0.33 - forward.y - 0.48 * player.omega.x;
+      const bank = right.y + 0.25 * player.omega.z;
+      const drift = forward.x - 0.25 * player.omega.y;
+      const throttle = player.controls.throttleLever!;
+      const inputs: Record<string, RawKeyState> = { player: {
+        ...trim, pitchDown: pitch < -0.07, pitchUp: pitch > 0.07,
+        rollRight: bank > 0.07, rollLeft: bank < -0.07,
+        yawRight: drift < -0.07, yawLeft: drift > 0.07,
+        throttleUp: throttle < 0.595, throttleDown: throttle > 0.605,
+      } };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+      if (wing.controls.signature > 0.25) rimWork += wing.aero.energyBudget!.thrust;
+      stalled ||= wing.aero.isStalled;
+      peakRange = Math.max(peakRange, c.range);
+    }
+    expect(wing.pos.y).toBeGreaterThanOrEqual(1100);
+    expect(wing.harmony).toBe(65);
+    expect(stalled).toBe(false);
+    expect(peakRange).toBeLessThan(120);
+    expect(c.relativeSpeed).toBeLessThan(15);
+    expect(rimWork).toBeGreaterThan(1000);
+    expect(wing.controls.boostRequested).toBe(false);
+  }, 20000
+);

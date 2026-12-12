@@ -93,6 +93,6 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   // Energy observation
   // Ocean observation
   // Orbital observation
-  observeVelvet(c, p, wing);
+  observeVelvet(c, p, wing, sim.tickCount);
   // Expedition observation
 }

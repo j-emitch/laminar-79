@@ -33,7 +33,23 @@ export class Wingmate {
   requested = false;
   wasLeading = false;
   stable = 0;
-  rapport = 0;
+  // Trust is earned once per joint achievement. A trusted pilot accepts
+  // a closer echelon after the hazard has passed.
+  get rapport(): number { return Number(this.liftShared) + Number(this.traded) + Number(this.saluted); }
+  liftShared = false;
+  traded = false;
+  saluted = false;
+  answerTick = -1;
+  lastTick = -1;
+  shift?: SideStep;
+  delivered = false;
+  overtakingSpeed = 0;
+  overtakingLever = 0;
+  crossed = false;
+  matched = false;
+  steering = 0;
+  clearance = Infinity;
+  regroup = false;
 }
 
 /** A keyboard sequence is a request only when the aircraft itself rocks.
@@ -46,15 +62,18 @@ class Rock {
   private window = 0;
   private pulse = 0;
 
-  sample(a: AircraftState): boolean {
-    if (!this.window && a.controls._saluteSeq > 0) {
+  sample(a: AircraftState, replying = false): boolean {
+    if (!this.window && (replying || a.controls._saluteSeq > 0)) {
       this.window = 230;
       this.left = this.right = this.pulse = 0;
       this.bankLow = this.bankHigh = bodyAxes(a.quat).right.y;
     }
     if (!this.window) return false;
     this.window--;
-    if (a.controls.wingRockSalutePulse) this.pulse = 60;
+    // The response is a deliberate three-stage control sequence. Automatic
+    // trim corrections can offset the keyboard salute detector, so during a
+    // reply verify the bank arc and both body rates directly.
+    if (replying || a.controls.wingRockSalutePulse) this.pulse = 60;
     const bank = bodyAxes(a.quat).right.y;
     this.bankLow = Math.min(this.bankLow, bank);
     this.bankHigh = Math.max(this.bankHigh, bank);
@@ -69,7 +88,71 @@ class Rock {
   }
 }
 
-/** The damaged saucer has a partial drive. No boost or rim overblow.
+/** A fixed reference for one deliberate lateral correction. A bank or
+ * turn cannot "move" the follower simply by rotating the instrument frame. */
+class SideStep {
+  readonly side;
+  readonly origin;
+  readonly relative;
+  readonly sign;
+  age = 0;
+  pressed = 0;
+
+  constructor(p: AircraftState, w: AircraftState, input: number) {
+    this.side = vNorm(vec3(-p.vel.z, 0, p.vel.x));
+    this.origin = vDot(this.side, p.pos);
+    this.relative = vDot(this.side, vSub(w.pos, p.pos));
+    this.sign = Math.sign(input);
+  }
+
+  track(p: AircraftState, w: AircraftState, input: number) {
+    this.age++;
+    if (input * this.sign > 0.1) this.pressed++;
+    const lateral = vDot(this.side, vSub(w.pos, p.pos));
+    const own = vDot(this.side, p.pos) - this.origin;
+    const closed = (this.relative - lateral) * this.sign;
+    // A deliberate shift, followed by a controlled release. Close from a
+    // wide echelon or move out from the centre of the sinking wake.
+    return this.pressed >= 10 && Math.abs(input) < 0.1 && own * this.sign >= p.wingspan * 0.45 &&
+      closed >= p.wingspan * 0.32 && Math.abs(lateral) >= 5 && Math.abs(lateral) < 17;
+  }
+}
+
+/** Dropped steps and handoffs invalidate pending evidence but never repair a
+ * drive, erase rapport, or cancel previously completed milestones. */
+export function resetVelvet(c: ChorusFlight): void {
+  const m = c.wingmate;
+  m.roll = new Rock();
+  m.reply = new Rock();
+  if (m.requested && !c.exchanged) c.leading = m.wasLeading;
+  m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
+  m.shift = undefined;
+  m.delivered = false;
+  m.salute = m.ticks = m.work = m.gratitude = m.stable = c.wakePower = 0;
+  m.answerTick = -1;
+  c.answered = false;
+}
+
+/** Forecast the terrain under the velocity vector. Use a corridor on each
+ * side to choose a detour rather than following a leader into a ridge. */
+function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState) {
+  const { vel, pos } = w;
+  const side = vNorm(vec3(-vel.z, 0, vel.x));
+  const clear = (seconds: number, across = 0) => sim.terrain.sample({
+    x: pos.x + vel.x * seconds + side.x * across,
+    y: pos.y + Math.min(0, vel.y) * seconds,
+    z: pos.z + vel.z * seconds + side.z * across,
+  }).agl;
+  m.clearance = Math.min(clear(1), clear(2), clear(3));
+  m.steering = 0;
+  if (m.clearance < 55) {
+    const left = Math.min(clear(2, -25), clear(3, -52));
+    const right = Math.min(clear(2, 25), clear(3, 52));
+    if (Math.max(left, right) > m.clearance + 8) m.steering = clamp((right - left) / 70, -1, 1);
+  }
+}
+
+/** The damaged saucer has a partial drive. No boost. Climb with the remaining rim jets.
  * Commands pass through the same lever spool, stick lag and SAS as the player. */
 export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, w: AircraftState): RawKeyState {
   const k = createEmptyRawKeys();
@@ -86,16 +169,23 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const rel = vSub(p.vel, w.vel);
   const offSide = lateral * m.side;
   if (offSide < -9) m.side *= -1;
-  const hazard = w.flowSample.wakeCoreHazard > 0.08 || Math.abs(w.aero.gLoad) > 4 ||
+  if (sim.tickCount % 6 === 0) lookout(sim, m, w);
+  if (Number.isFinite(c.range)) {
+    if (c.range > 110) m.regroup = true;
+    if (c.range < 65 && c.relativeSpeed < 12) m.regroup = false;
+  }
+  const hazard = m.clearance < 38 || w.flowSample.wakeCoreHazard > 0.08 || Math.abs(w.aero.gLoad) > 4 ||
     w.aero.glocActive || w.aero.isStalled || w.aero.terrainProximityWarn || c.range < 15;
   if (hazard) m.breakaway = 180;
   else if (m.breakaway) m.breakaway--;
   const avoid = m.breakaway > 0;
   // Hold a wide echelon. The lead must close the last few metres to share lift.
-  const slot = avoid ? 32 : m.requested && !c.exchanged ? 24 : 18;
+  const slot = avoid ? 32 : m.requested && !c.exchanged ? 24 :
+    m.regroup ? 16 : 18 - 1.5 * m.rapport;
   const ownSide = vec3(-forward.z, 0, forward.x);
   const drift = vDot(rel, starboard);
-  const lateralError = clamp((slot * m.side - lateral) * 0.21, -26, 26) + drift * 0.58;
+  const lateralError = clamp((slot * m.side - lateral) * (m.regroup ? 0.36 : 0.21), -26, 26)
+    + drift * (m.regroup ? 0.86 : 0.58) + m.steering * 12;
   // A leading Velvet selects a thermal or the mist bridge while the pair
   // is in touch. Break off a steep intercept when the mark goes abeam.
   const fix = sim.survey?.target;
@@ -117,8 +207,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   k.rollRight = roll > 0.035;
 
   // Recover early enough to clear the terrain under the current trajectory.
-  const look = sim.terrain.sample({ x: w.pos.x + w.vel.x * 2, y: w.pos.y, z: w.pos.z + w.vel.z * 2 });
-  const floor = Math.min(look.agl, w.aero.agl ?? Infinity);
+  const floor = Math.min(m.clearance, w.aero.agl ?? Infinity);
   const escape = clamp((55 - floor) * 0.52, -65, 38);
   const climb = Math.max(escape, clamp(p.vel.y - gap.y * 0.6, -55, 59));
   const pitch = high ? bodyAxes(p.quat).forward.y - forward.y - w.omega.x * 0.4 :
@@ -130,6 +219,10 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const speedError = closing + clamp(((c.leading ? 40 : -32) - station) * 0.35, -20, 20);
   const feed = high ? 0.5 : 0.24 + w.aero.airspeed * 0.005;
   const lever = w.controls.throttleLever ?? w.controls.throttle;
+  // Existing Space overblow reattaches the rim jets on a coordinated
+  // climb. It spends real thrust, visible in the same energy receipt.
+  const climbing = (climb > 6 && p.controls.throttle > 0.32) || p.pos.y > 760;
+  k.signature = climbing && speedError > 0;
   const max = 0.82 - m.strain * 0.24;
   const demand = clamp(feed + speedError * 0.095 + climb * 0.025, high ? 0.5 : 0.15, max);
   k.throttleUp = lever < demand - 0.008;
@@ -144,33 +237,44 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
 
 /** Integrate a consecutive, controlled interval of positive energy exchange.
  * A close pass, a thermal or the unsigned arcade wake meter cannot award it. */
-export function observeVelvet(c: ChorusFlight, p: AircraftState, w?: AircraftState): void {
+export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftState | undefined, tick: number): void {
   const m = c.wingmate;
+  if (m.world !== p.flight?.world || m.lastTick !== tick - 1) {
+    resetVelvet(c);
+    m.world = p.flight?.world;
+  }
+  m.lastTick = tick;
   if (!w || w.decohered || p.decohered) {
-    c.pilotCue = 'CHORUS · LOST CONTACT';
-    c.wakePower = m.ticks = m.work = 0;
+    c.pilotCue = !w && !c.joined && (m.world === 'calibration' || m.world === 'twin_mirrors')
+      ? '' : 'CHORUS · LOST CONTACT';
+    if (m.shift || m.requested || m.replying || c.answered) resetVelvet(c);
     return;
   }
   // Only sustained excess power heats the little remaining drive.
   // At 82% power it takes about 27 seconds to spend one thermal margin.
   m.strain = clamp(m.strain + (w.controls.throttle - 0.71) / 360, 0, 1);
-  if (m.world !== p.flight?.world) {
-    m.world = p.flight?.world;
-    m.roll = new Rock();
-    m.reply = new Rock();
-    m.requested = m.replying = m.acknowledged = false;
-    m.salute = m.ticks = m.work = m.gratitude = m.stable = c.wakePower = 0;
-    c.answered = false;
-  }
   const follower = c.leading ? p : w;
   const leader = c.leading ? w : p;
   const flow = follower.flowSample;
   const receipt = follower.aero.energyBudget;
   const work = receipt?.wakeWork ?? 0;
   c.wakePower += (work * 120 - c.wakePower) * 0.04;
-  const safe = !w.aero.glocActive && !p.aero.glocActive && !w.aero.isStalled && !p.aero.isStalled &&
+  const safe = !w.aero.glocRecovering && !p.aero.glocRecovering &&
+    !w.aero.glocActive && !p.aero.glocActive && !w.aero.isStalled && !p.aero.isStalled &&
     c.range >= 16 && c.range < 82 && c.relativeSpeed < 15 && Math.abs(c.above) < 13 &&
     !m.breakaway && Math.abs(p.aero.gLoad) < 4 && Math.abs(w.aero.gLoad) < 4;
+  if (!safe) {
+    m.shift = undefined;
+    m.delivered = false;
+  } else if (m.world === 'grand_harmonic' && !c.sharedLift) {
+    const input = Math.abs(p.controls.roll) > Math.abs(p.controls.yaw) ? p.controls.roll : p.controls.yaw;
+    if (m.shift && m.shift.age >= 840) {
+      m.shift = undefined;
+      m.delivered = false;
+    }
+    if (!m.shift && Math.abs(input) > 0.1) m.shift = new SideStep(p, w, input);
+    if (m.shift?.track(p, w, input)) m.delivered = true;
+  }
   if (!safe && m.replying) {
     m.replying = m.acknowledged = false;
     if (m.requested && c.leading === m.wasLeading) m.requested = false;
@@ -187,29 +291,41 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w?: AircraftSta
       m.requested = true;
     }
   }
-  if (m.replying && m.reply.sample(w)) m.acknowledged = true;
+  if (m.replying && m.reply.sample(w, true)) m.acknowledged = true;
   if (m.replying && m.salute === 0) {
     m.replying = false;
     if (m.acknowledged) {
       c.answered = true;
-      m.rapport++;
+      m.answerTick = tick;
+      if (!m.requested) m.saluted = true;
       if (m.requested) c.leading = !m.wasLeading;
       m.gratitude = 240;
     }
     m.acknowledged = false;
   }
   if (m.requested && c.leading !== m.wasLeading && !c.exchanged) {
-    m.stable = safe && (c.leading ? c.ahead : -c.ahead) > 16 && c.relativeSpeed < 8 ? m.stable + 1 : 0;
-    if (m.stable >= 120) c.exchanged = true;
+    // The signal asks to trade places. Earn the exchange by arresting
+    // the opening rate with a powered correction after the actual pass.
+    const ahead = c.leading ? c.ahead : -c.ahead;
+    const lever = p.controls.throttleLever ?? p.controls.throttle;
+    if (!m.crossed && ahead > 0) {
+      m.crossed = true;
+      m.overtakingSpeed = c.relativeSpeed;
+      m.overtakingLever = lever;
+    }
+    if (m.crossed && (lever - m.overtakingLever) * (c.leading ? 1 : -1) > 0.055 &&
+        c.relativeSpeed < Math.max(4, m.overtakingSpeed - 1)) m.matched = true;
+    m.stable = m.matched && safe && ahead > 16 && c.relativeSpeed < 8 ? m.stable + 1 : 0;
+    if (m.stable >= 120) m.traded = c.exchanged = true;
   }
-  if (safe && (c.leading ? c.ahead : -c.ahead) > 14 && flow.wakeOwnerId === leader.id &&
+  if (m.delivered && safe && (c.leading ? c.ahead : -c.ahead) > 14 && flow.wakeOwnerId === leader.id &&
       flow.wakeCoreHazard < 0.05 && (flow.foreignWake?.y ?? 0) > 0.15 && work > 0 &&
       !receipt?.constraints && !receipt?.moonAssist && !receipt?.oberthAssist) {
     m.ticks++;
     m.work += work;
     if (p.flight?.world === 'grand_harmonic' && m.ticks >= 144 && m.work > 2.45 && !c.sharedLift) {
       c.sharedLift = true;
-      m.rapport++;
+      m.liftShared = true;
       m.salute = 120;
       m.gratitude = 360;
     }
@@ -217,18 +333,25 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w?: AircraftSta
     m.ticks = m.work = 0;
   }
   if (m.gratitude > 0) m.gratitude--;
-  c.pilotCue = m.breakaway ? 'CHORUS · BREAKING WIDE' :
-    c.range > 120 ? 'CHORUS · SLOW TO 75' :
+  c.pilotCue = m.clearance < 38 ? 'CHORUS · RIDGE · CLIMB' :
+    m.breakaway ? 'CHORUS · BREAKING WIDE' :
+    m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : 'CHORUS · SLOW TO 75') :
+    c.joined && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
+      'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
     m.strain > 0.35 ? 'CHORUS · DRIVE HOT' :
     m.replying ? 'CHORUS · COPY' :
     m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
-      c.leading ? (c.ahead > 12 ? 'CHORUS · MATCH SPEED' : 'CHORUS · HOLD POWER') : 'CHORUS · TAKE LEAD') :
-    m.gratitude ? 'CHORUS · I FEEL IT' :
+      m.matched ? 'CHORUS · HOLD FORM' :
+      c.leading ? (m.crossed ? 'CHORUS · TAP SHIFT' : 'CHORUS · HOLD POWER') : 'CHORUS · TAKE LEAD') :
+    m.gratitude ? (m.liftShared && m.world === 'grand_harmonic' ?
+      'CHORUS · I FEEL IT' : 'CHORUS · COPY') :
     p.flight?.world === 'velvet_shear' && !c.exchanged ? 'CHORUS · ROCK A-D-A' :
-    c.leading ? 'CHORUS · FOLLOW ME' :
-    m.ticks ? 'CHORUS · HOLD THE LINE' :
+    m.world === 'roche_slingshot' && !c.joined ? '' :
+    m.world !== 'grand_harmonic' ? (c.leading ? 'CHORUS · FOLLOW ME' : 'CHORUS · ON YOUR WING') :
+    m.ticks && !c.sharedLift ? 'CHORUS · HOLD THE LINE' :
     c.wakePower < -1 ? 'CHORUS · OFFSET NOW' :
     c.sharedLift ? 'CHORUS · ON YOUR WING' :
+    Math.abs(c.right) < 12 && !m.shift ? 'CHORUS · WIDEN OUT' :
     c.right > 11 ? 'CHORUS · EASE RIGHT' : c.right < -11 ? 'CHORUS · EASE LEFT' :
     'CHORUS · ONE SPAN';
 }
