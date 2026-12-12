@@ -31,6 +31,9 @@ class Pickup {
   entry = false;
   signal = 0;
   quiet = 0;
+  longest = 0;
+  closest?: { gap: number; offset: number; depth: number; speed: number; limit: number; power: number };
+  correction = 0;
   tape = false;
   safeTick = 0;
   locked = false;
@@ -141,29 +144,61 @@ function ventCue(p: AircraftState, range: number) {
 function listen(a: Pickup, p: AircraftState, gap: number, speed: number, gravity: number) {
   const f = p.flight!;
   const limit = quietLimit(pressureMargin(p, f.depthM, gravity));
-  const quiet = f.medium === 'submerged' && gap < 7 && Math.abs(f.depthM - RECORDER.depth) < 2.5 &&
-    (f.bottomClearanceM ?? 0) > 4 && p.vel.z < -5 && speed < limit &&
-    p.controls.throttle < .05 && (p._propulsion?.boostLevel ?? 0) < .05;
+  const power = Math.max(p.controls.throttle, p._propulsion?.boostLevel ?? 0);
+  const pass = f.medium === 'submerged' && (f.bottomClearanceM ?? 0) > 4 && p.vel.z < -5;
+  const quiet = pass && gap < 7 && Math.abs(f.depthM - RECORDER.depth) < 2.5 && speed < limit && power < .05;
   a.quiet = quiet ? a.quiet + 1 : 0;
+  a.longest = Math.max(a.longest, a.quiet);
   if (a.quiet >= 24) a.tape = true;
+  // Remember the actual fly-by, including the part after the tow catches.
+  // The drive will be back under power by the time the pilot can read it.
+  if (pass && gap < (a.closest?.gap ?? RECORDER.radius)) {
+    a.closest = { gap, offset: p.pos.x - RECORDER.x, depth: f.depthM, speed, limit, power };
+  }
   return Math.floor(limit);
 }
 
 function playback(a: Pickup, tick: number) {
+  const elapsed = tick - a.safeTick;
   if (a.tape) {
-    const elapsed = tick - a.safeTick;
     if (elapsed < 270) return 'SAFE · HI-FI TAPE';
     if (elapsed < 600) return '01 · DRIVE LOST AT ORION';
     if (elapsed < 930) return '01 · I CAN STILL GLIDE';
+  } else if (a.closest && elapsed < 660) {
+    const { gap, offset, depth, speed, limit, power } = a.closest;
+    const missed = (reason: string, tip: string) => elapsed < 270 ? 'SAFE · HI-FI ' + reason : tip;
+    if (a.longest && elapsed < 270) return `SAFE · HI-FI ${(a.longest / 120).toFixed(2)}/0.20S`;
+    if (Math.abs(depth - RECORDER.depth) >= 2.5) {
+      return missed(depth > RECORDER.depth ? 'TOO DEEP' : 'SHALLOW', `${depth.toFixed(1)}M · AIM FOR 14M`);
+    }
+    if (gap >= 7 || (a.longest && Math.abs(offset) > 5)) {
+      const side = offset < 0 ? 'LEFT' : 'RIGHT';
+      return missed('OFF LINE', `${Math.abs(offset).toFixed(1)}M ${side} · AIM CENTER`);
+    }
+    if (power >= .05) return missed('POWERED', `${Math.round(power * 100)}% · IDLE + NO BOOST`);
+    if (speed < limit) return 'CENTER · HOLD IDLE';
+    return missed('TOO FAST', `${speed.toFixed(1)}M/S · AIM ≤${Math.floor(limit)}M/S`);
   }
   return a.report;
+}
+
+// For Velvet's offshore slide, keep the correction up until the track reaches
+// the centre. Dropping it at the outer edge can leave the hull still
+// moving away. Tighten the aim on final for the narrower quiet beam.
+function lineCorrection(a: Pickup, p: AircraftState, drift: number, offshore: boolean, distance: number) {
+  const slide = p.tier === 'velvet_saucer';
+  if (!slide || !offshore || a.correction * drift <= .5) a.correction = 0;
+  if (Math.abs(drift) > (slide && offshore && distance < 250 ? 6 : 8)) a.correction = Math.sign(drift);
+  if (!a.correction) return '';
+  const side = a.correction > 0 ? 'LEFT' : 'RIGHT';
+  return (slide ? 'SLIDE ' : 'BANK ') + side;
 }
 
 // A long offshore run buys time to correct a deep entry while the hull
 // still has speed. Project the next half-second of sink, or give an
 // existing pull longer to settle. Keep the compass line during the tap.
 // A response starts a settling interval before asking for another one.
-function offshoreCue(a: Pickup, p: AircraftState, distance: number) {
+function offshoreCue(a: Pickup, p: AircraftState, distance: number, steer: string) {
   const { x, z } = p.pos;
   const course = bearing(RECORDER.x - x, RECORDER.z - z);
   const depth = p.flight!.depthM;
@@ -172,8 +207,11 @@ function offshoreCue(a: Pickup, p: AircraftState, distance: number) {
     a.depthCheck = a.tick + 144;
     a.depthCall = false;
   }
+  // A gliding Saucer sheds less depth on its final idle tap. Take
+  // half a metre off the early target while the jets still have power.
   if (depth < RECORDER.depth || projected < 19) a.depthCall = false;
-  else if (a.tick >= a.depthCheck && projected >= 20) a.depthCall = true;
+  else if (a.tick >= a.depthCheck && projected >= (p.tier === 'velvet_saucer' ? 19.5 : 20)) a.depthCall = true;
+  if (steer) return a.depthCall ? 'TAP UP · ' + steer : steer + ' · AIM 14M';
   if (a.depthCall) return `TAP UP · 14M · ${course}`;
   return `BEACON ${course} · ${Math.round(distance)}M`;
 }
@@ -315,27 +353,25 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       if (p.vel.y > -15 || p.controls.pitch > .15) a.sinking = false;
       if (a.sinking) return cue('TAP UP · AIM 14M');
       if (distance > 80 && f.depthM < 4) return cue('RELEASE · RIDE CURRENT');
-      // Compare projected drift with the capture radius. Correct while there
-      // is still room to bank or slide across the jet.
       const ahead = Math.max(0, z - RECORDER.z) / Math.max(1, -p.vel.z);
-      const drift = x + p.vel.x * Math.min(1.8, ahead);
-      if (Math.abs(drift) > 8) {
-        const side = drift > 0 ? 'LEFT' : 'RIGHT';
-        return cue((p.tier === 'velvet_saucer' ? 'SLIDE ' : 'BANK ') + side);
-      }
-      // Hold gauge pressure through final approach. The left value is the
-      // target depth, with live range at right and actual depth on the sonar.
-      if (offshore && distance > 140) return cue(offshoreCue(a, p, distance));
-      if (offshore && distance > 80 && p.controls.throttle > .05) return cue('HI-FI · 0 FOR IDLE');
+      const steer = lineCorrection(a, p, x + p.vel.x * Math.min(1.8, ahead), offshore, distance);
+      if (steer && !offshore) return cue(steer);
+      // A slide must not hide the idle or tap call. Keep the target
+      // depth alongside the steering prompt between corrections.
+      if (offshore && distance > 140) return cue(offshoreCue(a, p, distance, steer));
+      if (offshore && distance > 80 && p.controls.throttle > .05) return cue((steer || 'HI-FI') + ' · 0 FOR IDLE');
       if (offshore && p.controls.throttle <= .05) {
         // A short correction has time to settle before the beam. Advise
         // on the projected miss, accounting for the hull's existing climb.
         const miss = f.depthM - RECORDER.depth - p.vel.y * ahead;
         if (distance > 35 && Math.abs(miss) > 2.5) {
+          if (steer) return cue(steer + (miss > 0 ? ' · TAP UP' : ' · TAP DOWN'));
           return cue(miss > 0 ? 'HI-FI · TAP UP TO 14M' : 'HI-FI · TAP DOWN TO 14M');
         }
+        if (steer) return cue(`${steer} · 14M ≤${quiet}M/S`);
         return cue(`AIM 14M · HI-FI ≤${quiet}M/S`);
       }
+      if (offshore && steer && speed < COUPLING_SPEED) return cue(steer + ' · AIM 14M');
       const pressure = gaugePressureKPa(f.depthM, localG);
       if (distance > 80) return cue(`RIDE JET · ${pressure} KPA`);
       if (speed >= COUPLING_SPEED) return cue('REDUCE POWER');

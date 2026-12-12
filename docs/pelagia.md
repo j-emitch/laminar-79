@@ -40,6 +40,11 @@ pull and let the hull settle. Repeat only if the call returns. If you
 overshoot the vent while submerged, keep the recorder coupled and turn
 toward the displayed compass heading to try again.
 
+On Velvet, hold **Q** for **SLIDE LEFT** or **E** for **SLIDE RIGHT**.
+Release when the slide call clears. Watch the second half of the cue for
+a pitch tap or a request to idle. If the tide pushes you off line again,
+repeat the correction.
+
 ### Find the quiet track
 
 Offshore practice holds a faint second transmission from Velvet. The
@@ -52,6 +57,12 @@ then let the hull settle. Listen for 0.2 seconds inside 7 m of the buoy
 without drive or boost. When the signal locks, advance Shift toward
 half power for the exit. A clean recovery reveals the second track as
 a cockpit transcript before the velocity report returns.
+
+If only the main track comes home, the readout shows what happened at
+the buoy. A time such as **0.07/0.20S** means the quiet signal was too
+brief. The next line gives a correction for the repeat pass. For example,
+**7.1M LEFT** means you passed left of the receiver. Start your right
+slide earlier or hold it longer. Then compare the exit speed as usual.
 
 Deeper water squeezes the cavity behind the hull. More of the hull gets
 wet and drag rises. The extra pressure also suppresses noisy bubbles,

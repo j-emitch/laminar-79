@@ -75,6 +75,7 @@ it('allows powered recovery without resolving the faint track', () => {
   const powered = offshore('sol_drifter', 24, true, false);
   expect(powered.speed).toBeGreaterThan(22);
   expect(powered.tape).toBe(false);
+  expect(powered.cues).toContain('SAFE · HI-FI POWERED');
 });
 
 it.each([true, false])('can correct a too-deep Stardust line with one short pull (tap=%s)', trim => {
@@ -82,6 +83,7 @@ it.each([true, false])('can correct a too-deep Stardust line with one short pull
   expect(pass.cues).toContain('HI-FI · TAP UP TO 14M');
   expect(pass.depth < 16.5).toBe(trim);
   expect(pass.tape).toBe(trim);
+  if (!trim) expect(pass.cues).toContain('SAFE · HI-FI TOO DEEP');
 });
 
 it.each(['velvet_saucer', 'stardust'] as const)(
