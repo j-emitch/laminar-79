@@ -1,15 +1,15 @@
 # Bring Chorus Home · review ledger
 
-[Integration #22](https://github.com/j-emitch/laminar-79/pull/22) · Draft. All grades are independent agent evaluations. Human trials have not run. A loop counts after a substantive committed change, a flown test and a fresh independent review. A pending mark means there is no supported grade yet. The updated release threshold is 9.70 out of 10 in each domain, with no blocking defects. Final reviews use the same combined revision across all six domains.
+[Integration #22](https://github.com/j-emitch/laminar-79/pull/22) tracks the independent scores on the exact combined head. All grades are independent agent evaluations. Human trials have not run. A loop counts after a substantive committed change, a flown test and a fresh independent review. A pending mark means there is no supported grade yet. The updated release threshold is 9.70 out of 10 in each domain, with no blocking defects. Final reviews use the same combined revision across all six domains.
 
 | Domain | Revision | Loops | Reviewer | Prior | Current | Evidence and next question | PR | Integration |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Energy | 2a13eb1 | 17 | E17 | 9.48 | 9.71 | Check return criteria on F1, timing sensitivity and performance on the combined build. | [26](https://github.com/j-emitch/laminar-79/pull/26) | Qualified · pending integration |
-| Ocean | 04ee1de | 16 | Deep16 | 9.80 | 9.91 | Recheck the narrow Stardust window and transient advice in the combined game. | [28](https://github.com/j-emitch/laminar-79/pull/28) | Qualified · pending integration |
-| Orbit | fc18405 | 13 | R13 | 9.80 | 10.00 | Separate the pitch ladder from the crew call and verify on the combined SHA. | [24](https://github.com/j-emitch/laminar-79/pull/24) | Qualified · pending integration |
-| Pilots | 6e18d3c | 17 | P17 | 9.65 | 9.92 | Repeat the interrupted ascent and assess underpowered Calypso recovery in the combined game. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Qualified · pending integration |
-| Cockpit | 6e23886 | 19 | C19 | 9.70 | 9.80 | Recheck the match reset, fast glove reversal and crew guidance on the combined revision. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Qualified · pending integration |
-| Expedition | 5a8546a | 4 | X4 | 9.20 | 9.94 | Keep heading advice on a wrong-way dip. Recheck all producers on the combined SHA. | [27](https://github.com/j-emitch/laminar-79/pull/27) | Qualified · pending integration |
+| Energy | 2a13eb1 | 17 | E17 | 9.48 | 9.71 | Check return criteria on F1, timing sensitivity and performance on the combined build. | [26](https://github.com/j-emitch/laminar-79/pull/26) | Integrated |
+| Ocean | 04ee1de | 16 | Deep16 | 9.80 | 9.91 | Recheck the narrow Stardust window and transient advice in the combined game. | [28](https://github.com/j-emitch/laminar-79/pull/28) | Integrated |
+| Orbit | fc18405 | 13 | R13 | 9.80 | 10.00 | Separate the pitch ladder from the crew call and verify on the combined SHA. | [24](https://github.com/j-emitch/laminar-79/pull/24) | Integrated |
+| Pilots | 6e18d3c | 17 | P17 | 9.65 | 9.92 | Repeat the interrupted ascent and assess underpowered Calypso recovery in the combined game. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Integrated |
+| Cockpit | 6e23886 | 19 | C19 | 9.70 | 9.80 | Recheck the match reset, fast glove reversal and crew guidance on the combined revision. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Integrated |
+| Expedition | 5a8546a | 4 | X4 | 9.20 | 9.94 | Keep heading advice on a wrong-way dip. Recheck all producers on the combined SHA. | [27](https://github.com/j-emitch/laminar-79/pull/27) | Integrated |
 
 ## Independent flight evidence
 
@@ -156,6 +156,15 @@ Across the wider sample, 27 of 62,400 candidate steps exceeded 8.33 ms, compared
 - **2b6382b** passed 1,016 tests in 91 files with the standard command. The same 20 Calypso passes succeeded after the yaw correction. In an inverted, muted Stardust pass, R/U/R left RELEASE E visible. A 48-tick delay still allowed the lead exchange at tick 1264 with 17.71 m minimum separation.
 - **706a28d** repeated the earlier 40 Hz Crosswind trials after the bank and flare changes. Alternating reaction and release errors of 25 ms improved from 7/12 to 12/12. With 50 ms errors, the same lines improved from 2/12 to 7/12. These are simulated responses.
 
+## Shared build
+
+The six component revisions are ancestors of the integration branch. The shared changes include launch placement, contact across the space boundary, wake and wind receipts, instrument priority, world transfers, checkpoint validation, recording and the cockpit checklist. A crew flight now names its exercise or next task in the visor and counts the joint milestones. Solo flight retains the campaign and chart.
+
+- At 1e5834e a Stardust burn raised relative speed above 3 m/s while a bearing was on screen. The scope called for trim at tick 1011. The earlier display kept HOLD for three extra 120 Hz frames. Steady coasting still used 30 scope redraws per second. A changing instruction can refresh every frame.
+- Against 30062ee, the optimized build fb26cd0 preserved the serialized aircraft and signals over 25,120 fixed steps in 16 scenarios. Exact terrain samples can be reused between steps. Moving water and wingspan corrections are still applied per hull. The companion computes clearance without requesting the entire surrounding slope.
+- Cloud instances outside the pilot and mirror views are culled independently. Four 1280 × 720 frames in offline Chromium had matching pixel checksums. Submitted triangle counts fell from 4,882,855 to 3,188,767 in the solo mirror frame and from 3,734,796 to 2,403,372 in the paired one.
+- Two warm-ups and four alternating measured passes on 706a28d and 4498660 gave a 28% median reduction across the 16 median step times. The short surf case rose from 282 to 313 microseconds at the 95th percentile. The second run on 30062ee and fb26cd0 found lower whole-run mean thread time per tick in 13 of the 16 scenarios. These shared-host measurements exclude rendering. Measure frame rate on actual flight hardware separately.
+
 ## Release gates
 
-Keep each component separate through its own reviews. Audit blind review evidence against the exact code, rerun all six reviews on one combined commit and retain the full grade histories. The flight rubric in [flight-mastery.md](flight-mastery.md) applies. Preserve the source and offline build, CI and publication results, main equivalence, pilot guide and open human trials.
+The combined reviews, exact commit, publication checks and CI belong on [the release PR](https://github.com/j-emitch/laminar-79/pull/22) so the reviewed revision stays fixed. Each of the six grades must meet the threshold. Verify the solo circuit both ways, both joint routes with the stock hull, interrupted approaches, offline use, accessibility and v1 saves. An independent agent flight counts separately from a human trial.
