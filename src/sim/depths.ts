@@ -182,10 +182,9 @@ export function publishDepth(craft: AircraftState, sample: TerrainSample) {
   else if (flight.medium === 'submerged' && flight.depthM < 0.9) flight.medium = 'breaching';
 }
 
-
 /** Update the post-step water readings without changing the solid bed datum. */
 export function waveContact(field: TerrainField, pos: Vec3, sample: TerrainSample, time: number) {
-  if (!sample.overWater || sample.agl > 30) return;
+  if (!sample.overWater) return;
   const sea = surfaceAt(field, pos.x, pos.z, time);
   sample.waterDepth = Math.max(0, sea.height - sample.height);
   sample.overWater = sample.waterDepth > .05;

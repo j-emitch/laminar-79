@@ -84,7 +84,28 @@ it.each(['sol_drifter','velvet_saucer','stardust'] as const)('changes %s contact
     throw Error('missed contact');
   }
   const first = run(0), other = run(Math.PI / angularFrequency(SWELLS[0]));
-  
+
   expect(Math.abs(first.tick - other.tick)).toBeGreaterThan(3);
   expect(Math.abs(first.rise - other.rise)).toBeGreaterThan(1);
+});
+
+
+it.each([0, Math.PI / angularFrequency(SWELLS[0])])('tracks the same waterline above and below 30 m at phase %f', time => {
+  const sim = new FluidSimEngine(5678);
+  const enc = region('twin_mirrors');
+  sim.initWorld({ ...enc, expedition: true, encounterId: enc.id, spawns: [{
+    name: 'Pilot', id: 'p', tier: 'sol_drifter', isPlayer: true, autoTrim: true,
+    pos: vec3(350, enc.terrainConfig.waterLevel! + 33.5, 705), vel: vec3(2,-9,-77),
+    upgrades: { governorStripped: false, harmonicCapacitor: false, vortexSculptor: false, counterRotatingRotor: false },
+  }] });
+  const p = sim.getPlayer()!;
+  sim.simTime = time;
+  let previous: number | undefined;
+  for (let i = 0; i < 95; i++) {
+    const s = sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
+    const sea = surfaceAt(sim.terrain, p.pos.x, p.pos.z, sim.simTime);
+    expect(s.playerAgl).toBeCloseTo(p.pos.y - sea.height, 6);
+    if (previous !== undefined) expect(Math.abs(previous - s.playerAgl!)).toBeLessThan(.6);
+    previous = s.playerAgl;
+  }
 });

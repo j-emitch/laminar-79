@@ -88,10 +88,10 @@ interface Vertex { pos: Vec3; velocity: Vec3 }
 
 /** Gerstner position and its material derivative. Preserve the horizontal
  * motion when projecting a hull onto the rendered triangles. */
-export function waveVertex(field: TerrainField, x: number, z: number, time: number, outer = false): Vertex {
+export function waveVertex(field: TerrainField, x: number, z: number, time: number, outer = false, cachedScale?: number): Vertex {
   const level = field.waterHeightAt(x, z);
   const river = field.riverMaskAt(x, z);
-  const scale = swellScale(field, x, z, level - field.heightAt(x, z), river);
+  const scale = cachedScale ?? swellScale(field, x, z, level - field.heightAt(x, z), river);
   const pos = vec3(x, level, z), velocity = vec3();
   if (scale <= .005) return { pos, velocity };
   const packet = waveGroup(x, z, time);
@@ -136,11 +136,23 @@ function triangle(x: number, z: number, a: Vertex, b: Vertex, c: Vertex): SwellS
   };
 }
 
+// Only shoreline coefficients are static. Reuse them while moving within
+// a patch. A region change replaces field.config and releases the old cache.
+const shore = new WeakMap<TerrainField['config'], Map<number, number>>();
 function point(field: TerrainField, i: number, j: number, time: number, row = 0) {
   const scale = 1 + row * spacing / half;
   const x = Math.fround(axis[i]) * scale;
   const z = TERRAIN_CENTER_Z + (Math.fround(axis[j] + TERRAIN_CENTER_Z) - TERRAIN_CENTER_Z) * scale;
-  return waveVertex(field, x, z, time, row > 0);
+  let map = shore.get(field.config);
+  if (!map) shore.set(field.config, map = new Map());
+  const key = (row * axis.length + j) * axis.length + i;
+  let scaleAtVertex = map.get(key);
+  if (scaleAtVertex === undefined) {
+    if (map.size >= 128) map.clear();
+    scaleAtVertex = swellScale(field, x, z, field.waterHeightAt(x,z) - field.heightAt(x,z), field.riverMaskAt(x,z));
+    map.set(key, scaleAtVertex);
+  }
+  return waveVertex(field, x, z, time, row > 0, scaleAtVertex);
 }
 
 /** Exact intersection with the displaced triangle, including the diagonal
