@@ -89,6 +89,17 @@ describe('the physical display between ordinary repaints', () => {
     frame();
     expect(glass.join()).not.toContain('245°');
     expect(glass.join()).toContain('+G');
+    if (mode === 'aero') {
+      expect(glass).toEqual(expect.arrayContaining(['AFT 27m', 'AT 0.0', 'ΔV 3.7']));
+      c.ahead = 18;
+      c.closing = -2.8;
+      c.range = 32;
+      c.relativeSpeed = 4.2;
+      frame();
+      expect(glass).toEqual(expect.arrayContaining(['FWD 32m', 'OUT 2.8', 'ΔV 4.2']));
+      expect(glass.at(-1)).toContain('+G');
+      expect(glass.join()).not.toContain('245°');
+    }
     expect(display.getMode()).toBe(selected);
   });
 

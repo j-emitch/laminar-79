@@ -151,6 +151,7 @@ export class LoadScope {
     // whole vertical sweep. Calls cannot interrupt a recovery.
     const distress = data.overload || data.recovering || data.blackout;
     const expanded = distress && !report && !bearing;
+    const motion = expanded && paired;
     const compact = paired && !distress;
     const checking = c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering;
     // A normal bearing already has a dedicated line below the reserve.
@@ -168,10 +169,12 @@ export class LoadScope {
       ctx.translate(0, -182);
       ctx.scale(1, 2);
     } else if (expanded) {
-      // Extend the chart to y=35 without changing the zero reference
-      // or load spacing in chart coordinates.
-      ctx.translate(0, -182 * 35 / height);
-      ctx.scale(1, 1 + 35 / height);
+      // In distress the full load column stays put. A wingmate needs
+      // two rows above the plot for range, closure and relative speed.
+      // Preserve its full six seconds and calibrated, signed sweep.
+      const inset = motion ? 35 : -35;
+      ctx.translate(0, 182 * inset / height);
+      ctx.scale(1, 1 - inset / height);
     }
     if (compact) {
       ctx.fillStyle = '#001018';
@@ -269,6 +272,13 @@ export class LoadScope {
     label('SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
       expanded ? 100 : 60, expanded ? 39 : 35, data.overload ? red : cyan, partOfHeader ? 153 : 222);
     if (expanded) label(SPAN + 's · ±' + 15 * factor + 'g', 16, 178, 35, cyan, 220);
+    if (motion) {
+      const r = formationReadings(c);
+      label(r.arc + ' ' + r.range, 244, 60, 35, gold, 122);
+      label(r.closure, 378, 60, 35, white, 120);
+      label(r.speed, 244, 99, 37, white, 169);
+      label('m/s', 428, 99, 34, cyan, 70);
+    }
     const showFactor = stacked && !checking && factor > 1;
     if (peak) {
       const x = expanded ? 12 : partOfHeader ? 343 : 245;

@@ -190,6 +190,7 @@ it('keeps both traces linear through extreme loads and separates distressed digi
   frame(17);
   const full = frame(25);
   expect(full.labels).toEqual(expect.arrayContaining(['PK +25.0g', '6s · ±30g']));
+  expect(full.labels).toEqual(expect.arrayContaining(['AFT 30m', 'AT 0.0', 'ΔV 3.0', 'm/s']));
   expect(new Set(full.readings.map(row => row[1])).size).toBe(3);
   expect(Math.min(...full.readings.map(row => row[2]))).toBeGreaterThan(200);
   const compact = frame(1);
