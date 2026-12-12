@@ -3,7 +3,7 @@ import { STANDARD_GRAVITY } from './gravity';
 import { DIVE_CUE, surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
-import { advanceAscent, gaugePressureKPa, VENT } from './depths';
+import { advanceAscent, gaugePressureKPa, VENT, waterCurrent } from './depths';
 import { bodyAxes, smoothstep, vec3, vDot, vLen, vSub } from './math';
 import type { AircraftState, SimSignals } from './types';
 
@@ -34,6 +34,7 @@ class Pickup {
   longest = 0;
   closest?: { gap: number; offset: number; depth: number; speed: number; limit: number; power: number };
   correction = 0;
+  bankRest = 0;
   tape = false;
   safeTick = 0;
   locked = false;
@@ -182,6 +183,31 @@ function playback(a: Pickup, tick: number) {
   return a.report;
 }
 
+// A brief bank at entry speed can carry Sol or Stardust across the
+// entire beam. Integrate the cross-current through the glide using
+// start, midpoint and end tide. Allow existing slip to decay as the
+// hull aligns, and let a tap settle before asking for another.
+function bankCue(a: Pickup, p: AircraftState, time: number) {
+  const distance = p.pos.z - RECORDER.z;
+  if (distance <= 0 || p.vel.z >= -5) return '';
+  if (Math.abs(p.controls.roll) > .12) {
+    a.bankRest = a.tick + 300;
+    return 'EASE ROLL';
+  }
+  if (a.tick < a.bankRest) return '';
+  const eta = distance / Math.max(24, Math.min(32, -p.vel.z * .9));
+  const flow = (u: number) => waterCurrent('saturnia_spires',
+    vec3(0, 0, p.pos.z - u * distance), time + eta * u).x;
+  const tide = flow(0);
+  const drift = p.pos.x + eta * (tide + 4 * flow(.5) + flow(1)) / 6 +
+    (p.vel.x - tide) * Math.min(eta, 3);
+  // Measured 0.18 s taps shifted a stock pass about 8 m at 200 m out
+  // and 16 m at 300 m. Never chase the last few metres of a centred pass.
+  const reach = Math.max(6, (distance - 100) * .078);
+  if (Math.abs(drift) < reach) return '';
+  return drift < 0 ? 'BANK RIGHT' : 'BANK LEFT';
+}
+
 // For Velvet's offshore slide, keep the correction up until the track reaches
 // the centre. Dropping it at the outer edge can leave the hull still
 // moving away. Tighten the aim on final for the narrower quiet beam.
@@ -211,6 +237,7 @@ function offshoreCue(a: Pickup, p: AircraftState, distance: number, steer: strin
   // half a metre off the early target while the jets still have power.
   if (depth < RECORDER.depth || projected < 19) a.depthCall = false;
   else if (a.tick >= a.depthCheck && projected >= (p.tier === 'velvet_saucer' ? 19.5 : 20)) a.depthCall = true;
+  if (!a.depthCall && steer.startsWith('BANK')) return steer + ' · TAP 0.18S';
   if (steer) return a.depthCall ? 'TAP UP · ' + steer : steer + ' · AIM 14M';
   if (a.depthCall) return `TAP UP · 14M · ${course}`;
   return `BEACON ${course} · ${Math.round(distance)}M`;
@@ -354,7 +381,8 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       if (a.sinking) return cue('TAP UP · AIM 14M');
       if (distance > 80 && f.depthM < 4) return cue('RELEASE · RIDE CURRENT');
       const ahead = Math.max(0, z - RECORDER.z) / Math.max(1, -p.vel.z);
-      const steer = lineCorrection(a, p, x + p.vel.x * Math.min(1.8, ahead), offshore, distance);
+      const steer = offshore && p.tier !== 'velvet_saucer' ? bankCue(a, p, sim.simTime)
+        : lineCorrection(a, p, x + p.vel.x * Math.min(1.8, ahead), offshore, distance);
       if (steer && !offshore) return cue(steer);
       // A slide must not hide the idle or tap call. Keep the target
       // depth alongside the steering prompt between corrections.

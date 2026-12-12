@@ -40,6 +40,11 @@ pull and let the hull settle. Repeat only if the call returns. If you
 overshoot the vent while submerged, keep the recorder coupled and turn
 toward the displayed compass heading to try again.
 
+On Sol and Stardust, look for **BANK LEFT** or **BANK RIGHT**. Tap
+**A** or **D** for about 0.18 seconds. Release promptly on **EASE ROLL**
+and let the hull settle. The cue takes the changing cross-current into
+account. A small offset can drift back into the beam with no correction.
+
 On Velvet, hold **Q** for **SLIDE LEFT** or **E** for **SLIDE RIGHT**.
 Release when the slide call clears. Watch the second half of the cue for
 a pitch tap or a request to idle. If the tide pushes you off line again,
