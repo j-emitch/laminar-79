@@ -44,3 +44,33 @@ it('withdraws unload advice on the tick the pilot releases negative pressure', (
   }
   throw new Error('did not reproduce negative g');
 });
+
+it('distinguishes applied counterpressure from a free stick while the yoke is still moving', () => {
+  const sim = new FluidSimEngine(1979);
+  const e = region('calibration');
+  sim.initWorld({ ...e, encounterId: e.id, spawns: [{
+    id: 'player', isPlayer: true, tier: 'sol_drifter', autoTrim: true, name: 'P',
+    pos: e.playerSpawnPos, vel: e.playerSpawnVel, upgrades: createDefaultDossier().upgrades,
+  }] });
+  const p = sim.getPlayer()!;
+  const read = (pitch: number) => {
+    const s = sim.step({ player: { ...createEmptyRawKeys(), throttleMode: 'persistent',
+      pitchDown: pitch < 0, pitchUp: pitch > 0, boost: true } });
+    return instruments(s, p);
+  };
+  let push = read(-1);
+  for (let i = 1; i < 60 && !push.overload; i++) push = read(-1);
+  expect(recoveryAction(push)).toBe('−G · EASE PUSH');
+  const pull = read(1);
+  expect(p.controls.pitch).toBeLessThan(0);
+  expect(pull.pitchCommand).toBe(1);
+  expect(pull.seat).toBeLessThan(-2.6);
+  expect(recoveryAction(pull)).toBe('−G · PULL HELD');
+  const free = read(0);
+  expect(free.pitchCommand).toBe(0);
+  expect(recoveryAction(free)).toBe('−G · STICK FREE');
+  const loaded = { ...push, hazard: 'EASE LOAD', seat: 9 };
+  expect(recoveryAction(loaded)).toBe('+G · PUSH HELD');
+  expect(recoveryAction({ ...loaded, pitchCommand: 1 })).toBe('+G · EASE PULL');
+  expect(recoveryAction({ ...loaded, pitchCommand: 0 })).toBe('+G · STICK FREE');
+});

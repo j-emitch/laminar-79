@@ -149,8 +149,12 @@ export function recoveryAction(data: Instruments): string {
     case 'TERRAIN': return 'TERRAIN · PULL UP';
     case 'SEABED': return 'SEABED · PULL UP';
     case 'STALL': return 'STALL · ' + stallMotion(data.alpha);
-    case 'NEGATIVE G': return data.pitchCommand < -0.05 ? '−G · EASE PUSH' : '−G · STICK FREE';
-    case 'EASE LOAD': return data.pitchCommand > 0.05 ? '+G · EASE PULL' : '+G · STICK FREE';
+    // A reversal reaches the hand before it reaches the seat. Acknowledge
+    // opposite pressure without asking for more or indicating a release.
+    case 'NEGATIVE G': return data.pitchCommand < -0.05 ? '−G · EASE PUSH'
+      : data.pitchCommand > 0.05 ? '−G · PULL HELD' : '−G · STICK FREE';
+    case 'EASE LOAD': return data.pitchCommand > 0.05 ? '+G · EASE PULL'
+      : data.pitchCommand < -0.05 ? '+G · PUSH HELD' : '+G · STICK FREE';
   }
   if (data.recovering) return 'AWAKE · LEVEL WINGS';
   return data.hazard === 'ICE' ? 'ICE · ANTI-ICE [I]' : '';
