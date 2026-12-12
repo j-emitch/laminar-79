@@ -1,3 +1,4 @@
+import { DIVE_CUE, recorderApproach } from './sim/recorder';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -1223,6 +1224,10 @@ class LaminarApp {
     ];
 
     if (chorus) {
+      if (chorus.start === 'twin_mirrors' && chorus.mode !== 'reverse') {
+        recorderApproach(spawns[0], enc.terrainConfig.waterLevel!);
+        chorus.oceanCue = DIVE_CUE;
+      }
       if (chorus.start === 'roche_slingshot') {
         spawns[0].pos = { x: 0, y: 1550, z: 300 };
         spawns[0].vel = { x: 0, y: 0, z: -80 };

@@ -1,3 +1,5 @@
+import { RECORDER } from '../sim/recorder';
+import { recorderBuoy } from './recorderBuoy';
 import * as THREE from 'three';
 import { currentAtTide, VENT, waterCurrent } from '../sim/depths';
 import { SeededRNG, type Vec3 } from '../sim/math';
@@ -151,12 +153,13 @@ export function buildDepthScenery(
   root.add(floor, ceiling, underside, forest, particles);
   const pelagia = terrain.config.biome === 'saturnia_spires';
   if (pelagia) buildPassage(root, optics);
+  const buoy = pelagia ? recorderBuoy(root, optics.uniforms.surface.value) : undefined;
   const clearGlints = pelagia ? markSurfaceCurrent(water) : undefined;
   const drift = new THREE.Vector3();
   let lastTime = 0;
   return {
     root,
-    update(pos: Vec3, time: number, depth: number) {
+    update(pos: Vec3, time: number, depth: number, search = false) {
       const active = depth > 0;
       if (root.visible !== active) {
         root.visible = active;
@@ -164,6 +167,7 @@ export function buildDepthScenery(
       }
       if (reef && (active || pos.y < optics.uniforms.surface.value + 16)) reef.update(pos, active);
       if (!active) return;
+      buoy?.update(time, Math.hypot(pos.x - RECORDER.x, pos.z - RECORDER.z), search);
       ceiling.position.copy(pos);
       // Use the pressure datum under the interpolated eye for Snell's window.
       optics.uniforms.surface.value = pos.y + depth;
@@ -174,6 +178,7 @@ export function buildDepthScenery(
     },
     dispose() {
       if (root.visible) water.visible = bed.visible = true;
+      buoy?.dispose();
       clearGlints?.();
       root.removeFromParent();
       root.traverse(obj => {

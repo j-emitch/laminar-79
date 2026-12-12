@@ -1,3 +1,4 @@
+import { recoverRecorder } from './recorder';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { createEmptyRawKeys } from './controlLaw';
 import { bodyAxes, vDot, vLen, vSub } from './math';
@@ -22,6 +23,7 @@ export class ChorusFlight {
   energyCue = '';
   // Ocean
   recorder = false;
+  coupled = false;
   oceanCue = '';
   // Orbital navigation
   matchedSeconds = 0;
@@ -89,7 +91,7 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   const wing = sim.aircraft.find(a => a.id === CHORUS);
   measureFormation(c, p, wing);
   // Energy observation
-  // Ocean observation
+  recoverRecorder(sim, p, c, signals);
   // Orbital observation
   // Pilot observation
   // Expedition observation
