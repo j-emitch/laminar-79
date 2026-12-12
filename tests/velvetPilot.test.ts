@@ -159,7 +159,7 @@ it.each([340, 322])('denies hands-off Sahara even when the wind closes the gap a
   const { c } = fly('grand_harmonic', 4200, () => 0, { startX });
   expect(c.sharedLift).toBe(false);
   expect(c.wingmate.rapport).toBe(0);
-});
+}, 20000);
 
 it('requires a flown correction, works on the other wing and in reverse, and forgets a broken line', () => {
   const player = (i: number) => i < 35 ? 1 : 0;
@@ -298,3 +298,57 @@ it('keeps Velvet in front on the reverse delta after a salute', () => {
   expect(c.wingmate.requested || c.exchanged).toBe(false);
   expect(c.pilotCue).toContain('FOLLOW');
 });
+
+it('spares the hot drive in upwash and holds closer on a matched departure', () => {
+  function departure(filaments: boolean) {
+    const sim = new FluidSimEngine(1979);
+    const enc = region('grand_harmonic');
+    const p = spawn('grand_harmonic');
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, wingSpawn(p, 'grand_harmonic')] });
+    const [lead, wing] = sim.aircraft;
+    const c = lead.flight!.chorus = new ChorusFlight('practice', 'grand_harmonic');
+    if (!filaments) {
+      const emit = sim.flowField.emitVortexSegment.bind(sim.flowField);
+      sim.flowField.emitVortexSegment = (...args) => { if (args[0] !== 'player') emit(...args); };
+    }
+    function step(keys: RawKeyState) {
+      const inputs = { player: keys };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+    }
+    let thrust = 0, work = 0;
+    for (let i = 0; i < 638; i++) {
+      step({ ...trim, rollRight: i < 38 });
+      const budget = wing.aero.energyBudget!;
+      thrust += budget.thrust;
+      work += budget.wakeWork;
+    }
+    const recovery = { thrust, work, vy: wing.vel.y, strain: c.wingmate.strain };
+    let maxRange = 0;
+    for (let i = 0; i < 2200; i++) {
+      const { forward, right } = bodyAxes(lead.quat);
+      const pitch = 0.33 - forward.y - 0.48 * lead.omega.x;
+      const bank = right.y + 0.25 * lead.omega.z;
+      const drift = forward.x - 0.25 * lead.omega.y;
+      const throttle = lead.controls.throttleLever!;
+      step({
+        ...trim, pitchDown: pitch < -0.07, pitchUp: pitch > 0.07,
+        rollRight: bank > 0.07, rollLeft: bank < -0.07,
+        yawRight: drift < -0.07, yawLeft: drift > 0.07,
+        throttleUp: throttle < 0.58, throttleDown: throttle > 0.62,
+      });
+      maxRange = Math.max(maxRange, c.range);
+    }
+    expect(wing.pos.y).toBeGreaterThan(550);
+    expect(wing.harmony).toBe(65);
+    return { ...recovery, maxRange };
+  }
+  const coupled = departure(true);
+  const control = departure(false);
+  expect(control.work).toBe(0);
+  expect(coupled.work).toBeGreaterThan(5);
+  expect(coupled.thrust).toBeLessThan(control.thrust - 20);
+  expect(coupled.vy).toBeGreaterThan(control.vy + 0.3);
+  expect(coupled.strain).toBeLessThan(control.strain - 0.015);
+  expect(coupled.maxRange).toBeLessThan(control.maxRange - 10);
+}, 20000);

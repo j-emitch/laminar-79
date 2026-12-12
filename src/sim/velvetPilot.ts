@@ -23,6 +23,7 @@ export class Wingmate {
   ticks = 0;
   work = 0;
   strain = 0;
+  resting = false;
   breakaway = 0;
   salute = 0;
   gratitude = 0;
@@ -128,6 +129,7 @@ export function resetVelvet(c: ChorusFlight): void {
   if (m.requested && !c.exchanged) c.leading = m.wasLeading;
   m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
   m.shift = m.correction = undefined;
+  m.resting = false;
   m.delivered = false;
   m.salute = m.ticks = m.work = m.gratitude = m.stable = c.wakePower = 0;
   m.answerTick = -1;
@@ -237,7 +239,13 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   // climb. It spends real thrust, visible in the same energy receipt.
   const climbing = (climb > 6 && p.controls.throttle > 0.32) || p.pos.y > 760;
   k.signature = climbing && speedError > 0;
-  const max = 0.82 - m.strain * 0.24;
+  // Rest the turbine under sustained upwash. Velvet trades a little
+  // airspeed for a cooler rotor, preserving her full-power climb margin.
+  const recoveryWindow = !c.leading && c.range < 60 && c.ahead < -20 &&
+    !avoid && !climbing && Math.abs(climb) < 4 && w.aero.airspeed > 65 &&
+    c.wakePower > 1.3 && (w.flowSample.foreignWake?.y ?? 0) > 0.16;
+  m.resting = recoveryWindow && station > -39 && closing < 3.5;
+  const max = m.resting ? 0.55 : 0.82 - m.strain * 0.24;
   const demand = clamp(feed + speedError * 0.095 + climb * 0.025, high ? 0.5 : 0.15, max);
   k.throttleUp = lever < demand - 0.008;
   k.throttleDown = lever > demand + 0.008;
@@ -264,9 +272,13 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     if (m.shift || m.requested || m.replying || c.answered) resetVelvet(c);
     return;
   }
-  // Only sustained excess power heats the little remaining drive.
-  // At 82% power it takes about 27 seconds to spend one thermal margin.
-  m.strain = clamp(m.strain + (w.controls.throttle - 0.71) / 360, 0, 1);
+  // A hot day lowers the sustainable rpm before the damaged turbine
+  // derates. High ram pressure improves cooling. No cooling is credited
+  // directly for proximity, good positioning, or reaching a milestone.
+  const hotAir = clamp(((w.aero.tempC ?? 20) - 39) / 3, 0, 1);
+  const ram = clamp((w.aero.airspeed - 74) / 18, 0, 1);
+  const sustainable = 0.71 - 0.125 * hotAir * (1 - ram);
+  m.strain = clamp(m.strain + (w.controls.throttle - sustainable) / 360, 0, 1);
   const follower = c.leading ? p : w;
   const leader = c.leading ? w : p;
   const flow = follower.flowSample;
@@ -381,6 +393,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.world !== 'grand_harmonic' ? (c.leading ? 'CHORUS · FOLLOW ME' : 'CHORUS · ON YOUR WING') :
     m.ticks && !c.sharedLift ? 'CHORUS · HOLD THE LINE' :
     c.wakePower < -1 ? 'CHORUS · OFFSET NOW' :
+    m.resting ? 'CHORUS · COOLING' :
     c.sharedLift ? 'CHORUS · ON YOUR WING' :
     Math.abs(c.right) < 12 && !m.shift ? 'CHORUS · WIDEN OUT' :
     c.right > 11 ? 'CHORUS · EASE RIGHT' : c.right < -11 ? 'CHORUS · EASE LEFT' :
