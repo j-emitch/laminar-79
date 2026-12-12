@@ -137,6 +137,8 @@ export class SoaringLine {
   private pulled = false;
   private pushed = false;
   private wavePush = '';
+  private catchCall = '';
+  private checkedAt = -1;
   private banked = false;
   private turned = false;
   private settled = 0;
@@ -157,6 +159,24 @@ export class SoaringLine {
     this.#pilot = undefined;
     this.chain.reset();
     this.column.reset();
+  }
+
+  /** Near peak sink the fast wing still has roughly 1.85 s to run to its
+   * low point. Allow 250 ms for the current load and about 20 m of lift
+   * from the following crest. This is a cue, never an input. */
+  private catchWave(p: AircraftState, phase: number, height: number, time: number) {
+    if (this.checkedAt < 0 && phase >= 0.432) {
+      this.checkedAt = time;
+      if (phase > 0.45 || p.vel.y >= 0 || p.aero.isStalled) return '';
+      const predicted = height + 1.85 * (p.vel.y + 2.45 * p.aero.gLoad) + 20;
+      if (predicted < -3.2) {
+        this.catchCall = 'CATCH PULL ' + Math.min(0.15, -0.0115 * predicted).toFixed(2) + 's';
+      } else if (predicted > 2.5) {
+        this.catchCall = 'CATCH PUSH ' + Math.max(0.04, Math.min(0.11, predicted * 0.008)).toFixed(2) + 's';
+      }
+    }
+    if (time - this.checkedAt > 0.45 || Math.abs(p.controls.pitch) > 0.08) this.catchCall = '';
+    return this.catchCall;
   }
 
   observe(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, signals: SimSignals) {
@@ -237,6 +257,8 @@ export class SoaringLine {
       this.rollGuide.reset();
       this.peak = 0;
       this.wavePush = '';
+      this.catchCall = '';
+      this.checkedAt = -1;
       this.target = this.receipt = '';
       this.altitude = p.pos.y;
       this.heading = bearing(forward);
@@ -321,7 +343,8 @@ export class SoaringLine {
         }
         c.energyCue = phase > 0.55 ? 'RETRY · MISSIONS' : this.wavePush;
       } else {
-        c.energyCue = 'LEVEL ' + Math.round(this.altitude) + 'M ' + signedWork(c.netWork);
+        const recovery = fast ? this.catchWave(p, phase, heightError, sim.simTime) : '';
+        c.energyCue = recovery || 'LEVEL ' + Math.round(this.altitude) + 'M ' + signedWork(c.netWork);
       }
     }
     if (this.crosswind) {

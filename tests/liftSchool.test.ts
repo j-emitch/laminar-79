@@ -126,6 +126,20 @@ it.each([
 );
 
 it.each([
+  [24, 4, 1], [30, 2, -1], [30, 2, 1], [42, 4, -1],
+])('coaches one manual catch on Stardust after opposing duration errors at %i ticks', (lag, frame, sign) => {
+  const { c, calls, peak, impulse } = lesson('stardust', 'wave', lag, frame, 0, 0, false, {
+    onset: [sign, -2 * sign], duration: [-2 * sign, 2 * sign],
+  });
+  expect(calls).toHaveLength(3);
+  expect(calls[2]).toContain(sign > 0 ? 'CATCH PULL' : 'CATCH PUSH');
+  expect(c.soaring, calls.join('/') + c.energyCue).toBe(true);
+  expect(c.netWork).toBeGreaterThan(150);
+  expect(peak).toBeLessThan(7);
+  expect(impulse).toBe(0);
+});
+
+it.each([
   ['sol_drifter', 'wave', 24, 2], ['velvet_saucer', 'wave', 42, 4],
   ['velvet_saucer', 'column', 24, 4], ['velvet_saucer', 'column', 42, 2],
 ] as const)('follows %s %s instructions at %i ticks of lag and %i ticks/frame',

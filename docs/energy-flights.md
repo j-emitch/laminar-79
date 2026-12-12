@@ -6,6 +6,8 @@ Open Missions and choose an Aurelia practice flight or Sahara · Sun Column. Cut
 
 On Sol-Drifter, pull into the rising air over the tarn, release and let the nose rise. As the updraft turns to sink, push forward for about a third of a second. Release. Watch the sink arrest in the next rising branch. Hold course and return to entry height. The glacier wave weakens east and west of the launch line. The pull and push calls anticipate the next change in the air using your ground speed and distance to the crest. On Stardust try **TAP PULL 0.09s**. The push follows your actual climb rate. A slightly longer opening tap might change **PUSH 0.17s** to **PUSH 0.18s**. The call stays steady while you act on it. On Sol the opening pull lasts about 0.29 seconds.
 
+On Stardust, release after the push and let the load ease. If you pushed too hard, **CATCH PULL** gives one last chance to meet the following crest. If the return looks high, **CATCH PUSH** asks for a very light forward tap. The immediate negative G warning takes priority. Leave the stick free until it clears.
+
 On Velvet Saucer the course starts higher in a thin inversion. Pull during spool-down to arrest the disc's initial sink. Release before idle, then pull for 0.42 seconds as the crest sweeps under the rim. The disc keeps rising even after the updraft ends. Push for 0.53 seconds as the return flow overtakes you. Pull through the trough for 0.82 seconds and let go. Smooth pressure keeps the sectors attached throughout. Power is measured from idle through the complete climb, descent and recovery.
 
 ## Crosswind · Dynamic soaring
