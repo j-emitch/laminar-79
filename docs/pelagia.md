@@ -1,13 +1,23 @@
 # Pelagia flight notes
 
 Choose Pelagia in Missions to practice the recorder run. For a first look
-at the waves, try Crest and Trough with your hands off the controls. The
-two approaches start half a swell cycle apart. Read the waterline and
-vertical speed at the first touch. Sol can snap the flaps on a late Space
-tap. With Velvet, try Q or E to slide across the moving face. The
-intercept changes as you steer. A Trough launch can reach a rising face,
-and a Crest launch can meet a soft one. The signed speed beside CREST
-predicts how quickly the waterline will rise along your track.
+at the waves, try **Crest** and **Trough** with your hands off the
+controls. These launches start half a swell cycle apart. A change of
+course or speed can put you on a different face of the wave.
+
+Read the predicted waterline motion along your track before contact.
+On Sol, **RISING +11M/S · WAIT** means the surface ahead will rise at
+about 11 m/s as you cross it. Wait for **TAP SPACE** to snap the flaps
+and trade forward speed for a higher skip. Keep the flaps in for a
+**SOFT FACE** (level to 3 m/s upward) or **FALLING** water.
+On **SHORT RISE · NO FLAPS**, hold your line. The flaps can delay
+contact just enough to miss the steepest part of the wave. Even if
+the water is still rising, a softer push can leave you lower. With
+Velvet, try Q or E to slide across the moving face.
+
+At contact, **SEA** gives the height above or below mean sea level,
+followed by your vertical speed. A wave can be 4 m high and already
+falling under you. A rising face below sea level can throw you higher.
 
 On quick successive skips, read the first waterline and vertical speed,
 then compare the signed speeds marked **#1** and **#2**. If you skip again

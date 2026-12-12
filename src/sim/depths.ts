@@ -243,10 +243,14 @@ export function waveContact(field: TerrainField, pos: Vec3, sample: TerrainSampl
   return sea;
 }
 
+type SkimmingHull = Pick<AircraftState, 'tier' | 'vel' | 'pos' | 'omega'> & {
+  controls: Pick<AircraftState['controls'], 'signature' | 'yaw'>;
+};
+
 /** Resolve contact in the frame of the moving face. The normal impulse
  * redirects momentum, and wetted drag dissipates tangential relative speed.
  * Continuous planing damps the rebound and pays drag per second, not per tick. */
-export function skim(craft: AircraftState, sea: SwellSample, planing: boolean, dt: number) {
+export function skim(craft: SkimmingHull, sea: SwellSample, planing: boolean, dt: number) {
   const relative = vSub(craft.vel, sea.velocity);
   const closing = -vDot(relative, sea.normal);
   craft.pos.y = sea.height + HULL_CLEARANCE;

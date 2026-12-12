@@ -69,7 +69,44 @@ it.each([0, 56])('requires real lift on the solo pull inside the approach circle
   expect(plume > 1).toBe(!x);
   expect(cues.has('PULL UP AT VENT')).toBe(!x);
   if (x) expect(cues).toContain('VENT LEFT');
+  expect(cues.has('RISE THROUGH SWELL')).toBe(!x);
   expect(f.chart.qualifications.includes('breach')).toBe(!x);
+});
+
+it.each([
+  ['sol_drifter', 490, 562],
+  ['velvet_saucer', 482, 548],
+  ['stardust', 470, 535],
+] as const)('keeps %s solo pull timing without calling an unsupported rise beside the vent', (tier, first, rise) => {
+  for (const offset of [0, 56]) {
+    const sim = new FluidSimEngine(682341), world = region('twin_mirrors');
+    const spawn = {
+      id: 'p', name: 'Pilot', isPlayer: true, tier, pos: vec3(), vel: vec3(),
+      upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+    };
+    recorderApproach(spawn, world.terrainConfig.waterLevel!);
+    spawn.pos.x = offset;
+    sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
+    const p = sim.getPlayer()!, f = p.flight!, judge = new FlightJudge();
+    f.chart.qualifications.push('ridge');
+    let pull = Infinity, call = Infinity, correct = false, lifted = false;
+    for (let i = 0; i < 1240; i++) {
+      const s = sim.step({ p: {
+        ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: i >= 20 && i < 69,
+        throttleUp: i >= 20 && i < 102, pitchUp: i >= pull && i < pull + 81,
+      } });
+      judge.step(p, s);
+      if (offset ? p.pos.z < 157 : f.cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 33);
+      if (f.cue === 'RISE THROUGH SWELL') call = Math.min(call, i);
+      if (f.cue === 'VENT LEFT' && p.vel.y > 1 && i > pull) correct = true;
+      if ((f.ventMps ?? 0) > 0) lifted = true;
+    }
+    expect(lifted).toBe(!offset);
+    expect(correct).toBe(!!offset);
+    if (!offset) expect(pull).toBe(first + 33);
+    expect(call).toBe(offset ? Infinity : rise);
+    expect(f.chart.qualifications.includes('breach')).toBe(!offset);
+  }
 });
 
 it.each([[50, 14], [42, 4]])('cannot carry an aborted solo climb to a new pull at z=%i', (z, end) => {

@@ -380,7 +380,11 @@ export class FlightJudge {
         return 'CLIMB THROUGH SHEAR';
       case 'dive': return 'RELEASE · RIDE CURRENT';
       case 'channel': return 'FOLLOW THE CURRENT';
+      case 'surface':
       case 'vent': {
+        // The pilot may start pulling anywhere in the approach circle.
+        // Keep coaching the intercept until this ascent touches the jet.
+        if (a.stage === 'surface' && (a.rising || (f.ventMps ?? 0) > 0)) return 'RISE THROUGH SWELL';
         if (!ventApproach(p)) return 'FOLLOW THE CURRENT';
         // A parallel pass can enter the lesson circle without ever
         // intercepting the plume. Call the correction before the pull.
@@ -393,7 +397,6 @@ export class FlightJudge {
         }
         return 'PULL UP AT VENT';
       }
-      case 'surface': return 'RISE THROUGH SWELL';
       case 'clearRing': return this.message;
       case 'hop':
         // A glancing pass can count on the very first tick in the shell.

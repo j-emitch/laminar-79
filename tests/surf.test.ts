@@ -11,7 +11,7 @@ import type { CraftTierId } from '../src/sim/types';
 
 function fly(
   tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reaction = Infinity,
-  line?: { dx: number; speed: number; face: string }
+  line?: { dx: number; speed: number; face: string; start?: number; manualTap?: number; pull?: [number, number] }
 ) {
   const enc = region('twin_mirrors');
   const sim = new FluidSimEngine(8034);
@@ -24,7 +24,7 @@ function fly(
     spawn.pos.x += line.dx;
     spawn.vel.z -= line.speed;
   }
-  const practiceTick = phase === 'crest' ? undefined : Math.round(HALF_SWELL_SECONDS / FIXED_DT);
+  const practiceTick = line?.start ?? (phase === 'crest' ? undefined : Math.round(HALF_SWELL_SECONDS / FIXED_DT));
   sim.initWorld({ ...enc, expedition: true, spawns: [spawn], encounterId: enc.id, practiceTick });
   expect(sim.passage.inbound).toBe(false);
   expect(sim.tickCount).toBe(practiceTick ?? 0);
@@ -32,12 +32,15 @@ function fly(
   const c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.surf = phase;
   const advice: string[] = [];
-  let tick = 0, rise = 0, snapshot = '', depth = 0;
+  let tick = 0, rise = 0, climb = 0, snapshot = '', depth = 0;
   let warning = 0, tap = Infinity, strongest = -Infinity, error = 0;
   for (let i = 1; i <= 320; i++) {
+    const { x: lastX, z: lastZ } = p.pos;
+    const flapAt = line?.manualTap ?? tap + reaction;
     const signals = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: dive && i >= 105 && i < 160,
-      signature: i >= tap + reaction && i < tap + reaction + 30,
+      pitchUp: !!line?.pull && i >= line.pull[0] && i <= line.pull[1],
+      signature: i >= flapAt && i < flapAt + 30,
     } });
     chorusStep(sim, signals);
     const panel = instruments(signals, p);
@@ -77,9 +80,15 @@ function fly(
       expect(instruments(signals, p).near).toBe(true);
       f.chorus = c;
     }
-    if (i === 40) expect(c.oceanCue.startsWith((line?.face ?? phase).toUpperCase())).toBe(true);
+    const face = line?.face ?? (phase === 'crest' ? 'RISING' : 'FALLING');
+    if (i === 40) expect(c.oceanCue.startsWith(face)).toBe(true);
     if (!tick && !signals.recentWaterSplash) advice.push(c.oceanCue);
     if (signals.recentWaterSplash && !tick) {
+      // Measure the change along the actual ground track independently
+      // of the forecast's slope and material velocity.
+      const before = surfaceAt(sim.terrain, lastX, lastZ, sim.simTime - FIXED_DT);
+      const after = surfaceAt(sim.terrain, p.pos.x, p.pos.z, sim.simTime);
+      climb = (after.height - before.height) / FIXED_DT;
       tick = i;
       rise = p.vel.y;
       snapshot = c.oceanCue;
@@ -89,7 +98,7 @@ function fly(
   expect(c.coupled || c.recorder).toBe(false);
   expect(tick).toBeGreaterThan(0);
   expect(error).toBeLessThan(1e-5);
-  return { tick, rise, snapshot, cue: c.oceanCue, depth, warning, tap, strongest, advice };
+  return { tick, rise, climb, snapshot, cue: c.oceanCue, depth, warning, tap, strongest, advice };
 }
 
 it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
@@ -128,7 +137,7 @@ it('gives Sol time to catch the crest with a late flap tap and keep the trough c
 
 
 it('follows the actual moving face when a line change reverses the flap advice', () => {
-  const line = { dx: -21, speed: 6, face: 'CREST' };
+  const line = { dx: -21, speed: 6, face: 'RISING' };
   const neutral = fly('sol_drifter', 'trough', false, Infinity, line);
   const strong = fly('sol_drifter', 'trough', false, 30, line);
   const gentle = fly('sol_drifter', 'crest', false, 30, { ...line, face: 'SOFT FACE' });
@@ -138,12 +147,75 @@ it('follows the actual moving face when a line change reverses the flap advice',
   expect(gentle.rise).toBeLessThan(8);
 });
 
+it('calls out motion along the track even when the higher wave is falling', () => {
+  const high = fly('sol_drifter', 'crest', false, 30, { start: 201, dx: 4, speed: 1, face: 'FALLING' });
+  expect(high.snapshot).toBe('SEA +4.4M · +1.1M/S');
+  expect(high.climb).toBeCloseTo(-1.59, 1);
+  expect(new Set(high.advice)).toEqual(new Set(['FALLING · NO FLAPS']));
+  expect(high.tap).toBe(Infinity);
+
+  const low = fly('sol_drifter', 'crest', false, Infinity, { start: 201, dx: -17, speed: 3, face: 'RISING' });
+  expect(low.snapshot).toBe('SEA -3.5M · +19.1M/S');
+  expect(low.climb).toBeCloseTo(11.39, 1);
+  expect(low.advice[39]).toBe('RISING +11M/S · WAIT');
+  expect(low.tap).toBe(198);
+  expect(low.tick - low.tap).toBe(49);
+});
+
+it('warns Sol when a flap tap would carry the shoes just past a narrow lip', () => {
+  const line = { start: 91, dx: 8, speed: 10, face: 'RISING' };
+  const clean = fly('sol_drifter', 'crest', false, 29, line);
+  expect(clean.tap).toBe(Infinity);
+  expect(clean.advice.filter((cue, i) => cue !== clean.advice[i - 1])).toEqual([
+    'FALLING · NO FLAPS', 'RISING +14M/S · WAIT', 'SHORT RISE · NO FLAPS',
+  ]);
+  expect(clean.advice[93]).toBe('SHORT RISE · NO FLAPS');
+  expect(clean.tick).toBe(143);
+  expect(clean.rise).toBeGreaterThan(21);
+
+  // Ignore the call and extend the shoes anyway. The controls remain live.
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 123 });
+  expect(late.tick).toBe(clean.tick + 1);
+  expect(late.rise).toBeLessThan(3);
+});
+
+it('compares both rebounds when a brief pull puts stock Sol over a rapidly softening rise', () => {
+  const line = { dx: 0, speed: 0, face: 'RISING', pull: [50, 63] as [number, number] };
+  const clean = fly('sol_drifter', 'crest', false, 29, line);
+  expect(clean.advice[116]).toBe('SHORT RISE · NO FLAPS');
+  expect(clean.tap).toBe(Infinity);
+  expect(clean.tick).toBe(167);
+  expect(clean.rise).toBeCloseTo(24.98, 1);
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 146 });
+  expect(late.tick).toBe(168);
+  expect(late.rise).toBeCloseTo(4.87, 1);
+});
+
+it('catches a rising face behind a falling one as the sink rate eases', () => {
+  const line = { start: 570, dx: 4, speed: -5, face: 'FALLING' };
+  const clean = fly('sol_drifter', 'trough', false, Infinity, line);
+  const assisted = fly('sol_drifter', 'trough', false, 29, line);
+  expect(assisted.tap).toBe(219);
+  expect(assisted.tick).toBe(268);
+  expect(assisted.rise).toBeGreaterThan(clean.rise + 2);
+});
+
+it('protects a short rising face on a slower track as well', () => {
+  const line = { start: 195, dx: 0, speed: -5, face: 'FALLING' };
+  const clean = fly('sol_drifter', 'crest', false, 29, line);
+  expect(clean.advice[214]).toBe('SHORT RISE · NO FLAPS');
+  expect(clean.tap).toBe(Infinity);
+  expect(clean.rise).toBeGreaterThan(8);
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 244 });
+  expect(late.rise).toBeLessThan(0);
+});
+
 it('keeps one decision through the flap window either side of a displaced triangle edge', () => {
-  const line = { dx: -18, speed: 5, face: 'CREST' };
+  const line = { dx: -18, speed: 5, face: 'RISING' };
   const low = fly('sol_drifter', 'crest', false, 24, line);
   expect(low.tick).toBe(155);
   expect(low.tap).toBe(Infinity);
-  expect(new Set(low.advice.slice(-60))).toEqual(new Set(['TROUGH · NO FLAPS']));
+  expect(new Set(low.advice.slice(-60))).toEqual(new Set(['FALLING · NO FLAPS']));
 
   const rising = { ...line, dx: -19 };
   const neutral = fly('sol_drifter', 'crest', false, Infinity, rising);
