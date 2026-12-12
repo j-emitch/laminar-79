@@ -24,11 +24,15 @@ function launch() {
 
 function render(scope: LoadScope, data: ReturnType<typeof instruments>, now: number) {
   const labels: string[] = [];
+  const cursors: number[] = [];
   const ctx = new Proxy({
+    fillRect(x: number, y: number, width: number, height: number) {
+      if (width === 10 && height === 36 && y === 146) cursors.push(x + 5);
+    },
     fillText(text: string) { labels.push(text); },
   }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
   scope.draw(ctx as unknown as CanvasRenderingContext2D, data, now);
-  return labels;
+  return { labels, cursors };
 }
 
 it('reports the true signed peak across render strides after a rapid inverted push and release', () => {
@@ -55,7 +59,11 @@ it('reports the true signed peak across render strides after a rapid inverted pu
       expect(peak).toBeLessThan(-Math.max(...seats));
       expect(scope.live.count).toBe(307);
       expect(scope.live.seat.slice(0, 307)).toEqual(Float64Array.from(seats));
-      expect(render(scope, panel, now)).toContain('PK ' + peak.toFixed(1) + 'g');
+      const { labels, cursors } = render(scope, panel, now);
+      expect(labels).toContain('PK ' + peak.toFixed(1) + 'g');
+      expect(cursors).toHaveLength(1);
+      const age = (306 - seats.indexOf(peak)) * FIXED_DT;
+      expect(cursors[0]).toBeCloseTo(496 - 252 * age / 6);
     }
   }
 });
@@ -74,7 +82,7 @@ it('expires single-tick peaks on the six-second boundary and resets on an interr
   const read = () => {
     const panel = instruments(s, p);
     scope.update(panel, s, 'grand_harmonic', false);
-    return render(scope, panel, s.simTime);
+    return render(scope, panel, s.simTime).labels;
   };
   for (let t = 0; t < SIZE + 4; t++) sample(t, t === 4 ? -8.73 : t === 5 ? 8.64 : 1);
   expect(scope.live.count).toBe(SIZE);

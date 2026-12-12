@@ -148,19 +148,34 @@ export class LoadScope {
     // Preserve six seconds of history while flying close. Recover the
     // full-resolution plot immediately when the pilot is in distress.
     const compact = paired && !data.overload && !data.recovering && !data.blackout;
-    const start = compact ? 256 : 16;
+    const start = compact ? 244 : 16;
     const width = 496 - start;
+    const top = compact ? 146 : 70;
+    const height = 182 - top;
+    if (compact) {
+      ctx.fillStyle = '#001018';
+      ctx.fillRect(start - 3, top, width + 8, height);
+    }
     // Keep signed peaks on the same linear scale. Give negative g the
     // lower third of the compact display and leave room for a 15 g pull.
     const y = (g: number) => compact ? 169 - clamp(g, -8, 16) * 1.4 : 124 - clamp(g, -16, 16) * 3.25;
+    // Compact glass projects to only twelve pixels high at 720p.
+    // Leave the signed zero reference, but omit minor grid lines here.
     for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
-      if (compact && g < -8) continue;
-      ctx.fillStyle = g === 0 ? '#5e9c9e' : '#16343f';
+      if (compact && g !== 0) continue;
+      ctx.fillStyle = g === 0 ? '#427386' : '#16343f';
       ctx.fillRect(start, y(g), width, g === 0 ? 4 : 2);
     }
-    ctx.fillStyle = '#387280';
-    for (let i = 0; i <= SPAN; i++) ctx.fillRect(start + i * width / SPAN, compact ? 146 : 70, compact ? 3 : 2, compact ? 36 : 108);
+    ctx.fillStyle = compact ? '#6095a9' : '#387280';
+    for (let i = 0; i <= SPAN; i++) {
+      const x = start + i * width / SPAN;
+      if (compact) {
+        ctx.fillRect(x - 2, top, 4, i % 3 ? 9 : 14);
+        ctx.fillRect(x - 2, top + height - 5, 4, 5);
+      } else ctx.fillRect(x, top, 2, height);
+    }
     let peak = 0;
+    let peakX = 0;
     const plot = (trace: Trace, values: Float64Array, origin: number, color: string, thickness: number) => {
       ctx.beginPath();
       ctx.lineWidth = thickness;
@@ -173,12 +188,15 @@ export class LoadScope {
         const value = values[i];
         ctx.lineTo(x, y(value));
         if (compact && values === this.live.seat && loadWarning(value) &&
-            Math.abs(value) > Math.abs(peak)) peak = value;
+            Math.abs(value) > Math.abs(peak)) {
+          peak = value;
+          peakX = x;
+        }
       }
       ctx.stroke();
     };
-    plot(this.live, this.live.hull, now - SPAN, gold, 12);
-    plot(this.live, this.live.seat, now - SPAN, cyan, 6);
+    plot(this.live, this.live.hull, now - SPAN, gold, compact ? 14 : 12);
+    plot(this.live, this.live.seat, now - SPAN, cyan, compact ? 7 : 6);
     // A hard excursion reads even at 720p. Show the unsafe portions of
     // the actual seat trace in red through both overload and recovery.
     ctx.fillStyle = red;
@@ -187,8 +205,16 @@ export class LoadScope {
       const g = this.live.seat[index];
       if (!loadWarning(g)) continue;
       const x = start + (this.live.time[index] - now + SPAN) * width / SPAN;
-      if (x < start || x > 497) continue;
-      ctx.fillRect(x - 4, y(g) - 5, 9, 10);
+      if (x < start - 1e-6 || x > 497) continue;
+      ctx.fillRect(x - 5, y(g) - 6, 11, 12);
+    }
+    // A tall red cursor and a white centre tie the signed peak label
+    // to its actual instant. Even one tick survives at cockpit distance.
+    if (peak) {
+      ctx.fillStyle = red;
+      ctx.fillRect(peakX - 5, top, 10, height);
+      ctx.fillStyle = white;
+      ctx.fillRect(peakX - 6, y(peak) - 4, 12, 8);
     }
     // A bright writing head marks the current reading, even in the
     // first frame before there is enough history to stroke a line.
@@ -213,9 +239,11 @@ export class LoadScope {
     } else if (peak && !report) {
       // Once the hands come off, retain the largest unsafe seat excursion
       // until its event leaves the graph. The current load stays up top.
-      ctx.fillStyle = '#352232';
+      ctx.fillStyle = '#491627';
       ctx.fillRect(12, 146, 220, 36);
-      label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g', 20, 176, 35, white, 204);
+      ctx.fillStyle = red;
+      ctx.fillRect(12, 146, 8, 36);
+      label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g', 26, 177, 37, white, 200);
     }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
