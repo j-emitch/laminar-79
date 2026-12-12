@@ -50,6 +50,10 @@ export class Wingmate {
   crossed = false;
   matched = false;
   steering = 0;
+  moon = 0;
+  under = false;
+  highApproach = false;
+  sidestep = 0;
   clearance = Infinity;
   regroup = false;
 }
@@ -129,7 +133,8 @@ export function resetVelvet(c: ChorusFlight): void {
   if (m.requested && !c.exchanged) c.leading = m.wasLeading;
   m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
   m.shift = m.correction = undefined;
-  m.resting = false;
+  m.resting = m.highApproach = false;
+  m.moon = 0;
   m.delivered = false;
   m.salute = m.ticks = m.work = m.gratitude = m.stable = c.wakePower = 0;
   m.answerTick = -1;
@@ -138,7 +143,7 @@ export function resetVelvet(c: ChorusFlight): void {
 
 /** Forecast the terrain under the velocity vector. Use a corridor on each
  * side to choose a detour rather than following a leader into a ridge. */
-function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState) {
+function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState, p: AircraftState) {
   const { vel, pos } = w;
   const side = vNorm(vec3(-vel.z, 0, vel.x));
   const clear = (seconds: number, across = 0) => sim.terrain.sample({
@@ -146,6 +151,26 @@ function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState) {
     y: pos.y + Math.min(0, vel.y) * seconds,
     z: pos.z + vel.z * seconds + side.z * across,
   }).agl;
+  // Forecast the closing arc against the moving moon. The extra radius
+  // covers gravitational curvature between here and closest approach.
+  m.moon = Math.max(0, m.moon - 6);
+  for (const b of sim.gravity.bodies) {
+    for (const craft of [p, w]) {
+      const r = vSub(craft.pos, b.pos);
+      const v = vSub(craft.vel, b.vel);
+      const t = clamp(-vDot(r, v) / Math.max(vDot(v, v), 1), 0, 3);
+      const a = 0.5 * t * t * b.orbitSpeed ** 2;
+      const miss = vec3(r.x + v.x * t + a * (b.pos.x - b.orbitCenter.x),
+        r.y + v.y * t + a * (b.pos.y - b.orbitCenter.y),
+        r.z + v.z * t + a * (b.pos.z - b.orbitCenter.z));
+      if (vDot(miss, miss) > (b.radius + 50) ** 2 || t <= 0) continue;
+      if (!m.moon) {
+        m.under = r.y < 0;
+        m.sidestep = Math.sign(vDot(miss, side) || 1);
+      }
+      m.moon = 144;
+    }
+  }
   m.clearance = Math.min(clear(1), clear(2), clear(3));
   m.steering = 0;
   if (m.clearance < 55) {
@@ -172,7 +197,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const rel = vSub(p.vel, w.vel);
   const offSide = lateral * m.side;
   if (offSide < -9) m.side *= -1;
-  if (sim.tickCount % 6 === 0) lookout(sim, m, w);
+  if (sim.tickCount % 6 === 0) lookout(sim, m, w, p);
   if (Number.isFinite(c.range)) {
     if (c.range > 110) m.regroup = true;
     if (c.range < 65 && c.relativeSpeed < 12) m.regroup = false;
@@ -196,11 +221,16 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const route = nearPlume && p.flight?.world === 'velvet_shear'
     ? vNorm(vec3(fix.x - w.pos.x, 0, fix.z - w.pos.z)) : undefined;
   let sink = 0;
+  m.highApproach = false;
   if (nearPlume && p.flight?.world === 'grand_harmonic') {
     // Predict the dust column at the closest approach. Reaching its hot
     // centre near mid-height gives more lift than flying over the cap.
     const along = vDot(vSub(fix, w.pos), h);
     const eta = along / Math.max(35, vDot(w.vel, h));
+    // An early descent avoids the 270 m shear and the moon beyond it.
+    // Leave time for a normal stick push without chasing a missed mark.
+    m.highApproach = eta > 3 && eta < 11 && p.pos.y > 230 &&
+      p.vel.y > -7 && (p.aero.agl ?? 0) > 120;
     if (eta > 0 && eta < 9) {
       const lead = dustColumnAt(sim.simTime + eta);
       const intercept = vDot(vSub(lead, w.pos), starboard) / Math.max(2, eta);
@@ -208,12 +238,16 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
       sink = clamp((p.pos.y - lead.y) / 2, 0, 28);
     }
   }
+  if (m.moon) lateralError += m.sidestep * 9;
   const turnError = route && vDot(route, forward) > 0.45 ?
     vDot(h, ownSide) + clamp(vDot(route, ownSide), -0.4, 0.4) : vDot(h, ownSide);
   const needTurn = vDot(h, forward) < 0;
   const turn = needTurn ? Math.sign(turnError || 1) : turnError;
   let targetBank = clamp(lateralError * 0.034 + turn * 0.28, -0.7, 0.7);
   const high = w.pos.y > 1100;
+  // At high pitch the push-over reverses the lateral lift component.
+  // Roll into negative lift to keep the turn on the clear side of the moon.
+  if (m.moon && m.under && forward.y > 0.5) targetBank = -m.sidestep * 0.45;
   if (high) targetBank = 0;
   const slide = clamp(lateralError * 0.075 + turn * 0.35 + w.omega.y * 0.5, -1, 1);
   k.yawLeft = slide < -0.17;
@@ -377,7 +411,9 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   }
   if (m.gratitude > 0) m.gratitude--;
   c.pilotCue = m.clearance < 38 ? 'CHORUS · RIDGE · CLIMB' :
+    m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
+    m.highApproach ? 'DUST · DESCEND TO 210M' :
     m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : 'CHORUS · SLOW TO 75') :
     c.joined && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :

@@ -352,3 +352,48 @@ it('spares the hot drive in upwash and holds closer on a matched departure', () 
   expect(coupled.strain).toBeLessThan(control.strain - 0.015);
   expect(coupled.maxRange).toBeLessThan(control.maxRange - 10);
 }, 20000);
+
+it.each([[-35, 14], [-38, 10]])('warns before Chronos, breaks clear even after impact, and leads to lift at %i m', (station, offset) => {
+  function approach(respond: boolean) {
+    const sim = new FluidSimEngine(1979);
+    const enc = region('grand_harmonic');
+    const player = spawn('grand_harmonic', 75);
+    player.pos = { x: 370, y: 250, z: 490 };
+    const wing = wingSpawn(player, 'grand_harmonic');
+    wing.pos = { x: 370 + offset, y: 250, z: 490 + station };
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+    const [p, w] = sim.aircraft;
+    const c = p.flight!.chorus = new ChorusFlight('reverse', 'grand_harmonic');
+    c.joined = true;
+    let approach = Infinity, alarm = Infinity, contact = Infinity;
+    let range = 0, separation = Infinity, clearance = Infinity, lift = 0;
+    for (let i = 0; i < 1370; i++) {
+      const t = i - approach;
+      const inputs = { player: { ...trim, pitchDown: respond && t >= 160 && t < 210,
+        pitchUp: respond && t >= 270 && t < 295 } };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+      if (c.pilotCue.includes('DESCEND')) approach = Math.min(approach, i);
+      if (c.pilotCue.includes('MOON')) alarm = Math.min(alarm, i);
+      if (sim.gravity.sample(p.pos).dominantBodyDist < 8.01) contact = Math.min(contact, i);
+      clearance = Math.min(clearance, sim.gravity.sample(w.pos).dominantBodyDist);
+      range = Math.max(range, c.range);
+      separation = Math.min(separation, c.range);
+      lift += w.flowSample.thermalUpdraft / 120;
+    }
+    expect(approach).toBeLessThan(60);
+    expect(w.harmony).toBe(65);
+    expect(separation).toBeGreaterThan(16);
+    return { alarm, contact, range, clearance, lift };
+  }
+  const ignored = approach(false);
+  expect(ignored.contact).toBeLessThan(1350);
+  expect(ignored.alarm).toBeLessThan(ignored.contact - 240);
+  expect(ignored.range).toBeLessThan(85);
+  expect(ignored.clearance).toBeGreaterThan(20);
+  const followed = approach(true);
+  expect(followed.contact).toBe(Infinity);
+  expect(followed.range).toBeLessThan(115);
+  expect(followed.clearance).toBeGreaterThan(100);
+  expect(followed.lift).toBeGreaterThan(ignored.lift + 15);
+}, 30000);
