@@ -11,7 +11,7 @@ import type { CraftTierId } from '../src/sim/types';
 
 function fly(
   tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reaction = Infinity,
-  line?: { dx: number; speed: number; face: string; start?: number; manualTap?: number }
+  line?: { dx: number; speed: number; face: string; start?: number; manualTap?: number; pull?: [number, number] }
 ) {
   const enc = region('twin_mirrors');
   const sim = new FluidSimEngine(8034);
@@ -39,6 +39,7 @@ function fly(
     const flapAt = line?.manualTap ?? tap + reaction;
     const signals = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: dive && i >= 105 && i < 160,
+      pitchUp: !!line?.pull && i >= line.pull[0] && i <= line.pull[1],
       signature: i >= flapAt && i < flapAt + 30,
     } });
     chorusStep(sim, signals);
@@ -176,6 +177,27 @@ it('warns Sol when a flap tap would carry the shoes just past a narrow lip', () 
   const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 123 });
   expect(late.tick).toBe(clean.tick + 1);
   expect(late.rise).toBeLessThan(3);
+});
+
+it('compares both rebounds when a brief pull puts stock Sol over a rapidly softening rise', () => {
+  const line = { dx: 0, speed: 0, face: 'RISING', pull: [50, 63] as [number, number] };
+  const clean = fly('sol_drifter', 'crest', false, 29, line);
+  expect(clean.advice[116]).toBe('SHORT RISE · NO FLAPS');
+  expect(clean.tap).toBe(Infinity);
+  expect(clean.tick).toBe(167);
+  expect(clean.rise).toBeCloseTo(24.98, 1);
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 146 });
+  expect(late.tick).toBe(168);
+  expect(late.rise).toBeCloseTo(4.87, 1);
+});
+
+it('catches a rising face behind a falling one as the sink rate eases', () => {
+  const line = { start: 570, dx: 4, speed: -5, face: 'FALLING' };
+  const clean = fly('sol_drifter', 'trough', false, Infinity, line);
+  const assisted = fly('sol_drifter', 'trough', false, 29, line);
+  expect(assisted.tap).toBe(219);
+  expect(assisted.tick).toBe(268);
+  expect(assisted.rise).toBeGreaterThan(clean.rise + 2);
 });
 
 it('protects a short rising face on a slower track as well', () => {

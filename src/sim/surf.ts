@@ -1,4 +1,4 @@
-import { HULL_CLEARANCE } from './depths';
+import { HULL_CLEARANCE, skim } from './depths';
 import type { ChorusFlight } from './chorus';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { vDot, vec3, type Vec3 } from './math';
@@ -41,12 +41,15 @@ function deepRun(sim: FluidSimEngine, p: AircraftState) {
 interface Face {
   tick: number;
   arrival: number;
+  vy: number;
   climb: number;
   display: number;
   shortRise: boolean;
   cut: number;
 }
 
+const SCAN_TICKS = 6;
+const TICK_SECONDS = 1 / 120;
 const faces = new WeakMap<AircraftState, Face>();
 const diveUntil = new WeakMap<AircraftState, number>();
 const flapCall = new WeakMap<AircraftState, { until: number; cue: string; tapped: boolean }>();
@@ -57,6 +60,17 @@ function waterlineSpeed({ normal, velocity }: SwellSample, vel: Vec3) {
   return (vDot(normal, velocity) - normal.x * vel.x - normal.z * vel.z) / normal.y;
 }
 
+// Compare first-touch impulses on isolated Sol hulls. Reuse the game's
+// actual moving-surface restitution, wetted drag and momentum limits.
+function rebound(vel: Vec3, sea: SwellSample, signature: number) {
+  const hull = {
+    tier: 'sol_drifter' as const, vel: { ...vel }, pos: vec3(), omega: vec3(),
+    controls: { signature, yaw: 0 },
+  };
+  skim(hull, sea, false, TICK_SECONDS);
+  return hull.vel.y;
+}
+
 const motionOf = (rate: number) => rate > 3 ? 'RISING' : rate < 0 ? 'FALLING' : 'SOFT FACE';
 
 /** Project a descending keel through the displaced mesh. A one-point
@@ -65,7 +79,7 @@ const motionOf = (rate: number) => rate > 3 ? 'RISING' : rate < 0 ? 'FALLING' : 
  * The launch label sets the clock only. Steering changes the entire read. */
 function forecast(sim: FluidSimEngine, p: AircraftState) {
   const last = faces.get(p);
-  if (last && sim.tickCount >= last.tick && sim.tickCount - last.tick < 6) return last;
+  if (last && sim.tickCount >= last.tick && sim.tickCount - last.tick < SCAN_TICKS) return last;
   const { pos, vel } = p;
   const keel = pos.y - HULL_CLEARANCE;
   const field = sim.terrain;
@@ -73,7 +87,7 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
   // The spectrum cannot displace a vertex more than 6.5 m vertically.
   const clearance = keel - field.waterHeightAt(pos.x, pos.z);
   let lo = Math.max(0, (clearance - 6.5) / -vel.y);
-  const face = { tick: sim.tickCount, arrival: Infinity, climb: 0, display: 0, shortRise: false, cut: 0 };
+  const face = { tick: sim.tickCount, arrival: Infinity, vy: vel.y, climb: 0, display: 0, shortRise: false, cut: 0 };
   for (let hi = lo; hi <= 2.6; hi += .12) {
     if (keel + hi * vel.y > at(hi).height) {
       lo = hi;
@@ -88,19 +102,38 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
       if (keel + mid * vel.y > at(mid).height) lo = mid;
       else hi = mid;
     }
-    face.climb = waterlineSpeed(at(hi), vel);
+    let touch = at(hi);
+    face.climb = waterlineSpeed(touch, vel);
+    const consecutive = last && last.tick + SCAN_TICKS === sim.tickCount && Number.isFinite(last.arrival);
+    // A recovering sink rate can clear the shallow face completely.
+    // Check the next three ticks with the most recent vertical acceleration.
+    if (flapRun && consecutive && face.climb <= 3 && hi < .5) {
+      const accel = (vel.y - last.vy) / (SCAN_TICKS * TICK_SECONDS);
+      if (.5 * accel * hi * hi > .04) {
+        for (let tick = 1; tick <= 3; tick++) {
+          const t = hi + tick * TICK_SECONDS;
+          const later = at(t);
+          if (later.height < keel + t * vel.y + .5 * accel * t * t) continue;
+          hi = t;
+          touch = later;
+          face.climb = waterlineSpeed(touch, vel);
+          break;
+        }
+      }
+    }
     // Require two consecutive scans to reverse the distant forecast.
     // The final flap call still sees the latest unfiltered intercept.
-    face.display = last && last.tick + 6 === sim.tickCount && Number.isFinite(last.arrival) &&
+    face.display = consecutive &&
       motionOf(last.climb) !== motionOf(face.climb) ? last.display : face.climb;
     if (flapRun && face.climb > 3 && hi < .5) {
-      // The shoes can delay contact by three ticks. If the surface
-      // falls away just beyond the lip, opening them can lose the rise.
+      // The shoes can delay contact by three ticks. A softer face
+      // can cost more rise than the extra impulse from the shoes.
       // A glancing pass within 4 cm of the keel can clear that lip
       // entirely, leaving the shoes free to meet the following water.
-      const delayed = hi + .025;
+      const delayed = hi + 3 * TICK_SECONDS;
       const lip = at(delayed);
-      face.shortRise = waterlineSpeed(lip, vel) < 0 && lip.height - keel - delayed * vel.y > .04;
+      face.shortRise = lip.height - keel - delayed * vel.y > .04 &&
+        rebound(vel, lip, 1) < rebound(vel, touch, 0);
     }
     face.arrival = sim.simTime + hi;
     // A grazing intersection can slip aft before the bow cuts through.
@@ -153,7 +186,7 @@ function logSkip(p: AircraftState, tick: number, height: number) {
 export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, s: SimSignals) {
   const f = p.flight!;
   if (f.medium !== 'air' || !p.aero.overWater || (p.aero.agl ?? Infinity) > 25) c.surfClear = false;
-  else if (sim.tickCount % 6 === 0 || !faces.has(p)) c.surfClear = deepRun(sim, p);
+  else if (sim.tickCount % SCAN_TICKS === 0 || !faces.has(p)) c.surfClear = deepRun(sim, p);
   if (s.recentTerrainScrape || p.decohered) readings.delete(p);
   if (!c.surfClear || s.recentWaterSplash || p.vel.y >= -1 || s.recentTerrainScrape || p.decohered) {
     diveUntil.delete(p);
