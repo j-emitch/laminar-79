@@ -1,4 +1,4 @@
-import { chorusGuidance } from '../cockpit/formationScope';
+import { chorusGuidance, hasContact } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
 import { instruments, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
@@ -680,7 +680,32 @@ export class FlightHud {
     this.director.resetForEncounter(seed);
   }
 
+  private bearingSource?: Readonly<FlightState>;
+  private bearingRemaining = 0;
+
+  public requestFormationBearing(source: Readonly<FlightState>) {
+    this.clearRadio();
+    this.bearingSource = source;
+    this.bearingRemaining = 3;
+  }
+
+  public formationBearing(sim: FluidSimEngine): string {
+    if (!this.bearingSource) return '';
+    const p = sim.getPlayer();
+    const wing = sim.aircraft.find(a => !a.isPlayer && !a.decohered);
+    if (!p || !wing || p.flight !== this.bearingSource || !hasContact(p.flight.chorus)) {
+      this.bearingSource = undefined;
+      return '';
+    }
+    const dx = wing.pos.x - p.pos.x;
+    const dz = wing.pos.z - p.pos.z;
+    if (Math.hypot(dx, dz) < 0.5) return 'VHF · VERTICAL';
+    const bearing = (360 + Math.round(Math.atan2(dx, -dz) * 180 / Math.PI)) % 360;
+    return 'VHF · CHORUS ' + String(bearing).padStart(3, '0') + '°';
+  }
+
   public clearRadio(): void {
+    this.bearingSource = undefined;
     this.radio.clear();
     this.receiving = false;
   }
@@ -702,7 +727,7 @@ export class FlightHud {
   }
 
   public isRadioRxActive(): boolean {
-    return this.receiving && this.radio.squelch;
+    return this.receiving && (this.radio.squelch || !!this.bearingSource);
   }
 
   public update(
@@ -1186,22 +1211,26 @@ export class FlightHud {
     const timing = timedAction(panel);
     const guidance = timing || chorusGuidance(flight) || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
       : mediumReport(panel));
+    this.bearingRemaining -= dt;
+    if (hazardKind || panel.recovering || timing || this.bearingRemaining <= 0) this.bearingSource = undefined;
+    const bearing = this.formationBearing(sim);
     const caption = this.radio.advance(dt, flight);
     const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
       sim.encounter.hudDisabledPureFlow, this.radio.requested, !!timing);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
-    this.receiving = channel === 'radio';
+    this.receiving = channel === 'radio' || !!bearing;
     if (this.receiving) {
       const recovery = stalled ? stallAction(player.aero.alpha, invertPitch) : 'STEADY PITCH';
-      const text = 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
+      const text = bearing || 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
       if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
     } else if (caption && !(channel === 'off' && this.radio.requested &&
         !timing && !hazardKind && !panel.hazard && !panel.recovering)) {
       // Pure Flow sends explicit requests to the physical glass only.
       this.radio.clear();
     }
-    this.radioEl.classList.toggle('visible', this.receiving);
-    const showDirective = channel === 'directive';
+    this.radioEl.classList.toggle('visible', this.receiving && !bearing);
+    const showDirective = channel === 'directive' &&
+      (!flight?.chorus || dirView.category === 'EMERGENCY RECOVERY');
     const showInsight = channel === 'insight';
 
     // Single dirty-checked write for Tier 0 Hazard Vector (tracks primary & sub independently so ULTRA-G -> G-LOC updates cleanly!)

@@ -40,16 +40,27 @@ export function chorusGuidance(f?: Readonly<FlightState>): string {
   if (!f || !c) return '';
   if (f.world === 'roche_slingshot' && !c.joined && c.orbitCue) return c.orbitCue;
   if (f.destination) return '';
+  if (f.world === 'twin_mirrors' && !c.recorder && c.oceanCue) return c.oceanCue;
+  if (hasContact(c) && c.pilotCue && (f.world === 'grand_harmonic' && !c.sharedLift ||
+    f.world === 'velvet_shear' && !c.exchanged)) return c.pilotCue;
   if (c.mode !== 'practice' && c.objective) return c.objective;
   const local = f.world === 'calibration' ? c.energyCue : f.world === 'twin_mirrors' ? c.oceanCue
     : f.world === 'roche_slingshot' ? c.orbitCue : c.pilotCue;
-  return local || c.objective || (hasContact(c) ? 'U · TAIL CHECK' : '');
+  if (local || c.objective) return local || c.objective;
+  if (!hasContact(c)) return '';
+  if (c.ahead >= 0) return c.closing > 6 ? 'EASE POWER · MATCH' : 'MATCH VELOCITY';
+  if (c.above < -6) return 'EASE DOWN · REGROUP';
+  if (c.above > 6) return 'EASE UP · REGROUP';
+  if (c.range > 55) return 'EASE POWER · REGROUP';
+  if (Math.abs(c.right) < 5) return c.right < 0 ? 'OFFSET RIGHT' : 'OFFSET LEFT';
+  if (Math.abs(c.right) > 13) return c.right < 0 ? 'EASE LEFT' : 'EASE RIGHT';
+  return 'STEADY · WATCH WAKE';
 }
 
 /** Full-size readout on the load scope. The closure needle alone cannot identify
  * a crossing flyby, so always pair it with the norm of the relative velocity. */
 export function drawFormation(
-  ctx: CanvasRenderingContext2D, c: Readonly<ChorusFlight>, orbit: boolean, compact = false,
+  ctx: CanvasRenderingContext2D, c: Readonly<ChorusFlight>, orbit: boolean, compact = false, bearing?: string,
 ): void {
   const r = formationReadings(c);
   ctx.save();
@@ -64,25 +75,25 @@ export function drawFormation(
     ctx.fillStyle = '#03131b';
     ctx.fillRect(304, 22, 200, 246);
     ctx.textAlign = 'center';
-    [arc, side, r.closure, r.speed, orbit ? c.matchedSeconds.toFixed(1) + ' s' : 'CHORUS'].forEach((s, i) =>
+    [arc, side, r.closure, r.speed, bearing ? bearing.endsWith('°') ? bearing.slice(-4) : 'VERT' : orbit ? c.matchedSeconds.toFixed(1) + ' s' : 'CHORUS'].forEach((s, i) =>
       word(s, 404, 66 + 46 * i, 186, i === 0 || i === 4 ? gold : i % 2 ? cyan : white));
   } else {
     ctx.fillStyle = '#03131b';
-    ctx.fillRect(8, 64, 496, 119);
+    ctx.fillRect(8, 64, 496, 81);
     ctx.textAlign = 'left';
     word(arc, 16, 100, 223, gold);
     word(side, 260, 100, 238, cyan);
     word(r.closure, 16, 144, 214, white);
     word(r.speed, 246, 144, 156, white);
     word('m/s', 416, 144, 81, cyan, 32);
-    // Bearing and pitch remain readable numerically when the cross pointer pegs.
+    // Leave the right half of this row for the uninterrupted load trace.
     ctx.fillStyle = '#235161';
-    ctx.fillRect(16, 161, 480, 6);
+    ctx.fillRect(16, 161, 216, 6);
     ctx.fillStyle = white;
-    ctx.fillRect(254, 153, 4, 22);
+    ctx.fillRect(122, 153, 4, 22);
     const scale = Math.max(24, c.range * 0.55);
     ctx.fillStyle = c.wakePower < 0 ? red : gold;
-    ctx.fillRect(249 + 228 * clamp(c.right / scale, -1, 1), 153, 14, 22);
+    ctx.fillRect(117 + 98 * clamp(c.right / scale, -1, 1), 153, 14, 22);
   }
   ctx.restore();
 }

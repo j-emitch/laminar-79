@@ -141,7 +141,7 @@ export class LoadScope {
     this.scores.set(region, peak);
   }
 
-  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[]) {
+  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[], bearing?: string) {
     const { flight, hull, seat, reserve, rating } = data;
     const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
     const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
@@ -156,28 +156,36 @@ export class LoadScope {
     label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, 233);
     label('SEAT ' + seat.toFixed(1) + 'g', 267, 60, 35, data.overload ? red : cyan, 231);
 
-    const y = (g: number) => 124 - clamp(g, -16, 16) * 3.25;
+    const c = flight?.chorus;
+    const orbit = flight?.world === 'roche_slingshot';
+    const paired = hasContact(c) && !data.wet;
+    // Preserve six seconds of history while flying close. Recover the
+    // full-resolution plot immediately when the pilot is in distress.
+    const compact = paired && !data.overload && !data.recovering && !data.blackout;
+    const start = compact ? 256 : 16;
+    const width = 496 - start;
+    const y = (g: number) => compact ? 163 - clamp(g, -16, 16) : 124 - clamp(g, -16, 16) * 3.25;
     for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
       ctx.fillStyle = g === 0 ? '#377078' : '#16343f';
-      ctx.fillRect(16, y(g), 480, 2);
+      ctx.fillRect(start, y(g), width, compact ? 1 : 2);
     }
-    for (let i = 0; i <= SPAN; i++) ctx.fillRect(16 + i * 80, 70, 2, 108);
-    const plot = (trace: Trace, values: Float32Array, origin: number, color: string, width: number) => {
+    for (let i = 0; i <= SPAN; i++) ctx.fillRect(start + i * width / SPAN, compact ? 147 : 70, 2, compact ? 32 : 108);
+    const plot = (trace: Trace, values: Float32Array, origin: number, color: string, thickness: number) => {
       ctx.beginPath();
-      ctx.lineWidth = width;
+      ctx.lineWidth = compact ? thickness * 0.65 : thickness;
       ctx.lineJoin = 'round';
       ctx.strokeStyle = color;
       for (let j = trace.count; j > 0; j--) {
         const i = (trace.head + SIZE - j) % SIZE;
-        const x = 16 + (trace.time[i] - origin) * 80;
-        if (x >= 16 && x <= 497) ctx.lineTo(x, y(values[i]));
+        const x = start + (trace.time[i] - origin) * width / SPAN;
+        if (x >= start && x <= 497) ctx.lineTo(x, y(values[i]));
       }
       ctx.stroke();
     };
     plot(this.live, this.live.hull, now - SPAN, gold, 8);
     plot(this.live, this.live.seat, now - SPAN, cyan, 4);
     const best = this.best;
-    if (best) {
+    if (best && !compact) {
       // A dashed reference remains visible even when following it exactly.
       const offset = this.phase === 'ready' ? Math.min(0, best.time[0]) : now - this.entry - SPAN;
       ctx.setLineDash([9, 8]);
@@ -185,10 +193,7 @@ export class LoadScope {
       ctx.setLineDash([]);
       label('BEST', 22, 96, 26, '#decaf3');
     }
-    const c = flight?.chorus;
-    const orbit = flight?.world === 'roche_slingshot';
-    const paired = hasContact(c) && !data.wet;
-    if (paired && !report && !data.overload && !data.recovering) drawFormation(ctx, c, orbit);
+    if (compact) drawFormation(ctx, c, orbit);
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
       // continues sampling and the signed loads, reserve and bed remain visible.
@@ -215,6 +220,8 @@ export class LoadScope {
     if (held !== null && !route) {
       const risk = held > 7.5 && !data.overload;
       label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
+    } else if (paired && bearing) {
+      label(bearing, 16, 262, 34, gold);
     } else if (paired && !route) {
       label(formationStatus(c, orbit), 16, 262, 34, c.wakePower < 0 ? red : gold);
     } else {

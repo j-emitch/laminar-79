@@ -24,6 +24,7 @@ export interface CrtTacticalContext {
   orbitingBodies: readonly OrbitingBodyRuntime[];
   windVec: Vec3;
   report?: readonly string[];
+  bearing?: string;
   surfaceGravity?: number;
   planetName?: string;
   /** Remaining seconds of active CWP / CRT Built-In Test (BITE) flash */
@@ -503,16 +504,19 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const recovery = data && recoveryAction(data);
     const timing = data && timedAction(data);
     const flight = data?.flight;
-    const report = !recovery && !timing ? tactical?.report : undefined;
+    // A dated bearing is never a substitute for a live formation track.
+    const report = !recovery && !timing && !hasContact(flight?.chorus) ? tactical?.report : undefined;
+    const bearing = !recovery && !timing ? tactical?.bearing : '';
+    const cue = bearing || chorusGuidance(flight) || flight?.cue;
     const changed = report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
-      flight?.cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
+      cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
     const activeMode = this.getMode();
     this.accumDraw += safeDt;
     if (!changed && !modeChanged && this.accumDraw < 0.032) return;
     this.lastRecovery = recovery;
-    this.lastCue = flight?.cue;
+    this.lastCue = cue;
     this.lastTiming = timing;
     this.lastCarve = flight?.carve;
     this.lastMedium = flight?.medium;
@@ -533,7 +537,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     // In water or transit never paint an air-only stall polar or terrain projection.
     if (signals && data && (report || (activeMode === 'aero' && (!showingPolar() || !data.air)))) {
-      this.loads.draw(ctx, data, signals.simTime, report);
+      this.loads.draw(ctx, data, signals.simTime, report, bearing);
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);
@@ -573,7 +577,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
       ctx.restore();
     } else if (activeMode !== 'aero' && hasContact(flight?.chorus)) {
-      drawFormation(ctx, flight.chorus, flight.world === 'roche_slingshot', true);
+      drawFormation(ctx, flight.chorus, flight.world === 'roche_slingshot', true, bearing);
     } else if (signals && data && activeMode !== 'aero' && !data.air) {
       ctx.save();
       ctx.translate(RIGHT_X, RIGHT_Y - 20);
