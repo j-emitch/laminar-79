@@ -1124,3 +1124,31 @@ it('goes from genuine spool lag straight to a stable hold on a quick recovery', 
   expect(steady).toBe(119);
   expect(c.exchanged).toBe(true);
 }, 20000);
+
+it.each([[770, 1080], [774, 1097], [778, 1097]])(
+  'goes straight to the measured hold after left rudder ends at tick %i', (release, tap) => {
+    const sim = new FluidSimEngine(8237);
+    const enc = region('velvet_shear');
+    const p = spawn('velvet_shear');
+    const w = wingSpawn(p, 'velvet_shear');
+    w.pos.x = p.pos.x - 18;
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, w] });
+    const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+    c.joined = true;
+    let spool = 0, hold = 0;
+    for (let i = 0; i < 1400; i++) {
+      const inputs = { player: { ...trim, rollRight: (i >= 17 && i < 41) || (i >= 89 && i < 113),
+        rollLeft: i >= 41 && i < 89, yawLeft: i >= 537 && i < release, throttleUp: i >= tap && i < tap + 19 } };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+      if (c.pilotCue === 'THRUST · SPOOLING') spool++;
+      expect(c.pilotCue).not.toBe('POWER SET · WAIT');
+      if (c.pilotCue === 'CHORUS · HOLD FORM') {
+        expect(c.relativeSpeed).toBeLessThan(8);
+        expect(c.wingmate.stable).toBe(++hold);
+      }
+    }
+    expect(spool).toBeGreaterThan(95);
+    expect(hold).toBe(119);
+    expect(c.exchanged).toBe(true);
+  }, 20000);

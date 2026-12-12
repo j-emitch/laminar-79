@@ -659,8 +659,10 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
           const opening = !m.matched && burn.age >= 180 && c.ahead > 16 && c.closing < -4 &&
             vDot(axis.forward, vSub(w.vel, p.vel)) > 1 && c.relativeSpeed > 8.5 && excursion < 0.19 && lever < 0.45;
           // Don't flash a request for more power during a normal tap.
-          // A lever setting is confirmed only once the drive catches up.
-          const spooling = burn.applied < 48 || lever - p.controls.throttle > 0.002;
+          // Wait for the drive to catch up to a tenth of a percent.
+          // On a quick recovery the real hold can begin during that
+          // final spool. Go straight to it instead of flashing WAIT.
+          const spooling = burn.applied < 48 || lever - p.controls.throttle > 0.001;
           powerCue = !sufficient ? (advance > 0 ? 'CHORUS · TAP SHIFT' : 'SHIFT · MORE POWER') :
             opening ? 'SHIFT · TAP TO CLOSE' : advance > 0 ? 'RELEASE SHIFT · WAIT' :
             spooling ? 'THRUST · SPOOLING' : 'POWER SET · WAIT';
