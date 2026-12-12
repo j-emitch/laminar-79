@@ -53,6 +53,7 @@ class Pickup {
   release = false;
   exitTick = 0;
   trend = 0;
+  lowerUntil = 0;
   report = '';
 }
 
@@ -334,7 +335,10 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
         a.safeTick = sim.tickCount;
         return cue(c.mode === 'practice' ? playback(a, sim.tickCount) : 'RECORDER SAFE');
       }
-      if (a.stable) return cue('HOLD HEADING');
+      if (a.stable) {
+        a.lowerUntil = 0;
+        return cue('HOLD HEADING');
+      }
       // Sample the settling trend before prompting a correction. Stardust
       // often trims itself within a second. Velvet's jets can leave it
       // climbing well past that. A falling nose needs time to take effect.
@@ -346,10 +350,14 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       // well before the flight path does. Give a steep vector exit extra
       // lead, while preserving the same stable heading requirements.
       const vector = a.assist === 'JETS' && age >= 24 && slope > .56;
-      if ((steep || vector) && axes.forward.y > .22 && p.omega.x > (vector ? -.32 : -.16) &&
-          p.controls.pitch > -.3) {
-        return cue('LOWER NOSE GENTLY');
+      // The trend can reverse as the drive spools down. Let a valid
+      // correction reach the next panel sweeps and the pilot. Cancel it
+      // as soon as the pilot responds or the flight path levels out.
+      if (slope <= .42 || axes.forward.y <= .12 || p.controls.pitch <= -.3) a.lowerUntil = 0;
+      else if ((steep || vector) && axes.forward.y > .22 && p.omega.x > (vector ? -.32 : -.16)) {
+        a.lowerUntil = sim.tickCount + 40;
       }
+      if (sim.tickCount < a.lowerUntil) return cue('LOWER NOSE GENTLY');
       if (slope < -.42) return cue('RAISE NOSE GENTLY');
       return cue('LEVEL WINGS · EASE OFF');
     }

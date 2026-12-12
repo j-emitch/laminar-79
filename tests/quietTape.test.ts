@@ -21,7 +21,7 @@ function offshore(tier: CraftTierId, delay: number, trim: boolean, idle = true) 
   const velvet = tier === 'velvet_saucer';
   let dive = Infinity, ride = Infinity, cut = Infinity, tap = Infinity, power = Infinity;
   let pull = Infinity, assist = Infinity, ease = Infinity, level = Infinity;
-  let depth = 0, speed = 0, safe = Infinity;
+  let depth = 0, speed = 0, safe = Infinity, lower = 0;
   const cues = new Set<string>();
   for (let i = 0; i < 4200; i++) {
     const cue = c.oceanCue, action = i + delay;
@@ -34,7 +34,10 @@ function offshore(tier: CraftTierId, delay: number, trim: boolean, idle = true) 
     if (cue === 'PULL UP AT VENT') pull = Math.min(pull, action);
     if (cue.includes('SPACE')) assist = Math.min(assist, action);
     if (cue.startsWith('RELEASE') && i >= assist) ease = Math.min(ease, action);
-    if (cue === 'LOWER NOSE GENTLY') level = Math.min(level, action);
+    if (cue === 'LOWER NOSE GENTLY') {
+      level = Math.min(level, action);
+      lower++;
+    }
     const engaged = i >= assist && i < ease;
     const s = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode: 'persistent',
@@ -54,7 +57,7 @@ function offshore(tier: CraftTierId, delay: number, trim: boolean, idle = true) 
   }
   expect(c.recorder).toBe(true);
   expect(cues.has('HI-FI · 0 FOR IDLE')).toBe(true);
-  return { depth, speed, cues, tape: cues.has('SAFE · HI-FI TAPE') };
+  return { depth, speed, cues, lower, tape: cues.has('SAFE · HI-FI TAPE') };
 }
 
 it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
@@ -91,4 +94,13 @@ it.each(['velvet_saucer', 'stardust'] as const)(
     const pass = offshore(tier, 40, true);
     expect(pass.tape).toBe(true);
     expect(pass.cues).not.toContain('SKIPPED · EASE OFF');
+  });
+
+
+it.each(['sol_drifter', 'stardust'] as const)(
+  'keeps the offshore nose correction readable until the pilot responds in %s', tier => {
+    const pass = offshore(tier, 31, true);
+    expect(pass.lower).toBeGreaterThanOrEqual(31);
+    expect(pass.lower).toBeLessThan(48);
+    expect(pass.tape).toBe(true);
   });
