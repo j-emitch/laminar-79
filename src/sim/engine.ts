@@ -77,7 +77,7 @@ import {
   type LightingTimePreset,
   type SolarOcclusionSample,
 } from './shadowProbe';
-import { getClimateIdForBiome } from './terrain';
+import { getClimateIdForBiome, groundProximity } from './terrain';
 import { RegionTerrain } from './regionTerrain';
 import type {
   AircraftState,
@@ -395,7 +395,7 @@ export class FluidSimEngine {
     const speed = vLen(cfg.vel);
     const gSample = this.gravity.sample(cfg.pos);
     const tSample = this.terrain.sample(cfg.pos, specs.wingspan);
-    waveContact(this.terrain, cfg.pos, tSample, this.simTime);
+    waveContact(this.terrain, cfg.pos, tSample, this.simTime, specs.wingspan);
     const cSample = this.climate.sample(cfg.pos, tSample.agl, tSample.overWater, this.simTime, speed);
     const space = expedition ? spaceBlend(cfg.pos.y) : 0;
     if (space > 0) thinClimate(cSample, space);
@@ -701,7 +701,7 @@ export class FluidSimEngine {
     );
     const gSample = this.gravity.sample(craft.pos);
     const tSample = this.terrain.sample(craft.pos, craft.wingspan);
-    waveContact(this.terrain, craft.pos, tSample, this.simTime);
+    waveContact(this.terrain, craft.pos, tSample, this.simTime, craft.wingspan);
     const baseQuat = qClone(craft.quat);
     const baseAxes = bodyAxes(baseQuat);
     const fwdHoriz = vNorm(vec3(baseAxes.forward.x, 0, baseAxes.forward.z));
@@ -1516,7 +1516,7 @@ export class FluidSimEngine {
       if (!immersion || (!bedStrike && craft.pos.y - tSample.height > HULL_CLEARANCE + 0.5)) {
         this.scrapingBed.delete(craft);
       }
-      const sea = waveContact(this.terrain, craft.pos, tSample, this.simTime);
+      const sea = waveContact(this.terrain, craft.pos, tSample, this.simTime, craft.wingspan);
       const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
       const touchingWater = this.touchingWater.has(craft);
@@ -1539,6 +1539,7 @@ export class FluidSimEngine {
         beforeImpact ??= vClone(craft.vel);
         skim(craft, sea, touchingWater, dt);
         tSample.agl = HULL_CLEARANCE;
+        tSample.groundEffectFactor = groundProximity(tSample.agl, craft.wingspan);
       } else if (bedStrike || craft.pos.y < hFloor) {
         beforeImpact ??= vClone(craft.vel);
         if (!bedStrike) {
@@ -1570,7 +1571,7 @@ export class FluidSimEngine {
         }
         if (bedStrike) this.scrapingBed.add(craft);
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
-        waveContact(this.terrain, craft.pos, tSample, this.simTime);
+        waveContact(this.terrain, craft.pos, tSample, this.simTime, craft.wingspan);
       } else if (!expedition && craft.pos.y > 1100) {
         craft.pos.y = 1100;
         if (craft.vel.y > 0) {

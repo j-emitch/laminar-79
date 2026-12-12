@@ -8,6 +8,7 @@ import { FluidSimEngine } from '../src/sim/engine';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { vec3, vLen, vSub, vDot } from '../src/sim/math';
 import { angularFrequency, surfaceAt, SWELL_GLSL, SWELLS, waveGroup } from '../src/sim/swell';
+import { groundProximity } from '../src/sim/terrain';
 import { skim } from '../src/sim/depths';
 import type { CraftTierId } from '../src/sim/types';
 
@@ -146,10 +147,11 @@ it('gives ground effect and spray the same clearance over a tall swell', () => {
   let peak = 0;
   for (let step = 0; step < 115; step++) {
     const start = { ...p.pos };
-    sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
+    const signals = sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
     const water = surfaceAt(sim.terrain, start.x, start.z, sim.simTime);
     peak = Math.max(peak, water.height - sim.terrain.waterHeightAt(start.x, start.z));
     expect(p.flowSample.terrainAgl).toBeCloseTo(start.y - water.height, 5);
+    expect(signals.playerGroundEffect).toBeCloseTo(groundProximity(signals.playerAgl!, p.wingspan), 5);
   }
   expect(peak).toBeGreaterThan(2);
 });

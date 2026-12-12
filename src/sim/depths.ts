@@ -1,7 +1,7 @@
 import { surfaceAt, type SwellSample } from './swell';
 import { flightOf } from './flightMastery';
 import { smoothstep, vAddScaled, vCross, vDot, vScale, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
-import type { TerrainBiomeId, TerrainField, TerrainSample } from './terrain';
+import { groundProximity, type TerrainBiomeId, type TerrainField, type TerrainSample } from './terrain';
 import type { AircraftState, FlowSample } from './types';
 
 export const VENT = { x: 0, z: 100, radius: 47 };
@@ -183,12 +183,13 @@ export function publishDepth(craft: AircraftState, sample: TerrainSample) {
 }
 
 /** Update the post-step water readings without changing the solid bed datum. */
-export function waveContact(field: TerrainField, pos: Vec3, sample: TerrainSample, time: number) {
+export function waveContact(field: TerrainField, pos: Vec3, sample: TerrainSample, time: number, wingspan = 12) {
   if (!sample.overWater) return;
   const sea = surfaceAt(field, pos.x, pos.z, time);
   sample.waterDepth = Math.max(0, sea.height - sample.height);
   sample.overWater = sample.waterDepth > .05;
   sample.agl = pos.y - (sample.overWater ? sea.height : sample.height);
+  sample.groundEffectFactor = groundProximity(sample.agl, wingspan);
   return sea;
 }
 

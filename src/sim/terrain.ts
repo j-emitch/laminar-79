@@ -212,6 +212,17 @@ export function computeWieselsbergerFactor(agl: number, wingspan: number): numbe
   return clamp(phi, 0.45, 1.0);
 }
 
+export function groundProximity(agl: number, wingspan: number) {
+  const phi = computeWieselsbergerFactor(agl, wingspan);
+  const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
+  const hOverB = Math.max(0, agl) / b;
+  return clamp(
+    Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
+    0,
+    1
+  );
+}
+
 // 16 unit-length 2D gradient directions (flat table for zero-allocation noise)
 const GRAD_X = new Float64Array([
   1, -1, 1, -1, 1, -1, 0, 0,
@@ -1681,14 +1692,7 @@ export class TerrainField {
       const overWater = waterDepth > 0.05;
       const surfaceH = overWater ? waterH : height;
       const agl = pos.y - surfaceH;
-      const phi = computeWieselsbergerFactor(agl, wingspan);
-      const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
-      const hOverB = Math.max(0, agl) / b;
-      const groundEffectFactor = clamp(
-        Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
-        0,
-        1
-      );
+      const groundEffectFactor = groundProximity(agl, wingspan);
       return {
         height,
         normal: vec3(0, 1, 0),
@@ -1725,14 +1729,7 @@ export class TerrainField {
     const agl = pos.y - surfaceH;
 
     // Wieselsberger ground-effect proximity metric (0..1) — works cleanly over both land & water!
-    const phi = computeWieselsbergerFactor(agl, wingspan);
-    const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
-    const hOverB = Math.max(0, agl) / b;
-    const groundEffectFactor = clamp(
-      Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
-      0,
-      1
-    );
+    const groundEffectFactor = groundProximity(agl, wingspan);
 
     // Flanking canyon wall heights at ±75m (and ±135m for wide gorges) along X & Z axes
     const flankNear = 75;
