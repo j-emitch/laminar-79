@@ -1,5 +1,5 @@
 import type { WrenchResult } from './aero';
-import { vDot, vLerp, vSub, type Vec3 } from './math';
+import { vDot, vLen, vLerp, vSub, type Vec3 } from './math';
 import type { AircraftState } from './types';
 
 /** World-frame translational work per unit mass in J/kg, for one fixed step.
@@ -17,6 +17,14 @@ export interface FlightEnergy {
   constraints: number; // surface impulses, arena boundary and ceiling
 }
 
+/** Diagnostics are not additive channels. Wake work is part of wind work.
+ * Powered impulse magnitude also catches thrust normal to flight and burns
+ * whose positive and negative work would cancel over a maneuver. */
+export interface FlightReceipt extends FlightEnergy {
+  wakeWork: number; // J/kg per tick, using the same centre sample as wind
+  poweredImpulse: number; // m/s per tick
+}
+
 export function kinetic(velocity: Vec3): number {
   return 0.5 * vDot(velocity, velocity);
 }
@@ -28,7 +36,7 @@ export function kinetic(velocity: Vec3): number {
 export function forceWork(
   craft: AircraftState, wrench: WrenchResult, before: Vec3, nonGravityForce: Vec3,
   gravity: Vec3, dt: number
-): FlightEnergy {
+): FlightReceipt {
   const midpoint = vLerp(before, craft.vel, 0.5);
   const powered = wrench.poweredWorld;
   const fluid = vSub(nonGravityForce, powered);
@@ -37,6 +45,8 @@ export function forceWork(
   return {
     kineticDelta: kinetic(craft.vel) - kinetic(before),
     gravity: vDot(gravity, midpoint) * dt,
+    poweredImpulse: vLen(powered) * scale,
+    wakeWork: craft.flowSample.foreignWake ? vDot(fluid, craft.flowSample.foreignWake) * scale : 0,
     wind: vDot(fluid, wind) * scale,
     aerodynamics: vDot(fluid, vSub(midpoint, wind)) * scale,
     thrust: vDot(powered, midpoint) * scale,

@@ -1,5 +1,5 @@
 import { flightOf } from './flightMastery';
-import { smoothstep, vAddScaled, vDot, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
+import { smoothstep, vAddScaled, vDot, vec3, vLerp, vNorm, vScale, vSub, type Vec3 } from './math';
 import type { TerrainBiomeId, TerrainField, TerrainSample } from './terrain';
 import type { AircraftState, FlowSample } from './types';
 
@@ -94,6 +94,7 @@ export function sampleImmersion(craft: AircraftState, terrain: TerrainField, flo
   flow.rotorTurbulence = (flow.rotorTurbulence ?? 0) * air;
   flow.shearProximity *= air;
   flow.wakeUpwash *= air;
+  if (flow.foreignWake) flow.foreignWake = vScale(flow.foreignWake, air);
   flow.wakeCoreHazard *= air;
   flow.thermalUpdraft = flow.thermalUpdraft * air + Math.max(0, current.y) * fraction;
   return { fraction, current };
