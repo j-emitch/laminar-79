@@ -4,6 +4,7 @@ import {
   type FlightState, type FlightWorld, type Qualification,
 } from './flightMastery';
 import { vDot, vLen } from './math';
+import { carveCentered } from './propulsion';
 import type { AircraftState, SimSignals } from './types';
 
 export const LESSONS = {
@@ -189,7 +190,8 @@ export class FlightJudge {
     const a = this.attempt;
     const age = this.time - this.since;
     const { controls, aero } = p;
-    const released = Math.abs(controls.pitch) < 0.35 && Math.abs(controls.roll) < 0.35;
+    const carve = flightOf(p).carve;
+    const released = carveCentered(controls.pitch, controls.roll);
     if (a.stage === 'approach') {
       if (!aero.isStalled && aero.airspeed >= 40 && !controls.boostRequested &&
           bank > 0.18 && Math.abs(controls.roll) > 0.28 && controls.pitch > 0.2) {
@@ -199,22 +201,25 @@ export class FlightJudge {
       if (ignition || age > 3 || aero.isStalled) return this.retry('EASE OFF FIRST');
       if (bank >= 0.42 && aero.gLoad >= 2.6) a.loaded += FIXED_DT;
       else if (a.loaded < 0.075) a.loaded = 0;
-      if (released && a.loaded >= 0.075) this.begin({ stage: 'release', ready: false });
-      else if (released) this.retry('HOLD THE BANK');
+      if (released) {
+        if (a.loaded < 0.075 || (carve !== 'loaded' && carve !== 'released')) return this.retry('HOLD THE BANK');
+        this.begin({ stage: 'release', ready: carve === 'released' });
+      }
     } else if (a.stage === 'release') {
+      // Propulsion owns both the physical settling deadline and the subsequent
+      // ignition window. A separate lesson timer can expire mid-offer.
       if (aero.boostOverheated) {
         a.ready = false;
-        if (ignition || age > 1 || !released || aero.isStalled || flightOf(p).carve === 'ready') {
+        if (ignition || !released || aero.isStalled || carve === 'ready') {
           return this.retry('LET BOOST COOL');
         }
         return;
       }
-      if (age > 1 || !released || aero.isStalled) return this.retry('BOOST ON RELEASE');
-      // A low g reading can outlast the actual ignition window. Follow propulsion's
-      // measured release until it expires or the ignition edge consumes it.
+      if (!released || aero.isStalled) return this.retry('BOOST ON RELEASE');
       if (!ignition) {
-        if (a.ready && flightOf(p).carve !== 'released') return this.retry('BOOST SOONER');
-        a.ready = flightOf(p).carve === 'released';
+        if (a.ready && carve !== 'released') return this.retry('BOOST SOONER');
+        if (carve !== 'loaded' && carve !== 'released') return this.retry('LOAD AGAIN');
+        a.ready = carve === 'released';
       }
       if (ignition && a.ready && s.recentWhipCarve) this.begin({ stage: 'climb', altitude: p.pos.y });
       else if (ignition) this.retry(a.ready ? 'BOOST SOONER' : 'WAIT FOR UNLOAD');

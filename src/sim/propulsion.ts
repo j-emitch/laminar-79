@@ -42,6 +42,8 @@ export interface PropulsionState {
   _loadSec: number;
   _peakG: number;
   _easeSec: number;
+  _lastEaseG?: number;
+  _settlingSec: number;
   _unloadedSec: number;
   _prevBoostRequested: boolean;
   _prevSoarHigh: boolean;
@@ -125,6 +127,8 @@ export function createPropulsionState(initialLever = 0.58): PropulsionState {
     _loadSec: 0,
     _peakG: 0,
     _easeSec: 0,
+    _lastEaseG: undefined,
+    _settlingSec: 0,
     _unloadedSec: 0,
     _prevBoostRequested: false,
     _prevSoarHigh: false,
@@ -158,8 +162,14 @@ export function shapeControlAxis(axis: number): number {
 export function resetCarve(state: PropulsionState): void {
   state.carve = 'ready';
   state._loadSec = state._peakG = state._easeSec = state._unloadedSec = 0;
+  state._lastEaseG = undefined;
+  state._settlingSec = 0;
   state.whipWindowSec = 0;
   state.whipTriggeredThisTick = false;
+}
+
+export function carveCentered(pitch: number, roll: number): boolean {
+  return Math.abs(pitch) < 0.35 && Math.abs(roll) < 0.35;
 }
 
 function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): void {
@@ -185,7 +195,8 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
 
   // A held stick in gusts cannot supply the release. A key-up alone cannot supply it either.
   // Match the ridge judge's roll tolerance. The wing may still be banked as the stick centers.
-  const eased = Math.abs(roll) < 0.35 && Math.abs(pitch ?? 0) <= 0.28 && input.signature < 0.25;
+  const centered = carveCentered(pitch ?? 0, roll);
+  const eased = centered && Math.abs(pitch ?? 0) <= 0.28 && input.signature < 0.25;
   const unloaded = eased && gLoad <= Math.min(2.4, state._peakG * 0.68);
   // The 450 ms starts on physical unload, even while cooling. Only signal 'released'
   // when a fresh press on the next step can actually ignite within that same window.
@@ -213,6 +224,8 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
     return;
   }
 
+  // Once centered, a new pull or bank must earn its own load.
+  if (state._lastEaseG !== undefined && !centered) resetCarve(state);
   const bank = Math.abs(input.bankAbsRad);
   const loading =
     (bank >= 0.42 && gLoad >= 2.6 && (pitch === undefined || pitch >= 0.45)) ||
@@ -221,12 +234,19 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
     state._peakG = Math.max(state._peakG, gLoad);
     state._loadSec += dt;
     state._easeSec = state._unloadedSec = 0;
+    state._lastEaseG = undefined;
+    state._settlingSec = 0;
     if (state._loadSec >= 0.075) state.carve = 'loaded';
   } else if (state.carve === 'loaded') {
-    // Allow for the wing's lag after stick release, then require three settled samples at 120 Hz.
+    // A fast hull can take almost a second to shed the load. Beyond the normal
+    // 650 ms, require a sustained centered, falling load. Holding the bank,
+    // reloading or coasting at high g cannot extend an attempt.
     state._easeSec += dt;
+    const falling = state._lastEaseG !== undefined && gLoad < state._lastEaseG;
+    state._settlingSec = eased && (falling || unloaded) ? state._settlingSec + dt : 0;
+    state._lastEaseG = centered ? gLoad : undefined;
     state._unloadedSec = unloaded ? state._unloadedSec + dt : 0;
-    if (state._easeSec > 0.65) resetCarve(state);
+    if (state._easeSec > 1.2 || (state._easeSec > 0.65 && state._settlingSec < 0.075)) resetCarve(state);
     else if (state._unloadedSec >= 0.025) {
       if (!state.boostOverheated) state.carve = 'released';
       state.whipWindowSec = 0.45;
