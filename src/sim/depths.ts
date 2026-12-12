@@ -220,7 +220,6 @@ export function skim(craft: AircraftState, sea: SwellSample, planing: boolean, d
   // Deploying the Drifter's flaps adds wetted area. Its broad shoes catch
   // the crest and trade more forward speed for a stronger, controlled hop.
   const flap = sol ? craft.controls.signature : 0;
-  const bounce = sol ? .42 + .21 * flap : velvet ? .34 : .35;
   const incidence = smoothstep(1, 8, closing);
   let tangent = vAddScaled(relative, sea.normal, closing);
   // The Saucer can deflect the sheet of water to ride laterally. Rotate
@@ -232,13 +231,18 @@ export function skim(craft: AircraftState, sea: SwellSample, planing: boolean, d
     tangent = vAddScaled(vScale(tangent, Math.cos(turn)), across, Math.sin(turn));
   }
   const speed = Math.hypot(tangent.x, tangent.y, tangent.z);
+  // Shoes and flaps can redirect a sheet sliding along the hull. As the
+  // impact steepens from about 22° to 38° the hull slams broadside instead.
+  // Retain the original deep-impact restitution and drag in that limit.
+  const slam = smoothstep(.4, .78, closing / Math.max(speed, .01));
+  const bounce = sol ? .35 + (1 - slam) * (.07 + .21 * flap) : velvet ? .34 : .35;
   // A fast skimming keel redirects up to 2 m/s of tangential momentum.
   // Charge for the lift even at a glancing angle. Below planing speed the
   // hull settles to the surface without receiving an artificial kick.
   const lift = Math.min(2, .035 * speed) * (planing ? smoothstep(.4, 1.5, closing) : 1);
   const rebound = Math.max(lift, closing * bounce * incidence);
   const drag = planing ? dt * (sol ? .12 + flap * .39 : velvet ? .15 : .21)
-    : sol ? .027 + flap * .049 : velvet ? .035 : .04;
+    : sol ? .04 + (1 - slam) * (-.013 + flap * .049) : velvet ? .035 : .04;
   const loss = Math.max(0, rebound * rebound - closing * closing);
   const retention = Math.min(1 - drag, Math.sqrt(Math.max(0, 1 - loss / Math.max(1e-9, speed*speed))));
   craft.vel = vAddScaled(vAddScaled(sea.velocity, tangent, retention), sea.normal, rebound);

@@ -168,3 +168,21 @@ it('gives ground effect and spray the same clearance over a tall swell', () => {
   }
   expect(peak).toBeGreaterThan(2);
 });
+
+it('keeps broadside impacts distinct from a shallow flapped skip on Sol', () => {
+  const sim = pelagia();
+  const p = sim.getPlayer()!;
+  const sea = { ...surfaceAt(sim.terrain, p.pos.x, p.pos.z, 0), normal: vec3(0, 1, 0), velocity: vec3(0, 0, 0) };
+  for (const flap of [0, 1]) {
+    p.controls.signature = flap;
+    for (const sink of [72, 78, 83]) {
+      p.vel = vec3(0, -sink, -90);
+      skim(p, sea, false, 1/120);
+      expect(p.vel.y).toBeCloseTo(.35 * sink, 7);
+      expect(p.vel.z).toBeCloseTo(-.96 * 90, 7);
+    }
+    p.vel = vec3(0, -14, -90);
+    skim(p, sea, false, 1/120);
+    expect(p.vel.y).toBeCloseTo((.42 + .21 * flap) * 14, 7);
+  }
+});
