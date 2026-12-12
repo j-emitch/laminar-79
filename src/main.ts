@@ -1,5 +1,7 @@
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
-import { chorusBoard } from './campaign/chorusBoard';
+import { bindReplay, chorusBoard } from './campaign/chorusBoard';
+import { launchRescue, reportJourney } from './campaign/rescue';
+import { mayRetry, restoreCondition, retainCrew } from './campaign/rescueLog';
 import './style.css';
 import { instruments, mediumReport } from './cockpit/flightInstruments';
 import * as THREE from 'three';
@@ -729,7 +731,7 @@ class LaminarApp {
         }
 
         if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
-          if (this.sim.getPlayer()?.flight?.chorus) return;
+          if (this.relaunchChorus()) return;
           if (retryApproach(this.sim, this.flightJudge)) {
             // The cue can stay unchanged while the bearing moves hundreds of metres.
             this.hud.clearRadio();
@@ -1036,6 +1038,10 @@ class LaminarApp {
     });
 
     this.restartBtn.addEventListener('click', () => {
+      if (this.relaunchChorus()) {
+        this.closeHangarAndFly();
+        return;
+      }
       if (this.sim.survey) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
       else this.loadEncounter(this.currentEncounter, false);
       this.closeHangarAndFly();
@@ -1163,7 +1169,26 @@ class LaminarApp {
     this.loadEncounter(this.currentEncounter, true);
   }
 
-  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight): void {
+  private relaunchChorus(): boolean {
+    const current = this.sim.getPlayer()?.flight?.chorus;
+    if (!current) return false;
+    if (!mayRetry(this.sim.aircraft)) {
+      this.transmitRadioBark('Crew recovering · relaunch checkpoint in Missions', 4);
+      return true;
+    }
+    const log = this.dossier.chorus;
+    const next = current.mode === 'practice' ? new ChorusFlight('practice', current.start) :
+      launchRescue(this.dossier.chart, { ...log, [current.mode]: current.journey?.stamps ?? [] }, current.mode);
+    if (next) {
+      if (next.journey && current.journey) next.journey.coastalApproach = current.journey.coastalApproach;
+      const pureFlow = this.sim.encounter.hudDisabledPureFlow;
+      this.loadEncounter(region(next.start), false, true, next, this.sim.aircraft);
+      this.sim.encounter.hudDisabledPureFlow = pureFlow;
+    }
+    return true;
+  }
+
+  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight, retry?: AircraftState[]): void {
     this.lastManeuverSampleTime = 0;
     this.currentEncounter = enc;
     this.outcomeHandled = false;
@@ -1190,14 +1215,15 @@ class LaminarApp {
     this.debriefBanner.hidden = true;
     this.jev.resetForEncounter();
 
-    const playerTier = this.nextTier;
+    const active = retry?.find(a => a.isPlayer);
+    const playerTier = active?.tier ?? this.nextTier;
     const spawns: CraftSpawnConfig[] = [
       {
         id: 'player',
         name: 'Operator',
         isPlayer: true,
         tier: playerTier,
-        upgrades: this.dossier.upgrades,
+        upgrades: active?.upgrades ?? this.dossier.upgrades,
         pos: enc.playerSpawnPos,
         vel: enc.playerSpawnVel,
         harmony: 100,
@@ -1223,13 +1249,27 @@ class LaminarApp {
     ];
 
     if (chorus) {
+      if (chorus.start === 'free_flight' && chorus.journey?.coastalApproach) {
+        spawns[0].pos = { x: 35, y: 235, z: 1250 };
+      }
       if (chorus.start === 'roche_slingshot') {
         spawns[0].pos = { x: 0, y: 1550, z: 300 };
         spawns[0].vel = { x: 0, y: 0, z: -80 };
         spawns[0].autoTrim = false;
       }
-      if (chorus.start !== 'calibration' && chorus.start !== 'twin_mirrors') {
-        spawns.push(wingSpawn(spawns[0], chorus.start));
+      if (chorus.joined || (chorus.start !== 'calibration' && chorus.start !== 'twin_mirrors')) {
+        if (chorus.start !== 'roche_slingshot') chorus.joined = true;
+        const wing = wingSpawn(spawns[0], chorus.start);
+        if (chorus.joined && (chorus.leading || chorus.start === 'roche_slingshot')) {
+          const player = spawns[0];
+          const offset = chorus.start === 'grand_harmonic';
+          wing.pos = {
+            ...player.pos, x: player.pos.x + (offset ? 18 : 10),
+            z: player.pos.z + (offset ? -32 : chorus.leading ? -38 : 38),
+          };
+          wing.vel = { ...player.vel };
+        }
+        spawns.push(wing);
       }
     }
     const extEnc = enc as ExtendedEncounterDef;
@@ -1256,6 +1296,16 @@ class LaminarApp {
     this.sim.initWorld(initParams);
     const launched = this.sim.getPlayer();
     if (launched) hydrateChart(launched, enc.id, this.dossier).chorus = chorus;
+    if (retry) {
+      for (const craft of this.sim.aircraft) {
+        const before = retry.find(a => a.id === craft.id);
+        if (before) retainCrew(before, craft);
+      }
+    } else if (chorus?.journey && launched) {
+      const last = chorus.journey.stamps.at(-1);
+      restoreCondition(launched, last?.player);
+      if (this.sim.aircraft[1]) restoreCondition(this.sim.aircraft[1], last?.wing);
+    }
     this.presentWorld(enc, keepPaused);
     this.paused = keepPaused;
     this.renderDialogUI();
@@ -1353,6 +1403,7 @@ class LaminarApp {
         const player = this.sim.getPlayer();
         if (player?._propulsion) resetCarve(player._propulsion);
         if (player?.flight) player.flight.carve = 'ready';
+        player?.flight?.chorus?.journey?.interrupt();
       }
       // Finish the departure frame with its own signals. Build exactly once,
       // before the first destination tick, even on displays faster than physics.
@@ -2355,6 +2406,13 @@ class LaminarApp {
     if (!player) return;
 
     saveChartChanges(player, this.dossier);
+    const c = player.flight?.chorus;
+    if (c && reportJourney(c, this.dossier.chorus)) {
+      saveDossier(this.dossier);
+      this.audio.playGateAdvance();
+      this.transmitRadioBark(c.journey!.message, 6);
+      this.lastSurveyCount = flightOf(player).chart.discoveries.length;
+    }
 
     // Compute live volcano caldera 360° body-frame azimuth (right + forward) using pure scalar quaternion math (zero-GC!)
     const qx = player.quat.x;
@@ -2640,7 +2698,7 @@ class LaminarApp {
     if (this.kneeboardCraftTagEl) {
       this.kneeboardCraftTagEl.textContent = `CRAFT: ${active.codeName.toUpperCase()} ${active.title.toUpperCase()}`;
     }
-    this.restartBtn.textContent = this.sim.survey ? 'RESTART EXPEDITION' : 'RESTART SORTIE';
+    this.restartBtn.textContent = player.flight?.chorus ? 'RETRY CHORUS' : this.sim.survey ? 'RESTART EXPEDITION' : 'RESTART SORTIE';
     this.launchResumeBtn.textContent = this.sim.survey
       ? 'RESUME EXPEDITION'
       : this.sim.tickCount > 0 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
@@ -2664,7 +2722,7 @@ class LaminarApp {
     const f = flightOf(this.sim.getPlayer()!);
     panel.innerHTML = `
       ${routeBoard(f)}
-      ${chorusBoard(f.chorus)}
+      ${chorusBoard(this.dossier.chart, this.dossier.chorus, f.chorus)}
       <div class="card-grid">
         ${ENCOUNTERS.map((enc) => {
           const isSelected = !f.expedition && enc.id === this.currentEncounter.id;
@@ -2694,6 +2752,18 @@ class LaminarApp {
       </div>
     `;
 
+    bindReplay(panel, this.dossier.chorus, f.chorus);
+    for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-rescue]')) {
+      button.addEventListener('click', () => {
+        const direction = button.dataset.rescue;
+        if (direction !== 'rescue' && direction !== 'reverse') return;
+        const next = launchRescue(this.dossier.chart, this.dossier.chorus, direction);
+        if (!next) return;
+        if (next.journey) next.journey.coastalApproach = button.dataset.approach === 'coast';
+        this.loadEncounter(region(next.start), false, true, next);
+        this.closeHangarAndFly();
+      });
+    }
     for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-practice]')) {
       button.addEventListener('click', () => {
         const world = FLIGHT_WORLDS.find(w => w === button.dataset.practice);
