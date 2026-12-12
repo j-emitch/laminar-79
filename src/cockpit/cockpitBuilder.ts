@@ -1899,47 +1899,45 @@ function createPeripheralCockpitHardware(
 
   const avStalk = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.026, 0.014), darkAnodizedMat);
   avStalk.position.set(0, 0.022, -0.004);
-  const avHousing = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.034, 0.022), darkAnodizedMat);
+  const avHousing = new THREE.Mesh(new THREE.BoxGeometry(0.138, 0.047, 0.022), darkAnodizedMat);
   avHousing.castShadow = true;
   avHousing.receiveShadow = true;
 
   const avCanvas = document.createElement('canvas');
-  avCanvas.width = 256;
-  avCanvas.height = 64;
+  avCanvas.width = 320;
+  avCanvas.height = 104;
   const avCtx = avCanvas.getContext('2d');
-  if (avCtx) {
-    avCtx.fillStyle = '#12161e';
-    avCtx.fillRect(0, 0, 256, 64);
-    avCtx.strokeStyle = 'rgba(0, 245, 255, 0.35)';
-    avCtx.lineWidth = 2;
-    avCtx.strokeRect(2, 2, 252, 60);
-    avCtx.beginPath();
-    avCtx.moveTo(128, 6);
-    avCtx.lineTo(128, 58);
-    avCtx.stroke();
-    avCtx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
-    avCtx.fillStyle = '#e8f5ff';
-    avCtx.textAlign = 'center';
-    avCtx.fillText('DE-ICE [I]', 64, 18);
-    avCtx.fillText('LAW [H]', 192, 18);
-    avCtx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
-    avCtx.fillStyle = '#ffd166';
-    avCtx.fillText('BLEED -8%', 64, 56);
-    avCtx.fillStyle = '#8ef6ff';
-    avCtx.fillText('HLD·SAS·DIR', 192, 56);
-  }
   const avFaceTex = new THREE.CanvasTexture(avCanvas);
   avFaceTex.colorSpace = THREE.SRGBColorSpace;
+  // Annunciators on the outboard edges clear the switch bats at both
+  // stops. Repaint the legend only on a real detent change. This leaves
+  // direct, damped and trim hold distinguishable without lamp colour.
+  let lastIce: boolean | undefined;
+  let lastLaw = '';
+  const indicateSwitches = (ice: boolean, law: string) => {
+    if (!avCtx || (lastIce === ice && lastLaw === law)) return;
+    lastIce = ice;
+    lastLaw = law;
+    avCtx.fillStyle = '#071620';
+    avCtx.fillRect(0, 0, 320, 104);
+    avCtx.fillStyle = '#496676';
+    avCtx.fillRect(158, 0, 4, 104);
+    avCtx.font = 'bold 28px monospace';
+    avCtx.fillStyle = '#eefaff';
+    avCtx.textAlign = 'center';
+    avCtx.fillText('ICE [I]', 80, 26);
+    avCtx.fillText('LAW [H]', 240, 26);
+    avCtx.fillStyle = ice ? '#7dffdc' : '#ffcf72';
+    avCtx.fillText(ice ? '−8%' : 'OFF', 43, 98);
+    avCtx.fillStyle = law === 'SAS' ? '#83f7ff' : law === 'TRIM_HOLD' ? '#ffcf72' : '#ff9bd8';
+    avCtx.fillText(law === 'TRIM_HOLD' ? 'HOLD' : law === 'SAS' ? 'SAS' : 'DIR', 275, 98);
+    avFaceTex.needsUpdate = true;
+  };
   const avFaceMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.126, 0.03),
-    new THREE.MeshStandardMaterial({
-      map: avFaceTex,
-      roughness: 0.42,
-      metalness: 0.18,
-      emissive: 0x0b1620,
-      emissiveIntensity: 0.4,
-    })
+    new THREE.PlaneGeometry(0.132, 0.043),
+    new THREE.MeshBasicMaterial({ map: avFaceTex, transparent: true })
   );
+  avFaceMesh.renderOrder = 20;
   avFaceMesh.position.z = 0.0114;
 
   const buildAvToggle = (xPos: number) => {
@@ -2371,6 +2369,7 @@ function createPeripheralCockpitHardware(
       }
 
       const lawMode = craft.controls.flightLaw ?? (craft.controls.governorActive ? 'SAS' : 'DIRECT');
+      indicateSwitches(antiIceOn, lawMode);
       const targetLawRot = lawMode === 'TRIM_HOLD' ? -0.44 : lawMode === 'SAS' ? 0.0 : 0.44;
       lawSwitch.pivot.rotation.x +=
         (targetLawRot - lawSwitch.pivot.rotation.x) * Math.min(1, dt * 16);

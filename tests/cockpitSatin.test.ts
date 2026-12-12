@@ -361,6 +361,33 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
   },
 );
 
+it('reports the selected overhead detents on the glass and only refreshes a changed switch', () => {
+  const labels = mockCanvas();
+  const cockpit = buildCockpitForTier('sol_drifter');
+  const sim = new FluidSimEngine(1979);
+  const world = region('grand_harmonic');
+  sim.initWorld({ ...world, encounterId: world.id, spawns: [{
+    id: 'p', name: 'P', tier: 'sol_drifter', isPlayer: true, autoTrim: true,
+    upgrades: createDefaultDossier().upgrades, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+  }] });
+  const p = sim.getPlayer()!;
+  const s = sim.step({});
+  for (const law of ['SAS', 'DIRECT', 'TRIM_HOLD'] as const) {
+    p.controls.flightLaw = law;
+    p.controls.antiIceEnabled = law !== 'SAS';
+    labels.clear();
+    cockpit.update(p, s, 1 / 120);
+    const status = law === 'TRIM_HOLD' ? 'HOLD' : law === 'SAS' ? 'SAS' : 'DIR';
+    for (const legend of ['ICE [I]', 'LAW [H]', law === 'SAS' ? 'OFF' : '−8%', status]) {
+      expect(labels.get(legend)).toBe('bold 28px monospace');
+    }
+    labels.clear();
+    cockpit.update(p, s, 1 / 120);
+    expect(labels.has('ICE [I]')).toBe(false);
+  }
+  cockpit.crt.texture.dispose();
+});
+
 it('starts a newly seated pilot with fresh gloves but carries strain through an ordinary unload', () => {
   mockCanvas();
   const cockpit = buildCockpitForTier('sol_drifter');
