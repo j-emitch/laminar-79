@@ -39,6 +39,8 @@ export class ChorusFlight {
   burnUp = 0;
   orbitCue = '';
   orbitReport?: string;
+  entryDirection: -1 | 0 | 1 = 0;
+  settleUntil = 0;
   // Velvet
   leading = false;
   sharedLift = false;

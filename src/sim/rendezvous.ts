@@ -104,31 +104,48 @@ function action(c: ChorusFlight): string {
 /** Advise on attitude through the transition back to lifting flight.
  * Lead the pitch rate so a held key can be released before the nose
  * reaches the desired path. The pilot keeps complete control. */
-function entryGuide(c: ChorusFlight, p: AircraftState): void {
+function entryGuide(c: ChorusFlight, p: AircraftState, tick: number): void {
   const { forward, up } = bodyAxes(p.quat);
   const height = p.pos.y - 850;
   const speed = Math.hypot(p.vel.x, p.vel.z);
-  const target = -clamp(48 / Math.max(1, speed), 0.38, 0.46);
-  const pitch = forward.y + p.omega.x * up.y * 0.24;
+  const target = -clamp(48 / Math.max(1, speed), 0.41, 0.46);
+  const pitch = forward.y + p.omega.x * up.y * 0.2;
   const error = (target - pitch) * Math.sign(up.y);
   const seconds = height / Math.max(1, -p.vel.y);
   const rate = Math.round(Math.abs(p.vel.y));
   const motion = p.vel.y < -1 ? 'DOWN' : p.vel.y > 1 ? 'UP' : 'LEVEL';
-  c.orbitReport = `850M · ${motion} ${rate}M/S · ${seconds < 60 && p.vel.y < -1 ? seconds.toFixed(1) + 'S' : 'LOWER NOSE'}`;
-  // In dense air a tiny reversal can quickly become a heavy negative
-  // load. Let the nose settle and finish the last second on momentum.
-  c.orbitCue = Math.abs(up.y) < 0.65 ? 'LEVEL WINGS'
-    : seconds < 0.85 && p.vel.y < -15 ? 'CENTER · LET SETTLE'
-    : p.pos.y < 1100 && Math.abs(p.omega.x) > 0.25 ? 'CENTER · LET SETTLE'
-    : error < (p.pos.y < 1100 ? -0.14 : -0.055) ? 'NOSE DOWN · 850M'
-    : error > (p.pos.y < 1100 ? 0.14 : 0.055) ? 'NOSE UP · 850M'
-    : 'STEADY · TO 850M';
+  c.orbitReport = `850M · ${motion} ${rate}M/S · ${seconds < 60 && p.vel.y < -1 ? seconds.toFixed(1) + 'S' : 'ETA —'}`;
+  // A quarter-second stick pulse turns the nose roughly 0.15 rad in
+  // vacuum. Acquire outside that half-step and release well before the
+  // target so centring the stick never requests an immediate reversal.
+  const dense = p.pos.y < 1100;
+  const banked = Math.abs(up.y) < 0.65;
+  const stopping = seconds < 0.85 && p.vel.y < -15;
+  const fast = dense && Math.abs(p.omega.x) > 0.25;
+  const release = banked || stopping || fast || error * c.entryDirection < (dense ? 0.09 : 0.06);
+  if (c.entryDirection && release) {
+    c.entryDirection = 0;
+    c.settleUntil = tick + (dense ? 56 : 44);
+  }
+  if (!c.entryDirection && tick >= c.settleUntil && !banked && !fast && !stopping &&
+      Math.abs(error) > (dense ? 0.16 : 0.105)) {
+    c.entryDirection = error < 0 ? -1 : 1;
+  }
+  c.orbitCue = banked ? 'LEVEL WINGS'
+    : c.entryDirection < 0 ? 'NOSE DOWN · 850M'
+    : c.entryDirection > 0 ? 'NOSE UP · 850M'
+    : tick < c.settleUntil || fast || stopping ? 'CENTER · LET SETTLE' : 'STEADY · TO 850M';
 }
 
 export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing?: AircraftState): void {
   const f = p.flight!;
   const orion = f.world === 'roche_slingshot';
-  if (!wing || !crewFit(p) || !crewFit(wing)) {
+  const fit = wing && crewFit(p) && crewFit(wing);
+  if (!fit || !sim.passage.inbound) {
+    c.entryDirection = 0;
+    c.settleUntil = 0;
+  }
+  if (!wing || !fit) {
     c.matchedSeconds = 0;
     c.orbitCue = wing ? 'PILOT RECOVERY' : '';
     c.orbitReport = undefined;
@@ -136,7 +153,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   }
   if (c.joined) {
     if (sim.passage.inbound) {
-      entryGuide(c, p);
+      entryGuide(c, p, sim.tickCount);
       return;
     }
     c.orbitReport = undefined;

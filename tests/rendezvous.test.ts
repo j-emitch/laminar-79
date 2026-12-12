@@ -297,3 +297,41 @@ it.each(['sol_drifter', 'stardust', 'velvet_saucer'] as const)(
     expect(sim.aircraft[1].pos.y).toBeLessThan(970);
     expect(c.range).toBeLessThan(160);
   }, 30000);
+
+it('spaces opposite pitch cues far enough apart to fly a quarter-second stick pulse', () => {
+  const { sim, c, step } = launch();
+  let pitch = 0;
+  let previous = 0;
+  let lastCue = 0;
+  let shortest = Infinity;
+  let changes = 0;
+  let peakBlackout = 0;
+  let peakClimb = -Infinity;
+  for (let i = 0; i < 50 * 120; ++i) {
+    if (sim.getPlayer()!.flight!.transit === 1) expect(transfer(sim)?.id).toBe('grand_harmonic');
+    const dir = c.orbitCue.includes('NOSE DOWN') ? -1 : c.orbitCue.includes('NOSE UP') ? 1 : 0;
+    if (dir) {
+      if (dir === -previous) shortest = Math.min(shortest, i - lastCue);
+      lastCue = i;
+      previous = dir;
+    }
+    if (i % 30 === 0 && dir !== pitch) {
+      pitch = dir;
+      changes++;
+    }
+    step({ signature: i < 2200, throttleDown: i >= 1140 && i < 1200, pitchDown: pitch < 0, pitchUp: pitch > 0 });
+    if (c.pairedTransfers) {
+      peakClimb = Math.max(peakClimb, sim.getPlayer()!.vel.y);
+      for (const a of sim.aircraft) peakBlackout = Math.max(peakBlackout, a.aero.blackoutFactor ?? 0);
+      if (!sim.passage.inbound) break;
+    }
+  }
+  expect(c.pairedTransfers).toBe(1);
+  expect(sim.passage.inbound).toBe(false);
+  expect(changes).toBeGreaterThan(0);
+  expect(changes).toBeLessThan(9);
+  expect(shortest).toBeGreaterThan(30);
+  expect(peakBlackout).toBe(0);
+  expect(peakClimb).toBeLessThan(0);
+  expect(c.range).toBeLessThan(140);
+}, 30000);
