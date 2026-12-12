@@ -254,6 +254,32 @@ describe('the physical display between ordinary repaints', () => {
     expect(glass.join()).toContain('097°');
   });
 
+  it('keeps actual lunar pull, clearance and headings clear of the formation and action strips', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'roche_slingshot';
+    const moon = { ...sim.gravity.bodies[0], name: 'Lyra', radius: 36, softeningRadius: 44,
+      periapsisShellRadius: 90, mu: 120000, pos: { ...p.pos, x: p.pos.x + 252 } };
+    f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      ahead: 40, range: 42, relativeSpeed: 2.8, orbitCue: 'HOLD · 3.0 / 5 S',
+    });
+    setGlobalCrtMode('orbit');
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [moon],
+      windVec: { x: 0, y: 0, z: 0 },
+    });
+    display.update(p, signals.beatPhase, 0.04, signals);
+    const planner = rows.filter(r => r.x === 18 || r.x === 161);
+    expect(planner.map(r => r.text)).toEqual([
+      'LYRA', '1.2km', 'CLR 216m', 'PULL 0.00g', expect.stringMatching(/^TAN /), expect.stringMatching(/^ALN /),
+      expect.stringMatching(/^HDG /), expect.stringMatching(/^NET /),
+    ]);
+    expect(planner.every(r => r.font === 'bold 28px monospace' && r.y <= 264 && r.x + r.width <= 291)).toBe(true);
+    expect(glass).toContain('FWD 42m');
+    expect(glass.at(-1)).toBe('HOLD · 3.0 / 5 S');
+  });
+
   it('pairs one Orion clock with the live station limits and keeps time under a load warning', () => {
     const { sim, p } = waterFlight('stardust');
     const signals = sim.step({});

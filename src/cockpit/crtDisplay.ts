@@ -1,3 +1,4 @@
+import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
 import { CHORUS } from '../sim/chorus';
 import { greenWake, wakePhase } from './wakeSignal';
 import { checkingTail, closingState, chorusGuidance, crewWarning, escapePlot, drawFormation, hasContact } from './formationScope';
@@ -2034,17 +2035,20 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const localGMs2 = localG * 9.80665;
     const planetLabel = (tactical?.planetName ?? 'PLANET').toUpperCase().slice(0, 12);
 
-    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillStyle = '#ffd166';
-    ctx.fillText('OBERTH GRAV PLANNER', SCOPE_X + 8, SCOPE_Y + 13);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#ffe599';
-    ctx.fillText(`${planetLabel} ${localGMs2.toFixed(1)}m/s²`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
-    ctx.textAlign = 'left';
+    const crew = craft.flight?.chorus;
+    if (!crew) {
+      ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('OBERTH GRAV PLANNER', SCOPE_X + 8, SCOPE_Y + 13);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffe599';
+      ctx.fillText(`${planetLabel} ${localGMs2.toFixed(1)}m/s²`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
+      ctx.textAlign = 'left';
+    }
 
     const cx = SCOPE_X + SCOPE_W * 0.5;
-    const cy = SCOPE_Y + 110;
-    const scopeR = 82;
+    const cy = crew ? 122 : SCOPE_Y + 110;
+    const scopeR = crew ? 65 : 82;
 
     // Deep orbital scope well
     ctx.fillStyle = 'rgba(8, 6, 18, 0.92)';
@@ -2094,7 +2098,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     // Range scale label
     ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = 'rgba(255, 224, 148, 0.62)';
-    ctx.fillText(`${Math.round(scopeRangeM)}M`, cx + 3, cy - scopeR + 10);
+    if (!crew) ctx.fillText(`${Math.round(scopeRangeM)}M`, cx + 3, cy - scopeR + 10);
 
     let predDeltaV = 0;
     let optTangentHdg = 0;
@@ -2172,7 +2176,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
         ctx.fillStyle = '#ffe599';
         ctx.textAlign = 'center';
-        ctx.fillText(b.name.toUpperCase().slice(0, 10), bx, by - shellPx - 3);
+        if (!crew) ctx.fillText(b.name.toUpperCase().slice(0, 10), bx, by - shellPx - 3);
         ctx.textAlign = 'left';
 
         // Compute optimal Oberth periapsis tangent aiming point for dominant body:
@@ -2236,7 +2240,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
           predDeltaV = clamp(oberthDv + assistBonus, 4, 65);
         }
       }
-    } else {
+    } else if (!crew) {
       // No orbiting moons in this encounter: show planetary gravitational field lines & horizon vector
       ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = 'rgba(255, 224, 148, 0.84)';
@@ -2286,6 +2290,36 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.closePath();
     ctx.fill();
 
+    if (crew) {
+      // Reserve the last 47 pixels for the live escape or rendezvous.
+      // At cockpit distance the old fine print fell under that strip.
+      // Show actual attraction from the named moon, including Hill taper,
+      // and keep its geometric tangent distinct from our own heading.
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 28px monospace';
+      const pair = (left: string, right: string, y: number) => {
+        ctx.fillStyle = '#ffdb83';
+        ctx.fillText(left, 18, y, 131);
+        ctx.fillStyle = '#86fff2';
+        ctx.fillText(right, 161, y, 130);
+      };
+      pair(domBody ? domBody.name.toUpperCase() : planetLabel, (scopeRangeM / 1000).toFixed(1) + 'km', 51);
+      if (domBody) {
+        const gap = Math.max(0, Math.round(domDist - domBody.radius));
+        const pull = bodyPullAtDistance(domBody, domDist) / STANDARD_GRAVITY;
+        pair('CLR ' + gap + 'm', 'PULL ' + pull.toFixed(2) + 'g', 212);
+        pair('TAN ' + formatBearing3(optTangentHdg) + '°', 'ALN ' + Math.round(alignScore * 100) + '%', 238);
+      } else {
+        pair('ALT ' + Math.round(craft.pos.y) + 'm', 'SINGLE', 212);
+        pair('NO MOON', 'IN SCOPE', 238);
+      }
+      pair(fLen > 1e-4 ? 'HDG ' + formatBearing3(Math.atan2(hx, -hz) * 180 / Math.PI) + '°' : 'VERTICAL',
+        'NET ' + localG.toFixed(2) + 'g', 264);
+      ctx.restore();
+      return;
+    }
+
     // --- Bottom Oberth Window, Pull % & Predicted ΔV Gain Readout Panel ---
     const pX = SCOPE_X + 7;
     const pY = SCOPE_Y + 199;
@@ -2305,9 +2339,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const binaryTidal = craft.aero.binaryTidalStrength ?? 0;
     const circSpeed = craft.aero.dominantBodyCircularSpeed ?? 0;
     const boostFull = (craft.aero.boostCharge ?? 0) >= 0.94;
-    const crew = craft.flight?.chorus;
-    const statusLine = crew ? (crew.energyCue ? 'GLIDE · KEEP IDLE' : 'CHORUS · RELATIVE FLIGHT') :
-      slingPulse > 0.2
+    const statusLine = slingPulse > 0.2
         ? slingChain > 1
           ? boostFull
             ? `CHAIN: BINARY ×${slingChain}! (+100% BOOST)`
@@ -2382,7 +2414,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.font = '8.0px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
       ctx.fillText(
-        crew ? domBody.name.toUpperCase() + tidalTag : `${domBody.name.toUpperCase()} • SKIM + [CTRL/RMB] BOOST${tidalTag}`,
+        `${domBody.name.toUpperCase()} • SKIM + [CTRL/RMB] BOOST${tidalTag}`,
         pX + 6,
         pY + 60
       );
