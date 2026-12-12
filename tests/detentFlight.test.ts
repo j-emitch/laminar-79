@@ -39,6 +39,11 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     if (c.soaring) break;
     if ((i + 1) % frame) continue;
     const cue = c.energyCue;
+    if (raw.finePitch || raw.fineRoll) expect(c.glide.preferFine).toBe(true);
+    if (c.glide.preferFine && c.glide.fine) {
+      expect(p.flight!.cue).toBe(c.glide.fine);
+      expect(c.glide.receipt).toContain('J/kg');
+    }
     const [first, second] = cue.split(' ');
     const target = c.glide.target;
     if (target.length > 22 || c.glide.receipt.length > 26) throw new Error(target + ' / ' + c.glide.receipt);
@@ -129,4 +134,15 @@ it('holding light pitch through the opening does not earn a crossing', () => {
   const { c } = school('stardust', 'east', 30, 0, 0, false, 2, false,
     { entry: 150, flare: 0, level: 0 });
   expect(c.soaring).toBe(false);
+});
+
+it('shows one selected pressure on the primary line with the signed work split still available', () => {
+  const line = new ChorusFlight('practice', 'calibration').glide;
+  line.exercise = 'crosswind';
+  line.fine = 'O + PULL 0.23s';
+  expect(line.primary('PULL 0.09s')).toBe('PULL 0.09s');
+  line.preferFine = true;
+  expect(line.primary('PULL 0.09s')).toBe('O + PULL 0.23s');
+  line.fine = '';
+  expect(line.primary('ROLL + PULL 0.54s')).toBe('ROLL + PULL 0.54s');
 });

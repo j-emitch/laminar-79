@@ -121,6 +121,13 @@ export class SoaringLine {
   target = '';
   receipt = '';
   fine = '';
+  preferFine = false;
+
+  /** Keep the pilot's selected pressure and timing on one instrument line. */
+  primary(cue: string) {
+    return this.preferFine && this.fine ? this.fine : cue;
+  }
+
   private altitude = 0;
   private heading = 0;
   private track = 0;
@@ -152,6 +159,7 @@ export class SoaringLine {
 
   observe(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, signals: SimSignals) {
     this.fine = '';
+    if (this.crosswind && p.tier === 'stardust' && p.controls.shortThrow) this.preferFine = true;
     const layer = sim.flowField.shearLayers[0];
     const b = p.aero.energyBudget;
     const column = this.exercise === 'column' && c.mode === 'practice';
