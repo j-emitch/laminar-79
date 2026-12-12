@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { clipAirframe } from './canopyClip';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -3237,6 +3238,9 @@ export class WorldRenderer {
       if (!(obj as THREE.Mesh).isMesh) return;
       const mesh = obj as THREE.Mesh;
       const mat = mesh.material as THREE.Material;
+      // At crossed tracks the rim and exhaust can pass through the
+      // pilot's seat. Clip only the intruding fragments, never the craft.
+      mat.onBeforeCompile = clipAirframe;
       if (
         mesh === strobeHalo ||
         plumes.includes(mesh) ||

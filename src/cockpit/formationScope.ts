@@ -92,6 +92,7 @@ export function formationReport(c: FlightFeed): string {
 export function crewWarning(f?: Readonly<FlightState>): string {
   const c = f?.chorus;
   if (!hasContact(c)) return '';
+  if (c.orbitCue.startsWith('BREAK · ') || c.orbitCue.startsWith('LYRA · ')) return c.orbitCue;
   return c.pilotCue.startsWith('MOON · ') || c.pilotCue.startsWith('CHORUS · RIDGE · ') ? c.pilotCue : '';
 }
 

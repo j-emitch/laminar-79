@@ -113,6 +113,19 @@ describe('the physical display between ordinary repaints', () => {
     frame();
     expect(glass).toContain(c.pilotCue);
     expect(glass.join()).not.toContain('020°');
+
+    c.pilotCue = '';
+    c.joined = false;
+    c.range = 3.1;
+    c.ahead = -3.1;
+    c.relativeSpeed = 0;
+    for (const instruction of ['BREAK · SPACE + SHIFT', 'LYRA · SPACE + E']) {
+      c.orbitCue = instruction;
+      glass.length = 0;
+      frame();
+      expect(glass).toContain(instruction);
+      expect(glass.join()).not.toContain('020°');
+    }
   });
 
   it('withdraws a cleared bearing even if retry leaves the exact same lesson cue', () => {
