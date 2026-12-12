@@ -188,8 +188,9 @@ export class LoadScope {
     if (glide?.crosswind && glide.target && !report && !data.hazard && !data.recovering) {
       ctx.fillStyle = '#082633';
       ctx.fillRect(8, 67, 496, 113);
-      label(glide.target, 16, 114, 37, cyan, 480);
-      label(glide.fine || glide.receipt, 16, 163, 30, glide.fine ? gold : white, 480);
+      const target = glide.preferFine && glide.fine ? glide.target.replace(/^\[\d\] /, '') : glide.target;
+      label(target, 16, 114, 37, cyan, 480);
+      label(glide.receipt, 16, 163, 30, white, 480);
     }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
