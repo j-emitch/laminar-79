@@ -203,6 +203,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private readonly eqPeaks = new Float32Array(8);
   private readonly loads = new LoadScope();
   private accumDraw = 0;
+  private lastReadings?: ReturnType<typeof instruments>;
   private lastRecovery?: string;
   private lastCue?: string;
   private lastTiming?: string;
@@ -519,7 +520,19 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const activeMode = bearing || story ? 'aero' : selected;
     const polar = !bearing && !story && showingPolar() && data?.air;
     this.accumDraw += safeDt;
-    if (!changed && !modeChanged && this.accumDraw < 0.032) return;
+    // Compare with the last painted sample, not the last physics tick.
+    // A swift pull can change load and perfusion between 30 Hz sweeps
+    // even when the recovery command itself is unchanged.
+    const prev = this.lastReadings;
+    const live = data && activeMode === 'aero' && !polar && (!prev ||
+      prev.run !== data.run || prev.flight !== data.flight ||
+      Math.abs(data.seat - prev.seat) >= 0.1 || Math.abs(data.hull - prev.hull) >= 0.1 ||
+      Math.round(data.perfusion * 100) !== Math.round(prev.perfusion * 100) ||
+      Math.round(data.redout * 100) !== Math.round(prev.redout * 100) ||
+      Math.round((data.reserve ?? 0) * 100) !== Math.round((prev.reserve ?? 0) * 100) ||
+      (data.overload && (data.seat !== prev.seat || data.hull !== prev.hull)));
+    if (!live && !changed && !modeChanged && this.accumDraw < 0.032) return;
+    this.lastReadings = data;
     this.lastRecovery = recovery;
     this.lastCue = cue;
     this.lastTiming = timing;

@@ -134,6 +134,35 @@ describe('the physical display between ordinary repaints', () => {
     }
   });
 
+  it('refreshes a fast pull immediately even with the same recovery cue and coasts at 30 Hz', () => {
+    const { sim, p } = waterFlight('stardust');
+    setGlobalCrtMode('nav');
+    setGlobalCrtMode('aero');
+    const f = p.flight!;
+    const s = sim.step({});
+    const paint = (g: number, perfusion: number) => {
+      f.pilotG = f.hullG = g;
+      p.aero.cerebralPerfusion = perfusion;
+      s.simTime += FIXED_DT;
+      display.update(p, s.beatPhase, FIXED_DT, s);
+    };
+    paint(13.4, 0.9);
+    expect(glass).toEqual(expect.arrayContaining(['SEAT 13.4g', 'PERF 90%']));
+    paint(15.2, 0.81);
+    expect(glass).toEqual(expect.arrayContaining(['HULL 15.2g', 'SEAT 15.2g', 'PERF 81%']));
+    expect(glass).not.toContain('PERF 90%');
+    paint(15.2, 0.8);
+    expect(glass).toContain('PERF 80%');
+    paint(1, 1);
+    const start = display.texture.version;
+    for (let tick = 0; tick < 120; tick++) paint(1 + Math.sin(tick) * 0.01, 1);
+    expect(display.texture.version - start).toBe(30);
+    paint(1.6, 1);
+    expect(glass).toContain('SEAT 1.6g');
+    paint(1.6, 0.67);
+    expect(glass).toContain('PERF 67%');
+  });
+
   it('retains all three mode keys beside BITE and the VHF lamp at cockpit scale', () => {
     const { sim, p } = waterFlight('stardust');
     for (const mode of ['orbit', 'nav', 'aero'] as const) {
