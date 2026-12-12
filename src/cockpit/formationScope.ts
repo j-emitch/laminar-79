@@ -115,8 +115,18 @@ export function formationReport(c: FlightFeed): string {
 export function crewWarning(f?: Readonly<FlightState>): string {
   const c = f?.chorus;
   if (!hasContact(c)) return '';
-  if (c.orbitCue.startsWith('BREAK · ') || c.orbitCue.startsWith('LYRA · ')) return c.orbitCue;
+  if (c.orbitCue.startsWith('BREAK · ') || c.orbitCue.startsWith('LYRA · ') ||
+      c.orbitCue.startsWith('CONTACT · ') || c.orbitCue.startsWith('EVADE · ') ||
+      c.orbitCue.startsWith('VEER · ')) return c.orbitCue;
   return c.pilotCue.startsWith('MOON · ') || c.pilotCue.startsWith('CHORUS · RIDGE · ') ? c.pilotCue : '';
+}
+
+// The trajectory is the evidence for a collision warning. A requested
+// plot can occupy its own rows above the escape action. Never let a
+// bearing alone displace a warning, the hold timer or pilot recovery.
+export function escapePlot(f: Readonly<FlightState> | undefined, action: string | undefined): boolean {
+  const c = f?.chorus;
+  return !!action && !!c && action === c.orbitCue && !!orbitalPrediction(c);
 }
 
 export function chorusGuidance(f?: Readonly<FlightState>): string {

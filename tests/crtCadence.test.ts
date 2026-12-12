@@ -176,6 +176,41 @@ describe('the physical display between ordinary repaints', () => {
     }
   });
 
+  it.each(['polar', 'aero', 'orbit', 'nav'] as const)('shows the collision vector and escape together over %s', mode => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'roche_slingshot';
+    const c = f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      range: 22, ahead: 21, relativeSpeed: 21, orbitReport: 'RIM HIT IN 0.6S · BEND 0.2M/S',
+    });
+    setGlobalCrtMode('orbit');
+    setGlobalCrtMode(mode === 'polar' ? 'aero' : mode);
+    if (mode === 'polar') setGlobalCrtMode('aero');
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, bearing: 'VHF · CHORUS 001°',
+    });
+    const frame = () => {
+      glass.length = 0;
+      signals.simTime += FIXED_DT;
+      display.update(p, signals.beatPhase, FIXED_DT, signals, true);
+    };
+    frame();
+    for (const cue of ['EVADE · SPACE + Q', 'VEER · SPACE + E', 'CONTACT · SPACE + Q',
+      'BREAK · SPACE + X', 'LYRA · SPACE + Q']) {
+      c.orbitCue = cue;
+      frame();
+      expect(glass).toEqual(expect.arrayContaining(['RIM HIT IN 0.6S', 'VHF 001°', 'ΔV 21.0']));
+      expect(glass.at(-1)).toBe(cue);
+      expect(glass.filter(s => s === cue)).toHaveLength(1);
+    }
+    f.pilotG = -4.5;
+    frame();
+    expect(glass.at(-1)).toContain('−G');
+    expect(glass.join()).not.toMatch(/001°|RIM HIT/);
+  });
+
   it('pairs one Orion clock with the live station limits and keeps time under a load warning', () => {
     const { sim, p } = waterFlight('stardust');
     const signals = sim.step({});

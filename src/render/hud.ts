@@ -2,7 +2,7 @@ import { projectVelocity } from '../hud/flightPath';
 import { SPACE_ALTITUDE } from '../sim/passage';
 import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
 import { CHORUS } from '../sim/chorus';
-import { bearingLive, chorusGuidance, crewWarning, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
+import { bearingLive, chorusGuidance, crewWarning, escapePlot, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
 import { instruments, recoveryAction, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
@@ -1225,7 +1225,9 @@ export class FlightHud {
     const timing = crewWarning(flight) || timedAction(panel);
     const guidance = timing || chorusGuidance(flight) || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
       : mediumReport(panel));
-    if (hazardKind || panel.recovering || timing) this.bearingSource = undefined;
+    if (hazardKind || panel.recovering || (timing && !escapePlot(flight, timing))) {
+      this.bearingSource = undefined;
+    }
     const bearing = this.formationBearing(sim);
     const caption = this.radio.advance(dt, flight);
     const priority = this.radio.requested || this.radio.transmitting;

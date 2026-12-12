@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import {
-  bearingLive, checkingTail, chorusGuidance, crewSwitchAvailable, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wakeColor, wingLamp,
+  bearingLive, checkingTail, chorusGuidance, crewWarning, escapePlot, crewSwitchAvailable, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wakeColor, wingLamp,
 } from '../src/cockpit/formationScope';
 import { instruments } from '../src/cockpit/flightInstruments';
 import { ChorusFlight, chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
@@ -109,6 +109,27 @@ describe('CHORUS optical station', () => {
     expect(chorusGuidance(f)).toBe(c.orbitCue);
     c.orbitReport = '';
     expect(chorusGuidance(f)).toBe(c.objective);
+  });
+
+  it('holds escape commands on the helmet, preserving only a live physical projection', () => {
+    const { p, c, wing } = pair();
+    const f = flightOf(p);
+    const feed = Object.assign(c, { orbitReport: '' });
+    for (const command of ['EVADE', 'VEER', 'BREAK', 'CONTACT', 'LYRA']) {
+      c.orbitCue = command + ' · SPACE + Q';
+      measureFormation(c, p, wing);
+      expect(crewWarning(f)).toBe(c.orbitCue);
+      expect(escapePlot(f, crewWarning(f))).toBe(false);
+      feed.orbitReport = 'RIM HIT IN 0.6S';
+      expect(escapePlot(f, crewWarning(f))).toBe(true);
+      expect(escapePlot(f, '−G · STICK FREE')).toBe(false);
+      feed.orbitReport = '';
+    }
+    c.orbitCue = 'HOLD · 3.0 / 5 S';
+    expect(crewWarning(f)).toBe('');
+    c.orbitCue = 'EVADE · SPACE + Q';
+    c.range = Infinity;
+    expect(crewWarning(f)).toBe('');
   });
 
   it('inhibits both halves of the rocker during pilot overload and recovery', () => {

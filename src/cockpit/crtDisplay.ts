@@ -1,6 +1,6 @@
 import { CHORUS } from '../sim/chorus';
 import { greenWake, wakePhase } from './wakeSignal';
-import { checkingTail, closingState, chorusGuidance, crewWarning, drawFormation, hasContact } from './formationScope';
+import { checkingTail, closingState, chorusGuidance, crewWarning, escapePlot, drawFormation, hasContact } from './formationScope';
 import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -513,7 +513,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const flight = data?.flight;
     // A dated bearing is never a substitute for a live formation track.
     const report = !recovery && !timing && !hasContact(flight?.chorus) ? tactical?.report : undefined;
-    const bearing = !recovery && !timing && hasContact(flight?.chorus) ? tactical?.bearing : '';
+    const showPlot = !recovery || escapePlot(flight, recovery);
+    const bearing = showPlot && !timing && hasContact(flight?.chorus) ? tactical?.bearing : '';
     const story = !recovery && !timing && !bearing && flight?.chorus ? tactical?.story : '';
     const cue = bearing || story || chorusGuidance(flight) || flight?.cue;
     // Snapshot mutable crew values. An opening/closing reversal or
