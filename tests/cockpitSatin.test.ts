@@ -224,6 +224,7 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
     });
     p.flight!.chorus = feed;
     const lever = p.controls.throttleLever;
+    let leftColor = 0;
     const measure = (x: number, y: number, z: number) => {
       feed.jetFlow = { x, y, z };
       cockpit.update(p, s, 1 / 120);
@@ -235,6 +236,7 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
             node.geometry.parameters.radius !== 0.0043) return;
         const point = node.getWorldPosition(new Vector3());
         hands[point.x > 0 ? 1 : 0].addScaledVector(point, 1 / 4);
+        if (point.x < 0) leftColor = node.material.emissive.getHex();
       });
       expect(p.controls.throttleLever).toBe(lever);
       return hands;
@@ -258,6 +260,15 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
     // A stale producer value after release must not hold the hand away from the drive.
     feed.orbitJets = false;
     expect(measure(0, 0, 1)[0].distanceTo(drive[0])).toBeLessThan(0.002);
+    feed.orbitJets = true;
+    pressCrewSwitch(p.flight!, s.simTime - 0.1, 'R');
+    measure(0, 0, 1);
+    expect(leftColor).toBe(0x5affae);
+    pressCrewSwitch(p.flight!, s.simTime - 0.1, 'U');
+    measure(0, 0, -1);
+    expect(leftColor).toBe(0xff9140);
+    measure(0, 0, 0);
+    expect(leftColor).toBe(0x62acff);
     cockpit.crt.texture.dispose();
   },
 );

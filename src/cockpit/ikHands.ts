@@ -784,13 +784,14 @@ export class EmbodiedPilotRig {
     const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : Math.max(sigVal * 0.18, Math.abs(key) * 0.38);
     const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16;
 
-    // Blue marks the centred valve. Opening it lights the knuckles
-    // in inverse directions for translation and braking. A call or
-    // a recovery still takes precedence over manifold feedback.
-    const valveColor = jet ? jet.z < 0 ? 0xff9140 : jet.z > 0 ? 0x5affae : 0x62acff : 0x00d8ec;
-    const switchColor = key > 0.1 ? 0xffae30 : key < -0.1 ? 0x7ba5ff : valveColor;
-    const feedback = jet && crewSwitchAvailable(panel) && panel.redout <= 0.1 && panel.perfusion >= 0.9;
-    this.ledMatL.color.setHex(feedback ? switchColor :
+    // While the manifold is engaged, keep blue for neutral, green for
+    // forward thrust and amber for braking. A radio call still rolls
+    // the wrist and pulses the lights, without reversing this signal.
+    const valveColor = jet && crewSwitchAvailable(panel) && panel.redout <= 0.1 && panel.perfusion >= 0.9
+      ? jet.z < 0 ? 0xff9140 : jet.z > 0 ? 0x5affae : 0x62acff
+      : undefined;
+    const switchColor = key > 0.1 ? 0xffae30 : key < -0.1 ? 0x7ba5ff : 0x00d8ec;
+    this.ledMatL.color.setHex(valveColor !== undefined ? valveColor :
       colorHex !== 0x00d8ec ? colorHex : sigVal > 0.35 ? 0xf0be4d : switchColor);
     this.ledMatL.emissive.copy(this.ledMatL.color);
     this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost, 0.45, 0.96);
