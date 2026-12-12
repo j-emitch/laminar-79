@@ -28,6 +28,32 @@ roughly 550 m under the swell. Watch depth, seabed clearance and lateral
 drift. If you overshoot the vent while submerged, keep the recorder
 coupled and turn toward the displayed compass heading to try again.
 
+### Find the quiet track
+
+Offshore practice holds a faint second transmission from Velvet. The
+regular recorder run and expedition need only the main track. For the
+extra one, wait for **HI-FI**, tap **0** to cut the drive and glide
+through the centre of the beam. Watch your water speed as the drive
+spools down. Keep below the indicated Hi-Fi speed and within 2.5 m of
+the 14 m target depth. If a correction appears, try a brief pitch tap,
+then let the hull settle. Listen for 0.2 seconds inside 7 m of the buoy
+without drive or boost. When the signal locks, advance Shift toward
+half power for the exit. A clean recovery reveals the second track as
+a cockpit transcript before the velocity report returns.
+
+Deeper water squeezes the cavity behind the hull. More of the hull gets
+wet and drag rises. The extra pressure also suppresses noisy bubbles,
+so you can carry a little more speed through a quiet pass. Too deep and
+the beam misses the receiver. The model estimates local pressure from
+water depth, gravity and the atmosphere, using the vapour pressure of
+20 °C water. It approximates the drag increase and quiet speed from the
+ratio of the pressure margin to water dynamic pressure.
+
+In the solo 12 g approach, the vent call gives you time to pull before
+the plume reaches the hull. If the course runs beside the vent, follow
+the left or right correction first. A successful pull needs a measured
+updraft from the plume during the ascent.
+
 ## Try a second run
 
 Repeat the same pull with one of these optional inputs. Practice records

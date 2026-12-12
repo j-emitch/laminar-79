@@ -1,3 +1,5 @@
+import { pressureMargin, quietLimit } from './cavitation';
+import { STANDARD_GRAVITY } from './gravity';
 import { DIVE_CUE, surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
@@ -28,6 +30,9 @@ class Pickup {
   tick = -1;
   entry = false;
   signal = 0;
+  quiet = 0;
+  tape = false;
+  safeTick = 0;
   locked = false;
   plumeTicks = 0;
   rising = false;
@@ -112,6 +117,30 @@ function ventCue(p: AircraftState, range: number) {
   return `LOCKED · VENT ${Math.round(range)} M`;
 }
 
+// The weak second track is only audible near the centre of the beam,
+// free of propulsor noise and bubble collapse. Its quiet speed follows
+// ambient pressure. The ordinary magnetic tow is more forgiving.
+function listen(a: Pickup, p: AircraftState, gap: number, speed: number, gravity: number) {
+  const f = p.flight!;
+  const limit = quietLimit(pressureMargin(p, f.depthM, gravity));
+  const quiet = f.medium === 'submerged' && gap < 7 && Math.abs(f.depthM - RECORDER.depth) < 2.5 &&
+    (f.bottomClearanceM ?? 0) > 4 && p.vel.z < -5 && speed < limit &&
+    p.controls.throttle < .05 && (p._propulsion?.boostLevel ?? 0) < .05;
+  a.quiet = quiet ? a.quiet + 1 : 0;
+  if (a.quiet >= 24) a.tape = true;
+  return Math.floor(limit);
+}
+
+function playback(a: Pickup, tick: number) {
+  if (a.tape) {
+    const elapsed = tick - a.safeTick;
+    if (elapsed < 270) return 'SAFE · HI-FI TAPE';
+    if (elapsed < 600) return '01 · DRIVE LOST AT ORION';
+    if (elapsed < 930) return '01 · I CAN STILL GLIDE';
+  }
+  return a.report;
+}
+
 export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, s: SimSignals) {
   const f = p.flight!;
   if (f.world !== 'twin_mirrors' || c.mode === 'reverse') {
@@ -127,7 +156,8 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   };
   if (c.mode === 'practice' && c.surf) return cue(surfCue(sim, p, c, s));
   if (c.recorder) {
-    const report = attempts.get(p)?.report || 'RECORDER SAFE';
+    const saved = attempts.get(p);
+    const report = saved ? playback(saved, sim.tickCount) : 'RECORDER SAFE';
     return cue(c.mode === 'practice' ? report : '');
   }
   const { x, z } = p.pos;
@@ -179,7 +209,8 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
         c.recorder = true;
         c.coupled = false;
         if (c.mode !== 'practice') attempts.delete(p);
-        return cue(c.mode === 'practice' ? a.report : 'RECORDER SAFE');
+        a.safeTick = sim.tickCount;
+        return cue(c.mode === 'practice' ? playback(a, sim.tickCount) : 'RECORDER SAFE');
       }
       if (a.stable) return cue('HOLD HEADING');
       // Sample the settling trend before prompting a correction. Stardust
@@ -208,9 +239,13 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     attempts.delete(p);
     return cue('RISE · REJOIN NORTH');
   }
+  const gap = Math.hypot(distance, f.depthM - RECORDER.depth);
+  const speed = waterSpeed(p);
+  const offshore = c.openWater && c.mode === 'practice';
+  const localG = p.aero.localG ?? s.playerLocalG ?? 1;
+  const quiet = offshore && !a.tape && distance < 150
+    ? listen(a, p, gap, speed, localG * STANDARD_GRAVITY) : 0;
   if (!a.locked) {
-    const gap = Math.hypot(distance, f.depthM - RECORDER.depth);
-    const speed = waterSpeed(p);
     // The magnetic coupling needs sustained contact. Overspeed tears it free.
     const contact = f.medium === 'submerged' && gap < RECORDER.radius && f.depthM > 5 &&
       (f.bottomClearanceM ?? 0) > 4 && speed < COUPLING_SPEED && p.vel.z < -5;
@@ -230,13 +265,31 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       }
       // Hold gauge pressure through final approach. The left value is the
       // target depth, with live range at right and actual depth on the sonar.
-      if (c.openWater && distance > 135) {
+      if (offshore && distance > 140) {
         return cue(`BEACON ${bearing(RECORDER.x - x, RECORDER.z - z)} · ${Math.round(distance)}M`);
       }
-      const pressure = gaugePressureKPa(f.depthM, p.aero.localG ?? s.playerLocalG ?? 1);
+      if (offshore && distance > 80 && p.controls.throttle > .05) return cue('HI-FI · 0 FOR IDLE');
+      if (offshore && p.controls.throttle <= .05) {
+        // A short correction has time to settle before the beam. Advise
+        // on the projected miss, accounting for the hull's existing climb.
+        const miss = f.depthM - RECORDER.depth - p.vel.y * ahead;
+        if (distance > 35 && Math.abs(miss) > 2.5) {
+          return cue(miss > 0 ? 'HI-FI · TAP UP TO 14M' : 'HI-FI · TAP DOWN TO 14M');
+        }
+        return cue(`AIM 14M · HI-FI ≤${quiet}M/S`);
+      }
+      const pressure = gaugePressureKPa(f.depthM, localG);
       if (distance > 80) return cue(`RIDE JET · ${pressure} KPA`);
       if (speed >= COUPLING_SPEED) return cue('REDUCE POWER');
       return cue(`AIM 14M · ${pressure} KPA · ${Math.round(distance)}M`);
+    }
+  }
+  // Let the quiet pass finish before asking the pilot to spool up.
+  // The current carries the unpowered hull north through the beam.
+  if (offshore && z > RECORDER.z - 50 && z < RECORDER.z + RECORDER.radius && p.vel.z < -5) {
+    if (!a.tape && z > RECORDER.z - 7 && p.controls.throttle < .05) return cue('HI-FI · HOLD IDLE');
+    if ((p.controls.throttleLever ?? p.controls.throttle) < .4 && (a.tape || p.controls.throttle < .1)) {
+      return cue((a.tape ? 'HI-FI' : 'LOCKED') + ' · SHIFT TO 50%');
     }
   }
   // Count a real assisted climb. The thermal extends beyond the water jet
