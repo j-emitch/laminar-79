@@ -169,6 +169,20 @@ it('gives ground effect and spray the same clearance over a tall swell', () => {
   expect(peak).toBeGreaterThan(2);
 });
 
+it('reuses a triangle only at identical wave time and keeps nearby intersections independent', () => {
+  const field = pelagia().terrain;
+  const x = 330, z = 710, t = 1.325;
+  const here = surfaceAt(field, x, z, t);
+  const before = structuredClone(here);
+  const nearby = surfaceAt(field, x + 0.1, z + 0.1, t);
+  const later = surfaceAt(field, x, z, t + 1 / 120);
+  expect(here).toEqual(before);
+  expect(nearby.height).not.toEqual(here.height);
+  expect(later.velocity).not.toEqual(here.velocity);
+  expect(surfaceAt(field, x, z, t)).toEqual(here);
+  expect(surfaceAt(pelagia().terrain, x, z, t + 1 / 120)).toEqual(later);
+});
+
 it('keeps broadside impacts distinct from a shallow flapped skip on Sol', () => {
   const sim = pelagia();
   const p = sim.getPlayer()!;

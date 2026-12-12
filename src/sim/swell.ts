@@ -136,9 +136,15 @@ function triangle(x: number, z: number, a: Vertex, b: Vertex, c: Vertex): SwellS
   };
 }
 
-// Only shoreline coefficients are static. Reuse them while moving within
-// a patch. A region change replaces field.config and releases the old cache.
-const shore = new WeakMap<TerrainField['config'], Map<number, number>>();
+// Several aerodynamic strips, the keel and the canopy can sample the same
+// triangle in one tick. Reuse only identical vertex times, never a whole
+// intersection. A region change replaces field.config and releases the cache.
+interface ShorePoint {
+  scale: number;
+  time: number;
+  vertex: Vertex;
+}
+const shore = new WeakMap<TerrainField['config'], Map<number, ShorePoint>>();
 function point(field: TerrainField, i: number, j: number, time: number, row = 0) {
   const scale = 1 + row * spacing / half;
   const x = Math.fround(axis[i]) * scale;
@@ -146,13 +152,19 @@ function point(field: TerrainField, i: number, j: number, time: number, row = 0)
   let map = shore.get(field.config);
   if (!map) shore.set(field.config, map = new Map());
   const key = (row * axis.length + j) * axis.length + i;
-  let scaleAtVertex = map.get(key);
-  if (scaleAtVertex === undefined) {
-    if (map.size >= 128) map.clear();
-    scaleAtVertex = swellScale(field, x, z, field.waterHeightAt(x,z) - field.heightAt(x,z), field.riverMaskAt(x,z));
-    map.set(key, scaleAtVertex);
+  const entry = map.get(key);
+  if (entry) {
+    if (entry.time !== time) {
+      entry.time = time;
+      entry.vertex = waveVertex(field, x, z, time, row > 0, entry.scale);
+    }
+    return entry.vertex;
   }
-  return waveVertex(field, x, z, time, row > 0, scaleAtVertex);
+  if (map.size >= 128) map.clear();
+  const coefficient = swellScale(field, x, z, field.waterHeightAt(x,z) - field.heightAt(x,z), field.riverMaskAt(x,z));
+  const vertex = waveVertex(field, x, z, time, row > 0, coefficient);
+  map.set(key, { scale: coefficient, time, vertex });
+  return vertex;
 }
 
 /** Exact intersection with the displaced triangle, including the diagonal
