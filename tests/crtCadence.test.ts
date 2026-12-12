@@ -31,9 +31,11 @@ function waterFlight(tier: 'stardust' | 'velvet_saucer', inbound = false) {
 describe('the physical display between ordinary repaints', () => {
   let display: CockpitCrtDisplay;
   let glass: string[];
+  let rows: { text: string, y: number, font: string }[];
   beforeEach(() => {
     // Keep the last displayed text until the next full backdrop repaint.
     glass = [];
+    rows = [];
     const gradient = () => ({ addColorStop() {} });
     let backdrop: unknown;
     const ctx = new Proxy({
@@ -42,7 +44,11 @@ describe('the physical display between ordinary repaints', () => {
         backdrop ??= image;
         if (image === backdrop) glass.length = 0;
       },
-      fillText(text: string) { glass.push(text); },
+      font: '',
+      fillText(text: string, _x: number, y: number) {
+        glass.push(text);
+        rows.push({ text, y, font: this.font });
+      },
     }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
     vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
     display = new CockpitCrtDisplay();
@@ -126,6 +132,28 @@ describe('the physical display between ordinary repaints', () => {
       expect(glass.filter(s => s === instruction)).toHaveLength(1);
       expect(glass.join()).not.toContain('020°');
     }
+  });
+
+  it('keeps lift, arch and waypoint vectors legible above a competing load warning', () => {
+    const { sim, p } = waterFlight('velvet_saucer');
+    const signals = sim.step({});
+    const { x, y, z } = p.pos;
+    p.flight!.pilotG = 9;
+    setGlobalCrtMode('nav');
+    setGlobalCrtTacticalContext({
+      landmarks: [{ id: 'a', kind: 'sea_arch', pos: { x: x + 700, y, z }, yaw: 0, height: 60, span: 130 }],
+      thermals: [{ id: 't', x, z: z + 1500, baseY: 0, topY: 700, peakUpdraft: 15, radius: 90 }],
+      rings: [{ id: 'w', label: 'WEST', pos: { x: x - 500, y, z }, normal: { x: 1, y: 0, z: 0 },
+        radius: 50, passed: false }],
+      rivals: [], orbitingBodies: [], windVec: { x: 0, y: 0, z: 0 },
+    });
+    display.update(p, signals.beatPhase, FIXED_DT, signals);
+    const labels = ['+15m/s 180° 1500m', 'ARCH 090° 700m', 'WPT 270° 500m'];
+    const shown = rows.filter(r => labels.includes(r.text));
+    expect(shown.map(r => r.text)).toEqual(labels);
+    expect(shown.map(r => r.y)).toEqual([212, 238, 264]);
+    expect(shown.every(r => r.font === 'bold 27px monospace')).toBe(true);
+    expect(glass.join()).toContain('+G');
   });
 
   it('withdraws a cleared bearing even if retry leaves the exact same lesson cue', () => {

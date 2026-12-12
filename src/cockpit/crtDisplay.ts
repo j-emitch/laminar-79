@@ -1646,18 +1646,20 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const hdgRad = Math.atan2(hx, -hz); // 0 = North (-Z), +PI/2 = East (+X)
     const hdgDeg = ((hdgRad * 180) / Math.PI + 360) % 360;
 
-    // Header bar inside left pane
-    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+    // At 720p, one projected pixel spans about three texture pixels.
+    // Put the range key and current heading alongside the plot, keeping
+    // bearing readouts off the blips and clear of the emergency strip.
+    ctx.font = 'bold 27px monospace';
     ctx.fillStyle = '#42ffd2';
-    ctx.fillText('DOPPLER LIFT & NAV', SCOPE_X + 8, SCOPE_Y + 13);
+    ctx.fillText('1.6k', SCOPE_X + 3, SCOPE_Y + 25);
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#9eefff';
-    ctx.fillText(`1600M  HDG ${formatBearing3(hdgDeg)}°`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
+    ctx.fillStyle = '#e2ffff';
+    ctx.fillText(formatBearing3(hdgDeg) + '°', SCOPE_X + SCOPE_W - 3, SCOPE_Y + 25);
     ctx.textAlign = 'left';
 
     const cx = SCOPE_X + SCOPE_W * 0.5;
-    const cy = SCOPE_Y + 123;
-    const radarR = 96;
+    const cy = SCOPE_Y + 83;
+    const radarR = 70;
     const maxRangeM = 1600;
 
     // Deep radar dish fill
@@ -1684,7 +1686,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fill();
     }
     ctx.strokeStyle = 'rgba(66, 255, 210, 0.58)';
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 2.25;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.lineTo(cx + Math.cos(sweepAng) * radarR, cy + Math.sin(sweepAng) * radarR);
@@ -1707,12 +1709,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.arc(cx, cy, radarR * 0.5, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
-
-    // Range ring micro-labels
-    ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillStyle = 'rgba(130, 232, 240, 0.62)';
-    ctx.fillText('800', cx + 3, cy - radarR * 0.5 + 8);
-    ctx.fillText('1600', cx + 3, cy - radarR + 10);
 
     // Track nearest lift & landmark & active target for bottom digital vector readout
     let bestLiftUpdraft = 0;
@@ -1761,20 +1757,18 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.fill();
 
         ctx.strokeStyle = '#42ffd2';
-        ctx.lineWidth = 1.25;
+        ctx.lineWidth = 2.25;
         ctx.beginPath();
         ctx.arc(px, py, radPx, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
+        // A filled center separates lift from a solid airframe diamond.
         ctx.fillStyle = '#9dffea';
-        ctx.textAlign = 'center';
-        ctx.fillText(`+${Math.round(th.peakUpdraft)}`, px, py + 2.5);
-        ctx.textAlign = 'left';
+        ctx.fillRect(px - 2, py - 2, 4, 4);
       }
     }
 
-    // 2. Plot Monumental 3D Scenic Landmarks & Arches (crisp gold vector icons + short tags)
+    // 2. Plot Monumental 3D Scenic Landmarks & Arches (gold icons keyed to the bearing row)
     const landmarks = tactical?.landmarks;
     if (landmarks) {
       for (let i = 0; i < landmarks.length; i++) {
@@ -1804,7 +1798,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
         ctx.strokeStyle = '#ffd166';
         ctx.fillStyle = '#ffd166';
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 2.8;
         if (tag === 'ARCH') {
           ctx.beginPath();
           ctx.arc(px, py + 1.5, 4.5, Math.PI, 0);
@@ -1824,10 +1818,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         } else {
           ctx.strokeRect(px - 3.2, py - 3.2, 6.4, 6.4);
         }
-
-        ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
-        ctx.fillStyle = '#ffe599';
-        ctx.fillText(tag, px + 5.5, py + 2.5);
       }
     }
 
@@ -1882,7 +1872,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.rotate(ang + Math.PI * 0.5);
         ctx.strokeStyle = '#00f5ff';
         ctx.fillStyle = clampedEdge ? '#00f5ff' : 'rgba(0, 245, 255, 0.35)';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
         ctx.moveTo(0, -5.5);
         ctx.lineTo(4.8, 4.2);
@@ -1892,10 +1882,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.fill();
         ctx.stroke();
         ctx.restore();
-
-        ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
-        ctx.fillStyle = '#8efaff';
-        ctx.fillText('WPT', px + 5, py - 4);
       }
     }
 
@@ -1977,22 +1963,22 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.fill();
 
     // Rotating cardinal letters around the outer rim (heading-up!)
-    ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.font = 'bold 22px monospace';
     ctx.textAlign = 'center';
     for (let cIdx = 0; cIdx < 4; cIdx++) {
       const cardDeg = cIdx * 90;
       const relRad = ((cardDeg - hdgDeg) * Math.PI) / 180;
-      const lx = cx + Math.sin(relRad) * (radarR + 8.5);
-      const ly = cy - Math.cos(relRad) * (radarR + 8.5) + 3;
+      const lx = cx + Math.sin(relRad) * (radarR + 11);
+      const ly = cy - Math.cos(relRad) * (radarR + 11) + 7;
       const ch = cIdx === 0 ? 'N' : cIdx === 1 ? 'E' : cIdx === 2 ? 'S' : 'W';
-      ctx.fillStyle = cIdx === 0 ? '#ffd166' : 'rgba(158, 239, 255, 0.72)';
+      ctx.fillStyle = cIdx === 0 ? '#ffd166' : '#9eefff';
       ctx.fillText(ch, lx, ly);
     }
     ctx.textAlign = 'left';
 
     // Center Aircraft Vector Silhouette (heading up)
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.moveTo(cx, cy - 6.5);
     ctx.lineTo(cx, cy + 5.5);
@@ -2002,69 +1988,38 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.lineTo(cx + 3, cy + 4.8);
     ctx.stroke();
 
-    // Bottom Digital Tactical Vector Readout Box
-    const boxX = SCOPE_X + 7;
-    const boxY = SCOPE_Y + 230;
-    const boxW = SCOPE_W - 14;
-    const boxH = 36;
-    ctx.fillStyle = 'rgba(2, 10, 22, 0.9)';
-    ctx.fillRect(boxX, boxY, boxW, boxH);
-    ctx.strokeStyle = 'rgba(66, 255, 210, 0.42)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
-
-    ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
+    // One line per vector. Keep all three above y=269, including on
+    // approach and during overload. Lift speed is the column peak.
+    const x = SCOPE_X + 4;
+    const w = SCOPE_W - 8;
+    const vector = (bearing: number, distance: number) =>
+      formatBearing3(bearing) + '° ' + Math.round(distance) + 'm';
+    ctx.font = 'bold 27px monospace';
+    ctx.fillStyle = '#42ffd2';
     if (bestLiftDist < Infinity) {
-      ctx.fillStyle = '#42ffd2';
-      ctx.fillText(
-        `NEAR LIFT: +${Math.round(bestLiftUpdraft)}M/S ${formatBearing3(bestLiftBrg)}° ${Math.round(bestLiftDist)}M`,
-        boxX + 6,
-        boxY + 13.5
-      );
+      ctx.fillText('+' + Math.round(bestLiftUpdraft) + 'm/s ' + vector(bestLiftBrg, bestLiftDist), x, 212, w);
     } else {
-      const rdg = craft.aero.ridgeLift ?? 0;
-      ctx.fillStyle = rdg > 0.8 ? '#42ffd2' : 'rgba(130, 224, 245, 0.75)';
-      ctx.fillText(
-        rdg > 0.8
-          ? `RIDGE LIFT ACTIVE: +${rdg.toFixed(1)}M/S`
-          : 'NEAR LIFT: SCANNING RIDGE/SHEAR',
-        boxX + 6,
-        boxY + 13.5
-      );
+      const ridge = craft.aero.ridgeLift ?? 0;
+      if (ridge <= 0.8) ctx.fillStyle = '#9eefff';
+      ctx.fillText(ridge > 0.8 ? 'RIDGE +' + ridge.toFixed(1) + 'm/s' : 'SCAN FOR LIFT', x, 212, w);
     }
 
     const pickDist = bestArchDist < Infinity ? bestArchDist : bestLmkDist;
     const pickBrg = bestArchDist < Infinity ? bestArchBrg : bestLmkBrg;
     const pickTag = bestArchDist < Infinity ? bestArchTag : bestLmkTag;
-
-    ctx.font = 'bold 8.8px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = '#ffd166';
-    const lmkPart =
-      pickDist < Infinity
-        ? `${pickTag}: ${formatBearing3(pickBrg)}° ${Math.round(pickDist)}M`
-        : 'LMK: OPEN SKY';
-    ctx.fillText(lmkPart, boxX + 6, boxY + 28.5);
+    ctx.fillText(pickDist < Infinity ? pickTag + ' ' + vector(pickBrg, pickDist) : 'OPEN SKY', x, 238, w);
 
-    ctx.textAlign = 'right';
     if (nearestRivalDist < Infinity) {
-      ctx.fillStyle = '#ff3ea5';
-      ctx.fillText(
-        `RVL: ${formatBearing3(nearestRivalBrg)}° ${Math.round(nearestRivalDist)}M`,
-        boxX + boxW - 6,
-        boxY + 28.5
-      );
+      ctx.fillStyle = '#ff78ba';
+      ctx.fillText('RVL ' + vector(nearestRivalBrg, nearestRivalDist), x, 264, w);
     } else if (activeGateDist < Infinity) {
       ctx.fillStyle = '#00f5ff';
-      ctx.fillText(
-        `WPT: ${formatBearing3(activeGateBrg)}° ${Math.round(activeGateDist)}M`,
-        boxX + boxW - 6,
-        boxY + 28.5
-      );
+      ctx.fillText('WPT ' + vector(activeGateBrg, activeGateDist), x, 264, w);
     } else {
-      ctx.fillStyle = 'rgba(158, 239, 255, 0.72)';
-      ctx.fillText('FREE NAV', boxX + boxW - 6, boxY + 28.5);
+      ctx.fillStyle = '#9eefff';
+      ctx.fillText('RINGS 800/1600m', x, 264, w);
     }
-    ctx.textAlign = 'left';
   }
 
   /**
