@@ -1,3 +1,5 @@
+import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
+import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
 import { instruments, mediumReport } from './cockpit/flightInstruments';
 import * as THREE from 'three';
@@ -727,6 +729,7 @@ class LaminarApp {
         }
 
         if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
+          if (this.sim.getPlayer()?.flight?.chorus) return;
           if (retryApproach(this.sim, this.flightJudge)) {
             // The cue can stay unchanged while the bearing moves hundreds of metres.
             this.hud.clearRadio();
@@ -1160,7 +1163,7 @@ class LaminarApp {
     this.loadEncounter(this.currentEncounter, true);
   }
 
-  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false): void {
+  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight): void {
     this.lastManeuverSampleTime = 0;
     this.currentEncounter = enc;
     this.outcomeHandled = false;
@@ -1219,6 +1222,16 @@ class LaminarApp {
       })),
     ];
 
+    if (chorus) {
+      if (chorus.start === 'roche_slingshot') {
+        spawns[0].pos = { x: 0, y: 1550, z: 300 };
+        spawns[0].vel = { x: 0, y: 0, z: -80 };
+        spawns[0].autoTrim = false;
+      }
+      if (chorus.start !== 'calibration' && chorus.start !== 'twin_mirrors') {
+        spawns.push(wingSpawn(spawns[0], chorus.start));
+      }
+    }
     const extEnc = enc as ExtendedEncounterDef;
     const initParams: Parameters<FluidSimEngine['initWorld']>[0] & {
       terrainConfig?: Partial<TerrainConfig>;
@@ -1242,7 +1255,7 @@ class LaminarApp {
     };
     this.sim.initWorld(initParams);
     const launched = this.sim.getPlayer();
-    if (launched) hydrateChart(launched, enc.id, this.dossier);
+    if (launched) hydrateChart(launched, enc.id, this.dossier).chorus = chorus;
     this.presentWorld(enc, keepPaused);
     this.paused = keepPaused;
     this.renderDialogUI();
@@ -1408,8 +1421,10 @@ class LaminarApp {
           });
         }
 
+        if (player?.flight?.chorus) chorusInputs(this.sim, inputs);
         const stepSig = this.sim.step(inputs, FIXED_DT);
-        if (player) this.flightJudge.step(player, stepSig);
+        if (player?.flight?.chorus) chorusStep(this.sim, stepSig);
+        else if (player) this.flightJudge.step(player, stepSig);
         latchedDiscFire = latchedDiscFire || stepSig.recentDiscFire;
         latchedDiscOverdrive = latchedDiscOverdrive || stepSig.recentDiscOverdrive;
         latchedHitConfirm = latchedHitConfirm || stepSig.recentHitConfirm;
@@ -2649,6 +2664,7 @@ class LaminarApp {
     const f = flightOf(this.sim.getPlayer()!);
     panel.innerHTML = `
       ${routeBoard(f)}
+      ${chorusBoard(f.chorus)}
       <div class="card-grid">
         ${ENCOUNTERS.map((enc) => {
           const isSelected = !f.expedition && enc.id === this.currentEncounter.id;
@@ -2678,8 +2694,16 @@ class LaminarApp {
       </div>
     `;
 
+    for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-practice]')) {
+      button.addEventListener('click', () => {
+        const world = FLIGHT_WORLDS.find(w => w === button.dataset.practice);
+        if (!world) return;
+        this.loadEncounter(region(world), false, true, new ChorusFlight('practice', world));
+        this.closeHangarAndFly();
+      });
+    }
     panel.querySelector('[data-expedition]')?.addEventListener('click', () => {
-      if (!f.expedition) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
+      if (!f.expedition || f.chorus) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
       this.closeHangarAndFly();
     });
 

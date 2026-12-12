@@ -1,3 +1,4 @@
+import { CHORUS } from './chorus';
 import {
   HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
 } from './depths';
@@ -1042,7 +1043,7 @@ export class FluidSimEngine {
   }
 
   public getEnemies(): AircraftState[] {
-    return this.aircraft.filter((a) => !a.isPlayer);
+    return this.aircraft.filter((a) => !a.isPlayer && a.id !== CHORUS);
   }
 
   public getBeatInfo(): { beatPhase: number; barIndex: number; isDownbeatWindow: boolean } {
@@ -1148,7 +1149,7 @@ export class FluidSimEngine {
       physIn.aglM = craft.aero.agl ?? centerFlow.terrainAgl ?? craft.pos.y;
       physIn.decohered = craft.decohered;
       const phys = stepPilotPhysiology(craft._physiology, physIn);
-      const playerBlackedOut = phys.glocActive && craft.isPlayer && !craft.decohered;
+      const playerBlackedOut = phys.glocActive && (craft.isPlayer || craft.id === CHORUS) && !craft.decohered;
       if (craft.isPlayer) {
         if (phys.glocEnteredThisTick) this.recentGlocEnter = true;
         if (phys.glocWokeUpThisTick) this.recentGlocWakeUp = true;
@@ -1250,7 +1251,7 @@ export class FluidSimEngine {
       pIn.inPeriapsisZone = gSample.inPeriapsisSlingshotZone;
       pIn.slingshotPulse = craft.aero.slingshotPulse ?? 0;
       pIn.tidalSaddleFactor = gSample.tidalSaddleFactor ?? 0;
-      pIn.glocIncapacitated = phys.glocActive && craft.isPlayer;
+      pIn.glocIncapacitated = phys.glocActive && (craft.isPlayer || craft.id === CHORUS);
       const flight = flightOf(craft);
       // Propulsion can travel with the craft. A pending turn belongs to its original world.
       if (craft._propulsion.carveWorld !== flight.world) {
@@ -1968,9 +1969,11 @@ export class FluidSimEngine {
     }
 
     // 3. Step fluid-integrated Harmonic Disc projectiles
+    const contestants = this.getPlayer()?.flight?.chorus
+      ? this.aircraft.filter(a => a.id !== CHORUS) : this.aircraft;
     const discStep = stepHarmonicDiscs(
       this.projectiles,
-      this.aircraft,
+      contestants,
       this.flowField,
       dt,
       this.simTime,
@@ -2022,7 +2025,7 @@ export class FluidSimEngine {
 
     // 5. Step Resonance Lock, Wake-as-Weapon & Honorable Code
     const combatOutcome = stepCombatAndHonor(
-      this.aircraft,
+      contestants,
       this.encounter,
       dt,
       this.simTime,

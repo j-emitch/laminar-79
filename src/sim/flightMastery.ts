@@ -1,3 +1,4 @@
+import type { ChorusFlight } from './chorus';
 /** A world key selects geography. Expedition visits do not complete its campaign sortie. */
 export const FLIGHT_WORLDS = [
   'calibration', 'twin_mirrors', 'roche_slingshot', 'grand_harmonic', 'velvet_shear', 'free_flight',
@@ -66,6 +67,7 @@ export function readFlightChart(value: unknown): FlightChart {
 
 /** Mutable fixed-step state. Each producer owns its fields. Presentation only reads them. */
 export interface FlightState {
+  chorus?: ChorusFlight;
   chart: FlightChart;
   world: FlightWorld;
   expedition: boolean;
@@ -100,6 +102,7 @@ export function flightOf(craft: { flight?: FlightState }): FlightState {
 export function carryFlight(from: FlightState, world: FlightWorld): FlightState {
   const next = createFlight(world, from.chart);
   next.expedition = from.expedition;
+  next.chorus = from.chorus;
   next.reserve = Number.isFinite(from.reserve) ? Math.max(0, Math.min(1, from.reserve)) : 0;
   next.hullG = from.hullG;
   next.pilotG = from.pilotG;

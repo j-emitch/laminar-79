@@ -2662,7 +2662,8 @@ export class WorldRenderer {
     }
 
     // 5. Rival 3D Sculpted Retro-UFO Craft Meshes
-    for (const enemy of sim.getEnemies()) {
+    for (const enemy of sim.aircraft) {
+      if (enemy.isPlayer) continue;
       this.rivalVisuals.set(enemy.id, this.createRivalMesh(enemy));
     }
 
@@ -4321,7 +4322,8 @@ export class WorldRenderer {
     }
 
     // 5. Update Rival Retro-UFO Meshes, Spinning Disco Rim Lights, Plasma Plumes & UV-White Threat Strobes
-    for (const enemy of sim.getEnemies()) {
+    for (const enemy of sim.aircraft) {
+      if (enemy.isPlayer) continue;
       const vis = this.rivalVisuals.get(enemy.id);
       if (!vis) continue;
       const ePos = vLerp(enemy.prevPos, enemy.pos, alphaInterp);

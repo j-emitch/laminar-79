@@ -15,7 +15,7 @@ export function routeBoard(f: FlightState): string {
           <div class="card-kicker">EXPEDITION &nbsp; // &nbsp; ${count} / ${FLIGHT_WORLDS.length} CHARTED</div>
           <h3>${f.expedition ? REGION_NAMES[current] + ' · ' : ''}Six worlds, one flight</h3>
         </div>
-        <button type="button" class="btn-small gold" data-expedition>${f.expedition ? 'RESUME EXPEDITION' : 'LAUNCH FROM AURELIA'}</button>
+        <button type="button" class="btn-small gold" data-expedition>${f.expedition && !f.chorus ? 'RESUME EXPEDITION' : 'LAUNCH FROM AURELIA'}</button>
       </div>
       <ol>${FLIGHT_WORLDS.map(w => `<li ${w === current ? 'aria-current="step"' : ''}>
         ${REGION_NAMES[w]}${f.chart.discoveries.includes(w) ? ' ✓' : ''}</li>`).join('')}</ol>
@@ -37,6 +37,14 @@ export function expeditionVector(sim: FluidSimEngine): string {
   }
   if (player.pos.y >= 760) {
     return `Above ${SPACE_ALTITUDE} m · 000° ${REGION_NAMES[adjacentWorld(f.world, 1)]} · 180° ${REGION_NAMES[adjacentWorld(f.world, -1)]} · Level out at full power.`;
+  }
+  const c = f.chorus;
+  if (c) {
+    const cue = c.objective || c.pilotCue || c.orbitCue || c.oceanCue || c.energyCue;
+    if (cue) return cue;
+    if (Number.isFinite(c.range)) {
+      return `CHORUS · ${Math.round(c.range)} m · ${Math.round(Math.abs(c.right))} m ${c.right < 0 ? 'left' : 'right'} · ${Math.round(c.above)} m vertical`;
+    }
   }
   const survey = sim.survey!;
   const opensAt = survey.binary?.opensAt;
