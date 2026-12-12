@@ -431,7 +431,7 @@ class LaminarApp {
     const compassBowPt = bowCurve.getPoint(0.39);
     const avBowPt = bowCurve.getPoint(0.5);
 
-    const sharedCrt = makeHotspotBox('crt', 0, -0.268, -0.68, 0.188, 0.124, 0.055, -0.34, 0, 0, -0.015);
+    const sharedCrt = makeHotspotBox('crt', 0, -0.264, -0.59, 0.18, 0.116, 0.03, -0.43, 0, 0, -0.015);
     const sharedGrav = makeHotspotBox(
       'grav',
       -0.145,
@@ -596,8 +596,8 @@ class LaminarApp {
         sharedCompass,
         sharedAntiIce,
         sharedFlightLaw,
-        makeHotspotBox('ias', -0.268, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, 0.22, 0),
-        makeHotspotBox('alt', 0.268, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, -0.22, 0),
+        makeHotspotBox('ias', -0.286, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, 0.22, 0),
+        makeHotspotBox('alt', 0.286, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, -0.22, 0),
         makeHotspotBox('trim', -0.228, -0.292, -0.462, 0.052, 0.068, 0.084, 0, 0, 0, -0.008),
         t1FlapHotspot,
         makeHotspotBox('throttle', -0.326, -0.278, -0.455, 0.062, 0.068, 0.138),
@@ -613,7 +613,7 @@ class LaminarApp {
         sharedAntiIce,
         sharedFlightLaw,
         makeHotspotBox('trim', -0.195, -0.298, -0.49, 0.05, 0.058, 0.072),
-        makeHotspotBox('throttle', -0.275, -0.272, -0.455, 0.072, 0.112, 0.076),
+        makeHotspotBox('throttle', -0.321, -0.272, -0.455, 0.072, 0.112, 0.076),
         makeHotspotBox('flap', -0.282, -0.238, -0.635, 0.088, 0.068, 0.038, 0, 0.28, 0),
       ],
       stardust: [
@@ -627,7 +627,7 @@ class LaminarApp {
         sharedAntiIce,
         sharedFlightLaw,
         makeHotspotBox('trim', -0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, 0.36, 0),
-        makeHotspotBox('throttle', -0.28, -0.228, -0.46, 0.078, 0.088, 0.078),
+        makeHotspotBox('throttle', -0.316, -0.228, -0.46, 0.078, 0.088, 0.078),
         makeHotspotBox('flap', 0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, -0.36, 0),
       ],
     };

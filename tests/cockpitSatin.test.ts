@@ -96,6 +96,34 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
     if (i !== 17 && i !== 52) continue;
     cockpit.root.updateMatrixWorld(true);
     const strips: Mesh[] = [];
+    const phosphor = new Vector3();
+    let tube = 0;
+    cockpit.root.traverse(node => {
+      if (!(node instanceof Mesh) || node.material.map !== cockpit.crt.texture) return;
+      tube++;
+      // Verify projected width and height from a seated 720p eye. The
+      // four corners of the scales and header must clear the dials,
+      // visor, deck and grip when the controls are displaced.
+      node.geometry.computeBoundingBox();
+      const { min, max } = node.geometry.boundingBox!;
+      let left = 1, right = -1, top = -1, bottom = 1;
+      for (const x of [min.x, 0, max.x]) for (const y of [min.y, 0, max.y]) {
+        node.localToWorld(phosphor.set(x * 0.95, y * 0.94, 0));
+        const ray = new Raycaster(eye.position, phosphor.clone().sub(eye.position).normalize(), eye.near);
+        const hit = ray.intersectObject(cockpit.root, true).find(h => h.object instanceof Mesh &&
+          h.object.visible && h.object.material.depthWrite && h.object.material.opacity >= 0.9);
+        expect(hit?.object === node, tier + ' CRT visibility ' + x + '/' + y + ' tick ' + i +
+          ' hit ' + (hit?.object as Mesh)?.geometry?.type).toBe(true);
+        phosphor.project(eye);
+        left = Math.min(left, phosphor.x);
+        right = Math.max(right, phosphor.x);
+        top = Math.max(top, phosphor.y);
+        bottom = Math.min(bottom, phosphor.y);
+      }
+      expect((right - left) * 640).toBeGreaterThan(190);
+      expect((top - bottom) * 360).toBeGreaterThan(123);
+    });
+    expect(tube).toBe(1);
     cockpit.pilotRig.group.traverse(node => {
       if (node instanceof Mesh && node.geometry instanceof SphereGeometry &&
           node.geometry.parameters.radius === 0.0043) strips.push(node);

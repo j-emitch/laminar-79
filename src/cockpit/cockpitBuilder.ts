@@ -3384,7 +3384,7 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   // The hood shields the phosphor screen from the additive cabin beam.
   // Composite after the shafts, retaining the depth test for hands and bezel.
   const crtScreenMat = new THREE.MeshBasicMaterial({ map: crt.texture, transparent: true });
-  const crtScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.326, 0.204), crtScreenMat);
+  const crtScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.341, 0.211), crtScreenMat);
   crtScreen.position.z = 0.024;
   crtScreen.renderOrder = 20;
 
@@ -3422,8 +3422,10 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   }
 
   crtGroup.add(crtBezel, crtScreen, crtHood, crtBrowLip, crtLipBot, crtSideL, crtSideR);
-  crtGroup.position.set(0, -0.268, -0.68);
-  crtGroup.rotation.x = -0.34;
+  // Bring the tube 9 cm toward the seat and rake it toward the eye.
+  // Hold the brow below the slip indicator and the lip above the deck.
+  crtGroup.position.set(0, -0.264, -0.59);
+  crtGroup.rotation.x = -0.43;
   root.add(crtGroup);
 
   // Common Retro-1979 Gravitometer Plumb-Bob Dome + GND EFF / TERRAIN Micro-Lamp on left CRT glare-shield brow
@@ -3740,8 +3742,8 @@ function buildSolDrifterCockpit(
   };
 
   // Raised slightly and tucked crisply beside the CRT hood so BOTH dials stay 100% unobstructed above the yoke!
-  const iasDial = buildAnalogDial(-0.268, -0.184, -0.675, 0.22, 'ias');
-  const energyDial = buildAnalogDial(0.268, -0.184, -0.675, -0.22, 'energy');
+  const iasDial = buildAnalogDial(-0.286, -0.184, -0.675, 0.22, 'ias');
+  const energyDial = buildAnalogDial(0.286, -0.184, -0.675, -0.22, 'energy');
 
   // --- Glowing Slip / Skid Neon Ball Tube + Twin Rudder Bars mounted on CRT Glare-Shield Brow (always visible!) ---
   const slipGroup = new THREE.Group();
@@ -4755,12 +4757,12 @@ function buildVelvetSaucerCockpit(
     };
   };
 
-  const leftGimbal = buildGimbal(-0.275, 0xff3ea5, false);
-  const rightGimbal = buildGimbal(0.275, 0x00f5ff, true);
+  const leftGimbal = buildGimbal(-0.321, 0xff3ea5, false);
+  const rightGimbal = buildGimbal(0.321, 0x00f5ff, true);
 
   // --- Low-Profile Avrocar Rotor-Precession Indicator Pod resting cleanly on Satin-Brass Deck Collar BELOW CRT bezel ---
   const rotorPod = new THREE.Group();
-  rotorPod.position.set(0, -0.362, -0.535);
+  rotorPod.position.set(0, -0.362, -0.430);
   rotorPod.rotation.x = -1.08;
   rotorPod.scale.setScalar(0.78);
   root.add(rotorPod);
@@ -5282,8 +5284,8 @@ function buildStardustCockpit(
     };
   };
 
-  const leftWell = makeGyroWell(-0.28, 0x00f5ff);
-  const rightWell = makeGyroWell(0.28, 0xffd166);
+  const leftWell = makeGyroWell(-0.316, 0x00f5ff);
+  const rightWell = makeGyroWell(0.316, 0xffd166);
 
   // --- Pulsing Harmonic Plasma Filaments connecting Gyro-Orbs directly to Gloves ---
   const FILAMENT_PTS = 10;
@@ -5787,7 +5789,7 @@ function buildStardustCockpit(
       rightWell.wellInnerRing.rotation.x = craft.controls.pitch * 0.28;
 
       leftWell.orbGroup.position.set(
-        -0.28 + yaw * 0.072,
+        -0.316 + yaw * 0.072,
         -0.22 + hoverBob + sig * 0.032,
         -0.42 - thr * 0.095
       );
@@ -5800,7 +5802,7 @@ function buildStardustCockpit(
         : 0.56 + thr * 0.16;
 
       rightWell.orbGroup.position.set(
-        0.28 + craft.controls.roll * 0.082,
+        0.316 + craft.controls.roll * 0.082,
         -0.22 - hoverBob + craft.controls.pitch * 0.062,
         -0.46 - craft.controls.pitch * 0.052
       );
