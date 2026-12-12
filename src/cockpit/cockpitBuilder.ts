@@ -667,6 +667,7 @@ const MIRROR_FRAG = /* glsl */ `
       col = texture2D(uMirrorTex, clamp(mUv, 0.002, 0.998)).rgb;
       // Subtle automotive/aviation silvered optical glass tint
       col = mix(col, col * vec3(0.92, 0.97, 1.02), 0.35);
+      col = max(vec3(0.0), (col - 0.18) * 1.12 + 0.18);
     } else {
       // Dynamic horizon-tilting sky/ground/sun reflection fallback shader when unbound
       vec2 p = vMirrorUv * 2.0 - 1.0;
@@ -693,7 +694,7 @@ const MIRROR_FRAG = /* glsl */ `
     // Fine optical Fresnel bevel rim glint + subtle diagonal anti-glare sheen
     float bevelRim = (1.0 - smoothstep(0.0, 0.065, min(edgeD.x * 1.6, edgeD.y))) * 0.16;
     float sheen = smoothstep(0.32, 0.54, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35)
-      * smoothstep(0.74, 0.52, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35) * 0.06;
+      * (1.0 - smoothstep(0.52, 0.74, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35)) * 0.025;
     col += mix(uSkyHorizon, vec3(0.75, 0.85, 0.95), 0.5) * (bevelRim + sheen);
 
     // Strictly disciplined below 0.74 bloom threshold so mirror never blows out!
@@ -1619,8 +1620,8 @@ function createPeripheralCockpitHardware(
 
   // Articulated ball-joint stalk descending solidly from mirrorClamp to mirror housing rear socket
   const mirrorGroup = new THREE.Group();
-  mirrorGroup.position.set(mirrorBowPt.x, mirrorBowPt.y - 0.085, mirrorBowPt.z + 0.004);
-  mirrorGroup.scale.set(1.85, 2.0, 1);
+  mirrorGroup.position.set(mirrorBowPt.x, mirrorBowPt.y - 0.097, mirrorBowPt.z + 0.004);
+  mirrorGroup.scale.set(2.12, 2.45, 1);
   mirrorGroup.rotation.set(0.24, -0.22, -0.04);
   periphGroup.add(mirrorGroup);
 

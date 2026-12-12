@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { CHORUS } from '../sim/chorus';
+import { attachFormationLights } from './formationLights';
 import { clipAirframe, drivePlume } from './canopyClip';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -2664,6 +2666,11 @@ export class WorldRenderer {
       this.skylabGroup = g;
     }
 
+    // Sample the bank of the companion's thin rim at higher resolution
+    // without narrowing the field of view or taxing solo expeditions.
+    const paired = sim.aircraft.some(a => a.id === CHORUS);
+    this.mirrorRT.setSize(paired ? 320 : 256, paired ? 120 : 96);
+
     // 5. Rival 3D Sculpted Retro-UFO Craft Meshes
     for (const enemy of sim.aircraft) {
       if (enemy.isPlayer) continue;
@@ -3111,6 +3118,9 @@ export class WorldRenderer {
       }
       plumeUniforms.push(pUni);
 
+      if (enemy.id === CHORUS) {
+        this.encounterDisposables.push(...attachFormationLights(group, this.rivalRimLightGeo));
+      }
       group.add(upperHull, lowerHull, dome, collar, spinGroup, intakeGroup);
       spinPart = spinGroup;
       counterSpinPart = intakeGroup;

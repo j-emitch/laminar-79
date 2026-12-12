@@ -447,10 +447,10 @@ class LaminarApp {
     const sharedMirror = makeHotspotBox(
       'mirror',
       mirrorBowPt.x,
-      mirrorBowPt.y - 0.085,
+      mirrorBowPt.y - 0.097,
       mirrorBowPt.z + 0.004,
-      0.115,
-      0.045,
+      0.132,
+      0.054,
       0.028,
       0.24,
       -0.22,
