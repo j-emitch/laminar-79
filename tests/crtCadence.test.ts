@@ -85,6 +85,36 @@ describe('the physical display between ordinary repaints', () => {
     expect(display.getMode()).toBe(selected);
   });
 
+  it.each(['polar', 'aero', 'orbit', 'nav'] as const)('rejects a solo dip on %s while waiting for the other pilot', mode => {
+    const { sim, p } = waterFlight('velvet_saucer');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.destination = 'grand_harmonic';
+    f.transit = 0.99;
+    f.world = 'roche_slingshot';
+    f.cue = 'LOWER NOSE TO CROSS';
+    const c = f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      joined: true, pairReady: false, orbitCue: 'EASE OFF · REGROUP',
+      range: 126, ahead: -126, relativeSpeed: 32,
+    });
+    setGlobalCrtMode('orbit');
+    setGlobalCrtMode(mode === 'polar' ? 'aero' : mode);
+    if (mode === 'polar') setGlobalCrtMode('aero');
+    const frame = () => display.update(p, signals.beatPhase, FIXED_DT, signals);
+    frame();
+    expect(glass).toContain(c.orbitCue);
+    expect(glass).not.toContain(f.cue);
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, bearing: 'VHF · CHORUS 020°',
+    });
+    c.pilotCue = 'MOON · CLIMB';
+    glass.length = 0;
+    frame();
+    expect(glass).toContain(c.pilotCue);
+    expect(glass.join()).not.toContain('020°');
+  });
+
   it('withdraws a cleared bearing even if retry leaves the exact same lesson cue', () => {
     const sim = new FluidSimEngine(1979);
     const judge = new FlightJudge();

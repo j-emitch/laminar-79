@@ -1,5 +1,5 @@
 import { CHORUS } from '../sim/chorus';
-import { chorusGuidance, drawFormation, hasContact } from './formationScope';
+import { chorusGuidance, crewWarning, drawFormation, hasContact } from './formationScope';
 import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -502,7 +502,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     // Never hold an expired instruction on glass for the rest of a 30 Hz
     // refresh interval. FlightState mutates in place, so compare the values.
-    const recovery = data && recoveryAction(data);
+    const recovery = data && (recoveryAction(data) || crewWarning(data.flight));
     const timing = data && timedAction(data);
     const flight = data?.flight;
     // A dated bearing is never a substitute for a live formation track.
@@ -2361,7 +2361,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const binaryTidal = craft.aero.binaryTidalStrength ?? 0;
     const circSpeed = craft.aero.dominantBodyCircularSpeed ?? 0;
     const boostFull = (craft.aero.boostCharge ?? 0) >= 0.94;
-    const statusLine =
+    const crew = craft.flight?.chorus;
+    const statusLine = crew ? (crew.energyCue ? 'GLIDE · KEEP IDLE' : 'CHORUS · RELATIVE FLIGHT') :
       slingPulse > 0.2
         ? slingChain > 1
           ? boostFull
@@ -2437,7 +2438,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.font = '8.0px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
       ctx.fillText(
-        `${domBody.name.toUpperCase()} • SKIM + [CTRL/RMB] BOOST${tidalTag}`,
+        crew ? domBody.name.toUpperCase() + tidalTag : `${domBody.name.toUpperCase()} • SKIM + [CTRL/RMB] BOOST${tidalTag}`,
         pX + 6,
         pY + 60
       );

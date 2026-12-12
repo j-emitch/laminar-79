@@ -5,6 +5,7 @@ import { clamp } from '../sim/math';
 // Optional while orbit and campaign providers are absent from a practice build.
 type FlightFeed = Readonly<ChorusFlight> & {
   readonly orbitReport?: string;
+  readonly pairReady?: boolean;
   readonly journey?: { readonly message: string; readonly lastWasCrossing?: boolean };
 };
 
@@ -86,15 +87,36 @@ export function formationReport(c: FlightFeed): string {
   return `CHORUS-01 · ${r.arc} ${r.range} · ${r.side} ${r.vertical} · ${r.closure} m/s · ${r.speed} m/s`;
 }
 
-export function chorusGuidance(f?: Readonly<FlightState>): string {
+// The other pilot can see a ridge or a moving moon before the player's
+// own proximity alarm trips. The warning takes the frequency immediately.
+export function crewWarning(f?: Readonly<FlightState>): string {
   const c = f?.chorus;
+  if (!hasContact(c)) return '';
+  return c.pilotCue.startsWith('MOON · ') || c.pilotCue.startsWith('CHORUS · RIDGE · ') ? c.pilotCue : '';
+}
+
+export function chorusGuidance(f?: Readonly<FlightState>): string {
+  const c: FlightFeed | undefined = f?.chorus;
   if (!f || !c) return '';
+  const warning = crewWarning(f);
+  if (warning) return warning;
+  if (c.mode === 'practice' && c.energyCue) return c.energyCue;
   if (c.orbitCue && ((f.world === 'roche_slingshot' && !c.joined) ||
       (c.joined && orbitalPrediction(c)))) return c.orbitCue;
   // Journey already selects the maneuver-specific call until its milestone.
   // In reverse, Calypso is a follow leg with no pending lead exchange.
+  if (!f.destination && hasContact(c) && (c.pilotCue.startsWith('HOT · ') ||
+      (f.world === 'grand_harmonic' && !c.sharedLift && c.pilotCue.startsWith('DUST · ')))) return c.pilotCue;
+  // Journey owns the required course and never invites an out-of-order
+  // crossing. Practice can go either way, but still needs a viable pair.
   if (c.mode !== 'practice' && c.objective) return c.objective;
-  if (f.destination) return '';
+  if (f.destination) {
+    if (c.joined && (c.pairReady === false || c.orbitCue.includes('REGROUP'))) {
+      if (!hasContact(c)) return 'CHORUS · NO TRACK';
+      return c.orbitCue === 'PILOT RECOVERY' ? c.orbitCue : 'EASE OFF · REGROUP';
+    }
+    return c.joined && c.pairReady && c.orbitCue ? c.orbitCue : '';
+  }
   const local = f.world === 'calibration' ? c.energyCue : f.world === 'twin_mirrors' ? c.oceanCue
     : f.world === 'roche_slingshot' ? c.orbitCue : c.pilotCue;
   if (local || c.objective) return local || c.objective;

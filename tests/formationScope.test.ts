@@ -128,6 +128,47 @@ describe('CHORUS optical station', () => {
     expect(formationStatus(c, false, 'velvet_shear')).toBe('CHORUS · LEAD');
   });
 
+  it('never invites a dip on a failed pair, while leaving the required reverse course intact', () => {
+    const { p, wing } = pair();
+    const f = flightOf(p);
+    f.world = 'roche_slingshot';
+    f.transit = 0.99;
+    f.destination = 'grand_harmonic';
+    const practice = f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      joined: true, pairReady: false, orbitCue: 'PAIR READY · NOSE DOWN',
+    });
+    measureFormation(practice, p, wing);
+    expect(chorusGuidance(f)).toBe('EASE OFF · REGROUP');
+    practice.pairReady = true;
+    expect(chorusGuidance(f)).toBe('PAIR READY · NOSE DOWN');
+    const reverse = f.chorus = Object.assign(new ChorusFlight('reverse', f.world), {
+      joined: true, pairReady: true, orbitCue: 'PAIR READY · NOSE DOWN', objective: 'Pelagia · turn 180°',
+    });
+    measureFormation(reverse, p, wing);
+    expect(chorusGuidance(f)).toBe(reverse.objective);
+    for (const cue of ['MOON · CLIMB', 'MOON · NOSE DOWN', 'CHORUS · RIDGE · CLIMB']) {
+      reverse.pilotCue = cue;
+      expect(chorusGuidance(f)).toBe(cue);
+    }
+  });
+
+  it('keeps engine-off advice at the Sun Column and shows thermal approach guidance on the return', () => {
+    const { c, p, wing } = pair();
+    const f = flightOf(p);
+    c.energyCue = '0 · CUT POWER';
+    c.pilotCue = 'CHORUS · LOST CONTACT';
+    expect(chorusGuidance(f)).toBe('0 · CUT POWER');
+    const reverse = f.chorus = Object.assign(new ChorusFlight('reverse', f.world), {
+      objective: 'Dust · 210 m', pilotCue: 'DUST · DESCEND TO 210M',
+    });
+    measureFormation(reverse, p, wing);
+    expect(chorusGuidance(f)).toBe(reverse.pilotCue);
+    reverse.sharedLift = true;
+    expect(chorusGuidance(f)).toBe(reverse.objective);
+    reverse.pilotCue = 'HOT · HOLD 65 M/S';
+    expect(chorusGuidance(f)).toBe(reverse.pilotCue);
+  });
+
   it('resolves cues by current world and leaves solo unchanged', () => {
     const { p, c } = pair();
     const f = flightOf(p);

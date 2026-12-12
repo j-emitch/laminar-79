@@ -2,7 +2,7 @@ import { projectVelocity } from '../hud/flightPath';
 import { SPACE_ALTITUDE } from '../sim/passage';
 import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
 import { CHORUS } from '../sim/chorus';
-import { chorusGuidance, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
+import { chorusGuidance, crewWarning, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
 import { instruments, recoveryAction, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
@@ -1220,7 +1220,7 @@ export class FlightHud {
       hazardSub = '';
     }
 
-    const timing = timedAction(panel);
+    const timing = crewWarning(flight) || timedAction(panel);
     const guidance = timing || chorusGuidance(flight) || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
       : mediumReport(panel));
     this.bearingRemaining -= dt;
@@ -1334,7 +1334,7 @@ export class FlightHud {
       cueText = guidance;
       cueTone = 'cue-cyan';
     } else if (channel === 'ambient') {
-      if (slingshotPulse > 0.2) {
+      if (!flight?.chorus && slingshotPulse > 0.2) {
         cueText =
           slingshotChainVal > 1
             ? boostFull
@@ -1347,7 +1347,7 @@ export class FlightHud {
       } else if (tidalSaddleAmt > 0.28) {
         cueText = `HMD // TIDAL 0G SADDLE (${localG.toFixed(2)}G) — MICRO-G HARVEST`;
         cueTone = 'cue-cyan';
-      } else if (oberthWindowAmt > 0.22) {
+      } else if (!flight?.chorus && oberthWindowAmt > 0.22) {
         cueText =
           oberthMultVal > 1.08
             ? `HMD // OBERTH PERIAPSIS ×${oberthMultVal.toFixed(1)} BURN`
