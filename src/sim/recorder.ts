@@ -6,6 +6,8 @@ import { bodyAxes, vec3, vDot, vLen, vSub } from './math';
 import type { AircraftState, SimSignals } from './types';
 
 export const RECORDER = { x: 0, depth: 14, z: 236, radius: 11 };
+export const COUPLING_SPEED = 65;
+export const waterSpeed = (p: AircraftState) => vLen(vSub(p.vel, p.flowSample.velocity));
 export { DIVE_CUE };
 
 export function recorderApproach(p: CraftSpawnConfig, waterLevel: number, openWater = false) {
@@ -208,10 +210,10 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   }
   if (!a.locked) {
     const gap = Math.hypot(distance, f.depthM - RECORDER.depth);
-    const speed = vLen(vSub(p.vel, p.flowSample.velocity));
+    const speed = waterSpeed(p);
     // The magnetic coupling needs sustained contact. Overspeed tears it free.
     const contact = f.medium === 'submerged' && gap < RECORDER.radius && f.depthM > 5 &&
-      (f.bottomClearanceM ?? 0) > 4 && speed < 65 && p.vel.z < -5;
+      (f.bottomClearanceM ?? 0) > 4 && speed < COUPLING_SPEED && p.vel.z < -5;
     a.signal = contact ? a.signal + 1 : 0;
     c.coupled = a.locked = a.signal >= 24;
     if (!a.locked) {
@@ -233,7 +235,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       }
       const pressure = gaugePressureKPa(f.depthM, p.aero.localG ?? s.playerLocalG ?? 1);
       if (distance > 80) return cue(`RIDE JET · ${pressure} KPA`);
-      if (speed >= 65) return cue('REDUCE POWER');
+      if (speed >= COUPLING_SPEED) return cue('REDUCE POWER');
       return cue(`AIM 14M · ${pressure} KPA · ${Math.round(distance)}M`);
     }
   }
