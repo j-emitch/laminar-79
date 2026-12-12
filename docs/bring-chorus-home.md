@@ -34,6 +34,10 @@ Timed glide calls on Sol assume stability assist (SAS). If you stripped the gove
 
 Each local task and each crossing earns a separate checkpoint. **Fly again** starts a new trip. Once you earn its first checkpoint, you can resume that trip from Missions and keep both homecoming records. Climb above 1,200 m and hold north (000°) for 900 m. Release `Space` to restore pitch and yaw. Dip the nose once the route is ready. Ease power if Velvet falls back. A solo crossing cannot complete a paired leg. Descend below 850 m to rearm the passage.
 
+## A quicker southbound turn
+
+On a reverse crossing, try a 30° climb at a little over half power. At about 1,250 m, lower the nose just above the horizon, ease back to about 18% and turn toward 180°. Add power back to 50% when you are about 30° from the new heading. Let the drift unwind. A hard turn at high power can pull you hundreds of metres away from Velvet. Check the gap, the relative speed and the full 900 m before you dip.
+
 ## When the pass goes wide
 
 On Calypso, yaw can swing Velvet across your windscreen before they actually pass you. Release the indicated rudder key, level the wings and give them room. If the bank call says **A TO LEVEL**, roll left. For **D TO LEVEL**, roll right. The mirror and the signed height and side readings will make sense again as you level out.
