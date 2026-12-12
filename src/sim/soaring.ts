@@ -144,6 +144,7 @@ export class SoaringLine {
   private banked = false;
   private turned = false;
   private settled = 0;
+  private earnedAt = 0;
   private exiting = false;
   private readonly rollGuide = new RollGuide();
   exercise: 'wave' | 'crosswind' | 'ridge' | 'column' = 'wave';
@@ -195,7 +196,7 @@ export class SoaringLine {
       return;
     }
     if (c.soaring) {
-      if (this.#pilot !== p || sim.tickCount - this.tick > 240 || p.controls.boostRequested ||
+      if (this.#pilot !== p || sim.simTime - this.earnedAt > 2 + 1e-9 || p.controls.boostRequested ||
           p.controls.throttle > 0 || b?.poweredImpulse) this.target = this.receipt = c.energyCue = '';
       return;
     }
@@ -304,9 +305,10 @@ export class SoaringLine {
     if (this.crossed && p.pos.y < layer.altitude - 3 && p.vel.y > -7 && Math.abs(bank) < 25) {
       this.exiting = true;
     }
-    this.settled = earning ? this.settled + 1 : 0;
+    this.settled = earning ? this.settled + b.seconds : 0;
     const fast = p.tier === 'stardust';
-    if (this.settled >= 24) {
+    if (this.settled >= 0.2 - 1e-9) {
+      this.earnedAt = sim.simTime;
       c.soaring = true;
       c.energyCue = (this.crosswind ? 'SHEAR +' : 'WAVE +') + Math.round(c.netWork) + ' J/kg';
     } else if (missed || heightError < -12) {

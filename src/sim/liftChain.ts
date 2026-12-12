@@ -87,7 +87,7 @@ function discLine(p: AircraftState, plume: ThermalColumnDef, dome: ThermalColumn
  * it. Award the chain only while the entire unpowered leg remains profitable. */
 export class LiftChain {
   private source = '';
-  private ticks = 0;
+  private seconds = 0;
   private work = 0;
   private vertical = 0;
   private since = 0;
@@ -97,7 +97,7 @@ export class LiftChain {
 
   reset() {
     this.source = '';
-    this.ticks = this.work = this.vertical = this.since = this.total = 0;
+    this.seconds = this.work = this.vertical = this.since = this.total = 0;
     this.earned.clear();
     this.expired = false;
   }
@@ -105,7 +105,8 @@ export class LiftChain {
   observe(p: AircraftState, thermals: ThermalColumnDef[]) {
     const b = p.aero.energyBudget!;
     const flow = p.flowSample;
-    if (++this.since > 120 * 14) {
+    this.since += b.seconds;
+    if (this.since > 14 + 1e-9) {
       this.reset();
       this.expired = true;
     }
@@ -124,12 +125,13 @@ export class LiftChain {
     const source = plume && flow.thermalUpdraft > Math.max(3, ridge) ? plume.id : ridge > 3 ? 'ridge' : '';
     if (source !== this.source) {
       this.source = source;
-      this.ticks = this.vertical = this.work = 0;
+      this.seconds = this.vertical = this.work = 0;
     }
     if (source && !this.earned.has(source)) {
       this.work += net;
       this.vertical += b.wind - b.horizontalWind;
-      if (++this.ticks >= 36 && this.work > 20 && this.vertical > 20 && !p.aero.isStalled) {
+      this.seconds += b.seconds;
+      if (this.seconds >= 0.3 - 1e-9 && this.work > 20 && this.vertical > 20 && !p.aero.isStalled) {
         this.earned.add(source);
         this.since = 0;
       }

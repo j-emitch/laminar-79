@@ -48,6 +48,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   const keys = createEmptyRawKeys();
   let altitude = 0, course = 0, speed = 0, start = 0, peak = 0, maxTurn = 0, risk = 0, crossings = 0;
   let idle = false, cost = 0, horizontal = 0, vertical = 0, gravity = 0, prop = 0, assist = 0;
+  let quiet = 0;
   for (let i = 0; i < end; i += 120 / hz) {
     const t = change === 'late' ? i - 12 : i;
     const held = (inputs: number[][]) => change !== 'passive' && inputs.some(([a,b]) => t >= a && t < b);
@@ -61,7 +62,15 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
       yawRight: change === 'yaw held' && i >= 990,
     } }, 1 / hz);
     if (change === 'gap' && i === 997) c.glide.interrupt();
+    const complete = c.soaring;
     chorusStep(sim, signals);
+    if (!complete) {
+      // The rounded bank readout can say HOLD one sample before the
+      // physical wing and angular rate have both settled.
+      const { right, up } = bodyAxes(p.quat);
+      const stable = Math.abs(right.y) < 0.25 && up.y > 0.9 && vLen(p.omega) < 0.6;
+      quiet = stable && (c.soaring || c.energyCue.startsWith('HOLD STEADY')) ? quiet + 1 / hz : 0;
+    }
     if (i > 790 && tier === 'stardust') cues.add(c.energyCue);
     if (extended && i === 760) {
       expect(c.energyCue).toContain('TRK LEFT');
@@ -93,7 +102,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   if (tier === 'stardust') expect([...cues].some(cue => cue.includes('PULL'))).toBe(false);
   return { success: c.soaring, cue: c.energyCue, flightCue: p.flight?.cue, gain: kinetic(p.vel) - start, dv: vLen(p.vel) - speed,
     dh: p.pos.y - altitude, heading: heading() - course, course: Math.atan2(p.vel.x, -p.vel.z),
-    crossings, maxTurn, peak, risk, prop, assist, horizontal, vertical, gravity, cost };
+    crossings, maxTurn, peak, risk, prop, assist, horizontal, vertical, gravity, cost, quiet };
 }
 
 it.each([
@@ -136,6 +145,13 @@ it('allows a later roll on the same stock controls', () => {
 it('still earns energy with twice the integration frequency', () => {
   const r = fly('sol_drifter', 'no vertical', 240);
   expect(r.horizontal + r.cost, JSON.stringify(r)).toBeGreaterThan(300);
+});
+
+it.each([120, 240, 480])('requires 200 ms of steady exit at %i Hz', hz => {
+  const r = fly('sol_drifter', 'no vertical', hz);
+  expect(r.success).toBe(true);
+  expect(r.quiet).toBeCloseTo(0.2, 8);
+  expect(r.horizontal + r.cost).toBeGreaterThan(300);
 });
 
 it('indicates a starboard drift through the missed exit and accepts an early left correction', () => {

@@ -22,21 +22,25 @@ export function discColumnCue(dz: number) {
 export class SunColumn {
   private altitude = 0;
   private speed = 0;
-  private coreTicks = 0;
+  private coreSeconds = 0;
   private active = false;
-  private levelTicks = 0;
+  private levelSeconds = 0;
   vertical = 0;
   total = 0;
   earned = false;
 
   reset() {
-    this.altitude = this.speed = this.coreTicks = this.levelTicks = this.vertical = this.total = 0;
+    this.altitude = this.speed = this.coreSeconds = this.levelSeconds = this.vertical = this.total = 0;
     this.active = this.earned = false;
   }
 
   observe(p: AircraftState, source: ThermalColumnDef | undefined, control: string) {
     if (!source) return 'NO COLUMN · RETRY';
-    if (this.earned) return this.levelTicks++ < 264 ? this.result() : '';
+    const b = p.aero.energyBudget!;
+    if (this.earned) {
+      this.levelSeconds += b.seconds;
+      return this.levelSeconds <= 2.2 + 1e-9 ? this.result() : '';
+    }
     const speed = Math.hypot(p.vel.x, p.vel.z);
     if (this.speed === 0) {
       this.speed = speed;
@@ -44,9 +48,8 @@ export class SunColumn {
     }
     const radius = Math.hypot(p.pos.x - source.x, p.pos.z - source.z) / source.radius;
     const updraft = p.flowSample.thermalUpdraft;
-    const b = p.aero.energyBudget!;
     if (radius < 1 && updraft > 0) this.vertical += b.wind - b.horizontalWind;
-    if (radius < 0.5 && updraft > 18) this.coreTicks++;
+    if (radius < 0.5 && updraft > 18) this.coreSeconds += b.seconds;
     this.total += b.wind + b.aerodynamics;
     if (Math.abs(p.controls.pitch) > 0.25) this.active = true;
 
@@ -54,12 +57,12 @@ export class SunColumn {
     const retained = Math.round(100 * speed / this.speed);
     const centered = Math.abs(p.vel.y) < 4 && bodyAxes(p.quat).up.y > 0.94 &&
       !control && !p.aero.isStalled && vLen(p.omega) < 0.6;
-    const profitable = this.coreTicks >= 36 && this.active && height >= 55 &&
+    const profitable = this.coreSeconds >= 0.3 - 1e-9 && this.active && height >= 55 &&
       speed >= this.speed * 0.75 && this.vertical > 230 && this.total > 100;
     const downstream = p.pos.z < source.z;
     const clear = downstream && radius > 1 && updraft < 9;
-    this.levelTicks = clear && profitable && centered ? this.levelTicks + 1 : 0;
-    if (this.levelTicks >= 24) {
+    this.levelSeconds = clear && profitable && centered ? this.levelSeconds + b.seconds : 0;
+    if (this.levelSeconds >= 0.2 - 1e-9) {
       this.earned = true;
       return this.result();
     }

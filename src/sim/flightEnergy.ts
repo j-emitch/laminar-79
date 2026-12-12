@@ -21,6 +21,7 @@ export interface FlightEnergy {
  * Powered impulse magnitude also catches thrust normal to flight and burns
  * whose positive and negative work would cancel over a maneuver. */
 export interface FlightReceipt extends FlightEnergy {
+  seconds: number; // duration of the integrated impulse
   horizontalWind: number; // J/kg per tick from horizontal air motion alone
   wakeWork: number; // J/kg per tick, using the same centre sample as wind
   poweredImpulse: number; // m/s per tick
@@ -44,6 +45,7 @@ export function forceWork(
   const wind = craft.flowSample.velocity;
   const scale = dt / craft.mass;
   return {
+    seconds: dt,
     kineticDelta: kinetic(craft.vel) - kinetic(before),
     gravity: vDot(gravity, midpoint) * dt,
     poweredImpulse: vLen(powered) * scale,
