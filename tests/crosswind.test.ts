@@ -11,7 +11,13 @@ const lines = {
   sol_drifter: { pull: [[340,397],[500,603],[822,866]], right: [[432,766],[936,963]], left: [[824,867]], end: 1090 },
   stardust: { pull: [[340,351],[520,588],[725,740]], right: [[422,621],[754,777]], left: [], end: 960 },
 };
-type Change = 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late'
+// A second, earlier Stardust pass with a hand-flown 100 ms flare.
+// Reproduce the physical durations instead of polling the keyboard at
+// non-game rates, with no vertical wind to help at any sample.
+const knifeEdge = {
+  pull: [[311,322], [492,552], [713,725]], right: [[391,593], [739,758]], left: [], end: 900,
+};
+type Change = 'knife-edge' | 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late'
   | 'roll long' | 'correct' | 'yaw held' | 'roll held' | 'pitch held' | 'timeout' | 'restart' | 'gap';
 
 function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
@@ -29,7 +35,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   const sample = sim.flowField.sample.bind(sim.flowField);
   sim.flowField.sample = (...args) => {
     const flow = sample(...args);
-    if (change === 'no vertical') flow.velocity.y = 0;
+    if (change === 'no vertical' || change === 'knife-edge') flow.velocity.y = 0;
     if (change === 'no horizontal') flow.velocity.x = flow.velocity.z = 0;
     return flow;
   };
@@ -41,7 +47,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
     const f = bodyAxes(p.quat).forward;
     return Math.atan2(f.x, -f.z);
   };
-  const line = lines[tier];
+  const line = change === 'knife-edge' ? knifeEdge : lines[tier];
   const cues = new Set<string>();
   const extended = change === 'roll long' || change === 'correct';
   const end = change === 'late' || change === 'roll long' ? 1140 : change === 'timeout' ? 1260 : line.end;
@@ -98,6 +104,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
       altitude = p.pos.y;
       course = heading();
     }
+    if (change === 'knife-edge' && c.soaring) break;
   }
   if (tier === 'stardust') expect([...cues].some(cue => cue.includes('PULL'))).toBe(false);
   return { success: c.soaring, cue: c.energyCue, flightCue: p.flight?.cue, gain: kinetic(p.vel) - start, dv: vLen(p.vel) - speed,
@@ -153,6 +160,19 @@ it.each([120, 240, 480])('requires 200 ms of steady exit at %i Hz', hz => {
   expect(r.quiet).toBeCloseTo(0.2, 8);
   expect(r.horizontal + r.cost).toBeGreaterThan(300);
 });
+
+it.each([120, 240, 480, 960])('keeps Stardust above the energy margin at %i Hz', hz => {
+  const r = fly('stardust', 'knife-edge', hz);
+  expect(r.success, JSON.stringify(r)).toBe(true);
+  expect([r.crossings, r.prop, r.assist, r.risk, r.vertical]).toEqual([2, 0, 0, 0, 0]);
+  expect(r.quiet).toBeCloseTo(0.2, 8);
+  expect(Math.abs(r.dh)).toBeLessThan(2.5);
+  expect(Math.abs(r.heading)).toBeLessThan(4 * Math.PI / 180);
+  expect(Math.abs(r.course)).toBeLessThan(4 * Math.PI / 180);
+  expect(r.gain - r.gravity).toBeCloseTo(r.horizontal + r.cost, 7);
+  expect(r.horizontal + r.cost).toBeGreaterThan(180);
+  expect(r.dv).toBeGreaterThan(2.8);
+}, 20000);
 
 it('indicates a starboard drift through the missed exit and accepts an early left correction', () => {
   const miss = fly('stardust', 'roll long');
