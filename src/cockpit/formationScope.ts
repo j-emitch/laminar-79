@@ -2,8 +2,26 @@ import type { ChorusFlight } from '../sim/chorus';
 import type { FlightState } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 
+// Optional while orbit and campaign providers are absent from a practice build.
+type FlightFeed = Readonly<ChorusFlight> & {
+  readonly orbitReport?: string;
+  readonly journey?: { readonly message: string };
+};
+
 export function hasContact(c?: Readonly<ChorusFlight>): c is Readonly<ChorusFlight> {
   return !!c && Number.isFinite(c.range) && Number.isFinite(c.relativeSpeed);
+}
+
+export function elapsedMatch(c: Readonly<ChorusFlight>): string {
+  return (Math.floor(c.matchedSeconds * 10) / 10).toFixed(1);
+}
+
+export function formationBearing(dx: number, dy: number, dz: number): string {
+  const horizontal = Math.hypot(dx, dz);
+  if (Math.hypot(horizontal, dy) < 1) return 'VHF · COINCIDENT';
+  if (horizontal < 0.5) return dy > 0 ? 'VHF · ABOVE' : 'VHF · BELOW';
+  const bearing = (360 + Math.round(Math.atan2(dx, -dz) * 180 / Math.PI)) % 360;
+  return 'VHF · CHORUS ' + String(bearing).padStart(3, '0') + '°';
 }
 
 const gold = '#ffd570', cyan = '#58ffeb', red = '#ff6996', white = '#f5ffff';
@@ -29,8 +47,14 @@ export function formationReadings(c: Readonly<ChorusFlight>) {
 }
 
 // The steering and vertical offsets are in the pilot's axes even in an inverted bank.
-export function formationReport(c: Readonly<ChorusFlight>): string {
+export function orbitalPrediction(c: FlightFeed): string {
+  return hasContact(c) ? c.orbitReport ?? '' : '';
+}
+
+export function formationReport(c: FlightFeed): string {
   if (!hasContact(c)) return 'CHORUS-01 · NO CONTACT';
+  const prediction = orbitalPrediction(c);
+  if (prediction) return prediction;
   const r = formationReadings(c);
   return `CHORUS-01 · ${r.arc} ${r.range} · ${r.side} ${r.vertical} · ${r.closure} m/s · ${r.speed} m/s`;
 }
@@ -38,11 +62,12 @@ export function formationReport(c: Readonly<ChorusFlight>): string {
 export function chorusGuidance(f?: Readonly<FlightState>): string {
   const c = f?.chorus;
   if (!f || !c) return '';
-  if (f.world === 'roche_slingshot' && !c.joined && c.orbitCue) return c.orbitCue;
+  if (c.orbitCue && ((f.world === 'roche_slingshot' && !c.joined) ||
+      (c.joined && orbitalPrediction(c)))) return c.orbitCue;
   if (f.destination) return '';
   if (f.world === 'twin_mirrors' && !c.recorder && c.oceanCue) return c.oceanCue;
-  if (hasContact(c) && c.pilotCue && (f.world === 'grand_harmonic' && !c.sharedLift ||
-    f.world === 'velvet_shear' && !c.exchanged)) return c.pilotCue;
+  // Journey already selects the maneuver-specific call until its milestone.
+  // In reverse, Calypso is a follow leg with no pending lead exchange.
   if (c.mode !== 'practice' && c.objective) return c.objective;
   const local = f.world === 'calibration' ? c.energyCue : f.world === 'twin_mirrors' ? c.oceanCue
     : f.world === 'roche_slingshot' ? c.orbitCue : c.pilotCue;
@@ -75,7 +100,7 @@ export function drawFormation(
     ctx.fillStyle = '#03131b';
     ctx.fillRect(304, 22, 200, 246);
     ctx.textAlign = 'center';
-    [arc, side, r.closure, r.speed, bearing ? bearing.endsWith('°') ? bearing.slice(-4) : 'VERT' : orbit ? c.matchedSeconds.toFixed(1) + ' s' : 'CHORUS'].forEach((s, i) =>
+    [arc, side, r.closure, r.speed, bearing ? bearing.endsWith('°') ? bearing.slice(-4) : 'VERT' : orbit ? elapsedMatch(c) + ' s' : 'CHORUS'].forEach((s, i) =>
       word(s, 404, 66 + 46 * i, 186, i === 0 || i === 4 ? gold : i % 2 ? cyan : white));
   } else {
     ctx.fillStyle = '#03131b';
@@ -99,7 +124,7 @@ export function drawFormation(
 }
 
 export function formationStatus(c: Readonly<ChorusFlight>, orbit: boolean): string {
-  if (orbit && !c.joined) return 'MATCH ' + c.matchedSeconds.toFixed(1) + ' / 5s';
+  if (orbit && !c.joined) return 'MATCH ' + elapsedMatch(c) + ' / 5s';
   if (c.leading) return 'CHORUS · LEAD';
   const power = Math.round(c.wakePower);
   return 'WAKE ' + (power > 0 ? '+' : '') + power + ' W/kg';

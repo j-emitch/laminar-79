@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import {
-  chorusGuidance, formationReadings, formationReport, formationStatus, wingLamp,
+  chorusGuidance, formationBearing, formationReadings, formationReport, formationStatus, wingLamp,
 } from '../src/cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
@@ -72,6 +72,35 @@ describe('CHORUS optical station', () => {
     c.ahead = 20;
     expect(wingLamp(c, side)).toBe(dark);
     expect(c.sharedLift).toBe(false);
+  });
+
+  it('never rounds a partial orbital hold to five seconds or a coincident pass to vertical', () => {
+    const { c } = pair();
+    for (let tick = 594; tick < 600; tick++) {
+      c.matchedSeconds = tick / 120;
+      expect(formationStatus(c, true)).toBe('MATCH 4.9 / 5s');
+    }
+    expect(formationBearing(0, 0, 0)).toContain('COINCIDENT');
+    expect(formationBearing(0.3, 0.2, 0.1)).toContain('COINCIDENT');
+    expect(formationBearing(0.1, 20, 0.1)).toContain('ABOVE');
+    expect(formationBearing(0.1, -2, 0.1)).toContain('BELOW');
+    expect(formationBearing(-0.001, -2, -8)).toContain('000°');
+    expect(formationBearing(1, 0, 0)).toContain('090°');
+  });
+
+  it('relays entry attitude ahead of a reverse lead request and resumes following below the corridor', () => {
+    const { p, wing } = pair();
+    const f = flightOf(p);
+    f.world = 'velvet_shear';
+    const c = f.chorus = Object.assign(new ChorusFlight('reverse', f.world), {
+      pilotCue: 'ROCK A-D-A', objective: 'FOLLOW MIST', joined: true,
+      orbitCue: 'NOSE UP · 850M', orbitReport: '850M · DOWN 22M/S · 2.1S',
+    });
+    measureFormation(c, p, wing);
+    expect(formationReport(c)).toBe(c.orbitReport);
+    expect(chorusGuidance(f)).toBe(c.orbitCue);
+    c.orbitReport = '';
+    expect(chorusGuidance(f)).toBe(c.objective);
   });
 
   it('resolves cues by current world and leaves solo unchanged', () => {

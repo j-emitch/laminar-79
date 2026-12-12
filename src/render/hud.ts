@@ -1,4 +1,5 @@
-import { chorusGuidance, hasContact } from '../cockpit/formationScope';
+import { CHORUS } from '../sim/chorus';
+import { chorusGuidance, formationBearing, hasContact } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
 import { instruments, recoveryAction, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
@@ -692,16 +693,12 @@ export class FlightHud {
   public formationBearing(sim: FluidSimEngine): string {
     if (!this.bearingSource) return '';
     const p = sim.getPlayer();
-    const wing = sim.aircraft.find(a => !a.isPlayer && !a.decohered);
+    const wing = sim.aircraft.find(a => a.id === CHORUS && !a.decohered);
     if (!p || !wing || p.flight !== this.bearingSource || !hasContact(p.flight.chorus)) {
       this.bearingSource = undefined;
       return '';
     }
-    const dx = wing.pos.x - p.pos.x;
-    const dz = wing.pos.z - p.pos.z;
-    if (Math.hypot(dx, dz) < 0.5) return 'VHF · VERTICAL';
-    const bearing = (360 + Math.round(Math.atan2(dx, -dz) * 180 / Math.PI)) % 360;
-    return 'VHF · CHORUS ' + String(bearing).padStart(3, '0') + '°';
+    return formationBearing(wing.pos.x - p.pos.x, wing.pos.y - p.pos.y, wing.pos.z - p.pos.z);
   }
 
   public clearRadio(): void {
