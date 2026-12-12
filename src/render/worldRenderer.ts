@@ -2129,6 +2129,7 @@ export class WorldRenderer {
         const grid = water ? ready?.waterRim : ready?.landRim;
         const rim = outerTerrain(handle.mesh, terrain, water, grid ? unpack(grid) : undefined);
         this.worldGroup.add(rim);
+        this.depths?.includeRim(rim, water);
         this.encounterDisposables.push(rim.geometry);
       }
     }

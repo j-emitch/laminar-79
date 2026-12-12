@@ -34,8 +34,21 @@ it('intersects displaced GPU triangles including both diagonals, edges and the c
   expect(underside.geometry).toBe(water.mesh.geometry);
   expect(underside.material.uniforms.uTime).toBe(water.uniforms.uTime);
   expect(underside.material.vertexShader).toContain(SWELL_GLSL);
-  depth.dispose();
   const rim = outerGrid(water.mesh.geometry, sim.terrain, true);
+  const ocean = new Mesh(rim), land = new Mesh();
+  let released = false;
+  rim.addEventListener('dispose', () => { released = true; });
+  depth.includeRim(ocean, true);
+  depth.includeRim(land, false);
+  depth.update(vec3(2220, 30, 70), 24, 12);
+  expect(ocean.visible || land.visible).toBe(false);
+  const outer = depth.root.getObjectByName('Outer waterline');
+  if (!(outer instanceof Mesh)) throw Error('missing outer refracting surface');
+  expect(outer.geometry).toBe(rim);
+  expect(outer.material).toBe(underside.material);
+  depth.dispose();
+  expect(ocean.visible && land.visible).toBe(true);
+  expect(released).toBe(false);
   let checked = 0;
   for (const grid of [water.mesh.geometry, rim]) {
     const { position, aSwell, aFlowDir, aRiverMask } = grid.attributes;

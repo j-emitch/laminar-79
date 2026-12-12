@@ -165,14 +165,27 @@ export function buildDepthScenery(
   const buoy = pelagia ? recorderBuoy(root, optics.uniforms.surface.value) : undefined;
   const clearGlints = pelagia ? markSurfaceCurrent(water) : undefined;
   const drift = new THREE.Vector3();
+  // Expedition rims are built after the arrival view. Borrow the exact
+  // extended grids and switch both sides of the seam in a single update.
+  const outdoors = [water, bed];
+  const borrowed = new Set(outdoors.map(mesh => mesh.geometry));
   let lastTime = 0;
   return {
     root,
+    includeRim(mesh: THREE.Mesh, surface: boolean) {
+      if (!live) return;
+      outdoors.push(mesh);
+      borrowed.add(mesh.geometry);
+      mesh.visible = !root.visible;
+      const view = new THREE.Mesh(mesh.geometry, surface ? live : optics.floor);
+      view.name = surface ? 'Outer waterline' : 'Outer seabed';
+      root.add(view);
+    },
     update(pos: Vec3, time: number, depth: number, search = false) {
       const active = depth > 0;
       if (root.visible !== active) {
         root.visible = active;
-        water.visible = bed.visible = !active;
+        for (const mesh of outdoors) mesh.visible = !active;
       }
       if (reef && (active || pos.y < optics.uniforms.surface.value + 16)) reef.update(pos, active);
       if (!active) return;
@@ -186,13 +199,13 @@ export function buildDepthScenery(
       optics.uniforms.t.value = lastTime = time;
     },
     dispose() {
-      if (root.visible) water.visible = bed.visible = true;
+      if (root.visible) for (const mesh of outdoors) mesh.visible = true;
       buoy?.dispose();
       live?.dispose();
       clearGlints?.();
       root.removeFromParent();
       root.traverse(obj => {
-        if (obj instanceof THREE.Mesh && obj.geometry !== bed.geometry && obj.geometry !== water.geometry) obj.geometry.dispose();
+        if (obj instanceof THREE.Mesh && !borrowed.has(obj.geometry)) obj.geometry.dispose();
       });
       forest.dispose();
       particles.geometry.dispose();
