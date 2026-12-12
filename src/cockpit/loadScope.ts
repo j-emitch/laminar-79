@@ -128,7 +128,8 @@ export class LoadScope {
     this.scores.set(region, peak);
   }
 
-  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[], bearing?: string, story?: string) {
+  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[],
+    bearing?: string, story?: string, tailTab = false) {
     const { flight, hull, seat, reserve, rating } = data;
     const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
     const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
@@ -153,7 +154,7 @@ export class LoadScope {
     const expanded = distress && !report && !bearing;
     const motion = expanded && paired;
     const compact = paired && !distress;
-    const checking = c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering;
+    const checking = !tailTab && c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering;
     // A normal bearing already has a dedicated line below the reserve.
     // Keep the same four rows and full trace throughout the radio call.
     // Only a second line of predictions needs the extra horizontal space.

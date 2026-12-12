@@ -1,6 +1,6 @@
 import { CHORUS } from '../sim/chorus';
 import { greenWake, wakePhase } from './wakeSignal';
-import { closingState, chorusGuidance, crewWarning, drawFormation, hasContact } from './formationScope';
+import { checkingTail, closingState, chorusGuidance, crewWarning, drawFormation, hasContact } from './formationScope';
 import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -209,6 +209,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private lastCue?: string;
   private lastClosing?: ReturnType<typeof closingState>;
   private lastWake?: ReturnType<typeof wakePhase>;
+  private lastTail = false;
   private lastGreen = false;
   private lastPower = 0;
   private lastTiming?: string;
@@ -523,7 +524,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const phase = contact && wakePhase(contact);
     const green = !!contact && greenWake(contact);
     const power = contact?.wakePower ?? 0;
-    const changed = closure !== this.lastClosing || phase !== this.lastWake || green !== this.lastGreen ||
+    const checking = !!signals && checkingTail(flight, signals.simTime);
+    const changed = checking !== this.lastTail || closure !== this.lastClosing ||
+      phase !== this.lastWake || green !== this.lastGreen ||
       Math.abs(power - this.lastPower) > 0.2 || (power > 1.1) !== (this.lastPower > 1.1) ||
       (power < -1) !== (this.lastPower < -1) ||
       report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
@@ -551,6 +554,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     this.lastClosing = closure;
     this.lastWake = phase;
     this.lastGreen = green;
+    this.lastTail = checking;
     this.lastPower = power;
     this.lastReadings = data;
     this.lastRecovery = recovery;
@@ -570,14 +574,18 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     );
 
     const loadPage = !!data && (!!report || (activeMode === 'aero' && !polar));
-    this.drawModeHeaderBar(ctx, activeMode, !!report || !!bearing || (radioRxActive && !recovery && !timing),
-      tactical, beatPhase, loadPage, !!polar);
+    const radio = !!report || !!bearing || (radioRxActive && !recovery && !timing);
+    // Use the spare mode tab for a live U check. Leave both full-size
+    // load numbers, the peak and the plot in place while the pilot looks up.
+    const tailTab = checking && !!contact && !data?.wet && !radio && !recovery && !timing &&
+      !data?.hazard && !data?.recovering && !(tactical?.biteTestRemaining ?? 0);
+    this.drawModeHeaderBar(ctx, activeMode, radio, tactical, beatPhase, loadPage, !!polar, tailTab);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
     // In water or transit never paint an air-only stall polar or terrain projection.
     if (signals && data && loadPage) {
-      this.loads.draw(ctx, data, signals.simTime, report, bearing, story);
+      this.loads.draw(ctx, data, signals.simTime, report, bearing, story, tailTab);
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);
@@ -666,6 +674,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     beatPhase: number,
     loadPage: boolean,
     polar: boolean,
+    tailTab: boolean,
   ): void {
     const height = loadPage ? 29 : 22;
     ctx.save();
@@ -686,8 +695,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     tab(165, 87, '2 NAV', mode === 'nav', '#42ffd2');
     tab(254, 114, '3 ORBIT', mode === 'orbit', '#ffd166');
     const test = (tactical?.biteTestRemaining ?? 0) > 0;
-    tab(370, 128, test ? 'BITE 10CH' : radioRxActive ? 'VHF 243' : 'TAB/CLK',
-      test || radioRxActive, test && beatPhase < 0.5 ? '#42ffd2' : '#ffbf59');
+    tab(370, 128, test ? 'BITE 10CH' : radioRxActive ? 'VHF 243' : tailTab ? 'TAIL LIVE' : 'TAB/CLK',
+      test || radioRxActive || tailTab, tailTab ? '#80bdff' : test && beatPhase < 0.5 ? '#42ffd2' : '#ffbf59');
     ctx.restore();
   }
 

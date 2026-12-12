@@ -5,7 +5,7 @@ import { retryApproach } from '../src/campaign/flightLessons';
 import { expeditionVector } from '../src/campaign/routeBoard';
 import { RadioCaption } from '../src/hud/helmetChannel';
 import { CockpitCrtDisplay, setGlobalCrtMode, setGlobalCrtTacticalContext } from '../src/cockpit/crtDisplay';
-import { wingLamp } from '../src/cockpit/formationScope';
+import { pressCrewSwitch, wingLamp } from '../src/cockpit/formationScope';
 import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -241,6 +241,39 @@ describe('the physical display between ordinary repaints', () => {
     expect(glass).toContain('SEAT 1.6g');
     paint(1.6, 0.67);
     expect(glass).toContain('PERF 67%');
+  });
+
+  it('puts U on the spare tab without moving or shrinking the signed peak, even between sweeps', () => {
+    const { sim, p } = waterFlight('velvet_saucer');
+    const s = sim.step({});
+    const f = p.flight!;
+    f.world = 'velvet_shear';
+    f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      range: 39, ahead: -39, right: 18, above: 3, relativeSpeed: 5, closing: -3.4,
+    });
+    setGlobalCrtMode('nav');
+    setGlobalCrtMode('aero');
+    const frame = (g: number) => {
+      s.simTime += FIXED_DT;
+      f.pilotG = f.hullG = g;
+      rows.length = 0;
+      display.update(p, s.beatPhase, FIXED_DT, s);
+    };
+    frame(-3.3);
+    frame(1);
+    const peak = rows.find(r => r.text === 'PK -3.3g');
+    expect(peak).toMatchObject({ y: 98, font: 'bold 37px monospace' });
+    pressCrewSwitch(f, s.simTime, 'U');
+    frame(1);
+    expect(rows.filter(r => r.text === 'TAIL LIVE')).toEqual([
+      { text: 'TAIL LIVE', y: 24, font: 'bold 27px monospace' },
+    ]);
+    expect(rows).toContainEqual(peak);
+    expect(glass).toEqual(expect.arrayContaining(['SEAT 1.0g', 'HULL 1.0g', 'R18m ↑3m', 'OUT 3.4', 'ΔV 5.0']));
+    s.simTime += 0.9 - FIXED_DT;
+    frame(1);
+    expect(glass).not.toContain('TAIL LIVE');
+    expect(glass).toContain('TAB/CLK');
   });
 
   it('retains all three mode keys beside BITE and the VHF lamp at cockpit scale', () => {
