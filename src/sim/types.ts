@@ -1,4 +1,4 @@
-import type { FlightEnergy } from './flightEnergy';
+import type { FlightReceipt } from './flightEnergy';
 import type { FlightState } from './flightMastery';
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
@@ -132,6 +132,7 @@ export interface FlowSample {
   shearProximity: number; // 0..1 proximity to a disco shear floor boundary
   shearDeltaU: number; // Wind-speed jump across nearest shear layer (m/s)
   thermalUpdraft: number; // Local upward thermal velocity (m/s)
+  foreignWake?: Vec3; // Signed sum of other aircraft’s trailing filaments, excluding rings (m/s)
   wakeUpwash: number; // Positive when riding outboard vortex upwash (goose-formation)
   wakeCoreHazard: number; // 0..1 when inside a rival's spinning vortex core
   wakeOwnerId: string | null; // Owner of strongest influencing wake
@@ -192,7 +193,7 @@ export interface AircraftAeroTelemetry {
   stallMargin: number; // 0..1 (1 = deep laminar, 0 = stalled)
   buffet: number; // 0..1 stall buffet vibration
   gLoad: number; // Signed hull proper acceleration in standard g
-  energyBudget?: FlightEnergy; // Available after the first integrated step
+  energyBudget?: FlightReceipt; // Available after the first integrated step
   specificEnergy: number; // h + V^2 / (2g) (m)
   energyRate: number; // dE/dt (m/s) — positive during dynamic soaring / upwash!
   laminarFlowScore: number; // 0..1 instantaneous flow harmony metric

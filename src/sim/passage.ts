@@ -23,6 +23,7 @@ export function thinAtmosphere(flow: FlowSample, blend: number): void {
   flow.thermalUpdraft *= air;
   flow.wakeCoreHazard *= air;
   flow.wakeUpwash *= air;
+  if (flow.foreignWake) flow.foreignWake = vScale(flow.foreignWake, air);
   flow.ridgeLift = (flow.ridgeLift ?? 0) * air;
   flow.leeSink = (flow.leeSink ?? 0) * air;
   flow.venturiBoost = (flow.venturiBoost ?? 0) * air;

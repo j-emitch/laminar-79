@@ -414,6 +414,7 @@ export class FlowField {
     let shearProximity = 0;
     let shearDeltaU = 0;
     let thermalUpdraft = 0;
+    let foreignWake: Vec3 | undefined;
     let wakeUpwash = 0;
     let wakeCoreHazard = 0;
     let wakeOwnerId: string | null = null;
@@ -623,6 +624,15 @@ export class FlowField {
               vel.y += indY;
               vel.z += indZ;
 
+              // In a two-ship flight this is the other pilot's contribution.
+              // Include opposing filaments, even inside the hazardous core.
+              if (excludeOwnerId && seg.ownerId !== excludeOwnerId && !seg.isRing) {
+                foreignWake ??= vec3();
+                foreignWake.x += indX;
+                foreignWake.y += indY;
+                foreignWake.z += indZ;
+              }
+
               const indMag = Math.hypot(indX, indY, indZ);
               const distClosest = Math.sqrt(distClosest2);
               const coreRatio = distClosest / Math.max(1.0, seg.coreRadius);
@@ -656,6 +666,7 @@ export class FlowField {
       shearProximity: clamp(shearProximity, 0, 1),
       shearDeltaU,
       thermalUpdraft,
+      foreignWake,
       wakeUpwash: clamp(wakeUpwash, 0, 28),
       wakeCoreHazard: clamp(wakeCoreHazard, 0, 1),
       wakeOwnerId,
