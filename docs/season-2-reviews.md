@@ -4,12 +4,18 @@
 
 | Domain | Revision | Loops | Reviewer | Prior | Current | Evidence and next question | PR | Integration |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Energy | b382335 | 0 | Pending | — | — | Signed wake and powered impulse. Verify unpowered double crossing. | — | Separate |
-| Ocean | 86f9b22 | 0 | Pending | — | — | Displaced triangles. Verify crest timing and qualifying dives. | — | Separate |
-| Orbit | 381779e | 0 | R1 | — | — | Verify five-second hold, moving wells and paired abort. | [24](https://github.com/j-emitch/laminar-79/pull/24) | Separate |
-| Pilots | a8456ad | 0 | P1 | — | — | Verify signed work with identical follower inputs and lead exchange. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Separate |
-| Cockpit | b279a02 | 0 | C1 | — | — | Check mirror, closure and recovery timing without sound or overlay. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Separate |
-| Expedition | c2b3db3 | 0 | Pending | — | — | Validate both directions, reload and denial of solo credit. | — | Separate |
+| Energy | dba646f | 0 | E1 | — | — | Separate vertical lift from horizontal shear. | [26](https://github.com/j-emitch/laminar-79/pull/26) | Separate |
+| Ocean | 6e8852a | 0 | Deep1 | — | — | Verify crest timing, pickup and qualifying dives. | — | Separate |
+| Orbit | 381779e | 1 | R1 | — | 7.60 | Recover slow contacts, preserve visibility and reset dropped intervals. | [24](https://github.com/j-emitch/laminar-79/pull/24) | Separate |
+| Pilots | a8456ad | 1 | P1 | — | 6.50 | Require deliberate closing, make trust consequential and test paired climb. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Separate |
+| Cockpit | b279a02 | 1 | C1 | — | 7.70 | Keep tail telemetry current, restore load history and deepen physical feedback. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Separate |
+| Expedition | 411e9ef | 0 | X1 | — | — | Verify both directions, reload and solo denial. | [27](https://github.com/j-emitch/laminar-79/pull/27) | Separate |
+
+## Independent flight evidence
+
+- **Orbit · R1 · 381779e · 7.60** (3.35 + 2.25 + 1.20 + 0.80). Matched for 600 ticks and descended below 840 m with zero relative pose error. A 30.85 m/s Pelagia arrival stranded a 22.85 m/s target below minimum speed. A three-second frame gap preserved 4.75 s of hold. The sky masked the contact and the lunar fields missed the intercept.
+- **Pilots · P1 · a8456ad · 6.50** (3.00 + 1.75 + 1.25 + 0.50). Matched 74 m/s follower inputs yielded 7.21 and 5.73 J/kg more than solo after thrust and gravity. A long bank hit the core. Hands off earned credit at tick index 3690. Repeated salutes farmed unused rapport. First-world radio treated a missing contact as lost.
+- **Cockpit · C1 · b279a02 · 7.70** (3.40 + 2.10 + 1.50 + 0.70). Muted Pure Flow recoveries at 720p and inverted 1080p closed to 1.64 and 1.41 m/s relative speed. A tail report frozen at tick 122 still showed 1 m low at tick 330 instead of 12 m. Radio replaced geometry, and strain feedback remained incomplete.
 
 ## Baseline and early flights
 
