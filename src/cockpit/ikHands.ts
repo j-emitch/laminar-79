@@ -659,9 +659,9 @@ export class EmbodiedPilotRig {
       }
     }
 
-    // Roll the wrist toward transmit or back to the mirror check. Do not
-    // move a hand off its trim target or animate a blacked-out pilot.
-    const key = !crewSwitchAvailable(panel) ? 0 : crewSwitch(panel.flight, signals.simTime) * (1 - this.trimReachBlend);
+    // The rocker rides on the glove. A trim reach moves the fulcrum
+    // to the wheel but leaves the thumb and wrist free for the call.
+    const key = crewSwitchAvailable(panel) ? crewSwitch(panel.flight, signals.simTime) : 0;
     // Pivot the cuff around the grip, not the wrist. The index and
     // middle knuckles stay on the lever as the wrist dips. Opposite
     // wrist rolls expose the thumb for the two ends of the rocker.
@@ -669,7 +669,7 @@ export class EmbodiedPilotRig {
     const squeeze = jet ? 0.42 + valveEffort * 0.58 : Math.max(sigVal, this.boostPress * 0.8);
     const pull = 0.24 * Math.abs(key) + (1 - this.trimReachBlend) *
       (0.16 * brace + (panel.blackout ? 0 : squeeze * 0.12));
-    this.curlWrist(this.tmpLeft, this.tmpLeftRot, pull, key * 0.33);
+    this.curlWrist(this.tmpLeft, this.tmpLeftRot, pull, key * (0.33 + 0.07 * this.trimReachBlend));
     this.tmpLeft.x += tx;
     this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.09, HAND_MAX_Y_LOCAL);
     this.tmpLeft.z += qPull;
@@ -769,7 +769,7 @@ export class EmbodiedPilotRig {
       this.leftArm.knuckleLeds[i].position.z = -0.048 + this.leftArm.fingers[i].proxPivot.rotation.x * -0.006;
       this.rightArm.knuckleLeds[i].position.z = -0.048 + this.rightArm.fingers[i].proxPivot.rotation.x * -0.006;
     }
-    const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : Math.max(sigVal * 0.18, Math.abs(key) * 0.38);
+    const leftBoost = Math.max(this.trimReachBlend > 0.3 ? 0.14 : 0, sigVal * 0.18, Math.abs(key) * 0.38);
     const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16;
 
     // While the manifold is engaged, keep blue for neutral, green for

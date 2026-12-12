@@ -183,7 +183,7 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
   }
   // Compare the same throttle setting with and without a radio key.
   // Project actual watch and glove geometry from the stock 720p seat.
-  const signals = sim.step({});
+  let signals = sim.step({});
   const pose = (key?: 'R' | 'U') => {
     if (key) pressCrewSwitch(p.flight!, signals.simTime - 0.12, key);
     cockpit.update(p, signals, 1 / 120);
@@ -205,6 +205,17 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
   expect(tail.grip.distanceTo(open.grip)).toBeLessThan(0.0002);
   expect(call.watch.distanceTo(tail.watch)).toBeGreaterThan(10);
   expect(open.watch.distanceTo(call.watch)).toBeGreaterThan(8);
+  // With the thumb on the rocker, the other fingers remain on the
+  // trim wheel through both directions of the same physical gesture.
+  for (let t = 0; t < 22; t++) {
+    signals = sim.step({ p: { ...createEmptyRawKeys(), trimReset: t === 0 } });
+    trimReach(p, signals.simTime);
+  }
+  const winding = pose('R');
+  const check = pose('U');
+  expect(winding.grip.distanceTo(open.grip)).toBeGreaterThan(0.08);
+  expect(winding.grip.distanceTo(check.grip)).toBeLessThan(0.0002);
+  expect(winding.watch.distanceTo(check.watch)).toBeGreaterThan(10);
   cockpit.crt.texture.dispose();
 });
 
