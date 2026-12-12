@@ -7,6 +7,16 @@ export const sunApproach = () => ({
   playerSpawnVel: vec3(0, 0, -65),
 });
 
+/** Distance north to the heat source. Split the pull during spool-down
+ * so the rim can shed angle of attack before the core lifts the disc. */
+export function discColumnCue(dz: number) {
+  if (dz > 216) return 'SPOOL DOWN';
+  if (dz > 185) return 'PULL 0.48s';
+  if (dz > 157) return 'RELEASE · GLIDE';
+  if (dz > 90) return 'PULL 1.21s';
+  return 'RELEASE · RIDE';
+}
+
 /** Trade a climb in 1.28 g for a level, fast exit. Require actual vertical
  * work while inside this plume and charge drag along the entire glide. */
 export class SunColumn {
@@ -58,7 +68,7 @@ export class SunColumn {
     if (dz < -210 || clear && !profitable) return 'MISSED · RETRY';
     const disc = p.tier === 'velvet_saucer';
     const fast = p.tier === 'stardust';
-    if (disc && dz > 90) return 'PULL 1.55s';
+    if (disc && dz > 90) return discColumnCue(dz);
     if (fast && dz > 72) return dz > 95 ? 'RIDE TO CORE' : 'PULL 0.15s';
     if (dz > (fast ? -3 : -7)) return 'RIDE +' + Math.round(height) + 'M';
     if (!disc && dz > (fast ? -26 : -45)) return fast ? 'PUSH 0.17s' : 'PUSH 0.67s';

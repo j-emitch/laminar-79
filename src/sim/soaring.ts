@@ -2,7 +2,7 @@ import type { ChorusFlight } from './chorus';
 import type { FluidSimEngine } from './engine';
 import { crosswindTarget, fineStroke, workSplit } from './crosswindPanel';
 import { RollGuide, lateralJump } from './rollGuide';
-import { SunColumn } from './sunColumn';
+import { discColumnCue, SunColumn } from './sunColumn';
 import { LiftChain } from './liftChain';
 import { kinetic } from './flightEnergy';
 import { bodyAxes, vLen, vec3, type Vec3 } from './math';
@@ -187,6 +187,7 @@ export class SoaringLine {
     const layer = sim.flowField.shearLayers[0];
     const b = p.aero.energyBudget;
     const column = this.exercise === 'column' && c.mode === 'practice';
+    const source = column ? sim.flowField.thermals.find(t => t.id === 'th_5') : undefined;
     const world = column ? 'grand_harmonic' : 'calibration';
     if (!layer || p.flight?.world !== world || c.joined || c.start !== world) {
       this.interrupt();
@@ -225,7 +226,7 @@ export class SoaringLine {
       c.netWork = 0;
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
         p.controls.throttleLever ? '0 · CUT POWER' :
-        column && p.tier === 'velvet_saucer' && p.pos.z < 5 && p.pos.z > -93 ? 'PULL 1.55s' :
+        disc && source ? discColumnCue(p.pos.z - source.z) :
         this.exercise === 'wave' && disc && phase > -0.75 ?
           (phase < -0.31 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
       return;
@@ -234,7 +235,7 @@ export class SoaringLine {
       if (this.#pilot !== p || sim.tickCount !== this.tick + 1) this.column.reset();
       this.#pilot = p;
       this.tick = sim.tickCount;
-      c.energyCue = this.column.observe(p, sim.flowField.thermals.find(t => t.id === 'th_5'), activeControl(p));
+      c.energyCue = this.column.observe(p, source, activeControl(p));
       c.netWork = this.column.total;
       return;
     }

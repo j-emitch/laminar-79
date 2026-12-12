@@ -111,6 +111,18 @@ it('warns an unattended disc about sink before an impact', () => {
   expect(c.glide.chain.earned.size).toBeLessThan(3);
 });
 
+it.each([[24, 4, -3], [30, 2, 0], [36, 2, -3], [42, 4, 3]])(
+  'unloads the Sahara rim between pulls with %i ticks of response time', (lag, frame, variation) => {
+    const flight = lesson('velvet_saucer', 'column', lag, frame, variation);
+    expect(flight.calls).toEqual(['PULL 0.48s', 'PULL 1.21s']);
+    expect(flight.stalled).toBe(false);
+    expect(flight.peak).toBeLessThan(5);
+    expect(flight.c.glide.column.earned).toBe(true);
+    expect(flight.c.netWork).toBeGreaterThan(175);
+    expect(flight.impulse).toBe(0);
+  }
+);
+
 it.each([
   [30, 0, 0], [30, 1, 3], [36, 1, 0], [43, 0, 3], [43, 1, 0], [24, 2, 0],
 ])('sizes the crest push after %i ticks of delay, %i pull ticks and %i push delay',

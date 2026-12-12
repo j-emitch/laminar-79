@@ -65,7 +65,7 @@ If you drift east of the dome, **BANK L SOONER** asks for an earlier left turn n
 
 ## Sun Column · Sahara
 
-Sahara's 1.28 g makes the top of a climb unforgiving. Try to leave the column at least 55 m above idle height with three quarters of your horizontal speed. Let Sol ride the plume past its centre, then push for about two thirds of a second. Release and level off as the heat haze falls behind. Pushing too early costs lift. Coasting through the core can leave you climbing too steeply to hold a level exit. Velvet needs a 1.55 second pull during spool-down before its rim settles. Stardust takes a small pull and a matching push.
+Sahara's 1.28 g makes the top of a climb unforgiving. Try to leave the column at least 55 m above idle height with three quarters of your horizontal speed. Let Sol ride the plume past its centre, then push for about two thirds of a second. Release and level off as the heat haze falls behind. Pushing too early costs lift. Coasting through the core can leave you climbing too steeply to hold a level exit. On Velvet, pull for 0.48 seconds during spool-down. Let go for half a second so the rim can settle. Pull again for 1.21 seconds as you approach the core, release and coast. A single sustained pull risks a stall. Stardust takes a small pull and a matching push.
 
 ## Reproducible flight cards
 
@@ -83,7 +83,7 @@ All intervals include both endpoints, counted from zero at 120 Hz. Use stock equ
 | Lift Chain | Stardust | | | 989–1014 | 753–778 |
 | Lift Chain | Velvet Saucer | 161–340, 793–1032, 1101–1360 | | | |
 | Sun Column | Sol-Drifter | | 600–679 | | |
-| Sun Column | Velvet Saucer | 196–375 | | | |
+| Sun Column | Velvet Saucer | 120–176, 235–379 | | | |
 | Sun Column | Stardust | 360–377 | 550–569 | | |
 
 For a manual Stardust crossing with O, try the light east jet. Pull lightly at ticks 311–338. Hold a full right roll at 401–604, adding a full pull at 493–553. Pull lightly at 687–729 and roll lightly right at 781–823. In the west jet use the opposite roll, make the full pull at 497–561 and use light pressures at 693–730 and 779–821. These cards follow the calls at 60 Hz with 250 ms reaction time. Try the regular east jet with the first light pull released eight ticks early or late. Read the next calls afresh. The time to bank changes with the climb.
