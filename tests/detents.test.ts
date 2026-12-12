@@ -115,3 +115,33 @@ it('short travel still feels pressure stiffness and full throw returns on the ne
   expect(stiff.roll).toBeCloseTo(1, 4);
   expect(stiff.pitch).toBeCloseTo(1, 4);
 });
+
+it.each([[4, 8], [5, 11], [6, 13]])('meters light pitch cam %i for %i ticks at either end of a chord', (key, ticks) => {
+  for (const hold of [1, 6, 33]) {
+    const keys = new FlightKeys();
+    for (const code of ['KeyO', 'Digit' + key, 'KeyW']) {
+      keys.enqueue(code, true, 0);
+      keys.enqueue(code, false, hold * 1000 / 120);
+    }
+    for (let i = 0; i < 60; i++) {
+      const raw = keys.sample(i * 1000 / 120, true, 'stardust');
+      expect(raw.pitchUp).toBe(i < ticks);
+      expect(Boolean(raw.finePitch)).toBe(i < ticks);
+      expect(raw.pitchDown || raw.rollLeft || raw.rollRight).toBe(false);
+    }
+  }
+});
+
+it('a measured light stroke yields immediately to fresh counterpressure', () => {
+  const keys = new FlightKeys();
+  for (const key of ['KeyO', 'Digit6', 'KeyW']) {
+    keys.enqueue(key, true, 0);
+    keys.enqueue(key, false, 3);
+  }
+  expect(keys.sample(5, false, 'stardust')).toMatchObject({ finePitch: true, pitchDown: true });
+  keys.enqueue('KeyS', true, 8);
+  const raw = keys.sample(12, false, 'stardust');
+  expect(raw.finePitch).toBeUndefined();
+  expect(raw.pitchUp).toBe(true);
+  expect(raw.pitchDown).toBe(false);
+});

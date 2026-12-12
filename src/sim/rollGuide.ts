@@ -1,3 +1,4 @@
+import { lightPitchStop } from './detents';
 import { flareHeight } from './crosswindPanel';
 import type { AircraftState, ShearLayerDef } from './types';
 
@@ -65,9 +66,10 @@ export class RollGuide {
     const catching = projected > 0 && p.aero.gLoad > 1.6;
     if (!catching && altitude < -2.6 && projected < 0.95 && height < -1 && p.vel.y < -1.8) {
       const seconds = Math.min(0.14, Math.max(0.07, 0.07 - 0.012 * projected));
-      this.pitchCall = 'O + PULL ' + seconds.toFixed(2) + 's';
+      const duration = seconds.toFixed(2);
+      this.pitchCall = 'O + PULL ' + duration + 's [' + lightPitchStop(Number(duration)) + ']';
     } else if (altitude > 3 && projected > 5.1 && height > -4) {
-      this.pitchCall = 'O + PUSH 0.09s';
+      this.pitchCall = 'O + PUSH 0.09s [' + lightPitchStop(0.09) + ']';
     }
     if (this.pitchCall) this.pitchTime = time;
     return this.pitchCall;

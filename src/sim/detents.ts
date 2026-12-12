@@ -5,6 +5,9 @@ type Axis = 'pitch' | 'roll';
 // Six fixed cams per axis. Durations in centiseconds, in key order 4..9.
 // Sol's slower yoke shares the same stops on both axes for a compound flare.
 const SOL = [12, 23, 36, 39, 50, 86];
+// The short pitch cams have an inner groove for a measured light press.
+// The long pitch cams and all roll cams retain their normal travel with O.
+const LIGHT_PITCH = [7, 9, 11];
 const STARDUST = { pitch: [9, 11, 13, 50, 54, 57], roll: [7, 9, 13, 15, 16, 19] };
 
 function cams(tier: CraftTierId, axis: Axis) {
@@ -14,7 +17,14 @@ function cams(tier: CraftTierId, axis: Axis) {
 /** Only the instructor looks up a recommendation. The input mechanism has
  * no access to the lesson, aircraft, air flow, clock, cue or intended path. */
 export function recommendedStop(tier: CraftTierId, axis: Axis, centiseconds: number) {
-  const stops = cams(tier, axis);
+  return nearest(cams(tier, axis), centiseconds);
+}
+
+export function lightPitchStop(seconds: number) {
+  return nearest(LIGHT_PITCH, seconds * 100);
+}
+
+function nearest(stops: readonly number[], centiseconds: number) {
   let best = 0;
   for (let i = 1; i < stops.length; i++) {
     if (Math.abs(stops[i] - centiseconds) < Math.abs(stops[best] - centiseconds)) best = i;
@@ -42,8 +52,11 @@ export class MeteredAxis {
     if (pressNegative || pressPositive) {
       this.clear();
       const direction = +pressPositive - +pressNegative;
-      const length = cams(tier, this.axis)[stop - 4];
+      const light = shortThrow && this.axis === 'pitch' && tier === 'stardust'
+        ? LIGHT_PITCH[stop - 4] : undefined;
+      const length = light ?? cams(tier, this.axis)[stop - 4];
       if (direction && length !== undefined) {
+        this.fine = light !== undefined;
         this.direction = direction;
         this.remaining = Math.round(length * 1.2);
       } else {
@@ -56,6 +69,7 @@ export class MeteredAxis {
       this.remaining--;
       return this.direction;
     }
+    if (this.direction) this.fine = false;
     if (!positive && !negative) this.clear();
     return this.direction ? 0 : +positive - +negative;
   }

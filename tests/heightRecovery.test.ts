@@ -12,7 +12,7 @@ const lines = {
 
 /** Same gust crossing, same five pilot inputs. Only the sixth pressure,
  * in response to a visible height correction, can change the outcome. */
-function fly(line: keyof typeof lines, react: boolean, inverted: boolean) {
+function fly(line: keyof typeof lines, react: boolean, inverted: boolean, measuredHold = 0, lag = 30) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], 'stardust');
@@ -46,11 +46,16 @@ function fly(line: keyof typeof lines, react: boolean, inverted: boolean) {
     expect(c.glide.target).toMatch(/^H.*M V/);
     if (!call) {
       call = p.flight!.cue;
-      response = i + 30;
+      response = i + lag;
       if (react) {
         const duration = Math.round(120 * Number(call.match(/(0\.\d+)s/)?.[1]));
-        press('KeyO', response, duration);
-        press(call.includes('PULL') ? pull : push, response, duration);
+        const stop = call.match(/\[([456])\]$/)?.[1];
+        if (measuredHold) {
+          expect(stop).toBeDefined();
+          press('Digit' + stop, response, measuredHold);
+        }
+        press('KeyO', response, measuredHold || duration);
+        press(call.includes('PULL') ? pull : push, response, measuredHold || duration);
       }
     }
     expect(p.flight!.cue).toBe(call);
@@ -69,4 +74,14 @@ it.each(['short', 'long'] as const)('recovers a %s flare by hand with a single l
   expect(correction.c.soaring, correction.c.energyCue).toBe(true);
   expect(correction.c.glide.horizontalWind + correction.c.glide.drag).toBeGreaterThan(90);
   expect(correction.impulse).toBe(0);
+});
+
+it.each([
+  ['short', 27, 3], ['short', 33, 41],
+  ['long', 27, 32], ['long', 33, 6],
+] as const)('meters a %s flare correction with %i tick response and %i tick hold', (line, lag, duration) => {
+  const { call, c, impulse } = fly(line, true, line === 'short', duration, lag);
+  expect(call).toContain(line === 'short' ? '[6]' : '[5]');
+  expect(c.soaring, call + ' / ' + c.energyCue).toBe(true);
+  expect(impulse).toBe(0);
 });
