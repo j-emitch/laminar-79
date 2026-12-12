@@ -603,3 +603,19 @@ it('marks closing and opening endpoints as ranges and refreshes a drive change i
   expect(c.orbitReport).toMatch(/^RANGE \d+M NOW/);
   expect(sim.getPlayer()!.flight!.transit).toBe(0);
 }, 15000);
+
+it('retires the vacuum forecast on atmospheric contact and recalculates on recovery', () => {
+  const { c, sim, step } = launch();
+  const p = sim.getPlayer()!;
+  step({ signature: true });
+  expect(c.orbitPlot).toBe('SPACE 12S');
+  p.pos.y = p.prevPos.y = 1199.9;
+  p.vel.y = 8;
+  step({ signature: true });
+  expect(c.orbitPlot).toBeUndefined();
+  expect(c.orbitReport).toBeUndefined();
+  expect(c.orbitCue).toBe('CLIMB · 1200 M');
+  step({ signature: true });
+  expect(c.orbitPlot).toBe('SPACE 12S');
+  expect(c.orbitReport).toContain('RANGE');
+});

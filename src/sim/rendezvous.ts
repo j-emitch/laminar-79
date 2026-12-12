@@ -201,14 +201,19 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   const continuous = c.lastOrbitTick === sim.tickCount - 1;
   c.lastOrbitTick = sim.tickCount;
   if (!continuous) c.matchedSeconds = 0;
+  if (Math.min(p.pos.y, wing.pos.y) < SPACE_ALTITUDE) {
+    c.matchedSeconds = 0;
+    c.orbitPlot = undefined;
+    c.orbitReport = undefined;
+    c.orbitCue = p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M' : 'HOLD · CHORUS CLIMB';
+    return;
+  }
   predict(sim, c, p, wing);
   // Formation is defined by relative velocity. A slow conjunction has
   // exactly the same five-second station-keeping requirement as a fast one.
-  if (Math.min(p.pos.y, wing.pos.y) < SPACE_ALTITUDE ||
-      c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
+  if (c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
     c.matchedSeconds = 0;
-    c.orbitCue = p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
-      : c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
+    c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
       : c.range < 16 ? 'BREAK · ' + (c.range < 0.1 ? 'SPACE + Q' : action(c))
       : action(c) + ' · ' + c.relativeSpeed.toFixed(1) + ' M/S';
     return;
