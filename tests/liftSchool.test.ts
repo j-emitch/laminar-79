@@ -14,7 +14,7 @@ type Lesson = 'wave' | 'column' | 'ridge';
 // indicated duration rounded to 120 Hz. No world state steers the craft.
 function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: number,
     error = 0, pushDelay = 0, handsOff = false,
-    variations?: { onset: number[]; duration: number[] }, stripped = false) {
+    variations?: { onset: number[]; duration: number[] }, stripped = false, useStops = false) {
   const sim = new FluidSimEngine(1979);
   const world = exercise === 'column' ? 'grand_harmonic' : 'calibration';
   const enc = region(world);
@@ -37,11 +37,12 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
   };
   const inverted = frame === 2;
   const calls = new Set<string>();
+  const stops = glideStops(world, c, tier);
   let impulse = 0, peak = 0, warning = false;
   let stalled = false, retry = false, minLoad = 0;
   press('Digit0', 0, 2);
   for (let i = 0; i < (exercise === 'ridge' ? 2000 : 1160); i++) {
-    const signals = sim.step({ p: keys.sample(i * 1000 / 120, inverted) });
+    const signals = sim.step({ p: keys.sample(i * 1000 / 120, inverted, stops) });
     chorusStep(sim, signals);
     minLoad = Math.min(minLoad, p.aero.gLoad);
     stalled ||= p.aero.isStalled;
@@ -50,7 +51,14 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
     if (p.controls.throttle === 0) impulse += p.aero.energyBudget!.poweredImpulse;
     if (c.soaring || c.glide.chain.earned.size === 3 || c.glide.column.earned) break;
     if ((i + 1) % frame) continue;
-    const cue = p.flight!.cue;
+    const target = c.glide.target;
+    if (target) {
+      expect(tier).toBe('stardust');
+      expect(c.energyCue).toMatch(/^(TAP PULL|CATCH )/);
+      expect(target.length).toBeLessThanOrEqual(22);
+    }
+    if (useStops && (p.flight!.pilotG < -2.6 || p.flight!.pilotG > 7.5 || p.aero.isStalled)) continue;
+    const cue = useStops && target ? target : p.flight!.cue;
     if (cue === 'H · SAS FOR CALLS' && !calls.has(cue)) {
       expect(p.controls.flightLaw).toBe('DIRECT');
       calls.add(cue);
@@ -60,16 +68,21 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
       warning = true;
       break;
     }
-    const stroke = cue.match(/(LEFT|RIGHT|PUSH|PULL) (\d\.\d+)s/);
+    const stroke = cue.match(/(LEFT|RIGHT|PUSH|PULL) (\d\.\d+)s/) ??
+      (useStops && target ? cue.match(/CATCH (PUSH|PULL)$/) : null);
     if (!stroke || calls.has(cue)) continue;
     calls.add(cue);
     if (handsOff) continue;
     const axis = stroke[1];
     const code = axis === 'LEFT' ? 'KeyA' : axis === 'RIGHT' ? 'KeyD'
       : (axis === 'PULL') !== inverted ? 'KeyS' : 'KeyW';
-    const duration = Math.round(120 * Number(stroke[2]));
+    const digit = cue.match(/\[([4-9])\]/)?.[1];
+    if (!digit && !stroke[2]) throw new Error('Missing manual duration ' + cue);
+    const duration = digit ? 12 : Math.round(120 * Number(stroke[2]));
     const onset = variations?.onset[calls.size - 1] ?? (axis === 'PUSH' ? pushDelay : 0);
     const length = variations?.duration[calls.size - 1] ?? (axis === 'PUSH' ? 0 : error);
+    if (digit) press('Digit' + digit, i + delay + onset, duration + length);
+    if (cue.startsWith('O + ')) press('KeyO', i + delay + onset, duration + length);
     press(code, i + delay + onset, duration + length);
   }
   return { c, impulse, peak, minLoad, stalled, retry, calls: [...calls], warning, law: p.controls.flightLaw };
@@ -192,3 +205,45 @@ it('keeps measured strokes in the dedicated practice flights', () => {
   c.joined = true;
   expect(enabled()).toBeUndefined();
 });
+
+it.each([24, 30, 36, 42])('allows correlated 25 ms errors in the direct wave strokes at %i ticks', lag => {
+  for (const sign of [-1, 1]) {
+    const flight = lesson('stardust', 'wave', lag, 3, 0, 0, false, {
+      onset: [2 * sign, -2 * sign, -2 * sign], duration: [3 * sign, -3 * sign, 2 * sign],
+    });
+    expect(flight.calls[2]).toContain('CATCH');
+    expect(flight.c.soaring, flight.calls.join('/')).toBe(true);
+    expect(flight.c.glide.target).toBe('');
+    expect(flight.impulse).toBe(0);
+  }
+});
+
+it.each([24, 30, 36, 42])('teaches measured catches after a hand-timed wave push at %i ticks', lag => {
+  for (const sign of [-1, 1]) {
+    const flight = lesson('stardust', 'wave', lag, 3, 0, 0, false, {
+      onset: [2 * sign, -2 * sign, -2 * sign], duration: [6 * sign, 3 * sign, 0],
+    }, false, true);
+    expect(flight.calls[0]).toBe('[4] TAP PULL 0.09s');
+    expect(flight.calls[1]).toBe('PUSH 0.17s');
+    expect(flight.calls[2]).toContain(sign === 1 ? 'CATCH PULL' : 'O + CATCH PUSH');
+    expect(flight.c.soaring, flight.calls.join('/')).toBe(true);
+    expect(flight.c.glide.target).toBe('');
+    expect(flight.impulse).toBe(0);
+  }
+});
+
+it.each([[24, 2], [30, 4], [36, 2], [42, 4]])(
+  'leads a light catch after a load warning at %i ticks and %i ticks per frame', (lag, frame) => {
+    for (const sign of [-1, 1]) {
+      const flight = lesson('stardust', 'wave', lag, frame, 0, 0, false, {
+        onset: [2 * sign, -2 * sign, -2 * sign], duration: [3 * sign, sign === 1 ? 1 : -2, 4 * sign],
+      }, false, true);
+      if (lag === 42 && sign > 0) expect(flight.calls).toEqual(['[4] TAP PULL 0.09s', 'PUSH 0.17s']);
+      else if (lag === 42) expect(flight.calls[2]).toBe('O + CATCH PUSH 0.17s');
+      else expect(flight.calls[2], flight.calls.join('/')).toMatch(/^O \+ \[[56]\] CATCH (PULL|PUSH)$/);
+      expect(flight.c.soaring, flight.calls.join('/')).toBe(true);
+      expect(flight.c.glide.target).toBe('');
+      expect(flight.impulse).toBe(0);
+    }
+  }
+);

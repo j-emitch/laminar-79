@@ -5,6 +5,7 @@ import { RollGuide, lateralJump } from './rollGuide';
 import { discColumnCue, SunColumn } from './sunColumn';
 import { LiftChain } from './liftChain';
 import { kinetic } from './flightEnergy';
+import { recommendedStop } from './detents';
 import { bodyAxes, vLen, vec3, type Vec3 } from './math';
 import type { AircraftState, CraftTierId, ShearLayerDef, SimSignals } from './types';
 
@@ -36,6 +37,23 @@ export function soarApproach(layer: ShearLayerDef, tier: CraftTierId = 'sol_drif
 export function glideStops(world: string | undefined, c: ChorusFlight | undefined, tier?: CraftTierId) {
   if (world !== 'calibration' || c?.mode !== 'practice' || c.start !== world || c.joined) return;
   if (c.glide.crosswind || c.glide.exercise === 'wave' && tier === 'stardust') return tier;
+}
+
+// The main push is always hand-flown. At the trough the light inner
+// grooves can replace a full-travel 30–40 ms tap. Between the lightest
+// full stroke and the strongest light stroke, time a longer O press.
+function waveTarget(cue: string) {
+  if (cue === 'TAP PULL 0.09s') return '[4] ' + cue;
+  const catchCue = cue.match(/^CATCH (PULL|PUSH) 0\.(\d\d)s$/);
+  if (!catchCue) return '';
+  const duration = Number(catchCue[2]);
+  const action = 'CATCH ' + catchCue[1];
+  if (duration <= 4) return 'O + [' + (duration === 4 ? 6 : 5) + '] ' + action;
+  if (duration < 7 && catchCue[1] === 'PUSH') {
+    return 'O + ' + action + (duration === 5 ? ' 0.17s' : ' 0.20s');
+  }
+  if (duration <= 7 && catchCue[1] === 'PULL') return 'O + [6] ' + action;
+  return duration <= 14 ? '[' + recommendedStop('stardust', 'pitch', duration) + '] ' + action : '';
 }
 
 export type GlacierJet = 'east' | 'west' | 'light';
@@ -182,8 +200,8 @@ export class SoaringLine {
       const predicted = height + 1.85 * (p.vel.y + 2.45 * p.aero.gLoad) + 20;
       if (predicted < -3.2) {
         this.catchCall = 'CATCH PULL ' + Math.min(0.15, -0.0115 * predicted).toFixed(2) + 's';
-      } else if (predicted > 2.5) {
-        this.catchCall = 'CATCH PUSH ' + Math.max(0.04, Math.min(0.11, predicted * 0.008)).toFixed(2) + 's';
+      } else if (predicted > 2.05) {
+        this.catchCall = 'CATCH PUSH ' + Math.max(0.03, Math.min(0.11, (predicted - 0.35) * 0.008)).toFixed(2) + 's';
       }
     }
     if (time - this.checkedAt > 0.45 || Math.abs(p.controls.pitch) > 0.08) this.catchCall = '';
@@ -192,6 +210,7 @@ export class SoaringLine {
 
   observe(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, signals: SimSignals) {
     this.fine = '';
+    if (!this.crosswind) this.target = '';
     if (this.crosswind && p.tier === 'stardust' && p.controls.shortThrow) this.preferFine = true;
     const layer = sim.flowField.shearLayers[0];
     const b = p.aero.energyBudget;
@@ -355,7 +374,11 @@ export class SoaringLine {
         // Size the stroke from vertical speed and latch one readable call.
         if (!this.wavePush) {
           const excess = Math.max(-4, Math.min(4, p.vel.y - 29.5));
-          const pressure = fast ? 0.168 + 0.013 * excess + 0.0009 * excess ** 2
+          // An unusually shallow climb cannot afford the same push.
+          // Spend less time nose-down before the lee-side sink arrives.
+          const shortfall = Math.max(0, -excess - 2.3);
+          const pressure = fast
+            ? Math.max(0.11, 0.168 + 0.013 * excess + 0.0009 * excess ** 2 - 0.025 * shortfall)
             : Math.max(0.35, Math.min(0.38, 0.35 + 0.06 * (p.vel.y - 12.3)));
           this.wavePush = 'PUSH ' + pressure.toFixed(2) + 's';
         }
@@ -375,6 +398,8 @@ export class SoaringLine {
         c.netWork, this.peak, this.rollGuide.flareLead,
         this.rollGuide.pullAtBank ? -Math.sign(jump) * p.omega.z * 180 / Math.PI : undefined,
         this.rollGuide.earlyTurn).slice(0, 22);
+    } else if (glideStops(p.flight.world, c, p.tier) === 'stardust') {
+      this.target = waveTarget(c.energyCue);
     }
   }
 }

@@ -10,6 +10,8 @@ On Sol-Drifter, pull into the rising air over the tarn, release and let the nose
 
 On Stardust, release after the push and let the load ease. If you pushed too hard, **CATCH PULL** gives one last chance to meet the following crest. If the return looks high, **CATCH PUSH** asks for a very light forward tap. The immediate negative G warning takes priority. Leave the stick free until it clears.
 
+In Stardust Wave practice, try holding **4** and tapping pull once when **[4] TAP PULL** appears. Release both keys. Time the push at the crest by hand, with no digit. If a catch calls for **O + [5]**, hold O and 5, tap the indicated direction once, then release. O alone asks you to time a longer, lighter pressure. Keep pitch free during a load warning. The rescue uses the standard manual yoke.
+
 On Velvet Saucer the course starts higher in a thin inversion. Pull during spool-down to arrest the disc's initial sink. Release before idle, then pull for 0.42 seconds as the crest sweeps under the rim. The disc keeps rising even after the updraft ends. Push for 0.53 seconds as the return flow overtakes you. Pull through the trough for 0.82 seconds and let go. Smooth pressure keeps the sectors attached throughout. Power is measured from idle through the complete climb, descent and recovery.
 
 ## Crosswind · Dynamic soaring
