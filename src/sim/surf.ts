@@ -47,7 +47,7 @@ interface Face {
 
 const faces = new WeakMap<AircraftState, Face>();
 const diveUntil = new WeakMap<AircraftState, number>();
-const flapCall = new WeakMap<AircraftState, { until: number; cue: string }>();
+const flapCall = new WeakMap<AircraftState, { until: number; cue: string; tapped: boolean }>();
 
 /** Project a descending keel through the displaced mesh. A one-point
  * lookahead can see through a narrow rising face into the trough beyond
@@ -166,7 +166,15 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   // forecast shifts to the following wave. Safety and an abort still win.
   if (c.openWater && sim.simTime <= (diveUntil.get(p) ?? -1)) return DIVE_CUE;
   const flap = flapCall.get(p);
-  if (!c.openWater && flap && sim.simTime <= flap.until) return flap.cue;
+  if (!c.openWater && flap && sim.simTime <= flap.until) {
+    // Deploying the shoes can carry Sol past the predicted face. Give
+    // one tap time to settle even if it delays the actual splash.
+    if (!flap.tapped && flap.cue === FLAP_CUE && p.controls.signature > .1) {
+      flap.tapped = true;
+      flap.until += .22;
+    }
+    return flap.cue;
+  }
   const face = forecast(sim, p);
   const lead = face.arrival - sim.simTime;
   if (!Number.isFinite(lead)) return 'SCAN · KEEP SHALLOW';
@@ -187,7 +195,7 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
     const clean = phase + ' · NO FLAPS';
     if (c.surfClear && lead <= .41 && !s.recentTerrainScrape && !p.decohered) {
       const cue = steep ? FLAP_CUE : clean;
-      flapCall.set(p, { cue, until: face.arrival + .08 });
+      flapCall.set(p, { cue, until: face.arrival + .08, tapped: false });
       return cue;
     }
     return steep ? `CREST +${Math.round(face.climb)}M/S · WAIT` : clean;

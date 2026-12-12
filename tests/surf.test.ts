@@ -152,3 +152,36 @@ it('keeps one decision through the flap window either side of a displaced triang
     expect(hop.rise).toBeGreaterThan(neutral.rise + 1);
   }
 });
+
+it.each([24, 30, 36])('holds the skip call when a %i-tick reaction delays contact', delay => {
+  const world = region('twin_mirrors'), sim = new FluidSimEngine(814209);
+  const spawn: CraftSpawnConfig = {
+    id: 'p', tier: 'sol_drifter', isPlayer: true, name: 'Pilot', pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+    upgrades: { governorStripped: false, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
+  };
+  surfApproach(spawn, world.terrainConfig.waterLevel!);
+  spawn.pos.x += 16;
+  spawn.vel.z -= 4;
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
+  sim.tickCount = 145;
+  sim.simTime = sim.tickCount * FIXED_DT;
+  const p = sim.getPlayer()!, c = p.flight!.chorus = new ChorusFlight('practice', 'twin_mirrors');
+  c.surf = 'trough';
+  let tap = Infinity, contact = 0;
+  for (let i = 1; i <= 200; i++) {
+    const signals = sim.step({ p: {
+      ...createEmptyRawKeys(), throttleMode: 'persistent', signature: i >= tap && i < tap + 25,
+    } });
+    chorusStep(sim, signals);
+    if (signals.recentWaterSplash) {
+      contact = i;
+      expect(c.oceanCue).toContain('SEA ');
+      break;
+    }
+    if (c.oceanCue.includes('TAP SPACE')) tap = Math.min(tap, i + delay);
+    if (Number.isFinite(tap)) expect(c.oceanCue).toBe('TAP SPACE · SKIP');
+  }
+  expect(tap).toBe(107 + delay);
+  expect(contact).toBeGreaterThan(160);
+  expect(contact).toBeLessThan(180);
+});
