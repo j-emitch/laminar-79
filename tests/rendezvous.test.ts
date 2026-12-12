@@ -166,6 +166,8 @@ it('requires a fresh five seconds after the browser drops time', () => {
   expect(c.matchedSeconds).toBeGreaterThan(4.7);
   c.lastOrbitTick = -1;
   for (let i = 0; i < 599; i++) step({ signature: true });
+  expect(c.matchedSeconds).toBeCloseTo(599 / 120, 8);
+  expect(c.orbitCue).toBe('HOLD · 4.9 / 5 S');
   expect(c.joined).toBe(false);
   step({ signature: true });
   expect(c.joined).toBe(true);

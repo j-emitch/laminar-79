@@ -170,7 +170,9 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
     return;
   }
   c.matchedSeconds = Math.min(5, (Math.round(c.matchedSeconds * 120) + 1) / 120);
-  c.orbitCue = 'HOLD · ' + c.matchedSeconds.toFixed(1) + ' / 5 S';
+  // Only show completed tenths. The last fraction is still interruptible.
+  const shown = Math.floor(c.matchedSeconds * 10) / 10;
+  c.orbitCue = 'HOLD · ' + shown.toFixed(1) + ' / 5 S';
   if (c.matchedSeconds === 5) {
     c.joined = true;
     c.orbitCue = 'CHORUS · IN FORMATION';
