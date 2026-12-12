@@ -807,7 +807,11 @@ export class EmbodiedPilotRig {
       for (let b = 0; b < this.leftArm.watchBars.length; b++) {
         const threshold = b / 3;
         const barFrac = clamp((energyNorm - threshold) * 3, 0, 1.0);
-        this.leftArm.watchBars[b].scale.x = barFrac;
+        const bar = this.leftArm.watchBars[b];
+        // A flattened LED has a singular normal matrix. Even a single
+        // invalid pixel on its end cap can spread across the bloom chain.
+        bar.visible = barFrac > 0;
+        bar.scale.x = bar.visible ? barFrac : 1;
       }
     }
   }
