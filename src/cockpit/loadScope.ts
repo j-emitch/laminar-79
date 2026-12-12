@@ -145,15 +145,18 @@ export class LoadScope {
     // Submersion needs the dive scale but never cancels a live track.
     const contact = hasContact(c);
     const paired = contact && !data.wet;
-    // Preserve six seconds of history while flying close. Recover the
-    // full-resolution plot immediately when the pilot is in distress.
-    const compact = paired && !data.overload && !data.recovering && !data.blackout;
+    // Preserve the same six-second window in and out of distress.
+    // On overload give the numbers their own rows and the plot the
+    // whole vertical sweep. Calls cannot interrupt a recovery.
+    const distress = data.overload || data.recovering || data.blackout;
+    const expanded = distress && !report && !bearing;
+    const compact = paired && !distress;
     const checking = c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering;
     // A normal bearing already has a dedicated line below the reserve.
     // Keep the same four rows and full trace throughout the radio call.
     // Only a second line of predictions needs the extra horizontal space.
     const stacked = compact && !report && !(bearing && (orbitalPrediction(c) || seatIfHeld(data) !== null));
-    const start = compact ? 244 : 16;
+    const start = compact || expanded ? 244 : 16;
     const width = 496 - start;
     const top = compact ? 146 : 70;
     const height = 182 - top;
@@ -163,6 +166,11 @@ export class LoadScope {
       // stays at 182 while the upper edge moves from 146 up to 110.
       ctx.translate(0, -182);
       ctx.scale(1, 2);
+    } else if (expanded) {
+      // Extend the chart to y=35 without changing the zero reference
+      // or load spacing in chart coordinates.
+      ctx.translate(0, -182 * 35 / height);
+      ctx.scale(1, 1 + 35 / height);
     }
     if (compact) {
       ctx.fillStyle = '#001018';
@@ -173,15 +181,28 @@ export class LoadScope {
     ctx.beginPath();
     ctx.rect(start - 4, top, width + 11, height);
     ctx.clip();
-    // Keep signed peaks on the same linear scale. Give negative g the
-    // lower third of the compact display and leave room for a 15 g pull.
-    const y = (g: number) => compact ? 169 - clamp(g, -8, 16) * 1.4 : 124 - clamp(g, -16, 16) * 3.25;
+    // Double the range when necessary, preserving sign, zero and
+    // the ratio between hull and seat. One extreme contact must not
+    // flatten other loads against the glass for the rest of the sweep.
+    // Keep the selected range until that sample scrolls off the screen.
+    const trace = this.live;
+    let low = Math.min(hull, seat);
+    let high = Math.max(hull, seat);
+    for (let j = trace.count; j > 0; j--) {
+      const i = (trace.head + SIZE - j) % SIZE;
+      if (trace.time[i] < now - SPAN - 1e-7 || trace.time[i] > now + 1e-7) continue;
+      low = Math.min(low, trace.seat[i], trace.hull[i]);
+      high = Math.max(high, trace.seat[i], trace.hull[i]);
+    }
+    const range = Math.max(1, -low / (compact ? 6 : 15), high / (compact ? 13 : 15));
+    const factor = 2 ** Math.ceil(Math.log2(range));
+    const y = (g: number) => compact ? 169 - g * 1.4 / factor : 124 - g * 3.25 / factor;
     // Leave the signed zero reference, but omit minor grid lines on
     // the half-width plot.
     for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
       if (compact && g !== 0) continue;
       ctx.fillStyle = g === 0 ? '#427386' : '#16343f';
-      ctx.fillRect(start, y(g), width, g === 0 ? 4 : 2);
+      ctx.fillRect(start, y(g * factor), width, g === 0 ? 4 : 2);
     }
     ctx.fillStyle = compact ? '#6095a9' : '#387280';
     for (let i = 0; i <= SPAN; i++) {
@@ -227,43 +248,51 @@ export class LoadScope {
     }
     // A tall red cursor and a white centre tie the signed peak label
     // to its actual instant. Even one tick survives at cockpit distance.
+    // Paint the white peak centre last so a fresh record never
+    // disappears behind the red live writing head.
+    ctx.fillStyle = data.overload ? red : white;
+    ctx.fillRect(487, y(seat) - 7, 16, 14);
     if (peak) {
       ctx.fillStyle = red;
       ctx.fillRect(peakX - 5, top, 10, height);
       ctx.fillStyle = white;
       ctx.fillRect(peakX - 6, y(peak) - 4, 12, 8);
     }
-    // A bright writing head marks the current reading, even in the
-    // first frame before there is enough history to stroke a line.
-    ctx.fillStyle = data.overload ? red : white;
-    ctx.fillRect(487, y(seat) - 7, 16, 14);
     ctx.restore();
 
     // A tail check, a radio request or a full-width graph leaves no
     // spare row. Retain the signed six-second peak next to the live
     // numbers instead. Never cover a dive limit or a bearing.
-    const partOfHeader = !!peak && (!stacked || checking);
-    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, partOfHeader ? 153 : 233);
-    label('SEAT ' + seat.toFixed(1) + 'g', partOfHeader ? 180 : 267, 60, 35,
-      data.overload ? red : cyan, partOfHeader ? 153 : 231);
+    const partOfHeader = !!peak && !expanded && (!stacked || checking);
+    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, expanded ? 39 : 35, gold, partOfHeader ? 153 : 222);
+    label('SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
+      expanded ? 100 : 60, expanded ? 39 : 35, data.overload ? red : cyan, partOfHeader ? 153 : 222);
+    if (expanded) label(SPAN + 's · ±' + 15 * factor + 'g', 16, 178, 35, cyan, 220);
+    const showFactor = stacked && !checking && factor > 1;
     if (peak) {
-      const x = partOfHeader ? 343 : 245;
-      const topY = partOfHeader ? 31 : 67;
-      const w = partOfHeader ? 158 : 251;
+      const x = expanded ? 12 : partOfHeader ? 343 : 245;
+      const topY = expanded ? 108 : partOfHeader ? 31 : 67;
+      const w = expanded ? 222 : partOfHeader ? 158 : showFactor ? 186 : 251;
       ctx.fillStyle = '#491627';
       ctx.fillRect(x, topY, w, partOfHeader ? 34 : 37);
       ctx.fillStyle = red;
       ctx.fillRect(x, topY, 6, partOfHeader ? 34 : 37);
       label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g',
-        x + 10, partOfHeader ? 60 : 98, partOfHeader ? 33 : 37, white, w - 14);
+        x + 10, expanded ? 139 : partOfHeader ? 60 : 98, partOfHeader ? 33 : 37, white, w - 14);
     }
     const best = this.best;
-    if (best && !compact) {
+    if (best && !compact && !expanded) {
       // A dashed reference remains visible even when following it exactly.
       const offset = this.phase === 'ready' ? Math.min(0, best.time[0]) : now - this.entry - SPAN;
+      // An old hull excursion never drives today's range or escapes
+      // the comparison window into the reserve or load labels.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(start, top, width, height);
+      ctx.clip();
       ctx.setLineDash([9, 8]);
       plot(best, best.hull, offset, 'rgba(227,210,255,0.64)', 5);
-      ctx.setLineDash([]);
+      ctx.restore();
       label('BEST', 22, 96, 26, '#decaf3');
     }
     if (stacked) {
@@ -273,7 +302,8 @@ export class LoadScope {
       label(r.closure, 16, 149, 33, white, 220);
       label(r.speed, 16, 178, 33, white, 148);
       label('m/s', 171, 178, 30, cyan, 63);
-      if (!peak && !checking) {
+      if (showFactor) label('×' + factor, peak ? 441 : 245, 98, 36, white, peak ? 57 : 250);
+      if (!peak && !checking && !showFactor) {
         ctx.fillStyle = '#235161';
         ctx.fillRect(245, 82, 251, 7);
         ctx.fillStyle = white;

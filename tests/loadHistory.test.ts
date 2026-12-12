@@ -28,6 +28,8 @@ function render(scope: LoadScope, data: ReturnType<typeof instruments>, now: num
   const labels: string[] = [];
   const cursors: number[] = [];
   const projected: number[] = [];
+  const samples: number[] = [];
+  const readings: [string, number, number][] = [];
   let scaleY = 1;
   const ctx = new Proxy({
     scale(_x: number, y: number) { scaleY = y; },
@@ -37,10 +39,14 @@ function render(scope: LoadScope, data: ReturnType<typeof instruments>, now: num
         projected.push(height * scaleY);
       }
     },
-    fillText(text: string) { labels.push(text); },
+    lineTo(_x: number, y: number) { samples.push(y); },
+    fillText(text: string, _x: number, y: number, width: number) {
+      labels.push(text);
+      if (/^(HULL|SEAT|PK) /.test(text)) readings.push([text, y, width]);
+    },
   }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
   scope.draw(ctx as unknown as CanvasRenderingContext2D, data, now, report, bearing);
-  return { labels, cursors, projected };
+  return { labels, cursors, projected, samples, readings };
 }
 
 it('reports the true signed peak across render strides after a rapid inverted push and release', () => {
@@ -162,4 +168,38 @@ it('retains signed load through a solo push, tail check, unpaired report, join, 
   expect(submerged.join()).toMatch(/DEPTH 30m +BED 51m/);
   c.range = Infinity;
   expect(read(1)).toContain('NO TRACK');
+});
+
+it('keeps both traces linear through extreme loads and separates distressed digits at cockpit distance', () => {
+  const { sim, p } = launch();
+  const s = sim.step({});
+  const scope = new LoadScope();
+  const f = p.flight!;
+  const frame = (seat: number) => {
+    s.simTime += FIXED_DT;
+    f.hullG = seat * 1.1;
+    f.pilotG = seat;
+    recordLoad(p, s.simTime);
+    const panel = instruments(s, p);
+    scope.update(panel, s, 'grand_harmonic', false);
+    return render(scope, panel, s.simTime);
+  };
+  frame(-19);
+  frame(-10);
+  frame(0);
+  frame(17);
+  const full = frame(25);
+  expect(full.labels).toEqual(expect.arrayContaining(['PK +25.0g', '6s · ±30g']));
+  expect(new Set(full.readings.map(row => row[1])).size).toBe(3);
+  expect(Math.min(...full.readings.map(row => row[2]))).toBeGreaterThan(200);
+  const compact = frame(1);
+  expect(compact.labels).toEqual(expect.arrayContaining(['PK +25.0g', '×4']));
+  for (const [plot, count, top] of [[full, 5, 70], [compact, 6, 146]] as const) {
+    expect(Math.max(...plot.samples)).toBeLessThan(178);
+    expect(Math.min(...plot.samples)).toBeGreaterThan(top + 4);
+    const [deep, low, zero, high, peak] = plot.samples.slice(count);
+    expect((deep - zero) / (low - zero)).toBeCloseTo(19 / 10);
+    expect((peak - zero) / (high - zero)).toBeCloseTo(25 / 17);
+    expect((plot.samples[0] - zero) / (deep - zero)).toBeCloseTo(1.1);
+  }
 });
