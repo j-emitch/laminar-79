@@ -6,6 +6,7 @@ import { SeededRNG, type Vec3 } from '../sim/math';
 import type { TerrainField } from '../sim/terrain';
 import { depthOptics, markSurfaceCurrent } from './depthOptics';
 import { reefFloor } from './reefFloor';
+import { COAST } from './coastalPatch';
 
 type Optics = ReturnType<typeof depthOptics>;
 
@@ -169,6 +170,14 @@ export function buildDepthScenery(
   // extended grids and switch both sides of the seam in a single update.
   const outdoors = [water, bed];
   const borrowed = new Set(outdoors.map(mesh => mesh.geometry));
+  const shore = bed.getObjectByName(COAST);
+  if (shore instanceof THREE.Mesh) {
+    const section = new THREE.Mesh(shore.geometry, optics.floor);
+    section.name = COAST;
+    section.frustumCulled = false;
+    borrowed.add(shore.geometry);
+    root.add(section);
+  }
   let lastTime = 0;
   return {
     root,

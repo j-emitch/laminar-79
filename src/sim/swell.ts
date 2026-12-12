@@ -172,14 +172,14 @@ function point(field: TerrainField, i: number, j: number, time: number, row = 0)
   return vertex;
 }
 
-/** Extend the shoreline onto dry rock only where the displaced triangle
- * survives the signed-depth clip in the water shader. The full spectrum
+/** Ocean coverage follows the rock itself, including flooded ledges.
+ * Inland water retains the signed-depth clip. The full spectrum
  * cannot reach a point 6.5 m above mean sea level. The radar and hull
  * must agree even on a crest crossing a steep, partly flooded ledge. */
 export function coastalSurface(field: TerrainField, x: number, z: number, time: number, bed: number, level: number) {
   if (level <= -900 || bed >= level + 6.5) return;
   const sea = surfaceAt(field, x, z, time);
-  if (level - bed <= .05 && (sea.signedDepth ?? 0) < -.08) return;
+  if (level - bed <= .05 && (sea.signedDepth ?? 0) < -.08 && field.riverMaskAt(x, z) >= .75) return;
   return sea;
 }
 

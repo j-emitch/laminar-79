@@ -1,4 +1,8 @@
 import { expect, it } from 'vitest';
+import { Mesh, Raycaster, ShaderMaterial, Vector3 } from 'three';
+import { COAST } from '../src/render/coastalPatch';
+import { buildDepthScenery } from '../src/render/depthScenery';
+import { buildHyperRealTerrain, buildHyperRealWater } from '../src/render/environmentBuilders';
 import { region } from '../src/campaign/expedition';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { HULL_CLEARANCE } from '../src/sim/depths';
@@ -21,7 +25,7 @@ function shore(arrivalTick: number, x = -1280.2, z = -368.8) {
   expect(bed).toBeGreaterThan(sim.terrain.waterHeightAt(x, z));
   expect(radar[0]).toBeCloseTo(-agl, 5);
   const step = () => sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
-  return { p, sea, bed, agl, step };
+  return { sim, p, sea, bed, agl, step };
 }
 
 it('skips over a crest flooding a rock above datum and hits the same rock on the ebb', () => {
@@ -43,10 +47,74 @@ it('skips over a crest flooding a rock above datum and hits the same rock on the
   expect(strike.recentWaterSplash).toBe(false);
 });
 
-it('leaves a neighbouring dry face untouched where the shader clips the displaced triangle', () => {
+it('uncovers a real crest under a negative vertex mask and keeps solid rock dry', () => {
   const { sea, bed, agl, p } = shore(324, -1253.8, -361.2);
   expect(sea.height).toBeGreaterThan(bed + 2);
   expect(sea.signedDepth).toBeLessThan(-.08);
-  expect(p.aero.overWater).toBe(false);
-  expect(agl).toBeCloseTo(p.pos.y - bed, 6);
+  expect(p.aero.overWater).toBe(true);
+  expect(agl).toBeCloseTo(p.pos.y - sea.height, 6);
+  const dry = shore(324, -1253.8, -361.75);
+  expect(dry.sea.height).toBeLessThan(dry.bed);
+  expect(dry.p.aero.overWater).toBe(false);
+  expect(dry.agl).toBeCloseTo(dry.p.pos.y - dry.bed, 6);
+  const strike = dry.step();
+  expect(strike.recentTerrainScrape).toBe(true);
+  expect(strike.recentWaterSplash).toBe(false);
+});
+
+it('resolves a real splash under a strongly negative vertex mask', () => {
+  const sim = new FluidSimEngine(814209), world = region('twin_mirrors');
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, arrivalTick: 360, spawns: [{
+    id: 'p', name: 'Pilot', tier: 'sol_drifter', autoTrim: true, isPlayer: true,
+    pos: vec3(-1245, 45.769869, -342.48), vel: vec3(0, -7, -62.4),
+    upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+  }] });
+  const signals = sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
+  const p = sim.getPlayer()!, wave = surfaceAt(sim.terrain, p.pos.x, p.pos.z, sim.simTime);
+  expect(wave.signedDepth).toBeLessThan(-40);
+  expect(wave.height).toBeCloseTo(42.951, 3);
+  expect(signals.recentWaterSplash).toBe(true);
+  expect(signals.recentTerrainScrape).toBe(false);
+  expect(p.pos.y).toBeCloseTo(wave.height + HULL_CLEARANCE, 6);
+});
+
+it('renders flooded and exposed cliffs on the same rolling mesh above and below water', () => {
+  const { sim } = shore(324);
+  const resources: Array<{ dispose(): void }> = [];
+  const land = buildHyperRealTerrain(sim.terrain, sim.climate.config, resources);
+  const water = buildHyperRealWater(sim.terrain, sim.climate.config, resources)!;
+  const shader = water.mesh.material;
+  if (!(shader instanceof ShaderMaterial)) throw Error('missing water shader');
+  expect(shader.depthTest).toBe(true);
+  expect(shader.uniforms.uHasOcean.value).toBe(1);
+  expect(shader.fragmentShader).toContain('seaCoverage <= 0.0 && vSignedDepth < -0.08');
+  expect(shader.fragmentShader).toContain('max(seaCoverage, smoothstep(-0.08, 0.55, vSignedDepth))');
+  expect(shader.fragmentShader).toContain('1.0 - smoothstep(0.25, 0.75, vRiverMask)');
+  const depths = buildDepthScenery(sim.terrain, land.mesh, water.mesh, new Vector3(0, 1, 0));
+  const patch = land.mesh.getObjectByName(COAST);
+  const submerged = depths.root.getObjectByName(COAST);
+  if (!(patch instanceof Mesh && submerged instanceof Mesh)) throw Error('missing shared cliff mesh');
+  expect(submerged.geometry).toBe(patch.geometry);
+  const original = land.mesh.geometry.index!.array.slice();
+  for (const [x, z, time] of [
+    [-1280.2, -368.8, 2.7], [-1253.8, -361.2, 2.7], [-1253.8, -361.75, 2.7],
+    [-1245, -343, 361/120], [-1254, -352.5, 361/120], [-1253.8, -359, 2.7], [-1280.2, -368.8, 806/120],
+  ]) {
+    land.update(time, vec3(x, 47, z), 4, 0);
+    const ray = new Raycaster(new Vector3(x, 300, z), new Vector3(0, -1, 0));
+    const hits = ray.intersectObject(land.mesh, true);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.every(hit => hit.object === patch)).toBe(true);
+    const drawn = hits[0].point.y, rock = sim.terrain.heightAt(x, z);
+    const face = surfaceAt(sim.terrain, x, z, time);
+    expect(Math.abs(drawn - rock)).toBeLessThan(.6);
+    expect(drawn < face.height).toBe(rock < face.height);
+    expect(sim.terrain.riverMaskAt(x, z)).toBe(0);
+    expect(patch.geometry.drawRange.count).toBeLessThanOrEqual(3200 * 3);
+  }
+  land.update(7, vec3(350, 60, 790), 18, 0);
+  expect(patch.geometry.drawRange.count).toBe(0);
+  expect(land.mesh.geometry.index!.array.every((n, i) => original[i] === n)).toBe(true);
+  depths.dispose();
+  resources.forEach(resource => resource.dispose());
 });

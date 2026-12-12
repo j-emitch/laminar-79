@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { finishSampling } from './sampling';
+import { coastalPatch } from './coastalPatch';
 import { computeWaterfallWindDeflection } from '../sim/atmosphereDynamics';
 import {
   CLOUD_FIELD_SPAN,
@@ -1602,10 +1603,12 @@ export function buildHyperRealTerrain(
   mesh.castShadow = true;
   mesh.receiveShadow = true;
 
+  const followShore = coastalPatch(terrain, mesh, disposables);
   return {
     mesh,
     uniforms,
     update(simTime, playerPos, playerAgl, groundEffect): void {
+      followShore?.(playerPos);
       uniforms.uTime.value = simTime;
       (uniforms.uPlayerPos.value as THREE.Vector3).set(playerPos.x, playerPos.y, playerPos.z);
       uniforms.uPlayerAgl.value = playerAgl;
@@ -1945,8 +1948,11 @@ export function buildHyperRealWater(
       ${SUN_SHADOW_AND_CLOUD_CELLS_GLSL}
 
       void main() {
-        // Mask cleanly where dry terrain rises above water level
-        if (vSignedDepth < -0.08) discard;
+        // In open water the opaque land depth test traces the cliff.
+        // Interpolating the old dry mask across a displaced triangle
+        // can remove an entire channel of deep water. Keep inland banks.
+        float seaCoverage = uHasOcean * (1.0 - smoothstep(0.25, 0.75, vRiverMask));
+        if (seaCoverage <= 0.0 && vSignedDepth < -0.08) discard;
 
         vec3 toCam = cameraPosition - vWorldPos;
         float distToCam = length(toCam);
@@ -2149,7 +2155,8 @@ export function buildHyperRealWater(
         vec3 midAerialTint = mix(uHazeColor * 0.84, mix(uSkyZenith, uHazeColor, 0.52), 0.42 * (1.0 - uDustFactor * 0.75));
         col = mix(clampedWater, mix(midAerialTint, skyHaze, smoothstep(0.22, 0.90, totalHaze)), totalHaze);
 
-        float baseAlpha = smoothstep(-0.08, 0.55, vSignedDepth) * mix(0.84, 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
+        float coverage = max(seaCoverage, smoothstep(-0.08, 0.55, vSignedDepth));
+        float baseAlpha = coverage * mix(0.84, 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
         float alpha = mix(baseAlpha, 1.0, edgeMelt);
         gl_FragColor = vec4(col, alpha);
       }
