@@ -5,7 +5,7 @@
 | Domain | Revision | Loops | Reviewer | Prior | Current | Evidence and next question | PR | Integration |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Energy | dba646f | 1 | E1 | — | 8.20 | Prove a horizontal shear circuit and link lift sources. | [26](https://github.com/j-emitch/laminar-79/pull/26) | Separate |
-| Ocean | 6e8852a | 1 | Deep1 | — | 9.60 | Require measured plume lift and continuous clearance. | — | Separate |
+| Ocean | 4512ad2 | 2 | Deep2 | 9.60 | 8.40 | Invalidate abandoned rise, correct ground effect, extend underwater coverage and cues. | [28](https://github.com/j-emitch/laminar-79/pull/28) | Separate |
 | Orbit | 6fbf9bf | 2 | R2 | 7.60 | 9.50 | Isolate jet input and restore a live intercept forecast. | [24](https://github.com/j-emitch/laminar-79/pull/24) | Separate |
 | Pilots | cc417b9 | 2 | P2 | 6.50 | 8.92 | Require a real powered match, tune thermal steering and measure rescue stakes. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Separate |
 | Cockpit | 0ad5672 | 2 | C2 | 7.70 | 8.90 | Fix polar reports, legibility, timing and guidance priority. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Separate |
@@ -15,6 +15,7 @@
 
 - **Energy · E1 · dba646f · 8.20** (3.10 + 2.35 + 1.90 + 0.85). Two idle crossings gained 99.74 J/kg after losses. With only vertical flow the gain was 126.03 J/kg. Horizontal flow alone lost 334.49 J/kg. Timing advice arrived late and remained stale on a miss.
 - **Ocean · Deep1 · 6e8852a · 9.60** (4.00 + 2.90 + 1.70 + 1.00). Changed phase and offset recovered on three hulls. Neutral contact shifted from tick 41 to 119–120. Stardust recovered outside the 47 m plume at 54.5 m, and the surface reference jumped at 30 m.
+- **Ocean · Deep2 · 4512ad2 · 8.40** (3.60 + 2.40 + 1.50 + 0.90). On 58c4137 a 4.09 s delay moved wave contact from tick 36 to 86 for all three hulls, 79 both ways at baseline. All six recovered. A Stardust pull earned 16 support ticks then descended for 88 ticks and still earned a stamp 108 m from the vent. Ground effect used 6.72 m at 2.80 m clearance.
 - **Orbit · R1 · 381779e · 7.60** (3.35 + 2.25 + 1.20 + 0.80). Matched for 600 ticks and descended below 840 m with zero relative pose error. A 30.85 m/s Pelagia arrival stranded a 22.85 m/s target below minimum speed. A three-second frame gap preserved 4.75 s of hold. The sky masked the contact and the lunar fields missed the intercept.
 - **Orbit · R2 · 6fbf9bf · 9.50** (4.00 + 2.80 + 1.90 + 0.80). At 3c8167d the cockpit bearing hid Lyra’s forecast. Two brake taps in jets cut main drive. A 28 m/s flyby missed by 0.033 m, then recovered. A 20.25 m pass produced −17.07 m/s lateral impulse without assist. Three craft crossed.
 - **Pilots · P1 · a8456ad · 6.50** (3.00 + 1.75 + 1.25 + 0.50). Matched 74 m/s follower inputs yielded 7.21 and 5.73 J/kg more than solo after thrust and gravity. A long bank hit the core. Hands off earned credit at tick index 3690. Repeated salutes farmed unused rapport. First-world radio treated a missing contact as lost.
