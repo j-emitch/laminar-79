@@ -397,3 +397,30 @@ it.each([[-35, 14], [-38, 10]])('warns before Chronos, breaks clear even after i
   expect(followed.clearance).toBeGreaterThan(100);
   expect(followed.lift).toBeGreaterThan(ignored.lift + 15);
 }, 30000);
+
+it('gives a flyable cooling action, then reports the tighter echelon after trust is earned', () => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('grand_harmonic');
+  const player = spawn('grand_harmonic');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'grand_harmonic')] });
+  const [p, w] = sim.aircraft;
+  const c = p.flight!.chorus = new ChorusFlight('practice', 'grand_harmonic');
+  c.wingmate.strain = 0.7;
+  let cooled = false, maxRange = 0;
+  for (let i = 0; i < 1050; i++) {
+    const inputs = { player: { ...trim, throttleCut: i === 2 } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    if (i === 1) expect(c.pilotCue).toContain('0 FOR IDLE');
+    if (c.pilotCue.includes('65 M/S')) cooled = true;
+    maxRange = Math.max(maxRange, c.range);
+  }
+  expect(cooled).toBe(true);
+  expect(c.wingmate.strain).toBeLessThan(0.1);
+  expect(maxRange).toBeLessThan(50);
+  expect(w.aero.airspeed).toBeGreaterThan(60);
+  expect(c.wingmate.offset).toBe(18);
+  const pass = fly('grand_harmonic', 720, i => i < 45 ? 1 : 0).c;
+  expect(pass.wingmate.offset).toBe(16.5);
+  expect(pass.pilotCue).toContain('16.5M OFFSET');
+}, 20000);

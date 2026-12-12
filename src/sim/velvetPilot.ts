@@ -27,6 +27,7 @@ export class Wingmate {
   breakaway = 0;
   salute = 0;
   gratitude = 0;
+  closer = 0;
   world?: string;
   roll = new Rock();
   reply = new Rock();
@@ -38,6 +39,7 @@ export class Wingmate {
   // Trust is earned once per joint achievement. A trusted pilot accepts
   // a closer echelon after the hazard has passed.
   get rapport(): number { return Number(this.liftShared) + Number(this.traded) + Number(this.saluted); }
+  get offset(): number { return 18 - 1.5 * this.rapport; }
   liftShared = false;
   traded = false;
   saluted = false;
@@ -136,7 +138,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.resting = m.highApproach = false;
   m.moon = 0;
   m.delivered = false;
-  m.salute = m.ticks = m.work = m.gratitude = m.stable = c.wakePower = 0;
+  m.salute = m.ticks = m.work = m.gratitude = m.closer = m.stable = c.wakePower = 0;
   m.answerTick = -1;
   c.answered = false;
 }
@@ -209,7 +211,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const avoid = m.breakaway > 0;
   // Hold a wide echelon. The lead must close the last few metres to share lift.
   const slot = avoid ? 32 : m.requested && !c.exchanged ? 24 :
-    m.regroup ? 16 : 18 - 1.5 * m.rapport;
+    m.regroup ? 16 : m.offset;
   const ownSide = vec3(-forward.z, 0, forward.x);
   const drift = vDot(rel, starboard);
   let lateralError = clamp((slot * m.side - lateral) * (m.regroup ? 0.36 : 0.21), -26, 26)
@@ -313,6 +315,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   const ram = clamp((w.aero.airspeed - 74) / 18, 0, 1);
   const sustainable = 0.71 - 0.125 * hotAir * (1 - ram);
   m.strain = clamp(m.strain + (w.controls.throttle - sustainable) / 360, 0, 1);
+  const trust = m.rapport;
   const follower = c.leading ? p : w;
   const leader = c.leading ? w : p;
   const flow = follower.flowSample;
@@ -409,7 +412,11 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   } else {
     m.ticks = m.work = 0;
   }
+  // Let the acknowledgment play before announcing a closer echelon.
+  // No repeat on another salute, and an emergency always takes priority.
+  if (m.rapport > trust) m.closer = 180;
   if (m.gratitude > 0) m.gratitude--;
+  if (m.closer && m.gratitude <= 150) m.closer--;
   c.pilotCue = m.clearance < 38 ? 'CHORUS · RIDGE · CLIMB' :
     m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
@@ -417,11 +424,14 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : 'CHORUS · SLOW TO 75') :
     c.joined && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
-    m.strain > 0.35 ? 'CHORUS · DRIVE HOT' :
+    m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
+      p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : 'HOT · HOLD 65 M/S') :
     m.replying ? 'CHORUS · COPY' :
     m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
       m.matched ? 'CHORUS · HOLD FORM' :
       c.leading ? (m.crossed ? 'CHORUS · TAP SHIFT' : 'CHORUS · HOLD POWER') : 'CHORUS · TAKE LEAD') :
+    m.closer && m.gratitude <= 150 && (!m.requested || c.exchanged) ?
+      (c.leading ? `FOLLOW · ${m.offset}M OFFSET` : `TRUST · ${m.offset}M OFFSET`) :
     m.gratitude ? (m.liftShared && m.world === 'grand_harmonic' ?
       'CHORUS · I FEEL IT' : 'CHORUS · COPY') :
     p.flight?.world === 'velvet_shear' && c.mode !== 'reverse' && !c.exchanged ? 'CHORUS · ROCK A-D-A' :
