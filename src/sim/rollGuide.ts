@@ -29,9 +29,13 @@ export class RollGuide {
   private trackPulse = '';
   private corrected = false;
   private correcting = 0;
+  private pitchCall = '';
+  private pitchTime = -1;
 
   reset() {
     this.started = -1;
+    this.pitchTime = -1;
+    this.pitchCall = '';
     this.flareSink = 0;
     this.reaction = undefined;
     this.trackPulse = '';
@@ -41,6 +45,32 @@ export class RollGuide {
     this.rollIn = false;
     this.inverted = this.coast = this.checked = false;
     this.correction = this.turnPull = this.flare = this.finish = '';
+  }
+
+  /**
+   * One optional light pressure as the wing settles. Extrapolate the
+   * vertical rate by allowing 300 ms of excess lift and 140 ms of pitch
+   * rotation. Spend the remaining second of coast only if enough work is
+   * left to overcome drag. The pilot still has to catch the altitude.
+   */
+  heightCorrection(p: AircraftState, track: number, bank: number, height: number, net: number, time: number) {
+    if (p.tier !== 'stardust' || !this.flare || p.aero.isStalled || Math.abs(track) >= 4 || net < 90) return '';
+    if (this.pitchTime >= 0) {
+      if (Math.abs(p.controls.pitch) > 0.08 || time - this.pitchTime > 0.45) this.pitchCall = '';
+      return this.pitchCall;
+    }
+    if (Math.abs(bank) >= 18 || Math.abs(p.omega.z) > 0.7 || Math.abs(p.controls.pitch) > 0.08) return '';
+    const projected = p.vel.y + 3 * (p.aero.gLoad - 1) + 0.14 * p.aero.airspeed * p.omega.x;
+    const altitude = height + 0.2 * p.vel.y + projected;
+    const catching = projected > 0 && p.aero.gLoad > 1.6;
+    if (!catching && altitude < -2.6 && projected < 0.95 && height < -1 && p.vel.y < -1.8) {
+      const seconds = Math.min(0.14, Math.max(0.07, 0.07 - 0.012 * projected));
+      this.pitchCall = 'O + PULL ' + seconds.toFixed(2) + 's';
+    } else if (altitude > 3 && projected > 5.1 && height > -4) {
+      this.pitchCall = 'O + PUSH 0.09s';
+    }
+    if (this.pitchCall) this.pitchTime = time;
+    return this.pitchCall;
   }
 
   /** Suggest one manual nudge only if the ground track is still wide
@@ -100,7 +130,10 @@ export class RollGuide {
     if (bank > (fast ? 135 : 115)) this.inverted = true;
     if (!this.inverted) {
       if (bank < -12 || roll < -0.3) return 'REVERSE · ' + turn;
-      if (bank + Math.max(0, rate) * (0.25 + lead) < (fast ? 80 : 56)) return 'ROLL ' + turn + ' · HOLD';
+      // A steep climb crosses the gradient faster. Advance the pull
+      // slightly to turn while the lateral wind is still building.
+      const pullAt = fast ? 80 - Math.min(4, 2 * Math.max(0, p.vel.y - 14)) : 56;
+      if (bank + Math.max(0, rate) * (0.25 + lead) < pullAt) return 'ROLL ' + turn + ' · HOLD';
       if (p.vel.y > 0) {
         if (!this.turnPull) {
           // A faster climb needs longer pressure through inverted. Publish
@@ -145,8 +178,11 @@ export class RollGuide {
     // A slow pull can leave significant roll correction outstanding
     // while the descent is still being checked. Lead the turn back to
     // level as the ground track comes within half a second of north.
-    const nearCourse = fast && this.flare && p.controls.pitch > 0.2 && bank < -25 &&
-      track * side < 6 && sink < 12;
+    // A steep counterbank keeps turning during the pilot's response.
+    const deep = bank + 0.30 * rate < -29;
+    const leadAngle = deep ? 6 + Math.min(5, 0.45 * Math.max(0, -bank - 32)) : 6;
+    const nearCourse = fast && this.flare && p.controls.pitch > (deep ? 0.12 : 0.2) && bank < -25 &&
+      track * side < leadAngle && sink < (deep ? 13 : 12);
     if (!nearCourse && !this.finish && sink > (fast ? 7 : 9)) {
       if (!this.flare) {
         this.flareSink = sink;

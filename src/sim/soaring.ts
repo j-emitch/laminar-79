@@ -283,7 +283,9 @@ export class SoaringLine {
     } else if (this.exiting) {
       const advice = exitCue(p, gain && maneuver, heading, track, bank, heightError, control);
       const guide = this.crosswind ? this.rollGuide.recovery(p, track, sim.simTime, advice) : advice;
-      c.energyCue = guide + ' ' + signedWork(c.netWork);
+      const nudge = this.crosswind && !control && !earning
+        ? this.rollGuide.heightCorrection(p, track, bank, heightError, c.netWork, sim.simTime) : '';
+      c.energyCue = nudge || guide + ' ' + signedWork(c.netWork);
     } else if (this.crosswind) {
       c.energyCue = this.rollGuide.observe(p, layer, this.track, track, bank, heightError, this.crossed,
         this.pulled, signedWork(c.netWork), sim.simTime);

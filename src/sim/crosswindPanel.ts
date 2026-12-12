@@ -21,13 +21,14 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
     exiting: boolean, net: number, peak: number) {
   const fast = tier === 'stardust';
   const rolling = cue.startsWith('ROLL ') && !cue.includes('PULL');
-  const length = !rolling && cue.match(/0\.(\d\d)s/);
+  const length = !rolling && !cue.startsWith('O + ') && cue.match(/0\.(\d\d)s/);
   // Halfway between two cams, prefer the stronger one in a steep flare.
   const tie = fast && cue.startsWith('TAP PULL') && length && +length[1] >= 12 ? 0.1 : 0;
   const stop = length
     ? '[' + recommendedStop(tier, cue.includes('PULL') ? 'pitch' : 'roll', +length[1] + tie) + '] '
     : '';
   const aim = 'H' + signed(height) + '→0M V' + signed(vertical) + '→0';
+  if (cue.startsWith('O + ')) return aim;
   if (cue.includes('RETRY')) {
     if (net > 45) return 'RESET · ' + aim;
     return peak > 100 ? 'RECOVERY LOSS' : 'LOW WIND CAPTURE';
