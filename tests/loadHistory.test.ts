@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
+import { pressCrewSwitch } from '../src/cockpit/formationScope';
 import { instruments } from '../src/cockpit/flightInstruments';
 import { loadHistory, recordLoad, SIZE } from '../src/cockpit/loadHistory';
 import { LoadScope } from '../src/cockpit/loadScope';
@@ -22,17 +23,24 @@ function launch() {
   return { sim, p };
 }
 
-function render(scope: LoadScope, data: ReturnType<typeof instruments>, now: number) {
+function render(scope: LoadScope, data: ReturnType<typeof instruments>, now: number,
+  report?: readonly string[], bearing?: string) {
   const labels: string[] = [];
   const cursors: number[] = [];
+  const projected: number[] = [];
+  let scaleY = 1;
   const ctx = new Proxy({
+    scale(_x: number, y: number) { scaleY = y; },
     fillRect(x: number, y: number, width: number, height: number) {
-      if (width === 10 && height === 36 && y === 146) cursors.push(x + 5);
+      if (width === 10 && height === 36 && y === 146) {
+        cursors.push(x + 5);
+        projected.push(height * scaleY);
+      }
     },
     fillText(text: string) { labels.push(text); },
   }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
-  scope.draw(ctx as unknown as CanvasRenderingContext2D, data, now);
-  return { labels, cursors };
+  scope.draw(ctx as unknown as CanvasRenderingContext2D, data, now, report, bearing);
+  return { labels, cursors, projected };
 }
 
 it('reports the true signed peak across render strides after a rapid inverted push and release', () => {
@@ -59,9 +67,10 @@ it('reports the true signed peak across render strides after a rapid inverted pu
       expect(peak).toBeLessThan(-Math.max(...seats));
       expect(scope.live.count).toBe(307);
       expect(scope.live.seat.slice(0, 307)).toEqual(Float64Array.from(seats));
-      const { labels, cursors } = render(scope, panel, now);
+      const { labels, cursors, projected } = render(scope, panel, now);
       expect(labels).toContain('PK ' + peak.toFixed(1) + 'g');
       expect(cursors).toHaveLength(1);
+      expect(projected).toEqual([72]);
       const age = (306 - seats.indexOf(peak)) * FIXED_DT;
       expect(cursors[0]).toBeCloseTo(496 - 252 * age / 6);
     }
@@ -106,4 +115,37 @@ it('expires single-tick peaks on the six-second boundary and resets on an interr
   sample(1);
   expect(read().join()).not.toContain('PK ');
   expect(scope.live.count).toBe(1);
+});
+
+it('retains signed load through a solo push, tail check, unpaired report, join, dive and bearing', () => {
+  const { sim, p } = launch();
+  const scope = new LoadScope();
+  const s = sim.step({});
+  const f = p.flight!;
+  const c = f.chorus!;
+  c.range = Infinity;
+  const read = (g: number, report?: readonly string[], bearing?: string) => {
+    s.simTime += FIXED_DT;
+    f.pilotG = g;
+    recordLoad(p, s.simTime);
+    const panel = instruments(s, p);
+    scope.update(panel, s, 'calibration', false);
+    const labels = render(scope, panel, s.simTime, report, bearing).labels;
+    expect(labels.filter(t => t.startsWith('PK '))).toEqual(['PK -6.4g']);
+    expect(labels).toContain('RSV 100%');
+    return labels;
+  };
+  expect(read(-6.44)).toContain('SEAT -6.4g');
+  expect(read(1)).toContain('SEAT 1.0g');
+  pressCrewSwitch(f, s.simTime, 'U');
+  expect(read(1)).toContain('NO TRACK');
+  expect(read(1, ['HEADING 090°'])).toContain('HEADING 090°');
+  c.range = 30;
+  expect(read(1)).toEqual(expect.arrayContaining(['TAIL LIVE', 'AFT 30m', 'ΔV 3.0']));
+  pressCrewSwitch(f, s.simTime, 'R');
+  expect(read(1, undefined, 'VHF · CHORUS 135°')).toContain('VHF · CHORUS 135°');
+  f.medium = 'submerged';
+  f.depthM = 30;
+  f.bottomClearanceM = 51;
+  expect(read(1).join()).toMatch(/DEPTH 30m +BED 51m/);
 });

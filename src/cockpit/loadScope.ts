@@ -1,4 +1,4 @@
-import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationStatus, hasContact, orbitalPrediction, wakeColor } from './formationScope';
+import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, orbitalPrediction, wakeColor } from './formationScope';
 import { loadHistory, SIZE, SPAN, Trace } from './loadHistory';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
@@ -138,9 +138,7 @@ export class LoadScope {
     ctx.save();
     ctx.textAlign = 'left';
     ctx.fillStyle = '#03131b';
-    ctx.fillRect(0, 21, 512, 299);
-    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, 233);
-    label('SEAT ' + seat.toFixed(1) + 'g', 267, 60, 35, data.overload ? red : cyan, 231);
+    ctx.fillRect(0, 29, 512, 291);
 
     const c = flight?.chorus;
     const orbit = flight?.world === 'roche_slingshot';
@@ -148,10 +146,21 @@ export class LoadScope {
     // Preserve six seconds of history while flying close. Recover the
     // full-resolution plot immediately when the pilot is in distress.
     const compact = paired && !data.overload && !data.recovering && !data.blackout;
+    const checking = c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering;
+    // A bearing borrows the line below the contact figures. At all
+    // other times put them beside the plot and double its height.
+    const stacked = compact && !bearing && !report;
     const start = compact ? 244 : 16;
     const width = 496 - start;
     const top = compact ? 146 : 70;
     const height = 182 - top;
+    ctx.save();
+    if (stacked) {
+      // Keep the same calibrated local y-axis in both sizes. The base
+      // stays at 182 while the upper edge moves from 146 up to 110.
+      ctx.translate(0, -182);
+      ctx.scale(1, 2);
+    }
     if (compact) {
       ctx.fillStyle = '#001018';
       ctx.fillRect(start - 3, top, width + 8, height);
@@ -159,7 +168,7 @@ export class LoadScope {
     // Keep signed peaks on the same linear scale. Give negative g the
     // lower third of the compact display and leave room for a 15 g pull.
     const y = (g: number) => compact ? 169 - clamp(g, -8, 16) * 1.4 : 124 - clamp(g, -16, 16) * 3.25;
-    // Compact glass projects to only twelve pixels high at 720p.
+    // The thinner strip during VHF requests is twelve pixels at 720p.
     // Leave the signed zero reference, but omit minor grid lines here.
     for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
       if (compact && g !== 0) continue;
@@ -187,7 +196,7 @@ export class LoadScope {
         if (x < start - 1e-6 || x > 497) continue;
         const value = values[i];
         ctx.lineTo(x, y(value));
-        if (compact && values === this.live.seat && loadWarning(value) &&
+        if (values === this.live.seat && loadWarning(value) &&
             Math.abs(value) > Math.abs(peak)) {
           peak = value;
           peakX = x;
@@ -195,8 +204,8 @@ export class LoadScope {
       }
       ctx.stroke();
     };
-    plot(this.live, this.live.hull, now - SPAN, gold, compact ? 14 : 12);
-    plot(this.live, this.live.seat, now - SPAN, cyan, compact ? 7 : 6);
+    plot(this.live, this.live.hull, now - SPAN, gold, stacked ? 8 : compact ? 14 : 12);
+    plot(this.live, this.live.seat, now - SPAN, cyan, stacked ? 4 : compact ? 7 : 6);
     // A hard excursion reads even at 720p. Show the unsafe portions of
     // the actual seat trace in red through both overload and recovery.
     ctx.fillStyle = red;
@@ -220,6 +229,26 @@ export class LoadScope {
     // first frame before there is enough history to stroke a line.
     ctx.fillStyle = data.overload ? red : white;
     ctx.fillRect(487, y(seat) - 7, 16, 14);
+    ctx.restore();
+
+    // A tail check, a radio request or a full-width graph leaves no
+    // spare row. Retain the signed six-second peak next to the live
+    // numbers instead. Never cover a dive limit or a bearing.
+    const partOfHeader = !!peak && (!stacked || checking);
+    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, partOfHeader ? 153 : 233);
+    label('SEAT ' + seat.toFixed(1) + 'g', partOfHeader ? 180 : 267, 60, 35,
+      data.overload ? red : cyan, partOfHeader ? 153 : 231);
+    if (peak) {
+      const x = partOfHeader ? 343 : 245;
+      const topY = partOfHeader ? 31 : 67;
+      const w = partOfHeader ? 158 : 251;
+      ctx.fillStyle = '#491627';
+      ctx.fillRect(x, topY, w, partOfHeader ? 34 : 37);
+      ctx.fillStyle = red;
+      ctx.fillRect(x, topY, 6, partOfHeader ? 34 : 37);
+      label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g',
+        x + 10, partOfHeader ? 60 : 98, partOfHeader ? 33 : 37, white, w - 14);
+    }
     const best = this.best;
     if (best && !compact) {
       // A dashed reference remains visible even when following it exactly.
@@ -229,21 +258,29 @@ export class LoadScope {
       ctx.setLineDash([]);
       label('BEST', 22, 96, 26, '#decaf3');
     }
-    if (compact) drawFormation(ctx, c, orbit);
-    if (c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering) {
-      // An explicit live check stays visible even on the default page.
-      // Give up only the lateral needle, with its signed digits still above.
+    if (stacked) {
+      const r = formationReadings(c);
+      label(r.arc + ' ' + r.range, 16, 90, 33, gold, 220);
+      label(r.side + ' ' + r.vertical, 16, 119, 33, cyan, 220);
+      label(r.closure, 16, 149, 33, white, 220);
+      label(r.speed, 16, 178, 33, white, 148);
+      label('m/s', 171, 178, 30, cyan, 63);
+      if (!peak && !checking) {
+        ctx.fillStyle = '#235161';
+        ctx.fillRect(245, 82, 251, 7);
+        ctx.fillStyle = white;
+        ctx.fillRect(368, 71, 5, 29);
+        ctx.fillStyle = wakeColor(c.wakePower);
+        const scale = Math.max(24, c.range * 0.55);
+        ctx.fillRect(363 + 116 * clamp(c.right / scale, -1, 1), 71, 15, 29);
+      }
+    } else if (compact) drawFormation(ctx, c, orbit);
+    if (checking) {
+      const x = stacked ? 245 : 12;
+      const row = stacked ? 67 : 146;
       ctx.fillStyle = '#19335d';
-      ctx.fillRect(12, 146, 220, 36);
-      label(paired ? 'TAIL LIVE' : 'NO TRACK', 20, 176, 35, white, 204);
-    } else if (peak && !report) {
-      // Once the hands come off, retain the largest unsafe seat excursion
-      // until its event leaves the graph. The current load stays up top.
-      ctx.fillStyle = '#491627';
-      ctx.fillRect(12, 146, 220, 36);
-      ctx.fillStyle = red;
-      ctx.fillRect(12, 146, 8, 36);
-      label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g', 26, 177, 37, white, 200);
+      ctx.fillRect(x, row, stacked ? 251 : 220, 36);
+      label(paired ? 'TAIL LIVE' : 'NO TRACK', x + 8, row + 30, 35, white, 204);
     }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
