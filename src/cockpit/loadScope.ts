@@ -1,4 +1,4 @@
-import { chorusGuidance, drawFormation, formationStatus, hasContact, orbitalPrediction } from './formationScope';
+import { checkingTail, chorusGuidance, drawFormation, formationStatus, hasContact, orbitalPrediction } from './formationScope';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
@@ -195,6 +195,13 @@ export class LoadScope {
       label('BEST', 22, 96, 26, '#decaf3');
     }
     if (compact) drawFormation(ctx, c, orbit);
+    if (c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering) {
+      // An explicit live check stays visible even on the default page.
+      // Give up only the lateral needle, with its signed digits still above.
+      ctx.fillStyle = '#19335d';
+      ctx.fillRect(12, 146, 220, 36);
+      label(paired ? 'TAIL LIVE' : 'NO TRACK', 20, 176, 35, white, 204);
+    }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
       // continues sampling and the signed loads, reserve and bed remain visible.

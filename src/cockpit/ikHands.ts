@@ -1,3 +1,4 @@
+import { crewSwitch } from './formationScope';
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { clamp } from '../sim/math';
@@ -635,6 +636,11 @@ export class EmbodiedPilotRig {
       }
     }
 
+    // Roll the wrist toward transmit or back to the mirror check. Do not
+    // move a hand off its trim target or animate a blacked-out pilot.
+    const key = panel.hazard || panel.recovering ? 0 : crewSwitch(panel.flight, signals.simTime) * (1 - this.trimReachBlend);
+    this.tmpLeftRot.z += key * 0.16;
+    this.tmpLeftRot.x -= Math.abs(key) * 0.075;
     this.tmpLeft.x += tx;
     this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.09, HAND_MAX_Y_LOCAL);
     this.tmpLeft.z += qPull;
@@ -679,6 +685,8 @@ export class EmbodiedPilotRig {
       breathFwd,
       this.gStrainSmooth
     );
+    this.leftArm.thumbBasePivot.rotation.y += key * 0.24;
+    this.leftArm.thumbDistPivot.rotation.x -= Math.abs(key) * 0.36;
     if (craft.tier === 'sol_drifter') {
       // Oppose the thumb across the vertical horn. Straighten the distal joint
       // into the button's 7.5 mm travel instead of curling behind the plunger.
@@ -722,10 +730,11 @@ export class EmbodiedPilotRig {
       this.leftArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
       this.rightArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
     }
-    const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : sigVal * 0.18;
+    const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : Math.max(sigVal * 0.18, Math.abs(key) * 0.38);
     const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16;
 
-    this.ledMatL.color.setHex(sigVal > 0.35 && colorHex === 0x00d8ec ? 0xf0be4d : colorHex);
+    const switchColor = key > 0.1 ? 0xffae30 : key < -0.1 ? 0x7ba5ff : 0x00d8ec;
+    this.ledMatL.color.setHex(colorHex !== 0x00d8ec ? colorHex : sigVal > 0.35 ? 0xf0be4d : switchColor);
     this.ledMatL.emissive.copy(this.ledMatL.color);
     this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost, 0.45, 0.96);
 

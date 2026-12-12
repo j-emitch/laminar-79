@@ -1,4 +1,4 @@
-import { hasContact } from './cockpit/formationScope';
+import { hasContact, pressCrewSwitch } from './cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -1629,7 +1629,11 @@ class LaminarApp {
 
     if (hasContact(player.flight?.chorus)) {
       const panel = instruments(this.lastSignals, player);
-      if (!panel.hazard && !panel.recovering) this.hud.requestFormationBearing(player.flight);
+      if (!panel.hazard && !panel.recovering) {
+        pressCrewSwitch(player.flight, this.sim.simTime, 'R');
+        this.playCockpitFoley('latch');
+        this.hud.requestFormationBearing(player.flight);
+      }
       return;
     }
     if (flightOf(player).expedition) {
@@ -1781,7 +1785,8 @@ class LaminarApp {
     if (!player) return;
     this.playCockpitFoley('crt');
     const c = player.flight?.chorus;
-    if (c) {
+    if (c && player.flight) {
+      pressCrewSwitch(player.flight, this.sim.simTime, 'U');
       this.hud.clearRadio();
       if (getGlobalCrtMode() !== 'aero' || showingPolar()) setGlobalCrtMode('aero');
       if (!hasContact(c)) this.transmitRadioBark('CHORUS-01 · NO CONTACT', 1.5);
@@ -2160,7 +2165,9 @@ class LaminarApp {
           break;
         }
         case 'vhf':
-          text = 'COCKPIT // [VHF 243.0 RADIO] CLICK OR [R]: REQUEST LIFT, LANDMARK & WEATHER VECTOR';
+          text = hasContact(player?.flight?.chorus)
+            ? 'VHF 243 · [R] OR CLICK FOR LIVE CHORUS BEARING AND ORBITAL PREDICTION'
+            : 'COCKPIT // [VHF 243.0 RADIO] CLICK OR [R]: REQUEST LIFT, LANDMARK & WEATHER VECTOR';
           break;
         case 'cwp_left':
         case 'cwp_right':
@@ -2955,7 +2962,7 @@ class LaminarApp {
           <tr><td><kbd>Y</kbd> / <strong>Flight Chart</strong></td><td>Set up the next approach or practice a completed line in its world. Earn <strong>9, 12 and 15 g</strong> of short-burst support. Unload to refill the cradle. Above 7.5 g at the seat, sustained load can cause blackout.</td></tr>
           <tr><td><strong>Recovery</strong></td><td>Ease the pull and level with <kbd>A</kbd> or <kbd>D</kbd>. Follow the stall cue for nose down <kbd>${pitchKeys(this.invertPitch).down}</kbd> or nose up <kbd>${pitchKeys(this.invertPitch).up}</kbd>.</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
-          <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td>In formation, request a live bearing to Velvet. Return to the live tail scope with <kbd>U</kbd>. Request a survey bearing or passage instructions in a solo expedition. Ask for local lift and landmarks in a sortie.</td></tr>
+          <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td>In formation, request a live bearing to Velvet from any CRT page. In orbit, read predicted miss distance, time to pass and gravity bend. Return to the live tail scope with <kbd>U</kbd>. Request a survey bearing or passage instructions in a solo expedition. Ask for local lift and landmarks in a sortie.</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (<kbd>U</kbd> for tail check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
           <tr><td><kbd>Space</kbd> / <strong>Water entry</strong></td><td>Hold nose down over deep water to dive, then ease off. Use Space for Sol flaps or Velvet jets. On Stardust, use <kbd>N</kbd> to cut drag underwater and Space for a vortex ring in air.</td></tr>
           <tr><td><kbd>F</kbd> or <kbd>J</kbd> (Hold)</td><td><strong>Resonance Lock</strong> — hold rival in cone while laminar to decohere their Harmony</td></tr>

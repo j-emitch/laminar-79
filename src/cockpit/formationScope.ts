@@ -16,6 +16,29 @@ export function isTransmission(c: FlightFeed | undefined, text: string): boolean
   return !!text && text === c?.journey?.message && !c.journey.lastWasCrossing;
 }
 
+// One spring-return rocker under the left thumb. Key presses and the
+// click targets share an envelope in simulation time, including on pause.
+// Keep this local to the pilot's instruments and out of the flight save.
+const rocker = new WeakMap<Readonly<FlightState>, { at: number; direction: number }>();
+
+export function pressCrewSwitch(f: Readonly<FlightState>, now: number, key: 'R' | 'U'): void {
+  rocker.set(f, { at: now, direction: key === 'R' ? 1 : -1 });
+}
+
+export function crewSwitch(f: Readonly<FlightState> | undefined, now: number): number {
+  const press = f && rocker.get(f);
+  if (!press) return 0;
+  const age = now - press.at;
+  if (age < 0 || age >= 0.36) return 0;
+  const drive = clamp(Math.min(age / 0.08, (0.36 - age) / 0.16), 0, 1);
+  return press.direction * drive * drive * (3 - 2 * drive);
+}
+
+export function checkingTail(f: Readonly<FlightState> | undefined, now: number): boolean {
+  const press = f && rocker.get(f);
+  return !!press && press.direction < 0 && now >= press.at && now - press.at < 0.9;
+}
+
 export function elapsedMatch(c: Readonly<ChorusFlight>): string {
   return (Math.floor(c.matchedSeconds * 10) / 10).toFixed(1);
 }

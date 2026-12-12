@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import {
-  chorusGuidance, formationBearing, formationReadings, formationReport, formationStatus, wingLamp,
+  checkingTail, chorusGuidance, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wingLamp,
 } from '../src/cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
@@ -101,6 +101,21 @@ describe('CHORUS optical station', () => {
     expect(chorusGuidance(f)).toBe(c.orbitCue);
     c.orbitReport = '';
     expect(chorusGuidance(f)).toBe(c.objective);
+  });
+
+  it('drives opposite thumb motions through pause and clears the live check on a new request', () => {
+    const { p } = pair();
+    const f = flightOf(p);
+    pressCrewSwitch(f, 15, 'U');
+    expect(crewSwitch(f, 15.1)).toBe(-1);
+    expect(crewSwitch(f, 15.1)).toBe(-1);
+    expect(crewSwitch(f, 15.5)).toBe(0);
+    expect(checkingTail(f, 15.5)).toBe(true);
+    expect(checkingTail({ ...f }, 15.5)).toBe(false);
+    pressCrewSwitch(f, 15.6, 'R');
+    expect(checkingTail(f, 15.6)).toBe(false);
+    expect(crewSwitch(f, 15.72)).toBe(1);
+    expect(crewSwitch(f, 16)).toBe(0);
   });
 
   it('resolves cues by current world and leaves solo unchanged', () => {
