@@ -1,6 +1,7 @@
 import type { ChorusFlight } from './chorus';
 import type { FluidSimEngine } from './engine';
-import { RollGuide } from './rollGuide';
+import { crosswindTarget, workSplit } from './crosswindPanel';
+import { RollGuide, lateralJump } from './rollGuide';
 import { SunColumn } from './sunColumn';
 import { LiftChain } from './liftChain';
 import { kinetic } from './flightEnergy';
@@ -29,15 +30,18 @@ export function soarApproach(layer: ShearLayerDef, tier: CraftTierId = 'sol_drif
   };
 }
 
-/** An eastbound glacial jet over still air. Two weather presets keep the
- * different roll periods and wing loadings within the training envelope. */
-export function crosswindApproach(layer: ShearLayerDef, tier: CraftTierId) {
+export type GlacierJet = 'east' | 'west' | 'light';
+
+/** A glacial jet over still air. A westerly crossing reverses the roll.
+ * A six percent lighter jet gives less energy to spend on recovery. */
+export function crosswindApproach(layer: ShearLayerDef, tier: CraftTierId, jet: GlacierJet = 'east') {
+  const scale = jet === 'west' ? -1 : jet === 'light' ? 0.94 : 1;
   return {
     playerSpawnPos: vec3(0, 238, 15),
     playerSpawnVel: vec3(0, 0, -73),
     shearLayers: [{
       ...layer, centerZ: -350, thickness: 3.5, billows: undefined,
-      upperWind: tier === 'stardust' ? vec3(42, 0, -10) : vec3(58, 0, -12),
+      upperWind: tier === 'stardust' ? vec3(42 * scale, 0, -10) : vec3(58 * scale, 0, -12),
       lowerWind: vec3(),
     }],
   };
@@ -112,6 +116,10 @@ function discCue(phase: number, net: number) {
 export class SoaringLine {
   #pilot?: AircraftState;
   private tick = -1;
+  private peak = 0;
+  jet: GlacierJet = 'east';
+  target = '';
+  receipt = '';
   private altitude = 0;
   private heading = 0;
   private track = 0;
@@ -148,12 +156,12 @@ export class SoaringLine {
     const world = column ? 'grand_harmonic' : 'calibration';
     if (!layer || p.flight?.world !== world || c.joined || c.start !== world) {
       this.interrupt();
-      c.energyCue = '';
+      this.target = this.receipt = c.energyCue = '';
       return;
     }
     if (c.soaring) {
       if (this.#pilot !== p || sim.tickCount - this.tick > 240 || p.controls.boostRequested ||
-          p.controls.throttle > 0 || b?.poweredImpulse) c.energyCue = '';
+          p.controls.throttle > 0 || b?.poweredImpulse) this.target = this.receipt = c.energyCue = '';
       return;
     }
     const unsafe = p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
@@ -170,6 +178,12 @@ export class SoaringLine {
         !this.crossed && phase > 0.25 || !this.pulled && phase > 0.045);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
+      if (this.crosswind) {
+        const u = layer.upperWind.x - layer.lowerWind.x;
+        const jet = 'JET ' + (u < 0 ? 'W' : 'E') + Math.round(Math.abs(u));
+        this.target = this.receipt ? 'LAST · ' + (this.peak > 100 ? 'RECOVERY' : 'ENTRY') :
+          jet + ' · [4–9]+STICK';
+      }
       this.interrupt();
       c.netWork = 0;
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
@@ -206,6 +220,8 @@ export class SoaringLine {
       }
       this.#pilot = p;
       this.rollGuide.reset();
+      this.peak = 0;
+      this.target = this.receipt = '';
       this.altitude = p.pos.y;
       this.heading = bearing(forward);
       this.track = bearing(p.vel);
@@ -280,6 +296,13 @@ export class SoaringLine {
       } else {
         c.energyCue = 'LEVEL ' + Math.round(this.altitude) + 'M ' + signedWork(c.netWork);
       }
+    }
+    if (this.crosswind) {
+      this.peak = Math.max(this.peak, c.netWork);
+      this.receipt = workSplit(this.horizontalWind, this.wind, this.drag);
+      this.target = crosswindTarget(p.tier, c.energyCue, lateralJump(layer, this.track), bank,
+        heightError, p.vel.y, track, layer.altitude + 4 - this.altitude, this.exiting,
+        c.netWork, this.peak).slice(0, 22);
     }
   }
 }

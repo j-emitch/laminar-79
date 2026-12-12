@@ -1,0 +1,51 @@
+import { recommendedStop } from './detents';
+import type { CraftTierId } from './types';
+
+function signed(value: number) {
+  const n = Math.round(value);
+  return (n > 0 ? '+' : '') + n;
+}
+
+export function workSplit(horizontal: number, wind: number, drag: number) {
+  return 'H' + signed(horizontal) + ' V' + signed(wind - horizontal) + ' D' + signed(drag) + ' J/kg';
+}
+
+export function flareHeight(fast: boolean, sink: number) {
+  return Math.max(4.25, fast ? 5 + 0.23 * (sink - 15) : 8 + 0.4 * Math.max(0, sink - 18));
+}
+
+/** Brackets identify a fixed cam, never a key the instructor can actuate.
+ * The countdown on the sustained roll is a release estimate, not a pulse. */
+export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
+    bank: number, height: number, vertical: number, track: number, toJet: number,
+    exiting: boolean, net: number, peak: number) {
+  const fast = tier === 'stardust';
+  const rolling = cue.startsWith('ROLL ') && !cue.includes('PULL');
+  const length = !rolling && cue.match(/0\.(\d\d)s/);
+  // Halfway between two cams, prefer the stronger one in a steep flare.
+  const tie = fast && cue.startsWith('TAP PULL') && length && +length[1] >= 12 ? 0.1 : 0;
+  const stop = length
+    ? '[' + recommendedStop(tier, cue.includes('PULL') ? 'pitch' : 'roll', +length[1] + tie) + '] '
+    : '';
+  const aim = 'H' + signed(height) + '→0M V' + signed(vertical) + '→0';
+  if (cue.includes('RETRY')) {
+    if (net > 45) return 'RESET · ' + aim;
+    return peak > 100 ? 'RECOVERY LOSS' : 'LOW WIND CAPTURE';
+  }
+  if (cue.startsWith('SHEAR +')) return 'LEVEL · ' + signed(net) + ' J/kg';
+  if (exiting) return stop + 'TRK' + signed(track) + '→0° H' + signed(height) + 'M';
+  if (cue.startsWith('PULL')) return stop + 'CLIMB ' + signed(height) + '/' + Math.ceil(toJet) + 'M';
+  if ((cue.startsWith('ROLL ') || cue.startsWith('REVERSE')) && !cue.includes('°')) {
+    const progress = bank * Math.sign(jump);
+    return stop + 'BANK ' + Math.round(progress < 0 && height > 6 && vertical < 0 ? progress + 360 : progress) +
+      '/' + (fast ? 249 : 279) + '°';
+  }
+  if (cue.startsWith('TAP ') && !cue.includes('PULL')) {
+    const counter = height > 6 ? -Math.sign(jump) * 27 : 0;
+    return stop + 'BANK ' + signed(bank) + '→' + signed(counter) + '°';
+  }
+  if (!stop && height > 6 && vertical < 0) {
+    return 'FLARE ' + signed(height) + '→' + signed(flareHeight(fast, -vertical)) + 'M';
+  }
+  return stop + aim;
+}

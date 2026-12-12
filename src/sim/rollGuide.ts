@@ -1,3 +1,4 @@
+import { flareHeight } from './crosswindPanel';
 import type { AircraftState, ShearLayerDef } from './types';
 
 /** Flight-school estimates only. No input sampling, control or force changes.
@@ -138,8 +139,7 @@ export class RollGuide {
     // Start the flare higher for a steep descent. Sol needs more lead
     // because the pilot is also rolling back against the jet.
     const sink = -p.vel.y;
-    const checkHeight = fast ? 5 + 0.23 * (sink - 15) : 8 + 0.4 * Math.max(0, sink - 18);
-    if (!this.flare && height > Math.max(4.25, checkHeight)) return 'RELEASE ' + work;
+    if (!this.flare && height > flareHeight(fast, sink)) return 'RELEASE ' + work;
     if (sink > (fast ? 7 : 9)) {
       if (!this.flare) this.flare = fast
         ? 'TAP PULL ' + Math.min(0.13, Math.max(0.09, 0.121 + 0.006 * (sink - 15))).toFixed(2) + 's'
