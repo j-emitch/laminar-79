@@ -1,4 +1,5 @@
-import type { RawKeyState } from './types';
+import { MeteredAxis } from './detents';
+import type { CraftTierId, RawKeyState } from './types';
 
 // One catch-up bound for input and physics, equivalent to 36 steps at 120 Hz.
 const MAX_BACKLOG_SEC = 0.3;
@@ -18,8 +19,16 @@ export class FlightKeys {
   private lastXMs = -Infinity;
   private shiftBoost = false;
   private readonly jetHeld = new Set<string>();
+  private readonly pitchCam = new MeteredAxis('pitch');
+  private readonly rollCam = new MeteredAxis('roll');
+
+  private clearCams(): void {
+    this.pitchCam.clear();
+    this.rollCam.clear();
+  }
 
   clear(): void {
+    this.clearCams();
     this.changes.length = 0;
     this.held.clear();
     this.pressed.clear();
@@ -63,7 +72,7 @@ export class FlightKeys {
     }
   }
 
-  sample(untilMs: number, invertPitch = false, jets = false): RawKeyState {
+  sample(untilMs: number, invertPitch = false, jets = false, detents?: CraftTierId): RawKeyState {
     this.pressed.clear();
     let cut = false;
     let shiftTap = false;
@@ -101,7 +110,7 @@ export class FlightKeys {
     const driveKey = (code: string) => this.active(code) && (translating || !this.jetHeld.has(code));
     const forward = this.active('KeyW') || this.active('ArrowUp');
     const back = this.active('KeyS') || this.active('ArrowDown');
-    return {
+    const raw: RawKeyState = {
       pitchUp: invertPitch ? forward : back,
       pitchDown: invertPitch ? back : forward,
       rollLeft: this.active('KeyA') || this.active('ArrowLeft'),
@@ -123,5 +132,26 @@ export class FlightKeys {
       trimDown: this.active('KeyG'),
       trimReset: this.pressed.has('KeyB'),
     };
+    if (!jets && detents && detents !== 'velvet_saucer') {
+      let stop = 0;
+      for (let key = 4; key <= 9; key++) {
+        if (this.active('Digit' + key) || this.active('Numpad' + key)) stop = key;
+      }
+      const noseDown = this.pressed.has('KeyW') || this.pressed.has('ArrowUp');
+      const noseUp = this.pressed.has('KeyS') || this.pressed.has('ArrowDown');
+      const pitch = this.pitchCam.sample(detents, stop, raw.pitchDown, raw.pitchUp,
+        invertPitch ? noseUp : noseDown, invertPitch ? noseDown : noseUp, this.active('KeyO'));
+      const roll = this.rollCam.sample(detents, stop, raw.rollLeft, raw.rollRight,
+        this.pressed.has('KeyA') || this.pressed.has('ArrowLeft'),
+        this.pressed.has('KeyD') || this.pressed.has('ArrowRight'), this.active('KeyO'));
+      if (stop && noseDown !== noseUp && pitch) raw.meteredPitch = true;
+      if (this.pitchCam.fine) raw.finePitch = true;
+      if (this.rollCam.fine) raw.fineRoll = true;
+      raw.pitchDown = pitch < 0;
+      raw.pitchUp = pitch > 0;
+      raw.rollLeft = roll < 0;
+      raw.rollRight = roll > 0;
+    } else this.clearCams();
+    return raw;
   }
 }

@@ -1,4 +1,5 @@
 import './routeBoard.css';
+import { BRIEFING } from './rescue';
 import type { FluidSimEngine } from '../sim/engine';
 import { adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightState } from '../sim/flightMastery';
 import { PASSAGE_LENGTH, SPACE_ALTITUDE } from '../sim/passage';
@@ -31,6 +32,7 @@ export function expeditionVector(sim: FluidSimEngine): string {
   const player = sim.getPlayer()!;
   const f = flightOf(player);
   const orbit = f.chorus;
+  if (f.world === 'roche_slingshot' && orbit?.journey?.awaitingDrift) return BRIEFING.drift;
   if (orbit?.orbitReport) return `${orbit.orbitCue} · ${orbit.orbitReport}`;
   if (f.world === 'roche_slingshot' && orbit && !orbit.joined) {
     return 'Hold SPACE for jets · Shift / X forward and reverse · Q / E slide · Pitch to lift or sink';

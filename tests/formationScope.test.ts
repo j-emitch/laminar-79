@@ -26,6 +26,45 @@ function pair() {
 }
 
 describe('CHORUS optical station', () => {
+  it('guides a ready practice pair back onto a passage before a destination exists', () => {
+    const { p, c } = pair();
+    const f = flightOf(p);
+    Object.assign(c, { joined: true, range: 35.4, relativeSpeed: 0.08, pairReady: true,
+      orbitCue: 'RELEASE SPACE · 000°', pilotCue: 'CHORUS · ON YOUR WING' });
+    expect(f.destination).toBeNull();
+    expect(chorusGuidance(f)).toBe(c.orbitCue);
+    c.orbitCue = 'TURN Q · 000°';
+    expect(chorusGuidance(f)).toBe(c.orbitCue);
+    c.pilotCue = 'CHORUS · BREAKING WIDE';
+    expect(chorusGuidance(f)).toBe(c.pilotCue);
+    c.pilotCue = 'CHORUS · ON YOUR WING';
+    c.pairReady = false;
+    expect(chorusGuidance(f)).toBe(c.pilotCue);
+  });
+
+  it('distinguishes the reply, passing side and steady second from a completed exchange', () => {
+    const c = new ChorusFlight('practice', 'velvet_shear');
+    const w = c.wingmate;
+    w.requested = w.replying = true;
+    c.ahead = -31.5;
+    expect(formationStatus(c, false)).toBe('PASS · REPLYING');
+    w.replying = false;
+    w.passing = true;
+    w.side = 1;
+    expect(formationStatus(c, false)).toBe('PASS · RIGHT');
+    w.side = -1;
+    expect(formationStatus(c, false)).toBe('PASS · LEFT');
+    c.ahead = 24;
+    w.crossed = true;
+    expect(formationStatus(c, false)).toBe('PASS · AHEAD');
+    w.stable = 119;
+    expect(formationStatus(c, false)).toBe('STEADY 0.9 / 1s');
+    w.stable = 0;
+    expect(formationStatus(c, false)).toBe('PASS · AHEAD');
+    c.leading = c.exchanged = true;
+    expect(formationStatus(c, false)).toBe('CHORUS · LEAD');
+  });
+
   it('reads the flown separation independent of the enemy list', () => {
     const { p, wing, c, sim } = pair();
     expect(formationReport(c)).toContain('NO CONTACT');
@@ -202,6 +241,9 @@ describe('CHORUS optical station', () => {
     });
     measureFormation(practice, p, wing);
     expect(chorusGuidance(f)).toBe('EASE OFF · REGROUP');
+    practice.orbitCue = 'CONTACT · SPACE + Q';
+    expect(chorusGuidance(f)).toBe(practice.orbitCue);
+    practice.orbitCue = 'PAIR READY · NOSE DOWN';
     practice.pairReady = true;
     expect(chorusGuidance(f)).toBe('PAIR READY · NOSE DOWN');
     const reverse = f.chorus = Object.assign(new ChorusFlight('reverse', f.world), {
@@ -260,4 +302,25 @@ describe('CHORUS optical station', () => {
     c.joined = true;
     expect(chorusGuidance(f)).toBe('');
   });
+});
+
+it('lets a real breakaway interrupt dust navigation and restores the vector after the reply', () => {
+  const { p, wing } = pair();
+  const f = flightOf(p);
+  const c = f.chorus = new ChorusFlight('rescue', 'grand_harmonic');
+  c.objective = 'Dust · aim for 210 m · 012° 800 m';
+  c.sharedLift = c.joined = true;
+  measureFormation(c, p, wing);
+  for (const cue of ['CHORUS · BREAKING WIDE', 'CHORUS · WATCH ME ROCK', 'CHORUS · I FEEL IT', 'TRUST · 16.5M OFFSET',
+    'RETRY · LEVEL WINGS', 'SLOW · IAS 117 KT', 'ROCK · HOLD MIDDLE 2×']) {
+    c.pilotCue = cue;
+    expect(chorusGuidance(f)).toBe(cue);
+  }
+  c.pilotCue = 'CHORUS · COOLING';
+  c.wakePower = 1.8;
+  expect(formationStatus(c, false)).toContain('COOLING · WAKE +1.8');
+  expect(chorusGuidance(f)).toBe(c.objective);
+  c.pilotCue = 'CHORUS · ON YOUR WING';
+  expect(formationStatus(c, false)).toBe('WAKE +1.8 W/kg');
+  expect(chorusGuidance(f)).toBe(c.objective);
 });

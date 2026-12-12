@@ -130,7 +130,8 @@ export function crewWarning(f?: Readonly<FlightState>): string {
   if (c.orbitCue.startsWith('BREAK · ') || c.orbitCue.startsWith('LYRA · ') ||
       c.orbitCue.startsWith('CONTACT · ') || c.orbitCue.startsWith('EVADE · ') ||
       c.orbitCue.startsWith('VEER · ')) return c.orbitCue;
-  return c.pilotCue.startsWith('MOON · ') || c.pilotCue.startsWith('CHORUS · RIDGE · ') ? c.pilotCue : '';
+  return c.pilotCue === 'CHORUS · BREAKING WIDE' ||
+    c.pilotCue.startsWith('MOON · ') || c.pilotCue.startsWith('CHORUS · RIDGE · ') ? c.pilotCue : '';
 }
 
 // The trajectory is the evidence for a collision warning. A requested
@@ -152,16 +153,32 @@ export function chorusGuidance(f?: Readonly<FlightState>): string {
       wakePhase(c) === 'earned') {
     return c.wakePower < -1 ? 'CHORUS · OFFSET NOW' : 'CHORUS · THANK YOU';
   }
-  if (c.mode === 'practice' && c.energyCue) return c.energyCue;
+  if (c.mode === 'practice' && c.energyCue) return c.glide.primary(c.energyCue);
   if (c.orbitCue && ((f.world === 'roche_slingshot' && !c.joined) ||
       (c.joined && orbitalPrediction(c)))) return c.orbitCue;
+  // A practice pair can reach space from either side of the circuit.
+  // Off the north/south axis there is no destination yet. Show how to
+  // acquire a course before falling back to the local formation lesson.
+  if (c.mode === 'practice' && c.joined && c.pairReady && c.orbitCue && hasContact(c)) return c.orbitCue;
   // Journey already selects the maneuver-specific call until its milestone.
   // In reverse, Calypso is a follow leg with no pending lead exchange.
-  if (!f.destination && hasContact(c) && (c.pilotCue.startsWith('HOT · ') ||
-      (f.world === 'grand_harmonic' && !c.sharedLift && c.pilotCue.startsWith('DUST · ')))) return c.pilotCue;
+  if (!f.destination && hasContact(c)) {
+    // Brief replies are timed by the pilot, then the route returns. Long
+    // cooling intervals can coexist with navigation on the signed work line.
+    const cue = c.pilotCue;
+    if (cue.startsWith('ROCK · ') || cue.startsWith('HOT · ') || cue.startsWith('SLOW · ') || cue.startsWith('RETRY · ') ||
+        cue === 'CHORUS · WATCH ME ROCK' || cue === 'CHORUS · I FEEL IT' ||
+        cue.startsWith('TRUST · ') || cue.startsWith('FOLLOW · ') ||
+        (f.world === 'grand_harmonic' && !c.sharedLift && cue.startsWith('DUST · '))) return cue;
+  }
   // Journey owns the required course and never invites an out-of-order
   // crossing. Practice can go either way, but still needs a viable pair.
-  if (c.mode !== 'practice' && c.objective) return c.objective;
+  if (c.mode !== 'practice' && c.objective) {
+    // The final line is also a full VHF transmission. The radio presents
+    // its text separately in Pure Flow, so keep the result readable here.
+    if (isTransmission(c, c.objective)) return c.objective.split(' · ')[0];
+    return c.objective;
+  }
   if (f.destination) {
     if (c.joined && (c.pairReady === false || c.orbitCue.includes('REGROUP'))) {
       if (!hasContact(c)) return 'CHORUS · NO TRACK';
@@ -226,12 +243,22 @@ export function drawFormation(
 
 export function formationStatus(c: Readonly<ChorusFlight>, orbit: boolean, world = c.start): string {
   if (orbit && !c.joined) return 'MATCH ' + elapsedMatch(c) + ' / 5s';
+  // The reply only opens the lane. Track the pass in the same frame as
+  // the mirror and count completed tenths of the final steady second.
+  const wing = c.wingmate;
+  if (world === 'velvet_shear' && wing.requested && !c.exchanged) {
+    if (!wing.passing) return 'PASS · REPLYING';
+    if (wing.stable > 0) return 'STEADY ' + (Math.floor(wing.stable / 12) / 10).toFixed(1) + ' / 1s';
+    if (wing.crossed) return c.ahead > 0 ? 'PASS · AHEAD' : 'PASS · ASTERN';
+    return wing.side > 0 ? 'PASS · RIGHT' : 'PASS · LEFT';
+  }
   if (c.leading && (c.mode !== 'reverse' || world !== 'grand_harmonic')) return 'CHORUS · LEAD';
   // Keep the lamp neutral through noise around zero, but preserve signed
   // tenths as the pilot feels out the edge of the vortex.
   const power = Math.abs(c.wakePower) < 0.05 ? 0 : Math.abs(c.wakePower) < 3
     ? Number(c.wakePower.toFixed(1)) : Math.round(c.wakePower);
-  return (c.leading ? 'TRAIL · WAKE ' : 'WAKE ') + (power > 0 ? '+' : '') + power + ' W/kg';
+  const status = c.leading ? 'TRAIL · ' : c.pilotCue === 'CHORUS · COOLING' ? 'COOLING · ' : '';
+  return status + 'WAKE ' + (power > 0 ? '+' : '') + power + ' W/kg';
 }
 
 export function wakeColor(power: number): string {

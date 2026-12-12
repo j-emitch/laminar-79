@@ -37,3 +37,42 @@ it('keeps single-sample archives legible with no fake contact controls on a solo
   expect(board).toContain('Altitude 230…240 m');
   expect(board).toContain('Speed 65…75 m/s');
 });
+
+it('exposes the six stock lessons and distinct specialist controls before qualification', () => {
+  const board = chorusBoard({ discoveries: [], qualifications: [] }, { rescue: [], reverse: [] });
+  expect(board).not.toContain('data-rescue=');
+  expect(board).toContain('data-jet');
+  expect(board).toContain('data-short-throw');
+  expect(board).toContain('Measured strokes');
+  expect(board).toContain('hold O and that number together');
+  for (const wind of ['west', 'east', 'light']) expect(board).toContain('option value="' + wind + '"');
+  expect(board.match(/data-practice="/g)).toHaveLength(6);
+  expect(board.match(/aria-describedby="brief-/g)).toHaveLength(13);
+  for (const key of ['data-ridge', 'data-column', 'data-crosswind', 'data-lyra', 'data-surf="crest"', 'data-surf="trough"', 'data-surf="channel"']) {
+    expect(board.split(key)).toHaveLength(2);
+  }
+});
+
+it('defaults a solo Sun Column replay to altitude and speed', () => {
+  const board = render({ world: 'grand_harmonic', samples: [[230, 68, 10, 100, 0, -1, 0, 0, 0, 0]] });
+  expect(board).toContain('Altitude 230…240 m');
+  expect(board).toContain('Speed 65…75 m/s');
+  expect(board).not.toContain('Wake + Roll');
+});
+
+it('plots horizontal versus net work and retains signed losses on the Crosswind tape', () => {
+  const take: Tape = { world: 'calibration', samples: [
+    [232, 68, 10, 100, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [230, 75, 13, 100, 0, -1, 0, 0, 0, 0, 710, -20, -151, 539, 3],
+  ] };
+  const html = chorusBoard(chart, { rescue: [], reverse: [], pinnedGlide: take });
+  expect(html).toContain('Pinned · Crosswind');
+  expect(html).toContain('Horizontal -710…+710 J/kg');
+  expect(html).toContain('Net -710…+710 J/kg');
+  expect(html).toContain('points="0,50 100,4"');
+  expect(html).toContain('points="0,50 100,' + (96 - 92 * (539 + 710) / 1420) + '"');
+  expect(html).toContain('Vertical + Drag');
+  expect(html).toContain('Return +539 J/kg · H+710 V-20 D-151 J/kg');
+  expect(html).not.toContain('data-pin-glide');
+  expect(render({ world: 'calibration', samples })).not.toContain('Vertical + Drag');
+});

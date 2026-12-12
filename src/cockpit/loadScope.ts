@@ -339,6 +339,25 @@ export class LoadScope {
       ctx.restore();
       label('BEST', 22, 96, 26, '#decaf3');
     }
+    if (data.throughWater !== null && !report && !data.overload && !data.recovering && !data.blackout) {
+      ctx.fillStyle = '#0b2834';
+      ctx.fillRect(14, 70, 484, 38);
+      const limit = data.couplingLimit === null ? '' : ' · TOW <' + data.couplingLimit;
+      label('WATER ' + data.throughWater.toFixed(1) + ' M/S' + limit, 18, 101, 36, data.tooFast ? red : white);
+    }
+    // Keep timed stick advice, wind work and the bottom action on separate
+    // lines. The full history returns on overload or a recovery command.
+    const glide = c?.mode === 'practice' && c.glide.crosswind ? c.glide : undefined;
+    if (glide && (glide.target || glide.receipt) && !report && !data.hazard &&
+        !data.overload && !data.recovering && !data.blackout && !data.wet) {
+      ctx.fillStyle = '#0b2834';
+      ctx.fillRect(14, 70, 484, 69);
+      // The active throw and its duration share the action strip. Keep
+      // the instrument rows for physical targets and work in either mode.
+      const target = glide.preferFine && glide.fine ? glide.target.replace(/^\[\d\] /, '') : glide.target;
+      if (target) label(target, 18, 100, 34, white);
+      if (glide.receipt) label(glide.receipt, 18, 133, 30, cyan);
+    }
     if (stacked) {
       const r = formationReadings(c);
       label(r.arc + ' ' + r.range, 16, 90, 33, gold, 220);
@@ -403,7 +422,13 @@ export class LoadScope {
     // A normal request uses one row. A trajectory also borrows the two
     // small graph panes. The six-second traces continue recording below.
     const prediction = bearing && c ? orbitalPrediction(c) : '';
+    const rim = prediction.startsWith('RIM HIT');
     const split = prediction.lastIndexOf(' · ');
+    // Keep the contact miss, moon clearance and own-ship turn visible
+    // together. The bearing row retains room for the emergency strip.
+    const parts = prediction ? prediction.split(' · ') : undefined;
+    const lunar = parts?.length === 3 && parts[1].startsWith('LYRA ')
+      ? parts : undefined;
     const heldRisk = held !== null && !route;
     const radioStrip = bearing && (prediction || heldRisk || data.wet);
     if (radioStrip) {
@@ -412,7 +437,7 @@ export class LoadScope {
         bearing.replace('VHF · CHORUS ', 'VHF ');
       ctx.fillStyle = '#113744';
       ctx.fillRect(12, 146, split >= 0 ? 488 : 226, 36);
-      const answer = split < 0 ? '' : prediction.slice(split + 3);
+      const answer = split < 0 ? '' : lunar ? lunar[0].replace(' IN ', ' ') : prediction.slice(split + 3);
       // Keep a fixed gutter. Spend the remaining glass on the longer
       // readout instead of crushing a full bearing, mode and horizon.
       const width = answer ? clamp(Math.round(456 * direction.length / (direction.length + answer.length)),
@@ -422,7 +447,7 @@ export class LoadScope {
         const boundary = 16 + width + 12;
         ctx.fillStyle = gold;
         ctx.fillRect(boundary - 2, 150, 4, 27);
-        label(answer, boundary + 12, 177, 36, cyan, 496 - boundary - 12);
+        label(answer, boundary + 12, 177, 36, lunar && rim ? red : cyan, 496 - boundary - 12);
       }
     }
     if (heldRisk) {
@@ -431,7 +456,12 @@ export class LoadScope {
     } else if (paired && bearing) {
       ctx.fillStyle = '#113744';
       ctx.fillRect(12, 231, 488, 38);
-      label(prediction ? (split < 0 ? prediction : prediction.slice(0, split)) : bearing, 18, 264, 38, white);
+      if (lunar) {
+        label(lunar[1].replace(' IN ', ' '), 16, 264, 36, /IMPACT|WING HIT/.test(lunar[1]) ? red : white, 245);
+        label(lunar[2], 272, 264, 36, cyan, 224);
+      } else {
+        label(prediction ? (split < 0 ? prediction : prediction.slice(0, split)) : bearing, 18, 264, 38, rim ? red : white);
+      }
     } else if (story && !data.wet) {
       ctx.fillStyle = '#113744';
       ctx.fillRect(12, 231, 488, 38);

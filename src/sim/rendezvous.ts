@@ -274,6 +274,11 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   }
   if (c.joined) {
     if (sim.passage.inbound) {
+      if (orion && c.journey?.awaitingDrift) {
+        c.orbitCue = '';
+        c.orbitReport = undefined;
+        return;
+      }
       entryGuide(c, p, sim.tickCount);
       return;
     }

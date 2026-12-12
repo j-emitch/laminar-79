@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { chorusBoard } from '../src/campaign/chorusBoard';
+import { expeditionVector } from '../src/campaign/routeBoard';
+import { chorusGuidance } from '../src/cockpit/formationScope';
+import { rendezvous } from '../src/sim/rendezvous';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import { launchRescue, observeJourney, reportJourney } from '../src/campaign/rescue';
@@ -67,7 +71,12 @@ function approach(log: RescueLog, direction: Direction) {
       case 'soar': c.soaring = true; c.netWork = 8; break;
       case 'recorder': c.recorder = true; break;
       case 'match': c.joined = true; c.matchedSeconds = 5; p.pos.y = wing.pos.y = 1400; break;
-      case 'drift': c.journey!.command({...createEmptyRawKeys(), throttleCut:true}); p.controls.throttle = 0; p.pos.y = wing.pos.y = 1400; break;
+      case 'drift':
+        c.journey!.command({ ...createEmptyRawKeys(), throttleCut: true });
+        p.controls.throttle = 0;
+        p.aero.energyBudget!.poweredImpulse = 0;
+        p.pos.y = wing.pos.y = 1400;
+        break;
       case 'lift': case 'receive':
         c.sharedLift = true;
         p.flowSample.thermalUpdraft = wing.flowSample.thermalUpdraft = 6;
@@ -85,12 +94,14 @@ function approach(log: RescueLog, direction: Direction) {
     }
     fly(240);
   }
-  return { c, p, f, wing, start, fly, cross, steer, maneuver, leave: () => { present = false; } };
+  return { c, p, f, wing, sim, start, fly, cross, steer, maneuver, leave: () => { present = false; } };
 }
 
 function chain(direction: Direction, log = empty(), until = FINISH) {
   while (log[direction].length < until) {
     const { c, start, maneuver, cross } = approach(log, direction);
+    expect(c.exchanged).toBe(start.crossing && start.maneuver === 'exchange');
+    expect(c.sharedLift).toBe(start.crossing && ['lift', 'receive'].includes(start.maneuver));
     if (start.crossing) cross();
     else maneuver();
     expect(reportJourney(c, log), start.mark).toBe(true);
@@ -103,6 +114,54 @@ function chain(direction: Direction, log = empty(), until = FINISH) {
 }
 
 describe('Bring Chorus Home', () => {
+  it('holds Orion altitude for a continuous reverse arrival and restores the descent after coasting', () => {
+    const log = chain('reverse', chain('rescue'), 7);
+    const { c, p, f, wing, sim, cross, fly } = approach(log, 'reverse');
+    expect(c.journey!.awaitingDrift).toBe(true);
+    cross();
+    sim.passage.inbound = true;
+    expect(f.world).toBe('roche_slingshot');
+    expect(expeditionVector(sim)).toContain('Coast behind Velvet');
+    rendezvous(sim, c, p, wing);
+    fly(1);
+    expect(chorusGuidance(f)).toContain('Coast behind Velvet');
+    c.journey!.command({ ...createEmptyRawKeys(), throttleCut: true });
+    p.controls.throttle = 0;
+    p.aero.energyBudget!.poweredImpulse = 0;
+    fly(119);
+    expect(chorusGuidance(f)).toContain('Coast with Velvet');
+    fly(1);
+    expect(c.journey!.awaitingDrift).toBe(false);
+    rendezvous(sim, c, p, wing);
+    expect(expeditionVector(sim)).toContain('850');
+    expect(chorusGuidance(f)).toBe(c.orbitCue);
+  });
+
+  it('requires a full second with zero delivered impulse while both pilots fall together above Orion', () => {
+    const log = chain('reverse', chain('rescue'), 8);
+    const { c, p, wing, fly, start } = approach(log, 'reverse');
+    expect(start.maneuver).toBe('drift');
+    p.pos.y = wing.pos.y = 1400;
+    p.vel.y = wing.vel.y = -28;
+    c.journey!.command({ ...createEmptyRawKeys(), throttleCut: true });
+    p.controls.throttle = 0;
+    c.orbitJets = true;
+    p.aero.energyBudget!.poweredImpulse = 0.14;
+    fly(150);
+    expect(reportJourney(c, log)).toBe(false);
+    expect(c.objective).toContain('Release jets');
+    c.orbitJets = false;
+    p.aero.energyBudget!.poweredImpulse = 0;
+    fly(119);
+    p.aero.energyBudget!.poweredImpulse = 0.0001;
+    fly(1);
+    p.aero.energyBudget!.poweredImpulse = 0;
+    fly(119);
+    expect(reportJourney(c, log)).toBe(false);
+    fly(1);
+    expect(reportJourney(c, log)).toBe(true);
+  });
+
   it('separates practice, rescue and return and restores both journeys at each checkpoint', () => {
     expect(launchRescue(createDefaultDossier().chart, empty(), 'rescue')).toBeUndefined();
     expect(launchRescue(full, empty(), 'reverse')).toBeUndefined();
@@ -171,8 +230,32 @@ it('requires joint use of thermal lift after the wake and spray after the exchan
   mist.c.leading = mist.c.exchanged = true;
   mist.wing.aero.waterfallProximity = 0.6;
   mist.fly(260);
+  expect(mist.c.objective).toContain('Mist · alt 180 m');
+  mist.wing.pos.z = 440;
+  mist.fly(1);
+  expect(mist.c.objective).toContain('close to 50 m');
+  mist.wing.pos.z = 500;
+  mist.wing.vel.z = -62;
+  mist.fly(1);
+  expect(mist.c.objective).toContain('ΔV under 18 m/s');
   expect(mist.c.journey?.stamps).toHaveLength(8);
 });
+
+it.each([[6, 'Dust'], [8, 'Mist']] as const)(
+  'retains earned direction through overload and a premature transfer on leg %i', (index, cue) => {
+    const leg = approach(chain('rescue', empty(), index), 'rescue');
+    if (index === 6) leg.c.sharedLift = true;
+    else leg.c.leading = leg.c.exchanged = true;
+    leg.p.aero.glocActive = true;
+    leg.fly(1);
+    expect(leg.c.objective).toContain(cue);
+    leg.p.aero.glocActive = false;
+    flightOf(leg.p).transit = 1;
+    leg.fly(1);
+    expect(leg.c.objective).toContain(cue);
+    expect(leg.c.journey?.stamps).toHaveLength(index);
+  },
+);
 
 it('denies hands-off legs, stale replies and unsustained joint recovery', () => {
   const complete = chain('rescue');
@@ -212,12 +295,21 @@ it('requires both craft to hold the Gaia corridor and rejects a loose or off-axi
   // A 140 m pair may transfer from orbit but cannot claim the coast.
   wing.pos.z = 400;
   missed();
+  expect(c.objective).toContain('Close to 15');
+  wing.pos.z = 460;
+  missed();
+  expect(c.objective).toContain('Close to 15–79 m');
+  wing.pos.z = 530;
+  missed();
+  expect(c.objective).toContain('Open to 15');
   wing.pos.z = 500;
   wing.pos.y = 165;
   missed();
+  expect(c.objective).toContain('Match height');
   wing.pos.y = 205;
   wing.vel.z = -69;
   missed();
+  expect(c.objective).toContain('Match speed');
   wing.vel.z = -80;
   wing.pos.x = p.pos.x = 500;
   missed();
@@ -321,8 +413,75 @@ it('synchronizes dip guidance and crossing permission with the current orbital c
   fly(1);
   expect(f.cue).not.toMatch(/dip/i);
   f.transit = 0.99;
+  c.orbitJets = true;
   fly(1);
+  expect(f.cue).toContain('Release Space');
+  c.orbitJets = false;
+  fly(1);
+  expect(f.cue).not.toContain('Release Space');
   expect(f.cue).toMatch(/dip/i);
   cross();
   expect(c.journey!.stamps).toHaveLength(12);
+});
+
+it('keeps the coached recorder input while close to water without awarding an unsafe recovery', () => {
+  const log = chain('rescue', empty(), 2);
+  const { p, c, fly } = approach(log, 'rescue');
+  c.oceanCue = 'SHIFT · DIVE TO SPLASH';
+  p.aero.terrainProximityWarn = true;
+  fly(1);
+  expect(c.objective).toBe(c.oceanCue);
+  c.recorder = true;
+  fly(1);
+  expect(reportJourney(c, log)).toBe(false);
+  p.aero.terrainProximityWarn = false;
+  fly(1);
+  expect(reportJourney(c, log)).toBe(true);
+});
+
+it('keeps the return heading when the pilot dips in the wrong direction above the arc', () => {
+  const log = chain('reverse', chain('rescue'), 9);
+  const { f, p, wing, c, fly } = approach(log, 'reverse');
+  p.pos.y = wing.pos.y = 1549;
+  f.destination = 'grand_harmonic';
+  f.transit = 0.99;
+  fly(1);
+  const turn = c.objective;
+  expect(turn).toContain('turn 180°');
+  f.transit = 1;
+  fly(1);
+  expect(f.transit).toBe(0.99);
+  expect(c.objective).toBe(turn);
+  expect(reportJourney(c, log)).toBe(false);
+});
+
+it('keeps both homecomings while resuming either repeat trip and both Gaia approaches', () => {
+  const log = chain('reverse', chain('rescue'));
+  const reload = (value: RescueLog) => readRescueLog(JSON.parse(JSON.stringify(value)), true);
+  const run = (direction: Direction, index: number) => {
+    const probe = approach({ ...log, [direction]: log[direction].slice(0, index) }, direction);
+    if (index % 2) probe.cross();
+    else probe.maneuver();
+    expect(reportJourney(probe.c, log)).toBe(true);
+    expect(log.rescue).toHaveLength(FINISH);
+    expect(log.reverse).toHaveLength(FINISH);
+    const saved = reload(log);
+    expect(launchRescue(full, saved, direction)?.journey?.stamps).toHaveLength((index + 1) % FINISH);
+    return saved;
+  };
+  run('rescue', 0);
+  run('reverse', 0);
+  const gaia = run('reverse', 1);
+  expect(chorusBoard(full, gaia)).toContain('Launch checkpoint reverse · Gaia · Ice');
+  expect(chorusBoard(full, gaia)).toContain('Gaia · Coast');
+  expect(launchRescue(full, gaia, 'reverse', true)?.journey?.stamps).toHaveLength(0);
+  expect(launchRescue(full, gaia, 'rescue')?.journey?.stamps).toHaveLength(1);
+  expect(readRescueLog(gaia, false).rerun).toBeUndefined();
+  expect(reload({ ...gaia, rescue: [] }).rerun).toBeUndefined();
+  expect(reload({ ...gaia, rerun: { rescue: gaia.reverse, reverse: gaia.reverse } }).rerun).toBeUndefined();
+  for (let i = 2; i < FINISH; i++) run('reverse', i);
+  expect(log.rerun?.reverse).toBeUndefined();
+  expect(log.rerun?.rescue).toHaveLength(1);
+  for (let i = 1; i < FINISH; i++) run('rescue', i);
+  expect(log.rerun).toBeUndefined();
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { isTransmission } from '../src/cockpit/formationScope';
+import { chorusGuidance, isTransmission } from '../src/cockpit/formationScope';
+import { TRANSMISSIONS } from '../src/campaign/rescue';
 import { RadioCaption } from '../src/hud/helmetChannel';
 import { ChorusFlight } from '../src/sim/chorus';
 import { createFlight } from '../src/sim/flightMastery';
@@ -42,4 +43,14 @@ describe('the crew frequency', () => {
     expect(radio.transmissionLine(flight)).toBe('');
     expect(radio.transmitting).toBe(false);
   });
+});
+
+it.each(['home', 'return'] as const)('preserves the %s quote while giving the panel a short result', end => {
+  const f = createFlight('calibration');
+  const text = TRANSMISSIONS[end];
+  f.chorus = Object.assign(new ChorusFlight(end === 'home' ? 'rescue' : 'reverse', f.world), {
+    journey: { message: text, lastWasCrossing: false }, objective: text,
+  });
+  expect(chorusGuidance(f)).toBe(end === 'home' ? 'CHORUS HOME' : 'BOTH WAYS HOME');
+  expect(f.chorus.journey?.message).toBe(text);
 });

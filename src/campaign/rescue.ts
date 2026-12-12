@@ -3,22 +3,22 @@ import { flightOf, supportRating, type FlightChart } from '../sim/flightMastery'
 import { bodyAxes, type Vec3 } from '../sim/math';
 import type { AircraftState, RawKeyState, SimSignals } from '../sim/types';
 import { REGION_NAMES } from './expedition';
-import { condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp, type Tape } from './rescueLog';
+import { checkpoints, condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp, type Tape } from './rescueLog';
 
 export const BRIEFING: Record<Maneuver, string> = {
   soar: 'Drive lost. Cross the shear twice at idle and return faster.',
   recorder: 'Find the orange recorder in the vent channel. Surface safely.',
   match: 'Match Velvet in orbit for five seconds. Brake before the pass.',
   lift: 'Give Velvet the rising edge. Ride a dust column together.',
-  exchange: 'Rock A–D–A. Follow Velvet into the mist.',
+  exchange: 'Rock A–D–A · 1–2–1. Follow Velvet into the mist.',
   divide: 'Ice arch at 460–620 m or sea arch at 120–220 m.',
-  home: 'Below 700 m, rock A–D–A. Wait for Velvet and level out.',
-  depart: 'Rock A–D–A and settle behind Velvet.',
+  home: 'Below 700 m, rock A–D–A · 1–2–1. Level after the reply.',
+  depart: 'Rock A–D–A · 1–2–1. Settle behind Velvet.',
   follow: 'Follow Velvet through the waterfall mist.',
   receive: 'Take lift from Velvet’s rising wingtip.',
   drift: 'Above 1,200 m tap 0. Coast behind Velvet.',
   lagoon: 'Descend to 100–220 m over the lagoon.',
-  return: 'Rock A–D–A together below 700 m. Level out.',
+  return: 'Below 700 m, rock A–D–A · 1–2–1 together. Level out.',
 };
 
 export const TRANSMISSIONS: Record<Maneuver, string> = {
@@ -61,7 +61,8 @@ export function launchRescue(chart: FlightChart, saved: RescueLog, direction: Di
   if (supportRating(chart) !== 15) return;
   const log = readRescueLog(saved, true);
   if (direction === 'reverse' && log.rescue.length !== FINISH) return;
-  const stamps = fresh || log[direction].length === FINISH ? [] : log[direction];
+  const course = checkpoints(log, direction);
+  const stamps = fresh || course.length === FINISH ? [] : course;
   const current = leg(direction, stamps.length);
   const c = new ChorusFlight(direction, current.world);
   c.journey = new Journey(direction, stamps);
@@ -74,6 +75,10 @@ export function launchRescue(chart: FlightChart, saved: RescueLog, direction: Di
   c.joined = direction === 'reverse' || stamps.length >= 5;
   c.matchedSeconds = c.joined && direction === 'rescue' ? 5 : 0;
   c.leading = direction === 'reverse' || stamps.length >= 9;
+  // Restore only the local maneuver whose passage is still ahead. An
+  // earlier flight's trust memory cannot stand in for new wake work.
+  c.exchanged = current.crossing && current.maneuver === 'exchange';
+  c.sharedLift = current.crossing && (current.maneuver === 'lift' || current.maneuver === 'receive');
   c.soaring = direction === 'rescue' && stamps.length >= 1;
   c.recorder = direction === 'rescue' && stamps.length >= 3;
   c.objective = c.journey.guide();
@@ -120,8 +125,8 @@ function level(p: AircraftState) {
   return axes.up.y > 0.93 && Math.abs(p.vel.y) < 12 && Math.abs(p.controls.roll) < 0.25;
 }
 
-function steady(p: AircraftState) {
-  return Math.abs(p.flight?.pilotG ?? 10) < 3 && Math.abs(p.vel.y) < 24 &&
+function steady(p: AircraftState, verticalReference = 0) {
+  return Math.abs(p.flight?.pilotG ?? 10) < 3 && Math.abs(p.vel.y - verticalReference) < 24 &&
     Math.hypot(p.vel.x, p.vel.z) > 35 && Math.hypot(p.omega.x, p.omega.y, p.omega.z) < 0.7;
 }
 
@@ -163,6 +168,12 @@ export class Journey {
 
   constructor(readonly direction: Direction, readonly stamps: Stamp[]) {
     this.current = leg(direction, stamps.length);
+  }
+
+  // The world changes before the next physics step certifies the crossing.
+  // On that first frame and until the coast is earned, hold orbital height.
+  get awaitingDrift() {
+    return this.current.crossing ? this.current.maneuver === 'receive' : this.current.maneuver === 'drift';
   }
 
   guide() {
@@ -220,24 +231,37 @@ export class Journey {
       return;
     }
     const cleared = safe && (!paired || together && pairReady(c, p, wing));
+    // Retain the achieved half of a two-part leg while the pilots recover.
+    // An interruption still clears the hold and the paired plume samples.
+    if (!crossing && (gap || !safe || f.transit === 1)) {
+      if (maneuver === 'exchange' && c.exchanged) this.prompt = 'Mist · recover level' + vector(p, target);
+      if ((maneuver === 'lift' || maneuver === 'receive') && c.sharedLift) {
+        this.prompt = 'Dust · recover level' + vector(p, target);
+      }
+    }
     if (f.transit === 1) {
       if (crossing && f.destination === destination && cleared) {
         this.crossing = { pairedTransfers: c.pairedTransfers };
-      } else {
-        // Only the opt-in rescue holds an unearned or unaccompanied passage.
-        f.transit = 0.99;
-        this.prompt = !crossing ? BRIEFING[maneuver] : f.destination !== destination
-          ? this.guide() : 'Regroup with Velvet · retry the descent';
+        return;
       }
-      return;
+      // Refuse an unearned passage. A wrong-way dip still needs the
+      // altitude-aware course call below, just like the preceding tick.
+      f.transit = 0.99;
+      if (!crossing || f.destination === destination) {
+        this.prompt = !crossing ? this.prompt || BRIEFING[maneuver] : 'Regroup with Velvet · retry the descent';
+        return;
+      }
     }
     if (crossing) {
       const course = this.direction === 'rescue' ? '000°' : '180°';
       const to = REGION_NAMES[destination];
       if (f.destination === destination) {
         const status = !cleared ? paired ? 'Ease off · regroup' : 'Recover · hold level'
-          : f.transit >= 0.99 ? 'Dip nose to cross' : Math.floor(f.transit * 100) + '% · hold';
+          : f.transit >= 0.99 ? c.orbitJets ? 'Release Space · dip' : 'Dip nose to cross'
+          : Math.floor(f.transit * 100) + '% · hold';
         this.prompt = to + ' · ' + course + ' · ' + status;
+      } else if (c.orbitJets) {
+        this.prompt = 'Release Space · ' + (p.pos.y >= 1200 ? 'turn ' + course : 'climb');
       } else if (p.pos.y >= 1200) {
         this.prompt = to + ' · turn ' + course + ' · hold for 900 m';
       } else {
@@ -249,9 +273,13 @@ export class Journey {
     // descent cue before the local close-formation task begins.
     if (p.pos.y >= 850 && maneuver !== 'match' && maneuver !== 'drift' && maneuver !== 'soar') {
       this.interrupt();
-      this.prompt = 'Descend below 850 m · Y for approach';
+      this.prompt = c.orbitJets ? 'Release Space · descend' : 'Descend below 850 m · Y for approach';
       return;
     }
+    // Proximity to the moving water is expected on a commanded entry. Keep
+    // the fine input cue available to the instrument hazard filter. Continue
+    // to withhold the stamp until both the craft and pilot have recovered.
+    if (maneuver === 'recorder') this.prompt = c.oceanCue;
     if (gap || !safe || paired && !together) {
       this.interrupt();
       if (maneuver === 'home' || maneuver === 'return') c.answered = false;
@@ -264,7 +292,6 @@ export class Journey {
       return;
     }
     if (maneuver === 'recorder') {
-      this.prompt = c.oceanCue;
       if (c.recorder && f.medium === 'air') this.stamp(p);
       return;
     }
@@ -283,9 +310,21 @@ export class Journey {
       case 'lagoon':
         good = this.directed >= 12 && follow && p.pos.y > 100 && p.pos.y < 220 && wing.pos.y < 240;
         break;
-      case 'drift':
-        good = this.cut && follow && p.pos.y >= 1200 && p.controls.throttle < 0.01 && !p.controls.boostRequested;
+      case 'drift': {
+        // Gravity accelerates both ships. Judge motion against Velvet, and
+        // check actual translational impulse including spool-down and jets.
+        const coasting = !p.controls.boostRequested && p.controls.throttle === 0 &&
+          p.aero.energyBudget?.poweredImpulse === 0;
+        const matched = c.leading && c.ahead > 4 && c.range >= 16 && c.range <= 75 &&
+          c.relativeSpeed <= 3 && steady(p, wing.vel.y) && steady(wing, p.vel.y);
+        const high = Math.min(p.pos.y, wing.pos.y) >= 1200;
+        good = this.cut && high && matched && coasting;
+        this.prompt = !high ? 'Both above 1,200 m' : !this.cut ? BRIEFING.drift
+          : !coasting ? c.orbitJets ? 'Release jets · coast' : '0 · wait for idle'
+          : !matched ? 'Trail 16–75 m · ΔV ≤3 m/s'
+          : 'Coast with Velvet · ' + Math.floor(this.held / 1.2) + '%';
         break;
+      }
       case 'exchange': case 'follow': {
         if (maneuver === 'exchange' && !c.exchanged) {
           this.prompt = c.pilotCue;
@@ -296,7 +335,9 @@ export class Journey {
         // curtain also supports a high pass above the karst bridge.
         if ((p.aero.waterfallProximity ?? 0) > 0.2) this.lastPlume = tick;
         if ((wing.aero.waterfallProximity ?? 0) > 0.2) this.lastWingPlume = tick;
-        this.prompt = 'Mist · trail at 180 m' + vector(p, target);
+        this.prompt = (c.range >= 92 ? 'Mist · close to 50 m'
+          : c.relativeSpeed >= 18 ? 'Mist · ΔV under 18 m/s'
+          : 'Mist · alt 180 m' + vector(p, target));
         good = this.directed >= 12 && follow && tick - Math.min(this.lastPlume, this.lastWingPlume) < 600;
         if (good) this.prompt = 'Mist clear · hold formation';
         break;
@@ -322,13 +363,17 @@ export class Journey {
         const pick = pass ? 'pass' : coast ? 'coast' : undefined;
         if (this.route !== pick) this.held = 0;
         this.route = pick;
-        const pairedLine = c.range >= 15 && c.range < 80 && c.relativeSpeed < 10 &&
-          Math.abs(p.pos.y - wing.pos.y) <= 30;
-        good = this.directed >= 12 && pairedLine && settled && !!pick;
+        const heightGap = Math.abs(p.pos.y - wing.pos.y);
+        const correction = !Number.isFinite(heightGap + c.range + c.relativeSpeed) ? 'Regroup with Velvet'
+          : c.range < 15 ? 'Open to 15 m'
+          : c.range >= 80 ? 'Close to 15–79 m'
+          : heightGap > 30 ? 'Match height · within 30 m'
+          : c.relativeSpeed >= 10 ? 'Match speed · ΔV under 10 m/s' : '';
+        good = this.directed >= 12 && !correction && settled && !!pick;
         seconds = pass ? 1 : 2;
         const limit = mine || (theirs && 'Velvet · ' + theirs);
         const reef = p.pos.z > 220 || this.coastalApproach && p.pos.z > 0;
-        this.prompt = pick ? !pairedLine ? 'Close to 15–80 m · match height'
+        this.prompt = pick ? correction ? correction
           : this.directed < 12 ? 'Trim your line with Velvet'
           : !settled ? 'Ease level with Velvet'
           : (pass ? 'Ice arch' : 'Sea arch') + ' · hold ' + Math.floor(this.held / (1.2 * seconds)) + '%'
@@ -376,10 +421,18 @@ export function reportJourney(c: ChorusFlight, log: RescueLog): boolean {
   const j = c.journey;
   if (!j?.dirty) return false;
   j.dirty = false;
-  if (j.stamps.length >= log[j.direction].length) log[j.direction] = j.stamps.slice();
+  if (log[j.direction].length === FINISH && j.stamps.length < FINISH) {
+    (log.rerun ??= {})[j.direction] = j.stamps.slice();
+  } else if (j.stamps.length >= log[j.direction].length) {
+    log[j.direction] = j.stamps.slice();
+    if (log.rerun) {
+      delete log.rerun[j.direction];
+      if (!log.rerun.rescue && !log.rerun.reverse) delete log.rerun;
+    }
+  }
   // A handoff can save just one frame in the new world. Keep the last
   // earned reel available until another local maneuver has been flown.
-  const finish = j.lastWasCrossing ? undefined : c.tape.snapshot();
+  const finish = j.lastWasCrossing ? undefined : c.tape.snapshot(true);
   if (finish && finish.samples.length > 1) {
     const index = j.stamps.length - 1;
     const direction = j.direction;

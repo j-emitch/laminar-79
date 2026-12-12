@@ -24,8 +24,10 @@ function fly(
     spawn.pos.x += line.dx;
     spawn.vel.z -= line.speed;
   }
-  const arrivalTick = phase === 'crest' ? undefined : Math.round(HALF_SWELL_SECONDS / FIXED_DT);
-  sim.initWorld({ ...enc, expedition: true, spawns: [spawn], encounterId: enc.id, arrivalTick });
+  const practiceTick = phase === 'crest' ? undefined : Math.round(HALF_SWELL_SECONDS / FIXED_DT);
+  sim.initWorld({ ...enc, expedition: true, spawns: [spawn], encounterId: enc.id, practiceTick });
+  expect(sim.passage.inbound).toBe(false);
+  expect(sim.tickCount).toBe(practiceTick ?? 0);
   const p = sim.getPlayer()!, f = p.flight!;
   const c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.surf = phase;

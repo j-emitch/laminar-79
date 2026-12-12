@@ -148,8 +148,16 @@ export function updateControlLaw(
   const prevRawPitch = typeof state._rawPitch === 'number' && Number.isFinite(state._rawPitch) ? state._rawPitch : state.pitch;
   const prevRawRoll = typeof state._rawRoll === 'number' && Number.isFinite(state._rawRoll) ? state._rawRoll : state.roll;
   const prevRawYaw = typeof state._rawYaw === 'number' && Number.isFinite(state._rawYaw) ? state._rawYaw : state.yaw;
-  state._rawPitch = stepAxis(prevRawPitch, pitchTarget, dt, effAttack, tuning.tauRelease);
-  state._rawRoll = stepAxis(prevRawRoll, rollTarget, dt, effAttack, tuning.tauRelease);
+  // A mechanical short throw precedes the spring, pressure stiffness and
+  // nonlinear linkage. Release timing and all steering remain manual.
+  if (tier === 'stardust') {
+    state.shortThrow = Boolean(raw.finePitch || raw.fineRoll);
+    state.meteredPitch = Boolean(raw.meteredPitch);
+  }
+  const pitchTravel = tier === 'stardust' && raw.finePitch ? 0.4 : 1;
+  const rollTravel = tier === 'stardust' && raw.fineRoll ? 0.56 : 1;
+  state._rawPitch = stepAxis(prevRawPitch, pitchTarget * pitchTravel, dt, effAttack, tuning.tauRelease);
+  state._rawRoll = stepAxis(prevRawRoll, rollTarget * rollTravel, dt, effAttack, tuning.tauRelease);
   state._rawYaw = stepAxis(prevRawYaw, yawTarget, dt, effAttack * 1.1, tuning.tauRelease * 1.1);
   state.pitch = shapeControlAxis(state._rawPitch);
   state.roll = shapeControlAxis(state._rawRoll);

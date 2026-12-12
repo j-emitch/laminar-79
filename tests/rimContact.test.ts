@@ -4,6 +4,7 @@ import { CHORUS, ChorusFlight, chorusStep, wingSpawn } from '../src/sim/chorus';
 import { type CraftSpawnConfig, FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { vLen, vSub } from '../src/sim/math';
 import { SPACE_ALTITUDE } from '../src/sim/passage';
+import { orbitalContact } from '../src/sim/orbitalContact';
 import { atmosphericContact, sweepRims } from '../src/sim/rimContact';
 import { calypsoApproach } from '../src/sim/velvetPilot';
 
@@ -81,4 +82,24 @@ it.each(['solo', 'rival'] as const)('leaves a near-identical %s approach outside
   sim.step({});
   for (const craft of [p, w]) expect(craft.aero.energyBudget!.constraints).toBe(0);
   expect(p.vel.x - w.vel.x).toBeGreaterThan(29);
+});
+
+it.each([
+  [-0.0001, -0.0001], [-0.25, 0.25], [0.25, -0.25], [0, 0], [0.0001, 0.0001],
+])('resolves a single strike across the handoff at %f m and %f m from the space boundary', (a, b) => {
+  const { sim, p, w, c, radius } = incoming();
+  p.pos.y = SPACE_ALTITUDE + a;
+  w.pos.y = SPACE_ALTITUDE + b;
+  const inSpace = Math.min(a, b) >= 0;
+  expect(!!orbitalContact(p, w, FIXED_DT)).toBe(inSpace);
+  expect(!!atmosphericContact(p, w, FIXED_DT)).toBe(!inSpace);
+  sim.step({});
+  expect(c.orbitStruck).toBe(inSpace);
+  expect(c.wingmate.breakaway > 0).toBe(!inSpace);
+  const reduced = p.mass * w.mass / (p.mass + w.mass);
+  const normalSquared = 30 ** 2 * (1 - ((a - b) / radius) ** 2);
+  const work = () => p.mass * p.aero.energyBudget!.constraints + w.mass * w.aero.energyBudget!.constraints;
+  expect(work()).toBeCloseTo(-0.5 * reduced * normalSquared * (1 - 0.42 ** 2), 6);
+  sim.step({});
+  expect(work()).toBe(0);
 });

@@ -208,6 +208,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private lastReadings?: ReturnType<typeof instruments>;
   private lastRecovery?: string;
   private lastCue?: string;
+  private lastTransmission?: string;
+  private lastPrediction?: string;
   private lastClosing?: ReturnType<typeof closingState>;
   private lastWake?: ReturnType<typeof wakePhase>;
   private lastTail = false;
@@ -518,7 +520,12 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const receiving = !timing || (signals && maneuverReply(flight, timing, signals.simTime));
     const bearing = showPlot && receiving && hasContact(flight?.chorus) ? tactical?.bearing : '';
     const story = !recovery && !timing && !bearing && flight?.chorus ? tactical?.story : '';
-    const cue = bearing || story || chorusGuidance(flight) || flight?.cue;
+    // The radio occupies its own row above the action. A steady plot
+    // must not hide a broken five-second hold or the next trim pulse.
+    const transmission = bearing || story;
+    const cue = chorusGuidance(flight) || flight?.cue;
+    const prediction = bearing && flight?.chorus?.orbitReport ?
+      (flight.chorus.orbitPlot ?? '') + flight.chorus.orbitReport : undefined;
     // Snapshot mutable crew values. An opening/closing reversal or
     // the start or loss of a real wake hold must reach the tube on the
     // same frame as the mirror, even between ordinary 30 Hz sweeps.
@@ -533,6 +540,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       Math.abs(power - this.lastPower) > 0.2 || (power > 1.1) !== (this.lastPower > 1.1) ||
       (power < -1) !== (this.lastPower < -1) ||
       report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
+      prediction !== this.lastPrediction || transmission !== this.lastTransmission ||
       cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
@@ -563,6 +571,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     this.lastReadings = data;
     this.lastRecovery = recovery;
     this.lastCue = cue;
+    this.lastTransmission = transmission;
+    this.lastPrediction = prediction;
     this.lastTiming = timing;
     this.lastCarve = flight?.carve;
     this.lastMedium = flight?.medium;
@@ -625,9 +635,14 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillText(value(data.depth), x, 108, RIGHT_W - 8);
       ctx.fillStyle = data.near ? '#ff5890' : data.lowBed ? '#ffcf65' : '#54ffeb';
       ctx.fillText(value(data.clearance), x, 201, RIGHT_W - 8);
-      ctx.font = 'bold 34px monospace';
+      if (data.throughWater !== null) {
+        ctx.font = 'bold 29px monospace';
+        ctx.fillStyle = data.tooFast ? '#ff5890' : '#54ffeb';
+        ctx.fillText(data.throughWater.toFixed(1) + ' M/S', x, 230, RIGHT_W - 8);
+      }
+      ctx.font = 'bold 31px monospace';
       ctx.fillStyle = data.reserve !== null && data.reserve < 0.2 ? '#ff5890' : '#f1ffff';
-      ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
+      ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 262, RIGHT_W - 8);
       ctx.restore();
     } else if (activeMode !== 'aero' && hasContact(flight?.chorus)) {
       drawFormation(ctx, flight.chorus, flight.world === 'roche_slingshot', true);

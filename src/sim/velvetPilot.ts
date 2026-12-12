@@ -209,11 +209,11 @@ export function velvetImpact(c: ChorusFlight): void {
 function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState, p: AircraftState) {
   const { vel, pos } = w;
   const side = vNorm(vec3(-vel.z, 0, vel.x));
-  const clear = (seconds: number, across = 0) => sim.terrain.sample({
-    x: pos.x + vel.x * seconds + side.x * across,
-    y: pos.y + Math.min(0, vel.y) * seconds,
-    z: pos.z + vel.z * seconds + side.z * across,
-  }).agl;
+  const clear = (seconds: number, across = 0) => sim.terrain.clearanceAt(
+    pos.x + vel.x * seconds + side.x * across,
+    pos.y + Math.min(0, vel.y) * seconds,
+    pos.z + vel.z * seconds + side.z * across,
+  );
   // Forecast the closing arc against the moving moon. The extra radius
   // covers gravitational curvature between here and closest approach.
   m.moon = Math.max(0, m.moon - 6);

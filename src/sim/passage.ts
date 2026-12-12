@@ -91,6 +91,7 @@ export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend:
   // leaving a small residual from cancelling two different atmospheric loads.
   wrench.forceWorld = blend === 1 ? powered : vLerp(wrench.forceWorld, powered, blend);
   wrench.poweredWorld = blend === 1 ? powered : vLerp(wrench.poweredWorld, powered, blend);
+  if (wrench.stripPower) wrench.stripPower.exposure *= 1 - blend;
   wrench.liftTotal *= 1 - blend;
   wrench.dragTotal *= 1 - blend;
   if (blend === 1) wrench.sculptRingTriggered = false;

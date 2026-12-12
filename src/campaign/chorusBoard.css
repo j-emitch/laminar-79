@@ -15,7 +15,7 @@
 }
 .chorus-tape line, .chorus-tape polyline { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
 .chorus-tape input { accent-color: var(--gold); cursor: ew-resize; }
-.chorus-tape select {
+.chorus-tape select, .school-wind select {
   font: inherit;
   color: var(--gold);
   border: 1px solid currentColor;
@@ -26,3 +26,62 @@
   background: #162434;
 }
 .chorus-tape output { display: block; margin-top: 6px; }
+
+.school-head, .school-world {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: bold 12px var(--font-mono);
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.school-head { color: var(--gold); margin: 14px 0 6px; }
+.school-head::after { content: ''; height: 1px; flex: 1; background: #ffd16650; }
+.school-head span {
+  color: #bac5dd;
+  text-transform: none;
+  font-size: 11px;
+  letter-spacing: 0;
+  font-weight: 400;
+}
+.school-world svg {
+  width: 23px;
+  height: 23px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.school-line {
+  display: grid;
+  grid-template-columns: 112px 1fr 280px;
+  align-items: center;
+  gap: 12px;
+  padding-block: 7px;
+  border-bottom: 1px solid #65759b48;
+}
+.school-hint { font-size: 12px; line-height: 1.4; color: #d3daef; }
+.school-wind {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+  color: var(--cyan);
+}
+.school-wind select { padding: 2px; margin: 4px 0 0 3px; }
+.school-wind input { accent-color: var(--gold); margin: 0 3px 0 0; vertical-align: middle; }
+.school-wind summary { cursor: pointer; color: var(--gold); }
+.school-wind details[open] { color: #e4ebff; line-height: 1.5; }
+.school-keys { display: flex; justify-content: end; gap: 6px; flex-wrap: wrap; }
+.school-keys .btn-small { padding: 7px 9px; letter-spacing: .015em; }
+.school-keys .btn-small:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+@media (max-width: 880px) {
+  .school-line { grid-template-columns: 112px 1fr; gap: 5px; }
+  .school-hint { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 550px) {
+  .school-line { display: flex; flex-direction: column; align-items: start; padding-block: 10px; }
+  .school-head { flex-wrap: wrap; }
+  .school-keys { justify-content: start; }
+}

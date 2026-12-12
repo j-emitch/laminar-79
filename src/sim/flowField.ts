@@ -58,9 +58,11 @@ export class FlowField {
   };
 
   private nextSegmentId = 1;
-  private spatialHash = new Map<string, VortexSegment[]>();
+  private spatialHash = new Map<number | string, VortexSegment[]>();
   private hashDirty = true;
   private readonly _waveScratch: OrographicWaveResult = createOrographicWaveResult();
+  private readonly midpoint = vec3();
+  private readonly advection = vec3();
 
   public reset(
     shearLayers: ShearLayerDef[],
@@ -219,6 +221,7 @@ export class FlowField {
   public step(dt: number, simTime: number): void {
     const nuEff = 0.65; // Effective turbulent eddy viscosity (m^2/s)
     const decayTau = 11.5; // Sarpkaya decay timescale (s)
+    const decay = Math.exp(-dt / decayTau);
 
     for (let i = this.segments.length - 1; i >= 0; i--) {
       const seg = this.segments[i];
@@ -231,16 +234,17 @@ export class FlowField {
       // Viscous core growth: r_c(t) = sqrt(r_c0^2 + 4 * nu * dt)
       seg.coreRadius = Math.sqrt(seg.coreRadius * seg.coreRadius + 4 * nuEff * dt);
       // Circulation decay
-      seg.gamma *= Math.exp(-dt / decayTau);
+      seg.gamma *= decay;
 
       // Gently advect vortex endpoints with ambient wind (excluding self-wake)
-      const mid = vec3(
-        0.5 * (seg.p0.x + seg.p1.x),
-        0.5 * (seg.p0.y + seg.p1.y),
-        0.5 * (seg.p0.z + seg.p1.z)
-      );
-      const amb = this.sampleAmbientWind(mid, simTime);
-      const adv = vScale(amb, dt * 0.35);
+      const mid = this.midpoint;
+      mid.x = 0.5 * (seg.p0.x + seg.p1.x);
+      mid.y = 0.5 * (seg.p0.y + seg.p1.y);
+      mid.z = 0.5 * (seg.p0.z + seg.p1.z);
+      const adv = this.sampleAmbientWindInto(mid, simTime, this.advection);
+      adv.x *= dt * 0.35;
+      adv.y *= dt * 0.35;
+      adv.z *= dt * 0.35;
       // Wake settles slowly downward via mutual induction
       adv.y -= 0.45 * dt;
       seg.p0.x += adv.x;
@@ -253,7 +257,7 @@ export class FlowField {
       // Crow instability: mature segments gently undulate & flag for neon ring visualization
       if (!seg.isRing && seg.age > 5.5) {
         seg.isRing = true;
-        seg.ringCenter = mid;
+        seg.ringCenter = { ...mid };
         seg.ringNormal = vec3(0, 0, 1);
         seg.ringRadius = clamp(seg.coreRadius * 2.1, 4, 14);
       }
@@ -266,7 +270,12 @@ export class FlowField {
     this.hashDirty = true;
   }
 
-  private cellKey(cx: number, cy: number, cz: number): string {
+  private cellKey(cx: number, cy: number, cz: number): number | string {
+    // Pack the common 70 m grid into 30 bits. Preserve exact coordinates
+    // beyond ±35 km without wrapping a distant wake onto the local grid.
+    if (cx >= -512 && cx < 512 && cy >= -512 && cy < 512 && cz >= -512 && cz < 512) {
+      return (cx * 1024 + cy) * 1024 + cz;
+    }
     return `${cx},${cy},${cz}`;
   }
 
@@ -318,6 +327,22 @@ export class FlowField {
       const r2 = dx * dx + dz * dz;
       const maxR = layer.radius * 1.45;
       if (r2 > maxR * maxR) continue;
+
+      // A finite train of standing billows in a mountain shear layer.
+      // Streamfunction psi = U/k (sin(kz) - 1) exp(-(x²/L² + y²/H²)/2).
+      // (d psi/dz, -d psi/dy) gives upflow, sink and return flow with
+      // zero divergence and zero velocity at both ends of the train.
+      const wave = layer.billows;
+      if (wave) {
+        const distance = pos.z - wave.crestZ;
+        if (distance <= 0.25 * wave.wavelength && distance >= -2.75 * wave.wavelength) {
+          const k = 2 * Math.PI / wave.wavelength;
+          const h = (pos.y - layer.altitude) / wave.depth;
+          const u = wave.peak * Math.exp(-0.5 * (h * h + (dx / wave.span) ** 2));
+          vy += u * Math.cos(k * distance);
+          vz += u * (Math.sin(k * distance) - 1) * h / (k * wave.depth);
+        }
+      }
 
       const radialFade = clamp(1 - Math.sqrt(r2) / maxR, 0, 1);
       const smoothFade = radialFade * radialFade * (3 - 2 * radialFade);

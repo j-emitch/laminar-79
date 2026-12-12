@@ -61,6 +61,9 @@ export type FlightLawMode = 'SAS' | 'TRIM_HOLD' | 'DIRECT';
 export interface RawKeyState {
   /** RCS lever deflections (right, up, forward). Only used in a passage. */
   jets?: Vec3;
+  meteredPitch?: boolean; // Pilot just selected a fixed-duration pitch stroke
+  finePitch?: boolean; // Pilot-selected short travel on a manual Stardust stroke
+  fineRoll?: boolean;
   pitchUp: boolean;
   pitchDown: boolean;
   rollLeft: boolean;
@@ -85,6 +88,8 @@ export interface RawKeyState {
 
 export interface ControlState {
   pitchCommand?: number; // signed requested pressure before the stick springs back
+  meteredPitch?: boolean; // One-shot announcement to the instructor
+  shortThrow?: boolean; // Current manual O pressure, for instruction selection
   pitch: number; // -1 (nose down) .. +1 (nose up)
   roll: number; // -1 (roll left) .. +1 (roll right)
   yaw: number; // -1 (yaw left / slide left) .. +1 (yaw right / slide right)
@@ -172,6 +177,7 @@ export interface ShearLayerDef {
   centerX: number;
   centerZ: number;
   phaseOffset: number;
+  billows?: { crestZ: number; wavelength: number; depth: number; peak: number; span: number };
 }
 
 export interface ThermalColumnDef {

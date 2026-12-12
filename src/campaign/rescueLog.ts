@@ -56,11 +56,17 @@ export interface Stamp {
 }
 
 // Store only bounded, integer telemetry, never player input text or live objects.
-export type Sample = [altitude: number, speed: number, loadTenths: number, supportPct: number,
+type Frame = [altitude: number, speed: number, loadTenths: number, supportPct: number,
   throttlePct: number, range: number, closing: number, wakeWatts: number, pitch: number, roll: number];
+// Crosswind work is cumulative over the same unpowered interval as the CRT.
+// 0 before idle, 1 live, 2 last interrupted interval, 3 earned return.
+export type Sample = Frame | [...Frame, horizontal: number, vertical: number,
+  drag: number, net: number, phase: number];
 export interface Tape {
   world: FlightWorld;
   samples: Sample[];
+  /** A stop between the 4 Hz samples shortens only the last interval. */
+  tailTicks?: number;
 }
 /** One recording per local objective and direction. Keep the wake or lead
  * exchange separately when the flight to the next landmark outlasts the reel. */
@@ -76,9 +82,27 @@ export interface RescueLog {
   rescue: Stamp[];
   reverse: Stamp[];
   tape?: Tape;
+  pinnedGlide?: Tape;
   archive?: Recording[];
+  /** A new trip may advance without erasing the original homecoming. */
+  rerun?: Partial<Record<Direction, Stamp[]>>;
 }
+
+export function checkpoints(log: RescueLog, direction: Direction): Stamp[] {
+  return log.rerun?.[direction] ?? log[direction];
+}
+
 const CAPACITY = 96;
+const SAMPLE_TICKS = 30;
+
+/** Measured from the first sample, including after the ring wraps.
+ * Older recordings have no fine stop time and retain their 4 Hz spacing. */
+export function sampleTick(tape: Tape, index = tape.samples.length - 1): number {
+  if (index > 0 && index === tape.samples.length - 1 && tape.tailTicks !== undefined) {
+    return (index - 1) * SAMPLE_TICKS + tape.tailTicks;
+  }
+  return index * SAMPLE_TICKS;
+}
 
 export function condition(p: AircraftState): Condition {
   return {
@@ -129,10 +153,17 @@ function readRoute(raw: unknown, direction: Direction): Stamp[] {
 
 function readTape(tape?: Tape): Tape | undefined {
   if (!tape || !isFlightWorld(tape.world) || !Array.isArray(tape.samples) ||
-    tape.samples.length === 0 || tape.samples.length > CAPACITY || !tape.samples.every(
-      row => Array.isArray(row) && row.length === 10 && row.every(n => Number.isInteger(n) && Math.abs(n) < 1e7)
+    tape.samples.length === 0 || tape.samples.length > CAPACITY || !Array.from(tape.samples).every(
+      row => Array.isArray(row) && (row.length === 10 || row.length === 15) && row.length === tape.samples[0].length &&
+        Array.from(row).every(n => Number.isInteger(n) && Math.abs(n) < 1e7) &&
+        (row.length === 10 || (row.length === 15 && tape.world === 'calibration' &&
+          row[14] >= 0 && row[14] <= 3 && Math.abs(row[10] + row[11] + row[12] - row[13]) <= 1))
     )) return;
-  return { world: tape.world, samples: tape.samples.map(row => [...row]) };
+  const restored: Tape = { world: tape.world, samples: tape.samples.map(row => [...row]) };
+  const ticks = tape.tailTicks;
+  if (ticks !== undefined && Number.isInteger(ticks) && ticks > 0 && ticks < SAMPLE_TICKS &&
+      restored.samples.length > 1) restored.tailTicks = ticks;
+  return restored;
 }
 
 export function readRescueLog(raw: unknown, qualified: boolean): RescueLog {
@@ -140,8 +171,15 @@ export function readRescueLog(raw: unknown, qualified: boolean): RescueLog {
   const rescue = qualified ? readRoute(value.rescue, 'rescue') : [];
   const reverse = rescue.length === FINISH ? readRoute(value.reverse, 'reverse') : [];
   const log: RescueLog = { rescue, reverse };
+  for (const direction of ['rescue', 'reverse'] as const) {
+    if (log[direction].length !== FINISH) continue;
+    const stamps = readRoute(value.rerun?.[direction], direction);
+    if (stamps.length && stamps.length < FINISH) (log.rerun ??= {})[direction] = stamps;
+  }
   const tape = readTape(value.tape);
   if (tape) log.tape = tape;
+  const pinned = readTape(value.pinnedGlide);
+  if (pinned?.samples.some(row => row.length === 15 && row[14])) log.pinnedGlide = pinned;
   if (Array.isArray(value.archive)) {
     for (const clip of value.archive.slice(0, OUT.length + BACK.length)) {
       if (!clip || typeof clip !== 'object') continue;
@@ -169,12 +207,16 @@ function sample(value: number) {
   return Math.round(value) + 0;
 }
 
-/** Last 24 simulation seconds, sampled at 4 Hz. A handoff starts a new tape
- * because two local altitude datums cannot share a continuous trace. */
+/** Last 24 simulation seconds, sampled at 4 Hz. Preserve the signed seat
+ * extreme from all 30 physics steps in each interval. A handoff starts
+ * a new tape because two local altitude datums cannot share a trace. */
 export class FlightTape {
   private frames: Sample[] = [];
   private head = 0;
   private world?: FlightWorld;
+  private seatPeak = 0;
+  private tail?: Sample;
+  private tailTicks = 0;
 
   record(p: AircraftState, tick: number): void {
     const f = p.flight;
@@ -182,22 +224,39 @@ export class FlightTape {
     if (!f || !c) return;
     if (this.world !== f.world) {
       this.frames.length = this.head = 0;
+      this.seatPeak = 0;
       this.world = f.world;
     }
-    if (tick % 30) return;
-    this.frames[this.head] = [
+    if (Math.abs(f.pilotG) > Math.abs(this.seatPeak)) this.seatPeak = f.pilotG;
+    const frame: Frame = [
       sample(p.pos.y), sample(Math.hypot(p.vel.x, p.vel.y, p.vel.z)),
-      sample(10 * f.pilotG), sample(100 * f.reserve), sample(100 * p.controls.throttle),
+      sample(10 * this.seatPeak), sample(100 * f.reserve), sample(100 * p.controls.throttle),
       Number.isFinite(c.range) ? sample(c.range) : -1, sample(c.closing), sample(c.wakePower),
       sample(p.controls.pitch * 100), sample(p.controls.roll * 100),
     ];
+    const g = c.glide;
+    if (g.crosswind && f.world === 'calibration') {
+      const phase = c.soaring ? 3 : g.tracking ? 1 : g.receipt ? 2 : 0;
+      this.tail = [...frame, sample(g.horizontalWind), sample(g.wind - g.horizontalWind),
+        sample(g.drag), sample(g.wind + g.drag), phase];
+    } else this.tail = frame;
+    this.tailTicks = tick % SAMPLE_TICKS;
+    if (this.tailTicks) return;
+    this.frames[this.head] = this.tail;
     this.head = (this.head + 1) % CAPACITY;
+    this.seatPeak = 0;
+    this.tail = undefined;
   }
 
-  snapshot(): Tape | undefined {
-    if (this.world && this.frames.length) return {
-      world: this.world, samples: this.frames.slice(this.head).concat(this.frames.slice(0, this.head)),
-    };
+  snapshot(includeTail = false): Tape | undefined {
+    if (!this.world) return;
+    const samples = this.frames.slice(this.head).concat(this.frames.slice(0, this.head));
+    if (includeTail && this.tail) {
+      samples.push(this.tail);
+      if (samples.length > CAPACITY) samples.shift();
+      if (samples.length > 1) return { world: this.world, samples, tailTicks: this.tailTicks };
+    }
+    if (samples.length) return { world: this.world, samples };
   }
 }
 

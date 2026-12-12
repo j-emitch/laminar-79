@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultDossier, hydrateChart } from '../src/ai/dossier';
+import { positionCrew } from '../src/campaign/crewLaunch';
 import { region } from '../src/campaign/expedition';
 import { retryApproach } from '../src/campaign/flightLessons';
 import { expeditionVector } from '../src/campaign/routeBoard';
@@ -9,8 +10,8 @@ import { recordLoad } from '../src/cockpit/loadHistory';
 import { pressCrewSwitch, wingLamp } from '../src/cockpit/formationScope';
 import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
-import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
-import { ChorusFlight } from '../src/sim/chorus';
+import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
+import { ChorusFlight, chorusInputs, chorusStep } from '../src/sim/chorus';
 import { FlightJudge } from '../src/sim/flightJudge';
 
 function waterFlight(tier: 'stardust' | 'velvet_saucer', inbound = false) {
@@ -62,6 +63,106 @@ describe('the physical display between ordinary repaints', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps a measured Wave recovery on the flight glass until the next safety call', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'calibration';
+    const c = f.chorus = new ChorusFlight('practice', f.world);
+    c.energyCue = f.cue = 'CATCH PUSH 0.04s';
+    c.glide.target = 'O + [5] CATCH PUSH';
+    const panel = instruments(signals, p);
+    expect(timedAction(panel)).toBe(c.glide.target);
+    setGlobalCrtMode('nav');
+    display.update(p, signals.beatPhase, 0.04, signals, true);
+    expect(glass).toContain(c.glide.target);
+    f.pilotG = -4;
+    expect(timedAction(instruments(signals, p))).toBe('');
+    c.joined = true;
+    expect(timedAction(panel)).toBe('');
+  });
+
+  it('separates wind work and manual yoke targets and clears them on overload', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const c = p.flight!.chorus = new ChorusFlight('practice', 'calibration');
+    c.glide.exercise = 'crosswind';
+    c.glide.target = '[4] CLIMB +3/11M';
+    c.glide.receipt = 'H+211 V-5 D-102 J/kg';
+    c.energyCue = 'PULL 0.09s';
+    setGlobalCrtMode('nav');
+    setGlobalCrtMode('aero');
+    const frame = () => display.update(p, signals.beatPhase, 0.04, signals, true);
+    frame();
+    expect(glass).toEqual(expect.arrayContaining([c.glide.target, c.glide.receipt, '[4] PULL 0.09s']));
+    expect(glass).not.toContain(c.energyCue);
+    c.glide.fine = 'O + PULL 0.23s';
+    frame();
+    expect(glass).not.toContain(c.glide.fine);
+    expect(glass).toContain(c.glide.receipt);
+    c.glide.preferFine = true;
+    frame();
+    expect(glass).toEqual(expect.arrayContaining([c.glide.fine, 'CLIMB +3/11M', c.glide.receipt]));
+    expect(glass.join()).not.toContain('[4]');
+    expect(glass.join()).not.toContain('0.09s');
+    c.glide.fine = '';
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, report: ['BEARING TO THE PASS'],
+    });
+    for (const mode of ['nav', 'orbit', 'aero'] as const) {
+      setGlobalCrtMode(mode);
+      glass.length = 0;
+      c.glide.target = '[8] BANK 85/249°';
+      c.energyCue = 'ROLL + PULL 0.54s';
+      frame();
+      expect(glass).toContain('[8] ROLL + PULL 0.54s');
+      expect(glass).not.toContain('BEARING TO THE PASS');
+      // Radar uses a different backdrop. Only count writes from the new frame.
+      glass.length = 0;
+      c.glide.target = 'BANK 220/249°';
+      c.energyCue = 'ROLL RIGHT 0.17s';
+      frame();
+      expect(glass).toContain(c.energyCue);
+      expect(glass).not.toContain('[8] ROLL + PULL 0.54s');
+    }
+    glass.length = 0;
+    p.flight!.pilotG = 12;
+    frame();
+    expect(glass).not.toContain(c.glide.target);
+    expect(glass).not.toContain(c.glide.receipt);
+    expect(glass.join()).toContain('+G');
+  });
+
+  it('uses the moving water frame at the coupling boundary and restores air instruments on exit', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.chorus = new ChorusFlight('practice', 'twin_mirrors');
+    f.medium = 'submerged';
+    f.depthM = 14;
+    p.vel = { x: 0, y: 0, z: -70 };
+    p.flowSample.velocity = { x: 0, y: 0, z: -5.01 };
+    setGlobalCrtMode('nav');
+    setGlobalCrtMode('aero');
+    const frame = () => display.update(p, signals.beatPhase, 0.04, signals);
+    frame();
+    expect(instruments(signals, p).tooFast).toBe(false);
+    expect(glass).toContain('WATER 64.9 M/S · TOW <65');
+    p.flowSample.velocity.z = -5;
+    frame();
+    expect(instruments(signals, p).tooFast).toBe(true);
+    expect(glass).toContain('WATER 65.0 M/S · TOW <65');
+    f.chorus.coupled = true;
+    frame();
+    expect(glass).toContain('WATER 65.0 M/S');
+    expect(instruments(signals, p).tooFast).toBe(false);
+    f.medium = 'air';
+    frame();
+    expect(instruments(signals, p).throughWater).toBeNull();
+    expect(glass.join()).not.toContain('WATER ');
+  });
+
   it.each(['polar', 'aero', 'orbit', 'nav'] as const)('answers a live bearing over %s and yields immediately to overload', mode => {
     const { sim, p } = waterFlight('velvet_saucer');
     const signals = sim.step({});
@@ -84,6 +185,39 @@ describe('the physical display between ordinary repaints', () => {
     c.orbitReport = 'PASS 17M IN 2.4S · BEND 1.5M/S';
     frame();
     expect(glass).toEqual(expect.arrayContaining(['VHF 245°', 'PASS 17M IN 2.4S', 'BEND 1.5M/S']));
+    glass.length = 0;
+    c.orbitReport = 'PASS 22M IN 10.3S · LYRA 65M IN 9.7S · BEND 17.9M/S R';
+    frame();
+    expect(glass).toEqual(expect.arrayContaining(['VHF 245°', 'PASS 22M 10.3S', 'LYRA 65M 9.7S', 'BEND 17.9M/S R']));
+    c.orbitReport = 'RIM HIT IN 0.5S · BEND 0.1M/S R';
+    frame();
+    expect(glass).toContain('RIM HIT IN 0.5S');
+    c.orbitReport = 'RIM HIT NOW · LYRA 23M IN 0.8S · BEND 1.7M/S R';
+    frame();
+    expect(glass).toEqual(expect.arrayContaining(['RIM HIT NOW', 'LYRA 23M 0.8S']));
+    c.orbitReport = 'RANGE 67M IN 8.3S · LYRA WING HIT IN 8.3S · BEND 1.2M/S L';
+    frame();
+    expect(glass).toEqual(expect.arrayContaining(['RANGE 67M 8.3S', 'LYRA WING HIT 8.3S', 'BEND 1.2M/S L']));
+    c.orbitReport = 'PASS 22M IN 10.3S · LYRA IMPACT IN 8.2S · BEND 17.9M/S R';
+    frame();
+    expect(glass).toContain('LYRA IMPACT 8.2S');
+    glass.length = 0;
+    c.orbitPlot = 'DRIVE 12S';
+    c.orbitReport = 'RANGE 54M IN 12.0S · LYRA 65M IN 9.7S · BEND 17.9M/S R';
+    frame();
+    expect(glass).toEqual(expect.arrayContaining(['245° DRIVE 12S', 'RANGE 54M 12.0S', 'LYRA 65M 9.7S']));
+    glass.length = 0;
+    c.orbitPlot = 'SPACE 12S';
+    frame();
+    expect(glass).toContain('245° SPACE 12S');
+    c.orbitPlot = 'SPACE 11.2S';
+    c.orbitReport = 'RIM HIT IN 11.2S · BEND 0.0M/S';
+    frame();
+    const direction = rows.find(row => row.text === '245° SPACE 11.2S')!;
+    const bend = rows.find(row => row.text === 'BEND 0.0M/S')!;
+    expect(direction.y).toBe(bend.y);
+    expect(bend.x - direction.x - direction.width).toBeGreaterThanOrEqual(24);
+    expect(bend.x + bend.width).toBeLessThanOrEqual(496);
     // Radar and polar use distinct backdrops. Inspect actual next-frame writes.
     glass.length = 0;
     p.flight!.pilotG = 9;
@@ -168,6 +302,14 @@ describe('the physical display between ordinary repaints', () => {
     expect(glass.join()).not.toContain('020°');
 
     c.pilotCue = '';
+    c.orbitCue = 'CONTACT · SPACE + Q';
+    c.range = 35.44;
+    c.ahead = -35.44;
+    c.relativeSpeed = 0;
+    glass.length = 0;
+    frame();
+    expect(glass).toContain(c.orbitCue);
+    expect(glass.join()).not.toMatch(/020°|REGROUP|LOWER NOSE/);
     c.joined = false;
     c.range = 3.1;
     c.ahead = -3.1;
@@ -235,7 +377,8 @@ describe('the physical display between ordinary repaints', () => {
       signals.simTime += FIXED_DT;
       display.update(p, signals.beatPhase, FIXED_DT, signals, true);
     };
-    for (const cue of ['BANK · A TO LEVEL', 'BANK · D TO LEVEL', 'CHORUS · TAP SHIFT',
+    for (const cue of ['RELEASE E · HOLD LINE', 'RELEASE Q · HOLD LINE',
+      'BANK · A TO LEVEL', 'BANK · D TO LEVEL', 'CHORUS · TAP SHIFT',
       'SHIFT · MORE POWER', 'SHIFT · TAP TO CLOSE', 'RELEASE SHIFT · WAIT', 'RELEASE · LEVEL WINGS']) {
       if (cue === 'RELEASE · LEVEL WINGS') f.world = 'grand_harmonic';
       c.pilotCue = cue;
@@ -346,6 +489,83 @@ describe('the physical display between ordinary repaints', () => {
     expect(planner.every(r => r.font === 'bold 28px monospace' && r.y <= 264 && r.x + r.width <= 291)).toBe(true);
     expect(glass).toContain('FWD 42m');
     expect(glass.at(-1)).toBe('HOLD · 3.0 / 5 S');
+  });
+
+  it('withdraws a broken Stardust orbital hold on the first burn tick during a live VHF plot', () => {
+    const sim = new FluidSimEngine(1979);
+    const world = 'roche_slingshot';
+    const enc = region(world);
+    const c = new ChorusFlight('practice', world);
+    const spawns: CraftSpawnConfig[] = [{
+      id: 'player', name: 'Pilot', isPlayer: true, tier: 'stardust', upgrades: createDefaultDossier().upgrades,
+      pos: enc.playerSpawnPos, vel: enc.playerSpawnVel,
+    }];
+    positionCrew(enc, c, spawns);
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns });
+    const p = sim.getPlayer()!;
+    p.flight!.chorus = c;
+    const burn = (forward: boolean) => {
+      const i = sim.tickCount;
+      const keys = { player: { ...createEmptyRawKeys(), throttleMode: 'persistent' as const, signature: true,
+        throttleDown: i >= 920 && i < 958, throttleUp: forward } };
+      chorusInputs(sim, keys);
+      const s = sim.step(keys);
+      chorusStep(sim, s);
+      return s;
+    };
+    while (sim.tickCount < 1008) burn(false);
+    pressCrewSwitch(p.flight!, sim.simTime, 'R');
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, bearing: 'VHF · CHORUS 000°',
+    });
+    const frame = (forward: boolean) => {
+      const s = burn(forward);
+      display.update(p, s.beatPhase, FIXED_DT, s, true);
+    };
+    frame(false);
+    frame(false);
+    expect(glass.at(-1)).toBe('HOLD · 0.4 / 5 S');
+    expect(glass).toContain('ΔV 2.9');
+    const report = c.orbitReport;
+    for (let i = 0; i < 3; i++) {
+      frame(true);
+      expect(c.orbitReport).toBe(report);
+      expect(c.matchedSeconds).toBe(0);
+      expect(c.relativeSpeed).toBeGreaterThan(3);
+      expect(glass.at(-1)).toBe(c.orbitCue);
+      expect(glass).toContain('ΔV ' + c.relativeSpeed.toFixed(1));
+      expect(glass).toContain('VHF 243');
+    }
+  });
+
+  it('repaints guidance independently from a stable report without oversampling a steady track', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'velvet_shear';
+    const c = f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      range: 35, ahead: -31, relativeSpeed: 2, joined: true, pilotCue: 'CHORUS · HOLD LEVEL',
+    });
+    const tactical = {
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, story: 'CHORUS IS HOME',
+    };
+    setGlobalCrtTacticalContext(tactical);
+    const frame = () => {
+      signals.simTime += FIXED_DT;
+      display.update(p, signals.beatPhase, FIXED_DT, signals);
+    };
+    frame();
+    c.pilotCue = 'CHORUS · EASE RIGHT';
+    frame();
+    expect(glass).toEqual(expect.arrayContaining([c.pilotCue, tactical.story]));
+    tactical.story = 'EYES ON THE VALLEY';
+    frame();
+    expect(glass).toContain(tactical.story);
+    const start = display.texture.version;
+    for (let i = 0; i < 120; i++) frame();
+    expect(display.texture.version - start).toBe(30);
   });
 
   it('pairs one Orion clock with the live station limits and keeps time under a load warning', () => {

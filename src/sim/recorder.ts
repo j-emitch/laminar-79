@@ -58,6 +58,15 @@ class Pickup {
 
 const attempts = new WeakMap<AircraftState, Pickup>();
 
+/** The frame loop can drop time without skipping a simulation tick.
+ * Discard the unfinished tow just as on a gap between observations.
+ * Preserve a recovered tape and its debrief. */
+export function interruptRecovery(player: AircraftState, c: ChorusFlight) {
+  if (c.recorder) return;
+  c.coupled = false;
+  attempts.delete(player);
+}
+
 // Give the pilot time to release before the jets spool down or the flaps
 // retract. The targets are velocities, so faster entries need earlier taps.
 // Missing this optional window never cancels an otherwise sound rescue.

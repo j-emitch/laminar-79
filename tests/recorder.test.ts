@@ -1,7 +1,7 @@
 import { instruments, mediumReport, timedAction } from '../src/cockpit/flightInstruments';
 import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
-import { ChorusFlight, chorusStep } from '../src/sim/chorus';
+import { ChorusFlight, chorusStep, interruptChorus } from '../src/sim/chorus';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
 import { bodyAxes, vDot } from '../src/sim/math';
@@ -24,7 +24,7 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
   const c = new ChorusFlight('practice', 'twin_mirrors');
   f.chorus = c;
   const cues = new Set<string>();
-  let pressureTicks = 0;
+  let pressureTicks = 0, contact = 0, dropped = false;
   let pull = Infinity, lift = false, nearest = Infinity;
   let liftSpeed = 0, charge = 0, descending = 0, supported = 0, breach = 0;
   for (let i = 0; i < 1350; i++) {
@@ -45,6 +45,12 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
     }
     if (miss === 'interrupted' && i === 485) continue;
     chorusStep(sim, s);
+    if (c.oceanCue === 'COUPLING · HOLD') contact++;
+    if (!dropped && ((miss === 'backlog' && contact === 13) || (miss === 'tow' && c.coupled))) {
+      interruptChorus(p);
+      expect(c.coupled).toBe(false);
+      dropped = true;
+    }
     if (abort && f.medium === 'submerged') {
       if (Math.hypot(p.pos.x, p.pos.z - 100) < 47 && p.flowSample.velocity.y > 1 &&
           p.controls.pitch > .12 && p.vel.y > 0) supported++;
@@ -62,7 +68,7 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
     if (c.oceanCue.startsWith('LOCKED')) lift = true;
     if (c.recorder || i > 800 && !lift) break;
   }
-  return { c, f, lift, cues, pressureTicks, nearest, liftSpeed, charge, supported, descending, breach };
+  return { p, c, f, lift, cues, pressureTicks, dropped, sim, nearest, liftSpeed, charge, supported, descending, breach };
 }
 
 it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recorder and clears the vent in a %s', tier => {
@@ -84,6 +90,23 @@ it.each(['idle', 'side', 'sink', 'interrupted'])('denies a %s approach', miss =>
   expect(c.recorder).toBe(false);
 });
 
+
+it.each(['backlog', 'tow'])('breaks an unfinished recovery after discarded time with consecutive ticks (%s)', miss => {
+  const attempt = fly('sol_drifter', miss);
+  expect(attempt.dropped).toBe(true);
+  expect(attempt.c.recorder).toBe(false);
+  expect(attempt.cues.has('RISE · REJOIN NORTH')).toBe(true);
+});
+
+it('retains a secured recorder and debrief across a later interruption', () => {
+  const { c, p, sim } = fly('sol_drifter');
+  const report = c.oceanCue;
+  expect(report).toMatch(/^SAFE/);
+  interruptChorus(p);
+  chorusStep(sim, sim.step({ p: createEmptyRawKeys() }));
+  expect(c.recorder).toBe(true);
+  expect(c.oceanCue).toBe(report);
+});
 
 it('requires underwater support from the plume even after securing the recorder and pulling cleanly', () => {
   const { c, f, lift, nearest } = fly('stardust', 'early', 19);

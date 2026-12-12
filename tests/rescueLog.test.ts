@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultDossier, loadDossier, saveDossier } from '../src/ai/dossier';
-import { condition, mayRetry, retainCrew, FINISH, FlightTape, leg, readRescueLog, restoreCondition, type Direction, type Stamp } from '../src/campaign/rescueLog';
+import { condition, mayRetry, retainCrew, FINISH, FlightTape, leg, readRescueLog, restoreCondition, sampleTick, type Direction, type Stamp } from '../src/campaign/rescueLog';
 import { launchRescue } from '../src/campaign/rescue';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight } from '../src/sim/chorus';
@@ -83,6 +83,23 @@ describe('Chorus checkpoint log', () => {
   }, 30_000); // 3,000 real physics ticks, including slow shared CI workers.
 });
 
+it('preserves signed seat spikes between readings and at stop without leaking them across worlds', () => {
+  const { craft } = start();
+  const f = flightOf(craft);
+  const reel = new FlightTape();
+  for (let tick = 1; tick <= 61; tick++) {
+    f.pilotG = tick === 6 ? -4.1479 : tick === 8 ? 3.8 : tick === 61 ? 6.62 : 1;
+    reel.record(craft, tick);
+  }
+  const stopped = reel.snapshot(true);
+  expect(stopped?.samples.map(row => row[2])).toEqual([-41, 10, 66]);
+  expect(readRescueLog(JSON.parse(JSON.stringify({ tape: stopped })), false).tape).toEqual(stopped);
+  f.world = 'twin_mirrors';
+  f.pilotG = 0.85;
+  reel.record(craft, 62);
+  expect(reel.snapshot(true)?.samples.map(row => row[2])).toEqual([9]);
+});
+
 it('keeps the next seat impulse, depleted charge and exposure on every airborne retry', () => {
   const { craft } = start();
   const next = start();
@@ -118,4 +135,55 @@ it('restores rapport and heat only from a validated crew checkpoint', () => {
     rescue[6].crewMemory = { ...memory, strain };
     expect(resume().journey?.stamps).toHaveLength(6);
   }
+});
+
+it('keeps a pinned glide independent of campaign saves and rejects broken energy rows', () => {
+  const { craft } = start();
+  const c = flightOf(craft).chorus!;
+  c.glide.exercise = 'crosswind';
+  c.tape.record(craft, 30);
+  Object.assign(c.glide, { receipt: 'LAST', horizontalWind: 410.4, wind: 410.8, drag: -158.7 });
+  c.tape.record(craft, 60);
+  const stopped = c.tape.snapshot(true)!;
+  expect(stopped.samples[1].slice(10)).toEqual([410, 0, -159, 252, 2]);
+  const rescue = stamps('rescue');
+  const raw = { rescue, pinnedGlide: stopped };
+  const saved = readRescueLog(JSON.parse(JSON.stringify(raw)), true);
+  expect(saved.pinnedGlide).toEqual(stopped);
+  expect(saved.rescue).toEqual(rescue);
+  expect(readRescueLog(raw, false).pinnedGlide).toEqual(stopped);
+  const sample = stopped.samples[1];
+  for (const broken of [sample.slice(0, 12), [...sample.slice(0, 14), 5],
+    [...sample.slice(0, 13), 500, 1], [...sample.slice(0, 14), Infinity], new Array(15)]) {
+    const result = readRescueLog({ rescue, pinnedGlide: { ...stopped, samples: [sample, broken] } }, true);
+    expect(result.pinnedGlide).toBeUndefined();
+    expect(result.rescue).toEqual(rescue);
+  }
+  flightOf(craft).world = 'twin_mirrors';
+  c.tape.record(craft, 61);
+  expect(c.tape.snapshot(true)?.samples[0]).toHaveLength(10);
+});
+
+it('times a stop one physics tick after sampling, including across ring wrap and reload', () => {
+  const { craft } = start();
+  const tape = new FlightTape();
+  for (let tick = 1; tick <= 1141; tick++) tape.record(craft, tick);
+  const stopped = tape.snapshot(true)!;
+  expect(stopped.samples).toHaveLength(39);
+  expect(sampleTick(stopped)).toBe(1111);
+  expect(sampleTick(stopped, 37)).toBe(1110);
+  expect(sampleTick(tape.snapshot()!)).toBe(1110);
+  const read = (tailTicks: unknown) =>
+    readRescueLog(JSON.parse(JSON.stringify({ tape: { ...stopped, tailTicks } })), false).tape!;
+  expect(read(1)).toEqual(stopped);
+  for (const invalid of [undefined, -1, 0, 30, 0.5, '1', null]) {
+    expect(sampleTick(read(invalid))).toBe(1140);
+  }
+  for (let tick = 1142; tick <= 3029; tick++) tape.record(craft, tick);
+  const wrapped = tape.snapshot(true)!;
+  expect(wrapped.samples).toHaveLength(96);
+  expect(sampleTick(wrapped)).toBe(94 * 30 + 29);
+  tape.record(craft, 3030);
+  expect(sampleTick(tape.snapshot(true)!)).toBe(95 * 30);
+  expect(tape.snapshot(true)?.tailTicks).toBeUndefined();
 });

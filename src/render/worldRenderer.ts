@@ -61,6 +61,7 @@ import {
   type ScenicLandmarksHandle,
 } from './scenicLandmarks';
 import { buildDepthScenery } from './depthScenery';
+import { cloudVisibility } from './cloudVisibility';
 import { AeroVisualsSystem } from './aeroVisuals';
 import { DUST_COLUMN } from '../sim/worldSurvey';
 import { expeditionSky } from './expeditionSky';
@@ -313,6 +314,7 @@ export class WorldRenderer {
   private scenicLandmarks: ScenicLandmarksHandle | null = null;
   private biomePropsHandle: BiomePropsHandle | null = null;
   private cloudDeckHandle: CloudDeckHandle | null = null;
+  private selectClouds?: ReturnType<typeof cloudVisibility>;
   private weatherParticlesHandle: WeatherParticlesHandle | null = null;
   private ridgeWispsMesh: THREE.InstancedMesh | null = null;
   private ridgeWispUniforms: Record<string, THREE.IUniform> | null = null;
@@ -2026,6 +2028,7 @@ export class WorldRenderer {
     this.scenicLandmarks = null;
     this.biomePropsHandle = null;
     this.cloudDeckHandle = null;
+    this.selectClouds = undefined;
     this.weatherParticlesHandle = null;
     this.ridgeWispsMesh = null;
     this.ridgeWispUniforms = null;
@@ -2173,6 +2176,7 @@ export class WorldRenderer {
       this.encounterDisposables
     );
     if (this.cloudDeckHandle) {
+      this.selectClouds = cloudVisibility(this.cloudDeckHandle);
       this.worldGroup.add(this.cloudDeckHandle.mesh);
     }
 
@@ -4592,6 +4596,7 @@ export class WorldRenderer {
       this.probeLines.visible = false;
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.setRenderTarget(this.mirrorRT);
+      if (this.worldGroup.visible) this.selectClouds?.(this.mirrorCamera);
       this.renderer.render(this.scene, this.mirrorCamera);
       this.renderer.setRenderTarget(null);
       this.renderer.shadowMap.autoUpdate = prevShadowAuto;
@@ -4602,6 +4607,7 @@ export class WorldRenderer {
       this.probeLines.visible = prevProbeVisible;
     }
 
+    if (this.worldGroup.visible) this.selectClouds?.(this.camera);
     this.composer.render();
 
     // 13. Dedicated Real-Depth 3D Pilot Helmet & Optical Visor Pass (depthTest/depthWrite: true, zero bloom washout, never in mirrorRT!)

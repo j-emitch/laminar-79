@@ -40,6 +40,12 @@ Use Node.js 24. Open `http://localhost:5173/` in a WebGL 2 browser. The game wor
 
 For an offline copy, run `npm run build:portable` and open `dist/Laminar-79.html` in Chrome. This single file includes the game, local opponent model and licenses. It uses the browser's local storage when available. Treat a different file path or browser profile as a fresh save.
 
+## Bring Chorus Home
+
+Velvet Shear has lost drive power. Choose **Missions → Flight school → Sahara → Lift** to help them ride the rising air off your wingtip. Hold `D` for about a third of a second, release and watch the mirror. An independent pilot will try to stay with you.
+
+Thirteen practice flights are open from the start. Earn the three cradle qualifications in the solo expedition below. With the 15 g cradle, return to Missions to fly the rescue from Aurelia and unlock the reverse route by bringing Velvet home. The [flight guide](docs/bring-chorus-home.md) covers the recorder dive, moving intercept, wake exchange and both routes across Gaia. Fly the full journey on the stock Sol-Drifter. Your regular solo campaign and expedition remain available.
+
 ## First expedition
 
 Choose **Missions → Launch from Aurelia**. Check **Craft & Upgrades → Flight Chart** for your next qualification. The starting Sol-Drifter can fly the whole circuit. Discoveries and qualifications save separately in this browser. You can explore any route with the original 7.5 g cradle.
@@ -68,7 +74,7 @@ Changes made in the hangar during a flight apply on the next launch. Resume keep
 
 A neutral approach skips off the surface. Commit nose-down over deep water to enter. Once submerged, read depth from the surface and clearance from the bed. Look for fronds bending with the current. `T` and `G` adjust underwater trim. `B` centers it, and the craft restores your air trim on breach.
 
-On **Sol-Drifter**, tap `Space` to brake and lift with the flaps. On **Velvet Saucer**, slide across the current with `Q` and `E`, then use `Space` to direct the jets upward. **Stardust** needs more sink speed. Release pitch early and use short boosts to reduce drag on the way out.
+Compare [the three hulls at crest and trough](docs/pelagia.md). On **Sol-Drifter**, tap `Space` to brake and lift with the flaps. On **Velvet Saucer**, slide across the current with `Q` and `E`, then use `Space` to direct the jets upward. **Stardust** needs more sink speed. Release pitch early and use short boosts to reduce drag on the way out.
 
 ### Optional Server-Side Jev System One Proxy
 Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY` (kept strictly server-side in Vite's proxy middleware, never exposed to the browser).
