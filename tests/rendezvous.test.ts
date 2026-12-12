@@ -91,6 +91,8 @@ it('does not bank an unbraked flyby, then recovers from behind without restartin
   let nearest = Infinity;
   let actual = Infinity;
   let projected = Infinity;
+  let passTick = 0;
+  const plots: { gap: number; at: number }[] = [];
   let counterthrust = 0;
   let maxHold = 0;
   let work = 0;
@@ -99,6 +101,11 @@ it('does not bank an unbraked flyby, then recovers from behind without restartin
     nearest = Math.min(nearest, vLen(vSub(free.aircraft[1].pos, free.aircraft[0].pos)));
     step({ signature: true });
     if (!c.breakaway) projected = Math.min(projected, c.missM);
+    if (c.breakaway?.ticks === 1 || sim.tickCount === 1680) {
+      plots.push({ gap: c.missM, at: sim.tickCount + c.interceptSec * 120 });
+      if (sim.tickCount === 1680) expect(c.orbitReport).toContain('PASS 14M IN 2.2S');
+    }
+    if (c.range < actual) passTick = sim.tickCount;
     actual = Math.min(actual, c.range);
     maxHold = Math.max(maxHold, c.matchedSeconds);
     work += Math.abs(sim.aircraft[1].aero.energyBudget!.constraints);
@@ -106,6 +113,11 @@ it('does not bank an unbraked flyby, then recovers from behind without restartin
   }
   expect(nearest).toBeLessThan(1);
   expect(projected).toBeLessThan(1);
+  expect(plots.length).toBe(2);
+  for (const plot of plots) {
+    expect(Math.abs(actual - plot.gap)).toBeLessThan(0.01);
+    expect(plot.at).toBeCloseTo(passTick, 6);
+  }
   expect(actual).toBeGreaterThan(12);
   expect(actual).toBeLessThan(16);
   expect(maxHold).toBe(0);
@@ -119,6 +131,45 @@ it('does not bank an unbraked flyby, then recovers from behind without restartin
   for (let i = 0; i < 600; i++) step({ signature: true });
   expect(c.joined).toBe(true);
 }, 15000);
+
+it.each([[0, 8, true], [-4, 10, false], [4, 13, false]] as const)(
+  'tracks committed sidestep from %i m at %i m/s closing through the opening range, boost %s',
+  (x, speed, boost) => {
+    const { c, sim, step } = launch();
+    const [p, w] = sim.aircraft;
+    w.pos.x += x;
+    w.vel.z = p.vel.z + speed;
+    let nearest = Infinity;
+    let when = 0;
+    let burn = 0;
+    let live = 0;
+    const plots: { tick: number; gap: number; at: number }[] = [];
+    for (let i = 1; i <= 2000; ++i) {
+      step({ signature: !boost, boost });
+      if (c.breakaway) {
+        // Sampling a dozen seconds into the future cannot consume a
+        // single tick of the live pilot's nozzle command.
+        if (c.breakaway.ticks !== ++burn) throw Error('prediction changed the live burn');
+        if (burn === 1 || !(i % 12)) plots.push({ tick: i, gap: c.missM, at: i + c.interceptSec * 120 });
+      }
+      if (c.range < nearest) {
+        nearest = c.range;
+        when = i;
+      }
+      if (i > when + 12) {
+        expect(c.orbitReport).toContain('RANGE ' + Math.round(c.range) + 'M NOW');
+        if (i % 12 && ++live === 80) break;
+      }
+    }
+    const incomingPlots = plots.filter(plot => plot.tick < when);
+    expect(incomingPlots.length).toBeGreaterThan(10);
+    for (const plot of incomingPlots) {
+      expect(Math.abs(nearest - plot.gap)).toBeLessThan(0.01);
+      expect(Math.abs(when - plot.at)).toBeLessThanOrEqual(1);
+    }
+    expect(live).toBe(80);
+    expect(c.joined || c.orbitStruck).toBe(false);
+  }, 15000);
 
 // Aim at the other rim halfway through the very next fixed step.
 function incoming(x: number, y: number, closure: number) {

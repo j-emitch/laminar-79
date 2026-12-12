@@ -1,8 +1,9 @@
 import { GravityField, type OrbitingBodyDef, type PlanetarySystemDef } from './gravity';
 import type { CraftSpawnConfig } from './engine';
 import { spoolThrottle } from './controlLaw';
-import { bodyAxes, clamp, vAdd, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vSub, type Vec3 } from './math';
-import { cruiseJets, SPACE_ALTITUDE, verticalTrim } from './passage';
+import { bodyAxes, clamp, vAdd, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vScale, vSub, type Vec3 } from './math';
+import { breakawayAim, type Breakaway } from './orbitalContact';
+import { cruiseJets, SPACE_ALTITUDE, translationJets, verticalTrim } from './passage';
 import { stepPropulsionAndBoost, type PropulsionInput } from './propulsion';
 import type { AircraftState } from './types';
 
@@ -42,7 +43,12 @@ export interface Prediction {
 
 /** The simulated hull contacts the moon 8 m above its visible surface. */
 export const ORBIT_CLEARANCE = 8;
-export const VELVET_JET_GAIN = 1.8;
+const VELVET_JET_GAIN = 1.8;
+
+export function velvetJets(axes: ReturnType<typeof bodyAxes>, desired: Vec3, velocity: Vec3): Vec3 {
+  const accel = vScale(vSub(desired, velocity), VELVET_JET_GAIN);
+  return vec3(vDot(accel, axes.right) / 12, vDot(accel, axes.up) / 12, vDot(accel, axes.forward) / 16);
+}
 
 export function velvetClimb(height: number): number {
   return clamp((1400 - height) * 0.25, 0, 24);
@@ -64,7 +70,7 @@ function advance(pos: Vec3, vel: Vec3, gravity: Vec3, trim: number): void {
 /** Hold the present attitude and lever, or centre the translation stick
  * while SPACE is engaged. Drive and gravity run on private copies. */
 export function plotApproach(out: Prediction, live: GravityField, time: number, p: AircraftState,
-  w: AircraftState, jets: boolean): void {
+  w: AircraftState, jets: boolean, move?: Breakaway): void {
   let field = plots.get(live.system);
   if (!field) {
     field = new GravityField(live.system);
@@ -72,6 +78,7 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
   }
   const lyra = field.bodies.find(b => b.id === LYRA.id);
   const { right, forward } = bodyAxes(p.quat);
+  const wingAxes = bodyAxes(w.quat);
   let throttle = p.controls.throttle;
   const lever = p.controls.throttleLever ?? throttle;
   const boost = !jets && p._propulsion && (p.controls.boostRequested || p._propulsion.boostLevel > 0)
@@ -120,7 +127,17 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
         const power = throttle + (boost?.boostThrustFraction ?? 0);
         advance(pp, pv, vAdd(gp, cruiseJets(pv, forward, power, g)), 0);
       }
-      advance(wp, wv, gw, g + clamp((velvetClimb(wp.y) - wv.y) * VELVET_JET_GAIN, -12, 12));
+      const climb = velvetClimb(wp.y);
+      if (move) {
+        // The burn has already begun. Model the remaining sidestep,
+        // counterthrust and release at the present attitude.
+        const aim = breakawayAim(move, move.ticks + i - 1, vec3(wv.x, climb, wv.z));
+        const command = velvetJets(wingAxes, aim, wv);
+        const thrust = translationJets(wingAxes, command, wv.y, false);
+        advance(wp, wv, vAdd(gw, thrust), g);
+      } else {
+        advance(wp, wv, gw, g + clamp((climb - wv.y) * VELVET_JET_GAIN, -12, 12));
+      }
       const miss2 = vLenSq(vSub(pp, wp));
       if (miss2 < out.missM * out.missM) {
         out.missM = Math.sqrt(miss2);

@@ -43,6 +43,15 @@ export interface Breakaway {
   ticks: number;
 }
 
+// Once Velvet commands the break, her target velocity is available
+// to both the pilot controller and the VHF trajectory plot. Plotting
+// must never advance or retire a live maneuver.
+export function breakawayAim(move: Breakaway, tick: number, desired: Vec3): Vec3 {
+  if (tick >= 600) return desired;
+  const lateral = move.coast + (tick < 216 ? 8 : 0);
+  return vAddScaled(desired, move.side, lateral - vDot(desired, move.side));
+}
+
 /** Velvet predicts a rim strike up to 2.5 s ahead. She chooses the
  * shorter lateral exit and asks her own jets to slide across, then
  * return to the old course. No guarantees if the pilot chases her. */
@@ -56,7 +65,7 @@ export function avoidContact(c: ChorusFlight, player: AircraftState, wing: Aircr
     c.breakaway = { side, coast: vDot(wing.vel, side), ticks: 0 };
   }
   const move = c.breakaway;
-  const lateral = move.coast + (move.ticks < 216 ? 8 : 0);
-  if (++move.ticks >= 600) c.breakaway = undefined;
-  return vAddScaled(desired, move.side, lateral - vDot(wing.vel, move.side));
+  const aim = breakawayAim(move, move.ticks++, desired);
+  if (move.ticks >= 600) c.breakaway = undefined;
+  return aim;
 }

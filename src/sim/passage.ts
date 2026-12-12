@@ -57,26 +57,33 @@ export function cruiseJets(vel: Vec3, forward: Vec3, thrust: number, gravity: nu
   return vAddScaled(jets, forward, thrust * 14 * clamp((165 - along) / 60, 0, 1));
 }
 
+/** Body-axis nozzle limits and the simultaneous translation budget.
+ * Keep the approach plot and the live force calculation on one manifold. */
+export function translationJets(axes: ReturnType<typeof bodyAxes>, rcs: Vec3, rate: number, player: boolean): Vec3 {
+  const { right, up, forward } = axes;
+  const lateral = vScale(right, 12 * clamp(rcs.x, -1, 1));
+  const transverse = vAddScaled(lateral, up, 12 * clamp(rcs.y, -1, 1));
+  const jets = vAddScaled(transverse, forward, 16 * clamp(rcs.z, -1, 1));
+  if (!rcs.y && player) jets.y += verticalTrim(rate);
+  const cap = player ? 18 : 15;
+  return vScale(jets, Math.min(1, cap / Math.max(1, vLen(jets))));
+}
+
 /** Blend from aerodynamic authority to rate-controlled jets. Gravity stays live.
  * Apply to the wrench so physiology sees the actual thrust, including lateral corrections. */
 export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend: number, gravity: number, rcs?: Vec3): void {
   const { controls, inertia, omega, vel, mass } = craft;
-  const { forward, right, up } = bodyAxes(craft.quat);
+  const axes = bodyAxes(craft.quat);
   let jets: Vec3;
   if (rcs && !craft.decohered) {
     // Translation manifold. Dedicated thrusters replace thrust vectoring. Trim
     // supports the local planet and arrests vertical drift when the rocker
     // centres. Tangential motion and differential lunar gravity remain free.
-    const lateral = vScale(right, 12 * clamp(rcs.x, -1, 1));
-    const transverse = vAddScaled(lateral, up, 12 * clamp(rcs.y, -1, 1));
-    jets = vAddScaled(transverse, forward, 16 * clamp(rcs.z, -1, 1));
-    if (!rcs.y && craft.isPlayer) jets.y += verticalTrim(vel.y);
-    const cap = craft.isPlayer ? 18 : 15;
-    jets = vScale(jets, Math.min(1, cap / Math.max(1, vLen(jets))));
+    jets = translationJets(axes, rcs, vel.y, craft.isPlayer);
     jets.y += gravity;
   } else {
     const thrust = controls.throttle + (craft._propulsion?.boostThrustFraction ?? 0);
-    jets = cruiseJets(vel, forward, craft.decohered ? 0 : thrust, gravity);
+    jets = cruiseJets(vel, axes.forward, craft.decohered ? 0 : thrust, gravity);
   }
   const powered = vScale(jets, mass);
   // At full vacuum all translational forces come from the thrusters. Avoid

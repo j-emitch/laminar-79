@@ -1,5 +1,5 @@
 import { avoidContact } from './orbitalContact';
-import { ORBIT_CLEARANCE, plotApproach, VELVET_JET_GAIN, velvetClimb } from './highOrbit';
+import { ORBIT_CLEARANCE, plotApproach, velvetClimb, velvetJets } from './highOrbit';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { FluidSimEngine } from './engine';
@@ -66,14 +66,13 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
   const pitch = vDot(aim, axes.up) - wing.omega.x * 0.25;
   const yaw = vDot(aim, axes.right) + wing.omega.y * 0.25;
   const bank = axes.right.y + wing.omega.z * 0.25;
-  const accel = project(vScale(vSub(desired, wing.vel), VELVET_JET_GAIN), wing);
   return {
     ...raw, pitchUp: pitch > 0.035, pitchDown: pitch < -0.035,
     yawRight: yaw > 0.035, yawLeft: yaw < -0.035,
     rollRight: bank > 0.045, rollLeft: bank < -0.045,
     throttleUp: (wing.controls.throttleLever ?? 0) < 0.64,
     throttleDown: (wing.controls.throttleLever ?? 0) > 0.69,
-    jets: vec3(accel.x / 12, accel.y / 12, accel.z / 16),
+    jets: velvetJets(axes, desired, wing.vel),
   };
 }
 
@@ -81,7 +80,7 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
  * in the same direction, so the turn felt by the pilot can be large
  * even while the relative correction is small. */
 function approachReport(c: ChorusFlight): string {
-  const distance = Math.round(c.missM) + 'M';
+  const distance = Math.round(c.interceptSec < 0.05 ? c.range : c.missM) + 'M';
   const time = c.interceptSec.toFixed(1) + 'S';
   // Neither endpoint of a finite prediction establishes a closest pass.
   const pass = c.interceptSec < 0.05 ? `RANGE ${distance} NOW`
@@ -102,11 +101,14 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
   const v = vSub(wing.vel, p.vel);
   const mode = c.orbitJets ? 'SPACE' : p.controls.boostRequested ? 'BOOST'
     : (p.controls.throttleLever ?? p.controls.throttle) > 0 ? 'DRIVE' : 'IDLE';
-  if (sim.tickCount % 12 === 0 || !c.orbitPlot?.startsWith(mode)) {
-    plotApproach(c, sim.gravity, sim.simTime, p, wing, c.orbitJets);
+  const refresh = sim.tickCount % 12 === 0 || !c.orbitPlot?.startsWith(mode) || c.breakaway?.ticks === 1;
+  if (refresh) {
+    plotApproach(c, sim.gravity, sim.simTime, p, wing, c.orbitJets, c.breakaway);
     c.orbitPlot = mode + ' ' + (c.horizonSec === 12 ? '12' : c.horizonSec.toFixed(1)) + 'S';
-    c.orbitReport = approachReport(c);
   }
+  // The closest endpoint can be the present moment. Its displayed
+  // distance must match the live arc, even between trajectory updates.
+  if (refresh || c.interceptSec < 0.05) c.orbitReport = approachReport(c);
   const radial = clamp((c.range - 45) / 4, -7, 16);
   const bend = Math.min(1, 5 / Math.max(1, vLen(c.gravityDrift)));
   const aim = vAddScaled(vAddScaled(v, c.gravityDrift, bend), vNorm(d), c.range > 60 || c.range < 25 ? radial : 0);
