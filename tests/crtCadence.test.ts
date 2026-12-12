@@ -182,6 +182,25 @@ describe('the physical display between ordinary repaints', () => {
     frame(-0.06);
     expect(wingLamp(c, 1)).toBe(0x34edff);
     expect(glass).toContain('ΔV 16.0');
+    expect(glass).toContain('LIFT ✓');
+    c.pilotCue = 'CHORUS · I FEEL IT';
+    c.wakePower = -1.5;
+    frame(-0.06);
+    expect(wingLamp(c, 1)).toBe(0xff6300);
+    expect(glass).toEqual(expect.arrayContaining(['LIFT ✓', 'WAKE -1.5 W/kg', 'CHORUS · OFFSET NOW']));
+    expect(glass.join()).not.toContain('SHARED');
+    expect(glass.join()).not.toContain('I FEEL IT');
+    c.wakePower = 0;
+    frame(-0.06);
+    expect(glass).toContain('CHORUS · THANK YOU');
+    expect(c.sharedLift).toBe(true);
+    c.relativeSpeed = 1;
+    c.wingmate.ticks = 1;
+    c.wakePower = 1.5;
+    frame(-0.06);
+    expect(glass).toContain('WAKE +1.5 W/kg · SHARED');
+    expect(glass).not.toContain('LIFT ✓');
+    expect(glass).toContain('CHORUS · I FEEL IT');
   });
 
   it('refreshes a fast pull immediately even with the same recovery cue and coasts at 30 Hz', () => {

@@ -1,4 +1,4 @@
-import { greenWake } from './wakeSignal';
+import { greenWake, wakePhase } from './wakeSignal';
 import type { Instruments } from './flightInstruments';
 import type { ChorusFlight } from '../sim/chorus';
 import type { FlightState } from '../sim/flightMastery';
@@ -120,6 +120,12 @@ export function chorusGuidance(f?: Readonly<FlightState>): string {
   if (!f || !c) return '';
   const warning = crewWarning(f);
   if (warning) return warning;
+  // The pilot's thank-you runs on a timer. A real change of station
+  // can put Velvet back into downwash before the reply is over.
+  if (!f.destination && hasContact(c) && c.pilotCue === 'CHORUS · I FEEL IT' &&
+      wakePhase(c) === 'earned') {
+    return c.wakePower < -1 ? 'CHORUS · OFFSET NOW' : 'CHORUS · THANK YOU';
+  }
   if (c.mode === 'practice' && c.energyCue) return c.energyCue;
   if (c.orbitCue && ((f.world === 'roche_slingshot' && !c.joined) ||
       (c.joined && orbitalPrediction(c)))) return c.orbitCue;

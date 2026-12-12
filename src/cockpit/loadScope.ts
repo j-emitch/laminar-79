@@ -1,5 +1,5 @@
 import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, orbitalPrediction, contactColor } from './formationScope';
-import { wakeProgress } from './wakeSignal';
+import { wakePhase, wakeProgress } from './wakeSignal';
 import { loadHistory, SIZE, SPAN, Trace } from './loadHistory';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
@@ -382,8 +382,17 @@ export class LoadScope {
       label(story, 18, 264, 37, white);
     } else if (paired && !route) {
       const line = formationStatus(c, orbit, flight?.world);
-      const suffix = flight?.world === 'grand_harmonic' ? wakeProgress(c) : '';
-      label(line + suffix, 16, 262, 37, contactColor(c));
+      const sahara = flight?.world === 'grand_harmonic';
+      if (sahara && wakePhase(c) === 'earned' && c.pilotCue !== 'CHORUS · COOLING') {
+        // Preserve the stamp without attaching a success word to an
+        // amber loss. Leave the full signed value and its units visible.
+        label(line.replace('TRAIL · WAKE ', 'TRAIL '), 16, 262, 37, contactColor(c), 322);
+        ctx.fillStyle = '#123848';
+        ctx.fillRect(351, 233, 145, 36);
+        label('LIFT ✓', 361, 262, 34, white, 125);
+      } else {
+        label(line + (sahara ? wakeProgress(c) : ''), 16, 262, 37, contactColor(c));
+      }
     } else {
       label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
