@@ -286,3 +286,15 @@ it.each([245, 300, 344, 400])('uses more real rising air by leading the dust col
   }
   expect(intercept(true)).toBeGreaterThan(intercept(false) + 3);
 }, 15000);
+
+it('keeps Velvet in front on the reverse delta after a salute', () => {
+  const reverse = { reverse: true, aft: -38 };
+  expect(fly('velvet_shear', 60, () => 0, reverse).c.pilotCue).toContain('FOLLOW');
+  const { c } = fly('velvet_shear', 480, tick => {
+    const i = tick - 60;
+    return i < 0 ? 0 : i < 25 ? -1 : i < 75 ? 1 : i < 100 ? -1 : 0;
+  }, reverse);
+  expect(c.answered && c.leading).toBe(true);
+  expect(c.wingmate.requested || c.exchanged).toBe(false);
+  expect(c.pilotCue).toContain('FOLLOW');
+});

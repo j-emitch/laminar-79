@@ -299,7 +299,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.replying = true;
     m.salute = 120;
     m.reply = new Rock();
-    if (p.flight?.world === 'velvet_shear' && !m.requested && !c.exchanged &&
+    if (p.flight?.world === 'velvet_shear' && c.mode !== 'reverse' && !m.requested && !c.exchanged &&
         (c.leading ? c.ahead : -c.ahead) > 14) {
       m.wasLeading = c.leading;
       m.requested = true;
@@ -313,7 +313,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       m.answerTick = tick;
       if (!m.requested) m.saluted = true;
       if (m.requested) c.leading = !m.wasLeading;
-      m.gratitude = 240;
+      m.gratitude = c.mode === 'reverse' && m.world === 'velvet_shear' ? 120 : 240;
     }
     m.acknowledged = false;
   }
@@ -376,7 +376,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       c.leading ? (m.crossed ? 'CHORUS · TAP SHIFT' : 'CHORUS · HOLD POWER') : 'CHORUS · TAKE LEAD') :
     m.gratitude ? (m.liftShared && m.world === 'grand_harmonic' ?
       'CHORUS · I FEEL IT' : 'CHORUS · COPY') :
-    p.flight?.world === 'velvet_shear' && !c.exchanged ? 'CHORUS · ROCK A-D-A' :
+    p.flight?.world === 'velvet_shear' && c.mode !== 'reverse' && !c.exchanged ? 'CHORUS · ROCK A-D-A' :
     m.world === 'roche_slingshot' && !c.joined ? '' :
     m.world !== 'grand_harmonic' ? (c.leading ? 'CHORUS · FOLLOW ME' : 'CHORUS · ON YOUR WING') :
     m.ticks && !c.sharedLift ? 'CHORUS · HOLD THE LINE' :
