@@ -24,11 +24,15 @@ it('keeps the flown live position, load trace and recovery after a stale VHF rep
   const c = flightOf(p).chorus = new ChorusFlight('practice', 'grand_harmonic');
   const labels: string[] = [];
   const path: number[] = [];
+  const heads: number[] = [];
   const gradient = () => ({ addColorStop() {} });
   const ctx = new Proxy({
     createLinearGradient: gradient, createRadialGradient: gradient,
     fillText(text: string) { labels.push(text); },
     lineTo(x: number) { path.push(x); },
+    fillRect(x: number, y: number, w: number, h: number) {
+      if (x === 487 && w === 16 && h === 14) heads.push(y + 7);
+    },
   }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
   const crt = new CockpitCrtDisplay();
@@ -66,6 +70,8 @@ it('keeps the flown live position, load trace and recovery after a stale VHF rep
   const t = signals.simTime;
   signedFrame(-5.3, t + 0.08);
   signedFrame(1, t + 0.16);
+  expect(heads.at(-2)).toBeCloseTo(124 + 5.3 * 3.25);
+  expect(heads.at(-1)).toBeCloseTo(169 - 1.4);
   expect(labels).toContain('PK -5.3g');
   expect(labels).toContain('SEAT 1.0g');
   signedFrame(9.3, t + 0.24);

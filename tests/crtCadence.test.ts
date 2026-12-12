@@ -123,7 +123,7 @@ describe('the physical display between ordinary repaints', () => {
       c.orbitCue = instruction;
       glass.length = 0;
       frame();
-      expect(glass).toContain(instruction);
+      expect(glass.filter(s => s === instruction)).toHaveLength(1);
       expect(glass.join()).not.toContain('020°');
     }
   });

@@ -1,10 +1,10 @@
-import { checkingTail, chorusGuidance, drawFormation, formationStatus, hasContact, orbitalPrediction, wakeColor } from './formationScope';
+import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationStatus, hasContact, orbitalPrediction, wakeColor } from './formationScope';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import type { SimSignals } from '../sim/types';
-import { routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
+import { loadWarning, routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
 
 const SPAN = 6;
 const SIZE = SPAN * 30 + 1;
@@ -164,10 +164,13 @@ export class LoadScope {
     const compact = paired && !data.overload && !data.recovering && !data.blackout;
     const start = compact ? 256 : 16;
     const width = 496 - start;
-    const y = (g: number) => compact ? 164 - clamp(g, -16, 16) * 1.12 : 124 - clamp(g, -16, 16) * 3.25;
+    // Keep signed peaks on the same linear scale. Give negative g the
+    // lower third of the compact display and leave room for a 15 g pull.
+    const y = (g: number) => compact ? 169 - clamp(g, -8, 16) * 1.4 : 124 - clamp(g, -16, 16) * 3.25;
     for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
-      ctx.fillStyle = g === 0 ? '#377078' : '#16343f';
-      ctx.fillRect(start, y(g), width, compact ? 1 : 2);
+      if (compact && g < -8) continue;
+      ctx.fillStyle = g === 0 ? '#5e9c9e' : '#16343f';
+      ctx.fillRect(start, y(g), width, g === 0 ? 4 : 2);
     }
     ctx.fillStyle = '#387280';
     for (let i = 0; i <= SPAN; i++) ctx.fillRect(start + i * width / SPAN, compact ? 146 : 70, compact ? 3 : 2, compact ? 36 : 108);
@@ -183,25 +186,28 @@ export class LoadScope {
         if (x < start || x > 497) continue;
         const value = values[i];
         ctx.lineTo(x, y(value));
-        if (compact && values === this.live.seat && (value > 7.5 || value < -2.6) &&
+        if (compact && values === this.live.seat && loadWarning(value) &&
             Math.abs(value) > Math.abs(peak)) peak = value;
       }
       ctx.stroke();
     };
-    plot(this.live, this.live.hull, now - SPAN, gold, compact ? 10 : 8);
-    plot(this.live, this.live.seat, now - SPAN, cyan, compact ? 5 : 4);
-    if (compact) {
-      // Show which samples exceeded the pilot's limits on a small glass.
-      // Vertical markers use the same six-second horizontal scale.
-      ctx.fillStyle = red;
-      for (let j = this.live.count; j > 0; j--) {
-        const index = (this.live.head + SIZE - j) % SIZE;
-        const x = start + (this.live.time[index] - now + SPAN) * width / SPAN;
-        if (x < start || x > 497) continue;
-        const g = this.live.seat[index];
-        if (g > 7.5 || g < -2.6) ctx.fillRect(x, g > 0 ? 146 : 176, 4, 6);
-      }
+    plot(this.live, this.live.hull, now - SPAN, gold, 12);
+    plot(this.live, this.live.seat, now - SPAN, cyan, 6);
+    // A hard excursion reads even at 720p. Show the unsafe portions of
+    // the actual seat trace in red through both overload and recovery.
+    ctx.fillStyle = red;
+    for (let j = this.live.count; j > 0; j--) {
+      const index = (this.live.head + SIZE - j) % SIZE;
+      const g = this.live.seat[index];
+      if (!loadWarning(g)) continue;
+      const x = start + (this.live.time[index] - now + SPAN) * width / SPAN;
+      if (x < start || x > 497) continue;
+      ctx.fillRect(x - 4, y(g) - 5, 9, 10);
     }
+    // A bright writing head marks the current reading, even in the
+    // first frame before there is enough history to stroke a line.
+    ctx.fillStyle = data.overload ? red : white;
+    ctx.fillRect(487, y(seat) - 7, 16, 14);
     const best = this.best;
     if (best && !compact) {
       // A dashed reference remains visible even when following it exactly.
@@ -287,7 +293,7 @@ export class LoadScope {
     const action = chorusGuidance(flight) || (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
     if (report) label('VHF 243 · R TO REPEAT', 16, 302, 34, gold);
-    else if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 37, gold);
+    else if (!data.hazard && !data.recovering && !timedAction(data) && !crewWarning(flight)) label(action ?? '', 16, 302, 37, gold);
     ctx.restore();
   }
 }
