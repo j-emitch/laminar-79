@@ -7,11 +7,11 @@ import { FlightJudge } from '../src/sim/flightJudge';
 import { vec3 } from '../src/sim/math';
 import { recorderApproach } from '../src/sim/recorder';
 
-it('keeps wave heave in the hull flow without mistaking an offshore pull for the 12 g vent', () => {
+it.each([150, 180])('keeps wave heave in the hull flow without mistaking an offshore pull at x=%i for the 12 g vent', x => {
   const sim = new FluidSimEngine(1979), world = region('twin_mirrors');
   sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [{
     id: 'p', name: 'Pilot', isPlayer: true, tier: 'sol_drifter', autoTrim: true,
-    pos: vec3(150, 53, 850), vel: vec3(0, -6, -64),
+    pos: vec3(x, 53, 850), vel: vec3(0, -6, -64),
     upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
   }] });
   const p = sim.getPlayer()!, f = p.flight!, judge = new FlightJudge();
@@ -33,7 +33,10 @@ it('keeps wave heave in the hull flow without mistaking an offshore pull for the
   }
   expect(climbed).toBe(true);
   expect(range).toBeGreaterThan(450);
-  expect(heave).toBeGreaterThan(1);
+  // The former false qualification sits on a softer shoulder at
+  // 0.57 g. The next strong heave is now 30 m to starboard.
+  if (x === 150) expect(heave).toBeCloseTo(.867, 3);
+  else expect(heave).toBeGreaterThan(1.2);
   expect(f.chart.qualifications).toEqual(['ridge']);
 });
 

@@ -10,6 +10,8 @@ import { FluidSimEngine } from '../src/sim/engine';
 import { vec3 } from '../src/sim/math';
 import { surfaceAt } from '../src/sim/swell';
 
+// Follow the same crests on the slower local wave clock. For example
+// the rock at x = −1280.2 m now floods to 44.608 m at tick 357.
 function shore(arrivalTick: number, x = -1280.2, z = -368.8) {
   const sim = new FluidSimEngine(8034), world = region('twin_mirrors');
   sim.initWorld({ ...world, encounterId: world.id, expedition: true, arrivalTick, spawns: [{
@@ -29,7 +31,7 @@ function shore(arrivalTick: number, x = -1280.2, z = -368.8) {
 }
 
 it('skips over a crest flooding a rock above datum and hits the same rock on the ebb', () => {
-  const flooded = shore(324);
+  const flooded = shore(357);
   expect(flooded.sea.signedDepth).toBeGreaterThan(0);
   expect(flooded.sea.height).toBeCloseTo(44.608, 3);
   expect(flooded.agl).toBeCloseTo(2.746, 3);
@@ -38,7 +40,7 @@ it('skips over a crest flooding a rock above datum and hits the same rock on the
   expect(splash.recentTerrainScrape).toBe(false);
   expect(flooded.p.aero.agl).toBeCloseTo(HULL_CLEARANCE, 6);
   expect(flooded.p.vel.y).toBeGreaterThan(0);
-  const ebb = shore(806);
+  const ebb = shore(995);
   expect(ebb.sea.height).toBeLessThan(ebb.bed);
   expect(ebb.agl).toBeCloseTo(5.258, 3);
   expect(ebb.step().recentWaterSplash).toBe(false);
@@ -48,12 +50,12 @@ it('skips over a crest flooding a rock above datum and hits the same rock on the
 });
 
 it('uncovers a real crest under a negative vertex mask and keeps solid rock dry', () => {
-  const { sea, bed, agl, p } = shore(324, -1253.8, -361.2);
+  const { sea, bed, agl, p } = shore(357, -1253.8, -361.2);
   expect(sea.height).toBeGreaterThan(bed + 2);
   expect(sea.signedDepth).toBeLessThan(-.08);
   expect(p.aero.overWater).toBe(true);
   expect(agl).toBeCloseTo(p.pos.y - sea.height, 6);
-  const dry = shore(324, -1253.8, -361.75);
+  const dry = shore(357, -1253.8, -361.75);
   expect(dry.sea.height).toBeLessThan(dry.bed);
   expect(dry.p.aero.overWater).toBe(false);
   expect(dry.agl).toBeCloseTo(dry.p.pos.y - dry.bed, 6);
@@ -64,7 +66,7 @@ it('uncovers a real crest under a negative vertex mask and keeps solid rock dry'
 
 it('resolves a real splash under a strongly negative vertex mask', () => {
   const sim = new FluidSimEngine(814209), world = region('twin_mirrors');
-  sim.initWorld({ ...world, encounterId: world.id, expedition: true, arrivalTick: 360, spawns: [{
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, arrivalTick: 405, spawns: [{
     id: 'p', name: 'Pilot', tier: 'sol_drifter', autoTrim: true, isPlayer: true,
     pos: vec3(-1245, 45.769869, -342.48), vel: vec3(0, -7, -62.4),
     upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
@@ -72,14 +74,14 @@ it('resolves a real splash under a strongly negative vertex mask', () => {
   const signals = sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
   const p = sim.getPlayer()!, wave = surfaceAt(sim.terrain, p.pos.x, p.pos.z, sim.simTime);
   expect(wave.signedDepth).toBeLessThan(-40);
-  expect(wave.height).toBeCloseTo(42.951, 3);
+  expect(wave.height).toBeCloseTo(42.954, 3);
   expect(signals.recentWaterSplash).toBe(true);
   expect(signals.recentTerrainScrape).toBe(false);
   expect(p.pos.y).toBeCloseTo(wave.height + HULL_CLEARANCE, 6);
 });
 
 it('renders flooded and exposed cliffs on the same rolling mesh above and below water', () => {
-  const { sim } = shore(324);
+  const { sim } = shore(357);
   const resources: Array<{ dispose(): void }> = [];
   const land = buildHyperRealTerrain(sim.terrain, sim.climate.config, resources);
   const water = buildHyperRealWater(sim.terrain, sim.climate.config, resources)!;
@@ -97,9 +99,9 @@ it('renders flooded and exposed cliffs on the same rolling mesh above and below 
   expect(submerged.geometry).toBe(patch.geometry);
   const original = land.mesh.geometry.index!.array.slice();
   for (const [x, z, time] of [
-    [-1273, -375.5, 319/120], [-1277.5, -376.625, 319/120],
-    [-1280.2, -368.8, 2.7], [-1253.8, -361.2, 2.7], [-1253.8, -361.75, 2.7],
-    [-1245, -343, 361/120], [-1254, -352.5, 361/120], [-1253.8, -359, 2.7], [-1280.2, -368.8, 806/120],
+    [-1273, -375.5, 350/120], [-1277.5, -376.625, 350/120],
+    [-1280.2, -368.8, 357/120], [-1253.8, -361.2, 357/120], [-1253.8, -361.75, 357/120],
+    [-1245, -343, 406/120], [-1254, -352.5, 406/120], [-1253.8, -359, 357/120], [-1280.2, -368.8, 995/120],
   ]) {
     land.update(time, vec3(x, 47, z), 4, 0);
     const ray = new Raycaster(new Vector3(x, 300, z), new Vector3(0, -1, 0));
@@ -118,12 +120,12 @@ it('renders flooded and exposed cliffs on the same rolling mesh above and below 
   for (let n = 0; n < 81; n++) {
     const x = -1273 - n * .3, z = -375.5 - n * .125;
     const point = vec3(x, 47, z);
-    land.update(319/120, point, 4, 0);
+    land.update(350/120, point, 4, 0);
     const ray = new Raycaster(new Vector3(x, 300, z), new Vector3(0, -1, 0));
     const drawn = ray.intersectObject(patch)[0].point.y;
     const rock = sim.terrain.heightAt(x, z);
     expect(Math.abs(drawn - rock)).toBeLessThan(.002);
-    const sea = surfaceAt(sim.terrain, x, z, 319/120);
+    const sea = surfaceAt(sim.terrain, x, z, 350/120);
     expect(drawn < sea.height).toBe(rock < sea.height);
   }
   land.update(7, vec3(350, 60, 790), 18, 0);
@@ -135,12 +137,12 @@ it('renders flooded and exposed cliffs on the same rolling mesh above and below 
 
 it('scrapes on the first real outcrop even when a wave would cover the old faceted ledge', () => {
   const sim = new FluidSimEngine(151259), world = region('twin_mirrors');
-  sim.initWorld({ ...world, encounterId: world.id, expedition: true, arrivalTick: 318, spawns: [{
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, arrivalTick: 349, spawns: [{
     id: 'p', name: 'Pilot', tier: 'sol_drifter', autoTrim: true, isPlayer: true,
     pos: vec3(-1273, 47.95, -374.98), vel: vec3(0, -6, -62.4),
     upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
   }] });
-  const wave = surfaceAt(sim.terrain, -1273, -375.5, 319/120);
+  const wave = surfaceAt(sim.terrain, -1273, -375.5, 350/120);
   expect(sim.terrain.heightAt(-1273, -375.5)).toBeGreaterThan(wave.height + .7);
   const signals = sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
   expect(signals.recentTerrainScrape).toBe(true);

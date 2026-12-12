@@ -1,3 +1,4 @@
+import { clearKeel, type HullSupport } from './hullSupport';
 import { STANDARD_GRAVITY } from './gravity';
 import { coastalSurface, surfaceAt, type SwellSample } from './swell';
 import { flightOf } from './flightMastery';
@@ -250,7 +251,15 @@ type SkimmingHull = Pick<AircraftState, 'tier' | 'vel' | 'pos' | 'omega'> & {
 /** Resolve contact in the frame of the moving face. The normal impulse
  * redirects momentum, and wetted drag dissipates tangential relative speed.
  * Continuous planing damps the rebound and pays drag per second, not per tick. */
-export function skim(craft: SkimmingHull, sea: SwellSample, planing: boolean, dt: number) {
+export function skim(craft: SkimmingHull, sea: HullSupport, planing: boolean, dt: number) {
+  resolvePressure(craft, sea, planing, dt);
+  if (!sea.faces) return;
+  const relative = vSub(craft.vel, sea.velocity);
+  const clear = clearKeel(relative, sea.faces);
+  if (clear !== relative) craft.vel = vAddScaled(sea.velocity, clear, 1);
+}
+
+function resolvePressure(craft: SkimmingHull, sea: SwellSample, planing: boolean, dt: number) {
   const relative = vSub(craft.vel, sea.velocity);
   const closing = -vDot(relative, sea.normal);
   craft.pos.y = sea.height + HULL_CLEARANCE;

@@ -22,7 +22,7 @@ function offshore(technique: 'deep' | 'corrected' | 'right') {
   }
   sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
   if (!vector) {
-    sim.tickCount = 90;
+    sim.tickCount = 100;
     sim.simTime = sim.tickCount * FIXED_DT;
   }
   const p = sim.getPlayer()!, f = p.flight!, c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');

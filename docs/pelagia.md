@@ -2,8 +2,14 @@
 
 Choose Pelagia in Missions to practice the recorder run. For a first look
 at the waves, try **Crest** and **Trough** with your hands off the
-controls. These launches start half a swell cycle apart. A change of
-course or speed can put you on a different face of the wave.
+controls. Pelagia’s low gravity stretches the dominant wave period to
+10.83 seconds. These launches start half a cycle apart, about 5.42 seconds.
+A change of course or speed can put you on a different face of the wave.
+
+The keel marks first contact. The wave pushes against a wider patch of
+hull, so a slight change in pitch moves the load across the crest.
+Try pulling briefly on Sol before the flap cue, then repeat a little
+longer. Compare the upward speeds on the panel after each skip.
 
 Read the predicted waterline motion along your track before contact.
 On Sol, **RISING +11M/S · WAIT** means the surface ahead will rise at

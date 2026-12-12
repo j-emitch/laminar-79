@@ -1,4 +1,5 @@
 import { HULL_CLEARANCE, skim } from './depths';
+import { hullSupport } from './hullSupport';
 import type { ChorusFlight } from './chorus';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { vDot, vec3, type Vec3 } from './math';
@@ -102,7 +103,11 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
       if (keel + mid * vel.y > at(mid).height) lo = mid;
       else hi = mid;
     }
-    let touch = at(hi);
+    const support = (t: number) => {
+      const sea = at(t);
+      return hullSupport(field, vec3(pos.x + t * vel.x, 0, pos.z + t * vel.z), sim.simTime + t, p.wingspan, sea);
+    };
+    let touch = flapRun ? support(hi) : at(hi);
     face.climb = waterlineSpeed(touch, vel);
     const consecutive = last && last.tick + SCAN_TICKS === sim.tickCount && Number.isFinite(last.arrival);
     // A recovering sink rate can clear the shallow face completely.
@@ -115,7 +120,7 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
           const later = at(t);
           if (later.height < keel + t * vel.y + .5 * accel * t * t) continue;
           hi = t;
-          touch = later;
+          touch = support(t);
           face.climb = waterlineSpeed(touch, vel);
           break;
         }
@@ -131,7 +136,7 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
       // A glancing pass within 4 cm of the keel can clear that lip
       // entirely, leaving the shoes free to meet the following water.
       const delayed = hi + 3 * TICK_SECONDS;
-      const lip = at(delayed);
+      const lip = support(delayed);
       face.shortRise = lip.height - keel - delayed * vel.y > .04 &&
         rebound(vel, lip, 1) < rebound(vel, touch, 0);
     }

@@ -16,7 +16,7 @@ import type { CalibrationRing, ClimateConfig, WaterfallDef } from '../sim/types'
 export { CLOUD_FIELD_SPAN, CLOUD_WIND_VX, CLOUD_WIND_VZ, getSharedCloudCells, type CloudCellDef };
 
 import {
-  PACKET_GLSL, radialClusterCoord, SWELL_GLSL, swellScale, TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z,
+  WAVE_TIME_GLSL, oceanGravity, packetGLSL, radialClusterCoord, SWELL_GLSL, swellScale, TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z,
 } from '../sim/swell';
 export { TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z };
 export const TERRAIN_SEGMENTS = 256;
@@ -1851,9 +1851,9 @@ export function buildHyperRealWater(
         inout vec3 binormal
       ) {
         float k = 6.2831853 / wavelength;
-        float c = sqrt(9.81 / k) * speed;
+        float c = sqrt(${oceanGravity(terrain)} / k) * speed;
         vec2 d = normalize(dir);
-        float f = k * (dot(d, p) - c * uTime);
+        float f = k * (dot(d, p) - c * ${WAVE_TIME_GLSL});
         float a = (steepness / k) * ampScale;
 
         float cosF = cos(f);
@@ -1878,7 +1878,7 @@ export function buildHyperRealWater(
       void main() {
         vec3 pos = position;
         float oceanWeight = uHasOcean * (1.0 - smoothstep(0.25, 0.75, aRiverMask));
-        float waveScale = aSwell * ${PACKET_GLSL};
+        float waveScale = aSwell * ${packetGLSL(oceanGravity(terrain))};
 
         vec3 disp = vec3(0.0);
         vec3 tangent = vec3(1.0, 0.0, 0.0);

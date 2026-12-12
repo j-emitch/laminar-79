@@ -7,7 +7,7 @@ import { RECORDER, recorderApproach } from '../src/sim/recorder';
 
 // React to every instruction after 300 ms. Change the current and the
 // approach speed together, holding E for one correction only.
-function line(duration: number | 'follow', phase = 132, offset = 0, speed = 0) {
+function line(duration: number | 'follow', phase = 156, offset = 0, speed = 0) {
   const world = region('twin_mirrors'), sim = new FluidSimEngine(6396);
   const spawn = {
     id: 'p', name: 'Pilot', tier: 'velvet_saucer' as const, isPlayer: true,
@@ -72,14 +72,14 @@ it('keeps the drive and depth prompts while a late slide skims the edge of the q
 });
 
 it('diagnoses an off-line recovery from the measured pass before the exit jets move the hull', () => {
-  const partial = line(70, 132, 0, 0);
+  const partial = line(70, 156, 0, 0);
   expect(partial.safe).toBe(true);
   expect(partial.x).toBeCloseTo(-7.10, 1);
   expect(partial.cues).toContain('SAFE · HI-FI OFF LINE');
   expect(partial.cues).toContain('7.1M LEFT · AIM CENTER');
 });
 
-it.each([[132, 0, 0], [142, -1, 1], [120, -2, 2]])(
+it.each([[156, 0, 0], [132, 0, 0], [142, -1, 1], [120, -2, 2]])(
   'releases one slide at the centre cue on swell phase %i, x=%i, extra speed=%i', (phase, offset, speed) => {
     const guided = line('follow', phase, offset, speed);
     expect(guided.slideTicks).toBeGreaterThan(90);
