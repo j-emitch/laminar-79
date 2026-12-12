@@ -9,8 +9,11 @@ Read the predicted waterline motion along your track before contact.
 On Sol, **RISING +11M/S · WAIT** means the surface ahead will rise at
 about 11 m/s as you cross it. Wait for **TAP SPACE** to snap the flaps
 and trade forward speed for a higher skip. Keep the flaps in for a
-**SOFT FACE** (level to 3 m/s upward) or **FALLING** water. With Velvet,
-try Q or E to slide across the moving face.
+**SOFT FACE** (level to 3 m/s upward) or **FALLING** water.
+On **SHORT RISE · NO FLAPS**, hold your line. The rising lip is so
+narrow that deploying the flaps can delay contact just enough to land
+on the back of the wave. With Velvet, try Q or E to slide across the
+moving face.
 
 At contact, **SEA** gives the height above or below mean sea level,
 followed by your vertical speed. A wave can be 4 m high and already

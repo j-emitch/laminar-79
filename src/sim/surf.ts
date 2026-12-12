@@ -1,8 +1,8 @@
 import { HULL_CLEARANCE } from './depths';
 import type { ChorusFlight } from './chorus';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
-import { vDot, vec3 } from './math';
-import { angularFrequency, surfaceAt, SWELLS } from './swell';
+import { vDot, vec3, type Vec3 } from './math';
+import { angularFrequency, surfaceAt, SWELLS, type SwellSample } from './swell';
 import type { AircraftState, SimSignals } from './types';
 
 /** Two takes of one approach, separated by half a dominant wave period.
@@ -42,12 +42,22 @@ interface Face {
   tick: number;
   arrival: number;
   climb: number;
+  display: number;
+  shortRise: boolean;
   cut: number;
 }
 
 const faces = new WeakMap<AircraftState, Face>();
 const diveUntil = new WeakMap<AircraftState, number>();
 const flapCall = new WeakMap<AircraftState, { until: number; cue: string; tapped: boolean }>();
+
+// Include both material motion and the climb up the face along the
+// predicted ground track. A high wave can already be falling.
+function waterlineSpeed({ normal, velocity }: SwellSample, vel: Vec3) {
+  return (vDot(normal, velocity) - normal.x * vel.x - normal.z * vel.z) / normal.y;
+}
+
+const motionOf = (rate: number) => rate > 3 ? 'RISING' : rate < 0 ? 'FALLING' : 'SOFT FACE';
 
 /** Project a descending keel through the displaced mesh. A one-point
  * lookahead can see through a narrow rising face into the trough beyond
@@ -63,7 +73,7 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
   // The spectrum cannot displace a vertex more than 6.5 m vertically.
   const clearance = keel - field.waterHeightAt(pos.x, pos.z);
   let lo = Math.max(0, (clearance - 6.5) / -vel.y);
-  const face = { tick: sim.tickCount, arrival: Infinity, climb: 0, cut: 0 };
+  const face = { tick: sim.tickCount, arrival: Infinity, climb: 0, display: 0, shortRise: false, cut: 0 };
   for (let hi = lo; hi <= 2.6; hi += .12) {
     if (keel + hi * vel.y > at(hi).height) {
       lo = hi;
@@ -71,16 +81,27 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
     }
     // Two ticks can straddle a diagonal where the slope reverses.
     // Sol's flap decision needs the first face to within 1/8 tick.
-    const refine = p.tier === 'sol_drifter' && p.flight?.chorus?.surf ? 7 : 3;
+    const flapRun = p.tier === 'sol_drifter' && p.flight?.chorus?.surf;
+    const refine = flapRun ? 7 : 3;
     for (let step = 0; step < refine; step++) {
       const mid = (lo + hi) / 2;
       if (keel + mid * vel.y > at(mid).height) lo = mid;
       else hi = mid;
     }
-    const { normal, velocity } = at(hi);
-    // Total waterline speed along the track includes both material motion
-    // and the distance the pilot is running uphill across the wave.
-    face.climb = (vDot(normal, velocity) - normal.x * vel.x - normal.z * vel.z) / normal.y;
+    face.climb = waterlineSpeed(at(hi), vel);
+    // Require two consecutive scans to reverse the distant forecast.
+    // The final flap call still sees the latest unfiltered intercept.
+    face.display = last && last.tick + 6 === sim.tickCount && Number.isFinite(last.arrival) &&
+      motionOf(last.climb) !== motionOf(face.climb) ? last.display : face.climb;
+    if (flapRun && face.climb > 3 && hi < .5) {
+      // The shoes can delay contact by three ticks. If the surface
+      // falls away just beyond the lip, opening them can lose the rise.
+      // A glancing pass within 4 cm of the keel can clear that lip
+      // entirely, leaving the shoes free to meet the following water.
+      const delayed = hi + .025;
+      const lip = at(delayed);
+      face.shortRise = waterlineSpeed(lip, vel) < 0 && lip.height - keel - delayed * vel.y > .04;
+    }
     face.arrival = sim.simTime + hi;
     // A grazing intersection can slip aft before the bow cuts through.
     // Probe another stick-response interval into the moving surface.
@@ -178,10 +199,7 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   const face = forecast(sim, p);
   const lead = face.arrival - sim.simTime;
   if (!Number.isFinite(lead)) return 'SCAN · KEEP SHALLOW';
-  const steep = face.climb > 3;
-  // Crest and Trough name the launch clocks. A high wave can already
-  // be falling along the pilot's track when the keel reaches it.
-  const motion = steep ? 'RISING' : face.climb < 0 ? 'FALLING' : 'SOFT FACE';
+  const motion = motionOf(face.display);
   if (c.openWater) {
     // Penetrate the same face instead of bouncing off it. The faster
     // Stardust pitch response needs less lead than the Saucer.
@@ -194,13 +212,13 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (p.tier === 'sol_drifter') {
     // Commit to a single decision during reaction and flap travel.
     // A late change of facet cannot recall a tap already in progress.
-    const clean = motion + ' · NO FLAPS';
     if (c.surfClear && lead <= .41 && !s.recentTerrainScrape && !p.decohered) {
-      const cue = steep ? FLAP_CUE : clean;
+      const cue = face.shortRise ? 'SHORT RISE · NO FLAPS' :
+        face.climb > 3 ? FLAP_CUE : motionOf(face.climb) + ' · NO FLAPS';
       flapCall.set(p, { cue, until: face.arrival + .08, tapped: false });
       return cue;
     }
-    return steep ? `${motion} +${Math.round(face.climb)}M/S · WAIT` : clean;
+    return motion === 'RISING' ? `RISING +${Math.round(face.display)}M/S · WAIT` : motion + ' · NO FLAPS';
   }
   return motion + (p.tier === 'velvet_saucer' ? ' · Q/E SLIDE' : ' · DIVE OR SKIP');
 }

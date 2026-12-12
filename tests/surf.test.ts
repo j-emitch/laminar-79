@@ -11,7 +11,7 @@ import type { CraftTierId } from '../src/sim/types';
 
 function fly(
   tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reaction = Infinity,
-  line?: { dx: number; speed: number; face: string; start?: number }
+  line?: { dx: number; speed: number; face: string; start?: number; manualTap?: number }
 ) {
   const enc = region('twin_mirrors');
   const sim = new FluidSimEngine(8034);
@@ -36,9 +36,10 @@ function fly(
   let warning = 0, tap = Infinity, strongest = -Infinity, error = 0;
   for (let i = 1; i <= 320; i++) {
     const { x: lastX, z: lastZ } = p.pos;
+    const flapAt = line?.manualTap ?? tap + reaction;
     const signals = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: dive && i >= 105 && i < 160,
-      signature: i >= tap + reaction && i < tap + reaction + 30,
+      signature: i >= flapAt && i < flapAt + 30,
     } });
     chorusStep(sim, signals);
     const panel = instruments(signals, p);
@@ -158,6 +159,33 @@ it('calls out motion along the track even when the higher wave is falling', () =
   expect(low.advice[39]).toBe('RISING +11M/S · WAIT');
   expect(low.tap).toBe(198);
   expect(low.tick - low.tap).toBe(49);
+});
+
+it('warns Sol when a flap tap would carry the shoes just past a narrow lip', () => {
+  const line = { start: 91, dx: 8, speed: 10, face: 'RISING' };
+  const clean = fly('sol_drifter', 'crest', false, 29, line);
+  expect(clean.tap).toBe(Infinity);
+  expect(clean.advice.filter((cue, i) => cue !== clean.advice[i - 1])).toEqual([
+    'FALLING · NO FLAPS', 'RISING +14M/S · WAIT', 'SHORT RISE · NO FLAPS',
+  ]);
+  expect(clean.advice[93]).toBe('SHORT RISE · NO FLAPS');
+  expect(clean.tick).toBe(143);
+  expect(clean.rise).toBeGreaterThan(21);
+
+  // Ignore the call and extend the shoes anyway. The controls remain live.
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 123 });
+  expect(late.tick).toBe(clean.tick + 1);
+  expect(late.rise).toBeLessThan(3);
+});
+
+it('protects a short rising face on a slower track as well', () => {
+  const line = { start: 195, dx: 0, speed: -5, face: 'FALLING' };
+  const clean = fly('sol_drifter', 'crest', false, 29, line);
+  expect(clean.advice[214]).toBe('SHORT RISE · NO FLAPS');
+  expect(clean.tap).toBe(Infinity);
+  expect(clean.rise).toBeGreaterThan(8);
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 244 });
+  expect(late.rise).toBeLessThan(0);
 });
 
 it('keeps one decision through the flap window either side of a displaced triangle edge', () => {
