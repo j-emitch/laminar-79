@@ -268,7 +268,7 @@ it.each([245, 300, 344, 400])('uses more real rising air by leading the dust col
     const [p, w] = sim.aircraft;
     const c = p.flight!.chorus = new ChorusFlight('reverse', 'grand_harmonic');
     let lift = 0;
-    let range = 0;
+    let range = 0, peakSpeed = 0;
     for (let i = 0; i < 1300; i++) {
       const survey = sim.survey;
       const inputs = { player: trim };
@@ -279,8 +279,11 @@ it.each([245, 300, 344, 400])('uses more real rising air by leading the dust col
       chorusStep(sim, sim.step(inputs));
       lift += w.flowSample.thermalUpdraft / 120;
       range = Math.max(range, c.range);
+      peakSpeed = Math.max(peakSpeed, c.relativeSpeed);
     }
-    expect(range).toBeLessThan(120);
+    expect(range).toBeLessThan(90);
+    expect(peakSpeed).toBeLessThan(27);
+    if (x === 300) expect(range).toBeLessThan(72);
     expect(w.harmony).toBe(65);
     return lift;
   }

@@ -1,5 +1,5 @@
 import { computeCalibratedAirspeedMs } from './avionics';
-import { dustColumnAt } from './worldSurvey';
+import { DUST_COLUMN, dustColumnAt } from './worldSurvey';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
@@ -58,6 +58,7 @@ export class Wingmate {
   moon = 0;
   under = false;
   highApproach = false;
+  lowLine = false;
   sidestep = 0;
   clearance = Infinity;
   regroup = false;
@@ -140,6 +141,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.retry = m.shift = m.correction = undefined;
   m.resting = m.highApproach = false;
   m.moon = m.gust = 0;
+  m.lowLine = false;
   m.delivered = false;
   m.salute = m.ticks = m.work = m.gratitude = m.closer = m.stable = c.wakePower = 0;
   m.answerTick = -1;
@@ -250,9 +252,15 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
       p.vel.y > -7 && (p.aero.agl ?? 0) > 120;
     if (eta > 0 && eta < 9) {
       const lead = dustColumnAt(sim.simTime + eta);
-      const intercept = vDot(vSub(lead, w.pos), starboard) / Math.max(2, eta);
+      // Prefer a nearby rising column when a lateral chase would split
+      // the formation. The moving source is always the first choice.
+      const source = sim.flowField.thermals.find(t => t.id !== DUST_COLUMN &&
+        t.baseY < lead.y && t.topY > lead.y && t.peakUpdraft > 4 &&
+        Math.abs(t.z - lead.z) < t.radius * 1.5 && Math.abs(w.pos.x - t.x) < t.radius);
+      const aim = source && Math.abs(lead.x - w.pos.x) > 80 ? vec3(source.x, lead.y, source.z) : lead;
+      const intercept = vDot(vSub(aim, w.pos), starboard) / Math.max(2, eta);
       lateralError += clamp(intercept - vDot(w.vel, starboard), -12, 12) * 0.75;
-      sink = clamp((p.pos.y - lead.y) / 2, 0, 28);
+      sink = clamp((p.pos.y - lead.y) / 2, 0, 28) * clamp((86 - c.range) / 23, 0, 1);
     }
   }
   if (m.moon) lateralError += m.sidestep * 9;
@@ -280,10 +288,20 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const pitch = high ? bodyAxes(p.quat).forward.y - forward.y - w.omega.x * 0.4 :
     (climb - w.vel.y - m.gust) / Math.max(40, w.aero.airspeed) - w.omega.x * 0.33 -
     (w.aero.alpha - 0.035) * 0.72;
-  k.pitchUp = pitch > 0.016;
-  k.pitchDown = pitch < -0.016;
+  const nearVertical = m.lowLine && forward.y > 0.85 && w.aero.airspeed < 60;
+  k.pitchUp = pitch > 0.016 && !nearVertical;
+  k.pitchDown = pitch < -0.016 || nearVertical;
   const closing = vDot(rel, h);
-  const speedError = closing + clamp(((c.leading ? 40 : -32) - station) * 0.35, -20, 20);
+  // In rising air, take up the longitudinal slack before a crosswind
+  // or a climb breaks the pair apart. The follower still flies the line.
+  if (m.world !== 'grand_harmonic' || !c.leading || p.pos.y > 450 || m.moon || m.regroup) {
+    m.lowLine = false;
+  } else if (!m.lowLine && c.range < 60 && Math.max(p.pos.y, w.pos.y) <= dustColumnAt(sim.simTime).y) {
+    m.lowLine = true;
+  }
+  const wait = m.lowLine && !avoid && w.pos.y < 500 && Number.isFinite(c.range)
+    ? clamp((c.range - 40) * 1.3, 0, 25) : 0;
+  const speedError = closing + clamp(((c.leading ? 40 - wait : -32) - station) * 0.35, -20, 20);
   const feed = high ? 0.5 : 0.24 + w.aero.airspeed * 0.005;
   const lever = w.controls.throttleLever ?? w.controls.throttle;
   // Existing Space overblow reattaches the rim jets on a coordinated
@@ -297,7 +315,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
     c.wakePower > 1.3 && (w.flowSample.foreignWake?.y ?? 0) > 0.16;
   m.resting = recoveryWindow && station > -39 && closing < 3.5;
   const max = m.resting ? 0.55 : 0.82 - m.strain * 0.24;
-  const demand = clamp(feed + speedError * 0.095 + climb * 0.025, high ? 0.5 : 0.15, max);
+  const demand = clamp(feed + speedError * 0.095 + climb * 0.025, high ? 0.5 : wait > 10 ? 0 : 0.15, max);
   k.throttleUp = lever < demand - 0.008;
   k.throttleDown = lever > demand + 0.008;
   if (m.salute > 0 && !avoid) {
