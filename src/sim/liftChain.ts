@@ -1,4 +1,4 @@
-import { vec3 } from './math';
+import { bodyAxes, vec3 } from './math';
 import type { AircraftState, ShearLayerDef, ThermalColumnDef } from './types';
 
 /** Prevailing easterly drift up the observatory ridge. The first thermal is
@@ -13,12 +13,45 @@ export function ridgeApproach(layer: ShearLayerDef, thermals: ThermalColumnDef[]
   };
 }
 
-function bearing(p: AircraftState, target: ThermalColumnDef): string {
+/** Closest approach on the current ground track. The next core can
+ * already be reachable even with a large bearing error on a close pass. */
+function approach(p: AircraftState, target: ThermalColumnDef) {
   const dx = target.x - p.pos.x;
   const dz = target.z - p.pos.z;
-  const angle = Math.atan2(p.vel.x * dz - p.vel.z * dx, p.vel.x * dx + p.vel.z * dz);
-  if (Math.abs(angle) < 0.07) return Math.round(Math.hypot(dx, dz)) + 'M';
-  return (angle > 0 ? 'R' : 'L') + Math.round(Math.abs(angle) * 180 / Math.PI) + '°';
+  const speed = Math.max(1, Math.hypot(p.vel.x, p.vel.z));
+  const along = (p.vel.x * dx + p.vel.z * dz) / speed;
+  const across = (p.vel.x * dz - p.vel.z * dx) / speed;
+  const gap = Math.abs(across) / target.radius;
+  const distance = Math.hypot(dx, dz);
+  const bearing = Math.round(Math.abs(Math.atan2(across, along)) * 180 / Math.PI);
+  const side = across > 0 ? 'RIGHT' : 'LEFT';
+  const label = gap < 0.55 ? Math.round(distance) + 'M' : side[0] + bearing + '°';
+  return { gap, side, label, seconds: along / speed, passed: along < 0 && distance > target.radius };
+}
+
+/** On Sol the roll, pull and roll-out take most of four seconds at
+ * ridge speed. Look through the first core to the one beyond it. */
+function ridgeTurn(p: AircraftState, next: ReturnType<typeof approach>,
+    far: ReturnType<typeof approach>, first: boolean): string {
+  if (p.aero.isStalled) return 'UNLOAD · RECOVER';
+  if (next.passed) {
+    if (first) return 'RETRY · AIM FIRST CORE';
+    return far.side === 'LEFT' ? 'RETRY · BANK L SOONER' : 'RETRY · LEVEL SOONER';
+  }
+  if (next.seconds > 3.7 && first) return '';
+  const { right, up } = bodyAxes(p.quat);
+  const bank = Math.atan2(-right.y, up.y) * 180 / Math.PI;
+  const steep = Math.abs(bank) > 30;
+  const level = bank > 0 ? 'LEFT' : 'RIGHT';
+  if (Math.abs(bank) > 60) return 'EASE · ROLL ' + level;
+  const aim = first && next.gap > 0.75 ? next : far;
+  if (steep && (aim.gap < 1.15 || aim.side === level)) return 'ROLL ' + level + ' 0.50s';
+  if (aim.gap < 0.75 || aim.seconds < 0) return '';
+  if (!first && aim.seconds < 1.5) return 'MISS ' + aim.side + ' · RETRY';
+  const correct = aim.side === 'LEFT' ? -bank : bank;
+  if (correct < 10) return 'BANK ' + aim.side + (aim.gap > 1.45 ? ' 1.03s' : ' 0.60s');
+  if (correct < 38 && aim.gap > 1.45) return 'HOLD + PULL 0.33s';
+  return 'EASE · LET TURN';
 }
 
 /** Compare the work in each distinct rising pocket with the cost of reaching
@@ -29,6 +62,7 @@ export class LiftChain {
   private work = 0;
   private vertical = 0;
   private since = 0;
+  private expired = false;
   readonly earned = new Set<string>();
   total = 0;
 
@@ -36,12 +70,16 @@ export class LiftChain {
     this.source = '';
     this.ticks = this.work = this.vertical = this.since = this.total = 0;
     this.earned.clear();
+    this.expired = false;
   }
 
   observe(p: AircraftState, thermals: ThermalColumnDef[]) {
     const b = p.aero.energyBudget!;
     const flow = p.flowSample;
-    if (++this.since > 120 * 14) this.reset();
+    if (++this.since > 120 * 14) {
+      this.reset();
+      this.expired = true;
+    }
     const net = b.wind + b.aerodynamics;
     this.total += net;
     const ridge = flow.ridgeLift ?? 0;
@@ -70,9 +108,14 @@ export class LiftChain {
     const value = Math.round(this.total);
     const score = (value > 0 ? '+' : '') + value;
     if (this.earned.size >= 3 && this.earned.has('ridge') && this.total > 0) return 'CHAIN ×' + this.earned.size + ' ' + score + ' J/kg';
-    if (!this.earned.has('ridge')) return 'RIDE RIDGE ' + score;
-    const next = thermals.find(t => t.id === (this.earned.has('th_2') ? 'observatory' : 'th_2'));
+    if (!this.earned.has('ridge')) return this.expired ? 'TIME · RETRY RIDGE' : 'RIDE RIDGE ' + score;
+    const first = !this.earned.has('th_2');
+    const second = thermals.find(t => t.id === 'observatory');
+    const next = first ? thermals.find(t => t.id === 'th_2') : second;
+    if (!next || !second) return 'NO PLUME · RETRY';
+    const line = approach(p, next);
+    const turn = ridgeTurn(p, line, first ? approach(p, second) : line, first);
     const cue = source && source !== 'ridge' ? 'PLUME' : 'RIDGE';
-    return cue + ' ×' + this.earned.size + ' ' + score + ' ' + (next ? bearing(p, next) : '');
+    return turn || cue + ' ×' + this.earned.size + ' ' + score + ' ' + line.label;
   }
 }
