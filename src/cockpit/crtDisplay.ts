@@ -506,13 +506,16 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const flight = data?.flight;
     // A dated bearing is never a substitute for a live formation track.
     const report = !recovery && !timing && !hasContact(flight?.chorus) ? tactical?.report : undefined;
-    const bearing = !recovery && !timing ? tactical?.bearing : '';
+    const bearing = !recovery && !timing && hasContact(flight?.chorus) ? tactical?.bearing : '';
     const cue = bearing || chorusGuidance(flight) || flight?.cue;
     const changed = report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
       cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
-    const activeMode = this.getMode();
+    // VHF briefly takes over any page, including the alternate polar.
+    // Keep the actual selection, then restore it without another keystroke.
+    const activeMode = bearing ? 'aero' : this.getMode();
+    const polar = !bearing && showingPolar() && data?.air;
     this.accumDraw += safeDt;
     if (!changed && !modeChanged && this.accumDraw < 0.032) return;
     this.lastRecovery = recovery;
@@ -531,12 +534,12 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    this.drawModeHeaderBar(ctx, activeMode, !!report || (radioRxActive && !recovery && !timing), tactical, beatPhase);
+    this.drawModeHeaderBar(ctx, activeMode, !!report || !!bearing || (radioRxActive && !recovery && !timing), tactical, beatPhase);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
     // In water or transit never paint an air-only stall polar or terrain projection.
-    if (signals && data && (report || (activeMode === 'aero' && (!showingPolar() || !data.air)))) {
+    if (signals && data && (report || (activeMode === 'aero' && !polar))) {
       this.loads.draw(ctx, data, signals.simTime, report, bearing);
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
@@ -577,21 +580,21 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
       ctx.restore();
     } else if (activeMode !== 'aero' && hasContact(flight?.chorus)) {
-      drawFormation(ctx, flight.chorus, flight.world === 'roche_slingshot', true, bearing);
+      drawFormation(ctx, flight.chorus, flight.world === 'roche_slingshot', true);
     } else if (signals && data && activeMode !== 'aero' && !data.air) {
       ctx.save();
       ctx.translate(RIGHT_X, RIGHT_Y - 20);
       ctx.scale(RIGHT_W / CRT_W, RIGHT_H / 299);
       this.loads.draw(ctx, data, signals.simTime);
       ctx.restore();
-    } else if (activeMode !== 'aero' || !data || (showingPolar() && data.air)) {
+    } else if (activeMode !== 'aero' || !data || polar) {
       this.drawRightPanel(ctx, craft, beatPhase, tactical, terrainWarn);
       this.drawSlipAndWindVector(ctx, craft, beatPhase);
     }
 
     // A single luminous strip on the physical glass, even on the nav,
     // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
-    const mapOrPolar = activeMode !== 'aero' || (showingPolar() && data?.air);
+    const mapOrPolar = activeMode !== 'aero' || polar;
     const strip = recovery || timing || (mapOrPolar && (chorusGuidance(flight) || flight?.cue.trim())) ||
       (waterPanel && flight?.medium.toUpperCase());
     if (strip && data) {

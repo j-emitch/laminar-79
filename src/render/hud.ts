@@ -1212,8 +1212,8 @@ export class FlightHud {
     if (hazardKind || panel.recovering || timing || this.bearingRemaining <= 0) this.bearingSource = undefined;
     const bearing = this.formationBearing(sim);
     const caption = this.radio.advance(dt, flight);
-    const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
-      sim.encounter.hudDisabledPureFlow, this.radio.requested, !!timing);
+    const channel = helmetChannel(dirSnap, hazardKind, guidance, bearing || caption,
+      sim.encounter.hudDisabledPureFlow, !!bearing || this.radio.requested, !!timing);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
     this.receiving = channel === 'radio' || !!bearing;
     if (this.receiving) {
@@ -1225,7 +1225,7 @@ export class FlightHud {
       // Pure Flow sends explicit requests to the physical glass only.
       this.radio.clear();
     }
-    this.radioEl.classList.toggle('visible', this.receiving && !bearing);
+    this.radioEl.classList.toggle('visible', channel === 'radio');
     const showDirective = channel === 'directive' &&
       (!flight?.chorus || dirView.category === 'EMERGENCY RECOVERY');
     const showInsight = channel === 'insight';

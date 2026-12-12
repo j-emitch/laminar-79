@@ -85,7 +85,7 @@ export function chorusGuidance(f?: Readonly<FlightState>): string {
 /** Full-size readout on the load scope. The closure needle alone cannot identify
  * a crossing flyby, so always pair it with the norm of the relative velocity. */
 export function drawFormation(
-  ctx: CanvasRenderingContext2D, c: Readonly<ChorusFlight>, orbit: boolean, compact = false, bearing?: string,
+  ctx: CanvasRenderingContext2D, c: Readonly<ChorusFlight>, orbit: boolean, compact = false,
 ): void {
   const r = formationReadings(c);
   ctx.save();
@@ -100,8 +100,8 @@ export function drawFormation(
     ctx.fillStyle = '#03131b';
     ctx.fillRect(304, 22, 200, 246);
     ctx.textAlign = 'center';
-    [arc, side, r.closure, r.speed, bearing ? bearing.endsWith('°') ? bearing.slice(-4) : 'VERT' : orbit ? elapsedMatch(c) + ' s' : 'CHORUS'].forEach((s, i) =>
-      word(s, 404, 66 + 46 * i, 186, i === 0 || i === 4 ? gold : i % 2 ? cyan : white));
+    [arc, side, r.closure, r.speed, orbit && !c.joined ? elapsedMatch(c) + ' s' : 'm/s'].forEach((s, i) =>
+      word(s, 404, 66 + 46 * i, 190, i === 0 || i === 4 ? gold : i % 2 ? cyan : white, 41));
   } else {
     ctx.fillStyle = '#03131b';
     ctx.fillRect(8, 64, 496, 81);

@@ -1,4 +1,4 @@
-import { chorusGuidance, drawFormation, formationStatus, hasContact } from './formationScope';
+import { chorusGuidance, drawFormation, formationStatus, hasContact, orbitalPrediction } from './formationScope';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
@@ -164,15 +164,16 @@ export class LoadScope {
     const compact = paired && !data.overload && !data.recovering && !data.blackout;
     const start = compact ? 256 : 16;
     const width = 496 - start;
-    const y = (g: number) => compact ? 163 - clamp(g, -16, 16) : 124 - clamp(g, -16, 16) * 3.25;
+    const y = (g: number) => compact ? 164 - clamp(g, -16, 16) * 1.12 : 124 - clamp(g, -16, 16) * 3.25;
     for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
       ctx.fillStyle = g === 0 ? '#377078' : '#16343f';
       ctx.fillRect(start, y(g), width, compact ? 1 : 2);
     }
-    for (let i = 0; i <= SPAN; i++) ctx.fillRect(start + i * width / SPAN, compact ? 147 : 70, 2, compact ? 32 : 108);
+    ctx.fillStyle = '#387280';
+    for (let i = 0; i <= SPAN; i++) ctx.fillRect(start + i * width / SPAN, compact ? 146 : 70, compact ? 3 : 2, compact ? 36 : 108);
     const plot = (trace: Trace, values: Float32Array, origin: number, color: string, thickness: number) => {
       ctx.beginPath();
-      ctx.lineWidth = compact ? thickness * 0.65 : thickness;
+      ctx.lineWidth = thickness;
       ctx.lineJoin = 'round';
       ctx.strokeStyle = color;
       for (let j = trace.count; j > 0; j--) {
@@ -223,13 +224,28 @@ export class LoadScope {
     const status = data.wet
       ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
-    if (held !== null && !route) {
+    // A normal request uses one row. A trajectory also borrows the two
+    // small graph panes. The six-second traces continue recording below.
+    const prediction = bearing && c ? orbitalPrediction(c) : '';
+    const split = prediction.lastIndexOf(' · ');
+    const heldRisk = held !== null && !route;
+    const radioStrip = bearing && (prediction || heldRisk || data.wet);
+    if (radioStrip) {
+      const direction = bearing.replace('VHF · CHORUS ', 'VHF ');
+      ctx.fillStyle = '#113744';
+      ctx.fillRect(12, 146, split >= 0 ? 488 : 226, 36);
+      label(direction, 16, 176, 36, white, 214);
+      if (split >= 0) label(prediction.slice(split + 3), 236, 176, 35, cyan, 260);
+    }
+    if (heldRisk) {
       const risk = held > 7.5 && !data.overload;
       label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
     } else if (paired && bearing) {
-      label(bearing, 16, 262, 34, gold);
+      ctx.fillStyle = '#113744';
+      ctx.fillRect(12, 231, 488, 38);
+      label(prediction ? (split < 0 ? prediction : prediction.slice(0, split)) : bearing, 18, 264, 38, white);
     } else if (paired && !route) {
-      label(formationStatus(c, orbit), 16, 262, 34, c.wakePower < 0 ? red : gold);
+      label(formationStatus(c, orbit), 16, 262, 37, c.wakePower < 0 ? red : gold);
     } else {
       label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
@@ -237,7 +253,7 @@ export class LoadScope {
     const action = chorusGuidance(flight) || (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
     if (report) label('VHF 243 · R TO REPEAT', 16, 302, 34, gold);
-    else if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 34, gold);
+    else if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 37, gold);
     ctx.restore();
   }
 }

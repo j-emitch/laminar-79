@@ -8,6 +8,7 @@ import { CockpitCrtDisplay, setGlobalCrtMode, setGlobalCrtTacticalContext } from
 import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
+import { ChorusFlight } from '../src/sim/chorus';
 import { FlightJudge } from '../src/sim/flightJudge';
 
 function waterFlight(tier: 'stardust' | 'velvet_saucer', inbound = false) {
@@ -51,6 +52,37 @@ describe('the physical display between ordinary repaints', () => {
     setGlobalCrtTacticalContext(null);
     display.texture.dispose();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['polar', 'aero', 'orbit', 'nav'] as const)('answers a live bearing over %s and yields immediately to overload', mode => {
+    const { sim, p } = waterFlight('velvet_saucer');
+    const signals = sim.step({});
+    const c = p.flight!.chorus = Object.assign(new ChorusFlight('practice', 'grand_harmonic'), {
+      range: 27, ahead: -27, relativeSpeed: 3.7, orbitReport: '',
+    });
+    const tactical = {
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, bearing: 'VHF · CHORUS 032°',
+    };
+    setGlobalCrtMode('orbit');
+    setGlobalCrtMode(mode === 'polar' ? 'aero' : mode);
+    if (mode === 'polar') setGlobalCrtMode('aero');
+    const selected = display.getMode();
+    setGlobalCrtTacticalContext(tactical);
+    const frame = () => display.update(p, signals.beatPhase, FIXED_DT, signals, true);
+    frame();
+    expect(glass).toEqual(expect.arrayContaining([tactical.bearing, 'AFT 27m', 'ΔV 3.7']));
+    tactical.bearing = 'VHF · CHORUS 245°';
+    c.orbitReport = 'PASS 17M IN 2.4S · BEND 1.5M/S';
+    frame();
+    expect(glass).toEqual(expect.arrayContaining(['VHF 245°', 'PASS 17M IN 2.4S', 'BEND 1.5M/S']));
+    // Radar and polar use distinct backdrops. Inspect actual next-frame writes.
+    glass.length = 0;
+    p.flight!.pilotG = 9;
+    frame();
+    expect(glass.join()).not.toContain('245°');
+    expect(glass.join()).toContain('+G');
+    expect(display.getMode()).toBe(selected);
   });
 
   it('withdraws a cleared bearing even if retry leaves the exact same lesson cue', () => {
