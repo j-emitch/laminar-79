@@ -29,6 +29,10 @@ export const GLOC_INCAPACITATION_SEC = 3.0;
 export const GLOC_WAKE_BLOOM_SEC = 1.25;
 
 export interface PilotPhysiologyState {
+  // Shared 120 Hz respiratory clock for the mask, visor, shoulders and head.
+  // Exertion is sensory only. It never modifies controls, loads or protection.
+  breathCycle: number;
+  exertion: number;
   cerebralPerfusion: number; // 1.0 = full arterial perfusion, 0.0 = G-LOC threshold
   adrenalineIntensity: number; // 0..1 visceral exhilaration intensity in 3.2G..7.5G sweet spot
   greyoutFactor: number; // 0..1 progressive tunnel-vision greyout (>7.5G perfusion drop)
@@ -56,6 +60,8 @@ export interface PilotPhysiologyInput {
 
 export function createPilotPhysiologyState(): PilotPhysiologyState {
   return {
+    breathCycle: 0,
+    exertion: 0,
     cerebralPerfusion: 1.0,
     adrenalineIntensity: 0,
     greyoutFactor: 0,
@@ -75,6 +81,8 @@ export function createPilotPhysiologyState(): PilotPhysiologyState {
 }
 
 export function resetPilotPhysiologyState(state: PilotPhysiologyState): PilotPhysiologyState {
+  state.breathCycle = 0;
+  state.exertion = 0;
   state.cerebralPerfusion = 1.0;
   state.adrenalineIntensity = 0;
   state.greyoutFactor = 0;
@@ -118,6 +126,16 @@ export function stepPilotPhysiology(
 
   state.glocEnteredThisTick = false;
   state.glocWokeUpThisTick = false;
+
+  // Respiratory effort rises faster than it subsides. A sustained push
+  // can leave the pilot panting even after the seat has unloaded.
+  const previous = Number.isFinite(state.exertion) ? clamp(state.exertion, 0, 1) : 0;
+  const demand = input.decohered ? 0 : Math.max(
+    clamp((Math.abs(gLoad) - 2) / 4, 0, 1), 1 - state.cerebralPerfusion, state.redoutFactor,
+  );
+  state.exertion = previous + (demand - previous) * (1 - Math.exp(-dt / (demand > previous ? 0.32 : 2.6)));
+  const phase = Number.isFinite(state.breathCycle) ? clamp(state.breathCycle, 0, 1) : 0;
+  state.breathCycle = (phase + dt * (0.22 + 0.33 * state.exertion)) % 1;
 
   if (input.decohered) {
     state.glocActive = false;

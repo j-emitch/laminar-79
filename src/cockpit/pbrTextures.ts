@@ -1176,9 +1176,9 @@ function buildSplitLegendLampPair(
     // Faint etched dead-front legend visible softly when unlit
     dCtx.textAlign = 'center';
     dCtx.textBaseline = 'middle';
-    dCtx.fillStyle = 'rgba(165, 174, 188, 0.24)';
-    dCtx.font = 'bold 42px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText(topLabel, w * 0.5, 46);
+    dCtx.fillStyle = '#68778b';
+    dCtx.font = 'bold 76px monospace';
+    dCtx.fillText(topLabel, w * 0.5, 46, 232);
     dCtx.font = 'bold 21px ui-monospace, SFMono-Regular, monospace';
     dCtx.fillStyle = 'rgba(148, 158, 174, 0.20)';
     dCtx.fillText(subLabel, w * 0.5, 101);
@@ -1211,10 +1211,10 @@ function buildSplitLegendLampPair(
     eCtx.textAlign = 'center';
     eCtx.textBaseline = 'middle';
     eCtx.shadowColor = litColorHex;
-    eCtx.shadowBlur = 10;
+    eCtx.shadowBlur = 4;
     eCtx.fillStyle = litAccentHex;
-    eCtx.font = 'bold 42px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText(topLabel, w * 0.5, 46);
+    eCtx.font = 'bold 76px monospace';
+    eCtx.fillText(topLabel, w * 0.5, 46, 232);
 
     // Illuminated lower split-legend sub-tag
     eCtx.shadowBlur = 6;
@@ -1341,17 +1341,29 @@ function buildVhfRadioFaceplate(): LampTexturePair {
     dCtx.lineWidth = 4;
     dCtx.strokeRect(4, 4, w - 8, h - 8);
 
-    // Header label bar
-    dCtx.fillStyle = '#1b202c';
-    dCtx.fillRect(10, 10, w - 20, 28);
-    dCtx.fillStyle = '#d6d0bc';
-    dCtx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
-    dCtx.textAlign = 'left';
-    dCtx.textBaseline = 'middle';
-    dCtx.fillText('VHF COMM-1 // HEADSET', 22, 24);
-    dCtx.textAlign = 'right';
-    dCtx.fillStyle = '#e2b652';
-    dCtx.fillText('UHF-MIL 79', w - 22, 24);
+    // Both ends of the crew rocker are identified above the dial,
+    // with the same warm/cool distinction as the thumb piping.
+    const stencil = (ctx: CanvasRenderingContext2D) => {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 44px monospace';
+      ctx.fillStyle = '#ffcb72';
+      ctx.fillText('R CALL', 138, 27);
+      ctx.fillStyle = '#a2d5ff';
+      ctx.fillText('U TAIL', 367, 27);
+      ctx.fillStyle = '#f6ead6';
+      ctx.font = 'bold 32px monospace';
+      ctx.fillText('VOL', 78, 234);
+      ctx.fillText('SQ', 194, 234);
+      ctx.fillText('ICS', 322, 234);
+      ctx.fillText('GRD', 424, 234);
+      ctx.fillStyle = '#ffd27a';
+      ctx.font = 'bold 37px monospace';
+      ctx.fillText('CHORUS', 276, 81);
+      ctx.fillStyle = '#dea958';
+      ctx.fillText('GUARD', 276, 136);
+    };
+    stencil(dCtx);
 
     // Recessed smoked-amber LED frequency window
     const winX = 20;
@@ -1369,19 +1381,8 @@ function buildVhfRadioFaceplate(): LampTexturePair {
     dCtx.fillRect(winX + 10, winY + 62, winW - 20, 1.5);
 
     // Active 7-segment 243.00 CHORUS + Standby 121.50 GRD on diffuse
-    drawSevenSegmentText(dCtx, '243.00', winX + 16, winY + 12, 22, 40, 4.2, '#ffb638', '#221409');
-    dCtx.textAlign = 'right';
-    dCtx.fillStyle = '#ffd27a';
-    dCtx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('CHORUS', winX + winW - 14, winY + 26);
-    dCtx.fillStyle = '#8ad8eb';
-    dCtx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('ACT MHz', winX + winW - 14, winY + 46);
-
-    drawSevenSegmentText(dCtx, '121.50', winX + 16, winY + 72, 16, 30, 3.2, '#d88c28', '#1d1208');
-    dCtx.fillStyle = '#d4a652';
-    dCtx.font = 'bold 15px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('121.50 GRD', winX + winW - 14, winY + 89);
+    drawSevenSegmentText(dCtx, '243.00', winX + 12, winY + 12, 22, 40, 4.2, '#ffb638', '#221409');
+    drawSevenSegmentText(dCtx, '121.50', winX + 12, winY + 72, 16, 30, 3.2, '#d88c28', '#1d1208');
 
     // Right-side RX lamp bay frame & stencil
     dCtx.fillStyle = '#090b10';
@@ -1394,15 +1395,6 @@ function buildVhfRadioFaceplate(): LampTexturePair {
     dCtx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
     dCtx.fillText('HEADSET', 433, 66);
     dCtx.fillText('SQ / MON', 433, 148);
-
-    // Bottom rotary knob & switch legend strip
-    dCtx.fillStyle = '#d6d0bc';
-    dCtx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('VOL', 78, 236);
-    dCtx.fillText('SQUELCH', 194, 236);
-    dCtx.fillText('INTERCOM', 322, 236);
-    dCtx.fillStyle = '#e5b850';
-    dCtx.fillText('GUARD', 436, 236);
 
     // Dial tick arcs around VOL & SQUELCH positions
     dCtx.strokeStyle = 'rgba(216, 210, 190, 0.55)';
@@ -1419,36 +1411,15 @@ function buildVhfRadioFaceplate(): LampTexturePair {
 
     drawCornerRivets(dCtx, w, h, 14, 4.5);
 
-    // --- Emissive map: ONLY the warm amber 7-segment LEDs & faint backlit tags ---
+    // Backlight the same switch engravings and frequency windows.
     eCtx.fillStyle = '#000000';
     eCtx.fillRect(0, 0, w, h);
-
+    stencil(eCtx);
     eCtx.shadowColor = '#ff9d1c';
-    eCtx.shadowBlur = 9;
-    drawSevenSegmentText(eCtx, '243.00', winX + 16, winY + 12, 22, 40, 4.2, '#ffbe42', '#0b0502');
     eCtx.shadowBlur = 5;
-    drawSevenSegmentText(eCtx, '121.50', winX + 16, winY + 72, 16, 30, 3.2, '#db8c24', '#080401');
-
-    eCtx.textAlign = 'right';
-    eCtx.textBaseline = 'middle';
-    eCtx.fillStyle = '#ffca66';
-    eCtx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('CHORUS', winX + winW - 14, winY + 26);
-    eCtx.fillStyle = '#5edef0';
-    eCtx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('ACT MHz', winX + winW - 14, winY + 46);
-    eCtx.fillStyle = '#d49636';
-    eCtx.font = 'bold 15px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('121.50 GRD', winX + winW - 14, winY + 89);
-
-    // Subtle edge-lit amber panel labels
-    eCtx.shadowBlur = 0;
-    eCtx.textAlign = 'center';
-    eCtx.fillStyle = 'rgba(218, 178, 110, 0.28)';
-    eCtx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('VOL', 78, 236);
-    eCtx.fillText('SQUELCH', 194, 236);
-    eCtx.fillText('INTERCOM', 322, 236);
+    drawSevenSegmentText(eCtx, '243.00', winX + 12, winY + 12, 22, 40, 4.2, '#ffbe42', '#0b0502');
+    eCtx.shadowBlur = 3;
+    drawSevenSegmentText(eCtx, '121.50', winX + 12, winY + 72, 16, 30, 3.2, '#db8c24', '#080401');
   }
 
   return {
@@ -1524,14 +1495,12 @@ function buildControlRailPlacard(segments: Array<{ label: string; keys: string }
       const isCompact = count >= 6;
       ctx.textAlign = 'center';
       ctx.fillStyle = '#c8d6e4';
-      ctx.font = isCompact
-        ? 'bold 21px ui-monospace, SFMono-Regular, monospace'
-        : 'bold 24px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(seg.label, cx, 42);
+      ctx.font = 'bold 39px monospace';
+      ctx.fillText(seg.label, cx, 39, cellW - 12);
 
       // Recessed etched key badge pill
       const badgeW = Math.min(cellW - 20, isCompact ? 116 : 158);
-      const badgeH = 38;
+      const badgeH = 46;
       const bx = cx - badgeW * 0.5;
       const by = 66;
       ctx.fillStyle = 'rgba(8, 11, 18, 0.85)';
@@ -1541,10 +1510,8 @@ function buildControlRailPlacard(segments: Array<{ label: string; keys: string }
       ctx.strokeRect(bx, by, badgeW, badgeH);
 
       ctx.fillStyle = '#ffe08a';
-      ctx.font = isCompact
-        ? 'bold 24px ui-monospace, SFMono-Regular, monospace'
-        : 'bold 27px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(seg.keys, cx, by + badgeH * 0.5 + 1);
+      ctx.font = 'bold 42px monospace';
+      ctx.fillText(seg.keys, cx, by + badgeH * 0.5 + 1, badgeW - 6);
     }
 
     drawCornerRivets(ctx, w, h, 20, 5.5);

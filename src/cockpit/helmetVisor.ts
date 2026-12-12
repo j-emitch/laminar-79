@@ -880,7 +880,6 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   let pitchLagSmooth = 0;
   let photochromicSmooth = 0;
   let breathCondenseSmooth = 0;
-  let breathPhase = 0;
   let glocLevel = 0;
   let warnLevelSmooth = 0;
   let advisoryLevelSmooth = 0;
@@ -984,7 +983,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const panel = instruments(signals, craft);
       const gLoad = panel.seat;
       const absG = Math.abs(gLoad);
-      const gExert = clamp((absG - 3.2) / 2.6, 0, 1);
+      const gExert = panel.exertion;
 
       const gSagTarget = clamp((gLoad - 1.0) / 5.0, -0.35, 1.0);
       const inertRate = 1 - Math.exp(-safeDt * 8.5);
@@ -997,11 +996,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       yawLagSmooth += (yawTarget - yawLagSmooth) * inertRate;
       pitchLagSmooth += (pitchTarget - pitchLagSmooth) * inertRate;
 
-      // Physiological breathing cadence (0.22 Hz resting -> 0.46 Hz under high-G strain)
-      const breathHz = 0.22 + gExert * 0.24;
-      breathPhase = (breathPhase + safeDt * breathHz * Math.PI * 2) % (Math.PI * 2);
-      const breathSwayY = Math.sin(breathPhase) * (0.0012 + gExert * 0.0008);
-      const breathSwayPitch = Math.cos(breathPhase) * (0.0020 + gExert * 0.0012);
+      const breathSwayY = panel.breathLift * (0.0012 + gExert * 0.0008);
+      const breathSwayPitch = Math.sin(panel.cycle * Math.PI * 2) * (0.0020 + gExert * 0.0012);
 
       // Aerodynamic stall buffet & high-G airframe vibration micro-tremor
       const buffet = panel.air ? clamp(Math.max(craft.aero.buffet ?? 0, craft.controls.stickShaker ?? 0), 0, 1) : 0;
@@ -1044,7 +1040,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
         1
       );
       breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 1.8));
-      const breathExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.75);
+      const breathExhale = panel.cycle > 0.44 ? Math.sin((panel.cycle - 0.44) / 0.56 * Math.PI) ** 2 : 0;
 
       // 6. Two-Stage Visceral High-G Adrenaline vs Ultra-High-G (>7.5G) Greyout & Full G-LOC Blackout
       const simAdrenaline = clamp(

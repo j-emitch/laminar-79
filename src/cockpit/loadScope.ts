@@ -1,33 +1,19 @@
+import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, holdingStation, orbitalPrediction, plotMode, contactColor } from './formationScope';
+import { wakePhase, wakeProgress } from './wakeSignal';
+import { loadHistory, SIZE, SPAN, Trace } from './loadHistory';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import type { SimSignals } from '../sim/types';
-import { routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
-
-const SPAN = 6;
-const SIZE = SPAN * 30 + 1;
-
-class Trace {
-  readonly time = new Float64Array(SIZE);
-  readonly hull = new Float32Array(SIZE);
-  readonly seat = new Float32Array(SIZE);
-  count = 0;
-  head = 0;
-
-  push(time: number, hull: number, seat: number) {
-    this.time[this.head] = time;
-    this.hull[this.head] = hull;
-    this.seat[this.head] = seat;
-    this.head = (this.head + 1) % SIZE;
-    this.count = Math.min(SIZE, this.count + 1);
-  }
-}
+import { loadWarning, routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
 
 // Local visual comparison only. A pass must traverse the producer's load, release and
 // exit phases in order, then settle. Never award a rating or infer a pass from boost.
 export class LoadScope {
-  readonly live = new Trace();
+  private readonly fallback = new Trace();
+  private history?: Trace;
+  get live() { return this.history ?? this.fallback; }
   private readonly references = new Map<string, Trace>();
   private readonly scores = new Map<string, number>();
   private region = '';
@@ -57,13 +43,15 @@ export class LoadScope {
       this.region = region;
       this.qualifications = count;
       this.lastSample = -Infinity;
-      this.live.count = 0;
+      this.fallback.count = 0;
       this.phase = this.previous = 'ready';
       this.entry = -Infinity;
     } else if (now === this.last) return;
     this.last = now;
-    if (now - this.lastSample >= 1 / 30 - 1e-6) {
-      this.live.push(now, data.hull, data.seat);
+    this.history = loadHistory(data.run, data.flight);
+    // Standalone displays without a simulation feed can only sample on paint.
+    if (!this.history && now - this.lastSample >= 1 / 30 - 1e-6) {
+      this.fallback.push(now, data.hull, data.seat);
       this.lastSample = now;
     }
     const earned = count === this.qualifications + 1;
@@ -140,7 +128,31 @@ export class LoadScope {
     this.scores.set(region, peak);
   }
 
-  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[]) {
+  drawPeakHeader(ctx: CanvasRenderingContext2D, data: Instruments, now: number, page: string): void {
+    let peak = loadWarning(data.seat) ? data.seat : 0;
+    const trace = this.live;
+    for (let j = trace.count; j > 0; j--) {
+      const i = (trace.head + SIZE - j) % SIZE;
+      const seat = trace.seat[i];
+      if (trace.time[i] >= now - SPAN - 1e-7 && trace.time[i] <= now + 1e-7 &&
+          loadWarning(seat) && Math.abs(seat) > Math.abs(peak)) peak = seat;
+    }
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#3d1224';
+    ctx.fillRect(12, 0, 488, 27);
+    ctx.font = 'bold 28px monospace';
+    ctx.fillStyle = '#ffde91';
+    ctx.fillText('SEAT ' + data.seat.toFixed(1) + 'g', 63, 23, 169);
+    ctx.fillStyle = '#8be5ff';
+    ctx.fillText(page, 248, 23, 82);
+    ctx.fillStyle = '#ffffff';
+    if (peak) ctx.fillText('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g', 345, 23, 150);
+    ctx.restore();
+  }
+
+  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[],
+    bearing?: string, story?: string, tailTab = false) {
     const { flight, hull, seat, reserve, rating } = data;
     const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
     const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
@@ -151,38 +163,212 @@ export class LoadScope {
     ctx.save();
     ctx.textAlign = 'left';
     ctx.fillStyle = '#03131b';
-    ctx.fillRect(0, 21, 512, 299);
-    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, 233);
-    label('SEAT ' + seat.toFixed(1) + 'g', 267, 60, 35, data.overload ? red : cyan, 231);
+    ctx.fillRect(0, 29, 512, 291);
 
-    const y = (g: number) => 124 - clamp(g, -16, 16) * 3.25;
-    for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
-      ctx.fillStyle = g === 0 ? '#377078' : '#16343f';
-      ctx.fillRect(16, y(g), 480, 2);
+    const c = flight?.chorus;
+    const orbit = flight?.world === 'roche_slingshot';
+    // Submersion needs the dive scale but never cancels a live track.
+    const contact = hasContact(c);
+    const paired = contact && !data.wet;
+    // Preserve the same six-second window in and out of distress.
+    // On overload give the numbers their own rows and the plot the
+    // whole vertical sweep. Calls cannot interrupt a recovery.
+    const distress = data.overload || data.recovering || data.blackout;
+    const expanded = distress && !report && !bearing;
+    const motion = expanded && paired;
+    const compact = paired && !distress;
+    const checking = !tailTab && c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering;
+    // A normal bearing already has a dedicated line below the reserve.
+    // Keep the same four rows and full trace throughout the radio call.
+    // Only a second line of predictions needs the extra horizontal space.
+    const stacked = compact && !report && !(bearing && (orbitalPrediction(c) || seatIfHeld(data) !== null));
+    const start = compact || expanded ? 244 : 16;
+    const width = 496 - start;
+    const top = compact ? 146 : 70;
+    const height = 182 - top;
+    ctx.save();
+    if (stacked) {
+      // Keep the same calibrated local y-axis in both sizes. The base
+      // stays at 182 while the upper edge moves from 146 up to 110.
+      ctx.translate(0, -182);
+      ctx.scale(1, 2);
+    } else if (expanded) {
+      // In distress the full load column stays put. A wingmate needs
+      // three rows above the plot for range, closure, relative speed
+      // and the bank-sensitive side and height of the other craft.
+      // Preserve its full six seconds and calibrated, signed sweep.
+      const inset = motion ? 68 : -35;
+      ctx.translate(0, 182 * inset / height);
+      ctx.scale(1, 1 - inset / height);
     }
-    for (let i = 0; i <= SPAN; i++) ctx.fillRect(16 + i * 80, 70, 2, 108);
-    const plot = (trace: Trace, values: Float32Array, origin: number, color: string, width: number) => {
+    if (compact) {
+      ctx.fillStyle = '#001018';
+      ctx.fillRect(start - 3, top, width + 8, height);
+    }
+    // Never let the writing head or a negative spike bleed into the
+    // next row, even at the bottom of the scale on the enlarged trace.
+    ctx.beginPath();
+    ctx.rect(start - 4, top, width + 11, height);
+    ctx.clip();
+    // Double the range when necessary, preserving sign, zero and
+    // the ratio between hull and seat. One extreme contact must not
+    // flatten other loads against the glass for the rest of the sweep.
+    // Keep the selected range until that sample scrolls off the screen.
+    const trace = this.live;
+    let low = Math.min(hull, seat);
+    let high = Math.max(hull, seat);
+    for (let j = trace.count; j > 0; j--) {
+      const i = (trace.head + SIZE - j) % SIZE;
+      if (trace.time[i] < now - SPAN - 1e-7 || trace.time[i] > now + 1e-7) continue;
+      low = Math.min(low, trace.seat[i], trace.hull[i]);
+      high = Math.max(high, trace.seat[i], trace.hull[i]);
+    }
+    const range = Math.max(1, -low / (compact ? 6 : 15), high / (compact ? 13 : 15));
+    const factor = 2 ** Math.ceil(Math.log2(range));
+    const y = (g: number) => compact ? 169 - g * 1.4 / factor : 124 - g * 3.25 / factor;
+    // Leave the signed zero reference, but omit minor grid lines on
+    // the half-width plot.
+    for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
+      if (compact && g !== 0) continue;
+      ctx.fillStyle = g === 0 ? '#427386' : '#16343f';
+      ctx.fillRect(start, y(g * factor), width, g === 0 ? 4 : 2);
+    }
+    ctx.fillStyle = compact ? '#6095a9' : '#387280';
+    for (let i = 0; i <= SPAN; i++) {
+      const x = start + i * width / SPAN;
+      if (compact) {
+        ctx.fillRect(x - 2, top, 4, i % 3 ? 9 : 14);
+        ctx.fillRect(x - 2, top + height - 5, 4, 5);
+      } else ctx.fillRect(x, top, 2, height);
+    }
+    let peak = 0;
+    let peakX = 0;
+    const plot = (trace: Trace, values: Float64Array, origin: number, color: string, thickness: number) => {
       ctx.beginPath();
-      ctx.lineWidth = width;
+      ctx.lineWidth = thickness;
       ctx.lineJoin = 'round';
       ctx.strokeStyle = color;
       for (let j = trace.count; j > 0; j--) {
         const i = (trace.head + SIZE - j) % SIZE;
-        const x = 16 + (trace.time[i] - origin) * 80;
-        if (x >= 16 && x <= 497) ctx.lineTo(x, y(values[i]));
+        const x = start + (trace.time[i] - origin) * width / SPAN;
+        if (x < start - 1e-6 || x > 497) continue;
+        const value = values[i];
+        ctx.lineTo(x, y(value));
+        if (values === this.live.seat && loadWarning(value) &&
+            Math.abs(value) > Math.abs(peak)) {
+          peak = value;
+          peakX = x;
+        }
       }
       ctx.stroke();
     };
-    plot(this.live, this.live.hull, now - SPAN, gold, 8);
-    plot(this.live, this.live.seat, now - SPAN, cyan, 4);
+    plot(this.live, this.live.hull, now - SPAN, gold, stacked ? 8 : compact ? 14 : 12);
+    plot(this.live, this.live.seat, now - SPAN, cyan, stacked ? 4 : compact ? 7 : 6);
+    // A hard excursion reads even at 720p. Show the unsafe portions of
+    // the actual seat trace in red through both overload and recovery.
+    ctx.fillStyle = red;
+    for (let j = this.live.count; j > 0; j--) {
+      const index = (this.live.head + SIZE - j) % SIZE;
+      const g = this.live.seat[index];
+      if (!loadWarning(g)) continue;
+      const x = start + (this.live.time[index] - now + SPAN) * width / SPAN;
+      if (x < start - 1e-6 || x > 497) continue;
+      ctx.fillRect(x - 5, y(g) - 6, 11, 12);
+    }
+    // A tall red cursor and a white centre tie the signed peak label
+    // to its actual instant. Even one tick survives at cockpit distance.
+    // Paint the white peak centre last so a fresh record never
+    // disappears behind the red live writing head.
+    ctx.fillStyle = data.overload ? red : white;
+    ctx.fillRect(487, y(seat) - 7, 16, 14);
+    if (peak) {
+      ctx.fillStyle = red;
+      ctx.fillRect(peakX - 5, top, 10, height);
+      ctx.fillStyle = white;
+      ctx.fillRect(peakX - 6, y(peak) - 4, 12, 8);
+    }
+    ctx.restore();
+
+    // A tail check, a radio request or a full-width graph leaves no
+    // spare row. Retain the signed six-second peak next to the live
+    // numbers instead. Never cover a dive limit or a bearing.
+    const partOfHeader = !!peak && !expanded && (!stacked || checking);
+    // At 720p the two columns need an eight-pixel gutter or the
+    // load units can appear to run directly into the track numbers.
+    const loadWidth = partOfHeader ? 153 : motion ? 210 : 222;
+    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, expanded ? 39 : 35, gold, loadWidth);
+    label('SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
+      expanded ? 100 : 60, expanded ? 39 : 35, data.overload ? red : cyan, loadWidth);
+    if (expanded) label(SPAN + 's · ±' + 15 * factor + 'g', 16, 178, 35, cyan, 220);
+    if (motion) {
+      const r = formationReadings(c);
+      ctx.fillStyle = '#092331';
+      ctx.fillRect(238, 31, 267, 104);
+      ctx.fillStyle = '#357289';
+      ctx.fillRect(235, 31, 4, 104);
+      label(r.arc + ' ' + r.range, 248, 60, 35, gold, 118);
+      label(r.closure, 380, 60, 35, white, 118);
+      label(r.speed, 248, 99, 37, white, 165);
+      label('m/s', 428, 99, 34, cyan, 70);
+      label(r.side + ' ' + r.vertical, 248, 132, 34, cyan, 250);
+    }
+    const showFactor = stacked && !checking && factor > 1;
+    if (peak) {
+      const x = expanded ? 12 : partOfHeader ? 343 : 245;
+      const topY = expanded ? 108 : partOfHeader ? 31 : 67;
+      const w = expanded ? 222 : partOfHeader ? 158 : showFactor ? 186 : 251;
+      ctx.fillStyle = '#491627';
+      ctx.fillRect(x, topY, w, partOfHeader ? 34 : 37);
+      ctx.fillStyle = red;
+      ctx.fillRect(x, topY, 6, partOfHeader ? 34 : 37);
+      label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g',
+        x + 10, expanded ? 139 : partOfHeader ? 60 : 98, partOfHeader ? 33 : 37, white, w - 14);
+    }
     const best = this.best;
-    if (best) {
+    if (best && !compact && !expanded) {
       // A dashed reference remains visible even when following it exactly.
       const offset = this.phase === 'ready' ? Math.min(0, best.time[0]) : now - this.entry - SPAN;
+      // An old hull excursion never drives today's range or escapes
+      // the comparison window into the reserve or load labels.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(start, top, width, height);
+      ctx.clip();
       ctx.setLineDash([9, 8]);
       plot(best, best.hull, offset, 'rgba(227,210,255,0.64)', 5);
-      ctx.setLineDash([]);
+      ctx.restore();
       label('BEST', 22, 96, 26, '#decaf3');
+    }
+    if (stacked) {
+      const r = formationReadings(c);
+      label(r.arc + ' ' + r.range, 16, 90, 33, gold, 220);
+      label(r.side + ' ' + r.vertical, 16, 119, 33, cyan, 220);
+      label(r.closure, 16, 149, 33, white, 220);
+      label(r.speed, 16, 178, 33, white, 148);
+      label('m/s', 171, 178, 30, cyan, 63);
+      if (showFactor) label('×' + factor, peak ? 441 : 245, 98, 36, white, peak ? 57 : 250);
+      if (!peak && !checking && !showFactor) {
+        ctx.fillStyle = '#235161';
+        ctx.fillRect(245, 82, 251, 7);
+        ctx.fillStyle = white;
+        ctx.fillRect(368, 71, 5, 29);
+        ctx.fillStyle = contactColor(c);
+        const scale = Math.max(24, c.range * 0.55);
+        ctx.fillRect(363 + 116 * clamp(c.right / scale, -1, 1), 71, 15, 29);
+      }
+    } else if (compact) drawFormation(ctx, c, orbit);
+    if (checking) {
+      const x = stacked ? 245 : 12;
+      const row = stacked ? 67 : 146;
+      ctx.fillStyle = '#19335d';
+      const diveTrack = contact && data.wet;
+      ctx.fillRect(x, row, diveTrack ? 488 : stacked ? 251 : 220, 36);
+      label(contact ? 'TAIL LIVE' : 'NO TRACK', x + 8, row + 30, 35, white, 204);
+      if (diveTrack) {
+        // Keep speed, bed, depth and guidance in their dedicated rows.
+        const r = formationReadings(c);
+        label(r.arc + ' ' + r.range + ' ' + r.side, 233, row + 30, 35, cyan, 260);
+      }
     }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
@@ -194,7 +380,13 @@ export class LoadScope {
       report.forEach((line, i) => label(line, 16, first + i * row, row, white, 480));
     }
     const reserveColor = reserve !== null && reserve < 0.2 ? red : cyan;
-    label(rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g', 16, 212, 33, white, 234);
+    const stress = Math.max(1 - data.perfusion, data.redout);
+    const effort = data.exertion;
+    const gauge = 1 - data.perfusion > 0.04 ? 'PERF ' + Math.round(100 * data.perfusion) + '%'
+      : data.redout > 0.04 ? 'RED ' + Math.round(100 * data.redout) + '%'
+      : effort > 0.2 ? 'EFFORT ' + Math.round(100 * effort) + '%'
+      : rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g';
+    label(gauge, 16, 212, 33, stress > 0.04 ? red : effort > 0.2 ? gold : white, 234);
     label(reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 265, 212, 35, reserveColor, 226);
     ctx.fillStyle = '#254854';
     ctx.fillRect(16, 220, 480, 9);
@@ -208,17 +400,67 @@ export class LoadScope {
       ? 'DEPTH ' + Math.round(data.depth) + 'm BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
         + ' ' + data.pressure + 'kPa'
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
-    if (held !== null && !route) {
+    // A normal request uses one row. A trajectory also borrows the two
+    // small graph panes. The six-second traces continue recording below.
+    const prediction = bearing && c ? orbitalPrediction(c) : '';
+    const split = prediction.lastIndexOf(' · ');
+    const heldRisk = held !== null && !route;
+    const radioStrip = bearing && (prediction || heldRisk || data.wet);
+    if (radioStrip) {
+      const mode = prediction && plotMode(c);
+      const direction = mode ? bearing.replace('VHF · CHORUS ', '') + ' ' + mode :
+        bearing.replace('VHF · CHORUS ', 'VHF ');
+      ctx.fillStyle = '#113744';
+      ctx.fillRect(12, 146, split >= 0 ? 488 : 226, 36);
+      const answer = split < 0 ? '' : prediction.slice(split + 3);
+      // Keep a fixed gutter. Spend the remaining glass on the longer
+      // readout instead of crushing a full bearing, mode and horizon.
+      const width = answer ? clamp(Math.round(456 * direction.length / (direction.length + answer.length)),
+        154, 251) : 214;
+      label(direction, 16, 177, 36, white, width);
+      if (answer) {
+        const boundary = 16 + width + 12;
+        ctx.fillStyle = gold;
+        ctx.fillRect(boundary - 2, 150, 4, 27);
+        label(answer, boundary + 12, 177, 36, cyan, 496 - boundary - 12);
+      }
+    }
+    if (heldRisk) {
       const risk = held > 7.5 && !data.overload;
       label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
+    } else if (paired && bearing) {
+      ctx.fillStyle = '#113744';
+      ctx.fillRect(12, 231, 488, 38);
+      label(prediction ? (split < 0 ? prediction : prediction.slice(0, split)) : bearing, 18, 264, 38, white);
+    } else if (story && !data.wet) {
+      ctx.fillStyle = '#113744';
+      ctx.fillRect(12, 231, 488, 38);
+      label(story, 18, 264, 37, white);
+    } else if (paired && !route) {
+      // During a stable rendezvous the action strip already runs the
+      // five-second clock. Show the two live limits beside it, and keep
+      // the timer here instead when a safety message takes that strip.
+      const line = orbit && holdingStation(c) && !data.hazard && !data.recovering && !timedAction(data)
+        ? '16–75m · ΔV ≤3 m/s' : formationStatus(c, orbit, flight?.world);
+      const sahara = flight?.world === 'grand_harmonic';
+      if (sahara && wakePhase(c) === 'earned' && c.pilotCue !== 'CHORUS · COOLING') {
+        // Preserve the stamp without attaching a success word to an
+        // amber loss. Leave the full signed value and its units visible.
+        label(line.replace('TRAIL · WAKE ', 'TRAIL '), 16, 262, 37, contactColor(c), 322);
+        ctx.fillStyle = '#123848';
+        ctx.fillRect(351, 233, 145, 36);
+        label('LIFT ✓', 361, 262, 34, white, 125);
+      } else {
+        label(line + (sahara ? wakeProgress(c) : ''), 16, 262, 37, contactColor(c));
+      }
     } else {
       label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
     // The full-width emergency strip is composited last, in every CRT mode.
-    const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
+    const action = chorusGuidance(flight) || (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
     if (report) label('VHF 243 · R TO REPEAT', 16, 302, 34, gold);
-    else if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 34, gold);
+    else if (!data.hazard && !data.recovering && !timedAction(data) && !crewWarning(flight)) label(action ?? '', 16, 302, 37, gold);
     ctx.restore();
   }
 }

@@ -1,3 +1,4 @@
+import { jetValve } from '../cockpit/jetValve';
 import { rotateBinauralPan, rotateScalarPanByHeadYaw } from '../cockpit/headKinematics';
 import { clamp } from '../sim/math';
 import { instruments } from '../cockpit/flightInstruments';
@@ -88,6 +89,7 @@ export class DiscoSynthAudio {
   // --- Deployed Flap / Airbrake Aerodynamic Drag Rush Layer (cabinBus) ---
   private flapRushFilter: BiquadFilterNode | null = null;
   private flapRushGain: GainNode | null = null;
+  private valvePan: StereoPannerNode | null = null;
 
   // --- High-G Airframe Structural Stress Groan Layer (cabinBus) ---
   private gStressNoiseFilter: BiquadFilterNode | null = null;
@@ -168,7 +170,6 @@ export class DiscoSynthAudio {
   private releasing = false;
   private breaching = false;
   private lastCueTime = -10;
-  private breathPhase = 0;
   private lastUpdateAudioTime = -1;
 
   // D Dorian 1979 cosmic-disco bassline (16 steps, Hz)
@@ -632,7 +633,8 @@ export class DiscoSynthAudio {
     flapRushGain.gain.value = 0.0001;
     flapRushSrc.connect(flapRushFilter);
     flapRushFilter.connect(flapRushGain);
-    flapRushGain.connect(cabinBus);
+    this.valvePan = this.createPanner(ctx);
+    this.connectWithPan(flapRushGain, this.valvePan, cabinBus);
 
     // 4. Ground-Effect Air-Cushion Sub-Hum (D2 resonant drone + warm brown-noise cushion -> cabinBus)
     const groundSrc = this.createLoopSource(ctx, brownBuf, 3.21);
@@ -1116,22 +1118,44 @@ export class DiscoSynthAudio {
     }
 
     // Hydraulic / Pneumatic Flap & Airbrake Deployment Whoosh + Latch Thump + Deployed Drag Rush (cabinBus)
-    const rawFlap = acousticsCtx?.flapDeployment ?? signals.flapDeployment ?? 0;
+    const rawFlap = acousticsCtx?.flapDeployment ?? craft?.controls.signature ?? signals.flapDeployment ?? 0;
     const safeFlap = Number.isFinite(rawFlap) ? clamp(rawFlap, 0, 1) : 0;
-    const flapDeployedNow =
-      acousticsCtx?.flapKeyHeld !== undefined ? Boolean(acousticsCtx.flapKeyHeld) : safeFlap > 0.14;
+    const saucer = craft?.tier === 'velvet_saucer';
+    const prism = craft?.tier === 'stardust';
+    const yaw = craft && Number.isFinite(craft.controls.yaw) ? clamp(craft.controls.yaw, -1, 1) : 0;
+    // Space operates the jet manifold in orbit. In atmosphere it works
+    // three different controls. Follow gimbal travel and field excitation,
+    // preserving the instantaneous mechanical paddle on the Sol-Drifter.
+    const jet = jetValve(craft);
+    const actuated = !jet && (panel.air || (panel.wet && !prism));
+    const flapDeployedNow = actuated && (prism ? safeFlap > 0.72 : saucer ? safeFlap > 0.14 :
+      acousticsCtx?.flapKeyHeld ?? (safeFlap > 0.14));
     if (flapDeployedNow !== this.prevFlapDeployed) {
       this.prevFlapDeployed = flapDeployedNow;
-      if (now - this.lastFlapActuationTime >= 0.09) {
+      if (actuated && !this.paused && !this.muted && !panel.hazard && !panel.recovering &&
+          now - this.lastFlapActuationTime >= 0.09) {
         this.lastFlapActuationTime = now;
-        this.triggerFlapAirbrakeActuation(now, flapDeployedNow, safeSpeed);
+        if (saucer || prism) this.triggerRimMotion(now, flapDeployedNow, prism, yaw, safeHeadYaw);
+        else this.triggerFlapAirbrakeActuation(now, flapDeployedNow, safeSpeed);
       }
     }
     if (this.flapRushGain && this.flapRushFilter) {
-      if (safeFlap > 0.03) {
+      // The noise in orbit comes through the cabin plumbing. Bias it
+      // toward the firing side (opposite lateral acceleration). Feed
+      // the actual metered pressure back on every counterpulse.
+      const pan = jet ? rotateBinauralPan(-jet.x * 0.72, -jet.z, safeHeadYaw, 0.8) : 0;
+      this.safeSetTarget(this.valvePan?.pan, pan, now, 0.02);
+      if (jet) {
+        const flow = Math.hypot(jet.x, jet.y, jet.z);
+        const pressure = Math.min(0.124, flow * 0.088);
+        const timbre = (780 - jet.z * 210 + jet.y * 145 + Math.abs(jet.x) * 330) * resonance;
+        this.safeSetTarget(this.flapRushGain.gain, Math.max(0.0001, pressure), now, 0.014);
+        this.safeSetTarget(this.flapRushFilter.frequency, timbre, now, 0.014);
+      } else if (actuated && safeFlap > 0.03) {
         const qFactor = clamp(safeSpeed / 88, 0.35, 1.45);
-        const rushVol = clamp(safeFlap * qFactor * 0.125, 0.0001, 0.16);
-        const rushFreq = 340 + safeFlap * 310 + qFactor * 220;
+        const rushVol = clamp(safeFlap * qFactor * (saucer ? 0.092 : prism ? 0.05 : 0.125), 0.0001, 0.16);
+        const rushFreq = saucer ? 690 + safeFlap * 470 + Math.abs(yaw) * 580
+          : prism ? 240 + safeFlap * 330 : 340 + safeFlap * 310 + qFactor * 220;
         this.safeSetTarget(this.flapRushGain.gain, rushVol, now, 0.05);
         this.safeSetTarget(this.flapRushFilter.frequency, rushFreq, now, 0.05);
       } else {
@@ -1181,13 +1205,10 @@ export class DiscoSynthAudio {
     const seatStress = clamp((Math.abs(panel.seat) - 3.2) / 3.3, 0, 1);
 
     if (this.o2BreathGain && this.o2BreathFilter) {
-      // Continuous pressurized O2 regulator inhale/exhale cadence:
-      // Whisper-subtle calm baseline (~15 breaths/min = 0.25 Hz) that deepens & accelerates under G-load (~36 breaths/min = 0.60 Hz)
-      const exertionNorm = clamp(Math.max(0, Math.abs(panel.seat) - 1.6) / 4.2, 0, 1);
-      const breathHz = 0.25 + exertionNorm * 0.35;
-      this.breathPhase = (this.breathPhase + audioDt * breathHz) % 1;
-      const inhale = this.breathPhase < 0.44;
-      const phaseU = inhale ? this.breathPhase / 0.44 : (this.breathPhase - 0.44) / 0.56;
+      // The valve opens on the same fixed-step breath as the shoulder rise.
+      const exertionNorm = panel.exertion;
+      const inhale = panel.cycle < 0.44;
+      const phaseU = inhale ? panel.cycle / 0.44 : (panel.cycle - 0.44) / 0.56;
       const envelope = Math.sin(phaseU * Math.PI);
       const baseBreathVol = 0.0055 + exertionNorm * 0.014 + seatStress * 0.048;
       const o2Vol = clamp(
@@ -1215,7 +1236,7 @@ export class DiscoSynthAudio {
         const suitFreq = 2500 + seatStress * 1150 + inflateSurge * 780;
         this.safeSetTarget(this.gSuitGain.gain, suitVol, now, 0.045);
         this.safeSetTarget(this.gSuitFilter.frequency, suitFreq, now, 0.04);
-      } else if (prevG > 2.6 && gRate < -1.8) {
+      } else if (prevG > 3.2 && gRate < -1.8) {
         // Brief pneumatic dump-valve sigh as pilot unloads high G
         this.safeSetTarget(this.gSuitGain.gain, 0.022, now, 0.06);
         this.safeSetTarget(this.gSuitFilter.frequency, 1520, now, 0.06);
@@ -1232,7 +1253,7 @@ export class DiscoSynthAudio {
     if (this.glocMuffleFilter) {
       // Exponential frequency sweep: 20000 Hz transparent -> 260 Hz deep underwater blackout muffle!
       const muffleCutoff = 20000 * Math.pow(260 / 20000, safeEarMuffle);
-      const mediumCutoff = panel.flight?.medium === 'submerged' ? 680 : panel.wet ? 2350 : 20000;
+      const mediumCutoff = panel.wet ? 580 + 1770 * Math.exp(-panel.depth / 4) : 20000;
       this.safeSetTarget(this.glocMuffleFilter.frequency, Math.min(muffleCutoff, mediumCutoff), now, 0.08);
     }
     if (safeEarMuffle > 0.22) {
@@ -1251,7 +1272,8 @@ export class DiscoSynthAudio {
     // 1B. Hyper-Realistic Flight & Climate Environmental Acoustics (cabinBus)
     // (a) True Dynamic-Pressure Slipstream Wind Roar + Dynamic Stereo Sheen (pink noise)
     if (this.windGain && this.windFilter && this.windSheenFilterL && this.windSheenFilterR) {
-      const qNorm = clamp((safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
+      const densityRatio = !panel.air || !craft ? 1 : clamp(craft.flowSample.density / 1.225, 0, 1.3);
+      const qNorm = clamp(densityRatio * (safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
       const qClamped = clamp(qNorm, 0, 1);
       const windCutoff = 180 + qClamped * 1220;
       const sheenBase = 760 + qClamped * 1840;
@@ -1262,7 +1284,7 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.windFilter.frequency, windCutoff, now, 0.055);
       this.safeSetTarget(this.windSheenFilterL.frequency, sheenBase * 0.93 + sheenDrift, now, 0.06);
       this.safeSetTarget(this.windSheenFilterR.frequency, sheenBase * 1.07 - sheenDrift, now, 0.06);
-      this.safeSetTarget(this.windGain.gain, panel.air ? windVol : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
+      this.safeSetTarget(this.windGain.gain, panel.air ? windVol * Math.min(1, densityRatio * 3) : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
 
       const betaBias = clamp(safeBeta * 0.75, -0.22, 0.22);
       const gentleSpread = Math.sin(safeTime * 0.85) * 0.08;
@@ -1497,6 +1519,38 @@ export class DiscoSynthAudio {
           this.triggerHiHat(now, false, 0.12);
         }
       }
+    }
+  }
+
+  /** Rim valves move across the two earcups with Velvet's left gimbal.
+   * Stardust's paired wells converge in pitch as the sheath closes. */
+  private triggerRimMotion(time: number, opening: boolean, prism: boolean, yaw: number, headYaw: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.cabinBus) return;
+    for (const side of [-1, 1]) {
+      const osc = ctx.createOscillator();
+      osc.type = prism ? 'sine' : 'triangle';
+      const env = ctx.createGain();
+      const duration = prism ? 0.22 : 0.13;
+      const t = time + (side > 0 && !prism ? 0.034 : 0);
+      const neutral = prism ? 372 + side * 118 : 167 + side * 24;
+      const extended = prism ? 633 + side * 4 : 365 + side * 32;
+      const power = prism ? 0.037 : 0.052 * (1 + side * yaw * 0.6);
+      osc.frequency.setValueAtTime(opening ? neutral : extended, t);
+      osc.frequency.exponentialRampToValueAtTime(opening ? extended : neutral, t + duration * 0.76);
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(power, t + (prism ? 0.036 : 0.007));
+      env.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+      const pan = this.createPanner(ctx, rotateScalarPanByHeadYaw(side * 0.58, headYaw, 1, 0.88));
+      osc.connect(env);
+      this.connectWithPan(env, pan, this.cabinBus);
+      osc.onended = () => {
+        osc.disconnect();
+        env.disconnect();
+        pan?.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + duration + 0.01);
     }
   }
 

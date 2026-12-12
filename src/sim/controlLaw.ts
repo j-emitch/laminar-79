@@ -138,6 +138,7 @@ export function updateControlLaw(
   const qRateScale = 1 - qStiffness * 0.24;
 
   const pitchTarget = (raw.pitchUp ? 1 : 0) - (raw.pitchDown ? 1 : 0);
+  state.pitchCommand = pitchTarget;
   const rollTarget = (raw.rollRight ? 1 : 0) - (raw.rollLeft ? 1 : 0);
   const yawTarget = (raw.yawRight ? 1 : 0) - (raw.yawLeft ? 1 : 0);
 

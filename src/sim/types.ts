@@ -84,6 +84,7 @@ export interface RawKeyState {
 }
 
 export interface ControlState {
+  pitchCommand?: number; // signed requested pressure before the stick springs back
   pitch: number; // -1 (nose down) .. +1 (nose up)
   roll: number; // -1 (roll left) .. +1 (roll right)
   yaw: number; // -1 (yaw left / slide left) .. +1 (yaw right / slide right)
