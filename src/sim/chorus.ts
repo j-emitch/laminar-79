@@ -84,6 +84,7 @@ export function chorusInputs(sim: FluidSimEngine, inputs: Record<string, RawKeyS
   const c = p?.flight?.chorus;
   if (!p || !c) return;
   const wing = sim.aircraft.find(a => a.id === CHORUS);
+  c.journey?.command(inputs[p.id]);
   if (wing) inputs[wing.id] = { ...createEmptyRawKeys(), throttleMode: 'persistent' };
 }
 
@@ -98,5 +99,5 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   // Orbital observation
   // Pilot observation
   // Expedition observation
-  observeJourney(c, p, wing, signals, sim.tickCount);
+  observeJourney(c, p, wing, signals, sim.tickCount, sim.survey?.target);
 }

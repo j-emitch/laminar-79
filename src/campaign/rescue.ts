@@ -1,6 +1,7 @@
 import { ChorusFlight } from '../sim/chorus';
 import { flightOf, supportRating, type FlightChart } from '../sim/flightMastery';
-import type { AircraftState, SimSignals } from '../sim/types';
+import { bodyAxes, type Vec3 } from '../sim/math';
+import type { AircraftState, RawKeyState, SimSignals } from '../sim/types';
 import { condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp } from './rescueLog';
 
 export const BRIEFING: Record<Maneuver, string> = {
@@ -11,11 +12,11 @@ export const BRIEFING: Record<Maneuver, string> = {
   exchange: 'Rock A–D–A. Follow Velvet into the mist.',
   divide: 'Choose the north pass or the southern coast.',
   home: 'Below 700 m, rock A–D–A. Wait for Velvet and level out.',
-  depart: 'Velvet leads. Settle behind her over the lake.',
-  follow: 'Trail Velvet below 450 m through the delta.',
+  depart: 'Rock A–D–A and settle behind Velvet.',
+  follow: 'Follow Velvet through the waterfall mist.',
   receive: 'Take lift from Velvet’s rising wingtip.',
-  drift: 'Coast in formation above 1,200 m. Idle both hands.',
-  lagoon: 'Follow Velvet over the lagoon below 250 m.',
+  drift: 'Above 1,200 m tap 0. Coast behind Velvet.',
+  lagoon: 'Descend to 100–220 m over the lagoon.',
   return: 'Rock A–D–A together below 700 m. Level out.',
 };
 
@@ -57,9 +58,31 @@ function healthy(p: AircraftState) {
     (p.aero.blackoutFactor ?? 0) < 0.05 && !p.aero.isStalled && !p.aero.terrainProximityWarn;
 }
 
-function passReady(p: AircraftState) {
-  return p.harmony >= 40 && (p.flight?.reserve ?? 0) > 0.35 && !p.aero.boostOverheated &&
-    Math.hypot(p.vel.x, p.vel.z) >= 65;
+// The northern ridge requires the energy of a 65 m/s escape at 460 m.
+// Excess height can pay for speed, down to the handling floor.
+function passSpeed(p: AircraftState) {
+  return Math.sqrt(Math.max(48 ** 2, 65 ** 2 - 2 * 8.8 * Math.max(0, p.pos.y - 460)));
+}
+
+function passLimit(p: AircraftState) {
+  if (p.harmony < 40) return 'Hull damaged · coast';
+  if ((p.flight?.reserve ?? 0) <= 0.35) return 'Support ≤35% · coast';
+  if (p.aero.boostOverheated) return 'Drive hot · coast';
+  if (Math.hypot(p.vel.x, p.vel.z) < passSpeed(p)) return `Pass needs ${Math.ceil(passSpeed(p))} m/s`;
+  return '';
+}
+
+function vector(p: AircraftState, target?: Vec3) {
+  if (!target) return '';
+  const x = target.x - p.pos.x;
+  const z = target.z - p.pos.z;
+  const degrees = (Math.round(Math.atan2(x, -z) * 180 / Math.PI) + 360) % 360;
+  return ` · ${String(degrees).padStart(3, '0')}° ${Math.round(Math.hypot(x, z))} m`;
+}
+
+function level(p: AircraftState) {
+  const axes = bodyAxes(p.quat);
+  return axes.up.y > 0.93 && Math.abs(p.vel.y) < 12 && Math.abs(p.controls.roll) < 0.25;
 }
 
 function steady(p: AircraftState) {
@@ -77,6 +100,26 @@ export class Journey {
   private route?: Route;
   private answeredAt?: number;
   private prompt = '';
+  private directed = 0;
+  private cut = false;
+  private salute = -Infinity;
+  private lastPlume = -Infinity;
+  private lastWingPlume = -Infinity;
+  private finishedAt = -Infinity;
+
+  command(input?: RawKeyState) {
+    if (!input) return;
+    if (input.pitchDown || input.pitchUp || input.yawLeft || input.yawRight ||
+        input.rollLeft || input.rollRight) this.directed++;
+    if (input.throttleCut) this.cut = true;
+  }
+
+  interrupt() {
+    this.held = this.directed = 0;
+    this.cut = false;
+    this.lastPlume = this.lastWingPlume = this.salute = -Infinity;
+    this.route = this.answeredAt = undefined;
+  }
   dirty = false;
   message = '';
 
@@ -85,7 +128,9 @@ export class Journey {
   }
 
   guide() {
-    if (this.stamps.length === FINISH) return TRANSMISSIONS[this.current.maneuver];
+    if (this.stamps.length === FINISH) {
+      return this.lastTick - this.finishedAt < 960 ? TRANSMISSIONS[this.current.maneuver] : '';
+    }
     if (this.prompt) return this.prompt;
     if (!this.current.crossing) return BRIEFING[this.current.maneuver];
     return this.direction === 'rescue' ? 'Climb above 1,200 m · 000° · dip to cross' :
@@ -97,18 +142,22 @@ export class Journey {
     this.stamps.push({ mark, player: condition(p), wing: wing && condition(wing), route: this.route });
     this.current = leg(this.direction, this.stamps.length);
     this.dirty = true;
-    this.held = 0;
-    this.route = this.answeredAt = this.crossing = undefined;
+    this.interrupt();
+    this.crossing = undefined;
+    if (this.stamps.length === FINISH) this.finishedAt = this.lastTick;
     this.prompt = '';
     this.message = crossing ? this.guide() : TRANSMISSIONS[maneuver];
   }
 
-  step(c: ChorusFlight, p: AircraftState, wing: AircraftState | undefined, s: SimSignals, tick: number) {
+  step(c: ChorusFlight, p: AircraftState, wing: AircraftState | undefined, s: SimSignals, tick: number, target?: Vec3) {
     const f = flightOf(p);
     this.prompt = '';
-    if (this.stamps.length === FINISH || !f.expedition || supportRating(f.chart) !== 15) return;
+    if (this.stamps.length === FINISH || !f.expedition || supportRating(f.chart) !== 15) {
+      this.lastTick = tick;
+      return;
+    }
     const { world, crossing, destination, paired, maneuver } = this.current;
-    const gap = this.lastTick !== tick - 1;
+    const gap = this.lastTick >= 0 && this.lastTick !== tick - 1;
     this.lastTick = tick;
     const safe = healthy(p) && !s.recentTerrainScrape && !s.recentGlocEnter && !s.recentWaterSplash;
     const together = !!wing && healthy(wing) && c.range > 3 && c.range < 180 && c.relativeSpeed < 35;
@@ -139,8 +188,7 @@ export class Journey {
     }
     if (crossing) return;
     if (gap || !safe || paired && !together) {
-      this.held = 0;
-      this.route = this.answeredAt = undefined;
+      this.interrupt();
       if (maneuver === 'home' || maneuver === 'return') c.answered = false;
       if (paired && !together && maneuver !== 'match') this.prompt = c.pilotCue || 'Regroup with Velvet · Y retries this leg';
       return;
@@ -167,50 +215,70 @@ export class Journey {
     let good = false;
     let seconds = 1;
     switch (maneuver) {
-      case 'depart': good = follow && p.pos.y < 600; break;
-      case 'lagoon': good = follow && p.pos.y < 250 && wing.pos.y < 250; break;
-      case 'follow': good = follow && p.pos.y < 450 && wing.pos.y < 450; break;
+      case 'lagoon':
+        good = this.directed >= 12 && follow && p.pos.y > 100 && p.pos.y < 220 && wing.pos.y < 240;
+        break;
       case 'drift':
-        good = follow && p.pos.y >= 1200 && p.controls.throttle < 0.01 && !p.controls.boostRequested;
+        good = this.cut && follow && p.pos.y >= 1200 && p.controls.throttle < 0.01 && !p.controls.boostRequested;
         break;
-      case 'exchange':
-        good = c.exchanged && follow && p.pos.y < 600;
-        if (c.exchanged) this.prompt = 'Follow Velvet · below 600 m';
-        else this.prompt = c.pilotCue;
+      case 'exchange': case 'follow': {
+        if (maneuver === 'exchange' && !c.exchanged) {
+          this.prompt = c.pilotCue;
+          break;
+        }
+        // Both aircraft must encounter real spray in sequence. The broad
+        // curtain also supports a high pass above the karst bridge.
+        if ((p.aero.waterfallProximity ?? 0) > 0.2) this.lastPlume = tick;
+        if ((wing.aero.waterfallProximity ?? 0) > 0.2) this.lastWingPlume = tick;
+        this.prompt = 'Mist · trail at 180 m' + vector(p, target);
+        good = this.directed >= 12 && follow && tick - Math.min(this.lastPlume, this.lastWingPlume) < 600;
+        if (good) this.prompt = 'Mist clear · hold formation';
         break;
+      }
       case 'lift': case 'receive':
-        this.prompt = c.pilotCue;
-        good = c.sharedLift && settled && p.pos.y < 700;
+        if (!c.sharedLift) {
+          this.prompt = c.pilotCue;
+          break;
+        }
+        if (p.flowSample.thermalUpdraft > 4 && p.vel.y > 0) this.lastPlume = tick;
+        if (wing.flowSample.thermalUpdraft > 4 && wing.vel.y > 0) this.lastWingPlume = tick;
+        this.prompt = 'Dust · below 400 m' + vector(p, target);
+        good = settled && p.pos.y < 700 && tick - Math.min(this.lastPlume, this.lastWingPlume) < 600;
+        if (good) this.prompt = 'Lift shared · steady';
         break;
       case 'divide': {
         const north = p.pos.z < -200;
-        const ready = passReady(p) && passReady(wing);
+        const mine = passLimit(p);
+        const theirs = passLimit(wing);
+        const ready = !mine && !theirs;
         const pass = ready && north && wing.pos.z < -200 && p.pos.y > 460 && wing.pos.y > 460 &&
           p.pos.y < 750 && wing.pos.y < 750;
         const coast = p.pos.z > 220 && wing.pos.z > 220 && p.pos.y < 320 && wing.pos.y < 320;
         const pick = pass ? 'pass' : coast ? 'coast' : undefined;
         if (this.route !== pick) this.held = 0;
         this.route = pick;
-        good = settled && !!pick;
+        good = this.directed >= 12 && settled && !!pick;
         seconds = pass ? 1 : 2;
         this.prompt = pick ? (pass ? 'High pass' : 'Coral coast') + ' · hold formation'
-          : ready ? 'North at 460–750 m or south below 320 m' : 'Low reserves · south to coral coast below 320 m';
+          : ready ? 'North at 460–750 m or south below 320 m'
+          : (mine || 'Velvet · ' + theirs) + ' · south below 320 m';
         break;
       }
-      case 'home': case 'return': {
+      case 'depart': case 'home': case 'return': {
+        if (p.controls.wingRockSalutePulse) this.salute = tick;
         if (p.pos.y > 700 || wing.pos.y > 700 || c.range > 110 || c.relativeSpeed > 15) {
           this.answeredAt = undefined;
           c.answered = false;
           break;
         }
-        if (c.answered && this.answeredAt === undefined) this.answeredAt = tick;
+        if (c.answered && this.answeredAt === undefined && tick - this.salute < 480) this.answeredAt = tick;
         if (this.answeredAt !== undefined && tick - this.answeredAt > 720) {
           this.answeredAt = undefined;
           c.answered = false;
         }
         if (this.answeredAt !== undefined) {
           this.prompt = 'Velvet answered · hold level together';
-          good = settled;
+          good = settled && level(p) && level(wing) && (maneuver !== 'depart' || follow);
         }
         break;
       }
@@ -221,11 +289,11 @@ export class Journey {
 }
 
 export function observeJourney(c: ChorusFlight, p: AircraftState, wing: AircraftState | undefined,
-  signals: SimSignals, tick: number) {
+  signals: SimSignals, tick: number, target?: Vec3) {
   c.tape.record(p, tick);
   const journey = c.journey;
   if (!journey) return;
-  journey.step(c, p, wing, signals, tick);
+  journey.step(c, p, wing, signals, tick, target);
   flightOf(p).cue = c.objective = journey.guide();
 }
 

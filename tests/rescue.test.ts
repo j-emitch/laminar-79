@@ -4,6 +4,7 @@ import { region } from '../src/campaign/expedition';
 import { launchRescue, observeJourney, reportJourney } from '../src/campaign/rescue';
 import { FINISH, leg, readRescueLog, type Direction, type RescueLog } from '../src/campaign/rescueLog';
 import { measureFormation, wingSpawn } from '../src/sim/chorus';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
 import { flightOf, QUALIFICATIONS } from '../src/sim/flightMastery';
 
@@ -56,15 +57,26 @@ function approach(log: RescueLog, direction: Direction) {
     if (f.world === 'roche_slingshot') present = true;
     fly(1);
   }
+  function steer() {
+    for (let i = 0; i < 12; i++) c.journey!.command({ ...createEmptyRawKeys(), pitchDown: true });
+  }
   function maneuver() {
+    steer();
     switch (start.maneuver) {
       case 'soar': c.soaring = true; c.netWork = 8; break;
       case 'recorder': c.recorder = true; break;
       case 'match': c.joined = true; c.matchedSeconds = 5; p.pos.y = wing.pos.y = 1400; break;
-      case 'drift': p.controls.throttle = 0; p.pos.y = wing.pos.y = 1400; break;
-      case 'lift': case 'receive': c.sharedLift = true; break;
-      case 'exchange': c.exchanged = c.leading = true; break;
-      case 'home': case 'return':
+      case 'drift': c.journey!.command({...createEmptyRawKeys(), throttleCut:true}); p.controls.throttle = 0; p.pos.y = wing.pos.y = 1400; break;
+      case 'lift': case 'receive':
+        c.sharedLift = true;
+        p.flowSample.thermalUpdraft = wing.flowSample.thermalUpdraft = 6;
+        p.vel.y = wing.vel.y = 2;
+        break;
+      case 'exchange': case 'follow':
+        c.exchanged = c.leading = true;
+        p.aero.waterfallProximity = wing.aero.waterfallProximity = 0.5;
+        break;
+      case 'depart': case 'home': case 'return':
         p.controls.wingRockSalutePulse = true;
         fly(1);
         p.controls.wingRockSalutePulse = false;
@@ -72,7 +84,7 @@ function approach(log: RescueLog, direction: Direction) {
     }
     fly(240);
   }
-  return { c, p, f, wing, start, fly, cross, maneuver, leave: () => { present = false; } };
+  return { c, p, f, wing, start, fly, cross, steer, maneuver, leave: () => { present = false; } };
 }
 
 function chain(direction: Direction, log = empty(), until = FINISH) {
@@ -135,9 +147,53 @@ describe('Bring Chorus Home', () => {
     pass.wing.aero.glocActive = true;
     pass.fly(1);
     pass.wing.aero.glocActive = false;
+    pass.steer();
     pass.fly(119);
     expect(pass.c.journey?.stamps).toHaveLength(10);
     pass.fly(1);
     expect(pass.c.journey?.stamps.at(-1)?.route).toBe('pass');
   });
+});
+
+it('requires joint use of thermal lift after the wake and spray after the exchange', () => {
+  const log = chain('rescue', empty(), 6);
+  const dust = approach(log, 'rescue');
+  dust.c.sharedLift = true;
+  dust.p.flowSample.thermalUpdraft = 10;
+  dust.p.vel.y = 5;
+  dust.fly(250);
+  expect(dust.c.journey?.stamps).toHaveLength(6);
+  const mist = approach(chain('rescue', log, 8), 'rescue');
+  mist.steer();
+  mist.c.leading = mist.c.exchanged = true;
+  mist.wing.aero.waterfallProximity = 0.6;
+  mist.fly(260);
+  expect(mist.c.journey?.stamps).toHaveLength(8);
+});
+
+it('denies hands-off legs, stale replies and unsustained joint recovery', () => {
+  const complete = chain('rescue');
+  const depart = approach(complete, 'reverse');
+  depart.c.answered = true;
+  depart.fly(350);
+  expect(depart.c.journey?.stamps).toHaveLength(0);
+  const delta = approach(chain('reverse', complete, 4), 'reverse');
+  delta.p.aero.waterfallProximity = delta.wing.aero.waterfallProximity = 0.8;
+  delta.fly(300);
+  expect(delta.c.journey?.stamps).toHaveLength(4);
+  const end = approach(chain('rescue', empty(), 12), 'rescue');
+  end.p.controls.wingRockSalutePulse = true;
+  end.fly(1);
+  end.p.controls.wingRockSalutePulse = false;
+  end.c.answered = true;
+  end.fly(119);
+  end.wing.aero.glocActive = true;
+  end.fly(1);
+  end.wing.aero.glocActive = false;
+  end.fly(200);
+  expect(end.c.journey?.stamps).toHaveLength(12);
+  end.maneuver();
+  expect(end.c.objective).toContain('HOME');
+  end.fly(960);
+  expect(end.c.objective).toBe('');
 });
