@@ -1,10 +1,40 @@
 import { expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
+import { jetControls, sampleFlapLatch } from '../src/cockpit/jetValve';
+import { ChorusFlight } from '../src/sim/chorus';
 import { instruments, recoveryAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine } from '../src/sim/engine';
 import { createPilotPhysiologyState, resetPilotPhysiologyState, stepPilotPhysiology } from '../src/sim/pilotPhysiology';
+
+it('stows the airbrake on jet entry without phantom thrust, a hidden reentry latch or a solo change', () => {
+  const sim = new FluidSimEngine(1979);
+  const e = region('roche_slingshot');
+  sim.initWorld({ ...e, encounterId: e.id, spawns: [{
+    id: 'player', isPlayer: true, tier: 'sol_drifter', autoTrim: true, name: 'P',
+    pos: e.playerSpawnPos, vel: e.playerSpawnVel, upgrades: createDefaultDossier().upgrades,
+  }] });
+  const p = sim.getPlayer()!;
+  p.pos.y = 1550;
+  let latch = true;
+  const step = (space = false) => {
+    const raw = { signature: space };
+    latch = sampleFlapLatch(p, raw, latch);
+    return [jetControls(p), raw.signature, latch];
+  };
+  expect(step()).toEqual([false, true, true]);
+  p.flight!.chorus = new ChorusFlight('practice', e.id);
+  p.pos.y = 1099.99;
+  expect(step()).toEqual([false, true, true]);
+  p.pos.y = 1100;
+  expect(step()).toEqual([true, false, false]);
+  expect(step(true)).toEqual([true, true, false]);
+  p.pos.y = 850;
+  expect(step()).toEqual([false, false, false]);
+  latch = true;
+  expect(step(true)).toEqual([false, true, false]);
+});
 
 it.each([-4, 8])('keeps respiratory effort after %i g and decays over seconds', g => {
   const s = createPilotPhysiologyState();

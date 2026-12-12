@@ -16,7 +16,7 @@ import {
   type PlayerDossier,
 } from './ai/dossier';
 import { trimReach } from './cockpit/trimReach';
-import { jetValve, leverTravel } from './cockpit/jetValve';
+import { jetControls, jetValve, leverTravel, sampleFlapLatch } from './cockpit/jetValve';
 import { CORE_HALF_SIZE, gyroPosition, PILLAR } from './cockpit/stardust';
 import { JevCortexClient } from './ai/jevClient';
 import { computeAiVirtualKeys } from './ai/maneuvers';
@@ -1308,8 +1308,7 @@ class LaminarApp {
   private samplePlayerRawKeys(untilMs: number): RawKeyState {
     const raw = this.flightKeys.sample(untilMs, this.invertPitch);
     if (raw.throttleUp || raw.throttleDown || raw.throttleCut) this.cruiseThrottleActive = false;
-    if (raw.signature) this.flapLatchActive = false;
-    raw.signature ||= this.flapLatchActive;
+    this.flapLatchActive = sampleFlapLatch(this.sim.getPlayer(), raw, this.flapLatchActive);
     raw.toggleAntiIce ||= this.pendingAntiIceToggle;
     raw.cycleFlightLaw ||= this.pendingCycleFlightLaw;
     raw.trimUp ||= this.wheelTrimTimer > 0 && this.wheelTrimDir > 0;
@@ -1606,7 +1605,7 @@ class LaminarApp {
       ? this.hud.cockpitReport(player?.flight) : undefined;
     this.crtTacticalCtx.biteTestRemaining = this.biteTestRemaining;
     this.crtTacticalCtx.cruiseThrottleActive = this.cruiseThrottleActive;
-    this.crtTacticalCtx.flapLatchActive = this.flapLatchActive;
+    this.crtTacticalCtx.flapLatchActive = this.flapLatchActive && !jetControls(player);
     setGlobalCrtTacticalContext(this.crtTacticalCtx);
   }
 
@@ -2021,6 +2020,7 @@ class LaminarApp {
         break;
       }
       case 'flap': {
+        if (jetControls(player)) break;
         this.flapLatchActive = !this.flapLatchActive;
         // Immediate tactile toggle detent; DiscoSynthAudio.update() fires the synchronized cabinBus
         // hydraulic/pneumatic flap actuation whoosh + lock thump on the exact WebAudio clock next tick!
@@ -2218,6 +2218,10 @@ class LaminarApp {
               : player?.tier === 'stardust'
                 ? 'MHD VORTEX PILLAR'
                 : 'FLAP / AIRBRAKE LEVER';
+          if (jetControls(player)) {
+            text = lbl + ' · STOWED ABOVE 1,100 M · HOLD SPACE FOR ORBITAL JETS';
+            break;
+          }
           text = this.flapLatchActive
             ? `COCKPIT // [${lbl}: DEPLOYED] CLICK OR [SPACE]: RETRACT CLEAN`
             : `COCKPIT // [${lbl}: STOWED] CLICK OR [SPACE]: DEPLOY HIGH-LIFT FLAPS`;
@@ -2445,7 +2449,7 @@ class LaminarApp {
     const ctx = this.acousticsCtx;
     ctx.craft = player;
     ctx.flapDeployment = player.controls.signature ?? 0;
-    ctx.flapKeyHeld = this.pressedCodes.has('Space') || this.flapLatchActive;
+    ctx.flapKeyHeld = !jetControls(player) && (this.pressedCodes.has('Space') || this.flapLatchActive);
     ctx.volcanoProximity = volcanoProximity;
     ctx.volcanoPan = volcanoPan;
     ctx.volcanoForward = volcanoForward;
