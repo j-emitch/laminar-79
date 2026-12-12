@@ -888,5 +888,80 @@ it.each([[80, 19], [82, 21]])('keeps the Calypso pass flyable after a %i-tick pu
   expect(c.exchanged && c.leading && c.wingmate.stable >= 120).toBe(true);
   expect(c.relativeSpeed).toBeLessThan(8);
   expect(p.vel.y).toBeGreaterThan(10);
+  // Celebrate the closer echelon first, then resume departure advice.
+  for (let i = 0; i < 179; i++) {
+    expect(c.pilotCue).toBe('FOLLOW · 16.5M OFFSET');
+    const inputs = { player: trim };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+  }
+  expect(p.vel.y).toBeGreaterThan(10);
   expect(c.pilotCue).toBe('CHORUS · CLIMB 60%');
+}, 20000);
+
+it.each([[536, 252], [563, 206]])('breaks before an intruding yaw at %i and makes room for a new pass', (at, held) => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'velvet_shear')] });
+  const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  c.joined = true;
+  let nearest = Infinity, abeam = 0, warning = Infinity, retry = Infinity;
+  for (let i = 0; i < 1650; i++) {
+    const inputs = { player: { ...trim, rollLeft: i < 25 || (i >= 74 && i < 97),
+      rollRight: i >= 25 && i < 74, yawRight: i >= at && i < at + held,
+      throttleUp: i >= retry && i < retry + 19 } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    if (c.range < nearest) {
+      nearest = c.range;
+      abeam = i;
+    }
+    if (c.wingmate.breakaway) {
+      warning = Math.min(warning, i);
+      expect(c.pilotCue).toBe('CHORUS · BREAKING WIDE');
+      expect(c.wingmate.correction).toBeUndefined();
+      expect(c.exchanged || c.leading).toBe(false);
+    }
+    if (c.pilotCue.includes('TAP SHIFT')) retry = Math.min(retry, i + 45);
+  }
+  expect(nearest).toBeGreaterThan(16);
+  expect(warning).toBeLessThan(abeam - 55);
+  expect(retry).toBeGreaterThan(abeam + 100);
+  expect(c.exchanged && c.leading).toBe(true);
+}, 20000);
+
+it('calls a second tap only on a fast opening and rewards it with an earlier, tighter handoff', () => {
+  function exchange(tap: boolean) {
+    const sim = new FluidSimEngine(1979);
+    const enc = region('velvet_shear');
+    const player = spawn('velvet_shear');
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'velvet_shear')] });
+    const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+    c.joined = true;
+    let first = Infinity, second = Infinity;
+    for (let i = 0; i < 2400 && !c.exchanged; i++) {
+      const t = i - 241;
+      const inputs = { player: { ...trim, pitchDown: i >= 8 && i < 88,
+        rollLeft: (t >= 0 && t < 25) || (t >= 74 && t < 97), rollRight: t >= 25 && t < 74,
+        throttleUp: (i >= first && i < first + 19) || (tap && i >= second && i < second + 17) } };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+      if (c.pilotCue.includes('TAP SHIFT')) first = Math.min(first, i + 45);
+      if (c.pilotCue === 'SHIFT · TAP TO CLOSE') {
+        second = Math.min(second, i + 36);
+        expect(c.closing).toBeLessThan(-4);
+        expect(c.ahead).toBeGreaterThan(16);
+        expect(c.relativeSpeed).toBeGreaterThan(8.5);
+      }
+    }
+    expect(second).toBeLessThan(2000);
+    expect(c.exchanged && c.wingmate.stable >= 120).toBe(true);
+    return { tick: sim.tickCount, range: c.range, speed: c.relativeSpeed };
+  }
+  const once = exchange(false);
+  const twice = exchange(true);
+  expect(twice.tick).toBeLessThan(once.tick - 30);
+  expect(twice.range).toBeLessThan(once.range - 2);
+  expect(twice.speed).toBeLessThan(once.speed);
 }, 20000);

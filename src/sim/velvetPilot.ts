@@ -4,6 +4,7 @@ import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { bodyAxes, clamp, vDot, vec3, vNorm, vSub, type Vec3 } from './math';
+import { sweepRims } from './rimContact';
 import type { AircraftState, RawKeyState } from './types';
 
 /** A quiet run-in to the moving dust column. The central shear produces a
@@ -323,8 +324,11 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
     if (c.range > 110) m.regroup = true;
     if (c.range < 65 && c.relativeSpeed < 12) m.regroup = false;
   }
+  // Forecast the formation safety radius, before the physical rims
+  // reach one another. An interrupted correction cannot buy the lead.
+  const intrusion = c.range < 16 || sweepRims(p, w, 0.85, 16);
   const hazard = m.clearance < 38 || w.flowSample.wakeCoreHazard > 0.08 || Math.abs(w.aero.gLoad) > 4 ||
-    w.aero.glocActive || w.aero.isStalled || w.aero.terrainProximityWarn || c.range < 15;
+    w.aero.glocActive || w.aero.isStalled || w.aero.terrainProximityWarn || intrusion;
   if (hazard) m.breakaway = 180;
   else if (m.breakaway) m.breakaway--;
   const avoid = m.breakaway > 0;
@@ -429,7 +433,10 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const stationRange = enteringColumn ? 34 : 40;
   const wait = m.lowLine && !avoid && w.pos.y < 500 && Number.isFinite(c.range)
     ? clamp((c.range - stationRange) * 1.3, 0, 25) : 0;
-  const speedError = closing + clamp(((takingPoint ? 40 - wait : -32) - station) * 0.35, -20, 20);
+  // After crossing, ease toward a shorter lead while the follower
+  // matches speed. Open the full mist approach only once settled.
+  const lead = m.passing && m.crossed ? 34 : 40;
+  const speedError = closing + clamp(((takingPoint ? lead - wait : -32) - station) * 0.35, -20, 20);
   const feed = high ? 0.5 : 0.24 + w.aero.airspeed * 0.005;
   const lever = w.controls.throttleLever ?? w.controls.throttle;
   // Existing Space overblow reattaches the rim jets on a coordinated
@@ -606,7 +613,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     if (ahead <= 0) m.crossed = false;
     // Record the separation speed at the beginning of the correction,
     // never at the pass. Reversing the lever invalidates the entire hold.
-    if (m.crossed && advance > 0 && !m.correction && c.relativeSpeed > 2) {
+    if (m.crossed && !m.breakaway && advance > 0 && !m.correction && c.relativeSpeed > 2) {
       m.correction = { initial: m.lastLever, speed: c.relativeSpeed, applied: 0, peak: 0, age: 0 };
     }
     if (ahead > 0) m.crossed = true;
@@ -616,7 +623,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       const excursion = (lever - burn.initial) * direction;
       burn.peak = Math.max(burn.peak, excursion);
       if ((p.controls.throttle - burn.initial) * direction > 0.045) burn.applied++;
-      if (!m.crossed || ++burn.age > 840 || burn.peak - excursion > 0.012 ||
+      if (!m.crossed || m.breakaway || ++burn.age > 840 || burn.peak - excursion > 0.012 ||
           p.aero.glocActive || w.aero.glocActive || c.range > 95) {
         m.correction = undefined;
         m.matched = false;
@@ -627,7 +634,11 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
         m.matched = sufficient && burn.applied >= 48 &&
           c.relativeSpeed <= burn.speed - Math.max(1, burn.speed * 0.18);
         if (!m.wasLeading) {
-          powerCue = !sufficient ? 'SHIFT · MORE POWER' :
+          // A second short tap can close a fast-opening gap sooner.
+          // Avoid prompting when the jets are already catching up.
+          const opening = burn.age >= 180 && c.ahead > 16 && c.closing < -4 &&
+            c.relativeSpeed > 8.5 && excursion < 0.19 && lever < 0.45;
+          powerCue = !sufficient ? 'SHIFT · MORE POWER' : opening ? 'SHIFT · TAP TO CLOSE' :
             advance > 0 ? 'RELEASE SHIFT · WAIT' :
             burn.applied < 48 ? 'THRUST · SPOOLING' : 'POWER SET · WAIT';
         }
@@ -665,12 +676,14 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   const trading = m.world === 'velvet_shear' && c.mode !== 'reverse' && !c.exchanged && !m.requested;
   const signalNeeded = trading || (m.world === 'calibration' && c.joined);
   const attempt = seekingLift && !c.sharedLift ? shiftCue(c, p, tick) : '';
+  const offsetCall = m.closer && m.gratitude <= 150 && (!m.requested || c.exchanged);
+  const newLead = offsetCall && c.exchanged && c.leading;
   c.pilotCue = m.clearance < 38 ? 'CHORUS · RIDGE · CLIMB' :
     m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
     m.highApproach ? 'DUST · DESCEND TO 210M' :
     m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : `SLOW · ${indicatedTarget(p, 75)}`) :
-    c.joined && !m.passing && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
+    c.joined && !m.passing && !newLead && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
@@ -682,7 +695,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
         m.wasLeading ? 'CHORUS · TAKE LEAD' : !m.crossed ?
           (m.side > 0 ? 'I PASS R · HOLD POWER' : 'I PASS L · HOLD POWER') :
         c.relativeSpeed <= 2 ? 'CHORUS · LET ME OPEN' : 'CHORUS · TAP SHIFT')) :
-    m.closer && m.gratitude <= 150 && (!m.requested || c.exchanged) ?
+    offsetCall ?
       (c.leading ? `FOLLOW · ${m.offset}M OFFSET` : `TRUST · ${m.offset}M OFFSET`) :
     m.gratitude ? (m.liftShared && m.world === 'grand_harmonic' ?
       'CHORUS · I FEEL IT' : 'CHORUS · ROCK RETURNED') :
