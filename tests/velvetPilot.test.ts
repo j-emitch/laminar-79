@@ -531,3 +531,50 @@ it('unloads before abrupt ridge lift without abandoning the approach to Calypso 
   expect(Math.min(wet, wingWet)).toBeGreaterThan(0.3);
   expect(w.harmony).toBe(65);
 }, 30000);
+
+it.each(['velvet_shear', 'grand_harmonic'] as const)(
+  'rejects a one-sided bank plus two key flicks in %s, even with a valid keyboard pulse', world => {
+    const { c, responseCount } = fly(world, 730, i => i < 41 || i === 51 ? 1 : i === 50 ? -1 : 0);
+    expect(responseCount).toBe(0);
+    expect(c.answered || c.wingmate.saluted || c.wingmate.requested || c.leading).toBe(false);
+    // A genuine wake correction still earns one measure of trust.
+    expect(c.sharedLift).toBe(world === 'grand_harmonic');
+    expect(c.wingmate.rapport).toBe(Number(c.sharedLift));
+  }
+);
+
+it('requires a driven third stroke and accepts brisk and unhurried salutes on either wing', () => {
+  const early = fly('velvet_shear', 320, i => i < 25 || i === 75 ? 1 : i < 75 ? -1 : 0);
+  expect(early.c.wingmate.requested || early.c.answered || early.c.leading).toBe(false);
+  for (const beat of [18, 30]) for (const side of [-1, 1]) {
+    const { c, responseCount } = fly('velvet_shear', 320,
+      i => i < beat ? side : i < 3 * beat ? -side : i < 4 * beat ? side : 0);
+    expect(responseCount).toBe(1);
+    expect(c.wingmate.requested && c.answered && c.leading).toBe(true);
+    expect(c.exchanged).toBe(false);
+  }
+}, 20000);
+
+it.each([false, true])('calls and flies the opposite correction after starting wide (mirror %s)', mirror => {
+  const sign = mirror ? -1 : 1;
+  const sidestep = (i: number) => i < 41 ? -sign : i >= 360 && i < 396 ? sign : 0;
+  const { c } = fly('grand_harmonic', 365, sidestep, { mirror });
+  expect(c.pilotCue).toBe('CHORUS · EASE ' + (mirror ? 'LEFT' : 'RIGHT'));
+  expect(c.wingmate.shift?.sign).toBe(sign);
+  expect(c.wingmate.shift?.pressed).toBeLessThan(6);
+  const result = fly('grand_harmonic', 1280, sidestep, { mirror });
+  expect(result.c.sharedLift).toBe(true);
+  expect(result.c.wingmate.rapport).toBe(1);
+  expect(result.c.wingmate.retry).toBeUndefined();
+}, 20000);
+
+it.each([false, true])('announces the live reply while rocking through level on either wing (mirror %s)', mirror => {
+  const side = mirror ? -1 : 1;
+  const pass = fly('grand_harmonic', 565, i => i < 41 ? side : 0, { mirror });
+  expect(pass.c.sharedLift).toBe(true);
+  expect(pass.left).toBeLessThan(-0.09);
+  expect(pass.right).toBeGreaterThan(0.09);
+  expect(pass.c.answered).toBe(false);
+  expect(fly('grand_harmonic', 485, i => i < 41 ? side : 0, { mirror }).c.pilotCue)
+    .toBe('CHORUS · WATCH ME ROCK');
+}, 20000);

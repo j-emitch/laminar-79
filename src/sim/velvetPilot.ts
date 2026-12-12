@@ -27,6 +27,7 @@ export class Wingmate {
   resting = false;
   breakaway = 0;
   salute = 0;
+  firstLeft = true;
   gratitude = 0;
   closer = 0;
   world?: string;
@@ -73,25 +74,40 @@ class Rock {
   private bankHigh = 0;
   private window = 0;
   private pulse = 0;
+  private first = 0;
+  private firstStroke = false;
+  private secondStroke = false;
 
   sample(a: AircraftState, replying = false): boolean {
-    if (!this.window && (replying || a.controls._saluteSeq > 0)) {
+    const { _saluteSeq: stage, wingRockSalutePulse } = a.controls;
+    if (!replying && ((stage === 0 && !wingRockSalutePulse && !this.pulse) ||
+        (stage === 1 && this.pulse))) this.window = 0;
+    if (!this.window && (replying || stage === 1)) {
       this.window = 230;
       this.left = this.right = this.pulse = 0;
+      this.first = a.controls._lastRollDir;
+      this.firstStroke = this.secondStroke = false;
       this.bankLow = this.bankHigh = bodyAxes(a.quat).right.y;
     }
     if (!this.window) return false;
     this.window--;
-    // The response is a deliberate three-stage control sequence. Automatic
-    // trim corrections can offset the keyboard salute detector, so during a
-    // reply verify the bank arc and both body rates directly.
-    if (replying || a.controls.wingRockSalutePulse) this.pulse = 60;
+    // SAS levels a released bank. Count only a driven reversal, then a
+    // real third stroke after the keyboard detector pulses, with both
+    // wings passing the horizon. Velvet commands a known three-part reply.
+    const stroke = this.first * a.controls.roll;
+    if (!this.pulse) {
+      if (stage === 1 && stroke > 0.25) this.firstStroke = true;
+      if (stage === 2 && this.firstStroke && stroke < -0.25) this.secondStroke = true;
+    }
+    if (wingRockSalutePulse && this.secondStroke) this.pulse = 60;
     const bank = bodyAxes(a.quat).right.y;
     this.bankLow = Math.min(this.bankLow, bank);
     this.bankHigh = Math.max(this.bankHigh, bank);
     this.left = Math.min(this.left, a.omega.z);
     this.right = Math.max(this.right, a.omega.z);
-    if (this.pulse > 0 && this.left < -0.2 && this.right > 0.2 && this.bankHigh - this.bankLow > 0.1) {
+    if ((replying || (this.pulse > 0 && stroke > 0.25)) &&
+        this.left < -0.2 && this.right > 0.2 && this.bankLow < -0.035 && this.bankHigh > 0.035 &&
+        this.bankHigh - this.bankLow > 0.1) {
       this.window = this.pulse = 0;
       return true;
     }
@@ -109,6 +125,7 @@ class SideStep {
   readonly sign;
   age = 0;
   pressed = 0;
+  released = 0;
 
   constructor(p: AircraftState, w: AircraftState, input: number) {
     this.side = vNorm(vec3(-p.vel.z, 0, p.vel.x));
@@ -119,6 +136,7 @@ class SideStep {
 
   track(p: AircraftState, w: AircraftState, input: number) {
     this.age++;
+    this.released = Math.abs(input) < 0.1 ? this.released + 1 : 0;
     if (input * this.sign > 0.1) this.pressed++;
     const lateral = vDot(this.side, vSub(w.pos, p.pos));
     const own = vDot(this.side, p.pos) - this.origin;
@@ -318,8 +336,13 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const demand = clamp(feed + speedError * 0.095 + climb * 0.025, high ? 0.5 : wait > 10 ? 0 : 0.15, max);
   k.throttleUp = lever < demand - 0.008;
   k.throttleDown = lever > demand + 0.008;
-  if (m.salute > 0 && !avoid) {
-    k.rollLeft = m.salute > 90 || m.salute <= 30;
+  if (avoid) m.salute = 0;
+  if (m.salute > 0) {
+    // A measured nod during an exchange. Celebrate a shared line with
+    // a slower, wider arc that starts back toward the horizon.
+    // The extra eight ticks overcome the bank already held in the slot.
+    const reverseAt = m.replying ? 90 : 98;
+    k.rollLeft = (m.salute > reverseAt || m.salute <= 30) === m.firstLeft;
     k.rollRight = !k.rollLeft;
     m.salute--;
   }
@@ -355,6 +378,12 @@ function trackShift(c: ChorusFlight, p: AircraftState, w: AircraftState, safe: b
   }
   if (centered && m.retry) m.retry.centered = true;
   if (!safe || (m.retry && !m.retry.centered)) return;
+  // Once the stick rests, fly a new line from the *current* position.
+  // A failed sidestep must not count strokes or block the opposite wing.
+  if (m.shift && !m.delivered && m.shift.released >= 12 &&
+      (Math.abs(input) > 0.1 || m.shift.relative * m.shift.sign < -13)) {
+    m.shift = undefined;
+  }
   if (!m.shift && Math.abs(input) > 0.1) m.shift = new SideStep(p, w, input);
   if (m.shift?.track(p, w, input)) {
     m.delivered = true;
@@ -429,6 +458,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   }
   if (m.roll.sample(p) && safe && !m.salute && !m.replying) {
     m.replying = true;
+    m.firstLeft = true;
     m.salute = 120;
     m.reply = new Rock();
     if (p.flight?.world === 'velvet_shear' && c.mode !== 'reverse' && !m.requested && !c.exchanged &&
@@ -489,8 +519,11 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     if (p.flight?.world === 'grand_harmonic' && m.ticks >= 144 && m.work > 2.45 && !c.sharedLift) {
       c.sharedLift = true;
       m.liftShared = true;
-      m.salute = 120;
-      m.gratitude = 360;
+      if (!m.replying) {
+        m.firstLeft = bodyAxes(w.quat).right.y <= 0;
+        m.salute = 136;
+      }
+      m.gratitude = 420;
     }
   } else {
     m.ticks = m.work = 0;
@@ -510,15 +543,15 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
+    m.salute ? 'CHORUS · WATCH ME ROCK' :
     attempt ? attempt :
-    m.replying ? 'CHORUS · COPY' :
     m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
       m.matched ? 'CHORUS · HOLD FORM' :
       c.leading ? (m.crossed ? 'CHORUS · TAP SHIFT' : 'CHORUS · HOLD POWER') : 'CHORUS · TAKE LEAD') :
     m.closer && m.gratitude <= 150 && (!m.requested || c.exchanged) ?
       (c.leading ? `FOLLOW · ${m.offset}M OFFSET` : `TRUST · ${m.offset}M OFFSET`) :
     m.gratitude ? (m.liftShared && m.world === 'grand_harmonic' ?
-      'CHORUS · I FEEL IT' : 'CHORUS · COPY') :
+      'CHORUS · I FEEL IT' : 'CHORUS · ROCK RETURNED') :
     p.flight?.world === 'velvet_shear' && c.mode !== 'reverse' && !c.exchanged ? 'CHORUS · ROCK A-D-A' :
     m.world === 'roche_slingshot' && !c.joined ? '' :
     m.world !== 'grand_harmonic' ? (c.leading ? 'CHORUS · FOLLOW ME' : 'CHORUS · ON YOUR WING') :
