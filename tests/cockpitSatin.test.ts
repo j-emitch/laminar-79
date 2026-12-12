@@ -3,6 +3,7 @@ import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight } from '../src/sim/chorus';
 import { FluidSimEngine } from '../src/sim/engine';
+import { trimReach } from '../src/cockpit/trimReach';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Raycaster, SphereGeometry, Vector3 } from 'three';
 import { buildCockpitForTier } from '../src/cockpit/cockpitBuilder';
@@ -272,3 +273,51 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
     cockpit.crt.texture.dispose();
   },
 );
+
+it('shows the same one-tick auto trim at any cadence and releases the wheel on retry', () => {
+  mockCanvas();
+  const cockpit = buildCockpitForTier('sol_drifter');
+  const world = region('grand_harmonic');
+  const sim = new FluidSimEngine(1979);
+  sim.initWorld({ ...world, encounterId: world.id, spawns: [{
+    id: 'p', name: 'P', tier: 'sol_drifter', isPlayer: true, autoTrim: true,
+    upgrades: createDefaultDossier().upgrades, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+  }] });
+  const p = sim.getPlayer()!;
+  const rest = { ...p.controls };
+  const watch = () => {
+    cockpit.root.updateMatrixWorld(true);
+    const pos = new Vector3();
+    cockpit.pilotRig.group.traverse(node => {
+      if (node instanceof Mesh && node.geometry instanceof BoxGeometry &&
+          node.geometry.parameters.width === 0.027 && node.geometry.parameters.height === 0.003)
+        node.getWorldPosition(pos);
+    });
+    return pos;
+  };
+  for (const step of [1, 2, 3, 4, 6, 12]) {
+    p.controls = { ...rest };
+    cockpit.update(p, sim.step({}), 1 / 120);
+    const start = watch();
+    for (let i = 1; i <= 12; i++) {
+      const s = sim.step({ p: { ...createEmptyRawKeys(), trimReset: i === 1 } });
+      trimReach(p, s.simTime);
+      if (i % step === 0) cockpit.update(p, s, Math.min(0.05, step / 120));
+    }
+    expect(trimReach(p, sim.simTime)?.amount).toBeCloseTo(1 - Math.exp(-0.1 / 0.048), 9);
+    expect(watch().x - start.x).toBeGreaterThan(0.07);
+    // The aircraft and its clock persist through a local Y retry.
+    p.controls = { ...rest };
+    cockpit.update(p, sim.step({}), 1 / 120);
+    expect(trimReach(p, sim.simTime)).toBeUndefined();
+    expect(Math.abs(watch().x - start.x)).toBeLessThan(0.003);
+  }
+  const wheel = sim.step({ p: { ...createEmptyRawKeys(), trimUp: true } });
+  const held = trimReach(p, wheel.simTime)!.amount;
+  expect(held).toBeGreaterThan(0);
+  const released = trimReach(p, sim.step({}).simTime)!;
+  expect(released.amount).toBeLessThan(held);
+  p.aero.glocActive = true;
+  expect(trimReach(p, sim.simTime)).toBeUndefined();
+  cockpit.crt.texture.dispose();
+});

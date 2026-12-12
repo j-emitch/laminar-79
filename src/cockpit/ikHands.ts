@@ -1,3 +1,4 @@
+import { TRIM_TAP, trimReach } from './trimReach';
 import { jetValve } from './jetValve';
 import { crewSwitch, crewSwitchAvailable } from './formationScope';
 import { instruments } from './flightInstruments';
@@ -89,8 +90,6 @@ export class EmbodiedPilotRig {
   private fireKickTimer = 0;
   private lockBlend = 0;
   private trimReachBlend = 0;
-  private trimResetTimer = 0;
-  private lastTrimDir = 1;
   private gStrainSmooth = 0;
   private gripEffort = 0;
   private boostPress = 0;
@@ -582,20 +581,9 @@ export class EmbodiedPilotRig {
 
     const sigVal = clamp(craft.controls.signature ?? 0, 0, 1);
 
-    // Left-hand reach & flick toward trim wheel when trimRateDir != 0 or B auto-trim tapped
     const trimDir = craft.controls.trimRateDir ?? 0;
-    if (trimDir !== 0) {
-      this.lastTrimDir = trimDir;
-    }
-    if (craft.controls.trimResetPulse) {
-      this.trimResetTimer = 0.34;
-    } else if (this.trimResetTimer > 0) {
-      this.trimResetTimer = Math.max(0, this.trimResetTimer - safeDt);
-    }
-    const trimActive = trimDir !== 0 || this.trimResetTimer > 0;
-    const trimTarget = trimActive && targets.leftTrimTargetPos ? 1 : 0;
-    const trimTau = trimTarget > this.trimReachBlend ? 0.048 : 0.13;
-    this.trimReachBlend += (trimTarget - this.trimReachBlend) * (1 - Math.exp(-safeDt / trimTau));
+    const reach = trimReach(craft, signals.simTime);
+    this.trimReachBlend = targets.leftTrimTargetPos ? reach?.amount ?? 0 : 0;
 
     // Tactile aerodynamic stall buffet + stick shaker micro-tremor + high-G isometric forearm strain
     const panel = instruments(signals, craft);
@@ -663,10 +651,10 @@ export class EmbodiedPilotRig {
         const flickWave = Math.sin(wheelAngle * 2.2 + signals.simTime * 14 * trimDir);
         this.tmpLeft.z += flickWave * 0.012 * smoothB;
         this.tmpLeft.y += Math.cos(wheelAngle * 2.2) * 0.006 * smoothB;
-        this.tmpLeftRot.x += flickWave * 0.22 * smoothB * this.lastTrimDir;
-      } else if (this.trimResetTimer > 0) {
+        this.tmpLeftRot.x += flickWave * 0.22 * smoothB * trimDir;
+      } else if (reach && reach.until > signals.simTime) {
         // Quick decisive tap gesture on B auto-trim
-        const tapWave = Math.sin((this.trimResetTimer / 0.34) * Math.PI);
+        const tapWave = Math.sin(((reach.until - signals.simTime) / TRIM_TAP) * Math.PI);
         this.tmpLeft.y -= tapWave * 0.015 * smoothB;
       }
     }

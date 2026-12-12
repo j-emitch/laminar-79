@@ -15,6 +15,7 @@ import {
   saveDossier,
   type PlayerDossier,
 } from './ai/dossier';
+import { trimReach } from './cockpit/trimReach';
 import { jetValve, leverTravel } from './cockpit/jetValve';
 import { CORE_HALF_SIZE, gyroPosition, PILLAR } from './cockpit/stardust';
 import { JevCortexClient } from './ai/jevClient';
@@ -1432,7 +1433,10 @@ class LaminarApp {
 
         if (player?.flight?.chorus) chorusInputs(this.sim, inputs);
         const stepSig = this.sim.step(inputs, FIXED_DT);
-        if (player) recordLoad(player, stepSig.simTime);
+        if (player) {
+          recordLoad(player, stepSig.simTime);
+          trimReach(player, stepSig.simTime);
+        }
         if (player?.flight?.chorus) chorusStep(this.sim, stepSig);
         else if (player) this.flightJudge.step(player, stepSig);
         latchedDiscFire = latchedDiscFire || stepSig.recentDiscFire;
