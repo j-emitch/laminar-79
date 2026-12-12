@@ -225,7 +225,11 @@ export class SoaringLine {
       }
       this.interrupt();
       c.netWork = 0;
+      // Stripping the governor changes Sol's launch law. Advertise the
+      // damper used to time the calls, leaving the pilot free to fly Direct.
+      const direct = p.tier === 'sol_drifter' && p.controls.flightLaw === 'DIRECT';
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
+        direct ? (p.controls.throttleLever ? 'H + 0 · SAS AND CUT' : 'H · SAS FOR CALLS') :
         p.controls.throttleLever ? '0 · CUT POWER' :
         disc && source ? discColumnCue(p.pos.z - source.z) :
         this.exercise === 'wave' && disc && phase > -0.75 ?

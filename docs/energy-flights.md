@@ -2,6 +2,8 @@
 
 Open Missions and choose an Aurelia practice flight or Sahara · Sun Column. Cut the throttle with **0** at launch. The engines take time to wind down. Once they reach idle the signed figure is the energy gained from the air after aerodynamic losses, in joules per kilogram. Reapplying power, orbital assists and impacts interrupt a glide.
 
+If you stripped Sol's governor, the craft starts in DIRECT. Press **H** with **0** to restore SAS for the timed instructions. The instructor assumes damped controls on Sol. You can keep DIRECT and fly your own line. Stardust and Velvet normally fly in DIRECT.
+
 ## Soar · The rescue opening
 
 On Sol-Drifter, pull into the rising air over the tarn, release and let the nose rise. As the updraft turns to sink, push forward for about a third of a second. Release. Watch the sink arrest in the next rising branch. Hold course and return to entry height. The glacier wave weakens east and west of the launch line. The pull and push calls anticipate the next change in the air using your ground speed and distance to the crest. On Stardust try **TAP PULL 0.09s**. The push follows your actual climb rate. A slightly longer opening tap might change **PUSH 0.17s** to **PUSH 0.18s**. The call stays steady while you act on it. On Sol the opening pull lasts about 0.29 seconds.

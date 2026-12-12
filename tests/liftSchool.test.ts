@@ -14,7 +14,7 @@ type Lesson = 'wave' | 'column' | 'ridge';
 // indicated duration rounded to 120 Hz. No world state steers the craft.
 function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: number,
     error = 0, pushDelay = 0, handsOff = false,
-    variations?: { onset: number[]; duration: number[] }) {
+    variations?: { onset: number[]; duration: number[] }, stripped = false) {
   const sim = new FluidSimEngine(1979);
   const world = exercise === 'column' ? 'grand_harmonic' : 'calibration';
   const enc = region(world);
@@ -24,7 +24,7 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
   sim.initWorld({ ...enc, ...weather, encounterId: enc.id, expedition: true, spawns: [{
     id: 'p', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
     pos: weather.playerSpawnPos, vel: weather.playerSpawnVel,
-    upgrades: { governorStripped: false, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
+    upgrades: { governorStripped: stripped, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
   }] });
   const p = sim.getPlayer()!;
   const c = new ChorusFlight('practice', world);
@@ -51,6 +51,11 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
     if (c.soaring || c.glide.chain.earned.size === 3 || c.glide.column.earned) break;
     if ((i + 1) % frame) continue;
     const cue = p.flight!.cue;
+    if (cue === 'H · SAS FOR CALLS' && !calls.has(cue)) {
+      expect(p.controls.flightLaw).toBe('DIRECT');
+      calls.add(cue);
+      press('KeyH', i + delay, 8);
+    }
     if (cue === 'POWER · CHECK SINK') {
       warning = true;
       break;
@@ -67,8 +72,16 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
     const length = variations?.duration[calls.size - 1] ?? (axis === 'PUSH' ? 0 : error);
     press(code, i + delay + onset, duration + length);
   }
-  return { c, impulse, peak, minLoad, stalled, retry, calls: [...calls], warning };
+  return { c, impulse, peak, minLoad, stalled, retry, calls: [...calls], warning, law: p.controls.flightLaw };
 }
+
+it.each([24, 38])('explains how to restore damping on an upgraded Sol after %i ticks', lag => {
+  const flight = lesson('sol_drifter', 'wave', lag, 2, 0, 0, false, undefined, true);
+  expect(flight.calls[0]).toBe('H · SAS FOR CALLS');
+  expect(flight.law).toBe('SAS');
+  expect(flight.c.soaring, flight.c.energyCue).toBe(true);
+  expect(flight.impulse).toBe(0);
+});
 
 it.each([
   [24, 4, 1], [30, 2, -1], [36, 4, -1], [42, 2, 1],
