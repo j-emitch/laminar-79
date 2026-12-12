@@ -184,6 +184,13 @@ export class LoadScope {
       ctx.setLineDash([]);
       label('BEST', 22, 96, 26, '#decaf3');
     }
+    const glide = flight?.chorus?.glide;
+    if (glide?.crosswind && glide.target && !report && !data.hazard && !data.recovering) {
+      ctx.fillStyle = '#082633';
+      ctx.fillRect(8, 67, 496, 113);
+      label(glide.target, 16, 114, 37, cyan, 480);
+      label(glide.receipt, 16, 163, 30, white, 480);
+    }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
       // continues sampling and the signed loads, reserve and bed remain visible.

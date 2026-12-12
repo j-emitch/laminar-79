@@ -1173,7 +1173,7 @@ class LaminarApp {
     } else if (chorus?.start === 'calibration' && !chorus.joined) {
       const layer = enc.shearLayers[0];
       const launch = chorus.glide.exercise === 'ridge' ? ridgeApproach(layer, enc.thermals) :
-        chorus.glide.crosswind ? crosswindApproach(layer, this.nextTier) : soarApproach(layer, this.nextTier);
+        chorus.glide.crosswind ? crosswindApproach(layer, this.nextTier, chorus.glide.jet) : soarApproach(layer, this.nextTier);
       enc = { ...enc, ...launch };
       chorus.energyCue = '0 · CUT POWER';
     }
@@ -1309,7 +1309,10 @@ class LaminarApp {
   }
 
   private samplePlayerRawKeys(untilMs: number): RawKeyState {
-    const raw = this.flightKeys.sample(untilMs, this.invertPitch);
+    const p = this.sim.getPlayer();
+    const c = p?.flight?.chorus;
+    const detents = p && c?.mode === 'practice' && c.glide.crosswind && p.pos.y < 1100 ? p.tier : undefined;
+    const raw = this.flightKeys.sample(untilMs, this.invertPitch, detents);
     if (raw.throttleUp || raw.throttleDown || raw.throttleCut) this.cruiseThrottleActive = false;
     if (raw.signature) this.flapLatchActive = false;
     raw.signature ||= this.flapLatchActive;
@@ -2728,6 +2731,8 @@ class LaminarApp {
         const world = exercise === 'column' ? 'grand_harmonic' : 'calibration';
         const c = new ChorusFlight('practice', world);
         c.glide.exercise = exercise;
+        const jet = panel.querySelector<HTMLSelectElement>('[data-jet]')?.value;
+        if (exercise === 'crosswind' && (jet === 'west' || jet === 'light')) c.glide.jet = jet;
         this.loadEncounter(region(world), false, true, c);
         this.closeHangarAndFly();
       });
