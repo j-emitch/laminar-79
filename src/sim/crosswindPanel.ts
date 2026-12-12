@@ -15,15 +15,16 @@ export function jetDeficit(jump: number) {
   return Math.min(3, Math.max(0, 42 - Math.abs(jump)));
 }
 
-export function flareHeight(fast: boolean, sink: number) {
-  return Math.max(4.25, fast ? 5 + 0.23 * (sink - 15) : 8 + 0.4 * Math.max(0, sink - 18));
+export function flareHeight(fast: boolean, sink: number, lead: number) {
+  const base = fast ? 5 + 0.23 * (sink - 15) : 8 + 0.4 * Math.max(0, sink - 18);
+  return Math.max(4.25, base) + Math.max(0, sink) * lead;
 }
 
 /** Brackets identify a fixed cam, never a key the instructor can actuate.
  * The countdown on the sustained roll is a release estimate, not a pulse. */
 export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
     bank: number, height: number, vertical: number, track: number, toJet: number,
-    exiting: boolean, net: number, peak: number) {
+    exiting: boolean, net: number, peak: number, lead = 0) {
   const fast = tier === 'stardust';
   const rolling = cue.startsWith('ROLL ') && !cue.includes('PULL');
   const length = !rolling && !cue.startsWith('O + ') && cue.match(/0\.(\d\d)s/);
@@ -52,7 +53,7 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
     return stop + 'BANK ' + signed(bank) + '→' + signed(counter) + '°';
   }
   if (!stop && height > 6 && vertical < 0) {
-    return 'FLARE ' + signed(height) + '→' + signed(flareHeight(fast, -vertical)) + 'M';
+    return 'FLARE ' + signed(height) + '→' + signed(flareHeight(fast, -vertical, lead)) + 'M';
   }
   return stop + aim;
 }

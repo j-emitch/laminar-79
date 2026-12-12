@@ -16,6 +16,9 @@ export function lateralJump(layer: ShearLayerDef, course: number) {
 export class RollGuide {
   private started = -1;
   private reaction?: number;
+  private rollCall = -1;
+  private light = false;
+  flareLead = 0;
   private rollIn = false;
   private inverted = false;
   private coast = false;
@@ -43,6 +46,9 @@ export class RollGuide {
     this.pitchCall = '';
     this.flareSink = this.flareSpeed = 0;
     this.reaction = undefined;
+    this.rollCall = -1;
+    this.light = false;
+    this.flareLead = 0;
     this.trackPulse = '';
     this.lastTime = -1;
     this.corrected = false;
@@ -131,22 +137,38 @@ export class RollGuide {
     const bank = actualBank * side;
     const rate = -p.omega.z * side * 180 / Math.PI;
     const roll = p.controls.roll * side;
-    // Measure the first response to a visible cue. Advance or retard the
-    // next roll call by up to 50 ms, without moving the pilot's controls.
+    // Time from the visible call to the first pressure through the yoke.
+    // On Sol the first pull can overlap the first bank. Re-measure once
+    // if the pilot takes a different beat (over one 30 Hz frame) to roll.
     if (this.started < 0) this.started = time;
     if (this.reaction === undefined && p.controls.pitch > 0.02) {
-      this.reaction = Math.max(-0.05, Math.min(0.05, time - this.started - 0.25));
+      this.reaction = Math.max(-0.05, Math.min(0.12, time - this.started - 0.25));
     }
-    const lead = this.reaction ?? 0;
+    if (!fast && this.rollCall >= 0 && roll > 0.02) {
+      const delay = time - this.rollCall - 0.25;
+      if (Math.abs(delay - (this.reaction ?? 0)) > 1 / 30) {
+        this.reaction = Math.max(-0.05, Math.min(0.05, delay));
+      }
+      this.rollCall = -1;
+    }
+    const lead = Math.min(0.05, this.reaction ?? 0);
+    const late = fast ? (this.reaction ?? 0) - lead : 0;
+    if (p.controls.shortThrow) this.light = true;
+    // Compensate for ground lost during a long response. The light yoke
+    // builds load more slowly, leaving only 15 ms of the 50 ms margin.
+    // On Sol a very quick response can start the compound flare too high.
+    this.flareLead = fast ? late + (this.light ? Math.max(0, lead - 0.015) : 0)
+      : Math.min(0, lead + 0.01) * 0.8;
     if (!this.rollIn && !crossed) {
       // A brief pressure on Stardust releases before the nose has finished
       // rising. Project 160 ms of pitch rotation and 25 ms of excess load
       // into climb rate so a light tap can build height before the bank.
       const climb = p.vel.y + 0.16 * p.aero.airspeed * p.omega.x + 0.25 * (p.aero.gLoad - 1);
-      if (!pulled || (fast ? climb < 6.55 - 5 * lead : height < 0.9 && p.vel.y < 7)) {
+      if (!pulled || (fast ? climb < 6.55 - 5 * lead - 10 * late : height < 0.9 && p.vel.y < 7)) {
         return fast ? 'PULL 0.09s' : 'PULL 0.50s';
       }
       this.rollIn = true;
+      this.rollCall = time;
     }
 
     // Announce the pull with about a quarter-second of lead at the current
@@ -160,7 +182,7 @@ export class RollGuide {
       // smaller impulse. Allow up to six extra degrees of lead.
       const leadBank = Math.min(4, 2 * Math.max(0, p.vel.y - 14)) + 2 * jetDeficit(jump);
       const pullAt = fast ? 80 - leadBank : 56;
-      if (bank + Math.max(0, rate) * (0.25 + lead) < pullAt) return 'ROLL ' + turn + ' · HOLD';
+      if (bank + Math.max(0, rate) * (0.25 + lead + late) < pullAt) return 'ROLL ' + turn + ' · HOLD';
       if (p.vel.y > 0) {
         if (!this.turnPull) {
           // A faster climb needs longer pressure through inverted. Publish
@@ -201,7 +223,7 @@ export class RollGuide {
     // Start the flare higher for a steep descent. Sol needs more lead
     // because the pilot is also rolling back against the jet.
     const sink = -p.vel.y;
-    if (!this.flare && height > flareHeight(fast, sink)) return 'RELEASE ' + work;
+    if (!this.flare && height > flareHeight(fast, sink, this.flareLead)) return 'RELEASE ' + work;
     // A slow pull can leave significant roll correction outstanding
     // while the descent is still being checked. Lead the turn back to
     // level as the ground track comes within half a second of north.
@@ -227,7 +249,8 @@ export class RollGuide {
       if (!this.finish) {
         // At shallow bank a full leveling stroke overshoots the course.
         const shallow = bank > -28.5 && Math.abs(track) < 7;
-        this.finish = !fast ? '0.23s' : shallow ? '0.13s' : track * side > 9 ? '0.16s' : '0.19s';
+        const easing = this.light && bank + 0.38 * rate > -29 && track * side > 7;
+        this.finish = !fast ? '0.23s' : shallow ? '0.13s' : track * side > 9 || easing ? '0.16s' : '0.19s';
       }
       return 'TAP ' + turn + ' ' + this.finish;
     }

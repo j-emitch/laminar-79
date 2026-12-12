@@ -10,7 +10,7 @@ import { crosswindApproach, type GlacierJet } from '../src/sim/soaring';
 function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: number, stretch: number,
     error: number, inverted = false, frame = 2, skipFlare = false,
     manual?: { entry: number; flare: number; level: number; turn?: number },
-    delays?: readonly number[]) {
+    delays?: readonly number[], measureCatch = false) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier, jet);
@@ -60,6 +60,17 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
       release = i + Math.round(seconds * 120) + error;
       event(steer(second), false, release);
       tape.push([i,cue,target,release].join(':'));
+    }
+    const catchStop = measureCatch && cue.match(/^O \+ (PULL|PUSH) .*\[([4-6])\]$/);
+    if (catchStop) {
+      seen.add(cue);
+      tape.push([i,cue,target].join(':'));
+      const direction = (catchStop[1] === 'PULL') !== inverted ? 'KeyS' : 'KeyW';
+      for (const code of ['KeyO', 'Digit' + catchStop[2], direction]) {
+        event(code, true, at);
+        event(code, false, at + stretch);
+      }
+      continue;
     }
     const stop = target.match(/^\[([4-9])\]/)?.[1];
     if (!stop || first === 'TRK' && seen.has('TRK')) continue;
@@ -171,3 +182,35 @@ it('anticipates weak wind and allows a short opening and flare with variable res
   expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(100);
   expect(impulse).toBe(0);
 });
+
+it.each(['east', 'west', 'light'] as const)('allows 350 ms to respond to each Stardust %s call at 30 Hz',
+  jet => {
+    const { c, tape, impulse, peak } = school('stardust', jet, 42, 14, 0, jet === 'west', 4, false,
+      undefined, undefined, true);
+    expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+    expect(tape.some(call => call.includes('TAP PULL'))).toBe(true);
+    expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(150);
+    expect(peak).toBeLessThan(8.2);
+    expect(impulse).toBe(0);
+  }
+);
+
+it.each(['east', 'west', 'light'] as const)('rechecks reaction on Sol %s after a quick bank and late release',
+  jet => {
+    const { c, tape, impulse } = school('sol_drifter', jet, 30, 14, 6, jet === 'west', 2, false,
+      undefined, [34, 26, 30, 34, 26, 30]);
+    expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+    expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(300);
+    expect(impulse).toBe(0);
+  }
+);
+
+it.each(['east', 'west'] as const)('leaves room for a light %s flare after a slow opening and late release',
+  jet => {
+    const { c, tape, impulse } = school('stardust', jet, 30, 0, 3, jet === 'west', 4, false,
+      { entry: 3, turn: 0, flare: -3, level: 0 }, [33, 27, 30, 33, 27, 30]);
+    expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+    expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(200);
+    expect(impulse).toBe(0);
+  }
+);
