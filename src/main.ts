@@ -1366,6 +1366,7 @@ class LaminarApp {
         const player = this.sim.getPlayer();
         if (player?._propulsion) resetCarve(player._propulsion);
         if (player?.flight) player.flight.carve = 'ready';
+        player?.flight?.chorus?.glide.interrupt();
       }
       // Finish the departure frame with its own signals. Build exactly once,
       // before the first destination tick, even on displays faster than physics.

@@ -155,15 +155,20 @@ export class SoaringLine {
   gravity = 0;
   kineticDelta = 0;
 
+  /** A discarded frame gap cannot count toward a continuous glide. */
+  interrupt() {
+    this.#pilot = undefined;
+    this.chain.reset();
+    this.column.reset();
+  }
+
   observe(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, signals: SimSignals) {
     const layer = sim.flowField.shearLayers[0];
     const b = p.aero.energyBudget;
     const column = this.exercise === 'column' && c.mode === 'practice';
     const world = column ? 'grand_harmonic' : 'calibration';
     if (!layer || p.flight?.world !== world || c.joined || c.start !== world) {
-      this.#pilot = undefined;
-      this.chain.reset();
-      this.column.reset();
+      this.interrupt();
       c.energyCue = '';
       return;
     }
@@ -180,9 +185,7 @@ export class SoaringLine {
       !this.crossed && p.pos.z < -310 || !this.pulled && p.pos.z < -270);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
-      this.#pilot = undefined;
-      this.chain.reset();
-      this.column.reset();
+      this.interrupt();
       c.netWork = 0;
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
         p.controls.throttleLever ? '0 · CUT POWER' :

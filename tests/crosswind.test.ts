@@ -12,7 +12,7 @@ const lines = {
   stardust: { pull: [[340,351],[520,588],[725,740]], right: [[422,621],[754,777]], left: [], end: 960 },
 };
 type Change = 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late'
-  | 'roll long' | 'correct' | 'yaw held' | 'roll held' | 'pitch held' | 'timeout' | 'restart';
+  | 'roll long' | 'correct' | 'yaw held' | 'roll held' | 'pitch held' | 'timeout' | 'restart' | 'gap';
 
 function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   const sim = new FluidSimEngine(1979);
@@ -60,6 +60,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
         change === 'correct' && i >= 792 && i < 810,
       yawRight: change === 'yaw held' && i >= 990,
     } }, 1 / hz);
+    if (change === 'gap' && i === 997) c.glide.interrupt();
     chorusStep(sim, signals);
     if (i > 790 && tier === 'stardust') cues.add(c.energyCue);
     if (extended && i === 760) expect(c.energyCue).toContain('TRK LEFT');
@@ -149,4 +150,8 @@ it.each(['timeout', 'restart'] as const)('clears both displays after success · 
   expect(result.success).toBe(true);
   expect(result.cue).toBe('');
   expect(result.flightCue).not.toContain('SHEAR +');
+});
+
+it('does not stitch the final quiet interval across a discarded frame gap', () => {
+  expect(fly('sol_drifter', 'gap').success).toBe(false);
 });
