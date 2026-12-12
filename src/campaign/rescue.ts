@@ -309,7 +309,7 @@ export class Journey {
         this.opening ??= c.tape.snapshot();
         if (p.flowSample.thermalUpdraft > 4 && p.vel.y > 0) this.lastPlume = tick;
         if (wing.flowSample.thermalUpdraft > 4 && wing.vel.y > 0) this.lastWingPlume = tick;
-        this.prompt = 'Dust · below 400 m' + vector(p, target);
+        this.prompt = 'Dust · aim for 210 m' + vector(p, target);
         good = settled && p.pos.y < 700 && tick - Math.min(this.lastPlume, this.lastWingPlume) < 600;
         if (good) this.prompt = 'Lift shared · steady';
         break;

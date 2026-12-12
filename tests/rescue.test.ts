@@ -164,6 +164,7 @@ it('requires joint use of thermal lift after the wake and spray after the exchan
   dust.p.flowSample.thermalUpdraft = 10;
   dust.p.vel.y = 5;
   dust.fly(250);
+  expect(dust.c.objective).toContain('210 m');
   expect(dust.c.journey?.stamps).toHaveLength(6);
   const mist = approach(chain('rescue', log, 8), 'rescue');
   mist.steer();
