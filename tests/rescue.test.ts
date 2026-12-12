@@ -197,3 +197,53 @@ it('denies hands-off legs, stale replies and unsustained joint recovery', () => 
   end.fly(960);
   expect(end.c.objective).toBe('');
 });
+
+it('requires both craft to hold the Gaia corridor and rejects a loose or off-axis pair', () => {
+  const log = chain('rescue', empty(), 10);
+  const { wing, p, steer, fly, c } = approach(log, 'rescue');
+  steer();
+  const missed = () => {
+    fly(260);
+    expect(c.journey!.stamps).toHaveLength(10);
+  };
+  // A 140 m pair may transfer from orbit but cannot claim the coast.
+  wing.pos.z = 400;
+  missed();
+  wing.pos.z = 500;
+  wing.pos.y = 165;
+  missed();
+  wing.pos.y = 205;
+  wing.vel.z = -69;
+  missed();
+  wing.vel.z = -80;
+  wing.pos.x = p.pos.x = 500;
+  missed();
+  wing.pos.x = p.pos.x = 0;
+  wing.pos.y = p.pos.y = 260;
+  missed();
+  wing.pos.y = p.pos.y = 205;
+  wing.vel.x = p.vel.x = 90;
+  missed();
+  wing.vel.x = p.vel.x = 0;
+  fly(239);
+  expect(c.journey!.stamps).toHaveLength(10);
+  fly(1);
+  expect(c.journey!.stamps.at(-1)?.route).toBe('coast');
+  expect(c.journey!.message).toContain('coast');
+  expect(c.journey!.lastWasCrossing).toBe(false);
+});
+
+it('gives a named transfer course and a descent cue after a paired crossing', () => {
+  const log = chain('rescue', empty(), 9);
+  const { f, p, wing, c, cross, fly } = approach(log, 'rescue');
+  p.pos.y = wing.pos.y = 1350;
+  f.destination = 'free_flight';
+  f.transit = 0.76;
+  fly(1);
+  expect(c.objective).toContain('Gaia · 000° · 76%');
+  cross();
+  expect(c.journey!.lastWasCrossing).toBe(true);
+  fly(1);
+  expect(c.objective).toContain('850');
+  expect(f.cue).toBe(c.objective);
+});

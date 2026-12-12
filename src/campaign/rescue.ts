@@ -2,15 +2,16 @@ import { ChorusFlight } from '../sim/chorus';
 import { flightOf, supportRating, type FlightChart } from '../sim/flightMastery';
 import { bodyAxes, type Vec3 } from '../sim/math';
 import type { AircraftState, RawKeyState, SimSignals } from '../sim/types';
+import { REGION_NAMES } from './expedition';
 import { condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp } from './rescueLog';
 
 export const BRIEFING: Record<Maneuver, string> = {
   soar: 'Drive lost. Cross the shear twice at idle and return faster.',
   recorder: 'Find the orange recorder in the vent channel. Surface safely.',
   match: 'Match Velvet in orbit for five seconds. Brake before the pass.',
-  lift: 'Ease one span sideways. Give Velvet the rising edge.',
+  lift: 'Give Velvet the rising edge. Ride a dust column together.',
   exchange: 'Rock A–D–A. Follow Velvet into the mist.',
-  divide: 'Choose the north pass or the southern coast.',
+  divide: 'Ice arch at 460–620 m or sea arch at 120–220 m.',
   home: 'Below 700 m, rock A–D–A. Wait for Velvet and level out.',
   depart: 'Rock A–D–A and settle behind Velvet.',
   follow: 'Follow Velvet through the waterfall mist.',
@@ -35,6 +36,26 @@ export const TRANSMISSIONS: Record<Maneuver, string> = {
   lagoon: 'Velvet · “We left a little orange buoy down there.”',
   return: 'BOTH WAYS HOME · Two signatures on the same line.',
 };
+
+export function dispatch(maneuver: Maneuver, route?: Route) {
+  if (maneuver !== 'divide' || !route) return TRANSMISSIONS[maneuver];
+  return route === 'pass' ? 'Velvet · “Two shadows on the snow. We made the pass.”'
+    : 'Velvet · “Thanks for taking the coast. I needed that.”';
+}
+
+// The same sea arch and glacial cirque seen from the traverse launch.
+// A checkpoint can start off the reef, facing the arch. A continuous flight
+// approaches either landmark from its own re-entry bearing.
+const REEF = { x: 35, y: 175, z: 440 };
+const ICE = { x: -30, y: 540, z: -535 };
+
+function inCorridor(a: AircraftState, route: Route) {
+  const { x, y, z } = a.pos;
+  if (Math.abs(a.vel.z) < 35 || Math.abs(a.vel.x) > Math.abs(a.vel.z)) return false;
+  return route === 'pass' ?
+    Math.abs(x - ICE.x) < 220 && Math.abs(z - ICE.z) < 270 && y >= 460 && y <= 620 :
+    Math.abs(x - REEF.x) < 150 && Math.abs(z - REEF.z) < 210 && y >= 120 && y <= 220;
+}
 
 export function launchRescue(chart: FlightChart, saved: RescueLog, direction: Direction, fresh = false) {
   if (supportRating(chart) !== 15) return;
@@ -126,6 +147,8 @@ export class Journey {
     this.lastPlume = this.lastWingPlume = this.salute = -Infinity;
     this.route = this.answeredAt = undefined;
   }
+  coastalApproach = false;
+  lastWasCrossing = false;
   dirty = false;
   message = '';
 
@@ -146,6 +169,7 @@ export class Journey {
   private stamp(p: AircraftState, wing?: AircraftState) {
     const { mark, maneuver, crossing } = this.current;
     const memory = wing && p.flight?.chorus?.crewMemory;
+    this.lastWasCrossing = crossing;
     this.stamps.push({
       mark, player: condition(p), wing: wing && condition(wing), route: this.route,
       crewMemory: memory && { ...memory },
@@ -156,7 +180,7 @@ export class Journey {
     this.crossing = undefined;
     if (this.stamps.length === FINISH) this.finishedAt = this.lastTick;
     this.prompt = '';
-    this.message = crossing ? this.guide() : TRANSMISSIONS[maneuver];
+    this.message = crossing ? this.guide() : dispatch(maneuver, this.stamps.at(-1)?.route);
   }
 
   step(c: ChorusFlight, p: AircraftState, wing: AircraftState | undefined, s: SimSignals, tick: number, target?: Vec3) {
@@ -196,7 +220,27 @@ export class Journey {
       }
       return;
     }
-    if (crossing) return;
+    if (crossing) {
+      const course = this.direction === 'rescue' ? '000°' : '180°';
+      const to = REGION_NAMES[destination];
+      if (f.destination === destination) {
+        const status = paired && !together ? 'Ease off · regroup'
+          : f.transit >= 0.98 ? 'Dip nose to cross' : Math.floor(f.transit * 100) + '% · hold';
+        this.prompt = to + ' · ' + course + ' · ' + status;
+      } else if (p.pos.y >= 1200) {
+        this.prompt = to + ' · turn ' + course + ' · hold for 900 m';
+      } else {
+        this.prompt = to + ' · ' + course + ' · climb above 1,200 m';
+      }
+      return;
+    }
+    // Arrival re-arms the passage below the cloud deck. Give a usable
+    // descent cue before the local close-formation task begins.
+    if (p.pos.y >= 850 && maneuver !== 'match' && maneuver !== 'drift' && maneuver !== 'soar') {
+      this.interrupt();
+      this.prompt = 'Descend below 850 m · Y for approach';
+      return;
+    }
     if (gap || !safe || paired && !together) {
       this.interrupt();
       if (maneuver === 'home' || maneuver === 'return') c.answered = false;
@@ -257,21 +301,27 @@ export class Journey {
         if (good) this.prompt = 'Lift shared · steady';
         break;
       case 'divide': {
-        const north = p.pos.z < -200;
         const mine = passLimit(p);
         const theirs = passLimit(wing);
         const ready = !mine && !theirs;
-        const pass = ready && north && wing.pos.z < -200 && p.pos.y > 460 && wing.pos.y > 460 &&
-          p.pos.y < 750 && wing.pos.y < 750;
-        const coast = p.pos.z > 220 && wing.pos.z > 220 && p.pos.y < 320 && wing.pos.y < 320;
+        const pass = ready && inCorridor(p, 'pass') && inCorridor(wing, 'pass');
+        const coast = inCorridor(p, 'coast') && inCorridor(wing, 'coast');
         const pick = pass ? 'pass' : coast ? 'coast' : undefined;
         if (this.route !== pick) this.held = 0;
         this.route = pick;
-        good = this.directed >= 12 && settled && !!pick;
+        const pairedLine = c.range >= 15 && c.range < 80 && c.relativeSpeed < 10 &&
+          Math.abs(p.pos.y - wing.pos.y) <= 30;
+        good = this.directed >= 12 && pairedLine && settled && !!pick;
         seconds = pass ? 1 : 2;
-        this.prompt = pick ? (pass ? 'High pass' : 'Coral coast') + ' · hold formation'
-          : ready ? 'North at 460–750 m or south below 320 m'
-          : (mine || 'Velvet · ' + theirs) + ' · south below 320 m';
+        const limit = mine || (theirs && 'Velvet · ' + theirs);
+        const reef = p.pos.z > 220 || this.coastalApproach && p.pos.z > 0;
+        this.prompt = pick ? !pairedLine ? 'Close to 15–80 m · match height'
+          : this.directed < 12 ? 'Trim your line with Velvet'
+          : !settled ? 'Ease level with Velvet'
+          : (pass ? 'Ice arch' : 'Sea arch') + ' · hold ' + Math.floor(this.held / (1.2 * seconds)) + '%'
+          : reef ? 'Sea arch · 120–220 m' + vector(p, REEF)
+          : limit ? limit + ' · coast 120–220 m'
+          : 'Ice arch · 460–620 m' + vector(p, ICE);
         break;
       }
       case 'depart': case 'home': case 'return': {

@@ -1,7 +1,7 @@
 import { FLIGHT_WORLDS, supportRating, type FlightChart, type FlightWorld } from '../sim/flightMastery';
 import type { ChorusFlight } from '../sim/chorus';
 import { FINISH, leg, type Direction, type RescueLog, type Tape } from './rescueLog';
-import { BRIEFING, TRANSMISSIONS } from './rescue';
+import { BRIEFING, dispatch } from './rescue';
 import { REGION_NAMES } from './expedition';
 import './chorusBoard.css';
 
@@ -12,10 +12,12 @@ const exercises: Record<FlightWorld, string> = {
 
 function button(log: RescueLog, direction: Direction) {
   const stamps = log[direction];
-  const { world } = leg(direction, stamps.length);
+  const { world, maneuver, crossing } = leg(direction, stamps.length);
+  const gaia = !crossing && maneuver === 'divide';
   const label = stamps.length === FINISH ? 'Fly again' : stamps.length ? 'Launch checkpoint' : 'Launch';
   return `<button type="button" class="btn-small gold" data-rescue="${direction}">
-    ${label} ${direction} · ${REGION_NAMES[world]}</button>`;
+    ${label} ${direction} · ${REGION_NAMES[world]}${gaia ? ' · Ice' : ''}</button>
+    ${gaia ? `<button type="button" class="btn-small" data-rescue="${direction}" data-approach="coast">Gaia · Coast</button>` : ''}`;
 }
 
 function analysis(tape: Tape, index: number): string {
@@ -67,7 +69,7 @@ export function chorusBoard(chart: FlightChart, log: RescueLog, active?: ChorusF
   const direction = active?.journey?.direction ?? (unlocked ? 'reverse' : 'rescue');
   const stamps = active?.journey?.stamps ?? log[direction];
   const current = leg(direction, stamps.length);
-  const last = stamps.length && stamps.length % 2 ? TRANSMISSIONS[current.maneuver] : '';
+  const last = stamps.length && stamps.length % 2 ? dispatch(current.maneuver, stamps.at(-1)?.route) : '';
   const title = unlocked ? 'Chorus is home' : 'Bring Chorus Home';
   const next = current.crossing ? `Cross to ${REGION_NAMES[current.destination]} · ${direction === 'reverse' ? '180°' : '000°'}`
     : BRIEFING[current.maneuver];
@@ -79,6 +81,8 @@ export function chorusBoard(chart: FlightChart, log: RescueLog, active?: ChorusF
       ${unlocked ? button(log, 'reverse') : ''}
     </div>
     <p>${ready ? `${last} <strong>${stamps.length === FINISH ? '' : active?.objective || next}</strong>
+      ${current.maneuver === 'divide' && !current.crossing ?
+        '<br>Ice arch · 460–620 m for 1 s. Both need 40 hull, over 35% support and enough speed. Sea arch · 120–220 m for 2 s. Match height and speed, 15–80 m apart.' : ''}
       <br>Fly each line and crossing. Y retries with current crew and equipment. Checkpoint launches restore saved condition. R requests a vector.` :
       'Velvet lost her drive. Try Sahara first. Ease one wingspan sideways and watch her rise in the mirror.'}</p>
     <div class="card-meta">PRACTICE &nbsp; // &nbsp; Each launch starts a separate flight</div>

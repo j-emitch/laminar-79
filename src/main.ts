@@ -1180,6 +1180,7 @@ class LaminarApp {
     const next = current.mode === 'practice' ? new ChorusFlight('practice', current.start) :
       launchRescue(this.dossier.chart, { ...log, [current.mode]: current.journey?.stamps ?? [] }, current.mode);
     if (next) {
+      if (next.journey && current.journey) next.journey.coastalApproach = current.journey.coastalApproach;
       const pureFlow = this.sim.encounter.hudDisabledPureFlow;
       this.loadEncounter(region(next.start), false, true, next, this.sim.aircraft);
       this.sim.encounter.hudDisabledPureFlow = pureFlow;
@@ -1248,6 +1249,9 @@ class LaminarApp {
     ];
 
     if (chorus) {
+      if (chorus.start === 'free_flight' && chorus.journey?.coastalApproach) {
+        spawns[0].pos = { x: 35, y: 235, z: 1250 };
+      }
       if (chorus.start === 'roche_slingshot') {
         spawns[0].pos = { x: 0, y: 1550, z: 300 };
         spawns[0].vel = { x: 0, y: 0, z: -80 };
@@ -2755,6 +2759,7 @@ class LaminarApp {
         if (direction !== 'rescue' && direction !== 'reverse') return;
         const next = launchRescue(this.dossier.chart, this.dossier.chorus, direction);
         if (!next) return;
+        if (next.journey) next.journey.coastalApproach = button.dataset.approach === 'coast';
         this.loadEncounter(region(next.start), false, true, next);
         this.closeHangarAndFly();
       });
