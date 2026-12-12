@@ -32,7 +32,7 @@ function waterFlight(tier: 'stardust' | 'velvet_saucer', inbound = false) {
 describe('the physical display between ordinary repaints', () => {
   let display: CockpitCrtDisplay;
   let glass: string[];
-  let rows: { text: string, y: number, font: string }[];
+  let rows: { text: string, x: number, y: number, width: number, font: string }[];
   beforeEach(() => {
     // Keep the last displayed text until the next full backdrop repaint.
     glass = [];
@@ -46,9 +46,9 @@ describe('the physical display between ordinary repaints', () => {
         if (image === backdrop) glass.length = 0;
       },
       font: '',
-      fillText(text: string, _x: number, y: number) {
+      fillText(text: string, x: number, y: number, width: number) {
         glass.push(text);
-        rows.push({ text, y, font: this.font });
+        rows.push({ text, x, y, width, font: this.font });
       },
     }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
     vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
@@ -262,13 +262,16 @@ describe('the physical display between ordinary repaints', () => {
     frame(-3.3);
     frame(1);
     const peak = rows.find(r => r.text === 'PK -3.3g');
-    expect(peak).toMatchObject({ y: 98, font: 'bold 37px monospace' });
+    expect(peak).toMatchObject({ x: 255, y: 98, width: 237, font: 'bold 37px monospace' });
     pressCrewSwitch(f, s.simTime, 'U');
     frame(1);
     expect(rows.filter(r => r.text === 'TAIL LIVE')).toEqual([
-      { text: 'TAIL LIVE', y: 24, font: 'bold 27px monospace' },
+      { text: 'TAIL LIVE', x: 434, y: 24, width: 123, font: 'bold 27px monospace' },
     ]);
     expect(rows).toContainEqual(peak);
+    for (const item of ['SEAT 1.0g', 'HULL 1.0g']) {
+      expect(rows.find(r => r.text === item)?.width).toBeGreaterThan(210);
+    }
     expect(glass).toEqual(expect.arrayContaining(['SEAT 1.0g', 'HULL 1.0g', 'R18m ↑3m', 'OUT 3.4', 'ΔV 5.0']));
     s.simTime += 0.9 - FIXED_DT;
     frame(1);
