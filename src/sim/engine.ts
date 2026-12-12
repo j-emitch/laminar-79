@@ -1,6 +1,6 @@
 import { CHORUS } from './chorus';
 import {
-  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
+  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact, waveContact, skim,
 } from './depths';
 import { blendWaterWrench, createAeroModel, type AeroModel } from './aero';
 import {
@@ -395,6 +395,7 @@ export class FluidSimEngine {
     const speed = vLen(cfg.vel);
     const gSample = this.gravity.sample(cfg.pos);
     const tSample = this.terrain.sample(cfg.pos, specs.wingspan);
+    waveContact(this.terrain, cfg.pos, tSample, this.simTime);
     const cSample = this.climate.sample(cfg.pos, tSample.agl, tSample.overWater, this.simTime, speed);
     const space = expedition ? spaceBlend(cfg.pos.y) : 0;
     if (space > 0) thinClimate(cSample, space);
@@ -700,6 +701,7 @@ export class FluidSimEngine {
     );
     const gSample = this.gravity.sample(craft.pos);
     const tSample = this.terrain.sample(craft.pos, craft.wingspan);
+    waveContact(this.terrain, craft.pos, tSample, this.simTime);
     const baseQuat = qClone(craft.quat);
     const baseAxes = bodyAxes(baseQuat);
     const fwdHoriz = vNorm(vec3(baseAxes.forward.x, 0, baseAxes.forward.z));
@@ -1514,10 +1516,11 @@ export class FluidSimEngine {
       if (!immersion || (!bedStrike && craft.pos.y - tSample.height > HULL_CLEARANCE + 0.5)) {
         this.scrapingBed.delete(craft);
       }
+      const sea = waveContact(this.terrain, craft.pos, tSample, this.simTime);
       const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
       const touchingWater = this.touchingWater.has(craft);
-      const contact = waterContact(craft, tSample, diveHeld, touchingWater);
+      const contact = waterContact(craft, tSample, diveHeld, touchingWater, sea);
       if (contact === 'dive') {
         // Keep the air setting on the exposed wing during both transitions.
         this.airTrim.set(craft, craft.controls.trimPitch);
@@ -1532,15 +1535,10 @@ export class FluidSimEngine {
         }
       }
       const hFloor = tSample.height + HULL_CLEARANCE;
-      if (contact === 'skip') {
+      if (contact === 'skip' && sea) {
         beforeImpact ??= vClone(craft.vel);
-        craft.pos.y = hFloor + tSample.waterDepth;
-        craft.vel.y = Math.max(2, -craft.vel.y * 0.35);
-        craft.vel.x *= 0.96;
-        craft.vel.z *= 0.96;
-        craft.omega.x = Math.max(craft.omega.x, 0.32);
-        craft.omega.z *= 0.65;
-        tSample = this.terrain.sample(craft.pos, craft.wingspan);
+        skim(craft, sea, touchingWater, dt);
+        tSample.agl = HULL_CLEARANCE;
       } else if (bedStrike || craft.pos.y < hFloor) {
         beforeImpact ??= vClone(craft.vel);
         if (!bedStrike) {
@@ -1572,6 +1570,7 @@ export class FluidSimEngine {
         }
         if (bedStrike) this.scrapingBed.add(craft);
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
+        waveContact(this.terrain, craft.pos, tSample, this.simTime);
       } else if (!expedition && craft.pos.y > 1100) {
         craft.pos.y = 1100;
         if (craft.vel.y > 0) {

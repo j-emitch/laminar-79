@@ -1,0 +1,90 @@
+import { expect, it } from 'vitest';
+import { region } from '../src/campaign/expedition';
+import { buildHyperRealWater } from '../src/render/environmentBuilders';
+import { outerGrid } from '../src/render/outerTerrain';
+import { FluidSimEngine } from '../src/sim/engine';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { vec3, vLen, vSub, vDot } from '../src/sim/math';
+import { angularFrequency, surfaceAt, SWELL_GLSL, SWELLS, waveGroup } from '../src/sim/swell';
+import { skim } from '../src/sim/depths';
+import type { CraftTierId } from '../src/sim/types';
+
+function pelagia(tier: CraftTierId = 'sol_drifter', x = 330, z = 710) {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('twin_mirrors');
+  sim.initWorld({ ...enc, expedition: true, encounterId: enc.id, spawns: [{
+    name: 'Pilot', id: 'p', tier, isPlayer: true,
+    pos: vec3(x, enc.terrainConfig.waterLevel! + 8, z), vel: vec3(0, -10, -76),
+    upgrades: { governorStripped: false, harmonicCapacitor: false, vortexSculptor: false, counterRotatingRotor: false },
+  }] });
+  return sim;
+}
+
+it('intersects displaced GPU triangles including both diagonals, edges and the coarse outer grid', () => {
+  const sim = pelagia();
+  const resources: Array<{dispose(): void}> = [];
+  const water = buildHyperRealWater(sim.terrain, sim.climate.config, resources)!;
+  expect(water.mesh.material).toMatchObject({ vertexShader: expect.stringContaining(SWELL_GLSL) });
+  const rim = outerGrid(water.mesh.geometry, sim.terrain, true);
+  let checked = 0;
+  for (const grid of [water.mesh.geometry, rim]) {
+    const { position, aSwell, aFlowDir, aRiverMask } = grid.attributes;
+    const indices = grid.index!;
+    for (let i = 0; i < indices.count; i += 411) {
+      const time = i / 6000;
+      const vertices = [0, 1, 2].map(j => {
+        const k = indices.getX(i + j);
+        const x = position.getX(k), z = position.getZ(k);
+        const p = vec3(x, position.getY(k), z);
+        const scale = aSwell.getX(k);
+        if (scale > .005) for (const w of SWELLS) {
+          const dx = w.dx || aFlowDir.getX(k), dz = w.dz || aFlowDir.getY(k);
+          const len = Math.hypot(dx, dz), freq = Math.PI * 2 / w.length;
+          const phase = freq * ((x * dx + z * dz) / len - Math.sqrt(9.81 / freq) * w.speed * time);
+          const a = w.steep / freq * scale * waveGroup(x, z, time).amplitude * (w.dx ? 1 : .45 + .55 * aRiverMask.getX(k));
+          p.x += dx / len * a * Math.cos(phase);
+          p.y += a * Math.sin(phase);
+          p.z += dz / len * a * Math.cos(phase);
+        }
+        return p;
+      });
+      const [a, b, c] = vertices;
+      const point = (axis: 'x' | 'y' | 'z') => a[axis]*.71 + b[axis]*.18 + c[axis]*.11;
+      if (Math.abs(point('y') - position.getY(0)) < .1) continue;
+      const sample = surfaceAt(sim.terrain, point('x'), point('z'), time);
+      expect(Math.abs(sample.height - point('y'))).toBeLessThan(.001);
+      expect(Math.abs(vDot(vSub(a,b), sample.normal))).toBeLessThan(.002);
+      checked++;
+    }
+  }
+  expect(checked).toBeGreaterThan(180);
+  rim.dispose();
+  resources.forEach(r => r.dispose());
+});
+
+it.each(['sol_drifter','velvet_saucer','stardust'] as const)('changes %s contact half a swell apart without creating energy in the moving frame', tier => {
+  function run(t: number) {
+    const sim = pelagia(tier);
+    sim.simTime = t;
+    const p = sim.getPlayer()!;
+    for (let i = 0; i < 250; i++) {
+      const s = sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
+      if (!s.recentWaterSplash) continue;
+      const sea = surfaceAt(sim.terrain, p.pos.x, p.pos.z, sim.simTime);
+      expect(p.pos.y).toBeCloseTo(sea.height + 2.8);
+      expect(vDot(vSub(p.vel, sea.velocity), sea.normal)).toBeGreaterThanOrEqual(-1e-7);
+      expect(p.flight?.medium).toBe('air');
+      const rebound = { tick:i, rise:p.vel.y, lateral:p.vel.x };
+      p.vel = vec3(1, -8, -72);
+      const before = vLen(vSub(p.vel, sea.velocity));
+      skim(p, sea, false, 1/120);
+      expect(vLen(vSub(p.vel, sea.velocity))).toBeLessThanOrEqual(before);
+      return rebound;
+    }
+    throw Error('missed contact');
+  }
+  const first = run(0), other = run(Math.PI / angularFrequency(SWELLS[0]));
+  
+  expect(Math.abs(first.tick - other.tick)).toBeGreaterThan(3);
+  expect(Math.abs(first.rise - other.rise)).toBeGreaterThan(1);
+});

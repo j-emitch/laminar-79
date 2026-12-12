@@ -165,6 +165,8 @@ export function buildDepthScenery(
       if (reef && (active || pos.y < optics.uniforms.surface.value + 16)) reef.update(pos, active);
       if (!active) return;
       ceiling.position.copy(pos);
+      // Use the pressure datum under the interpolated eye for Snell's window.
+      optics.uniforms.surface.value = pos.y + depth;
       underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
       const v = waterCurrent(terrain.config.biome, pos, time);
       optics.uniforms.drift.value.addScaledVector(drift.copy(v), Math.min(.1, Math.max(0, time - lastTime)));

@@ -1,3 +1,4 @@
+import { surfaceAt, type SwellSample } from './swell';
 import { flightOf } from './flightMastery';
 import { smoothstep, vAddScaled, vDot, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
 import type { TerrainBiomeId, TerrainField, TerrainSample } from './terrain';
@@ -82,9 +83,12 @@ export function currentAtTide(biome: TerrainBiomeId, pos: Vec3, tide: number) {
 /** Mix ambient velocity for instruments. The air model still uses air density, never seawater. */
 export function sampleImmersion(craft: AircraftState, terrain: TerrainField, flow: FlowSample, time: number) {
   if (craft.flight?.medium === 'air' || !craft.flight) return null;
-  const depth = terrain.waterHeightAt(craft.pos.x, craft.pos.z) - craft.pos.y;
+  const sea = surfaceAt(terrain, craft.pos.x, craft.pos.z, time);
+  const depth = sea.height - craft.pos.y;
   const fraction = smoothstep(-HULL_CLEARANCE, 2, depth);
-  const current = waterCurrent(terrain.config.biome, craft.pos, time);
+  const mean = waterCurrent(terrain.config.biome, craft.pos, time);
+  // Deep-water orbital motion decays with depth over the dominant wavelength.
+  const current = vAddScaled(mean, sea.velocity, Math.exp(-Math.max(0, depth) * (2 * Math.PI / 122)));
   flow.velocity = vLerp(flow.velocity, current, fraction);
   flow.terrainAgl = craft.flight.bottomClearanceM ?? flow.terrainAgl;
   const air = 1 - fraction;
@@ -144,17 +148,17 @@ function resolveBedStrike(terrain: TerrainField, safe: Vec3, inside: Vec3, to: V
 }
 
 /** Decide at the planing plane, before resolving solid contact. A released key cannot start a dive. */
-export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean, planing: boolean) {
+export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean, planing: boolean, sea?: SwellSample) {
   const flight = flightOf(craft);
   if (!terrain.overWater || flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
   const minSink = craft.tier === 'velvet_saucer' ? 1.5 : craft.tier === 'stardust' ? 3 : 2;
   // Require developed stick travel as well as the raw key: reject brief pulses
   // and the spring return after release without maintaining a second input timer.
   const committed = diveHeld && craft.controls.pitch < -0.38 && !craft.decohered;
-  // A skip rebounds at just 2 m/s. Its damped return can never meet Stardust's
-  // first-contact threshold. Require deeper stick travel to push through it.
+  const inward = sea ? -vDot(vSub(craft.vel, sea.velocity), sea.normal) : -craft.vel.y;
+  // Once planing, require deeper stick travel to push through a damped return.
   const pushingThrough = planing && craft.controls.pitch < -0.8 && craft.vel.y < -1;
-  if (committed && (craft.vel.y < -minSink || pushingThrough) && terrain.waterDepth >= MIN_COLUMN) {
+  if (committed && ((inward > minSink && craft.vel.y < -1) || pushingThrough) && terrain.waterDepth >= MIN_COLUMN) {
     flight.medium = 'entering';
     return 'dive';
   }
@@ -176,4 +180,42 @@ export function publishDepth(craft: AircraftState, sample: TerrainSample) {
   flight.bottomClearanceM = Math.max(0, craft.pos.y - sample.height);
   if (flight.depthM >= 2) flight.medium = 'submerged';
   else if (flight.medium === 'submerged' && flight.depthM < 0.9) flight.medium = 'breaching';
+}
+
+
+/** Update the post-step water readings without changing the solid bed datum. */
+export function waveContact(field: TerrainField, pos: Vec3, sample: TerrainSample, time: number) {
+  if (!sample.overWater || sample.agl > 30) return;
+  const sea = surfaceAt(field, pos.x, pos.z, time);
+  sample.waterDepth = Math.max(0, sea.height - sample.height);
+  sample.overWater = sample.waterDepth > .05;
+  sample.agl = pos.y - (sample.overWater ? sea.height : sample.height);
+  return sea;
+}
+
+/** Resolve contact in the frame of the moving face. The normal impulse
+ * redirects momentum, and wetted drag dissipates tangential relative speed.
+ * Continuous planing damps the rebound and pays drag per second, not per tick. */
+export function skim(craft: AircraftState, sea: SwellSample, planing: boolean, dt: number) {
+  const relative = vSub(craft.vel, sea.velocity);
+  const closing = -vDot(relative, sea.normal);
+  craft.pos.y = sea.height + HULL_CLEARANCE;
+  if (closing <= 0) return;
+  const sol = craft.tier === 'sol_drifter', velvet = craft.tier === 'velvet_saucer';
+  const bounce = sol ? .42 : velvet ? .34 : .35;
+  const incidence = smoothstep(1, 8, closing);
+  const tangent = vAddScaled(relative, sea.normal, closing);
+  const speed = Math.hypot(tangent.x, tangent.y, tangent.z);
+  // A fast skimming keel redirects up to 2 m/s of tangential momentum.
+  // Charge for the lift even at a glancing angle. Below planing speed the
+  // hull settles to the surface without receiving an artificial kick.
+  const lift = Math.min(2, .035 * speed) * (planing ? smoothstep(.4, 1.5, closing) : 1);
+  const rebound = Math.max(lift, closing * bounce * incidence);
+  const drag = planing ? dt * (sol ? .12 : velvet ? .15 : .21)
+    : sol ? .027 : velvet ? .035 : .04;
+  const loss = Math.max(0, rebound * rebound - closing * closing);
+  const retention = Math.min(1 - drag, Math.sqrt(Math.max(0, 1 - loss / Math.max(1e-9, speed*speed))));
+  craft.vel = vAddScaled(vAddScaled(sea.velocity, tangent, retention), sea.normal, rebound);
+  if (!planing) craft.omega.x = Math.max(craft.omega.x, .32 * smoothstep(0, 30, speed));
+  craft.omega.z *= 1 - .35 * incidence;
 }

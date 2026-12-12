@@ -14,11 +14,12 @@ import type { CalibrationRing, ClimateConfig, WaterfallDef } from '../sim/types'
 
 export { CLOUD_FIELD_SPAN, CLOUD_WIND_VX, CLOUD_WIND_VZ, getSharedCloudCells, type CloudCellDef };
 
-export const TERRAIN_SPAN = 4200;
+import {
+  PACKET_GLSL, radialClusterCoord, SWELL_GLSL, swellScale, TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z,
+} from '../sim/swell';
+export { TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z };
 export const TERRAIN_SEGMENTS = 256;
-export const WATER_SEGMENTS = 224;
-export const TERRAIN_CENTER_X = 0;
-export const TERRAIN_CENTER_Z = -250;
+
 
 export type SharedCloudCellLike = CloudCellDef;
 
@@ -157,15 +158,6 @@ function packPrimaryCloudCellsUniform(climate: ClimateConfig): THREE.Vector4[] {
     }
   }
   return packed;
-}
-
-/**
- * Nonlinear radial-clustered grid mapping in [-1, 1] -> [-1, 1]:
- * concentrates ~5.5-7m vertex detail across the central canyon, waterfall alcoves,
- * sea-cliffs, and barchan dunes while spanning ±2100m cleanly to the horizon.
- */
-function radialClusterCoord(u: number): number {
-  return u * (0.38 + 0.62 * u * u);
 }
 
 /**
@@ -1653,6 +1645,7 @@ export function* waterSteps(
   const halfSpan = TERRAIN_SPAN * 0.5;
 
   const positions = new Float32Array(vertCount * 3);
+  const scales = new Float32Array(vertCount);
   const signedDepths = new Float32Array(vertCount);
   const shoreDists = new Float32Array(vertCount);
   const riverMasks = new Float32Array(vertCount);
@@ -1692,6 +1685,7 @@ export function* waterSteps(
       positions[i3 + 1] = waterY;
       positions[i3 + 2] = wz;
 
+      scales[idx] = swellScale(terrain, wx, wz, depth, rm);
       signedDepths[idx] = depth;
       shoreDists[idx] = depth <= 0.35 ? 0 : 140;
       riverMasks[idx] = rm;
@@ -1769,6 +1763,7 @@ export function* waterSteps(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aSwell', new THREE.BufferAttribute(scales, 1));
   geo.setAttribute('aSignedDepth', new THREE.BufferAttribute(signedDepths, 1));
   geo.setAttribute('aShoreDist', new THREE.BufferAttribute(shoreDists, 1));
   geo.setAttribute('aRiverMask', new THREE.BufferAttribute(riverMasks, 1));
@@ -1822,6 +1817,7 @@ export function buildHyperRealWater(
     fog: false,
     uniforms,
     vertexShader: /* glsl */ `
+      attribute float aSwell;
       attribute float aSignedDepth;
       attribute float aShoreDist;
       attribute float aRiverMask;
@@ -1878,19 +1874,15 @@ export function buildHyperRealWater(
 
       void main() {
         vec3 pos = position;
-        float depthAtten = smoothstep(0.0, 11.0, aSignedDepth);
         float oceanWeight = uHasOcean * (1.0 - smoothstep(0.25, 0.75, aRiverMask));
-        float waveScale = mix(0.22, 1.0, oceanWeight) * depthAtten;
+        float waveScale = aSwell * ${PACKET_GLSL};
 
         vec3 disp = vec3(0.0);
         vec3 tangent = vec3(1.0, 0.0, 0.0);
         vec3 binormal = vec3(0.0, 0.0, 1.0);
 
-        if (waveScale > 0.005) {
-          addGerstner(pos.xz, vec2(0.84, 0.54), 0.18, 122.0, 1.08, waveScale, disp, tangent, binormal);
-          addGerstner(pos.xz, vec2(-0.42, 0.91), 0.15, 74.0, 1.15, waveScale, disp, tangent, binormal);
-          addGerstner(pos.xz, vec2(0.95, -0.31), 0.12, 42.0, 1.24, waveScale, disp, tangent, binormal);
-          addGerstner(pos.xz, normalize(aFlowDir), 0.09, 24.0, 1.45, waveScale * (0.45 + 0.55 * aRiverMask), disp, tangent, binormal);
+        if (aSwell > 0.005) {
+          ${SWELL_GLSL}
         }
 
         pos += disp;
