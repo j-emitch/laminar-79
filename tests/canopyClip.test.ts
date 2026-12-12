@@ -34,7 +34,7 @@ it('shows a powered nozzle, never a speed or drift bonus on the intercepted craf
     id: 'pilot', name: 'P', isPlayer: true, tier: 'sol_drifter', upgrades: createDefaultDossier().upgrades,
     pos: e.playerSpawnPos, vel: e.playerSpawnVel, autoTrim: true,
   };
-  sim.initWorld({ ...e, encounterId: e.id, expedition: true, spawns: [spawn, wingSpawn(spawn, e.id)] });
+  sim.initWorld({ ...e, encounterId: e.id, expedition: true, spawns: [spawn, wingSpawn(spawn, 'roche_slingshot')] });
   const wing = sim.aircraft[1];
   wing.controls.throttle = 1;
   wing.aero.airspeed = 145;
