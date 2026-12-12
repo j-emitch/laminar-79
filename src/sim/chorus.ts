@@ -1,3 +1,5 @@
+import { observeJourney, type Journey } from '../campaign/rescue';
+import { FlightTape } from '../campaign/rescueLog';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { createEmptyRawKeys } from './controlLaw';
 import { bodyAxes, vDot, vLen, vSub } from './math';
@@ -26,6 +28,7 @@ export class ChorusFlight {
   // Orbital navigation
   matchedSeconds = 0;
   joined = false;
+  pairedTransfers = 0;
   orbitCue = '';
   // Velvet
   leading = false;
@@ -35,6 +38,8 @@ export class ChorusFlight {
   wakePower = 0;
   pilotCue = '';
   // Campaign
+  journey?: Journey;
+  readonly tape = new FlightTape();
   objective = '';
   constructor(readonly mode: Mission, readonly start: FlightWorld) {}
 }
@@ -93,4 +98,5 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   // Orbital observation
   // Pilot observation
   // Expedition observation
+  observeJourney(c, p, wing, signals, sim.tickCount);
 }

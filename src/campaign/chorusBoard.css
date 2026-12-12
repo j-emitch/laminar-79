@@ -1,0 +1,17 @@
+.chorus-board {
+  background: linear-gradient(102deg, #39283599, #132435bb 65%);
+  border-inline-start: 2px solid var(--gold);
+}
+.chorus-board p, .chorus-board .card-meta { margin-block: 6px; }
+.chorus-tape { margin-top: 12px; font: 12px/1.6 var(--font-mono); }
+.chorus-tape summary { cursor: pointer; color: var(--gold); }
+.chorus-tape .card-meta { color: var(--cyan); }
+.chorus-tape .card-meta strong { color: var(--gold); }
+.chorus-tape svg, .chorus-tape input { display: block; width: 100%; margin: 0; }
+.chorus-tape svg {
+  height: 64px;
+  background: repeating-linear-gradient(#05141e 0 15px, #223547 15px 16px);
+  fill: none;
+}
+.chorus-tape line, .chorus-tape polyline { vector-effect: non-scaling-stroke; stroke-width: 1.5; }
+.chorus-tape input { accent-color: var(--gold); cursor: ew-resize; }
