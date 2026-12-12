@@ -79,7 +79,7 @@ function signedWork(value: number) {
 }
 
 function exitCue(p: AircraftState, gain: boolean, heading: number, track: number,
-    bank: number, height: number, control: string) {
+    bank: number, height: number, control: string, harvesting: boolean) {
   if (p.aero.isStalled) return 'UNLOAD';
   if (Math.abs(bank) > 26) return turnAdvice('ROLL', bank);
   if (Math.abs(p.vel.y) > 7) return p.vel.y < 0 ? 'CHECK SINK' : 'EASE DOWN';
@@ -98,7 +98,9 @@ function exitCue(p: AircraftState, gain: boolean, heading: number, track: number
   if (Math.abs(height) >= 2.5) return (height < 0 ? 'CLIMB ' : 'DESCEND ') + Math.round(Math.abs(height)) + 'M';
   if (Math.abs(bank) > 14.5) return Math.sign(bank) * p.omega.z > 0.04 ? 'LEVELING' : turnAdvice('ROLL', bank);
   if (Math.abs(p.vel.y) >= 5) return p.vel.y < 0 ? 'CHECK SINK' : 'EASE DOWN';
-  return gain ? 'HOLD STEADY' : 'LOW GAIN · RETRY';
+  // An aligned return can still be earning the last few joules as the
+  // next crest catches the wing. Do not abandon an improving glide.
+  return gain ? 'HOLD STEADY' : harvesting ? 'RIDE CREST' : 'LOW GAIN · RETRY';
 }
 
 // The disc has to settle its rim before it reaches the first updraft.
@@ -309,7 +311,8 @@ export class SoaringLine {
     } else if (missed || heightError < -12) {
       c.energyCue = 'RETRY · MISSIONS';
     } else if (this.exiting) {
-      const advice = exitCue(p, gain && maneuver, heading, track, bank, heightError, control);
+      const harvesting = !this.crosswind && maneuver && b.wind + b.aerodynamics > 0;
+      const advice = exitCue(p, gain && maneuver, heading, track, bank, heightError, control, harvesting);
       const guide = this.crosswind ? this.rollGuide.recovery(p, track, sim.simTime, advice) : advice;
       const level = this.crosswind ? this.rollGuide.levelCorrection(p, track, bank, sim.simTime) : '';
       const nudge = this.crosswind && c.mode === 'practice' && !control && !earning

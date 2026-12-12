@@ -144,7 +144,8 @@ it.each([
   ['velvet_saucer', 'column', 24, 4], ['velvet_saucer', 'column', 42, 2],
 ] as const)('follows %s %s instructions at %i ticks of lag and %i ticks/frame',
   (tier, type, delay, frame) => {
-    const { c, impulse, calls, peak } = lesson(tier, type, delay, frame);
+    const { c, impulse, calls, peak, retry } = lesson(tier, type, delay, frame);
+    if (type === 'wave') expect(retry).toBe(false);
     expect(c.soaring || c.glide.column.earned, calls.join('/') + c.energyCue).toBe(true);
     expect(peak).toBeLessThan(8.2);
     expect(impulse).toBe(0);
