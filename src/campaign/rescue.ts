@@ -17,7 +17,7 @@ export const BRIEFING: Record<Maneuver, string> = {
   follow: 'Follow Velvet through the waterfall mist.',
   receive: 'Take lift from Velvet’s rising wingtip.',
   drift: 'Above 1,200 m tap 0. Coast behind Velvet.',
-  lagoon: 'Descend to 100–220 m over the lagoon.',
+  lagoon: 'Trail Velvet north or south through the lagoon at 100–220 m.',
   return: 'Below 700 m, rock A–D–A · 1–2–1 together. Level out.',
 };
 
@@ -49,9 +49,24 @@ export function dispatch(maneuver: Maneuver, route?: Route) {
 const REEF = { x: 35, y: 175, z: 440 };
 const ICE = { x: -30, y: 540, z: -535 };
 
+// Pelagia's volcanic rim lies west and northwest, with sea arches on
+// both sides of the southern channel. Keep the line in the shallow centre
+// of the crescent, clear of the offshore trench and the caldera.
+const LAGOON = { x: 35, y: 170, z: -380 };
+
+function overLagoon(a: AircraftState) {
+  const depth = a.aero.waterDepth ?? 0;
+  return !!a.aero.overWater && depth >= 2 && depth <= 16 &&
+    Math.hypot(a.pos.x - LAGOON.x, a.pos.z - LAGOON.z) <= 180;
+}
+
+function onChannel(a: AircraftState) {
+  return Math.abs(a.vel.z) >= 35 && Math.abs(a.vel.x) <= Math.abs(a.vel.z);
+}
+
 function inCorridor(a: AircraftState, route: Route) {
   const { x, y, z } = a.pos;
-  if (Math.abs(a.vel.z) < 35 || Math.abs(a.vel.x) > Math.abs(a.vel.z)) return false;
+  if (!onChannel(a)) return false;
   return route === 'pass' ?
     Math.abs(x - ICE.x) < 220 && Math.abs(z - ICE.z) < 270 && y >= 460 && y <= 620 :
     Math.abs(x - REEF.x) < 150 && Math.abs(z - REEF.z) < 210 && y >= 120 && y <= 220;
@@ -174,6 +189,10 @@ export class Journey {
   // On that first frame and until the coast is earned, hold orbital height.
   get awaitingDrift() {
     return this.current.crossing ? this.current.maneuver === 'receive' : this.current.maneuver === 'drift';
+  }
+
+  get approachingLagoon() {
+    return !this.current.crossing && this.current.maneuver === 'lagoon';
   }
 
   guide() {
@@ -307,9 +326,26 @@ export class Journey {
     let good = false;
     let seconds = 1;
     switch (maneuver) {
-      case 'lagoon':
-        good = this.directed >= 12 && follow && p.pos.y > 100 && p.pos.y < 220 && wing.pos.y < 240;
+      case 'lagoon': {
+        const water = overLagoon(p) && overLagoon(wing);
+        const height = Math.min(p.pos.y, wing.pos.y) > 100 && Math.max(p.pos.y, wing.pos.y) < 220;
+        const aligned = onChannel(p) && onChannel(wing);
+        const close = c.range >= 15 && c.range < 80;
+        good = this.directed >= 12 && follow && aligned && close && height && water;
+        // Lead the vertical response. The ship keeps descending after the
+        // pilot centres the stick, especially in Pelagia's light gravity.
+        const approach = p.pos.z > 280 && p.vel.z < -35 && p.pos.y > 220 && p.pos.y < 260;
+        const descending = p.vel.y < -3 || bodyAxes(p.quat).forward.y < -0.24;
+        this.prompt = approach ? descending ? 'Lagoon · centre stick' : 'Lagoon · dip 0.6 s'
+          : !water ? 'Lagoon · aim 170 m' + vector(p, LAGOON)
+          : !height ? 'Both at 100–220 m'
+          : !aligned ? 'Lagoon · fly 000° or 180°'
+          : !close || c.ahead <= 4 || !c.leading ? 'Trail Velvet · 15–79 m'
+          : c.relativeSpeed >= 18 ? 'Match speed · ΔV under 18 m/s'
+          : !settled || this.directed < 12 ? 'Trim level with Velvet'
+          : 'Lagoon · hold ' + Math.floor(this.held / 1.2) + '%';
         break;
+      }
       case 'drift': {
         // Gravity accelerates both ships. Judge motion against Velvet, and
         // check actual translational impulse including spool-down and jets.
