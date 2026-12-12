@@ -1,3 +1,4 @@
+import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
 import { CHORUS } from '../sim/chorus';
 import { chorusGuidance, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
@@ -1954,10 +1955,9 @@ export class FlightHud {
       const body = gravBodies[bIdx];
       const centerDist = vLen(vSub(body.pos, player.pos));
       const surfaceDist = Math.max(0, Math.round(centerDist - (body.radius ?? 0)));
-      const eps = Math.max(1, body.softeningRadius ?? 60);
-      const softDistSq = centerDist * centerDist + eps * eps;
-      const pullAccel = (Math.max(0, body.mu ?? 0) * centerDist) / (softDistSq * Math.sqrt(softDistSq));
-      const bodyPull = clamp(1 - Math.exp(-pullAccel / (9.80665 * 0.95)), 0, 1);
+      // The bracket reports this moon's contribution in percent of one
+      // standard g. Never suggest an assist outside its Hill envelope.
+      const bodyPull = bodyPullAtDistance(body, centerDist) / STANDARD_GRAVITY;
       const pullPct = Math.round(bodyPull * 100);
       const isNearby = surfaceDist < 950 || bodyPull > 0.08;
 
