@@ -1,3 +1,4 @@
+import { gyroPosition, PILLAR } from './stardust';
 import { wingLamp } from './formationScope';
 import { seatDialDegrees } from './loadForecast';
 import { instruments } from './flightInstruments';
@@ -5371,8 +5372,8 @@ function buildStardustCockpit(
   };
 
   // --- Side Holographic Trim Pillar (Left) & Vortex-Charge Pillar (Right) ---
-  // Bespoke 1979 holographic cylindrical instruments: elevated cleanly to y = -0.242 and placed outboard at
-  // x = ±0.435 (totally clear of CWP stalks & magnetic gyro spheres), with machined circular obsidian-gold caps,
+  // The trim scale sits above the moving gyro, with its datum still
+  // visible at full lateral throw. Machined circular obsidian-gold caps,
   // recessed luminous cyan/gold annular bezel rings, translucent sapphire-gold glass (opacity = 0.28),
   // glowing internal graduated scale tick-rings, and active holographic marker discs!
   const pillarCapGeo = new THREE.CylinderGeometry(0.0355, 0.038, 0.012, 20);
@@ -5383,7 +5384,8 @@ function buildStardustCockpit(
   const pillarCrownApertureGeo = new THREE.TorusGeometry(0.0245, 0.0023, 8, 24);
   pillarCrownApertureGeo.rotateX(Math.PI * 0.5);
   const pillarCrownLensGeo = new THREE.CylinderGeometry(0.0225, 0.0225, 0.003, 20);
-  const pillarPedestalStemGeo = new THREE.CylinderGeometry(0.018, 0.024, 0.056, 16);
+  const pillarLift = PILLAR.y + 0.242;
+  const pillarPedestalStemGeo = new THREE.CylinderGeometry(0.018, 0.024, 0.056 + pillarLift, 16);
   const pillarDeckFlangeGeo = new THREE.CylinderGeometry(0.036, 0.042, 0.012, 20);
   const pillarHoloGeo = new THREE.CylinderGeometry(0.0302, 0.0302, 0.146, 20, 1, true);
   const pillarGuardRodGeo = new THREE.CylinderGeometry(0.0014, 0.0014, 0.148, 8);
@@ -5434,13 +5436,13 @@ function buildStardustCockpit(
     bezelMat: THREE.MeshStandardMaterial,
     tickMat: THREE.MeshStandardMaterial
   ) => {
-    // Anchored obsidian-gold pedestal descending solidly into the obsidian deck (world y = -0.382 -> local y = -0.140)
+    // Lengthen the stems as the pillar heads rise. Keep the flanges on the deck.
     const deckFlange = new THREE.Mesh(pillarDeckFlangeGeo, obsidianMat);
-    deckFlange.position.y = -0.138;
+    deckFlange.position.y = -0.138 - pillarLift;
     const deckRim = new THREE.Mesh(pillarOuterRimGeo, goldMat);
-    deckRim.position.y = -0.132;
+    deckRim.position.y = -0.132 - pillarLift;
     const stem = new THREE.Mesh(pillarPedestalStemGeo, obsidianMat);
-    stem.position.y = -0.11;
+    stem.position.y = -0.11 - pillarLift / 2;
 
     // Circular machined obsidian & brushed-gold top/bottom caps (eliminating flat dark-grey hexagons!)
     const baseCap = new THREE.Mesh(pillarCapGeo, obsidianMat);
@@ -5501,9 +5503,9 @@ function buildStardustCockpit(
     }
   };
 
-  // Left: Holographic Trim Pillar (elevated to y = -0.242 & outboard at x = -0.435, clear of CWP & gyro orb!)
+  // Port trim column
   const trimPillar = new THREE.Group();
-  trimPillar.position.set(-0.435, -0.242, -0.625);
+  trimPillar.position.set(-PILLAR.x, PILLAR.y, PILLAR.z);
   trimPillar.rotation.y = 0.36;
   root.add(trimPillar);
 
@@ -5550,9 +5552,9 @@ function buildStardustCockpit(
 
   trimPillar.add(trimHoloShell, trimLevelRing, trimSpinHolo);
 
-  // Right: Holographic Vortex-Charge / Energy Pillar (elevated to y = -0.242 & outboard at x = +0.435!)
+  // Starboard vortex charge
   const vortexPillar = new THREE.Group();
-  vortexPillar.position.set(0.435, -0.242, -0.625);
+  vortexPillar.position.set(PILLAR.x, PILLAR.y, PILLAR.z);
   vortexPillar.rotation.y = -0.36;
   root.add(vortexPillar);
 
@@ -5723,7 +5725,7 @@ function buildStardustCockpit(
   const rPos = new THREE.Vector3();
   const lRot = new THREE.Euler();
   const rRot = new THREE.Euler();
-  const t3TrimPos = new THREE.Vector3(-0.345, -0.265, -0.53);
+  const t3TrimPos = new THREE.Vector3(-PILLAR.x + 0.041, PILLAR.y - 0.006, PILLAR.z + 0.114);
   const t3TrimRot = new THREE.Euler(-0.28, 0.36, -0.25);
   const handTargets: HandPoseTargets = {
     leftPos: lPos,
@@ -5788,11 +5790,7 @@ function buildStardustCockpit(
       rightWell.wellMidRing.rotation.z = -craft.controls.roll * 0.32;
       rightWell.wellInnerRing.rotation.x = craft.controls.pitch * 0.28;
 
-      leftWell.orbGroup.position.set(
-        -0.316 + yaw * 0.072,
-        -0.22 + hoverBob + sig * 0.032,
-        -0.42 - thr * 0.095
-      );
+      gyroPosition(leftWell.orbGroup.position, signals.simTime, yaw, thr, sig);
       leftWell.ringA.rotation.y += dt * (isGliding ? 0.9 : 2.6 + thr * 4);
       leftWell.ringB.rotation.z -= dt * (3.1 + sig * 8);
       leftWell.ringC.rotation.x += dt * 2.2;

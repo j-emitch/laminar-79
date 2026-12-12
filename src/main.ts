@@ -15,6 +15,7 @@ import {
   saveDossier,
   type PlayerDossier,
 } from './ai/dossier';
+import { CORE_HALF_SIZE, gyroPosition, PILLAR } from './cockpit/stardust';
 import { JevCortexClient } from './ai/jevClient';
 import { computeAiVirtualKeys } from './ai/maneuvers';
 import { DiscoSynthAudio, type FlightAcousticsContext } from './audio/discoSynth';
@@ -360,6 +361,7 @@ class LaminarApp {
   private readonly crtTacticalCtx: CrtTacticalContext;
   private readonly hotspotsByTier: Record<CraftTierId, CockpitHotspotBox[]>;
   private readonly t1FlapHotspot: CockpitHotspotBox;
+  private readonly t3Gyro = makeHotspotBox('throttle', -0.316, -0.22, -0.42, ...CORE_HALF_SIZE);
   private readonly rayOriginScratch = new THREE.Vector3();
   private readonly rayDirScratch = new THREE.Vector3();
   private readonly rayLocalOrigScratch = new THREE.Vector3();
@@ -626,9 +628,9 @@ class LaminarApp {
         sharedCompass,
         sharedAntiIce,
         sharedFlightLaw,
-        makeHotspotBox('trim', -0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, 0.36, 0),
-        makeHotspotBox('throttle', -0.316, -0.228, -0.46, 0.078, 0.088, 0.078),
-        makeHotspotBox('flap', 0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, -0.36, 0),
+        makeHotspotBox('trim', -PILLAR.x, PILLAR.y, PILLAR.z, 0.038, 0.086, 0.03, 0, 0.36, 0),
+        this.t3Gyro,
+        makeHotspotBox('flap', PILLAR.x, PILLAR.y, PILLAR.z, 0.038, 0.086, 0.03, 0, -0.36, 0),
       ],
     };
 
@@ -1560,6 +1562,11 @@ class LaminarApp {
       );
       const handleZ = -0.365 - thr * 0.175;
       this.t1FlapHotspot.center.set(-0.326, -0.244, handleZ - 0.032);
+
+      if (player.tier === 'stardust') {
+        gyroPosition(this.t3Gyro.center, this.lastSignals.simTime, player.controls.yaw, thr,
+          clamp(player.controls.signature ?? 0, 0, 1));
+      }
 
       const fv = player.flowSample?.velocity;
       if (fv) {
