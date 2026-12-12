@@ -2,12 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { instruments } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { HULL_CLEARANCE, seabedContact } from '../src/sim/depths';
 import { FluidSimEngine } from '../src/sim/engine';
 import { flightOf } from '../src/sim/flightMastery';
-import { qFromAxisAngle, qMul, vec3 } from '../src/sim/math';
+import { qFromAxisAngle, qMul, vec3, vLerp } from '../src/sim/math';
+import { TerrainField } from '../src/sim/terrain';
 import type { CraftTierId } from '../src/sim/types';
 
 const lines = {
+  crest: { id: 'free_flight', speed: 106, z: 989.137, throttle: 83, down: 21, up: 85, delay: 37 },
   wall: { id: 'free_flight', speed: 107, z: 987, throttle: 83, down: 18, up: 75, delay: 37 },
   reef: { id: 'free_flight', speed: 110, z: 990, throttle: 85, down: 17, up: 75, delay: 37 },
   vent: { id: 'twin_mirrors', speed: 74, z: 400, throttle: 85, down: 28, up: 48, delay: 0 },
@@ -116,4 +119,31 @@ describe.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('%s underwa
     expect(pass.disagree).toBe(0);
     expect(pass.splashes).toBe(1);
   });
+});
+
+it('brackets the first Gaia contact from either side even with both endpoints clear', () => {
+  const terrain = new TerrainField(region('free_flight').terrainConfig);
+  const a = vec3(17.16956882, 10.87424591, 794.10751021);
+  const b = vec3(17.18590893, 10.86435570, 793.55319213);
+  const clearance = (pos: typeof a) => pos.y - terrain.heightAt(pos.x, pos.z) - HULL_CLEARANCE;
+  const peak = vLerp(a, b, 1 / 6);
+  expect(clearance(peak)).toBeLessThan(-1.8);
+  for (const [from, to] of [[a, b], [b, a]]) {
+    expect(clearance(from)).toBeGreaterThan(0);
+    const contact = seabedContact(terrain, from, to, terrain.heightAt(to.x, to.z))!;
+    expect(clearance(contact.pos)).toBeGreaterThanOrEqual(-1e-6);
+    expect(Math.sign(contact.pos.z - peak.z)).toBe(Math.sign(from.z - peak.z));
+  }
+});
+
+it.each([-0.004, 0.004])('catches a narrow crest at 106 m/s, yaw %s, or lets a timely pull clear it', yaw => {
+  const miss = approach('sol_drifter', 14.28, yaw, false, 'crest');
+  expect(miss.hit).toBeGreaterThanOrEqual(270);
+  expect(miss.hit).toBeLessThan(277);
+  expect(miss.hit - miss.first).toBeGreaterThan(120);
+  const saved = approach('sol_drifter', 14.28, yaw, true, 'crest');
+  expect(saved.depth).toBeGreaterThan(8);
+  expect(saved.exit).toBeLessThan(340);
+  expect(saved.hit).toBe(Infinity);
+  expect(saved.splashes).toBe(1);
 });

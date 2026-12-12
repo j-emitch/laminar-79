@@ -1502,8 +1502,8 @@ export class FluidSimEngine {
       // Real Terrain Cushion, Water Surface Skimming & Scrape Bounce Recovery
       let tSample = this.terrain.sample(craft.pos, craft.wingspan);
       // Resolve the bed before classifying a steep bank as a dry landing.
-      const bedStrike = immersion && craft.pos.y < tSample.height + HULL_CLEARANCE
-        ? seabedContact(this.terrain, craft.prevPos, craft.pos) : null;
+      const bedStrike = immersion
+        ? seabedContact(this.terrain, craft.prevPos, craft.pos, tSample.height) : null;
       if (bedStrike) {
         craft.pos = bedStrike.pos;
         tSample = this.terrain.sample(craft.pos, craft.wingspan);

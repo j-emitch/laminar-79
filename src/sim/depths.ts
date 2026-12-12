@@ -99,10 +99,27 @@ export function sampleImmersion(craft: AircraftState, terrain: TerrainField, flo
   return { fraction, current };
 }
 
-/** A near-vertical reef can rise many metres in one step. Bracket contact
- * along the actual path instead of projecting that rise along the normal. */
-export function seabedContact(terrain: TerrainField, from: Vec3, to: Vec3) {
-  let safe = from, inside = to;
+/** A narrow crest can pass completely under the keel between physics ticks.
+ * Sweep only immersed hulls. Reuse the end sample and allocate no vectors
+ * for a clear segment. Gaia's steep stacks need much finer spacing. */
+export function seabedContact(terrain: TerrainField, from: Vec3, to: Vec3, endHeight: number) {
+  const dx = to.x - from.x, dz = to.z - from.z, dy = to.y - from.y;
+  const spacing = terrain.config.biome === 'orrery_lab' ? 0.025 : 0.2;
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / spacing));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const bed = i === steps ? endHeight : terrain.heightAt(from.x + dx * t, from.z + dz * t);
+    if (from.y + dy * t >= bed + HULL_CLEARANCE) continue;
+    const safe = i === 1 ? from : vLerp(from, to, (i - 1) / steps);
+    const inside = i === steps ? to : vLerp(from, to, t);
+    // If the endpoint is already beyond a thin crest, don't carry the
+    // remaining slide across the far side of the face.
+    return resolveBedStrike(terrain, safe, inside, to.y >= endHeight + HULL_CLEARANCE ? inside : to);
+  }
+  return null;
+}
+
+function resolveBedStrike(terrain: TerrainField, safe: Vec3, inside: Vec3, to: Vec3) {
   for (let i = 0; i < 12; i++) {
     const mid = vLerp(safe, inside, 0.5);
     if (mid.y >= terrain.heightAt(mid.x, mid.z) + HULL_CLEARANCE) safe = mid;
