@@ -132,6 +132,18 @@ export function timedAction(data: Instruments): string {
   // Orbital steering also applies above the atmosphere.
   if (cue && data.flight?.cueAction) return cue;
   if (!data.air) return '';
+  // A late release can spoil a good approach while a bearing is up.
+  // Only protect the active local maneuver. Ordinary position and
+  // route requests still get their full three seconds on the radio.
+  const f = data.flight;
+  const wing = f?.chorus;
+  if (f && !f.destination && wing?.joined && Number.isFinite(wing.range) && Number.isFinite(wing.relativeSpeed)) {
+    const steer = wing.pilotCue;
+    if (f.world === 'grand_harmonic' && !wing.sharedLift && steer === 'RELEASE · LEVEL WINGS') return steer;
+    if (f.world === 'velvet_shear' && !wing.exchanged && wing.mode !== 'reverse' &&
+        (steer === 'BANK · A TO LEVEL' || steer === 'BANK · D TO LEVEL' || steer === 'CHORUS · TAP SHIFT' ||
+          steer === 'SHIFT · MORE POWER' || steer === 'SHIFT · TAP TO CLOSE' || steer === 'RELEASE SHIFT · WAIT')) return steer;
+  }
   if (cue === 'HOLD TO WATER') return cue;
   // Surfacing starts the recovery. A steep exit needs correction before
   // the judge can start counting a steady heading, even with R held.

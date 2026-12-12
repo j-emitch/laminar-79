@@ -216,6 +216,44 @@ describe('the physical display between ordinary repaints', () => {
     expect(glass.join()).not.toMatch(/001°|RIM HIT/);
   });
 
+  it.each(['aero', 'orbit', 'nav'] as const)('holds time-critical maneuver calls on %s through R and releases them on recovery', mode => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'velvet_shear';
+    const c = f.chorus = Object.assign(new ChorusFlight('rescue', f.world), {
+      range: 35, ahead: 30, relativeSpeed: 7, joined: true, objective: 'FOLLOW MIST',
+    });
+    setGlobalCrtMode('nav');
+    setGlobalCrtMode(mode);
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, bearing: 'VHF · CHORUS 097°',
+    });
+    const frame = () => {
+      glass.length = 0;
+      signals.simTime += FIXED_DT;
+      display.update(p, signals.beatPhase, FIXED_DT, signals, true);
+    };
+    for (const cue of ['BANK · A TO LEVEL', 'BANK · D TO LEVEL', 'CHORUS · TAP SHIFT',
+      'SHIFT · MORE POWER', 'SHIFT · TAP TO CLOSE', 'RELEASE SHIFT · WAIT', 'RELEASE · LEVEL WINGS']) {
+      if (cue === 'RELEASE · LEVEL WINGS') f.world = 'grand_harmonic';
+      c.pilotCue = cue;
+      frame();
+      expect(timedAction(instruments(signals, p))).toBe(cue);
+      expect(glass.at(-1)).toBe(cue);
+      expect(glass.join()).not.toMatch(/097°|FOLLOW MIST/);
+    }
+    f.pilotG = 11;
+    frame();
+    expect(glass.at(-1)).toContain('+G');
+    expect(timedAction(instruments(signals, p))).toBe('');
+    f.pilotG = 1;
+    c.sharedLift = true;
+    frame();
+    expect(glass.join()).toContain('097°');
+  });
+
   it('pairs one Orion clock with the live station limits and keeps time under a load warning', () => {
     const { sim, p } = waterFlight('stardust');
     const signals = sim.step({});
