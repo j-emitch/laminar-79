@@ -31,6 +31,13 @@ export function soarApproach(layer: ShearLayerDef, tier: CraftTierId = 'sol_drif
   };
 }
 
+/** Limit training cams to the current solo exercise. During a rescue,
+ * both the outward journey and the final salute use the original yoke. */
+export function glideStops(world: string | undefined, c: ChorusFlight | undefined, tier?: CraftTierId) {
+  if (world !== 'calibration' || c?.mode !== 'practice' || c.start !== world || c.joined) return;
+  if (c.glide.crosswind || c.glide.exercise === 'wave' && tier === 'stardust') return tier;
+}
+
 export type GlacierJet = 'east' | 'west' | 'light';
 
 /** A glacial jet over still air. A westerly crossing reverses the roll.

@@ -4,7 +4,7 @@ import { ChorusFlight, chorusStep } from '../src/sim/chorus';
 import { FluidSimEngine } from '../src/sim/engine';
 import { FlightKeys } from '../src/sim/flightKeys';
 import { ridgeApproach } from '../src/sim/liftChain';
-import { soarApproach } from '../src/sim/soaring';
+import { glideStops, soarApproach } from '../src/sim/soaring';
 import { sunApproach } from '../src/sim/sunColumn';
 import type { CraftTierId } from '../src/sim/types';
 
@@ -176,3 +176,19 @@ it.each([
     expect(impulse).toBe(0);
   }
 );
+
+it('keeps measured strokes in the dedicated practice flights', () => {
+  const c = new ChorusFlight('practice', 'calibration');
+  const enabled = () => glideStops('calibration', c, 'stardust');
+  expect(enabled()).toBe('stardust');
+  expect(glideStops('calibration', c, 'sol_drifter')).toBeUndefined();
+  expect(glideStops('grand_harmonic', c, 'stardust')).toBeUndefined();
+  expect(glideStops('calibration', new ChorusFlight('practice', 'grand_harmonic'), 'stardust')).toBeUndefined();
+  expect(glideStops('calibration', new ChorusFlight('rescue', 'calibration'), 'stardust')).toBeUndefined();
+  c.glide.exercise = 'ridge';
+  expect(enabled()).toBeUndefined();
+  c.glide.exercise = 'crosswind';
+  expect(glideStops('calibration', c, 'sol_drifter')).toBe('sol_drifter');
+  c.joined = true;
+  expect(enabled()).toBeUndefined();
+});

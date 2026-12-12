@@ -1,6 +1,6 @@
 import { sunApproach } from './sim/sunColumn';
 import { ridgeApproach } from './sim/liftChain';
-import { crosswindApproach, soarApproach } from './sim/soaring';
+import { crosswindApproach, glideStops, soarApproach } from './sim/soaring';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -1311,7 +1311,7 @@ class LaminarApp {
   private samplePlayerRawKeys(untilMs: number): RawKeyState {
     const p = this.sim.getPlayer();
     const c = p?.flight?.chorus;
-    const detents = p && c?.mode === 'practice' && c.glide.crosswind && p.pos.y < 1100 ? p.tier : undefined;
+    const detents = p && p.pos.y < 1100 ? glideStops(p.flight?.world, c, p.tier) : undefined;
     const raw = this.flightKeys.sample(untilMs, this.invertPitch, detents);
     if (raw.throttleUp || raw.throttleDown || raw.throttleCut) this.cruiseThrottleActive = false;
     if (raw.signature) this.flapLatchActive = false;
