@@ -90,7 +90,38 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
   return face;
 }
 
-const readings = new WeakMap<AircraftState, { tick: number; result: string }>();
+interface SkipReading {
+  tick: number;
+  firstSpeed: string;
+  count: number;
+  panel: string;
+  holdUntil: number;
+  pending?: string;
+  latest: string;
+}
+
+const readings = new WeakMap<AircraftState, SkipReading>();
+const PAGE_TICKS = 144; // 1.2 s per reading at 120 Hz
+const SERIES_GAP = 240; // Two seconds clear starts a fresh comparison.
+
+// Keep the first skip as a reference. Queue just the newest comparison
+// so a fast chain cannot crowd the panel or build up a stale backlog.
+function logSkip(p: AircraftState, tick: number, height: number) {
+  const signed = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(1);
+  const speed = signed(p.vel.y);
+  const latest = `SEA ${signed(height)}M · ${speed}M/S`;
+  const run = readings.get(p);
+  if (!run || tick <= run.tick || tick - run.tick >= SERIES_GAP) {
+    readings.set(p, {
+      tick, firstSpeed: speed, count: 1, panel: latest, holdUntil: tick + PAGE_TICKS, latest,
+    });
+  } else {
+    run.tick = tick;
+    run.latest = latest;
+    run.count++;
+    run.pending = `#1 ${run.firstSpeed} · #${run.count} ${speed}M/S`;
+  }
+}
 
 /** Capture a waterline and vertical speed at the same instant. Keep them
  * readable through the skip even as the next face passes under the keel. */
@@ -110,16 +141,17 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (s.recentWaterSplash) {
     const sea = surfaceAt(sim.terrain, p.pos.x, p.pos.z, sim.simTime);
     const height = sea.height - sim.terrain.waterHeightAt(p.pos.x, p.pos.z);
-    const signed = (v: number) => (v >= 0 ? '+' : '') + v.toFixed(1);
-    readings.set(p, {
-      tick: sim.tickCount,
-      result: `SEA ${signed(height)}M · ${signed(p.vel.y)}M/S`,
-    });
+    logSkip(p, sim.tickCount, height);
   }
   const reading = readings.get(p);
   if (reading && sim.tickCount - reading.tick < 360) {
     if (c.openWater) return 'SKIPPED · EASE OFF';
-    return reading.result;
+    if (reading.pending && sim.tickCount >= reading.holdUntil) {
+      reading.panel = reading.pending;
+      reading.pending = undefined;
+      reading.holdUntil = sim.tickCount + PAGE_TICKS;
+    }
+    return sim.tickCount < reading.holdUntil ? reading.panel : reading.latest;
   }
   if (!p.aero.overWater) return 'RETURN TO SEA';
   if (p.vel.y >= -1) return 'DIVE OR SKIP AGAIN';

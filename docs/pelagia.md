@@ -9,6 +9,12 @@ intercept changes as you steer. A Trough launch can reach a rising face,
 and a Crest launch can meet a soft one. The signed speed beside CREST
 predicts how quickly the waterline will rise along your track.
 
+On quick successive skips, read the first waterline and vertical speed,
+then compare the signed speeds marked **#1** and **#2**. If you skip again
+the first speed stays as your reference. The panel returns to the latest
+waterline and speed. Two seconds without a new splash starts a fresh
+comparison on the next skip.
+
 ## Follow the current
 
 Push the nose down with Shift held. Ease off both controls at the
