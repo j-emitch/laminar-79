@@ -446,3 +446,43 @@ it('recomputes a hot-drive target in knots for a denser atmosphere', () => {
   expect(Math.abs(p.aero.indicatedAirspeedMs! * 1.94384 - 125)).toBeLessThan(1);
   expect(Math.abs(p.aero.airspeed - 65)).toBeLessThan(1);
 });
+
+it.each([false, true])('calls a lost bank before prescribing a fresh mirrored correction (mirror %s)', mirror => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('grand_harmonic');
+  const player = spawn('grand_harmonic');
+  const wing = wingSpawn(player, 'grand_harmonic');
+  if (mirror) wing.pos.x = player.pos.x - 18;
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+  const [p, w] = sim.aircraft;
+  const c = p.flight!.chorus = new ChorusFlight('rescue', 'grand_harmonic');
+  c.joined = true;
+  let wake = 0, seenRelease = false, seenLevel = false, seenRest = false;
+  for (let i = 0; i < 1450; i++) {
+    const roll = i < 68 || (i >= 720 && i < 756);
+    const inputs = { player: { ...trim, rollLeft: roll && mirror, rollRight: roll && !mirror } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    wake += w.aero.energyBudget!.wakeWork;
+    seenRelease ||= c.pilotCue.startsWith('RELEASE');
+    seenLevel ||= c.pilotCue === 'RETRY · LEVEL WINGS';
+    seenRest ||= c.wingmate.resting;
+    if (i === 719) {
+      expect(seenRelease && seenLevel && seenRest).toBe(true);
+      expect(wake).toBeGreaterThan(9);
+      expect(c.sharedLift).toBe(false);
+      expect(c.wingmate.work).toBe(0);
+      expect(c.pilotCue).toBe(`RETRY · ${mirror ? 'A' : 'D'} 0.3S RELEASE`);
+    }
+  }
+  expect(c.sharedLift).toBe(true);
+  expect(c.wingmate.retry).toBeUndefined();
+  expect(c.wingmate.rapport).toBe(1);
+}, 20000);
+
+it('guides a gentler bank straight into the shared lift window', () => {
+  const { c } = fly('grand_harmonic', 600, i => i < 63 ? 1 : 0);
+  expect(c.sharedLift).toBe(true);
+  expect(c.wingmate.retry).toBeUndefined();
+  expect(c.pilotCue).toBe('CHORUS · I FEEL IT');
+});

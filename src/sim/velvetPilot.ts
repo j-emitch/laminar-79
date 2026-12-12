@@ -47,6 +47,7 @@ export class Wingmate {
   answerTick = -1;
   lastTick = -1;
   shift?: SideStep;
+  retry?: { reason: string; tick: number; centered: boolean };
   delivered = false;
   correction?: { initial: number; peak: number; speed: number; applied: number; age: number };
   lastLever = 0;
@@ -135,7 +136,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.reply = new Rock();
   if (m.requested && !c.exchanged) c.leading = m.wasLeading;
   m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
-  m.shift = m.correction = undefined;
+  m.retry = m.shift = m.correction = undefined;
   m.resting = m.highApproach = false;
   m.moon = 0;
   m.delivered = false;
@@ -304,6 +305,52 @@ function indicatedTarget(p: AircraftState, speed: number): string {
   return `IAS ${knots} KT`;
 }
 
+/** Losing a safe bank invalidates the maneuver even when upwash remains.
+ * Never restart a dropped attempt on the tail of that same stick input. */
+function trackShift(c: ChorusFlight, p: AircraftState, w: AircraftState, safe: boolean, tick: number) {
+  const m = c.wingmate;
+  const input = Math.abs(p.controls.roll) > Math.abs(p.controls.yaw) ? p.controls.roll : p.controls.yaw;
+  const centered = Math.abs(input) < 0.1;
+  if (!safe || (m.shift && m.shift.age >= 840)) {
+    if (m.shift && m.shift.pressed >= 10) {
+      const reason = Math.abs(c.above) >= 13 ?
+        (Math.abs(bodyAxes(p.quat).right.y) > 0.35 ? 'LEVEL WINGS' : 'MATCH HEIGHT') :
+        c.relativeSpeed >= 15 ? 'MATCH SPEED' : c.range >= 82 ? 'CLOSE GAP' :
+        c.range < 16 ? 'BREAK WIDE' : safe ? 'LINE EXPIRED' : 'LEVEL OUT';
+      m.retry = { reason, tick, centered };
+    }
+    m.shift = undefined;
+    m.delivered = false;
+  }
+  if (centered && m.retry) m.retry.centered = true;
+  if (!safe || (m.retry && !m.retry.centered)) return;
+  if (!m.shift && Math.abs(input) > 0.1) m.shift = new SideStep(p, w, input);
+  if (m.shift?.track(p, w, input)) {
+    m.delivered = true;
+    m.retry = undefined;
+  }
+}
+
+function shiftCue(c: ChorusFlight, p: AircraftState, tick: number): string {
+  const { retry, shift, delivered } = c.wingmate;
+  const duration = p.tier === 'sol_drifter' && !c.leading ? 0.3 : 0.2;
+  if (!delivered && shift && shift.pressed >= duration * 120 &&
+      Math.max(Math.abs(p.controls.roll), Math.abs(p.controls.yaw)) > 0.1)
+    return 'RELEASE · LEVEL WINGS';
+  if (shift && shift.pressed >= 10 && shift.age < 360 && !c.wingmate.ticks &&
+      Math.max(Math.abs(p.controls.roll), Math.abs(p.controls.yaw)) < 0.1)
+    return 'CHORUS · HOLD LEVEL';
+  if (!retry) return '';
+  if (!retry.centered || tick - retry.tick < 156) return 'RETRY · ' + retry.reason;
+  if (Math.abs(c.above) >= 13) return 'RETRY · MATCH HEIGHT';
+  if (c.relativeSpeed >= 15) return 'RETRY · MATCH SPEED';
+  if (c.range >= 82) return 'RETRY · CLOSE GAP';
+  if (shift && shift.pressed >= 10) return 'RETRY · HOLD LEVEL';
+  // Close toward a wide wing, or step out from the sinking core.
+  const key = (c.right > 0) !== (Math.abs(c.right) < 8) ? 'D' : 'A';
+  return `RETRY · ${key} ${duration}S RELEASE`;
+}
+
 /** Integrate a consecutive, controlled interval of positive energy exchange.
  * A close pass, a thermal or the unsigned arcade wake meter cannot award it. */
 export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftState | undefined, tick: number): void {
@@ -337,17 +384,11 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     !w.aero.glocActive && !p.aero.glocActive && !w.aero.isStalled && !p.aero.isStalled &&
     c.range >= 16 && c.range < 82 && c.relativeSpeed < 15 && Math.abs(c.above) < 13 &&
     !m.breakaway && Math.abs(p.aero.gLoad) < 4 && Math.abs(w.aero.gLoad) < 4;
-  if (!safe) {
+  const seekingLift = m.world === 'grand_harmonic' && !c.sharedLift;
+  if (seekingLift) trackShift(c, p, w, safe, tick);
+  else if (!safe) {
     m.shift = undefined;
     m.delivered = false;
-  } else if (m.world === 'grand_harmonic' && !c.sharedLift) {
-    const input = Math.abs(p.controls.roll) > Math.abs(p.controls.yaw) ? p.controls.roll : p.controls.yaw;
-    if (m.shift && m.shift.age >= 840) {
-      m.shift = undefined;
-      m.delivered = false;
-    }
-    if (!m.shift && Math.abs(input) > 0.1) m.shift = new SideStep(p, w, input);
-    if (m.shift?.track(p, w, input)) m.delivered = true;
   }
   if (!safe && m.replying) {
     m.replying = m.acknowledged = false;
@@ -428,6 +469,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   if (m.rapport > trust) m.closer = 180;
   if (m.gratitude > 0) m.gratitude--;
   if (m.closer && m.gratitude <= 150) m.closer--;
+  const attempt = seekingLift && !c.sharedLift ? shiftCue(c, p, tick) : '';
   c.pilotCue = m.clearance < 38 ? 'CHORUS · RIDGE · CLIMB' :
     m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
@@ -437,6 +479,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
+    attempt ? attempt :
     m.replying ? 'CHORUS · COPY' :
     m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
       m.matched ? 'CHORUS · HOLD FORM' :
@@ -450,7 +493,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.world !== 'grand_harmonic' ? (c.leading ? 'CHORUS · FOLLOW ME' : 'CHORUS · ON YOUR WING') :
     m.ticks && !c.sharedLift ? 'CHORUS · HOLD THE LINE' :
     c.wakePower < -1 ? 'CHORUS · OFFSET NOW' :
-    m.resting ? 'CHORUS · COOLING' :
+    m.resting && c.sharedLift ? 'CHORUS · COOLING' :
     c.sharedLift ? 'CHORUS · ON YOUR WING' :
     Math.abs(c.right) < 12 && !m.shift ? 'CHORUS · WIDEN OUT' :
     c.right > 11 ? 'CHORUS · EASE RIGHT' : c.right < -11 ? 'CHORUS · EASE LEFT' :
