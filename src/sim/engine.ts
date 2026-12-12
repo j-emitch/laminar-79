@@ -1,4 +1,6 @@
 import { CHORUS } from './chorus';
+import { atmosphericContact } from './rimContact';
+import { velvetImpact } from './velvetPilot';
 import {
   HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
 } from './depths';
@@ -1090,6 +1092,12 @@ export class FluidSimEngine {
       if (this.slingshotChainTimer === 0) this.resetSlingshotChain();
     }
 
+    const pilot = this.getPlayer();
+    const formation = pilot?.flight?.chorus;
+    const wing = formation && this.aircraft.find(a => a.id === CHORUS);
+    const strike = pilot && wing && atmosphericContact(pilot, wing, dt);
+    if (formation && strike) velvetImpact(formation);
+
     // 2. Step each aircraft's control law, aerodynamics, 6DOF rigid body, and wake shedding
     for (const craft of this.aircraft) {
       craft.prevPos = vClone(craft.pos);
@@ -1316,9 +1324,13 @@ export class FluidSimEngine {
 
       // Semi-implicit Euler 6DOF integration
       const velocityBefore = craft.vel;
+      // Split the shared impact from continuous forces so the pair's
+      // constraint work sums to the normal energy lost, even under thrust.
+      const kick = strike && (craft === pilot ? strike.player : craft === wing ? strike.wing : undefined);
+      const afterContact = kick ? vAdd(velocityBefore, kick) : velocityBefore;
       const accWorld = vScale(totalForceWorld, 1 / craft.mass);
-      craft.vel = vAddScaled(craft.vel, accWorld, dt);
-      const energyBudget = forceWork(craft, wrench, velocityBefore, nonGravityForce, gSample.accel, dt);
+      craft.vel = vAddScaled(afterContact, accWorld, dt);
+      const energyBudget = forceWork(craft, wrench, afterContact, nonGravityForce, gSample.accel, dt);
 
       // Orbital Periapsis Mechanics: True Oberth Kinetic Power Bonus + Moving-Body Gravity Assist + Binary Chain
       let slingshotPulse = Math.max(0, (craft.aero.slingshotPulse ?? 0) - dt * 1.25);
@@ -1478,6 +1490,8 @@ export class FluidSimEngine {
       }
 
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
+
+      if (strike && kick) craft.pos = vAddScaled(craft.pos, kick, -strike.time);
 
       const beforeConstraints = kinetic(craft.vel);
       let beforeImpact = expedition ? containRegion(craft, dt) : undefined;
@@ -1647,6 +1661,7 @@ export class FluidSimEngine {
       }
 
       energyBudget.constraints = kinetic(craft.vel) - beforeConstraints;
+      if (kick) energyBudget.constraints += kinetic(afterContact) - kinetic(velocityBefore);
       energyBudget.kineticDelta = kinetic(craft.vel) - kinetic(velocityBefore);
 
       // Euler's rotational equations in principal body axes: I*wDot = tau - w x (I*w)
@@ -1706,7 +1721,8 @@ export class FluidSimEngine {
       const normalAccel = dt > 0
         ? (vDot(vSub(craft.vel, velocityBefore), axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
         : craft.aero.gLoad;
-      const impactG = impactVelocity && dt > 0 ? vDot(impactVelocity, axes.up) / (GRAVITY * dt) : 0;
+      const impactG = dt > 0 ? ((impactVelocity ? vDot(impactVelocity, axes.up) : 0)
+        + (kick ? vDot(kick, axes.up) : 0)) / (GRAVITY * dt) : 0;
       stepInertialSupport(flight, normalAccel, dt, impactG);
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,

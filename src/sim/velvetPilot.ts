@@ -195,6 +195,12 @@ export function resetVelvet(c: ChorusFlight): void {
   c.answered = false;
 }
 
+/** Involuntary separation is never a successful power correction. */
+export function velvetImpact(c: ChorusFlight): void {
+  resetVelvet(c);
+  c.wingmate.breakaway = 180;
+}
+
 /** Forecast the terrain under the velocity vector. Use a corridor on each
  * side to choose a detour rather than following a leader into a ridge. */
 function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState, p: AircraftState) {
