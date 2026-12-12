@@ -479,7 +479,7 @@ export class LoadScope {
         label(line.replace('TRAIL · WAKE ', 'TRAIL '), 16, 262, 37, contactColor(c), 322);
         ctx.fillStyle = '#123848';
         ctx.fillRect(351, 233, 145, 36);
-        label('LIFT ✓', 361, 262, 34, white, 125);
+        label(c.wingmate?.carry?.earned ? 'CARRY ✓' : 'LIFT ✓', 361, 262, 34, white, 125);
       } else {
         label(line + (sahara ? wakeProgress(c) : ''), 16, 262, 37, contactColor(c));
       }

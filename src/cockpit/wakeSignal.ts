@@ -21,7 +21,8 @@ export function wakeProgress(c: WingFeed): string {
   switch (wakePhase(c)) {
     case 'align': return c.wakePower > 1.1 ? ' · ALIGN' : '';
     case 'hold': return ' · ' + (Math.floor(c.wingmate!.ticks / 12) / 10).toFixed(1) + 's';
-    case 'shared': return c.pilotCue === 'CHORUS · COOLING' ? '' : ' · SHARED';
+    case 'shared': return c.pilotCue === 'CHORUS · COOLING' ? '' :
+      c.wingmate?.carry?.earned ? ' · CARRY' : ' · SHARED';
     default: return '';
   }
 }

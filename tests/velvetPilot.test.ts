@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { wakeProgress } from '../src/cockpit/wakeSignal';
 import { region } from '../src/campaign/expedition';
 import { CHORUS, ChorusFlight, chorusInputs, chorusStep, wingSpawn } from '../src/sim/chorus';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from '../src/sim/controlLaw';
@@ -1231,3 +1232,81 @@ it.each([[-5, 74], [4.8, 74], [-5, 82], [5, 82]])(
     expect(c.sharedLift).toBe(false);
     expect(c.pilotCue).toBe(side < 0 ? 'CHORUS · EASE LEFT' : 'CHORUS · EASE RIGHT');
   });
+
+function carryLine(mirror: boolean, trailing: boolean, second: number, delay: number, omit?: 'wake' | 'tick') {
+  const sim = new FluidSimEngine(29275);
+  const enc = region('grand_harmonic');
+  const p = spawn('grand_harmonic');
+  const w = wingSpawn(p, 'grand_harmonic');
+  if (mirror) w.pos.x = p.pos.x - 18;
+  if (trailing) w.pos.z = p.pos.z - 32;
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, w] });
+  const [lead, wing] = sim.aircraft;
+  const c = lead.flight!.chorus = new ChorusFlight(trailing ? 'reverse' : 'practice', 'grand_harmonic');
+  c.joined = true;
+  const follower = trailing ? lead : wing;
+  const signal = 'CARRY · ' + (mirror ? 'A' : 'D');
+  let offered = 0, start = 0, held = 0, work = 0, total = 0, rests = 0, peak = 0, interrupted = false;
+  for (let i = 0; i < 2300; i++) {
+    const bank = i < (trailing ? 22 : 40) || (offered > 0 && i >= start && i < start + second);
+    const inputs = { player: { ...trim, rollLeft: bank && mirror, rollRight: bank && !mirror } };
+    chorusInputs(sim, inputs);
+    if (omit === 'tick' && held === 210 && !interrupted) {
+      resetVelvet(c);
+      interrupted = true;
+    }
+    chorusStep(sim, sim.step(inputs));
+    if (!offered && c.pilotCue.startsWith(signal)) {
+      expect(c.sharedLift).toBe(true);
+      expect(c.wingmate.carry?.work).toBe(0);
+      offered = i + 1;
+      start = offered + delay;
+      if (omit === 'wake') {
+        const emit = sim.flowField.emitVortexSegment.bind(sim.flowField);
+        sim.flowField.emitVortexSegment = (...args) => { if (args[0] !== 'player') emit(...args); };
+      }
+    }
+    if (!offered) continue;
+    const budget = follower.aero.energyBudget!;
+    total += budget.wakeWork;
+    if (c.wingmate.resting) rests++;
+    const carry = c.wingmate.carry;
+    if (!carry?.ticks) {
+      held = work = 0;
+      continue;
+    }
+    held++;
+    peak = Math.max(peak, held);
+    work += budget.wakeWork;
+    if (carry.earned) {
+      expect(held).toBe(carry.ticks);
+      expect(work).toBeCloseTo(carry.work, 8);
+      expect(c.wingmate.rapport).toBe(1);
+      break;
+    }
+  }
+  expect(c.sharedLift).toBe(true);
+  expect(offered).toBeGreaterThan(850);
+  return { c, held, work, total, rests, peak, interrupted };
+}
+
+it.each([[false, false, 36, 60], [true, false, 36, 120], [false, true, 27, 62], [true, true, 30, 35]] as const)(
+  'earns a fresh sustained interval after a second correction (mirror %s, trailing %s)',
+  (mirror, trailing, duration, delay) => {
+    const { c, held, work } = carryLine(mirror, trailing, duration, delay);
+    expect(c.wingmate.carry?.earned).toBe(true);
+    expect(held).toBeGreaterThanOrEqual(300);
+    expect(work).toBeGreaterThanOrEqual(4.9);
+    expect(wakeProgress(c)).toBe(' · CARRY');
+  }, 30000);
+
+it('keeps the first lift from paying for a passive, interrupted or unsupported second line', () => {
+  const idle = carryLine(false, false, 0, 60);
+  const interrupted = carryLine(false, false, 36, 60, 'tick');
+  const hidden = carryLine(false, false, 36, 60, 'wake');
+  expect(interrupted.interrupted).toBe(true);
+  expect(interrupted.peak).toBe(210);
+  for (const run of [idle, interrupted, hidden]) expect(run.c.wingmate.carry?.earned).toBeFalsy();
+  expect(interrupted.total).toBeGreaterThan(hidden.total + 10);
+  expect(interrupted.rests).toBeGreaterThan(hidden.rests + 120);
+}, 60000);
