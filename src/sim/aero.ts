@@ -24,6 +24,7 @@ import {
   computeFlightLawAugmentation,
   createFlightLawAugmentation,
 } from './avionics';
+import { pressureMargin, wetDrag } from './cavitation';
 import type { FlowField } from './flowField';
 import { computeWieselsbergerFactor } from './terrain';
 import type { AircraftState, FlowSample } from './types';
@@ -1191,7 +1192,8 @@ export function blendWaterWrench(
   const rel = qInvRotateVec(quat, vSub(craft.vel, current));
   const speed = vLen(rel);
   const area = (sol ? 0.009 : velvet ? 0.014 : 0.012) * (1 + 1.6 * flap - 0.56 * sheath);
-  const drag = 0.5 * 1025 * area * speed;
+  const margin = pressureMargin(craft, craft.flight?.depthM ?? 0, -gravityY);
+  const drag = 0.5 * 1025 * area * speed * wetDrag(margin, speed, sheath);
   const drive = (controls.throttle + boost * 0.85) * (sol ? 10100 : velvet ? 14300 : 13900);
   const sideRate = velvet ? 1.15 - 0.7 * Math.abs(controls.yaw) : 1.8;
   const normalRate = 1.2 + Math.min(2.4, speed * 0.038) + flap * 1.4 + jets;
