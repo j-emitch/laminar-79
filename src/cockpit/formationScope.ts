@@ -35,6 +35,13 @@ export function crewSwitch(f: Readonly<FlightState> | undefined, now: number): n
   return press.direction * drive * drive * (3 - 2 * drive);
 }
 
+// The cockpit paints before the HUD. Both readers consult the instant
+// the switch closed, never the frame delta (capped at 50 ms for visuals).
+export function bearingLive(f: Readonly<FlightState>, now: number): boolean {
+  const press = rocker.get(f);
+  return !!press && press.direction > 0 && now >= press.at && now - press.at < 3 - 1e-7;
+}
+
 export function checkingTail(f: Readonly<FlightState> | undefined, now: number): boolean {
   const press = f && rocker.get(f);
   return !!press && press.direction < 0 && now >= press.at && now - press.at < 0.9;

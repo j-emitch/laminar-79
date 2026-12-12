@@ -2,7 +2,7 @@ import { projectVelocity } from '../hud/flightPath';
 import { SPACE_ALTITUDE } from '../sim/passage';
 import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
 import { CHORUS } from '../sim/chorus';
-import { chorusGuidance, crewWarning, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
+import { bearingLive, chorusGuidance, crewWarning, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
 import { instruments, recoveryAction, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
@@ -689,16 +689,18 @@ export class FlightHud {
   }
 
   private bearingSource?: Readonly<FlightState>;
-  private bearingRemaining = 0;
 
   public requestFormationBearing(source: Readonly<FlightState>) {
     this.clearRadio();
     this.bearingSource = source;
-    this.bearingRemaining = 3;
   }
 
   public formationBearing(sim: FluidSimEngine): string {
     if (!this.bearingSource) return '';
+    if (!bearingLive(this.bearingSource, sim.simTime)) {
+      this.bearingSource = undefined;
+      return '';
+    }
     const p = sim.getPlayer();
     const wing = sim.aircraft.find(a => a.id === CHORUS && !a.decohered);
     if (!p || !wing || p.flight !== this.bearingSource || !hasContact(p.flight.chorus)) {
@@ -1223,8 +1225,7 @@ export class FlightHud {
     const timing = crewWarning(flight) || timedAction(panel);
     const guidance = timing || chorusGuidance(flight) || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
       : mediumReport(panel));
-    this.bearingRemaining -= dt;
-    if (hazardKind || panel.recovering || timing || this.bearingRemaining <= 0) this.bearingSource = undefined;
+    if (hazardKind || panel.recovering || timing) this.bearingSource = undefined;
     const bearing = this.formationBearing(sim);
     const caption = this.radio.advance(dt, flight);
     const priority = this.radio.requested || this.radio.transmitting;

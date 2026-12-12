@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import {
-  checkingTail, chorusGuidance, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wakeColor, wingLamp,
+  bearingLive, checkingTail, chorusGuidance, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wakeColor, wingLamp,
 } from '../src/cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
@@ -116,6 +116,25 @@ describe('CHORUS optical station', () => {
     expect(checkingTail(f, 15.6)).toBe(false);
     expect(crewSwitch(f, 15.72)).toBe(1);
     expect(crewSwitch(f, 16)).toBe(0);
+  });
+
+  it.each([1, 2, 4, 6, 12])('holds a bearing for 360 ticks before either reader paints, stride %i', stride => {
+    const { sim, p } = pair();
+    const f = flightOf(p);
+    for (let i = 0; i < 83; i++) sim.step({});
+    pressCrewSwitch(f, sim.simTime, 'R');
+    for (let i = 0; i <= 372; i++) {
+      if (i % stride === 0) {
+        expect(bearingLive(f, sim.simTime)).toBe(i < 360);
+        expect(bearingLive(f, sim.simTime)).toBe(i < 360);
+      }
+      sim.step({});
+    }
+    pressCrewSwitch(f, sim.simTime, 'R');
+    expect(bearingLive(f, sim.simTime)).toBe(true);
+    expect(bearingLive(f, 0)).toBe(false);
+    pressCrewSwitch(f, sim.simTime, 'U');
+    expect(bearingLive(f, sim.simTime)).toBe(false);
   });
 
   it('shows signed received wake when trailing on reverse Sahara after a transfer', () => {
