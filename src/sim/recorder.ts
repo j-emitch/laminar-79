@@ -3,7 +3,7 @@ import { STANDARD_GRAVITY } from './gravity';
 import { DIVE_CUE, surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
-import { gaugePressureKPa, VENT } from './depths';
+import { advanceAscent, gaugePressureKPa, VENT } from './depths';
 import { bodyAxes, vec3, vDot, vLen, vSub } from './math';
 import type { AircraftState, SimSignals } from './types';
 
@@ -292,28 +292,16 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       return cue((a.tape ? 'HI-FI' : 'LOCKED') + ' · SHIFT TO 50%');
     }
   }
-  // Count a real assisted climb. The thermal extends beyond the water jet
-  // during a breach, so neither an airborne updraft nor proximity suffices.
-  const supported = f.medium === 'submerged' && f.depthM >= 2 && vent < VENT.radius && (f.ventMps ?? 0) > 1 &&
-    p.flowSample.velocity.y > 1 && p.controls.pitch > .12 && p.vel.y > 0;
-  a.plumeTicks = supported ? a.plumeTicks + 1 : 0;
-  // A jet can launch the craft clear of its footprint, but a stalled rise,
-  // a second dive or coasting a plume radius past its edge ends this ascent.
-  // If still in the current, a fresh sustained pull may earn another lift.
-  if (p.vel.y <= 0 || vent > VENT.radius * 2 || (a.breached && f.medium === 'submerged')) {
-    a.rising = a.breached = false;
-    a.plumeTicks = 0;
+  if (!advanceAscent(a, p, vent)) {
     a.assist = '';
     a.ringLoad = 0;
     a.release = false;
   }
-  if (a.plumeTicks >= 12) a.rising = true;
   if (f.medium === 'breaching' && !a.rising) {
     c.coupled = false;
     attempts.delete(p);
     return cue('MISSED VENT · RISE');
   }
-  if (f.medium === 'breaching' && a.rising && p.vel.y > 0) a.breached = true;
   if (a.rising) {
     if (f.medium === 'breaching') return cue('RISE THROUGH SWELL');
     return cue(launchCue(a, p));

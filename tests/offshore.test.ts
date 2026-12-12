@@ -71,3 +71,38 @@ it.each([0, 56])('requires real lift on the solo pull inside the approach circle
   if (x) expect(cues).toContain('VENT LEFT');
   expect(f.chart.qualifications.includes('breach')).toBe(!x);
 });
+
+it.each([[50, 14], [42, 4]])('cannot carry an aborted solo climb to a new pull at z=%i', (z, end) => {
+  const sim = new FluidSimEngine(8034), world = region('twin_mirrors');
+  const spawn = {
+    id: 'p', name: 'Pilot', isPlayer: true, tier: 'stardust' as const, pos: vec3(), vel: vec3(),
+    upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+  };
+  recorderApproach(spawn, world.terrainConfig.waterLevel!);
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
+  const p = sim.getPlayer()!, f = p.flight!, judge = new FlightJudge();
+  f.chart.qualifications.push('ridge');
+  let pull = Infinity, support = 0, descending = 0, second = 0, breach = 0;
+  for (let i = 0; i < 1350; i++) {
+    if (p.pos.z < 133) pull = Math.min(i, pull);
+    const s = sim.step({ p: {
+      ...createEmptyRawKeys(), throttleMode: 'persistent', throttleUp: i >= 18 && i < 106,
+      pitchDown: (i >= 18 && i < 48) || (i >= 586 && i < 626),
+      pitchUp: (i >= pull && i < pull + 9) || (p.pos.z < z && p.pos.z > end),
+    } });
+    judge.step(p, s);
+    if (f.medium === 'submerged') {
+      if ((f.ventMps ?? 0) > 1 && p.vel.y > 0) {
+        if (descending) second++;
+        else support++;
+      }
+      if (support && p.vel.y < 0) descending++;
+    }
+    if (!breach && f.medium === 'breaching') breach = Math.hypot(p.pos.x - VENT.x, p.pos.z - VENT.z);
+  }
+  expect(support).toBeGreaterThan(100);
+  expect(descending).toBeGreaterThan(80);
+  expect(second).toBe(0);
+  expect(breach).toBeGreaterThan(100);
+  expect(f.chart.qualifications).toEqual(['ridge']);
+});

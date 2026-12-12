@@ -1,4 +1,4 @@
-import { VENT } from './depths';
+import { advanceAscent, VENT, type VentAscent } from './depths';
 import { FIXED_DT } from './engine';
 import {
   flightOf, nextQualification, qualifyFlight, supportRating,
@@ -29,7 +29,7 @@ type Attempt =
   | { stage: 'dive' }
   | { stage: 'channel'; x: number; z: number; deep: number }
   | { stage: 'vent' }
-  | { stage: 'surface'; supported: boolean; breached: boolean }
+  | ({ stage: 'surface' } & VentAscent)
   | { stage: 'hop'; first: string; aimed: boolean }
   | { stage: 'clearRing' }
   | { stage: 'recover'; stable: number; vx: number; vz: number; entrySlope?: number; lower?: boolean };
@@ -272,15 +272,17 @@ export class FlightJudge {
       if (ventApproach(p) && p.controls.pitch > 0.12 && p.vel.y > 1) {
         // Legacy telemetry has only the approach circle. Live flights
         // must intercept the actual jet on this climb before surfacing.
-        this.begin({ stage: 'surface', supported: f.ventMps === undefined || f.ventMps > 1, breached: false });
+        const ascent = { stage: 'surface' as const, plumeTicks: 0, rising: f.ventMps === undefined, breached: false };
+        advanceAscent(ascent, p, Math.hypot(p.pos.x - VENT.x, p.pos.z - VENT.z));
+        this.begin(ascent);
       }
     } else if (a.stage === 'surface') {
       if (age > 4 || medium === 'entering') return this.retry('RISE WITH VENT');
-      if (medium === 'submerged' && (f.ventMps ?? 0) > 1 && p.vel.y > 0) a.supported = true;
-      if (medium === 'breaching' && p.vel.y > 0) {
-        if (!a.supported) return this.retry('FOLLOW THE CURRENT');
-        a.breached = true;
+      if (!advanceAscent(a, p, Math.hypot(p.pos.x - VENT.x, p.pos.z - VENT.z))) {
+        if (medium === 'submerged') return this.begin({ stage: 'vent' });
+        return this.retry('RISE WITH VENT');
       }
+      if (medium === 'breaching' && !a.breached) return this.retry('FOLLOW THE CURRENT');
       if (medium === 'air') {
         if (a.breached && depthM === 0 && p.vel.y > 1) this.recover();
         else this.retry('RISE WITH VENT');

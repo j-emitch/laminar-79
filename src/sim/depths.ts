@@ -6,6 +6,30 @@ import { groundProximity, type TerrainBiomeId, type TerrainField, type TerrainSa
 import type { AircraftState, FlowSample } from './types';
 
 export const VENT = { x: 0, z: 100, radius: 47 };
+export interface VentAscent {
+  plumeTicks: number;
+  rising: boolean;
+  breached: boolean;
+}
+
+/** Both the solo and rescue judges follow one continuous ascent.
+ * A stall, second dive or coast outside the jet's wake ends the lift.
+ * The pilot can intercept the plume again, starting a fresh pull. */
+export function advanceAscent(a: VentAscent, p: AircraftState, range: number) {
+  const f = flightOf(p);
+  if (p.vel.y <= 0 || range > VENT.radius * 2 || (a.breached && f.medium === 'submerged')) {
+    a.rising = a.breached = false;
+    a.plumeTicks = 0;
+    return false;
+  }
+  const supported = f.medium === 'submerged' && f.depthM >= 2 && range < VENT.radius &&
+    (f.ventMps ?? 0) > 1 && p.flowSample.velocity.y > 1 && p.controls.pitch > .12;
+  a.plumeTicks = supported ? a.plumeTicks + 1 : 0;
+  if (a.plumeTicks >= 12) a.rising = true;
+  if (f.medium === 'breaching' && a.rising) a.breached = true;
+  return true;
+}
+
 export const HULL_CLEARANCE = 2.8;
 export const ROCK_RESTITUTION = 0.35;
 const MIN_COLUMN = 12;
