@@ -55,6 +55,7 @@ export class Wingmate {
   lastTick = -1;
   atmosphereTick = -1;
   shift?: SideStep;
+  carry?: Carry;
   retry?: { reason: string; tick: number; centered: boolean };
   delivered = false;
   correction?: { initial: number; peak: number; speed: number; applied: number; age: number };
@@ -154,6 +155,7 @@ class SideStep {
   readonly origin;
   readonly relative;
   readonly sign;
+  private widest = 0;
   age = 0;
   pressed = 0;
   released = 0;
@@ -165,17 +167,102 @@ class SideStep {
     this.sign = Math.sign(input);
   }
 
-  track(p: AircraftState, w: AircraftState, input: number) {
+  track(p: AircraftState, w: AircraftState, input: number, followingTurn = false) {
     this.age++;
     this.released = Math.abs(input) < 0.1 ? this.released + 1 : 0;
     if (input * this.sign > 0.1) this.pressed++;
     const lateral = vDot(this.side, vSub(w.pos, p.pos));
     const own = vDot(this.side, p.pos) - this.origin;
-    const closed = (this.relative - lateral) * this.sign;
+    // When trailing through a turn Velvet is moving the wake away
+    // from us. Measure reversal of the opening gap from its widest
+    // point, still projected in the frame fixed at the start.
+    this.widest = Math.max(this.widest, lateral * this.sign);
+    const closed = followingTurn ? this.widest - lateral * this.sign : (this.relative - lateral) * this.sign;
     // A deliberate shift, followed by a controlled release. Close from a
     // wide echelon or move out from the centre of the sinking wake.
     return this.pressed >= 10 && Math.abs(input) < 0.1 && own * this.sign >= p.wingspan * 0.45 &&
-      closed >= p.wingspan * 0.32 && Math.abs(lateral) >= 5 && Math.abs(lateral) < 17;
+      closed >= p.wingspan * (followingTurn ? 0.08 : 0.32) && Math.abs(lateral) >= 5 && Math.abs(lateral) < 17;
+  }
+}
+
+/** After the first salute the two tracks drift apart. Recover the
+ * supporting flank with a fresh, measured sidestep. The second interval
+ * spends no work or time from the first, even if the wake never cuts out. */
+class Carry {
+  private nearest = Infinity;
+  private armed = false;
+  private age = 0;
+  private centered = false;
+  private shift?: SideStep;
+  private locked = false;
+  ticks = 0;
+  work = 0;
+  earned = false;
+  call = '';
+
+  sample(c: ChorusFlight, p: AircraftState, w: AircraftState, safe: boolean, credit: number) {
+    if (this.earned) {
+      if (this.call && ++this.age > 300) this.call = '';
+      return;
+    }
+    const m = c.wingmate;
+    const width = Math.abs(c.right);
+    const roll = p.controls.roll;
+    const centered = Math.abs(roll) < 0.1;
+    const side = Math.sign(c.right);
+    const span = p.wingspan;
+    this.call = '';
+    if (credit > 0) this.nearest = Math.min(this.nearest, width);
+    if (!safe || m.replying || Math.max(p.pos.y, w.pos.y) > 500) {
+      this.release();
+      this.armed = this.centered = false;
+      return;
+    }
+    if (!this.armed && !m.gratitude && !m.closer && width >= (c.leading ? 10.5 : 13) && width - this.nearest >= 2.5) {
+      this.armed = true;
+    }
+    if (!this.armed) return;
+    if (centered) this.centered = true;
+    if (this.shift && (this.shift.age >= 840 || this.shift.sign !== side ||
+        (!this.locked && this.shift.released >= 16 && (!centered || this.shift.pressed < 10)))) this.release();
+    if (!this.shift && this.centered && side * roll > 0.1 && width >= span) {
+      this.shift = new SideStep(p, w, roll);
+      this.centered = false;
+    }
+    const duration = c.leading ? 0.25 : p.tier !== 'sol_drifter' ? 0.2 : 0.3;
+    if (!this.shift) {
+      if (width >= span) this.call = `CARRY · ${side > 0 ? 'D' : 'A'} ${duration}s RELEASE`;
+      return;
+    }
+    if (this.shift.track(p, w, roll, c.leading)) this.locked = true;
+    if (!this.locked || credit <= 0) {
+      this.ticks = this.work = 0;
+      this.call = centered ? 'CARRY · HOLD LEVEL' :
+        this.shift.pressed < duration * 120 ? `CARRY · ${side > 0 ? 'D' : 'A'} ${duration}s` : 'CARRY · RELEASE';
+      return;
+    }
+    this.work += credit;
+    this.ticks++;
+    if (this.ticks < 300) {
+      this.call = `CARRY · ${(Math.floor(this.ticks / 12) / 10).toFixed(1)}/2.5s`;
+    } else if (this.work < 2 * SHARE_WORK) {
+      this.call = `CARRY · ${(Math.floor(this.work * 10) / 10).toFixed(1)}/4.9 J/kg`;
+    } else {
+      this.earned = true;
+      this.call = 'CHORUS · LIFT HELD';
+      // A full salute here would cut through the core. A short nod
+      // outboard acknowledges the pilot and protects the fresh line.
+      if (c.mode === 'practice') {
+        m.firstLeft = m.side < 0;
+        m.salute = 24;
+      }
+    }
+  }
+
+  private release() {
+    this.shift = undefined;
+    this.locked = false;
+    this.ticks = this.work = 0;
   }
 }
 
@@ -188,6 +275,7 @@ export function resetVelvet(c: ChorusFlight): void {
   if (m.requested && !c.exchanged) c.leading = m.wasLeading;
   m.leveling = m.passing = m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
   m.retry = m.shift = m.correction = undefined;
+  if (!m.carry?.earned) m.carry = undefined;
   m.resting = m.highApproach = false;
   m.moon = m.gust = m.passRise = 0;
   m.lowLine = false;
@@ -311,7 +399,6 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   k.throttleMode = 'persistent';
   if (w.decohered || (p.flight?.world === 'roche_slingshot' && !c.joined)) return k;
   const m = c.wingmate;
-  m.atmosphereTick = sim.tickCount + 1;
   const { forward, right, up } = bodyAxes(w.quat);
   const bank = Math.atan2(-right.y, up.y);
   const h = vNorm(vec3(p.vel.x, 0, p.vel.z));
@@ -320,8 +407,12 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const lateral = vDot(gap, starboard);
   const station = vDot(h, gap);
   const rel = vSub(p.vel, w.vel);
-  const offSide = lateral * m.side;
-  if (offSide < -9) m.side *= -1;
+  // A new join has no established flank. Escape outboard even if the
+  // wing arrives inside a vortex. Once settled, keep the nine-metre
+  // deadband so a moment of sideslip cannot reverse the whole formation.
+  if (m.atmosphereTick < 0) m.side = Math.sign(lateral) || 1;
+  else if (lateral * m.side < -9) m.side *= -1;
+  m.atmosphereTick = sim.tickCount + 1;
   if (sim.tickCount % 6 === 0) lookout(sim, m, w, p);
   if (Number.isFinite(c.range)) {
     if (c.range > 110) m.regroup = true;
@@ -547,7 +638,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   if (!w || w.decohered || p.decohered) {
     c.pilotCue = !w && !c.joined && (m.world === 'calibration' || m.world === 'twin_mirrors')
       ? '' : 'CHORUS · LOST CONTACT';
-    if (m.shift || m.requested || m.replying || c.answered) resetVelvet(c);
+    if (m.shift || (m.carry && !m.carry.earned) || m.requested || m.replying || c.answered) resetVelvet(c);
     return;
   }
   // Orbital jets take the controls at 1100 m. A break that began
@@ -690,9 +781,15 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       m.passing = false;
     }
   }
-  if (m.delivered && safe && (c.leading ? c.ahead : -c.ahead) > 14 && flow.wakeOwnerId === leader.id &&
-      flow.wakeCoreHazard < 0.05 && (flow.foreignWake?.y ?? 0) > 0.15 && work > 0 &&
-      !receipt?.constraints && !receipt?.moonAssist && !receipt?.oberthAssist) {
+  const supporting = safe && (c.leading ? c.ahead : -c.ahead) > 14 && flow.wakeOwnerId === leader.id &&
+    flow.wakeCoreHazard < 0.05 && (flow.foreignWake?.y ?? 0) > 0.15 && work > 0 &&
+    !receipt?.constraints && !receipt?.moonAssist && !receipt?.oberthAssist;
+  if (m.world !== 'grand_harmonic' || !c.sharedLift) m.carry = undefined;
+  else if (m.liftShared) {
+    m.carry ??= new Carry();
+    m.carry.sample(c, p, w, safe, supporting ? work : 0);
+  }
+  if ((m.delivered || m.carry?.ticks) && supporting) {
     m.ticks++;
     m.work += work;
     if (p.flight?.world === 'grand_harmonic' && m.ticks >= SHARE_TICKS && m.work > SHARE_WORK && !c.sharedLift) {
@@ -757,6 +854,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       `HOLD · ${(Math.floor(m.work * 100) / 100).toFixed(2)}/${SHARE_WORK} J/kg` :
     m.ticks && !c.sharedLift ? 'CHORUS · HOLD THE LINE' :
     c.wakePower < -1 ? 'CHORUS · OFFSET NOW' :
+    m.carry?.call ? m.carry.call :
     m.resting && c.sharedLift ? 'CHORUS · COOLING' :
     c.sharedLift ? 'CHORUS · ON YOUR WING' :
     Math.abs(c.right) < 12 && !m.shift ? 'CHORUS · WIDEN OUT' :
