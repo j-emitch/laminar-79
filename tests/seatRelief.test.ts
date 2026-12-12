@@ -24,7 +24,7 @@ it('stows the airbrake on jet entry without phantom thrust, a hidden reentry lat
     return [jetControls(p), raw.signature, latch];
   };
   expect(step()).toEqual([false, true, true]);
-  p.flight!.chorus = new ChorusFlight('practice', e.id);
+  p.flight!.chorus = new ChorusFlight('practice', 'roche_slingshot');
   p.pos.y = 1099.99;
   expect(step()).toEqual([false, true, true]);
   p.pos.y = 1100;
