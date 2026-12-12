@@ -8,7 +8,7 @@
 | Ocean | 6e8852a | 1 | Deep1 | — | 9.60 | Require measured plume lift and continuous clearance. | — | Separate |
 | Orbit | 6fbf9bf | 2 | R2 | 7.60 | 9.50 | Isolate jet input and restore a live intercept forecast. | [24](https://github.com/j-emitch/laminar-79/pull/24) | Separate |
 | Pilots | cc417b9 | 2 | P2 | 6.50 | 8.92 | Require a real powered match, tune thermal steering and measure rescue stakes. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Separate |
-| Cockpit | b279a02 | 1 | C1 | — | 7.70 | Keep tail telemetry current, restore load history and deepen physical feedback. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Separate |
+| Cockpit | 0ad5672 | 2 | C2 | 7.70 | 8.90 | Fix polar reports, legibility, timing and guidance priority. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Separate |
 | Expedition | 411e9ef | 1 | X1 | — | 4.50 | Verify live observers, active reverse participation and retry protection. | [27](https://github.com/j-emitch/laminar-79/pull/27) | Separate |
 
 ## Independent flight evidence
@@ -20,6 +20,7 @@
 - **Pilots · P1 · a8456ad · 6.50** (3.00 + 1.75 + 1.25 + 0.50). Matched 74 m/s follower inputs yielded 7.21 and 5.73 J/kg more than solo after thrust and gravity. A long bank hit the core. Hands off earned credit at tick index 3690. Repeated salutes farmed unused rapport. First-world radio treated a missing contact as lost.
 - **Pilots · P2 · cc417b9 · 8.92** (3.55 + 2.74 + 1.67 + 0.96). At 3c8167d, 74 m/s with offsets ±10.2 m produced +7.27/+7.21 J/kg against zero solo and −23.98 in the center. A 166.6 m gap closed to 36.0 m. Removing filaments barely affected strain. A late Shift and X flick earned exchange despite increasing relative speed from 0.867 to 1.554 m/s.
 - **Cockpit · C1 · b279a02 · 7.70** (3.40 + 2.10 + 1.50 + 0.70). Muted Pure Flow recoveries at 720p and inverted 1080p closed to 1.64 and 1.41 m/s relative speed. A tail report frozen at tick 122 still showed 1 m low at tick 330 instead of 12 m. Radio replaced geometry, and strain feedback remained incomplete.
+- **Cockpit · C2 · 0ad5672 · 8.90** (3.60 + 2.60 + 1.90 + 0.80). On d3b4006 muted inverted 1080p and 720p, −3.91 g EASE PUSH gave way to STICK FREE on release. Grip relaxed from 0.997 to zero in G-LOC, then LEVEL WINGS at 81% effort. The right lamp agreed with +2.44 W/kg. The polar page dropped R, and 4.9667 s showed 5.0 before capture.
 - **Expedition · X1 · 411e9ef · 4.50** (1.25 + 1.00 + 2.00 + 0.25). Keyboard replay earned 15 g and the tape scrubbed 96 samples. Reverse departure and follow succeeded unattended. The isolated branch lacked the physical observers and paired transfers.
 
 ## Baseline and early flights
