@@ -16,8 +16,10 @@ export function chorusBoard(active?: ChorusFlight): string {
     ${FLIGHT_WORLDS.map(w => `<button type="button" class="btn-small ${w === (active?.start ?? 'grand_harmonic') ? 'gold' : ''}"
       data-practice="${w}">${exercises[w]}</button>`).join('')}
     <button type="button" class="btn-small" data-crosswind>Aurelia · Crosswind</button>
-    <button type="button" class="btn-small" data-ridge>Aurelia · Ridge</button>
+    <button type="button" class="btn-small" data-ridge>Aurelia · Lift Chain</button>
+    <button type="button" class="btn-small" data-column>Sahara · Sun Column</button>
     </div>
     <p>Soar rides the glacier wave. Crosswind is a rolling turn in a fast jet for Sol or Stardust.
-      Ridge links slope lift and two thermals. Cut power at launch with 0. Follow the pitch and bank calls.</p></section>`;
+      Link slope lift and two thermals over the observatory. In Sun Column, gain 55 m in desert lift and
+      level out with 75% of your speed. Cut power at launch with 0 for these glides.</p></section>`;
 }

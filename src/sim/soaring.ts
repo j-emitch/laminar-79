@@ -1,5 +1,6 @@
 import type { ChorusFlight } from './chorus';
 import type { FluidSimEngine } from './engine';
+import { SunColumn } from './sunColumn';
 import { LiftChain } from './liftChain';
 import { kinetic } from './flightEnergy';
 import { bodyAxes, vLen, vec3, type Vec3 } from './math';
@@ -144,8 +145,9 @@ export class SoaringLine {
   private turned = false;
   private settled = 0;
   private exiting = false;
-  exercise: 'wave' | 'crosswind' | 'ridge' = 'wave';
+  exercise: 'wave' | 'crosswind' | 'ridge' | 'column' = 'wave';
   readonly chain = new LiftChain();
+  readonly column = new SunColumn();
   get crosswind() { return this.exercise === 'crosswind'; }
   wind = 0;
   horizontalWind = 0;
@@ -156,9 +158,12 @@ export class SoaringLine {
   observe(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, signals: SimSignals) {
     const layer = sim.flowField.shearLayers[0];
     const b = p.aero.energyBudget;
-    if (!layer || p.flight?.world !== 'calibration' || c.joined || c.start !== 'calibration') {
+    const column = this.exercise === 'column' && c.mode === 'practice';
+    const world = column ? 'grand_harmonic' : 'calibration';
+    if (!layer || p.flight?.world !== world || c.joined || c.start !== world) {
       this.#pilot = undefined;
       this.chain.reset();
+      this.column.reset();
       c.energyCue = '';
       return;
     }
@@ -170,18 +175,28 @@ export class SoaringLine {
     const unsafe = p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
       (p.aero.blackoutFactor ?? 0) > 0.05 || p.flight.medium !== 'air' ||
       signals.recentTerrainScrape || signals.recentWaterSplash || p.aero.terrainProximityWarn;
-    const missed = this.exercise !== 'ridge' && (p.pos.z < (this.crosswind ? -750 : -520) ||
+    const missed = !column && this.exercise !== 'ridge' && (p.pos.z < (this.crosswind ? -750 : -520) ||
       this.crosswind && !this.banked && p.pos.z < -350 ||
       !this.crossed && p.pos.z < -310 || !this.pulled && p.pos.z < -270);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
       this.#pilot = undefined;
       this.chain.reset();
+      this.column.reset();
       c.netWork = 0;
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
         p.controls.throttleLever ? '0 · CUT POWER' :
+        column && p.tier === 'velvet_saucer' && p.pos.z < 5 && p.pos.z > -93 ? 'PULL 1.5s' :
         this.exercise === 'wave' && p.tier === 'velvet_saucer' && p.pos.z < -58 ?
           (p.pos.z > -142 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
+      return;
+    }
+    if (column) {
+      if (this.#pilot !== p || sim.tickCount !== this.tick + 1) this.column.reset();
+      this.#pilot = p;
+      this.tick = sim.tickCount;
+      c.energyCue = this.column.observe(p, sim.flowField.thermals.find(t => t.id === 'th_5'), activeControl(p));
+      c.netWork = this.column.total;
       return;
     }
     if (this.exercise === 'ridge') {

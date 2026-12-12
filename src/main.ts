@@ -1,3 +1,4 @@
+import { sunApproach } from './sim/sunColumn';
 import { ridgeApproach } from './sim/liftChain';
 import { crosswindApproach, soarApproach } from './sim/soaring';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
@@ -1166,7 +1167,10 @@ class LaminarApp {
   }
 
   private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight): void {
-    if (chorus?.start === 'calibration' && !chorus.joined) {
+    if (chorus?.glide.exercise === 'column') {
+      enc = { ...enc, ...sunApproach() };
+      chorus.energyCue = '0 · CUT POWER';
+    } else if (chorus?.start === 'calibration' && !chorus.joined) {
       const layer = enc.shearLayers[0];
       const launch = chorus.glide.exercise === 'ridge' ? ridgeApproach(layer, enc.thermals) :
         chorus.glide.crosswind ? crosswindApproach(layer, this.nextTier) : soarApproach(layer, this.nextTier);
@@ -1231,7 +1235,7 @@ class LaminarApp {
       })),
     ];
 
-    if (chorus) {
+    if (chorus && chorus.glide.exercise !== 'column') {
       if (chorus.start === 'roche_slingshot') {
         spawns[0].pos = { x: 0, y: 1550, z: 300 };
         spawns[0].vel = { x: 0, y: 0, z: -80 };
@@ -2711,7 +2715,7 @@ class LaminarApp {
         this.closeHangarAndFly();
       });
     }
-    for (const exercise of ['crosswind', 'ridge'] as const) {
+    for (const exercise of ['crosswind', 'ridge', 'column'] as const) {
       const launch = panel.querySelector<HTMLButtonElement>('[data-' + exercise + ']');
       if (!launch) continue;
       if (exercise === 'crosswind' && this.nextTier === 'velvet_saucer') {
@@ -2720,9 +2724,10 @@ class LaminarApp {
         continue;
       }
       launch.addEventListener('click', () => {
-        const c = new ChorusFlight('practice', 'calibration');
+        const world = exercise === 'column' ? 'grand_harmonic' : 'calibration';
+        const c = new ChorusFlight('practice', world);
         c.glide.exercise = exercise;
-        this.loadEncounter(region('calibration'), false, true, c);
+        this.loadEncounter(region(world), false, true, c);
         this.closeHangarAndFly();
       });
     }
