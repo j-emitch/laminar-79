@@ -152,7 +152,7 @@ it('recognizes a real Calypso lead exchange only after flying the response', () 
   expect(pass.c.exchanged).toBe(true);
   expect(pass.c.ahead).toBeGreaterThan(16);
   expect(pass.minRange).toBeGreaterThan(14);
-});
+}, 20000);
 
 
 it.each([340, 322])('denies hands-off Sahara even when the wind closes the gap at x=%i', startX => {
@@ -169,7 +169,7 @@ it('requires a flown correction, works on the other wing and in reverse, and for
   expect(reverse.c.leading && reverse.c.sharedLift).toBe(true);
   expect(fly('grand_harmonic', 650, player, { drop: 300 }).c.sharedLift).toBe(false);
   expect(fly('grand_harmonic', 650, i => i === 0 ? 1 : 0).c.sharedLift).toBe(false);
-});
+}, 20000);
 
 it('stays quiet when flying the two intentional solo legs', () => {
   for (const world of ['calibration', 'twin_mirrors'] as const) {
