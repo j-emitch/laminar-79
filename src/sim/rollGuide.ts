@@ -236,8 +236,12 @@ export class RollGuide {
       if (!this.flare) {
         this.flareSink = sink;
         this.flareSpeed = p.aero.airspeed;
+        // With a weaker impulse the fast wing has less speed to trade
+        // for lift. Add a little full-travel pressure. The light yoke
+        // already has its own allowance in fineStroke.
+        const extra = this.light ? 0 : 0.0014 * jetDeficit(jump);
         this.flare = fast
-          ? 'TAP PULL ' + Math.min(0.13, Math.max(0.09, 0.121 + 0.006 * (sink - 15))).toFixed(2) + 's'
+          ? 'TAP PULL ' + Math.min(0.13, Math.max(0.09, 0.121 + 0.006 * (sink - 15) + extra)).toFixed(2) + 's'
           : oppose + (sink > 19 ? ' + PULL 0.39s' : ' + PULL 0.36s');
       }
       return this.flare;

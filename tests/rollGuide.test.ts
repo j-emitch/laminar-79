@@ -97,3 +97,11 @@ it.each([-3, -2, 0, 2, 3])('replans the roll after a %i tick opening error at 60
     }
   }
 });
+
+it('sizes a full-travel flare for the light jet at 60 Hz', () => {
+  const { c, calls, peak } = follow('stardust', 42 * 0.94, 30, 0, 2);
+  expect(calls).toContain('TAP PULL 0.13s');
+  expect(c.soaring, calls.join(' / ') + ' / ' + c.energyCue).toBe(true);
+  expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(150);
+  expect(peak).toBeLessThan(8.2);
+});
