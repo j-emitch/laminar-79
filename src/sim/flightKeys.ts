@@ -17,6 +17,7 @@ export class FlightKeys {
   private lastShiftMs = -Infinity;
   private lastXMs = -Infinity;
   private shiftBoost = false;
+  private readonly jetHeld = new Set<string>();
 
   clear(): void {
     this.changes.length = 0;
@@ -24,6 +25,7 @@ export class FlightKeys {
     this.pressed.clear();
     this.lastShiftMs = this.lastXMs = -Infinity;
     this.shiftBoost = false;
+    this.jetHeld.clear();
   }
 
   enqueue(code: string, down: boolean, timeMs: number): void {
@@ -34,11 +36,11 @@ export class FlightKeys {
     this.changes.splice(at, 0, { code, down, timeMs });
   }
 
-  retainBacklog(seconds: number, nowMs: number): number {
+  retainBacklog(seconds: number, nowMs: number, jets = false): number {
     // Match flightStepDue's tolerance when subtracting absolute frame timestamps.
     if (seconds <= MAX_BACKLOG_SEC + 1e-9) return seconds;
     // Resynchronize held keys, discarding completed taps in time we cannot simulate.
-    this.sample(nowMs - MAX_BACKLOG_SEC * 1000);
+    this.sample(nowMs - MAX_BACKLOG_SEC * 1000, false, jets);
     return MAX_BACKLOG_SEC;
   }
 
@@ -51,15 +53,30 @@ export class FlightKeys {
     return this.held.has(code) || this.pressed.has(code);
   }
 
-  sample(untilMs: number, invertPitch = false): RawKeyState {
+  /** The lever and the fore/aft rockers share keys, never a double-tap
+   * history. A held rocker stays isolated until its own release. */
+  private captureJets(): void {
+    this.lastShiftMs = this.lastXMs = -Infinity;
+    this.shiftBoost = false;
+    for (const code of this.held) {
+      if (code !== 'Space') this.jetHeld.add(code);
+    }
+  }
+
+  sample(untilMs: number, invertPitch = false, jets = false): RawKeyState {
     this.pressed.clear();
     let cut = false;
     let shiftTap = false;
+    if (jets && this.held.has('Space')) {
+      // Include the final sample even if the pilot releases SPACE first.
+      this.captureJets();
+    }
     while (this.changes.length && this.changes[0].timeMs <= untilMs + 1e-6) {
       const { code, down, timeMs } = this.changes.shift()!;
       const shift = code === 'ShiftLeft' || code === 'ShiftRight';
       if (!down) {
         this.held.delete(code);
+        this.jetHeld.delete(code);
         if (shift && !this.shiftHeld()) this.shiftBoost = false;
         continue;
       }
@@ -73,8 +90,15 @@ export class FlightKeys {
       }
       this.held.add(code);
       this.pressed.add(code);
+      if (jets && this.held.has('Space')) this.captureJets();
     }
 
+    const translating = jets && this.active('Space');
+    if (translating) {
+      this.captureJets();
+      cut = shiftTap = false;
+    }
+    const driveKey = (code: string) => this.active(code) && (translating || !this.jetHeld.has(code));
     const forward = this.active('KeyW') || this.active('ArrowUp');
     const back = this.active('KeyS') || this.active('ArrowDown');
     return {
@@ -85,8 +109,8 @@ export class FlightKeys {
       yawLeft: this.active('KeyQ'),
       yawRight: this.active('KeyE'),
       throttleMode: 'persistent',
-      throttleUp: this.active('ShiftLeft') || this.active('ShiftRight') || this.active('Equal') || this.active('NumpadAdd'),
-      throttleDown: this.active('KeyX') || this.active('Minus') || this.active('NumpadSubtract'),
+      throttleUp: driveKey('ShiftLeft') || driveKey('ShiftRight') || driveKey('Equal') || driveKey('NumpadAdd'),
+      throttleDown: driveKey('KeyX') || driveKey('Minus') || driveKey('NumpadSubtract'),
       throttleCut: cut || this.pressed.has('Digit0') || this.pressed.has('Backspace'),
       boost: this.active('ControlLeft') || this.active('ControlRight') || this.active('KeyN') ||
         this.active('MouseBoost') || this.shiftBoost || shiftTap,

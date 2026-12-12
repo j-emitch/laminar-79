@@ -1,3 +1,4 @@
+import { FlightKeys } from '../src/sim/flightKeys';
 import { expect, it } from 'vitest';
 import { region, transfer } from '../src/campaign/expedition';
 import { CHORUS, chorusInputs, chorusStep, ChorusFlight, wingSpawn } from '../src/sim/chorus';
@@ -213,3 +214,46 @@ it('takes the lead above the atmosphere when the exchange is active', () => {
   expect(c.ahead).toBeLessThan(43);
   expect(c.relativeSpeed).toBeLessThan(3);
 }, 15000);
+
+it.each(['KeyX', 'ShiftLeft'])('isolates repeated %s pulses from main drive until release', key => {
+  const { sim, step } = launch();
+  const keys = new FlightKeys();
+  const p = sim.getPlayer()!;
+  const lever = p.controls.throttleLever;
+  keys.enqueue('Space', true, 0);
+  keys.enqueue(key, true, 100);
+  keys.enqueue(key, false, 150);
+  keys.enqueue(key, true, 300);
+  keys.enqueue('Space', false, 350);
+  keys.enqueue(key, false, 410);
+  for (let i = 0; i < 55; i++) {
+    step(keys.sample(i * 1000 / 120, false, true));
+    expect(p.controls.throttleLever).toBe(lever);
+    expect(p.controls.boostRequested).toBe(false);
+    if (i === 41) {
+      expect(p.vel.z).toBeCloseTo(-80 + (key === 'KeyX' ? 1.6 : -1.6), 4);
+    }
+  }
+  keys.enqueue('Space', true, 470);
+  keys.enqueue('Digit0', true, 475);
+  step(keys.sample(480, false, true));
+  expect(p.controls.throttleLever).toBe(0);
+});
+
+it('keeps tap gestures available in solo flight, and accepts a new lever press after jets', () => {
+  const keys = new FlightKeys();
+  for (const mode of [false, true]) {
+    keys.clear();
+    keys.enqueue('Space', true, 1);
+    for (const key of ['ShiftRight', 'KeyX']) {
+      keys.enqueue(key, true, 10);
+      keys.enqueue(key, false, 30);
+      keys.enqueue(key, true, 80);
+    }
+    expect(keys.sample(100, false, mode)).toMatchObject({ boost: !mode, throttleCut: !mode });
+    keys.enqueue('Space', false, 110);
+    keys.enqueue('ShiftRight', false, 111);
+    keys.enqueue('ShiftLeft', true, 130);
+    expect(keys.sample(133, false, mode)).toMatchObject({ throttleUp: true, boost: !mode });
+  }
+});

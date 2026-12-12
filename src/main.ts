@@ -1295,11 +1295,18 @@ class LaminarApp {
     }
   }
 
+  private jetsAvailable(): boolean {
+    const p = this.sim.getPlayer();
+    return !!p?.flight?.chorus && p.pos.y >= 1100;
+  }
+
   private samplePlayerRawKeys(untilMs: number): RawKeyState {
-    const raw = this.flightKeys.sample(untilMs, this.invertPitch);
+    const jets = this.jetsAvailable();
+    const raw = this.flightKeys.sample(untilMs, this.invertPitch, jets);
     if (raw.throttleUp || raw.throttleDown || raw.throttleCut) this.cruiseThrottleActive = false;
     if (raw.signature) this.flapLatchActive = false;
-    raw.signature ||= this.flapLatchActive;
+    // A latched air brake is not a request to route the stick to the jets.
+    if (!jets) raw.signature ||= this.flapLatchActive;
     raw.toggleAntiIce ||= this.pendingAntiIceToggle;
     raw.cycleFlightLaw ||= this.pendingCycleFlightLaw;
     raw.trimUp ||= this.wheelTrimTimer > 0 && this.wheelTrimDir > 0;
@@ -1347,7 +1354,7 @@ class LaminarApp {
 
     if (!this.paused) {
       const backlog = this.accumulator + elapsed;
-      this.accumulator = this.flightKeys.retainBacklog(backlog, nowMs);
+      this.accumulator = this.flightKeys.retainBacklog(backlog, nowMs, this.jetsAvailable());
       if (this.accumulator < backlog) {
         // An omitted interval cannot prove a continuous load or a timely release.
         const player = this.sim.getPlayer();
