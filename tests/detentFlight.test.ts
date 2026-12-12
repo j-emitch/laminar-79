@@ -157,6 +157,8 @@ it('withdraws a stale knife-edge countdown if the roll dies away or reverses', (
   expect(target(1, 2)).toBe('[7] BANK 1/90° HOLD');
   expect(target(44, -25)).toBe('[7] BANK 44/90° HOLD');
   expect(target(-30, 48)).toBe('[7] BANK -30/90° HOLD');
+  expect(target(89.4, 170)).toBe('[7] BANK 89/90° NOW');
+  expect(target(91, -5)).toBe('[7] BANK 91/90° HOLD');
   expect(target(103, 164)).toBe('[7] BANK 103/90° LATE');
 });
 

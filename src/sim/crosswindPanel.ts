@@ -50,8 +50,8 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
       // release as usual. Forecast a little acceleration toward 180°/s.
       const rate = Math.max(1, knifeEdgeRate + Math.max(0, 180 - knifeEdgeRate) * 0.45);
       const left = (90 - progress) / rate;
-      const arrival = progress > 96 ? ' LATE' : left <= 0 ? ' NOW' :
-        knifeEdgeRate < 45 || left >= 0.995 ? ' HOLD' : ' −' + left.toFixed(2).replace(/^0/, '') + 's';
+      const arrival = progress > 96 ? ' LATE' : knifeEdgeRate < 45 || left >= 0.995 ? ' HOLD' :
+        left <= 1 / 120 ? ' NOW' : ' −' + left.toFixed(2).replace(/^0/, '') + 's';
       return stop + 'BANK ' + Math.round(progress) + '/90°' + arrival;
     }
     return stop + 'BANK ' + Math.round(progress < 0 && height > 6 && vertical < 0 ? progress + 360 : progress) +
