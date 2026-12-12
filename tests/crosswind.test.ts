@@ -17,13 +17,18 @@ const lines = {
 const knifeEdge = {
   pull: [[311,322], [492,552], [713,725]], right: [[391,593], [739,758]], left: [], end: 900,
 };
-type Change = 'knife-edge' | 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late'
+// With no load warning, pull before knife-edge while the jet can still
+// do more work. Matches the light-jet cam calls at 30 Hz, 250 ms lag.
+const light = {
+  pull: [[313,324], [485,545], [693,709]], right: [[393,596], [765,788]], left: [], end: 1000,
+};
+type Change = 'light' | 'knife-edge' | 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late'
   | 'roll long' | 'correct' | 'yaw held' | 'roll held' | 'pitch held' | 'timeout' | 'restart' | 'gap';
 
 function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
-  const weather = crosswindApproach(enc.shearLayers[0], tier);
+  const weather = crosswindApproach(enc.shearLayers[0], tier, change === 'light' ? 'light' : 'east');
   const jet = weather.shearLayers[0];
   if (change === 'flat') jet.upperWind = jet.lowerWind;
   if (change === 'mirror') jet.upperWind.x *= -1;
@@ -35,7 +40,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   const sample = sim.flowField.sample.bind(sim.flowField);
   sim.flowField.sample = (...args) => {
     const flow = sample(...args);
-    if (change === 'no vertical' || change === 'knife-edge') flow.velocity.y = 0;
+    if (change === 'no vertical' || change === 'knife-edge' || change === 'light') flow.velocity.y = 0;
     if (change === 'no horizontal') flow.velocity.x = flow.velocity.z = 0;
     return flow;
   };
@@ -47,7 +52,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
     const f = bodyAxes(p.quat).forward;
     return Math.atan2(f.x, -f.z);
   };
-  const line = change === 'knife-edge' ? knifeEdge : lines[tier];
+  const line = change === 'light' ? light : change === 'knife-edge' ? knifeEdge : lines[tier];
   const cues = new Set<string>();
   const extended = change === 'roll long' || change === 'correct';
   const end = change === 'late' || change === 'roll long' ? 1140 : change === 'timeout' ? 1260 : line.end;
@@ -104,7 +109,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
       altitude = p.pos.y;
       course = heading();
     }
-    if (change === 'knife-edge' && c.soaring) break;
+    if ((change === 'knife-edge' || change === 'light') && c.soaring) break;
   }
   if (tier === 'stardust') expect([...cues].some(cue => cue.includes('PULL'))).toBe(false);
   return { success: c.soaring, cue: c.energyCue, flightCue: p.flight?.cue, gain: kinetic(p.vel) - start, dv: vLen(p.vel) - speed,
@@ -172,6 +177,19 @@ it.each([120, 240, 480, 960])('keeps Stardust above the energy margin at %i Hz',
   expect(r.gain - r.gravity).toBeCloseTo(r.horizontal + r.cost, 7);
   expect(r.horizontal + r.cost).toBeGreaterThan(180);
   expect(r.dv).toBeGreaterThan(2.8);
+}, 20000);
+
+it.each([120, 240, 480, 960])('preserves surplus on the gentler east jet at %i Hz', hz => {
+  const r = fly('stardust', 'light', hz);
+  expect(r.success, JSON.stringify(r)).toBe(true);
+  expect([r.crossings, r.prop, r.assist, r.risk, r.vertical]).toEqual([2, 0, 0, 0, 0]);
+  expect(r.peak).toBeLessThan(7.5);
+  expect(Math.abs(r.dh)).toBeLessThan(2);
+  expect(Math.abs(r.heading)).toBeLessThan(3 * Math.PI / 180);
+  expect(Math.abs(r.course)).toBeLessThan(2 * Math.PI / 180);
+  expect(r.gain - r.gravity).toBeCloseTo(r.horizontal + r.cost, 7);
+  expect(r.horizontal + r.cost).toBeGreaterThan(300);
+  expect(r.dv).toBeGreaterThan(4.5);
 }, 20000);
 
 it('indicates a starboard drift through the missed exit and accepts an early left correction', () => {
