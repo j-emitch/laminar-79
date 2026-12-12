@@ -26,9 +26,13 @@ If the opening pull feels too quick, try **O + PULL 0.23s**. Using O selects the
 
 In the flare, check the pitch call again. In a steep dive you might see **O + PULL 0.38s**. When the ground track is closing fast, the call to roll level can arrive before the sink stops. Keep O held for the next short press if you like. On the west jet you will roll left to level off. Release the roll, watch both track and height settle, then check the energy you kept. For an overshoot, try easing off the roll sooner next time. If the nose rises too fast through the entry height, shorten the flare.
 
-O selects 40% pitch travel and 56% roll travel ahead of the spring and nonlinear response. You still set the duration. A digit overrides O for a measured stroke. Each technique can be used independently.
+O selects 40% pitch travel and 56% roll travel ahead of the spring and nonlinear response. You still set the duration. The long pitch stops and all measured roll strokes retain full travel even if O is held.
 
 **Catch the exit.** If your line is nearly level but the nose is still falling, look for one last **O + PULL** with a duration. This is a small, manual correction. As the descent slows, release pitch and watch V trend toward zero. If you overdid the flare and are climbing too fast through the return height, you might see **O + PUSH** instead. Hold O and tap W for the push, or S with inverted controls. Leave the yoke centered after the correction. The call disappears when you respond and expires in under half a second. If you miss it, use your height and speed to decide whether the glide can still be saved.
+
+**Measure the last tap.** When you see **O + PULL 0.11s [6]**, hold O and 6, then press S and let go of all three. With inverted pitch use W. You can tap quickly or linger on the keys. The cam delivers one light pressure lasting about 0.11 seconds. O with 4 and 5 selects about 0.07 and 0.09 seconds respectively. Leave out the digit to time the pressure yourself. Fresh opposite pressure cancels the stroke.
+
+**Watch the bank.** A shallow counterbank might need just **TAP LEFT 0.13s** in a westbound jet. Watch your track come back toward north. Even a 20° bank keeps turning the craft as the nose straightens. If the leveling call comes late, roll once to stop the drift. A light jet calls for an earlier pull across the wind. Watch the flare duration change with sink and airspeed on the way out.
 
 ### Optional yoke stops
 
@@ -42,6 +46,7 @@ Each stop sets a nominal duration in seconds, rounded to the nearest 120 Hz tick
 | --- | --- | --- | --- | --- | --- | --- |
 | Sol pitch or roll | .12 | .23 | .36 | .39 | .50 | .86 |
 | Stardust pitch | .09 | .11 | .13 | .50 | .54 | .57 |
+| Stardust pitch with O | .07 | .09 | .11 | .50 | .54 | .57 |
 | Stardust roll | .07 | .09 | .13 | .15 | .16 | .19 |
 
 **Read the work split.** H is horizontal wind work, V is vertical wind work and D is the signed aerodynamic loss. The three figures sum to net air work within display rounding. If H stays small, bank across the jet before leaving it. If H is large and D nearly cancels it, try a gentler recovery. If you reapply power, **LAST** marks the previous unpowered interval.
@@ -71,7 +76,7 @@ All intervals include both endpoints, counted from zero at 120 Hz. Use stock equ
 | Sun Column | Velvet Saucer | 196–375 | | | |
 | Sun Column | Stardust | 360–377 | 550–569 | | |
 
-For a manual Stardust crossing with O, try the light east jet. Pull lightly at ticks 311–338. Hold a full right roll at 401–604, adding a full pull at 497–558. Pull lightly at 691–728 and roll lightly right at 781–823. In the west jet use the opposite roll, extend the full pull through tick 561 and use light pressures at 693–730 and 779–821. These cards follow the calls at 60 Hz with 250 ms reaction time. Try the regular east jet with the first light pull released eight ticks early or late. Read the next calls afresh. The time to bank changes with the climb.
+For a manual Stardust crossing with O, try the light east jet. Pull lightly at ticks 311–338. Hold a full right roll at 401–604, adding a full pull at 493–553. Pull lightly at 687–729 and roll lightly right at 781–823. In the west jet use the opposite roll, make the full pull at 497–561 and use light pressures at 693–730 and 779–821. These cards follow the calls at 60 Hz with 250 ms reaction time. Try the regular east jet with the first light pull released eight ticks early or late. Read the next calls afresh. The time to bank changes with the climb.
 
 Try two recovery drills on the east jet. In Stardust, pull at 312–322, 490–553 and 708–716. Roll right at 393–591 and 762–782. This line comes down short. For a long flare, pull at 312–321, 498–564 and 696–713. Roll right at 404–602 and 748–769. In both drills use full travel on the first five inputs. Let the first attempt miss, then repeat and take the light correction a quarter second after the call. Compare the result with your first pass.
 
