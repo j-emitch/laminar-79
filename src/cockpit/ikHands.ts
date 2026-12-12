@@ -86,6 +86,7 @@ export class EmbodiedPilotRig {
   private readonly jointBeadGeo: THREE.SphereGeometry;
 
   // Smooth tactile actuation state
+  private controls?: AircraftState['controls'];
   private fireBlend = 0;
   private fireKickTimer = 0;
   private lockBlend = 0;
@@ -559,6 +560,15 @@ export class EmbodiedPilotRig {
     dt = 1 / 60
   ): void {
     const safeDt = clamp(dt, 0.001, 0.05);
+
+    // The same cockpit model is reused on an instant relaunch. A fresh
+    // set of controls starts a new gesture, even on a local retry where
+    // the aircraft and clock survive. Continuous flight keeps the lag.
+    if (this.controls !== craft.controls) {
+      this.controls = craft.controls;
+      this.fireBlend = this.fireKickTimer = this.lockBlend = 0;
+      this.gripEffort = this.gStrainSmooth = this.boostPress = 0;
+    }
 
     // Smooth actuation channels driven by live flight controls
     const fireRaw =

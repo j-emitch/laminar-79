@@ -361,6 +361,47 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
   },
 );
 
+it('starts a newly seated pilot with fresh gloves but carries strain through an ordinary unload', () => {
+  mockCanvas();
+  const cockpit = buildCockpitForTier('sol_drifter');
+  const world = region('grand_harmonic');
+  const sim = new FluidSimEngine(1979);
+  const launch = () => {
+    sim.initWorld({ ...world, encounterId: world.id, spawns: [{
+      id: 'p', name: 'P', tier: 'sol_drifter', isPlayer: true, autoTrim: true,
+      upgrades: createDefaultDossier().upgrades, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+    }] });
+    const p = sim.getPlayer()!;
+    const s = sim.step({});
+    return { p, s };
+  };
+  const lamps = () => {
+    const colors: number[] = [];
+    cockpit.pilotRig.group.traverse(node => {
+      if (node instanceof Mesh && node.geometry instanceof SphereGeometry &&
+          node.geometry.parameters.radius === 0.0043) colors.push(node.material.emissive.getHex());
+    });
+    return colors;
+  };
+  const { p, s } = launch();
+  const frame = (g: number) => {
+    p.flight!.hullG = p.flight!.pilotG = g;
+    cockpit.update(p, s, 1 / 120);
+    return lamps();
+  };
+  const idle = frame(1.28);
+  expect(idle).toEqual(Array(8).fill(0x00d8ec));
+  for (let tick = 0; tick < 69; tick++) frame(5.68);
+  expect(frame(1.28)).toEqual(Array(8).fill(0xf0be4d));
+  p.controls = { ...p.controls };
+  expect(frame(1.28)).toEqual(idle);
+  for (let tick = 0; tick < 69; tick++) frame(5.68);
+  const fresh = launch();
+  cockpit.update(fresh.p, fresh.s, 1 / 120);
+  expect(lamps()).toEqual(idle);
+  cockpit.crt.texture.dispose();
+});
+
 it('shows the same one-tick auto trim at any cadence and releases the wheel on retry', () => {
   mockCanvas();
   const cockpit = buildCockpitForTier('sol_drifter');
