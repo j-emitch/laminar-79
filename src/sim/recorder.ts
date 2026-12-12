@@ -2,7 +2,7 @@ import { surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
 import { gaugePressureKPa, VENT } from './depths';
-import { bodyAxes, vec3, vLen, vSub } from './math';
+import { bodyAxes, vec3, vDot, vLen, vSub } from './math';
 import type { AircraftState, SimSignals } from './types';
 
 export const RECORDER = { x: 0, depth: 14, z: 236, radius: 11 };
@@ -26,9 +26,47 @@ class Pickup {
   breached = false;
   airborne = false;
   stable = 0;
+  assist = '';
+  release = false;
+  exitTick = 0;
+  trend = 0;
+  report = '';
 }
 
 const attempts = new WeakMap<AircraftState, Pickup>();
+
+// Give the pilot time to release before the jets spool down or the flaps
+// retract. The targets are velocities, so faster entries need earlier taps.
+// Missing this optional window never cancels an otherwise sound rescue.
+function launchCue(a: Pickup, p: AircraftState) {
+  const { signature, yaw } = p.controls;
+  const velvet = p.tier === 'velvet_saucer', ring = p.tier === 'stardust';
+  if (!a.release && signature > .5 && p.flowSample.velocity.y > 1) {
+    if (velvet && p.controls.throttle > .1) {
+      const slide = vDot(p.vel, bodyAxes(p.quat).right);
+      a.assist = 'JETS';
+      a.release = (Math.abs(yaw) > .35 && Math.abs(slide) > 3) || p.vel.y >= 16;
+    } else if (ring && (p._propulsion?.boostLevel ?? 0) > .2) {
+      a.assist = 'RING';
+      a.release = p.vel.y >= 14;
+    } else if (!velvet && !ring) {
+      a.assist = 'FLAPS';
+      a.release = p.vel.y >= 12;
+    }
+  }
+  if (a.release) return velvet ? 'RELEASE · CENTER JETS' : ring ? 'RELEASE · COAST' : 'RELEASE · RETRACT';
+  return velvet ? 'Q/E + SPACE · VECTOR UP' : ring ? 'N + SPACE · VORTEX' : 'SPACE · LIFT FLAPS';
+}
+
+// Record the first clear frame only. Later corrections must not inflate the
+// result. For Velvet, show signed lateral velocity in the pilot's own frame.
+function breachReport(a: Pickup, p: AircraftState) {
+  const slide = vDot(p.vel, bodyAxes(p.quat).right);
+  const side = a.assist === 'JETS' && Math.abs(slide) > 1;
+  const label = side ? slide < 0 ? 'LEFT' : 'RIGHT' : a.assist || 'RISE';
+  const speed = side ? Math.abs(slide) : p.vel.y;
+  return `SAFE · ${label} ${speed.toFixed(1)}M/S`;
+}
 
 export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, s: SimSignals) {
   const f = p.flight!;
@@ -44,7 +82,10 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     f.cueAction = diving ? 'dive' : undefined;
   };
   if (c.mode === 'practice' && c.surf) return cue(surfCue(sim, p, c, s));
-  if (c.recorder) return cue(c.mode === 'practice' ? 'RECORDER SAFE' : '');
+  if (c.recorder) {
+    const report = attempts.get(p)?.report || 'RECORDER SAFE';
+    return cue(c.mode === 'practice' ? report : '');
+  }
   const { x, z } = p.pos;
   const distance = Math.hypot(x - RECORDER.x, z - RECORDER.z);
   const vent = Math.hypot(x - VENT.x, z - VENT.z);
@@ -72,18 +113,36 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   if (a) a.tick = sim.tickCount;
   if (f.medium === 'air') {
     if (a?.breached && (a.airborne || p.vel.y > 1)) {
-      a.airborne = true;
+      const slope = p.vel.y / Math.max(vLen(p.vel), 1);
+      if (!a.airborne) {
+        a.report = breachReport(a, p);
+        a.exitTick = sim.tickCount;
+        a.trend = slope;
+        a.airborne = true;
+      }
       const axes = bodyAxes(p.quat);
       const clear = (p.aero.agl ?? 0) > 8 && !p.aero.terrainProximityWarn && !p.aero.isStalled;
-      const steady = axes.up.y > .86 && vLen(p.omega) < .45 && Math.abs(p.vel.y) < .42 * vLen(p.vel);
+      const steady = axes.up.y > .86 && vLen(p.omega) < .45 && Math.abs(slope) < .42;
       a.stable = clear && steady && Math.abs(p.controls.pitch) < .35 ? a.stable + 1 : 0;
       if (a.stable >= 72) {
         c.recorder = true;
         c.coupled = false;
-        attempts.delete(p);
-        return cue('RECORDER SAFE');
+        if (c.mode !== 'practice') attempts.delete(p);
+        return cue(c.mode === 'practice' ? a.report : 'RECORDER SAFE');
       }
-      return cue('LEVEL OUT · HOLD');
+      if (a.stable) return cue('HOLD HEADING');
+      // Sample the settling trend before prompting a correction. Stardust
+      // often trims itself within a second. Velvet's jets can leave it
+      // climbing well past that. A falling nose needs time to take effect.
+      const age = sim.tickCount - a.exitTick;
+      // Exponential smoothing lags a linear trend by twelve ticks.
+      const steep = age >= 24 && slope > .42 && slope + (slope - a.trend) * 10 > .42;
+      a.trend += (slope - a.trend) / 13;
+      if (steep && axes.forward.y > .22 && p.omega.x > -.16 && p.controls.pitch > -.3) {
+        return cue('LOWER NOSE GENTLY');
+      }
+      if (slope < -.42) return cue('RAISE NOSE GENTLY');
+      return cue('LEVEL WINGS · EASE OFF');
     }
     c.coupled = false;
     attempts.delete(p);
@@ -138,6 +197,8 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   if (p.vel.y <= 0 || vent > VENT.radius * 2 || (a.breached && f.medium === 'submerged')) {
     a.rising = a.breached = false;
     a.plumeTicks = 0;
+    a.assist = '';
+    a.release = false;
   }
   if (a.plumeTicks >= 12) a.rising = true;
   if (f.medium === 'breaching' && !a.rising) {
@@ -148,9 +209,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   if (f.medium === 'breaching' && a.rising && p.vel.y > 0) a.breached = true;
   if (a.rising) {
     if (f.medium === 'breaching') return cue('RISE THROUGH SWELL');
-    const assist = p.tier === 'stardust' ? 'N + SPACE · VORTEX' :
-      p.tier === 'velvet_saucer' ? 'SPACE · VECTOR UP' : 'SPACE · LIFT FLAPS';
-    return cue(assist);
+    return cue(launchCue(a, p));
   }
   if (vent < 50) return cue('PULL UP AT VENT');
   return cue(`LOCKED · VENT ${Math.round(vent)} M`);
