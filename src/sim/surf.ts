@@ -42,9 +42,11 @@ interface Face {
   tick: number;
   arrival: number;
   climb: number;
+  cut: number;
 }
 
 const faces = new WeakMap<AircraftState, Face>();
+const diveUntil = new WeakMap<AircraftState, number>();
 
 /** Project a descending keel through the displaced mesh. A one-point
  * lookahead can see through a narrow rising face into the trough beyond
@@ -60,7 +62,7 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
   // The spectrum cannot displace a vertex more than 6.5 m vertically.
   const clearance = keel - field.waterHeightAt(pos.x, pos.z);
   let lo = Math.max(0, (clearance - 6.5) / -vel.y);
-  const face = { tick: sim.tickCount, arrival: Infinity, climb: 0 };
+  const face = { tick: sim.tickCount, arrival: Infinity, climb: 0, cut: 0 };
   for (let hi = lo; hi <= 2.6; hi += .12) {
     if (keel + hi * vel.y > at(hi).height) {
       lo = hi;
@@ -76,6 +78,12 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
     // and the distance the pilot is running uphill across the wave.
     face.climb = (vDot(normal, velocity) - normal.x * vel.x - normal.z * vel.z) / normal.y;
     face.arrival = sim.simTime + hi;
+    // A grazing intersection can slip aft before the bow cuts through.
+    // Probe another stick-response interval into the moving surface.
+    if (p.flight?.chorus?.openWater) {
+      const through = hi + .12;
+      face.cut = at(through).height - keel - through * vel.y;
+    }
     break;
   }
   faces.set(p, face);
@@ -91,6 +99,7 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (f.medium !== 'air' || !p.aero.overWater || (p.aero.agl ?? Infinity) > 25) c.surfClear = false;
   else if (sim.tickCount % 6 === 0 || !faces.has(p)) c.surfClear = deepRun(sim, p);
   if (s.recentTerrainScrape || p.decohered) readings.delete(p);
+  if (!c.surfClear || s.recentWaterSplash || p.vel.y >= -1) diveUntil.delete(p);
   if (f.medium !== 'air') {
     readings.delete(p);
     faces.delete(p);
@@ -108,9 +117,15 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
     });
   }
   const reading = readings.get(p);
-  if (reading && sim.tickCount - reading.tick < 360) return reading.result;
+  if (reading && sim.tickCount - reading.tick < 360) {
+    if (c.openWater) return 'SKIPPED · EASE OFF';
+    return reading.result;
+  }
   if (!p.aero.overWater) return 'RETURN TO SEA';
   if (p.vel.y >= -1) return 'DIVE OR SKIP AGAIN';
+  // Once called, allow time for reaction and stick travel even if the next
+  // forecast shifts to the following wave. Safety and an abort still win.
+  if (c.openWater && sim.simTime <= (diveUntil.get(p) ?? -1)) return DIVE_CUE;
   const face = forecast(sim, p);
   const lead = face.arrival - sim.simTime;
   if (!Number.isFinite(lead)) return 'SCAN · KEEP SHALLOW';
@@ -119,8 +134,11 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (c.openWater) {
     // Penetrate the same face instead of bouncing off it. The faster
     // Stardust pitch response needs less lead than the Saucer.
-    const window = p.tier === 'stardust' ? .35 : p.tier === 'velvet_saucer' ? .42 : .4;
-    return c.surfClear && lead <= window ? DIVE_CUE : phase + ' · WAIT TO DIVE';
+    const window = p.tier === 'stardust' ? .35 : p.tier === 'velvet_saucer' ? .42 :
+      face.cut < .5 ? .59 : .4;
+    if (!c.surfClear || lead > window) return phase + ' · WAIT TO DIVE';
+    diveUntil.set(p, face.arrival + .12);
+    return DIVE_CUE;
   }
   if (p.tier === 'sol_drifter') {
     if (!steep) return phase + ' · NO FLAPS';

@@ -234,7 +234,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       const pressure = gaugePressureKPa(f.depthM, p.aero.localG ?? s.playerLocalG ?? 1);
       if (distance > 80) return cue(`RIDE JET · ${pressure} KPA`);
       if (speed >= 65) return cue('REDUCE POWER');
-      return cue(`14M · ${pressure} KPA · ${Math.round(distance)}M`);
+      return cue(`AIM 14M · ${pressure} KPA · ${Math.round(distance)}M`);
     }
   }
   // Count a real assisted climb. The thermal extends beyond the water jet

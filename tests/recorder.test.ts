@@ -70,6 +70,7 @@ it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recor
   expect(pressureTicks).toBeGreaterThanOrEqual(150);
   expect(lift).toBe(true);
   expect(cues.has('PULL UP AT VENT')).toBe(true);
+  expect([...cues].some(cue => cue.startsWith('AIM 14M · '))).toBe(true);
   expect([...cues].some(cue => /RIDE JET · [1-9][0-9]* KPA/.test(cue))).toBe(true);
   const assist = tier === 'stardust' ? 'VORTEX' : tier === 'sol_drifter' ? 'FLAPS' : 'VECTOR UP';
   expect([...cues].some(cue => cue.endsWith(assist))).toBe(true);
@@ -143,7 +144,7 @@ it.each([true, false])('respects held dive intent after Stardust settles to plan
 // Delay control changes by a realistic reaction and sample at the waterline.
 function breach(
   tier: CraftTierId, assist: 'left' | 'right' | 'straight' | 'plain' | 'boost' | 'late',
-  reaction: number, matchedRelease?: number, offshore = false
+  reaction: number, matchedRelease?: number, offshore = false, phase = 0
 ) {
   const sim = new FluidSimEngine(441), world = region('twin_mirrors');
   const spawn: CraftSpawnConfig = {
@@ -152,9 +153,10 @@ function breach(
   };
   recorderApproach(spawn, world.terrainConfig.waterLevel!, offshore);
   sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
+  if (phase) sim.simTime = phase / 120;
   const p = sim.getPlayer()!, f = p.flight!, c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.openWater = offshore;
-  let push = Infinity, coast = Infinity, face = 0, enteredAt = 0, beaconTicks = 0;
+  let push = Infinity, coast = Infinity, face = 0, enteredAt = 0, beaconTicks = 0, uninterrupted = 0;
   let pull = Infinity, deploy = Infinity, release = matchedRelease ?? Infinity, level = Infinity;
   let peak = 0, minCharge = 1, exitTick = 0, sawCatch = false, peakCue = '';
   let rise = 0, slide = 0, forward = 0, charge = 1;
@@ -179,6 +181,10 @@ function breach(
     if (offshore) {
       const action = timedAction(instruments(s, p));
       if (action.includes('SHIFT')) push = Math.min(push, i + reaction + 1);
+      if (Number.isFinite(push) && !enteredAt && f.medium === 'air') {
+        expect(c.oceanCue).toContain('SHIFT');
+        uninterrupted++;
+      }
       if (action === 'RELEASE · RIDE CURRENT') coast = Math.min(coast, i + reaction + 1);
       if (s.recentWaterSplash && !enteredAt) {
         enteredAt = p.pos.z;
@@ -207,7 +213,7 @@ function breach(
   }
   expect(c.recorder).toBe(true);
   return { rise, slide, forward, charge, level, release, report: c.oceanCue,
-    peak, minCharge, exitTick, sawCatch, peakCue, enteredAt, face, beaconTicks };
+    peak, minCharge, exitTick, sawCatch, peakCue, enteredAt, face, beaconTicks, uninterrupted };
 }
 
 it('trades forward speed for a stronger flapped exit and records the actual launch', () => {
@@ -257,6 +263,7 @@ it('gives a southbound vent bearing after a missed pull without awarding an exit
   expect(c.coupled).toBe(true);
   expect(f.medium).toBe('submerged');
   expect(cues.has('PULL UP AT VENT')).toBe(true);
+  expect([...cues].some(cue => cue.startsWith('AIM 14M · '))).toBe(true);
   expect(c.oceanCue).toMatch(/^TURN BACK · VENT 1[78]\d°$/);
   expect(c.recorder).toBe(false);
 });
@@ -270,3 +277,11 @@ it.each(['sol_drifter','velvet_saucer','stardust'] as const)(
     expect(route.beaconTicks).toBeGreaterThan(600);
     expect(route.report).toContain('SAFE');
   });
+
+
+it('gives Sol enough lead to cut a receding face and holds the command until entry', () => {
+  const shifted = breach('sol_drifter', 'straight', 24, undefined, true, 160);
+  expect(shifted.face).toBeGreaterThan(2.8);
+  expect(shifted.uninterrupted).toBeGreaterThan(55);
+  expect(shifted.report).toContain('SAFE');
+});
