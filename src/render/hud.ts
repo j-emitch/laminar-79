@@ -1,3 +1,5 @@
+import { projectVelocity } from '../hud/flightPath';
+import { SPACE_ALTITUDE } from '../sim/passage';
 import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
 import { CHORUS } from '../sim/chorus';
 import { chorusGuidance, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
@@ -152,6 +154,7 @@ export class FlightHud {
   private readonly lockArcEl: SVGPathElement;
   private readonly boresightEl: SVGGElement;
   private readonly fpmEl: SVGGElement;
+  private readonly aftEl: SVGTextElement;
   private readonly aoaTetherEl: SVGLineElement;
   private readonly speedEl: HTMLElement;
   private readonly machEl: HTMLElement;
@@ -390,6 +393,8 @@ export class FlightHud {
 
         <!-- Prograde Flight-Path Marker (FPM: true air-relative velocity vector) -->
         <g id="hud-fpm" class="hud-fpm" stroke="#42ffd2" fill="none" stroke-width="1.7" stroke-linecap="round">
+          <text id="hud-fpm-aft" x="0" y="23" font-family="monospace" font-size="13" font-weight="bold"
+                fill="#ffdc80" text-anchor="middle" paint-order="stroke" stroke="#14202e" stroke-dasharray="none" stroke-width="3">AFT</text>
           <circle cx="0" cy="0" r="6.5" />
           <line x1="-17" y1="0" x2="-6.5" y2="0" />
           <line x1="6.5" y1="0" x2="17" y2="0" />
@@ -527,6 +532,7 @@ export class FlightHud {
     this.lockArcEl = root.querySelector('#hud-lock-arc')!;
     this.boresightEl = root.querySelector('#hud-boresight')!;
     this.fpmEl = root.querySelector('#hud-fpm')!;
+    this.aftEl = root.querySelector('#hud-fpm-aft')!;
     this.aoaTetherEl = root.querySelector('#hud-aoa-tether')!;
     this.speedEl = root.querySelector('#hud-speed')!;
     this.machEl = root.querySelector('#hud-mach')!;
@@ -1635,42 +1641,48 @@ export class FlightHud {
       this.boresightEl.style.display = 'none';
     }
 
-    // 7. Prograde Flight-Path Vector (FPM: true air-relative velocity vector projected through camera basis)
-    const vRel = vSub(player.vel, player.flowSample.velocity);
+    // 7. In orbit prograde follows inertial drift. In atmosphere it
+    // follows the air mass so wind correction remains visible.
+    const orbital = !air && player.pos.y >= SPACE_ALTITUDE;
+    const vRel = orbital ? player.vel : vSub(player.vel, player.flowSample.velocity);
     const vRelLen = vLen(vRel);
     let rawOffsetX = 0;
     let rawOffsetY = 0;
-    if (vRelLen > 4) {
+    const glassHalfW = Math.min(260, w * 0.29);
+    const glassMinY = Math.max(188, cy - Math.min(205, h * 0.27));
+    const glassMaxY = cy + Math.min(102, h * 0.155);
+    let offAxis = false;
+    let aft = false;
+    this.fpmEl.style.display = orbital && vRelLen < 0.1 ? 'none' : '';
+    if (orbital ? vRelLen >= 0.1 : vRelLen > 4) {
       const vUnit = vNorm(vRel);
       const fvx = vUnit.x * camRightX + vUnit.y * camRightY + vUnit.z * camRightZ;
       const fvy = vUnit.x * camUpX + vUnit.y * camUpY + vUnit.z * camUpZ;
       const fvz = vUnit.x * camFwdX + vUnit.y * camFwdY + vUnit.z * camFwdZ;
-      if (fvz > 0.15) {
-        const fpmScreenX = cx + (fvx / fvz) * focalPx;
-        const fpmScreenY = cy - (fvy / fvz) * focalPx;
-        rawOffsetX = fpmScreenX - bx;
-        rawOffsetY = fpmScreenY - by;
-      }
+      const p = projectVelocity(fvx, fvy, fvz, focalPx, glassHalfW, cy - glassMinY, glassMaxY - cy);
+      rawOffsetX = cx + p.x - bx;
+      rawOffsetY = cy + p.y - by;
+      offAxis = p.edge;
+      aft = fvz < 0;
     }
 
     const safeDt = clamp(dt, 0.001, 0.05);
-    const smoothAlpha = this.fpmInitialized ? 1 - Math.exp(-safeDt / 0.022) : 1;
-    this.fpmInitialized = true;
+    // Do not interpolate a reciprocal direction through the boresight.
+    const smoothAlpha = !offAxis && this.fpmInitialized ? 1 - Math.exp(-safeDt / 0.022) : 1;
+    this.fpmInitialized = !offAxis;
     this.smoothFpmOffsetX += (rawOffsetX - this.smoothFpmOffsetX) * smoothAlpha;
     this.smoothFpmOffsetY += (rawOffsetY - this.smoothFpmOffsetY) * smoothAlpha;
-
-    const glassHalfW = Math.min(260, w * 0.29);
-    const glassMinY = Math.max(188, cy - Math.min(205, h * 0.27));
-    const glassMaxY = cy + Math.min(102, h * 0.155); // Strictly above cockpit CRT & glareshield
 
     const targetFx = bx + this.smoothFpmOffsetX;
     const targetFy = by + this.smoothFpmOffsetY;
     const fx = clamp(targetFx, cx - glassHalfW, cx + glassHalfW);
     const fy = clamp(targetFy, glassMinY, glassMaxY);
-    const isClamped = Math.abs(fx - targetFx) > 1.5 || Math.abs(fy - targetFy) > 1.5;
+    const isClamped = offAxis || Math.abs(fx - targetFx) > 1.5 || Math.abs(fy - targetFy) > 1.5;
 
     this.fpmEl.setAttribute('transform', `translate(${fx.toFixed(1)}, ${fy.toFixed(1)})`);
     this.fpmEl.classList.toggle('clamped', isClamped);
+    this.aftEl.style.display = aft ? '' : 'none';
+    this.aftEl.setAttribute('y', fy > cy ? '-21' : '23');
 
     const fpmColor =
       player.aero.soarBoostPulse > 0.25
@@ -1983,7 +1995,7 @@ export class FlightHud {
       const inPeriapsis =
         centerDist > (body.radius ?? 0) &&
         centerDist <= (body.periapsisShellRadius ?? body.radius * 2.2);
-      const slingshotReady = inPeriapsis || bodyPull > 0.22;
+      const slingshotReady = !sim.getPlayer()?.flight?.chorus && (inPeriapsis || bodyPull > 0.22);
       const markerOpacity = slingshotReady
         ? 0.96
         : isNearby
