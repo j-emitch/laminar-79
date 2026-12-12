@@ -212,3 +212,39 @@ it('times a stop one physics tick after sampling, including across ring wrap and
   expect(sampleTick(tape.snapshot(true)!)).toBe(95 * 30);
   expect(tape.snapshot(true)?.tailTicks).toBeUndefined();
 });
+
+it('keeps the failing tick of an interrupted hold even if the crew rematches before the next sample', () => {
+  const { craft } = start();
+  const flight = flightOf(craft);
+  flight.world = 'roche_slingshot';
+  const c = flight.chorus!;
+  c.range = 52;
+  c.relativeSpeed = 0.1;
+  for (let i = 1; i <= 90; i++) {
+    // A sideways slip with zero radial closure breaks the hold for one tick.
+    c.matchedSeconds = (i < 37 ? 480 + i : i - 37) / 120;
+    c.relativeSpeed = i === 37 ? 3.01 : 0.1;
+    c.tape.record(craft, i);
+  }
+  const tape = c.tape.snapshot()!;
+  expect(tape.samples.map(row => row.slice(10))).toEqual([
+    [10, 510, 0, 0], [10, 23, 516, 2], [10, 53, 0, 0],
+  ]);
+  const rescue = stamps('rescue').slice(0, 4);
+  const attempt = { direction: 'rescue', index: 4, tape };
+  const loaded = readRescueLog(JSON.parse(JSON.stringify({ rescue, attempt })), true);
+  expect(loaded).toEqual({ rescue, reverse: [], attempt });
+  expect(loaded.attempt?.tape.samples[1]).not.toBe(tape.samples[1]);
+  const invalid = [
+    { direction: 'reverse' }, { index: 0 }, { index: 5 }, { index: { toString: 1 } },
+    { tape: { ...tape, samples: tape.samples.slice(0, 1) } },
+    ...[[10, 601, 0, 0], [10, 0, 600, 2], [10, 0, 3, 10], [10, 0, 3]].map(end =>
+      ({ tape: { ...tape, samples: tape.samples.map(row => [...row.slice(0, 10), ...end]) } })),
+  ];
+  for (const bad of invalid) {
+    expect(readRescueLog({ rescue, attempt: { ...attempt, ...bad } }, true)).toEqual({ rescue, reverse: [] });
+  }
+  expect(readRescueLog({ rescue, attempt }, false)).toEqual({ rescue: [], reverse: [] });
+  const school = { direction: 'practice', index: 2, tape };
+  expect(readRescueLog({ attempt: school }, false)).toEqual({ rescue: [], reverse: [], attempt: school });
+});
