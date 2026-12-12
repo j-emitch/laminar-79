@@ -151,6 +151,7 @@ export class SoaringLine {
   readonly chain = new LiftChain();
   readonly column = new SunColumn();
   get crosswind() { return this.exercise === 'crosswind'; }
+  get tracking() { return !!this.#pilot; }
   wind = 0;
   horizontalWind = 0;
   drag = 0;
