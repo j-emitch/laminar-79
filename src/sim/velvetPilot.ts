@@ -77,8 +77,20 @@ class Rock {
   private first = 0;
   private firstStroke = false;
   private secondStroke = false;
+  private firstTicks = 0;
+  private middleTicks = 0;
+  private advice = '';
+  private remaining = 0;
+
+  get cue(): string { return this.remaining > 0 ? this.advice : ''; }
+
+  retry(reason = 'LEVEL & RETRY'): void {
+    this.advice = 'ROCK · ' + reason;
+    this.remaining = 360;
+  }
 
   sample(a: AircraftState, replying = false): boolean {
+    if (this.remaining) this.remaining--;
     const { _saluteSeq: stage, wingRockSalutePulse } = a.controls;
     if (!replying && ((stage === 0 && !wingRockSalutePulse && !this.pulse) ||
         (stage === 1 && this.pulse))) this.window = 0;
@@ -87,6 +99,7 @@ class Rock {
       this.left = this.right = this.pulse = 0;
       this.first = a.controls._lastRollDir;
       this.firstStroke = this.secondStroke = false;
+      this.firstTicks = this.middleTicks = 0;
       this.bankLow = this.bankHigh = bodyAxes(a.quat).right.y;
     }
     if (!this.window) return false;
@@ -96,22 +109,31 @@ class Rock {
     // wings passing the horizon. Velvet commands a known three-part reply.
     const stroke = this.first * a.controls.roll;
     if (!this.pulse) {
+      if (stage === 1) this.firstTicks++;
+      if (stage === 2) this.middleTicks++;
       if (stage === 1 && stroke > 0.25) this.firstStroke = true;
       if (stage === 2 && this.firstStroke && stroke < -0.25) this.secondStroke = true;
     }
-    if (wingRockSalutePulse && this.secondStroke) this.pulse = 60;
+    // Keep sampling the real arc through the stick lag after the third
+    // press. Cadence diagnoses a missed rock, never awards a good one.
+    if (wingRockSalutePulse) {
+      this.pulse = 60;
+      this.window = Math.max(this.window, this.pulse);
+    }
     const bank = bodyAxes(a.quat).right.y;
     this.bankLow = Math.min(this.bankLow, bank);
     this.bankHigh = Math.max(this.bankHigh, bank);
     this.left = Math.min(this.left, a.omega.z);
     this.right = Math.max(this.right, a.omega.z);
-    if ((replying || (this.pulse > 0 && stroke > 0.25)) &&
+    if ((replying || (this.pulse > 0 && this.secondStroke && stroke > 0.25)) &&
         this.left < -0.2 && this.right > 0.2 && this.bankLow < -0.035 && this.bankHigh > 0.035 &&
         this.bankHigh - this.bankLow > 0.1) {
-      this.window = this.pulse = 0;
+      this.window = this.pulse = this.remaining = 0;
       return true;
     }
-    if (this.pulse > 0) this.pulse--;
+    if (this.pulse > 0 && --this.pulse === 0 && !replying) {
+      this.retry(this.middleTicks < 1.5 * this.firstTicks ? 'HOLD MIDDLE 2×' : 'DEEPER 1-2-1');
+    }
     return false;
   }
 }
@@ -451,12 +473,15 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.delivered = false;
   }
   if (!safe && m.replying) {
+    m.roll.retry();
     m.replying = m.acknowledged = false;
     if (m.requested && c.leading === m.wasLeading) m.requested = false;
     m.salute = 0;
     m.reply = new Rock();
   }
-  if (m.roll.sample(p) && safe && !m.salute && !m.replying) {
+  const rocked = m.roll.sample(p);
+  if (rocked && !safe) m.roll.retry();
+  if (rocked && safe && !m.salute && !m.replying) {
     m.replying = true;
     m.firstLeft = true;
     m.salute = 120;
@@ -533,6 +558,8 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   if (m.rapport > trust) m.closer = 180;
   if (m.gratitude > 0) m.gratitude--;
   if (m.closer && m.gratitude <= 150) m.closer--;
+  const trading = m.world === 'velvet_shear' && c.mode !== 'reverse' && !c.exchanged && !m.requested;
+  const signalNeeded = trading || (m.world === 'calibration' && c.joined);
   const attempt = seekingLift && !c.sharedLift ? shiftCue(c, p, tick) : '';
   c.pilotCue = m.clearance < 38 ? 'CHORUS · RIDGE · CLIMB' :
     m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
@@ -544,6 +571,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
     m.salute ? 'CHORUS · WATCH ME ROCK' :
+    signalNeeded && m.roll.cue ? m.roll.cue :
     attempt ? attempt :
     m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
       m.matched ? 'CHORUS · HOLD FORM' :
@@ -552,7 +580,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       (c.leading ? `FOLLOW · ${m.offset}M OFFSET` : `TRUST · ${m.offset}M OFFSET`) :
     m.gratitude ? (m.liftShared && m.world === 'grand_harmonic' ?
       'CHORUS · I FEEL IT' : 'CHORUS · ROCK RETURNED') :
-    p.flight?.world === 'velvet_shear' && c.mode !== 'reverse' && !c.exchanged ? 'CHORUS · ROCK A-D-A' :
+    trading ? 'ROCK · A-D-A 1-2-1' :
     m.world === 'roche_slingshot' && !c.joined ? '' :
     m.world !== 'grand_harmonic' ? (c.leading ? 'CHORUS · FOLLOW ME' : 'CHORUS · ON YOUR WING') :
     m.ticks && !c.sharedLift ? 'CHORUS · HOLD THE LINE' :

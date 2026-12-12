@@ -661,3 +661,27 @@ it('credits an answered crew salute only once and leaves solo salute timing inta
   expect(crew.scores).toHaveLength(1);
   expect(crew.scores[0].delta).toBe(12);
 }, 20000);
+
+it.each([15, 20, 30, 40])('teaches a longer middle stroke after three equal %i-tick presses', beat => {
+  const side = beat <= 20 ? -1 : 1;
+  const same = (i: number) => i < beat ? side : i < 2 * beat ? -side : i < 3 * beat ? side : 0;
+  const missed = fly('velvet_shear', 270, same);
+  expect(missed.c.pilotCue).toBe('ROCK · HOLD MIDDLE 2×');
+  expect(missed.c.answered || missed.c.wingmate.requested).toBe(false);
+  const corrected = fly('velvet_shear', 760, tick => {
+    const i = tick - 410;
+    return i < 0 ? same(tick) : i < 23 ? side : i < 69 ? -side : i < 92 ? side : 0;
+  });
+  expect(corrected.responseCount).toBe(1);
+  expect(corrected.c.leading && corrected.c.answered).toBe(true);
+  expect(corrected.c.pilotCue).not.toContain('ROCK');
+  expect(corrected.c.exchanged).toBe(false);
+});
+
+it('distinguishes an undersized gesture from an early reversal', () => {
+  const prompt = fly('velvet_shear', 24, () => 0);
+  expect(prompt.c.pilotCue).toBe('ROCK · A-D-A 1-2-1');
+  const shallow = fly('velvet_shear', 260, i => i < 11 ? -1 : i < 33 ? 1 : i < 44 ? -1 : 0);
+  expect(shallow.c.pilotCue).toBe('ROCK · DEEPER 1-2-1');
+  expect(shallow.c.answered || shallow.c.leading).toBe(false);
+});
