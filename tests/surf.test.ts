@@ -1,3 +1,4 @@
+import { instruments, timedAction } from '../src/cockpit/flightInstruments';
 import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight, chorusStep } from '../src/sim/chorus';
@@ -6,7 +7,7 @@ import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engi
 import { HALF_SWELL_SECONDS, surfApproach } from '../src/sim/surf';
 import type { CraftTierId } from '../src/sim/types';
 
-function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false) {
+function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reaction = Infinity) {
   const enc = region('twin_mirrors');
   const sim = new FluidSimEngine(8034);
   const spawn: CraftSpawnConfig = {
@@ -20,11 +21,32 @@ function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false) {
   const c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.surf = phase;
   let tick = 0, rise = 0, snapshot = '', depth = 0;
+  let warning = 0, tap = Infinity;
   for (let i = 1; i <= 320; i++) {
     const signals = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: dive && i >= 105 && i < 160,
+      signature: i >= tap + reaction && i < tap + reaction + 30,
     } });
     chorusStep(sim, signals);
+    const panel = instruments(signals, p);
+    if (timedAction(panel).includes('TAP SPACE')) tap = Math.min(i, tap);
+    if (!tick && panel.near) warning++;
+    if (i === 125 && !dive) {
+      // Never grant a blanket exception on a shoal, wall, high sink or a solo flight.
+      const waterDepth = p.aero.waterDepth, profile = p.aero.forwardTerrainProfile, vy = p.vel.y;
+      p.aero.waterDepth = 10;
+      expect(instruments(signals, p).near).toBe(true);
+      p.aero.waterDepth = waterDepth;
+      p.aero.forwardTerrainProfile = [-4, -4, 3, -4, -4];
+      expect(instruments(signals, p).near).toBe(true);
+      p.aero.forwardTerrainProfile = profile;
+      p.vel.y = -14;
+      expect(instruments(signals, p).near).toBe(true);
+      p.vel.y = vy;
+      f.chorus = undefined;
+      expect(instruments(signals, p).near).toBe(true);
+      f.chorus = c;
+    }
     if (i === 40) expect(c.oceanCue.startsWith(phase.toUpperCase())).toBe(true);
     if (signals.recentWaterSplash && !tick) {
       tick = i;
@@ -35,12 +57,13 @@ function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false) {
   }
   expect(c.coupled || c.recorder).toBe(false);
   expect(tick).toBeGreaterThan(0);
-  return { tick, rise, snapshot, cue: c.oceanCue, depth };
+  return { tick, rise, snapshot, cue: c.oceanCue, depth, warning, tap };
 }
 
 it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
   'separates the two practice takes for %s and retains a readable result after exit', tier => {
     const crest = fly(tier, 'crest'), trough = fly(tier, 'trough');
+    expect(crest.warning + trough.warning).toBe(0);
     expect(crest.snapshot).toMatch(/^SEA \+3/);
     expect(trough.snapshot).toMatch(/^SEA -2/);
     expect(crest.cue).toBe(crest.snapshot);
@@ -54,4 +77,18 @@ it('allows early penetration and still reports a dive instead of a skip', () => 
   const flight = fly('stardust', 'crest', true);
   expect(flight.depth).toBeGreaterThan(3);
   expect(flight.snapshot).toContain('GLIDE');
+});
+
+it('gives Sol time to catch the crest with a late flap tap and keep the trough clean', () => {
+  const normal = fly('sol_drifter', 'crest');
+  for (const delay of [24, 36]) {
+    const flap = fly('sol_drifter', 'crest', false, delay);
+    expect(flap.warning).toBe(0);
+    expect(flap.rise).toBeGreaterThan(normal.rise + 1);
+    expect(flap.tick - flap.tap).toBeGreaterThan(40);
+    expect(Math.abs(flap.tick - normal.tick)).toBeLessThan(5);
+  }
+  const low = fly('sol_drifter', 'trough', false, 24);
+  expect(low.tap).toBe(Infinity);
+  expect(low.tick).toBeLessThan(245);
 });

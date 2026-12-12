@@ -1,3 +1,4 @@
+import { FLAP_CUE } from '../sim/surf';
 import { stallMotion } from '../hud/pitchGuidance';
 import { seabedWarning } from '../sim/depths';
 import { supportRating, type FlightState, type FlightWorld } from '../sim/flightMastery';
@@ -43,8 +44,12 @@ function clearWaterSurface(craft: AircraftState): boolean {
   // The coached run-in begins just above the water, before the pilot can
   // physically move the stick. Keep the dive instruction on a clear column.
   const approach = flight?.cueAction === 'dive' && vel.y >= -8;
+  const c = flight?.chorus;
+  const surfing = flight?.world === 'twin_mirrors' && flight.expedition && c?.mode === 'practice' &&
+    c.surf && c.surfClear && finite(aero.waterDepth, 0) >= 18 && vel.y >= -11 &&
+    !aero.isStalled && !aero.glocActive && (aero.forwardTerrainProfile?.length ?? 0) >= 5;
   return !!aero.overWater && finite(aero.waterDepth, 0) >= 12 && !craft.decohered &&
-    (approach || vel.y > 0 || (!!aero.diveHeld && vel.y >= -12)) && !risingObstacleAhead(craft);
+    (surfing || approach || vel.y > 0 || (!!aero.diveHeld && vel.y >= -12)) && !risingObstacleAhead(craft);
 }
 
 export function clearanceWarning(flight: Readonly<FlightState> | undefined, terrain: boolean, craft?: AircraftState): boolean {
@@ -124,6 +129,7 @@ export function timedAction(data: Instruments): string {
   // Orbital steering also applies above the atmosphere.
   if (cue && data.flight?.cueAction) return cue;
   if (!data.air) return '';
+  if (cue === FLAP_CUE) return cue;
   if (cue === 'HOLD TO WATER') return cue;
   // Surfacing starts the recovery. A steep exit needs correction before
   // the judge can start counting a steady heading, even with R held.
