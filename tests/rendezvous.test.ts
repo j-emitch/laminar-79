@@ -411,6 +411,55 @@ it('lets a braked 31 m/s Pelagia arrival catch a moving contact, with all of Ori
   expect(c.joined).toBe(true);
 }, 15000);
 
+it('calls for a roll release during a velocity match and times every tick from settling', () => {
+  const { c, sim, step } = launch();
+  const p = sim.getPlayer()!;
+  for (let i = 0; i < 1640; ++i) step({ signature: true, throttleDown: i >= 1140 && i < 1200 });
+  expect(c.matchedSeconds).toBeGreaterThan(3.8);
+  let blocked = 0;
+  let settled = 0;
+  while (sim.tickCount < 2500 && !c.joined) {
+    step({ signature: true, rollRight: sim.tickCount < 1730 });
+    if (vLen(p.omega) > 0.45) {
+      ++blocked;
+      expect(c.range).toBeCloseTo(52.03, 2);
+      expect(c.relativeSpeed).toBeLessThan(0.01);
+      expect(c.matchedSeconds).toBe(0);
+      expect(c.orbitCue).toBe('EASE ROLL · ≤0.45RAD/S');
+    } else if (blocked) {
+      ++settled;
+      if (settled < 600) {
+        expect(c.joined).toBe(false);
+        expect(c.orbitCue).toBe('HOLD · ' + (Math.floor(settled / 12) / 10).toFixed(1) + ' / 5 S');
+      }
+    }
+  }
+  expect(blocked).toBeGreaterThan(85);
+  expect(settled).toBe(600);
+  expect(c.joined).toBe(true);
+}, 15000);
+
+it('explains combined rotation and fractional misses without changing the match gates', () => {
+  function observe(omega = vec3(), range = 52, speed = 0) {
+    const { c, sim, step } = launch();
+    const [p, w] = sim.aircraft;
+    w.pos.z = p.pos.z - range;
+    w.vel.z = p.vel.z - speed;
+    p.omega = omega;
+    step({ signature: true });
+    return c;
+  }
+  expect(observe(vec3(0.5, 0, 0)).orbitCue).toContain('EASE PITCH');
+  expect(observe(vec3(0, -0.5, 0)).orbitCue).toContain('EASE YAW');
+  expect(observe(vec3(0, 0, -0.5)).orbitCue).toContain('EASE ROLL');
+  expect(observe(vec3(0.32, 0.32, 0.32)).orbitCue).toContain('EASE SPIN');
+  expect(observe(vec3(0.44, 0, 0)).matchedSeconds).toBeCloseTo(1 / 120, 8);
+  expect(observe(vec3(), 75.01).orbitCue).toContain('>75M');
+  expect(observe(vec3(), 15.99).orbitCue).toContain('BREAK');
+  expect(observe(vec3(), 52, 3.001).orbitCue).toContain('>3 M/S');
+  expect(observe(vec3(), 52, 2.999).matchedSeconds).toBeCloseTo(1 / 120, 8);
+});
+
 it('requires a fresh five seconds after the browser drops time', () => {
   const { c, step } = launch();
   for (let i = 0; i < 1750; i++) step({ signature: true, throttleDown: i >= 1140 && i < 1200 });

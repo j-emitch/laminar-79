@@ -140,6 +140,25 @@ function action(c: ChorusFlight): string {
   return c.burnAhead > 0 ? 'SPACE + SHIFT' : 'SPACE + X';
 }
 
+const MATCH_RATE = 0.45; // rad/s, magnitude of the body angular velocity
+
+function rateCue(omega: Vec3): string {
+  // Name the moving control, including roll while SPACE is held. A
+  // diagonal rotation can exceed the limit with every axis below it.
+  const x = Math.abs(omega.x), y = Math.abs(omega.y), z = Math.abs(omega.z);
+  const largest = Math.max(x, y, z);
+  const axis = largest <= MATCH_RATE ? 'SPIN' : largest === z ? 'ROLL' : largest === x ? 'PITCH' : 'YAW';
+  return 'EASE ' + axis + ' · ≤' + MATCH_RATE + 'RAD/S';
+}
+
+function approachCue(c: ChorusFlight): string {
+  // A rounded 75 m range or 3.0 m/s readout can still be outside
+  // the lock envelope. Say which boundary the pilot must cross.
+  const speed = c.relativeSpeed.toFixed(1);
+  const reason = c.relativeSpeed <= 3 ? '>75M' : speed === '3.0' ? '>3 M/S' : speed + ' M/S';
+  return action(c) + ' · ' + reason;
+}
+
 function escapeBurn(exit: Vec3, p: AircraftState): string {
   const { x, y, z } = project(exit, p);
   if (Math.abs(z) > Math.max(Math.abs(x), Math.abs(y))) return z > 0 ? 'SPACE + SHIFT' : 'SPACE + X';
@@ -258,12 +277,14 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   }
   // Formation is defined by relative velocity. A slow conjunction has
   // exactly the same five-second station-keeping requirement as a fast one.
-  if (c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
+  const onStation = c.range >= 16 && c.range <= 75 && c.relativeSpeed <= 3;
+  if (!onStation || vLen(p.omega) > MATCH_RATE) {
     c.matchedSeconds = 0;
     c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? 'LYRA · ' + escapeBurn(c.lyraEscape, p)
+      : onStation ? rateCue(p.omega)
       : c.breakaway ? 'VEER · ' + action(c)
       : c.range < 16 ? 'BREAK · ' + (c.range < 0.1 ? 'SPACE + Q' : action(c))
-      : action(c) + ' · ' + c.relativeSpeed.toFixed(1) + ' M/S';
+      : approachCue(c);
     return;
   }
   c.matchedSeconds = Math.min(5, (Math.round(c.matchedSeconds * 120) + 1) / 120);
