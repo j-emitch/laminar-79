@@ -147,9 +147,10 @@ export class LoadScope {
     // full-resolution plot immediately when the pilot is in distress.
     const compact = paired && !data.overload && !data.recovering && !data.blackout;
     const checking = c && checkingTail(flight, now) && !report && !data.hazard && !data.recovering;
-    // A bearing borrows the line below the contact figures. At all
-    // other times put them beside the plot and double its height.
-    const stacked = compact && !bearing && !report;
+    // A normal bearing already has a dedicated line below the reserve.
+    // Keep the same four rows and full trace throughout the radio call.
+    // Only a second line of predictions needs the extra horizontal space.
+    const stacked = compact && !report && !(bearing && (orbitalPrediction(c) || seatIfHeld(data) !== null));
     const start = compact ? 244 : 16;
     const width = 496 - start;
     const top = compact ? 146 : 70;
@@ -165,11 +166,16 @@ export class LoadScope {
       ctx.fillStyle = '#001018';
       ctx.fillRect(start - 3, top, width + 8, height);
     }
+    // Never let the writing head or a negative spike bleed into the
+    // next row, even at the bottom of the scale on the enlarged trace.
+    ctx.beginPath();
+    ctx.rect(start - 4, top, width + 11, height);
+    ctx.clip();
     // Keep signed peaks on the same linear scale. Give negative g the
     // lower third of the compact display and leave room for a 15 g pull.
     const y = (g: number) => compact ? 169 - clamp(g, -8, 16) * 1.4 : 124 - clamp(g, -16, 16) * 3.25;
-    // The thinner strip during VHF requests is twelve pixels at 720p.
-    // Leave the signed zero reference, but omit minor grid lines here.
+    // Leave the signed zero reference, but omit minor grid lines on
+    // the half-width plot.
     for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
       if (compact && g !== 0) continue;
       ctx.fillStyle = g === 0 ? '#427386' : '#16343f';

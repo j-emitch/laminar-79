@@ -71,6 +71,12 @@ it('reports the true signed peak across render strides after a rapid inverted pu
       expect(labels).toContain('PK ' + peak.toFixed(1) + 'g');
       expect(cursors).toHaveLength(1);
       expect(projected).toEqual([72]);
+      const radio = render(scope, panel, now, undefined, 'VHF · CHORUS 135°');
+      expect(radio.projected).toEqual(projected);
+      expect(radio.cursors).toEqual(cursors);
+      expect(radio.labels).toEqual(expect.arrayContaining([
+        'VHF · CHORUS 135°', 'PK ' + peak.toFixed(1) + 'g', 'AFT 30m', 'ΔV 3.0',
+      ]));
       const age = (306 - seats.indexOf(peak)) * FIXED_DT;
       expect(cursors[0]).toBeCloseTo(496 - 252 * age / 6);
     }
