@@ -1,0 +1,114 @@
+import { expect, it } from 'vitest';
+import { region } from '../src/campaign/expedition';
+import { ChorusFlight, chorusStep } from '../src/sim/chorus';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { FluidSimEngine } from '../src/sim/engine';
+import { kinetic } from '../src/sim/flightEnergy';
+import { bodyAxes, vLen } from '../src/sim/math';
+import { crosswindApproach } from '../src/sim/soaring';
+
+const lines = {
+  sol_drifter: { pull: [[340,397],[500,603],[822,866]], right: [[432,766],[936,963]], left: [[824,867]], end: 1090 },
+  stardust: { pull: [[340,351],[520,588],[725,740]], right: [[422,621],[754,777]], left: [], end: 960 },
+};
+type Change = 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive';
+
+function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('calibration');
+  const weather = crosswindApproach(enc.shearLayers[0], tier);
+  const jet = weather.shearLayers[0];
+  if (change === 'flat') jet.upperWind = jet.lowerWind;
+  if (change === 'mirror') jet.upperWind.x *= -1;
+  sim.initWorld({ ...enc, ...weather, encounterId: enc.id, expedition: true, spawns: [{
+    id: 'p', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
+    pos: weather.playerSpawnPos, vel: weather.playerSpawnVel,
+    upgrades: { governorStripped: false, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
+  }] });
+  const sample = sim.flowField.sample.bind(sim.flowField);
+  sim.flowField.sample = (...args) => {
+    const flow = sample(...args);
+    if (change === 'no vertical') flow.velocity.y = 0;
+    if (change === 'no horizontal') flow.velocity.x = flow.velocity.z = 0;
+    return flow;
+  };
+  const p = sim.getPlayer()!;
+  const c = new ChorusFlight('practice', 'calibration');
+  c.glide.crosswind = true;
+  p.flight!.chorus = c;
+  const heading = () => {
+    const f = bodyAxes(p.quat).forward;
+    return Math.atan2(f.x, -f.z);
+  };
+  const line = lines[tier];
+  const keys = createEmptyRawKeys();
+  let altitude = 0, course = 0, speed = 0, start = 0, peak = 0, maxTurn = 0, risk = 0, crossings = 0;
+  let idle = false, cost = 0, horizontal = 0, vertical = 0, gravity = 0, prop = 0, assist = 0;
+  for (let i = 0; i < line.end; i += 120 / hz) {
+    const held = (inputs: number[][]) => change !== 'passive' && inputs.some(([a,b]) => i >= a && i < b);
+    const signals = sim.step({ p: { ...keys, throttleMode: 'persistent', throttleCut: i === 0,
+      pitchUp: held(line.pull), boost: change === 'boost' && i === 580,
+      rollRight: change !== 'no bank' && held(change === 'mirror' ? line.left : line.right),
+      rollLeft: change !== 'no bank' && held(change === 'mirror' ? line.right : line.left),
+    } }, 1 / hz);
+    chorusStep(sim, signals);
+    const b = p.aero.energyBudget!;
+    if (idle) {
+      if ((p.pos.y < jet.altitude) !== (p.prevPos.y < jet.altitude)) crossings++;
+      maxTurn = Math.max(maxTurn, Math.abs(Math.atan2(p.vel.x, -p.vel.z)));
+      peak = Math.max(peak, Math.abs(p.aero.gLoad));
+      risk = Math.max(risk, p.aero.blackoutFactor ?? 0, Number(p.aero.glocActive || p.aero.isStalled));
+      prop += b.poweredImpulse;
+      assist += Math.abs(b.constraints) + Math.abs(b.moonAssist) + Math.abs(b.oberthAssist) + Math.abs(b.thrust);
+      horizontal += b.horizontalWind;
+      vertical += b.wind - b.horizontalWind;
+      cost += b.aerodynamics;
+      gravity += b.gravity;
+    } else if (p.controls.throttle === 0) {
+      idle = true;
+      start = kinetic(p.vel);
+      speed = vLen(p.vel);
+      altitude = p.pos.y;
+      course = heading();
+    }
+  }
+  return { success: c.soaring, cue: c.energyCue, gain: kinetic(p.vel) - start, dv: vLen(p.vel) - speed,
+    dh: p.pos.y - altitude, heading: heading() - course, course: Math.atan2(p.vel.x, -p.vel.z),
+    crossings, maxTurn, peak, risk, prop, assist, horizontal, vertical, gravity, cost };
+}
+
+it.each([
+  ['sol_drifter', undefined], ['sol_drifter', 'no vertical'], ['sol_drifter', 'mirror'],
+  ['stardust', undefined], ['stardust', 'no vertical'],
+] as const)('earns both crossings using horizontal wind alone · %s · %s', (tier, change) => {
+  const result = fly(tier, change);
+  const { success, gain, dv, dh, heading, course, crossings, maxTurn, risk, peak,
+    prop, assist, horizontal, vertical, gravity, cost } = result;
+  expect(success, JSON.stringify(result)).toBe(true);
+  expect([crossings, prop, assist, risk]).toEqual([2, 0, 0, 0]);
+  expect(peak).toBeLessThan(8.2);
+  expect(maxTurn).toBeGreaterThan(0.4);
+  expect(Math.abs(dh)).toBeLessThan(1);
+  expect(Math.abs(heading)).toBeLessThan(0.03);
+  expect(Math.abs(course)).toBeLessThan(0.03);
+  expect(dv).toBeGreaterThan(1);
+  expect(cost).toBeLessThan(0);
+  expect(horizontal + cost).toBeGreaterThan(65);
+  if (change === 'no vertical') expect(vertical).toBe(0);
+  expect(gain).toBeCloseTo(horizontal + vertical + cost + gravity, 7);
+});
+
+it.each(['no horizontal', 'flat', 'boost', 'no bank', 'passive'] as const)(
+  'withholds the line · %s', change => {
+    const r = fly('sol_drifter', change);
+    expect(r.success).toBe(false);
+    if (change === 'boost') expect(r.prop).toBeGreaterThan(0);
+    if (change === 'passive') expect(r.cue).toContain('RETRY');
+    if (change === 'no horizontal' || change === 'flat') expect(r.gain - r.gravity).toBeLessThan(0);
+  }
+);
+
+it('still earns energy with twice the integration frequency', () => {
+  const r = fly('sol_drifter', 'no vertical', 240);
+  expect(r.horizontal + r.cost, JSON.stringify(r)).toBeGreaterThan(300);
+});

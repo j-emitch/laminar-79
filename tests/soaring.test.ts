@@ -29,13 +29,15 @@ function fly(tier: CraftTierId, x: number, pull: number, pause: number, push: nu
     return Math.atan2(f.x, -f.z);
   };
   let start = 0, altitude = 0, course = 0, crossings = 0, assist = 0, impulse = 0;
-  let idle = false;
+  let idle = false, firstPush = Infinity, firstPull = Infinity;
   for (let i = 0; i < 1000; i++) {
     const signals = sim.step({ p: { ...keys, throttleMode: 'persistent', throttleCut: i === 0,
       pitchUp: i >= 410 && i < 410 + pull && variation !== 'passive',
       pitchDown: i >= dive && i < dive + push && variation !== 'passive',
       boost: variation === 'boost' && i === 580 } });
     chorusStep(sim, signals);
+    if (c.energyCue.includes('PULL')) firstPull = Math.min(firstPull, i);
+    if (c.energyCue.includes('PUSH')) firstPush = Math.min(firstPush, i);
     const b = p.aero.energyBudget!;
     if (idle) {
       if ((p.pos.y < 245) !== (p.prevPos.y < 245)) crossings++;
@@ -49,7 +51,7 @@ function fly(tier: CraftTierId, x: number, pull: number, pause: number, push: nu
     }
     if (c.soaring) break;
   }
-  return { c, impulse, assist, crossings, gain: kinetic(p.vel) - start,
+  return { c, pullLead: 410 - firstPull, pushLead: dive - firstPush, impulse, assist, crossings, gain: kinetic(p.vel) - start,
     dh: p.pos.y - altitude, turn: heading() - course, speed: vLen(p.vel) };
 }
 
@@ -58,8 +60,10 @@ it.each([
   ['sol_drifter', 18, 35, 200, 41],
   ['stardust', 0, 11, 188, 20],
 ] as const)('%s harvests two crossings from x = %i m with no propulsion', (tier, x, pull, pause, push) => {
-  const { c, impulse, assist, crossings, gain, dh, turn } = fly(tier, x, pull, pause, push);
+  const { c, pullLead, pushLead, impulse, assist, crossings, gain, dh, turn } = fly(tier, x, pull, pause, push);
   expect(c.soaring).toBe(true);
+  expect(pullLead).toBeGreaterThan(27);
+  expect(pushLead).toBeGreaterThan(27);
   expect(impulse).toBe(0);
   expect(assist).toBe(0);
   expect(crossings).toBe(2);
@@ -77,5 +81,6 @@ it.each(['boost', 'calm', 'passive'] as const)('rejects %s on the same approach'
   const result = fly('sol_drifter', 0, 35, 200, 42, variation);
   expect(result.c.soaring).toBe(false);
   if (variation === 'calm') expect(result.gain).toBeLessThan(0);
+  if (variation === 'passive') expect(result.c.energyCue).toContain('RETRY');
   if (variation === 'boost') expect(result.impulse).toBeGreaterThan(0);
 });

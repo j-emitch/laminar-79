@@ -15,5 +15,8 @@ export function chorusBoard(active?: ChorusFlight): string {
     <div class="expedition-header">
     ${FLIGHT_WORLDS.map(w => `<button type="button" class="btn-small ${w === (active?.start ?? 'grand_harmonic') ? 'gold' : ''}"
       data-practice="${w}">${exercises[w]}</button>`).join('')}
-    </div></section>`;
+    <button type="button" class="btn-small" data-crosswind>Aurelia · Crosswind</button>
+    </div>
+    <p>Soar rides the glacier wave. Crosswind is a rolling turn in a fast jet for Sol or Stardust.
+      Cut power at launch with 0. Follow the pitch and bank calls.</p></section>`;
 }

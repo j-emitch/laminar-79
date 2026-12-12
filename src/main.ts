@@ -1,4 +1,4 @@
-import { soarApproach } from './sim/soaring';
+import { crosswindApproach, soarApproach } from './sim/soaring';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -1166,7 +1166,8 @@ class LaminarApp {
 
   private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight): void {
     if (chorus?.start === 'calibration' && !chorus.joined) {
-      enc = { ...enc, ...soarApproach(enc.shearLayers[0]) };
+      const approach = chorus.glide.crosswind ? crosswindApproach : soarApproach;
+      enc = { ...enc, ...approach(enc.shearLayers[0], this.nextTier) };
       chorus.energyCue = '0 · CUT POWER';
     }
     this.lastManeuverSampleTime = 0;
@@ -2707,6 +2708,12 @@ class LaminarApp {
         this.closeHangarAndFly();
       });
     }
+    panel.querySelector('[data-crosswind]')?.addEventListener('click', () => {
+      const c = new ChorusFlight('practice', 'calibration');
+      c.glide.crosswind = true;
+      this.loadEncounter(region('calibration'), false, true, c);
+      this.closeHangarAndFly();
+    });
     panel.querySelector('[data-expedition]')?.addEventListener('click', () => {
       if (!f.expedition || f.chorus) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
       this.closeHangarAndFly();

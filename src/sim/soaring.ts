@@ -2,7 +2,7 @@ import type { ChorusFlight } from './chorus';
 import type { FluidSimEngine } from './engine';
 import { kinetic } from './flightEnergy';
 import { bodyAxes, vLen, vec3, type Vec3 } from './math';
-import type { AircraftState, ShearLayerDef, SimSignals } from './types';
+import type { AircraftState, CraftTierId, ShearLayerDef, SimSignals } from './types';
 
 /** The exercise shares its weather with every airfoil, plume and particle.
  * No change to the original Aurelia sortie or solo expedition. */
@@ -17,12 +17,53 @@ export function soarApproach(layer: ShearLayerDef) {
   };
 }
 
+/** An eastbound glacial jet over still air. Two weather presets keep the
+ * different roll periods and wing loadings within the training envelope. */
+export function crosswindApproach(layer: ShearLayerDef, tier: CraftTierId) {
+  return {
+    playerSpawnPos: vec3(0, 238, 15),
+    playerSpawnVel: vec3(0, 0, -73),
+    shearLayers: [{
+      ...layer, centerZ: -350, thickness: 3.5, billows: undefined,
+      upperWind: tier === 'stardust' ? vec3(42, 0, -10) : vec3(58, 0, -12),
+      lowerWind: vec3(),
+    }],
+  };
+}
+
 function bearing(v: Vec3) {
   return Math.atan2(v.x, -v.z);
 }
 
 function aligned(v: Vec3, start: number) {
   return Math.cos(bearing(v) - start) > Math.cos(4 * Math.PI / 180);
+}
+
+function signedWork(value: number) {
+  const net = Math.round(value / 10) * 10;
+  return (net > 0 ? '+' : '') + net;
+}
+
+/** The calls anticipate each phase. Timing comes from measured flight
+ * geometry, never a replay, and the pilot must manage all three axes. */
+function rollCue(p: AircraftState, net: number, crossed: boolean, altitude: number) {
+  const fast = p.tier === 'stardust';
+  const { right, up } = bodyAxes(p.quat);
+  const bank = Math.atan2(-right.y, up.y) * 180 / Math.PI;
+  const height = p.pos.y - altitude;
+  if (!crossed) {
+    if (p.pos.z > -172) return 'READY · PULL';
+    if (height < 0.4 && p.vel.y < (fast ? 1 : 4)) return fast ? 'TAP PULL 0.1s' : 'PULL 0.5s';
+    if (bank < 20) return 'ROLL RIGHT · HOLD';
+    return fast ? 'ROLL · PULL 0.6s' : 'ROLL · PULL 0.9s';
+  }
+  const work = signedWork(net);
+  if (p.vel.y > 0 && bank < 115 && bank > 0) return (fast ? 'ROLL · PULL 0.6s' : 'ROLL · PULL 0.9s');
+  if (Math.abs(bank) > (fast ? 135 : 95)) return 'ROLL RIGHT ' + work;
+  if (height > (fast ? 5 : 8)) return 'RELEASE ' + work;
+  if (p.vel.y < -9) return fast ? 'TAP PULL 0.13s' : 'LEFT + PULL 0.36s';
+  if (bank < -25) return 'TAP RIGHT ' + work;
+  return 'LEVEL ' + Math.round(altitude) + 'M ' + work;
 }
 
 /** Signed translational energy in J/kg accumulated only while actually unpowered.
@@ -37,8 +78,12 @@ export class SoaringLine {
   private crossed = false;
   private pulled = false;
   private pushed = false;
+  private banked = false;
+  private turned = false;
   private settled = 0;
+  crosswind = false;
   wind = 0;
+  horizontalWind = 0;
   drag = 0;
   gravity = 0;
   kineticDelta = 0;
@@ -46,29 +91,35 @@ export class SoaringLine {
   observe(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, signals: SimSignals) {
     const layer = sim.flowField.shearLayers[0];
     const b = p.aero.energyBudget;
-    if (!layer || p.flight?.world !== 'calibration' || c.joined) {
+    if (!layer || p.flight?.world !== 'calibration' || c.joined || c.start !== 'calibration') {
       this.#pilot = undefined;
       c.energyCue = '';
       return;
     }
-    if (c.soaring) return;
+    if (c.soaring) {
+      if (this.#pilot !== p || sim.tickCount - this.tick > 240) c.energyCue = '';
+      return;
+    }
     const unsafe = p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
       (p.aero.blackoutFactor ?? 0) > 0.05 || p.flight.medium !== 'air' ||
       signals.recentTerrainScrape || signals.recentWaterSplash || p.aero.terrainProximityWarn;
+    const missed = p.pos.z < (this.crosswind ? -750 : -520) ||
+      !this.crossed && p.pos.z < -310 || !this.pulled && p.pos.z < -270;
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
       this.#pilot = undefined;
       c.netWork = 0;
-      c.energyCue = unsafe ? 'RECOVER' : p.controls.throttleLever ? '0 · CUT POWER' : 'SPOOL DOWN';
+      c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
+        p.controls.throttleLever ? '0 · CUT POWER' : 'SPOOL DOWN';
       return;
     }
-    const { forward, right } = bodyAxes(p.quat);
+    const { forward, right, up } = bodyAxes(p.quat);
     const horizontal = kinetic(p.vel) - p.vel.y ** 2 / 2;
     if (this.#pilot !== p || sim.tickCount !== this.tick + 1) {
       this.#pilot = undefined;
       c.netWork = 0;
       if (p.pos.y > layer.altitude - 4 || Math.abs(p.vel.y) > 6 || horizontal < 800) {
-        c.energyCue = 'LEVEL BELOW 241 M';
+        c.energyCue = missed ? 'RETRY · MISSIONS' : 'LEVEL BELOW ' + (layer.altitude - 4) + ' M';
         return;
       }
       this.#pilot = p;
@@ -76,14 +127,16 @@ export class SoaringLine {
       this.heading = bearing(forward);
       this.track = bearing(p.vel);
       this.horizontal = horizontal;
-      this.crossed = this.pushed = this.pulled = false;
-      this.settled = this.wind = this.drag = this.gravity = this.kineticDelta = 0;
+      this.crossed = this.pushed = this.pulled = this.banked = this.turned = false;
+      this.settled = this.wind = this.horizontalWind = this.drag = this.gravity = this.kineticDelta = 0;
       this.tick = sim.tickCount;
+      c.energyCue = missed ? 'RETRY · MISSIONS' : this.crosswind ? 'READY · PULL' : 'GLIDE TO SHEAR';
       return;
     }
 
     this.tick = sim.tickCount;
     this.wind += b.wind;
+    this.horizontalWind += b.horizontalWind;
     this.drag += b.aerodynamics;
     this.gravity += b.gravity;
     this.kineticDelta += b.kineticDelta;
@@ -92,25 +145,32 @@ export class SoaringLine {
     if (near && p.pos.y > layer.altitude + 4) this.crossed = true;
     if (!this.crossed && p.controls.pitch > 0.25) this.pulled = true;
     if (this.crossed && p.controls.pitch < -0.25) this.pushed = true;
+    if (Math.abs(p.controls.roll) > 0.25 && Math.abs(right.y) > 0.5) this.banked = true;
+    if (this.crossed && Math.cos(bearing(p.vel) - this.track) < Math.cos(Math.PI / 15)) this.turned = true;
     const heightError = p.pos.y - this.altitude;
-    const earning = this.pulled && this.pushed && near && p.pos.y < layer.altitude - 3 &&
-      Math.abs(heightError) < 2.5 && Math.abs(p.vel.y) < 5 && Math.abs(right.y) < 0.25 &&
+    const maneuver = this.crosswind ? this.banked && this.turned && this.horizontalWind + this.drag > 45 : this.pushed;
+    const earning = this.pulled && this.crossed && maneuver && near && p.pos.y < layer.altitude - 3 &&
+      Math.abs(heightError) < 2.5 && Math.abs(p.vel.y) < 5 && Math.abs(right.y) < 0.25 && up.y > 0.9 &&
       aligned(forward, this.heading) && aligned(p.vel, this.track) &&
       !p.aero.isStalled && vLen(p.omega) < 0.6 && Math.abs(p.controls.pitch) < 0.25 &&
       this.drag < 0 && c.netWork > 45 && this.kineticDelta > 30 && horizontal > this.horizontal + 30;
     this.settled = earning ? this.settled + 1 : 0;
+    const fast = p.tier === 'stardust';
     if (this.settled >= 24) {
       c.soaring = true;
-      c.energyCue = 'WIND +' + Math.round(c.netWork) + ' J/kg';
+      c.energyCue = (this.crosswind ? 'SHEAR +' : 'WAVE +') + Math.round(c.netWork) + ' J/kg';
+    } else if (missed || heightError < -12) {
+      c.energyCue = 'RETRY · MISSIONS';
+    } else if (this.crosswind) {
+      c.energyCue = rollCue(p, c.netWork, this.crossed, this.altitude);
     } else if (!this.pulled) {
-      c.energyCue = p.pos.z > -185 ? 'GLIDE TO SHEAR' : 'PULL BRIEFLY';
-    } else if (!this.crossed || p.flowSample.velocity.y > 6 && !this.pushed) {
-      c.energyCue = 'RELEASE · RIDE';
+      c.energyCue = p.pos.z > -182 ? 'GLIDE TO SHEAR' : fast ? 'TAP PULL 0.1s' : 'PULL 0.3s';
+    } else if (!this.crossed || p.pos.z > (fast ? -285 : -304)) {
+      c.energyCue = 'RELEASE · RIDE ' + signedWork(c.netWork);
     } else if (!this.pushed) {
-      c.energyCue = 'PUSH BRIEFLY';
+      c.energyCue = p.pos.z < -380 ? 'RETRY · MISSIONS' : fast ? 'PUSH 0.17s' : 'PUSH 0.35s';
     } else {
-      const net = Math.round(c.netWork / 10) * 10;
-      c.energyCue = 'LEVEL ' + Math.round(this.altitude) + 'M ' + (net > 0 ? '+' : '') + net;
+      c.energyCue = 'LEVEL ' + Math.round(this.altitude) + 'M ' + signedWork(c.netWork);
     }
   }
 }
