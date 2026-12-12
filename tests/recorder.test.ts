@@ -107,3 +107,33 @@ it('discards a brief assisted ascent when the pilot dives again and breaches far
   expect(attempt.breach).toBeGreaterThan(100);
   expect(attempt.c.recorder).toBe(false);
 });
+
+it.each([true, false])('respects held dive intent after Stardust settles to plane (hold %s)', held => {
+  const sim = new FluidSimEngine(441), world = region('twin_mirrors');
+  const spawn: CraftSpawnConfig = {
+    id: 'p', tier: 'stardust', name: 'Pilot', isPlayer: true, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+    upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+  };
+  recorderApproach(spawn, world.terrainConfig.waterLevel!);
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
+  const p = sim.getPlayer()!, f = p.flight!;
+  f.chorus = new ChorusFlight('practice', 'twin_mirrors');
+  let wet = Infinity, depth = 0, splashes = 0;
+  for (let i = 1; i <= 250; i++) {
+    const s = sim.step({ p: {
+      ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: i >= 85 && (held || i < 95),
+    } });
+    chorusStep(sim, s);
+    if (s.recentWaterSplash) splashes++;
+    if (f.medium !== 'air') wet = Math.min(i, wet);
+    depth = Math.max(depth, f.depthM);
+    if (i < 96) expect(f.medium).toBe('air');
+  }
+  expect(splashes).toBe(1);
+  if (held) {
+    expect(wet).toBeLessThanOrEqual(135);
+    expect(depth).toBeGreaterThan(4);
+  } else {
+    expect(wet).toBe(Infinity);
+  }
+});

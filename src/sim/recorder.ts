@@ -48,7 +48,9 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   const { x, z } = p.pos;
   const distance = Math.hypot(x - RECORDER.x, z - RECORDER.z);
   const vent = Math.hypot(x - VENT.x, z - VENT.z);
-  const entry = f.medium === 'entering' && p.aero.diveHeld && p.vel.y < -1;
+  // The contact solver validates intent and inward motion. Planing can
+  // suppress the vertical speed even as the bow starts to cut the water.
+  const entry = f.medium === 'entering' && p.aero.diveHeld;
   const risk = s.recentTerrainScrape || p.aero.glocActive || p.aero.glocRecovering ||
     p.decohered || (p.aero.blackoutFactor ?? 0) > .05 || (s.recentWaterSplash && !entry);
   if (risk) {

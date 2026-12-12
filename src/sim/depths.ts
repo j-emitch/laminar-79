@@ -1,7 +1,7 @@
 import { STANDARD_GRAVITY } from './gravity';
 import { surfaceAt, type SwellSample } from './swell';
 import { flightOf } from './flightMastery';
-import { smoothstep, vAddScaled, vCross, vDot, vScale, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
+import { bodyAxes, smoothstep, vAddScaled, vCross, vDot, vScale, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
 import { groundProximity, type TerrainBiomeId, type TerrainField, type TerrainSample } from './terrain';
 import type { AircraftState, FlowSample } from './types';
 
@@ -163,8 +163,16 @@ export function waterContact(craft: AircraftState, terrain: TerrainSample, diveH
   // and the spring return after release without maintaining a second input timer.
   const committed = diveHeld && craft.controls.pitch < -0.38 && !craft.decohered;
   const inward = sea ? -vDot(vSub(craft.vel, sea.velocity), sea.normal) : -craft.vel.y;
-  // Once planing, require deeper stick travel to push through a damped return.
-  const pushingThrough = planing && craft.controls.pitch < -0.8 && craft.vel.y < -1;
+  // Planing cancels most normal velocity on each contact. A pilot can
+  // still pitch the bow into the face with enough forward flow over it.
+  // Release the contact constraint, leaving all acceleration to the hull.
+  let pushingThrough = false;
+  if (committed && planing && craft.controls.pitch < -.8) {
+    const bow = bodyAxes(craft.quat).forward;
+    const surge = Math.max(0, vDot(sea ? vSub(craft.vel, sea.velocity) : craft.vel, bow));
+    const incidence = sea ? -vDot(bow, sea.normal) : -bow.y;
+    pushingThrough = craft.vel.y < -1 || (inward > 0 && bow.y < -.04 && surge * incidence > minSink);
+  }
   if (committed && ((inward > minSink && craft.vel.y < -1) || pushingThrough) && terrain.waterDepth >= MIN_COLUMN) {
     flight.medium = 'entering';
     return 'dive';
