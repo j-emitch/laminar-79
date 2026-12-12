@@ -1,12 +1,16 @@
 import { bodyAxes, vec3 } from './math';
-import type { AircraftState, ShearLayerDef, ThermalColumnDef } from './types';
+import type { AircraftState, CraftTierId, ShearLayerDef, ThermalColumnDef } from './types';
 
 /** Prevailing easterly drift up the observatory ridge. The first thermal is
  * Aurelia's own. Getting to the second requires turning back into the wind. */
-export function ridgeApproach(layer: ShearLayerDef, thermals: ThermalColumnDef[]) {
+export function ridgeApproach(layer: ShearLayerDef, thermals: ThermalColumnDef[], tier: CraftTierId = 'sol_drifter') {
+  // At Sol's entry speed the disc spends more energy on drag than
+  // the southern slope returns. Join the same weather over the spur
+  // between the first thermal and the high section of the ridge.
+  const disc = tier === 'velvet_saucer';
   return {
-    playerSpawnPos: vec3(277, 183, 294),
-    playerSpawnVel: vec3(0, 0, -57),
+    playerSpawnPos: disc ? vec3(265, 183, -30) : vec3(277, 183, 294),
+    playerSpawnVel: vec3(0, 0, disc ? -42 : -57),
     shearLayers: [{ ...layer, upperWind: vec3(24, 0, 0), lowerWind: vec3(24, 0, 0) }],
     thermals: [...thermals, { id: 'observatory', x: 220, z: -460,
       radius: 60, peakUpdraft: 19, baseY: 80, topY: 615 }],
@@ -45,6 +49,14 @@ function ridgeTurn(p: AircraftState, next: ReturnType<typeof approach>,
   const level = bank > 0 ? 'LEFT' : 'RIGHT';
   if (Math.abs(bank) > 60) return 'EASE · ROLL ' + level;
   const aim = first && next.gap > 0.75 ? next : far;
+  if (p.tier === 'stardust') {
+    // Let the wing coast into a shallow bank. Use ground track to
+    // decide when to unload, including the roll left after release.
+    if (Math.abs(bank) > 23 && (aim.gap < 1 || aim.side === level)) return 'ROLL ' + level + ' 0.22s';
+    if (aim.gap < 0.75 || aim.seconds < 0) return '';
+    if (Math.abs(bank) < 9) return 'BANK ' + aim.side + ' 0.22s';
+    return 'EASE · LET TURN';
+  }
   if (steep && (aim.gap < 1.15 || aim.side === level)) return 'ROLL ' + level + ' 0.50s';
   if (aim.gap < 0.75 || aim.seconds < 0) return '';
   if (!first && aim.seconds < 1.5) return 'MISS ' + aim.side + ' · RETRY';
@@ -52,6 +64,23 @@ function ridgeTurn(p: AircraftState, next: ReturnType<typeof approach>,
   if (correct < 10) return 'BANK ' + aim.side + (aim.gap > 1.45 ? ' 1.03s' : ' 0.60s');
   if (correct < 38 && aim.gap > 1.45) return 'HOLD + PULL 0.33s';
   return 'EASE · LET TURN';
+}
+
+// Velvet's rim takes time to load. Build lift before each change in
+// terrain. The first thermal rolls the disc toward the observatory.
+function discLine(p: AircraftState, plume: ThermalColumnDef, dome: ThermalColumnDef, score: string) {
+  if (p.vel.y < -9 && p.controls.pitch < 0.2) return 'POWER · CHECK SINK';
+  if (p.vel.z >= 0) return 'TURN NORTH';
+  const first = p.pos.z - plume.z;
+  const last = p.pos.z - dome.z;
+  if (first > 185) return 'GLIDE TO PLUME';
+  if (first > 112) return 'PULL 1.50s';
+  if (first > -28) return 'RIDE PLUME ' + score;
+  if (last > 93) return 'PULL 2.00s';
+  if (last > 71) return 'RELEASE · RIDGE';
+  if (last > 5) return 'PULL 2.17s';
+  if (last < -dome.radius) return 'RETRY · CATCH PLUME';
+  return 'COAST ' + score;
 }
 
 /** Compare the work in each distinct rising pocket with the cost of reaching
@@ -108,6 +137,11 @@ export class LiftChain {
     const value = Math.round(this.total);
     const score = (value > 0 ? '+' : '') + value;
     if (this.earned.size >= 3 && this.earned.has('ridge') && this.total > 0) return 'CHAIN ×' + this.earned.size + ' ' + score + ' J/kg';
+    if (p.tier === 'velvet_saucer') {
+      const plume = thermals.find(t => t.id === 'th_2');
+      const dome = thermals.find(t => t.id === 'observatory');
+      return plume && dome ? discLine(p, plume, dome, score) : 'NO PLUME · RETRY';
+    }
     if (!this.earned.has('ridge')) return this.expired ? 'TIME · RETRY RIDGE' : 'RIDE RIDGE ' + score;
     const first = !this.earned.has('th_2');
     const second = thermals.find(t => t.id === 'observatory');

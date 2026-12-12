@@ -1172,7 +1172,7 @@ class LaminarApp {
       chorus.energyCue = '0 · CUT POWER';
     } else if (chorus?.start === 'calibration' && !chorus.joined) {
       const layer = enc.shearLayers[0];
-      const launch = chorus.glide.exercise === 'ridge' ? ridgeApproach(layer, enc.thermals) :
+      const launch = chorus.glide.exercise === 'ridge' ? ridgeApproach(layer, enc.thermals, this.nextTier) :
         chorus.glide.crosswind ? crosswindApproach(layer, this.nextTier, chorus.glide.jet) : soarApproach(layer, this.nextTier);
       enc = { ...enc, ...launch };
       chorus.energyCue = '0 · CUT POWER';
