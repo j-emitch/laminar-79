@@ -1,5 +1,15 @@
+import { coastalSurface } from './swell';
 import { clamp, lerp, smoothstep, vNorm, vec3, type Vec3 } from './math';
 import type { WaterfallDef, WorldClimateId } from './climate';
+
+// The CRT needs the full return. When an intentional low pass over a deep
+// channel is safe, the pilot still needs a warning for any solid obstacle.
+// Preserve which near returns cross the warning line due solely to swell.
+const wavePeaks = new WeakMap<readonly number[], number>();
+
+export function wavePeak(profile: readonly number[], index: number) {
+  return !!((wavePeaks.get(profile) ?? 0) & (1 << index));
+}
 
 export type TerrainBiomeId =
   | 'aurelia_mesa'
@@ -210,6 +220,17 @@ export function computeWieselsbergerFactor(agl: number, wingspan: number): numbe
   const r2 = ratio * ratio;
   const phi = r2 / (1 + r2);
   return clamp(phi, 0.45, 1.0);
+}
+
+export function groundProximity(agl: number, wingspan: number) {
+  const phi = computeWieselsbergerFactor(agl, wingspan);
+  const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
+  const hOverB = Math.max(0, agl) / b;
+  return clamp(
+    Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
+    0,
+    1
+  );
 }
 
 // 16 unit-length 2D gradient directions (flat table for zero-allocation noise)
@@ -1681,14 +1702,7 @@ export class TerrainField {
       const overWater = waterDepth > 0.05;
       const surfaceH = overWater ? waterH : height;
       const agl = pos.y - surfaceH;
-      const phi = computeWieselsbergerFactor(agl, wingspan);
-      const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
-      const hOverB = Math.max(0, agl) / b;
-      const groundEffectFactor = clamp(
-        Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
-        0,
-        1
-      );
+      const groundEffectFactor = groundProximity(agl, wingspan);
       return {
         height,
         normal: vec3(0, 1, 0),
@@ -1725,14 +1739,7 @@ export class TerrainField {
     const agl = pos.y - surfaceH;
 
     // Wieselsberger ground-effect proximity metric (0..1) — works cleanly over both land & water!
-    const phi = computeWieselsbergerFactor(agl, wingspan);
-    const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
-    const hOverB = Math.max(0, agl) / b;
-    const groundEffectFactor = clamp(
-      Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
-      0,
-      1
-    );
+    const groundEffectFactor = groundProximity(agl, wingspan);
 
     // Flanking canyon wall heights at ±75m (and ±135m for wide gorges) along X & Z axes
     const flankNear = 75;
@@ -1799,7 +1806,8 @@ export class TerrainField {
     forwardDir: Vec3,
     samples = 24,
     stepMeters = 35,
-    submerged = false
+    submerged = false,
+    waveTime?: number
   ): number[] {
     const count = Math.max(1, Math.floor(samples));
     const step = Math.max(1, stepMeters);
@@ -1810,15 +1818,21 @@ export class TerrainField {
     const dirZ = horizLen > 1e-6 ? fzRaw / horizLen : -1;
 
     const out = new Array<number>(count);
+    const ocean = !submerged && waveTime !== undefined && this.config.maxRelief > .001 &&
+      (this.config.biome === 'saturnia_spires' || this.config.biome === 'orrery_lab');
+    let peaks = 0;
     for (let i = 0; i < count; i++) {
       const dist = (i + 1) * step;
       const sx = pos.x + dirX * dist;
       const sz = pos.z + dirZ * dist;
       const h = this.heightAt(sx, sz);
       const wl = this.waterHeightAt(sx, sz);
-      const surface = !submerged && wl > -900 ? Math.max(h, wl) : h;
+      const face = ocean ? coastalSurface(this, sx, sz, waveTime, h, wl)?.height ?? h : wl;
+      const surface = !submerged && wl > -900 ? Math.max(h, face) : h;
       out[i] = surface - pos.y;
+      if (i < 5 && out[i] > 2 && Math.max(h, wl) <= pos.y + 2) peaks |= 1 << i;
     }
+    if (peaks) wavePeaks.set(out, peaks);
     return out;
   }
 }

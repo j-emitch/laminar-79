@@ -1,0 +1,187 @@
+import { instruments, mediumReport, timedAction } from '../src/cockpit/flightInstruments';
+import { expect, it } from 'vitest';
+import { region } from '../src/campaign/expedition';
+import { ChorusFlight, chorusStep } from '../src/sim/chorus';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
+import { HALF_SWELL_SECONDS, surfApproach } from '../src/sim/surf';
+import { surfaceAt } from '../src/sim/swell';
+import { bodyAxes } from '../src/sim/math';
+import type { CraftTierId } from '../src/sim/types';
+
+function fly(
+  tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reaction = Infinity,
+  line?: { dx: number; speed: number; face: string }
+) {
+  const enc = region('twin_mirrors');
+  const sim = new FluidSimEngine(8034);
+  const spawn: CraftSpawnConfig = {
+    id: 'p', isPlayer: true, tier, name: 'Pilot', pos: enc.playerSpawnPos, vel: enc.playerSpawnVel,
+    upgrades: { governorStripped:false, harmonicCapacitor:false, counterRotatingRotor:false, vortexSculptor:false },
+  };
+  surfApproach(spawn, enc.terrainConfig.waterLevel!);
+  if (line) {
+    spawn.pos.x += line.dx;
+    spawn.vel.z -= line.speed;
+  }
+  const arrivalTick = phase === 'crest' ? undefined : Math.round(HALF_SWELL_SECONDS / FIXED_DT);
+  sim.initWorld({ ...enc, expedition: true, spawns: [spawn], encounterId: enc.id, arrivalTick });
+  const p = sim.getPlayer()!, f = p.flight!;
+  const c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
+  c.surf = phase;
+  const advice: string[] = [];
+  let tick = 0, rise = 0, snapshot = '', depth = 0;
+  let warning = 0, tap = Infinity, strongest = -Infinity, error = 0;
+  for (let i = 1; i <= 320; i++) {
+    const signals = sim.step({ p: {
+      ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: dive && i >= 105 && i < 160,
+      signature: i >= tap + reaction && i < tap + reaction + 30,
+    } });
+    chorusStep(sim, signals);
+    const panel = instruments(signals, p);
+    if (sim.tickCount % 4 === 0 && !tick && !dive) {
+      const nose = bodyAxes(p.quat).forward;
+      const length = Math.hypot(nose.x, nose.z);
+      for (let j = 0; j < 24; j++) {
+        const d = (j + 1) * 35 / length;
+        const x = p.pos.x + nose.x * d, z = p.pos.z + nose.z * d;
+        const water = surfaceAt(sim.terrain, x, z, sim.simTime).height;
+        const expected = Math.max(water, sim.terrain.heightAt(x, z)) - p.pos.y;
+        const actual = p.aero.forwardTerrainProfile![j];
+        error = Math.max(error, Math.abs(expected - actual));
+        if (j < 5) strongest = Math.max(strongest, actual);
+      }
+    }
+    if (panel.wet) {
+      const pressure = Math.round(f.depthM * 9.80665 * p.aero.localG! * 1.025);
+      expect(panel.pressure).toBe(pressure);
+      expect(mediumReport(panel)).toContain(pressure + ' kPa');
+    }
+    if (timedAction(panel).includes('TAP SPACE')) tap = Math.min(i, tap);
+    if (!tick && panel.near) warning++;
+    if (i === 125 && !dive) {
+      // Never grant a blanket exception on a shoal, wall, high sink or a solo flight.
+      const waterDepth = p.aero.waterDepth, profile = p.aero.forwardTerrainProfile, vy = p.vel.y;
+      p.aero.waterDepth = 10;
+      expect(instruments(signals, p).near).toBe(true);
+      p.aero.waterDepth = waterDepth;
+      p.aero.forwardTerrainProfile = [-4, -4, 3, -4, -4];
+      expect(instruments(signals, p).near).toBe(true);
+      p.aero.forwardTerrainProfile = profile;
+      p.vel.y = -14;
+      expect(instruments(signals, p).near).toBe(true);
+      p.vel.y = vy;
+      f.chorus = undefined;
+      expect(instruments(signals, p).near).toBe(true);
+      f.chorus = c;
+    }
+    if (i === 40) expect(c.oceanCue.startsWith((line?.face ?? phase).toUpperCase())).toBe(true);
+    if (!tick && !signals.recentWaterSplash) advice.push(c.oceanCue);
+    if (signals.recentWaterSplash && !tick) {
+      tick = i;
+      rise = p.vel.y;
+      snapshot = c.oceanCue;
+    }
+    depth = Math.max(depth, f.depthM);
+  }
+  expect(c.coupled || c.recorder).toBe(false);
+  expect(tick).toBeGreaterThan(0);
+  expect(error).toBeLessThan(1e-5);
+  return { tick, rise, snapshot, cue: c.oceanCue, depth, warning, tap, strongest, advice };
+}
+
+it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
+  'separates the two practice takes for %s and retains a readable result after exit', tier => {
+    const crest = fly(tier, 'crest'), trough = fly(tier, 'trough');
+    expect(crest.warning + trough.warning).toBe(0);
+    expect(trough.strongest).toBeGreaterThan(2);
+    expect(crest.snapshot).toMatch(/^SEA \+3/);
+    expect(trough.snapshot).toMatch(/^SEA -2/);
+    expect(crest.cue).toBe(crest.snapshot);
+    expect(trough.cue).toBe(trough.snapshot);
+    expect(crest.rise - trough.rise).toBeGreaterThan(18);
+    expect(trough.tick - crest.tick).toBeGreaterThan(60);
+    expect(crest.depth + trough.depth).toBe(0);
+  });
+
+it('allows early penetration and still reports a dive instead of a skip', () => {
+  const flight = fly('stardust', 'crest', true);
+  expect(flight.depth).toBeGreaterThan(3);
+  expect(flight.snapshot).toContain('GLIDE');
+});
+
+it('gives Sol time to catch the crest with a late flap tap and keep the trough clean', () => {
+  const normal = fly('sol_drifter', 'crest');
+  for (const delay of [24, 36]) {
+    const flap = fly('sol_drifter', 'crest', false, delay);
+    expect(flap.warning).toBe(0);
+    expect(flap.rise).toBeGreaterThan(normal.rise + 1);
+    expect(flap.tick - flap.tap).toBeGreaterThan(40);
+    expect(Math.abs(flap.tick - normal.tick)).toBeLessThan(5);
+  }
+  const low = fly('sol_drifter', 'trough', false, 24);
+  expect(low.tap).toBe(Infinity);
+  expect(low.tick).toBeLessThan(245);
+});
+
+
+it('follows the actual moving face when a line change reverses the flap advice', () => {
+  const line = { dx: -21, speed: 6, face: 'CREST' };
+  const neutral = fly('sol_drifter', 'trough', false, Infinity, line);
+  const strong = fly('sol_drifter', 'trough', false, 30, line);
+  const gentle = fly('sol_drifter', 'crest', false, 30, { ...line, face: 'SOFT FACE' });
+  expect(strong.tick - strong.tap).toBeGreaterThan(40);
+  expect(strong.rise).toBeGreaterThan(neutral.rise + 1);
+  expect(gentle.tap).toBe(Infinity);
+  expect(gentle.rise).toBeLessThan(8);
+});
+
+it('keeps one decision through the flap window either side of a displaced triangle edge', () => {
+  const line = { dx: -18, speed: 5, face: 'CREST' };
+  const low = fly('sol_drifter', 'crest', false, 24, line);
+  expect(low.tick).toBe(155);
+  expect(low.tap).toBe(Infinity);
+  expect(new Set(low.advice.slice(-60))).toEqual(new Set(['TROUGH · NO FLAPS']));
+
+  const rising = { ...line, dx: -19 };
+  const neutral = fly('sol_drifter', 'crest', false, Infinity, rising);
+  for (const delay of [24, 36]) {
+    const hop = fly('sol_drifter', 'crest', false, delay, rising);
+    expect(hop.tick - hop.tap).toBeGreaterThan(40);
+    expect(new Set(hop.advice.slice(hop.tap - 1))).toEqual(new Set(['TAP SPACE · SKIP']));
+    expect(hop.rise).toBeGreaterThan(neutral.rise + 1);
+  }
+});
+
+it.each([24, 30, 36])('holds the skip call when a %i-tick reaction delays contact', delay => {
+  const world = region('twin_mirrors'), sim = new FluidSimEngine(814209);
+  const spawn: CraftSpawnConfig = {
+    id: 'p', tier: 'sol_drifter', isPlayer: true, name: 'Pilot', pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+    upgrades: { governorStripped: false, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
+  };
+  surfApproach(spawn, world.terrainConfig.waterLevel!);
+  spawn.pos.x += 16;
+  spawn.vel.z -= 4;
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
+  sim.tickCount = 145;
+  sim.simTime = sim.tickCount * FIXED_DT;
+  const p = sim.getPlayer()!, c = p.flight!.chorus = new ChorusFlight('practice', 'twin_mirrors');
+  c.surf = 'trough';
+  let tap = Infinity, contact = 0;
+  for (let i = 1; i <= 200; i++) {
+    const signals = sim.step({ p: {
+      ...createEmptyRawKeys(), throttleMode: 'persistent', signature: i >= tap && i < tap + 25,
+    } });
+    chorusStep(sim, signals);
+    if (signals.recentWaterSplash) {
+      contact = i;
+      expect(c.oceanCue).toContain('SEA ');
+      break;
+    }
+    if (c.oceanCue.includes('TAP SPACE')) tap = Math.min(tap, i + delay);
+    if (Number.isFinite(tap)) expect(c.oceanCue).toBe('TAP SPACE · SKIP');
+  }
+  expect(tap).toBe(107 + delay);
+  expect(contact).toBeGreaterThan(160);
+  expect(contact).toBeLessThan(180);
+});

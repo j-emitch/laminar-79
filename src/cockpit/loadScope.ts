@@ -205,7 +205,8 @@ export class LoadScope {
     const route = routeLabel(flight);
     const stage = data.carve === 'released' && !data.releaseReady ? 'UNLOADED' : data.carve.toUpperCase();
     const status = data.wet
-      ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
+      ? 'DEPTH ' + Math.round(data.depth) + 'm BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
+        + ' ' + data.pressure + 'kPa'
       : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
     if (held !== null && !route) {
       const risk = held > 7.5 && !data.overload;

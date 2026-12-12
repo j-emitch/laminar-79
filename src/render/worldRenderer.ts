@@ -18,6 +18,7 @@ import {
   buildLivingThermalCues,
 } from '../sim/atmosphereDynamics';
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
+import { surfaceAt } from '../sim/swell';
 import type { FluidSimEngine } from '../sim/engine';
 import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
 import { clamp, qSlerp, smoothstep, vLerp } from '../sim/math';
@@ -2131,6 +2132,7 @@ export class WorldRenderer {
         const grid = water ? ready?.waterRim : ready?.landRim;
         const rim = outerTerrain(handle.mesh, terrain, water, grid ? unpack(grid) : undefined);
         this.worldGroup.add(rim);
+        this.depths?.includeRim(rim, water);
         this.encounterDisposables.push(rim.geometry);
       }
     }
@@ -3937,7 +3939,9 @@ export class WorldRenderer {
       player.aero.agl ??
       (simExt.terrain ? pPos.y - simExt.terrain.heightAt(pPos.x, pPos.z) : pPos.y);
     const groundEffect = signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0;
-    const waterY = this.activeClimate.waterLevel;
+    const waterY = this.waterHandle && pPos.y < this.activeClimate.waterLevel + 45
+      ? surfaceAt(sim.terrain, pPos.x, pPos.z, signals.simTime).height
+      : this.activeClimate.waterLevel;
     const overWater =
       signals.overWater ??
       player.aero.overWater ??
@@ -3948,7 +3952,10 @@ export class WorldRenderer {
     }
     if (this.waterHandle) {
       this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
-      this.depths?.update(pPos, signals.simTime, player.flight?.depthM ?? 0);
+      const immersed = player.flight?.medium !== 'air' && overWater;
+      const chorus = player.flight?.chorus;
+      this.depths?.update(pPos, signals.simTime, immersed ? Math.max(0, waterY - pPos.y) : 0,
+        !!chorus && chorus.mode !== 'reverse' && !chorus.surf && !chorus.recorder && !chorus.coupled);
     }
     if (this.waterfallHandle) {
       const wfWind = sim.flowField.sampleAmbientWindInto(
@@ -4472,7 +4479,7 @@ export class WorldRenderer {
 
     // 7. Spawn & Animate Pooled Harmonic Disc Hit-Burst, Water-Skip Foam Spray, Terrain Scrape & Slingshot Flashes
     const hitBurstPos = signals.hitBurstPos ?? null;
-    if (hitBurstPos && Math.abs(signals.simTime - this.lastBurstSimTime) > 1e-6) {
+    if (hitBurstPos && !signals.recentWaterSplash && Math.abs(signals.simTime - this.lastBurstSimTime) > 1e-6) {
       this.lastBurstSimTime = signals.simTime;
       const isRingTarget = Boolean(signals.recentDiscHitRing ?? false);
       this.spawnHitBurst(hitBurstPos, isRingTarget ? 'ring_target' : 'disc_hit');
@@ -4507,8 +4514,7 @@ export class WorldRenderer {
     const wakeGroundY = simExt.terrain
       ? simExt.terrain.heightAt(pPos.x, pPos.z)
       : pPos.y - (player.aero.agl ?? 200);
-    const wakeWaterY = simExt.terrain ? simExt.terrain.waterHeightAt(pPos.x, pPos.z) : waterY;
-    const wakeSurfaceY = Math.max(wakeGroundY, wakeWaterY > -900 ? wakeWaterY : -9999);
+    const wakeSurfaceY = Math.max(wakeGroundY, waterY > -900 ? waterY : -9999);
     this.aeroVisuals.update(
       player,
       pPos,

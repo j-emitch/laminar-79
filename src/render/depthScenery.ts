@@ -1,9 +1,12 @@
+import { RECORDER } from '../sim/recorder';
+import { recorderBuoy } from './recorderBuoy';
 import * as THREE from 'three';
 import { currentAtTide, VENT, waterCurrent } from '../sim/depths';
 import { SeededRNG, type Vec3 } from '../sim/math';
 import type { TerrainField } from '../sim/terrain';
 import { depthOptics, markSurfaceCurrent } from './depthOptics';
 import { reefFloor } from './reefFloor';
+import { COAST } from './coastalPatch';
 
 type Optics = ReturnType<typeof depthOptics>;
 
@@ -139,8 +142,17 @@ export function buildDepthScenery(
   const ceiling = new THREE.Mesh(new THREE.SphereGeometry(165, 32, 20), optics.ceiling);
   // Write depth at the waterline too. Otherwise airborne spray inside the
   // distant sphere draws over Snell's window and hides the submerged vent.
-  const underside = new THREE.Mesh(new THREE.PlaneGeometry(330, 330), optics.ceiling);
-  underside.rotation.x = -Math.PI / 2;
+  const live = water.material instanceof THREE.ShaderMaterial && water.geometry.hasAttribute('aSwell')
+    ? new THREE.ShaderMaterial({
+        uniforms: { ...water.material.uniforms, ...optics.uniforms },
+        vertexShader: water.material.vertexShader, side: THREE.BackSide,
+        fragmentShader: '#define LIVE_SWELL\n#define wp vWorldPos\n' + optics.ceiling.fragmentShader,
+      }) : undefined;
+  const underside = live
+    ? new THREE.Mesh(water.geometry, live)
+    : new THREE.Mesh(new THREE.PlaneGeometry(330, 330), optics.ceiling);
+  underside.name = 'Waterline';
+  if (!live) underside.rotation.x = -Math.PI / 2;
   const forest = buildFronds(terrain, optics, rng);
   const particles = buildSuspension(optics, rng);
   const reef = terrain.config.biome === 'orrery_lab' ? reefFloor(terrain) : null;
@@ -151,31 +163,58 @@ export function buildDepthScenery(
   root.add(floor, ceiling, underside, forest, particles);
   const pelagia = terrain.config.biome === 'saturnia_spires';
   if (pelagia) buildPassage(root, optics);
+  const buoy = pelagia ? recorderBuoy(root, optics.uniforms.surface.value) : undefined;
   const clearGlints = pelagia ? markSurfaceCurrent(water) : undefined;
   const drift = new THREE.Vector3();
+  // Expedition rims are built after the arrival view. Borrow the exact
+  // extended grids and switch both sides of the seam in a single update.
+  const outdoors = [water, bed];
+  const borrowed = new Set(outdoors.map(mesh => mesh.geometry));
+  const shore = bed.getObjectByName(COAST);
+  if (shore instanceof THREE.Mesh) {
+    const section = new THREE.Mesh(shore.geometry, optics.floor);
+    section.name = COAST;
+    section.frustumCulled = false;
+    borrowed.add(shore.geometry);
+    root.add(section);
+  }
   let lastTime = 0;
   return {
     root,
-    update(pos: Vec3, time: number, depth: number) {
+    includeRim(mesh: THREE.Mesh, surface: boolean) {
+      if (!live) return;
+      outdoors.push(mesh);
+      borrowed.add(mesh.geometry);
+      mesh.visible = !root.visible;
+      const view = new THREE.Mesh(mesh.geometry, surface ? live : optics.floor);
+      view.name = surface ? 'Outer waterline' : 'Outer seabed';
+      root.add(view);
+    },
+    update(pos: Vec3, time: number, depth: number, search = false) {
       const active = depth > 0;
       if (root.visible !== active) {
         root.visible = active;
-        water.visible = bed.visible = !active;
+        for (const mesh of outdoors) mesh.visible = !active;
       }
       if (reef && (active || pos.y < optics.uniforms.surface.value + 16)) reef.update(pos, active);
       if (!active) return;
+      buoy?.update(time, Math.hypot(pos.x - RECORDER.x, pos.z - RECORDER.z), search);
       ceiling.position.copy(pos);
-      underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
+      // Use the pressure datum under the interpolated eye for Snell's window.
+      optics.uniforms.surface.value = pos.y + depth;
+      if (!live) underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
       const v = waterCurrent(terrain.config.biome, pos, time);
       optics.uniforms.drift.value.addScaledVector(drift.copy(v), Math.min(.1, Math.max(0, time - lastTime)));
       optics.uniforms.t.value = lastTime = time;
     },
     dispose() {
-      if (root.visible) water.visible = bed.visible = true;
+      if (root.visible) for (const mesh of outdoors) mesh.visible = true;
+      buoy?.dispose();
+      live?.dispose();
       clearGlints?.();
       root.removeFromParent();
       root.traverse(obj => {
-        if (obj instanceof THREE.Mesh && obj.geometry !== bed.geometry) obj.geometry.dispose();
+        if (obj instanceof THREE.Mesh && !borrowed.has(obj.geometry)) obj.geometry.dispose();
       });
       forest.dispose();
       particles.geometry.dispose();

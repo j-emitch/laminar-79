@@ -79,6 +79,7 @@ export interface FlightState {
   reserve: number; // 0..1 remaining support
   carve: 'ready' | 'loaded' | 'released' | 'exit';
   medium: 'air' | 'entering' | 'submerged' | 'breaching';
+  ventMps?: number; // measured vertical plume only, absent before an immersion sample
   depthM: number; // below local surface, zero in air
   bottomClearanceM: number | null;
   cue: string; // current lesson, superseded by urgent warnings

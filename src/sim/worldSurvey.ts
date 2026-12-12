@@ -118,6 +118,8 @@ export class WorldSurvey {
     }
     this.lastMark = sim.simTime;
     this.index = (this.index + 1) % this.marks.length;
-    return this.index === 0 && discoverWorld(f.chart, f.world);
+    // Crew approaches can start directly on a survey line. They use the
+    // moving targets for navigation, but the solo chart is earned in solo flight.
+    return this.index === 0 && !f.chorus && discoverWorld(f.chart, f.world);
   }
 }

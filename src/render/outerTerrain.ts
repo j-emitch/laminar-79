@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { finishSampling } from './sampling';
 import { clamp } from '../sim/math';
-import { REGION_RADIUS } from '../sim/passage';
+import { OUTER_EXTENT, OUTER_ROWS, swellScale } from '../sim/swell';
 import type { TerrainField } from '../sim/terrain';
 import { TERRAIN_CENTER_X, TERRAIN_CENTER_Z, TERRAIN_SPAN } from './environmentBuilders';
 
@@ -24,7 +24,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   const cols = Math.sqrt(positions.count);
   const side = cols - 1;
   const stride = 4 * side;
-  const rows = 80;
+  const rows = OUTER_ROWS;
   const count = stride * (rows + 1);
   const index = new Uint32Array(rows * stride * 6);
   const attrs: Record<string, THREE.BufferAttribute> = {};
@@ -41,7 +41,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
     }
   }
   const waterLevel = field.config.waterLevel ?? -999;
-  const extent = REGION_RADIUS + 2450; // beyond full shader haze even at the south rim
+  const extent = OUTER_EXTENT; // beyond full shader haze even at the south rim
   const half = TERRAIN_SPAN / 2;
   let cursor = 0;
   for (let row = 1; row <= rows; row++) {
@@ -63,6 +63,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
       const river = field.riverMaskAt(x, z);
       attrs.position.setXYZ(k, x, water ? waterLevel : h, z);
       if (water) {
+        attrs.aSwell.setX(k, swellScale(field, x, z, depth, river));
         attrs.aSignedDepth.setX(k, depth);
         attrs.aShoreDist.setX(k, clamp(depth * 6, 0, 140));
         attrs.aRiverMask.setX(k, river);
