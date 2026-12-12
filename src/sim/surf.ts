@@ -47,6 +47,7 @@ interface Face {
 
 const faces = new WeakMap<AircraftState, Face>();
 const diveUntil = new WeakMap<AircraftState, number>();
+const flapCall = new WeakMap<AircraftState, { until: number; cue: string }>();
 
 /** Project a descending keel through the displaced mesh. A one-point
  * lookahead can see through a narrow rising face into the trough beyond
@@ -68,7 +69,10 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
       lo = hi;
       continue;
     }
-    for (let step = 0; step < 3; step++) {
+    // Two ticks can straddle a diagonal where the slope reverses.
+    // Sol's flap decision needs the first face to within 1/8 tick.
+    const refine = p.tier === 'sol_drifter' && p.flight?.chorus?.surf ? 7 : 3;
+    for (let step = 0; step < refine; step++) {
       const mid = (lo + hi) / 2;
       if (keel + mid * vel.y > at(mid).height) lo = mid;
       else hi = mid;
@@ -130,7 +134,10 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (f.medium !== 'air' || !p.aero.overWater || (p.aero.agl ?? Infinity) > 25) c.surfClear = false;
   else if (sim.tickCount % 6 === 0 || !faces.has(p)) c.surfClear = deepRun(sim, p);
   if (s.recentTerrainScrape || p.decohered) readings.delete(p);
-  if (!c.surfClear || s.recentWaterSplash || p.vel.y >= -1) diveUntil.delete(p);
+  if (!c.surfClear || s.recentWaterSplash || p.vel.y >= -1 || s.recentTerrainScrape || p.decohered) {
+    diveUntil.delete(p);
+    flapCall.delete(p);
+  }
   if (f.medium !== 'air') {
     readings.delete(p);
     faces.delete(p);
@@ -158,6 +165,8 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   // Once called, allow time for reaction and stick travel even if the next
   // forecast shifts to the following wave. Safety and an abort still win.
   if (c.openWater && sim.simTime <= (diveUntil.get(p) ?? -1)) return DIVE_CUE;
+  const flap = flapCall.get(p);
+  if (!c.openWater && flap && sim.simTime <= flap.until) return flap.cue;
   const face = forecast(sim, p);
   const lead = face.arrival - sim.simTime;
   if (!Number.isFinite(lead)) return 'SCAN · KEEP SHALLOW';
@@ -173,9 +182,15 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
     return DIVE_CUE;
   }
   if (p.tier === 'sol_drifter') {
-    if (!steep) return phase + ' · NO FLAPS';
-    if (c.surfClear && lead <= .41) return FLAP_CUE;
-    return `CREST +${Math.round(face.climb)}M/S · WAIT`;
+    // Commit to a single decision during reaction and flap travel.
+    // A late change of facet cannot recall a tap already in progress.
+    const clean = phase + ' · NO FLAPS';
+    if (c.surfClear && lead <= .41 && !s.recentTerrainScrape && !p.decohered) {
+      const cue = steep ? FLAP_CUE : clean;
+      flapCall.set(p, { cue, until: face.arrival + .08 });
+      return cue;
+    }
+    return steep ? `CREST +${Math.round(face.climb)}M/S · WAIT` : clean;
   }
   return phase + (p.tier === 'velvet_saucer' ? ' · Q/E SLIDE' : ' · DIVE OR SKIP');
 }

@@ -29,6 +29,7 @@ function fly(
   const p = sim.getPlayer()!, f = p.flight!;
   const c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.surf = phase;
+  const advice: string[] = [];
   let tick = 0, rise = 0, snapshot = '', depth = 0;
   let warning = 0, tap = Infinity, strongest = -Infinity, error = 0;
   for (let i = 1; i <= 320; i++) {
@@ -75,6 +76,7 @@ function fly(
       f.chorus = c;
     }
     if (i === 40) expect(c.oceanCue.startsWith((line?.face ?? phase).toUpperCase())).toBe(true);
+    if (!tick && !signals.recentWaterSplash) advice.push(c.oceanCue);
     if (signals.recentWaterSplash && !tick) {
       tick = i;
       rise = p.vel.y;
@@ -85,7 +87,7 @@ function fly(
   expect(c.coupled || c.recorder).toBe(false);
   expect(tick).toBeGreaterThan(0);
   expect(error).toBeLessThan(1e-5);
-  return { tick, rise, snapshot, cue: c.oceanCue, depth, warning, tap, strongest };
+  return { tick, rise, snapshot, cue: c.oceanCue, depth, warning, tap, strongest, advice };
 }
 
 it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
@@ -132,4 +134,21 @@ it('follows the actual moving face when a line change reverses the flap advice',
   expect(strong.rise).toBeGreaterThan(neutral.rise + 1);
   expect(gentle.tap).toBe(Infinity);
   expect(gentle.rise).toBeLessThan(8);
+});
+
+it('keeps one decision through the flap window either side of a displaced triangle edge', () => {
+  const line = { dx: -18, speed: 5, face: 'CREST' };
+  const low = fly('sol_drifter', 'crest', false, 24, line);
+  expect(low.tick).toBe(155);
+  expect(low.tap).toBe(Infinity);
+  expect(new Set(low.advice.slice(-60))).toEqual(new Set(['TROUGH · NO FLAPS']));
+
+  const rising = { ...line, dx: -19 };
+  const neutral = fly('sol_drifter', 'crest', false, Infinity, rising);
+  for (const delay of [24, 36]) {
+    const hop = fly('sol_drifter', 'crest', false, delay, rising);
+    expect(hop.tick - hop.tap).toBeGreaterThan(40);
+    expect(new Set(hop.advice.slice(hop.tap - 1))).toEqual(new Set(['TAP SPACE · SKIP']));
+    expect(hop.rise).toBeGreaterThan(neutral.rise + 1);
+  }
 });
