@@ -849,3 +849,44 @@ it('still breaks away immediately inside the collision margin', () => {
   expect(c.pilotCue).toBe('CHORUS · BREAKING WIDE');
   expect(c.leading || c.exchanged).toBe(false);
 });
+
+it.each([[80, 19], [82, 21]])('keeps the Calypso pass flyable after a %i-tick push and recovery', (push, tap) => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'velvet_shear')] });
+  const p = sim.getPlayer()!;
+  const c = p.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  c.joined = true;
+  const rock = 8 + push + 153;
+  let low = 0, shift = Infinity, hold = 0, worstHeight = 0;
+  for (let i = 0; i < 2450 && !c.exchanged; i++) {
+    const t = i - rock;
+    const inputs = { player: { ...trim, pitchDown: i >= 8 && i < 8 + push,
+      rollLeft: (t >= 0 && t < 24) || (t >= 72 && t < 96), rollRight: t >= 24 && t < 72,
+      throttleUp: i >= shift && i < shift + tap } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    low = Math.min(low, p.aero.gLoad);
+    // Scan the instrument every fifth of a second and allow another
+    // fifth for the pilot to respond. A one-frame cue is insufficient.
+    if (shift === Infinity && (t + 1) % 24 === 0 && c.pilotCue.includes('TAP SHIFT')) {
+      expect(c.wingmate.crossed && c.wingmate.passing).toBe(true);
+      shift = sim.tickCount + 24;
+    }
+    if (!c.wingmate.crossed || c.exchanged) continue;
+    if (i < shift) expect(c.pilotCue).toBe('CHORUS · TAP SHIFT');
+    expect(c.pilotCue).not.toContain('60%');
+    expect(c.leading).toBe(false);
+    worstHeight = Math.max(worstHeight, Math.abs(c.above));
+    if (c.pilotCue.endsWith('HOLD FORM')) hold++;
+  }
+  expect(low).toBeLessThan(-3);
+  expect(shift).toBeLessThan(1700);
+  expect(worstHeight).toBeLessThan(13);
+  expect(hold).toBeGreaterThanOrEqual(119);
+  expect(c.exchanged && c.leading && c.wingmate.stable >= 120).toBe(true);
+  expect(c.relativeSpeed).toBeLessThan(8);
+  expect(p.vel.y).toBeGreaterThan(10);
+  expect(c.pilotCue).toBe('CHORUS · CLIMB 60%');
+}, 20000);

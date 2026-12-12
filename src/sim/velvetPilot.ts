@@ -39,6 +39,7 @@ export class Wingmate {
   // An accepted signal authorizes a pass. The established lead changes
   // only after physical crossing, speed correction and a stable hold.
   passing = false;
+  passRise = 0;
   wasLeading = false;
   stable = 0;
   // Trust is earned once per joint achievement. A trusted pilot accepts
@@ -185,7 +186,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.passing = m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
   m.retry = m.shift = m.correction = undefined;
   m.resting = m.highApproach = false;
-  m.moon = m.gust = 0;
+  m.moon = m.gust = m.passRise = 0;
   m.lowLine = false;
   m.column = undefined;
   m.delivered = false;
@@ -396,7 +397,13 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   // Recover early enough to clear the terrain under the current trajectory.
   const floor = Math.min(m.clearance, w.aero.agl ?? Infinity);
   const escape = clamp((55 - floor) * 0.52, -65, 38);
-  const climb = Math.max(escape, clamp(p.vel.y - (gap.y + sink) * 0.6, -55, 59));
+  // On a climbing pass the same world altitude puts the new lead below
+  // the player's flight path. Follow the slope through the crossing,
+  // easing back into the level slot at no more than 9 m/s.
+  const rise = m.passing && m.crossed && !avoid
+    ? clamp(p.vel.y * station / Math.max(40, vDot(p.vel, h)), -15, 15) : 0;
+  m.passRise += clamp(rise - m.passRise, -9 / 120, 9 / 120);
+  const climb = Math.max(escape, clamp(p.vel.y - (gap.y - m.passRise + sink) * 0.6, -55, 59));
   const pitch = high ? bodyAxes(p.quat).forward.y - forward.y - w.omega.x * 0.4 :
     (climb - w.vel.y - m.gust) / Math.max(40, w.aero.airspeed) - w.omega.x * 0.33 -
     (w.aero.alpha - 0.035) * 0.72;
@@ -657,7 +664,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
     m.highApproach ? 'DUST · DESCEND TO 210M' :
     m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : `SLOW · ${indicatedTarget(p, 75)}`) :
-    c.joined && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
+    c.joined && !m.passing && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
@@ -665,7 +672,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     signalNeeded && m.roll.cue ? m.roll.cue :
     attempt ? attempt :
     m.passing ? (
-      m.matched ? 'CHORUS · HOLD FORM' : powerCue || (
+      m.matched ? (Math.abs(c.above) >= 13 ? 'CHORUS · MATCH HEIGHT' : 'CHORUS · HOLD FORM') : powerCue || (
         m.wasLeading ? 'CHORUS · TAKE LEAD' : !m.crossed ?
           (m.side > 0 ? 'I PASS R · HOLD POWER' : 'I PASS L · HOLD POWER') :
         c.relativeSpeed <= 2 ? 'CHORUS · LET ME OPEN' : 'CHORUS · TAP SHIFT')) :
