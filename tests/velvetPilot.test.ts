@@ -1200,3 +1200,34 @@ it.each([[770, 1080], [774, 1097], [778, 1097]])(
     expect(hold).toBe(119);
     expect(c.exchanged).toBe(true);
   }, 20000);
+
+it.each([[-5, 74], [4.8, 74], [-5, 82], [5, 82]])(
+  'escapes the occupied vortex outboard at %i m and %i m/s', (side, speed) => {
+    const sim = new FluidSimEngine(15107);
+    const enc = region('grand_harmonic');
+    const p = spawn('grand_harmonic', speed);
+    const w = wingSpawn(p, 'grand_harmonic');
+    w.pos.x = p.pos.x + side;
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, w] });
+    const [lead, wing] = sim.aircraft;
+    const c = lead.flight!.chorus = new ChorusFlight('practice', 'grand_harmonic');
+    let warning = 0, cleared = 0, exposure = 0, work = 0, minimum = Infinity;
+    for (let i = 0; i < 655; i++) {
+      const inputs = { player: trim };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+      if (c.wingmate.breakaway && !warning) warning = i + 1;
+      if (!c.wingmate.breakaway && warning && !cleared) cleared = i + 1;
+      if (wing.flowSample.wakeCoreHazard > 0.08) exposure++;
+      minimum = Math.min(minimum, (wing.pos.x - lead.pos.x) * Math.sign(side));
+      work += wing.aero.energyBudget!.wakeWork;
+    }
+    expect(exposure).toBeGreaterThan(70);
+    expect(exposure).toBeLessThan(120);
+    expect(minimum).toBeGreaterThan(4);
+    expect(cleared).toBeGreaterThan(warning + 180);
+    expect(cleared).toBeLessThan(370);
+    expect(work).toBeGreaterThan(6);
+    expect(c.sharedLift).toBe(false);
+    expect(c.pilotCue).toBe(side < 0 ? 'CHORUS · EASE LEFT' : 'CHORUS · EASE RIGHT');
+  });

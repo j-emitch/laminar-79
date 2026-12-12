@@ -311,7 +311,6 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   k.throttleMode = 'persistent';
   if (w.decohered || (p.flight?.world === 'roche_slingshot' && !c.joined)) return k;
   const m = c.wingmate;
-  m.atmosphereTick = sim.tickCount + 1;
   const { forward, right, up } = bodyAxes(w.quat);
   const bank = Math.atan2(-right.y, up.y);
   const h = vNorm(vec3(p.vel.x, 0, p.vel.z));
@@ -320,8 +319,12 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const lateral = vDot(gap, starboard);
   const station = vDot(h, gap);
   const rel = vSub(p.vel, w.vel);
-  const offSide = lateral * m.side;
-  if (offSide < -9) m.side *= -1;
+  // A new join has no established flank. Escape outboard even if the
+  // wing arrives inside a vortex. Once settled, keep the nine-metre
+  // deadband so a moment of sideslip cannot reverse the whole formation.
+  if (m.atmosphereTick < 0) m.side = Math.sign(lateral) || 1;
+  else if (lateral * m.side < -9) m.side *= -1;
+  m.atmosphereTick = sim.tickCount + 1;
   if (sim.tickCount % 6 === 0) lookout(sim, m, w, p);
   if (Number.isFinite(c.range)) {
     if (c.range > 110) m.regroup = true;
