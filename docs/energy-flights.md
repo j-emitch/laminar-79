@@ -26,6 +26,8 @@ On the way out, **TRK LEFT 7°** asks for seven degrees of correction to ground 
 
 ### Stardust · A lighter touch
 
+In the strong east and west jets, the load can peak just before your rolling pull. Plan for the wing to reach knife-edge. Keep rolling with pitch free through the **+G** warning. As it clears near 90° of bank, pull for half a second using **[7]**. This shorter pull accounts for the time spent waiting. Use it in place of the earlier rolling pull. Release the roll at 249°. Learn the sequence on the light east jet for a gentler load peak.
+
 If the opening pull feels too quick, try **O + PULL 0.23s**. Using O selects the lighter timing on the primary line for subsequent short strokes. The work split stays visible. Hold O, press S for about a quarter second, then let go of both. Use W instead of S if pitch is inverted. You can let go of O first. The light touch lasts until you release that direction. Each new press chooses its own travel. Use full travel without O for the sustained roll and inverted pull.
 
 In the flare, check the pitch call again. In a steep dive you might see **O + PULL 0.38s**. When the ground track is closing fast, the call to roll level can arrive before the sink stops. Keep O held for the next short press if you like. On the west jet you will roll left to level off. Release the roll, watch both track and height settle, then check the energy you kept. For an overshoot, try easing off the roll sooner next time. If the nose rises too fast through the entry height, shorten the flare.

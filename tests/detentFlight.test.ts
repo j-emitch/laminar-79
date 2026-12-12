@@ -10,7 +10,7 @@ import { crosswindApproach, type GlacierJet } from '../src/sim/soaring';
 function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: number, stretch: number,
     error: number, inverted = false, frame = 2, skipFlare = false,
     manual?: { entry: number; flare: number; level: number; turn?: number },
-    delays?: readonly number[], measureCatch = false) {
+    delays?: readonly number[], measureCatch = false, waitForSeat = false) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier, jet);
@@ -49,6 +49,22 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     const target = c.glide.target;
     if (target.length > 22 || c.glide.receipt.length > 26) throw new Error(target + ' / ' + c.glide.receipt);
     if (seen.has(cue) || skipFlare && cue.startsWith('TAP PULL')) continue;
+    // Advanced windward entry. Keep rolling through the load peak,
+    // add pitch at knife-edge once the seat warning has cleared.
+    if (waitForSeat && cue.startsWith('ROLL +')) {
+      const bank = Number(target.match(/BANK (\d+)/)?.[1]);
+      if (bank < 84 || p.flight!.pilotG > 7.5) continue;
+      expect(raw.pitchUp).toBe(false);
+      expect(bank).toBeGreaterThanOrEqual(85);
+      expect(bank).toBeLessThan(95);
+      for (const key of ['Digit7', inverted ? 'KeyW' : 'KeyS']) {
+        event(key, true, i + 1);
+        event(key, false, i + 14);
+      }
+      seen.add(cue);
+      tape.push('Knife-edge [7]');
+      continue;
+    }
     const at = i + (delays?.[tape.length] ?? reaction);
     if (cue.endsWith('· HOLD')) {
       seen.add(cue);
@@ -120,6 +136,19 @@ it('a missed flare stays a miss with the work split still visible', () => {
   expect(c.soaring).toBe(false);
   expect(c.glide.receipt).toContain('D-');
   expect(c.glide.receipt).toContain('H+' + Math.round(c.glide.horizontalWind));
+});
+
+it.each([
+  ['east', 24, 2], ['west', 30, 4], ['east', 30, 2], ['west', 42, 4],
+] as const)('defers Stardust pitch until the %s jet load eases at %i ticks', (jet, lag, frame) => {
+  const { c, tape, impulse, peak } = school('stardust', jet, lag, 13, 0, jet === 'west', frame, false,
+    undefined, undefined, true, true);
+  expect(tape).toContain('Knife-edge [7]');
+  expect(peak).toBeGreaterThan(7.5);
+  expect(peak).toBeLessThan(8.2);
+  expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+  expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(120);
+  expect(impulse).toBe(0);
 });
 
 // Use the primary call for the sustained manual pull and time every other
