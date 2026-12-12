@@ -4,7 +4,7 @@ import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { FluidSimEngine } from './engine';
 import { bodyAxes, clamp, vAdd, vAddScaled, vDot, vec3, vLen, vNorm, vScale, vSub, type Vec3 } from './math';
-import { SPACE_ALTITUDE } from './passage';
+import { onPassageBearing, SPACE_ALTITUDE } from './passage';
 import type { AircraftState, RawKeyState } from './types';
 
 /** SPACE routes the stick and lever to the jet manifold, bypassing the
@@ -210,6 +210,42 @@ function entryGuide(c: ChorusFlight, p: AircraftState, tick: number): void {
     : tick < c.settleUntil || fast || stopping ? 'CENTER · LET SETTLE' : 'STEADY · TO 850M';
 }
 
+/** In free practice either pole is a valid choice. Outside both cones,
+ * favour the existing drift. Inside a cone, honour the pilot's choice
+ * and distinguish steering the nose from reversing the velocity. */
+function departureCue(c: ChorusFlight, p: AircraftState): string {
+  const { forward, right, up } = bodyAxes(p.quat);
+  const transit = p.flight!.transit;
+  if (c.mode === 'practice' && !onPassageBearing(forward)) {
+    const south = Math.abs(p.vel.z) > 1 ? p.vel.z > 0 : forward.z > 0.1;
+    const course = south ? '180°' : '000°';
+    if (c.orbitJets) return 'RELEASE SPACE · ' + course;
+    if (Math.abs(forward.y) > 0.7) return 'LEVEL NOSE · ' + course;
+    if (Math.abs(up.y) < 0.6) return 'LEVEL WINGS · ' + course;
+    return (right.z * (south ? 1 : -1) > 0 ? 'TURN E · ' : 'TURN Q · ') + course;
+  }
+  if (c.mode === 'practice') {
+    const south = forward.z > 0;
+    const course = south ? '180°' : '000°';
+    const direction = south ? 1 : -1;
+    const advancing = (p.pos.z - p.prevPos.z) * direction > 0;
+    // A coasting pair may be making good progress with a closed lever.
+    // Restoring the stick then needs drive support to hold altitude.
+    if (!c.orbitJets && (transit < 0.99 || !advancing) &&
+        (p.controls.throttleLever ?? p.controls.throttle) < 0.5) return 'SHIFT · SET 55%';
+    // Positive displacement alone could mean hours of waiting at a
+    // near-stationary drift. Suggest a short burn before the dip.
+    const slow = c.orbitJets && transit < 0.99 && p.vel.z * direction < 18;
+    if (slow || !advancing || !p.flight!.destination) {
+      return (c.orbitJets ? 'SPACE + SHIFT · ' : 'HOLD DRIVE · ') + course;
+    }
+  }
+  if (c.orbitJets && (transit >= 0.99 || forward.y < -0.1)) return 'PAIR · RELEASE SPACE';
+  if (c.mode === 'practice' && up.y < 0.6 && (transit >= 0.99 || forward.y < -0.1)) return 'LEVEL WINGS';
+  if (transit >= 0.99) return 'PAIR READY · NOSE DOWN';
+  return forward.y < -0.1 ? 'LEVEL NOSE · HOLD ALT' : 'HOLD COURSE · PAIR';
+}
+
 export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing?: AircraftState): void {
   const f = p.flight!;
   const orion = f.world === 'roche_slingshot';
@@ -244,12 +280,9 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
     c.orbitReport = undefined;
     const ready = c.pairReady;
     if (f.transit === 1 && !ready) f.transit = 0.99;
-    const dipping = bodyAxes(p.quat).forward.y < -0.1;
     c.orbitCue = p.pos.y < 900 ? '' : p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
       : !ready ? 'EASE OFF · REGROUP' : f.transit === 1 ? 'PAIR · CROSSING'
-      : c.orbitJets && (f.transit >= 0.99 || dipping) ? 'PAIR · RELEASE SPACE'
-      : f.transit >= 0.99 ? 'PAIR READY · NOSE DOWN'
-      : dipping ? 'LEVEL NOSE · HOLD ALT' : 'HOLD COURSE · PAIR';
+      : departureCue(c, p);
     return;
   }
   if (!orion) return;

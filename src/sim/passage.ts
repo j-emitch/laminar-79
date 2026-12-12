@@ -162,6 +162,11 @@ export function containRegion(craft: AircraftState, dt: number, partner?: Aircra
   return beforeImpact;
 }
 
+// The route indicator and the distance counter use the same bearing gate.
+export function onPassageBearing(nose: Vec3): boolean {
+  return Math.abs(nose.z) >= 0.55 && Math.abs(nose.x) <= Math.abs(nose.z);
+}
+
 /** North advances the circuit, south retraces it. Count displacement, never time.
  * A pilot can break away right up to the descent. Arrival re-arms below the clouds. */
 export class Passage {
@@ -186,8 +191,7 @@ export class Passage {
     const destination = adjacentWorld(f.world, direction);
     const progress = (player.prevPos.z - player.pos.z) * direction;
     if (this.inbound || player.pos.y < SPACE_ALTITUDE || player.decohered ||
-        player.aero.glocActive || Math.abs(nose.z) < 0.55 ||
-        Math.abs(nose.x) > Math.abs(nose.z) || f.destination && f.destination !== destination) {
+        player.aero.glocActive || !onPassageBearing(nose) || f.destination && f.destination !== destination) {
       this.meters = 0;
       f.destination = null;
       f.transit = 0;

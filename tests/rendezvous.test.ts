@@ -7,7 +7,7 @@ import { CHORUS, chorusInputs, chorusStep, ChorusFlight, wingSpawn } from '../sr
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { type CraftSpawnConfig, FluidSimEngine } from '../src/sim/engine';
 import { flightOf } from '../src/sim/flightMastery';
-import { vAdd, vAddScaled, vDot, vLen, vScale, vSub, vec3, bodyAxes, qFromAxisAngle } from '../src/sim/math';
+import { vAdd, vAddScaled, vDot, vLen, vScale, vSub, vec3, bodyAxes, qFromAxisAngle, qMul } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 function launch(tier: CraftTierId = 'sol_drifter', speed = 80, lyra = false) {
@@ -574,6 +574,122 @@ it('updates the radio forecast during coast and clears it when the contact is lo
   step({});
   expect(c.orbitReport).toBeUndefined();
   expect(c.orbitPlot).toBeUndefined();
+});
+
+it('recovers a matched east-facing Lyra pair from 17 seconds off course through reentry', () => {
+  const { c, sim, step } = launch('sol_drifter', 80, true);
+  const player = sim.getPlayer()!;
+  for (let i = 0; i < 262; ++i) step({ throttleCut: true, yawRight: true });
+  let jets = jetCommand('');
+  for (let i = 0; i < 3600 && !c.joined; ++i) {
+    if (i % 30 === 0) jets = jetCommand(c.orbitCue);
+    step(jets);
+  }
+  expect(c.joined).toBe(true);
+  for (let i = 0; i < 17 * 120; ++i) step({ signature: true });
+  expect(c.pairReady).toBe(true);
+  expect(bodyAxes(player.quat).forward.x).toBeGreaterThan(0.99);
+  expect(player.vel.z).toBeLessThan(-50);
+  expect(player.flight!.destination).toBeNull();
+  expect(player.flight!.transit).toBe(0);
+  expect(c.orbitCue).toBe('RELEASE SPACE · 000°');
+
+  const cues = new Set<string>();
+  let cue = '';
+  for (let i = 0; i < 4800; ++i) {
+    if (sim.getPlayer()!.flight!.transit === 1) {
+      expect(c.pairReady).toBe(true);
+      expect(transfer(sim)?.id).toBe('grand_harmonic');
+    }
+    if (i % 30 === 0) {
+      cue = c.orbitCue;
+      cues.add(cue);
+    }
+    step({ signature: cue.startsWith('SPACE +'), throttleUp: cue.includes('SHIFT'),
+      yawLeft: cue.startsWith('TURN Q'), yawRight: cue.startsWith('TURN E'),
+      pitchDown: cue.includes('NOSE DOWN'), pitchUp: cue.includes('NOSE UP') });
+    if (c.pairedTransfers && !sim.passage.inbound) break;
+  }
+  for (const command of ['TURN Q · 000°', 'SHIFT · SET 55%', 'HOLD COURSE · PAIR', 'PAIR READY · NOSE DOWN']) {
+    expect(cues.has(command)).toBe(true);
+  }
+  expect(c.pairedTransfers).toBe(1);
+  expect(sim.passage.inbound).toBe(false);
+  expect(c.range).toBeLessThan(140);
+  for (const a of sim.aircraft) {
+    expect(a.pos.y).toBeLessThan(970);
+    expect(a.aero.glocActive).toBe(false);
+    expect(a.flowSample.density).toBeGreaterThan(0);
+  }
+}, 30000);
+
+it.each([-1, 1])('separates steering from correcting drift toward pole %i in practice', sign => {
+  const { sim, step, c } = launch();
+  c.joined = true;
+  const p = sim.getPlayer()!;
+  const course = sign < 0 ? '000°' : '180°';
+  // East, just outside the 45 degree passage cone, despite |z| above .55.
+  p.quat = qFromAxisAngle(vec3(0, 1, 0), -Math.PI / 2 - sign * 0.7);
+  for (const a of sim.aircraft) a.vel.z = sign * 65;
+  step({});
+  expect(p.flight!.destination).toBeNull();
+  expect(c.orbitCue).toBe((sign < 0 ? 'TURN Q · ' : 'TURN E · ') + course);
+  p.quat = qFromAxisAngle(vec3(0, 1, 0), sign < 0 ? 0 : Math.PI);
+  for (const a of sim.aircraft) a.vel.z = -sign * 65;
+  step({ signature: true });
+  expect(c.orbitCue).toBe('SPACE + SHIFT · ' + course);
+  step({});
+  expect(c.orbitCue).toBe('HOLD DRIVE · ' + course);
+  for (const a of sim.aircraft) a.vel.z = sign * 0.5;
+  step({ signature: true });
+  expect(p.flight!.transit).toBeGreaterThan(0);
+  expect(c.orbitCue).toBe('SPACE + SHIFT · ' + course);
+  for (const a of sim.aircraft) a.vel.z = sign * 65;
+  step({ signature: true });
+  expect(c.orbitCue).toBe('HOLD COURSE · PAIR');
+});
+
+it('changes the turn key with inverted wings and waits for a level bank at knife edge', () => {
+  const { sim, step, c } = launch();
+  c.joined = true;
+  const p = sim.getPlayer()!;
+  const east = qFromAxisAngle(vec3(0, 1, 0), -Math.PI / 2);
+  p.quat = qMul(east, qFromAxisAngle(vec3(0, 0, 1), Math.PI / 2));
+  step({});
+  expect(c.orbitCue).toBe('LEVEL WINGS · 000°');
+  p.quat = qMul(east, qFromAxisAngle(vec3(0, 0, 1), Math.PI));
+  step({});
+  expect(c.orbitCue).toBe('TURN E · 000°');
+  for (let i = 0; i < 360; ++i) step({ throttleCut: true, yawRight: c.orbitCue.startsWith('TURN E') });
+  expect(bodyAxes(p.quat).forward.z).toBeLessThan(-0.7);
+  expect(p.flight!.destination).toBe('grand_harmonic');
+});
+
+it('reserves the final dip cue for an advancing craft even at idle power', () => {
+  const { sim, c, step } = launch();
+  c.joined = true;
+  const p = sim.getPlayer()!;
+  for (let i = 0; i < 1800 && p.flight!.transit < 0.99; ++i) step({ signature: true, throttleCut: true });
+  expect(p.flight!.transit).toBe(0.99);
+  expect(c.orbitCue).toBe('PAIR · RELEASE SPACE');
+  step({});
+  expect(p.controls.throttleLever).toBe(0);
+  expect(c.orbitCue).toBe('PAIR READY · NOSE DOWN');
+  for (let i = 0; i < 180 && p.flight!.transit < 1; ++i) step({ pitchDown: i < 60 });
+  expect(c.orbitCue).toBe('PAIR · CROSSING');
+  expect(transfer(sim)?.id).toBe('grand_harmonic');
+});
+
+it('respects nose elevation and loss of station before suggesting a turn', () => {
+  const { sim, c, step } = launch();
+  c.joined = true;
+  const p = sim.getPlayer()!;
+  p.quat = qFromAxisAngle(vec3(1, 0, 0), 1.1);
+  step({});
+  expect(c.orbitCue).toBe('LEVEL NOSE · 000°');
+  sim.aircraft[1].vel.x += 35;
+  step({ signature: true });
+  expect(c.orbitCue).toBe('EASE OFF · REGROUP');
 });
 
 it.each([false, true])('asks for the stick before paired pitch commands, Lyra and inverted %s', advanced => {
