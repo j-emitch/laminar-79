@@ -1,3 +1,4 @@
+import { LYRA } from './highOrbit';
 import { CHORUS } from './chorus';
 import {
   HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
@@ -323,7 +324,11 @@ export class FluidSimEngine {
     };
     this.baseClimateConfig = mergedClimate;
     this.climate.reset(applyLightingPresetToClimate(mergedClimate, this.lightingPreset));
-    this.gravity.reset(params.planetarySystem);
+    const system = params.planetarySystem;
+    const highOrbit = params.expedition && params.encounterId === 'roche_slingshot'
+      && params.spawns.some(a => a.id === CHORUS) && system
+      && !system.orbitingBodies.some(b => b.id === LYRA.id);
+    this.gravity.reset(highOrbit && system ? { ...system, orbitingBodies: [...system.orbitingBodies, LYRA] } : system);
     this.gravity.step(this.simTime);
     // Synthesize genuine geothermal updraft plumes above any steaming volcano_vent landmarks
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
@@ -1326,7 +1331,10 @@ export class FluidSimEngine {
       const oberthWindowPre = gSample.oberthWindowFactor ?? 0;
       let oberthMultiplierNow = 1.0;
 
-      if (gSample.inPeriapsisSlingshotZone && gSample.dominantBodyId && !craft.decohered) {
+      // Lyra bends the rescue trajectory through the sampled acceleration
+      // alone. It is not one of the solo circuit's rewarded Oberth rings.
+      if (gSample.inPeriapsisSlingshotZone && gSample.dominantBodyId &&
+          gSample.dominantBodyId !== LYRA.id && !craft.decohered) {
         const bodyVel = gSample.dominantBodyVel ?? vec3(0, 0, 0);
         const bodyR = gSample.dominantBodyRadius ?? 70;
         const shellR = gSample.dominantBodyShellRadius ?? bodyR * 2.2;

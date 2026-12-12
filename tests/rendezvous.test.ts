@@ -169,3 +169,47 @@ it('requires a fresh five seconds after the browser drops time', () => {
   step({ signature: true });
   expect(c.joined).toBe(true);
 }, 15000);
+
+it('plots a real gravity turn around Lyra and reacquires the moving contact', () => {
+  const { sim, c, step } = launch();
+  let predicted = 0;
+  let predictedDrift = 0;
+  let closest = Infinity;
+  let grip = 0;
+  let scripted = 0;
+  for (let i = 0; i < 55 * 120 && !c.joined; i++) {
+    const t = i / 120;
+    step(t < 15
+      ? { signature: true, yawRight: t < 3.5, yawLeft: t >= 12 }
+      : { signature: true, throttleUp: c.burnAhead > 1.4, throttleDown: c.burnAhead < -1.4,
+          yawLeft: c.burnRight < -1.4, yawRight: c.burnRight > 1.4,
+          pitchUp: c.burnUp > 1.4, pitchDown: c.burnUp < -1.4 });
+    const player = sim.getPlayer()!;
+    const moon = sim.gravity.bodies.find(a => a.id === 'lyra_79')!;
+    closest = Math.min(closest, vLen(vSub(player.pos, moon.pos)) - moon.radius);
+    grip += sim.gravity.sample(player.pos).accel.x / 120;
+    const e = player.aero.energyBudget!;
+    scripted += Math.abs(e.moonAssist) + Math.abs(e.oberthAssist) + Math.abs(e.constraints);
+    if (i === 420) {
+      predicted = c.lyraClearance;
+      predictedDrift = c.gravityDrift.x;
+    }
+  }
+  expect(scripted).toBe(0);
+  expect(grip).toBeLessThan(-15);
+  expect(Math.abs(grip + predictedDrift)).toBeLessThan(0.5);
+  expect(closest).toBeGreaterThan(30);
+  expect(closest).toBeLessThan(50);
+  expect(Math.abs(predicted - closest)).toBeLessThan(1);
+  expect(c.joined).toBe(true);
+  expect(region('roche_slingshot').planetarySystem!.orbitingBodies).toHaveLength(2);
+}, 30000);
+
+it('takes the lead above the atmosphere when the exchange is active', () => {
+  const { c, step } = launch();
+  c.joined = c.leading = true;
+  for (let i = 0; i < 1200; i++) step({ signature: true });
+  expect(c.ahead).toBeGreaterThan(25);
+  expect(c.ahead).toBeLessThan(43);
+  expect(c.relativeSpeed).toBeLessThan(3);
+}, 15000);

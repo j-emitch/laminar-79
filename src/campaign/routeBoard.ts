@@ -33,6 +33,11 @@ export function expeditionVector(sim: FluidSimEngine): string {
   const orbit = f.chorus;
   if (f.world === 'roche_slingshot' && orbit && !orbit.joined) {
     if (!Number.isFinite(orbit.range)) return 'Hold SPACE for jets · Shift / X forward and reverse · Q / E slide · Pitch to lift or sink';
+    if (orbit.lyraClearance < 185) {
+      const bend = Math.hypot(orbit.gravityDrift.x, orbit.gravityDrift.z);
+      const clearance = Math.max(0, Math.round(orbit.lyraClearance));
+      return `LYRA · ${clearance} m clear in ${orbit.lyraIn.toFixed(1)} s · Bend ${bend.toFixed(1)} m/s · ${orbit.orbitCue}`;
+    }
     const pass = Math.round(orbit.missM) + ' m in ' + orbit.interceptSec.toFixed(1) + ' s';
     return `${orbit.orbitCue} · ${Math.round(orbit.range)} m · Closing ${orbit.closing.toFixed(1)} m/s · Pass ${pass}`;
   }

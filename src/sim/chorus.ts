@@ -30,6 +30,9 @@ export class ChorusFlight {
   pairedTransfers = 0;
   lastOrbitTick = -1;
   interceptSec = 0;
+  lyraClearance = Infinity;
+  lyraIn = 0;
+  gravityDrift = { x: 0, y: 0, z: 0 };
   missM = Infinity;
   burnAhead = 0;
   burnRight = 0;

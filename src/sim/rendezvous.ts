@@ -1,3 +1,4 @@
+import { plotApproach } from './highOrbit';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { FluidSimEngine } from './engine';
@@ -41,9 +42,10 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
     const path = vNorm(p.vel);
     const side = vNorm(vec3(-path.z, 0, path.x));
     const d = vSub(wing.pos, p.pos);
-    const crossing = vDot(d, path) > -15;
+    const station = c.leading ? 1 : -1;
+    const crossing = station * vDot(d, path) < 15;
     const offset = vAddScaled(vScale(side, crossing ? 25 : 10), path,
-      crossing && vDot(d, side) < 16 ? 15 : -34);
+      station * (crossing && vDot(d, side) < 16 ? -15 : 34));
     const error = vSub(offset, d);
     const correction = vScale(error, Math.min(0.62, 18 / Math.max(1, vLen(error))));
     desired = vAdd(p.vel, correction);
@@ -65,24 +67,17 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
   };
 }
 
-/** Coast prediction with differential gravity. Minimise miss distance over a
- * short arc, including the current position when the contact is receding. */
+/** Instrument tape runs at ten hertz. Keep corrective burns at the full
+ * 120 Hz so the pilot can feather a single short press. */
 function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: AircraftState): void {
   const d = vSub(wing.pos, p.pos);
   const v = vSub(wing.vel, p.vel);
-  const g = vSub(sim.gravity.sample(wing.pos).accel, sim.gravity.sample(p.pos).accel);
-  c.missM = c.range;
-  c.interceptSec = 0;
-  for (let i = 1; i <= 48; i++) {
-    const t = i * 0.25;
-    const gap = vLen(vAddScaled(vAddScaled(d, v, t), g, t * t / 2));
-    if (gap < c.missM) {
-      c.missM = gap;
-      c.interceptSec = t;
-    }
+  if (sim.tickCount % 12 === 0 || !Number.isFinite(c.missM)) {
+    plotApproach(c, sim.gravity, sim.simTime, p, wing);
   }
   const radial = clamp((c.range - 45) / 4, -7, 16);
-  const aim = vAddScaled(vAddScaled(v, g, 1.5), vNorm(d), c.range > 60 || c.range < 25 ? radial : 0);
+  const bend = Math.min(1, 5 / Math.max(1, vLen(c.gravityDrift)));
+  const aim = vAddScaled(vAddScaled(v, c.gravityDrift, bend), vNorm(d), c.range > 60 || c.range < 25 ? radial : 0);
   const burn = project(aim, p);
   c.burnAhead = burn.z;
   c.burnRight = burn.x;
@@ -132,6 +127,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
       c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
     c.matchedSeconds = 0;
     c.orbitCue = p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
+      : c.lyraClearance < 8 ? 'LYRA · BREAK AWAY'
       : c.range < 16 ? 'SEPARATE · JETS'
       : action(c) + ' · ' + c.relativeSpeed.toFixed(1) + ' M/S';
     return;
