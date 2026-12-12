@@ -52,7 +52,11 @@ function ridgeTurn(p: AircraftState, next: ReturnType<typeof approach>,
   if (p.tier === 'stardust') {
     // Let the wing coast into a shallow bank. Use ground track to
     // decide when to unload, including the roll left after release.
-    if (Math.abs(bank) > 23 && (aim.gap < 1 || aim.side === level)) return 'ROLL ' + level + ' 0.22s';
+    // A steep wing keeps turning well into the next pressure. Lead the
+    // roll by about 1.3 metres of predicted miss per degree beyond 34°.
+    // A shallow bank can stay in the turn longer before leveling out.
+    const lead = Math.min(0.23, Math.max(-0.15, (Math.abs(bank) - 34) * 0.022));
+    if (Math.abs(bank) > 23 && (aim.gap < 1 + lead || aim.side === level)) return 'ROLL ' + level + ' 0.22s';
     if (aim.gap < 0.75 || aim.seconds < 0) return '';
     if (Math.abs(bank) < 9) return 'BANK ' + aim.side + ' 0.22s';
     return 'EASE · LET TURN';

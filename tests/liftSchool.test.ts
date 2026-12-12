@@ -247,3 +247,34 @@ it.each([[24, 2], [30, 4], [36, 2], [42, 4]])(
     }
   }
 );
+
+it.each(['ridge', 'column'] as const)('recovers Stardust %s after opposing timing errors', exercise => {
+  for (const [frame, quick, slow] of [[4, 32, 34], [3, 28, 38], [2, 32, 34], [1, 28, 38]]) {
+    for (const sign of [-1, 1]) {
+      const flight = lesson('stardust', exercise, sign > 0 ? slow : quick, frame, 0, 0, false,
+        { onset: [2 * sign, -4 * sign], duration: [3 * sign, -4 * sign] });
+      expect(flight.calls.length).toBe(2);
+      if (exercise === 'ridge') {
+        expect(flight.c.glide.chain.earned.size).toBe(3);
+      } else {
+        expect(flight.c.glide.column.earned).toBe(true);
+        const duration = Number(flight.calls[1].slice(5, -1));
+        expect(Math.sign(duration - 0.17)).toBe(sign);
+      }
+      expect(flight.impulse).toBe(0);
+      expect(flight.stalled).toBe(false);
+      expect(flight.peak).toBeLessThan(7.5);
+    }
+  }
+}, 20000);
+
+it.each(['ridge', 'column'] as const)('permits both %s pressures a display frame late', exercise => {
+  for (const frame of [2, 4]) {
+    const flight = lesson('stardust', exercise, 30, frame, 0, 0, false, {
+      onset: [frame, frame], duration: [0, 0],
+    });
+    expect(flight.c.glide.column.earned || flight.c.glide.chain.earned.size === 3).toBe(true);
+    expect(flight.retry).toBe(false);
+    expect(flight.impulse).toBe(0);
+  }
+});

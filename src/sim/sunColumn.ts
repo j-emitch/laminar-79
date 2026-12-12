@@ -25,6 +25,7 @@ export class SunColumn {
   private coreSeconds = 0;
   private active = false;
   private levelSeconds = 0;
+  private push = '';
   vertical = 0;
   total = 0;
   earned = false;
@@ -32,6 +33,7 @@ export class SunColumn {
   reset() {
     this.altitude = this.speed = this.coreSeconds = this.levelSeconds = this.vertical = this.total = 0;
     this.active = this.earned = false;
+    this.push = '';
   }
 
   observe(p: AircraftState, source: ThermalColumnDef | undefined, control: string) {
@@ -68,13 +70,28 @@ export class SunColumn {
     }
 
     const dz = p.pos.z - source.z;
-    if (dz < -210 || clear && !profitable) return 'MISSED · RETRY';
     const disc = p.tier === 'velvet_saucer';
     const fast = p.tier === 'stardust';
+    if (dz < -210 || clear && !profitable) {
+      if (!fast) return 'MISSED · RETRY';
+      if (this.coreSeconds < 0.3 - 1e-9) return 'RETRY · AIM AT CORE';
+      if (!this.active || height < 55) return 'RETRY · PULL EARLIER';
+      return 'RETRY · LEVEL SOONER';
+    }
     if (disc && dz > 90) return discColumnCue(dz);
     if (fast && dz > 72) return dz > 95 ? 'RIDE TO CORE' : 'PULL 0.15s';
     if (dz > (fast ? -3 : -7)) return 'RIDE +' + Math.round(height) + 'M';
-    if (!disc && dz > (fast ? -26 : -45)) return fast ? 'PUSH 0.17s' : 'PUSH 0.67s';
+    if (!disc && dz > (fast ? -26 : -45)) {
+      if (!fast) return 'PUSH 0.67s';
+      // The first pull can leave Stardust rising anywhere from 40 to
+      // 52 m/s in the core. Budget roughly one more tick of push per
+      // 1.5 m/s climb. Keep the call steady as the wing unloads.
+      if (!this.push) {
+        const duration = Math.min(0.21, Math.max(0.13, 0.17 + 0.0055 * (p.vel.y - 46)));
+        this.push = 'PUSH ' + duration.toFixed(2) + 's';
+      }
+      return this.push;
+    }
     if (control) return 'RELEASE ' + control;
     if (clear && !centered) return (p.vel.y > 4 ? 'EASE DOWN' : p.vel.y < -4 ? 'CHECK SINK' : 'LEVEL WINGS') + ' ' + retained + '%';
     return 'COAST ' + retained + '% +' + Math.round(height) + 'M';

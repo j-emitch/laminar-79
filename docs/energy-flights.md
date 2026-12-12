@@ -65,13 +65,13 @@ A westerly blows up the ridge toward the dome. Let the slope give you height. Th
 
 If you drift east of the dome, **BANK L SOONER** asks for an earlier left turn next time. If you fly too far west, roll level sooner. A sustained gain in each distinct pocket advances the chain. Allow less than 14 seconds between pockets. Finish with an overall gain to see **CHAIN ×3**.
 
-**Stardust** needs two short rolls. Tap left for 0.22 seconds, release and let the wing bank. As your track swings toward the observatory, roll right for 0.22 seconds. Leave pitch alone. The first plume and the ridge supply the lift.
+**Stardust** needs two short rolls. Tap left for 0.22 seconds, release and let the wing bank. As your track swings toward the observatory, roll right for 0.22 seconds. Watch the next call. An unusually deep bank needs an earlier roll back to level. A shallow bank needs more time to turn. Leave pitch alone. The first plume and the ridge supply the lift.
 
 **Velvet Saucer** joins the same weather farther north at 42 m/s. From there you can catch the first plume before the exposed section of the ridge. Pull for 1.50 seconds, then ease off. Let the plume bank the rim into the slope. Pull for 2 seconds as you leave that core and again for 2.17 seconds on approach to the dome. If the sink gets away from you, restore power and pull up. Power ends the attempt.
 
 ## Sun Column · Sahara
 
-Sahara's 1.28 g makes the top of a climb unforgiving. Try to leave the column at least 55 m above idle height with three quarters of your horizontal speed. Let Sol ride the plume past its centre, then push for about two thirds of a second. Release and level off as the heat haze falls behind. Pushing too early costs lift. Coasting through the core can leave you climbing too steeply to hold a level exit. On Velvet, pull for 0.48 seconds during spool-down. Let go for half a second so the rim can settle. Pull again for 1.21 seconds as you approach the core, release and coast. A single sustained pull risks a stall. Stardust takes a small pull and a matching push.
+Sahara's 1.28 g makes the top of a climb unforgiving. Try to leave the column at least 55 m above idle height with three quarters of your horizontal speed. Let Sol ride the plume past its centre, then push for about two thirds of a second. Release and level off as the heat haze falls behind. Pushing too early costs lift. Coasting through the core can leave you climbing too steeply to hold a level exit. On Velvet, pull for 0.48 seconds during spool-down. Let go for half a second so the rim can settle. Pull again for 1.21 seconds as you approach the core, release and coast. A single sustained pull risks a stall. In Stardust, pull for 0.15 seconds. The instructor measures your climb through the column. Expect a push of about 0.17 seconds on exit. If a short pull left the nose low, the push will be shorter too. Follow the live duration and coast.
 
 ## Reproducible flight cards
 
