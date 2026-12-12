@@ -3,7 +3,7 @@ import { DUST_COLUMN, dustColumnAt } from './worldSurvey';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
-import { bodyAxes, clamp, vDot, vec3, vNorm, vSub } from './math';
+import { bodyAxes, clamp, vDot, vec3, vNorm, vSub, type Vec3 } from './math';
 import type { AircraftState, RawKeyState } from './types';
 
 /** A quiet run-in to the moving dust column. The central shear produces a
@@ -60,6 +60,8 @@ export class Wingmate {
   under = false;
   highApproach = false;
   lowLine = false;
+  column?: string;
+  decision = 0;
   sidestep = 0;
   clearance = Infinity;
   regroup = false;
@@ -182,6 +184,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.resting = m.highApproach = false;
   m.moon = m.gust = 0;
   m.lowLine = false;
+  m.column = undefined;
   m.delivered = false;
   m.salute = m.ticks = m.work = m.gratitude = m.closer = m.stable = c.wakePower = 0;
   m.answerTick = -1;
@@ -239,6 +242,55 @@ function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState, p: Aircraft
   }
 }
 
+/** Compare integrated lift along a feasible track through each thermal, including the
+ * weaker shoulder on either side. A closer core can mean less total support. */
+function chooseColumn(sim: FluidSimEngine, w: AircraftState, along: Vec3, across: Vec3,
+  lateral: number, prior?: string): string {
+  const speed = Math.max(35, vDot(w.vel, along));
+  // Allow a little leeway during the bank. The rudder holds most of
+  // the crosswind, so use only a tenth of the uncorrected drift.
+  const drift = vDot(w.vel, across) + 0.1 * vDot(w.flowSample.velocity, across);
+  const weather = sim.flowField.weatherDirective;
+  let best = 0, course = '';
+  for (const column of sim.flowField.thermals) {
+    const moving = column.id === DUST_COLUMN;
+    const offset = vec3(column.x - w.pos.x, 0, column.z - w.pos.z);
+    const arrival = vDot(offset, along) / speed;
+    if (arrival < 0 || arrival > 11) continue;
+    const aim = moving ? dustColumnAt(sim.simTime + arrival) : column;
+    const eta = vDot(vec3(aim.x - w.pos.x, 0, aim.z - w.pos.z), along) / speed;
+    if (eta <= 0) continue;
+    const cross = (aim.x - w.pos.x) * across.x + (aim.z - w.pos.z) * across.z;
+    // A gentle 1 m/s² sideways acceleration, limited by the follower.
+    const reach = Math.min(24, 0.5 * eta * eta);
+    const shift = clamp(cross - drift * eta, -reach, reach);
+    const span = column.radius / speed;
+    let support = 0;
+    for (let j = -2; j <= 2; j++) {
+      const dt = eta + j * span * 0.7;
+      if (dt <= 0) continue;
+      const mark = moving ? dustColumnAt(sim.simTime + dt) : column;
+      const x = w.pos.x + along.x * speed * dt + across.x * (drift * dt + shift);
+      const z = w.pos.z + along.z * speed * dt + across.z * (drift * dt + shift);
+      const height = (w.pos.y + w.vel.y * dt - column.baseY) / (column.topY - column.baseY);
+      const radial = Math.exp(-((x - mark.x) ** 2 + (z - mark.z) ** 2) / column.radius ** 2);
+      if (height <= 0 || height >= 1 || radial < 0.05) continue;
+      const bloom = weather.kind === 'thermal_bloom' && sim.simTime + dt < weather.expiresAt
+        ? 1 + 0.65 * weather.intensity : 1;
+      support += column.peakUpdraft * Math.sin(Math.PI * height) * radial * bloom * span * 0.7;
+    }
+    const separation = Math.abs(lateral + shift + drift * eta);
+    // Favor close passes and require a clear advantage before asking
+    // the follower to reverse their bank for a different column.
+    const score = support * clamp((75 - separation) / 40, 0, 1) * (prior === column.id ? 1.2 : 1);
+    if (score > best) {
+      best = score;
+      course = column.id;
+    }
+  }
+  return course;
+}
+
 /** The damaged saucer has a partial drive. No boost. Climb with the remaining rim jets.
  * Commands pass through the same lever spool, stick lag and SAS as the player. */
 export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, w: AircraftState): RawKeyState {
@@ -294,20 +346,23 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
     if (eta > 0 && eta < 9) {
       const lead = dustColumnAt(sim.simTime + eta);
       enteringColumn = true;
-      // Prefer a nearby rising column when a lateral chase would split
-      // the formation. The moving source is always the first choice.
-      const source = sim.flowField.thermals.find(t => t.id !== DUST_COLUMN &&
-        t.baseY < lead.y && t.topY > lead.y && t.peakUpdraft > 4 &&
-        Math.abs(t.z - lead.z) < t.radius * 1.5 && Math.abs(w.pos.x - t.x) < t.radius);
-      const aim = source && Math.abs(lead.x - w.pos.x) > 80 ? vec3(source.x, lead.y, source.z) : lead;
-      const intercept = vDot(vSub(aim, w.pos), starboard) / Math.max(2, eta);
-      lateralError += clamp(intercept - vDot(w.vel, starboard), -12, 12) * 0.75;
+      if (m.column === undefined || (eta > 3 && sim.tickCount - m.decision >= 120)) {
+        m.column = chooseColumn(sim, w, h, starboard, lateral, m.column);
+        m.decision = sim.tickCount;
+      }
+      const source = sim.flowField.thermals.find(t => t.id === m.column);
+      if (source) {
+        const aim = source.id === DUST_COLUMN ? lead : vec3(source.x, lead.y, source.z);
+        const intercept = vDot(vSub(aim, w.pos), starboard) / Math.max(2, eta);
+        lateralError += clamp(intercept - vDot(w.vel, starboard), -12, 12) * 0.75;
+      }
       // If a low arrival starts to balloon, halve the vertical offset
       // to keep the pair together through the rising column.
       const interceptHeight = clamp((p.pos.y - lead.y) / 2, 0, 28);
       sink = interceptHeight * (m.lowLine ? 0.5 : 1) * clamp((86 - c.range) / 23, 0, 1);
     }
   }
+  if (!enteringColumn) m.column = undefined;
   if (m.moon) lateralError += m.sidestep * 9;
   const turnError = route && vDot(route, forward) > 0.45 ?
     vDot(h, ownSide) + clamp(vDot(route, ownSide), -0.4, 0.4) : vDot(h, ownSide);

@@ -7,6 +7,7 @@ import type { FlightWorld } from '../src/sim/flightMastery';
 import { kinetic } from '../src/sim/flightEnergy';
 import { bodyAxes, vLen, vSub } from '../src/sim/math';
 import type { RawKeyState } from '../src/sim/types';
+import { DUST_COLUMN } from '../src/sim/worldSurvey';
 import { calypsoApproach, resetVelvet, saharaApproach } from '../src/sim/velvetPilot';
 
 function spawn(world: FlightWorld, speed?: number) {
@@ -256,20 +257,24 @@ it.each([1450, 1690, 2000])('rejects a cancelled Calypso correction starting on 
   expect(c.exchanged || c.wingmate.matched).toBe(false);
 });
 
-it.each([245, 270, 300, 344, 355, 400])('uses more real rising air by leading the dust column from x=%i', x => {
+it.each([
+  ...[245, 270, 300, 344, 355, 400].map(x => ({ x, y: 205, z: 460, right: 10, ahead: 38, ticks: 1300, joined: false })),
+  ...[324, 335].map(x => ({ x, y: 207, z: 440, right: 12, ahead: 34, ticks: 1350, joined: true })),
+])('uses more real rising air by leading from x=$x, y=$y', ({ x, y, z, right, ahead, ticks, joined }) => {
   function intercept(guidance: boolean) {
     const sim = new FluidSimEngine(1979);
     const enc = region('grand_harmonic');
     const player = spawn('grand_harmonic');
-    player.pos = { x, y: 205, z: 460 };
+    player.pos = { x, y, z };
     const wing = wingSpawn(player, 'grand_harmonic');
-    wing.pos = { x: x + 10, y: 205, z: 422 };
+    wing.pos = { x: x + right, y, z: z - ahead };
     sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
     const [p, w] = sim.aircraft;
     const c = p.flight!.chorus = new ChorusFlight('reverse', 'grand_harmonic');
+    c.joined = joined;
     let lift = 0;
     let range = 0, peakSpeed = 0;
-    for (let i = 0; i < 1300; i++) {
+    for (let i = 0; i < ticks; i++) {
       const survey = sim.survey;
       const inputs = { player: trim };
       // Hide just the radio fix from the controller. Keep the plume moving.
@@ -284,6 +289,8 @@ it.each([245, 270, 300, 344, 355, 400])('uses more real rising air by leading th
     expect(range).toBeLessThan(90);
     expect(peakSpeed).toBeLessThan(27);
     if (x === 300) expect(range).toBeLessThan(72);
+    if (x === 324) expect(range).toBeLessThan(68);
+    if (x === 335) expect(range).toBeLessThan(55);
     if (x === 270 || x === 355) {
       expect(range).toBeLessThan(76);
       expect(peakSpeed).toBeLessThan(16);
@@ -747,3 +754,29 @@ it('distinguishes a short lever tap from spooling, velocity convergence and the 
   expect(matched).toBeGreaterThan(1130);
   expect(traded).toBeGreaterThanOrEqual(matched + 119);
 }, 20000);
+
+it('reassesses a fading column and turns toward stronger lift without changing the lead', () => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('grand_harmonic');
+  const player = spawn('grand_harmonic');
+  player.pos = { x: 350, y: 205, z: 460 };
+  const wing = wingSpawn(player, 'grand_harmonic');
+  wing.pos = { x: 360, y: 205, z: 422 };
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+  const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('reverse', 'grand_harmonic');
+  c.joined = true;
+  const dust = sim.flowField.thermals.find(column => column.id === DUST_COLUMN)!;
+  for (let i = 0; i < 150; i++) {
+    if (i === 15) {
+      expect(c.wingmate.column).toBe(DUST_COLUMN);
+      dust.peakUpdraft *= 0.35;
+    }
+    const inputs = { player: trim };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    expect(c.range).toBeLessThan(50);
+  }
+  const target = sim.flowField.thermals.find(column => column.id === c.wingmate.column);
+  expect(target?.peakUpdraft).toBeGreaterThan(dust.peakUpdraft);
+  expect(c.leading).toBe(true);
+});
