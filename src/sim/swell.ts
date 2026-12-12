@@ -1,4 +1,5 @@
 import { clamp, smoothstep, vCross, vLerp, vNorm, vSub, vec3, type Vec3 } from './math';
+import { STANDARD_GRAVITY } from './gravity';
 import { REGION_RADIUS } from './passage';
 import type { TerrainField } from './terrain';
 
@@ -24,17 +25,34 @@ export const SWELLS = [
   { dx: 0, dz: 0, steep: .09, length: 24, speed: 1.45 },
 ] as const;
 
+// Both the geometry builder and the sampler operate on terrain, even in
+// offline region workers with no running simulation. Keep the two ocean
+// biomes tied to their encounter surface gravities (m/s²).
+const pelagiaGravity = 5.6;
+export function oceanGravity(field?: TerrainField) {
+  switch (field?.config.biome) {
+    case 'saturnia_spires': return pelagiaGravity;
+    case 'orrery_lab': return 8.8;
+    default: return STANDARD_GRAVITY;
+  }
+}
+
 // Deep-water wave groups travel at half the phase velocity. Quiet intervals
 // give a pilot a window to dive, or a trough to chase on the next set.
+// Start 600 ms into the train. This sets a common launch phase
+// for all four waves, so the two lessons meet the face and trough.
+export const SWELL_EPOCH = .6;
+export const WAVE_TIME_GLSL = `(uTime + ${SWELL_EPOCH})`;
 const dominant = SWELLS[0];
-const groupSpeed = Math.sqrt(9.81 * dominant.length / (2 * Math.PI)) * dominant.speed / 2;
+export const groupVelocity = (gravity: number) => Math.sqrt(gravity * dominant.length / (2 * Math.PI)) * dominant.speed / 2;
 const width = dominant.length * 7;
 const phaseRate = 2 * Math.PI / width;
 const offset = .16 * width;
-export const PACKET_GLSL = `smoothstep(-.35,.85,-cos(${phaseRate} * (dot(pos.xz,vec2(${dominant.dx},${dominant.dz})) - ${offset} - ${groupSpeed}*uTime)))`;
+export const packetGLSL = (gravity: number) => `smoothstep(-.35,.85,-cos(${phaseRate} * (dot(pos.xz,vec2(${dominant.dx},${dominant.dz})) - ${offset} - ${groupVelocity(gravity)}*${WAVE_TIME_GLSL})))`;
 
-export function waveGroup(x: number, z: number, time: number) {
-  const phase = phaseRate * (dominant.dx * x + dominant.dz * z - offset - groupSpeed * time);
+export function waveGroup(x: number, z: number, time: number, gravity = pelagiaGravity) {
+  const groupSpeed = groupVelocity(gravity);
+  const phase = phaseRate * (dominant.dx * x + dominant.dz * z - offset - groupSpeed * (time + SWELL_EPOCH));
   const w = clamp((.35 - Math.cos(phase)) / 1.2, 0, 1);
   return {
     amplitude: w*w*(3 - 2*w),
@@ -48,8 +66,8 @@ export const SWELL_GLSL = SWELLS.map(({ dx, dz, steep, length, speed }) => {
   return `addGerstner(pos.xz, ${direction}, ${steep}, ${length}.0, ${speed}, ${scale}, disp, tangent, binormal);`;
 }).join('\n');
 
-export function angularFrequency(w: typeof SWELLS[number]) {
-  return Math.sqrt(9.81 * (2 * Math.PI / w.length)) * w.speed;
+export function angularFrequency(w: typeof SWELLS[number], gravity = pelagiaGravity) {
+  return Math.sqrt(gravity * (2 * Math.PI / w.length)) * w.speed;
 }
 
 /** A glassy seam shows the fast, ventilated current into Pelagia's vent.
@@ -97,7 +115,8 @@ export function waveVertex(field: TerrainField, x: number, z: number, time: numb
   const scale = cachedScale ?? swellScale(field, x, z, depth, river);
   const pos = vec3(x, level, z), velocity = vec3();
   if (scale <= .005) return { pos, velocity, depth };
-  const packet = waveGroup(x, z, time);
+  const gravity = oceanGravity(field);
+  const packet = waveGroup(x, z, time, gravity);
   if (packet.amplitude === 0) return { pos, velocity, depth };
   const follows = outer || river > .08;
   const dx = follows ? field.riverCenterX(z + 12) - field.riverCenterX(z - 12) : .72;
@@ -108,8 +127,8 @@ export function waveVertex(field: TerrainField, x: number, z: number, time: numb
     u /= norm;
     v /= norm;
     const k = 2 * Math.PI / wave.length;
-    const omega = angularFrequency(wave);
-    const phase = k * (x * u + z * v) - omega * time;
+    const omega = angularFrequency(wave, gravity);
+    const phase = k * (x * u + z * v) - omega * (time + SWELL_EPOCH);
     const a = scale * wave.steep / k * (wave.dx ? 1 : .45 + .55 * river);
     const s = a * Math.sin(phase), c = a * Math.cos(phase);
     const drift = packet.amplitude * omega * s + packet.rate * c;

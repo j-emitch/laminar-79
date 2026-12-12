@@ -7,8 +7,8 @@ import { outerGrid } from '../src/render/outerTerrain';
 import { FluidSimEngine } from '../src/sim/engine';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { vec3, vLen, vSub, vDot } from '../src/sim/math';
-import { angularFrequency, surfaceAt, SWELL_GLSL, SWELLS, waveGroup } from '../src/sim/swell';
-import { groundProximity } from '../src/sim/terrain';
+import { angularFrequency, groupVelocity, oceanGravity, surfaceAt, SWELL_EPOCH, SWELL_GLSL, SWELLS, waveGroup, waveVertex } from '../src/sim/swell';
+import { groundProximity, TerrainField } from '../src/sim/terrain';
 import { skim } from '../src/sim/depths';
 import type { CraftTierId } from '../src/sim/types';
 
@@ -23,11 +23,40 @@ function pelagia(tier: CraftTierId = 'sol_drifter', x = 330, z = 710) {
   return sim;
 }
 
+it.each(['twin_mirrors', 'free_flight'] as const)('uses local gravity for the individual waves and the travelling packet in %s', id => {
+  const world = region(id), gravity = world.planetarySystem.surfaceGravity;
+  const terrain = new TerrainField(world.terrainConfig);
+  expect(oceanGravity(terrain)).toBe(gravity);
+  const lead = SWELLS[0];
+  for (const train of SWELLS) {
+    const k = 2 * Math.PI / train.length;
+    expect(angularFrequency(train, gravity)).toBeCloseTo(train.speed * Math.sqrt(gravity * k), 12);
+  }
+  const speed = lead.speed * Math.sqrt(gravity * lead.length / (2 * Math.PI)) / 2;
+  expect(groupVelocity(gravity)).toBeCloseTo(speed, 12);
+  const x = 380, z = 170, t = 5, dt = .0001;
+  const packet = waveGroup(x, z, t, gravity);
+  expect(packet.amplitude).toBeGreaterThan(0);
+  expect(packet.amplitude).toBeLessThan(1);
+  expect(waveGroup(x + speed / lead.dx, z, t + 1, gravity).amplitude).toBeCloseTo(packet.amplitude, 10);
+  const before = waveGroup(x, z, t - dt, gravity), after = waveGroup(x, z, t + dt, gravity);
+  expect((after.amplitude - before.amplitude) / (2 * dt)).toBeCloseTo(packet.rate, 8);
+  const vertex = (time: number) => waveVertex(terrain, x, z, time, false, 1);
+  const centre = vertex(t), a = vertex(t - dt), b = vertex(t + dt);
+  expect(vLen(centre.velocity)).toBeGreaterThan(.01);
+  for (const key of ['x', 'y', 'z'] as const) {
+    expect((b.pos[key] - a.pos[key]) / (2 * dt)).toBeCloseTo(centre.velocity[key], 6);
+  }
+});
+
 it('intersects displaced GPU triangles including both diagonals, edges and the coarse outer grid', () => {
   const sim = pelagia();
   const resources: Array<{dispose(): void}> = [];
   const water = buildHyperRealWater(sim.terrain, sim.climate.config, resources)!;
   expect(water.mesh.material).toMatchObject({ vertexShader: expect.stringContaining(SWELL_GLSL) });
+  const gravity = region('twin_mirrors').planetarySystem.surfaceGravity;
+  expect(water.mesh.material).toMatchObject({ vertexShader: expect.stringContaining(`sqrt(${gravity} / k)`) });
+  expect(water.mesh.material).toMatchObject({ vertexShader: expect.stringContaining(`(uTime + ${SWELL_EPOCH})`) });
   const depth = buildDepthScenery(sim.terrain, new Mesh(), water.mesh, new Vector3(0, 1, 0));
   const underside = depth.root.getObjectByName('Waterline');
   if (!(underside instanceof Mesh && underside.material instanceof ShaderMaterial)) throw Error('missing submerged face');
@@ -63,7 +92,7 @@ it('intersects displaced GPU triangles including both diagonals, edges and the c
         if (scale > .005) for (const w of SWELLS) {
           const dx = w.dx || aFlowDir.getX(k), dz = w.dz || aFlowDir.getY(k);
           const len = Math.hypot(dx, dz), freq = Math.PI * 2 / w.length;
-          const phase = freq * ((x * dx + z * dz) / len - Math.sqrt(9.81 / freq) * w.speed * time);
+          const phase = freq * ((x * dx + z * dz) / len - Math.sqrt(gravity / freq) * w.speed * (time + SWELL_EPOCH));
           const a = w.steep / freq * scale * waveGroup(x, z, time).amplitude * (w.dx ? 1 : .45 + .55 * aRiverMask.getX(k));
           p.x += dx / len * a * Math.cos(phase);
           p.y += a * Math.sin(phase);

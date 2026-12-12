@@ -140,7 +140,7 @@ it('follows the actual moving face when a line change reverses the flap advice',
   const line = { dx: -21, speed: 6, face: 'RISING' };
   const neutral = fly('sol_drifter', 'trough', false, Infinity, line);
   const strong = fly('sol_drifter', 'trough', false, 30, line);
-  const gentle = fly('sol_drifter', 'crest', false, 30, { ...line, face: 'SOFT FACE' });
+  const gentle = fly('sol_drifter', 'crest', false, 30, { ...line, face: 'FALLING' });
   expect(strong.tick - strong.tap).toBeGreaterThan(40);
   expect(strong.rise).toBeGreaterThan(neutral.rise + 1);
   expect(gentle.tap).toBe(Infinity);
@@ -148,76 +148,111 @@ it('follows the actual moving face when a line change reverses the flap advice',
 });
 
 it('calls out motion along the track even when the higher wave is falling', () => {
-  const high = fly('sol_drifter', 'crest', false, 30, { start: 201, dx: 4, speed: 1, face: 'FALLING' });
-  expect(high.snapshot).toBe('SEA +4.4M · +1.1M/S');
-  expect(high.climb).toBeCloseTo(-1.59, 1);
+  const high = fly('sol_drifter', 'crest', false, 30, { start: 241, dx: 4, speed: 1, face: 'FALLING' });
+  expect(high.snapshot).toBe('SEA +4.4M · +1.6M/S');
+  expect(high.climb).toBeCloseTo(-1.37, 1);
   expect(new Set(high.advice)).toEqual(new Set(['FALLING · NO FLAPS']));
   expect(high.tap).toBe(Infinity);
 
-  const low = fly('sol_drifter', 'crest', false, Infinity, { start: 201, dx: -17, speed: 3, face: 'RISING' });
-  expect(low.snapshot).toBe('SEA -3.5M · +19.1M/S');
-  expect(low.climb).toBeCloseTo(11.39, 1);
-  expect(low.advice[39]).toBe('RISING +11M/S · WAIT');
-  expect(low.tap).toBe(198);
+  const low = fly('sol_drifter', 'crest', false, Infinity, { start: 241, dx: -17, speed: 3, face: 'RISING' });
+  expect(low.snapshot).toBe('SEA -3.5M · +19.3M/S');
+  expect(low.climb).toBeCloseTo(11.58, 1);
+  expect(low.advice[39]).toBe('RISING +12M/S · WAIT');
+  expect(low.tap).toBe(200);
   expect(low.tick - low.tap).toBe(49);
 });
 
 it('warns Sol when a flap tap would carry the shoes just past a narrow lip', () => {
-  const line = { start: 91, dx: 8, speed: 10, face: 'RISING' };
+  const line = { start: 390, dx: 11, speed: 10, face: 'RISING' };
   const clean = fly('sol_drifter', 'crest', false, 29, line);
   expect(clean.tap).toBe(Infinity);
   expect(clean.advice.filter((cue, i) => cue !== clean.advice[i - 1])).toEqual([
-    'FALLING · NO FLAPS', 'RISING +14M/S · WAIT', 'SHORT RISE · NO FLAPS',
+    'FALLING · NO FLAPS', 'RISING +4M/S · WAIT', 'SHORT RISE · NO FLAPS',
   ]);
-  expect(clean.advice[93]).toBe('SHORT RISE · NO FLAPS');
-  expect(clean.tick).toBe(143);
-  expect(clean.rise).toBeGreaterThan(21);
+  expect(clean.advice[159]).toBe('SHORT RISE · NO FLAPS');
+  expect(clean.tick).toBe(209);
+  expect(clean.rise).toBeCloseTo(9.22, 2);
 
   // Ignore the call and extend the shoes anyway. The controls remain live.
-  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 123 });
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 189 });
   expect(late.tick).toBe(clean.tick + 1);
-  expect(late.rise).toBeLessThan(3);
+  expect(late.rise).toBeCloseTo(7.93, 2);
 });
 
 it('compares both rebounds when a brief pull puts stock Sol over a rapidly softening rise', () => {
-  const line = { dx: 0, speed: 0, face: 'RISING', pull: [50, 63] as [number, number] };
+  const line = { dx: 0, speed: 0, face: 'RISING', pull: [50, 66] as [number, number] };
   const clean = fly('sol_drifter', 'crest', false, 29, line);
   expect(clean.advice[116]).toBe('SHORT RISE · NO FLAPS');
   expect(clean.tap).toBe(Infinity);
   expect(clean.tick).toBe(167);
-  expect(clean.rise).toBeCloseTo(24.98, 1);
+  expect(clean.rise).toBeCloseTo(14.235, 3);
   const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 146 });
   expect(late.tick).toBe(168);
-  expect(late.rise).toBeCloseTo(4.87, 1);
+  expect(late.rise).toBeCloseTo(10.911, 3);
+});
+
+it('keeps a one-tick extension of a stock pull from losing an entire crest impulse', () => {
+  const line = { dx: 0, speed: 0, face: 'RISING' };
+  const a = fly('sol_drifter', 'crest', false, Infinity, { ...line, pull: [51, 64] });
+  const b = fly('sol_drifter', 'crest', false, Infinity, { ...line, pull: [51, 65] });
+  for (const flight of [a, b]) {
+    expect(flight.advice[116]).toBe('SHORT RISE · NO FLAPS');
+    expect(flight.tap).toBe(Infinity);
+    expect(flight.rise).toBeGreaterThan(18);
+    expect(flight.depth).toBe(0);
+  }
+  expect(Math.abs(a.rise - b.rise)).toBeLessThan(.2);
+  const early = fly('sol_drifter', 'crest', false, Infinity, { ...line, pull: [50, 62] });
+  expect(early.rise).toBeGreaterThan(21);
+  expect(early.tick).toBe(164);
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, pull: [50, 62], manualTap: 146 });
+  expect(late.tick).toBe(early.tick + 1);
+  expect(late.rise).toBeLessThan(early.rise);
+  expect(late.rise).toBeGreaterThan(21);
 });
 
 it('catches a rising face behind a falling one as the sink rate eases', () => {
-  const line = { start: 570, dx: 4, speed: -5, face: 'FALLING' };
+  const line = { start: 762, dx: 4, speed: -5, face: 'FALLING' };
   const clean = fly('sol_drifter', 'trough', false, Infinity, line);
   const assisted = fly('sol_drifter', 'trough', false, 29, line);
-  expect(assisted.tap).toBe(219);
-  expect(assisted.tick).toBe(268);
+  expect(assisted.tap).toBe(218);
+  expect(assisted.tick).toBe(269);
   expect(assisted.rise).toBeGreaterThan(clean.rise + 2);
 });
 
 it('protects a short rising face on a slower track as well', () => {
-  const line = { start: 195, dx: 0, speed: -5, face: 'FALLING' };
+  const line = { start: 370, dx: 0, speed: -5, face: 'RISING' };
   const clean = fly('sol_drifter', 'crest', false, 29, line);
   expect(clean.advice[214]).toBe('SHORT RISE · NO FLAPS');
   expect(clean.tap).toBe(Infinity);
   expect(clean.rise).toBeGreaterThan(8);
-  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 244 });
-  expect(late.rise).toBeLessThan(0);
+  const late = fly('sol_drifter', 'crest', false, Infinity, { ...line, manualTap: 242 });
+  expect(late.rise).toBeLessThan(clean.rise - .6);
+
+  // Just one metre over, a delayed touch can still miss the lip
+  // completely and leave Sol descending along the following face.
+  const adjacent = { ...line, start: 380, dx: 1, speed: -4 };
+  const safe = fly('sol_drifter', 'crest', false, 29, adjacent);
+  expect(safe.advice[214]).toBe('SHORT RISE · NO FLAPS');
+  expect(safe.tap).toBe(Infinity);
+  expect(safe.rise).toBeGreaterThan(5.9);
+  const missed = fly('sol_drifter', 'crest', false, Infinity, { ...adjacent, manualTap: 241 });
+  expect(missed.tick).toBe(safe.tick + 3);
+  expect(missed.rise).toBeLessThan(-1);
 });
 
 it('keeps one decision through the flap window either side of a displaced triangle edge', () => {
-  const line = { dx: -18, speed: 5, face: 'RISING' };
+  const soft = fly('sol_drifter', 'crest', false, 24, { dx: -18, speed: 5, face: 'SOFT FACE' });
+  expect(soft.tick).toBe(155);
+  expect(soft.tap).toBe(Infinity);
+  expect(new Set(soft.advice)).toEqual(new Set(['SOFT FACE · NO FLAPS']));
+  const line = { dx: -14, speed: 5, face: 'RISING' };
   const low = fly('sol_drifter', 'crest', false, 24, line);
-  expect(low.tick).toBe(155);
+  expect(low.tick).toBe(151);
   expect(low.tap).toBe(Infinity);
-  expect(new Set(low.advice.slice(-60))).toEqual(new Set(['FALLING · NO FLAPS']));
+  expect(new Set(low.advice.slice(-60))).toEqual(new Set(['RISING +9M/S · WAIT', 'SHORT RISE · NO FLAPS']));
 
-  const rising = { ...line, dx: -19 };
+  const rising = { ...line, dx: -13 };
   const neutral = fly('sol_drifter', 'crest', false, Infinity, rising);
   for (const delay of [24, 36]) {
     const hop = fly('sol_drifter', 'crest', false, delay, rising);
@@ -234,10 +269,10 @@ it.each([24, 30, 36])('holds the skip call when a %i-tick reaction delays contac
     upgrades: { governorStripped: false, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
   };
   surfApproach(spawn, world.terrainConfig.waterLevel!);
-  spawn.pos.x += 16;
-  spawn.vel.z -= 4;
+  spawn.pos.x += 15;
+  spawn.vel.z += 2;
   sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
-  sim.tickCount = 145;
+  sim.tickCount = 108;
   sim.simTime = sim.tickCount * FIXED_DT;
   const p = sim.getPlayer()!, c = p.flight!.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.surf = 'trough';
@@ -255,7 +290,7 @@ it.each([24, 30, 36])('holds the skip call when a %i-tick reaction delays contac
     if (c.oceanCue.includes('TAP SPACE')) tap = Math.min(tap, i + delay);
     if (Number.isFinite(tap)) expect(c.oceanCue).toBe('TAP SPACE · SKIP');
   }
-  expect(tap).toBe(107 + delay);
+  expect(tap).toBe(114 + delay);
   expect(contact).toBeGreaterThan(160);
   expect(contact).toBeLessThan(180);
 });

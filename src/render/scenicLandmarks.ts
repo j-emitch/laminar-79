@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, smoothstep } from '../sim/math';
+import { WAVE_TIME_GLSL, oceanGravity } from '../sim/swell';
 import type { TerrainField } from '../sim/terrain';
 import type { ClimateConfig, ScenicLandmarkDef } from '../sim/types';
 import { NOISE_GLSL, SKY_SCATTER_GLSL } from './environmentBuilders';
@@ -2458,9 +2459,9 @@ function buildSurfFoamCollarMesh(
         inout vec3 disp
       ) {
         float k = 6.2831853 / wavelength;
-        float c = sqrt(9.81 / k) * speed;
+        float c = sqrt(${oceanGravity(waveOpts?.terrain)} / k) * speed;
         vec2 d = normalize(dir);
-        float f = k * (dot(d, p) - c * uTime);
+        float f = k * (dot(d, p) - c * ${WAVE_TIME_GLSL});
         float a = (steepness / k) * ampScale;
         disp.x += d.x * (a * cos(f));
         disp.y += a * sin(f);
@@ -5543,8 +5544,8 @@ function buildUnderwaterMarineLife(
       varying float vPhase;
 
       float shallowWaveY(vec2 p) {
-        float w1 = sin(6.2831853 / 122.0 * (dot(normalize(vec2(0.84, 0.54)), p) - sqrt(9.81 * 122.0 / 6.2831853) * 1.08 * uTime));
-        float w2 = sin(6.2831853 / 74.0 * (dot(normalize(vec2(-0.42, 0.91)), p) - sqrt(9.81 * 74.0 / 6.2831853) * 1.15 * uTime));
+        float w1 = sin(6.2831853 / 122.0 * (dot(normalize(vec2(0.84, 0.54)), p) - sqrt(${oceanGravity(terrain)} * 122.0 / 6.2831853) * 1.08 * ${WAVE_TIME_GLSL}));
+        float w2 = sin(6.2831853 / 74.0 * (dot(normalize(vec2(-0.42, 0.91)), p) - sqrt(${oceanGravity(terrain)} * 74.0 / 6.2831853) * 1.15 * ${WAVE_TIME_GLSL}));
         return (w1 * 0.45 + w2 * 0.30) * 0.52;
       }
 

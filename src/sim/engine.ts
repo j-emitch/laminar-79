@@ -49,6 +49,7 @@ import { containRegion, Passage, SPACE_ALTITUDE, spaceBlend, thinAtmosphere, thi
 import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
+import { hullSupport } from './hullSupport';
 import {
   bodyAxes,
   clamp,
@@ -1573,7 +1574,8 @@ export class FluidSimEngine {
       const hFloor = tSample.height + HULL_CLEARANCE;
       if (contact === 'skip' && sea) {
         beforeImpact ??= vClone(craft.vel);
-        skim(craft, sea, touchingWater, dt);
+        const support = hullSupport(this.terrain, craft.pos, this.simTime, craft.wingspan, sea);
+        skim(craft, support, touchingWater, dt);
         tSample.agl = HULL_CLEARANCE;
         tSample.groundEffectFactor = groundProximity(tSample.agl, craft.wingspan);
       } else if (bedStrike || craft.pos.y < hFloor) {
