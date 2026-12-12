@@ -256,10 +256,11 @@ export class SoaringLine {
       c.energyCue = 'RETRY · MISSIONS';
     } else if (this.exiting) {
       const advice = exitCue(p, gain && maneuver, heading, track, bank, heightError, control);
-      c.energyCue = advice + ' ' + signedWork(c.netWork);
+      const guide = this.crosswind ? this.rollGuide.recovery(p, track, sim.simTime, advice) : advice;
+      c.energyCue = guide + ' ' + signedWork(c.netWork);
     } else if (this.crosswind) {
       c.energyCue = this.rollGuide.observe(p, layer, this.track, track, bank, heightError, this.crossed,
-        this.pulled, signedWork(c.netWork));
+        this.pulled, signedWork(c.netWork), sim.simTime);
     } else if (!wave || p.vel.z >= 0) {
       c.energyCue = 'TURN NORTH';
     } else if (disc) {

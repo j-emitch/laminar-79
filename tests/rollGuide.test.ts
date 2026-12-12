@@ -9,7 +9,8 @@ import { crosswindApproach } from '../src/sim/soaring';
  * velocities, or special handling of the mirrored course. The pilot waits
  * about a quarter second after each call, then holds the advertised pulse.
  * On the release countdown they aim for zero and can miss either way. */
-function follow(tier: 'stardust' | 'sol_drifter', wind: number, latency: number, error: number) {
+function follow(tier: 'stardust' | 'sol_drifter', wind: number, latency: number, error: number,
+    frame = 1, firstError = 0) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier);
@@ -35,6 +36,7 @@ function follow(tier: 'stardust' | 'sol_drifter', wind: number, latency: number,
     chorusStep(sim, signals);
     peak = Math.max(peak, Math.abs(p.aero.gLoad));
     if (c.soaring) break;
+    if ((i + 1) % frame !== 0) continue;
     const cue = c.energyCue;
     if (calls.has(cue)) continue;
     const [first, second] = cue.split(' ');
@@ -48,7 +50,8 @@ function follow(tier: 'stardust' | 'sol_drifter', wind: number, latency: number,
     };
     if (cue.endsWith('· HOLD')) pulse(second, Infinity);
     if (!seconds) continue;
-    if (first === 'PULL' || cue.startsWith('ROLL + PULL')) pulse('PULL');
+    if (first === 'PULL') pulse('PULL', Math.round(seconds * 120) + firstError);
+    if (cue.startsWith('ROLL + PULL')) pulse('PULL');
     if (first === 'TAP') pulse(second);
     if (first === 'LEFT' || first === 'RIGHT') {
       pulse(first);
@@ -76,3 +79,21 @@ it.each([
     expect(peak).toBeLessThan(8.2);
   }
 );
+
+// At 60 Hz the first visible prompt can arrive one physics tick late. Vary
+// the opening pressure by ±25 ms and keep responding to what actually
+// appears. The fast wing must change its second pull to match the climb.
+it.each([-3, -2, 0, 2, 3])('replans the roll after a %i tick opening error at 60 Hz', ticks => {
+  for (const tier of ['sol_drifter', 'stardust'] as const) {
+    const fast = tier === 'stardust';
+    const { c, calls } = follow(tier, fast ? 42 : 58, 30, 0, 2, ticks);
+    expect(c.soaring, tier + ' ' + calls.join(' / ') + ' / ' + c.energyCue).toBe(true);
+    expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(150);
+    if (fast) {
+      const pull = calls.filter(call => call.startsWith('ROLL + PULL'));
+      expect(pull).toHaveLength(1);
+      const seconds = Number(pull[0].match(/(0\.\d+)s/)?.[1]);
+      expect(Math.sign(seconds - 0.54)).toBe(Math.sign(ticks));
+    }
+  }
+});

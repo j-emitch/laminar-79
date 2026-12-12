@@ -63,7 +63,11 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
     if (change === 'gap' && i === 997) c.glide.interrupt();
     chorusStep(sim, signals);
     if (i > 790 && tier === 'stardust') cues.add(c.energyCue);
-    if (extended && i === 760) expect(c.energyCue).toContain('TRK LEFT');
+    if (extended && i === 760) {
+      expect(c.energyCue).toContain('TRK LEFT');
+      expect(c.energyCue).toContain('0.15s');
+    }
+    if (change === 'correct' && i === 805) expect(c.energyCue).not.toContain('0.15s');
     if (change === 'roll long' && i >= 800) expect(c.energyCue).toMatch(/^TRK LEFT \d+°/);
     if (change === 'yaw held' && i === 1006) expect(c.energyCue).toContain('RELEASE RUDDER');
     const b = p.aero.energyBudget!;
