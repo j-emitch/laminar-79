@@ -93,13 +93,55 @@ export function coastalPatch(terrain: TerrainField, land: Mesh, resources: Array
     index.needsUpdate = true;
   }
 
+  // Centre one sample beneath the hull. On a steep face even a one-metre
+  // interval can hide the first rock strike. Move sampling coordinates
+  // only, then evaluate the same immutable bed as the contact solver.
+  // Taper the shift through adjacent samples so no triangle can flip.
+  const fixed = new Float32Array(size * 3);
+  let anchor = -1, lastX = NaN, lastZ = NaN;
+  function moveSamples(k: number, dx: number, dz: number, restore: boolean) {
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+      const n = k + i + j * stride;
+      const weight = (1 - .5 * Math.abs(i)) * (1 - .5 * Math.abs(j));
+      const x = fixed[3*n] + dx * weight, z = fixed[3*n+2] + dz * weight;
+      const y = restore ? fixed[3*n+1] : terrain.heightAt(x, z);
+      pos.setXYZ(n, x, y, z);
+      detail.setX(n, clamp((y - terrain.config.baseAltitude) / terrain.config.maxRelief, 0, 1));
+      detail.setW(n, level - y);
+    }
+  }
+
+  const first = divisions[0] + divisions[1], last = first + divisions[radius];
+  function follow(pilot: Vec3) {
+    if (anchor !== -1 && lastX === pilot.x && lastZ === pilot.z) return;
+    lastX = pilot.x;
+    lastZ = pilot.z;
+    if (anchor !== -1) moveSamples(anchor, 0, 0, true);
+    const u = (pilot.x - pos.getX(first)) / (pos.getX(last) - pos.getX(first));
+    const v = (pilot.z - pos.getZ(first * stride)) / (pos.getZ(last * stride) - pos.getZ(first * stride));
+    const i = first + Math.round(clamp(u, 0, 1) * divisions[radius]);
+    const j = first + Math.round(clamp(v, 0, 1) * divisions[radius]);
+    anchor = j * stride + i;
+    moveSamples(anchor, pilot.x - pos.getX(anchor), pilot.z - pos.getZ(anchor), false);
+    patch.computeVertexNormals();
+    patch.computeBoundingSphere();
+    const normals = patch.getAttribute('normal');
+    for (let k = 0; k < size; k++) detail.setY(k, 1 - normals.getY(k));
+    pos.needsUpdate = true;
+    detail.needsUpdate = true;
+  }
+
   let heights = new Float32Array(size), next = new Float32Array(size);
   let prevX = -Infinity, prevZ = -Infinity, active = false;
   return (pilot: Vec3) => {
     const x = pilot.y > level + 180 ? -1 : cell(pilot.x, false);
     const z = x < 0 ? -1 : cell(pilot.z, true);
-    if (x === prevX && z === prevZ) return;
+    if (x === prevX && z === prevZ) {
+      if (active) follow(pilot);
+      return;
+    }
     if (active) cover(prevX, prevZ, false);
+    anchor = -1;
     const sx = active ? reuse[x - prevX + cells] ?? none : none;
     const sz = active ? reuse[z - prevZ + cells] ?? none : none;
     prevX = x;
@@ -135,10 +177,8 @@ export function coastalPatch(terrain: TerrainField, land: Mesh, resources: Array
       detail.setW(k, level - y);
     }
     [heights, next] = [next, heights];
-    patch.computeVertexNormals();
-    patch.computeBoundingSphere();
-    const normals = patch.getAttribute('normal');
-    for (let i = 0; i < size; i++) detail.setY(i, 1 - normals.getY(i));
+    fixed.set(pos.array);
+    follow(pilot);
     for (const { target } of attrs) target.needsUpdate = true;
   };
 }
