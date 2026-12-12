@@ -14,11 +14,36 @@ export class RadioCaption {
   private cue?: string;
   private passage: 'local' | 'transit' | 'crossing' = 'local';
   private fresh = false;
+  private story?: Readonly<FlightState>;
+  private lines: string[] = [];
   squelch = false;
   requested = false;
 
+  get transmitting() { return !!this.story; }
+
+  // A stamped event stays true through a changing range or course. Let it
+  // finish a sentence, without extending the life of any tactical vector.
+  transmit(source: Readonly<FlightState>, text: string, duration: number) {
+    if (this.requested) return;
+    this.clear();
+    this.tune(text, duration, true, false, source);
+    this.story = source;
+    this.lines = [];
+    for (const word of text.trim().split(/\s+/)) {
+      const i = this.lines.length - 1;
+      if (i < 0 || this.lines[i].length + word.length >= 22) this.lines.push(word);
+      else this.lines[i] += ' ' + word;
+    }
+    this.seconds = Math.max(this.seconds, 1.65 * this.lines.length);
+  }
+
+  transmissionLine(flight?: Readonly<FlightState>): string {
+    if (!this.story || !this.advance(0, flight)) return '';
+    return this.lines[Math.floor(this.elapsed * this.lines.length / this.seconds)] ?? '';
+  }
+
   tune(text: string, duration: number, squelch = true, requested = false, source?: Readonly<FlightState>) {
-    if (this.requested && !requested) return;
+    if ((this.requested || this.story) && !requested) return;
     this.clear();
     this.fresh = true;
     this.requested = requested;
@@ -59,6 +84,7 @@ export class RadioCaption {
   }
 
   clear() {
+    this.story = undefined;
     this.pages.length = 0;
     this.elapsed = 0;
     this.requested = false;
@@ -71,8 +97,9 @@ export class RadioCaption {
     const passage = transit >= 0.99 ? 'crossing' : transit > 0 ? 'transit' : 'local';
     // Physics can queue a new arrival or bearing before this frame's first HUD update.
     // Bind that caption to the new context, then invalidate on subsequent changes.
-    if (this.pages.length && !this.fresh && (passage !== this.passage || flight?.world !== this.world ||
-        flight?.medium !== this.medium || flight?.destination !== this.destination || flight?.cue !== this.cue)) {
+    const changed = this.story ? this.story !== flight : passage !== this.passage ||
+      flight?.medium !== this.medium || flight?.destination !== this.destination || flight?.cue !== this.cue;
+    if (this.pages.length && !this.fresh && (changed || flight?.world !== this.world)) {
       this.clear();
     }
     this.fresh = false;

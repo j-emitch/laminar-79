@@ -1,5 +1,5 @@
 import { CHORUS } from '../sim/chorus';
-import { chorusGuidance, formationBearing, hasContact } from '../cockpit/formationScope';
+import { chorusGuidance, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
 import { instruments, recoveryAction, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
@@ -707,7 +707,15 @@ export class FlightHud {
     this.receiving = false;
   }
 
-  public showRadioBark(text: string, durationSec = 5.2, squelch = true): void {
+  public transmissionLine(flight?: Readonly<FlightState>) {
+    return this.radio.transmissionLine(flight);
+  }
+
+  public showRadioBark(text: string, durationSec = 5.2, squelch = true, source?: Readonly<FlightState>): void {
+    if (source && !this.bearingSource && isTransmission(source.chorus, text)) {
+      this.radio.transmit(source, text, durationSec);
+      return;
+    }
     this.radio.tune(instructorTemplate(text), durationSec, squelch);
   }
 
@@ -1212,17 +1220,18 @@ export class FlightHud {
     if (hazardKind || panel.recovering || timing || this.bearingRemaining <= 0) this.bearingSource = undefined;
     const bearing = this.formationBearing(sim);
     const caption = this.radio.advance(dt, flight);
+    const priority = this.radio.requested || this.radio.transmitting;
     const channel = helmetChannel(dirSnap, hazardKind, guidance, bearing || caption,
-      sim.encounter.hudDisabledPureFlow, !!bearing || this.radio.requested, !!timing);
+      sim.encounter.hudDisabledPureFlow, !!bearing || priority, !!timing);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
-    this.receiving = channel === 'radio' || !!bearing;
+    const glassOnly = channel === 'off' && priority && !timing && !hazardKind && !panel.hazard && !panel.recovering;
+    this.receiving = channel === 'radio' || !!bearing || (glassOnly && this.radio.transmitting);
     if (this.receiving) {
       const recovery = stalled ? stallAction(player.aero.alpha, invertPitch) : 'STEADY PITCH';
       const text = bearing || 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
       if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
-    } else if (caption && !(channel === 'off' && this.radio.requested &&
-        !timing && !hazardKind && !panel.hazard && !panel.recovering)) {
-      // Pure Flow sends explicit requests to the physical glass only.
+    } else if (caption && !glassOnly) {
+      // A hazard cancels the transmission rather than resuming half a message.
       this.radio.clear();
     }
     this.radioEl.classList.toggle('visible', channel === 'radio');

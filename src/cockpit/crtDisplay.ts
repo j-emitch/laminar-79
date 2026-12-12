@@ -25,6 +25,7 @@ export interface CrtTacticalContext {
   windVec: Vec3;
   report?: readonly string[];
   bearing?: string;
+  story?: string;
   surfaceGravity?: number;
   planetName?: string;
   /** Remaining seconds of active CWP / CRT Built-In Test (BITE) flash */
@@ -507,15 +508,17 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     // A dated bearing is never a substitute for a live formation track.
     const report = !recovery && !timing && !hasContact(flight?.chorus) ? tactical?.report : undefined;
     const bearing = !recovery && !timing && hasContact(flight?.chorus) ? tactical?.bearing : '';
-    const cue = bearing || chorusGuidance(flight) || flight?.cue;
+    const story = !recovery && !timing && !bearing && flight?.chorus ? tactical?.story : '';
+    const cue = bearing || story || chorusGuidance(flight) || flight?.cue;
     const changed = report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
       cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
     // VHF briefly takes over any page, including the alternate polar.
     // Keep the actual selection, then restore it without another keystroke.
-    const activeMode = bearing ? 'aero' : this.getMode();
-    const polar = !bearing && showingPolar() && data?.air;
+    const selected = this.getMode();
+    const activeMode = bearing || story ? 'aero' : selected;
+    const polar = !bearing && !story && showingPolar() && data?.air;
     this.accumDraw += safeDt;
     if (!changed && !modeChanged && this.accumDraw < 0.032) return;
     this.lastRecovery = recovery;
@@ -540,7 +543,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     // In water or transit never paint an air-only stall polar or terrain projection.
     if (signals && data && (report || (activeMode === 'aero' && !polar))) {
-      this.loads.draw(ctx, data, signals.simTime, report, bearing);
+      this.loads.draw(ctx, data, signals.simTime, report, bearing, story);
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);

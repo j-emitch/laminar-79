@@ -141,7 +141,7 @@ export class LoadScope {
     this.scores.set(region, peak);
   }
 
-  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[], bearing?: string) {
+  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[], bearing?: string, story?: string) {
     const { flight, hull, seat, reserve, rating } = data;
     const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
     const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
@@ -244,6 +244,10 @@ export class LoadScope {
       ctx.fillStyle = '#113744';
       ctx.fillRect(12, 231, 488, 38);
       label(prediction ? (split < 0 ? prediction : prediction.slice(0, split)) : bearing, 18, 264, 38, white);
+    } else if (story && !data.wet) {
+      ctx.fillStyle = '#113744';
+      ctx.fillRect(12, 231, 488, 38);
+      label(story, 18, 264, 37, white);
     } else if (paired && !route) {
       label(formationStatus(c, orbit), 16, 262, 37, c.wakePower < 0 ? red : gold);
     } else {

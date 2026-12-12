@@ -1133,7 +1133,7 @@ class LaminarApp {
   }
 
   private transmitRadioBark(text: string, durationSec = 5.2, withSquelch = true): void {
-    this.hud.showRadioBark(text, durationSec, withSquelch);
+    this.hud.showRadioBark(text, durationSec, withSquelch, this.sim.getPlayer()?.flight);
   }
 
   private openHangar(): void {
@@ -1584,6 +1584,8 @@ class LaminarApp {
     this.crtTacticalCtx.planetName =
       this.sim.encounter.planetName ?? extSim.gravity?.system.planetName ?? 'AURELIA-79';
     this.crtTacticalCtx.bearing = this.hud.formationBearing(this.sim);
+    this.crtTacticalCtx.story = this.sim.encounter.hudDisabledPureFlow
+      ? this.hud.transmissionLine(player?.flight) : '';
     this.crtTacticalCtx.report = this.sim.encounter.hudDisabledPureFlow
       ? this.hud.cockpitReport(player?.flight) : undefined;
     this.crtTacticalCtx.biteTestRemaining = this.biteTestRemaining;

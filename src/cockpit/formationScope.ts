@@ -5,11 +5,15 @@ import { clamp } from '../sim/math';
 // Optional while orbit and campaign providers are absent from a practice build.
 type FlightFeed = Readonly<ChorusFlight> & {
   readonly orbitReport?: string;
-  readonly journey?: { readonly message: string };
+  readonly journey?: { readonly message: string; readonly lastWasCrossing?: boolean };
 };
 
 export function hasContact(c?: Readonly<ChorusFlight>): c is Readonly<ChorusFlight> {
   return !!c && Number.isFinite(c.range) && Number.isFinite(c.relativeSpeed);
+}
+
+export function isTransmission(c: FlightFeed | undefined, text: string): boolean {
+  return !!text && text === c?.journey?.message && !c.journey.lastWasCrossing;
 }
 
 export function elapsedMatch(c: Readonly<ChorusFlight>): string {
@@ -64,11 +68,10 @@ export function chorusGuidance(f?: Readonly<FlightState>): string {
   if (!f || !c) return '';
   if (c.orbitCue && ((f.world === 'roche_slingshot' && !c.joined) ||
       (c.joined && orbitalPrediction(c)))) return c.orbitCue;
-  if (f.destination) return '';
-  if (f.world === 'twin_mirrors' && !c.recorder && c.oceanCue) return c.oceanCue;
   // Journey already selects the maneuver-specific call until its milestone.
   // In reverse, Calypso is a follow leg with no pending lead exchange.
   if (c.mode !== 'practice' && c.objective) return c.objective;
+  if (f.destination) return '';
   const local = f.world === 'calibration' ? c.energyCue : f.world === 'twin_mirrors' ? c.oceanCue
     : f.world === 'roche_slingshot' ? c.orbitCue : c.pilotCue;
   if (local || c.objective) return local || c.objective;
