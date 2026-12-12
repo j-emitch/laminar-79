@@ -46,6 +46,7 @@ function approach(log: RescueLog, direction: Direction) {
   }
   fly(2);
   function cross(valid = true) {
+    p.pos.y = wing.pos.y = 1350;
     f.destination = start.destination;
     f.transit = 1;
     fly(1);
@@ -142,6 +143,7 @@ describe('Bring Chorus Home', () => {
     pass.wing.harmony = 35;
     pass.fly(190);
     expect(pass.c.objective).toContain('coast');
+    expect(pass.c.objective).toBe('Velvet · Hull damaged · coast 120–220 m');
     pass.wing.harmony = 65;
     pass.fly(119);
     pass.wing.aero.glocActive = true;
@@ -278,4 +280,48 @@ it('archives the earned maneuver and its opening, even when a crossing saves onl
   expect(readRescueLog({ ...saved, archive: bad }, true).archive).toBeUndefined();
   expect(readRescueLog({ ...saved, archive: [clip, clip] }, true).archive).toHaveLength(1);
   expect(readRescueLog(saved, false).archive).toBeUndefined();
+});
+
+it('synchronizes dip guidance and crossing permission with the current orbital clearance', () => {
+  const { f, p, wing, c, fly, cross } = approach(chain('rescue', empty(), 11), 'rescue');
+  expect(c.objective).not.toMatch(/dip/i);
+  p.pos.y = wing.pos.y = 1350;
+  f.destination = 'calibration';
+  f.transit = 0.99;
+  const hold = () => {
+    fly(1);
+    expect(c.objective).toContain('regroup');
+    expect(f.cue).not.toMatch(/dip/i);
+  };
+  wing.pos.z = p.pos.z - 141;
+  hold();
+  wing.pos.z = p.pos.z - 11;
+  hold();
+  wing.pos.z = p.pos.z - 40;
+  wing.vel.z = p.vel.z + 24;
+  hold();
+  wing.vel.z = p.vel.z;
+  p.pos.y = wing.pos.y = 1199;
+  hold();
+  p.pos.y = wing.pos.y = 1350;
+  Object.assign(c, { pairReady: false });
+  hold();
+  cross();
+  expect(f.transit).toBe(0.99);
+  expect(c.journey!.stamps).toHaveLength(11);
+  Object.assign(c, { pairReady: true });
+  c.joined = false;
+  hold();
+  c.joined = true;
+  wing.aero.glocActive = true;
+  hold();
+  wing.aero.glocActive = false;
+  f.transit = 0.98;
+  fly(1);
+  expect(f.cue).not.toMatch(/dip/i);
+  f.transit = 0.99;
+  fly(1);
+  expect(f.cue).toMatch(/dip/i);
+  cross();
+  expect(c.journey!.stamps).toHaveLength(12);
 });

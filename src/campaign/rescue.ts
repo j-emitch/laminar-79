@@ -85,6 +85,14 @@ function healthy(p: AircraftState) {
     (p.aero.blackoutFactor ?? 0) < 0.05 && !p.aero.isStalled && !p.aero.terrainProximityWarn;
 }
 
+// The orbital observer has already checked both live craft this tick.
+// Detached flight recordings and isolated observer tests can omit its flag.
+function pairReady(c: ChorusFlight & { pairReady?: boolean }, p: AircraftState, wing?: AircraftState) {
+  return !!wing && c.joined && (c.pairReady ?? (
+    Math.min(p.pos.y, wing.pos.y) >= 1200 && c.range >= 12 && c.range <= 140 && c.relativeSpeed < 24
+  ));
+}
+
 // The northern ridge requires the energy of a 65 m/s escape at 460 m.
 // Excess height can pay for speed, down to the handling floor.
 function passSpeed(p: AircraftState) {
@@ -92,9 +100,9 @@ function passSpeed(p: AircraftState) {
 }
 
 function passLimit(p: AircraftState) {
-  if (p.harmony < 40) return 'Hull damaged · coast';
-  if ((p.flight?.reserve ?? 0) <= 0.35) return 'Support ≤35% · coast';
-  if (p.aero.boostOverheated) return 'Drive hot · coast';
+  if (p.harmony < 40) return 'Hull damaged';
+  if ((p.flight?.reserve ?? 0) <= 0.35) return 'Support ≤35%';
+  if (p.aero.boostOverheated) return 'Drive hot';
   if (Math.hypot(p.vel.x, p.vel.z) < passSpeed(p)) return `Pass needs ${Math.ceil(passSpeed(p))} m/s`;
   return '';
 }
@@ -163,8 +171,8 @@ export class Journey {
     }
     if (this.prompt) return this.prompt;
     if (!this.current.crossing) return BRIEFING[this.current.maneuver];
-    return this.direction === 'rescue' ? 'Climb above 1,200 m · 000° · dip to cross' :
-      'Climb above 1,200 m · 180° · dip together';
+    const course = this.direction === 'rescue' ? '000°' : '180°';
+    return REGION_NAMES[this.current.destination] + ' · ' + course + ' · climb above 1,200 m';
   }
 
   private stamp(p: AircraftState, wing?: AircraftState) {
@@ -211,8 +219,9 @@ export class Journey {
       this.held = 0;
       return;
     }
+    const cleared = safe && (!paired || together && pairReady(c, p, wing));
     if (f.transit === 1) {
-      if (crossing && f.destination === destination && safe && (!paired || (c.joined && together))) {
+      if (crossing && f.destination === destination && cleared) {
         this.crossing = { pairedTransfers: c.pairedTransfers };
       } else {
         // Only the opt-in rescue holds an unearned or unaccompanied passage.
@@ -226,8 +235,8 @@ export class Journey {
       const course = this.direction === 'rescue' ? '000°' : '180°';
       const to = REGION_NAMES[destination];
       if (f.destination === destination) {
-        const status = paired && !together ? 'Ease off · regroup'
-          : f.transit >= 0.98 ? 'Dip nose to cross' : Math.floor(f.transit * 100) + '% · hold';
+        const status = !cleared ? paired ? 'Ease off · regroup' : 'Recover · hold level'
+          : f.transit >= 0.99 ? 'Dip nose to cross' : Math.floor(f.transit * 100) + '% · hold';
         this.prompt = to + ' · ' + course + ' · ' + status;
       } else if (p.pos.y >= 1200) {
         this.prompt = to + ' · turn ' + course + ' · hold for 900 m';
