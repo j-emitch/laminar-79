@@ -36,8 +36,16 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the author
           expect(node.material.roughnessMap).toBeNull();
           expect(node.material.metalness).toBeLessThan(0.2);
           expect(node.material.roughness).toBeGreaterThan(0.75);
-        } else expect(node.material.roughness).toBe(1);
+        } else {
+          expect(node.material.roughness).toBe(1);
+          expect(node.material.roughnessMap).toBeNull();
+          expect(node.material.metalness).toBeLessThan(0.2);
+        }
         skins++;
+      }
+      if (node.geometry instanceof BoxGeometry && node.geometry.parameters.width === 0.027 &&
+          node.geometry.parameters.height === 0.003 && node.geometry.parameters.depth === 0.032) {
+        expect(node.material.roughness).toBeGreaterThan(0.8);
       }
       if (node.geometry instanceof BoxGeometry && node.geometry.parameters.width > 1 &&
           node.geometry.parameters.depth > 0.35 && node.position.y < -0.4) {
@@ -63,7 +71,7 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the author
   cockpit.crt.texture.dispose();
 });
 
-it.each(['velvet_saucer', 'stardust'] as const)('lets the seated pilot see the %s dorsal strips on both gloves in a slide', tier => {
+it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated pilot see the %s dorsal strips on both gloves in a slide', tier => {
   mockCanvas();
   const cockpit = buildCockpitForTier(tier);
   const sim = new FluidSimEngine(1979);

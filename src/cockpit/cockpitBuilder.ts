@@ -2873,14 +2873,14 @@ function createExteriorWings(
 
   // --- TIER 1: Sol-Drifter Brushed-Aluminum Retro-Livery Swept Laminar Wings + Live Ailerons ---
   const wingSkinMat = new THREE.MeshStandardMaterial({
-    color: 0xa4b0c0,
+    // Matte silver anti-glare enamel, as on the nose coaming.
+    color: 0x778598,
     map: pbr.wingLivery.map,
-    roughnessMap: pbr.wingLivery.roughnessMap,
     bumpMap: pbr.wingLivery.bumpMap,
     bumpScale: 0.0042,
-    metalness: 0.74,
-    roughness: 0.36,
-    envMapIntensity: 0.6,
+    metalness: 0.18,
+    roughness: 1,
+    envMapIntensity: 0.4,
   });
   const wingTrimMat = new THREE.MeshStandardMaterial({
     color: 0x262c3a,
@@ -4161,6 +4161,7 @@ function buildSolDrifterCockpit(
 
   // Pre-allocated zero-GC scratch objects for update()
   const gripRightLocal = new THREE.Vector3();
+  const palmToHorn = new THREE.Vector3();
   const gripLeftLocal = new THREE.Vector3();
   const trimTargetLocal = new THREE.Vector3(-0.228, -0.205, -0.409);
   const trimTargetRot = new THREE.Euler(-0.32, 0.24, -0.35);
@@ -4336,16 +4337,19 @@ function buildSolDrifterCockpit(
       // 7. Pure cockpit-local matrix composition for rock-solid IK hands (zero world-matrix lag!)
       yokePivot.updateMatrix();
       yokeWheelGroup.updateMatrix();
+      // Keep the gripping fingers on the horn as the wrist bends around
+      // it. The dorsal pressure lights face the pilot instead of the wall.
+      rightRot.set(0.39 + yokePivot.rotation.x * 0.48, 0.28 + yokePivot.rotation.y,
+        yokeWheelGroup.rotation.z * 0.62 - 0.48);
       gripRightLocal
-        .set(0.122, 0.061, 0.051)
+        .set(0.097, 0.064, -0.003)
         .applyMatrix4(yokeWheelGroup.matrix)
-        .applyMatrix4(yokePivot.matrix);
+        .applyMatrix4(yokePivot.matrix)
+        .sub(palmToHorn.set(0, -0.029, -0.064).applyEuler(rightRot));
 
       throttleHandle.updateMatrix();
       gripLeftLocal.set(0, 0.048, 0.053).applyMatrix4(throttleHandle.matrix);
-      leftRot.set(throttleHandle.rotation.x, 0, 0);
-      // Rotate the palm inward around the vertical horn and follow its exact roll/yaw.
-      rightRot.set(yokePivot.rotation.x, yokePivot.rotation.y, yokeWheelGroup.rotation.z - 1.36);
+      leftRot.set(throttleHandle.rotation.x * 0.45, -0.08, 0);
       handTargets.rightThumbFire = triggerAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);

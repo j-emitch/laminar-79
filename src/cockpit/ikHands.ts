@@ -158,10 +158,10 @@ export class EmbodiedPilotRig {
       envMapIntensity: 0.36,
     });
     const pipingMat = new THREE.MeshStandardMaterial({
-      color: 0xb6a47e,
-      metalness: 0.76,
-      roughness: 0.34,
-      envMapIntensity: 0.56,
+      color: 0xa99c81,
+      metalness: 0.34,
+      roughness: 0.74,
+      envMapIntensity: 0.4,
     });
     const gripPadMat = new THREE.MeshStandardMaterial({
       color: 0x2c283e,
@@ -188,8 +188,8 @@ export class EmbodiedPilotRig {
       color: 0xe63535,
       emissive: 0xe02626,
       emissiveIntensity: 0.85,
-      roughness: 0.24,
-      envMapIntensity: 0.35,
+      roughness: 0.88,
+      envMapIntensity: 0.16,
     });
 
     // Shared sculpted arm/hand geometries
@@ -328,10 +328,10 @@ export class EmbodiedPilotRig {
       const watchCase = new THREE.Mesh(
         new THREE.BoxGeometry(0.034, 0.011, 0.042),
         new THREE.MeshStandardMaterial({
-          color: 0x98a2b4,
-          metalness: 0.48,
-          roughness: 0.62,
-          envMapIntensity: 0.52,
+          color: 0x57586b,
+          metalness: 0.18,
+          roughness: 0.88,
+          envMapIntensity: 0.3,
         })
       );
       watchCase.position.set(0.011, 0.042, 0.052);
@@ -340,7 +340,7 @@ export class EmbodiedPilotRig {
 
       const watchFace = new THREE.Mesh(
         new THREE.BoxGeometry(0.027, 0.003, 0.032),
-        new THREE.MeshStandardMaterial({ color: 0x1a0508, metalness: 0.32, roughness: 0.32, envMapIntensity: 0.35 })
+        new THREE.MeshStandardMaterial({ color: 0x1a0508, metalness: 0.04, roughness: 0.9, envMapIntensity: 0.14 })
       );
       watchFace.position.set(0.011, 0.048, 0.052);
       handGroup.add(watchFace);
