@@ -43,6 +43,8 @@ class Pickup {
   jetCall = -1;
   jetRelease?: number;
   sinking = false;
+  depthCheck = 0;
+  depthCall = false;
   ringLoad = 0;
   release = false;
   exitTick = 0;
@@ -73,7 +75,10 @@ function launchCue(a: Pickup, p: AircraftState) {
     if (velvet && p.controls.throttle > .1) {
       const slide = vDot(p.vel, bodyAxes(p.quat).right);
       a.assist = 'JETS';
-      a.release = (Math.abs(yaw) > .35 && Math.abs(slide) > 3) || p.vel.y >= (a.jetRelease ?? 16);
+      // A jet-assisted hull can have little forward speed left after
+      // listening at idle. Lead the release before the climb steepens.
+      const steep = p.vel.y >= .54 * Math.hypot(p.vel.x, p.vel.z);
+      a.release = steep || (Math.abs(yaw) > .35 && Math.abs(slide) > 3) || p.vel.y >= (a.jetRelease ?? 16);
     } else if (ring && primed) {
       a.assist = 'RING';
       a.release = p.vel.y >= 14;
@@ -152,6 +157,25 @@ function playback(a: Pickup, tick: number) {
     if (elapsed < 930) return '01 · I CAN STILL GLIDE';
   }
   return a.report;
+}
+
+// A long offshore run buys time to correct a deep entry while the hull
+// still has speed. Project the next half-second of sink, or give an
+// existing pull longer to settle. Keep the compass line during the tap.
+// A response starts a settling interval before asking for another one.
+function offshoreCue(a: Pickup, p: AircraftState, distance: number) {
+  const { x, z } = p.pos;
+  const course = bearing(RECORDER.x - x, RECORDER.z - z);
+  const depth = p.flight!.depthM;
+  const projected = depth - p.vel.y * (p.vel.y < 0 ? .45 : 1.6);
+  if (p.controls.pitch > .12) {
+    a.depthCheck = a.tick + 144;
+    a.depthCall = false;
+  }
+  if (depth < RECORDER.depth || projected < 19) a.depthCall = false;
+  else if (a.tick >= a.depthCheck && projected >= 20) a.depthCall = true;
+  if (a.depthCall) return `TAP UP · 14M · ${course}`;
+  return `BEACON ${course} · ${Math.round(distance)}M`;
 }
 
 export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, s: SimSignals) {
@@ -244,7 +268,12 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       // Exponential smoothing lags a linear trend by twelve ticks.
       const steep = age >= 24 && slope > .42 && slope + (slope - a.trend) * 10 > .42;
       a.trend += (slope - a.trend) / 13;
-      if (steep && axes.forward.y > .22 && p.omega.x > -.16 && p.controls.pitch > -.3) {
+      // With the jets still spooling down, the nose can start falling
+      // well before the flight path does. Give a steep vector exit extra
+      // lead, while preserving the same stable heading requirements.
+      const vector = a.assist === 'JETS' && age >= 24 && slope > .56;
+      if ((steep || vector) && axes.forward.y > .22 && p.omega.x > (vector ? -.32 : -.16) &&
+          p.controls.pitch > -.3) {
         return cue('LOWER NOSE GENTLY');
       }
       if (slope < -.42) return cue('RAISE NOSE GENTLY');
@@ -296,9 +325,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       }
       // Hold gauge pressure through final approach. The left value is the
       // target depth, with live range at right and actual depth on the sonar.
-      if (offshore && distance > 140) {
-        return cue(`BEACON ${bearing(RECORDER.x - x, RECORDER.z - z)} · ${Math.round(distance)}M`);
-      }
+      if (offshore && distance > 140) return cue(offshoreCue(a, p, distance));
       if (offshore && distance > 80 && p.controls.throttle > .05) return cue('HI-FI · 0 FOR IDLE');
       if (offshore && p.controls.throttle <= .05) {
         // A short correction has time to settle before the beam. Advise

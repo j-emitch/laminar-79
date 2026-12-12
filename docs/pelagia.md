@@ -28,8 +28,11 @@ Choose Offshore · Recorder to start over the open sea. Wait for the dive
 cue before pushing the stick. The same face that throws a clean hull into
 the air lets a committed bow cut through. Follow the beacon bearing for
 roughly 550 m under the swell. Watch depth, seabed clearance and lateral
-drift. If you overshoot the vent while submerged, keep the recorder
-coupled and turn toward the displayed compass heading to try again.
+drift. On a steep line the guidance can call for **TAP UP** as you pass
+14 m. The degrees beside it still point toward the beacon. Make one short
+pull and let the hull settle. Repeat only if the call returns. If you
+overshoot the vent while submerged, keep the recorder coupled and turn
+toward the displayed compass heading to try again.
 
 ### Find the quiet track
 
