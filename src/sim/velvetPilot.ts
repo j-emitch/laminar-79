@@ -617,14 +617,23 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     if (Math.abs(bank) > 0.58 && uncoordinated) m.leveling = true;
     if (Math.abs(bank) < 0.3) m.leveling = false;
     if (m.leveling) levelCue = bank > 0 ? 'BANK · A TO LEVEL' : 'BANK · D TO LEVEL';
-    const ahead = m.wasLeading ? -c.ahead : c.ahead;
+    // Looking sideways can put Velvet ahead on the glass while she is
+    // still astern along our flight path. Require both crossings.
+    const track = vNorm(p.vel);
+    const along = vDot(track, vSub(w.pos, p.pos));
+    const ahead = m.wasLeading ? Math.min(-along, -c.ahead) : Math.min(along, c.ahead);
+    const slip = vDot(axis.right, track);
+    if (!levelCue && slip * p.controls.yaw < -0.095) {
+      levelCue = p.controls.yaw > 0 ? 'RELEASE E · HOLD LINE' : 'RELEASE Q · HOLD LINE';
+    }
+    if (c.range >= 82 || c.relativeSpeed >= 18) m.regroup = true;
     const lever = p.controls.throttleLever ?? p.controls.throttle;
     const direction = m.wasLeading ? -1 : 1;
     const advance = direction * (lever - m.lastLever);
     if (ahead <= 0) m.crossed = false;
     // Record the separation speed at the beginning of the correction,
     // never at the pass. Reversing the lever invalidates the entire hold.
-    if (m.crossed && !m.breakaway && advance > 0 && !m.correction && c.relativeSpeed > 2) {
+    if (m.crossed && !m.breakaway && !m.regroup && advance > 0 && !m.correction && c.relativeSpeed > 2) {
       m.correction = { initial: m.lastLever, speed: c.relativeSpeed, applied: 0, peak: 0, age: 0 };
     }
     if (ahead > 0) m.crossed = true;
@@ -634,7 +643,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       const excursion = (lever - burn.initial) * direction;
       burn.peak = Math.max(burn.peak, excursion);
       if ((p.controls.throttle - burn.initial) * direction > 0.045) burn.applied++;
-      if (!m.crossed || m.breakaway || ++burn.age > 840 || burn.peak - excursion > 0.012 ||
+      if (!m.crossed || m.breakaway || m.regroup || ++burn.age > 840 || burn.peak - excursion > 0.012 ||
           p.aero.glocActive || w.aero.glocActive || c.range > 95) {
         m.correction = undefined;
         m.matched = false;
@@ -647,11 +656,14 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
         if (!m.wasLeading) {
           // A second short tap can close a fast-opening gap sooner.
           // Avoid prompting when the jets are already catching up.
-          const opening = burn.age >= 180 && c.ahead > 16 && c.closing < -4 &&
+          const opening = !m.matched && burn.age >= 180 && c.ahead > 16 && c.closing < -4 &&
             vDot(axis.forward, vSub(w.vel, p.vel)) > 1 && c.relativeSpeed > 8.5 && excursion < 0.19 && lever < 0.45;
-          powerCue = !sufficient ? 'SHIFT · MORE POWER' : opening ? 'SHIFT · TAP TO CLOSE' :
-            advance > 0 ? 'RELEASE SHIFT · WAIT' :
-            burn.applied < 48 ? 'THRUST · SPOOLING' : 'POWER SET · WAIT';
+          // Don't flash a request for more power during a normal tap.
+          // A lever setting is confirmed only once the drive catches up.
+          const spooling = burn.applied < 48 || lever - p.controls.throttle > 0.002;
+          powerCue = !sufficient ? (advance > 0 ? 'CHORUS · TAP SHIFT' : 'SHIFT · MORE POWER') :
+            opening ? 'SHIFT · TAP TO CLOSE' : advance > 0 ? 'RELEASE SHIFT · WAIT' :
+            spooling ? 'THRUST · SPOOLING' : 'POWER SET · WAIT';
         }
       }
     }
@@ -693,17 +705,20 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
     m.highApproach ? 'DUST · DESCEND TO 210M' :
+    levelCue ? levelCue :
+    m.regroup && m.passing && Math.abs(c.right) > Math.abs(c.ahead) ?
+      (c.right > 0 ? 'CHORUS · TURN RIGHT' : 'CHORUS · TURN LEFT') :
     m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : `SLOW · ${indicatedTarget(p, 75)}`) :
     c.joined && !m.passing && !newLead && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
-    levelCue ? levelCue :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
     m.salute ? 'CHORUS · WATCH ME ROCK' :
     signalNeeded && m.roll.cue ? m.roll.cue :
     attempt ? attempt :
     m.passing ? (
-      m.matched ? (Math.abs(c.above) >= 13 ? 'CHORUS · MATCH HEIGHT' : 'CHORUS · HOLD FORM') : powerCue || (
+      m.stable ? 'CHORUS · HOLD FORM' :
+      m.matched && Math.abs(c.above) >= 13 ? 'CHORUS · MATCH HEIGHT' : powerCue || (
         m.wasLeading ? 'CHORUS · TAKE LEAD' : !m.crossed ?
           (m.side > 0 ? 'I PASS R · HOLD POWER' : 'I PASS L · HOLD POWER') :
         c.relativeSpeed <= 2 ? 'CHORUS · LET ME OPEN' : 'CHORUS · TAP SHIFT')) :

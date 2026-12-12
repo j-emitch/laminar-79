@@ -1010,3 +1010,88 @@ it.each([1, -1])('coaches the opposite wing after a prolonged yaw through the pa
   expect(c.exchanged && c.leading).toBe(true);
   expect(c.wingmate.stable).toBe(120);
 }, 20000);
+
+it.each([1, -1])('requires an actual Stardust pass when the nose swings across the wing on side %i', side => {
+  function skid(recover: boolean) {
+    const sim = new FluidSimEngine(31165);
+    const enc = region('velvet_shear');
+    const player = spawn('velvet_shear');
+    player.tier = 'stardust';
+    const wing = wingSpawn(player, 'velvet_shear');
+    wing.pos.x = player.pos.x + 18 * side;
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+    const [p, w] = sim.aircraft;
+    const c = p.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+    c.joined = true;
+    let release = Infinity, tap = recover ? Infinity : 679;
+    let falseCross = 0, regroup = 0, closest = Infinity;
+    for (let i = 0; i < 1600 && !c.exchanged; i++) {
+      const t = i - 11;
+      const rock = t < 0 || t >= 92 ? 0 : t < 23 || t >= 69 ? -side : side;
+      const yaw = i >= 526 && i < (recover ? release : 897);
+      const inputs = { player: { ...trim, rollLeft: rock < 0, rollRight: rock > 0,
+        yawRight: yaw && side > 0, yawLeft: yaw && side < 0, throttleUp: i >= tap && i < tap + 18 } };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+      closest = Math.min(closest, c.range);
+      if (c.pilotCue === (side > 0 ? 'RELEASE E · HOLD LINE' : 'RELEASE Q · HOLD LINE')) {
+        release = Math.min(release, sim.tickCount + 50);
+      }
+      const d = vSub(w.pos, p.pos);
+      const ahead = d.x * p.vel.x + d.y * p.vel.y + d.z * p.vel.z;
+      if (c.ahead > 0 && ahead < 0) {
+        falseCross++;
+        expect(c.wingmate.crossed).toBe(false);
+      }
+      if (c.wingmate.regroup) {
+        regroup++;
+        expect(c.wingmate.correction).toBeUndefined();
+        expect(c.pilotCue).not.toContain('SHIFT');
+      }
+      if (c.pilotCue.includes('TAP SHIFT')) {
+        expect(ahead).toBeGreaterThan(0);
+        expect(c.range).toBeLessThan(82);
+        expect(c.relativeSpeed).toBeLessThan(18);
+        tap = Math.min(tap, sim.tickCount + 38);
+      }
+    }
+    expect(release).toBeLessThan(645);
+    expect(closest).toBeGreaterThan(16);
+    return { c, falseCross, regroup };
+  }
+  const missed = skid(false);
+  expect(missed.falseCross).toBeGreaterThan(60);
+  expect(missed.regroup).toBeGreaterThan(300);
+  expect(missed.c.exchanged || missed.c.leading).toBe(false);
+  const recovered = skid(true);
+  expect(recovered.c.leading && recovered.c.exchanged).toBe(true);
+  expect(recovered.c.wingmate.stable).toBe(120);
+}, 20000);
+
+it('goes from genuine spool lag straight to a stable hold on a quick recovery', () => {
+  const sim = new FluidSimEngine(31165);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'velvet_shear')] });
+  const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  c.joined = true;
+  let spool = 0, steady = 0;
+  for (let i = 0; i < 1500 && !c.exchanged; i++) {
+    const inputs = { player: { ...trim, rollLeft: (i >= 14 && i < 38) || (i >= 86 && i < 110) ||
+      (i >= 1032 && i < 1192), rollRight: i >= 38 && i < 86, yawRight: i >= 528 && i < 902,
+      throttleUp: i >= 1192 && i < 1212 } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    if (i < 1192) continue;
+    expect(c.pilotCue).not.toBe('SHIFT · MORE POWER');
+    expect(c.pilotCue).not.toBe('POWER SET · WAIT');
+    if (c.pilotCue === 'THRUST · SPOOLING') spool++;
+    if (c.pilotCue === 'CHORUS · HOLD FORM') {
+      expect(c.wingmate.stable).toBe(++steady);
+      expect(c.relativeSpeed).toBeLessThan(8);
+    }
+  }
+  expect(spool).toBeGreaterThan(48);
+  expect(steady).toBe(119);
+  expect(c.exchanged).toBe(true);
+}, 20000);
