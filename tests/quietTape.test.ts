@@ -8,14 +8,14 @@ import type { CraftTierId } from '../src/sim/types';
 
 // Follow the live advice. Only the optional idle and depth corrections
 // differ between the successful precision passes and the missed tapes.
-function offshore(tier: CraftTierId, delay: number, trim: boolean, idle = true) {
+function offshore(tier: CraftTierId, delay: number, trim: boolean, idle = true, practiceTick = 0) {
   const sim = new FluidSimEngine(2229), world = region('twin_mirrors');
   const spawn = {
     id: 'p', name: 'Pilot', isPlayer: true, tier, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
     upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
   };
   recorderApproach(spawn, world.terrainConfig.waterLevel!, true);
-  sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
+  sim.initWorld({ ...world, encounterId: world.id, expedition: true, practiceTick, spawns: [spawn] });
   const p = sim.getPlayer()!, f = p.flight!, c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.openWater = true;
   const velvet = tier === 'velvet_saucer';
@@ -67,6 +67,11 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
     expect(run.speed).toBeLessThan(19);
     expect(run.cues.has('HI-FI · SHIFT TO 50%')).toBe(true);
     expect([...run.cues].some(c => c.includes('HI-FI ≤'))).toBe(true);
+    if (tier === 'velvet_saucer') {
+      // Instantaneous drift at 250 m suggests a correction, but the
+      // incoming current takes the centred line through the quiet beam.
+      expect([...run.cues].some(c => c.includes('SLIDE'))).toBe(false);
+    }
     if (tier === 'sol_drifter') {
       expect(run.cues).toContain('01 · DRIVE LOST AT ORION');
       expect(run.cues).toContain('01 · I CAN STILL GLIDE');
@@ -99,8 +104,16 @@ it.each(['velvet_saucer', 'stardust'] as const)(
 
 it.each(['sol_drifter', 'stardust'] as const)(
   'keeps the offshore nose correction readable until the pilot responds in %s', tier => {
-    const pass = offshore(tier, 31, true);
+    // One tenth of a second into the train gives Stardust a steep
+    // exit. On the unshifted line it now settles hands off.
+    const pass = offshore(tier, 31, true, true, tier === 'stardust' ? 12 : 0);
     expect(pass.lower).toBeGreaterThanOrEqual(31);
     expect(pass.lower).toBeLessThan(48);
     expect(pass.tape).toBe(true);
   });
+
+it('lets the unshifted Stardust exit settle hands off on the same response time', () => {
+  const pass = offshore('stardust', 31, true);
+  expect(pass.lower).toBe(0);
+  expect(pass.tape).toBe(true);
+});

@@ -193,10 +193,19 @@ function playback(a: Pickup, tick: number) {
   return a.report;
 }
 
+// Integrate the cross-current through the glide using start, midpoint
+// and end tide. Allow existing slip to decay as the hull aligns.
+function driftAtRecorder(p: AircraftState, time: number, distance: number) {
+  const eta = distance / Math.max(24, Math.min(32, -p.vel.z * .9));
+  const flow = (u: number) => waterCurrent('saturnia_spires',
+    vec3(0, 0, p.pos.z - u * distance), time + eta * u).x;
+  const tide = flow(0);
+  return p.pos.x + eta * (tide + 4 * flow(.5) + flow(1)) / 6 +
+    (p.vel.x - tide) * Math.min(eta, 3);
+}
+
 // A brief bank at entry speed can carry Sol or Stardust across the
-// entire beam. Integrate the cross-current through the glide using
-// start, midpoint and end tide. Allow existing slip to decay as the
-// hull aligns, and let a tap settle before asking for another.
+// entire beam. Let a tap settle before asking for another.
 function bankCue(a: Pickup, p: AircraftState, time: number) {
   const distance = p.pos.z - RECORDER.z;
   if (distance <= 0 || p.vel.z >= -5) return '';
@@ -205,12 +214,7 @@ function bankCue(a: Pickup, p: AircraftState, time: number) {
     return 'EASE ROLL';
   }
   if (a.tick < a.bankRest) return '';
-  const eta = distance / Math.max(24, Math.min(32, -p.vel.z * .9));
-  const flow = (u: number) => waterCurrent('saturnia_spires',
-    vec3(0, 0, p.pos.z - u * distance), time + eta * u).x;
-  const tide = flow(0);
-  const drift = p.pos.x + eta * (tide + 4 * flow(.5) + flow(1)) / 6 +
-    (p.vel.x - tide) * Math.min(eta, 3);
+  const drift = driftAtRecorder(p, time, distance);
   // Measured 0.18 s taps shifted a stock pass about 8 m at 200 m out
   // and 16 m at 300 m. Never chase the last few metres of a centred pass.
   const reach = Math.max(6, (distance - 100) * .078);
@@ -221,10 +225,17 @@ function bankCue(a: Pickup, p: AircraftState, time: number) {
 // For Velvet's offshore slide, keep the correction up until the track reaches
 // the centre. Dropping it at the outer edge can leave the hull still
 // moving away. Tighten the aim on final for the narrower quiet beam.
-function lineCorrection(a: Pickup, p: AircraftState, drift: number, offshore: boolean, distance: number) {
+function lineCorrection(a: Pickup, p: AircraftState, drift: number, offshore: boolean, distance: number, time: number) {
   const slide = p.tier === 'velvet_saucer';
   if (!slide || !offshore || a.correction * drift <= .5) a.correction = 0;
-  if (Math.abs(drift) > (slide && offshore && distance < 250 ? 6 : 8)) a.correction = Math.sign(drift);
+  const margin = slide && offshore && distance < 250 ? 6 : 8;
+  if (Math.abs(drift) > margin) {
+    // Tighten on final only if the incoming tide won't already take
+    // Velvet through the centre. Never recall a slide in progress.
+    if (Math.abs(drift) <= 8 && !a.correction && p.vel.z < -5 && p.pos.z > RECORDER.z &&
+        Math.abs(driftAtRecorder(p, time, p.pos.z - RECORDER.z)) < 3.5) return '';
+    a.correction = Math.sign(drift);
+  }
   if (!a.correction) return '';
   const side = a.correction > 0 ? 'LEFT' : 'RIGHT';
   return (slide ? 'SLIDE ' : 'BANK ') + side;
@@ -399,7 +410,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       if (distance > 80 && f.depthM < 4) return cue('RELEASE · RIDE CURRENT');
       const ahead = Math.max(0, z - RECORDER.z) / Math.max(1, -p.vel.z);
       const steer = offshore && p.tier !== 'velvet_saucer' ? bankCue(a, p, sim.simTime)
-        : lineCorrection(a, p, x + p.vel.x * Math.min(1.8, ahead), offshore, distance);
+        : lineCorrection(a, p, x + p.vel.x * Math.min(1.8, ahead), offshore, distance, sim.simTime);
       if (steer && !offshore) return cue(steer);
       // A slide must not hide the idle or tap call. Keep the target
       // depth alongside the steering prompt between corrections.
