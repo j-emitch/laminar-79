@@ -31,6 +31,9 @@ import type { AircraftState, FlowSample } from './types';
 export interface WrenchResult {
   forceWorld: Vec3;
   poweredWorld: Vec3; // Translational thrust included in forceWorld, sampled at the same attitude
+  // Extra wind power in watts from the spanwise flow differences actually
+  // sampled by the wing. A wet hull or vacuum blend exposes less wing.
+  stripPower?: { horizontal: number; vertical: number; wake: number; exposure: number };
   torqueBody: Vec3;
   liftTotal: number;
   dragTotal: number;
@@ -153,6 +156,7 @@ interface StripSpec {
   sampleWake: boolean; // Sample 3D wake at root/mid/tip for real induced-roll moments
 }
 
+const STILL = vec3();
 const SOL_DRIFTER_STRIPS: StripSpec[] = [
   // Left Wing (3 strips: outer, mid, inner)
   {
@@ -382,22 +386,21 @@ export class BladeElementAero implements AeroModel {
 
     // Reference ambient+wake velocity at CG so strip queries add ONLY spatial wake/shear delta
     // without erasing terrain ridge lift (+18 m/s), canyon Venturi speedup, or cloud/volcano updrafts!
-    const centerAmbientWakeVel =
-      field.segments.length > 0
-        ? field.sample(craft.pos, simTime, craft.id).velocity
-        : centerFlow.velocity;
+    const reference = field.segments.length > 0 ? field.sample(craft.pos, simTime, craft.id) : centerFlow;
+    let liftH = 0, liftV = 0, liftWake = 0;
+    let dragH = 0, dragV = 0, dragWake = 0;
 
     // Evaluate all 8 lifting strips (0..2 = port wing, 3..5 = starboard wing, 6 = H-tail, 7 = V-fin)
     for (let idx = 0; idx < SOL_DRIFTER_STRIPS.length; idx++) {
       const strip = SOL_DRIFTER_STRIPS[idx];
       let localWindWorld = centerFlow.velocity;
+      let local: FlowSample | undefined;
+      let difference: Vec3 | undefined;
       if (strip.sampleWake && field.segments.length > 0) {
         const stripWorldPos = vAdd(craft.pos, qRotateVec(craft.quat, strip.posBody));
-        const stripAmbientWakeVel = field.sample(stripWorldPos, simTime, craft.id).velocity;
-        localWindWorld = vAdd(
-          centerFlow.velocity,
-          vSub(stripAmbientWakeVel, centerAmbientWakeVel)
-        );
+        local = field.sample(stripWorldPos, simTime, craft.id);
+        difference = vSub(local.velocity, reference.velocity);
+        localWindWorld = vAdd(centerFlow.velocity, difference);
       }
 
       const vCgRelBody = qInvRotateVec(craft.quat, vSub(craft.vel, localWindWorld));
@@ -499,6 +502,22 @@ export class BladeElementAero implements AeroModel {
 
       const fLift = vScale(lHat, liftMag);
       const fDrag = vScale(dHat, dragMag);
+
+      // Only outboard wing strips sample a different flow. Retain the
+      // separate lift terms until the unsteady circulation factor is known.
+      if (local && difference) {
+        const lift = qRotateVec(craft.quat, fLift);
+        const drag = qRotateVec(craft.quat, fDrag);
+        liftH += lift.x * difference.x + lift.z * difference.z;
+        dragH += drag.x * difference.x + drag.z * difference.z;
+        liftV += lift.y * difference.y;
+        dragV += drag.y * difference.y;
+        if (local.foreignWake || reference.foreignWake) {
+          const wake = vSub(local.foreignWake ?? STILL, reference.foreignWake ?? STILL);
+          liftWake += vDot(lift, wake);
+          dragWake += vDot(drag, wake);
+        }
+      }
 
       if (!isTail) {
         wingLiftForceBody = vAdd(wingLiftForceBody, fLift);
@@ -628,6 +647,12 @@ export class BladeElementAero implements AeroModel {
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
       poweredWorld: qRotateVec(craft.quat, vec3(0, 0, -thrust)),
+      stripPower: {
+        horizontal: liftH * wagnerLiftMult + dragH,
+        vertical: liftV * wagnerLiftMult + dragV,
+        wake: liftWake * wagnerLiftMult + dragWake,
+        exposure: 1,
+      },
       torqueBody,
       liftTotal: totalLift,
       dragTotal: totalDrag,
@@ -1203,6 +1228,7 @@ export function blendWaterWrench(
   wrench.poweredWorld = vLerp(wrench.poweredWorld, qRotateVec(quat, poweredBody), wet);
   wrench.torqueBody = vLerp(wrench.torqueBody, torque, wet);
   // Atmospheric wake circulation, stall and ring emission fade out with the exposed wing.
+  if (wrench.stripPower) wrench.stripPower.exposure *= 1 - wet;
   wrench.liftTotal *= 1 - wet;
   wrench.dragTotal *= 1 - wet;
   wrench.separationX += (1 - wrench.separationX) * wet;
