@@ -527,6 +527,44 @@ it('updates the radio forecast during coast and clears it when the contact is lo
   expect(c.orbitPlot).toBeUndefined();
 });
 
+it.each([false, true])('asks for the stick before paired pitch commands, Lyra and inverted %s', advanced => {
+  const { c, sim, step } = launch('sol_drifter', 80, advanced);
+  let keys = jetCommand('');
+  const p = sim.getPlayer()!;
+  for (let i = 0; i < 4800 && p.flight!.transit < 0.99; ++i) {
+    if (advanced && !c.joined && i % 30 === 0) keys = jetCommand(c.orbitCue);
+    step(c.joined ? { signature: true } : advanced ? keys :
+      { signature: true, throttleDown: i >= 1140 && i < 1200 });
+  }
+  expect(c.joined && c.pairReady).toBe(true);
+  expect(p.flight!.transit).toBe(0.99);
+  expect(c.orbitCue).toBe('PAIR · RELEASE SPACE');
+  const controls = new FlightKeys();
+  const down = advanced ? 'KeyS' : 'KeyW';
+  controls.enqueue('Space', true, 0);
+  controls.enqueue(down, true, 0);
+  const before = bodyAxes(p.quat).forward.y;
+  for (let i = 0; i < 40; ++i) step(controls.sample(i * 1000 / 120, advanced, true));
+  expect(bodyAxes(p.quat).forward.y).toBeCloseTo(before, 8);
+  expect(p.vel.y).toBeLessThan(-3);
+  expect(p.flight!.transit).toBe(0.99);
+  expect(c.orbitCue).toBe('PAIR · RELEASE SPACE');
+  controls.enqueue(down, false, 340);
+  controls.enqueue('Space', false, 340);
+  step(controls.sample(340, advanced, true));
+  expect(c.orbitCue).toBe('PAIR READY · NOSE DOWN');
+  controls.enqueue(down, true, 350);
+  controls.enqueue(down, false, 665);
+  for (let i = 0; i < 300 && p.flight!.transit < 1; ++i) step(controls.sample(350 + i * 1000 / 120, advanced, true));
+  expect(c.orbitCue).toBe('PAIR · CROSSING');
+  expect(transfer(sim)?.id).toBe('grand_harmonic');
+  for (let i = 0; i < 24; ++i) step({ signature: true });
+  expect(c.orbitCue).toBe('ENTRY · RELEASE SPACE');
+  expect(c.orbitReport).toContain('850M');
+  step({});
+  expect(c.orbitCue).toBe('NOSE DOWN · 850M');
+}, 20000);
+
 it.each(['sol_drifter', 'stardust', 'velvet_saucer'] as const)(
   'flies the inbound pitch cues at six corrections per second on %s', tier => {
     const { c, sim, step } = launch(tier);

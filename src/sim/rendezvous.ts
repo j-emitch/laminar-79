@@ -156,6 +156,14 @@ function entryGuide(c: ChorusFlight, p: AircraftState, tick: number): void {
   const rate = Math.round(Math.abs(p.vel.y));
   const motion = p.vel.y < -1 ? 'DOWN' : p.vel.y > 1 ? 'UP' : 'LEVEL';
   c.orbitReport = `850M · ${motion} ${rate}M/S · ${seconds < 60 && p.vel.y < -1 ? seconds.toFixed(1) + 'S' : 'ETA —'}`;
+  // With the jet manifold engaged, the pitch rocker commands translation.
+  // Keep showing descent rate. Reacquire attitude feedback on release.
+  if (c.orbitJets) {
+    c.entryDirection = 0;
+    c.settleUntil = 0;
+    c.orbitCue = 'ENTRY · RELEASE SPACE';
+    return;
+  }
   // A quarter-second stick pulse turns the nose roughly 0.15 rad in
   // vacuum. Acquire outside that half-step and release well before the
   // target so centring the stick never requests an immediate reversal.
@@ -212,9 +220,12 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
     c.orbitReport = undefined;
     const ready = c.pairReady;
     if (f.transit === 1 && !ready) f.transit = 0.99;
+    const dipping = bodyAxes(p.quat).forward.y < -0.1;
     c.orbitCue = p.pos.y < 900 ? '' : p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
-      : !ready ? 'EASE OFF · REGROUP' : f.transit >= 0.99 ? 'PAIR READY · NOSE DOWN'
-      : bodyAxes(p.quat).forward.y < -0.1 ? 'LEVEL NOSE · HOLD ALT' : 'HOLD COURSE · PAIR';
+      : !ready ? 'EASE OFF · REGROUP' : f.transit === 1 ? 'PAIR · CROSSING'
+      : c.orbitJets && (f.transit >= 0.99 || dipping) ? 'PAIR · RELEASE SPACE'
+      : f.transit >= 0.99 ? 'PAIR READY · NOSE DOWN'
+      : dipping ? 'LEVEL NOSE · HOLD ALT' : 'HOLD COURSE · PAIR';
     return;
   }
   if (!orion) return;
