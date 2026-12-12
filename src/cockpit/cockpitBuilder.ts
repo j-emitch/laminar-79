@@ -3694,7 +3694,9 @@ function buildSolDrifterCockpit(
       dialFaceGeo,
       new THREE.MeshBasicMaterial({ map: faceTex, toneMapped: false })
     );
-    face.position.z = 0.003;
+    // Leave 1.5 mm between the printed scale and the case cap. A
+    // coplanar front cap occludes alternating sectors as the head moves.
+    face.position.z = casing.position.z + dialCaseGeo.parameters.height / 2 + 0.0015;
 
     const hub = new THREE.Mesh(dialHubGeo, chromeMat);
     hub.position.z = 0.011;

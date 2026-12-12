@@ -5,7 +5,7 @@ import { ChorusFlight } from '../src/sim/chorus';
 import { FluidSimEngine } from '../src/sim/engine';
 import { trimReach } from '../src/cockpit/trimReach';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
-import { BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Raycaster, SphereGeometry, Vector3 } from 'three';
+import { BoxGeometry, CircleGeometry, CylinderGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Raycaster, SphereGeometry, Vector3 } from 'three';
 import { buildCockpitForTier } from '../src/cockpit/cockpitBuilder';
 import { pressCrewSwitch } from '../src/cockpit/formationScope';
 import { getCockpitPbrMaps } from '../src/cockpit/pbrTextures';
@@ -25,6 +25,48 @@ function mockCanvas() {
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
   return lettering;
 }
+
+it('separates both Sol printed scales from the case and hands throughout each sweep', () => {
+  mockCanvas();
+  const cockpit = buildCockpitForTier('sol_drifter');
+  let faces = 0, hands = 0;
+  cockpit.root.updateMatrixWorld(true);
+  cockpit.root.traverse(face => {
+    if (!(face instanceof Mesh) || !(face.geometry instanceof CircleGeometry) ||
+        !face.material.map || face.geometry.parameters.radius !== 0.066) return;
+    faces++;
+    const dial = face.parent!;
+    const frame = dial.matrixWorld.clone().invert();
+    const depth = (mesh: Mesh) => {
+      const ink = mesh.geometry.getAttribute('position');
+      const transform = frame.clone().multiply(mesh.matrixWorld);
+      const point = new Vector3();
+      let near = -Infinity, far = Infinity;
+      for (let i = 0; i < ink.count; i++) {
+        const z = point.fromBufferAttribute(ink, i).applyMatrix4(transform).z;
+        near = Math.max(near, z);
+        far = Math.min(far, z);
+      }
+      return { near, far };
+    };
+    const printed = depth(face);
+    const casing = dial.children.find(item => item instanceof Mesh &&
+      item.geometry instanceof CylinderGeometry && !item.geometry.parameters.openEnded &&
+      item.geometry.parameters.radiusTop > face.geometry.parameters.radius);
+    expect(casing).toBeInstanceOf(Mesh);
+    // The rotated cylinder's closed cap can coincide with the dial
+    // even with distinct mesh origins, causing per-sector flicker.
+    expect(printed.far - depth(casing as Mesh).near).toBeGreaterThan(0.001);
+    dial.traverse(blade => {
+      if (!(blade instanceof Mesh) || !(blade.geometry instanceof BoxGeometry)) return;
+      expect(depth(blade).far - printed.near).toBeGreaterThan(0.001);
+      hands++;
+    });
+  });
+  expect(faces).toBe(2);
+  expect(hands).toBe(3);
+  cockpit.crt.texture.dispose();
+});
 
 it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the authored roughness across the %s controls', tier => {
   const lettering = mockCanvas();
