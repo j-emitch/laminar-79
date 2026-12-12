@@ -194,9 +194,10 @@ export class LoadScope {
       ctx.scale(1, 2);
     } else if (expanded) {
       // In distress the full load column stays put. A wingmate needs
-      // two rows above the plot for range, closure and relative speed.
+      // three rows above the plot for range, closure, relative speed
+      // and the bank-sensitive side and height of the other craft.
       // Preserve its full six seconds and calibrated, signed sweep.
-      const inset = motion ? 35 : -35;
+      const inset = motion ? 68 : -35;
       ctx.translate(0, 182 * inset / height);
       ctx.scale(1, 1 - inset / height);
     }
@@ -302,13 +303,14 @@ export class LoadScope {
     if (motion) {
       const r = formationReadings(c);
       ctx.fillStyle = '#092331';
-      ctx.fillRect(238, 31, 267, 72);
+      ctx.fillRect(238, 31, 267, 104);
       ctx.fillStyle = '#357289';
-      ctx.fillRect(235, 31, 4, 72);
+      ctx.fillRect(235, 31, 4, 104);
       label(r.arc + ' ' + r.range, 248, 60, 35, gold, 118);
       label(r.closure, 380, 60, 35, white, 118);
       label(r.speed, 248, 99, 37, white, 165);
       label('m/s', 428, 99, 34, cyan, 70);
+      label(r.side + ' ' + r.vertical, 248, 132, 34, cyan, 250);
     }
     const showFactor = stacked && !checking && factor > 1;
     if (peak) {

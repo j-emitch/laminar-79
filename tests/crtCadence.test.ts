@@ -107,12 +107,17 @@ describe('the physical display between ordinary repaints', () => {
     if (mode === 'aero') {
       expect(glass).toEqual(expect.arrayContaining(['AFT 27m', 'AT 0.0', 'ΔV 3.7']));
       c.ahead = 18;
+      c.right = -23;
+      c.above = 12;
       c.closing = -2.8;
       c.range = 32;
       c.relativeSpeed = 4.2;
       rows.length = 0;
       frame();
       expect(glass).toEqual(expect.arrayContaining(['FWD 32m', 'OUT 2.8', 'ΔV 4.2']));
+      const offsets = rows.find(r => r.text === 'L23m ↑12m');
+      expect(offsets).toMatchObject({ x: 248, y: 132, width: 250 });
+      expect(rows.find(r => r.text === 'PK +9.0g')!.x).toBeLessThan(24);
       const motions = rows.filter(r => r.text.startsWith('FWD ') || r.text.startsWith('ΔV '));
       expect(motions).toHaveLength(2);
       for (const r of motions) {
