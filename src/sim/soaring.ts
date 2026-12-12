@@ -1,5 +1,6 @@
 import type { ChorusFlight } from './chorus';
 import type { FluidSimEngine } from './engine';
+import { RollGuide } from './rollGuide';
 import { SunColumn } from './sunColumn';
 import { LiftChain } from './liftChain';
 import { kinetic } from './flightEnergy';
@@ -72,31 +73,6 @@ function signedWork(value: number) {
   return (net > 0 ? '+' : '') + net;
 }
 
-/** The calls anticipate each phase. Timing comes from measured flight
- * geometry, never a replay, and the pilot must manage all three axes. */
-function rollCue(p: AircraftState, net: number, crossed: boolean, altitude: number) {
-  const fast = p.tier === 'stardust';
-  const { right, up } = bodyAxes(p.quat);
-  const bank = Math.atan2(-right.y, up.y) * 180 / Math.PI;
-  const height = p.pos.y - altitude;
-  if (!crossed) {
-    if (p.pos.z > -172) return 'READY · PULL';
-    if (height < 0.4 && p.vel.y < (fast ? 1 : 4)) return fast ? 'TAP PULL 0.1s' : 'PULL 0.5s';
-    if (bank < (fast ? 42 : 20)) return 'ROLL RIGHT · HOLD';
-    return fast ? 'ROLL · PULL 0.6s' : 'ROLL · PULL 0.9s';
-  }
-  const work = signedWork(net);
-  if (height > 7 && p.vel.y > 0 && bank > 0 && bank < (fast ? 135 : 115)) {
-    return fast ? 'ROLL · PULL 0.6s' : 'ROLL · PULL 0.9s';
-  }
-  if (Math.abs(bank) > (fast ? 157 : 117) || height > 10 && p.vel.y > 0) return 'ROLL RIGHT ' + work;
-  if (height > (fast ? 5 : 8)) return 'RELEASE ' + work;
-  if (p.vel.y < -9) return fast ? 'TAP PULL 0.13s' : 'LEFT + PULL 0.36s';
-  if (!fast && p.vel.y < -0.45 && bank < -25) return 'RELEASE ' + work;
-  if (bank < -25) return 'TAP RIGHT ' + work;
-  return 'LEVEL ' + Math.round(altitude) + 'M ' + work;
-}
-
 function exitCue(p: AircraftState, gain: boolean, heading: number, track: number,
     bank: number, height: number, control: string) {
   if (p.aero.isStalled) return 'UNLOAD';
@@ -145,6 +121,7 @@ export class SoaringLine {
   private turned = false;
   private settled = 0;
   private exiting = false;
+  private readonly rollGuide = new RollGuide();
   exercise: 'wave' | 'crosswind' | 'ridge' | 'column' = 'wave';
   readonly chain = new LiftChain();
   readonly column = new SunColumn();
@@ -180,9 +157,12 @@ export class SoaringLine {
     const unsafe = p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
       (p.aero.blackoutFactor ?? 0) > 0.05 || p.flight.medium !== 'air' ||
       signals.recentTerrainScrape || signals.recentWaterSplash || p.aero.terrainProximityWarn;
-    const missed = !column && this.exercise !== 'ridge' && (p.pos.z < (this.crosswind ? -750 : -520) ||
-      this.crosswind && !this.banked && p.pos.z < -350 ||
-      !this.crossed && p.pos.z < -310 || !this.pulled && p.pos.z < -270);
+    const missed = this.crosswind
+      ? Math.hypot(p.pos.x - layer.centerX, p.pos.z - layer.centerZ) > layer.radius ||
+        !this.pulled && c.netWork < -150 || !this.crossed && c.netWork < -320 ||
+        this.crossed && !this.banked && p.vel.y < 0
+      : this.exercise === 'wave' && (p.pos.z < -520 || !this.crossed && p.pos.z < -310 ||
+        !this.pulled && p.pos.z < -270);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
       this.interrupt();
@@ -220,6 +200,7 @@ export class SoaringLine {
         return;
       }
       this.#pilot = p;
+      this.rollGuide.reset();
       this.altitude = p.pos.y;
       this.heading = bearing(forward);
       this.track = bearing(p.vel);
@@ -272,7 +253,8 @@ export class SoaringLine {
       const advice = exitCue(p, gain && maneuver, heading, track, bank, heightError, control);
       c.energyCue = advice + ' ' + signedWork(c.netWork);
     } else if (this.crosswind) {
-      c.energyCue = rollCue(p, c.netWork, this.crossed, this.altitude);
+      c.energyCue = this.rollGuide.observe(p, layer, this.track, track, bank, heightError, this.crossed,
+        this.pulled, signedWork(c.netWork));
     } else if (p.tier === 'velvet_saucer') {
       c.energyCue = p.pos.z < -397 ? 'RETRY · MISSIONS' : discCue(p.pos.z, c.netWork);
     } else if (!this.pulled || !fast && p.pos.z > -212) {
