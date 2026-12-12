@@ -1,3 +1,4 @@
+import { lyraApproach } from '../src/sim/highOrbit';
 import { FlightKeys } from '../src/sim/flightKeys';
 import { expect, it } from 'vitest';
 import { region, transfer } from '../src/campaign/expedition';
@@ -8,15 +9,18 @@ import { flightOf } from '../src/sim/flightMastery';
 import { vLen, vSub, vec3, bodyAxes } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
-function launch(tier: CraftTierId = 'sol_drifter', speed = 80) {
+function launch(tier: CraftTierId = 'sol_drifter', speed = 80, lyra = false) {
   const sim = new FluidSimEngine(1979);
   const world = 'roche_slingshot';
   const p: CraftSpawnConfig = {
     id: 'player', name: 'Pilot', isPlayer: true, tier, pos: vec3(0, 1550, 300), vel: vec3(0, 0, -speed),
     upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
   };
-  sim.initWorld({ ...region(world), encounterId: world, expedition: true, spawns: [p, wingSpawn(p, world)] });
+  const wing = wingSpawn(p, world);
+  if (lyra) lyraApproach(p, wing);
+  sim.initWorld({ ...region(world), encounterId: world, expedition: true, spawns: [p, wing] });
   const c = new ChorusFlight('practice', world);
+  c.lyraChallenge = lyra;
   flightOf(sim.getPlayer()!).chorus = c;
   const step = (input: Partial<RawKeyState>) => {
     const keys = { player: { ...createEmptyRawKeys(), throttleMode: 'persistent' as const, ...input } };
@@ -334,4 +338,60 @@ it('spaces opposite pitch cues far enough apart to fly a quarter-second stick pu
   expect(peakBlackout).toBe(0);
   expect(peakClimb).toBeLessThan(0);
   expect(c.range).toBeLessThan(140);
+}, 30000);
+
+function jetCommand(cue: string) {
+  return {
+    signature: true,
+    yawLeft: cue.includes('+ Q'), yawRight: cue.includes('+ E'),
+    throttleUp: cue.includes('+ SHIFT'), throttleDown: cue.includes('+ X'),
+    pitchUp: cue.includes('LIFT'), pitchDown: cue.includes('SINK'),
+  };
+}
+
+it.each([false, true])('flies the Lyra offset by instrument at 4 Hz, delayed intercept %s', miss => {
+  const { sim, c, step } = launch('sol_drifter', 80, true);
+  const player = sim.getPlayer()!;
+  const wing = sim.aircraft[1];
+  const moon = sim.gravity.bodies.find(a => a.id === 'lyra_79')!;
+  expect(vSub(wing.pos, player.pos)).toEqual(vec3(45, 60, -165));
+  if (miss) {
+    // The standard half-second pulse must not solve the high crossing.
+    for (let i = 0; i < 2200; ++i) step({ signature: true, throttleDown: i >= 1140 && i < 1200 });
+    expect(c.joined).toBe(false);
+    expect(c.range).toBeGreaterThan(150);
+    expect(c.ahead).toBeLessThan(0);
+  }
+  let keys = jetCommand('');
+  let changes = 0;
+  let clearance = Infinity;
+  let turn = 0;
+  let forecast = '';
+  let lift = false;
+  let side = false;
+  let brake = false;
+  for (let i = 0; i < 30 * 120 && !c.joined; ++i) {
+    if (i % 30 === 0) {
+      const next = jetCommand(c.orbitCue);
+      if (JSON.stringify(next) !== JSON.stringify(keys)) changes++;
+      keys = next;
+    }
+    lift ||= keys.pitchUp;
+    side ||= keys.yawRight;
+    brake ||= keys.throttleDown;
+    step(keys);
+    if (i === 12) forecast = c.orbitReport ?? '';
+    turn += sim.gravity.sample(player.pos).accel.x / 120;
+    clearance = Math.min(clearance, vLen(vSub(player.pos, moon.pos)) - moon.radius);
+  }
+  expect(c.joined).toBe(true);
+  expect(lift && side && brake).toBe(true);
+  expect(c.matchedSeconds).toBe(5);
+  if (!miss) {
+    expect(forecast).toMatch(/LYRA .*BEND 1\d\./);
+    expect(clearance).toBeGreaterThan(50);
+    expect(clearance).toBeLessThan(85);
+    expect(turn).toBeGreaterThan(10);
+    expect(changes).toBeLessThan(22);
+  }
 }, 30000);

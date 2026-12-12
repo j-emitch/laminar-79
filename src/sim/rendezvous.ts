@@ -92,10 +92,13 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
 }
 
 function action(c: ChorusFlight): string {
+  // Compare burn durations. A 250 ms forward pulse adds 4 m/s, while a
+  // lateral jet adds 3. Ignore fine corrections until close to the slot
+  // to avoid alternating opposite full-strength jets on a long coast.
   const x = Math.abs(c.burnRight);
   const y = Math.abs(c.burnUp);
-  const z = Math.abs(c.burnAhead);
-  if (Math.max(x, y, z) < 1.5) return 'SPACE · HOLD';
+  const z = Math.abs(c.burnAhead) * (12 / 16);
+  if (Math.max(x, y, z) < (c.range > 60 ? 2.45 : 1.46)) return 'SPACE · TRIM';
   if (y > x && y > z) return c.burnUp > 0 ? 'SPACE · LIFT' : 'SPACE · SINK';
   if (x > z) return c.burnRight > 0 ? 'SPACE + E' : 'SPACE + Q';
   return c.burnAhead > 0 ? 'SPACE + SHIFT' : 'SPACE + X';

@@ -1,4 +1,5 @@
 import { GravityField, type OrbitingBodyDef } from './gravity';
+import type { CraftSpawnConfig } from './engine';
 import { vAddScaled, vec3, vLen, vSub, type Vec3 } from './math';
 import type { AircraftState } from './types';
 
@@ -14,6 +15,14 @@ export const LYRA: OrbitingBodyDef = {
   primaryColor: 0x9670ed, atmosphereColor: 0x52fcfe, ringColor: 0xffc767,
   periapsisShellRadius: 90,
 };
+
+/** Start both pilots inside the reach of Lyra on different incoming
+ * asymptotes. Neither receives a special controller or a scripted impulse. */
+export function lyraApproach(player: CraftSpawnConfig, wing: CraftSpawnConfig): void {
+  player.pos.x = 85;
+  wing.pos = vec3(130, 1610, 135);
+  wing.vel = vec3(2, 0, -64);
+}
 
 export interface Prediction {
   missM: number;

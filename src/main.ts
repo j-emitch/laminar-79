@@ -1,4 +1,5 @@
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
+import { lyraApproach } from './sim/highOrbit';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
 import { instruments, mediumReport } from './cockpit/flightInstruments';
@@ -1229,7 +1230,9 @@ class LaminarApp {
         spawns[0].autoTrim = false;
       }
       if (chorus.start !== 'calibration' && chorus.start !== 'twin_mirrors') {
-        spawns.push(wingSpawn(spawns[0], chorus.start));
+        const wing = wingSpawn(spawns[0], chorus.start);
+        if (chorus.lyraChallenge) lyraApproach(spawns[0], wing);
+        spawns.push(wing);
       }
     }
     const extEnc = enc as ExtendedEncounterDef;
@@ -2703,6 +2706,12 @@ class LaminarApp {
       </div>
     `;
 
+    panel.querySelector('[data-lyra]')?.addEventListener('click', () => {
+      const sortie = new ChorusFlight('practice', 'roche_slingshot');
+      sortie.lyraChallenge = true;
+      this.loadEncounter(region(sortie.start), false, true, sortie);
+      this.closeHangarAndFly();
+    });
     for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-practice]')) {
       button.addEventListener('click', () => {
         const world = FLIGHT_WORLDS.find(w => w === button.dataset.practice);

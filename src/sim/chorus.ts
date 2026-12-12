@@ -25,6 +25,7 @@ export class ChorusFlight {
   recorder = false;
   oceanCue = '';
   // Orbital navigation
+  lyraChallenge = false;
   matchedSeconds = 0;
   joined = false;
   pairedTransfers = 0;
