@@ -1,3 +1,4 @@
+import { jetValve } from '../cockpit/jetValve';
 import { rotateBinauralPan, rotateScalarPanByHeadYaw } from '../cockpit/headKinematics';
 import { clamp } from '../sim/math';
 import { instruments } from '../cockpit/flightInstruments';
@@ -88,6 +89,7 @@ export class DiscoSynthAudio {
   // --- Deployed Flap / Airbrake Aerodynamic Drag Rush Layer (cabinBus) ---
   private flapRushFilter: BiquadFilterNode | null = null;
   private flapRushGain: GainNode | null = null;
+  private valvePan: StereoPannerNode | null = null;
 
   // --- High-G Airframe Structural Stress Groan Layer (cabinBus) ---
   private gStressNoiseFilter: BiquadFilterNode | null = null;
@@ -631,7 +633,8 @@ export class DiscoSynthAudio {
     flapRushGain.gain.value = 0.0001;
     flapRushSrc.connect(flapRushFilter);
     flapRushFilter.connect(flapRushGain);
-    flapRushGain.connect(cabinBus);
+    this.valvePan = this.createPanner(ctx);
+    this.connectWithPan(flapRushGain, this.valvePan, cabinBus);
 
     // 4. Ground-Effect Air-Cushion Sub-Hum (D2 resonant drone + warm brown-noise cushion -> cabinBus)
     const groundSrc = this.createLoopSource(ctx, brownBuf, 3.21);
@@ -1123,7 +1126,8 @@ export class DiscoSynthAudio {
     // Space operates the jet manifold in orbit. In atmosphere it works
     // three different controls. Follow gimbal travel and field excitation,
     // preserving the instantaneous mechanical paddle on the Sol-Drifter.
-    const actuated = panel.air || (panel.wet && !prism);
+    const jet = jetValve(craft);
+    const actuated = !jet && (panel.air || (panel.wet && !prism));
     const flapDeployedNow = actuated && (prism ? safeFlap > 0.72 : saucer ? safeFlap > 0.14 :
       acousticsCtx?.flapKeyHeld ?? (safeFlap > 0.14));
     if (flapDeployedNow !== this.prevFlapDeployed) {
@@ -1136,7 +1140,18 @@ export class DiscoSynthAudio {
       }
     }
     if (this.flapRushGain && this.flapRushFilter) {
-      if (actuated && safeFlap > 0.03) {
+      // The noise in orbit comes through the cabin plumbing. Bias it
+      // toward the firing side (opposite lateral acceleration). Feed
+      // the actual metered pressure back on every counterpulse.
+      const pan = jet ? rotateBinauralPan(-jet.x * 0.72, -jet.z, safeHeadYaw, 0.8) : 0;
+      this.safeSetTarget(this.valvePan?.pan, pan, now, 0.02);
+      if (jet) {
+        const flow = Math.hypot(jet.x, jet.y, jet.z);
+        const pressure = Math.min(0.124, flow * 0.088);
+        const timbre = (780 - jet.z * 210 + jet.y * 145 + Math.abs(jet.x) * 330) * resonance;
+        this.safeSetTarget(this.flapRushGain.gain, Math.max(0.0001, pressure), now, 0.014);
+        this.safeSetTarget(this.flapRushFilter.frequency, timbre, now, 0.014);
+      } else if (actuated && safeFlap > 0.03) {
         const qFactor = clamp(safeSpeed / 88, 0.35, 1.45);
         const rushVol = clamp(safeFlap * qFactor * (saucer ? 0.092 : prism ? 0.05 : 0.125), 0.0001, 0.16);
         const rushFreq = saucer ? 690 + safeFlap * 470 + Math.abs(yaw) * 580
