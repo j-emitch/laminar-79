@@ -20,8 +20,9 @@ export class RollGuide {
   private light = false;
   private measured = false;
   pullAtBank = false;
-  earlyTurn = false;
+  private earlyTurn = false;
   private shortened = false;
+  private adjustment?: number;
   flareLead = 0;
   private rollIn = false;
   private inverted = false;
@@ -43,6 +44,10 @@ export class RollGuide {
   private levelCall = '';
   private levelTime = -1;
 
+  releaseAngle(fast: boolean) {
+    return (this.earlyTurn ? 244 : fast ? 249 : 279) + (this.adjustment ?? 0);
+  }
+
   reset() {
     this.started = -1;
     this.pitchTime = this.levelTime = -1;
@@ -53,6 +58,7 @@ export class RollGuide {
     this.rollCall = -1;
     this.light = false;
     this.measured = this.pullAtBank = this.earlyTurn = this.shortened = false;
+    this.adjustment = undefined;
     this.flareLead = 0;
     this.trackPulse = '';
     this.lastTime = -1;
@@ -124,7 +130,10 @@ export class RollGuide {
     if (!advice.startsWith('TRK') || this.corrected || dt > 0.1) return advice;
     const projected = Math.abs(track) + Math.sign(track) * rate * 0.2;
     if (!this.trackPulse && projected > 4.5 && Math.abs(track) >= 6 && steering > 0.20) {
-      const pulse = Math.min(0.18, Math.max(0.09, 0.085 + 0.011 * projected));
+      // On a closing track, leave the existing bank to do most of the
+      // work. A full correction can swing right through the target.
+      const closing = projected < 5 && Math.sign(track) * rate < -8;
+      const pulse = closing ? 0.07 : Math.min(0.18, 0.085 + 0.011 * projected);
       this.trackPulse = pulse.toFixed(2) + 's';
       this.correcting = Math.sign(track);
     }
@@ -145,14 +154,20 @@ export class RollGuide {
     // Time from the visible call to the first pressure through the yoke.
     // On Sol the first pull can overlap the first bank. Re-measure once
     // if the pilot takes a different beat (over one 30 Hz frame) to roll.
+    // A much larger change (over two frames) makes that estimate
+    // unreliable. Blend the opening pull back in, since we're predicting
+    // the next pitch response, not another roll.
     if (this.started < 0) this.started = time;
     if (this.reaction === undefined && p.controls.pitch > 0.02) {
       this.reaction = Math.max(-0.05, Math.min(0.12, time - this.started - 0.25));
     }
     if (!fast && this.rollCall >= 0 && roll > 0.02) {
       const delay = time - this.rollCall - 0.25;
-      if (Math.abs(delay - (this.reaction ?? 0)) > 1 / 30) {
-        this.reaction = Math.max(-0.05, Math.min(0.05, delay));
+      const prior = this.reaction ?? 0;
+      const change = Math.abs(delay - prior);
+      if (change > 1 / 30) {
+        const blend = Math.min(0.6, Math.max(0, (change - 2 / 30) * 18));
+        this.reaction = Math.max(-0.05, Math.min(0.05, delay + blend * (prior - delay)));
       }
       this.rollCall = -1;
     }
@@ -215,8 +230,22 @@ export class RollGuide {
     this.pullAtBank = false;
     if (!this.coast) {
       const phase = this.inverted && bank < 0 ? 360 + bank : bank;
-      // Bank at release, before the uncommanded coast back toward level.
-      const toGo = (this.earlyTurn ? 244 : fast ? 249 : 279) - phase;
+      // At inversion update the release mark from the actual height.
+      // A high line has a longer glide back to the jet. Leave more
+      // counterbank to bleed off that extra drift. On Sol, allow for
+      // roughly a second of exposure to the lateral wind. Relative to
+      // the 58 m/s jet, each m/s less means about a metre less drift.
+      // The faster wing can afford less height and rolls nearly twice
+      // as quickly. Correct its short knife-edge pull at a steeper rate.
+      if (phase >= 180 && this.adjustment === undefined) {
+        const high = this.shortened && !this.earlyTurn && height > 18.5;
+        const drift = Math.abs(jump) - 58;
+        const adjust = fast
+          ? high ? Math.max(-9, 3 * (18.5 - height)) : 0
+          : Math.max(-6, Math.min(3, 23 - height - drift));
+        this.adjustment = Math.round(adjust);
+      }
+      const toGo = this.releaseAngle(fast) - phase;
       if (toGo > 0 && rate > 20 && roll > 0.3) {
         const seconds = toGo / rate;
         if (seconds <= 0.65) return 'ROLL ' + turn + ' ' + seconds.toFixed(2) + 's';
@@ -268,7 +297,10 @@ export class RollGuide {
         // With a weaker impulse the fast wing has less speed to trade
         // for lift. Add a little full-travel pressure. The light yoke
         // already has its own allowance in fineStroke.
-        const extra = this.light ? 0 : 0.0014 * jetDeficit(jump);
+        // When only 375 ms or less of descent separates the wing from
+        // entry height, ask for an extra 10 ms of full-travel pressure.
+        const short = this.measured && height < 4.5 && sink * 0.375 > height;
+        const extra = this.light ? 0 : 0.0014 * jetDeficit(jump) + (short ? 0.01 : 0);
         this.flare = fast
           ? 'TAP PULL ' + Math.min(0.13, Math.max(0.09, 0.121 + 0.006 * (sink - 15) + extra)).toFixed(2) + 's'
           : oppose + (sink > 19 ? ' + PULL 0.39s' : ' + PULL 0.36s');

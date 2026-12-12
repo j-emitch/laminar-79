@@ -397,7 +397,7 @@ export class SoaringLine {
         heightError, p.vel.y, track, layer.altitude + 4 - this.altitude, this.exiting,
         c.netWork, this.peak, this.rollGuide.flareLead,
         this.rollGuide.pullAtBank ? -Math.sign(jump) * p.omega.z * 180 / Math.PI : undefined,
-        this.rollGuide.earlyTurn).slice(0, 22);
+        this.rollGuide.releaseAngle(fast)).slice(0, 22);
     } else if (glideStops(p.flight.world, c, p.tier) === 'stardust') {
       this.target = waveTarget(c.energyCue);
     }

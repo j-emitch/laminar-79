@@ -11,7 +11,8 @@ import { crosswindApproach, type GlacierJet } from '../src/sim/soaring';
 function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: number, stretch: number,
     error: number, inverted = false, frame = 2, skipFlare = false,
     manual?: { entry: number; flare: number; level: number; turn?: number },
-    delays?: readonly number[], measureCatch = false, waitForSeat = false, pressureDelay = 0) {
+    delays?: readonly number[], measureCatch = false, waitForSeat = false, pressureDelay = 0,
+    aim = { bank: 84, countdown: 0.24 }) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier, jet);
@@ -65,7 +66,7 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
         expect(target).toMatch(/−\.\d\ds$/);
       }
       const bank = Number(target.match(/BANK (\d+)/)?.[1]);
-      if (bank < 84 || p.flight!.pilotG > 7.5) continue;
+      if (bank < aim.bank || p.flight!.pilotG > 7.5) continue;
       expect(i - announced).toBeGreaterThanOrEqual(23);
       expect(raw.pitchUp).toBe(false);
       expect(bank).toBeGreaterThanOrEqual(85);
@@ -85,7 +86,7 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
       tape.push([i,cue,target].join(':'));
     }
     const seconds = Number(cue.match(/(0\.\d+)s/)?.[1]);
-    if (first === 'ROLL' && second !== '+' && seconds <= 0.24 && release === Infinity) {
+    if (first === 'ROLL' && second !== '+' && seconds <= aim.countdown && release === Infinity) {
       release = i + Math.round(seconds * 120) + error;
       event(steer(second), false, release);
       tape.push([i,cue,target,release].join(':'));
@@ -282,3 +283,35 @@ it.each(['east', 'west'] as const)('leaves room for a light %s flare after a slo
     expect(impulse).toBe(0);
   }
 );
+
+// Read a 40 Hz display with slightly different reaction times for pitch
+// and roll. The sustained roll also comes off early or late. Do not feed
+// any physical state except the visible seat warning and bank into the
+// pilot. A miss on this line used to leave the height or track wide.
+it.each([
+  ['sol_drifter', 'east'], ['sol_drifter', 'west'], ['sol_drifter', 'light'],
+  ['stardust', 'east'], ['stardust', 'west'], ['stardust', 'light'],
+] as const)('replans after alternating 25 ms errors on %s in the %s jet', (tier, jet) => {
+  for (const error of [-3, 3]) {
+    const delays = Array.from({ length: 10 }, (_, i) => 32 + (i % 2 ? error : -error));
+    const knife = tier === 'stardust' && jet !== 'light';
+    const { c, peak, tape, impulse } = school(tier, jet, 32, 10, error, jet === 'west', 3, false,
+      undefined, delays, true, knife, Math.max(0, error), { bank: 87, countdown: 0.20 });
+    expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+    expect(impulse).toBe(0);
+    expect(peak).toBeLessThan(8.2);
+    expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(140);
+    if (knife && error > 0) expect(tape.some(row => /BANK \d+\/24[0-8]°/.test(row))).toBe(true);
+    if (knife && error < 0) expect(tape.some(row => row.includes('TAP PULL 0.11s:[5]'))).toBe(true);
+  }
+});
+
+it('shortens the countertap when an overrun is already closing quickly', () => {
+  const { c, tape, impulse } = school('stardust', 'east', 32, 10, 2, false, 2, false,
+    undefined, [32, 32, 29, 34, 29, 29, 31, 34], true, true, 0, { bank: 87, countdown: 0.20 });
+  expect(tape.filter(row => row.includes('TRK LEFT'))).toHaveLength(1);
+  expect(tape.some(row => row.includes('0.07s') && row.includes('[4] TRK'))).toBe(true);
+  expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+  expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(200);
+  expect(impulse).toBe(0);
+});

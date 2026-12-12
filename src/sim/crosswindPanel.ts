@@ -24,7 +24,7 @@ export function flareHeight(fast: boolean, sink: number, lead: number) {
  * The countdown on the sustained roll is a release estimate, not a pulse. */
 export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
     bank: number, height: number, vertical: number, track: number, toJet: number,
-    exiting: boolean, net: number, peak: number, lead = 0, knifeEdgeRate?: number, earlyTurn = false) {
+    exiting: boolean, net: number, peak: number, lead = 0, knifeEdgeRate?: number, releaseAngle?: number) {
   const fast = tier === 'stardust';
   const rolling = cue.startsWith('ROLL ') && !cue.includes('PULL');
   const length = !rolling && !cue.startsWith('O + ') && cue.match(/0\.(\d\d)s/);
@@ -54,8 +54,9 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
         left <= 1 / 120 ? ' NOW' : ' −' + left.toFixed(2).replace(/^0/, '') + 's';
       return stop + 'BANK ' + Math.round(progress) + '/90°' + arrival;
     }
-    return stop + 'BANK ' + Math.round(progress < 0 && height > 6 && vertical < 0 ? progress + 360 : progress) +
-      '/' + (earlyTurn ? 244 : fast ? 249 : 279) + '°';
+    const wrapped = progress < 0 && height > 6 && (vertical < 0 || progress < -90);
+    return stop + 'BANK ' + Math.round(wrapped ? progress + 360 : progress) +
+      '/' + (releaseAngle ?? (fast ? 249 : 279)) + '°';
   }
   if (cue.startsWith('TAP ') && !cue.includes('PULL')) {
     const counter = height > 6 ? -Math.sign(jump) * 27 : 0;
