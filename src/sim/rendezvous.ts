@@ -71,7 +71,12 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
  * in the same direction, so the turn felt by the pilot can be large
  * even while the relative correction is small. */
 function approachReport(c: ChorusFlight): string {
-  const pass = `PASS ${Math.round(c.missM)}M IN ${c.interceptSec.toFixed(1)}S`;
+  const distance = Math.round(c.missM) + 'M';
+  const time = c.interceptSec.toFixed(1) + 'S';
+  // Neither endpoint of a finite prediction establishes a closest pass.
+  const pass = c.interceptSec < 0.05 ? `RANGE ${distance} NOW`
+    : c.interceptSec >= c.horizonSec ? `RANGE ${distance} IN ${time}`
+    : `PASS ${distance} IN ${time}`;
   const sign = c.playerBend >= 0.05 ? ' R' : c.playerBend <= -0.05 ? ' L' : '';
   const bend = `BEND ${Math.abs(c.playerBend).toFixed(1)}M/S${sign}`;
   if (c.lyraClearance >= 185) return `${pass} · ${bend}`;
@@ -85,8 +90,11 @@ function approachReport(c: ChorusFlight): string {
 function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: AircraftState): void {
   const d = vSub(wing.pos, p.pos);
   const v = vSub(wing.vel, p.vel);
-  if (sim.tickCount % 12 === 0 || !Number.isFinite(c.missM)) {
-    plotApproach(c, sim.gravity, sim.simTime, p, wing);
+  const mode = c.orbitJets ? 'SPACE' : p.controls.boostRequested ? 'BOOST'
+    : (p.controls.throttleLever ?? p.controls.throttle) > 0 ? 'DRIVE' : 'IDLE';
+  if (sim.tickCount % 12 === 0 || !c.orbitPlot?.startsWith(mode)) {
+    plotApproach(c, sim.gravity, sim.simTime, p, wing, c.orbitJets);
+    c.orbitPlot = mode + ' ' + (c.horizonSec === 12 ? '12' : c.horizonSec.toFixed(1)) + 'S';
     c.orbitReport = approachReport(c);
   }
   const radial = clamp((c.range - 45) / 4, -7, 16);
@@ -159,6 +167,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   const orion = f.world === 'roche_slingshot';
   c.pairReady = !!wing && pairedApproach(p, wing);
   const fit = wing && crewFit(p) && crewFit(wing);
+  if (!fit || c.joined || !orion) c.orbitPlot = undefined;
   if (!fit || !sim.passage.inbound) {
     c.entryDirection = 0;
     c.settleUntil = 0;
@@ -213,6 +222,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
     c.joined = true;
     c.orbitCue = 'CHORUS · IN FORMATION';
     c.orbitReport = undefined;
+    c.orbitPlot = undefined;
     // Orion rendezvous substitutes for the solo 850 m re-arm. No passage
     // distance from the intercepted leg counts toward the next one.
     sim.passage.restart();

@@ -284,7 +284,8 @@ it('keeps tap gestures available in solo flight, and accepts a new lever press a
 it('updates the radio forecast during coast and clears it when the contact is lost', () => {
   const { c, sim, step } = launch();
   for (let i = 0; i < 12; i++) step({ signature: true });
-  expect(c.orbitReport).toMatch(/PASS \d+M IN [\d.]+S · BEND [\d.]+M\/S/);
+  expect(c.orbitPlot).toBe('SPACE 12S');
+  expect(c.orbitReport).toBe('RANGE 33M IN 12.0S · BEND 0.0M/S');
   for (let i = 0; i < 420; i++) step({ signature: true, yawRight: true });
   expect(c.orbitReport).toContain('LYRA');
   const old = c.orbitReport;
@@ -293,6 +294,7 @@ it('updates the radio forecast during coast and clears it when the contact is lo
   sim.aircraft.pop();
   step({});
   expect(c.orbitReport).toBeUndefined();
+  expect(c.orbitPlot).toBeUndefined();
 });
 
 it.each(['sol_drifter', 'stardust', 'velvet_saucer'] as const)(
@@ -542,3 +544,62 @@ it('keeps the Lyra escape above a competing station hold and retains both predic
   expect(c.orbitReport).toContain('LYRA IMPACT');
   expect(c.orbitCue).toBe('LYRA · SPACE + Q');
 });
+
+it.each([
+  ['sol_drifter', false, false, 'DRIVE 12S'],
+  ['sol_drifter', true, false, 'SPACE 12S'],
+  ['sol_drifter', false, true, 'BOOST 12S'],
+  ['velvet_saucer', false, true, 'BOOST 12S'],
+  ['stardust', false, false, 'DRIVE 12S'],
+] as const)('plots the actual %s approach using jets %s and boost %s', (tier, signature, boost, label) => {
+  const { c, sim, step } = launch(tier, 80, true);
+  const p = sim.getPlayer()!;
+  const moon = sim.gravity.bodies.find(body => body.id === 'lyra_79')!;
+  for (let i = 0; i < 120; ++i) step({ signature, boost });
+  const { missM, interceptSec, lyraClearance, lyraIn, playerBend } = c;
+  expect(c.orbitPlot).toBe(label);
+  if (!signature && !boost) expect(c.orbitReport).toBe('PASS 81M IN 3.7S · LYRA 108M IN 6.1S · BEND 0.0M/S');
+  if (boost) expect(p._propulsion!.boostCharge).toBeGreaterThan(0.25);
+  const vx = p.vel.x;
+  let miss = Infinity;
+  let gap = Infinity;
+  let contactTime = 0;
+  let moonTime = 0;
+  for (let i = 1; i <= 1440; ++i) {
+    step({ signature, boost });
+    if (c.range < miss) {
+      miss = c.range;
+      contactTime = i / 120;
+    }
+    const clearance = vLen(vSub(p.pos, moon.pos)) - moon.radius;
+    if (clearance < gap) {
+      gap = clearance;
+      moonTime = i / 120;
+    }
+  }
+  expect(Math.abs(interceptSec - contactTime)).toBeLessThan(0.05);
+  expect(Math.abs(lyraIn - moonTime)).toBeLessThan(0.06);
+  expect(Math.abs(missM - miss)).toBeLessThan(0.2);
+  expect(Math.abs(lyraClearance - gap)).toBeLessThan(0.2);
+  expect(Math.abs(playerBend - (p.vel.x - vx))).toBeLessThan(0.05);
+}, 20000);
+
+it('marks closing and opening endpoints as ranges and refreshes a drive change in one tick', () => {
+  const { sim, step, c } = launch();
+  for (let i = 0; i < 120; ++i) step({ signature: true });
+  expect(c.orbitReport).toBe('RANGE 26M IN 12.0S · BEND 0.0M/S');
+  step({});
+  expect(c.orbitPlot).toBe('DRIVE 12S');
+  expect(c.orbitReport).toMatch(/^PASS /);
+  step({ throttleCut: true });
+  expect(c.orbitPlot).toMatch(/^IDLE /);
+  expect(c.horizonSec).toBeLessThan(12);
+  step({ signature: true });
+  expect(c.orbitPlot).toBe('SPACE 12S');
+  expect(c.orbitReport).toMatch(/^RANGE /);
+  for (let i = 0; i < 120 * 6; ++i) step({ signature: true });
+  expect(c.orbitReport).toMatch(/^PASS /);
+  for (let i = 0; i < 120 * 12; ++i) step({ signature: true });
+  expect(c.orbitReport).toMatch(/^RANGE \d+M NOW/);
+  expect(sim.getPlayer()!.flight!.transit).toBe(0);
+}, 15000);

@@ -47,22 +47,22 @@ export function thinClimate(sample: ClimateSample, blend: number): void {
   sample.waterfallProximity *= air;
 }
 
+/** Powered vectoring damps slip and supports weight. At idle the trajectory is ballistic. */
+export function cruiseJets(vel: Vec3, forward: Vec3, thrust: number, gravity: number): Vec3 {
+  const power = Math.min(1, thrust * 2);
+  const along = vDot(forward, vel);
+  const slip = vSub(vel, vScale(forward, along));
+  const jets = vScale(slip, -power * Math.min(0.95, 46 / Math.max(1, vLen(slip))));
+  jets.y += gravity * power;
+  return vAddScaled(jets, forward, thrust * 14 * clamp((165 - along) / 60, 0, 1));
+}
+
 /** Blend from aerodynamic authority to rate-controlled jets. Gravity stays live.
- * Powered vectoring damps slip and supports weight. At idle the trajectory is ballistic.
  * Apply to the wrench so physiology sees the actual thrust, including lateral corrections. */
 export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend: number, gravity: number, rcs?: Vec3): void {
   const { controls, inertia, omega, vel, mass } = craft;
   const { forward, right, up } = bodyAxes(craft.quat);
-  const thrust = controls.throttle + (craft._propulsion?.boostThrustFraction ?? 0);
-  const power = craft.decohered ? 0 : Math.min(1, thrust * 2);
-  const along = vDot(forward, vel);
-  const slip = vSub(vel, vScale(forward, along));
-  let jets = vScale(slip, -power * Math.min(0.95, 46 / Math.max(1, vLen(slip))));
-  jets.y += gravity * power;
-  const drive = craft.decohered ? 0 : thrust * 14 * clamp((165 - along) / 60, 0, 1);
-  jets.x += forward.x * drive;
-  jets.y += forward.y * drive;
-  jets.z += forward.z * drive;
+  let jets: Vec3;
   if (rcs && !craft.decohered) {
     // Translation manifold. Dedicated thrusters replace thrust vectoring. Trim
     // supports the local planet and arrests vertical drift when the rocker
@@ -74,6 +74,9 @@ export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend:
     const cap = craft.isPlayer ? 18 : 15;
     jets = vScale(jets, Math.min(1, cap / Math.max(1, vLen(jets))));
     jets.y += gravity;
+  } else {
+    const thrust = controls.throttle + (craft._propulsion?.boostThrustFraction ?? 0);
+    jets = cruiseJets(vel, forward, craft.decohered ? 0 : thrust, gravity);
   }
   const powered = vScale(jets, mass);
   // At full vacuum all translational forces come from the thrusters. Avoid

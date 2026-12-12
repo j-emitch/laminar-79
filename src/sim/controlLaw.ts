@@ -107,6 +107,14 @@ function stepAxis(current: number, target: number, dt: number, tauAttack: number
   return Math.abs(next) < 1e-4 && target === 0 ? 0 : clamp(next, -1, 1);
 }
 
+/** Spool from the current drive output towards a fixed lever setting. */
+export function spoolThrottle(throttle: number, lever: number, dt: number): number {
+  const tau = lever >= throttle ? 0.22 : 0.34;
+  const alpha = dt > 0 ? 1 - Math.exp(-dt / tau) : 1;
+  const next = clamp(throttle + (lever - throttle) * alpha, 0, 1);
+  return lever <= 1e-4 && next < 1e-4 ? 0 : next;
+}
+
 /**
  * Shared Keyboard -> Continuous Control Law.
  * Used identically by both the human player and AI virtual key-presses
@@ -166,12 +174,7 @@ export function updateControlLaw(
     }
     state.throttleLever = lever;
 
-    const spoolTau = lever >= safeCurThrottle ? 0.22 : 0.34;
-    const spoolAlpha = dt > 0 ? 1 - Math.exp(-dt / spoolTau) : 1;
-    state.throttle = clamp(safeCurThrottle + (lever - safeCurThrottle) * spoolAlpha, 0, 1);
-    if (lever <= 1e-4 && state.throttle < 1e-4) {
-      state.throttle = 0;
-    }
+    state.throttle = spoolThrottle(safeCurThrottle, lever, dt);
   } else {
     if (raw.throttleDown || raw.throttleCut) {
       const cutAlpha = 1 - Math.exp(-dt / 0.14);

@@ -1,7 +1,9 @@
 import { GravityField, type OrbitingBodyDef, type PlanetarySystemDef } from './gravity';
 import type { CraftSpawnConfig } from './engine';
-import { bodyAxes, clamp, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vSub, type Vec3 } from './math';
-import { verticalTrim } from './passage';
+import { spoolThrottle } from './controlLaw';
+import { bodyAxes, clamp, vAdd, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vSub, type Vec3 } from './math';
+import { cruiseJets, SPACE_ALTITUDE, verticalTrim } from './passage';
+import { stepPropulsionAndBoost, type PropulsionInput } from './propulsion';
 import type { AircraftState } from './types';
 
 /** An optional outer shepherd for the rescue corridor. From the centreline
@@ -26,6 +28,7 @@ export function lyraApproach(player: CraftSpawnConfig, wing: CraftSpawnConfig): 
 }
 
 export interface Prediction {
+  horizonSec: number;
   missM: number;
   interceptSec: number;
   lyraClearance: number;
@@ -58,17 +61,27 @@ function advance(pos: Vec3, vel: Vec3, gravity: Vec3, trim: number): void {
   pos.z += vel.z * dt;
 }
 
-/** Forecast a trim-supported coast through moving gravitational fields.
- * The pilot's controls may immediately change it. Integrate on a separate
- * orbit clock, never advance the live moons or award a simulated pass. */
-export function plotApproach(out: Prediction, live: GravityField, time: number, p: AircraftState, w: AircraftState): void {
+/** Hold the present attitude and lever, or centre the translation stick
+ * while SPACE is engaged. Drive and gravity run on private copies. */
+export function plotApproach(out: Prediction, live: GravityField, time: number, p: AircraftState,
+  w: AircraftState, jets: boolean): void {
   let field = plots.get(live.system);
   if (!field) {
     field = new GravityField(live.system);
     plots.set(live.system, field);
   }
   const lyra = field.bodies.find(b => b.id === LYRA.id);
-  const { right } = bodyAxes(p.quat);
+  const { right, forward } = bodyAxes(p.quat);
+  let throttle = p.controls.throttle;
+  const lever = p.controls.throttleLever ?? throttle;
+  const boost = !jets && p._propulsion && (p.controls.boostRequested || p._propulsion.boostLevel > 0)
+    ? { ...p._propulsion } : undefined;
+  const request: PropulsionInput = {
+    dt, tier: p.tier, boostRequested: !!p.controls.boostRequested, throttleLever: lever,
+    signature: 0, airspeed: 0, gLoad: 0, bankAbsRad: 0, isStalled: false, decohered: false,
+    laminarFlowScore: 0, soarBoostPulse: 0, groundEffectFactor: 0, ridgeLift: 0,
+    inPeriapsisZone: false, slingshotPulse: 0,
+  };
   field.step(time);
   const pv = { ...p.vel }, wv = { ...w.vel }, pp = { ...p.pos }, wp = { ...w.pos };
   out.missM = vLen(vSub(wp, pp));
@@ -76,30 +89,47 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
   out.lyraClearance = Infinity;
   out.lyraIn = 0;
   out.gravityDrift = vec3();
-  out.playerBend = 0;
   // Resolve both trim controllers and closest approaches at flight rate.
   // Amortize smooth gravity over short arcs. As in the live integrator,
   // each moon advances before the force sample and the craft moves after.
   const horizon = 12 * 120;
+  out.horizonSec = horizon * dt;
   for (let i = 0; i < horizon;) {
     const near = lyra && Math.min(vLenSq(vSub(pp, lyra.pos)), vLenSq(vSub(wp, lyra.pos)))
       < (3 * lyra.periapsisShellRadius) ** 2;
     const ticks = Math.min(horizon - i, near ? 6 : 24);
     const midpoint = (ticks + 1) * dt / 2;
     field.step(time + i * dt + midpoint);
-    const gp = field.sample(vAddScaled(pp, pv, midpoint - dt)).accel;
+    const sample = field.sample(vAddScaled(pp, pv, midpoint - dt));
+    const gp = sample.accel;
     const gw = field.sample(vAddScaled(wp, wv, midpoint - dt)).accel;
-    gp.y += field.system.surfaceGravity;
-    gw.y += field.system.surfaceGravity;
+    const g = field.system.surfaceGravity;
     let flown = ticks;
     for (let j = 1; j <= ticks; ++j) {
       ++i;
-      advance(pp, pv, gp, verticalTrim(pv.y));
-      advance(wp, wv, gw, clamp((velvetClimb(wp.y) - wv.y) * VELVET_JET_GAIN, -12, 12));
+      if (jets) {
+        advance(pp, pv, gp, g + verticalTrim(pv.y));
+      } else {
+        if (boost) {
+          request.airspeed = vLen(pv);
+          request.inPeriapsisZone = sample.inPeriapsisSlingshotZone;
+          request.tidalSaddleFactor = sample.tidalSaddleFactor;
+          stepPropulsionAndBoost(boost, request);
+        }
+        throttle = spoolThrottle(throttle, lever, dt);
+        const power = throttle + (boost?.boostThrustFraction ?? 0);
+        advance(pp, pv, vAdd(gp, cruiseJets(pv, forward, power, g)), 0);
+      }
+      advance(wp, wv, gw, g + clamp((velvetClimb(wp.y) - wv.y) * VELVET_JET_GAIN, -12, 12));
       const miss2 = vLenSq(vSub(pp, wp));
       if (miss2 < out.missM * out.missM) {
         out.missM = Math.sqrt(miss2);
         out.interceptSec = i * dt;
+      }
+      if (Math.min(pp.y, wp.y) < SPACE_ALTITUDE) {
+        // The prediction ends where atmospheric control takes over.
+        flown = j;
+        break;
       }
       if (lyra) {
         const offset = vSub(pp, vAddScaled(lyra.pos, lyra.vel, j * dt - midpoint));
@@ -116,9 +146,13 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
         }
       }
     }
-    // Trim is powered. Do not count its impulse as a gravity bend.
-    out.playerBend += vDot(gp, right) * flown * dt;
+    // Keep the pure differential gravitational impulse for relative
+    // guidance. The pilot sees their own net turn after drive damping.
     out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), flown * dt);
-    if (out.lyraClearance < ORBIT_CLEARANCE) break;
+    if (out.lyraClearance < ORBIT_CLEARANCE || Math.min(pp.y, wp.y) < SPACE_ALTITUDE) {
+      out.horizonSec = i * dt;
+      break;
+    }
   }
+  out.playerBend = vDot(vSub(pv, p.vel), right);
 }
