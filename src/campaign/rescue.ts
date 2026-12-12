@@ -177,6 +177,7 @@ export class Journey {
   coastalApproach = false;
   lastWasCrossing = false;
   opening?: Tape;
+  finish?: Tape;
   dirty = false;
   message = '';
 
@@ -208,6 +209,9 @@ export class Journey {
     const { mark, maneuver, crossing } = this.current;
     const memory = wing && p.flight?.chorus?.crewMemory;
     this.lastWasCrossing = crossing;
+    // The render frame may run several more steps before reporting. Capture
+    // the moment of achievement, before the new formation orders take effect.
+    this.finish = crossing ? undefined : p.flight?.chorus?.tape.snapshot(true);
     if (crossing) this.opening = undefined;
     this.stamps.push({
       mark, player: condition(p), wing: wing && condition(wing), route: this.route,
@@ -467,7 +471,7 @@ export function reportJourney(c: ChorusFlight, log: RescueLog): boolean {
   }
   // A handoff can save just one frame in the new world. Keep the last
   // earned reel available until another local maneuver has been flown.
-  const finish = j.lastWasCrossing ? undefined : c.tape.snapshot(true);
+  const finish = j.finish;
   if (finish && finish.samples.length > 1) {
     const index = j.stamps.length - 1;
     const direction = j.direction;

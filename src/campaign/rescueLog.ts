@@ -275,6 +275,7 @@ export class FlightTape {
   private lock = 0;
   private lost = 0;
   private reason = 0;
+  private first?: { reading: Sample; ticks: number };
   private tail?: Sample;
   private tailTicks = 0;
 
@@ -284,6 +285,7 @@ export class FlightTape {
     if (!f || !c) return;
     if (this.world !== f.world) {
       this.frames.length = this.head = 0;
+      this.first = undefined;
       this.seatPeak = this.lock = this.lost = this.reason = 0;
       this.formation = c.joined || f.world === 'roche_slingshot';
       this.world = f.world;
@@ -312,7 +314,11 @@ export class FlightTape {
       this.tail = [...frame, speed, lock, this.lost, this.reason || (lock === 0 ? lockLimit(c) : 0)];
     } else this.tail = frame;
     this.tailTicks = tick % SAMPLE_TICKS;
-    if (this.tailTicks) return;
+    if (this.tailTicks) {
+      if (!this.frames.length) this.first ??= { reading: this.tail, ticks: this.tailTicks };
+      return;
+    }
+    this.first = undefined;
     this.frames[this.head] = this.tail;
     this.head = (this.head + 1) % CAPACITY;
     this.seatPeak = this.lost = this.reason = 0;
@@ -323,6 +329,11 @@ export class FlightTape {
     if (!this.world) return;
     const samples = this.frames.slice(this.head).concat(this.frames.slice(0, this.head));
     if (includeTail && this.tail) {
+      // A very short take can stop before even the first 4 Hz readout.
+      // Anchor it to its first observed tick, never to a post-award frame.
+      if (this.first && this.tailTicks > this.first.ticks) {
+        return { world: this.world, samples: [this.first.reading, this.tail], tailTicks: this.tailTicks - this.first.ticks };
+      }
       samples.push(this.tail);
       if (samples.length > CAPACITY) samples.shift();
       if (samples.length > 1) return { world: this.world, samples, tailTicks: this.tailTicks };

@@ -593,3 +593,22 @@ it.each([24, 30, 40])('flies the stock lagoon line reading the cue once every %i
   expect(ticks).toBeLessThanOrEqual(80);
   expect(log.reverse.at(-1)?.mark).toBe('lagoon');
 }, 30_000);
+
+it('stops the earned tape on the qualifying physics step even when the frame runs longer', () => {
+  const log = chain('rescue', empty(), 4);
+  const { c, p, wing, fly } = approach(log, 'rescue');
+  p.pos.y = wing.pos.y = 1550;
+  fly(50);
+  c.matchedSeconds = 5;
+  c.joined = true;
+  fly(1);
+  const earned = c.tape.snapshot(true)!;
+  expect(earned.tailTicks).toBe(23);
+  wing.vel.x = 7;
+  fly(11); // a late-rendered frame can include a new jet command
+  expect(c.tape.snapshot(true)?.samples.at(-1)?.[10]).toBe(700);
+  expect(reportJourney(c, log)).toBe(true);
+  expect(log.tape).toEqual(earned);
+  expect(log.archive?.[0].finish).toEqual(earned);
+  expect(log.tape?.samples.at(-1)?.[10]).toBe(0);
+});

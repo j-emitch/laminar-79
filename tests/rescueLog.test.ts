@@ -248,3 +248,17 @@ it('keeps the failing tick of an interrupted hold even if the crew rematches bef
   const school = { direction: 'practice', index: 2, tape };
   expect(readRescueLog({ attempt: school }, false)).toEqual({ rescue: [], reverse: [], attempt: school });
 });
+
+it('anchors a stop before the first quarter-second to the actual observations', () => {
+  const { craft } = start();
+  const tape = new FlightTape();
+  tape.record(craft, 16);
+  expect(tape.snapshot(true)?.samples).toHaveLength(1);
+  craft.pos.y++;
+  tape.record(craft, 17);
+  const short = tape.snapshot(true)!;
+  expect(short.samples[1][0] - short.samples[0][0]).toBe(1);
+  expect(sampleTick(short)).toBe(1);
+  tape.record(craft, 30);
+  expect(tape.snapshot(true)?.samples).toHaveLength(1);
+});
