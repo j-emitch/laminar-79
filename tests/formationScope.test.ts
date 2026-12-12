@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import {
-  checkingTail, chorusGuidance, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wingLamp,
+  checkingTail, chorusGuidance, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wakeColor, wingLamp,
 } from '../src/cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
@@ -167,6 +167,20 @@ describe('CHORUS optical station', () => {
     expect(chorusGuidance(f)).toBe(reverse.objective);
     reverse.pilotCue = 'HOT · HOLD 65 M/S';
     expect(chorusGuidance(f)).toBe(reverse.pilotCue);
+  });
+
+  it('keeps zero work neutral and distinguishes each sign and lamp threshold', () => {
+    const { c } = pair();
+    for (const work of [-0.03, 0, 0.04]) {
+      c.wakePower = work;
+      expect(formationStatus(c, false)).toBe('WAKE 0 W/kg');
+      expect(wakeColor(work)).toBe(wakeColor(0));
+    }
+    c.wakePower = -0.33;
+    expect(formationStatus(c, false)).toBe('WAKE -0.3 W/kg');
+    c.wakePower = 2.1;
+    expect(formationStatus(c, false)).toBe('WAKE +2.1 W/kg');
+    expect(new Set([-1.1, 0, 1.5, 2.1].map(wakeColor))).toHaveLength(4);
   });
 
   it('resolves cues by current world and leaves solo unchanged', () => {

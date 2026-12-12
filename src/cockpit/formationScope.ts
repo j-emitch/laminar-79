@@ -52,7 +52,7 @@ export function formationBearing(dx: number, dy: number, dz: number): string {
   return 'VHF · CHORUS ' + String(bearing).padStart(3, '0') + '°';
 }
 
-const gold = '#ffd570', cyan = '#58ffeb', red = '#ff6996', white = '#f5ffff';
+const gold = '#ffd570', cyan = '#58ffeb', white = '#f5ffff';
 
 function distance(m: number): string {
   return m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m) + 'm';
@@ -165,7 +165,7 @@ export function drawFormation(
     ctx.fillStyle = white;
     ctx.fillRect(122, 153, 4, 22);
     const scale = Math.max(24, c.range * 0.55);
-    ctx.fillStyle = c.wakePower < 0 ? red : gold;
+    ctx.fillStyle = wakeColor(c.wakePower);
     ctx.fillRect(117 + 98 * clamp(c.right / scale, -1, 1), 153, 14, 22);
   }
   ctx.restore();
@@ -174,8 +174,15 @@ export function drawFormation(
 export function formationStatus(c: Readonly<ChorusFlight>, orbit: boolean, world = c.start): string {
   if (orbit && !c.joined) return 'MATCH ' + elapsedMatch(c) + ' / 5s';
   if (c.leading && (c.mode !== 'reverse' || world !== 'grand_harmonic')) return 'CHORUS · LEAD';
-  const power = Math.round(c.wakePower);
+  // Leave the lamp dim through noise around zero, but preserve signed
+  // tenths as the pilot feels out the edge of the vortex.
+  const power = Math.abs(c.wakePower) < 0.05 ? 0 : Math.abs(c.wakePower) < 3
+    ? Number(c.wakePower.toFixed(1)) : Math.round(c.wakePower);
   return (c.leading ? 'TRAIL · WAKE ' : 'WAKE ') + (power > 0 ? '+' : '') + power + ' W/kg';
+}
+
+export function wakeColor(power: number): string {
+  return power < -1 ? '#ff9054' : power > 2 ? '#65ff96' : power > 1.1 ? cyan : gold;
 }
 
 /** Two lamps. Port or starboard indicates the actual track, the colour reflects

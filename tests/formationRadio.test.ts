@@ -56,5 +56,22 @@ it('keeps the flown live position, load trace and recovery after a stale VHF rep
   crt.update(p, signals.beatPhase, 1 / 120, signals);
   expect(labels.join(' ')).not.toContain('VHF');
   expect(labels.join(' ')).toContain('−G');
+  setGlobalCrtTacticalContext(null);
+  const signedFrame = (g: number, time: number) => {
+    flightOf(p).pilotG = g;
+    signals.simTime = time;
+    labels.length = 0;
+    crt.update(p, signals.beatPhase, 0.04, signals);
+  };
+  const t = signals.simTime;
+  signedFrame(-5.3, t + 0.08);
+  signedFrame(1, t + 0.16);
+  expect(labels).toContain('PK -5.3g');
+  expect(labels).toContain('SEAT 1.0g');
+  signedFrame(9.3, t + 0.24);
+  signedFrame(1, t + 0.32);
+  expect(labels).toContain('PK +9.3g');
+  for (let i = 5; i <= 80; i++) signedFrame(1, t + i * 0.08);
+  expect(labels.join()).not.toContain('PK ');
   crt.texture.dispose();
 });

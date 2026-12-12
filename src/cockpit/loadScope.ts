@@ -1,4 +1,4 @@
-import { checkingTail, chorusGuidance, drawFormation, formationStatus, hasContact, orbitalPrediction } from './formationScope';
+import { checkingTail, chorusGuidance, drawFormation, formationStatus, hasContact, orbitalPrediction, wakeColor } from './formationScope';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
@@ -171,6 +171,7 @@ export class LoadScope {
     }
     ctx.fillStyle = '#387280';
     for (let i = 0; i <= SPAN; i++) ctx.fillRect(start + i * width / SPAN, compact ? 146 : 70, compact ? 3 : 2, compact ? 36 : 108);
+    let peak = 0;
     const plot = (trace: Trace, values: Float32Array, origin: number, color: string, thickness: number) => {
       ctx.beginPath();
       ctx.lineWidth = thickness;
@@ -179,12 +180,28 @@ export class LoadScope {
       for (let j = trace.count; j > 0; j--) {
         const i = (trace.head + SIZE - j) % SIZE;
         const x = start + (trace.time[i] - origin) * width / SPAN;
-        if (x >= start && x <= 497) ctx.lineTo(x, y(values[i]));
+        if (x < start || x > 497) continue;
+        const value = values[i];
+        ctx.lineTo(x, y(value));
+        if (compact && values === this.live.seat && (value > 7.5 || value < -2.6) &&
+            Math.abs(value) > Math.abs(peak)) peak = value;
       }
       ctx.stroke();
     };
-    plot(this.live, this.live.hull, now - SPAN, gold, 8);
-    plot(this.live, this.live.seat, now - SPAN, cyan, 4);
+    plot(this.live, this.live.hull, now - SPAN, gold, compact ? 10 : 8);
+    plot(this.live, this.live.seat, now - SPAN, cyan, compact ? 5 : 4);
+    if (compact) {
+      // Show which samples exceeded the pilot's limits on a small glass.
+      // Vertical markers use the same six-second horizontal scale.
+      ctx.fillStyle = red;
+      for (let j = this.live.count; j > 0; j--) {
+        const index = (this.live.head + SIZE - j) % SIZE;
+        const x = start + (this.live.time[index] - now + SPAN) * width / SPAN;
+        if (x < start || x > 497) continue;
+        const g = this.live.seat[index];
+        if (g > 7.5 || g < -2.6) ctx.fillRect(x, g > 0 ? 146 : 176, 4, 6);
+      }
+    }
     const best = this.best;
     if (best && !compact) {
       // A dashed reference remains visible even when following it exactly.
@@ -201,6 +218,12 @@ export class LoadScope {
       ctx.fillStyle = '#19335d';
       ctx.fillRect(12, 146, 220, 36);
       label(paired ? 'TAIL LIVE' : 'NO TRACK', 20, 176, 35, white, 204);
+    } else if (peak && !report) {
+      // Once the hands come off, retain the largest unsafe seat excursion
+      // until its event leaves the graph. The current load stays up top.
+      ctx.fillStyle = '#352232';
+      ctx.fillRect(12, 146, 220, 36);
+      label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g', 20, 176, 35, white, 204);
     }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
@@ -256,7 +279,7 @@ export class LoadScope {
       ctx.fillRect(12, 231, 488, 38);
       label(story, 18, 264, 37, white);
     } else if (paired && !route) {
-      label(formationStatus(c, orbit, flight?.world), 16, 262, 37, c.wakePower < 0 ? red : gold);
+      label(formationStatus(c, orbit, flight?.world), 16, 262, 37, wakeColor(c.wakePower));
     } else {
       label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
