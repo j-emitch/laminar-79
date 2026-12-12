@@ -364,7 +364,9 @@ export class SoaringLine {
       this.receipt = workSplit(this.horizontalWind, this.wind, this.drag);
       this.target = crosswindTarget(p.tier, c.energyCue, jump, bank,
         heightError, p.vel.y, track, layer.altitude + 4 - this.altitude, this.exiting,
-        c.netWork, this.peak, this.rollGuide.flareLead).slice(0, 22);
+        c.netWork, this.peak, this.rollGuide.flareLead,
+        this.rollGuide.pullAtBank ? -Math.sign(jump) * p.omega.z * 180 / Math.PI : undefined,
+        this.rollGuide.earlyTurn).slice(0, 22);
     }
   }
 }

@@ -59,6 +59,7 @@ export type SurfaceWakeKind = 'none' | 'water' | 'snow' | 'sand' | 'foliage';
 export type FlightLawMode = 'SAS' | 'TRIM_HOLD' | 'DIRECT';
 
 export interface RawKeyState {
+  meteredPitch?: boolean; // Pilot just selected a fixed-duration pitch stroke
   finePitch?: boolean; // Pilot-selected short travel on a manual Stardust stroke
   fineRoll?: boolean;
   pitchUp: boolean;
@@ -84,6 +85,7 @@ export interface RawKeyState {
 }
 
 export interface ControlState {
+  meteredPitch?: boolean; // One-shot announcement to the instructor
   shortThrow?: boolean; // Current manual O pressure, for instruction selection
   pitch: number; // -1 (nose down) .. +1 (nose up)
   roll: number; // -1 (roll left) .. +1 (roll right)

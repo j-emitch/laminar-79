@@ -18,6 +18,10 @@ export class RollGuide {
   private reaction?: number;
   private rollCall = -1;
   private light = false;
+  private measured = false;
+  pullAtBank = false;
+  earlyTurn = false;
+  private shortened = false;
   flareLead = 0;
   private rollIn = false;
   private inverted = false;
@@ -48,6 +52,7 @@ export class RollGuide {
     this.reaction = undefined;
     this.rollCall = -1;
     this.light = false;
+    this.measured = this.pullAtBank = this.earlyTurn = this.shortened = false;
     this.flareLead = 0;
     this.trackPulse = '';
     this.lastTime = -1;
@@ -154,6 +159,7 @@ export class RollGuide {
     const lead = Math.min(0.05, this.reaction ?? 0);
     const late = fast ? (this.reaction ?? 0) - lead : 0;
     if (p.controls.shortThrow) this.light = true;
+    if (!this.rollIn && p.controls.meteredPitch) this.measured = true;
     // Compensate for ground lost during a long response. The light yoke
     // builds load more slowly, leaving only 15 ms of the 50 ms margin.
     // On Sol a very quick response can start the compound flare too high.
@@ -189,15 +195,28 @@ export class RollGuide {
           // the estimate once and keep it readable through the manoeuvre.
           const excess = p.vel.y - 13.7;
           const duration = Math.abs(excess) < 0.45 ? 0.54 : Math.max(0.46, Math.min(0.59, 0.54 + 0.026 * excess));
-          this.turnPull = 'ROLL + PULL ' + (fast ? duration.toFixed(2) : '0.86') + 's';
+          // The strong jet can peak above 7.5 g just short of knife-edge.
+          // With a measured opening, brief the shorter half-second cam
+          // before the peak so the pilot can wait with pitch released.
+          this.pullAtBank = fast && this.measured && !this.light && jetDeficit(jump) < 1;
+          this.shortened = this.pullAtBank && duration >= 0.52;
+          const seconds = this.pullAtBank ? '0.50' : fast ? duration.toFixed(2) : '0.86';
+          this.turnPull = 'ROLL + PULL ' + seconds + 's';
+        }
+        if (this.pullAtBank && p.controls.pitch > 0.05) {
+          // Entering the pull before knife-edge leaves the ground track
+          // wider. Unwind a few degrees earlier to keep more counterbank.
+          this.earlyTurn = this.shortened && bank < 89;
+          this.pullAtBank = false;
         }
         return this.turnPull;
       }
     }
+    this.pullAtBank = false;
     if (!this.coast) {
       const phase = this.inverted && bank < 0 ? 360 + bank : bank;
       // Bank at release, before the uncommanded coast back toward level.
-      const toGo = (fast ? 249 : 279) - phase;
+      const toGo = (this.earlyTurn ? 244 : fast ? 249 : 279) - phase;
       if (toGo > 0 && rate > 20 && roll > 0.3) {
         const seconds = toGo / rate;
         if (seconds <= 0.65) return 'ROLL ' + turn + ' ' + seconds.toFixed(2) + 's';
@@ -252,7 +271,10 @@ export class RollGuide {
       // Latch the duration so the instruction stays steady while acting on it.
       if (!this.finish) {
         // At shallow bank a full leveling stroke overshoots the course.
-        const shallow = bank > -28.5 && Math.abs(track) < 7;
+        const projected = bank + rate * 0.38;
+        const shallow = bank > -28.5 && Math.abs(track) < 7 ||
+          this.earlyTurn && projected > -35 ||
+          this.shortened && projected > -28.5 && Math.abs(track) < 9;
         const easing = this.light && bank + 0.38 * rate > -29 && track * side > 7;
         this.finish = !fast ? '0.23s' : shallow ? '0.13s' : track * side > 9 || easing ? '0.16s' : '0.19s';
       }

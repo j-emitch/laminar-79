@@ -24,7 +24,7 @@ export function flareHeight(fast: boolean, sink: number, lead: number) {
  * The countdown on the sustained roll is a release estimate, not a pulse. */
 export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
     bank: number, height: number, vertical: number, track: number, toJet: number,
-    exiting: boolean, net: number, peak: number, lead = 0) {
+    exiting: boolean, net: number, peak: number, lead = 0, knifeEdgeRate?: number, earlyTurn = false) {
   const fast = tier === 'stardust';
   const rolling = cue.startsWith('ROLL ') && !cue.includes('PULL');
   const length = !rolling && !cue.startsWith('O + ') && cue.match(/0\.(\d\d)s/);
@@ -45,8 +45,17 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
   if (cue.startsWith('PULL')) return stop + 'CLIMB ' + signed(height) + '/' + Math.ceil(toJet) + 'M';
   if ((cue.startsWith('ROLL ') || cue.startsWith('REVERSE')) && !cue.includes('°')) {
     const progress = bank * Math.sign(jump);
+    if (knifeEdgeRate !== undefined && cue.startsWith('ROLL +')) {
+      // Pressure is the first target. Once it begins, show the roll
+      // release as usual. Forecast a little acceleration toward 180°/s.
+      const rate = Math.max(1, knifeEdgeRate + Math.max(0, 180 - knifeEdgeRate) * 0.45);
+      const left = (90 - progress) / rate;
+      const arrival = progress > 96 ? ' LATE' : left <= 0 ? ' NOW' :
+        knifeEdgeRate < 45 || left >= 0.995 ? ' HOLD' : ' −' + left.toFixed(2).replace(/^0/, '') + 's';
+      return stop + 'BANK ' + Math.round(progress) + '/90°' + arrival;
+    }
     return stop + 'BANK ' + Math.round(progress < 0 && height > 6 && vertical < 0 ? progress + 360 : progress) +
-      '/' + (fast ? 249 : 279) + '°';
+      '/' + (earlyTurn ? 244 : fast ? 249 : 279) + '°';
   }
   if (cue.startsWith('TAP ') && !cue.includes('PULL')) {
     const counter = height > 6 ? -Math.sign(jump) * 27 : 0;

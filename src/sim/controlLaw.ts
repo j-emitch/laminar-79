@@ -141,7 +141,10 @@ export function updateControlLaw(
   const prevRawYaw = typeof state._rawYaw === 'number' && Number.isFinite(state._rawYaw) ? state._rawYaw : state.yaw;
   // A mechanical short throw precedes the spring, pressure stiffness and
   // nonlinear linkage. Release timing and all steering remain manual.
-  if (tier === 'stardust') state.shortThrow = Boolean(raw.finePitch || raw.fineRoll);
+  if (tier === 'stardust') {
+    state.shortThrow = Boolean(raw.finePitch || raw.fineRoll);
+    state.meteredPitch = Boolean(raw.meteredPitch);
+  }
   const pitchTravel = tier === 'stardust' && raw.finePitch ? 0.4 : 1;
   const rollTravel = tier === 'stardust' && raw.fineRoll ? 0.56 : 1;
   state._rawPitch = stepAxis(prevRawPitch, pitchTarget * pitchTravel, dt, effAttack, tuning.tauRelease);

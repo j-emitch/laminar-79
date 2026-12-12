@@ -120,6 +120,7 @@ export class FlightKeys {
       const roll = this.rollCam.sample(detents, stop, raw.rollLeft, raw.rollRight,
         this.pressed.has('KeyA') || this.pressed.has('ArrowLeft'),
         this.pressed.has('KeyD') || this.pressed.has('ArrowRight'), this.active('KeyO'));
+      if (stop && noseDown !== noseUp && pitch) raw.meteredPitch = true;
       if (this.pitchCam.fine) raw.finePitch = true;
       if (this.rollCam.fine) raw.fineRoll = true;
       raw.pitchDown = pitch < 0;

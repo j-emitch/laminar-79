@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight, chorusStep } from '../src/sim/chorus';
 import { FlightKeys } from '../src/sim/flightKeys';
+import { crosswindTarget } from '../src/sim/crosswindPanel';
 import { FluidSimEngine } from '../src/sim/engine';
 import { crosswindApproach, type GlacierJet } from '../src/sim/soaring';
 
@@ -31,6 +32,7 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
   const tape: string[] = [];
   const steer = (dir: string) => dir === 'RIGHT' ? 'KeyD' : 'KeyA';
   let peak = 0, release = Infinity, impulse = 0;
+  let announced = -1;
   for (let i = 0; i < 1150; i++) {
     const raw = keys.sample(i * 1000 / 120, inverted, tier);
     const signals = sim.step({ p: raw });
@@ -48,12 +50,22 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     const [first, second] = cue.split(' ');
     const target = c.glide.target;
     if (target.length > 22 || c.glide.receipt.length > 26) throw new Error(target + ' / ' + c.glide.receipt);
+    if (waitForSeat && cue.startsWith('ROLL +') && raw.pitchUp) {
+      expect(target).toContain('/249°');
+    }
     if (seen.has(cue) || skipFlare && cue.startsWith('TAP PULL')) continue;
     // Advanced windward entry. Keep rolling through the load peak,
     // add pitch at knife-edge once the seat warning has cleared.
     if (waitForSeat && cue.startsWith('ROLL +')) {
+      expect(cue).toBe('ROLL + PULL 0.50s');
+      expect(target).toMatch(/^\[7\] BANK \d+\/90° /);
+      if (announced < 0) {
+        announced = i;
+        expect(target).toMatch(/−\.\d\ds$/);
+      }
       const bank = Number(target.match(/BANK (\d+)/)?.[1]);
       if (bank < 84 || p.flight!.pilotG > 7.5) continue;
+      expect(i - announced).toBeGreaterThanOrEqual(23);
       expect(raw.pitchUp).toBe(false);
       expect(bank).toBeGreaterThanOrEqual(85);
       expect(bank).toBeLessThan(95);
@@ -136,6 +148,16 @@ it('a missed flare stays a miss with the work split still visible', () => {
   expect(c.soaring).toBe(false);
   expect(c.glide.receipt).toContain('D-');
   expect(c.glide.receipt).toContain('H+' + Math.round(c.glide.horizontalWind));
+});
+
+it('withdraws a stale knife-edge countdown if the roll dies away or reverses', () => {
+  const target = (bank: number, rate: number) =>
+    crosswindTarget('stardust', 'ROLL + PULL 0.50s', 42, bank, 10, 12, 0, 10, false, 0, 0, 0, rate);
+  expect(target(44, 140)).toBe('[7] BANK 44/90° −.29s');
+  expect(target(1, 2)).toBe('[7] BANK 1/90° HOLD');
+  expect(target(44, -25)).toBe('[7] BANK 44/90° HOLD');
+  expect(target(-30, 48)).toBe('[7] BANK -30/90° HOLD');
+  expect(target(103, 164)).toBe('[7] BANK 103/90° LATE');
 });
 
 it.each([
