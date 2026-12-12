@@ -139,3 +139,17 @@ it('redirection at a moving face costs speed and depends on the hull and command
   expect(port.speed).toBeCloseTo(starboard.speed, 8);
   expect(starboard.lateral - port.lateral).toBeGreaterThan(5);
 });
+
+it('gives ground effect and spray the same clearance over a tall swell', () => {
+  const sim = pelagia('sol_drifter', 350, 705);
+  const p = sim.getPlayer()!;
+  let peak = 0;
+  for (let step = 0; step < 115; step++) {
+    const start = { ...p.pos };
+    sim.step({ p: { ...createEmptyRawKeys(), throttleMode: 'persistent' } });
+    const water = surfaceAt(sim.terrain, start.x, start.z, sim.simTime);
+    peak = Math.max(peak, water.height - sim.terrain.waterHeightAt(start.x, start.z));
+    expect(p.flowSample.terrainAgl).toBeCloseTo(start.y - water.height, 5);
+  }
+  expect(peak).toBeGreaterThan(2);
+});

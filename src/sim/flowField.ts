@@ -1,3 +1,4 @@
+import { waveContact } from './depths';
 import {
   createOrographicWaveResult,
   evalOrographicWave,
@@ -427,6 +428,7 @@ export class FlowField {
 
     if (terrain) {
       ts = terrain.sample(pos);
+      waveContact(terrain, pos, ts, simTime);
       terrainAgl = ts.agl;
       if (terrain.config.maxRelief > 0) {
         // Canyon Venturi Acceleration (Continuity A1*V1 = A2*V2)
