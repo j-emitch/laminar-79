@@ -179,26 +179,28 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   const lead = face.arrival - sim.simTime;
   if (!Number.isFinite(lead)) return 'SCAN · KEEP SHALLOW';
   const steep = face.climb > 3;
-  const phase = steep ? 'CREST' : face.climb < 0 ? 'TROUGH' : 'SOFT FACE';
+  // Crest and Trough name the launch clocks. A high wave can already
+  // be falling along the pilot's track when the keel reaches it.
+  const motion = steep ? 'RISING' : face.climb < 0 ? 'FALLING' : 'SOFT FACE';
   if (c.openWater) {
     // Penetrate the same face instead of bouncing off it. The faster
     // Stardust pitch response needs less lead than the Saucer.
     const window = p.tier === 'stardust' ? .385 : p.tier === 'velvet_saucer' ? .42 :
       face.cut < .5 ? .59 : .4;
-    if (!c.surfClear || lead > window) return phase + ' · WAIT TO DIVE';
+    if (!c.surfClear || lead > window) return motion + ' · WAIT TO DIVE';
     diveUntil.set(p, face.arrival + .12);
     return DIVE_CUE;
   }
   if (p.tier === 'sol_drifter') {
     // Commit to a single decision during reaction and flap travel.
     // A late change of facet cannot recall a tap already in progress.
-    const clean = phase + ' · NO FLAPS';
+    const clean = motion + ' · NO FLAPS';
     if (c.surfClear && lead <= .41 && !s.recentTerrainScrape && !p.decohered) {
       const cue = steep ? FLAP_CUE : clean;
       flapCall.set(p, { cue, until: face.arrival + .08, tapped: false });
       return cue;
     }
-    return steep ? `CREST +${Math.round(face.climb)}M/S · WAIT` : clean;
+    return steep ? `${motion} +${Math.round(face.climb)}M/S · WAIT` : clean;
   }
-  return phase + (p.tier === 'velvet_saucer' ? ' · Q/E SLIDE' : ' · DIVE OR SKIP');
+  return motion + (p.tier === 'velvet_saucer' ? ' · Q/E SLIDE' : ' · DIVE OR SKIP');
 }
