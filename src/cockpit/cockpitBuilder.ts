@@ -3442,7 +3442,9 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   // flooded the starboard yoke and VHF panel with desert sunlight.
   root.traverse(part => {
     if (part instanceof THREE.Mesh && part.material instanceof THREE.MeshStandardMaterial &&
-        part.material.roughnessMap === pbr.brushedAluminum.roughnessMap) {
+        (part.material.roughnessMap === pbr.brushedAluminum.roughnessMap ||
+         part.material.roughnessMap === pbr.stitchedLeather.roughnessMap ||
+         part.material.roughnessMap === pbr.silverLameFabric.roughnessMap)) {
       part.material.roughness = 1;
     }
   });
@@ -3533,7 +3535,9 @@ function buildSolDrifterCockpit(
 
   // --- Sculpted Contoured Beveled Glare-Shield Coaming + Rolled Stitched-Leather Brow Lip ---
   // Strictly seated below CRT bottom lip (top <= -0.37) so 100% of the CRT remains unobstructed!
-  const dashBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.236, 0.44), hullMat);
+  // Continue the non-reflective glare shield under the instruments. The
+  // exposed deck beside the starboard yoke catches low, grazing sunlight.
+  const dashBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.236, 0.44), leatherDashMat);
   dashBase.position.set(0, -0.498, -0.68); // Top = -0.380 <= -0.37!
   dashBase.receiveShadow = true;
   root.add(dashBase);
@@ -5130,8 +5134,8 @@ function buildStardustCockpit(
     envMapIntensity: 0.52,
   });
 
-  // Sculpted beveled obsidian prism lower cowling seated strictly below CRT bottom lip (top <= -0.375!)
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.14, 0.39), obsidianMat);
+  // Upholster the exposed top of the obsidian cowling, below the CRT lip.
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.14, 0.39), t3LeatherMat);
   deck.position.set(0, -0.452, -0.62); // Top = -0.382 <= -0.375!
   deck.receiveShadow = true;
   root.add(deck);

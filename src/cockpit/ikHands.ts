@@ -240,7 +240,7 @@ export class EmbodiedPilotRig {
 
     // Compact circular recessed knuckle LED bezel & micro jewel lens
     this.ledBezelGeo = new THREE.CylinderGeometry(0.0056, 0.0066, 0.004, 12);
-    this.ledNodeGeo = new THREE.SphereGeometry(0.0038, 10, 8);
+    this.ledNodeGeo = new THREE.SphereGeometry(0.0043, 10, 8);
     this.jointBeadGeo = new THREE.SphereGeometry(0.0066, 9, 8);
 
     this.leftArm = this.buildArm(
@@ -646,7 +646,9 @@ export class EmbodiedPilotRig {
     // move a hand off its trim target or animate a blacked-out pilot.
     const key = panel.hazard || panel.recovering ? 0 : crewSwitch(panel.flight, signals.simTime) * (1 - this.trimReachBlend);
     this.tmpLeftRot.z += key * 0.22;
-    this.tmpLeftRot.x -= Math.abs(key) * 0.075;
+    // Lift the back of the hand as the thumb reaches the two ends of
+    // the rocker. Keep the palm anchored on the grip throughout travel.
+    this.tmpLeftRot.x += Math.abs(key) * 0.13;
     this.tmpLeft.x += tx;
     this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.09, HAND_MAX_Y_LOCAL);
     this.tmpLeft.z += qPull;
@@ -691,8 +693,10 @@ export class EmbodiedPilotRig {
       breathFwd,
       this.gStrainSmooth
     );
-    this.leftArm.thumbBasePivot.rotation.x += Math.abs(key) * 0.25;
-    this.leftArm.thumbBasePivot.rotation.y += key * 0.32;
+    const thumb = this.leftArm.thumbBasePivot;
+    thumb.rotation.x += Math.abs(key) * 0.38;
+    thumb.position.y = -0.004 + 0.006 * Math.abs(key);
+    thumb.rotation.y += key * 0.36;
     this.leftArm.thumbDistPivot.rotation.x -= Math.abs(key) * 0.36;
     if (craft.tier === 'sol_drifter') {
       // Oppose the thumb across the vertical horn. Straighten the distal joint
@@ -733,9 +737,15 @@ export class EmbodiedPilotRig {
 
     // Knuckle rings swell in sequence as the hand closes, then flash together on release.
     for (let i = 0; i < 4; i++) {
-      const radius = releasing ? 1.85 : 1 + clamp(this.gripEffort * 4 - i, 0, 1) * 0.55;
-      this.leftArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
-      this.rightArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
+      // Each strip follows its own finger. A firm squeeze closes the
+      // glove bellows over the back of the hand, exposing more light.
+      const effort = releasing ? 1 : clamp(this.gripEffort * 4 - i, 0, 1);
+      const width = 1 + effort * 0.55;
+      const length = 1.5 + effort * 1.55;
+      this.leftArm.knuckleLeds[i].scale.set(width, 0.9, length);
+      this.rightArm.knuckleLeds[i].scale.set(width, 0.9, length);
+      this.leftArm.knuckleLeds[i].position.z = -0.048 + this.leftArm.fingers[i].proxPivot.rotation.x * -0.006;
+      this.rightArm.knuckleLeds[i].position.z = -0.048 + this.rightArm.fingers[i].proxPivot.rotation.x * -0.006;
     }
     const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : Math.max(sigVal * 0.18, Math.abs(key) * 0.38);
     const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16;
