@@ -241,7 +241,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   }
   // Count a real assisted climb. The thermal extends beyond the water jet
   // during a breach, so neither an airborne updraft nor proximity suffices.
-  const supported = f.medium === 'submerged' && f.depthM >= 2 && vent < VENT.radius &&
+  const supported = f.medium === 'submerged' && f.depthM >= 2 && vent < VENT.radius && (f.ventMps ?? 0) > 1 &&
     p.flowSample.velocity.y > 1 && p.controls.pitch > .12 && p.vel.y > 0;
   a.plumeTicks = supported ? a.plumeTicks + 1 : 0;
   // A jet can launch the craft clear of its footprint, but a stalled rise,
