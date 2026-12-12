@@ -1,5 +1,5 @@
 import {
-  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, waterContact,
+  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
 } from './depths';
 import { blendWaterWrench, createAeroModel, type AeroModel } from './aero';
 import {
@@ -150,6 +150,7 @@ export class FluidSimEngine {
   private recentTerrainScrape = false;
   private recentWaterSplash = false;
   private readonly touchingWater = new WeakSet<AircraftState>();
+  private readonly scrapingBed = new WeakSet<AircraftState>();
   private readonly airTrim = new WeakMap<AircraftState, number>();
   private recentSlingshot = false;
   private recentWhipCarve = false;
@@ -1501,11 +1502,16 @@ export class FluidSimEngine {
       // Real Terrain Cushion, Water Surface Skimming & Scrape Bounce Recovery
       let tSample = this.terrain.sample(craft.pos, craft.wingspan);
       // Resolve the bed before classifying a steep bank as a dry landing.
-      const bedStrike = immersion && craft.pos.y < tSample.height + HULL_CLEARANCE
-        ? seabedContact(this.terrain, craft.prevPos, craft.pos) : null;
+      const bedStrike = immersion
+        ? seabedContact(this.terrain, craft.prevPos, craft.pos, tSample.height) : null;
       if (bedStrike) {
         craft.pos = bedStrike.pos;
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
+      }
+      // A glancing contact can last hundreds of physics steps. Keep solving
+      // the slide, but rearm the impact cue only after half a metre of daylight.
+      if (!immersion || (!bedStrike && craft.pos.y - tSample.height > HULL_CLEARANCE + 0.5)) {
+        this.scrapingBed.delete(craft);
       }
       const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
@@ -1559,10 +1565,11 @@ export class FluidSimEngine {
           craft.harmony = Math.max(1, craft.harmony - 12);
           this.honorCooldowns.set(scrapeKey, 1.4);
         }
-        if (craft.isPlayer) {
-          this.recentTerrainScrape = true;
+        if (!this.scrapingBed.has(craft)) {
+          if (craft.isPlayer) this.recentTerrainScrape = true;
+          this.hitBurstPos = vClone(craft.pos);
         }
-        this.hitBurstPos = vClone(craft.pos);
+        if (bedStrike) this.scrapingBed.add(craft);
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
       } else if (!expedition && craft.pos.y > 1100) {
         craft.pos.y = 1100;
@@ -1806,13 +1813,13 @@ export class FluidSimEngine {
             : this.terrain.sampleForwardProfile(craft.pos, axes.forward)
           : craft.aero.forwardTerrainProfile;
 
-      const forwardRisingHazard =
-        this.terrain.config.maxRelief > 0 &&
-        (wet || craft.vel.y < -6) &&
-        forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2);
-      const terrainProximityWarn = forwardRisingHazard || (wet
-        ? agl < 12 || agl - HULL_CLEARANCE <= -craft.vel.y
-        : agl < 7.8 || (agl < 10 && craft.vel.y <= -6) || (agl < 38 && craft.vel.y < -12));
+      const recoveryAccel = wet && !beforeImpact && craft.controls.pitch > -0.08 && craft.omega.x > 0
+        ? (craft.vel.y - velocityBefore.y) / dt : 0;
+      const terrainProximityWarn = wet
+        ? seabedWarning(agl, craft.vel.y, forwardTerrainProfile, recoveryAccel)
+        : agl < 7.8 || (agl < 10 && craft.vel.y <= -6) || (agl < 38 && craft.vel.y < -12) ||
+          (this.terrain.config.maxRelief > 0 && craft.vel.y < -6 &&
+            forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2));
 
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
       const icedStallMargin = clamp(wrench.stallMargin * (1 - 0.12 * icingFactor), 0, 1);
@@ -2035,7 +2042,7 @@ export class FluidSimEngine {
       if (player.decohered) {
         this.encounter.phase = 'decohered';
       } else if (player.flight?.expedition) {
-        this.survey?.step(this, player, this.recentTerrainScrape || this.recentWaterSplash);
+        this.survey?.step(this, player, this.recentTerrainScrape || this.recentWaterSplash || this.scrapingBed.has(player));
         this.passage.step(player);
       } else if (this.encounter.encounterId === 'calibration') {
         const allRings = this.encounter.calibrationRings.every((r) => r.passed);

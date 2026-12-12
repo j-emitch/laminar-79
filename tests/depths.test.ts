@@ -39,7 +39,7 @@ describe.each(stock)('%s stock hull', tier => {
       const judge = new FlightJudge();
       expect(retryApproach(sim, judge)).toBe(true);
       const media = [flight.medium];
-      let splash = 0, pull = Infinity, depth = 0;
+      let splash = 0, pull = Infinity, depth = 0, amber = 0;
       for (let i = 0; i < (abort ? 350 : 1250) && flight.chart.qualifications.length === 1; i++) {
         const signals = step({
           throttleUp: i >= 18 && i < 103, pitchDown: i >= 24 && i < 71 && i < pull,
@@ -48,7 +48,12 @@ describe.each(stock)('%s stock hull', tier => {
         judge.step(p, signals);
         // The seabed warning takes priority. React 300 ms after the scope
         // can actually show the vent cue, even on a deep Stardust pass.
-        if (!abort && flight.cue === 'PULL UP AT VENT' && !instruments(signals, p).hazard) {
+        const panel = instruments(signals, p);
+        if (panel.wet && panel.lowBed && !panel.near) {
+          expect(signals.playerTerrainWarn).toBe(false);
+          amber++;
+        }
+        if (!abort && flight.cue === 'PULL UP AT VENT' && !panel.hazard) {
           pull = Math.min(pull, i + 37);
         }
         if (signals.recentWaterSplash) {
@@ -66,6 +71,7 @@ describe.each(stock)('%s stock hull', tier => {
         expect(flight.bottomClearanceM).toBeNull();
         expect(flight.chart.qualifications).toEqual(['ridge']);
       } else {
+        if (tier === 'stardust') expect(amber).toBeGreaterThan(120);
         expect(Number.isFinite(pull)).toBe(true);
         expect(media).toEqual(['air', 'entering', 'submerged', 'breaching', 'air']);
         expect(depth).toBeGreaterThan(4);
@@ -326,3 +332,31 @@ it.each([['velvet_shear', 160, 800], ['free_flight', 0, 990]] as const)(
     else expect(p.flowSample.velocity.x).toBeLessThan(-2);
   }
 );
+
+it('keeps an unloaded Stardust approach clear but warns for a later release before the bed strike', () => {
+  for (const release of [68, 90]) {
+    const { sim, flight, p, step } = approach('stardust', 4, 0, 400, 'twin_mirrors', true, true);
+    flight.chart.qualifications.push('ridge');
+    const judge = new FlightJudge();
+    expect(retryApproach(sim, judge)).toBe(true);
+    let first = Infinity, hit = Infinity, lowest = Infinity;
+    for (let i = 0; i < 420; i++) {
+      const s = step({ throttleUp: i >= 14 && i < 102, pitchDown: i >= 19 && i < release });
+      judge.step(p, s);
+      if (s.recentTerrainScrape) { hit = i; break; }
+      if (flight.medium !== 'submerged') continue;
+      lowest = Math.min(lowest, flight.bottomClearanceM!);
+      const panel = instruments(s, p);
+      if (panel.hazard === 'SEABED') first = Math.min(first, i);
+      expect(s.playerTerrainWarn).toBe(panel.near);
+    }
+    if (release === 68) {
+      expect(lowest).toBeGreaterThan(7);
+      expect(lowest).toBeLessThan(9);
+      expect([first, hit]).toEqual([Infinity, Infinity]);
+    } else {
+      expect(hit).toBeLessThan(400);
+      expect(hit - first).toBeGreaterThan(60);
+    }
+  }
+});

@@ -53,7 +53,20 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         float sand = .5 + .5*sin(p.y*5. + sin(p.x*.68)*1.5 + sin(p.y*.43));
         float mottling = .5+.5*sin(p.x*.37+sin(p.y*1.2))*cos(p.y*.34+sin(p.x*.66));
         vec3 light = mix(haze*.43,vec3(.16,.38,.39),mottling*.72 + sand*.23);
-        float pool = caustic(p*.82 + relief);
+        // Horizontal sand ripples stretch to stripes on a near-vertical
+        // reef. Trace bedding planes in world height and light the ridges.
+        vec3 normal = normalize(cross(dFdx(wp), dFdy(wp)));
+        float wall = 1. - smoothstep(.06, .72, normal.y);
+        vec2 rock = vec2(p.x + p.y*.63, wp.y + .45*sin(p.x*.8) + .6*cos(p.y*.4));
+        float strata = sin(rock.y*2.1 + sin(rock.x*1.3) + 1.6*sin(rock.y*.59+rock.x*.27)
+          + .36*sin(rock.y*9.) + .46*sin(rock.x*4.8-rock.y*.8));
+        float fleck = sin(rock.x*6.+rock.y*2.) * cos(rock.y*5.-rock.x*.74);
+        float ridge = smoothstep(.55, 1., strata + fleck*.28);
+        vec3 basalt = mix(haze*.36, vec3(.23,.21,.38), .5+.31*strata+.19*fleck);
+        basalt *= .7+.5*abs(dot(normal,normalize(vec3(.8,.4,.3))));
+        basalt += vec3(.18,.38,.49)*ridge*(.5+.5*fleck)*(.55+.45*sin(rock.x+rock.y));
+        light = mix(light, basalt, wall);
+        float pool = caustic(mix(p,rock,wall)*.82 + relief);
         light *= (.72 + 1.26*pool) * exp(-max(0.,surface-wp.y)*.019);
         float r = length(p - vent);
         light += ocean * vec3(2.7,1.15,.16) * exp(-r*.17) * (.7+pool);

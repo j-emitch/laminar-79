@@ -40,6 +40,24 @@ export function seabedProfile(terrain: TerrainField, craft: AircraftState, forwa
   return profile;
 }
 
+/** The bed echo is relative to the hull centre, but the keel strikes first.
+ * A 12 m amber reading is advisory. Reserve the pull-up for a real threat. */
+export function seabedWarning(
+  clearance: number, climb: number, profile?: readonly number[], recoveryAccel = 0
+): boolean {
+  // Project one second of sink. During an observed pull-out, credit only
+  // half the measured deceleration, capped at a quarter of current sink.
+  const sink = Math.max(0, -climb);
+  const projected = sink - 0.25 * Math.min(sink, Math.max(0, recoveryAccel));
+  if (clearance < 2 * HULL_CLEARANCE || clearance - HULL_CLEARANCE <= projected) return true;
+  if (profile) {
+    for (let i = 0; i < 5 && i < profile.length; i++) {
+      if (profile[i] >= -HULL_CLEARANCE) return true;
+    }
+  }
+  return false;
+}
+
 export const TIDE = { radiansPerSecond: 0.48, radiansPerMetre: 0.024 };
 
 /** One field for transport, vent lift and drifting particles. Velocities in m/s. */
@@ -81,10 +99,27 @@ export function sampleImmersion(craft: AircraftState, terrain: TerrainField, flo
   return { fraction, current };
 }
 
-/** A near-vertical reef can rise many metres in one step. Bracket contact
- * along the actual path instead of projecting that rise along the normal. */
-export function seabedContact(terrain: TerrainField, from: Vec3, to: Vec3) {
-  let safe = from, inside = to;
+/** A narrow crest can pass completely under the keel between physics ticks.
+ * Sweep only immersed hulls. Reuse the end sample and allocate no vectors
+ * for a clear segment. Gaia's steep stacks need much finer spacing. */
+export function seabedContact(terrain: TerrainField, from: Vec3, to: Vec3, endHeight: number) {
+  const dx = to.x - from.x, dz = to.z - from.z, dy = to.y - from.y;
+  const spacing = terrain.config.biome === 'orrery_lab' ? 0.025 : 0.2;
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / spacing));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const bed = i === steps ? endHeight : terrain.heightAt(from.x + dx * t, from.z + dz * t);
+    if (from.y + dy * t >= bed + HULL_CLEARANCE) continue;
+    const safe = i === 1 ? from : vLerp(from, to, (i - 1) / steps);
+    const inside = i === steps ? to : vLerp(from, to, t);
+    // If the endpoint is already beyond a thin crest, don't carry the
+    // remaining slide across the far side of the face.
+    return resolveBedStrike(terrain, safe, inside, to.y >= endHeight + HULL_CLEARANCE ? inside : to);
+  }
+  return null;
+}
+
+function resolveBedStrike(terrain: TerrainField, safe: Vec3, inside: Vec3, to: Vec3) {
   for (let i = 0; i < 12; i++) {
     const mid = vLerp(safe, inside, 0.5);
     if (mid.y >= terrain.heightAt(mid.x, mid.z) + HULL_CLEARANCE) safe = mid;
