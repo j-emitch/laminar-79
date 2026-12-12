@@ -189,7 +189,7 @@ export function drawFormation(
 export function formationStatus(c: Readonly<ChorusFlight>, orbit: boolean, world = c.start): string {
   if (orbit && !c.joined) return 'MATCH ' + elapsedMatch(c) + ' / 5s';
   if (c.leading && (c.mode !== 'reverse' || world !== 'grand_harmonic')) return 'CHORUS · LEAD';
-  // Leave the lamp dim through noise around zero, but preserve signed
+  // Keep the lamp neutral through noise around zero, but preserve signed
   // tenths as the pilot feels out the edge of the vortex.
   const power = Math.abs(c.wakePower) < 0.05 ? 0 : Math.abs(c.wakePower) < 3
     ? Number(c.wakePower.toFixed(1)) : Math.round(c.wakePower);
@@ -204,5 +204,5 @@ export function wakeColor(power: number): string {
  * signed leader work. A green instant does not imply a completed rescue. */
 export function wingLamp(c: Readonly<ChorusFlight> | undefined, side: -1 | 1): number {
   if (!hasContact(c) || c.ahead >= 0 || side * c.right < -0.5) return 0x102127;
-  return c.wakePower < -1 ? 0xff6300 : c.wakePower > 2 ? 0x45ff80 : c.wakePower > 1.1 ? 0x34edff : 0x1f526a;
+  return c.wakePower < -1 ? 0xff6300 : c.wakePower > 2 ? 0x45ff80 : c.wakePower > 1.1 ? 0x34edff : 0xbbc3ee;
 }

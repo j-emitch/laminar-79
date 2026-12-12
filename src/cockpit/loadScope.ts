@@ -142,7 +142,9 @@ export class LoadScope {
 
     const c = flight?.chorus;
     const orbit = flight?.world === 'roche_slingshot';
-    const paired = hasContact(c) && !data.wet;
+    // Submersion needs the dive scale but never cancels a live track.
+    const contact = hasContact(c);
+    const paired = contact && !data.wet;
     // Preserve six seconds of history while flying close. Recover the
     // full-resolution plot immediately when the pilot is in distress.
     const compact = paired && !data.overload && !data.recovering && !data.blackout;
@@ -285,8 +287,14 @@ export class LoadScope {
       const x = stacked ? 245 : 12;
       const row = stacked ? 67 : 146;
       ctx.fillStyle = '#19335d';
-      ctx.fillRect(x, row, stacked ? 251 : 220, 36);
-      label(paired ? 'TAIL LIVE' : 'NO TRACK', x + 8, row + 30, 35, white, 204);
+      const diveTrack = contact && data.wet;
+      ctx.fillRect(x, row, diveTrack ? 488 : stacked ? 251 : 220, 36);
+      label(contact ? 'TAIL LIVE' : 'NO TRACK', x + 8, row + 30, 35, white, 204);
+      if (diveTrack) {
+        // Keep speed, bed, depth and guidance in their dedicated rows.
+        const r = formationReadings(c);
+        label(r.arc + ' ' + r.range + ' ' + r.side, 233, row + 30, 35, cyan, 260);
+      }
     }
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace

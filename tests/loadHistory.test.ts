@@ -154,4 +154,12 @@ it('retains signed load through a solo push, tail check, unpaired report, join, 
   f.depthM = 30;
   f.bottomClearanceM = 51;
   expect(read(1).join()).toMatch(/DEPTH 30m +BED 51m/);
+  pressCrewSwitch(f, s.simTime, 'U');
+  Object.assign(c, { range: 38.65, ahead: -37, right: 11 });
+  const submerged = read(1);
+  expect(submerged).toEqual(expect.arrayContaining(['TAIL LIVE', 'AFT 39m R11m']));
+  expect(submerged).not.toContain('NO TRACK');
+  expect(submerged.join()).toMatch(/DEPTH 30m +BED 51m/);
+  c.range = Infinity;
+  expect(read(1)).toContain('NO TRACK');
 });

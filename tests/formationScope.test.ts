@@ -64,6 +64,13 @@ describe('CHORUS optical station', () => {
     measureFormation(c, p, wing);
     const other = side === -1 ? 1 : -1;
     const dark = wingLamp(c, other);
+    const idle = wingLamp(c, side);
+    const light = (rgb: number) => [16, 8, 0].reduce((v, shift, i) => {
+      const value = ((rgb >> shift) & 255) / 255;
+      return v + [0.2126, 0.7152, 0.0722][i] * ((value + 0.055) / 1.055) ** 2.4;
+    }, 0);
+    expect((light(idle) + 0.05) / (light(dark) + 0.05)).toBeGreaterThan(7);
+    expect(idle).not.toBe(0x34edff);
     c.wakePower = -4;
     expect(wingLamp(c, side)).toBe(0xff6300);
     expect(wingLamp(c, other)).toBe(dark);
