@@ -248,6 +248,10 @@ export function updateControlLaw(
     }
   }
 
+  // Keep the last direction during a held third stroke and pauses within
+  // a salute. Once the completed stroke is released, either wing can lead
+  // a fresh signal, even if the first gesture was too shallow to be seen.
+  if (rollTarget === 0 && state._saluteSeq === 0) state._lastRollDir = 0;
   if (rollTarget !== 0 && rollTarget !== state._lastRollDir) {
     if (state._saluteSeq === 0) {
       state._saluteSeq = 1;

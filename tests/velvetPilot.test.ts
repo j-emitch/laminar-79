@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { CHORUS, ChorusFlight, chorusInputs, chorusStep, wingSpawn } from '../src/sim/chorus';
-import { createEmptyRawKeys } from '../src/sim/controlLaw';
-import { type CraftSpawnConfig, FluidSimEngine } from '../src/sim/engine';
+import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from '../src/sim/controlLaw';
+import { type CraftSpawnConfig, FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import type { FlightWorld } from '../src/sim/flightMastery';
 import { kinetic } from '../src/sim/flightEnergy';
 import { bodyAxes, vLen, vSub } from '../src/sim/math';
@@ -577,4 +577,50 @@ it.each([false, true])('announces the live reply while rocking through level on 
   expect(pass.c.answered).toBe(false);
   expect(fly('grand_harmonic', 485, i => i < 41 ? side : 0, { mirror }).c.pilotCue)
     .toBe('CHORUS · WATCH ME ROCK');
+}, 20000);
+
+it('keeps pauses and a held third stroke within one signal, then allows the same starting wing', () => {
+  const state = createInitialControlState();
+  const stick = (direction: number, ticks: number) => {
+    let pulses = 0;
+    for (let i = 0; i < ticks; i++) {
+      updateControlLaw(state, { ...trim, rollLeft: direction < 0, rollRight: direction > 0 },
+        FIXED_DT, 'sol_drifter', 2500, 0, 1, true);
+      if (state.wingRockSalutePulse) pulses++;
+    }
+    return pulses;
+  };
+  for (const side of [-1, -1, 1, 1]) {
+    expect(stick(side, 18)).toBe(0);
+    stick(0, 4);
+    expect(stick(side, 5)).toBe(0);
+    expect(state._saluteSeq).toBe(1);
+    expect(stick(-side, 46)).toBe(0);
+    stick(0, 4);
+    expect(stick(-side, 5)).toBe(0);
+    expect(state._saluteSeq).toBe(2);
+    expect(stick(side, 90)).toBe(1);
+    expect(state.saluteProgress).toBe(0);
+    expect(stick(0, 1)).toBe(0);
+    expect(state._lastRollDir).toBe(0);
+  }
+});
+
+it.each([-1, 1])('answers a deliberate same-wing retry after a shallow gesture (side %i)', side => {
+  const repeat = (first: number, second: number) => (tick: number) => {
+    const beat = tick < 410 ? first : second;
+    const i = tick < 410 ? tick : tick - 410;
+    return i < beat ? side : i < 3 * beat ? -side : i < 4 * beat ? side : 0;
+  };
+  const retry = fly('velvet_shear', 750, repeat(11, 23));
+  expect(retry.responseCount).toBe(1);
+  expect(retry.c.wingmate.answerTick).toBeGreaterThan(410);
+  expect(retry.c.leading && retry.c.wingmate.requested).toBe(true);
+  expect(retry.c.exchanged).toBe(false);
+  const double = fly('grand_harmonic', 750, repeat(23, 23));
+  expect(double.responseCount).toBe(2);
+  expect(double.c.wingmate.rapport).toBe(1);
+  const flicks = fly('grand_harmonic', 750, repeat(11, 11));
+  expect(flicks.responseCount).toBe(0);
+  expect(flicks.c.wingmate.rapport).toBe(0);
 }, 20000);
