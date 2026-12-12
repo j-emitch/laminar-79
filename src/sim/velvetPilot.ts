@@ -1,3 +1,4 @@
+import { dustColumnAt } from './worldSurvey';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
@@ -184,14 +185,27 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
     m.regroup ? 16 : 18 - 1.5 * m.rapport;
   const ownSide = vec3(-forward.z, 0, forward.x);
   const drift = vDot(rel, starboard);
-  const lateralError = clamp((slot * m.side - lateral) * (m.regroup ? 0.36 : 0.21), -26, 26)
+  let lateralError = clamp((slot * m.side - lateral) * (m.regroup ? 0.36 : 0.21), -26, 26)
     + drift * (m.regroup ? 0.86 : 0.58) + m.steering * 12;
   // A leading Velvet selects a thermal or the mist bridge while the pair
   // is in touch. Break off a steep intercept when the mark goes abeam.
   const fix = sim.survey?.target;
-  const route = fix && c.leading && c.range < 92 && !avoid && w.pos.y < 500 &&
-    (p.flight?.world === 'velvet_shear' || p.flight?.world === 'grand_harmonic')
+  const nearPlume = fix && c.leading && c.range < 92 && !avoid && w.pos.y < 500;
+  const route = nearPlume && p.flight?.world === 'velvet_shear'
     ? vNorm(vec3(fix.x - w.pos.x, 0, fix.z - w.pos.z)) : undefined;
+  let sink = 0;
+  if (nearPlume && p.flight?.world === 'grand_harmonic') {
+    // Predict the dust column at the closest approach. Reaching its hot
+    // centre near mid-height gives more lift than flying over the cap.
+    const along = vDot(vSub(fix, w.pos), h);
+    const eta = along / Math.max(35, vDot(w.vel, h));
+    if (eta > 0 && eta < 9) {
+      const lead = dustColumnAt(sim.simTime + eta);
+      const intercept = vDot(vSub(lead, w.pos), starboard) / Math.max(2, eta);
+      lateralError += clamp(intercept - vDot(w.vel, starboard), -12, 12) * 0.75;
+      sink = clamp((p.pos.y - lead.y) / 2, 0, 28);
+    }
+  }
   const turnError = route && vDot(route, forward) > 0.45 ?
     vDot(h, ownSide) + clamp(vDot(route, ownSide), -0.4, 0.4) : vDot(h, ownSide);
   const needTurn = vDot(h, forward) < 0;
@@ -209,7 +223,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   // Recover early enough to clear the terrain under the current trajectory.
   const floor = Math.min(m.clearance, w.aero.agl ?? Infinity);
   const escape = clamp((55 - floor) * 0.52, -65, 38);
-  const climb = Math.max(escape, clamp(p.vel.y - gap.y * 0.6, -55, 59));
+  const climb = Math.max(escape, clamp(p.vel.y - (gap.y + sink) * 0.6, -55, 59));
   const pitch = high ? bodyAxes(p.quat).forward.y - forward.y - w.omega.x * 0.4 :
     (climb - w.vel.y) / Math.max(40, w.aero.airspeed) - w.omega.x * 0.33 -
     (w.aero.alpha - 0.035) * 0.72;

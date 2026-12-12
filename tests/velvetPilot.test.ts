@@ -255,3 +255,34 @@ it.each([1450, 1690, 2000])('rejects a cancelled Calypso correction starting on 
   expect(c.leading).toBe(true);
   expect(c.exchanged || c.wingmate.matched).toBe(false);
 });
+
+it.each([245, 300, 344, 400])('uses more real rising air by leading the dust column from x=%i', x => {
+  function intercept(guidance: boolean) {
+    const sim = new FluidSimEngine(1979);
+    const enc = region('grand_harmonic');
+    const player = spawn('grand_harmonic');
+    player.pos = { x, y: 205, z: 460 };
+    const wing = wingSpawn(player, 'grand_harmonic');
+    wing.pos = { x: x + 10, y: 205, z: 422 };
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+    const [p, w] = sim.aircraft;
+    const c = p.flight!.chorus = new ChorusFlight('reverse', 'grand_harmonic');
+    let lift = 0;
+    let range = 0;
+    for (let i = 0; i < 1300; i++) {
+      const survey = sim.survey;
+      const inputs = { player: trim };
+      // Hide just the radio fix from the controller. Keep the plume moving.
+      if (!guidance) sim.survey = undefined;
+      chorusInputs(sim, inputs);
+      sim.survey = survey;
+      chorusStep(sim, sim.step(inputs));
+      lift += w.flowSample.thermalUpdraft / 120;
+      range = Math.max(range, c.range);
+    }
+    expect(range).toBeLessThan(120);
+    expect(w.harmony).toBe(65);
+    return lift;
+  }
+  expect(intercept(true)).toBeGreaterThan(intercept(false) + 3);
+}, 15000);
