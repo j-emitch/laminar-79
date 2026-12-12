@@ -20,6 +20,7 @@ class Pickup {
   entry = false;
   signal = 0;
   locked = false;
+  plumeTicks = 0;
   rising = false;
   breached = false;
   airborne = false;
@@ -111,7 +112,17 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       return cue(`14 M DEEP · ${Math.round(distance)} M`);
     }
   }
-  if (f.medium === 'submerged' && vent < 68 && p.controls.pitch > .12 && p.vel.y > 0) a.rising = true;
+  // Count a real assisted climb. The thermal extends beyond the water jet
+  // during a breach, so neither an airborne updraft nor proximity suffices.
+  const supported = f.medium === 'submerged' && f.depthM >= 2 && vent < VENT.radius &&
+    p.flowSample.velocity.y > 1 && p.controls.pitch > .12 && p.vel.y > 0;
+  a.plumeTicks = supported ? a.plumeTicks + 1 : 0;
+  if (a.plumeTicks >= 12) a.rising = true;
+  if (f.medium === 'breaching' && !a.rising) {
+    c.coupled = false;
+    attempts.delete(p);
+    return cue('MISSED VENT · RISE');
+  }
   if (f.medium === 'breaching' && a.rising && p.vel.y > 0) a.breached = true;
   if (a.rising) return cue('RISE THROUGH SWELL');
   if (vent < 50) return cue('PULL UP AT VENT');

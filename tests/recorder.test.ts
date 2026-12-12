@@ -7,7 +7,8 @@ import { recorderApproach } from '../src/sim/recorder';
 import type { CraftTierId } from '../src/sim/types';
 
 function fly(tier: CraftTierId, miss = '', wait = 18) {
-  const sim = new FluidSimEngine(1979);
+  const early = miss === 'early';
+  const sim = new FluidSimEngine(early ? 5678 : 1979);
   const enc = region('twin_mirrors');
   const spawn: CraftSpawnConfig = {
     id: 'p', name: 'Pilot', isPlayer: true, tier, pos: enc.playerSpawnPos, vel: enc.playerSpawnVel,
@@ -20,22 +21,23 @@ function fly(tier: CraftTierId, miss = '', wait = 18) {
   const c = new ChorusFlight('practice', 'twin_mirrors');
   f.chorus = c;
   const cues = new Set<string>();
-  let pull = Infinity, lift = false;
+  let pull = Infinity, lift = false, nearest = Infinity;
   for (let i = 0; i < 1350; i++) {
-    if (p.pos.z <= 135) pull = Math.min(i, pull);
+    if (p.pos.z <= (early ? 218 : 135)) pull = Math.min(i, pull);
     const s = sim.step({ p: {
-      ...createEmptyRawKeys(), throttleMode:'persistent', throttleUp: i >= wait && i < 101,
-      pitchDown: i >= wait && i < (tier === 'stardust' ? 48 : 65) && miss !== 'idle',
-      pitchUp: i >= pull && i < pull+85 && miss !== 'sink',
+      ...createEmptyRawKeys(), throttleMode:'persistent', throttleUp: i >= wait && i < (early ? 102 : 101),
+      pitchDown: i >= wait && i < (early ? 28 : tier === 'stardust' ? 48 : 65) && miss !== 'idle',
+      pitchUp: i >= pull && i < pull + (early ? 109 : 85) && miss !== 'sink',
     }});
     if (miss === 'interrupted' && i === 485) continue;
     chorusStep(sim, s);
+    if (f.medium !== 'air') nearest = Math.min(nearest, Math.hypot(p.pos.x, p.pos.z - 100));
     if (f.medium !== 'air' && c.recorder) throw Error('premature recovery');
     cues.add(c.oceanCue);
     if (c.oceanCue.startsWith('LOCKED')) lift = true;
     if (c.recorder || i > 800 && !lift) break;
   }
-  return { c, f, lift, cues };
+  return { c, f, lift, cues, nearest };
 }
 
 it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recorder and clears the vent in a %s', tier => {
@@ -49,5 +51,14 @@ it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recor
 it.each(['idle', 'side', 'sink', 'interrupted'])('denies a %s approach', miss => {
   const { c, lift } = fly('sol_drifter', miss);
   expect(lift).toBe(['sink','interrupted'].includes(miss));
+  expect(c.recorder).toBe(false);
+});
+
+
+it('requires underwater support from the plume even after securing the recorder and pulling cleanly', () => {
+  const { c, f, lift, nearest } = fly('stardust', 'early', 19);
+  expect(lift).toBe(true);
+  expect(nearest).toBeGreaterThan(53);
+  expect(f.medium).toBe('air');
   expect(c.recorder).toBe(false);
 });
