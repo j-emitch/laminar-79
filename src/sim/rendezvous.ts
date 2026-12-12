@@ -83,7 +83,8 @@ function approachReport(c: ChorusFlight): string {
   const distance = Math.round(c.interceptSec < 0.05 ? c.range : c.missM) + 'M';
   const time = c.interceptSec.toFixed(1) + 'S';
   // Neither endpoint of a finite prediction establishes a closest pass.
-  const pass = c.interceptSec < 0.05 ? `RANGE ${distance} NOW`
+  const pass = c.rimEscape ? (c.interceptSec < 0.05 ? 'RIM HIT NOW' : `RIM HIT IN ${time}`)
+    : c.interceptSec < 0.05 ? `RANGE ${distance} NOW`
     : c.interceptSec >= c.horizonSec ? `RANGE ${distance} IN ${time}`
     : `PASS ${distance} IN ${time}`;
   const sign = c.playerBend >= 0.05 ? ' R' : c.playerBend <= -0.05 ? ' L' : '';
@@ -101,7 +102,10 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
   const v = vSub(wing.vel, p.vel);
   const mode = c.orbitJets ? 'SPACE' : p.controls.boostRequested ? 'BOOST'
     : (p.controls.throttleLever ?? p.controls.throttle) > 0 ? 'DRIVE' : 'IDLE';
-  const refresh = sim.tickCount % 12 === 0 || !c.orbitPlot?.startsWith(mode) || c.breakaway?.ticks === 1;
+  // A short collision prediction is cheap enough to update at flight
+  // rate. Never leave the previous escape on the glass after a dodge.
+  const refresh = sim.tickCount % 12 === 0 || !c.orbitPlot?.startsWith(mode) || c.breakaway?.ticks === 1 ||
+    (c.rimEscape && c.interceptSec <= 2.5);
   if (refresh) {
     plotApproach(c, sim.gravity, sim.simTime, p, wing, c.orbitJets, c.breakaway);
     c.orbitPlot = mode + ' ' + (c.horizonSec === 12 ? '12' : c.horizonSec.toFixed(1)) + 'S';
@@ -131,11 +135,11 @@ function action(c: ChorusFlight): string {
   return c.burnAhead > 0 ? 'SPACE + SHIFT' : 'SPACE + X';
 }
 
-function avoidLyra(c: ChorusFlight, p: AircraftState): string {
-  const { x, y, z } = project(c.lyraEscape, p);
-  if (Math.abs(z) > Math.max(Math.abs(x), Math.abs(y))) return z > 0 ? 'LYRA · SPACE + SHIFT' : 'LYRA · SPACE + X';
-  if (Math.abs(y) > Math.abs(x)) return y > 0 ? 'LYRA · SPACE · LIFT' : 'LYRA · SPACE · SINK';
-  return x > 0 ? 'LYRA · SPACE + E' : 'LYRA · SPACE + Q';
+function escapeBurn(exit: Vec3, p: AircraftState): string {
+  const { x, y, z } = project(exit, p);
+  if (Math.abs(z) > Math.max(Math.abs(x), Math.abs(y))) return z > 0 ? 'SPACE + SHIFT' : 'SPACE + X';
+  if (Math.abs(y) > Math.abs(x)) return y > 0 ? 'SPACE · LIFT' : 'SPACE · SINK';
+  return x > 0 ? 'SPACE + E' : 'SPACE + Q';
 }
 
 /** Advise on attitude through the transition back to lifting flight.
@@ -196,7 +200,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
     if (!c.joined && orion) predict(sim, c, p, wing);
     if (f.transit === 1) f.transit = 0.99;
     const burn = action(c);
-    c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
+    c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? 'LYRA · ' + escapeBurn(c.lyraEscape, p)
       : 'CONTACT · ' + (c.joined || burn.includes('TRIM') ? 'SPACE + Q' : burn);
     return;
   }
@@ -231,11 +235,16 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
     return;
   }
   predict(sim, c, p, wing);
+  if (c.rimEscape && c.interceptSec <= 2.5) {
+    c.matchedSeconds = 0;
+    c.orbitCue = 'EVADE · ' + escapeBurn(c.rimEscape, p);
+    return;
+  }
   // Formation is defined by relative velocity. A slow conjunction has
   // exactly the same five-second station-keeping requirement as a fast one.
   if (c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
     c.matchedSeconds = 0;
-    c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
+    c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? 'LYRA · ' + escapeBurn(c.lyraEscape, p)
       : c.breakaway ? 'VEER · ' + action(c)
       : c.range < 16 ? 'BREAK · ' + (c.range < 0.1 ? 'SPACE + Q' : action(c))
       : action(c) + ' · ' + c.relativeSpeed.toFixed(1) + ' M/S';
@@ -244,7 +253,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   c.matchedSeconds = Math.min(5, (Math.round(c.matchedSeconds * 120) + 1) / 120);
   // Only show completed tenths. The last fraction is still interruptible.
   const shown = Math.floor(c.matchedSeconds * 10) / 10;
-  c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
+  c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? 'LYRA · ' + escapeBurn(c.lyraEscape, p)
     : 'HOLD · ' + shown.toFixed(1) + ' / 5 S';
   if (c.matchedSeconds === 5) {
     c.joined = true;

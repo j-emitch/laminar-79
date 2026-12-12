@@ -47,6 +47,7 @@ export class ChorusFlight {
   orbitPlot?: string;
   orbitJets = false;
   orbitStruck = false;
+  rimEscape?: { x: number; y: number; z: number };
   breakaway?: Breakaway;
   jetFlow = { x: 0, y: 0, z: 0 };
   horizonSec = 12;

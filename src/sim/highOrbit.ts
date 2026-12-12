@@ -2,7 +2,7 @@ import { GravityField, type OrbitingBodyDef, type PlanetarySystemDef } from './g
 import type { CraftSpawnConfig } from './engine';
 import { spoolThrottle } from './controlLaw';
 import { bodyAxes, clamp, vAdd, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vScale, vSub, type Vec3 } from './math';
-import { breakawayAim, type Breakaway } from './orbitalContact';
+import { breakawayAim, rimSweep, type Breakaway } from './orbitalContact';
 import { cruiseJets, SPACE_ALTITUDE, translationJets, verticalTrim } from './passage';
 import { stepPropulsionAndBoost, type PropulsionInput } from './propulsion';
 import type { AircraftState } from './types';
@@ -32,6 +32,7 @@ export interface Prediction {
   horizonSec: number;
   missM: number;
   interceptSec: number;
+  rimEscape?: Vec3;
   lyraClearance: number;
   lyraIn: number;
   lyraEscape: Vec3;
@@ -91,6 +92,9 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
   };
   field.step(time);
   const pv = { ...p.vel }, wv = { ...w.vel }, pp = { ...p.pos }, wp = { ...w.pos };
+  const pilot = { pos: pp, vel: pv, wingspan: p.wingspan };
+  const wing = { pos: wp, vel: wv, wingspan: w.wingspan };
+  out.rimEscape = undefined;
   out.missM = vLen(vSub(wp, pp));
   out.interceptSec = 0;
   out.lyraClearance = Infinity;
@@ -113,6 +117,21 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
     const g = field.system.surfaceGravity;
     let flown = ticks;
     for (let j = 1; j <= ticks; ++j) {
+      // Just as in flight, sweep both rims before the next force step.
+      // There is no usable trajectory past a strike or its rebound.
+      const hit = rimSweep(pilot, wing, dt);
+      if (hit) {
+        out.horizonSec = out.interceptSec = i * dt + hit.time;
+        out.missM = vLen(vAddScaled(hit.offset, hit.relative, hit.time));
+        // Project the pilot onto the line normal to the encounter.
+        // A head-on tie takes the port side of Velvet's sidestep.
+        const track = vNorm(hit.relative);
+        const exit = vSub(vScale(track, vDot(hit.offset, track)), hit.offset);
+        const port = vec3(-track.z, 0, track.x);
+        out.rimEscape = vLenSq(exit) > 0.01 ? exit : vLenSq(port) > 0.01 ? port : vec3(-1, 0, 0);
+        flown = j - 1;
+        break;
+      }
       ++i;
       if (jets) {
         advance(pp, pv, gp, g + verticalTrim(pv.y));
@@ -166,6 +185,7 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
     // Keep the pure differential gravitational impulse for relative
     // guidance. The pilot sees their own net turn after drive damping.
     out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), flown * dt);
+    if (out.rimEscape) break;
     if (out.lyraClearance < ORBIT_CLEARANCE || Math.min(pp.y, wp.y) < SPACE_ALTITUDE) {
       out.horizonSec = i * dt;
       break;

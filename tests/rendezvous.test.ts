@@ -1,4 +1,4 @@
-import { lyraApproach } from '../src/sim/highOrbit';
+import { lyraApproach, plotApproach } from '../src/sim/highOrbit';
 import { orbitalContact } from '../src/sim/orbitalContact';
 import { FlightKeys } from '../src/sim/flightKeys';
 import { expect, it } from 'vitest';
@@ -100,7 +100,18 @@ it('does not bank an unbraked flyby, then recovers from behind without restartin
     free.step({ player: coast, [CHORUS]: coast });
     nearest = Math.min(nearest, vLen(vSub(free.aircraft[1].pos, free.aircraft[0].pos)));
     step({ signature: true });
-    if (!c.breakaway) projected = Math.min(projected, c.missM);
+    if (sim.tickCount === 1200) {
+      // Keep the former point-trajectory control separate. A live rim
+      // warning stops at physical contact before centres coincide.
+      const point = new ChorusFlight('practice', 'roche_slingshot');
+      const [p, w] = sim.aircraft;
+      plotApproach(point, sim.gravity, sim.simTime, { ...p, wingspan: 0 }, { ...w, wingspan: 0 }, true);
+      projected = point.missM;
+      expect(point.orbitStruck).toBe(false);
+      expect(c.missM).toBeCloseTo((p.wingspan + w.wingspan) / 2, 8);
+      expect(c.interceptSec).toBeLessThan(point.interceptSec);
+      expect(c.orbitReport).toContain('RIM HIT IN 5.0S');
+    }
     if (c.breakaway?.ticks === 1 || sim.tickCount === 1680) {
       plots.push({ gap: c.missM, at: sim.tickCount + c.interceptSec * 120 });
       if (sim.tickCount === 1680) expect(c.orbitReport).toContain('PASS 14M IN 2.2S');
@@ -170,6 +181,72 @@ it.each([[0, 8, true], [-4, 10, false], [4, 13, false]] as const)(
     expect(live).toBe(80);
     expect(c.joined || c.orbitStruck).toBe(false);
   }, 15000);
+
+// Fire forward jets, then pursue Velvet's evasive sidestep. Releasing
+// the stick at tick 350 leaves both saucers on inertial tracks.
+function chase(tier: CraftTierId, lateralTicks: number, until: number) {
+  const flight = launch(tier);
+  const { step, c } = flight;
+  let start = 0;
+  for (let i = 0; i < until; ++i) {
+    if (c.breakaway && !start) start = i;
+    step({ signature: true, throttleUp: i < 350, yawRight: !!start && i < start + lateralTicks });
+  }
+  expect(start).toBeGreaterThan(0);
+  return flight;
+}
+
+it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
+  'terminates the %s plot at the swept impact tick and discards post-contact Lyra readings', tier => {
+    const { c, sim, step } = chase(tier, 70, 360);
+    const [p, w] = sim.aircraft;
+    expect(c.orbitReport).toBe('RIM HIT IN 0.5S · BEND 0.0M/S');
+    expect(c.orbitCue).toBe('EVADE · SPACE + Q');
+    expect(c.interceptSec).toBe(c.horizonSec);
+    expect(c.interceptSec).toBeGreaterThan(0.46);
+    expect(c.interceptSec).toBeLessThan(0.49);
+    expect(c.missM).toBeCloseTo((p.wingspan + w.wingspan) / 2, 9);
+    const firstImpact = sim.tickCount + Math.ceil(c.interceptSec * 120);
+    while (sim.tickCount < firstImpact - 1) step({ signature: true });
+    expect(c.orbitStruck).toBe(false);
+    expect(c.orbitReport).toContain('RIM HIT NOW');
+    step({ signature: true });
+    expect(c.orbitStruck).toBe(true);
+    expect(c.orbitCue).toContain('CONTACT');
+    expect(c.orbitReport).not.toContain('RIM HIT');
+    expect(c.matchedSeconds).toBe(0);
+  });
+
+it('distinguishes a 16 cm rim clearance from a strike when pursuing the same break', () => {
+  const { c, step } = chase('sol_drifter', 8, 360);
+  const predicted = c.missM;
+  expect(c.orbitReport).toContain('PASS 10M IN 0.6S');
+  let closest = Infinity;
+  for (let i = 0; i < 120; ++i) {
+    step({ signature: true });
+    closest = Math.min(closest, c.range);
+    expect(c.orbitStruck).toBe(false);
+    expect(c.orbitReport).not.toContain('RIM HIT');
+  }
+  expect(closest - 9.7).toBeCloseTo(0.165, 3);
+  expect(predicted).toBeCloseTo(closest, 3);
+});
+
+it('flies the rim warning at four cues per second and recovers a clean joint hold', () => {
+  const { c, step } = chase('sol_drifter', 70, 270);
+  expect(c.orbitCue).toBe('EVADE · SPACE + Q');
+  let closest = Infinity;
+  let command = jetCommand('');
+  for (let i = 0; i < 1800 && !c.joined; ++i) {
+    if (i % 30 === 0) command = jetCommand(c.orbitCue);
+    step(command);
+    closest = Math.min(closest, c.range);
+    if (c.orbitStruck) throw Error('collision during escape');
+  }
+  expect(closest).toBeGreaterThan(12);
+  expect(c.matchedSeconds).toBe(5);
+  expect(c.joined).toBe(true);
+});
 
 // Aim at the other rim halfway through the very next fixed step.
 function incoming(x: number, y: number, closure: number) {
@@ -760,17 +837,20 @@ it('marks closing and opening endpoints as ranges and refreshes a drive change i
   for (let i = 0; i < 120; ++i) step({ signature: true });
   expect(c.orbitReport).toBe('RANGE 26M IN 12.0S · BEND 0.0M/S');
   step({});
-  expect(c.orbitPlot).toBe('DRIVE 12S');
-  expect(c.orbitReport).toMatch(/^PASS /);
+  expect(c.orbitPlot).toBe('DRIVE 4.4S');
+  expect(c.orbitReport).toBe('RIM HIT IN 4.4S · BEND 0.0M/S');
   step({ throttleCut: true });
   expect(c.orbitPlot).toMatch(/^IDLE /);
+  expect(c.orbitReport).toBe('PASS 90M IN 3.8S · BEND 0.0M/S');
   expect(c.horizonSec).toBeLessThan(12);
   step({ signature: true });
   expect(c.orbitPlot).toBe('SPACE 12S');
   expect(c.orbitReport).toMatch(/^RANGE /);
   for (let i = 0; i < 120 * 6; ++i) step({ signature: true });
+  expect(c.orbitReport).toBe('RIM HIT IN 7.8S · BEND 0.0M/S');
+  for (let i = 0; i < 120 * 6; ++i) step({ signature: true });
   expect(c.orbitReport).toMatch(/^PASS /);
-  for (let i = 0; i < 120 * 12; ++i) step({ signature: true });
+  for (let i = 0; i < 120 * 6; ++i) step({ signature: true });
   expect(c.orbitReport).toMatch(/^RANGE \d+M NOW/);
   expect(sim.getPlayer()!.flight!.transit).toBe(0);
 }, 15000);
