@@ -379,7 +379,7 @@ export class SoaringLine {
           const shortfall = Math.max(0, -excess - 2.3);
           const pressure = fast
             ? Math.max(0.11, 0.168 + 0.013 * excess + 0.0009 * excess ** 2 - 0.025 * shortfall)
-            : Math.max(0.35, Math.min(0.38, 0.35 + 0.06 * (p.vel.y - 12.3)));
+            : Math.max(0.35, Math.min(0.38, 0.35 + 0.10 * (p.vel.y - 12.2)));
           this.wavePush = 'PUSH ' + pressure.toFixed(2) + 's';
         }
         c.energyCue = phase > 0.55 ? 'RETRY · MISSIONS' : this.wavePush;

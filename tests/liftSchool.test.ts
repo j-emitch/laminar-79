@@ -278,3 +278,19 @@ it.each(['ridge', 'column'] as const)('permits both %s pressures a display frame
     expect(flight.impulse).toBe(0);
   }
 });
+
+it.each([[4, 32, 34], [3, 28, 38], [2, 32, 34], [1, 28, 38]])(
+  'keeps Sol on the next crest after a long pull or missed display refresh at %i ticks/frame',
+  (frame, quick, slow) => {
+    for (const sign of [-1, 0, 1]) {
+      const lag = sign > 0 ? slow : sign === 0 ? 30 : quick;
+      const flight = lesson('sol_drifter', 'wave', lag, frame, 0, 0, false, {
+        onset: sign ? [2 * sign, -4 * sign] : [frame, frame],
+        duration: [3 * sign, -4 * sign],
+      });
+      expect(flight.c.soaring, flight.calls.join('/') + flight.c.energyCue).toBe(true);
+      expect(flight.impulse).toBe(0);
+      expect(flight.retry).toBe(false);
+    }
+  }
+);
