@@ -80,22 +80,25 @@ function cell(v: number) {
 
 export interface SwellSample {
   height: number;
+  /** Interpolated shoreline mask from the displaced water triangle. */
+  signedDepth?: number;
   normal: Vec3;
   velocity: Vec3;
 }
 
-interface Vertex { pos: Vec3; velocity: Vec3 }
+interface Vertex { pos: Vec3; velocity: Vec3; depth: number }
 
 /** Gerstner position and its material derivative. Preserve the horizontal
  * motion when projecting a hull onto the rendered triangles. */
-export function waveVertex(field: TerrainField, x: number, z: number, time: number, outer = false, cachedScale?: number): Vertex {
+export function waveVertex(field: TerrainField, x: number, z: number, time: number, outer = false, cachedScale?: number, cachedDepth?: number): Vertex {
   const level = field.waterHeightAt(x, z);
   const river = field.riverMaskAt(x, z);
-  const scale = cachedScale ?? swellScale(field, x, z, level - field.heightAt(x, z), river);
+  const depth = cachedDepth ?? Math.fround(level - field.heightAt(x, z));
+  const scale = cachedScale ?? swellScale(field, x, z, depth, river);
   const pos = vec3(x, level, z), velocity = vec3();
-  if (scale <= .005) return { pos, velocity };
+  if (scale <= .005) return { pos, velocity, depth };
   const packet = waveGroup(x, z, time);
-  if (packet.amplitude === 0) return { pos, velocity };
+  if (packet.amplitude === 0) return { pos, velocity, depth };
   const follows = outer || river > .08;
   const dx = follows ? field.riverCenterX(z + 12) - field.riverCenterX(z - 12) : .72;
   const dz = follows ? 24 : .69;
@@ -117,7 +120,7 @@ export function waveVertex(field: TerrainField, x: number, z: number, time: numb
     velocity.y += packet.rate * s - packet.amplitude * omega * c;
     velocity.z += v * drift;
   }
-  return { pos, velocity };
+  return { pos, velocity, depth };
 }
 
 function triangle(x: number, z: number, a: Vertex, b: Vertex, c: Vertex): SwellSample | undefined {
@@ -131,6 +134,7 @@ function triangle(x: number, z: number, a: Vertex, b: Vertex, c: Vertex): SwellS
   const delta = vSub(c.velocity, a.velocity);
   return {
     height: a.pos.y + ab.y * u + ac.y * v,
+    signedDepth: a.depth + (b.depth - a.depth) * u + (c.depth - a.depth) * v,
     normal: vNorm(cross),
     velocity: vec3(lerp.x + v * delta.x, lerp.y + v * delta.y, lerp.z + v * delta.z),
   };
@@ -156,15 +160,27 @@ function point(field: TerrainField, i: number, j: number, time: number, row = 0)
   if (entry) {
     if (entry.time !== time) {
       entry.time = time;
-      entry.vertex = waveVertex(field, x, z, time, row > 0, entry.scale);
+      entry.vertex = waveVertex(field, x, z, time, row > 0, entry.scale, entry.vertex.depth);
     }
     return entry.vertex;
   }
   if (map.size >= 128) map.clear();
-  const coefficient = swellScale(field, x, z, field.waterHeightAt(x,z) - field.heightAt(x,z), field.riverMaskAt(x,z));
-  const vertex = waveVertex(field, x, z, time, row > 0, coefficient);
+  const depth = field.waterHeightAt(x,z) - field.heightAt(x,z);
+  const coefficient = swellScale(field, x, z, depth, field.riverMaskAt(x,z));
+  const vertex = waveVertex(field, x, z, time, row > 0, coefficient, Math.fround(depth));
   map.set(key, { scale: coefficient, time, vertex });
   return vertex;
+}
+
+/** Extend the shoreline onto dry rock only where the displaced triangle
+ * survives the signed-depth clip in the water shader. The full spectrum
+ * cannot reach a point 6.5 m above mean sea level. The radar and hull
+ * must agree even on a crest crossing a steep, partly flooded ledge. */
+export function coastalSurface(field: TerrainField, x: number, z: number, time: number, bed: number, level: number) {
+  if (level <= -900 || bed >= level + 6.5) return;
+  const sea = surfaceAt(field, x, z, time);
+  if (level - bed <= .05 && (sea.signedDepth ?? 0) < -.08) return;
+  return sea;
 }
 
 /** Exact intersection with the displaced triangle, including the diagonal

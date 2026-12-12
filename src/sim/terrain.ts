@@ -1,4 +1,4 @@
-import { surfaceAt } from './swell';
+import { coastalSurface } from './swell';
 import { clamp, lerp, smoothstep, vNorm, vec3, type Vec3 } from './math';
 import type { WaterfallDef, WorldClimateId } from './climate';
 
@@ -1827,9 +1827,7 @@ export class TerrainField {
       const sz = pos.z + dirZ * dist;
       const h = this.heightAt(sx, sz);
       const wl = this.waterHeightAt(sx, sz);
-      // A 6.5 m bound on summed displacement avoids querying dry hills.
-      const face = ocean && wl > -900 && h < wl + 6.5
-        ? surfaceAt(this, sx, sz, waveTime).height : wl;
+      const face = ocean ? coastalSurface(this, sx, sz, waveTime, h, wl)?.height ?? h : wl;
       const surface = !submerged && wl > -900 ? Math.max(h, face) : h;
       out[i] = surface - pos.y;
       if (i < 5 && out[i] > 2 && Math.max(h, wl) <= pos.y + 2) peaks |= 1 << i;
