@@ -1,4 +1,5 @@
 import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationStatus, hasContact, orbitalPrediction, wakeColor } from './formationScope';
+import { loadHistory, SIZE, SPAN, Trace } from './loadHistory';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
@@ -6,29 +7,12 @@ import { clamp } from '../sim/math';
 import type { SimSignals } from '../sim/types';
 import { loadWarning, routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
 
-const SPAN = 6;
-const SIZE = SPAN * 30 + 1;
-
-class Trace {
-  readonly time = new Float64Array(SIZE);
-  readonly hull = new Float32Array(SIZE);
-  readonly seat = new Float32Array(SIZE);
-  count = 0;
-  head = 0;
-
-  push(time: number, hull: number, seat: number) {
-    this.time[this.head] = time;
-    this.hull[this.head] = hull;
-    this.seat[this.head] = seat;
-    this.head = (this.head + 1) % SIZE;
-    this.count = Math.min(SIZE, this.count + 1);
-  }
-}
-
 // Local visual comparison only. A pass must traverse the producer's load, release and
 // exit phases in order, then settle. Never award a rating or infer a pass from boost.
 export class LoadScope {
-  readonly live = new Trace();
+  private readonly fallback = new Trace();
+  private history?: Trace;
+  get live() { return this.history ?? this.fallback; }
   private readonly references = new Map<string, Trace>();
   private readonly scores = new Map<string, number>();
   private region = '';
@@ -58,13 +42,15 @@ export class LoadScope {
       this.region = region;
       this.qualifications = count;
       this.lastSample = -Infinity;
-      this.live.count = 0;
+      this.fallback.count = 0;
       this.phase = this.previous = 'ready';
       this.entry = -Infinity;
     } else if (now === this.last) return;
     this.last = now;
-    if (now - this.lastSample >= 1 / 30 - 1e-6) {
-      this.live.push(now, data.hull, data.seat);
+    this.history = loadHistory(data.run, data.flight);
+    // Standalone displays without a simulation feed can only sample on paint.
+    if (!this.history && now - this.lastSample >= 1 / 30 - 1e-6) {
+      this.fallback.push(now, data.hull, data.seat);
       this.lastSample = now;
     }
     const earned = count === this.qualifications + 1;
@@ -175,7 +161,7 @@ export class LoadScope {
     ctx.fillStyle = '#387280';
     for (let i = 0; i <= SPAN; i++) ctx.fillRect(start + i * width / SPAN, compact ? 146 : 70, compact ? 3 : 2, compact ? 36 : 108);
     let peak = 0;
-    const plot = (trace: Trace, values: Float32Array, origin: number, color: string, thickness: number) => {
+    const plot = (trace: Trace, values: Float64Array, origin: number, color: string, thickness: number) => {
       ctx.beginPath();
       ctx.lineWidth = thickness;
       ctx.lineJoin = 'round';
@@ -183,7 +169,7 @@ export class LoadScope {
       for (let j = trace.count; j > 0; j--) {
         const i = (trace.head + SIZE - j) % SIZE;
         const x = start + (trace.time[i] - origin) * width / SPAN;
-        if (x < start || x > 497) continue;
+        if (x < start - 1e-6 || x > 497) continue;
         const value = values[i];
         ctx.lineTo(x, y(value));
         if (compact && values === this.live.seat && loadWarning(value) &&

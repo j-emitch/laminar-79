@@ -1,3 +1,4 @@
+import { recordLoad } from './cockpit/loadHistory';
 import { crewSwitchAvailable, hasContact, pressCrewSwitch } from './cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
@@ -1428,6 +1429,7 @@ class LaminarApp {
 
         if (player?.flight?.chorus) chorusInputs(this.sim, inputs);
         const stepSig = this.sim.step(inputs, FIXED_DT);
+        if (player) recordLoad(player, stepSig.simTime);
         if (player?.flight?.chorus) chorusStep(this.sim, stepSig);
         else if (player) this.flightJudge.step(player, stepSig);
         latchedDiscFire = latchedDiscFire || stepSig.recentDiscFire;
