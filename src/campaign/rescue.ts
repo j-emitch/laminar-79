@@ -134,6 +134,18 @@ function vector(p: AircraftState, target?: Vec3) {
   return ` · ${String(degrees).padStart(3, '0')}° ${Math.round(Math.hypot(x, z))} m`;
 }
 
+// In vacuum the rudder jets coast for a fraction of a second after release.
+// Call the throttle change on the predicted heading. Once aligned, hold the
+// nose steady while the northbound velocity unwinds into a southern track.
+function southTurn(p: AircraftState) {
+  const { forward, up } = bodyAxes(p.quat);
+  if (up.y < 0.6) return 'Level wings · turn 180°';
+  const error = Math.atan2(forward.x, forward.z) + 0.32 * p.omega.y;
+  if (Math.abs(error) < 0.075) return 'Centre · 180° · 50% power';
+  const key = error > 0 ? 'E' : 'Q';
+  return key + ' · turn 180° · ' + (Math.abs(error) > 0.5 ? '18%' : '50%') + ' power';
+}
+
 function level(p: AircraftState) {
   const axes = bodyAxes(p.quat);
   return axes.up.y > 0.93 && Math.abs(p.vel.y) < 12 && Math.abs(p.controls.roll) < 0.25;
@@ -189,6 +201,10 @@ export class Journey {
   // On that first frame and until the coast is earned, hold orbital height.
   get awaitingDrift() {
     return this.current.crossing ? this.current.maneuver === 'receive' : this.current.maneuver === 'drift';
+  }
+
+  get departing() {
+    return this.current.crossing;
   }
 
   get approachingLagoon() {
@@ -284,6 +300,8 @@ export class Journey {
         this.prompt = to + ' · ' + course + ' · ' + status;
       } else if (c.orbitJets) {
         this.prompt = 'Release Space · ' + (p.pos.y >= 1200 ? 'turn ' + course : 'climb');
+      } else if (this.direction === 'reverse') {
+        this.prompt = p.pos.y < 1250 ? '180° · climb to 1,250 m · 57%' : southTurn(p);
       } else if (p.pos.y >= 1200) {
         this.prompt = to + ' · turn ' + course + ' · hold for 900 m';
       } else {

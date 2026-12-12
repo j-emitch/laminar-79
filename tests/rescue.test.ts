@@ -11,6 +11,7 @@ import { FINISH, leg, readRescueLog, type Direction, type RescueLog } from '../s
 import { chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
+import { qFromAxisAngle } from '../src/sim/math';
 import { flightOf, QUALIFICATIONS } from '../src/sim/flightMastery';
 
 const full = { discoveries: [], qualifications: [...QUALIFICATIONS] };
@@ -611,4 +612,35 @@ it('stops the earned tape on the qualifying physics step even when the frame run
   expect(log.tape).toEqual(earned);
   expect(log.archive?.[0].finish).toEqual(earned);
   expect(log.tape?.samples.at(-1)?.[10]).toBe(0);
+});
+
+it('calls the southbound turn, expected stopping angle and paired clearance on both channels', () => {
+  const { c, f, fly, p, wing, sim } = approach(chain('reverse', chain('rescue'), 1), 'reverse');
+  function cue(bearing: number, yaw = 0) {
+    p.quat = qFromAxisAngle({ x: 0, y: 1, z: 0 }, -bearing * Math.PI / 180);
+    p.omega.y = yaw;
+    fly(1);
+    expect(expeditionVector(sim)).toBe(c.objective);
+    return chorusGuidance(f);
+  }
+  expect(cue(0)).toContain('1,250');
+  p.pos.y = wing.pos.y = 1250;
+  f.destination = 'twin_mirrors'; // wrong way, even when the solo arc is full
+  f.transit = 0.99;
+  expect(cue(10)).toContain('E · turn 180° · 18%');
+  expect(cue(350)).toContain('Q · turn 180° · 18%');
+  c.orbitJets = true;
+  expect(cue(45)).toContain('Release Space');
+  c.orbitJets = false;
+  f.destination = null;
+  f.transit = 0;
+  expect(cue(145, -0.7)).toContain('50%');
+  expect(cue(168, -0.7)).toContain('Centre');
+  expect(cue(168)).toContain('E · turn');
+  f.destination = 'free_flight';
+  f.transit = 0.99;
+  c.pairReady = false;
+  expect(cue(180)).toContain('regroup');
+  c.pairReady = true;
+  expect(cue(180)).toContain('Dip');
 });

@@ -102,3 +102,15 @@ it('gives both Crosswind pilots the return window and energy margin', () => {
     for (const cue of ['0.2 s', '2.5 m', 'TRK & HDG <4°', '>45 J/kg']) expect(words).toContain(cue);
   }
 });
+
+it('keeps the second wake catch in practice and the southbound throttle schedule in the expedition', () => {
+  const hints = (mode: 'practice' | 'rescue' | 'reverse') => {
+    const c = new ChorusFlight(mode, 'grand_harmonic');
+    const card = crewCard(c.start, c, 'sol_drifter', false);
+    expect(card.rows.length).toBeLessThanOrEqual(6);
+    return card.rows.flat().join(' ');
+  };
+  expect(hints('practice')).toMatch(/CARRY.*2.5 s/);
+  expect(hints('reverse')).toMatch(/DUST.*18%.*50%/);
+  expect(hints('rescue')).not.toMatch(/CARRY|18%/);
+});

@@ -38,6 +38,9 @@ export function expeditionVector(sim: FluidSimEngine): string {
     return 'Hold SPACE for jets · Shift / X forward and reverse · Q / E slide · Pitch to lift or sink';
   }
   if (sim.passage.inbound) return `${REGION_NAMES[f.world]} · Descend below 850 m to reopen both routes.`;
+  // A northbound climb can open the solo passage opposite the crew route.
+  // Repeat the actual clearance, never a dip into the wrong world.
+  if (orbit?.journey?.departing) return orbit.journey.guide();
   if (f.destination) {
     const cue = f.transit >= 0.99 ? 'Ease nose down to cross.' : 'Hold course. Dip as the planet grows.';
     return `${REGION_NAMES[f.destination]} · ${cue} Turn east or west to abort.`;

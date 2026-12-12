@@ -87,7 +87,8 @@ export function crewCard(world: FlightWorld, c: ChorusFlight, tier: CraftTierId,
           : ['D  /  ' + (tier === 'sol_drifter' ? '0.3 s' : '0.2 s'), 'Slide one span right. Release. Watch the mirror for a rock.'],
         ['WAKE', 'Match speed. Hold the rising edge for 1.2 s or more.'],
         ['ALIGN', 'Wait for SHARED. Widen the turn if Velvet sinks.'],
-        ['DUST', 'Aim for 210 m. Climb in the moving column together.']);
+        school ? ['CARRY', 'After the reply, bank toward Velvet. Hold fresh lift for 2.5 s.']
+          : ['DUST', 'Aim for 210 m. Climb in the moving column together.']);
       }
       break;
     case 'velvet_shear':
@@ -102,7 +103,8 @@ export function crewCard(world: FlightWorld, c: ChorusFlight, tier: CraftTierId,
   }
   const home = world === 'calibration' && c.joined && (!reverse || (c.journey?.stamps.length ?? 0) > 1);
   if (!school && !home) {
-    rows.push([reverse ? '180°  /  SOUTH' : '000°  /  NORTH', 'After the task, fly 900 m above 1,200 m. Dip to cross.']);
+    rows.push(reverse ? ['180°  /  SOUTH', 'At 1,250 m level off. Q/E at 18%. Set 50% near south. Dip after 900 m.']
+      : ['000°  /  NORTH', 'After the task, fly 900 m above 1,200 m. Dip to cross.']);
   }
   rows.push(['Y  /  RETRY', school ? 'Try a fresh line. Your rescue checkpoint stays safe.' : 'Regroup for another try. Wait for both pilots to recover.']);
   return { title: '02 // CHORUS-01 · ' + REGION_NAMES[world].toUpperCase(), rows };
