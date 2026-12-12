@@ -9,10 +9,11 @@ import { soarApproach } from '../src/sim/soaring';
 import type { CraftTierId } from '../src/sim/types';
 
 function fly(tier: CraftTierId, x: number, pull: number, pause: number, push: number,
-    variation?: 'boost' | 'calm' | 'passive') {
+    variation?: 'boost' | 'calm' | 'passive', crestShift = 0) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = soarApproach(enc.shearLayers[0], tier);
+  weather.shearLayers[0].billows.crestZ += crestShift;
   if (variation === 'calm') weather.shearLayers[0].billows.peak = 0;
   sim.initWorld({ ...enc, ...weather, encounterId: enc.id, expedition: true, spawns: [{
     id: 'p', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
@@ -87,4 +88,11 @@ it.each(['boost', 'calm', 'passive'] as const)('rejects %s on the same approach'
   if (variation === 'calm') expect(result.gain).toBeLessThan(0);
   if (variation === 'passive') expect(result.c.energyCue).toContain('RETRY');
   if (variation === 'boost') expect(result.impulse).toBeGreaterThan(0);
+});
+
+it('leads the first pull by ground speed as the crest moves along the approach', () => {
+  const early = fly('sol_drifter', 0, 35, 200, 42, 'passive', 15);
+  const late = fly('sol_drifter', 0, 35, 200, 42, 'passive', -15);
+  expect(early.pullLead - late.pullLead).toBeGreaterThan(50);
+  expect(early.pullLead - late.pullLead).toBeLessThan(70);
 });

@@ -96,12 +96,14 @@ function exitCue(p: AircraftState, gain: boolean, heading: number, track: number
   return gain ? 'HOLD STEADY' : 'LOW GAIN · RETRY';
 }
 
-function discCue(z: number, net: number) {
-  if (z > -177) return 'RELEASE · GLIDE';
-  if (z > -215) return 'PULL 0.42s';
-  if (z > -247) return 'RELEASE · RIDE';
-  if (z > -281) return 'PUSH 0.53s';
-  if (z > -341) return 'PULL 0.82s';
+// The disc has to settle its rim before it reaches the first updraft.
+// Phase is in wavelengths from the crest, increasing northbound.
+function discCue(phase: number, net: number) {
+  if (phase < -0.49) return 'RELEASE · GLIDE';
+  if (phase < -0.16) return 'PULL 0.42s';
+  if (phase < 0.11) return 'RELEASE · RIDE';
+  if (phase < 0.41) return 'PUSH 0.53s';
+  if (phase < 0.92) return 'PULL 0.82s';
   return 'RELEASE ' + signedWork(net);
 }
 
@@ -157,12 +159,15 @@ export class SoaringLine {
     const unsafe = p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
       (p.aero.blackoutFactor ?? 0) > 0.05 || p.flight.medium !== 'air' ||
       signals.recentTerrainScrape || signals.recentWaterSplash || p.aero.terrainProximityWarn;
+    const wave = layer.billows;
+    const phase = wave ? (wave.crestZ - p.pos.z) / wave.wavelength : 0;
+    const disc = p.tier === 'velvet_saucer';
     const missed = this.crosswind
       ? Math.hypot(p.pos.x - layer.centerX, p.pos.z - layer.centerZ) > layer.radius ||
         !this.pulled && c.netWork < -150 || !this.crossed && c.netWork < -320 ||
         this.crossed && !this.banked && p.vel.y < 0
-      : this.exercise === 'wave' && (p.pos.z < -520 || !this.crossed && p.pos.z < -310 ||
-        !this.pulled && p.pos.z < -270);
+      : this.exercise === 'wave' && (!wave || !wave.peak || phase > (disc ? 1.4 : 1.2) ||
+        !this.crossed && phase > 0.25 || !this.pulled && phase > 0.045);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
       this.interrupt();
@@ -170,8 +175,8 @@ export class SoaringLine {
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
         p.controls.throttleLever ? '0 · CUT POWER' :
         column && p.tier === 'velvet_saucer' && p.pos.z < 5 && p.pos.z > -93 ? 'PULL 1.5s' :
-        this.exercise === 'wave' && p.tier === 'velvet_saucer' && p.pos.z < -58 ?
-          (p.pos.z > -142 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
+        this.exercise === 'wave' && disc && phase > -1.52 ?
+          (phase < -0.79 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
       return;
     }
     if (column) {
@@ -209,7 +214,7 @@ export class SoaringLine {
       this.settled = this.wind = this.horizontalWind = this.drag = this.gravity = this.kineticDelta = 0;
       this.tick = sim.tickCount;
       c.energyCue = missed ? 'RETRY · MISSIONS' : this.crosswind ? 'READY · PULL' :
-        p.tier === 'velvet_saucer' ? discCue(p.pos.z, 0) : 'GLIDE TO SHEAR';
+        disc ? discCue(phase, 0) : 'GLIDE TO SHEAR';
       return;
     }
 
@@ -255,16 +260,25 @@ export class SoaringLine {
     } else if (this.crosswind) {
       c.energyCue = this.rollGuide.observe(p, layer, this.track, track, bank, heightError, this.crossed,
         this.pulled, signedWork(c.netWork));
-    } else if (p.tier === 'velvet_saucer') {
-      c.energyCue = p.pos.z < -397 ? 'RETRY · MISSIONS' : discCue(p.pos.z, c.netWork);
-    } else if (!this.pulled || !fast && p.pos.z > -212) {
-      c.energyCue = p.pos.z > -182 ? 'GLIDE TO SHEAR' : fast ? 'TAP PULL 0.1s' : 'PULL 0.3s';
-    } else if (!this.crossed || p.pos.z > (fast ? -285 : -304)) {
-      c.energyCue = 'RELEASE · RIDE ' + signedWork(c.netWork);
-    } else if (!this.pushed) {
-      c.energyCue = p.pos.z < -380 ? 'RETRY · MISSIONS' : fast ? 'PUSH 0.17s' : 'PUSH 0.35s';
+    } else if (!wave || p.vel.z >= 0) {
+      c.energyCue = 'TURN NORTH';
+    } else if (disc) {
+      c.energyCue = discCue(phase, c.netWork);
     } else {
-      c.energyCue = 'LEVEL ' + Math.round(this.altitude) + 'M ' + signedWork(c.netWork);
+      // The updraft begins a quarter wave before the crest and ends a
+      // quarter wave beyond it. Lead both crossings at current ground speed.
+      const period = wave.wavelength / -p.vel.z;
+      const toLift = (-0.25 - phase) * period;
+      const toSink = (0.25 - phase) * period;
+      if (!this.pulled || !fast && phase < -0.22) {
+        c.energyCue = toLift > 0.40 ? 'GLIDE TO SHEAR' : fast ? 'TAP PULL 0.1s' : 'PULL 0.3s';
+      } else if (!this.crossed || toSink > (fast ? 0.55 : 0.20)) {
+        c.energyCue = 'RELEASE · RIDE ' + signedWork(c.netWork);
+      } else if (!this.pushed) {
+        c.energyCue = phase > 0.55 ? 'RETRY · MISSIONS' : fast ? 'PUSH 0.17s' : 'PUSH 0.35s';
+      } else {
+        c.energyCue = 'LEVEL ' + Math.round(this.altitude) + 'M ' + signedWork(c.netWork);
+      }
     }
   }
 }
