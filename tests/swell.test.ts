@@ -109,3 +109,24 @@ it.each([0, Math.PI / angularFrequency(SWELLS[0])])('tracks the same waterline a
     previous = s.playerAgl;
   }
 });
+
+it('redirection at a moving face costs speed and depends on the hull and command', () => {
+  const ride = (tier: CraftTierId, yaw: number, flap: number) => {
+    const sim = pelagia(tier, 350, 705);
+    const p = sim.getPlayer()!;
+    const sea = surfaceAt(sim.terrain, p.pos.x, p.pos.z, .3);
+    p.controls.yaw = yaw;
+    p.controls.signature = flap;
+    const incoming = vLen(vSub(p.vel, sea.velocity));
+    skim(p, sea, false, 1/120);
+    const relative = vSub(p.vel, sea.velocity);
+    expect(vLen(relative)).toBeLessThan(incoming);
+    return { rise: vDot(relative, sea.normal), lateral: relative.x, speed: vLen(relative) };
+  };
+  const open = ride('sol_drifter',0,1), clean = ride('sol_drifter',0,0);
+  expect(open.rise).toBeGreaterThan(clean.rise + 1);
+  expect(open.speed).toBeLessThan(clean.speed);
+  const port = ride('velvet_saucer',-1,0), starboard = ride('velvet_saucer',1,0);
+  expect(port.speed).toBeCloseTo(starboard.speed, 8);
+  expect(starboard.lateral - port.lateral).toBeGreaterThan(5);
+});

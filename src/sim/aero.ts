@@ -1182,6 +1182,15 @@ export function blendWaterWrench(
     -rel.y * (drag + mass * normalRate) + flap * Math.min(8500, speed * speed * 4),
     -rel.z * drag
   );
+  // Stardust can entrain a rising jet in the boosted vortex. The foil
+  // turns the relative stream perpendicular to its local velocity. Keep
+  // the extra lift energy-neutral and charge for the larger wetted rim.
+  if (sheath > 0 && controls.signature > 0 && rel.z < 0 && current.y > 0) {
+    const rim = sheath * controls.signature * Math.min(1, current.y / 8);
+    const circulation = rim * Math.min(1, speed / 54) * mass * .18;
+    passive.y -= circulation * rel.z;
+    passive.z += circulation * rel.y - drag * rel.z * rim * .25;
+  }
   const world = qRotateVec(quat, vAdd(passive, poweredBody));
   world.y -= mass * gravityY * 1.015;
   const vertical = qInvRotateVec(quat, vec3(0, 1, 0));

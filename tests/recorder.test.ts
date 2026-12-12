@@ -6,7 +6,7 @@ import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
 import { recorderApproach } from '../src/sim/recorder';
 import type { CraftTierId } from '../src/sim/types';
 
-function fly(tier: CraftTierId, miss = '', wait = 18) {
+function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
   const early = miss === 'early';
   const sim = new FluidSimEngine(early ? 5678 : 1979);
   const enc = region('twin_mirrors');
@@ -22,13 +22,20 @@ function fly(tier: CraftTierId, miss = '', wait = 18) {
   f.chorus = c;
   const cues = new Set<string>();
   let pull = Infinity, lift = false, nearest = Infinity;
+  let liftSpeed = 0, charge = 0;
   for (let i = 0; i < 1350; i++) {
     if (p.pos.z <= (early ? 218 : 135)) pull = Math.min(i, pull);
     const s = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode:'persistent', throttleUp: i >= wait && i < (early ? 102 : 101),
       pitchDown: i >= wait && i < (early ? 28 : tier === 'stardust' ? 48 : 65) && miss !== 'idle',
+      boost: ring !== undefined && i >= pull && i < pull + 115,
+      signature: ring === true && i >= pull && i < pull + 115,
       pitchUp: i >= pull && i < pull + (early ? 109 : 85) && miss !== 'sink',
     }});
+    if (i === pull + 93) {
+      liftSpeed = p.vel.y;
+      charge = p.aero.boostCharge!;
+    }
     if (miss === 'interrupted' && i === 485) continue;
     chorusStep(sim, s);
     if (f.medium !== 'air') nearest = Math.min(nearest, Math.hypot(p.pos.x, p.pos.z - 100));
@@ -37,7 +44,7 @@ function fly(tier: CraftTierId, miss = '', wait = 18) {
     if (c.oceanCue.startsWith('LOCKED')) lift = true;
     if (c.recorder || i > 800 && !lift) break;
   }
-  return { c, f, lift, cues, nearest };
+  return { c, f, lift, cues, nearest, liftSpeed, charge };
 }
 
 it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recorder and clears the vent in a %s', tier => {
@@ -61,4 +68,12 @@ it('requires underwater support from the plume even after securing the recorder 
   expect(nearest).toBeGreaterThan(53);
   expect(f.medium).toBe('air');
   expect(c.recorder).toBe(false);
+});
+
+
+it('turns Stardust momentum into a stronger breach with a boosted vortex in the jet', () => {
+  const rim = fly('stardust', '', 18, true), bare = fly('stardust', '', 18, false);
+  expect(rim.charge).toBeCloseTo(bare.charge, 6);
+  expect(rim.liftSpeed).toBeGreaterThan(bare.liftSpeed + .3);
+  expect(rim.c.recorder).toBe(true);
 });

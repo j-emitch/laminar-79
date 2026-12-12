@@ -1,6 +1,6 @@
 import { surfaceAt, type SwellSample } from './swell';
 import { flightOf } from './flightMastery';
-import { smoothstep, vAddScaled, vDot, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
+import { smoothstep, vAddScaled, vCross, vDot, vScale, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
 import type { TerrainBiomeId, TerrainField, TerrainSample } from './terrain';
 import type { AircraftState, FlowSample } from './types';
 
@@ -201,17 +201,28 @@ export function skim(craft: AircraftState, sea: SwellSample, planing: boolean, d
   craft.pos.y = sea.height + HULL_CLEARANCE;
   if (closing <= 0) return;
   const sol = craft.tier === 'sol_drifter', velvet = craft.tier === 'velvet_saucer';
-  const bounce = sol ? .42 : velvet ? .34 : .35;
+  // Deploying the Drifter's flaps adds wetted area. Its broad shoes catch
+  // the crest and trade more forward speed for a stronger, controlled hop.
+  const flap = sol ? craft.controls.signature : 0;
+  const bounce = sol ? .42 + .21 * flap : velvet ? .34 : .35;
   const incidence = smoothstep(1, 8, closing);
-  const tangent = vAddScaled(relative, sea.normal, closing);
+  let tangent = vAddScaled(relative, sea.normal, closing);
+  // The Saucer can deflect the sheet of water to ride laterally. Rotate
+  // momentum in the wave plane so the slide cannot create kinetic energy.
+  const face = smoothstep(.02, .17, Math.hypot(sea.normal.x, sea.normal.z));
+  if (velvet && face > 0) {
+    const turn = craft.controls.yaw * face * Math.min(.135, .013 * closing);
+    const across = vCross(tangent, sea.normal);
+    tangent = vAddScaled(vScale(tangent, Math.cos(turn)), across, Math.sin(turn));
+  }
   const speed = Math.hypot(tangent.x, tangent.y, tangent.z);
   // A fast skimming keel redirects up to 2 m/s of tangential momentum.
   // Charge for the lift even at a glancing angle. Below planing speed the
   // hull settles to the surface without receiving an artificial kick.
   const lift = Math.min(2, .035 * speed) * (planing ? smoothstep(.4, 1.5, closing) : 1);
   const rebound = Math.max(lift, closing * bounce * incidence);
-  const drag = planing ? dt * (sol ? .12 : velvet ? .15 : .21)
-    : sol ? .027 : velvet ? .035 : .04;
+  const drag = planing ? dt * (sol ? .12 + flap * .39 : velvet ? .15 : .21)
+    : sol ? .027 + flap * .049 : velvet ? .035 : .04;
   const loss = Math.max(0, rebound * rebound - closing * closing);
   const retention = Math.min(1 - drag, Math.sqrt(Math.max(0, 1 - loss / Math.max(1e-9, speed*speed))));
   craft.vel = vAddScaled(vAddScaled(sea.velocity, tangent, retention), sea.normal, rebound);
