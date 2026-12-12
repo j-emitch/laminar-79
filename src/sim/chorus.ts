@@ -1,5 +1,5 @@
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
-import { createEmptyRawKeys } from './controlLaw';
+import { Wingmate, velvetInputs, observeVelvet } from './velvetPilot';
 import { bodyAxes, vDot, vLen, vSub } from './math';
 import type { FlightWorld } from './flightMastery';
 import type { AircraftState, RawKeyState, SimSignals } from './types';
@@ -27,7 +27,7 @@ export class ChorusFlight {
   matchedSeconds = 0;
   joined = false;
   orbitCue = '';
-  // Velvet
+  readonly wingmate = new Wingmate();
   leading = false;
   sharedLift = false;
   exchanged = false;
@@ -36,7 +36,9 @@ export class ChorusFlight {
   pilotCue = '';
   // Campaign
   objective = '';
-  constructor(readonly mode: Mission, readonly start: FlightWorld) {}
+  constructor(readonly mode: Mission, readonly start: FlightWorld) {
+    this.leading = mode === 'reverse';
+  }
 }
 
 export function wingSpawn(player: CraftSpawnConfig, world: FlightWorld): CraftSpawnConfig {
@@ -47,7 +49,7 @@ export function wingSpawn(player: CraftSpawnConfig, world: FlightWorld): CraftSp
     vel.z += 8;
   } else {
     pos.z += 32;
-    pos.x += 6;
+    pos.x += world === 'grand_harmonic' || world === 'velvet_shear' ? 18 : 12;
   }
   return {
     id: CHORUS, name: 'Velvet Shear', tier: 'velvet_saucer', isPlayer: false,
@@ -79,7 +81,7 @@ export function chorusInputs(sim: FluidSimEngine, inputs: Record<string, RawKeyS
   const c = p?.flight?.chorus;
   if (!p || !c) return;
   const wing = sim.aircraft.find(a => a.id === CHORUS);
-  if (wing) inputs[wing.id] = { ...createEmptyRawKeys(), throttleMode: 'persistent' };
+  if (wing) inputs[wing.id] = velvetInputs(sim, c, p, wing);
 }
 
 export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
@@ -91,6 +93,6 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   // Energy observation
   // Ocean observation
   // Orbital observation
-  // Pilot observation
+  observeVelvet(c, p, wing);
   // Expedition observation
 }

@@ -1,3 +1,4 @@
+import { saharaApproach, calypsoApproach } from './sim/velvetPilot';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -1223,6 +1224,8 @@ class LaminarApp {
     ];
 
     if (chorus) {
+      if (chorus.start === 'velvet_shear') calypsoApproach(spawns[0]);
+      if (chorus.start === 'grand_harmonic') saharaApproach(spawns[0]);
       if (chorus.start === 'roche_slingshot') {
         spawns[0].pos = { x: 0, y: 1550, z: 300 };
         spawns[0].vel = { x: 0, y: 0, z: -80 };
