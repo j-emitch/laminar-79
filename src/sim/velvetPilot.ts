@@ -280,6 +280,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const route = nearPlume && p.flight?.world === 'velvet_shear'
     ? vNorm(vec3(fix.x - w.pos.x, 0, fix.z - w.pos.z)) : undefined;
   let sink = 0;
+  let enteringColumn = false;
   m.highApproach = false;
   if (nearPlume && p.flight?.world === 'grand_harmonic') {
     // Predict the dust column at the closest approach. Reaching its hot
@@ -288,10 +289,11 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
     const eta = along / Math.max(35, vDot(w.vel, h));
     // An early descent avoids the 270 m shear and the moon beyond it.
     // Leave time for a normal stick push without chasing a missed mark.
-    m.highApproach = eta > 3 && eta < 11 && p.pos.y > 230 &&
+    m.highApproach = eta > (m.lowLine ? 0 : 3) && eta < 11 && p.pos.y > 230 &&
       p.vel.y > -7 && (p.aero.agl ?? 0) > 120;
     if (eta > 0 && eta < 9) {
       const lead = dustColumnAt(sim.simTime + eta);
+      enteringColumn = true;
       // Prefer a nearby rising column when a lateral chase would split
       // the formation. The moving source is always the first choice.
       const source = sim.flowField.thermals.find(t => t.id !== DUST_COLUMN &&
@@ -300,7 +302,10 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
       const aim = source && Math.abs(lead.x - w.pos.x) > 80 ? vec3(source.x, lead.y, source.z) : lead;
       const intercept = vDot(vSub(aim, w.pos), starboard) / Math.max(2, eta);
       lateralError += clamp(intercept - vDot(w.vel, starboard), -12, 12) * 0.75;
-      sink = clamp((p.pos.y - lead.y) / 2, 0, 28) * clamp((86 - c.range) / 23, 0, 1);
+      // If a low arrival starts to balloon, halve the vertical offset
+      // to keep the pair together through the rising column.
+      const interceptHeight = clamp((p.pos.y - lead.y) / 2, 0, 28);
+      sink = interceptHeight * (m.lowLine ? 0.5 : 1) * clamp((86 - c.range) / 23, 0, 1);
     }
   }
   if (m.moon) lateralError += m.sidestep * 9;
@@ -339,8 +344,11 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   } else if (!m.lowLine && c.range < 60 && Math.max(p.pos.y, w.pos.y) <= dustColumnAt(sim.simTime).y) {
     m.lowLine = true;
   }
+  // Give back six metres of lead before the follower pitches up. Retain
+  // enough turbine speed to follow them out of the plume without a surge.
+  const stationRange = enteringColumn ? 34 : 40;
   const wait = m.lowLine && !avoid && w.pos.y < 500 && Number.isFinite(c.range)
-    ? clamp((c.range - 40) * 1.3, 0, 25) : 0;
+    ? clamp((c.range - stationRange) * 1.3, 0, 25) : 0;
   const speedError = closing + clamp(((c.leading ? 40 - wait : -32) - station) * 0.35, -20, 20);
   const feed = high ? 0.5 : 0.24 + w.aero.airspeed * 0.005;
   const lever = w.controls.throttleLever ?? w.controls.throttle;
@@ -355,7 +363,8 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
     c.wakePower > 1.3 && (w.flowSample.foreignWake?.y ?? 0) > 0.16;
   m.resting = recoveryWindow && station > -39 && closing < 3.5;
   const max = m.resting ? 0.55 : 0.82 - m.strain * 0.24;
-  const demand = clamp(feed + speedError * 0.095 + climb * 0.025, high ? 0.5 : wait > 10 ? 0 : 0.15, max);
+  const floorPower = m.lowLine && enteringColumn && p.vel.y > 12 ? 0.42 : wait > 10 ? 0 : 0.15;
+  const demand = clamp(feed + speedError * 0.095 + climb * 0.025, high ? 0.5 : floorPower, max);
   k.throttleUp = lever < demand - 0.008;
   k.throttleDown = lever > demand + 0.008;
   if (avoid) m.salute = 0;

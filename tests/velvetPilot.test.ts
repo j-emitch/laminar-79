@@ -256,7 +256,7 @@ it.each([1450, 1690, 2000])('rejects a cancelled Calypso correction starting on 
   expect(c.exchanged || c.wingmate.matched).toBe(false);
 });
 
-it.each([245, 300, 344, 400])('uses more real rising air by leading the dust column from x=%i', x => {
+it.each([245, 270, 300, 344, 355, 400])('uses more real rising air by leading the dust column from x=%i', x => {
   function intercept(guidance: boolean) {
     const sim = new FluidSimEngine(1979);
     const enc = region('grand_harmonic');
@@ -284,6 +284,10 @@ it.each([245, 300, 344, 400])('uses more real rising air by leading the dust col
     expect(range).toBeLessThan(90);
     expect(peakSpeed).toBeLessThan(27);
     if (x === 300) expect(range).toBeLessThan(72);
+    if (x === 270 || x === 355) {
+      expect(range).toBeLessThan(76);
+      expect(peakSpeed).toBeLessThan(16);
+    }
     expect(w.harmony).toBe(65);
     return lift;
   }
@@ -685,3 +689,32 @@ it('distinguishes an undersized gesture from an early reversal', () => {
   expect(shallow.c.pilotCue).toBe('ROCK · DEEPER 1-2-1');
   expect(shallow.c.answered || shallow.c.leading).toBe(false);
 });
+
+it('holds the reverse line from the first wingtip transfer to a shared dust crossing', () => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('grand_harmonic');
+  const player = spawn('grand_harmonic');
+  const wing = wingSpawn(player, 'grand_harmonic');
+  wing.pos.z = player.pos.z - 32;
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+  const [p, w] = sim.aircraft;
+  const c = p.flight!.chorus = new ChorusFlight('reverse', 'grand_harmonic');
+  c.joined = true;
+  // Velvet has already flown home once. The tighter echelon changes
+  // which filaments the player crosses along the 2.5 km approach.
+  Object.assign(c.wingmate, { strain: 0.05, liftShared: true, traded: true, saluted: true });
+  let playerLift = 0, wingLift = 0, separation = 0;
+  for (let i = 0; i < 3880; i++) {
+    const inputs = { player: { ...trim, rollRight: i < 20, rollLeft: i >= 740 && i < 788,
+      pitchUp: i >= 3050 && i < 3062 } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    separation = Math.max(separation, c.range);
+    if (p.vel.y > 0) playerLift = Math.max(playerLift, p.flowSample.thermalUpdraft);
+    if (w.vel.y > 0) wingLift = Math.max(wingLift, w.flowSample.thermalUpdraft);
+  }
+  expect(c.leading && c.sharedLift).toBe(true);
+  expect(Math.min(wingLift, playerLift)).toBeGreaterThan(4);
+  expect(separation).toBeLessThan(55);
+  expect(w.harmony).toBe(65);
+}, 30000);
