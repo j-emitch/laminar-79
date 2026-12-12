@@ -144,6 +144,8 @@ it('shows the first collidable face at keel height between Gaia grid rows from e
   // First three rays bracket the stock Drifter's x at impact on the 106 m/s approach.
   for (const [x, z, keel, yaw] of [
     [-3.1645, 791.4, 9.43, 0], [-4.1645, 791.4, 9.43, 0], [-2.1645, 791.4, 9.43, 0],
+    // These two grazing intersections are only about 7.5 cm wide.
+    [16.485, 790.97, 7.54, 0], [18.165, 792.33, 10.60, Math.PI + 0.214],
     [-3.1645, 791.4, 9.43, -0.198], [-8.35, 790.5, 13.25, Math.PI - 0.3],
     [23.27, 794.99, 14.9, 0.31], [24.28, 794.99, 12.7, -0.29], [-7.03, 790.87, 20.1, Math.PI + 0.39],
     [23.27, 794.99, 14.9, Math.PI / 2], [-6.1, 790.5, 11.8, -Math.PI / 2],

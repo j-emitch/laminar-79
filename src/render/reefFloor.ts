@@ -9,22 +9,51 @@ const COUNT = WIDTH * WIDTH;
 const DETAIL = 32; // refine steep faces within 64 m of the pilot
 const DIVISIONS = 8;
 const STRIDE = DIVISIONS + 1;
+const STEP = CELL / DIVISIONS;
 const MAX_PATCHES = (2 * DETAIL) ** 2;
 
 interface Patch {
   x: number;
   z: number;
-  heights: Float32Array;
+  vertices: Float32Array;
 }
 
 function samplePatch(terrain: TerrainField, x: number, z: number): Patch {
-  const heights = new Float32Array(STRIDE * STRIDE);
-  for (let j = 0; j < STRIDE; j++) {
-    for (let i = 0; i < STRIDE; i++) {
-      heights[j * STRIDE + i] = terrain.heightAt(x + CELL * i / DIVISIONS, z + CELL * j / DIVISIONS);
+  // A one-sample border gives adjacent patches identical crest positions.
+  const stride = STRIDE + 2;
+  const samples = new Float32Array(stride * stride);
+  for (let j = 0; j < stride; j++) {
+    for (let i = 0; i < stride; i++) {
+      samples[j * stride + i] = terrain.heightAt(x + (i - 1) * STEP, z + (j - 1) * STEP);
     }
   }
-  return { x, z, heights };
+
+  const vertices = new Float32Array(3 * STRIDE * STRIDE);
+  for (let j = 0; j < STRIDE; j++) {
+    for (let i = 0; i < STRIDE; i++) {
+      const k = (j + 1) * stride + i + 1;
+      const wx = x + i * STEP, wz = z + j * STEP;
+      const h = samples[k];
+      // A grazing ridge can be thinner than a quarter metre. Move the
+      // nearest vertex towards its measured peak by less than half a cell.
+      const acrossX = Math.max(samples[k - 1], samples[k + 1]);
+      const acrossZ = Math.max(samples[k - stride], samples[k + stride]);
+      const axis = acrossX < acrossZ ? 1 : stride;
+      let peak = h, shift = 0;
+      if (h >= Math.min(acrossX, acrossZ) && h - Math.min(samples[k - axis], samples[k + axis]) > 0.45) {
+        for (let offset = -7; offset <= 7; offset++) {
+          const d = offset * STEP / 16;
+          const height = axis === 1 ? terrain.heightAt(wx + d, wz) : terrain.heightAt(wx, wz + d);
+          if (height > peak) { peak = height; shift = d; }
+        }
+      }
+      const v = (j * STRIDE + i) * 3;
+      vertices[v] = axis === 1 ? wx + shift : wx;
+      vertices[v + 1] = peak;
+      vertices[v + 2] = axis === 1 ? wz : wz + shift;
+    }
+  }
+  return { x, z, vertices };
 }
 
 /**
@@ -46,13 +75,21 @@ export function reefFloor(terrain: TerrainField) {
   const fine = new Uint8Array(COUNT);
   let originX = 0, originZ = 0, cursor = 0, indices = 0;
 
-  function quad(a: number, width: number) {
+  function triangle(a: number, b: number, c: number) {
     faces.array[indices++] = a;
-    faces.array[indices++] = a + width;
-    faces.array[indices++] = a + 1;
-    faces.array[indices++] = a + 1;
-    faces.array[indices++] = a + width;
-    faces.array[indices++] = a + width + 1;
+    faces.array[indices++] = b;
+    faces.array[indices++] = c;
+  }
+
+  function quad(a: number, width: number, reverse = false) {
+    const b = a + 1, c = a + width, d = c + 1;
+    if (reverse) {
+      triangle(a, c, d);
+      triangle(a, d, b);
+    } else {
+      triangle(a, c, b);
+      triangle(b, c, d);
+    }
   }
 
   function edge(a: number, step: number, i: number) {
@@ -87,14 +124,26 @@ export function reefFloor(terrain: TerrainField) {
       if (!patch || patch.x !== x || patch.z !== z) patch = patches[k] = samplePatch(terrain, x, z);
       for (let j = 0; j < STRIDE; j++) {
         for (let i = 0; i < STRIDE; i++) {
-          let h = patch.heights[j * STRIDE + i];
-          // Stitch only the outside edge to the adjacent unsplit triangle.
-          if (j === 0 && !fine[k - WIDTH]) h = edge(k, 1, i);
-          if (j === DIVISIONS && !fine[k + WIDTH]) h = edge(k + WIDTH, 1, i);
-          if (i === 0 && !fine[k - 1]) h = edge(k, WIDTH, j);
-          if (i === DIVISIONS && !fine[k + 1]) h = edge(k + 1, WIDTH, j);
-          if (i < DIVISIONS && j < DIVISIONS) quad(count, STRIDE);
-          points.setXYZ(count++, x + CELL * i / DIVISIONS, h, z + CELL * j / DIVISIONS);
+          const v = 3 * (j * STRIDE + i);
+          const p = patch.vertices;
+          // Connect higher opposing corners so the diagonal follows the ridge.
+          if (i < DIVISIONS && j < DIVISIONS) {
+            quad(count, STRIDE, p[v + 1] + p[v + 3 * STRIDE + 4] > p[v + 4] + p[v + 3 * STRIDE + 1]);
+          }
+          const side = i === 0 ? -1 : i === DIVISIONS ? 1 : 0;
+          const row = j === 0 ? -WIDTH : j === DIVISIONS ? WIDTH : 0;
+          // At the perimeter stitch to the unsplit edge, including the
+          // corner shared by two fine cells and a coarse diagonal neighbour.
+          if (side && row && !fine[k + side + row]) {
+            const corner = k + (side > 0 ? 1 : 0) + (row > 0 ? WIDTH : 0);
+            points.setXYZ(count++, x + STEP * i, points.getY(corner), z + STEP * j);
+          } else if (row && !fine[k + row]) {
+            points.setXYZ(count++, x + STEP * i, edge(k + Math.max(0, row), 1, i), z + STEP * j);
+          } else if (side && !fine[k + side]) {
+            points.setXYZ(count++, x + STEP * i, edge(k + Math.max(0, side), WIDTH, j), z + STEP * j);
+          } else {
+            points.setXYZ(count++, p[v], p[v + 1], p[v + 2]);
+          }
         }
       }
     }
