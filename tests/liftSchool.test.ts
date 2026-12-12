@@ -13,7 +13,8 @@ type Lesson = 'wave' | 'column' | 'ridge';
 // Fly solely from the visible calls. Take each pressure once, using the
 // indicated duration rounded to 120 Hz. No world state steers the craft.
 function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: number,
-    error = 0, pushDelay = 0, handsOff = false) {
+    error = 0, pushDelay = 0, handsOff = false,
+    variations?: { onset: number[]; duration: number[] }) {
   const sim = new FluidSimEngine(1979);
   const world = exercise === 'column' ? 'grand_harmonic' : 'calibration';
   const enc = region(world);
@@ -37,10 +38,14 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
   const inverted = frame === 2;
   const calls = new Set<string>();
   let impulse = 0, peak = 0, warning = false;
+  let stalled = false, retry = false, minLoad = 0;
   press('Digit0', 0, 2);
   for (let i = 0; i < (exercise === 'ridge' ? 2000 : 1160); i++) {
     const signals = sim.step({ p: keys.sample(i * 1000 / 120, inverted) });
     chorusStep(sim, signals);
+    minLoad = Math.min(minLoad, p.aero.gLoad);
+    stalled ||= p.aero.isStalled;
+    retry ||= p.flight!.cue.includes('RETRY');
     peak = Math.max(peak, Math.abs(p.aero.gLoad));
     if (p.controls.throttle === 0) impulse += p.aero.energyBudget!.poweredImpulse;
     if (c.soaring || c.glide.chain.earned.size === 3 || c.glide.column.earned) break;
@@ -58,10 +63,29 @@ function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: numbe
     const code = axis === 'LEFT' ? 'KeyA' : axis === 'RIGHT' ? 'KeyD'
       : (axis === 'PULL') !== inverted ? 'KeyS' : 'KeyW';
     const duration = Math.round(120 * Number(stroke[2]));
-    press(code, i + delay + (axis === 'PUSH' ? pushDelay : 0), duration + (axis === 'PUSH' ? 0 : error));
+    const onset = variations?.onset[calls.size - 1] ?? (axis === 'PUSH' ? pushDelay : 0);
+    const length = variations?.duration[calls.size - 1] ?? (axis === 'PUSH' ? 0 : error);
+    press(code, i + delay + onset, duration + length);
   }
-  return { c, impulse, peak, calls: [...calls], warning };
+  return { c, impulse, peak, minLoad, stalled, retry, calls: [...calls], warning };
 }
+
+it.each([
+  [24, 4, 1], [30, 2, -1], [36, 4, -1], [42, 2, 1],
+])('keeps the disc attached through the whole wave after a %i tick response', (lag, frame, sign) => {
+  const flight = lesson('velvet_saucer', 'wave', lag, frame, 0, 0, false, {
+    onset: [1, -3, 3, -2].map(v => v * sign),
+    duration: [2, -2, 2, -2].map(v => v * sign),
+  });
+  expect(flight.calls).toEqual(['PULL 1.28s', 'PULL 0.42s', 'PUSH 0.53s', 'PULL 0.82s']);
+  expect(flight.retry).toBe(false);
+  expect(flight.stalled).toBe(false);
+  expect(flight.minLoad).toBeGreaterThan(-2);
+  expect(flight.peak).toBeLessThan(5);
+  expect(flight.c.soaring).toBe(true);
+  expect(flight.c.netWork).toBeGreaterThan(100);
+  expect(flight.impulse).toBe(0);
+});
 
 it.each([
   ['stardust', 24, 4, -3], ['stardust', 42, 2, 3],

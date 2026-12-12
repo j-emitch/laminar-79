@@ -11,13 +11,14 @@ import type { AircraftState, CraftTierId, ShearLayerDef, SimSignals } from './ty
 /** The exercise shares its weather with every airfoil, plume and particle.
  * No change to the original Aurelia sortie or solo expedition. */
 export function soarApproach(layer: ShearLayerDef, tier: CraftTierId = 'sol_drifter') {
-  // The low-aspect disc needs the steeper, shorter wave above the tarn.
+  // The low-aspect disc follows the thinner inversion above the tarn.
+  // A broad crest lets the unpowered rim ride the return flow attached.
   if (tier === 'velvet_saucer') return {
     playerSpawnPos: vec3(0, 246, 15),
     playerSpawnVel: vec3(0, 0, -65),
     shearLayers: [{
       ...layer, upperWind: vec3(3, 0, -54), lowerWind: vec3(0, 0, -5),
-      billows: { crestZ: -234, wavelength: 116, peak: 38, depth: 50, span: 120 },
+      billows: { crestZ: -202, wavelength: 190, peak: 21, depth: 10, span: 120 },
     }],
   };
   return {
@@ -103,11 +104,11 @@ function exitCue(p: AircraftState, gain: boolean, heading: number, track: number
 // The disc has to settle its rim before it reaches the first updraft.
 // Phase is in wavelengths from the crest, increasing northbound.
 function discCue(phase: number, net: number) {
-  if (phase < -0.49) return 'RELEASE · GLIDE';
-  if (phase < -0.16) return 'PULL 0.41s';
-  if (phase < 0.11) return 'RELEASE · RIDE';
-  if (phase < 0.41) return 'PUSH 0.53s';
-  if (phase < 0.92) return 'PULL 0.82s';
+  if (phase < -0.126) return 'RELEASE · GLIDE';
+  if (phase < 0.07) return 'PULL 0.42s';
+  if (phase < 0.23) return 'RELEASE · RIDE';
+  if (phase < 0.415) return 'PUSH 0.53s';
+  if (phase < 0.69) return 'PULL 0.82s';
   return 'RELEASE ' + signedWork(net);
 }
 
@@ -181,12 +182,15 @@ export class SoaringLine {
     const wave = layer.billows;
     const phase = wave ? (wave.crestZ - p.pos.z) / wave.wavelength : 0;
     const disc = p.tier === 'velvet_saucer';
+    // The rim keeps climbing after the crest turns to sink. Delay the
+    // miss call while rising, but still require a real upper crossing.
+    const coastingUp = disc && p.vel.y > 0 && phase < 0.415;
     const missed = this.crosswind
       ? Math.hypot(p.pos.x - layer.centerX, p.pos.z - layer.centerZ) > layer.radius ||
         !this.pulled && c.netWork < -150 || !this.crossed && c.netWork < -320 ||
         this.crossed && !this.banked && p.vel.y < 0
       : this.exercise === 'wave' && (!wave || !wave.peak || phase > (disc ? 1.4 : 1.2) ||
-        !this.crossed && phase > 0.25 || !this.pulled && phase > 0.045);
+        !this.crossed && phase > 0.25 && !coastingUp || !this.pulled && phase > 0.045);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
       if (this.crosswind) {
@@ -200,8 +204,8 @@ export class SoaringLine {
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
         p.controls.throttleLever ? '0 · CUT POWER' :
         column && p.tier === 'velvet_saucer' && p.pos.z < 5 && p.pos.z > -93 ? 'PULL 1.55s' :
-        this.exercise === 'wave' && disc && phase > -1.52 ?
-          (phase < -0.79 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
+        this.exercise === 'wave' && disc && phase > -0.75 ?
+          (phase < -0.31 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
       return;
     }
     if (column) {
