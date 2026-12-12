@@ -483,6 +483,12 @@ export class EmbodiedPilotRig {
     thumbProx.position.set(0, 0, -0.0135);
     thumbProx.castShadow = true;
     thumbBasePivot.add(thumbProx);
+    // Pressure piping follows the moving thumb joint. A small strip on
+    // the dorsal side remains distinct against the throttle in shadow.
+    const welt = new THREE.Mesh(new THREE.CapsuleGeometry(0.0037, 0.012, 4, 8), ledMat);
+    welt.rotation.x = Math.PI / 2;
+    welt.position.set(-side * 0.003, 0.0075, -0.0135);
+    thumbBasePivot.add(welt);
 
     const thumbBead = new THREE.Mesh(this.jointBeadGeo, cuffMat);
     thumbBead.position.set(0, 0.001, -0.027);
@@ -639,7 +645,7 @@ export class EmbodiedPilotRig {
     // Roll the wrist toward transmit or back to the mirror check. Do not
     // move a hand off its trim target or animate a blacked-out pilot.
     const key = panel.hazard || panel.recovering ? 0 : crewSwitch(panel.flight, signals.simTime) * (1 - this.trimReachBlend);
-    this.tmpLeftRot.z += key * 0.16;
+    this.tmpLeftRot.z += key * 0.22;
     this.tmpLeftRot.x -= Math.abs(key) * 0.075;
     this.tmpLeft.x += tx;
     this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.09, HAND_MAX_Y_LOCAL);
@@ -685,7 +691,8 @@ export class EmbodiedPilotRig {
       breathFwd,
       this.gStrainSmooth
     );
-    this.leftArm.thumbBasePivot.rotation.y += key * 0.24;
+    this.leftArm.thumbBasePivot.rotation.x += Math.abs(key) * 0.25;
+    this.leftArm.thumbBasePivot.rotation.y += key * 0.32;
     this.leftArm.thumbDistPivot.rotation.x -= Math.abs(key) * 0.36;
     if (craft.tier === 'sol_drifter') {
       // Oppose the thumb across the vertical horn. Straighten the distal joint

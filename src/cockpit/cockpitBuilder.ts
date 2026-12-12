@@ -3434,13 +3434,19 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     pbr,
   };
 
-  if (tier === 'velvet_saucer') {
-    return buildVelvetSaucerCockpit(root, crt, crtGroup, pilotRig, shared);
-  }
-  if (tier === 'stardust') {
-    return buildStardustCockpit(root, crt, crtGroup, pilotRig, shared);
-  }
-  return buildSolDrifterCockpit(root, crt, crtGroup, pilotRig, shared);
+  const cockpit = tier === 'velvet_saucer' ? buildVelvetSaucerCockpit(root, crt, crtGroup, pilotRig, shared)
+    : tier === 'stardust' ? buildStardustCockpit(root, crt, crtGroup, pilotRig, shared)
+    : buildSolDrifterCockpit(root, crt, crtGroup, pilotRig, shared);
+  // The brushed panel texture encodes the measured satin roughness
+  // (~0.41). Multiplying by another 0.32 polished it to a mirror and
+  // flooded the starboard yoke and VHF panel with desert sunlight.
+  root.traverse(part => {
+    if (part instanceof THREE.Mesh && part.material instanceof THREE.MeshStandardMaterial &&
+        part.material.roughnessMap === pbr.brushedAluminum.roughnessMap) {
+      part.material.roughness = 1;
+    }
+  });
+  return cockpit;
 }
 
 /**
