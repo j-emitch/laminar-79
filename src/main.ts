@@ -1,4 +1,4 @@
-import { hasContact, pressCrewSwitch } from './cockpit/formationScope';
+import { crewSwitchAvailable, hasContact, pressCrewSwitch } from './cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -1629,7 +1629,7 @@ class LaminarApp {
 
     if (hasContact(player.flight?.chorus)) {
       const panel = instruments(this.lastSignals, player);
-      if (!panel.hazard && !panel.recovering) {
+      if (crewSwitchAvailable(panel)) {
         pressCrewSwitch(player.flight, this.sim.simTime, 'R');
         this.playCockpitFoley('latch');
         this.hud.requestFormationBearing(player.flight);
@@ -1782,7 +1782,7 @@ class LaminarApp {
 
   private performRearMirrorTailCheck(): void {
     const player = this.sim.getPlayer();
-    if (!player) return;
+    if (!player || !crewSwitchAvailable(instruments(this.lastSignals, player))) return;
     this.playCockpitFoley('crt');
     const c = player.flight?.chorus;
     if (c && player.flight) {

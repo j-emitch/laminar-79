@@ -1,4 +1,4 @@
-import { crewSwitch } from './formationScope';
+import { crewSwitch, crewSwitchAvailable } from './formationScope';
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { clamp } from '../sim/math';
@@ -644,7 +644,7 @@ export class EmbodiedPilotRig {
 
     // Roll the wrist toward transmit or back to the mirror check. Do not
     // move a hand off its trim target or animate a blacked-out pilot.
-    const key = panel.hazard || panel.recovering ? 0 : crewSwitch(panel.flight, signals.simTime) * (1 - this.trimReachBlend);
+    const key = !crewSwitchAvailable(panel) ? 0 : crewSwitch(panel.flight, signals.simTime) * (1 - this.trimReachBlend);
     this.tmpLeftRot.z += key * 0.22;
     // Lift the back of the hand as the thumb reaches the two ends of
     // the rocker. Keep the palm anchored on the grip throughout travel.

@@ -1,3 +1,4 @@
+import type { Instruments } from './flightInstruments';
 import type { ChorusFlight } from '../sim/chorus';
 import type { FlightState } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
@@ -21,6 +22,12 @@ export function isTransmission(c: FlightFeed | undefined, text: string): boolean
 // click targets share an envelope in simulation time, including on pause.
 // Keep this local to the pilot's instruments and out of the flight save.
 const rocker = new WeakMap<Readonly<FlightState>, { at: number; direction: number }>();
+
+// Use the same gate before starting a rocker throw, its click and
+// the corresponding hand motion. Never queue a call through recovery.
+export function crewSwitchAvailable(panel: Pick<Instruments, 'hazard' | 'recovering'>): boolean {
+  return !panel.hazard && !panel.recovering;
+}
 
 export function pressCrewSwitch(f: Readonly<FlightState>, now: number, key: 'R' | 'U'): void {
   rocker.set(f, { at: now, direction: key === 'R' ? 1 : -1 });

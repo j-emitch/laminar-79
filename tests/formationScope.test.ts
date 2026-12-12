@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import {
-  bearingLive, checkingTail, chorusGuidance, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wakeColor, wingLamp,
+  bearingLive, checkingTail, chorusGuidance, crewSwitchAvailable, crewSwitch, pressCrewSwitch, formationBearing, formationReadings, formationReport, formationStatus, wakeColor, wingLamp,
 } from '../src/cockpit/formationScope';
+import { instruments } from '../src/cockpit/flightInstruments';
 import { ChorusFlight, chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
 import { flightOf } from '../src/sim/flightMastery';
@@ -101,6 +102,21 @@ describe('CHORUS optical station', () => {
     expect(chorusGuidance(f)).toBe(c.orbitCue);
     c.orbitReport = '';
     expect(chorusGuidance(f)).toBe(c.objective);
+  });
+
+  it('inhibits both halves of the rocker during pilot overload and recovery', () => {
+    const { p, sim } = pair();
+    const signals = sim.step({});
+    const f = flightOf(p);
+    for (const g of [-3, 9]) {
+      f.pilotG = g;
+      expect(crewSwitchAvailable(instruments(signals, p))).toBe(false);
+    }
+    f.pilotG = 1;
+    p.aero.glocRecovering = true;
+    expect(crewSwitchAvailable(instruments(signals, p))).toBe(false);
+    p.aero.glocRecovering = false;
+    expect(crewSwitchAvailable(instruments(signals, p))).toBe(true);
   });
 
   it('drives opposite thumb motions through pause and clears the live check on a new request', () => {
