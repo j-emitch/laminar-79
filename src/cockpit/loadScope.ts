@@ -128,6 +128,29 @@ export class LoadScope {
     this.scores.set(region, peak);
   }
 
+  drawPeakHeader(ctx: CanvasRenderingContext2D, data: Instruments, now: number, page: string): void {
+    let peak = loadWarning(data.seat) ? data.seat : 0;
+    const trace = this.live;
+    for (let j = trace.count; j > 0; j--) {
+      const i = (trace.head + SIZE - j) % SIZE;
+      const seat = trace.seat[i];
+      if (trace.time[i] >= now - SPAN - 1e-7 && trace.time[i] <= now + 1e-7 &&
+          loadWarning(seat) && Math.abs(seat) > Math.abs(peak)) peak = seat;
+    }
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#3d1224';
+    ctx.fillRect(12, 0, 488, 27);
+    ctx.font = 'bold 28px monospace';
+    ctx.fillStyle = '#ffde91';
+    ctx.fillText('SEAT ' + data.seat.toFixed(1) + 'g', 63, 23, 169);
+    ctx.fillStyle = '#8be5ff';
+    ctx.fillText(page, 248, 23, 82);
+    ctx.fillStyle = '#ffffff';
+    if (peak) ctx.fillText('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g', 345, 23, 150);
+    ctx.restore();
+  }
+
   draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[],
     bearing?: string, story?: string, tailTab = false) {
     const { flight, hull, seat, reserve, rating } = data;

@@ -538,12 +538,13 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const selected = this.getMode();
     const activeMode = bearing || story ? 'aero' : selected;
     const polar = !bearing && !story && showingPolar() && data?.air;
+    const distress = data && (data.overload || data.blackout || data.recovering);
     this.accumDraw += safeDt;
     // Compare with the last painted sample, not the last physics tick.
     // A swift pull can change load and perfusion between 30 Hz sweeps
     // even when the recovery command itself is unchanged.
     const prev = this.lastReadings;
-    const live = data && activeMode === 'aero' && !polar && (!prev ||
+    const live = data && (distress || (activeMode === 'aero' && !polar)) && (!prev ||
       prev.run !== data.run || prev.flight !== data.flight ||
       Math.abs(data.seat - prev.seat) >= 0.1 || Math.abs(data.hull - prev.hull) >= 0.1 ||
       Math.round(data.perfusion * 100) !== Math.round(prev.perfusion * 100) ||
@@ -640,6 +641,11 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     // A single luminous strip on the physical glass, even on the nav,
     // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
     const mapOrPolar = activeMode !== 'aero' || polar;
+    if (mapOrPolar && distress && signals) {
+      // Temporarily replace the page shortcuts. Preserve the radar,
+      // bearing and depth scales, with the urgent action in its own row.
+      this.loads.drawPeakHeader(ctx, data, signals.simTime, polar ? 'POLAR' : activeMode.toUpperCase());
+    }
     const strip = recovery || timing || (mapOrPolar && (chorusGuidance(flight) || flight?.cue.trim())) ||
       (waterPanel && flight?.medium.toUpperCase());
     if (strip && data) {

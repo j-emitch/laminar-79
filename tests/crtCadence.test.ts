@@ -5,6 +5,7 @@ import { retryApproach } from '../src/campaign/flightLessons';
 import { expeditionVector } from '../src/campaign/routeBoard';
 import { RadioCaption } from '../src/hud/helmetChannel';
 import { CockpitCrtDisplay, setGlobalCrtMode, setGlobalCrtTacticalContext } from '../src/cockpit/crtDisplay';
+import { recordLoad } from '../src/cockpit/loadHistory';
 import { pressCrewSwitch, wingLamp } from '../src/cockpit/formationScope';
 import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
@@ -86,9 +87,23 @@ describe('the physical display between ordinary repaints', () => {
     // Radar and polar use distinct backdrops. Inspect actual next-frame writes.
     glass.length = 0;
     p.flight!.pilotG = 9;
+    signals.simTime += FIXED_DT;
+    recordLoad(p, signals.simTime);
     frame();
     expect(glass.join()).not.toContain('245°');
     expect(glass.join()).toContain('+G');
+    expect(glass).toEqual(expect.arrayContaining(['SEAT 9.0g', 'PK +9.0g']));
+    if (mode !== 'aero') {
+      expect(glass).toContain(mode.toUpperCase());
+      expect(rows.find(r => r.text === 'PK +9.0g')?.y).toBe(23);
+      glass.length = 0;
+      p.flight!.pilotG = 8.5;
+      signals.simTime += FIXED_DT;
+      recordLoad(p, signals.simTime);
+      frame();
+      expect(glass).toEqual(expect.arrayContaining(['SEAT 8.5g', 'PK +9.0g']));
+      expect(glass.at(-1)).toContain('+G');
+    }
     if (mode === 'aero') {
       expect(glass).toEqual(expect.arrayContaining(['AFT 27m', 'AT 0.0', 'ΔV 3.7']));
       c.ahead = 18;
@@ -109,6 +124,13 @@ describe('the physical display between ordinary repaints', () => {
       expect(glass.join()).not.toContain('245°');
     }
     expect(display.getMode()).toBe(selected);
+    glass.length = 0;
+    tactical.bearing = '';
+    p.flight!.pilotG = 1;
+    frame();
+    expect(display.getMode()).toBe(selected);
+    expect(glass).toContain(mode === 'polar' ? '1 POLAR' : '1 AERO');
+    if (mode !== 'aero') expect(glass).not.toContain('SEAT 1.0g');
   });
 
   it.each(['polar', 'aero', 'orbit', 'nav'] as const)('rejects a solo dip on %s while waiting for the other pilot', mode => {
