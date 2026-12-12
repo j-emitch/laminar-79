@@ -1,4 +1,5 @@
-import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, orbitalPrediction, wakeColor } from './formationScope';
+import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, orbitalPrediction, contactColor } from './formationScope';
+import { wakeProgress } from './wakeSignal';
 import { loadHistory, SIZE, SPAN, Trace } from './loadHistory';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
@@ -308,7 +309,7 @@ export class LoadScope {
         ctx.fillRect(245, 82, 251, 7);
         ctx.fillStyle = white;
         ctx.fillRect(368, 71, 5, 29);
-        ctx.fillStyle = wakeColor(c.wakePower);
+        ctx.fillStyle = contactColor(c);
         const scale = Math.max(24, c.range * 0.55);
         ctx.fillRect(363 + 116 * clamp(c.right / scale, -1, 1), 71, 15, 29);
       }
@@ -380,7 +381,9 @@ export class LoadScope {
       ctx.fillRect(12, 231, 488, 38);
       label(story, 18, 264, 37, white);
     } else if (paired && !route) {
-      label(formationStatus(c, orbit, flight?.world), 16, 262, 37, wakeColor(c.wakePower));
+      const line = formationStatus(c, orbit, flight?.world);
+      const suffix = flight?.world === 'grand_harmonic' ? wakeProgress(c) : '';
+      label(line + suffix, 16, 262, 37, contactColor(c));
     } else {
       label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }

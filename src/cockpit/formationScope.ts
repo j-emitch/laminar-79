@@ -1,3 +1,4 @@
+import { greenWake } from './wakeSignal';
 import type { Instruments } from './flightInstruments';
 import type { ChorusFlight } from '../sim/chorus';
 import type { FlightState } from '../sim/flightMastery';
@@ -76,8 +77,12 @@ function offset(m: number, positive: string, negative: string): string {
   return (Math.abs(m) < 0.5 ? '•' : m > 0 ? positive : negative) + distance(Math.abs(m));
 }
 
+export function closingState(rate: number) {
+  return rate >= 0.05 ? 'IN ' : rate <= -0.05 ? 'OUT ' : 'AT ';
+}
+
 export function formationReadings(c: Readonly<ChorusFlight>) {
-  const closing = c.closing > 0.05 ? 'IN ' : c.closing < -0.05 ? 'OUT ' : 'AT ';
+  const closing = closingState(c.closing);
   const side = offset(c.right, 'R', 'L');
   const vertical = offset(c.above, '↑', '↓');
   const arc = Math.abs(c.ahead) < 0.5 ? 'BEAM' : c.ahead > 0 ? 'FWD' : 'AFT';
@@ -180,7 +185,7 @@ export function drawFormation(
     ctx.fillStyle = white;
     ctx.fillRect(122, 153, 4, 22);
     const scale = Math.max(24, c.range * 0.55);
-    ctx.fillStyle = wakeColor(c.wakePower);
+    ctx.fillStyle = contactColor(c);
     ctx.fillRect(117 + 98 * clamp(c.right / scale, -1, 1), 153, 14, 22);
   }
   ctx.restore();
@@ -200,9 +205,13 @@ export function wakeColor(power: number): string {
   return power < -1 ? '#ff9054' : power > 2 ? '#65ff96' : power > 1.1 ? cyan : gold;
 }
 
-/** Two lamps. Port or starboard indicates the actual track, the colour reflects
- * signed leader work. A green instant does not imply a completed rescue. */
+export function contactColor(c: Readonly<ChorusFlight>): string {
+  return c.wakePower > 2 && !greenWake(c) ? cyan : wakeColor(c.wakePower);
+}
+
+/** On Sahara the green lamp confirms a sustained, credited exchange.
+ * A transient gust or a lost station can still deliver real work in cyan. */
 export function wingLamp(c: Readonly<ChorusFlight> | undefined, side: -1 | 1): number {
   if (!hasContact(c) || c.ahead >= 0 || side * c.right < -0.5) return 0x102127;
-  return c.wakePower < -1 ? 0xff6300 : c.wakePower > 2 ? 0x45ff80 : c.wakePower > 1.1 ? 0x34edff : 0xbbc3ee;
+  return c.wakePower < -1 ? 0xff6300 : greenWake(c) ? 0x45ff80 : c.wakePower > 1.1 ? 0x34edff : 0xbbc3ee;
 }

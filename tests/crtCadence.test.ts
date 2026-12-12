@@ -5,6 +5,7 @@ import { retryApproach } from '../src/campaign/flightLessons';
 import { expeditionVector } from '../src/campaign/routeBoard';
 import { RadioCaption } from '../src/hud/helmetChannel';
 import { CockpitCrtDisplay, setGlobalCrtMode, setGlobalCrtTacticalContext } from '../src/cockpit/crtDisplay';
+import { wingLamp } from '../src/cockpit/formationScope';
 import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -132,6 +133,50 @@ describe('the physical display between ordinary repaints', () => {
       expect(glass.filter(s => s === instruction)).toHaveLength(1);
       expect(glass.join()).not.toContain('020°');
     }
+  });
+
+  it('refreshes a closure reversal and distinguishes measured power from a qualified wake hold', () => {
+    const { sim, p } = waterFlight('velvet_saucer');
+    const s = sim.step({});
+    const f = p.flight!;
+    f.world = 'grand_harmonic';
+    const crew = new ChorusFlight('practice', f.world);
+    const c = Object.assign(crew, {
+      range: 39, ahead: -39, right: 12, relativeSpeed: 17.9, joined: true, wakePower: 3,
+      wingmate: { world: f.world, ticks: 0 },
+    });
+    f.chorus = c;
+    setGlobalCrtMode('nav');
+    setGlobalCrtMode('aero');
+    const frame = (closing: number) => {
+      c.closing = closing;
+      s.simTime += FIXED_DT;
+      display.update(p, s.beatPhase, FIXED_DT, s);
+    };
+    frame(0.051);
+    expect(glass).toContain('IN 0.1');
+    expect(glass).toContain('WAKE +3 W/kg · ALIGN');
+    expect(wingLamp(c, 1)).toBe(0x34edff);
+    frame(0.0475);
+    expect(glass).toContain('AT 0.0');
+    frame(-0.05);
+    expect(glass).toContain('OUT 0.1');
+    c.relativeSpeed = 1.6;
+    c.wingmate.ticks = 143;
+    frame(-0.06);
+    expect(glass).toContain('WAKE +3 W/kg · 1.1s');
+    expect(wingLamp(c, 1)).toBe(0x34edff);
+    c.wingmate.ticks++;
+    c.sharedLift = true;
+    frame(-0.06);
+    expect(glass).toContain('WAKE +3 W/kg · SHARED');
+    expect(wingLamp(c, 1)).toBe(0x45ff80);
+    // The visit remains recorded even if the aircraft leave station.
+    c.wingmate.ticks = 0;
+    c.relativeSpeed = 16;
+    frame(-0.06);
+    expect(wingLamp(c, 1)).toBe(0x34edff);
+    expect(glass).toContain('ΔV 16.0');
   });
 
   it('refreshes a fast pull immediately even with the same recovery cue and coasts at 30 Hz', () => {

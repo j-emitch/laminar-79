@@ -1,0 +1,33 @@
+import type { ChorusFlight } from '../sim/chorus';
+
+// The shared-lift judge is absent in basic formation practice builds.
+// Its consecutive counter includes both pilots' condition, the measured
+// source of the wake, power and the delivered lateral maneuver.
+type WingFeed = Readonly<ChorusFlight> & {
+  readonly wingmate?: { readonly world?: string; readonly ticks: number };
+};
+
+export function wakePhase(c: WingFeed) {
+  const m = c.wingmate;
+  if (m?.world !== 'grand_harmonic') return 'work';
+  if (c.sharedLift) return 'shared';
+  return m.ticks > 0 ? 'hold' : 'align';
+}
+
+/** Keep the signed power even during a rejected pass. Only the pilot's
+ * actual hold can advance this clock. The success word is a latched
+ * achievement, independent of the current direction of energy transfer. */
+export function wakeProgress(c: WingFeed): string {
+  switch (wakePhase(c)) {
+    case 'align': return c.wakePower > 1.1 ? ' · ALIGN' : '';
+    case 'hold': return ' · ' + (Math.floor(c.wingmate!.ticks / 12) / 10).toFixed(1) + 's';
+    case 'shared': return c.pilotCue === 'CHORUS · COOLING' ? '' : ' · SHARED';
+    default: return '';
+  }
+}
+
+export function greenWake(c: WingFeed): boolean {
+  if (c.wakePower <= 2) return false;
+  const phase = wakePhase(c);
+  return phase === 'work' || (phase === 'shared' && (c.wingmate?.ticks ?? 0) > 0);
+}

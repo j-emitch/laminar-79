@@ -1,5 +1,6 @@
 import { CHORUS } from '../sim/chorus';
-import { chorusGuidance, crewWarning, drawFormation, hasContact } from './formationScope';
+import { greenWake, wakePhase } from './wakeSignal';
+import { closingState, chorusGuidance, crewWarning, drawFormation, hasContact } from './formationScope';
 import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -206,6 +207,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private lastReadings?: ReturnType<typeof instruments>;
   private lastRecovery?: string;
   private lastCue?: string;
+  private lastClosing?: ReturnType<typeof closingState>;
+  private lastWake?: ReturnType<typeof wakePhase>;
+  private lastGreen = false;
   private lastTiming?: string;
   private lastCarve?: string;
   private lastMedium?: string;
@@ -510,7 +514,15 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const bearing = !recovery && !timing && hasContact(flight?.chorus) ? tactical?.bearing : '';
     const story = !recovery && !timing && !bearing && flight?.chorus ? tactical?.story : '';
     const cue = bearing || story || chorusGuidance(flight) || flight?.cue;
-    const changed = report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
+    // Snapshot mutable crew values. An opening/closing reversal or
+    // the start or loss of a real wake hold must reach the tube on the
+    // same frame as the mirror, even between ordinary 30 Hz sweeps.
+    const contact = hasContact(flight?.chorus) ? flight.chorus : undefined;
+    const closure = contact && closingState(contact.closing);
+    const phase = contact && wakePhase(contact);
+    const green = !!contact && greenWake(contact);
+    const changed = closure !== this.lastClosing || phase !== this.lastWake || green !== this.lastGreen ||
+      report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
       cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
@@ -532,6 +544,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       Math.round((data.reserve ?? 0) * 100) !== Math.round((prev.reserve ?? 0) * 100) ||
       (data.overload && (data.seat !== prev.seat || data.hull !== prev.hull)));
     if (!live && !changed && !modeChanged && this.accumDraw < 0.032) return;
+    this.lastClosing = closure;
+    this.lastWake = phase;
+    this.lastGreen = green;
     this.lastReadings = data;
     this.lastRecovery = recovery;
     this.lastCue = cue;
