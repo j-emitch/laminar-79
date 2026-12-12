@@ -128,6 +128,13 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   const supported = f.medium === 'submerged' && f.depthM >= 2 && vent < VENT.radius &&
     p.flowSample.velocity.y > 1 && p.controls.pitch > .12 && p.vel.y > 0;
   a.plumeTicks = supported ? a.plumeTicks + 1 : 0;
+  // A jet can launch the craft clear of its footprint, but a stalled rise,
+  // a second dive or coasting a plume radius past its edge ends this ascent.
+  // If still in the current, a fresh sustained pull may earn another lift.
+  if (p.vel.y <= 0 || vent > VENT.radius * 2 || (a.breached && f.medium === 'submerged')) {
+    a.rising = a.breached = false;
+    a.plumeTicks = 0;
+  }
   if (a.plumeTicks >= 12) a.rising = true;
   if (f.medium === 'breaching' && !a.rising) {
     c.coupled = false;

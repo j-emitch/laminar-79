@@ -8,7 +8,8 @@ import type { CraftTierId } from '../src/sim/types';
 
 function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
   const early = miss === 'early';
-  const sim = new FluidSimEngine(early ? 5678 : 1979);
+  const abort = miss === 'abort';
+  const sim = new FluidSimEngine(abort ? 8034 : early ? 5678 : 1979);
   const enc = region('twin_mirrors');
   const spawn: CraftSpawnConfig = {
     id: 'p', name: 'Pilot', isPlayer: true, tier, pos: enc.playerSpawnPos, vel: enc.playerSpawnVel,
@@ -22,15 +23,15 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
   f.chorus = c;
   const cues = new Set<string>();
   let pull = Infinity, lift = false, nearest = Infinity;
-  let liftSpeed = 0, charge = 0;
+  let liftSpeed = 0, charge = 0, descending = 0, supported = 0, breach = 0;
   for (let i = 0; i < 1350; i++) {
-    if (p.pos.z <= (early ? 218 : 135)) pull = Math.min(i, pull);
+    if (abort ? p.pos.z < 133 : p.pos.z <= (early ? 218 : 135)) pull = Math.min(i, pull);
     const s = sim.step({ p: {
-      ...createEmptyRawKeys(), throttleMode:'persistent', throttleUp: i >= wait && i < (early ? 102 : 101),
-      pitchDown: i >= wait && i < (early ? 28 : tier === 'stardust' ? 48 : 65) && miss !== 'idle',
+      ...createEmptyRawKeys(), throttleMode:'persistent', throttleUp: i >= wait && i < (abort ? 106 : early ? 102 : 101),
+      pitchDown: i >= wait && i < (early ? 28 : tier === 'stardust' ? 48 : 65) && miss !== 'idle' || abort && i >= 586 && i < 626,
       boost: ring !== undefined && i >= pull && i < pull + 115,
       signature: ring === true && i >= pull && i < pull + 115,
-      pitchUp: i >= pull && i < pull + (early ? 109 : 85) && miss !== 'sink',
+      pitchUp: abort ? i >= pull && i < pull + 9 || p.pos.z < 50 && p.pos.z > 14 : i >= pull && i < pull + (early ? 109 : 85) && miss !== 'sink',
     }});
     if (i === pull + 93) {
       liftSpeed = p.vel.y;
@@ -38,13 +39,19 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
     }
     if (miss === 'interrupted' && i === 485) continue;
     chorusStep(sim, s);
+    if (abort && f.medium === 'submerged') {
+      if (Math.hypot(p.pos.x, p.pos.z - 100) < 47 && p.flowSample.velocity.y > 1 &&
+          p.controls.pitch > .12 && p.vel.y > 0) supported++;
+      if (supported && p.vel.y < 0) descending++;
+    }
+    if (!breach && f.medium === 'breaching') breach = Math.hypot(p.pos.x, p.pos.z - 100);
     if (f.medium !== 'air') nearest = Math.min(nearest, Math.hypot(p.pos.x, p.pos.z - 100));
     if (f.medium !== 'air' && c.recorder) throw Error('premature recovery');
     cues.add(c.oceanCue);
     if (c.oceanCue.startsWith('LOCKED')) lift = true;
     if (c.recorder || i > 800 && !lift) break;
   }
-  return { c, f, lift, cues, nearest, liftSpeed, charge };
+  return { c, f, lift, cues, nearest, liftSpeed, charge, supported, descending, breach };
 }
 
 it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recorder and clears the vent in a %s', tier => {
@@ -79,4 +86,13 @@ it('turns Stardust momentum into a stronger breach with a boosted vortex in the 
   expect(rim.charge).toBeCloseTo(bare.charge, 6);
   expect(rim.liftSpeed).toBeGreaterThan(bare.liftSpeed + .3);
   expect(rim.c.recorder).toBe(true);
+});
+
+it('discards a brief assisted ascent when the pilot dives again and breaches far downstream', () => {
+  const attempt = fly('stardust', 'abort');
+  expect(attempt.lift).toBe(true);
+  expect(attempt.supported).toBeGreaterThanOrEqual(12);
+  expect(attempt.descending).toBeGreaterThan(70);
+  expect(attempt.breach).toBeGreaterThan(100);
+  expect(attempt.c.recorder).toBe(false);
 });
