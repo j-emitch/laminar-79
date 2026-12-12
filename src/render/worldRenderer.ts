@@ -1,3 +1,4 @@
+import { LYRA } from '../sim/highOrbit';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -1885,7 +1886,9 @@ export class WorldRenderer {
     root.add(periapsisRingMesh);
     this.encounterDisposables.push(periapsisRingGeo, periapsisRingMat);
 
-    this.worldGroup.add(root);
+    // High orbital traffic remains visible above the expedition atmosphere.
+    const orbitLayer = body.id === LYRA.id ? this.dynamicGroup : this.worldGroup;
+    orbitLayer.add(root);
 
     // Exact Analytical Orbital Path Ring matching GravityField.step() trajectory!
     if (body.orbitRadius > 5) {
@@ -1913,7 +1916,7 @@ export class WorldRenderer {
       this.encounterDisposables.push(orbitGeo, orbitMat);
       const orbitLoop = new THREE.LineLoop(orbitGeo, orbitMat);
       orbitLoop.frustumCulled = false;
-      this.worldGroup.add(orbitLoop);
+      orbitLayer.add(orbitLoop);
     }
 
     return {

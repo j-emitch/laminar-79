@@ -60,7 +60,7 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       varying vec3 ray;
       void main() {
         ray = position;
-        gl_Position = projectionMatrix * viewMatrix * vec4(cameraPosition + position, 1.);
+        gl_Position = projectionMatrix * viewMatrix * vec4(cameraPosition + mat3(modelMatrix) * position, 1.);
       }`,
     fragmentShader: `
       varying vec3 ray;
@@ -141,6 +141,16 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       uniforms.uTime.value = sim.simTime;
       uniforms.uArrival.value = inbound ? clamp((SPACE_ALTITUDE - pos.y) / 280, 0, 1) : 0;
       uniforms.uBlend.value = smoothstep(820, SPACE_ALTITUDE, pos.y);
+      // At 18 m the transit veil occluded the real companion. During
+      // approach clear the close formation envelope, then place the sky
+      // behind the orbital traffic once the scenery is fully masked.
+      if (f.chorus) {
+        const vacuum = uniforms.uBlend.value === 1;
+        mesh.scale.setScalar(vacuum ? 180 : 12);
+        // Transparent halo, jet plumes and cockpit glass need a background
+        // before blending. In air the veil instead covers the distant water.
+        mesh.renderOrder = vacuum ? -1 : 20;
+      }
       mesh.visible = uniforms.uBlend.value > 0;
       return uniforms.uBlend.value;
     },

@@ -30,6 +30,11 @@ export function routeBoard(f: FlightState): string {
 export function expeditionVector(sim: FluidSimEngine): string {
   const player = sim.getPlayer()!;
   const f = flightOf(player);
+  const orbit = f.chorus;
+  if (orbit?.orbitReport) return `${orbit.orbitCue} · ${orbit.orbitReport}`;
+  if (f.world === 'roche_slingshot' && orbit && !orbit.joined) {
+    return 'Hold SPACE for jets · Shift / X forward and reverse · Q / E slide · Pitch to lift or sink';
+  }
   if (sim.passage.inbound) return `${REGION_NAMES[f.world]} · Descend below 850 m to reopen both routes.`;
   if (f.destination) {
     const cue = f.transit >= 0.99 ? 'Ease nose down to cross.' : 'Hold course. Dip as the planet grows.';

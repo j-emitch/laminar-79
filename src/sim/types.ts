@@ -59,6 +59,8 @@ export type SurfaceWakeKind = 'none' | 'water' | 'snow' | 'sand' | 'foliage';
 export type FlightLawMode = 'SAS' | 'TRIM_HOLD' | 'DIRECT';
 
 export interface RawKeyState {
+  /** RCS lever deflections (right, up, forward). Only used in a passage. */
+  jets?: Vec3;
   pitchUp: boolean;
   pitchDown: boolean;
   rollLeft: boolean;
