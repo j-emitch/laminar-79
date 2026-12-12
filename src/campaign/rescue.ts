@@ -3,7 +3,7 @@ import { flightOf, supportRating, type FlightChart } from '../sim/flightMastery'
 import { bodyAxes, type Vec3 } from '../sim/math';
 import type { AircraftState, RawKeyState, SimSignals } from '../sim/types';
 import { REGION_NAMES } from './expedition';
-import { checkpoints, condition, FINISH, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp, type Tape } from './rescueLog';
+import { checkpoints, condition, FINISH, iceLimit, leg, readRescueLog, type Direction, type Maneuver, type RescueLog, type Route, type Stamp, type Tape } from './rescueLog';
 
 export const BRIEFING: Record<Maneuver, string> = {
   soar: 'Drive lost. Cross the shear twice at idle and return faster.',
@@ -120,9 +120,8 @@ function passSpeed(p: AircraftState) {
 }
 
 function passLimit(p: AircraftState) {
-  if (p.harmony < 40) return 'Hull damaged';
-  if ((p.flight?.reserve ?? 0) <= 0.35) return 'Support ≤35%';
-  if (p.aero.boostOverheated) return 'Drive hot';
+  const limit = iceLimit(p.harmony, p.flight?.reserve ?? 0, !!p.aero.boostOverheated);
+  if (limit) return limit;
   if (Math.hypot(p.vel.x, p.vel.z) < passSpeed(p)) return `Pass needs ${Math.ceil(passSpeed(p))} m/s`;
   return '';
 }

@@ -14,7 +14,7 @@ function stamps(d: Direction): Stamp[] {
     const current = leg(d, i);
     return {
       mark: current.mark, player, wing: d === 'reverse' || i >= 3 ? wing : undefined,
-      route: current.maneuver === 'divide' && !current.crossing ? 'pass' : undefined,
+      route: current.maneuver === 'divide' && !current.crossing ? 'coast' : undefined,
     };
   });
 }
@@ -63,6 +63,31 @@ describe('Chorus checkpoint log', () => {
       const log = readRescueLog({rescue, reverse: stamps('reverse')}, true);
       expect(log.rescue).toHaveLength(i);
       expect(log.reverse).toHaveLength(0);
+    }
+  });
+
+  it('validates both pilots at the ice arch on first flights and reruns without restricting the coast', () => {
+    const cool = { support: 0.350001, harmony: 40, charge: 0, hot: false };
+    for (const d of ['rescue', 'reverse'] as const) {
+      const at = d === 'rescue' ? 10 : 2;
+      const route = stamps(d);
+      const saved = { rescue: stamps('rescue'), reverse: stamps('reverse') };
+      const read = () => readRescueLog({ ...saved, [d]: route }, true);
+      expect(read()[d]).toEqual(route); // both hot and depleted, flying the sea arch
+      route[at] = { mark: 'divide', player: cool, wing: cool, route: 'pass' };
+      expect(read()[d]).toEqual(route);
+      for (const pilot of ['player', 'wing'] as const) {
+        for (const invalid of [{ support: 0.35 }, { hot: true }, { harmony: 39.99 }]) {
+          route[at][pilot] = { ...cool, ...invalid };
+          const prefix = route.slice(0, at);
+          expect(read()[d]).toEqual(prefix);
+          const rerun = readRescueLog({ ...saved, rerun: { [d]: route.slice(0, at + 1) } }, true);
+          expect(rerun.rerun?.[d]).toEqual(prefix);
+          expect(rerun.rescue).toEqual(saved.rescue);
+          expect(rerun.reverse).toEqual(saved.reverse);
+          route[at][pilot] = cool;
+        }
+      }
     }
   });
 

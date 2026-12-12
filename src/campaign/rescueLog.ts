@@ -32,6 +32,14 @@ interface Condition {
   hot: boolean;
 }
 
+// The stamp records both pilots’ condition on the last tick in the arch.
+// Height and speed remain live-only gates. Old checkpoints omit both.
+export function iceLimit(harmony: number, support: number, hot: boolean) {
+  if (harmony < 40) return 'Hull damaged';
+  if (support <= 0.35) return 'Support ≤35%';
+  return hot ? 'Drive hot' : '';
+}
+
 export interface CrewMemory {
   strain: number;
   liftShared: boolean;
@@ -143,6 +151,8 @@ function readRoute(raw: unknown, direction: Direction): Stamp[] {
     if (mark !== expected.mark || !mine || !!theirs !== needWing || (!needWing && wing !== undefined)) break;
     if (!expected.crossing && expected.maneuver === 'divide') {
       if (route !== 'pass' && route !== 'coast') break;
+      if (route === 'pass' && (!theirs || iceLimit(mine.harmony, mine.support, mine.hot) ||
+          iceLimit(theirs.harmony, theirs.support, theirs.hot))) break;
     } else if (route !== undefined) break;
     const crewMemory = needWing ? readMemory(entry.crewMemory) : undefined;
     if (entry.crewMemory !== undefined && !crewMemory) break;
