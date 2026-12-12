@@ -27,7 +27,8 @@ export function chorusBoard(active?: ChorusFlight): string {
       <button type="button" class="btn-small" data-crosswind>Aurelia · Crosswind</button>
     </div>
     <p>Fly directly or hold the indicated digit (4–9) and tap a direction for one measured stroke.
-      Opposite pressure cancels it. H / V / D show horizontal wind, vertical lift and drag in J/kg.</p>
+      Opposite pressure cancels it. For slower manual presses on Stardust hold O before the direction,
+      then release both. Use full travel through the rolling pull. H / V / D show horizontal wind, vertical lift and drag in J/kg.</p>
     <p>Soar rides the glacier wave. Crosswind is a rolling turn in a fast jet for Sol or Stardust.
       Link slope lift and two thermals over the observatory. In Sun Column, gain 55 m in desert lift and
       level out with 75% of your speed. Cut power at launch with 0 for these glides.</p></section>`;
