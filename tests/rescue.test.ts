@@ -5,9 +5,10 @@ import { chorusGuidance } from '../src/cockpit/formationScope';
 import { rendezvous } from '../src/sim/rendezvous';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
+import { positionCrew, prepareCrew } from '../src/campaign/crewLaunch';
 import { launchRescue, observeJourney, reportJourney } from '../src/campaign/rescue';
 import { FINISH, leg, readRescueLog, type Direction, type RescueLog } from '../src/campaign/rescueLog';
-import { measureFormation, wingSpawn } from '../src/sim/chorus';
+import { chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
 import { flightOf, QUALIFICATIONS } from '../src/sim/flightMastery';
@@ -71,6 +72,14 @@ function approach(log: RescueLog, direction: Direction) {
       case 'soar': c.soaring = true; c.netWork = 8; break;
       case 'recorder': c.recorder = true; break;
       case 'match': c.joined = true; c.matchedSeconds = 5; p.pos.y = wing.pos.y = 1400; break;
+      case 'lagoon':
+        for (const a of [p, wing]) {
+          a.pos.z = a.isPlayer ? -340 : -380;
+          const sample = sim.terrain.sample(a.pos, a.wingspan);
+          a.aero.overWater = sample.overWater;
+          a.aero.waterDepth = sample.waterDepth;
+        }
+        break;
       case 'drift':
         c.journey!.command({ ...createEmptyRawKeys(), throttleCut: true });
         p.controls.throttle = 0;
@@ -485,3 +494,102 @@ it('keeps both homecomings while resuming either repeat trip and both Gaia appro
   for (let i = 1; i < FINISH; i++) run('rescue', i);
   expect(log.rerun).toBeUndefined();
 });
+
+it('holds both pilots in the shallow Pelagia channel for a continuous second', () => {
+  const log = chain('reverse', chain('rescue'), 10);
+  const { p, wing, c, sim, fly, steer } = approach(log, 'reverse');
+  function position(z: number, x = 35) {
+    for (const a of [p, wing]) {
+      a.pos.x = x;
+      a.pos.z = z - (a.isPlayer ? 0 : 40);
+      const sample = sim.terrain.sample(a.pos, a.wingspan);
+      a.aero.overWater = sample.overWater;
+      a.aero.waterDepth = sample.waterDepth;
+    }
+  }
+  function pending() {
+    expect(reportJourney(c, log)).toBe(false);
+    expect(c.journey!.stamps).toHaveLength(10);
+    expect(c.journey!.approachingLagoon).toBe(true);
+  }
+
+  steer();
+  // The earlier exploit held an otherwise valid line over deep ocean.
+  position(-2292, 131);
+  expect(p.aero.waterDepth).toBeGreaterThan(100);
+  fly(240);
+  pending();
+  expect(c.objective).toContain('Lagoon');
+  expect(c.objective).toContain('°');
+  // Even shallow water and the correct altitude do not locate the channel.
+  position(-195, 185);
+  expect(p.aero.overWater).toBe(true);
+  expect(p.aero.waterDepth).toBeLessThan(16);
+  fly(150);
+  pending();
+
+  position(-340);
+  wing.aero.overWater = false;
+  fly(150);
+  pending();
+  wing.aero.overWater = true;
+  wing.aero.waterDepth = 35;
+  fly(150);
+  pending();
+  position(-340);
+  wing.pos.y = 225;
+  fly(150);
+  pending();
+  wing.pos.y = 205;
+  p.vel.x = wing.vel.x = 90;
+  fly(150);
+  pending();
+  expect(c.objective).toContain('000° or 180°');
+  p.vel.x = wing.vel.x = 0;
+  fly(119);
+  pending();
+  // Velvet alone crosses the northern edge of the inner lagoon.
+  position(-535);
+  fly(1);
+  pending();
+  position(-340);
+  fly(119);
+  pending();
+  fly(1);
+  expect(reportJourney(c, log)).toBe(true);
+  expect(c.journey!.approachingLagoon).toBe(false);
+  const saved = readRescueLog(JSON.parse(JSON.stringify(log)), true);
+  expect(saved.reverse.at(-1)?.mark).toBe('lagoon');
+  expect(launchRescue(full, saved, 'reverse')?.objective).toContain('180°');
+});
+
+it.each([24, 30, 40])('flies the stock lagoon line reading the cue once every %i ticks', interval => {
+  const log = chain('reverse', chain('rescue'), 10);
+  const c = launchRescue(full, log, 'reverse')!;
+  const sim = new FluidSimEngine(1979);
+  const enc = region(c.start);
+  const spawns: CraftSpawnConfig[] = [{
+    id: 'player', name: 'Operator', tier: 'sol_drifter', isPlayer: true,
+    pos: enc.playerSpawnPos, vel: enc.playerSpawnVel, autoTrim: true,
+    upgrades: createDefaultDossier().upgrades,
+  }];
+  positionCrew(enc, c, spawns);
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns });
+  const f = flightOf(sim.getPlayer()!);
+  f.chart = full;
+  f.chorus = c;
+  prepareCrew(sim, c);
+  let push = false;
+  let ticks = 0;
+  for (let i = 0; i < 1650; i++) {
+    if (i % interval === 0) push = chorusGuidance(f).includes('dip 0.6 s');
+    if (push) ticks++;
+    const inputs = { player: { ...createEmptyRawKeys(), throttleMode: 'persistent' as const, pitchDown: push } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    if (reportJourney(c, log)) break;
+  }
+  expect(ticks).toBeGreaterThanOrEqual(60);
+  expect(ticks).toBeLessThanOrEqual(80);
+  expect(log.reverse.at(-1)?.mark).toBe('lagoon');
+}, 30_000);

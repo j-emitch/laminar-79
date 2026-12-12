@@ -45,6 +45,10 @@ export function positionCrew(enc: EncounterDefinition, chorus: ChorusFlight, spa
     recorderApproach(spawns[0], enc.terrainConfig.waterLevel!, open);
     if (!open) chorus.oceanCue = DIVE_CUE;
   }
+  if (chorus.start === 'twin_mirrors' && chorus.journey?.approachingLagoon) {
+    // Give the pair ten seconds to descend through the southern channel.
+    spawns[0].pos = { x: 25, y: 235, z: 580 };
+  }
   if (chorus.start === 'free_flight' && chorus.journey?.coastalApproach) {
     spawns[0].pos = { x: 35, y: 235, z: 1250 };
   }

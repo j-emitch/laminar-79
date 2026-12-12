@@ -32,6 +32,7 @@ function fly(direction: Direction, index: number) {
   let turning = false;
   let descending = false;
   let pull = Infinity;
+  let shallowTicks = 0;
 
   function steer(i: number): Partial<RawKeyState> {
     const p = sim.getPlayer()!;
@@ -109,7 +110,17 @@ function fly(direction: Direction, index: number) {
     const inputs = { player };
     chorusInputs(sim, inputs);
     chorusStep(sim, sim.step(inputs));
+    if (current.maneuver === 'lagoon' && !current.crossing) {
+      // Check the actual terrain independently of the campaign observer.
+      const throughAtoll = sim.aircraft.length === 2 && sim.aircraft.every(a => {
+        const { x, y, z } = a.pos;
+        const depth = sim.terrain.waterHeightAt(x, z) - sim.terrain.heightAt(x, z);
+        return Math.hypot(x - 35, z + 380) <= 180 && depth >= 2 && depth <= 16 && y > 100 && y < 220;
+      });
+      shallowTicks = throughAtoll ? shallowTicks + 1 : 0;
+    }
     if (!reportJourney(c, dossier.chorus)) continue;
+    if (current.mark === 'lagoon') expect(shallowTicks).toBeGreaterThanOrEqual(120);
     saveDossier(dossier);
     const earned = loadDossier().chorus[direction];
     expect(earned).toHaveLength(index + 1);
