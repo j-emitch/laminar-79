@@ -204,6 +204,35 @@ it('looks ahead over the dunes and breaks toward a clear flank', () => {
   expect(run.c.sharedLift).toBe(false);
 });
 
+it.each([[1100, 1099, 25], [1099, 1100, 25], [1030, 1029, 8]])(
+  'keeps pair guidance through a warm handoff at %i/%i m climbing at %i m/s', (height, wingHeight, rate) => {
+    const sim = new FluidSimEngine(1979);
+    const enc = region('grand_harmonic');
+    const p = spawn('grand_harmonic', 103);
+    p.pos.y = height;
+    p.vel.y = rate;
+    const w = wingSpawn(p, 'grand_harmonic');
+    w.pos.y = wingHeight;
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, w] });
+    const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'grand_harmonic');
+    c.joined = c.sharedLift = true;
+    const [lead, wing] = sim.aircraft;
+    lead.controls.throttleLever = lead.controls.throttle = 0.59;
+    wing.controls.throttleLever = wing.controls.throttle = 0.7045;
+    let strain = c.wingmate.strain = 0.46;
+    // The orbital observer supplies this course before the crew's update.
+    c.orbitCue = 'CLIMB · 1200 M';
+    for (let i = 0; i < 30; i++) {
+      const inputs = { player: { ...trim, throttleUp: true } };
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+      strain += (wing.controls.throttle - 0.71) / 360;
+      expect(c.pilotCue).toBe('CLIMB · 1200 M');
+    }
+    expect(c.wingmate.strain).toBeGreaterThan(0.35);
+    expect(c.wingmate.strain).toBeCloseTo(strain, 8);
+  });
+
 it.each(['grand_harmonic', 'velvet_shear', 'free_flight'] as const)(
   'climbs on the remaining rim jets with a stock leader over %s', world => {
     const sim = new FluidSimEngine(1979);

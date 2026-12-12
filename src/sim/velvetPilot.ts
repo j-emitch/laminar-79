@@ -701,9 +701,14 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   const attempt = seekingLift && !c.sharedLift ? shiftCue(c, p, tick) : '';
   const offsetCall = m.closer && m.gratitude <= 150 && (!m.requested || c.exchanged);
   const newLead = offsetCall && c.exchanged && c.leading;
+  // Keep measuring the damaged drive during handoff. Once either pilot
+  // switches to jets, an atmospheric idle call can strand the other
+  // below the transfer gate without cooling Velvet any faster.
+  const passage = c.joined && c.orbitCue && Math.max(p.pos.y, w.pos.y) >= 1100;
   c.pilotCue = m.clearance < 38 ? 'CHORUS · RIDGE · CLIMB' :
     m.moon ? (m.under ? 'MOON · NOSE DOWN' : 'MOON · CLIMB') :
     m.breakaway ? 'CHORUS · BREAKING WIDE' :
+    passage ? c.orbitCue :
     m.highApproach ? 'DUST · DESCEND TO 210M' :
     levelCue ? levelCue :
     m.regroup && m.passing && Math.abs(c.right) > Math.abs(c.ahead) ?
@@ -711,6 +716,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.regroup ? (c.ahead > 0 ? 'CHORUS · CATCH ME' : `SLOW · ${indicatedTarget(p, 75)}`) :
     c.joined && !m.passing && !newLead && p.vel.y > 10 && p.pos.y < 1100 ? (p.controls.throttle > 0.64 ?
       'CHORUS · EASE TO 60%' : 'CHORUS · CLIMB 60%') :
+    c.joined && c.orbitCue && p.pos.y >= 900 && !m.passing ? c.orbitCue :
     m.strain > 0.35 ? (p.aero.airspeed > 68 && (p.aero.agl ?? 0) > 120 &&
       p.controls.throttle > 0.05 && !c.leading ? 'HOT · 0 FOR IDLE' : `HOT · ${indicatedTarget(p, 65)}`) :
     m.salute ? 'CHORUS · WATCH ME ROCK' :
