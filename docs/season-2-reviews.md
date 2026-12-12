@@ -137,6 +137,14 @@ Node 24.22.3 with single-threaded V8 on a shared host, seed 1979 and stock Sol-D
 
 Across the wider sample, 27 of 62,400 candidate steps exceeded 8.33 ms, compared with 16 of 29,040 Season I steps. The scenario mix differs and both runs had outliers. Real-time frames on pilot hardware remain a separate measurement.
 
+## Joint flight rehearsals
+
+- **80c2060** passed 919 tests with the standard command. Offline Chromium earned the original qualifications and then both expeditions from an empty chart in the stock Sol-Drifter. Across 26 reloads the replay sampled controls at 30 Hz for nine legs, 60 Hz for nine and 120 Hz for eight. Nineteen career snapshots agreed with Season I. Separate checks covered 1,152 v1 save variants and 60 debrief cases. Both repeat expeditions resumed from one profile. Plot selections and peak jumps agreed in 1,404 comparisons.
+- **0904f70** passed 985 tests in 91 files on two workers with a 30-second default timeout, including five cases with the two craft on opposite sides of the space boundary. They received one shared contact impulse.
+- **2db74a1** earned a westbound return at tick 1076 with the strokes delayed 12 ticks. The recorded wind and drag work totaled +476 J/kg. With gravity included, the unrounded receipts agreed with the kinetic change within 1.3 × 10⁻¹¹ J/kg. The earlier display counted the last interval as 0.25 s even when the pilot stopped just one tick after a sample. **547df0b** replayed a stop at tick 1141 on the east jet. All 39 readings, their cursor positions and the 9.26 s duration survived a browser reload. Older recordings retain their original spacing.
+- **88cdf7b** flew all 26 stock departures, recovered a missed approach and a steep descent, refused an unaccompanied crossing and salute, then credited the joint return at a range of 39.7 m. It retained the coastal recovery with both drives in motion.
+- **d46c1c1** checked 20 Calypso passes with sustained yaw starting on ticks 490, 492, 515 or 520. A simulated pilot sampled the displayed roll and power instructions at 30 Hz, with 14–50 ticks of delay on both press and release. Every exchange completed by tick 1499 without a collision. Minimum separation was 16.21 m.
+
 ## Release gates
 
 Keep each component separate through its own reviews. Audit blind review evidence against the exact code, rerun all six reviews on one combined commit and retain the full grade histories. The flight rubric in [flight-mastery.md](flight-mastery.md) applies. Preserve the source and offline build, CI and publication results, main equivalence, pilot guide and open human trials.
