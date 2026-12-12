@@ -89,6 +89,10 @@ function approachReport(c: ChorusFlight): string {
     : `PASS ${distance} IN ${time}`;
   const sign = c.playerBend >= 0.05 ? ' R' : c.playerBend <= -0.05 ? ' L' : '';
   const bend = `BEND ${Math.abs(c.playerBend).toFixed(1)}M/S${sign}`;
+  if (c.wingHitIn !== undefined) {
+    const eta = c.wingHitIn < 0.05 ? 'NOW' : 'IN ' + c.wingHitIn.toFixed(1) + 'S';
+    return `${pass} · LYRA WING HIT ${eta} · ${bend}`;
+  }
   if (c.lyraClearance >= 185) return `${pass} · ${bend}`;
   const gap = c.lyraClearance < ORBIT_CLEARANCE ? 'IMPACT'
     : c.lyraClearance.toFixed(c.lyraClearance < 10 ? 1 : 0) + 'M';
@@ -105,7 +109,8 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
   // A short collision prediction is cheap enough to update at flight
   // rate. Never leave the previous escape on the glass after a dodge.
   const refresh = sim.tickCount % 12 === 0 || !c.orbitPlot?.startsWith(mode) || c.breakaway?.ticks === 1 ||
-    (c.rimEscape && c.interceptSec <= 2.5);
+    (c.rimEscape && c.interceptSec <= 2.5) || (c.wingHitIn !== undefined && c.wingHitIn < 1) ||
+    (c.lyraClearance < ORBIT_CLEARANCE && c.lyraIn < 1);
   if (refresh) {
     plotApproach(c, sim.gravity, sim.simTime, p, wing, c.orbitJets, c.breakaway);
     c.orbitPlot = mode + ' ' + (c.horizonSec === 12 ? '12' : c.horizonSec.toFixed(1)) + 'S';

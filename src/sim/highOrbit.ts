@@ -35,6 +35,7 @@ export interface Prediction {
   rimEscape?: Vec3;
   lyraClearance: number;
   lyraIn: number;
+  wingHitIn?: number;
   lyraEscape: Vec3;
   /** Signed lateral impulse of this craft in the current cockpit frame, m/s. */
   playerBend: number;
@@ -99,6 +100,7 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
   out.interceptSec = 0;
   out.lyraClearance = Infinity;
   out.lyraIn = 0;
+  out.wingHitIn = undefined;
   out.gravityDrift = vec3();
   // Resolve both trim controllers and closest approaches at flight rate.
   // Amortize smooth gravity over short arcs. As in the live integrator,
@@ -168,25 +170,30 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
         break;
       }
       if (lyra) {
-        const offset = vSub(pp, vAddScaled(lyra.pos, lyra.vel, j * dt - midpoint));
+        const moon = vAddScaled(lyra.pos, lyra.vel, j * dt - midpoint);
+        const offset = vSub(pp, moon);
         const gap = vLen(offset) - lyra.radius;
-        if (gap >= out.lyraClearance) continue;
-        out.lyraClearance = gap;
-        out.lyraIn = i * dt;
+        if (gap < out.lyraClearance) {
+          out.lyraClearance = gap;
+          out.lyraIn = i * dt;
+        }
+        // A rebound by either pilot invalidates the relative track.
+        // Keep our own escape vector separate from the wing warning.
         if (gap < ORBIT_CLEARANCE) {
           const track = vNorm(vSub(pv, lyra.vel));
           out.lyraEscape = vAddScaled(offset, track, -vDot(offset, track));
-          // Stop at the first contact tick.
-          flown = j;
-          break;
-        }
+        } else if (vLenSq(vSub(wp, moon)) < (lyra.radius + ORBIT_CLEARANCE) ** 2) {
+          out.wingHitIn = i * dt;
+        } else continue;
+        flown = j;
+        break;
       }
     }
     // Keep the pure differential gravitational impulse for relative
     // guidance. The pilot sees their own net turn after drive damping.
     out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), flown * dt);
     if (out.rimEscape) break;
-    if (out.lyraClearance < ORBIT_CLEARANCE || Math.min(pp.y, wp.y) < SPACE_ALTITUDE) {
+    if (out.wingHitIn !== undefined || out.lyraClearance < ORBIT_CLEARANCE || Math.min(pp.y, wp.y) < SPACE_ALTITUDE) {
       out.horizonSec = i * dt;
       break;
     }

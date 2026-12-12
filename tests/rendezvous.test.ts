@@ -748,6 +748,49 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
   }, 15000);
 
 it.each([
+  [195, 195, 8.275], [301, 288, 8.575], [0, 195, 8.275], [183, 183, 0],
+])('limits the relative plot at a Lyra strike by either craft, x = %i / %i', (pilotX, wingX, impact) => {
+  const { sim, c, step } = launch();
+  const [p, w] = sim.aircraft;
+  p.pos.x = p.prevPos.x = pilotX;
+  w.pos.x = w.prevPos.x = wingX;
+  for (let i = 0; i < 12; ++i) step({ signature: true });
+  const { missM, playerBend, interceptSec } = c;
+  if (impact) {
+    expect(c.orbitReport).toContain('LYRA WING HIT IN ' + impact.toFixed(1) + 'S');
+    expect(c.wingHitIn).toBeCloseTo(impact, 7);
+    expect(c.horizonSec).toBe(c.wingHitIn);
+    if (pilotX === 0) expect(c.lyraClearance).toBeGreaterThan(185);
+  } else {
+    expect(c.wingHitIn).toBeUndefined();
+    expect(c.orbitReport).not.toContain('HIT');
+    expect(c.horizonSec).toBe(12);
+  }
+  const initial = p.vel.x;
+  let miss = Infinity;
+  let time = 0;
+  let wingImpact = 0;
+  for (let i = 1; i <= 1440; ++i) {
+    step({ signature: true });
+    if (c.range < miss) {
+      miss = c.range;
+      time = i / 120;
+    }
+    if (w.aero.energyBudget!.constraints < -1) {
+      wingImpact = i / 120;
+      break;
+    }
+  }
+  expect(wingImpact).toBeCloseTo(impact, 7);
+  expect(Math.abs(missM - miss)).toBeLessThan(0.1);
+  expect(Math.abs(interceptSec - time)).toBeLessThan(0.05);
+  expect(playerBend).toBeCloseTo(p.vel.x - initial, 2);
+  expect(c.wingHitIn).toBeUndefined();
+  expect(c.orbitReport).not.toContain('WING HIT');
+  expect(c.joined).toBe(false);
+}, 15000);
+
+it.each([
   ['sol_drifter', 121, false, 80, 1550],
   ['stardust', 109, true, 94, 1550],
   ['velvet_saucer', 87, false, 80, 1280],
