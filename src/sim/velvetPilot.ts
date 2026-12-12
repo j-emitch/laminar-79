@@ -43,8 +43,8 @@ export class Wingmate {
   lastTick = -1;
   shift?: SideStep;
   delivered = false;
-  overtakingSpeed = 0;
-  overtakingLever = 0;
+  correction?: { initial: number; peak: number; speed: number; applied: number; age: number };
+  lastLever = 0;
   crossed = false;
   matched = false;
   steering = 0;
@@ -126,7 +126,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.reply = new Rock();
   if (m.requested && !c.exchanged) c.leading = m.wasLeading;
   m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
-  m.shift = undefined;
+  m.shift = m.correction = undefined;
   m.delivered = false;
   m.salute = m.ticks = m.work = m.gratitude = m.stable = c.wakePower = 0;
   m.answerTick = -1;
@@ -308,13 +308,30 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     // the opening rate with a powered correction after the actual pass.
     const ahead = c.leading ? c.ahead : -c.ahead;
     const lever = p.controls.throttleLever ?? p.controls.throttle;
-    if (!m.crossed && ahead > 0) {
-      m.crossed = true;
-      m.overtakingSpeed = c.relativeSpeed;
-      m.overtakingLever = lever;
+    const direction = c.leading ? 1 : -1;
+    const advance = direction * (lever - m.lastLever);
+    if (ahead <= 0) m.crossed = false;
+    // Record the separation speed at the beginning of the correction,
+    // never at the pass. Reversing the lever invalidates the entire hold.
+    if (m.crossed && advance > 0 && !m.correction && c.relativeSpeed > 2) {
+      m.correction = { initial: m.lastLever, speed: c.relativeSpeed, applied: 0, peak: 0, age: 0 };
     }
-    if (m.crossed && (lever - m.overtakingLever) * (c.leading ? 1 : -1) > 0.055 &&
-        c.relativeSpeed < Math.max(4, m.overtakingSpeed - 1)) m.matched = true;
+    if (ahead > 0) m.crossed = true;
+    m.lastLever = lever;
+    const burn = m.correction;
+    if (burn) {
+      const excursion = (lever - burn.initial) * direction;
+      burn.peak = Math.max(burn.peak, excursion);
+      if ((p.controls.throttle - burn.initial) * direction > 0.045) burn.applied++;
+      if (!m.crossed || ++burn.age > 840 || burn.peak - excursion > 0.012 ||
+          p.aero.glocActive || w.aero.glocActive || c.range > 95) {
+        m.correction = undefined;
+        m.matched = false;
+      } else {
+        m.matched = excursion > 0.055 && burn.applied >= 48 &&
+          c.relativeSpeed <= burn.speed - Math.max(1, burn.speed * 0.18);
+      }
+    }
     m.stable = m.matched && safe && ahead > 16 && c.relativeSpeed < 8 ? m.stable + 1 : 0;
     if (m.stable >= 120) m.traded = c.exchanged = true;
   }

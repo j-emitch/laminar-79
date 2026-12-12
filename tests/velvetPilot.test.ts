@@ -71,6 +71,8 @@ interface Run {
   mirror?: boolean;
   reverse?: boolean;
   power?: number;
+  at?: number;
+  back?: number;
   drop?: number;
   aft?: number;
   startX?: number;
@@ -94,8 +96,11 @@ function fly(world: FlightWorld, ticks: number, roll: (i: number) => number, run
   let regroup = false, detour = false, responseCount = 0;
   let minRange = Infinity, maxStep = 0, left = 0, right = 0, peak = 0, power = 0;
   for (let i = 0; i < ticks; i++) {
+    const start = run.at ?? 960;
+    const finish = start + (run.power ?? 0);
     const inputs: Record<string, RawKeyState> = {
-      player: { ...trim, throttleUp: i >= 960 && i < 960 + (run.power ?? 0), rollRight: roll(i) > 0, rollLeft: roll(i) < 0, resonanceLock: true },
+      player: { ...trim, throttleUp: i >= start && i < finish,
+        throttleDown: i >= finish && i < finish + (run.back ?? 0), rollRight: roll(i) > 0, rollLeft: roll(i) < 0, resonanceLock: true },
     };
     chorusInputs(sim, inputs);
     const before = { ...(wing ?? lead).pos };
@@ -242,3 +247,11 @@ it.each(['grand_harmonic', 'velvet_shear', 'free_flight'] as const)(
     expect(wing.controls.boostRequested).toBe(false);
   }, 20000
 );
+
+
+it.each([1450, 1690, 2000])('rejects a cancelled Calypso correction starting on tick %i', at => {
+  const signal = (i: number) => i < 25 ? -1 : i < 75 ? 1 : i < 100 ? -1 : 0;
+  const { c } = fly('velvet_shear', at + 480, signal, { at, power: 10, back: 8 });
+  expect(c.leading).toBe(true);
+  expect(c.exchanged || c.wingmate.matched).toBe(false);
+});
