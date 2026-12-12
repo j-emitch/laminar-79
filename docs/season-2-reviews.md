@@ -92,6 +92,25 @@ These checks use detached builds. Each links a specific set of component revisio
 - On the offshore approach, fixed inputs at lateral positions of 130, 145, 150, 155 and 175 m reproduced two false solo Breach passes on **33c6c91**, at ticks 882 and 903. **9aa6f81** refused all five while retaining the original three valid milestones at 482, 4675 and 9641, plus the two six-crossing circuits. **dbb76b7** repeated those three qualifications with pressure-dependent drag, keeping the wallet and chart identical to Season I. Both qualification gates now use measured vent support.
 - **5425f07** in offline Chromium showed 24.2 m/s against 24.2017 m/s of water-relative velocity, displayed the 65 m/s coupling limit on approach and brought the recorder safely through the surface at tick 2478. **d413ab1** linked Stardust's short travel, bracketed optional stops and timed roll calls. All 45 board, crosswind input and instrument cadence checks passed.
 
+- **a7c0180** accepted a continuous plume ascent on tick 920. Seven interrupted climbs that breached 107–110 m away had previously received credit. All seven now failed correctly. The existing stock 9, 12 and 15 g lines still qualified at ticks 482, 4675 and 9641.
+- **cc96853** retained 120 Hz seat extremes on the tape. Seven variants of a 37-tick neutral entry followed by nose down, boost and throttle up for 34–66 ticks reproduced the signed instrument peaks to the displayed tenth. The 54-tick push recorded −4.1 g, previously −3.1 g. The 34-tick push recorded −2.6 g, previously −1.7 g.
+- **f500d98** flew all 26 stock legs from saved starts, recovered a late intercept and steep approach, endured 841 ticks denied passage, crossed after regrouping, flew both Gaia lines and denied the solo finish. The joint salute registered at 39.7 m. The original campaign comparison on **5d4a1e3** included eleven calibration wins and saved purchases. The two builds first diverged in Orion and Calypso at water contact. Reinstating the old skip response in an isolated comparison reproduced the original positions.
+
+## Simulation cost
+
+Node 24.22.3 with single-threaded V8 on a shared host, seed 1979 and stock Sol-Drifter. Two warm-up passes preceded three measured passes. Values are process CPU milliseconds per physics step. These trials include the flight judge or crew inputs and observers, and exclude rendering, audio, DOM input and storage.
+
+| Line | Season I mean / p99 | f500d98 mean / p99 |
+| --- | --- | --- |
+| Pelagia low, same keys through splash | 0.121 / 0.252 | 0.127 / 0.376 |
+| Sahara solo | 0.158 / 0.329 | 0.151 / 0.711 |
+| Sahara paired | — | 0.294 / 1.124 |
+| Calypso exchange | — | 0.228 / 0.769 |
+| Orion jet match | — | 0.183 / 0.575 |
+| Orion powered forecast | — | 0.273 / 1.528 |
+
+Across the wider sample, 27 of 62,400 candidate steps exceeded 8.33 ms, compared with 16 of 29,040 Season I steps. The scenario mix differs and both runs had outliers. Real-time frames on pilot hardware remain a separate measurement.
+
 ## Release gates
 
 Keep each component separate through its own reviews. Audit blind review evidence against the exact code, rerun all six reviews on one combined commit and retain the full grade histories. The flight rubric in [flight-mastery.md](flight-mastery.md) applies. Preserve the source and offline build, CI and publication results, main equivalence, pilot guide and open human trials.
