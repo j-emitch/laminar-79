@@ -7,7 +7,7 @@
 | Energy | 8d9f276 | 13 | E13 | 9.55 | 9.65 | Synchronize the high-load roll and the printed pressure call. Preserve recovery priority. | [26](https://github.com/j-emitch/laminar-79/pull/26) | Separate |
 | Ocean | 04ee1de | 16 | Deep16 | 9.80 | 9.91 | Recheck the narrow Stardust window and transient advice in the combined game. | [28](https://github.com/j-emitch/laminar-79/pull/28) | Qualified · pending integration |
 | Orbit | fc18405 | 13 | R13 | 9.80 | 10.00 | Separate the pitch ladder from the crew call and verify on the combined SHA. | [24](https://github.com/j-emitch/laminar-79/pull/24) | Qualified · pending integration |
-| Pilots | ff02123 | 11 | P11 | 9.60 | 9.90 | Recheck small thermal variation, edge work, pass and trust on the combined SHA. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Qualified · pending integration |
+| Pilots | ff02123 | 11 | P11 | 9.60 | 9.90 | Reopened after a Calypso overload. On 31f98ca at tick 1585, climb advice covered the matched power cue. Recheck interrupted passes. | [23](https://github.com/j-emitch/laminar-79/pull/23) | Reopened |
 | Cockpit | fcb3170 | 14 | C14 | 9.60 | 9.76 | Separate the dial face from the case. Distinguish the previous lift award during a new sink. | [25](https://github.com/j-emitch/laminar-79/pull/25) | Separate |
 | Expedition | 5a8546a | 4 | X4 | 9.20 | 9.94 | Keep heading advice on a wrong-way dip. Recheck all producers on the combined SHA. | [27](https://github.com/j-emitch/laminar-79/pull/27) | Qualified · pending integration |
 
