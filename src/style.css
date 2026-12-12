@@ -879,6 +879,32 @@ body {
   pointer-events: none;
 }
 
+/* Leave the lower edge of the rear-view mirror clear during crew flight. */
+.crew-flight .hud-alert-stack,
+.crew-flight .hud-radio {
+  top: 29.5%;
+}
+
+@media (min-height: 680px) {
+  .crew-flight .hud-alert-stack,
+  .crew-flight .hud-radio {
+    top: 31%;
+  }
+}
+
+.hud-phenomenon-cue.cue-work {
+  color: #ffe7a8;
+  text-shadow: var(--hmd-shadow-amber);
+  letter-spacing: 0.06em;
+  white-space: pre;
+  line-height: 1.2;
+}
+
+.hud-phenomenon-cue.cue-work::first-line {
+  color: var(--hmd-cyan);
+  text-shadow: var(--hmd-shadow-cyan);
+}
+
 .hud-radio.visible {
   opacity: 1;
 }
@@ -1312,8 +1338,10 @@ body {
   right: 22px;
   bottom: 22px;
   z-index: 20;
-  width: min(560px, 92vw);
-  max-height: 76dvh;
+  width: min(clamp(560px, 44vw, 752px), 92vw);
+  --sheet-height: min(90dvh, calc(100dvh - 54px));
+  --print-size: clamp(10px, min(0.84vw, 1.32dvh), 13px);
+  max-height: var(--sheet-height);
   pointer-events: auto;
   filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.62));
   transform-origin: bottom right;
@@ -1364,7 +1392,7 @@ body {
     inset 0 0 0 1px rgba(255, 252, 240, 0.65),
     inset 0 -14px 28px rgba(105, 86, 52, 0.16);
   overflow-y: auto;
-  max-height: calc(76dvh - 16px);
+  max-height: var(--sheet-height);
 }
 
 .kneeboard-header {
@@ -1395,7 +1423,7 @@ body {
 .kneeboard-close-btn {
   appearance: none;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--print-size);
   font-weight: 800;
   letter-spacing: 0.09em;
   padding: 4px 9px;
@@ -1420,7 +1448,7 @@ body {
 .kneeboard-sec h3 {
   margin: 0 0 5px;
   padding-bottom: 3px;
-  font-size: 9.5px;
+  font-size: var(--print-size);
   font-weight: 800;
   letter-spacing: 0.1em;
   color: #1b3648;
@@ -1442,7 +1470,7 @@ body {
 }
 
 .kb-list dt {
-  font-size: 9.5px;
+  font-size: var(--print-size);
   font-weight: 800;
   letter-spacing: 0.06em;
   color: #8f231b;
@@ -1450,7 +1478,7 @@ body {
 
 .kb-list dd {
   margin: 0;
-  font-size: 9.5px;
+  font-size: var(--print-size);
   color: #252930;
 }
 

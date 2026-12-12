@@ -1,4 +1,8 @@
+import { LYRA } from '../sim/highOrbit';
 import * as THREE from 'three';
+import { CHORUS } from '../sim/chorus';
+import { attachFormationLights } from './formationLights';
+import { clipAirframe, drivePlume } from './canopyClip';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -17,6 +21,7 @@ import {
   buildLivingThermalCues,
 } from '../sim/atmosphereDynamics';
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
+import { surfaceAt } from '../sim/swell';
 import type { FluidSimEngine } from '../sim/engine';
 import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
 import { clamp, qSlerp, smoothstep, vLerp } from '../sim/math';
@@ -56,6 +61,7 @@ import {
   type ScenicLandmarksHandle,
 } from './scenicLandmarks';
 import { buildDepthScenery } from './depthScenery';
+import { cloudVisibility } from './cloudVisibility';
 import { AeroVisualsSystem } from './aeroVisuals';
 import { DUST_COLUMN } from '../sim/worldSurvey';
 import { expeditionSky } from './expeditionSky';
@@ -308,6 +314,7 @@ export class WorldRenderer {
   private scenicLandmarks: ScenicLandmarksHandle | null = null;
   private biomePropsHandle: BiomePropsHandle | null = null;
   private cloudDeckHandle: CloudDeckHandle | null = null;
+  private selectClouds?: ReturnType<typeof cloudVisibility>;
   private weatherParticlesHandle: WeatherParticlesHandle | null = null;
   private ridgeWispsMesh: THREE.InstancedMesh | null = null;
   private ridgeWispUniforms: Record<string, THREE.IUniform> | null = null;
@@ -516,7 +523,8 @@ export class WorldRenderer {
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
     });
-    this.mirrorCamera = new THREE.PerspectiveCamera(58, 256 / 96, 2.5, 4500);
+    // Share the primary far plane. The aft sky dome is 5,200 m away.
+    this.mirrorCamera = new THREE.PerspectiveCamera(58, 256 / 96, 2.5, this.camera.far);
     this.mirrorCamera.position.set(0, 0.35, 0.45);
     this.mirrorCamera.rotation.set(0, Math.PI, 0);
     this.playerAnchor.add(this.mirrorCamera);
@@ -1885,7 +1893,9 @@ export class WorldRenderer {
     root.add(periapsisRingMesh);
     this.encounterDisposables.push(periapsisRingGeo, periapsisRingMat);
 
-    this.worldGroup.add(root);
+    // High orbital traffic remains visible above the expedition atmosphere.
+    const orbitLayer = body.id === LYRA.id ? this.dynamicGroup : this.worldGroup;
+    orbitLayer.add(root);
 
     // Exact Analytical Orbital Path Ring matching GravityField.step() trajectory!
     if (body.orbitRadius > 5) {
@@ -1913,7 +1923,7 @@ export class WorldRenderer {
       this.encounterDisposables.push(orbitGeo, orbitMat);
       const orbitLoop = new THREE.LineLoop(orbitGeo, orbitMat);
       orbitLoop.frustumCulled = false;
-      this.worldGroup.add(orbitLoop);
+      orbitLayer.add(orbitLoop);
     }
 
     return {
@@ -2018,6 +2028,7 @@ export class WorldRenderer {
     this.scenicLandmarks = null;
     this.biomePropsHandle = null;
     this.cloudDeckHandle = null;
+    this.selectClouds = undefined;
     this.weatherParticlesHandle = null;
     this.ridgeWispsMesh = null;
     this.ridgeWispUniforms = null;
@@ -2034,6 +2045,7 @@ export class WorldRenderer {
     this.thermalDiamondUniforms = null;
     this.gateVisuals.clear();
     this.rivalVisuals.clear();
+    this.mirrorFrameCounter = 1;
     this.discVisuals.clear();
     this.skylabGroup = null;
 
@@ -2128,6 +2140,7 @@ export class WorldRenderer {
         const grid = water ? ready?.waterRim : ready?.landRim;
         const rim = outerTerrain(handle.mesh, terrain, water, grid ? unpack(grid) : undefined);
         this.worldGroup.add(rim);
+        this.depths?.includeRim(rim, water);
         this.encounterDisposables.push(rim.geometry);
       }
     }
@@ -2163,6 +2176,7 @@ export class WorldRenderer {
       this.encounterDisposables
     );
     if (this.cloudDeckHandle) {
+      this.selectClouds = cloudVisibility(this.cloudDeckHandle);
       this.worldGroup.add(this.cloudDeckHandle.mesh);
     }
 
@@ -2661,8 +2675,14 @@ export class WorldRenderer {
       this.skylabGroup = g;
     }
 
+    // Sample the bank of the companion's thin rim at higher resolution
+    // without narrowing the field of view or taxing solo expeditions.
+    const paired = sim.aircraft.some(a => a.id === CHORUS);
+    this.mirrorRT.setSize(paired ? 320 : 256, paired ? 120 : 96);
+
     // 5. Rival 3D Sculpted Retro-UFO Craft Meshes
-    for (const enemy of sim.getEnemies()) {
+    for (const enemy of sim.aircraft) {
+      if (enemy.isPlayer) continue;
       this.rivalVisuals.set(enemy.id, this.createRivalMesh(enemy));
     }
 
@@ -2967,10 +2987,13 @@ export class WorldRenderer {
           float softEdge = smoothstep(0.0, 0.42, ndotv);
 
           // vUv.y = 0 at engine nozzle, 1 at aft plasma tail tip
-          float tailFade = smoothstep(1.0, 0.14, vUv.y) * smoothstep(0.0, 0.09, vUv.y);
+          float tailFade = (1.0 - smoothstep(0.14, 1.0, vUv.y)) * smoothstep(0.0, 0.09, vUv.y);
+          // Hot gas inside the near plane formerly cut a pair of solid
+          // polygons across the windscreen. Fade through the near field.
+          tailFade *= smoothstep(1.75, 8.0, -vViewPos.z);
           float machWave = 0.68 + 0.32 * sin(vUv.y * 22.0 - uTime * 34.0);
           vec3 col = mix(uCoreCol, uTipCol, smoothstep(0.08, 0.85, vUv.y));
-          float alpha = softEdge * tailFade * machWave * clamp(uThrust, 0.0, 1.35) * 0.78;
+          float alpha = softEdge * tailFade * machWave * clamp(uThrust, 0.0, 1.35) * 0.62;
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -3104,6 +3127,9 @@ export class WorldRenderer {
       }
       plumeUniforms.push(pUni);
 
+      if (enemy.id === CHORUS) {
+        this.encounterDisposables.push(...attachFormationLights(group, this.rivalRimLightGeo));
+      }
       group.add(upperHull, lowerHull, dome, collar, spinGroup, intakeGroup);
       spinPart = spinGroup;
       counterSpinPart = intakeGroup;
@@ -3234,6 +3260,9 @@ export class WorldRenderer {
       if (!(obj as THREE.Mesh).isMesh) return;
       const mesh = obj as THREE.Mesh;
       const mat = mesh.material as THREE.Material;
+      // At crossed tracks the rim and exhaust can pass through the
+      // pilot's seat. Clip only the intruding fragments, never the craft.
+      mat.onBeforeCompile = clipAirframe;
       if (
         mesh === strobeHalo ||
         plumes.includes(mesh) ||
@@ -3811,6 +3840,8 @@ export class WorldRenderer {
     this.smoothLongAccelG += (safeRawLongG - this.smoothLongAccelG) * Math.min(1, safeDt * 10);
 
     const panel = instruments(signals, player);
+    this.headInput.breathLift = panel.breathLift;
+    this.headInput.exertion = panel.exertion;
     this.headInput.gLoad = panel.seat;
     this.headInput.longAccelG = this.smoothLongAccelG;
     this.headInput.bankRad = bankRad;
@@ -3933,7 +3964,9 @@ export class WorldRenderer {
       player.aero.agl ??
       (simExt.terrain ? pPos.y - simExt.terrain.heightAt(pPos.x, pPos.z) : pPos.y);
     const groundEffect = signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0;
-    const waterY = this.activeClimate.waterLevel;
+    const waterY = this.waterHandle && pPos.y < this.activeClimate.waterLevel + 45
+      ? surfaceAt(sim.terrain, pPos.x, pPos.z, signals.simTime).height
+      : this.activeClimate.waterLevel;
     const overWater =
       signals.overWater ??
       player.aero.overWater ??
@@ -3944,7 +3977,10 @@ export class WorldRenderer {
     }
     if (this.waterHandle) {
       this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
-      this.depths?.update(pPos, signals.simTime, player.flight?.depthM ?? 0);
+      const immersed = player.flight?.medium !== 'air' && overWater;
+      const chorus = player.flight?.chorus;
+      this.depths?.update(pPos, signals.simTime, immersed ? Math.max(0, waterY - pPos.y) : 0,
+        !!chorus && chorus.mode !== 'reverse' && !chorus.surf && !chorus.recorder && !chorus.coupled);
     }
     if (this.waterfallHandle) {
       const wfWind = sim.flowField.sampleAmbientWindInto(
@@ -4321,7 +4357,8 @@ export class WorldRenderer {
     }
 
     // 5. Update Rival Retro-UFO Meshes, Spinning Disco Rim Lights, Plasma Plumes & UV-White Threat Strobes
-    for (const enemy of sim.getEnemies()) {
+    for (const enemy of sim.aircraft) {
+      if (enemy.isPlayer) continue;
       const vis = this.rivalVisuals.get(enemy.id);
       if (!vis) continue;
       const ePos = vLerp(enemy.prevPos, enemy.pos, alphaInterp);
@@ -4352,10 +4389,8 @@ export class WorldRenderer {
           : clamp(0.42 + chase * 0.45 + beatKick * 0.25, 0.2, 1.0);
       }
 
-      // Animated engine plasma plumes scaling with rival airspeed & throttle
-      const thrustNorm = enemy.decohered
-        ? 0.08
-        : clamp(0.45 + (enemy.aero.airspeed / 115) * 0.75 + enemy.controls.throttle * 0.25, 0.35, 1.45);
+      // A fast glide and an active burn should read differently in the mirror.
+      const thrustNorm = drivePlume(enemy);
       for (const pUni of vis.plumeUniforms) {
         pUni.uTime.value = signals.simTime;
         pUni.uThrust.value = thrustNorm;
@@ -4364,9 +4399,13 @@ export class WorldRenderer {
       for (let i = 0; i < vis.plumes.length; i++) {
         const rBase = vis.basePlumeRadii[i];
         const lBase = vis.basePlumeLengths[i];
-        vis.plumes[i].scale.set(
-          rBase * (0.85 + thrustNorm * 0.22),
-          rBase * (0.85 + thrustNorm * 0.22),
+        const plume = vis.plumes[i];
+        plume.visible = thrustNorm > 0.01;
+        if (!plume.visible) continue;
+        const width = rBase * (0.4 + thrustNorm * 0.36);
+        plume.scale.set(
+          width,
+          width,
           lBase * thrustNorm * flicker
         );
       }
@@ -4467,7 +4506,7 @@ export class WorldRenderer {
 
     // 7. Spawn & Animate Pooled Harmonic Disc Hit-Burst, Water-Skip Foam Spray, Terrain Scrape & Slingshot Flashes
     const hitBurstPos = signals.hitBurstPos ?? null;
-    if (hitBurstPos && Math.abs(signals.simTime - this.lastBurstSimTime) > 1e-6) {
+    if (hitBurstPos && !signals.recentWaterSplash && Math.abs(signals.simTime - this.lastBurstSimTime) > 1e-6) {
       this.lastBurstSimTime = signals.simTime;
       const isRingTarget = Boolean(signals.recentDiscHitRing ?? false);
       this.spawnHitBurst(hitBurstPos, isRingTarget ? 'ring_target' : 'disc_hit');
@@ -4502,8 +4541,7 @@ export class WorldRenderer {
     const wakeGroundY = simExt.terrain
       ? simExt.terrain.heightAt(pPos.x, pPos.z)
       : pPos.y - (player.aero.agl ?? 200);
-    const wakeWaterY = simExt.terrain ? simExt.terrain.waterHeightAt(pPos.x, pPos.z) : waterY;
-    const wakeSurfaceY = Math.max(wakeGroundY, wakeWaterY > -900 ? wakeWaterY : -9999);
+    const wakeSurfaceY = Math.max(wakeGroundY, waterY > -900 ? waterY : -9999);
     this.aeroVisuals.update(
       player,
       pPos,
@@ -4539,8 +4577,14 @@ export class WorldRenderer {
 
     // 12. Live Rear-View Mirror Pass (every 2nd frame looking backward along craft +Z,
     //     hiding cockpit interior & pilot helmet visor so mirror reflects real mountains, waterfalls, clouds, sun & chasing rivals!)
+    // The first frame of a new world must never reflect the preceding sky.
     this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
     if (this.mirrorFrameCounter === 0) {
+      const fov = player.flight?.chorus ? 46 : 58;
+      if (this.mirrorCamera.fov !== fov) {
+        this.mirrorCamera.fov = fov;
+        this.mirrorCamera.updateProjectionMatrix();
+      }
       const prevCockpitVisible = this.activeCockpit.root.visible;
       const prevVisorVisible = this.helmetVisor?.root.visible ?? false;
       const prevProbeVisible = this.probeLines.visible;
@@ -4552,6 +4596,7 @@ export class WorldRenderer {
       this.probeLines.visible = false;
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.setRenderTarget(this.mirrorRT);
+      if (this.worldGroup.visible) this.selectClouds?.(this.mirrorCamera);
       this.renderer.render(this.scene, this.mirrorCamera);
       this.renderer.setRenderTarget(null);
       this.renderer.shadowMap.autoUpdate = prevShadowAuto;
@@ -4562,6 +4607,7 @@ export class WorldRenderer {
       this.probeLines.visible = prevProbeVisible;
     }
 
+    if (this.worldGroup.visible) this.selectClouds?.(this.camera);
     this.composer.render();
 
     // 13. Dedicated Real-Depth 3D Pilot Helmet & Optical Visor Pass (depthTest/depthWrite: true, zero bloom washout, never in mirrorRT!)

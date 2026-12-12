@@ -15,6 +15,11 @@ export const SURVEY_LINES: Record<FlightWorld, string> = {
 
 export const DUST_COLUMN = 'playa_spiral';
 
+/** Predict the same column the flow solver and scenery will use. */
+export function dustColumnAt(time: number): Vec3 {
+  return { x: 340 + Math.sin(time * 0.14) * 78, y: 221, z: -240 + Math.cos(time * 0.14) * 52 };
+}
+
 interface Fix extends Vec3 { radius: number }
 function fix(x: number, y: number, z: number, radius: number): Fix {
   return { x, y, z, radius };
@@ -72,8 +77,9 @@ export class WorldSurvey {
   move(sim: FluidSimEngine): void {
     const target = this.target;
     if (this.column) {
-      target.x = this.column.x = 340 + Math.sin(sim.simTime * 0.14) * 78;
-      target.z = this.column.z = -240 + Math.cos(sim.simTime * 0.14) * 52;
+      const position = dustColumnAt(sim.simTime);
+      target.x = this.column.x = position.x;
+      target.z = this.column.z = position.z;
     } else if (this.binary) {
       this.available = this.binary.move(sim, target);
     }
@@ -112,6 +118,8 @@ export class WorldSurvey {
     }
     this.lastMark = sim.simTime;
     this.index = (this.index + 1) % this.marks.length;
-    return this.index === 0 && discoverWorld(f.chart, f.world);
+    // Crew approaches can start directly on a survey line. They use the
+    // moving targets for navigation, but the solo chart is earned in solo flight.
+    return this.index === 0 && !f.chorus && discoverWorld(f.chart, f.world);
   }
 }

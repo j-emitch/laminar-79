@@ -1,3 +1,7 @@
+import { CHORUS, wingSpawn } from '../sim/chorus';
+import { vAdd, vSub } from '../sim/math';
+import { pairedApproach } from '../sim/rendezvous';
+import type { AircraftState } from '../sim/types';
 import { FIXED_DT, type CraftSpawnConfig, type FluidSimEngine } from '../sim/engine';
 import { adjacentWorld, carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
 import { approachPosition } from '../sim/passage';
@@ -29,21 +33,55 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   if (!before || before.decohered || sim.encounter.phase !== 'active') return null;
   const from = flightOf(before);
   if (!from.expedition || !from.destination || from.transit !== 1) return null;
-  const enc = region(from.destination);
+  const destination = from.destination;
+  const c = from.chorus;
+  const wing = sim.aircraft.find(a => a.id === CHORUS);
+  if (c && (c.joined || wing || from.world === 'roche_slingshot') &&
+      (!c.joined || !wing || !pairedApproach(before, wing))) {
+    from.transit = 0.99;
+    return null;
+  }
+  const enc = region(destination);
   const { id, name, tier, upgrades, harmony, vel, quat } = before;
   const pos = approachPosition(before.pos.y, vel);
   const spawn: CraftSpawnConfig = { id, name, tier, upgrades, harmony, vel, quat, pos, isPlayer: true };
+  const spawns = [spawn];
+  if (c && wing) {
+    // One translation for both craft. No forced alignment, velocity reset
+    // or fresh cradle when a close wingman crosses with the leader.
+    spawns.push({
+      id: wing.id, name: wing.name, tier: wing.tier, upgrades: wing.upgrades,
+      harmony: wing.harmony, vel: wing.vel, quat: wing.quat, isPlayer: false,
+      pos: vAdd(pos, vSub(wing.pos, before.pos)),
+    });
+  } else if (c && destination === 'roche_slingshot') {
+    if (!c.recorder && c.mode !== 'practice') {
+      from.transit = 0.99;
+      c.orbitCue = 'RECOVER RECORDER';
+      return null;
+    }
+    spawns.push(wingSpawn(spawn, destination));
+  }
   const honor = sim.encounter.honorScore;
   sim.initWorld({
     ...enc, encounterId: enc.id, expedition: true, arrivalTick: sim.tickCount,
-    hudDisabledPureFlow: sim.encounter.hudDisabledPureFlow, spawns: [spawn],
+    hudDisabledPureFlow: sim.encounter.hudDisabledPureFlow, spawns,
   });
   sim.encounter.honorScore = honor;
   sim.passage.arrivalSign = from.destination === adjacentWorld(from.world, 1) ? -1 : 1;
-  const next = sim.getPlayer()!;
+  carryCraft(before, sim.getPlayer()!, destination);
+  if (c && wing) {
+    carryCraft(wing, sim.aircraft.find(a => a.id === CHORUS)!, destination);
+    c.pairedTransfers++;
+  }
+  return enc;
+}
+
+function carryCraft(before: AircraftState, next: AircraftState, destination: FlightWorld): void {
+  const from = flightOf(before);
   const local = next.aero;
   Object.assign(next, {
-    flight: carryFlight(from, from.destination), maxHarmony: before.maxHarmony,
+    flight: carryFlight(from, destination), maxHarmony: before.maxHarmony,
     controls: before.controls, omega: before.omega, discCooldown: before.discCooldown,
     _physiology: before._physiology, _propulsion: before._propulsion,
     _icingFactor: before._icingFactor, _avionics: before._avionics,
@@ -64,5 +102,4 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
     greyoutFactor: a.greyoutFactor, blackoutFactor: a.blackoutFactor, redoutFactor: a.redoutFactor,
     earMuffleFactor: a.earMuffleFactor, glocActive: a.glocActive, glocRecovering: a.glocRecovering,
   } satisfies Partial<typeof local>);
-  return enc;
 }

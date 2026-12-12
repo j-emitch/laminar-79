@@ -1,3 +1,7 @@
+import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
+import { CHORUS } from '../sim/chorus';
+import { greenWake, wakePhase } from './wakeSignal';
+import { checkingTail, closingState, chorusGuidance, crewWarning, escapePlot, maneuverReply, drawFormation, hasContact } from './formationScope';
 import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -22,6 +26,8 @@ export interface CrtTacticalContext {
   orbitingBodies: readonly OrbitingBodyRuntime[];
   windVec: Vec3;
   report?: readonly string[];
+  bearing?: string;
+  story?: string;
   surfaceGravity?: number;
   planetName?: string;
   /** Remaining seconds of active CWP / CRT Built-In Test (BITE) flash */
@@ -63,11 +69,10 @@ function wingSepColor(v: number): string {
   return v < 0.45 ? '#ff3ea5' : v < 0.74 ? '#ffd166' : '#00f5ff';
 }
 
-// Top Phosphor Mode Header Bar (y = 4..20, spans both panes cleanly)
+// Top mode bar. Maps have 22px of headroom and the load scope has 29px.
 const HEADER_X = 12;
-const HEADER_Y = 4;
+const HEADER_Y = 0;
 const HEADER_W = 488;
-const HEADER_H = 16;
 
 // Main Pane Layout (512x320) — bottom border at y = 296 (24px clear of lower CRT chrome bezel lip)
 const SCOPE_X = 12;
@@ -169,7 +174,7 @@ function landmarkShortTag(kind: ScenicLandmarkKind): string {
 
 /**
  * 70s Retro-CRT 3-Mode Interactive Tactical Cockpit MFD (512x320 CanvasTexture):
- * - Header Bar: [1:AERO] [2:NAV RADAR] [3:ORBIT] [TAB/CLICK] + live RX & BITE status
+ * - Mode keys, page cycle hint and live radio / equipment status
  * - MODE 1 (AERO): Real-time Goman-Khrabrov CL-alpha hysteresis scope with green L/D MAX glide diamond
  *   (+4.5°), cyan CLIMB carrot (+8.5°), live icing-degraded stall knee, and Forward Terrain Radar with
  *   4.0-second velocity-projected terrain-clearance trajectory line.
@@ -200,8 +205,16 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private readonly eqPeaks = new Float32Array(8);
   private readonly loads = new LoadScope();
   private accumDraw = 0;
+  private lastReadings?: ReturnType<typeof instruments>;
   private lastRecovery?: string;
   private lastCue?: string;
+  private lastTransmission?: string;
+  private lastPrediction?: string;
+  private lastClosing?: ReturnType<typeof closingState>;
+  private lastWake?: ReturnType<typeof wakePhase>;
+  private lastTail = false;
+  private lastGreen = false;
+  private lastPower = 0;
   private lastTiming?: string;
   private lastCarve?: string;
   private lastMedium?: string;
@@ -498,19 +511,68 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
     // Never hold an expired instruction on glass for the rest of a 30 Hz
     // refresh interval. FlightState mutates in place, so compare the values.
-    const recovery = data && recoveryAction(data);
+    const recovery = data && (recoveryAction(data) || crewWarning(data.flight));
     const timing = data && timedAction(data);
     const flight = data?.flight;
-    const report = !recovery && !timing ? tactical?.report : undefined;
-    const changed = report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
-      flight?.cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
+    // A dated bearing is never a substitute for a live formation track.
+    const report = !recovery && !timing && !hasContact(flight?.chorus) ? tactical?.report : undefined;
+    const showPlot = !recovery || escapePlot(flight, recovery);
+    const receiving = !timing || (signals && maneuverReply(flight, timing, signals.simTime));
+    const bearing = showPlot && receiving && hasContact(flight?.chorus) ? tactical?.bearing : '';
+    const story = !recovery && !timing && !bearing && flight?.chorus ? tactical?.story : '';
+    // The radio occupies its own row above the action. A steady plot
+    // must not hide a broken five-second hold or the next trim pulse.
+    const transmission = bearing || story;
+    const cue = chorusGuidance(flight) || flight?.cue;
+    const prediction = bearing && flight?.chorus?.orbitReport ?
+      (flight.chorus.orbitPlot ?? '') + flight.chorus.orbitReport : undefined;
+    // Snapshot mutable crew values. An opening/closing reversal or
+    // the start or loss of a real wake hold must reach the tube on the
+    // same frame as the mirror, even between ordinary 30 Hz sweeps.
+    const contact = hasContact(flight?.chorus) ? flight.chorus : undefined;
+    const closure = contact && closingState(contact.closing);
+    const phase = contact && wakePhase(contact);
+    const green = !!contact && greenWake(contact);
+    const power = contact?.wakePower ?? 0;
+    const checking = !!signals && checkingTail(flight, signals.simTime);
+    const changed = checking !== this.lastTail || closure !== this.lastClosing ||
+      phase !== this.lastWake || green !== this.lastGreen ||
+      Math.abs(power - this.lastPower) > 0.2 || (power > 1.1) !== (this.lastPower > 1.1) ||
+      (power < -1) !== (this.lastPower < -1) ||
+      report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
+      prediction !== this.lastPrediction || transmission !== this.lastTransmission ||
+      cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
-    const activeMode = this.getMode();
+    // VHF briefly takes over any page, including the alternate polar.
+    // Keep the actual selection, then restore it without another keystroke.
+    const selected = this.getMode();
+    const activeMode = bearing || story ? 'aero' : selected;
+    const polar = !bearing && !story && showingPolar() && data?.air;
+    const distress = data && (data.overload || data.blackout || data.recovering);
     this.accumDraw += safeDt;
-    if (!changed && !modeChanged && this.accumDraw < 0.032) return;
+    // Compare with the last painted sample, not the last physics tick.
+    // A swift pull can change load and perfusion between 30 Hz sweeps
+    // even when the recovery command itself is unchanged.
+    const prev = this.lastReadings;
+    const live = data && (distress || (activeMode === 'aero' && !polar)) && (!prev ||
+      prev.run !== data.run || prev.flight !== data.flight ||
+      Math.abs(data.seat - prev.seat) >= 0.1 || Math.abs(data.hull - prev.hull) >= 0.1 ||
+      Math.round(data.perfusion * 100) !== Math.round(prev.perfusion * 100) ||
+      Math.round(data.redout * 100) !== Math.round(prev.redout * 100) ||
+      Math.round((data.reserve ?? 0) * 100) !== Math.round((prev.reserve ?? 0) * 100) ||
+      (data.overload && (data.seat !== prev.seat || data.hull !== prev.hull)));
+    if (!live && !changed && !modeChanged && this.accumDraw < 0.032) return;
+    this.lastClosing = closure;
+    this.lastWake = phase;
+    this.lastGreen = green;
+    this.lastTail = checking;
+    this.lastPower = power;
+    this.lastReadings = data;
     this.lastRecovery = recovery;
-    this.lastCue = flight?.cue;
+    this.lastCue = cue;
+    this.lastTransmission = transmission;
+    this.lastPrediction = prediction;
     this.lastTiming = timing;
     this.lastCarve = flight?.carve;
     this.lastMedium = flight?.medium;
@@ -525,13 +587,20 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    this.drawModeHeaderBar(ctx, activeMode, !!report || (radioRxActive && !recovery && !timing), tactical, beatPhase);
+    const loadPage = !!data && (!!report || (activeMode === 'aero' && !polar));
+    const radio = !!report || !!bearing || (radioRxActive && !recovery && !timing);
+    // Use the spare mode tab for a live U check. Leave both full-size
+    // load numbers, the peak and the plot in place while the pilot looks up.
+    const tailTab = checking && !!contact && !data?.wet && !radio && !recovery &&
+      (!timing || timing === contact.pilotCue) &&
+      !data?.hazard && !data?.recovering && !(tactical?.biteTestRemaining ?? 0);
+    this.drawModeHeaderBar(ctx, activeMode, radio, tactical, beatPhase, loadPage, !!polar, tailTab);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
     // In water or transit never paint an air-only stall polar or terrain projection.
-    if (signals && data && (report || (activeMode === 'aero' && (!showingPolar() || !data.air)))) {
-      this.loads.draw(ctx, data, signals.simTime, report);
+    if (signals && data && loadPage) {
+      this.loads.draw(ctx, data, signals.simTime, report, bearing, story, tailTab);
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);
@@ -566,25 +635,37 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillText(value(data.depth), x, 108, RIGHT_W - 8);
       ctx.fillStyle = data.near ? '#ff5890' : data.lowBed ? '#ffcf65' : '#54ffeb';
       ctx.fillText(value(data.clearance), x, 201, RIGHT_W - 8);
-      ctx.font = 'bold 34px monospace';
+      if (data.throughWater !== null) {
+        ctx.font = 'bold 29px monospace';
+        ctx.fillStyle = data.tooFast ? '#ff5890' : '#54ffeb';
+        ctx.fillText(data.throughWater.toFixed(1) + ' M/S', x, 230, RIGHT_W - 8);
+      }
+      ctx.font = 'bold 31px monospace';
       ctx.fillStyle = data.reserve !== null && data.reserve < 0.2 ? '#ff5890' : '#f1ffff';
-      ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
+      ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 262, RIGHT_W - 8);
       ctx.restore();
+    } else if (activeMode !== 'aero' && hasContact(flight?.chorus)) {
+      drawFormation(ctx, flight.chorus, flight.world === 'roche_slingshot', true);
     } else if (signals && data && activeMode !== 'aero' && !data.air) {
       ctx.save();
       ctx.translate(RIGHT_X, RIGHT_Y - 20);
       ctx.scale(RIGHT_W / CRT_W, RIGHT_H / 299);
       this.loads.draw(ctx, data, signals.simTime);
       ctx.restore();
-    } else if (activeMode !== 'aero' || !data || (showingPolar() && data.air)) {
+    } else if (activeMode !== 'aero' || !data || polar) {
       this.drawRightPanel(ctx, craft, beatPhase, tactical, terrainWarn);
       this.drawSlipAndWindVector(ctx, craft, beatPhase);
     }
 
     // A single luminous strip on the physical glass, even on the nav,
     // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
-    const mapOrPolar = activeMode !== 'aero' || (showingPolar() && data?.air);
-    const strip = recovery || timing || (mapOrPolar && flight?.cue.trim()) ||
+    const mapOrPolar = activeMode !== 'aero' || polar;
+    if (mapOrPolar && distress && signals) {
+      // Temporarily replace the page shortcuts. Preserve the radar,
+      // bearing and depth scales, with the urgent action in its own row.
+      this.loads.drawPeakHeader(ctx, data, signals.simTime, polar ? 'POLAR' : activeMode.toUpperCase());
+    }
+    const strip = recovery || timing || (mapOrPolar && (chorusGuidance(flight) || flight?.cue.trim())) ||
       (waterPanel && flight?.medium.toUpperCase());
     if (strip && data) {
       ctx.save();
@@ -608,100 +689,40 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     this.texture.needsUpdate = true;
   }
 
-  /**
-   * Crisp top Phosphor Mode Selector Bar: [1:AERO] [2:NAV RADAR] [3:ORBIT] [TAB/CLICK]
-   * plus live VHF RX / CWP BITE TEST status chips.
-   */
+  /** Keep the keys in the same places through mode changes. A solid
+   * inverted tab remains legible even with saturation turned down. */
   private drawModeHeaderBar(
     ctx: CanvasRenderingContext2D,
     mode: CrtDisplayMode,
     radioRxActive: boolean,
     tactical: CrtTacticalContext | null,
-    beatPhase: number
+    beatPhase: number,
+    loadPage: boolean,
+    polar: boolean,
+    tailTab: boolean,
   ): void {
-    ctx.fillStyle = 'rgba(3, 12, 24, 0.92)';
-    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, HEADER_H);
-    ctx.strokeStyle = 'rgba(0, 245, 255, 0.34)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(HEADER_X + 0.5, HEADER_Y + 0.5, HEADER_W - 1, HEADER_H - 1);
-
-    const drawTab = (
-      tx: number,
-      tw: number,
-      label: string,
-      active: boolean,
-      accent: string,
-      fillRgba: string
-    ) => {
+    const height = loadPage ? 29 : 22;
+    ctx.save();
+    ctx.fillStyle = '#071520';
+    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, height);
+    ctx.textAlign = 'center';
+    ctx.font = loadPage ? 'bold 27px monospace' : 'bold 23px monospace';
+    const tab = (x: number, w: number, text: string, active: boolean, tint: string) => {
       if (active) {
-        ctx.fillStyle = fillRgba;
-        ctx.fillRect(tx, HEADER_Y + 1.5, tw, HEADER_H - 3);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.25;
-        ctx.strokeRect(tx + 0.5, HEADER_Y + 1.5, tw - 1, HEADER_H - 3);
+        ctx.fillStyle = tint;
+        ctx.fillRect(x, HEADER_Y, w, height);
       }
-      ctx.font = active
-        ? 'bold 9.2px ui-monospace, SFMono-Regular, monospace'
-        : '8.8px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = active ? '#ffffff' : 'rgba(130, 212, 232, 0.58)';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, tx + tw * 0.5, HEADER_Y + 11.4);
-      ctx.textAlign = 'left';
+      ctx.fillStyle = active ? '#00111d' : '#bef5ff';
+      ctx.fillText(text, x + w / 2, loadPage ? 24 : 19, w - 5);
     };
-
-    drawTab(HEADER_X + 3, 74, '1:AERO', mode === 'aero', '#00f5ff', 'rgba(0, 245, 255, 0.24)');
-    drawTab(
-      HEADER_X + 81,
-      98,
-      '2:NAV RADAR',
-      mode === 'nav',
-      '#42ffd2',
-      'rgba(66, 255, 210, 0.24)'
-    );
-    drawTab(
-      HEADER_X + 183,
-      78,
-      '3:ORBIT',
-      mode === 'orbit',
-      '#ffd166',
-      'rgba(255, 209, 102, 0.24)'
-    );
-
-    const biteActive = (tactical?.biteTestRemaining ?? 0) > 0;
-    if (biteActive) {
-      const pulse = beatPhase < 0.5;
-      const bx = HEADER_X + 270;
-      const bw = 114;
-      ctx.fillStyle = pulse ? 'rgba(66, 255, 210, 0.30)' : 'rgba(255, 209, 102, 0.30)';
-      ctx.fillRect(bx, HEADER_Y + 1.5, bw, HEADER_H - 3);
-      ctx.strokeStyle = pulse ? '#42ffd2' : '#ffd166';
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(bx + 0.5, HEADER_Y + 1.5, bw - 1, HEADER_H - 3);
-      ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'center';
-      ctx.fillText('BITE: 10CH NOMINAL', bx + bw * 0.5, HEADER_Y + 11.2);
-      ctx.textAlign = 'left';
-    } else if (radioRxActive) {
-      const rxX = HEADER_X + 272;
-      ctx.fillStyle = 'rgba(255, 174, 32, 0.28)';
-      ctx.fillRect(rxX, HEADER_Y + 2, 74, HEADER_H - 4);
-      ctx.strokeStyle = '#ffba24';
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(rxX + 0.5, HEADER_Y + 2, 73, HEADER_H - 4);
-      ctx.font = 'bold 8.2px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = '#ffe599';
-      ctx.textAlign = 'center';
-      ctx.fillText('VHF 243 RX', rxX + 37, HEADER_Y + 11.2);
-      ctx.textAlign = 'left';
-    }
-
-    // Crisp right-aligned mode switch hint
-    ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillStyle = 'rgba(158, 239, 255, 0.82)';
-    ctx.textAlign = 'right';
-    ctx.fillText('[TAB/CLICK]', HEADER_X + HEADER_W - 6, HEADER_Y + 11.2);
-    ctx.textAlign = 'left';
+    // Clear the two projecting brow bolts at the left edge of Sol's glass.
+    tab(63, 100, polar ? '1 POLAR' : '1 AERO', mode === 'aero', '#5af4ff');
+    tab(165, 87, '2 NAV', mode === 'nav', '#42ffd2');
+    tab(254, 114, '3 ORBIT', mode === 'orbit', '#ffd166');
+    const test = (tactical?.biteTestRemaining ?? 0) > 0;
+    tab(370, 128, test ? 'BITE 10CH' : radioRxActive ? 'VHF 243' : tailTab ? 'TAIL LIVE' : 'TAB/CLK',
+      test || radioRxActive || tailTab, tailTab ? '#80bdff' : test && beatPhase < 0.5 ? '#42ffd2' : '#ffbf59');
+    ctx.restore();
   }
 
   /**
@@ -1632,18 +1653,20 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const hdgRad = Math.atan2(hx, -hz); // 0 = North (-Z), +PI/2 = East (+X)
     const hdgDeg = ((hdgRad * 180) / Math.PI + 360) % 360;
 
-    // Header bar inside left pane
-    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+    // At 720p, one projected pixel spans about three texture pixels.
+    // Put the range key and current heading alongside the plot, keeping
+    // bearing readouts off the blips and clear of the emergency strip.
+    ctx.font = 'bold 27px monospace';
     ctx.fillStyle = '#42ffd2';
-    ctx.fillText('DOPPLER LIFT & NAV', SCOPE_X + 8, SCOPE_Y + 13);
+    ctx.fillText('1.6k', SCOPE_X + 3, SCOPE_Y + 25);
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#9eefff';
-    ctx.fillText(`1600M  HDG ${formatBearing3(hdgDeg)}°`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
+    ctx.fillStyle = '#e2ffff';
+    ctx.fillText(formatBearing3(hdgDeg) + '°', SCOPE_X + SCOPE_W - 3, SCOPE_Y + 25);
     ctx.textAlign = 'left';
 
     const cx = SCOPE_X + SCOPE_W * 0.5;
-    const cy = SCOPE_Y + 123;
-    const radarR = 96;
+    const cy = SCOPE_Y + 83;
+    const radarR = 70;
     const maxRangeM = 1600;
 
     // Deep radar dish fill
@@ -1670,7 +1693,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fill();
     }
     ctx.strokeStyle = 'rgba(66, 255, 210, 0.58)';
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 2.25;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.lineTo(cx + Math.cos(sweepAng) * radarR, cy + Math.sin(sweepAng) * radarR);
@@ -1693,12 +1716,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.arc(cx, cy, radarR * 0.5, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
-
-    // Range ring micro-labels
-    ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillStyle = 'rgba(130, 232, 240, 0.62)';
-    ctx.fillText('800', cx + 3, cy - radarR * 0.5 + 8);
-    ctx.fillText('1600', cx + 3, cy - radarR + 10);
 
     // Track nearest lift & landmark & active target for bottom digital vector readout
     let bestLiftUpdraft = 0;
@@ -1747,20 +1764,18 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.fill();
 
         ctx.strokeStyle = '#42ffd2';
-        ctx.lineWidth = 1.25;
+        ctx.lineWidth = 2.25;
         ctx.beginPath();
         ctx.arc(px, py, radPx, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
+        // A filled center separates lift from a solid airframe diamond.
         ctx.fillStyle = '#9dffea';
-        ctx.textAlign = 'center';
-        ctx.fillText(`+${Math.round(th.peakUpdraft)}`, px, py + 2.5);
-        ctx.textAlign = 'left';
+        ctx.fillRect(px - 2, py - 2, 4, 4);
       }
     }
 
-    // 2. Plot Monumental 3D Scenic Landmarks & Arches (crisp gold vector icons + short tags)
+    // 2. Plot Monumental 3D Scenic Landmarks & Arches (gold icons keyed to the bearing row)
     const landmarks = tactical?.landmarks;
     if (landmarks) {
       for (let i = 0; i < landmarks.length; i++) {
@@ -1790,7 +1805,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
         ctx.strokeStyle = '#ffd166';
         ctx.fillStyle = '#ffd166';
-        ctx.lineWidth = 1.4;
+        ctx.lineWidth = 2.8;
         if (tag === 'ARCH') {
           ctx.beginPath();
           ctx.arc(px, py + 1.5, 4.5, Math.PI, 0);
@@ -1810,10 +1825,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         } else {
           ctx.strokeRect(px - 3.2, py - 3.2, 6.4, 6.4);
         }
-
-        ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
-        ctx.fillStyle = '#ffe599';
-        ctx.fillText(tag, px + 5.5, py + 2.5);
       }
     }
 
@@ -1868,7 +1879,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.rotate(ang + Math.PI * 0.5);
         ctx.strokeStyle = '#00f5ff';
         ctx.fillStyle = clampedEdge ? '#00f5ff' : 'rgba(0, 245, 255, 0.35)';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
         ctx.moveTo(0, -5.5);
         ctx.lineTo(4.8, 4.2);
@@ -1878,10 +1889,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.fill();
         ctx.stroke();
         ctx.restore();
-
-        ctx.font = 'bold 7.4px ui-monospace, SFMono-Regular, monospace';
-        ctx.fillStyle = '#8efaff';
-        ctx.fillText('WPT', px + 5, py - 4);
       }
     }
 
@@ -1897,7 +1904,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         const dz = rv.pos.z - craft.pos.z;
         const dist = Math.hypot(dx, dz);
         const brg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
-        if (dist < nearestRivalDist) {
+        if (rv.id !== CHORUS && dist < nearestRivalDist) {
           nearestRivalDist = dist;
           nearestRivalBrg = brg;
         }
@@ -1929,9 +1936,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
           ctx.stroke();
         }
 
-        // Magenta diamond target
-        ctx.fillStyle = '#ff3ea5';
-        ctx.strokeStyle = '#ffd1ea';
+        // Friendly navigation tracks use the same cyan as the formation scale.
+        ctx.fillStyle = rv.id === CHORUS ? '#54ffeb' : '#ff3ea5';
+        ctx.strokeStyle = rv.id === CHORUS ? '#f1ffff' : '#ffd1ea';
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(px, py - 4.6);
@@ -1963,22 +1970,22 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.fill();
 
     // Rotating cardinal letters around the outer rim (heading-up!)
-    ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+    ctx.font = 'bold 22px monospace';
     ctx.textAlign = 'center';
     for (let cIdx = 0; cIdx < 4; cIdx++) {
       const cardDeg = cIdx * 90;
       const relRad = ((cardDeg - hdgDeg) * Math.PI) / 180;
-      const lx = cx + Math.sin(relRad) * (radarR + 8.5);
-      const ly = cy - Math.cos(relRad) * (radarR + 8.5) + 3;
+      const lx = cx + Math.sin(relRad) * (radarR + 11);
+      const ly = cy - Math.cos(relRad) * (radarR + 11) + 7;
       const ch = cIdx === 0 ? 'N' : cIdx === 1 ? 'E' : cIdx === 2 ? 'S' : 'W';
-      ctx.fillStyle = cIdx === 0 ? '#ffd166' : 'rgba(158, 239, 255, 0.72)';
+      ctx.fillStyle = cIdx === 0 ? '#ffd166' : '#9eefff';
       ctx.fillText(ch, lx, ly);
     }
     ctx.textAlign = 'left';
 
     // Center Aircraft Vector Silhouette (heading up)
     ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.moveTo(cx, cy - 6.5);
     ctx.lineTo(cx, cy + 5.5);
@@ -1988,69 +1995,38 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.lineTo(cx + 3, cy + 4.8);
     ctx.stroke();
 
-    // Bottom Digital Tactical Vector Readout Box
-    const boxX = SCOPE_X + 7;
-    const boxY = SCOPE_Y + 230;
-    const boxW = SCOPE_W - 14;
-    const boxH = 36;
-    ctx.fillStyle = 'rgba(2, 10, 22, 0.9)';
-    ctx.fillRect(boxX, boxY, boxW, boxH);
-    ctx.strokeStyle = 'rgba(66, 255, 210, 0.42)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(boxX + 0.5, boxY + 0.5, boxW - 1, boxH - 1);
-
-    ctx.font = 'bold 9.2px ui-monospace, SFMono-Regular, monospace';
+    // One line per vector. Keep all three above y=269, including on
+    // approach and during overload. Lift speed is the column peak.
+    const x = SCOPE_X + 4;
+    const w = SCOPE_W - 8;
+    const vector = (bearing: number, distance: number) =>
+      formatBearing3(bearing) + '° ' + Math.round(distance) + 'm';
+    ctx.font = 'bold 27px monospace';
+    ctx.fillStyle = '#42ffd2';
     if (bestLiftDist < Infinity) {
-      ctx.fillStyle = '#42ffd2';
-      ctx.fillText(
-        `NEAR LIFT: +${Math.round(bestLiftUpdraft)}M/S ${formatBearing3(bestLiftBrg)}° ${Math.round(bestLiftDist)}M`,
-        boxX + 6,
-        boxY + 13.5
-      );
+      ctx.fillText('+' + Math.round(bestLiftUpdraft) + 'm/s ' + vector(bestLiftBrg, bestLiftDist), x, 212, w);
     } else {
-      const rdg = craft.aero.ridgeLift ?? 0;
-      ctx.fillStyle = rdg > 0.8 ? '#42ffd2' : 'rgba(130, 224, 245, 0.75)';
-      ctx.fillText(
-        rdg > 0.8
-          ? `RIDGE LIFT ACTIVE: +${rdg.toFixed(1)}M/S`
-          : 'NEAR LIFT: SCANNING RIDGE/SHEAR',
-        boxX + 6,
-        boxY + 13.5
-      );
+      const ridge = craft.aero.ridgeLift ?? 0;
+      if (ridge <= 0.8) ctx.fillStyle = '#9eefff';
+      ctx.fillText(ridge > 0.8 ? 'RIDGE +' + ridge.toFixed(1) + 'm/s' : 'SCAN FOR LIFT', x, 212, w);
     }
 
     const pickDist = bestArchDist < Infinity ? bestArchDist : bestLmkDist;
     const pickBrg = bestArchDist < Infinity ? bestArchBrg : bestLmkBrg;
     const pickTag = bestArchDist < Infinity ? bestArchTag : bestLmkTag;
-
-    ctx.font = 'bold 8.8px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = '#ffd166';
-    const lmkPart =
-      pickDist < Infinity
-        ? `${pickTag}: ${formatBearing3(pickBrg)}° ${Math.round(pickDist)}M`
-        : 'LMK: OPEN SKY';
-    ctx.fillText(lmkPart, boxX + 6, boxY + 28.5);
+    ctx.fillText(pickDist < Infinity ? pickTag + ' ' + vector(pickBrg, pickDist) : 'OPEN SKY', x, 238, w);
 
-    ctx.textAlign = 'right';
     if (nearestRivalDist < Infinity) {
-      ctx.fillStyle = '#ff3ea5';
-      ctx.fillText(
-        `RVL: ${formatBearing3(nearestRivalBrg)}° ${Math.round(nearestRivalDist)}M`,
-        boxX + boxW - 6,
-        boxY + 28.5
-      );
+      ctx.fillStyle = '#ff78ba';
+      ctx.fillText('RVL ' + vector(nearestRivalBrg, nearestRivalDist), x, 264, w);
     } else if (activeGateDist < Infinity) {
       ctx.fillStyle = '#00f5ff';
-      ctx.fillText(
-        `WPT: ${formatBearing3(activeGateBrg)}° ${Math.round(activeGateDist)}M`,
-        boxX + boxW - 6,
-        boxY + 28.5
-      );
+      ctx.fillText('WPT ' + vector(activeGateBrg, activeGateDist), x, 264, w);
     } else {
-      ctx.fillStyle = 'rgba(158, 239, 255, 0.72)';
-      ctx.fillText('FREE NAV', boxX + boxW - 6, boxY + 28.5);
+      ctx.fillStyle = '#9eefff';
+      ctx.fillText('RINGS 800/1600m', x, 264, w);
     }
-    ctx.textAlign = 'left';
   }
 
   /**
@@ -2076,17 +2052,20 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const localGMs2 = localG * 9.80665;
     const planetLabel = (tactical?.planetName ?? 'PLANET').toUpperCase().slice(0, 12);
 
-    ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillStyle = '#ffd166';
-    ctx.fillText('OBERTH GRAV PLANNER', SCOPE_X + 8, SCOPE_Y + 13);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#ffe599';
-    ctx.fillText(`${planetLabel} ${localGMs2.toFixed(1)}m/s²`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
-    ctx.textAlign = 'left';
+    const crew = craft.flight?.chorus;
+    if (!crew) {
+      ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText('OBERTH GRAV PLANNER', SCOPE_X + 8, SCOPE_Y + 13);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffe599';
+      ctx.fillText(`${planetLabel} ${localGMs2.toFixed(1)}m/s²`, SCOPE_X + SCOPE_W - 8, SCOPE_Y + 13);
+      ctx.textAlign = 'left';
+    }
 
     const cx = SCOPE_X + SCOPE_W * 0.5;
-    const cy = SCOPE_Y + 110;
-    const scopeR = 82;
+    const cy = crew ? 122 : SCOPE_Y + 110;
+    const scopeR = crew ? 65 : 82;
 
     // Deep orbital scope well
     ctx.fillStyle = 'rgba(8, 6, 18, 0.92)';
@@ -2136,7 +2115,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     // Range scale label
     ctx.font = 'bold 7.2px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = 'rgba(255, 224, 148, 0.62)';
-    ctx.fillText(`${Math.round(scopeRangeM)}M`, cx + 3, cy - scopeR + 10);
+    if (!crew) ctx.fillText(`${Math.round(scopeRangeM)}M`, cx + 3, cy - scopeR + 10);
 
     let predDeltaV = 0;
     let optTangentHdg = 0;
@@ -2214,7 +2193,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
         ctx.fillStyle = '#ffe599';
         ctx.textAlign = 'center';
-        ctx.fillText(b.name.toUpperCase().slice(0, 10), bx, by - shellPx - 3);
+        if (!crew) ctx.fillText(b.name.toUpperCase().slice(0, 10), bx, by - shellPx - 3);
         ctx.textAlign = 'left';
 
         // Compute optimal Oberth periapsis tangent aiming point for dominant body:
@@ -2278,7 +2257,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
           predDeltaV = clamp(oberthDv + assistBonus, 4, 65);
         }
       }
-    } else {
+    } else if (!crew) {
       // No orbiting moons in this encounter: show planetary gravitational field lines & horizon vector
       ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = 'rgba(255, 224, 148, 0.84)';
@@ -2328,6 +2307,36 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.closePath();
     ctx.fill();
 
+    if (crew) {
+      // Reserve the last 47 pixels for the live escape or rendezvous.
+      // At cockpit distance the old fine print fell under that strip.
+      // Show actual attraction from the named moon, including Hill taper,
+      // and keep its geometric tangent distinct from our own heading.
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.font = 'bold 28px monospace';
+      const pair = (left: string, right: string, y: number) => {
+        ctx.fillStyle = '#ffdb83';
+        ctx.fillText(left, 18, y, 131);
+        ctx.fillStyle = '#86fff2';
+        ctx.fillText(right, 161, y, 130);
+      };
+      pair(domBody ? domBody.name.toUpperCase() : planetLabel, (scopeRangeM / 1000).toFixed(1) + 'km', 51);
+      if (domBody) {
+        const gap = Math.max(0, Math.round(domDist - domBody.radius));
+        const pull = bodyPullAtDistance(domBody, domDist) / STANDARD_GRAVITY;
+        pair('CLR ' + gap + 'm', 'PULL ' + pull.toFixed(2) + 'g', 212);
+        pair('TAN ' + formatBearing3(optTangentHdg) + '°', 'ALN ' + Math.round(alignScore * 100) + '%', 238);
+      } else {
+        pair('ALT ' + Math.round(craft.pos.y) + 'm', 'SINGLE', 212);
+        pair('NO MOON', 'IN SCOPE', 238);
+      }
+      pair(fLen > 1e-4 ? 'HDG ' + formatBearing3(Math.atan2(hx, -hz) * 180 / Math.PI) + '°' : 'VERTICAL',
+        'NET ' + localG.toFixed(2) + 'g', 264);
+      ctx.restore();
+      return;
+    }
+
     // --- Bottom Oberth Window, Pull % & Predicted ΔV Gain Readout Panel ---
     const pX = SCOPE_X + 7;
     const pY = SCOPE_Y + 199;
@@ -2347,8 +2356,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const binaryTidal = craft.aero.binaryTidalStrength ?? 0;
     const circSpeed = craft.aero.dominantBodyCircularSpeed ?? 0;
     const boostFull = (craft.aero.boostCharge ?? 0) >= 0.94;
-    const statusLine =
-      slingPulse > 0.2
+    const statusLine = slingPulse > 0.2
         ? slingChain > 1
           ? boostFull
             ? `CHAIN: BINARY ×${slingChain}! (+100% BOOST)`

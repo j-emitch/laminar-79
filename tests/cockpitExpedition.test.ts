@@ -1,3 +1,4 @@
+import { ChorusFlight } from '../src/sim/chorus';
 import { retryApproach } from '../src/campaign/flightLessons';
 import { LoadScope } from '../src/cockpit/loadScope';
 import { describe, expect, it } from 'vitest';
@@ -46,6 +47,25 @@ describe('silent flight on the physical panel', () => {
       conflict++;
     }
     expect(conflict).toBeGreaterThan(40);
+  });
+
+  it('retains wave timing only for a matching stall correction at the current angle', () => {
+    const { p, tick } = launch();
+    const { data } = tick();
+    const f = p.flight!;
+    const c = f.chorus = new ChorusFlight('practice', 'calibration');
+    f.cue = c.energyCue = 'PULL 0.82s';
+    const stall = { ...data, hazard: 'STALL' as const, alpha: -0.35 };
+    expect(recoveryAction(stall)).toBe('STALL · PULL 0.82s');
+    expect(recoveryAction({ ...stall, alpha: 0.4 })).toBe('STALL · NOSE DOWN');
+    expect(recoveryAction({ ...stall, alpha: 0 })).toBe('STALL · CENTER STICK');
+    expect(recoveryAction({ ...stall, hazard: 'BLACKOUT' })).toBe('G-LOC · STAND BY');
+    f.cue = 'RELEASE';
+    expect(recoveryAction(stall)).toBe('STALL · NOSE UP');
+    f.cue = c.energyCue = 'PUSH 0.17s';
+    expect(recoveryAction({ ...stall, alpha: 0.4 })).toBe('STALL · PUSH 0.17s');
+    c.glide.exercise = 'ridge';
+    expect(recoveryAction({ ...stall, alpha: 0.4 })).toBe('STALL · NOSE DOWN');
   });
 
   it('keeps signed stall, blackout, wake and terrain corrections on the glass', () => {

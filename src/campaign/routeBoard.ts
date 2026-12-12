@@ -1,4 +1,5 @@
 import './routeBoard.css';
+import { BRIEFING } from './rescue';
 import type { FluidSimEngine } from '../sim/engine';
 import { adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightState } from '../sim/flightMastery';
 import { PASSAGE_LENGTH, SPACE_ALTITUDE } from '../sim/passage';
@@ -15,7 +16,7 @@ export function routeBoard(f: FlightState): string {
           <div class="card-kicker">EXPEDITION &nbsp; // &nbsp; ${count} / ${FLIGHT_WORLDS.length} CHARTED</div>
           <h3>${f.expedition ? REGION_NAMES[current] + ' · ' : ''}Six worlds, one flight</h3>
         </div>
-        <button type="button" class="btn-small gold" data-expedition>${f.expedition ? 'RESUME EXPEDITION' : 'LAUNCH FROM AURELIA'}</button>
+        <button type="button" class="btn-small gold" data-expedition>${f.expedition && !f.chorus ? 'RESUME EXPEDITION' : 'LAUNCH FROM AURELIA'}</button>
       </div>
       <ol>${FLIGHT_WORLDS.map(w => `<li ${w === current ? 'aria-current="step"' : ''}>
         ${REGION_NAMES[w]}${f.chart.discoveries.includes(w) ? ' ✓' : ''}</li>`).join('')}</ol>
@@ -30,13 +31,30 @@ export function routeBoard(f: FlightState): string {
 export function expeditionVector(sim: FluidSimEngine): string {
   const player = sim.getPlayer()!;
   const f = flightOf(player);
+  const orbit = f.chorus;
+  if (f.world === 'roche_slingshot' && orbit?.journey?.awaitingDrift) return BRIEFING.drift;
+  if (orbit?.orbitReport) return `${orbit.orbitCue} · ${orbit.orbitReport}`;
+  if (f.world === 'roche_slingshot' && orbit && !orbit.joined) {
+    return 'Hold SPACE for jets · Shift / X forward and reverse · Q / E slide · Pitch to lift or sink';
+  }
   if (sim.passage.inbound) return `${REGION_NAMES[f.world]} · Descend below 850 m to reopen both routes.`;
+  // A northbound climb can open the solo passage opposite the crew route.
+  // Repeat the actual clearance, never a dip into the wrong world.
+  if (orbit?.journey?.departing) return orbit.journey.guide();
   if (f.destination) {
     const cue = f.transit >= 0.99 ? 'Ease nose down to cross.' : 'Hold course. Dip as the planet grows.';
     return `${REGION_NAMES[f.destination]} · ${cue} Turn east or west to abort.`;
   }
   if (player.pos.y >= 760) {
     return `Above ${SPACE_ALTITUDE} m · 000° ${REGION_NAMES[adjacentWorld(f.world, 1)]} · 180° ${REGION_NAMES[adjacentWorld(f.world, -1)]} · Level out at full power.`;
+  }
+  const c = f.chorus;
+  if (c) {
+    const cue = c.objective || c.pilotCue || c.orbitCue || c.oceanCue || c.energyCue;
+    if (cue) return cue;
+    if (Number.isFinite(c.range)) {
+      return `CHORUS · ${Math.round(c.range)} m · ${Math.round(Math.abs(c.right))} m ${c.right < 0 ? 'left' : 'right'} · ${Math.round(c.above)} m vertical`;
+    }
   }
   const survey = sim.survey!;
   const opensAt = survey.binary?.opensAt;
