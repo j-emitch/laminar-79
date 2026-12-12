@@ -1,6 +1,6 @@
-# Fly the glacier
+# Fly the glacier and the desert
 
-Open Missions and choose an Aurelia practice flight. Cut the throttle with **0** at launch. The engines take time to wind down. Once they reach idle the signed figure is the energy gained from the air after aerodynamic losses, in joules per kilogram. Reapplying power, orbital assists and impacts interrupt a glide.
+Open Missions and choose an Aurelia practice flight or Sahara · Sun Column. Cut the throttle with **0** at launch. The engines take time to wind down. Once they reach idle the signed figure is the energy gained from the air after aerodynamic losses, in joules per kilogram. Reapplying power, orbital assists and impacts interrupt a glide.
 
 ## Soar · The rescue opening
 
@@ -14,9 +14,15 @@ With Sol or Stardust selected, climb out of still air into the eastbound jet at 
 
 The jet blows east at 58 m/s and north at 12 m/s on Sol's course. Stardust trains in 42 m/s east and 10 m/s north. Both courses have zero billows. Watch the signed energy as you pull across the jet. A big gain at the top can disappear in a late recovery. Hold entry altitude within 2.5 m, course and heading within 4°, wings nearly level and the controls quiet for 0.2 seconds. The horizontal wind must pay all the aerodynamic losses and leave over 45 J/kg to spare. A good exit carries extra horizontal speed.
 
-## Ridge · The observatory
+On the way out, **TRK LEFT 7°** asks for seven degrees of correction to ground track. Tap left roll, then release. **HDG** refers to the nose. When the display says **HDG SETTLING**, give the fins time to bring it around. The controls must return to centre, including the rudder. For a recovery drill in Stardust, hold the first right roll six ticks longer. Follow the left correction with A from ticks 792 to 809. Watch the track close up before the heading settles.
+
+## Lift Chain · The observatory
 
 A westerly blows up the ridge toward the dome. Let the slope give you height. The letter and angle show which way to turn from your current ground track toward the next plume. When lined up, read distance in metres. Bank left before the first plume to reach the second one upwind. Pull just enough to turn, then ease off to preserve speed. A sustained gain in each distinct pocket advances the chain. Allow less than 14 seconds between pockets. Finish with an overall gain to see **CHAIN ×3**.
+
+## Sun Column · Sahara
+
+Sahara's 1.28 g makes the top of a climb unforgiving. Try to leave the column at least 55 m above idle height with three quarters of your horizontal speed. Let Sol ride the plume past its centre, then push for about two thirds of a second. Release and level off as the heat haze falls behind. Pushing too early costs lift. Coasting through the core can leave you climbing too steeply to hold a level exit. Velvet needs a sustained pull during spool-down before its rim settles. Stardust takes a small pull and a matching push.
 
 ## Reproducible flight cards
 
@@ -30,8 +36,11 @@ All intervals include both endpoints, counted from zero at 120 Hz. Use stock equ
 | Soar | Velvet Saucer | 170–323, 400–450, 604–701 | 540–603 | | |
 | Crosswind | Sol-Drifter | 340–396, 500–602, 822–865 | | 432–765, 936–962 | 824–866 |
 | Crosswind | Stardust | 340–350, 520–587, 725–739 | | 422–620, 754–776 | |
-| Ridge | Sol-Drifter | 950–989 | | 1090–1149 | 880–1003 |
+| Lift Chain | Sol-Drifter | 950–989 | | 1090–1149 | 880–1003 |
+| Sun Column | Sol-Drifter | | 600–679 | | |
+| Sun Column | Velvet Saucer | 196–375 | | | |
+| Sun Column | Stardust | 360–377 | 550–569 | | |
 
-Run `npm test -- --maxWorkers=1 tests/crosswind.test.ts tests/soaring.test.ts tests/liftChain.test.ts tests/foreignWake.test.ts tests/flightEnergy.test.ts`. Compare Crosswind after 1090 ticks on Sol and 960 on Stardust. Repeat with vertical wind removed at every flow sample, remove the horizontal wind independently, then mirror the jet and controls. Check gravity separately from horizontal wind work and drag. Repeat at 240 Hz and compare against a still-air glide. Try a boost during the climb. On Ridge compare banked, passive and powered approaches.
+Run `npm test -- --maxWorkers=1 tests/sunColumn.test.ts tests/crosswind.test.ts tests/soaring.test.ts tests/liftChain.test.ts tests/foreignWake.test.ts tests/flightEnergy.test.ts`. Compare Crosswind after 1090 ticks on Sol and 960 on Stardust. Repeat with vertical wind removed at every flow sample, remove the horizontal wind independently, then mirror the jet and controls. Check gravity separately from horizontal wind work and drag. Repeat at 240 Hz and compare against a still-air glide. Try a boost during the climb. On Lift Chain compare banked, passive and powered approaches. For Sun Column keep Sahara's terrain, gravity, heat and shear fixed. Compare with the central plume removed and against a hands-off crossing.
 
 The wave is a prescribed spatial flow derived from a streamfunction. Force attribution uses the centre wind sample, so it approximates spatial differences over Sol-Drifter's individual strips. Total translational work uses the actual applied force. These cards document deterministic agent flights. Human timing trials remain open.
