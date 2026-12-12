@@ -476,3 +476,38 @@ it('shows the same one-tick auto trim at any cadence and releases the wheel on r
   expect(trimReach(p, sim.simTime)).toBeUndefined();
   cockpit.crt.texture.dispose();
 });
+
+it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
+  'keeps the %s reserve LEDs nonsingular as the watch empties and refills', tier => {
+    mockCanvas();
+    const cockpit = buildCockpitForTier(tier);
+    const sim = new FluidSimEngine(1979);
+    const world = region('grand_harmonic');
+    sim.initWorld({ ...world, encounterId: world.id, spawns: [{
+      id: 'player', name: 'Pilot', isPlayer: true, tier, upgrades: createDefaultDossier().upgrades,
+      pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+    }] });
+    const p = sim.getPlayer()!;
+    const s = sim.step({});
+    const bars: Mesh[] = [];
+    cockpit.pilotRig.group.traverse(part => {
+      if (part instanceof Mesh && part.geometry instanceof BoxGeometry &&
+          part.geometry.parameters.height === 0.0028 && part.geometry.parameters.width === 0.02) bars.push(part);
+    });
+    expect(bars).toHaveLength(3);
+    for (const reserve of [1, 2 / 3, 0.47, 1 / 3, 0, 0.01, 0.59, 0.8, 1]) {
+      p.flight!.reserve = reserve;
+      cockpit.update(p, s, 1 / 120);
+      cockpit.root.updateMatrixWorld(true);
+      // A zero determinant destroys the normal matrix. A single invalid
+      // HDR texel can then poison most of a frame through the bloom mips.
+      for (const [i, bar] of bars.entries()) {
+        expect(bar.matrixWorld.determinant(), 'reserve ' + reserve + ' bar ' + i).toBeGreaterThan(0);
+        const width = Math.min(1, Math.max(0, reserve * 3 - i));
+        expect(bar.visible).toBe(width > 0);
+        if (bar.visible) expect(bar.scale.x).toBeCloseTo(width, 10);
+      }
+    }
+    cockpit.crt.texture.dispose();
+  }
+);
