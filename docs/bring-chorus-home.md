@@ -12,6 +12,8 @@ If you roll too far, ease off. Let Velvet find station again before trying the o
 
 **Catch Velvet a second time.** Stay in the Lift lesson after the first reply. Watch the gap widen in the mirror. When **CARRY** appears, bank toward Velvet for the indicated time, release and let the wings settle. On stock Sol, try another 0.3 seconds of `D` on the right or `A` on the left. Give Velvet at least 2.5 seconds of fresh upwash and 4.9 J/kg of wake work. Drag can still cost you speed during the bank. The small outward nod is their answer. In the expedition, give the dust column priority. The second catch is optional.
 
+**Try the same pass with a little pitch.** On the stock right-hand line, pull for 0.2 seconds about half a second after the **TRUST** call. Center the stick. Give Velvet about a second to drift after **CARRY** appears, then bank right for 0.3 seconds and release. Watch the mirror and compare the wake reading with your level entry. This small change lets Velvet ride more of the upwash.
+
 Use `R` for a bearing. `U` clears the bearing, restores the AERO scope and checks the live rear view. Hazards and recovery take priority over both switches. Watch **HULL**, **SEAT**, peak load and reserve on the panel. When overloaded, unload the stick and let your vision clear before chasing a radio call. A **PULL HELD** or **PUSH HELD** call describes your current pressure. **STICK FREE** means you have released it. The seat may take longer to settle. In Pure Flow you can still fly from the glass and instruments.
 
 ## Fly the rescue
