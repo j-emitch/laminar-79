@@ -5,6 +5,7 @@ import { FluidSimEngine } from '../src/sim/engine';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Raycaster, SphereGeometry, Vector3 } from 'three';
 import { buildCockpitForTier } from '../src/cockpit/cockpitBuilder';
+import { pressCrewSwitch } from '../src/cockpit/formationScope';
 import { getCockpitPbrMaps } from '../src/cockpit/pbrTextures';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -134,5 +135,29 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
     expect(strips.length).toBe(8);
     expect(Math.min(...visible), tier + ' at tick ' + (i + 1) + ' left/right ' + visible).toBeGreaterThanOrEqual(3);
   }
+  // Compare the same throttle setting with and without a radio key.
+  // Project actual watch and glove geometry from the stock 720p seat.
+  const signals = sim.step({});
+  const pose = (key?: 'R' | 'U') => {
+    if (key) pressCrewSwitch(p.flight!, signals.simTime - 0.12, key);
+    cockpit.update(p, signals, 1 / 120);
+    cockpit.root.updateMatrixWorld(true);
+    const watch = new Vector3();
+    const grip = new Vector3();
+    cockpit.pilotRig.group.traverse(node => {
+      if (!(node instanceof Mesh) || !(node.geometry instanceof BoxGeometry) ||
+        node.geometry.parameters.width !== 0.027 || node.geometry.parameters.height !== 0.003) return;
+      node.getWorldPosition(watch).project(eye).multiply(new Vector3(640, 360, 0));
+      node.parent!.localToWorld(grip.set(0, 0, -0.045));
+    });
+    return { watch, grip };
+  };
+  const open = pose();
+  const call = pose('R');
+  const tail = pose('U');
+  expect(call.grip.distanceTo(open.grip)).toBeLessThan(0.0002);
+  expect(tail.grip.distanceTo(open.grip)).toBeLessThan(0.0002);
+  expect(call.watch.distanceTo(tail.watch)).toBeGreaterThan(10);
+  expect(open.watch.distanceTo(call.watch)).toBeGreaterThan(8);
   cockpit.crt.texture.dispose();
 });

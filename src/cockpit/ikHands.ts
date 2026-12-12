@@ -100,6 +100,7 @@ export class EmbodiedPilotRig {
   private readonly tmpLeftRot = new THREE.Euler();
   private readonly tmpRightRot = new THREE.Euler();
   private readonly wrist = new THREE.Vector3();
+  private readonly gripPivot = new THREE.Vector3();
   private readonly ikShoulderAdjusted = new THREE.Vector3();
   private readonly ikDiff = new THREE.Vector3();
   private readonly ikDir = new THREE.Vector3();
@@ -645,10 +646,14 @@ export class EmbodiedPilotRig {
     // Roll the wrist toward transmit or back to the mirror check. Do not
     // move a hand off its trim target or animate a blacked-out pilot.
     const key = !crewSwitchAvailable(panel) ? 0 : crewSwitch(panel.flight, signals.simTime) * (1 - this.trimReachBlend);
-    this.tmpLeftRot.z += key * 0.22;
-    // Lift the back of the hand as the thumb reaches the two ends of
-    // the rocker. Keep the palm anchored on the grip throughout travel.
-    this.tmpLeftRot.x += Math.abs(key) * 0.13;
+    // Pivot the cuff around the grip, not the wrist. The index and
+    // middle knuckles stay on the lever as the wrist dips. Opposite
+    // wrist rolls expose the thumb for the two ends of the rocker.
+    const brace = panel.blackout ? 0 : this.gripEffort;
+    const squeeze = Math.max(sigVal, this.boostPress * 0.8);
+    const pull = 0.24 * Math.abs(key) + (1 - this.trimReachBlend) *
+      (0.16 * brace + (panel.blackout ? 0 : squeeze * 0.12));
+    this.curlWrist(this.tmpLeft, this.tmpLeftRot, pull, key * 0.33);
     this.tmpLeft.x += tx;
     this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.09, HAND_MAX_Y_LOCAL);
     this.tmpLeft.z += qPull;
@@ -659,6 +664,7 @@ export class EmbodiedPilotRig {
       targets.rightPos.z + qPull
     );
     this.tmpRightRot.copy(targets.rightRot);
+    this.curlWrist(this.tmpRight, this.tmpRightRot, 0.13 * brace, 0);
     // Subtle wrist squeeze micro-pitch when firing disc on K
     this.tmpRightRot.x -= this.fireBlend * 0.06;
 
@@ -669,7 +675,7 @@ export class EmbodiedPilotRig {
       this.tmpLeftRot,
       clamp(targets.leftGrip + (panel.blackout ? 0 : thumbPressure) + gripDelta, 0, 1),
       0,
-      Math.max(sigVal, this.boostPress * 0.8),
+      squeeze,
       this.lockBlend * 0.55,
       this.trimReachBlend,
       trimDir,
@@ -694,9 +700,9 @@ export class EmbodiedPilotRig {
       this.gStrainSmooth
     );
     const thumb = this.leftArm.thumbBasePivot;
-    thumb.rotation.x += Math.abs(key) * 0.38;
-    thumb.position.y = -0.004 + 0.006 * Math.abs(key);
-    thumb.rotation.y += key * 0.36;
+    thumb.rotation.x += Math.abs(key) * 0.58;
+    thumb.position.y = -0.004 + 0.009 * Math.abs(key);
+    thumb.rotation.y += key * 0.46;
     this.leftArm.thumbDistPivot.rotation.x -= Math.abs(key) * 0.36;
     if (craft.tier === 'sol_drifter') {
       // Oppose the thumb across the vertical horn. Straighten the distal joint
@@ -818,6 +824,14 @@ export class EmbodiedPilotRig {
     mesh.scale.set(1, len, 1);
     this.limbDir.multiplyScalar(1 / len);
     mesh.quaternion.setFromUnitVectors(UP_AXIS, this.limbDir);
+  }
+
+  private curlWrist(origin: THREE.Vector3, pose: THREE.Euler, pitch: number, roll: number) {
+    if (!pitch && !roll) return;
+    origin.add(this.gripPivot.set(0, 0, -0.045).applyEuler(pose));
+    pose.x += pitch;
+    pose.z += roll;
+    origin.sub(this.gripPivot.set(0, 0, -0.045).applyEuler(pose));
   }
 
   private applyArmIK(
