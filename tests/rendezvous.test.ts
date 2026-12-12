@@ -129,6 +129,23 @@ it('rejects a stale transfer if the wing pilot breaks away, blacks out or is abs
   }
 });
 
+it('displays passage readiness only while the second pilot meets the actual gate', () => {
+  const { sim, c, step } = launch();
+  c.joined = true;
+  step({ signature: true });
+  expect(c.pairReady).toBe(true);
+  const wing = sim.aircraft[1];
+  wing.vel.x = 30;
+  step({ signature: true });
+  expect(c.pairReady).toBe(false);
+  wing.vel.x = 0;
+  step({ signature: true });
+  expect(c.pairReady).toBe(true);
+  sim.aircraft.pop();
+  step({ signature: true });
+  expect(c.pairReady).toBe(false);
+});
+
 it('uses a common translation for a distant re-entry after a missed passage', () => {
   const { sim, c, step } = launch();
   c.joined = true;

@@ -29,6 +29,7 @@ export class ChorusFlight {
   matchedSeconds = 0;
   joined = false;
   pairedTransfers = 0;
+  pairReady?: boolean;
   lastOrbitTick = -1;
   interceptSec = 0;
   lyraClearance = Infinity;

@@ -150,6 +150,7 @@ function entryGuide(c: ChorusFlight, p: AircraftState, tick: number): void {
 export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing?: AircraftState): void {
   const f = p.flight!;
   const orion = f.world === 'roche_slingshot';
+  c.pairReady = !!wing && pairedApproach(p, wing);
   const fit = wing && crewFit(p) && crewFit(wing);
   if (!fit || !sim.passage.inbound) {
     c.entryDirection = 0;
@@ -167,7 +168,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
       return;
     }
     c.orbitReport = undefined;
-    const ready = pairedApproach(p, wing);
+    const ready = c.pairReady;
     if (f.transit === 1 && !ready) f.transit = 0.99;
     c.orbitCue = p.pos.y < 900 ? '' : p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
       : !ready ? 'EASE OFF · REGROUP' : f.transit >= 0.99 ? 'PAIR READY · NOSE DOWN'
