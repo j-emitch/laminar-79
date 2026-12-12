@@ -1,3 +1,4 @@
+import { HALF_SWELL_SECONDS, surfApproach } from './sim/surf';
 import { DIVE_CUE, recorderApproach } from './sim/recorder';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
@@ -1224,7 +1225,9 @@ class LaminarApp {
     ];
 
     if (chorus) {
-      if (chorus.start === 'twin_mirrors' && chorus.mode !== 'reverse') {
+      if (chorus.mode === 'practice' && chorus.surf) {
+        surfApproach(spawns[0], enc.terrainConfig.waterLevel!);
+      } else if (chorus.start === 'twin_mirrors' && chorus.mode !== 'reverse') {
         recorderApproach(spawns[0], enc.terrainConfig.waterLevel!);
         chorus.oceanCue = DIVE_CUE;
       }
@@ -1258,6 +1261,9 @@ class LaminarApp {
       ...(extEnc.planetarySystem ? { planetarySystem: extEnc.planetarySystem } : {}),
       ...(extEnc.climateConfig ? { climateConfig: extEnc.climateConfig } : {}),
     };
+    if (chorus?.surf === 'trough' && chorus.mode === 'practice') {
+      initParams.arrivalTick = Math.round(HALF_SWELL_SECONDS / FIXED_DT);
+    }
     this.sim.initWorld(initParams);
     const launched = this.sim.getPlayer();
     if (launched) hydrateChart(launched, enc.id, this.dossier).chorus = chorus;
@@ -2699,6 +2705,14 @@ class LaminarApp {
       </div>
     `;
 
+    for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-surf]')) {
+      button.addEventListener('click', () => {
+        const flight = new ChorusFlight('practice', 'twin_mirrors');
+        flight.surf = button.dataset.surf === 'trough' ? 'trough' : 'crest';
+        this.loadEncounter(region('twin_mirrors'), false, true, flight);
+        this.closeHangarAndFly();
+      });
+    }
     for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-practice]')) {
       button.addEventListener('click', () => {
         const world = FLIGHT_WORLDS.find(w => w === button.dataset.practice);

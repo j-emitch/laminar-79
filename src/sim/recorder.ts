@@ -1,3 +1,4 @@
+import { surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
 import { VENT } from './depths';
@@ -42,6 +43,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     if (c.mode === 'practice') f.cue = text;
     f.cueAction = diving ? 'dive' : undefined;
   };
+  if (c.mode === 'practice' && c.surf) return cue(surfCue(sim, p, c, s));
   if (c.recorder) return cue(c.mode === 'practice' ? 'RECORDER SAFE' : '');
   const { x, z } = p.pos;
   const distance = Math.hypot(x - RECORDER.x, z - RECORDER.z);

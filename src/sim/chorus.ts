@@ -22,6 +22,7 @@ export class ChorusFlight {
   netWork = 0;
   energyCue = '';
   // Ocean
+  surf?: 'crest' | 'trough';
   recorder = false;
   coupled = false;
   oceanCue = '';

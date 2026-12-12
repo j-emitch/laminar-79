@@ -3952,7 +3952,7 @@ export class WorldRenderer {
       const immersed = player.flight?.medium !== 'air' && overWater;
       const chorus = player.flight?.chorus;
       this.depths?.update(pPos, signals.simTime, immersed ? Math.max(0, waterY - pPos.y) : 0,
-        !!chorus && chorus.mode !== 'reverse' && !chorus.recorder && !chorus.coupled);
+        !!chorus && chorus.mode !== 'reverse' && !chorus.surf && !chorus.recorder && !chorus.coupled);
     }
     if (this.waterfallHandle) {
       const wfWind = sim.flowField.sampleAmbientWindInto(
