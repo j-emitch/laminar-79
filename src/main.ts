@@ -15,6 +15,7 @@ import {
   saveDossier,
   type PlayerDossier,
 } from './ai/dossier';
+import { jetValve, leverTravel } from './cockpit/jetValve';
 import { CORE_HALF_SIZE, gyroPosition, PILLAR } from './cockpit/stardust';
 import { JevCortexClient } from './ai/jevClient';
 import { computeAiVirtualKeys } from './ai/maneuvers';
@@ -1560,11 +1561,13 @@ class LaminarApp {
         0,
         1.14
       );
-      const handleZ = -0.365 - thr * 0.175;
+      const jet = jetValve(player);
+      const lever = leverTravel(jet, thr);
+      const handleZ = -0.365 - lever * 0.175;
       this.t1FlapHotspot.center.set(-0.326, -0.244, handleZ - 0.032);
 
       if (player.tier === 'stardust') {
-        gyroPosition(this.t3Gyro.center, this.lastSignals.simTime, player.controls.yaw, thr,
+        gyroPosition(this.t3Gyro.center, this.lastSignals.simTime, jet?.x ?? player.controls.yaw, lever,
           clamp(player.controls.signature ?? 0, 0, 1));
       }
 
@@ -1994,6 +1997,9 @@ class LaminarApp {
         this.pendingTrimReset = true;
         break;
       case 'throttle': {
+        // A click on the spring-loaded valve must not move the
+        // disengaged main-drive lever behind the pilot's back.
+        if (jetValve(player)) break;
         const curLever = player?.controls.throttleLever ?? player?.controls.throttle ?? 0;
         const nextLever = curLever < 0.45 ? 0.65 : curLever < 0.8 ? 0.85 : 0.0;
         if (player) {
@@ -2189,6 +2195,13 @@ class LaminarApp {
           break;
         }
         case 'throttle': {
+          const valve = jetValve(player);
+          if (valve) {
+            const thrust = Math.round(valve.z * 100);
+            text = 'JET VALVE · ' + (thrust === 0 ? 'NEUTRAL' : (thrust > 0 ? 'FWD ' : 'AFT ') + Math.abs(thrust) + '%')
+              + ' · SHIFT / X · RELEASE SPACE FOR DRIVE';
+            break;
+          }
           const leverPct = Math.round((player?.controls.throttleLever ?? player?.controls.throttle ?? 0) * 100);
           const detent = player?.aero.throttleDetent ?? 'CRUISE';
           text = `COCKPIT // [THROTTLE ${leverPct}% ${detent}] CLICK: CYCLE DETENT • [SHIFT/X] HOLD POWER • [CTRL/RMB] BOOST`;
@@ -2964,6 +2977,7 @@ class LaminarApp {
           <tr><td><kbd>A</kbd> / <kbd>D</kbd> (or Left/Right)</td><td>Roll Left / Right • Rapid <strong>A-D-A</strong> = Physical Wing-Rock Honor Salute!</td></tr>
           <tr><td><kbd>T</kbd> / <kbd>G</kbd> / <kbd>B</kbd></td><td><strong>Physical Pitch-Trim Wheel</strong> — <kbd>T</kbd> trim nose-up, <kbd>G</kbd> trim nose-down, <kbd>B</kbd> auto-trim for current airspeed!</td></tr>
           <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>T1: Rudder Yaw • <strong>T2 Velvet Saucer: Holonomic Coandă Lateral Slide!</strong> • T3: MHD Slip</td></tr>
+          <tr><td><kbd>Space</kbd> / <strong>Orbital jets</strong></td><td>With CHORUS above 1,100 m, hold Space to select the jets. Slide left or right with Q/E, rise with ${pitchKeys(this.invertPitch).up} or sink with ${pitchKeys(this.invertPitch).down}. Watch the left glove. Shift opens the forward valve in green. X fires the braking jets in amber. Release Space to restore the main drive.</td></tr>
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -22°..+45° pitch to inspect clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>

@@ -1,3 +1,4 @@
+import { jetValve } from './jetValve';
 import { crewSwitch, crewSwitchAvailable } from './formationScope';
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
@@ -626,9 +627,16 @@ export class EmbodiedPilotRig {
     const gravSink = clamp((localG - 1) * 0.012 + this.gStrainSmooth * 0.016, -0.01, 0.022);
     // Sol's split-flap catch, the saucer's sliding vector controls and
     // Stardust's boost detent put effort in different hands.
-    const thumbPressure = craft.tier === 'sol_drifter' ? sigVal * 0.14 :
+    // The left hand selects the manifold and meters the axial jets.
+    // Right-hand tension follows the vertical valve, even in a coast
+    // with no change in pitch attitude or main drive lever.
+    const jet = jetValve(craft);
+    const valveEffort = jet ? Math.max(Math.abs(jet.x), Math.abs(jet.y), Math.abs(jet.z)) : 0;
+    const thumbPressure = jet ? 0.06 + Math.abs(jet.z) * 0.16 :
+      craft.tier === 'sol_drifter' ? sigVal * 0.14 :
       craft.tier === 'stardust' ? this.boostPress * 0.18 : 0;
-    const wristPressure = craft.tier === 'velvet_saucer' ? Math.abs(craft.controls.yaw) * 0.19 :
+    const wristPressure = jet ? Math.abs(jet.y) * 0.18 + Math.abs(jet.x) * 0.07 :
+      craft.tier === 'velvet_saucer' ? Math.abs(craft.controls.yaw) * 0.19 :
       craft.controls.qStiffness * Math.abs(craft.controls.roll) * 0.1;
     const gripDelta = panel.blackout ? -0.44 : this.gripEffort * 0.26 + craft.controls.qStiffness * 0.06 - (releasing ? 0.15 : 0);
 
@@ -670,7 +678,7 @@ export class EmbodiedPilotRig {
     // middle knuckles stay on the lever as the wrist dips. Opposite
     // wrist rolls expose the thumb for the two ends of the rocker.
     const brace = panel.blackout ? 0 : this.gripEffort;
-    const squeeze = Math.max(sigVal, this.boostPress * 0.8);
+    const squeeze = jet ? 0.42 + valveEffort * 0.58 : Math.max(sigVal, this.boostPress * 0.8);
     const pull = 0.24 * Math.abs(key) + (1 - this.trimReachBlend) *
       (0.16 * brace + (panel.blackout ? 0 : squeeze * 0.12));
     this.curlWrist(this.tmpLeft, this.tmpLeftRot, pull, key * 0.33);
@@ -684,7 +692,7 @@ export class EmbodiedPilotRig {
       targets.rightPos.z + qPull
     );
     this.tmpRightRot.copy(targets.rightRot);
-    this.curlWrist(this.tmpRight, this.tmpRightRot, 0.13 * brace, 0);
+    this.curlWrist(this.tmpRight, this.tmpRightRot, 0.13 * brace + 0.13 * valveEffort, 0);
     // Subtle wrist squeeze micro-pitch when firing disc on K
     this.tmpRightRot.x -= this.fireBlend * 0.06;
 
@@ -776,8 +784,14 @@ export class EmbodiedPilotRig {
     const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : Math.max(sigVal * 0.18, Math.abs(key) * 0.38);
     const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16;
 
-    const switchColor = key > 0.1 ? 0xffae30 : key < -0.1 ? 0x7ba5ff : 0x00d8ec;
-    this.ledMatL.color.setHex(colorHex !== 0x00d8ec ? colorHex : sigVal > 0.35 ? 0xf0be4d : switchColor);
+    // Blue marks the centred valve. Opening it lights the knuckles
+    // in inverse directions for translation and braking. A call or
+    // a recovery still takes precedence over manifold feedback.
+    const valveColor = jet ? jet.z < 0 ? 0xff9140 : jet.z > 0 ? 0x5affae : 0x62acff : 0x00d8ec;
+    const switchColor = key > 0.1 ? 0xffae30 : key < -0.1 ? 0x7ba5ff : valveColor;
+    const feedback = jet && crewSwitchAvailable(panel) && panel.redout <= 0.1 && panel.perfusion >= 0.9;
+    this.ledMatL.color.setHex(feedback ? switchColor :
+      colorHex !== 0x00d8ec ? colorHex : sigVal > 0.35 ? 0xf0be4d : switchColor);
     this.ledMatL.emissive.copy(this.ledMatL.color);
     this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost, 0.45, 0.96);
 

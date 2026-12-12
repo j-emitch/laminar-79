@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
+import { ChorusFlight } from '../src/sim/chorus';
 import { FluidSimEngine } from '../src/sim/engine';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Raycaster, SphereGeometry, Vector3 } from 'three';
@@ -205,3 +206,58 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
   expect(open.watch.distanceTo(call.watch)).toBeGreaterThan(8);
   cockpit.crt.texture.dispose();
 });
+
+it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
+  'moves the %s controls through the actual jet valve travel while the main lever stays put', tier => {
+    mockCanvas();
+    const cockpit = buildCockpitForTier(tier);
+    const sim = new FluidSimEngine(1979);
+    const world = region('roche_slingshot');
+    sim.initWorld({ ...world, encounterId: world.id, spawns: [{
+      id: 'p', name: 'P', tier, isPlayer: true, autoTrim: false, upgrades: createDefaultDossier().upgrades,
+      pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+    }] });
+    const p = sim.getPlayer()!;
+    const s = sim.step({});
+    const feed = Object.assign(new ChorusFlight('practice', 'roche_slingshot'), {
+      orbitJets: false, jetFlow: { x: 0, y: 0, z: 0 },
+    });
+    p.flight!.chorus = feed;
+    const lever = p.controls.throttleLever;
+    const measure = (x: number, y: number, z: number) => {
+      feed.jetFlow = { x, y, z };
+      cockpit.update(p, s, 1 / 120);
+      cockpit.root.updateMatrixWorld(true);
+      const hands = [new Vector3(), new Vector3()];
+      // Measure the two dorsal strips in cockpit space.
+      cockpit.pilotRig.group.traverse(node => {
+        if (!(node instanceof Mesh) || !(node.geometry instanceof SphereGeometry) ||
+            node.geometry.parameters.radius !== 0.0043) return;
+        const point = node.getWorldPosition(new Vector3());
+        hands[point.x > 0 ? 1 : 0].addScaledVector(point, 1 / 4);
+      });
+      expect(p.controls.throttleLever).toBe(lever);
+      return hands;
+    };
+    const drive = measure(0, 0, 0);
+    feed.orbitJets = true;
+    const centre = measure(0, 0, 0);
+    const press = measure(0, 0, 1);
+    const counter = measure(0, 0, -0.05);
+    const reverse = measure(0, 0, -1);
+    expect(press[0].z).toBeLessThan(centre[0].z - 0.035);
+    expect(reverse[0].z).toBeGreaterThan(centre[0].z + 0.035);
+    expect(counter[0].z).toBeGreaterThan(centre[0].z);
+    expect(counter[0].z - centre[0].z).toBeLessThan(0.007);
+    const up = measure(0, 1, 0);
+    const down = measure(0, -1, 0);
+    expect(up[1].distanceTo(down[1])).toBeGreaterThan(0.062);
+    const right = measure(1, 0, 0);
+    const left = measure(-1, 0, 0);
+    expect(Math.max(left[0].distanceTo(right[0]), left[1].distanceTo(right[1]))).toBeGreaterThan(0.04);
+    // A stale producer value after release must not hold the hand away from the drive.
+    feed.orbitJets = false;
+    expect(measure(0, 0, 1)[0].distanceTo(drive[0])).toBeLessThan(0.002);
+    cockpit.crt.texture.dispose();
+  },
+);

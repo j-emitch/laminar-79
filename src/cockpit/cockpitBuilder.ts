@@ -1,3 +1,4 @@
+import { jetValve, leverTravel } from './jetValve';
 import { gyroPosition, PILLAR } from './stardust';
 import { wingLamp } from './formationScope';
 import { seatDialDegrees } from './loadForecast';
@@ -4263,7 +4264,8 @@ function buildSolDrifterCockpit(
 
       // 3. Glowing Slip / Skid Neon Ball Tube under CRT + Rudder Pedal Linkage Bars (Q/E yaw!)
       const beta = craft.aero.beta ?? 0;
-      const yawCmd = craft.controls.yaw ?? 0;
+      const jet = jetValve(craft);
+      const yawCmd = jet?.x ?? craft.controls.yaw ?? 0;
       const ballX = clamp(beta * 0.26 - yawCmd * 0.015, -0.068, 0.068);
       slipBall.position.x = ballX;
       slipBall.position.y = ballX * ballX * 0.85 - 0.0015;
@@ -4281,11 +4283,23 @@ function buildSolDrifterCockpit(
       );
       const isGliding = thr < 0.04;
       const sig = clamp(craft.controls.signature ?? 0, 0, 1);
-      throttleHandle.position.z = -0.365 - thr * 0.175;
+      // The selector puts the lever on a spring-centred bidirectional
+      // valve. It returns to the saved throttle when Space is released.
+      throttleHandle.position.z = -0.365 - leverTravel(jet, thr) * 0.175;
       throttleHandle.rotation.x = -sig * 0.42;
       flapPaddle.rotation.x = -sig * 0.62;
 
-      if (isGliding) {
+      if (jet) {
+        const direction = jet.z < 0 ? 0xff9140 : jet.z > 0 ? 0x5affae : 0x62acff;
+        tStripMat.color.setHex(direction);
+        tStripMat.emissive.setHex(direction);
+        tStripMat.emissiveIntensity = 0.45 + Math.abs(jet.z) * 0.68;
+        for (let i = 0; i < 8; i++) {
+          const distance = i - 3.5;
+          const flowing = Math.sign(distance) === Math.sign(jet.z) && Math.abs(distance) < Math.abs(jet.z) * 4;
+          detentMats[i].emissiveIntensity = flowing ? 1.18 : Math.abs(distance) < 1 ? 0.45 : 0.04;
+        }
+      } else if (isGliding) {
         const glideBreath = 0.5 + 0.5 * Math.sin(signals.simTime * 3.8);
         tStripMat.color.setHex(0x00f5ff);
         tStripMat.emissive.setHex(0x00f5ff);
@@ -4306,8 +4320,8 @@ function buildSolDrifterCockpit(
 
       // 5. Physical Yoke Pitch/Roll + Rudder-Interconnect Yaw Twist + Stick-Shaker + Red/Gold Thumb Trigger Depress
       const shake = panel.air ? craft.controls.stickShaker * 0.035 * Math.sin(signals.simTime * 58) : 0;
-      yokePivot.rotation.x = clamp(craft.controls.pitch * 0.36 + shake, -0.45, 0.45);
-      yokePivot.rotation.y = -yawCmd * 0.12;
+      yokePivot.rotation.x = clamp((jet?.y ?? craft.controls.pitch) * 0.36 + shake, -0.45, 0.45);
+      yokePivot.rotation.y = -yawCmd * (jet ? 0.24 : 0.12);
       yokeWheelGroup.rotation.z = clamp(-craft.controls.roll * 0.85 + shake * 1.4, -1.0, 1.0);
 
       const hubHex = panel.hazard
@@ -4960,7 +4974,9 @@ function buildVelvetSaucerCockpit(
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 
-      const yaw = craft.controls.yaw ?? 0;
+      const jet = jetValve(craft);
+      const yaw = jet?.x ?? craft.controls.yaw ?? 0;
+      const pitch = jet?.y ?? craft.controls.pitch;
       const sig = clamp(craft.controls.signature ?? 0, 0, 1);
       const thr = clamp(
         (craft.controls.throttleLever ?? craft.controls.throttle) + (craft.aero.boostLevel ?? 0) * 0.14,
@@ -4971,14 +4987,14 @@ function buildVelvetSaucerCockpit(
 
       // 1. Twin Gimbal Levers + Animated Concentric Radial Vector Rings tilting with Q/E slide!
       leftGimbal.pivot.rotation.z = -yaw * 0.54;
-      leftGimbal.pivot.rotation.x = -(thr - 0.5) * 0.65 - sig * 0.25;
+      leftGimbal.pivot.rotation.x = -(leverTravel(jet, thr) - 0.5) * 0.65 - sig * 0.25;
 
-      rightGimbal.pivot.rotation.x = craft.controls.pitch * 0.48;
+      rightGimbal.pivot.rotation.x = pitch * 0.48;
       rightGimbal.pivot.rotation.z = -craft.controls.roll * 0.54;
 
       // Concentric radial vector rings tilt visibly with Q/E holonomic slide & cant + counter-rotate!
       leftGimbal.vecRingPivot.rotation.z = -yaw * 0.46;
-      leftGimbal.vecRingPivot.rotation.x = -(thr - 0.5) * 0.28 - sig * 0.22;
+      leftGimbal.vecRingPivot.rotation.x = -(leverTravel(jet, thr) - 0.5) * 0.28 - sig * 0.22;
       leftGimbal.rInner.rotation.y += dt * (isGliding ? 0.65 : 2.2 + thr * 3.5);
       leftGimbal.rMid.rotation.y -= dt * (1.8 + Math.abs(yaw) * 4.0);
       leftGimbal.rOuter.rotation.y += dt * 0.9;
@@ -4995,7 +5011,7 @@ function buildVelvetSaucerCockpit(
       }
 
       rightGimbal.vecRingPivot.rotation.z = -craft.controls.roll * 0.38 - yaw * 0.18;
-      rightGimbal.vecRingPivot.rotation.x = craft.controls.pitch * 0.34;
+      rightGimbal.vecRingPivot.rotation.x = pitch * 0.34;
       rightGimbal.rInner.rotation.y -= dt * 2.6;
       rightGimbal.rMid.rotation.y += dt * (1.9 + sig * 4.5);
 
@@ -5769,7 +5785,10 @@ function buildStardustCockpit(
         1.14
       );
       const isGliding = thr < 0.04;
-      const yaw = craft.controls.yaw ?? 0;
+      const jet = jetValve(craft);
+      const yaw = jet?.x ?? craft.controls.yaw ?? 0;
+      const pitch = jet?.y ?? craft.controls.pitch;
+      const lever = leverTravel(jet, thr);
       const hoverBob = Math.sin(signals.simTime * 4.5) * 0.011;
       const sigPulse = 1 + sig * 0.32;
 
@@ -5782,15 +5801,15 @@ function buildStardustCockpit(
       leftWell.wellMidRing.rotation.y -= dt * (isGliding ? 0.95 : 2.5 + thr * 3.5);
       leftWell.wellInnerRing.rotation.y += dt * (3.2 + sig * 5.0);
       leftWell.wellMidRing.rotation.z = -yaw * 0.32;
-      leftWell.wellInnerRing.rotation.x = -(thr - 0.5) * 0.28;
+      leftWell.wellInnerRing.rotation.x = -(lever - 0.5) * 0.28;
 
       rightWell.wellOuterRing.rotation.y -= dt * 1.5;
       rightWell.wellMidRing.rotation.y += dt * 2.8;
       rightWell.wellInnerRing.rotation.y -= dt * (3.6 + fireAnim * 6.0);
       rightWell.wellMidRing.rotation.z = -craft.controls.roll * 0.32;
-      rightWell.wellInnerRing.rotation.x = craft.controls.pitch * 0.28;
+      rightWell.wellInnerRing.rotation.x = pitch * 0.28;
 
-      gyroPosition(leftWell.orbGroup.position, signals.simTime, yaw, thr, sig);
+      gyroPosition(leftWell.orbGroup.position, signals.simTime, yaw, lever, sig);
       leftWell.ringA.rotation.y += dt * (isGliding ? 0.9 : 2.6 + thr * 4);
       leftWell.ringB.rotation.z -= dt * (3.1 + sig * 8);
       leftWell.ringC.rotation.x += dt * 2.2;
@@ -5801,8 +5820,8 @@ function buildStardustCockpit(
 
       rightWell.orbGroup.position.set(
         0.316 + craft.controls.roll * 0.082,
-        -0.22 - hoverBob + craft.controls.pitch * 0.062,
-        -0.46 - craft.controls.pitch * 0.052
+        -0.22 - hoverBob + pitch * 0.062,
+        -0.46 - pitch * 0.052
       );
       rightWell.ringA.rotation.x += dt * (3.4 + fireAnim * 6);
       rightWell.ringB.rotation.y += dt * (4.2 + (craft.controls.resonanceLock ? 4 : 0));
@@ -5824,7 +5843,7 @@ function buildStardustCockpit(
         rightWell.orbGroup.position.z + 0.062
       );
       lRot.set(0.12 + sig * 0.1, -0.54, -yaw * 0.35);
-      rRot.set(0.12 + craft.controls.pitch * 0.22, 0.54, -craft.controls.roll * 0.43);
+      rRot.set(0.12 + pitch * 0.22, 0.54, -craft.controls.roll * 0.43);
       handTargets.leftGrip = 0.24 + sig * 0.48;
       handTargets.rightGrip = 0.24 + (craft.controls.resonanceLock ? 0.48 : 0) + fireAnim * 0.22;
       handTargets.rightThumbFire = fireAnim;
