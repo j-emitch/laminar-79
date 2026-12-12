@@ -1,3 +1,4 @@
+import { chorusGuidance, drawFormation, formationStatus, hasContact } from './formationScope';
 import { seatIfHeld } from './loadForecast';
 import { LESSONS } from '../sim/flightJudge';
 import { nextQualification } from '../sim/flightMastery';
@@ -184,6 +185,10 @@ export class LoadScope {
       ctx.setLineDash([]);
       label('BEST', 22, 96, 26, '#decaf3');
     }
+    const c = flight?.chorus;
+    const orbit = flight?.world === 'roche_slingshot';
+    const paired = hasContact(c) && !data.wet;
+    if (paired && !report && !data.overload && !data.recovering) drawFormation(ctx, c, orbit);
     if (report) {
       // The requested answer temporarily uses only the plot. The live trace
       // continues sampling and the signed loads, reserve and bed remain visible.
@@ -210,11 +215,13 @@ export class LoadScope {
     if (held !== null && !route) {
       const risk = held > 7.5 && !data.overload;
       label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
+    } else if (paired && !route) {
+      label(formationStatus(c, orbit), 16, 262, 34, c.wakePower < 0 ? red : gold);
     } else {
       label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
     // The full-width emergency strip is composited last, in every CRT mode.
-    const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
+    const action = chorusGuidance(flight) || (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
       (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
     if (report) label('VHF 243 · R TO REPEAT', 16, 302, 34, gold);
     else if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 34, gold);

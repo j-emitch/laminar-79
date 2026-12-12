@@ -1,0 +1,102 @@
+import type { ChorusFlight } from '../sim/chorus';
+import type { FlightState } from '../sim/flightMastery';
+import { clamp } from '../sim/math';
+
+export function hasContact(c?: Readonly<ChorusFlight>): c is Readonly<ChorusFlight> {
+  return !!c && Number.isFinite(c.range) && Number.isFinite(c.relativeSpeed);
+}
+
+const gold = '#ffd570', cyan = '#58ffeb', red = '#ff6996', white = '#f5ffff';
+
+function distance(m: number): string {
+  return m >= 1000 ? (m / 1000).toFixed(1) + 'km' : Math.round(m) + 'm';
+}
+
+function offset(m: number, positive: string, negative: string): string {
+  return (Math.abs(m) < 0.5 ? '•' : m > 0 ? positive : negative) + distance(Math.abs(m));
+}
+
+export function formationReadings(c: Readonly<ChorusFlight>) {
+  const closing = c.closing > 0.05 ? 'IN ' : c.closing < -0.05 ? 'OUT ' : 'AT ';
+  const side = offset(c.right, 'R', 'L');
+  const vertical = offset(c.above, '↑', '↓');
+  const arc = Math.abs(c.ahead) < 0.5 ? 'BEAM' : c.ahead > 0 ? 'FWD' : 'AFT';
+  return {
+    arc, side, vertical, range: distance(c.range),
+    closure: closing + Math.abs(c.closing).toFixed(1),
+    speed: 'ΔV ' + c.relativeSpeed.toFixed(1),
+  };
+}
+
+// The steering and vertical offsets are in the pilot's axes even in an inverted bank.
+export function formationReport(c: Readonly<ChorusFlight>): string {
+  if (!hasContact(c)) return 'CHORUS-01 · NO CONTACT';
+  const r = formationReadings(c);
+  return `CHORUS-01 · ${r.arc} ${r.range} · ${r.side} ${r.vertical} · ${r.closure} m/s · ${r.speed} m/s`;
+}
+
+export function chorusGuidance(f?: Readonly<FlightState>): string {
+  const c = f?.chorus;
+  if (!f || !c) return '';
+  if (f.world === 'roche_slingshot' && !c.joined && c.orbitCue) return c.orbitCue;
+  if (f.destination) return '';
+  if (c.mode !== 'practice' && c.objective) return c.objective;
+  const local = f.world === 'calibration' ? c.energyCue : f.world === 'twin_mirrors' ? c.oceanCue
+    : f.world === 'roche_slingshot' ? c.orbitCue : c.pilotCue;
+  return local || c.objective || (hasContact(c) ? 'U · TAIL CHECK' : '');
+}
+
+/** Full-size readout on the load scope. The closure needle alone cannot identify
+ * a crossing flyby, so always pair it with the norm of the relative velocity. */
+export function drawFormation(
+  ctx: CanvasRenderingContext2D, c: Readonly<ChorusFlight>, orbit: boolean, compact = false,
+): void {
+  const r = formationReadings(c);
+  ctx.save();
+  const word = (s: string, x: number, y: number, width: number, color: string, size = 38) => {
+    ctx.font = 'bold ' + size + 'px monospace';
+    ctx.fillStyle = color;
+    ctx.fillText(s, x, y, width);
+  };
+  const arc = r.arc + ' ' + r.range;
+  const side = r.side + ' ' + r.vertical;
+  if (compact) {
+    ctx.fillStyle = '#03131b';
+    ctx.fillRect(304, 22, 200, 246);
+    ctx.textAlign = 'center';
+    [arc, side, r.closure, r.speed, orbit ? c.matchedSeconds.toFixed(1) + ' s' : 'CHORUS'].forEach((s, i) =>
+      word(s, 404, 66 + 46 * i, 186, i === 0 || i === 4 ? gold : i % 2 ? cyan : white));
+  } else {
+    ctx.fillStyle = '#03131b';
+    ctx.fillRect(8, 64, 496, 119);
+    ctx.textAlign = 'left';
+    word(arc, 16, 100, 223, gold);
+    word(side, 260, 100, 238, cyan);
+    word(r.closure, 16, 144, 214, white);
+    word(r.speed, 246, 144, 156, white);
+    word('m/s', 416, 144, 81, cyan, 32);
+    // Bearing and pitch remain readable numerically when the cross pointer pegs.
+    ctx.fillStyle = '#235161';
+    ctx.fillRect(16, 161, 480, 6);
+    ctx.fillStyle = white;
+    ctx.fillRect(254, 153, 4, 22);
+    const scale = Math.max(24, c.range * 0.55);
+    ctx.fillStyle = c.wakePower < 0 ? red : gold;
+    ctx.fillRect(249 + 228 * clamp(c.right / scale, -1, 1), 153, 14, 22);
+  }
+  ctx.restore();
+}
+
+export function formationStatus(c: Readonly<ChorusFlight>, orbit: boolean): string {
+  if (orbit && !c.joined) return 'MATCH ' + c.matchedSeconds.toFixed(1) + ' / 5s';
+  if (c.leading) return 'CHORUS · LEAD';
+  const power = Math.round(c.wakePower);
+  return 'WAKE ' + (power > 0 ? '+' : '') + power + ' W/kg';
+}
+
+/** Two lamps. Port or starboard indicates the actual track, the colour reflects
+ * signed leader work. A green instant does not imply a completed rescue. */
+export function wingLamp(c: Readonly<ChorusFlight> | undefined, side: -1 | 1): number {
+  if (!hasContact(c) || c.ahead >= 0 || side * c.right < -0.5) return 0x102127;
+  return c.wakePower < -1 ? 0xff6300 : c.wakePower > 2 ? 0x45ff80 : c.wakePower > 1.1 ? 0x34edff : 0x1f526a;
+}

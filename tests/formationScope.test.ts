@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest';
+import { createDefaultDossier } from '../src/ai/dossier';
+import { region } from '../src/campaign/expedition';
+import {
+  chorusGuidance, formationReadings, formationReport, formationStatus, wingLamp,
+} from '../src/cockpit/formationScope';
+import { ChorusFlight, chorusInputs, chorusStep, measureFormation, wingSpawn } from '../src/sim/chorus';
+import { FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
+import { flightOf } from '../src/sim/flightMastery';
+import { bodyAxes, qFromAxisAngle, vAddScaled, vSub } from '../src/sim/math';
+
+function pair() {
+  const sim = new FluidSimEngine(1979);
+  const world = 'grand_harmonic';
+  const e = region(world);
+  const spawn: CraftSpawnConfig = {
+    id: 'p', name: 'P', isPlayer: true, tier: 'sol_drifter', upgrades: createDefaultDossier().upgrades,
+    pos: e.playerSpawnPos, vel: e.playerSpawnVel, autoTrim: true,
+  };
+  sim.initWorld({ ...e, encounterId: e.id, expedition: true, spawns: [spawn, wingSpawn(spawn, world)] });
+  const p = sim.getPlayer()!;
+  const c = flightOf(p).chorus = new ChorusFlight('practice', world);
+  const wing = sim.aircraft[1];
+  return { p, wing, c, sim };
+}
+
+describe('CHORUS optical station', () => {
+  it('reads the flown separation independent of the enemy list', () => {
+    const { p, wing, c, sim } = pair();
+    expect(formationReport(c)).toContain('NO CONTACT');
+    for (let i = 0; i < 120; i++) {
+      const inputs = {};
+      chorusInputs(sim, inputs);
+      chorusStep(sim, sim.step(inputs));
+    }
+    expect(sim.getEnemies()).toHaveLength(0);
+    const d = vSub(p.pos, wing.pos);
+    const r = Math.hypot(d.x, d.y, d.z);
+    expect(formationReport(c)).toContain(Math.round(r) + 'm');
+    expect(formationReport(c)).not.toMatch(/Infinity|NaN|RIVAL/);
+  });
+
+  it('distinguishes a zero-closure flyby from a matched drift even when inverted', () => {
+    const { p, wing, c } = pair();
+    p.quat = qFromAxisAngle({ x: 0, y: 0, z: 1 }, Math.PI);
+    const { right } = bodyAxes(p.quat);
+    wing.pos = vAddScaled(p.pos, right, 20);
+    wing.vel = { ...p.vel, y: p.vel.y + 90 };
+    measureFormation(c, p, wing);
+    expect(formationReadings(c)).toMatchObject({ arc: 'BEAM', side: 'R20m', speed: 'ΔV 90.0', closure: 'AT 0.0' });
+    wing.vel = vAddScaled(p.vel, right, -2);
+    measureFormation(c, p, wing);
+    expect(formationReadings(c).closure).toBe('IN 2.0');
+    expect(formationStatus(c, true)).toBe('MATCH 0.0 / 5s');
+    wing.decohered = true;
+    measureFormation(c, p, wing);
+    expect(formationReport(c)).toContain('NO CONTACT');
+  });
+
+  it.each([-1, 1] as const)('illuminates only the aft craft side %i in signed work', side => {
+    const { p, wing, c } = pair();
+    wing.pos = { x: p.pos.x + side * 10, y: p.pos.y, z: p.pos.z + 33 };
+    measureFormation(c, p, wing);
+    const other = side === -1 ? 1 : -1;
+    const dark = wingLamp(c, other);
+    c.wakePower = -4;
+    expect(wingLamp(c, side)).toBe(0xff6300);
+    expect(wingLamp(c, other)).toBe(dark);
+    c.wakePower = 5;
+    expect(wingLamp(c, side)).toBe(0x45ff80);
+    expect(formationStatus(c, false)).toBe('WAKE +5 W/kg');
+    c.ahead = 20;
+    expect(wingLamp(c, side)).toBe(dark);
+    expect(c.sharedLift).toBe(false);
+  });
+
+  it('resolves cues by current world and leaves solo unchanged', () => {
+    const { p, c } = pair();
+    const f = flightOf(p);
+    expect(chorusGuidance()).toBe('');
+    c.orbitCue = 'MATCH';
+    c.pilotCue = 'BANK LEFT';
+    expect(chorusGuidance(f)).toBe('BANK LEFT');
+    f.destination = 'velvet_shear';
+    expect(chorusGuidance(f)).toBe('');
+    f.world = 'roche_slingshot';
+    expect(chorusGuidance(f)).toBe('MATCH');
+    c.joined = true;
+    expect(chorusGuidance(f)).toBe('');
+  });
+});

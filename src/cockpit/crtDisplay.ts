@@ -1,3 +1,5 @@
+import { CHORUS } from '../sim/chorus';
+import { chorusGuidance, drawFormation, hasContact } from './formationScope';
 import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -570,6 +572,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillStyle = data.reserve !== null && data.reserve < 0.2 ? '#ff5890' : '#f1ffff';
       ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
       ctx.restore();
+    } else if (activeMode !== 'aero' && hasContact(flight?.chorus)) {
+      drawFormation(ctx, flight.chorus, flight.world === 'roche_slingshot', true);
     } else if (signals && data && activeMode !== 'aero' && !data.air) {
       ctx.save();
       ctx.translate(RIGHT_X, RIGHT_Y - 20);
@@ -584,7 +588,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     // A single luminous strip on the physical glass, even on the nav,
     // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
     const mapOrPolar = activeMode !== 'aero' || (showingPolar() && data?.air);
-    const strip = recovery || timing || (mapOrPolar && flight?.cue.trim()) ||
+    const strip = recovery || timing || (mapOrPolar && (chorusGuidance(flight) || flight?.cue.trim())) ||
       (waterPanel && flight?.medium.toUpperCase());
     if (strip && data) {
       ctx.save();
@@ -1897,7 +1901,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         const dz = rv.pos.z - craft.pos.z;
         const dist = Math.hypot(dx, dz);
         const brg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
-        if (dist < nearestRivalDist) {
+        if (rv.id !== CHORUS && dist < nearestRivalDist) {
           nearestRivalDist = dist;
           nearestRivalBrg = brg;
         }
@@ -1929,9 +1933,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
           ctx.stroke();
         }
 
-        // Magenta diamond target
-        ctx.fillStyle = '#ff3ea5';
-        ctx.strokeStyle = '#ffd1ea';
+        // Friendly navigation tracks use the same cyan as the formation scale.
+        ctx.fillStyle = rv.id === CHORUS ? '#54ffeb' : '#ff3ea5';
+        ctx.strokeStyle = rv.id === CHORUS ? '#f1ffff' : '#ffd1ea';
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(px, py - 4.6);

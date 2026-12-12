@@ -1,3 +1,4 @@
+import { formationReport } from './cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, wingSpawn } from './sim/chorus';
 import { chorusBoard } from './campaign/chorusBoard';
 import './style.css';
@@ -446,10 +447,10 @@ class LaminarApp {
     const sharedMirror = makeHotspotBox(
       'mirror',
       mirrorBowPt.x,
-      mirrorBowPt.y - 0.044,
+      mirrorBowPt.y - 0.085,
       mirrorBowPt.z + 0.004,
-      0.068,
-      0.03,
+      0.115,
+      0.045,
       0.028,
       0.24,
       -0.22,
@@ -739,6 +740,10 @@ class LaminarApp {
           return;
         }
 
+        if (e.code === 'KeyU' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
+          this.performRearMirrorTailCheck();
+          return;
+        }
         if (e.code === 'KeyR' && !e.repeat) {
           e.preventDefault();
           e.stopPropagation();
@@ -1767,6 +1772,11 @@ class LaminarApp {
     const player = this.sim.getPlayer();
     if (!player) return;
     this.playCockpitFoley('crt');
+    const c = player.flight?.chorus;
+    if (c) {
+      this.hud.showRequestedReport(formationReport(c), 2.2, true, player.flight);
+      return;
+    }
 
     const axes = bodyAxes(player.quat);
     const fLen = Math.hypot(axes.forward.x, axes.forward.z);
@@ -2223,7 +2233,7 @@ class LaminarApp {
           break;
         }
         case 'mirror':
-          text = "COCKPIT // [REAR-VIEW MIRROR] CLICK: LIVE 6-O'CLOCK TAIL & RIVAL CHECK";
+          text = "COCKPIT // [REAR-VIEW MIRROR] CLICK OR [U] FOR A TAIL CHECK";
           break;
       }
     } else if (this.wheelCalloutTimer > 0 && player) {
@@ -2936,7 +2946,7 @@ class LaminarApp {
           <tr><td><strong>Recovery</strong></td><td>Ease the pull and level with <kbd>A</kbd> or <kbd>D</kbd>. Follow the stall cue for nose down <kbd>${pitchKeys(this.invertPitch).down}</kbd> or nose up <kbd>${pitchKeys(this.invertPitch).up}</kbd>.</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
           <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td>Request a survey bearing or passage instructions in an expedition. Ask for local lift and landmarks in a sortie.</td></tr>
-          <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
+          <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (<kbd>U</kbd> for tail check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
           <tr><td><kbd>Space</kbd> / <strong>Water entry</strong></td><td>Hold nose down over deep water to dive, then ease off. Use Space for Sol flaps or Velvet jets. On Stardust, use <kbd>N</kbd> to cut drag underwater and Space for a vortex ring in air.</td></tr>
           <tr><td><kbd>F</kbd> or <kbd>J</kbd> (Hold)</td><td><strong>Resonance Lock</strong> — hold rival in cone while laminar to decohere their Harmony</td></tr>
           <tr><td><kbd>K</kbd> or <kbd>Enter</kbd> (Tap)</td><td><strong>Harmonic Toroid Disc</strong> — fluid-advected Magnus spinning disc (tap on 120 BPM beat for Gold Overdrive!)</td></tr>

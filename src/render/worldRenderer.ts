@@ -516,7 +516,8 @@ export class WorldRenderer {
       magFilter: THREE.LinearFilter,
       format: THREE.RGBAFormat,
     });
-    this.mirrorCamera = new THREE.PerspectiveCamera(58, 256 / 96, 2.5, 4500);
+    // Share the primary far plane. The aft sky dome is 5,200 m away.
+    this.mirrorCamera = new THREE.PerspectiveCamera(58, 256 / 96, 2.5, this.camera.far);
     this.mirrorCamera.position.set(0, 0.35, 0.45);
     this.mirrorCamera.rotation.set(0, Math.PI, 0);
     this.playerAnchor.add(this.mirrorCamera);
@@ -2034,6 +2035,7 @@ export class WorldRenderer {
     this.thermalDiamondUniforms = null;
     this.gateVisuals.clear();
     this.rivalVisuals.clear();
+    this.mirrorFrameCounter = 1;
     this.discVisuals.clear();
     this.skylabGroup = null;
 
@@ -4541,8 +4543,14 @@ export class WorldRenderer {
 
     // 12. Live Rear-View Mirror Pass (every 2nd frame looking backward along craft +Z,
     //     hiding cockpit interior & pilot helmet visor so mirror reflects real mountains, waterfalls, clouds, sun & chasing rivals!)
+    // The first frame of a new world must never reflect the preceding sky.
     this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
     if (this.mirrorFrameCounter === 0) {
+      const fov = player.flight?.chorus ? 46 : 58;
+      if (this.mirrorCamera.fov !== fov) {
+        this.mirrorCamera.fov = fov;
+        this.mirrorCamera.updateProjectionMatrix();
+      }
       const prevCockpitVisible = this.activeCockpit.root.visible;
       const prevVisorVisible = this.helmetVisor?.root.visible ?? false;
       const prevProbeVisible = this.probeLines.visible;

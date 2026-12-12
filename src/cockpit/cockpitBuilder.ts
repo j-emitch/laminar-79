@@ -1,3 +1,4 @@
+import { wingLamp } from './formationScope';
 import { seatDialDegrees } from './loadForecast';
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
@@ -1618,7 +1619,8 @@ function createPeripheralCockpitHardware(
 
   // Articulated ball-joint stalk descending solidly from mirrorClamp to mirror housing rear socket
   const mirrorGroup = new THREE.Group();
-  mirrorGroup.position.set(mirrorBowPt.x, mirrorBowPt.y - 0.044, mirrorBowPt.z + 0.004);
+  mirrorGroup.position.set(mirrorBowPt.x, mirrorBowPt.y - 0.085, mirrorBowPt.z + 0.004);
+  mirrorGroup.scale.set(1.85, 2.0, 1);
   mirrorGroup.rotation.set(0.24, -0.22, -0.04);
   periphGroup.add(mirrorGroup);
 
@@ -1697,6 +1699,13 @@ function createPeripheralCockpitHardware(
   const mirrorGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.108, 0.032), mirrorGlassMat);
   mirrorGlass.position.z = 0.0096;
   mirrorGroup.add(upperStalk, ballJoint, rearSocket, mirrorCase, mirrorBezelRim, mirrorGlass);
+
+  const wingLamps = ([-1, 1] as const).map(side => {
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.0023, 0.001), new THREE.MeshBasicMaterial());
+    lamp.position.set(side * 0.033, -0.0187, 0.0097);
+    mirrorGroup.add(lamp);
+    return { side, lamp };
+  });
 
   // --- 4. Open-Front Matte-Black U-Shell Whiskey Compass + Curved Magnifying Glass Dome + Deviation Card ---
   const compassBowPt = bowCurve.getPoint(0.39);
@@ -2269,6 +2278,10 @@ function createPeripheralCockpitHardware(
         cachedClimateId = activeId;
       }
 
+      for (const { lamp, side } of wingLamps) {
+        lamp.visible = !!craft.flight?.chorus;
+        if (lamp.visible) lamp.material.color.setHex(wingLamp(craft.flight?.chorus, side));
+      }
       mirrorUniforms.uPitch.value = clamp(Math.asin(clamp(fwdY, -1, 1)), -1.1, 1.1);
       mirrorUniforms.uRoll.value = Math.atan2(rightY, upY);
 
@@ -3360,9 +3373,12 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   const crtBezel = new THREE.Mesh(new THREE.BoxGeometry(0.356, 0.228, 0.044), crtBezelMat);
   crtBezel.castShadow = true;
   crtBezel.receiveShadow = true;
-  const crtScreenMat = new THREE.MeshBasicMaterial({ map: crt.texture, color: 0xdcf0fc });
+  // The hood shields the phosphor screen from the additive cabin beam.
+  // Composite after the shafts, retaining the depth test for hands and bezel.
+  const crtScreenMat = new THREE.MeshBasicMaterial({ map: crt.texture, transparent: true });
   const crtScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.326, 0.204), crtScreenMat);
   crtScreen.position.z = 0.024;
+  crtScreen.renderOrder = 20;
 
   // Anti-glare angled padded leather CRT hood brow + rolled stitched-leather brow lip + side flanges
   const crtHood = new THREE.Mesh(new THREE.BoxGeometry(0.362, 0.012, 0.072), crtHoodMat);
