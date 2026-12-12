@@ -111,14 +111,20 @@ export function approachPosition(height: number, vel: Vec3): Vec3 {
   return vec3(-vel.x * lead, height, -vel.z * lead);
 }
 
+/** A soft ceiling is a post-position constraint. Apply the correction
+ * after drifting, so the current tick moves on its uncorrected velocity. */
+export function applyCeilingReturn(height: number, vel: Vec3, dt: number): void {
+  if (height > 3200) {
+    vel.y -= Math.min(RETURN_ACCEL_LIMIT, (height - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
+  }
+}
+
 /** Soft return inside an expanded landscape, with a hard guard for extreme speeds.
  * Return the velocity just before a hard impact so the seat can absorb it.
  * Space is unbounded horizontally. Re-enter over a covered approach. */
 export function containRegion(craft: AircraftState, dt: number, partner?: AircraftState): Vec3 | undefined {
   const { pos, vel } = craft;
-  if (pos.y > 3200) {
-    vel.y -= Math.min(RETURN_ACCEL_LIMIT, (pos.y - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
-  }
+  applyCeilingReturn(pos.y, vel, dt);
   if (pos.y >= SPACE_ALTITUDE) return;
   const radius = Math.hypot(pos.x, pos.z);
   const brakeRadius = REGION_RADIUS - 500;

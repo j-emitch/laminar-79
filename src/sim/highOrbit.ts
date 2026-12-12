@@ -3,7 +3,7 @@ import type { CraftSpawnConfig } from './engine';
 import { spoolThrottle } from './controlLaw';
 import { bodyAxes, clamp, vAdd, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vScale, vSub, type Vec3 } from './math';
 import { breakawayAim, rimSweep, type Breakaway } from './orbitalContact';
-import { cruiseJets, SPACE_ALTITUDE, translationJets, verticalTrim } from './passage';
+import { applyCeilingReturn, cruiseJets, SPACE_ALTITUDE, translationJets, verticalTrim } from './passage';
 import { stepPropulsionAndBoost, type PropulsionInput } from './propulsion';
 import type { AircraftState } from './types';
 
@@ -67,6 +67,7 @@ function advance(pos: Vec3, vel: Vec3, gravity: Vec3, trim: number): void {
   pos.x += vel.x * dt;
   pos.y += vel.y * dt;
   pos.z += vel.z * dt;
+  applyCeilingReturn(pos.y, vel, dt);
 }
 
 /** Hold the present attitude and lever, or centre the translation stick

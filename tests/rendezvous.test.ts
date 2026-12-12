@@ -1116,3 +1116,97 @@ it('retires the vacuum forecast on atmospheric contact and recalculates on recov
   expect(c.orbitPlot).toBe('SPACE 12S');
   expect(c.orbitReport).toContain('RANGE');
 });
+
+it('plots the post-climb ceiling return until the horizon instead of calling a false pass', () => {
+  const { sim, c, step } = launch();
+  const p = sim.getPlayer()!;
+  for (let i = 0; i < 28 * 120; ++i) step({ signature: true, pitchUp: i < 24 * 120 });
+  expect(p.pos.y).toBeCloseTo(4177.675, 2);
+  expect(p.vel.y).toBeLessThan(-45);
+  const { missM, interceptSec, horizonSec, orbitReport } = c;
+  expect(orbitReport).toContain('RANGE 1060M IN 12.0S');
+  expect(interceptSec).toBe(horizonSec);
+  let closest = Infinity;
+  for (let i = 0; i < 12 * 120; ++i) {
+    step({ signature: true });
+    closest = Math.min(closest, c.range);
+  }
+  expect(c.range).toBe(closest);
+  expect(c.closing).toBeGreaterThan(0);
+  expect(c.range).toBeCloseTo(1060.371, 2);
+  expect(missM).toBeCloseTo(closest, 3);
+}, 30000);
+
+it.each([
+  ['stardust', 3195, 33, 1640, 0, true],
+  ['velvet_saucer', 1500, 0, 3470, 30, false],
+  ['sol_drifter', 3310, -2, 3500, 40, true],
+] as const)('tracks the ceiling on either or both craft while flying %s', (tier, y, vy, wingY, wingVy, jets) => {
+  const { sim, c, step } = launch(tier);
+  const [pilot, wing] = sim.aircraft;
+  pilot.pos.y = y;
+  pilot.vel.y = vy;
+  wing.pos.y = wingY;
+  wing.vel.y = wingVy;
+  for (let i = 0; i < 12; ++i) step({ signature: jets });
+  const { missM, interceptSec } = c;
+  let closest = c.range;
+  let at = 0;
+  let peak = pilot.pos.y;
+  for (let i = 1; i <= 12 * 120; ++i) {
+    step({ signature: jets });
+    peak = Math.max(peak, pilot.pos.y);
+    if (c.range < closest) {
+      closest = c.range;
+      at = i;
+    }
+  }
+  if (y === 3195) expect(peak).toBeGreaterThan(3200);
+  else expect(at).toBeLessThan(12 * 120);
+  expect(at).toBeGreaterThan(0);
+  expect(missM).toBeCloseTo(closest, 3);
+  expect(interceptSec * 120).toBeCloseTo(at, 6);
+}, 15000);
+
+it.each([6, 11])('names the brake after losing a Stardust match and measures a %i-tick counterpulse', ticks => {
+  const { sim, c, step } = launch('stardust');
+  for (let i = 0; i < 1019; ++i) step({ signature: true, throttleDown: i >= 910 && i < 948 });
+  expect(c.matchedSeconds).toBeGreaterThan(0.5);
+  for (let i = 0; i < 3; ++i) step({ signature: true, throttleUp: true });
+  expect(c.matchedSeconds).toBe(0);
+  expect(c.range).toBeGreaterThan(64);
+  expect(c.orbitCue).toBe('SPACE + X · 3.3 M/S');
+  const brake = jetCommand(c.orbitCue);
+  for (let i = 0; i < ticks; ++i) step(brake);
+  while (sim.tickCount < 1038) step({ signature: true });
+  if (ticks === 6) {
+    expect(c.orbitCue).toBe('SPACE + X · 3.2 M/S');
+    expect(c.matchedSeconds).toBe(0);
+  } else {
+    expect(c.orbitCue).toBe('HOLD · 0.0 / 5 S');
+    expect(c.matchedSeconds).toBeCloseTo(7 / 120);
+  }
+  while (sim.tickCount < 1630) step({ signature: true });
+  expect(c.joined).toBe(false);
+  step({ signature: true });
+  expect(c.joined).toBe(ticks === 11);
+}, 15000);
+
+it.each([
+  [74, 0, 3.2, 'SPACE + X'],
+  [18, 0, -3.2, 'SPACE + SHIFT'],
+  [70, 3.2, 0, 'SPACE + E'],
+  [20, -3.2, 0, 'SPACE + Q'],
+] as const)('corrects velocity rather than chasing the slot centre at %i m', (range, dx, dz, key) => {
+  const { sim, c, step } = launch();
+  const [pilot, wing] = sim.aircraft;
+  wing.pos.z = pilot.pos.z - range;
+  wing.vel.x = pilot.vel.x + dx;
+  wing.vel.z = pilot.vel.z + dz;
+  step({ signature: true });
+  expect(c.orbitCue).toBe(key + ' · 3.2 M/S');
+  const pulse = jetCommand(c.orbitCue);
+  for (let i = 0; i < 18; ++i) step(pulse);
+  expect(c.relativeSpeed).toBeLessThan(1.5);
+  expect(c.matchedSeconds).toBeGreaterThan(0);
+});
