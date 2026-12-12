@@ -91,8 +91,9 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   const wing = sim.aircraft.find(a => a.id === CHORUS);
   measureFormation(c, p, wing);
   // Energy observation
+  const priorEnergyCue = c.energyCue;
   c.glide.observe(sim, p, c, signals);
-  if (c.energyCue && p.flight) p.flight.cue = c.energyCue;
+  if (p.flight && (c.energyCue || p.flight.cue === priorEnergyCue)) p.flight.cue = c.energyCue;
   // Ocean observation
   // Orbital observation
   // Pilot observation

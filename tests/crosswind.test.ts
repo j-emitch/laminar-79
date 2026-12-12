@@ -11,7 +11,8 @@ const lines = {
   sol_drifter: { pull: [[340,397],[500,603],[822,866]], right: [[432,766],[936,963]], left: [[824,867]], end: 1090 },
   stardust: { pull: [[340,351],[520,588],[725,740]], right: [[422,621],[754,777]], left: [], end: 960 },
 };
-type Change = 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late';
+type Change = 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late'
+  | 'roll long' | 'correct' | 'yaw held' | 'roll held' | 'pitch held' | 'timeout' | 'restart';
 
 function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   const sim = new FluidSimEngine(1979);
@@ -42,19 +43,28 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   };
   const line = lines[tier];
   const cues = new Set<string>();
+  const extended = change === 'roll long' || change === 'correct';
+  const end = change === 'late' || change === 'roll long' ? 1140 : change === 'timeout' ? 1260 : line.end;
   const keys = createEmptyRawKeys();
   let altitude = 0, course = 0, speed = 0, start = 0, peak = 0, maxTurn = 0, risk = 0, crossings = 0;
   let idle = false, cost = 0, horizontal = 0, vertical = 0, gravity = 0, prop = 0, assist = 0;
-  for (let i = 0; i < (change === 'late' ? 1140 : line.end); i += 120 / hz) {
+  for (let i = 0; i < end; i += 120 / hz) {
     const t = change === 'late' ? i - 12 : i;
     const held = (inputs: number[][]) => change !== 'passive' && inputs.some(([a,b]) => t >= a && t < b);
     const signals = sim.step({ p: { ...keys, throttleMode: 'persistent', throttleCut: i === 0,
-      pitchUp: held(line.pull), boost: change === 'boost' && i === 580,
-      rollRight: change !== 'no bank' && held(change === 'mirror' ? line.left : line.right),
-      rollLeft: change !== 'no bank' && held(change === 'mirror' ? line.right : line.left),
+      pitchUp: held(line.pull) || change === 'pitch held' && i >= 990,
+      boost: change === 'boost' && i === 580 || change === 'restart' && i === 1030,
+      rollRight: change !== 'no bank' && held(change === 'mirror' ? line.left : line.right) ||
+        extended && i >= 621 && i < 627 || change === 'roll held' && i >= 990,
+      rollLeft: change !== 'no bank' && held(change === 'mirror' ? line.right : line.left) ||
+        change === 'correct' && i >= 792 && i < 810,
+      yawRight: change === 'yaw held' && i >= 990,
     } }, 1 / hz);
     chorusStep(sim, signals);
     if (i > 790 && tier === 'stardust') cues.add(c.energyCue);
+    if (extended && i === 760) expect(c.energyCue).toContain('TRK LEFT');
+    if (change === 'roll long' && i >= 800) expect(c.energyCue).toMatch(/^TRK LEFT \d+°/);
+    if (change === 'yaw held' && i === 1006) expect(c.energyCue).toContain('RELEASE RUDDER');
     const b = p.aero.energyBudget!;
     if (idle) {
       if ((p.pos.y < jet.altitude) !== (p.prevPos.y < jet.altitude)) crossings++;
@@ -76,7 +86,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
     }
   }
   if (tier === 'stardust') expect([...cues].some(cue => cue.includes('PULL'))).toBe(false);
-  return { success: c.soaring, cue: c.energyCue, gain: kinetic(p.vel) - start, dv: vLen(p.vel) - speed,
+  return { success: c.soaring, cue: c.energyCue, flightCue: p.flight?.cue, gain: kinetic(p.vel) - start, dv: vLen(p.vel) - speed,
     dh: p.pos.y - altitude, heading: heading() - course, course: Math.atan2(p.vel.x, -p.vel.z),
     crossings, maxTurn, peak, risk, prop, assist, horizontal, vertical, gravity, cost };
 }
@@ -121,4 +131,22 @@ it('allows a later roll on the same stock controls', () => {
 it('still earns energy with twice the integration frequency', () => {
   const r = fly('sol_drifter', 'no vertical', 240);
   expect(r.horizontal + r.cost, JSON.stringify(r)).toBeGreaterThan(300);
+});
+
+it('indicates a starboard drift through the missed exit and accepts an early left correction', () => {
+  const miss = fly('stardust', 'roll long');
+  expect(miss.success).toBe(false);
+  expect(miss.course).toBeGreaterThan(0.14);
+  expect(fly('stardust', 'correct').success).toBe(true);
+});
+
+it.each(['yaw held', 'roll held', 'pitch held'] as const)('requires release through the full quiet interval · %s', change => {
+  expect(fly('sol_drifter', change).success).toBe(false);
+});
+
+it.each(['timeout', 'restart'] as const)('clears both displays after success · %s', change => {
+  const result = fly('sol_drifter', change);
+  expect(result.success).toBe(true);
+  expect(result.cue).toBe('');
+  expect(result.flightCue).not.toContain('SHEAR +');
 });

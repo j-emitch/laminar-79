@@ -45,8 +45,25 @@ function bearing(v: Vec3) {
   return Math.atan2(v.x, -v.z);
 }
 
-function aligned(v: Vec3, start: number) {
-  return Math.cos(bearing(v) - start) > Math.cos(4 * Math.PI / 180);
+function angleError(v: Vec3, reference: number) {
+  const delta = bearing(v) - reference;
+  return Math.atan2(Math.sin(delta), Math.cos(delta)) * 180 / Math.PI;
+}
+
+/** Use the live shaped axes, including any residual spring return. */
+function activeControl(p: AircraftState): string {
+  const { pitch, roll, yaw, trimRateDir, signature, boostRequested } = p.controls;
+  if (Math.abs(yaw) >= 0.25) return 'RUDDER';
+  if (Math.abs(roll) >= 0.25) return 'ROLL';
+  if (Math.abs(pitch) >= 0.25) return 'PITCH';
+  if (trimRateDir) return 'TRIM';
+  if (signature >= 0.25) return 'SPACE';
+  if (boostRequested) return 'BOOST';
+  return '';
+}
+
+function turnAdvice(label: string, error: number): string {
+  return label + (error > 0 ? ' LEFT ' : ' RIGHT ') + Math.round(Math.abs(error)) + '°';
 }
 
 function signedWork(value: number) {
@@ -79,6 +96,29 @@ function rollCue(p: AircraftState, net: number, crossed: boolean, altitude: numb
   return 'LEVEL ' + Math.round(altitude) + 'M ' + work;
 }
 
+function exitCue(p: AircraftState, gain: boolean, heading: number, track: number,
+    bank: number, height: number, control: string) {
+  if (p.aero.isStalled) return 'UNLOAD';
+  if (Math.abs(bank) > 26) return turnAdvice('ROLL', bank);
+  if (Math.abs(p.vel.y) > 7) return p.vel.y < 0 ? 'CHECK SINK' : 'EASE DOWN';
+  if (Math.abs(track) >= 4) return turnAdvice('TRK', track);
+  if (control) return 'RELEASE ' + control;
+  if (Math.abs(heading) >= 4) {
+    // The fins can still be bringing the nose back toward the ground track.
+    // If the bearing error is shrinking, let the yaw settle before steering.
+    const { forward, right, up } = bodyAxes(p.quat);
+    const dx = p.omega.x * up.x - p.omega.y * right.x;
+    const dz = p.omega.x * up.z - p.omega.y * right.z;
+    const rate = forward.x * dz - forward.z * dx;
+    return Math.sign(heading) * rate < -0.04
+      ? 'HDG SETTLING ' + Math.round(Math.abs(heading)) + '°' : turnAdvice('HDG', heading);
+  }
+  if (Math.abs(height) >= 2.5) return (height < 0 ? 'CLIMB ' : 'DESCEND ') + Math.round(Math.abs(height)) + 'M';
+  if (Math.abs(bank) > 14.5) return Math.sign(bank) * p.omega.z > 0.04 ? 'LEVELING' : turnAdvice('ROLL', bank);
+  if (Math.abs(p.vel.y) >= 5) return p.vel.y < 0 ? 'CHECK SINK' : 'EASE DOWN';
+  return gain ? 'HOLD STEADY' : 'LOW GAIN · RETRY';
+}
+
 function discCue(z: number, net: number) {
   if (z > -177) return 'RELEASE · GLIDE';
   if (z > -215) return 'PULL 0.42s';
@@ -103,6 +143,7 @@ export class SoaringLine {
   private banked = false;
   private turned = false;
   private settled = 0;
+  private exiting = false;
   exercise: 'wave' | 'crosswind' | 'ridge' = 'wave';
   readonly chain = new LiftChain();
   get crosswind() { return this.exercise === 'crosswind'; }
@@ -122,7 +163,8 @@ export class SoaringLine {
       return;
     }
     if (c.soaring) {
-      if (this.#pilot !== p || sim.tickCount - this.tick > 240) c.energyCue = '';
+      if (this.#pilot !== p || sim.tickCount - this.tick > 240 || p.controls.boostRequested ||
+          p.controls.throttle > 0 || b?.poweredImpulse) c.energyCue = '';
       return;
     }
     const unsafe = p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
@@ -164,7 +206,7 @@ export class SoaringLine {
       this.heading = bearing(forward);
       this.track = bearing(p.vel);
       this.horizontal = horizontal;
-      this.crossed = this.pushed = this.pulled = this.banked = this.turned = false;
+      this.crossed = this.pushed = this.pulled = this.banked = this.turned = this.exiting = false;
       this.settled = this.wind = this.horizontalWind = this.drag = this.gravity = this.kineticDelta = 0;
       this.tick = sim.tickCount;
       c.energyCue = missed ? 'RETRY · MISSIONS' : this.crosswind ? 'READY · PULL' :
@@ -187,11 +229,20 @@ export class SoaringLine {
     if (this.crossed && Math.cos(bearing(p.vel) - this.track) < Math.cos(Math.PI / 15)) this.turned = true;
     const heightError = p.pos.y - this.altitude;
     const maneuver = this.crosswind ? this.banked && this.turned && this.horizontalWind + this.drag > 45 : this.pushed;
+    const track = angleError(p.vel, this.track);
+    const heading = angleError(forward, this.heading);
+    const bank = Math.atan2(-right.y, up.y) * 180 / Math.PI;
+    const control = activeControl(p);
+    const gain = this.drag < 0 && c.netWork > 45 && this.kineticDelta > 30 && horizontal > this.horizontal + 30;
     const earning = this.pulled && this.crossed && maneuver && near && p.pos.y < layer.altitude - 3 &&
       Math.abs(heightError) < 2.5 && Math.abs(p.vel.y) < 5 && Math.abs(right.y) < 0.25 && up.y > 0.9 &&
-      aligned(forward, this.heading) && aligned(p.vel, this.track) &&
-      !p.aero.isStalled && vLen(p.omega) < 0.6 && Math.abs(p.controls.pitch) < 0.25 &&
-      this.drag < 0 && c.netWork > 45 && this.kineticDelta > 30 && horizontal > this.horizontal + 30;
+      Math.abs(track) < 4 && Math.abs(heading) < 4 &&
+      !p.aero.isStalled && vLen(p.omega) < 0.6 && !control && gain;
+    // Once the pilot checks the descent, stay in recovery even if the nose
+    // bobs back above the entry height. Do not repeat the roll-in calls.
+    if (this.crossed && p.pos.y < layer.altitude - 3 && p.vel.y > -7 && Math.abs(bank) < 25) {
+      this.exiting = true;
+    }
     this.settled = earning ? this.settled + 1 : 0;
     const fast = p.tier === 'stardust';
     if (this.settled >= 24) {
@@ -199,6 +250,9 @@ export class SoaringLine {
       c.energyCue = (this.crosswind ? 'SHEAR +' : 'WAVE +') + Math.round(c.netWork) + ' J/kg';
     } else if (missed || heightError < -12) {
       c.energyCue = 'RETRY · MISSIONS';
+    } else if (this.exiting) {
+      const advice = exitCue(p, gain && maneuver, heading, track, bank, heightError, control);
+      c.energyCue = advice + ' ' + signedWork(c.netWork);
     } else if (this.crosswind) {
       c.energyCue = rollCue(p, c.netWork, this.crossed, this.altitude);
     } else if (p.tier === 'velvet_saucer') {
