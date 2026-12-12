@@ -2062,10 +2062,10 @@ function createPeripheralCockpitHardware(
     map: pbr.vhfRadioFaceplate.map,
     emissive: 0xffffff,
     emissiveMap: pbr.vhfRadioFaceplate.emissiveMap,
-    emissiveIntensity: 0.62,
-    metalness: 0.24,
-    roughness: 0.44,
-    envMapIntensity: 0.36,
+    emissiveIntensity: 0.72,
+    metalness: 0.09,
+    roughness: 0.84,
+    envMapIntensity: 0.24,
   });
   const vhfFace = new THREE.Mesh(new THREE.PlaneGeometry(vhfW - 0.004, vhfH - 0.004), vhfFaceMat);
   vhfFace.position.z = vhfD * 0.5 + 0.0012;
@@ -2466,14 +2466,15 @@ function createExteriorWings(
   if (tier === 'velvet_saucer') {
     // --- TIER 2: Gleaming Circular Coandă Saucer Rim-Deck with Radial Louver Vents ---
     const saucerDeckMat = new THREE.MeshStandardMaterial({
-      color: 0xa49ec0,
+      // Satin enamel along the full ring. Its forward section reflects
+      // low sunlight straight across the VHF panel on a slight bank.
+      color: 0x716784,
       map: pbr.wingLivery.map,
-      roughnessMap: pbr.wingLivery.roughnessMap,
       bumpMap: pbr.wingLivery.bumpMap,
       bumpScale: 0.004,
-      metalness: 0.78,
-      roughness: 0.34,
-      envMapIntensity: 0.62,
+      metalness: 0.18,
+      roughness: 0.79,
+      envMapIntensity: 0.42,
     });
     const plumBandMat = new THREE.MeshStandardMaterial({
       color: 0x3b1f5c,
@@ -3443,6 +3444,7 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   root.traverse(part => {
     if (part instanceof THREE.Mesh && part.material instanceof THREE.MeshStandardMaterial &&
         (part.material.roughnessMap === pbr.brushedAluminum.roughnessMap ||
+         part.material.roughnessMap === pbr.wingLivery.roughnessMap ||
          part.material.roughnessMap === pbr.stitchedLeather.roughnessMap ||
          part.material.roughnessMap === pbr.silverLameFabric.roughnessMap)) {
       part.material.roughness = 1;
@@ -4907,6 +4909,7 @@ function buildVelvetSaucerCockpit(
   const rPos = new THREE.Vector3();
   const lRot = new THREE.Euler();
   const rRot = new THREE.Euler();
+  const palmOffset = new THREE.Vector3();
   const t2TrimPos = new THREE.Vector3(-0.195, -0.256, -0.478);
   const t2TrimRot = new THREE.Euler(-0.34, 0.22, -0.32);
   const handTargets: HandPoseTargets = {
@@ -5067,10 +5070,15 @@ function buildVelvetSaucerCockpit(
       // 5. Pure cockpit-local matrix transform for twin-gimbal IK hands
       leftGimbal.pivot.updateMatrix();
       rightGimbal.pivot.updateMatrix();
-      lPos.set(0, 0.191, 0.053).applyMatrix4(leftGimbal.pivot.matrix);
-      rPos.set(0, 0.191, 0.053).applyMatrix4(rightGimbal.pivot.matrix);
-      lRot.set(leftGimbal.pivot.rotation.x - 0.12, 0.15, leftGimbal.pivot.rotation.z);
-      rRot.set(rightGimbal.pivot.rotation.x - 0.12, -0.15, rightGimbal.pivot.rotation.z);
+      // The palm follows the top of the ball. Approach from outboard,
+      // allowing the fingers to wrap across the far side while the
+      // wrist absorbs the lever angle. The cuff stays below the knuckles.
+      lRot.set(0.10 + leftGimbal.pivot.rotation.x * 0.28, -0.58, leftGimbal.pivot.rotation.z * 0.52);
+      rRot.set(0.10 + rightGimbal.pivot.rotation.x * 0.28, 0.58, rightGimbal.pivot.rotation.z * 0.52);
+      lPos.set(0, 0.195, 0).applyMatrix4(leftGimbal.pivot.matrix);
+      rPos.set(0, 0.195, 0).applyMatrix4(rightGimbal.pivot.matrix);
+      lPos.add(palmOffset.set(0, 0, 0.037).applyEuler(lRot));
+      rPos.add(palmOffset.set(0, 0, 0.037).applyEuler(rRot));
       handTargets.rightThumbFire = fireAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
@@ -5791,19 +5799,21 @@ function buildStardustCockpit(
       rightWell.orbGroup.scale.setScalar(1 + fireAnim * 0.18 - (craft.controls.resonanceLock ? 0.06 : 0));
       rightWell.coreMat.emissiveIntensity = 0.56 + fireAnim * 0.42;
 
-      // 2. Gloved hand targets hovering behind/around the levitating orbs (zero alloc)
+      // 2. Approach the wells from outboard. Maintain a gap from the
+      // swelling field so that the fingers and connecting strands read
+      // separately even when the pilot closes the left hand completely.
       lPos.set(
-        leftWell.orbGroup.position.x - 0.015,
-        leftWell.orbGroup.position.y - 0.024,
-        leftWell.orbGroup.position.z + 0.068
+        leftWell.orbGroup.position.x - 0.098 - sig * 0.018,
+        leftWell.orbGroup.position.y - 0.032,
+        leftWell.orbGroup.position.z + 0.062
       );
       rPos.set(
-        rightWell.orbGroup.position.x + 0.015,
-        rightWell.orbGroup.position.y - 0.024,
-        rightWell.orbGroup.position.z + 0.068
+        rightWell.orbGroup.position.x + 0.098 + fireAnim * 0.012,
+        rightWell.orbGroup.position.y - 0.032,
+        rightWell.orbGroup.position.z + 0.062
       );
-      lRot.set(-0.34, 0.25, -yaw * 0.48);
-      rRot.set(-0.34 + craft.controls.pitch * 0.52, -0.25, -craft.controls.roll * 0.62);
+      lRot.set(0.12 + sig * 0.1, -0.54, -yaw * 0.35);
+      rRot.set(0.12 + craft.controls.pitch * 0.22, 0.54, -craft.controls.roll * 0.43);
       handTargets.leftGrip = 0.24 + sig * 0.48;
       handTargets.rightGrip = 0.24 + (craft.controls.resonanceLock ? 0.48 : 0) + fireAnim * 0.22;
       handTargets.rightThumbFire = fireAnim;

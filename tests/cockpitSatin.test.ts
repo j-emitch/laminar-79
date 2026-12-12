@@ -1,11 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { BoxGeometry, Mesh, MeshStandardMaterial } from 'three';
+import { createDefaultDossier } from '../src/ai/dossier';
+import { region } from '../src/campaign/expedition';
+import { FluidSimEngine } from '../src/sim/engine';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Raycaster, SphereGeometry, Vector3 } from 'three';
 import { buildCockpitForTier } from '../src/cockpit/cockpitBuilder';
 import { getCockpitPbrMaps } from '../src/cockpit/pbrTextures';
 
 afterEach(() => vi.unstubAllGlobals());
 
-it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the authored roughness across the %s controls', tier => {
+function mockCanvas() {
   const gradient = () => ({ addColorStop() {} });
   const ctx = new Proxy({
     createLinearGradient: gradient, createRadialGradient: gradient,
@@ -13,11 +17,28 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the author
     measureText() { return { width: 8 }; },
   }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
+}
+
+it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the authored roughness across the %s controls', tier => {
+  mockCanvas();
   const cockpit = buildCockpitForTier(tier);
   const { roughnessMap } = getCockpitPbrMaps().brushedAluminum;
-  let count = 0, decks = 0, fabric = 0;
+  let count = 0, decks = 0, fabric = 0, radios = 0, skins = 0;
   cockpit.root.traverse(node => {
     if (node instanceof Mesh && node.material instanceof MeshStandardMaterial) {
+      if (node.material.map === getCockpitPbrMaps().vhfRadioFaceplate.map) {
+        expect(node.material.roughness).toBeGreaterThan(0.8);
+        expect(node.material.metalness).toBeLessThan(0.1);
+        radios++;
+      }
+      if (node.material.map === getCockpitPbrMaps().wingLivery.map) {
+        if (tier === 'velvet_saucer') {
+          expect(node.material.roughnessMap).toBeNull();
+          expect(node.material.metalness).toBeLessThan(0.2);
+          expect(node.material.roughness).toBeGreaterThan(0.75);
+        } else expect(node.material.roughness).toBe(1);
+        skins++;
+      }
       if (node.geometry instanceof BoxGeometry && node.geometry.parameters.width > 1 &&
           node.geometry.parameters.depth > 0.35 && node.position.y < -0.4) {
         expect(node.material.metalness).toBeLessThan(0.2);
@@ -34,8 +55,47 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the author
       count++;
     }
   });
+  expect(radios).toBe(1);
+  if (tier === 'velvet_saucer') expect(skins).toBeGreaterThan(12);
   expect(decks).toBe(1);
   expect(fabric).toBeGreaterThan(12);
   expect(count).toBeGreaterThan(10);
+  cockpit.crt.texture.dispose();
+});
+
+it.each(['velvet_saucer', 'stardust'] as const)('lets the seated pilot see the %s dorsal strips on both gloves in a slide', tier => {
+  mockCanvas();
+  const cockpit = buildCockpitForTier(tier);
+  const sim = new FluidSimEngine(1979);
+  const world = region('grand_harmonic');
+  sim.initWorld({ ...world, encounterId: world.id, spawns: [{
+    id: 'p', name: 'P', tier, isPlayer: true, autoTrim: true, upgrades: createDefaultDossier().upgrades,
+    pos: world.playerSpawnPos, vel: world.playerSpawnVel,
+  }] });
+  const p = sim.getPlayer()!;
+  const eye = new PerspectiveCamera(86, 16 / 9, 0.08, 6500);
+  eye.position.set(0, 0.06, 0.08);
+  eye.updateMatrixWorld();
+  for (let i = 0; i < 53; i++) {
+    const s = sim.step({ p: { ...createEmptyRawKeys(), signature: i >= 18, yawRight: i >= 18 } });
+    cockpit.update(p, s, 1 / 120);
+    if (i !== 17 && i !== 52) continue;
+    cockpit.root.updateMatrixWorld(true);
+    const strips: Mesh[] = [];
+    cockpit.pilotRig.group.traverse(node => {
+      if (node instanceof Mesh && node.geometry instanceof SphereGeometry &&
+          node.geometry.parameters.radius === 0.0043) strips.push(node);
+    });
+    const visible = [0, 0];
+    for (const part of strips) {
+      const pos = part.getWorldPosition(new Vector3());
+      const ray = new Raycaster(eye.position, pos.clone().sub(eye.position).normalize(), eye.near);
+      const first = ray.intersectObject(cockpit.root, true).find(h => h.object instanceof Mesh &&
+        h.object.visible && h.object.material.depthWrite && h.object.material.opacity >= 0.9);
+      if (first?.object === part) visible[pos.x > 0 ? 1 : 0]++;
+    }
+    expect(strips.length).toBe(8);
+    expect(Math.min(...visible), tier + ' at tick ' + (i + 1) + ' left/right ' + visible).toBeGreaterThanOrEqual(3);
+  }
   cockpit.crt.texture.dispose();
 });
