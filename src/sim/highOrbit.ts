@@ -1,6 +1,6 @@
 import { GravityField, type OrbitingBodyDef, type PlanetarySystemDef } from './gravity';
 import type { CraftSpawnConfig } from './engine';
-import { clamp, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vSub, type Vec3 } from './math';
+import { bodyAxes, clamp, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vSub, type Vec3 } from './math';
 import { verticalTrim } from './passage';
 import type { AircraftState } from './types';
 
@@ -31,6 +31,9 @@ export interface Prediction {
   lyraClearance: number;
   lyraIn: number;
   lyraEscape: Vec3;
+  /** Signed lateral impulse of this craft in the current cockpit frame, m/s. */
+  playerBend: number;
+  /** Differential gravity impulse for relative steering, world frame. */
   gravityDrift: Vec3;
 }
 
@@ -65,6 +68,7 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
     plots.set(live.system, field);
   }
   const lyra = field.bodies.find(b => b.id === LYRA.id);
+  const { right } = bodyAxes(p.quat);
   field.step(time);
   const pv = { ...p.vel }, wv = { ...w.vel }, pp = { ...p.pos }, wp = { ...w.pos };
   out.missM = vLen(vSub(wp, pp));
@@ -72,6 +76,7 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
   out.lyraClearance = Infinity;
   out.lyraIn = 0;
   out.gravityDrift = vec3();
+  out.playerBend = 0;
   // Resolve both trim controllers and closest approaches at flight rate.
   // Amortize smooth gravity over short arcs. As in the live integrator,
   // each moon advances before the force sample and the craft moves after.
@@ -86,6 +91,7 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
     const gw = field.sample(vAddScaled(wp, wv, midpoint - dt)).accel;
     gp.y += field.system.surfaceGravity;
     gw.y += field.system.surfaceGravity;
+    let flown = ticks;
     for (let j = 1; j <= ticks; ++j) {
       ++i;
       advance(pp, pv, gp, verticalTrim(pv.y));
@@ -105,12 +111,14 @@ export function plotApproach(out: Prediction, live: GravityField, time: number, 
           const track = vNorm(vSub(pv, lyra.vel));
           out.lyraEscape = vAddScaled(offset, track, -vDot(offset, track));
           // Stop at the first contact tick.
-          out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), j * dt);
-          return;
+          flown = j;
+          break;
         }
       }
     }
     // Trim is powered. Do not count its impulse as a gravity bend.
-    out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), ticks * dt);
+    out.playerBend += vDot(gp, right) * flown * dt;
+    out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), flown * dt);
+    if (out.lyraClearance < ORBIT_CLEARANCE) break;
   }
 }

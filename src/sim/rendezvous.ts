@@ -67,6 +67,19 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
   };
 }
 
+/** Give each closest approach its own clock. Lyra may pull both craft
+ * in the same direction, so the turn felt by the pilot can be large
+ * even while the relative correction is small. */
+function approachReport(c: ChorusFlight): string {
+  const pass = `PASS ${Math.round(c.missM)}M IN ${c.interceptSec.toFixed(1)}S`;
+  const sign = c.playerBend >= 0.05 ? ' R' : c.playerBend <= -0.05 ? ' L' : '';
+  const bend = `BEND ${Math.abs(c.playerBend).toFixed(1)}M/S${sign}`;
+  if (c.lyraClearance >= 185) return `${pass} · ${bend}`;
+  const gap = c.lyraClearance < ORBIT_CLEARANCE ? 'IMPACT'
+    : c.lyraClearance.toFixed(c.lyraClearance < 10 ? 1 : 0) + 'M';
+  return `${pass} · LYRA ${gap} IN ${c.lyraIn.toFixed(1)}S · ${bend}`;
+}
+
 /** Instrument tape runs at ten hertz. Keep corrective burns at the full
  * 120 Hz so the pilot can feather a single short press. */
 function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: AircraftState): void {
@@ -74,13 +87,7 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
   const v = vSub(wing.vel, p.vel);
   if (sim.tickCount % 12 === 0 || !Number.isFinite(c.missM)) {
     plotApproach(c, sim.gravity, sim.simTime, p, wing);
-    const bend = Math.hypot(c.gravityDrift.x, c.gravityDrift.z).toFixed(1);
-    const near = c.lyraClearance < 185;
-    const distance = Math.round(near ? c.lyraClearance : c.missM);
-    const when = (near ? c.lyraIn : c.interceptSec).toFixed(1);
-    const pass = near ? 'LYRA' : 'PASS';
-    c.orbitReport = c.lyraClearance < ORBIT_CLEARANCE ? `LYRA IMPACT IN ${when}S · BREAK AWAY`
-      : `${pass} ${distance}M IN ${when}S · BEND ${bend}M/S`;
+    c.orbitReport = approachReport(c);
   }
   const radial = clamp((c.range - 45) / 4, -7, 16);
   const bend = Math.min(1, 5 / Math.max(1, vLen(c.gravityDrift)));
@@ -200,7 +207,8 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   c.matchedSeconds = Math.min(5, (Math.round(c.matchedSeconds * 120) + 1) / 120);
   // Only show completed tenths. The last fraction is still interruptible.
   const shown = Math.floor(c.matchedSeconds * 10) / 10;
-  c.orbitCue = 'HOLD · ' + shown.toFixed(1) + ' / 5 S';
+  c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
+    : 'HOLD · ' + shown.toFixed(1) + ' / 5 S';
   if (c.matchedSeconds === 5) {
     c.joined = true;
     c.orbitCue = 'CHORUS · IN FORMATION';

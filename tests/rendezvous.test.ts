@@ -6,7 +6,7 @@ import { CHORUS, chorusInputs, chorusStep, ChorusFlight, wingSpawn } from '../sr
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { type CraftSpawnConfig, FluidSimEngine } from '../src/sim/engine';
 import { flightOf } from '../src/sim/flightMastery';
-import { vLen, vSub, vec3, bodyAxes } from '../src/sim/math';
+import { vLen, vSub, vec3, bodyAxes, qFromAxisAngle } from '../src/sim/math';
 import type { CraftTierId, RawKeyState } from '../src/sim/types';
 
 function launch(tier: CraftTierId = 'sol_drifter', speed = 80, lyra = false) {
@@ -384,6 +384,7 @@ it.each([false, true])('flies the Lyra offset by instrument at 4 Hz, delayed int
   let clearance = Infinity;
   let turn = 0;
   let forecast = '';
+  let differential = 0;
   let lift = false;
   let side = false;
   let brake = false;
@@ -397,7 +398,10 @@ it.each([false, true])('flies the Lyra offset by instrument at 4 Hz, delayed int
     side ||= keys.yawRight;
     brake ||= keys.throttleDown;
     step(keys);
-    if (i === 12) forecast = c.orbitReport ?? '';
+    if (i === 12) {
+      forecast = c.orbitReport ?? '';
+      differential = Math.hypot(c.gravityDrift.x, c.gravityDrift.z);
+    }
     turn += sim.gravity.sample(player.pos).accel.x / 120;
     clearance = Math.min(clearance, vLen(vSub(player.pos, moon.pos)) - moon.radius);
   }
@@ -405,7 +409,8 @@ it.each([false, true])('flies the Lyra offset by instrument at 4 Hz, delayed int
   expect(lift && side && brake).toBe(true);
   expect(c.matchedSeconds).toBe(5);
   if (!miss) {
-    expect(forecast).toMatch(/LYRA .*BEND 1\d\./);
+    expect(differential).toBeCloseTo(10.34, 1);
+    expect(forecast).toBe('PASS 93M IN 8.7S · LYRA 123M IN 9.4S · BEND 6.8M/S R');
     expect(clearance).toBeGreaterThan(50);
     expect(clearance).toBeLessThan(85);
     expect(turn).toBeGreaterThan(10);
@@ -493,3 +498,47 @@ it.each([
   expect(Math.abs(missM - miss)).toBeLessThan(0.2);
   expect(Math.abs(interceptSec - passTime)).toBeLessThan(0.05);
 }, 15000);
+
+it.each([
+  [120, false, 'PASS 72M IN 8.4S · LYRA 8.8M IN 8.7S · BEND 17.9M/S R'],
+  [120, true, 'PASS 72M IN 8.4S · LYRA 8.8M IN 8.7S · BEND 17.9M/S L'],
+  [360, false, 'PASS 123M IN 1.3S · LYRA 87M IN 6.4S · BEND 13.9M/S L'],
+] as const)('reports the pilot’s own lateral turn after %i jet ticks, facing aft %s', (ticks, aft, expected) => {
+  const { c, sim, step } = launch('sol_drifter', 80, true);
+  const p = sim.getPlayer()!;
+  const w = sim.aircraft[1];
+  if (aft) p.quat = qFromAxisAngle(vec3(0, 1, 0), Math.PI);
+  for (let i = 0; i < ticks; ++i) step({ signature: true, yawLeft: aft, yawRight: !aft });
+  expect(c.orbitReport).toBe(expected);
+  const { playerBend, gravityDrift, missM, lyraClearance } = c;
+  const { right } = bodyAxes(p.quat);
+  const start = p.vel.x;
+  const relative = w.vel.x - p.vel.x;
+  const moon = sim.gravity.bodies.find(b => b.id === 'lyra_79')!;
+  let miss = Infinity;
+  let clearance = Infinity;
+  for (let i = 0; i < 12 * 120; ++i) {
+    step({ signature: true });
+    miss = Math.min(miss, c.range);
+    clearance = Math.min(clearance, vLen(vSub(p.pos, moon.pos)) - moon.radius);
+  }
+  expect(playerBend).toBeCloseTo((p.vel.x - start) * right.x, 2);
+  expect(gravityDrift.x).toBeCloseTo(w.vel.x - p.vel.x - relative, 2);
+  expect(Math.abs(gravityDrift.x - playerBend)).toBeGreaterThan(10);
+  expect(missM).toBeCloseTo(miss, 1);
+  expect(lyraClearance).toBeCloseTo(clearance, 1);
+}, 15000);
+
+it('keeps the Lyra escape above a competing station hold and retains both predicted times', () => {
+  const { c, sim, step } = launch('sol_drifter', 80, true);
+  for (let i = 0; i < 144; ++i) step({ signature: true, yawRight: true });
+  expect(c.orbitReport).toBe('PASS 83M IN 7.7S · LYRA IMPACT IN 8.0S · BEND 5.1M/S R');
+  const p = sim.getPlayer()!;
+  const w = sim.aircraft[1];
+  w.pos = { ...p.pos, x: p.pos.x - 45 };
+  w.vel = { ...p.vel };
+  for (let i = 0; i < 12; ++i) step({ signature: true });
+  expect(c.matchedSeconds).toBeCloseTo(0.1);
+  expect(c.orbitReport).toContain('LYRA IMPACT');
+  expect(c.orbitCue).toBe('LYRA · SPACE + Q');
+});
