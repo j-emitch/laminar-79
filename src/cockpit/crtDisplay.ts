@@ -67,11 +67,10 @@ function wingSepColor(v: number): string {
   return v < 0.45 ? '#ff3ea5' : v < 0.74 ? '#ffd166' : '#00f5ff';
 }
 
-// Top Phosphor Mode Header Bar (y = 4..20, spans both panes cleanly)
+// Top mode bar. Maps have 22px of headroom and the load scope has 29px.
 const HEADER_X = 12;
-const HEADER_Y = 4;
+const HEADER_Y = 0;
 const HEADER_W = 488;
-const HEADER_H = 16;
 
 // Main Pane Layout (512x320) — bottom border at y = 296 (24px clear of lower CRT chrome bezel lip)
 const SCOPE_X = 12;
@@ -173,7 +172,7 @@ function landmarkShortTag(kind: ScenicLandmarkKind): string {
 
 /**
  * 70s Retro-CRT 3-Mode Interactive Tactical Cockpit MFD (512x320 CanvasTexture):
- * - Header Bar: [1:AERO] [2:NAV RADAR] [3:ORBIT] [TAB/CLICK] + live RX & BITE status
+ * - Mode keys, page cycle hint and live radio / equipment status
  * - MODE 1 (AERO): Real-time Goman-Khrabrov CL-alpha hysteresis scope with green L/D MAX glide diamond
  *   (+4.5°), cyan CLIMB carrot (+8.5°), live icing-degraded stall knee, and Forward Terrain Radar with
  *   4.0-second velocity-projected terrain-clearance trajectory line.
@@ -537,12 +536,14 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    this.drawModeHeaderBar(ctx, activeMode, !!report || !!bearing || (radioRxActive && !recovery && !timing), tactical, beatPhase);
+    const loadPage = !!data && (!!report || (activeMode === 'aero' && !polar));
+    this.drawModeHeaderBar(ctx, activeMode, !!report || !!bearing || (radioRxActive && !recovery && !timing),
+      tactical, beatPhase, loadPage, !!polar);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
     // In water or transit never paint an air-only stall polar or terrain projection.
-    if (signals && data && (report || (activeMode === 'aero' && !polar))) {
+    if (signals && data && loadPage) {
       this.loads.draw(ctx, data, signals.simTime, report, bearing, story);
     } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
@@ -622,100 +623,38 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     this.texture.needsUpdate = true;
   }
 
-  /**
-   * Crisp top Phosphor Mode Selector Bar: [1:AERO] [2:NAV RADAR] [3:ORBIT] [TAB/CLICK]
-   * plus live VHF RX / CWP BITE TEST status chips.
-   */
+  /** Keep the keys in the same places through mode changes. A solid
+   * inverted tab remains legible even with saturation turned down. */
   private drawModeHeaderBar(
     ctx: CanvasRenderingContext2D,
     mode: CrtDisplayMode,
     radioRxActive: boolean,
     tactical: CrtTacticalContext | null,
-    beatPhase: number
+    beatPhase: number,
+    loadPage: boolean,
+    polar: boolean,
   ): void {
-    ctx.fillStyle = 'rgba(3, 12, 24, 0.92)';
-    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, HEADER_H);
-    ctx.strokeStyle = 'rgba(0, 245, 255, 0.34)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(HEADER_X + 0.5, HEADER_Y + 0.5, HEADER_W - 1, HEADER_H - 1);
-
-    const drawTab = (
-      tx: number,
-      tw: number,
-      label: string,
-      active: boolean,
-      accent: string,
-      fillRgba: string
-    ) => {
+    const height = loadPage ? 29 : 22;
+    ctx.save();
+    ctx.fillStyle = '#071520';
+    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, height);
+    ctx.textAlign = 'center';
+    ctx.font = loadPage ? 'bold 27px monospace' : 'bold 23px monospace';
+    const tab = (x: number, w: number, text: string, active: boolean, tint: string) => {
       if (active) {
-        ctx.fillStyle = fillRgba;
-        ctx.fillRect(tx, HEADER_Y + 1.5, tw, HEADER_H - 3);
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = 1.25;
-        ctx.strokeRect(tx + 0.5, HEADER_Y + 1.5, tw - 1, HEADER_H - 3);
+        ctx.fillStyle = tint;
+        ctx.fillRect(x, HEADER_Y, w, height);
       }
-      ctx.font = active
-        ? 'bold 9.2px ui-monospace, SFMono-Regular, monospace'
-        : '8.8px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = active ? '#ffffff' : 'rgba(130, 212, 232, 0.58)';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, tx + tw * 0.5, HEADER_Y + 11.4);
-      ctx.textAlign = 'left';
+      ctx.fillStyle = active ? '#00111d' : '#bef5ff';
+      ctx.fillText(text, x + w / 2, loadPage ? 24 : 19, w - 5);
     };
-
-    drawTab(HEADER_X + 3, 74, '1:AERO', mode === 'aero', '#00f5ff', 'rgba(0, 245, 255, 0.24)');
-    drawTab(
-      HEADER_X + 81,
-      98,
-      '2:NAV RADAR',
-      mode === 'nav',
-      '#42ffd2',
-      'rgba(66, 255, 210, 0.24)'
-    );
-    drawTab(
-      HEADER_X + 183,
-      78,
-      '3:ORBIT',
-      mode === 'orbit',
-      '#ffd166',
-      'rgba(255, 209, 102, 0.24)'
-    );
-
-    const biteActive = (tactical?.biteTestRemaining ?? 0) > 0;
-    if (biteActive) {
-      const pulse = beatPhase < 0.5;
-      const bx = HEADER_X + 270;
-      const bw = 114;
-      ctx.fillStyle = pulse ? 'rgba(66, 255, 210, 0.30)' : 'rgba(255, 209, 102, 0.30)';
-      ctx.fillRect(bx, HEADER_Y + 1.5, bw, HEADER_H - 3);
-      ctx.strokeStyle = pulse ? '#42ffd2' : '#ffd166';
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(bx + 0.5, HEADER_Y + 1.5, bw - 1, HEADER_H - 3);
-      ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'center';
-      ctx.fillText('BITE: 10CH NOMINAL', bx + bw * 0.5, HEADER_Y + 11.2);
-      ctx.textAlign = 'left';
-    } else if (radioRxActive) {
-      const rxX = HEADER_X + 272;
-      ctx.fillStyle = 'rgba(255, 174, 32, 0.28)';
-      ctx.fillRect(rxX, HEADER_Y + 2, 74, HEADER_H - 4);
-      ctx.strokeStyle = '#ffba24';
-      ctx.lineWidth = 1.1;
-      ctx.strokeRect(rxX + 0.5, HEADER_Y + 2, 73, HEADER_H - 4);
-      ctx.font = 'bold 8.2px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = '#ffe599';
-      ctx.textAlign = 'center';
-      ctx.fillText('VHF 243 RX', rxX + 37, HEADER_Y + 11.2);
-      ctx.textAlign = 'left';
-    }
-
-    // Crisp right-aligned mode switch hint
-    ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillStyle = 'rgba(158, 239, 255, 0.82)';
-    ctx.textAlign = 'right';
-    ctx.fillText('[TAB/CLICK]', HEADER_X + HEADER_W - 6, HEADER_Y + 11.2);
-    ctx.textAlign = 'left';
+    tab(18, 109, polar ? '1 POLAR' : '1 AERO', mode === 'aero', '#5af4ff');
+    tab(130, 94, '2 NAV', mode === 'nav', '#42ffd2');
+    tab(227, 126, '3 ORBIT', mode === 'orbit', '#ffd166');
+    const test = (tactical?.biteTestRemaining ?? 0) > 0;
+    tab(356, 142, test ? 'BITE 10CH' : radioRxActive ? 'VHF 243' : 'TAB/CLK',
+      test || radioRxActive, test && beatPhase < 0.5 ? '#42ffd2' : '#ffbf59');
+    ctx.restore();
   }
 
   /**

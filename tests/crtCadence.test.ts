@@ -134,6 +134,26 @@ describe('the physical display between ordinary repaints', () => {
     }
   });
 
+  it('retains all three mode keys beside BITE and the VHF lamp at cockpit scale', () => {
+    const { sim, p } = waterFlight('stardust');
+    for (const mode of ['orbit', 'nav', 'aero'] as const) {
+      setGlobalCrtMode(mode);
+      const tactical = {
+        landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+        windVec: { x: 0, y: 0, z: 0 }, biteTestRemaining: mode === 'orbit' ? 1 : 0,
+      };
+      setGlobalCrtTacticalContext(tactical);
+      rows.length = 0;
+      const signals = sim.step({});
+      display.update(p, signals.beatPhase, 0.04, signals, true);
+      const tabs = rows.filter(r => r.y === (mode === 'aero' ? 24 : 19));
+      expect(tabs.slice(0, 4).map(t => t.text)).toEqual([
+        '1 AERO', '2 NAV', '3 ORBIT', mode === 'orbit' ? 'BITE 10CH' : 'VHF 243',
+      ]);
+      expect(tabs.slice(0, 4).every(t => t.font === (mode === 'aero' ? 'bold 27px monospace' : 'bold 23px monospace'))).toBe(true);
+    }
+  });
+
   it('keeps lift, arch and waypoint vectors legible above a competing load warning', () => {
     const { sim, p } = waterFlight('velvet_saucer');
     const signals = sim.step({});
