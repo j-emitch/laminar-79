@@ -46,7 +46,7 @@ function clearWaterSurface(craft: AircraftState): boolean {
   const approach = flight?.cueAction === 'dive' && vel.y >= -8;
   const c = flight?.chorus;
   const surfing = flight?.world === 'twin_mirrors' && flight.expedition && c?.mode === 'practice' &&
-    c.surf && c.surfClear && finite(aero.waterDepth, 0) >= 18 && vel.y >= -11 &&
+    (c.surf || c.openWater) && c.surfClear && finite(aero.waterDepth, 0) >= 18 && vel.y >= -11 &&
     !aero.isStalled && !aero.glocActive && (aero.forwardTerrainProfile?.length ?? 0) >= 5;
   return !!aero.overWater && finite(aero.waterDepth, 0) >= 12 && !craft.decohered &&
     (surfing || approach || vel.y > 0 || (!!aero.diveHeld && vel.y >= -12)) && !risingObstacleAhead(craft);

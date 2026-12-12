@@ -13,12 +13,13 @@ export function chorusBoard(active?: ChorusFlight): string {
     <p>Try Sahara first. Watch Velvet in the mirror. Ease one wingspan sideways to offer lift.
       Press R for a bearing. Each exercise starts a separate practice flight.</p>
     <div class="expedition-header">
-    ${FLIGHT_WORLDS.map(w => `<button type="button" class="btn-small ${!active?.surf && w === (active?.start ?? 'grand_harmonic') ? 'gold' : ''}"
+    ${FLIGHT_WORLDS.map(w => `<button type="button" class="btn-small ${!active?.surf && !active?.openWater && w === (active?.start ?? 'grand_harmonic') ? 'gold' : ''}"
       data-practice="${w}">${exercises[w]}</button>`).join('')}
     </div>
     <div class="expedition-header">
       <span class="card-meta">PELAGIA &nbsp; // &nbsp; Fly the same approach half a wave apart. Compare sea height and exit speed.</span>
       <button type="button" class="btn-small ${active?.surf === 'crest' ? 'gold' : ''}" data-surf="crest">Surf · Crest</button>
       <button type="button" class="btn-small ${active?.surf === 'trough' ? 'gold' : ''}" data-surf="trough">Surf · Trough</button>
+      <button type="button" class="btn-small ${active?.openWater ? 'gold' : ''}" data-surf="channel">Offshore · Recorder</button>
     </div></section>`;
 }

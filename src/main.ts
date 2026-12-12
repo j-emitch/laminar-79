@@ -1228,8 +1228,9 @@ class LaminarApp {
       if (chorus.mode === 'practice' && chorus.surf) {
         surfApproach(spawns[0], enc.terrainConfig.waterLevel!);
       } else if (chorus.start === 'twin_mirrors' && chorus.mode !== 'reverse') {
-        recorderApproach(spawns[0], enc.terrainConfig.waterLevel!);
-        chorus.oceanCue = DIVE_CUE;
+        const open = chorus.mode === 'practice' && chorus.openWater;
+        recorderApproach(spawns[0], enc.terrainConfig.waterLevel!, open);
+        if (!open) chorus.oceanCue = DIVE_CUE;
       }
       if (chorus.start === 'roche_slingshot') {
         spawns[0].pos = { x: 0, y: 1550, z: 300 };
@@ -2708,7 +2709,8 @@ class LaminarApp {
     for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-surf]')) {
       button.addEventListener('click', () => {
         const flight = new ChorusFlight('practice', 'twin_mirrors');
-        flight.surf = button.dataset.surf === 'trough' ? 'trough' : 'crest';
+        if (button.dataset.surf === 'channel') flight.openWater = true;
+        else flight.surf = button.dataset.surf === 'trough' ? 'trough' : 'crest';
         this.loadEncounter(region('twin_mirrors'), false, true, flight);
         this.closeHangarAndFly();
       });

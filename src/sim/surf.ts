@@ -16,6 +16,7 @@ export function surfApproach(p: CraftSpawnConfig, waterLevel: number) {
   p.autoTrim = true;
 }
 
+export const DIVE_CUE = 'SHIFT · DIVE TO SPLASH';
 export const FLAP_CUE = 'TAP SPACE · SKIP';
 
 // The airborne radar follows the nose and sees the waterline. To clear a
@@ -56,9 +57,9 @@ function forecast(sim: FluidSimEngine, p: AircraftState) {
   const keel = pos.y - HULL_CLEARANCE;
   const field = sim.terrain;
   const at = (t: number) => surfaceAt(field, pos.x + t * vel.x, pos.z + t * vel.z, sim.simTime + t);
-  // The spectrum cannot displace a vertex more than 6.4 m vertically.
+  // The spectrum cannot displace a vertex more than 6.5 m vertically.
   const clearance = keel - field.waterHeightAt(pos.x, pos.z);
-  let lo = Math.max(0, (clearance - 6.4) / -vel.y);
+  let lo = Math.max(0, (clearance - 6.5) / -vel.y);
   const face = { tick: sim.tickCount, arrival: Infinity, climb: 0 };
   for (let hi = lo; hi <= 2.6; hi += .12) {
     if (keel + hi * vel.y > at(hi).height) {
@@ -88,7 +89,7 @@ const readings = new WeakMap<AircraftState, { tick: number; result: string }>();
 export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, s: SimSignals) {
   const f = p.flight!;
   if (f.medium !== 'air' || !p.aero.overWater || (p.aero.agl ?? Infinity) > 25) c.surfClear = false;
-  else if (sim.tickCount % 6 === 0) c.surfClear = deepRun(sim, p);
+  else if (sim.tickCount % 6 === 0 || !faces.has(p)) c.surfClear = deepRun(sim, p);
   if (s.recentTerrainScrape || p.decohered) readings.delete(p);
   if (f.medium !== 'air') {
     readings.delete(p);
@@ -115,6 +116,12 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (!Number.isFinite(lead)) return 'SCAN · KEEP SHALLOW';
   const steep = face.climb > 3;
   const phase = steep ? 'CREST' : face.climb < 0 ? 'TROUGH' : 'SOFT FACE';
+  if (c.openWater) {
+    // Penetrate the same face instead of bouncing off it. The faster
+    // Stardust pitch response needs less lead than the Saucer.
+    const window = p.tier === 'stardust' ? .35 : p.tier === 'velvet_saucer' ? .42 : .4;
+    return c.surfClear && lead <= window ? DIVE_CUE : phase + ' · WAIT TO DIVE';
+  }
   if (p.tier === 'sol_drifter') {
     if (!steep) return phase + ' · NO FLAPS';
     if (c.surfClear && lead <= .41) return FLAP_CUE;

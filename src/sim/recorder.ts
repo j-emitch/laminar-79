@@ -1,4 +1,4 @@
-import { surfCue } from './surf';
+import { DIVE_CUE, surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
 import { gaugePressureKPa, VENT } from './depths';
@@ -6,9 +6,15 @@ import { bodyAxes, vec3, vDot, vLen, vSub } from './math';
 import type { AircraftState, SimSignals } from './types';
 
 export const RECORDER = { x: 0, depth: 14, z: 236, radius: 11 };
-export const DIVE_CUE = 'SHIFT · DIVE TO SPLASH';
+export { DIVE_CUE };
 
-export function recorderApproach(p: CraftSpawnConfig, waterLevel: number) {
+export function recorderApproach(p: CraftSpawnConfig, waterLevel: number, openWater = false) {
+  if (openWater) {
+    p.pos = vec3(0, waterLevel + 11, 850);
+    p.vel = vec3(0, -6, -64);
+    p.autoTrim = true;
+    return;
+  }
   p.pos = vec3(0, waterLevel + 4.5, 400);
   p.vel = p.tier === 'stardust' ? vec3(0, -7.5, -72) : vec3(0, -4, -62);
   p.autoTrim = true;
@@ -123,6 +129,13 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     return cue(c.mode === 'practice' ? report : '');
   }
   const { x, z } = p.pos;
+  if (c.openWater && c.mode === 'practice') {
+    if (f.medium === 'air' && z > 490 && p.vel.z < -12 && Math.abs(x) < 50 && !attempts.has(p)) {
+      const advice = surfCue(sim, p, c, s);
+      return cue(advice, advice === DIVE_CUE);
+    }
+    c.surfClear = false;
+  }
   const distance = Math.hypot(x - RECORDER.x, z - RECORDER.z);
   const vent = Math.hypot(x - VENT.x, z - VENT.z);
   // The contact solver validates intent and inward motion. Planing can
@@ -215,6 +228,9 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       }
       // Hold gauge pressure through final approach. The left value is the
       // target depth, with live range at right and actual depth on the sonar.
+      if (c.openWater && distance > 135) {
+        return cue(`BEACON ${bearing(RECORDER.x - x, RECORDER.z - z)} · ${Math.round(distance)}M`);
+      }
       const pressure = gaugePressureKPa(f.depthM, p.aero.localG ?? s.playerLocalG ?? 1);
       if (distance > 80) return cue(`RIDE JET · ${pressure} KPA`);
       if (speed >= 65) return cue('REDUCE POWER');

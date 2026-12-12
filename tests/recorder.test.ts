@@ -1,4 +1,4 @@
-import { instruments, mediumReport } from '../src/cockpit/flightInstruments';
+import { instruments, mediumReport, timedAction } from '../src/cockpit/flightInstruments';
 import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight, chorusStep } from '../src/sim/chorus';
@@ -143,35 +143,49 @@ it.each([true, false])('respects held dive intent after Stardust settles to plan
 // Delay control changes by a realistic reaction and sample at the waterline.
 function breach(
   tier: CraftTierId, assist: 'left' | 'right' | 'straight' | 'plain' | 'boost' | 'late',
-  reaction: number, matchedRelease?: number
+  reaction: number, matchedRelease?: number, offshore = false
 ) {
   const sim = new FluidSimEngine(441), world = region('twin_mirrors');
   const spawn: CraftSpawnConfig = {
     id: 'p', tier, name: 'Pilot', isPlayer: true, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
     upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
   };
-  recorderApproach(spawn, world.terrainConfig.waterLevel!);
+  recorderApproach(spawn, world.terrainConfig.waterLevel!, offshore);
   sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
   const p = sim.getPlayer()!, f = p.flight!, c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
+  c.openWater = offshore;
+  let push = Infinity, coast = Infinity, face = 0, enteredAt = 0, beaconTicks = 0;
   let pull = Infinity, deploy = Infinity, release = matchedRelease ?? Infinity, level = Infinity;
   let peak = 0, minCharge = 1, exitTick = 0, sawCatch = false, peakCue = '';
   let rise = 0, slide = 0, forward = 0, charge = 1;
   const star = tier === 'stardust', jet = tier === 'velvet_saucer';
-  for (let i = 0; i < 1280; i++) {
+  for (let i = 0; i < (offshore ? 2850 : 1280); i++) {
     if (c.oceanCue === 'PULL UP AT VENT') pull = Math.min(pull, i + reaction);
     if (assist !== 'plain' && c.oceanCue.includes('SPACE')) deploy = Math.min(deploy, i + reaction);
     if (!matchedRelease && deploy <= i && c.oceanCue.startsWith('RELEASE')) release = Math.min(release, i + reaction);
     if (c.oceanCue === 'LOWER NOSE GENTLY') level = Math.min(level, i + reaction);
     const engaged = i >= deploy && i < release;
+    const diving = i >= push && i < coast;
     const s = sim.step({ p: {
-      ...createEmptyRawKeys(), throttleMode: 'persistent', throttleUp: i >= 18 && i < 101,
-      pitchDown: (i >= 18 && i < (star ? 48 : 65)) || (i >= level && i < level + reaction + 4),
+      ...createEmptyRawKeys(), throttleMode: 'persistent',
+      throttleUp: offshore ? diving : i >= 18 && i < 101,
+      pitchDown: (offshore ? diving : i >= 18 && i < (star ? 48 : 65)) || (i >= level && i < level + reaction + 4),
       pitchUp: i >= pull && i < release,
       signature: engaged && assist !== 'boost' && (assist !== 'late' || i >= deploy + 36),
       boost: star && engaged,
       yawLeft: jet && engaged && assist === 'left', yawRight: jet && engaged && assist === 'right',
     } });
     chorusStep(sim, s);
+    if (offshore) {
+      const action = timedAction(instruments(s, p));
+      if (action.includes('SHIFT')) push = Math.min(push, i + reaction + 1);
+      if (action === 'RELEASE · RIDE CURRENT') coast = Math.min(coast, i + reaction + 1);
+      if (s.recentWaterSplash && !enteredAt) {
+        enteredAt = p.pos.z;
+        face = p.pos.y - world.terrainConfig.waterLevel! - 2.8;
+      }
+      if (c.oceanCue.startsWith('BEACON')) beaconTicks++;
+    }
     if (c.oceanCue === 'SPACE · CATCH JET') sawCatch = true;
     if (c.oceanCue.startsWith('RELEASE · RING ')) peakCue = c.oceanCue;
     if (i >= deploy && !exitTick) {
@@ -193,7 +207,7 @@ function breach(
   }
   expect(c.recorder).toBe(true);
   return { rise, slide, forward, charge, level, release, report: c.oceanCue,
-    peak, minCharge, exitTick, sawCatch, peakCue };
+    peak, minCharge, exitTick, sawCatch, peakCue, enteredAt, face, beaconTicks };
 }
 
 it('trades forward speed for a stronger flapped exit and records the actual launch', () => {
@@ -246,3 +260,13 @@ it('gives a southbound vent bearing after a missed pull without awarding an exit
   expect(c.oceanCue).toMatch(/^TURN BACK · VENT 1[78]\d°$/);
   expect(c.recorder).toBe(false);
 });
+
+
+it.each(['sol_drifter','velvet_saucer','stardust'] as const)(
+  'cuts through the offshore swell and follows the beacon to a clean %s recovery', tier => {
+    const route = breach(tier, tier === 'velvet_saucer' ? 'left' : 'straight', 24, undefined, true);
+    expect(route.enteredAt).toBeGreaterThan(750);
+    expect(route.face).toBeGreaterThan(1.6);
+    expect(route.beaconTicks).toBeGreaterThan(600);
+    expect(route.report).toContain('SAFE');
+  });

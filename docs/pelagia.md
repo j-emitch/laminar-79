@@ -4,7 +4,10 @@ Choose Pelagia in Missions to practice the recorder run. For a first look
 at the waves, try Crest and Trough with your hands off the controls. The
 two approaches start half a swell cycle apart. Read the waterline and
 vertical speed at the first touch. Sol can snap the flaps on a late Space
-tap. With Velvet, try Q or E to slide across the moving face.
+tap. With Velvet, try Q or E to slide across the moving face. The
+intercept changes as you steer. A Trough launch can reach a rising face,
+and a Crest launch can meet a soft one. The signed speed beside CREST
+predicts how quickly the waterline will rise along your track.
 
 ## Follow the current
 
@@ -15,6 +18,15 @@ power you have set. Follow the submerged line north. At the buoy, aim for
 coupling settle before you pull. Watch for the vent cue and pull up in
 the rising current. The recorder is safe once you have surfaced, cleared
 the water and held a steady exit.
+
+## Take the offshore line
+
+Choose Offshore · Recorder to start over the open sea. Wait for the dive
+cue before pushing the stick. The same face that throws a clean hull into
+the air lets a committed bow cut through. Follow the beacon bearing for
+roughly 550 m under the swell. Watch depth, seabed clearance and lateral
+drift. If you overshoot the vent while submerged, keep the recorder
+coupled and turn toward the displayed compass heading to try again.
 
 ## Try a second run
 
