@@ -1,6 +1,7 @@
-import { GravityField, type OrbitingBodyDef } from './gravity';
+import { GravityField, type OrbitingBodyDef, type PlanetarySystemDef } from './gravity';
 import type { CraftSpawnConfig } from './engine';
-import { vAddScaled, vDot, vec3, vLen, vNorm, vSub, type Vec3 } from './math';
+import { clamp, vAddScaled, vDot, vec3, vLen, vLenSq, vNorm, vSub, type Vec3 } from './math';
+import { verticalTrim } from './passage';
 import type { AircraftState } from './types';
 
 /** An optional outer shepherd for the rescue corridor. From the centreline
@@ -33,56 +34,83 @@ export interface Prediction {
   gravityDrift: Vec3;
 }
 
-const plots = new WeakMap<GravityField, GravityField>();
+/** The simulated hull contacts the moon 8 m above its visible surface. */
+export const ORBIT_CLEARANCE = 8;
+export const VELVET_JET_GAIN = 1.8;
+
+export function velvetClimb(height: number): number {
+  return clamp((1400 - height) * 0.25, 0, 24);
+}
+
+const plots = new WeakMap<PlanetarySystemDef, GravityField>();
+
+const dt = 1 / 120;
+
+function advance(pos: Vec3, vel: Vec3, gravity: Vec3, trim: number): void {
+  vel.x += gravity.x * dt;
+  vel.y += (gravity.y + trim) * dt;
+  vel.z += gravity.z * dt;
+  pos.x += vel.x * dt;
+  pos.y += vel.y * dt;
+  pos.z += vel.z * dt;
+}
 
 /** Forecast a trim-supported coast through moving gravitational fields.
  * The pilot's controls may immediately change it. Integrate on a separate
  * orbit clock, never advance the live moons or award a simulated pass. */
 export function plotApproach(out: Prediction, live: GravityField, time: number, p: AircraftState, w: AircraftState): void {
-  let field = plots.get(live);
-  if (!field || field.system.planetName !== live.system.planetName ||
-      field.bodies.length !== live.bodies.length) {
+  let field = plots.get(live.system);
+  if (!field) {
     field = new GravityField(live.system);
-    plots.set(live, field);
+    plots.set(live.system, field);
   }
   const lyra = field.bodies.find(b => b.id === LYRA.id);
-  let pv = p.vel, wv = w.vel, pp = p.pos, wp = w.pos;
+  field.step(time);
+  const pv = { ...p.vel }, wv = { ...w.vel }, pp = { ...p.pos }, wp = { ...w.pos };
   out.missM = vLen(vSub(wp, pp));
   out.interceptSec = 0;
   out.lyraClearance = Infinity;
   out.lyraIn = 0;
-  const dt = 0.2;
-  for (let i = 1; i <= 60; i++) {
-    field.step(time + (i - 0.5) * dt);
-    const gp = field.sample(vAddScaled(pp, pv, dt / 2)).accel;
-    const gw = field.sample(vAddScaled(wp, wv, dt / 2)).accel;
+  out.gravityDrift = vec3();
+  // Resolve both trim controllers and closest approaches at flight rate.
+  // Amortize smooth gravity over short arcs. As in the live integrator,
+  // each moon advances before the force sample and the craft moves after.
+  const horizon = 12 * 120;
+  for (let i = 0; i < horizon;) {
+    const near = lyra && Math.min(vLenSq(vSub(pp, lyra.pos)), vLenSq(vSub(wp, lyra.pos)))
+      < (3 * lyra.periapsisShellRadius) ** 2;
+    const ticks = Math.min(horizon - i, near ? 6 : 24);
+    const midpoint = (ticks + 1) * dt / 2;
+    field.step(time + i * dt + midpoint);
+    const gp = field.sample(vAddScaled(pp, pv, midpoint - dt)).accel;
+    const gw = field.sample(vAddScaled(wp, wv, midpoint - dt)).accel;
     gp.y += field.system.surfaceGravity;
     gw.y += field.system.surfaceGravity;
-    pp = vAddScaled(pp, vAddScaled(pv, gp, dt / 2), dt);
-    wp = vAddScaled(wp, vAddScaled(wv, gw, dt / 2), dt);
-    pv = vAddScaled(pv, gp, dt);
-    wv = vAddScaled(wv, gw, dt);
-    const miss = vLen(vSub(pp, wp));
-    if (miss < out.missM) {
-      out.missM = miss;
-      out.interceptSec = i * dt;
-    }
-    if (lyra) {
-      const offset = vSub(pp, vAddScaled(lyra.pos, lyra.vel, dt / 2));
-      const gap = vLen(offset) - lyra.radius;
-      if (gap < out.lyraClearance) {
+    for (let j = 1; j <= ticks; ++j) {
+      ++i;
+      advance(pp, pv, gp, verticalTrim(pv.y));
+      advance(wp, wv, gw, clamp((velvetClimb(wp.y) - wv.y) * VELVET_JET_GAIN, -12, 12));
+      const miss2 = vLenSq(vSub(pp, wp));
+      if (miss2 < out.missM * out.missM) {
+        out.missM = Math.sqrt(miss2);
+        out.interceptSec = i * dt;
+      }
+      if (lyra) {
+        const offset = vSub(pp, vAddScaled(lyra.pos, lyra.vel, j * dt - midpoint));
+        const gap = vLen(offset) - lyra.radius;
+        if (gap >= out.lyraClearance) continue;
         out.lyraClearance = gap;
         out.lyraIn = i * dt;
-        if (gap < 8) {
-          // Remove the along-track component even when the projected
-          // collision truncates the path before closest approach.
+        if (gap < ORBIT_CLEARANCE) {
           const track = vNorm(vSub(pv, lyra.vel));
           out.lyraEscape = vAddScaled(offset, track, -vDot(offset, track));
+          // Stop at the first contact tick.
+          out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), j * dt);
+          return;
         }
       }
-      // A collision invalidates the rest of the coast forecast.
-      if (gap < 0) break;
     }
+    // Trim is powered. Do not count its impulse as a gravity bend.
+    out.gravityDrift = vAddScaled(out.gravityDrift, vSub(gw, gp), ticks * dt);
   }
-  out.gravityDrift = vSub(vSub(wv, w.vel), vSub(pv, p.vel));
 }

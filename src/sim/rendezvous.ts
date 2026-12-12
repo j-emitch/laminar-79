@@ -1,4 +1,4 @@
-import { plotApproach } from './highOrbit';
+import { ORBIT_CLEARANCE, plotApproach, VELVET_JET_GAIN, velvetClimb } from './highOrbit';
 import type { ChorusFlight } from './chorus';
 import { createEmptyRawKeys } from './controlLaw';
 import type { FluidSimEngine } from './engine';
@@ -50,13 +50,13 @@ export function velvetOrbit(c: ChorusFlight, p: AircraftState, wing: AircraftSta
     const correction = vScale(error, Math.min(0.62, 18 / Math.max(1, vLen(error))));
     desired = vAdd(p.vel, correction);
   } else {
-    desired = vec3(wing.vel.x, clamp((1400 - wing.pos.y) * 0.25, 0, 24), wing.vel.z);
+    desired = vec3(wing.vel.x, velvetClimb(wing.pos.y), wing.vel.z);
   }
   const aim = vNorm(desired);
   const pitch = vDot(aim, axes.up) - wing.omega.x * 0.25;
   const yaw = vDot(aim, axes.right) + wing.omega.y * 0.25;
   const bank = axes.right.y + wing.omega.z * 0.25;
-  const accel = project(vScale(vSub(desired, wing.vel), 1.8), wing);
+  const accel = project(vScale(vSub(desired, wing.vel), VELVET_JET_GAIN), wing);
   return {
     ...raw, pitchUp: pitch > 0.035, pitchDown: pitch < -0.035,
     yawRight: yaw > 0.035, yawLeft: yaw < -0.035,
@@ -79,7 +79,7 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
     const distance = Math.round(near ? c.lyraClearance : c.missM);
     const when = (near ? c.lyraIn : c.interceptSec).toFixed(1);
     const pass = near ? 'LYRA' : 'PASS';
-    c.orbitReport = c.lyraClearance < 0 ? `LYRA IMPACT IN ${when}S · BREAK AWAY`
+    c.orbitReport = c.lyraClearance < ORBIT_CLEARANCE ? `LYRA IMPACT IN ${when}S · BREAK AWAY`
       : `${pass} ${distance}M IN ${when}S · BEND ${bend}M/S`;
   }
   const radial = clamp((c.range - 45) / 4, -7, 16);
@@ -192,7 +192,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
       c.range < 16 || c.range > 75 || c.relativeSpeed > 3 || vLen(p.omega) > 0.45) {
     c.matchedSeconds = 0;
     c.orbitCue = p.pos.y < SPACE_ALTITUDE ? 'CLIMB · 1200 M'
-      : c.lyraClearance < 8 ? avoidLyra(c, p)
+      : c.lyraClearance < ORBIT_CLEARANCE ? avoidLyra(c, p)
       : c.range < 16 ? 'BREAK · ' + (c.range < 0.1 ? 'SPACE + Q' : action(c))
       : action(c) + ' · ' + c.relativeSpeed.toFixed(1) + ' M/S';
     return;

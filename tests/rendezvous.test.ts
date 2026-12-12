@@ -430,3 +430,66 @@ it('flies out of a predicted Lyra impact and catches the moving contact on the s
   expect(min).toBeGreaterThan(20);
   expect(c.joined).toBe(true);
 }, 30000);
+
+it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
+  'warns on the first forecast after a mixed burn on %s, before the 8 m contact shell', tier => {
+    const { c, sim, step } = launch(tier, 80, true);
+    const p = sim.getPlayer()!;
+    for (let i = 0; i < 143; ++i) step({ signature: true, yawRight: true, pitchUp: true });
+    step({ signature: true });
+    expect(p.vel.y).toBeGreaterThan(12);
+    expect(c.orbitReport).toContain('LYRA IMPACT');
+    expect(c.orbitCue).toBe('LYRA · SPACE + Q');
+    const warning = c.lyraIn;
+    expect(warning).toBeGreaterThan(8);
+    for (let i = 1; i <= 10 * 120; ++i) {
+      // Deliberately ignore the escape cue. Keep the trim manifold centred.
+      step({ signature: true });
+      if (p.aero.energyBudget!.constraints < -1000) {
+        expect(sim.tickCount).toBe(1122);
+        expect(Math.abs(i / 120 - warning)).toBeLessThan(1 / 120);
+        return;
+      }
+    }
+    throw Error('predicted Lyra contact did not occur');
+  }, 15000);
+
+it.each([
+  ['sol_drifter', 121, false, 80, 1550],
+  ['stardust', 109, true, 94, 1550],
+  ['velvet_saucer', 87, false, 80, 1280],
+] as const)('plots trimmed Lyra clearance and the moving pass on %s at %i ticks', (tier, duration, climb, speed, y) => {
+  const { sim, c, step } = launch(tier, speed, true);
+  const p = sim.getPlayer()!;
+  const w = sim.aircraft[1];
+  p.pos.y = p.prevPos.y = y;
+  w.pos.y = w.prevPos.y = y + 60;
+  const lyra = sim.gravity.bodies.find(b => b.id === 'lyra_79')!;
+  for (let i = 0; i < duration; ++i) step({ signature: true, yawRight: true, pitchUp: climb, pitchDown: !climb });
+  while (sim.tickCount % 12) step({ signature: true });
+  const { lyraClearance, lyraIn, missM, interceptSec } = c;
+  expect(c.orbitReport).not.toContain('IMPACT');
+  let clearance = Infinity;
+  let miss = Infinity;
+  let passTime = 0;
+  let closest = 0;
+  for (let i = 1; i <= 12 * 120; ++i) {
+    step({ signature: true });
+    const gap = vLen(vSub(p.pos, lyra.pos)) - lyra.radius;
+    if (gap < clearance) {
+      clearance = gap;
+      closest = i / 120;
+    }
+    if (c.range < miss) {
+      miss = c.range;
+      passTime = i / 120;
+    }
+  }
+  expect(clearance).toBeGreaterThan(8);
+  if (duration === 121) expect(clearance).toBeLessThan(10);
+  if (y === 1280) expect(w.pos.y).toBeGreaterThan(1390);
+  expect(Math.abs(lyraClearance - clearance)).toBeLessThan(0.2);
+  expect(Math.abs(lyraIn - closest)).toBeLessThan(0.05);
+  expect(Math.abs(missM - miss)).toBeLessThan(0.2);
+  expect(Math.abs(interceptSec - passTime)).toBeLessThan(0.05);
+}, 15000);

@@ -9,6 +9,11 @@ export const REGION_RADIUS = 4200;
 // Keep assisted returns near three g even at full bank or an inverted ceiling pass.
 const RETURN_ACCEL_LIMIT = 30; // m/s²
 
+/** Centred translation stick, vertical acceleration in m/s². */
+export function verticalTrim(rate: number): number {
+  return -clamp(rate * 1.4, -12, 12);
+}
+
 export function spaceBlend(y: number): number {
   return smoothstep(760, SPACE_ALTITUDE, y);
 }
@@ -65,7 +70,7 @@ export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend:
     const lateral = vScale(right, 12 * clamp(rcs.x, -1, 1));
     const transverse = vAddScaled(lateral, up, 12 * clamp(rcs.y, -1, 1));
     jets = vAddScaled(transverse, forward, 16 * clamp(rcs.z, -1, 1));
-    if (!rcs.y && craft.isPlayer) jets.y -= clamp(vel.y * 1.4, -12, 12);
+    if (!rcs.y && craft.isPlayer) jets.y += verticalTrim(vel.y);
     const cap = craft.isPlayer ? 18 : 15;
     jets = vScale(jets, Math.min(1, cap / Math.max(1, vLen(jets))));
     jets.y += gravity;

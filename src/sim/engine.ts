@@ -1,4 +1,4 @@
-import { LYRA } from './highOrbit';
+import { LYRA, ORBIT_CLEARANCE } from './highOrbit';
 import { CHORUS } from './chorus';
 import {
   HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
@@ -1495,8 +1495,8 @@ export class FluidSimEngine {
 
       // Orbiting Planetoid Atmospheric Surface Clearance
       let postGSample = this.gravity.bodies.length > 0 ? this.gravity.sample(craft.pos) : gSample;
-      if (postGSample.dominantBodyId && postGSample.dominantBodyDist < 8) {
-        const pushOut = 8 - postGSample.dominantBodyDist;
+      if (postGSample.dominantBodyId && postGSample.dominantBodyDist < ORBIT_CLEARANCE) {
+        const pushOut = ORBIT_CLEARANCE - postGSample.dominantBodyDist;
         const outwardDir =
           vLen(postGSample.dominantBodyDir) > 0.5
             ? vScale(postGSample.dominantBodyDir, -1)
