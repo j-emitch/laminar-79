@@ -210,6 +210,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private lastClosing?: ReturnType<typeof closingState>;
   private lastWake?: ReturnType<typeof wakePhase>;
   private lastGreen = false;
+  private lastPower = 0;
   private lastTiming?: string;
   private lastCarve?: string;
   private lastMedium?: string;
@@ -521,7 +522,10 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const closure = contact && closingState(contact.closing);
     const phase = contact && wakePhase(contact);
     const green = !!contact && greenWake(contact);
+    const power = contact?.wakePower ?? 0;
     const changed = closure !== this.lastClosing || phase !== this.lastWake || green !== this.lastGreen ||
+      Math.abs(power - this.lastPower) > 0.2 || (power > 1.1) !== (this.lastPower > 1.1) ||
+      (power < -1) !== (this.lastPower < -1) ||
       report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
       cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
       radioRxActive !== this.lastRadio;
@@ -547,6 +551,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     this.lastClosing = closure;
     this.lastWake = phase;
     this.lastGreen = green;
+    this.lastPower = power;
     this.lastReadings = data;
     this.lastRecovery = recovery;
     this.lastCue = cue;

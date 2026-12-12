@@ -27,7 +27,9 @@ export function wakeProgress(c: WingFeed): string {
 }
 
 export function greenWake(c: WingFeed): boolean {
-  if (c.wakePower <= 2) return false;
+  // A gentle, sustained exchange can meet the judge's work integral
+  // without ever crossing 2 W/kg. Confirm the actual award immediately.
   const phase = wakePhase(c);
-  return phase === 'work' || (phase === 'shared' && (c.wingmate?.ticks ?? 0) > 0);
+  return phase === 'work' ? c.wakePower > 2 :
+    phase === 'shared' && c.wakePower > 0 && (c.wingmate?.ticks ?? 0) > 0;
 }

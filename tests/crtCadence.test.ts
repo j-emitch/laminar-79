@@ -171,6 +171,11 @@ describe('the physical display between ordinary repaints', () => {
     frame(-0.06);
     expect(glass).toContain('WAKE +3 W/kg · SHARED');
     expect(wingLamp(c, 1)).toBe(0x45ff80);
+    c.wakePower = 1.7;
+    frame(-0.06);
+    expect(glass).toContain('WAKE +1.7 W/kg · SHARED');
+    expect(wingLamp(c, 1)).toBe(0x45ff80);
+    c.wakePower = 3;
     // The visit remains recorded even if the aircraft leave station.
     c.wingmate.ticks = 0;
     c.relativeSpeed = 16;

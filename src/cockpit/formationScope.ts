@@ -206,7 +206,7 @@ export function wakeColor(power: number): string {
 }
 
 export function contactColor(c: Readonly<ChorusFlight>): string {
-  return c.wakePower > 2 && !greenWake(c) ? cyan : wakeColor(c.wakePower);
+  return greenWake(c) ? '#65ff96' : c.wakePower > 2 ? cyan : wakeColor(c.wakePower);
 }
 
 /** On Sahara the green lamp confirms a sustained, credited exchange.
