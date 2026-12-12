@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clipAirframe } from './canopyClip';
+import { clipAirframe, drivePlume } from './canopyClip';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -2971,10 +2971,13 @@ export class WorldRenderer {
           float softEdge = smoothstep(0.0, 0.42, ndotv);
 
           // vUv.y = 0 at engine nozzle, 1 at aft plasma tail tip
-          float tailFade = smoothstep(1.0, 0.14, vUv.y) * smoothstep(0.0, 0.09, vUv.y);
+          float tailFade = (1.0 - smoothstep(0.14, 1.0, vUv.y)) * smoothstep(0.0, 0.09, vUv.y);
+          // Hot gas inside the near plane formerly cut a pair of solid
+          // polygons across the windscreen. Fade through the near field.
+          tailFade *= smoothstep(1.75, 8.0, -vViewPos.z);
           float machWave = 0.68 + 0.32 * sin(vUv.y * 22.0 - uTime * 34.0);
           vec3 col = mix(uCoreCol, uTipCol, smoothstep(0.08, 0.85, vUv.y));
-          float alpha = softEdge * tailFade * machWave * clamp(uThrust, 0.0, 1.35) * 0.78;
+          float alpha = softEdge * tailFade * machWave * clamp(uThrust, 0.0, 1.35) * 0.62;
           gl_FragColor = vec4(col, alpha);
         }
       `,
@@ -4362,10 +4365,8 @@ export class WorldRenderer {
           : clamp(0.42 + chase * 0.45 + beatKick * 0.25, 0.2, 1.0);
       }
 
-      // Animated engine plasma plumes scaling with rival airspeed & throttle
-      const thrustNorm = enemy.decohered
-        ? 0.08
-        : clamp(0.45 + (enemy.aero.airspeed / 115) * 0.75 + enemy.controls.throttle * 0.25, 0.35, 1.45);
+      // A fast glide and an active burn should read differently in the mirror.
+      const thrustNorm = drivePlume(enemy);
       for (const pUni of vis.plumeUniforms) {
         pUni.uTime.value = signals.simTime;
         pUni.uThrust.value = thrustNorm;
@@ -4374,9 +4375,13 @@ export class WorldRenderer {
       for (let i = 0; i < vis.plumes.length; i++) {
         const rBase = vis.basePlumeRadii[i];
         const lBase = vis.basePlumeLengths[i];
-        vis.plumes[i].scale.set(
-          rBase * (0.85 + thrustNorm * 0.22),
-          rBase * (0.85 + thrustNorm * 0.22),
+        const plume = vis.plumes[i];
+        plume.visible = thrustNorm > 0.01;
+        if (!plume.visible) continue;
+        const width = rBase * (0.4 + thrustNorm * 0.36);
+        plume.scale.set(
+          width,
+          width,
           lBase * thrustNorm * flicker
         );
       }
