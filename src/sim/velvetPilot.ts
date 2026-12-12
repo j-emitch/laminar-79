@@ -36,6 +36,9 @@ export class Wingmate {
   replying = false;
   acknowledged = false;
   requested = false;
+  // An accepted signal authorizes a pass. The established lead changes
+  // only after physical crossing, speed correction and a stable hold.
+  passing = false;
   wasLeading = false;
   stable = 0;
   // Trust is earned once per joint achievement. A trusted pilot accepts
@@ -179,7 +182,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.roll = new Rock();
   m.reply = new Rock();
   if (m.requested && !c.exchanged) c.leading = m.wasLeading;
-  m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
+  m.passing = m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
   m.retry = m.shift = m.correction = undefined;
   m.resting = m.highApproach = false;
   m.moon = m.gust = 0;
@@ -325,10 +328,19 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const drift = vDot(rel, starboard);
   let lateralError = clamp((slot * m.side - lateral) * (m.regroup ? 0.36 : 0.21), -26, 26)
     + drift * (m.regroup ? 0.86 : 0.58) + m.steering * 12;
+  // Anticipate the lateral drift on an overtaking line. Widen while
+  // there is still time to bank. The emergency break stays independent.
+  if (m.passing && !m.crossed && !avoid) {
+    const crossing = -vDot(rel, h) * (m.wasLeading ? -1 : 1);
+    const horizon = Math.min(2.5, Math.abs(station) / Math.max(1, crossing));
+    const clearance = (lateral - drift * horizon) * m.side;
+    lateralError += m.side * clamp((17 - clearance) * 1.6, 0, 10);
+  }
   // A leading Velvet selects a thermal or the mist bridge while the pair
   // is in touch. Break off a steep intercept when the mark goes abeam.
   const fix = sim.survey?.target;
-  const nearPlume = fix && c.leading && c.range < 92 && !avoid && w.pos.y < 500;
+  const takingPoint = m.passing ? !m.wasLeading : c.leading;
+  const nearPlume = fix && takingPoint && c.range < 92 && !avoid && w.pos.y < 500;
   const route = nearPlume && p.flight?.world === 'velvet_shear'
     ? vNorm(vec3(fix.x - w.pos.x, 0, fix.z - w.pos.z)) : undefined;
   let sink = 0;
@@ -404,7 +416,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const stationRange = enteringColumn ? 34 : 40;
   const wait = m.lowLine && !avoid && w.pos.y < 500 && Number.isFinite(c.range)
     ? clamp((c.range - stationRange) * 1.3, 0, 25) : 0;
-  const speedError = closing + clamp(((c.leading ? 40 - wait : -32) - station) * 0.35, -20, 20);
+  const speedError = closing + clamp(((takingPoint ? 40 - wait : -32) - station) * 0.35, -20, 20);
   const feed = high ? 0.5 : 0.24 + w.aero.airspeed * 0.005;
   const lever = w.controls.throttleLever ?? w.controls.throttle;
   // Existing Space overblow reattaches the rim jets on a coordinated
@@ -413,7 +425,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   k.signature = climbing && speedError > 0;
   // Rest the turbine under sustained upwash. Velvet trades a little
   // airspeed for a cooler rotor, preserving full-power climb margin.
-  const recoveryWindow = !c.leading && c.range < 60 && c.ahead < -20 &&
+  const recoveryWindow = !takingPoint && c.range < 60 && c.ahead < -20 &&
     !avoid && !climbing && Math.abs(climb) < 4 && w.aero.airspeed > 65 &&
     c.wakePower > 1.3 && (w.flowSample.foreignWake?.y ?? 0) > 0.16;
   m.resting = recoveryWindow && station > -39 && closing < 3.5;
@@ -520,8 +532,9 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   const sustainable = 0.71 - 0.125 * hotAir * (1 - ram);
   m.strain = clamp(m.strain + (w.controls.throttle - sustainable) / 360, 0, 1);
   const trust = m.rapport;
-  const follower = c.leading ? p : w;
-  const leader = c.leading ? w : p;
+  const wingAhead = m.passing ? c.ahead > 0 : c.leading;
+  const follower = wingAhead ? p : w;
+  const leader = wingAhead ? w : p;
   const flow = follower.flowSample;
   const receipt = follower.aero.energyBudget;
   const work = receipt?.wakeWork ?? 0;
@@ -539,7 +552,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
   if (!safe && m.replying) {
     m.roll.retry();
     m.replying = m.acknowledged = false;
-    if (m.requested && c.leading === m.wasLeading) m.requested = false;
+    if (m.requested && !m.passing) m.requested = false;
     m.salute = 0;
     m.reply = new Rock();
   }
@@ -563,18 +576,19 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       c.answered = true;
       m.answerTick = tick;
       if (!m.requested) m.saluted = true;
-      if (m.requested) c.leading = !m.wasLeading;
+      if (m.requested && !c.exchanged) m.passing = true;
       m.gratitude = c.mode === 'reverse' && m.world === 'velvet_shear' ? 120 : 240;
     }
+    if (!m.passing && !c.exchanged) m.requested = false;
     m.acknowledged = false;
   }
   let powerCue = '';
-  if (m.requested && c.leading !== m.wasLeading && !c.exchanged) {
+  if (m.passing) {
     // The signal asks to trade places. Earn the exchange by arresting
     // the opening rate with a powered correction after the actual pass.
-    const ahead = c.leading ? c.ahead : -c.ahead;
+    const ahead = m.wasLeading ? -c.ahead : c.ahead;
     const lever = p.controls.throttleLever ?? p.controls.throttle;
-    const direction = c.leading ? 1 : -1;
+    const direction = m.wasLeading ? -1 : 1;
     const advance = direction * (lever - m.lastLever);
     if (ahead <= 0) m.crossed = false;
     // Record the separation speed at the beginning of the correction,
@@ -599,7 +613,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
         const sufficient = excursion > 0.055;
         m.matched = sufficient && burn.applied >= 48 &&
           c.relativeSpeed <= burn.speed - Math.max(1, burn.speed * 0.18);
-        if (c.leading) {
+        if (!m.wasLeading) {
           powerCue = !sufficient ? 'SHIFT · MORE POWER' :
             advance > 0 ? 'RELEASE SHIFT · WAIT' :
             burn.applied < 48 ? 'THRUST · SPOOLING' : 'POWER SET · WAIT';
@@ -607,7 +621,11 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       }
     }
     m.stable = m.matched && safe && ahead > 16 && c.relativeSpeed < 8 ? m.stable + 1 : 0;
-    if (m.stable >= 120) m.traded = c.exchanged = true;
+    if (m.stable >= 120) {
+      m.traded = c.exchanged = true;
+      c.leading = !m.wasLeading;
+      m.passing = false;
+    }
   }
   if (m.delivered && safe && (c.leading ? c.ahead : -c.ahead) > 14 && flow.wakeOwnerId === leader.id &&
       flow.wakeCoreHazard < 0.05 && (flow.foreignWake?.y ?? 0) > 0.15 && work > 0 &&
@@ -646,9 +664,10 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     m.salute ? 'CHORUS · WATCH ME ROCK' :
     signalNeeded && m.roll.cue ? m.roll.cue :
     attempt ? attempt :
-    m.requested && !c.exchanged ? (c.leading === m.wasLeading ? 'CHORUS · ROCK A-D-A' :
+    m.passing ? (
       m.matched ? 'CHORUS · HOLD FORM' : powerCue || (
-        !c.leading ? 'CHORUS · TAKE LEAD' : !m.crossed ? 'CHORUS · HOLD POWER' :
+        m.wasLeading ? 'CHORUS · TAKE LEAD' : !m.crossed ?
+          (m.side > 0 ? 'I PASS R · HOLD POWER' : 'I PASS L · HOLD POWER') :
         c.relativeSpeed <= 2 ? 'CHORUS · LET ME OPEN' : 'CHORUS · TAP SHIFT')) :
     m.closer && m.gratitude <= 150 && (!m.requested || c.exchanged) ?
       (c.leading ? `FOLLOW · ${m.offset}M OFFSET` : `TRUST · ${m.offset}M OFFSET`) :

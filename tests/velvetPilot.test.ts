@@ -145,12 +145,15 @@ it('recognizes a real Calypso lead exchange only after flying the response', () 
   expect(taps.c.answered || taps.c.leading || taps.c.exchanged).toBe(false);
   const signal = (i: number) => i < 25 ? -1 : i < 75 ? 1 : i < 100 ? -1 : 0;
   const reply = fly('velvet_shear', 360, signal);
-  expect(reply.c.answered && reply.c.leading).toBe(true);
-  expect(reply.c.exchanged).toBe(false);
+  expect(reply.c.answered && reply.c.wingmate.passing).toBe(true);
+  expect(reply.c.wingmate.answerTick).toBe(203);
+  expect(reply.c.ahead).toBeLessThan(-25);
+  expect(reply.c.leading || reply.c.exchanged).toBe(false);
   const passive = fly('velvet_shear', 1680, signal);
-  expect(passive.c.exchanged).toBe(false);
+  expect(passive.c.leading || passive.c.exchanged).toBe(false);
+  expect(passive.c.wingmate.crossed).toBe(true);
   const pass = fly('velvet_shear', 1680, signal, { power: 18 });
-  expect(pass.c.exchanged).toBe(true);
+  expect(pass.c.leading && pass.c.exchanged).toBe(true);
   expect(pass.c.ahead).toBeGreaterThan(16);
   expect(pass.minRange).toBeGreaterThan(14);
 }, 20000);
@@ -253,8 +256,8 @@ it.each(['grand_harmonic', 'velvet_shear', 'free_flight'] as const)(
 it.each([1450, 1690, 2000])('rejects a cancelled Calypso correction starting on tick %i', at => {
   const signal = (i: number) => i < 25 ? -1 : i < 75 ? 1 : i < 100 ? -1 : 0;
   const { c } = fly('velvet_shear', at + 480, signal, { at, power: 10, back: 8 });
-  expect(c.leading).toBe(true);
-  expect(c.exchanged || c.wingmate.matched).toBe(false);
+  expect(c.wingmate.passing && c.wingmate.crossed).toBe(true);
+  expect(c.leading || c.exchanged || c.wingmate.matched).toBe(false);
 });
 
 it.each([
@@ -561,8 +564,8 @@ it('requires a driven third stroke and accepts brisk and unhurried salutes on ei
     const { c, responseCount } = fly('velvet_shear', 320,
       i => i < beat ? side : i < 3 * beat ? -side : i < 4 * beat ? side : 0);
     expect(responseCount).toBe(1);
-    expect(c.wingmate.requested && c.answered && c.leading).toBe(true);
-    expect(c.exchanged).toBe(false);
+    expect(c.wingmate.requested && c.answered && c.wingmate.passing).toBe(true);
+    expect(c.leading || c.exchanged).toBe(false);
   }
 }, 20000);
 
@@ -626,8 +629,8 @@ it.each([-1, 1])('answers a deliberate same-wing retry after a shallow gesture (
   const retry = fly('velvet_shear', 750, repeat(11, 23));
   expect(retry.responseCount).toBe(1);
   expect(retry.c.wingmate.answerTick).toBeGreaterThan(410);
-  expect(retry.c.leading && retry.c.wingmate.requested).toBe(true);
-  expect(retry.c.exchanged).toBe(false);
+  expect(retry.c.wingmate.passing && retry.c.wingmate.requested).toBe(true);
+  expect(retry.c.leading || retry.c.exchanged).toBe(false);
   const double = fly('grand_harmonic', 750, repeat(23, 23));
   expect(double.responseCount).toBe(2);
   expect(double.c.wingmate.rapport).toBe(1);
@@ -684,9 +687,9 @@ it.each([15, 20, 30, 40])('teaches a longer middle stroke after three equal %i-t
     return i < 0 ? same(tick) : i < 23 ? side : i < 69 ? -side : i < 92 ? side : 0;
   });
   expect(corrected.responseCount).toBe(1);
-  expect(corrected.c.leading && corrected.c.answered).toBe(true);
+  expect(corrected.c.wingmate.passing && corrected.c.answered).toBe(true);
   expect(corrected.c.pilotCue).not.toContain('ROCK');
-  expect(corrected.c.exchanged).toBe(false);
+  expect(corrected.c.leading || corrected.c.exchanged).toBe(false);
 });
 
 it('distinguishes an undersized gesture from an early reversal', () => {
@@ -779,4 +782,70 @@ it('reassesses a fading column and turns toward stronger lift without changing t
   const target = sim.flowField.thermals.find(column => column.id === c.wingmate.column);
   expect(target?.peakUpdraft).toBeGreaterThan(dust.peakUpdraft);
   expect(c.leading).toBe(true);
+});
+
+it.each([
+  { tier: 'sol_drifter', side: 1, speed: 67, reply: 203 },
+  { tier: 'velvet_saucer', side: 1, speed: 67, reply: 206 },
+  { tier: 'stardust', side: 1, speed: 67, reply: 201 },
+  { tier: 'velvet_saucer', side: -1, speed: 67, reply: 206 },
+  { tier: 'stardust', side: 1, speed: 73, reply: 201 },
+] as const)('plans a clear Calypso pass with $tier on side $side at $speed m/s', ({ tier, side, speed, reply }) => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear', speed);
+  player.tier = tier;
+  const wing = wingSpawn(player, 'velvet_shear');
+  wing.pos.x = player.pos.x + 18 * side;
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+  const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  let crossed = 0, accepted = 0, provisional = false, breaks = 0, min = Infinity;
+  for (let i = 0; i < 1680; i++) {
+    const direction = i < 25 || (i >= 75 && i < 100) ? -side : i >= 25 && i < 75 ? side : 0;
+    const inputs = { player: { ...trim, rollLeft: direction < 0, rollRight: direction > 0,
+      throttleUp: crossed > 0 && i >= crossed + 65 && i < crossed + 83 } };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    if (sim.tickCount === reply) {
+      expect(c.answered && c.wingmate.passing).toBe(true);
+      expect(c.wingmate.answerTick).toBe(reply);
+      expect(c.ahead).toBeLessThan(-25);
+      expect(c.pilotCue).toBe(side > 0 ? 'I PASS R · HOLD POWER' : 'I PASS L · HOLD POWER');
+    }
+    min = Math.min(c.range, min);
+    if (c.wingmate.breakaway) breaks++;
+    if (!crossed && c.wingmate.crossed) crossed = i;
+    if (c.leading && !c.exchanged) provisional = true;
+    if (!accepted && c.leading) {
+      accepted = i;
+      expect(c.wingmate.stable).toBeGreaterThanOrEqual(120);
+      expect(c.ahead).toBeGreaterThan(16);
+      expect(c.relativeSpeed).toBeLessThan(8);
+    }
+  }
+  expect(breaks).toBe(0);
+  expect(min).toBeGreaterThan(17);
+  expect(provisional).toBe(false);
+  expect(crossed).toBeGreaterThan(reply);
+  expect(accepted).toBeGreaterThan(crossed + 120);
+  expect(c.exchanged && c.leading && !c.wingmate.passing).toBe(true);
+}, 20000);
+
+it('still breaks away immediately inside the collision margin', () => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear');
+  const wing = wingSpawn(player, 'velvet_shear');
+  wing.pos = { ...player.pos, x: player.pos.x + 14.8 };
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wing] });
+  const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  for (let i = 0; i < 2; i++) {
+    const inputs = { player: trim };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+  }
+  expect(c.range).toBeLessThan(15);
+  expect(c.wingmate.breakaway).toBe(180);
+  expect(c.pilotCue).toBe('CHORUS · BREAKING WIDE');
+  expect(c.leading || c.exchanged).toBe(false);
 });
