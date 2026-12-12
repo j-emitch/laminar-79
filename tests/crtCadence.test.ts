@@ -176,6 +176,32 @@ describe('the physical display between ordinary repaints', () => {
     }
   });
 
+  it('pairs one Orion clock with the live station limits and keeps time under a load warning', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'roche_slingshot';
+    const c = f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      ahead: 40, range: 42, relativeSpeed: 2.8, matchedSeconds: 599 / 120, orbitCue: 'HOLD · 4.9 / 5 S',
+    });
+    const frame = (mode: 'aero' | 'nav') => {
+      setGlobalCrtMode(mode);
+      glass.length = 0;
+      display.update(p, signals.beatPhase, FIXED_DT, signals);
+      expect(glass.filter(line => line.includes('4.9'))).toEqual([c.orbitCue]);
+    };
+    frame('nav');
+    expect(glass).toContain('≤3 m/s');
+    frame('aero');
+    expect(glass).toContain('16–75m · ΔV ≤3 m/s');
+    f.pilotG = -4;
+    glass.length = 0;
+    display.update(p, signals.beatPhase, FIXED_DT, signals);
+    expect(glass).toContain('MATCH 4.9 / 5s');
+    expect(glass).not.toContain(c.orbitCue);
+    expect(glass.at(-1)).toContain('−G');
+  });
+
   it('refreshes a closure reversal and distinguishes measured power from a qualified wake hold', () => {
     const { sim, p } = waterFlight('velvet_saucer');
     const s = sim.step({});

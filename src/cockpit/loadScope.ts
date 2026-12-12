@@ -1,4 +1,4 @@
-import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, orbitalPrediction, contactColor } from './formationScope';
+import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, holdingStation, orbitalPrediction, contactColor } from './formationScope';
 import { wakePhase, wakeProgress } from './wakeSignal';
 import { loadHistory, SIZE, SPAN, Trace } from './loadHistory';
 import { seatIfHeld } from './loadForecast';
@@ -422,7 +422,11 @@ export class LoadScope {
       ctx.fillRect(12, 231, 488, 38);
       label(story, 18, 264, 37, white);
     } else if (paired && !route) {
-      const line = formationStatus(c, orbit, flight?.world);
+      // During a stable rendezvous the action strip already runs the
+      // five-second clock. Show the two live limits beside it, and keep
+      // the timer here instead when a safety message takes that strip.
+      const line = orbit && holdingStation(c) && !data.hazard && !data.recovering && !timedAction(data)
+        ? '16–75m · ΔV ≤3 m/s' : formationStatus(c, orbit, flight?.world);
       const sahara = flight?.world === 'grand_harmonic';
       if (sahara && wakePhase(c) === 'earned' && c.pilotCue !== 'CHORUS · COOLING') {
         // Preserve the stamp without attaching a success word to an

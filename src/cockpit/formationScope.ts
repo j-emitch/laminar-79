@@ -55,6 +55,10 @@ export function checkingTail(f: Readonly<FlightState> | undefined, now: number):
   return !!press && press.direction < 0 && now >= press.at && now - press.at < 0.9;
 }
 
+export function holdingStation(c: Readonly<ChorusFlight>): boolean {
+  return !c.joined && c.matchedSeconds > 0 && c.orbitCue.startsWith('HOLD · ');
+}
+
 export function elapsedMatch(c: Readonly<ChorusFlight>): string {
   return (Math.floor(c.matchedSeconds * 10) / 10).toFixed(1);
 }
@@ -174,7 +178,8 @@ export function drawFormation(
     ctx.fillStyle = '#03131b';
     ctx.fillRect(304, 22, 200, 246);
     ctx.textAlign = 'center';
-    [arc, side, r.closure, r.speed, orbit && !c.joined ? elapsedMatch(c) + ' s' : 'm/s'].forEach((s, i) =>
+    const limit = !orbit || c.joined ? 'm/s' : holdingStation(c) ? '≤3 m/s' : elapsedMatch(c) + ' s';
+    [arc, side, r.closure, r.speed, limit].forEach((s, i) =>
       word(s, 404, 66 + 46 * i, 190, i === 0 || i === 4 ? gold : i % 2 ? cyan : white, 41));
   } else {
     ctx.fillStyle = '#03131b';
