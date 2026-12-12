@@ -25,7 +25,7 @@ const light = {
 type Change = 'light' | 'knife-edge' | 'no vertical' | 'no horizontal' | 'flat' | 'boost' | 'no bank' | 'mirror' | 'passive' | 'late'
   | 'roll long' | 'correct' | 'yaw held' | 'roll held' | 'pitch held' | 'timeout' | 'restart' | 'gap';
 
-function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
+function fly(tier: keyof typeof lines, change?: Change, hz = 120, coast = false) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier, change === 'light' ? 'light' : 'east');
@@ -109,7 +109,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
       altitude = p.pos.y;
       course = heading();
     }
-    if ((change === 'knife-edge' || change === 'light') && c.soaring) break;
+    if (!coast && (change === 'knife-edge' || change === 'light') && c.soaring) break;
   }
   if (tier === 'stardust') expect([...cues].some(cue => cue.includes('PULL'))).toBe(false);
   return { success: c.soaring, cue: c.energyCue, flightCue: p.flight?.cue, gain: kinetic(p.vel) - start, dv: vLen(p.vel) - speed,
@@ -191,6 +191,23 @@ it.each([120, 240, 480, 960])('preserves surplus on the gentler east jet at %i H
   expect(r.horizontal + r.cost).toBeGreaterThan(300);
   expect(r.dv).toBeGreaterThan(4.5);
 }, 20000);
+
+it('converges at a common elapsed time after qualifying in the light jet', () => {
+  // Keep integrating to 1000/120 s. Comparing the award receipts alone
+  // also charges the slower exits for extra time spent coasting in drag.
+  const work = [120, 240, 480, 960].map(hz => {
+    const r = fly('stardust', 'light', hz, true);
+    expect(r.success).toBe(true);
+    expect([r.crossings, r.prop, r.assist, r.vertical]).toEqual([2, 0, 0, 0]);
+    expect(r.gain - r.gravity).toBeCloseTo(r.horizontal + r.cost, 7);
+    return r.horizontal + r.cost;
+  });
+  expect(Math.min(...work)).toBeGreaterThan(280);
+  const deltas = work.slice(1).map((net, i) => Math.abs(net - work[i]));
+  expect(deltas[0]).toBeLessThan(32);
+  expect(deltas[1]).toBeLessThan(0.6 * deltas[0]);
+  expect(deltas[2]).toBeLessThan(0.6 * deltas[1]);
+}, 30000);
 
 it('indicates a starboard drift through the missed exit and accepts an early left correction', () => {
   const miss = fly('stardust', 'roll long');
