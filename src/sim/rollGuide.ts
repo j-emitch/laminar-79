@@ -1,5 +1,5 @@
 import { lightPitchStop } from './detents';
-import { flareHeight } from './crosswindPanel';
+import { flareHeight, jetDeficit } from './crosswindPanel';
 import type { AircraftState, ShearLayerDef } from './types';
 
 /** Flight-school estimates only. No input sampling, control or force changes.
@@ -24,6 +24,7 @@ export class RollGuide {
   private turnPull = '';
   private flare = '';
   flareSink = 0;
+  flareSpeed = 0;
   private finish = '';
   private lastTrack = 0;
   private lastTime = -1;
@@ -32,12 +33,15 @@ export class RollGuide {
   private correcting = 0;
   private pitchCall = '';
   private pitchTime = -1;
+  private levelCall = '';
+  private levelTime = -1;
 
   reset() {
     this.started = -1;
-    this.pitchTime = -1;
+    this.pitchTime = this.levelTime = -1;
+    this.levelCall = '';
     this.pitchCall = '';
-    this.flareSink = 0;
+    this.flareSink = this.flareSpeed = 0;
     this.reaction = undefined;
     this.trackPulse = '';
     this.lastTime = -1;
@@ -73,6 +77,24 @@ export class RollGuide {
     }
     if (this.pitchCall) this.pitchTime = time;
     return this.pitchCall;
+  }
+
+  /** A shallow counterbank can carry the track through north even when
+   * it never reached the normal roll-out threshold. Give the pilot one
+   * timed leveling call when the course has closed, before it opens again. */
+  levelCorrection(p: AircraftState, track: number, bank: number, time: number) {
+    if (p.tier !== 'stardust' || !this.flare || this.finish || p.aero.isStalled) return '';
+    if (this.levelTime >= 0) {
+      if (Math.abs(p.controls.roll) > 0.08 || time - this.levelTime > 0.45) this.levelCall = '';
+      return this.levelCall;
+    }
+    const projected = bank - 0.38 * p.omega.z * 180 / Math.PI;
+    if (Math.abs(track) < 4 && Math.abs(bank) > 16 && Math.abs(bank) < 25 &&
+        Math.abs(projected) > 15 && Math.abs(p.omega.z) < 0.25 && Math.abs(p.controls.roll) < 0.08) {
+      this.levelTime = time;
+      this.levelCall = 'TAP ' + (bank < 0 ? 'RIGHT' : 'LEFT') + (Math.abs(projected) > 20 ? ' 0.13s' : ' 0.09s');
+    }
+    return this.levelCall;
   }
 
   /** Suggest one manual nudge only if the ground track is still wide
@@ -134,7 +156,10 @@ export class RollGuide {
       if (bank < -12 || roll < -0.3) return 'REVERSE · ' + turn;
       // A steep climb crosses the gradient faster. Advance the pull
       // slightly to turn while the lateral wind is still building.
-      const pullAt = fast ? 80 - Math.min(4, 2 * Math.max(0, p.vel.y - 14)) : 56;
+      // In a weaker jet start turning sooner to make the most of the
+      // smaller impulse. Allow up to six extra degrees of lead.
+      const leadBank = Math.min(4, 2 * Math.max(0, p.vel.y - 14)) + 2 * jetDeficit(jump);
+      const pullAt = fast ? 80 - leadBank : 56;
       if (bank + Math.max(0, rate) * (0.25 + lead) < pullAt) return 'ROLL ' + turn + ' · HOLD';
       if (p.vel.y > 0) {
         if (!this.turnPull) {
@@ -188,6 +213,7 @@ export class RollGuide {
     if (!nearCourse && !this.finish && sink > (fast ? 7 : 9)) {
       if (!this.flare) {
         this.flareSink = sink;
+        this.flareSpeed = p.aero.airspeed;
         this.flare = fast
           ? 'TAP PULL ' + Math.min(0.13, Math.max(0.09, 0.121 + 0.006 * (sink - 15))).toFixed(2) + 's'
           : oppose + (sink > 19 ? ' + PULL 0.39s' : ' + PULL 0.36s');
@@ -198,7 +224,11 @@ export class RollGuide {
     if (bank < -25) {
       // Keep a little more counterbank when the track is still wide.
       // Latch the duration so the instruction stays steady while acting on it.
-      if (!this.finish) this.finish = !fast ? '0.23s' : track * side > 9 ? '0.16s' : '0.19s';
+      if (!this.finish) {
+        // At shallow bank a full leveling stroke overshoots the course.
+        const shallow = bank > -28.5 && Math.abs(track) < 7;
+        this.finish = !fast ? '0.23s' : shallow ? '0.13s' : track * side > 9 ? '0.16s' : '0.19s';
+      }
       return 'TAP ' + turn + ' ' + this.finish;
     }
     if (bank > 25) return 'TAP ' + oppose + ' ' + work;

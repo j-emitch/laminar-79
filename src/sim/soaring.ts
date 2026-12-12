@@ -283,9 +283,10 @@ export class SoaringLine {
     } else if (this.exiting) {
       const advice = exitCue(p, gain && maneuver, heading, track, bank, heightError, control);
       const guide = this.crosswind ? this.rollGuide.recovery(p, track, sim.simTime, advice) : advice;
+      const level = this.crosswind ? this.rollGuide.levelCorrection(p, track, bank, sim.simTime) : '';
       const nudge = this.crosswind && c.mode === 'practice' && !control && !earning
         ? this.rollGuide.heightCorrection(p, track, bank, heightError, c.netWork, sim.simTime) : '';
-      c.energyCue = nudge || guide + ' ' + signedWork(c.netWork);
+      c.energyCue = level || nudge || guide + ' ' + signedWork(c.netWork);
     } else if (this.crosswind) {
       c.energyCue = this.rollGuide.observe(p, layer, this.track, track, bank, heightError, this.crossed,
         this.pulled, signedWork(c.netWork), sim.simTime);
@@ -311,9 +312,10 @@ export class SoaringLine {
     }
     if (this.crosswind) {
       this.peak = Math.max(this.peak, c.netWork);
-      if (fast) this.fine = fineStroke(c.energyCue, this.rollGuide.flareSink);
+      const jump = lateralJump(layer, this.track);
+      if (fast) this.fine = fineStroke(c.energyCue, this.rollGuide.flareSink, this.rollGuide.flareSpeed, jump);
       this.receipt = workSplit(this.horizontalWind, this.wind, this.drag);
-      this.target = crosswindTarget(p.tier, c.energyCue, lateralJump(layer, this.track), bank,
+      this.target = crosswindTarget(p.tier, c.energyCue, jump, bank,
         heightError, p.vel.y, track, layer.altitude + 4 - this.altitude, this.exiting,
         c.netWork, this.peak).slice(0, 22);
     }

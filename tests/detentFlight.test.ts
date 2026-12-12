@@ -9,7 +9,8 @@ import { crosswindApproach, type GlacierJet } from '../src/sim/soaring';
  * a cam. In manual mode use O when offered and time all releases by hand. */
 function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: number, stretch: number,
     error: number, inverted = false, frame = 2, skipFlare = false,
-    manual?: { entry: number; flare: number; level: number }) {
+    manual?: { entry: number; flare: number; level: number; turn?: number },
+    delays?: readonly number[]) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier, jet);
@@ -48,9 +49,10 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     const target = c.glide.target;
     if (target.length > 22 || c.glide.receipt.length > 26) throw new Error(target + ' / ' + c.glide.receipt);
     if (seen.has(cue) || skipFlare && cue.startsWith('TAP PULL')) continue;
+    const at = i + (delays?.[tape.length] ?? reaction);
     if (cue.endsWith('· HOLD')) {
       seen.add(cue);
-      event(steer(second), true, i + reaction);
+      event(steer(second), true, at);
       tape.push([i,cue,target].join(':'));
     }
     const seconds = Number(cue.match(/(0\.\d+)s/)?.[1]);
@@ -69,12 +71,13 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     if (manual) {
       ticks = Math.round(120 * (fine ? Number(fine.match(/(0\.\d+)s/)?.[1]) : seconds));
       if (first === 'PULL') ticks += manual.entry;
+      if (first === 'ROLL') ticks += manual.turn ?? 0;
       if (cue.startsWith('TAP PULL')) ticks += manual.flare;
       if (first === 'TAP' && second !== 'PULL' && seconds >= 0.14) ticks += manual.level;
     }
     const press = (key: string) => {
-      event(key, true, i + reaction);
-      event(key, false, i + reaction + ticks);
+      event(key, true, at);
+      event(key, false, at + ticks);
     };
     if (!manual) press('Digit' + stop);
     else if (fine) press('KeyO');
@@ -145,4 +148,26 @@ it('shows one selected pressure on the primary line with the signed work split s
   expect(line.primary('PULL 0.09s')).toBe('O + PULL 0.23s');
   line.fine = '';
   expect(line.primary('ROLL + PULL 0.54s')).toBe('ROLL + PULL 0.54s');
+});
+
+it.each([
+  [2, 0, [27, 28, 30, 0, 28, 27]],
+  [4, 3, [27, 28, 33, 0, 33, 30]],
+] as const)('calls for a smaller leveling press after a shallow west counterbank at %i ticks/frame',
+  (frame, error, delays) => {
+    const { c, tape, impulse } = school('stardust', 'west', 30, 11, error, false, frame, false,
+      undefined, delays);
+    expect(tape.some(call => call.includes('TAP LEFT 0.13s:[6] BANK'))).toBe(true);
+    expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+    expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(75);
+    expect(impulse).toBe(0);
+  }
+);
+
+it('anticipates weak wind and allows a short opening and flare with variable responses at 30 Hz', () => {
+  const { c, tape, impulse } = school('stardust', 'light', 30, 0, -1, true, 4, false,
+    { entry: -2, turn: 1, flare: -3, level: 1 }, [28, 29, 33, 0, 33, 32]);
+  expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+  expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(100);
+  expect(impulse).toBe(0);
 });

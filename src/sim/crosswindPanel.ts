@@ -10,6 +10,11 @@ export function workSplit(horizontal: number, wind: number, drag: number) {
   return 'H' + signed(horizontal) + ' V' + signed(wind - horizontal) + ' D' + signed(drag) + ' J/kg';
 }
 
+/** Stardust's nominal jet is 42 m/s across the original track. */
+export function jetDeficit(jump: number) {
+  return Math.min(3, Math.max(0, 42 - Math.abs(jump)));
+}
+
 export function flareHeight(fast: boolean, sink: number) {
   return Math.max(4.25, fast ? 5 + 0.23 * (sink - 15) : 8 + 0.4 * Math.max(0, sink - 18));
 }
@@ -34,6 +39,7 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
     return peak > 100 ? 'RECOVERY LOSS' : 'LOW WIND CAPTURE';
   }
   if (cue.startsWith('SHEAR +')) return 'LEVEL · ' + signed(net) + ' J/kg';
+  if (exiting && cue.startsWith('TAP ')) return stop + 'BANK ' + signed(bank) + '→0°';
   if (exiting) return stop + 'TRK' + signed(track) + '→0° H' + signed(height) + 'M';
   if (cue.startsWith('PULL')) return stop + 'CLIMB ' + signed(height) + '/' + Math.ceil(toJet) + 'M';
   if ((cue.startsWith('ROLL ') || cue.startsWith('REVERSE')) && !cue.includes('°')) {
@@ -54,15 +60,20 @@ export function crosswindTarget(tier: CraftTierId, cue: string, jump: number,
 /** Longer hand-flown alternatives for the fast wing's short pressures.
  * The reduced throw slows the onset of normal load. Leave extra time to
  * check a steep descent, while reserving full travel for the inverted pull. */
-export function fineStroke(cue: string, flareSink: number) {
+export function fineStroke(cue: string, flareSink: number, flareSpeed: number, jump: number) {
   if (cue.startsWith('PULL ')) return 'O + PULL 0.23s';
   const tap = cue.match(/^TAP (PULL|RIGHT|LEFT) (0\.\d+)s/);
   if (!tap) return '';
   const seconds = Number(tap[2]);
   // The full throw tops out at 0.13 s. With gentle pressure, budget
   // another 50 ms for each m/s of excess sink above 16 m/s.
-  const steep = Math.max(0, flareSink - 16);
+  // A weak crossing leaves less exit speed to turn into height. Use
+  // the larger allowance, since weak wind can already explain the sink.
+  // Fade the weak-wind allowance out as the wing recovers its 73 m/s
+  // entry speed and gains another 2 m/s of airspeed.
+  const slow = Math.min(1, Math.max(0, (75 - flareSpeed) / 2));
+  const allowance = Math.max(0.05 * (flareSink - 16), 0.016 * jetDeficit(jump) * slow);
   const duration = tap[1] === 'PULL'
-    ? Math.min(0.41, 0.27 + 1.75 * (seconds - 0.09) + 0.05 * steep) : seconds * 1.9;
+    ? Math.min(0.41, 0.27 + 1.75 * (seconds - 0.09) + allowance) : seconds * 1.9;
   return 'O + ' + tap[1] + ' ' + duration.toFixed(2) + 's';
 }
