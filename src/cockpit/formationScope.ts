@@ -149,11 +149,11 @@ export function drawFormation(
   ctx.restore();
 }
 
-export function formationStatus(c: Readonly<ChorusFlight>, orbit: boolean): string {
+export function formationStatus(c: Readonly<ChorusFlight>, orbit: boolean, world = c.start): string {
   if (orbit && !c.joined) return 'MATCH ' + elapsedMatch(c) + ' / 5s';
-  if (c.leading) return 'CHORUS · LEAD';
+  if (c.leading && (c.mode !== 'reverse' || world !== 'grand_harmonic')) return 'CHORUS · LEAD';
   const power = Math.round(c.wakePower);
-  return 'WAKE ' + (power > 0 ? '+' : '') + power + ' W/kg';
+  return (c.leading ? 'TRAIL · WAKE ' : 'WAKE ') + (power > 0 ? '+' : '') + power + ' W/kg';
 }
 
 /** Two lamps. Port or starboard indicates the actual track, the colour reflects

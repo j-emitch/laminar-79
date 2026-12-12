@@ -118,6 +118,16 @@ describe('CHORUS optical station', () => {
     expect(crewSwitch(f, 16)).toBe(0);
   });
 
+  it('shows signed received wake when trailing on reverse Sahara after a transfer', () => {
+    const c = new ChorusFlight('reverse', 'calibration');
+    c.leading = true;
+    c.wakePower = -3.7;
+    expect(formationStatus(c, false, 'grand_harmonic')).toBe('TRAIL · WAKE -4 W/kg');
+    c.wakePower = 3.2;
+    expect(formationStatus(c, false, 'grand_harmonic')).toBe('TRAIL · WAKE +3 W/kg');
+    expect(formationStatus(c, false, 'velvet_shear')).toBe('CHORUS · LEAD');
+  });
+
   it('resolves cues by current world and leaves solo unchanged', () => {
     const { p, c } = pair();
     const f = flightOf(p);

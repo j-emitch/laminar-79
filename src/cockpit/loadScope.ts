@@ -256,7 +256,7 @@ export class LoadScope {
       ctx.fillRect(12, 231, 488, 38);
       label(story, 18, 264, 37, white);
     } else if (paired && !route) {
-      label(formationStatus(c, orbit), 16, 262, 37, c.wakePower < 0 ? red : gold);
+      label(formationStatus(c, orbit, flight?.world), 16, 262, 37, c.wakePower < 0 ? red : gold);
     } else {
       label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
     }
