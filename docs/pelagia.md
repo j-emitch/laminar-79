@@ -11,9 +11,12 @@ predicts how quickly the waterline will rise along your track.
 
 ## Follow the current
 
-Push the nose down with Shift held until the hull enters. Ease off on
-the release cue. In persistent throttle mode, releasing Shift holds the
-power you have set. Follow the submerged line north. At the buoy, aim for
+Push the nose down with Shift held. Ease off both controls at the
+release cue. Stardust can skip once before the bow cuts through.
+If the dive cue stays up, keep pressing through the skip. Watch the
+sink rate after entry. On **TAP UP**, try a brief pull of about 0.15 s
+to arrest a steep descent. In persistent throttle mode, releasing Shift
+holds the power you have set. Follow the submerged line north. At the buoy, aim for
 14 m depth with less than 65 m/s of speed relative to the water. Let the
 coupling settle before you pull. Watch for the vent cue and pull up in
 the rising current. The recorder is safe once you have surfaced, cleared
@@ -52,7 +55,8 @@ ratio of the pressure margin to water dynamic pressure.
 In the solo 12 g approach, the vent call gives you time to pull before
 the plume reaches the hull. If the course runs beside the vent, follow
 the left or right correction first. A successful pull needs a measured
-updraft from the plume during the ascent.
+updraft from the plume during the ascent. If you sink again, catch the
+jet on a fresh pull before surfacing.
 
 ## Try a second run
 
@@ -62,7 +66,7 @@ your velocity at the first clear frame. Read the result once you settle.
 | Hull | Input as the current lifts you | What to watch |
 | --- | --- | --- |
 | Sol-Drifter | Open the flaps with Space, then release at the retract cue. | A stronger rise trades away forward speed. |
-| Velvet Saucer | Hold Q or E with Space under power. Center the jets and ease off the pull together. | Read left or right slide speed. A steep exit may need a brief nose-down correction. |
+| Velvet Saucer | Hold Q or E with Space under power. Center the jets and ease off the pull together. Late pulses get an earlier release call. | Read left or right slide speed. A steep exit may need a brief nose-down correction. |
 | Stardust | Press N and Space together. Release the pull, N and Space when the ring load appears. | Read peak hull load, then exit rise speed. Try the same burn with Space delayed. |
 
 Stardust's boost spends charge and opens a ventilated path through the

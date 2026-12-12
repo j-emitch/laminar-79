@@ -4,7 +4,7 @@ import { DIVE_CUE, surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
 import { advanceAscent, gaugePressureKPa, VENT } from './depths';
-import { bodyAxes, vec3, vDot, vLen, vSub } from './math';
+import { bodyAxes, smoothstep, vec3, vDot, vLen, vSub } from './math';
 import type { AircraftState, SimSignals } from './types';
 
 export const RECORDER = { x: 0, depth: 14, z: 236, radius: 11 };
@@ -40,6 +40,9 @@ class Pickup {
   airborne = false;
   stable = 0;
   assist = '';
+  jetCall = -1;
+  jetRelease?: number;
+  sinking = false;
   ringLoad = 0;
   release = false;
   exitTick = 0;
@@ -56,11 +59,21 @@ function launchCue(a: Pickup, p: AircraftState) {
   const { signature, yaw } = p.controls;
   const velvet = p.tier === 'velvet_saucer', ring = p.tier === 'stardust';
   const primed = (p._propulsion?.boostLevel ?? 0) > .2;
+  if (velvet) {
+    // A late vector pulse catches a faster-rising hull. Use the time
+    // the pilot took to open the jets to lead the return to neutral.
+    // Only the release call moves. Vectoring remains entirely manual.
+    if (a.jetCall < 0) a.jetCall = a.tick;
+    if (signature > .1 && a.jetRelease === undefined) {
+      const response = (a.tick - a.jetCall - 1) / 120;
+      a.jetRelease = 16 - 8 * smoothstep(.24, .30, response);
+    }
+  }
   if (!a.release && signature > .5 && p.flowSample.velocity.y > 1) {
     if (velvet && p.controls.throttle > .1) {
       const slide = vDot(p.vel, bodyAxes(p.quat).right);
       a.assist = 'JETS';
-      a.release = (Math.abs(yaw) > .35 && Math.abs(slide) > 3) || p.vel.y >= 16;
+      a.release = (Math.abs(yaw) > .35 && Math.abs(slide) > 3) || p.vel.y >= (a.jetRelease ?? 16);
     } else if (ring && primed) {
       a.assist = 'RING';
       a.release = p.vel.y >= 14;
@@ -164,6 +177,13 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   if (c.openWater && c.mode === 'practice') {
     if (f.medium === 'air' && z > 490 && p.vel.z < -12 && Math.abs(x) < 50 && !attempts.has(p)) {
       const advice = surfCue(sim, p, c, s);
+      // Lead the release by the last few centimetres of a steep face.
+      // A fully developed dive has momentum to spare. Late sticks still
+      // need to stay down through contact.
+      if (advice === DIVE_CUE && p.tier === 'stardust' && p.aero.diveHeld &&
+          p.controls.pitch < -.93 && p.vel.y < -2 && (p.aero.agl ?? Infinity) < 3.5) {
+        return cue('RELEASE · RIDE CURRENT', true);
+      }
       return cue(advice, advice === DIVE_CUE);
     }
     c.surfClear = false;
@@ -173,8 +193,12 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   // The contact solver validates intent and inward motion. Planing can
   // suppress the vertical speed even as the bow starts to cut the water.
   const entry = f.medium === 'entering' && p.aero.diveHeld;
+  // A first skip may be followed by a controlled cut on the same
+  // approach. Do not flash a failed pickup before there is one to lose.
+  const onLine = Math.abs(x) < 24 && z > 290 && z < 445 && p.vel.z < -15 && (p.aero.agl ?? 0) < 15;
+  const skim = onLine && f.medium === 'air' && !attempts.has(p);
   const risk = s.recentTerrainScrape || p.aero.glocActive || p.aero.glocRecovering ||
-    p.decohered || (p.aero.blackoutFactor ?? 0) > .05 || (s.recentWaterSplash && !entry);
+    p.decohered || (p.aero.blackoutFactor ?? 0) > .05 || (s.recentWaterSplash && !entry && !skim);
   if (risk) {
     c.coupled = false;
     attempts.delete(p);
@@ -228,7 +252,11 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     }
     c.coupled = false;
     attempts.delete(p);
-    if (Math.abs(x) < 24 && z > 290 && z < 445 && p.vel.z < -15 && (p.aero.agl ?? 0) < 15) {
+    if (onLine) {
+      // When the bow has already driven down through a planing skip,
+      // start the release as it settles back to the waterline.
+      if (p.tier === 'stardust' && p.aero.diveHeld && p.controls.pitch < -.9 &&
+          p.vel.y < .5 && (p.aero.agl ?? Infinity) < 3) return cue('RELEASE · RIDE CURRENT', true);
       return cue(DIVE_CUE, true);
     }
     return cue(`ENTRY ${bearing(-x, 400 - z)} · ${Math.round(Math.hypot(x, z - 400))} M`);
@@ -254,6 +282,9 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     if (!a.locked) {
       if (z < RECORDER.z - RECORDER.radius) return cue('MISSED · RISE');
       if (a.signal) return cue('COUPLING · HOLD');
+      if (!offshore && f.depthM > 2 && p.vel.y < -20) a.sinking = true;
+      if (p.vel.y > -15 || p.controls.pitch > .15) a.sinking = false;
+      if (a.sinking) return cue('TAP UP · AIM 14M');
       if (distance > 80 && f.depthM < 4) return cue('RELEASE · RIDE CURRENT');
       // Compare projected drift with the capture radius. Correct while there
       // is still room to bank or slide across the jet.
@@ -294,6 +325,8 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   }
   if (!advanceAscent(a, p, vent)) {
     a.assist = '';
+    a.jetCall = -1;
+    a.jetRelease = undefined;
     a.ringLoad = 0;
     a.release = false;
   }

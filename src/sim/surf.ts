@@ -134,7 +134,7 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (c.openWater) {
     // Penetrate the same face instead of bouncing off it. The faster
     // Stardust pitch response needs less lead than the Saucer.
-    const window = p.tier === 'stardust' ? .35 : p.tier === 'velvet_saucer' ? .42 :
+    const window = p.tier === 'stardust' ? .385 : p.tier === 'velvet_saucer' ? .42 :
       face.cut < .5 ? .59 : .4;
     if (!c.surfClear || lead > window) return phase + ' · WAIT TO DIVE';
     diveUntil.set(p, face.arrival + .12);

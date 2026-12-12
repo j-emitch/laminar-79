@@ -83,3 +83,10 @@ it.each([true, false])('can correct a too-deep Stardust line with one short pull
   expect(pass.depth < 16.5).toBe(trim);
   expect(pass.tape).toBe(trim);
 });
+
+it.each(['velvet_saucer', 'stardust'] as const)(
+  'gets the tape with a third of a second of reaction time on %s', tier => {
+    const pass = offshore(tier, 40, true);
+    expect(pass.tape).toBe(true);
+    expect(pass.cues).not.toContain('SKIPPED · EASE OFF');
+  });
