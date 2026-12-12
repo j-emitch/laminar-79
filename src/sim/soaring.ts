@@ -104,7 +104,7 @@ function exitCue(p: AircraftState, gain: boolean, heading: number, track: number
 // Phase is in wavelengths from the crest, increasing northbound.
 function discCue(phase: number, net: number) {
   if (phase < -0.49) return 'RELEASE · GLIDE';
-  if (phase < -0.16) return 'PULL 0.42s';
+  if (phase < -0.16) return 'PULL 0.41s';
   if (phase < 0.11) return 'RELEASE · RIDE';
   if (phase < 0.41) return 'PUSH 0.53s';
   if (phase < 0.92) return 'PULL 0.82s';
@@ -135,6 +135,7 @@ export class SoaringLine {
   private crossed = false;
   private pulled = false;
   private pushed = false;
+  private wavePush = '';
   private banked = false;
   private turned = false;
   private settled = 0;
@@ -198,7 +199,7 @@ export class SoaringLine {
       c.netWork = 0;
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
         p.controls.throttleLever ? '0 · CUT POWER' :
-        column && p.tier === 'velvet_saucer' && p.pos.z < 5 && p.pos.z > -93 ? 'PULL 1.5s' :
+        column && p.tier === 'velvet_saucer' && p.pos.z < 5 && p.pos.z > -93 ? 'PULL 1.55s' :
         this.exercise === 'wave' && disc && phase > -1.52 ?
           (phase < -0.79 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
       return;
@@ -231,6 +232,7 @@ export class SoaringLine {
       this.#pilot = p;
       this.rollGuide.reset();
       this.peak = 0;
+      this.wavePush = '';
       this.target = this.receipt = '';
       this.altitude = p.pos.y;
       this.heading = bearing(forward);
@@ -301,11 +303,19 @@ export class SoaringLine {
       const toLift = (-0.25 - phase) * period;
       const toSink = (0.25 - phase) * period;
       if (!this.pulled || !fast && phase < -0.22) {
-        c.energyCue = toLift > 0.40 ? 'GLIDE TO SHEAR' : fast ? 'TAP PULL 0.1s' : 'PULL 0.3s';
+        c.energyCue = toLift > 0.40 ? 'GLIDE TO SHEAR' : fast ? 'TAP PULL 0.09s' : 'PULL 0.29s';
       } else if (!this.crossed || toSink > (fast ? 0.55 : 0.20)) {
         c.energyCue = 'RELEASE · RIDE ' + signedWork(c.netWork);
       } else if (!this.pushed) {
-        c.energyCue = phase > 0.55 ? 'RETRY · MISSIONS' : fast ? 'PUSH 0.17s' : 'PUSH 0.35s';
+        // A faster climb needs more push to turn through the crest.
+        // Size the stroke from vertical speed and latch one readable call.
+        if (!this.wavePush) {
+          const excess = Math.max(-4, Math.min(4, p.vel.y - 29.5));
+          const pressure = fast ? 0.168 + 0.013 * excess + 0.0009 * excess ** 2
+            : Math.max(0.35, Math.min(0.38, 0.35 + 0.06 * (p.vel.y - 12.3)));
+          this.wavePush = 'PUSH ' + pressure.toFixed(2) + 's';
+        }
+        c.energyCue = phase > 0.55 ? 'RETRY · MISSIONS' : this.wavePush;
       } else {
         c.energyCue = 'LEVEL ' + Math.round(this.altitude) + 'M ' + signedWork(c.netWork);
       }

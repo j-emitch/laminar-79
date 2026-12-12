@@ -58,7 +58,7 @@ export class SunColumn {
     if (dz < -210 || clear && !profitable) return 'MISSED · RETRY';
     const disc = p.tier === 'velvet_saucer';
     const fast = p.tier === 'stardust';
-    if (disc && dz > 90) return 'PULL 1.5s';
+    if (disc && dz > 90) return 'PULL 1.55s';
     if (fast && dz > 72) return dz > 95 ? 'RIDE TO CORE' : 'PULL 0.15s';
     if (dz > (fast ? -3 : -7)) return 'RIDE +' + Math.round(height) + 'M';
     if (!disc && dz > (fast ? -26 : -45)) return fast ? 'PUSH 0.17s' : 'PUSH 0.67s';

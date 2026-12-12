@@ -1,0 +1,114 @@
+import { expect, it } from 'vitest';
+import { region } from '../src/campaign/expedition';
+import { ChorusFlight, chorusStep } from '../src/sim/chorus';
+import { FluidSimEngine } from '../src/sim/engine';
+import { FlightKeys } from '../src/sim/flightKeys';
+import { ridgeApproach } from '../src/sim/liftChain';
+import { soarApproach } from '../src/sim/soaring';
+import { sunApproach } from '../src/sim/sunColumn';
+import type { CraftTierId } from '../src/sim/types';
+
+type Lesson = 'wave' | 'column' | 'ridge';
+
+// Fly solely from the visible calls. Take each pressure once, using the
+// indicated duration rounded to 120 Hz. No world state steers the craft.
+function lesson(tier: CraftTierId, exercise: Lesson, delay: number, frame: number,
+    error = 0, pushDelay = 0, handsOff = false) {
+  const sim = new FluidSimEngine(1979);
+  const world = exercise === 'column' ? 'grand_harmonic' : 'calibration';
+  const enc = region(world);
+  const weather = exercise === 'column' ? sunApproach() : exercise === 'ridge'
+    ? ridgeApproach(enc.shearLayers[0], enc.thermals, tier)
+    : soarApproach(enc.shearLayers[0], tier);
+  sim.initWorld({ ...enc, ...weather, encounterId: enc.id, expedition: true, spawns: [{
+    id: 'p', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
+    pos: weather.playerSpawnPos, vel: weather.playerSpawnVel,
+    upgrades: { governorStripped: false, harmonicCapacitor: false, counterRotatingRotor: false, vortexSculptor: false },
+  }] });
+  const p = sim.getPlayer()!;
+  const c = new ChorusFlight('practice', world);
+  c.glide.exercise = exercise;
+  p.flight!.chorus = c;
+  const keys = new FlightKeys();
+  const press = (code: string, start: number, duration: number) => {
+    keys.enqueue(code, true, start * 1000 / 120);
+    keys.enqueue(code, false, (start + duration) * 1000 / 120);
+  };
+  const inverted = frame === 2;
+  const calls = new Set<string>();
+  let impulse = 0, peak = 0, warning = false;
+  press('Digit0', 0, 2);
+  for (let i = 0; i < (exercise === 'ridge' ? 2000 : 1160); i++) {
+    const signals = sim.step({ p: keys.sample(i * 1000 / 120, inverted) });
+    chorusStep(sim, signals);
+    peak = Math.max(peak, Math.abs(p.aero.gLoad));
+    if (p.controls.throttle === 0) impulse += p.aero.energyBudget!.poweredImpulse;
+    if (c.soaring || c.glide.chain.earned.size === 3 || c.glide.column.earned) break;
+    if ((i + 1) % frame) continue;
+    const cue = p.flight!.cue;
+    if (cue === 'POWER · CHECK SINK') {
+      warning = true;
+      break;
+    }
+    const stroke = cue.match(/(LEFT|RIGHT|PUSH|PULL) (\d\.\d+)s/);
+    if (!stroke || calls.has(cue)) continue;
+    calls.add(cue);
+    if (handsOff) continue;
+    const axis = stroke[1];
+    const code = axis === 'LEFT' ? 'KeyA' : axis === 'RIGHT' ? 'KeyD'
+      : (axis === 'PULL') !== inverted ? 'KeyS' : 'KeyW';
+    const duration = Math.round(120 * Number(stroke[2]));
+    press(code, i + delay + (axis === 'PUSH' ? pushDelay : 0), duration + (axis === 'PUSH' ? 0 : error));
+  }
+  return { c, impulse, peak, calls: [...calls], warning };
+}
+
+it.each([
+  ['stardust', 24, 4, -3], ['stardust', 42, 2, 3],
+  ['velvet_saucer', 24, 4, 3], ['velvet_saucer', 42, 2, -3],
+] as const)('harvests the same ridge wind on %s with a %i tick delay and %i ticks/frame',
+  (tier, lag, frame, error) => {
+    const { c, impulse, peak, calls } = lesson(tier, 'ridge', lag, frame, error);
+    expect(c.energyCue, calls.join('/')).toContain('CHAIN ×3');
+    expect([...c.glide.chain.earned].sort()).toEqual(['observatory', 'ridge', 'th_2']);
+    expect(c.netWork).toBeGreaterThan(100);
+    expect(impulse).toBe(0);
+    expect(peak).toBeLessThan(5);
+    if (tier === 'stardust') expect(calls).toEqual(['BANK LEFT 0.22s', 'ROLL RIGHT 0.22s']);
+    else expect(calls).toEqual(['PULL 1.50s', 'PULL 2.00s', 'PULL 2.17s']);
+  }
+);
+
+it('warns an unattended disc about sink before an impact', () => {
+  const { c, warning, peak, calls } = lesson('velvet_saucer', 'ridge', 30, 4, 0, 0, true);
+  expect(calls).toContain('PULL 1.50s');
+  expect(warning).toBe(true);
+  expect(peak).toBeLessThan(4);
+  expect(c.glide.chain.earned.size).toBeLessThan(3);
+});
+
+it.each([
+  [30, 0, 0], [30, 1, 3], [36, 1, 0], [43, 0, 3], [43, 1, 0], [24, 2, 0],
+])('sizes the crest push after %i ticks of delay, %i pull ticks and %i push delay',
+  (delay, variation, offset) => {
+    const { c, impulse, calls, peak } = lesson('stardust', 'wave', delay, 4, variation, offset);
+    expect(calls[0]).toBe('TAP PULL 0.09s');
+    expect(calls).toHaveLength(2);
+    expect(c.soaring, calls.join('/') + c.energyCue).toBe(true);
+    expect(c.netWork).toBeGreaterThan(500);
+    expect(peak).toBeLessThan(7);
+    expect(impulse).toBe(0);
+  }
+);
+
+it.each([
+  ['sol_drifter', 'wave', 24, 2], ['velvet_saucer', 'wave', 42, 4],
+  ['velvet_saucer', 'column', 24, 4], ['velvet_saucer', 'column', 42, 2],
+] as const)('follows %s %s instructions at %i ticks of lag and %i ticks/frame',
+  (tier, type, delay, frame) => {
+    const { c, impulse, calls, peak } = lesson(tier, type, delay, frame);
+    expect(c.soaring || c.glide.column.earned, calls.join('/') + c.energyCue).toBe(true);
+    expect(peak).toBeLessThan(8.2);
+    expect(impulse).toBe(0);
+  }
+);
