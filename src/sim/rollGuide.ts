@@ -242,7 +242,17 @@ export class RollGuide {
     // Start the flare higher for a steep descent. Sol needs more lead
     // because the pilot is also rolling back against the jet.
     const sink = -p.vel.y;
-    if (!this.flare && height > flareHeight(fast, sink, this.flareLead)) return 'RELEASE ' + work;
+    if (!this.flare && height > flareHeight(fast, sink, this.flareLead)) {
+      // Air flowing over the banked wing can arrest the initial dive at
+      // almost exactly the height trigger, only to fade as the nose drops.
+      // If 7 m/s sink would arrive before that trigger, lead the leveling
+      // call by 160 ms. Under constant upward acceleration the remaining
+      // drop is (v² - 7²) / (2a). The pilot still has to fly both strokes.
+      const lift = (p.aero.gLoad * Math.cos(bank * Math.PI / 180) - 1) * 9.80665;
+      const shallow = fast && height < 6.5 && sink > 7 && sink < 7 + lift * 0.16 &&
+        height - (sink * sink - 49) / (2 * lift) > 3.9;
+      if (!shallow) return 'RELEASE ' + work;
+    }
     // A slow pull can leave significant roll correction outstanding
     // while the descent is still being checked. Lead the turn back to
     // level as the ground track comes within half a second of north.

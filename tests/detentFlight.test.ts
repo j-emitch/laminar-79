@@ -11,7 +11,7 @@ import { crosswindApproach, type GlacierJet } from '../src/sim/soaring';
 function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: number, stretch: number,
     error: number, inverted = false, frame = 2, skipFlare = false,
     manual?: { entry: number; flare: number; level: number; turn?: number },
-    delays?: readonly number[], measureCatch = false, waitForSeat = false) {
+    delays?: readonly number[], measureCatch = false, waitForSeat = false, pressureDelay = 0) {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
   const weather = crosswindApproach(enc.shearLayers[0], tier, jet);
@@ -32,7 +32,7 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
   const tape: string[] = [];
   const steer = (dir: string) => dir === 'RIGHT' ? 'KeyD' : 'KeyA';
   let peak = 0, release = Infinity, impulse = 0;
-  let announced = -1;
+  let announced = -1, flareTicks = 0;
   for (let i = 0; i < 1150; i++) {
     const raw = keys.sample(i * 1000 / 120, inverted, tier);
     const signals = sim.step({ p: raw });
@@ -40,6 +40,7 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     if (p.controls.throttle === 0) impulse += p.aero.energyBudget!.poweredImpulse;
     peak = Math.max(peak, Math.abs(p.aero.gLoad));
     if (c.soaring) break;
+    if (c.energyCue.startsWith('TAP PULL')) flareTicks++;
     if ((i + 1) % frame) continue;
     const cue = c.energyCue;
     if (raw.finePitch || raw.fineRoll) expect(c.glide.preferFine).toBe(true);
@@ -70,8 +71,8 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
       expect(bank).toBeGreaterThanOrEqual(85);
       expect(bank).toBeLessThan(95);
       for (const key of ['Digit7', inverted ? 'KeyW' : 'KeyS']) {
-        event(key, true, i + 1);
-        event(key, false, i + 14);
+        event(key, true, i + 1 + pressureDelay);
+        event(key, false, i + 14 + pressureDelay);
       }
       seen.add(cue);
       tape.push('Knife-edge [7]');
@@ -124,7 +125,7 @@ function school(tier: 'stardust' | 'sol_drifter', jet: GlacierJet, reaction: num
     if (first === 'TAP' && second !== 'PULL' || first === 'TRK') press(steer(second));
     if (first === 'LEFT' || first === 'RIGHT') press(steer(first));
   }
-  return { c, peak, tape, impulse };
+  return { c, peak, tape, impulse, flareTicks };
 }
 
 it.each([
@@ -174,6 +175,20 @@ it.each([
   expect(c.glide.horizontalWind + c.glide.drag).toBeGreaterThan(120);
   expect(impulse).toBe(0);
 });
+
+it.each([24, 30, 36, 42])('keeps both flare and leveling calls visible after a late pull, %i ticks',
+  lag => {
+    // A 33 ms overrun beyond knife-edge used to leave just one 120 Hz
+    // physics tick between the flare and roll prompts at 250 ms response.
+    const { c, tape, impulse, flareTicks } = school('stardust', 'east', lag, 12, 0, false, 2, false,
+      undefined, undefined, true, true, 4);
+    expect(flareTicks).toBeGreaterThanOrEqual(20);
+    expect(tape.some(line => line.includes('TAP PULL'))).toBe(true);
+    expect(tape.some(line => line.includes('TAP RIGHT'))).toBe(true);
+    expect(c.soaring, tape.join(' / ') + c.energyCue).toBe(true);
+    expect(impulse).toBe(0);
+  }
+);
 
 // Use the primary call for the sustained manual pull and time every other
 // press from the second line. Change each hand-flown pressure in isolation.
