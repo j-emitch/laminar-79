@@ -1,7 +1,7 @@
 import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
 import { CHORUS } from '../sim/chorus';
 import { greenWake, wakePhase } from './wakeSignal';
-import { checkingTail, closingState, chorusGuidance, crewWarning, escapePlot, drawFormation, hasContact } from './formationScope';
+import { checkingTail, closingState, chorusGuidance, crewWarning, escapePlot, maneuverReply, drawFormation, hasContact } from './formationScope';
 import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -515,7 +515,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     // A dated bearing is never a substitute for a live formation track.
     const report = !recovery && !timing && !hasContact(flight?.chorus) ? tactical?.report : undefined;
     const showPlot = !recovery || escapePlot(flight, recovery);
-    const bearing = showPlot && !timing && hasContact(flight?.chorus) ? tactical?.bearing : '';
+    const receiving = !timing || (signals && maneuverReply(flight, timing, signals.simTime));
+    const bearing = showPlot && receiving && hasContact(flight?.chorus) ? tactical?.bearing : '';
     const story = !recovery && !timing && !bearing && flight?.chorus ? tactical?.story : '';
     const cue = bearing || story || chorusGuidance(flight) || flight?.cue;
     // Snapshot mutable crew values. An opening/closing reversal or
@@ -580,7 +581,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const radio = !!report || !!bearing || (radioRxActive && !recovery && !timing);
     // Use the spare mode tab for a live U check. Leave both full-size
     // load numbers, the peak and the plot in place while the pilot looks up.
-    const tailTab = checking && !!contact && !data?.wet && !radio && !recovery && !timing &&
+    const tailTab = checking && !!contact && !data?.wet && !radio && !recovery &&
+      (!timing || timing === contact.pilotCue) &&
       !data?.hazard && !data?.recovering && !(tactical?.biteTestRemaining ?? 0);
     this.drawModeHeaderBar(ctx, activeMode, radio, tactical, beatPhase, loadPage, !!polar, tailTab);
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,

@@ -254,6 +254,50 @@ describe('the physical display between ordinary repaints', () => {
     expect(glass.join()).toContain('097°');
   });
 
+  it('answers a fresh physical rocker through a brief release, but drops it on hazard', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'grand_harmonic';
+    const c = f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      range: 35, ahead: -31, relativeSpeed: 2, right: 16, joined: true, pilotCue: 'RELEASE · LEVEL WINGS',
+    });
+    setGlobalCrtMode('nav');
+    const tactical = {
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, bearing: 'VHF · CHORUS 153°',
+    };
+    setGlobalCrtTacticalContext(tactical);
+    const frame = () => {
+      glass.length = 0;
+      signals.simTime += FIXED_DT;
+      display.update(p, signals.beatPhase, FIXED_DT, signals);
+    };
+    frame();
+    expect(glass.join()).not.toContain('153°');
+    pressCrewSwitch(f, signals.simTime, 'R');
+    frame();
+    expect(glass).toEqual(expect.arrayContaining(['VHF · CHORUS 153°', 'AFT 35m', 'ΔV 2.0']));
+    expect(glass.at(-1)).toBe(c.pilotCue);
+    tactical.bearing = 'VHF · CHORUS 158°';
+    frame();
+    expect(glass).toContain(tactical.bearing);
+    c.pilotCue = 'CHORUS · HOLD LEVEL';
+    frame();
+    expect(glass).toContain(tactical.bearing);
+    c.pilotCue = 'RELEASE · LEVEL WINGS';
+    pressCrewSwitch(f, signals.simTime, 'U');
+    frame();
+    expect(glass).toContain('TAIL LIVE');
+    expect(glass.at(-1)).toBe(c.pilotCue);
+    expect(glass).not.toContain(tactical.bearing);
+    pressCrewSwitch(f, signals.simTime, 'R');
+    f.pilotG = -3;
+    frame();
+    expect(glass.join()).not.toMatch(/158°|TAIL LIVE/);
+    expect(glass.at(-1)).toContain('−G');
+  });
+
   it('keeps actual lunar pull, clearance and headings clear of the formation and action strips', () => {
     const { sim, p } = waterFlight('stardust');
     const signals = sim.step({});

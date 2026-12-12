@@ -50,6 +50,13 @@ export function bearingLive(f: Readonly<FlightState>, now: number): boolean {
   return !!press && press.direction > 0 && now >= press.at && now - press.at < 3 - 1e-7;
 }
 
+// A short local correction and a radio reply have separate rows. The
+// pilot must still be on the line. A previously forwarded tactical
+// packet cannot arm this path, and a hard warning always takes over.
+export function maneuverReply(f: Readonly<FlightState> | undefined, action: string | undefined, now: number): boolean {
+  return !!f && !!action && action === f.chorus?.pilotCue && bearingLive(f, now) && !crewWarning(f);
+}
+
 export function checkingTail(f: Readonly<FlightState> | undefined, now: number): boolean {
   const press = f && rocker.get(f);
   return !!press && press.direction < 0 && now >= press.at && now - press.at < 0.9;
