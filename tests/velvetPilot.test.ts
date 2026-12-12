@@ -624,3 +624,40 @@ it.each([-1, 1])('answers a deliberate same-wing retry after a shallow gesture (
   expect(flicks.responseCount).toBe(0);
   expect(flicks.c.wingmate.rapport).toBe(0);
 }, 20000);
+
+it('credits an answered crew salute only once and leaves solo salute timing intact', () => {
+  function signal(withWing: boolean) {
+    const sim = new FluidSimEngine(1979);
+    const enc = region('grand_harmonic');
+    const p = spawn('grand_harmonic');
+    const spawns = withWing ? [p, wingSpawn(p, 'grand_harmonic')] : [p];
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns });
+    const c = sim.getPlayer()!.flight!.chorus = new ChorusFlight('practice', 'grand_harmonic');
+    const radio: number[] = [], replies: number[] = [];
+    for (let i = 0; i < 1120; i++) {
+      const j = (i - 350) % 410;
+      const flick = i < 3;
+      const inputs = { player: { ...trim,
+        rollLeft: flick ? i !== 1 : j >= 0 && (j < 23 || j >= 69 && j < 92),
+        rollRight: flick ? i === 1 : j >= 23 && j < 69 } };
+      chorusInputs(sim, inputs);
+      const s = sim.step(inputs);
+      chorusStep(sim, s);
+      if (s.recentSalute) radio.push(sim.tickCount);
+      if (c.wingmate.answerTick === sim.tickCount) replies.push(sim.tickCount);
+      if (i === 349) {
+        expect(sim.encounter.saluteAcknowledged).toBe(!withWing);
+        expect(sim.encounter.honorScore).toBe(withWing ? 55 : 67);
+      }
+    }
+    return { radio, replies, scores: sim.encounter.honorEvents.filter(e => e.kind === 'wing_rock_salute') };
+  }
+  const solo = signal(false);
+  expect(solo.radio[0]).toBe(3);
+  expect(solo.scores).toHaveLength(1);
+  const crew = signal(true);
+  expect(crew.replies).toHaveLength(2);
+  expect(crew.radio).toEqual([crew.replies[0] + 1]);
+  expect(crew.scores).toHaveLength(1);
+  expect(crew.scores[0].delta).toBe(12);
+}, 20000);

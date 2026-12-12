@@ -2024,6 +2024,11 @@ export class FluidSimEngine {
     }
 
     // 5. Step Resonance Lock, Wake-as-Weapon & Honorable Code
+    // The companion is excluded from combat. The crew's salute counts
+    // on the step after the visible reply, when its evidence is complete.
+    const crew = contestants.length < this.aircraft.length ? player?.flight?.chorus : undefined;
+    const salute = crew ? crew.answered && crew.wingmate.answerTick === this.tickCount - 1 &&
+      crew.wingmate.world === player?.flight?.world : this.recentSalute;
     const combatOutcome = stepCombatAndHonor(
       contestants,
       this.encounter,
@@ -2034,8 +2039,11 @@ export class FluidSimEngine {
         target: h.target,
         wasTargetStalled: h.wasTargetStalled,
       })),
-      this.honorCooldowns
+      this.honorCooldowns,
+      salute
     );
+    // Avoid a second +12 radio call while the Honor cooldown is active.
+    if (crew) this.recentSalute = combatOutcome.newHonorEvents.some(event => event.kind === 'wing_rock_salute');
     if (combatOutcome.playerHitConfirmed) {
       this.recentHitConfirm = true;
     }
