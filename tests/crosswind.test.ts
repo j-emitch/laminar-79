@@ -34,7 +34,7 @@ function fly(tier: keyof typeof lines, change?: Change, hz = 120) {
   };
   const p = sim.getPlayer()!;
   const c = new ChorusFlight('practice', 'calibration');
-  c.glide.crosswind = true;
+  c.glide.exercise = 'crosswind';
   p.flight!.chorus = c;
   const heading = () => {
     const f = bodyAxes(p.quat).forward;

@@ -1,5 +1,6 @@
 import type { ChorusFlight } from './chorus';
 import type { FluidSimEngine } from './engine';
+import { LiftChain } from './liftChain';
 import { kinetic } from './flightEnergy';
 import { bodyAxes, vLen, vec3, type Vec3 } from './math';
 import type { AircraftState, CraftTierId, ShearLayerDef, SimSignals } from './types';
@@ -81,7 +82,9 @@ export class SoaringLine {
   private banked = false;
   private turned = false;
   private settled = 0;
-  crosswind = false;
+  exercise: 'wave' | 'crosswind' | 'ridge' = 'wave';
+  readonly chain = new LiftChain();
+  get crosswind() { return this.exercise === 'crosswind'; }
   wind = 0;
   horizontalWind = 0;
   drag = 0;
@@ -93,6 +96,7 @@ export class SoaringLine {
     const b = p.aero.energyBudget;
     if (!layer || p.flight?.world !== 'calibration' || c.joined || c.start !== 'calibration') {
       this.#pilot = undefined;
+      this.chain.reset();
       c.energyCue = '';
       return;
     }
@@ -103,14 +107,23 @@ export class SoaringLine {
     const unsafe = p.decohered || p.aero.glocActive || p.aero.glocRecovering ||
       (p.aero.blackoutFactor ?? 0) > 0.05 || p.flight.medium !== 'air' ||
       signals.recentTerrainScrape || signals.recentWaterSplash || p.aero.terrainProximityWarn;
-    const missed = p.pos.z < (this.crosswind ? -750 : -520) ||
-      !this.crossed && p.pos.z < -310 || !this.pulled && p.pos.z < -270;
+    const missed = this.exercise !== 'ridge' && (p.pos.z < (this.crosswind ? -750 : -520) ||
+      !this.crossed && p.pos.z < -310 || !this.pulled && p.pos.z < -270);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
       this.#pilot = undefined;
+      this.chain.reset();
       c.netWork = 0;
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
         p.controls.throttleLever ? '0 · CUT POWER' : 'SPOOL DOWN';
+      return;
+    }
+    if (this.exercise === 'ridge') {
+      if (this.#pilot !== p || sim.tickCount !== this.tick + 1) this.chain.reset();
+      this.#pilot = p;
+      this.tick = sim.tickCount;
+      c.energyCue = this.chain.observe(p, sim.flowField.thermals);
+      c.netWork = this.chain.total;
       return;
     }
     const { forward, right, up } = bodyAxes(p.quat);
