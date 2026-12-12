@@ -7,7 +7,10 @@ import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engi
 import { HALF_SWELL_SECONDS, surfApproach } from '../src/sim/surf';
 import type { CraftTierId } from '../src/sim/types';
 
-function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reaction = Infinity) {
+function fly(
+  tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reaction = Infinity,
+  line?: { dx: number; speed: number; face: string }
+) {
   const enc = region('twin_mirrors');
   const sim = new FluidSimEngine(8034);
   const spawn: CraftSpawnConfig = {
@@ -15,6 +18,10 @@ function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reactio
     upgrades: { governorStripped:false, harmonicCapacitor:false, counterRotatingRotor:false, vortexSculptor:false },
   };
   surfApproach(spawn, enc.terrainConfig.waterLevel!);
+  if (line) {
+    spawn.pos.x += line.dx;
+    spawn.vel.z -= line.speed;
+  }
   const arrivalTick = phase === 'crest' ? undefined : Math.round(HALF_SWELL_SECONDS / FIXED_DT);
   sim.initWorld({ ...enc, expedition: true, spawns: [spawn], encounterId: enc.id, arrivalTick });
   const p = sim.getPlayer()!, f = p.flight!;
@@ -52,7 +59,7 @@ function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reactio
       expect(instruments(signals, p).near).toBe(true);
       f.chorus = c;
     }
-    if (i === 40) expect(c.oceanCue.startsWith(phase.toUpperCase())).toBe(true);
+    if (i === 40) expect(c.oceanCue.startsWith((line?.face ?? phase).toUpperCase())).toBe(true);
     if (signals.recentWaterSplash && !tick) {
       tick = i;
       rise = p.vel.y;
@@ -96,4 +103,16 @@ it('gives Sol time to catch the crest with a late flap tap and keep the trough c
   const low = fly('sol_drifter', 'trough', false, 24);
   expect(low.tap).toBe(Infinity);
   expect(low.tick).toBeLessThan(245);
+});
+
+
+it('follows the actual moving face when a line change reverses the flap advice', () => {
+  const line = { dx: -21, speed: 6, face: 'CREST' };
+  const neutral = fly('sol_drifter', 'trough', false, Infinity, line);
+  const strong = fly('sol_drifter', 'trough', false, 30, line);
+  const gentle = fly('sol_drifter', 'crest', false, 30, { ...line, face: 'SOFT FACE' });
+  expect(strong.tick - strong.tap).toBeGreaterThan(40);
+  expect(strong.rise).toBeGreaterThan(neutral.rise + 1);
+  expect(gentle.tap).toBe(Infinity);
+  expect(gentle.rise).toBeLessThan(8);
 });

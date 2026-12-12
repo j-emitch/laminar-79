@@ -1,7 +1,7 @@
 import { HULL_CLEARANCE } from './depths';
 import type { ChorusFlight } from './chorus';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
-import { vec3 } from './math';
+import { vDot, vec3 } from './math';
 import { angularFrequency, surfaceAt, SWELLS } from './swell';
 import type { AircraftState, SimSignals } from './types';
 
@@ -37,6 +37,50 @@ function deepRun(sim: FluidSimEngine, p: AircraftState) {
   return true;
 }
 
+interface Face {
+  tick: number;
+  arrival: number;
+  climb: number;
+}
+
+const faces = new WeakMap<AircraftState, Face>();
+
+/** Project a descending keel through the displaced mesh. A one-point
+ * lookahead can see through a narrow rising face into the trough beyond
+ * it. Bracket the first contact, then refine within two simulation ticks.
+ * The launch label sets the clock only. Steering changes the entire read. */
+function forecast(sim: FluidSimEngine, p: AircraftState) {
+  const last = faces.get(p);
+  if (last && sim.tickCount >= last.tick && sim.tickCount - last.tick < 6) return last;
+  const { pos, vel } = p;
+  const keel = pos.y - HULL_CLEARANCE;
+  const field = sim.terrain;
+  const at = (t: number) => surfaceAt(field, pos.x + t * vel.x, pos.z + t * vel.z, sim.simTime + t);
+  // The spectrum cannot displace a vertex more than 6.4 m vertically.
+  const clearance = keel - field.waterHeightAt(pos.x, pos.z);
+  let lo = Math.max(0, (clearance - 6.4) / -vel.y);
+  const face = { tick: sim.tickCount, arrival: Infinity, climb: 0 };
+  for (let hi = lo; hi <= 2.6; hi += .12) {
+    if (keel + hi * vel.y > at(hi).height) {
+      lo = hi;
+      continue;
+    }
+    for (let step = 0; step < 3; step++) {
+      const mid = (lo + hi) / 2;
+      if (keel + mid * vel.y > at(mid).height) lo = mid;
+      else hi = mid;
+    }
+    const { normal, velocity } = at(hi);
+    // Total waterline speed along the track includes both material motion
+    // and the distance the pilot is running uphill across the wave.
+    face.climb = (vDot(normal, velocity) - normal.x * vel.x - normal.z * vel.z) / normal.y;
+    face.arrival = sim.simTime + hi;
+    break;
+  }
+  faces.set(p, face);
+  return face;
+}
+
 const readings = new WeakMap<AircraftState, { tick: number; result: string }>();
 
 /** Capture a waterline and vertical speed at the same instant. Keep them
@@ -48,6 +92,7 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   if (s.recentTerrainScrape || p.decohered) readings.delete(p);
   if (f.medium !== 'air') {
     readings.delete(p);
+    faces.delete(p);
     if (f.depthM > 12 || (f.bottomClearanceM ?? 30) < 12) return 'PULL UP · CLEAR BED';
     if (f.medium === 'entering') return 'EASE OFF · GLIDE';
     return p.tier === 'stardust' ? 'PULL UP · N FOR SPEED' : 'PULL UP · SPACE';
@@ -64,18 +109,16 @@ export function surfCue(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, 
   const reading = readings.get(p);
   if (reading && sim.tickCount - reading.tick < 360) return reading.result;
   if (!p.aero.overWater) return 'RETURN TO SEA';
-  if (reading) return 'DIVE OR SKIP AGAIN';
-  const phase = c.surf === 'crest' ? 'CREST' : 'TROUGH';
+  if (p.vel.y >= -1) return 'DIVE OR SKIP AGAIN';
+  const face = forecast(sim, p);
+  const lead = face.arrival - sim.simTime;
+  if (!Number.isFinite(lead)) return 'SCAN · KEEP SHALLOW';
+  const steep = face.climb > 3;
+  const phase = steep ? 'CREST' : face.climb < 0 ? 'TROUGH' : 'SOFT FACE';
   if (p.tier === 'sol_drifter') {
-    if (c.surf === 'trough') return 'TROUGH · NO FLAPS';
-    // Predict the moving face along the pilot's current velocity. A late
-    // tap leaves room for a 200–300 ms reaction and the flap deployment.
-    if (c.surfClear && p.vel.y < -1) {
-      const lead = .41;
-      const sea = surfaceAt(sim.terrain, p.pos.x + lead * p.vel.x, p.pos.z + lead * p.vel.z, sim.simTime + lead);
-      if (p.pos.y + lead * p.vel.y <= sea.height + HULL_CLEARANCE) return FLAP_CUE;
-    }
-    return 'CREST · WAIT TO TAP';
+    if (!steep) return phase + ' · NO FLAPS';
+    if (c.surfClear && lead <= .41) return FLAP_CUE;
+    return `CREST +${Math.round(face.climb)}M/S · WAIT`;
   }
   return phase + (p.tier === 'velvet_saucer' ? ' · Q/E SLIDE' : ' · DIVE OR SKIP');
 }
