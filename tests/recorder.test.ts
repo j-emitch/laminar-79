@@ -237,3 +237,12 @@ it('catches more of the rising jet when the rim opens early in the same boost pu
   expect(boost.sawCatch && late.sawCatch).toBe(true);
   expect(boost.report).toContain('SAFE · RISE');
 });
+
+it('gives a southbound vent bearing after a missed pull without awarding an exit', () => {
+  const { c, cues, f } = fly('stardust', 'sink', 20);
+  expect(c.coupled).toBe(true);
+  expect(f.medium).toBe('submerged');
+  expect(cues.has('PULL UP AT VENT')).toBe(true);
+  expect(c.oceanCue).toMatch(/^TURN BACK · VENT 1[78]\d°$/);
+  expect(c.recorder).toBe(false);
+});

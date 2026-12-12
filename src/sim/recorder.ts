@@ -80,6 +80,30 @@ function breachReport(a: Pickup, p: AircraftState) {
   return `SAFE · ${label} ${speed.toFixed(1)}M/S`;
 }
 
+function bearing(dx: number, dz: number) {
+  const degrees = (Math.round(Math.atan2(dx, -dz) * 180 / Math.PI) + 360) % 360;
+  return String(degrees).padStart(3, '0') + '°';
+}
+
+// The nose can be crabbing across the channel. Judge the intercept on
+// ground track, keeping the compass bearing available for the turn back.
+function ventCue(p: AircraftState, range: number) {
+  const dx = VENT.x - p.pos.x, dz = VENT.z - p.pos.z;
+  const speed = Math.hypot(p.vel.x, p.vel.z);
+  const ahead = dx * p.vel.x + dz * p.vel.z;
+  const cross = dz * p.vel.x - dx * p.vel.z;
+  const aim = bearing(dx, dz);
+  if (range < 29) return 'PULL UP AT VENT';
+  if (speed < 2) return `VENT ${aim} · ${Math.round(range)} M`;
+  if (ahead <= 0) return `TURN BACK · VENT ${aim}`;
+  if (Math.abs(cross) > 26 * speed) {
+    const side = cross > 0 ? 'RIGHT' : 'LEFT';
+    return `VENT ${aim} · ${side} ${Math.round(range)}M`;
+  }
+  if (range < 50) return 'PULL UP AT VENT';
+  return `LOCKED · VENT ${Math.round(range)} M`;
+}
+
 export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: ChorusFlight, s: SimSignals) {
   const f = p.flight!;
   if (f.world !== 'twin_mirrors' || c.mode === 'reverse') {
@@ -161,8 +185,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     if (Math.abs(x) < 24 && z > 290 && z < 445 && p.vel.z < -15 && (p.aero.agl ?? 0) < 15) {
       return cue(DIVE_CUE, true);
     }
-    const bearing = (Math.round(Math.atan2(-x, z - 400) * 180 / Math.PI) + 360) % 360;
-    return cue(`ENTRY ${String(bearing).padStart(3,'0')}° · ${Math.round(Math.hypot(x, z - 400))} M`);
+    return cue(`ENTRY ${bearing(-x, 400 - z)} · ${Math.round(Math.hypot(x, z - 400))} M`);
   }
   if (a && entry) a.entry = true;
   if (!a?.entry || a.airborne) {
@@ -224,6 +247,5 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     if (f.medium === 'breaching') return cue('RISE THROUGH SWELL');
     return cue(launchCue(a, p));
   }
-  if (vent < 50) return cue('PULL UP AT VENT');
-  return cue(`LOCKED · VENT ${Math.round(vent)} M`);
+  return cue(ventCue(p, vent));
 }
