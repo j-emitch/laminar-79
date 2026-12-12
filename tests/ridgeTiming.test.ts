@@ -7,7 +7,8 @@ import { FlightKeys } from '../src/sim/flightKeys';
 import { flightOf } from '../src/sim/flightMastery';
 import type { CraftTierId } from '../src/sim/types';
 
-function turn(tier: CraftTierId, roll: string, rollEnd: number, delay: number, interrupt = false) {
+function turn(tier: CraftTierId, roll: string, rollEnd: number, delay: number,
+  { interrupt = false, pitchEnd = 72 } = {}) {
   const world = region('calibration');
   const sim = new FluidSimEngine(1979);
   sim.initWorld({
@@ -26,7 +27,7 @@ function turn(tier: CraftTierId, roll: string, rollEnd: number, delay: number, i
     keys.enqueue(code, true, (start + 0.35) * ms);
     keys.enqueue(code, false, (end + 0.35) * ms);
   }
-  press('KeyS', 0, 72);
+  press('KeyS', 0, pitchEnd);
   press(roll, 0, rollEnd);
   if (interrupt) {
     press('KeyW', 78, 100);
@@ -35,12 +36,15 @@ function turn(tier: CraftTierId, roll: string, rollEnd: number, delay: number, i
   const exits: number[] = [];
   const offers: number[] = [];
   const stale: number[] = [];
+  const cues: string[] = [];
   let burns = 0;
   let retry = '';
   let climbed = false;
   for (let i = 0; i < 255; i++) {
     const sig = sim.step({ player: keys.sample((i + 1) * ms) });
     judge.step(p, sig);
+    if (flight.cue !== cues.at(-1)) cues.push(flight.cue);
+    if (flight.cue === 'EASE OFF' && flight.carve !== 'loaded') stale.push(i);
     if (flight.cue === 'WAIT FOR UNLOAD' && flight.carve !== 'loaded') stale.push(i);
     if (flight.cue === 'TAP N · BOOST') {
       if (flight.carve !== 'released' || !p.aero.whipPrimed) stale.push(i);
@@ -52,7 +56,7 @@ function turn(tier: CraftTierId, roll: string, rollEnd: number, delay: number, i
     if (flight.cue.endsWith('Y RETRY')) retry = flight.cue;
     if (flight.cue === 'CLIMB THROUGH SHEAR' || flight.cueAction === 'counterRoll') climbed = true;
   }
-  return { offers, exits, stale, burns, retry, climbed };
+  return { offers, exits, stale, burns, retry, climbed, cues };
 }
 
 describe('ridge coaching follows physical unloading', () => {
@@ -80,7 +84,21 @@ describe('ridge coaching follows physical unloading', () => {
   });
 
   it('cancels an interrupted unload without offering the discarded turn later', () => {
-    const interrupted = turn('stardust', 'KeyD', 57, 0, true);
+    const interrupted = turn('stardust', 'KeyD', 57, 0, { interrupt: true });
     expect(interrupted).toMatchObject({ stale: [], offers: [], burns: 12, exits: [], retry: 'BOOST ON RELEASE · Y RETRY' });
+  });
+
+  it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
+    'replaces the ease cue immediately when a held roll expires on %s', tier => {
+      const held = turn(tier, 'KeyD', 198, 20, { pitchEnd: 70 });
+      expect(held).toMatchObject({ stale: [], offers: [], exits: [] });
+      expect(held.cues.slice(-2)).toEqual(['EASE OFF', 'RELEASE BOTH SOONER · Y RETRY']);
+    }
+  );
+
+  it('gives a single correction when the bank ends just before physical loading', () => {
+    const short = turn('sol_drifter', 'KeyD', 56, 20, { pitchEnd: 56 });
+    expect(short).toMatchObject({ stale: [], offers: [], exits: [] });
+    expect(short.cues.slice(1)).toEqual(['HOLD THE BANK', 'HOLD THE BANK · Y RETRY']);
   });
 });

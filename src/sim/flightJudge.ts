@@ -22,7 +22,7 @@ export function localLesson(f: FlightState, practice: boolean): Qualification | 
 
 type Attempt =
   | { stage: 'approach' }
-  | { stage: 'bank'; loaded: number }
+  | { stage: 'bank'; loaded: number; primed: boolean }
   | { stage: 'release'; ready: boolean }
   | { stage: 'climb'; altitude: number }
   | { stage: 'dive' }
@@ -193,16 +193,21 @@ export class FlightJudge {
     const carve = flightOf(p).carve;
     const released = carveCentered(controls.pitch, controls.roll);
     if (a.stage === 'approach') {
-      if (!aero.isStalled && aero.airspeed >= 40 && !controls.boostRequested &&
+      // A stick still springing through neutral after a miss cannot start another turn.
+      if (!released && !aero.isStalled && aero.airspeed >= 40 && !controls.boostRequested &&
           bank > 0.18 && Math.abs(controls.roll) > 0.28 && controls.pitch > 0.2) {
-        this.begin({ stage: 'bank', loaded: 0 });
+        this.begin({ stage: 'bank', loaded: 0, primed: false });
       }
     } else if (a.stage === 'bank') {
+      if (a.primed && carve === 'ready' && !ignition) return this.retry('RELEASE BOTH SOONER');
       if (ignition || age > 3 || aero.isStalled) return this.retry('EASE OFF FIRST');
       if (bank >= 0.42 && aero.gLoad >= 2.6) a.loaded += FIXED_DT;
       else if (a.loaded < 0.075) a.loaded = 0;
+      // The ridge requires sustained bank and load. Propulsion also checks
+      // the pull, using the previous completed force sample.
+      a.primed = a.loaded >= 0.075 && (carve === 'loaded' || carve === 'released');
       if (released) {
-        if (a.loaded < 0.075 || (carve !== 'loaded' && carve !== 'released')) return this.retry('HOLD THE BANK');
+        if (!a.primed) return this.retry('HOLD THE BANK');
         this.begin({ stage: 'release', ready: carve === 'released' });
       }
     } else if (a.stage === 'release') {
@@ -349,7 +354,7 @@ export class FlightJudge {
         if (this.time - this.since > 12 || (!this.practicing && !f.expedition && s.tutorialStep < 2)) return '';
         return label + (p.tier === 'sol_drifter' ? ' · BANK A/D + PULL' : ' · BANK D + PULL');
       }
-      case 'bank': return a.loaded >= 0.075 ? 'EASE OFF' : 'HOLD THE BANK';
+      case 'bank': return a.primed ? 'EASE OFF' : 'HOLD THE BANK';
       case 'release':
         if (p.aero.boostOverheated) return 'BOOST COOLING';
         return a.ready ? 'TAP N · BOOST' : 'WAIT FOR UNLOAD';
