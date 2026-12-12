@@ -65,6 +65,31 @@ it('separates both Sol printed scales from the case and hands throughout each sw
   });
   expect(faces).toBe(2);
   expect(hands).toBe(3);
+
+  // A straight push lifts the inboard horn across the energy scale.
+  // Sweep its real tip past the negative end stop from a seated eye.
+  const pivot = cockpit.root.children.find(node => node.position.x === 0.305 &&
+    node.position.y === -0.492)!;
+  const eye = new Vector3(0, 0.06, 0.08);
+  const toTick = new Vector3();
+  let rays = 0;
+  cockpit.root.traverse(face => {
+    if (!(face instanceof Mesh) || !(face.geometry instanceof CircleGeometry) ||
+        face.geometry.parameters.radius !== 0.066 || face.parent!.position.x <= 0) return;
+    const angle = -130 * Math.PI / 180;
+    const r = (256 * 0.44 - 35) / 128 * face.geometry.parameters.radius;
+    for (const pitch of [-0.36, -0.27, -0.18, -0.09, 0, 0.18, 0.36]) {
+      pivot.rotation.x = pitch;
+      pivot.updateMatrixWorld(true);
+      for (const x of [-0.008, 0, 0.008]) for (const y of [-0.005, 0.005]) {
+        face.localToWorld(toTick.set(Math.sin(angle) * r + x, Math.cos(angle) * r + y, 0));
+        const ray = new Raycaster(eye, toTick.sub(eye).normalize(), 0.08);
+        expect(ray.intersectObject(pivot, true).length, 'energy −30 at pitch ' + pitch).toBe(0);
+        rays++;
+      }
+    }
+  });
+  expect(rays).toBe(42);
   cockpit.crt.texture.dispose();
 });
 

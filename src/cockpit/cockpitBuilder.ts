@@ -4038,6 +4038,13 @@ function buildSolDrifterCockpit(
       yokeSatinAlumMat
     );
     tipCap.position.set(-s * 0.013, 0.109, -0.004);
+    if (s < 0) {
+      // A shorter inboard horn clears the −30 graduation at full
+      // forward travel. The outboard hand, trigger and throw stay fixed.
+      upperGrip.scale.y = 0.68;
+      upperGrip.position.set(0.005, 0.073, -0.004);
+      tipCap.position.set(0.009, 0.091, -0.004);
+    }
     hornGroup.add(lowerGrip, midCollar, upperGrip, tipCap);
     yokeWheelGroup.add(hornGroup);
   }
