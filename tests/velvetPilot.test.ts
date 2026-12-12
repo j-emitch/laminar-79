@@ -204,6 +204,20 @@ it('looks ahead over the dunes and breaks toward a clear flank', () => {
   expect(run.c.sharedLift).toBe(false);
 });
 
+it.each([false, true])('shows the work gate even after the timer reaches 1.2 seconds (mirror %s)', mirror => {
+  const slide = (i: number) => i < 40 ? (mirror ? -1 : 1) : 0;
+  const { c } = fly('grand_harmonic', 365, slide, { mirror });
+  const { work, ticks } = c.wingmate;
+  expect(ticks).toBeGreaterThanOrEqual(144);
+  expect(work).toBeGreaterThan(0);
+  expect(work).toBeLessThan(2.45);
+  expect(c.sharedLift).toBe(false);
+  expect(c.pilotCue).toBe(`HOLD · ${(Math.floor(work * 100) / 100).toFixed(2)}/2.45 J/kg`);
+  const earned = fly('grand_harmonic', 450, slide, { mirror }).c;
+  expect(earned.sharedLift).toBe(true);
+  expect(earned.pilotCue).not.toContain('J/kg');
+});
+
 it('runs out the actual breakaway after handoff and preserves a live intrusion', () => {
   const sim = new FluidSimEngine(45153);
   const enc = region('grand_harmonic');

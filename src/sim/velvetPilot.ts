@@ -532,6 +532,9 @@ function shiftCue(c: ChorusFlight, p: AircraftState, tick: number): string {
   return `RETRY · ${key} ${duration}S RELEASE`;
 }
 
+const SHARE_TICKS = 144;
+const SHARE_WORK = 2.45; // J/kg of positive work in the partner's upwash
+
 /** Integrate a consecutive, controlled interval of positive energy exchange.
  * A close pass, a thermal or the unsigned arcade wake meter cannot award it. */
 export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftState | undefined, tick: number): void {
@@ -692,7 +695,7 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       !receipt?.constraints && !receipt?.moonAssist && !receipt?.oberthAssist) {
     m.ticks++;
     m.work += work;
-    if (p.flight?.world === 'grand_harmonic' && m.ticks >= 144 && m.work > 2.45 && !c.sharedLift) {
+    if (p.flight?.world === 'grand_harmonic' && m.ticks >= SHARE_TICKS && m.work > SHARE_WORK && !c.sharedLift) {
       c.sharedLift = true;
       m.liftShared = true;
       if (!m.replying) {
@@ -748,6 +751,10 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
     trading ? 'ROCK · A-D-A 1-2-1' :
     m.world === 'roche_slingshot' && !c.joined ? '' :
     m.world !== 'grand_harmonic' ? (c.leading ? 'CHORUS · FOLLOW ME' : 'CHORUS · ON YOUR WING') :
+    // The scope already times the hold. Show the other independent
+    // condition without rounding a near miss up to the target.
+    m.ticks && !c.sharedLift && m.work <= SHARE_WORK ?
+      `HOLD · ${(Math.floor(m.work * 100) / 100).toFixed(2)}/${SHARE_WORK} J/kg` :
     m.ticks && !c.sharedLift ? 'CHORUS · HOLD THE LINE' :
     c.wakePower < -1 ? 'CHORUS · OFFSET NOW' :
     m.resting && c.sharedLift ? 'CHORUS · COOLING' :
