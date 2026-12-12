@@ -111,6 +111,14 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
       let checked = 0;
       cockpit.root.traverse(node => {
         if (!(node instanceof Mesh) || node.material.map !== getCockpitPbrMaps().vhfRadioFaceplate.map) return;
+        // Top stencils for R/U remain readable above the controls.
+        for (const x of [-0.032, 0.029]) {
+          const pos = node.localToWorld(new Vector3(x, 0.025, 0));
+          const ray = new Raycaster(eye.position, pos.sub(eye.position).normalize(), eye.near);
+          const hit = ray.intersectObject(cockpit.root, true).find(h => h.object instanceof Mesh &&
+            h.object.visible && h.object.material.depthWrite && h.object.material.opacity >= 0.9);
+          expect(hit?.object === node, 'R/U at ' + x + ' tick ' + i).toBe(true);
+        }
         // Active and standby digits, plus the channel suffix.
         for (const x of [-0.048, -0.026]) for (const y of [0.012, 0.001]) {
           const pos = node.localToWorld(new Vector3(x, y, 0));

@@ -864,9 +864,9 @@ function createMasterWarningPanel(
         emissive: 0xffffff,
         emissiveMap: pair.emissiveMap,
         emissiveIntensity: 0.04,
-        metalness: 0.12,
-        roughness: 0.34,
-        envMapIntensity: 0.36,
+        metalness: 0.05,
+        roughness: 0.92,
+        envMapIntensity: 0.16,
       });
       const tile = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), lampMat);
       tile.position.set(tx, ty, podD * 0.5 + 0.0028);
