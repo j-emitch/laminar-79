@@ -3,6 +3,7 @@ import { stallMotion } from '../hud/pitchGuidance';
 import { gaugePressureKPa, seabedWarning } from '../sim/depths';
 import { supportRating, type FlightState, type FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
+import { wavePeak } from '../sim/terrain';
 import { SPACE_ALTITUDE } from '../sim/passage';
 import type { AircraftState, SimSignals } from '../sim/types';
 
@@ -32,7 +33,7 @@ function risingObstacleAhead({ aero }: AircraftState): boolean {
   const profile = aero.forwardTerrainProfile;
   if (!profile) return false;
   for (let i = 0; i < 5 && i < profile.length; i++) {
-    if (profile[i] > 2) return true;
+    if (profile[i] > 2 && !wavePeak(profile, i)) return true;
   }
   return false;
 }

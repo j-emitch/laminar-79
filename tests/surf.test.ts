@@ -5,6 +5,8 @@ import { ChorusFlight, chorusStep } from '../src/sim/chorus';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from '../src/sim/engine';
 import { HALF_SWELL_SECONDS, surfApproach } from '../src/sim/surf';
+import { surfaceAt } from '../src/sim/swell';
+import { bodyAxes } from '../src/sim/math';
 import type { CraftTierId } from '../src/sim/types';
 
 function fly(
@@ -28,7 +30,7 @@ function fly(
   const c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
   c.surf = phase;
   let tick = 0, rise = 0, snapshot = '', depth = 0;
-  let warning = 0, tap = Infinity;
+  let warning = 0, tap = Infinity, strongest = -Infinity, error = 0;
   for (let i = 1; i <= 320; i++) {
     const signals = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode: 'persistent', pitchDown: dive && i >= 105 && i < 160,
@@ -36,6 +38,19 @@ function fly(
     } });
     chorusStep(sim, signals);
     const panel = instruments(signals, p);
+    if (sim.tickCount % 4 === 0 && !tick && !dive) {
+      const nose = bodyAxes(p.quat).forward;
+      const length = Math.hypot(nose.x, nose.z);
+      for (let j = 0; j < 24; j++) {
+        const d = (j + 1) * 35 / length;
+        const x = p.pos.x + nose.x * d, z = p.pos.z + nose.z * d;
+        const water = surfaceAt(sim.terrain, x, z, sim.simTime).height;
+        const expected = Math.max(water, sim.terrain.heightAt(x, z)) - p.pos.y;
+        const actual = p.aero.forwardTerrainProfile![j];
+        error = Math.max(error, Math.abs(expected - actual));
+        if (j < 5) strongest = Math.max(strongest, actual);
+      }
+    }
     if (panel.wet) {
       const pressure = Math.round(f.depthM * 9.80665 * p.aero.localG! * 1.025);
       expect(panel.pressure).toBe(pressure);
@@ -69,13 +84,15 @@ function fly(
   }
   expect(c.coupled || c.recorder).toBe(false);
   expect(tick).toBeGreaterThan(0);
-  return { tick, rise, snapshot, cue: c.oceanCue, depth, warning, tap };
+  expect(error).toBeLessThan(1e-5);
+  return { tick, rise, snapshot, cue: c.oceanCue, depth, warning, tap, strongest };
 }
 
 it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)(
   'separates the two practice takes for %s and retains a readable result after exit', tier => {
     const crest = fly(tier, 'crest'), trough = fly(tier, 'trough');
     expect(crest.warning + trough.warning).toBe(0);
+    expect(trough.strongest).toBeGreaterThan(2);
     expect(crest.snapshot).toMatch(/^SEA \+3/);
     expect(trough.snapshot).toMatch(/^SEA -2/);
     expect(crest.cue).toBe(crest.snapshot);

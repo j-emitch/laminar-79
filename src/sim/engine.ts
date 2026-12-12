@@ -510,7 +510,7 @@ export class FluidSimEngine {
         dominantBodyName: gSample.dominantBodyName,
         slingshotPulse: 0,
         terrainProximityWarn: false,
-        forwardTerrainProfile: this.terrain.sampleForwardProfile(cfg.pos, bodyAxes(quat).forward),
+        forwardTerrainProfile: this.terrain.sampleForwardProfile(cfg.pos, bodyAxes(quat).forward, 24, 35, false, this.simTime),
         tempC: initTempC,
         humidity: cSample.humidity,
         rainOnGlass: cSample.rainOnGlass,
@@ -1811,7 +1811,7 @@ export class FluidSimEngine {
       const forwardTerrainProfile =
         this.tickCount % 4 === 0 || !craft.aero.forwardTerrainProfile || wet !== Boolean(immersion)
           ? wet ? seabedProfile(this.terrain, craft, axes.forward)
-            : this.terrain.sampleForwardProfile(craft.pos, axes.forward)
+            : this.terrain.sampleForwardProfile(craft.pos, axes.forward, 24, 35, false, this.simTime)
           : craft.aero.forwardTerrainProfile;
 
       const recoveryAccel = wet && !beforeImpact && craft.controls.pitch > -0.08 && craft.omega.x > 0

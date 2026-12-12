@@ -1,5 +1,15 @@
+import { surfaceAt } from './swell';
 import { clamp, lerp, smoothstep, vNorm, vec3, type Vec3 } from './math';
 import type { WaterfallDef, WorldClimateId } from './climate';
+
+// The CRT needs the full return. When an intentional low pass over a deep
+// channel is safe, the pilot still needs a warning for any solid obstacle.
+// Preserve which near returns cross the warning line due solely to swell.
+const wavePeaks = new WeakMap<readonly number[], number>();
+
+export function wavePeak(profile: readonly number[], index: number) {
+  return !!((wavePeaks.get(profile) ?? 0) & (1 << index));
+}
 
 export type TerrainBiomeId =
   | 'aurelia_mesa'
@@ -1796,7 +1806,8 @@ export class TerrainField {
     forwardDir: Vec3,
     samples = 24,
     stepMeters = 35,
-    submerged = false
+    submerged = false,
+    waveTime?: number
   ): number[] {
     const count = Math.max(1, Math.floor(samples));
     const step = Math.max(1, stepMeters);
@@ -1807,15 +1818,23 @@ export class TerrainField {
     const dirZ = horizLen > 1e-6 ? fzRaw / horizLen : -1;
 
     const out = new Array<number>(count);
+    const ocean = !submerged && waveTime !== undefined && this.config.maxRelief > .001 &&
+      (this.config.biome === 'saturnia_spires' || this.config.biome === 'orrery_lab');
+    let peaks = 0;
     for (let i = 0; i < count; i++) {
       const dist = (i + 1) * step;
       const sx = pos.x + dirX * dist;
       const sz = pos.z + dirZ * dist;
       const h = this.heightAt(sx, sz);
       const wl = this.waterHeightAt(sx, sz);
-      const surface = !submerged && wl > -900 ? Math.max(h, wl) : h;
+      // A 6.5 m bound on summed displacement avoids querying dry hills.
+      const face = ocean && wl > -900 && h < wl + 6.5
+        ? surfaceAt(this, sx, sz, waveTime).height : wl;
+      const surface = !submerged && wl > -900 ? Math.max(h, face) : h;
       out[i] = surface - pos.y;
+      if (i < 5 && out[i] > 2 && Math.max(h, wl) <= pos.y + 2) peaks |= 1 << i;
     }
+    if (peaks) wavePeaks.set(out, peaks);
     return out;
   }
 }
