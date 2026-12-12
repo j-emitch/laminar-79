@@ -1230,6 +1230,7 @@ class LaminarApp {
         spawns[0].autoTrim = false;
       }
       if (chorus.start !== 'calibration' && chorus.start !== 'twin_mirrors') {
+        if (chorus.start !== 'roche_slingshot') chorus.joined = true;
         const wing = wingSpawn(spawns[0], chorus.start);
         if (chorus.lyraChallenge) lyraApproach(spawns[0], wing);
         spawns.push(wing);
