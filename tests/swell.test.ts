@@ -1,3 +1,5 @@
+import { Mesh, ShaderMaterial, Vector3 } from 'three';
+import { buildDepthScenery } from '../src/render/depthScenery';
 import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { buildHyperRealWater } from '../src/render/environmentBuilders';
@@ -25,6 +27,13 @@ it('intersects displaced GPU triangles including both diagonals, edges and the c
   const resources: Array<{dispose(): void}> = [];
   const water = buildHyperRealWater(sim.terrain, sim.climate.config, resources)!;
   expect(water.mesh.material).toMatchObject({ vertexShader: expect.stringContaining(SWELL_GLSL) });
+  const depth = buildDepthScenery(sim.terrain, new Mesh(), water.mesh, new Vector3(0, 1, 0));
+  const underside = depth.root.getObjectByName('Waterline');
+  if (!(underside instanceof Mesh && underside.material instanceof ShaderMaterial)) throw Error('missing submerged face');
+  expect(underside.geometry).toBe(water.mesh.geometry);
+  expect(underside.material.uniforms.uTime).toBe(water.uniforms.uTime);
+  expect(underside.material.vertexShader).toContain(SWELL_GLSL);
+  depth.dispose();
   const rim = outerGrid(water.mesh.geometry, sim.terrain, true);
   let checked = 0;
   for (const grid of [water.mesh.geometry, rim]) {

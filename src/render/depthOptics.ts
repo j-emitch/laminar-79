@@ -74,17 +74,24 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
       }
     `,
   });
-  // The sphere closes distant sightlines. The ray crosses the actual surface plane
-  // before sampling a moving wave normal and Snell's window into the sunlit sky.
+  // Distant rays intersect the horizon sphere. Near rays see Snell's window
+  // through the same displaced water triangles that the keel hits.
   const ceiling = new THREE.ShaderMaterial({
     uniforms, vertexShader, side: THREE.BackSide,
     fragmentShader: common + /* glsl */ `
       void main() {
         vec3 ray = normalize(wp-cameraPosition);
+        #ifdef LIVE_SWELL
+        float path = length(wp-cameraPosition);
+        vec2 p = wp.xz;
+        vec3 face = normalize(cross(dFdx(wp), dFdy(wp)));
+        vec3 n = normalize(face + vec3(wave(p*.64)*.034,0.,wave(p.yx*.81)*.04));
+        #else
         float depth = max(.12, surface-cameraPosition.y);
         float path = min(180., depth/max(.001,ray.y));
         vec2 p = (cameraPosition + ray*path).xz;
         vec3 n = normalize(vec3(wave(p*.64)*.053,-1.,wave(p.yx*.81)*.062));
+        #endif
         vec3 sky = refract(ray, n, 1.333);
         float sheen = caustic(p*.62);
         vec3 light = haze * (1.6 + ray.y + sheen*1.4);

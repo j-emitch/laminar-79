@@ -141,8 +141,17 @@ export function buildDepthScenery(
   const ceiling = new THREE.Mesh(new THREE.SphereGeometry(165, 32, 20), optics.ceiling);
   // Write depth at the waterline too. Otherwise airborne spray inside the
   // distant sphere draws over Snell's window and hides the submerged vent.
-  const underside = new THREE.Mesh(new THREE.PlaneGeometry(330, 330), optics.ceiling);
-  underside.rotation.x = -Math.PI / 2;
+  const live = water.material instanceof THREE.ShaderMaterial && water.geometry.hasAttribute('aSwell')
+    ? new THREE.ShaderMaterial({
+        uniforms: { ...water.material.uniforms, ...optics.uniforms },
+        vertexShader: water.material.vertexShader, side: THREE.BackSide,
+        fragmentShader: '#define LIVE_SWELL\n#define wp vWorldPos\n' + optics.ceiling.fragmentShader,
+      }) : undefined;
+  const underside = live
+    ? new THREE.Mesh(water.geometry, live)
+    : new THREE.Mesh(new THREE.PlaneGeometry(330, 330), optics.ceiling);
+  underside.name = 'Waterline';
+  if (!live) underside.rotation.x = -Math.PI / 2;
   const forest = buildFronds(terrain, optics, rng);
   const particles = buildSuspension(optics, rng);
   const reef = terrain.config.biome === 'orrery_lab' ? reefFloor(terrain) : null;
@@ -171,7 +180,7 @@ export function buildDepthScenery(
       ceiling.position.copy(pos);
       // Use the pressure datum under the interpolated eye for Snell's window.
       optics.uniforms.surface.value = pos.y + depth;
-      underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
+      if (!live) underside.position.set(pos.x, optics.uniforms.surface.value, pos.z);
       const v = waterCurrent(terrain.config.biome, pos, time);
       optics.uniforms.drift.value.addScaledVector(drift.copy(v), Math.min(.1, Math.max(0, time - lastTime)));
       optics.uniforms.t.value = lastTime = time;
@@ -179,10 +188,11 @@ export function buildDepthScenery(
     dispose() {
       if (root.visible) water.visible = bed.visible = true;
       buoy?.dispose();
+      live?.dispose();
       clearGlints?.();
       root.removeFromParent();
       root.traverse(obj => {
-        if (obj instanceof THREE.Mesh && obj.geometry !== bed.geometry) obj.geometry.dispose();
+        if (obj instanceof THREE.Mesh && obj.geometry !== bed.geometry && obj.geometry !== water.geometry) obj.geometry.dispose();
       });
       forest.dispose();
       particles.geometry.dispose();

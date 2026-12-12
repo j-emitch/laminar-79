@@ -39,7 +39,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
   }
   const cue = (text: string, diving = false) => {
     c.oceanCue = text;
-    f.cue = text;
+    if (c.mode === 'practice') f.cue = text;
     f.cueAction = diving ? 'dive' : undefined;
   };
   if (c.recorder) return cue(c.mode === 'practice' ? 'RECORDER SAFE' : '');
@@ -106,9 +106,20 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     if (!a.locked) {
       if (z < RECORDER.z - RECORDER.radius) return cue('MISSED · RISE');
       if (a.signal) return cue('COUPLING · HOLD');
-      if (distance > 80) return cue('RELEASE · RIDE CURRENT');
+      if (distance > 80 && f.depthM < 4) return cue('RELEASE · RIDE CURRENT');
+      // Compare projected drift with the capture radius. Correct while there
+      // is still room to bank or slide across the jet.
+      const ahead = Math.max(0, z - RECORDER.z) / Math.max(1, -p.vel.z);
+      const drift = x + p.vel.x * Math.min(1.8, ahead);
+      if (Math.abs(drift) > 8) {
+        const side = drift > 0 ? 'LEFT' : 'RIGHT';
+        return cue((p.tier === 'velvet_saucer' ? 'SLIDE ' : 'BANK ') + side);
+      }
+      if (distance > 80) {
+        const pressure = Math.round(1.025 * sim.gravity.system.surfaceGravity * f.depthM);
+        return cue(`RIDE JET · ${pressure} KPA`);
+      }
       if (speed >= 65) return cue('REDUCE POWER');
-      if (Math.abs(x) > 8) return cue(x > 0 ? 'CORRECT LEFT' : 'CORRECT RIGHT');
       return cue(`14 M DEEP · ${Math.round(distance)} M`);
     }
   }
@@ -124,7 +135,12 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     return cue('MISSED VENT · RISE');
   }
   if (f.medium === 'breaching' && a.rising && p.vel.y > 0) a.breached = true;
-  if (a.rising) return cue('RISE THROUGH SWELL');
+  if (a.rising) {
+    if (f.medium === 'breaching') return cue('RISE THROUGH SWELL');
+    const assist = p.tier === 'stardust' ? 'N + SPACE · VORTEX' :
+      p.tier === 'velvet_saucer' ? 'SPACE · VECTOR UP' : 'SPACE · LIFT FLAPS';
+    return cue(assist);
+  }
   if (vent < 50) return cue('PULL UP AT VENT');
   return cue(`LOCKED · VENT ${Math.round(vent)} M`);
 }

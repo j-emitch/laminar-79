@@ -51,6 +51,9 @@ it.each(['sol_drifter','velvet_saucer','stardust'] as const)('recovers the recor
   const { c, f, lift, cues } = fly(tier);
   expect(lift).toBe(true);
   expect(cues.has('PULL UP AT VENT')).toBe(true);
+  expect([...cues].some(cue => /RIDE JET · [1-9][0-9]* KPA/.test(cue))).toBe(true);
+  const assist = tier === 'stardust' ? 'VORTEX' : tier === 'sol_drifter' ? 'FLAPS' : 'VECTOR UP';
+  expect([...cues].some(cue => cue.endsWith(assist))).toBe(true);
   expect(c.recorder).toBe(true);
   expect(f.chart.qualifications).toEqual([]);
 });
