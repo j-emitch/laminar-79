@@ -52,7 +52,7 @@ function pass(tier: 'sol_drifter' | 'stardust', offset: number, phase = 0, respo
       signature: engaged, boost: engaged && tier === 'stardust',
     } });
     chorusStep(sim, s);
-    scrape ||= s.recentTerrainScrape;
+    scrape ||= s.recentTerrainScrape === true;
     if (p.pos.z <= RECORDER.z && x === undefined) x = p.pos.x;
     if (c.oceanCue === 'MISSED · RISE') break;
   }
