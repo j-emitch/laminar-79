@@ -4347,8 +4347,8 @@ function buildSolDrifterCockpit(
       yokeWheelGroup.updateMatrix();
       // Keep the gripping fingers on the horn as the wrist bends around
       // it. The dorsal pressure lights face the pilot instead of the wall.
-      rightRot.set(0.39 + yokePivot.rotation.x * 0.48, 0.28 + yokePivot.rotation.y,
-        yokeWheelGroup.rotation.z * 0.62 - 0.48);
+      rightRot.set(0.29 + yokePivot.rotation.x * 0.48, 0.28 + yokePivot.rotation.y,
+        yokeWheelGroup.rotation.z * 0.62 + 0.12);
       gripRightLocal
         .set(0.097, 0.064, -0.003)
         .applyMatrix4(yokeWheelGroup.matrix)

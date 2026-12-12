@@ -137,6 +137,22 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
       if (first?.object === part) visible[pos.x > 0 ? 1 : 0]++;
     }
     if (tier === 'sol_drifter') {
+      // In the Sol a vertical horn can hide a flat, edge-on glove.
+      // Require the dorsal pad to present real area to a seated eye,
+      // with its raised seams in front of the grip and radio.
+      const hand = strips.find(mesh => mesh.getWorldPosition(new Vector3()).x > 0)!.parent!;
+      const rib = (x: number, z: number) => hand.localToWorld(new Vector3(x, 0.021, z));
+      const pixel = (x: number, z: number) => rib(x, z).project(eye).multiply(new Vector3(640, 360, 0));
+      const origin = pixel(-0.025, -0.045);
+      const a = pixel(0.025, -0.045).sub(origin);
+      const b = pixel(-0.025, -0.005).sub(origin);
+      expect(a.cross(b).length()).toBeGreaterThan(850);
+      for (const x of [-0.019, 0, 0.019]) {
+        const ray = new Raycaster(eye.position, rib(x, -0.024).sub(eye.position).normalize(), eye.near);
+        const hit = ray.intersectObject(cockpit.root, true).find(h => h.object instanceof Mesh &&
+          h.object.visible && h.object.material.depthWrite && h.object.material.opacity >= 0.9);
+        expect(hit?.object.parent === hand).toBe(true);
+      }
       let checked = 0;
       cockpit.root.traverse(node => {
         if (!(node instanceof Mesh) || node.material.map !== getCockpitPbrMaps().vhfRadioFaceplate.map) return;

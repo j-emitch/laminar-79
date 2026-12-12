@@ -130,16 +130,16 @@ export class EmbodiedPilotRig {
       emissiveIntensity: 0.05,
     });
     const gloveMat = new THREE.MeshStandardMaterial({
-      color: 0x98a6be,
+      color: 0xcbd2de,
       map: pbr.silverLameFabric.map,
       roughnessMap: pbr.silverLameFabric.roughnessMap,
       bumpMap: pbr.silverLameFabric.bumpMap,
       bumpScale: 0.0044,
-      metalness: 0.58,
-      roughness: 0.42,
-      envMapIntensity: 0.55,
-      emissive: 0x0b0d18,
-      emissiveIntensity: 0.06,
+      metalness: 0.15,
+      roughness: 0.92,
+      envMapIntensity: 0.42,
+      emissive: 0x405168,
+      emissiveIntensity: 0.18,
     });
     const seamMat = new THREE.MeshStandardMaterial({
       color: 0x222034,
@@ -358,13 +358,23 @@ export class EmbodiedPilotRig {
 
     // Sculpted beveled palm + stitched-leather knuckle guard bolster + contoured grip pad
     const palm = new THREE.Mesh(this.palmGeo, gloveMat);
-    palm.position.set(0, 0, -0.023);
+    const bolster = side === 1 ? 0.006 : 0;
+    // The yoke glove has a padded palm and a reinforced thumb saddle.
+    // Add thickness outward, keeping the inside skin on the grip.
+    palm.scale.y = 1 + bolster / 0.0284;
+    palm.position.set(0, bolster / 2, -0.023);
+    if (side === 1) {
+      const saddle = new THREE.Mesh(new THREE.CapsuleGeometry(0.013, 0.022, 6, 10), gloveMat);
+      saddle.position.set(-0.032, -0.005, -0.012);
+      saddle.rotation.set(1.19, 0.35, 0.12);
+      handGroup.add(saddle);
+    }
     palm.castShadow = true;
     palm.receiveShadow = true;
     handGroup.add(palm);
 
     const knuckleGuard = new THREE.Mesh(this.knuckleGuardGeo, cuffMat);
-    knuckleGuard.position.set(0, 0.0105, -0.052);
+    knuckleGuard.position.set(0, 0.0105 + bolster, -0.052);
     knuckleGuard.scale.set(1, 0.72, 1.05);
     knuckleGuard.castShadow = true;
     knuckleGuard.receiveShadow = true;
@@ -377,9 +387,19 @@ export class EmbodiedPilotRig {
     );
     dorsalPatch.rotation.z = Math.PI * 0.5;
     dorsalPatch.scale.set(0.32, 1, 0.95);
-    dorsalPatch.position.set(0, 0.0115, -0.024);
+    dorsalPatch.position.set(0, 0.0115 + bolster, -0.024);
     dorsalPatch.receiveShadow = true;
     handGroup.add(dorsalPatch);
+    if (side === 1) {
+      // Raised seams break the dark silhouette against a black grip.
+      const rib = new THREE.CapsuleGeometry(0.0036, 0.023, 4, 8);
+      rib.rotateX(Math.PI / 2);
+      for (const x of [-0.019, 0, 0.019]) {
+        const stitch = new THREE.Mesh(rib, pipingMat);
+        stitch.position.set(x, 0.021, -0.024);
+        handGroup.add(stitch);
+      }
+    }
 
     // Contoured knurled palm grip pad
     const palmPad = new THREE.Mesh(
@@ -402,21 +422,21 @@ export class EmbodiedPilotRig {
 
     for (let i = 0; i < 4; i++) {
       const fx = -side * (0.027 - i * 0.018);
-      const fr = fingerRadii[i];
+      const fr = fingerRadii[i] * (side === 1 ? 1.18 : 1);
 
       // Sculpted rounded MCP knuckle dome + recessed circular non-blooming LED jewel
       const knuckleDome = new THREE.Mesh(this.knuckleDomeGeo, gloveMat);
-      knuckleDome.position.set(fx, 0.0075, -0.058);
+      knuckleDome.position.set(fx, 0.0075 + bolster, -0.058);
       knuckleDome.scale.set(0.95, 0.78, 0.95);
       knuckleDome.castShadow = true;
       handGroup.add(knuckleDome);
 
       const bezel = new THREE.Mesh(this.ledBezelGeo, seamMat);
-      bezel.position.set(fx, 0.0155, -0.052);
+      bezel.position.set(fx, 0.0155 + bolster, -0.052);
       handGroup.add(bezel);
 
       const led = new THREE.Mesh(this.ledNodeGeo, ledMat);
-      led.position.set(fx, 0.0175, -0.052);
+      led.position.set(fx, 0.0175 + bolster, -0.052);
       led.scale.set(1, 0.6, 1);
       handGroup.add(led);
       knuckleLeds.push(led);
@@ -426,7 +446,7 @@ export class EmbodiedPilotRig {
       const distLen = distLens[i];
 
       const proxPivot = new THREE.Group();
-      proxPivot.position.set(fx, 0.0025, -0.06);
+      proxPivot.position.set(fx, 0.0025 + bolster / 2, -0.06);
       proxPivot.rotation.y = side * baseSpreads[i];
 
       const proxGeo = new THREE.CapsuleGeometry(fr, Math.max(0.006, proxLen - fr * 1.4), 6, 10);
