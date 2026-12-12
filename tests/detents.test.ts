@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { createInitialControlState, updateControlLaw } from '../src/sim/controlLaw';
 import { FlightKeys } from '../src/sim/flightKeys';
 
 it.each([1, 4, 11, 24, 100])('meters a fresh pressure once across a %i tick press', duration => {
@@ -55,4 +56,62 @@ it('solo keys remain direct and independent of practice stops', () => {
   expect(keys.sample(16).rollRight).toBe(true);
   expect(keys.sample(24).rollRight).toBe(false);
   expect(keys.sample(32, false, 'sol_drifter').rollRight).toBe(false);
+});
+
+it('Stardust short travel is manual, per stroke, supports inverted pitch and leaves a held bank alone', () => {
+  const keys = new FlightKeys();
+  keys.enqueue('KeyD', true, 0);
+  keys.enqueue('KeyO', true, 10);
+  keys.enqueue('KeyW', true, 15);
+  keys.enqueue('KeyO', false, 30);
+  keys.enqueue('KeyW', false, 600);
+  keys.enqueue('KeyW', true, 650);
+  for (let i = 0; i < 90; i++) {
+    const raw = keys.sample(i * 1000 / 120, true, 'stardust');
+    expect(raw.rollRight).toBe(true);
+    expect(raw.fineRoll).toBeUndefined();
+    expect(raw.pitchUp).toBe(i >= 2 && i < 72 || i >= 78);
+    expect(Boolean(raw.finePitch)).toBe(i >= 2 && i < 72);
+  }
+});
+
+it('manual short travel clears on blur and cannot override a stop or affect solo and other craft', () => {
+  const keys = new FlightKeys();
+  for (const tier of [undefined, 'sol_drifter', 'velvet_saucer', 'stardust'] as const) {
+    keys.enqueue('KeyO', true, 0);
+    keys.enqueue('KeyA', true, 0);
+    keys.enqueue('Digit8', true, 10);
+    keys.enqueue('KeyW', true, 10);
+    const raw = keys.sample(8, false, tier);
+    expect(raw.rollLeft).toBe(true);
+    expect(Boolean(raw.fineRoll)).toBe(tier === 'stardust');
+    expect(keys.sample(16, false, tier).finePitch).toBeUndefined();
+    keys.clear();
+    expect(keys.sample(24, false, tier).fineRoll).toBeUndefined();
+  }
+});
+
+it('short travel still feels pressure stiffness and full throw returns on the next stroke', () => {
+  const keys = new FlightKeys();
+  const light = createInitialControlState();
+  const stiff = createInitialControlState();
+  for (const key of ['KeyO', 'KeyS', 'KeyD']) {
+    keys.enqueue(key, true, 0);
+    keys.enqueue(key, false, 1000);
+    if (key !== 'KeyO') keys.enqueue(key, true, 1100);
+  }
+  for (let i = 0; i <= 250; i++) {
+    const raw = keys.sample(i * 1000 / 120, false, 'stardust');
+    updateControlLaw(light, raw, 1 / 120, 'stardust', 1000, 0, 1, true);
+    updateControlLaw(stiff, raw, 1 / 120, 'stardust', 13000, 0, 1, true);
+    if (i === 6) expect(light.pitch).toBeGreaterThan(stiff.pitch);
+    if (i === 119) {
+      expect(stiff._rawPitch).toBeCloseTo(0.4, 4);
+      expect(stiff._rawRoll).toBeCloseTo(0.56, 4);
+      expect(stiff.pitch).toBeGreaterThan(0.25);
+    }
+    if (i === 130) expect(stiff.pitch).toBeLessThan(0.1);
+  }
+  expect(stiff.roll).toBeCloseTo(1, 4);
+  expect(stiff.pitch).toBeCloseTo(1, 4);
 });

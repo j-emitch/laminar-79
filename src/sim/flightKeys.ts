@@ -116,10 +116,12 @@ export class FlightKeys {
       const noseDown = this.pressed.has('KeyW') || this.pressed.has('ArrowUp');
       const noseUp = this.pressed.has('KeyS') || this.pressed.has('ArrowDown');
       const pitch = this.pitchCam.sample(detents, stop, raw.pitchDown, raw.pitchUp,
-        invertPitch ? noseUp : noseDown, invertPitch ? noseDown : noseUp);
+        invertPitch ? noseUp : noseDown, invertPitch ? noseDown : noseUp, this.active('KeyO'));
       const roll = this.rollCam.sample(detents, stop, raw.rollLeft, raw.rollRight,
         this.pressed.has('KeyA') || this.pressed.has('ArrowLeft'),
-        this.pressed.has('KeyD') || this.pressed.has('ArrowRight'));
+        this.pressed.has('KeyD') || this.pressed.has('ArrowRight'), this.active('KeyO'));
+      if (this.pitchCam.fine) raw.finePitch = true;
+      if (this.rollCam.fine) raw.fineRoll = true;
       raw.pitchDown = pitch < 0;
       raw.pitchUp = pitch > 0;
       raw.rollLeft = roll < 0;

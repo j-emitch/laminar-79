@@ -59,6 +59,8 @@ export type SurfaceWakeKind = 'none' | 'water' | 'snow' | 'sand' | 'foliage';
 export type FlightLawMode = 'SAS' | 'TRIM_HOLD' | 'DIRECT';
 
 export interface RawKeyState {
+  finePitch?: boolean; // Pilot-selected short travel on a manual Stardust stroke
+  fineRoll?: boolean;
   pitchUp: boolean;
   pitchDown: boolean;
   rollLeft: boolean;

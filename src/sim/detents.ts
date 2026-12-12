@@ -28,22 +28,29 @@ export function recommendedStop(tier: CraftTierId, axis: Axis, centiseconds: num
 export class MeteredAxis {
   private direction = 0;
   private remaining = 0;
+  fine = false;
 
   constructor(private readonly axis: Axis) {}
 
   clear() {
+    this.fine = false;
     this.remaining = this.direction = 0;
   }
 
   sample(tier: CraftTierId, stop: number, negative: boolean, positive: boolean,
-      pressNegative: boolean, pressPositive: boolean) {
+      pressNegative: boolean, pressPositive: boolean, shortThrow = false) {
     if (pressNegative || pressPositive) {
+      this.clear();
       const direction = +pressPositive - +pressNegative;
       const length = cams(tier, this.axis)[stop - 4];
       if (direction && length !== undefined) {
         this.direction = direction;
         this.remaining = Math.round(length * 1.2);
-      } else this.clear();
+      } else {
+        // Choose a ratio on the fresh stroke only. O can be lifted before
+        // changing axis without deepening an existing pressure.
+        this.fine = shortThrow && tier === 'stardust' && direction !== 0;
+      }
     }
     if (this.remaining > 0) {
       this.remaining--;
