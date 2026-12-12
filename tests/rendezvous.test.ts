@@ -1167,3 +1167,46 @@ it.each([
   expect(missM).toBeCloseTo(closest, 3);
   expect(interceptSec * 120).toBeCloseTo(at, 6);
 }, 15000);
+
+it.each([6, 11])('names the brake after losing a Stardust match and measures a %i-tick counterpulse', ticks => {
+  const { sim, c, step } = launch('stardust');
+  for (let i = 0; i < 1019; ++i) step({ signature: true, throttleDown: i >= 910 && i < 948 });
+  expect(c.matchedSeconds).toBeGreaterThan(0.5);
+  for (let i = 0; i < 3; ++i) step({ signature: true, throttleUp: true });
+  expect(c.matchedSeconds).toBe(0);
+  expect(c.range).toBeGreaterThan(64);
+  expect(c.orbitCue).toBe('SPACE + X · 3.3 M/S');
+  const brake = jetCommand(c.orbitCue);
+  for (let i = 0; i < ticks; ++i) step(brake);
+  while (sim.tickCount < 1038) step({ signature: true });
+  if (ticks === 6) {
+    expect(c.orbitCue).toBe('SPACE + X · 3.2 M/S');
+    expect(c.matchedSeconds).toBe(0);
+  } else {
+    expect(c.orbitCue).toBe('HOLD · 0.0 / 5 S');
+    expect(c.matchedSeconds).toBeCloseTo(7 / 120);
+  }
+  while (sim.tickCount < 1630) step({ signature: true });
+  expect(c.joined).toBe(false);
+  step({ signature: true });
+  expect(c.joined).toBe(ticks === 11);
+}, 15000);
+
+it.each([
+  [74, 0, 3.2, 'SPACE + X'],
+  [18, 0, -3.2, 'SPACE + SHIFT'],
+  [70, 3.2, 0, 'SPACE + E'],
+  [20, -3.2, 0, 'SPACE + Q'],
+] as const)('corrects velocity rather than chasing the slot centre at %i m', (range, dx, dz, key) => {
+  const { sim, c, step } = launch();
+  const [pilot, wing] = sim.aircraft;
+  wing.pos.z = pilot.pos.z - range;
+  wing.vel.x = pilot.vel.x + dx;
+  wing.vel.z = pilot.vel.z + dz;
+  step({ signature: true });
+  expect(c.orbitCue).toBe(key + ' · 3.2 M/S');
+  const pulse = jetCommand(c.orbitCue);
+  for (let i = 0; i < 18; ++i) step(pulse);
+  expect(c.relativeSpeed).toBeLessThan(1.5);
+  expect(c.matchedSeconds).toBeGreaterThan(0);
+});

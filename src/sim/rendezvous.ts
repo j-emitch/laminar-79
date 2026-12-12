@@ -120,11 +120,19 @@ function predict(sim: FluidSimEngine, c: ChorusFlight, p: AircraftState, wing: A
   if (refresh || c.interceptSec < 0.05) c.orbitReport = approachReport(c);
   const radial = clamp((c.range - 45) / 4, -7, 16);
   const bend = Math.min(1, 5 / Math.max(1, vLen(c.gravityDrift)));
-  const aim = vAddScaled(vAddScaled(v, c.gravityDrift, bend), vNorm(d), c.range > 60 || c.range < 25 ? radial : 0);
+  // Once in station, match Velvet's velocity directly. Steering to
+  // the centre of the slot can cancel a tiny but necessary brake burn
+  // at the outer edge, or call for thrust in the wrong direction.
+  const aim = inStationRange(c) && !c.breakaway && !c.orbitStruck ? v
+    : vAddScaled(vAddScaled(v, c.gravityDrift, bend), vNorm(d), c.range > 60 || c.range < 25 ? radial : 0);
   const burn = project(aim, p);
   c.burnAhead = burn.z;
   c.burnRight = burn.x;
   c.burnUp = burn.y;
+}
+
+function inStationRange(c: ChorusFlight): boolean {
+  return c.range >= 16 && c.range <= 75;
 }
 
 function action(c: ChorusFlight): string {
@@ -134,7 +142,9 @@ function action(c: ChorusFlight): string {
   const x = Math.abs(c.burnRight);
   const y = Math.abs(c.burnUp);
   const z = Math.abs(c.burnAhead) * (12 / 16);
-  if (Math.max(x, y, z) < (c.range > 60 ? 2.45 : 1.46)) return 'SPACE · TRIM';
+  // Even a diagonal 3 m/s error needs at least one axis over 1.46
+  // after weighting. Keep that sensitivity throughout the hold range.
+  if (Math.max(x, y, z) < (c.range > 75 ? 2.45 : 1.46)) return 'SPACE · TRIM';
   if (y > x && y > z) return c.burnUp > 0 ? 'SPACE · LIFT' : 'SPACE · SINK';
   if (x > z) return c.burnRight > 0 ? 'SPACE + E' : 'SPACE + Q';
   return c.burnAhead > 0 ? 'SPACE + SHIFT' : 'SPACE + X';
@@ -315,7 +325,7 @@ export function rendezvous(sim: FluidSimEngine, c: ChorusFlight, p: AircraftStat
   }
   // Formation is defined by relative velocity. A slow conjunction has
   // exactly the same five-second station-keeping requirement as a fast one.
-  const onStation = c.range >= 16 && c.range <= 75 && c.relativeSpeed <= 3;
+  const onStation = inStationRange(c) && c.relativeSpeed <= 3;
   if (!onStation || vLen(p.omega) > MATCH_RATE) {
     c.matchedSeconds = 0;
     c.orbitCue = c.lyraClearance < ORBIT_CLEARANCE ? 'LYRA · ' + escapeBurn(c.lyraEscape, p)
