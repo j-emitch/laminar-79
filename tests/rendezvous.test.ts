@@ -1116,3 +1116,54 @@ it('retires the vacuum forecast on atmospheric contact and recalculates on recov
   expect(c.orbitPlot).toBe('SPACE 12S');
   expect(c.orbitReport).toContain('RANGE');
 });
+
+it('plots the post-climb ceiling return until the horizon instead of calling a false pass', () => {
+  const { sim, c, step } = launch();
+  const p = sim.getPlayer()!;
+  for (let i = 0; i < 28 * 120; ++i) step({ signature: true, pitchUp: i < 24 * 120 });
+  expect(p.pos.y).toBeCloseTo(4177.675, 2);
+  expect(p.vel.y).toBeLessThan(-45);
+  const { missM, interceptSec, horizonSec, orbitReport } = c;
+  expect(orbitReport).toContain('RANGE 1060M IN 12.0S');
+  expect(interceptSec).toBe(horizonSec);
+  let closest = Infinity;
+  for (let i = 0; i < 12 * 120; ++i) {
+    step({ signature: true });
+    closest = Math.min(closest, c.range);
+  }
+  expect(c.range).toBe(closest);
+  expect(c.closing).toBeGreaterThan(0);
+  expect(c.range).toBeCloseTo(1060.371, 2);
+  expect(missM).toBeCloseTo(closest, 3);
+}, 30000);
+
+it.each([
+  ['stardust', 3195, 33, 1640, 0, true],
+  ['velvet_saucer', 1500, 0, 3470, 30, false],
+  ['sol_drifter', 3310, -2, 3500, 40, true],
+] as const)('tracks the ceiling on either or both craft while flying %s', (tier, y, vy, wingY, wingVy, jets) => {
+  const { sim, c, step } = launch(tier);
+  const [pilot, wing] = sim.aircraft;
+  pilot.pos.y = y;
+  pilot.vel.y = vy;
+  wing.pos.y = wingY;
+  wing.vel.y = wingVy;
+  for (let i = 0; i < 12; ++i) step({ signature: jets });
+  const { missM, interceptSec } = c;
+  let closest = c.range;
+  let at = 0;
+  let peak = pilot.pos.y;
+  for (let i = 1; i <= 12 * 120; ++i) {
+    step({ signature: jets });
+    peak = Math.max(peak, pilot.pos.y);
+    if (c.range < closest) {
+      closest = c.range;
+      at = i;
+    }
+  }
+  if (y === 3195) expect(peak).toBeGreaterThan(3200);
+  else expect(at).toBeLessThan(12 * 120);
+  expect(at).toBeGreaterThan(0);
+  expect(missM).toBeCloseTo(closest, 3);
+  expect(interceptSec * 120).toBeCloseTo(at, 6);
+}, 15000);
