@@ -90,8 +90,8 @@ export class JevCortexClient {
     lastWeatherDirective: 'calm',
   };
 
-  private inFlight = false;
-  private weatherInFlight = false;
+  private brainRequest?: AbortController;
+  private weatherRequest?: AbortController;
   private lastCallTime = -10;
   private lastWeatherCallTime = -10;
   private activePolicy: JevContingencyPolicy | null = null;
@@ -101,6 +101,7 @@ export class JevCortexClient {
   public async checkServerStatus(): Promise<void> {
     if (this.statusChecked) return;
     this.statusChecked = true;
+    if (globalThis.location?.protocol === 'file:') return;
     try {
       const res = await fetch('/api/jev-status');
       if (!res.ok) return;
@@ -138,10 +139,19 @@ export class JevCortexClient {
   }
 
   public resetForEncounter(): void {
+    // A response body may already be decoding. Only the controller still owned
+    // by this client may apply a result or release its request slot.
+    this.brainRequest?.abort();
+    this.weatherRequest?.abort();
+    this.brainRequest = undefined;
+    this.weatherRequest = undefined;
     this.lastCallTime = -10;
     this.lastWeatherCallTime = -10;
     this.activePolicy = null;
     this.pendingPredictions = [];
+    this.telemetry.latestPolicy = null;
+    this.telemetry.lastWeatherDirective = 'calm';
+    this.telemetry.lastError = null;
   }
 
   /**
@@ -216,7 +226,7 @@ export class JevCortexClient {
 
     // Cadence & debounce: >= 0.75s on inflection trigger, >= 2.4s routine cadence
     const minInterval = isInflectionTrigger ? 0.75 : 2.4;
-    if (simTime - this.lastCallTime >= minInterval && !this.inFlight) {
+    if (simTime - this.lastCallTime >= minInterval && !this.brainRequest) {
       this.lastCallTime = simTime;
 
       // Check local student Novelty Gate first (saves 50-70% API calls on familiar states!)
@@ -260,7 +270,7 @@ export class JevCortexClient {
       encounter.skylabActive &&
       onWeatherDirective &&
       simTime - this.lastWeatherCallTime >= 10.0 &&
-      !this.weatherInFlight
+      !this.weatherRequest
     ) {
       this.lastWeatherCallTime = simTime;
       void this.dispatchWeatherDirector(simTime, player, dossier, onWeatherDirective);
@@ -359,7 +369,6 @@ export class JevCortexClient {
     beatBarIndex: number;
     onRivalMoodShift?: (rivalId: string, mood: RivalMood) => void;
   }): Promise<void> {
-    this.inFlight = true;
     const { simTime, stateKey, player, aliveEnemies, encounter, dossier, beatBarIndex, onRivalMoodShift } =
       params;
     const lead = aliveEnemies[0];
@@ -426,6 +435,7 @@ export class JevCortexClient {
     };
 
     const ctrl = new AbortController();
+    this.brainRequest = ctrl;
     const timeoutId = setTimeout(() => ctrl.abort(), 950);
     try {
       const res = await fetch('/api/jev-brain', {
@@ -439,6 +449,7 @@ export class JevCortexClient {
         signal: ctrl.signal,
       });
 
+      if (this.brainRequest !== ctrl) return;
       const data = (await res.json()) as {
         ok?: boolean;
         mode?: string;
@@ -453,6 +464,7 @@ export class JevCortexClient {
         };
       };
 
+      if (this.brainRequest !== ctrl) return;
       if (data.ok && data.answers) {
         const a = data.answers;
         const fallback = this.student.predictLocal({
@@ -499,10 +511,6 @@ export class JevCortexClient {
         this.student.learnFromJev(stateKey, policy, simTime);
         this.queuePredictionCheck(simTime, policy);
 
-        if (onRivalMoodShift) {
-          onRivalMoodShift(lead.id, mood);
-        }
-
         this.telemetry.mode = 'live_jev';
         this.telemetry.lastLatencyMs = data.latencyMs ?? 0;
         this.telemetry.lastError = null;
@@ -513,14 +521,16 @@ export class JevCortexClient {
           this.telemetry.estimatedCostUsd = data.stats.estimatedCostUsd ?? this.telemetry.estimatedCostUsd;
           this.telemetry.p95LatencyMs = data.stats.p95LatencyMs ?? this.telemetry.p95LatencyMs;
         }
+        onRivalMoodShift?.(lead.id, mood);
       } else {
         this.telemetry.lastError = data.error ?? data.mode ?? 'fallback';
       }
     } catch (err) {
+      if (this.brainRequest !== ctrl) return;
       this.telemetry.lastError = err instanceof Error ? err.message : 'proxy_error';
     } finally {
       clearTimeout(timeoutId);
-      this.inFlight = false;
+      if (this.brainRequest === ctrl) this.brainRequest = undefined;
     }
   }
 
@@ -530,7 +540,6 @@ export class JevCortexClient {
     dossier: PlayerDossier,
     onWeatherDirective: (dir: WeatherDirective) => void
   ): Promise<void> {
-    this.weatherInFlight = true;
     const applyDir = (kind: WeatherDirective['kind'], intensity: number) => {
       const dir: WeatherDirective = {
         kind,
@@ -548,11 +557,11 @@ export class JevCortexClient {
       const cycle: WeatherDirective['kind'][] = ['shear_surge', 'vortex_street', 'thermal_bloom'];
       const pick = cycle[Math.floor(simTime / 10) % cycle.length];
       applyDir(pick, 0.72);
-      this.weatherInFlight = false;
       return;
     }
 
     const ctrl = new AbortController();
+    this.weatherRequest = ctrl;
     const timeoutId = setTimeout(() => ctrl.abort(), 950);
     try {
       const res = await fetch('/api/jev-weather', {
@@ -577,7 +586,9 @@ export class JevCortexClient {
         }),
         signal: ctrl.signal,
       });
+      if (this.weatherRequest !== ctrl) return;
       const data = (await res.json()) as { ok?: boolean; answers?: Record<string, unknown> };
+      if (this.weatherRequest !== ctrl) return;
       if (data.ok && data.answers) {
         const kind = asChoice(
           data.answers.weather_event,
@@ -590,10 +601,10 @@ export class JevCortexClient {
         applyDir('vortex_street', 0.65);
       }
     } catch {
-      applyDir('shear_surge', 0.65);
+      if (this.weatherRequest === ctrl) applyDir('shear_surge', 0.65);
     } finally {
       clearTimeout(timeoutId);
-      this.weatherInFlight = false;
+      if (this.weatherRequest === ctrl) this.weatherRequest = undefined;
     }
   }
 }

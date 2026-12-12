@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { finishSampling } from './sampling';
 import { computeWaterfallWindDeflection } from '../sim/atmosphereDynamics';
 import {
   CLOUD_FIELD_SPAN,
@@ -756,11 +757,92 @@ export function createClimateEnvironmentMap(
 // 2. Photo-Realistic Multi-Biome Procedural PBR Terrain (ZERO Neon Grid!)
 // ============================================================================
 
-export function buildHyperRealTerrain(
+/** Reuse sampled heights for each solar elevation. Only this one scalar
+ * per vertex changes when the pilot switches the time of day. */
+export function landSunVisibility(
+  terrain: TerrainField, sunDir: ClimateConfig['sunDir'], positions: Float32Array, heights?: Float32Array
+): Float32Array {
+  return finishSampling(sunSteps(terrain, sunDir, positions, heights));
+}
+
+export function* sunSteps(
+  terrain: TerrainField, sunDir: ClimateConfig['sunDir'], positions: Float32Array, heights?: Float32Array
+) {
+  const segs = TERRAIN_SEGMENTS;
+  const cols = segs + 1;
+  const halfSpan = TERRAIN_SPAN * 0.5;
+  const sunVis = new Float32Array(cols * cols);
+  if (!heights) {
+    heights = new Float32Array(cols * cols);
+    for (let i = 0; i < heights.length; i++) heights[i] = positions[i * 3 + 1];
+  }
+
+  // Sun-horizon ray-march direction (6 steps along sunDir)
+  const sunLen = Math.hypot(sunDir.x, sunDir.y, sunDir.z) || 1;
+  const sdx = sunDir.x / sunLen;
+  const sdy = Math.max(0.08, sunDir.y / sunLen);
+  const sdz = sunDir.z / sunLen;
+  const sHoriz = Math.hypot(sdx, sdz) || 1;
+  const shx = sdx / sHoriz;
+  const shz = sdz / sHoriz;
+  const sunSlope = sdy / sHoriz;
+  const raySteps = [22, 54, 102, 174, 278, 425];
+
+  // Fast bilinear height lookup into the precomputed 257×257 radial-clustered grid (for O(1) sun-horizon ray-march)
+  const invHalfSpan = 1 / halfSpan;
+  const sampleGridHeight = (qx: number, qz: number): number => {
+    const sx = (qx - TERRAIN_CENTER_X) * invHalfSpan;
+    const sz = (qz - TERRAIN_CENTER_Z) * invHalfSpan;
+    if (sx < -1 || sx > 1 || sz < -1 || sz > 1) {
+      return terrain.heightAt(qx, qz);
+    }
+    const fx = (inverseRadialCluster(sx) * 0.5 + 0.5) * segs;
+    const fz = (inverseRadialCluster(sz) * 0.5 + 0.5) * segs;
+    const x0 = Math.min(segs - 1, Math.max(0, Math.floor(fx)));
+    const z0 = Math.min(segs - 1, Math.max(0, Math.floor(fz)));
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const r0 = z0 * cols + x0;
+    const r1 = r0 + cols;
+    const h0 = heights[r0] + (heights[r0 + 1] - heights[r0]) * tx;
+    const h1 = heights[r1] + (heights[r1 + 1] - heights[r1]) * tx;
+    return h0 + (h1 - h0) * tz;
+  };
+
+  for (let idx = 0; idx < heights.length; idx++) {
+    if (idx % 512 === 0) yield;
+    const wx = positions[idx * 3];
+    const wz = positions[idx * 3 + 2];
+    const h = heights[idx];
+    // Bake per-vertex directional sun-horizon self-shadow (6 ray-march steps along climate.sunDir)
+    let maxOcc = 0;
+    for (let s = 0; s < 6; s++) {
+      const d = raySteps[s];
+      const occH = sampleGridHeight(wx + shx * d, wz + shz * d);
+      const rayY = h + sunSlope * d;
+      const excess = occH - rayY;
+      if (excess > 0) {
+        const penumbra = clamp(excess / (5.5 + d * 0.082), 0, 1);
+        if (penumbra > maxOcc) maxOcc = penumbra;
+        if (maxOcc >= 0.99) break;
+      }
+    }
+    sunVis[idx] = clamp(1.0 - maxOcc * 0.85, 0.15, 1.0);
+  }
+  return sunVis;
+}
+
+export function buildLandGrid(
   terrain: TerrainField,
-  climate: ClimateConfig,
-  disposables: Array<{ dispose(): void }>
-): TerrainVisualHandle {
+  climate: ClimateConfig
+): THREE.BufferGeometry {
+  return finishSampling(landSteps(terrain, climate));
+}
+
+export function* landSteps(
+  terrain: TerrainField,
+  climate: ClimateConfig
+) {
   const cfg = terrain.config;
   const segs = TERRAIN_SEGMENTS;
   const cols = segs + 1;
@@ -774,12 +856,9 @@ export function buildHyperRealTerrain(
   const rivers = new Float32Array(vertCount);
   const saltPlayas = new Float32Array(vertCount);
   const details = new Float32Array(vertCount * 4); // x: elevNorm, y: steepness, z: valleyAO, w: signedWaterDepth
-  const sunVis = new Float32Array(vertCount); // Precomputed directional sun-horizon self-shadow [0.15..1.0]
 
   const invMaxRelief = 1 / Math.max(1, cfg.maxRelief);
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
-  const valleyBaseY = waterY > -900 ? waterY : cfg.baseAltitude;
-  const hazeDensity = resolveHazeDensity(climate);
 
   // Precompute 1D radial-clustered world coordinates along X and Z
   const axisX = new Float32Array(cols);
@@ -791,19 +870,9 @@ export function buildHyperRealTerrain(
     axisZ[g] = TERRAIN_CENTER_Z + clustered;
   }
 
-  // Sun-horizon ray-march direction (6 steps along climate.sunDir)
-  const sunLen = Math.hypot(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z) || 1;
-  const sdx = climate.sunDir.x / sunLen;
-  const sdy = Math.max(0.08, climate.sunDir.y / sunLen);
-  const sdz = climate.sunDir.z / sunLen;
-  const sHoriz = Math.hypot(sdx, sdz) || 1;
-  const shx = sdx / sHoriz;
-  const shz = sdz / sHoriz;
-  const sunSlope = sdy / sHoriz;
-  const raySteps = [22, 54, 102, 174, 278, 425];
-
   // Pass 1: Sample heights, biome weights & river masks across the 256×256 radial-clustered grid
   for (let gz = 0; gz < cols; gz++) {
+    yield;
     const wz = axisZ[gz];
     const rowOffset = gz * cols;
     for (let gx = 0; gx < cols; gx++) {
@@ -831,30 +900,9 @@ export function buildHyperRealTerrain(
     }
   }
 
-  // Fast bilinear height lookup into the precomputed 257×257 radial-clustered grid (for O(1) sun-horizon ray-march)
-  const invHalfSpan = 1 / halfSpan;
-  const sampleGridHeight = (qx: number, qz: number): number => {
-    const sx = (qx - TERRAIN_CENTER_X) * invHalfSpan;
-    const sz = (qz - TERRAIN_CENTER_Z) * invHalfSpan;
-    if (sx < -1 || sx > 1 || sz < -1 || sz > 1) {
-      return terrain.heightAt(qx, qz);
-    }
-    const fx = (inverseRadialCluster(sx) * 0.5 + 0.5) * segs;
-    const fz = (inverseRadialCluster(sz) * 0.5 + 0.5) * segs;
-    const x0 = Math.min(segs - 1, Math.max(0, Math.floor(fx)));
-    const z0 = Math.min(segs - 1, Math.max(0, Math.floor(fz)));
-    const tx = fx - x0;
-    const tz = fz - z0;
-    const r0 = z0 * cols + x0;
-    const r1 = r0 + cols;
-    const h0 = heights[r0] + (heights[r0 + 1] - heights[r0]) * tx;
-    const h1 = heights[r1] + (heights[r1 + 1] - heights[r1]) * tx;
-    return h0 + (h1 - h0) * tz;
-  };
-
-  // Pass 2: Compute exact grid normals, multi-scale valley/cavity AO & 6-step directional sun-horizon self-shadows!
+  // Pass 2: Compute exact grid normals and multi-scale valley/cavity AO.
   for (let gz = 0; gz < cols; gz++) {
-    const wz = axisZ[gz];
+    yield;
     const gzM1 = Math.max(0, gz - 1);
     const gzP1 = Math.min(segs, gz + 1);
     const dzSpan = Math.max(0.5, axisZ[gzP1] - axisZ[gzM1]);
@@ -867,7 +915,6 @@ export function buildHyperRealTerrain(
     const rowOffset = gz * cols;
 
     for (let gx = 0; gx < cols; gx++) {
-      const wx = axisX[gx];
       const gxM1 = Math.max(0, gx - 1);
       const gxP1 = Math.min(segs, gx + 1);
       const dxSpan = Math.max(0.5, axisX[gxP1] - axisX[gxM1]);
@@ -922,24 +969,10 @@ export function buildHyperRealTerrain(
       details[i4 + 1] = steepness;
       details[i4 + 2] = valleyAO;
       details[i4 + 3] = signedWaterDepth;
-
-      // Bake per-vertex directional sun-horizon self-shadow (6 ray-march steps along climate.sunDir)
-      let maxOcc = 0;
-      for (let s = 0; s < 6; s++) {
-        const d = raySteps[s];
-        const occH = sampleGridHeight(wx + shx * d, wz + shz * d);
-        const rayY = h + sunSlope * d;
-        const excess = occH - rayY;
-        if (excess > 0) {
-          const penumbra = clamp(excess / (5.5 + d * 0.082), 0, 1);
-          if (penumbra > maxOcc) maxOcc = penumbra;
-          if (maxOcc >= 0.99) break;
-        }
-      }
-      sunVis[idx] = clamp(1.0 - maxOcc * 0.85, 0.15, 1.0);
     }
   }
 
+  const sunVis = yield* sunSteps(terrain, climate.sunDir, positions, heights);
   const indices = new Uint32Array(segs * segs * 6);
   let ptr = 0;
   for (let gz = 0; gz < segs; gz++) {
@@ -969,7 +1002,18 @@ export function buildHyperRealTerrain(
   geo.setAttribute('aSunVis', new THREE.BufferAttribute(sunVis, 1));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingSphere();
+  return geo;
+}
 
+export function buildHyperRealTerrain(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  disposables: Array<{ dispose(): void }>,
+  geo = buildLandGrid(terrain, climate)
+): TerrainVisualHandle {
+  const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const valleyBaseY = waterY > -900 ? waterY : terrain.config.baseAltitude;
+  const hazeDensity = resolveHazeDensity(climate);
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uPlayerPos: { value: new THREE.Vector3(0, 200, 0) },
@@ -1587,11 +1631,17 @@ export function buildHyperRealTerrain(
 // 3. Hyper-Realistic Animated Water: Gerstner Ocean Swells & Winding Rivers
 // ============================================================================
 
-export function buildHyperRealWater(
+export function buildWaterGrid(
   terrain: TerrainField,
-  climate: ClimateConfig,
-  disposables: Array<{ dispose(): void }>
-): WaterVisualHandle | null {
+  climate: ClimateConfig
+): THREE.BufferGeometry | null {
+  return finishSampling(waterSteps(terrain, climate));
+}
+
+export function* waterSteps(
+  terrain: TerrainField,
+  climate: ClimateConfig
+) {
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
   if ((!climate.hasOcean && !climate.hasRiver) || waterY <= -900 || terrain.config.maxRelief <= 0.001) {
     return null;
@@ -1601,7 +1651,6 @@ export function buildHyperRealWater(
   const cols = segs + 1;
   const vertCount = cols * cols;
   const halfSpan = TERRAIN_SPAN * 0.5;
-  const hazeDensity = resolveHazeDensity(climate);
 
   const positions = new Float32Array(vertCount * 3);
   const signedDepths = new Float32Array(vertCount);
@@ -1619,6 +1668,7 @@ export function buildHyperRealWater(
   }
 
   for (let gz = 0; gz < cols; gz++) {
+    yield;
     const wz = axisZ[gz];
     const rowOffset = gz * cols;
     // River flows along +Z (from northern mountains toward southern valley/ocean)
@@ -1655,6 +1705,7 @@ export function buildHyperRealWater(
   // Exact physical-meter 2-pass 2D Chamfer Distance Transform to nearest dry rock / sea-cliff shoreline!
   // Guarantees crisp white breaking surf collars & glowing turquoise coral shoals even around 90° sheer sea-stacks!
   for (let gz = 0; gz < cols; gz++) {
+    yield;
     const rowOffset = gz * cols;
     const dzPrev = gz > 0 ? Math.abs(axisZ[gz] - axisZ[gz - 1]) : 999;
     for (let gx = 0; gx < cols; gx++) {
@@ -1724,7 +1775,18 @@ export function buildHyperRealWater(
   geo.setAttribute('aFlowDir', new THREE.BufferAttribute(flowDirs, 2));
   geo.setIndex(new THREE.BufferAttribute(indices, 1));
   geo.computeBoundingSphere();
+  return geo;
+}
 
+export function buildHyperRealWater(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  disposables: Array<{ dispose(): void }>,
+  geo = buildWaterGrid(terrain, climate)
+): WaterVisualHandle | null {
+  if (!geo) return null;
+  const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const hazeDensity = resolveHazeDensity(climate);
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uWaterLevel: { value: waterY },
@@ -3664,17 +3726,23 @@ function createPropInstancedMesh(
   return { mesh, uniforms };
 }
 
-export function buildInstancedBiomeProps(
+export function placeBiomeProps(
   terrain: TerrainField,
   climate: ClimateConfig,
-  rings: CalibrationRing[],
-  disposables: Array<{ dispose(): void }>
-): BiomePropsHandle | null {
+  rings: CalibrationRing[]
+) {
+  return finishSampling(biomeSteps(terrain, climate, rings));
+}
+
+export function* biomeSteps(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  rings: CalibrationRing[]
+) {
   const cfg = terrain.config;
   if (cfg.maxRelief <= 0.001) return null;
 
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
-  const valleyBaseY = waterY > -900 ? waterY : cfg.baseAltitude;
   const safeHalfW = Math.min(72, Math.max(54, cfg.safeCorridorWidth * 0.28));
 
   const pines: PropPlacement[] = [];
@@ -3795,6 +3863,7 @@ export function buildInstancedBiomeProps(
     };
 
     for (let z = -1520; z <= 1180; z += 44) {
+      yield;
       for (const side of [-1, 1]) {
         // Organic grove probability creates natural alternating sandy point-bars & dense lush palm oases!
         if (nextRand() < 0.24) continue;
@@ -3832,6 +3901,7 @@ export function buildInstancedBiomeProps(
       const oasisCz = -420;
       const sectorCount = 46;
       for (let s = 0; s < sectorCount; s++) {
+        yield;
         // Leave occasional inviting sandy beach coves around the emerald spring shoreline
         if (nextRand() < 0.10) continue;
         const baseAng = (s / sectorCount) * Math.PI * 2 + (nextRand() - 0.5) * 0.11;
@@ -3990,6 +4060,7 @@ export function buildInstancedBiomeProps(
   // flooded basin get rich foliage even where riverMaskAt remains high!
   if (cfg.biome === 'calypso_canyon' && waterY > -900) {
     for (let z = -1020; z <= 240; z += 14) {
+      yield;
       const rCx = terrain.riverCenterX(z);
       for (let lat = -220; lat <= 220; lat += 14) {
         if (jungleCount >= maxJungleCount) break;
@@ -4015,6 +4086,7 @@ export function buildInstancedBiomeProps(
   const xMaxScan = cfg.biome === 'calypso_canyon' ? 1120 : TERRAIN_CENTER_X + halfSpan;
 
   for (let gz = zMaxScan; gz >= zMinScan; gz -= gridStep) {
+    yield;
     for (let gx = xMinScan; gx <= xMaxScan; gx += gridStep) {
       if (jungleCount >= maxJungleCount && otherCount >= maxOtherCount) break;
 
@@ -4215,7 +4287,20 @@ export function buildInstancedBiomeProps(
       }
     }
   }
+  return { pines, jungleEmergents, jungleMidstory, palms, sandstoneSpires, sandstoneFins, sandstoneTalus };
+}
 
+export function buildInstancedBiomeProps(
+  terrain: TerrainField,
+  climate: ClimateConfig,
+  rings: CalibrationRing[],
+  disposables: Array<{ dispose(): void }>,
+  placements = placeBiomeProps(terrain, climate, rings)
+): BiomePropsHandle | null {
+  if (!placements) return null;
+  const { pines, jungleEmergents, jungleMidstory, palms, sandstoneSpires, sandstoneFins, sandstoneTalus } = placements;
+  const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  const valleyBaseY = waterY > -900 ? waterY : terrain.config.baseAltitude;
   const meshes: THREE.InstancedMesh[] = [];
   const uniformsList: Record<string, THREE.IUniform>[] = [];
 

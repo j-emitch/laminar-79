@@ -22,6 +22,9 @@ import { clamp } from './math';
 export const HIGH_G_ADRENALINE_START = 3.2;
 export const ULTRA_G_DRAIN_THRESHOLD = 7.5;
 export const NEG_G_REDOUT_THRESHOLD = -2.6;
+// Game tuning: one full redout of warning, then about 2.8 s of continuous
+// −15 g or 6.4 s of −7.5 g to spend a fresh pilot's remaining perfusion.
+const REDOUT_EXPOSURE_TO_BLACKOUT = 16;
 export const GLOC_INCAPACITATION_SEC = 3.0;
 export const GLOC_WAKE_BLOOM_SEC = 1.25;
 
@@ -99,7 +102,7 @@ export function stepPilotPhysiology(
   input: PilotPhysiologyInput
 ): PilotPhysiologyState {
   const dt = Number.isFinite(input.dt) ? clamp(input.dt, 0, 0.1) : 0;
-  const gLoad = Number.isFinite(input.gLoad) ? clamp(input.gLoad, -6, 14) : 1;
+  const gLoad = Number.isFinite(input.gLoad) ? input.gLoad : 1;
   const bankRad = Number.isFinite(input.bankRad) ? clamp(input.bankRad, -Math.PI, Math.PI) : 0;
   const aglM = Number.isFinite(input.aglM) ? Math.max(0, input.aglM) : 200;
 
@@ -141,11 +144,23 @@ export function stepPilotPhysiology(
     1
   );
 
+  // A push into redout is still a loaded maneuver. Use the same seat thresholds
+  // for recovery, the wake transition and the visible response.
+  const redoutLoad = gLoad < NEG_G_REDOUT_THRESHOLD;
+  const overload = gLoad > ULTRA_G_DRAIN_THRESHOLD;
+  // The visible haze saturates, exposure does not. Integrate the fraction of
+  // the crossing tick beyond full redout too. Releasing briefly clears only
+  // the elapsed portion of the haze, even on an immediate second push.
+  const redout = redoutLoad
+    ? state.redoutFactor + (0.28 + (NEG_G_REDOUT_THRESHOLD - gLoad) * 0.45) * dt
+    : state.redoutFactor - dt * 0.95;
+  state.redoutFactor = clamp(redout, 0, 1);
+
   // 2. Band 2 & Band 3 — Ultra-High-G Stoll–Mosely Cerebral Perfusion & G-LOC Blackout
   if (state.glocActive) {
     // Pilot is unconscious: timer counts down; perfusion gradually restores once G relaxes
     state.glocTimerSec = Math.max(0, state.glocTimerSec - dt);
-    if (gLoad < 5.5) {
+    if (!redoutLoad && gLoad < 5.5) {
       state.cerebralPerfusion = clamp(state.cerebralPerfusion + dt * 0.24, 0, 0.68);
     }
 
@@ -155,37 +170,40 @@ export function stepPilotPhysiology(
     state.greyoutFactor = clamp(Math.max(state.greyoutFactor, 0.85), 0, 1);
     state.earMuffleFactor = clamp(state.earMuffleFactor + (1.0 - state.earMuffleFactor) * blkAlpha, 0, 1);
 
-    // Uncontrolled limp-stick slump while unconscious:
-    // Pulls stick strongly aft & asymmetrically banked so craft genuinely bleeds airspeed into an
-    // authentic aerodynamic stall / steep spiral departure — eased safely below 70m AGL so the
-    // pilot always wakes up with an intense, recoverable save!
+    // The slump lasts only for the incapacitation interval. If the pilot is
+    // still loaded afterwards, let the stick spring back through the engine's
+    // input filter. Holding it aft until wake can sustain the blackout itself.
     const lowAltSafe = clamp((aglM - 40) / 45, 0, 1);
     const phaseFrac = clamp(state.glocTimerSec / GLOC_INCAPACITATION_SEC, 0, 1);
-    // First ~1.9s: limp full aft-stick haul bleeds airspeed nose-high straight into stall break;
-    // final ~1.1s: asymmetric wing-drop roll departure!
-    const pullProfile = phaseFrac > 0.36 ? 1.0 : 0.62;
-    const rollProfile = phaseFrac > 0.36 ? 0.26 : 0.66;
-    state.limpPitchCmd = pullProfile * (0.18 + 0.82 * lowAltSafe);
-    state.limpRollCmd = state.glocSlumpRollSign * (rollProfile * (0.35 + 0.65 * lowAltSafe));
-    state.limpYawCmd = state.glocSlumpRollSign * (phaseFrac > 0.36 ? 0.18 : 0.42);
+    if (phaseFrac > 0) {
+      const pullProfile = phaseFrac > 0.36 ? 1.0 : 0.62;
+      const rollProfile = phaseFrac > 0.36 ? 0.26 : 0.66;
+      state.limpPitchCmd = pullProfile * (0.18 + 0.82 * lowAltSafe);
+      state.limpRollCmd = state.glocSlumpRollSign * (rollProfile * (0.35 + 0.65 * lowAltSafe));
+      state.limpYawCmd = state.glocSlumpRollSign * (phaseFrac > 0.36 ? 0.18 : 0.42);
+    } else {
+      state.limpPitchCmd = 0;
+      state.limpRollCmd = 0;
+      state.limpYawCmd = 0;
+    }
 
-    if (state.glocTimerSec <= 0) {
+    if (state.glocTimerSec <= 0 && !redoutLoad && !overload) {
       state.glocActive = false;
       state.glocRecoveryTimerSec = GLOC_WAKE_BLOOM_SEC;
       state.glocWokeUpThisTick = true;
       // Restore partial perfusion on wake-up so pilot isn't instantly re-blacked-out on frame 1 of recovery
       state.cerebralPerfusion = Math.max(state.cerebralPerfusion, 0.58);
-      state.limpPitchCmd = 0;
-      state.limpRollCmd = 0;
-      state.limpYawCmd = 0;
     }
   } else {
     // Conscious pilot: integrate cerebral perfusion reserve
-    if (gLoad > ULTRA_G_DRAIN_THRESHOLD) {
+    if (overload) {
       const excessG = gLoad - ULTRA_G_DRAIN_THRESHOLD;
       // Nonlinear Stoll-Mosely curve: 8.5G drains ~0.24/s (~4s), 9.5G drains ~0.65/s (~1.5s), 11G drains ~1.4/s (<0.8s)
       const drainPerSec = 0.24 * Math.pow(excessG, 1.45);
       state.cerebralPerfusion = clamp(state.cerebralPerfusion - drainPerSec * dt, 0, 1);
+    } else if (redoutLoad) {
+      const loss = Math.max(0, redout - 1) / REDOUT_EXPOSURE_TO_BLACKOUT;
+      state.cerebralPerfusion = clamp(state.cerebralPerfusion - loss, 0, 1);
     } else if (gLoad < 5.6) {
       // Rapid arterial re-perfusion once pilot unloads below 5.6G
       const unloadBonus = clamp((5.6 - Math.max(0, gLoad)) / 4.6, 0.2, 1.0);
@@ -249,14 +267,6 @@ export function stepPilotPhysiology(
       state.limpRollCmd = 0;
       state.limpYawCmd = 0;
     }
-  }
-
-  // 3. Harsh Negative-G Venous Redout (< -2.6G)
-  if (gLoad < NEG_G_REDOUT_THRESHOLD) {
-    const negExcess = NEG_G_REDOUT_THRESHOLD - gLoad;
-    state.redoutFactor = clamp(state.redoutFactor + (0.28 + negExcess * 0.45) * dt, 0, 1);
-  } else {
-    state.redoutFactor = Math.max(0, state.redoutFactor - dt * 0.95);
   }
 
   return state;

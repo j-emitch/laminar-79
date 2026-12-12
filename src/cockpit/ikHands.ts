@@ -1,3 +1,4 @@
+import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { clamp } from '../sim/math';
 import type { AircraftState, SimSignals } from '../sim/types';
@@ -89,6 +90,8 @@ export class EmbodiedPilotRig {
   private trimResetTimer = 0;
   private lastTrimDir = 1;
   private gStrainSmooth = 0;
+  private gripEffort = 0;
+  private boostPress = 0;
   private breathPhase = 0;
 
   // Zero-allocation scratch math objects
@@ -96,6 +99,7 @@ export class EmbodiedPilotRig {
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpLeftRot = new THREE.Euler();
   private readonly tmpRightRot = new THREE.Euler();
+  private readonly wrist = new THREE.Vector3();
   private readonly ikShoulderAdjusted = new THREE.Vector3();
   private readonly ikDiff = new THREE.Vector3();
   private readonly ikDir = new THREE.Vector3();
@@ -313,7 +317,8 @@ export class EmbodiedPilotRig {
     const pipeFront = new THREE.Mesh(this.cuffPipeGeo, pipingMat);
     pipeFront.position.set(0, 0, 0.024);
     pipeFront.scale.setScalar(0.89);
-    const pipeBack = new THREE.Mesh(this.cuffPipeGeo, pipingMat);
+    // The pressure band remains visible even when the yoke hides the fingertips.
+    const pipeBack = new THREE.Mesh(this.cuffPipeGeo, ledMat);
     pipeBack.position.set(0, 0, 0.081);
     handGroup.add(pipeFront, pipeBack);
 
@@ -324,8 +329,8 @@ export class EmbodiedPilotRig {
         new THREE.BoxGeometry(0.034, 0.011, 0.042),
         new THREE.MeshStandardMaterial({
           color: 0x98a2b4,
-          metalness: 0.78,
-          roughness: 0.32,
+          metalness: 0.48,
+          roughness: 0.62,
           envMapIntensity: 0.52,
         })
       );
@@ -565,7 +570,14 @@ export class EmbodiedPilotRig {
     this.trimReachBlend += (trimTarget - this.trimReachBlend) * (1 - Math.exp(-safeDt / trimTau));
 
     // Tactile aerodynamic stall buffet + stick shaker micro-tremor + high-G isometric forearm strain
-    const gLoad = craft.aero.gLoad ?? signals.playerGLoad ?? 1.0;
+    const panel = instruments(signals, craft);
+    const gLoad = panel.seat;
+    const demand = clamp((Math.abs(panel.hull) - 1.4) / 4, 0, 1);
+    const releasing = panel.releaseReady;
+    const effort = releasing ? 0 : Math.max(demand, panel.carve === 'loaded' ? 0.75 : 0);
+    this.gripEffort += (effort - this.gripEffort) * (1 - Math.exp(-safeDt * 17));
+    const boost = craft.controls.boostRequested ? 1 : craft.aero.boostLevel ?? 0;
+    this.boostPress += (boost - this.boostPress) * (1 - Math.exp(-safeDt * 25));
     const gStrainTarget = clamp((gLoad - 1.0) / 4.2, -0.35, 1.0);
     this.gStrainSmooth += (gStrainTarget - this.gStrainSmooth) * (1 - Math.exp(-safeDt * 6.5));
     const gIsometricTremor = clamp((gLoad - 3.6) / 3.5, 0, 1) * 0.0022;
@@ -576,17 +588,17 @@ export class EmbodiedPilotRig {
     const breathLift = Math.sin(this.breathPhase) * (0.0046 + gExert * 0.0022);
     const breathFwd = Math.cos(this.breathPhase) * (0.0022 + gExert * 0.0012);
 
-    const tremor = craft.controls.stickShaker * 0.0085 + gIsometricTremor;
+    const tremor = (panel.air ? craft.controls.stickShaker * 0.0025 : 0) + gIsometricTremor;
     const tx = Math.sin(signals.simTime * 54) * tremor;
     const ty = Math.cos(signals.simTime * 67) * tremor;
-    const qPull = craft.controls.qStiffness * 0.012 + Math.max(0, this.gStrainSmooth) * 0.0075;
+    const qPull = craft.controls.qStiffness * 0.002;
 
     // Planetary gravity + G-load tactile posture bracing:
     // Heavy gravity (1.28g Hyperion) or high-G pull sinks/braces forearms & gloves tighter;
     // Low gravity (0.57g Saturnia) or 0g pushover poises elbows slightly lighter.
     const localG = craft.aero.localG ?? signals.playerLocalG ?? 1.0;
     const gravSink = clamp((localG - 1) * 0.012 + this.gStrainSmooth * 0.016, -0.01, 0.022);
-    const gravGripDelta = clamp((localG - 1) * 0.14 + Math.max(0, this.gStrainSmooth) * 0.18, -0.08, 0.22);
+    const gripDelta = this.gripEffort * 0.26 + craft.controls.qStiffness * 0.06 - (releasing ? 0.15 : 0);
 
     // Compose left hand target (blending smoothly toward trim wheel with clearance arc + wheel-roll flick!)
     this.tmpLeft.copy(targets.leftPos);
@@ -620,13 +632,13 @@ export class EmbodiedPilotRig {
     }
 
     this.tmpLeft.x += tx;
-    this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.55 + breathLift * 0.18, HAND_MAX_Y_LOCAL);
-    this.tmpLeft.z += qPull + gravSink * 0.32;
+    this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.09, HAND_MAX_Y_LOCAL);
+    this.tmpLeft.z += qPull;
 
     this.tmpRight.set(
       targets.rightPos.x - tx,
-      Math.min(targets.rightPos.y + ty - gravSink * 0.55 + breathLift * 0.18, HAND_MAX_Y_LOCAL),
-      targets.rightPos.z + qPull + gravSink * 0.32
+      Math.min(targets.rightPos.y + ty - gravSink * 0.09, HAND_MAX_Y_LOCAL),
+      targets.rightPos.z + qPull
     );
     this.tmpRightRot.copy(targets.rightRot);
     // Subtle wrist squeeze micro-pitch when firing disc on K
@@ -637,9 +649,9 @@ export class EmbodiedPilotRig {
       this.leftArm,
       this.tmpLeft,
       this.tmpLeftRot,
-      clamp(targets.leftGrip + gravGripDelta, 0, 1),
+      clamp(targets.leftGrip + gripDelta, 0, 1),
       0,
-      sigVal,
+      Math.max(sigVal, this.boostPress * 0.8),
       this.lockBlend * 0.55,
       this.trimReachBlend,
       trimDir,
@@ -652,7 +664,7 @@ export class EmbodiedPilotRig {
       this.rightArm,
       this.tmpRight,
       this.tmpRightRot,
-      clamp(targets.rightGrip + gravGripDelta, 0, 1),
+      clamp(targets.rightGrip + gripDelta, 0, 1),
       this.fireBlend,
       0,
       this.lockBlend,
@@ -663,6 +675,14 @@ export class EmbodiedPilotRig {
       breathFwd,
       this.gStrainSmooth
     );
+    if (craft.tier === 'sol_drifter') {
+      // Oppose the thumb across the vertical horn. Straighten the distal joint
+      // into the button's 7.5 mm travel instead of curling behind the plunger.
+      const thumb = this.rightArm;
+      thumb.thumbBasePivot.position.z = 0.004;
+      thumb.thumbBasePivot.rotation.set(-0.74 + this.fireBlend * 0.17, 0.26, -0.16);
+      thumb.thumbDistPivot.rotation.x = -0.45 + this.fireBlend * 0.17;
+    }
 
     // Beat-synced LED Knuckle Strip color grammar:
     // Cyan = Attached Laminar | Gold = Dynamic Soar / Slingshot / Ground-Effect / Energy Gain | Magenta = Stall Warning
@@ -676,9 +696,13 @@ export class EmbodiedPilotRig {
     // Refined non-blooming jewel LED intensities (0.52..0.98) — crisp color, zero white bloom blowout!
     const beatPulse = 0.52 + Math.pow(1 - signals.beatPhase, 2.2) * 0.24 + gravGoldPulse;
     let colorHex = 0x00d8ec;
-    if (craft.aero.isStalled || craft.aero.stallMargin < 0.32) {
+    if (panel.hazard || panel.recovering) {
       colorHex = 0xf23898;
+    } else if (releasing || panel.flight?.medium === 'breaching') {
+      colorHex = 0x58ffae;
     } else if (
+      (panel.air && craft.aero.stallMargin < 0.32) ||
+      this.gripEffort > 0.42 ||
       craft.aero.soarBoostPulse > 0.2 ||
       craft.aero.energyRate > 5.5 ||
       isSlingshotOrGroundGold
@@ -686,6 +710,12 @@ export class EmbodiedPilotRig {
       colorHex = 0xf0be4d;
     }
 
+    // Knuckle rings swell in sequence as the hand closes, then flash together on release.
+    for (let i = 0; i < 4; i++) {
+      const radius = releasing ? 1.85 : 1 + clamp(this.gripEffort * 4 - i, 0, 1) * 0.55;
+      this.leftArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
+      this.rightArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
+    }
     const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : sigVal * 0.18;
     const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16;
 
@@ -694,18 +724,18 @@ export class EmbodiedPilotRig {
     this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost, 0.45, 0.96);
 
     this.ledMatR.color.setHex(
-      this.fireBlend > 0.45 && colorHex !== 0xf23898 ? 0xf0be4d : colorHex
+      this.fireBlend > 0.45 && colorHex === 0x00d8ec ? 0xf0be4d : colorHex
     );
     this.ledMatR.emissive.copy(this.ledMatR.color);
     this.ledMatR.emissiveIntensity = clamp(beatPulse + rightBoost, 0.45, 0.96);
 
-    // 70s Red-LED Digital Wristwatch scales glow & bar widths with Specific Energy (crisp ruby, non-blooming)
-    const energyNorm = clamp(craft.aero.specificEnergy / 900, 0.15, 1.0);
+    // Support reserve on the cuff, or specific energy on legacy aircraft.
+    const energyNorm = panel.reserve ?? clamp(craft.aero.specificEnergy / 900, 0.15, 1.0);
     this.watchMat.emissiveIntensity = 0.68 + energyNorm * 0.48;
     if (this.leftArm.watchBars) {
       for (let b = 0; b < this.leftArm.watchBars.length; b++) {
         const threshold = b / 3;
-        const barFrac = clamp((energyNorm - threshold) * 3, 0.12, 1.0);
+        const barFrac = clamp((energyNorm - threshold) * 3, 0, 1.0);
         this.leftArm.watchBars[b].scale.x = barFrac;
       }
     }
@@ -784,9 +814,11 @@ export class EmbodiedPilotRig {
     // Elbows brace subtly inward under high-G load
     this.ikPoleAdjusted.x -= arm.side * Math.max(0, gStrain) * 0.022;
 
+    // Terminate each sleeve inside the cuff, not through the moving palm.
+    const wrist = this.wrist.set(0, 0, 0.063).applyEuler(handEuler).add(handTarget);
     const elbow = this.solveTwoBoneElbow(
       this.ikShoulderAdjusted,
-      handTarget,
+      wrist,
       this.ikPoleAdjusted,
       UPPER_LEN,
       LOWER_LEN,
@@ -794,17 +826,17 @@ export class EmbodiedPilotRig {
     );
 
     this.orientLimb(arm.upperArm, this.ikShoulderAdjusted, elbow);
-    this.orientLimb(arm.forearm, elbow, handTarget);
+    this.orientLimb(arm.forearm, elbow, wrist);
 
     // Seat elbow seam collar & unscaled forearm ribbed seam rings cleanly along the arm
     arm.elbowSeam.position.copy(elbow);
     arm.elbowSeam.quaternion.copy(arm.forearm.quaternion);
 
-    this.seamPos.lerpVectors(elbow, handTarget, 0.36);
+    this.seamPos.lerpVectors(elbow, wrist, 0.36);
     arm.forearmSeams[0].position.copy(this.seamPos);
     arm.forearmSeams[0].quaternion.copy(arm.forearm.quaternion);
 
-    this.seamPos.lerpVectors(elbow, handTarget, 0.72);
+    this.seamPos.lerpVectors(elbow, wrist, 0.72);
     arm.forearmSeams[1].position.copy(this.seamPos);
     arm.forearmSeams[1].quaternion.copy(arm.forearm.quaternion);
 

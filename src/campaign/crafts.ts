@@ -30,7 +30,7 @@ export const CRAFT_CATALOG: CraftCatalogEntry[] = [
     tierNumber: 1,
     tagline: 'RIDE THE FLOW // Salvaged Avrocar-Lineage Skiff',
     aeroSummary:
-      '8-strip Blade-Element wing & tail solver with Goman-Khrabrov dynamic stall hysteresis and strippable yoke governor.',
+      'Hold nose down into deep water, then release to glide. Tap Space for flap lift and braking. Pull up in the plume.',
     cockpitSummary:
       'Brushed-chrome center yoke, sliding left throttle quadrant, mechanical air-brake lever, 70s CRT Cl-α Lissajous scope.',
     signatureVerbName: 'SPACE: Air-Brake & Maneuver Flap Snap',
@@ -45,7 +45,7 @@ export const CRAFT_CATALOG: CraftCatalogEntry[] = [
     tierNumber: 2,
     tagline: 'REDIRECT THE FLOW // Coandă-Rim Lenticular UFO',
     aeroSummary:
-      '8-sector Avrocar Coandă rim jets with detachment hysteresis, holonomic Q/E lateral slide, rotor gyro-precession & Polhamus vortex lift.',
+      'Enter at a shallow angle under power. Slide across the current with Q/E and hold Space to redirect the rim jets upward.',
     cockpitSummary:
       'Mirrored disco-faceted canopy, twin articulated gimbal levers, radial vector rings & 8 live sector-attachment EQ bars.',
     signatureVerbName: 'SPACE: Coandă Rim Overblow Burst',
@@ -60,7 +60,7 @@ export const CRAFT_CATALOG: CraftCatalogEntry[] = [
     tierNumber: 3,
     tagline: 'AUTHOR THE FLOW // MHD Plasma-Sheath Harmonic Craft',
     aeroSummary:
-      'Active plasma-sheath separation control, 75% Lorentz induced-drag suppression, and sculpted neon vortex ring shedding.',
+      'Release a steep dive early. Boost (N) spends charge on a low-drag sheath. Pitch up in short pulses to breach.',
     cockpitSummary:
       'Obsidian-chrome prism cockpit with levitating magnetic twin gyro-orbs & neon holo-faders tracked by gloved IK hands.',
     signatureVerbName: 'SPACE: Vortex Ring Sculptor',

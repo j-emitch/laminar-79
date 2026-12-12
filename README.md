@@ -1,6 +1,6 @@
 # LAMINAR // 79
 
-A keyboard-first 3D first-person retro-disco UFO flight simulator built with **TypeScript**, **Three.js**, **Vite**, and a pure-TypeScript **120 Hz scientific fluid-mechanics and multi-body planetary gravity engine**.
+A keyboard-first 3D first-person retro-disco UFO flight simulator built with **TypeScript**, **Three.js**, **Vite**, and a **120 Hz flight simulation** spanning air, water and multi-body gravity.
 
 ---
 
@@ -8,18 +8,19 @@ A keyboard-first 3D first-person retro-disco UFO flight simulator built with **T
 
 - **120 Hz Pure-TypeScript Flight & Fluid Mechanics (`src/sim/`):**
   - Blade-element & Coandă radial aerodynamics, Goman–Khrabrov dynamic stall & Wagner unsteady lift lag, Wieselsberger ground effect, Venturi acceleration, ridge lift, thermal/geothermal updrafts, physical airframe icing degradation, and Magnus-force spinning Harmonic Discs.
-  - **True zero-thrust active spool-down:** releasing `Shift` spools thrust to `0 N`, letting your craft glide or fall purely according to its size, shape, weight, and whichever planet or orbiting moon dominates locally.
+  - **Persistent throttle** holds the last lever position. Press `0` to spool down and glide.
   - **N-body planetary & lunar gravity:** execute Oberth periapsis slingshots around orbiting moons (`PHOBOS-54`, `MIRROR-I/II`, `CHRONOS-79`).
-- **Five Open Scenic Hyper-Real Climate Worlds:**
+- **Six connected flight regions**
   - **Aurelia-79** — Sweeping turquoise alpine glacial tarn amphitheater, jagged Matterhorn/Dolomite peaks, twin faceted Ice Sky-Arches, braided cataracts, and craggy granite geodesic observatories.
   - **Calypso-4** — Flooded emerald rainforest delta, sheer Roraima Tepuis with layered jungle canopies, vine-hung limestone Karst Sky-Bridge, braided cliff waterfalls, and flying macaw flocks.
   - **Pelagia-54** — Boundless sapphire Pacific swells, Bora-Bora turquoise coral lagoon, palm-fringed coral motu islets, surf-ringed Giant's Causeway basalt Sea-Arches, gliding manta shadows, steaming volcanic caldera, and a 1979 offshore oceanographic rig & Fresnel lighthouse.
+  - **Orion** — Fly the Roche saddle between moving Castor and Pollux. Watch for the violet pocket as their gravitational fields compete.
   - **Sahara-Prime** — Boundless golden Erg sand sea, Navajo-red Monument Valley buttes, terracotta Desert Arch, scalloped rocky Artesian Oasis Cove with braided waterfalls & palms, Bonneville mirror salt playa, and a 64-heliostat solar mirror tower.
   - **Gaia-79** — Grand Multi-Biome Traverse sanctuary uniting all climates in one open world.
 - **Interactive 3D Cockpit, Real-Depth Pilot Helmet & Collimated Optical HMD (`src/cockpit/`, `src/render/`):**
   - Three bespoke craft & interactive cockpits (**MK-I Sol-Drifter**, **Type-77 Velvet Saucer**, **Vortex-9 Stardust**) with articulated silver-lamé gloved 2-bone IK hands, live rear-view mirror, open-front Whiskey Compass, 10-lamp Master Caution CWP, 1979 VHF Radio Stack (`243.00 / 121.50`), and real-depth FOV-invariant 3D pilot helmet + pure collimated optical HMD (zero opaque floating HTML cards).
   - **3-Mode Tactical CRT MFD (`1` / `2` / `3` / `Tab` or click 3D CRT):**
-    1. `1:AERO` — `CL-α` dynamic stall polar with `L/D MAX` glide diamond, icing-shifted `α_stall`, and 4.0-second terrain pull-up trajectory.
+    1. `1:AERO` — Gold hull and cyan seat loads, remaining support and a pale comparison trace. Press `1` again in air for the `CL-α` dynamic stall polar with `L/D MAX` glide diamond, icing-shifted `α_stall`, and 4.0-second terrain pull-up trajectory.
     2. `2:NAV RADAR` — 360° Doppler lift, landmark, gate, and rival scope.
     3. `3:ORBIT` — Gravitational potential and Oberth periapsis slingshot planner.
   - **Raycast-clickable 3D cockpit controls:** click the VHF radio (or press `R`) for live Chorus tactical lift & arch vectors, click CWP pods for a 10-channel BITE test, click/scroll the Trim Wheel, toggle hands-free Cruise Throttle or Split Flaps, or click the Rear-View Mirror for a 6-o'clock tail check.
@@ -31,11 +32,43 @@ A keyboard-first 3D first-person retro-disco UFO flight simulator built with **T
 ## Quick Start
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173/` in your browser.
+Use Node.js 24. Open `http://localhost:5173/` in a WebGL 2 browser. The game works without a proxy key.
+
+For an offline copy, run `npm run build:portable` and open `dist/Laminar-79.html` in Chrome. This single file includes the game, local opponent model and licenses. It uses the browser's local storage when available. Treat a different file path or browser profile as a fresh save.
+
+## First expedition
+
+Choose **Missions → Launch from Aurelia**. Check **Craft & Upgrades → Flight Chart** for your next qualification. The starting Sol-Drifter can fly the whole circuit. Discoveries and qualifications save separately in this browser. You can explore any route with the original 7.5 g cradle.
+
+At full power, climb above 1,200 m. Level off and fly 900 m north to advance or south to retrace the circuit. Turn east or west to break away. When the planet fills the view, lower the nose to cross. Descend below 850 m before turning back. Press `R` for the local survey bearing or passage instructions.
+
+**Aurelia → Pelagia → Orion → Sahara → Calypso → Gaia → Aurelia**
+
+The flight uses regional coordinates and a visual handoff. Velocity, orientation, pilot condition and remaining support carry across. Restarting an expedition starts a new flight from Aurelia.
+
+### Earn the next cradle
+
+| Rating | Where | How to fly the line with default pitch |
+| --- | --- | --- |
+| 9 g | Aurelia | Bank with `A` or `D` and pull `S`. Release both as the wing loads. Tap `N` when the load falls and the boost cue appears. Climb through shear, then ease the nose down. |
+| 12 g | Pelagia | Add power with `Shift`, hold `W` to the splash and release. Follow the channel for at least 45 m at least 4 m deep. Pull `S` at the vent, break the surface and ease off. |
+| 15 g | Orion | Use `3` to track the moons. Steer or boost inside one close pass, skim the other within 18 seconds and leave the gravity well. |
+
+Finish each line with level wings and a steady heading for about a second. Press `Y` in that region to retry while learning or to practice after qualifying. Practice keeps your earned rating. It gives no extra reward, and a retry keeps the pilot's exposure and remaining reserve.
+
+The rating gives temporary protection from positive load. Watch gold hull load separate from cyan seat load on the scope. The forecast estimates the seat load after another half second at the same pull. Ease off to rebuild reserve. Sustained negative load can still overwhelm the pilot.
+
+Changes made in the hangar during a flight apply on the next launch. Resume keeps your current craft and flight state. Test-Pilot Lab previews last until reload and leave your owned craft intact.
+
+### Crossing the waterline
+
+A neutral approach skips off the surface. Commit nose-down over deep water to enter. Once submerged, read depth from the surface and clearance from the bed. Look for fronds bending with the current. `T` and `G` adjust underwater trim. `B` centers it, and the craft restores your air trim on breach.
+
+On **Sol-Drifter**, tap `Space` to brake and lift with the flaps. On **Velvet Saucer**, slide across the current with `Q` and `E`, then use `Space` to direct the jets upward. **Stardust** needs more sink speed. Release pitch early and use short boosts to reduce drag on the way out.
 
 ### Optional Server-Side Jev System One Proxy
 Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY` (kept strictly server-side in Vite's proxy middleware, never exposed to the browser).
@@ -49,14 +82,16 @@ Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY` (kept strictly server-s
 | `W` / `S` | Pitch down / up |
 | `A` / `D` | Roll left / right (`A-D-A` Wing-Rock Salute) |
 | `Q` / `E` | Yaw left / right |
-| `Hold Shift` | Apply thrust (release = `0 N` active spool-down glide) |
-| `T` / `G` / `B` | Pitch trim down / up / Auto-Trim (or click/scroll 3D Trim Wheel) |
-| `Space` | Split flaps / airbrake (or click 3D Flap Lever) |
+| `Shift` / `X` / `0` | Increase power / decrease power / idle. Releasing the lever holds power. |
+| `N` / `Ctrl` / right mouse | Boost. A fresh load, release and ignition earn a turn exit. |
+| `Y` | Retry the next qualification or practice a completed line in its region |
+| `T` / `G` / `B` | Pitch trim up / down / Auto-Trim (or click/scroll 3D Trim Wheel) |
+| `Space` | Craft action, from Sol flaps to Velvet jets and Stardust vortex rings |
 | `1` / `2` / `3` / `Tab` | Switch 3D CRT MFD mode (`AERO` / `NAV RADAR` / `ORBIT`, or click 3D CRT) |
-| `R` | Request live Chorus VHF Tactical Lift & Arch Vector (or click 3D VHF Radio) |
+| `R` | Request an expedition bearing or local flight advice (or click the cockpit radio) |
 | `Z` / `M` / Drag + `C` | Free-look head turn / recenter |
 | `F` / `J` / `K` | Resonance lock / Magnus Harmonic Disc launch |
-| `H` / `V` | SAS toggle / Pure Flow mode |
+| `H` / `V` | Cycle flight law / toggle Pure Flow mode |
 | `F1` / `Esc` | Toggle laminated Pilot Kneeboard / Hangar |
 
 ---
@@ -64,7 +99,7 @@ Copy `.env.example` to `.env` and set `TYPESAFE_API_KEY` (kept strictly server-s
 ## Scripts & Verification
 
 ```bash
-npm test       # Runs Vitest suite (physics + hyper-realism verification)
+npm test       # Includes stock qualification flight and both directions of the circuit
 npm run build  # TypeScript type-check + Vite production bundle
 ```
 

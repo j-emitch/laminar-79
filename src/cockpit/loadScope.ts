@@ -1,0 +1,223 @@
+import { seatIfHeld } from './loadForecast';
+import { LESSONS } from '../sim/flightJudge';
+import { nextQualification } from '../sim/flightMastery';
+import { clamp } from '../sim/math';
+import type { SimSignals } from '../sim/types';
+import { routeAction, routeLabel, timedAction, type Instruments } from './flightInstruments';
+
+const SPAN = 6;
+const SIZE = SPAN * 30 + 1;
+
+class Trace {
+  readonly time = new Float64Array(SIZE);
+  readonly hull = new Float32Array(SIZE);
+  readonly seat = new Float32Array(SIZE);
+  count = 0;
+  head = 0;
+
+  push(time: number, hull: number, seat: number) {
+    this.time[this.head] = time;
+    this.hull[this.head] = hull;
+    this.seat[this.head] = seat;
+    this.head = (this.head + 1) % SIZE;
+    this.count = Math.min(SIZE, this.count + 1);
+  }
+}
+
+// Local visual comparison only. A pass must traverse the producer's load, release and
+// exit phases in order, then settle. Never award a rating or infer a pass from boost.
+export class LoadScope {
+  readonly live = new Trace();
+  private readonly references = new Map<string, Trace>();
+  private readonly scores = new Map<string, number>();
+  private region = '';
+  private last = -Infinity;
+  private lastSample = -Infinity;
+  private phase: Instruments['carve'] = 'ready';
+  private entry = -Infinity;
+  private stable = -1;
+  private peak = 0;
+  private qualifications = 0;
+  private run?: Instruments['run'];
+  private cleanPractice = false;
+  private previous: Instruments['carve'] = 'ready';
+
+  get best() { return this.references.get(this.region); }
+
+  update(data: Instruments, signals: SimSignals, region: string, unsafe: boolean, steady = true) {
+    const now = signals.simTime;
+    const count = data.flight?.chart.qualifications.length ?? 0;
+    // The judge announces a clean replay without changing the chart. Take
+    // one sample of that transition, never the subsequent seconds of cruise.
+    const clean = data.flight?.cue.startsWith('PRACTICE · CLEAN ') ?? false;
+    if (region !== this.region || data.run !== this.run || now < this.last || now - this.last > 0.5) {
+      // A retry abandons this run, but keeps prior completed comparisons.
+      this.run = data.run;
+      this.cleanPractice = clean;
+      this.region = region;
+      this.qualifications = count;
+      this.lastSample = -Infinity;
+      this.live.count = 0;
+      this.phase = this.previous = 'ready';
+      this.entry = -Infinity;
+    } else if (now === this.last) return;
+    this.last = now;
+    if (now - this.lastSample >= 1 / 30 - 1e-6) {
+      this.live.push(now, data.hull, data.seat);
+      this.lastSample = now;
+    }
+    const earned = count === this.qualifications + 1;
+    const replay = clean && !this.cleanPractice;
+    this.cleanPractice = clean;
+    this.qualifications = count;
+    const edge = data.carve !== this.previous;
+    this.previous = data.carve;
+    if (unsafe || data.hazard || signals.recentGlocEnter || signals.recentTerrainScrape ||
+        signals.recentWaterSplash || (signals.playerBlackout ?? 0) > 0.05 ||
+        signals.recentGlocWakeUp || (data.flight?.transit ?? 0) > 0) {
+      this.phase = 'ready';
+      return;
+    }
+    // A newly validated qualification is also a clean completion. A breach or a
+    // binary flyby need not use a carve. Never count an existing chart on load.
+    if ((earned || replay) && this.live.count > 1) {
+      // Anchor ridge timing to the measured load, never to an arbitrary
+      // six-second window ending at qualification. A short first run would
+      // otherwise have several empty seconds at the start of its replay.
+      const first = this.live.time[(this.live.head + SIZE - this.live.count) % SIZE];
+      const ridge = data.flight?.world === LESSONS.ridge.world;
+      this.capture(ridge && this.entry >= first ? this.entry : first, region);
+      this.phase = 'ready';
+      return;
+    }
+    if (edge && data.carve === 'loaded') {
+      this.entry = now;
+      this.phase = 'loaded';
+      this.stable = -1;
+      this.peak = 0;
+    }
+    if (this.phase === 'ready') return;
+    if (now - this.entry > SPAN) {
+      this.phase = 'ready';
+      return;
+    }
+    this.peak = Math.max(this.peak, Math.abs(data.seat - 1));
+    if (this.phase === 'loaded' && data.carve === 'released') this.phase = 'released';
+    if (this.phase === 'released' && data.carve === 'exit') this.phase = 'exit';
+    if (this.phase !== 'exit') {
+      if (data.carve !== this.phase) this.phase = 'ready';
+      return;
+    }
+    if (!steady || Math.abs(data.hull - 1) > 0.65 || Math.abs(data.seat - 1) > 0.65) {
+      this.stable = -1;
+      return;
+    }
+    if (this.stable < 0) this.stable = now;
+    if (now - this.stable < 0.75) return;
+    this.phase = 'ready';
+    // In a lesson world a settled carve is only part of the line. Y can
+    // return to straight flight mid-exit without completing the maneuver.
+    const flight = data.flight;
+    const pending = flight && nextQualification(flight.chart);
+    if (flight?.cue || (flight && pending && LESSONS[pending].world === flight.world)) return;
+    this.capture(this.entry, region);
+  }
+
+  private capture(start: number, region: string) {
+    // Lowest peak transmitted load among clean exits wins. Keep one per world and tier.
+    const ref = new Trace();
+    let peak = start === this.entry ? this.peak : 0;
+    for (let j = this.live.count; j > 0; j--) {
+      const i = (this.live.head + SIZE - j) % SIZE;
+      const t = this.live.time[i] - start;
+      if (t >= -0.35) {
+        ref.push(t, this.live.hull[i], this.live.seat[i]);
+        peak = Math.max(peak, Math.abs(this.live.seat[i] - 1));
+      }
+    }
+    if (ref.count < 2 || peak >= (this.scores.get(region) ?? Infinity)) return;
+    this.references.set(region, ref);
+    this.scores.set(region, peak);
+  }
+
+  draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[]) {
+    const { flight, hull, seat, reserve, rating } = data;
+    const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
+    const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
+      ctx.font = 'bold ' + size + 'px monospace';
+      ctx.fillStyle = color;
+      ctx.fillText(s, x, y, width);
+    };
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#03131b';
+    ctx.fillRect(0, 21, 512, 299);
+    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, 233);
+    label('SEAT ' + seat.toFixed(1) + 'g', 267, 60, 35, data.overload ? red : cyan, 231);
+
+    const y = (g: number) => 124 - clamp(g, -16, 16) * 3.25;
+    for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
+      ctx.fillStyle = g === 0 ? '#377078' : '#16343f';
+      ctx.fillRect(16, y(g), 480, 2);
+    }
+    for (let i = 0; i <= SPAN; i++) ctx.fillRect(16 + i * 80, 70, 2, 108);
+    const plot = (trace: Trace, values: Float32Array, origin: number, color: string, width: number) => {
+      ctx.beginPath();
+      ctx.lineWidth = width;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = color;
+      for (let j = trace.count; j > 0; j--) {
+        const i = (trace.head + SIZE - j) % SIZE;
+        const x = 16 + (trace.time[i] - origin) * 80;
+        if (x >= 16 && x <= 497) ctx.lineTo(x, y(values[i]));
+      }
+      ctx.stroke();
+    };
+    plot(this.live, this.live.hull, now - SPAN, gold, 8);
+    plot(this.live, this.live.seat, now - SPAN, cyan, 4);
+    const best = this.best;
+    if (best) {
+      // A dashed reference remains visible even when following it exactly.
+      const offset = this.phase === 'ready' ? Math.min(0, best.time[0]) : now - this.entry - SPAN;
+      ctx.setLineDash([9, 8]);
+      plot(best, best.hull, offset, 'rgba(227,210,255,0.64)', 5);
+      ctx.setLineDash([]);
+      label('BEST', 22, 96, 26, '#decaf3');
+    }
+    if (report) {
+      // The requested answer temporarily uses only the plot. The live trace
+      // continues sampling and the signed loads, reserve and bed remain visible.
+      ctx.fillStyle = '#082633';
+      ctx.fillRect(8, 64, 496, 115);
+      const row = report.length <= 3 ? 36 : 28;
+      const first = 121 - (report.length - 1) * row / 2 + row / 3;
+      report.forEach((line, i) => label(line, 16, first + i * row, row, white, 480));
+    }
+    const reserveColor = reserve !== null && reserve < 0.2 ? red : cyan;
+    label(rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g', 16, 212, 33, white, 234);
+    label(reserve === null ? 'RSV —' : 'RSV ' + Math.round(reserve * 100) + '%', 265, 212, 35, reserveColor, 226);
+    ctx.fillStyle = '#254854';
+    ctx.fillRect(16, 220, 480, 9);
+    ctx.fillStyle = reserveColor;
+    if (reserve !== null) ctx.fillRect(16, 220, 480 * reserve, 9);
+
+    const held = seatIfHeld(data);
+    const route = routeLabel(flight);
+    const stage = data.carve === 'released' && !data.releaseReady ? 'UNLOADED' : data.carve.toUpperCase();
+    const status = data.wet
+      ? 'DEPTH ' + Math.round(data.depth) + 'm  BED ' + (data.clearance === null ? '—' : Math.round(data.clearance) + 'm')
+      : route || (flight ? flight.chart.qualifications.length + '/3    ' + stage : stage);
+    if (held !== null && !route) {
+      const risk = held > 7.5 && !data.overload;
+      label('IF HELD 0.5s · SEAT ' + held.toFixed(1) + 'g', 16, 262, 32, risk ? red : gold);
+    } else {
+      label(status, 16, 262, data.wet ? 35 : 30, data.near ? red : data.lowBed ? gold : cyan);
+    }
+    // The full-width emergency strip is composited last, in every CRT mode.
+    const action = (flight?.destination ? routeAction(flight) : flight?.cue.trim()) ||
+      (data.wet ? flight?.medium.toUpperCase() : data.air ? '1 • POLAR' : 'R • GET BEARING');
+    if (report) label('VHF 243 · R TO REPEAT', 16, 302, 34, gold);
+    else if (!data.hazard && !data.recovering && !timedAction(data)) label(action ?? '', 16, 302, 34, gold);
+    ctx.restore();
+  }
+}

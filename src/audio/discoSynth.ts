@@ -1,8 +1,10 @@
 import { rotateBinauralPan, rotateScalarPanByHeadYaw } from '../cockpit/headKinematics';
 import { clamp } from '../sim/math';
-import type { SimSignals } from '../sim/types';
+import { instruments } from '../cockpit/flightInstruments';
+import type { AircraftState, SimSignals } from '../sim/types';
 
 export interface FlightAcousticsContext {
+  craft?: AircraftState;
   /** Smoothly ramped flap / airbrake / signature deployment (0..1) */
   flapDeployment?: number;
   /** Raw Space key held state for instant hydraulic actuator edge detection */
@@ -162,7 +164,10 @@ export class DiscoSynthAudio {
   private lastWhipSnapTime = -10;
   private lastHeartbeatTime = -10;
   private lastGlocWakeTime = -10;
-  private prevAbsG = 1;
+  private prevSeatG = 1;
+  private releasing = false;
+  private breaching = false;
+  private lastCueTime = -10;
   private breathPhase = 0;
   private lastUpdateAudioTime = -1;
 
@@ -963,15 +968,18 @@ export class DiscoSynthAudio {
     const safeSpeed = Number.isFinite(signals.playerAirspeed) ? signals.playerAirspeed : 70;
     const safeAlpha = Number.isFinite(signals.playerAlpha) ? signals.playerAlpha : 0;
     const safeBeta = Number.isFinite(signals.playerBeta) ? signals.playerBeta : 0;
-    const safeGLoad = Number.isFinite(signals.playerGLoad) ? signals.playerGLoad : 1;
+    const craft = acousticsCtx?.craft;
+    const panel = instruments(signals, craft);
+    const stallAlarm = panel.hazard === 'STALL';
+    const resonance = craft?.tier === 'velvet_saucer' ? 0.74 : craft?.tier === 'stardust' ? 1.32 : 1;
     const safeInWake = Number.isFinite(signals.playerInWake) ? signals.playerInWake : 0;
-    const safeBuffet = Number.isFinite(signals.playerBuffet) ? signals.playerBuffet : 0;
+    const safeBuffet = panel.air && Number.isFinite(signals.playerBuffet) ? signals.playerBuffet : 0;
     const safeTime = Number.isFinite(signals.simTime) ? signals.simTime : 0;
     const safeWaterfallPan = Number.isFinite(signals.waterfallPan) ? clamp(signals.waterfallPan!, -1, 1) : 0;
 
     if (this.bassFilter) {
       const cutoff = 240 + clamp(safeSpeed / 135, 0, 1) * 2150;
-      const targetFreq = signals.playerStalled ? 190 : cutoff;
+      const targetFreq = stallAlarm ? 190 : cutoff;
       this.safeSetTarget(this.bassFilter.frequency, targetFreq, now, 0.06);
     }
 
@@ -1024,7 +1032,7 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.buffetFilter.frequency, bufFreq, now, 0.05);
     }
 
-    const safeGroundEffect = Number.isFinite(signals.playerGroundEffect)
+    const safeGroundEffect = panel.air && Number.isFinite(signals.playerGroundEffect)
       ? clamp(signals.playerGroundEffect!, 0, 1)
       : 0;
     if (this.groundEffectGain && this.groundEffectFilter && this.groundEffectOsc) {
@@ -1132,8 +1140,7 @@ export class DiscoSynthAudio {
     }
 
     // 1A. High-G Airframe Structural Creak & Stress Groan (|playerGLoad| > 3.2 -> cabinBus)
-    const absG = Math.abs(safeGLoad);
-    const excessG = Math.max(0, absG - 3.2);
+    const excessG = Math.max(0, Math.abs(panel.hull) - 3.2);
     const gStressNorm = clamp(excessG / 3.3, 0, 1);
     if (
       this.gStressGain &&
@@ -1151,8 +1158,8 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.gStressGain.gain, groanGain, now, 0.075);
       this.safeSetTarget(this.gStressNoiseFilter.frequency, noiseFreq, now, 0.06);
       this.safeSetTarget(this.gStressToneFilter.frequency, toneCutoff, now, 0.06);
-      this.safeSetTarget(this.gStressOsc1.frequency, osc1Freq, now, 0.06);
-      this.safeSetTarget(this.gStressOsc2.frequency, osc2Freq, now, 0.06);
+      this.safeSetTarget(this.gStressOsc1.frequency, osc1Freq * resonance, now, 0.06);
+      this.safeSetTarget(this.gStressOsc2.frequency, osc2Freq * resonance, now, 0.06);
 
       // Intermittent muffled wing-spar / canopy-frame creak ticks under sustained high G
       const minCreakGap = clamp(0.54 - gStressNorm * 0.3, 0.22, 0.56);
@@ -1168,20 +1175,21 @@ export class DiscoSynthAudio {
     const audioDt =
       this.lastUpdateAudioTime >= 0 ? clamp(now - this.lastUpdateAudioTime, 0.001, 0.08) : 0.016;
     this.lastUpdateAudioTime = now;
-    const prevG = this.prevAbsG;
-    const gRate = (absG - prevG) / Math.max(0.008, audioDt);
-    this.prevAbsG = absG;
+    const prevG = this.prevSeatG;
+    const gRate = (panel.seat - prevG) / Math.max(0.008, audioDt);
+    this.prevSeatG = panel.seat;
+    const seatStress = clamp((Math.abs(panel.seat) - 3.2) / 3.3, 0, 1);
 
     if (this.o2BreathGain && this.o2BreathFilter) {
       // Continuous pressurized O2 regulator inhale/exhale cadence:
       // Whisper-subtle calm baseline (~15 breaths/min = 0.25 Hz) that deepens & accelerates under G-load (~36 breaths/min = 0.60 Hz)
-      const exertionNorm = clamp(Math.max(0, absG - 1.6) / 4.2, 0, 1);
+      const exertionNorm = clamp(Math.max(0, Math.abs(panel.seat) - 1.6) / 4.2, 0, 1);
       const breathHz = 0.25 + exertionNorm * 0.35;
       this.breathPhase = (this.breathPhase + audioDt * breathHz) % 1;
       const inhale = this.breathPhase < 0.44;
       const phaseU = inhale ? this.breathPhase / 0.44 : (this.breathPhase - 0.44) / 0.56;
       const envelope = Math.sin(phaseU * Math.PI);
-      const baseBreathVol = 0.0055 + exertionNorm * 0.014 + gStressNorm * 0.048;
+      const baseBreathVol = 0.0055 + exertionNorm * 0.014 + seatStress * 0.048;
       const o2Vol = clamp(
         baseBreathVol * Math.pow(Math.max(0, envelope), 0.78),
         0.0001,
@@ -1196,15 +1204,15 @@ export class DiscoSynthAudio {
     }
 
     if (this.gSuitGain && this.gSuitFilter) {
-      if (absG > 3.2) {
+      if (panel.seat > 3.2) {
         // Anti-G suit pneumatic trouser bladder inflation hiss spikes as G climbs and sustains softly under high-G bank
         const inflateSurge = clamp(Math.max(0, gRate) * 0.16, 0, 1);
         const suitVol = clamp(
-          0.012 + gStressNorm * 0.036 + inflateSurge * 0.045,
+          0.012 + seatStress * 0.036 + inflateSurge * 0.045,
           0.0001,
           0.088
         );
-        const suitFreq = 2500 + gStressNorm * 1150 + inflateSurge * 780;
+        const suitFreq = 2500 + seatStress * 1150 + inflateSurge * 780;
         this.safeSetTarget(this.gSuitGain.gain, suitVol, now, 0.045);
         this.safeSetTarget(this.gSuitFilter.frequency, suitFreq, now, 0.04);
       } else if (prevG > 2.6 && gRate < -1.8) {
@@ -1224,7 +1232,8 @@ export class DiscoSynthAudio {
     if (this.glocMuffleFilter) {
       // Exponential frequency sweep: 20000 Hz transparent -> 260 Hz deep underwater blackout muffle!
       const muffleCutoff = 20000 * Math.pow(260 / 20000, safeEarMuffle);
-      this.safeSetTarget(this.glocMuffleFilter.frequency, muffleCutoff, now, 0.08);
+      const mediumCutoff = panel.flight?.medium === 'submerged' ? 680 : panel.wet ? 2350 : 20000;
+      this.safeSetTarget(this.glocMuffleFilter.frequency, Math.min(muffleCutoff, mediumCutoff), now, 0.08);
     }
     if (safeEarMuffle > 0.22) {
       const bpmHeart = 76 + safeEarMuffle * 42;
@@ -1253,7 +1262,7 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.windFilter.frequency, windCutoff, now, 0.055);
       this.safeSetTarget(this.windSheenFilterL.frequency, sheenBase * 0.93 + sheenDrift, now, 0.06);
       this.safeSetTarget(this.windSheenFilterR.frequency, sheenBase * 1.07 - sheenDrift, now, 0.06);
-      this.safeSetTarget(this.windGain.gain, windVol, now, 0.055);
+      this.safeSetTarget(this.windGain.gain, panel.air ? windVol : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
 
       const betaBias = clamp(safeBeta * 0.75, -0.22, 0.22);
       const gentleSpread = Math.sin(safeTime * 0.85) * 0.08;
@@ -1279,8 +1288,8 @@ export class DiscoSynthAudio {
         rawThr > 0.03 || this.turbineSpool > 0.025 || safeBoostLevel > 0.02
           ? clamp(this.turbineSpool * 0.041 + safeBoostLevel * 0.048, 0.0001, 0.092)
           : 0.0001;
-      this.safeSetTarget(this.turbineOsc1.frequency, f1, now, 0.05);
-      this.safeSetTarget(this.turbineOsc2.frequency, f2, now, 0.05);
+      this.safeSetTarget(this.turbineOsc1.frequency, f1 * resonance, now, 0.05);
+      this.safeSetTarget(this.turbineOsc2.frequency, f2 * resonance, now, 0.05);
       this.safeSetTarget(this.turbineFilter.frequency, lpFreq, now, 0.05);
       this.safeSetTarget(
         this.turbineGain.gain,
@@ -1354,14 +1363,14 @@ export class DiscoSynthAudio {
     }
 
     // 2. Event SFX & Simulated Pilot Helmet Headset Warning Triggers
-    if (signals.playerStalled && !this.prevStalled) {
+    if (stallAlarm && !this.prevStalled) {
       this.triggerStallTapeStop(now);
     }
-    this.prevStalled = signals.playerStalled;
+    this.prevStalled = stallAlarm;
 
     // Intermittent Aviation Stall Reed Horn + Tactile Control-Column Stick-Shaker while stalled (100% DRY -> headsetBus!)
     if (this.stallShakerGain && this.stallShakerOsc) {
-      if (signals.playerStalled) {
+      if (stallAlarm) {
         const shakePulse = 0.5 + 0.5 * Math.sin(safeTime * 28.0);
         const shakerVol = clamp(0.085 + shakePulse * 0.055, 0.0001, 0.16);
         const shakerFreq = 26 + shakePulse * 6.5;
@@ -1372,7 +1381,9 @@ export class DiscoSynthAudio {
           this.triggerStallReedHorn(now);
         }
       } else {
-        this.safeSetTarget(this.stallShakerGain.gain, 0.0001, now, 0.045);
+        // Reuse the tactile transducer at a quieter, higher pitch for seat vibration.
+        this.safeSetTarget(this.stallShakerOsc.frequency, 48 + seatStress * 12, now, 0.04);
+        this.safeSetTarget(this.stallShakerGain.gain, 0.0001 + seatStress * 0.042, now, 0.045);
       }
     }
 
@@ -1396,17 +1407,24 @@ export class DiscoSynthAudio {
       this.triggerTerrainScrapeCrunch(now);
     }
     // GPWS Low-Terrain Dual-Tone Aviation Warning ("whoop-whoop" 520 -> 960 Hz, 100% DRY -> headsetBus!)
-    if (signals.playerTerrainWarn) {
+    if (panel.hazard === 'TERRAIN' || panel.hazard === 'SEABED') {
       if (now - this.lastTerrainPingTime >= 0.92) {
         this.lastTerrainPingTime = now;
-        this.triggerGpwsPullUpWhoop(now);
+        if (panel.wet) this.triggerCockpitPulse(now, 640, 320);
+        else this.triggerGpwsPullUpWhoop(now);
       }
     }
 
-    // Master Caution Dual-Chime (880 / 660 Hz) on Airframe Icing > 0.25 or Ultra-G (>7.4G / <-2.5G / G-LOC) -> headsetBus!
-    const safeIcing = Number.isFinite(signals.icingFactor) ? clamp(signals.icingFactor!, 0, 1) : 0;
-    const masterCautionNow =
-      safeIcing > 0.25 || safeGLoad > 7.4 || safeGLoad < -2.5 || Boolean(signals.playerGlocActive);
+    const releasing = panel.releaseReady;
+    const breaching = panel.flight?.medium === 'breaching';
+    if (!panel.hazard && now - this.lastCueTime > 0.28) {
+      if (breaching && !this.breaching) this.triggerCockpitPulse(now, 360, 920);
+      else if (releasing && !this.releasing) this.triggerCockpitPulse(now, 1180, 790);
+    }
+    this.releasing = releasing;
+    this.breaching = breaching;
+
+    const masterCautionNow = !!panel.hazard && !stallAlarm && !panel.near;
     if (masterCautionNow) {
       const freshEntry = !this.prevMasterCautionActive && now - this.lastMasterCautionTime >= 1.8;
       const periodicReminder = now - this.lastMasterCautionTime >= 4.8;
@@ -1458,11 +1476,11 @@ export class DiscoSynthAudio {
           this.triggerClap(now);
         }
 
-        if (!signals.playerStalled || step16 % 4 === 0) {
+        if (!stallAlarm || step16 % 4 === 0) {
           this.triggerBassNote(now, this.bassPatternHz[step16], step16 % 2 === 1 ? 0.14 : 0.2);
         }
 
-        if (!signals.playerStalled && signals.playerFlowScore > 0.62 && (step16 === 6 || step16 === 14)) {
+        if (!stallAlarm && signals.playerFlowScore > 0.62 && (step16 === 6 || step16 === 14)) {
           this.triggerDiscoRhodesChord(
             now,
             step16 === 14,
@@ -1470,7 +1488,7 @@ export class DiscoSynthAudio {
           );
         }
 
-        const margin = signals.playerStallMargin;
+        const margin = panel.air ? signals.playerStallMargin : 1;
         if (step16 % 4 === 2) {
           this.triggerHiHat(now, true, 0.14);
         } else if (margin < 0.65 && step16 % 2 === 1) {
@@ -2111,6 +2129,22 @@ export class DiscoSynthAudio {
     };
     osc.start(time);
     osc.stop(time + 0.14);
+  }
+
+  private triggerCockpitPulse(time: number, start: number, end: number): void {
+    if (!this.ctx || !this.headsetBus || this.muted || this.paused) return;
+    this.lastCueTime = time;
+    const tone = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    tone.frequency.setValueAtTime(start, time);
+    tone.frequency.exponentialRampToValueAtTime(end, time + 0.11);
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(0.07, time + 0.009);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.19);
+    tone.connect(gain).connect(this.headsetBus);
+    tone.onended = () => { tone.disconnect(); gain.disconnect(); };
+    tone.start(time);
+    tone.stop(time + 0.2);
   }
 
   private triggerApexWhipSnap(time: number): void {

@@ -1,3 +1,4 @@
+import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
 import { clamp } from '../sim/math';
@@ -980,7 +981,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       helmetHemiLight.intensity = 0.52 + inCloud * 0.16;
 
       // 3. Physiological Inertial G-Load Sag, Angular Head Inertia & Pilot Breathing Micro-Sway
-      const gLoad = craft.aero.gLoad ?? signals.playerGLoad ?? 1.0;
+      const panel = instruments(signals, craft);
+      const gLoad = panel.seat;
       const absG = Math.abs(gLoad);
       const gExert = clamp((absG - 3.2) / 2.6, 0, 1);
 
@@ -1002,7 +1004,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const breathSwayPitch = Math.cos(breathPhase) * (0.0020 + gExert * 0.0012);
 
       // Aerodynamic stall buffet & high-G airframe vibration micro-tremor
-      const buffet = clamp(Math.max(craft.aero.buffet ?? 0, craft.controls.stickShaker ?? 0), 0, 1);
+      const buffet = panel.air ? clamp(Math.max(craft.aero.buffet ?? 0, craft.controls.stickShaker ?? 0), 0, 1) : 0;
       const vibAmp = buffet * 0.0015 + clamp((absG - 4.2) / 3.5, 0, 1) * 0.0006;
       const vibX = Math.sin(simTime * 59.0) * vibAmp;
       const vibY = Math.cos(simTime * 71.0) * vibAmp;
@@ -1056,10 +1058,9 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       glocLevel = simGreyout;
 
       // 7. Peripheral Visor Optical Warning Bezel Glow (Crimson / Amber / Emerald-Cyan)
-      //    Keep 3.2G..7.2G exhilarating without screaming crimson; trigger Over-G crimson only near ultra-G (>7.2G / <-2.4G) or active G-LOC!
-      const terrainWarn = Boolean(craft.aero.terrainProximityWarn ?? signals.playerTerrainWarn);
-      const stallWarn = Boolean(craft.aero.isStalled || signals.playerStalled);
-      const overGWarn = gLoad > 7.2 || gLoad < -2.4 || simGreyout > 0.15 || Boolean(craft.aero.glocActive);
+      const terrainWarn = panel.near;
+      const stallWarn = panel.stalled;
+      const overGWarn = panel.overload || simGreyout > 0.15 || panel.blackout;
       const icingWarn =
         (signals.icingFactor ?? craft.aero.icingFactor ?? 0) > 0.12 ||
         (signals.frostOnGlass ?? craft.aero.frostOnGlass ?? 0) > 0.18;
@@ -1073,7 +1074,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
         const pulse = 0.55 + 0.45 * Math.sin(simTime * pulseHz);
         warnTarget = 0.65 + pulse * 0.35;
         targetWarnColor.setRGB(0.86, 0.10, 0.18);
-      } else if (icingWarn || shearWarn) {
+      } else if (panel.air && (icingWarn || (shearWarn && !panel.releaseReady))) {
         const pulse = 0.62 + 0.38 * Math.sin(simTime * 6.5);
         warnTarget = 0.48 + pulse * 0.34;
         targetWarnColor.setRGB(0.86, 0.56, 0.10);
@@ -1090,7 +1091,12 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       radioRxSmooth += (rxTarget - radioRxSmooth) * (1 - Math.exp(-safeDt * 14.0));
 
       let advTarget = 0;
-      if (radioRxActive) {
+      if (warnTarget > 0) {
+        advTarget = 0;
+      } else if (panel.releaseReady || panel.flight?.medium === 'breaching') {
+        advTarget = 0.42 + 0.12 * Math.sin(simTime * 18);
+        targetAdvisoryColor.setRGB(0.12, 0.95, 0.76);
+      } else if (radioRxActive) {
         const commsPulse = 0.65 + 0.35 * Math.sin(simTime * 12.0);
         // Whisper-subtle 0.24 peak on normal VHF RX so bold bezel lighting stays exclusive to flight hazards
         advTarget = 0.16 + commsPulse * 0.08;

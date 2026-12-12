@@ -1095,7 +1095,10 @@ export class TerrainField {
             ? waterY - 9.2 + 2.0 * fbm2D(x, z, seed + 419, 0.005)
             : cfg.baseAltitude + 2;
 
-        const h = this.applyWaterfallAlcoves(lerp(landH, riverBedY, riverMask * (1 - karstPresence * 0.75)), x, z);
+        let h = this.applyWaterfallAlcoves(lerp(landH, riverBedY, riverMask * (1 - karstPresence * 0.75)), x, z);
+        // Scoured delta reaches taper into the existing shallow karst portal.
+        const channel = 1 - smoothstep(18, 65, dCanyon);
+        h -= 16 * channel * smoothstep(4, 8, waterY - h) * smoothstep(50, 150, Math.abs(z));
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -1360,6 +1363,8 @@ export class TerrainField {
         const riverBedY = waterDatum - 8.5 + 1.8 * fbm2D(x, z, seed + 907, 0.006);
         h = lerp(h, riverBedY, riverMask);
         h = this.applyWaterfallAlcoves(h, x, z);
+        // The southern shelf falls away to a cross-current beyond the sea arch.
+        h -= 19 * smoothstep(470, 610, z) * smoothstep(3, 6, waterDatum - h);
 
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
@@ -1793,7 +1798,8 @@ export class TerrainField {
     pos: Vec3,
     forwardDir: Vec3,
     samples = 24,
-    stepMeters = 35
+    stepMeters = 35,
+    submerged = false
   ): number[] {
     const count = Math.max(1, Math.floor(samples));
     const step = Math.max(1, stepMeters);
@@ -1810,7 +1816,7 @@ export class TerrainField {
       const sz = pos.z + dirZ * dist;
       const h = this.heightAt(sx, sz);
       const wl = this.waterHeightAt(sx, sz);
-      const surface = wl > -900 ? Math.max(h, wl) : h;
+      const surface = !submerged && wl > -900 ? Math.max(h, wl) : h;
       out[i] = surface - pos.y;
     }
     return out;

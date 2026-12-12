@@ -1,3 +1,5 @@
+import { clearanceWarning, instruments, recoveryAction, timedAction } from './flightInstruments';
+import { LoadScope } from './loadScope';
 import * as THREE from 'three';
 import { bodyAxes, clamp, type Vec3 } from '../sim/math';
 import type {
@@ -19,6 +21,7 @@ export interface CrtTacticalContext {
   rivals: readonly AircraftState[];
   orbitingBodies: readonly OrbitingBodyRuntime[];
   windVec: Vec3;
+  report?: readonly string[];
   surfaceGravity?: number;
   planetName?: string;
   /** Remaining seconds of active CWP / CRT Built-In Test (BITE) flash */
@@ -97,6 +100,11 @@ const MODE_ORDER: readonly CrtDisplayMode[] = ['aero', 'nav', 'orbit'];
 // without modifying cockpitBuilder.ts or worldRenderer.ts!
 let globalCrtMode: CrtDisplayMode = 'aero';
 let globalCrtModeSeq = 0;
+let polarSelected = false;
+
+export function showingPolar(): boolean {
+  return globalCrtMode === 'aero' && polarSelected;
+}
 let globalCrtTacticalContext: CrtTacticalContext | null = null;
 
 export function getGlobalCrtMode(): CrtDisplayMode {
@@ -104,6 +112,7 @@ export function getGlobalCrtMode(): CrtDisplayMode {
 }
 
 export function setGlobalCrtMode(mode: CrtDisplayMode): CrtDisplayMode {
+  polarSelected = mode === 'aero' && globalCrtMode === 'aero' && !polarSelected;
   globalCrtMode = mode;
   globalCrtModeSeq += 1;
   return globalCrtMode;
@@ -112,6 +121,7 @@ export function setGlobalCrtMode(mode: CrtDisplayMode): CrtDisplayMode {
 export function cycleGlobalCrtMode(): CrtDisplayMode {
   const idx = MODE_ORDER.indexOf(globalCrtMode);
   const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+  polarSelected = false;
   globalCrtMode = next;
   globalCrtModeSeq += 1;
   return next;
@@ -188,7 +198,15 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
   // Peak-hold memory for T2 8-sector Coanda EQ
   private readonly eqPeaks = new Float32Array(8);
+  private readonly loads = new LoadScope();
   private accumDraw = 0;
+  private lastRecovery?: string;
+  private lastCue?: string;
+  private lastTiming?: string;
+  private lastCarve?: string;
+  private lastMedium?: string;
+  private lastRadio = false;
+  private lastReport?: readonly string[];
   private simTimeClock = 0;
   private modeOverride: CrtDisplayMode | null = null;
   private lastSeenGlobalModeSeq = globalCrtModeSeq;
@@ -465,14 +483,41 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       }
     }
 
-    // Immediate repaint when global CRT mode switches; otherwise throttle repaint to ~30Hz
+    const tactical = globalCrtTacticalContext ?? this.localTacticalCtx;
+    const data = signals && instruments(signals, craft);
+    if (signals && data) {
+      const region = data.flight?.world ?? tactical?.planetName ?? '';
+      const hit = signals.hitBurstPos;
+      const impact = hit && Math.hypot(hit.x - craft.pos.x, hit.y - craft.pos.y, hit.z - craft.pos.z) < 2;
+      const { controls, omega } = craft;
+      const steady = !controls.boostRequested && Math.hypot(omega.x, omega.y, omega.z) < 0.4 &&
+        Math.max(Math.abs(controls.pitch), Math.abs(controls.roll), Math.abs(controls.yaw)) < 0.35;
+      this.loads.update(data, signals, region + craft.tier,
+        craft.decohered || !!craft.aero.glocRecovering || !!impact, steady);
+    }
+
+    // Never hold an expired instruction on glass for the rest of a 30 Hz
+    // refresh interval. FlightState mutates in place, so compare the values.
+    const recovery = data && recoveryAction(data);
+    const timing = data && timedAction(data);
+    const flight = data?.flight;
+    const report = !recovery && !timing ? tactical?.report : undefined;
+    const changed = report !== this.lastReport || timing !== this.lastTiming || recovery !== this.lastRecovery ||
+      flight?.cue !== this.lastCue || flight?.carve !== this.lastCarve || flight?.medium !== this.lastMedium ||
+      radioRxActive !== this.lastRadio;
     const modeChanged = this.lastSeenGlobalModeSeq !== globalCrtModeSeq;
     const activeMode = this.getMode();
     this.accumDraw += safeDt;
-    if (!modeChanged && this.accumDraw < 0.032) return;
+    if (!changed && !modeChanged && this.accumDraw < 0.032) return;
+    this.lastRecovery = recovery;
+    this.lastCue = flight?.cue;
+    this.lastTiming = timing;
+    this.lastCarve = flight?.carve;
+    this.lastMedium = flight?.medium;
+    this.lastRadio = radioRxActive;
+    this.lastReport = report;
     this.accumDraw = 0;
 
-    const tactical = globalCrtTacticalContext ?? this.localTacticalCtx;
     const ctx = this.ctx;
     ctx.drawImage(
       activeMode === 'aero' ? this.aeroBackdropCanvas : this.radarBackdropCanvas,
@@ -480,21 +525,85 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    this.drawModeHeaderBar(ctx, activeMode, radioRxActive, tactical, beatPhase);
+    this.drawModeHeaderBar(ctx, activeMode, !!report || (radioRxActive && !recovery && !timing), tactical, beatPhase);
+    const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
+      !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
-    if (activeMode === 'aero') {
+    // In water or transit never paint an air-only stall polar or terrain projection.
+    if (signals && data && (report || (activeMode === 'aero' && (!showingPolar() || !data.air)))) {
+      this.loads.draw(ctx, data, signals.simTime, report);
+    } else if (activeMode === 'aero') {
       this.drawClimateHeaderStrip(ctx, craft, signals);
       this.drawLissajousScope(ctx, craft, signals);
-      this.drawForwardTerrainProfile(ctx, craft, beatPhase);
+      this.drawForwardTerrainProfile(ctx, craft, beatPhase, terrainWarn);
     } else if (activeMode === 'nav') {
       this.drawDopplerNavRadar(ctx, craft, tactical, beatPhase);
     } else {
       this.drawOrbitGravPlanner(ctx, craft, tactical, beatPhase);
     }
 
-    this.drawRightPanel(ctx, craft, beatPhase, tactical);
-    this.drawSlipAndWindVector(ctx, craft, beatPhase);
+    if (report && data) {
+      ctx.drawImage(this.scanlineCanvas, 0, 0);
+      this.texture.needsUpdate = true;
+      return;
+    }
+    // A scaled copy of the full scope makes depth and bed indistinguishable
+    // at cockpit distance. Give each a full-width dial beside the map.
+    const waterPanel = data?.wet && activeMode !== 'aero';
+    if (waterPanel) {
+      const x = RIGHT_X + RIGHT_W / 2;
+      const value = (m: number | null) => m === null ? '—' : Math.round(m) + 'm';
+      ctx.save();
+      ctx.fillStyle = '#03131b';
+      ctx.fillRect(RIGHT_X, RIGHT_Y, RIGHT_W, RIGHT_H);
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 31px monospace';
+      ctx.fillStyle = '#f1ffff';
+      ctx.fillText('DEPTH', x, 57);
+      ctx.fillText('BED', x, 150);
+      ctx.font = 'bold 52px monospace';
+      ctx.fillStyle = '#54ffeb';
+      ctx.fillText(value(data.depth), x, 108, RIGHT_W - 8);
+      ctx.fillStyle = data.near ? '#ff5890' : data.lowBed ? '#ffcf65' : '#54ffeb';
+      ctx.fillText(value(data.clearance), x, 201, RIGHT_W - 8);
+      ctx.font = 'bold 34px monospace';
+      ctx.fillStyle = data.reserve !== null && data.reserve < 0.2 ? '#ff5890' : '#f1ffff';
+      ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
+      ctx.restore();
+    } else if (signals && data && activeMode !== 'aero' && !data.air) {
+      ctx.save();
+      ctx.translate(RIGHT_X, RIGHT_Y - 20);
+      ctx.scale(RIGHT_W / CRT_W, RIGHT_H / 299);
+      this.loads.draw(ctx, data, signals.simTime);
+      ctx.restore();
+    } else if (activeMode !== 'aero' || !data || (showingPolar() && data.air)) {
+      this.drawRightPanel(ctx, craft, beatPhase, tactical, terrainWarn);
+      this.drawSlipAndWindVector(ctx, craft, beatPhase);
+    }
 
+    // A single luminous strip on the physical glass, even on the nav,
+    // orbit and polar pages. Keep the canopy sightline clear in Pure Flow.
+    const mapOrPolar = activeMode !== 'aero' || (showingPolar() && data?.air);
+    const strip = recovery || timing || (mapOrPolar && flight?.cue.trim()) ||
+      (waterPanel && flight?.medium.toUpperCase());
+    if (strip && data) {
+      ctx.save();
+      const release = data.releaseReady || timing === 'PULL UP AT VENT';
+      ctx.fillStyle = recovery ? '#480e22' : release ? '#08413a' : '#45300b';
+      ctx.fillRect(4, 269, CRT_W - 8, 47);
+      ctx.fillStyle = recovery ? '#ff6891' : release ? '#58ffae' : '#ffcf65';
+      if (release && data.windowSec > 0) {
+        // The propulsion window counts down in simulation time.
+        ctx.fillRect(11, 309, (CRT_W - 22) * clamp(data.windowSec / 0.45, 0, 1), 7);
+      }
+      ctx.fillRect(4, 269, 7, 47);
+      ctx.fillRect(CRT_W - 11, 269, 7, 47);
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 37px monospace';
+      ctx.fillStyle = '#fff2dd';
+      ctx.fillText(strip, CRT_W / 2, 303, CRT_W - 36);
+      ctx.restore();
+    }
     ctx.drawImage(this.scanlineCanvas, 0, 0);
     this.texture.needsUpdate = true;
   }
@@ -1056,7 +1165,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
   private drawForwardTerrainProfile(
     ctx: CanvasRenderingContext2D,
     craft: AircraftState,
-    beatPhase: number
+    beatPhase: number,
+    terrainWarnFlag: boolean
   ): void {
     const stripX = RADAR_STRIP_X;
     const stripY = RADAR_STRIP_Y;
@@ -1163,7 +1273,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const span = Math.max(90, maxAbs * 1.15);
     const reliefSpan = Math.max(18, maxRel - minRel);
     const scanPhase = (craft.pos.z * 0.018 + craft.pos.x * 0.012) % (Math.PI * 2);
-    const flatPlateau = maxRel - minRel < 14;
+    const flatPlateau = !craft.aero.overWater && maxRel - minRel < 14;
     const invCountMinus1 = 1 / Math.max(1, count - 1);
     const proximityWeight = clamp(1 - -maxRel / 140, 0.25, 0.85);
     const upCap = Math.min(95, span * 0.65);
@@ -1268,7 +1378,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       reliefSpan,
       proximityWeight
     );
-    const terrainWarnFlag = Boolean(craft.aero.terrainProximityWarn);
     for (let i = 1; i < count; i++) {
       const f0 = (i - 1) * invCountMinus1;
       const f1 = i * invCountMinus1;
@@ -1354,7 +1463,19 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.closePath();
     ctx.fill();
 
-    // 5. NEW: 4.0-Second Velocity-Projected Trajectory Line (clears or impacts terrain crest!)
+    // Airborne radar samples the surface. A straight-line projection into that
+    // surface cannot predict a seabed strike during a cleared dive or breach.
+    if (!terrainWarnFlag && craft.aero.overWater && (craft.aero.agl ?? Infinity) < 12 && craft.aero.waterDepth != null) {
+      ctx.font = 'bold 8.3px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#42ffd2';
+      ctx.fillText('WATERLINE', stripX + 6, stripY + 9);
+      ctx.textAlign = 'right';
+      ctx.fillText(`COLUMN ${Math.round(craft.aero.waterDepth)}M`, stripX + stripW - 6, stripY + 9);
+      ctx.textAlign = 'left';
+      return;
+    }
+
+    // 5. 4.0-Second Velocity-Projected Trajectory Line (clears or impacts terrain crest!)
     const vHoriz = Math.max(18, Math.hypot(craft.vel.x, craft.vel.z));
     const vy = craft.vel.y;
     const maxSampleDist = 840;
@@ -2345,7 +2466,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx: CanvasRenderingContext2D,
     craft: AircraftState,
     beatPhase: number,
-    tactical: CrtTacticalContext | null
+    tactical: CrtTacticalContext | null,
+    terrainWarn: boolean
   ): void {
     const x = RIGHT_X;
     const y = RIGHT_Y;
@@ -2648,7 +2770,6 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const venturiBoost = craft.aero.venturiBoost ?? 0;
     const slingshotPulse = craft.aero.slingshotPulse ?? 0;
     const gravPull = craft.aero.gravityWellPull ?? 0;
-    const terrainWarn = Boolean(craft.aero.terrainProximityWarn);
 
     ctx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = terrainWarn

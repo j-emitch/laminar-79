@@ -1,3 +1,6 @@
+import { instructorTemplate, pitchText } from '../src/hud/pitchGuidance';
+import { createFlight } from '../src/sim/flightMastery';
+import { helmetChannel, RadioCaption } from '../src/hud/helmetChannel';
 import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import {
@@ -178,7 +181,9 @@ describe('Item D — Attention-Tiered HUD DirectiveDirector & Contextual Pilot C
     );
     expect(gate2.directive.stage).toBe('hero');
     expect(gate2.directive.category).toBe('FLIGHT DIRECTIVE');
-    expect(gate2.directive.headline).toContain('APEX WHIP');
+    expect(gate2.directive.headline).toContain('BANK RIGHT');
+    expect(gate2.directive.keyHint).toBe('[D] ROLL RIGHT');
+    expect(JSON.stringify(gate2.directive)).not.toMatch(/SALUTE|WHIP|BOOST/i);
 
     // Complete all 5 gates -> SORTIE COMPLETE gold hero banner
     const done = dir.update(
@@ -212,6 +217,7 @@ describe('Item D — Attention-Tiered HUD DirectiveDirector & Contextual Pilot C
         alocRecovery: 0.85,
         recentGlocWakeUp: true,
         isStalled: true,
+        alpha: 0.32,
       }),
       0.1
     );
@@ -388,5 +394,141 @@ describe('Item D — Attention-Tiered HUD DirectiveDirector & Contextual Pilot C
     );
     expect(nanGate.directive.dockLabel).not.toContain('NaN');
     expect(nanGate.directive.headline).not.toContain('NaN');
+  });
+});
+
+describe('Live pitch guidance', () => {
+  it('updates both calibration gates, even during a paused hero and a paged instructor call', () => {
+    const dir = new DirectiveDirector();
+    const rings = ENCOUNTERS.find(e => e.id === 'calibration')!.calibrationRings!;
+    dir.resetForEncounter(makeSeed({ encounterId: 'calibration', calibrationGateCount: rings.length }));
+    for (let i = 0; i < 3; i++) dir.update(makeInput(), 0.2);
+    for (const index of [2, 3]) {
+      const gate = rings[index];
+      const input = makeInput({ encounterId: 'calibration', calibrationGateIndex: index, calibrationGateKind: gate.kind });
+      const view = dir.update(input, 0.1).directive;
+      const progress = view.progress;
+      const caption = new RadioCaption();
+      caption.tune(instructorTemplate(gate.instructorPrompt!), 6);
+      let page = caption.advance(0);
+      while (page && !page.includes('{')) page = caption.advance(0.2);
+      for (const invertPitch of [false, true, false]) {
+        const key = (index === 2) === invertPitch ? 'W' : 'S';
+        dir.update({ ...input, invertPitch }, 0);
+        expect(view.progress).toBe(progress);
+        expect(view.keyHint).toContain(`[${key}]`);
+        if (index === 3) expect(view.body).toContain(`[${key}]`);
+        expect(pitchText(caption.advance(0), invertPitch)).toContain(index === 2 ? `(${key})` : `push ${key}`);
+      }
+    }
+    expect(pitchText(instructorTemplate('Heading (W) or (S)'), true)).toBe('Heading (W) or (S)');
+  });
+
+  it('refreshes a live greyout insight, then follows wing incidence through wake and reattachment', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed());
+    for (let i = 0; i < 31; i++) dir.update(makeInput({ greyoutLevel: 0.4 }), 0.25);
+    const { insight, directive } = dir.getSnapshot();
+    expect(insight.keyHint).toContain('[W]');
+    const input = makeInput({ invertPitch: true, alpha: 0.3, isStalled: true });
+    dir.update(input, 0);
+    expect(insight.keyHint).toContain('[S]');
+    expect(insight.body).toContain('[S]');
+    dir.update({ ...input, recentGlocWakeUp: true }, 0.1);
+    expect(directive.body).toContain('NOSE DOWN [S]');
+    dir.update({ ...input, invertPitch: false }, 0);
+    expect(directive.body).toContain('NOSE DOWN [W]');
+    dir.update({ ...input, alpha: -0.3 }, 0.1);
+    expect(directive.body).toContain('NOSE UP [W]');
+    dir.update({ ...input, alpha: 0.01 }, 0.1);
+    expect(directive.body).toContain('CENTER');
+    dir.update({ ...input, isStalled: false }, 0.1);
+    expect(directive.body + directive.keyHint).not.toMatch(/STALL|\[[WS]\]/);
+  });
+});
+
+describe('One helmet channel', () => {
+  it('holds recovery over a new gate and R, yields to terrain and then delivers the pending gate', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed({ encounterId: 'calibration', calibrationGateCount: 5 }));
+    const input = makeInput({ encounterId: 'calibration', calibrationGateIndex: 0, calibrationGateTotal: 5 });
+    for (let i = 0; i < 6; i++) dir.update(input, 0.1);
+    const wake = dir.update({ ...input, recentGlocWakeUp: true }, 0.1);
+    const gate = { ...input, calibrationGateIndex: 1, calibrationGateKind: 'bank', alocRecovery: 0.8 };
+    for (let i = 0; i < 43; i++) {
+      const terrain = i === 2;
+      dir.update({ ...gate, terrainHazard: terrain, activeHazard: terrain, oberthWindow: 0.8 }, 0.1);
+      expect(wake.directive.category).toBe('EMERGENCY RECOVERY');
+      expect(helmetChannel(wake, terrain ? 'TERRAIN' : '', 'course', 'bearing', false, true))
+        .toBe(terrain ? 'hazard' : 'directive');
+    }
+    dir.update({ ...gate, alocRecovery: 0 }, 0.2);
+    expect(wake.directive.headline).toContain('GATE 02');
+    expect(wake.directive.stage).toBe('hero');
+  });
+
+  it('interrupts live guidance, radio and insights on a hazard and strips the overlay in Pure Flow', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed());
+    const snapshot = dir.update(makeInput(), 0.1);
+    expect(helmetChannel(snapshot, '', '', 'radio', false)).toBe('directive');
+    expect(helmetChannel(snapshot, '', 'Release', 'radio', false)).toBe('guidance');
+    expect(helmetChannel(snapshot, 'STALL', 'Release', 'radio', false)).toBe('hazard');
+    expect(helmetChannel(snapshot, 'STALL', 'Release', 'radio', true)).toBe('off');
+    for (let i = 0; i < 80; i++) dir.update(makeInput({ recentThrottleDetent: true }), 0.1);
+    expect(helmetChannel(snapshot, '', '', 'radio', false)).toBe('radio');
+    expect(helmetChannel(snapshot, '', '', '', false)).toBe('insight');
+  });
+
+  it('keeps requested vectors above routine depth or transit, below hazards and off in Pure Flow', () => {
+    const dir = new DirectiveDirector();
+    dir.resetForEncounter(makeSeed());
+    const snapshot = dir.update(makeInput(), 0.1);
+    const radio = new RadioCaption();
+    radio.tune('DEPTH 33M • BED 25M', 3, true, true);
+    radio.tune('ambient', 5);
+    const report = radio.advance(1);
+    expect(report).toBe('DEPTH 33M • BED 25M');
+    expect(helmetChannel(snapshot, '', 'Current', report, false, radio.requested)).toBe('radio');
+    expect(helmetChannel(snapshot, 'SEABED', 'Current', report, false, radio.requested)).toBe('hazard');
+    expect(helmetChannel(snapshot, '', '→ ORION', report, true, radio.requested)).toBe('off');
+    expect(radio.advance(2)).toBe('');
+    expect(radio.requested).toBe(false);
+  });
+
+  it('drops a stale vector across entry, changing lessons, breach and handoff', () => {
+    const radio = new RadioCaption();
+    const flight = createFlight('twin_mirrors');
+    radio.advance(0, flight);
+    for (const change of [
+      () => { flight.medium = 'submerged'; },
+      () => { flight.cue = 'PULL UP AT VENT'; },
+      () => { flight.medium = 'breaching'; },
+      () => { flight.destination = 'roche_slingshot'; },
+      () => { flight.medium = 'air'; },
+      () => { flight.transit = 0.03; },
+      () => { flight.transit = 0; },
+      () => { flight.world = 'roche_slingshot'; },
+    ]) {
+      radio.tune('previous vector', 4, true, true);
+      expect(radio.advance(0.1, flight)).toBe('previous vector');
+      change();
+      expect(radio.advance(0.1, flight)).toBe('');
+      expect(radio.requested).toBe(false);
+    }
+  });
+
+  it('pages captions on flight time, pauses, replaces and clears without stale words', () => {
+    const radio = new RadioCaption();
+    radio.tune('A'.repeat(72) + ' second', 6);
+    expect(radio.advance(2.9)).toBe('A'.repeat(72));
+    expect(radio.advance(0)).toBe('A'.repeat(72));
+    expect(radio.advance(0.1)).toBe('second');
+    expect(radio.advance(3)).toBe('');
+    radio.tune('new', 5, false);
+    expect(radio.advance(0)).toBe('new');
+    expect(radio.squelch).toBe(false);
+    radio.clear();
+    expect(radio.advance(0)).toBe('');
   });
 });

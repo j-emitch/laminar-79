@@ -1,0 +1,216 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultDossier, hydrateChart } from '../src/ai/dossier';
+import { region } from '../src/campaign/expedition';
+import { retryApproach } from '../src/campaign/flightLessons';
+import { expeditionVector } from '../src/campaign/routeBoard';
+import { RadioCaption } from '../src/hud/helmetChannel';
+import { CockpitCrtDisplay, setGlobalCrtMode, setGlobalCrtTacticalContext } from '../src/cockpit/crtDisplay';
+import { instruments, recoveryAction, timedAction } from '../src/cockpit/flightInstruments';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
+import { FlightJudge } from '../src/sim/flightJudge';
+
+function waterFlight(tier: 'stardust' | 'velvet_saucer', inbound = false) {
+  const sim = new FluidSimEngine(1979);
+  const judge = new FlightJudge();
+  const enc = region('twin_mirrors');
+  const dossier = createDefaultDossier();
+  dossier.chart.qualifications.push('ridge');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true,
+    arrivalTick: inbound ? 3654 : undefined, hudDisabledPureFlow: inbound, spawns: [{
+    id: 'player', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
+    pos: inbound ? { ...enc.playerSpawnPos, y: 1610 } : enc.playerSpawnPos,
+    vel: enc.playerSpawnVel, upgrades: dossier.upgrades,
+  }] });
+  const p = sim.getPlayer()!;
+  hydrateChart(p, enc.id, dossier);
+  return { sim, judge, p };
+}
+
+describe('the physical display between ordinary repaints', () => {
+  let display: CockpitCrtDisplay;
+  let glass: string[];
+  beforeEach(() => {
+    // Keep the last displayed text until the next full backdrop repaint.
+    glass = [];
+    const gradient = () => ({ addColorStop() {} });
+    let backdrop: unknown;
+    const ctx = new Proxy({
+      createLinearGradient: gradient, createRadialGradient: gradient,
+      drawImage(image: unknown) {
+        backdrop ??= image;
+        if (image === backdrop) glass.length = 0;
+      },
+      fillText(text: string) { glass.push(text); },
+    }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
+    display = new CockpitCrtDisplay();
+  });
+  afterEach(() => {
+    setGlobalCrtMode('aero');
+    setGlobalCrtTacticalContext(null);
+    display.texture.dispose();
+    vi.unstubAllGlobals();
+  });
+
+  it('withdraws a cleared bearing even if retry leaves the exact same lesson cue', () => {
+    const sim = new FluidSimEngine(1979);
+    const judge = new FlightJudge();
+    const enc = region('calibration');
+    sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, hudDisabledPureFlow: true, spawns: [{
+      id: 'player', name: 'Pilot', isPlayer: true, tier: 'sol_drifter', autoTrim: true,
+      pos: enc.playerSpawnPos, vel: enc.playerSpawnVel, upgrades: createDefaultDossier().upgrades,
+    }] });
+    const p = sim.getPlayer()!;
+    const radio = new RadioCaption();
+    const frame = () => {
+      const s = sim.step({});
+      judge.step(p, s);
+      setGlobalCrtTacticalContext({
+        landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+        windVec: { x: 0, y: 0, z: 0 }, report: radio.cockpitReport(p.flight),
+      });
+      display.update(p, s.beatPhase, FIXED_DT, s);
+    };
+    for (let i = 0; i < 360; i++) frame();
+    const cue = p.flight!.cue;
+    const bearing = expeditionVector(sim);
+    radio.tune(bearing, 6, true, true, p.flight);
+    frame();
+    expect(glass).toContain('VHF 243 · R TO REPEAT');
+    expect(retryApproach(sim, judge)).toBe(true);
+    radio.clear();
+    frame();
+    expect(p.flight!.cue).toBe(cue);
+    expect(expeditionVector(sim)).not.toBe(bearing);
+    expect(glass).not.toContain('VHF 243 · R TO REPEAT');
+    expect(glass).toContain(cue);
+  });
+
+  it.each(['aero', 'nav', 'orbit'] as const)('answers a Pure Flow arrival request on %s until a timed dive', mode => {
+    const { sim, judge, p } = waterFlight('velvet_saucer', true);
+    const radio = new RadioCaption();
+    const flight = p.flight!;
+    const signals = sim.step({});
+    expect(sim.passage.inbound).toBe(true);
+    const vector = expeditionVector(sim);
+    expect(vector).toContain('Descend below 850 m');
+    radio.tune(vector, 6, true, true, flight);
+    setGlobalCrtMode(mode);
+    const report = radio.cockpitReport(flight);
+    expect(report?.join(' ')).toBe(vector);
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, report,
+    });
+    display.update(p, signals.beatPhase, FIXED_DT, signals);
+    expect(glass).toEqual(expect.arrayContaining([...report!, 'VHF 243 · R TO REPEAT', 'RSV 100%']));
+    expect(radio.advance(5.99, flight)).toBe(vector);
+    expect(radio.cockpitReport(flight)).toBe(report);
+    expect(radio.advance(0.02, flight)).toBe('');
+    expect(radio.cockpitReport(flight)).toBeUndefined();
+
+    // Even if the request was already forwarded before physics advanced,
+    // the action overrides it on the first painted frame.
+    expect(retryApproach(sim, judge)).toBe(true);
+    const entry = sim.step({});
+    judge.step(p, entry);
+    expect(flight.cueAction).toBe('dive');
+    glass.length = 0;
+    display.update(p, entry.beatPhase, FIXED_DT, entry);
+    expect(glass).toContain(flight.cue);
+    expect(glass).not.toContain('VHF 243 · R TO REPEAT');
+  });
+
+  it.each(['nav', 'orbit'] as const)('keeps actual depth and bed beside the %s map', mode => {
+    const { sim, judge, p } = waterFlight('stardust');
+    expect(retryApproach(sim, judge)).toBe(true);
+    setGlobalCrtMode(mode);
+    for (let i = 0; i < 600; i++) {
+      const signals = sim.step({ player: { ...createEmptyRawKeys(), throttleMode: 'persistent',
+        pitchDown: i >= 17 && i < 65, throttleUp: i >= 17 && i < 99,
+      } });
+      judge.step(p, signals);
+      const flight = p.flight!;
+      if (flight.cue !== 'PULL UP AT VENT') continue;
+      display.update(p, signals.beatPhase, FIXED_DT, signals);
+      expect(glass).toEqual(expect.arrayContaining(['DEPTH', Math.round(flight.depthM) + 'm',
+        'BED', Math.round(flight.bottomClearanceM!) + 'm', 'RSV 100%', flight.cue]));
+      return;
+    }
+    throw new Error('Vent missed');
+  });
+
+  it.each(['nav', 'orbit'] as const)('carries a steep breach into a recoverable %s exit', mode => {
+    const { sim, judge, p } = waterFlight('velvet_saucer');
+    const raw = { ...createEmptyRawKeys(), throttleMode: 'persistent' } as const;
+    for (let i = 0; i < 53; i++) judge.step(p, sim.step({ player: raw }));
+    expect(retryApproach(sim, judge)).toBe(true);
+    setGlobalCrtMode(mode);
+    let pull = Infinity, lower = Infinity, heading = false;
+    for (let i = 0; i < 1700; i++) {
+      const signals = sim.step({ player: { ...raw, throttleUp: i >= 14 && i < 95,
+        pitchDown: (i >= 14 && i < 61) || (i >= lower && i < lower + 42),
+        pitchUp: i >= pull && i < pull + 108,
+      } });
+      judge.step(p, signals);
+      const cue = p.flight!.cue;
+      if (cue === 'PULL UP AT VENT') pull = Math.min(pull, i + 32);
+      if (cue !== 'LOWER NOSE GENTLY' && cue !== 'HOLD HEADING' && !cue.includes('CRADLE EARNED')) continue;
+      display.update(p, signals.beatPhase, FIXED_DT, signals);
+      expect(glass).toContain(cue);
+      if (cue.includes('CRADLE EARNED')) {
+        expect(Number.isFinite(lower) && heading).toBe(true);
+        return;
+      }
+      expect(timedAction(instruments(signals, p))).toBe(cue);
+      if (cue === 'LOWER NOSE GENTLY') lower = Math.min(lower, i + 25);
+      else heading = true;
+    }
+    throw new Error('No recovery after correcting the breach');
+  });
+
+  it.each([1, 2, 4, 6])('withdraws boost and overrides the old cue on the first frame (stride %i)', stride => {
+    for (const overload of [false, true]) {
+      const sim = new FluidSimEngine(1979);
+      const judge = new FlightJudge();
+      const enc = region('calibration');
+      sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [{
+        id: 'player', name: 'Pilot', isPlayer: true, tier: 'sol_drifter', autoTrim: true,
+        pos: enc.playerSpawnPos, vel: enc.playerSpawnVel, upgrades: createDefaultDossier().upgrades,
+      }] });
+      const p = sim.getPlayer()!;
+      let seen = false, withdrawn = false;
+      for (let i = 0; i < (overload ? 640 : 210); i++) {
+        const raw = overload ? {
+          throttleUp: true, boost: true, pitchUp: (i >= 420 && i < 473) || (i >= 569 && i < 614),
+          pitchDown: i >= 473 && i < 569,
+        } : { pitchUp: i < 72, rollRight: i < 72, boost: i >= 165 && i < 189 };
+        const s = sim.step({ player: { ...createEmptyRawKeys(), throttleMode: 'persistent', ...raw } });
+        judge.step(p, s);
+        if (i % stride) continue;
+        display.update(p, s.beatPhase, FIXED_DT * stride, s);
+        const data = instruments(s, p);
+        const recovery = recoveryAction(data);
+        if (recovery) {
+          expect(glass).toContain(recovery);
+          expect(timedAction(data)).toBe('');
+          expect(data.releaseReady).toBe(false);
+        }
+        if (overload) {
+          seen ||= data.overload;
+          withdrawn ||= data.blackout;
+        } else {
+          const live = data.carve === 'released';
+          expect(data.windowSec > 0).toBe(live);
+          expect(data.releaseReady).toBe(live);
+          expect(timedAction(data) === 'TAP N · BOOST').toBe(live);
+          expect(glass.filter(text => text === 'TAP N · BOOST')).toHaveLength(live ? 1 : 0);
+          seen ||= live;
+          withdrawn ||= seen && !live;
+        }
+      }
+      expect(seen && withdrawn).toBe(true);
+    }
+  });
+});

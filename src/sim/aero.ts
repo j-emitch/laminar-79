@@ -6,6 +6,7 @@ import {
   vCross,
   vDot,
   vLen,
+  vLerp,
   vScale,
   vSub,
   vec3,
@@ -29,6 +30,7 @@ import type { AircraftState, FlowSample } from './types';
 
 export interface WrenchResult {
   forceWorld: Vec3;
+  poweredWorld: Vec3; // Translational thrust included in forceWorld, sampled at the same attitude
   torqueBody: Vec3;
   liftTotal: number;
   dragTotal: number;
@@ -60,7 +62,8 @@ export interface AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch?: number
   ): WrenchResult;
 }
 
@@ -291,7 +294,8 @@ export class BladeElementAero implements AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
@@ -349,7 +353,7 @@ export class BladeElementAero implements AeroModel {
     const rollCmd = clamp(craft.controls.roll * crispMult + sas.roll, -1.28, 1.28);
     const yawCmd = clamp(craft.controls.yaw + sas.yaw, -1.25, 1.25);
     // Elevator trim tab: ±1 trim ≈ ±5.4° of tail incidence (≈ 1/3 of full stick authority)
-    const trimIncidence = clamp(craft.controls.trimPitch ?? 0, -1, 1) * TRIM_ELEVATOR_RAD;
+    const trimIncidence = clamp(airTrimPitch, -1, 1) * TRIM_ELEVATOR_RAD;
     const sig = craft.controls.signature; // Air-brake + flap snap (camber boost + speedbrake drag)
 
     // True Wieselsberger Ground Effect when flying within 1.4 wingspans of terrain
@@ -623,6 +627,7 @@ export class BladeElementAero implements AeroModel {
 
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
+      poweredWorld: qRotateVec(craft.quat, vec3(0, 0, -thrust)),
       torqueBody,
       liftTotal: totalLift,
       dragTotal: totalDrag,
@@ -681,7 +686,8 @@ export class CoandaRadialAero implements AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
@@ -698,7 +704,7 @@ export class CoandaRadialAero implements AeroModel {
     const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBodyPre);
     const crispMultT2 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmd = clamp(
-      craft.controls.pitch * crispMultT2 + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      craft.controls.pitch * crispMultT2 + lawAug.pitch + airTrimPitch * TRIM_PITCH_BIAS,
       -1.32,
       1.32
     );
@@ -799,6 +805,8 @@ export class CoandaRadialAero implements AeroModel {
         torqueBody = vAdd(torqueBody, vCross(rSector, vec3(0, torqueLiftY, 0)));
       }
     }
+    // Capture the eight jets and boost before adding passive slide damping and disc lift.
+    const poweredWorld = qRotateVec(craft.quat, forceBody);
     avgAttach /= this.numSectors;
 
     // Holonomic slide arrest: when Q/E is released, radial Coandă curtain / body drag damps residual lateral drift smoothly
@@ -912,6 +920,7 @@ export class CoandaRadialAero implements AeroModel {
 
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
+      poweredWorld,
       torqueBody,
       liftTotal: totalLift,
       dragTotal: aeroDrag,
@@ -956,7 +965,8 @@ export class PlasmaSheathAero implements AeroModel {
     field: FlowField,
     centerFlow: FlowSample,
     dt: number,
-    simTime: number
+    simTime: number,
+    airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
@@ -1028,8 +1038,8 @@ export class PlasmaSheathAero implements AeroModel {
       ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
       : 0;
     const thrust = (Math.max(0, craft.controls.throttle) + boostExtra) * this.maxThrust * bleedThrustScale;
-    forceBody.z -= thrust;
-    forceBody.x += craft.controls.yaw * (2800 + clamp(qBody, 0, 9000) * 0.35) - vRelBody.x * 55 * (1 - Math.abs(craft.controls.yaw));
+    const poweredBody = vec3(craft.controls.yaw * (2800 + clamp(qBody, 0, 9000) * 0.35), 0, -thrust);
+    forceBody.x -= vRelBody.x * 55 * (1 - Math.abs(craft.controls.yaw));
 
     // Sculpted Vortex Ring Shedding (Space)
     this.sculptCooldown = Math.max(0, this.sculptCooldown - dt);
@@ -1038,8 +1048,9 @@ export class PlasmaSheathAero implements AeroModel {
       sculptRingTriggered = true;
       this.sculptCooldown = craft.upgrades.vortexSculptor ? 1.35 : 2.1;
       // Clean reaction impulse forward when shedding a sculpted plasma ring!
-      forceBody.z -= 6500;
+      poweredBody.z -= 6500;
     }
+    forceBody = vAdd(forceBody, poweredBody);
 
     // Differential wake sampling across port/starboard delta wingtips for asymmetric flex & separation
     let wingWakeAsym = 0;
@@ -1059,7 +1070,7 @@ export class PlasmaSheathAero implements AeroModel {
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.8, 0, 0.55);
     const crispMultT3 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmdT3 = clamp(
-      craft.controls.pitch * crispMultT3 + lawAug.pitch + (craft.controls.trimPitch ?? 0) * TRIM_PITCH_BIAS,
+      craft.controls.pitch * crispMultT3 + lawAug.pitch + airTrimPitch * TRIM_PITCH_BIAS,
       -1.32,
       1.32
     );
@@ -1099,6 +1110,7 @@ export class PlasmaSheathAero implements AeroModel {
 
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
+      poweredWorld: qRotateVec(craft.quat, poweredBody),
       torqueBody,
       liftTotal: liftMag,
       dragTotal: dragMag,
@@ -1136,4 +1148,65 @@ export function createAeroModel(tier: AircraftState['tier']): AeroModel {
     default:
       return new BladeElementAero();
   }
+}
+
+/**
+ * Submerged hulls displace their mass in local gravity. Narrow wetted drag areas
+ * model a ventilated wake. Crossflow is much harder to push through than surge.
+ * Rates are body-relative and the righting moment comes from buoyancy above CG.
+ */
+export function blendWaterWrench(
+  craft: AircraftState, wrench: WrenchResult, current: Vec3, wet: number, gravityY: number
+): void {
+  const { controls, mass, quat, inertia, omega, tier } = craft;
+  const sol = tier === 'sol_drifter';
+  const velvet = tier === 'velvet_saucer';
+  const boost = craft._propulsion?.boostLevel ?? 0;
+  const sheath = tier === 'stardust' ? boost : 0;
+  const flap = sol ? controls.signature : 0;
+  const jets = velvet ? controls.signature : 0;
+  const rel = qInvRotateVec(quat, vSub(craft.vel, current));
+  const speed = vLen(rel);
+  const area = (sol ? 0.009 : velvet ? 0.014 : 0.012) * (1 + 1.6 * flap - 0.56 * sheath);
+  const drag = 0.5 * 1025 * area * speed;
+  const drive = (controls.throttle + boost * 0.85) * (sol ? 10100 : velvet ? 14300 : 13900);
+  const sideRate = velvet ? 1.15 - 0.7 * Math.abs(controls.yaw) : 1.8;
+  const normalRate = 1.2 + Math.min(2.4, speed * 0.038) + flap * 1.4 + jets;
+  const poweredBody = vec3(
+    velvet ? controls.yaw * drive * (1.1 + jets) : 0,
+    jets * drive * 0.86,
+    -drive * (1 - jets * 0.38)
+  );
+  const passive = vec3(
+    -rel.x * (drag + mass * sideRate),
+    -rel.y * (drag + mass * normalRate) + flap * Math.min(8500, speed * speed * 4),
+    -rel.z * drag
+  );
+  const world = qRotateVec(quat, vAdd(passive, poweredBody));
+  world.y -= mass * gravityY * 1.015;
+  const vertical = qInvRotateVec(quat, vec3(0, 1, 0));
+  const pitchRate = sol ? 0.83 + flap * 0.35 : velvet ? 1.03 + jets * 0.42 : 1.19 + sheath * 0.4;
+  // The wet trim tab loses authority as flow over the hull dies away.
+  // Hold uses the same targets latched by the flight computer above water.
+  const tab = controls.trimPitch * TRIM_PITCH_BIAS * Math.min(1, speed / 25);
+  const holding = controls.flightLaw === 'TRIM_HOLD' && controls._holdEngaged;
+  const pitch = holding ? controls._holdPitchRad ?? 0 : 0;
+  const bank = holding ? controls._holdBankRad ?? 0 : 0;
+  const pitchError = vertical.z + Math.sin(pitch);
+  const bankError = vertical.x + Math.sin(bank) * Math.cos(pitch);
+  const torque = vec3(
+    inertia.x * 8 * (pitchRate * (controls.pitch + tab) + 1.48 * pitchError - omega.x),
+    inertia.y * 6 * (-(velvet ? 0 : 0.72 * controls.yaw) + 0.55 * vertical.x - omega.y),
+    inertia.z * 7 * (-1.48 * controls.roll - 1.25 * bankError - omega.z)
+  );
+  wrench.forceWorld = vLerp(wrench.forceWorld, world, wet);
+  wrench.poweredWorld = vLerp(wrench.poweredWorld, qRotateVec(quat, poweredBody), wet);
+  wrench.torqueBody = vLerp(wrench.torqueBody, torque, wet);
+  // Atmospheric wake circulation, stall and ring emission fade out with the exposed wing.
+  wrench.liftTotal *= 1 - wet;
+  wrench.dragTotal *= 1 - wet;
+  wrench.separationX += (1 - wrench.separationX) * wet;
+  wrench.stallMargin += (1 - wrench.stallMargin) * wet;
+  wrench.buffet *= 1 - wet;
+  wrench.sculptRingTriggered = false;
 }

@@ -525,7 +525,11 @@ body {
 }
 
 .hud-right-tape {
-  right: max(54px, 4.8%);
+  /* Grow outwards so the seat, zone and reserve stay on their own lines
+     without moving the bracket towards the sightline. */
+  width: 136px;
+  right: max(26px, calc(4.8% - 28px));
+  white-space: nowrap;
   padding-left: 10px;
   align-items: flex-start;
   border-left: 1.25px solid rgba(66, 255, 210, 0.48) !important;
@@ -740,7 +744,9 @@ body {
 /* --- Collimated Helmet Visor Hazard Warning Optics & Whisper-Crisp Atmospheric Cues (ZERO pills!) --- */
 .hud-alert-stack {
   position: absolute;
-  top: max(168px, 18.5%);
+  top: 22%;
+  width: min(560px, 54vw);
+  text-align: center;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -815,10 +821,10 @@ body {
 }
 
 .hud-phenomenon-cue {
-  font-size: 10px;
+  font-size: clamp(12px, 1vw, 16px);
   font-weight: 700;
   letter-spacing: 0.16em;
-  white-space: nowrap;
+  text-wrap: balance;
   opacity: 0;
   background: transparent !important;
   border: none !important;
@@ -847,10 +853,10 @@ body {
   text-shadow: var(--hmd-shadow-cyan);
 }
 
-/* --- Headset VHF Radio Comms Optical Line (Lower Visor Curve, Strictly Above Cockpit Glareshield, Balanced 2-Line Wrap!) --- */
+/* Shared upper visor band keeps radio off the flight path. */
 .hud-radio {
   position: absolute;
-  top: clamp(52%, calc(50% + 62px), 55.6%);
+  top: 22%;
   left: 50%;
   transform: translateX(-50%);
   max-width: min(720px, 72vw);
@@ -864,13 +870,12 @@ body {
   box-shadow: none !important;
   backdrop-filter: none !important;
   color: #ffe7a8;
-  font-size: 11px;
+  font-size: clamp(11px, 0.84vw, 14px);
   font-weight: 700;
   letter-spacing: 0.06em;
   text-align: center;
   text-shadow: var(--hmd-shadow-amber);
   opacity: 0;
-  transition: opacity 0.22s ease;
   pointer-events: none;
 }
 
@@ -893,7 +898,7 @@ body {
   white-space: normal;
   text-wrap: balance;
   line-height: 1.32;
-  max-width: min(700px, 68vw);
+  max-width: min(600px, 46vw);
   text-align: center;
   overflow: visible;
   text-overflow: clip;
@@ -1062,7 +1067,7 @@ body {
   transform: translateX(-50%);
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.24s ease, top 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.28s ease;
+  visibility: hidden;
   z-index: 9;
   --dir-accent: #42ffd2;
   --dir-glow: rgba(66, 255, 210, 0.52);
@@ -1084,6 +1089,7 @@ body {
 }
 
 .hud-directive-banner.visible {
+  visibility: visible;
   opacity: 1;
 }
 
@@ -1092,7 +1098,7 @@ body {
 }
 
 .hud-directive-banner.stage-hero {
-  top: max(154px, 20.6%);
+  top: 21%;
   width: min(540px, 54vw);
 }
 
@@ -1107,8 +1113,8 @@ body {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 5px;
-  padding: 12px 20px 10px;
+  gap: 3px;
+  padding: 8px 20px;
   background: linear-gradient(180deg, rgba(4, 12, 22, 0.78) 0%, rgba(4, 10, 18, 0.64) 100%);
   border-top: 1.5px solid var(--dir-accent);
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
@@ -1240,6 +1246,14 @@ body {
 
 .hud-pilot-insight.tone-crimson {
   --ins-accent: #ff5ca8;
+}
+
+.hud-pilot-insight:not(.visible),
+.hud-phenomenon-cue:not(.visible),
+.hud-hazard-vector:not(.visible),
+.hud-radio:not(.visible),
+#hud-support[hidden] {
+  display: none;
 }
 
 .hud-pilot-insight.visible {
