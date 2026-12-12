@@ -53,6 +53,7 @@ export class Wingmate {
   saluted = false;
   answerTick = -1;
   lastTick = -1;
+  atmosphereTick = -1;
   shift?: SideStep;
   retry?: { reason: string; tick: number; centered: boolean };
   delivered = false;
@@ -310,6 +311,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   k.throttleMode = 'persistent';
   if (w.decohered || (p.flight?.world === 'roche_slingshot' && !c.joined)) return k;
   const m = c.wingmate;
+  m.atmosphereTick = sim.tickCount + 1;
   const { forward, right, up } = bodyAxes(w.quat);
   const bank = Math.atan2(-right.y, up.y);
   const h = vNorm(vec3(p.vel.x, 0, p.vel.z));
@@ -544,6 +546,15 @@ export function observeVelvet(c: ChorusFlight, p: AircraftState, w: AircraftStat
       ? '' : 'CHORUS · LOST CONTACT';
     if (m.shift || m.requested || m.replying || c.answered) resetVelvet(c);
     return;
+  }
+  // Orbital jets take the controls at 1100 m. A break that began
+  // below the boundary still needs its full clear interval, but it
+  // cannot wait for another atmospheric input to advance the clock.
+  if (w.pos.y >= 1100 && m.atmosphereTick !== tick) {
+    if (m.breakaway && c.range >= 16 && !sweepRims(p, w, 0.85, 16)) m.breakaway--;
+    if (m.moon) m.moon--;
+    m.clearance = Infinity;
+    m.steering = 0;
   }
   // A hot day lowers the sustainable rpm before the damaged turbine
   // derates. High ram pressure improves cooling. No cooling is credited

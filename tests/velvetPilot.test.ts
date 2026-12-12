@@ -204,6 +204,40 @@ it('looks ahead over the dunes and breaks toward a clear flank', () => {
   expect(run.c.sharedLift).toBe(false);
 });
 
+it('runs out the actual breakaway after handoff and preserves a live intrusion', () => {
+  const sim = new FluidSimEngine(45153);
+  const enc = region('grand_harmonic');
+  const p = spawn('grand_harmonic', 103);
+  p.pos.y = 1101;
+  p.vel.y = 25;
+  const w = wingSpawn(p, 'grand_harmonic');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [p, w] });
+  const [lead, wing] = sim.aircraft;
+  const c = lead.flight!.chorus = new ChorusFlight('practice', 'grand_harmonic');
+  c.joined = c.sharedLift = true;
+  c.orbitCue = 'CLIMB · 1200 M';
+  c.wingmate.breakaway = 75;
+  // Supply neutral controls directly, as the orbital handoff bypasses velvetInputs.
+  const step = () => chorusStep(sim, sim.step({ player: trim, [CHORUS]: trim }));
+  for (let i = 1; i < 75; i++) {
+    step();
+    expect(c.wingmate.breakaway).toBe(75 - i);
+    expect(c.pilotCue).toBe('CHORUS · BREAKING WIDE');
+  }
+  step();
+  expect(c.wingmate.breakaway).toBe(0);
+  expect(c.pilotCue).toBe('CLIMB · 1200 M');
+  // Closing through 16 m within the prediction horizon prevents the
+  // previous atmospheric warning from expiring even at a safe range.
+  wing.pos = { ...lead.pos, x: lead.pos.x + 19 };
+  wing.vel = { ...lead.vel, x: lead.vel.x - 8 };
+  c.wingmate.breakaway = 1;
+  step();
+  expect(c.range).toBeGreaterThan(16);
+  expect(c.wingmate.breakaway).toBe(1);
+  expect(c.pilotCue).toBe('CHORUS · BREAKING WIDE');
+});
+
 it.each([[1100, 1099, 25], [1099, 1100, 25], [1030, 1029, 8]])(
   'keeps pair guidance through a warm handoff at %i/%i m climbing at %i m/s', (height, wingHeight, rate) => {
     const sim = new FluidSimEngine(1979);
