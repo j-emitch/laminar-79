@@ -1,7 +1,7 @@
 import { surfCue } from './surf';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import type { ChorusFlight } from './chorus';
-import { VENT } from './depths';
+import { gaugePressureKPa, VENT } from './depths';
 import { bodyAxes, vec3, vLen, vSub } from './math';
 import type { AircraftState, SimSignals } from './types';
 
@@ -119,7 +119,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
       }
       // Hold gauge pressure through final approach. The left value is the
       // target depth, with live range at right and actual depth on the sonar.
-      const pressure = Math.round(1.025 * sim.gravity.system.surfaceGravity * f.depthM);
+      const pressure = gaugePressureKPa(f.depthM, p.aero.localG ?? s.playerLocalG ?? 1);
       if (distance > 80) return cue(`RIDE JET · ${pressure} KPA`);
       if (speed >= 65) return cue('REDUCE POWER');
       return cue(`14M · ${pressure} KPA · ${Math.round(distance)}M`);

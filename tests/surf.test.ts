@@ -1,4 +1,4 @@
-import { instruments, timedAction } from '../src/cockpit/flightInstruments';
+import { instruments, mediumReport, timedAction } from '../src/cockpit/flightInstruments';
 import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight, chorusStep } from '../src/sim/chorus';
@@ -29,6 +29,11 @@ function fly(tier: CraftTierId, phase: 'crest' | 'trough', dive = false, reactio
     } });
     chorusStep(sim, signals);
     const panel = instruments(signals, p);
+    if (panel.wet) {
+      const pressure = Math.round(f.depthM * 9.80665 * p.aero.localG! * 1.025);
+      expect(panel.pressure).toBe(pressure);
+      expect(mediumReport(panel)).toContain(pressure + ' kPa');
+    }
     if (timedAction(panel).includes('TAP SPACE')) tap = Math.min(i, tap);
     if (!tick && panel.near) warning++;
     if (i === 125 && !dive) {

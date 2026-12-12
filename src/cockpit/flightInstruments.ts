@@ -1,6 +1,6 @@
 import { FLAP_CUE } from '../sim/surf';
 import { stallMotion } from '../hud/pitchGuidance';
-import { seabedWarning } from '../sim/depths';
+import { gaugePressureKPa, seabedWarning } from '../sim/depths';
 import { supportRating, type FlightState, type FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import { SPACE_ALTITUDE } from '../sim/passage';
@@ -82,6 +82,8 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   const seat = finite(flight?.pilotG, hull);
   const air = airWarnings(flight, craft?.pos.y);
   const wet = !!flight && flight.medium !== 'air';
+  const depth = Math.max(0, finite(flight?.depthM, 0));
+  const pressure = wet ? gaugePressureKPa(depth, finite(aero?.localG, finite(signals.playerLocalG, 1))) : 0;
   const agl = aero?.agl ?? signals.playerAgl ?? craft?.flowSample.terrainAgl;
   const bottom = flight?.bottomClearanceM;
   const clearance = wet ? bottom : air ? agl : null;
@@ -107,7 +109,7 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
     lowBed: wet && clearance != null && clearance < 12,
     windowSec: releaseReady ? finite(craft?._propulsion?.whipWindowSec, 0) : 0,
     alpha: finite(aero?.alpha, finite(signals.playerAlpha, 0)),
-    depth: Math.max(0, finite(flight?.depthM, 0)),
+    depth, pressure,
     clearance: clearance != null && Number.isFinite(clearance) ? Math.max(0, clearance) : null,
     rating: flight ? supportRating(flight.chart) : null,
     reserve: flight && Number.isFinite(flight.reserve) ? clamp(flight.reserve, 0, 1) : null,
@@ -157,7 +159,7 @@ export function recoveryAction(data: Instruments): string {
 export function mediumReport(data: Instruments): string {
   if (data.wet) {
     const bed = data.clearance === null ? '—' : Math.round(data.clearance) + 'M';
-    return 'DEPTH ' + Math.round(data.depth) + 'M • BED ' + bed;
+    return 'DEPTH ' + Math.round(data.depth) + 'M • BED ' + bed + ' • ' + data.pressure + ' kPa';
   }
   return data.flight?.destination ? routeLabel(data.flight) + ' • ' + routeAction(data.flight) : '';
 }

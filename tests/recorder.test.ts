@@ -1,3 +1,4 @@
+import { instruments, mediumReport } from '../src/cockpit/flightInstruments';
 import { expect, it } from 'vitest';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight, chorusStep } from '../src/sim/chorus';
@@ -52,6 +53,10 @@ function fly(tier: CraftTierId, miss = '', wait = 18, ring?: boolean) {
     if (f.medium !== 'air') nearest = Math.min(nearest, Math.hypot(p.pos.x, p.pos.z - 100));
     if (f.medium !== 'air' && c.recorder) throw Error('premature recovery');
     if (c.oceanCue.includes(' KPA')) pressureTicks++;
+    if (!miss && f.medium === 'submerged' && (c.coupled || c.oceanCue.startsWith('COUPLING'))) {
+      const expected = Math.round(f.depthM * 9.80665 * p.aero.localG! * 1.025);
+      expect(mediumReport(instruments(s, p))).toContain(expected + ' kPa');
+    }
     cues.add(c.oceanCue);
     if (c.oceanCue.startsWith('LOCKED')) lift = true;
     if (c.recorder || i > 800 && !lift) break;

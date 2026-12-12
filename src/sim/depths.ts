@@ -1,3 +1,4 @@
+import { STANDARD_GRAVITY } from './gravity';
 import { surfaceAt, type SwellSample } from './swell';
 import { flightOf } from './flightMastery';
 import { smoothstep, vAddScaled, vCross, vDot, vScale, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
@@ -8,6 +9,12 @@ export const VENT = { x: 0, z: 100, radius: 47 };
 export const HULL_CLEARANCE = 2.8;
 export const ROCK_RESTITUTION = 0.35;
 const MIN_COLUMN = 12;
+
+/** Hydrostatic gauge pressure, excluding atmospheric pressure. Depth is
+ * measured below the moving interface. Use seawater density in t/m³. */
+export function gaugePressureKPa(depthM: number, localG: number) {
+  return Math.round(1.025 * STANDARD_GRAVITY * localG * Math.max(0, depthM));
+}
 
 /** Keep the scope's 35 m range cells, but report the highest actual return in
  * each of its five warning cells. A reef can be narrower than a single hull.
