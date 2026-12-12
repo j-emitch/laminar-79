@@ -32,7 +32,23 @@ interface Condition {
   hot: boolean;
 }
 
+export interface CrewMemory {
+  strain: number;
+  liftShared: boolean;
+  traded: boolean;
+  saluted: boolean;
+}
+
+function readMemory(value: unknown): CrewMemory | undefined {
+  if (!value || typeof value !== 'object') return;
+  const { strain, liftShared, traded, saluted } = value as Partial<CrewMemory>;
+  if (typeof strain !== 'number' || !(strain >= 0 && strain <= 1) ||
+      typeof liftShared !== 'boolean' || typeof traded !== 'boolean' || typeof saluted !== 'boolean') return;
+  return { strain, liftShared, traded, saluted };
+}
+
 export interface Stamp {
+  crewMemory?: CrewMemory;
   mark: string;
   player: Condition;
   wing?: Condition;
@@ -93,7 +109,9 @@ function readRoute(raw: unknown, direction: Direction): Stamp[] {
     if (!expected.crossing && expected.maneuver === 'divide') {
       if (route !== 'pass' && route !== 'coast') break;
     } else if (route !== undefined) break;
-    result.push({ mark, player: mine, wing: theirs, route });
+    const crewMemory = needWing ? readMemory(entry.crewMemory) : undefined;
+    if (entry.crewMemory !== undefined && !crewMemory) break;
+    result.push({ mark, player: mine, wing: theirs, route, crewMemory });
   }
   return result;
 }

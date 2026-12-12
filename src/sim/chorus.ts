@@ -1,5 +1,5 @@
 import { observeJourney, type Journey } from '../campaign/rescue';
-import { FlightTape } from '../campaign/rescueLog';
+import { FlightTape, type CrewMemory } from '../campaign/rescueLog';
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
 import { createEmptyRawKeys } from './controlLaw';
 import { bodyAxes, vDot, vLen, vSub } from './math';
@@ -39,6 +39,7 @@ export class ChorusFlight {
   pilotCue = '';
   // Campaign
   journey?: Journey;
+  crewMemory?: CrewMemory;
   readonly tape = new FlightTape();
   objective = '';
   constructor(readonly mode: Mission, readonly start: FlightWorld) {}

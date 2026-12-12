@@ -44,6 +44,12 @@ export function launchRescue(chart: FlightChart, saved: RescueLog, direction: Di
   const current = leg(direction, stamps.length);
   const c = new ChorusFlight(direction, current.world);
   c.journey = new Journey(direction, stamps);
+  // A new reverse expedition begins with a cooled drive, but pilots remember
+  // their completed rescue. Continuing a leg also carries the thermal debt.
+  const memory = stamps.at(-1)?.crewMemory;
+  const home = log.rescue.at(-1)?.crewMemory;
+  if (memory) c.crewMemory = { ...memory };
+  else if (direction === 'reverse' && !stamps.length && home) c.crewMemory = { ...home, strain: 0 };
   c.joined = direction === 'reverse' || stamps.length >= 5;
   c.matchedSeconds = c.joined && direction === 'rescue' ? 5 : 0;
   c.leading = direction === 'reverse' || stamps.length >= 9;
@@ -139,7 +145,11 @@ export class Journey {
 
   private stamp(p: AircraftState, wing?: AircraftState) {
     const { mark, maneuver, crossing } = this.current;
-    this.stamps.push({ mark, player: condition(p), wing: wing && condition(wing), route: this.route });
+    const memory = wing && p.flight?.chorus?.crewMemory;
+    this.stamps.push({
+      mark, player: condition(p), wing: wing && condition(wing), route: this.route,
+      crewMemory: memory && { ...memory },
+    });
     this.current = leg(this.direction, this.stamps.length);
     this.dirty = true;
     this.interrupt();

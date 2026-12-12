@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultDossier, loadDossier, saveDossier } from '../src/ai/dossier';
 import { condition, mayRetry, retainCrew, FINISH, FlightTape, leg, readRescueLog, restoreCondition, type Direction, type Stamp } from '../src/campaign/rescueLog';
+import { launchRescue } from '../src/campaign/rescue';
 import { region } from '../src/campaign/expedition';
 import { ChorusFlight } from '../src/sim/chorus';
 import { FluidSimEngine } from '../src/sim/engine';
@@ -97,4 +98,24 @@ it('keeps the next seat impulse, depleted charge and exposure on every airborne 
   expect(condition(next.craft)).toEqual(player);
   next.craft.aero.glocActive = true;
   expect(mayRetry([craft, next.craft])).toBe(false);
+});
+
+it('restores rapport and heat only from a validated crew checkpoint', () => {
+  const chart = { discoveries: [], qualifications: [...QUALIFICATIONS] };
+  const memory = { liftShared: true, traded: false, saluted: false, strain: 0.73 };
+  const rescue = stamps('rescue');
+  rescue[6].crewMemory = memory;
+  const resume = () => launchRescue(chart, {rescue: rescue.slice(0, 7), reverse: []}, 'rescue')!;
+  const c = resume();
+  expect(c.matchedSeconds).toBe(5);
+  expect(c.crewMemory).toEqual(memory);
+  c.crewMemory!.strain = 1;
+  expect(resume().crewMemory?.strain).toBe(0.73);
+  rescue[12].crewMemory = { ...memory, traded: true, saluted: true };
+  expect(launchRescue(chart, {rescue, reverse: []}, 'reverse')?.crewMemory)
+    .toEqual({ ...rescue[12].crewMemory, strain: 0 });
+  for (const strain of [Infinity, -1, 1.01, NaN]) {
+    rescue[6].crewMemory = { ...memory, strain };
+    expect(resume().journey?.stamps).toHaveLength(6);
+  }
 });
