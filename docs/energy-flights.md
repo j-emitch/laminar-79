@@ -20,6 +20,14 @@ The jet blows east at 58 m/s and north at 12 m/s on Sol's course. Stardust train
 
 On the way out, **TRK LEFT 7°** asks for seven degrees of correction to ground track. If you are still rolling right, a duration such as **0.15s** on the same line suggests how long to counter with left pressure. Tap once, let go and watch the error shrink. **HDG** refers to the nose. When the display says **HDG SETTLING**, give the fins time to bring it around. The controls must return to centre, including the rudder. For a recovery drill in Stardust, hold the first right roll six ticks longer. Try the first corrective tap. Then repeat, letting that call pass this time. Correct the ensuing track error with A from ticks 792 to 809. Watch the track close up before the heading settles.
 
+### Stardust · A lighter touch
+
+If the opening pull feels too quick, try **O + PULL 0.23s** on the lower line. Hold O, press S for about a quarter second, then let go of both. Use W instead of S if pitch is inverted. You can let go of O first. The light touch lasts until you release that direction. Each new press chooses its own travel. Use full travel without O for the sustained roll and inverted pull.
+
+In the flare, watch the lower line again. In a steep dive you might see **O + PULL 0.38s**. When the ground track is closing fast, the call to roll level can arrive before the sink stops. Keep O held for the next short press if you like. On the west jet you will roll left to level off. Release the roll, watch both track and height settle, then check the energy you kept. For an overshoot, try easing off the roll sooner next time. If the nose rises too fast through the entry height, shorten the flare.
+
+O selects 40% pitch travel and 56% roll travel ahead of the spring and nonlinear response. You still set the duration. A digit overrides O for a measured stroke. Each technique can be used independently.
+
 ### Optional yoke stops
 
 In Crosswind practice, a bracketed digit recommends a mechanical stop. Fly with WASD or the arrows as usual. For a measured stroke, hold that digit, tap a direction and release both keys. A new press overrides the stroke. Holding the direction down cannot repeat it. The pilot still chooses the direction, timing and whether to combine axes.
@@ -60,6 +68,8 @@ All intervals include both endpoints, counted from zero at 120 Hz. Use stock equ
 | Sun Column | Sol-Drifter | | 600–679 | | |
 | Sun Column | Velvet Saucer | 196–375 | | | |
 | Sun Column | Stardust | 360–377 | 550–569 | | |
+
+For a manual Stardust crossing with O, try the light east jet. Pull lightly at ticks 311–338. Hold a full right roll at 401–604, adding a full pull at 497–558. Pull lightly at 691–728 and roll lightly right at 781–823. In the west jet use the opposite roll, extend the full pull through tick 561 and use light pressures at 693–730 and 779–821. These cards follow the calls at 60 Hz with 250 ms reaction time. Try the regular east jet with the first light pull released eight ticks early or late. Read the next calls afresh. The time to bank changes with the climb.
 
 Run `npm test -- --maxWorkers=1 tests/sunColumn.test.ts tests/crosswind.test.ts tests/rollGuide.test.ts tests/detents.test.ts tests/detentFlight.test.ts tests/flightKeys.test.ts tests/soaring.test.ts tests/liftChain.test.ts tests/foreignWake.test.ts tests/flightEnergy.test.ts`. Compare Crosswind after 1090 ticks on Sol and 960 on Stardust. Repeat with vertical wind removed at every flow sample, remove the horizontal wind independently, then mirror the jet and controls. Check gravity separately from horizontal wind work and drag. The roll guide tests fly solely from cockpit calls with about a quarter second of reaction time. They try a weaker jet, both directions and a release 50 ms early or late. At 60 Hz they also vary the opening pull by up to 25 ms, re-reading the subsequent instructions at each frame. Watch how the calls change if you miss a release. A late correction can still miss the exit. Repeat at 240 Hz and compare against a still-air glide. Try a boost during the climb. On Lift Chain compare banked, passive and powered approaches. For Sun Column keep Sahara's terrain, gravity, heat and shear fixed. Compare with the central plume removed and against a hands-off crossing.
 
