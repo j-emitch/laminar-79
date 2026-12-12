@@ -498,14 +498,14 @@ class LaminarApp {
 
     const t1Vhf = makeHotspotBox(
       'vhf',
-      0.532,
-      -0.206,
+      0.566,
+      -0.151,
       -0.448,
       0.094,
       0.058,
       0.048,
-      -0.22,
-      -0.78,
+      -0.24,
+      -0.84,
       0.04
     );
     const t23Vhf = makeHotspotBox(

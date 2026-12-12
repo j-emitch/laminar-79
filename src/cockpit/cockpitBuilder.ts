@@ -2011,14 +2011,14 @@ function createPeripheralCockpitHardware(
   }
 
   // --- 6. Physical 1979 Cockpit VHF Headset Radio Stack (Forward-Right Console / Lower A-Pillar Rail) ---
-  // Tier 1 (sol_drifter): shifted +0.024m outboard & +0.016m higher and angled gently toward the pilot eye
-  // so both 243.00 (active) & 121.50 (standby) stay 100% clear of the gloved right wrist at every roll deflection.
+  // On Sol the yoke horn and fingertips sweep higher than the other
+  // controls. Carry the radio on a taller starboard post above them.
   const isSolDrifterVhf = tier === 'sol_drifter';
   const vhfGroup = new THREE.Group();
   vhfGroup.rotation.order = 'YXZ';
   vhfGroup.position.set(
-    isSolDrifterVhf ? 0.542 : 0.518,
-    isSolDrifterVhf ? -0.2 : -0.216,
+    isSolDrifterVhf ? 0.566 : 0.518,
+    isSolDrifterVhf ? -0.151 : -0.216,
     -0.448
   );
   vhfGroup.rotation.set(
@@ -2045,10 +2045,10 @@ function createPeripheralCockpitHardware(
 
   // Solid mounting support brackets anchoring VHF radio rack into right sill & A-pillar
   const vhfMountPost = new THREE.Mesh(
-    new THREE.BoxGeometry(0.016, isSolDrifterVhf ? 0.106 : 0.088, 0.018),
+    new THREE.BoxGeometry(0.016, isSolDrifterVhf ? 0.158 : 0.088, 0.018),
     darkAnodizedMat
   );
-  vhfMountPost.position.set(0.022, isSolDrifterVhf ? -0.06 : -0.052, -0.012);
+  vhfMountPost.position.set(0.022, isSolDrifterVhf ? -0.086 : -0.052, -0.012);
   vhfMountPost.rotation.z = -0.18;
   const vhfAftBrace = new THREE.Mesh(
     new THREE.BoxGeometry(0.064, 0.014, 0.014),
@@ -2882,6 +2882,12 @@ function createExteriorWings(
     roughness: 1,
     envMapIntensity: 0.4,
   });
+  // Non-reflective wing walk. This narrow horizontal strip sits on
+  // the eye's specular path to the sun during a low bank.
+  const wingWalk = new THREE.MeshStandardMaterial({
+    color: 0x262c3a, map: pbr.brushedAluminum.map,
+    metalness: 0.08, roughness: 0.96, envMapIntensity: 0.28,
+  });
   const wingTrimMat = new THREE.MeshStandardMaterial({
     color: 0x262c3a,
     map: pbr.brushedAluminum.map,
@@ -2935,7 +2941,7 @@ function createExteriorWings(
     // Aerodynamic fuselage wingroot fillet fairing strake
     const rootFillet = new THREE.Mesh(
       new THREE.BoxGeometry(0.16, 0.078, 1.34),
-      wingTrimMat
+      wingWalk
     );
     rootFillet.position.set(side * 0.06, 0.024, -0.05);
     rootFillet.castShadow = true;

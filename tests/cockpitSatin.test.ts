@@ -43,6 +43,11 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the author
         }
         skins++;
       }
+      if (node.geometry instanceof BoxGeometry && node.geometry.parameters.width === 0.16 &&
+          node.geometry.parameters.depth === 1.34) {
+        expect(node.material.roughness).toBeGreaterThan(0.9);
+        expect(node.material.metalness).toBeLessThan(0.1);
+      }
       if (node.geometry instanceof BoxGeometry && node.geometry.parameters.width === 0.027 &&
           node.geometry.parameters.height === 0.003 && node.geometry.parameters.depth === 0.032) {
         expect(node.material.roughness).toBeGreaterThan(0.8);
@@ -101,6 +106,22 @@ it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('lets the seated 
       const first = ray.intersectObject(cockpit.root, true).find(h => h.object instanceof Mesh &&
         h.object.visible && h.object.material.depthWrite && h.object.material.opacity >= 0.9);
       if (first?.object === part) visible[pos.x > 0 ? 1 : 0]++;
+    }
+    if (tier === 'sol_drifter') {
+      let checked = 0;
+      cockpit.root.traverse(node => {
+        if (!(node instanceof Mesh) || node.material.map !== getCockpitPbrMaps().vhfRadioFaceplate.map) return;
+        // Active and standby digits, plus the channel suffix.
+        for (const x of [-0.048, -0.026]) for (const y of [0.012, 0.001]) {
+          const pos = node.localToWorld(new Vector3(x, y, 0));
+          const ray = new Raycaster(eye.position, pos.sub(eye.position).normalize(), eye.near);
+          const hit = ray.intersectObject(cockpit.root, true).find(h => h.object instanceof Mesh &&
+            h.object.visible && h.object.material.depthWrite && h.object.material.opacity >= 0.9);
+          expect(hit?.object === node, 'VHF at ' + x + '/' + y + ' tick ' + i).toBe(true);
+          checked++;
+        }
+      });
+      expect(checked).toBe(4);
     }
     expect(strips.length).toBe(8);
     expect(Math.min(...visible), tier + ' at tick ' + (i + 1) + ' left/right ' + visible).toBeGreaterThanOrEqual(3);

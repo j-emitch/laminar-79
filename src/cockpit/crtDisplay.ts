@@ -648,11 +648,12 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillStyle = active ? '#00111d' : '#bef5ff';
       ctx.fillText(text, x + w / 2, loadPage ? 24 : 19, w - 5);
     };
-    tab(18, 109, polar ? '1 POLAR' : '1 AERO', mode === 'aero', '#5af4ff');
-    tab(130, 94, '2 NAV', mode === 'nav', '#42ffd2');
-    tab(227, 126, '3 ORBIT', mode === 'orbit', '#ffd166');
+    // Clear the two projecting brow bolts at the left edge of Sol's glass.
+    tab(63, 100, polar ? '1 POLAR' : '1 AERO', mode === 'aero', '#5af4ff');
+    tab(165, 87, '2 NAV', mode === 'nav', '#42ffd2');
+    tab(254, 114, '3 ORBIT', mode === 'orbit', '#ffd166');
     const test = (tactical?.biteTestRemaining ?? 0) > 0;
-    tab(356, 142, test ? 'BITE 10CH' : radioRxActive ? 'VHF 243' : 'TAB/CLK',
+    tab(370, 128, test ? 'BITE 10CH' : radioRxActive ? 'VHF 243' : 'TAB/CLK',
       test || radioRxActive, test && beatPhase < 0.5 ? '#42ffd2' : '#ffbf59');
     ctx.restore();
   }
