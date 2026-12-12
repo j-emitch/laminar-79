@@ -7,6 +7,7 @@ import { clamp } from '../sim/math';
 // Optional while orbit and campaign providers are absent from a practice build.
 type FlightFeed = Readonly<ChorusFlight> & {
   readonly orbitReport?: string;
+  readonly orbitPlot?: string;
   readonly pairReady?: boolean;
   readonly journey?: { readonly message: string; readonly lastWasCrossing?: boolean };
 };
@@ -107,6 +108,10 @@ export function formationReadings(c: Readonly<ChorusFlight>) {
 // The steering and vertical offsets are in the pilot's axes even in an inverted bank.
 export function orbitalPrediction(c: FlightFeed): string {
   return hasContact(c) ? c.orbitReport ?? '' : '';
+}
+
+export function plotMode(c?: FlightFeed): string {
+  return c?.orbitPlot ?? '';
 }
 
 export function formationReport(c: FlightFeed): string {

@@ -1,4 +1,4 @@
-import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, holdingStation, orbitalPrediction, contactColor } from './formationScope';
+import { checkingTail, chorusGuidance, crewWarning, drawFormation, formationReadings, formationStatus, hasContact, holdingStation, orbitalPrediction, plotMode, contactColor } from './formationScope';
 import { wakePhase, wakeProgress } from './wakeSignal';
 import { loadHistory, SIZE, SPAN, Trace } from './loadHistory';
 import { seatIfHeld } from './loadForecast';
@@ -406,11 +406,23 @@ export class LoadScope {
     const heldRisk = held !== null && !route;
     const radioStrip = bearing && (prediction || heldRisk || data.wet);
     if (radioStrip) {
-      const direction = bearing.replace('VHF · CHORUS ', 'VHF ');
+      const mode = prediction && plotMode(c);
+      const direction = mode ? bearing.replace('VHF · CHORUS ', '') + ' ' + mode :
+        bearing.replace('VHF · CHORUS ', 'VHF ');
       ctx.fillStyle = '#113744';
       ctx.fillRect(12, 146, split >= 0 ? 488 : 226, 36);
-      label(direction, 16, 176, 36, white, 214);
-      if (split >= 0) label(prediction.slice(split + 3), 236, 176, 35, cyan, 260);
+      const answer = split < 0 ? '' : prediction.slice(split + 3);
+      // Keep a fixed gutter. Spend the remaining glass on the longer
+      // readout instead of crushing a full bearing, mode and horizon.
+      const width = answer ? clamp(Math.round(456 * direction.length / (direction.length + answer.length)),
+        154, 251) : 214;
+      label(direction, 16, 177, 36, white, width);
+      if (answer) {
+        const boundary = 16 + width + 12;
+        ctx.fillStyle = gold;
+        ctx.fillRect(boundary - 2, 150, 4, 27);
+        label(answer, boundary + 12, 177, 36, cyan, 496 - boundary - 12);
+      }
     }
     if (heldRisk) {
       const risk = held > 7.5 && !data.overload;

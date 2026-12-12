@@ -298,6 +298,30 @@ describe('the physical display between ordinary repaints', () => {
     expect(glass.at(-1)).toContain('−G');
   });
 
+  it('gives the long bearing and projection time a readable share of the VHF plot', () => {
+    const { sim, p } = waterFlight('stardust');
+    const signals = sim.step({});
+    const f = p.flight!;
+    f.world = 'roche_slingshot';
+    f.chorus = Object.assign(new ChorusFlight('practice', f.world), {
+      ahead: 56, range: 56, relativeSpeed: 5, orbitPlot: 'SPACE 11.9S',
+      orbitReport: 'RIM HIT IN 11.9S · BEND 0.1M/S',
+    });
+    setGlobalCrtTacticalContext({
+      landmarks: [], thermals: [], rings: [], rivals: [], orbitingBodies: [],
+      windVec: { x: 0, y: 0, z: 0 }, bearing: 'VHF · CHORUS 077°',
+    });
+    display.update(p, signals.beatPhase, 0.04, signals, true);
+    const direction = rows.find(r => r.text === '077° SPACE 11.9S')!;
+    const bend = rows.find(r => r.text === 'BEND 0.1M/S')!;
+    expect(direction.font).toBe('bold 36px monospace');
+    expect(direction.width).toBeGreaterThanOrEqual(248);
+    expect(bend.width).toBeGreaterThanOrEqual(200);
+    expect(bend.x - direction.x - direction.width).toBeGreaterThanOrEqual(24);
+    expect(bend.x + bend.width).toBeLessThanOrEqual(496);
+    expect(glass).toContain('RIM HIT IN 11.9S');
+  });
+
   it('keeps actual lunar pull, clearance and headings clear of the formation and action strips', () => {
     const { sim, p } = waterFlight('stardust');
     const signals = sim.step({});
