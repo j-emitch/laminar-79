@@ -41,7 +41,7 @@ import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from 
 import { forceWork, kinetic } from './flightEnergy';
 import { createFlight, flightOf, isFlightWorld } from './flightMastery';
 import { stepInertialSupport } from './inertialSupport';
-import { containRegion, Passage, spaceBlend, thinAtmosphere, thinClimate, vectorInSpace } from './passage';
+import { containRegion, Passage, SPACE_ALTITUDE, spaceBlend, thinAtmosphere, thinClimate, vectorInSpace } from './passage';
 import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
@@ -1285,7 +1285,8 @@ export class FluidSimEngine {
       if (immersion) {
         blendWaterWrench(craft, wrench, immersion.current, immersion.fraction, gSample.accel.y);
       }
-      if (space > 0) vectorInSpace(craft, wrench, space, this.gravity.system.surfaceGravity);
+      if (space > 0) vectorInSpace(craft, wrench, space, this.gravity.system.surfaceGravity,
+        playerBlackedOut ? undefined : rawKeys.jets);
 
       // Decohered craft lose harmony authority and glide down smoothly out of the Current
       let totalForceWorld = vClone(wrench.forceWorld);
@@ -1480,7 +1481,9 @@ export class FluidSimEngine {
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
 
       const beforeConstraints = kinetic(craft.vel);
-      let beforeImpact = expedition ? containRegion(craft, dt) : undefined;
+      const partner = expedition && craft.prevPos.y >= SPACE_ALTITUDE && craft.pos.y < SPACE_ALTITUDE
+        ? this.aircraft.find(a => craft.id === CHORUS ? a.isPlayer : a.id === CHORUS) : undefined;
+      let beforeImpact = expedition ? containRegion(craft, dt, partner) : undefined;
 
       // Orbiting Planetoid Atmospheric Surface Clearance
       let postGSample = this.gravity.bodies.length > 0 ? this.gravity.sample(craft.pos) : gSample;

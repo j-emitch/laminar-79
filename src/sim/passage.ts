@@ -1,6 +1,6 @@
 import type { WrenchResult } from './aero';
 import { adjacentWorld, flightOf } from './flightMastery';
-import { bodyAxes, clamp, smoothstep, vDot, vec3, vLen, vLerp, vScale, vSub, type Vec3 } from './math';
+import { bodyAxes, clamp, smoothstep, vAdd, vAddScaled, vDot, vec3, vLen, vLerp, vScale, vSub, type Vec3 } from './math';
 import type { AircraftState, ClimateSample, FlowSample } from './types';
 
 export const SPACE_ALTITUDE = 1200;
@@ -45,19 +45,31 @@ export function thinClimate(sample: ClimateSample, blend: number): void {
 /** Blend from aerodynamic authority to rate-controlled jets. Gravity stays live.
  * Powered vectoring damps slip and supports weight. At idle the trajectory is ballistic.
  * Apply to the wrench so physiology sees the actual thrust, including lateral corrections. */
-export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend: number, gravity: number): void {
+export function vectorInSpace(craft: AircraftState, wrench: WrenchResult, blend: number, gravity: number, rcs?: Vec3): void {
   const { controls, inertia, omega, vel, mass } = craft;
-  const { forward } = bodyAxes(craft.quat);
+  const { forward, right, up } = bodyAxes(craft.quat);
   const thrust = controls.throttle + (craft._propulsion?.boostThrustFraction ?? 0);
   const power = craft.decohered ? 0 : Math.min(1, thrust * 2);
   const along = vDot(forward, vel);
   const slip = vSub(vel, vScale(forward, along));
-  const jets = vScale(slip, -power * Math.min(0.95, 46 / Math.max(1, vLen(slip))));
+  let jets = vScale(slip, -power * Math.min(0.95, 46 / Math.max(1, vLen(slip))));
   jets.y += gravity * power;
   const drive = craft.decohered ? 0 : thrust * 14 * clamp((165 - along) / 60, 0, 1);
   jets.x += forward.x * drive;
   jets.y += forward.y * drive;
   jets.z += forward.z * drive;
+  if (rcs && !craft.decohered) {
+    // Translation manifold. Dedicated thrusters replace thrust vectoring. Trim
+    // supports the local planet and arrests vertical drift when the rocker
+    // centres. Tangential motion and differential lunar gravity remain free.
+    const lateral = vScale(right, 12 * clamp(rcs.x, -1, 1));
+    const transverse = vAddScaled(lateral, up, 12 * clamp(rcs.y, -1, 1));
+    jets = vAddScaled(transverse, forward, 16 * clamp(rcs.z, -1, 1));
+    if (!rcs.y && craft.isPlayer) jets.y -= clamp(vel.y * 1.4, -12, 12);
+    const cap = craft.isPlayer ? 18 : 15;
+    jets = vScale(jets, Math.min(1, cap / Math.max(1, vLen(jets))));
+    jets.y += gravity;
+  }
   const powered = vScale(jets, mass);
   // At full vacuum all translational forces come from the thrusters. Avoid
   // leaving a small residual from cancelling two different atmospheric loads.
@@ -85,7 +97,7 @@ export function approachPosition(height: number, vel: Vec3): Vec3 {
 /** Soft return inside an expanded landscape, with a hard guard for extreme speeds.
  * Return the velocity just before a hard impact so the seat can absorb it.
  * Space is unbounded horizontally. Re-enter over a covered approach. */
-export function containRegion(craft: AircraftState, dt: number): Vec3 | undefined {
+export function containRegion(craft: AircraftState, dt: number, partner?: AircraftState): Vec3 | undefined {
   const { pos, vel } = craft;
   if (pos.y > 3200) {
     vel.y -= Math.min(RETURN_ACCEL_LIMIT, (pos.y - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
@@ -100,6 +112,14 @@ export function containRegion(craft: AircraftState, dt: number): Vec3 | undefine
     // Aborting a distant orbit is a change of coordinates, just like an
     // arrival. Rebase under the opaque sky before testing atmospheric walls.
     craft.pos = approachPosition(pos.y, vel);
+    if (partner && partner.pos.y > 1000) {
+      // Keep a descending pair in one local frame. Never move an aircraft
+      // already flying among the terrain to rescue a diverging orbit.
+      const shift = vSub(craft.pos, pos);
+      partner.pos = vAdd(partner.pos, shift);
+      partner.prevPos = vAdd(partner.prevPos, shift);
+      partner._prevLeftTip = partner._prevRightTip = null;
+    }
     craft.prevPos = { ...craft.pos };
     craft._prevLeftTip = craft._prevRightTip = null;
     return;
@@ -136,9 +156,15 @@ export class Passage {
 
   constructor(public inbound = false) {}
 
+  restart(): void {
+    this.inbound = false;
+    this.meters = 0;
+  }
+
   step(player: AircraftState): void {
     const f = flightOf(player);
     if (!f.expedition || f.transit === 1) return;
+    if (f.world === 'roche_slingshot' && f.chorus && !f.chorus.joined) return;
     if (player.pos.y < 850) this.inbound = false;
     const nose = bodyAxes(player.quat).forward;
     const direction = nose.z < 0 ? 1 : -1;

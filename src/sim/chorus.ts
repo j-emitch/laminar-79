@@ -1,4 +1,5 @@
 import type { CraftSpawnConfig, FluidSimEngine } from './engine';
+import { manualJets, rendezvous, velvetOrbit } from './rendezvous';
 import { createEmptyRawKeys } from './controlLaw';
 import { bodyAxes, vDot, vLen, vSub } from './math';
 import type { FlightWorld } from './flightMastery';
@@ -26,6 +27,13 @@ export class ChorusFlight {
   // Orbital navigation
   matchedSeconds = 0;
   joined = false;
+  pairedTransfers = 0;
+  lastOrbitTick = -1;
+  interceptSec = 0;
+  missM = Infinity;
+  burnAhead = 0;
+  burnRight = 0;
+  burnUp = 0;
   orbitCue = '';
   // Velvet
   leading = false;
@@ -43,8 +51,12 @@ export function wingSpawn(player: CraftSpawnConfig, world: FlightWorld): CraftSp
   const pos = { ...player.pos };
   const vel = { ...player.vel };
   if (world === 'roche_slingshot') {
-    pos.z -= 130;
-    vel.z += 8;
+    const speed = Math.max(1, Math.hypot(vel.x, vel.z));
+    pos.z += 130 * vel.z / speed;
+    pos.x += 130 * vel.x / speed;
+    vel.x *= 1 - 8 / speed;
+    vel.z *= 1 - 8 / speed;
+    vel.y = 0;
   } else {
     pos.z += 32;
     pos.x += 6;
@@ -52,7 +64,7 @@ export function wingSpawn(player: CraftSpawnConfig, world: FlightWorld): CraftSp
   return {
     id: CHORUS, name: 'Velvet Shear', tier: 'velvet_saucer', isPlayer: false,
     upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
-    pos, vel, harmony: 65, autoTrim: true,
+    pos, vel, harmony: 65, autoTrim: world !== 'roche_slingshot',
   };
 }
 
@@ -79,7 +91,10 @@ export function chorusInputs(sim: FluidSimEngine, inputs: Record<string, RawKeyS
   const c = p?.flight?.chorus;
   if (!p || !c) return;
   const wing = sim.aircraft.find(a => a.id === CHORUS);
-  if (wing) inputs[wing.id] = { ...createEmptyRawKeys(), throttleMode: 'persistent' };
+  if (p.pos.y >= 1100 && inputs[p.id]?.signature) inputs[p.id] = manualJets(inputs[p.id]);
+  if (wing) inputs[wing.id] = wing.pos.y >= 1100
+    ? velvetOrbit(c, p, wing)
+    : { ...createEmptyRawKeys(), throttleMode: 'persistent' };
 }
 
 export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
@@ -90,7 +105,8 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   measureFormation(c, p, wing);
   // Energy observation
   // Ocean observation
-  // Orbital observation
+  rendezvous(sim, c, p, wing);
+  if (p.flight?.world === 'roche_slingshot') p.flight.cue = c.orbitCue;
   // Pilot observation
   // Expedition observation
 }

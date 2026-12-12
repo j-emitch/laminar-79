@@ -1,0 +1,139 @@
+import { expect, it } from 'vitest';
+import { region, transfer } from '../src/campaign/expedition';
+import { CHORUS, chorusInputs, chorusStep, ChorusFlight, wingSpawn } from '../src/sim/chorus';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { type CraftSpawnConfig, FluidSimEngine } from '../src/sim/engine';
+import { flightOf } from '../src/sim/flightMastery';
+import { vLen, vSub, vec3, bodyAxes } from '../src/sim/math';
+import type { CraftTierId, RawKeyState } from '../src/sim/types';
+
+function launch(tier: CraftTierId = 'sol_drifter', speed = 80) {
+  const sim = new FluidSimEngine(1979);
+  const world = 'roche_slingshot';
+  const p: CraftSpawnConfig = {
+    id: 'player', name: 'Pilot', isPlayer: true, tier, pos: vec3(0, 1550, 300), vel: vec3(0, 0, -speed),
+    upgrades: { governorStripped: false, counterRotatingRotor: false, harmonicCapacitor: false, vortexSculptor: false },
+  };
+  sim.initWorld({ ...region(world), encounterId: world, expedition: true, spawns: [p, wingSpawn(p, world)] });
+  const c = new ChorusFlight('practice', world);
+  flightOf(sim.getPlayer()!).chorus = c;
+  const step = (input: Partial<RawKeyState>) => {
+    const keys = { player: { ...createEmptyRawKeys(), throttleMode: 'persistent' as const, ...input } };
+    chorusInputs(sim, keys);
+    chorusStep(sim, sim.step(keys));
+  };
+  return { c, sim, step };
+}
+
+it.each([['sol_drifter', 80], ['stardust', 94]] as const)(
+  'intercepts on %s with a braking burn, remains in formation and crosses to Sahara', (tier, speed) => {
+    const { c, sim, step } = launch(tier, speed);
+    const p = sim.getPlayer()!;
+    const wing = sim.aircraft[1];
+    let hold = 0;
+    let minGap = Infinity;
+    for (let i = 0; i < 120 * 40; i++) {
+      const t = i / 120;
+      step({ signature: t < 19, throttleDown: t >= 9.5 && t < 10, pitchDown: t > 28 && t < 28.4 });
+      if (c.matchedSeconds > 0 && hold < 600) {
+        hold++;
+        if (hold < 600) expect(c.joined).toBe(false);
+      }
+      minGap = Math.min(minGap, c.range);
+      if (p.flight?.transit === 1) break;
+    }
+    expect(hold).toBe(600);
+    expect(minGap).toBeGreaterThan(12);
+    expect(c.joined).toBe(true);
+    expect(sim.getEnemies()).toEqual([]);
+    expect(c.pairedTransfers).toBe(0);
+    for (const a of [p, wing]) {
+      const factor = a.isPlayer ? 0.19 : 0.41;
+      a._propulsion!.boostOverheated = true;
+      a._propulsion!.boostCharge = factor;
+      flightOf(a).reserve = factor;
+      a._physiology!.cerebralPerfusion = factor + 0.3;
+    }
+    const snapshot = structuredClone([p, wing]);
+    const separation = vSub(wing.pos, p.pos);
+    expect(transfer(sim)?.id).toBe('grand_harmonic');
+    expect(c.pairedTransfers).toBe(1);
+    expect(sim.aircraft.map(a => a.id)).toEqual(['player', CHORUS]);
+    sim.aircraft.forEach((a, index) => {
+      const old = snapshot[index];
+      expect(a).toMatchObject({ vel: old.vel, quat: old.quat, omega: old.omega,
+        _propulsion: old._propulsion, _physiology: old._physiology, harmony: old.harmony,
+        controls: old.controls, flight: { reserve: old.flight!.reserve, world: 'grand_harmonic' } });
+    });
+    expect(vLen(vSub(separation, vSub(sim.aircraft[1].pos, sim.aircraft[0].pos)))).toBeLessThan(1e-9);
+    for (let i = 0; i < 120 * 14 && sim.aircraft.some(a => a.pos.y >= 1150); i++) {
+      step({ pitchDown: i < 45 });
+    }
+    for (const a of sim.aircraft) {
+      expect(a.pos.y).toBeLessThan(1150);
+      expect(a.flowSample.density).toBeGreaterThan(0);
+    }
+  }, 30000);
+
+it('does not bank an unbraked flyby, then recovers from behind without restarting', () => {
+  const { c, step } = launch();
+  let nearest = Infinity;
+  for (let i = 0; i < 23 * 120; i++) {
+    step({ signature: true });
+    nearest = Math.min(nearest, c.range);
+  }
+  expect(nearest).toBeLessThan(1);
+  expect(c.joined).toBe(false);
+  expect(c.ahead).toBeLessThan(-50);
+  expect(c.burnAhead).toBeLessThan(0);
+  for (let i = 0; i < 61; i++) step({ signature: true, throttleDown: true });
+  for (let i = 0; i < 600; i++) step({ signature: true });
+  expect(c.joined).toBe(true);
+}, 15000);
+
+it('can yaw through ninety degrees at idle without redirecting the velocity vector', () => {
+  const { sim, c, step } = launch();
+  const p = sim.getPlayer()!;
+  for (let i = 0; i < 480; i++) step({ throttleCut: true });
+  const start = { ...p.vel };
+  for (let i = 0; i < 330; i++) step({ yawRight: true });
+  expect(bodyAxes(p.quat).forward.x).toBeGreaterThan(0.9);
+  expect(p.vel.x).toBeCloseTo(start.x, 5);
+  expect(p.vel.z).toBeCloseTo(start.z, 5);
+  expect(p.vel.y).toBeLessThan(start.y);
+  expect(p.aero.energyBudget!.thrust).toBe(0);
+  expect(c.joined).toBe(false);
+});
+
+it('rejects a stale transfer if the wing pilot breaks away, blacks out or is absent', () => {
+  const { sim, c } = launch();
+  const wing = sim.aircraft[1];
+  const f = flightOf(sim.getPlayer()!);
+  c.joined = true;
+  f.destination = 'grand_harmonic';
+  for (const action of [
+    () => { wing.vel.x = 90; },
+    () => { wing.vel.x = 0; wing.aero.glocActive = true; },
+    () => { sim.aircraft.pop(); },
+  ]) {
+    action();
+    f.transit = 1;
+    expect(transfer(sim)).toBeNull();
+    expect(f.transit).toBeLessThan(1);
+    expect(c.pairedTransfers).toBe(0);
+  }
+});
+
+it('uses a common translation for a distant re-entry after a missed passage', () => {
+  const { sim, c, step } = launch();
+  c.joined = true;
+  for (const a of sim.aircraft) {
+    a.pos.z += 9000;
+    a.pos.y = 1200.05;
+    a.vel.y = -20;
+  }
+  const offset = vSub(sim.aircraft[1].pos, sim.aircraft[0].pos);
+  step({});
+  expect(Math.abs(sim.aircraft[0].pos.z)).toBeLessThan(3300);
+  expect(vLen(vSub(vSub(sim.aircraft[1].pos, sim.aircraft[0].pos), offset))).toBeLessThan(0.1);
+});
