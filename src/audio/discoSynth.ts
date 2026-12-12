@@ -1115,22 +1115,32 @@ export class DiscoSynthAudio {
     }
 
     // Hydraulic / Pneumatic Flap & Airbrake Deployment Whoosh + Latch Thump + Deployed Drag Rush (cabinBus)
-    const rawFlap = acousticsCtx?.flapDeployment ?? signals.flapDeployment ?? 0;
+    const rawFlap = acousticsCtx?.flapDeployment ?? craft?.controls.signature ?? signals.flapDeployment ?? 0;
     const safeFlap = Number.isFinite(rawFlap) ? clamp(rawFlap, 0, 1) : 0;
-    const flapDeployedNow =
-      acousticsCtx?.flapKeyHeld !== undefined ? Boolean(acousticsCtx.flapKeyHeld) : safeFlap > 0.14;
+    const saucer = craft?.tier === 'velvet_saucer';
+    const prism = craft?.tier === 'stardust';
+    const yaw = craft && Number.isFinite(craft.controls.yaw) ? clamp(craft.controls.yaw, -1, 1) : 0;
+    // Space operates the jet manifold in orbit. In atmosphere it works
+    // three different controls. Follow gimbal travel and field excitation,
+    // preserving the instantaneous mechanical paddle on the Sol-Drifter.
+    const actuated = panel.air || (panel.wet && !prism);
+    const flapDeployedNow = actuated && (prism ? safeFlap > 0.72 : saucer ? safeFlap > 0.14 :
+      acousticsCtx?.flapKeyHeld ?? (safeFlap > 0.14));
     if (flapDeployedNow !== this.prevFlapDeployed) {
       this.prevFlapDeployed = flapDeployedNow;
-      if (now - this.lastFlapActuationTime >= 0.09) {
+      if (actuated && !this.paused && !this.muted && !panel.hazard && !panel.recovering &&
+          now - this.lastFlapActuationTime >= 0.09) {
         this.lastFlapActuationTime = now;
-        this.triggerFlapAirbrakeActuation(now, flapDeployedNow, safeSpeed);
+        if (saucer || prism) this.triggerRimMotion(now, flapDeployedNow, prism, yaw, safeHeadYaw);
+        else this.triggerFlapAirbrakeActuation(now, flapDeployedNow, safeSpeed);
       }
     }
     if (this.flapRushGain && this.flapRushFilter) {
-      if (safeFlap > 0.03) {
+      if (actuated && safeFlap > 0.03) {
         const qFactor = clamp(safeSpeed / 88, 0.35, 1.45);
-        const rushVol = clamp(safeFlap * qFactor * 0.125, 0.0001, 0.16);
-        const rushFreq = 340 + safeFlap * 310 + qFactor * 220;
+        const rushVol = clamp(safeFlap * qFactor * (saucer ? 0.092 : prism ? 0.05 : 0.125), 0.0001, 0.16);
+        const rushFreq = saucer ? 690 + safeFlap * 470 + Math.abs(yaw) * 580
+          : prism ? 240 + safeFlap * 330 : 340 + safeFlap * 310 + qFactor * 220;
         this.safeSetTarget(this.flapRushGain.gain, rushVol, now, 0.05);
         this.safeSetTarget(this.flapRushFilter.frequency, rushFreq, now, 0.05);
       } else {
@@ -1494,6 +1504,38 @@ export class DiscoSynthAudio {
           this.triggerHiHat(now, false, 0.12);
         }
       }
+    }
+  }
+
+  /** Rim valves move across the two earcups with Velvet's left gimbal.
+   * Stardust's paired wells converge in pitch as the sheath closes. */
+  private triggerRimMotion(time: number, opening: boolean, prism: boolean, yaw: number, headYaw: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.cabinBus) return;
+    for (const side of [-1, 1]) {
+      const osc = ctx.createOscillator();
+      osc.type = prism ? 'sine' : 'triangle';
+      const env = ctx.createGain();
+      const duration = prism ? 0.22 : 0.13;
+      const t = time + (side > 0 && !prism ? 0.034 : 0);
+      const neutral = prism ? 372 + side * 118 : 167 + side * 24;
+      const extended = prism ? 633 + side * 4 : 365 + side * 32;
+      const power = prism ? 0.037 : 0.052 * (1 + side * yaw * 0.6);
+      osc.frequency.setValueAtTime(opening ? neutral : extended, t);
+      osc.frequency.exponentialRampToValueAtTime(opening ? extended : neutral, t + duration * 0.76);
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(power, t + (prism ? 0.036 : 0.007));
+      env.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+      const pan = this.createPanner(ctx, rotateScalarPanByHeadYaw(side * 0.58, headYaw, 1, 0.88));
+      osc.connect(env);
+      this.connectWithPan(env, pan, this.cabinBus);
+      osc.onended = () => {
+        osc.disconnect();
+        env.disconnect();
+        pan?.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + duration + 0.01);
     }
   }
 
