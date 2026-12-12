@@ -38,6 +38,7 @@ export class ChorusFlight {
   burnRight = 0;
   burnUp = 0;
   orbitCue = '';
+  orbitReport?: string;
   // Velvet
   leading = false;
   sharedLift = false;
@@ -114,7 +115,9 @@ export function chorusStep(sim: FluidSimEngine, signals: SimSignals): void {
   // Energy observation
   // Ocean observation
   rendezvous(sim, c, p, wing);
-  if (p.flight?.world === 'roche_slingshot') p.flight.cue = c.orbitCue;
+  if (p.flight && (p.flight.world === 'roche_slingshot' || c.joined)) {
+    p.flight.cue = c.orbitCue;
+  }
   // Pilot observation
   // Expedition observation
 }

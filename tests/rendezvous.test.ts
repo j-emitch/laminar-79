@@ -257,3 +257,41 @@ it('keeps tap gestures available in solo flight, and accepts a new lever press a
     expect(keys.sample(133, false, mode)).toMatchObject({ throttleUp: true, boost: !mode });
   }
 });
+
+it('updates the radio forecast during coast and clears it when the contact is lost', () => {
+  const { c, sim, step } = launch();
+  for (let i = 0; i < 12; i++) step({ signature: true });
+  expect(c.orbitReport).toMatch(/PASS \d+M IN [\d.]+S · BEND [\d.]+M\/S/);
+  for (let i = 0; i < 420; i++) step({ signature: true, yawRight: true });
+  expect(c.orbitReport).toContain('LYRA');
+  const old = c.orbitReport;
+  for (let i = 0; i < 12; i++) step({ signature: true });
+  expect(c.orbitReport).not.toEqual(old);
+  sim.aircraft.pop();
+  step({});
+  expect(c.orbitReport).toBeUndefined();
+});
+
+it.each(['sol_drifter', 'stardust', 'velvet_saucer'] as const)(
+  'flies the inbound pitch cues at six corrections per second on %s', tier => {
+    const { c, sim, step } = launch(tier);
+    const p = sim.getPlayer()!;
+    for (let i = 0; i < 120 * 40 && p.flight?.transit !== 1; i++) {
+      const t = i / 120;
+      step({ signature: t < 19, throttleDown: t >= 9.5 && t < 10, pitchDown: t > 28 && t < 28.4 });
+    }
+    expect(transfer(sim)?.id).toBe('grand_harmonic');
+    let cue = '';
+    let peakRate = -Infinity;
+    for (let i = 0; i < 120 * 30 && sim.passage.inbound; i++) {
+      if (i % 20 === 0) cue = c.orbitCue;
+      step({ pitchDown: cue.includes('NOSE DOWN'), pitchUp: cue.includes('NOSE UP') });
+      if (i === 60) expect(c.orbitReport).toContain('850M');
+      if (i >= 120) peakRate = Math.max(peakRate, sim.getPlayer()!.vel.y);
+    }
+    expect(peakRate).toBeLessThan(0);
+    expect(sim.passage.inbound).toBe(false);
+    expect(c.orbitReport).toBeUndefined();
+    expect(sim.aircraft[1].pos.y).toBeLessThan(970);
+    expect(c.range).toBeLessThan(160);
+  }, 30000);
