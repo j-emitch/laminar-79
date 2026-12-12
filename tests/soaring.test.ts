@@ -12,7 +12,7 @@ function fly(tier: CraftTierId, x: number, pull: number, pause: number, push: nu
     variation?: 'boost' | 'calm' | 'passive') {
   const sim = new FluidSimEngine(1979);
   const enc = region('calibration');
-  const weather = soarApproach(enc.shearLayers[0]);
+  const weather = soarApproach(enc.shearLayers[0], tier);
   if (variation === 'calm') weather.shearLayers[0].billows.peak = 0;
   sim.initWorld({ ...enc, ...weather, encounterId: enc.id, expedition: true, spawns: [{
     id: 'p', name: 'Pilot', isPlayer: true, tier, autoTrim: true,
@@ -23,7 +23,9 @@ function fly(tier: CraftTierId, x: number, pull: number, pause: number, push: nu
   const c = new ChorusFlight('practice', 'calibration');
   p.flight!.chorus = c;
   const keys = createEmptyRawKeys();
-  const dive = 410 + pull + pause;
+  const disc = tier === 'velvet_saucer';
+  const first = disc ? 400 : 410;
+  const dive = first + pull + pause;
   const heading = () => {
     const f = bodyAxes(p.quat).forward;
     return Math.atan2(f.x, -f.z);
@@ -32,7 +34,8 @@ function fly(tier: CraftTierId, x: number, pull: number, pause: number, push: nu
   let idle = false, firstPush = Infinity, firstPull = Infinity;
   for (let i = 0; i < 1000; i++) {
     const signals = sim.step({ p: { ...keys, throttleMode: 'persistent', throttleCut: i === 0,
-      pitchUp: i >= 410 && i < 410 + pull && variation !== 'passive',
+      pitchUp: variation !== 'passive' && (i >= first && i < first + pull ||
+        disc && (i >= 170 && i < 324 || i >= 604 && i < 702)),
       pitchDown: i >= dive && i < dive + push && variation !== 'passive',
       boost: variation === 'boost' && i === 580 } });
     chorusStep(sim, signals);
@@ -51,7 +54,7 @@ function fly(tier: CraftTierId, x: number, pull: number, pause: number, push: nu
     }
     if (c.soaring) break;
   }
-  return { c, pullLead: 410 - firstPull, pushLead: dive - firstPush, impulse, assist, crossings, gain: kinetic(p.vel) - start,
+  return { c, pullLead: (disc ? 170 : first) - firstPull, pushLead: dive - firstPush, impulse, assist, crossings, gain: kinetic(p.vel) - start,
     dh: p.pos.y - altitude, turn: heading() - course, speed: vLen(p.vel) };
 }
 
@@ -59,6 +62,7 @@ it.each([
   ['sol_drifter', 0, 35, 200, 42],
   ['sol_drifter', 18, 35, 200, 41],
   ['stardust', 0, 11, 188, 20],
+  ['velvet_saucer', 0, 51, 89, 64],
 ] as const)('%s harvests two crossings from x = %i m with no propulsion', (tier, x, pull, pause, push) => {
   const { c, pullLead, pushLead, impulse, assist, crossings, gain, dh, turn } = fly(tier, x, pull, pause, push);
   expect(c.soaring).toBe(true);

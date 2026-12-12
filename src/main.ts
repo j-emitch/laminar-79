@@ -1169,7 +1169,7 @@ class LaminarApp {
     if (chorus?.start === 'calibration' && !chorus.joined) {
       const layer = enc.shearLayers[0];
       const launch = chorus.glide.exercise === 'ridge' ? ridgeApproach(layer, enc.thermals) :
-        chorus.glide.crosswind ? crosswindApproach(layer, this.nextTier) : soarApproach(layer);
+        chorus.glide.crosswind ? crosswindApproach(layer, this.nextTier) : soarApproach(layer, this.nextTier);
       enc = { ...enc, ...launch };
       chorus.energyCue = '0 · CUT POWER';
     }
@@ -2712,7 +2712,14 @@ class LaminarApp {
       });
     }
     for (const exercise of ['crosswind', 'ridge'] as const) {
-      panel.querySelector('[data-' + exercise + ']')?.addEventListener('click', () => {
+      const launch = panel.querySelector<HTMLButtonElement>('[data-' + exercise + ']');
+      if (!launch) continue;
+      if (exercise === 'crosswind' && this.nextTier === 'velvet_saucer') {
+        launch.disabled = true;
+        launch.title = 'Select Sol-Drifter or Stardust for this rolling line.';
+        continue;
+      }
+      launch.addEventListener('click', () => {
         const c = new ChorusFlight('practice', 'calibration');
         c.glide.exercise = exercise;
         this.loadEncounter(region('calibration'), false, true, c);

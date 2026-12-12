@@ -7,7 +7,16 @@ import type { AircraftState, CraftTierId, ShearLayerDef, SimSignals } from './ty
 
 /** The exercise shares its weather with every airfoil, plume and particle.
  * No change to the original Aurelia sortie or solo expedition. */
-export function soarApproach(layer: ShearLayerDef) {
+export function soarApproach(layer: ShearLayerDef, tier: CraftTierId = 'sol_drifter') {
+  // The low-aspect disc needs the steeper, shorter wave above the tarn.
+  if (tier === 'velvet_saucer') return {
+    playerSpawnPos: vec3(0, 246, 15),
+    playerSpawnVel: vec3(0, 0, -65),
+    shearLayers: [{
+      ...layer, upperWind: vec3(3, 0, -54), lowerWind: vec3(0, 0, -5),
+      billows: { crestZ: -234, wavelength: 116, peak: 38, depth: 50, span: 120 },
+    }],
+  };
   return {
     playerSpawnPos: vec3(0, 238, 15),
     playerSpawnVel: vec3(0, 0, -65),
@@ -55,16 +64,28 @@ function rollCue(p: AircraftState, net: number, crossed: boolean, altitude: numb
   if (!crossed) {
     if (p.pos.z > -172) return 'READY · PULL';
     if (height < 0.4 && p.vel.y < (fast ? 1 : 4)) return fast ? 'TAP PULL 0.1s' : 'PULL 0.5s';
-    if (bank < 20) return 'ROLL RIGHT · HOLD';
+    if (bank < (fast ? 42 : 20)) return 'ROLL RIGHT · HOLD';
     return fast ? 'ROLL · PULL 0.6s' : 'ROLL · PULL 0.9s';
   }
   const work = signedWork(net);
-  if (p.vel.y > 0 && bank < 115 && bank > 0) return (fast ? 'ROLL · PULL 0.6s' : 'ROLL · PULL 0.9s');
-  if (Math.abs(bank) > (fast ? 135 : 95)) return 'ROLL RIGHT ' + work;
+  if (height > 7 && p.vel.y > 0 && bank > 0 && bank < (fast ? 135 : 115)) {
+    return fast ? 'ROLL · PULL 0.6s' : 'ROLL · PULL 0.9s';
+  }
+  if (Math.abs(bank) > (fast ? 157 : 117) || height > 10 && p.vel.y > 0) return 'ROLL RIGHT ' + work;
   if (height > (fast ? 5 : 8)) return 'RELEASE ' + work;
   if (p.vel.y < -9) return fast ? 'TAP PULL 0.13s' : 'LEFT + PULL 0.36s';
+  if (!fast && p.vel.y < -0.45 && bank < -25) return 'RELEASE ' + work;
   if (bank < -25) return 'TAP RIGHT ' + work;
   return 'LEVEL ' + Math.round(altitude) + 'M ' + work;
+}
+
+function discCue(z: number, net: number) {
+  if (z > -177) return 'RELEASE · GLIDE';
+  if (z > -215) return 'PULL 0.42s';
+  if (z > -247) return 'RELEASE · RIDE';
+  if (z > -281) return 'PUSH 0.53s';
+  if (z > -341) return 'PULL 0.82s';
+  return 'RELEASE ' + signedWork(net);
 }
 
 /** Signed translational energy in J/kg accumulated only while actually unpowered.
@@ -108,6 +129,7 @@ export class SoaringLine {
       (p.aero.blackoutFactor ?? 0) > 0.05 || p.flight.medium !== 'air' ||
       signals.recentTerrainScrape || signals.recentWaterSplash || p.aero.terrainProximityWarn;
     const missed = this.exercise !== 'ridge' && (p.pos.z < (this.crosswind ? -750 : -520) ||
+      this.crosswind && !this.banked && p.pos.z < -350 ||
       !this.crossed && p.pos.z < -310 || !this.pulled && p.pos.z < -270);
     if (!b || b.poweredImpulse > 1e-9 || b.thrust !== 0 || b.moonAssist !== 0 ||
         b.oberthAssist !== 0 || b.constraints !== 0 || p.controls.throttle !== 0 || unsafe) {
@@ -115,7 +137,9 @@ export class SoaringLine {
       this.chain.reset();
       c.netWork = 0;
       c.energyCue = unsafe ? 'RECOVER' : missed ? 'RETRY · MISSIONS' :
-        p.controls.throttleLever ? '0 · CUT POWER' : 'SPOOL DOWN';
+        p.controls.throttleLever ? '0 · CUT POWER' :
+        this.exercise === 'wave' && p.tier === 'velvet_saucer' && p.pos.z < -58 ?
+          (p.pos.z > -142 ? 'PULL 1.28s' : 'RELEASE · GLIDE') : 'SPOOL DOWN';
       return;
     }
     if (this.exercise === 'ridge') {
@@ -143,7 +167,8 @@ export class SoaringLine {
       this.crossed = this.pushed = this.pulled = this.banked = this.turned = false;
       this.settled = this.wind = this.horizontalWind = this.drag = this.gravity = this.kineticDelta = 0;
       this.tick = sim.tickCount;
-      c.energyCue = missed ? 'RETRY · MISSIONS' : this.crosswind ? 'READY · PULL' : 'GLIDE TO SHEAR';
+      c.energyCue = missed ? 'RETRY · MISSIONS' : this.crosswind ? 'READY · PULL' :
+        p.tier === 'velvet_saucer' ? discCue(p.pos.z, 0) : 'GLIDE TO SHEAR';
       return;
     }
 
@@ -176,7 +201,9 @@ export class SoaringLine {
       c.energyCue = 'RETRY · MISSIONS';
     } else if (this.crosswind) {
       c.energyCue = rollCue(p, c.netWork, this.crossed, this.altitude);
-    } else if (!this.pulled) {
+    } else if (p.tier === 'velvet_saucer') {
+      c.energyCue = p.pos.z < -397 ? 'RETRY · MISSIONS' : discCue(p.pos.z, c.netWork);
+    } else if (!this.pulled || !fast && p.pos.z > -212) {
       c.energyCue = p.pos.z > -182 ? 'GLIDE TO SHEAR' : fast ? 'TAP PULL 0.1s' : 'PULL 0.3s';
     } else if (!this.crossed || p.pos.z > (fast ? -285 : -304)) {
       c.energyCue = 'RELEASE · RIDE ' + signedWork(c.netWork);
