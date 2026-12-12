@@ -95,8 +95,16 @@ describe('the physical display between ordinary repaints', () => {
       c.closing = -2.8;
       c.range = 32;
       c.relativeSpeed = 4.2;
+      rows.length = 0;
       frame();
       expect(glass).toEqual(expect.arrayContaining(['FWD 32m', 'OUT 2.8', 'ΔV 4.2']));
+      const motions = rows.filter(r => r.text.startsWith('FWD ') || r.text.startsWith('ΔV '));
+      expect(motions).toHaveLength(2);
+      for (const r of motions) {
+        const load = rows.find(b => /^(HULL|SEAT) /.test(b.text) && Math.abs(b.y - r.y) <= 1)!;
+        expect(load.width).toBeGreaterThan(200);
+        expect(r.x - load.x - load.width).toBeGreaterThanOrEqual(20);
+      }
       expect(glass.at(-1)).toContain('+G');
       expect(glass.join()).not.toContain('245°');
     }

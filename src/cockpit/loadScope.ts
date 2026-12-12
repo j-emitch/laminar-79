@@ -269,15 +269,22 @@ export class LoadScope {
     // spare row. Retain the signed six-second peak next to the live
     // numbers instead. Never cover a dive limit or a bearing.
     const partOfHeader = !!peak && !expanded && (!stacked || checking);
-    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, expanded ? 39 : 35, gold, partOfHeader ? 153 : 222);
+    // At 720p the two columns need an eight-pixel gutter or the
+    // load units can appear to run directly into the track numbers.
+    const loadWidth = partOfHeader ? 153 : motion ? 210 : 222;
+    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, expanded ? 39 : 35, gold, loadWidth);
     label('SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
-      expanded ? 100 : 60, expanded ? 39 : 35, data.overload ? red : cyan, partOfHeader ? 153 : 222);
+      expanded ? 100 : 60, expanded ? 39 : 35, data.overload ? red : cyan, loadWidth);
     if (expanded) label(SPAN + 's · ±' + 15 * factor + 'g', 16, 178, 35, cyan, 220);
     if (motion) {
       const r = formationReadings(c);
-      label(r.arc + ' ' + r.range, 244, 60, 35, gold, 122);
-      label(r.closure, 378, 60, 35, white, 120);
-      label(r.speed, 244, 99, 37, white, 169);
+      ctx.fillStyle = '#092331';
+      ctx.fillRect(238, 31, 267, 72);
+      ctx.fillStyle = '#357289';
+      ctx.fillRect(235, 31, 4, 72);
+      label(r.arc + ' ' + r.range, 248, 60, 35, gold, 118);
+      label(r.closure, 380, 60, 35, white, 118);
+      label(r.speed, 248, 99, 37, white, 165);
       label('m/s', 428, 99, 34, cyan, 70);
     }
     const showFactor = stacked && !checking && factor > 1;
