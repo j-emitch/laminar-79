@@ -36,6 +36,15 @@
 - b323204 added two formation checks. All 467 tests and the portable build passed. A Chromium replay with timed keyboard events at 120 Hz earned ridge, breach and binary in 9,482 ticks on a fresh stock chart. The long replay skipped WebGL draws. A separate cockpit check rendered actual frames. The portable HTML was served from memory offline. Direct file navigation was unavailable in the managed browser.
 - An exploratory Sahara run with the new wake receipt on the pilot development branch earned 2.72 J/kg over 207 consecutive ticks by tick 425 after a 45-tick right input. In a timing sweep, 25, 38, 43, 47, 55 and 70 ticks succeeded. Hands off, 42 ticks left and 90 ticks right failed. The last crossed a turbulent core. These are early observations, not graded results.
 
+## Linked flight checks
+
+These checks use detached builds. Each links a specific set of component revisions for testing before any component merge.
+
+- **ca83389** completed both stock routes in offline Chromium. A fresh local chart earned all three cradle qualifications before the rescue. The replay sent timed keyboard events, reloaded the page at each of 26 checkpoints and reported zero page errors. WebGL ran for the final capture. The closing gap was 40 m at both salutes. The build predates the later cockpit, archive and advanced practice changes.
+- **a4ed359** ran a regression using 26 newly initialized worlds, real fixed-step controls, v1 save and load, and actual flight across each world boundary. Only the starting 15 g chart was prequalified. It passed strict TypeScript and Vitest. **0cc4701** reran the control script successfully with the updated archive, thermal, swell and cockpit changes.
+- **0c2a51a** produced an offline development HTML of 1,863,446 bytes. On an alternating CPU timing probe against 092cb2a the solo end states matched exactly in position, velocity and harmony outside Pelagia. The moving surface changed the Pelagia trajectory. The busy shared machine produced wide timing variance. Separate six-point wave sampling over 4,850 instants took a median 6 microseconds per group before and 2 after exact-time vertex reuse at 18708ef with identical sums. No rendered frame-rate claim follows from these CPU timings.
+- The GitHub publication and build jobs passed on [301b7e4](https://github.com/j-emitch/laminar-79/actions/runs/48914341957). The jobs cover the integration foundation and ledger only.
+
 ## Release gates
 
 Keep each component separate through its own reviews. Audit blind review evidence against the exact code, rerun all six reviews on one combined commit and retain the full grade histories. The flight rubric in [flight-mastery.md](flight-mastery.md) applies. Preserve the source and offline build, CI and publication results, main equivalence, pilot guide and open human trials.
