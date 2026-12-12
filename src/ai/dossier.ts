@@ -1,5 +1,6 @@
+import { readRescueLog, type RescueLog } from '../campaign/rescueLog';
 import { CRAFT_CATALOG, UPGRADE_CATALOG } from '../campaign/crafts';
-import { createFlight, flightOf, isFlightWorld, readFlightChart, type FlightChart } from '../sim/flightMastery';
+import { createFlight, flightOf, isFlightWorld, readFlightChart, supportRating, type FlightChart } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import type { AircraftState, CraftTierId, CraftUpgrades } from '../sim/types';
 
@@ -15,6 +16,7 @@ export type RivalMood = 'curious' | 'respectful' | 'obsessed' | 'grudging_ally';
 
 export interface PlayerDossier {
   chart: FlightChart;
+  chorus: RescueLog;
   xp: number;
   credits: number;
   selectedTier: CraftTierId;
@@ -46,6 +48,7 @@ const STORAGE_KEY = 'laminar79_player_dossier_v1';
 export function createDefaultDossier(): PlayerDossier {
   return {
     chart: readFlightChart(null),
+    chorus: readRescueLog(null, false),
     xp: 0,
     credits: 200,
     selectedTier: 'sol_drifter',
@@ -135,6 +138,7 @@ export function loadDossier(): PlayerDossier {
     def.lastManeuvers = safeManeuvers;
     def.completedEncounters = safeCompleted;
     def.chart = readFlightChart(parsed.chart);
+    def.chorus = readRescueLog(parsed.chorus, supportRating(def.chart) === 15);
     return def;
   } catch {
     return createDefaultDossier();
