@@ -141,7 +141,10 @@ it.each([true, false])('respects held dive intent after Stardust settles to plan
 
 // Start in the same current, then fly entirely from the cues after entry.
 // Delay control changes by a realistic reaction and sample at the waterline.
-function breach(tier: CraftTierId, assist: 'left' | 'right' | 'straight' | 'plain', reaction: number, matchedRelease?: number) {
+function breach(
+  tier: CraftTierId, assist: 'left' | 'right' | 'straight' | 'plain' | 'boost' | 'late',
+  reaction: number, matchedRelease?: number
+) {
   const sim = new FluidSimEngine(441), world = region('twin_mirrors');
   const spawn: CraftSpawnConfig = {
     id: 'p', tier, name: 'Pilot', isPlayer: true, pos: world.playerSpawnPos, vel: world.playerSpawnVel,
@@ -150,24 +153,33 @@ function breach(tier: CraftTierId, assist: 'left' | 'right' | 'straight' | 'plai
   recorderApproach(spawn, world.terrainConfig.waterLevel!);
   sim.initWorld({ ...world, encounterId: world.id, expedition: true, spawns: [spawn] });
   const p = sim.getPlayer()!, f = p.flight!, c = f.chorus = new ChorusFlight('practice', 'twin_mirrors');
-  let pull = Infinity, deploy = Infinity, release = Infinity, level = Infinity;
+  let pull = Infinity, deploy = Infinity, release = matchedRelease ?? Infinity, level = Infinity;
+  let peak = 0, minCharge = 1, exitTick = 0, sawCatch = false, peakCue = '';
   let rise = 0, slide = 0, forward = 0, charge = 1;
   const star = tier === 'stardust', jet = tier === 'velvet_saucer';
   for (let i = 0; i < 1280; i++) {
     if (c.oceanCue === 'PULL UP AT VENT') pull = Math.min(pull, i + reaction);
     if (assist !== 'plain' && c.oceanCue.includes('SPACE')) deploy = Math.min(deploy, i + reaction);
-    if (deploy <= i && c.oceanCue.startsWith('RELEASE')) release = Math.min(release, i + reaction);
+    if (!matchedRelease && deploy <= i && c.oceanCue.startsWith('RELEASE')) release = Math.min(release, i + reaction);
     if (c.oceanCue === 'LOWER NOSE GENTLY') level = Math.min(level, i + reaction);
     const engaged = i >= deploy && i < release;
     const s = sim.step({ p: {
       ...createEmptyRawKeys(), throttleMode: 'persistent', throttleUp: i >= 18 && i < 101,
       pitchDown: (i >= 18 && i < (star ? 48 : 65)) || (i >= level && i < level + reaction + 4),
-      pitchUp: i >= pull && i < (matchedRelease ?? release),
-      signature: engaged, boost: star && engaged,
+      pitchUp: i >= pull && i < release,
+      signature: engaged && assist !== 'boost' && (assist !== 'late' || i >= deploy + 36),
+      boost: star && engaged,
       yawLeft: jet && engaged && assist === 'left', yawRight: jet && engaged && assist === 'right',
     } });
     chorusStep(sim, s);
+    if (c.oceanCue === 'SPACE · CATCH JET') sawCatch = true;
+    if (c.oceanCue.startsWith('RELEASE · RING ')) peakCue = c.oceanCue;
+    if (i >= deploy && !exitTick) {
+      peak = Math.max(peak, p.aero.gLoad);
+      minCharge = Math.min(minCharge, p.aero.boostCharge!);
+    }
     if (c.coupled && f.medium === 'air' && !rise) {
+      exitTick = i;
       rise = p.vel.y;
       slide = vDot(p.vel, bodyAxes(p.quat).right);
       forward = -p.vel.z;
@@ -180,7 +192,8 @@ function breach(tier: CraftTierId, assist: 'left' | 'right' | 'straight' | 'plai
     expect(release - deploy).toBeLessThan(80);
   }
   expect(c.recorder).toBe(true);
-  return { rise, slide, forward, charge, level, release, report: c.oceanCue };
+  return { rise, slide, forward, charge, level, release, report: c.oceanCue,
+    peak, minCharge, exitTick, sawCatch, peakCue };
 }
 
 it('trades forward speed for a stronger flapped exit and records the actual launch', () => {
@@ -207,4 +220,20 @@ it('draws charge on the vortex exit and lets Stardust trim itself after a late r
   expect(ring.charge).toBeLessThan(still.charge - .03);
   expect(ring.report).toBe('SAFE · RING ' + ring.rise.toFixed(1) + 'M/S');
   expect(ring.level).toBe(Infinity);
+});
+
+
+it('catches more of the rising jet when the rim opens early in the same boost pulse', () => {
+  const ring = breach('stardust', 'straight', 24);
+  const boost = breach('stardust', 'boost', 24, ring.release);
+  const late = breach('stardust', 'late', 24, ring.release);
+  expect(ring.rise).toBeGreaterThan(boost.rise + 2);
+  expect(ring.rise).toBeGreaterThan(late.rise + 1);
+  expect(ring.exitTick).toBeLessThan(boost.exitTick - 8);
+  expect(ring.peak).toBeGreaterThan(boost.peak + 1.5);
+  expect(ring.peakCue).toBe('RELEASE · RING ' + ring.peak.toFixed(1) + 'G');
+  expect(ring.minCharge).toBeCloseTo(boost.minCharge, 6);
+  expect(late.minCharge).toBeCloseTo(boost.minCharge, 6);
+  expect(boost.sawCatch && late.sawCatch).toBe(true);
+  expect(boost.report).toContain('SAFE · RISE');
 });

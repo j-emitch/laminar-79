@@ -27,6 +27,7 @@ class Pickup {
   airborne = false;
   stable = 0;
   assist = '';
+  ringLoad = 0;
   release = false;
   exitTick = 0;
   trend = 0;
@@ -41,12 +42,13 @@ const attempts = new WeakMap<AircraftState, Pickup>();
 function launchCue(a: Pickup, p: AircraftState) {
   const { signature, yaw } = p.controls;
   const velvet = p.tier === 'velvet_saucer', ring = p.tier === 'stardust';
+  const primed = (p._propulsion?.boostLevel ?? 0) > .2;
   if (!a.release && signature > .5 && p.flowSample.velocity.y > 1) {
     if (velvet && p.controls.throttle > .1) {
       const slide = vDot(p.vel, bodyAxes(p.quat).right);
       a.assist = 'JETS';
       a.release = (Math.abs(yaw) > .35 && Math.abs(slide) > 3) || p.vel.y >= 16;
-    } else if (ring && (p._propulsion?.boostLevel ?? 0) > .2) {
+    } else if (ring && primed) {
       a.assist = 'RING';
       a.release = p.vel.y >= 14;
     } else if (!velvet && !ring) {
@@ -54,8 +56,18 @@ function launchCue(a: Pickup, p: AircraftState) {
       a.release = p.vel.y >= 12;
     }
   }
-  if (a.release) return velvet ? 'RELEASE · CENTER JETS' : ring ? 'RELEASE · COAST' : 'RELEASE · RETRACT';
-  return velvet ? 'Q/E + SPACE · VECTOR UP' : ring ? 'N + SPACE · VORTEX' : 'SPACE · LIFT FLAPS';
+  if (ring) {
+    // The rim adds hull load, even when pilot protection masks the peak.
+    // Hold that peak through the release so the pilot can compare runs.
+    if (a.assist) a.ringLoad = Math.max(a.ringLoad, p.aero.gLoad);
+    if (a.release) return `RELEASE · RING ${a.ringLoad.toFixed(1)}G`;
+    if (p.aero.boostOverheated) return 'EASE OFF · COOL RING';
+    if (primed && signature <= .5) return 'SPACE · CATCH JET';
+    if (!primed && signature > .5) return 'N · PRIME VORTEX';
+    return 'N + SPACE · VORTEX';
+  }
+  if (a.release) return velvet ? 'RELEASE · CENTER JETS' : 'RELEASE · RETRACT';
+  return velvet ? 'Q/E + SPACE · VECTOR UP' : 'SPACE · LIFT FLAPS';
 }
 
 // Record the first clear frame only. Later corrections must not inflate the
@@ -198,6 +210,7 @@ export function recoverRecorder(sim: FluidSimEngine, p: AircraftState, c: Chorus
     a.rising = a.breached = false;
     a.plumeTicks = 0;
     a.assist = '';
+    a.ringLoad = 0;
     a.release = false;
   }
   if (a.plumeTicks >= 12) a.rising = true;
