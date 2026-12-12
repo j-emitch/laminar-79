@@ -1,19 +1,37 @@
-# Fly the glacier wave
+# Fly the glacier
 
-Open Missions, then choose **Aurelia · Soar**. At launch, press **0** to spool down. Let the lever and turbine reach idle. The launch line approaches a standing wave in the 245 m shear layer. A west or east detour reduces its strength. The upper flow blows against a northbound pilot, the lower flow runs toward the north.
+Open Missions and choose an Aurelia practice flight. Cut the throttle with **0** at launch. The engines take time to wind down. Once they reach idle the signed figure is the energy gained from the air after aerodynamic losses, in joules per kilogram. Reapplying power, orbital assists and impacts interrupt a glide.
 
-On Sol-Drifter, pull briefly into the first lift, release and let the nose rise. As the updraft turns to sink, ease forward for about a third of a second. Release. Watch the sink arrest in the next rising branch. Keep your heading and return to the entry height. Press **R** to check progress. The final number is signed atmospheric work after aerodynamic losses in J/kg. Thrust, orbital assistance and surface impulses invalidate the line.
+## Soar · The rescue opening
+
+On Sol-Drifter, pull into the rising air over the tarn, release and let the nose rise. As the updraft turns to sink, push forward for about a third of a second. Release. Watch the sink arrest in the next rising branch. Hold course and return to entry height. The glacier wave weakens east and west of the launch line. Stardust needs only a tap on the way in.
+
+On Velvet Saucer the course starts higher in a shorter, steeper wave. Pull during spool-down to arrest the disc's initial sink. Release before idle, then pull into the crest, push over the top and pull through the trough. The rim can separate in the steepest part. Release in time for the sectors to reattach. Power is measured from idle through the complete climb, descent and recovery.
+
+## Crosswind · Dynamic soaring
+
+With Sol or Stardust selected, climb out of still air into the eastbound jet at 245 m. Hold a right roll. Pull while on your side to carry the wind's momentum east. Release pitch and roll through inverted. Let the nose fall back through the layer. Release the roll as you descend. Check your sink, roll level and bring your ground track back north. Sol needs some left bank during recovery. Stardust turns so quickly that a shorter pull suffices.
+
+The jet blows east at 58 m/s and north at 12 m/s on Sol's course. Stardust trains in 42 m/s east and 10 m/s north. Both courses have zero billows. Watch the signed energy as you pull across the jet. A big gain at the top can disappear in a late recovery. Hold entry altitude within 2.5 m, course and heading within 4°, wings nearly level and the controls quiet for 0.2 seconds. The horizontal wind must pay all the aerodynamic losses and leave over 45 J/kg to spare. A good exit carries extra horizontal speed.
+
+## Ridge · The observatory
+
+A westerly blows up the ridge toward the dome. Let the slope give you height. The letter and angle show which way to turn from your current ground track toward the next plume. When lined up, read distance in metres. Bank left before the first plume to reach the second one upwind. Pull just enough to turn, then ease off to preserve speed. A sustained gain in each distinct pocket advances the chain. Allow less than 14 seconds between pockets. Finish with an overall gain to see **CHAIN ×3**.
 
 ## Reproducible flight cards
 
-From the launch tick, with stock equipment, the intervals below are zero-based at 120 Hz and include both endpoints. Cut power at tick 0. Other inputs remain neutral. The default pull key is S, push is W. Invert pitch to swap them.
+All intervals include both endpoints, counted from zero at 120 Hz. Use stock equipment. Cut power at tick 0. Keep other inputs neutral. The default keys are S for pull, W for push, A for left bank and D for right. Invert pitch to swap S and W.
 
-| Craft | Pull ticks | Push ticks | Change |
-| --- | --- | --- | --- |
-| Sol-Drifter | 410–444 | 645–686 | Initial line |
-| Sol-Drifter | 410–444 | 645–685 | Launch 18 m east |
-| Stardust | 410–420 | 609–628 | Faster pitch response |
+| Exercise | Craft | Pull | Push | Roll right | Roll left |
+| --- | --- | --- | --- | --- | --- |
+| Soar | Sol-Drifter | 410–444 | 645–686 | | |
+| Soar, 18 m east | Sol-Drifter | 410–444 | 645–685 | | |
+| Soar | Stardust | 410–420 | 609–628 | | |
+| Soar | Velvet Saucer | 170–323, 400–450, 604–701 | 540–603 | | |
+| Crosswind | Sol-Drifter | 340–396, 500–602, 822–865 | | 432–765, 936–962 | 824–866 |
+| Crosswind | Stardust | 340–350, 520–587, 725–739 | | 422–620, 754–776 | |
+| Ridge | Sol-Drifter | 950–989 | | 1090–1149 | 880–1003 |
 
-Run `npm test -- --maxWorkers=1 tests/soaring.test.ts tests/foreignWake.test.ts tests/flightEnergy.test.ts`. Compare kinetic change from measured world velocity against independently summed gravity and wind work. Repeat with the same inputs in still billow conditions, without control input and with a one-tick boost at tick 580. Inspect the signed sum of foreign wingtip induction on either flank and on the centreline. Recheck with an aged self-wake, a ring and in vacuum.
+Run `npm test -- --maxWorkers=1 tests/crosswind.test.ts tests/soaring.test.ts tests/liftChain.test.ts tests/foreignWake.test.ts tests/flightEnergy.test.ts`. Compare Crosswind after 1090 ticks on Sol and 960 on Stardust. Repeat with vertical wind removed at every flow sample, remove the horizontal wind independently, then mirror the jet and controls. Check gravity separately from horizontal wind work and drag. Repeat at 240 Hz and compare against a still-air glide. Try a boost during the climb. On Ridge compare banked, passive and powered approaches.
 
-The wave is a prescribed spatial flow derived from a streamfunction. Forces still come from the craft's aerodynamic model. Accounting uses the centre wind sample for force attribution, so it approximates the spatial differences over the Sol-Drifter's individual strips. The total translational work balance uses the applied force. The steering examples are deterministic agent flights. Human timing trials are open.
+The wave is a prescribed spatial flow derived from a streamfunction. Force attribution uses the centre wind sample, so it approximates spatial differences over Sol-Drifter's individual strips. Total translational work uses the actual applied force. These cards document deterministic agent flights. Human timing trials remain open.
