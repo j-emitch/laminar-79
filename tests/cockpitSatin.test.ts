@@ -13,18 +13,27 @@ import { getCockpitPbrMaps } from '../src/cockpit/pbrTextures';
 afterEach(() => vi.unstubAllGlobals());
 
 function mockCanvas() {
+  const lettering = new Map<string, string>();
   const gradient = () => ({ addColorStop() {} });
   const ctx = new Proxy({
+    font: '',
+    fillText(label: string) { lettering.set(label, this.font); },
     createLinearGradient: gradient, createRadialGradient: gradient,
     createImageData(w: number, h: number) { return { data: new Uint8ClampedArray(4 * w * h) }; },
     measureText() { return { width: 8 }; },
   }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
   vi.stubGlobal('document', { createElement: () => ({ getContext: () => ctx }) });
+  return lettering;
 }
 
 it.each(['sol_drifter', 'velvet_saucer', 'stardust'] as const)('keeps the authored roughness across the %s controls', tier => {
-  mockCanvas();
+  const lettering = mockCanvas();
   const cockpit = buildCockpitForTier(tier);
+  if (tier === 'sol_drifter') {
+    for (const word of ['IAS', 'KT', 'E m/s', '±16g', '+30', '-30']) {
+      expect(lettering.get(word), word).toMatch(/^bold (26|28|31)px monospace$/);
+    }
+  }
   const { roughnessMap } = getCockpitPbrMaps().brushedAluminum;
   let count = 0, decks = 0, fabric = 0, radios = 0, skins = 0;
   cockpit.root.traverse(node => {

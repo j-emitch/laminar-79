@@ -3202,7 +3202,7 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
       drawArc(-81, 63, r - 8, 7, 'rgba(0, 245, 255, 0.72)'); // 60..220 KT laminar cruise
       drawArc(63, 135, r - 8, 7, 'rgba(255, 209, 102, 0.85)'); // 220..300 KT overdrive
 
-      ctx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = 'bold 28px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -3212,25 +3212,26 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
         const isMajor = kt % 50 === 0;
         const inner = isMajor ? r - 22 : r - 13;
         ctx.strokeStyle = isMajor ? '#d8f8ff' : 'rgba(180, 225, 255, 0.5)';
-        ctx.lineWidth = isMajor ? 2.6 : 1.3;
+        ctx.lineWidth = isMajor ? 4.2 : 2.6;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
         ctx.lineTo(cx + Math.cos(ang) * (r - 2), cy + Math.sin(ang) * (r - 2));
         ctx.stroke();
 
         if (isMajor) {
-          const lr = r - 38;
+          const lr = r - 40;
           ctx.fillStyle = kt <= 50 ? '#ff6ec0' : kt >= 250 ? '#ffd166' : '#c8f6ff';
-          ctx.fillText(String(kt), cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr);
+          ctx.fillText(String(kt), cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr, 41);
         }
       }
 
-      ctx.fillStyle = '#00f5ff';
-      ctx.font = 'bold 17px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('IAS', cx, cy - 26);
-      ctx.fillStyle = 'rgba(255, 209, 102, 0.85)';
-      ctx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('KNOTS', cx, cy + 44);
+      // Keep the units in the clear sector below the hub. At 720p
+      // this entire face occupies only about 70 vertical pixels.
+      ctx.fillStyle = '#70faff';
+      ctx.font = 'bold 31px monospace';
+      ctx.fillText('IAS', cx, cy + 33);
+      ctx.fillStyle = '#ffdf88';
+      ctx.fillText('KT', cx, cy + 77);
     } else {
       // Right Dual Dial: Outer = Vertical Energy Rate dE/dt (-30..+30 m/s, 0 at 12 o'clock)
       // Inner arc = Protected seat load (±16g)
@@ -3239,22 +3240,22 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
       drawArc(18, 130, r - 8, 6.5, 'rgba(255, 209, 102, 0.88)'); // Dynamic soar harvest
 
       // Use the same signed sweep and warning limits as the live seat needle.
-      drawArc(-130, seatDialDegrees(-2.6), r - 30, 6, '#ff5890');
-      drawArc(seatDialDegrees(-2.6), seatDialDegrees(3.2), r - 30, 6, '#54ffeb');
-      drawArc(seatDialDegrees(3.2), seatDialDegrees(7.5), r - 30, 6, '#ffcf65');
-      drawArc(seatDialDegrees(7.5), 130, r - 30, 6, '#ff5890');
+      drawArc(-130, seatDialDegrees(-2.6), r - 63, 6, '#ff5890');
+      drawArc(seatDialDegrees(-2.6), seatDialDegrees(3.2), r - 63, 6, '#54ffeb');
+      drawArc(seatDialDegrees(3.2), seatDialDegrees(7.5), r - 63, 6, '#ffcf65');
+      drawArc(seatDialDegrees(7.5), 130, r - 63, 6, '#ff5890');
       for (const gTick of [-16, -12, -8, -4, 0, 1, 4, 8, 12, 16]) {
         const gDeg = seatDialDegrees(gTick);
         const gAng = -Math.PI * 0.5 + (gDeg * Math.PI) / 180;
         ctx.strokeStyle = gTick === 1 ? '#00f5ff' : '#ffffff';
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 3.6;
         ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(gAng) * (r - 36), cy + Math.sin(gAng) * (r - 36));
-        ctx.lineTo(cx + Math.cos(gAng) * (r - 24), cy + Math.sin(gAng) * (r - 24));
+        ctx.moveTo(cx + Math.cos(gAng) * (r - 69), cy + Math.sin(gAng) * (r - 69));
+        ctx.lineTo(cx + Math.cos(gAng) * (r - 57), cy + Math.sin(gAng) * (r - 57));
         ctx.stroke();
       }
 
-      ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = 'bold 26px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -3264,32 +3265,31 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
         const isMajor = er % 10 === 0;
         const inner = isMajor ? r - 21 : r - 13;
         ctx.strokeStyle = isMajor ? '#ffe9a8' : 'rgba(180, 225, 255, 0.45)';
-        ctx.lineWidth = isMajor ? 2.4 : 1.2;
+        ctx.lineWidth = isMajor ? 4.2 : 2.6;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
         ctx.lineTo(cx + Math.cos(ang) * (r - 2), cy + Math.sin(ang) * (r - 2));
         ctx.stroke();
 
         if (isMajor) {
-          const lr = r - 44;
+          const lr = r - 35;
           ctx.fillStyle = er > 0 ? '#ffd166' : er < 0 ? '#ff6ec0' : '#00f5ff';
           const label = er > 0 ? `+${er}` : String(er);
-          ctx.fillText(label, cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr);
+          ctx.fillText(label, cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr, 36);
         }
       }
 
       ctx.fillStyle = '#ffd166';
-      ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('dE/dt', cx, cy - 22);
-      ctx.fillStyle = '#00f5ff';
-      ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('SEAT ±16g', cx, cy + 44);
+      ctx.font = 'bold 28px monospace';
+      ctx.fillText('E m/s', cx, cy + 39, 72);
+      ctx.fillStyle = '#70faff';
+      ctx.fillText('±16g', cx, cy + 81);
     }
   }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   return tex;
 }
@@ -3692,7 +3692,7 @@ function buildSolDrifterCockpit(
     const faceTex = createAnalogDialTexture(kind);
     const face = new THREE.Mesh(
       dialFaceGeo,
-      new THREE.MeshBasicMaterial({ map: faceTex, color: 0xcce0f0 })
+      new THREE.MeshBasicMaterial({ map: faceTex, toneMapped: false })
     );
     face.position.z = 0.003;
 
@@ -3731,10 +3731,10 @@ function buildSolDrifterCockpit(
       secondaryPivot = new THREE.Group();
       secondaryPivot.position.z = 0.012;
       const secBlade = new THREE.Mesh(
-        new THREE.BoxGeometry(0.0038, 0.036, 0.0022),
+        new THREE.BoxGeometry(0.0038, 0.031, 0.0022),
         secondaryNeedleMat
       );
-      secBlade.position.y = 0.014;
+      secBlade.position.y = 0.012;
       secondaryPivot.add(secBlade);
       g.add(secondaryPivot);
     }
