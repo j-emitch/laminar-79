@@ -368,6 +368,24 @@ function jetCommand(cue: string) {
   };
 }
 
+it.each([[12, 0], [120, 88]])('escapes counterpulse oscillation at 383 ms after %i ticks', (intro, right) => {
+  const { c, step } = launch('stardust', 80, true);
+  for (let i = 0; i < intro; ++i) step({ signature: true, yawRight: i < right });
+  let previous = jetCommand('');
+  let reversals = 0;
+  for (let i = 0; i < 65 && !c.joined; ++i) {
+    const keys = jetCommand(c.orbitCue);
+    if (keys.throttleUp && previous.throttleDown || keys.throttleDown && previous.throttleUp ||
+        keys.yawRight && previous.yawLeft || keys.yawLeft && previous.yawRight ||
+        keys.pitchUp && previous.pitchDown || keys.pitchDown && previous.pitchUp) ++reversals;
+    for (let j = 0; j < 46 && !c.joined; ++j) step(keys);
+    previous = keys;
+  }
+  expect(reversals).toBeLessThan(6);
+  expect(c.joined).toBe(true);
+  expect(c.relativeSpeed).toBeLessThanOrEqual(3);
+}, 15000);
+
 it.each([false, true])('flies the Lyra offset by instrument at 4 Hz, delayed intercept %s', miss => {
   const { sim, c, step } = launch('sol_drifter', 80, true);
   const player = sim.getPlayer()!;

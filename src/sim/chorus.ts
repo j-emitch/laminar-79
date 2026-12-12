@@ -45,6 +45,7 @@ export class ChorusFlight {
   orbitReport?: string;
   orbitPlot?: string;
   orbitJets = false;
+  jetFlow = { x: 0, y: 0, z: 0 };
   horizonSec = 12;
   entryDirection: -1 | 0 | 1 = 0;
   settleUntil = 0;
@@ -109,8 +110,10 @@ export function chorusInputs(sim: FluidSimEngine, inputs: Record<string, RawKeyS
   const c = p?.flight?.chorus;
   if (!p || !c) return;
   const wing = sim.aircraft.find(a => a.id === CHORUS);
-  if (p.pos.y >= 1100 && inputs[p.id]?.signature) inputs[p.id] = manualJets(inputs[p.id]);
+  if (p.pos.y >= 1100 && inputs[p.id]?.signature) inputs[p.id] = manualJets(inputs[p.id], c.jetFlow);
   c.orbitJets = !!inputs[p.id]?.jets;
+  if (c.orbitJets) c.jetFlow = inputs[p.id].jets!;
+  else if (c.jetFlow.x || c.jetFlow.y || c.jetFlow.z) c.jetFlow = { x: 0, y: 0, z: 0 };
   if (wing) inputs[wing.id] = wing.pos.y >= 1100
     ? velvetOrbit(c, p, wing)
     : { ...createEmptyRawKeys(), throttleMode: 'persistent' };

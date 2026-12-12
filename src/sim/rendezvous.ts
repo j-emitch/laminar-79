@@ -8,12 +8,21 @@ import type { AircraftState, RawKeyState } from './types';
 
 /** SPACE routes the stick and lever to the jet manifold, bypassing the
  * assisted drive. The zero lever and the pilot's orientation remain independent. */
-export function manualJets(raw: RawKeyState): RawKeyState {
+export function manualJets(raw: RawKeyState, previous: Vec3 = vec3()): RawKeyState {
+  // A centred valve gives full flow on the first pulse. Reversing a
+  // live pair of nozzles must cross neutral and refill the opposite
+  // line over 1/6 s. A counterpulse therefore permits finer braking
+  // with the same key duration. This never depends on target range.
+  const valve = (last: number, command: number) => {
+    if (!command || !last) return command;
+    return command * Math.min(1, Math.max(0, last * command) + 1 / 20);
+  };
   return {
     ...raw, signature: false, throttleUp: false, throttleDown: false, boost: false,
     yawRight: false, yawLeft: false, pitchUp: false, pitchDown: false,
-    jets: vec3(+raw.yawRight - +raw.yawLeft, +raw.pitchUp - +raw.pitchDown,
-      +raw.throttleUp - +raw.throttleDown),
+    jets: vec3(valve(previous.x, +raw.yawRight - +raw.yawLeft),
+      valve(previous.y, +raw.pitchUp - +raw.pitchDown),
+      valve(previous.z, +raw.throttleUp - +raw.throttleDown)),
   };
 }
 
