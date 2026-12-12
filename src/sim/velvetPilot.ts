@@ -54,6 +54,7 @@ export class Wingmate {
   crossed = false;
   matched = false;
   steering = 0;
+  gust = 0;
   moon = 0;
   under = false;
   highApproach = false;
@@ -138,7 +139,7 @@ export function resetVelvet(c: ChorusFlight): void {
   m.requested = m.replying = m.acknowledged = m.crossed = m.matched = false;
   m.retry = m.shift = m.correction = undefined;
   m.resting = m.highApproach = false;
-  m.moon = 0;
+  m.moon = m.gust = 0;
   m.delivered = false;
   m.salute = m.ticks = m.work = m.gratitude = m.closer = m.stable = c.wakePower = 0;
   m.answerTick = -1;
@@ -173,6 +174,18 @@ function lookout(sim: FluidSimEngine, m: Wingmate, w: AircraftState, p: Aircraft
         m.sidestep = Math.sign(vDot(miss, side) || 1);
       }
       m.moon = 144;
+    }
+  }
+  // Look ahead through the lee rotor before the stick catches up. A
+  // strong rising front just beyond the sink can otherwise hit at high alpha.
+  m.gust = 0;
+  if ((w.flowSample.leeSink ?? 0) > 2 && (w.aero.agl ?? 0) > 55) {
+    for (const dt of [0.11, 0.21, 0.31]) {
+      const ahead = vec3(pos.x + vel.x * dt, pos.y + vel.y * dt, pos.z + vel.z * dt);
+      const flow = sim.flowField.sample(ahead, sim.simTime, w.id, sim.terrain);
+      if ((flow.ridgeLift ?? 0) > 5) {
+        m.gust = Math.max(m.gust, flow.velocity.y - w.flowSample.velocity.y);
+      }
     }
   }
   m.clearance = Math.min(clear(1), clear(2), clear(3));
@@ -265,7 +278,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const escape = clamp((55 - floor) * 0.52, -65, 38);
   const climb = Math.max(escape, clamp(p.vel.y - (gap.y + sink) * 0.6, -55, 59));
   const pitch = high ? bodyAxes(p.quat).forward.y - forward.y - w.omega.x * 0.4 :
-    (climb - w.vel.y) / Math.max(40, w.aero.airspeed) - w.omega.x * 0.33 -
+    (climb - w.vel.y - m.gust) / Math.max(40, w.aero.airspeed) - w.omega.x * 0.33 -
     (w.aero.alpha - 0.035) * 0.72;
   k.pitchUp = pitch > 0.016;
   k.pitchDown = pitch < -0.016;
@@ -278,7 +291,7 @@ export function velvetInputs(sim: FluidSimEngine, c: ChorusFlight, p: AircraftSt
   const climbing = (climb > 6 && p.controls.throttle > 0.32) || p.pos.y > 760;
   k.signature = climbing && speedError > 0;
   // Rest the turbine under sustained upwash. Velvet trades a little
-  // airspeed for a cooler rotor, preserving her full-power climb margin.
+  // airspeed for a cooler rotor, preserving full-power climb margin.
   const recoveryWindow = !c.leading && c.range < 60 && c.ahead < -20 &&
     !avoid && !climbing && Math.abs(climb) < 4 && w.aero.airspeed > 65 &&
     c.wakePower > 1.3 && (w.flowSample.foreignWake?.y ?? 0) > 0.16;

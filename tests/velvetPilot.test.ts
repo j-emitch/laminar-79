@@ -486,3 +486,45 @@ it('guides a gentler bank straight into the shared lift window', () => {
   expect(c.wingmate.retry).toBeUndefined();
   expect(c.pilotCue).toBe('CHORUS · I FEEL IT');
 });
+
+it('unloads before abrupt ridge lift without abandoning the approach to Calypso mist', () => {
+  const sim = new FluidSimEngine(1979);
+  const enc = region('velvet_shear');
+  const player = spawn('velvet_shear');
+  sim.initWorld({ ...enc, encounterId: enc.id, expedition: true, spawns: [player, wingSpawn(player, 'velvet_shear')] });
+  const [p, w] = sim.aircraft;
+  const c = p.flight!.chorus = new ChorusFlight('practice', 'velvet_shear');
+  c.joined = true;
+  let peak = 0, unloaded = false, wet = 0, wingWet = 0, range = 0;
+  for (let i = 0; i < 4850; i++) {
+    let keys: RawKeyState;
+    if (i < 1500) {
+      keys = { ...trim, rollLeft: i < 25 || (i >= 75 && i < 100),
+        rollRight: i >= 25 && i < 75, throttleUp: i >= 960 && i < 978 };
+    } else {
+      // Fly the charted 175 m approach, using the bridge itself as the bearing.
+      const { forward, right } = bodyAxes(p.quat);
+      const bank = right.y + p.omega.z * 0.25;
+      const drift = forward.x - p.omega.y * 0.25;
+      const aim = Math.max(-0.22, Math.min(0.22, (sim.survey!.target.x - p.pos.x) * 0.003));
+      const pitch = Math.max(-0.21, (175 - p.pos.y) * 0.004) - forward.y - 0.42 * p.omega.x;
+      keys = { ...trim, pitchDown: pitch < -0.03, pitchUp: pitch > 0.03,
+        rollRight: bank > 0.04, rollLeft: bank < -0.04, yawRight: drift < aim - 0.04,
+        yawLeft: drift > aim + 0.04, throttleDown: i >= 1600 && i < 1620 };
+    }
+    const inputs = { player: keys };
+    chorusInputs(sim, inputs);
+    chorusStep(sim, sim.step(inputs));
+    unloaded ||= c.wingmate.gust > 12 && w.controls.pitch < -0.1;
+    peak = Math.max(peak, Math.abs(w.aero.gLoad));
+    range = Math.max(range, c.range);
+    wet = Math.max(wet, p.aero.waterfallProximity ?? 0);
+    wingWet = Math.max(wingWet, w.aero.waterfallProximity ?? 0);
+  }
+  expect(c.exchanged).toBe(true);
+  expect(unloaded).toBe(true);
+  expect(peak).toBeLessThan(6.5);
+  expect(range).toBeLessThan(60);
+  expect(Math.min(wet, wingWet)).toBeGreaterThan(0.3);
+  expect(w.harmony).toBe(65);
+}, 30000);
