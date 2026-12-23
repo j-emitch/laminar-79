@@ -80,7 +80,7 @@ interface BiomeRampPalette {
 }
 
 const RAW_RAMPS_BY_BIOME: Record<TerrainBiomeId, readonly GroundRampDef[]> = {
-  // Aurelia-79 (worlds: calibration, roche_slingshot) — alpine snow halfpipes & glacier kicker wedges
+  // Aurelia-79 (world: calibration) — alpine snow halfpipes & glacier kicker wedges
   aurelia_mesa: [
     {
       id: 'aurelia_kicker_spawn_w',
@@ -944,6 +944,114 @@ const RAW_RAMPS_BY_BIOME: Record<TerrainBiomeId, readonly GroundRampDef[]> = {
       label: 'Twilight Flank Ice Jump',
     },
   ],
+
+  // Orion-79 (world: roche_slingshot) — twilight slate ridges & sapphire crater shore ramps
+  orion_ridge: [
+    {
+      id: 'orion_kicker_spawn_w',
+      biome: 'orion_ridge',
+      kind: 'kicker',
+      x: -365,
+      z: 220,
+      yaw: 1.05,
+      length: 56,
+      width: 22,
+      height: 8.8,
+      rampBoost: 0.78,
+      label: 'Castor Ridge Kicker',
+    },
+    {
+      id: 'orion_halfpipe_spawn_e',
+      biome: 'orion_ridge',
+      kind: 'halfpipe',
+      x: 385,
+      z: 190,
+      yaw: -0.24,
+      length: 90,
+      width: 42,
+      height: 7.4,
+      rampBoost: 0.54,
+      label: 'Pollux Slate Halfpipe',
+    },
+    {
+      id: 'orion_berm_south_w',
+      biome: 'orion_ridge',
+      kind: 'berm',
+      x: -335,
+      z: 455,
+      yaw: 0.52,
+      length: 78,
+      width: 34,
+      height: 7.2,
+      rampBoost: 0.48,
+      label: 'Twilight Shelf Berm',
+    },
+    {
+      id: 'orion_kicker_south_e',
+      biome: 'orion_ridge',
+      kind: 'kicker',
+      x: 420,
+      z: 470,
+      yaw: -2.28,
+      length: 54,
+      width: 22,
+      height: 8.4,
+      rampBoost: 0.72,
+      label: 'Apogee Wedge',
+    },
+    {
+      id: 'orion_ice_jump_nw',
+      biome: 'orion_ridge',
+      kind: 'ice_jump',
+      x: -510,
+      z: -620,
+      yaw: 1.62,
+      length: 60,
+      width: 24,
+      height: 9.6,
+      rampBoost: 0.86,
+      label: 'Quartz Spire Jump',
+    },
+    {
+      id: 'orion_halfpipe_crater_e',
+      biome: 'orion_ridge',
+      kind: 'halfpipe',
+      x: 515,
+      z: -480,
+      yaw: -0.35,
+      length: 92,
+      width: 44,
+      height: 8.0,
+      rampBoost: 0.58,
+      label: 'Roche Couloir Pipe',
+    },
+    {
+      id: 'orion_table_outer_sw',
+      biome: 'orion_ridge',
+      kind: 'table',
+      x: -580,
+      z: 740,
+      yaw: 0.72,
+      length: 84,
+      width: 30,
+      height: 6.8,
+      rampBoost: 0.60,
+      label: 'Binary Tether Table',
+    },
+    {
+      id: 'orion_ice_jump_outer_n',
+      biome: 'orion_ridge',
+      kind: 'ice_jump',
+      x: 460,
+      z: -1240,
+      yaw: -1.94,
+      length: 62,
+      width: 26,
+      height: 9.4,
+      rampBoost: 0.85,
+      label: 'Tidal Saddle Jump',
+    },
+  ],
 };
 
 function compileRamps(defs: readonly GroundRampDef[]): readonly CompiledRamp[] {
@@ -980,6 +1088,7 @@ const COMPILED_BY_BIOME: Record<TerrainBiomeId, readonly CompiledRamp[]> = {
   orrery_lab: compileRamps(RAW_RAMPS_BY_BIOME.orrery_lab),
   obsidian_caldera: compileRamps(RAW_RAMPS_BY_BIOME.obsidian_caldera),
   aurora_fjord: compileRamps(RAW_RAMPS_BY_BIOME.aurora_fjord),
+  orion_ridge: compileRamps(RAW_RAMPS_BY_BIOME.orion_ridge),
 };
 
 const EMPTY_RAMPS: readonly GroundRampDef[] = Object.freeze([]);
@@ -1238,7 +1347,7 @@ const BIOME_PALETTES: Record<TerrainBiomeId, BiomeRampPalette> = {
     trimHex: '#7cb8e0',
     roughness: 0.72,
     metalness: 0.04,
-    trimRoughness: 0.38,
+    trimRoughness: 0.46,
     trimMetalness: 0.06,
   },
   calypso_canyon: {
@@ -1286,7 +1395,7 @@ const BIOME_PALETTES: Record<TerrainBiomeId, BiomeRampPalette> = {
     trimHex: '#92b4c8',
     roughness: 0.72,
     metalness: 0.08,
-    trimRoughness: 0.42,
+    trimRoughness: 0.46,
     trimMetalness: 0.14,
   },
   obsidian_caldera: {
@@ -1298,7 +1407,7 @@ const BIOME_PALETTES: Record<TerrainBiomeId, BiomeRampPalette> = {
     trimHex: '#b54214',
     roughness: 0.64,
     metalness: 0.14,
-    trimRoughness: 0.42,
+    trimRoughness: 0.46,
     trimMetalness: 0.08,
     fissureEmissiveHex: '#d64c12',
     fissureEmissiveIntensity: 0.68, // Strictly below bloom threshold for zero blowout
@@ -1312,8 +1421,20 @@ const BIOME_PALETTES: Record<TerrainBiomeId, BiomeRampPalette> = {
     trimHex: '#6cb2d8',
     roughness: 0.48,
     metalness: 0.08,
-    trimRoughness: 0.28,
+    trimRoughness: 0.46,
     trimMetalness: 0.12,
+  },
+  orion_ridge: {
+    baseHex: '#3c4866',
+    deckHex: '#5a6a8c',
+    crestHex: '#b8c8e8',
+    skirtHex: '#1f2840',
+    troughHex: '#2f3a56',
+    trimHex: '#7eb4ff',
+    roughness: 0.54,
+    metalness: 0.10,
+    trimRoughness: 0.42,
+    trimMetalness: 0.18,
   },
 };
 

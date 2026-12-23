@@ -91,6 +91,19 @@ export function applyLightingPresetToClimate(
         waterfalls: base.waterfalls,
       };
     }
+    if (base.id === 'twilight_ridge') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#e2ecff',
+        skyZenithHex: '#182b5a',
+        skyHorizonHex: '#92a8d2',
+        hazeColorHex: '#6c82ac',
+        groundBounceHex: '#4b5c82',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.18),
+        waterfalls: base.waterfalls,
+      };
+    }
     return {
       ...base,
       sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
@@ -128,6 +141,19 @@ export function applyLightingPresetToClimate(
         hazeColorHex: '#142c4a',
         groundBounceHex: '#304d68',
         auroraIntensity: Math.max(base.auroraIntensity ?? 0, 1.0),
+        waterfalls: base.waterfalls,
+      };
+    }
+    if (base.id === 'twilight_ridge') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#b8c8f8',
+        skyZenithHex: '#09112b',
+        skyHorizonHex: '#4f5e94',
+        hazeColorHex: '#3b4a78',
+        groundBounceHex: '#2c3758',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.44),
         waterfalls: base.waterfalls,
       };
     }
@@ -169,6 +195,19 @@ export function applyLightingPresetToClimate(
       hazeColorHex: '#1d3f5f',
       groundBounceHex: '#446a88',
       auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.92),
+      waterfalls: base.waterfalls,
+    };
+  }
+  if (base.id === 'twilight_ridge') {
+    return {
+      ...base,
+      sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+      sunColorHex: '#d8e4ff',
+      skyZenithHex: '#101b3d',
+      skyHorizonHex: '#7890bc',
+      hazeColorHex: '#586d99',
+      groundBounceHex: '#3c4c70',
+      auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.32),
       waterfalls: base.waterfalls,
     };
   }

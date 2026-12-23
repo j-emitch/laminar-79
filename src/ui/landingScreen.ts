@@ -53,6 +53,7 @@ export interface LandingScreenState {
 
 export interface LandingScreenCallbacks {
   onLaunch: (mode: LandingMode, worldId: FlightWorld, craftId: CraftTierId) => void;
+  onSelectMode?: (mode: LandingMode) => void;
   onSelectWorld?: (worldId: FlightWorld) => void;
   onSelectCraft?: (craftId: CraftTierId) => void;
   onToggleLabUnlock?: (enabled: boolean) => void;
@@ -290,6 +291,7 @@ export function createLandingScreen(
     btn.addEventListener('click', () => {
       activeMode = spec.id;
       syncModeButtons();
+      callbacks.onSelectMode?.(spec.id);
     });
     modeButtons.set(spec.id, btn);
     modeStrip.appendChild(btn);
@@ -645,7 +647,9 @@ export function createLandingScreen(
           target === scrollPrevBtn ||
           target === scrollNextBtn ||
           target === launchBtn ||
-          target.classList.contains('ls-craft-btn')
+          target.classList.contains('ls-craft-btn') ||
+          target.classList.contains('ls-world-card') ||
+          Boolean(target.closest?.('.ls-world-card'))
         ) {
           return;
         }
@@ -654,8 +658,15 @@ export function createLandingScreen(
           if (modeAttr && MODE_SPECS.some((m) => m.id === modeAttr)) {
             activeMode = modeAttr;
             syncModeButtons();
+            callbacks.onSelectMode?.(modeAttr);
           }
         }
+      } else if (
+        typeof HTMLElement !== 'undefined' &&
+        target instanceof HTMLElement &&
+        Boolean(target.closest?.('.ls-world-card'))
+      ) {
+        return;
       }
       e.preventDefault();
       e.stopPropagation();

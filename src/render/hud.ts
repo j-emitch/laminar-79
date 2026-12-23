@@ -36,6 +36,8 @@ export interface SpeederHudData {
   cameraMode?: 'chase' | 'low_action' | 'orbit';
   transitionActive?: boolean;
   transitionLabel?: string;
+  transitionProgress?: number;
+  transitionTargetMode?: VehicleMode;
 }
 
 const SURFACE_BADGE_LABELS: Record<SurfaceMaterialKind, string> = {
@@ -75,6 +77,7 @@ const BIOME_HUD_SHORT: Record<string, string> = {
   hyperion_trench: 'DESERT',
   obsidian_caldera: 'CALDERA',
   aurora_fjord: 'AURORA',
+  orion_ridge: 'TWILIGHT',
   orrery_lab: 'TRAVERSE',
 };
 
@@ -85,6 +88,7 @@ const CLIMATE_HUD_TAG: Record<string, string> = {
   arid_desert: 'DESERT',
   volcanic_caldera: 'VOLCANIC',
   polar_aurora: 'AURORA',
+  twilight_ridge: 'TWILIGHT',
   grand_traverse: 'TRAVERSE',
 };
 
@@ -96,6 +100,7 @@ const VENTURI_CUE_BY_CLIMATE: Record<string, string> = {
   arid_desert: 'HMD // ERG VENTURI SURGE',
   volcanic_caldera: 'HMD // CALDERA THERMAL SURGE',
   polar_aurora: 'HMD // FJORD VENTURI SURGE',
+  twilight_ridge: 'HMD // SLATE RIDGE VENTURI',
 };
 const VENTURI_CUE_BY_TAG: Record<string, string> = {
   RAINFOREST: VENTURI_CUE_BY_CLIMATE.tropical_jungle,
@@ -105,6 +110,7 @@ const VENTURI_CUE_BY_TAG: Record<string, string> = {
   VOLCANIC: VENTURI_CUE_BY_CLIMATE.volcanic_caldera,
   CALDERA: VENTURI_CUE_BY_CLIMATE.volcanic_caldera,
   AURORA: VENTURI_CUE_BY_CLIMATE.polar_aurora,
+  TWILIGHT: VENTURI_CUE_BY_CLIMATE.twilight_ridge,
 };
 const VENTURI_CUE_FALLBACK = 'HMD // RIDGE VENTURI SURGE';
 
@@ -452,6 +458,12 @@ export class FlightHud {
 
   // Retro-1979 Pure-Flow-compliant Speeder HUD strip elements & dirty-check cache
   private readonly speederStripEl: HTMLElement;
+  private readonly speederMetaRowEl: HTMLElement;
+  private readonly speederLiveMetricsEl: HTMLElement;
+  private readonly speederTransferEl: HTMLElement;
+  private readonly speederTransferTargetEl: HTMLElement;
+  private readonly speederTransferPctEl: HTMLElement;
+  private readonly speederTransferFillEl: HTMLElement;
   private readonly speederTitleEl: HTMLElement;
   private readonly speederCamEl: HTMLElement;
   private readonly speederSpeedMsEl: HTMLElement;
@@ -469,6 +481,9 @@ export class FlightHud {
   private readonly speederTrickLabelEl: HTMLElement;
   private readonly speederTrickComboEl: HTMLElement;
   private lastSpeederVis = false;
+  private lastSpeederTransitionVis: boolean | null = null;
+  private lastSpeederTransferTarget = '';
+  private lastSpeederTransferPct = -1;
   private lastSpeederTitle = '';
   private lastSpeederCam = '';
   private lastSpeederMs = -1;
@@ -726,42 +741,53 @@ export class FlightHud {
           <span id="hud-speeder-trick-combo" style="color:#fff4c2;"></span>
         </div>
         <div style="display:flex;flex-wrap:nowrap;align-items:center;gap:12px;padding:7px 14px;border:1px solid rgba(66,255,210,0.34);border-radius:4px;background:rgba(7,14,20,0.44);backdrop-filter:blur(3px);box-shadow:0 4px 18px rgba(0,0,0,0.32),inset 0 1px 0 rgba(160,255,235,0.08);">
-          <div style="display:flex;flex-direction:column;gap:2px;min-width:142px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+          <div id="hud-speeder-title-col" style="display:flex;flex-direction:column;gap:2px;min-width:142px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
             <span id="hud-speeder-title" style="font-size:9.5px;font-weight:800;letter-spacing:0.14em;color:#42ffd2;white-space:nowrap;">HOVERBOARD // COANDA-II</span>
-            <div style="display:flex;align-items:center;gap:6px;">
+            <div id="hud-speeder-meta-row" style="display:flex;align-items:center;gap:6px;">
               <span id="hud-speeder-surface" style="font-size:8.5px;font-weight:800;letter-spacing:0.12em;padding:1px 5px;border-radius:2px;border:1px solid rgba(56,232,242,0.6);background:rgba(56,232,242,0.12);color:#38e8f2;">WATER</span>
               <span id="hud-speeder-stance" style="display:none;font-size:8.5px;font-weight:800;letter-spacing:0.12em;padding:1px 5px;border-radius:2px;border:1px solid rgba(56,248,176,0.65);background:rgba(56,248,176,0.14);color:#38f8b0;">FOIL</span>
               <span id="hud-speeder-cam" style="font-size:8px;font-weight:700;letter-spacing:0.1em;color:rgba(214,248,244,0.72);">CAM: CHASE</span>
             </div>
           </div>
-          <div style="display:flex;align-items:baseline;gap:5px;min-width:104px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
-            <span id="hud-speeder-ms" style="font-size:20px;font-weight:800;line-height:1;letter-spacing:0.03em;color:#f0fffa;">0</span>
-            <div style="display:flex;flex-direction:column;line-height:1.1;">
-              <span style="font-size:7.5px;font-weight:700;letter-spacing:0.1em;color:#42ffd2;">M/S</span>
-              <span id="hud-speeder-kmh" style="font-size:8.5px;font-weight:700;letter-spacing:0.06em;color:rgba(214,248,244,0.72);">0 KM/H</span>
-            </div>
-          </div>
-          <div style="display:flex;flex-direction:column;align-items:center;min-width:52px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
-            <span id="hud-speeder-clr-label" style="font-size:7.5px;font-weight:700;letter-spacing:0.12em;color:rgba(214,248,244,0.68);">HOVER</span>
-            <span id="hud-speeder-clr-val" style="font-size:12.5px;font-weight:800;color:#7ee6ff;">0.0M</span>
-          </div>
-          <div style="display:flex;flex-direction:column;gap:3px;min-width:84px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:7.5px;font-weight:700;letter-spacing:0.12em;">
-              <span style="color:rgba(214,248,244,0.72);">BOOST</span>
-              <span id="hud-speeder-boost-pct" style="color:#ffd166;">100%</span>
+          <div id="hud-speeder-transfer" style="display:none;flex-direction:column;gap:4px;min-width:196px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:8.5px;font-weight:800;letter-spacing:0.13em;">
+              <span id="hud-speeder-transfer-target" style="color:#ffd166;">→ AIRCRAFT</span>
+              <span id="hud-speeder-transfer-pct" style="color:#42ffd2;">0%</span>
             </div>
             <div style="width:100%;height:4px;background:rgba(255,255,255,0.14);border-radius:2px;overflow:hidden;">
-              <div id="hud-speeder-boost-fill" style="width:100%;height:100%;background:#42ffd2;"></div>
+              <div id="hud-speeder-transfer-fill" style="width:0%;height:100%;background:linear-gradient(90deg,#42ffd2,#ffd166);"></div>
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:3px;min-width:86px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:7.5px;font-weight:700;letter-spacing:0.12em;">
-              <span id="hud-speeder-trim-label" style="color:rgba(214,248,244,0.72);">CARVE</span>
-              <span id="hud-speeder-trim-meta" style="color:#7ee6ff;">0°</span>
+          <div id="hud-speeder-live-metrics" style="display:flex;flex-wrap:nowrap;align-items:center;gap:12px;">
+            <div style="display:flex;align-items:baseline;gap:5px;min-width:104px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+              <span id="hud-speeder-ms" style="font-size:20px;font-weight:800;line-height:1;letter-spacing:0.03em;color:#f0fffa;">0</span>
+              <div style="display:flex;flex-direction:column;line-height:1.1;">
+                <span style="font-size:7.5px;font-weight:700;letter-spacing:0.1em;color:#42ffd2;">M/S</span>
+                <span id="hud-speeder-kmh" style="font-size:8.5px;font-weight:700;letter-spacing:0.06em;color:rgba(214,248,244,0.72);">0 KM/H</span>
+              </div>
             </div>
-            <div style="position:relative;width:100%;height:4px;background:rgba(255,255,255,0.14);border-radius:2px;">
-              <div style="position:absolute;left:50%;top:-1px;width:1px;height:6px;background:rgba(214,248,244,0.55);transform:translateX(-50%);"></div>
-              <div id="hud-speeder-trim-pip" style="position:absolute;left:50%;top:-1.5px;width:5px;height:7px;border-radius:1px;background:#42ffd2;box-shadow:0 0 6px rgba(66,255,210,0.85);transform:translateX(-50%);"></div>
+            <div style="display:flex;flex-direction:column;align-items:center;min-width:52px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+              <span id="hud-speeder-clr-label" style="font-size:7.5px;font-weight:700;letter-spacing:0.12em;color:rgba(214,248,244,0.68);">HOVER</span>
+              <span id="hud-speeder-clr-val" style="font-size:12.5px;font-weight:800;color:#7ee6ff;">0.0M</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:3px;min-width:84px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:7.5px;font-weight:700;letter-spacing:0.12em;">
+                <span style="color:rgba(214,248,244,0.72);">BOOST</span>
+                <span id="hud-speeder-boost-pct" style="color:#ffd166;">100%</span>
+              </div>
+              <div style="width:100%;height:4px;background:rgba(255,255,255,0.14);border-radius:2px;overflow:hidden;">
+                <div id="hud-speeder-boost-fill" style="width:100%;height:100%;background:#42ffd2;"></div>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:3px;min-width:86px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:7.5px;font-weight:700;letter-spacing:0.12em;">
+                <span id="hud-speeder-trim-label" style="color:rgba(214,248,244,0.72);">CARVE</span>
+                <span id="hud-speeder-trim-meta" style="color:#7ee6ff;">0°</span>
+              </div>
+              <div style="position:relative;width:100%;height:4px;background:rgba(255,255,255,0.14);border-radius:2px;">
+                <div style="position:absolute;left:50%;top:-1px;width:1px;height:6px;background:rgba(214,248,244,0.55);transform:translateX(-50%);"></div>
+                <div id="hud-speeder-trim-pip" style="position:absolute;left:50%;top:-1.5px;width:5px;height:7px;border-radius:1px;background:#42ffd2;box-shadow:0 0 6px rgba(66,255,210,0.85);transform:translateX(-50%);"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -777,6 +803,12 @@ export class FlightHud {
     this.cockpitRightTapeEl = root.querySelector('.hud-right-tape')!;
     this.cockpitAlertStackEl = root.querySelector('.hud-alert-stack')!;
     this.speederStripEl = root.querySelector('#hud-speeder-strip')!;
+    this.speederMetaRowEl = root.querySelector('#hud-speeder-meta-row')!;
+    this.speederLiveMetricsEl = root.querySelector('#hud-speeder-live-metrics')!;
+    this.speederTransferEl = root.querySelector('#hud-speeder-transfer')!;
+    this.speederTransferTargetEl = root.querySelector('#hud-speeder-transfer-target')!;
+    this.speederTransferPctEl = root.querySelector('#hud-speeder-transfer-pct')!;
+    this.speederTransferFillEl = root.querySelector('#hud-speeder-transfer-fill')!;
     this.speederTitleEl = root.querySelector('#hud-speeder-title')!;
     this.speederCamEl = root.querySelector('#hud-speeder-cam')!;
     this.speederSpeedMsEl = root.querySelector('#hud-speeder-ms')!;
@@ -1033,13 +1065,51 @@ export class FlightHud {
     const isWindsurf = data.mode === 'windsurf';
     const isTransition = Boolean(data.transitionActive || data.mode === 'boarding');
     const titleStr = isTransition
-      ? data.transitionLabel || 'TRANSFER // BOARDING'
+      ? data.transitionLabel || 'BOARDING // TRANSFERRING'
       : isWindsurf
         ? 'WINDSURF // HYDRO-SAIL'
         : 'HOVERBOARD // COANDA-II';
     if (titleStr !== this.lastSpeederTitle) {
       this.lastSpeederTitle = titleStr;
       this.speederTitleEl.textContent = titleStr;
+    }
+
+    if (isTransition !== this.lastSpeederTransitionVis) {
+      this.lastSpeederTransitionVis = isTransition;
+      this.speederMetaRowEl.style.display = isTransition ? 'none' : 'flex';
+      this.speederLiveMetricsEl.style.display = isTransition ? 'none' : 'flex';
+      this.speederTransferEl.style.display = isTransition ? 'flex' : 'none';
+      if (isTransition) {
+        this.lastSpeederTrickVis = false;
+        this.speederTrickBannerEl.style.display = 'none';
+      }
+    }
+
+    if (isTransition) {
+      const targetStr =
+        data.transitionTargetMode === 'aircraft'
+          ? '→ AIRCRAFT'
+          : data.transitionTargetMode === 'hoverboard'
+            ? '→ HOVERBOARD'
+            : data.transitionTargetMode === 'windsurf'
+              ? '→ WINDSURF'
+              : 'TRANSFERRING';
+      if (targetStr !== this.lastSpeederTransferTarget) {
+        this.lastSpeederTransferTarget = targetStr;
+        this.speederTransferTargetEl.textContent = targetStr;
+      }
+      const progFrac = clamp(
+        Number.isFinite(data.transitionProgress) ? data.transitionProgress! : 0,
+        0,
+        1
+      );
+      const progPct = Math.round(progFrac * 100);
+      if (progPct !== this.lastSpeederTransferPct) {
+        this.lastSpeederTransferPct = progPct;
+        this.speederTransferPctEl.textContent = `${progPct}%`;
+        this.speederTransferFillEl.style.width = `${progPct}%`;
+      }
+      return;
     }
 
     const camMode = data.cameraMode ?? 'chase';
@@ -2342,16 +2412,20 @@ export class FlightHud {
     }
 
     // 3. Update canopy clip aperture strictly clear of Overhead Rear-View Mirror / Whiskey Compass,
-    //    Side Optical Rails, and Cockpit Glareshield (shifts lower boundary cleanly when looking up)
+    //    Side Optical Rails, and Cockpit Glareshield (shifts smoothly both up and down with head pitch)
+    const headPitchDelta = camFwdY - axes.forward.y;
+    const headPitchShift = headPitchDelta * focalPx * 0.65;
+    const topY = Math.max(188, Math.round(h * 0.245));
+    const levelGlareshieldY = Math.min(h * 0.585, cy + Math.min(96, h * 0.145));
+    const botY = clamp(levelGlareshieldY + headPitchShift, topY, h - 48);
+    const clipH = Math.max(0, botY - topY);
+    // Fade and hide HUD pitch ladder/reticle above the glareshield when pitched down toward CRT MFD / chest gauge
+    const pitchDownVis = clamp((headPitchDelta + 0.3) / 0.12, 0, 1);
+    const showVisorPitchSym = pitchDownVis > 0.01;
+
     if (this.ladderClipRectEl) {
       const sideMargin = Math.max(158, Math.min(200, w * 0.165));
       const clipW = Math.max(260, w - sideMargin * 2);
-      const topY = Math.max(188, Math.round(h * 0.245));
-      // When pitching head up (camFwdY > axes.forward.y), cockpit glareshield drops lower on screen
-      const headPitchUpBoost = Math.max(0, camFwdY - axes.forward.y) * focalPx * 0.65;
-      const levelGlareshieldY = Math.min(h * 0.585, cy + Math.min(96, h * 0.145));
-      const botY = Math.min(h - 48, levelGlareshieldY + headPitchUpBoost);
-      const clipH = Math.max(96, botY - topY);
       this.ladderClipRectEl.setAttribute('x', (cx - clipW * 0.5).toFixed(0));
       this.ladderClipRectEl.setAttribute('y', topY.toFixed(0));
       this.ladderClipRectEl.setAttribute('width', clipW.toFixed(0));
@@ -2360,6 +2434,13 @@ export class FlightHud {
 
     // 4. Position integrated circular Harmony + Lock reticle centered on helmet visor optical axis
     this.reticleGroupEl.setAttribute('transform', `translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`);
+    if (!showVisorPitchSym) {
+      this.reticleGroupEl.style.display = 'none';
+      this.reticleGroupEl.setAttribute('opacity', '0');
+    } else {
+      this.reticleGroupEl.style.display = '';
+      this.reticleGroupEl.setAttribute('opacity', pitchDownVis.toFixed(2));
+    }
 
     // Update Harmony circular optical arc (port side)
     const harmonyFrac = clamp(player.harmony / Math.max(1, player.maxHarmony), 0, 1);
@@ -2400,8 +2481,8 @@ export class FlightHud {
     //    Project horizFwd = (hx, 0, hz) and each pitch rung (+20, +10, -10, -20 deg along aircraft vertical pitch plane)
     //    through the live camera world basis (camRight, camUp, camFwd) + exact perspective tan(fov/2)!
     const horizDotCam = hx * camFwdX + hz * camFwdZ;
-    if (horizDotCam < 0.15) {
-      // Hide pitch ladder cleanly when aircraft nose azimuth rotates behind the head-look camera
+    if (horizDotCam < 0.15 || !showVisorPitchSym || clipH <= 8) {
+      // Hide pitch ladder cleanly when nose azimuth rotates behind camera or head pitches down to CRT
       if (this.ladderVisible) {
         this.ladderVisible = false;
         this.ladderGroupEl.style.display = 'none';
@@ -2412,7 +2493,8 @@ export class FlightHud {
         this.ladderVisible = true;
         this.ladderGroupEl.style.display = '';
       }
-      const ladderOpacity = horizDotCam < 0.27 ? clamp((horizDotCam - 0.15) / 0.12, 0.2, 1) : 1;
+      const horizOpacity = horizDotCam < 0.27 ? clamp((horizDotCam - 0.15) / 0.12, 0.2, 1) : 1;
+      const ladderOpacity = horizOpacity * pitchDownVis;
       this.ladderGroupEl.setAttribute('opacity', ladderOpacity.toFixed(2));
 
       // Project 0-deg horizon point in aircraft nose azimuth through live camera basis
@@ -2476,14 +2558,18 @@ export class FlightHud {
     if (bvz > 0.15) {
       bx = cx + (bvx / bvz) * focalPx;
       by = cy - (bvy / bvz) * focalPx;
+    }
+    if (bvz > 0.15 && showVisorPitchSym && by <= botY + 4) {
       if (!this.boresightVisible) {
         this.boresightVisible = true;
         this.boresightEl.style.display = '';
       }
+      this.boresightEl.setAttribute('opacity', pitchDownVis.toFixed(2));
       this.boresightEl.setAttribute('transform', `translate(${bx.toFixed(1)}, ${by.toFixed(1)})`);
     } else if (this.boresightVisible) {
       this.boresightVisible = false;
       this.boresightEl.style.display = 'none';
+      this.boresightEl.setAttribute('opacity', '0');
     }
 
     // 7. Prograde Flight-Path Vector (FPM: true air-relative velocity vector projected through camera basis)
@@ -2510,9 +2596,16 @@ export class FlightHud {
     this.smoothFpmOffsetX += (rawOffsetX - this.smoothFpmOffsetX) * smoothAlpha;
     this.smoothFpmOffsetY += (rawOffsetY - this.smoothFpmOffsetY) * smoothAlpha;
 
+    if (!showVisorPitchSym || clipH <= 8) {
+      this.fpmEl.style.display = 'none';
+      this.fpmEl.setAttribute('opacity', '0');
+      this.aoaTetherEl.setAttribute('opacity', '0');
+      return;
+    }
+
     const glassHalfW = Math.min(260, w * 0.29);
     const glassMinY = Math.max(188, cy - Math.min(205, h * 0.27));
-    const glassMaxY = cy + Math.min(102, h * 0.155); // Strictly above cockpit CRT & glareshield
+    const glassMaxY = Math.max(glassMinY, Math.min(cy + Math.min(102, h * 0.155), botY)); // Strictly above cockpit CRT & glareshield
 
     const targetFx = bx + this.smoothFpmOffsetX;
     const targetFy = by + this.smoothFpmOffsetY;
@@ -2520,6 +2613,8 @@ export class FlightHud {
     const fy = clamp(targetFy, glassMinY, glassMaxY);
     const isClamped = Math.abs(fx - targetFx) > 1.5 || Math.abs(fy - targetFy) > 1.5;
 
+    this.fpmEl.style.display = '';
+    this.fpmEl.setAttribute('opacity', pitchDownVis.toFixed(2));
     this.fpmEl.setAttribute('transform', `translate(${fx.toFixed(1)}, ${fy.toFixed(1)})`);
     this.fpmEl.classList.toggle('clamped', isClamped);
 
@@ -2539,7 +2634,10 @@ export class FlightHud {
       this.aoaTetherEl.setAttribute('x2', fx.toFixed(1));
       this.aoaTetherEl.setAttribute('y2', fy.toFixed(1));
       this.aoaTetherEl.setAttribute('stroke', fpmColor);
-      this.aoaTetherEl.setAttribute('opacity', clamp((sepDist - 11) / 36, 0.16, 0.52).toFixed(2));
+      this.aoaTetherEl.setAttribute(
+        'opacity',
+        (clamp((sepDist - 11) / 36, 0.16, 0.52) * pitchDownVis).toFixed(2)
+      );
     } else {
       this.aoaTetherEl.setAttribute('opacity', '0');
     }

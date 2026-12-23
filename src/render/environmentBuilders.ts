@@ -3664,6 +3664,7 @@ export function buildWaterfallsAndMist(
 
   disposables.push(mistBaseGeo, mistMat);
   const mistMesh = new THREE.InstancedMesh(mistBaseGeo, mistMat, totalMistPuffs);
+  disposables.push(mistMesh);
   mistMesh.frustumCulled = false;
   mistMesh.renderOrder = 4;
   const ident = new THREE.Matrix4();
@@ -4391,6 +4392,7 @@ function createPropInstancedMesh(
 
   disposables.push(baseGeo, mat);
   const mesh = new THREE.InstancedMesh(baseGeo, mat, count);
+  disposables.push(mesh);
   mesh.frustumCulled = false;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
@@ -4644,6 +4646,7 @@ export function* biomeSteps(
   const biomeStr = cfg.biome as string;
   const isVolcanicBiome = biomeStr === 'obsidian_caldera';
   const isPolarFjordBiome = biomeStr === 'aurora_fjord';
+  const isOrionRidgeBiome = biomeStr === 'orion_ridge';
   const isJungleWorld = biomeStr === 'calypso_canyon' || biomeStr === 'orrery_lab';
   const gridStep =
     biomeStr === 'calypso_canyon'
@@ -4654,14 +4657,28 @@ export function* biomeSteps(
           ? 22
           : biomeStr === 'saturnia_spires'
             ? 24
-            : isPolarFjordBiome
-              ? 36
-              : isVolcanicBiome
-                ? 52
-                : 44;
+            : isOrionRidgeBiome
+              ? 30
+              : isPolarFjordBiome
+                ? 36
+                : isVolcanicBiome
+                  ? 52
+                  : 44;
   const halfSpan = 1520;
-  const maxJungleCount = isJungleWorld ? 4200 : isVolcanicBiome || isPolarFjordBiome ? 0 : 1200;
-  const maxOtherCount = isJungleWorld ? 1850 : isVolcanicBiome ? 680 : isPolarFjordBiome ? 1150 : 2500;
+  const maxJungleCount = isJungleWorld
+    ? 4200
+    : isVolcanicBiome || isPolarFjordBiome || isOrionRidgeBiome
+      ? 0
+      : 1200;
+  const maxOtherCount = isJungleWorld
+    ? 1850
+    : isVolcanicBiome
+      ? 680
+      : isPolarFjordBiome
+        ? 1150
+        : isOrionRidgeBiome
+          ? 1280
+          : 2500;
   let jungleCount = 0;
   let otherCount = 0;
 
@@ -4866,6 +4883,48 @@ export function* biomeSteps(
           snowAmt: 0.88 + nextRand() * 0.12,
         });
         otherCount++;
+        continue;
+      }
+
+      if (isOrionRidgeBiome) {
+        if (otherCount >= maxOtherCount) continue;
+        // Sparse frost-rimmed twilight pines on lower slate shelves & cool blue-slate granite talus/spires
+        if (aboveWater >= 4.0 && h <= 118 && steep <= 0.30 && nextRand() < 0.42) {
+          const shade = 0.74 + nextRand() * 0.30;
+          pines.push({
+            x,
+            y: h,
+            z,
+            scale: 0.56 + nextRand() * 0.58,
+            yaw,
+            tintR: 0.09 * shade,
+            tintG: (0.14 + nextRand() * 0.04) * shade,
+            tintB: (0.21 + nextRand() * 0.06) * shade,
+            snowAmt: 0.62 + smoothstep(72, 118, h) * 0.36,
+          });
+          otherCount++;
+          continue;
+        }
+        if (aboveWater >= 2.0 && steep <= 0.54 && nextRand() < 0.38) {
+          const shade = 0.72 + nextRand() * 0.38;
+          const placement: PropPlacement = {
+            x,
+            y: h,
+            z,
+            scale: 0.58 + nextRand() * 1.05,
+            yaw,
+            tintR: 0.18 * shade,
+            tintG: 0.22 * shade,
+            tintB: 0.32 * shade,
+            snowAmt: smoothstep(105, 165, h) * 0.58,
+          };
+          if (steep > 0.26 && nextRand() < 0.45) {
+            sandstoneSpires.push(placement);
+          } else {
+            sandstoneTalus.push(placement);
+          }
+          otherCount++;
+        }
         continue;
       }
 
@@ -5343,7 +5402,7 @@ export function buildVolumetricGodRays(
     uSkyHorizon: { value: new THREE.Color(climate.skyHorizonHex) },
     uHazeDensity: { value: resolveHazeDensity(climate) },
     uDustFactor: { value: climate.dustIntensity },
-    uAlpineDamp: { value: climate.id === 'alpine_mountains' ? 0.76 : 1.0 },
+    uAlpineDamp: { value: climate.id === 'alpine_mountains' ? 0.76 : climate.id === 'twilight_ridge' ? 0.88 : 1.0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -5481,6 +5540,9 @@ export function buildVolumetricGodRays(
     disposables.push(shaftGeo, mat);
   }
   const mesh = new THREE.InstancedMesh(shaftGeo, mat, shaftCount);
+  if (disposables) {
+    disposables.push(mesh);
+  }
   mesh.frustumCulled = false;
   mesh.renderOrder = 4;
   const ident = new THREE.Matrix4();
@@ -5767,6 +5829,7 @@ export function buildVolumetricCloudDeck(
 
   disposables.push(baseGeo, mat);
   const mesh = new THREE.InstancedMesh(baseGeo, mat, totalPuffs);
+  disposables.push(mesh);
   mesh.frustumCulled = false;
   mesh.renderOrder = 5;
   for (let i = 0; i < totalPuffs; i++) {
@@ -5917,6 +5980,7 @@ export function buildVolumetricCloudDeck(
 
   disposables.push(altoGeo, altoMat);
   const stratum1Mesh = new THREE.InstancedMesh(altoGeo, altoMat, totalAltoPuffs);
+  disposables.push(stratum1Mesh);
   stratum1Mesh.frustumCulled = false;
   stratum1Mesh.renderOrder = 4;
   for (let i = 0; i < totalAltoPuffs; i++) {
@@ -6057,6 +6121,7 @@ export function buildVolumetricCloudDeck(
 
   disposables.push(cirrusGeo, cirrusMat);
   const stratum2Mesh = new THREE.InstancedMesh(cirrusGeo, cirrusMat, totalCirrusStreaks);
+  disposables.push(stratum2Mesh);
   stratum2Mesh.frustumCulled = false;
   stratum2Mesh.renderOrder = 3;
   for (let i = 0; i < totalCirrusStreaks; i++) {
@@ -6206,8 +6271,8 @@ export function buildClimateWeatherParticles(
         ? 1.0 // Blowing golden desert sand motes
         : climateIdStr === 'open_ocean'
           ? 2.0 // Sparkling sea-spray mist when low over waves
-          : climateIdStr === 'alpine_mountains'
-            ? 3.0 // Crisp alpine mist/snow crystals
+          : climateIdStr === 'alpine_mountains' || climateIdStr === 'twilight_ridge'
+            ? 3.0 // Crisp alpine / twilight mist & snow crystals
             : climateIdStr === 'volcanic_caldera'
               ? 5.0 // Drifting volcanic ember sparks & warm ash flakes
               : climateIdStr === 'polar_aurora'
@@ -6366,6 +6431,7 @@ export function buildClimateWeatherParticles(
 
   disposables.push(baseGeo, mat);
   const mesh = new THREE.InstancedMesh(baseGeo, mat, count);
+  disposables.push(mesh);
   mesh.frustumCulled = false;
   mesh.renderOrder = 8;
   const ident = new THREE.Matrix4();

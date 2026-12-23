@@ -109,6 +109,7 @@ const BIOME_DISPLAY_NAMES: Record<TerrainBiomeId, string> = {
   hyperion_trench: 'Desert Sand Dunes / Slot Canyons',
   obsidian_caldera: 'Obsidian Caldera / Basalt Cliffs / Magma',
   aurora_fjord: 'Polar Aurora Fjord / Tabular Icebergs',
+  orion_ridge: 'Twilight Slate Ridges / Glacial Crater Tarn',
   orrery_lab: 'Multi-Biome Grand Traverse',
 };
 
@@ -119,6 +120,7 @@ const CLIMATE_DISPLAY_SUMMARY: Record<WorldClimateId, string> = {
   arid_desert: 'Arid Desert (+44°C • Thermal Dust)',
   volcanic_caldera: 'Volcanic (+52°C • Geothermal Embers)',
   polar_aurora: 'Polar Aurora (-14°C • Glacial Ice)',
+  twilight_ridge: 'Twilight Ridge (-2°C • Sapphire Frost)',
   grand_traverse: 'Multi-Biome (+18°C • Grand Traverse)',
 };
 
@@ -129,6 +131,7 @@ const BIOME_SHORT_TAGS: Record<TerrainBiomeId, string> = {
   hyperion_trench: 'DESERT DUNES',
   obsidian_caldera: 'VOLCANIC MAGMA',
   aurora_fjord: 'POLAR AURORA',
+  orion_ridge: 'TWILIGHT SLATE',
   orrery_lab: 'MULTI-BIOME',
 };
 
@@ -148,7 +151,7 @@ const WORLD_SURFACE_STATUS: Record<FlightWorld, string> = {
   velvet_shear: 'GRASS · RIVER · DOCK',
   twin_mirrors: 'OCEAN FOIL · SAND',
   grand_harmonic: 'DUNES · SALT FLAT',
-  roche_slingshot: 'ALPINE · 0G SADDLE',
+  roche_slingshot: 'SLATE · 0G SADDLE',
   vulcan_caldera: 'OBSIDIAN · SKATE',
   borealis_fjord: 'ICE · FJORD FOIL',
   free_flight: 'ALL-SURFACE READY',
@@ -556,6 +559,7 @@ class LaminarApp {
     this.landingScreen = landingRoot
       ? createLandingScreen(landingRoot, {
           onLaunch: (mode, worldId, craftId) => this.handleLandingLaunch(mode, worldId, craftId),
+          onSelectMode: (mode) => this.handleLandingSelectMode(mode),
           onSelectWorld: (worldId) => this.handleLandingSelectWorld(worldId),
           onSelectCraft: (craftId) => this.handleLandingSelectCraft(craftId),
           onToggleLabUnlock: (enabled) => this.handleLandingToggleLabUnlock(enabled),
@@ -673,6 +677,10 @@ class LaminarApp {
         if (e.code === 'Escape' || e.code === 'KeyP') {
           e.preventDefault();
           e.stopPropagation();
+          if (e.code === 'Escape' && this.kneeboardOpen) {
+            this.setKneeboardOpen(false);
+            return;
+          }
           this.openHangar();
           return;
         }
@@ -1518,6 +1526,10 @@ class LaminarApp {
     });
   }
 
+  private handleLandingSelectMode(mode: LandingMode): void {
+    this.selectedLandingMode = mode;
+  }
+
   private handleLandingSelectWorld(worldId: FlightWorld): void {
     this.selectedLandingWorldId = worldId;
     const enc = ENCOUNTERS.find((e) => e.id === worldId);
@@ -2073,12 +2085,14 @@ class LaminarApp {
       const hudOut = this.speederHudScratch;
       hudOut.mode = 'boarding';
       hudOut.speedMs = 0;
-      hudOut.surfaceKind = hb.active ? hb.surfaceKind : ws.active ? ws.surfaceKind : 'dock';
+      hudOut.surfaceKind = this.orchestrator.state.parkedOnWater ? 'water' : 'dock';
       hudOut.clearanceM = 0;
       hudOut.boostCharge = 1;
       hudOut.boostLevel = 0;
       hudOut.cameraMode = this.speederCameraMode;
       hudOut.transitionActive = true;
+      hudOut.transitionProgress = this.orchestrator.state.progress;
+      hudOut.transitionTargetMode = this.orchestrator.state.toMode;
       hudOut.transitionLabel =
         this.orchestrator.state.toMode === 'aircraft'
           ? 'BOARDING // AIRCRAFT'
@@ -2115,6 +2129,8 @@ class LaminarApp {
       hudOut.cameraMode = this.speederCameraMode;
       hudOut.transitionActive = false;
       hudOut.transitionLabel = '';
+      hudOut.transitionProgress = 0;
+      hudOut.transitionTargetMode = undefined;
       this.hud.updateSpeederHud(hudOut);
       return;
     }
@@ -2150,6 +2166,8 @@ class LaminarApp {
     hudOut.cameraMode = this.speederCameraMode;
     hudOut.transitionActive = false;
     hudOut.transitionLabel = '';
+    hudOut.transitionProgress = 0;
+    hudOut.transitionTargetMode = undefined;
     this.hud.updateSpeederHud(hudOut);
   }
 
@@ -2172,14 +2190,38 @@ class LaminarApp {
         const ws = app.sim.getWindsurfState();
         const isHb = mode === 'hoverboard';
         const isWs = mode === 'windsurf';
-        const srcPos = isHb ? hb.pos : isWs ? ws.pos : player?.pos ?? { x: 0, y: 0, z: 0 };
-        const srcVel = isHb ? hb.vel : isWs ? ws.vel : player?.vel ?? { x: 0, y: 0, z: 0 };
+        const isBoarding = mode === 'boarding' || app.orchestrator.state.active;
+        const srcPos = isBoarding
+          ? app.orchestrator.state.pilotWorldPos
+          : isHb
+            ? hb.pos
+            : isWs
+              ? ws.pos
+              : player?.pos ?? { x: 0, y: 0, z: 0 };
+        const srcVel = isBoarding
+          ? { x: 0, y: 0, z: 0 }
+          : isHb
+            ? hb.vel
+            : isWs
+              ? ws.vel
+              : player?.vel ?? { x: 0, y: 0, z: 0 };
         const speedMs = Math.hypot(srcVel.x, srcVel.y, srcVel.z);
-        const aglM = isHb
-          ? hb.hoverHeightM
-          : isWs
-            ? ws.foilHeightM
-            : player?.aero.agl ?? srcPos.y;
+        const aglM = isBoarding
+          ? 0
+          : isHb
+            ? hb.hoverHeightM
+            : isWs
+              ? ws.foilHeightM
+              : player?.aero.agl ?? srcPos.y;
+        const surfaceKind = isBoarding
+          ? app.orchestrator.state.parkedOnWater
+            ? 'water'
+            : 'dock'
+          : isHb
+            ? hb.surfaceKind
+            : isWs
+              ? ws.surfaceKind
+              : 'air';
         return {
           vehicleMode: mode,
           worldId: app.currentEncounter.id,
@@ -2188,7 +2230,7 @@ class LaminarApp {
           speedMs,
           altitudeM: srcPos.y,
           aglM,
-          surfaceKind: isHb ? hb.surfaceKind : isWs ? ws.surfaceKind : 'air',
+          surfaceKind,
           foiling: isWs ? ws.foiling : false,
           trickLabel: isHb ? hb.trickLabel : isWs ? ws.trickLabel : '',
           comboCount: isHb ? hb.trickCombo : isWs ? ws.trickCombo : 0,

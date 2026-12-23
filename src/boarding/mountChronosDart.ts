@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStaticGeometries } from '../perf/geometryOptimizer';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -58,20 +59,45 @@ const PILOT_W3_Y = 0.72;
 const PILOT_W3_Z = -1.14;
 const PILOT_W3_YAW = 0.0;
 
-// Camera local-space Bezier endpoints & control arc (port-rear sweep clears forward-swept wing).
+// Two-stage C1-continuous camera cubic Bezier control points (craft-local, u = 0 cockpit <-> u = 1 ext).
+// Stage 1 (u in [0, CAM_U_JOIN]): exits straight port & upward above the sliding canopy rail
+//   AABB (x in [-0.62, 0.62], y in [1.20, 1.74]+lift) with >= 0.45 m margin for all p in [0.05, 0.95].
+// Stage 2 (u in [CAM_U_JOIN, 1]): smooth elevated port-rear sweep clearing forward-swept wings.
+const CAM_U_JOIN = 0.25;
+const CAM_JOIN_TAN_SCALE = (1 - CAM_U_JOIN) / CAM_U_JOIN; // exact C1 speed & tangent match at seam
+
 const CAM_COCKPIT_X = 0.0;
 const CAM_COCKPIT_Y = 1.44;
 const CAM_COCKPIT_Z = -1.26;
+const CAM_C1_X = -2.75;
+const CAM_C1_Y = 2.62;
+const CAM_C1_Z = -0.96;
+const CAM_C2_X = -2.55;
+const CAM_C2_Y = 2.90;
+const CAM_C2_Z = -0.62;
+const CAM_J_X = -2.78;
+const CAM_J_Y = 2.92;
+const CAM_J_Z = -0.28;
+const CAM_Q1_X = CAM_J_X + (CAM_J_X - CAM_C2_X) * CAM_JOIN_TAN_SCALE;
+const CAM_Q1_Y = CAM_J_Y + (CAM_J_Y - CAM_C2_Y) * CAM_JOIN_TAN_SCALE;
+const CAM_Q1_Z = CAM_J_Z + (CAM_J_Z - CAM_C2_Z) * CAM_JOIN_TAN_SCALE;
+const CAM_Q2_X = -4.95;
+const CAM_Q2_Y = 2.75;
+const CAM_Q2_Z = 0.95;
+
+const LOOK_PAN_END_U = 0.06;
 const LOOK_COCKPIT_X = 0.0;
 const LOOK_COCKPIT_Y = 1.24;
 const LOOK_COCKPIT_Z = -8.5;
-
-const CAM_ARC_CTRL_X = -3.05;
-const CAM_ARC_CTRL_Y = 2.65;
-const CAM_ARC_CTRL_Z = -0.35;
-const LOOK_ARC_CTRL_X = -0.38;
-const LOOK_ARC_CTRL_Y = 1.08;
-const LOOK_ARC_CTRL_Z = -1.20;
+const LOOK_J_X = -0.24;
+const LOOK_J_Y = 1.26;
+const LOOK_J_Z = -1.16;
+const LOOK_M1_X = -0.58;
+const LOOK_M1_Y = 1.18;
+const LOOK_M1_Z = -1.18;
+const LOOK_M2_X = -0.82;
+const LOOK_M2_Y = 1.08;
+const LOOK_M2_Z = -1.12;
 
 const CAM_EXT_LAND_X = -5.10;
 const CAM_EXT_LAND_Y = 2.08;
@@ -97,9 +123,97 @@ function lerpAngleShort(a: number, b: number, t: number): number {
   return a + diff * t;
 }
 
-function quadBezier(p0: number, p1: number, p2: number, t: number): number {
-  const inv = 1 - t;
-  return inv * inv * p0 + 2 * inv * t * p1 + t * t * p2;
+function cubicBezier1D(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const it = 1 - t;
+  const it2 = it * it;
+  const t2 = t * t;
+  return it2 * it * p0 + 3 * it2 * t * p1 + 3 * it * t2 * p2 + t2 * t * p3;
+}
+
+/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
+function batchStaticSubtree(
+  root: THREE.Object3D,
+  skipObjects: ReadonlySet<THREE.Object3D>,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  namePrefix: string
+): void {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
+  interface Bucket {
+    mat: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    meshes: THREE.Mesh[];
+    geos: THREE.BufferGeometry[];
+  }
+  const buckets = new Map<string, Bucket>();
+
+  const collect = (obj: THREE.Object3D): void => {
+    if (obj !== root && skipObjects.has(obj)) return;
+    if (obj !== root) {
+      const asAny = obj as {
+        isInstancedMesh?: boolean;
+        isPoints?: boolean;
+        isLine?: boolean;
+        isSkinnedMesh?: boolean;
+        isMesh?: boolean;
+      };
+      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
+      if (asAny.isMesh) {
+        const mesh = obj as THREE.Mesh;
+        if (!Array.isArray(mesh.material) && mesh.geometry) {
+          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
+          if (relMat.determinant() > 0) {
+            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
+            let b = buckets.get(key);
+            if (!b) {
+              b = {
+                mat: mesh.material,
+                castShadow: mesh.castShadow,
+                receiveShadow: mesh.receiveShadow,
+                renderOrder: mesh.renderOrder,
+                meshes: [],
+                geos: [],
+              };
+              buckets.set(key, b);
+            }
+            const cloned = mesh.geometry.clone();
+            cloned.applyMatrix4(relMat);
+            b.meshes.push(mesh);
+            b.geos.push(cloned);
+          }
+        }
+      }
+    }
+    const children = obj.children.slice();
+    for (let i = 0; i < children.length; i++) {
+      collect(children[i]);
+    }
+  };
+  collect(root);
+
+  let idx = 0;
+  for (const b of buckets.values()) {
+    if (b.meshes.length >= 2) {
+      const mergedGeo = trackGeo(mergeStaticGeometries(b.geos));
+      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
+      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
+      mergedMesh.castShadow = b.castShadow;
+      mergedMesh.receiveShadow = b.receiveShadow;
+      mergedMesh.renderOrder = b.renderOrder;
+      root.add(mergedMesh);
+      for (let i = 0; i < b.meshes.length; i++) {
+        const m = b.meshes[i];
+        if (m.parent) m.parent.remove(m);
+      }
+    }
+    for (let i = 0; i < b.geos.length; i++) {
+      b.geos[i].dispose();
+    }
+  }
 }
 
 function writeLocalToWorld(
@@ -267,14 +381,11 @@ export function computeChronosDartKeyframes(
   // u represents pilot progress from W0 (0.0) -> W3 seated (1.0).
   let u = 0;
   let pilotPose: Pilot3DPoseKind = 'standing_idle';
-  // camT: 0.0 = exterior chase framing, 1.0 = Tier 4 cockpit eye position.
-  let camT = 0;
 
   if (direction === 'mount') {
-    canopyOpen = 1 - smoothstep(0.68, 0.96, p);
+    canopyOpen = 1 - smoothstep(0.90, 0.99, p);
     rampDeploy = 1 - smoothstep(0.60, 0.90, p);
     u = smoothstep(0.0, 0.86, p);
-    camT = smoothstep(0.06, 0.98, p);
     if (p < 0.14) {
       pilotPose = 'standing_idle';
     } else if (p < 0.78) {
@@ -283,10 +394,9 @@ export function computeChronosDartKeyframes(
       pilotPose = 'seated';
     }
   } else {
-    canopyOpen = smoothstep(0.02, 0.30, p);
+    canopyOpen = smoothstep(0.0, 0.10, p);
     rampDeploy = smoothstep(0.08, 0.36, p);
     u = 1 - smoothstep(0.18, 0.94, p);
-    camT = 1 - smoothstep(0.06, 0.94, p);
     if (p < 0.22) {
       pilotPose = 'seated';
     } else if (p < 0.80) {
@@ -322,14 +432,56 @@ export function computeChronosDartKeyframes(
     plyaw = lerpAngleShort(PILOT_W2_YAW, PILOT_W3_YAW, t);
   }
 
-  // Smooth quadratic Bezier camera path (cockpit <-> arc ctrl <-> exterior).
-  const camLX = quadBezier(camExtX, CAM_ARC_CTRL_X, CAM_COCKPIT_X, camT);
-  const camLY = quadBezier(camExtY, CAM_ARC_CTRL_Y + dockLift * 0.55, CAM_COCKPIT_Y + dockLift, camT);
-  const camLZ = quadBezier(camExtZ, CAM_ARC_CTRL_Z, CAM_COCKPIT_Z, camT);
+  // Two-stage C1-continuous camera cubic Bezier (camU = 0 at cockpit eye <-> 1 at exterior hero).
+  const camU = direction === 'dismount' ? p : 1 - p;
+  let camLX: number;
+  let camLY: number;
+  let camLZ: number;
+  if (camU <= CAM_U_JOIN) {
+    const t = clamp(camU / CAM_U_JOIN, 0, 1);
+    camLX = cubicBezier1D(CAM_COCKPIT_X, CAM_C1_X, CAM_C2_X, CAM_J_X, t);
+    camLY = cubicBezier1D(
+      CAM_COCKPIT_Y + dockLift,
+      CAM_C1_Y + dockLift,
+      CAM_C2_Y + dockLift,
+      CAM_J_Y + dockLift,
+      t
+    );
+    camLZ = cubicBezier1D(CAM_COCKPIT_Z, CAM_C1_Z, CAM_C2_Z, CAM_J_Z, t);
+  } else {
+    const t = clamp((camU - CAM_U_JOIN) / (1 - CAM_U_JOIN), 0, 1);
+    camLX = cubicBezier1D(CAM_J_X, CAM_Q1_X, CAM_Q2_X, camExtX, t);
+    camLY = cubicBezier1D(
+      CAM_J_Y + dockLift,
+      CAM_Q1_Y + dockLift,
+      CAM_Q2_Y + dockLift * 0.55,
+      camExtY,
+      t
+    );
+    camLZ = cubicBezier1D(CAM_J_Z, CAM_Q1_Z, CAM_Q2_Z, camExtZ, t);
+  }
 
-  const lookLX = quadBezier(lookExtX, LOOK_ARC_CTRL_X, LOOK_COCKPIT_X, camT);
-  const lookLY = quadBezier(lookExtY, LOOK_ARC_CTRL_Y + dockLift * 0.65, LOOK_COCKPIT_Y + dockLift, camT);
-  const lookLZ = quadBezier(lookExtZ, LOOK_ARC_CTRL_Z, LOOK_COCKPIT_Z, camT);
+  // Pan quickly from forward sightline onto pilot torso, then track climb smoothly.
+  let lookLX: number;
+  let lookLY: number;
+  let lookLZ: number;
+  if (camU <= LOOK_PAN_END_U) {
+    const pan = smoothstep(0.0, LOOK_PAN_END_U, camU);
+    lookLX = lerp(LOOK_COCKPIT_X, LOOK_J_X, pan);
+    lookLY = lerp(LOOK_COCKPIT_Y + dockLift, LOOK_J_Y + dockLift, pan);
+    lookLZ = lerp(LOOK_COCKPIT_Z, LOOK_J_Z, pan);
+  } else {
+    const extU = clamp((camU - LOOK_PAN_END_U) / (1 - LOOK_PAN_END_U), 0, 1);
+    lookLX = cubicBezier1D(LOOK_J_X, LOOK_M1_X, LOOK_M2_X, lookExtX, extU);
+    lookLY = cubicBezier1D(
+      LOOK_J_Y + dockLift,
+      LOOK_M1_Y + dockLift * 0.8,
+      LOOK_M2_Y + dockLift * 0.4,
+      lookExtY,
+      extU
+    );
+    lookLZ = cubicBezier1D(LOOK_J_Z, LOOK_M1_Z, LOOK_M2_Z, lookExtZ, extU);
+  }
 
   // Copy state scalars strictly in-place (zero allocations).
   out.active = p < 1;
@@ -1484,6 +1636,22 @@ export function createChronosDartMount(): ChronosDartMountHandle {
   const vWing = new THREE.Mesh(vWingGeo, emeraldMetalMat);
   vWing.position.set(0, 0.08, 0.35);
   ventralFoilGroup.add(vWing);
+
+  // Batch static same-material sub-meshes while keeping every articulated/animated node intact.
+  const emptySkip = new Set<THREE.Object3D>();
+  batchStaticSubtree(
+    hullRoot,
+    new Set([canopyGroup, bootSweepHead, landingGearGroup, railLeftPivot, railRightPivot]),
+    trackGeo,
+    'chronos_hull'
+  );
+  batchStaticSubtree(canopyGroup, emptySkip, trackGeo, 'chronos_canopy');
+  batchStaticSubtree(landingGearGroup, emptySkip, trackGeo, 'chronos_gear');
+  batchStaticSubtree(railLeftPivot, emptySkip, trackGeo, 'chronos_rail_l');
+  batchStaticSubtree(railRightPivot, emptySkip, trackGeo, 'chronos_rail_r');
+  batchStaticSubtree(foilLeftPivot, emptySkip, trackGeo, 'chronos_foil_l');
+  batchStaticSubtree(foilRightPivot, emptySkip, trackGeo, 'chronos_foil_r');
+  batchStaticSubtree(ventralFoilGroup, emptySkip, trackGeo, 'chronos_vfoil');
 
   // =========================================================================
   // Runtime Animation & State Sync (ZERO per-frame allocations!)

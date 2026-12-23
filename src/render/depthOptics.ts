@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TIDE, VENT } from '../sim/depths';
+import { TIDE, VENT, VULCAN_MOAT_VENT } from '../sim/depths';
 import type { TerrainField } from '../sim/terrain';
 
 /** Shared water-column optics, in world metres. Reuse the region's actual terrain vertices. */
@@ -7,21 +7,24 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
   const biome = terrain.config.biome as string;
   const isVolcanic = biome === 'obsidian_caldera';
   const isPolar = biome === 'aurora_fjord';
+  const isOrion = biome === 'orion_ridge';
   const hazeHex = isVolcanic
     ? 0x4b1c0a
     : isPolar
       ? 0x063858
-      : biome === 'calypso_canyon'
-        ? 0x107467
-        : biome === 'orrery_lab'
-          ? 0x244a87
-          : 0x035378;
+      : isOrion
+        ? 0x0b2a58
+        : biome === 'calypso_canyon'
+          ? 0x107467
+          : biome === 'orrery_lab'
+            ? 0x244a87
+            : 0x035378;
   const uniforms = {
     t: { value: 0 },
     surface: { value: terrain.waterHeightAt(0, 0) },
     sun: { value: sun },
     haze: { value: new THREE.Color(hazeHex) },
-    vent: { value: new THREE.Vector2(isVolcanic ? 10 : VENT.x, isVolcanic ? -460 : VENT.z) },
+    vent: { value: new THREE.Vector2(isVolcanic ? VULCAN_MOAT_VENT.x : VENT.x, isVolcanic ? VULCAN_MOAT_VENT.z : VENT.z) },
     ocean: { value: biome === 'saturnia_spires' || isVolcanic ? 1 : 0 },
     volcanic: { value: isVolcanic ? 1 : 0 },
     polar: { value: isPolar ? 1 : 0 },

@@ -47,6 +47,7 @@ const ALL_CLIMATE_IDS: readonly WorldClimateId[] = [
   'grand_traverse',
   'volcanic_caldera',
   'polar_aurora',
+  'twilight_ridge',
 ];
 
 function makeMockRenderer(
@@ -551,22 +552,22 @@ describe('R9 FrameGovernor', () => {
 });
 
 describe('R9 CachedEnvMapRegistry, computeClimateCacheKey & setUniformIfChanged', () => {
-  it('computes distinct canonical keys across all 7 climates and normalizes harmless variants', () => {
+  it('computes distinct canonical keys across all 8 climates and normalizes harmless variants', () => {
     const keys = new Set<string>();
     for (const id of ALL_CLIMATE_IDS) {
       keys.add(computeClimateCacheKey(getClimatePreset(id)));
     }
     expect(keys.size).toBe(ALL_CLIMATE_IDS.length);
 
-    // Verify worlds with distinct climates yield distinct keys while shared alpine worlds reuse one key.
+    // Verify all 8 flight worlds yield distinct climate keys (Orion now has its own twilight_ridge climate).
     const worldKeys = new Map<string, string>();
     const sim = new FluidSimEngine(1979);
     for (const world of FLIGHT_WORLDS) {
       sim.initWorld({ ...region(world), expedition: true, encounterId: world, spawns: [] });
       worldKeys.set(world, computeClimateCacheKey(sim.climate.config));
     }
-    expect(new Set(worldKeys.values()).size).toBe(7);
-    expect(worldKeys.get('calibration')).toBe(worldKeys.get('roche_slingshot'));
+    expect(new Set(worldKeys.values()).size).toBe(8);
+    expect(worldKeys.get('calibration')).not.toBe(worldKeys.get('roche_slingshot'));
 
     // Hex casing, sunDir magnitude scaling, and -0 vs 0 normalize identically.
     const base = getClimatePreset('polar_aurora');

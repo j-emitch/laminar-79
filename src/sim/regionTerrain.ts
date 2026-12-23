@@ -82,6 +82,15 @@ export class RegionTerrain extends TerrainField {
         rel = 0.085 + ergWave + escarpment + 0.075 * macroB + 0.04 * swell;
         break;
       }
+      case 'orion_ridge': {
+        // Twin steep twilight slate-quartz cordillera walls flanking a broad glacial crater rift valley.
+        const riftCurve = -38 + 46 * Math.sin((z + 420) / 1450);
+        const riftOffset = Math.abs(x - riftCurve);
+        const twinWalls = smoothstep(380, 1520, riftOffset) * (0.20 + 0.14 * (0.5 + 0.5 * macroB));
+        const slateStep = 0.04 * Math.tanh(macroA * 1.6);
+        rel = 0.095 + twinWalls * (0.65 + 0.35 * outerReach) + slateStep + 0.09 * macroA + 0.045 * swell;
+        break;
+      }
       default:
         assertNever(biome, 'TerrainBiomeId');
     }

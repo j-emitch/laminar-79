@@ -59,6 +59,7 @@ const ALL_BIOMES: readonly TerrainBiomeId[] = [
   'orrery_lab',
   'obsidian_caldera',
   'aurora_fjord',
+  'orion_ridge',
 ] as const;
 
 const NON_WATER_MATERIALS: readonly SurfaceMaterialKind[] = ALL_SURFACE_MATERIALS.filter(
@@ -97,6 +98,7 @@ const BIOME_ENVS: Record<TerrainBiomeId, BiomeEnv> = {
   orrery_lab: buildBiomeEnv('orrery_lab'),
   obsidian_caldera: buildBiomeEnv('obsidian_caldera'),
   aurora_fjord: buildBiomeEnv('aurora_fjord'),
+  orion_ridge: buildBiomeEnv('orion_ridge'),
 };
 
 function makeControl(overrides: Partial<SpeederControlInput> = {}): SpeederControlInput {

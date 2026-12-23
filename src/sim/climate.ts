@@ -7,7 +7,8 @@ export type WorldClimateId =
   | 'arid_desert'
   | 'grand_traverse'
   | 'volcanic_caldera'
-  | 'polar_aurora';
+  | 'polar_aurora'
+  | 'twilight_ridge';
 
 export type ClimateTreeStyle =
   | 'alpine_pine'
@@ -139,7 +140,7 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
     waterfalls: [
       {
         id: 'alpine_wf_1',
-        topPos: vec3(-105.2, 130, -300),
+        topPos: vec3(-244.23, 130, -300),
         dropHeight: 112,
         width: 32,
         facingDir: vNorm(vec3(0.683, 0, 0.73)),
@@ -147,7 +148,7 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
       },
       {
         id: 'alpine_wf_2',
-        topPos: vec3(261.8, 146, -520),
+        topPos: vec3(330.8, 146, -520),
         dropHeight: 128,
         width: 36,
         facingDir: vNorm(vec3(-0.683, 0, 0.73)),
@@ -155,7 +156,7 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
       },
       {
         id: 'alpine_wf_3',
-        topPos: vec3(-102.9, 138, -585),
+        topPos: vec3(-37.22, 138, -910),
         dropHeight: 120,
         width: 30,
         facingDir: vNorm(vec3(0.661, 0, 0.75)),
@@ -163,7 +164,7 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
       },
       {
         id: 'alpine_wf_4',
-        topPos: vec3(231.2, 150, -885),
+        topPos: vec3(281.15, 150, -885),
         dropHeight: 132,
         width: 32,
         facingDir: vNorm(vec3(-0.661, 0, 0.75)),
@@ -415,19 +416,19 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
     waterfalls: [
       {
         id: 'vulcan_wf_1',
-        topPos: vec3(-265, 118, -320),
+        topPos: vec3(-325, 118, -310),
         dropHeight: 102,
         width: 26,
-        facingDir: vNorm(vec3(0.84, 0, -0.54)),
-        mistRadius: 90,
+        facingDir: vNorm(vec3(0.882, 0, -0.471)),
+        mistRadius: 89.8,
       },
       {
         id: 'vulcan_wf_2',
-        topPos: vec3(285, 126, -595),
+        topPos: vec3(350, 126, -565),
         dropHeight: 110,
         width: 28,
-        facingDir: vNorm(vec3(-0.88, 0, 0.47)),
-        mistRadius: 97,
+        facingDir: vNorm(vec3(-0.921, 0, 0.39)),
+        mistRadius: 96.8,
       },
     ],
   },
@@ -463,7 +464,7 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
     waterfalls: [
       {
         id: 'borealis_wf_1',
-        topPos: vec3(-262, 128, -290),
+        topPos: vec3(-241.4, 128, -290),
         dropHeight: 108,
         width: 28,
         facingDir: vNorm(vec3(0.76, 0, 0.65)),
@@ -471,11 +472,67 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
       },
       {
         id: 'borealis_wf_2',
-        topPos: vec3(258, 134, -610),
+        topPos: vec3(107.23, 134, -610),
         dropHeight: 114,
         width: 30,
-        facingDir: vNorm(vec3(-0.74, 0, 0.67)),
-        mistRadius: 100,
+        facingDir: vNorm(vec3(-0.742, 0, 0.67)),
+        mistRadius: 100.3,
+      },
+    ],
+  },
+
+  twilight_ridge: {
+    id: 'twilight_ridge',
+    name: 'Orion-79 Twilight Fractured Slate Ridges, Sapphire Crater Tarn & Binary Moons',
+    seaLevelTempC: -2,
+    lapseRateCPerKm: 3.0,
+    baseHumidity: 0.44,
+    rainIntensity: 0.04,
+    dustIntensity: 0.0,
+    cloudBaseY: 440,
+    cloudTopY: 650,
+    cloudDensity: 0.28,
+    sunDir: vNorm(vec3(0.58, 0.26, -0.77)),
+    sunColorHex: '#d8e4ff',
+    skyZenithHex: '#101b3d',
+    skyHorizonHex: '#7890bc',
+    hazeColorHex: '#586d99',
+    hazeDensity: 0.000138,
+    groundBounceHex: '#3c4c70',
+    waterDeepHex: '#07244d',
+    waterShallowHex: '#2f82bd',
+    waterLevel: 24,
+    hasOcean: false,
+    hasRiver: true,
+    treeDensity: 0.34,
+    treeStyle: 'alpine_pine',
+    auroraIntensity: 0.32,
+    emberIntensity: 0,
+    volcanicIntensity: 0,
+    waterfalls: [
+      {
+        id: 'orion_wf_1',
+        topPos: vec3(-348.78, 138, -340),
+        dropHeight: 114,
+        width: 30,
+        facingDir: vNorm(vec3(0.76, 0, 0.65)),
+        mistRadius: 100.3,
+      },
+      {
+        id: 'orion_wf_2',
+        topPos: vec3(267.83, 146, -540),
+        dropHeight: 122,
+        width: 32,
+        facingDir: vNorm(vec3(-0.742, 0, 0.67)),
+        mistRadius: 107.4,
+      },
+      {
+        id: 'orion_wf_3',
+        topPos: vec3(-382.46, 150, -840),
+        dropHeight: 126,
+        width: 28,
+        facingDir: vNorm(vec3(0.724, 0, 0.69)),
+        mistRadius: 110.9,
       },
     ],
   },

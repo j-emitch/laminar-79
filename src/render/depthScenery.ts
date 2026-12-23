@@ -44,6 +44,7 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
   const ocean = biome === 'saturnia_spires';
   const volcanic = biome === 'obsidian_caldera';
   const polar = biome === 'aurora_fjord';
+  const orion = biome === 'orion_ridge';
   const blade = new THREE.ConeGeometry(.42, 1, 5, 5, true).translate(0, .5, 0);
   const forest = new THREE.InstancedMesh(blade, optics.vegetation, 3600);
   const flow = new THREE.InstancedBufferAttribute(new Float32Array(forest.count * 4), 4);
@@ -51,15 +52,17 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
   const node = new THREE.Object3D();
   const tint = new THREE.Color();
   let count = 0;
-  const kLimit = volcanic ? 180 : polar ? 260 : 720;
+  const kLimit = volcanic ? 180 : polar ? 260 : orion ? 280 : 720;
   for (let k = 0; k < kLimit; k++) {
     const passage = ocean && k < 180;
     const reef = biome === 'orrery_lab' && k < 200;
     const z = passage ? 85 + rng.next() * 320 : reef ? 705 + rng.next() * 410
       : volcanic ? -460 + rng.signed() * 260
+      : orion ? -420 + rng.signed() * 380
       : delta ? rng.signed() * 1150 : 740 + rng.signed() * 710;
     const x = passage || reef ? (k % 2 ? 1 : -1) * (reef ? 13 + rng.next() * 27 : 21 + rng.next() * 18)
       : volcanic ? 10 + rng.signed() * 240
+      : orion ? rng.signed() * 220
       : delta ? terrain.riverCenterX(z) + rng.signed() * 52 : rng.signed() * 1150;
     const bed = terrain.heightAt(x, z);
     const depth = optics.uniforms.surface.value - bed;
@@ -68,11 +71,13 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
       : passage ? 9 + 14 * rng.next()
       : volcanic ? 4 + 7 * rng.next()
       : polar ? 6 + 9 * rng.next()
+      : orion ? 5 + 8 * rng.next()
       : (delta ? 15 : 8) * rng.next() + 2);
     tint.setHex(
       delta ? 0x39bc7b
       : volcanic ? 0x382018
       : polar ? 0x3ea6c8
+      : orion ? 0x4b6cb7
       : ocean ? 0x138eab : 0x766de8
     );
     if (k % 6 === 0) {
@@ -80,6 +85,7 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
         delta ? 0xc1b749
         : volcanic ? 0xff7020
         : polar ? 0x62ffd8
+        : orion ? 0x9aa4ff
         : 0xf97977
       );
     }

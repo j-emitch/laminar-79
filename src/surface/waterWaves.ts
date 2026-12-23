@@ -290,6 +290,25 @@ const WATER_WAVE_PROFILES: Record<TerrainBiomeId, Readonly<WaterWaveProfile>> = 
     0.82,
     1.28
   ),
+
+  // Orion-79 Sapphire Glacial Crater Tarn — poised tidal-influenced swells & crisp slate-basin ripples
+  orion_ridge: makeProfile(
+    'orion_ridge',
+    'Sapphire Crater Swell',
+    [
+      makeComponent(-0.68, 0.73, 56.0, 0.068, 1.02, 1.1, 0.14),
+      makeComponent(0.79, 0.61, 32.0, 0.062, 1.10, 2.6, 0.30),
+      makeComponent(-0.34, -0.94, 17.5, 0.056, 1.20, 4.1, 0.56),
+      makeComponent(0.92, -0.39, 9.8, 0.044, 1.30, 5.5, 0.82),
+    ],
+    -0.66,
+    0.75,
+    10.2,
+    6.4,
+    2.6,
+    0.34,
+    0.76
+  ),
 };
 
 function clamp01(v: number): number {

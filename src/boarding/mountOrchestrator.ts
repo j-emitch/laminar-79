@@ -21,7 +21,6 @@ import type { CraftTierId } from '../sim/types';
 import {
   createEmptyBoardingState,
   type BoardingTransitionState,
-  type Pilot3DPoseKind,
   type VehicleMode,
 } from '../sim/vehicleMode';
 import {
@@ -31,6 +30,7 @@ import {
 } from './hoverboardMount';
 import { createChronosDartMount, computeChronosDartKeyframes } from './mountChronosDart';
 import {
+  computeSolDrifterKeyframes,
   createSolDrifterMount,
   type CraftMountSequence,
   type CraftMountVisual,
@@ -88,49 +88,6 @@ const SPEEDER_TO_AIRCRAFT_PHASE2_SEC = 0.62;
 const SPEEDER_SWITCH_PHASE1_SEC = 0.46;
 const SPEEDER_SWITCH_PHASE2_SEC = 0.49;
 
-// Pure-TS mirror of mountSolDrifter.ts keyframe constants so headless step() / startTransition()
-// never eagerly constructs Three.js geometry before getCraftMountVisual('sol_drifter') is called.
-const SOL_DURATION_SEC = 1.1;
-const SOL_SEAT_X = 0.0;
-const SOL_SEAT_Y = 0.94;
-const SOL_SEAT_Z = -0.78;
-const SOL_SILL_X = -0.58;
-const SOL_SILL_Y = 1.3;
-const SOL_SILL_Z = -1.06;
-const SOL_LADDER_TOP_X = -0.96;
-const SOL_LADDER_TOP_Y = 1.04;
-const SOL_LADDER_TOP_Z = -1.18;
-const SOL_LADDER_FOOT_X = -1.46;
-const SOL_LADDER_FOOT_Y = 0.02;
-const SOL_LADDER_FOOT_Z = -1.18;
-const SOL_STAND_X = -2.55;
-const SOL_STAND_Y = 0.0;
-const SOL_STAND_Z = -1.32;
-const SOL_CAM_P0_X = 0.0;
-const SOL_CAM_P0_Y = 1.66;
-const SOL_CAM_P0_Z = -0.82;
-const SOL_CAM_P1_X = -0.58;
-const SOL_CAM_P1_Y = 3.08;
-const SOL_CAM_P1_Z = -1.32;
-const SOL_CAM_P2_X = -4.55;
-const SOL_CAM_P2_Y = 2.86;
-const SOL_CAM_P2_Z = -0.35;
-const SOL_CAM_P3_X = -3.55;
-const SOL_CAM_P3_Y = 2.15;
-const SOL_CAM_P3_Z = 3.12;
-const SOL_LOOK_P0_X = 0.0;
-const SOL_LOOK_P0_Y = 1.54;
-const SOL_LOOK_P0_Z = -12.0;
-const SOL_LOOK_P1_X = -0.45;
-const SOL_LOOK_P1_Y = 1.38;
-const SOL_LOOK_P1_Z = -1.02;
-const SOL_LOOK_P2_X = -1.25;
-const SOL_LOOK_P2_Y = 1.06;
-const SOL_LOOK_P2_Z = -1.08;
-const SOL_LOOK_P3_X = -1.42;
-const SOL_LOOK_P3_Y = 1.02;
-const SOL_LOOK_P3_Z = -0.95;
-
 const TWO_PI = Math.PI * 2;
 const COMPLETION_EPS = 1e-6;
 const BOUNDARY_BLEND_U = 0.35;
@@ -152,116 +109,10 @@ function lerpAngleShort(a: number, b: number, t: number): number {
   return wrapAngleRad(a + diff * t);
 }
 
-function cubicBezier1D(p0: number, p1: number, p2: number, p3: number, t: number): number {
-  const it = 1 - t;
-  const it2 = it * it;
-  const t2 = t * t;
-  return it2 * it * p0 + 3 * it2 * t * p1 + 3 * it * t2 * p2 + t2 * t * p3;
-}
-
-function writeLocalToWorld(
-  px: number,
-  py: number,
-  pz: number,
-  cosY: number,
-  sinY: number,
-  lx: number,
-  ly: number,
-  lz: number,
-  out: Vec3
-): void {
-  out.x = px + lx * cosY + lz * sinY;
-  out.y = py + ly;
-  out.z = pz - lx * sinY + lz * cosY;
-}
-
 function copyVec(dst: Vec3, src: Vec3): void {
   dst.x = finiteOr(src.x, 0);
   dst.y = finiteOr(src.y, 0);
   dst.z = finiteOr(src.z, 0);
-}
-
-function computeSolDrifterFallbackKeyframes(
-  state: BoardingTransitionState,
-  progress: number,
-  out: BoardingTransitionState
-): void {
-  const direction = state.direction;
-  const p = clamp(finiteOr(progress, 0), 0, 1);
-  const u = direction === 'dismount' ? p : 1 - p;
-
-  const px = finiteOr(state.parkedCraftPos.x, 0);
-  const py = finiteOr(state.parkedCraftPos.y, 0);
-  const pz = finiteOr(state.parkedCraftPos.z, 0);
-  const yaw = finiteOr(state.parkedCraftYaw, 0);
-  const onWater = Boolean(state.parkedOnWater);
-  const cosY = Math.cos(yaw);
-  const sinY = Math.sin(yaw);
-
-  const canopyOpen = smoothstep(0.0, 0.34, u);
-  const rampDeploy = smoothstep(0.06, 0.28, u);
-
-  let lx = SOL_SEAT_X;
-  let ly = SOL_SEAT_Y;
-  let lz = SOL_SEAT_Z;
-  let localYaw = 0;
-  let pose: Pilot3DPoseKind = 'seated';
-
-  if (u < 0.24) {
-    const t = smoothstep(0.0, 0.24, u);
-    lx = SOL_SEAT_X;
-    ly = lerp(SOL_SEAT_Y, SOL_SEAT_Y + 0.04, t);
-    lz = SOL_SEAT_Z;
-    localYaw = lerpAngleShort(0, -0.35, t);
-    pose = 'seated';
-  } else if (u < 0.42) {
-    const t = smoothstep(0.24, 0.42, u);
-    const it = 1 - t;
-    lx = it * it * SOL_SEAT_X + 2 * it * t * SOL_SILL_X + t * t * SOL_LADDER_TOP_X;
-    ly = it * it * (SOL_SEAT_Y + 0.04) + 2 * it * t * SOL_SILL_Y + t * t * SOL_LADDER_TOP_Y;
-    lz = it * it * SOL_SEAT_Z + 2 * it * t * SOL_SILL_Z + t * t * SOL_LADDER_TOP_Z;
-    localYaw = lerpAngleShort(-0.35, -Math.PI * 0.5, t);
-    pose = 'boarding_climb';
-  } else if (u < 0.72) {
-    const t = smoothstep(0.42, 0.72, u);
-    lx = lerp(SOL_LADDER_TOP_X, SOL_LADDER_FOOT_X, t);
-    const stepCadence = Math.sin(t * Math.PI * 4) * 0.028 * (1 - Math.abs(t - 0.5) * 1.4);
-    ly = lerp(SOL_LADDER_TOP_Y, onWater ? SOL_LADDER_FOOT_Y : 0.0, t) + Math.max(0, stepCadence);
-    lz = lerp(SOL_LADDER_TOP_Z, SOL_LADDER_FOOT_Z, t);
-    localYaw = -Math.PI * 0.5;
-    pose = 'boarding_climb';
-  } else {
-    const t = smoothstep(0.72, 1.0, u);
-    lx = lerp(SOL_LADDER_FOOT_X, SOL_STAND_X, t);
-    const baseFootY = onWater ? 0.02 : 0.0;
-    ly = baseFootY + Math.abs(Math.sin(t * Math.PI * 2)) * 0.025;
-    lz = lerp(SOL_LADDER_FOOT_Z, SOL_STAND_Z, t);
-    localYaw = lerpAngleShort(-Math.PI * 0.5, 0.25, smoothstep(0.76, 1.0, u));
-    pose = 'standing_idle';
-  }
-
-  const camU = smoothstep(0.0, 1.0, u);
-  const camLX = cubicBezier1D(SOL_CAM_P0_X, SOL_CAM_P1_X, SOL_CAM_P2_X, SOL_CAM_P3_X, camU);
-  const camLY = cubicBezier1D(SOL_CAM_P0_Y, SOL_CAM_P1_Y, SOL_CAM_P2_Y, SOL_CAM_P3_Y, camU);
-  const camLZ = cubicBezier1D(SOL_CAM_P0_Z, SOL_CAM_P1_Z, SOL_CAM_P2_Z, SOL_CAM_P3_Z, camU);
-
-  const lookLX = cubicBezier1D(SOL_LOOK_P0_X, SOL_LOOK_P1_X, SOL_LOOK_P2_X, SOL_LOOK_P3_X, camU);
-  const lookLY = cubicBezier1D(SOL_LOOK_P0_Y, SOL_LOOK_P1_Y, SOL_LOOK_P2_Y, SOL_LOOK_P3_Y, camU);
-  const lookLZ = cubicBezier1D(SOL_LOOK_P0_Z, SOL_LOOK_P1_Z, SOL_LOOK_P2_Z, SOL_LOOK_P3_Z, camU);
-
-  out.active = p < 1;
-  out.direction = direction;
-  out.progress = p;
-  out.durationSec = SOL_DURATION_SEC;
-  out.craftTier = 'sol_drifter';
-  out.canopyOpen = canopyOpen;
-  out.rampDeploy = rampDeploy;
-  out.pilotPose = pose;
-  out.pilotYaw = yaw + localYaw;
-
-  writeLocalToWorld(px, py, pz, cosY, sinY, lx, ly, lz, out.pilotWorldPos);
-  writeLocalToWorld(px, py, pz, cosY, sinY, camLX, camLY, camLZ, out.cameraPos);
-  writeLocalToWorld(px, py, pz, cosY, sinY, lookLX, lookLY, lookLZ, out.cameraLookAt);
 }
 
 function resolvePlan(from: RestingMode, to: RestingMode): TransitionPlan | null {
@@ -403,11 +254,7 @@ class MountOrchestratorImpl implements MountOrchestrator {
 
     switch (tier) {
       case 'sol_drifter':
-        if (this._solDrifterSeq !== null) {
-          this._solDrifterSeq.computeKeyframes(src, progress, out);
-        } else {
-          computeSolDrifterFallbackKeyframes(src, progress, out);
-        }
+        computeSolDrifterKeyframes(src, progress, out);
         break;
       case 'velvet_saucer':
         computeVelvetSaucerKeyframes(src, progress, out);

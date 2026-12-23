@@ -721,8 +721,10 @@ export class CoandaRadialAero implements AeroModel {
     const overblow = craft.controls.signature; // Space = Coandă Rim Overblow Burst!
     const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
     const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
-    const detachThresh = pumpOn ? 0.72 * 0.88 : 0.72; // ~12% lower detachment threshold w/ suction pump
-    const reattachThresh = pumpOn ? 0.96 * 0.88 : 0.96; // Easier boundary-layer reattachment w/ suction pump
+    const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
+    const iceThreshScale = 1 + 0.18 * icingFactor;
+    const detachThresh = (pumpOn ? 0.72 * 0.88 : 0.72) * iceThreshScale; // ~12% lower w/ suction pump; icing tightens attachment margin
+    const reattachThresh = (pumpOn ? 0.96 * 0.88 : 0.96) * iceThreshScale; // Easier reattachment w/ pump; harder w/ icing
     const reattachSpan = Math.max(0.1, reattachThresh - 0.45);
 
     // True Wieselsberger Ground Effect & smooth Avrocar ground air-cushion boost (< 16m AGL)
@@ -818,8 +820,9 @@ export class CoandaRadialAero implements AeroModel {
     const poweredWorld = qRotateVec(craft.quat, forceBody);
     avgAttach /= this.numSectors;
 
-    // Holonomic slide arrest: when Q/E is released, radial Coandă curtain / body drag damps residual lateral drift smoothly
-    forceBody.x -= vRelBody.x * 75 * (1 - Math.abs(slideCmd));
+    // Holonomic slide arrest: when Q/E is released, radial Coandă curtain / body drag damps residual lateral drift smoothly (0 N in vacuum)
+    const rhoNorm = clamp(rho / 1.225, 0, 2);
+    forceBody.x -= vRelBody.x * 75 * rhoNorm * (1 - Math.abs(slideCmd));
 
     // 2. High-Speed Low-Aspect-Ratio Lifting Body with Polhamus Vortex Lift:
     //    C_L = Kp * sin(alpha) * cos^2(alpha) + Kv * sin^2(alpha) * cos(alpha)
@@ -831,7 +834,6 @@ export class CoandaRadialAero implements AeroModel {
     const Kp = 1.85; // Potential flow lift constant for circular planform
     const Kv = 2.95; // Polhamus leading-edge vortex lift constant!
     const jetCircBonus = 0.05 * clamp(jetPower, 0, 1) * avgAttach;
-    const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
     const iceLiftScale = 1 - 0.16 * icingFactor;
     const polhamusClBase =
       (Kp * sinA * cosA * cosA + Kv * sinA * Math.abs(sinA) * cosA + 0.02 + jetCircBonus) *
@@ -844,14 +846,15 @@ export class CoandaRadialAero implements AeroModel {
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
     const machNumber = airspeed / speedOfSound;
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
+    // Transonic compressibility wave-drag rise past Mach 0.55 prevents unphysical runaway speed
+    const waveDrag = airspeed > 2.0 && machNumber > 0.55 ? 0.45 * (machNumber - 0.55) ** 2 : 0;
+    const effectiveCd = polhamusCd + waveDrag;
 
     let aeroLift = 0;
     let aeroDrag = 0;
     if (airspeed > 2.0) {
-      // Transonic compressibility wave-drag rise past Mach 0.55 prevents unphysical runaway speed
-      const waveDrag = machNumber > 0.55 ? 0.45 * (machNumber - 0.55) ** 2 : 0;
       aeroLift = qBody * discArea * polhamusCl * (1 + (prandtlGlauertFactor - 1) * 0.45);
-      aeroDrag = qBody * discArea * (polhamusCd + waveDrag);
+      aeroDrag = qBody * discArea * effectiveCd;
 
       const v2d = Math.hypot(uFwd, vRelBody.y) || 1;
       // Exact unit vector orthogonal to vRel2d = (0, vRelBody.y, -uFwd): dot = 0 identically!
@@ -935,7 +938,7 @@ export class CoandaRadialAero implements AeroModel {
       liftTotal: totalLift,
       dragTotal: aeroDrag,
       effectiveCl: polhamusCl,
-      effectiveCd: polhamusCd,
+      effectiveCd,
       alpha,
       beta,
       alphaDot,
@@ -1049,9 +1052,16 @@ export class PlasmaSheathAero implements AeroModel {
     const boostExtra = prop
       ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
       : 0;
-    const thrust = (Math.max(0, craft.controls.throttle) + boostExtra) * this.maxThrust * bleedThrustScale;
-    const poweredBody = vec3(craft.controls.yaw * (2800 + clamp(qBody, 0, 9000) * 0.35), 0, -thrust);
-    forceBody.x -= vRelBody.x * 55 * (1 - Math.abs(craft.controls.yaw));
+    const activeThrustFrac = Math.max(0, craft.controls.throttle) + boostExtra;
+    const thrust = activeThrustFrac * this.maxThrust * bleedThrustScale;
+    const poweredBody = vec3(
+      craft.controls.yaw * 2800 * activeThrustFrac * bleedThrustScale,
+      0,
+      -thrust
+    );
+    const rhoNorm = clamp(rho / 1.225, 0, 2);
+    forceBody.x += craft.controls.yaw * clamp(qBody, 0, 9000) * 0.35;
+    forceBody.x -= vRelBody.x * 55 * rhoNorm * (1 - Math.abs(craft.controls.yaw));
 
     // Sculpted Vortex Ring Shedding (Space)
     this.sculptCooldown = Math.max(0, this.sculptCooldown - dt);
@@ -1276,17 +1286,16 @@ export class WaveriderAero implements AeroModel {
       ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
       : 0;
     const rhoThrustScale = 0.45 + 0.55 * (rho / 1.225);
-    const thrust =
-      (Math.max(0, craft.controls.throttle) + boostExtra) *
-      this.maxThrust *
-      rhoThrustScale *
-      bleedThrustScale;
+    const activeThrustFrac = Math.max(0, craft.controls.throttle) + boostExtra;
+    const thrust = activeThrustFrac * this.maxThrust * rhoThrustScale * bleedThrustScale;
     const poweredBody = vec3(
-      craft.controls.yaw * (2200 + clamp(qBody, 0, 10000) * 0.28),
+      craft.controls.yaw * 2200 * activeThrustFrac * rhoThrustScale * bleedThrustScale,
       0,
       -thrust
     );
-    forceBody.x -= vRelBody.x * 62 * (1 - Math.abs(craft.controls.yaw));
+    const rhoNorm = clamp(rho / 1.225, 0, 2);
+    forceBody.x += craft.controls.yaw * clamp(qBody, 0, 10000) * 0.28;
+    forceBody.x -= vRelBody.x * 62 * rhoNorm * (1 - Math.abs(craft.controls.yaw));
     forceBody = vAdd(forceBody, poweredBody);
 
     // Spanwise FlowField wake sampling across port/starboard wingtips

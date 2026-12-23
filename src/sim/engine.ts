@@ -1450,6 +1450,35 @@ export class FluidSimEngine {
     }
     const safeDt = dt > 0.05 ? 0.05 : dt;
 
+    // Decay active skill-sequence timers and clear one-tick flags even on idle speeder ticks
+    const player = this.getPlayer();
+    if (player) {
+      const activeSeq = this.skillSequences.get(player.id);
+      if (activeSeq) {
+        activeSeq.triggeredThisTick = false;
+        activeSeq.boostGrant = 0;
+        activeSeq.speedPreserveImpulse = 0;
+        activeSeq.sequenceFlashTimer = Math.max(0, activeSeq.sequenceFlashTimer - safeDt);
+        activeSeq.crispnessBoost = Math.max(0, activeSeq.crispnessBoost - safeDt * 0.28);
+        activeSeq.fovKickTarget = Math.max(0, activeSeq.fovKickTarget - safeDt * 1.4);
+        if (activeSeq.timingGradeTimer > 0) {
+          activeSeq.timingGradeTimer = Math.max(0, activeSeq.timingGradeTimer - safeDt);
+          if (activeSeq.timingGradeTimer === 0) {
+            activeSeq.timingGrade = '';
+          }
+        }
+        if (activeSeq.chainTimer > 0) {
+          activeSeq.chainTimer = Math.max(0, activeSeq.chainTimer - safeDt);
+          if (activeSeq.chainTimer === 0) {
+            activeSeq.chainRank = 0;
+          }
+        }
+        player.aero.flowChainRank = activeSeq.chainRank;
+        player.aero.flowChainTimer = activeSeq.chainTimer;
+        player.aero.timingGrade = activeSeq.timingGrade;
+      }
+    }
+
     // Stay in lockstep with step() when called together, or advance locally in standalone loops.
     if (this.tickCount !== this._lastSpeederSimTick) {
       this._speederClock = this.simTime;
@@ -1535,7 +1564,6 @@ export class FluidSimEngine {
       trickTriggered = true;
     }
 
-    const player = this.getPlayer();
     if (player && (hit !== null || trickTriggered)) {
       let seq = this.skillSequences.get(player.id);
       if (!seq) {
@@ -2548,11 +2576,29 @@ export class FluidSimEngine {
             );
           }
           if (seqState.speedPreserveImpulse > 0) {
-            const beforeSeq = kinetic(craft.vel);
-            craft.vel = vAddScaled(craft.vel, axes.forward, seqState.speedPreserveImpulse);
-            const seqDelta = kinetic(craft.vel) - beforeSeq;
-            energyBudget.thrust += seqDelta;
-            energyBudget.kineticDelta += seqDelta;
+            const hasActivePropulsion =
+              craft.controls.throttle > 0.05 || (craft._propulsion?.boostLevel ?? 0) > 0.05;
+            if (hasActivePropulsion) {
+              const beforeSeq = kinetic(craft.vel);
+              craft.vel = vAddScaled(craft.vel, axes.forward, seqState.speedPreserveImpulse);
+              const seqDelta = kinetic(craft.vel) - beforeSeq;
+              energyBudget.thrust += seqDelta;
+              energyBudget.kineticDelta += seqDelta;
+            } else {
+              // Unpowered glide: conserve physical energy (0 J/kg free thrust); bank reward into boost capacitor & control crispness
+              if (craft._propulsion && !craft._propulsion.boostOverheated) {
+                craft._propulsion.boostCharge = clamp(
+                  craft._propulsion.boostCharge + seqState.speedPreserveImpulse * 0.02,
+                  0,
+                  1
+                );
+              }
+              seqState.crispnessBoost = clamp(
+                seqState.crispnessBoost + Math.min(0.06, seqState.speedPreserveImpulse * 0.015),
+                0,
+                0.25
+              );
+            }
           }
         }
         // Smooth attached-flow kinetic carry (strictly bounded drag offset while powered)

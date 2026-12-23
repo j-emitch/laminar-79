@@ -109,7 +109,16 @@ export function relight(scene: RegionScenery, request: RegionRequest): RegionSce
     scene.land.attributes.aSunVis.array = mask;
     const edge = scene.landRim.attributes.aSunVis.array;
     const cols = Math.sqrt(mask.length);
-    for (let i = 0; i < 4 * (cols - 1); i++) edge[i] = mask[perimeterIndex(i, cols)];
+    const stride = 4 * (cols - 1);
+    for (let i = 0; i < stride; i++) {
+      const row0 = mask[perimeterIndex(i, cols)];
+      edge[i] = row0;
+      for (let row = 1; row < 4; row++) {
+        const t = row * 0.25;
+        const aoFade = t * t * (3 - 2 * t);
+        edge[row * stride + i] = row0 + (1 - row0) * aoFade;
+      }
+    }
   }
   return scene;
 }

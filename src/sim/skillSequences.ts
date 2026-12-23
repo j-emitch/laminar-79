@@ -13,6 +13,7 @@ export type SkillSequenceId =
   | 'WHIP-CARVE SNAP'
   | 'APEX SNAP-STRAFE'
   | 'HYDRO-SKIM SLINGSHOT'
+  | 'GROUND-EFFECT SKIM'
   | 'APEX THREAD'
   | 'GRAVITY SLINGSHOT'
   | 'ORBITAL APEX';
@@ -412,15 +413,16 @@ export function stepSkillSequences(
     }
   }
 
-  // 3. HYDRO-SKIM SLINGSHOT (< 12 m AGL at > 78 m/s for >= 0.35s then pulling up / climbing out)
-  const overOrLow = Boolean(input.overWater) || agl < SKIM_MAX_AGL_M;
-  const skimming = overOrLow && agl >= -0.5 && agl < SKIM_MAX_AGL_M && airspeed > SKIM_MIN_SPEED_MS && state._skimCooldown <= 0;
+  // 3. HYDRO-SKIM SLINGSHOT (over water) / GROUND-EFFECT SKIM (over dry terrain) (< 12 m AGL at > 78 m/s for >= 0.35s then pulling up / climbing out)
+  const overWater = Boolean(input.overWater);
+  const skimming = agl >= -0.5 && agl < SKIM_MAX_AGL_M && airspeed > SKIM_MIN_SPEED_MS && state._skimCooldown <= 0;
+  const skimSeqId: SkillSequenceId = overWater ? 'HYDRO-SKIM SLINGSHOT' : 'GROUND-EFFECT SKIM';
   const pullingUp =
     pitchCmd >= 0.35 || verticalSpeed >= 6.5 || (verticalSpeed >= 3.0 && signature >= 0.35);
   if (skimming) {
     state.skimAccumSec = Math.min(2.0, state.skimAccumSec + dt);
     if (state.skimAccumSec >= SKIM_REQUIRED_SEC && (pitchCmd >= 0.45 || verticalSpeed >= 7.5)) {
-      awardSequence(state, 'HYDRO-SKIM SLINGSHOT', 'CLEAN', 0.18, 0.18, 0.72, 3.2);
+      awardSequence(state, skimSeqId, 'CLEAN', 0.18, 0.18, 0.72, 3.2);
       state.skimAccumSec = 0;
       state._skimCooldown = 3.0;
     }
@@ -430,7 +432,7 @@ export function stepSkillSequences(
     pullingUp &&
     airspeed > 72
   ) {
-    awardSequence(state, 'HYDRO-SKIM SLINGSHOT', 'CLEAN', 0.18, 0.18, 0.72, 3.2);
+    awardSequence(state, skimSeqId, 'CLEAN', 0.18, 0.18, 0.72, 3.2);
     state.skimAccumSec = 0;
     state._skimCooldown = 3.0;
   } else {

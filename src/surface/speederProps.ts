@@ -51,20 +51,19 @@ const BIOME_PALETTES: Record<TerrainBiomeId, BiomePalette> = {
   orrery_lab: { primary: '#44e0ff', secondary: '#f7a83b' },
   obsidian_caldera: { primary: '#ff7638', secondary: '#ffd060' },
   aurora_fjord: { primary: '#48f0b8', secondary: '#6ec8ff' },
+  orion_ridge: { primary: '#7eb4ff', secondary: '#b99cff' },
 };
 
-/** Horizontal aircraft spawn points per terrain biome (including Orion on aurelia_mesa). */
+/** Horizontal aircraft spawn points per terrain biome. */
 const BIOME_SPAWN_EXCLUSIONS: Record<TerrainBiomeId, ReadonlyArray<{ x: number; z: number; r: number }>> = {
-  aurelia_mesa: [
-    { x: 0, z: 80, r: 78 }, // Aurelia-79 calibration spawn
-    { x: 0, z: 620, r: 78 }, // Orion-79 roche_slingshot spawn
-  ],
+  aurelia_mesa: [{ x: 0, z: 80, r: 78 }], // Aurelia-79 calibration spawn
   calypso_canyon: [{ x: 0, z: 240, r: 78 }],
   saturnia_spires: [{ x: 0, z: 290, r: 78 }],
   hyperion_trench: [{ x: 0, z: 340, r: 78 }],
   orrery_lab: [{ x: 0, z: 120, r: 78 }],
   obsidian_caldera: [{ x: 0, z: 320, r: 78 }],
   aurora_fjord: [{ x: 0, z: 340, r: 78 }],
+  orion_ridge: [{ x: 0, z: 620, r: 78 }], // Orion-79 roche_slingshot spawn
 };
 
 /** Airborne calibration gate horizontal centers on Aurelia-79 kept uncluttered below. */
@@ -1530,6 +1529,116 @@ export function getSpeederPropsForBiome(
       break;
     }
 
+    case 'orion_ridge': {
+      // Sapphire glacial crater tarn slalom lanes (clear of Roche spawn (0, 620) & arches)
+      placeLine(
+        'orion_buoy_e',
+        'slalom_buoy',
+        [
+          [115, 110],
+          [140, 15],
+          [125, -85],
+          [150, -185],
+          [130, -285],
+        ],
+        {
+          surface: 'water',
+          accentHex: palette.primary,
+          lengthM: 2,
+          radiusM: 6.4,
+          slalomAlternate: true,
+        }
+      );
+      placeLine(
+        'orion_buoy_w',
+        'slalom_buoy',
+        [
+          [-135, 220],
+          [-160, 115],
+          [-145, 10],
+          [-165, -95],
+        ],
+        {
+          surface: 'water',
+          accentHex: palette.secondary,
+          lengthM: 2,
+          radiusM: 6.4,
+          slalomAlternate: true,
+        }
+      );
+      // Crater tarn boost gates aligned with the twin-spire sightline
+      place({
+        id: 'orion_gate_tarn_s',
+        kind: 'boost_gate',
+        x: 132,
+        z: -35,
+        yawRad: yawToward(-0.15, -0.99),
+        lengthM: 19,
+        radiusM: 10.2,
+        accentHex: palette.primary,
+        surface: 'water',
+      });
+      place({
+        id: 'orion_gate_tarn_n',
+        kind: 'boost_gate',
+        x: -152,
+        z: -42,
+        yawRad: yawToward(-0.12, -0.99),
+        lengthM: 19,
+        radiusM: 10.2,
+        accentHex: palette.secondary,
+        surface: 'water',
+      });
+      // Twilight shore ice-shelf skim rails & windsock pylons
+      place({
+        id: 'orion_rail_west',
+        kind: 'skim_rail',
+        x: -285,
+        z: 300,
+        yawRad: yawToward(0.18, -0.98),
+        lengthM: 32,
+        radiusM: 3.0,
+        accentHex: palette.primary,
+        surface: 'land',
+        searchRadius: 56,
+      });
+      place({
+        id: 'orion_rail_east',
+        kind: 'skim_rail',
+        x: 295,
+        z: 280,
+        yawRad: yawToward(-0.18, -0.98),
+        lengthM: 32,
+        radiusM: 3.0,
+        accentHex: palette.secondary,
+        surface: 'land',
+        searchRadius: 56,
+      });
+      place({
+        id: 'orion_wind_tarn_w',
+        kind: 'wind_pylon',
+        x: -110,
+        z: -265,
+        yawRad: 0,
+        lengthM: 4,
+        radiusM: 10,
+        accentHex: palette.primary,
+        surface: 'water',
+      });
+      place({
+        id: 'orion_wind_tarn_e',
+        kind: 'wind_pylon',
+        x: 92,
+        z: 185,
+        yawRad: 0,
+        lengthM: 4,
+        radiusM: 10,
+        accentHex: palette.secondary,
+        surface: 'water',
+      });
+      break;
+    }
+
     default:
       assertNever(biome, 'TerrainBiomeId');
   }
@@ -1804,7 +1913,7 @@ export function buildSpeederPropsGroup(
     new THREE.MeshStandardMaterial({
       color: hullColor,
       emissiveIntensity: 0,
-      roughness: 0.42,
+      roughness: 0.44,
       metalness: 0.65,
     })
   );
@@ -1813,7 +1922,7 @@ export function buildSpeederPropsGroup(
     new THREE.MeshStandardMaterial({
       color: frameColor,
       emissiveIntensity: 0,
-      roughness: 0.34,
+      roughness: 0.46,
       metalness: 0.78,
     })
   );
@@ -1826,7 +1935,7 @@ export function buildSpeederPropsGroup(
         color: 0xffffff,
         emissive: new THREE.Color(hex),
         emissiveIntensity: Math.min(MAX_EMISSIVE_INTENSITY, baseIntensity),
-        roughness: 0.28,
+        roughness: 0.46,
         metalness: 0.22,
       })
     );
@@ -1837,6 +1946,7 @@ export function buildSpeederPropsGroup(
   let buoyGlowInst: THREE.InstancedMesh | null = null;
   let buoyFlagInst: THREE.InstancedMesh | null = null;
   let buoyGlowMat: THREE.MeshStandardMaterial | null = null;
+  let buoyFlagMat: THREE.MeshStandardMaterial | null = null;
 
   if (buoys.length > 0) {
     const baseGeo = trackDisposable(disposables, new THREE.CylinderGeometry(1.15, 1.55, 0.9, 12));
@@ -1844,15 +1954,38 @@ export function buildSpeederPropsGroup(
     mastGeo.translate(0, 2.9, 0);
     const glowGeo = trackDisposable(disposables, new THREE.CylinderGeometry(0.36, 0.36, 0.85, 12));
     glowGeo.translate(0, 4.9, 0);
-    const flagGeo = trackDisposable(disposables, new THREE.BoxGeometry(0.08, 1.15, 1.75));
-    flagGeo.translate(0, 3.85, 0.9);
 
-    buoyGlowMat = makeGlowMat(buoys[0].accentHex, 0.62);
+    // Sleek tapered retro racing pennant instead of a wide rectangular slab.
+    const pennantShape = new THREE.Shape();
+    pennantShape.moveTo(0, -0.32);
+    pennantShape.lineTo(1.18, -0.04);
+    pennantShape.lineTo(1.18, 0.04);
+    pennantShape.lineTo(0, 0.32);
+    pennantShape.closePath();
+    const flagGeo = trackDisposable(
+      disposables,
+      new THREE.ExtrudeGeometry(pennantShape, { depth: 0.036, bevelEnabled: false })
+    );
+    flagGeo.translate(0, 0, -0.018);
+    flagGeo.rotateY(-Math.PI * 0.5);
+    flagGeo.translate(0, 4.08, 0.14);
+
+    buoyGlowMat = makeGlowMat(buoys[0].accentHex, 0.56);
+    buoyFlagMat = trackDisposable(
+      disposables,
+      new THREE.MeshStandardMaterial({
+        color: 0xb8c8d0,
+        emissive: new THREE.Color(buoys[0].accentHex),
+        emissiveIntensity: 0.28,
+        roughness: 0.56,
+        metalness: 0.16,
+      })
+    );
 
     buoyBaseInst = new THREE.InstancedMesh(baseGeo, hullMat, buoys.length);
     buoyMastInst = new THREE.InstancedMesh(mastGeo, alloyMat, buoys.length);
     buoyGlowInst = new THREE.InstancedMesh(glowGeo, buoyGlowMat, buoys.length);
-    buoyFlagInst = new THREE.InstancedMesh(flagGeo, buoyGlowMat, buoys.length);
+    buoyFlagInst = new THREE.InstancedMesh(flagGeo, buoyFlagMat, buoys.length);
 
     buoyBaseInst.name = 'speeder_buoy_bases';
     buoyMastInst.name = 'speeder_buoy_masts';

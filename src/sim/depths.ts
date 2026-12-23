@@ -5,6 +5,7 @@ import type { TerrainBiomeId, TerrainField, TerrainSample } from './terrain';
 import type { AircraftState, FlowSample } from './types';
 
 export const VENT = { x: 0, z: 100, radius: 47 };
+export const VULCAN_MOAT_VENT = { x: 10, z: -225, radius: 72 };
 export const HULL_CLEARANCE = 2.8;
 export const ROCK_RESTITUTION = 0.35;
 const MIN_COLUMN = 12;
@@ -80,13 +81,20 @@ export function currentAtTide(biome: TerrainBiomeId, pos: Vec3, tide: number) {
   if (biomeId === 'orrery_lab') return vec3(-4 + tide, -0.32 * tide, 1.8 * tide);
   if (biomeId === 'obsidian_caldera') {
     const distVent = Math.hypot(x - 10, z + 460);
-    const plume = 1 - smoothstep(10, 58, distVent);
-    const ringFlow = smoothstep(55, 190, distVent);
-    return vec3(1.1 * ringFlow * tide, 14.5 * plume + 0.38 * tide, 0.9 * ringFlow * tide);
+    // Geothermal upwelling across the submerged crater-lake moat trench (r in [165, 310]),
+    // keeping the dry central volcanic island cone (r < 155) strictly free of underwater plume lift.
+    const moatPlume = smoothstep(155, 195, distVent) * (1 - smoothstep(285, 325, distVent));
+    const hotspot = 1 - smoothstep(14, VULCAN_MOAT_VENT.radius, Math.hypot(x - VULCAN_MOAT_VENT.x, z - VULCAN_MOAT_VENT.z));
+    const ringFlow = smoothstep(150, 205, distVent) * (1 - smoothstep(315, 385, distVent));
+    return vec3(1.1 * ringFlow * tide, 8.5 * moatPlume + 6.0 * hotspot + 0.38 * tide, 0.9 * ringFlow * tide);
   }
   if (biomeId === 'aurora_fjord') {
     const channel = 1 - smoothstep(26, 95, Math.abs(x));
     return vec3(1.65 * tide, 0.28 * tide, -(5.5 + 4.5 * channel) + 1.8 * tide);
+  }
+  if (biomeId === 'orion_ridge') {
+    const tarnFlow = 1 - smoothstep(40, 260, Math.hypot(x, z + 420));
+    return vec3(0.95 * tarnFlow * tide, 0.16 * tide, -1.35 + 0.55 * tide);
   }
   return vec3(0.7 * tide, 0.12 * tide, -1);
 }

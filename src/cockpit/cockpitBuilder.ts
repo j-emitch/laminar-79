@@ -66,7 +66,7 @@ const SHARED_CRT_SPEC: CockpitHotspotBoxSpec = {
 };
 const SHARED_GRAV_SPEC: CockpitHotspotBoxSpec = {
   id: 'grav',
-  center: [-0.145, -0.138, -0.662],
+  center: [-0.145, -0.120, -0.672],
   halfSize: [0.044, 0.028, 0.026],
   rotX: -0.18,
   rotY: 0.06,
@@ -109,10 +109,10 @@ const SHARED_FLIGHT_LAW_SPEC: CockpitHotspotBoxSpec = {
 };
 const T1_VHF_SPEC: CockpitHotspotBoxSpec = {
   id: 'vhf',
-  center: [0.532, -0.206, -0.448],
+  center: [0.542, -0.2, -0.448],
   halfSize: [0.094, 0.058, 0.048],
-  rotX: -0.22,
-  rotY: -0.78,
+  rotX: -0.24,
+  rotY: -0.84,
   rotZ: 0.04,
 };
 const T234_VHF_SPEC: CockpitHotspotBoxSpec = {
@@ -212,7 +212,7 @@ export function getHotspotSpecsForTier(tier: CraftTierId): CockpitHotspotBoxSpec
     case 'chronos_dart':
       return [
         SHARED_CRT_SPEC,
-        T234_VHF_SPEC,
+        T1_VHF_SPEC,
         CWP_LEFT_WIDE,
         CWP_RIGHT_WIDE,
         SHARED_GRAV_SPEC,
@@ -248,7 +248,7 @@ function createGravitometerBrowCluster(
   pbr: CockpitPbrLibrary
 ): GravitometerBrowCluster {
   const gravGroup = new THREE.Group();
-  gravGroup.position.set(-0.145, -0.138, -0.662);
+  gravGroup.position.set(-0.145, -0.120, -0.672);
   gravGroup.rotation.set(-0.18, 0.06, 0);
   root.add(gravGroup);
 
@@ -556,6 +556,7 @@ export interface ActiveCockpit {
   tier: CraftTierId;
   crt: CockpitCrtDisplay;
   pilotRig: EmbodiedPilotRig;
+  disposableTextures?: THREE.Texture[];
   setMirrorTexture?(tex: THREE.Texture): void;
   setRadioRxActive?(active: boolean): void;
   update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig): void;
@@ -582,6 +583,7 @@ interface SharedCockpitSystems {
 }
 
 let cachedWhiskeyCompassTex: THREE.CanvasTexture | null = null;
+const cachedStaticCockpitTextures = new Map<string, THREE.CanvasTexture>();
 
 /**
  * Generates crisp retro-1979 illuminated standby magnetic "Whiskey Compass" drum card texture (once).
@@ -2231,33 +2233,37 @@ function createPeripheralCockpitHardware(
   avHousing.castShadow = true;
   avHousing.receiveShadow = true;
 
-  const avCanvas = document.createElement('canvas');
-  avCanvas.width = 256;
-  avCanvas.height = 64;
-  const avCtx = avCanvas.getContext('2d');
-  if (avCtx) {
-    avCtx.fillStyle = '#12161e';
-    avCtx.fillRect(0, 0, 256, 64);
-    avCtx.strokeStyle = 'rgba(0, 245, 255, 0.35)';
-    avCtx.lineWidth = 2;
-    avCtx.strokeRect(2, 2, 252, 60);
-    avCtx.beginPath();
-    avCtx.moveTo(128, 6);
-    avCtx.lineTo(128, 58);
-    avCtx.stroke();
-    avCtx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
-    avCtx.fillStyle = '#e8f5ff';
-    avCtx.textAlign = 'center';
-    avCtx.fillText('DE-ICE [I]', 64, 18);
-    avCtx.fillText('LAW [H]', 192, 18);
-    avCtx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
-    avCtx.fillStyle = '#ffd166';
-    avCtx.fillText('BLEED -8%', 64, 56);
-    avCtx.fillStyle = '#8ef6ff';
-    avCtx.fillText('HLD·SAS·DIR', 192, 56);
+  let avFaceTex = cachedStaticCockpitTextures.get('av_face');
+  if (!avFaceTex) {
+    const avCanvas = document.createElement('canvas');
+    avCanvas.width = 256;
+    avCanvas.height = 64;
+    const avCtx = avCanvas.getContext('2d');
+    if (avCtx) {
+      avCtx.fillStyle = '#12161e';
+      avCtx.fillRect(0, 0, 256, 64);
+      avCtx.strokeStyle = 'rgba(0, 245, 255, 0.35)';
+      avCtx.lineWidth = 2;
+      avCtx.strokeRect(2, 2, 252, 60);
+      avCtx.beginPath();
+      avCtx.moveTo(128, 6);
+      avCtx.lineTo(128, 58);
+      avCtx.stroke();
+      avCtx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
+      avCtx.fillStyle = '#e8f5ff';
+      avCtx.textAlign = 'center';
+      avCtx.fillText('DE-ICE [I]', 64, 18);
+      avCtx.fillText('LAW [H]', 192, 18);
+      avCtx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
+      avCtx.fillStyle = '#ffd166';
+      avCtx.fillText('BLEED -8%', 64, 56);
+      avCtx.fillStyle = '#8ef6ff';
+      avCtx.fillText('HLD·SAS·DIR', 192, 56);
+    }
+    avFaceTex = new THREE.CanvasTexture(avCanvas);
+    avFaceTex.colorSpace = THREE.SRGBColorSpace;
+    cachedStaticCockpitTextures.set('av_face', avFaceTex);
   }
-  const avFaceTex = new THREE.CanvasTexture(avCanvas);
-  avFaceTex.colorSpace = THREE.SRGBColorSpace;
   const avFaceMesh = new THREE.Mesh(
     new THREE.PlaneGeometry(0.126, 0.03),
     new THREE.MeshStandardMaterial({
@@ -2341,19 +2347,19 @@ function createPeripheralCockpitHardware(
   }
 
   // --- 6. Physical 1979 Cockpit VHF Headset Radio Stack (Forward-Right Console / Lower A-Pillar Rail) ---
-  // Tier 1 (sol_drifter): shifted +0.024m outboard & +0.016m higher and angled gently toward the pilot eye
-  // so both 243.00 (active) & 121.50 (standby) stay 100% clear of the gloved right wrist at every roll deflection.
-  const isSolDrifterVhf = tier === 'sol_drifter';
+  // Tier 1 (sol_drifter) & Tier 4 (chronos_dart): shifted +0.024m outboard & +0.016m higher and angled
+  // gently toward the pilot eye so both 243.00 (active) & 121.50 (standby) clear the wide yoke & right wrist.
+  const isWideYokeVhf = tier === 'sol_drifter' || tier === 'chronos_dart';
   const vhfGroup = new THREE.Group();
   vhfGroup.rotation.order = 'YXZ';
   vhfGroup.position.set(
-    isSolDrifterVhf ? 0.542 : 0.518,
-    isSolDrifterVhf ? -0.2 : -0.216,
+    isWideYokeVhf ? 0.542 : 0.518,
+    isWideYokeVhf ? -0.2 : -0.216,
     -0.448
   );
   vhfGroup.rotation.set(
-    isSolDrifterVhf ? -0.24 : -0.22,
-    isSolDrifterVhf ? -0.84 : -0.78,
+    isWideYokeVhf ? -0.24 : -0.22,
+    isWideYokeVhf ? -0.84 : -0.78,
     0.04
   );
   periphGroup.add(vhfGroup);
@@ -2375,10 +2381,10 @@ function createPeripheralCockpitHardware(
 
   // Solid mounting support brackets anchoring VHF radio rack into right sill & A-pillar
   const vhfMountPost = new THREE.Mesh(
-    new THREE.BoxGeometry(0.016, isSolDrifterVhf ? 0.106 : 0.088, 0.018),
+    new THREE.BoxGeometry(0.016, isWideYokeVhf ? 0.106 : 0.088, 0.018),
     darkAnodizedMat
   );
-  vhfMountPost.position.set(0.022, isSolDrifterVhf ? -0.06 : -0.052, -0.012);
+  vhfMountPost.position.set(0.022, isWideYokeVhf ? -0.06 : -0.052, -0.012);
   vhfMountPost.rotation.z = -0.18;
   const vhfAftBrace = new THREE.Mesh(
     new THREE.BoxGeometry(0.064, 0.014, 0.014),
@@ -2801,29 +2807,28 @@ function createExteriorWings(
 
   if (tier === 'velvet_saucer') {
     // --- TIER 2: Gleaming Circular Coandă Saucer Rim-Deck with Radial Louver Vents ---
+    // Omit shiny roughnessMap (~0.41 base) so exterior saucer rim stays anti-glare matching chronos_dart!
     const saucerDeckMat = new THREE.MeshStandardMaterial({
       color: 0xa49ec0,
       map: pbr.wingLivery.map,
-      roughnessMap: pbr.wingLivery.roughnessMap,
       bumpMap: pbr.wingLivery.bumpMap,
       bumpScale: 0.004,
-      metalness: 0.78,
-      roughness: 0.58,
-      envMapIntensity: 0.32,
+      metalness: 0.38,
+      roughness: 0.82,
+      envMapIntensity: 0.14,
     });
     const plumBandMat = new THREE.MeshStandardMaterial({
       color: 0x3b1f5c,
       map: pbr.brushedAluminum.map,
-      roughnessMap: pbr.brushedAluminum.roughnessMap,
-      metalness: 0.62,
-      roughness: 0.58,
-      envMapIntensity: 0.32,
+      metalness: 0.42,
+      roughness: 0.80,
+      envMapIntensity: 0.14,
     });
     const louverMat = new THREE.MeshStandardMaterial({
       color: 0x1a1528,
-      metalness: 0.72,
-      roughness: 0.58,
-      envMapIntensity: 0.36,
+      metalness: 0.44,
+      roughness: 0.80,
+      envMapIntensity: 0.14,
     });
     const sectorSlitMats: THREE.MeshStandardMaterial[] = [];
     const louverVanes: THREE.Mesh[] = [];
@@ -2993,23 +2998,22 @@ function createExteriorWings(
 
   if (tier === 'stardust') {
     // --- TIER 3: Sleek Swept Obsidian-Gold Plasma-Channel Delta Wings with Live Elevons ---
+    // Omit shiny roughnessMap (~0.41 base) so exterior delta skin stays anti-glare matching chronos_dart!
     const deltaSkinMat = new THREE.MeshStandardMaterial({
       color: 0x201c34,
       map: pbr.brushedAluminum.map,
-      roughnessMap: pbr.brushedAluminum.roughnessMap,
       bumpMap: pbr.brushedAluminum.bumpMap,
       bumpScale: 0.0036,
-      metalness: 0.76,
-      roughness: 0.58,
-      envMapIntensity: 0.32,
+      metalness: 0.38,
+      roughness: 0.84,
+      envMapIntensity: 0.14,
     });
     const deltaGoldMat = new THREE.MeshStandardMaterial({
       color: 0xc8a452,
       map: pbr.brushedAluminum.map,
-      roughnessMap: pbr.brushedAluminum.roughnessMap,
-      metalness: 0.82,
-      roughness: 0.58,
-      envMapIntensity: 0.32,
+      metalness: 0.48,
+      roughness: 0.80,
+      envMapIntensity: 0.14,
     });
     const plasmaChannelMat = new THREE.MeshStandardMaterial({
       color: 0x00d8ec,
@@ -3282,12 +3286,13 @@ function createExteriorWings(
       wingGroup.add(leRib, shockRail);
 
       // Contoured anti-glare matte fuselage root strake / chine fairing bridging side hull flush into main wing & canard spindle
+      // Kept outboard (|x_world| >= 0.576 with bevel) and below y_world <= -0.188 so CWP annunciator pods stay 100% unobstructed.
       const strakeShape = new THREE.Shape();
-      strakeShape.moveTo(-side * 0.22, -0.28);
+      strakeShape.moveTo(-side * 0.02, -0.28);
       strakeShape.lineTo(side * 0.14, -0.44);
       strakeShape.lineTo(side * 0.12, -0.86);
       strakeShape.lineTo(side * 0.04, -1.04);
-      strakeShape.lineTo(-side * 0.22, -1.08);
+      strakeShape.lineTo(-side * 0.02, -1.08);
       strakeShape.closePath();
       const strakeGeo = new THREE.ExtrudeGeometry(strakeShape, {
         depth: 0.072,
@@ -3298,8 +3303,8 @@ function createExteriorWings(
       });
       strakeGeo.rotateX(Math.PI * 0.5);
       const strakeFairing = new THREE.Mesh(strakeGeo, dartDeckMat);
-      strakeFairing.position.y = 0.044;
-      strakeFairing.rotation.set(0.022, 0, -side * 0.04);
+      strakeFairing.position.y = 0.008;
+      strakeFairing.rotation.set(0, 0, -side * 0.04);
       wingGroup.add(strakeFairing);
 
       // Machined root actuator collar / torque fairing mounted solidly into the outer strake wall
@@ -3411,31 +3416,29 @@ function createExteriorWings(
   }
 
   // --- TIER 1: Sol-Drifter Brushed-Aluminum Retro-Livery Swept Laminar Wings + Live Ailerons ---
+  // Omit shiny roughnessMap (~0.41 base) so exterior aluminum wings stay anti-glare matching chronos_dart!
   const wingSkinMat = new THREE.MeshStandardMaterial({
     color: 0xa4b0c0,
     map: pbr.wingLivery.map,
-    roughnessMap: pbr.wingLivery.roughnessMap,
     bumpMap: pbr.wingLivery.bumpMap,
     bumpScale: 0.0042,
-    metalness: 0.74,
-    roughness: 0.58,
-    envMapIntensity: 0.32,
+    metalness: 0.38,
+    roughness: 0.82,
+    envMapIntensity: 0.14,
   });
   const wingTrimMat = new THREE.MeshStandardMaterial({
     color: 0x262c3a,
     map: pbr.brushedAluminum.map,
-    roughnessMap: pbr.brushedAluminum.roughnessMap,
-    metalness: 0.68,
-    roughness: 0.58,
-    envMapIntensity: 0.36,
+    metalness: 0.42,
+    roughness: 0.80,
+    envMapIntensity: 0.14,
   });
   const aileronMat = new THREE.MeshStandardMaterial({
     color: 0x9aa6b8,
     map: pbr.brushedAluminum.map,
-    roughnessMap: pbr.brushedAluminum.roughnessMap,
-    metalness: 0.76,
-    roughness: 0.58,
-    envMapIntensity: 0.32,
+    metalness: 0.42,
+    roughness: 0.80,
+    envMapIntensity: 0.14,
   });
 
   const ailerons: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
@@ -3692,6 +3695,10 @@ function createFocusController(map: FocusMap): FocusController {
  * Generates crisp retro-1979 illuminated analog dial face CanvasTexture (once at build time).
  */
 function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
+  const key = `analog_${kind}`;
+  const hit = cachedStaticCockpitTextures.get(key);
+  if (hit) return hit;
+
   const size = 256;
   const c = document.createElement('canvas');
   c.width = size;
@@ -3861,6 +3868,7 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
+  cachedStaticCockpitTextures.set(key, tex);
   return tex;
 }
 
@@ -4281,17 +4289,18 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   const crtScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.326, 0.204), crtScreenMat);
   crtScreen.position.z = 0.024;
 
-  // Anti-glare angled padded leather CRT hood brow + rolled stitched-leather brow lip + side flanges
-  const crtHood = new THREE.Mesh(new THREE.BoxGeometry(0.362, 0.012, 0.072), crtHoodMat);
-  crtHood.position.set(0, 0.116, 0.024);
-  crtHood.rotation.x = 0.12;
+  // Anti-glare angled padded leather CRT hood brow + rolled stitched-leather brow lip
+  // Raised and retracted to z=0.036 so eye-to-top-screen ray clears the [1:AERO][2:NAV RADAR][3:ORBIT] header bar across all 4 tiers.
+  const crtHood = new THREE.Mesh(new THREE.BoxGeometry(0.362, 0.016, 0.050), crtHoodMat);
+  crtHood.position.set(0, 0.122, 0.012);
+  crtHood.rotation.x = -0.06;
   crtHood.castShadow = true;
   crtHood.receiveShadow = true;
 
-  const crtBrowLipGeo = new THREE.CapsuleGeometry(0.0085, 0.352, 6, 12);
+  const crtBrowLipGeo = new THREE.CapsuleGeometry(0.0075, 0.352, 6, 12);
   crtBrowLipGeo.rotateZ(Math.PI * 0.5);
   const crtBrowLip = new THREE.Mesh(crtBrowLipGeo, crtHoodMat);
-  crtBrowLip.position.set(0, 0.114, 0.058);
+  crtBrowLip.position.set(0, 0.125, 0.036);
   crtBrowLip.castShadow = true;
   crtBrowLip.receiveShadow = true;
 
@@ -4814,7 +4823,7 @@ function buildSolDrifterCockpit(
 
   // --- Glowing Slip / Skid Neon Ball Tube + Twin Rudder Bars mounted on CRT Glare-Shield Brow (always visible!) ---
   const slipGroup = new THREE.Group();
-  slipGroup.position.set(-0.042, -0.138, -0.662);
+  slipGroup.position.set(-0.042, -0.120, -0.672);
   slipGroup.rotation.x = -0.18;
   slipGroup.scale.setScalar(0.86);
 
@@ -5158,7 +5167,7 @@ function buildSolDrifterCockpit(
 
   // --- Dual SAS / GOVERNOR Annunciator Cluster (mounted neatly on upper-right CRT brow, clear of both CRT & dial!) ---
   const annuncGroup = new THREE.Group();
-  annuncGroup.position.set(0.118, -0.138, -0.662);
+  annuncGroup.position.set(0.118, -0.118, -0.672);
   annuncGroup.rotation.set(-0.18, -0.06, 0);
   root.add(annuncGroup);
 
@@ -5201,7 +5210,7 @@ function buildSolDrifterCockpit(
     0.02,
     darkRecessMat
   );
-  sasPlacard.position.set(0, -0.028, 0.004);
+  sasPlacard.position.set(0, 0.030, 0.004);
   annuncGroup.add(sasPlacard);
 
   // --- Tutorial Focus Highlight Bezels (zero cost when hidden) ---
@@ -5356,6 +5365,7 @@ function buildSolDrifterCockpit(
     tier: 'sol_drifter',
     crt,
     pilotRig,
+    disposableTextures: [],
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -5842,26 +5852,30 @@ function buildVelvetSaucerCockpit(
   root.add(eqBankL, eqBankR);
 
   // Procedural Ron Cobb (1979) Segmented Multi-Zone LED Bargraph Texture (Teal -> Amber -> Crimson Peak Rungs!)
-  const ledCanvas = document.createElement('canvas');
-  ledCanvas.width = 32;
-  ledCanvas.height = 128;
-  const lCtx = ledCanvas.getContext('2d');
-  if (lCtx) {
-    lCtx.fillStyle = '#070a0f';
-    lCtx.fillRect(0, 0, 32, 128);
-    const totalRungs = 10;
-    const rungH = 128 / totalRungs;
-    for (let r = 0; r < totalRungs; r++) {
-      // Bottom rungs (r = 9..5): deep emerald-teal; mid rungs (4..2): warm 1979 amber; top rungs (1..0): crimson-gold peak!
-      const fromBot = totalRungs - 1 - r;
-      lCtx.fillStyle =
-        fromBot < 5 ? '#00c6b8' : fromBot < 8 ? '#f2a92e' : '#ff4655';
-      lCtx.fillRect(3, r * rungH + 2.5, 26, rungH - 4.5);
+  let segmentedLedTex = cachedStaticCockpitTextures.get('eq_led_bargraph');
+  if (!segmentedLedTex) {
+    const ledCanvas = document.createElement('canvas');
+    ledCanvas.width = 32;
+    ledCanvas.height = 128;
+    const lCtx = ledCanvas.getContext('2d');
+    if (lCtx) {
+      lCtx.fillStyle = '#070a0f';
+      lCtx.fillRect(0, 0, 32, 128);
+      const totalRungs = 10;
+      const rungH = 128 / totalRungs;
+      for (let r = 0; r < totalRungs; r++) {
+        // Bottom rungs (r = 9..5): deep emerald-teal; mid rungs (4..2): warm 1979 amber; top rungs (1..0): crimson-gold peak!
+        const fromBot = totalRungs - 1 - r;
+        lCtx.fillStyle =
+          fromBot < 5 ? '#00c6b8' : fromBot < 8 ? '#f2a92e' : '#ff4655';
+        lCtx.fillRect(3, r * rungH + 2.5, 26, rungH - 4.5);
+      }
     }
+    segmentedLedTex = new THREE.CanvasTexture(ledCanvas);
+    segmentedLedTex.colorSpace = THREE.SRGBColorSpace;
+    segmentedLedTex.magFilter = THREE.NearestFilter;
+    cachedStaticCockpitTextures.set('eq_led_bargraph', segmentedLedTex);
   }
-  const segmentedLedTex = new THREE.CanvasTexture(ledCanvas);
-  segmentedLedTex.colorSpace = THREE.SRGBColorSpace;
-  segmentedLedTex.magFilter = THREE.NearestFilter;
 
   const eqBars: THREE.Mesh[] = [];
   const eqCaps: THREE.Mesh[] = [];
@@ -6380,6 +6394,7 @@ function buildVelvetSaucerCockpit(
     tier: 'velvet_saucer',
     crt,
     pilotRig,
+    disposableTextures: [],
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -7388,6 +7403,7 @@ function buildStardustCockpit(
     tier: 'stardust',
     crt,
     pilotRig,
+    disposableTextures: [],
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -7828,10 +7844,10 @@ function buildChronosDartCockpit(
   hRight.position.set(0.196, 0, 0.025);
   holoFrame.add(hTop, hBot, hLeft, hRight);
 
-  // Faceted brushed-titanium anti-glare upper canopy visor & angled cheek baffles overhanging CRT
-  const visorTop = new THREE.Mesh(new THREE.BoxGeometry(0.398, 0.008, 0.088), brushedTitaniumMat);
-  visorTop.position.set(0, 0.132, 0.056);
-  visorTop.rotation.x = 0.11;
+  // Faceted brushed-titanium anti-glare upper canopy visor & angled cheek baffles capping crtHood
+  const visorTop = new THREE.Mesh(new THREE.BoxGeometry(0.398, 0.008, 0.056), brushedTitaniumMat);
+  visorTop.position.set(0, 0.135, 0.040);
+  visorTop.rotation.x = -0.02;
   visorTop.castShadow = true;
   visorTop.receiveShadow = true;
   const visorWingGeo = new THREE.BoxGeometry(0.012, 0.095, 0.068);
@@ -8313,6 +8329,7 @@ function buildChronosDartCockpit(
     tier: 'chronos_dart',
     crt,
     pilotRig,
+    disposableTextures: [],
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },

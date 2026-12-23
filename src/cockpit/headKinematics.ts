@@ -201,7 +201,7 @@ export function stepPilotHeadKinematics(
   const rotor = Number.isFinite(input.rotorTurbulence) ? clamp(input.rotorTurbulence, 0, 1) : 0;
   const tgtGlance = Number.isFinite(input.targetGlanceYaw) ? clamp(input.targetGlanceYaw, -1.2, 1.2) : 0;
   const tgtLookYaw = Number.isFinite(input.targetHeadLookYaw) ? clamp(input.targetHeadLookYaw, -1.35, 1.35) : 0;
-  const tgtLookPitch = Number.isFinite(input.targetHeadLookPitch) ? clamp(input.targetHeadLookPitch, -0.58, 0.78) : 0;
+  const tgtLookPitch = Number.isFinite(input.targetHeadLookPitch) ? clamp(input.targetHeadLookPitch, -0.60, 0.78) : 0;
   const glocActive = Boolean(input.glocActive);
   const glocRecovery = Number.isFinite(input.glocRecoveryFactor)
     ? clamp(input.glocRecoveryFactor!, 0, 1)

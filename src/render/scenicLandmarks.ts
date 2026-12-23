@@ -754,11 +754,12 @@ function createGeologicalLandmarkMaterial(
           lit += vec3(0.95, 0.34, 0.08) * (0.25 + 0.75 * (1.0 - smoothstep(-0.5, 0.35, N.y))) * uEmberIntensity * 0.24 * vPart;
         }
 
-        // Crisp Exponential Valley Mist & Aerial Perspective (onset > 200m, matching terrain!)
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        // Crisp Exponential Valley Mist & Aerial Perspective (onset > 420m, matching terrain/water!)
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -771,7 +772,8 @@ function createGeologicalLandmarkMaterial(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         vec3 finalCol = mix(lit, hazeCol, totalHaze);
         // Disciplined daylight ceiling (< 0.94) + controlled volcanic caldera ember vein warmth
         finalCol = min(finalCol, vec3(0.93)) + extraGlow * (1.0 - totalHaze * 0.65);
@@ -1073,10 +1075,11 @@ function createArchitecturalLandmarkMaterial(
         vec3 lit = diffuseCol * (hemiFill + sunKey) + envRefl + uSunColor * F * specLobe;
 
         // Crisp Exponential Valley Mist & Aerial Perspective (onset > 200m, 100% matched to terrain!)
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -1089,7 +1092,8 @@ function createArchitecturalLandmarkMaterial(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         vec3 finalCol = mix(lit, hazeCol, totalHaze);
         finalCol = min(finalCol, vec3(0.93)) + uEmissive * (1.0 - totalHaze * 0.78);
         gl_FragColor = vec4(finalCol, 1.0);
@@ -1156,10 +1160,11 @@ function createHazeFadedEmissiveMaterial(
         vec3 toCam = cameraPosition - vWorldPos;
         float distToCam = length(toCam);
         vec3 viewDir = -toCam / max(distToCam, 0.001);
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -1172,7 +1177,8 @@ function createHazeFadedEmissiveMaterial(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         vec3 finalCol = mix(uGlowColor, hazeCol, totalHaze * 0.86);
         gl_FragColor = vec4(finalCol, 1.0);
       }
@@ -2161,7 +2167,7 @@ function buildIcicleFringeMesh(
           col += aurCol * (0.28 + 0.55 * fres + 0.25 * vTipFrac) * uAuroraIntensity * 0.45;
         }
 
-        float effDist = max(0.0, distToCam - 200.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.86);
         col = mix(col, uHazeColor, fogF);
         col = min(col, vec3(0.94));
@@ -2347,7 +2353,7 @@ function buildHangingJungleVinesMesh(
         vec3 hemi = mix(uGroundBounce * 0.45, mix(uSkyHorizon, uSkyZenith, 0.45) * 0.65, 0.55);
         vec3 col = albedo * (hemi + uSunColor * (ndl * 1.38 + sss));
 
-        float effDist = max(0.0, distToCam - 200.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 1.05), 0.0, 0.88);
         col = mix(col, uHazeColor, fogF);
         col = min(col, vec3(0.90));
@@ -2544,7 +2550,7 @@ function buildArchCrownFoliageMesh(
         vec3 hemi = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
         vec3 lit = albedo * (hemi * (0.48 + 0.52 * vHFrac) + uSunColor * (wrapNdl * 1.44 * cloudShadow + leafSSS));
 
-        float effDist = max(0.0, distToCam - 200.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * (0.38 + 1.12 * valleyMist)), 0.0, 0.88);
         vec3 col = mix(lit, uHazeColor, fogF);
@@ -2770,10 +2776,11 @@ function buildSurfFoamCollarMesh(
         vec3 litFoam = foamBase * mix(vec3(0.84, 0.90, 0.94), uSunColor * 1.04, 0.54);
 
         // Unified terrain-matched distance aerial perspective
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -2786,7 +2793,8 @@ function buildSurfFoamCollarMesh(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         vec3 finalCol = mix(litFoam, hazeCol, totalHaze);
         finalCol = min(finalCol, vec3(0.94));
 
@@ -2852,12 +2860,11 @@ function buildNaturalArchLandmark(
     flatTopCrown: isKarst ? 0.85 : isIce ? 0.12 : isSea ? 0.20 : 0.45,
   };
 
+  const archBatcher = new StaticMeshBatcher(disposables);
+  const archIdentityMat4 = new THREE.Matrix4();
   const { geo: archGeo, spine } = buildSculptedArchGeometry(spec);
   disposables.push(archGeo);
-  const archMesh = new THREE.Mesh(archGeo, rockMat);
-  archMesh.castShadow = true;
-  archMesh.receiveShadow = true;
-  root.add(archMesh);
+  archBatcher.add(root, rockMat, true, true, archGeo, archIdentityMat4);
 
   const waterLocalY = (env.waterLevel > -900 ? env.waterLevel : lm.pos.y) - lm.pos.y;
 
@@ -2871,10 +2878,7 @@ function buildNaturalArchLandmark(
       waterLocalY
     );
     disposables.push(hexClusterGeo);
-    const hexClusterMesh = new THREE.Mesh(hexClusterGeo, rockMat);
-    hexClusterMesh.castShadow = true;
-    hexClusterMesh.receiveShadow = true;
-    root.add(hexClusterMesh);
+    archBatcher.add(root, rockMat, true, true, hexClusterGeo, archIdentityMat4);
     if (basaltDetailGeo) {
       disposables.push(basaltDetailGeo);
       const basaltDetailMesh = new THREE.Mesh(basaltDetailGeo, rockMat);
@@ -2890,6 +2894,7 @@ function buildNaturalArchLandmark(
       { sign: -1, bottomY: leftBottomY, sdOff: 17 },
       { sign: 1, bottomY: rightBottomY, sdOff: 43 },
     ];
+    const moundMat4 = new THREE.Matrix4();
     for (const s of shoulderSides) {
       const moundGeo = buildSculptedRockMoundGeometry(
         spec.pierThicknessX * 1.18,
@@ -2902,13 +2907,11 @@ function buildNaturalArchLandmark(
         moundMode
       );
       disposables.push(moundGeo);
-      const mound = new THREE.Mesh(moundGeo, rockMat);
-      mound.position.set(s.sign * halfSpan * 1.18, 0, s.sign * 2.5);
-      mound.castShadow = true;
-      mound.receiveShadow = true;
-      root.add(mound);
+      moundMat4.makeTranslation(s.sign * halfSpan * 1.18, 0, s.sign * 2.5);
+      archBatcher.add(root, rockMat, true, true, moundGeo, moundMat4);
     }
   }
+  archBatcher.flush();
 
   // Biome-specific signature craft details!
   if (isIce) {
@@ -2921,6 +2924,7 @@ function buildNaturalArchLandmark(
     disposables.push(shardGeo);
     const shardCount = 24;
     const shardInst = new THREE.InstancedMesh(shardGeo, icicles.material, shardCount);
+    disposables.push(shardInst);
     const dummy = new THREE.Object3D();
     for (let k = 0; k < shardCount; k++) {
       const idx = 8 + Math.floor((k / (shardCount - 1)) * (spine.length - 17));
@@ -3043,9 +3047,9 @@ function buildObservatoryDomeLandmark(
   const sizeBoost = explicitScale > 1.01 ? explicitScale : lm.span < 36 ? 1.52 : 1.0;
   const rBase = Math.max(20, lm.span * 0.56 * sizeBoost);
   const totalH = Math.max(44, lm.height * sizeBoost);
-  const minRimLocalY = sampleMinLocalGroundY(terrain, lm, 0, 0, rBase * 1.42);
-  const plinthBottomY = Math.min(-28, minRimLocalY - 26);
-  const plinthTopY = 6.2;
+  const minRimLocalY = sampleMinLocalGroundY(terrain, lm, 0, 0, rBase * 0.92);
+  const plinthBottomY = Math.min(-32, minRimLocalY - 30);
+  const plinthTopY = 5.4;
   const plinthH = plinthTopY - plinthBottomY;
 
   // Unified terrain-matched architectural PBR materials with live evalCloudShadow + 3x3 PCF sun shadows!
@@ -3118,36 +3122,45 @@ function buildObservatoryDomeLandmark(
   const obsScale = new THREE.Vector3(1, 1, 1);
   const obsMat4 = new THREE.Matrix4();
 
-  // 1. Deeply buried octagonal dark alpine granite-concrete anchor skirt + 8 radial foundation buttress piers
-  //    (individually terrain-sampled & flared outward so the foundation merges seamlessly into alpine granite spurs!)
-  const plinthGeo = getSharedCylinder(rBase * 1.02, rBase * 1.44, plinthH, 10);
+  // 1. Tightened octagonal alpine granite-concrete bastion + deep -30 m rock foundation skirt
+  //    + 8 spur-hugging radial buttress piers (zero cliff overhang on narrow alpine spurs!)
+  const plinthGeo = getSharedCylinder(rBase * 0.80, rBase * 0.72, plinthH, 10);
   obsPos.set(0, plinthBottomY + plinthH * 0.5, 0);
   obsQuat.identity();
   obsMat4.compose(obsPos, obsQuat, obsScale);
   obsBatcher.add(root, foundationGraniteMat, true, true, plinthGeo, obsMat4);
 
+  const skirtTopY = -1.5;
+  const skirtBottomY = Math.min(-34, minRimLocalY - 32);
+  const skirtH = skirtTopY - skirtBottomY;
+  const skirtGeo = getSharedCylinder(rBase * 0.70, rBase * 0.90, skirtH, 12);
+  obsPos.set(0, skirtBottomY + skirtH * 0.5, 0);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, foundationGraniteMat, true, true, skirtGeo, obsMat4);
+
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
-    const px = Math.cos(a) * rBase * 1.14;
-    const pz = Math.sin(a) * rBase * 1.14;
-    const pierMinGroundY = sampleMinLocalGroundY(terrain, lm, px, pz, 8.5);
-    const pierBottomY = Math.min(plinthBottomY - 8, pierMinGroundY - 28);
-    const pierTopY = plinthTopY + 0.6;
+    const px = Math.cos(a) * rBase * 0.72;
+    const pz = Math.sin(a) * rBase * 0.72;
+    const pierMinGroundY = sampleMinLocalGroundY(terrain, lm, px, pz, 5.5);
+    const pierBottomY = Math.min(plinthBottomY - 6, pierMinGroundY - 30);
+    const pierTopY = plinthTopY + 0.4;
     const pierH = pierTopY - pierBottomY;
-    const pierGeo = getSharedBox(rBase * 0.26, pierH, rBase * 0.46);
+    const pierGeo = getSharedBox(rBase * 0.16, pierH, rBase * 0.22);
     obsPos.set(px, pierBottomY + pierH * 0.5, pz);
     obsEuler.set(0, -a + Math.PI * 0.5, 0);
     obsQuat.setFromEuler(obsEuler);
     obsMat4.compose(obsPos, obsQuat, obsScale);
     obsBatcher.add(root, foundationGraniteMat, true, true, pierGeo, obsMat4);
 
-    // Lower flared granite-concrete haunch footing gripping the steep mountain spur flank
-    const haunchH = Math.max(8.0, pierH * 0.58);
-    const haunchGeo = getSharedCylinder(rBase * 0.16, rBase * 0.34, haunchH, 6);
+    // Lower tucked granite-concrete haunch footing gripping inside the steep mountain spur flank
+    const haunchH = Math.max(8.0, pierH * 0.52);
+    const haunchGeo = getSharedCylinder(rBase * 0.10, rBase * 0.18, haunchH, 6);
     obsPos.set(
-      Math.cos(a) * rBase * 1.24,
+      Math.cos(a) * rBase * 0.72,
       pierBottomY + haunchH * 0.5,
-      Math.sin(a) * rBase * 1.24
+      Math.sin(a) * rBase * 0.72
     );
     obsEuler.set(0, -a, 0);
     obsQuat.setFromEuler(obsEuler);
@@ -3156,48 +3169,43 @@ function buildObservatoryDomeLandmark(
   }
 
   // Upper weathered alpine granite-concrete terrace deck pad
-  const padGeo = getSharedCylinder(rBase * 1.08, rBase * 1.05, 1.8, 16);
-  const padMesh = new THREE.Mesh(padGeo, terraceConcreteMat);
-  padMesh.position.y = plinthTopY + 0.9;
-  padMesh.castShadow = true;
-  padMesh.receiveShadow = true;
-  root.add(padMesh);
+  const padGeo = getSharedCylinder(rBase * 0.86, rBase * 0.82, 1.6, 16);
+  obsPos.set(0, plinthTopY + 0.8, 0);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, terraceConcreteMat, true, true, padGeo, obsMat4);
 
   // 2. Main Observatory Cylindrical Drum + Panoramic Glass + Warm Amber Control-Room Glow Slit
   const domeR = rBase * 0.66;
   const drumH = totalH * 0.28;
-  const drumBaseY = plinthTopY + 1.8;
+  const drumBaseY = plinthTopY + 1.6;
 
   const drumGeo = getSharedCylinder(domeR, domeR * 1.05, drumH, 24);
-  const drumMesh = new THREE.Mesh(drumGeo, titaniumMat);
-  drumMesh.position.y = drumBaseY + drumH * 0.5;
-  drumMesh.castShadow = true;
-  drumMesh.receiveShadow = true;
-  root.add(drumMesh);
+  obsPos.set(0, drumBaseY + drumH * 0.5, 0);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, titaniumMat, true, true, drumGeo, obsMat4);
 
   // Recessed panoramic dark glass viewport band encircling the drum
   const windowBandGeo = getSharedCylinder(domeR * 1.024, domeR * 1.024, drumH * 0.28, 24);
-  const windowBand = new THREE.Mesh(windowBandGeo, glassMat);
-  windowBand.position.y = drumBaseY + drumH * 0.62;
-  windowBand.castShadow = true;
-  windowBand.receiveShadow = true;
-  root.add(windowBand);
+  obsPos.set(0, drumBaseY + drumH * 0.62, 0);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, glassMat, true, true, windowBandGeo, obsMat4);
 
   // Warm amber control-room glow slit nestled inside the panoramic observation deck!
   const glowSlitGeo = getSharedCylinder(domeR * 1.029, domeR * 1.029, drumH * 0.11, 24);
-  const glowSlitMesh = new THREE.Mesh(glowSlitGeo, controlSlitMat);
-  glowSlitMesh.position.y = drumBaseY + drumH * 0.61;
-  glowSlitMesh.castShadow = false;
-  glowSlitMesh.receiveShadow = true;
-  root.add(glowSlitMesh);
+  obsPos.set(0, drumBaseY + drumH * 0.61, 0);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, controlSlitMat, false, true, glowSlitGeo, obsMat4);
 
   // Retro-futurist 1979 aerospace orange trim band around upper drum collar
   const trimBandGeo = getSharedCylinder(domeR * 1.04, domeR * 1.04, drumH * 0.10, 24);
-  const trimBand = new THREE.Mesh(trimBandGeo, accentOrangeMat);
-  trimBand.position.y = drumBaseY + drumH * 0.92;
-  trimBand.castShadow = true;
-  trimBand.receiveShadow = true;
-  root.add(trimBand);
+  obsPos.set(0, drumBaseY + drumH * 0.92, 0);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, accentOrangeMat, true, true, trimBandGeo, obsMat4);
 
   // 3. Cantilevered Steel Catwalk Balcony & Guardrail Ring (solid 3D slab visible from above & below!)
   const catwalkY = drumBaseY + drumH * 0.34;
@@ -3229,11 +3237,10 @@ function buildObservatoryDomeLandmark(
   const domeCenterY = drumBaseY + drumH;
   const domeGeo = new THREE.SphereGeometry(domeR, 32, 18, 0, Math.PI * 2, 0, Math.PI * 0.52);
   disposables.push(domeGeo);
-  const domeMesh = new THREE.Mesh(domeGeo, titaniumMat);
-  domeMesh.position.y = domeCenterY;
-  domeMesh.castShadow = true;
-  domeMesh.receiveShadow = true;
-  root.add(domeMesh);
+  obsPos.set(0, domeCenterY, 0);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, titaniumMat, true, true, domeGeo, obsMat4);
 
   // Rich 3D Geodesic Meridian & Latitude Structural Ribs wrapping the dome hemisphere!
   const meridianRibGeo = new THREE.TorusGeometry(domeR * 1.008, domeR * 0.022, 6, 28, Math.PI);
@@ -3269,30 +3276,28 @@ function buildObservatoryDomeLandmark(
     obsBatcher.add(root, darkSteelMat, true, true, slitArcGeo, obsMat4);
   }
   const slitVoidGeo = getSharedBox(domeR * 0.28, domeR * 0.92, domeR * 0.98);
-  const slitVoid = new THREE.Mesh(slitVoidGeo, glassMat);
-  slitVoid.position.set(0, domeCenterY + domeR * 0.44, domeR * 0.18);
-  slitVoid.castShadow = true;
-  slitVoid.receiveShadow = true;
-  root.add(slitVoid);
+  obsPos.set(0, domeCenterY + domeR * 0.44, domeR * 0.18);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, glassMat, true, true, slitVoidGeo, obsMat4);
 
   const scopeGeo = getSharedCylinder(domeR * 0.115, domeR * 0.135, domeR * 0.88, 16);
   const scopeRingGeo = new THREE.TorusGeometry(domeR * 0.122, domeR * 0.02, 6, 16);
   scopeRingGeo.rotateX(Math.PI * 0.5);
   disposables.push(scopeRingGeo);
-  const scopeMesh = new THREE.Mesh(scopeGeo, darkSteelMat);
-  scopeMesh.position.set(0, domeCenterY + domeR * 0.48, domeR * 0.43);
-  scopeMesh.rotation.x = Math.PI * 0.28;
-  scopeMesh.castShadow = true;
-  scopeMesh.receiveShadow = true;
-  const scopeRing = new THREE.Mesh(scopeRingGeo, accentOrangeMat);
-  scopeRing.position.y = domeR * 0.42;
-  scopeRing.castShadow = true;
-  scopeMesh.add(scopeRing);
-  root.add(scopeMesh);
+  const scopeMat4 = new THREE.Matrix4();
+  obsPos.set(0, domeCenterY + domeR * 0.48, domeR * 0.43);
+  obsEuler.set(Math.PI * 0.28, 0, 0);
+  obsQuat.setFromEuler(obsEuler);
+  scopeMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, darkSteelMat, true, true, scopeGeo, scopeMat4);
+  const scopeRingLocal = new THREE.Matrix4().makeTranslation(0, domeR * 0.42, 0);
+  obsMat4.multiplyMatrices(scopeMat4, scopeRingLocal);
+  obsBatcher.add(root, accentOrangeMat, true, true, scopeRingGeo, obsMat4);
 
-  // 5. Flanking Radar Spire Tower + Rotating Aerospace Parabolic Dish + Blinking Aviation Red Beacon!
-  const spireX = rBase * 0.68;
-  const spireZ = -rBase * 0.42;
+  // 5. Flanking Radar Spire Tower (seated cleanly inside tightened terrace pad) + Rotating Parabolic Dish + Red Beacon!
+  const spireX = rBase * 0.56;
+  const spireZ = -rBase * 0.34;
   const spireH = Math.max(18, totalH - 6);
   const spireGeo = getSharedCylinder(0.72, 1.68, spireH, 8);
   obsPos.set(spireX, plinthTopY + spireH * 0.5, spireZ);
@@ -3340,15 +3345,21 @@ function buildObservatoryDomeLandmark(
   const beaconApexY = plinthTopY + spireH + 1.0;
   const beaconGeo = new THREE.SphereGeometry(0.88, 12, 8);
   disposables.push(beaconGeo);
-  const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
-  beaconMesh.position.set(spireX, beaconApexY, spireZ);
-  const domeBeaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
-  domeBeaconMesh.position.set(0, domeCenterY + domeR + 0.55, -domeR * 0.14);
-  domeBeaconMesh.scale.setScalar(0.75);
+  obsPos.set(spireX, beaconApexY, spireZ);
+  obsQuat.identity();
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsBatcher.add(root, beaconMat, false, false, beaconGeo, obsMat4);
+  const domeBeaconPosY = domeCenterY + domeR + 0.55;
+  const domeBeaconPosZ = -domeR * 0.14;
+  obsPos.set(0, domeBeaconPosY, domeBeaconPosZ);
+  obsScale.setScalar(0.75);
+  obsMat4.compose(obsPos, obsQuat, obsScale);
+  obsScale.set(1, 1, 1);
+  obsBatcher.add(root, beaconMat, false, false, beaconGeo, obsMat4);
   const spireStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 3.2, 52.0, disposables);
-  spireStrobe.mesh.position.copy(beaconMesh.position);
+  spireStrobe.mesh.position.set(spireX, beaconApexY, spireZ);
   const domeStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.18, 0.08), 2.4, 38.0, disposables);
-  domeStrobe.mesh.position.copy(domeBeaconMesh.position);
+  domeStrobe.mesh.position.set(0, domeBeaconPosY, domeBeaconPosZ);
   cullRegistry.register(
     spireStrobe.mesh,
     2200,
@@ -3359,7 +3370,7 @@ function buildObservatoryDomeLandmark(
     2200,
     localToWorldXYZ(lm, domeStrobe.mesh.position.x, domeStrobe.mesh.position.y, domeStrobe.mesh.position.z)
   );
-  root.add(beaconMesh, domeBeaconMesh, spireStrobe.mesh, domeStrobe.mesh);
+  root.add(spireStrobe.mesh, domeStrobe.mesh);
   obsBatcher.flush();
 
   const phaseOffset = (hashStringSeed(lm.id) % 100) * 0.0628;
@@ -3525,8 +3536,10 @@ function buildOceanRigLandmark(
   const tmpMid = new THREE.Vector3();
   const tmpScale = new THREE.Vector3();
   const tmpQuat = new THREE.Quaternion();
+  const tmpEuler = new THREE.Euler();
   const tmpMat4 = new THREE.Matrix4();
   const identQuat = new THREE.Quaternion();
+  let curTransform: THREE.Matrix4 | null = null;
 
   const addStrut = (
     parent: THREE.Object3D,
@@ -3550,6 +3563,7 @@ function buildOceanRigLandmark(
     tmpScale.set(radius, len, radius);
     tmpQuat.setFromUnitVectors(upVec, tmpDir.normalize());
     tmpMat4.compose(tmpMid, tmpQuat, tmpScale);
+    if (curTransform) tmpMat4.premultiply(curTransform);
     batcher.add(parent, mat, castShadow, true, highSegs ? unitCyl8Geo : unitCyl6Geo, tmpMat4);
   };
 
@@ -3567,7 +3581,37 @@ function buildOceanRigLandmark(
     tmpMid.set(x, y, z);
     tmpScale.set(sx, sy, sz);
     tmpMat4.compose(tmpMid, identQuat, tmpScale);
+    if (curTransform) tmpMat4.premultiply(curTransform);
     batcher.add(parent, mat, castShadow, true, unitBoxGeo, tmpMat4);
+  };
+
+  const addBatched = (
+    parent: THREE.Object3D,
+    geo: THREE.BufferGeometry,
+    mat: THREE.Material,
+    x: number,
+    y: number,
+    z: number,
+    castShadow = true,
+    receiveShadow = true,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+    sx = 1,
+    sy = 1,
+    sz = 1
+  ): void => {
+    tmpMid.set(x, y, z);
+    if (rx !== 0 || ry !== 0 || rz !== 0) {
+      tmpEuler.set(rx, ry, rz);
+      tmpQuat.setFromEuler(tmpEuler);
+    } else {
+      tmpQuat.identity();
+    }
+    tmpScale.set(sx, sy, sz);
+    tmpMat4.compose(tmpMid, tmpQuat, tmpScale);
+    if (curTransform) tmpMat4.premultiply(curTransform);
+    batcher.add(parent, mat, castShadow, receiveShadow, geo, tmpMat4);
   };
 
   // =========================================================================
@@ -3581,28 +3625,16 @@ function buildOceanRigLandmark(
 
   for (let i = 0; i < legOffsets.length; i++) {
     const [lx, lz] = legOffsets[i];
-    const leg = new THREE.Mesh(legGeo, slateSteelMat);
-    leg.position.set(lx, legBottomY + legH * 0.5, lz);
-    leg.castShadow = true;
-    leg.receiveShadow = true;
-    root.add(leg);
+    addBatched(root, legGeo, slateSteelMat, lx, legBottomY + legH * 0.5, lz, true, true);
 
     // Welded steel collar sleeves at each truss joint elevation
     for (const ty of jacketTiers) {
-      const sleeve = new THREE.Mesh(collarRingGeo, darkTrussMat);
-      sleeve.position.set(lx, ty, lz);
-      sleeve.castShadow = true;
-      sleeve.receiveShadow = true;
-      root.add(sleeve);
+      addBatched(root, collarRingGeo, darkTrussMat, lx, ty, lz, true, true);
     }
 
     // Submerged seabed pile anchor footing at base of each caisson
     const localSeabedY = sampleMinLocalGroundY(terrain, lm, lx, lz, 4.5);
-    const pile = new THREE.Mesh(pileGeo, darkTrussMat);
-    pile.position.set(lx, localSeabedY - 2.0, lz);
-    pile.castShadow = true;
-    pile.receiveShadow = true;
-    root.add(pile);
+    addBatched(root, pileGeo, darkTrussMat, lx, localSeabedY - 2.0, lz, true, true);
 
     // Animated frothy ocean surf collar lapping each jacket leg at water level!
     const collar = buildSurfFoamCollarMesh(2.15, 9.8, i * 4.3 + 1.7, env, disposables, timeUniforms, {
@@ -3729,11 +3761,7 @@ function buildOceanRigLandmark(
     [-6.5, -2.2, marineWhiteMat],
     [5.8, -4.5, slateSteelMat],
   ] as const) {
-    const tank = new THREE.Mesh(tankGeo, tMat);
-    tank.position.set(tx, cellarY + 1.95, tz);
-    tank.castShadow = true;
-    tank.receiveShadow = true;
-    root.add(tank);
+    addBatched(root, tankGeo, tMat, tx, cellarY + 1.95, tz, true, true);
   }
   addBox(root, 4.5, cellarY + 1.55, 5.4, 6.2, 2.2, 4.4, slateSteelMat);
 
@@ -3867,11 +3895,7 @@ function buildOceanRigLandmark(
   const boatGeo = new THREE.CapsuleGeometry(1.15, 3.6, 6, 10);
   boatGeo.rotateZ(Math.PI * 0.5);
   disposables.push(boatGeo);
-  const lifeboat = new THREE.Mesh(boatGeo, weatheredOchreMat);
-  lifeboat.position.set(cabX - 1.5, mainDeckTopY + 2.2, -halfDeck - 1.55);
-  lifeboat.castShadow = true;
-  lifeboat.receiveShadow = true;
-  root.add(lifeboat);
+  addBatched(root, boatGeo, weatheredOchreMat, cabX - 1.5, mainDeckTopY + 2.2, -halfDeck - 1.55, true, true);
   for (const dx of [-2.2, 2.2]) {
     addStrut(root, cabX - 1.5 + dx, mainDeckTopY, -halfDeck + 0.2, cabX - 1.5 + dx, mainDeckTopY + 3.6, -halfDeck - 1.6, 0.16, darkTrussMat);
   }
@@ -3940,21 +3964,20 @@ function buildOceanRigLandmark(
     shadowUniforms
   );
   disposables.push(mwDishGeo);
+  const dishMat4 = new THREE.Matrix4();
   for (const dishCfg of [
     { dy: roofY + mastH * 0.56, dx: 1.55, dz: 0.55, yaw: 0.65, scale: 1.0 },
     { dy: roofY + mastH * 0.42, dx: -1.45, dz: 0.95, yaw: -0.95, scale: 0.78 },
   ]) {
-    const dishGrp = new THREE.Group();
-    dishGrp.position.set(mastX + dishCfg.dx, dishCfg.dy, mastZ + dishCfg.dz);
-    dishGrp.rotation.y = dishCfg.yaw;
-    const dishM = new THREE.Mesh(mwDishGeo, mwDishMat);
-    dishM.rotation.x = Math.PI * 0.5;
-    dishM.scale.setScalar(dishCfg.scale);
-    dishM.castShadow = true;
-    dishM.receiveShadow = true;
-    dishGrp.add(dishM);
-    addStrut(dishGrp, 0, 0, 0.1, 0, 0, 1.25 * dishCfg.scale, 0.08, weatheredOchreMat);
-    root.add(dishGrp);
+    tmpMid.set(mastX + dishCfg.dx, dishCfg.dy, mastZ + dishCfg.dz);
+    tmpEuler.set(0, dishCfg.yaw, 0);
+    tmpQuat.setFromEuler(tmpEuler);
+    tmpScale.set(1, 1, 1);
+    dishMat4.compose(tmpMid, tmpQuat, tmpScale);
+    curTransform = dishMat4;
+    addBatched(root, mwDishGeo, mwDishMat, 0, 0, 0, true, true, Math.PI * 0.5, 0, 0, dishCfg.scale, dishCfg.scale, dishCfg.scale);
+    addStrut(root, 0, 0, 0.1, 0, 0, 1.25 * dishCfg.scale, 0.08, weatheredOchreMat);
+    curTransform = null;
   }
 
   // Spinning Marine X-Band Radar Scanner mounted at mast top + Blinking Aviation Red Beacon!
@@ -3966,52 +3989,55 @@ function buildOceanRigLandmark(
 
   const beaconGeo = new THREE.SphereGeometry(0.46, 10, 8);
   disposables.push(beaconGeo);
-  const mastBeacon = new THREE.Mesh(beaconGeo, redBeaconMat);
-  mastBeacon.position.set(mastX, roofY + mastH + 3.2, mastZ);
+  const mastBeaconY = roofY + mastH + 3.2;
+  addBatched(root, beaconGeo, redBeaconMat, mastX, mastBeaconY, mastZ, false, false);
   addStrut(root, mastX, roofY + mastH + 0.8, mastZ, mastX, roofY + mastH + 3.0, mastZ, 0.07, darkTrussMat);
-  root.add(mastBeacon);
 
   // =========================================================================
   // 4. Articulated Latticework Pedestal Deck Crane with Angled Boom & Cable Jib
   // =========================================================================
-  const craneGrp = new THREE.Group();
-  craneGrp.position.set(12.6, mainDeckTopY, -11.4);
-  craneGrp.rotation.y = Math.PI * 0.72; // Angles cleanly out over open water (+X, -Z), 100% clear of cabin/helipad/lighthouse!
+  const craneMat4 = new THREE.Matrix4();
+  tmpMid.set(12.6, mainDeckTopY, -11.4);
+  tmpEuler.set(0, Math.PI * 0.72, 0); // Angles cleanly out over open water (+X, -Z), 100% clear of cabin/helipad/lighthouse!
+  tmpQuat.setFromEuler(tmpEuler);
+  tmpScale.set(1, 1, 1);
+  craneMat4.compose(tmpMid, tmpQuat, tmpScale);
+  curTransform = craneMat4;
 
   // Cylindrical slewing pedestal + ring collar
   const pedGeo = getSharedCylinder(1.75, 2.05, 5.4, 14);
   const slewRingGeo = getSharedCylinder(2.15, 2.15, 0.55, 14);
-  const pedMesh = new THREE.Mesh(pedGeo, slateSteelMat);
-  pedMesh.position.y = 2.7;
-  pedMesh.castShadow = true;
-  pedMesh.receiveShadow = true;
-  const slewMesh = new THREE.Mesh(slewRingGeo, darkTrussMat);
-  slewMesh.position.y = 5.45;
-  slewMesh.castShadow = true;
-  craneGrp.add(pedMesh, slewMesh);
+  addBatched(root, pedGeo, slateSteelMat, 0, 2.7, 0, true, true);
+  addBatched(root, slewRingGeo, darkTrussMat, 0, 5.45, 0, true, true);
 
   // Crane rotating machinery cab house + side operator window + rear counterweight + A-frame gantry mast
   const cabBaseY = 5.75;
-  addBox(craneGrp, 0, cabBaseY + 1.45, -0.45, 3.6, 2.8, 5.2, weatheredOchreMat);
-  addBox(craneGrp, 0, cabBaseY + 1.35, -3.45, 3.3, 2.2, 1.3, slateSteelMat); // counterweight
-  addBox(craneGrp, 1.88, cabBaseY + 1.55, 1.15, 0.22, 1.45, 1.85, marineGlassMat); // operator window
+  addBox(root, 0, cabBaseY + 1.45, -0.45, 3.6, 2.8, 5.2, weatheredOchreMat);
+  addBox(root, 0, cabBaseY + 1.35, -3.45, 3.3, 2.2, 1.3, slateSteelMat); // counterweight
+  addBox(root, 1.88, cabBaseY + 1.55, 1.15, 0.22, 1.45, 1.85, marineGlassMat); // operator window
   // Twin steel A-frame gantry mast rising above crane house
   const gantryTopY = cabBaseY + 8.6;
   const gantryTopZ = -1.6;
   for (const gx of [-1.25, 1.25]) {
-    addStrut(craneGrp, gx, cabBaseY + 2.6, -2.5, gx * 0.62, gantryTopY, gantryTopZ, 0.16, slateSteelMat);
-    addStrut(craneGrp, gx, cabBaseY + 2.6, 1.2, gx * 0.62, gantryTopY, gantryTopZ, 0.14, slateSteelMat);
+    addStrut(root, gx, cabBaseY + 2.6, -2.5, gx * 0.62, gantryTopY, gantryTopZ, 0.16, slateSteelMat);
+    addStrut(root, gx, cabBaseY + 2.6, 1.2, gx * 0.62, gantryTopY, gantryTopZ, 0.14, slateSteelMat);
   }
-  addStrut(craneGrp, -0.82, gantryTopY, gantryTopZ, 0.82, gantryTopY, gantryTopZ, 0.18, darkTrussMat);
+  addStrut(root, -0.82, gantryTopY, gantryTopZ, 0.82, gantryTopY, gantryTopZ, 0.18, darkTrussMat);
 
   // Articulated Open 3D Latticework Crane Boom (+Z along boom length, pitched upward 34°!)
   const boomLen = 23.5;
   const boomPitch = 0.59; // ~34 degrees upward elevation
   const boomPivotY = cabBaseY + 1.2;
   const boomPivotZ = 1.95;
-  const boomGrp = new THREE.Group();
-  boomGrp.position.set(0, boomPivotY, boomPivotZ);
-  boomGrp.rotation.x = -boomPitch;
+  const boomLocalMat4 = new THREE.Matrix4();
+  const boomWorldMat4 = new THREE.Matrix4();
+  tmpMid.set(0, boomPivotY, boomPivotZ);
+  tmpEuler.set(-boomPitch, 0, 0);
+  tmpQuat.setFromEuler(tmpEuler);
+  tmpScale.set(1, 1, 1);
+  boomLocalMat4.compose(tmpMid, tmpQuat, tmpScale);
+  boomWorldMat4.multiplyMatrices(craneMat4, boomLocalMat4);
+  curTransform = boomWorldMat4;
 
   const boomBays = 9;
   const bW0 = 0.72;
@@ -4026,7 +4052,7 @@ function buildOceanRigLandmark(
   ];
   // 4 tapered main tubular steel chord rails
   for (const [sx, sy] of boomCornerSigns) {
-    addStrut(boomGrp, sx * bW0, sy * bH0, 0, sx * bW1, sy * bH1, boomLen, 0.11, safetyYellowMat);
+    addStrut(root, sx * bW0, sy * bH0, 0, sx * bW1, sy * bH1, boomLen, 0.11, safetyYellowMat);
   }
   // Open zigzag latticework cross-bracing across all 4 boom faces
   for (let b = 0; b < boomBays; b++) {
@@ -4041,30 +4067,30 @@ function buildOceanRigLandmark(
     for (let s = 0; s < 4; s++) {
       const [ax, ay] = boomCornerSigns[s];
       const [bx, by] = boomCornerSigns[(s + 1) % 4];
-      addStrut(boomGrp, ax * w1, ay * h1, z1, bx * w1, by * h1, z1, 0.065, darkTrussMat, false, false);
+      addStrut(root, ax * w1, ay * h1, z1, bx * w1, by * h1, z1, 0.065, darkTrussMat, false, false);
       if (b % 2 === 0) {
-        addStrut(boomGrp, ax * w0, ay * h0, z0, bx * w1, by * h1, z1, 0.06, darkTrussMat, false, false);
+        addStrut(root, ax * w0, ay * h0, z0, bx * w1, by * h1, z1, 0.06, darkTrussMat, false, false);
       } else {
-        addStrut(boomGrp, bx * w0, by * h0, z0, ax * w1, ay * h1, z1, 0.06, darkTrussMat, false, false);
+        addStrut(root, bx * w0, by * h0, z0, ax * w1, ay * h1, z1, 0.06, darkTrussMat, false, false);
       }
     }
   }
   // Boom-tip jib pulley sheave head
-  addBox(boomGrp, 0, 0, boomLen + 0.55, 0.85, 0.95, 1.15, weatheredOchreMat);
-  craneGrp.add(boomGrp);
+  addBox(root, 0, 0, boomLen + 0.55, 0.85, 0.95, 1.15, weatheredOchreMat);
+  curTransform = craneMat4;
 
   // Taut luffing gantry stay cables from gantry peak to boom tip + hanging vertical steel hoist cable & hook block!
   const tipLocalY = boomPivotY + Math.sin(boomPitch) * (boomLen + 0.45);
   const tipLocalZ = boomPivotZ + Math.cos(boomPitch) * (boomLen + 0.45);
   for (const cx of [-0.55, 0.55]) {
-    addStrut(craneGrp, cx, gantryTopY, gantryTopZ, cx * 0.65, tipLocalY + 0.35, tipLocalZ, 0.055, darkTrussMat, false, false);
+    addStrut(root, cx, gantryTopY, gantryTopZ, cx * 0.65, tipLocalY + 0.35, tipLocalZ, 0.055, darkTrussMat, false, false);
   }
   const hookDropY = tipLocalY - 12.5;
-  addStrut(craneGrp, 0, tipLocalY - 0.35, tipLocalZ, 0, hookDropY, tipLocalZ, 0.05, darkTrussMat, false, false);
+  addStrut(root, 0, tipLocalY - 0.35, tipLocalZ, 0, hookDropY, tipLocalZ, 0.05, darkTrussMat, false, false);
   // Suspended crane headache-ball & yellow/black hook block
-  addBox(craneGrp, 0, hookDropY - 0.55, tipLocalZ, 0.72, 1.15, 0.58, safetyYellowMat);
-  addBox(craneGrp, 0, hookDropY - 1.35, tipLocalZ, 0.38, 0.55, 0.38, darkTrussMat);
-  root.add(craneGrp);
+  addBox(root, 0, hookDropY - 0.55, tipLocalZ, 0.72, 1.15, 0.58, safetyYellowMat);
+  addBox(root, 0, hookDropY - 1.35, tipLocalZ, 0.38, 0.55, 0.38, darkTrussMat);
+  curTransform = null;
 
   // =========================================================================
   // 5. Weathered Oil-Stained Industrial Helipad Deck ('H' Circle + Safety Catch-Net + Amber Nav Lights)
@@ -4082,11 +4108,7 @@ function buildOceanRigLandmark(
   const navLightGeo = new THREE.SphereGeometry(0.28, 8, 6);
   disposables.push(heliRingGeo, navLightGeo);
 
-  const heliPad = new THREE.Mesh(heliPadGeo, helipadDeckMat);
-  heliPad.position.set(heliX, heliY, heliZ);
-  heliPad.castShadow = true;
-  heliPad.receiveShadow = true;
-  root.add(heliPad);
+  addBatched(root, heliPadGeo, helipadDeckMat, heliX, heliY, heliZ, true, true);
 
   // Heavy diagonal open steel truss struts bracing cantilevered helipad cleanly to jacket leg & cellar deck
   for (const zOff of [-4.4, 0.0, 4.4]) {
@@ -4097,21 +4119,10 @@ function buildOceanRigLandmark(
   addStrut(root, halfDeck - 0.8, mainDeckTopY + 0.1, heliZ - 2.6, heliX - heliR * 0.76, heliY + 0.2, heliZ - 2.6, 0.22, darkTrussMat);
   addStrut(root, halfDeck - 0.8, mainDeckTopY + 0.1, heliZ - 0.8, heliX - heliR * 0.76, heliY + 0.2, heliZ - 0.8, 0.22, darkTrussMat);
 
-  const heliRing = new THREE.Mesh(heliRingGeo, safetyYellowMat);
-  heliRing.position.set(heliX, heliY + 0.46, heliZ);
-  heliRing.receiveShadow = true;
-  root.add(heliRing);
-
-  const hLeft = new THREE.Mesh(hBarVGeo, marineWhiteMat);
-  hLeft.position.set(heliX - 2.2, heliY + 0.46, heliZ);
-  hLeft.receiveShadow = true;
-  const hRight = new THREE.Mesh(hBarVGeo, marineWhiteMat);
-  hRight.position.set(heliX + 2.2, heliY + 0.46, heliZ);
-  hRight.receiveShadow = true;
-  const hCross = new THREE.Mesh(hBarHGeo, marineWhiteMat);
-  hCross.position.set(heliX, heliY + 0.46, heliZ);
-  hCross.receiveShadow = true;
-  root.add(hLeft, hRight, hCross);
+  addBatched(root, heliRingGeo, safetyYellowMat, heliX, heliY + 0.46, heliZ, false, true);
+  addBatched(root, hBarVGeo, marineWhiteMat, heliX - 2.2, heliY + 0.46, heliZ, false, true);
+  addBatched(root, hBarVGeo, marineWhiteMat, heliX + 2.2, heliY + 0.46, heliZ, false, true);
+  addBatched(root, hBarHGeo, marineWhiteMat, heliX, heliY + 0.46, heliZ, false, true);
 
   // Outward-canted perimeter safety catch-netting frames + 8 Perimeter Amber Helideck Nav Lights!
   const netOuterR = heliR + 1.55;
@@ -4163,26 +4174,10 @@ function buildOceanRigLandmark(
   const finialBallGeo = new THREE.SphereGeometry(0.55, 12, 8);
   disposables.push(cupolaDomeGeo, finialBallGeo);
 
-  const lhPlinth = new THREE.Mesh(lhPlinthGeo, slateSteelMat);
-  lhPlinth.position.set(lhX, lhBaseY + 1.4, lhZ);
-  lhPlinth.castShadow = true;
-  lhPlinth.receiveShadow = true;
-
-  const lhLower = new THREE.Mesh(lhLowerGeo, marineWhiteMat);
-  lhLower.position.set(lhX, lhBaseY + lhShaftH * 0.22, lhZ);
-  lhLower.castShadow = true;
-  lhLower.receiveShadow = true;
-
-  const lhBand = new THREE.Mesh(lhBandGeo, weatheredOchreMat);
-  lhBand.position.set(lhX, lhBaseY + lhShaftH * 0.58, lhZ);
-  lhBand.castShadow = true;
-  lhBand.receiveShadow = true;
-
-  const lhUpper = new THREE.Mesh(lhUpperGeo, marineWhiteMat);
-  lhUpper.position.set(lhX, lhBaseY + lhShaftH * 0.86, lhZ);
-  lhUpper.castShadow = true;
-  lhUpper.receiveShadow = true;
-  root.add(lhPlinth, lhLower, lhBand, lhUpper);
+  addBatched(root, lhPlinthGeo, slateSteelMat, lhX, lhBaseY + 1.4, lhZ, true, true);
+  addBatched(root, lhLowerGeo, marineWhiteMat, lhX, lhBaseY + lhShaftH * 0.22, lhZ, true, true);
+  addBatched(root, lhBandGeo, weatheredOchreMat, lhX, lhBaseY + lhShaftH * 0.58, lhZ, true, true);
+  addBatched(root, lhUpperGeo, marineWhiteMat, lhX, lhBaseY + lhShaftH * 0.86, lhZ, true, true);
 
   // Horizontal bolted steel flange collar rings + recessed stair portholes + vertical exterior ladder spine
   for (const [frac, scaleR] of [
@@ -4190,12 +4185,7 @@ function buildOceanRigLandmark(
     [0.72, 0.84],
     [0.96, 0.78],
   ] as const) {
-    const fl = new THREE.Mesh(lhFlangeGeo, darkTrussMat);
-    fl.position.set(lhX, lhBaseY + lhShaftH * frac, lhZ);
-    fl.scale.set(scaleR, 1.0, scaleR);
-    fl.castShadow = true;
-    fl.receiveShadow = true;
-    root.add(fl);
+    addBatched(root, lhFlangeGeo, darkTrussMat, lhX, lhBaseY + lhShaftH * frac, lhZ, true, true, 0, 0, 0, scaleR, 1.0, scaleR);
   }
   for (const pFrac of [0.30, 0.58, 0.82]) {
     const rAtH = 3.85 - pFrac * 1.45;
@@ -4206,11 +4196,7 @@ function buildOceanRigLandmark(
   addStrut(root, lhX - 3.65, lhBaseY + 2.2, lhZ + 0.35, lhX - 2.65, lanternY - 0.4, lhZ + 0.35, 0.08, darkTrussMat);
 
   // Detailed Cantilevered Steel Gallery Catwalk + 12 Radial Corbel Brackets + Full 3D Guardrail!
-  const galleryDeck = new THREE.Mesh(galleryDeckGeo, slateSteelMat);
-  galleryDeck.position.set(lhX, lanternY + 0.34, lhZ);
-  galleryDeck.castShadow = true;
-  galleryDeck.receiveShadow = true;
-  root.add(galleryDeck);
+  addBatched(root, galleryDeckGeo, slateSteelMat, lhX, lanternY + 0.34, lhZ, true, true);
 
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
@@ -4234,11 +4220,8 @@ function buildOceanRigLandmark(
   const galRailMidGeo = new THREE.TorusGeometry(4.12, 0.062, 6, 32);
   galRailMidGeo.rotateX(Math.PI * 0.5);
   disposables.push(galRailTopGeo, galRailMidGeo);
-  const galRailTop = new THREE.Mesh(galRailTopGeo, safetyYellowMat);
-  galRailTop.position.set(lhX, lanternY + 1.85, lhZ);
-  const galRailMid = new THREE.Mesh(galRailMidGeo, darkTrussMat);
-  galRailMid.position.set(lhX, lanternY + 1.18, lhZ);
-  root.add(galRailTop, galRailMid);
+  addBatched(root, galRailTopGeo, safetyYellowMat, lhX, lanternY + 1.85, lhZ, false, false);
+  addBatched(root, galRailMidGeo, darkTrussMat, lhX, lanternY + 1.18, lhZ, false, false);
   for (let i = 0; i < 16; i++) {
     const a = (i / 16) * Math.PI * 2;
     addStrut(
@@ -4257,11 +4240,7 @@ function buildOceanRigLandmark(
   }
 
   // Watchroom Parapet + Translucent Cylindrical Glass Fresnel Lantern Room + 12 Dark Mullions!
-  const parapet = new THREE.Mesh(parapetGeo, darkTrussMat);
-  parapet.position.set(lhX, lanternY + 1.35, lhZ);
-  parapet.castShadow = true;
-  parapet.receiveShadow = true;
-  root.add(parapet);
+  addBatched(root, parapetGeo, darkTrussMat, lhX, lanternY + 1.35, lhZ, true, true);
 
   const glassCenterY = lanternY + 3.92;
   const glassH = 3.85;
@@ -4309,7 +4288,7 @@ function buildOceanRigLandmark(
         float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
         float spec = pow(max(dot(N, H), 0.0), 110.0) * 1.15;
         vec3 col = mix(vec3(0.32, 0.48, 0.56), uSkyHorizon * 0.92, fres) + uSunColor * spec;
-        float effDist = max(0.0, distToCam - 200.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.85);
         col = min(mix(col, uHazeColor, fogF), vec3(0.93));
         float alpha = clamp(0.18 + fres * 0.34 + spec * 0.25, 0.16, 0.56);
@@ -4334,25 +4313,15 @@ function buildOceanRigLandmark(
   astragalGeo.rotateX(Math.PI * 0.5);
   disposables.push(astragalGeo);
   for (const ry of [glassCenterY - glassH * 0.18, glassCenterY + glassH * 0.18]) {
-    const ring = new THREE.Mesh(astragalGeo, darkTrussMat);
-    ring.position.set(lhX, ry, lhZ);
-    root.add(ring);
+    addBatched(root, astragalGeo, darkTrussMat, lhX, ry, lhZ, false, false);
   }
 
   // Curved Architectural Copper-Patina Cupola Dome + Eaves Cornice + Brass Ventilator Finial & Lightning Rod!
   const cupolaBaseY = glassCenterY + glassH * 0.5;
-  const cupolaEave = new THREE.Mesh(cupolaEaveGeo, darkTrussMat);
-  cupolaEave.position.set(lhX, cupolaBaseY + 0.16, lhZ);
-  cupolaEave.castShadow = true;
-  const cupolaDome = new THREE.Mesh(cupolaDomeGeo, copperRoofMat);
-  cupolaDome.position.set(lhX, cupolaBaseY + 0.25, lhZ);
-  cupolaDome.castShadow = true;
-  cupolaDome.receiveShadow = true;
-  const finialBall = new THREE.Mesh(finialBallGeo, brassMat);
-  finialBall.position.set(lhX, cupolaBaseY + 3.25, lhZ);
-  finialBall.castShadow = true;
+  addBatched(root, cupolaEaveGeo, darkTrussMat, lhX, cupolaBaseY + 0.16, lhZ, true, false);
+  addBatched(root, cupolaDomeGeo, copperRoofMat, lhX, cupolaBaseY + 0.25, lhZ, true, true);
+  addBatched(root, finialBallGeo, brassMat, lhX, cupolaBaseY + 3.25, lhZ, true, false);
   addStrut(root, lhX, cupolaBaseY + 3.2, lhZ, lhX, cupolaBaseY + 6.4, lhZ, 0.065, brassMat);
-  root.add(cupolaEave, cupolaDome, finialBall);
 
   // ---- Rotating Brass Fresnel Reflector Core + Whisper-Subtle Daylight Atmospheric Glint ----
   const beamPivot = new THREE.Group();
@@ -4366,25 +4335,17 @@ function buildOceanRigLandmark(
   const lampCoreGeo = new THREE.SphereGeometry(0.92, 14, 10);
   disposables.push(fresnelRingGeo, bullseyeGeo, lampCoreGeo);
 
-  const lampCore = new THREE.Mesh(lampCoreGeo, lanternGlowMat);
-  beamPivot.add(lampCore);
+  addBatched(beamPivot, lampCoreGeo, lanternGlowMat, 0, 0, 0, false, false);
   for (const ry of [-1.05, 0.0, 1.05]) {
-    const bRing = new THREE.Mesh(fresnelRingGeo, brassMat);
-    bRing.position.y = ry;
-    beamPivot.add(bRing);
+    addBatched(beamPivot, fresnelRingGeo, brassMat, 0, ry, 0, false, false);
   }
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
     addStrut(beamPivot, Math.cos(a) * 1.28, -1.15, Math.sin(a) * 1.28, Math.cos(a) * 1.28, 1.15, Math.sin(a) * 1.28, 0.075, brassMat);
   }
   for (const zSign of [-1, 1] as const) {
-    const bullseye = new THREE.Mesh(bullseyeGeo, brassMat);
-    bullseye.position.set(0, 0, zSign * 1.25);
-    if (zSign < 0) bullseye.rotation.y = Math.PI;
-    const lensGlint = new THREE.Mesh(lampCoreGeo, lanternGlowMat);
-    lensGlint.position.set(0, 0, zSign * 1.38);
-    lensGlint.scale.set(0.62, 0.62, 0.28);
-    beamPivot.add(bullseye, lensGlint);
+    addBatched(beamPivot, bullseyeGeo, brassMat, 0, 0, zSign * 1.25, false, false, 0, zSign < 0 ? Math.PI : 0, 0);
+    addBatched(beamPivot, lampCoreGeo, lanternGlowMat, 0, 0, zSign * 1.38, false, false, 0, 0, 0, 0.62, 0.62, 0.28);
   }
 
   // Whisper-Subtle Daylight Volumetric Fresnel Glint (~75-80% opacity reduction, single-sided cone,
@@ -4469,10 +4430,11 @@ function buildOceanRigLandmark(
         float mistMotes = 0.80 + 0.20 * fbm3Fast(vWorldPos * 0.032 + vec3(uTime * 0.30, 0.0, uTime * 0.20));
 
         // Unified terrain-matched skyAerial distance-haze fade
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -4485,7 +4447,8 @@ function buildOceanRigLandmark(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         float hazeFade = 1.0 - totalHaze * 0.90;
 
         vec3 warmGlint = mix(vec3(0.96, 0.78, 0.44), vec3(0.84, 0.60, 0.26), axial);
@@ -4514,7 +4477,7 @@ function buildOceanRigLandmark(
   root.add(beamPivot);
 
   const mastStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 2.8, 48.0, disposables);
-  mastStrobe.mesh.position.copy(mastBeacon.position);
+  mastStrobe.mesh.position.set(mastX, mastBeaconY, mastZ);
   const lighthouseStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.72, 0.24), 3.6, 56.0, disposables);
   lighthouseStrobe.mesh.position.copy(beamPivot.position);
   cullRegistry.register(
@@ -4612,29 +4575,22 @@ function buildSolarArrayLandmark(
   const beaconGeo = new THREE.SphereGeometry(0.62, 10, 8);
   disposables.push(beaconGeo);
 
-  const plinth = new THREE.Mesh(plinthGeo, towerConcreteMat);
-  plinth.position.y = plinthBottomY + plinthH * 0.5;
-  plinth.castShadow = true;
-  plinth.receiveShadow = true;
-  const shaft = new THREE.Mesh(shaftGeo, towerConcreteMat);
-  shaft.position.y = 4.0 + towerH * 0.37;
-  shaft.castShadow = true;
-  shaft.receiveShadow = true;
-  const lowerCollar = new THREE.Mesh(collarGeo, titaniumTrimMat);
-  lowerCollar.position.y = towerH * 0.78;
-  lowerCollar.castShadow = true;
-  lowerCollar.receiveShadow = true;
-  const crownCap = new THREE.Mesh(crownCapGeo, titaniumTrimMat);
-  crownCap.position.y = towerH * 0.94;
-  crownCap.castShadow = true;
-  crownCap.receiveShadow = true;
-  const mast = new THREE.Mesh(mastGeo, steelDarkMat);
-  mast.position.y = towerH + 3.2;
-  mast.castShadow = true;
-  mast.receiveShadow = true;
+  const solarBatcher = new StaticMeshBatcher(disposables);
+  const solarMat4 = new THREE.Matrix4();
+  solarMat4.makeTranslation(0, plinthBottomY + plinthH * 0.5, 0);
+  solarBatcher.add(root, towerConcreteMat, true, true, plinthGeo, solarMat4);
+  solarMat4.makeTranslation(0, 4.0 + towerH * 0.37, 0);
+  solarBatcher.add(root, towerConcreteMat, true, true, shaftGeo, solarMat4);
+  solarMat4.makeTranslation(0, towerH * 0.78, 0);
+  solarBatcher.add(root, titaniumTrimMat, true, true, collarGeo, solarMat4);
+  solarMat4.makeTranslation(0, towerH * 0.94, 0);
+  solarBatcher.add(root, titaniumTrimMat, true, true, crownCapGeo, solarMat4);
+  solarMat4.makeTranslation(0, towerH + 3.2, 0);
+  solarBatcher.add(root, steelDarkMat, true, true, mastGeo, solarMat4);
+  solarBatcher.flush();
   const beacon = new THREE.Mesh(beaconGeo, beaconMat);
   beacon.position.y = towerH + 8.2;
-  root.add(plinth, shaft, lowerCollar, crownCap, mast, beacon);
+  root.add(beacon);
 
   // 2. Glowing Sunlit Golden Thermal Collector Core (with terrain-matched skyAerial distance-haze fade!)
   const collectorH = towerH * 0.135;
@@ -4700,10 +4656,11 @@ function buildSolarArrayLandmark(
 
         vec3 hotGold = mix(vec3(0.92, 0.56, 0.16), vec3(1.52, 1.24, 0.76), verticalHeat * centerGlow) * ribs * shimmer;
 
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -4716,7 +4673,8 @@ function buildSolarArrayLandmark(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         vec3 col = mix(hotGold, hazeCol, totalHaze * 0.82);
         gl_FragColor = vec4(col, 1.0);
       }
@@ -4786,10 +4744,11 @@ function buildSolarArrayLandmark(
         float core = pow(clamp(abs(dot(N, V)), 0.0, 1.0), 3.2);
 
         // Unified terrain-matched skyAerial distance-haze fade so halo dissolves naturally into atmospheric mist!
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -4802,7 +4761,8 @@ function buildSolarArrayLandmark(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         float hazeFade = 1.0 - totalHaze * 0.88;
 
         vec3 col = mix(vec3(1.0, 0.78, 0.34), uSunColor, 0.45);
@@ -4939,10 +4899,11 @@ function buildSolarArrayLandmark(
         vec3 lit = mix(frameCol, mirrorCol, isMirror);
 
         // Unified terrain-matched valleyMist + skyAerial perspective
-        float effDist = max(0.0, distToCam - 200.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float opticalDist = effDist * uHazeDensity * (0.38 + 1.12 * valleyMist);
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.88);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -4955,7 +4916,8 @@ function buildSolarArrayLandmark(
           uHumidity,
           false
         );
-        vec3 hazeCol = mix(uHazeColor, skyAerial, smoothstep(0.18, 0.88, totalHaze));
+        vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
+        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
         vec3 col = mix(lit, hazeCol, totalHaze);
         // Allow crisp heliostat sun glints slightly above 0.94 while base mirror stays disciplined!
         col = min(col, vec3(1.18));
@@ -4973,6 +4935,7 @@ function buildSolarArrayLandmark(
   const pylonInst = new THREE.InstancedMesh(pylonGeo, steelDarkMat, totalHelios);
   pylonInst.castShadow = true;
   pylonInst.receiveShadow = true;
+  disposables.push(mirrorInst, pylonInst);
 
   // Transform world sunDir into landmark local coordinates so heliostats physically aim the sun into collectorY!
   const invYaw = -lm.yaw;
@@ -5448,7 +5411,7 @@ function buildVolcanoVentLandmark(
         float throatGlow = (1.0 - smoothstep(0.0, mix(0.30, 0.54, uAshFactor), vLife)) * (1.0 - smoothstep(-0.78, 0.38, N.y));
         col += vec3(1.38, 0.42, 0.08) * throatGlow * (0.56 + uAshFactor * 1.08);
 
-        float effDist = max(0.0, distToCam - 220.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.88), 0.0, 0.86);
         col = mix(col, uHazeColor, fogF * 0.78);
         col = min(col, vec3(0.93));
@@ -5463,6 +5426,7 @@ function buildVolcanoVentLandmark(
   timeUniforms.push(steamUniforms);
 
   const steamMesh = new THREE.InstancedMesh(puffGeo, steamMat, puffCount);
+  disposables.push(steamMesh);
   steamMesh.frustumCulled = false;
   steamMesh.renderOrder = 4;
   const ident = new THREE.Matrix4();
@@ -5527,6 +5491,7 @@ function buildVolcanoVentLandmark(
     `,
   });
   const emberMesh = new THREE.InstancedMesh(emberGeo, emberMat, emberCount);
+  disposables.push(emberMesh);
   emberMesh.frustumCulled = false;
   emberMesh.renderOrder = 5;
   for (let i = 0; i < emberCount; i++) {
@@ -5831,7 +5796,7 @@ function buildLivingBirdFlocks(
         float ndl = max((abs(dot(N, uSunDir)) + 0.32) / 1.32, 0.0);
         vec3 lit = vColor * (uSkyHorizon * 0.48 + uSunColor * ndl * 1.18);
 
-        float effDist = max(0.0, distToCam - 200.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 1.05), 0.0, 0.88);
         vec3 col = mix(lit, uHazeColor, fogF);
         col = min(col, vec3(0.92));
@@ -5844,6 +5809,7 @@ function buildLivingBirdFlocks(
   timeUniforms.push(uniforms);
 
   const mesh = new THREE.InstancedMesh(baseGeo, mat, totalBirds);
+  disposables.push(mesh);
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
   const ident = new THREE.Matrix4();
@@ -6143,7 +6109,7 @@ function buildUnderwaterMarineLife(
         float caust = pow(0.5 + 0.5 * sin(vWorldPos.x * 0.42 + uTime * 1.4 + vPhase) * cos(vWorldPos.z * 0.42 - uTime * 1.1), 2.5);
         vec3 deepShadow = mix(vec3(0.012, 0.072, 0.145), vec3(0.045, 0.22, 0.27), caust * 0.35 + (1.0 - bodyMask) * 0.25);
 
-        float effDist = max(0.0, distToCam - 200.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.85);
         vec3 col = mix(deepShadow, uHazeColor, fogF * 0.72);
 
@@ -6158,6 +6124,7 @@ function buildUnderwaterMarineLife(
   timeUniforms.push(uniforms);
 
   const mesh = new THREE.InstancedMesh(baseGeo, mat, count);
+  disposables.push(mesh);
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
   const ident = new THREE.Matrix4();
@@ -6181,7 +6148,12 @@ function buildAlpineSpindriftPlumes(
   timeUniforms: Array<Record<string, THREE.IUniform>>
 ): THREE.InstancedMesh | null {
   const cid = climate.id as string;
-  if (cid !== 'alpine_mountains' && cid !== 'grand_traverse' && cid !== 'polar_aurora') {
+  if (
+    cid !== 'alpine_mountains' &&
+    cid !== 'grand_traverse' &&
+    cid !== 'polar_aurora' &&
+    cid !== 'twilight_ridge'
+  ) {
     return null;
   }
 
@@ -6220,7 +6192,8 @@ function buildAlpineSpindriftPlumes(
     }
   }
   peakCandidates.sort((a, b) => b.y + b.prom * 1.5 - (a.y + a.prom * 1.5));
-  const maxPeaks = climate.id === 'alpine_mountains' ? 10 : 5;
+  const maxPeaks =
+    climate.id === 'alpine_mountains' ? 10 : climate.id === 'twilight_ridge' ? 8 : 5;
   for (let i = 0; i < Math.min(maxPeaks, peakCandidates.length); i++) {
     const p = peakCandidates[i];
     emitters.push({ x: p.x, y: p.y, z: p.z, span: 24 });
@@ -6354,7 +6327,7 @@ function buildAlpineSpindriftPlumes(
         float silver = pow(max(dot(-V, uSunDir), 0.0), 4.0) * 0.28;
         vec3 col = mix(vec3(0.78, 0.88, 0.98), vec3(0.96, 0.98, 1.0), sunLit) * mix(vec3(0.86), uSunColor, 0.42) + uSunColor * silver;
 
-        float effDist = max(0.0, distToCam - 220.0);
+        float effDist = max(0.0, distToCam - 420.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.9), 0.0, 0.85);
         col = mix(col, uHazeColor, fogF * 0.65);
         col = min(col, vec3(0.92));
@@ -6369,6 +6342,7 @@ function buildAlpineSpindriftPlumes(
   timeUniforms.push(uniforms);
 
   const mesh = new THREE.InstancedMesh(baseGeo, mat, totalWisps);
+  disposables.push(mesh);
   mesh.frustumCulled = false;
   mesh.renderOrder = 4;
   const ident = new THREE.Matrix4();

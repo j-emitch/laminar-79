@@ -130,6 +130,8 @@ export class EmbodiedPilotRig {
   private gSuitInflation = 0.08;
   private o2PressureNorm = 0.96;
   private perfectFlashTimer = 0;
+  private disposed = false;
+  private readonly localTextures: THREE.Texture[] = [];
 
   // Zero-allocation scratch math objects & per-tier finger offset buffers
   private readonly tmpLeft = new THREE.Vector3();
@@ -437,9 +439,10 @@ export class EmbodiedPilotRig {
     this.torsoGroup.add(collarMesh, collarFlange, collarLiner, rearCollarBolster);
 
     // Shoulders & retro-1979 stitched shoulder harness webbing with dual piping & D-rings
-    const shoulderGeo = new THREE.SphereGeometry(0.086, 14, 10);
-    shoulderGeo.scale(1.14, 0.84, 0.96);
-    const epauletteGeo = new THREE.CapsuleGeometry(0.014, 0.07, 6, 10);
+    // Tapered deltoid sleeve caps matching the 0.043-0.052m upper-arm cylinder diameter
+    const shoulderGeo = new THREE.CapsuleGeometry(0.046, 0.058, 8, 12);
+    shoulderGeo.scale(0.96, 1.0, 0.86);
+    const epauletteGeo = new THREE.CapsuleGeometry(0.011, 0.058, 6, 10);
     epauletteGeo.rotateZ(Math.PI * 0.5);
     const strapGeo = new THREE.BoxGeometry(0.046, 0.24, 0.015);
     const stitchPipeGeo = new THREE.BoxGeometry(0.0045, 0.23, 0.0175);
@@ -451,13 +454,14 @@ export class EmbodiedPilotRig {
     const chestBladders: THREE.Mesh[] = [];
     for (const side of [-1, 1] as const) {
       const shoulderPad = new THREE.Mesh(shoulderGeo, sleeveMat);
-      shoulderPad.position.set(side * 0.255, -0.295, -0.042);
+      shoulderPad.position.set(side * 0.246, -0.312, -0.044);
+      shoulderPad.rotation.set(0.08, 0, -side * 0.44);
       shoulderPad.receiveShadow = true;
       this.torsoGroup.add(shoulderPad);
 
       const epaulette = new THREE.Mesh(epauletteGeo, cuffMat);
-      epaulette.position.set(side * 0.228, -0.246, -0.04);
-      epaulette.rotation.set(0.22, 0, -side * 0.24);
+      epaulette.position.set(side * 0.222, -0.272, -0.042);
+      epaulette.rotation.set(0.2, 0, -side * 0.28);
       this.torsoGroup.add(epaulette);
 
       const strapGroup = new THREE.Group();
@@ -1752,19 +1756,56 @@ export class EmbodiedPilotRig {
     arm.thumbDistPivot.rotation.x =
       -0.12 + thumbDistExtra * offsetScale - thumbCurlBase * 0.65 - thumbFirePress * 0.85 - thumbTrimPinch * 0.55 + slump * 0.08;
   }
+
+  /**
+   * Disposes all unique geometries, materials, and any non-cached local textures owned by this rig.
+   * Shared PBR maps and module-cached static gauge/kneeboard textures are intentionally preserved.
+   */
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    this.group.traverse((obj) => {
+      const geo = (obj as { geometry?: unknown }).geometry;
+      if (geo instanceof THREE.BufferGeometry) geos.add(geo);
+      const rawMat = (obj as { material?: unknown }).material;
+      if (Array.isArray(rawMat)) {
+        for (let i = 0; i < rawMat.length; i++) {
+          if (rawMat[i] instanceof THREE.Material) mats.add(rawMat[i]);
+        }
+      } else if (rawMat instanceof THREE.Material) {
+        mats.add(rawMat);
+      }
+    });
+    for (const geo of geos) geo.dispose();
+    for (const mat of mats) mat.dispose();
+    for (const tex of this.localTextures) tex.dispose();
+    this.localTextures.length = 0;
+  }
 }
 
+let cachedChestGaugeTex: THREE.CanvasTexture | null | undefined;
+let cachedKneeboardTex: THREE.CanvasTexture | null | undefined;
+
 /**
- * Generates a crisp retro-1979 illuminated chest O2-pressure & G-suit inflation gauge face once at init.
+ * Generates a crisp retro-1979 illuminated chest O2-pressure & G-suit inflation gauge face once (cached).
  * Guarded for headless Node test environments without a DOM.
  */
 function createChestGaugeTexture(): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
+  if (cachedChestGaugeTex !== undefined) return cachedChestGaugeTex;
+  if (typeof document === 'undefined') {
+    cachedChestGaugeTex = null;
+    return null;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 160;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+  if (!ctx) {
+    cachedChestGaugeTex = null;
+    return null;
+  }
 
   ctx.fillStyle = '#0c131a';
   ctx.fillRect(0, 0, 256, 160);
@@ -1846,19 +1887,27 @@ function createChestGaugeTexture(): THREE.CanvasTexture | null {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   tex.needsUpdate = true;
+  cachedChestGaugeTex = tex;
   return tex;
 }
 
 /**
- * Generates a slim low-glare retro-1979 pilot knee-board reference card texture once at init.
+ * Generates a slim low-glare retro-1979 pilot knee-board reference card texture once (cached).
  */
 function createKneeboardTexture(): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined') return null;
+  if (cachedKneeboardTex !== undefined) return cachedKneeboardTex;
+  if (typeof document === 'undefined') {
+    cachedKneeboardTex = null;
+    return null;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 160;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+  if (!ctx) {
+    cachedKneeboardTex = null;
+    return null;
+  }
 
   ctx.fillStyle = '#121d20';
   ctx.fillRect(0, 0, 128, 160);
@@ -1886,13 +1935,14 @@ function createKneeboardTexture(): THREE.CanvasTexture | null {
   ctx.fillText('T/G: PITCH TRIM', 16, 67);
   ctx.fillText('I : ANTI-ICE', 16, 83);
   ctx.fillText('H : FLIGHT LAW', 16, 99);
-  ctx.fillText('N : BOOST BURN', 16, 115);
+  ctx.fillText('CTRL/N: BOOST', 16, 115);
   ctx.fillText('V : PURE FLOW', 16, 131);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   tex.needsUpdate = true;
+  cachedKneeboardTex = tex;
   return tex;
 }
 

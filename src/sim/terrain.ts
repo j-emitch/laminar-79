@@ -9,7 +9,8 @@ export type TerrainBiomeId =
   | 'hyperion_trench'
   | 'orrery_lab'
   | 'obsidian_caldera'
-  | 'aurora_fjord';
+  | 'aurora_fjord'
+  | 'orion_ridge';
 
 export interface BiomeWeights {
   alpine: number;
@@ -104,6 +105,8 @@ export function getClimateIdForBiome(biome: TerrainBiomeId): WorldClimateId {
       return 'volcanic_caldera';
     case 'aurora_fjord':
       return 'polar_aurora';
+    case 'orion_ridge':
+      return 'twilight_ridge';
     default:
       assertNever(biome, 'TerrainBiomeId');
   }
@@ -225,6 +228,20 @@ const BIOME_PRESETS: Record<TerrainBiomeId, TerrainConfig> = {
     plateauTerracing: 0.42,
     waterLevel: 20,
     climateId: 'polar_aurora',
+  },
+  // Orion-79 Twilight Fractured Slate/Quartz Amphitheater, Twin Gravity-Shear Spires & Sapphire Glacial Crater Tarn (tarn y=24m)
+  orion_ridge: {
+    biome: 'orion_ridge',
+    seed: 5479,
+    baseAltitude: 10,
+    maxRelief: 320,
+    canyonDepth: 0.46,
+    ridgeSharpness: 2.65,
+    safeCorridorWidth: 460,
+    safeCorridorCenterX: 0,
+    plateauTerracing: 0.14,
+    waterLevel: 24,
+    climateId: 'twilight_ridge',
   },
 };
 
@@ -587,6 +604,18 @@ export class TerrainField {
   }
 
   /**
+   * Half-width (m) of Orion-79's wide sapphire glacial crater tarn & gravity-shear amphitheater.
+   * Centered around (0, -420) beneath Castor-79 & Pollux-79 while staying wide clear across
+   * spawn (+620) and north/south survey approaches (-940..+620).
+   */
+  private orionTarnHalfWidth(z: number): number {
+    const mainCrater = Math.exp(-Math.pow((z + 420) / 500, 2));
+    const southCorridor = Math.exp(-Math.pow((z - 120) / 360, 2));
+    const northPass = Math.exp(-Math.pow((z + 920) / 300, 2));
+    return 145 + 150 * mainCrater + 95 * southCorridor * (1 - mainCrater * 0.45) + 70 * northPass;
+  }
+
+  /**
    * Radial distance & warped rim radius for Vulcan-79's obsidian caldera crater lake around (10, -460).
    */
   private vulcanCalderaInfo(x: number, z: number): { dCone: number; outerRimR: number; islandMask: number; lakeMask: number } {
@@ -821,6 +850,13 @@ export class TerrainField {
         addRiverAlcove('borealis_wf_2', -610, 1, Math.round(this.borealisFjordHalfWidth(-610) + 18), 114, 30, 0.67);
         break;
       }
+      case 'orion_ridge': {
+        // Orion-79: high twilight crater-rim cataracts plunging into the sapphire glacial tarn
+        addRiverAlcove('orion_wf_1', -340, -1, Math.round(this.orionTarnHalfWidth(-340) + 18), 114, 30, 0.65);
+        addRiverAlcove('orion_wf_2', -540, 1, Math.round(this.orionTarnHalfWidth(-540) + 18), 122, 32, 0.67);
+        addRiverAlcove('orion_wf_3', -840, -1, Math.round(this.orionTarnHalfWidth(-840) + 18), 126, 28, 0.69);
+        break;
+      }
       default:
         assertNever(cfg.biome, 'TerrainBiomeId');
     }
@@ -914,7 +950,7 @@ export class TerrainField {
       return -120 + t * 78 + Math.sin(t * Math.PI * 2.0) * 18;
     }
     if (biome === 'orrery_lab') {
-      // Winds from northern alpine cirque through western tepui jungle basin into southern coral atoll
+      // Winds from northern alpine cirque through western tepui jungle basin into southern ocean
       const westBend = -145 * Math.exp(-Math.pow((z + 110) / 380, 2));
       return safeCorridorCenterX + westBend + 58 * Math.sin(z * 0.0024);
     }
@@ -923,6 +959,9 @@ export class TerrainField {
     }
     if (biome === 'aurora_fjord') {
       return safeCorridorCenterX + 75 * Math.sin(z * 0.0018);
+    }
+    if (biome === 'orion_ridge') {
+      return safeCorridorCenterX - 38 + 46 * Math.sin((z + 420) * 0.0028);
     }
     return safeCorridorCenterX + 190 * Math.sin(z * 0.0013 + phase) - 190 * Math.sin(phase);
   }
@@ -939,7 +978,9 @@ export class TerrainField {
     if (biome === 'hyperion_trench' || biome === 'obsidian_caldera') {
       return { alpine: 0, jungle: 0, desert: 1, ocean: 0 };
     }
-    if (biome === 'aurora_fjord') return { alpine: 1, jungle: 0, desert: 0, ocean: 0 };
+    if (biome === 'aurora_fjord' || biome === 'orion_ridge') {
+      return { alpine: 1, jungle: 0, desert: 0, ocean: 0 };
+    }
 
     // Gaia-79 Grand Traverse (orrery_lab): seamless multi-biome world
     const safeX = Number.isFinite(x) ? x : 0;
@@ -1009,6 +1050,12 @@ export class TerrainField {
       const shoreWarp = gradNoise2D(x * 0.0044, z * 0.0044, seed + 577) * 18;
       const effDist = Math.max(0, dist + shoreWarp);
       return 1 - smoothstep(Math.max(30, halfW - 26), halfW + 16, effDist);
+    }
+    if (cfg.biome === 'orion_ridge') {
+      const halfW = this.orionTarnHalfWidth(z);
+      const shoreWarp = gradNoise2D(x * 0.0062, z * 0.0062, seed + 733) * 14;
+      const effDist = Math.max(0, dist + shoreWarp);
+      return 1 - smoothstep(Math.max(28, halfW - 22), halfW + 14, effDist);
     }
     if (cfg.biome === 'orrery_lab') {
       // River flows from northern alpine glacial tarn through western tepui jungle delta into southern ocean
@@ -1105,8 +1152,8 @@ export class TerrainField {
         const dryFloor = Math.max(cfg.baseAltitude + 12, waterY + 2.8);
         let mountainHeight = dryFloor + valleyWallMask * jaggedPeakFactor * (cfg.maxRelief - 46) + moraineSkirt;
 
-        // Craggy, faceted pyramidal alpine granite mountain ridge spurs (tight padR = 18..19m inside dark plinth rBase,
-        // steep ribbed shoulder 19..158m merging into Matterhorn walls & descending continuously to the tarn shoreline)
+        // Craggy, faceted pyramidal alpine granite mountain ridge spurs (padR = 23..24m so octagonal plinth,
+        // foundation skirt & radial buttress piers seat solidly on rock without cliff overhang!)
         const eastPromX = this.riverCenterX(-385) + Math.round(this.aureliaLakeHalfWidth(-385) + 76);
         const eastSpur = alpineGraniteSpur(
           x,
@@ -1116,8 +1163,8 @@ export class TerrainField {
           1,
           194,
           waterY > -900 ? waterY : 18,
-          152,
-          19,
+          156,
+          24,
           seed + 911
         );
         if (eastSpur.footMask > 0.001) {
@@ -1134,8 +1181,8 @@ export class TerrainField {
           -1,
           188,
           waterY > -900 ? waterY : 18,
-          158,
-          18.5,
+          162,
+          23,
           seed + 947
         );
         if (westSpur.footMask > 0.001) {
@@ -1539,8 +1586,12 @@ export class TerrainField {
           coneH = lerp(coneH, lakeDatum + 18.5, ventPlug);
         }
 
-        // Shallow crater-lake moat bed (y = 6.5..10.5m, waterDepth = 5.5..9.5m)
-        const moatBedY = lakeDatum - 8.5 + 2.2 * fbm2D(x, z, seed + 613, 0.006);
+        // Diveable geothermal crater-lake moat trench (r in [165, 310] => bed <= 0.5m, depth >= 15.5m vs waterY=16m)
+        // with deeper south hotspot around (10, -225) matching depths.ts VULCAN_MOAT_VENT.
+        const trenchBand = smoothstep(140, 165, dCone) * (1 - smoothstep(310, 338, dCone));
+        const trenchHotspot = Math.exp(-Math.pow(Math.hypot(x - 10, z + 225) / 85, 2));
+        const moatBedY =
+          lakeDatum - 8.5 - 10.5 * trenchBand - 3.0 * trenchHotspot + 1.8 * fbm2D(x, z, seed + 613, 0.006);
         let h = lerp(landH, moatBedY, lakeMask);
         h = lerp(h, coneH, islandMask);
 
@@ -1550,6 +1601,10 @@ export class TerrainField {
         }
 
         h = this.applyWaterfallAlcoves(h, x, z);
+        // Preserve full diveable moat trench depth even where outer-rim waterfall plunge pools (waterY - 5.5) overlap r <= 310
+        if (trenchBand > 0.001 && lakeMask > 0.85) {
+          h = Math.min(h, moatBedY);
+        }
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -1601,6 +1656,80 @@ export class TerrainField {
         }
 
         h = this.applyWaterfallAlcoves(h, x, z);
+        return Number.isFinite(h) ? h : cfg.baseAltitude;
+      }
+
+      case 'orion_ridge': {
+        // Orion-79: Twilight Fractured Slate/Quartz Ridges, Twin Gravity-Shear Cathedral Spires
+        // framing Castor-79 & Pollux-79, and a Wide Sapphire Glacial Crater Tarn (waterY = 24m)!
+        const tarnY = waterY > -900 ? waterY : 24;
+        const spineX = this.riverCenterX(z);
+        const halfW = this.orionTarnHalfWidth(z);
+        const shoreWarp = gradNoise2D(x * 0.0062, z * 0.0062, seed + 733) * 14;
+        const effDist = Math.max(0, Math.abs(x - spineX) + shoreWarp);
+        const tarnMask = 1 - smoothstep(Math.max(28, halfW - 22), halfW + 14, effDist);
+
+        // Rotated tectonic cleavage arêtes (~38° and ~-62°) for crisp fractured slate-quartz blades
+        const f1x = x * 0.788 - z * 0.616;
+        const f1z = x * 0.616 + z * 0.788;
+        const f2x = x * 0.469 + z * 0.883;
+        const f2z = -x * 0.883 + z * 0.469;
+        const slateBladeA = ridgedFbm2D(f1x, f1z, seed + 29, 0.00158, Math.max(2.5, ridgeSharp), 4);
+        const slateBladeB = ridgedFbm2D(f2x, f2z, seed + 163, 0.00192, 2.55, 4);
+        const quartzFracture = ridgedFbm2D(x, z, seed + 277, 0.0038, 2.45, 3);
+        const macroCrater = fbm2D(x, z, seed + 89, 0.00084);
+
+        const rawSpire = clamp(
+          0.44 * Math.pow(slateBladeA, 1.38) +
+            0.36 * Math.pow(slateBladeB, 1.48) +
+            0.20 * quartzFracture,
+          0,
+          1
+        );
+        // Light metamorphic slate stepping gives fractured tectonic facets unlike Aurelia's smooth horns
+        const slateFacet = smoothTerrace(rawSpire, 5, terracing, 0.72);
+        const hornSharp = Math.pow(clamp(slateBladeA * slateBladeB, 0, 1), 1.58) * 0.46;
+
+        // Steep gravity-shear amphitheater wall rising cleanly outside the sapphire tarn
+        const wallRise = Math.pow(smoothstep(halfW + 10, halfW + 220, effDist), 0.92);
+        const rimBoost =
+          Math.exp(-Math.pow((z + 420) / 560, 2)) *
+          smoothstep(halfW + 130, halfW + 310, effDist) *
+          0.26;
+        const dryShelf = tarnY + 4.2;
+        let mountainH =
+          dryShelf +
+          wallRise * (0.18 + 0.84 * slateFacet + hornSharp) * (0.76 + 0.34 * macroCrater + rimBoost) * (cfg.maxRelief - 52);
+
+        // Keep Pollux-79's low-skimming orbit annulus (center (0,-420), r=545) well clear of ridges (> 95m clearance)
+        // while letting fractured slate peaks soar dramatically to 320m+ just behind the moons!
+        const dRoche = Math.hypot(x, z + 420);
+        const moonSkimClear = 1 - smoothstep(540, 690, dRoche);
+        if (moonSkimClear > 0.001) {
+          mountainH = lerp(mountainH, Math.min(mountainH, 232), moonSkimClear * 0.95);
+        }
+
+        // Twin flanking fractured quartz cathedral spires towering behind Castor-79 & Pollux-79 (r ~ 770m)
+        const addQuartzSpire = (sx: number, sz: number, radius: number, peakAboveM: number, sOff: number) => {
+          const dx = x - sx;
+          const dz = z - sz;
+          const r = Math.hypot(dx, dz);
+          if (r > radius * 1.35) return;
+          const ang = Math.atan2(dz, dx);
+          const facet = 1 + 0.14 * Math.cos(ang * 4.0 + sOff * 0.1);
+          const rEff = r / (radius * facet);
+          if (rEff >= 1.0) return;
+          const bladeProfile = Math.pow(1 - rEff, 1.42);
+          const crag = (ridgedFbm2D(x, z, seed + sOff, 0.011, 2.3, 3) - 0.35) * 26 * smoothstep(0.12, 0.55, rEff);
+          const spireY = tarnY + 14 + peakAboveM * bladeProfile + crag;
+          mountainH = Math.max(mountainH, spireY);
+        };
+        addQuartzSpire(-765, -445, 195, 312, 601);
+        addQuartzSpire(775, -395, 200, 322, 617);
+
+        // Clean glacial crater tarn bed (y = 10..16m => 8..14m crisp sapphire water depth)
+        const tarnBedY = tarnY - 11.2 + 2.4 * fbm2D(x, z, seed + 751, 0.0052);
+        const h = this.applyWaterfallAlcoves(lerp(mountainH, tarnBedY, tarnMask), x, z);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -2289,6 +2418,104 @@ export class TerrainField {
             yaw: -0.28,
             span: 150,
             height: 122,
+          },
+        ];
+      }
+
+      case 'orion_ridge': {
+        const arch1X = this.riverCenterX(-510) + 18;
+        const arch2X = this.riverCenterX(-1140) - 22;
+        return [
+          {
+            id: 'orion_ice_arch_1',
+            kind: 'ice_arch',
+            name: 'Roche Spire Arch',
+            poiTag: 'ARCH',
+            pos: vec3(arch1X, snapSurfaceY(arch1X, -510), -510),
+            yaw: -0.18,
+            span: 144,
+            height: 116,
+          },
+          {
+            id: 'orion_solar_w',
+            kind: 'solar_array',
+            name: 'Castor Relay Array',
+            poiTag: 'SOLAR',
+            pos: vec3(-445, snapGroundY(-445, -180), -180),
+            yaw: 0.72,
+            span: 50,
+            height: 78,
+          },
+          {
+            id: 'orion_observatory_e',
+            kind: 'observatory_dome',
+            name: 'Pollux Watch Dome',
+            poiTag: 'OBS',
+            pos: vec3(445, snapGroundY(445, -720), -720),
+            yaw: -0.96,
+            span: 48,
+            height: 58,
+          },
+          {
+            id: 'orion_ice_arch_2',
+            kind: 'ice_arch',
+            name: 'Tidal Pass Arch',
+            poiTag: 'ARCH',
+            pos: vec3(arch2X, snapSurfaceY(arch2X, -1140), -1140),
+            yaw: 0.24,
+            span: 138,
+            height: 112,
+          },
+          // Outer twilight slate massif long-flight POIs
+          {
+            id: 'orion_solar_outer_n',
+            kind: 'solar_array',
+            name: 'Perigee Collector',
+            poiTag: 'SOLAR',
+            pos: vec3(380, snapGroundY(380, -1620), -1620),
+            yaw: -0.34,
+            span: 54,
+            height: 86,
+          },
+          {
+            id: 'orion_observatory_outer_nw',
+            kind: 'observatory_dome',
+            name: 'Apogee Citadel',
+            poiTag: 'OBS',
+            pos: vec3(-1780, snapGroundY(-1780, -1480), -1480),
+            yaw: 0.68,
+            span: 52,
+            height: 62,
+          },
+          {
+            id: 'orion_ice_arch_outer_e',
+            kind: 'ice_arch',
+            name: 'Quartz Rift Arch',
+            poiTag: 'ARCH',
+            pos: vec3(1960, snapSurfaceY(1960, -520), -520),
+            yaw: -0.52,
+            span: 152,
+            height: 124,
+          },
+          {
+            id: 'orion_solar_outer_sw',
+            kind: 'solar_array',
+            name: 'Binary Tether Dish',
+            poiTag: 'SOLAR',
+            pos: vec3(-1640, snapGroundY(-1640, 1680), 1680),
+            yaw: 0.44,
+            span: 50,
+            height: 82,
+          },
+          {
+            id: 'orion_observatory_outer_s',
+            kind: 'observatory_dome',
+            name: 'Lagrange Beacon',
+            poiTag: 'OBS',
+            pos: vec3(1820, snapGroundY(1820, 2420), 2420),
+            yaw: -1.18,
+            span: 50,
+            height: 60,
           },
         ];
       }

@@ -33,14 +33,18 @@ function computeTerrainNormalsAndSlope(
   normArr: Float32Array,
   detailArr: Float32Array | null,
   indexArr: Uint32Array,
-  vertCount: number
+  vertCount: number,
+  preserveCount = 0
 ): void {
-  normArr.fill(0);
+  normArr.fill(0, preserveCount * 3);
   const idxLen = indexArr.length;
   for (let i = 0; i < idxLen; i += 3) {
-    const a = indexArr[i] * 3;
-    const b = indexArr[i + 1] * 3;
-    const c = indexArr[i + 2] * 3;
+    const ia = indexArr[i];
+    const ib = indexArr[i + 1];
+    const ic = indexArr[i + 2];
+    const a = ia * 3;
+    const b = ib * 3;
+    const c = ic * 3;
 
     const pAx = posArr[a];
     const pAy = posArr[a + 1];
@@ -58,18 +62,24 @@ function computeTerrainNormalsAndSlope(
     const ny = cbZ * abX - cbX * abZ;
     const nz = cbX * abY - cbY * abX;
 
-    normArr[a] += nx;
-    normArr[a + 1] += ny;
-    normArr[a + 2] += nz;
-    normArr[b] += nx;
-    normArr[b + 1] += ny;
-    normArr[b + 2] += nz;
-    normArr[c] += nx;
-    normArr[c + 1] += ny;
-    normArr[c + 2] += nz;
+    if (ia >= preserveCount) {
+      normArr[a] += nx;
+      normArr[a + 1] += ny;
+      normArr[a + 2] += nz;
+    }
+    if (ib >= preserveCount) {
+      normArr[b] += nx;
+      normArr[b + 1] += ny;
+      normArr[b + 2] += nz;
+    }
+    if (ic >= preserveCount) {
+      normArr[c] += nx;
+      normArr[c + 1] += ny;
+      normArr[c + 2] += nz;
+    }
   }
 
-  for (let i = 0; i < vertCount; i++) {
+  for (let i = preserveCount; i < vertCount; i++) {
     const n3 = i * 3;
     const nx = normArr[n3];
     const ny = normArr[n3 + 1];
@@ -204,10 +214,14 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
         biomeArr![k4 + 3] = b.ocean;
         riverArr![k] = river;
         saltPlayaArr![k] = field.saltPlayaMaskAt(x, z);
-        sunVisArr![k] = 1;
+        const fadeT = row < 4 ? row * 0.25 : 1;
+        const aoFade = fadeT * fadeT * (3 - 2 * fadeT);
+        const row0SunVis = sunVisArr![i];
+        const row0ValleyAo = detailArr![i * 4 + 2];
+        sunVisArr![k] = row0SunVis + (1 - row0SunVis) * aoFade;
         detailArr![k4] = clamp((h - baseAltitude) * invMaxRelief, 0, 1);
         detailArr![k4 + 1] = 0;
-        detailArr![k4 + 2] = 1;
+        detailArr![k4 + 2] = row0ValleyAo + (1 - row0ValleyAo) * aoFade;
         detailArr![k4 + 3] = depth;
       }
     }
@@ -215,13 +229,21 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   if (!water) {
     yield;
+    const hadSourceNormals = Boolean(attrs.normal);
     let normAttr = attrs.normal;
     if (!normAttr) {
       normAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
       attrs.normal = normAttr;
       geo.setAttribute('normal', normAttr);
     }
-    computeTerrainNormalsAndSlope(posArr, normAttr.array as Float32Array, detailArr, index, count);
+    computeTerrainNormalsAndSlope(
+      posArr,
+      normAttr.array as Float32Array,
+      detailArr,
+      index,
+      count,
+      hadSourceNormals ? stride : 0
+    );
     normAttr.needsUpdate = true;
     attrs.aDetail.needsUpdate = true;
   }

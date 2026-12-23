@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStaticGeometries } from '../perf/geometryOptimizer';
 import type { SurfaceMaterialKind, WindsurfState } from '../sim/vehicleMode';
 
 export interface WindsurfVisual {
@@ -96,6 +97,92 @@ function register<T extends { dispose(): void }>(
 ): T {
   disposables.push(resource);
   return resource;
+}
+
+/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
+function batchStaticSubtree(
+  root: THREE.Object3D,
+  skipObjects: ReadonlySet<THREE.Object3D>,
+  disposables: Array<{ dispose(): void }>,
+  namePrefix: string
+): void {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
+  interface Bucket {
+    mat: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    meshes: THREE.Mesh[];
+    geos: THREE.BufferGeometry[];
+  }
+  const buckets = new Map<string, Bucket>();
+
+  const collect = (obj: THREE.Object3D): void => {
+    if (obj !== root && skipObjects.has(obj)) return;
+    if (obj !== root) {
+      const asAny = obj as {
+        isInstancedMesh?: boolean;
+        isPoints?: boolean;
+        isLine?: boolean;
+        isSkinnedMesh?: boolean;
+        isMesh?: boolean;
+      };
+      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
+      if (asAny.isMesh) {
+        const mesh = obj as THREE.Mesh;
+        if (!Array.isArray(mesh.material) && mesh.geometry) {
+          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
+          if (relMat.determinant() > 0) {
+            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
+            let b = buckets.get(key);
+            if (!b) {
+              b = {
+                mat: mesh.material,
+                castShadow: mesh.castShadow,
+                receiveShadow: mesh.receiveShadow,
+                renderOrder: mesh.renderOrder,
+                meshes: [],
+                geos: [],
+              };
+              buckets.set(key, b);
+            }
+            const cloned = mesh.geometry.clone();
+            cloned.applyMatrix4(relMat);
+            b.meshes.push(mesh);
+            b.geos.push(cloned);
+          }
+        }
+      }
+    }
+    const children = obj.children.slice();
+    for (let i = 0; i < children.length; i++) {
+      collect(children[i]);
+    }
+  };
+  collect(root);
+
+  let idx = 0;
+  for (const b of buckets.values()) {
+    if (b.meshes.length >= 2) {
+      const mergedGeo = register(disposables, mergeStaticGeometries(b.geos));
+      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
+      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
+      mergedMesh.castShadow = b.castShadow;
+      mergedMesh.receiveShadow = b.receiveShadow;
+      mergedMesh.renderOrder = b.renderOrder;
+      root.add(mergedMesh);
+      for (let i = 0; i < b.meshes.length; i++) {
+        const m = b.meshes[i];
+        if (m.parent) m.parent.remove(m);
+      }
+    }
+    for (let i = 0; i < b.geos.length; i++) {
+      b.geos[i].dispose();
+    }
+  }
 }
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement | null {
@@ -1137,8 +1224,11 @@ export function createWindsurfVisual(): WindsurfVisual {
   for (const side of [-1, 1] as const) {
     const sideGroup = new THREE.Group();
     sideGroup.name = side < 0 ? 'windsurf-magskate-port' : 'windsurf-magskate-stbd';
-    // Hinge axis right at outer board rail bevel
-    sideGroup.position.set(side * 0.36, 0.026, 0.04);
+    // Initialize retracted and hidden cleanly inside hull chine until land deploy.
+    sideGroup.position.set(side * 0.24, 0.068, 0.04);
+    sideGroup.rotation.z = -side * 1.48;
+    sideGroup.scale.setScalar(0.01);
+    sideGroup.visible = false;
     boardPivot.add(sideGroup);
 
     const runnerPivot = new THREE.Group();
@@ -1170,9 +1260,12 @@ export function createWindsurfVisual(): WindsurfVisual {
       runnerPivot.add(arm);
     }
 
+    batchStaticSubtree(runnerPivot, new Set(), disposables, side < 0 ? 'windsurf_skate_l' : 'windsurf_skate_r');
+
     // Soft ground-glow halo beneath skate runner
     const halo = new THREE.Mesh(groundHaloGeo, groundHaloMat);
     halo.position.set(side * 0.48, -0.172, 0.04);
+    halo.visible = false;
     boardPivot.add(halo);
     skateGlowHalos.push(halo);
 
@@ -1422,6 +1515,16 @@ export function createWindsurfVisual(): WindsurfVisual {
     sailUniforms.uRigRaise.value = a;
   }
 
+  // Batch static same-material sub-meshes while leaving hull (multi-material), animated foil/skates/halos/sail/ribbon intact.
+  batchStaticSubtree(
+    boardPivot,
+    new Set([hullMesh, foilGroup, rigPivot, pilotAnchor, ...skateSideGroups, ...skateGlowHalos]),
+    disposables,
+    'windsurf_board'
+  );
+  batchStaticSubtree(foilPod, new Set(), disposables, 'windsurf_foil_pod');
+  batchStaticSubtree(boomGroup, new Set([boomAnchor]), disposables, 'windsurf_boom');
+
   applyRigRaiseVisual(rigRaiseAlpha);
 
   function setRigRaiseAlpha(alpha: number): void {
@@ -1547,13 +1650,17 @@ export function createWindsurfVisual(): WindsurfVisual {
     // --- Convertible Twin Mag-Skate / Repulsor Runners (all land surfaces!) ---
     const sk = smoothedSkateDeploy;
     const skEase = sk * sk * (3 - 2 * sk);
+    const skVis = skEase >= 0.04;
+    const skScale = lerp(0.01, 1.0, smoothstepJS(0.04, 0.28, skEase));
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const sg = skateSideGroups[i];
-      // Retract upward/outward flush against outer hull rails when sk = 0
-      sg.rotation.z = side * (1.0 - skEase) * 1.38;
-      sg.position.y = lerp(0.068, 0.078, skEase);
-      sg.position.x = side * lerp(0.39, 0.36, skEase);
+      // Retract inward/upward flush inside the hull chine when sk = 0 (water foiling).
+      sg.rotation.z = -side * (1.0 - skEase) * 1.48;
+      sg.position.y = lerp(0.068, 0.084, skEase);
+      sg.position.x = side * lerp(0.24, 0.36, skEase);
+      sg.scale.setScalar(skScale);
+      sg.visible = skVis;
     }
 
     const sRgb = SKATE_GLOW_RGB[surface] ?? SKATE_GLOW_RGB.rock;

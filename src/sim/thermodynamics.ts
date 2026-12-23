@@ -156,14 +156,14 @@ export function classifySurfaceWakeKind(
     if (jungle > 0.25) return 'foliage';
   }
   if (climateId === 'arid_desert' || climateId === 'volcanic_caldera') return 'sand';
-  if (climateId === 'alpine_mountains' || climateId === 'polar_aurora') return 'snow';
+  if (climateId === 'alpine_mountains' || climateId === 'polar_aurora' || climateId === 'twilight_ridge') return 'snow';
   if (climateId === 'tropical_jungle') return 'foliage';
   if (climateId === 'open_ocean') return 'sand';
   // Canonical biome fallback when climateId is grand_traverse without biomeWeights
   if (biome === 'hyperion_trench' || biome === 'saturnia_spires' || biome === 'obsidian_caldera') {
     return 'sand';
   }
-  if (biome === 'aurelia_mesa' || biome === 'aurora_fjord' || safeT < 1.5) return 'snow';
+  if (biome === 'aurelia_mesa' || biome === 'aurora_fjord' || biome === 'orion_ridge' || safeT < 1.5) return 'snow';
   if (biome === 'calypso_canyon') return 'foliage';
   return safeT < 2.0 ? 'snow' : 'sand';
 }

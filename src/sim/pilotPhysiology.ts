@@ -203,11 +203,20 @@ export function stepPilotPhysiology(
     1
   );
 
+  // 0b. Altitude-relative exosphere hypoxia / O2 demand (used by stamina, perfusion, motor steadiness & cardiorespiratory loop)
+  const karmanAlt =
+    input.karmanAltitudeM !== undefined && Number.isFinite(input.karmanAltitudeM) && input.karmanAltitudeM > 200
+      ? input.karmanAltitudeM
+      : DEFAULT_KARMAN_ALTITUDE_M;
+  const altHypoxia = clamp((altitudeM - karmanAlt * 0.78) / (karmanAlt * 1.15), 0, 0.45);
+  const exoO2Demand = clamp((altitudeM - karmanAlt * 0.82) / (karmanAlt * 0.35), 0, 1);
+
   // Active Anti-G Straining Maneuver (AGSM) brace: +1.4g +G threshold, 38% slower drain, costs stamina
   const canAgsm = agsmBrace && !state.glocActive && state.stamina > 0.05;
   state.agsmActive = canAgsm;
   if (canAgsm) {
-    state.stamina = clamp(state.stamina - 0.19 * dt, 0, 1);
+    const exoDrainExtra = 0.06 * exoO2Demand;
+    state.stamina = clamp(state.stamina - (0.19 + exoDrainExtra) * dt, 0, 1);
     if (state.stamina <= 0.05) {
       state.agsmActive = false;
       state.agsmCycleSec = 0;
@@ -218,7 +227,12 @@ export function stepPilotPhysiology(
     state.agsmCycleSec = 0;
     if (!agsmBrace && gLoad < 4.0) {
       const unloadFactor = clamp((4.0 - Math.max(0, gLoad)) / 3.0, 0.25, 1.0);
-      state.stamina = clamp(state.stamina + (0.14 + 0.10 * unloadFactor) * dt, 0, 1);
+      const exoRecoveryScale = 1 - 0.45 * exoO2Demand;
+      state.stamina = clamp(
+        state.stamina + (0.14 + 0.10 * unloadFactor) * exoRecoveryScale * dt,
+        0,
+        1
+      );
     }
   }
 
@@ -248,6 +262,13 @@ export function stepPilotPhysiology(
   state.redoutFactor = clamp(redout, 0, 1);
 
   // 2. Band 2 & Band 3 — Ultra-High-G Stoll–Mosely Cerebral Perfusion & G-LOC Blackout
+  const lowReserveHypoxia = clamp((0.6 - state.stamina) / 0.6, 0, 1);
+  const highGHypoxia = clamp((Math.abs(gLoad) - 2.5) / 5.0, 0, 1);
+  const agsmHypoxia = state.agsmActive ? 0.35 : 0;
+  const hypoxicStrain = clamp(lowReserveHypoxia * 0.65 + highGHypoxia * 0.55 + agsmHypoxia, 0, 1);
+  // Subtle sustained-exosphere ceiling (0.92 at 1G rested, down to ~0.58 under heavy G/AGSM + low reserve — never instant blackout)
+  const hypoxiaPerfCap = 1.0 - exoO2Demand * (0.08 + 0.34 * hypoxicStrain);
+
   if (state.glocActive) {
     // Pilot is unconscious: timer counts down; perfusion gradually restores once G relaxes
     state.glocTimerSec = Math.max(0, state.glocTimerSec - dt);
@@ -302,11 +323,22 @@ export function stepPilotPhysiology(
     } else if (redoutLoad) {
       const loss = Math.max(0, redout - 1) / REDOUT_EXPOSURE_TO_BLACKOUT;
       state.cerebralPerfusion = clamp(state.cerebralPerfusion - loss, 0, 1);
-    } else if (gLoad < 5.6) {
-      // Rapid arterial re-perfusion once pilot unloads below 5.6G
+    } else if (gLoad < 5.6 && state.cerebralPerfusion < hypoxiaPerfCap) {
+      // Rapid arterial re-perfusion once pilot unloads below 5.6G (capped at exosphere hypoxic ceiling)
       const unloadBonus = clamp((5.6 - Math.max(0, gLoad)) / 4.6, 0.2, 1.0);
       const recoverPerSec = 0.36 + unloadBonus * 0.42;
-      state.cerebralPerfusion = clamp(state.cerebralPerfusion + recoverPerSec * dt, 0, 1);
+      state.cerebralPerfusion = Math.min(
+        hypoxiaPerfCap,
+        clamp(state.cerebralPerfusion + recoverPerSec * dt, 0, 1)
+      );
+    } else if (exoO2Demand > 0 && state.cerebralPerfusion > hypoxiaPerfCap) {
+      // Gentle sustained-exosphere hypoxic perfusion drift (never instant blackout during short breakouts)
+      const hypoAlpha = 1 - Math.exp(-dt * (0.22 + 0.14 * hypoxicStrain) * exoO2Demand);
+      state.cerebralPerfusion = clamp(
+        state.cerebralPerfusion + (hypoxiaPerfCap - state.cerebralPerfusion) * hypoAlpha,
+        0,
+        1
+      );
     }
 
     // Trigger G-LOC blackout when perfusion hits 0.0!
@@ -334,7 +366,7 @@ export function stepPilotPhysiology(
         state.glocRecoveryTimerSec = Math.max(0, state.glocRecoveryTimerSec - dt);
       }
       // Fine motor steadiness ramps smoothly back to 1.0 over ~1.6s after ALOC wake-up,
-      // and dips slightly below 0.9 under extreme stamina exhaustion (<0.25) or heavy thermal stress (>0.7).
+      // and dips slightly below 0.9 under extreme stamina exhaustion (<0.25), heavy heat (>0.7), or sustained exosphere hypoxia.
       if (state.motorRecoveryTimerSec > 0) {
         state.motorRecoveryTimerSec = Math.max(0, state.motorRecoveryTimerSec - dt);
       }
@@ -345,7 +377,8 @@ export function stepPilotPhysiology(
         state.stamina < 0.25 ? clamp((0.25 - state.stamina) / 0.25, 0, 1) * 0.18 : 0;
       const thermalDip =
         state.thermalStress > 0.7 ? clamp((state.thermalStress - 0.7) / 0.3, 0, 1) * 0.16 : 0;
-      const steadyTarget = Math.min(clamp(1.0 - fatigueDip - thermalDip, 0.72, 1.0), recoveryCap);
+      const hypoxiaDip = exoO2Demand * (0.03 + 0.08 * hypoxicStrain);
+      const steadyTarget = Math.min(clamp(1.0 - fatigueDip - thermalDip - hypoxiaDip, 0.72, 1.0), recoveryCap);
       const steadRate =
         state.motorRecoveryTimerSec > 0
           ? 14.0
@@ -397,12 +430,6 @@ export function stepPilotPhysiology(
   }
 
   // 3. Physiological Heart Rate & Respiration Rate (coupled to G-load, rhythmic AGSM Valsalva, thermal stress & exosphere cabin O2)
-  const karmanAlt =
-    input.karmanAltitudeM !== undefined && Number.isFinite(input.karmanAltitudeM) && input.karmanAltitudeM > 200
-      ? input.karmanAltitudeM
-      : DEFAULT_KARMAN_ALTITUDE_M;
-  const altHypoxia = clamp((altitudeM - karmanAlt * 0.78) / (karmanAlt * 1.15), 0, 0.45);
-  const exoO2Demand = clamp((altitudeM - karmanAlt * 0.82) / (karmanAlt * 0.35), 0, 1);
   const gStress = clamp((Math.abs(gLoad) - 1.5) / 7.5, 0, 1);
   const agsmExert = state.agsmActive ? 1.0 : 0.0;
   const valsalvaLoad = clamp((Math.abs(gLoad) - 1.5) / 5.0, 0.25, 1.0);

@@ -179,7 +179,7 @@ function getDockRampProfile(dock: LandingDockDef): DockRampProfile {
 function getBiomeDockSeeds(biome: TerrainBiomeId): readonly DockSeed[] {
   switch (biome) {
     case 'aurelia_mesa':
-      // Used by both `calibration` (Act 00) and `roche_slingshot`.
+      // Used by `calibration` (Act 00).
       // All docks lie along calm low alpine tarn shores far below spawn & gates.
       return [
         {
@@ -537,6 +537,59 @@ function getBiomeDockSeeds(biome: TerrainBiomeId): readonly DockSeed[] {
           backTargetAboveWaterM: 0.55,
           flatFallbackX: -160,
           flatFallbackZ: 100,
+        },
+      ];
+
+    case 'orion_ridge':
+      // Orion-79 (`roche_slingshot`): sapphire glacial crater tarn pads & hydro-pier clear of binary saddle.
+      return [
+        {
+          mode: 'shore_ray',
+          id: 'orion_west_pad',
+          name: 'Castor Ridge Flight Deck',
+          kind: 'aircraft_pad',
+          originX: -320,
+          originZ: 120,
+          dirX: 0.99,
+          dirZ: 0.14,
+          lengthM: 48,
+          widthM: 26,
+          accentColorHex: ACCENT_CYAN,
+          backTargetAboveWaterM: 0.5,
+          flatFallbackX: -195,
+          flatFallbackZ: 120,
+        },
+        {
+          mode: 'shore_ray',
+          id: 'orion_east_dock',
+          name: 'Pollux Slate Hydro-Pier',
+          kind: 'hydro_dock',
+          originX: 300,
+          originZ: 340,
+          dirX: -0.98,
+          dirZ: -0.18,
+          lengthM: 44,
+          widthM: 16,
+          accentColorHex: ACCENT_AMBER,
+          backTargetAboveWaterM: 0.5,
+          flatFallbackX: 175,
+          flatFallbackZ: 320,
+        },
+        {
+          mode: 'shore_ray',
+          id: 'orion_south_ramp',
+          name: 'Roche Ice-Shelf Apron',
+          kind: 'ice_shelf_ramp',
+          originX: -245,
+          originZ: 460,
+          dirX: 0.95,
+          dirZ: -0.32,
+          lengthM: 46,
+          widthM: 18,
+          accentColorHex: ACCENT_EMERALD,
+          backTargetAboveWaterM: 0.5,
+          flatFallbackX: -145,
+          flatFallbackZ: 420,
         },
       ];
 

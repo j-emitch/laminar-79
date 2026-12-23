@@ -217,6 +217,20 @@ function classifyLandMaterial(
       return 'rock';
     }
 
+    case 'orion_ridge': {
+      // Fractured twilight slate/quartz ridges & sapphire glacial crater shoreline ice (no alpine meadow grass)
+      if (aboveWater >= -0.5 && aboveWater <= 3.5 && safeNy >= 0.72) {
+        return 'ice';
+      }
+      if (surfaceY >= 205 && safeNy >= 0.66) {
+        return 'ice';
+      }
+      if (surfaceY >= 122 && safeNy >= 0.58) {
+        return 'snow';
+      }
+      return 'rock';
+    }
+
     case 'calypso_canyon':
       return safeNy >= 0.75 && aboveWater > 1.0 ? 'grass' : 'rock';
 

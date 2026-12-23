@@ -328,6 +328,7 @@ function birdKindForClimate(climateId: WorldClimateId): ThermalBirdKind {
     case 'volcanic_caldera':
       return 'kestrel';
     case 'alpine_mountains':
+    case 'twilight_ridge':
     case 'grand_traverse':
       return 'eagle';
     default:

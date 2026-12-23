@@ -7,6 +7,7 @@ import {
   recoveryAction,
   timedAction,
   worldShortLabel,
+  type Instruments,
 } from './flightInstruments';
 import { LoadScope } from './loadScope';
 import * as THREE from 'three';
@@ -723,11 +724,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillText(data.reserve === null ? 'RSV —' : 'RSV ' + Math.round(100 * data.reserve) + '%', x, 253, RIGHT_W - 8);
       ctx.restore();
     } else if (signals && data && activeMode !== 'aero' && !data.air) {
-      ctx.save();
-      ctx.translate(RIGHT_X, RIGHT_Y - 20);
-      ctx.scale(RIGHT_W / CRT_W, RIGHT_H / 299);
-      this.loads.draw(ctx, data, signals.simTime);
-      ctx.restore();
+      this.drawCompactSpaceLoadPanel(ctx, craft, data, signals.simTime);
     } else if (activeMode !== 'aero' || !data || (showingPolar() && data.air)) {
       this.drawRightPanel(ctx, craft, beatPhase, tactical, terrainWarn);
       this.drawSlipAndWindVector(ctx, craft, beatPhase);
@@ -758,6 +755,198 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     }
     ctx.drawImage(this.scanlineCanvas, 0, 0);
     this.texture.needsUpdate = true;
+  }
+
+  /**
+   * Native 196×273 right-pane orbital/load readout for Space + NAV/ORBIT modes
+   * (zero non-uniform scaling; keeps core readouts clear of the bottom alert strip at y=269).
+   */
+  private drawCompactSpaceLoadPanel(
+    ctx: CanvasRenderingContext2D,
+    craft: AircraftState,
+    data: Instruments,
+    simTime: number
+  ): void {
+    const x0 = RIGHT_X + 8;
+    const w = RIGHT_W - 16;
+    const xMid = RIGHT_X + RIGHT_W * 0.5;
+    const xRight = RIGHT_X + RIGHT_W - 8;
+    const gold = '#ffcf65';
+    const cyan = '#54ffeb';
+    const white = '#f1ffff';
+    const red = '#ff5890';
+    const emerald = '#58ffae';
+
+    ctx.save();
+    ctx.fillStyle = '#03131b';
+    ctx.fillRect(RIGHT_X, RIGHT_Y, RIGHT_W, RIGHT_H);
+    ctx.strokeStyle = 'rgba(0, 245, 255, 0.32)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(RIGHT_X + 0.5, RIGHT_Y + 0.5, RIGHT_W - 1, RIGHT_H - 1);
+
+    // Row 1: Atmospheric layer & Karman %
+    const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : data.atmosphereLayer;
+    const karmPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1.5) * 100);
+    ctx.font = 'bold 12px monospace';
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#9eefff';
+    ctx.fillText(`LAYER ${layerTag}`, x0, 41, w * 0.54);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = karmPct >= 95 ? gold : cyan;
+    ctx.fillText(`KARM ${karmPct}%`, xRight, 41, w * 0.46);
+
+    ctx.fillStyle = 'rgba(0, 245, 255, 0.22)';
+    ctx.fillRect(x0, 47, w, 1);
+
+    // Row 2: Crisp twin HULL g / SEAT g numerical readouts
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillStyle = gold;
+    ctx.fillText('HULL g', x0, 62, w * 0.48);
+    ctx.font = 'bold 21px monospace';
+    ctx.fillText(data.hull.toFixed(1), x0, 82, w * 0.48);
+
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillStyle = data.overload ? red : cyan;
+    ctx.fillText('SEAT g', xRight, 62, w * 0.48);
+    ctx.font = 'bold 21px monospace';
+    ctx.fillText(data.seat.toFixed(1), xRight, 82, w * 0.48);
+
+    // Row 3: Live 6-second G-trace sparkline (1:1 aspect, zero allocations)
+    const gx = x0;
+    const gy = 90;
+    const gw = w;
+    const gh = 64;
+    const gSpan = 6;
+    const gMapY = (g: number) => gy + gh * 0.5 - clamp(g, -16, 16) * ((gh * 0.46) / 16);
+
+    ctx.fillStyle = '#041a24';
+    ctx.fillRect(gx, gy, gw, gh);
+    // Safe physiological band (-2.6g .. +7.5g)
+    const ySafeTop = gMapY(7.5);
+    const ySafeBot = gMapY(-2.6);
+    ctx.fillStyle = data.agsmActive ? 'rgba(88, 255, 174, 0.11)' : 'rgba(84, 255, 235, 0.06)';
+    ctx.fillRect(gx, ySafeTop, gw, ySafeBot - ySafeTop);
+
+    ctx.fillStyle = '#183c49';
+    ctx.fillRect(gx, gMapY(8), gw, 1);
+    ctx.fillRect(gx, gMapY(-8), gw, 1);
+    ctx.fillStyle = '#377078';
+    ctx.fillRect(gx, gMapY(0), gw, 1);
+    ctx.strokeStyle =
+      data.motorSteadiness < 0.92
+        ? data.motorSteadiness < 0.65
+          ? red
+          : '#ff9f1c'
+        : 'rgba(84, 255, 235, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(gx + 0.5, gy + 0.5, gw - 1, gh - 1);
+
+    const live = this.loads.live;
+    const bufSize = live.time.length;
+    const drawTrace = (values: Float32Array, color: string, lineWidth: number) => {
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.lineJoin = 'round';
+      let started = false;
+      for (let j = live.count; j > 0; j--) {
+        const idx = (live.head + bufSize - j) % bufSize;
+        const frac = (live.time[idx] - (simTime - gSpan)) / gSpan;
+        if (frac < 0 || frac > 1) continue;
+        const px = gx + frac * gw;
+        const py = gMapY(values[idx]);
+        if (!started) {
+          ctx.moveTo(px, py);
+          started = true;
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      if (started) ctx.stroke();
+    };
+    drawTrace(live.hull, gold, 2.2);
+    drawTrace(live.seat, data.overload ? red : cyan, 1.5);
+    if (live.count > 0) {
+      const tipIdx = (live.head + bufSize - 1) % bufSize;
+      const tipFrac = clamp((live.time[tipIdx] - (simTime - gSpan)) / gSpan, 0, 1);
+      const tipX = gx + tipFrac * gw;
+      ctx.fillStyle = '#fff2c2';
+      ctx.beginPath();
+      ctx.arc(tipX, gMapY(live.hull[tipIdx]), 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = data.overload ? '#ff9bb8' : '#d6ffff';
+      ctx.beginPath();
+      ctx.arc(tipX, gMapY(live.seat[tipIdx]), 1.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Row 4: G-suit reserve bar (RSV %)
+    const rsvColor = data.reserve !== null && data.reserve < 0.2 ? red : cyan;
+    ctx.font = 'bold 13px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = white;
+    ctx.fillText('RSV', x0, 174, 42);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = rsvColor;
+    ctx.fillText(data.reserve === null ? '—' : `${Math.round(data.reserve * 100)}%`, xRight, 174, w - 46);
+    ctx.fillStyle = '#1f404c';
+    ctx.fillRect(x0, 180, w, 7);
+    if (data.reserve !== null) {
+      ctx.fillStyle = rsvColor;
+      ctx.fillRect(x0, 180, w * clamp(data.reserve, 0, 1), 7);
+    }
+
+    // Row 5: CHAIN & FLOW readouts
+    const chain = Math.min(10, Math.round(data.flight?.flowChain ?? craft.aero.flowChainRank ?? 0));
+    const flowPct = Math.round(clamp(craft.aero.laminarFlowScore ?? 0, 0, 1) * 100);
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = chain >= 1 ? gold : '#7fb4c4';
+    ctx.fillText(chain >= 1 ? `CHAIN x${chain}` : 'CHAIN —', x0, 207, w * 0.5);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = flowPct >= 75 ? emerald : cyan;
+    ctx.fillText(`FLOW ${flowPct}%`, xRight, 207, w * 0.5);
+
+    // Row 6: Reentry heat bar or AGSM / steady / altitude context
+    ctx.fillStyle = 'rgba(0, 245, 255, 0.2)';
+    ctx.fillRect(x0, 216, w, 1);
+    const heat = clamp(data.reentryHeat ?? 0, 0, 1);
+    if (heat > 0.08) {
+      const heatCol = heat > 0.65 ? red : heat > 0.35 ? '#ff9f1c' : gold;
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = heatCol;
+      ctx.fillText(`HEAT ${Math.round(heat * 100)}%`, x0, 234, w);
+      ctx.fillStyle = 'rgba(255, 88, 144, 0.2)';
+      ctx.fillRect(x0, 239, w, 5);
+      ctx.fillStyle = heatCol;
+      ctx.fillRect(x0, 239, w * heat, 5);
+    } else if (data.agsmActive) {
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = emerald;
+      ctx.fillText('AGSM BRACE ACTIVE', xMid, 236, w);
+    } else {
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#9eefff';
+      ctx.fillText(`CRADLE ${data.rating === null ? '—' : data.rating + 'g'}`, x0, 236, w * 0.58);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = data.motorSteadiness < 0.92 ? '#ff9f1c' : '#9eefff';
+      ctx.fillText(`${Math.round(data.motorSteadiness * 100)}%`, xRight, 236, w * 0.42);
+    }
+
+    // Row 7: Entry corridor / carve stage (safely above y=269 alert strip)
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'center';
+    const stageTag = data.timingGrade || (data.entryCorridor ? data.entryCorridor : data.carve.toUpperCase());
+    ctx.fillStyle = data.timingGrade === 'PERFECT' ? gold : data.timingGrade === 'CLEAN' ? emerald : '#b8e8f2';
+    ctx.fillText(stageTag, xMid, 258, w);
+
+    ctx.restore();
   }
 
   /**

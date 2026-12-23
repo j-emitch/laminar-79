@@ -17,7 +17,12 @@ import {
   type HelmetVisorSystem,
 } from '../cockpit/helmetVisor';
 import { FrameGovernor } from '../perf/frameGovernor';
-import { CachedEnvMapRegistry, computeClimateCacheKey } from '../perf/shaderOptimizer';
+import { disposeSharedPrimitiveCache } from '../perf/geometryOptimizer';
+import {
+  CachedEnvMapRegistry,
+  computeClimateCacheKey,
+  setUniformIfChanged,
+} from '../perf/shaderOptimizer';
 import {
   buildLenticularCloudAnchors,
   buildLivingThermalCues,
@@ -314,6 +319,15 @@ export class WorldRenderer {
   private readonly extCamLookAt = new THREE.Vector3();
   private extCamHasFov = false;
   private extCamFovDeg = 72;
+  private readonly prevExtLookAt = new THREE.Vector3();
+  private hasPrevExtLookAt = false;
+  private readonly extFocusVel = new THREE.Vector3();
+  private readonly extFocusVelScratch = { x: 0, y: 0, z: 0 };
+  private extFocusExplicit = false;
+  private readonly extFocusExplicitPos = new THREE.Vector3();
+  private readonly extFocusExplicitVel = new THREE.Vector3();
+  private extFocusExplicitAgl: number | null = null;
+  private extFocusExplicitOverWater: boolean | null = null;
 
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
@@ -1269,7 +1283,9 @@ export class WorldRenderer {
             ? 1.46
             : cid === 'polar_aurora'
               ? 1.12
-              : 1.66;
+              : cid === 'twilight_ridge'
+                ? 1.24
+                : 1.66;
 
     this.scratchColorA.set(climate.skyHorizonHex);
     this.scratchColorB.set(climate.skyZenithHex);
@@ -1282,7 +1298,9 @@ export class WorldRenderer {
           ? 1.04
           : cid === 'polar_aurora'
             ? 1.08
-            : 1.16;
+            : cid === 'twilight_ridge'
+              ? 1.06
+              : 1.16;
 
     // 3. Match scene FogExp2 using climate.hazeDensity (~55%+ lower aerial fog density!)
     this.fog.color.set(climate.hazeColorHex);
@@ -2160,9 +2178,22 @@ export class WorldRenderer {
     for (const inst of insts) inst.dispose();
     for (const geo of geos) geo.dispose();
     for (const mat of mats) mat.dispose();
-    // Only dispose the strictly per-cockpit CRT CanvasTexture; shared PBR maps,
-    // module-cached dial/compass textures, and mirrorRT.texture are owned elsewhere.
-    cockpit.crt?.texture?.dispose();
+    // Dispose strictly per-cockpit CRT texture plus any uncached procedural textures
+    // owned by the cockpit build (shared PBR maps and mirrorRT.texture live elsewhere).
+    const cockpitExt = cockpit as ActiveCockpit & {
+      disposableTextures?: ReadonlyArray<{ dispose(): void }>;
+      pilotRig?: { dispose?(): void };
+    };
+    const textures = new Set<{ dispose(): void }>();
+    if (cockpit.crt?.texture) textures.add(cockpit.crt.texture);
+    if (Array.isArray(cockpitExt.disposableTextures)) {
+      for (let i = 0; i < cockpitExt.disposableTextures.length; i++) {
+        const tex = cockpitExt.disposableTextures[i];
+        if (tex && typeof tex.dispose === 'function') textures.add(tex);
+      }
+    }
+    for (const tex of textures) tex.dispose();
+    cockpitExt.pilotRig?.dispose?.();
   }
 
   public setCockpitTier(tier: CraftTierId): void {
@@ -2198,11 +2229,22 @@ export class WorldRenderer {
     lookAt?: Vec3,
     fovDeg?: number
   ): void {
-    this.extCamActive = Boolean(active);
-    if (!this.extCamActive) {
+    const nextActive = Boolean(active);
+    if (!nextActive) {
+      this.extCamActive = false;
       this.extCamHasFov = false;
+      this.hasPrevExtLookAt = false;
+      this.extFocusVel.set(0, 0, 0);
+      this.extFocusExplicit = false;
+      this.extFocusExplicitAgl = null;
+      this.extFocusExplicitOverWater = null;
       return;
     }
+    if (!this.extCamActive) {
+      this.hasPrevExtLookAt = false;
+      this.extFocusVel.set(0, 0, 0);
+    }
+    this.extCamActive = true;
     if (
       pos &&
       Number.isFinite(pos.x) &&
@@ -2225,6 +2267,31 @@ export class WorldRenderer {
     } else {
       this.extCamHasFov = false;
     }
+  }
+
+  /**
+   * Optional explicit focus position/velocity/AGL/water state for external camera mode
+   * (used by speeder wakes and custom exterior cameras when not reading sim speeder state directly).
+   */
+  public setExternalFocusState(
+    pos?: Vec3,
+    vel?: Vec3,
+    agl?: number,
+    overWater?: boolean
+  ): void {
+    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)) {
+      this.extFocusExplicitPos.set(pos.x, pos.y, pos.z);
+      this.extFocusExplicit = true;
+    } else {
+      this.extFocusExplicit = false;
+    }
+    if (vel && Number.isFinite(vel.x) && Number.isFinite(vel.y) && Number.isFinite(vel.z)) {
+      this.extFocusExplicitVel.set(vel.x, vel.y, vel.z);
+    } else {
+      this.extFocusExplicitVel.set(0, 0, 0);
+    }
+    this.extFocusExplicitAgl = typeof agl === 'number' && Number.isFinite(agl) ? agl : null;
+    this.extFocusExplicitOverWater = typeof overWater === 'boolean' ? overWater : null;
   }
 
   /**
@@ -3916,7 +3983,7 @@ export class WorldRenderer {
     dt: number,
     simTime: number
   ): void {
-    this.condensationUniforms.uTime.value = simTime;
+    setUniformIfChanged(this.condensationUniforms.uTime, simTime);
 
     // Reset ribbons cleanly if craft teleported (e.g. respawn / encounter reset)
     if (this.prevPlayerPosValid) {
@@ -4194,6 +4261,11 @@ export class WorldRenderer {
               this.renderer.setPixelRatio(nextDpr);
               this.renderer.setSize(this.viewportWidth, this.viewportHeight);
               this.composer.setPixelRatio(nextDpr);
+              this.composer.setSize(this.viewportWidth, this.viewportHeight);
+              this.bloomPass.setSize(
+                Math.max(1, Math.round(this.viewportWidth * nextDpr)),
+                Math.max(1, Math.round(this.viewportHeight * nextDpr))
+              );
               this.shadowForceRefresh = true;
             }
             this.bloomPass.enabled = this.frameGovernor.bloomEnabled;
@@ -4386,8 +4458,8 @@ export class WorldRenderer {
     // Subtle aerothermal re-entry plasma glow when descending fast through upper atmosphere
     if (reentryHeat > 0.05 && this.cockpitVisible) {
       this.reentryBowGroup.visible = true;
-      this.reentryBowMat.uniforms.uTime.value = simTimeNow;
-      this.reentryBowMat.uniforms.uHeat.value = reentryHeat;
+      setUniformIfChanged(this.reentryBowMat.uniforms.uTime, simTimeNow);
+      setUniformIfChanged(this.reentryBowMat.uniforms.uHeat, reentryHeat);
       this.reentryBowLight.intensity = reentryHeat * 2.2;
     } else {
       this.reentryBowGroup.visible = false;
@@ -4528,7 +4600,63 @@ export class WorldRenderer {
       this.terrainHandle.update(signals.simTime, focusPos, focusAgl, this.extCamActive ? 0 : groundEffect);
     }
     if (this.waterHandle) {
-      this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
+      if (this.extCamActive) {
+        if (this.extFocusExplicit) {
+          const exPos = this.extFocusExplicitPos;
+          const exAgl =
+            this.extFocusExplicitAgl ??
+            (simExt.terrain ? exPos.y - simExt.terrain.heightAt(exPos.x, exPos.z) : focusAgl);
+          const exOverWater =
+            this.extFocusExplicitOverWater ??
+            (waterY > -900 && simExt.terrain
+              ? simExt.terrain.heightAt(exPos.x, exPos.z) < waterY - 0.05
+              : focusOverWater);
+          this.waterHandle.update(signals.simTime, exPos, this.extFocusExplicitVel, exAgl, exOverWater);
+        } else {
+          const vMode = typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
+          if (vMode === 'hoverboard' && typeof sim.getHoverboardState === 'function') {
+            const hb = sim.getHoverboardState();
+            this.waterHandle.update(signals.simTime, hb.pos, hb.vel, hb.hoverHeightM, hb.isOverWater);
+          } else if (vMode === 'windsurf' && typeof sim.getWindsurfState === 'function') {
+            const ws = sim.getWindsurfState();
+            this.waterHandle.update(signals.simTime, ws.pos, ws.vel, ws.foilHeightM, ws.isOverWater);
+          } else {
+            if (this.hasPrevExtLookAt && safeDt > 1e-4) {
+              const invDt = 1 / safeDt;
+              const rawVx = (this.extCamLookAt.x - this.prevExtLookAt.x) * invDt;
+              const rawVy = (this.extCamLookAt.y - this.prevExtLookAt.y) * invDt;
+              const rawVz = (this.extCamLookAt.z - this.prevExtLookAt.z) * invDt;
+              const blend = Math.min(1, safeDt * 10);
+              this.extFocusVel.x += (rawVx - this.extFocusVel.x) * blend;
+              this.extFocusVel.y += (rawVy - this.extFocusVel.y) * blend;
+              this.extFocusVel.z += (rawVz - this.extFocusVel.z) * blend;
+            } else {
+              this.extFocusVel.set(0, 0, 0);
+            }
+            this.prevExtLookAt.copy(this.extCamLookAt);
+            this.hasPrevExtLookAt = true;
+            this.extFocusVelScratch.x = this.extFocusVel.x;
+            this.extFocusVelScratch.y = this.extFocusVel.y;
+            this.extFocusVelScratch.z = this.extFocusVel.z;
+            const lookAgl = simExt.terrain
+              ? this.extCamLookAt.y - simExt.terrain.heightAt(this.extCamLookAt.x, this.extCamLookAt.z)
+              : focusAgl;
+            const lookOverWater =
+              waterY > -900 && simExt.terrain
+                ? simExt.terrain.heightAt(this.extCamLookAt.x, this.extCamLookAt.z) < waterY - 0.05
+                : focusOverWater;
+            this.waterHandle.update(
+              signals.simTime,
+              this.extCamLookAt,
+              this.extFocusVelScratch,
+              lookAgl,
+              lookOverWater
+            );
+          }
+        }
+      } else {
+        this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
+      }
       this.depths?.update(focusPos, signals.simTime, this.extCamActive ? 0 : (player.flight?.depthM ?? 0));
     }
     if (this.waterfallHandle) {
@@ -4568,20 +4696,20 @@ export class WorldRenderer {
     }
 
     if (this.ridgeWispUniforms) {
-      this.ridgeWispUniforms.uTime.value = signals.simTime;
+      setUniformIfChanged(this.ridgeWispUniforms.uTime, signals.simTime);
       (this.ridgeWispUniforms.uPlayerPos.value as THREE.Vector3).set(focusPos.x, focusPos.y, focusPos.z);
-      this.ridgeWispUniforms.uRidgeLift.value = Math.max(
-        0,
-        signals.playerRidgeLift ?? player.aero.ridgeLift ?? 0
+      setUniformIfChanged(
+        this.ridgeWispUniforms.uRidgeLift,
+        Math.max(0, signals.playerRidgeLift ?? player.aero.ridgeLift ?? 0)
       );
     }
 
     // 1C. Animate Procedural GLSL Horizon Gas Giant & Interactive Orbiting Gravitational Planetoids
     if (this.horizonPlanetVisual) {
       this.horizonPlanetVisual.planetMesh.rotation.y += dt * this.horizonPlanetVisual.spinSpeed;
-      this.horizonPlanetVisual.planetUniforms.uTime.value = signals.simTime;
+      setUniformIfChanged(this.horizonPlanetVisual.planetUniforms.uTime, signals.simTime);
       if (this.horizonPlanetVisual.ringUniforms) {
-        this.horizonPlanetVisual.ringUniforms.uTime.value = signals.simTime;
+        setUniformIfChanged(this.horizonPlanetVisual.ringUniforms.uTime, signals.simTime);
       }
     }
 
@@ -4731,8 +4859,8 @@ export class WorldRenderer {
 
     // 2. Animate Iridescent Disco Dance-Floor Shear Layers & Volumetric Mirror-Ball Thermals
     for (const s of this.shearMeshes) {
-      s.uniforms.uTime.value = signals.simTime;
-      s.uniforms.uBeat.value = signals.beatPhase;
+      setUniformIfChanged(s.uniforms.uTime, signals.simTime);
+      setUniformIfChanged(s.uniforms.uBeat, signals.beatPhase);
       (s.uniforms.uPlayerPos.value as THREE.Vector3).set(pPos.x, pPos.y, pPos.z);
     }
 
@@ -4744,12 +4872,12 @@ export class WorldRenderer {
       : 1.0;
 
     for (const tv of this.thermalVisuals) {
-      tv.uniforms.uTime.value = signals.simTime;
+      setUniformIfChanged(tv.uniforms.uTime, signals.simTime);
       tv.mesh.rotation.y += dt * tv.spinSpeed;
     }
     if (this.thermalDiamondUniforms) {
-      this.thermalDiamondUniforms.uTime.value = signals.simTime;
-      this.thermalDiamondUniforms.uBloomMult.value = thermalBloomMult;
+      setUniformIfChanged(this.thermalDiamondUniforms.uTime, signals.simTime);
+      setUniformIfChanged(this.thermalDiamondUniforms.uBloomMult, thermalBloomMult);
     }
 
     // 3. Animate Sequential Calibration Gates + Pulsing Lead-In Tunnel Rings
@@ -5424,8 +5552,13 @@ export class WorldRenderer {
       this.renderer.setPixelRatio(nextDpr);
       this.composer.setPixelRatio(nextDpr);
     }
+    const activeDpr = this.renderer.getPixelRatio();
     this.renderer.setSize(this.viewportWidth, this.viewportHeight);
     this.composer.setSize(this.viewportWidth, this.viewportHeight);
+    this.bloomPass.setSize(
+      Math.max(1, Math.round(this.viewportWidth * activeDpr)),
+      Math.max(1, Math.round(this.viewportHeight * activeDpr))
+    );
     this.shadowForceRefresh = true;
   }
 
@@ -5453,8 +5586,51 @@ export class WorldRenderer {
       if (obj instanceof THREE.Mesh) obj.geometry.dispose();
     });
     this.reentryBowMat.dispose();
+    this.skyDome?.dispose?.();
+    if (this.starPoints) {
+      this.starPoints.geometry?.dispose();
+      const sMat = this.starPoints.material;
+      if (Array.isArray(sMat)) {
+        for (const m of sMat) m.dispose();
+      } else {
+        sMat?.dispose();
+      }
+      this.starPoints = null;
+    }
+    if (this.flatFloorGrid) {
+      this.flatFloorGrid.geometry?.dispose();
+      const gMat = this.flatFloorGrid.material;
+      if (Array.isArray(gMat)) {
+        for (const m of gMat) m.dispose();
+      } else {
+        gMat?.dispose();
+      }
+    }
+    this.vortexGeo?.dispose();
+    if (this.vortexLineSegments?.material) {
+      const vMat = this.vortexLineSegments.material;
+      if (Array.isArray(vMat)) {
+        for (const m of vMat) m.dispose();
+      } else {
+        vMat.dispose();
+      }
+    }
+    this.probeGeo?.dispose();
+    if (this.probeLines?.material) {
+      const pMat = this.probeLines.material;
+      if (Array.isArray(pMat)) {
+        for (const m of pMat) m.dispose();
+      } else {
+        pMat.dispose();
+      }
+    }
+    this.discTorusGeo?.dispose();
+    this.discInnerGeo?.dispose();
+    for (const mat of Object.values(this.discMats)) mat.dispose();
+    for (const mat of Object.values(this.discInnerMats)) mat.dispose();
     this.skyPhenomena.dispose();
     this.mirrorRT.dispose();
+    disposeSharedPrimitiveCache();
     this.composer.dispose();
     this.renderer.dispose();
   }

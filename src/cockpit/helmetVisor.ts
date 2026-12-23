@@ -60,8 +60,8 @@ const APERTURE_HALF_W = -Z_APERTURE * BASE_TAN_H; // ≈ 0.290944707
 const APERTURE_HALF_H = -Z_APERTURE * BASE_TAN_V; // ≈ 0.181840442
 
 /** Target normalized NDC landmarks for peripheral hardware & optical warning arcs */
-const HINGE_BOSS_NDC_X = 0.915;
-const HINGE_BOSS_NDC_Y = 0.86;
+const HINGE_BOSS_NDC_X = 0.955;
+const HINGE_BOSS_NDC_Y = 0.91;
 const HINGE_BOSS_Z = -0.181;
 
 const BOOM_TIP_NDC_X = -0.74;
@@ -851,13 +851,25 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   outerShellMesh.frustumCulled = false;
   inertialRig.add(outerShellMesh);
 
-  // Subtle machined visor-lock hinge bosses tucked into extreme upper-left & upper-right brow corners (±0.915, +0.86 NDC)
-  const bossGeo = trackGeo(new THREE.CylinderGeometry(0.0085, 0.0095, 0.006, 12));
+  // Subtle dark-anodized visor-lock hinge bosses tucked into outer shell rim (±0.955, +0.91 NDC)
+  const bossGeo = trackGeo(new THREE.CylinderGeometry(0.0068, 0.0076, 0.005, 12));
   bossGeo.rotateX(Math.PI * 0.5);
+  const helmetBossMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x161922,
+      emissive: 0x05060a,
+      emissiveIntensity: 0.08,
+      metalness: 0.42,
+      roughness: 0.72,
+      envMapIntensity: 0.16,
+      depthTest: true,
+      depthWrite: true,
+    })
+  );
   const hingePosX = HINGE_BOSS_NDC_X * (-HINGE_BOSS_Z * BASE_TAN_H);
   const hingePosY = HINGE_BOSS_NDC_Y * (-HINGE_BOSS_Z * BASE_TAN_V);
   for (const side of [-1, 1] as const) {
-    const boss = new THREE.Mesh(bossGeo, helmetAccentMat);
+    const boss = new THREE.Mesh(bossGeo, helmetBossMat);
     boss.position.set(side * hingePosX, hingePosY, HINGE_BOSS_Z);
     boss.rotation.y = -side * 0.35;
     boss.frustumCulled = false;
@@ -1112,6 +1124,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const oceanGlintGlare = cachedPreset.id === 'open_ocean' ? 0.26 : 0.0;
       const polarAuroraGlare =
         cachedPreset.id === 'polar_aurora' ? (tempC < 0 ? 0.42 : 0.32) : 0.0;
+      const twilightRidgeGlare =
+        cachedPreset.id === 'twilight_ridge' ? (tempC < 0 ? 0.34 : 0.24) : 0.0;
       const volcanicCalderaGlare =
         cachedPreset.id === 'volcanic_caldera' ? 0.48 : 0.0;
       const baseClimateGlare = Math.max(
@@ -1119,6 +1133,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
         alpineSnowGlare,
         oceanGlintGlare,
         polarAuroraGlare,
+        twilightRidgeGlare,
         volcanicCalderaGlare,
         0.12
       );

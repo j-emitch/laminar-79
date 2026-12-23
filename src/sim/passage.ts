@@ -531,36 +531,10 @@ export class Passage {
       return;
     }
 
-    // 3. Default North / South circuit passage (preserves exact existing return & abort semantics)
-    const direction = nose.z < 0 ? 1 : -1;
-    const circuitDest = adjacentWorld(f.world, direction);
-    const circuitAligned = Math.abs(nose.z) >= 0.55 && Math.abs(nose.x) <= Math.abs(nose.z);
-    if (circuitAligned) {
-      const progress = (player.prevPos.z - player.pos.z) * direction;
-      if (f.destination && f.destination !== circuitDest) {
-        this.reset(f);
-        return;
-      }
-      if (progress <= 0 && !f.destination) return;
-      f.destination = circuitDest;
-      this.meters = clamp(this.meters + progress, 0, PASSAGE_LENGTH);
-      const frac = this.progressFraction();
-      f.transit = frac;
-      f.breakoutProgress = frac;
-      if (this.meters >= PASSAGE_LENGTH && progress > 0 && nose.y < -0.12 && player.vel.y < -6) {
-        f.transit = 1;
-        f.breakoutProgress = 1;
-      }
-      return;
-    }
-
-    // 4. Turning off-axis from an active North/South passage aborts immediately; otherwise,
-    //    auto-lock onto a non-circuit beacon only after sustained steady level alignment within ±12°
-    if (f.destination) {
-      this.reset(f, true);
-      return;
-    }
+    // 3. Check exact ±12° non-circuit beacon auto-lock FIRST before falling back to N/S circuit cone,
+    //    only after steady level alignment and when not already locked or in circuit-abort cooldown.
     if (
+      !f.destination &&
       this.circuitAbortCooldownTicks <= 0 &&
       horizNoseLen >= 0.55 &&
       Math.abs(player.omega.y) < AUTO_LOCK_OMEGA_MAX &&
@@ -600,5 +574,37 @@ export class Passage {
     }
     this.nonCircuitDwellTicks = 0;
     this.nonCircuitCandidate = null;
+
+    // 4. Default North / South circuit passage: acquire within ±26° (keeps NE/SE/NW non-circuit worlds clear),
+    //    hold active lock within ±45° (symmetric with Step 2 non-circuit ±44° hysteresis)
+    const direction = nose.z < 0 ? 1 : -1;
+    const circuitDest = adjacentWorld(f.world, direction);
+    const holdingCircuit = f.destination === circuitDest;
+    const circuitMaxTan = holdingCircuit ? 1.0 : 0.49;
+    const circuitAligned = Math.abs(nose.z) >= 0.55 && Math.abs(nose.x) <= Math.abs(nose.z) * circuitMaxTan;
+    if (circuitAligned) {
+      const progress = (player.prevPos.z - player.pos.z) * direction;
+      if (f.destination && f.destination !== circuitDest) {
+        this.reset(f);
+        return;
+      }
+      if (progress <= 0 && !f.destination) return;
+      f.destination = circuitDest;
+      this.meters = clamp(this.meters + progress, 0, PASSAGE_LENGTH);
+      const frac = this.progressFraction();
+      f.transit = frac;
+      f.breakoutProgress = frac;
+      if (this.meters >= PASSAGE_LENGTH && progress > 0 && nose.y < -0.12 && player.vel.y < -6) {
+        f.transit = 1;
+        f.breakoutProgress = 1;
+      }
+      return;
+    }
+
+    // 5. Turning off-axis from an active North/South passage aborts immediately
+    if (f.destination) {
+      this.reset(f, true);
+      return;
+    }
   }
 }

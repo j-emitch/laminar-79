@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getCockpitPbrMaps, type CockpitPbrLibrary } from '../cockpit/pbrTextures';
+import { mergeStaticGeometries } from '../perf/geometryOptimizer';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -174,6 +175,92 @@ function getSafePbrMaps(): CockpitPbrLibrary | null {
   return getCockpitPbrMaps();
 }
 
+/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
+function batchStaticSubtree(
+  root: THREE.Object3D,
+  skipObjects: ReadonlySet<THREE.Object3D>,
+  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
+  namePrefix: string
+): void {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+
+  interface Bucket {
+    mat: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    meshes: THREE.Mesh[];
+    geos: THREE.BufferGeometry[];
+  }
+  const buckets = new Map<string, Bucket>();
+
+  const collect = (obj: THREE.Object3D): void => {
+    if (obj !== root && skipObjects.has(obj)) return;
+    if (obj !== root) {
+      const asAny = obj as {
+        isInstancedMesh?: boolean;
+        isPoints?: boolean;
+        isLine?: boolean;
+        isSkinnedMesh?: boolean;
+        isMesh?: boolean;
+      };
+      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
+      if (asAny.isMesh) {
+        const mesh = obj as THREE.Mesh;
+        if (!Array.isArray(mesh.material) && mesh.geometry) {
+          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
+          if (relMat.determinant() > 0) {
+            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
+            let b = buckets.get(key);
+            if (!b) {
+              b = {
+                mat: mesh.material,
+                castShadow: mesh.castShadow,
+                receiveShadow: mesh.receiveShadow,
+                renderOrder: mesh.renderOrder,
+                meshes: [],
+                geos: [],
+              };
+              buckets.set(key, b);
+            }
+            const cloned = mesh.geometry.clone();
+            cloned.applyMatrix4(relMat);
+            b.meshes.push(mesh);
+            b.geos.push(cloned);
+          }
+        }
+      }
+    }
+    const children = obj.children.slice();
+    for (let i = 0; i < children.length; i++) {
+      collect(children[i]);
+    }
+  };
+  collect(root);
+
+  let idx = 0;
+  for (const b of buckets.values()) {
+    if (b.meshes.length >= 2) {
+      const mergedGeo = trackGeo(mergeStaticGeometries(b.geos));
+      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
+      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
+      mergedMesh.castShadow = b.castShadow;
+      mergedMesh.receiveShadow = b.receiveShadow;
+      mergedMesh.renderOrder = b.renderOrder;
+      root.add(mergedMesh);
+      for (let i = 0; i < b.meshes.length; i++) {
+        const m = b.meshes[i];
+        if (m.parent) m.parent.remove(m);
+      }
+    }
+    for (let i = 0; i < b.geos.length; i++) {
+      b.geos[i].dispose();
+    }
+  }
+}
+
 interface LoftStation {
   z: number;
   pts: ReadonlyArray<readonly [number, number]>;
@@ -333,13 +420,15 @@ function cockpitOuterRing(
 }
 
 /** Compute smooth keyframed boarding transition state into `out` (strictly zero-GC). */
-function computeSolDrifterKeyframes(
+export function computeSolDrifterKeyframes(
   state: BoardingTransitionState,
   progress: number,
   out: BoardingTransitionState
 ): void {
   // Read immutable source fields before writing `out` so callers may safely alias state === out
   const direction = state.direction;
+  const fromMode = state.fromMode;
+  const toMode = state.toMode;
   const p = clamp(safeFinite(progress, 0), 0, 1);
   // Symmetric reverse parameter u: 0 = seated & sealed cockpit, 1 = standing wing-side & open craft
   const u = direction === 'dismount' ? p : 1 - p;
@@ -435,6 +524,10 @@ function computeSolDrifterKeyframes(
     lookLZ = cubicBezier1D(LOOK_J_Z, LOOK_M1_Z, LOOK_M2_Z, LOOK_P3_Z, extU);
   }
 
+  out.active = p < 1;
+  out.direction = direction;
+  out.fromMode = fromMode;
+  out.toMode = toMode;
   out.progress = p;
   out.durationSec = MOUNT_DURATION_SEC;
   out.craftTier = 'sol_drifter';
@@ -442,6 +535,11 @@ function computeSolDrifterKeyframes(
   out.rampDeploy = rampDeploy;
   out.pilotPose = pose;
   out.pilotYaw = yaw + localYaw;
+  out.parkedCraftPos.x = px;
+  out.parkedCraftPos.y = py;
+  out.parkedCraftPos.z = pz;
+  out.parkedCraftYaw = yaw;
+  out.parkedOnWater = onWater;
 
   writeCraftLocalToWorld(px, py, pz, cosY, sinY, lx, ly, lz, out.pilotWorldPos);
   writeCraftLocalToWorld(px, py, pz, cosY, sinY, camLX, camLY, camLZ, out.cameraPos);
@@ -1456,6 +1554,21 @@ export function createSolDrifterMount(): CraftMountSequence {
   nosePod.position.set(0, 0.12, -2.76);
   waterFloatGroup.add(nosePod);
   waterFloatGroup.visible = false;
+
+  // Batch static same-material sub-meshes while keeping every articulated/visibility-toggled node intact.
+  const solSkip = new Set<THREE.Object3D>([
+    canopyPivot,
+    ladderHatchPivot,
+    ladderUpperPivot,
+    waterFloatGroup,
+    ...strutMeshes,
+    ...lightPools,
+  ]);
+  batchStaticSubtree(parkedRoot, solSkip, trackGeo, 'sol_body');
+  batchStaticSubtree(canopyPivot, new Set(), trackGeo, 'sol_canopy');
+  batchStaticSubtree(ladderUpperPivot, new Set([ladderLowerPivot, ...upperRungs]), trackGeo, 'sol_ladder_u');
+  batchStaticSubtree(ladderLowerPivot, new Set(lowerRungs), trackGeo, 'sol_ladder_l');
+  batchStaticSubtree(waterFloatGroup, new Set(), trackGeo, 'sol_floats');
 
   // --- Dynamic Pose State (zero-GC primitive tracking) ---
   let disposed = false;
