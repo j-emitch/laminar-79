@@ -706,6 +706,8 @@ export class CoandaRadialAero implements AeroModel {
     airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
+    const rhoNorm = clamp(rho / 1.225, 0, 2);
+    const aeroGate = smoothstep(0.005, 0.08, clamp(rho / 1.225, 0, 1));
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
     const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
     const airspeed = vLen(vRelBody);
@@ -805,7 +807,8 @@ export class CoandaRadialAero implements AeroModel {
 
       if (sectorJet > 0) {
         // Coandă turning efficiency: attached jet curves downward over convex rim generating +Y lift
-        const liftY = sectorJet * (0.48 + 0.52 * nextAtt) * verticalCushionScale * hoverCushionBoost;
+        const liftY =
+          sectorJet * (0.48 + 0.52 * nextAtt) * verticalCushionScale * hoverCushionBoost * aeroGate;
         // Forward propulsion vectoring from aft sectors + snappy holonomic lateral slide from side sectors!
         const forwardPush = sectorJet * 0.74 * (0.55 + 0.45 * throttle);
         const lateralPush = slideCmd * sectorJet * 1.65 * (0.4 + 0.6 * nextAtt);
@@ -815,7 +818,7 @@ export class CoandaRadialAero implements AeroModel {
         coandaLiftTotal += liftY;
 
         // Vertical rim lift creates pitch/roll torque (bounded passive imbalance so gimbal & trim retain full authority)
-        const torqueLiftY = sectorJet * (0.48 + 0.52 * (0.62 + 0.38 * nextAtt));
+        const torqueLiftY = sectorJet * (0.48 + 0.52 * (0.62 + 0.38 * nextAtt)) * aeroGate;
         torqueBody = vAdd(torqueBody, vCross(rSector, vec3(0, torqueLiftY, 0)));
       }
     }
@@ -824,7 +827,6 @@ export class CoandaRadialAero implements AeroModel {
     avgAttach /= this.numSectors;
 
     // Holonomic slide arrest: when Q/E is released, radial Coandă curtain / body drag damps residual lateral drift smoothly (0 N in vacuum)
-    const rhoNorm = clamp(rho / 1.225, 0, 2);
     forceBody.x -= vRelBody.x * 75 * rhoNorm * (1 - Math.abs(slideCmd));
 
     // 2. High-Speed Low-Aspect-Ratio Lifting Body with Polhamus Vortex Lift:
@@ -879,9 +881,9 @@ export class CoandaRadialAero implements AeroModel {
     torqueBody.y -= slideCmd * (620 * clamp(jetPower, 0, 1.2) + qCtrl * 0.28);
 
     // Natural aerodynamic + active Coandă rate damping
-    torqueBody.x -= craft.omega.x * (2100 + qBody * 0.25);
-    torqueBody.y -= craft.omega.y * (1900 + qBody * 0.2);
-    torqueBody.z -= craft.omega.z * (2100 + qBody * 0.25);
+    torqueBody.x -= craft.omega.x * (2100 * aeroGate + qBody * 0.25);
+    torqueBody.y -= craft.omega.y * (1900 * aeroGate + qBody * 0.2);
+    torqueBody.z -= craft.omega.z * (2100 * aeroGate + qBody * 0.25);
 
     // 3. Central Turborotor Gyroscopic Precession: tau_gyro = -omega x L_rotor
     // Pitching the saucer couples into roll — cancelled when Counter-Rotating Rotor upgrade is installed!
@@ -992,6 +994,8 @@ export class PlasmaSheathAero implements AeroModel {
     airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
+    const rhoNorm = clamp(rho / 1.225, 0, 2);
+    const aeroGate = smoothstep(0.005, 0.08, clamp(rho / 1.225, 0, 1));
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
     const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
     const airspeed = vLen(vRelBody);
@@ -1055,14 +1059,14 @@ export class PlasmaSheathAero implements AeroModel {
     const boostExtra = prop
       ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
       : 0;
+    const rhoThrustScale = 0.45 + 0.55 * (rho / 1.225);
     const activeThrustFrac = Math.max(0, craft.controls.throttle) + boostExtra;
-    const thrust = activeThrustFrac * this.maxThrust * bleedThrustScale;
+    const thrust = activeThrustFrac * this.maxThrust * rhoThrustScale * bleedThrustScale;
     const poweredBody = vec3(
-      craft.controls.yaw * 2800 * activeThrustFrac * bleedThrustScale,
+      craft.controls.yaw * 2800 * activeThrustFrac * rhoThrustScale * bleedThrustScale,
       0,
       -thrust
     );
-    const rhoNorm = clamp(rho / 1.225, 0, 2);
     forceBody.x += craft.controls.yaw * clamp(qBody, 0, 9000) * 0.35;
     forceBody.x -= vRelBody.x * 55 * rhoNorm * (1 - Math.abs(craft.controls.yaw));
 
@@ -1091,7 +1095,7 @@ export class PlasmaSheathAero implements AeroModel {
     // Razor-sharp control authority with high-G AoA pitch damping & optional SAS/TRIM-HOLD augmentation
     const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBody);
     const qCapped = clamp(qBody, 0, 12000);
-    const authority = 1 + clamp(qCapped / 5000, 0.35, 1.5);
+    const authority = (1 + clamp(qCapped / 5000, 0.35, 1.5)) * aeroGate;
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.8, 0, 0.55);
     const crispMultT3 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmdT3 = clamp(
@@ -1103,10 +1107,10 @@ export class PlasmaSheathAero implements AeroModel {
     const yawCmdT3 = clamp(craft.controls.yaw + lawAug.yaw, -1.3, 1.3);
     const torqueBody = vec3(
       pitchCmdT3 * 8200 * authority -
-        craft.omega.x * (3600 + qCapped * 0.32) * highAoADamp - alpha * qCapped * 0.85,
-      -yawCmdT3 * 6400 * authority - craft.omega.y * (3100 + qCapped * 0.28) - beta * qCapped * 1.2,
+        craft.omega.x * (3600 * aeroGate + qCapped * 0.32) * highAoADamp - alpha * qCapped * 0.85,
+      -yawCmdT3 * 6400 * authority - craft.omega.y * (3100 * aeroGate + qCapped * 0.28) - beta * qCapped * 1.2,
       -rollCmdT3 * 10500 * authority -
-        craft.omega.z * (3900 + qCapped * 0.34) +
+        craft.omega.z * (3900 * aeroGate + qCapped * 0.34) +
         wingWakeAsym * 310 * rhoNorm
     );
 
@@ -1200,6 +1204,8 @@ export class WaveriderAero implements AeroModel {
     airTrimPitch = craft.controls.trimPitch ?? 0
   ): WrenchResult {
     const rho = centerFlow.density;
+    const rhoNorm = clamp(rho / 1.225, 0, 2);
+    const aeroGate = smoothstep(0.005, 0.08, clamp(rho / 1.225, 0, 1));
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
     const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
     const airspeed = vLen(vRelBody);
@@ -1258,8 +1264,26 @@ export class WaveriderAero implements AeroModel {
     const shockLiftBoost = 1 + 0.16 * sig * (1 + 0.25 * machTransition) + 0.065 * machTransition;
     const cl = clamp(polar.cl * shockLiftBoost * iceLiftScale, -2.3, 2.5);
 
-    const liftMag = qBody * craft.wingArea * cl;
-    const dragMag = qBody * craft.wingArea * effectiveCd;
+    // Airborne low-water hydrofoil cushion & spray-drag stabilization (agl <= 8 m over water).
+    // FlowSample has no overWater field, so read craft.aero.overWater updated from terrain sampling.
+    const overWater = Boolean(craft.aero?.overWater);
+    let hydroCl = 0;
+    let hydroCd = 0;
+    let hydroCushion = 0;
+    if (overWater && agl <= 8.0 && airspeed > 6.0 && aeroGate > 0) {
+      const proximity = 1 - smoothstep(0.5, 8.0, Math.max(0, agl));
+      const cushion = proximity * (0.28 + 0.72 * sig) * aeroGate;
+      if (cushion > 0) {
+        const speedFactor = clamp(airspeed / 65, 0, 1.4);
+        hydroCushion = cushion;
+        hydroCl = 0.14 * cushion * (0.5 + 0.5 * speedFactor);
+        hydroCd = 0.012 * proximity * (1 - 0.45 * sig) * aeroGate;
+      }
+    }
+    const totalCl = cl + hydroCl;
+    const totalCd = effectiveCd + hydroCd;
+    const liftMag = qBody * craft.wingArea * totalCl;
+    const dragMag = qBody * craft.wingArea * totalCd;
 
     // Convectively lagged tail downwash: (prev, polar.cl, aspectRatio=6.4, tailArmM=4.2, airspeed, dt)
     const prevTailDownwash = craft._tailDownwashRad ?? 0;
@@ -1297,7 +1321,6 @@ export class WaveriderAero implements AeroModel {
       0,
       -thrust
     );
-    const rhoNorm = clamp(rho / 1.225, 0, 2);
     forceBody.x += craft.controls.yaw * clamp(qBody, 0, 10000) * 0.28;
     forceBody.x -= vRelBody.x * 62 * rhoNorm * (1 - Math.abs(craft.controls.yaw));
     forceBody = vAdd(forceBody, poweredBody);
@@ -1326,7 +1349,7 @@ export class WaveriderAero implements AeroModel {
     // Crisp control authority with propulsion crispness, SAS/TRIM-HOLD law, transonic damping & lagged tail downwash pitch trim
     const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBody);
     const qCapped = clamp(qBody, 0, 14000);
-    const authority = 1 + clamp(qCapped / 5400, 0.38, 1.55);
+    const authority = (1 + clamp(qCapped / 5400, 0.38, 1.55)) * aeroGate;
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.9, 0, 0.6);
     const transonicDamp = 1 + 0.18 * transonicTrim;
     const crispMult = 1 + (prop?.controlCrispness ?? 0);
@@ -1342,15 +1365,21 @@ export class WaveriderAero implements AeroModel {
 
     const torqueBody = vec3(
       pitchCmd * 8800 * authority -
-        craft.omega.x * (3900 + qCapped * 0.34) * highAoADamp * transonicDamp -
+        craft.omega.x * (3900 * aeroGate + qCapped * 0.34) * highAoADamp * transonicDamp -
         alpha * qCapped * 0.92 +
         machCenterShift +
         downwashPitchTrim,
-      -yawCmd * 6800 * authority - craft.omega.y * (3300 + qCapped * 0.3) - beta * qCapped * 1.35,
+      -yawCmd * 6800 * authority - craft.omega.y * (3300 * aeroGate + qCapped * 0.3) - beta * qCapped * 1.35,
       -rollCmd * 11200 * authority -
-        craft.omega.z * (4100 + qCapped * 0.36) * transonicDamp +
+        craft.omega.z * (4100 * aeroGate + qCapped * 0.36) * transonicDamp +
         wingWakeAsym * 360 * rhoNorm
     );
+    if (hydroCushion > 0) {
+      const vertical = qInvRotateVec(craft.quat, vec3(0, 1, 0));
+      const speedFactor = clamp(airspeed / 65, 0, 1.4);
+      torqueBody.x += hydroCushion * 900 * clamp(1 - Math.abs(alpha) / 0.35, 0, 1) * speedFactor;
+      torqueBody.z -= craft.omega.z * hydroCushion * (1800 + qCapped * 0.18) + vertical.x * hydroCushion * 1100;
+    }
 
     // Asymmetric port/starboard wing separation & aeroelastic response
     const asymShift = clamp((beta * 0.26 + wingWakeAsym * 0.016) * (1 - sepX + 0.16), -0.25, 0.25);
@@ -1406,8 +1435,8 @@ export class WaveriderAero implements AeroModel {
       torqueBody,
       liftTotal: liftMag,
       dragTotal: dragMag,
-      effectiveCl: cl,
-      effectiveCd,
+      effectiveCl: totalCl,
+      effectiveCd: totalCd,
       alpha,
       beta,
       alphaDot,

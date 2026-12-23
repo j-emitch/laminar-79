@@ -225,6 +225,9 @@ export class DiscoSynthAudio {
   private lastCueTime = -10;
   private breathPhase = 0;
   private lastUpdateAudioTime = -1;
+  private avionicsGain: GainNode | null = null;
+  private aircraftAudioActive = true;
+  private aircraftAudioSilenced = false;
 
   // D Dorian 1979 cosmic-disco bassline (16 steps, Hz)
   private readonly bassPatternHz = [
@@ -471,7 +474,7 @@ export class DiscoSynthAudio {
     this.glocMuffleFilter = glocMuffleFilter;
 
     const cabinBus = ctx.createGain();
-    cabinBus.gain.value = 1.0;
+    cabinBus.gain.value = this.aircraftAudioActive ? 1.0 : 0.0001;
     cabinBus.connect(glocMuffleFilter);
     this.cabinBus = cabinBus;
 
@@ -1105,13 +1108,14 @@ export class DiscoSynthAudio {
     avionicsFilter.type = 'lowpass';
     avionicsFilter.frequency.value = 540;
     const avionicsGain = ctx.createGain();
-    avionicsGain.gain.value = 0.0042;
+    avionicsGain.gain.value = this.aircraftAudioActive ? 0.0042 : 0.0001;
     avionicsOsc.connect(avionicsFilter);
     avionicsSubOsc.connect(avionicsFilter);
     avionicsFilter.connect(avionicsGain);
     avionicsGain.connect(cabinBus);
     avionicsOsc.start();
     avionicsSubOsc.start();
+    this.avionicsGain = avionicsGain;
 
     // Amphibious Speeder dry bus (direct to masterGain so external speeder rides bypass cockpit cabinConvolver)
     const speederBus = ctx.createGain();
@@ -1277,6 +1281,53 @@ export class DiscoSynthAudio {
     }
   }
 
+  /**
+   * Silence or restore aircraft cabin + continuous headset-only loops when switching
+   * between `'aircraft'` flight and external `'boarding'` / `'hoverboard'` / `'windsurf'` modes.
+   */
+  public setAircraftAudioActive(active: boolean): void {
+    const prevActive = this.aircraftAudioActive;
+    this.aircraftAudioActive = active;
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    if (!active) {
+      if (this.aircraftAudioSilenced) return;
+      this.aircraftAudioSilenced = true;
+      this.safeSetTarget(this.cabinBus?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.o2BreathGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.gSuitGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.stallShakerGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.lockGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.avionicsGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.choirGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.wakeGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.buffetGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.groundEffectGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.venturiGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.ridgeHowlToneGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.flapRushGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.gStressGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.waveriderGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.agsmStrainGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.reentryGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.volcanicGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.auroraGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.windGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.turbineGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.06);
+      return;
+    }
+
+    if (prevActive && !this.aircraftAudioSilenced) return;
+    this.aircraftAudioSilenced = false;
+    this.safeSetTarget(this.cabinBus?.gain, 1.0, now, 0.08);
+    this.safeSetTarget(this.avionicsGain?.gain, 0.0042, now, 0.08);
+  }
+
   public isMuted(): boolean {
     return this.muted;
   }
@@ -1288,6 +1339,7 @@ export class DiscoSynthAudio {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
+    if (!this.aircraftAudioActive) return;
 
     // 1. Continuous physics-coupled timbre layers (strictly finite-guarded!)
     const safeSpeed = Number.isFinite(signals.playerAirspeed) ? signals.playerAirspeed : 70;
@@ -1453,7 +1505,10 @@ export class DiscoSynthAudio {
       }
     }
     if (this.flapRushGain && this.flapRushFilter) {
-      if (safeFlap > 0.03) {
+      const rhoSample = craft?.flowSample?.density;
+      const hasAir =
+        panel.air && (typeof rhoSample !== 'number' || !Number.isFinite(rhoSample) || rhoSample > 0.02);
+      if (hasAir && safeFlap > 0.03) {
         const qFactor = clamp(safeSpeed / 88, 0.35, 1.45);
         const rushVol = clamp(safeFlap * qFactor * 0.125, 0.0001, 0.16);
         const rushFreq = 340 + safeFlap * 310 + qFactor * 220;
@@ -3638,6 +3693,9 @@ export class DiscoSynthAudio {
     foilActive: boolean,
     sailBillow: number
   ): void {
+    if (mode !== 'aircraft') {
+      this.setAircraftAudioActive(false);
+    }
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
@@ -4055,6 +4113,222 @@ export class DiscoSynthAudio {
       }
     }
     this.speederPersistentNodes.length = 0;
+
+    for (let i = 0; i < this.choirOscs.length; i++) {
+      const osc = this.choirOscs[i];
+      try {
+        if (typeof osc.stop === 'function') osc.stop();
+      } catch {
+        // Ignore already-stopped oscillators during shutdown.
+      }
+      try {
+        osc.disconnect();
+      } catch {
+        // Ignore already-disconnected oscillators.
+      }
+    }
+    this.choirOscs.length = 0;
+
+    const nonSpeederOscs: Array<OscillatorNode | null> = [
+      this.lockOsc,
+      this.groundEffectOsc,
+      this.ridgeHowlOsc,
+      this.calderaSubOsc,
+      this.gStressOsc1,
+      this.gStressOsc2,
+      this.waveriderOsc1,
+      this.waveriderOsc2,
+      this.agsmStrainOsc,
+      this.stallShakerOsc,
+      this.turbineOsc1,
+      this.turbineOsc2,
+      this.auroraOsc1,
+      this.auroraOsc2,
+      this.auroraOsc3,
+    ];
+    for (let i = 0; i < nonSpeederOscs.length; i++) {
+      const osc = nonSpeederOscs[i];
+      if (!osc) continue;
+      try {
+        if (typeof osc.stop === 'function') osc.stop();
+      } catch {
+        // Ignore already-stopped oscillators during shutdown.
+      }
+      try {
+        osc.disconnect();
+      } catch {
+        // Ignore already-disconnected oscillators.
+      }
+    }
+
+    const nonSpeederNodes: Array<AudioNode | null> = [
+      this.compressor,
+      this.masterGain,
+      this.cabinBus,
+      this.glocMuffleFilter,
+      this.headsetBus,
+      this.bassFilter,
+      this.choirGain,
+      this.lockGain,
+      this.wakeFilterL,
+      this.wakeFilterR,
+      this.wakePannerL,
+      this.wakePannerR,
+      this.wakeGain,
+      this.buffetFilter,
+      this.buffetGain,
+      this.groundEffectFilter,
+      this.groundEffectGain,
+      this.venturiFilter,
+      this.ridgeHowlFilterL,
+      this.ridgeHowlFilterR,
+      this.ridgeHowlPannerL,
+      this.ridgeHowlPannerR,
+      this.ridgeHowlToneGain,
+      this.venturiGain,
+      this.calderaSubFilter,
+      this.calderaBoilFilter,
+      this.calderaPanner,
+      this.calderaGain,
+      this.flapRushFilter,
+      this.flapRushGain,
+      this.gStressNoiseFilter,
+      this.gStressToneFilter,
+      this.gStressGain,
+      this.waveriderFilter,
+      this.waveriderNoiseFilter,
+      this.waveriderGain,
+      this.agsmStrainFilter,
+      this.agsmStrainGain,
+      this.reentryRoarFilter,
+      this.reentryCrackleFilter,
+      this.reentryGain,
+      this.o2BreathFilter,
+      this.o2BreathGain,
+      this.gSuitFilter,
+      this.gSuitGain,
+      this.stallShakerGain,
+      this.windFilter,
+      this.windSheenFilterL,
+      this.windSheenFilterR,
+      this.windSheenPannerL,
+      this.windSheenPannerR,
+      this.windGain,
+      this.turbineHarmMix,
+      this.turbineFilter,
+      this.turbineGain,
+      this.volcanicSubFilter,
+      this.volcanicMidFilter,
+      this.volcanicGain,
+      this.auroraPadFilter,
+      this.auroraWindFilter,
+      this.auroraGain,
+      this.waterfallLowFilter,
+      this.waterfallMidFilter,
+      this.waterfallPanner,
+      this.waterfallGain,
+      this.biomeTexFilter,
+      this.biomeTexPanner,
+      this.biomeTexGain,
+      this.avionicsGain,
+    ];
+    for (let i = 0; i < nonSpeederNodes.length; i++) {
+      const node = nonSpeederNodes[i];
+      if (!node) continue;
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes.
+      }
+    }
+
+    this.compressor = null;
+    this.masterGain = null;
+    this.cabinBus = null;
+    this.glocMuffleFilter = null;
+    this.headsetBus = null;
+    this.bassFilter = null;
+    this.choirGain = null;
+    this.lockGain = null;
+    this.lockOsc = null;
+    this.wakeFilterL = null;
+    this.wakeFilterR = null;
+    this.wakePannerL = null;
+    this.wakePannerR = null;
+    this.wakeGain = null;
+    this.buffetFilter = null;
+    this.buffetGain = null;
+    this.groundEffectOsc = null;
+    this.groundEffectFilter = null;
+    this.groundEffectGain = null;
+    this.venturiFilter = null;
+    this.ridgeHowlFilterL = null;
+    this.ridgeHowlFilterR = null;
+    this.ridgeHowlPannerL = null;
+    this.ridgeHowlPannerR = null;
+    this.ridgeHowlOsc = null;
+    this.ridgeHowlToneGain = null;
+    this.venturiGain = null;
+    this.calderaSubFilter = null;
+    this.calderaBoilFilter = null;
+    this.calderaSubOsc = null;
+    this.calderaPanner = null;
+    this.calderaGain = null;
+    this.flapRushFilter = null;
+    this.flapRushGain = null;
+    this.gStressNoiseFilter = null;
+    this.gStressToneFilter = null;
+    this.gStressOsc1 = null;
+    this.gStressOsc2 = null;
+    this.gStressGain = null;
+    this.waveriderOsc1 = null;
+    this.waveriderOsc2 = null;
+    this.waveriderFilter = null;
+    this.waveriderNoiseFilter = null;
+    this.waveriderGain = null;
+    this.agsmStrainFilter = null;
+    this.agsmStrainOsc = null;
+    this.agsmStrainGain = null;
+    this.reentryRoarFilter = null;
+    this.reentryCrackleFilter = null;
+    this.reentryGain = null;
+    this.o2BreathFilter = null;
+    this.o2BreathGain = null;
+    this.gSuitFilter = null;
+    this.gSuitGain = null;
+    this.stallShakerOsc = null;
+    this.stallShakerGain = null;
+    this.windFilter = null;
+    this.windSheenFilterL = null;
+    this.windSheenFilterR = null;
+    this.windSheenPannerL = null;
+    this.windSheenPannerR = null;
+    this.windGain = null;
+    this.turbineOsc1 = null;
+    this.turbineOsc2 = null;
+    this.turbineHarmMix = null;
+    this.turbineFilter = null;
+    this.turbineGain = null;
+    this.lastTurbineTier = null;
+    this.volcanicSubFilter = null;
+    this.volcanicMidFilter = null;
+    this.volcanicGain = null;
+    this.auroraOsc1 = null;
+    this.auroraOsc2 = null;
+    this.auroraOsc3 = null;
+    this.auroraPadFilter = null;
+    this.auroraWindFilter = null;
+    this.auroraGain = null;
+    this.waterfallLowFilter = null;
+    this.waterfallMidFilter = null;
+    this.waterfallPanner = null;
+    this.waterfallGain = null;
+    this.biomeTexFilter = null;
+    this.biomeTexPanner = null;
+    this.biomeTexGain = null;
+    this.avionicsGain = null;
+    this.aircraftAudioActive = true;
+    this.aircraftAudioSilenced = false;
 
     this.speederBus = null;
     this.hbHumOsc1 = null;

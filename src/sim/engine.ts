@@ -625,7 +625,8 @@ export class FluidSimEngine {
     const specificEnergy = cfg.pos.y + (speed * speed) / (2 * gSurface);
     const rho = cSample.airDensityKgM3 * (this.gravity.system.seaLevelDensity / 1.225);
     const speedOfSound = computeSpeedOfSound(initTempC);
-    const machNumber = speed / Math.max(100, speedOfSound);
+    const machNumber =
+      (speed / Math.max(100, speedOfSound)) * smoothstep(0.005, 0.04, clamp(rho / 1.225, 0, 1));
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const initThermo = createAeroThermoState();
     // TerrainField.sample() already measures agl above the water surface when overWater === true
@@ -791,8 +792,13 @@ export class FluidSimEngine {
         slingshotChain: 0,
         reentryHeatFactor: 0,
         maxQFactor: 0,
-        karmanFraction: clamp(cfg.pos.y / Math.max(200, this.atmoProfile.karmanAltitudeM), 0, 2),
-        atmosphereLayer: classifyAtmosphereLayer(cfg.pos.y, this.atmoProfile),
+        karmanFraction: expedition
+          ? clamp(cfg.pos.y / Math.max(200, this.atmoProfile.karmanAltitudeM), 0, 2)
+          : Math.min(0.95, clamp(cfg.pos.y / Math.max(200, this.atmoProfile.karmanAltitudeM), 0, 2)),
+        atmosphereLayer:
+          !expedition && classifyAtmosphereLayer(cfg.pos.y, this.atmoProfile) === 'EXOSPHERE'
+            ? 'MESOSPHERE'
+            : classifyAtmosphereLayer(cfg.pos.y, this.atmoProfile),
         entryCorridor: evaluateEntryCorridor(cfg.vel.y, speed, 0),
         breakoutDeltaVMs: computeBreakoutDeltaVRemaining(cfg.pos.y, speed, cfg.vel.y, this.atmoProfile),
         agsmActive: false,
@@ -2501,7 +2507,12 @@ export class FluidSimEngine {
         atmoProfile,
         this._maxQScratch
       );
-      const atmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
+      if (!expedition && aeroBreakout.karmanFraction > 0.95) {
+        aeroBreakout.karmanFraction = 0.95;
+      }
+      const rawAtmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
+      const atmosphereLayer =
+        !expedition && rawAtmosphereLayer === 'EXOSPHERE' ? 'MESOSPHERE' : rawAtmosphereLayer;
       const entryCorridor = evaluateEntryCorridor(
         craft.vel.y,
         airspeed,
@@ -2773,7 +2784,10 @@ export class FluidSimEngine {
         timingGrade: seqState.timingGrade,
         suctionPumpActive,
         shockCompression: craft.tier === 'chronos_dart' ? craft.controls.signature : 0,
-        hydrofoilTrim: craft.tier === 'chronos_dart' && cSample.overWater ? craft.controls.signature : 0,
+        hydrofoilTrim:
+          craft.tier === 'chronos_dart' && cSample.overWater && (tSample.agl <= 8.0 || wet)
+            ? craft.controls.signature
+            : 0,
         boundaryLayerSuction: suctionPumpActive ? 1 : 0,
         worldVolcanicFactor,
         worldAuroraFactor,
@@ -2788,7 +2802,9 @@ export class FluidSimEngine {
       dt,
       this.simTime,
       this.gravity,
-      this.terrain
+      this.terrain,
+      this.atmoProfile,
+      Boolean(this.getPlayer()?.flight?.expedition)
     );
 
     if (discStep.hits.length > 0) {

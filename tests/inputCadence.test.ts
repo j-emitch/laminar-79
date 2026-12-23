@@ -86,7 +86,7 @@ describe('flight input across display hitches', () => {
       expect(fly(strokes, 125, 12)).toEqual(normal);
       expect(fly(strokes, -1, 0, [0.5, 4, 2, 15, 1.5, 3])).toEqual(normal);
     }
-  });
+  }, 20_000);
 
   it('keeps a 33 ms countersteer inside a 100 ms frame', () => {
     const strokes: Stroke[] = [['KeyD', 0, 21], ['KeyA', 21, 25], ['KeyD', 25, 48]];

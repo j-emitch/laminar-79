@@ -201,20 +201,23 @@ export function computeStardustKeyframes(
   const waterLift = onWater ? WATER_HULL_LIFT_M : 0;
   const padY = onWater ? WATER_PAD_HEIGHT_M : 0;
 
-  // Symmetric door & plasma pad choreography:
-  // Closed/stowed at p=0 & p=1, open wide during camera exit/entry (p in [0.06, 0.94]).
+  // Continuous gull-wing door & plasma pad choreography driven by tBoard:
+  //   0.00 (parked outside) -> 0.25 idle crack / glow (eliminates park & re-mount snap)
+  //   0.00 -> 0.28 -> ramp smoothly 0.25 -> 1.0
+  //   0.28 -> 0.80 (ramp 0.76) -> hold wide open / full lift
+  //   0.80 (ramp 0.76) -> 1.00 (in flight) -> seal smoothly 1.0 -> 0.0
   const canopyOpen =
-    p <= 0.06
-      ? smoothstep(0.0, 0.06, p)
-      : p >= 0.94
-        ? 1 - smoothstep(0.94, 1.0, p)
-        : 1;
+    tBoard <= 0.28
+      ? lerp(0.25, 1.0, smoothstep(0.0, 0.28, tBoard))
+      : tBoard >= 0.80
+        ? 1.0 - smoothstep(0.80, 1.0, tBoard)
+        : 1.0;
   const rampDeploy =
-    p <= 0.18
-      ? smoothstep(0.0, 0.18, p)
-      : p >= 0.76
-        ? 1 - smoothstep(0.76, 1.0, p)
-        : 1;
+    tBoard <= 0.28
+      ? lerp(0.25, 1.0, smoothstep(0.0, 0.28, tBoard))
+      : tBoard >= 0.76
+        ? 1.0 - smoothstep(0.76, 1.0, tBoard)
+        : 1.0;
 
   // Keyframed pilot path:
   //   0.00 -> 0.28: step from wing-side onto glowing plasma pad lift column

@@ -63,6 +63,27 @@ function unifyStaticShadowFlags(
 
 const cachedStaticCockpitTextures = new Map<string, THREE.CanvasTexture>();
 
+/**
+ * Disposes all module-scoped static cockpit CanvasTexture caches and placard atlases,
+ * resetting map/reference caches so subsequent builds regenerate textures cleanly.
+ * Intended for full renderer teardown (`WorldRenderer.dispose()`); in-session tier
+ * switches keep these cached for 0-delta reuse.
+ */
+export function disposeCockpitStaticTextureCaches(): void {
+  for (const tex of cachedStaticCockpitTextures.values()) {
+    tex.dispose();
+  }
+  cachedStaticCockpitTextures.clear();
+  for (const tex of cachedCustomDialTextures.values()) {
+    tex.dispose();
+  }
+  cachedCustomDialTextures.clear();
+  if (cachedWhiskeyCompassTex) {
+    cachedWhiskeyCompassTex.dispose();
+    cachedWhiskeyCompassTex = null;
+  }
+}
+
 // Preserved exact matte interior and exterior-wing hexes verified at runtime by R2/R3/R4 tests.
 const PRESERVED_MATTE_HEXES = new Set<number>([
   0x0f1c1a,
@@ -443,13 +464,13 @@ function consolidateStaticCockpitPbr(
 
 /**
  * Shelf-pack unprotected static opaque placard / dial-face CanvasTexture meshes into
- * a single per-cockpit atlas texture registered on `disposableTextures` (0 GPU leaks).
+ * a module-cached atlas texture in `cachedStaticCockpitTextures` (released by
+ * `disposeCockpitStaticTextureCaches()` on full teardown; 0-delta in-session reuse).
  */
 function packStaticPlacardAtlas(
   root: THREE.Group,
   protectedObjects: ReadonlySet<THREE.Object3D>,
-  mutableMats: ReadonlySet<THREE.Material>,
-  disposableTextures: THREE.Texture[]
+  mutableMats: ReadonlySet<THREE.Material>
 ): void {
   if (typeof document === 'undefined') return;
   root.updateMatrixWorld(true);
@@ -595,7 +616,6 @@ function packStaticPlacardAtlas(
       atlasTex.needsUpdate = true;
       cachedStaticCockpitTextures.set(atlasKey, atlasTex);
     }
-    void disposableTextures;
 
     const geos: THREE.BufferGeometry[] = [];
     let totalVerts = 0;
@@ -1143,8 +1163,7 @@ function packStationaryEmissiveLeds(
 function finalizeCockpitBatch(
   root: THREE.Group,
   protectedObjects: Set<THREE.Object3D>,
-  pivotGroups: readonly THREE.Object3D[],
-  disposableTextures: THREE.Texture[] = []
+  pivotGroups: readonly THREE.Object3D[]
 ): () => void {
   const protectedMats = collectProtectedMaterials(root, protectedObjects, pivotGroups);
   const mutableMats = new Set<THREE.Material>();
@@ -1173,7 +1192,7 @@ function finalizeCockpitBatch(
   batchStaticSubtree(root, { protectedObjects, preserveNamed: true });
   consolidateStaticCockpitPbr(root, protectedObjects, mutableMats);
   mergeStaticBasicAndEmissiveTrim(root, protectedObjects, mutableMats);
-  packStaticPlacardAtlas(root, protectedObjects, mutableMats, disposableTextures);
+  packStaticPlacardAtlas(root, protectedObjects, mutableMats);
   return packStationaryEmissiveLeds(root, protectedObjects);
 }
 
@@ -2122,8 +2141,7 @@ function createMasterWarningPanel(
   root: THREE.Group,
   tier: CraftTierId,
   pbr: CockpitPbrLibrary,
-  protectedObjects: Set<THREE.Object3D>,
-  disposableTextures: THREE.Texture[]
+  protectedObjects: Set<THREE.Object3D>
 ): DynamicCockpitSubsystem {
   const cwpRoot = new THREE.Group();
   root.add(cwpRoot);
@@ -2390,7 +2408,6 @@ function createMasterWarningPanel(
     cachedStaticCockpitTextures.set(`map|${cwpAtlasKey}`, mapAtlas);
     cachedStaticCockpitTextures.set(`emi|${cwpAtlasKey}`, emiAtlas);
   }
-  void disposableTextures;
 
   const vertCount = tileSpecs.length * 6;
   const posArr = new Float32Array(vertCount * 3);
@@ -2735,7 +2752,7 @@ function createPeripheralCockpitHardware(
 
   for (const side of [-1, 1] as const) {
     const consoleGroup = new THREE.Group();
-    consoleGroup.position.set(side * 0.535, -0.345, -0.43);
+    consoleGroup.position.set(side * 0.58, -0.345, -0.43);
     consoleGroup.rotation.set(0.06, -side * 0.14, side * 0.44);
     periphGroup.add(consoleGroup);
 
@@ -2924,9 +2941,9 @@ function createPeripheralCockpitHardware(
 
     // Curved Braided Aerospace Cable Loom routing along outer sill up toward the A-pillar
     const cableCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.585, -0.32, -0.22),
-      new THREE.Vector3(side * 0.602, -0.285, -0.38),
-      new THREE.Vector3(side * 0.594, -0.235, -0.51),
+      new THREE.Vector3(side * 0.63, -0.32, -0.22),
+      new THREE.Vector3(side * 0.647, -0.285, -0.38),
+      new THREE.Vector3(side * 0.618, -0.235, -0.51),
       new THREE.Vector3(side * 0.592, -0.12, -0.562),
     ]);
     const cableGeo = new THREE.TubeGeometry(cableCurve, 18, 0.0115, 8, false);
@@ -2936,9 +2953,9 @@ function createPeripheralCockpitHardware(
 
     // Secondary thinner avionics wire bundle tucked alongside
     const wireCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(side * 0.568, -0.33, -0.24),
-      new THREE.Vector3(side * 0.584, -0.295, -0.4),
-      new THREE.Vector3(side * 0.578, -0.245, -0.52),
+      new THREE.Vector3(side * 0.613, -0.33, -0.24),
+      new THREE.Vector3(side * 0.629, -0.295, -0.4),
+      new THREE.Vector3(side * 0.602, -0.245, -0.52),
     ]);
     const wireMesh = new THREE.Mesh(
       new THREE.TubeGeometry(wireCurve, 14, 0.0058, 6, false),
@@ -2991,7 +3008,6 @@ function createPeripheralCockpitHardware(
     envMapIntensity: 0.12,
     emissive: 0x000000,
     emissiveIntensity: 0,
-    side: THREE.DoubleSide,
   });
   const cockpitRibMat = new THREE.MeshStandardMaterial({
     color: 0x191f28,
@@ -5838,8 +5854,7 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     root,
     tier,
     pbr,
-    protectedObjects,
-    disposableTextures
+    protectedObjects
   );
 
   const shared: SharedCockpitSystems = {
@@ -5917,8 +5932,9 @@ function createMiniNeedleDial(
   needle.position.y = radius * 0.3;
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0042, 0.003, 10), bezelMat);
   cap.rotation.x = Math.PI * 0.5;
-  needlePivot.add(needle, cap);
-  group.add(bezel, back, needlePivot);
+  cap.position.z = 0.0025;
+  needlePivot.add(needle);
+  group.add(bezel, back, cap, needlePivot);
   return {
     group,
     needlePivot,
@@ -6287,9 +6303,9 @@ function buildSolDrifterCockpit(
       ttFlag.rotation.z = Math.PI;
       const ttPin = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0036, 0.0042, 10), goldTrimMat);
       ttPin.rotation.x = Math.PI * 0.5;
-      ttPin.position.z = 0.0012;
-      telltalePivot.add(ttStem, ttFlag, ttPin);
-      g.add(telltalePivot);
+      ttPin.position.z = 0.015;
+      telltalePivot.add(ttStem, ttFlag);
+      g.add(telltalePivot, ttPin);
 
       // Physical knurled brass push-to-reset telltale knob on lower-right bezel flange
       const resetCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.0082, 0.008, 10), darkRecessMat);
@@ -6829,7 +6845,8 @@ function buildSolDrifterCockpit(
   kBaroBlade.position.y = 0.009;
   const kBaroHub = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.0044, 0.0034, 10), goldTrimMat);
   kBaroHub.rotation.x = Math.PI * 0.5;
-  t1BaroNeedlePivot.add(kBaroBlade, kBaroHub);
+  kBaroHub.position.z = 0.0038;
+  t1BaroNeedlePivot.add(kBaroBlade);
   const t1VacLedMat = new THREE.MeshStandardMaterial({
     color: 0x162e26,
     emissive: 0x38f8b0,
@@ -6840,7 +6857,7 @@ function buildSolDrifterCockpit(
   t1VacLed.position.set(-0.024, -0.024, 0.005);
   const kBaroPlacard = makeEngravedPlacardMesh(pbr.engravedPlacards.karman, pbr, 0.064, 0.018, darkRecessMat);
   kBaroPlacard.position.set(0, -0.041, 0.004);
-  t1KarmanGroup.add(kBaroCase, kBaroBezel, kBaroInnerRing, kBaroFace, t1BaroNeedlePivot, t1VacLed, kBaroPlacard);
+  t1KarmanGroup.add(kBaroCase, kBaroBezel, kBaroInnerRing, kBaroFace, kBaroHub, t1BaroNeedlePivot, t1VacLed, kBaroPlacard);
   root.add(t1KarmanGroup);
 
   // Hide all focus meshes initially
@@ -6899,7 +6916,7 @@ function buildSolDrifterCockpit(
     trimWheelGroup,
     yokeWheelGroup,
     yokePivot,
-  ], shared.disposableTextures);
+  ]);
 
   return {
     root,
@@ -7980,7 +7997,7 @@ function buildVelvetSaucerCockpit(
     leftGimbal.pivot,
     rightGimbal.vecRingPivot,
     rightGimbal.pivot,
-  ], shared.disposableTextures);
+  ]);
 
   return {
     root,
@@ -9056,7 +9073,7 @@ function buildStardustCockpit(
     rightWell.wellOuterRing,
     rightWell.wellMidRing,
     rightWell.wellInnerRing,
-  ], shared.disposableTextures);
+  ]);
 
   return {
     root,
@@ -9995,8 +10012,7 @@ function buildChronosDartCockpit(
   const syncPackedLeds = finalizeCockpitBatch(
     root,
     shared.protectedObjects,
-    [thrHandle, flapBlade, shockArmLPivot, shockArmRPivot, trimWheelGroup, yokeWheel, yokePivot],
-    shared.disposableTextures
+    [thrHandle, flapBlade, shockArmLPivot, shockArmRPivot, foilAttPivot, trimWheelGroup, yokeWheel, yokePivot]
   );
 
   return {
@@ -10029,8 +10045,7 @@ function buildChronosDartCockpit(
       );
       const mach = clamp(craft.aero.machNumber ?? craft.aero.airspeed / 340.3, 0, 4.0);
       const shock = clamp(craft.aero.shockCompression ?? Math.max(sig * 0.85, (mach - 0.55) * 1.3), 0, 1);
-      const foil = clamp(craft.aero.hydrofoilTrim ?? (craft.aero.overWater ? sig : 0), 0, 1);
-      const overWater = Boolean(craft.aero.overWater);
+      const foil = clamp(craft.aero.hydrofoilTrim ?? 0, 0, 1);
       const blcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
       const blcActive = Boolean(craft.aero.suctionPumpActive);
       const blcVal = clamp(
@@ -10059,15 +10074,15 @@ function buildChronosDartCockpit(
       shockLiftArrowMat.color.setHex(shock > 0.6 ? 0x38f8b0 : 0x00d8ec);
       shockLiftArrowMat.emissive.setHex(shock > 0.6 ? 0x38f8b0 : 0x00d8ec);
 
-      // 2. Hydrofoil Trim Attitude Bar (shifts emerald -> aqua over water / hydrofoilTrim!)
-      const hydroMode = overWater || foil > 0.12;
+      // 2. Hydrofoil Trim Attitude Bar (shifts emerald -> aqua strictly on low-altitude hydrofoilTrim!)
+      const hydroMode = foil > 0.05;
       foilAttPivot.position.y = clamp((craft.controls.pitch * 0.28 + (foil - 0.35) * 0.65) * 0.022, -0.024, 0.024);
       foilAttPivot.rotation.z = clamp(-craft.controls.roll * 0.38, -0.45, 0.45);
       const foilHex = hydroMode ? 0x1ef2ff : 0x38f8b0;
       foilBarMat.color.setHex(foilHex);
       foilBarMat.emissive.setHex(foilHex);
       foilBarMat.emissiveIntensity = hydroMode ? clamp(0.56 + foil * 0.20, 0.50, 0.76) : 0.52;
-      foilWetLedMat.emissiveIntensity = overWater ? clamp(0.58 + foil * 0.18, 0.52, 0.76) : 0.06;
+      foilWetLedMat.emissiveIntensity = hydroMode ? clamp(0.58 + foil * 0.18, 0.52, 0.76) : 0.06;
 
       // 3. 4-LED Boundary-Layer Suction Manifold + Karman Breakout Bar
       const blcHex = blcActive ? 0x38f8b0 : blcFitted ? 0xd8a64c : 0x1c3430;

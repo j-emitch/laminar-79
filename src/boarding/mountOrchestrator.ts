@@ -187,6 +187,8 @@ class MountOrchestratorImpl implements MountOrchestrator {
   private _totalElapsedSec = 0;
   private _savedCanopyOpen = 0;
   private _savedRampDeploy = 0;
+  private _startCanopyOpen = 0;
+  private _startRampDeploy = 0;
 
   constructor(initialMode: VehicleMode = 'aircraft') {
     this._activeMode = initialMode;
@@ -502,6 +504,8 @@ class MountOrchestratorImpl implements MountOrchestrator {
         this._phase1DurationSec = SPEEDER_TO_AIRCRAFT_PHASE1_SEC;
         this._phase2DurationSec = SPEEDER_TO_AIRCRAFT_PHASE2_SEC;
         this._totalDurationSec = this._phase1DurationSec + this._phase2DurationSec;
+        this._startCanopyOpen = clamp(this.state.canopyOpen, 0, 1);
+        this._startRampDeploy = clamp(this.state.rampDeploy, 0, 1);
         // Pre-sample the craft's mount entry point so subphase 1 lands at the exact climb spot.
         this.evalCraftKeyframes(this._craftTier, 'mount', 0, this._craftScratch);
         this._savedCanopyOpen = this._craftScratch.canopyOpen;
@@ -521,8 +525,8 @@ class MountOrchestratorImpl implements MountOrchestrator {
         this._windsurfRigRaiseAlpha = 0;
         this._magFlashPulse = this._hoverCtrl.magFlashPulse;
         copyPoseFromScratch(this.state, this._speederScratch);
-        this.state.canopyOpen = this._savedCanopyOpen;
-        this.state.rampDeploy = this._savedRampDeploy;
+        this.state.canopyOpen = this._startCanopyOpen;
+        this.state.rampDeploy = this._startRampDeploy;
         this.writeEnvelope(0, true);
         break;
       }
@@ -530,6 +534,8 @@ class MountOrchestratorImpl implements MountOrchestrator {
         this._phase1DurationSec = SPEEDER_TO_AIRCRAFT_PHASE1_SEC;
         this._phase2DurationSec = SPEEDER_TO_AIRCRAFT_PHASE2_SEC;
         this._totalDurationSec = this._phase1DurationSec + this._phase2DurationSec;
+        this._startCanopyOpen = clamp(this.state.canopyOpen, 0, 1);
+        this._startRampDeploy = clamp(this.state.rampDeploy, 0, 1);
         this.evalCraftKeyframes(this._craftTier, 'mount', 0, this._craftScratch);
         this._savedCanopyOpen = this._craftScratch.canopyOpen;
         this._savedRampDeploy = this._craftScratch.rampDeploy;
@@ -549,8 +555,8 @@ class MountOrchestratorImpl implements MountOrchestrator {
         this._windsurfRigRaiseAlpha = this._windsurfCtrl.rigRaiseAlpha;
         this._magFlashPulse = 0;
         copyPoseFromScratch(this.state, this._speederScratch);
-        this.state.canopyOpen = this._savedCanopyOpen;
-        this.state.rampDeploy = this._savedRampDeploy;
+        this.state.canopyOpen = this._startCanopyOpen;
+        this.state.rampDeploy = this._startRampDeploy;
         this.writeEnvelope(0, true);
         break;
       }
@@ -644,8 +650,14 @@ class MountOrchestratorImpl implements MountOrchestrator {
           this._hoverDeployAlpha = this._hoverCtrl.deployAlpha;
           this._magFlashPulse = this._hoverCtrl.magFlashPulse;
           copyPoseFromScratch(this.state, this._speederScratch);
-          this.state.canopyOpen = this._savedCanopyOpen;
-          this.state.rampDeploy = this._savedRampDeploy;
+          if (this._plan === 'hoverboard_to_aircraft') {
+            const wOpen = smoothstep(0, 1, phaseU);
+            this.state.canopyOpen = lerp(this._startCanopyOpen, this._savedCanopyOpen, wOpen);
+            this.state.rampDeploy = lerp(this._startRampDeploy, this._savedRampDeploy, wOpen);
+          } else {
+            this.state.canopyOpen = this._savedCanopyOpen;
+            this.state.rampDeploy = this._savedRampDeploy;
+          }
           break;
         }
         case 'windsurf_to_aircraft':
@@ -655,8 +667,14 @@ class MountOrchestratorImpl implements MountOrchestrator {
           this._windsurfCtrl.step(this._speederScratch, subDt);
           this._windsurfRigRaiseAlpha = this._windsurfCtrl.rigRaiseAlpha;
           copyPoseFromScratch(this.state, this._speederScratch);
-          this.state.canopyOpen = this._savedCanopyOpen;
-          this.state.rampDeploy = this._savedRampDeploy;
+          if (this._plan === 'windsurf_to_aircraft') {
+            const wOpen = smoothstep(0, 1, phaseU);
+            this.state.canopyOpen = lerp(this._startCanopyOpen, this._savedCanopyOpen, wOpen);
+            this.state.rampDeploy = lerp(this._startRampDeploy, this._savedRampDeploy, wOpen);
+          } else {
+            this.state.canopyOpen = this._savedCanopyOpen;
+            this.state.rampDeploy = this._savedRampDeploy;
+          }
           break;
         }
         default:

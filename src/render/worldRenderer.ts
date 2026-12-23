@@ -3,13 +3,18 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { buildCockpitForTier, type ActiveCockpit } from '../cockpit/cockpitBuilder';
+import {
+  buildCockpitForTier,
+  disposeCockpitStaticTextureCaches,
+  type ActiveCockpit,
+} from '../cockpit/cockpitBuilder';
 import {
   createPilotHeadState,
   resetPilotHeadState,
   stepPilotHeadKinematics,
   type PilotHeadInput,
 } from '../cockpit/headKinematics';
+import { disposeIkHandStaticCaches } from '../cockpit/ikHands';
 import { airWarnings } from '../cockpit/flightInstruments';
 import {
   createHelmetVisor,
@@ -30,6 +35,7 @@ import {
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
 import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import type { FluidSimEngine } from '../sim/engine';
+import type { FlightWorld } from '../sim/flightMastery';
 import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
 import { clamp, smoothstep, type Vec3 } from '../sim/math';
 import { getClimateIdForBiome, type TerrainField } from '../sim/terrain';
@@ -102,9 +108,12 @@ interface RivalVisual {
 
 interface DiscVisual {
   group: THREE.Group;
+  torus: THREE.Mesh;
+  inner: THREE.Mesh;
   trailLine: THREE.Line;
   trailGeo: THREE.BufferGeometry;
   trailPosArr: Float32Array;
+  matKey: 'gold' | 'cyan' | 'uv';
 }
 
 interface ShearLayerVisual {
@@ -422,6 +431,9 @@ export class WorldRenderer {
   private leadInRings: LeadInRingVisual[] = [];
   private rivalVisuals = new Map<string, RivalVisual>();
   private discVisuals = new Map<number, DiscVisual>();
+  private readonly discVisualPool: DiscVisual[] = [];
+  private lastPreparedTargetWorld: FlightWorld | null = null;
+  private readonly lastRenderedSunShadowMatrix = new THREE.Matrix4();
   private skylabGroup: THREE.Group | null = null;
   private readonly arrivals = new ArrivalViews(climate => createClimateEnvironmentMap(this.renderer, climate));
   private readonly regions = new RegionPreparation((request, data) => this.arrivals.stage(request, data));
@@ -479,6 +491,7 @@ export class WorldRenderer {
   private readonly discInnerGeo: THREE.CircleGeometry;
   private readonly discMats: Record<'gold' | 'cyan' | 'uv', THREE.MeshBasicMaterial>;
   private readonly discInnerMats: Record<'gold' | 'cyan' | 'uv', THREE.MeshBasicMaterial>;
+  private readonly discTrailMats: Record<'gold' | 'cyan' | 'uv', THREE.LineBasicMaterial>;
 
   // Dynamic geometry pools for Biot-Savart neon wake helices & local laminar probe streamlines
   private vortexLineSegments: THREE.LineSegments;
@@ -830,6 +843,26 @@ export class WorldRenderer {
         transparent: true,
         opacity: 0.45,
         side: THREE.DoubleSide,
+      }),
+    };
+    this.discTrailMats = {
+      gold: new THREE.LineBasicMaterial({
+        color: COLOR_GOLD,
+        transparent: true,
+        opacity: 0.82,
+        blending: THREE.AdditiveBlending,
+      }),
+      cyan: new THREE.LineBasicMaterial({
+        color: COLOR_CYAN,
+        transparent: true,
+        opacity: 0.82,
+        blending: THREE.AdditiveBlending,
+      }),
+      uv: new THREE.LineBasicMaterial({
+        color: COLOR_THREAT_UV,
+        transparent: true,
+        opacity: 0.82,
+        blending: THREE.AdditiveBlending,
       }),
     };
 
@@ -2417,8 +2450,10 @@ export class WorldRenderer {
       this.dynamicGroup.remove(this.dynamicGroup.children[0]);
     }
     for (const vis of this.discVisuals.values()) {
-      vis.trailGeo.dispose();
-      (vis.trailLine.material as THREE.Material).dispose();
+      vis.group.visible = false;
+      vis.trailLine.visible = false;
+      vis.trailGeo.setDrawRange(0, 0);
+      this.discVisualPool.push(vis);
     }
     this.disposeEncounterResources();
     this.terrainHandle = null;
@@ -2446,6 +2481,7 @@ export class WorldRenderer {
     this.gateVisuals.clear();
     this.rivalVisuals.clear();
     this.discVisuals.clear();
+    this.lastPreparedTargetWorld = null;
     this.skylabGroup = null;
     this.shadowForceRefresh = true;
     this.shadowFrameCounter = 0;
@@ -4428,6 +4464,15 @@ export class WorldRenderer {
     this.smoothLongAccelG += (safeRawLongG - this.smoothLongAccelG) * Math.min(1, safeDt * 10);
 
     const flight = player.flight ?? signals.flight;
+    if (sim.survey && !sim.encounter.calibrationRings.length && flight) {
+      const targetWorld = flight.targetWorld ?? flight.destination ?? null;
+      if (targetWorld !== this.lastPreparedTargetWorld) {
+        this.lastPreparedTargetWorld = targetWorld;
+        if (targetWorld && targetWorld !== flight.world) {
+          this.regions.prepareTarget(targetWorld, sim.lightingPreset);
+        }
+      }
+    }
     const rawHullG =
       typeof flight?.hullG === 'number' && Number.isFinite(flight.hullG)
         ? flight.hullG
@@ -4641,10 +4686,10 @@ export class WorldRenderer {
 
     const shadowTex = this.sunLight.shadow.map?.texture ?? null;
     const shadowReady = shadowTex !== null && !aboveKarmanVacuum;
-    this.terrainHandle?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
-    this.waterHandle?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
-    this.biomePropsHandle?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
-    this.scenicLandmarks?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
+    this.terrainHandle?.setSunShadow?.(shadowTex, this.lastRenderedSunShadowMatrix, shadowReady);
+    this.waterHandle?.setSunShadow?.(shadowTex, this.lastRenderedSunShadowMatrix, shadowReady);
+    this.biomePropsHandle?.setSunShadow?.(shadowTex, this.lastRenderedSunShadowMatrix, shadowReady);
+    this.scenicLandmarks?.setSunShadow?.(shadowTex, this.lastRenderedSunShadowMatrix, shadowReady);
 
     // 1B. Animate Hyper-Real Sky, Multi-Biome Terrain, Gerstner Water, Waterfalls, Forests, Clouds & Weather!
     const focusPos = this.scratchFocusPos;
@@ -4656,9 +4701,8 @@ export class WorldRenderer {
       if (this.starPoints) this.starPoints.visible = atmosphere;
       this.surveyVisual?.update();
       // Haze now follows the active viewer across the outer land and sea grids.
-      for (const handle of [this.terrainHandle, this.waterHandle]) {
-        handle?.uniforms.uMeshCenterXZ.value.set(focusPos.x, focusPos.z);
-      }
+      this.terrainHandle?.uniforms.uMeshCenterXZ.value.set(focusPos.x, focusPos.z);
+      this.waterHandle?.uniforms.uMeshCenterXZ.value.set(focusPos.x, focusPos.z);
     }
 
     const playerAgl =
@@ -5224,40 +5268,49 @@ export class WorldRenderer {
       this.activeDiscIds.add(disc.id);
       let vis = this.discVisuals.get(disc.id);
       if (!vis) {
-        const g = new THREE.Group();
         const matKey: 'gold' | 'cyan' | 'uv' = disc.overdrive
           ? 'gold'
           : disc.ownerId === player.id
             ? 'cyan'
             : 'uv';
-        const colHex =
-          matKey === 'gold' ? COLOR_GOLD : matKey === 'cyan' ? COLOR_CYAN : COLOR_THREAT_UV;
 
-        const torus = new THREE.Mesh(this.discTorusGeo, this.discMats[matKey]);
-        torus.rotation.x = Math.PI * 0.5;
-        torus.scale.setScalar(disc.radius);
-        const inner = new THREE.Mesh(this.discInnerGeo, this.discInnerMats[matKey]);
-        inner.rotation.x = Math.PI * 0.5;
-        inner.scale.setScalar(disc.radius);
-        g.add(torus, inner);
-        this.dynamicGroup.add(g);
+        const pooled = this.discVisualPool.pop();
+        if (pooled) {
+          vis = pooled;
+          if (vis.matKey !== matKey) {
+            vis.torus.material = this.discMats[matKey];
+            vis.inner.material = this.discInnerMats[matKey];
+            vis.trailLine.material = this.discTrailMats[matKey];
+            vis.matKey = matKey;
+          }
+          vis.torus.scale.setScalar(disc.radius);
+          vis.inner.scale.setScalar(disc.radius);
+          vis.group.rotation.y = 0;
+          vis.group.visible = true;
+          vis.trailLine.visible = true;
+          vis.trailGeo.setDrawRange(0, 0);
+          if (vis.group.parent !== this.dynamicGroup) this.dynamicGroup.add(vis.group);
+          if (vis.trailLine.parent !== this.dynamicGroup) this.dynamicGroup.add(vis.trailLine);
+        } else {
+          const g = new THREE.Group();
+          const torus = new THREE.Mesh(this.discTorusGeo, this.discMats[matKey]);
+          torus.rotation.x = Math.PI * 0.5;
+          torus.scale.setScalar(disc.radius);
+          const inner = new THREE.Mesh(this.discInnerGeo, this.discInnerMats[matKey]);
+          inner.rotation.x = Math.PI * 0.5;
+          inner.scale.setScalar(disc.radius);
+          g.add(torus, inner);
+          this.dynamicGroup.add(g);
 
-        const trailPosArr = new Float32Array(MAX_DISC_TRAIL_PTS * 3);
-        const trailGeo = new THREE.BufferGeometry();
-        trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPosArr, 3));
-        trailGeo.setDrawRange(0, 0);
-        const trailLine = new THREE.Line(
-          trailGeo,
-          new THREE.LineBasicMaterial({
-            color: colHex,
-            transparent: true,
-            opacity: 0.82,
-            blending: THREE.AdditiveBlending,
-          })
-        );
-        trailLine.frustumCulled = false;
-        this.dynamicGroup.add(trailLine);
-        vis = { group: g, trailLine, trailGeo, trailPosArr };
+          const trailPosArr = new Float32Array(MAX_DISC_TRAIL_PTS * 3);
+          const trailGeo = new THREE.BufferGeometry();
+          trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPosArr, 3));
+          trailGeo.setDrawRange(0, 0);
+          const trailLine = new THREE.Line(trailGeo, this.discTrailMats[matKey]);
+          trailLine.frustumCulled = false;
+          this.dynamicGroup.add(trailLine);
+          vis = { group: g, torus, inner, trailLine, trailGeo, trailPosArr, matKey };
+        }
         this.discVisuals.set(disc.id, vis);
       }
 
@@ -5294,10 +5347,10 @@ export class WorldRenderer {
     if (this.discVisuals.size > this.activeDiscIds.size) {
       for (const [id, vis] of this.discVisuals.entries()) {
         if (!this.activeDiscIds.has(id)) {
-          this.dynamicGroup.remove(vis.group);
-          this.dynamicGroup.remove(vis.trailLine);
-          vis.trailGeo.dispose();
-          (vis.trailLine.material as THREE.Material).dispose();
+          vis.group.visible = false;
+          vis.trailLine.visible = false;
+          vis.trailGeo.setDrawRange(0, 0);
+          this.discVisualPool.push(vis);
           this.discVisuals.delete(id);
         }
       }
@@ -5381,7 +5434,7 @@ export class WorldRenderer {
     }
 
     // 12. Live Rear-View Mirror Pass (staggered off sun-shadow update frames on HIGH/BALANCED/PERF;
-    // still refreshes every 2nd frame on ULTRA where shadowInterval=1, and always once on spawn;
+    // alternates with 2048² sun-shadow updates on ULTRA so neither frame pays both passes simultaneously;
     // hides heavy biome props, outer terrain rim meshes & weather particles)
     const mirrorCadenceUnblocked =
       !shadowNeedsUpdate ||
@@ -5391,6 +5444,7 @@ export class WorldRenderer {
     if (mirrorCadenceUnblocked) {
       this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
     }
+    let ranMirrorThisFrame = false;
     if (this.cockpitVisible && mirrorCadenceUnblocked && mirrorDue) {
       const prevTarget = this.renderer.getRenderTarget();
       const prevCockpitVisible = this.activeCockpit.root.visible;
@@ -5429,6 +5483,7 @@ export class WorldRenderer {
         this.renderer.setRenderTarget(this.mirrorRT);
         this.renderer.render(this.scene, this.mirrorCamera);
         this.mirrorHasRendered = true;
+        ranMirrorThisFrame = true;
       } finally {
         this.renderer.setRenderTarget(prevTarget);
         this.renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate;
@@ -5458,7 +5513,11 @@ export class WorldRenderer {
     // - cockpitSunLight (1024²) renders strictly Layer-1 shadow-casting cockpit meshes (zero planet!)
     // - sunLight (2048²) updates natively inside composer.render() (no extra full-scene scratch pass!)
     const needsSunShadow =
-      !aboveKarmanVacuum && (shadowNeedsUpdate || this.sunLight.shadow.map === null);
+      !aboveKarmanVacuum &&
+      (this.sunLight.shadow.map === null || (shadowNeedsUpdate && !ranMirrorThisFrame));
+    if (!aboveKarmanVacuum && shadowNeedsUpdate && !needsSunShadow) {
+      this.shadowForceRefresh = true;
+    }
     const needsCockpitShadow =
       this.cockpitVisible &&
       this.cockpitSunLight !== null &&
@@ -5505,10 +5564,11 @@ export class WorldRenderer {
     if (needsSunShadow) {
       const updatedShadowTex = this.sunLight.shadow.map?.texture ?? null;
       if (updatedShadowTex !== null) {
-        this.terrainHandle?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
-        this.waterHandle?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
-        this.biomePropsHandle?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
-        this.scenicLandmarks?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
+        this.lastRenderedSunShadowMatrix.copy(this.sunLight.shadow.matrix);
+        this.terrainHandle?.setSunShadow?.(updatedShadowTex, this.lastRenderedSunShadowMatrix, true);
+        this.waterHandle?.setSunShadow?.(updatedShadowTex, this.lastRenderedSunShadowMatrix, true);
+        this.biomePropsHandle?.setSunShadow?.(updatedShadowTex, this.lastRenderedSunShadowMatrix, true);
+        this.scenicLandmarks?.setSunShadow?.(updatedShadowTex, this.lastRenderedSunShadowMatrix, true);
       }
       this.renderer.shadowMap.needsUpdate = false;
     }
@@ -5761,14 +5821,21 @@ export class WorldRenderer {
     this.outerTerrainMeshes = [];
     for (const vis of this.discVisuals.values()) {
       vis.trailGeo.dispose();
-      (vis.trailLine.material as THREE.Material).dispose();
     }
     this.discVisuals.clear();
+    if (this.discVisualPool) {
+      for (const vis of this.discVisualPool) {
+        vis.trailGeo.dispose();
+      }
+      this.discVisualPool.length = 0;
+    }
     this.envMapCache.disposeAll();
     this.envRenderTarget = null;
     this.scene.environment = null;
     this.playerAnchor.remove(this.activeCockpit.root);
     this.disposeCockpit(this.activeCockpit);
+    disposeCockpitStaticTextureCaches();
+    disposeIkHandStaticCaches();
     this.cockpitSunLight = null;
     if (this.helmetVisor) {
       this.camera.remove(this.helmetVisor.root);
@@ -5897,6 +5964,9 @@ export class WorldRenderer {
     }
     if (this.discInnerMats) {
       for (const mat of Object.values(this.discInnerMats)) addMat(mat);
+    }
+    if (this.discTrailMats) {
+      for (const mat of Object.values(this.discTrailMats)) addMat(mat);
     }
 
     for (const geo of geosToDispose) geo.dispose();

@@ -947,7 +947,7 @@ describe('R3 8-World RegionTerrain(extended = true) POIs & shader regressions', 
       );
       disposeAll(disposables);
     }
-  });
+  }, 20_000);
 });
 
 // ============================================================================

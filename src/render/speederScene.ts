@@ -16,10 +16,16 @@ import type {
   WindsurfState,
 } from '../sim/vehicleMode';
 import { createHoverboardVisual, type HoverboardVisual } from '../speeders/hoverboardModel';
+import { createWindsurfState } from '../speeders/windsurfDynamics';
 import { createWindsurfVisual, type WindsurfVisual } from '../speeders/windsurfModel';
-import { buildGroundRampsMesh } from '../surface/groundRamps';
+import {
+  buildGroundRampsMesh,
+  sampleGroundRamp,
+  type GroundRampSample,
+} from '../surface/groundRamps';
 import {
   buildShoreDocksGroup,
+  sampleDockSurface,
   updateShoreDocks,
   type LandingDockDef,
 } from '../surface/shoreDocks';
@@ -89,6 +95,10 @@ type PilotMountTarget = 'none' | 'hoverboard' | 'windsurf' | 'root';
 const BASE_FOV_DEG = 64;
 const MAX_FOV_DEG = 78;
 const CAM_MIN_SURFACE_CLEARANCE_M = 1.2;
+const CAM_OBSTACLE_LATERAL_PROBE_M = 0.9;
+const CAM_OBSTACLE_CLEAR_TRIGGER_M = 0.85;
+const CAM_OBSTACLE_LIFT_MARGIN_M = 1.25;
+const DOCK_ELEVATION_EPS_M = 0.02;
 const CAM_MAX_LAG_HORIZ_M = 2.2;
 const CAM_MAX_LAG_VERT_M = 1.2;
 const CAM_LOOK_MAX_LAG_HORIZ_M = 1.6;
@@ -186,7 +196,15 @@ export function createSpeederScene(): SpeederScene {
     boomRightLocal: undefined,
   };
   const waterSample = createEmptyWaterSample();
+  const rampSample: GroundRampSample = {
+    heightAdd: 0,
+    normal: { x: 0, y: 1, z: 0 },
+    isRamp: false,
+    rampBoost: 0,
+    id: '',
+  };
   const windScratch: Vec3 = { x: CLOUD_WIND_VX, y: 0, z: CLOUD_WIND_VZ };
+  const transitionWindsurfScratch: WindsurfState = createWindsurfState();
   const sprayPos: Vec3 = { x: 0, y: 0, z: 0 };
   const sprayVel: Vec3 = { x: 0, y: 0, z: 0 };
   const camPos: Vec3 = { x: 0, y: 4, z: 8 };
@@ -297,21 +315,76 @@ export function createSpeederScene(): SpeederScene {
     biome: TerrainBiomeId,
     terrain: TerrainField,
     climate: ClimateConfig,
+    docks: readonly LandingDockDef[],
     x: number,
     z: number,
     simTime: number
   ): number {
     const rawGround = terrain.heightAt(x, z);
     const groundY = Number.isFinite(rawGround) ? rawGround : 0;
+    const ramp = sampleGroundRamp(biome, x, z, rampSample);
+    const groundWithRamp = groundY + (ramp.isRamp ? finiteOr(ramp.heightAdd, 0) : 0);
+    const dockHit = docks.length > 0 ? sampleDockSurface(docks, x, z) : null;
+    const solidY =
+      dockHit !== null &&
+      dockHit.onDock &&
+      Number.isFinite(dockHit.deckY) &&
+      dockHit.deckY >= groundWithRamp - DOCK_ELEVATION_EPS_M
+        ? Math.max(groundWithRamp, dockHit.deckY)
+        : groundWithRamp;
     const rawWater = terrain.waterHeightAt(x, z);
     const fallbackWater =
       rawWater > -900 ? rawWater : climate.waterLevel > -900 ? climate.waterLevel : -999;
     if (fallbackWater > -900) {
-      sampleWaterSurface(biome, fallbackWater, x, z, simTime, undefined, waterSample);
+      sampleWaterSurface(biome, fallbackWater, x, z, simTime, undefined, waterSample, terrain);
       const waveY = Number.isFinite(waterSample.waterY) ? waterSample.waterY : fallbackWater;
-      return Math.max(groundY, waveY);
+      return Math.max(solidY, waveY);
     }
-    return groundY;
+    return solidY;
+  }
+
+  function sampleCameraMaxObstacleY(
+    biome: TerrainBiomeId,
+    terrain: TerrainField,
+    climate: ClimateConfig,
+    docks: readonly LandingDockDef[],
+    riderX: number,
+    riderZ: number,
+    camX: number,
+    camZ: number,
+    rightX: number,
+    rightZ: number,
+    simTime: number
+  ): number {
+    const pCenter = sampleSurfaceFloorY(biome, terrain, climate, docks, camX, camZ, simTime);
+    const pLeft = sampleSurfaceFloorY(
+      biome,
+      terrain,
+      climate,
+      docks,
+      camX - rightX * CAM_OBSTACLE_LATERAL_PROBE_M,
+      camZ - rightZ * CAM_OBSTACLE_LATERAL_PROBE_M,
+      simTime
+    );
+    const pRight = sampleSurfaceFloorY(
+      biome,
+      terrain,
+      climate,
+      docks,
+      camX + rightX * CAM_OBSTACLE_LATERAL_PROBE_M,
+      camZ + rightZ * CAM_OBSTACLE_LATERAL_PROBE_M,
+      simTime
+    );
+    const pMid = sampleSurfaceFloorY(
+      biome,
+      terrain,
+      climate,
+      docks,
+      (riderX + camX) * 0.5,
+      (riderZ + camZ) * 0.5,
+      simTime
+    );
+    return Math.max(pCenter, pLeft, pRight, pMid);
   }
 
   function resetCamera(pos: Vec3, yaw: number): void {
@@ -340,7 +413,9 @@ export function createSpeederScene(): SpeederScene {
     yaw: number,
     intensity: number,
     isFoil: boolean,
-    dt: number
+    dt: number,
+    foilHeightM = 0,
+    waterY = -Infinity
   ): void {
     if (!waveSpray || dt <= 0 || intensity <= 0.12) return;
     const rate = clamp(intensity * (isFoil ? 42 : 52), 0, 75);
@@ -351,6 +426,7 @@ export function createSpeederScene(): SpeederScene {
     const rightX = cosY;
     const rightZ = -sinY;
     const colorHex = isFoil ? WATER_SPRAY_HEX_FOIL : WATER_SPRAY_HEX_BOARD;
+    const safeFoilH = clamp(finiteOr(foilHeightM, 0), 0, 1.4);
 
     while (sprayEmitAccum >= 1 && emitted < 6) {
       sprayEmitAccum -= 1;
@@ -358,10 +434,12 @@ export function createSpeederScene(): SpeederScene {
       const side = emitted % 2 === 0 ? 1 : -1;
       const spread = 0.25 + ((emitted * 0.37) % 0.65);
       const spread01 = clamp((spread - 0.25) / 0.65, 0, 1);
-      const latOut = isFoil ? 0.55 + spread01 * 0.25 : 0.6 + spread01 * 0.25;
-      sprayPos.x = activePos.x + sinY * 1.25 + rightX * side * latOut;
-      sprayPos.y = activePos.y - (isFoil ? 0.32 : 0.40);
-      sprayPos.z = activePos.z + cosY * 1.25 + rightZ * side * latOut;
+      const latOut = isFoil ? 0.14 + spread01 * 0.18 : 0.6 + spread01 * 0.25;
+      const aftOut = isFoil ? 0.52 + spread01 * 0.38 : 1.25;
+      sprayPos.x = activePos.x + sinY * aftOut + rightX * side * latOut;
+      const rawSprayY = activePos.y - (isFoil ? safeFoilH + 0.12 : 0.40);
+      sprayPos.y = Number.isFinite(waterY) ? Math.max(waterY + 0.06, rawSprayY) : rawSprayY;
+      sprayPos.z = activePos.z + cosY * aftOut + rightZ * side * latOut;
 
       sprayVel.x = -activeVel.x * 0.15 + rightX * side * (1.2 + spread * 1.4);
       sprayVel.y = clamp(0.35 + intensity * 0.55 + spread01 * 0.25, 0.35, 1.15);
@@ -409,15 +487,27 @@ export function createSpeederScene(): SpeederScene {
         : params.mode === 'hoverboard'
           ? params.hoverboard.pos.z
           : trans.pilotWorldPos.z;
+    const probeWater = params.terrain.waterHeightAt(windProbeX, windProbeZ);
+    const probeWaterDatum =
+      probeWater > -900
+        ? probeWater
+        : params.climate.waterLevel > -900
+          ? params.climate.waterLevel
+          : 0;
     sampleWaterSurface(
       params.biome,
-      params.climate.waterLevel > -900 ? params.climate.waterLevel : 0,
+      probeWaterDatum,
       windProbeX,
       windProbeZ,
       safeTime,
       undefined,
-      waterSample
+      waterSample,
+      params.terrain
     );
+    const activeWaterY =
+      probeWater > -900 || params.climate.waterLevel > -900
+        ? finiteOr(waterSample.waterY, probeWaterDatum)
+        : -Infinity;
     windScratch.x = waterSample.windVec.x;
     windScratch.y = 0;
     windScratch.z = waterSample.windVec.z;
@@ -449,7 +539,7 @@ export function createSpeederScene(): SpeederScene {
           attachedParkedVisual.setParkedPose(
             pPos,
             pYaw,
-            Math.max(0.25, clamp(trans.canopyOpen, 0, 1)),
+            clamp(trans.canopyOpen, 0, 1),
             clamp(trans.rampDeploy, 0, 1),
             pOnWater
           );
@@ -477,10 +567,13 @@ export function createSpeederScene(): SpeederScene {
 
     if (isTransitioning) {
       showHover =
-        hoverAlpha > 0.008 &&
+        (hoverAlpha > 0.008 ||
+          (trans.toMode === 'hoverboard' && trans.fromMode === 'windsurf' && trans.progress >= 0.46)) &&
         (trans.toMode === 'hoverboard' || trans.fromMode === 'hoverboard' || params.hoverboard.active);
       showWindsurf =
-        rigAlpha > 0.008 &&
+        (rigAlpha > 0.008 ||
+          (trans.toMode === 'windsurf' &&
+            (trans.fromMode === 'hoverboard' ? trans.progress >= 0.42 : trans.progress >= 0.55))) &&
         (trans.toMode === 'windsurf' || trans.fromMode === 'windsurf' || params.windsurf.active);
 
       attachPilot('root');
@@ -539,7 +632,7 @@ export function createSpeederScene(): SpeederScene {
       pilotPoseParams.boomRightLocal = undefined;
 
       if (hb.isOverWater && hb.hoverHeightM < 2.2 && hb.airtimeSec < 0.25) {
-        emitRiderSpray(hb.pos, hb.vel, hb.yaw, hb.sprayIntensity, false, safeDt);
+        emitRiderSpray(hb.pos, hb.vel, hb.yaw, hb.sprayIntensity, false, safeDt, 0, activeWaterY);
       }
     } else if (params.mode === 'windsurf') {
       const ws = params.windsurf;
@@ -568,14 +661,37 @@ export function createSpeederScene(): SpeederScene {
           ws.headingRad,
           ws.sprayIntensity + (ws.foiling ? 0.22 : 0),
           true,
-          safeDt
+          safeDt,
+          ws.foilHeightM,
+          activeWaterY
         );
       }
     }
 
+    const transSurfY =
+      isTransitioning && (showHover || showWindsurf)
+        ? sampleSurfaceFloorY(
+            params.biome,
+            params.terrain,
+            params.climate,
+            params.docks,
+            finiteOr(trans.pilotWorldPos.x, 0),
+            finiteOr(trans.pilotWorldPos.z, 0),
+            safeTime
+          )
+        : 0;
+
     if (showHover) {
       hoverboardVisual.setDeployAlpha(Math.max(0.01, hoverAlpha));
       hoverboardVisual.update(params.hoverboard, safeDt, safeTime);
+      if (isTransitioning && (trans.toMode === 'hoverboard' || !params.hoverboard.active)) {
+        hoverboardVisual.group.position.set(
+          finiteOr(trans.pilotWorldPos.x, 0),
+          transSurfY + (trans.parkedOnWater ? 0.36 : 0.24),
+          finiteOr(trans.pilotWorldPos.z, 0)
+        );
+        hoverboardVisual.group.rotation.set(0, finiteOr(trans.pilotYaw, 0), 0);
+      }
       hoverboardVisual.group.visible = true;
     } else {
       hoverboardVisual.group.visible = false;
@@ -583,7 +699,37 @@ export function createSpeederScene(): SpeederScene {
 
     if (showWindsurf) {
       windsurfVisual.setRigRaiseAlpha(rigAlpha);
-      windsurfVisual.update(params.windsurf, safeDt, safeTime);
+      if (isTransitioning && (trans.toMode === 'windsurf' || !params.windsurf.active)) {
+        const wsScratch = transitionWindsurfScratch;
+        wsScratch.pos.x = finiteOr(trans.pilotWorldPos.x, 0);
+        wsScratch.pos.y = transSurfY + (trans.parkedOnWater ? 0.16 : 0.10);
+        wsScratch.pos.z = finiteOr(trans.pilotWorldPos.z, 0);
+        wsScratch.headingRad = finiteOr(trans.pilotYaw, 0);
+        wsScratch.heelRad = 0;
+        wsScratch.pitchRad = 0;
+        wsScratch.sailAngleRad = 0.35;
+        wsScratch.apparentWindSpeed = Math.max(6, Math.hypot(windScratch.x, windScratch.z));
+        wsScratch.foiling = false;
+        wsScratch.foilHeightM = 0;
+        wsScratch.isOverWater = Boolean(trans.parkedOnWater);
+        wsScratch.foilDeploy = trans.parkedOnWater ? 1 : 0;
+        wsScratch.landSkateDeploy = trans.parkedOnWater ? 0 : 1;
+        wsScratch.surfaceKind = trans.parkedOnWater ? 'water' : 'dock';
+        wsScratch.sprayIntensity = 0;
+        wsScratch.boostLevel = 0;
+        wsScratch.jibing = false;
+        wsScratch.airtimeSec = 0;
+        windsurfVisual.update(wsScratch, safeDt, safeTime);
+        windsurfVisual.group.rotation.set(0, finiteOr(trans.pilotYaw, 0), 0);
+      } else {
+        windsurfVisual.update(params.windsurf, safeDt, safeTime);
+        if (isTransitioning) {
+          windsurfVisual.group.position.y = Math.max(
+            windsurfVisual.group.position.y,
+            transSurfY + 0.22
+          );
+        }
+      }
       windsurfVisual.group.visible = true;
     } else {
       windsurfVisual.group.visible = false;
@@ -661,6 +807,7 @@ export function createSpeederScene(): SpeederScene {
         params.biome,
         params.terrain,
         params.climate,
+        params.docks,
         camPos.x,
         camPos.z,
         safeTime
@@ -723,9 +870,89 @@ export function createSpeederScene(): SpeederScene {
         dist += activeBoost * (isWindsurf ? 0.75 : 0.65);
       }
 
-      targetCamPos.x = px + backX * dist + rightX * side;
-      targetCamPos.y = py + height;
-      targetCamPos.z = pz + backZ * dist + rightZ * side;
+      // Probe ramp/dock/terrain obstacles at camera, ±0.9 m lateral flanks, and rider-camera midpoint.
+      // Pull lateral side smoothly toward 0 and/or lift targetCamPos.y above maxObstacleY + 1.25 m
+      // so steep ramp flanks never block the side viewport (e.g., low_action beside tabletop ramps).
+      const baseCamY = py + height;
+      let adjSide = side;
+      let candX = px + backX * dist + rightX * adjSide;
+      let candZ = pz + backZ * dist + rightZ * adjSide;
+      let candY = baseCamY;
+      let maxObstacleY = sampleCameraMaxObstacleY(
+        params.biome,
+        params.terrain,
+        params.climate,
+        params.docks,
+        px,
+        pz,
+        candX,
+        candZ,
+        rightX,
+        rightZ,
+        safeTime
+      );
+      const obsThresh = baseCamY - CAM_OBSTACLE_CLEAR_TRIGGER_M;
+      if (maxObstacleY > obsThresh) {
+        if (Math.abs(adjSide) > 1e-4) {
+          const pullAlpha = clamp(
+            (maxObstacleY - obsThresh) / CAM_OBSTACLE_CLEAR_TRIGGER_M,
+            0,
+            1
+          );
+          const pulledSide = lerpNum(adjSide, 0, pullAlpha);
+          const pulledX = px + backX * dist + rightX * pulledSide;
+          const pulledZ = pz + backZ * dist + rightZ * pulledSide;
+          const pulledMaxY = sampleCameraMaxObstacleY(
+            params.biome,
+            params.terrain,
+            params.climate,
+            params.docks,
+            px,
+            pz,
+            pulledX,
+            pulledZ,
+            rightX,
+            rightZ,
+            safeTime
+          );
+          if (pulledMaxY < maxObstacleY) {
+            adjSide = pulledSide;
+            candX = pulledX;
+            candZ = pulledZ;
+            maxObstacleY = pulledMaxY;
+          }
+          if (maxObstacleY > obsThresh && Math.abs(adjSide) > 1e-4) {
+            const centerX = px + backX * dist;
+            const centerZ = pz + backZ * dist;
+            const centerMaxY = sampleCameraMaxObstacleY(
+              params.biome,
+              params.terrain,
+              params.climate,
+              params.docks,
+              px,
+              pz,
+              centerX,
+              centerZ,
+              rightX,
+              rightZ,
+              safeTime
+            );
+            if (centerMaxY <= maxObstacleY + 0.01) {
+              adjSide = 0;
+              candX = centerX;
+              candZ = centerZ;
+              maxObstacleY = centerMaxY;
+            }
+          }
+        }
+        if (maxObstacleY > candY - CAM_OBSTACLE_CLEAR_TRIGGER_M) {
+          candY = Math.max(candY, maxObstacleY + CAM_OBSTACLE_LIFT_MARGIN_M);
+        }
+      }
+
+      targetCamPos.x = candX;
+      targetCamPos.y = candY;
+      targetCamPos.z = candZ;
 
       const fwdX = -Math.sin(camYawSmoothed);
       const fwdZ = -Math.cos(camYawSmoothed);
@@ -769,16 +996,35 @@ export function createSpeederScene(): SpeederScene {
         camLookAt.y = targetCamLookAt.y + Math.sign(lookLagY) * CAM_LOOK_MAX_LAG_VERT_M;
       }
 
-      // Strict terrain / water clearance floor (>= effectiveSurfaceY + 1.2 m).
+      // Strict terrain / ramp / dock / water clearance floor & lateral obstacle clearance.
       const floorY = sampleSurfaceFloorY(
         params.biome,
         params.terrain,
         params.climate,
+        params.docks,
         camPos.x,
         camPos.z,
         safeTime
       );
-      const minY = floorY + CAM_MIN_SURFACE_CLEARANCE_M;
+      const finalMaxObsY = sampleCameraMaxObstacleY(
+        params.biome,
+        params.terrain,
+        params.climate,
+        params.docks,
+        px,
+        pz,
+        camPos.x,
+        camPos.z,
+        rightX,
+        rightZ,
+        safeTime
+      );
+      const minFloorY = floorY + CAM_MIN_SURFACE_CLEARANCE_M;
+      const minObsY =
+        finalMaxObsY > camPos.y - CAM_OBSTACLE_CLEAR_TRIGGER_M
+          ? finalMaxObsY + CAM_OBSTACLE_LIFT_MARGIN_M
+          : -Infinity;
+      const minY = Math.max(minFloorY, minObsY);
       if (camPos.y < minY) {
         camPos.y = minY;
       }

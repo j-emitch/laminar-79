@@ -363,7 +363,8 @@ export function sampleSurfaceMaterial(
       safeZ,
       safeTime,
       undefined,
-      _waterScratch
+      _waterScratch,
+      terrain
     );
     waterY = finiteOr(waveSample.waterY, baseWaterY);
   }

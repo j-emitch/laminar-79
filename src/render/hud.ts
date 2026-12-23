@@ -508,7 +508,7 @@ export class FlightHud {
   private lastSpeederStance = '';
   private lastSpeederStanceVis = false;
   private lastSpeederTrickVis = false;
-  private lastSpeederTrickPerfect = false;
+  private lastSpeederTrickGrade: '' | 'CLEAN' | 'PERFECT' = '';
   private lastSpeederTrickLabel = '';
   private lastSpeederTrickCombo = -1;
 
@@ -747,7 +747,7 @@ export class FlightHud {
       <!-- Retro-1979 Amphibious Speeder Telemetry Strip (Pure-Flow-compliant, auto-hidden in aircraft mode) -->
       <div class="hud-speeder-strip hud-hideable" id="hud-speeder-strip" hidden style="position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;font-family:'JetBrains Mono','IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#d6f8f4;text-shadow:0 1px 2px rgba(0,0,0,0.92),0 0 8px rgba(56,248,176,0.28);z-index:26;max-width:min(94vw,680px);">
         <div id="hud-speeder-trick-banner" style="display:none;align-items:center;gap:8px;padding:3px 11px;border:1px solid rgba(255,209,102,0.72);border-radius:3px;background:rgba(16,14,8,0.52);letter-spacing:0.14em;font-size:11px;font-weight:800;color:#ffd166;text-shadow:0 0 10px rgba(255,209,102,0.68),0 1px 2px rgba(0,0,0,0.95);">
-          <span id="hud-speeder-trick-grade" style="display:none;font-size:9px;font-weight:900;letter-spacing:0.14em;padding:1px 5px;border-radius:2px;border:1px solid rgba(255,209,102,0.92);background:rgba(255,209,102,0.26);color:#fff6cc;box-shadow:0 0 10px rgba(255,209,102,0.85),inset 0 0 5px rgba(255,244,194,0.45);">PERFECT</span>
+          <span id="hud-speeder-trick-grade" style="display:none;font-size:9px;font-weight:900;letter-spacing:0.14em;padding:1px 5px;border-radius:2px;border:1px solid rgba(255,209,102,0.92);background:rgba(255,209,102,0.26);color:#fff6cc;box-shadow:0 0 10px rgba(255,209,102,0.85),inset 0 0 5px rgba(255,244,194,0.45);"></span>
           <span id="hud-speeder-trick-label"></span>
           <span id="hud-speeder-trick-combo" style="color:#fff4c2;"></span>
         </div>
@@ -1088,7 +1088,10 @@ export class FlightHud {
       this.speederStripEl.hidden = !show;
       this.speederStripEl.style.display = show ? 'flex' : 'none';
     }
-    if (!show || !data) return;
+    if (!show || !data) {
+      this.resetSpeederTrickBannerDom();
+      return;
+    }
 
     const isWindsurf = data.mode === 'windsurf';
     const isTransition = Boolean(data.transitionActive || data.mode === 'boarding');
@@ -1111,12 +1114,7 @@ export class FlightHud {
         ? 'TRANSFER IN PROGRESS • [6] CAM'
         : '[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM';
       if (isTransition) {
-        this.lastSpeederTrickVis = false;
-        this.speederTrickBannerEl.style.display = 'none';
-        this.lastSpeederTrickPerfect = false;
-        this.speederTrickGradeEl.style.display = 'none';
-        this.speederTrickBannerEl.style.borderColor = 'rgba(255,209,102,0.72)';
-        this.speederTrickBannerEl.style.boxShadow = 'none';
+        this.resetSpeederTrickBannerDom();
       }
     }
 
@@ -1260,16 +1258,38 @@ export class FlightHud {
       this.speederTrickBannerEl.style.display = showTrick ? 'flex' : 'none';
     }
     if (showTrick) {
-      const isPerfect = data.timingGrade === 'PERFECT';
-      if (isPerfect !== this.lastSpeederTrickPerfect) {
-        this.lastSpeederTrickPerfect = isPerfect;
-        this.speederTrickGradeEl.style.display = isPerfect ? 'inline-block' : 'none';
-        this.speederTrickBannerEl.style.borderColor = isPerfect
-          ? 'rgba(255,220,120,0.96)'
-          : 'rgba(255,209,102,0.72)';
-        this.speederTrickBannerEl.style.boxShadow = isPerfect
-          ? '0 0 14px rgba(255,209,102,0.52), inset 0 0 8px rgba(255,244,194,0.16)'
-          : 'none';
+      const grade: '' | 'CLEAN' | 'PERFECT' =
+        data.timingGrade === 'PERFECT' || data.timingGrade === 'CLEAN' ? data.timingGrade : '';
+      if (grade !== this.lastSpeederTrickGrade) {
+        this.lastSpeederTrickGrade = grade;
+        if (grade === 'PERFECT') {
+          this.speederTrickGradeEl.textContent = 'PERFECT';
+          this.speederTrickGradeEl.style.display = 'inline-block';
+          this.speederTrickGradeEl.style.color = '#fff6cc';
+          this.speederTrickGradeEl.style.borderColor = 'rgba(255,209,102,0.92)';
+          this.speederTrickGradeEl.style.background = 'rgba(255,209,102,0.26)';
+          this.speederTrickGradeEl.style.boxShadow =
+            '0 0 10px rgba(255,209,102,0.85),inset 0 0 5px rgba(255,244,194,0.45)';
+          this.speederTrickBannerEl.style.borderColor = 'rgba(255,220,120,0.96)';
+          this.speederTrickBannerEl.style.boxShadow =
+            '0 0 14px rgba(255,209,102,0.52), inset 0 0 8px rgba(255,244,194,0.16)';
+        } else if (grade === 'CLEAN') {
+          this.speederTrickGradeEl.textContent = 'CLEAN';
+          this.speederTrickGradeEl.style.display = 'inline-block';
+          this.speederTrickGradeEl.style.color = '#d8fffb';
+          this.speederTrickGradeEl.style.borderColor = 'rgba(56,232,242,0.85)';
+          this.speederTrickGradeEl.style.background = 'rgba(56,232,242,0.2)';
+          this.speederTrickGradeEl.style.boxShadow =
+            '0 0 8px rgba(56,232,242,0.45),inset 0 0 4px rgba(216,255,251,0.25)';
+          this.speederTrickBannerEl.style.borderColor = 'rgba(56,232,242,0.72)';
+          this.speederTrickBannerEl.style.boxShadow =
+            '0 0 10px rgba(56,232,242,0.28), inset 0 0 6px rgba(216,255,251,0.08)';
+        } else {
+          this.speederTrickGradeEl.textContent = '';
+          this.speederTrickGradeEl.style.display = 'none';
+          this.speederTrickBannerEl.style.borderColor = 'rgba(255,209,102,0.72)';
+          this.speederTrickBannerEl.style.boxShadow = 'none';
+        }
       }
       if (rawLabel !== this.lastSpeederTrickLabel) {
         this.lastSpeederTrickLabel = rawLabel;
@@ -1279,7 +1299,19 @@ export class FlightHud {
         this.lastSpeederTrickCombo = rawCombo;
         this.speederTrickComboEl.textContent = rawCombo > 0 ? `×${rawCombo}` : '';
       }
+    } else if (this.lastSpeederTrickGrade !== '' || this.speederTrickGradeEl.textContent !== '') {
+      this.resetSpeederTrickBannerDom();
     }
+  }
+
+  private resetSpeederTrickBannerDom(): void {
+    this.lastSpeederTrickVis = false;
+    this.lastSpeederTrickGrade = '';
+    this.speederTrickBannerEl.style.display = 'none';
+    this.speederTrickGradeEl.style.display = 'none';
+    this.speederTrickGradeEl.textContent = '';
+    this.speederTrickBannerEl.style.borderColor = 'rgba(255,209,102,0.72)';
+    this.speederTrickBannerEl.style.boxShadow = 'none';
   }
 
   public update(
@@ -1320,7 +1352,9 @@ export class FlightHud {
     // Left Optical Rail: Pitot-Lagged IAS (or ORB true speed in exosphere/vacuum), Mach, Persistent Throttle Quadrant, Laminar Boost Bar, AoA, Trim, Law & Gravity
     const iasMs = player.aero.indicatedAirspeedMs ?? player.aero.airspeed;
     const rho = player.flowSample?.density ?? 1.225;
-    const isOrbitalSpeed = player.aero.atmosphereLayer === 'EXOSPHERE' || rho < 0.02;
+    const isExpedition = Boolean(player.flight?.expedition);
+    const isOrbitalSpeed =
+      isExpedition && (player.aero.atmosphereLayer === 'EXOSPHERE' || rho < 0.02);
     const speedLabel = isOrbitalSpeed ? 'ORB' : 'IAS';
     if (speedLabel !== this.lastSpeedLabel) {
       this.lastSpeedLabel = speedLabel;
@@ -1939,7 +1973,7 @@ export class FlightHud {
     const atmoLayer = player.aero.atmosphereLayer;
     const atmoShort =
       atmoLayer === 'EXOSPHERE'
-        ? 'EXOSPHERE'
+        ? isExpedition ? 'EXOSPHERE' : ''
         : atmoLayer === 'MESOSPHERE'
           ? 'MESO'
           : atmoLayer === 'STRATOSPHERE'
@@ -1958,9 +1992,9 @@ export class FlightHud {
     const routeShownInMeta = Boolean(flight && route);
     const showTargetInOrbitalPill = Boolean(targetWorldLabel) && !routeShownInMeta;
     let baseStr = '';
-    if (karmanFrac >= 1.0) {
+    if (isExpedition && karmanFrac >= 1.0) {
       baseStr = 'ORBITAL BREAKOUT';
-    } else if (karmanFrac > 0.35) {
+    } else if (karmanFrac > 0.35 && (isExpedition || karmanFrac < 1.0)) {
       baseStr = `KÁRMÁN ${Math.round(clamp(karmanFrac, 0, 1) * 100)}%`;
     }
     if (atmoShort) {
@@ -2104,11 +2138,15 @@ export class FlightHud {
       hazardSub = 'PRESS [I] ANTI-ICE // DESCEND';
     }
 
-    // Auto-sync encounter seed if notifyEncounterLoaded wasn't called yet
-    if (sim.encounter.encounterId !== this.lastEncounterId) {
+    // Auto-sync encounter seed if notifyEncounterLoaded wasn't called yet (preserve bespoke Expedition world briefs!)
+    const resolvedEncounterId =
+      sim.encounter.encounterId === 'expedition' && player.flight?.world
+        ? player.flight.world
+        : sim.encounter.encounterId;
+    if (resolvedEncounterId !== this.lastEncounterId) {
       const simGrav = sim as FluidSimEngine & { gravity?: { bodies?: OrbitingBodyRuntime[] } };
       this.notifyEncounterLoaded({
-        encounterId: sim.encounter.encounterId,
+        encounterId: resolvedEncounterId,
         title: sim.encounter.title,
         planetName: rawPlanetName,
         hasOrbitingMoons: (simGrav.gravity?.bodies?.length ?? 0) > 0,
@@ -2120,7 +2158,7 @@ export class FlightHud {
     // Feed zero-GC DirectiveFrameInput into Attention-Tiered DirectiveDirector
     const dIn = this.directiveInput;
     dIn.simTime = signals.simTime;
-    dIn.encounterId = sim.encounter.encounterId;
+    dIn.encounterId = resolvedEncounterId;
     dIn.activeHazard = Boolean(hazardKind);
     dIn.terrainHazard = terrainWarn;
     dIn.overGHazard = overG;
@@ -2830,6 +2868,42 @@ export class FlightHud {
         );
       }
     }
+
+    // 7. Center boresight crosshair & H/L harmony arcs exclusion zone (halfBoxW = 118, halfBoxH = 62)
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const boreHalfW = 118;
+    const boreHalfH = 62;
+    if (
+      m.x + m.halfW > cx - boreHalfW &&
+      m.x - m.halfW < cx + boreHalfW &&
+      m.y + m.botExtent > cy - boreHalfH &&
+      m.y - m.topExtent < cy + boreHalfH
+    ) {
+      const aboveY = cy - boreHalfH - m.botExtent - 4;
+      const belowY = cy + boreHalfH + m.topExtent + 4;
+      const minCenterY = Math.max(minEdgeY, alertActive ? alertSafeY : mirrorSafeY);
+      const canGoAbove = aboveY >= minCenterY;
+      const canGoBelow = belowY <= glareshieldMaxY;
+      if (m.y < cy && canGoAbove) {
+        m.y = aboveY;
+      } else if (m.y >= cy && canGoBelow) {
+        m.y = belowY;
+      } else if (canGoAbove) {
+        m.y = aboveY;
+      } else if (canGoBelow) {
+        m.y = belowY;
+      } else {
+        // Ultra-short viewport or active hero banner squeezing vertical space: push laterally clear of reticle
+        const latLeft = cx - boreHalfW - m.halfW - 6;
+        const latRight = cx + boreHalfW + m.halfW + 6;
+        const leftClear = latLeft - pillarHalf >= leftBandR;
+        const rightClear = latRight + pillarHalf <= rightBandL;
+        const pickRight = m.x >= cx ? rightClear || !leftClear : !leftClear && rightClear;
+        m.x = clamp(pickRight ? latRight : latLeft, minEdgeX, maxEdgeX);
+      }
+    }
+
     m.y = clamp(m.y, minEdgeY, Math.max(minEdgeY + 40, glareshieldMaxY));
   }
 

@@ -452,7 +452,8 @@ body {
 }
 
 .corner-micro-strip--contrast {
-  background: rgba(7, 14, 20, 0.46);
+  background: rgba(7, 14, 20, 0.52);
+  border: 1px solid rgba(154, 255, 232, 0.14);
   border-radius: 4px;
   padding: 3px 6px;
 }

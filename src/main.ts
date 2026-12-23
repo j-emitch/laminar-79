@@ -1153,7 +1153,7 @@ class LaminarApp {
         if (this.outcomeHandled) this.loadEncounter(this.currentEncounter, false);
         const vMode = this.sim.getVehicleMode();
         const isAircraft = vMode === 'aircraft';
-        this.syncCornerMicroStrip(false, !isAircraft || this.orchestrator.state.active);
+        this.syncCornerMicroStrip(false, true);
         this.renderer.setCockpitVisible(isAircraft);
         if (isAircraft) {
           this.renderer.setExternalCameraOverride(false);
@@ -1195,6 +1195,12 @@ class LaminarApp {
         } else if (e.key === 'ArrowLeft') {
           e.preventDefault();
           activateTab(tabBtns[(idx - 1 + tabBtns.length) % tabBtns.length], true);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          activateTab(tabBtns[0], true);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          activateTab(tabBtns[tabBtns.length - 1], true);
         }
       });
     });
@@ -1316,7 +1322,7 @@ class LaminarApp {
     this.landingScreen?.hide();
     const vMode = this.sim.getVehicleMode();
     const isAircraft = vMode === 'aircraft';
-    this.syncCornerMicroStrip(false, !isAircraft || this.orchestrator.state.active);
+    this.syncCornerMicroStrip(false, true);
     this.renderer.setCockpitVisible(isAircraft);
     if (isAircraft) {
       this.renderer.setExternalCameraOverride(false);
@@ -1467,11 +1473,11 @@ class LaminarApp {
       this.renderer.setExternalCameraOverride(false);
       this.hud.updateSpeederHud(null);
       this.hud.setSpeederModeActive(false);
-      this.syncCornerMicroStrip(false, false);
+      this.syncCornerMicroStrip(false, true);
     }
 
     this.hud.notifyEncounterLoaded({
-      encounterId: this.sim.encounter.encounterId,
+      encounterId: enc.id,
       title: enc.title,
       planetName: enc.planetarySystem?.planetName ?? 'AURELIA-79',
       hasOrbitingMoons: (enc.planetarySystem?.orbitingBodies?.length ?? 0) > 0,
@@ -1959,6 +1965,7 @@ class LaminarApp {
 
       this.sim.parkPlayerCraftAt(this.parkedCraftPosScratch, spawn.yaw, spawn.parkOnWater);
       this.sim.setVehicleMode('boarding');
+      this.audio.setAircraftAudioActive(false);
       this.speederScene.setParkedCraftVisual(this.orchestrator.getCraftMountVisual(player.tier));
       this.renderer.setCockpitVisible(false);
       this.hud.setSpeederModeActive(true);
@@ -2008,6 +2015,7 @@ class LaminarApp {
       this.lastSpeederKind = toMode;
     }
     this.sim.setVehicleMode('boarding');
+    this.audio.setAircraftAudioActive(false);
     this.orchestrator.startTransition(toMode, {
       craftTier: player.tier,
       craftPos: this.orchestrator.state.parkedCraftPos,
@@ -2075,6 +2083,7 @@ class LaminarApp {
       this.renderer.setExternalCameraOverride(false);
       this.hud.updateSpeederHud(null);
       this.hud.setSpeederModeActive(false);
+      this.audio.setAircraftAudioActive(true);
       this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
       this.transmitRadioBark('COCKPIT SEALED // FLIGHT SYSTEMS ONLINE — SAFE CLIMB TRIM', 3.0, false);
     }
@@ -2118,14 +2127,16 @@ class LaminarApp {
       this.speederCamOut.fovDeg
     );
 
-    if (vMode === 'aircraft' && !this.orchestrator.state.active) {
+    const isAircraftActive = vMode === 'aircraft' && !this.orchestrator.state.active;
+    this.audio.setAircraftAudioActive(isAircraftActive);
+    this.syncCornerMicroStrip(false, true);
+
+    if (isAircraftActive) {
       this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
       this.hud.updateSpeederHud(null);
-      this.syncCornerMicroStrip(false, false);
       return;
     }
 
-    this.syncCornerMicroStrip(false, true);
     const pureFlowDisabled = Boolean(this.sim.encounter.hudDisabledPureFlow);
 
     if (this.orchestrator.state.active || vMode === 'boarding') {
@@ -2584,6 +2595,7 @@ class LaminarApp {
 
     if (showingLandingShowcase) {
       this.applyLandingShowcaseCamera(frameDt);
+      this.audio.setAircraftAudioActive(false);
       this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
       this.hud.setSpeederModeActive(true);
       this.syncCornerMicroStrip(true, false);
@@ -3546,15 +3558,15 @@ class LaminarApp {
     this.prevFlowChainRank = seqRank;
     this.prevFlowChainTimer = seqTimer;
 
+    const flight = flightOf(player);
     const karmanFrac = player.aero.karmanFraction ?? 0;
     if (karmanFrac < 0.85) {
       this.karmanBreakoutArmed = true;
-    } else if (karmanFrac >= 1.0 && this.karmanBreakoutArmed) {
+    } else if (flight.expedition && karmanFrac >= 1.0 && this.karmanBreakoutArmed) {
       this.karmanBreakoutArmed = false;
       this.audio.triggerKarmanBreakout();
     }
 
-    const flight = flightOf(player);
     if (flight.expedition) {
       const karmanM = Math.round(this.sim.atmoProfile.karmanAltitudeM);
       const breakoutStartM = this.sim.atmoProfile.breakoutStartM;
@@ -3755,7 +3767,67 @@ class LaminarApp {
     this.openHangar();
   }
 
+  private captureDialogFocusSelectors(): string[] | null {
+    const active = document.activeElement;
+    if (!active || !(active instanceof HTMLElement) || !this.dialog.contains(active)) {
+      return null;
+    }
+    const escAttr = (v: string): string => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const selectors: string[] = [];
+    if (active.id) {
+      selectors.push(`#${escAttr(active.id)}`);
+    }
+    const ds = active.dataset;
+    if (ds.selectCraft) {
+      const id = escAttr(ds.selectCraft);
+      selectors.push(`[data-select-craft="${id}"]`, `[data-buy-craft="${id}"]`, '#btn-toggle-lab-preview');
+    } else if (ds.buyCraft) {
+      const id = escAttr(ds.buyCraft);
+      selectors.push(`[data-buy-craft="${id}"]`, `[data-select-craft="${id}"]`, '#btn-toggle-lab-preview');
+    } else if (ds.buyUpgrade) {
+      const id = escAttr(ds.buyUpgrade);
+      selectors.push(`[data-buy-upgrade="${id}"]`, '[data-buy-upgrade]:not([disabled])', '#btn-toggle-lab-preview');
+    } else if (ds.craft) {
+      selectors.push(`[data-craft="${escAttr(ds.craft)}"]`);
+    } else if (ds.upgrade) {
+      selectors.push(`[data-upgrade="${escAttr(ds.upgrade)}"]`);
+    } else if (ds.tab) {
+      selectors.push(`.tab-btn[data-tab="${escAttr(ds.tab)}"]`);
+    } else if (ds.action) {
+      selectors.push(`[data-action="${escAttr(ds.action)}"]`);
+    } else if (ds.launchEnc) {
+      selectors.push(`[data-launch-enc="${escAttr(ds.launchEnc)}"]`);
+    } else if (active.hasAttribute('data-expedition')) {
+      selectors.push('[data-expedition]');
+    }
+    selectors.push(
+      `#panel-${this.activeTab} button:not([disabled])`,
+      '.tab-btn[aria-selected="true"]'
+    );
+    return selectors;
+  }
+
+  private restoreDialogFocus(selectors: string[] | null): void {
+    if (!selectors || !this.dialog.open) return;
+    for (let i = 0; i < selectors.length; i++) {
+      let target: HTMLElement | null = null;
+      try {
+        target = this.dialog.querySelector<HTMLElement>(selectors[i]);
+      } catch {
+        continue;
+      }
+      if (!target) continue;
+      if ((target as HTMLButtonElement).disabled || target.hasAttribute('disabled')) {
+        continue;
+      }
+      target.focus({ preventScroll: true });
+      return;
+    }
+  }
+
   private renderDialogUI(): void {
+    const savedFocus = this.captureDialogFocusSelectors();
+
     // Wallet header
     document.getElementById('ui-xp')!.textContent = `${this.dossier.xp} XP`;
     document.getElementById('ui-credits')!.textContent = `${this.dossier.credits} CR`;
@@ -3796,6 +3868,7 @@ class LaminarApp {
     this.renderHangarTab();
     this.renderJevTab();
     this.renderControlsTab();
+    this.restoreDialogFocus(savedFocus);
   }
 
   private renderMissionsTab(): void {

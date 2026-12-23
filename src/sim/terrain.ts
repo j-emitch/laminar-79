@@ -540,6 +540,29 @@ function alpineGraniteSpur(
   return { height: finalH, footMask, crownLock };
 }
 
+/**
+ * Smooth radial flat plateau pad blending terrain cleanly onto a target elevation
+ * across `[0, padR]` with a C1-smooth transition skirt out to `skirtR`.
+ */
+function applyFlatCrownPad(
+  h: number,
+  x: number,
+  z: number,
+  cx: number,
+  cz: number,
+  targetY: number,
+  padR: number,
+  skirtR: number
+): number {
+  const dx = x - cx;
+  const dz = z - cz;
+  if (Math.abs(dx) > skirtR || Math.abs(dz) > skirtR) return h;
+  const r = Math.hypot(dx, dz);
+  if (r >= skirtR) return h;
+  const mask = 1 - smoothstep(padR, skirtR, r);
+  return lerp(h, targetY, mask);
+}
+
 export class TerrainField {
   public config: TerrainConfig = { ...DEFAULT_TERRAIN_CONFIG };
   private heroAlcoves: HeroWaterfallAlcove[] = [];
@@ -1208,6 +1231,10 @@ export class TerrainField {
           mountainHeight = lerp(mountainHeight, outerSolarWestSpur.height, outerSolarWestSpur.crownLock);
         }
 
+        // Gentle bench crown seating aurelia_observatory_outer_e (1580, -1120) flat; targetY=38 matches
+        // the RegionTerrain outer shelf (~26.5 m) closely enough that blend gradient drop stays < 2 m.
+        mountainHeight = applyFlatCrownPad(mountainHeight, x, z, 1580, -1120, 38, 34, 135);
+
         // Let the turquoise tarn shoreline wrap organically around the broad granite spur toes (no vertical cliff slice!)
         const spurShoreProtect = clamp(Math.max(eastSpur.footMask, westSpur.footMask), 0, 1);
         const riverMask = rawRiverMask * (1 - spurShoreProtect * 0.94);
@@ -1571,6 +1598,8 @@ export class TerrainField {
         const riverBedY = waterDatum - 8.5 + 1.8 * fbm2D(x, z, seed + 907, 0.006);
         h = lerp(h, riverBedY, riverMask);
         h = this.applyWaterfallAlcoves(h, x, z);
+        // Compact flat terrace seating gaia_solar_array_east (425, -185) without disturbing gaia_playa_pad (107 m away)
+        h = applyFlatCrownPad(h, x, z, 425, -185, 40, 32, 78);
         // The southern shelf falls away to a cross-current beyond the sea arch.
         h -= 19 * smoothstep(470, 610, z) * smoothstep(3, 6, waterDatum - h);
 
@@ -1647,6 +1676,8 @@ export class TerrainField {
           h = Math.max(h, outerSolarEPad.height);
           h = lerp(h, outerSolarEPad.height, outerSolarEPad.crownLock);
         }
+        // Flat rim crown seating vulcan_observatory_rim (-465, -640) cleanly inside the basalt rim crest
+        h = applyFlatCrownPad(h, x, z, -465, -640, 260, 32, 88);
 
         h = this.applyWaterfallAlcoves(h, x, z);
         // Preserve full diveable moat trench depth even where outer-rim waterfall plunge pools (waterY - 5.5) overlap r <= 310
@@ -1794,10 +1825,16 @@ export class TerrainField {
           mountainH = Math.max(mountainH, obsEastSpur.height);
           mountainH = lerp(mountainH, obsEastSpur.height, obsEastSpur.crownLock);
         }
-        const solarWestSpur = alpineGraniteSpur(x, z, -445, -180, -1, 135, tarnY, 94, 24, seed + 991);
+        const solarWestSpur = alpineGraniteSpur(x, z, -445, -180, -1, 135, tarnY, 120, 40, seed + 991);
         if (solarWestSpur.footMask > 0.001) {
           mountainH = Math.max(mountainH, solarWestSpur.height);
           mountainH = lerp(mountainH, solarWestSpur.height, solarWestSpur.crownLock);
+        }
+        // Wide crown pad seating orion_solar_outer_n (380, -1620) across its full 54m-span heliostat ring
+        const solarOuterNSpur = alpineGraniteSpur(x, z, 380, -1620, 1, 122, tarnY, 124, 42, seed + 997);
+        if (solarOuterNSpur.footMask > 0.001) {
+          mountainH = Math.max(mountainH, solarOuterNSpur.height);
+          mountainH = lerp(mountainH, solarOuterNSpur.height, solarOuterNSpur.crownLock);
         }
 
         // Clean glacial crater tarn bed (y = 10..16m => 8..14m crisp sapphire water depth)

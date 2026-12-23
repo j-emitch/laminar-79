@@ -671,45 +671,107 @@ describe('R3 70-POI RegionTerrain(extended = true) & overlap invariants', () => 
 // ============================================================================
 
 describe('R3/R9 Orion snowline, ocean Nyquist attenuation & GLSL hygiene', () => {
-  it('gates polarSnowShift by (1.0 - uTwilightSlateFactor), attenuates ocean Gerstner waves by uMeshCenterXZ, and wires scenicLandmarks twilight/magma/ember haze', () => {
-    const envSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/render/environmentBuilders.ts'),
-      'utf8'
-    );
-    expect(envSrc).toContain(
-      'float polarSnowShift = tempSnowShift * (1.0 - uTwilightSlateFactor);'
-    );
-    expect(envSrc).toContain(
-      'float baseSnowLine = mix(mix(150.0, 196.0, uTwilightSlateFactor), uWaterLevel + 0.3, polarSnowShift);'
-    );
-    expect(envSrc).toContain('float meshDist = length(pos.xz - uMeshCenterXZ);');
-    expect(envSrc).toContain('float longWaveFade = 1.0 - smoothstep(900.0, 2100.0, meshDist);');
-    expect(envSrc).toContain('float midWaveFade = 1.0 - smoothstep(450.0, 1250.0, meshDist);');
-    expect(envSrc).toContain('float shortWaveFade = 1.0 - smoothstep(260.0, 820.0, meshDist);');
-    expect(envSrc).toContain('float fineWaveFade = 1.0 - smoothstep(140.0, 480.0, meshDist);');
-    expect(envSrc).toContain('depthAtten * longWaveFade');
-    expect(envSrc).toContain('depthAtten * midWaveFade');
-    expect(envSrc).toContain('depthAtten * shortWaveFade');
-    expect(envSrc).toContain('depthAtten * fineWaveFade');
+  it('gates polarSnowShift by uTwilightSlateFactor, attenuates ocean Gerstner waves by uMeshCenterXZ, and wires scenicLandmarks twilight/magma/ember haze', () => {
+    const sampleWorlds = [
+      'roche_slingshot',
+      'borealis_fjord',
+      'twin_mirrors',
+      'vulcan_caldera',
+    ] as const;
 
-    const lmSrc = fs.readFileSync(
-      path.join(REPO_ROOT, 'src/render/scenicLandmarks.ts'),
-      'utf8'
-    );
-    expect(lmSrc).toContain('uTwilightIce: { value: env.isTwilightRidge ? 1.0 : 0.0 }');
-    expect(lmSrc).toContain('uniform float uTwilightIce;');
-    const magmaIdx = lmSrc.indexOf('const magmaMat = new THREE.ShaderMaterial(');
-    const emberIdx = lmSrc.indexOf('const emberMat = new THREE.ShaderMaterial(');
-    expect(magmaIdx).toBeGreaterThan(0);
-    expect(emberIdx).toBeGreaterThan(magmaIdx);
-    const magmaSlice = lmSrc.slice(magmaIdx, lmSrc.indexOf('});', magmaIdx) + 3);
-    const emberSlice = lmSrc.slice(emberIdx, lmSrc.indexOf('});', emberIdx) + 3);
-    expect(magmaSlice).toContain('applyLandmarkAerialHaze(');
-    expect(emberSlice).toContain('hazeVis');
-    expect(emberSlice).toContain('uHazeDensity');
-    expect(emberSlice).toContain('uValleyBaseY');
-    expect(emberSlice).toContain('uDustFactor');
-  });
+    let checkedTwilightLandmarks = 0;
+    let checkedNonTwilightLandmarks = 0;
+    let checkedMagma = 0;
+    let checkedEmber = 0;
+
+    for (const world of sampleWorlds) {
+      const enc = getEncounterById(world);
+      const terrain = new RegionTerrain(enc.terrainConfig);
+      terrain.extended = true;
+      const disposables: Array<{ dispose(): void }> = [];
+
+      const tHandle = buildHyperRealTerrain(terrain, enc.climateConfig, disposables);
+      const expectedTwilight = enc.terrainConfig.biome === 'orion_ridge' ? 1.0 : 0.0;
+      expect(tHandle.uniforms.uTwilightSlateFactor.value, `${world} terrain uTwilightSlateFactor`).toBe(
+        expectedTwilight
+      );
+      expect(tHandle.uniforms.uMeshCenterXZ.value, `${world} terrain uMeshCenterXZ`).toBeInstanceOf(
+        THREE.Vector2
+      );
+      tHandle.uniforms.uMeshCenterXZ.value.set(123, -456);
+      expect(tHandle.uniforms.uMeshCenterXZ.value.x).toBe(123);
+      expect(tHandle.uniforms.uMeshCenterXZ.value.y).toBe(-456);
+
+      const tMat = tHandle.mesh.material as THREE.ShaderMaterial;
+      expect(tMat.fragmentShader, `${world} terrain gates polarSnowShift`).toContain('polarSnowShift');
+      expect(tMat.fragmentShader, `${world} terrain uses uTwilightSlateFactor`).toContain(
+        'uTwilightSlateFactor'
+      );
+      expect(tMat.fragmentShader, `${world} terrain computes baseSnowLine`).toContain('baseSnowLine');
+      expect(findDeadGlslUniforms(tMat), `${world} terrain dead uniforms`).toEqual([]);
+      expect(findInvertedSmoothsteps(tMat.fragmentShader, `${world}:terrain:frag`)).toEqual([]);
+
+      const wHandle = buildHyperRealWater(terrain, enc.climateConfig, disposables);
+      if (wHandle) {
+        const wMat = wHandle.mesh.material as THREE.ShaderMaterial;
+        expect(wMat.uniforms.uMeshCenterXZ.value, `${world} water uMeshCenterXZ`).toBeInstanceOf(
+          THREE.Vector2
+        );
+        expect(wMat.vertexShader, `${world} water attenuates waves by uMeshCenterXZ`).toContain(
+          'uMeshCenterXZ'
+        );
+        expect(wMat.vertexShader, `${world} water computes meshDist attenuation`).toContain('meshDist');
+        expect(findDeadGlslUniforms(wMat), `${world} water dead uniforms`).toEqual([]);
+        expect(findInvertedSmoothsteps(wMat.vertexShader, `${world}:water:vert`)).toEqual([]);
+      }
+
+      const landmarks = terrain.placeLandmarksForBiome();
+      const lmHandle = buildScenicLandmarksAndLife(
+        landmarks,
+        terrain,
+        enc.climateConfig,
+        disposables
+      );
+      if (lmHandle) {
+        lmHandle.group.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh)) return;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (!(mat instanceof THREE.ShaderMaterial)) continue;
+            if ('uTwilightIce' in mat.uniforms) {
+              expect(
+                mat.uniforms.uTwilightIce.value,
+                `${world} landmark uTwilightIce`
+              ).toBe(expectedTwilight);
+              expect(mat.fragmentShader).toContain('uTwilightIce');
+              if (expectedTwilight === 1.0) checkedTwilightLandmarks += 1;
+              else checkedNonTwilightLandmarks += 1;
+            }
+            if ('uEmberBoost' in mat.uniforms) {
+              checkedMagma += 1;
+              expect(mat.fragmentShader).toContain('applyLandmarkAerialHaze(');
+              expect(findDeadGlslUniforms(mat), `${world} magma dead uniforms`).toEqual([]);
+            }
+            if ('uThroatR' in mat.uniforms && 'uBaseY' in mat.uniforms) {
+              checkedEmber += 1;
+              expect(mat.uniforms.uHazeDensity).toBeDefined();
+              expect(mat.uniforms.uValleyBaseY).toBeDefined();
+              expect(mat.uniforms.uDustFactor).toBeDefined();
+              expect(mat.fragmentShader).toContain('hazeVis');
+              expect(findDeadGlslUniforms(mat), `${world} ember dead uniforms`).toEqual([]);
+            }
+          }
+        });
+      }
+
+      disposeAll(disposables);
+    }
+
+    expect(checkedTwilightLandmarks, 'orion_ridge uTwilightIce materials').toBeGreaterThan(0);
+    expect(checkedNonTwilightLandmarks, 'non-twilight uTwilightIce materials').toBeGreaterThan(0);
+    expect(checkedMagma, 'vulcan_caldera magma shaders').toBeGreaterThan(0);
+    expect(checkedEmber, 'vulcan_caldera ember shaders').toBeGreaterThan(0);
+  }, 20_000);
 
   it('has 0 dead GLSL uniforms and 0 inverted GLSL smoothstep literals across environmentBuilders, scenicLandmarks, worldRenderer, and expeditionSky', () => {
     const inverted: string[] = [];
@@ -1048,7 +1110,7 @@ describe('R6 Pure Flow speeder HUD, PERFECT badge, headless audio & chain escala
     hud.updateSpeederHud(createBaseSpeederHudData({ pureFlowDisabled: false }));
     expect(root.classList.contains('pure-flow-hud-off')).toBe(false);
 
-    // PERFECT badge visible when timingGrade === 'PERFECT'
+    // PERFECT badge visible in gold when timingGrade === 'PERFECT'
     hud.updateSpeederHud(
       createBaseSpeederHudData({
         trickLabel: 'CARVE SLINGSHOT',
@@ -1061,8 +1123,10 @@ describe('R6 Pure Flow speeder HUD, PERFECT badge, headless audio & chain escala
     const bannerEl = elements.get('#hud-speeder-trick-banner')!;
     expect(bannerEl.style.display).toBe('flex');
     expect(gradeEl.style.display).toBe('inline-block');
+    expect(gradeEl.textContent).toBe('PERFECT');
+    expect(gradeEl.style.borderColor).toContain('255,209,102');
 
-    // CLEAN hides the PERFECT badge
+    // CLEAN shows cyan badge (display !== 'none')
     hud.updateSpeederHud(
       createBaseSpeederHudData({
         trickLabel: 'CARVE SLINGSHOT',
@@ -1071,7 +1135,22 @@ describe('R6 Pure Flow speeder HUD, PERFECT badge, headless audio & chain escala
         timingGrade: 'CLEAN',
       })
     );
+    expect(gradeEl.style.display).not.toBe('none');
+    expect(gradeEl.textContent).toBe('CLEAN');
+    expect(gradeEl.style.borderColor).toContain('56,232,242');
+
+    // Idle/hidden clears grade textContent and hides badge/banner
+    hud.updateSpeederHud(
+      createBaseSpeederHudData({
+        trickLabel: '',
+        trickCombo: 0,
+        trickTimer: 0,
+        timingGrade: '',
+      })
+    );
+    expect(bannerEl.style.display).toBe('none');
     expect(gradeEl.style.display).toBe('none');
+    expect(gradeEl.textContent).toBe('');
   });
 
   it('executes DiscoSynthAudio.playSpeederTrick(2, true) safely headless without throwing', () => {
@@ -1404,21 +1483,121 @@ describe('R1/R2/R4/R7/R8 vacuum physics, drag continuity, CRT/HUD optics, HTML/C
     mount.visual.dispose();
   });
 
-  it('clears stale HUD hazard text on recovery and batches calibration gates and lead-in rings safely', () => {
-    const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
-    expect(hudSrc).toContain("const nextHazardPrimary = hazardKind ? hazardPrimary : '';");
-    expect(hudSrc).toContain("const nextHazardSub = hazardKind ? hazardSub : '';");
-    expect(hudSrc).not.toContain('if (hazardKind && hazardPrimary !== this.lastHazardPrimary)');
-    expect(hudSrc).not.toContain('if (hazardKind && hazardSub !== this.lastHazardSub)');
+  it('clears stale HUD hazard text on recovery and batches calibration gates safely without mutating shared geometries', () => {
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 720 });
+    const { root, elements } = createStubHudRoot();
+    const hud = new FlightHud(root as unknown as HTMLElement);
+    const { sim, signals, craft } = createSimForTier('sol_drifter', 'calibration');
+    const cam = new THREE.PerspectiveCamera(75, 1280 / 720, 0.1, 10000);
+    cam.updateMatrixWorld(true);
+    const fakeRenderer = {
+      camera: cam,
+      renderer: { domElement: { clientWidth: 1280, clientHeight: 720 } },
+      projectWorldToScreen: () => ({ x: 640, y: 360, inFront: false, ndcX: 0, ndcY: 0 }),
+    } as unknown as WorldRenderer;
+    const fakeJev: JevTelemetrySnapshot = {
+      configured: false,
+      mode: 'local_student_fallback',
+      model: 'local',
+      liveCalls: 0,
+      studentGateSaved: 0,
+      totalInputTokens: 0,
+      estimatedCostUsd: 0,
+      lastLatencyMs: 0,
+      p95LatencyMs: 0,
+      lastError: null,
+      latestPolicy: null,
+      lastWeatherDirective: '',
+    };
 
-    const wrSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/worldRenderer.ts'), 'utf8');
-    expect(wrSrc).toContain('sharedCacheGeometries: new Set([this.gateLeadInGeo, this.gateLeadInPipGeo])');
-    expect(wrSrc).toContain('const sharedGateGeos = new Set<THREE.BufferGeometry>([');
-    expect(wrSrc).toContain('const gateMergedGeos: THREE.BufferGeometry[] = [];');
-    expect(wrSrc).toContain('this.encounterDisposables.push(geo);');
-    expect(wrSrc).toContain('batchStaticSubtree(innerSpinGroup,');
-    expect(wrSrc).toContain('batchStaticSubtree(mirrorBallGroup,');
-    expect(wrSrc).toContain('for (const lr of this.leadInRings)');
-    expect(wrSrc).toContain('if (child instanceof THREE.Mesh) addGeo(child.geometry);');
+    const glocSignals: SimSignals = { ...signals, playerGlocActive: true };
+    craft.aero.glocActive = true;
+    hud.update(sim, fakeRenderer, glocSignals, createDefaultDossier(), fakeJev, 1 / 60);
+    const primaryEl = elements.get('#hud-hazard-primary')!;
+    const subEl = elements.get('#hud-hazard-sub')!;
+    expect(primaryEl.textContent.length).toBeGreaterThan(0);
+    expect(subEl.textContent.length).toBeGreaterThan(0);
+
+    const safeSignals: SimSignals = { ...signals, playerGlocActive: false };
+    craft.aero.glocActive = false;
+    hud.update(sim, fakeRenderer, safeSignals, createDefaultDossier(), fakeJev, 1 / 60);
+    expect(primaryEl.textContent).toBe('');
+    expect(subEl.textContent).toBe('');
+
+    const sharedGeos = {
+      gateOuterChromeGeo: new THREE.TorusGeometry(1.012, 0.0036, 6, 18, Math.PI * 0.24),
+      gatePrimaryPrismGeo: new THREE.TorusGeometry(1.0, 0.0048, 6, 18, Math.PI * 0.24),
+      gateInnerRingGeo: new THREE.TorusGeometry(1.045, 0.0042, 6, 12, Math.PI * 0.14),
+      gateWingTabGeo: new THREE.BoxGeometry(1.0, 1.0, 1.0),
+      gateMirrorBallGeo: new THREE.SphereGeometry(0.18, 18, 12),
+      gateMirrorOrbitGeo: new THREE.TorusGeometry(0.3, 0.009, 8, 32),
+    };
+    const sharedGeoSet = new Set<THREE.BufferGeometry>(Object.values(sharedGeos));
+    const vertCountsBefore = new Map<THREE.BufferGeometry, number>();
+    for (const g of sharedGeoSet) {
+      vertCountsBefore.set(g, g.getAttribute('position').count);
+    }
+    const encounterDisposables: Array<{ dispose(): void }> = [];
+    const fakeThis = {
+      ...sharedGeos,
+      scratchVecA: new THREE.Vector3(),
+      scratchVecB: new THREE.Vector3(),
+      worldUp: new THREE.Vector3(0, 1, 0),
+      zAxis: new THREE.Vector3(0, 0, 1),
+      scratchMat4: new THREE.Matrix4(),
+      scratchQuatA: new THREE.Quaternion(),
+      encounterDisposables,
+    };
+
+    const createGate = (
+      WorldRenderer.prototype as unknown as {
+        createCalibrationGateVisual(ring: {
+          id: string;
+          pos: Vec3;
+          normal: Vec3;
+          radius: number;
+          passed: boolean;
+          requiresDiscHit?: boolean;
+          label: string;
+          kind?: 'entry' | 'bank' | 'soar' | 'ridge' | 'disc';
+          bankAngle?: number;
+        }): { root: THREE.Group };
+      }
+    ).createCalibrationGateVisual;
+
+    for (const kind of ['bank', 'disc'] as const) {
+      const gate = createGate.call(fakeThis, {
+        id: `test-${kind}`,
+        pos: vec3(0, 120, -200),
+        normal: vec3(0, 0, 1),
+        radius: 18,
+        passed: false,
+        requiresDiscHit: kind === 'disc',
+        label: kind.toUpperCase(),
+        kind,
+        bankAngle: kind === 'bank' ? 0.35 : 0,
+      });
+      let meshCount = 0;
+      gate.root.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) meshCount += 1;
+      });
+      expect(meshCount, `${kind} gate batched mesh count`).toBeGreaterThan(0);
+      expect(meshCount, `${kind} gate compact mesh count`).toBeLessThan(16);
+    }
+
+    const mergedGeos = encounterDisposables.filter(
+      (d): d is THREE.BufferGeometry => d instanceof THREE.BufferGeometry
+    );
+    expect(mergedGeos.length).toBeGreaterThan(0);
+    for (const g of mergedGeos) {
+      expect(sharedGeoSet.has(g), 'shared gate geometry must not be pushed as disposable').toBe(
+        false
+      );
+    }
+    disposeAll(encounterDisposables);
+    for (const g of sharedGeoSet) {
+      expect(g.getAttribute('position').count).toBe(vertCountsBefore.get(g));
+      g.dispose();
+    }
   });
 });

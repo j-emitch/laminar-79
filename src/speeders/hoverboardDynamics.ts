@@ -391,7 +391,8 @@ export function stepHoverboardDynamics(
       state.pos.z,
       safeTime,
       undefined,
-      _waterScratch
+      _waterScratch,
+      ctx.terrain
     );
     waveOrbX = finiteOr(_waterScratch.orbitalVel.x, 0);
     waveOrbY = finiteOr(_waterScratch.orbitalVel.y, 0);

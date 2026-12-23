@@ -1465,7 +1465,8 @@ export function createWindsurfVisual(): WindsurfVisual {
     surface: SurfaceMaterialKind,
     speed: number,
     sprayIntensity: number,
-    sideSign: number
+    sideSign: number,
+    foilHeightM: number
   ): void {
     const idx = particleCursor;
     particleCursor = (particleCursor + 1) % MAX_SPRAY_PARTICLES;
@@ -1474,10 +1475,11 @@ export function createWindsurfVisual(): WindsurfVisual {
     const rgb = SURFACE_SPRAY_RGB[surface] ?? SURFACE_SPRAY_RGB.water;
 
     if (isWaterMode) {
-      // Twin hydrofoil strut & wingtip aqua rooster-tail mist (kept strictly below knee/deck level)
-      spPos[i3] = sideSign * (0.28 + rand01() * 0.28);
-      spPos[i3 + 1] = -0.34 + rand01() * 0.16;
-      spPos[i3 + 2] = 0.72 + rand01() * 0.46;
+      // Waterline hydrofoil strut entry aqua rooster-tail mist (kept strictly below knee/deck level)
+      const safeFoilH = clamp(finiteOr(foilHeightM, 0), 0, 1.4);
+      spPos[i3] = sideSign * (0.12 + rand01() * 0.18);
+      spPos[i3 + 1] = -(safeFoilH + 0.12) + rand01() * 0.08;
+      spPos[i3 + 2] = 0.38 + rand01() * 0.42;
 
       spVel[i3] = sideSign * (0.75 + rand01() * 1.35);
       spVel[i3 + 1] = clamp(0.32 + rand01() * 0.36 + sprayIntensity * 0.18, 0.32, 0.85);
@@ -1664,7 +1666,14 @@ export function createWindsurfVisual(): WindsurfVisual {
       const isWaterMode = f >= sk;
       while (emitAccum >= 1) {
         emitAccum -= 1;
-        emitParticle(isWaterMode, surface, speed, sprayIntensity, rand01() < 0.5 ? -1 : 1);
+        emitParticle(
+          isWaterMode,
+          surface,
+          speed,
+          sprayIntensity,
+          rand01() < 0.5 ? -1 : 1,
+          state.foilHeightM
+        );
       }
     }
 

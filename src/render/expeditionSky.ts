@@ -96,6 +96,8 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
     uArrivalAxis: { value: new THREE.Vector3(0, -0.30, -1).normalize() },
     uArrivalLand: { value: new THREE.Color() },
     uArrivalType: { value: 0 },
+    uArrivalHasRings: { value: 0 },
+    uArrivalRingColor: { value: new THREE.Color() },
   };
   const material = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, transparent: true, uniforms,
@@ -126,6 +128,8 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       uniform vec3 uArrivalAxis;
       uniform vec3 uArrivalLand;
       uniform float uArrivalType;
+      uniform float uArrivalHasRings;
+      uniform vec3 uArrivalRingColor;
       ${NOISE_GLSL}
 
       float stars(vec3 p) {
@@ -477,7 +481,7 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
           vec2 arrUv = vec2(dot(d, arrRight), dot(d, arrUp)) / arrRadius;
           float arrR = length(arrUv);
           if (dot(d, uArrivalAxis) > 0.0 && arrR < 2.5) {
-            vec4 backExtra = evalOrbExtras(arrUv, arrR, uArrivalType, 0.0, uArrivalLand, uTime, 1.0, false);
+            vec4 backExtra = evalOrbExtras(arrUv, arrR, uArrivalType, uArrivalHasRings, uArrivalRingColor, uTime, 1.0, false);
             if (backExtra.a > 0.001) {
               sky = mix(sky, backExtra.rgb, clamp(backExtra.a, 0.0, 0.92));
             }
@@ -491,7 +495,7 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
               shadePlanet(dummyArrN, uArrivalType, uTime, 1.0, arrRimTint);
             }
             sky += mix(arrRimTint, vec3(0.56, 0.90, 1.0), 0.28) * arrRim * 0.68;
-            vec4 frontExtra = evalOrbExtras(arrUv, arrR, uArrivalType, 0.0, uArrivalLand, uTime, 1.0, true);
+            vec4 frontExtra = evalOrbExtras(arrUv, arrR, uArrivalType, uArrivalHasRings, uArrivalRingColor, uTime, 1.0, true);
             if (frontExtra.a > 0.001) {
               sky = mix(sky, frontExtra.rgb, clamp(frontExtra.a, 0.0, 0.92));
             }
@@ -537,11 +541,19 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
   mesh.renderOrder = 20;
 
   let cachedWorld: FlightWorld | null = null;
+  let cachedWorldHasRings = 0;
+  let cachedWorldRingColorHex = 0xffd166;
   let cachedDestList: OrbitalDestinationBearing[] = [];
   const refreshBeacons = (world: FlightWorld): void => {
     if (cachedWorld === world) return;
     cachedWorld = world;
     cachedDestList = getOrbitalDestinations(world);
+    const northDests = getOrbitalDestinations(adjacentWorld(world, 1));
+    const selfSpec = northDests[1]?.world === world
+      ? northDests[1]
+      : northDests.find((d) => d.world === world);
+    cachedWorldHasRings = selfSpec?.hasRings ? 1 : 0;
+    cachedWorldRingColorHex = selfSpec?.ringColorHex ?? surfaces[world][1];
     let idx = 0;
     for (let i = 0; i < cachedDestList.length && idx < MAX_ORBITAL_BEACONS; i++) {
       const dest = cachedDestList[i];
@@ -588,6 +600,8 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
           .normalize();
         uniforms.uArrivalLand.value.setHex(surfaces[curWorld][1]);
         uniforms.uArrivalType.value = WORLD_TYPE_INDEX[curWorld];
+        uniforms.uArrivalHasRings.value = cachedWorldHasRings;
+        uniforms.uArrivalRingColor.value.setHex(cachedWorldRingColorHex);
       } else {
         uniforms.uArrivalBearingActive.value = 0;
       }

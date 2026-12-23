@@ -11,6 +11,7 @@ import {
   vec3,
   type Vec3,
 } from './math';
+import { spaceBlendForWorld, thinAtmosphere, type WorldAtmosphereProfile } from './passage';
 import type { TerrainField } from './terrain';
 import type { AircraftState, HarmonicDiscProjectile } from './types';
 
@@ -85,7 +86,9 @@ export function stepHarmonicDiscs(
   dt: number,
   simTime: number,
   gravity?: GravityField,
-  terrain?: TerrainField
+  terrain?: TerrainField,
+  atmoProfile?: WorldAtmosphereProfile,
+  expedition?: boolean
 ): DiscStepResult {
   const hits: DiscStepResult['hits'] = [];
   let terrainImpactPos: Vec3 | undefined;
@@ -104,6 +107,10 @@ export function stepHarmonicDiscs(
 
     // Sample live 3D atmosphere + Biot-Savart vortices at disc position!
     const flow = field.sample(disc.pos, simTime, undefined, terrain, gravity);
+    if (expedition && atmoProfile) {
+      const dSpace = spaceBlendForWorld(disc.pos.y, atmoProfile);
+      if (dSpace > 0) thinAtmosphere(flow, dSpace);
+    }
     const vRel = vSub(disc.vel, flow.velocity);
     const speedRel = vLen(vRel);
 
