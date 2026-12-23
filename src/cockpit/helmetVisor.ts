@@ -446,7 +446,7 @@ function evalHelmetApertureInner(theta: number, out: { x: number; y: number }): 
 
   if (s >= 0) {
     ny = sy * 0.945;
-    // Subtle top-corner carbon/fiberglass brow curve (tucks inside hinge bosses at ±0.915, +0.86 NDC)
+    // Subtle top-corner carbon/fiberglass brow curve (tucks inside hinge bosses at ±0.955, +0.91 NDC)
     if (s > 0.25) {
       const cornerFactor = Math.pow(Math.abs(c), 2.2) * Math.pow(s, 1.8);
       ny -= cornerFactor * 0.028;

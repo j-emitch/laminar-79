@@ -1492,11 +1492,13 @@ export class FluidSimEngine {
     let activeVel: Vec3;
     let activeCombo: number;
     let trickTriggered: boolean;
+    let prevHoverCharge = 0;
 
     if (this.vehicleMode === 'hoverboard') {
       this._speederPrevPos.x = this.hoverboard.pos.x;
       this._speederPrevPos.y = this.hoverboard.pos.y;
       this._speederPrevPos.z = this.hoverboard.pos.z;
+      prevHoverCharge = this.hoverboard.charge;
 
       this._hoverboardCtx.biome = this.terrain.config.biome;
       this._hoverboardCtx.climate = this.climate.config;
@@ -1580,10 +1582,20 @@ export class FluidSimEngine {
       } else {
         seqId = 'WHIP-CARVE SNAP';
       }
+      const manualPerfect =
+        hit === null &&
+        ((this.vehicleMode === 'hoverboard' &&
+          this.hoverboard.trickLabel === 'CARVE SLINGSHOT' &&
+          prevHoverCharge >= 0.92) ||
+          (this.vehicleMode === 'windsurf' &&
+            (this.windsurf.trickLabel === 'FOIL JIBE' ||
+              this.windsurf.trickLabel === 'RAMP AIR') &&
+            speed >= 26));
       seq.chainRank = clamp(Math.max(seq.chainRank, activeCombo, 1), 1, 5);
       seq.chainTimer = Math.max(seq.chainTimer, 4.5);
       seq.lastSequence = seqId;
-      seq.timingGrade = hit !== null && hit.kind === 'boost_gate' ? 'PERFECT' : 'CLEAN';
+      seq.timingGrade =
+        (hit !== null && hit.kind === 'boost_gate') || manualPerfect ? 'PERFECT' : 'CLEAN';
       seq.timingGradeTimer = 2.0;
       seq.boostGrant = hit !== null ? hit.boostGrant : 0.14;
       seq.sequenceFlashTimer = Math.max(seq.sequenceFlashTimer, 0.85);
@@ -2419,7 +2431,7 @@ export class FluidSimEngine {
             forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2));
 
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
-      const icedStallMargin = clamp(wrench.stallMargin * (1 - 0.12 * icingFactor), 0, 1);
+      const icedStallMargin = clamp(wrench.stallMargin, 0, 1);
       const icedBuffet = (1 - space) * clamp(wrench.buffet + 0.08 * icingFactor, 0, 1);
 
       if (!craft._aeroThermo) craft._aeroThermo = createAeroThermoState();

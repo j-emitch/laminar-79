@@ -1221,7 +1221,19 @@ export function buildShoreDocksGroup(
   if (padDecalMesh) {
     padDecalMesh.name = 'shore_dock_pad_markings';
     padDecalMesh.receiveShadow = true;
+    disposables.push(padDecalMesh);
   }
+  disposables.push(
+    deckMesh,
+    rampMesh,
+    pilingMesh,
+    collarMesh,
+    curbMesh,
+    bollardPostMesh,
+    bollardCapMesh,
+    ledMesh,
+    mastMesh
+  );
 
   root.add(
     deckMesh,

@@ -1147,19 +1147,35 @@ class LaminarApp {
       }
     });
 
-    // Tab switching
+    // Tab switching & ARIA roving tabindex keyboard navigation
     const tabBtns = Array.from(this.dialog.querySelectorAll<HTMLButtonElement>('.tab-btn'));
-    for (const btn of tabBtns) {
-      btn.addEventListener('click', () => {
-        const nextTab = btn.dataset.tab as typeof this.activeTab;
-        this.activeTab = nextTab;
-        for (const b of tabBtns) b.classList.toggle('active', b === btn);
-        for (const p of this.dialog.querySelectorAll('.tab-panel')) {
-          p.classList.toggle('active', p.id === `panel-${nextTab}`);
+    const activateTab = (targetBtn: HTMLButtonElement, focusTab = false): void => {
+      const nextTab = targetBtn.dataset.tab as typeof this.activeTab;
+      this.activeTab = nextTab;
+      for (const b of tabBtns) {
+        const active = b === targetBtn;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', String(active));
+        b.tabIndex = active ? 0 : -1;
+      }
+      for (const p of this.dialog.querySelectorAll('.tab-panel')) {
+        p.classList.toggle('active', p.id === `panel-${nextTab}`);
+      }
+      this.renderDialogUI();
+      if (focusTab) targetBtn.focus();
+    };
+    tabBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => activateTab(btn));
+      btn.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          activateTab(tabBtns[(idx + 1) % tabBtns.length], true);
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          activateTab(tabBtns[(idx - 1 + tabBtns.length) % tabBtns.length], true);
         }
-        this.renderDialogUI();
       });
-    }
+    });
   }
 
   private tryLockKeyboardInFullscreen(): void {
@@ -2022,6 +2038,9 @@ class LaminarApp {
         player.controls.throttleLever = 0.65;
         player.aero.terrainProximityWarn = false;
         player.aero.glocActive = false;
+        this.prevLastSkillSequence = player.aero.lastSkillSequence ?? '';
+        this.prevFlowChainRank = player.aero.flowChainRank ?? 0;
+        this.prevFlowChainTimer = player.aero.flowChainTimer ?? 0;
         this.cruiseThrottleActive = true;
       }
       this.headLookLocked = false;
@@ -2150,7 +2169,7 @@ class LaminarApp {
     hudOut.mode = 'windsurf';
     hudOut.speedMs = speedMs;
     hudOut.surfaceKind = ws.surfaceKind;
-    hudOut.clearanceM = ws.foilHeightM;
+    hudOut.clearanceM = ws.foiling ? ws.foilHeightM : (ws.clearanceM ?? 0);
     hudOut.boostCharge = ws.boostCharge;
     hudOut.boostLevel = ws.boostLevel;
     hudOut.carveAngleRad = ws.heelRad;
@@ -2211,7 +2230,7 @@ class LaminarApp {
           : isHb
             ? hb.hoverHeightM
             : isWs
-              ? ws.foilHeightM
+              ? (ws.foiling ? ws.foilHeightM : (ws.clearanceM ?? 0))
               : player?.aero.agl ?? srcPos.y;
         const surfaceKind = isBoarding
           ? app.orchestrator.state.parkedOnWater
@@ -3720,9 +3739,12 @@ class LaminarApp {
       ? 'RESUME EXPEDITION'
       : this.sim.tickCount > 0 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
 
-    // Update active tab styling
+    // Update active tab styling & ARIA state
     for (const btn of this.dialog.querySelectorAll<HTMLButtonElement>('.tab-btn')) {
-      btn.classList.toggle('active', btn.dataset.tab === this.activeTab);
+      const active = btn.dataset.tab === this.activeTab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+      btn.tabIndex = active ? 0 : -1;
     }
     for (const p of this.dialog.querySelectorAll('.tab-panel')) {
       p.classList.toggle('active', p.id === `panel-${this.activeTab}`);

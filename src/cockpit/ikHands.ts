@@ -3,7 +3,126 @@ import * as THREE from 'three';
 import { assertNever } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import type { AircraftState, SimSignals } from '../sim/types';
-import { getCockpitPbrMaps } from './pbrTextures';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
+import { getCockpitPbrMaps, type CockpitPbrLibrary } from './pbrTextures';
+
+let cachedHasCanvas2d = false;
+
+function getSafePbrMaps(): CockpitPbrLibrary | null {
+  if (cachedHasCanvas2d) {
+    return getCockpitPbrMaps();
+  }
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return null;
+  }
+  const probe = document.createElement('canvas');
+  if (!probe.getContext || !probe.getContext('2d')) {
+    return null;
+  }
+  cachedHasCanvas2d = true;
+  return getCockpitPbrMaps();
+}
+
+interface RigidSkinnedPart {
+  geo: THREE.BufferGeometry;
+  localMatrix: THREE.Matrix4;
+  bone: THREE.Bone;
+  boneIndex: number;
+}
+
+/** Merge multiple rigid bone-attached geometries into a single Three.js SkinnedMesh (1 draw call). */
+function buildRigidSkinnedMesh(
+  parts: readonly RigidSkinnedPart[],
+  material: THREE.Material,
+  skeleton: THREE.Skeleton,
+  castShadow: boolean,
+  receiveShadow: boolean
+): THREE.SkinnedMesh {
+  const prepared: Array<{
+    pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+    norm: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
+    uv: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
+    index: THREE.BufferAttribute | null;
+    triCount: number;
+    boneIndex: number;
+    tempGeo: THREE.BufferGeometry;
+  }> = [];
+
+  let totalTris = 0;
+  const bakeMat = new THREE.Matrix4();
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const g = p.geo.clone();
+    bakeMat.multiplyMatrices(p.bone.matrixWorld, p.localMatrix);
+    g.applyMatrix4(bakeMat);
+    const pos = g.getAttribute('position');
+    const index = g.index;
+    const triCount = Math.floor((index ? index.count : pos.count) / 3);
+    totalTris += triCount;
+    prepared.push({
+      pos,
+      norm: g.getAttribute('normal') ?? null,
+      uv: g.getAttribute('uv') ?? null,
+      index,
+      triCount,
+      boneIndex: p.boneIndex,
+      tempGeo: g,
+    });
+  }
+
+  const outVerts = totalTris * 3;
+  const outPos = new Float32Array(outVerts * 3);
+  const outNorm = new Float32Array(outVerts * 3);
+  const outUv = new Float32Array(outVerts * 2);
+  const outSkinIdx = new Uint16Array(outVerts * 4);
+  const outSkinWgt = new Float32Array(outVerts * 4);
+
+  let v = 0;
+  for (let i = 0; i < prepared.length; i++) {
+    const { pos, norm, uv, index, triCount, boneIndex, tempGeo } = prepared[i];
+    for (let t = 0; t < triCount; t++) {
+      for (let k = 0; k < 3; k++) {
+        const src = index ? index.getX(t * 3 + k) : t * 3 + k;
+        const p3 = v * 3;
+        outPos[p3] = pos.getX(src);
+        outPos[p3 + 1] = pos.getY(src);
+        outPos[p3 + 2] = pos.getZ(src);
+        if (norm) {
+          outNorm[p3] = norm.getX(src);
+          outNorm[p3 + 1] = norm.getY(src);
+          outNorm[p3 + 2] = norm.getZ(src);
+        } else {
+          outNorm[p3 + 1] = 1;
+        }
+        if (uv) {
+          const u2 = v * 2;
+          outUv[u2] = uv.getX(src);
+          outUv[u2 + 1] = uv.getY(src);
+        }
+        const s4 = v * 4;
+        outSkinIdx[s4] = boneIndex;
+        outSkinWgt[s4] = 1;
+        v++;
+      }
+    }
+    tempGeo.dispose();
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(outSkinIdx, 4));
+  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(outSkinWgt, 4));
+  geo.computeBoundingSphere();
+
+  const mesh = new THREE.SkinnedMesh(geo, material);
+  mesh.castShadow = castShadow;
+  mesh.receiveShadow = receiveShadow;
+  mesh.frustumCulled = false;
+  mesh.bind(skeleton, new THREE.Matrix4());
+  return mesh;
+}
 
 export interface HandPoseTargets {
   leftPos: THREE.Vector3;
@@ -21,8 +140,8 @@ export interface HandPoseTargets {
 }
 
 interface FingerRig {
-  proxPivot: THREE.Group;
-  distPivot: THREE.Group;
+  proxPivot: THREE.Bone;
+  distPivot: THREE.Bone;
   baseSpreadY: number;
   flexBias: number;
 }
@@ -36,11 +155,12 @@ interface ArmRig {
   elbowSeam: THREE.Mesh;
   forearmSeams: THREE.Mesh[];
   handGroup: THREE.Group;
-  knuckleLeds: THREE.Mesh[];
+  knuckleLedInst: THREE.InstancedMesh;
+  knuckleBaseXs: Float32Array;
   fingers: FingerRig[]; // [0=index, 1=middle, 2=ring, 3=pinky]
-  thumbBasePivot: THREE.Group;
-  thumbDistPivot: THREE.Group;
-  watchRows?: THREE.Mesh[][]; // [0=Perfusion, 1=Stamina, 2=Kinetic Chain Pulse] x 4 segments
+  thumbBasePivot: THREE.Bone;
+  thumbDistPivot: THREE.Bone;
+  watchInst?: THREE.InstancedMesh; // 3 rows x 4 segments = 12 LEDs in 1 draw call
 }
 
 const UPPER_LEN = 0.34;
@@ -73,10 +193,7 @@ export class EmbodiedPilotRig {
   private readonly ledMatR: THREE.MeshStandardMaterial;
   private readonly knuckleMatL: THREE.MeshStandardMaterial;
   private readonly knuckleMatR: THREE.MeshStandardMaterial;
-  private readonly watchPerfMat: THREE.MeshStandardMaterial;
-  private readonly watchStamMat: THREE.MeshStandardMaterial;
-  private readonly watchChainMat: THREE.MeshStandardMaterial;
-  private readonly watchSegOffMat: THREE.MeshStandardMaterial;
+  private readonly watchInstMat: THREE.MeshBasicMaterial;
   private readonly bladderMat: THREE.MeshStandardMaterial;
   private readonly chestLedMat: THREE.MeshStandardMaterial;
   private readonly gSuitBarMat: THREE.MeshStandardMaterial;
@@ -149,19 +266,28 @@ export class EmbodiedPilotRig {
   private readonly limbMid = new THREE.Vector3();
   private readonly limbDir = new THREE.Vector3();
   private readonly seamPos = new THREE.Vector3();
+  private readonly tmpInstMat4 = new THREE.Matrix4();
+  private readonly tmpInstPos = new THREE.Vector3();
+  private readonly tmpInstQuat = new THREE.Quaternion();
+  private readonly tmpInstScale = new THREE.Vector3();
+  private readonly tmpWatchCol = new THREE.Color();
   private readonly leftFingerOffsets = new Float32Array(4);
   private readonly rightFingerOffsets = new Float32Array(4);
 
   constructor() {
-    const pbr = getCockpitPbrMaps();
+    const pbr = getSafePbrMaps();
 
     // Woven metallic silver-lame retro-70s cosmic flight suit material
     // Disciplined roughness >= 0.50 & envMapIntensity <= 0.42 -> zero white specular bloom blowout!
     const sleeveMat = new THREE.MeshStandardMaterial({
       color: 0x8694ac,
-      map: pbr.silverLameFabric.map,
-      roughnessMap: pbr.silverLameFabric.roughnessMap,
-      bumpMap: pbr.silverLameFabric.bumpMap,
+      ...(pbr
+        ? {
+            map: pbr.silverLameFabric.map,
+            roughnessMap: pbr.silverLameFabric.roughnessMap,
+            bumpMap: pbr.silverLameFabric.bumpMap,
+          }
+        : {}),
       bumpScale: 0.0055,
       metalness: 0.42,
       roughness: 0.66,
@@ -171,9 +297,13 @@ export class EmbodiedPilotRig {
     });
     const gloveMat = new THREE.MeshStandardMaterial({
       color: 0x98a6be,
-      map: pbr.silverLameFabric.map,
-      roughnessMap: pbr.silverLameFabric.roughnessMap,
-      bumpMap: pbr.silverLameFabric.bumpMap,
+      ...(pbr
+        ? {
+            map: pbr.silverLameFabric.map,
+            roughnessMap: pbr.silverLameFabric.roughnessMap,
+            bumpMap: pbr.silverLameFabric.bumpMap,
+          }
+        : {}),
       bumpScale: 0.0044,
       metalness: 0.44,
       roughness: 0.62,
@@ -194,9 +324,13 @@ export class EmbodiedPilotRig {
     // Stitched dark-leather gauntlet cuff, harness straps & knuckle reinforcement leather
     const cuffMat = new THREE.MeshStandardMaterial({
       color: 0x1e1828,
-      map: pbr.stitchedLeather.map,
-      roughnessMap: pbr.stitchedLeather.roughnessMap,
-      bumpMap: pbr.stitchedLeather.bumpMap,
+      ...(pbr
+        ? {
+            map: pbr.stitchedLeather.map,
+            roughnessMap: pbr.stitchedLeather.roughnessMap,
+            bumpMap: pbr.stitchedLeather.bumpMap,
+          }
+        : {}),
       bumpScale: 0.0055,
       metalness: 0.12,
       roughness: 0.78,
@@ -204,9 +338,13 @@ export class EmbodiedPilotRig {
     });
     const plateMat = new THREE.MeshStandardMaterial({
       color: 0x252834,
-      map: pbr.brushedAluminum.map,
-      roughnessMap: pbr.brushedAluminum.roughnessMap,
-      bumpMap: pbr.brushedAluminum.bumpMap,
+      ...(pbr
+        ? {
+            map: pbr.brushedAluminum.map,
+            roughnessMap: pbr.brushedAluminum.roughnessMap,
+            bumpMap: pbr.brushedAluminum.bumpMap,
+          }
+        : {}),
       bumpScale: 0.0036,
       metalness: 0.42,
       roughness: 0.68,
@@ -220,9 +358,13 @@ export class EmbodiedPilotRig {
     });
     const gripPadMat = new THREE.MeshStandardMaterial({
       color: 0x2c283e,
-      map: pbr.knurledGrip.map,
-      roughnessMap: pbr.knurledGrip.roughnessMap,
-      bumpMap: pbr.knurledGrip.bumpMap,
+      ...(pbr
+        ? {
+            map: pbr.knurledGrip.map,
+            roughnessMap: pbr.knurledGrip.roughnessMap,
+            bumpMap: pbr.knurledGrip.bumpMap,
+          }
+        : {}),
       bumpScale: 0.005,
       metalness: 0.2,
       roughness: 0.78,
@@ -236,9 +378,13 @@ export class EmbodiedPilotRig {
     });
     this.bladderMat = new THREE.MeshStandardMaterial({
       color: 0x282638,
-      map: pbr.rubberGasket.map,
-      roughnessMap: pbr.rubberGasket.roughnessMap,
-      bumpMap: pbr.rubberGasket.bumpMap,
+      ...(pbr
+        ? {
+            map: pbr.rubberGasket.map,
+            roughnessMap: pbr.rubberGasket.roughnessMap,
+            bumpMap: pbr.rubberGasket.bumpMap,
+          }
+        : {}),
       bumpScale: 0.006,
       metalness: 0.14,
       roughness: 0.68,
@@ -258,35 +404,9 @@ export class EmbodiedPilotRig {
     });
     this.ledMatR = this.ledMatL.clone();
 
-    // Segmented 1979 digital wristwatch materials (independent row colors: Perfusion, Stamina, Chain)
-    this.watchPerfMat = new THREE.MeshStandardMaterial({
-      color: 0x00d6e6,
-      emissive: 0x00cbe0,
-      emissiveIntensity: 0.72,
-      roughness: 0.52,
-      envMapIntensity: 0.24,
-    });
-    this.watchStamMat = new THREE.MeshStandardMaterial({
-      color: 0x38e8a6,
-      emissive: 0x30d898,
-      emissiveIntensity: 0.70,
-      roughness: 0.52,
-      envMapIntensity: 0.24,
-    });
-    this.watchChainMat = new THREE.MeshStandardMaterial({
-      color: 0xe63535,
-      emissive: 0xdc2626,
-      emissiveIntensity: 0.70,
-      roughness: 0.52,
-      envMapIntensity: 0.24,
-    });
-    this.watchSegOffMat = new THREE.MeshStandardMaterial({
-      color: 0x261015,
-      emissive: 0x18060a,
-      emissiveIntensity: 0.12,
-      roughness: 0.56,
-      metalness: 0.14,
-      envMapIntensity: 0.2,
+    // Segmented 1979 digital wristwatch material (per-instance RGB tint drives all 3x4 LED segments in 1 draw call)
+    this.watchInstMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
     });
 
     // Chest gauge illuminated status, O2 needle & G-suit inflation bar materials
@@ -447,21 +567,22 @@ export class EmbodiedPilotRig {
     const strapGeo = new THREE.BoxGeometry(0.046, 0.24, 0.015);
     const stitchPipeGeo = new THREE.BoxGeometry(0.0045, 0.23, 0.0175);
     const dRingGeo = new THREE.TorusGeometry(0.014, 0.0032, 6, 14);
-    const adjusterGeo = new THREE.BoxGeometry(0.052, 0.018, 0.02);
+    const adjusterGeo = new THREE.BoxGeometry(0.052, 0.018, 0.0175);
     const chestBladderGeo = new THREE.CapsuleGeometry(0.04, 0.09, 6, 12);
     chestBladderGeo.scale(1.04, 1.0, 0.42);
 
     const chestBladders: THREE.Mesh[] = [];
     for (const side of [-1, 1] as const) {
       const shoulderPad = new THREE.Mesh(shoulderGeo, sleeveMat);
-      shoulderPad.position.set(side * 0.246, -0.312, -0.044);
+      shoulderPad.position.set(side * 0.268, -0.302, -0.028);
       shoulderPad.rotation.set(0.08, 0, -side * 0.44);
       shoulderPad.receiveShadow = true;
       this.torsoGroup.add(shoulderPad);
 
       const epaulette = new THREE.Mesh(epauletteGeo, cuffMat);
-      epaulette.position.set(side * 0.222, -0.272, -0.042);
+      epaulette.position.set(side * 0.244, -0.268, -0.03);
       epaulette.rotation.set(0.2, 0, -side * 0.28);
+      epaulette.scale.set(1, 0.45, 1);
       this.torsoGroup.add(epaulette);
 
       const strapGroup = new THREE.Group();
@@ -474,7 +595,7 @@ export class EmbodiedPilotRig {
       const stitchR = new THREE.Mesh(stitchPipeGeo, strapStitchMat);
       stitchR.position.x = 0.018;
       const adjuster = new THREE.Mesh(adjusterGeo, pipingMat);
-      adjuster.position.set(0, 0.052, -0.003);
+      adjuster.position.set(0, 0.052, 0);
       const dRing = new THREE.Mesh(dRingGeo, pipingMat);
       dRing.position.set(side * 0.012, 0.084, -0.008);
       dRing.rotation.x = 0.45;
@@ -546,8 +667,7 @@ export class EmbodiedPilotRig {
     const gaugeTex = createChestGaugeTexture();
     const gaugeFaceMat = new THREE.MeshStandardMaterial({
       color: gaugeTex ? 0xffffff : 0x101822,
-      map: gaugeTex ?? undefined,
-      emissiveMap: gaugeTex ?? undefined,
+      ...(gaugeTex ? { map: gaugeTex, emissiveMap: gaugeTex } : {}),
       emissive: gaugeTex ? 0x9cecff : 0x143040,
       emissiveIntensity: gaugeTex ? 0.56 : 0.25,
       roughness: 0.54,
@@ -667,8 +787,7 @@ export class EmbodiedPilotRig {
     const kbTex = createKneeboardTexture();
     const kbMat = new THREE.MeshStandardMaterial({
       color: kbTex ? 0xeaf4f2 : 0x162426,
-      map: kbTex ?? undefined,
-      emissiveMap: kbTex ?? undefined,
+      ...(kbTex ? { map: kbTex, emissiveMap: kbTex } : {}),
       emissive: kbTex ? 0x22685e : 0x0b2420,
       emissiveIntensity: kbTex ? 0.28 : 0.12,
       roughness: 0.72,
@@ -682,6 +801,55 @@ export class EmbodiedPilotRig {
     this.thighGroup.add(kneeBoardGroup);
 
     this.group.add(this.thighGroup);
+
+    // Batch static pilot-rig subtrees while preserving all animated bladders, gauges, collar, fingers, thumbs, knuckle LEDs & watch LEDs.
+    const torsoProtected = new Set<THREE.Object3D>([
+      collarMesh,
+      this.chestBladderL,
+      this.chestBladderR,
+      this.o2NeedlePivot,
+      this.gSuitBarPivot,
+    ]);
+    batchStaticSubtree(this.torsoGroup, { protectedObjects: torsoProtected });
+
+    const thighProtected = new Set<THREE.Object3D>([
+      this.thighBladderL,
+      this.thighBladderR,
+    ]);
+    batchStaticSubtree(this.thighGroup, { protectedObjects: thighProtected });
+
+    const sharedArmGeos = new Set<THREE.BufferGeometry>([
+      this.upperGeo,
+      this.foreGeo,
+      this.elbowSeamGeo,
+      this.foreSeamGeo,
+      this.cuffGeo,
+      this.cuffStrapGeo,
+      this.cuffPipeGeo,
+      this.wristBellowsGeo,
+      this.palmGeo,
+      this.knuckleGuardGeo,
+      this.knuckleDomeGeo,
+      this.ledBezelGeo,
+      this.ledNodeGeo,
+      this.jointBeadGeo,
+    ]);
+    const buildHandProtected = (arm: ArmRig): Set<THREE.Object3D> => {
+      const s = new Set<THREE.Object3D>();
+      for (const f of arm.fingers) s.add(f.proxPivot);
+      s.add(arm.thumbBasePivot);
+      s.add(arm.knuckleLedInst);
+      if (arm.watchInst) s.add(arm.watchInst);
+      return s;
+    };
+    batchStaticSubtree(this.leftArm.handGroup, {
+      protectedObjects: buildHandProtected(this.leftArm),
+      sharedCacheGeometries: sharedArmGeos,
+    });
+    batchStaticSubtree(this.rightArm.handGroup, {
+      protectedObjects: buildHandProtected(this.rightArm),
+      sharedCacheGeometries: new Set<THREE.BufferGeometry>([this.jointBeadGeo, this.ledNodeGeo]),
+    });
   }
 
   private buildArm(
@@ -716,7 +884,6 @@ export class EmbodiedPilotRig {
     // Wrist articulation bellows + flared stitched dark-leather gauntlet cuff + buckle strap
     const wristBellows = new THREE.Mesh(this.wristBellowsGeo, seamMat);
     wristBellows.position.set(0, 0, 0.017);
-    wristBellows.castShadow = true;
     handGroup.add(wristBellows);
 
     const cuff = new THREE.Mesh(this.cuffGeo, cuffMat);
@@ -728,6 +895,7 @@ export class EmbodiedPilotRig {
     const cuffStrap = new THREE.Mesh(this.cuffStrapGeo, cuffMat);
     cuffStrap.position.set(0, 0, 0.033);
     cuffStrap.castShadow = true;
+    cuffStrap.receiveShadow = true;
     const cuffBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.007, 0.014), pipingMat);
     cuffBuckle.position.set(side * 0.014, 0.042, 0.033);
     cuffBuckle.rotation.z = -side * 0.25;
@@ -743,7 +911,7 @@ export class EmbodiedPilotRig {
 
     // Upgraded 1979 3x4 Segmented LED Digital Wristwatch on left cuff
     // Row 0: Cerebral Perfusion | Row 1: AGSM Stamina | Row 2: Kinetic Chain Pulse
-    let watchRows: THREE.Mesh[][] | undefined;
+    let watchInst: THREE.InstancedMesh | undefined;
     if (side === -1 && hasWatch) {
       const watchCase = new THREE.Mesh(
         new THREE.BoxGeometry(0.036, 0.011, 0.043),
@@ -786,22 +954,26 @@ export class EmbodiedPilotRig {
       watchFace.position.set(0.011, 0.048, 0.052);
       handGroup.add(watchFace);
 
-      watchRows = [];
       const segGeo = new THREE.BoxGeometry(0.0042, 0.0024, 0.0052);
+      watchInst = new THREE.InstancedMesh(segGeo, this.watchInstMat, 3 * WATCH_SEGMENTS);
       const segPitchX = 0.0055;
       const segStartX = 0.011 - ((WATCH_SEGMENTS - 1) * segPitchX) * 0.5;
-      const rowMats = [this.watchPerfMat, this.watchStamMat, this.watchChainMat];
+      const rowHexes = [0x00d6e6, 0x38e8a6, 0xe63535];
+      const mat4 = new THREE.Matrix4();
+      const col = new THREE.Color();
       for (let r = 0; r < 3; r++) {
-        const row: THREE.Mesh[] = [];
         const rz = 0.042 + r * 0.01;
+        col.setHex(rowHexes[r]).multiplyScalar(0.7);
         for (let s = 0; s < WATCH_SEGMENTS; s++) {
-          const seg = new THREE.Mesh(segGeo, rowMats[r]);
-          seg.position.set(segStartX + s * segPitchX, 0.0499, rz);
-          handGroup.add(seg);
-          row.push(seg);
+          const idx = r * WATCH_SEGMENTS + s;
+          mat4.makeTranslation(segStartX + s * segPitchX, 0.0499, rz);
+          watchInst.setMatrixAt(idx, mat4);
+          watchInst.setColorAt(idx, col);
         }
-        watchRows.push(row);
       }
+      watchInst.instanceMatrix.needsUpdate = true;
+      if (watchInst.instanceColor) watchInst.instanceColor.needsUpdate = true;
+      handGroup.add(watchInst);
     }
 
     // Sculpted beveled palm + stitched-leather knuckle guard bolster + contoured grip pad
@@ -826,6 +998,7 @@ export class EmbodiedPilotRig {
     dorsalPatch.rotation.z = Math.PI * 0.5;
     dorsalPatch.scale.set(0.32, 1, 0.95);
     dorsalPatch.position.set(0, 0.0115, -0.024);
+    dorsalPatch.castShadow = true;
     dorsalPatch.receiveShadow = true;
     handGroup.add(dorsalPatch);
 
@@ -845,12 +1018,37 @@ export class EmbodiedPilotRig {
     const fingerRadii = [0.0068, 0.0071, 0.0068, 0.0059];
     const baseSpreads = [-0.05, -0.01, 0.03, 0.08];
 
-    const knuckleLeds: THREE.Mesh[] = [];
+    const knuckleBaseXs = new Float32Array(4);
+    const knuckleLedInst = new THREE.InstancedMesh(this.ledNodeGeo, ledMat, 4);
+    const knuckleMat4 = new THREE.Matrix4();
+    const knuckleQuat = new THREE.Quaternion();
+    const knucklePos = new THREE.Vector3();
+    const knuckleScale = new THREE.Vector3(1, 0.6, 1);
+
     const fingers: FingerRig[] = [];
+    const bones: THREE.Bone[] = [];
+    const gloveParts: RigidSkinnedPart[] = [];
+    const beadParts: RigidSkinnedPart[] = [];
+    const padParts: RigidSkinnedPart[] = [];
+    const tempGeos: THREE.BufferGeometry[] = [];
+    const makeLocalMat = (
+      px: number,
+      py: number,
+      pz: number,
+      sx = 1,
+      sy = 1,
+      sz = 1
+    ): THREE.Matrix4 =>
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(px, py, pz),
+        new THREE.Quaternion(),
+        new THREE.Vector3(sx, sy, sz)
+      );
 
     for (let i = 0; i < 4; i++) {
       const fx = -side * (0.027 - i * 0.018);
       const fr = fingerRadii[i];
+      knuckleBaseXs[i] = fx;
 
       // Sculpted rounded MCP knuckle dome (dedicated knuckleMat blanches white-gold on AGSM brace!)
       const knuckleDome = new THREE.Mesh(this.knuckleDomeGeo, knuckleMat);
@@ -863,52 +1061,65 @@ export class EmbodiedPilotRig {
       bezel.position.set(fx, 0.0155, -0.052);
       handGroup.add(bezel);
 
-      const led = new THREE.Mesh(this.ledNodeGeo, ledMat);
-      led.position.set(fx, 0.0175, -0.052);
-      led.scale.set(1, 0.6, 1);
-      handGroup.add(led);
-      knuckleLeds.push(led);
+      knucklePos.set(fx, 0.0175, -0.052);
+      knuckleMat4.compose(knucklePos, knuckleQuat, knuckleScale);
+      knuckleLedInst.setMatrixAt(i, knuckleMat4);
 
-      // Proximal phalanx pivot at MCP knuckle (smooth CapsuleGeometry phalanx!)
+      // Proximal phalanx bone at MCP knuckle (smooth CapsuleGeometry phalanx!)
       const proxLen = proxLens[i];
       const distLen = distLens[i];
 
-      const proxPivot = new THREE.Group();
+      const proxPivot = new THREE.Bone();
       proxPivot.position.set(fx, 0.0025, -0.06);
       proxPivot.rotation.y = side * baseSpreads[i];
+      const proxBoneIdx = bones.length;
+      bones.push(proxPivot);
 
       const proxGeo = new THREE.CapsuleGeometry(fr, Math.max(0.006, proxLen - fr * 1.4), 6, 10);
       proxGeo.rotateX(Math.PI * 0.5);
-      const proxMesh = new THREE.Mesh(proxGeo, gloveMat);
-      proxMesh.position.set(0, 0, -proxLen * 0.5);
-      proxMesh.castShadow = true;
-      proxPivot.add(proxMesh);
+      tempGeos.push(proxGeo);
+      gloveParts.push({
+        geo: proxGeo,
+        localMatrix: makeLocalMat(0, 0, -proxLen * 0.5),
+        bone: proxPivot,
+        boneIndex: proxBoneIdx,
+      });
 
       // PIP knuckle joint stitched leather seam bead
-      const jointBead = new THREE.Mesh(this.jointBeadGeo, cuffMat);
-      jointBead.position.set(0, 0.001, -proxLen);
-      jointBead.scale.set(1, 0.85, 0.9);
-      proxPivot.add(jointBead);
+      beadParts.push({
+        geo: this.jointBeadGeo,
+        localMatrix: makeLocalMat(0, 0.001, -proxLen, 1, 0.85, 0.9),
+        bone: proxPivot,
+        boneIndex: proxBoneIdx,
+      });
 
-      // Distal phalanx pivot at PIP joint (tapered rounded CapsuleGeometry!)
-      const distPivot = new THREE.Group();
+      // Distal phalanx bone at PIP joint (tapered rounded CapsuleGeometry!)
+      const distPivot = new THREE.Bone();
       distPivot.position.set(0, 0, -proxLen);
+      const distBoneIdx = bones.length;
+      bones.push(distPivot);
 
       const distR = fr * 0.88;
       const distGeo = new THREE.CapsuleGeometry(distR, Math.max(0.005, distLen - distR * 1.4), 6, 10);
       distGeo.rotateX(Math.PI * 0.5);
-      const distMesh = new THREE.Mesh(distGeo, gloveMat);
-      distMesh.position.set(0, -0.0005, -distLen * 0.5);
-      distMesh.castShadow = true;
-      distPivot.add(distMesh);
+      tempGeos.push(distGeo);
+      gloveParts.push({
+        geo: distGeo,
+        localMatrix: makeLocalMat(0, -0.0005, -distLen * 0.5),
+        bone: distPivot,
+        boneIndex: distBoneIdx,
+      });
 
       // Rounded tactile knurled fingertip grip pad
       const tipPadGeo = new THREE.CapsuleGeometry(distR * 0.72, distLen * 0.35, 4, 8);
       tipPadGeo.rotateX(Math.PI * 0.5);
-      const tipPad = new THREE.Mesh(tipPadGeo, gripPadMat);
-      tipPad.scale.set(1, 0.45, 1);
-      tipPad.position.set(0, -distR * 0.72, -distLen * 0.62);
-      distPivot.add(tipPad);
+      tempGeos.push(tipPadGeo);
+      padParts.push({
+        geo: tipPadGeo,
+        localMatrix: makeLocalMat(0, -distR * 0.72, -distLen * 0.62, 1, 0.45, 1),
+        bone: distPivot,
+        boneIndex: distBoneIdx,
+      });
 
       proxPivot.add(distPivot);
       handGroup.add(proxPivot);
@@ -920,40 +1131,72 @@ export class EmbodiedPilotRig {
         flexBias: 0.92 + i * 0.06,
       });
     }
+    knuckleLedInst.instanceMatrix.needsUpdate = true;
+    handGroup.add(knuckleLedInst);
 
     // 2-Segment Sculpted Articulated Thumb (rounded CapsuleGeometry phalanges + leather thenar saddle)
-    const thumbBasePivot = new THREE.Group();
+    const thumbBasePivot = new THREE.Bone();
     thumbBasePivot.position.set(-side * 0.038, -0.004, -0.018);
     thumbBasePivot.rotation.set(0.08, side * 0.44, -side * 0.18);
+    const thumbBaseIdx = bones.length;
+    bones.push(thumbBasePivot);
 
     const thumbProxGeo = new THREE.CapsuleGeometry(0.0082, 0.015, 6, 10);
     thumbProxGeo.rotateX(Math.PI * 0.5);
-    const thumbProx = new THREE.Mesh(thumbProxGeo, gloveMat);
-    thumbProx.position.set(0, 0, -0.0135);
-    thumbProx.castShadow = true;
-    thumbBasePivot.add(thumbProx);
+    tempGeos.push(thumbProxGeo);
+    gloveParts.push({
+      geo: thumbProxGeo,
+      localMatrix: makeLocalMat(0, 0, -0.0135),
+      bone: thumbBasePivot,
+      boneIndex: thumbBaseIdx,
+    });
 
-    const thumbBead = new THREE.Mesh(this.jointBeadGeo, cuffMat);
-    thumbBead.position.set(0, 0.001, -0.027);
-    thumbBasePivot.add(thumbBead);
+    beadParts.push({
+      geo: this.jointBeadGeo,
+      localMatrix: makeLocalMat(0, 0.001, -0.027),
+      bone: thumbBasePivot,
+      boneIndex: thumbBaseIdx,
+    });
 
-    const thumbDistPivot = new THREE.Group();
+    const thumbDistPivot = new THREE.Bone();
     thumbDistPivot.position.set(0, 0, -0.027);
+    const thumbDistIdx = bones.length;
+    bones.push(thumbDistPivot);
+
     const thumbDistGeo = new THREE.CapsuleGeometry(0.0072, 0.013, 6, 10);
     thumbDistGeo.rotateX(Math.PI * 0.5);
-    const thumbDist = new THREE.Mesh(thumbDistGeo, gloveMat);
-    thumbDist.position.set(0, -0.0005, -0.012);
-    thumbDist.castShadow = true;
+    tempGeos.push(thumbDistGeo);
+    gloveParts.push({
+      geo: thumbDistGeo,
+      localMatrix: makeLocalMat(0, -0.0005, -0.012),
+      bone: thumbDistPivot,
+      boneIndex: thumbDistIdx,
+    });
 
     const thumbPadGeo = new THREE.CapsuleGeometry(0.0056, 0.009, 4, 8);
     thumbPadGeo.rotateX(Math.PI * 0.5);
-    const thumbPad = new THREE.Mesh(thumbPadGeo, gripPadMat);
-    thumbPad.scale.set(1, 0.45, 1);
-    thumbPad.position.set(0, -0.0055, -0.014);
-    thumbDistPivot.add(thumbDist, thumbPad);
+    tempGeos.push(thumbPadGeo);
+    padParts.push({
+      geo: thumbPadGeo,
+      localMatrix: makeLocalMat(0, -0.0055, -0.014, 1, 0.45, 1),
+      bone: thumbDistPivot,
+      boneIndex: thumbDistIdx,
+    });
 
     thumbBasePivot.add(thumbDistPivot);
     handGroup.add(thumbBasePivot);
+
+    // Compute bone rest matrices in handGroup local space (before attaching handGroup to this.group)
+    handGroup.updateMatrixWorld(true);
+    const handSkeleton = new THREE.Skeleton(bones);
+    handGroup.add(
+      buildRigidSkinnedMesh(gloveParts, gloveMat, handSkeleton, true, false),
+      buildRigidSkinnedMesh(beadParts, cuffMat, handSkeleton, false, false),
+      buildRigidSkinnedMesh(padParts, gripPadMat, handSkeleton, false, false)
+    );
+    for (let i = 0; i < tempGeos.length; i++) {
+      tempGeos[i].dispose();
+    }
 
     this.group.add(handGroup);
 
@@ -966,11 +1209,12 @@ export class EmbodiedPilotRig {
       elbowSeam,
       forearmSeams: [foreSeamA, foreSeamB],
       handGroup,
-      knuckleLeds,
+      knuckleLedInst,
+      knuckleBaseXs,
       fingers,
       thumbBasePivot,
       thumbDistPivot,
-      watchRows,
+      watchInst,
     };
   }
 
@@ -1519,9 +1763,16 @@ export class EmbodiedPilotRig {
       const radius = releasing
         ? 1.85
         : 1 + clamp(this.gripEffort * 4 - i, 0, 1) * 0.55 + chainScale + goldWave + agsmSwell;
-      this.leftArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
-      this.rightArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
+      this.tmpInstScale.set(radius, 0.78, radius);
+      this.tmpInstPos.set(this.leftArm.knuckleBaseXs[i], 0.0175, -0.052);
+      this.tmpInstMat4.compose(this.tmpInstPos, this.tmpInstQuat, this.tmpInstScale);
+      this.leftArm.knuckleLedInst.setMatrixAt(i, this.tmpInstMat4);
+      this.tmpInstPos.set(this.rightArm.knuckleBaseXs[i], 0.0175, -0.052);
+      this.tmpInstMat4.compose(this.tmpInstPos, this.tmpInstQuat, this.tmpInstScale);
+      this.rightArm.knuckleLedInst.setMatrixAt(i, this.tmpInstMat4);
     }
+    this.leftArm.knuckleLedInst.instanceMatrix.needsUpdate = true;
+    this.rightArm.knuckleLedInst.instanceMatrix.needsUpdate = true;
     const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : sigVal * 0.18 + this.agsmBlend * 0.18;
     const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16 + this.agsmBlend * 0.18;
     const peakGoldBoost = isGoldenPeak ? 0.18 : 0;
@@ -1544,12 +1795,10 @@ export class EmbodiedPilotRig {
         : perfusion < 0.72
           ? 0xffb84d
           : 0x00d6e6;
-    this.watchPerfMat.color.setHex(perfColor);
-    this.watchPerfMat.emissive.setHex(perfColor);
-    this.watchPerfMat.emissiveIntensity =
+    const perfInt =
       perfusion < 0.45 || glocActive
         ? clamp(0.54 + 0.24 * Math.sin(simTime * 15), 0.32, 0.78)
-        : 0.70;
+        : 0.7;
 
     const stamColor =
       this.agsmBlend > 0.35
@@ -1557,9 +1806,7 @@ export class EmbodiedPilotRig {
         : stamina < 0.35
           ? 0xff9f43
           : 0x38e8a6;
-    this.watchStamMat.color.setHex(stamColor);
-    this.watchStamMat.emissive.setHex(stamColor);
-    this.watchStamMat.emissiveIntensity = this.agsmBlend > 0.35 ? 0.76 : 0.68;
+    const stamInt = this.agsmBlend > 0.35 ? 0.76 : 0.68;
 
     const chainColor = isGoldenPeak
       ? 0xffd95a
@@ -1572,28 +1819,36 @@ export class EmbodiedPilotRig {
       flowChain >= 1 || isGoldenPeak
         ? 0.16 * (0.5 + 0.5 * Math.sin(simTime * (10 + flowChain * 2.5)))
         : 0;
-    this.watchChainMat.color.setHex(chainColor);
-    this.watchChainMat.emissive.setHex(chainColor);
-    this.watchChainMat.emissiveIntensity = clamp(0.56 + watchWave + peakGoldBoost * 0.5, 0.42, 0.76);
+    const chainInt = clamp(0.56 + watchWave + peakGoldBoost * 0.5, 0.42, 0.76);
 
-    if (this.leftArm.watchRows) {
+    if (this.leftArm.watchInst) {
       const perfLit = perfusion <= 0.04 ? 0 : Math.max(1, Math.ceil(perfusion * WATCH_SEGMENTS));
       const stamLit = stamina <= 0.04 ? 0 : Math.max(1, Math.ceil(stamina * WATCH_SEGMENTS));
       const chainLevel = Math.max(energyNorm * 0.75, chainNorm);
       const chainLit =
         chainLevel <= 0.08 ? 0 : Math.max(1, Math.ceil(clamp(chainLevel, 0, 1) * WATCH_SEGMENTS));
       const pulseIdx = Math.floor(simTime * (3.5 + flowChain * 1.4)) % WATCH_SEGMENTS;
+      const watchInst = this.leftArm.watchInst;
 
-      const row0 = this.leftArm.watchRows[0];
-      const row1 = this.leftArm.watchRows[1];
-      const row2 = this.leftArm.watchRows[2];
       for (let s = 0; s < WATCH_SEGMENTS; s++) {
-        row0[s].material = s < perfLit ? this.watchPerfMat : this.watchSegOffMat;
-        row1[s].material = s < stamLit ? this.watchStamMat : this.watchSegOffMat;
+        this.tmpWatchCol
+          .setHex(s < perfLit ? perfColor : 0x261015)
+          .multiplyScalar(s < perfLit ? perfInt : 0.55);
+        watchInst.setColorAt(s, this.tmpWatchCol);
+
+        this.tmpWatchCol
+          .setHex(s < stamLit ? stamColor : 0x261015)
+          .multiplyScalar(s < stamLit ? stamInt : 0.55);
+        watchInst.setColorAt(WATCH_SEGMENTS + s, this.tmpWatchCol);
+
         const chainOn =
           isGoldenPeak || s < chainLit || (flowChain >= 1 && s === pulseIdx);
-        row2[s].material = chainOn ? this.watchChainMat : this.watchSegOffMat;
+        this.tmpWatchCol
+          .setHex(chainOn ? chainColor : 0x261015)
+          .multiplyScalar(chainOn ? chainInt : 0.55);
+        watchInst.setColorAt(2 * WATCH_SEGMENTS + s, this.tmpWatchCol);
       }
+      if (watchInst.instanceColor) watchInst.instanceColor.needsUpdate = true;
     }
   }
 
@@ -1764,9 +2019,17 @@ export class EmbodiedPilotRig {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    const geos = new Set<THREE.BufferGeometry>();
+    const geos = new Set<THREE.BufferGeometry>([this.jointBeadGeo]);
     const mats = new Set<THREE.Material>();
+    const insts = new Set<THREE.InstancedMesh>();
+    const skels = new Set<THREE.Skeleton>();
     this.group.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        insts.add(obj);
+      }
+      if (obj instanceof THREE.SkinnedMesh && obj.skeleton) {
+        skels.add(obj.skeleton);
+      }
       const geo = (obj as { geometry?: unknown }).geometry;
       if (geo instanceof THREE.BufferGeometry) geos.add(geo);
       const rawMat = (obj as { material?: unknown }).material;
@@ -1778,6 +2041,8 @@ export class EmbodiedPilotRig {
         mats.add(rawMat);
       }
     });
+    for (const skel of skels) skel.dispose();
+    for (const inst of insts) inst.dispose();
     for (const geo of geos) geo.dispose();
     for (const mat of mats) mat.dispose();
     for (const tex of this.localTextures) tex.dispose();

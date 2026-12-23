@@ -396,6 +396,8 @@ export function createLandingScreen(
   // Dynamic card node pools keyed by ID
   const worldNodes = new Map<FlightWorld, HTMLButtonElement>();
   const craftNodes = new Map<CraftTierId, HTMLButtonElement>();
+  let renderedWorldOrder: FlightWorld[] = [];
+  let renderedCraftOrder: CraftTierId[] = [];
 
   function syncModeButtons(): void {
     const activeSpec = MODE_SPECS.find((m) => m.id === activeMode) ?? MODE_SPECS[0];
@@ -430,7 +432,14 @@ export function createLandingScreen(
       node.classList.toggle('is-selected', sel);
       node.setAttribute('aria-selected', String(sel));
       if (sel) {
-        node.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+        const reducedMotion = Boolean(
+          window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+        );
+        node.scrollIntoView({
+          behavior: reducedMotion ? 'auto' : 'smooth',
+          block: 'nearest',
+          inline: 'nearest',
+        });
       }
     }
     syncTelemetryFromWorld(target);
@@ -447,7 +456,27 @@ export function createLandingScreen(
   function renderWorlds(nextWorlds: readonly LandingWorldCard[]): void {
     worlds = [...nextWorlds];
     const seen = new Set<FlightWorld>();
-    const frag = document.createDocumentFragment();
+    let orderMatches = renderedWorldOrder.length === nextWorlds.length;
+    if (orderMatches) {
+      for (let i = 0; i < nextWorlds.length; i++) {
+        if (renderedWorldOrder[i] !== nextWorlds[i].id) {
+          orderMatches = false;
+          break;
+        }
+      }
+    }
+
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedWorldId =
+      !orderMatches &&
+      typeof HTMLElement !== 'undefined' &&
+      activeEl instanceof HTMLElement &&
+      Boolean(worldStrip.contains?.(activeEl))
+        ? (activeEl.closest?.<HTMLElement>('[data-world-id]')?.dataset.worldId as
+            | FlightWorld
+            | undefined)
+        : undefined;
+    const frag = orderMatches ? null : document.createDocumentFragment();
 
     nextWorlds.forEach((w, idx) => {
       seen.add(w.id);
@@ -503,7 +532,7 @@ export function createLandingScreen(
       card.querySelector('.ls-world-temp')!.textContent = formatTemp(w.tempC);
       card.querySelector('.ls-world-karman')!.textContent = `${Math.round(safeNum(w.karmanAltitudeM, 1200))}m`;
 
-      frag.appendChild(card);
+      if (frag) frag.appendChild(card);
     });
 
     for (const [id, node] of worldNodes) {
@@ -513,13 +542,39 @@ export function createLandingScreen(
       }
     }
 
-    worldStrip.replaceChildren(frag);
+    if (frag) {
+      worldStrip.replaceChildren(frag);
+      renderedWorldOrder = nextWorlds.map((w) => w.id);
+      if (focusedWorldId) {
+        worldNodes.get(focusedWorldId)?.focus?.();
+      }
+    }
   }
 
   function renderCrafts(nextCrafts: readonly LandingCraftCard[]): void {
     crafts = [...nextCrafts];
     const seen = new Set<CraftTierId>();
-    const frag = document.createDocumentFragment();
+    let orderMatches = renderedCraftOrder.length === nextCrafts.length;
+    if (orderMatches) {
+      for (let i = 0; i < nextCrafts.length; i++) {
+        if (renderedCraftOrder[i] !== nextCrafts[i].id) {
+          orderMatches = false;
+          break;
+        }
+      }
+    }
+
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedCraftId =
+      !orderMatches &&
+      typeof HTMLElement !== 'undefined' &&
+      activeEl instanceof HTMLElement &&
+      Boolean(craftStrip.contains?.(activeEl))
+        ? (activeEl.closest?.<HTMLElement>('[data-craft-id]')?.dataset.craftId as
+            | CraftTierId
+            | undefined)
+        : undefined;
+    const frag = orderMatches ? null : document.createDocumentFragment();
 
     for (const c of nextCrafts) {
       seen.add(c.id);
@@ -570,7 +625,7 @@ export function createLandingScreen(
             ? 'LAB'
             : 'LOCKED';
 
-      frag.appendChild(btn);
+      if (frag) frag.appendChild(btn);
     }
 
     for (const [id, node] of craftNodes) {
@@ -580,7 +635,13 @@ export function createLandingScreen(
       }
     }
 
-    craftStrip.replaceChildren(frag);
+    if (frag) {
+      craftStrip.replaceChildren(frag);
+      renderedCraftOrder = nextCrafts.map((c) => c.id);
+      if (focusedCraftId) {
+        craftNodes.get(focusedCraftId)?.focus?.();
+      }
+    }
   }
 
   function syncCraftSelection(): void {
@@ -776,6 +837,8 @@ export function createLandingScreen(
     container.replaceChildren();
     worldNodes.clear();
     craftNodes.clear();
+    renderedWorldOrder = [];
+    renderedCraftOrder = [];
   }
 
   syncModeButtons();

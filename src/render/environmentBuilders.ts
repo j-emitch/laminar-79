@@ -1212,6 +1212,9 @@ export function buildHyperRealTerrain(
     uHasSunShadow: { value: 0.0 },
     uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
     uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
+    uTwilightSlateFactor: {
+      value: (climate.id as string) === 'twilight_ridge' || terrain.config.biome === 'orion_ridge' ? 1.0 : 0.0,
+    },
     uSeaLevelTempC: { value: climate.seaLevelTempC },
     uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
   };
@@ -1273,6 +1276,7 @@ export function buildHyperRealTerrain(
       uniform float uHasSunShadow;
       uniform vec4 uCloudCells[24];
       uniform float uVolcanicFactor;
+      uniform float uTwilightSlateFactor;
       uniform float uSeaLevelTempC;
       uniform float uAuroraIntensity;
 
@@ -1459,6 +1463,7 @@ export function buildHyperRealTerrain(
         float alpRough = 0.84;
         float alpSpec = 0.08;
         float alpSnowMask = 0.0;
+        float quartzVeinMask = 0.0;
         float icebergMask = 0.0;
         float icebergWallMask = 0.0;
         float icebergBevelRim = 0.0;
@@ -1527,6 +1532,30 @@ export function buildHyperRealTerrain(
             polarSlate *= 1.0 - alpCrevice * 0.48;
             // Suppress green alpine meadow & warm cobble 100% on frozen polar fjord worlds
             alpAlbedo = mix(alpAlbedo, polarSlate, tempSnowShift);
+          }
+
+          // Dedicated Orion-79 twilight fractured metamorphic slate & tilted crystalline quartz veins
+          if (uTwilightSlateFactor > 0.01) {
+            float slateCleav = clamp(alpStrataA * 0.52 + alpStrataB * 0.48, 0.0, 1.0);
+            vec3 slateIndigo = vec3(0.052, 0.066, 0.114);
+            vec3 slateBlue = vec3(0.175, 0.205, 0.295);
+            vec3 slateLavender = vec3(0.41, 0.44, 0.56);
+            vec3 twilightSlate = mix(slateIndigo, slateBlue, smoothstep(0.18, 0.74, slateCleav));
+            twilightSlate = mix(twilightSlate, slateLavender, smoothstep(0.58, 0.92, alpDihedral) * 0.52);
+            twilightSlate *= 1.0 - alpCrevice * 0.52;
+            float qWarp = triplanarFbm(vWorldPos * 0.55 + vec3(fBroad * 6.0, 0.0, fMed * 5.0), triW, 0.06);
+            vec2 qCoord = vec2(
+              dot(pXZ, vec2(0.788, -0.616)) * 0.13 + y * 0.085 + qWarp * 2.6,
+              dot(pXZ, vec2(0.616, 0.788)) * 0.062 - y * 0.048
+            );
+            float qMajor = smoothstep(0.84, 0.96, ridgedNoise2(qCoord));
+            float qMinor = midLodW > 0.01
+              ? smoothstep(0.86, 0.97, ridgedNoise2(qCoord * 2.3 + vec2(3.7, -2.1))) * midLodW
+              : 0.0;
+            quartzVeinMask = clamp(max(qMajor, qMinor * 0.65) * (0.38 + 0.62 * max(alpCliffMask, highAlpineRockZone)), 0.0, 1.0);
+            vec3 quartzCol = mix(vec3(0.66, 0.72, 0.88), vec3(0.86, 0.90, 0.98), clamp(qMajor * 0.65 + fMicro * 0.35, 0.0, 1.0));
+            twilightSlate = mix(twilightSlate, quartzCol, quartzVeinMask * 0.82);
+            alpAlbedo = mix(alpAlbedo, twilightSlate, uTwilightSlateFactor);
           }
 
           float baseSnowLine = mix(150.0, uWaterLevel + 0.3, tempSnowShift);
@@ -1632,6 +1661,9 @@ export function buildHyperRealTerrain(
           alpSpec = mix(0.08, 0.46, alpSnowMask);
           float iceTopSpec = mix(0.94, 0.52, smoothstep(0.60, 0.86, baseN.y));
           alpSpec = mix(alpSpec, max(iceTopSpec, icebergBevelRim * 0.96), icebergMask * 0.92);
+          float qGlintW = quartzVeinMask * uTwilightSlateFactor * (1.0 - alpSnowMask);
+          alpRough = mix(alpRough, 0.24, qGlintW * 0.72);
+          alpSpec = mix(alpSpec, 0.68, qGlintW * 0.68);
         }
 
         // ---- 2. TROPICAL JUNGLE (Calypso-4 & Western Grand Traverse) ----
@@ -2420,6 +2452,7 @@ export function buildHyperRealWater(
     uPlayerHeadingXZ: { value: new THREE.Vector2(0, -1) },
     uPlayerSpeed: { value: 60 },
     uPlayerAgl: { value: 200 },
+    uPlayerOverWater: { value: 0.0 },
     uMeshCenterXZ: { value: new THREE.Vector2(TERRAIN_CENTER_X, TERRAIN_CENTER_Z) },
     uHasOuterTerrain: { value: 0.0 },
     uWorldCenterXZ: { value: new THREE.Vector2(TERRAIN_CENTER_X, TERRAIN_CENTER_Z) },
@@ -2546,6 +2579,7 @@ export function buildHyperRealWater(
       uniform vec2 uPlayerHeadingXZ;
       uniform float uPlayerSpeed;
       uniform float uPlayerAgl;
+      uniform float uPlayerOverWater;
       uniform vec2 uMeshCenterXZ;
       uniform float uHasOuterTerrain;
       uniform vec2 uWorldCenterXZ;
@@ -2803,7 +2837,7 @@ export function buildHyperRealWater(
 
         // Live Aircraft Ground-Effect Water Wake & Rooster-Tail Spray Trail (AGL < 24m)
         float craftHeightAboveWater = uPlayerPos.y - uWaterLevel;
-        float wakeVis = (1.0 - smoothstep(2.5, 25.0, craftHeightAboveWater)) * (1.0 - smoothstep(4.0, 26.0, uPlayerAgl));
+        float wakeVis = uPlayerOverWater * (1.0 - smoothstep(2.5, 25.0, craftHeightAboveWater)) * (1.0 - smoothstep(4.0, 26.0, uPlayerAgl));
         if (wakeVis > 0.01) {
           vec2 relP = pXZ - uPlayerPos.xz;
           vec2 fwd = normalize(uPlayerHeadingXZ);
@@ -2904,6 +2938,7 @@ export function buildHyperRealWater(
       }
       uniforms.uPlayerSpeed.value = horizSpeed;
       uniforms.uPlayerAgl.value = playerAgl;
+      uniforms.uPlayerOverWater.value = overWater ? 1.0 : 0.0;
     },
     setSunShadow(shadowMap, shadowMatrix, enabled): void {
       uniforms.uSunShadowMap.value = shadowMap ?? getSafeDummyShadowMap();

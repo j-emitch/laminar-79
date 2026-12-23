@@ -20,6 +20,7 @@
  */
 
 import * as THREE from 'three';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -1316,6 +1317,41 @@ export function createStardustMount(): StardustMountHandle {
     liftNodeRingGeo,
     bellyLight
   );
+
+  // Batch static same-material sub-meshes across rigid frames while preserving articulated/toggled nodes.
+  const stardustSharedGeos = new Set<THREE.BufferGeometry>([
+    unitCylGeo,
+    unitBoxGeo,
+    nodeGeo,
+    navPipGeo,
+  ]);
+  batchStaticSubtree(hullGroup, {
+    protectedObjects: new Set<THREE.Object3D>([
+      portCanopyPivot,
+      stbdCanopyPivot,
+      outerVortexSpin,
+      ventralVortexSpin,
+      ...waterCushionMeshes,
+    ]),
+    disposableGeometries: disposables,
+    sharedCacheGeometries: stardustSharedGeos,
+  });
+  batchStaticSubtree(portCanopyPivot, {
+    disposableGeometries: disposables,
+    sharedCacheGeometries: stardustSharedGeos,
+  });
+  batchStaticSubtree(stbdCanopyPivot, {
+    disposableGeometries: disposables,
+    sharedCacheGeometries: stardustSharedGeos,
+  });
+  batchStaticSubtree(outerVortexSpin, {
+    disposableGeometries: disposables,
+    sharedCacheGeometries: stardustSharedGeos,
+  });
+  batchStaticSubtree(ventralVortexSpin, {
+    disposableGeometries: disposables,
+    sharedCacheGeometries: stardustSharedGeos,
+  });
 
   // Mutable animation state (zero per-frame allocations)
   let currentSimTime = 0;

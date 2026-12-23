@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeStaticGeometries } from '../perf/geometryOptimizer';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import type { SurfaceMaterialKind, WindsurfState } from '../sim/vehicleMode';
 
 export interface WindsurfVisual {
@@ -97,92 +97,6 @@ function register<T extends { dispose(): void }>(
 ): T {
   disposables.push(resource);
   return resource;
-}
-
-/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
-function batchStaticSubtree(
-  root: THREE.Object3D,
-  skipObjects: ReadonlySet<THREE.Object3D>,
-  disposables: Array<{ dispose(): void }>,
-  namePrefix: string
-): void {
-  root.updateMatrixWorld(true);
-  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const relMat = new THREE.Matrix4();
-
-  interface Bucket {
-    mat: THREE.Material;
-    castShadow: boolean;
-    receiveShadow: boolean;
-    renderOrder: number;
-    meshes: THREE.Mesh[];
-    geos: THREE.BufferGeometry[];
-  }
-  const buckets = new Map<string, Bucket>();
-
-  const collect = (obj: THREE.Object3D): void => {
-    if (obj !== root && skipObjects.has(obj)) return;
-    if (obj !== root) {
-      const asAny = obj as {
-        isInstancedMesh?: boolean;
-        isPoints?: boolean;
-        isLine?: boolean;
-        isSkinnedMesh?: boolean;
-        isMesh?: boolean;
-      };
-      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
-      if (asAny.isMesh) {
-        const mesh = obj as THREE.Mesh;
-        if (!Array.isArray(mesh.material) && mesh.geometry) {
-          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
-          if (relMat.determinant() > 0) {
-            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
-            let b = buckets.get(key);
-            if (!b) {
-              b = {
-                mat: mesh.material,
-                castShadow: mesh.castShadow,
-                receiveShadow: mesh.receiveShadow,
-                renderOrder: mesh.renderOrder,
-                meshes: [],
-                geos: [],
-              };
-              buckets.set(key, b);
-            }
-            const cloned = mesh.geometry.clone();
-            cloned.applyMatrix4(relMat);
-            b.meshes.push(mesh);
-            b.geos.push(cloned);
-          }
-        }
-      }
-    }
-    const children = obj.children.slice();
-    for (let i = 0; i < children.length; i++) {
-      collect(children[i]);
-    }
-  };
-  collect(root);
-
-  let idx = 0;
-  for (const b of buckets.values()) {
-    if (b.meshes.length >= 2) {
-      const mergedGeo = register(disposables, mergeStaticGeometries(b.geos));
-      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
-      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
-      mergedMesh.castShadow = b.castShadow;
-      mergedMesh.receiveShadow = b.receiveShadow;
-      mergedMesh.renderOrder = b.renderOrder;
-      root.add(mergedMesh);
-      for (let i = 0; i < b.meshes.length; i++) {
-        const m = b.meshes[i];
-        if (m.parent) m.parent.remove(m);
-      }
-    }
-    for (let i = 0; i < b.geos.length; i++) {
-      b.geos[i].dispose();
-    }
-  }
 }
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement | null {
@@ -887,7 +801,8 @@ export function createWindsurfVisual(): WindsurfVisual {
 
   const pilotAnchor = new THREE.Object3D();
   pilotAnchor.name = 'windsurf-pilot-anchor';
-  pilotAnchor.position.set(0.14, BOARD_DECK_Y, 0.38);
+  pilotAnchor.position.set(0.15, BOARD_DECK_Y, 0.38);
+  pilotAnchor.rotation.y = 0;
   boardPivot.add(pilotAnchor);
 
   const rigPivot = new THREE.Group();
@@ -901,7 +816,8 @@ export function createWindsurfVisual(): WindsurfVisual {
 
   const boomAnchor = new THREE.Object3D();
   boomAnchor.name = 'windsurf-boom-anchor';
-  boomAnchor.position.set(0.25, BOOM_HEIGHT_LOCAL, getMastZAt(SAIL_V_BOOM) + 0.69);
+  boomAnchor.position.set(0.248, BOOM_HEIGHT_LOCAL, getMastZAt(SAIL_V_BOOM) + 0.69);
+  boomAnchor.rotation.y = 0;
   mastGroup.add(boomAnchor);
 
   // --- Shared procedural PBR textures & materials (strict roughness >= 0.42, emissive <= 0.88) ---
@@ -1260,7 +1176,13 @@ export function createWindsurfVisual(): WindsurfVisual {
       runnerPivot.add(arm);
     }
 
-    batchStaticSubtree(runnerPivot, new Set(), disposables, side < 0 ? 'windsurf_skate_l' : 'windsurf_skate_r');
+    batchStaticSubtree(runnerPivot, {
+      disposableGeometries: disposables,
+      sharedCacheGeometries:
+        side < 0
+          ? new Set([skateRunnerGeo, skateArmGeo, skateBladeGlowGeo, skatePadGeo])
+          : undefined,
+    });
 
     // Soft ground-glow halo beneath skate runner
     const halo = new THREE.Mesh(groundHaloGeo, groundHaloMat);
@@ -1516,14 +1438,15 @@ export function createWindsurfVisual(): WindsurfVisual {
   }
 
   // Batch static same-material sub-meshes while leaving hull (multi-material), animated foil/skates/halos/sail/ribbon intact.
-  batchStaticSubtree(
-    boardPivot,
-    new Set([hullMesh, foilGroup, rigPivot, pilotAnchor, ...skateSideGroups, ...skateGlowHalos]),
-    disposables,
-    'windsurf_board'
-  );
-  batchStaticSubtree(foilPod, new Set(), disposables, 'windsurf_foil_pod');
-  batchStaticSubtree(boomGroup, new Set([boomAnchor]), disposables, 'windsurf_boom');
+  batchStaticSubtree(boardPivot, {
+    protectedObjects: new Set([hullMesh, foilGroup, rigPivot, pilotAnchor, ...skateSideGroups, ...skateGlowHalos]),
+    disposableGeometries: disposables,
+  });
+  batchStaticSubtree(foilPod, { disposableGeometries: disposables });
+  batchStaticSubtree(boomGroup, {
+    protectedObjects: new Set([boomAnchor]),
+    disposableGeometries: disposables,
+  });
 
   applyRigRaiseVisual(rigRaiseAlpha);
 
@@ -1692,9 +1615,9 @@ export function createWindsurfVisual(): WindsurfVisual {
 
     // Update exposed rider & wishbone hand anchors cleanly (zero allocations)
     pilotAnchor.position.set(lastSailSide * 0.15, BOARD_DECK_Y, 0.38);
-    pilotAnchor.rotation.y = lastSailSide * -0.45;
-    boomAnchor.position.set(lastSailSide * 0.25, BOOM_HEIGHT_LOCAL, boomMastZ + 0.69);
-    boomAnchor.rotation.y = lastSailSide * 0.2;
+    pilotAnchor.rotation.y = 0;
+    boomAnchor.position.set(lastSailSide * 0.248, BOOM_HEIGHT_LOCAL, boomMastZ + 0.69);
+    boomAnchor.rotation.y = 0;
 
     // Push live dynamic uniforms to custom GLSL sail shader
     sailUniforms.uApparentWind.value = apparentWind;

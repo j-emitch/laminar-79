@@ -153,7 +153,7 @@ function makeProfile(
 }
 
 /**
- * Exhaustive biome-tuned Gerstner/swell wave & sailing-wind profiles across all 7 worlds.
+ * Exhaustive biome-tuned Gerstner/swell wave & sailing-wind profiles across all 8 worlds.
  * Total steepness per biome is kept <= 0.50 so trochoidal waves stay strictly single-valued
  * and loop-free with exact horizontal pullback inversion.
  */
@@ -384,7 +384,8 @@ function evalWaveDepthAtten(
  * Sample the physical 3D Gerstner/swell water surface and wind-over-water field at (x, z, simTime).
  * Uses a damped horizontal pullback contraction matching the rendered vertex shader's exact
  * biome wave components and shoreline depth attenuation, with zero heap allocations when `out`
- * is provided.
+ * is provided. Pass `terrain` to evaluate shoreline attenuation against an encounter-specific
+ * {@link TerrainField} instead of the biome preset.
  */
 export function sampleWaterSurface(
   biome: TerrainBiomeId,
@@ -393,7 +394,8 @@ export function sampleWaterSurface(
   z: number,
   simTime: number,
   baseWind?: Vec3,
-  out?: WaterSurfaceSample
+  out?: WaterSurfaceSample,
+  terrain?: TerrainField
 ): WaterSurfaceSample {
   const res = out ?? createEmptyWaterSample();
   const profile = getWaterWaveProfile(biome);
@@ -404,13 +406,13 @@ export function sampleWaterSurface(
   const wx = Number.isFinite(x) ? x : 0;
   const wz = Number.isFinite(z) ? z : 0;
   const t = Number.isFinite(simTime) ? simTime : 0;
-  const terrain = getPresetTerrain(profile.biome);
+  const activeTerrain = terrain ?? getPresetTerrain(profile.biome);
 
   // 1. Horizontal pullback inversion: find Lagrangian (x0, z0) such that X(x0, z0) = wx, Z(x0, z0) = wz.
   //    Damping late iterations keeps convergence tight even beside steep sea-cliffs where depthAtten ramps fast.
   let x0 = wx;
   let z0 = wz;
-  let depthAtten = evalWaveDepthAtten(terrain, safeBaseY, x0, z0);
+  let depthAtten = evalWaveDepthAtten(activeTerrain, safeBaseY, x0, z0);
   for (let iter = 0; iter < 5; iter++) {
     let dx = 0;
     let dz = 0;
@@ -426,7 +428,7 @@ export function sampleWaterSurface(
     const relax = iter < 2 ? 1.0 : 0.6;
     x0 += (wx - dx - x0) * relax;
     z0 += (wz - dz - z0) * relax;
-    depthAtten = evalWaveDepthAtten(terrain, safeBaseY, x0, z0);
+    depthAtten = evalWaveDepthAtten(activeTerrain, safeBaseY, x0, z0);
   }
 
   // 2. Final exact summation of elevation, tangent, binormal, orbital velocity, and chop energy.

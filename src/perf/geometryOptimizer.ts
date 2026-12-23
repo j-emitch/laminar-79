@@ -262,6 +262,7 @@ export function mergeStaticGeometries(
 const cylinderCache = new Map<string, THREE.CylinderGeometry>();
 const boxCache = new Map<string, THREE.BoxGeometry>();
 const coneCache = new Map<string, THREE.ConeGeometry>();
+const sharedPrimitiveSet = new Set<THREE.BufferGeometry>();
 
 /**
  * Return a cached CylinderGeometry keyed by quantized dimensions to maximize
@@ -285,6 +286,7 @@ export function getSharedCylinder(
   if (existing) return existing;
   const geo = new THREE.CylinderGeometry(qt, qb, qh, qs, 1, openEnded);
   cylinderCache.set(key, geo);
+  sharedPrimitiveSet.add(geo);
   return geo;
 }
 
@@ -302,6 +304,7 @@ export function getSharedBox(w: number, h: number, d: number): THREE.BoxGeometry
   if (existing) return existing;
   const geo = new THREE.BoxGeometry(qw, qh, qd);
   boxCache.set(key, geo);
+  sharedPrimitiveSet.add(geo);
   return geo;
 }
 
@@ -325,6 +328,7 @@ export function getSharedCone(
   if (existing) return existing;
   const geo = new THREE.ConeGeometry(qr, qh, qs, 1, openEnded);
   coneCache.set(key, geo);
+  sharedPrimitiveSet.add(geo);
   return geo;
 }
 
@@ -344,6 +348,7 @@ export function disposeSharedPrimitiveCache(): void {
     geo.dispose();
   }
   coneCache.clear();
+  sharedPrimitiveSet.clear();
 }
 
 /**
@@ -497,3 +502,326 @@ export function countSceneDrawables(
 
   return { meshes, instancedMeshes, triangles };
 }
+
+/**
+ * Options controlling static mesh batching inside {@link batchStaticSubtree}.
+ */
+export interface BatchStaticSubtreeOptions {
+  /** Objects (and all of their descendants) excluded from merging and removal. */
+  protectedObjects?: ReadonlySet<THREE.Object3D>;
+  /** When true, meshes with a non-empty `name` are left unmerged. */
+  preserveNamed?: boolean;
+  /** Optional sink receiving newly created merged geometries for caller teardown. */
+  disposableGeometries?: Set<THREE.BufferGeometry> | Array<{ dispose(): void }>;
+  /** Additional shared/cached geometries that must never be disposed when originals are removed. */
+  sharedCacheGeometries?: ReadonlySet<THREE.BufferGeometry>;
+}
+
+interface StaticBatchGroup {
+  material: THREE.Material;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  renderOrder: number;
+  visible: boolean;
+  meshes: THREE.Mesh[];
+  relMatrices: THREE.Matrix4[];
+  determinants: number[];
+}
+
+function swapAttributeVertices(
+  attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  a: number,
+  b: number
+): void {
+  const size = attr.itemSize;
+  if (size >= 1) {
+    const ax = attr.getX(a);
+    attr.setX(a, attr.getX(b));
+    attr.setX(b, ax);
+  }
+  if (size >= 2) {
+    const ay = attr.getY(a);
+    attr.setY(a, attr.getY(b));
+    attr.setY(b, ay);
+  }
+  if (size >= 3) {
+    const az = attr.getZ(a);
+    attr.setZ(a, attr.getZ(b));
+    attr.setZ(b, az);
+  }
+  if (size >= 4) {
+    const aw = attr.getW(a);
+    attr.setW(a, attr.getW(b));
+    attr.setW(b, aw);
+  }
+}
+
+/** Flip triangle winding (v1 <-> v2) after baking a reflection matrix so CCW culling stays outward. */
+function flipGeometryWinding(geo: THREE.BufferGeometry): void {
+  const index = geo.index;
+  if (index) {
+    for (let i = 0; i + 2 < index.count; i += 3) {
+      const b = index.getX(i + 1);
+      const c = index.getX(i + 2);
+      index.setX(i + 1, c);
+      index.setX(i + 2, b);
+    }
+    index.needsUpdate = true;
+    return;
+  }
+  const pos = geo.getAttribute('position');
+  if (!pos) return;
+  const vertCount = pos.count;
+  const attrs = Object.values(geo.attributes);
+  for (let k = 0; k < attrs.length; k++) {
+    const attr = attrs[k];
+    if (!attr || attr.count < vertCount) continue;
+    for (let i = 0; i + 2 < vertCount; i += 3) {
+      swapAttributeVertices(attr, i + 1, i + 2);
+    }
+    if ('needsUpdate' in attr) {
+      attr.needsUpdate = true;
+    }
+  }
+}
+
+/**
+ * Merge eligible static {@link THREE.Mesh} descendants under `root` grouped by exact
+ * material reference, shadow flags, `renderOrder`, and effective visibility.
+ * Only groups with at least 2 meshes are merged; uniquely-owned replaced geometries
+ * are disposed immediately unless still referenced under `root` or protected by a cache set.
+ */
+export function batchStaticSubtree(
+  root: THREE.Object3D,
+  options?: BatchStaticSubtreeOptions
+): { mergedCount: number; createdMeshes: THREE.Mesh[] } {
+  const protectedObjects = options?.protectedObjects;
+  const preserveNamed = options?.preserveNamed ?? false;
+  const disposableGeometries = options?.disposableGeometries;
+  const sharedCacheGeometries = options?.sharedCacheGeometries;
+
+  if (protectedObjects?.has(root)) {
+    return { mergedCount: 0, createdMeshes: [] };
+  }
+
+  root.updateMatrixWorld(true);
+  const rootDet = root.matrixWorld.determinant();
+  if (!Number.isFinite(rootDet) || Math.abs(rootDet) < 1e-12) {
+    return { mergedCount: 0, createdMeshes: [] };
+  }
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  const byMaterial = new Map<THREE.Material, Map<string, StaticBatchGroup>>();
+  const allGroups: StaticBatchGroup[] = [];
+
+  const walk = (obj: THREE.Object3D, parentVisible: boolean): void => {
+    if (obj !== root && protectedObjects?.has(obj)) return;
+    const effectiveVisible = obj === root ? true : parentVisible && obj.visible;
+
+    if (obj !== root) {
+      const asAny = obj as THREE.Object3D & {
+        isMesh?: boolean;
+        isInstancedMesh?: boolean;
+        isPoints?: boolean;
+        isLine?: boolean;
+        isLineSegments?: boolean;
+        isLineLoop?: boolean;
+        isSkinnedMesh?: boolean;
+        morphTargetInfluences?: unknown[];
+        material?: THREE.Material | THREE.Material[];
+        geometry?: THREE.BufferGeometry;
+      };
+      const isSpecialDrawable =
+        Boolean(asAny.isInstancedMesh) ||
+        Boolean(asAny.isPoints) ||
+        Boolean(asAny.isLine) ||
+        Boolean(asAny.isLineSegments) ||
+        Boolean(asAny.isLineLoop) ||
+        Boolean(asAny.isSkinnedMesh);
+
+      if (
+        asAny.isMesh &&
+        !isSpecialDrawable &&
+        !(asAny.morphTargetInfluences && asAny.morphTargetInfluences.length > 0) &&
+        !(preserveNamed && Boolean(obj.name)) &&
+        asAny.material &&
+        !Array.isArray(asAny.material) &&
+        asAny.geometry &&
+        asAny.geometry.getAttribute('position')
+      ) {
+        const mat = asAny.material;
+        const usesVertexColors =
+          Boolean((mat as THREE.Material & { vertexColors?: boolean }).vertexColors) &&
+          Boolean(asAny.geometry.getAttribute('color'));
+        if (!usesVertexColors) {
+          const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
+          const det = relMat.determinant();
+          if (Number.isFinite(det) && Math.abs(det) >= 1e-12) {
+            const mesh = obj as THREE.Mesh;
+            const flagKey = `${mesh.castShadow ? 1 : 0}:${mesh.receiveShadow ? 1 : 0}:${mesh.renderOrder}:${effectiveVisible ? 1 : 0}`;
+            let matBuckets = byMaterial.get(mat);
+            if (!matBuckets) {
+              matBuckets = new Map<string, StaticBatchGroup>();
+              byMaterial.set(mat, matBuckets);
+            }
+            let group = matBuckets.get(flagKey);
+            if (!group) {
+              group = {
+                material: mat,
+                castShadow: mesh.castShadow,
+                receiveShadow: mesh.receiveShadow,
+                renderOrder: mesh.renderOrder,
+                visible: effectiveVisible,
+                meshes: [],
+                relMatrices: [],
+                determinants: [],
+              };
+              matBuckets.set(flagKey, group);
+              allGroups.push(group);
+            }
+            group.meshes.push(mesh);
+            group.relMatrices.push(relMat);
+            group.determinants.push(det);
+          }
+        }
+      }
+    }
+
+    const children = obj.children;
+    for (let i = 0; i < children.length; i++) {
+      walk(children[i], effectiveVisible);
+    }
+  };
+
+  walk(root, true);
+
+  // Never remove a candidate mesh that still parents a surviving node (protected, named, or singleton).
+  const candidateSet = new Set<THREE.Mesh>();
+  for (let g = 0; g < allGroups.length; g++) {
+    const group = allGroups[g];
+    if (group.meshes.length < 2) continue;
+    for (let i = 0; i < group.meshes.length; i++) {
+      candidateSet.add(group.meshes[i]);
+    }
+  }
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let g = 0; g < allGroups.length; g++) {
+      const group = allGroups[g];
+      if (group.meshes.length < 2) continue;
+      let write = 0;
+      for (let i = 0; i < group.meshes.length; i++) {
+        const mesh = group.meshes[i];
+        let hasSurvivingChild = false;
+        for (let c = 0; c < mesh.children.length; c++) {
+          if (!candidateSet.has(mesh.children[c] as THREE.Mesh)) {
+            hasSurvivingChild = true;
+            break;
+          }
+        }
+        if (hasSurvivingChild) {
+          candidateSet.delete(mesh);
+          changed = true;
+          continue;
+        }
+        group.meshes[write] = mesh;
+        group.relMatrices[write] = group.relMatrices[i];
+        group.determinants[write] = group.determinants[i];
+        write++;
+      }
+      group.meshes.length = write;
+      group.relMatrices.length = write;
+      group.determinants.length = write;
+      if (write === 1) {
+        candidateSet.delete(group.meshes[0]);
+        group.meshes.length = 0;
+        group.relMatrices.length = 0;
+        group.determinants.length = 0;
+        changed = true;
+      }
+    }
+  }
+
+  const createdMeshes: THREE.Mesh[] = [];
+  const replacedGeometries = new Set<THREE.BufferGeometry>();
+  let mergedCount = 0;
+
+  for (let g = 0; g < allGroups.length; g++) {
+    const group = allGroups[g];
+    if (group.meshes.length < 2) continue;
+
+    const clones: THREE.BufferGeometry[] = new Array(group.meshes.length);
+    for (let i = 0; i < group.meshes.length; i++) {
+      const cloned = group.meshes[i].geometry.clone();
+      cloned.applyMatrix4(group.relMatrices[i]);
+      if (group.determinants[i] < 0) {
+        flipGeometryWinding(cloned);
+      }
+      clones[i] = cloned;
+    }
+
+    const mergedGeo = mergeStaticGeometries(clones);
+    for (let i = 0; i < clones.length; i++) {
+      clones[i].dispose();
+    }
+
+    const mergedPos = mergedGeo.getAttribute('position');
+    if (!mergedPos || mergedPos.count < 3) {
+      mergedGeo.dispose();
+      continue;
+    }
+
+    const mergedMesh = new THREE.Mesh(mergedGeo, group.material);
+    mergedMesh.castShadow = group.castShadow;
+    mergedMesh.receiveShadow = group.receiveShadow;
+    mergedMesh.renderOrder = group.renderOrder;
+    mergedMesh.visible = group.visible;
+    mergedMesh.matrixAutoUpdate = true;
+    mergedMesh.frustumCulled = group.meshes.every((m) => m.frustumCulled);
+
+    if (disposableGeometries) {
+      if (disposableGeometries instanceof Set) {
+        disposableGeometries.add(mergedGeo);
+      } else {
+        disposableGeometries.push(mergedGeo);
+      }
+    }
+
+    root.add(mergedMesh);
+    createdMeshes.push(mergedMesh);
+
+    for (let i = 0; i < group.meshes.length; i++) {
+      const orig = group.meshes[i];
+      replacedGeometries.add(orig.geometry);
+      if (orig.parent) {
+        orig.parent.remove(orig);
+      }
+    }
+    mergedCount += group.meshes.length;
+  }
+
+  if (replacedGeometries.size > 0) {
+    const stillReferenced = new Set<THREE.BufferGeometry>();
+    root.traverse((obj) => {
+      const geo = (obj as { geometry?: THREE.BufferGeometry }).geometry;
+      if (geo) {
+        stillReferenced.add(geo);
+      }
+    });
+    for (const geo of replacedGeometries) {
+      if (
+        stillReferenced.has(geo) ||
+        sharedCacheGeometries?.has(geo) ||
+        sharedPrimitiveSet.has(geo)
+      ) {
+        continue;
+      }
+      geo.dispose();
+    }
+  }
+
+  return { mergedCount, createdMeshes };
+}
+

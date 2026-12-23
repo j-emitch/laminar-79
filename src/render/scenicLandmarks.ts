@@ -27,6 +27,47 @@ function resolveHazeDensity(climate: ClimateConfig): number {
   return 0.00018 + climate.baseHumidity * 0.0001 + climate.dustIntensity * 0.00014;
 }
 
+const LANDMARK_AERIAL_HAZE_GLSL = /* glsl */ `
+vec3 applyLandmarkAerialHaze(
+  vec3 baseCol,
+  vec3 worldPos,
+  vec3 viewDir,
+  float distToCam,
+  float strength,
+  vec3 sunDir,
+  vec3 sunColor,
+  vec3 skyZenith,
+  vec3 skyHorizon,
+  vec3 hazeColor,
+  float hazeDensity,
+  float valleyBaseY,
+  vec3 groundBounce,
+  float dustFactor,
+  float humidity
+) {
+  float effDist = max(0.0, distToCam - 420.0);
+  float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+  float valleyMist = exp(-max(0.0, worldPos.y - valleyBaseY) / 115.0) * (1.0 - dustFactor * 0.55);
+  float opticalDist = effDist * distScale * hazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+  float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+  vec3 skyAerial = evalRayleighMieSky(
+    vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
+    sunDir,
+    sunColor,
+    skyZenith,
+    skyHorizon,
+    hazeColor,
+    groundBounce,
+    dustFactor,
+    humidity,
+    false
+  );
+  vec3 midAerialTint = mix(hazeColor * 0.80, mix(skyZenith, hazeColor, 0.48), 0.44 * (1.0 - dustFactor * 0.72));
+  vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
+  return mix(baseCol, hazeCol, totalHaze * strength);
+}
+`;
+
 function makeRng(seed: number): () => number {
   let state = (seed >>> 0) || 19790711;
   return () => {
@@ -2114,8 +2155,14 @@ function buildIcicleFringeMesh(
     uTime: { value: 0 },
     uSunDir: { value: env.sunDir.clone() },
     uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
     uHazeColor: { value: env.hazeColor.clone() },
     uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
     uAuroraIntensity: { value: env.auroraIntensity },
   };
   const mat = new THREE.ShaderMaterial({
@@ -2141,12 +2188,21 @@ function buildIcicleFringeMesh(
       uniform float uTime;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
       uniform float uAuroraIntensity;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying float vTipFrac;
+
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
 
       void main() {
         vec3 N = normalize(vWorldNormal);
@@ -2167,9 +2223,23 @@ function buildIcicleFringeMesh(
           col += aurCol * (0.28 + 0.55 * fres + 0.25 * vTipFrac) * uAuroraIntensity * 0.45;
         }
 
-        float effDist = max(0.0, distToCam - 420.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.86);
-        col = mix(col, uHazeColor, fogF);
+        col = applyLandmarkAerialHaze(
+          col,
+          vWorldPos,
+          -V,
+          distToCam,
+          1.0,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
         col = min(col, vec3(0.94));
 
         float alpha = clamp(mix(0.80, 0.50, vTipFrac) + fres * 0.24, 0.0, 0.90);
@@ -2283,7 +2353,10 @@ function buildHangingJungleVinesMesh(
     uSkyZenith: { value: env.skyZenith.clone() },
     uHazeColor: { value: env.hazeColor.clone() },
     uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
     uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -2323,7 +2396,10 @@ function buildHangingJungleVinesMesh(
       uniform vec3 uSkyZenith;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uValleyBaseY;
       uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
 
       varying vec2 vUv;
       varying vec3 vWorldPos;
@@ -2331,6 +2407,8 @@ function buildHangingJungleVinesMesh(
       varying float vHang;
 
       ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
 
       void main() {
         // Organic serrated leafy vine silhouette cutout (zero rectangular ribbon blocks!)
@@ -2353,9 +2431,23 @@ function buildHangingJungleVinesMesh(
         vec3 hemi = mix(uGroundBounce * 0.45, mix(uSkyHorizon, uSkyZenith, 0.45) * 0.65, 0.55);
         vec3 col = albedo * (hemi + uSunColor * (ndl * 1.38 + sss));
 
-        float effDist = max(0.0, distToCam - 420.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 1.05), 0.0, 0.88);
-        col = mix(col, uHazeColor, fogF);
+        col = applyLandmarkAerialHaze(
+          col,
+          vWorldPos,
+          viewDir,
+          distToCam,
+          1.0,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
         col = min(col, vec3(0.90));
         gl_FragColor = vec4(col, 1.0);
       }
@@ -2471,6 +2563,8 @@ function buildArchCrownFoliageMesh(
     uHazeDensity: { value: env.hazeDensity },
     uValleyBaseY: { value: env.valleyBaseY },
     uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
     uCloudDensity: { value: env.cloudDensity },
     uCloudBaseY: { value: env.cloudBaseY },
   };
@@ -2509,6 +2603,8 @@ function buildArchCrownFoliageMesh(
       uniform float uHazeDensity;
       uniform float uValleyBaseY;
       uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
       uniform float uCloudDensity;
       uniform float uCloudBaseY;
 
@@ -2518,6 +2614,8 @@ function buildArchCrownFoliageMesh(
       varying float vHFrac;
 
       ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
 
       void main() {
         vec3 N = normalize(vWorldNormal);
@@ -2550,10 +2648,23 @@ function buildArchCrownFoliageMesh(
         vec3 hemi = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
         vec3 lit = albedo * (hemi * (0.48 + 0.52 * vHFrac) + uSunColor * (wrapNdl * 1.44 * cloudShadow + leafSSS));
 
-        float effDist = max(0.0, distToCam - 420.0);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 140.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * (0.38 + 1.12 * valleyMist)), 0.0, 0.88);
-        vec3 col = mix(lit, uHazeColor, fogF);
+        vec3 col = applyLandmarkAerialHaze(
+          lit,
+          vWorldPos,
+          viewDir,
+          distToCam,
+          1.0,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
         col = min(col, vec3(0.92));
         gl_FragColor = vec4(col, 1.0);
       }
@@ -4254,9 +4365,14 @@ function buildOceanRigLandmark(
     uniforms: {
       uSunDir: { value: env.sunDir.clone() },
       uSunColor: { value: env.sunColor.clone() },
+      uSkyZenith: { value: env.skyZenith.clone() },
       uSkyHorizon: { value: env.skyHorizon.clone() },
       uHazeColor: { value: env.hazeColor.clone() },
       uHazeDensity: { value: env.hazeDensity },
+      uValleyBaseY: { value: env.valleyBaseY },
+      uGroundBounce: { value: env.groundBounce.clone() },
+      uDustFactor: { value: env.dustFactor },
+      uHumidity: { value: env.humidity },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldPos;
@@ -4271,11 +4387,19 @@ function buildOceanRigLandmark(
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
       uniform vec3 uSkyHorizon;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
+
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
 
       void main() {
         vec3 N = normalize(vWorldNormal);
@@ -4288,9 +4412,24 @@ function buildOceanRigLandmark(
         float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
         float spec = pow(max(dot(N, H), 0.0), 110.0) * 1.15;
         vec3 col = mix(vec3(0.32, 0.48, 0.56), uSkyHorizon * 0.92, fres) + uSunColor * spec;
-        float effDist = max(0.0, distToCam - 420.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.85);
-        col = min(mix(col, uHazeColor, fogF), vec3(0.93));
+        col = applyLandmarkAerialHaze(
+          col,
+          vWorldPos,
+          -V,
+          distToCam,
+          1.0,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
+        col = min(col, vec3(0.93));
         float alpha = clamp(0.18 + fres * 0.34 + spec * 0.25, 0.16, 0.56);
         gl_FragColor = vec4(col, alpha);
       }
@@ -5312,8 +5451,13 @@ function buildVolcanoVentLandmark(
     uSunDir: { value: env.sunDir.clone() },
     uSunColor: { value: env.sunColor.clone() },
     uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
     uHazeColor: { value: env.hazeColor.clone() },
     uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
     uAshFactor: { value: clamp(env.emberIntensity, 0, 1) },
   };
 
@@ -5369,8 +5513,13 @@ function buildVolcanoVentLandmark(
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
       uniform float uAshFactor;
 
       varying vec3 vWorldPos;
@@ -5381,6 +5530,8 @@ function buildVolcanoVentLandmark(
       varying float vOpacity;
 
       ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
 
       void main() {
         vec3 N = normalize(vWorldNormal);
@@ -5411,9 +5562,23 @@ function buildVolcanoVentLandmark(
         float throatGlow = (1.0 - smoothstep(0.0, mix(0.30, 0.54, uAshFactor), vLife)) * (1.0 - smoothstep(-0.78, 0.38, N.y));
         col += vec3(1.38, 0.42, 0.08) * throatGlow * (0.56 + uAshFactor * 1.08);
 
-        float effDist = max(0.0, distToCam - 420.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.88), 0.0, 0.86);
-        col = mix(col, uHazeColor, fogF * 0.78);
+        col = applyLandmarkAerialHaze(
+          col,
+          vWorldPos,
+          -V,
+          distToCam,
+          0.78,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
         col = min(col, vec3(0.93));
 
         float alpha = clamp(vEnv * softEdge * nearFade * vOpacity * (0.66 + uAshFactor * 0.20), 0.0, 0.78);
@@ -5702,9 +5867,14 @@ function buildLivingBirdFlocks(
     uTime: { value: 0 },
     uSunDir: { value: env.sunDir.clone() },
     uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
     uSkyHorizon: { value: env.skyHorizon.clone() },
     uHazeColor: { value: env.hazeColor.clone() },
     uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -5782,23 +5952,47 @@ function buildLivingBirdFlocks(
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
       uniform vec3 uSkyHorizon;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vColor;
 
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
+
       void main() {
         vec3 N = normalize(vWorldNormal);
-        float distToCam = length(cameraPosition - vWorldPos);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 viewDir = -toCam / max(distToCam, 0.001);
         float ndl = max((abs(dot(N, uSunDir)) + 0.32) / 1.32, 0.0);
         vec3 lit = vColor * (uSkyHorizon * 0.48 + uSunColor * ndl * 1.18);
 
-        float effDist = max(0.0, distToCam - 420.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 1.05), 0.0, 0.88);
-        vec3 col = mix(lit, uHazeColor, fogF);
+        vec3 col = applyLandmarkAerialHaze(
+          lit,
+          vWorldPos,
+          viewDir,
+          distToCam,
+          1.0,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
         col = min(col, vec3(0.92));
         gl_FragColor = vec4(col, 1.0);
       }
@@ -5986,8 +6180,16 @@ function buildUnderwaterMarineLife(
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uWaterLevel: { value: waterY },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
     uHazeColor: { value: env.hazeColor.clone() },
     uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -6055,13 +6257,24 @@ function buildUnderwaterMarineLife(
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
 
       varying vec2 vUv;
       varying vec3 vWorldPos;
       varying float vSpecies;
       varying float vPhase;
+
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
 
       ${NOISE_GLSL}
 
@@ -6109,9 +6322,23 @@ function buildUnderwaterMarineLife(
         float caust = pow(0.5 + 0.5 * sin(vWorldPos.x * 0.42 + uTime * 1.4 + vPhase) * cos(vWorldPos.z * 0.42 - uTime * 1.1), 2.5);
         vec3 deepShadow = mix(vec3(0.012, 0.072, 0.145), vec3(0.045, 0.22, 0.27), caust * 0.35 + (1.0 - bodyMask) * 0.25);
 
-        float effDist = max(0.0, distToCam - 420.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.85);
-        vec3 col = mix(deepShadow, uHazeColor, fogF * 0.72);
+        vec3 col = applyLandmarkAerialHaze(
+          deepShadow,
+          vWorldPos,
+          -V,
+          distToCam,
+          0.72,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
 
         float alpha = clamp(bodyMask * snellVis * distFade * 0.54, 0.0, 0.56);
         if (alpha < 0.01) discard;
@@ -6246,8 +6473,14 @@ function buildAlpineSpindriftPlumes(
     uTime: { value: 0 },
     uSunDir: { value: env.sunDir.clone() },
     uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
     uHazeColor: { value: env.hazeColor.clone() },
     uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -6300,8 +6533,14 @@ function buildAlpineSpindriftPlumes(
     fragmentShader: /* glsl */ `
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
@@ -6310,6 +6549,8 @@ function buildAlpineSpindriftPlumes(
       varying float vOpacity;
 
       ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
 
       void main() {
         vec3 N = normalize(vWorldNormal);
@@ -6327,9 +6568,23 @@ function buildAlpineSpindriftPlumes(
         float silver = pow(max(dot(-V, uSunDir), 0.0), 4.0) * 0.28;
         vec3 col = mix(vec3(0.78, 0.88, 0.98), vec3(0.96, 0.98, 1.0), sunLit) * mix(vec3(0.86), uSunColor, 0.42) + uSunColor * silver;
 
-        float effDist = max(0.0, distToCam - 420.0);
-        float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.9), 0.0, 0.85);
-        col = mix(col, uHazeColor, fogF * 0.65);
+        col = applyLandmarkAerialHaze(
+          col,
+          vWorldPos,
+          -V,
+          distToCam,
+          0.65,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
         col = min(col, vec3(0.92));
 
         float alpha = clamp(vEnv * softEdge * nearFade * vOpacity, 0.0, 0.34);

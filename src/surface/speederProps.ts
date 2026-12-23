@@ -2001,6 +2001,7 @@ export function buildSpeederPropsGroup(
     if (buoyFlagInst.instanceColor) buoyFlagInst.instanceColor.needsUpdate = true;
 
     group.add(buoyBaseInst, buoyMastInst, buoyGlowInst, buoyFlagInst);
+    disposables.push(buoyBaseInst, buoyMastInst, buoyGlowInst, buoyFlagInst);
   }
 
   let railDeckInst: THREE.InstancedMesh | null = null;
@@ -2047,6 +2048,15 @@ export function buildSpeederPropsGroup(
     if (railGlowRInst.instanceColor) railGlowRInst.instanceColor.needsUpdate = true;
 
     group.add(
+      railDeckInst,
+      railGlowLInst,
+      railGlowRInst,
+      railRampAInst,
+      railRampBInst,
+      railFootAInst,
+      railFootBInst
+    );
+    disposables.push(
       railDeckInst,
       railGlowLInst,
       railGlowRInst,
@@ -2108,6 +2118,16 @@ export function buildSpeederPropsGroup(
     if (gateGlowTopInst.instanceColor) gateGlowTopInst.instanceColor.needsUpdate = true;
 
     group.add(
+      gateFootLInst,
+      gateFootRInst,
+      gatePylonLInst,
+      gatePylonRInst,
+      gateBeamInst,
+      gateGlowLInst,
+      gateGlowRInst,
+      gateGlowTopInst
+    );
+    disposables.push(
       gateFootLInst,
       gateFootRInst,
       gatePylonLInst,
@@ -2206,6 +2226,14 @@ export function buildSpeederPropsGroup(
     if (sockSeg2Inst.instanceColor) sockSeg2Inst.instanceColor.needsUpdate = true;
 
     group.add(
+      pylonBaseInst,
+      pylonMastInst,
+      pylonBeaconInst,
+      sockSeg0Inst,
+      sockSeg1Inst,
+      sockSeg2Inst
+    );
+    disposables.push(
       pylonBaseInst,
       pylonMastInst,
       pylonBeaconInst,

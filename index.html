@@ -55,9 +55,9 @@
               type="button"
               id="close-kneeboard-btn"
               class="kneeboard-close-btn"
-              title="Fold Kneeboard Away (F1 / ?)"
+              title="Fold Kneeboard Away (F1 / ESC / ?)"
             >
-              STOW [F1]
+              STOW [F1 / ESC]
             </button>
           </header>
 
@@ -112,7 +112,7 @@
           </div>
 
           <footer class="kneeboard-footer">
-            <span>CLICK 3D COCKPIT SWITCHES, TRIM WHEEL &amp; THROTTLE • [F1] STOW</span>
+            <span>CLICK 3D COCKPIT SWITCHES, TRIM WHEEL &amp; THROTTLE • STOW [F1 / ESC]</span>
             <span id="kneeboard-craft-tag">CRAFT: MK-I SOL-DRIFTER</span>
           </footer>
         </div>
@@ -138,17 +138,17 @@
 
           <div id="debrief-banner" class="debrief-banner" hidden></div>
 
-          <nav class="tab-bar" aria-label="Hangar Sections">
-            <button type="button" class="tab-btn active" data-tab="missions">MISSIONS</button>
-            <button type="button" class="tab-btn" data-tab="hangar">CRAFT &amp; UPGRADES</button>
-            <button type="button" class="tab-btn" data-tab="jev">JEV CORTEX &amp; DOSSIER</button>
-            <button type="button" class="tab-btn" data-tab="controls">CONTROLS &amp; AUDIO</button>
+          <nav class="tab-bar" role="tablist" aria-label="Hangar Sections">
+            <button type="button" class="tab-btn active" role="tab" id="tab-missions" aria-selected="true" aria-controls="panel-missions" tabindex="0" data-tab="missions">MISSIONS</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-hangar" aria-selected="false" aria-controls="panel-hangar" tabindex="-1" data-tab="hangar">CRAFT &amp; UPGRADES</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-jev" aria-selected="false" aria-controls="panel-jev" tabindex="-1" data-tab="jev">JEV CORTEX &amp; DOSSIER</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-controls" aria-selected="false" aria-controls="panel-controls" tabindex="-1" data-tab="controls">CONTROLS &amp; AUDIO</button>
           </nav>
 
-          <section class="tab-panel active" id="panel-missions"></section>
-          <section class="tab-panel" id="panel-hangar"></section>
-          <section class="tab-panel" id="panel-jev"></section>
-          <section class="tab-panel" id="panel-controls"></section>
+          <section class="tab-panel active" id="panel-missions" role="tabpanel" aria-labelledby="tab-missions"></section>
+          <section class="tab-panel" id="panel-hangar" role="tabpanel" aria-labelledby="tab-hangar"></section>
+          <section class="tab-panel" id="panel-jev" role="tabpanel" aria-labelledby="tab-jev"></section>
+          <section class="tab-panel" id="panel-controls" role="tabpanel" aria-labelledby="tab-controls"></section>
 
           <footer class="dialog-footer">
             <div class="footer-status" id="footer-status">

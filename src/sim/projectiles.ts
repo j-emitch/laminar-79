@@ -40,9 +40,8 @@ export function spawnHarmonicDisc(
       : Math.abs(bankSin) > 0.05
         ? Math.sign(bankSin)
         : 1;
-  const spinRate = (overdrive ? 36 : 25) * curveIntensity * -curveDir;
-
   const capBoost = shooter.upgrades.harmonicCapacitor ? 1.25 : 1.0;
+  const spinRate = (overdrive ? 36 : 25) * curveIntensity * -curveDir * capBoost;
 
   return {
     id: nextDiscId++,

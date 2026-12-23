@@ -432,6 +432,7 @@ export class Passage {
   private circuitAbortCooldownTicks = 0;
   // The disc stays on the entry bearing even if the pilot turns in vacuum.
   arrivalSign?: -1 | 1;
+  arrivalBearingRad?: number;
 
   constructor(public inbound = false) {}
 
@@ -509,7 +510,7 @@ export class Passage {
     //    and not pitching down to abort before reaching PASSAGE_LENGTH
     if (f.destination && f.destination !== northWorld && f.destination !== southWorld) {
       const locked = destinations.find((d) => d.world === f.destination);
-      const stillLevelOrReady = this.meters >= PASSAGE_LENGTH || nose.y >= -0.10;
+      const stillLevelOrReady = this.meters >= PASSAGE_LENGTH || nose.y >= -0.22;
       if (locked && stillLevelOrReady) {
         const bx = Math.sin(locked.bearingRad);
         const bz = -Math.cos(locked.bearingRad);
@@ -532,13 +533,16 @@ export class Passage {
     }
 
     // 3. Check exact ±12° non-circuit beacon auto-lock FIRST before falling back to N/S circuit cone,
-    //    only after steady level alignment and when not already locked or in circuit-abort cooldown.
+    //    only after steady level alignment and when not in circuit-abort cooldown. Allows superseding
+    //    an active N/S circuit lock so turning directly to NE/NW/SE locks the target world cleanly.
+    const isCircuitLocked =
+      f.destination === northWorld || f.destination === southWorld;
     if (
-      !f.destination &&
+      (!f.destination || isCircuitLocked) &&
       this.circuitAbortCooldownTicks <= 0 &&
       horizNoseLen >= 0.55 &&
       Math.abs(player.omega.y) < AUTO_LOCK_OMEGA_MAX &&
-      nose.y >= -0.10
+      nose.y >= -0.22
     ) {
       let best: OrbitalDestinationBearing | undefined;
       let bestDot = AUTO_LOCK_COS;
@@ -576,7 +580,7 @@ export class Passage {
     this.nonCircuitCandidate = null;
 
     // 4. Default North / South circuit passage: acquire within ±26° (keeps NE/SE/NW non-circuit worlds clear),
-    //    hold active lock within ±45° (symmetric with Step 2 non-circuit ±44° hysteresis)
+    //    hold active lock within ±45° (preserves returnFlight & late-breakaway > 0.85; Step 3 ±12° dwell supersedes cleanly)
     const direction = nose.z < 0 ? 1 : -1;
     const circuitDest = adjacentWorld(f.world, direction);
     const holdingCircuit = f.destination === circuitDest;

@@ -16,6 +16,7 @@
  */
 
 import * as THREE from 'three';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import type { HoverboardState, SurfaceMaterialKind } from '../sim/vehicleMode';
 
 export interface HoverboardVisual {
@@ -706,6 +707,37 @@ const WAKE_FRAG = /* glsl */ `
   }
 `;
 
+/**
+ * Custom GLSL shader collapsing all 5 forward-rippling deck chevron pairs into 1 draw call.
+ * Uses standard `uv.x` in [0..4]; strictly capped <= 0.82 to prevent bloom blowout.
+ */
+const CHEVRON_VERT = /* glsl */ `
+  varying float vChevronIndex;
+
+  void main() {
+    vChevronIndex = uv.x;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+const CHEVRON_FRAG = /* glsl */ `
+  varying float vChevronIndex;
+  uniform float uTime;
+  uniform float uSpeedEnergy;
+  uniform float uBoost;
+  uniform float uDeployAlpha;
+  uniform vec3 uAmberColor;
+  uniform vec3 uGoldColor;
+
+  void main() {
+    float wave = 0.5 + 0.5 * sin(uTime * (5.0 + uSpeedEnergy * 9.0) - vChevronIndex * 1.15);
+    float intensity = clamp((0.24 + wave * 0.30 + uBoost * 0.22) * uDeployAlpha, 0.0, 0.78);
+    vec3 baseCol = mix(uAmberColor, uGoldColor, step(0.20, uBoost));
+    vec3 col = clamp(baseCol * (0.35 + intensity * 0.75), vec3(0.0), vec3(0.82));
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
 export function createHoverboardVisual(): HoverboardVisual {
   const disposables: DisposableResource[] = [];
   let disposed = false;
@@ -794,13 +826,19 @@ export function createHoverboardVisual(): HoverboardVisual {
     })
   );
 
-  const amberChevronMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xe69f38,
-      emissive: 0xe29a32,
-      emissiveIntensity: 0.48, // capped well under 0.88
-      roughness: 0.45,
-      metalness: 0.2,
+  const chevronUniforms = {
+    uTime: { value: 0 },
+    uSpeedEnergy: { value: 0 },
+    uBoost: { value: 0 },
+    uDeployAlpha: { value: 1 },
+    uAmberColor: { value: new THREE.Color(COL_AMBER_CHEVRON) },
+    uGoldColor: { value: new THREE.Color(COL_GOLD) },
+  };
+  const chevronMat = track(
+    new THREE.ShaderMaterial({
+      uniforms: chevronUniforms,
+      vertexShader: CHEVRON_VERT,
+      fragmentShader: CHEVRON_FRAG,
     })
   );
 
@@ -971,25 +1009,30 @@ export function createHoverboardVisual(): HoverboardVisual {
   rearPad.position.set(0, 0.058, 0.38);
   deckPivot.add(frontPad, rearPad);
 
-  // Subtle amber-etched raised deck chevrons along spine (pulsing sequentially forward)
-  const chevronMats: THREE.MeshStandardMaterial[] = [];
-  const chevronArmGeo = track(new THREE.BoxGeometry(0.088, 0.006, 0.018));
+  // Subtle amber-etched raised deck chevrons along spine (1 draw call, shader-driven forward ripple)
+  const chevronGroup = new THREE.Group();
+  const chevronArmGeoBase = new THREE.BoxGeometry(0.088, 0.006, 0.018);
   const chevronZList = [0.64, 0.14, -0.02, -0.58, -0.74];
   for (let i = 0; i < chevronZList.length; i++) {
-    const cMat = track(amberChevronMat.clone());
-    chevronMats.push(cMat);
     const cz = chevronZList[i];
-    const chevGroup = new THREE.Group();
-    chevGroup.position.set(0, 0.068, cz);
-    const armL = new THREE.Mesh(chevronArmGeo, cMat);
-    armL.position.set(-0.032, 0, 0.014);
+    const chevArmGeo = chevronArmGeoBase.clone();
+    const chevUv = chevArmGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let v = 0; v < chevUv.count; v++) {
+      chevUv.setX(v, i);
+    }
+    chevUv.needsUpdate = true;
+    const armL = new THREE.Mesh(chevArmGeo, chevronMat);
+    armL.position.set(-0.032, 0.068, cz + 0.014);
     armL.rotation.y = 0.56;
-    const armR = new THREE.Mesh(chevronArmGeo, cMat);
-    armR.position.set(0.032, 0, 0.014);
+    const armR = new THREE.Mesh(chevArmGeo, chevronMat);
+    armR.position.set(0.032, 0.068, cz + 0.014);
     armR.rotation.y = -0.56;
-    chevGroup.add(armL, armR);
-    deckPivot.add(chevGroup);
+    chevronGroup.add(armL, armR);
   }
+  chevronArmGeoBase.dispose();
+  // Merge all 10 chevron meshes right away so they become 1 draw call (disposing per-index source clones).
+  batchStaticSubtree(chevronGroup, { disposableGeometries: disposables });
+  deckPivot.add(chevronGroup);
 
   // Side utility grab handles (classic Ron Cobb aerospace touch)
   const grabBarGeo = track(new THREE.CylinderGeometry(0.011, 0.011, 0.34, 8));
@@ -1127,6 +1170,10 @@ export function createHoverboardVisual(): HoverboardVisual {
     })
   );
 
+  const repulsorPodsStaticGroup = new THREE.Group();
+  repulsorPodsStaticGroup.name = 'hoverboard_repulsor_pods_static';
+  deckPivot.add(repulsorPodsStaticGroup);
+
   const repulsorPodGroupFore = new THREE.Group();
   const repulsorPodGroupAft = new THREE.Group();
   const repulsorRotors: THREE.Group[] = [];
@@ -1140,12 +1187,22 @@ export function createHoverboardVisual(): HoverboardVisual {
     spec.group.position.set(0, -0.056, spec.z);
     spec.group.scale.setScalar(spec.scale);
 
+    const staticPod = new THREE.Group();
+    staticPod.position.set(0, 0, spec.z);
+    staticPod.scale.setScalar(spec.scale);
+
     const shroud = new THREE.Mesh(shroudGeo, brushedAlloyMat);
-    spec.group.add(shroud);
+    staticPod.add(shroud);
 
     const glowRing = new THREE.Mesh(glowRingGeo, repulsorRingMat);
     glowRing.position.y = -0.020;
-    spec.group.add(glowRing);
+    staticPod.add(glowRing);
+
+    const coreDisc = new THREE.Mesh(coreDiscGeo, repulsorCoreMat);
+    coreDisc.position.y = -0.016;
+    staticPod.add(coreDisc);
+
+    repulsorPodsStaticGroup.add(staticPod);
 
     const rotor = new THREE.Group();
     rotor.position.y = -0.004;
@@ -1157,10 +1214,6 @@ export function createHoverboardVisual(): HoverboardVisual {
     }
     spec.group.add(rotor);
     repulsorRotors.push(rotor);
-
-    const coreDisc = new THREE.Mesh(coreDiscGeo, repulsorCoreMat);
-    coreDisc.position.y = -0.016;
-    spec.group.add(coreDisc);
 
     deckPivot.add(spec.group);
   }
@@ -1418,6 +1471,7 @@ export function createHoverboardVisual(): HoverboardVisual {
 
     // Repulsor hover pods drop slightly down into deployed stance
     const podDrop = -0.022 - 0.034 * ease;
+    repulsorPodsStaticGroup.position.y = podDrop;
     repulsorPodGroupFore.position.y = podDrop;
     repulsorPodGroupAft.position.y = podDrop;
 
@@ -1502,16 +1556,11 @@ export function createHoverboardVisual(): HoverboardVisual {
       0.86
     );
 
-    // Amber-etched center spine chevrons ripple forward dynamically toward nose
-    for (let i = 0; i < chevronMats.length; i++) {
-      const wave = 0.5 + 0.5 * Math.sin(safeTime * (5.0 + speedEnergy * 9.0) - i * 1.15);
-      chevronMats[i].emissive.copy(boost > 0.2 ? COL_GOLD : COL_AMBER_CHEVRON);
-      chevronMats[i].emissiveIntensity = clamp(
-        (0.24 + wave * 0.30 + boost * 0.22) * deployAlpha,
-        0,
-        0.78
-      );
-    }
+    // Amber-etched center spine chevrons ripple forward dynamically toward nose (single draw call)
+    chevronUniforms.uTime.value = safeTime;
+    chevronUniforms.uSpeedEnergy.value = speedEnergy;
+    chevronUniforms.uBoost.value = boost;
+    chevronUniforms.uDeployAlpha.value = deployAlpha;
 
     // ── Coandă repulsor rotors & magnetic core shaders ───────────────────────
     rotorAngle += safeDt * (5.5 + speedEnergy * 9.0 + boost * 8.0);
@@ -1629,6 +1678,32 @@ export function createHoverboardVisual(): HoverboardVisual {
     }
     disposables.length = 0;
   }
+
+  // Batch static same-material sub-meshes while keeping animated fins, rotors, nozzle, plumes, and wake spray intact.
+  batchStaticSubtree(deckPivot, {
+    protectedObjects: new Set<THREE.Object3D>([
+      pilotAnchor,
+      chevronGroup,
+      noseFinLeftPivot,
+      noseFinRightPivot,
+      repulsorPodsStaticGroup,
+      repulsorPodGroupFore,
+      repulsorPodGroupAft,
+      nozzleGimbal,
+    ]),
+    disposableGeometries: disposables,
+  });
+  batchStaticSubtree(repulsorPodsStaticGroup, { disposableGeometries: disposables });
+  const rotorSharedGeos = new Set<THREE.BufferGeometry>([statorVaneGeo]);
+  batchStaticSubtree(repulsorRotors[0], {
+    disposableGeometries: disposables,
+    sharedCacheGeometries: rotorSharedGeos,
+  });
+  batchStaticSubtree(repulsorRotors[1], { disposableGeometries: disposables });
+  batchStaticSubtree(nozzleGimbal, {
+    protectedObjects: new Set<THREE.Object3D>([outerPlumeMesh, corePlumeMesh]),
+    disposableGeometries: disposables,
+  });
 
   // Initialize cleanly in fully deployed state
   applyDeployAlpha(1.0);

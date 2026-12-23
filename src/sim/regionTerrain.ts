@@ -95,7 +95,14 @@ export class RegionTerrain extends TerrainField {
         assertNever(biome, 'TerrainBiomeId');
     }
 
-    const shelf = baseAltitude + maxRelief * rel;
+    let shelf = baseAltitude + maxRelief * rel;
+    if (biome === 'calypso_canyon' || biome === 'hyperion_trench') {
+      const wl = this.config.waterLevel ?? -999;
+      const minDryY = (wl > -900 ? wl : 0) + 4;
+      const diff = shelf - minDryY;
+      const k = 4;
+      shelf = diff < 60 ? minDryY + k * Math.log1p(Math.exp(diff / k)) : shelf;
+    }
     const safeShelf = Number.isFinite(shelf) ? shelf : baseAltitude;
     if (distance >= 2050) return safeShelf;
     const innerH = super.heightAt(x, z);

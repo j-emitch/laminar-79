@@ -431,6 +431,7 @@ export class AeroVisualsSystem {
   private flowPhase = 0;
   private currentTier: CraftTierId = 'sol_drifter';
   private rngState = 0x51a7c3;
+  private disposed = false;
 
   // Pre-allocated scratch objects (zero per-frame heap allocations!)
   private readonly scratchDummy = new THREE.Object3D();
@@ -1024,6 +1025,8 @@ export class AeroVisualsSystem {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     for (const geo of this.vaporGeometries) {
       geo.dispose();
     }
@@ -1033,6 +1036,7 @@ export class AeroVisualsSystem {
     this.streakMat.dispose();
     this.machConeGeo.dispose();
     this.machConeMat.dispose();
+    this.wakeMesh.dispose();
     this.wakeGeo.dispose();
     this.wakeMat.dispose();
   }

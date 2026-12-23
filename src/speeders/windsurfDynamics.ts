@@ -184,6 +184,7 @@ export function createWindsurfState(
     foilHeightM: 0,
     foilDeploy: 1,
     landSkateDeploy: 0,
+    clearanceM: 0,
     waveSlope: 0,
     airtimeSec: 0,
     jibing: false,
@@ -285,7 +286,8 @@ export function stepWindsurfDynamics(
     pz,
     safeTime,
     ctx.baseWind,
-    ctx.waterOut ?? _defaultWaterScratch
+    ctx.waterOut ?? _defaultWaterScratch,
+    ctx.terrain
   );
 
   const effectiveY = finiteOr(surf.effectiveSurfaceY, 0);
@@ -332,6 +334,7 @@ export function stepWindsurfDynamics(
     state.foilDeploy = foilDeploy;
     state.landSkateDeploy = landSkateDeploy;
     state.foilHeightM = foilHeightM;
+    state.clearanceM = Math.max(0, state.pos.y - effectiveY);
     state.waveSlope = onWaterSurface
       ? finiteOr(water.waveSlope, 0)
       : Math.hypot(surf.normal.x, surf.normal.z) / Math.max(0.25, surf.normal.y);
@@ -926,6 +929,7 @@ export function stepWindsurfDynamics(
   state.foilHeightM = clamp(finiteOr(foilHeightM, 0), 0, FOIL_MAX_HEIGHT_M);
   state.foilDeploy = clamp(finiteOr(foilDeploy, 0), 0, 1);
   state.landSkateDeploy = clamp(finiteOr(landSkateDeploy, 0), 0, 1);
+  state.clearanceM = Math.max(0, finiteOr(state.pos.y - effectiveAfterY, 0));
   state.waveSlope = finiteOr(
     onWaterAfter
       ? water.waveSlope

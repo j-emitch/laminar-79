@@ -51,6 +51,8 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   });
   sim.encounter.honorScore = honor;
   if (prevSeq) sim.restoreSkillSequenceState(id, prevSeq);
+  const velBearing = Math.hypot(vel.x, vel.z) > 1e-4 ? Math.atan2(vel.x, -vel.z) : Number.NaN;
+  sim.passage.arrivalBearingRad = Number.isFinite(velBearing) ? velBearing : undefined;
   if (destination === adjacentWorld(from.world, 1)) {
     sim.passage.arrivalSign = -1;
   } else if (destination === adjacentWorld(from.world, -1)) {

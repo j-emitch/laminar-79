@@ -1655,6 +1655,13 @@ export class TerrainField {
           }
         }
 
+        // Localized granite spur crown seating borealis_observatory_1 (-380, -420) flat without cliff burial
+        const obsSpur = alpineGraniteSpur(x, z, -380, -420, -1, 182, fjordWaterY, 112, 32, seed + 977);
+        if (obsSpur.footMask > 0.001) {
+          h = Math.max(h, obsSpur.height);
+          h = lerp(h, obsSpur.height, obsSpur.crownLock);
+        }
+
         h = this.applyWaterfallAlcoves(h, x, z);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
@@ -1726,6 +1733,18 @@ export class TerrainField {
         };
         addQuartzSpire(-765, -445, 195, 312, 601);
         addQuartzSpire(775, -395, 200, 322, 617);
+
+        // Localized slate-quartz spur crowns seating orion_observatory_e (445, -720) & orion_solar_w (-445, -180)
+        const obsEastSpur = alpineGraniteSpur(x, z, 445, -720, 1, 202, tarnY, 116, 33, seed + 983);
+        if (obsEastSpur.footMask > 0.001) {
+          mountainH = Math.max(mountainH, obsEastSpur.height);
+          mountainH = lerp(mountainH, obsEastSpur.height, obsEastSpur.crownLock);
+        }
+        const solarWestSpur = alpineGraniteSpur(x, z, -445, -180, -1, 135, tarnY, 94, 24, seed + 991);
+        if (solarWestSpur.footMask > 0.001) {
+          mountainH = Math.max(mountainH, solarWestSpur.height);
+          mountainH = lerp(mountainH, solarWestSpur.height, solarWestSpur.crownLock);
+        }
 
         // Clean glacial crater tarn bed (y = 10..16m => 8..14m crisp sapphire water depth)
         const tarnBedY = tarnY - 11.2 + 2.4 * fbm2D(x, z, seed + 751, 0.0052);
@@ -1908,7 +1927,7 @@ export class TerrainField {
             kind: 'observatory_dome',
             name: 'Canopy Relay',
             poiTag: 'OBS',
-            pos: vec3(1480, snapGroundY(1480, -920), -920),
+            pos: vec3(1340, snapGroundY(1340, -820), -820),
             yaw: -0.92,
             span: 48,
             height: 56,
@@ -2240,7 +2259,7 @@ export class TerrainField {
             kind: 'solar_array',
             name: 'Tradewind Collector',
             poiTag: 'SOLAR',
-            pos: vec3(2480, snapGroundY(2480, 2120), 2120),
+            pos: vec3(2480, snapGroundY(2480, -320), -320),
             yaw: -0.68,
             span: 54,
             height: 86,
@@ -2404,7 +2423,7 @@ export class TerrainField {
             kind: 'ocean_rig',
             name: 'Glacia Buoy Station',
             poiTag: 'RIG',
-            pos: vec3(-1880, snapSurfaceY(-1880, -3280), -3280),
+            pos: vec3(-106, snapSurfaceY(-106, -3280), -3280),
             yaw: 0.36,
             span: 48,
             height: 70,

@@ -115,6 +115,7 @@ export interface WindsurfState {
   foilHeightM: number;
   foilDeploy: number;
   landSkateDeploy: number;
+  clearanceM?: number;
   waveSlope: number;
   airtimeSec: number;
   jibing: boolean;

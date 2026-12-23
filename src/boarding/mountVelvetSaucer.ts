@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeStaticGeometries } from '../perf/geometryOptimizer';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -170,92 +170,6 @@ function clampRoughness(r: number): number {
 
 function clampEmissive(e: number): number {
   return e < 0 ? 0 : e > MAX_EMISSIVE_INTENSITY ? MAX_EMISSIVE_INTENSITY : e;
-}
-
-/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
-function batchStaticSubtree(
-  root: THREE.Object3D,
-  skipObjects: ReadonlySet<THREE.Object3D>,
-  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
-  namePrefix: string
-): void {
-  root.updateMatrixWorld(true);
-  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const relMat = new THREE.Matrix4();
-
-  interface Bucket {
-    mat: THREE.Material;
-    castShadow: boolean;
-    receiveShadow: boolean;
-    renderOrder: number;
-    meshes: THREE.Mesh[];
-    geos: THREE.BufferGeometry[];
-  }
-  const buckets = new Map<string, Bucket>();
-
-  const collect = (obj: THREE.Object3D): void => {
-    if (obj !== root && skipObjects.has(obj)) return;
-    if (obj !== root) {
-      const asAny = obj as {
-        isInstancedMesh?: boolean;
-        isPoints?: boolean;
-        isLine?: boolean;
-        isSkinnedMesh?: boolean;
-        isMesh?: boolean;
-      };
-      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
-      if (asAny.isMesh) {
-        const mesh = obj as THREE.Mesh;
-        if (!Array.isArray(mesh.material) && mesh.geometry) {
-          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
-          if (relMat.determinant() > 0) {
-            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
-            let b = buckets.get(key);
-            if (!b) {
-              b = {
-                mat: mesh.material,
-                castShadow: mesh.castShadow,
-                receiveShadow: mesh.receiveShadow,
-                renderOrder: mesh.renderOrder,
-                meshes: [],
-                geos: [],
-              };
-              buckets.set(key, b);
-            }
-            const cloned = mesh.geometry.clone();
-            cloned.applyMatrix4(relMat);
-            b.meshes.push(mesh);
-            b.geos.push(cloned);
-          }
-        }
-      }
-    }
-    const children = obj.children.slice();
-    for (let i = 0; i < children.length; i++) {
-      collect(children[i]);
-    }
-  };
-  collect(root);
-
-  let idx = 0;
-  for (const b of buckets.values()) {
-    if (b.meshes.length >= 2) {
-      const mergedGeo = trackGeo(mergeStaticGeometries(b.geos));
-      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
-      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
-      mergedMesh.castShadow = b.castShadow;
-      mergedMesh.receiveShadow = b.receiveShadow;
-      mergedMesh.renderOrder = b.renderOrder;
-      root.add(mergedMesh);
-      for (let i = 0; i < b.meshes.length; i++) {
-        const m = b.meshes[i];
-        if (m.parent) m.parent.remove(m);
-      }
-    }
-    for (let i = 0; i < b.geos.length; i++) {
-      b.geos[i].dispose();
-    }
-  }
 }
 
 /** Zero-GC local-to-world transform for Three.js +Y yaw rotation (-Z forward). */
@@ -1258,10 +1172,16 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     louverMesh,
     ...discoLightMeshes,
   ]);
-  batchStaticSubtree(hullGroup, hullSkip, trackGeo, 'velvet_hull');
-  batchStaticSubtree(landingPadsGroup, new Set(), trackGeo, 'velvet_pads');
-  batchStaticSubtree(rampUpperPivot, new Set([rampLowerPivot]), trackGeo, 'velvet_ramp_upper');
-  batchStaticSubtree(rampLowerPivot, new Set(), trackGeo, 'velvet_ramp_lower');
+  batchStaticSubtree(hullGroup, {
+    protectedObjects: hullSkip,
+    disposableGeometries: disposableGeometries,
+  });
+  batchStaticSubtree(landingPadsGroup, { disposableGeometries });
+  batchStaticSubtree(rampUpperPivot, {
+    protectedObjects: new Set([rampLowerPivot]),
+    disposableGeometries,
+  });
+  batchStaticSubtree(rampLowerPivot, { disposableGeometries });
 
   // Expose structured inspection references for integration/headless verification
   group.userData.irisPetals = irisPetalHinges;

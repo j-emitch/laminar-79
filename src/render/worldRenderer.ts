@@ -313,6 +313,7 @@ export class WorldRenderer {
   private shadowFrameCounter = 0;
   private shadowForceRefresh = true;
   private lastPerfNowMs = -1;
+  private disposed = false;
   private cockpitVisible = true;
   private extCamActive = false;
   private readonly extCamPos = new THREE.Vector3();
@@ -4568,7 +4569,7 @@ export class WorldRenderer {
     const focusPos = this.scratchFocusPos;
     this.skyDome.update(signals.simTime);
     if (this.passageSky) {
-      const atmosphere = this.passageSky.update(focusPos) < 1;
+      const atmosphere = this.passageSky.update(focusPos, sim.atmoProfile.breakoutStartM) < 1;
       this.worldGroup.visible = this.skyPhenomena.root.visible = atmosphere;
       this.skyDome.mesh.visible = atmosphere;
       if (this.starPoints) this.starPoints.visible = atmosphere;
@@ -5563,6 +5564,8 @@ export class WorldRenderer {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.regions.dispose();
     this.arrivals.dispose();
     this.disposeEncounterResources();
@@ -5582,55 +5585,139 @@ export class WorldRenderer {
       this.helmetVisor = null;
     }
     this.aeroVisuals.dispose();
+    const geosToDispose = new Set<THREE.BufferGeometry>();
+    const matsToDispose = new Set<THREE.Material>();
+    const addGeo = (geo: THREE.BufferGeometry | null | undefined): void => {
+      if (geo) geosToDispose.add(geo);
+    };
+    const addMat = (mat: THREE.Material | THREE.Material[] | null | undefined): void => {
+      if (!mat) return;
+      if (Array.isArray(mat)) {
+        for (const m of mat) {
+          if (m) matsToDispose.add(m);
+        }
+      } else {
+        matsToDispose.add(mat);
+      }
+    };
+
     this.reentryBowGroup.traverse(obj => {
-      if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      if (obj instanceof THREE.Mesh) addGeo(obj.geometry);
     });
-    this.reentryBowMat.dispose();
+    addMat(this.reentryBowMat);
     this.skyDome?.dispose?.();
     if (this.starPoints) {
-      this.starPoints.geometry?.dispose();
-      const sMat = this.starPoints.material;
-      if (Array.isArray(sMat)) {
-        for (const m of sMat) m.dispose();
-      } else {
-        sMat?.dispose();
-      }
+      addGeo(this.starPoints.geometry);
+      addMat(this.starPoints.material);
       this.starPoints = null;
     }
     if (this.flatFloorGrid) {
-      this.flatFloorGrid.geometry?.dispose();
-      const gMat = this.flatFloorGrid.material;
-      if (Array.isArray(gMat)) {
-        for (const m of gMat) m.dispose();
-      } else {
-        gMat?.dispose();
-      }
+      addGeo(this.flatFloorGrid.geometry);
+      addMat(this.flatFloorGrid.material);
     }
-    this.vortexGeo?.dispose();
-    if (this.vortexLineSegments?.material) {
-      const vMat = this.vortexLineSegments.material;
-      if (Array.isArray(vMat)) {
-        for (const m of vMat) m.dispose();
-      } else {
-        vMat.dispose();
-      }
+    addGeo(this.vortexGeo);
+    addMat(this.vortexLineSegments?.material);
+    addGeo(this.probeGeo);
+    addMat(this.probeLines?.material);
+    addGeo(this.lockBeamLine?.geometry);
+    addMat(this.lockBeamMat);
+
+    for (const ringMesh of this.resonanceRingPool) {
+      addGeo(ringMesh.geometry);
+      addMat(ringMesh.material);
     }
-    this.probeGeo?.dispose();
-    if (this.probeLines?.material) {
-      const pMat = this.probeLines.material;
-      if (Array.isArray(pMat)) {
-        for (const m of pMat) m.dispose();
-      } else {
-        pMat.dispose();
-      }
+
+    if (this.hitBurstMesh) {
+      this.hitBurstMesh.dispose();
+      addGeo(this.hitBurstMesh.geometry);
+      addMat(this.hitBurstMesh.material);
     }
-    this.discTorusGeo?.dispose();
-    this.discInnerGeo?.dispose();
-    for (const mat of Object.values(this.discMats)) mat.dispose();
-    for (const mat of Object.values(this.discInnerMats)) mat.dispose();
+    for (const slot of this.hitBurstSlots) {
+      addGeo(slot.ringMesh.geometry);
+      addMat(slot.ringMat);
+    }
+
+    addMat(this.condensationMat);
+    addGeo(this.leftRibbon?.geo);
+    addGeo(this.rightRibbon?.geo);
+
+    for (const lr of this.leadInRings) {
+      addMat(lr.mat);
+    }
+    for (const pylon of this.perimeterPylons) {
+      addGeo(pylon.mesh.geometry);
+      addMat(pylon.mesh.material);
+    }
+
+    // All constructor-owned shared geometries & materials (deduplicated via Set)
+    addGeo(this.planetSphereGeo);
+    addGeo(this.planetHaloGeo);
+    addGeo(this.periapsisShellGeo);
+    addGeo(this.ridgeWispBaseGeo);
+    addGeo(this.thermalCylGeo);
+    addGeo(this.thermalDiamondBaseGeo);
+    addGeo(this.gateOuterChromeGeo);
+    addGeo(this.gatePrimaryPrismGeo);
+    addGeo(this.gateInnerRingGeo);
+    addGeo(this.gateWingTabGeo);
+    addGeo(this.gateMirrorBallGeo);
+    addGeo(this.gateMirrorOrbitGeo);
+    addGeo(this.gateLeadInGeo);
+    addGeo(this.gateLeadInPipGeo);
+    addGeo(this.rivalPlumeGeo);
+    addGeo(this.rivalRimLightGeo);
+    addGeo(this.rivalStrobeGeo);
+    addGeo(this.rivalSaucerUpperGeo);
+    addGeo(this.rivalSaucerLowerGeo);
+    addGeo(this.rivalSaucerDomeGeo);
+    addGeo(this.rivalSaucerCollarGeo);
+    addGeo(this.rivalSaucerBumperGeo);
+    addGeo(this.rivalSaucerRimTrimGeo);
+    addGeo(this.rivalSaucerIntakeGeo);
+    addGeo(this.rivalStardustCoreGeo);
+    addGeo(this.rivalStardustWingGeo);
+    addGeo(this.rivalStardustOuterRingGeo);
+    addGeo(this.rivalStardustInnerRingGeo);
+    addGeo(this.rivalDrifterFuseGeo);
+    addGeo(this.rivalDrifterCanopyGeo);
+    addGeo(this.rivalDrifterWingGeo);
+    addGeo(this.rivalDrifterPanelGeo);
+    addGeo(this.rivalDrifterLeadEdgeGeo);
+    addGeo(this.rivalDrifterTailGeo);
+    addGeo(this.rivalDrifterNacelleGeo);
+    addGeo(this.rivalChronosFuseGeo);
+    addGeo(this.rivalChronosTailConeGeo);
+    addGeo(this.rivalChronosWingGeo);
+    addGeo(this.rivalChronosCanardGeo);
+    addGeo(this.rivalChronosLeBarGeo);
+    addGeo(this.rivalChronosFinGeo);
+    addGeo(this.rivalChronosIntakeGeo);
+    addGeo(this.rivalChronosNozzleGeo);
+    addGeo(this.discTorusGeo);
+    addGeo(this.discInnerGeo);
+
+    addMat(this.rivalChromeMat);
+    addMat(this.rivalIridescentMat);
+    if (this.discMats) {
+      for (const mat of Object.values(this.discMats)) addMat(mat);
+    }
+    if (this.discInnerMats) {
+      for (const mat of Object.values(this.discInnerMats)) addMat(mat);
+    }
+
+    for (const geo of geosToDispose) geo.dispose();
+    for (const mat of matsToDispose) mat.dispose();
+
+    this.sunLight?.dispose?.();
     this.skyPhenomena.dispose();
     this.mirrorRT.dispose();
     disposeSharedPrimitiveCache();
+    this.bloomPass.dispose();
+    for (const pass of this.composer.passes) {
+      if (pass !== this.bloomPass && typeof (pass as { dispose?: unknown }).dispose === 'function') {
+        (pass as { dispose(): void }).dispose();
+      }
+    }
     this.composer.dispose();
     this.renderer.dispose();
   }

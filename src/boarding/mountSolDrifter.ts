@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getCockpitPbrMaps, type CockpitPbrLibrary } from '../cockpit/pbrTextures';
-import { mergeStaticGeometries } from '../perf/geometryOptimizer';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -173,92 +173,6 @@ function getSafePbrMaps(): CockpitPbrLibrary | null {
     return null;
   }
   return getCockpitPbrMaps();
-}
-
-/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
-function batchStaticSubtree(
-  root: THREE.Object3D,
-  skipObjects: ReadonlySet<THREE.Object3D>,
-  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
-  namePrefix: string
-): void {
-  root.updateMatrixWorld(true);
-  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const relMat = new THREE.Matrix4();
-
-  interface Bucket {
-    mat: THREE.Material;
-    castShadow: boolean;
-    receiveShadow: boolean;
-    renderOrder: number;
-    meshes: THREE.Mesh[];
-    geos: THREE.BufferGeometry[];
-  }
-  const buckets = new Map<string, Bucket>();
-
-  const collect = (obj: THREE.Object3D): void => {
-    if (obj !== root && skipObjects.has(obj)) return;
-    if (obj !== root) {
-      const asAny = obj as {
-        isInstancedMesh?: boolean;
-        isPoints?: boolean;
-        isLine?: boolean;
-        isSkinnedMesh?: boolean;
-        isMesh?: boolean;
-      };
-      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
-      if (asAny.isMesh) {
-        const mesh = obj as THREE.Mesh;
-        if (!Array.isArray(mesh.material) && mesh.geometry) {
-          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
-          if (relMat.determinant() > 0) {
-            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
-            let b = buckets.get(key);
-            if (!b) {
-              b = {
-                mat: mesh.material,
-                castShadow: mesh.castShadow,
-                receiveShadow: mesh.receiveShadow,
-                renderOrder: mesh.renderOrder,
-                meshes: [],
-                geos: [],
-              };
-              buckets.set(key, b);
-            }
-            const cloned = mesh.geometry.clone();
-            cloned.applyMatrix4(relMat);
-            b.meshes.push(mesh);
-            b.geos.push(cloned);
-          }
-        }
-      }
-    }
-    const children = obj.children.slice();
-    for (let i = 0; i < children.length; i++) {
-      collect(children[i]);
-    }
-  };
-  collect(root);
-
-  let idx = 0;
-  for (const b of buckets.values()) {
-    if (b.meshes.length >= 2) {
-      const mergedGeo = trackGeo(mergeStaticGeometries(b.geos));
-      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
-      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
-      mergedMesh.castShadow = b.castShadow;
-      mergedMesh.receiveShadow = b.receiveShadow;
-      mergedMesh.renderOrder = b.renderOrder;
-      root.add(mergedMesh);
-      for (let i = 0; i < b.meshes.length; i++) {
-        const m = b.meshes[i];
-        if (m.parent) m.parent.remove(m);
-      }
-    }
-    for (let i = 0; i < b.geos.length; i++) {
-      b.geos[i].dispose();
-    }
-  }
 }
 
 interface LoftStation {
@@ -1564,11 +1478,21 @@ export function createSolDrifterMount(): CraftMountSequence {
     ...strutMeshes,
     ...lightPools,
   ]);
-  batchStaticSubtree(parkedRoot, solSkip, trackGeo, 'sol_body');
-  batchStaticSubtree(canopyPivot, new Set(), trackGeo, 'sol_canopy');
-  batchStaticSubtree(ladderUpperPivot, new Set([ladderLowerPivot, ...upperRungs]), trackGeo, 'sol_ladder_u');
-  batchStaticSubtree(ladderLowerPivot, new Set(lowerRungs), trackGeo, 'sol_ladder_l');
-  batchStaticSubtree(waterFloatGroup, new Set(), trackGeo, 'sol_floats');
+  const solBatchGeos: Array<{ dispose(): void }> = geometries;
+  batchStaticSubtree(parkedRoot, {
+    protectedObjects: solSkip,
+    disposableGeometries: solBatchGeos,
+  });
+  batchStaticSubtree(canopyPivot, { disposableGeometries: solBatchGeos });
+  batchStaticSubtree(ladderUpperPivot, {
+    protectedObjects: new Set([ladderLowerPivot, ...upperRungs]),
+    disposableGeometries: solBatchGeos,
+  });
+  batchStaticSubtree(ladderLowerPivot, {
+    protectedObjects: new Set(lowerRungs),
+    disposableGeometries: solBatchGeos,
+  });
+  batchStaticSubtree(waterFloatGroup, { disposableGeometries: solBatchGeos });
 
   // --- Dynamic Pose State (zero-GC primitive tracking) ---
   let disposed = false;

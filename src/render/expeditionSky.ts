@@ -92,6 +92,10 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
     uSelectedActive: { value: 0 },
     uSelectedProgress: { value: 0 },
     uSelectedRadius: { value: 0.083 },
+    uArrivalBearingActive: { value: 0 },
+    uArrivalAxis: { value: new THREE.Vector3(0, -0.30, -1).normalize() },
+    uArrivalLand: { value: new THREE.Color() },
+    uArrivalType: { value: 0 },
   };
   const material = new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, transparent: true, uniforms,
@@ -118,6 +122,10 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       uniform float uSelectedActive;
       uniform float uSelectedProgress;
       uniform float uSelectedRadius;
+      uniform float uArrivalBearingActive;
+      uniform vec3 uArrivalAxis;
+      uniform vec3 uArrivalLand;
+      uniform float uArrivalType;
       ${NOISE_GLSL}
 
       float stars(vec3 p) {
@@ -348,7 +356,7 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
         bool north = signZ < 0.;
         vec3 land = north ? uNorthLand : uSouthLand;
         float wType = north ? uNorthType : uSouthType;
-        float p = uDirection == signZ ? uProgress : uOpposite;
+        float p = uArrivalBearingActive > 0.5 ? 0.0 : (uDirection == signZ ? uProgress : uOpposite);
         float band = exp(-abs(d.y - .24 * d.x - .24) * 7.);
         vec3 sky = vec3(.003,.005,.02) + vec3(.09,.04,.14) * band * fbm3Fast(d * 12.);
         sky += vec3(.8,.91,1.) * (stars(d * 80.) * 2.1 + stars(d * 153.) * .82);
@@ -458,6 +466,35 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
           }
         }
 
+        // Giant inbound arrival globe oriented along continuous bearing when arrivalBearingRad is finite
+        if (uArrivalBearingActive > 0.5) {
+          float arrRadius = 0.083 + 0.47 + 0.43 * uArrival;
+          vec3 arrRight = normalize(cross(uArrivalAxis, vec3(0.0, 1.0, 0.0)));
+          vec3 arrUp = cross(arrRight, uArrivalAxis);
+          vec2 arrUv = vec2(dot(d, arrRight), dot(d, arrUp)) / arrRadius;
+          float arrR = length(arrUv);
+          if (dot(d, uArrivalAxis) > 0.0 && arrR < 2.5) {
+            vec4 backExtra = evalOrbExtras(arrUv, arrR, uArrivalType, 0.0, uArrivalLand, uTime, 1.0, false);
+            if (backExtra.a > 0.001) {
+              sky = mix(sky, backExtra.rgb, clamp(backExtra.a, 0.0, 0.92));
+            }
+            vec3 arrRimTint = uArrivalLand;
+            float arrRim = exp(-abs(arrR - 1.0) * 16.0);
+            if (arrR < 1.0) {
+              vec3 arrN = vec3(arrUv, sqrt(max(0.0, 1.0 - arrR * arrR)));
+              sky = shadePlanet(arrN, uArrivalType, uTime, 1.0, arrRimTint);
+            } else {
+              vec3 dummyArrN = vec3(arrUv / max(arrR, 0.001), 0.0);
+              shadePlanet(dummyArrN, uArrivalType, uTime, 1.0, arrRimTint);
+            }
+            sky += mix(arrRimTint, vec3(0.56, 0.90, 1.0), 0.28) * arrRim * 0.68;
+            vec4 frontExtra = evalOrbExtras(arrUv, arrR, uArrivalType, 0.0, uArrivalLand, uTime, 1.0, true);
+            if (frontExtra.a > 0.001) {
+              sky = mix(sky, frontExtra.rgb, clamp(frontExtra.a, 0.0, 0.92));
+            }
+          }
+        }
+
         // Crisp target-lock orbital reticle ring (rotating segmented bracket ticks) framing locked targetWorld / destination
         if (uSelectedActive > 0.5 && dot(d, uSelectedDir) > 0.25) {
           vec3 sRight = normalize(cross(vec3(0.0, 1.0, 0.0), uSelectedDir) + vec3(0.0001, 0.0, 0.0));
@@ -525,19 +562,32 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
 
   return {
     mesh, motion,
-    update(pos: Vec3) {
+    update(pos: Vec3, breakoutStartM?: number) {
       const curWorld = f.world;
       const curNorth = adjacentWorld(curWorld, 1);
       const curSouth = adjacentWorld(curWorld, -1);
       refreshBeacons(curWorld);
 
       const inbound = sim.passage.inbound;
-      const a = inbound && inboundSign < 0 ? curWorld : curNorth;
-      const b = inbound && inboundSign > 0 ? curWorld : curSouth;
+      const arrivalBearing = sim.passage.arrivalBearingRad;
+      const hasArrivalBearing =
+        inbound && typeof arrivalBearing === 'number' && Number.isFinite(arrivalBearing);
+      const a = inbound && !hasArrivalBearing && inboundSign < 0 ? curWorld : curNorth;
+      const b = inbound && !hasArrivalBearing && inboundSign > 0 ? curWorld : curSouth;
       uniforms.uNorthLand.value.setHex(surfaces[a][1]);
       uniforms.uNorthType.value = WORLD_TYPE_INDEX[a];
       uniforms.uSouthLand.value.setHex(surfaces[b][1]);
       uniforms.uSouthType.value = WORLD_TYPE_INDEX[b];
+      if (hasArrivalBearing) {
+        uniforms.uArrivalBearingActive.value = 1;
+        uniforms.uArrivalAxis.value
+          .set(Math.sin(arrivalBearing), -0.30, -Math.cos(arrivalBearing))
+          .normalize();
+        uniforms.uArrivalLand.value.setHex(surfaces[curWorld][1]);
+        uniforms.uArrivalType.value = WORLD_TYPE_INDEX[curWorld];
+      } else {
+        uniforms.uArrivalBearingActive.value = 0;
+      }
       const n = motion.north.update(f.destination === curNorth ? f.transit : 0, sim.simTime);
       const s = motion.south.update(f.destination === curSouth ? f.transit : 0, sim.simTime);
       const locked = f.targetWorld ?? f.destination;
@@ -589,7 +639,10 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       uniforms.uOpposite.value = inbound ? 0 : northbound ? s : n;
       uniforms.uTime.value = sim.simTime;
       const karman = f.karmanAltitudeM ?? SPACE_ALTITUDE;
-      const breakoutStart = Math.max(540, karman - 440);
+      const breakoutStart =
+        typeof breakoutStartM === 'number' && Number.isFinite(breakoutStartM)
+          ? breakoutStartM
+          : (sim.atmoProfile?.breakoutStartM ?? Math.max(540, karman - 440));
       uniforms.uArrival.value = inbound ? clamp((karman - pos.y) / 280, 0, 1) : 0;
       uniforms.uBlend.value = smoothstep(breakoutStart + 60, karman, pos.y);
       mesh.visible = uniforms.uBlend.value > 0;

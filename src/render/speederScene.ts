@@ -163,6 +163,12 @@ export function createSpeederScene(): SpeederScene {
   let disposed = false;
 
   // Pre-allocated zero-GC scratch structures for update()
+  const boomLeftLocal = { x: 0, y: 0, z: 0 };
+  const boomRightLocal = { x: 0, y: 0, z: 0 };
+  const boomForeWorld = new THREE.Vector3();
+  const boomAftWorld = new THREE.Vector3();
+  const boomForePilot = new THREE.Vector3();
+  const boomAftPilot = new THREE.Vector3();
   const pilotPoseParams: Pilot3DPoseParams = {
     leanX: 0,
     leanZ: 0,
@@ -176,6 +182,8 @@ export function createSpeederScene(): SpeederScene {
     boostLevel: 0,
     airborne: false,
     tierAccentHex: undefined,
+    boomLeftLocal: undefined,
+    boomRightLocal: undefined,
   };
   const waterSample = createEmptyWaterSample();
   const windScratch: Vec3 = { x: CLOUD_WIND_VX, y: 0, z: CLOUD_WIND_VZ };
@@ -493,6 +501,8 @@ export function createSpeederScene(): SpeederScene {
       pilotPoseParams.boostLevel = magFlash * 0.6;
       pilotPoseParams.airborne = false;
       pilotPoseParams.tierAccentHex = params.tierAccentHex;
+      pilotPoseParams.boomLeftLocal = undefined;
+      pilotPoseParams.boomRightLocal = undefined;
     } else if (params.mode === 'hoverboard') {
       const hb = params.hoverboard;
       showHover = hoverAlpha > 0.008;
@@ -517,6 +527,8 @@ export function createSpeederScene(): SpeederScene {
       pilotPoseParams.boostLevel = clamp(Math.max(hb.boostLevel, magFlash * 0.75), 0, 1);
       pilotPoseParams.airborne = !hb.grounded && hb.airtimeSec > 0.12;
       pilotPoseParams.tierAccentHex = params.tierAccentHex;
+      pilotPoseParams.boomLeftLocal = undefined;
+      pilotPoseParams.boomRightLocal = undefined;
 
       if (hb.isOverWater && hb.hoverHeightM < 2.2 && hb.airtimeSec < 0.25) {
         emitRiderSpray(hb.pos, hb.vel, hb.yaw, hb.sprayIntensity, false, safeDt);
@@ -529,7 +541,7 @@ export function createSpeederScene(): SpeederScene {
 
       const speed = Math.hypot(ws.vel.x, ws.vel.y, ws.vel.z);
       const speedNorm = clamp(speed / 30, 0, 1);
-      const sailSide = ws.sailAngleRad >= 0 ? -1 : 1;
+      const sailSide = ws.sailAngleRad >= 0 ? 1 : -1;
       pilotPoseParams.leanX = clamp(-ws.heelRad * 1.6, -1, 1);
       pilotPoseParams.leanZ = clamp(ws.pitchRad * 1.2, -1, 1);
       pilotPoseParams.crouch = clamp(0.16 + speedNorm * 0.25 + (ws.foiling ? 0.12 : 0), 0, 1);
@@ -569,6 +581,40 @@ export function createSpeederScene(): SpeederScene {
       windsurfVisual.group.visible = true;
     } else {
       windsurfVisual.group.visible = false;
+    }
+
+    if (currentPilotMount === 'windsurf' && showWindsurf && rigAlpha > 0.85) {
+      // Transform fore/aft grip points along the wishbone boom rail into pilot3d.group local space (zero-GC).
+      windsurfVisual.group.updateMatrixWorld(true);
+      boomForeWorld.set(0, 0, -0.18);
+      boomAftWorld.set(0, 0, 0.18);
+      windsurfVisual.boomAnchor.localToWorld(boomForeWorld);
+      windsurfVisual.boomAnchor.localToWorld(boomAftWorld);
+      boomForePilot.copy(boomForeWorld);
+      boomAftPilot.copy(boomAftWorld);
+      pilot3d.group.worldToLocal(boomForePilot);
+      pilot3d.group.worldToLocal(boomAftPilot);
+
+      if (pilotPoseParams.sailSide >= 0) {
+        boomLeftLocal.x = boomForePilot.x;
+        boomLeftLocal.y = boomForePilot.y;
+        boomLeftLocal.z = boomForePilot.z;
+        boomRightLocal.x = boomAftPilot.x;
+        boomRightLocal.y = boomAftPilot.y;
+        boomRightLocal.z = boomAftPilot.z;
+      } else {
+        boomLeftLocal.x = boomAftPilot.x;
+        boomLeftLocal.y = boomAftPilot.y;
+        boomLeftLocal.z = boomAftPilot.z;
+        boomRightLocal.x = boomForePilot.x;
+        boomRightLocal.y = boomForePilot.y;
+        boomRightLocal.z = boomForePilot.z;
+      }
+      pilotPoseParams.boomLeftLocal = boomLeftLocal;
+      pilotPoseParams.boomRightLocal = boomRightLocal;
+    } else {
+      pilotPoseParams.boomLeftLocal = undefined;
+      pilotPoseParams.boomRightLocal = undefined;
     }
 
     if (currentPilotMount !== 'none') {

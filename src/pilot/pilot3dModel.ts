@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getCockpitPbrMaps, type CockpitPbrLibrary } from '../cockpit/pbrTextures';
-import { mergeStaticGeometries } from '../perf/geometryOptimizer';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import type { Pilot3DPoseKind } from '../sim/vehicleMode';
 
@@ -17,6 +17,8 @@ export interface Pilot3DPoseParams {
   boostLevel: number;
   airborne: boolean;
   tierAccentHex?: number;
+  boomLeftLocal?: { x: number; y: number; z: number };
+  boomRightLocal?: { x: number; y: number; z: number };
 }
 
 export interface Pilot3DModel {
@@ -91,92 +93,6 @@ function getSafePbrMaps(): CockpitPbrLibrary | null {
     return null;
   }
   return getCockpitPbrMaps();
-}
-
-/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
-function batchStaticSubtree(
-  root: THREE.Object3D,
-  skipObjects: ReadonlySet<THREE.Object3D>,
-  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
-  namePrefix: string
-): void {
-  root.updateMatrixWorld(true);
-  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const relMat = new THREE.Matrix4();
-
-  interface Bucket {
-    mat: THREE.Material;
-    castShadow: boolean;
-    receiveShadow: boolean;
-    renderOrder: number;
-    meshes: THREE.Mesh[];
-    geos: THREE.BufferGeometry[];
-  }
-  const buckets = new Map<string, Bucket>();
-
-  const collect = (obj: THREE.Object3D): void => {
-    if (obj !== root && skipObjects.has(obj)) return;
-    if (obj !== root) {
-      const asAny = obj as {
-        isInstancedMesh?: boolean;
-        isPoints?: boolean;
-        isLine?: boolean;
-        isSkinnedMesh?: boolean;
-        isMesh?: boolean;
-      };
-      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
-      if (asAny.isMesh) {
-        const mesh = obj as THREE.Mesh;
-        if (!Array.isArray(mesh.material) && mesh.geometry) {
-          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
-          if (relMat.determinant() > 0) {
-            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
-            let b = buckets.get(key);
-            if (!b) {
-              b = {
-                mat: mesh.material,
-                castShadow: mesh.castShadow,
-                receiveShadow: mesh.receiveShadow,
-                renderOrder: mesh.renderOrder,
-                meshes: [],
-                geos: [],
-              };
-              buckets.set(key, b);
-            }
-            const cloned = mesh.geometry.clone();
-            cloned.applyMatrix4(relMat);
-            b.meshes.push(mesh);
-            b.geos.push(cloned);
-          }
-        }
-      }
-    }
-    const children = obj.children.slice();
-    for (let i = 0; i < children.length; i++) {
-      collect(children[i]);
-    }
-  };
-  collect(root);
-
-  let idx = 0;
-  for (const b of buckets.values()) {
-    if (b.meshes.length >= 2) {
-      const mergedGeo = trackGeo(mergeStaticGeometries(b.geos));
-      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
-      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
-      mergedMesh.castShadow = b.castShadow;
-      mergedMesh.receiveShadow = b.receiveShadow;
-      mergedMesh.renderOrder = b.renderOrder;
-      root.add(mergedMesh);
-      for (let i = 0; i < b.meshes.length; i++) {
-        const m = b.meshes[i];
-        if (m.parent) m.parent.remove(m);
-      }
-    }
-    for (let i = 0; i < b.geos.length; i++) {
-      b.geos[i].dispose();
-    }
-  }
 }
 
 interface PoseState {
@@ -925,7 +841,7 @@ export function createPilot3DModel(
   const elbowPadGeo = trackGeo(new THREE.BoxGeometry(0.064, 0.072, 0.034));
   const armSeamGeo = trackGeo(new THREE.TorusGeometry(0.048, 0.007, 6, 14));
   armSeamGeo.rotateX(Math.PI * 0.5);
-  const wristCuffGeo = trackGeo(new THREE.CylinderGeometry(0.044, 0.04, 0.068, 12));
+  const wristCuffGeo = trackGeo(new THREE.CylinderGeometry(0.044, 0.04, 0.083, 12));
   const wristPipeGeo = trackGeo(new THREE.TorusGeometry(0.043, 0.0045, 6, 14));
   wristPipeGeo.rotateX(Math.PI * 0.5);
   const watchBezelGeo = trackGeo(new THREE.BoxGeometry(0.034, 0.024, 0.012));
@@ -997,7 +913,7 @@ export function createPilot3DModel(
     foreGroup.add(foreMesh);
 
     const wristCuff = new THREE.Mesh(wristCuffGeo, leatherMat);
-    wristCuff.position.y = -FORE_ARM_LEN + 0.036;
+    wristCuff.position.y = -FORE_ARM_LEN + 0.0285;
     foreGroup.add(wristCuff);
 
     const wristPipe = new THREE.Mesh(wristPipeGeo, trimBrassMat);
@@ -1138,11 +1054,17 @@ export function createPilot3DModel(
   const rightLeg = buildLeg(1);
 
   // Batch static same-material sub-meshes within each rigid articulated frame.
-  const emptySkip = new Set<THREE.Object3D>();
-  batchStaticSubtree(pelvisPivot, new Set([spinePivot]), trackGeo, 'pilot3d_pelvis');
-  batchStaticSubtree(
-    spinePivot,
-    new Set([
+  const sharedBootFingerGeos = new Set<THREE.BufferGeometry>([
+    bootToeGeo,
+    bootHeelGeo,
+    fingerGeo,
+  ]);
+  batchStaticSubtree(pelvisPivot, {
+    protectedObjects: new Set([spinePivot]),
+    disposableGeometries: ownedGeometries,
+  });
+  batchStaticSubtree(spinePivot, {
+    protectedObjects: new Set([
       chestGroup,
       packGroup,
       headPivot,
@@ -1156,16 +1078,24 @@ export function createPilot3DModel(
       rightArm.foreGroup,
       rightArm.handGroup,
     ]),
-    trackGeo,
-    'pilot3d_spine'
-  );
-  batchStaticSubtree(chestGroup, new Set(o2LedMeshes), trackGeo, 'pilot3d_chest');
-  batchStaticSubtree(packGroup, emptySkip, trackGeo, 'pilot3d_pack');
-  batchStaticSubtree(headPivot, emptySkip, trackGeo, 'pilot3d_head');
-  batchStaticSubtree(leftLeg.bootGroup, emptySkip, trackGeo, 'pilot3d_boot_l');
-  batchStaticSubtree(rightLeg.bootGroup, emptySkip, trackGeo, 'pilot3d_boot_r');
-  batchStaticSubtree(leftArm.fingerBlockPivot, emptySkip, trackGeo, 'pilot3d_fingers_l');
-  batchStaticSubtree(rightArm.fingerBlockPivot, emptySkip, trackGeo, 'pilot3d_fingers_r');
+    disposableGeometries: ownedGeometries,
+  });
+  batchStaticSubtree(chestGroup, {
+    protectedObjects: new Set(o2LedMeshes),
+    disposableGeometries: ownedGeometries,
+  });
+  batchStaticSubtree(packGroup, { disposableGeometries: ownedGeometries });
+  batchStaticSubtree(headPivot, { disposableGeometries: ownedGeometries });
+  batchStaticSubtree(leftLeg.bootGroup, {
+    disposableGeometries: ownedGeometries,
+    sharedCacheGeometries: sharedBootFingerGeos,
+  });
+  batchStaticSubtree(rightLeg.bootGroup, { disposableGeometries: ownedGeometries });
+  batchStaticSubtree(leftArm.fingerBlockPivot, {
+    disposableGeometries: ownedGeometries,
+    sharedCacheGeometries: sharedBootFingerGeos,
+  });
+  batchStaticSubtree(rightArm.fingerBlockPivot, { disposableGeometries: ownedGeometries });
 
   // ── Zero-GC Animation State & Pre-Allocated Scratch Math ─────────────
   const currentPose = createPoseState();
@@ -1174,12 +1104,20 @@ export function createPilot3DModel(
 
   const tmpQuatPelvis = new THREE.Quaternion();
   const tmpQuatHead = new THREE.Quaternion();
+  const tmpPelvisQuatT = new THREE.Quaternion();
+  const tmpSpineQuatT = new THREE.Quaternion();
+  const tmpSpineWorldQuat = new THREE.Quaternion();
+  const tmpSpineInvQuat = new THREE.Quaternion();
   const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   const tmpHipL = new THREE.Vector3();
   const tmpHipR = new THREE.Vector3();
   const tmpShL = new THREE.Vector3();
   const tmpShR = new THREE.Vector3();
+  const tmpBoomL = new THREE.Vector3();
+  const tmpBoomR = new THREE.Vector3();
+  const tmpBoomMid = new THREE.Vector3();
+  const tmpSpineOrigin = new THREE.Vector3();
 
   const ikDiff = new THREE.Vector3();
   const ikDir = new THREE.Vector3();
@@ -1387,8 +1325,8 @@ export function createPilot3DModel(
         targetPose.leftFootRot.set(-liftL * 0.22 + 0.05, 0.06, 0);
         targetPose.rightFootRot.set(-liftR * 0.22 + 0.05, -0.06, 0);
 
-        targetPose.leftHandPos.set(-0.22, 0.26 + leftArmUp * 0.24 * reachAmt, -0.35 - leftArmUp * 0.14);
-        targetPose.rightHandPos.set(0.22, 0.26 + rightArmUp * 0.24 * reachAmt, -0.35 - rightArmUp * 0.14);
+        targetPose.leftHandPos.set(-0.20, 0.26 + leftArmUp * 0.24 * reachAmt, -0.35 - leftArmUp * 0.14);
+        targetPose.rightHandPos.set(0.20, 0.26 + rightArmUp * 0.24 * reachAmt, -0.35 - rightArmUp * 0.14);
         targetPose.leftHandRot.set(1.08 + leftArmUp * 0.3, 0.12, -0.1);
         targetPose.rightHandRot.set(1.08 + rightArmUp * 0.3, -0.12, 0.1);
         targetPose.leftElbowPole.set(-0.62, -0.58, 0.52);
@@ -1459,44 +1397,122 @@ export function createPilot3DModel(
       case 'windsurf_stance': {
         const sideSign = params.sailSide < 0 ? -1 : 1;
         const pull = Math.max(0.15, windPull);
-        const pelvisYaw = sideSign > 0 ? -1.41 : 1.41;
-        const spineYaw = sideSign * -0.12;
+        const hasBoomTargets =
+          params.boomLeftLocal !== undefined &&
+          params.boomRightLocal !== undefined &&
+          Number.isFinite(params.boomLeftLocal.x) &&
+          Number.isFinite(params.boomLeftLocal.y) &&
+          Number.isFinite(params.boomLeftLocal.z) &&
+          Number.isFinite(params.boomRightLocal.x) &&
+          Number.isFinite(params.boomRightLocal.y) &&
+          Number.isFinite(params.boomRightLocal.z);
 
-        // Pelvis hikes heroically back to windward (-sideSign * X) against sail pull
-        targetPose.pelvisPos.set(
-          -sideSign * (0.14 + pull * 0.14) + leanX * 0.06,
-          0.77 - crouch * 0.14 - pull * 0.07 + breath * 0.005,
-          leanZ * 0.07
-        );
-        targetPose.pelvisRot.set(0.08 + pull * 0.14, pelvisYaw, leanX * 0.08);
-        // Spine hikes back (+rotX leans backward away from the sail boom)
-        targetPose.spineRot.set(
-          0.18 + pull * 0.32 + leanZ * 0.1 + breath * 0.018,
-          spineYaw,
-          -leanX * 0.12
-        );
-        // Head turns downrange along -Z while countering hiked-back torso pitch
-        targetPose.headRot.set(
-          -0.16 - pull * 0.16,
-          -(pelvisYaw + spineYaw) + leanX * 0.15,
-          sideSign * 0.06
-        );
+        if (hasBoomTargets) {
+          tmpBoomL.set(params.boomLeftLocal!.x, params.boomLeftLocal!.y, params.boomLeftLocal!.z);
+          tmpBoomR.set(params.boomRightLocal!.x, params.boomRightLocal!.y, params.boomRightLocal!.z);
+          tmpBoomMid.addVectors(tmpBoomL, tmpBoomR).multiplyScalar(0.5);
 
-        // Wide braced rail/skate stance
-        const windwardFootX = -sideSign * 0.08;
-        targetPose.leftFootPos.set(windwardFootX, ANKLE_HEIGHT, sideSign > 0 ? -0.34 : 0.34);
-        targetPose.rightFootPos.set(windwardFootX, ANKLE_HEIGHT, sideSign > 0 ? 0.34 : -0.34);
-        targetPose.leftFootRot.set(0, pelvisYaw + 0.14, 0);
-        targetPose.rightFootRot.set(0, pelvisYaw - 0.14, 0);
+          // Keep pelvis strictly windward (-sideSign * X) while shifting inboard only enough
+          // at extreme sheet-out angles (±65°) so both arms stay inside physical reach of the boom.
+          const rawHikeX = -sideSign * (0.14 + pull * 0.14) + leanX * 0.06;
+          const needX = tmpBoomMid.x - sideSign * 0.36;
+          const pelvisX =
+            sideSign > 0
+              ? clamp(Math.max(rawHikeX, needX), -0.34, -0.02)
+              : clamp(Math.min(rawHikeX, needX), 0.02, 0.34);
+          const pelvisY = 0.77 - crouch * 0.14 - pull * 0.07 + breath * 0.005;
+          const pelvisZ = clamp(tmpBoomMid.z * 0.65 + leanZ * 0.07, -0.18, 0.28);
 
-        // Both arms locked forward gripping wishbone boom in spine space
-        const boomZ = -0.46 - pull * 0.08;
-        const boomY = 0.27 - pull * 0.04;
-        const mastBiasX = -sideSign * 0.035;
-        targetPose.leftHandPos.set(-0.185 + mastBiasX, boomY, boomZ);
-        targetPose.rightHandPos.set(0.185 + mastBiasX, boomY, boomZ);
-        targetPose.leftHandRot.set(1.48, 0.05, -0.08);
-        targetPose.rightHandRot.set(1.48, -0.05, 0.08);
+          const dx = tmpBoomMid.x - pelvisX;
+          const dz = tmpBoomMid.z - pelvisZ;
+          const facingYaw = Math.atan2(-dx, -dz);
+
+          // Hike back when boom is close; lean smoothly forward when sheeted far out.
+          const horizDist = Math.hypot(dx, dz);
+          const desiredLeanForward = clamp((horizDist - 0.32) * 2.35, -0.26, 0.92);
+          const totalPitch = -desiredLeanForward;
+          const pelvisPitch = clamp(totalPitch * 0.28, -0.24, 0.18);
+          const spinePitch = clamp(totalPitch - pelvisPitch, -0.74, 0.34);
+          // Align shoulders symmetrically parallel to the wishbone boom rail (boomL -> boomR).
+          const boomDirX = tmpBoomR.x - tmpBoomL.x;
+          const boomDirZ = tmpBoomR.z - tmpBoomL.z;
+          const boomLineYaw = Math.atan2(-boomDirZ, boomDirX);
+          let rawDelta = (boomLineYaw - facingYaw) % TWO_PI;
+          if (rawDelta > Math.PI) rawDelta -= TWO_PI;
+          if (rawDelta < -Math.PI) rawDelta += TWO_PI;
+          const spineYaw = clamp(rawDelta * 0.72, -0.58, 0.58);
+
+          targetPose.pelvisPos.set(pelvisX, pelvisY, pelvisZ);
+          targetPose.pelvisRot.set(pelvisPitch, facingYaw, leanX * 0.06);
+          targetPose.spineRot.set(spinePitch + breath * 0.014, spineYaw, -leanX * 0.08);
+          targetPose.headRot.set(
+            clamp(-totalPitch * 0.55 - 0.06, -0.35, 0.32),
+            -(targetPose.pelvisRot.y + targetPose.spineRot.y) + leanX * 0.12,
+            sideSign * 0.05
+          );
+
+          const windwardFootX = -sideSign * 0.06;
+          targetPose.leftFootPos.set(windwardFootX, ANKLE_HEIGHT, sideSign > 0 ? -0.32 : 0.32);
+          targetPose.rightFootPos.set(windwardFootX, ANKLE_HEIGHT, sideSign > 0 ? 0.32 : -0.32);
+          targetPose.leftFootRot.set(0, sideSign > 0 ? -1.35 : 1.35, 0);
+          targetPose.rightFootRot.set(0, sideSign > 0 ? -1.55 : 1.55, 0);
+
+          // Transform boom grip targets from pilot3d.group local space -> spinePivot local space.
+          tmpEuler.set(targetPose.pelvisRot.x, targetPose.pelvisRot.y, targetPose.pelvisRot.z, 'YXZ');
+          tmpPelvisQuatT.setFromEuler(tmpEuler);
+          tmpEuler.set(targetPose.spineRot.x, targetPose.spineRot.y, targetPose.spineRot.z, 'YXZ');
+          tmpSpineQuatT.setFromEuler(tmpEuler);
+          tmpSpineOrigin
+            .set(0, SPINE_OFFSET_Y, 0)
+            .applyQuaternion(tmpPelvisQuatT)
+            .add(targetPose.pelvisPos);
+          tmpSpineWorldQuat.multiplyQuaternions(tmpPelvisQuatT, tmpSpineQuatT);
+          tmpSpineInvQuat.copy(tmpSpineWorldQuat).invert();
+
+          targetPose.leftHandPos.copy(tmpBoomL).sub(tmpSpineOrigin).applyQuaternion(tmpSpineInvQuat);
+          targetPose.rightHandPos.copy(tmpBoomR).sub(tmpSpineOrigin).applyQuaternion(tmpSpineInvQuat);
+          targetPose.leftHandRot.set(1.48, 0.05, -0.06);
+          targetPose.rightHandRot.set(1.48, -0.05, 0.06);
+        } else {
+          const pelvisYaw = sideSign > 0 ? -1.41 : 1.41;
+          const spineYaw = sideSign * -0.12;
+
+          // Pelvis hikes heroically back to windward (-sideSign * X) against sail pull
+          targetPose.pelvisPos.set(
+            -sideSign * (0.14 + pull * 0.14) + leanX * 0.06,
+            0.77 - crouch * 0.14 - pull * 0.07 + breath * 0.005,
+            leanZ * 0.07
+          );
+          targetPose.pelvisRot.set(0.08 + pull * 0.14, pelvisYaw, leanX * 0.08);
+          // Spine hikes back (+rotX leans backward away from the sail boom)
+          targetPose.spineRot.set(
+            0.18 + pull * 0.32 + leanZ * 0.1 + breath * 0.018,
+            spineYaw,
+            -leanX * 0.12
+          );
+          // Head turns downrange along -Z while countering hiked-back torso pitch
+          targetPose.headRot.set(
+            -0.16 - pull * 0.16,
+            -(pelvisYaw + spineYaw) + leanX * 0.15,
+            sideSign * 0.06
+          );
+
+          // Wide braced rail/skate stance
+          const windwardFootX = -sideSign * 0.08;
+          targetPose.leftFootPos.set(windwardFootX, ANKLE_HEIGHT, sideSign > 0 ? -0.34 : 0.34);
+          targetPose.rightFootPos.set(windwardFootX, ANKLE_HEIGHT, sideSign > 0 ? 0.34 : -0.34);
+          targetPose.leftFootRot.set(0, pelvisYaw + 0.14, 0);
+          targetPose.rightFootRot.set(0, pelvisYaw - 0.14, 0);
+
+          // Both arms locked forward gripping wishbone boom in spine space
+          const boomZ = -0.46 - pull * 0.08;
+          const boomY = 0.27 - pull * 0.04;
+          const mastBiasX = -sideSign * 0.035;
+          targetPose.leftHandPos.set(-0.185 + mastBiasX, boomY, boomZ);
+          targetPose.rightHandPos.set(0.185 + mastBiasX, boomY, boomZ);
+          targetPose.leftHandRot.set(1.48, 0.05, -0.08);
+          targetPose.rightHandRot.set(1.48, -0.05, 0.08);
+        }
         targetPose.leftElbowPole.set(-0.72, -0.58, 0.38);
         targetPose.rightElbowPole.set(0.72, -0.58, 0.38);
         targetPose.leftKneePole.set(sideSign * 0.94, 0.06, -0.32);

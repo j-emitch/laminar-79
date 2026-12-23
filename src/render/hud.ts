@@ -230,6 +230,7 @@ export class FlightHud {
   private readonly boresightEl: SVGGElement;
   private readonly fpmEl: SVGGElement;
   private readonly aoaTetherEl: SVGLineElement;
+  private readonly speedLabelEl: HTMLElement;
   private readonly speedEl: HTMLElement;
   private readonly machEl: HTMLElement;
   private readonly thrustChipEl: HTMLElement;
@@ -354,6 +355,7 @@ export class FlightHud {
   // Zero-churn dirty-check cache for optical rail & alert DOM widgets
   private lastPureFlow = false;
   private lastVignetteShadow = '';
+  private lastSpeedLabel = 'IAS';
   private lastSpeedKts = -9999;
   private lastPitotIced = false;
   private lastMach100 = -1;
@@ -421,6 +423,8 @@ export class FlightHud {
   private lastOrbitalCorridorColor = '';
   private lastOrbitalTail = '';
   private lastOrbitalColor = '';
+  private lastRawPlanetName = '';
+  private cachedCleanPlanetName = '';
   private lastPlanetChip = '';
   private lastObjectiveText = '';
   private lastMissionMetaText = '';
@@ -431,6 +435,7 @@ export class FlightHud {
   private lastHazardSub = '';
   private lastCueText = '';
   private lastCueTone = '';
+  private lastPitchDownVisQ = -1;
 
   private readonly radio = new RadioCaption();
   private receiving = false;
@@ -480,6 +485,7 @@ export class FlightHud {
   private readonly speederTrickBannerEl: HTMLElement;
   private readonly speederTrickLabelEl: HTMLElement;
   private readonly speederTrickComboEl: HTMLElement;
+  private readonly speederHintEl: HTMLElement;
   private lastSpeederVis = false;
   private lastSpeederTransitionVis: boolean | null = null;
   private lastSpeederTransferTarget = '';
@@ -617,7 +623,7 @@ export class FlightHud {
       <!-- Left Optical Visor Rail (Pure Fighter-Jet Vector Bracket + Persistent Throttle & Boost Bar) -->
       <div class="hud-left-tape hud-hideable">
         <div class="optical-row">
-          <span class="tape-label">IAS</span>
+          <span class="tape-label" id="hud-speed-label">IAS</span>
           <span class="tape-val" id="hud-speed">150</span>
         </div>
         <div class="tape-mach-chip" id="hud-mach">M 0.23</div>
@@ -791,7 +797,7 @@ export class FlightHud {
             </div>
           </div>
         </div>
-        <div style="font-size:8.5px;font-weight:700;letter-spacing:0.14em;color:rgba(214,248,244,0.76);padding:0 6px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM</div>
+        <div id="hud-speeder-hint" style="font-size:8.5px;font-weight:700;letter-spacing:0.14em;color:rgba(214,248,244,0.86);background:rgba(7,14,20,0.56);border-radius:3px;padding:2px 8px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM</div>
       </div>
     `;
 
@@ -825,6 +831,7 @@ export class FlightHud {
     this.speederTrickBannerEl = root.querySelector('#hud-speeder-trick-banner')!;
     this.speederTrickLabelEl = root.querySelector('#hud-speeder-trick-label')!;
     this.speederTrickComboEl = root.querySelector('#hud-speeder-trick-combo')!;
+    this.speederHintEl = root.querySelector('#hud-speeder-hint')!;
     this.ladderGroupEl = root.querySelector('#hud-ladder-group')!;
     this.reticleGroupEl = root.querySelector('#hud-reticle-group')!;
     this.beatTicksEl = root.querySelector('#hud-beat-ticks')!;
@@ -833,6 +840,7 @@ export class FlightHud {
     this.boresightEl = root.querySelector('#hud-boresight')!;
     this.fpmEl = root.querySelector('#hud-fpm')!;
     this.aoaTetherEl = root.querySelector('#hud-aoa-tether')!;
+    this.speedLabelEl = root.querySelector('#hud-speed-label')!;
     this.speedEl = root.querySelector('#hud-speed')!;
     this.machEl = root.querySelector('#hud-mach')!;
     this.thrustChipEl = root.querySelector('#hud-thrust-chip')!;
@@ -1079,6 +1087,9 @@ export class FlightHud {
       this.speederMetaRowEl.style.display = isTransition ? 'none' : 'flex';
       this.speederLiveMetricsEl.style.display = isTransition ? 'none' : 'flex';
       this.speederTransferEl.style.display = isTransition ? 'flex' : 'none';
+      this.speederHintEl.textContent = isTransition
+        ? 'TRANSFER IN PROGRESS • [6] CAM'
+        : '[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM';
       if (isTransition) {
         this.lastSpeederTrickVis = false;
         this.speederTrickBannerEl.style.display = 'none';
@@ -1274,10 +1285,20 @@ export class FlightHud {
     // Update Canopy Glass Pitch Ladder, Boresight, FPM, and Integrated Circular Harmony/Lock Arcs
     this.updateCanopyGlass(renderer, player, signals, dt, air);
 
-    // Left Optical Rail: Pitot-Lagged IAS, Mach, Persistent Throttle Quadrant, Laminar Boost Bar, AoA, Trim, Law & Gravity
+    // Left Optical Rail: Pitot-Lagged IAS (or ORB true speed in exosphere/vacuum), Mach, Persistent Throttle Quadrant, Laminar Boost Bar, AoA, Trim, Law & Gravity
     const iasMs = player.aero.indicatedAirspeedMs ?? player.aero.airspeed;
-    const pitotIced = (player.aero.pitotIcingFactor ?? 0) > 0.25;
-    const speedKts = Math.round(iasMs * 1.94384);
+    const rho = player.flowSample?.density ?? 1.225;
+    const isOrbitalSpeed = player.aero.atmosphereLayer === 'EXOSPHERE' || rho < 0.02;
+    const speedLabel = isOrbitalSpeed ? 'ORB' : 'IAS';
+    if (speedLabel !== this.lastSpeedLabel) {
+      this.lastSpeedLabel = speedLabel;
+      this.speedLabelEl.textContent = speedLabel;
+    }
+    const displaySpeedMs = isOrbitalSpeed
+      ? Math.hypot(player.vel.x, player.vel.y, player.vel.z)
+      : iasMs;
+    const pitotIced = !isOrbitalSpeed && (player.aero.pitotIcingFactor ?? 0) > 0.25;
+    const speedKts = Math.round(displaySpeedMs * 1.94384);
     if (speedKts !== this.lastSpeedKts) {
       this.lastSpeedKts = speedKts;
       this.speedEl.textContent = `${speedKts}`;
@@ -1781,7 +1802,11 @@ export class FlightHud {
     };
     const rawPlanetName =
       sim.encounter.planetName ?? simWithWorld.gravity?.system?.planetName ?? 'AURELIA-79';
-    const cleanPlanetName = rawPlanetName.split('//')[0].trim().toUpperCase();
+    if (rawPlanetName !== this.lastRawPlanetName) {
+      this.lastRawPlanetName = rawPlanetName;
+      this.cachedCleanPlanetName = rawPlanetName.split('//')[0].trim().toUpperCase();
+    }
+    const cleanPlanetName = this.cachedCleanPlanetName;
     const biomeId =
       sim.encounter.terrainBiome ?? simWithWorld.terrain?.config?.biome ?? 'aurelia_mesa';
     const climateId =
@@ -1919,7 +1944,7 @@ export class FlightHud {
 
     const showCorridor =
       Boolean(entryCorridor) &&
-      (reentryHeat > 0.06 || karmanFrac > 0.55 || entryCorridor === 'STEEP');
+      (player.vel.y < -4 || reentryHeat > 0.06);
     const corrStr =
       showCorridor && entryCorridor
         ? baseStr
@@ -2412,16 +2437,22 @@ export class FlightHud {
     }
 
     // 3. Update canopy clip aperture strictly clear of Overhead Rear-View Mirror / Whiskey Compass,
-    //    Side Optical Rails, and Cockpit Glareshield (shifts smoothly both up and down with head pitch)
-    const headPitchDelta = camFwdY - axes.forward.y;
+    //    Side Optical Rails, and Cockpit Glareshield (shifts smoothly both up and down with craft-local head pitch)
+    const headPitchDelta = camFwdX * axes.up.x + camFwdY * axes.up.y + camFwdZ * axes.up.z;
     const headPitchShift = headPitchDelta * focalPx * 0.65;
     const topY = Math.max(188, Math.round(h * 0.245));
     const levelGlareshieldY = Math.min(h * 0.585, cy + Math.min(96, h * 0.145));
     const botY = clamp(levelGlareshieldY + headPitchShift, topY, h - 48);
     const clipH = Math.max(0, botY - topY);
-    // Fade and hide HUD pitch ladder/reticle above the glareshield when pitched down toward CRT MFD / chest gauge
+    // Fade and hide HUD pitch ladder/reticle and maneuver cues when pitched down toward CRT MFD / chest gauge
     const pitchDownVis = clamp((headPitchDelta + 0.3) / 0.12, 0, 1);
     const showVisorPitchSym = pitchDownVis > 0.01;
+    const pitchDownVisQ = Math.round(pitchDownVis * 100);
+    if (pitchDownVisQ !== this.lastPitchDownVisQ) {
+      this.lastPitchDownVisQ = pitchDownVisQ;
+      this.phenomenonCueEl.style.opacity =
+        pitchDownVisQ <= 1 ? '0' : pitchDownVisQ >= 99 ? '' : (pitchDownVis * 0.95).toFixed(2);
+    }
 
     if (this.ladderClipRectEl) {
       const sideMargin = Math.max(158, Math.min(200, w * 0.165));

@@ -323,7 +323,7 @@ export class BladeElementAero implements AeroModel {
     // Local thermodynamics -> exact ideal-gas speed of sound a(T) & Prandtl-Glauert compressibility
     const localTempC = craft.aero?.tempC ?? 15;
     const speedOfSound = computeSpeedOfSound(localTempC);
-    const machNumber = airspeed / speedOfSound;
+    const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const waveDragAdd = machNumber > 0.62 ? 0.42 * (machNumber - 0.62) ** 2 : 0;
 
@@ -615,10 +615,10 @@ export class BladeElementAero implements AeroModel {
     // Stall buffet: band-limited deterministic harmonic noise on roll/pitch moments as flow separates
     const minWingSep = Math.min(leftWingSepX, rightWingSepX);
     const buffet = clamp((1 - minWingSep) * 0.95 + centerFlow.turbulence * 0.5, 0, 1);
-    if (buffet > 0.05 && airspeed > 12) {
+    if (buffet > 0.05 && airspeed > 12 && qBody > 5) {
       const vibA = Math.sin(simTime * 37.0) + 0.6 * Math.sin(simTime * 61.3);
       const vibB = Math.cos(simTime * 43.7) + 0.5 * Math.sin(simTime * 73.1);
-      const scale = buffet * clamp(qBody / 1800, 0.2, 2.2);
+      const scale = buffet * clamp(qBody / 1800, 0, 2.2);
       torqueBody.x += vibA * 290 * scale;
       torqueBody.z += vibB * 480 * scale;
     }
@@ -844,16 +844,17 @@ export class CoandaRadialAero implements AeroModel {
       cd0Coanda + 0.17 * (polhamusClBase * polhamusClBase) * groundEffectPhi + 0.85 * sinA * sinA;
 
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
-    const machNumber = airspeed / speedOfSound;
+    const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     // Transonic compressibility wave-drag rise past Mach 0.55 prevents unphysical runaway speed
     const waveDrag = airspeed > 2.0 && machNumber > 0.55 ? 0.45 * (machNumber - 0.55) ** 2 : 0;
     const effectiveCd = polhamusCd + waveDrag;
+    const effectiveCl = polhamusCl * (1 + (prandtlGlauertFactor - 1) * 0.45);
 
     let aeroLift = 0;
     let aeroDrag = 0;
     if (airspeed > 2.0) {
-      aeroLift = qBody * discArea * polhamusCl * (1 + (prandtlGlauertFactor - 1) * 0.45);
+      aeroLift = qBody * discArea * effectiveCl;
       aeroDrag = qBody * discArea * effectiveCd;
 
       const v2d = Math.hypot(uFwd, vRelBody.y) || 1;
@@ -909,9 +910,10 @@ export class CoandaRadialAero implements AeroModel {
     // Update separation state tracking from Coandă attachment
     craft._gkSeparationX = avgAttach;
     const buffet = clamp((1 - avgAttach) * 1.1 + centerFlow.turbulence * 0.45, 0, 1);
-    if (buffet > 0.08) {
-      torqueBody.x += Math.sin(simTime * 48) * 320 * buffet;
-      torqueBody.z += Math.cos(simTime * 53) * 360 * buffet;
+    if (buffet > 0.08 && qBody > 5) {
+      const scale = buffet * clamp(qBody / 1800, 0, 1.5);
+      torqueBody.x += Math.sin(simTime * 48) * 320 * scale;
+      torqueBody.z += Math.cos(simTime * 53) * 360 * scale;
     }
 
     const totalLift = aeroLift + coandaLiftTotal;
@@ -929,7 +931,11 @@ export class CoandaRadialAero implements AeroModel {
       dt,
       simTime
     );
-    const stallMargin = clamp(avgAttach * (1 - clamp(Math.abs(alpha) / 0.65, 0, 0.5)), 0, 1);
+    const stallMargin = clamp(
+      avgAttach * (1 - clamp(Math.abs(alpha) / 0.65, 0, 0.5)) * (1 - 0.12 * icingFactor),
+      0,
+      1
+    );
 
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
@@ -937,7 +943,7 @@ export class CoandaRadialAero implements AeroModel {
       torqueBody,
       liftTotal: totalLift,
       dragTotal: aeroDrag,
-      effectiveCl: polhamusCl,
+      effectiveCl,
       effectiveCd,
       alpha,
       beta,
@@ -1016,7 +1022,7 @@ export class PlasmaSheathAero implements AeroModel {
     // Ultra-clean blended MHD wing with Lorentz induced-drag suppression (70% reduction -> L/D ~ 16-22+ in glide!)
     // Plus real temperature-dependent Mach number, Prandtl-Glauert lift scaling & transonic wave-drag rise
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
-    const machNumber = airspeed / speedOfSound;
+    const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const waveDrag = machNumber > 0.52 ? 0.55 * (machNumber - 0.52) ** 2 : 0;
     const cd0Mhd = pumpOn ? 0.018 * 0.9 : 0.018;
@@ -1128,7 +1134,11 @@ export class PlasmaSheathAero implements AeroModel {
     );
 
     const buffet = clamp((1 - Math.min(leftWingSepX, rightWingSepX)) * 0.65 + centerFlow.turbulence * 0.35, 0, 1);
-    const stallMargin = clamp(sepX * (1 - clamp(Math.abs(alpha) / 0.62, 0, 0.45)), 0, 1);
+    const stallMargin = clamp(
+      sepX * (1 - clamp(Math.abs(alpha) / 0.62, 0, 0.45)) * (1 - 0.12 * icingFactor),
+      0,
+      1
+    );
 
     this._coandaBuf[0] = sepX;
     this._coandaBuf[1] = sepX;
@@ -1226,7 +1236,7 @@ export class WaveriderAero implements AeroModel {
     // - induced drag trimmed -25% by Space Shock-Wave Compression cushion
     // - transonic waveDrag onset Mach 0.68, coeff 0.36 * (M - 0.68)^2 (NOT scaled by shock compression!)
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
-    const machNumber = airspeed / speedOfSound;
+    const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const waveDrag = machNumber > 0.68 ? 0.36 * (machNumber - 0.68) ** 2 : 0;
     const cd0Base = pumpOn ? 0.0155 * 0.9 : 0.0155;
@@ -1372,17 +1382,17 @@ export class WaveriderAero implements AeroModel {
     // Stall buffet torque harmonics
     const minWingSep = Math.min(leftWingSepX, rightWingSepX);
     const buffet = clamp((1 - minWingSep) * 0.8 + centerFlow.turbulence * 0.4, 0, 1);
-    if (buffet > 0.05 && airspeed > 12) {
+    if (buffet > 0.05 && airspeed > 12 && qBody > 5) {
       const vibA = Math.sin(simTime * 42.3) + 0.55 * Math.sin(simTime * 68.9);
       const vibB = Math.cos(simTime * 49.1) + 0.48 * Math.sin(simTime * 79.4);
-      const scale = buffet * clamp(qBody / 2200, 0.2, 2.0);
+      const scale = buffet * clamp(qBody / 1800, 0, 2.2);
       torqueBody.x += vibA * 260 * scale;
       torqueBody.z += vibB * 410 * scale;
     }
 
     const stallRef = Math.max(0.28, stallAngle + 0.14);
     const stallMargin = clamp(
-      minWingSep * (1 - clamp(Math.abs(alpha) / stallRef, 0, 0.55)) * (1 - 0.1 * icingFactor),
+      minWingSep * (1 - clamp(Math.abs(alpha) / stallRef, 0, 0.55)) * (1 - 0.12 * icingFactor),
       0,
       1
     );

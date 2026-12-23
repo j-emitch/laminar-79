@@ -1904,3 +1904,58 @@ dialog::backdrop {
 .btn-small:not(:disabled):hover {
   transform: translateY(-1px);
 }
+
+/* ==================== GLOBAL KEYBOARD FOCUS & REDUCED MOTION ==================== */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+.tab-btn:focus-visible,
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-small:focus-visible,
+.corner-micro-btn:focus-visible,
+.kneeboard-close-btn:focus-visible {
+  outline: 2px solid #42ffd2;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px rgba(2, 10, 14, 0.88), 0 0 10px rgba(66, 255, 210, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pilot-kneeboard,
+  .tape-agl-chip.terrain-warn,
+  .hud-hazard-vector.hazard-terrain.visible .hazard-primary,
+  .hud-hazard-vector.hazard-stall.visible .hazard-primary,
+  .radio-rx-dot,
+  .tape-boost-chip.warn-crimson,
+  .tape-gzone-chip.zone-crimson {
+    animation: none !important;
+  }
+
+  #hud-root.pure-flow-hud-off .hud-hideable,
+  .hud-vignette,
+  .hud-fpm,
+  .hud-beat-ticks,
+  .hud-harmony-arc,
+  .hud-lock-arc,
+  .sub-pip,
+  .corner-micro-btn,
+  .tape-trim-pip,
+  .hud-hazard-vector,
+  .hud-phenomenon-cue,
+  .hud-bar-fill,
+  .hud-thr-lever-tick,
+  .hud-pilot-insight,
+  .btn-primary,
+  .btn-secondary,
+  .btn-small {
+    transition: none !important;
+  }
+
+  .corner-micro-btn:hover,
+  .corner-micro-btn[aria-expanded='true'],
+  .btn-primary:hover,
+  .btn-secondary:hover,
+  .btn-small:not(:disabled):hover {
+    transform: none;
+  }
+}

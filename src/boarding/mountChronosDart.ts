@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeStaticGeometries } from '../perf/geometryOptimizer';
+import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
@@ -76,13 +76,13 @@ const CAM_C2_X = -2.55;
 const CAM_C2_Y = 2.90;
 const CAM_C2_Z = -0.62;
 const CAM_J_X = -2.78;
-const CAM_J_Y = 2.92;
+const CAM_J_Y = 3.27;
 const CAM_J_Z = -0.28;
 const CAM_Q1_X = CAM_J_X + (CAM_J_X - CAM_C2_X) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Y = CAM_J_Y + (CAM_J_Y - CAM_C2_Y) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Z = CAM_J_Z + (CAM_J_Z - CAM_C2_Z) * CAM_JOIN_TAN_SCALE;
 const CAM_Q2_X = -4.95;
-const CAM_Q2_Y = 2.75;
+const CAM_Q2_Y = 3.10;
 const CAM_Q2_Z = 0.95;
 
 const LOOK_PAN_END_U = 0.06;
@@ -100,7 +100,7 @@ const LOOK_M2_Y = 1.08;
 const LOOK_M2_Z = -1.12;
 
 const CAM_EXT_LAND_X = -5.10;
-const CAM_EXT_LAND_Y = 2.08;
+const CAM_EXT_LAND_Y = 2.43;
 const CAM_EXT_LAND_Z = 2.10;
 const LOOK_EXT_LAND_X = -1.05;
 const LOOK_EXT_LAND_Y = 0.96;
@@ -128,92 +128,6 @@ function cubicBezier1D(p0: number, p1: number, p2: number, p3: number, t: number
   const it2 = it * it;
   const t2 = t * t;
   return it2 * it * p0 + 3 * it2 * t * p1 + 3 * it * t2 * p2 + t2 * t * p3;
-}
-
-/** Merge static same-material leaf meshes under `root` in `root`'s local frame. */
-function batchStaticSubtree(
-  root: THREE.Object3D,
-  skipObjects: ReadonlySet<THREE.Object3D>,
-  trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
-  namePrefix: string
-): void {
-  root.updateMatrixWorld(true);
-  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  const relMat = new THREE.Matrix4();
-
-  interface Bucket {
-    mat: THREE.Material;
-    castShadow: boolean;
-    receiveShadow: boolean;
-    renderOrder: number;
-    meshes: THREE.Mesh[];
-    geos: THREE.BufferGeometry[];
-  }
-  const buckets = new Map<string, Bucket>();
-
-  const collect = (obj: THREE.Object3D): void => {
-    if (obj !== root && skipObjects.has(obj)) return;
-    if (obj !== root) {
-      const asAny = obj as {
-        isInstancedMesh?: boolean;
-        isPoints?: boolean;
-        isLine?: boolean;
-        isSkinnedMesh?: boolean;
-        isMesh?: boolean;
-      };
-      if (asAny.isInstancedMesh || asAny.isPoints || asAny.isLine || asAny.isSkinnedMesh) return;
-      if (asAny.isMesh) {
-        const mesh = obj as THREE.Mesh;
-        if (!Array.isArray(mesh.material) && mesh.geometry) {
-          relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
-          if (relMat.determinant() > 0) {
-            const key = `${mesh.material.uuid}|${mesh.castShadow ? 1 : 0}|${mesh.receiveShadow ? 1 : 0}|${mesh.renderOrder}`;
-            let b = buckets.get(key);
-            if (!b) {
-              b = {
-                mat: mesh.material,
-                castShadow: mesh.castShadow,
-                receiveShadow: mesh.receiveShadow,
-                renderOrder: mesh.renderOrder,
-                meshes: [],
-                geos: [],
-              };
-              buckets.set(key, b);
-            }
-            const cloned = mesh.geometry.clone();
-            cloned.applyMatrix4(relMat);
-            b.meshes.push(mesh);
-            b.geos.push(cloned);
-          }
-        }
-      }
-    }
-    const children = obj.children.slice();
-    for (let i = 0; i < children.length; i++) {
-      collect(children[i]);
-    }
-  };
-  collect(root);
-
-  let idx = 0;
-  for (const b of buckets.values()) {
-    if (b.meshes.length >= 2) {
-      const mergedGeo = trackGeo(mergeStaticGeometries(b.geos));
-      const mergedMesh = new THREE.Mesh(mergedGeo, b.mat);
-      mergedMesh.name = `${namePrefix}_batch_${idx++}`;
-      mergedMesh.castShadow = b.castShadow;
-      mergedMesh.receiveShadow = b.receiveShadow;
-      mergedMesh.renderOrder = b.renderOrder;
-      root.add(mergedMesh);
-      for (let i = 0; i < b.meshes.length; i++) {
-        const m = b.meshes[i];
-        if (m.parent) m.parent.remove(m);
-      }
-    }
-    for (let i = 0; i < b.geos.length; i++) {
-      b.geos[i].dispose();
-    }
-  }
 }
 
 function writeLocalToWorld(
@@ -1638,20 +1552,41 @@ export function createChronosDartMount(): ChronosDartMountHandle {
   ventralFoilGroup.add(vWing);
 
   // Batch static same-material sub-meshes while keeping every articulated/animated node intact.
-  const emptySkip = new Set<THREE.Object3D>();
-  batchStaticSubtree(
-    hullRoot,
-    new Set([canopyGroup, bootSweepHead, landingGearGroup, railLeftPivot, railRightPivot]),
-    trackGeo,
-    'chronos_hull'
-  );
-  batchStaticSubtree(canopyGroup, emptySkip, trackGeo, 'chronos_canopy');
-  batchStaticSubtree(landingGearGroup, emptySkip, trackGeo, 'chronos_gear');
-  batchStaticSubtree(railLeftPivot, emptySkip, trackGeo, 'chronos_rail_l');
-  batchStaticSubtree(railRightPivot, emptySkip, trackGeo, 'chronos_rail_r');
-  batchStaticSubtree(foilLeftPivot, emptySkip, trackGeo, 'chronos_foil_l');
-  batchStaticSubtree(foilRightPivot, emptySkip, trackGeo, 'chronos_foil_r');
-  batchStaticSubtree(ventralFoilGroup, emptySkip, trackGeo, 'chronos_vfoil');
+  const chronosSharedLeftGeos = new Set<THREE.BufferGeometry>([
+    railArmGeo,
+    railBeamGeo,
+    railTreadGeo,
+    railPipGeo,
+    railStanchionGeo,
+    railHandrailGeo,
+    foilStrutGeo,
+    foilSkidGeo,
+    foilTrimGeo,
+    foilPadGeo,
+  ]);
+  batchStaticSubtree(hullRoot, {
+    protectedObjects: new Set([
+      canopyGroup,
+      bootSweepHead,
+      landingGearGroup,
+      railLeftPivot,
+      railRightPivot,
+    ]),
+    disposableGeometries: geos,
+  });
+  batchStaticSubtree(canopyGroup, { disposableGeometries: geos });
+  batchStaticSubtree(landingGearGroup, { disposableGeometries: geos });
+  batchStaticSubtree(railLeftPivot, {
+    disposableGeometries: geos,
+    sharedCacheGeometries: chronosSharedLeftGeos,
+  });
+  batchStaticSubtree(railRightPivot, { disposableGeometries: geos });
+  batchStaticSubtree(foilLeftPivot, {
+    disposableGeometries: geos,
+    sharedCacheGeometries: chronosSharedLeftGeos,
+  });
+  batchStaticSubtree(foilRightPivot, { disposableGeometries: geos });
+  batchStaticSubtree(ventralFoilGroup, { disposableGeometries: geos });
 
   // =========================================================================
   // Runtime Animation & State Sync (ZERO per-frame allocations!)
