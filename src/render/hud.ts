@@ -1489,39 +1489,58 @@ export class FlightHud {
         : 0;
     const targetWorld = flight?.targetWorld ?? (flight?.expedition ? flight.destination : null);
     const targetWorldLabel = targetWorld ? WORLD_SHORT_TAG[targetWorld] : '';
-    const showOrbitalPill =
+    const routeShownInMeta = Boolean(flight && route);
+    const showTargetInOrbitalPill = Boolean(targetWorldLabel) && !routeShownInMeta;
+    const baseParts: string[] = [];
+    if (karmanFrac >= 1.0) {
+      baseParts.push('ORBITAL BREAKOUT');
+    } else if (karmanFrac > 0.35) {
+      baseParts.push(`KÁRMÁN ${Math.round(clamp(karmanFrac, 0, 1) * 100)}%`);
+    }
+    if (atmoShort) {
+      baseParts.push(atmoShort);
+    }
+    if (reentryHeat > 0.08) {
+      const heatPct = Math.round(reentryHeat * 100);
+      baseParts.push(baseParts.length > 0 ? `HEAT ${heatPct}%` : `RE-ENTRY ${heatPct}%`);
+    } else if (maxQVal > 0.55) {
+      baseParts.push(`MAX-Q ${Math.round(maxQVal * 100)}%`);
+    }
+    const baseStr = baseParts.join(' • ');
+
+    const showCorridor =
+      Boolean(entryCorridor) &&
+      (reentryHeat > 0.06 || karmanFrac > 0.55 || entryCorridor === 'STEEP');
+    const corrStr =
+      showCorridor && entryCorridor
+        ? baseStr
+          ? ` • ${entryCorridor}`
+          : entryCorridor
+        : '';
+
+    const tailParts: string[] = [];
+    if (breakoutDv > 0 && (karmanFrac > 0.25 || Boolean(targetWorldLabel))) {
+      tailParts.push(`ΔV ${breakoutDv}M/S`);
+    }
+    if (showTargetInOrbitalPill) {
+      tailParts.push(`→ ${targetWorldLabel}`);
+    }
+    const tailText = tailParts.join(' • ');
+    const tailStr = tailText ? (baseStr || corrStr ? ` • ${tailText}` : tailText) : '';
+
+    const wantsOrbitalPill =
       karmanFrac > 0.35 ||
       reentryHeat > 0.08 ||
       Boolean(targetWorldLabel) ||
       (breakoutDv > 0 && karmanFrac > 0.25) ||
       (atmoShort !== '' && atmoShort !== 'TROPO') ||
       (reentryHeat > 0.05 && Boolean(entryCorridor));
+    const showOrbitalPill = wantsOrbitalPill && Boolean(baseStr || corrStr || tailStr);
     if (showOrbitalPill !== this.lastOrbitalVis) {
       this.lastOrbitalVis = showOrbitalPill;
       this.orbitalPillEl.hidden = !showOrbitalPill;
     }
     if (showOrbitalPill) {
-      let baseStr = '';
-      if (karmanFrac >= 1.0) {
-        baseStr = 'ORBITAL BREAKOUT';
-      } else if (karmanFrac > 0.35) {
-        baseStr = `KÁRMÁN ${Math.round(clamp(karmanFrac, 0, 1) * 100)}%`;
-      }
-      if (atmoShort) {
-        baseStr = baseStr ? `${baseStr} • ${atmoShort}` : atmoShort;
-      }
-      if (reentryHeat > 0.08) {
-        const heatPct = Math.round(reentryHeat * 100);
-        baseStr = baseStr ? `${baseStr} • HEAT ${heatPct}%` : `RE-ENTRY ${heatPct}%`;
-      } else if (maxQVal > 0.55) {
-        const mqPct = Math.round(maxQVal * 100);
-        baseStr = baseStr ? `${baseStr} • MAX-Q ${mqPct}%` : `MAX-Q ${mqPct}%`;
-      }
-
-      const showCorridor =
-        Boolean(entryCorridor) &&
-        (reentryHeat > 0.06 || karmanFrac > 0.55 || entryCorridor === 'STEEP');
-      const corrStr = showCorridor ? (baseStr ? ` • ${entryCorridor}` : `${entryCorridor}`) : '';
       const corrColor =
         entryCorridor === 'STEEP'
           ? reentryHeat > 0.3
@@ -1530,14 +1549,6 @@ export class FlightHud {
           : entryCorridor === 'SHALLOW'
             ? '#ffbe4d'
             : '#38f8b0';
-
-      let tailStr = '';
-      if (breakoutDv > 0 && (karmanFrac > 0.25 || Boolean(targetWorldLabel))) {
-        tailStr = baseStr || corrStr ? ` • ΔV ${breakoutDv}M/S` : `ΔV ${breakoutDv}M/S`;
-      }
-      if (targetWorldLabel) {
-        tailStr = baseStr || corrStr || tailStr ? `${tailStr} • → ${targetWorldLabel}` : `→ ${targetWorldLabel}`;
-      }
 
       if (baseStr !== this.lastOrbitalBase) {
         this.lastOrbitalBase = baseStr;
