@@ -339,6 +339,7 @@ export class FlightHud {
     agl: 200,
   };
   private lastEncounterId = '';
+  private lastEncounterIsExpedition = false;
   private initialRivalCount = 0;
   private lastDirStage = '';
   private lastDirTone = '';
@@ -616,7 +617,7 @@ export class FlightHud {
           <div class="submersion-pips" id="hud-submersion-pips"></div>
           <div class="submersion-cue" id="hud-submersion-cue"></div>
         </div>
-        <div class="hud-sub-row" id="hud-orbital-pill" hidden style="font-size:9px;font-weight:700;letter-spacing:0.11em;color:#ffd166;text-shadow:0 0 6px rgba(255,209,102,0.55),0 1px 2px rgba(0,0,0,0.92);margin-top:2px;font-variant-numeric:tabular-nums;"><span id="hud-orbital-base"></span><span id="hud-orbital-corridor"></span><span id="hud-orbital-tail"></span></div>
+        <div class="hud-sub-row" id="hud-orbital-pill" hidden style="font-size:9px;font-weight:700;letter-spacing:0.11em;color:#ffd166;text-shadow:var(--hmd-shadow-amber);margin-top:2px;font-variant-numeric:tabular-nums;"><span id="hud-orbital-base"></span><span id="hud-orbital-corridor"></span><span id="hud-orbital-tail"></span></div>
       </div>
 
       <!-- Top-Right Pure Optical JEV LIVE Micro-Tag (only when configured) -->
@@ -996,6 +997,7 @@ export class FlightHud {
 
   public notifyEncounterLoaded(seed: EncounterDirectiveSeed): void {
     this.lastEncounterId = seed.encounterId;
+    this.lastEncounterIsExpedition = Boolean(seed.isExpedition);
     this.initialRivalCount = seed.rivalCount;
     this.lastDirStage = '';
     this.lastDirTone = '';
@@ -1688,11 +1690,13 @@ export class FlightHud {
     }
     if (showAgsm) {
       const agsmPct = Math.round(stamina * 100);
+      const steadinessPct = Math.round(motorSteadiness * 100);
       const trembling = glocRecovering || motorSteadiness < 0.85;
       const agsmLabel = glocRecovering ? 'ALOC' : trembling ? 'TRMR' : agsmActive ? 'AGSM' : 'STM';
+      const displayPct = trembling ? steadinessPct : agsmPct;
       const agsmVal =
         agsmActive || glocRecovering || trembling
-          ? `${agsmPct}% · ${hrBpm}BPM`
+          ? `${displayPct}% · ${hrBpm}BPM`
           : `${agsmPct}%`;
       const agsmColor =
         stamina <= 0.25 || motorSteadiness < 0.45
@@ -1708,9 +1712,9 @@ export class FlightHud {
         this.lastAgsmVal = agsmVal;
         this.agsmValEl.textContent = agsmVal;
       }
-      if (agsmPct !== this.lastAgsmPct) {
-        this.lastAgsmPct = agsmPct;
-        this.agsmFillEl.style.width = `${agsmPct}%`;
+      if (displayPct !== this.lastAgsmPct) {
+        this.lastAgsmPct = displayPct;
+        this.agsmFillEl.style.width = `${displayPct}%`;
       }
       if (agsmColor !== this.lastAgsmColor) {
         this.lastAgsmColor = agsmColor;
@@ -1949,9 +1953,10 @@ export class FlightHud {
 
     let metaStr: string;
     const route = routeLabel(flight);
+    const routeShownInBanner = Boolean(flight && flight.transit > 0);
     if (flight) {
       const chartStr = `${flight.chart.qualifications.length}/3 QUALIFIED • ${flight.chart.discoveries.length}/${FLIGHT_WORLDS.length} CHARTED`;
-      metaStr = route ? `${chartStr} • ${route}` : chartStr;
+      metaStr = route && !routeShownInBanner ? `${chartStr} • ${route}` : chartStr;
     } else {
       metaStr = `${climateLabel} • HON ${Math.round(sim.encounter.honorScore)} • RD ${dossier.readabilityPct}%`;
     }
@@ -2143,7 +2148,11 @@ export class FlightHud {
       sim.encounter.encounterId === 'expedition' && player.flight?.world
         ? player.flight.world
         : sim.encounter.encounterId;
-    if (resolvedEncounterId !== this.lastEncounterId) {
+    const isExpeditionSeed = sim.encounter.title === 'Expedition' || isExpedition;
+    if (
+      resolvedEncounterId !== this.lastEncounterId ||
+      isExpeditionSeed !== this.lastEncounterIsExpedition
+    ) {
       const simGrav = sim as FluidSimEngine & { gravity?: { bodies?: OrbitingBodyRuntime[] } };
       this.notifyEncounterLoaded({
         encounterId: resolvedEncounterId,
@@ -2152,6 +2161,7 @@ export class FlightHud {
         hasOrbitingMoons: (simGrav.gravity?.bodies?.length ?? 0) > 0,
         rivalCount: enemiesList.length,
         calibrationGateCount: calRings.length,
+        isExpedition: isExpeditionSeed,
       });
     }
 

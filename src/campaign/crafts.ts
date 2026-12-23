@@ -60,7 +60,7 @@ export const CRAFT_CATALOG: CraftCatalogEntry[] = [
     tierNumber: 3,
     tagline: 'AUTHOR THE FLOW // MHD Plasma-Sheath Harmonic Craft',
     aeroSummary:
-      'Release a steep dive early. Boost (N) spends charge on a low-drag sheath. Pitch up in short pulses to breach.',
+      'Release a steep dive early. Boost (N / CTRL / RMB) spends charge on a low-drag sheath. Pitch up in short pulses to breach.',
     cockpitSummary:
       'Obsidian-chrome prism cockpit with levitating magnetic twin gyro-orbs & neon holo-faders tracked by gloved IK hands.',
     signatureVerbName: 'SPACE: Vortex Ring Sculptor',

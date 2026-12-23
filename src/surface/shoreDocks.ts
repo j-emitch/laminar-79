@@ -1163,8 +1163,7 @@ export function buildShoreDocksGroup(
   const padDecalMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     ...(padTex ? { map: padTex } : {}),
-    transparent: true,
-    opacity: padTex ? 1 : 0,
+    transparent: false,
     alphaTest: padTex ? 0.15 : 0,
     roughness: 0.78,
     metalness: 0.1,
@@ -1221,6 +1220,7 @@ export function buildShoreDocksGroup(
   if (padDecalMesh) {
     padDecalMesh.name = 'shore_dock_pad_markings';
     padDecalMesh.receiveShadow = true;
+    padDecalMesh.visible = Boolean(padTex);
     disposables.push(padDecalMesh);
   }
   disposables.push(

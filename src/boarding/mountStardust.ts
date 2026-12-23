@@ -792,6 +792,7 @@ export function createStardustMount(): StardustMountHandle {
   windshieldGeo.setAttribute('position', new THREE.BufferAttribute(wsVerts, 3));
   windshieldGeo.computeVertexNormals();
   const windshieldMesh = new THREE.Mesh(windshieldGeo, canopyGlassMat);
+  windshieldMesh.renderOrder = 3;
   disposables.push(windshieldGeo);
 
   hullGroup.add(
@@ -895,6 +896,7 @@ export function createStardustMount(): StardustMountHandle {
     // Smoked amber-gold faceted prism glass panels
     const glassGeo = createGullWingGlassGeometry(side, disposables);
     const glassMesh = new THREE.Mesh(glassGeo, canopyGlassMat);
+    glassMesh.renderOrder = 3;
     pivot.add(glassMesh);
 
     // Outer perimeter & facet ribs in brushed gold alloy
@@ -1155,6 +1157,7 @@ export function createStardustMount(): StardustMountHandle {
     // Water-mode cyan repulsor cushion halo under each landing pad
     const cushion = new THREE.Mesh(cushionDiscGeo, waterCushionMat);
     cushion.position.set(leg.footX, 0.0, leg.footZ);
+    cushion.renderOrder = 3;
     waterCushionMeshes.push(cushion);
 
     landingLegsGroup.add(mainStrut, damper, footPad, padCollar, cushion);
@@ -1229,6 +1232,7 @@ export function createStardustMount(): StardustMountHandle {
   const plasmaDiscGeo = new THREE.CircleGeometry(2.45, 48);
   plasmaDiscGeo.rotateX(-HALF_PI);
   const plasmaDisc = new THREE.Mesh(plasmaDiscGeo, plasmaPadMat);
+  plasmaDisc.renderOrder = 3;
   plasmaPadGroup.add(plasmaDisc);
 
   // Subtle recessed metallic containment ring edging the ionized pad
@@ -1246,6 +1250,7 @@ export function createStardustMount(): StardustMountHandle {
   });
   const padRim = new THREE.Mesh(padRimGeo, padRimMat);
   padRim.position.y = 0.02;
+  padRim.renderOrder = 3;
   plasmaPadGroup.add(padRim);
 
   // Focused port-side levitation lift column aligning with pilot ascent path
@@ -1297,6 +1302,7 @@ export function createStardustMount(): StardustMountHandle {
   const liftBeamGeo = new THREE.CylinderGeometry(0.46, 0.68, liftHeight, 24, 1, true);
   const liftBeam = new THREE.Mesh(liftBeamGeo, liftBeamMat);
   liftBeam.position.set(liftOffsetX, liftHeight * 0.5 + 0.02, liftOffsetZ);
+  liftBeam.renderOrder = 3;
   plasmaPadGroup.add(liftBeam);
 
   const liftNodeRingGeo = new THREE.TorusGeometry(0.66, 0.024, 6, 24);

@@ -405,6 +405,7 @@ export function createLandingScreen(
       const active = id === activeMode;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-checked', String(active));
+      btn.tabIndex = active ? 0 : -1;
     }
     launchSub.textContent = activeSpec.ctaSub;
   }
@@ -448,9 +449,19 @@ export function createLandingScreen(
 
   function cycleWorld(delta: -1 | 1): void {
     if (worlds.length === 0) return;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const keepWorldFocus =
+      typeof HTMLElement !== 'undefined' &&
+      activeEl instanceof HTMLElement &&
+      Boolean(worldStrip.contains?.(activeEl)) &&
+      activeEl.getAttribute('role') === 'option';
     const idx = Math.max(0, worlds.findIndex((w) => w.id === activeWorldId));
     const nextIdx = (idx + delta + worlds.length) % worlds.length;
-    selectWorld(worlds[nextIdx].id, true);
+    const nextId = worlds[nextIdx].id;
+    selectWorld(nextId, true);
+    if (keepWorldFocus) {
+      worldNodes.get(nextId)?.focus?.();
+    }
   }
 
   function renderWorlds(nextWorlds: readonly LandingWorldCard[]): void {
@@ -642,6 +653,28 @@ export function createLandingScreen(
         craftNodes.get(focusedCraftId)?.focus?.();
       }
     }
+    const currentFocusId =
+      typeof HTMLElement !== 'undefined' &&
+      activeEl instanceof HTMLElement &&
+      Boolean(craftStrip.contains?.(activeEl))
+        ? (activeEl.closest?.<HTMLElement>('[data-craft-id]')?.dataset.craftId as
+            | CraftTierId
+            | undefined)
+        : undefined;
+    setCraftRovingTabIndex(focusedCraftId ?? currentFocusId ?? activeCraftId);
+  }
+
+  function setCraftRovingTabIndex(focusId: CraftTierId | undefined): void {
+    const resolvedId =
+      focusId && craftNodes.has(focusId)
+        ? focusId
+        : craftNodes.has(activeCraftId)
+          ? activeCraftId
+          : crafts[0]?.id;
+    for (const c of crafts) {
+      const node = craftNodes.get(c.id);
+      if (node) node.tabIndex = c.id === resolvedId ? 0 : -1;
+    }
   }
 
   function syncCraftSelection(): void {
@@ -661,7 +694,68 @@ export function createLandingScreen(
             ? 'LAB'
             : 'LOCKED';
     }
+    setCraftRovingTabIndex(activeCraftId);
   }
+
+  function isWithinElement(containerEl: HTMLElement, node: EventTarget | null): boolean {
+    if (!node || typeof Node === 'undefined' || !(node instanceof Node)) return false;
+    return Boolean(containerEl.contains?.(node));
+  }
+
+  function onModeStripKeyDown(e: KeyboardEvent): void {
+    if (!visible || isHangarModalOpen()) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    let nextIdx = -1;
+    const curIdx = Math.max(0, MODE_SPECS.findIndex((m) => m.id === activeMode));
+    if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % MODE_SPECS.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + MODE_SPECS.length) % MODE_SPECS.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = MODE_SPECS.length - 1;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    activeMode = MODE_SPECS[nextIdx].id;
+    syncModeButtons();
+    callbacks.onSelectMode?.(activeMode);
+    modeButtons.get(activeMode)?.focus?.();
+  }
+
+  function onCraftStripKeyDown(e: KeyboardEvent): void {
+    if (!visible || isHangarModalOpen() || crafts.length === 0) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedBtn =
+      typeof HTMLElement !== 'undefined' &&
+      activeEl instanceof HTMLElement &&
+      craftStrip.contains?.(activeEl)
+        ? activeEl.closest?.<HTMLElement>('[data-craft-id]')
+        : null;
+    const focusedId = focusedBtn?.dataset.craftId as CraftTierId | undefined;
+    const curIdx = Math.max(
+      0,
+      crafts.findIndex((c) => c.id === (focusedId ?? activeCraftId))
+    );
+    let nextIdx = -1;
+    if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % crafts.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + crafts.length) % crafts.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = crafts.length - 1;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    const targetCraft = crafts[nextIdx];
+    if (targetCraft.owned || labUnlockActive) {
+      activeCraftId = targetCraft.id;
+      syncCraftSelection();
+      callbacks.onSelectCraft?.(targetCraft.id);
+    } else {
+      setCraftRovingTabIndex(targetCraft.id);
+    }
+    craftNodes.get(targetCraft.id)?.focus?.();
+  }
+
+  modeStrip.addEventListener('keydown', onModeStripKeyDown);
+  craftStrip.addEventListener('keydown', onCraftStripKeyDown);
 
   function isHangarModalOpen(): boolean {
     const dlg = document.getElementById('hangar-dialog');
@@ -681,15 +775,18 @@ export function createLandingScreen(
       return;
     }
 
-    if (e.key === 'ArrowLeft') {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (
+        isWithinElement(modeStrip, activeEl) ||
+        isWithinElement(craftStrip, activeEl) ||
+        isWithinElement(modeStrip, target) ||
+        isWithinElement(craftStrip, target)
+      ) {
+        return;
+      }
       e.preventDefault();
-      cycleWorld(-1);
-      return;
-    }
-
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      cycleWorld(1);
+      cycleWorld(e.key === 'ArrowLeft' ? -1 : 1);
       return;
     }
 

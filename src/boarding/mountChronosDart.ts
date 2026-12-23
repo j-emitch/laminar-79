@@ -44,15 +44,15 @@ const PILOT_W0_WATER_Y = 0.24;
 const PILOT_W0_WATER_Z = -0.78;
 const PILOT_W0_WATER_YAW = -Math.PI * 0.44;
 
-const PILOT_W1_X = -1.42;
-const PILOT_W1_Y = 0.34;
-const PILOT_W1_Z = -0.96;
-const PILOT_W1_YAW = -Math.PI * 0.38;
+const PILOT_W1_X = -1.36;
+const PILOT_W1_Y = 0.55;
+const PILOT_W1_Z = -0.92;
+const PILOT_W1_YAW = -Math.PI * 0.34;
 
-const PILOT_W2_X = -0.62;
-const PILOT_W2_Y = 0.94;
-const PILOT_W2_Z = -1.10;
-const PILOT_W2_YAW = -Math.PI * 0.16;
+const PILOT_W2_X = -1.06;
+const PILOT_W2_Y = 0.91;
+const PILOT_W2_Z = -1.40;
+const PILOT_W2_YAW = -Math.PI * 0.18;
 
 const PILOT_W3_X = 0.0;
 const PILOT_W3_Y = 0.72;
@@ -278,7 +278,7 @@ export function computeChronosDartKeyframes(
   const w0z = onWater ? PILOT_W0_WATER_Z : PILOT_W0_LAND_Z;
   const w0Yaw = onWater ? PILOT_W0_WATER_YAW : PILOT_W0_LAND_YAW;
 
-  const w1y = PILOT_W1_Y + dockLift * 0.55;
+  const w1y = PILOT_W1_Y + dockLift * 0.95;
   const w2y = PILOT_W2_Y + dockLift;
   const w3y = PILOT_W3_Y + dockLift;
 
@@ -299,7 +299,7 @@ export function computeChronosDartKeyframes(
   if (direction === 'mount') {
     canopyOpen = 1 - smoothstep(0.90, 0.99, p);
     rampDeploy = 1 - smoothstep(0.60, 0.90, p);
-    u = smoothstep(0.0, 0.86, p);
+    u = smoothstep(0.0, 0.90, p);
     if (p < 0.14) {
       pilotPose = 'standing_idle';
     } else if (p < 0.78) {
@@ -320,7 +320,7 @@ export function computeChronosDartKeyframes(
     }
   }
 
-  // Piecewise pilot trajectory W0 -> W1 -> W2 -> W3 with gentle climb arc.
+  // Piecewise pilot trajectory W0 -> W1 -> W2 -> W3 with rung-aligned ladder climb arc.
   let plx = w0x;
   let ply = w0y;
   let plz = w0z;
@@ -329,19 +329,19 @@ export function computeChronosDartKeyframes(
   if (u <= 0.30) {
     const t = smoothstep(0.0, 0.30, u);
     plx = lerp(w0x, PILOT_W1_X, t);
-    ply = lerp(w0y, w1y, t) + Math.sin(t * Math.PI) * 0.08;
+    ply = lerp(w0y, w1y, t) + Math.sin(t * Math.PI) * 0.06;
     plz = lerp(w0z, PILOT_W1_Z, t);
     plyaw = lerpAngleShort(w0Yaw, PILOT_W1_YAW, t);
   } else if (u <= 0.70) {
     const t = smoothstep(0.30, 0.70, u);
     plx = lerp(PILOT_W1_X, PILOT_W2_X, t);
-    ply = lerp(w1y, w2y, t) + Math.sin(t * Math.PI) * 0.14;
-    plz = lerp(PILOT_W1_Z, PILOT_W2_Z, t);
+    ply = lerp(w1y, w2y, t) + Math.sin(t * Math.PI) * 0.05;
+    plz = lerp(PILOT_W1_Z, PILOT_W2_Z, t) - Math.sin(t * Math.PI) * 0.04;
     plyaw = lerpAngleShort(PILOT_W1_YAW, PILOT_W2_YAW, t);
   } else {
     const t = smoothstep(0.70, 1.0, u);
     plx = lerp(PILOT_W2_X, PILOT_W3_X, t);
-    ply = lerp(w2y, w3y, t) + Math.sin(t * Math.PI) * 0.09;
+    ply = lerp(w2y, w3y, t) + Math.sin(t * Math.PI) * 0.14;
     plz = lerp(PILOT_W2_Z, PILOT_W3_Z, t);
     plyaw = lerpAngleShort(PILOT_W2_YAW, PILOT_W3_YAW, t);
   }
@@ -1324,6 +1324,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
   const canopyGlassGeo = trackGeo(buildLoftedQuadStrip(canopySections, true, true, true));
   const canopyGlass = new THREE.Mesh(canopyGlassGeo, canopyGlassMat);
   canopyGlass.name = 'chronos_canopy_glass';
+  canopyGlass.renderOrder = 3;
   canopyGroup.add(canopyGlass);
 
   // Machined titanium canopy arch mullions & sliding rail bogies.
@@ -1527,10 +1528,12 @@ export function createChronosDartMount(): ChronosDartMountHandle {
     for (const pz of [-1.35, 0.65]) {
       const glowPad = new THREE.Mesh(foilPadGeo, hydroGlowMat);
       glowPad.position.set(0, -0.062, pz);
+      glowPad.renderOrder = 3;
       fPivot.add(glowPad);
 
       const ripple = new THREE.Mesh(rippleRingGeo, dockRippleMat);
       ripple.position.set(side * 1.92, 0.025, pz);
+      ripple.renderOrder = 3;
       hydroDockGroup.add(ripple);
       rippleMeshes.push(ripple);
     }

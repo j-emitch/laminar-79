@@ -1,6 +1,6 @@
 import { assertNever } from './craftSpecs';
 import { lerp, smoothstep } from './math';
-import { TerrainField } from './terrain';
+import { applyPoiCrownPads, TerrainField } from './terrain';
 
 /** The outer grid can resolve broad hills and shelving coasts, but not the
  * narrow karst towers and spires of the central basin. Blend out those features
@@ -9,9 +9,13 @@ export class RegionTerrain extends TerrainField {
   extended = false;
 
   override heightAt(x: number, z: number): number {
-    const distance = Math.max(Math.abs(x), Math.abs(z + 250));
-    if (!this.extended || distance < 1450 || !Number.isFinite(distance)) return super.heightAt(x, z);
+    if (!this.extended) return super.heightAt(x, z);
     const { seed, maxRelief, baseAltitude, biome } = this.config;
+    const distance = Math.max(Math.abs(x), Math.abs(z + 250));
+    if (distance < 1450 || !Number.isFinite(distance)) {
+      const inner = super.heightAt(x, z);
+      return Number.isFinite(inner) ? applyPoiCrownPads(biome, inner, x, z, true) : inner;
+    }
     const blend = smoothstep(1450, 2050, distance);
     const outerReach = smoothstep(1850, 4800, distance);
     // Smooth rotated long-wavelength harmonics (wavelengths >= ~750-2400 m) keep outerTerrain sag < 1.0 m
@@ -104,9 +108,9 @@ export class RegionTerrain extends TerrainField {
       shelf = diff < 60 ? minDryY + k * Math.log1p(Math.exp(diff / k)) : shelf;
     }
     const safeShelf = Number.isFinite(shelf) ? shelf : baseAltitude;
-    if (distance >= 2050) return safeShelf;
+    if (distance >= 2050) return applyPoiCrownPads(biome, safeShelf, x, z, true);
     const innerH = super.heightAt(x, z);
     const out = lerp(Number.isFinite(innerH) ? innerH : baseAltitude, safeShelf, blend);
-    return Number.isFinite(out) ? out : baseAltitude;
+    return applyPoiCrownPads(biome, Number.isFinite(out) ? out : baseAltitude, x, z, true);
   }
 }

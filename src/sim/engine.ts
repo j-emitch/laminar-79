@@ -961,7 +961,15 @@ export class FluidSimEngine {
       trial._stripSeparationX!.fill(1.0);
       trial._stripPrevAlpha!.fill(a);
       trial._tailDownwashRad = eqDownwash;
-      return aeroModel.computeWrench(trial, this.flowField, centerFlow, FIXED_DT, this.simTime);
+      return aeroModel.computeWrench(
+        trial,
+        this.flowField,
+        centerFlow,
+        FIXED_DT,
+        this.simTime,
+        trial.controls.trimPitch,
+        true
+      );
     };
 
     const gravFwd = vDot(gSample.accel, fwdHoriz) * craft.mass;
@@ -1221,7 +1229,15 @@ export class FluidSimEngine {
       trial._stripSeparationX!.fill(1.0);
       trial._stripPrevAlpha!.fill(a);
       trial._tailDownwashRad = eqDownwash;
-      return aeroModel.computeWrench(trial, this.flowField, centerFlow, FIXED_DT, this.simTime);
+      return aeroModel.computeWrench(
+        trial,
+        this.flowField,
+        centerFlow,
+        FIXED_DT,
+        this.simTime,
+        trial.controls.trimPitch,
+        true
+      );
     };
 
     for (let outer = 0; outer < 2; outer++) {
@@ -2666,6 +2682,7 @@ export class FluidSimEngine {
       flight.flowSequenceLabel = seqState.lastSequence;
 
       const suctionPumpActive = Boolean(craft.upgrades.laminarBoundaryPump);
+      const aeroDensityGate = smoothstep(0.005, 0.04, centerFlow.density);
       craft.aero = {
         airspeed,
         dynamicPressure: qDyn,
@@ -2783,7 +2800,8 @@ export class FluidSimEngine {
         lastSkillSequence: seqState.lastSequence,
         timingGrade: seqState.timingGrade,
         suctionPumpActive,
-        shockCompression: craft.tier === 'chronos_dart' ? craft.controls.signature : 0,
+        shockCompression:
+          craft.tier === 'chronos_dart' ? craft.controls.signature * aeroDensityGate : 0,
         hydrofoilTrim:
           craft.tier === 'chronos_dart' && cSample.overWater && (tSample.agl <= 8.0 || wet)
             ? craft.controls.signature

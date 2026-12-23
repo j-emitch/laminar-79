@@ -1364,6 +1364,7 @@ export function createSolDrifterMount(): CraftMountSequence {
     const pool = new THREE.Mesh(poolGeo, lightPoolMat);
     pool.position.set(side * 1.62, 0.015, -1.75);
     pool.scale.set(0.82, 1.0, 1.55);
+    pool.renderOrder = 3;
     lightGroup.add(housing, lens, pool);
     lightPools.push(pool);
   }
@@ -1380,6 +1381,7 @@ export function createSolDrifterMount(): CraftMountSequence {
   const nosePool = new THREE.Mesh(poolGeo, lightPoolMat);
   nosePool.position.set(0, 0.014, -4.15);
   nosePool.scale.set(0.65, 1.0, 1.35);
+  nosePool.renderOrder = 3;
   lightGroup.add(noseLampHousing, noseLamp, nosePool);
   lightPools.push(nosePool);
 

@@ -278,7 +278,13 @@ function consolidateStaticCockpitPbr(
       ) {
         const mat = m.material;
         const matteBucket = mat.roughness >= 0.8 ? 1 : 0;
+        const metalBucket = mat.metalness >= 0.45 ? 1 : 0;
         const key = [
+          mat.map?.uuid ?? '',
+          mat.roughnessMap?.uuid ?? '',
+          mat.bumpMap?.uuid ?? '',
+          mat.normalMap?.uuid ?? '',
+          metalBucket,
           matteBucket,
           ignorePreservedHexes ? 0 : mat.side,
           mat.depthWrite ? 1 : 0,
@@ -325,12 +331,14 @@ function consolidateStaticCockpitPbr(
     let totalVerts = 0;
     let hasNorm = false;
     let hasUv = false;
-    let maxRough = b.repMat.roughness;
+    let sumRough = 0;
+    let sumMetal = 0;
     let minEnv = b.repMat.envMapIntensity;
     for (let i = 0; i < b.meshes.length; i++) {
       const mesh = b.meshes[i];
       const mat = mesh.material as THREE.MeshStandardMaterial;
-      maxRough = Math.max(maxRough, mat.roughness);
+      sumRough += mat.roughness;
+      sumMetal += mat.metalness;
       minEnv = Math.min(minEnv, mat.envMapIntensity);
       const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
       src.applyMatrix4(b.relMats[i]);
@@ -405,33 +413,22 @@ function consolidateStaticCockpitPbr(
     if (normOut) mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
     if (uvOut) mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
 
+    const avgRough = sumRough / b.meshes.length;
+    const avgMetal = sumMetal / b.meshes.length;
     const mergedMat = b.repMat.clone();
     mergedMat.color.setHex(0xffffff);
     mergedMat.vertexColors = true;
-    mergedMat.roughness = maxRough;
-    mergedMat.envMapIntensity = maxRough >= 0.8 ? Math.min(minEnv, 0.22) : minEnv;
-    const firstMap = (b.meshes[0].material as THREE.MeshStandardMaterial).map;
-    const firstRoughMap = (b.meshes[0].material as THREE.MeshStandardMaterial).roughnessMap;
-    const firstBumpMap = (b.meshes[0].material as THREE.MeshStandardMaterial).bumpMap;
-    const firstNormMap = (b.meshes[0].material as THREE.MeshStandardMaterial).normalMap;
-    let sameMap = true;
-    let sameRough = true;
-    let sameBump = true;
-    let sameNorm = true;
+    mergedMat.roughness = avgRough;
+    mergedMat.metalness = avgMetal;
+    mergedMat.envMapIntensity = avgRough >= 0.8 ? Math.min(minEnv, 0.22) : minEnv;
+    // All meshes in a bucket share identical PBR map UUIDs and metalness tier,
+    // so map, roughnessMap, bumpMap, and normalMap cloned from b.repMat stay verbatim.
     let anyDoubleSide = (b.meshes[0].material as THREE.MeshStandardMaterial).side === THREE.DoubleSide;
     for (let i = 1; i < b.meshes.length; i++) {
       const mm = b.meshes[i].material as THREE.MeshStandardMaterial;
-      if (mm.map !== firstMap) sameMap = false;
-      if (mm.roughnessMap !== firstRoughMap) sameRough = false;
-      if (mm.bumpMap !== firstBumpMap) sameBump = false;
-      if (mm.normalMap !== firstNormMap) sameNorm = false;
       if (mm.side === THREE.DoubleSide) anyDoubleSide = true;
     }
     if (anyDoubleSide) mergedMat.side = THREE.DoubleSide;
-    if (!sameMap) mergedMat.map = null;
-    if (!sameRough || maxRough >= 0.8) mergedMat.roughnessMap = null;
-    if (!sameBump) mergedMat.bumpMap = null;
-    if (!sameNorm) mergedMat.normalMap = null;
 
     const mergedMesh = new THREE.Mesh(mergedGeo, mergedMat);
     mergedMesh.castShadow = b.castShadow;
@@ -2752,7 +2749,15 @@ function createPeripheralCockpitHardware(
 
   for (const side of [-1, 1] as const) {
     const consoleGroup = new THREE.Group();
-    consoleGroup.position.set(side * 0.58, -0.345, -0.43);
+    const consoleX =
+      side === 1
+        ? tier === 'sol_drifter'
+          ? 0.624
+          : tier === 'chronos_dart'
+            ? 0.59
+            : 0.58
+        : 0.58;
+    consoleGroup.position.set(side * consoleX, -0.345, -0.43);
     consoleGroup.rotation.set(0.06, -side * 0.14, side * 0.44);
     periphGroup.add(consoleGroup);
 

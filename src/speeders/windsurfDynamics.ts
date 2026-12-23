@@ -490,7 +490,7 @@ export function stepWindsurfDynamics(
   const trueWindFwd = windX * fwdX + windZ * fwdZ;
   const intoWindFrac =
     trueWindSpeed > 0.2
-      ? smoothstep(-0.18, -0.78, trueWindFwd / trueWindSpeed)
+      ? 1.0 - smoothstep(-0.78, -0.18, trueWindFwd / trueWindSpeed)
       : 0.0;
   const lowAwFrac = 1.0 - smoothstep(4.5, 11.5, awSpeed);
   const driveHeld = input.forward || input.jumpOrSheet;
@@ -563,8 +563,8 @@ export function stepWindsurfDynamics(
     if (!isAirborne) {
       // Climbing swells / accelerating down wave faces via wave normal gravity projection.
       const waveSurfScale = state.foiling ? 0.85 : 1.0;
-      const gSlopeX = -gravity * water.normal.x * waveSurfScale;
-      const gSlopeZ = -gravity * water.normal.z * waveSurfScale;
+      const gSlopeX = gravity * water.normal.x * waveSurfScale;
+      const gSlopeZ = gravity * water.normal.z * waveSurfScale;
       accelFwd += gSlopeX * fwdX + gSlopeZ * fwdZ;
       accelRight += gSlopeX * rightX + gSlopeZ * rightZ;
 
@@ -603,8 +603,8 @@ export function stepWindsurfDynamics(
 
     if (!isAirborne) {
       // Natural terrain & ramp downhill acceleration / uphill resistance (capped gently to prevent beach-blocking).
-      const gSlopeX = -gravity * surf.normal.x * 0.72;
-      const gSlopeZ = -gravity * surf.normal.z * 0.72;
+      const gSlopeX = gravity * surf.normal.x * 0.72;
+      const gSlopeZ = gravity * surf.normal.z * 0.72;
       accelFwd += clamp(gSlopeX * fwdX + gSlopeZ * fwdZ, -6.5, 9.5);
       accelRight += clamp(gSlopeX * rightX + gSlopeZ * rightZ, -4.5, 4.5);
     }

@@ -2,6 +2,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultDossier } from '../src/ai/dossier';
+import type { JevTelemetrySnapshot } from '../src/ai/jevClient';
 import {
   computeChronosDartKeyframes,
   createChronosDartMount,
@@ -17,6 +19,7 @@ import {
   buildHyperRealWater,
 } from '../src/render/environmentBuilders';
 import { expeditionSky } from '../src/render/expeditionSky';
+import { FlightHud } from '../src/render/hud';
 import { buildScenicLandmarksAndLife } from '../src/render/scenicLandmarks';
 import { createSpeederScene, type SpeederSceneCameraOut } from '../src/render/speederScene';
 import { WorldRenderer } from '../src/render/worldRenderer';
@@ -738,11 +741,31 @@ describe('R1 Aero regressions', () => {
       // Single-place 0.88x factor (allowing small extra alpha/sepX shift for icing on stall angle)
       expect(ratio, `${tier} icing stallMargin ratio`).toBeGreaterThanOrEqual(0.84);
       expect(ratio, `${tier} icing stallMargin ratio`).toBeLessThanOrEqual(0.92);
+      // Verify FluidSimEngine.step() passes through computeWrench().stallMargin once (no second 0.88x factor)
+      const runStepped = (ice: number) => {
+        const { sim, craft } = createSimForTier(tier, 'borealis_fjord', {
+          pos: vec3(0, 260, 0),
+          vel: vec3(0, 0, -90),
+          quat: quatFromEulerYXZ(0.02, 0, 0),
+        });
+        craft._icingFactor = ice;
+        craft.aero.icingFactor = ice;
+        sim.step({}, FIXED_DT);
+        return {
+          stallMargin: craft.aero.stallMargin,
+          cd: craft.aero.cd,
+          icingFactor: craft.aero.icingFactor,
+        };
+      };
+      const stepClean = runStepped(0);
+      const stepIced = runStepped(1);
+      expect(stepIced.icingFactor, `${tier} stepped icingFactor active`).toBeGreaterThan(0.95);
+      expect(stepIced.cd, `${tier} stepped icing increases drag`).toBeGreaterThan(stepClean.cd);
+      const stepRatio = stepIced.stallMargin / stepClean.stallMargin;
+      expect(stepRatio, `${tier} stepped icing stallMargin ratio`).toBeGreaterThanOrEqual(0.84);
+      expect(stepRatio, `${tier} stepped icing stallMargin ratio`).toBeLessThanOrEqual(0.92);
+      expect(Math.abs(stepRatio - ratio), `${tier} step vs wrench stallMargin ratio parity`).toBeLessThan(0.03);
     }
-
-    // Confirm engine.ts does NOT apply a second icing multiplier to stallMargin
-    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/sim/engine.ts'), 'utf8');
-    expect(engineSrc).toMatch(/const\s+icedStallMargin\s*=\s*clamp\(\s*wrench\.stallMargin\s*,\s*0\s*,\s*1\s*\)/);
   });
 
   it('harmonicCapacitor amplifies projectile spinRate by exact 1.25x', () => {
@@ -770,51 +793,7 @@ describe('R1 Aero regressions', () => {
 describe('R2 Cockpit Interior matte material regressions', () => {
   it('interior CWP/dial/CRT/T4 matte materials omit brushedAluminum.roughnessMap and stay roughness >= 0.80, envMapIntensity <= 0.25', () => {
     stubCanvasDocument();
-    const src = fs.readFileSync(path.join(REPO_ROOT, 'src/cockpit/cockpitBuilder.ts'), 'utf8');
-    // Scoped matte interior materials (note: T1 structural chromeMat 0xaab4c2 is exterior brushed trim,
-    // while gravitometer matte chromeMat is 0xaab4c4).
-    const namedBlocks = [
-      'housingMat',
-      'trimMat',
-      'cavityMat',
-      'crtBezelMat',
-      'crtTrimMat',
-      'darkRecessMat',
-      'goldTrimMat',
-      'dialHoodMat',
-      'eqHousingMat',
-      'brushedTitaniumMat',
-      'emeraldTrimMat',
-    ];
-
-    for (const matName of namedBlocks) {
-      const re = new RegExp(`const\\s+${matName}\\s*=\\s*new\\s+THREE\\.MeshStandardMaterial\\(\\{([\\s\\S]*?)\\}\\);`, 'g');
-      const matches = [...src.matchAll(re)];
-      expect(matches.length, `expected declaration for ${matName}`).toBeGreaterThanOrEqual(1);
-      for (const m of matches) {
-        const body = m[1];
-        expect(body, `${matName} must not use brushedAluminum.roughnessMap`).not.toContain(
-          'brushedAluminum.roughnessMap'
-        );
-        const rough = body.match(/roughness\s*:\s*([0-9.]+)/);
-        const env = body.match(/envMapIntensity\s*:\s*([0-9.]+)/);
-        expect(rough, `${matName} missing roughness`).not.toBeNull();
-        expect(env, `${matName} missing envMapIntensity`).not.toBeNull();
-        expect(Number(rough![1]), `${matName} roughness`).toBeGreaterThanOrEqual(0.8);
-        expect(Number(env![1]), `${matName} envMapIntensity`).toBeLessThanOrEqual(0.25);
-      }
-    }
-
-    // Explicitly check T4 obsidian-titanium hullMat (0x0f1c1a) separately from T1 dash hullMat (0x252236)
-    const t4HullMatch = src.match(
-      /const\s+hullMat\s*=\s*new\s+THREE\.MeshStandardMaterial\(\{([^}]*?color:\s*0x0f1c1a[^}]*?)\}\);/
-    );
-    expect(t4HullMatch, 'expected T4 hullMat declaration').not.toBeNull();
-    expect(t4HullMatch![1]).not.toContain('brushedAluminum.roughnessMap');
-    expect(Number(t4HullMatch![1].match(/roughness\s*:\s*([0-9.]+)/)![1])).toBeGreaterThanOrEqual(0.8);
-    expect(Number(t4HullMatch![1].match(/envMapIntensity\s*:\s*([0-9.]+)/)![1])).toBeLessThanOrEqual(0.25);
-
-    // Verify actual runtime MeshStandardMaterials across all 4 built cockpits for those matte interior colors
+    // Verify actual runtime MeshStandardMaterials across all 4 built cockpits for matte interior colors
     const targetHexes = new Set([
       0x0f1c1a, // T4 hullMat & CWP chronos housing
       0x4b5c58, // T4 brushedTitaniumMat
@@ -827,6 +806,7 @@ describe('R2 Cockpit Interior matte material regressions', () => {
       0x1b1f2c, // T1 dialHoodMat
       0x1e222a, // T2 eqHousingMat
     ]);
+    const seenHexes = new Set<number>();
     for (const tier of CRAFT_TIER_IDS) {
       const cockpit = buildCockpitForTier(tier);
       let checked = 0;
@@ -842,7 +822,7 @@ describe('R2 Cockpit Interior matte material regressions', () => {
           if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
           const hex = mat.color.getHex();
           if (!targetHexes.has(hex)) continue;
-          // Canopy bow brushedAlloyMat (line 1350) shares chronos_dart shellColorHex 0x0f1c1a
+          // Canopy bow brushedAlloyMat shares chronos_dart shellColorHex 0x0f1c1a
           // with matte CWP housingMat & T4 hullMat; skip only its exact brushed-alloy signature.
           if (
             hex === 0x0f1c1a &&
@@ -852,6 +832,7 @@ describe('R2 Cockpit Interior matte material regressions', () => {
             continue;
           }
           checked += 1;
+          seenHexes.add(hex);
           if (tier === 'chronos_dart' && hex === 0x0f1c1a) checkedChronosMatte += 1;
           expect(mat.roughnessMap, `${tier} matte 0x${mat.color.getHexString()} roughnessMap`).toBeNull();
           expect(mat.roughness, `${tier} matte 0x${mat.color.getHexString()} roughness`).toBeGreaterThanOrEqual(0.8);
@@ -867,6 +848,9 @@ describe('R2 Cockpit Interior matte material regressions', () => {
       cockpit.crt.texture.dispose();
       cockpit.pilotRig.dispose();
     }
+    expect(seenHexes.size, 'all target matte interior hexes should be verified at runtime').toBe(
+      targetHexes.size
+    );
   });
 });
 
@@ -1199,25 +1183,114 @@ describe('R5 Pilot, Boom Grip & Local HUD Pitch regressions', () => {
     rig.dispose();
   });
 
-  it('computes craft-local headPitchDelta via dot(camFwd, axes.up) across -60° dive and inverted flight', () => {
-    const hudSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/render/hud.ts'), 'utf8');
-    expect(hudSrc).toContain(
-      'const headPitchDelta = camFwdX * axes.up.x + camFwdY * axes.up.y + camFwdZ * axes.up.z;'
-    );
+  it('computes craft-local headPitchDelta via dot(camFwd, axes.up) across -60° dive and inverted flight in live FlightHud.update()', () => {
+    const makeEl = (tag = 'div'): Record<string, unknown> => {
+      const attrs = new Map<string, string>();
+      const tokens = new Set<string>();
+      const style: Record<string, unknown> = {
+        display: '',
+        opacity: '',
+        setProperty(k: string, v: string) {
+          style[k] = v;
+        },
+        removeProperty(k: string) {
+          delete style[k];
+        },
+      };
+      return {
+        tagName: tag.toUpperCase(),
+        innerHTML: '',
+        textContent: '',
+        className: '',
+        hidden: false,
+        dataset: {},
+        style,
+        children: [] as unknown[],
+        classList: {
+          add: (...names: string[]) => names.forEach((n) => n && tokens.add(n)),
+          remove: (...names: string[]) => names.forEach((n) => tokens.delete(n)),
+          toggle: (name: string, force?: boolean) => {
+            const next = force !== undefined ? force : !tokens.has(name);
+            if (next) tokens.add(name);
+            else tokens.delete(name);
+            return next;
+          },
+          contains: (name: string) => tokens.has(name),
+        },
+        appendChild: (c: unknown) => c,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        removeAttribute: (k: string) => attrs.delete(k),
+        querySelector: () => makeEl(),
+        querySelectorAll: () => [],
+      };
+    };
+    const elements = new Map<string, Record<string, unknown>>();
+    const root = makeEl();
+    root.querySelector = (sel: string) => {
+      let node = elements.get(sel);
+      if (!node) {
+        node = makeEl();
+        elements.set(sel, node);
+      }
+      return node;
+    };
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 720 });
+    vi.stubGlobal('document', { createElement: (tag: string) => makeEl(tag) });
 
-    const calcVis = (craftQuat: Quat, headPitchRad: number) => {
+    const hud = new FlightHud(root as unknown as HTMLElement);
+    const { sim, signals, craft } = createSimForTier('sol_drifter', 'calibration', {
+      pos: vec3(0, 260, 0),
+      vel: vec3(0, 0, -90),
+    });
+    const cam = new THREE.PerspectiveCamera(75, 1280 / 720, 0.1, 10000);
+    const fakeRenderer = {
+      camera: cam,
+      renderer: { domElement: { clientWidth: 1280, clientHeight: 720 } },
+      projectWorldToScreen: () => ({ x: 640, y: 360, inFront: false, ndcX: 0, ndcY: 0 }),
+    } as unknown as WorldRenderer;
+    const dossier = createDefaultDossier();
+    const fakeJev: JevTelemetrySnapshot = {
+      configured: false,
+      mode: 'local_student_fallback',
+      model: 'local',
+      liveCalls: 0,
+      studentGateSaved: 0,
+      totalInputTokens: 0,
+      estimatedCostUsd: 0,
+      lastLatencyMs: 0,
+      p95LatencyMs: 0,
+      lastError: null,
+      latestPolicy: null,
+      lastWeatherDirective: '',
+    };
+
+    const runHud = (craftQuat: Quat, headPitchRad: number) => {
+      craft.quat = craftQuat;
       const axes = bodyAxes(craftQuat);
-      // Camera forward rotated locally by headPitchRad around craft +X (negative = looking down at CRT/chest)
+      // Place camera looking along craft forward pitched by headPitchRad around craft +X
       const c = Math.cos(headPitchRad);
       const s = Math.sin(headPitchRad);
-      const camFwd = vec3(
+      const fwd = new THREE.Vector3(
         axes.forward.x * c + axes.up.x * s,
         axes.forward.y * c + axes.up.y * s,
         axes.forward.z * c + axes.up.z * s
-      );
-      const headPitchDelta = camFwd.x * axes.up.x + camFwd.y * axes.up.y + camFwd.z * axes.up.z;
-      const pitchDownVis = clamp((headPitchDelta + 0.3) / 0.12, 0, 1);
-      return { headPitchDelta, pitchDownVis };
+      ).normalize();
+      const up = new THREE.Vector3(axes.up.x, axes.up.y, axes.up.z);
+      cam.position.set(craft.pos.x, craft.pos.y, craft.pos.z);
+      cam.up.copy(up);
+      cam.lookAt(craft.pos.x + fwd.x * 10, craft.pos.y + fwd.y * 10, craft.pos.z + fwd.z * 10);
+      cam.updateMatrixWorld(true);
+      hud.update(sim, fakeRenderer, signals, dossier, fakeJev, 1 / 60);
+      const reticle = elements.get('#hud-reticle-group')!;
+      const clipRect = elements.get('#hud-ladder-clip-rect')!;
+      const phenomenon = elements.get('#hud-phenomenon-cue')!;
+      return {
+        reticleDisplay: (reticle.style as Record<string, string>).display,
+        reticleOpacity: Number((reticle.getAttribute as (k: string) => string)('opacity')),
+        phenomenonOpacity: (phenomenon.style as Record<string, string>).opacity,
+        clipHeight: Number((clipRect.getAttribute as (k: string) => string)('height')),
+      };
     };
 
     const deg = (d: number) => (d * Math.PI) / 180;
@@ -1229,13 +1302,18 @@ describe('R5 Pilot, Boom Grip & Local HUD Pitch regressions', () => {
     ];
 
     for (const o of orientations) {
-      const straight = calcVis(o.q, 0);
-      expect(straight.headPitchDelta, `${o.label} straight`).toBeCloseTo(0, 5);
-      expect(straight.pitchDownVis, `${o.label} straight vis`).toBe(1);
+      const straight = runHud(o.q, 0);
+      expect(straight.reticleDisplay, `${o.label} straight reticle display`).toBe('');
+      expect(straight.reticleOpacity, `${o.label} straight reticle opacity`).toBeCloseTo(1, 2);
+      expect(straight.phenomenonOpacity, `${o.label} straight cue opacity`).toBe('');
 
-      const down = calcVis(o.q, deg(-25));
-      expect(down.headPitchDelta, `${o.label} down`).toBeLessThan(-0.35);
-      expect(down.pitchDownVis, `${o.label} down vis`).toBe(0);
+      const down = runHud(o.q, deg(-25));
+      expect(down.reticleDisplay, `${o.label} down reticle display`).toBe('none');
+      expect(down.reticleOpacity, `${o.label} down reticle opacity`).toBe(0);
+      expect(down.phenomenonOpacity, `${o.label} down cue opacity`).toBe('0');
+      expect(down.clipHeight, `${o.label} canopy clip aperture shrinks looking down`).toBeLessThan(
+        straight.clipHeight
+      );
     }
   });
 });
@@ -1412,15 +1490,57 @@ describe('R7 Landing Focus & Accessibility regressions', () => {
     ui.destroy();
   });
 
-  it('includes :focus-visible & prefers-reduced-motion in src/style.css and STOW [F1 / ESC] + ARIA tablist/tab in index.html', () => {
-    const css = fs.readFileSync(path.join(REPO_ROOT, 'src/style.css'), 'utf8');
-    expect(css).toContain(':focus-visible');
-    expect(css).toMatch(/@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)/);
+  it('includes :focus-visible & prefers-reduced-motion rules in src/style.css and STOW [F1 / ESC] + ARIA tablist/tab in index.html', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'src/style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const focusRuleMatch = css.match(/([^{}@]*:focus-visible[^{}@]*)\{([^{}]+)\}/);
+    expect(focusRuleMatch, ':focus-visible rule block must exist').not.toBeNull();
+    expect(focusRuleMatch![2], ':focus-visible must set visible outline').toMatch(/outline\s*:\s*(?!none\b)[^;]+/i);
+
+    const mediaStart = css.indexOf('@media (prefers-reduced-motion: reduce)');
+    expect(mediaStart, 'prefers-reduced-motion media block must exist').toBeGreaterThanOrEqual(0);
+    const openIdx = css.indexOf('{', mediaStart);
+    let depth = 0;
+    let closeIdx = -1;
+    for (let i = openIdx; i < css.length; i++) {
+      if (css[i] === '{') depth += 1;
+      else if (css[i] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          closeIdx = i;
+          break;
+        }
+      }
+    }
+    expect(closeIdx).toBeGreaterThan(openIdx);
+    const reducedMotionBody = css.slice(openIdx + 1, closeIdx);
+    expect(reducedMotionBody).toMatch(/animation\s*:\s*none\b/i);
+    expect(reducedMotionBody).toMatch(/transition\s*:\s*none\b/i);
 
     const html = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
-    expect(html).toContain('STOW [F1 / ESC]');
-    expect(html).toContain('role="tablist"');
-    expect(html).toContain('role="tab"');
+    const parseAttrs = (raw: string): Record<string, string> => {
+      const attrs: Record<string, string> = {};
+      for (const m of raw.matchAll(/([a-zA-Z0-9:-]+)="([^"]*)"/g)) attrs[m[1]] = m[2];
+      return attrs;
+    };
+    const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)].map((m) => ({
+      attrs: parseAttrs(m[1]),
+      text: m[2].replace(/<[^>]+>/g, '').trim(),
+    }));
+    const stowBtn = buttons.find((b) => b.attrs.id === 'close-kneeboard-btn');
+    expect(stowBtn, '#close-kneeboard-btn must exist').toBeDefined();
+    expect(stowBtn!.text).toBe('STOW [F1 / ESC]');
+
+    const tablistMatch = html.match(/<nav\b([^>]*\brole="tablist"[^>]*)>([\s\S]*?)<\/nav>/i);
+    expect(tablistMatch, 'ARIA role="tablist" nav must exist').not.toBeNull();
+    const tabs = [...tablistMatch![2].matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi)]
+      .map((m) => ({ attrs: parseAttrs(m[1]), text: m[2].trim() }))
+      .filter((b) => b.attrs.role === 'tab');
+    expect(tabs.length).toBeGreaterThanOrEqual(4);
+    for (const tab of tabs) {
+      expect(tab.attrs['aria-selected']).toMatch(/^(true|false)$/);
+      expect(tab.attrs['aria-controls']).toBeTruthy();
+    }
+    expect(tabs.filter((t) => t.attrs['aria-selected'] === 'true')).toHaveLength(1);
   });
 });
 

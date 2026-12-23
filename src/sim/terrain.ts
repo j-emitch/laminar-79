@@ -544,7 +544,7 @@ function alpineGraniteSpur(
  * Smooth radial flat plateau pad blending terrain cleanly onto a target elevation
  * across `[0, padR]` with a C1-smooth transition skirt out to `skirtR`.
  */
-function applyFlatCrownPad(
+export function applyFlatCrownPad(
   h: number,
   x: number,
   z: number,
@@ -561,6 +561,88 @@ function applyFlatCrownPad(
   if (r >= skirtR) return h;
   const mask = 1 - smoothstep(padR, skirtR, r);
   return lerp(h, targetY, mask);
+}
+
+interface PoiCrownPadDef {
+  readonly cx: number;
+  readonly cz: number;
+  readonly targetY: number;
+  readonly padR: number;
+  readonly skirtR: number;
+  /** When true, pad matches RegionTerrain's extended outer shelf and only applies when extended=true. */
+  readonly outerOnly: boolean;
+}
+
+const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>> = {
+  aurelia_mesa: [
+    // aurelia_observatory_1 (46m clear of alpine_wf_2 lip)
+    { cx: 373, cz: -385, targetY: 194, padR: 34, skirtR: 95, outerOnly: false },
+    // aurelia_observatory_2
+    { cx: -171, cz: -680, targetY: 188, padR: 34, skirtR: 105, outerOnly: false },
+    // aurelia_solar_outer_w (wide crown covering r=70m heliostat ring across inner/outer shelf seam)
+    { cx: -1420, cz: -680, targetY: 189, padR: 76, skirtR: 155, outerOnly: false },
+  ],
+  calypso_canyon: [],
+  saturnia_spires: [],
+  hyperion_trench: [
+    // sahara_solar_outer_e
+    { cx: 1680, cz: -820, targetY: 56, padR: 76, skirtR: 155, outerOnly: true },
+    // sahara_observatory_outer_sw
+    { cx: -1460, cz: 960, targetY: 76, padR: 36, skirtR: 115, outerOnly: true },
+  ],
+  orrery_lab: [
+    // gaia_solar_array_east (skirtR=82 keeps gaia_playa_pad nearest corner at r=82.46m untouched)
+    { cx: 425, cz: -185, targetY: 40, padR: 72, skirtR: 82, outerOnly: false },
+    // gaia_observatory_outer_e
+    { cx: 1740, cz: -640, targetY: 99, padR: 36, skirtR: 115, outerOnly: true },
+    // gaia_solar_outer_se
+    { cx: 2480, cz: -320, targetY: 36, padR: 76, skirtR: 155, outerOnly: true },
+  ],
+  obsidian_caldera: [
+    // vulcan_outer_solar_e
+    { cx: 1560, cz: -940, targetY: 171, padR: 76, skirtR: 155, outerOnly: true },
+    // vulcan_outer_obs_sw
+    { cx: -2720, cz: 1980, targetY: 76, padR: 36, skirtR: 115, outerOnly: true },
+  ],
+  aurora_fjord: [
+    // borealis_solar_outer_s
+    { cx: -1180, cz: 1320, targetY: 153, padR: 76, skirtR: 155, outerOnly: true },
+  ],
+  orion_ridge: [
+    // orion_solar_w (widened so all r=70m outer heliostat rings sit level with receiver; 42m clear of orion_wf_1)
+    { cx: -445, cz: -180, targetY: 135, padR: 76, skirtR: 145, outerOnly: false },
+    // orion_solar_outer_n
+    { cx: 380, cz: -1620, targetY: 122, padR: 76, skirtR: 155, outerOnly: false },
+    // orion_observatory_outer_nw
+    { cx: -1780, cz: -1480, targetY: 91, padR: 36, skirtR: 115, outerOnly: true },
+    // orion_solar_outer_sw
+    { cx: -1640, cz: 1680, targetY: 67, padR: 76, skirtR: 155, outerOnly: true },
+    // orion_observatory_outer_s
+    { cx: 1820, cz: 2420, targetY: 120, padR: 36, skirtR: 115, outerOnly: true },
+  ],
+};
+
+/**
+ * Apply biome-specific flat crown pads for observatory domes and solar arrays.
+ * Zero-GC linear scan with early axis-aligned bounding checks.
+ */
+export function applyPoiCrownPads(
+  biome: TerrainBiomeId,
+  h: number,
+  x: number,
+  z: number,
+  includeOuter = true
+): number {
+  const pads = POI_CROWN_PADS[biome];
+  if (pads.length === 0) return h;
+  let out = h;
+  for (let i = 0; i < pads.length; i++) {
+    const p = pads[i];
+    if (p.outerOnly && !includeOuter) continue;
+    if (Math.abs(x - p.cx) > p.skirtR || Math.abs(z - p.cz) > p.skirtR) continue;
+    out = applyFlatCrownPad(out, x, z, p.cx, p.cz, p.targetY, p.padR, p.skirtR);
+  }
+  return out;
 }
 
 export class TerrainField {
@@ -1245,7 +1327,8 @@ export class TerrainField {
           waterY > -900
             ? waterY - (6.8 + 2.8 * deepTarnFactor) + 1.6 * fbm2D(x, z, seed + 701, 0.006)
             : cfg.baseAltitude + 2;
-        const h = this.applyWaterfallAlcoves(lerp(mountainHeight, riverBedY, riverMask), x, z);
+        let h = this.applyWaterfallAlcoves(lerp(mountainHeight, riverBedY, riverMask), x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -1598,8 +1681,8 @@ export class TerrainField {
         const riverBedY = waterDatum - 8.5 + 1.8 * fbm2D(x, z, seed + 907, 0.006);
         h = lerp(h, riverBedY, riverMask);
         h = this.applyWaterfallAlcoves(h, x, z);
-        // Compact flat terrace seating gaia_solar_array_east (425, -185) without disturbing gaia_playa_pad (107 m away)
-        h = applyFlatCrownPad(h, x, z, 425, -185, 40, 32, 78);
+        // Flat terrace seating gaia_solar_array_east (425, -185) across r=70m ring without touching gaia_playa_pad
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         // The southern shelf falls away to a cross-current beyond the sea arch.
         h -= 19 * smoothstep(470, 610, z) * smoothstep(3, 6, waterDatum - h);
 
@@ -1839,7 +1922,8 @@ export class TerrainField {
 
         // Clean glacial crater tarn bed (y = 10..16m => 8..14m crisp sapphire water depth)
         const tarnBedY = tarnY - 11.2 + 2.4 * fbm2D(x, z, seed + 751, 0.0052);
-        const h = this.applyWaterfallAlcoves(lerp(mountainH, tarnBedY, tarnMask), x, z);
+        let h = this.applyWaterfallAlcoves(lerp(mountainH, tarnBedY, tarnMask), x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -2320,7 +2404,7 @@ export class TerrainField {
             kind: 'ocean_rig',
             name: 'South Reef Rig',
             poiTag: 'RIG',
-            pos: vec3(-280, snapSurfaceY(-280, 1520), 1520),
+            pos: vec3(-280, snapSurfaceY(-280, 1950), 1950),
             yaw: 0.42,
             span: 48,
             height: 70,

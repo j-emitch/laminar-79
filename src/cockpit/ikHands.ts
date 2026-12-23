@@ -235,6 +235,7 @@ function mergeStaticPilotByVertexColor(
       ) {
         const mat = m.material;
         const matteBucket = mat.roughness >= 0.8 ? 1 : 0;
+        const metalBucket = Math.round(clamp(mat.metalness, 0, 1) * 4);
         const eHex = mat.emissive.getHex();
         const key = [
           mat.map?.uuid ?? '',
@@ -243,6 +244,7 @@ function mergeStaticPilotByVertexColor(
           mat.bumpMap?.uuid ?? '',
           eHex === 0 || mat.emissiveIntensity <= 0.05 ? 0 : eHex,
           eHex === 0 || mat.emissiveIntensity <= 0.05 ? 0 : mat.emissiveIntensity.toFixed(2),
+          metalBucket,
           matteBucket,
           mat.side,
           m.castShadow ? 1 : 0,
@@ -1443,12 +1445,20 @@ export class EmbodiedPilotRig {
       ...beadParts.map((p) => ({ ...p, color: beadCol })),
       ...padParts.map((p) => ({ ...p, color: padCol })),
     ];
+    const pbr = getSafePbrMaps();
     const handSkinMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
       roughness: 0.68,
       metalness: 0.24,
       envMapIntensity: 0.30,
+      ...(pbr
+        ? {
+            bumpMap: pbr.stitchedLeather.bumpMap,
+            bumpScale: 0.0022,
+            roughnessMap: pbr.stitchedLeather.roughnessMap,
+          }
+        : {}),
     });
     handGroup.add(
       buildRigidSkinnedMesh(combinedParts, handSkinMat, handSkeleton, false, false, true)

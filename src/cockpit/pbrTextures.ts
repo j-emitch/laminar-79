@@ -1891,3 +1891,35 @@ export function getCockpitPbrMaps(): CockpitPbrLibrary {
   }
   return cachedLibrary;
 }
+
+/**
+ * Disposes every cached procedural cockpit PBR texture (including nested lamp pairs,
+ * material map bundles, and engraved placard cache) and resets the singleton so the
+ * next `getCockpitPbrMaps()` call regenerates textures cleanly.
+ */
+export function disposeCockpitPbrMaps(): void {
+  const textures = new Set<THREE.Texture>();
+  const collect = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    if (value instanceof THREE.Texture) {
+      textures.add(value);
+      return;
+    }
+    if (value instanceof Map) {
+      for (const entry of value.values()) collect(entry);
+      return;
+    }
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      collect(entry);
+    }
+  };
+  if (cachedLibrary) {
+    collect(cachedLibrary);
+    cachedLibrary = null;
+  }
+  collect(cachedEngravedPlacards);
+  cachedEngravedPlacards.clear();
+  for (const tex of textures) {
+    tex.dispose();
+  }
+}

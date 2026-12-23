@@ -23,10 +23,15 @@ import {
   setUniformIfChanged,
   type DisposableEnvMap,
 } from '../src/perf/shaderOptimizer';
+import { createDefaultDossier } from '../src/ai/dossier';
+import type { JevTelemetrySnapshot } from '../src/ai/jevClient';
+import { ENCOUNTERS } from '../src/campaign/encounters';
 import { buildInstancedBiomeProps } from '../src/render/environmentBuilders';
+import { FlightHud } from '../src/render/hud';
 import { buildScenicLandmarksAndLife } from '../src/render/scenicLandmarks';
+import type { WorldRenderer } from '../src/render/worldRenderer';
 import { getClimatePreset, type WorldClimateId } from '../src/sim/climate';
-import { FluidSimEngine } from '../src/sim/engine';
+import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FLIGHT_WORLDS } from '../src/sim/flightMastery';
 import {
   computeMaxQAndReentry,
@@ -34,6 +39,7 @@ import {
   getOrbitalDestinations,
   type MaxQReentryResult,
 } from '../src/sim/passage';
+import type { SimSignals } from '../src/sim/types';
 import type { PerfMetricsSnapshot } from '../src/sim/vehicleMode';
 
 const REPO_ROOT = path.resolve(process.cwd());
@@ -985,12 +991,132 @@ describe('R9 Zero Hot-Loop Allocations & Architectural Invariants', () => {
     expect(out).toEqual(vacRef);
   });
 
-  it('src/render/hud.ts does NOT allocate baseParts or tailParts arrays inside update()', () => {
-    const hudSrc = fs.readFileSync(path.join(SRC_DIR, 'render/hud.ts'), 'utf8');
-    const updateBody = extractMethodBody(hudSrc, 'public update(');
-    expect(updateBody).not.toMatch(/\bbaseParts\b/);
-    expect(updateBody).not.toMatch(/\btailParts\b/);
-    expect(updateBody).not.toMatch(/const\s+(?:base|tail)Parts\s*=/);
+  it('FlightHud.update() allocates no baseParts/tailParts arrays (0 Array.push/join calls in steady state)', () => {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const makeEl = (tag = 'div'): Record<string, unknown> => {
+      const attrs = new Map<string, string>();
+      const tokens = new Set<string>();
+      const style: Record<string, unknown> = {
+        setProperty(k: string, v: string) {
+          style[k] = v;
+        },
+        removeProperty(k: string) {
+          delete style[k];
+        },
+      };
+      const el: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        innerHTML: '',
+        textContent: '',
+        className: '',
+        hidden: false,
+        dataset: {},
+        style,
+        children: [] as unknown[],
+        classList: {
+          add: (...names: string[]) => names.forEach((n) => n && tokens.add(n)),
+          remove: (...names: string[]) => names.forEach((n) => tokens.delete(n)),
+          toggle: (name: string, force?: boolean) => {
+            const next = force !== undefined ? force : !tokens.has(name);
+            if (next) tokens.add(name);
+            else tokens.delete(name);
+            return next;
+          },
+          contains: (name: string) => tokens.has(name),
+        },
+        appendChild: (c: unknown) => c,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        removeAttribute: (k: string) => attrs.delete(k),
+        querySelector: () => makeEl(),
+        querySelectorAll: () => [],
+      };
+      return el;
+    };
+    const cache = new Map<string, Record<string, unknown>>();
+    const root = makeEl();
+    root.querySelector = (sel: string) => {
+      let node = cache.get(sel);
+      if (!node) {
+        node = makeEl();
+        cache.set(sel, node);
+      }
+      return node;
+    };
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 720 });
+    vi.stubGlobal('document', { createElement: (tag: string) => makeEl(tag) });
+    try {
+      const hud = new FlightHud(root as unknown as HTMLElement);
+      const enc = ENCOUNTERS.find((e) => e.id === 'calibration')!;
+      const sim = new FluidSimEngine(1979);
+      sim.initWorld({
+        ...enc,
+        encounterId: enc.id,
+        expedition: true,
+        spawns: [
+          {
+            id: 'player',
+            name: 'Pilot',
+            isPlayer: true,
+            tier: 'sol_drifter',
+            upgrades: {
+              governorStripped: false,
+              counterRotatingRotor: false,
+              harmonicCapacitor: false,
+              vortexSculptor: false,
+            },
+            pos: enc.playerSpawnPos,
+            vel: enc.playerSpawnVel,
+            autoTrim: true,
+          },
+        ],
+      });
+      const signals: SimSignals = sim.step({}, FIXED_DT);
+      const cam = new THREE.PerspectiveCamera(75, 1280 / 720, 0.1, 10000);
+      cam.position.set(enc.playerSpawnPos.x, enc.playerSpawnPos.y, enc.playerSpawnPos.z);
+      cam.updateMatrixWorld(true);
+      const fakeRenderer = {
+        camera: cam,
+        renderer: { domElement: { clientWidth: 1280, clientHeight: 720 } },
+        projectWorldToScreen: () => ({ x: 640, y: 360, inFront: false, ndcX: 0, ndcY: 0 }),
+      } as unknown as WorldRenderer;
+      const dossier = createDefaultDossier();
+      const fakeJev: JevTelemetrySnapshot = {
+        configured: false,
+        mode: 'local_student_fallback',
+        model: 'local',
+        liveCalls: 0,
+        studentGateSaved: 0,
+        totalInputTokens: 0,
+        estimatedCostUsd: 0,
+        lastLatencyMs: 0,
+        p95LatencyMs: 0,
+        lastError: null,
+        latestPolicy: null,
+        lastWeatherDirective: '',
+      };
+
+      // Warm up caches across steady flight and orbital transit
+      hud.update(sim, fakeRenderer, signals, dossier, fakeJev, 1 / 60);
+      hud.update(sim, fakeRenderer, signals, dossier, fakeJev, 1 / 60);
+
+      const joinSpy = vi.spyOn(Array.prototype, 'join');
+      const pushSpy = vi.spyOn(Array.prototype, 'push');
+      try {
+        for (let i = 0; i < 5; i++) {
+          hud.update(sim, fakeRenderer, signals, dossier, fakeJev, 1 / 60);
+        }
+        expect(joinSpy).not.toHaveBeenCalled();
+        expect(pushSpy).not.toHaveBeenCalled();
+      } finally {
+        joinSpy.mockRestore();
+        pushSpy.mockRestore();
+      }
+    } finally {
+      vi.stubGlobal('document', prevDoc);
+      vi.stubGlobal('window', prevWin);
+    }
   });
 
   it('scenicLandmarks keeps optimized mesh counts (saturnia_spires < 600, aurora_fjord < 400)', () => {

@@ -15,6 +15,7 @@ import {
   type PilotHeadInput,
 } from '../cockpit/headKinematics';
 import { disposeIkHandStaticCaches } from '../cockpit/ikHands';
+import { disposeCockpitPbrMaps } from '../cockpit/pbrTextures';
 import { airWarnings } from '../cockpit/flightInstruments';
 import {
   createHelmetVisor,
@@ -60,6 +61,7 @@ import {
   buildWaterfallsAndMist,
   createAtmosphericSkyDome,
   createClimateEnvironmentMap,
+  disposeEnvironmentStaticCaches,
   NOISE_GLSL,
   SKY_SCATTER_GLSL,
   type BiomePropsHandle,
@@ -4630,7 +4632,8 @@ export class WorldRenderer {
       );
     }
 
-    // 1A. Throttled 2048² Texel-Snapped Exterior Sun Shadows (paused above Karman vacuum!)
+    // 1A. Throttled 2048² Texel-Snapped Exterior Sun Shadows (paused above Karman vacuum;
+    // sunLight transform/matrix update is deferred until step 12B once mirror stagger resolves needsSunShadow)
     const karmanAltitudeM =
       typeof flight?.karmanAltitudeM === 'number' &&
       Number.isFinite(flight.karmanAltitudeM) &&
@@ -4649,36 +4652,6 @@ export class WorldRenderer {
       if (this.shadowForceRefresh || this.shadowFrameCounter >= shadowInterval) {
         this.shadowFrameCounter = 0;
         this.shadowForceRefresh = false;
-
-        this.camera.getWorldDirection(this.scratchCamFwd);
-        this.scratchShadowTarget
-          .copy(this.scratchFocusPos)
-          .addScaledVector(this.scratchCamFwd, this.extCamActive ? 28 : 110);
-
-        const lightUpRef = Math.abs(this.sunDir.y) > 0.98 ? this.xAxis : this.worldUp;
-        this.scratchLightRight.crossVectors(lightUpRef, this.sunDir).normalize();
-        this.scratchLightUp.crossVectors(this.sunDir, this.scratchLightRight).normalize();
-
-        const shadowTexelSize = 680 / 2048;
-        const snapU =
-          Math.round(this.scratchShadowTarget.dot(this.scratchLightRight) / shadowTexelSize) *
-          shadowTexelSize;
-        const snapV =
-          Math.round(this.scratchShadowTarget.dot(this.scratchLightUp) / shadowTexelSize) *
-          shadowTexelSize;
-        const alongSun = this.scratchShadowTarget.dot(this.sunDir);
-
-        this.sunLight.target.position
-          .set(0, 0, 0)
-          .addScaledVector(this.scratchLightRight, snapU)
-          .addScaledVector(this.scratchLightUp, snapV)
-          .addScaledVector(this.sunDir, alongSun);
-        this.sunLight.position
-          .copy(this.sunLight.target.position)
-          .addScaledVector(this.sunDir, 620);
-        this.sunLight.target.updateMatrixWorld();
-        this.sunLight.updateMatrixWorld();
-        this.sunLight.shadow.updateMatrices(this.sunLight);
         shadowNeedsUpdate = true;
       }
       this.renderer.shadowMap.needsUpdate = false;
@@ -5518,6 +5491,40 @@ export class WorldRenderer {
     if (!aboveKarmanVacuum && shadowNeedsUpdate && !needsSunShadow) {
       this.shadowForceRefresh = true;
     }
+    if (needsSunShadow) {
+      this.shadowFrameCounter = 0;
+      this.shadowForceRefresh = false;
+
+      this.camera.getWorldDirection(this.scratchCamFwd);
+      this.scratchShadowTarget
+        .copy(this.scratchFocusPos)
+        .addScaledVector(this.scratchCamFwd, this.extCamActive ? 28 : 110);
+
+      const lightUpRef = Math.abs(this.sunDir.y) > 0.98 ? this.xAxis : this.worldUp;
+      this.scratchLightRight.crossVectors(lightUpRef, this.sunDir).normalize();
+      this.scratchLightUp.crossVectors(this.sunDir, this.scratchLightRight).normalize();
+
+      const shadowTexelSize = 680 / 2048;
+      const snapU =
+        Math.round(this.scratchShadowTarget.dot(this.scratchLightRight) / shadowTexelSize) *
+        shadowTexelSize;
+      const snapV =
+        Math.round(this.scratchShadowTarget.dot(this.scratchLightUp) / shadowTexelSize) *
+        shadowTexelSize;
+      const alongSun = this.scratchShadowTarget.dot(this.sunDir);
+
+      this.sunLight.target.position
+        .set(0, 0, 0)
+        .addScaledVector(this.scratchLightRight, snapU)
+        .addScaledVector(this.scratchLightUp, snapV)
+        .addScaledVector(this.sunDir, alongSun);
+      this.sunLight.position
+        .copy(this.sunLight.target.position)
+        .addScaledVector(this.sunDir, 620);
+      this.sunLight.target.updateMatrixWorld();
+      this.sunLight.updateMatrixWorld();
+      this.sunLight.shadow.updateMatrices(this.sunLight);
+    }
     const needsCockpitShadow =
       this.cockpitVisible &&
       this.cockpitSunLight !== null &&
@@ -5835,7 +5842,9 @@ export class WorldRenderer {
     this.playerAnchor.remove(this.activeCockpit.root);
     this.disposeCockpit(this.activeCockpit);
     disposeCockpitStaticTextureCaches();
+    disposeCockpitPbrMaps();
     disposeIkHandStaticCaches();
+    disposeEnvironmentStaticCaches();
     this.cockpitSunLight = null;
     if (this.helmetVisor) {
       this.camera.remove(this.helmetVisor.root);

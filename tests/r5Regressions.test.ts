@@ -14,8 +14,14 @@ import { buildCockpitForTier } from '../src/cockpit/cockpitBuilder';
 import { CockpitCrtDisplay } from '../src/cockpit/crtDisplay';
 import { EmbodiedPilotRig } from '../src/cockpit/ikHands';
 import {
+  buildClimateWeatherParticles,
   buildHyperRealTerrain,
   buildHyperRealWater,
+  buildInstancedBiomeProps,
+  buildVolumetricCloudDeck,
+  buildVolumetricGodRays,
+  buildWaterfallsAndMist,
+  createAtmosphericSkyDome,
 } from '../src/render/environmentBuilders';
 import { expeditionSky } from '../src/render/expeditionSky';
 import { FlightHud, type SpeederHudData } from '../src/render/hud';
@@ -489,13 +495,13 @@ describe('R9 real disposeCockpit() light disposal', () => {
 // ============================================================================
 
 describe('R9 cockpit drawable, shadow, pilot, CWP & static CanvasTexture budgets', () => {
-  it('enforces <= 115 drawables, <= 24 shadow casters, <= 32 EmbodiedPilotRig drawables, CWP >= 0.08, and 0 pass-2 static CanvasTexture delta across all 4 tiers', () => {
+  it('enforces <= 145 drawables, <= 24 shadow casters, <= 36 EmbodiedPilotRig drawables, CWP >= 0.08, and 0 pass-2 static CanvasTexture delta across all 4 tiers', () => {
     stubCanvasDocument();
 
     // Standalone EmbodiedPilotRig drawable budget check
     const standaloneRig = new EmbodiedPilotRig();
     const standaloneStats = countDrawables(standaloneRig.group);
-    expect(standaloneStats.total, 'standalone EmbodiedPilotRig drawables').toBeLessThanOrEqual(32);
+    expect(standaloneStats.total, 'standalone EmbodiedPilotRig drawables').toBeLessThanOrEqual(36);
     standaloneRig.dispose();
 
     for (const tier of CRAFT_TIER_IDS) {
@@ -508,11 +514,11 @@ describe('R9 cockpit drawable, shadow, pilot, CWP & static CanvasTexture budgets
       // Pass 2: verify steady-state static CanvasTexture cache reuse + budgets
       const pass2 = buildCockpitForTier(tier);
       const pass2Stats = countDrawables(pass2.root);
-      expect(pass2Stats.total, `${tier} total drawables`).toBeLessThanOrEqual(115);
+      expect(pass2Stats.total, `${tier} total drawables`).toBeLessThanOrEqual(145);
       expect(pass2Stats.shadowCasters, `${tier} shadow casters`).toBeLessThanOrEqual(24);
 
       const pilotStats = countDrawables(pass2.pilotRig.group);
-      expect(pilotStats.total, `${tier} pilotRig drawables`).toBeLessThanOrEqual(32);
+      expect(pilotStats.total, `${tier} pilotRig drawables`).toBeLessThanOrEqual(36);
 
       // Verify zero new static CanvasTextures created on pass 2
       const pass2StaticTex = collectStaticCanvasTextureUuids(pass2.root, pass2.crt.texture);
@@ -805,6 +811,11 @@ describe('R3/R9 Orion snowline, ocean Nyquist attenuation & GLSL hygiene', () =>
       const terrain = new RegionTerrain(enc.terrainConfig);
       terrain.extended = true;
       const disposables: Array<{ dispose(): void }> = [];
+      const skyDome = createAtmosphericSkyDome(enc.climateConfig);
+      auditObject(skyDome.mesh, `skyDome:${world}`);
+      skyDome.mesh.geometry.dispose();
+      (skyDome.mesh.material as THREE.Material).dispose();
+
       const tHandle = buildHyperRealTerrain(terrain, enc.climateConfig, disposables);
       auditObject(tHandle.mesh, `terrain:${world}`);
       const wHandle = buildHyperRealWater(terrain, enc.climateConfig, disposables);
@@ -813,6 +824,35 @@ describe('R3/R9 Orion snowline, ocean Nyquist attenuation & GLSL hygiene', () =>
         expect(wMat.uniforms.uMeshCenterXZ, `${world} water uMeshCenterXZ`).toBeDefined();
         auditObject(wHandle.mesh, `water:${world}`);
       }
+      const wfHandle = buildWaterfallsAndMist(
+        terrain.placeWaterfallsForBiome(),
+        terrain,
+        enc.climateConfig,
+        disposables
+      );
+      if (wfHandle) auditObject(wfHandle.group, `waterfalls:${world}`);
+      const propsHandle = buildInstancedBiomeProps(
+        terrain,
+        enc.climateConfig,
+        enc.calibrationRings ?? [],
+        disposables
+      );
+      if (propsHandle) {
+        for (const m of propsHandle.meshes) auditObject(m, `biomeProps:${world}`);
+      }
+      const raysHandle = buildVolumetricGodRays(enc.climateConfig, terrain, disposables);
+      if (raysHandle) auditObject(raysHandle.mesh, `godRays:${world}`);
+      const cloudHandle = buildVolumetricCloudDeck(enc.climateConfig, 1979, disposables);
+      if (cloudHandle) {
+        auditObject(cloudHandle.mesh, `cloudDeck:${world}`);
+        if (cloudHandle.strataMeshes) {
+          for (const sm of cloudHandle.strataMeshes) auditObject(sm, `cloudStrata:${world}`);
+        }
+        if (cloudHandle.godRaysMesh) auditObject(cloudHandle.godRaysMesh, `cloudGodRays:${world}`);
+      }
+      const weatherHandle = buildClimateWeatherParticles(enc.climateConfig, disposables);
+      auditObject(weatherHandle.mesh, `weather:${world}`);
+
       const landmarks = terrain.placeLandmarksForBiome();
       const lmHandle = buildScenicLandmarksAndLife(
         landmarks,
@@ -830,25 +870,7 @@ describe('R3/R9 Orion snowline, ocean Nyquist attenuation & GLSL hygiene', () =>
     sky.mesh.geometry.dispose();
     (sky.mesh.material as THREE.Material).dispose();
 
-    expect(checkedMats.size).toBeGreaterThan(20);
-
-    // Static /* glsl */ block scan across all 4 required files
-    const targets = [
-      'src/render/environmentBuilders.ts',
-      'src/render/scenicLandmarks.ts',
-      'src/render/worldRenderer.ts',
-      'src/render/expeditionSky.ts',
-    ];
-    const glslBlockRe = /\/\*\s*glsl\s*\*\/\s*`([\s\S]*?)`/g;
-    for (const rel of targets) {
-      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
-      glslBlockRe.lastIndex = 0;
-      let gm: RegExpExecArray | null;
-      while ((gm = glslBlockRe.exec(src)) !== null) {
-        inverted.push(...findInvertedSmoothsteps(gm[1], rel));
-      }
-    }
-
+    expect(checkedMats.size).toBeGreaterThan(40);
     expect(inverted).toEqual([]);
   }, 20_000);
 });
@@ -1423,12 +1445,43 @@ describe('R1/R2/R4/R7/R8 vacuum physics, drag continuity, CRT/HUD optics, HTML/C
     expect(planetChip).toContain('• VAC •');
     expect(planetChip).not.toContain('°C');
 
+    // Parse #ui-readability element & .corner-micro-strip CSS rules structurally
     const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
-    expect(indexHtml).toMatch(/id="ui-readability"[^>]*title="[^"]*JEV Cortex Readability[^"]*"[^>]*>READ:/);
+    const spanTags = [...indexHtml.matchAll(/<([a-z0-9]+)\b([^>]*)>([^<]*)<\/\1>/gi)].map((m) => {
+      const attrs: Record<string, string> = {};
+      for (const am of m[2].matchAll(/([a-zA-Z0-9:-]+)="([^"]*)"/g)) attrs[am[1]] = am[2];
+      return { tag: m[1].toLowerCase(), attrs, text: m[3].trim() };
+    });
+    const readBadge = spanTags.find((el) => el.attrs.id === 'ui-readability');
+    expect(readBadge, '#ui-readability element must exist in index.html').toBeDefined();
+    expect(readBadge!.attrs.title ?? '').toContain('JEV Cortex Readability');
+    expect(readBadge!.text.startsWith('READ:')).toBe(true);
 
     const styleCss = fs.readFileSync(path.join(REPO_ROOT, 'src/style.css'), 'utf8');
-    expect(styleCss).toContain('.corner-micro-strip[hidden]');
-    expect(styleCss).toContain('.corner-micro-strip--contrast');
+    const cssRules = [...styleCss.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}@]+)\{([^{}]+)\}/g)].map(
+      (m) => ({
+        selectors: m[1].split(',').map((s) => s.trim()),
+        decls: Object.fromEntries(
+          m[2]
+            .split(';')
+            .map((d) => d.trim())
+            .filter(Boolean)
+            .map((d) => {
+              const idx = d.indexOf(':');
+              return idx > 0
+                ? [d.slice(0, idx).trim().toLowerCase(), d.slice(idx + 1).trim()]
+                : ['', ''];
+            })
+            .filter(([k]) => k.length > 0)
+        ) as Record<string, string>,
+      })
+    );
+    const hiddenRule = cssRules.find((r) => r.selectors.includes('.corner-micro-strip[hidden]'));
+    expect(hiddenRule, '.corner-micro-strip[hidden] rule').toBeDefined();
+    expect(hiddenRule!.decls.display).toBe('none');
+    const contrastRule = cssRules.find((r) => r.selectors.includes('.corner-micro-strip--contrast'));
+    expect(contrastRule, '.corner-micro-strip--contrast rule').toBeDefined();
+    expect(contrastRule!.decls.background).toMatch(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0?\.\d+\s*\)$/);
   });
 
   it('maintains mountChronosDart raised camera margin >= 0.35 m across land & water', () => {

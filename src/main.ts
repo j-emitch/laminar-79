@@ -410,6 +410,8 @@ class LaminarApp {
   private invertPitch = false; // Default: W = pitch down (push yoke forward), S = pitch up (pull back)
   private paused = true;
   private kneeboardOpen = false;
+  private kneeboardReturnFocus: HTMLElement | null = null;
+  private landingReturnFocusSelectors: string[] | null = null;
   private prevRadioRxActive = false;
   private outcomeHandled = false;
   private lastManeuverSampleTime = 0;
@@ -1140,7 +1142,14 @@ class LaminarApp {
         this.renderer.setCockpitVisible(false);
         this.hud.updateSpeederHud(null);
         this.hud.setSpeederModeActive(true);
-        this.landingScreen.show(true);
+        const returnSelectors = this.landingReturnFocusSelectors;
+        this.landingReturnFocusSelectors = null;
+        this.landingScreen.show(!returnSelectors);
+        if (returnSelectors && !this.restoreDialogFocus(returnSelectors, document)) {
+          (document.getElementById('ls-launch-btn') as HTMLElement | null)?.focus({
+            preventScroll: true,
+          });
+        }
         this.syncCornerMicroStrip(true, false);
         return;
       }
@@ -1246,14 +1255,42 @@ class LaminarApp {
   }
 
   private setKneeboardOpen(open: boolean): void {
+    const wasOpen = this.kneeboardOpen;
     this.kneeboardOpen = open;
     this.kneeboardEl.hidden = !open;
     this.toggleKneeboardBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) {
+      if (!wasOpen) {
+        const active = document.activeElement;
+        this.kneeboardReturnFocus =
+          active instanceof HTMLElement &&
+          active !== document.body &&
+          active !== document.documentElement &&
+          !this.kneeboardEl.contains(active)
+            ? active
+            : null;
+      }
       const { down, up, downArrow, upArrow } = pitchKeys(this.invertPitch);
       this.kneeboardEl.querySelector('[data-pitch-keys]')!.textContent = `${down} / ${up} (${downArrow}/${upArrow})`;
       this.kneeboardEl.querySelector('[data-pitch-down]')!.textContent = `[${down}]`;
       this.clearHoverState();
+      const closeTarget =
+        this.closeKneeboardBtn?.isConnected && !this.closeKneeboardBtn.disabled
+          ? this.closeKneeboardBtn
+          : this.kneeboardEl.querySelector<HTMLElement>(
+              'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+            );
+      closeTarget?.focus({ preventScroll: true });
+    } else if (wasOpen) {
+      const returnTarget = this.kneeboardReturnFocus;
+      this.kneeboardReturnFocus = null;
+      const target =
+        returnTarget && returnTarget.isConnected && !returnTarget.closest('[hidden]')
+          ? returnTarget
+          : this.toggleKneeboardBtn;
+      if (target?.isConnected && !target.closest('[hidden]')) {
+        target.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -1483,6 +1520,7 @@ class LaminarApp {
       hasOrbitingMoons: (enc.planetarySystem?.orbitingBodies?.length ?? 0) > 0,
       rivalCount: enc.rivals.length,
       calibrationGateCount: enc.calibrationRings?.length ?? 0,
+      isExpedition: enc.title === 'Expedition' || Boolean(this.sim.getPlayer()?.flight?.expedition),
     });
 
     if (showingLandingShowcase) {
@@ -1622,6 +1660,9 @@ class LaminarApp {
 
   private handleLandingOpenHangar(tab?: 'missions' | 'hangar' | 'jev' | 'controls'): void {
     this.openedHangarFromLanding = !this.inActiveSession;
+    this.landingReturnFocusSelectors = this.openedHangarFromLanding
+      ? this.captureLandingFocusSelectors()
+      : null;
     this.landingScreen?.hide();
     this.openHangar(tab ?? 'hangar');
   }
@@ -1643,6 +1684,7 @@ class LaminarApp {
 
     this.inActiveSession = true;
     this.openedHangarFromLanding = false;
+    this.landingReturnFocusSelectors = null;
     this.landingScreen?.hide();
     this.audio.unlock();
     this.audio.setPaused(false);
@@ -2182,7 +2224,7 @@ class LaminarApp {
       hudOut.clearanceM = hb.hoverHeightM;
       hudOut.boostCharge = hb.boostCharge;
       hudOut.boostLevel = hb.boostLevel;
-      hudOut.carveAngleRad = hb.carveAngle;
+      hudOut.carveAngleRad = hb.roll;
       hudOut.foiling = false;
       hudOut.trickLabel = hb.trickLabel;
       hudOut.trickCombo = hb.trickCombo;
@@ -3807,22 +3849,54 @@ class LaminarApp {
     return selectors;
   }
 
-  private restoreDialogFocus(selectors: string[] | null): void {
-    if (!selectors || !this.dialog.open) return;
+  private captureLandingFocusSelectors(): string[] | null {
+    const active = document.activeElement;
+    if (!active || !(active instanceof HTMLElement) || this.dialog.contains(active)) {
+      return null;
+    }
+    if (!active.closest('#landing-screen, .ls-shell')) {
+      return null;
+    }
+    const escAttr = (v: string): string => v.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const selectors: string[] = [];
+    if (active.id) {
+      selectors.push(`#${escAttr(active.id)}`);
+    }
+    const ds = active.dataset;
+    if (ds.worldId) {
+      selectors.push(`.ls-world-card[data-world-id="${escAttr(ds.worldId)}"]`);
+    } else if (ds.craftId) {
+      selectors.push(`.ls-craft-btn[data-craft-id="${escAttr(ds.craftId)}"]`);
+    } else if (ds.mode) {
+      selectors.push(`.ls-mode-btn[data-mode="${escAttr(ds.mode)}"]`);
+    } else if (active.getAttribute('aria-label')) {
+      selectors.push(
+        `button[aria-label="${escAttr(active.getAttribute('aria-label')!)}"]`
+      );
+    }
+    return selectors.length > 0 ? selectors : null;
+  }
+
+  private restoreDialogFocus(
+    selectors: string[] | null,
+    root: ParentNode = this.dialog
+  ): boolean {
+    if (!selectors || (root === this.dialog && !this.dialog.open)) return false;
     for (let i = 0; i < selectors.length; i++) {
       let target: HTMLElement | null = null;
       try {
-        target = this.dialog.querySelector<HTMLElement>(selectors[i]);
+        target = root.querySelector<HTMLElement>(selectors[i]);
       } catch {
         continue;
       }
-      if (!target) continue;
+      if (!target || !target.isConnected || target.closest('[hidden]')) continue;
       if ((target as HTMLButtonElement).disabled || target.hasAttribute('disabled')) {
         continue;
       }
       target.focus({ preventScroll: true });
-      return;
+      return true;
     }
+    return false;
   }
 
   private renderDialogUI(): void {

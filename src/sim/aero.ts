@@ -65,7 +65,8 @@ export interface AeroModel {
     centerFlow: FlowSample,
     dt: number,
     simTime: number,
-    airTrimPitch?: number
+    airTrimPitch?: number,
+    isTrial?: boolean
   ): WrenchResult;
 }
 
@@ -991,7 +992,8 @@ export class PlasmaSheathAero implements AeroModel {
     centerFlow: FlowSample,
     dt: number,
     simTime: number,
-    airTrimPitch = craft.controls.trimPitch ?? 0
+    airTrimPitch = craft.controls.trimPitch ?? 0,
+    isTrial = false
   ): WrenchResult {
     const rho = centerFlow.density;
     const rhoNorm = clamp(rho / 1.225, 0, 2);
@@ -1071,13 +1073,15 @@ export class PlasmaSheathAero implements AeroModel {
     forceBody.x -= vRelBody.x * 55 * rhoNorm * (1 - Math.abs(craft.controls.yaw));
 
     // Sculpted Vortex Ring Shedding (Space)
-    this.sculptCooldown = Math.max(0, this.sculptCooldown - dt);
     let sculptRingTriggered = false;
-    if (craft.controls.signature > 0.72 && this.sculptCooldown <= 0) {
-      sculptRingTriggered = true;
-      this.sculptCooldown = craft.upgrades.vortexSculptor ? 1.35 : 2.1;
-      // Clean reaction impulse forward when shedding a sculpted plasma ring!
-      poweredBody.z -= 6500;
+    if (!isTrial) {
+      this.sculptCooldown = Math.max(0, this.sculptCooldown - dt);
+      if (rho > 0.005 && craft.controls.signature > 0.72 && this.sculptCooldown <= 0) {
+        sculptRingTriggered = true;
+        this.sculptCooldown = craft.upgrades.vortexSculptor ? 1.35 : 2.1;
+        // Clean reaction impulse forward when shedding a sculpted plasma ring!
+        poweredBody.z -= 6500 * smoothstep(0.005, 0.04, rho);
+      }
     }
     forceBody = vAdd(forceBody, poweredBody);
 

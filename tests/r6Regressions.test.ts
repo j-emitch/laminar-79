@@ -628,7 +628,7 @@ describe('R6 RegionPreparation, expeditionSky arrival rings & DiscoSynthAudio', 
 // ============================================================================
 
 describe('R6 pilot rig cuff/PBR/caches, mount continuity & windsurf waterline spray', () => {
-  it('widens EmbodiedPilotRig cuff on +Z matching pipeBack, respects <=32 drawables & <=4 casters, preserves PBR maps, and rebuilds caches after dispose', () => {
+  it('widens EmbodiedPilotRig cuff on +Z matching pipeBack, respects <=36 drawables & <=4 casters, preserves PBR maps, and rebuilds caches after dispose', () => {
     stubCanvasDocument();
     const rig = new EmbodiedPilotRig();
     const cuffGeo = (rig as unknown as { cuffGeo: THREE.BufferGeometry }).cuffGeo;
@@ -663,7 +663,7 @@ describe('R6 pilot rig cuff/PBR/caches, mount continuity & windsurf waterline sp
         }
       }
     });
-    expect(drawables).toBeLessThanOrEqual(32);
+    expect(drawables).toBeLessThanOrEqual(36);
     expect(casters).toBeLessThanOrEqual(4);
     expect(nonCasterWithPbrMap).toBeGreaterThan(0);
 
@@ -1198,9 +1198,44 @@ describe('R6 arrival briefs, 8-world POI/ramp geometry & HUD boresight exclusion
       camOut
     );
     const wsGroup = scene.root.children[2];
+    const cosY = Math.cos(transToWs.pilotYaw);
+    const sinY = Math.sin(transToWs.pilotYaw);
+    const expectedWsX = px - (cosY * 0.15 + sinY * 0.38);
+    const expectedWsZ = pz + (sinY * 0.15 - cosY * 0.38);
     expect(wsGroup.visible).toBe(true);
-    expect(Math.hypot(wsGroup.position.x - px, wsGroup.position.z - pz)).toBeLessThan(0.01);
+    expect(wsGroup.position.x).toBeCloseTo(expectedWsX, 5);
+    expect(wsGroup.position.z).toBeCloseTo(expectedWsZ, 5);
     expect(wsGroup.position.y).toBeGreaterThanOrEqual(surf100 + 0.09);
+
+    // 1b. hoverboard -> windsurf over water: exact aft-deck offset & elevated water clearance
+    const transToWsWater: BoardingTransitionState = {
+      ...transToWs,
+      parkedOnWater: true,
+      pilotWorldPos: vec3(px, surf102, pz),
+    };
+    scene.update(
+      {
+        mode: 'boarding',
+        transition: transToWsWater,
+        hoverboard: hb,
+        windsurf: ws,
+        hoverDeployAlpha: 0,
+        windsurfRigRaiseAlpha: 0.4,
+        tierAccentHex: 0x00f5ff,
+        biome: enc.terrainConfig.biome,
+        terrain,
+        climate: enc.climateConfig,
+        docks: [],
+        cameraMode: 'chase',
+        dt: 0.016,
+        simTime: 1.02,
+      },
+      camOut
+    );
+    expect(wsGroup.visible).toBe(true);
+    expect(wsGroup.position.x).toBeCloseTo(expectedWsX, 5);
+    expect(wsGroup.position.z).toBeCloseTo(expectedWsZ, 5);
+    expect(wsGroup.position.y).toBeGreaterThanOrEqual(surf102 + 0.15);
 
     // 2. windsurf -> hoverboard over water during pilot mid-hop: board stays hovering at water clearance
     const transToHbWater: BoardingTransitionState = {

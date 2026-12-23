@@ -1200,6 +1200,7 @@ export function createHoverboardVisual(): HoverboardVisual {
 
     const coreDisc = new THREE.Mesh(coreDiscGeo, repulsorCoreMat);
     coreDisc.position.y = -0.016;
+    coreDisc.renderOrder = 3;
     staticPod.add(coreDisc);
 
     repulsorPodsStaticGroup.add(staticPod);
@@ -1292,11 +1293,13 @@ export function createHoverboardVisual(): HoverboardVisual {
 
   const outerPlumeMesh = new THREE.Mesh(outerPlumeGeo, plumeMat);
   outerPlumeMesh.position.z = 0.14;
+  outerPlumeMesh.renderOrder = 3;
   outerPlumeMesh.visible = false;
   nozzleGimbal.add(outerPlumeMesh);
 
   const corePlumeMesh = new THREE.Mesh(corePlumeGeo, plumeMat);
   corePlumeMesh.position.z = 0.14;
+  corePlumeMesh.renderOrder = 3;
   corePlumeMesh.visible = false;
   nozzleGimbal.add(corePlumeMesh);
 
@@ -1379,6 +1382,7 @@ export function createHoverboardVisual(): HoverboardVisual {
   );
   const wakePoints = new THREE.Points(wakeGeo, wakeMat);
   wakePoints.name = 'hoverboard_wake_spray';
+  wakePoints.renderOrder = 4;
   wakePoints.frustumCulled = false;
   groundGlowPivot.add(wakePoints);
 

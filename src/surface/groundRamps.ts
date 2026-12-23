@@ -1484,6 +1484,100 @@ function surfaceGrain(x: number, z: number): number {
   return (s - Math.floor(s)) * 2 - 1;
 }
 
+const RAMP_DETAIL_UV_SCALE = 0.08;
+
+/**
+ * Tileable procedural CanvasTexture pair (neutral fine mineral/sand/salt grain + bumpMap)
+ * so ground ramps blend cleanly with textured terrain under raking sunlight.
+ * Guarded for headless Node runs where `document` is undefined.
+ */
+function buildRampDetailTexture(
+  disposables: Array<{ dispose(): void }>
+): { map: THREE.CanvasTexture | null; bumpMap: THREE.CanvasTexture | null } {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return { map: null, bumpMap: null };
+  }
+  const size = 256;
+  const cMap = document.createElement('canvas');
+  const cBump = document.createElement('canvas');
+  cMap.width = cBump.width = size;
+  cMap.height = cBump.height = size;
+  const mCtx = cMap.getContext('2d');
+  const bCtx = cBump.getContext('2d');
+  if (!mCtx || !bCtx) {
+    return { map: null, bumpMap: null };
+  }
+
+  const mImg = mCtx.createImageData(size, size);
+  const bImg = bCtx.createImageData(size, size);
+  const mData = mImg.data;
+  const bData = bImg.data;
+  const invSize = 1 / size;
+  const twoPi = Math.PI * 2;
+
+  // Periodic trigonometric grain + wind-ripple strata keep edges 100% seamless under RepeatWrapping.
+  let seed = 791979;
+  const nextRand = (): number => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y * invSize;
+    const ripple =
+      Math.sin(v * twoPi * 6) * 0.45 +
+      Math.sin(v * twoPi * 14 + 1.1) * 0.25;
+    for (let x = 0; x < size; x++) {
+      const u = x * invSize;
+      const strata =
+        Math.sin((u * 2 + v * 6) * twoPi + ripple * 0.65) * 0.35 +
+        Math.cos((u * 5 - v * 3) * twoPi) * 0.22 +
+        Math.sin((u * 13 + v * 11) * twoPi) * 0.16;
+      const fine = (nextRand() - 0.5) * 0.72;
+      const coarse = Math.sin((u * 3 + v * 2) * twoPi) * Math.cos((u * 2 - v * 4) * twoPi) * 0.25;
+
+      // Subtle near-white luminance modulation (218..255) preserves biome vertexColors faithfully.
+      const shade = clamp(238 + (strata * 10 + coarse * 8 + fine * 14), 212, 255);
+      const bump = clamp(128 + (strata * 28 + ripple * 16 + fine * 42 + coarse * 18), 40, 224);
+
+      const idx = (y * size + x) * 4;
+      const sv = Math.round(shade);
+      const bv = Math.round(bump);
+      mData[idx] = sv;
+      mData[idx + 1] = sv;
+      mData[idx + 2] = sv;
+      mData[idx + 3] = 255;
+
+      bData[idx] = bv;
+      bData[idx + 1] = bv;
+      bData[idx + 2] = bv;
+      bData[idx + 3] = 255;
+    }
+  }
+
+  mCtx.putImageData(mImg, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(cMap);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.colorSpace = THREE.NoColorSpace;
+  bumpMap.anisotropy = 2;
+  bumpMap.needsUpdate = true;
+
+  disposables.push(map, bumpMap);
+  return { map, bumpMap };
+}
+
 function appendRampSurface(
   cr: CompiledRamp,
   terrain: TerrainField,
@@ -1571,7 +1665,7 @@ function appendRampSurface(
 
       target.positions.push(wx, wy, wz);
       target.normals.push(nx / nLen, ny / nLen, nz / nLen);
-      target.uvs.push(uNorm, vNorm);
+      target.uvs.push(wx * RAMP_DETAIL_UV_SCALE, wz * RAMP_DETAIL_UV_SCALE);
 
       // Rich procedural vertex shading: height crest, entry trough, skirt shadow, mineral grain
       const hFrac = clamp(evalOut.heightAdd / peakH, 0, 1);
@@ -1614,19 +1708,28 @@ function appendRampSurface(
   const skirtDepth = 2.4;
   const appendSkirtEdge = (edgeIndices: number[], outwardNx: number, outwardNz: number): void => {
     const startIdx = target.positions.length / 3;
+    let edgeDist = 0;
+    let prevWx = 0;
+    let prevWz = 0;
     for (let i = 0; i < edgeIndices.length; i++) {
       const gIdx = edgeIndices[i];
       const wx = gridWx[gIdx];
       const wy = gridWy[gIdx];
       const wz = gridWz[gIdx];
+      if (i > 0) {
+        edgeDist += Math.hypot(wx - prevWx, wz - prevWz);
+      }
+      prevWx = wx;
+      prevWz = wz;
+      const uEdge = edgeDist * RAMP_DETAIL_UV_SCALE;
       target.positions.push(wx, wy, wz);
       target.normals.push(outwardNx, 0.15, outwardNz);
-      target.uvs.push(i / Math.max(1, edgeIndices.length - 1), 1);
+      target.uvs.push(uEdge, wy * RAMP_DETAIL_UV_SCALE);
       target.colors.push(skirtColor.r * 0.85, skirtColor.g * 0.85, skirtColor.b * 0.85);
 
       target.positions.push(wx, wy - skirtDepth, wz);
       target.normals.push(outwardNx, 0.15, outwardNz);
-      target.uvs.push(i / Math.max(1, edgeIndices.length - 1), 0);
+      target.uvs.push(uEdge, (wy - skirtDepth) * RAMP_DETAIL_UV_SCALE);
       target.colors.push(skirtColor.r * 0.62, skirtColor.g * 0.62, skirtColor.b * 0.62);
     }
     for (let i = 0; i < edgeIndices.length - 1; i++) {
@@ -1864,8 +1967,11 @@ export function buildGroundRampsMesh(
 
   const surfaceGeo = finalizeGeometry(surfaceArrays);
   if (surfaceGeo) {
+    const detailTex = buildRampDetailTexture(disposables);
     const surfaceMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
+      ...(detailTex.map ? { map: detailTex.map } : {}),
+      ...(detailTex.bumpMap ? { bumpMap: detailTex.bumpMap, bumpScale: 0.14 } : {}),
       roughness: palette.roughness,
       metalness: palette.metalness,
       flatShading: false,

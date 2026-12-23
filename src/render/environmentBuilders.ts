@@ -38,6 +38,17 @@ function getSafeDummyShadowMap(): THREE.DataTexture {
   return sharedDummyShadowTex;
 }
 
+/**
+ * Disposes persistent module-level WebGL caches owned by environmentBuilders
+ * and resets them to null so subsequent builds recreate them lazily if needed.
+ */
+export function disposeEnvironmentStaticCaches(): void {
+  if (sharedDummyShadowTex) {
+    sharedDummyShadowTex.dispose();
+    sharedDummyShadowTex = null;
+  }
+}
+
 const fallbackCloudCellsCache = new Map<string, readonly SharedCloudCellLike[]>();
 
 function hashClimateSeed(id: string): number {
@@ -3192,7 +3203,8 @@ export function buildWaterfallsAndMist(
             float sideFade =
               smoothstep(margin * 0.25, margin + 0.11, uWarped) *
               (1.0 - smoothstep(1.0 - margin - 0.11, 1.0 - margin * 0.25, uWarped));
-            float topLip = smoothstep(0.0, 0.08, vUv.y + edgeWarp * 0.18);
+            float crestWarp = edgeWarp * 0.26 + fineEdge * 0.14;
+            float topLip = smoothstep(0.0, 0.22, vUv.y + crestWarp);
             float bottomPlunge = (1.0 - smoothstep(0.85, 1.0, vUv.y - fineEdge * 0.20));
 
             // Distinct braided plunging stream channels so glistening dark wet cliff rock shows between ribbons!
@@ -3209,7 +3221,7 @@ export function buildWaterfallsAndMist(
 
             float streaks = clamp(s1 * 0.42 + s2 * 0.32 + s3 * 0.34, 0.0, 1.0);
             float aerated = smoothstep(uVeilMode > 0.5 ? 0.44 : 0.34, 0.84, streaks * (0.44 + 0.66 * streamCore));
-            float lipRoll = (1.0 - smoothstep(0.01, 0.13, vUv.y)) * (0.42 + 0.58 * streamCore);
+            float lipRoll = smoothstep(0.01, 0.09, vUv.y) * (1.0 - smoothstep(0.09, 0.24, vUv.y)) * (0.36 + 0.64 * streamCore);
             // Bright churning whitewater impact collar where plunging ribbons strike the plunge pool!
             float plungeCollar = smoothstep(0.75, 0.98, vUv.y) * (0.46 + 0.54 * smoothstep(0.22, 0.82, s1 * 0.54 + s3 * 0.46));
             float foamMask = clamp(aerated * 0.86 + lipRoll * 0.62 + plungeCollar * 0.84, 0.0, 1.0);
@@ -3371,7 +3383,7 @@ export function buildWaterfallsAndMist(
           float edgeJit = (fbm2Fast(vec2(vUv.y * 4.5 - uTime * 0.8, vUv.x * 3.5)) - 0.5) * 0.24;
           float lat = abs(vUv.x - 0.5 + edgeJit * 0.45) * 2.0;
           float rockMask = (1.0 - smoothstep(0.35, 1.0, lat)) * smoothstep(0.0, 0.25, vUv.y) * (1.0 - smoothstep(0.72, 1.0, vUv.y));
-          float streamMask = (1.0 - smoothstep(0.18, 0.76, lat)) * smoothstep(0.0, 0.18, vUv.y);
+          float streamMask = (1.0 - smoothstep(0.18, 0.76, lat)) * smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.68, 1.0, vUv.y));
           float flowFoam = smoothstep(0.42, 0.82, fbm2Fast(vec2(vUv.x * 7.5, vUv.y * 5.0 - uTime * 2.2)));
           float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
           vec3 wetRock = vec3(0.07, 0.075, 0.085) * mix(0.65, 1.0, cloudShadow);
@@ -4087,9 +4099,9 @@ function createCoastalPalmGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 21;
   // Gracefully arching segmented palm trunk
-  addFrustum(b, 5, 0, -2.4, 0, 0.88, 0.55, 4.5, 0.22, 0.66, 0.0, hMax);
-  addFrustum(b, 5, 0.55, 4.5, 0.22, 0.66, 1.68, 11.2, 0.52, 0.48, 0.0, hMax);
-  addFrustum(b, 5, 1.68, 11.2, 0.52, 0.48, 2.95, 17.6, 0.82, 0.35, 0.0, hMax);
+  addFrustum(b, 8, 0, -2.4, 0, 0.88, 0.55, 4.5, 0.22, 0.66, 0.0, hMax);
+  addFrustum(b, 8, 0.55, 4.5, 0.22, 0.66, 1.68, 11.2, 0.52, 0.48, 0.0, hMax);
+  addFrustum(b, 8, 1.68, 11.2, 0.52, 0.48, 2.95, 17.6, 0.82, 0.35, 0.0, hMax);
 
   // 8 arching feathered date/coastal palm fronds at crown top (2.95, 17.6, 0.82)
   const cx = 2.95;

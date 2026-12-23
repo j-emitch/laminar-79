@@ -2,7 +2,7 @@ import { stallMotion } from '../hud/pitchGuidance';
 import { seabedWarning } from '../sim/depths';
 import { supportRating, type FlightState, type FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
-import { SPACE_ALTITUDE } from '../sim/passage';
+import { getOrbitalDestinations, SPACE_ALTITUDE } from '../sim/passage';
 import type { AircraftState, SimSignals } from '../sim/types';
 
 const destinations: Record<FlightWorld, string> = {
@@ -99,7 +99,14 @@ export function routeLabel(flight?: Readonly<FlightState>): string {
 
 export function routeAction(flight: Readonly<FlightState>): string {
   if (flight.transit >= 1) return 'CROSSING';
-  return flight.transit >= 0.99 ? 'LOWER NOSE TO CROSS' : 'HOLD COURSE • E/W TO ABORT';
+  if (flight.transit >= 0.99) return 'LOWER NOSE TO CROSS';
+  const dest = flight.destination ?? flight.targetWorld;
+  const bearing = dest
+    ? getOrbitalDestinations(flight.world).find((d) => d.world === dest)?.bearingRad ?? 0
+    : 0;
+  return Math.abs(Math.sin(bearing)) < 0.5
+    ? 'HOLD COURSE • E/W TO ABORT'
+    : 'HOLD COURSE • TURN OFF-AXIS TO ABORT';
 }
 
 // Breaking off a route and arriving at a new world both clear transit while still in space.

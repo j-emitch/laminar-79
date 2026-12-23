@@ -32,6 +32,7 @@ import {
 import {
   buildSpeederPropsGroup,
   getSpeederPropsForBiome,
+  type SpeederPropDef,
   type SpeederPropRuntime,
 } from '../surface/speederProps';
 import {
@@ -165,8 +166,10 @@ export function createSpeederScene(): SpeederScene {
 
   const biomeDisposables: Array<{ dispose(): void }> = [];
   const biomeInstancedMeshes: THREE.InstancedMesh[] = [];
+  const EMPTY_PROPS: readonly SpeederPropDef[] = [];
   let currentDocksGroup: THREE.Group | null = null;
   let currentPropsUpdate: ((simTime: number, windDirXZ?: Vec3) => void) | null = null;
+  let currentProps: readonly SpeederPropDef[] = EMPTY_PROPS;
   let waveSpray: WaveSpraySystem | null = null;
   let hasSyncedWorld = false;
   let sprayEmitAccum = 0;
@@ -267,6 +270,7 @@ export function createSpeederScene(): SpeederScene {
     biomeDisposables.length = 0;
     currentDocksGroup = null;
     currentPropsUpdate = null;
+    currentProps = EMPTY_PROPS;
     biomeGroup.clear();
     hasSyncedWorld = false;
   }
@@ -306,6 +310,7 @@ export function createSpeederScene(): SpeederScene {
 
     currentDocksGroup = docksGroup;
     currentPropsUpdate = propsBuilt.update;
+    currentProps = propsList;
     waveSpray = spray;
     sprayEmitAccum = 0;
     hasSyncedWorld = true;
@@ -343,6 +348,37 @@ export function createSpeederScene(): SpeederScene {
     return solidY;
   }
 
+  function checkCylinderAtPoints(
+    cx: number,
+    cz: number,
+    rSq: number,
+    topY: number,
+    x0: number,
+    z0: number,
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    x3: number,
+    z3: number,
+    curMax: number
+  ): number {
+    if (topY <= curMax) return curMax;
+    const d0x = x0 - cx;
+    const d0z = z0 - cz;
+    if (d0x * d0x + d0z * d0z <= rSq) return topY;
+    const d1x = x1 - cx;
+    const d1z = z1 - cz;
+    if (d1x * d1x + d1z * d1z <= rSq) return topY;
+    const d2x = x2 - cx;
+    const d2z = z2 - cz;
+    if (d2x * d2x + d2z * d2z <= rSq) return topY;
+    const d3x = x3 - cx;
+    const d3z = z3 - cz;
+    if (d3x * d3x + d3z * d3z <= rSq) return topY;
+    return curMax;
+  }
+
   function sampleCameraMaxObstacleY(
     biome: TerrainBiomeId,
     terrain: TerrainField,
@@ -356,6 +392,13 @@ export function createSpeederScene(): SpeederScene {
     rightZ: number,
     simTime: number
   ): number {
+    const p25X = riderX + (camX - riderX) * 0.25;
+    const p25Z = riderZ + (camZ - riderZ) * 0.25;
+    const p50X = (riderX + camX) * 0.5;
+    const p50Z = (riderZ + camZ) * 0.5;
+    const p75X = riderX + (camX - riderX) * 0.75;
+    const p75Z = riderZ + (camZ - riderZ) * 0.75;
+
     const pCenter = sampleSurfaceFloorY(biome, terrain, climate, docks, camX, camZ, simTime);
     const pLeft = sampleSurfaceFloorY(
       biome,
@@ -375,16 +418,105 @@ export function createSpeederScene(): SpeederScene {
       camZ + rightZ * CAM_OBSTACLE_LATERAL_PROBE_M,
       simTime
     );
-    const pMid = sampleSurfaceFloorY(
-      biome,
-      terrain,
-      climate,
-      docks,
-      (riderX + camX) * 0.5,
-      (riderZ + camZ) * 0.5,
-      simTime
-    );
-    return Math.max(pCenter, pLeft, pRight, pMid);
+    const p25 = sampleSurfaceFloorY(biome, terrain, climate, docks, p25X, p25Z, simTime);
+    const p50 = sampleSurfaceFloorY(biome, terrain, climate, docks, p50X, p50Z, simTime);
+    const p75 = sampleSurfaceFloorY(biome, terrain, climate, docks, p75X, p75Z, simTime);
+    let maxY = Math.max(pCenter, pLeft, pRight, p25, p50, p75);
+
+    for (let i = 0; i < currentProps.length; i++) {
+      const prop = currentProps[i];
+      const by = Number.isFinite(prop.pos.y) ? prop.pos.y : 0;
+      if (prop.kind === 'slalom_buoy') {
+        maxY = checkCylinderAtPoints(
+          prop.pos.x,
+          prop.pos.z,
+          2.55 * 2.55,
+          by + 5.4,
+          camX,
+          camZ,
+          p25X,
+          p25Z,
+          p50X,
+          p50Z,
+          p75X,
+          p75Z,
+          maxY
+        );
+      } else if (prop.kind === 'wind_pylon') {
+        maxY = checkCylinderAtPoints(
+          prop.pos.x,
+          prop.pos.z,
+          2.65 * 2.65,
+          by + 14.5,
+          camX,
+          camZ,
+          p25X,
+          p25Z,
+          p50X,
+          p50Z,
+          p75X,
+          p75Z,
+          maxY
+        );
+      } else if (prop.kind === 'skim_rail') {
+        const r = Math.max(2.0, prop.lengthM * 0.5 + 0.8);
+        maxY = checkCylinderAtPoints(
+          prop.pos.x,
+          prop.pos.z,
+          r * r,
+          by + 1.8,
+          camX,
+          camZ,
+          p25X,
+          p25Z,
+          p50X,
+          p50Z,
+          p75X,
+          p75Z,
+          maxY
+        );
+      } else if (prop.kind === 'boost_gate') {
+        const halfSpan = Math.max(5, prop.lengthM * 0.5);
+        const topY = by + Math.max(7, prop.radiusM) + 0.5;
+        if (topY > maxY) {
+          const rx = Math.cos(prop.yawRad);
+          const rz = -Math.sin(prop.yawRad);
+          const pRSq = 2.2 * 2.2;
+          maxY = checkCylinderAtPoints(
+            prop.pos.x - rx * halfSpan,
+            prop.pos.z - rz * halfSpan,
+            pRSq,
+            topY,
+            camX,
+            camZ,
+            p25X,
+            p25Z,
+            p50X,
+            p50Z,
+            p75X,
+            p75Z,
+            maxY
+          );
+          maxY = checkCylinderAtPoints(
+            prop.pos.x + rx * halfSpan,
+            prop.pos.z + rz * halfSpan,
+            pRSq,
+            topY,
+            camX,
+            camZ,
+            p25X,
+            p25Z,
+            p50X,
+            p50Z,
+            p75X,
+            p75Z,
+            maxY
+          );
+        }
+      }
+    }
+
+    return maxY;
   }
 
   function resetCamera(pos: Vec3, yaw: number): void {
@@ -685,12 +817,27 @@ export function createSpeederScene(): SpeederScene {
       hoverboardVisual.setDeployAlpha(Math.max(0.01, hoverAlpha));
       hoverboardVisual.update(params.hoverboard, safeDt, safeTime);
       if (isTransitioning && (trans.toMode === 'hoverboard' || !params.hoverboard.active)) {
+        const hbBoardY = transSurfY + (trans.parkedOnWater ? 0.36 : 0.24);
+        const hbYaw = finiteOr(trans.pilotYaw, 0);
         hoverboardVisual.group.position.set(
           finiteOr(trans.pilotWorldPos.x, 0),
-          transSurfY + (trans.parkedOnWater ? 0.36 : 0.24),
+          hbBoardY,
           finiteOr(trans.pilotWorldPos.z, 0)
         );
-        hoverboardVisual.group.rotation.set(0, finiteOr(trans.pilotYaw, 0), 0);
+        hoverboardVisual.group.rotation.set(0, hbYaw, 0);
+        if (trans.toMode === 'hoverboard' && trans.progress >= 0.65) {
+          const footSnap = clamp((trans.progress - 0.65) / 0.25, 0, 1);
+          const deckTopY = hbBoardY + 0.072;
+          pilotPose = 'hoverboard_stance';
+          pilotPoseParams.crouch = 0.2;
+          pilotPoseParams.armReach = 0.18;
+          pilotPoseParams.airborne = false;
+          pilot3d.group.position.set(
+            finiteOr(trans.pilotWorldPos.x, 0) + Math.sin(hbYaw) * 0.03 * footSnap,
+            lerpNum(finiteOr(trans.pilotWorldPos.y, deckTopY), deckTopY, footSnap),
+            finiteOr(trans.pilotWorldPos.z, 0) + Math.cos(hbYaw) * 0.03 * footSnap
+          );
+        }
       }
       hoverboardVisual.group.visible = true;
     } else {
@@ -701,13 +848,18 @@ export function createSpeederScene(): SpeederScene {
       windsurfVisual.setRigRaiseAlpha(rigAlpha);
       if (isTransitioning && (trans.toMode === 'windsurf' || !params.windsurf.active)) {
         const wsScratch = transitionWindsurfScratch;
-        wsScratch.pos.x = finiteOr(trans.pilotWorldPos.x, 0);
+        const pYaw = finiteOr(trans.pilotYaw, 0);
+        const cosY = Math.cos(pYaw);
+        const sinY = Math.sin(pYaw);
+        // Invert windsurfMount.ts BOARD_PILOT_OFFSET_SIDE (0.15) & BOARD_PILOT_OFFSET_AFT (0.38)
+        // so windsurfVisual.pilotAnchor lands directly beneath the pilot's world feet.
+        wsScratch.pos.x = finiteOr(trans.pilotWorldPos.x, 0) - (cosY * 0.15 + sinY * 0.38);
         wsScratch.pos.y = transSurfY + (trans.parkedOnWater ? 0.16 : 0.10);
-        wsScratch.pos.z = finiteOr(trans.pilotWorldPos.z, 0);
-        wsScratch.headingRad = finiteOr(trans.pilotYaw, 0);
+        wsScratch.pos.z = finiteOr(trans.pilotWorldPos.z, 0) + (sinY * 0.15 - cosY * 0.38);
+        wsScratch.headingRad = pYaw;
         wsScratch.heelRad = 0;
         wsScratch.pitchRad = 0;
-        wsScratch.sailAngleRad = 0.35;
+        wsScratch.sailAngleRad = -0.35;
         wsScratch.apparentWindSpeed = Math.max(6, Math.hypot(windScratch.x, windScratch.z));
         wsScratch.foiling = false;
         wsScratch.foilHeightM = 0;
@@ -720,7 +872,7 @@ export function createSpeederScene(): SpeederScene {
         wsScratch.jibing = false;
         wsScratch.airtimeSec = 0;
         windsurfVisual.update(wsScratch, safeDt, safeTime);
-        windsurfVisual.group.rotation.set(0, finiteOr(trans.pilotYaw, 0), 0);
+        windsurfVisual.group.rotation.set(0, pYaw, 0);
       } else {
         windsurfVisual.update(params.windsurf, safeDt, safeTime);
         if (isTransitioning) {
@@ -747,9 +899,23 @@ export function createSpeederScene(): SpeederScene {
       lastWindsurfSailSide = 0;
     }
 
-    if (currentPilotMount === 'windsurf' && showWindsurf && rigAlpha > 0.85) {
+    const gripBoomInTrans =
+      isTransitioning && trans.toMode === 'windsurf' && showWindsurf && rigAlpha > 0.25;
+    if (gripBoomInTrans) {
+      pilotPose = 'windsurf_stance';
+      pilotPoseParams.sailSide = windsurfVisual.getSailSide();
+      pilotPoseParams.windPull = clamp(rigAlpha * 0.65, 0.15, 0.65);
+      pilotPoseParams.armReach = clamp(0.45 + rigAlpha * 0.35, 0.45, 0.85);
+      pilotPoseParams.crouch = 0.18;
+    }
+
+    if (
+      showWindsurf &&
+      ((currentPilotMount === 'windsurf' && rigAlpha > 0.85) || gripBoomInTrans)
+    ) {
       // Transform fore/aft grip points along the wishbone boom rail into pilot3d.group local space (zero-GC).
       windsurfVisual.group.updateMatrixWorld(true);
+      pilot3d.group.updateMatrixWorld(true);
       boomForeWorld.set(0, 0, -0.18);
       boomAftWorld.set(0, 0, 0.18);
       windsurfVisual.boomAnchor.localToWorld(boomForeWorld);

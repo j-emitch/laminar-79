@@ -168,6 +168,8 @@ export class DiscoSynthAudio {
   private wsFoilGain: GainNode | null = null;
   private speederPersistentSources: AudioScheduledSourceNode[] = [];
   private speederPersistentNodes: AudioNode[] = [];
+  private trackedSources: AudioScheduledSourceNode[] = [];
+  private trackedNodes: AudioNode[] = [];
   private lastSpeederTrickTime = -10;
   private lastMountFoleyTime = -10;
   private lastPropHitTime = -10;
@@ -342,6 +344,7 @@ export class DiscoSynthAudio {
     src.loopEnd = buf.duration;
     const safeOffset = clamp(offsetSec, 0, Math.max(0, buf.duration - 0.1));
     src.start(0, safeOffset);
+    this.trackedSources.push(src);
     return src;
   }
 
@@ -502,11 +505,14 @@ export class DiscoSynthAudio {
       }
       const cabinConvolver = ctx.createConvolver();
       cabinConvolver.buffer = irBuf;
+      this.trackedNodes.push(cabinConvolver);
       const cabinWet = ctx.createGain();
       cabinWet.gain.value = 0.135;
+      this.trackedNodes.push(cabinWet);
       const cabinHp = ctx.createBiquadFilter();
       cabinHp.type = 'highpass';
       cabinHp.frequency.value = 280;
+      this.trackedNodes.push(cabinHp);
       cabinBus.connect(cabinHp);
       cabinHp.connect(cabinConvolver);
       cabinConvolver.connect(cabinWet);
@@ -554,6 +560,7 @@ export class DiscoSynthAudio {
     choirFormant.connect(choirGain);
     choirGain.connect(cabinBus);
     this.choirGain = choirGain;
+    this.trackedNodes.push(choirFormant);
 
     const choirFreqs = [293.66, 349.23, 440.0, 523.25, 659.25]; // D4 F4 A4 C5 E5
     for (const f of choirFreqs) {
@@ -566,6 +573,8 @@ export class DiscoSynthAudio {
       g.connect(choirFormant);
       osc.start();
       this.choirOscs.push(osc);
+      this.trackedSources.push(osc);
+      this.trackedNodes.push(g);
     }
 
     // Continuous Resonance Lock crystalline harmonic hum (routes to dry headsetBus)
@@ -579,6 +588,7 @@ export class DiscoSynthAudio {
     lockOsc.start();
     this.lockOsc = lockOsc;
     this.lockGain = lockGain;
+    this.trackedSources.push(lockOsc);
 
     // 1. Dynamic Stereo Lamb-Oseen Wake Vortex Phaser Swoosh (decorrelated white noise L/R -> cabinBus)
     const wakeSrcL = this.createLoopSource(ctx, whiteBuf, 0.37);
@@ -1116,6 +1126,46 @@ export class DiscoSynthAudio {
     avionicsOsc.start();
     avionicsSubOsc.start();
     this.avionicsGain = avionicsGain;
+    this.trackedSources.push(
+      ridgeHowlOsc,
+      calderaSubOsc,
+      groundEffectOsc,
+      gStressOsc1,
+      gStressOsc2,
+      waveriderOsc1,
+      waveriderOsc2,
+      agsmStrainOsc,
+      auroraOsc1,
+      auroraOsc2,
+      auroraOsc3,
+      stallShakerOsc,
+      turbineOsc1,
+      turbineOsc2,
+      avionicsOsc,
+      avionicsSubOsc
+    );
+    this.trackedNodes.push(
+      calderaBoilMix,
+      calderaOscMix,
+      groundNoiseMix,
+      gStressNoiseMix,
+      gStressOsc2Mix,
+      gStressToneMix,
+      windSheenMixL,
+      windSheenMixR,
+      waterfallMidMix,
+      stallShakerLp,
+      waveriderOsc2Mix,
+      waveriderNoiseMix,
+      agsmOscMix,
+      reentryCrackleMix,
+      volcanicMidMix,
+      auroraOsc2Mix,
+      auroraOsc3Mix,
+      auroraPadMix,
+      auroraWindMix,
+      avionicsFilter
+    );
 
     // Amphibious Speeder dry bus (direct to masterGain so external speeder rides bypass cockpit cabinConvolver)
     const speederBus = ctx.createGain();
@@ -1203,6 +1253,7 @@ export class DiscoSynthAudio {
     this.wsFoilOsc = wsFoilOsc;
     this.wsFoilGain = wsFoilGain;
     this.speederPersistentSources.push(hbHumOsc1, hbHumOsc2, hbCarveSrc, wsSailSrc, wsFoilSrc, wsFoilOsc);
+    this.trackedSources.push(hbHumOsc1, hbHumOsc2, wsFoilOsc);
     this.speederPersistentNodes.push(
       hbHumOsc2Mix,
       hbHumFilter,
@@ -4090,45 +4141,12 @@ export class DiscoSynthAudio {
    * Idempotently stop/disconnect persistent speeder synthesis nodes and close AudioContext.
    */
   public dispose(): void {
+    const allSources = new Set<AudioScheduledSourceNode>();
+    for (let i = 0; i < this.trackedSources.length; i++) allSources.add(this.trackedSources[i]);
     for (let i = 0; i < this.speederPersistentSources.length; i++) {
-      const src = this.speederPersistentSources[i];
-      try {
-        if (typeof src.stop === 'function') src.stop();
-      } catch {
-        // Ignore already-stopped sources during shutdown.
-      }
-      try {
-        src.disconnect();
-      } catch {
-        // Ignore already-disconnected sources.
-      }
+      allSources.add(this.speederPersistentSources[i]);
     }
-    this.speederPersistentSources.length = 0;
-
-    for (let i = 0; i < this.speederPersistentNodes.length; i++) {
-      try {
-        this.speederPersistentNodes[i].disconnect();
-      } catch {
-        // Ignore already-disconnected nodes.
-      }
-    }
-    this.speederPersistentNodes.length = 0;
-
-    for (let i = 0; i < this.choirOscs.length; i++) {
-      const osc = this.choirOscs[i];
-      try {
-        if (typeof osc.stop === 'function') osc.stop();
-      } catch {
-        // Ignore already-stopped oscillators during shutdown.
-      }
-      try {
-        osc.disconnect();
-      } catch {
-        // Ignore already-disconnected oscillators.
-      }
-    }
-    this.choirOscs.length = 0;
-
+    for (let i = 0; i < this.choirOscs.length; i++) allSources.add(this.choirOscs[i]);
     const nonSpeederOscs: Array<OscillatorNode | null> = [
       this.lockOsc,
       this.groundEffectOsc,
@@ -4148,19 +4166,30 @@ export class DiscoSynthAudio {
     ];
     for (let i = 0; i < nonSpeederOscs.length; i++) {
       const osc = nonSpeederOscs[i];
-      if (!osc) continue;
-      try {
-        if (typeof osc.stop === 'function') osc.stop();
-      } catch {
-        // Ignore already-stopped oscillators during shutdown.
-      }
-      try {
-        osc.disconnect();
-      } catch {
-        // Ignore already-disconnected oscillators.
-      }
+      if (osc) allSources.add(osc);
     }
 
+    for (const src of allSources) {
+      try {
+        if (typeof src.stop === 'function') src.stop();
+      } catch {
+        // Ignore already-stopped sources during shutdown.
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore already-disconnected sources.
+      }
+    }
+    this.trackedSources.length = 0;
+    this.speederPersistentSources.length = 0;
+    this.choirOscs.length = 0;
+
+    const allNodes = new Set<AudioNode>();
+    for (let i = 0; i < this.trackedNodes.length; i++) allNodes.add(this.trackedNodes[i]);
+    for (let i = 0; i < this.speederPersistentNodes.length; i++) {
+      allNodes.add(this.speederPersistentNodes[i]);
+    }
     const nonSpeederNodes: Array<AudioNode | null> = [
       this.compressor,
       this.masterGain,
@@ -4234,13 +4263,17 @@ export class DiscoSynthAudio {
     ];
     for (let i = 0; i < nonSpeederNodes.length; i++) {
       const node = nonSpeederNodes[i];
-      if (!node) continue;
+      if (node) allNodes.add(node);
+    }
+    for (const node of allNodes) {
       try {
         node.disconnect();
       } catch {
         // Ignore already-disconnected nodes.
       }
     }
+    this.trackedNodes.length = 0;
+    this.speederPersistentNodes.length = 0;
 
     this.compressor = null;
     this.masterGain = null;

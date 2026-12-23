@@ -930,6 +930,7 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
   cushionGlow.name = 'velvet_saucer_ground_cushion_halo';
   cushionGlow.rotation.x = -Math.PI * 0.5;
   cushionGlow.position.y = 0.04;
+  cushionGlow.renderOrder = 3;
   group.add(cushionGlow);
 
   // --- Dorsal Collar & Warm Violet Interior Cabin Tub ---

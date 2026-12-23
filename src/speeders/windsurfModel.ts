@@ -1111,6 +1111,7 @@ export function createWindsurfVisual(): WindsurfVisual {
   for (const side of [-1, 1] as const) {
     const ribbon = new THREE.Mesh(tipRibbonGeo, tipRibbonMat);
     ribbon.position.set(side * 0.57, -0.062, 0.48);
+    ribbon.renderOrder = 3;
     foilPod.add(ribbon);
   }
 
@@ -1188,6 +1189,7 @@ export function createWindsurfVisual(): WindsurfVisual {
     // Soft ground-glow halo beneath skate runner
     const halo = new THREE.Mesh(groundHaloGeo, groundHaloMat);
     halo.position.set(side * 0.48, -0.172, 0.04);
+    halo.renderOrder = 2;
     halo.visible = false;
     boardPivot.add(halo);
     skateGlowHalos.push(halo);
@@ -1331,6 +1333,7 @@ export function createWindsurfVisual(): WindsurfVisual {
   );
   const sailMesh = new THREE.Mesh(sailGeo, sailMat);
   sailMesh.name = 'windsurf-mylar-sail';
+  sailMesh.renderOrder = 3;
   mastGroup.add(sailMesh);
 
   // Masthead aero cap + animated telltale wind ribbon
@@ -1408,6 +1411,7 @@ export function createWindsurfVisual(): WindsurfVisual {
   );
   const sprayPoints = new THREE.Points(sprayGeo, sprayMat);
   sprayPoints.name = 'windsurf-spray-plume';
+  sprayPoints.renderOrder = 4;
   sprayPoints.frustumCulled = false;
   group.add(sprayPoints);
 

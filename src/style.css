@@ -57,9 +57,9 @@ body {
   --hmd-amber: #ffca58;
   --hmd-crimson: #ff4b72;
   --hmd-ice: #c4f6ff;
-  --hmd-shadow-cyan: 0 0 2px rgba(2, 10, 14, 0.94), 0 1px 2px rgba(0, 0, 0, 0.92), 0 0 9px rgba(66, 255, 210, 0.56);
-  --hmd-shadow-amber: 0 0 2px rgba(14, 8, 2, 0.94), 0 1px 2px rgba(0, 0, 0, 0.92), 0 0 10px rgba(255, 202, 88, 0.62);
-  --hmd-shadow-crimson: 0 0 2px rgba(20, 2, 8, 0.96), 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 12px rgba(255, 75, 114, 0.78);
+  --hmd-shadow-cyan: 0 0 3px rgba(0, 4, 8, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 9px rgba(66, 255, 210, 0.52);
+  --hmd-shadow-amber: 0 0 3px rgba(10, 4, 0, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 10px rgba(255, 202, 88, 0.56);
+  --hmd-shadow-crimson: 0 0 3px rgba(16, 0, 4, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.88), 1px 0 2px rgba(0, 0, 0, 0.85), -1px 0 2px rgba(0, 0, 0, 0.85), 0 0 12px rgba(255, 75, 114, 0.78);
 }
 
 #hud-root {
@@ -137,9 +137,11 @@ body {
   letter-spacing: 0.09em;
   font-variant-numeric: tabular-nums;
   color: var(--hmd-phosphor);
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(4, 12, 18, 0.58);
+  border: 1px solid rgba(66, 255, 210, 0.22);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -149,10 +151,11 @@ body {
   font-weight: 700;
   font-size: 10.5px;
   letter-spacing: 0.14em;
-  padding: 0;
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(4, 14, 20, 0.62);
+  border: 1px solid rgba(82, 247, 255, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -206,17 +209,19 @@ body {
   letter-spacing: 0.1em;
   font-variant-numeric: tabular-nums;
   color: var(--hmd-amber);
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  padding: 0;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(6, 10, 16, 0.62);
+  border: 1px solid rgba(255, 202, 88, 0.24);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.48);
   text-shadow: var(--hmd-shadow-amber);
 }
 
 .grav-well-marker.distant .grav-well-meta {
   font-size: 8.5px;
-  color: rgba(255, 214, 128, 0.78);
+  color: rgba(255, 224, 148, 0.94);
+  background: rgba(6, 10, 16, 0.54);
+  border-color: rgba(255, 202, 88, 0.18);
 }
 
 .grav-well-title {
@@ -388,7 +393,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.1em;
   font-variant-numeric: tabular-nums;
-  color: rgba(190, 255, 238, 0.82);
+  color: rgba(212, 255, 246, 0.94);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -501,7 +506,7 @@ body {
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.12em;
-  color: rgba(162, 248, 255, 0.78);
+  color: rgba(188, 250, 255, 0.92);
   text-shadow: var(--hmd-shadow-cyan);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -585,6 +590,10 @@ body {
   gap: 5px;
 }
 
+.optical-row[hidden] {
+  display: none;
+}
+
 .optical-compact {
   gap: 4px;
 }
@@ -598,7 +607,7 @@ body {
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.13em;
-  color: rgba(164, 255, 232, 0.72);
+  color: rgba(196, 255, 240, 0.9);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -923,7 +932,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.12em;
   font-variant-numeric: tabular-nums;
-  color: rgba(154, 255, 236, 0.76);
+  color: rgba(196, 255, 242, 0.92);
   text-shadow: var(--hmd-shadow-cyan);
   margin-top: -2px;
 }
@@ -1008,8 +1017,8 @@ body {
 }
 
 .tape-grav-chip.saddle-glow {
-  color: #d7a6ff;
-  text-shadow: 0 0 6px rgba(199, 125, 255, 0.88), 0 1px 2px rgba(0, 0, 0, 0.9);
+  color: #e4c2ff;
+  text-shadow: 0 0 3px rgba(8, 2, 14, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 8px rgba(199, 125, 255, 0.85);
 }
 
 .tape-gzone-chip {

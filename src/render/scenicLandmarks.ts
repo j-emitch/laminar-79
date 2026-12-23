@@ -3290,7 +3290,7 @@ function buildObservatoryDomeLandmark(
   }
 
   // Upper weathered alpine granite-concrete terrace deck pad
-  const padGeo = getSharedCylinder(rBase * 0.86, rBase * 0.82, 1.6, 16);
+  const padGeo = getSharedCylinder(rBase * 0.78, rBase * 0.75, 1.6, 16);
   obsPos.set(0, plinthTopY + 0.8, 0);
   obsQuat.identity();
   obsMat4.compose(obsPos, obsQuat, obsScale);
