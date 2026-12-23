@@ -263,6 +263,21 @@ export const TRIM_ELEVATOR_RAD = 0.095;
 /** Fraction of full stick a full trim wind adds to the T2/T3 pitch channel (rim balance / sheath bias). */
 export const TRIM_PITCH_BIAS = 0.3;
 
+/**
+ * C1-smooth Wieselsberger ground-effect induced-drag multiplier that tapers cleanly
+ * to 1.0 across [1.15 * wingspan, 1.55 * wingspan] (eliminating the C0 step at 1.4 * b).
+ */
+function computeGroundEffectPhi(agl: number, wingspan: number): number {
+  const b = Math.max(0.5, wingspan);
+  if (agl >= 1.55 * b) return 1.0;
+  const rawPhi = Math.min(
+    computeWieselsbergerFactor(agl, b),
+    computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), b)
+  );
+  const fade = smoothstep(1.15 * b, 1.55 * b, agl);
+  return rawPhi + (1.0 - rawPhi) * fade;
+}
+
 export interface SasAugmentation {
   pitch: number;
   roll: number;
@@ -362,15 +377,9 @@ export class BladeElementAero implements AeroModel {
     const trimIncidence = clamp(airTrimPitch, -1, 1) * TRIM_ELEVATOR_RAD;
     const sig = craft.controls.signature; // Air-brake + flap snap (camber boost + speedbrake drag)
 
-    // True Wieselsberger Ground Effect when flying within 1.4 wingspans of terrain
+    // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b]
     const agl = centerFlow.terrainAgl ?? 999;
-    const inGroundEffect = agl < 1.4 * craft.wingspan;
-    const groundEffectPhi = inGroundEffect
-      ? Math.min(
-          computeWieselsbergerFactor(agl, craft.wingspan),
-          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
-        )
-      : 1.0;
+    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan);
 
     let forceBody = vec3(0, 0, 0);
     let torqueBody = vec3(0, 0, 0);
@@ -727,16 +736,10 @@ export class CoandaRadialAero implements AeroModel {
     const reattachThresh = (pumpOn ? 0.96 * 0.88 : 0.96) * iceThreshScale; // Easier reattachment w/ pump; harder w/ icing
     const reattachSpan = Math.max(0.1, reattachThresh - 0.45);
 
-    // True Wieselsberger Ground Effect & smooth Avrocar ground air-cushion boost (< 16m AGL)
+    // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b] & smooth Avrocar air-cushion boost (< 16m AGL)
     const agl = centerFlow.terrainAgl ?? 999;
-    const inGroundEffect = agl < 1.4 * craft.wingspan;
-    const groundEffectPhi = inGroundEffect
-      ? Math.min(
-          computeWieselsbergerFactor(agl, craft.wingspan),
-          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
-        )
-      : 1.0;
-    const groundLiftBoost = inGroundEffect ? 1 + (1 - groundEffectPhi) * 0.18 : 1.0;
+    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan);
+    const groundLiftBoost = 1 + (1 - groundEffectPhi) * 0.18;
     // C1-smooth ground-cushion ramp (no hard jump at agl === 16m!)
     const hoverCushionBoost = 1 + 0.22 * Math.pow(clamp(1 - agl / 16, 0, 1), 1.5);
 
@@ -899,7 +902,7 @@ export class CoandaRadialAero implements AeroModel {
       const wL = field.sample(leftRimWorld, simTime, craft.id).velocity.y + baseDeltaY;
       const wR = field.sample(rightRimWorld, simTime, craft.id).velocity.y + baseDeltaY;
       rimWakeAsym = wR - wL;
-      torqueBody.z += rimWakeAsym * 420;
+      torqueBody.z += rimWakeAsym * 420 * rhoNorm;
     }
 
     // Derive port/starboard Coandă attachment from starboard (+X: sectors 1,2,3) vs port (-X: sectors 5,6,7)
@@ -1009,15 +1012,9 @@ export class PlasmaSheathAero implements AeroModel {
     craft._gkSeparationX = sepX;
 
     const qBody = 0.5 * rho * airspeed * airspeed;
-    // True Wieselsberger Ground Effect when flying within 1.4 wingspans of terrain
+    // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b]
     const agl = centerFlow.terrainAgl ?? 999;
-    const inGroundEffect = agl < 1.4 * craft.wingspan;
-    const groundEffectPhi = inGroundEffect
-      ? Math.min(
-          computeWieselsbergerFactor(agl, craft.wingspan),
-          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
-        )
-      : 1.0;
+    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan);
 
     // Ultra-clean blended MHD wing with Lorentz induced-drag suppression (70% reduction -> L/D ~ 16-22+ in glide!)
     // Plus real temperature-dependent Mach number, Prandtl-Glauert lift scaling & transonic wave-drag rise
@@ -1108,7 +1105,9 @@ export class PlasmaSheathAero implements AeroModel {
       pitchCmdT3 * 8200 * authority -
         craft.omega.x * (3600 + qCapped * 0.32) * highAoADamp - alpha * qCapped * 0.85,
       -yawCmdT3 * 6400 * authority - craft.omega.y * (3100 + qCapped * 0.28) - beta * qCapped * 1.2,
-      -rollCmdT3 * 10500 * authority - craft.omega.z * (3900 + qCapped * 0.34) + wingWakeAsym * 310
+      -rollCmdT3 * 10500 * authority -
+        craft.omega.z * (3900 + qCapped * 0.34) +
+        wingWakeAsym * 310 * rhoNorm
     );
 
     // Positive beta (right sideslip) & positive wingWakeAsym (rightTipW > leftTipW) both raise starboard AoA,
@@ -1222,14 +1221,9 @@ export class WaveriderAero implements AeroModel {
     craft._gkSeparationX = sepX;
 
     const qBody = 0.5 * rho * airspeed * airspeed;
+    // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b]
     const agl = centerFlow.terrainAgl ?? 999;
-    const inGroundEffect = agl < 1.4 * craft.wingspan;
-    const groundEffectPhi = inGroundEffect
-      ? Math.min(
-          computeWieselsbergerFactor(agl, craft.wingspan),
-          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
-        )
-      : 1.0;
+    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan);
 
     // Compressibility & separated drag components:
     // - cd0Base reduced 10% by laminarBoundaryPump (NOT scaled by shock compression!)
@@ -1355,7 +1349,7 @@ export class WaveriderAero implements AeroModel {
       -yawCmd * 6800 * authority - craft.omega.y * (3300 + qCapped * 0.3) - beta * qCapped * 1.35,
       -rollCmd * 11200 * authority -
         craft.omega.z * (4100 + qCapped * 0.36) * transonicDamp +
-        wingWakeAsym * 360
+        wingWakeAsym * 360 * rhoNorm
     );
 
     // Asymmetric port/starboard wing separation & aeroelastic response

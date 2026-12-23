@@ -28,6 +28,7 @@ interface RigidSkinnedPart {
   localMatrix: THREE.Matrix4;
   bone: THREE.Bone;
   boneIndex: number;
+  color?: THREE.Color;
 }
 
 /** Merge multiple rigid bone-attached geometries into a single Three.js SkinnedMesh (1 draw call). */
@@ -36,7 +37,8 @@ function buildRigidSkinnedMesh(
   material: THREE.Material,
   skeleton: THREE.Skeleton,
   castShadow: boolean,
-  receiveShadow: boolean
+  receiveShadow: boolean,
+  useVertexColors = false
 ): THREE.SkinnedMesh {
   const prepared: Array<{
     pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
@@ -45,6 +47,7 @@ function buildRigidSkinnedMesh(
     index: THREE.BufferAttribute | null;
     triCount: number;
     boneIndex: number;
+    color?: THREE.Color;
     tempGeo: THREE.BufferGeometry;
   }> = [];
 
@@ -66,6 +69,7 @@ function buildRigidSkinnedMesh(
       index,
       triCount,
       boneIndex: p.boneIndex,
+      color: p.color,
       tempGeo: g,
     });
   }
@@ -74,12 +78,16 @@ function buildRigidSkinnedMesh(
   const outPos = new Float32Array(outVerts * 3);
   const outNorm = new Float32Array(outVerts * 3);
   const outUv = new Float32Array(outVerts * 2);
+  const outCol = useVertexColors ? new Float32Array(outVerts * 3) : null;
   const outSkinIdx = new Uint16Array(outVerts * 4);
   const outSkinWgt = new Float32Array(outVerts * 4);
 
   let v = 0;
   for (let i = 0; i < prepared.length; i++) {
-    const { pos, norm, uv, index, triCount, boneIndex, tempGeo } = prepared[i];
+    const { pos, norm, uv, index, triCount, boneIndex, color, tempGeo } = prepared[i];
+    const cr = color?.r ?? 1;
+    const cg = color?.g ?? 1;
+    const cb = color?.b ?? 1;
     for (let t = 0; t < triCount; t++) {
       for (let k = 0; k < 3; k++) {
         const src = index ? index.getX(t * 3 + k) : t * 3 + k;
@@ -93,6 +101,11 @@ function buildRigidSkinnedMesh(
           outNorm[p3 + 2] = norm.getZ(src);
         } else {
           outNorm[p3 + 1] = 1;
+        }
+        if (outCol) {
+          outCol[p3] = cr;
+          outCol[p3 + 1] = cg;
+          outCol[p3 + 2] = cb;
         }
         if (uv) {
           const u2 = v * 2;
@@ -112,6 +125,7 @@ function buildRigidSkinnedMesh(
   geo.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  if (outCol) geo.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
   geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(outSkinIdx, 4));
   geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(outSkinWgt, 4));
   geo.computeBoundingSphere();
@@ -148,12 +162,9 @@ interface FingerRig {
 
 interface ArmRig {
   side: -1 | 1;
+  slot: 0 | 1;
   shoulder: THREE.Vector3;
   poleHint: THREE.Vector3;
-  upperArm: THREE.Mesh;
-  forearm: THREE.Mesh;
-  elbowSeam: THREE.Mesh;
-  forearmSeams: THREE.Mesh[];
   handGroup: THREE.Group;
   knuckleLedInst: THREE.InstancedMesh;
   knuckleBaseXs: Float32Array;
@@ -174,6 +185,211 @@ const HAND_MAX_Y_LOCAL = -0.155;
 const WATCH_SEGMENTS = 4;
 
 /**
+ * Merge eligible opaque static MeshStandardMaterial descendants inside `root`
+ * sharing identical maps, finish bucket, and shadow/render flags by baking each
+ * material's linear albedo into a `color` vertex attribute.
+ * Preserves protected nodes, SkinnedMeshes, InstancedMeshes, emissive accents,
+ * transparent materials, and canvas placards verbatim.
+ */
+function mergeStaticPilotByVertexColor(
+  root: THREE.Object3D,
+  protectedObjects: ReadonlySet<THREE.Object3D>,
+  protectedMats: ReadonlySet<THREE.Material>
+): void {
+  root.updateMatrixWorld(true);
+  const rootDet = root.matrixWorld.determinant();
+  if (!Number.isFinite(rootDet) || Math.abs(rootDet) < 1e-12) return;
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  interface Bucket {
+    repMat: THREE.MeshStandardMaterial;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    visible: boolean;
+    meshes: THREE.Mesh[];
+    relMats: THREE.Matrix4[];
+    dets: number[];
+  }
+  const buckets = new Map<string, Bucket>();
+
+  const walk = (obj: THREE.Object3D, parentVis: boolean): void => {
+    if (obj !== root && protectedObjects.has(obj)) return;
+    const vis = obj === root ? true : parentVis && obj.visible;
+    if (
+      obj !== root &&
+      (obj as THREE.Mesh).isMesh &&
+      !(obj as THREE.InstancedMesh).isInstancedMesh &&
+      !(obj as THREE.SkinnedMesh).isSkinnedMesh
+    ) {
+      const m = obj as THREE.Mesh;
+      if (
+        !Array.isArray(m.material) &&
+        m.material instanceof THREE.MeshStandardMaterial &&
+        !protectedMats.has(m.material) &&
+        !m.material.transparent &&
+        !m.material.emissiveMap &&
+        !(m.material.map && m.material.color.getHex() === 0xffffff) &&
+        m.children.length === 0 &&
+        m.geometry.getAttribute('position')
+      ) {
+        const mat = m.material;
+        const matteBucket = mat.roughness >= 0.8 ? 1 : 0;
+        const eHex = mat.emissive.getHex();
+        const key = [
+          m.castShadow ? (mat.map?.uuid ?? '') : '',
+          eHex === 0 || mat.emissiveIntensity <= 0.05 ? 0 : eHex,
+          eHex === 0 || mat.emissiveIntensity <= 0.05 ? 0 : mat.emissiveIntensity.toFixed(2),
+          matteBucket,
+          mat.side,
+          m.castShadow ? 1 : 0,
+          m.renderOrder,
+          vis ? 1 : 0,
+        ].join('|');
+        const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, m.matrixWorld);
+        const det = relMat.determinant();
+        if (Number.isFinite(det) && Math.abs(det) >= 1e-12) {
+          let b = buckets.get(key);
+          if (!b) {
+            b = {
+              repMat: mat,
+              castShadow: m.castShadow,
+              receiveShadow: m.receiveShadow,
+              renderOrder: m.renderOrder,
+              visible: vis,
+              meshes: [],
+              relMats: [],
+              dets: [],
+            };
+            buckets.set(key, b);
+          }
+          if (m.receiveShadow) b.receiveShadow = true;
+          b.meshes.push(m);
+          b.relMats.push(relMat);
+          b.dets.push(det);
+        }
+      }
+    }
+    for (let i = 0; i < obj.children.length; i++) {
+      walk(obj.children[i], vis);
+    }
+  };
+  walk(root, true);
+
+  for (const b of buckets.values()) {
+    if (b.meshes.length < 2) continue;
+    const geos: THREE.BufferGeometry[] = [];
+    const cols: THREE.Color[] = [];
+    let totalVerts = 0;
+    let hasNorm = false;
+    let hasUv = false;
+    let maxRough = b.repMat.roughness;
+    let minEnv = b.repMat.envMapIntensity;
+    for (let i = 0; i < b.meshes.length; i++) {
+      const mesh = b.meshes[i];
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      maxRough = Math.max(maxRough, mat.roughness);
+      minEnv = Math.min(minEnv, mat.envMapIntensity);
+      const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+      src.applyMatrix4(b.relMats[i]);
+      if (b.dets[i] < 0) {
+        const pos = src.getAttribute('position');
+        const swapAttrs = [pos, src.getAttribute('normal'), src.getAttribute('uv')];
+        for (let t = 0; t + 2 < pos.count; t += 3) {
+          for (let a = 0; a < swapAttrs.length; a++) {
+            const attr = swapAttrs[a];
+            if (!attr) continue;
+            const arr = attr.array as Float32Array;
+            for (let k = 0; k < attr.itemSize; k++) {
+              const idx1 = (t + 1) * attr.itemSize + k;
+              const idx2 = (t + 2) * attr.itemSize + k;
+              const tmp = arr[idx1];
+              arr[idx1] = arr[idx2];
+              arr[idx2] = tmp;
+            }
+          }
+        }
+      }
+      const pos = src.getAttribute('position');
+      if (src.getAttribute('normal')) hasNorm = true;
+      if (src.getAttribute('uv')) hasUv = true;
+      totalVerts += pos.count;
+      geos.push(src);
+      cols.push(mat.color);
+    }
+    const posOut = new Float32Array(totalVerts * 3);
+    const colOut = new Float32Array(totalVerts * 3);
+    const normOut = hasNorm ? new Float32Array(totalVerts * 3) : null;
+    const uvOut = hasUv ? new Float32Array(totalVerts * 2) : null;
+    let offset = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const g = geos[i];
+      const p = g.getAttribute('position');
+      const n = g.getAttribute('normal');
+      const u = g.getAttribute('uv');
+      const c = cols[i];
+      for (let v = 0; v < p.count; v++) {
+        const o3 = (offset + v) * 3;
+        posOut[o3] = p.getX(v);
+        posOut[o3 + 1] = p.getY(v);
+        posOut[o3 + 2] = p.getZ(v);
+        colOut[o3] = c.r;
+        colOut[o3 + 1] = c.g;
+        colOut[o3 + 2] = c.b;
+        if (normOut) {
+          if (n) {
+            normOut[o3] = n.getX(v);
+            normOut[o3 + 1] = n.getY(v);
+            normOut[o3 + 2] = n.getZ(v);
+          } else {
+            normOut[o3 + 1] = 1;
+          }
+        }
+        if (uvOut && u) {
+          const o2 = (offset + v) * 2;
+          uvOut[o2] = u.getX(v);
+          uvOut[o2 + 1] = u.getY(v);
+        }
+      }
+      offset += p.count;
+      g.dispose();
+    }
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    mergedGeo.setAttribute('color', new THREE.BufferAttribute(colOut, 3));
+    if (normOut) mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
+    if (uvOut) mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
+
+    const mergedMat = b.repMat.clone();
+    mergedMat.color.setHex(0xffffff);
+    mergedMat.vertexColors = true;
+    mergedMat.roughness = maxRough;
+    mergedMat.envMapIntensity = minEnv;
+    if (!b.castShadow) {
+      mergedMat.map = null;
+      mergedMat.normalMap = null;
+      mergedMat.roughnessMap = null;
+      mergedMat.bumpMap = null;
+      if (mergedMat.emissiveIntensity <= 0.05) {
+        mergedMat.emissive.setHex(0x000000);
+        mergedMat.emissiveIntensity = 0;
+      }
+    }
+
+    const mergedMesh = new THREE.Mesh(mergedGeo, mergedMat);
+    mergedMesh.castShadow = b.castShadow;
+    mergedMesh.receiveShadow = b.receiveShadow;
+    mergedMesh.renderOrder = b.renderOrder;
+    mergedMesh.visible = b.visible;
+    root.add(mergedMesh);
+
+    for (let i = 0; i < b.meshes.length; i++) {
+      b.meshes[i].parent?.remove(b.meshes[i]);
+    }
+  }
+}
+
+/**
  * Single Consistent v1 Operator Body Rig:
  * - Articulated cosmic-disco silver-lame flight sleeves & gloves with elbow/forearm/wrist seams
  * - Sculpted collar, retro-1979 stitched shoulder straps, chest harness plate, G-suit bladders,
@@ -189,6 +405,11 @@ export class EmbodiedPilotRig {
   public readonly group = new THREE.Group();
   private readonly leftArm: ArmRig;
   private readonly rightArm: ArmRig;
+  private readonly upperArmInst: THREE.InstancedMesh;
+  private readonly forearmInst: THREE.InstancedMesh;
+  private readonly elbowSeamInst: THREE.InstancedMesh;
+  private readonly foreSeamAInst: THREE.InstancedMesh;
+  private readonly foreSeamBInst: THREE.InstancedMesh;
   private readonly ledMatL: THREE.MeshStandardMaterial;
   private readonly ledMatR: THREE.MeshStandardMaterial;
   private readonly knuckleMatL: THREE.MeshStandardMaterial;
@@ -200,10 +421,8 @@ export class EmbodiedPilotRig {
   private readonly o2NeedleMat: THREE.MeshStandardMaterial;
   private readonly torsoGroup: THREE.Group;
   private readonly thighGroup: THREE.Group;
-  private readonly chestBladderL: THREE.Mesh;
-  private readonly chestBladderR: THREE.Mesh;
-  private readonly thighBladderL: THREE.Mesh;
-  private readonly thighBladderR: THREE.Mesh;
+  private readonly chestBladderInst: THREE.InstancedMesh;
+  private readonly thighBladderInst: THREE.InstancedMesh;
   private readonly o2NeedlePivot: THREE.Group;
   private readonly gSuitBarPivot: THREE.Group;
   private readonly gSuitBarMesh: THREE.Mesh;
@@ -223,6 +442,7 @@ export class EmbodiedPilotRig {
   private readonly cuffStrapGeo: THREE.TorusGeometry;
   private readonly cuffPipeGeo: THREE.TorusGeometry;
   private readonly wristBellowsGeo: THREE.CylinderGeometry;
+  private readonly wristCapGeo: THREE.SphereGeometry;
   private readonly palmGeo: THREE.ExtrudeGeometry;
   private readonly knuckleGuardGeo: THREE.CapsuleGeometry;
   private readonly knuckleDomeGeo: THREE.SphereGeometry;
@@ -450,6 +670,30 @@ export class EmbodiedPilotRig {
     this.cuffPipeGeo = new THREE.TorusGeometry(0.0445, 0.0024, 6, 18);
     this.wristBellowsGeo = new THREE.CylinderGeometry(0.034, 0.038, 0.022, 14);
     this.wristBellowsGeo.rotateX(Math.PI * 0.5);
+    this.wristCapGeo = new THREE.SphereGeometry(0.0355, 12, 10);
+
+    this.upperArmInst = new THREE.InstancedMesh(this.upperGeo, sleeveMat, 2);
+    this.upperArmInst.castShadow = true;
+    this.upperArmInst.receiveShadow = true;
+    this.upperArmInst.frustumCulled = false;
+    this.forearmInst = new THREE.InstancedMesh(this.foreGeo, sleeveMat, 2);
+    this.forearmInst.castShadow = true;
+    this.forearmInst.receiveShadow = true;
+    this.forearmInst.frustumCulled = false;
+    this.elbowSeamInst = new THREE.InstancedMesh(this.elbowSeamGeo, seamMat, 2);
+    this.elbowSeamInst.castShadow = false;
+    this.elbowSeamInst.frustumCulled = false;
+    this.foreSeamAInst = new THREE.InstancedMesh(this.foreSeamGeo, seamMat, 2);
+    this.foreSeamAInst.frustumCulled = false;
+    this.foreSeamBInst = new THREE.InstancedMesh(this.foreSeamGeo, pipingMat, 2);
+    this.foreSeamBInst.frustumCulled = false;
+    this.group.add(
+      this.upperArmInst,
+      this.forearmInst,
+      this.elbowSeamInst,
+      this.foreSeamAInst,
+      this.foreSeamBInst
+    );
 
     // Sculpted beveled rounded-contour palm geometry (replaces boxy prism!)
     const palmShape = new THREE.Shape();
@@ -488,7 +732,7 @@ export class EmbodiedPilotRig {
 
     this.leftArm = this.buildArm(
       -1,
-      sleeveMat,
+      0,
       gloveMat,
       this.knuckleMatL,
       seamMat,
@@ -500,7 +744,7 @@ export class EmbodiedPilotRig {
     );
     this.rightArm = this.buildArm(
       1,
-      sleeveMat,
+      1,
       gloveMat,
       this.knuckleMatR,
       seamMat,
@@ -571,7 +815,7 @@ export class EmbodiedPilotRig {
     const chestBladderGeo = new THREE.CapsuleGeometry(0.04, 0.09, 6, 12);
     chestBladderGeo.scale(1.04, 1.0, 0.42);
 
-    const chestBladders: THREE.Mesh[] = [];
+    const chestBladders: THREE.Matrix4[] = [];
     for (const side of [-1, 1] as const) {
       const shoulderPad = new THREE.Mesh(shoulderGeo, sleeveMat);
       shoulderPad.position.set(side * 0.268, -0.302, -0.028);
@@ -603,15 +847,19 @@ export class EmbodiedPilotRig {
       this.torsoGroup.add(strapGroup);
 
       // Bilateral G-suit chest inflation bladders flanking sternum on upper anterior chest
-      const bladder = new THREE.Mesh(chestBladderGeo, this.bladderMat);
-      bladder.position.set(side * 0.112, -0.398, -0.168);
-      bladder.rotation.set(0.58, -side * 0.14, -side * 0.08);
-      bladder.receiveShadow = true;
-      this.torsoGroup.add(bladder);
-      chestBladders.push(bladder);
+      this.tmpInstPos.set(side * 0.112, -0.398, -0.168);
+      this.tmpInstQuat.setFromEuler(this.tmpLeftRot.set(0.58, -side * 0.14, -side * 0.08));
+      this.tmpInstScale.set(1, 1, 1);
+      this.tmpInstMat4.compose(this.tmpInstPos, this.tmpInstQuat, this.tmpInstScale);
+      chestBladders.push(this.tmpInstMat4.clone());
     }
-    this.chestBladderL = chestBladders[0];
-    this.chestBladderR = chestBladders[1];
+    this.chestBladderInst = new THREE.InstancedMesh(chestBladderGeo, this.bladderMat, 2);
+    this.chestBladderInst.receiveShadow = true;
+    this.chestBladderInst.frustumCulled = false;
+    this.chestBladderInst.setMatrixAt(0, chestBladders[0]);
+    this.chestBladderInst.setMatrixAt(1, chestBladders[1]);
+    this.chestBladderInst.instanceMatrix.needsUpdate = true;
+    this.torsoGroup.add(this.chestBladderInst);
 
     // Ribbed pneumatic O2 & G-suit supply hose curving cleanly from lowered collar flange to chest plate side edge
     const hoseCurve = new THREE.CatmullRomCurve3([
@@ -741,7 +989,7 @@ export class EmbodiedPilotRig {
     const kneePadGeo = new THREE.SphereGeometry(0.052, 12, 10);
     kneePadGeo.scale(1.02, 0.72, 1.15);
 
-    const thighBladders: THREE.Mesh[] = [];
+    const thighBladders: THREE.Matrix4[] = [];
     for (const side of [-1, 1] as const) {
       const txBase = side * 0.142;
       const thigh = new THREE.Mesh(thighGeo, sleeveMat);
@@ -762,11 +1010,11 @@ export class EmbodiedPilotRig {
       this.thighGroup.add(strapRear, strapFront, buckle);
 
       // G-suit thigh inflation bladder pad resting along top of each thigh
-      const tBladder = new THREE.Mesh(thighBladderGeo, this.bladderMat);
-      tBladder.position.set(txBase, -0.456, -0.29);
-      tBladder.rotation.set(0.06, -side * 0.08, 0);
-      this.thighGroup.add(tBladder);
-      thighBladders.push(tBladder);
+      this.tmpInstPos.set(txBase, -0.456, -0.29);
+      this.tmpInstQuat.setFromEuler(this.tmpLeftRot.set(0.06, -side * 0.08, 0));
+      this.tmpInstScale.set(1, 1, 1);
+      this.tmpInstMat4.compose(this.tmpInstPos, this.tmpInstQuat, this.tmpInstScale);
+      thighBladders.push(this.tmpInstMat4.clone());
 
       // Sculpted dark-leather armored knee-pad capping distal thigh
       const kneePad = new THREE.Mesh(kneePadGeo, cuffMat);
@@ -774,8 +1022,12 @@ export class EmbodiedPilotRig {
       kneePad.rotation.set(0.22, -side * 0.08, 0);
       this.thighGroup.add(kneePad);
     }
-    this.thighBladderL = thighBladders[0];
-    this.thighBladderR = thighBladders[1];
+    this.thighBladderInst = new THREE.InstancedMesh(thighBladderGeo, this.bladderMat, 2);
+    this.thighBladderInst.frustumCulled = false;
+    this.thighBladderInst.setMatrixAt(0, thighBladders[0]);
+    this.thighBladderInst.setMatrixAt(1, thighBladders[1]);
+    this.thighBladderInst.instanceMatrix.needsUpdate = true;
+    this.thighGroup.add(this.thighBladderInst);
 
     // Slim retro-1979 left knee-board chart frame (angled gently upward for crisp legibility at -34°)
     const kneeBoardGroup = new THREE.Group();
@@ -803,20 +1055,30 @@ export class EmbodiedPilotRig {
     this.group.add(this.thighGroup);
 
     // Batch static pilot-rig subtrees while preserving all animated bladders, gauges, collar, fingers, thumbs, knuckle LEDs & watch LEDs.
+    const pilotDynamicMats = new Set<THREE.Material>([
+      this.bladderMat,
+      this.knuckleMatL,
+      this.knuckleMatR,
+      this.ledMatL,
+      this.ledMatR,
+      this.chestLedMat,
+      this.gSuitBarMat,
+      this.o2NeedleMat,
+    ]);
     const torsoProtected = new Set<THREE.Object3D>([
       collarMesh,
-      this.chestBladderL,
-      this.chestBladderR,
+      this.chestBladderInst,
       this.o2NeedlePivot,
       this.gSuitBarPivot,
     ]);
     batchStaticSubtree(this.torsoGroup, { protectedObjects: torsoProtected });
+    mergeStaticPilotByVertexColor(this.torsoGroup, torsoProtected, pilotDynamicMats);
 
     const thighProtected = new Set<THREE.Object3D>([
-      this.thighBladderL,
-      this.thighBladderR,
+      this.thighBladderInst,
     ]);
     batchStaticSubtree(this.thighGroup, { protectedObjects: thighProtected });
+    mergeStaticPilotByVertexColor(this.thighGroup, thighProtected, pilotDynamicMats);
 
     const sharedArmGeos = new Set<THREE.BufferGeometry>([
       this.upperGeo,
@@ -827,6 +1089,7 @@ export class EmbodiedPilotRig {
       this.cuffStrapGeo,
       this.cuffPipeGeo,
       this.wristBellowsGeo,
+      this.wristCapGeo,
       this.palmGeo,
       this.knuckleGuardGeo,
       this.knuckleDomeGeo,
@@ -842,19 +1105,23 @@ export class EmbodiedPilotRig {
       if (arm.watchInst) s.add(arm.watchInst);
       return s;
     };
+    const leftHandProtected = buildHandProtected(this.leftArm);
     batchStaticSubtree(this.leftArm.handGroup, {
-      protectedObjects: buildHandProtected(this.leftArm),
+      protectedObjects: leftHandProtected,
       sharedCacheGeometries: sharedArmGeos,
     });
+    mergeStaticPilotByVertexColor(this.leftArm.handGroup, leftHandProtected, pilotDynamicMats);
+    const rightHandProtected = buildHandProtected(this.rightArm);
     batchStaticSubtree(this.rightArm.handGroup, {
-      protectedObjects: buildHandProtected(this.rightArm),
+      protectedObjects: rightHandProtected,
       sharedCacheGeometries: new Set<THREE.BufferGeometry>([this.jointBeadGeo, this.ledNodeGeo]),
     });
+    mergeStaticPilotByVertexColor(this.rightArm.handGroup, rightHandProtected, pilotDynamicMats);
   }
 
   private buildArm(
     side: -1 | 1,
-    sleeveMat: THREE.Material,
+    slot: 0 | 1,
     gloveMat: THREE.Material,
     knuckleMat: THREE.Material,
     seamMat: THREE.Material,
@@ -864,37 +1131,22 @@ export class EmbodiedPilotRig {
     ledMat: THREE.Material,
     hasWatch: boolean
   ): ArmRig {
-    const upperArm = new THREE.Mesh(this.upperGeo, sleeveMat);
-    upperArm.castShadow = true;
-    upperArm.receiveShadow = true;
-    const forearm = new THREE.Mesh(this.foreGeo, sleeveMat);
-    forearm.castShadow = true;
-    forearm.receiveShadow = true;
-    const elbowSeam = new THREE.Mesh(this.elbowSeamGeo, seamMat);
-    elbowSeam.castShadow = true;
-
-    // 2 articulated forearm ribbed seam collars positioned unscaled along forearm axis
-    const foreSeamA = new THREE.Mesh(this.foreSeamGeo, seamMat);
-    const foreSeamB = new THREE.Mesh(this.foreSeamGeo, pipingMat);
-    foreSeamB.scale.setScalar(0.92);
-    this.group.add(upperArm, forearm, elbowSeam, foreSeamA, foreSeamB);
-
     const handGroup = new THREE.Group();
 
-    // Wrist articulation bellows + flared stitched dark-leather gauntlet cuff + buckle strap
+    // Wrist articulation bellows + rounded wrist-joint cap sealing flat forearm end-cap at steep gimbal pitch
     const wristBellows = new THREE.Mesh(this.wristBellowsGeo, seamMat);
     wristBellows.position.set(0, 0, 0.017);
-    handGroup.add(wristBellows);
+    const wristCap = new THREE.Mesh(this.wristCapGeo, seamMat);
+    wristCap.position.set(0, 0, 0.052);
+    handGroup.add(wristBellows, wristCap);
 
     const cuff = new THREE.Mesh(this.cuffGeo, cuffMat);
     cuff.position.set(0, 0, 0.052);
-    cuff.castShadow = true;
     cuff.receiveShadow = true;
     handGroup.add(cuff);
 
     const cuffStrap = new THREE.Mesh(this.cuffStrapGeo, cuffMat);
     cuffStrap.position.set(0, 0, 0.033);
-    cuffStrap.castShadow = true;
     cuffStrap.receiveShadow = true;
     const cuffBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.007, 0.014), pipingMat);
     cuffBuckle.position.set(side * 0.014, 0.042, 0.033);
@@ -923,7 +1175,6 @@ export class EmbodiedPilotRig {
         })
       );
       watchCase.position.set(0.011, 0.042, 0.052);
-      watchCase.castShadow = true;
       handGroup.add(watchCase);
 
       const watchBezelMat = new THREE.MeshStandardMaterial({
@@ -986,7 +1237,6 @@ export class EmbodiedPilotRig {
     const knuckleGuard = new THREE.Mesh(this.knuckleGuardGeo, cuffMat);
     knuckleGuard.position.set(0, 0.0105, -0.052);
     knuckleGuard.scale.set(1, 0.72, 1.05);
-    knuckleGuard.castShadow = true;
     knuckleGuard.receiveShadow = true;
     handGroup.add(knuckleGuard);
 
@@ -998,7 +1248,6 @@ export class EmbodiedPilotRig {
     dorsalPatch.rotation.z = Math.PI * 0.5;
     dorsalPatch.scale.set(0.32, 1, 0.95);
     dorsalPatch.position.set(0, 0.0115, -0.024);
-    dorsalPatch.castShadow = true;
     dorsalPatch.receiveShadow = true;
     handGroup.add(dorsalPatch);
 
@@ -1054,7 +1303,6 @@ export class EmbodiedPilotRig {
       const knuckleDome = new THREE.Mesh(this.knuckleDomeGeo, knuckleMat);
       knuckleDome.position.set(fx, 0.0075, -0.058);
       knuckleDome.scale.set(0.95, 0.78, 0.95);
-      knuckleDome.castShadow = true;
       handGroup.add(knuckleDome);
 
       const bezel = new THREE.Mesh(this.ledBezelGeo, seamMat);
@@ -1189,10 +1437,23 @@ export class EmbodiedPilotRig {
     // Compute bone rest matrices in handGroup local space (before attaching handGroup to this.group)
     handGroup.updateMatrixWorld(true);
     const handSkeleton = new THREE.Skeleton(bones);
+    const gloveCol = (gloveMat as THREE.MeshStandardMaterial).color;
+    const beadCol = (cuffMat as THREE.MeshStandardMaterial).color;
+    const padCol = (gripPadMat as THREE.MeshStandardMaterial).color;
+    const combinedParts: RigidSkinnedPart[] = [
+      ...gloveParts.map((p) => ({ ...p, color: gloveCol })),
+      ...beadParts.map((p) => ({ ...p, color: beadCol })),
+      ...padParts.map((p) => ({ ...p, color: padCol })),
+    ];
+    const handSkinMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.68,
+      metalness: 0.24,
+      envMapIntensity: 0.30,
+    });
     handGroup.add(
-      buildRigidSkinnedMesh(gloveParts, gloveMat, handSkeleton, true, false),
-      buildRigidSkinnedMesh(beadParts, cuffMat, handSkeleton, false, false),
-      buildRigidSkinnedMesh(padParts, gripPadMat, handSkeleton, false, false)
+      buildRigidSkinnedMesh(combinedParts, handSkinMat, handSkeleton, false, false, true)
     );
     for (let i = 0; i < tempGeos.length; i++) {
       tempGeos[i].dispose();
@@ -1202,12 +1463,9 @@ export class EmbodiedPilotRig {
 
     return {
       side,
+      slot,
       shoulder: new THREE.Vector3(side * 0.285, -0.295, -0.02),
       poleHint: new THREE.Vector3(side * 0.44, -0.54, -0.12),
-      upperArm,
-      forearm,
-      elbowSeam,
-      forearmSeams: [foreSeamA, foreSeamB],
       handGroup,
       knuckleLedInst,
       knuckleBaseXs,
@@ -1349,10 +1607,22 @@ export class EmbodiedPilotRig {
     this.gSuitInflation += (targetSuitInflation - this.gSuitInflation) * (1 - Math.exp(-safeDt * 6.0));
     const bladderExpand = 1 + this.gSuitInflation * 0.36;
     const bladderWidth = 1 + this.gSuitInflation * 0.08;
-    this.chestBladderL.scale.set(bladderWidth, 1, bladderExpand);
-    this.chestBladderR.scale.set(bladderWidth, 1, bladderExpand);
-    this.thighBladderL.scale.set(bladderWidth, bladderExpand, 1);
-    this.thighBladderR.scale.set(bladderWidth, bladderExpand, 1);
+    for (let sIdx = 0; sIdx < 2; sIdx++) {
+      const side = sIdx === 0 ? -1 : 1;
+      this.tmpInstPos.set(side * 0.112, -0.398, -0.168);
+      this.tmpInstQuat.setFromEuler(this.tmpLeftRot.set(0.58, -side * 0.14, -side * 0.08));
+      this.tmpInstScale.set(bladderWidth, 1, bladderExpand);
+      this.tmpInstMat4.compose(this.tmpInstPos, this.tmpInstQuat, this.tmpInstScale);
+      this.chestBladderInst.setMatrixAt(sIdx, this.tmpInstMat4);
+
+      this.tmpInstPos.set(side * 0.142, -0.456, -0.29);
+      this.tmpInstQuat.setFromEuler(this.tmpLeftRot.set(0.06, -side * 0.08, 0));
+      this.tmpInstScale.set(bladderWidth, bladderExpand, 1);
+      this.tmpInstMat4.compose(this.tmpInstPos, this.tmpInstQuat, this.tmpInstScale);
+      this.thighBladderInst.setMatrixAt(sIdx, this.tmpInstMat4);
+    }
+    this.chestBladderInst.instanceMatrix.needsUpdate = true;
+    this.thighBladderInst.instanceMatrix.needsUpdate = true;
     this.bladderMat.color.lerpColors(
       this.bladderBaseColor,
       this.bladderInflateColor,
@@ -1889,14 +2159,23 @@ export class EmbodiedPilotRig {
     return out;
   }
 
-  private orientLimb(mesh: THREE.Mesh, from: THREE.Vector3, to: THREE.Vector3): void {
+  private orientLimb(
+    inst: THREE.InstancedMesh,
+    slot: 0 | 1,
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    outQuat?: THREE.Quaternion
+  ): void {
     this.limbMid.addVectors(from, to).multiplyScalar(0.5);
     this.limbDir.subVectors(to, from);
     const len = Math.max(0.01, this.limbDir.length());
-    mesh.position.copy(this.limbMid);
-    mesh.scale.set(1, len, 1);
+    this.tmpInstScale.set(1, len, 1);
     this.limbDir.multiplyScalar(1 / len);
-    mesh.quaternion.setFromUnitVectors(UP_AXIS, this.limbDir);
+    this.tmpInstQuat.setFromUnitVectors(UP_AXIS, this.limbDir);
+    if (outQuat) outQuat.copy(this.tmpInstQuat);
+    this.tmpInstMat4.compose(this.limbMid, this.tmpInstQuat, this.tmpInstScale);
+    inst.setMatrixAt(slot, this.tmpInstMat4);
+    inst.instanceMatrix.needsUpdate = true;
   }
 
   private applyArmIK(
@@ -1933,8 +2212,8 @@ export class EmbodiedPilotRig {
     // Elbows brace tighter inward under high-G load & AGSM, flare limp outward on G-LOC
     this.ikPoleAdjusted.x -= arm.side * (Math.max(0, gStrain) * 0.032 - slump * 0.04);
 
-    // Terminate each sleeve inside the cuff, not through the moving palm.
-    const wrist = this.wrist.set(0, 0, 0.063).applyEuler(handEuler).add(handTarget);
+    // Seat each sleeve end-cap inside the rounded wristCap & cuff center (z=0.052), zero exposed cap edge.
+    const wrist = this.wrist.set(0, 0, 0.052).applyEuler(handEuler).add(handTarget);
     const elbow = this.solveTwoBoneElbow(
       this.ikShoulderAdjusted,
       wrist,
@@ -1944,20 +2223,25 @@ export class EmbodiedPilotRig {
       this.ikElbow
     );
 
-    this.orientLimb(arm.upperArm, this.ikShoulderAdjusted, elbow);
-    this.orientLimb(arm.forearm, elbow, wrist);
+    this.orientLimb(this.upperArmInst, arm.slot, this.ikShoulderAdjusted, elbow);
+    this.orientLimb(this.forearmInst, arm.slot, elbow, wrist, this.tmpInstQuat);
 
     // Seat elbow seam collar & unscaled forearm ribbed seam rings cleanly along the arm
-    arm.elbowSeam.position.copy(elbow);
-    arm.elbowSeam.quaternion.copy(arm.forearm.quaternion);
+    this.tmpInstScale.set(1, 1, 1);
+    this.tmpInstMat4.compose(elbow, this.tmpInstQuat, this.tmpInstScale);
+    this.elbowSeamInst.setMatrixAt(arm.slot, this.tmpInstMat4);
+    this.elbowSeamInst.instanceMatrix.needsUpdate = true;
 
     this.seamPos.lerpVectors(elbow, wrist, 0.36);
-    arm.forearmSeams[0].position.copy(this.seamPos);
-    arm.forearmSeams[0].quaternion.copy(arm.forearm.quaternion);
+    this.tmpInstMat4.compose(this.seamPos, this.tmpInstQuat, this.tmpInstScale);
+    this.foreSeamAInst.setMatrixAt(arm.slot, this.tmpInstMat4);
+    this.foreSeamAInst.instanceMatrix.needsUpdate = true;
 
     this.seamPos.lerpVectors(elbow, wrist, 0.72);
-    arm.forearmSeams[1].position.copy(this.seamPos);
-    arm.forearmSeams[1].quaternion.copy(arm.forearm.quaternion);
+    this.tmpInstScale.setScalar(0.92);
+    this.tmpInstMat4.compose(this.seamPos, this.tmpInstQuat, this.tmpInstScale);
+    this.foreSeamBInst.setMatrixAt(arm.slot, this.tmpInstMat4);
+    this.foreSeamBInst.instanceMatrix.needsUpdate = true;
 
     arm.handGroup.position.copy(handTarget);
     arm.handGroup.rotation.copy(handEuler);
@@ -2019,7 +2303,7 @@ export class EmbodiedPilotRig {
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    const geos = new Set<THREE.BufferGeometry>([this.jointBeadGeo]);
+    const geos = new Set<THREE.BufferGeometry>([this.jointBeadGeo, this.wristCapGeo]);
     const mats = new Set<THREE.Material>();
     const insts = new Set<THREE.InstancedMesh>();
     const skels = new Set<THREE.Skeleton>();

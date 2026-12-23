@@ -197,6 +197,7 @@ export function createSpeederScene(): SpeederScene {
   let camYawSmoothed = 0;
   let camInitialized = false;
   let lastTierAccentHex = -1;
+  let lastWindsurfSailSide: -1 | 1 | 0 = 0;
 
   function attachPilot(target: PilotMountTarget): void {
     if (currentPilotMount === target) return;
@@ -356,15 +357,17 @@ export function createSpeederScene(): SpeederScene {
       emitted++;
       const side = emitted % 2 === 0 ? 1 : -1;
       const spread = 0.25 + ((emitted * 0.37) % 0.65);
-      sprayPos.x = activePos.x + sinY * 0.85 + rightX * side * (isFoil ? 0.28 : 0.42);
-      sprayPos.y = activePos.y - (isFoil ? 0.25 : 0.38);
-      sprayPos.z = activePos.z + cosY * 0.85 + rightZ * side * (isFoil ? 0.28 : 0.42);
+      const spread01 = clamp((spread - 0.25) / 0.65, 0, 1);
+      const latOut = isFoil ? 0.55 + spread01 * 0.25 : 0.6 + spread01 * 0.25;
+      sprayPos.x = activePos.x + sinY * 1.25 + rightX * side * latOut;
+      sprayPos.y = activePos.y - (isFoil ? 0.32 : 0.40);
+      sprayPos.z = activePos.z + cosY * 1.25 + rightZ * side * latOut;
 
       sprayVel.x = -activeVel.x * 0.15 + rightX * side * (1.2 + spread * 1.4);
-      sprayVel.y = 1.15 + intensity * 2.1 + spread * 0.7;
+      sprayVel.y = clamp(0.35 + intensity * 0.55 + spread01 * 0.25, 0.35, 1.15);
       sprayVel.z = -activeVel.z * 0.15 + rightZ * side * (1.2 + spread * 1.4);
 
-      waveSpray.emit(sprayPos, sprayVel, clamp(intensity * 0.72, 0.18, 0.75), colorHex);
+      waveSpray.emit(sprayPos, sprayVel, clamp(intensity * 0.62, 0.16, 0.62), colorHex);
     }
   }
 
@@ -492,7 +495,12 @@ export function createSpeederScene(): SpeederScene {
       pilotPoseParams.leanX = 0;
       pilotPoseParams.leanZ = 0;
       pilotPoseParams.crouch = trans.pilotPose === 'boarding_climb' ? 0.35 : 0.05;
-      pilotPoseParams.armReach = trans.pilotPose === 'boarding_climb' ? 0.65 : 0.1;
+      pilotPoseParams.armReach =
+        trans.pilotPose === 'boarding_climb'
+          ? trans.craftTier === 'velvet_saucer'
+            ? 0.25
+            : 0.65
+          : 0.1;
       pilotPoseParams.sailSide = 1;
       pilotPoseParams.windPull = 0;
       pilotPoseParams.walkPhase = safeTime * 5.2;
@@ -541,12 +549,10 @@ export function createSpeederScene(): SpeederScene {
 
       const speed = Math.hypot(ws.vel.x, ws.vel.y, ws.vel.z);
       const speedNorm = clamp(speed / 30, 0, 1);
-      const sailSide = ws.sailAngleRad >= 0 ? 1 : -1;
       pilotPoseParams.leanX = clamp(-ws.heelRad * 1.6, -1, 1);
       pilotPoseParams.leanZ = clamp(ws.pitchRad * 1.2, -1, 1);
       pilotPoseParams.crouch = clamp(0.16 + speedNorm * 0.25 + (ws.foiling ? 0.12 : 0), 0, 1);
       pilotPoseParams.armReach = clamp(0.55 + clamp(ws.apparentWindSpeed / 24, 0, 0.45), 0, 1);
-      pilotPoseParams.sailSide = sailSide;
       pilotPoseParams.windPull = clamp(ws.apparentWindSpeed / 22, 0, 1);
       pilotPoseParams.walkPhase = 0;
       pilotPoseParams.breathRateHz = 0.28 + speedNorm * 0.24;
@@ -581,6 +587,18 @@ export function createSpeederScene(): SpeederScene {
       windsurfVisual.group.visible = true;
     } else {
       windsurfVisual.group.visible = false;
+    }
+
+    let pilotDt = safeDt;
+    if (currentPilotMount === 'windsurf' && showWindsurf) {
+      const nextSide = windsurfVisual.getSailSide();
+      pilotPoseParams.sailSide = nextSide;
+      if (lastWindsurfSailSide !== 0 && nextSide !== lastWindsurfSailSide) {
+        pilotDt = 0;
+      }
+      lastWindsurfSailSide = nextSide;
+    } else {
+      lastWindsurfSailSide = 0;
     }
 
     if (currentPilotMount === 'windsurf' && showWindsurf && rigAlpha > 0.85) {
@@ -618,7 +636,7 @@ export function createSpeederScene(): SpeederScene {
     }
 
     if (currentPilotMount !== 'none') {
-      pilot3d.update(pilotPose, pilotPoseParams, safeDt, safeTime);
+      pilot3d.update(pilotPose, pilotPoseParams, pilotDt, safeTime);
     }
 
     if (waveSpray) {
@@ -690,7 +708,7 @@ export function createSpeederScene(): SpeederScene {
         dist = (isWindsurf ? 6.2 : 4.15) + activeBoost * 0.55;
         height = isWindsurf ? 1.85 : 1.3;
         side = isWindsurf
-          ? (params.windsurf.sailAngleRad >= 0 ? -1.4 : 1.4)
+          ? (windsurfVisual.getSailSide() >= 0 ? -1.4 : 1.4)
           : clamp(-params.hoverboard.carveAngle * 0.85, -1.1, 1.1) + 0.6;
         lookAhead = isWindsurf ? 6.6 : 6.0;
         lookY = isWindsurf ? 1.9 : 0.95;

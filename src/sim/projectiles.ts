@@ -109,7 +109,11 @@ export function stepHarmonicDiscs(
 
     // 1. Aerodynamic drag + shear-wind entrainment (pulls disc into ambient jetstream/wake!)
     const dragAcc = vScale(vRel, -dragCoeff * speedRel * flow.density);
-    const entrainmentAcc = vScale(vSub(flow.velocity, disc.vel), 0.14 * (1 + flow.shearProximity * 2.4));
+    const rhoNorm = clamp(flow.density / 1.225, 0, 2);
+    const entrainmentAcc =
+      rhoNorm === 0
+        ? vec3(0, 0, 0)
+        : vScale(vSub(flow.velocity, disc.vel), 0.14 * (1 + flow.shearProximity * 2.4) * rhoNorm);
 
     // 2. Aerodynamic Magnus Force: spin vector x relative velocity
     const omegaVec = vScale(disc.spinAxis, disc.spinRate);

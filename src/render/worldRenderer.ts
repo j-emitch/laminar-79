@@ -17,7 +17,7 @@ import {
   type HelmetVisorSystem,
 } from '../cockpit/helmetVisor';
 import { FrameGovernor } from '../perf/frameGovernor';
-import { disposeSharedPrimitiveCache } from '../perf/geometryOptimizer';
+import { batchStaticSubtree, disposeSharedPrimitiveCache } from '../perf/geometryOptimizer';
 import {
   CachedEnvMapRegistry,
   computeClimateCacheKey,
@@ -332,6 +332,11 @@ export class WorldRenderer {
 
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
+  private cockpitSunLight: THREE.DirectionalLight | null = null;
+  private readonly cockpitShadowLayerCam = new THREE.PerspectiveCamera();
+  private readonly mirrorPropVisScratch: boolean[] = [];
+  private readonly mirrorOuterVisScratch: boolean[] = [];
+  private outerTerrainMeshes: THREE.Mesh[] = [];
   private passageSky?: ReturnType<typeof expeditionSky>;
   private surveyVisual?: ReturnType<typeof surveyScenery>;
   private skyDome!: SkyDomeHandle;
@@ -405,6 +410,9 @@ export class WorldRenderer {
   private readonly mirrorRT: THREE.WebGLRenderTarget;
   private readonly mirrorCamera: THREE.PerspectiveCamera;
   private mirrorFrameCounter = 0;
+  private mirrorHasRendered = false;
+  private readonly shadowScratchRT: THREE.WebGLRenderTarget;
+  private readonly shadowDummyMat: THREE.MeshBasicMaterial;
 
   private shearMeshes: ShearLayerVisual[] = [];
   private thermalVisuals: ThermalVisual[] = [];
@@ -585,6 +593,7 @@ export class WorldRenderer {
     );
     this.camera.rotation.order = 'YXZ';
     this.camera.position.set(0, 0.06, 0.08);
+    this.cockpitShadowLayerCam.layers.set(1);
     this.playerAnchor.add(this.camera);
 
     // Live Rear-View Mirror RenderTarget (256x96) + rear-facing camera looking strictly aft (+Z)
@@ -597,8 +606,18 @@ export class WorldRenderer {
     this.mirrorCamera.position.set(0, 0.35, 0.45);
     this.mirrorCamera.rotation.set(0, Math.PI, 0);
     this.playerAnchor.add(this.mirrorCamera);
+    this.shadowScratchRT = new THREE.WebGLRenderTarget(1, 1, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      format: THREE.RGBAFormat,
+    });
+    this.shadowDummyMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: false,
+    });
 
     this.activeCockpit = buildCockpitForTier('sol_drifter');
+    this.configureCockpitShadowLayer(this.activeCockpit);
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
@@ -1046,6 +1065,10 @@ export class WorldRenderer {
         group.add(pip);
       }
 
+      batchStaticSubtree(group, {
+        sharedCacheGeometries: new Set([this.gateLeadInGeo, this.gateLeadInPipGeo]),
+      });
+
       group.visible = false;
       this.scene.add(group);
       this.leadInRings.push({ group, mat });
@@ -1140,6 +1163,7 @@ export class WorldRenderer {
     this.sunLight = new THREE.DirectionalLight(0xfff4dc, 1.66);
     this.sunLight.position.set(-900, 820, -1100);
     this.sunLight.castShadow = true;
+    this.sunLight.shadow.autoUpdate = false;
     this.sunLight.shadow.mapSize.set(2048, 2048);
     this.sunLight.shadow.camera.left = -340;
     this.sunLight.shadow.camera.right = 340;
@@ -2155,13 +2179,33 @@ export class WorldRenderer {
     this.encounterDisposables = [];
   }
 
+  private configureCockpitShadowLayer(cockpit: ActiveCockpit): void {
+    let sunBounce: THREE.DirectionalLight | null = null;
+    cockpit.root.traverse((obj) => {
+      if (obj instanceof THREE.Light || obj.castShadow === true) {
+        obj.layers.enable(1);
+      }
+      if (obj instanceof THREE.DirectionalLight && obj.castShadow) {
+        obj.shadow.autoUpdate = false;
+        if (sunBounce === null) {
+          sunBounce = obj;
+        }
+      }
+    });
+    this.cockpitSunLight = sunBounce;
+  }
+
   private disposeCockpit(cockpit: ActiveCockpit): void {
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     const insts = new Set<THREE.InstancedMesh>();
+    const lights = new Set<THREE.Light>();
     cockpit.root.traverse((obj) => {
       if (obj instanceof THREE.InstancedMesh) {
         insts.add(obj);
+      }
+      if (obj instanceof THREE.Light) {
+        lights.add(obj);
       }
       const geo = (obj as { geometry?: unknown }).geometry;
       if (geo instanceof THREE.BufferGeometry) {
@@ -2176,6 +2220,8 @@ export class WorldRenderer {
         mats.add(rawMat);
       }
     });
+    for (const light of lights) light.dispose();
+    this.cockpitSunLight = null;
     for (const inst of insts) inst.dispose();
     for (const geo of geos) geo.dispose();
     for (const mat of mats) mat.dispose();
@@ -2204,6 +2250,7 @@ export class WorldRenderer {
     this.playerAnchor.remove(prevCockpit.root);
     this.disposeCockpit(prevCockpit);
     this.activeCockpit = nextCockpit;
+    this.configureCockpitShadowLayer(this.activeCockpit);
     this.activeCockpit.root.visible = this.cockpitVisible;
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
@@ -2376,6 +2423,7 @@ export class WorldRenderer {
     this.disposeEncounterResources();
     this.terrainHandle = null;
     this.waterHandle = null;
+    this.outerTerrainMeshes = [];
     this.depths = null;
     this.waterfallHandle = null;
     this.scenicLandmarks = null;
@@ -2401,6 +2449,8 @@ export class WorldRenderer {
     this.skylabGroup = null;
     this.shadowForceRefresh = true;
     this.shadowFrameCounter = 0;
+    this.mirrorFrameCounter = 0;
+    this.mirrorHasRendered = false;
 
     for (const lr of this.leadInRings) {
       lr.group.visible = false;
@@ -2494,6 +2544,7 @@ export class WorldRenderer {
         const water = handle === this.waterHandle;
         const grid = water ? ready?.waterRim : ready?.landRim;
         const rim = outerTerrain(handle.mesh, terrain, water, grid ? unpack(grid) : undefined);
+        this.outerTerrainMeshes.push(rim);
         this.worldGroup.add(rim);
         this.encounterDisposables.push(rim.geometry);
       }
@@ -3264,6 +3315,36 @@ export class WorldRenderer {
         mirrorBallGroup.add(pip);
       }
       root.add(mirrorBallGroup);
+    }
+
+    const sharedGateGeos = new Set<THREE.BufferGeometry>([
+      this.gateOuterChromeGeo,
+      this.gatePrimaryPrismGeo,
+      this.gateInnerRingGeo,
+      this.gateWingTabGeo,
+      this.gateMirrorBallGeo,
+      this.gateMirrorOrbitGeo,
+    ]);
+    const gateMergedGeos: THREE.BufferGeometry[] = [];
+    const protectedGateGroups = new Set<THREE.Object3D>([innerSpinGroup]);
+    if (mirrorBallGroup) protectedGateGroups.add(mirrorBallGroup);
+    batchStaticSubtree(root, {
+      protectedObjects: protectedGateGroups,
+      sharedCacheGeometries: sharedGateGeos,
+      disposableGeometries: gateMergedGeos,
+    });
+    batchStaticSubtree(innerSpinGroup, {
+      sharedCacheGeometries: sharedGateGeos,
+      disposableGeometries: gateMergedGeos,
+    });
+    if (mirrorBallGroup) {
+      batchStaticSubtree(mirrorBallGroup, {
+        sharedCacheGeometries: sharedGateGeos,
+        disposableGeometries: gateMergedGeos,
+      });
+    }
+    for (const geo of gateMergedGeos) {
+      this.encounterDisposables.push(geo);
     }
 
     return {
@@ -4513,6 +4594,7 @@ export class WorldRenderer {
         : 1200;
     const aboveKarmanVacuum = !this.extCamActive && pPos.y > karmanAltitudeM + 250;
 
+    let shadowNeedsUpdate = false;
     if (aboveKarmanVacuum) {
       this.renderer.shadowMap.needsUpdate = false;
       this.shadowForceRefresh = true;
@@ -4552,10 +4634,9 @@ export class WorldRenderer {
         this.sunLight.target.updateMatrixWorld();
         this.sunLight.updateMatrixWorld();
         this.sunLight.shadow.updateMatrices(this.sunLight);
-        this.renderer.shadowMap.needsUpdate = true;
-      } else {
-        this.renderer.shadowMap.needsUpdate = false;
+        shadowNeedsUpdate = true;
       }
+      this.renderer.shadowMap.needsUpdate = false;
     }
 
     const shadowTex = this.sunLight.shadow.map?.texture ?? null;
@@ -4620,7 +4701,8 @@ export class WorldRenderer {
             this.waterHandle.update(signals.simTime, hb.pos, hb.vel, hb.hoverHeightM, hb.isOverWater);
           } else if (vMode === 'windsurf' && typeof sim.getWindsurfState === 'function') {
             const ws = sim.getWindsurfState();
-            this.waterHandle.update(signals.simTime, ws.pos, ws.vel, ws.foilHeightM, ws.isOverWater);
+            const wsAgl = ws.foiling ? ws.foilHeightM : (ws.clearanceM ?? ws.foilHeightM);
+            this.waterHandle.update(signals.simTime, ws.pos, ws.vel, wsAgl, ws.isOverWater);
           } else {
             if (this.hasPrevExtLookAt && safeDt > 1e-4) {
               const invDt = 1 / safeDt;
@@ -5298,31 +5380,138 @@ export class WorldRenderer {
       this.lockBeamMat.opacity = 0;
     }
 
-    // 12. Live Rear-View Mirror Pass (skipped when cockpit is hidden; preserves shadowMap.needsUpdate for main pass!)
-    this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
-    if (this.cockpitVisible && this.mirrorFrameCounter === 0) {
+    // 12. Live Rear-View Mirror Pass (staggered off sun-shadow update frames on HIGH/BALANCED/PERF;
+    // still refreshes every 2nd frame on ULTRA where shadowInterval=1, and always once on spawn;
+    // hides heavy biome props, outer terrain rim meshes & weather particles)
+    const mirrorCadenceUnblocked =
+      !shadowNeedsUpdate ||
+      this.frameGovernor.shadowRefreshEveryNFrames <= 1 ||
+      !this.mirrorHasRendered;
+    const mirrorDue = !this.mirrorHasRendered || this.mirrorFrameCounter === 0;
+    if (mirrorCadenceUnblocked) {
+      this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
+    }
+    if (this.cockpitVisible && mirrorCadenceUnblocked && mirrorDue) {
+      const prevTarget = this.renderer.getRenderTarget();
       const prevCockpitVisible = this.activeCockpit.root.visible;
       const prevVisorVisible = this.helmetVisor?.root.visible ?? false;
       const prevProbeVisible = this.probeLines.visible;
       const prevShadowNeedsUpdate = this.renderer.shadowMap.needsUpdate;
-      this.activeCockpit.root.visible = false;
-      if (this.helmetVisor) {
-        this.helmetVisor.root.visible = false;
+      const prevWeatherVisible = this.weatherParticlesHandle
+        ? this.weatherParticlesHandle.mesh.visible
+        : false;
+      const propMeshes = this.biomePropsHandle?.meshes;
+      const outerMeshes = this.outerTerrainMeshes;
+      try {
+        this.activeCockpit.root.visible = false;
+        if (this.helmetVisor) {
+          this.helmetVisor.root.visible = false;
+        }
+        this.probeLines.visible = false;
+        if (this.weatherParticlesHandle) {
+          this.weatherParticlesHandle.mesh.visible = false;
+        }
+        if (propMeshes) {
+          this.mirrorPropVisScratch.length = propMeshes.length;
+          for (let i = 0; i < propMeshes.length; i++) {
+            this.mirrorPropVisScratch[i] = propMeshes[i].visible;
+            propMeshes[i].visible = false;
+          }
+        }
+        if (outerMeshes.length > 0) {
+          this.mirrorOuterVisScratch.length = outerMeshes.length;
+          for (let i = 0; i < outerMeshes.length; i++) {
+            this.mirrorOuterVisScratch[i] = outerMeshes[i].visible;
+            outerMeshes[i].visible = false;
+          }
+        }
+        this.renderer.shadowMap.needsUpdate = false;
+        this.renderer.setRenderTarget(this.mirrorRT);
+        this.renderer.render(this.scene, this.mirrorCamera);
+        this.mirrorHasRendered = true;
+      } finally {
+        this.renderer.setRenderTarget(prevTarget);
+        this.renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate;
+        this.activeCockpit.root.visible = prevCockpitVisible;
+        if (this.helmetVisor) {
+          this.helmetVisor.root.visible = prevVisorVisible;
+        }
+        this.probeLines.visible = prevProbeVisible;
+        if (this.weatherParticlesHandle) {
+          this.weatherParticlesHandle.mesh.visible = prevWeatherVisible;
+        }
+        if (propMeshes) {
+          for (let i = 0; i < propMeshes.length; i++) {
+            propMeshes[i].visible = this.mirrorPropVisScratch[i];
+          }
+        }
+        if (outerMeshes.length > 0) {
+          for (let i = 0; i < outerMeshes.length; i++) {
+            outerMeshes[i].visible = this.mirrorOuterVisScratch[i];
+          }
+        }
       }
-      this.probeLines.visible = false;
-      this.renderer.shadowMap.needsUpdate = false;
-      this.renderer.setRenderTarget(this.mirrorRT);
-      this.renderer.render(this.scene, this.mirrorCamera);
-      this.renderer.setRenderTarget(null);
-      this.renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate;
-      this.activeCockpit.root.visible = prevCockpitVisible;
-      if (this.helmetVisor) {
-        this.helmetVisor.root.visible = prevVisorVisible;
-      }
-      this.probeLines.visible = prevProbeVisible;
     }
 
+    // 12B. Layer-isolated cockpit shadow map pass via real renderer.render() into a 1×1 scratch target
+    // (keeps Three.js internal currentRenderState valid; overrideMaterial skips complex fragment shaders):
+    // - cockpitSunLight (1024²) renders strictly Layer-1 shadow-casting cockpit meshes (zero planet!)
+    // - sunLight (2048²) updates natively inside composer.render() (no extra full-scene scratch pass!)
+    const needsSunShadow =
+      !aboveKarmanVacuum && (shadowNeedsUpdate || this.sunLight.shadow.map === null);
+    const needsCockpitShadow =
+      this.cockpitVisible &&
+      this.cockpitSunLight !== null &&
+      (shadowNeedsUpdate || this.cockpitSunLight.shadow.map === null);
+    const prevCockpitLight = this.cockpitSunLight;
+    if (needsCockpitShadow && prevCockpitLight !== null) {
+      const prevTarget = this.renderer.getRenderTarget();
+      const prevOverride = this.scene.overrideMaterial;
+      const prevSunCast = this.sunLight.castShadow;
+      const prevCockpitCast = prevCockpitLight.castShadow;
+      const prevAutoClear = this.renderer.autoClear;
+      try {
+        this.scene.updateMatrixWorld();
+        this.scene.overrideMaterial = this.shadowDummyMat;
+        this.renderer.autoClear = false;
+        this.renderer.setRenderTarget(this.shadowScratchRT);
+        this.sunLight.castShadow = false;
+        this.sunLight.shadow.needsUpdate = false;
+        prevCockpitLight.castShadow = true;
+        prevCockpitLight.shadow.needsUpdate = true;
+        this.cockpitShadowLayerCam.copy(this.camera, false);
+        this.cockpitShadowLayerCam.layers.set(1);
+        this.renderer.shadowMap.needsUpdate = true;
+        this.renderer.render(this.scene, this.cockpitShadowLayerCam);
+      } finally {
+        this.renderer.shadowMap.needsUpdate = false;
+        this.renderer.setRenderTarget(prevTarget);
+        this.renderer.autoClear = prevAutoClear;
+        this.scene.overrideMaterial = prevOverride;
+        this.sunLight.castShadow = prevSunCast;
+        prevCockpitLight.castShadow = prevCockpitCast;
+        prevCockpitLight.shadow.needsUpdate = false;
+      }
+    }
+
+    this.sunLight.shadow.needsUpdate = needsSunShadow;
+    if (this.cockpitSunLight) {
+      this.cockpitSunLight.shadow.needsUpdate = false;
+    }
+    this.renderer.shadowMap.needsUpdate = needsSunShadow;
+
     this.composer.render();
+
+    if (needsSunShadow) {
+      const updatedShadowTex = this.sunLight.shadow.map?.texture ?? null;
+      if (updatedShadowTex !== null) {
+        this.terrainHandle?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
+        this.waterHandle?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
+        this.biomePropsHandle?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
+        this.scenicLandmarks?.setSunShadow?.(updatedShadowTex, this.sunLight.shadow.matrix, true);
+      }
+      this.renderer.shadowMap.needsUpdate = false;
+    }
 
     // 13. Dedicated Real-Depth 3D Pilot Helmet & Optical Visor Pass (depthTest/depthWrite: true, zero bloom washout, never in mirrorRT!)
     if (this.cockpitVisible) {
@@ -5569,6 +5758,7 @@ export class WorldRenderer {
     this.regions.dispose();
     this.arrivals.dispose();
     this.disposeEncounterResources();
+    this.outerTerrainMeshes = [];
     for (const vis of this.discVisuals.values()) {
       vis.trailGeo.dispose();
       (vis.trailLine.material as THREE.Material).dispose();
@@ -5579,6 +5769,7 @@ export class WorldRenderer {
     this.scene.environment = null;
     this.playerAnchor.remove(this.activeCockpit.root);
     this.disposeCockpit(this.activeCockpit);
+    this.cockpitSunLight = null;
     if (this.helmetVisor) {
       this.camera.remove(this.helmetVisor.root);
       this.helmetVisor.dispose();
@@ -5642,6 +5833,9 @@ export class WorldRenderer {
     addGeo(this.rightRibbon?.geo);
 
     for (const lr of this.leadInRings) {
+      lr.group.traverse((child) => {
+        if (child instanceof THREE.Mesh) addGeo(child.geometry);
+      });
       addMat(lr.mat);
     }
     for (const pylon of this.perimeterPylons) {
@@ -5711,6 +5905,8 @@ export class WorldRenderer {
     this.sunLight?.dispose?.();
     this.skyPhenomena.dispose();
     this.mirrorRT.dispose();
+    this.shadowScratchRT.dispose();
+    this.shadowDummyMat.dispose();
     disposeSharedPrimitiveCache();
     this.bloomPass.dispose();
     for (const pass of this.composer.passes) {

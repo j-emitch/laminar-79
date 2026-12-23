@@ -942,7 +942,16 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     // Row 7: Entry corridor / carve stage (safely above y=269 alert strip)
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'center';
-    const stageTag = data.timingGrade || (data.entryCorridor ? data.entryCorridor : data.carve.toUpperCase());
+    const reentryHeatPanel = clamp(
+      craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0,
+      0,
+      1
+    );
+    const showCorridorPanel =
+      Boolean(data.entryCorridor) && (craft.vel.y < -4 || reentryHeatPanel > 0.06);
+    const stageTag =
+      data.timingGrade ||
+      (showCorridorPanel && data.entryCorridor ? data.entryCorridor : data.carve.toUpperCase());
     ctx.fillStyle = data.timingGrade === 'PERFECT' ? gold : data.timingGrade === 'CLEAN' ? emerald : '#b8e8f2';
     ctx.fillText(stageTag, xMid, 258, w);
 
@@ -2921,8 +2930,9 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const karmanPct = Math.round(clamp(karmanFrac, 0, 1) * 100);
     const maxQ = clamp(craft.aero.maxQFactor ?? craft.flight?.maxQFactor ?? 0, 0, 1);
     const reentryHeat = clamp(craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0, 0, 1);
+    const showCorridor = craft.vel.y < -4 || reentryHeat > 0.06;
     const layerTag = atmosphereLayerLabel(craft, karmanM);
-    const corridorTag = entryCorridorLabel(craft);
+    const corridorTag = showCorridor ? entryCorridorLabel(craft) : '';
     const dvMs = Math.round(breakoutDeltaVMs(craft, karmanM));
     const targetName = lockedTarget ? lockedLabel || worldShortLabel(lockedTarget) : null;
 
@@ -2986,10 +2996,12 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.fillText(`MAX-Q ${Math.round(maxQ * 100)}%`, pX + 57, pY + 26.2);
     ctx.fillStyle = layerTag === 'EXOSPHERE' ? '#ffd166' : '#d8ffff';
     ctx.fillText(layerTag, pX + 120, pY + 26.2);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = corrColor;
-    ctx.fillText(corridorTag, pX + pW - 6, pY + 26.2);
-    ctx.textAlign = 'left';
+    if (corridorTag) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = corrColor;
+      ctx.fillText(corridorTag, pX + pW - 6, pY + 26.2);
+      ctx.textAlign = 'left';
+    }
 
     // Row 3: Re-Entry Thermal Bar + breakoutDeltaVMs readout
     const heatPct = Math.round(reentryHeat * 100);

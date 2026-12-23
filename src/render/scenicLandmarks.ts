@@ -285,6 +285,7 @@ interface SharedEnvUniforms {
   cloudBaseY: number;
   waterLevel: number;
   auroraIntensity: number;
+  isTwilightRidge: boolean;
   emberIntensity: number;
   fallbackShadowTex: THREE.DataTexture;
 }
@@ -312,6 +313,7 @@ function createSharedEnvUniforms(
     cloudBaseY: climate.cloudBaseY,
     waterLevel,
     auroraIntensity: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0,
+    isTwilightRidge: (climate.id as string) === 'twilight_ridge',
     emberIntensity: (climate as { emberIntensity?: number }).emberIntensity ?? 0,
     fallbackShadowTex,
   };
@@ -392,6 +394,7 @@ function createGeologicalLandmarkMaterial(
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
     uAuroraIntensity: { value: env.auroraIntensity },
+    uTwilightIce: { value: env.isTwilightRidge ? 1.0 : 0.0 },
     uEmberIntensity: { value: env.emberIntensity },
   };
 
@@ -436,6 +439,7 @@ function createGeologicalLandmarkMaterial(
       uniform float uCloudDensity;
       uniform float uCloudBaseY;
       uniform float uAuroraIntensity;
+      uniform float uTwilightIce;
       uniform float uEmberIntensity;
 
       varying vec3 vWorldPos;
@@ -789,7 +793,10 @@ function createGeologicalLandmarkMaterial(
         if (uAuroraIntensity > 0.01 && uStyle < 0.5) {
           float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.015 + uTime * 0.52 + sin(vWorldPos.z * 0.012 - uTime * 0.22));
           vec3 aurCol = mix(vec3(0.10, 0.96, 0.64), vec3(0.56, 0.26, 0.98), aurWave);
-          lit += aurCol * (0.24 + 0.62 * fresnel + 0.32 * max(N.y, 0.0)) * uAuroraIntensity * 0.42;
+          vec3 twilightQuartzRim = mix(vec3(0.46, 0.54, 0.78), vec3(0.72, 0.76, 0.92), aurWave);
+          vec3 iceRimCol = mix(aurCol, twilightQuartzRim, uTwilightIce);
+          float rimStrength = mix(0.42, 0.18, uTwilightIce);
+          lit += iceRimCol * (0.24 + 0.62 * fresnel + 0.32 * max(N.y, 0.0)) * uAuroraIntensity * rimStrength;
         }
         if (uEmberIntensity > 0.01 && uStyle > 3.5) {
           lit += vec3(0.95, 0.34, 0.08) * (0.25 + 0.75 * (1.0 - smoothstep(-0.5, 0.35, N.y))) * uEmberIntensity * 0.24 * vPart;
@@ -2164,6 +2171,7 @@ function buildIcicleFringeMesh(
     uDustFactor: { value: env.dustFactor },
     uHumidity: { value: env.humidity },
     uAuroraIntensity: { value: env.auroraIntensity },
+    uTwilightIce: { value: env.isTwilightRidge ? 1.0 : 0.0 },
   };
   const mat = new THREE.ShaderMaterial({
     transparent: true,
@@ -2197,6 +2205,7 @@ function buildIcicleFringeMesh(
       uniform float uDustFactor;
       uniform float uHumidity;
       uniform float uAuroraIntensity;
+      uniform float uTwilightIce;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying float vTipFrac;
@@ -2220,7 +2229,8 @@ function buildIcicleFringeMesh(
         if (uAuroraIntensity > 0.01) {
           float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.025 + uTime * 0.65 + vWorldPos.z * 0.018);
           vec3 aurCol = mix(vec3(0.12, 0.98, 0.68), vec3(0.56, 0.28, 1.0), aurWave);
-          col += aurCol * (0.28 + 0.55 * fres + 0.25 * vTipFrac) * uAuroraIntensity * 0.45;
+          vec3 twilightCol = mix(vec3(0.48, 0.56, 0.80), vec3(0.74, 0.78, 0.94), aurWave);
+          col += mix(aurCol, twilightCol, uTwilightIce) * (0.28 + 0.55 * fres + 0.25 * vTipFrac) * uAuroraIntensity * mix(0.45, 0.18, uTwilightIce);
         }
 
         col = applyLandmarkAerialHaze(
@@ -5367,6 +5377,16 @@ function buildVolcanoVentLandmark(
   const magmaUniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uEmberBoost: { value: 1.0 + env.emberIntensity * 0.95 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyZenith: { value: env.skyZenith.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uGroundBounce: { value: env.groundBounce.clone() },
+    uDustFactor: { value: env.dustFactor },
+    uHumidity: { value: env.humidity },
   };
   const magmaMat = new THREE.ShaderMaterial({
     fog: false,
@@ -5384,9 +5404,21 @@ function buildVolcanoVentLandmark(
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uEmberBoost;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uHazeColor;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform vec3 uGroundBounce;
+      uniform float uDustFactor;
+      uniform float uHumidity;
       varying vec2 vLocal;
       varying vec3 vWorldPos;
       ${NOISE_GLSL}
+      ${SKY_SCATTER_GLSL}
+      ${LANDMARK_AERIAL_HAZE_GLSL}
       void main() {
         float r = length(vLocal) / ${throatRadius.toFixed(2)};
         vec2 uv = vLocal * 0.065;
@@ -5403,6 +5435,26 @@ function buildVolcanoVentLandmark(
         lavaCol = mix(lavaCol, vec3(1.85, 1.32, 0.56), whiteHot * 0.65);
         float edgeFade = 1.0 - smoothstep(0.76, 1.0, r);
         vec3 finalCol = mix(darkCrust, lavaCol * pulse * uEmberBoost, edgeFade);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float distToCam = length(toCam);
+        vec3 viewDir = -toCam / max(distToCam, 0.001);
+        finalCol = applyLandmarkAerialHaze(
+          finalCol,
+          vWorldPos,
+          viewDir,
+          distToCam,
+          0.90,
+          uSunDir,
+          uSunColor,
+          uSkyZenith,
+          uSkyHorizon,
+          uHazeColor,
+          uHazeDensity,
+          uValleyBaseY,
+          uGroundBounce,
+          uDustFactor,
+          uHumidity
+        );
         gl_FragColor = vec4(finalCol, 1.0);
       }
     `,
@@ -5617,6 +5669,9 @@ function buildVolcanoVentLandmark(
     uTime: { value: 0 },
     uBaseY: { value: magmaPoolY + 2.0 },
     uThroatR: { value: throatRadius * 0.88 },
+    uHazeDensity: { value: env.hazeDensity },
+    uValleyBaseY: { value: env.valleyBaseY },
+    uDustFactor: { value: env.dustFactor },
   };
   const emberMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -5631,6 +5686,7 @@ function buildVolcanoVentLandmark(
       uniform float uThroatR;
       varying float vLife;
       varying float vSeed;
+      varying vec3 vWorldPos;
       void main() {
         float life = fract(aEmberSeed.z + uTime * aEmberSeed.w);
         vLife = life;
@@ -5640,18 +5696,31 @@ function buildVolcanoVentLandmark(
         vec3 center = vec3(cos(ang) * r + life * 56.0, uBaseY + life * 220.0, sin(ang) * r + life * 32.0);
         float sc = (0.85 + 0.72 * fract(aEmberSeed.x * 1.7)) * (1.0 - life * 0.58);
         vec4 wp = modelMatrix * vec4(center + position * sc, 1.0);
+        vWorldPos = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform float uHazeDensity;
+      uniform float uValleyBaseY;
+      uniform float uDustFactor;
       varying float vLife;
       varying float vSeed;
+      varying vec3 vWorldPos;
       void main() {
         float flicker = 0.65 + 0.35 * sin(uTime * 10.5 + vSeed * 21.0);
         float fade = smoothstep(0.0, 0.10, vLife) * (1.0 - smoothstep(0.58, 1.0, vLife));
-        vec3 col = mix(vec3(1.85, 0.96, 0.24), vec3(1.32, 0.26, 0.04), vLife) * flicker;
-        gl_FragColor = vec4(col, fade * 0.95);
+        // Additive blending cannot mix toward haze color without brightening distant silhouettes,
+        // so attenuate radiance & alpha with the exact optical depth curve of applyLandmarkAerialHaze.
+        float distToCam = length(cameraPosition - vWorldPos);
+        float effDist = max(0.0, distToCam - 420.0);
+        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
+        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
+        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
+        float hazeVis = 1.0 - clamp(1.0 - exp(-opticalDist), 0.0, 0.85);
+        vec3 col = mix(vec3(1.85, 0.96, 0.24), vec3(1.32, 0.26, 0.04), vLife) * flicker * hazeVis;
+        gl_FragColor = vec4(col, fade * 0.95 * hazeVis);
       }
     `,
   });

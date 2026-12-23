@@ -3723,9 +3723,10 @@ export class DiscoSynthAudio {
   }
 
   /**
-   * Crisp ascending retro D-Dorian harmonic chime scaled by trick combo (`1..5`).
+   * Crisp ascending retro D-Dorian harmonic chime scaled by trick combo (`1..5`),
+   * with an optional high-harmonic sparkle chord on manual/gate `PERFECT` tricks.
    */
-  public playSpeederTrick(combo: number): void {
+  public playSpeederTrick(combo: number, isPerfect?: boolean): void {
     const dest = this.speederBus ?? this.headsetBus ?? this.masterGain;
     if (
       !this.initialized ||
@@ -3765,6 +3766,30 @@ export class DiscoSynthAudio {
       };
       osc.start(t);
       osc.stop(t + 0.28 + i * 0.04);
+    }
+
+    if (isPerfect) {
+      const sparkleFreqs = [1174.66, 1567.98, 2093.0];
+      for (let i = 0; i < sparkleFreqs.length; i++) {
+        const t = now + 0.03 + i * 0.028;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i === 1 ? 'triangle' : 'sine';
+        const freq = sparkleFreqs[i];
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.008, t + 0.22);
+        g.gain.setValueAtTime(0.0006, t);
+        g.gain.linearRampToValueAtTime(0.048 - i * 0.009, t + 0.009);
+        g.gain.exponentialRampToValueAtTime(0.0006, t + 0.28 + i * 0.035);
+        osc.connect(g);
+        g.connect(dest);
+        osc.onended = () => {
+          osc.disconnect();
+          g.disconnect();
+        };
+        osc.start(t);
+        osc.stop(t + 0.32 + i * 0.035);
+      }
     }
   }
 

@@ -431,11 +431,14 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
         // 5 remaining orbital worlds arrayed around the 360° celestial sphere (from getOrbitalDestinations)
         for (int i = 0; i < ${MAX_ORBITAL_BEACONS}; i++) {
           if (float(i) >= uBeaconCount) break;
-          vec3 bAxis = uBeaconDirs[i];
+          vec3 rawBAxis = uBeaconDirs[i];
           float sel = uBeaconSelected[i];
           float bType = uBeaconTypes[i];
           float bP = sel > 0.5 ? uSelectedProgress : 0.0;
-          float bRad = 0.044 + 0.016 * sel + 0.28 * bP * bP;
+          float bHLen = max(length(rawBAxis.xz), 0.0001);
+          float bElev = mix(rawBAxis.y / bHLen, -0.30, bP);
+          vec3 bAxis = normalize(vec3(rawBAxis.x / bHLen, bElev, rawBAxis.z / bHLen));
+          float bRad = 0.044 + 0.016 * sel + 0.493 * bP * bP;
           float bDot = dot(d, bAxis);
           if (bDot > 0.42) {
             vec3 bRight = normalize(cross(vec3(0.0, 1.0, 0.0), bAxis));
@@ -620,10 +623,16 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
           uniforms.uSelectedProgress.value = s;
           uniforms.uSelectedRadius.value = 0.083 + 0.47 * s * s;
         } else if (lockedBeaconIdx >= 0) {
-          uniforms.uSelectedDir.value.copy(beaconDirs[lockedBeaconIdx]);
+          const baseDir = beaconDirs[lockedBeaconIdx];
+          const hLen = Math.hypot(baseDir.x, baseDir.z) || 1;
+          const baseElev = baseDir.y / hLen;
+          const selElev = baseElev + (-0.30 - baseElev) * bProg;
+          uniforms.uSelectedDir.value
+            .set(baseDir.x / hLen, selElev, baseDir.z / hLen)
+            .normalize();
           uniforms.uSelectedColor.value.copy(beaconColors[lockedBeaconIdx]);
           uniforms.uSelectedProgress.value = bProg;
-          uniforms.uSelectedRadius.value = 0.044 + 0.016 + 0.28 * bProg * bProg;
+          uniforms.uSelectedRadius.value = 0.044 + 0.016 + 0.493 * bProg * bProg;
         } else {
           uniforms.uSelectedActive.value = 0;
           uniforms.uSelectedProgress.value = 0;

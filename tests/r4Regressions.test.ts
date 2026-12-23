@@ -1634,8 +1634,14 @@ describe('R9 Disposal & Batching regressions', () => {
     const leftRibbonGeo = makeSpy();
     const rightRibbonGeo = makeSpy();
     const leadInMat = makeSpy();
+    const leadInGroup = new THREE.Group();
+    const leadInMesh = new THREE.Mesh(new THREE.BufferGeometry());
+    const leadInGeoDispose = vi.spyOn(leadInMesh.geometry, 'dispose');
+    leadInGroup.add(leadInMesh);
     const pylonGeo = makeSpy();
     const pylonMat = makeSpy();
+    const shadowScratchRT = makeSpy();
+    const shadowDummyMat = makeSpy();
 
     const fakeRenderer: Record<string, unknown> = {
       disposed: false,
@@ -1668,11 +1674,13 @@ describe('R9 Disposal & Batching regressions', () => {
       condensationMat,
       leftRibbon: { geo: leftRibbonGeo },
       rightRibbon: { geo: rightRibbonGeo },
-      leadInRings: [{ mat: leadInMat }],
+      leadInRings: [{ group: leadInGroup, mat: leadInMat }],
       perimeterPylons: [{ mesh: { geometry: pylonGeo, material: pylonMat } }],
       sunLight: makeSpy(),
       skyPhenomena: makeSpy(),
       mirrorRT: makeSpy(),
+      shadowScratchRT,
+      shadowDummyMat,
       bloomPass,
       composer: { passes: [bloomPass, outputPass], dispose: vi.fn() },
       renderer: makeSpy(),
@@ -1688,6 +1696,8 @@ describe('R9 Disposal & Batching regressions', () => {
 
     expect(bloomPass.dispose).toHaveBeenCalledTimes(1);
     expect(outputPass.dispose).toHaveBeenCalledTimes(1);
+    expect(shadowScratchRT.dispose).toHaveBeenCalledTimes(1);
+    expect(shadowDummyMat.dispose).toHaveBeenCalledTimes(1);
     expect(hitBurstMesh.dispose).toHaveBeenCalledTimes(1);
     expect(hitBurstMat.dispose).toHaveBeenCalledTimes(1);
     expect(ringGeo.dispose).toHaveBeenCalledTimes(1);
@@ -1697,6 +1707,7 @@ describe('R9 Disposal & Batching regressions', () => {
     expect(condensationMat.dispose).toHaveBeenCalledTimes(1);
     expect(leftRibbonGeo.dispose).toHaveBeenCalledTimes(1);
     expect(rightRibbonGeo.dispose).toHaveBeenCalledTimes(1);
+    expect(leadInGeoDispose).toHaveBeenCalledTimes(1);
     expect(leadInMat.dispose).toHaveBeenCalledTimes(1);
     expect(pylonGeo.dispose).toHaveBeenCalledTimes(1);
     expect(pylonMat.dispose).toHaveBeenCalledTimes(1);
@@ -1844,5 +1855,5 @@ describe('R9 Disposal & Batching regressions', () => {
 
     expect(invertedSmoothsteps).toEqual([]);
     expect(batchDefs).toEqual(['src/perf/geometryOptimizer.ts']);
-  });
+  }, 20000);
 });

@@ -61,21 +61,1120 @@ function unifyStaticShadowFlags(
   }
 }
 
+const cachedStaticCockpitTextures = new Map<string, THREE.CanvasTexture>();
+
+// Preserved exact matte interior and exterior-wing hexes verified at runtime by R2/R3/R4 tests.
+const PRESERVED_MATTE_HEXES = new Set<number>([
+  0x0f1c1a,
+  0x4b5c58,
+  0x32d49a,
+  0x1e1a30,
+  0xa4aebc,
+  0x090b10,
+  0xc29c4c,
+  0xaab4c4,
+  0x1b1f2c,
+  0x1e222a,
+  0xa4b0c0,
+  0x262c3a,
+  0x9aa6b8,
+  0xa49ec0,
+  0x3b1f5c,
+  0x1a1528,
+  0x201c34,
+  0xc8a452,
+]);
+
+// Verified static decorative trim hexes with faint non-animated emissive lift.
+const STATIC_EMISSIVE_TRIM_HEXES = new Set<number>([
+  0xcba656,
+  0xd0a850,
+  0x9282c8,
+  0xffc850,
+  0x16222c,
+  0xd9a032,
+  0x00b8cc,
+  0xc42838,
+  0x3ef6ff,
+]);
+
+function collectProtectedMaterials(
+  root: THREE.Object3D,
+  protectedObjects: ReadonlySet<THREE.Object3D>,
+  pivotGroups: readonly THREE.Object3D[]
+): Set<THREE.Material> {
+  const pivotSet = new Set<THREE.Object3D>(pivotGroups);
+  const mats = new Set<THREE.Material>();
+  const addObjMats = (obj: THREE.Object3D): void => {
+    const raw = (obj as { material?: unknown }).material;
+    if (Array.isArray(raw)) {
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] instanceof THREE.Material) mats.add(raw[i]);
+      }
+    } else if (raw instanceof THREE.Material) {
+      mats.add(raw);
+    }
+    for (let i = 0; i < obj.children.length; i++) addObjMats(obj.children[i]);
+  };
+  const walk = (obj: THREE.Object3D): void => {
+    if (obj !== root && protectedObjects.has(obj) && !pivotSet.has(obj)) {
+      addObjMats(obj);
+      return;
+    }
+    for (let i = 0; i < obj.children.length; i++) walk(obj.children[i]);
+  };
+  walk(root);
+  return mats;
+}
+
+function poolStaticCockpitMaterials(
+  root: THREE.Object3D,
+  protectedObjects: ReadonlySet<THREE.Object3D>,
+  protectedMats: ReadonlySet<THREE.Material>
+): void {
+  const pool = new Map<string, THREE.MeshStandardMaterial>();
+  const replaced = new Set<THREE.Material>();
+
+  const walk = (obj: THREE.Object3D): void => {
+    if (obj !== root && protectedObjects.has(obj)) return;
+    if (obj !== root && (obj as THREE.Mesh).isMesh && !(obj as THREE.InstancedMesh).isInstancedMesh) {
+      const mesh = obj as THREE.Mesh;
+      if (!Array.isArray(mesh.material) && mesh.material instanceof THREE.MeshStandardMaterial) {
+        const m = mesh.material;
+        const isStaticEmiTrim = STATIC_EMISSIVE_TRIM_HEXES.has(m.color.getHex());
+        if (!protectedMats.has(m) && !m.emissiveMap && (m.emissive.getHex() === 0 || isStaticEmiTrim)) {
+          const eHex = m.emissive.getHex();
+          const key = [
+            m.color.getHex(),
+            m.roughness.toFixed(4),
+            m.metalness.toFixed(4),
+            m.envMapIntensity.toFixed(4),
+            eHex,
+            eHex === 0 ? 0 : m.emissiveIntensity.toFixed(4),
+            m.side,
+            m.transparent ? 1 : 0,
+            m.opacity.toFixed(4),
+            m.depthWrite ? 1 : 0,
+            m.bumpScale.toFixed(4),
+            m.flatShading ? 1 : 0,
+            m.vertexColors ? 1 : 0,
+            m.toneMapped ? 1 : 0,
+            m.blending,
+            m.map?.uuid ?? '',
+            m.normalMap?.uuid ?? '',
+            m.roughnessMap?.uuid ?? '',
+            m.metalnessMap?.uuid ?? '',
+            m.bumpMap?.uuid ?? '',
+            '',
+            m.alphaMap?.uuid ?? '',
+            m.envMap?.uuid ?? '',
+          ].join('|');
+          const existing = pool.get(key);
+          if (existing && existing !== m) {
+            mesh.material = existing;
+            replaced.add(m);
+          } else if (!existing) {
+            pool.set(key, m);
+          }
+        }
+      }
+    }
+    for (let i = 0; i < obj.children.length; i++) walk(obj.children[i]);
+  };
+  walk(root);
+
+  if (replaced.size === 0) return;
+  const stillUsed = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const raw = (obj as { material?: unknown }).material;
+    if (Array.isArray(raw)) {
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] instanceof THREE.Material) stillUsed.add(raw[i]);
+      }
+    } else if (raw instanceof THREE.Material) {
+      stillUsed.add(raw);
+    }
+  });
+  for (const m of replaced) {
+    if (!stillUsed.has(m) && !protectedMats.has(m)) m.dispose();
+  }
+}
+
+/**
+ * Consolidate remaining eligible opaque static MeshStandardMaterial descendants
+ * sharing identical PBR maps, finish class, and shadow/render flags by baking
+ * each material's linear albedo into a `color` vertex attribute.
+ * Preserves all PRESERVED_MATTE_HEXES, protected/mutable materials, named nodes,
+ * emissive accents, transparent meshes, and canvas placards verbatim.
+ */
+function consolidateStaticCockpitPbr(
+  root: THREE.Object3D,
+  protectedObjects: ReadonlySet<THREE.Object3D>,
+  mutableMats: ReadonlySet<THREE.Material>,
+  ignorePreservedHexes = false
+): void {
+  root.updateMatrixWorld(true);
+  const rootDet = root.matrixWorld.determinant();
+  if (!Number.isFinite(rootDet) || Math.abs(rootDet) < 1e-12) return;
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  interface Bucket {
+    repMat: THREE.MeshStandardMaterial;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    visible: boolean;
+    meshes: THREE.Mesh[];
+    relMats: THREE.Matrix4[];
+    dets: number[];
+  }
+  const buckets = new Map<string, Bucket>();
+
+  const walk = (obj: THREE.Object3D, parentVis: boolean): void => {
+    if (obj !== root && protectedObjects.has(obj)) return;
+    const vis = obj === root ? true : parentVis && obj.visible;
+    if (
+      obj !== root &&
+      (obj as THREE.Mesh).isMesh &&
+      !(obj as THREE.InstancedMesh).isInstancedMesh &&
+      !(obj as THREE.SkinnedMesh).isSkinnedMesh &&
+      !obj.name &&
+      obj.children.length === 0
+    ) {
+      const m = obj as THREE.Mesh;
+      if (
+        !Array.isArray(m.material) &&
+        m.material instanceof THREE.MeshStandardMaterial &&
+        !mutableMats.has(m.material) &&
+        !m.material.transparent &&
+        !m.material.emissiveMap &&
+        m.material.emissive.getHex() === 0 &&
+        !(m.material.map && m.material.color.getHex() === 0xffffff) &&
+        !(m.material.map && m.material.map.wrapS !== THREE.RepeatWrapping) &&
+        (ignorePreservedHexes || !PRESERVED_MATTE_HEXES.has(m.material.color.getHex())) &&
+        !m.material.vertexColors &&
+        m.geometry.getAttribute('position')
+      ) {
+        const mat = m.material;
+        const matteBucket = mat.roughness >= 0.8 ? 1 : 0;
+        const key = [
+          matteBucket,
+          ignorePreservedHexes ? 0 : mat.side,
+          mat.depthWrite ? 1 : 0,
+          mat.flatShading ? 1 : 0,
+          mat.toneMapped ? 1 : 0,
+          mat.blending,
+          m.castShadow ? 1 : 0,
+          m.renderOrder,
+          vis ? 1 : 0,
+        ].join('|');
+        const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, m.matrixWorld);
+        const det = relMat.determinant();
+        if (Number.isFinite(det) && Math.abs(det) >= 1e-12) {
+          let b = buckets.get(key);
+          if (!b) {
+            b = {
+              repMat: mat,
+              castShadow: m.castShadow,
+              receiveShadow: m.receiveShadow,
+              renderOrder: m.renderOrder,
+              visible: vis,
+              meshes: [],
+              relMats: [],
+              dets: [],
+            };
+            buckets.set(key, b);
+          }
+          if (m.receiveShadow) b.receiveShadow = true;
+          b.meshes.push(m);
+          b.relMats.push(relMat);
+          b.dets.push(det);
+        }
+      }
+    }
+    for (let i = 0; i < obj.children.length; i++) walk(obj.children[i], vis);
+  };
+  walk(root, true);
+
+  const replacedMats = new Set<THREE.Material>();
+  for (const b of buckets.values()) {
+    if (b.meshes.length < 2) continue;
+    const geos: THREE.BufferGeometry[] = [];
+    const cols: THREE.Color[] = [];
+    let totalVerts = 0;
+    let hasNorm = false;
+    let hasUv = false;
+    let maxRough = b.repMat.roughness;
+    let minEnv = b.repMat.envMapIntensity;
+    for (let i = 0; i < b.meshes.length; i++) {
+      const mesh = b.meshes[i];
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      maxRough = Math.max(maxRough, mat.roughness);
+      minEnv = Math.min(minEnv, mat.envMapIntensity);
+      const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+      src.applyMatrix4(b.relMats[i]);
+      if (b.dets[i] < 0) {
+        const pos = src.getAttribute('position');
+        const swapAttrs = [pos, src.getAttribute('normal'), src.getAttribute('uv')];
+        for (let t = 0; t + 2 < pos.count; t += 3) {
+          for (let a = 0; a < swapAttrs.length; a++) {
+            const attr = swapAttrs[a];
+            if (!attr) continue;
+            const arr = attr.array as Float32Array;
+            for (let k = 0; k < attr.itemSize; k++) {
+              const i1 = (t + 1) * attr.itemSize + k;
+              const i2 = (t + 2) * attr.itemSize + k;
+              const tmp = arr[i1];
+              arr[i1] = arr[i2];
+              arr[i2] = tmp;
+            }
+          }
+        }
+      }
+      const pos = src.getAttribute('position');
+      if (src.getAttribute('normal')) hasNorm = true;
+      if (src.getAttribute('uv')) hasUv = true;
+      totalVerts += pos.count;
+      geos.push(src);
+      cols.push(mat.color);
+      replacedMats.add(mat);
+    }
+
+    const posOut = new Float32Array(totalVerts * 3);
+    const colOut = new Float32Array(totalVerts * 3);
+    const normOut = hasNorm ? new Float32Array(totalVerts * 3) : null;
+    const uvOut = hasUv ? new Float32Array(totalVerts * 2) : null;
+    let offset = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const g = geos[i];
+      const p = g.getAttribute('position');
+      const n = g.getAttribute('normal');
+      const u = g.getAttribute('uv');
+      const c = cols[i];
+      for (let v = 0; v < p.count; v++) {
+        const o3 = (offset + v) * 3;
+        posOut[o3] = p.getX(v);
+        posOut[o3 + 1] = p.getY(v);
+        posOut[o3 + 2] = p.getZ(v);
+        colOut[o3] = c.r;
+        colOut[o3 + 1] = c.g;
+        colOut[o3 + 2] = c.b;
+        if (normOut) {
+          if (n) {
+            normOut[o3] = n.getX(v);
+            normOut[o3 + 1] = n.getY(v);
+            normOut[o3 + 2] = n.getZ(v);
+          } else {
+            normOut[o3 + 1] = 1;
+          }
+        }
+        if (uvOut && u) {
+          const o2 = (offset + v) * 2;
+          uvOut[o2] = u.getX(v);
+          uvOut[o2 + 1] = u.getY(v);
+        }
+      }
+      offset += p.count;
+      g.dispose();
+    }
+
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    mergedGeo.setAttribute('color', new THREE.BufferAttribute(colOut, 3));
+    if (normOut) mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
+    if (uvOut) mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
+
+    const mergedMat = b.repMat.clone();
+    mergedMat.color.setHex(0xffffff);
+    mergedMat.vertexColors = true;
+    mergedMat.roughness = maxRough;
+    mergedMat.envMapIntensity = maxRough >= 0.8 ? Math.min(minEnv, 0.22) : minEnv;
+    const firstMap = (b.meshes[0].material as THREE.MeshStandardMaterial).map;
+    const firstRoughMap = (b.meshes[0].material as THREE.MeshStandardMaterial).roughnessMap;
+    const firstBumpMap = (b.meshes[0].material as THREE.MeshStandardMaterial).bumpMap;
+    const firstNormMap = (b.meshes[0].material as THREE.MeshStandardMaterial).normalMap;
+    let sameMap = true;
+    let sameRough = true;
+    let sameBump = true;
+    let sameNorm = true;
+    let anyDoubleSide = (b.meshes[0].material as THREE.MeshStandardMaterial).side === THREE.DoubleSide;
+    for (let i = 1; i < b.meshes.length; i++) {
+      const mm = b.meshes[i].material as THREE.MeshStandardMaterial;
+      if (mm.map !== firstMap) sameMap = false;
+      if (mm.roughnessMap !== firstRoughMap) sameRough = false;
+      if (mm.bumpMap !== firstBumpMap) sameBump = false;
+      if (mm.normalMap !== firstNormMap) sameNorm = false;
+      if (mm.side === THREE.DoubleSide) anyDoubleSide = true;
+    }
+    if (anyDoubleSide) mergedMat.side = THREE.DoubleSide;
+    if (!sameMap) mergedMat.map = null;
+    if (!sameRough || maxRough >= 0.8) mergedMat.roughnessMap = null;
+    if (!sameBump) mergedMat.bumpMap = null;
+    if (!sameNorm) mergedMat.normalMap = null;
+
+    const mergedMesh = new THREE.Mesh(mergedGeo, mergedMat);
+    mergedMesh.castShadow = b.castShadow;
+    mergedMesh.receiveShadow = b.receiveShadow;
+    mergedMesh.renderOrder = b.renderOrder;
+    mergedMesh.visible = b.visible;
+    root.add(mergedMesh);
+
+    for (let i = 0; i < b.meshes.length; i++) {
+      b.meshes[i].parent?.remove(b.meshes[i]);
+    }
+  }
+
+  if (replacedMats.size === 0) return;
+  const stillUsed = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const raw = (obj as { material?: unknown }).material;
+    if (Array.isArray(raw)) {
+      for (let i = 0; i < raw.length; i++) {
+        if (raw[i] instanceof THREE.Material) stillUsed.add(raw[i]);
+      }
+    } else if (raw instanceof THREE.Material) {
+      stillUsed.add(raw);
+    }
+  });
+  for (const m of replacedMats) {
+    if (!stillUsed.has(m) && !mutableMats.has(m)) m.dispose();
+  }
+}
+
+/**
+ * Shelf-pack unprotected static opaque placard / dial-face CanvasTexture meshes into
+ * a single per-cockpit atlas texture registered on `disposableTextures` (0 GPU leaks).
+ */
+function packStaticPlacardAtlas(
+  root: THREE.Group,
+  protectedObjects: ReadonlySet<THREE.Object3D>,
+  mutableMats: ReadonlySet<THREE.Material>,
+  disposableTextures: THREE.Texture[]
+): void {
+  if (typeof document === 'undefined') return;
+  root.updateMatrixWorld(true);
+  const rootDet = root.matrixWorld.determinant();
+  if (!Number.isFinite(rootDet) || Math.abs(rootDet) < 1e-12) return;
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  interface AtlasEntry {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+    map: THREE.Texture;
+    img: CanvasImageSource & { width: number; height: number };
+    relMat: THREE.Matrix4;
+    det: number;
+    drawW: number;
+    drawH: number;
+    slotX: number;
+    slotY: number;
+  }
+
+  const buckets = new Map<string, AtlasEntry[]>();
+  const walk = (obj: THREE.Object3D, parentVis: boolean): void => {
+    if (obj !== root && protectedObjects.has(obj)) return;
+    const vis = obj === root ? true : parentVis && obj.visible;
+    if (
+      vis &&
+      obj !== root &&
+      (obj as THREE.Mesh).isMesh &&
+      !(obj as THREE.InstancedMesh).isInstancedMesh &&
+      !(obj as THREE.SkinnedMesh).isSkinnedMesh &&
+      !obj.name &&
+      obj.children.length === 0
+    ) {
+      const m = obj as THREE.Mesh;
+      const mat = Array.isArray(m.material) ? null : m.material;
+      const isStd = mat instanceof THREE.MeshStandardMaterial;
+      const isBasic = mat instanceof THREE.MeshBasicMaterial;
+      if (
+        (isStd || isBasic) &&
+        !mutableMats.has(mat) &&
+        !mat.transparent &&
+        !mat.vertexColors &&
+        !m.castShadow &&
+        mat.map &&
+        mat.map.wrapS !== THREE.RepeatWrapping &&
+        mat.map.wrapT !== THREE.RepeatWrapping &&
+        !(isStd && (mat.normalMap || mat.bumpMap || mat.alphaMap)) &&
+        !(isStd && mat.emissiveMap && mat.emissiveMap !== mat.map)
+      ) {
+        const img = mat.map.image as { width?: number; height?: number } | undefined;
+        const uv = m.geometry.getAttribute('uv');
+        const pos = m.geometry.getAttribute('position');
+        if (img && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 0 && img.height > 0 && uv && pos) {
+          let uvInUnit = true;
+          for (let i = 0; i < uv.count; i++) {
+            const u = uv.getX(i);
+            const v = uv.getY(i);
+            if (!Number.isFinite(u) || !Number.isFinite(v) || u < -0.01 || u > 1.01 || v < -0.01 || v > 1.01) {
+              uvInUnit = false;
+              break;
+            }
+          }
+          if (uvInUnit) {
+            const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, m.matrixWorld);
+            const det = relMat.determinant();
+            if (Number.isFinite(det) && Math.abs(det) >= 1e-12) {
+              const bKey = isStd
+                ? `STD|${mat.roughnessMap?.uuid ?? ''}|${mat.emissiveMap ? 1 : 0}|${mat.emissive.getHex()}|${mat.emissiveMap ? mat.emissiveIntensity.toFixed(2) : '0'}|${mat.color.getHex()}|${m.renderOrder}|${mat.side}`
+                : `BAS|${mat.color.getHex()}|${m.renderOrder}|${mat.side}`;
+              let list = buckets.get(bKey);
+              if (!list) {
+                list = [];
+                buckets.set(bKey, list);
+              }
+              const maxTile = 256;
+              const scale = Math.min(1, maxTile / Math.max(img.width, img.height));
+              list.push({
+                mesh: m,
+                mat,
+                map: mat.map,
+                img: img as CanvasImageSource & { width: number; height: number },
+                relMat,
+                det,
+                drawW: Math.max(8, Math.round(img.width * scale)),
+                drawH: Math.max(8, Math.round(img.height * scale)),
+                slotX: 0,
+                slotY: 0,
+              });
+            }
+          }
+        }
+      }
+    }
+    for (let i = 0; i < obj.children.length; i++) walk(obj.children[i], vis);
+  };
+  walk(root, true);
+
+  for (const entries of buckets.values()) {
+    if (entries.length < 2) continue;
+    const pad = 2;
+    const atlasW = 1024;
+    entries.sort((a, b) => b.drawH - a.drawH);
+    let cursorX = 0;
+    let cursorY = 0;
+    let shelfH = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const cellW = e.drawW + pad * 2;
+      const cellH = e.drawH + pad * 2;
+      if (cursorX + cellW > atlasW) {
+        cursorX = 0;
+        cursorY += shelfH;
+        shelfH = 0;
+      }
+      e.slotX = cursorX;
+      e.slotY = cursorY;
+      cursorX += cellW;
+      if (cellH > shelfH) shelfH = cellH;
+    }
+    const rawH = cursorY + shelfH;
+    let atlasH = 64;
+    while (atlasH < rawH && atlasH < 2048) atlasH *= 2;
+    if (rawH > atlasH) continue;
+
+    const atlasKey = `placard_atlas|${atlasW}x${atlasH}|${entries.map((e) => e.map.uuid).join(',')}`;
+    let atlasTex = cachedStaticCockpitTextures.get(atlasKey);
+    if (!atlasTex) {
+      const canvas = document.createElement('canvas');
+      canvas.width = atlasW;
+      canvas.height = atlasH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx || typeof ctx.drawImage !== 'function') continue;
+
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        ctx.drawImage(e.img, e.slotX + pad, e.slotY + pad, e.drawW, e.drawH);
+      }
+
+      atlasTex = new THREE.CanvasTexture(canvas);
+      atlasTex.colorSpace = THREE.SRGBColorSpace;
+      atlasTex.anisotropy = 4;
+      atlasTex.flipY = true;
+      atlasTex.needsUpdate = true;
+      cachedStaticCockpitTextures.set(atlasKey, atlasTex);
+    }
+    void disposableTextures;
+
+    const geos: THREE.BufferGeometry[] = [];
+    let totalVerts = 0;
+    let hasNorm = false;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const src = e.mesh.geometry.index ? e.mesh.geometry.toNonIndexed() : e.mesh.geometry.clone();
+      src.applyMatrix4(e.relMat);
+      if (e.det < 0) {
+        const pos = src.getAttribute('position');
+        const swapAttrs = [pos, src.getAttribute('normal'), src.getAttribute('uv')];
+        for (let t = 0; t + 2 < pos.count; t += 3) {
+          for (let a = 0; a < swapAttrs.length; a++) {
+            const attr = swapAttrs[a];
+            if (!attr) continue;
+            const arr = attr.array as Float32Array;
+            for (let k = 0; k < attr.itemSize; k++) {
+              const i1 = (t + 1) * attr.itemSize + k;
+              const i2 = (t + 2) * attr.itemSize + k;
+              const tmp = arr[i1];
+              arr[i1] = arr[i2];
+              arr[i2] = tmp;
+            }
+          }
+        }
+      }
+      if (src.getAttribute('normal')) hasNorm = true;
+      totalVerts += src.getAttribute('position').count;
+      geos.push(src);
+    }
+
+    const posOut = new Float32Array(totalVerts * 3);
+    const uvOut = new Float32Array(totalVerts * 2);
+    const normOut = hasNorm ? new Float32Array(totalVerts * 3) : null;
+    let offset = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const g = geos[i];
+      const e = entries[i];
+      const p = g.getAttribute('position');
+      const n = g.getAttribute('normal');
+      const u = g.getAttribute('uv');
+      for (let v = 0; v < p.count; v++) {
+        const o3 = (offset + v) * 3;
+        const o2 = (offset + v) * 2;
+        posOut[o3] = p.getX(v);
+        posOut[o3 + 1] = p.getY(v);
+        posOut[o3 + 2] = p.getZ(v);
+        const uu = clamp(u.getX(v), 0, 1);
+        const vv = clamp(u.getY(v), 0, 1);
+        uvOut[o2] = (e.slotX + pad + uu * e.drawW) / atlasW;
+        uvOut[o2 + 1] = 1 - (e.slotY + pad + (1 - vv) * e.drawH) / atlasH;
+        if (normOut) {
+          if (n) {
+            normOut[o3] = n.getX(v);
+            normOut[o3 + 1] = n.getY(v);
+            normOut[o3 + 2] = n.getZ(v);
+          } else {
+            normOut[o3 + 1] = 1;
+          }
+        }
+      }
+      offset += p.count;
+      g.dispose();
+    }
+
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    mergedGeo.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
+    if (normOut) mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
+
+    const rep = entries[0].mat;
+    const mergedMat = rep.clone();
+    mergedMat.map = atlasTex;
+    if (mergedMat instanceof THREE.MeshStandardMaterial && mergedMat.emissiveMap) {
+      mergedMat.emissiveMap = atlasTex;
+    }
+
+    const mergedMesh = new THREE.Mesh(mergedGeo, mergedMat);
+    mergedMesh.castShadow = false;
+    mergedMesh.receiveShadow = entries[0].mesh.receiveShadow;
+    mergedMesh.renderOrder = entries[0].mesh.renderOrder;
+    root.add(mergedMesh);
+
+    const replaced = new Set<THREE.Material>();
+    for (let i = 0; i < entries.length; i++) {
+      replaced.add(entries[i].mat);
+      entries[i].mesh.parent?.remove(entries[i].mesh);
+    }
+    const stillUsed = new Set<THREE.Material>();
+    root.traverse((obj) => {
+      const raw = (obj as { material?: unknown }).material;
+      if (Array.isArray(raw)) {
+        for (let i = 0; i < raw.length; i++) {
+          if (raw[i] instanceof THREE.Material) stillUsed.add(raw[i]);
+        }
+      } else if (raw instanceof THREE.Material) stillUsed.add(raw);
+    });
+    for (const m of replaced) {
+      if (!stillUsed.has(m) && !mutableMats.has(m)) m.dispose();
+    }
+  }
+}
+
+/**
+ * Merge unprotected opaque unmapped MeshBasicMaterial meshes and verified static
+ * emissive trim accents into 1 vertex-colored MeshBasicMaterial and 1 ShaderMaterial
+ * draw call (preserving exact albedo and emissive glow; zero mutations touched).
+ */
+function mergeStaticBasicAndEmissiveTrim(
+  root: THREE.Object3D,
+  protectedObjects: ReadonlySet<THREE.Object3D>,
+  mutableMats: ReadonlySet<THREE.Material>
+): void {
+  root.updateMatrixWorld(true);
+  const rootDet = root.matrixWorld.determinant();
+  if (!Number.isFinite(rootDet) || Math.abs(rootDet) < 1e-12) return;
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  const basicMeshes: Array<{ mesh: THREE.Mesh; relMat: THREE.Matrix4; det: number; col: THREE.Color }> = [];
+  const transBasicMeshes: Array<{ mesh: THREE.Mesh; relMat: THREE.Matrix4; det: number; col: THREE.Color; alpha: number }> = [];
+  const emiMeshes: Array<{
+    mesh: THREE.Mesh;
+    relMat: THREE.Matrix4;
+    det: number;
+    col: THREE.Color;
+    emi: THREE.Color;
+    emiInt: number;
+  }> = [];
+
+  const walk = (obj: THREE.Object3D, parentVis: boolean): void => {
+    if (obj !== root && protectedObjects.has(obj)) return;
+    const vis = obj === root ? true : parentVis && obj.visible;
+    if (
+      vis &&
+      obj !== root &&
+      (obj as THREE.Mesh).isMesh &&
+      !(obj as THREE.InstancedMesh).isInstancedMesh &&
+      !(obj as THREE.SkinnedMesh).isSkinnedMesh &&
+      !obj.name &&
+      obj.children.length === 0
+    ) {
+      const m = obj as THREE.Mesh;
+      if (!Array.isArray(m.material) && m.geometry.getAttribute('position')) {
+        const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, m.matrixWorld);
+        const det = relMat.determinant();
+        if (Number.isFinite(det) && Math.abs(det) >= 1e-12) {
+          if (
+            m.material instanceof THREE.MeshBasicMaterial &&
+            !mutableMats.has(m.material) &&
+            !m.material.map &&
+            !m.material.vertexColors
+          ) {
+            if (m.material.transparent) {
+              transBasicMeshes.push({ mesh: m, relMat, det, col: m.material.color, alpha: m.material.opacity });
+            } else {
+              basicMeshes.push({ mesh: m, relMat, det, col: m.material.color });
+            }
+          } else if (
+            m.material instanceof THREE.MeshStandardMaterial &&
+            !mutableMats.has(m.material) &&
+            !m.material.transparent &&
+            !m.material.emissiveMap &&
+            !(m.material.map && m.material.map.wrapS !== THREE.RepeatWrapping) &&
+            !m.material.vertexColors &&
+            STATIC_EMISSIVE_TRIM_HEXES.has(m.material.color.getHex())
+          ) {
+            emiMeshes.push({
+              mesh: m,
+              relMat,
+              det,
+              col: m.material.color,
+              emi: m.material.emissive,
+              emiInt: m.material.emissiveIntensity,
+            });
+          }
+        }
+      }
+    }
+    for (let i = 0; i < obj.children.length; i++) walk(obj.children[i], vis);
+  };
+  walk(root, true);
+
+  const flipNonIndexed = (src: THREE.BufferGeometry): void => {
+    const pos = src.getAttribute('position');
+    const swapAttrs = [pos, src.getAttribute('normal'), src.getAttribute('uv')];
+    for (let t = 0; t + 2 < pos.count; t += 3) {
+      for (let a = 0; a < swapAttrs.length; a++) {
+        const attr = swapAttrs[a];
+        if (!attr) continue;
+        const arr = attr.array as Float32Array;
+        for (let k = 0; k < attr.itemSize; k++) {
+          const i1 = (t + 1) * attr.itemSize + k;
+          const i2 = (t + 2) * attr.itemSize + k;
+          const tmp = arr[i1];
+          arr[i1] = arr[i2];
+          arr[i2] = tmp;
+        }
+      }
+    }
+  };
+
+  if (basicMeshes.length >= 2) {
+    const geos: THREE.BufferGeometry[] = [];
+    let totalVerts = 0;
+    for (let i = 0; i < basicMeshes.length; i++) {
+      const e = basicMeshes[i];
+      const src = e.mesh.geometry.index ? e.mesh.geometry.toNonIndexed() : e.mesh.geometry.clone();
+      src.applyMatrix4(e.relMat);
+      if (e.det < 0) flipNonIndexed(src);
+      totalVerts += src.getAttribute('position').count;
+      geos.push(src);
+    }
+    const posOut = new Float32Array(totalVerts * 3);
+    const colOut = new Float32Array(totalVerts * 3);
+    let offset = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const p = geos[i].getAttribute('position');
+      const c = basicMeshes[i].col;
+      for (let v = 0; v < p.count; v++) {
+        const o3 = (offset + v) * 3;
+        posOut[o3] = p.getX(v);
+        posOut[o3 + 1] = p.getY(v);
+        posOut[o3 + 2] = p.getZ(v);
+        colOut[o3] = c.r;
+        colOut[o3 + 1] = c.g;
+        colOut[o3 + 2] = c.b;
+      }
+      offset += p.count;
+      geos[i].dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colOut, 3));
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    root.add(mesh);
+    for (let i = 0; i < basicMeshes.length; i++) {
+      basicMeshes[i].mesh.parent?.remove(basicMeshes[i].mesh);
+    }
+  }
+
+  if (transBasicMeshes.length >= 2) {
+    const geos: THREE.BufferGeometry[] = [];
+    let totalVerts = 0;
+    for (let i = 0; i < transBasicMeshes.length; i++) {
+      const e = transBasicMeshes[i];
+      const src = e.mesh.geometry.index ? e.mesh.geometry.toNonIndexed() : e.mesh.geometry.clone();
+      src.applyMatrix4(e.relMat);
+      if (e.det < 0) flipNonIndexed(src);
+      totalVerts += src.getAttribute('position').count;
+      geos.push(src);
+    }
+    const posOut = new Float32Array(totalVerts * 3);
+    const rgbaOut = new Float32Array(totalVerts * 4);
+    let offset = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const p = geos[i].getAttribute('position');
+      const e = transBasicMeshes[i];
+      for (let v = 0; v < p.count; v++) {
+        const o3 = (offset + v) * 3;
+        const o4 = (offset + v) * 4;
+        posOut[o3] = p.getX(v);
+        posOut[o3 + 1] = p.getY(v);
+        posOut[o3 + 2] = p.getZ(v);
+        rgbaOut[o4] = e.col.r;
+        rgbaOut[o4 + 1] = e.col.g;
+        rgbaOut[o4 + 2] = e.col.b;
+        rgbaOut[o4 + 3] = e.alpha;
+      }
+      offset += p.count;
+      geos[i].dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    geo.setAttribute('aRgba', new THREE.BufferAttribute(rgbaOut, 4));
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute vec4 aRgba;
+        varying vec4 vRgba;
+        void main() {
+          vRgba = aRgba;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec4 vRgba;
+        void main() {
+          gl_FragColor = vRgba;
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: true,
+      fog: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    root.add(mesh);
+    for (let i = 0; i < transBasicMeshes.length; i++) {
+      transBasicMeshes[i].mesh.parent?.remove(transBasicMeshes[i].mesh);
+    }
+  }
+
+  if (emiMeshes.length >= 2) {
+    const geos: THREE.BufferGeometry[] = [];
+    let totalVerts = 0;
+    for (let i = 0; i < emiMeshes.length; i++) {
+      const e = emiMeshes[i];
+      const src = e.mesh.geometry.index ? e.mesh.geometry.toNonIndexed() : e.mesh.geometry.clone();
+      src.applyMatrix4(e.relMat);
+      if (e.det < 0) flipNonIndexed(src);
+      totalVerts += src.getAttribute('position').count;
+      geos.push(src);
+    }
+    const posOut = new Float32Array(totalVerts * 3);
+    const colOut = new Float32Array(totalVerts * 3);
+    const emiOut = new Float32Array(totalVerts * 3);
+    let offset = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const p = geos[i].getAttribute('position');
+      const e = emiMeshes[i];
+      const er = e.emi.r * e.emiInt;
+      const eg = e.emi.g * e.emiInt;
+      const eb = e.emi.b * e.emiInt;
+      for (let v = 0; v < p.count; v++) {
+        const o3 = (offset + v) * 3;
+        posOut[o3] = p.getX(v);
+        posOut[o3 + 1] = p.getY(v);
+        posOut[o3 + 2] = p.getZ(v);
+        colOut[o3] = e.col.r * 0.42;
+        colOut[o3 + 1] = e.col.g * 0.42;
+        colOut[o3 + 2] = e.col.b * 0.42;
+        emiOut[o3] = er;
+        emiOut[o3 + 1] = eg;
+        emiOut[o3 + 2] = eb;
+      }
+      offset += p.count;
+      geos[i].dispose();
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    geo.setAttribute('aAlbedo', new THREE.BufferAttribute(colOut, 3));
+    geo.setAttribute('aEmissive', new THREE.BufferAttribute(emiOut, 3));
+    const mat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute vec3 aAlbedo;
+        attribute vec3 aEmissive;
+        varying vec3 vColor;
+        void main() {
+          vColor = aAlbedo + aEmissive;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vColor;
+        void main() {
+          gl_FragColor = vec4(vColor, 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+      toneMapped: true,
+      fog: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    root.add(mesh);
+    for (let i = 0; i < emiMeshes.length; i++) {
+      emiMeshes[i].mesh.parent?.remove(emiMeshes[i].mesh);
+    }
+  }
+}
+
+const MAX_PACKED_LEDS = 28;
+
+/**
+ * Pack stationary root-space opaque un-textured emissive indicator LEDs/lamps
+ * (skipping all protectedObjects and moving pivotGroups) into 1 ShaderMaterial
+ * draw call updated zero-allocation each frame from each original material's
+ * live color/emissive/emissiveIntensity.
+ */
+function packStationaryEmissiveLeds(
+  root: THREE.Group,
+  protectedObjects: ReadonlySet<THREE.Object3D>
+): () => void {
+  root.updateMatrixWorld(true);
+  const rootDet = root.matrixWorld.determinant();
+  if (!Number.isFinite(rootDet) || Math.abs(rootDet) < 1e-12) return () => {};
+  const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  const items: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    relMat: THREE.Matrix4;
+    det: number;
+  }> = [];
+
+  const walk = (obj: THREE.Object3D, parentVis: boolean): void => {
+    if (obj !== root && protectedObjects.has(obj)) return;
+    const vis = obj === root ? true : parentVis && obj.visible;
+    if (
+      vis &&
+      obj !== root &&
+      (obj as THREE.Mesh).isMesh &&
+      !(obj as THREE.InstancedMesh).isInstancedMesh &&
+      !(obj as THREE.SkinnedMesh).isSkinnedMesh &&
+      !obj.name &&
+      obj.children.length === 0
+    ) {
+      const m = obj as THREE.Mesh;
+      if (
+        !Array.isArray(m.material) &&
+        m.material instanceof THREE.MeshStandardMaterial &&
+        !m.material.transparent &&
+        !m.material.emissiveMap &&
+        !m.material.map &&
+        !m.material.vertexColors &&
+        !m.castShadow &&
+        m.material.emissive.getHex() !== 0 &&
+        !STATIC_EMISSIVE_TRIM_HEXES.has(m.material.color.getHex()) &&
+        m.geometry.getAttribute('position')
+      ) {
+        const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, m.matrixWorld);
+        const det = relMat.determinant();
+        if (Number.isFinite(det) && Math.abs(det) >= 1e-12 && items.length < MAX_PACKED_LEDS) {
+          items.push({ mesh: m, mat: m.material, relMat, det });
+        }
+      }
+    }
+    for (let i = 0; i < obj.children.length; i++) walk(obj.children[i], vis);
+  };
+  walk(root, true);
+
+  if (items.length < 2) return () => {};
+
+  const geos: THREE.BufferGeometry[] = [];
+  let totalVerts = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const src = it.mesh.geometry.index ? it.mesh.geometry.toNonIndexed() : it.mesh.geometry.clone();
+    src.applyMatrix4(it.relMat);
+    if (it.det < 0) {
+      const pos = src.getAttribute('position');
+      const arr = pos.array as Float32Array;
+      for (let t = 0; t + 2 < pos.count; t += 3) {
+        for (let k = 0; k < 3; k++) {
+          const i1 = (t + 1) * 3 + k;
+          const i2 = (t + 2) * 3 + k;
+          const tmp = arr[i1];
+          arr[i1] = arr[i2];
+          arr[i2] = tmp;
+        }
+      }
+    }
+    totalVerts += src.getAttribute('position').count;
+    geos.push(src);
+  }
+
+  const posOut = new Float32Array(totalVerts * 3);
+  const slotOut = new Float32Array(totalVerts);
+  let offset = 0;
+  for (let i = 0; i < geos.length; i++) {
+    const p = geos[i].getAttribute('position');
+    for (let v = 0; v < p.count; v++) {
+      const o3 = (offset + v) * 3;
+      posOut[o3] = p.getX(v);
+      posOut[o3 + 1] = p.getY(v);
+      posOut[o3 + 2] = p.getZ(v);
+      slotOut[offset + v] = i;
+    }
+    offset += p.count;
+    geos[i].dispose();
+  }
+
+  const uAlbedo = Array.from({ length: MAX_PACKED_LEDS }, () => new THREE.Vector3());
+  const uEmissive = Array.from({ length: MAX_PACKED_LEDS }, () => new THREE.Vector3());
+  const uInt = new Array<number>(MAX_PACKED_LEDS).fill(0);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+  geo.setAttribute('aSlot', new THREE.BufferAttribute(slotOut, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uAlbedo: { value: uAlbedo },
+      uEmissive: { value: uEmissive },
+      uInt: { value: uInt },
+    },
+    vertexShader: `
+      attribute float aSlot;
+      varying float vSlot;
+      void main() {
+        vSlot = aSlot;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uAlbedo[${MAX_PACKED_LEDS}];
+      uniform vec3 uEmissive[${MAX_PACKED_LEDS}];
+      uniform float uInt[${MAX_PACKED_LEDS}];
+      varying float vSlot;
+      void main() {
+        vec3 col = vec3(0.0);
+        for (int i = 0; i < ${MAX_PACKED_LEDS}; i++) {
+          if (abs(vSlot - float(i)) < 0.25) {
+            col = uAlbedo[i] * 0.42 + uEmissive[i] * uInt[i];
+          }
+        }
+        gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    toneMapped: true,
+    fog: false,
+  });
+
+  const packedMesh = new THREE.Mesh(geo, mat);
+  packedMesh.castShadow = false;
+  packedMesh.receiveShadow = false;
+  root.add(packedMesh);
+
+  for (let i = 0; i < items.length; i++) {
+    items[i].mesh.parent?.remove(items[i].mesh);
+  }
+
+  const sync = (): void => {
+    for (let i = 0; i < items.length; i++) {
+      const m = items[i].mat;
+      uAlbedo[i].set(m.color.r, m.color.g, m.color.b);
+      uEmissive[i].set(m.emissive.r, m.emissive.g, m.emissive.b);
+      uInt[i] = m.emissiveIntensity;
+    }
+  };
+  sync();
+  return sync;
+}
+
 /** Batch static subtrees inside each moving pivot first, then across the static cockpit root. */
 function finalizeCockpitBatch(
   root: THREE.Group,
   protectedObjects: Set<THREE.Object3D>,
-  pivotGroups: readonly THREE.Object3D[]
-): void {
+  pivotGroups: readonly THREE.Object3D[],
+  disposableTextures: THREE.Texture[] = []
+): () => void {
+  const protectedMats = collectProtectedMaterials(root, protectedObjects, pivotGroups);
+  const mutableMats = new Set<THREE.Material>();
+  for (const m of protectedMats) {
+    if (
+      !(m instanceof THREE.MeshStandardMaterial) ||
+      m.transparent ||
+      m.emissiveMap ||
+      (m.emissive.getHex() !== 0 && !STATIC_EMISSIVE_TRIM_HEXES.has(m.color.getHex()))
+    ) {
+      mutableMats.add(m);
+    }
+  }
   for (let i = 0; i < pivotGroups.length; i++) {
     const pivot = pivotGroups[i];
     protectedObjects.delete(pivot);
+    poolStaticCockpitMaterials(pivot, protectedObjects, mutableMats);
     unifyStaticShadowFlags(pivot, protectedObjects);
     batchStaticSubtree(pivot, { protectedObjects, preserveNamed: true });
+    consolidateStaticCockpitPbr(pivot, protectedObjects, mutableMats, true);
+    mergeStaticBasicAndEmissiveTrim(pivot, protectedObjects, mutableMats);
     protectedObjects.add(pivot);
   }
+  poolStaticCockpitMaterials(root, protectedObjects, mutableMats);
   unifyStaticShadowFlags(root, protectedObjects);
   batchStaticSubtree(root, { protectedObjects, preserveNamed: true });
+  consolidateStaticCockpitPbr(root, protectedObjects, mutableMats);
+  mergeStaticBasicAndEmissiveTrim(root, protectedObjects, mutableMats);
+  packStaticPlacardAtlas(root, protectedObjects, mutableMats, disposableTextures);
+  return packStationaryEmissiveLeds(root, protectedObjects);
 }
 
 export { computeHelmetNdcBounds, createHelmetVisor, type HelmetNdcBounds, type HelmetVisorSystem };
@@ -633,12 +1732,12 @@ interface SharedCockpitSystems {
   exteriorWings: DynamicCockpitSubsystem;
   pbr: CockpitPbrLibrary;
   protectedObjects: Set<THREE.Object3D>;
+  disposableTextures: THREE.Texture[];
   darkRecessMat: THREE.MeshStandardMaterial;
   goldTrimMat: THREE.MeshStandardMaterial;
 }
 
 let cachedWhiskeyCompassTex: THREE.CanvasTexture | null = null;
-const cachedStaticCockpitTextures = new Map<string, THREE.CanvasTexture>();
 
 /**
  * Generates crisp retro-1979 illuminated standby magnetic "Whiskey Compass" drum card texture (once).
@@ -1023,7 +2122,8 @@ function createMasterWarningPanel(
   root: THREE.Group,
   tier: CraftTierId,
   pbr: CockpitPbrLibrary,
-  protectedObjects: Set<THREE.Object3D>
+  protectedObjects: Set<THREE.Object3D>,
+  disposableTextures: THREE.Texture[]
 ): DynamicCockpitSubsystem {
   const cwpRoot = new THREE.Group();
   root.add(cwpRoot);
@@ -1074,7 +2174,14 @@ function createMasterWarningPanel(
     envMapIntensity: 0.18,
   });
 
-  const bindings: CwpLampBinding[] = [];
+  const cwpBindings: Array<{ key: CwpLampKey; critical: boolean; smoothLevel: number; idx: number }> = [];
+  const tileSpecs: Array<{
+    key: CwpLampKey;
+    idx: number;
+    matrix: THREE.Matrix4;
+    tw: number;
+    th: number;
+  }> = [];
 
   const buildPod = (
     side: -1 | 1,
@@ -1102,6 +2209,7 @@ function createMasterWarningPanel(
         return assertNever(tier, 'CraftTierId');
     }
     cwpRoot.add(pod);
+    pod.updateMatrix();
 
     const podW = 0.148;
     const podH = 0.058;
@@ -1109,7 +2217,6 @@ function createMasterWarningPanel(
 
     // Brushed-aluminum machined main chassis + dark recessed cavity face
     const body = new THREE.Mesh(new THREE.BoxGeometry(podW, podH, podD), housingMat);
-    body.castShadow = true;
     body.receiveShadow = true;
     pod.add(body);
 
@@ -1124,7 +2231,6 @@ function createMasterWarningPanel(
     const sunHood = new THREE.Mesh(new THREE.BoxGeometry(podW + 0.006, 0.005, 0.032), housingMat);
     sunHood.position.set(0, podH * 0.5 + 0.001, 0.008);
     sunHood.rotation.x = 0.08;
-    sunHood.castShadow = true;
     sunHood.receiveShadow = true;
     const lowerLip = new THREE.Mesh(new THREE.BoxGeometry(podW + 0.004, 0.004, 0.012), trimMat);
     lowerLip.position.set(0, -podH * 0.5 - 0.001, 0.008);
@@ -1134,11 +2240,9 @@ function createMasterWarningPanel(
     const cheekGeo = new THREE.BoxGeometry(0.0045, podH + 0.004, 0.026);
     const cheekL = new THREE.Mesh(cheekGeo, housingMat);
     cheekL.position.set(-podW * 0.5 - 0.001, 0, 0.005);
-    cheekL.castShadow = true;
     cheekL.receiveShadow = true;
     const cheekR = new THREE.Mesh(cheekGeo, housingMat);
     cheekR.position.set(podW * 0.5 + 0.001, 0, 0.005);
-    cheekR.castShadow = true;
     cheekR.receiveShadow = true;
     pod.add(cheekL, cheekR);
 
@@ -1159,11 +2263,10 @@ function createMasterWarningPanel(
     );
     mountStalk.position.set(0, -podH * 0.5 - 0.044, -0.006);
     mountStalk.rotation.x = 0.16;
-    mountStalk.castShadow = true;
     mountStalk.receiveShadow = true;
     pod.add(mountStalk);
 
-    // Helper to mount a recessed split-legend dark-smoked glass annunciator tile
+    // Helper to record a recessed split-legend annunciator tile for the single batched CWP shader mesh
     const addTile = (
       spec: { key: CwpLampKey; critical: boolean },
       tx: number,
@@ -1171,30 +2274,24 @@ function createMasterWarningPanel(
       tw: number,
       th: number
     ) => {
-      const pair = pbr.cwpLamps[spec.key];
       const bezel = new THREE.Mesh(new THREE.BoxGeometry(tw + 0.0036, th + 0.0036, 0.004), cavityMat);
       bezel.position.set(tx, ty, podD * 0.5 + 0.0005);
       pod.add(bezel);
 
-      const lampMat = new THREE.MeshStandardMaterial({
-        color: 0xd8dce4,
-        map: pair.map,
-        emissive: 0xffffff,
-        emissiveMap: pair.emissiveMap,
-        emissiveIntensity: 0.04,
-        metalness: 0.12,
-        roughness: 0.58,
-        envMapIntensity: 0.36,
-      });
-      const tile = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), lampMat);
-      tile.position.set(tx, ty, podD * 0.5 + 0.0028);
-      pod.add(tile);
-
-      bindings.push({
+      const idx = cwpBindings.length;
+      const localMat = new THREE.Matrix4().makeTranslation(tx, ty, podD * 0.5 + 0.0028);
+      tileSpecs.push({
         key: spec.key,
-        mat: lampMat,
+        idx,
+        matrix: new THREE.Matrix4().multiplyMatrices(pod.matrix, localMat),
+        tw,
+        th,
+      });
+      cwpBindings.push({
+        key: spec.key,
         critical: spec.critical,
         smoothLevel: 0,
+        idx,
       });
     };
 
@@ -1212,9 +2309,6 @@ function createMasterWarningPanel(
     for (let i = 0; i < botRow.length; i++) {
       addTile(botRow[i], (i - 0.5) * botStep, -0.0125, botW, tileH);
     }
-
-    batchStaticSubtree(pod, { preserveNamed: true });
-    protectedObjects.add(pod);
   };
 
   // Left Brow Pod (Critical & Weather Hazard Bank): TERRAIN, STALL, OVER-G | ICE, SHEAR
@@ -1244,6 +2338,153 @@ function createMasterWarningPanel(
       { key: 'sling', critical: false },
     ]
   );
+
+  // Pack all 10 split-legend lamp maps & emissiveMaps into a single cached 5x2 atlas (10 -> 1 draw call, 0 leaks!)
+  const cols = 5;
+  const rows = 2;
+  const cellW = 192;
+  const cellH = 96;
+  const pad = 2;
+  const atlasW = cols * cellW;
+  const atlasH = rows * cellH;
+  const cwpAtlasKey = `cwp_atlas|${tileSpecs.map((s) => `${s.key}:${pbr.cwpLamps[s.key].map.uuid}`).join(',')}`;
+  let mapAtlas = cachedStaticCockpitTextures.get(`map|${cwpAtlasKey}`);
+  let emiAtlas = cachedStaticCockpitTextures.get(`emi|${cwpAtlasKey}`);
+  if (!mapAtlas || !emiAtlas) {
+    const mapCanvas = document.createElement('canvas');
+    mapCanvas.width = atlasW;
+    mapCanvas.height = atlasH;
+    const mapCtx = mapCanvas.getContext('2d');
+    const emiCanvas = document.createElement('canvas');
+    emiCanvas.width = atlasW;
+    emiCanvas.height = atlasH;
+    const emiCtx = emiCanvas.getContext('2d');
+
+    for (let i = 0; i < tileSpecs.length; i++) {
+      const spec = tileSpecs[i];
+      const pair = pbr.cwpLamps[spec.key];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const dx = col * cellW + pad;
+      const dy = row * cellH + pad;
+      const dw = cellW - pad * 2;
+      const dh = cellH - pad * 2;
+      if (mapCtx && typeof mapCtx.drawImage === 'function' && pair.map.image) {
+        mapCtx.drawImage(pair.map.image as CanvasImageSource, dx, dy, dw, dh);
+      }
+      if (emiCtx && typeof emiCtx.drawImage === 'function' && pair.emissiveMap.image) {
+        emiCtx.drawImage(pair.emissiveMap.image as CanvasImageSource, dx, dy, dw, dh);
+      }
+    }
+
+    mapAtlas = new THREE.CanvasTexture(mapCanvas);
+    mapAtlas.colorSpace = THREE.SRGBColorSpace;
+    mapAtlas.anisotropy = 4;
+    mapAtlas.flipY = true;
+    mapAtlas.needsUpdate = true;
+    emiAtlas = new THREE.CanvasTexture(emiCanvas);
+    emiAtlas.colorSpace = THREE.SRGBColorSpace;
+    emiAtlas.anisotropy = 4;
+    emiAtlas.flipY = true;
+    emiAtlas.needsUpdate = true;
+    cachedStaticCockpitTextures.set(`map|${cwpAtlasKey}`, mapAtlas);
+    cachedStaticCockpitTextures.set(`emi|${cwpAtlasKey}`, emiAtlas);
+  }
+  void disposableTextures;
+
+  const vertCount = tileSpecs.length * 6;
+  const posArr = new Float32Array(vertCount * 3);
+  const uvArr = new Float32Array(vertCount * 2);
+  const idxArr = new Float32Array(vertCount);
+  const tmpPt = new THREE.Vector3();
+  const quadCorners: ReadonlyArray<readonly [number, number]> = [
+    [-0.5, -0.5],
+    [0.5, -0.5],
+    [0.5, 0.5],
+    [-0.5, -0.5],
+    [0.5, 0.5],
+    [-0.5, 0.5],
+  ];
+  const quadUvs: ReadonlyArray<readonly [number, number]> = [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [0, 0],
+    [1, 1],
+    [0, 1],
+  ];
+
+  for (let i = 0; i < tileSpecs.length; i++) {
+    const spec = tileSpecs[i];
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const u0 = (col * cellW + pad) / atlasW;
+    const u1 = (col * cellW + cellW - pad) / atlasW;
+    const vTop = 1 - (row * cellH + pad) / atlasH;
+    const vBot = 1 - (row * cellH + cellH - pad) / atlasH;
+    for (let k = 0; k < 6; k++) {
+      const vi = i * 6 + k;
+      tmpPt.set(quadCorners[k][0] * spec.tw, quadCorners[k][1] * spec.th, 0).applyMatrix4(spec.matrix);
+      posArr[vi * 3] = tmpPt.x;
+      posArr[vi * 3 + 1] = tmpPt.y;
+      posArr[vi * 3 + 2] = tmpPt.z;
+      uvArr[vi * 2] = quadUvs[k][0] === 0 ? u0 : u1;
+      uvArr[vi * 2 + 1] = quadUvs[k][1] === 0 ? vBot : vTop;
+      idxArr[vi] = spec.idx;
+    }
+  }
+
+  const cwpGeo = new THREE.BufferGeometry();
+  cwpGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  cwpGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  cwpGeo.setAttribute('aLampIdx', new THREE.BufferAttribute(idxArr, 1));
+
+  const uLevels = new Array<number>(10).fill(0.085);
+  const cwpMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: mapAtlas },
+      uEmissiveMap: { value: emiAtlas },
+      uLevels: { value: uLevels },
+    },
+    vertexShader: `
+      attribute float aLampIdx;
+      varying vec2 vUv;
+      varying float vLampIdx;
+      void main() {
+        vUv = uv;
+        vLampIdx = aLampIdx;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform sampler2D uEmissiveMap;
+      uniform float uLevels[10];
+      varying vec2 vUv;
+      varying float vLampIdx;
+      void main() {
+        float lvl = 0.085;
+        for (int i = 0; i < 10; i++) {
+          if (abs(vLampIdx - float(i)) < 0.25) {
+            lvl = uLevels[i];
+          }
+        }
+        vec3 albedo = texture2D(uMap, vUv).rgb;
+        vec3 emi = texture2D(uEmissiveMap, vUv).rgb;
+        gl_FragColor = vec4(albedo * 0.28 + emi * lvl, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+    toneMapped: true,
+    fog: false,
+  });
+
+  const cwpTilesMesh = new THREE.Mesh(cwpGeo, cwpMat);
+  cwpTilesMesh.castShadow = false;
+  cwpTilesMesh.receiveShadow = false;
+  cwpRoot.add(cwpTilesMesh);
+  protectedObjects.add(cwpTilesMesh);
 
   return {
     update(craft: AircraftState, signals: SimSignals, dt: number) {
@@ -1277,8 +2518,8 @@ function createMasterWarningPanel(
       const fallRate = 1 - Math.exp(-safeDt * 10.0);
       const critPulse = 0.88 + 0.12 * Math.sin(simTime * 16.0);
 
-      for (let i = 0; i < bindings.length; i++) {
-        const b = bindings[i];
+      for (let i = 0; i < cwpBindings.length; i++) {
+        const b = cwpBindings[i];
         let active = false;
         switch (b.key) {
           case 'terrain':
@@ -1315,9 +2556,9 @@ function createMasterWarningPanel(
 
         const target = active ? 1.0 : 0.0;
         b.smoothLevel += (target - b.smoothLevel) * (active ? riseRate : fallRate);
-        // Inactive: 0.04 dark smoked glass | Active: crisp 0.72 warm 1979 split-legend glow (ZERO bloom!)
+        // Inactive: 0.085 softly legible dark-smoked glass in daylight | Active: crisp 0.72 warm 1979 split-legend glow (ZERO bloom!)
         const peak = b.critical ? 0.74 * critPulse : 0.72;
-        b.mat.emissiveIntensity = 0.04 + b.smoothLevel * (peak - 0.04);
+        uLevels[b.idx] = 0.085 + b.smoothLevel * (peak - 0.085);
       }
     },
   };
@@ -2626,8 +3867,9 @@ function createPeripheralCockpitHardware(
   const mirrorSunUniform = mirrorUniforms.uSunColor.value as THREE.Color;
   const mirrorSunDirUniform = mirrorUniforms.uSunDirLocal.value as THREE.Vector3;
 
-  batchStaticSubtree(vhfGroup, { preserveNamed: true });
-  protectedObjects.add(vhfGroup);
+  batchStaticSubtree(antiIceSwitch.pivot, { preserveNamed: true });
+  batchStaticSubtree(lawSwitch.pivot, { preserveNamed: true });
+  protectedObjects.add(vhfRxTile);
   protectedObjects.add(compassPendulumPivot);
   protectedObjects.add(antiIceSwitch.pivot);
   protectedObjects.add(lawSwitch.pivot);
@@ -3076,7 +4318,7 @@ function createExteriorWings(
 
     wingRoot.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
-        child.castShadow = true;
+        child.castShadow = false;
         child.receiveShadow = true;
       }
     });
@@ -3303,13 +4545,16 @@ function createExteriorWings(
 
     wingRoot.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
-        child.castShadow = true;
+        child.castShadow = false;
         child.receiveShadow = true;
       }
     });
     const t3WingDynamic = new Set<THREE.Object3D>(elevons.map((e) => e.pivot));
+    const t3WingLedSyncs: Array<() => void> = [];
     for (const w of deltaWingGroups) {
       batchStaticSubtree(w.group, { protectedObjects: t3WingDynamic, preserveNamed: true });
+      consolidateStaticCockpitPbr(w.group, t3WingDynamic, new Set<THREE.Material>());
+      t3WingLedSyncs.push(packStationaryEmissiveLeds(w.group, t3WingDynamic));
       protectedObjects.add(w.group);
     }
 
@@ -3323,6 +4568,7 @@ function createExteriorWings(
         plasmaChannelMat.color.setHex(hex);
         plasmaChannelMat.emissive.setHex(hex);
         plasmaChannelMat.emissiveIntensity = clamp(0.40 + sig * 0.36, 0.40, 0.76);
+        for (let i = 0; i < t3WingLedSyncs.length; i++) t3WingLedSyncs[i]();
 
         for (const w of deltaWingGroups) {
           const bend = w.side === -1 ? (craft.aero.wingBendLeftRad ?? 0) : (craft.aero.wingBendRightRad ?? 0);
@@ -3513,7 +4759,7 @@ function createExteriorWings(
 
     wingRoot.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
-        child.castShadow = true;
+        child.castShadow = false;
         child.receiveShadow = true;
       }
     });
@@ -3521,8 +4767,14 @@ function createExteriorWings(
       ...dartElevons.map((e) => e.pivot),
       ...dartCanards.map((c) => c.pivot),
     ]);
+    for (const c of dartCanards) {
+      consolidateStaticCockpitPbr(c.pivot, new Set<THREE.Object3D>(), new Set<THREE.Material>(), true);
+    }
+    const t4WingLedSyncs: Array<() => void> = [];
     for (const w of dartWings) {
       batchStaticSubtree(w.group, { protectedObjects: t4WingDynamic, preserveNamed: true });
+      consolidateStaticCockpitPbr(w.group, t4WingDynamic, new Set<THREE.Material>(), true);
+      t4WingLedSyncs.push(packStationaryEmissiveLeds(w.group, t4WingDynamic));
       protectedObjects.add(w.group);
     }
 
@@ -3537,6 +4789,7 @@ function createExteriorWings(
         shockStripMat.color.setHex(hex);
         shockStripMat.emissive.setHex(hex);
         shockStripMat.emissiveIntensity = clamp(0.36 + shock * 0.40, 0.36, 0.76);
+        for (let i = 0; i < t4WingLedSyncs.length; i++) t4WingLedSyncs[i]();
 
         for (const w of dartWings) {
           const bend = w.side === -1 ? (craft.aero.wingBendLeftRad ?? 0) : (craft.aero.wingBendRightRad ?? 0);
@@ -3749,7 +5002,7 @@ function createExteriorWings(
 
   wingRoot.traverse((child) => {
     if ((child as THREE.Mesh).isMesh) {
-      child.castShadow = true;
+      child.castShadow = false;
       child.receiveShadow = true;
     }
   });
@@ -3757,14 +5010,18 @@ function createExteriorWings(
     ...flaps,
     ...ailerons.map((a) => a.pivot),
   ]);
+  const t1WingLedSyncs: Array<() => void> = [];
   for (const w of t1WingGroups) {
     batchStaticSubtree(w.group, { protectedObjects: t1WingDynamic, preserveNamed: true });
+    consolidateStaticCockpitPbr(w.group, t1WingDynamic, new Set<THREE.Material>());
+    t1WingLedSyncs.push(packStationaryEmissiveLeds(w.group, t1WingDynamic));
     protectedObjects.add(w.group);
   }
 
   return {
     update(craft: AircraftState, signals: SimSignals) {
       updateWingtipStrobes(signals.simTime ?? 0);
+      for (let i = 0; i < t1WingLedSyncs.length; i++) t1WingLedSyncs[i]();
       const roll = craft.controls.roll ?? 0;
       const sig = clamp(craft.controls.signature ?? 0, 0, 1);
       for (const w of t1WingGroups) {
@@ -3809,6 +5066,66 @@ function createFocusController(map: FocusMap): FocusController {
   const blendCol = new THREE.Color();
 
   const keys: FocusKey[] = ['fpm', 'trim', 'roll', 'soar', 'crt', 'disc'];
+  interface FocusSlot {
+    parent: THREE.Object3D;
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    scale: THREE.Vector3;
+  }
+  let pooled = false;
+  let sharedMesh: THREE.Mesh | null = null;
+  let activeKey: FocusKey | null = null;
+  const slots = new Map<FocusKey, FocusSlot>();
+
+  const ensurePooled = (): void => {
+    if (pooled) return;
+    let count = 0;
+    for (const k of keys) {
+      if (map[k] instanceof THREE.Mesh) count++;
+    }
+    if (count < 2) return;
+    pooled = true;
+
+    const unitGeo = new THREE.TorusGeometry(1, 0.055, 8, 28);
+    sharedMesh = new THREE.Mesh(unitGeo, focusMat);
+    sharedMesh.visible = false;
+    sharedMesh.castShadow = false;
+    sharedMesh.receiveShadow = false;
+
+    let firstParent: THREE.Object3D | null = null;
+    let firstKey: FocusKey | null = null;
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+
+    for (const k of keys) {
+      const obj = map[k];
+      if (!(obj instanceof THREE.Mesh) || !obj.parent) continue;
+      if (!firstParent) {
+        firstParent = obj.parent;
+        firstKey = k;
+      }
+      obj.geometry.computeBoundingBox();
+      const bb = obj.geometry.boundingBox;
+      const sx = bb ? Math.max(0.015, (bb.max.x - bb.min.x) * 0.5) : 0.06;
+      const sy = bb ? Math.max(0.015, (bb.max.y - bb.min.y) * 0.5) : 0.06;
+      const sz = bb ? Math.max(0.015, (bb.max.z - bb.min.z) * 0.5) : 0.06;
+      const scale = new THREE.Vector3(sx, sy, Math.min(sx, sy, sz) * 0.5 + 0.015).multiply(obj.scale);
+      slots.set(k, {
+        parent: obj.parent,
+        pos: obj.position.clone(),
+        quat: obj.quaternion.clone(),
+        scale,
+      });
+      disposedGeos.add(obj.geometry);
+      obj.parent.remove(obj);
+      delete map[k];
+    }
+    for (const g of disposedGeos) g.dispose();
+    if (firstParent && firstKey && sharedMesh) {
+      firstParent.add(sharedMesh);
+      map[firstKey] = sharedMesh;
+    }
+  };
+
   for (const k of keys) {
     const obj = map[k];
     if (obj) obj.visible = false;
@@ -3817,6 +5134,7 @@ function createFocusController(map: FocusMap): FocusController {
   return {
     focusMat,
     setFocus(focus: TutorialFocus, simTime: number) {
+      ensurePooled();
       const wave = 0.5 + 0.5 * Math.sin(simTime * 5.2);
       blendCol.lerpColors(cyanCol, goldCol, wave * 0.65);
       focusMat.color.copy(blendCol);
@@ -3824,6 +5142,25 @@ function createFocusController(map: FocusMap): FocusController {
       // Soft translucent optical cyan-gold highlight (peak opacity = 0.42; zero chunky plastic glow!)
       focusMat.emissiveIntensity = 0.28 + wave * 0.16;
       focusMat.opacity = 0.28 + wave * 0.14;
+
+      if (pooled && sharedMesh) {
+        const slot = focus ? slots.get(focus) : undefined;
+        if (!slot) {
+          sharedMesh.visible = false;
+          activeKey = null;
+          return;
+        }
+        if (activeKey !== focus) {
+          if (sharedMesh.parent !== slot.parent) slot.parent.add(sharedMesh);
+          sharedMesh.position.copy(slot.pos);
+          sharedMesh.quaternion.copy(slot.quat);
+          activeKey = focus;
+        }
+        const pulse = 1 + wave * 0.035;
+        sharedMesh.scale.set(slot.scale.x * pulse, slot.scale.y * pulse, slot.scale.z * pulse);
+        sharedMesh.visible = true;
+        return;
+      }
 
       for (const k of keys) {
         const obj = map[k];
@@ -4496,7 +5833,14 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   );
 
   // Common Physical Recessed 10-Lamp Master Caution & Warning Annunciator Panel (CWP) on upper-left & upper-right brow
-  const masterWarningPanel = createMasterWarningPanel(root, tier, pbr, protectedObjects);
+  const disposableTextures: THREE.Texture[] = [];
+  const masterWarningPanel = createMasterWarningPanel(
+    root,
+    tier,
+    pbr,
+    protectedObjects,
+    disposableTextures
+  );
 
   const shared: SharedCockpitSystems = {
     gravitometer,
@@ -4507,6 +5851,7 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     exteriorWings,
     pbr,
     protectedObjects,
+    disposableTextures,
     darkRecessMat,
     goldTrimMat,
   };
@@ -5547,18 +6892,21 @@ function buildSolDrifterCockpit(
     if (obj) shared.protectedObjects.add(obj);
   }
   shared.protectedObjects.add(yokeWheelGroup);
-  finalizeCockpitBatch(root, shared.protectedObjects, [
+  const syncPackedLeds = finalizeCockpitBatch(root, shared.protectedObjects, [
+    ...(energyDial.telltalePivot ? [energyDial.telltalePivot] : []),
+    throttleHandle,
+    flapPaddle,
     trimWheelGroup,
     yokeWheelGroup,
     yokePivot,
-  ]);
+  ], shared.disposableTextures);
 
   return {
     root,
     tier: 'sol_drifter',
     crt,
     pilotRig,
-    disposableTextures: [],
+    disposableTextures: shared.disposableTextures,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -5805,6 +7153,7 @@ function buildSolDrifterCockpit(
       handTargets.rightThumbFire = triggerAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
+      syncPackedLeds();
     },
   };
 }
@@ -6357,22 +7706,25 @@ function buildVelvetSaucerCockpit(
   haloBackArc.position.set(0, -0.004, -0.003);
   coandaHaloGroup.add(haloBackArc);
 
-  const coandaHaloSegMats: THREE.MeshStandardMaterial[] = [];
   const coandaSegGeo = new THREE.BoxGeometry(0.017, 0.0052, 0.006);
   const coandaBaffleGeo = new THREE.BoxGeometry(0.0022, 0.009, 0.0075);
+  const coandaHaloInst = new THREE.InstancedMesh(
+    coandaSegGeo,
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    8
+  );
+  const coandaTmpMat4 = new THREE.Matrix4();
+  const coandaTmpQuat = new THREE.Quaternion();
+  const coandaTmpPos = new THREE.Vector3();
+  const coandaTmpScale = new THREE.Vector3(1, 1, 1);
+  const coandaTmpCol = new THREE.Color(0x00d8ec).multiplyScalar(0.72);
   for (let i = 0; i < 8; i++) {
     const ang = -1.18 + (i / 7) * 2.36;
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x00d8ec,
-      emissive: 0x00d8ec,
-      emissiveIntensity: 0.72,
-      roughness: 0.52,
-    });
-    const seg = new THREE.Mesh(coandaSegGeo, mat);
-    seg.position.set(Math.sin(ang) * 0.086, 0.022 * Math.cos(ang), 0.001);
-    seg.rotation.z = -ang * 0.45;
-    coandaHaloGroup.add(seg);
-    coandaHaloSegMats.push(mat);
+    coandaTmpPos.set(Math.sin(ang) * 0.086, 0.022 * Math.cos(ang), 0.001);
+    coandaTmpQuat.setFromAxisAngle(new THREE.Vector3(0, 0, 1), -ang * 0.45);
+    coandaTmpMat4.compose(coandaTmpPos, coandaTmpQuat, coandaTmpScale);
+    coandaHaloInst.setMatrixAt(i, coandaTmpMat4);
+    coandaHaloInst.setColorAt(i, coandaTmpCol);
 
     if (i < 7) {
       const midAng = -1.18 + ((i + 0.5) / 7) * 2.36;
@@ -6382,6 +7734,9 @@ function buildVelvetSaucerCockpit(
       coandaHaloGroup.add(baffle);
     }
   }
+  coandaHaloInst.instanceMatrix.needsUpdate = true;
+  if (coandaHaloInst.instanceColor) coandaHaloInst.instanceColor.needsUpdate = true;
+  coandaHaloGroup.add(coandaHaloInst);
   const coandaPlacard = makeEngravedPlacardMesh(
     pbr.engravedPlacards.coandaHalo,
     pbr,
@@ -6618,21 +7973,21 @@ function buildVelvetSaucerCockpit(
   for (const obj of Object.values(focusMap)) {
     if (obj) shared.protectedObjects.add(obj);
   }
-  finalizeCockpitBatch(root, shared.protectedObjects, [
+  const syncPackedLeds = finalizeCockpitBatch(root, shared.protectedObjects, [
     t2TrimDrum,
     rotorSpinGroup,
     leftGimbal.vecRingPivot,
     leftGimbal.pivot,
     rightGimbal.vecRingPivot,
     rightGimbal.pivot,
-  ]);
+  ], shared.disposableTextures);
 
   return {
     root,
     tier: 'velvet_saucer',
     crt,
     pilotRig,
-    disposableTextures: [],
+    disposableTextures: shared.disposableTextures,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -6812,10 +8167,12 @@ function buildVelvetSaucerCockpit(
               : sVal > 0.85 && sig > 0.25
                 ? 0xffd166
                 : 0x00d8ec;
-        coandaHaloSegMats[i].color.setHex(sHex);
-        coandaHaloSegMats[i].emissive.setHex(sHex);
-        coandaHaloSegMats[i].emissiveIntensity = clamp((0.24 + sVal * 0.52) * (1 - detSev * (1 - detFlicker)), 0.08, 0.76);
+        coandaTmpCol
+          .setHex(sHex)
+          .multiplyScalar(clamp((0.24 + sVal * 0.52) * (1 - detSev * (1 - detFlicker)), 0.08, 0.76));
+        coandaHaloInst.setColorAt(i, coandaTmpCol);
       }
+      if (coandaHaloInst.instanceColor) coandaHaloInst.instanceColor.needsUpdate = true;
 
       // Rotor Tachometer (RPM) + Gyro-Precession needle (calms strongly with counterRotatingRotor!)
       const rpmJitter =
@@ -6879,6 +8236,7 @@ function buildVelvetSaucerCockpit(
       handTargets.rightThumbFire = fireAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
+      syncPackedLeds();
     },
   };
 }
@@ -7431,22 +8789,29 @@ function buildStardustCockpit(
   );
   t3FluxCradle.rotation.z = -Math.PI * 0.075;
   t3FluxArcGroup.add(t3FluxCradle);
-  const t3FluxBeadMats: THREE.MeshStandardMaterial[] = [];
   const t3FluxBeadGeo = new THREE.BoxGeometry(0.0052, 0.0052, 0.0052);
+  const t3FluxBeadInst = new THREE.InstancedMesh(
+    t3FluxBeadGeo,
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    8
+  );
+  const t3FluxTmpMat4 = new THREE.Matrix4();
+  const t3FluxTmpQuat = new THREE.Quaternion();
+  const t3FluxTmpPos = new THREE.Vector3();
+  const t3FluxTmpScale = new THREE.Vector3(1, 1, 1);
+  const t3FluxTmpCol = new THREE.Color(0x00d8ec).multiplyScalar(0.56);
+  const t3FluxZAxis = new THREE.Vector3(0, 0, 1);
   for (let i = 0; i < 8; i++) {
     const ang = -0.15 + (i / 7) * (Math.PI + 0.3);
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x00d8ec,
-      emissive: 0x00d8ec,
-      emissiveIntensity: 0.56,
-      roughness: 0.52,
-    });
-    const bead = new THREE.Mesh(t3FluxBeadGeo, mat);
-    bead.position.set(Math.cos(ang) * 0.036, Math.sin(ang) * 0.036, 0.002);
-    bead.rotation.z = ang + Math.PI * 0.25;
-    t3FluxArcGroup.add(bead);
-    t3FluxBeadMats.push(mat);
+    t3FluxTmpPos.set(Math.cos(ang) * 0.036, Math.sin(ang) * 0.036, 0.002);
+    t3FluxTmpQuat.setFromAxisAngle(t3FluxZAxis, ang + Math.PI * 0.25);
+    t3FluxTmpMat4.compose(t3FluxTmpPos, t3FluxTmpQuat, t3FluxTmpScale);
+    t3FluxBeadInst.setMatrixAt(i, t3FluxTmpMat4);
+    t3FluxBeadInst.setColorAt(i, t3FluxTmpCol);
   }
+  t3FluxBeadInst.instanceMatrix.needsUpdate = true;
+  if (t3FluxBeadInst.instanceColor) t3FluxBeadInst.instanceColor.needsUpdate = true;
+  t3FluxArcGroup.add(t3FluxBeadInst);
   const t3MhdPlacard = makeEngravedPlacardMesh(
     pbr.engravedPlacards.mhdFlux,
     pbr,
@@ -7683,7 +9048,7 @@ function buildStardustCockpit(
   for (const obj of Object.values(focusMap)) {
     if (obj) shared.protectedObjects.add(obj);
   }
-  finalizeCockpitBatch(root, shared.protectedObjects, [
+  const syncPackedLeds = finalizeCockpitBatch(root, shared.protectedObjects, [
     t3SculptorGroup,
     leftWell.wellOuterRing,
     leftWell.wellMidRing,
@@ -7691,14 +9056,14 @@ function buildStardustCockpit(
     rightWell.wellOuterRing,
     rightWell.wellMidRing,
     rightWell.wellInnerRing,
-  ]);
+  ], shared.disposableTextures);
 
   return {
     root,
     tier: 'stardust',
     crt,
     pilotRig,
-    disposableTextures: [],
+    disposableTextures: shared.disposableTextures,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -7880,17 +9245,19 @@ function buildStardustCockpit(
       );
       const mhdHex = stallFlag ? 0xff3ea5 : sig > 0.25 ? 0xe0b058 : 0x00d8ec;
       t3MhdBar.setFill(laminarCancel, mhdHex, clamp(0.56 + sig * 0.20, 0.52, 0.76));
-      for (let i = 0; i < t3FluxBeadMats.length; i++) {
+      for (let i = 0; i < 8; i++) {
         const wave = 0.5 + 0.5 * Math.sin(signals.simTime * (8.5 + sig * 11) - i * 0.85);
         const beadCol = stallFlag
           ? 0xff3ea5
           : wave > 0.72 && laminarCancel > 0.55
             ? 0x38f8b0
             : mhdHex;
-        t3FluxBeadMats[i].color.setHex(beadCol);
-        t3FluxBeadMats[i].emissive.setHex(beadCol);
-        t3FluxBeadMats[i].emissiveIntensity = clamp(0.16 + laminarCancel * (0.26 + wave * 0.34), 0.16, 0.76);
+        t3FluxTmpCol
+          .setHex(beadCol)
+          .multiplyScalar(clamp(0.16 + laminarCancel * (0.26 + wave * 0.34), 0.16, 0.76));
+        t3FluxBeadInst.setColorAt(i, t3FluxTmpCol);
       }
+      if (t3FluxBeadInst.instanceColor) t3FluxBeadInst.instanceColor.needsUpdate = true;
 
       const t3BlcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
       const t3BlcActive = Boolean(craft.aero.suctionPumpActive);
@@ -7939,6 +9306,7 @@ function buildStardustCockpit(
       if (t3CoilInst.instanceColor) t3CoilInst.instanceColor.needsUpdate = true;
 
       pilotRig.update(handTargets, craft, signals, dt);
+      syncPackedLeds();
     },
   };
 }
@@ -8493,11 +9861,15 @@ function buildChronosDartCockpit(
   flapPivot.position.set(0.342, -0.312, -0.52);
   flapPivot.rotation.y = -0.25;
   const flapBase = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.032, 0.082), hullMat);
-  const flapBlade = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.068, 0.012), brushedTitaniumMat);
+  const flapBlade = new THREE.Group();
   flapBlade.position.set(0, 0.031, 0);
+  const flapBladeMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.044, 0.068, 0.012),
+    brushedTitaniumMat
+  );
   const flapTip = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.01, 0.014), emeraldTrimMat);
   flapTip.position.set(0, 0.032, 0);
-  flapBlade.add(flapTip);
+  flapBlade.add(flapBladeMesh, flapTip);
   const flapBoltGeo = new THREE.CylinderGeometry(0.004, 0.004, 0.054, 8);
   flapBoltGeo.rotateZ(Math.PI * 0.5);
   const flapBolt = new THREE.Mesh(flapBoltGeo, goldTrimMat);
@@ -8620,14 +9992,19 @@ function buildChronosDartCockpit(
     if (obj) shared.protectedObjects.add(obj);
   }
   shared.protectedObjects.add(triggerBtn);
-  finalizeCockpitBatch(root, shared.protectedObjects, [trimWheelGroup, yokeWheel, yokePivot]);
+  const syncPackedLeds = finalizeCockpitBatch(
+    root,
+    shared.protectedObjects,
+    [thrHandle, flapBlade, shockArmLPivot, shockArmRPivot, trimWheelGroup, yokeWheel, yokePivot],
+    shared.disposableTextures
+  );
 
   return {
     root,
     tier: 'chronos_dart',
     crt,
     pilotRig,
-    disposableTextures: [],
+    disposableTextures: shared.disposableTextures,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -8772,6 +10149,7 @@ function buildChronosDartCockpit(
       handTargets.rightThumbFire = triggerAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
+      syncPackedLeds();
     },
   };
 }

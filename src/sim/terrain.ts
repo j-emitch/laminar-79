@@ -1190,6 +1190,24 @@ export class TerrainField {
           mountainHeight = lerp(mountainHeight, westSpur.height, westSpur.crownLock * 0.96);
         }
 
+        // Localized flat spur crown seating aurelia_solar_outer_w (-1420, -680) without cliff burial or outer-shelf blend slope
+        const outerSolarWestSpur = alpineGraniteSpur(
+          x,
+          z,
+          -1420,
+          -680,
+          -1,
+          189,
+          waterY > -900 ? waterY : 18,
+          104,
+          28,
+          seed + 1009
+        );
+        if (outerSolarWestSpur.footMask > 0.001) {
+          mountainHeight = Math.max(mountainHeight, outerSolarWestSpur.height);
+          mountainHeight = lerp(mountainHeight, outerSolarWestSpur.height, outerSolarWestSpur.crownLock);
+        }
+
         // Let the turquoise tarn shoreline wrap organically around the broad granite spur toes (no vertical cliff slice!)
         const spurShoreProtect = clamp(Math.max(eastSpur.footMask, westSpur.footMask), 0, 1);
         const riverMask = rawRiverMask * (1 - spurShoreProtect * 0.94);
@@ -1261,6 +1279,24 @@ export class TerrainField {
         const karstPresence = karstSpire * clearSpawn * clearRival * clearGate0 * smoothstep(28, 72, effDist);
         const karstPeakH = waterY + 95 + 115 * smoothTerrace(karstRaw, 3, 0.7, 0.72);
         landH = lerp(landH, Math.max(landH, karstPeakH), karstPresence * 0.85);
+
+        // Localized bench crown seating calypso_volcano_vent_outer_w (-1420, -1180) flat across its magma throat
+        const outerVentWestPad = alpineGraniteSpur(
+          x,
+          z,
+          -1420,
+          -1180,
+          -1,
+          195,
+          waterY > -900 ? waterY : 24,
+          122,
+          42,
+          seed + 1013
+        );
+        if (outerVentWestPad.footMask > 0.001) {
+          landH = Math.max(landH, outerVentWestPad.height);
+          landH = lerp(landH, outerVentWestPad.height, outerVentWestPad.crownLock);
+        }
 
         const riverBedY =
           waterY > -900
@@ -1600,6 +1636,18 @@ export class TerrainField {
           h = Math.max(h, lakeDatum + 17.5);
         }
 
+        // Localized volcanic bench crowns seating outer Vulcan POIs flat without cliff burial
+        const outerVentNwPad = alpineGraniteSpur(x, z, -1420, -1380, -1, 210, lakeDatum, 124, 44, seed + 1019);
+        if (outerVentNwPad.footMask > 0.001) {
+          h = Math.max(h, outerVentNwPad.height);
+          h = lerp(h, outerVentNwPad.height, outerVentNwPad.crownLock);
+        }
+        const outerSolarEPad = alpineGraniteSpur(x, z, 1560, -940, 1, 184, lakeDatum, 98, 28, seed + 1021);
+        if (outerSolarEPad.footMask > 0.001) {
+          h = Math.max(h, outerSolarEPad.height);
+          h = lerp(h, outerSolarEPad.height, outerSolarEPad.crownLock);
+        }
+
         h = this.applyWaterfallAlcoves(h, x, z);
         // Preserve full diveable moat trench depth even where outer-rim waterfall plunge pools (waterY - 5.5) overlap r <= 310
         if (trenchBand > 0.001 && lakeMask > 0.85) {
@@ -1660,6 +1708,12 @@ export class TerrainField {
         if (obsSpur.footMask > 0.001) {
           h = Math.max(h, obsSpur.height);
           h = lerp(h, obsSpur.height, obsSpur.crownLock);
+        }
+        // Localized granite spur crown seating borealis_observatory_outer_e (1320, -1180) flat without cliff burial
+        const obsOuterESpur = alpineGraniteSpur(x, z, 1320, -1180, 1, 198, fjordWaterY, 112, 32, seed + 1031);
+        if (obsOuterESpur.footMask > 0.001) {
+          h = Math.max(h, obsOuterESpur.height);
+          h = lerp(h, obsOuterESpur.height, obsOuterESpur.crownLock);
         }
 
         h = this.applyWaterfallAlcoves(h, x, z);
@@ -1847,7 +1901,7 @@ export class TerrainField {
             kind: 'solar_array',
             name: 'Solstice Collector',
             poiTag: 'SOLAR',
-            pos: vec3(-1620, snapGroundY(-1620, -680), -680),
+            pos: vec3(-1420, snapGroundY(-1420, -680), -680),
             yaw: 0.54,
             span: 50,
             height: 82,
@@ -1937,7 +1991,7 @@ export class TerrainField {
             kind: 'volcano_vent',
             name: 'West Tepui Fumarole',
             poiTag: 'VENT',
-            pos: vec3(-1720, snapGroundY(-1720, -1180), -1180),
+            pos: vec3(-1420, snapGroundY(-1420, -1180), -1180),
             yaw: 0.25,
             span: 60,
             height: 46,
@@ -2208,7 +2262,7 @@ export class TerrainField {
             kind: 'solar_array',
             name: 'Salt-Pan Solar',
             poiTag: 'SOLAR',
-            pos: vec3(318, snapGroundY(318, -255), -255),
+            pos: vec3(425, snapGroundY(425, -185), -185),
             yaw: -0.65,
             span: 48,
             height: 82,
@@ -2356,6 +2410,7 @@ export class TerrainField {
       case 'aurora_fjord': {
         const arch1X = this.riverCenterX(-320);
         const outerArchX = this.riverCenterX(-1640);
+        const rig1X = this.riverCenterX(-820);
         return [
           {
             id: 'borealis_ice_arch_1',
@@ -2382,7 +2437,7 @@ export class TerrainField {
             kind: 'ocean_rig',
             name: 'Ice-Sea Research Rig',
             poiTag: 'RIG',
-            pos: vec3(85, snapSurfaceY(85, -820), -820),
+            pos: vec3(rig1X, snapSurfaceY(rig1X, -820), -820),
             yaw: -0.35,
             span: 44,
             height: 64,

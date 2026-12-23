@@ -33,6 +33,8 @@ export interface SpeederHudData {
   trickLabel?: string;
   trickCombo?: number;
   trickTimer?: number;
+  timingGrade?: string;
+  pureFlowDisabled?: boolean;
   cameraMode?: 'chase' | 'low_action' | 'orbit';
   transitionActive?: boolean;
   transitionLabel?: string;
@@ -483,6 +485,7 @@ export class FlightHud {
   private readonly speederTrimMetaEl: HTMLElement;
   private readonly speederStanceBadgeEl: HTMLElement;
   private readonly speederTrickBannerEl: HTMLElement;
+  private readonly speederTrickGradeEl: HTMLElement;
   private readonly speederTrickLabelEl: HTMLElement;
   private readonly speederTrickComboEl: HTMLElement;
   private readonly speederHintEl: HTMLElement;
@@ -505,6 +508,7 @@ export class FlightHud {
   private lastSpeederStance = '';
   private lastSpeederStanceVis = false;
   private lastSpeederTrickVis = false;
+  private lastSpeederTrickPerfect = false;
   private lastSpeederTrickLabel = '';
   private lastSpeederTrickCombo = -1;
 
@@ -743,6 +747,7 @@ export class FlightHud {
       <!-- Retro-1979 Amphibious Speeder Telemetry Strip (Pure-Flow-compliant, auto-hidden in aircraft mode) -->
       <div class="hud-speeder-strip hud-hideable" id="hud-speeder-strip" hidden style="position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;font-family:'JetBrains Mono','IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#d6f8f4;text-shadow:0 1px 2px rgba(0,0,0,0.92),0 0 8px rgba(56,248,176,0.28);z-index:26;max-width:min(94vw,680px);">
         <div id="hud-speeder-trick-banner" style="display:none;align-items:center;gap:8px;padding:3px 11px;border:1px solid rgba(255,209,102,0.72);border-radius:3px;background:rgba(16,14,8,0.52);letter-spacing:0.14em;font-size:11px;font-weight:800;color:#ffd166;text-shadow:0 0 10px rgba(255,209,102,0.68),0 1px 2px rgba(0,0,0,0.95);">
+          <span id="hud-speeder-trick-grade" style="display:none;font-size:9px;font-weight:900;letter-spacing:0.14em;padding:1px 5px;border-radius:2px;border:1px solid rgba(255,209,102,0.92);background:rgba(255,209,102,0.26);color:#fff6cc;box-shadow:0 0 10px rgba(255,209,102,0.85),inset 0 0 5px rgba(255,244,194,0.45);">PERFECT</span>
           <span id="hud-speeder-trick-label"></span>
           <span id="hud-speeder-trick-combo" style="color:#fff4c2;"></span>
         </div>
@@ -829,6 +834,7 @@ export class FlightHud {
     this.speederTrimMetaEl = root.querySelector('#hud-speeder-trim-meta')!;
     this.speederStanceBadgeEl = root.querySelector('#hud-speeder-stance')!;
     this.speederTrickBannerEl = root.querySelector('#hud-speeder-trick-banner')!;
+    this.speederTrickGradeEl = root.querySelector('#hud-speeder-trick-grade')!;
     this.speederTrickLabelEl = root.querySelector('#hud-speeder-trick-label')!;
     this.speederTrickComboEl = root.querySelector('#hud-speeder-trick-combo')!;
     this.speederHintEl = root.querySelector('#hud-speeder-hint')!;
@@ -1056,10 +1062,24 @@ export class FlightHud {
   }
 
   /**
+   * Toggle Pure Flow HUD-off mode immediately across both aircraft optics and speeder telemetry.
+   */
+  public setPureFlow(disabled: boolean): void {
+    const next = Boolean(disabled);
+    if (next !== this.lastPureFlow) {
+      this.lastPureFlow = next;
+      this.root.classList.toggle('pure-flow-hud-off', next);
+    }
+  }
+
+  /**
    * Update the Pure-Flow-compliant retro-1979 Speeder HUD strip.
    * Passing `null` or `mode === 'aircraft'` hides the strip and restores cockpit visor symbology.
    */
   public updateSpeederHud(data: SpeederHudData | null): void {
+    if (data !== null && data.pureFlowDisabled !== undefined) {
+      this.setPureFlow(data.pureFlowDisabled);
+    }
     const show = data !== null && data.mode !== 'aircraft';
     this.setSpeederModeActive(show);
 
@@ -1093,6 +1113,10 @@ export class FlightHud {
       if (isTransition) {
         this.lastSpeederTrickVis = false;
         this.speederTrickBannerEl.style.display = 'none';
+        this.lastSpeederTrickPerfect = false;
+        this.speederTrickGradeEl.style.display = 'none';
+        this.speederTrickBannerEl.style.borderColor = 'rgba(255,209,102,0.72)';
+        this.speederTrickBannerEl.style.boxShadow = 'none';
       }
     }
 
@@ -1236,6 +1260,17 @@ export class FlightHud {
       this.speederTrickBannerEl.style.display = showTrick ? 'flex' : 'none';
     }
     if (showTrick) {
+      const isPerfect = data.timingGrade === 'PERFECT';
+      if (isPerfect !== this.lastSpeederTrickPerfect) {
+        this.lastSpeederTrickPerfect = isPerfect;
+        this.speederTrickGradeEl.style.display = isPerfect ? 'inline-block' : 'none';
+        this.speederTrickBannerEl.style.borderColor = isPerfect
+          ? 'rgba(255,220,120,0.96)'
+          : 'rgba(255,209,102,0.72)';
+        this.speederTrickBannerEl.style.boxShadow = isPerfect
+          ? '0 0 14px rgba(255,209,102,0.52), inset 0 0 8px rgba(255,244,194,0.16)'
+          : 'none';
+      }
       if (rawLabel !== this.lastSpeederTrickLabel) {
         this.lastSpeederTrickLabel = rawLabel;
         this.speederTrickLabelEl.textContent = rawLabel;
@@ -1263,10 +1298,7 @@ export class FlightHud {
     const { flight, wet, air, stalled, blackout: glocActive, seat: gVal, near: terrainWarn } = panel;
     // Pure Flow HUD-off mode (V key or Finale exam)
     const pureFlow = Boolean(sim.encounter.hudDisabledPureFlow);
-    if (pureFlow !== this.lastPureFlow) {
-      this.lastPureFlow = pureFlow;
-      this.root.classList.toggle('pure-flow-hud-off', pureFlow);
-    }
+    this.setPureFlow(pureFlow);
 
     // Subtle peripheral stall-margin / soar visor edge tint (never dims or boxes the scenery)
     const danger = air ? clamp((0.5 - player.aero.stallMargin) / 0.5, 0, 1) : 0;
@@ -1818,7 +1850,7 @@ export class FlightHud {
     const rawTempC =
       signals.tempC ?? player.aero.tempC ?? simWithWorld.climate?.config?.seaLevelTempC ?? 8;
     const tempVal = Math.round(Number.isFinite(rawTempC) ? rawTempC : 8);
-    const oatStr = `${tempVal >= 0 ? '+' : ''}${tempVal}°C`;
+    const oatStr = isOrbitalSpeed ? 'VAC' : `${tempVal >= 0 ? '+' : ''}${tempVal}°C`;
 
     // Zero-GC single-pass calibration & rival counts (shared by Top-Left Meta and DirectiveDirector!)
     const calRings = sim.encounter.calibrationRings;
@@ -2184,13 +2216,15 @@ export class FlightHud {
         hazardKind ? 'visible' : ''
       }`.trim();
     }
-    if (hazardKind && hazardPrimary !== this.lastHazardPrimary) {
-      this.lastHazardPrimary = hazardPrimary;
-      this.hazardPrimaryEl.textContent = hazardPrimary;
+    const nextHazardPrimary = hazardKind ? hazardPrimary : '';
+    const nextHazardSub = hazardKind ? hazardSub : '';
+    if (nextHazardPrimary !== this.lastHazardPrimary) {
+      this.lastHazardPrimary = nextHazardPrimary;
+      this.hazardPrimaryEl.textContent = nextHazardPrimary;
     }
-    if (hazardKind && hazardSub !== this.lastHazardSub) {
-      this.lastHazardSub = hazardSub;
-      this.hazardSubEl.textContent = hazardSub;
+    if (nextHazardSub !== this.lastHazardSub) {
+      this.lastHazardSub = nextHazardSub;
+      this.hazardSubEl.textContent = nextHazardSub;
     }
 
     if (

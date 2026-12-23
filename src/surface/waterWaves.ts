@@ -794,8 +794,8 @@ export function buildWaveCrestSpraySystem(maxParticles = 320): WaveSpraySystem {
     velX[slot] = vel.x;
     velY[slot] = vel.y;
     velZ[slot] = vel.z;
-    baseScale[slot] = 0.18 + clampedIntensity * 0.34 + jitter * 0.14;
-    growRate[slot] = 1.6 + clampedIntensity * 1.45 + jitter * 0.5;
+    baseScale[slot] = 0.07 + clampedIntensity * 0.08 + jitter * 0.04;
+    growRate[slot] = 0.45 + clampedIntensity * 0.35 + jitter * 0.15;
     spinAngle[slot] = jitter * TWO_PI;
     spinRate[slot] = (jitter - 0.5) * 4.2;
     dragRate[slot] = 1.35 + jitter * 0.75;
@@ -855,10 +855,10 @@ export function buildWaveCrestSpraySystem(maxParticles = 320): WaveSpraySystem {
       const alpha = fadeIn * fadeOut * intensityArr[i] * 0.72;
       if (alpha < 0.005) continue;
 
-      const scaleLat = baseScale[i] * (1.0 + growRate[i] * lifeFrac);
+      const scaleLat = Math.min(0.35, baseScale[i] * (1.0 + growRate[i] * lifeFrac));
       const speed = Math.hypot(vx, vy, vz);
-      const stretch = clampRange(1.0 + speed * 0.045 * (1.0 - lifeFrac * 0.6), 1.0, 2.35);
-      const scaleFwd = scaleLat * stretch;
+      const stretch = clampRange(1.0 + speed * 0.045 * (1.0 - lifeFrac * 0.6), 1.0, 1.65);
+      const scaleFwd = Math.min(0.35, scaleLat * stretch);
 
       // Build column-major TRS matrix directly (zero Object3D / Matrix4 allocations)
       let fx = 0;

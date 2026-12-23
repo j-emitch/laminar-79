@@ -376,6 +376,9 @@ class LaminarApp {
 
   private readonly dialog: HTMLDialogElement;
   private readonly debriefBanner: HTMLElement;
+  private readonly cornerMicroStripEl: HTMLElement | null;
+  private lastCornerStripHidden: boolean | null = null;
+  private lastCornerStripContrast: boolean | null = null;
   private readonly openHangarBtn: HTMLButtonElement;
   private readonly toggleKneeboardBtn: HTMLButtonElement;
   private readonly closeKneeboardBtn: HTMLButtonElement;
@@ -497,6 +500,7 @@ class LaminarApp {
     this.viewportEl = viewport;
     this.dialog = document.getElementById('hangar-dialog') as HTMLDialogElement;
     this.debriefBanner = document.getElementById('debrief-banner')!;
+    this.cornerMicroStripEl = document.getElementById('corner-micro-strip');
     this.openHangarBtn = document.getElementById('open-hangar-btn') as HTMLButtonElement;
     this.toggleKneeboardBtn = document.getElementById('toggle-kneeboard-btn') as HTMLButtonElement;
     this.closeKneeboardBtn = document.getElementById('close-kneeboard-btn') as HTMLButtonElement;
@@ -582,12 +586,27 @@ class LaminarApp {
       this.hud.updateSpeederHud(null);
       this.hud.setSpeederModeActive(true);
       this.landingScreen.show(true);
+      this.syncCornerMicroStrip(true, false);
       this.applyLandingShowcaseCamera(0);
     } else {
       this.openHangar();
     }
 
     this.rafId = requestAnimationFrame((t) => this.loop(t));
+  }
+
+  private syncCornerMicroStrip(hidden: boolean, speederContrast: boolean): void {
+    const el = this.cornerMicroStripEl;
+    if (!el) return;
+    if (hidden !== this.lastCornerStripHidden) {
+      this.lastCornerStripHidden = hidden;
+      el.hidden = hidden;
+      el.inert = hidden;
+    }
+    if (speederContrast !== this.lastCornerStripContrast) {
+      this.lastCornerStripContrast = speederContrast;
+      el.classList.toggle('corner-micro-strip--contrast', speederContrast);
+    }
   }
 
   private buildCockpitHotspots(): {
@@ -820,6 +839,7 @@ class LaminarApp {
 
         if (e.code === 'KeyV' && !e.repeat) {
           this.sim.encounter.hudDisabledPureFlow = !this.sim.encounter.hudDisabledPureFlow;
+          this.hud.setPureFlow(this.sim.encounter.hudDisabledPureFlow);
           this.transmitRadioBark(
             this.sim.encounter.hudDisabledPureFlow
               ? 'PURE FLOW MODE // HMD OPTICS STRIPPED — FLY BY COCKPIT & STREAMLINES'
@@ -1121,6 +1141,7 @@ class LaminarApp {
         this.hud.updateSpeederHud(null);
         this.hud.setSpeederModeActive(true);
         this.landingScreen.show(true);
+        this.syncCornerMicroStrip(true, false);
         return;
       }
       if (val === 'resume' || val === '') {
@@ -1132,6 +1153,7 @@ class LaminarApp {
         if (this.outcomeHandled) this.loadEncounter(this.currentEncounter, false);
         const vMode = this.sim.getVehicleMode();
         const isAircraft = vMode === 'aircraft';
+        this.syncCornerMicroStrip(false, !isAircraft || this.orchestrator.state.active);
         this.renderer.setCockpitVisible(isAircraft);
         if (isAircraft) {
           this.renderer.setExternalCameraOverride(false);
@@ -1294,6 +1316,7 @@ class LaminarApp {
     this.landingScreen?.hide();
     const vMode = this.sim.getVehicleMode();
     const isAircraft = vMode === 'aircraft';
+    this.syncCornerMicroStrip(false, !isAircraft || this.orchestrator.state.active);
     this.renderer.setCockpitVisible(isAircraft);
     if (isAircraft) {
       this.renderer.setExternalCameraOverride(false);
@@ -1438,11 +1461,13 @@ class LaminarApp {
       this.renderer.setCockpitVisible(false);
       this.hud.updateSpeederHud(null);
       this.hud.setSpeederModeActive(true);
+      this.syncCornerMicroStrip(true, false);
     } else {
       this.renderer.setCockpitVisible(true);
       this.renderer.setExternalCameraOverride(false);
       this.hud.updateSpeederHud(null);
       this.hud.setSpeederModeActive(false);
+      this.syncCornerMicroStrip(false, false);
     }
 
     this.hud.notifyEncounterLoaded({
@@ -2096,8 +2121,12 @@ class LaminarApp {
     if (vMode === 'aircraft' && !this.orchestrator.state.active) {
       this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
       this.hud.updateSpeederHud(null);
+      this.syncCornerMicroStrip(false, false);
       return;
     }
+
+    this.syncCornerMicroStrip(false, true);
+    const pureFlowDisabled = Boolean(this.sim.encounter.hudDisabledPureFlow);
 
     if (this.orchestrator.state.active || vMode === 'boarding') {
       this.audio.setSpeederAudio('boarding', 0, 0, 0, false, false, 0);
@@ -2108,6 +2137,8 @@ class LaminarApp {
       hudOut.clearanceM = 0;
       hudOut.boostCharge = 1;
       hudOut.boostLevel = 0;
+      hudOut.timingGrade = '';
+      hudOut.pureFlowDisabled = pureFlowDisabled;
       hudOut.cameraMode = this.speederCameraMode;
       hudOut.transitionActive = true;
       hudOut.transitionProgress = this.orchestrator.state.progress;
@@ -2145,6 +2176,8 @@ class LaminarApp {
       hudOut.trickLabel = hb.trickLabel;
       hudOut.trickCombo = hb.trickCombo;
       hudOut.trickTimer = hb.trickTimer;
+      hudOut.timingGrade = hb.trickTimer > 0 ? (player?.aero.timingGrade ?? '') : '';
+      hudOut.pureFlowDisabled = pureFlowDisabled;
       hudOut.cameraMode = this.speederCameraMode;
       hudOut.transitionActive = false;
       hudOut.transitionLabel = '';
@@ -2182,6 +2215,8 @@ class LaminarApp {
     hudOut.trickLabel = ws.trickLabel;
     hudOut.trickCombo = ws.trickCombo;
     hudOut.trickTimer = ws.trickTimer;
+    hudOut.timingGrade = ws.trickTimer > 0 ? (player?.aero.timingGrade ?? '') : '';
+    hudOut.pureFlowDisabled = pureFlowDisabled;
     hudOut.cameraMode = this.speederCameraMode;
     hudOut.transitionActive = false;
     hudOut.transitionLabel = '';
@@ -2437,12 +2472,18 @@ class LaminarApp {
           if (tickMode === 'hoverboard') {
             const hb = this.sim.getHoverboardState();
             if (hb.trickTriggeredThisTick) {
-              this.audio.playSpeederTrick(Math.max(1, hb.trickCombo));
+              this.audio.playSpeederTrick(
+                Math.max(1, hb.trickCombo),
+                player?.aero.timingGrade === 'PERFECT'
+              );
             }
           } else {
             const ws = this.sim.getWindsurfState();
             if (ws.trickTriggeredThisTick) {
-              this.audio.playSpeederTrick(Math.max(1, ws.trickCombo));
+              this.audio.playSpeederTrick(
+                Math.max(1, ws.trickCombo),
+                player?.aero.timingGrade === 'PERFECT'
+              );
             }
           }
         }
@@ -2545,6 +2586,7 @@ class LaminarApp {
       this.applyLandingShowcaseCamera(frameDt);
       this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
       this.hud.setSpeederModeActive(true);
+      this.syncCornerMicroStrip(true, false);
     } else {
       this.syncSpeederFrame(this.paused ? 0 : frameDt);
     }

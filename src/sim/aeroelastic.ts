@@ -237,7 +237,7 @@ export function stepAeroelasticWings(
   );
 
   // Independent port/starboard aeroelastic stall-buffet + turbulence flutter
-  const qScale = clamp(safeQ / 2200, 0.15, 1.85);
+  const qScale = safeQ <= 1 ? 0 : clamp(safeQ / 2200, 0, 1.85);
   const sepDeficitL = clamp((1 - safeLeftSep) * 1.15 + safeTurb * 0.35, 0, 1.25);
   const sepDeficitR = clamp((1 - safeRightSep) * 1.15 + safeTurb * 0.35, 0, 1.25);
 
@@ -248,16 +248,14 @@ export function stepAeroelasticWings(
     0.62 * Math.sin(safeSimTime * spec.flutterFreqA + 2.1) +
     0.38 * Math.cos(safeSimTime * spec.flutterFreqB + 3.4);
 
-  state.flutterLeftRad = clamp(
-    waveL * spec.flutterAmpRad * sepDeficitL * qScale,
-    -0.045,
-    0.045
-  );
-  state.flutterRightRad = clamp(
-    waveR * spec.flutterAmpRad * sepDeficitR * qScale,
-    -0.045,
-    0.045
-  );
+  state.flutterLeftRad =
+    qScale === 0
+      ? 0
+      : clamp(waveL * spec.flutterAmpRad * sepDeficitL * qScale, -0.045, 0.045);
+  state.flutterRightRad =
+    qScale === 0
+      ? 0
+      : clamp(waveR * spec.flutterAmpRad * sepDeficitR * qScale, -0.045, 0.045);
 
   return state;
 }

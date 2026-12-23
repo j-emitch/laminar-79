@@ -62,7 +62,7 @@ const PILOT_W3_YAW = 0.0;
 // Two-stage C1-continuous camera cubic Bezier control points (craft-local, u = 0 cockpit <-> u = 1 ext).
 // Stage 1 (u in [0, CAM_U_JOIN]): exits straight port & upward above the sliding canopy rail
 //   AABB (x in [-0.62, 0.62], y in [1.20, 1.74]+lift) with >= 0.45 m margin for all p in [0.05, 0.95].
-// Stage 2 (u in [CAM_U_JOIN, 1]): smooth elevated port-rear sweep clearing forward-swept wings.
+// Stage 2 (u in [CAM_U_JOIN, 1]): smooth elevated port-forward sweep staying ahead of the forward-swept port wing leading edge.
 const CAM_U_JOIN = 0.25;
 const CAM_JOIN_TAN_SCALE = (1 - CAM_U_JOIN) / CAM_U_JOIN; // exact C1 speed & tangent match at seam
 
@@ -71,19 +71,19 @@ const CAM_COCKPIT_Y = 1.44;
 const CAM_COCKPIT_Z = -1.26;
 const CAM_C1_X = -2.75;
 const CAM_C1_Y = 2.62;
-const CAM_C1_Z = -0.96;
+const CAM_C1_Z = -1.38;
 const CAM_C2_X = -2.55;
 const CAM_C2_Y = 2.90;
-const CAM_C2_Z = -0.62;
+const CAM_C2_Z = -1.55;
 const CAM_J_X = -2.78;
 const CAM_J_Y = 3.27;
-const CAM_J_Z = -0.28;
+const CAM_J_Z = -1.75;
 const CAM_Q1_X = CAM_J_X + (CAM_J_X - CAM_C2_X) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Y = CAM_J_Y + (CAM_J_Y - CAM_C2_Y) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Z = CAM_J_Z + (CAM_J_Z - CAM_C2_Z) * CAM_JOIN_TAN_SCALE;
 const CAM_Q2_X = -4.95;
 const CAM_Q2_Y = 3.10;
-const CAM_Q2_Z = 0.95;
+const CAM_Q2_Z = -1.95;
 
 const LOOK_PAN_END_U = 0.06;
 const LOOK_COCKPIT_X = 0.0;
@@ -100,15 +100,15 @@ const LOOK_M2_Y = 1.08;
 const LOOK_M2_Z = -1.12;
 
 const CAM_EXT_LAND_X = -5.10;
-const CAM_EXT_LAND_Y = 2.43;
-const CAM_EXT_LAND_Z = 2.10;
+const CAM_EXT_LAND_Y = 2.65;
+const CAM_EXT_LAND_Z = -1.95;
 const LOOK_EXT_LAND_X = -1.05;
 const LOOK_EXT_LAND_Y = 0.96;
 const LOOK_EXT_LAND_Z = -1.08;
 
 const CAM_EXT_WATER_X = -5.25;
-const CAM_EXT_WATER_Y = 2.18;
-const CAM_EXT_WATER_Z = 2.30;
+const CAM_EXT_WATER_Y = 3.05;
+const CAM_EXT_WATER_Z = -1.95;
 const LOOK_EXT_WATER_X = -0.98;
 const LOOK_EXT_WATER_Y = 1.06;
 const LOOK_EXT_WATER_Z = -1.08;

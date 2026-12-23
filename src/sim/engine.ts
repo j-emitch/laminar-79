@@ -213,6 +213,7 @@ export class FluidSimEngine {
   private _lastSpeederSimTick = -1;
   private _propHitCount = 0;
   private _lastPropHitActive = false;
+  private _lastSpeederTrickLabel = '';
   private readonly _lastPropHit: SpeederPropHit = {
     id: '',
     kind: 'slalom_buoy',
@@ -503,6 +504,7 @@ export class FluidSimEngine {
     this._lastSpeederSimTick = -1;
     this._propHitCount = 0;
     this._lastPropHitActive = false;
+    this._lastSpeederTrickLabel = '';
     this._speederStepResult.propHits = 0;
     this._speederStepResult.lastPropKind = null;
     this.landingDocks = getWorldLandingDocks(
@@ -1256,6 +1258,7 @@ export class FluidSimEngine {
 
   public setVehicleMode(mode: VehicleMode): void {
     this.vehicleMode = mode;
+    this._lastSpeederTrickLabel = '';
     if (mode === 'aircraft') {
       this._craftParked = false;
       this.hoverboard.active = false;
@@ -1365,6 +1368,7 @@ export class FluidSimEngine {
       hb.sprayIntensity = 0;
       this.windsurf.active = false;
       this.vehicleMode = 'hoverboard';
+      this._lastSpeederTrickLabel = '';
     } else {
       const waterClearance = surf.isOverWater ? 0.14 : 0.18;
       const onWater = surf.waterHeight > -900 && surf.isOverWater && surf.kind !== 'dock';
@@ -1383,6 +1387,7 @@ export class FluidSimEngine {
       this.windsurf = ws;
       this.hoverboard.active = false;
       this.vehicleMode = 'windsurf';
+      this._lastSpeederTrickLabel = '';
     }
   }
 
@@ -1471,6 +1476,7 @@ export class FluidSimEngine {
           activeSeq.chainTimer = Math.max(0, activeSeq.chainTimer - safeDt);
           if (activeSeq.chainTimer === 0) {
             activeSeq.chainRank = 0;
+            this._lastSpeederTrickLabel = '';
           }
         }
         player.aero.flowChainRank = activeSeq.chainRank;
@@ -1591,7 +1597,22 @@ export class FluidSimEngine {
             (this.windsurf.trickLabel === 'FOIL JIBE' ||
               this.windsurf.trickLabel === 'RAMP AIR') &&
             speed >= 26));
-      seq.chainRank = clamp(Math.max(seq.chainRank, activeCombo, 1), 1, 5);
+      const currentTrickLabel =
+        this.vehicleMode === 'hoverboard' ? this.hoverboard.trickLabel : this.windsurf.trickLabel;
+      const isDistinctManualTrick =
+        hit === null &&
+        currentTrickLabel !== '' &&
+        currentTrickLabel !== this._lastSpeederTrickLabel;
+      if (
+        seq.chainTimer > 0 &&
+        seq.chainRank >= activeCombo &&
+        (hit !== null || isDistinctManualTrick)
+      ) {
+        seq.chainRank = Math.min(5, seq.chainRank + 1);
+      } else {
+        seq.chainRank = clamp(Math.max(seq.chainRank, activeCombo, 1), 1, 5);
+      }
+      this._lastSpeederTrickLabel = hit !== null ? '' : currentTrickLabel;
       seq.chainTimer = Math.max(seq.chainTimer, 4.5);
       seq.lastSequence = seqId;
       seq.timingGrade =

@@ -1457,6 +1457,7 @@ export function buildHyperRealTerrain(
         // On Aurelia (+8°C) tempSnowShift == 0.0 -> snowLine stays identically at 150.0m!
         // On Borealis (-14°C) tempSnowShift == 1.0 -> snowLine drops cleanly to uWaterLevel + 0.3m!
         float tempSnowShift = 1.0 - smoothstep(-4.0, 4.0, uSeaLevelTempC);
+        float polarSnowShift = tempSnowShift * (1.0 - uTwilightSlateFactor);
 
         // Pre-initialize cross-biome outputs cleanly so inactive biomes skip all ALU
         vec3 alpAlbedo = vec3(0.0);
@@ -1526,12 +1527,12 @@ export function buildHyperRealTerrain(
           vec3 alpCobble = mix(vec3(0.30, 0.34, 0.36), vec3(0.49, 0.50, 0.48), talusGravel);
           alpAlbedo = mix(alpAlbedo, alpCobble, alpBank * 0.78);
 
-          if (tempSnowShift > 0.01) {
+          if (polarSnowShift > 0.01) {
             vec3 polarSlate = mix(vec3(0.055, 0.095, 0.165), vec3(0.22, 0.31, 0.43), alpCragSharp);
             polarSlate = mix(polarSlate, vec3(0.32, 0.42, 0.54), smoothstep(0.62, 0.92, alpStrataB) * 0.45);
             polarSlate *= 1.0 - alpCrevice * 0.48;
             // Suppress green alpine meadow & warm cobble 100% on frozen polar fjord worlds
-            alpAlbedo = mix(alpAlbedo, polarSlate, tempSnowShift);
+            alpAlbedo = mix(alpAlbedo, polarSlate, polarSnowShift);
           }
 
           // Dedicated Orion-79 twilight fractured metamorphic slate & tilted crystalline quartz veins
@@ -1558,16 +1559,16 @@ export function buildHyperRealTerrain(
             alpAlbedo = mix(alpAlbedo, twilightSlate, uTwilightSlateFactor);
           }
 
-          float baseSnowLine = mix(150.0, uWaterLevel + 0.3, tempSnowShift);
-          float snowNoiseAmp = mix(14.0, 2.0, tempSnowShift);
+          float baseSnowLine = mix(mix(150.0, 196.0, uTwilightSlateFactor), uWaterLevel + 0.3, polarSnowShift);
+          float snowNoiseAmp = mix(14.0, 2.0, polarSnowShift);
           float snowLine = baseSnowLine + (alpCouloirCoarse - 0.5) * snowNoiseAmp + (fBroad - 0.5) * snowNoiseAmp;
-          float elevSnow = smoothstep(snowLine - mix(12.0, 1.5, tempSnowShift), snowLine + mix(16.0, 2.5, tempSnowShift), y);
+          float elevSnow = smoothstep(snowLine - mix(12.0, 1.5, polarSnowShift), snowLine + mix(16.0, 2.5, polarSnowShift), y);
           float rawSlope = 1.0 - baseN.y;
-          float slopeSnow = 1.0 - smoothstep(mix(0.24, 0.38, tempSnowShift), mix(0.38, 0.62, tempSnowShift), rawSlope + (alpCragSharp - 0.52) * 0.14);
+          float slopeSnow = 1.0 - smoothstep(mix(0.24, 0.38, polarSnowShift), mix(0.38, 0.62, polarSnowShift), rawSlope + (alpCragSharp - 0.52) * 0.14);
 
           // Wind-scoured Dolomite granite rock-outcrop noise breaks solid snow on mid-altitude exposed rock shelves
           float exposedMidShelf =
-            (1.0 - tempSnowShift) *
+            (1.0 - polarSnowShift) *
             smoothstep(138.0, 156.0, y) *
             (1.0 - smoothstep(212.0, 238.0, y)) *
             smoothstep(0.84, 0.99, valleyAO);
@@ -1579,12 +1580,12 @@ export function buildHyperRealTerrain(
               : 0.5;
             rockScour = clamp(rockScourCoarse * 0.58 + rockScourFine * 0.42, 0.0, 1.0);
           }
-          float highSummitMantle = smoothstep(mix(225.0, uWaterLevel + 4.0, tempSnowShift), mix(255.0, uWaterLevel + 24.0, tempSnowShift), y);
+          float highSummitMantle = smoothstep(mix(225.0, uWaterLevel + 4.0, polarSnowShift), mix(255.0, uWaterLevel + 24.0, polarSnowShift), y);
           float snowDriftRibs =
             smoothstep(0.56, 0.84, 1.0 - rockScour) *
             smoothstep(0.28, 0.72, 1.0 - alpCragSharp * 0.62);
           float scouredSlopeSnow = mix(slopeSnow, slopeSnow * (0.12 + 0.78 * snowDriftRibs), exposedMidShelf * 0.88);
-          scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.26, mix(0.44, 0.58, tempSnowShift), rawSlope)));
+          scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.26, mix(0.44, 0.58, polarSnowShift), rawSlope)));
 
           float strataLedgeSnow =
             smoothstep(0.54, 0.78, 1.0 - alpStrataA) *
@@ -1594,14 +1595,18 @@ export function buildHyperRealTerrain(
           float couloirChuteSnow =
             smoothstep(0.56, 0.82, 1.0 - alpCouloirCoarse) *
             smoothstep(0.45, 0.75, 1.0 - alpCouloirFine) *
-            smoothstep(mix(122.0, uWaterLevel, tempSnowShift), mix(154.0, uWaterLevel + 4.0, tempSnowShift), y) *
+            smoothstep(
+              mix(122.0 + 46.0 * uTwilightSlateFactor, uWaterLevel, polarSnowShift),
+              mix(154.0 + 46.0 * uTwilightSlateFactor, uWaterLevel + 4.0, polarSnowShift),
+              y
+            ) *
             (1.0 - smoothstep(0.22, 0.44, rawSlope));
           alpSnowMask = clamp(max(elevSnow * max(scouredSlopeSnow, strataLedgeSnow * 0.90), couloirChuteSnow * 0.88), 0.0, 1.0);
           alpSnowMask = smoothstep(0.24, 0.62, alpSnowMask);
 
           // Dual-scale anisotropic wind-carved snow sastrugi sculpted along the prevailing fjord wind
           float windSastrugi = 0.5;
-          bool inIceBand = tempSnowShift > 0.25 && aboveWater > -1.5 && aboveWater < 48.0;
+          bool inIceBand = polarSnowShift > 0.25 && aboveWater > -1.5 && aboveWater < 48.0;
           if ((alpSnowMask > 0.01 || inIceBand) && midLodW > 0.005) {
             sasWarp = fbm2Fast(sasUV * vec2(0.025, 0.065) + vec2(fBroad * 1.8, -fMed * 1.4));
             float sasPrimary = ridgedNoise2(sasUV * vec2(0.045, 0.19) + vec2(sasWarp * 1.8, fFine * 0.65));
@@ -1612,9 +1617,9 @@ export function buildHyperRealTerrain(
             sastrugiTrough = 1.0 - smoothstep(0.24, 0.76, windSastrugi);
           }
 
-          vec3 snowTroughBlue = mix(vec3(0.68, 0.82, 0.96), vec3(0.46, 0.67, 0.92), tempSnowShift * 0.85);
+          vec3 snowTroughBlue = mix(vec3(0.68, 0.82, 0.96), vec3(0.46, 0.67, 0.92), polarSnowShift * 0.85);
           vec3 snowCrestWhite = vec3(0.95, 0.98, 1.00);
-          vec3 snowCol = mix(snowTroughBlue, snowCrestWhite, clamp(0.46 + baseN.y * 0.22 + windSastrugi * 0.32 - sastrugiTrough * tempSnowShift * 0.22, 0.0, 1.0));
+          vec3 snowCol = mix(snowTroughBlue, snowCrestWhite, clamp(0.46 + baseN.y * 0.22 + windSastrugi * 0.32 - sastrugiTrough * polarSnowShift * 0.22, 0.0, 1.0));
           alpAlbedo = mix(alpAlbedo, snowCol, alpSnowMask);
 
           // Borealis-9 translucent aquamarine glacial crevices & faceted blue-white tabular icebergs
@@ -1649,14 +1654,14 @@ export function buildHyperRealTerrain(
             bergCol = mix(bergCol, vec3(0.76, 0.95, 1.00), icebergBevelRim * 0.48);
 
             // Strongest on steep tabular walls near fjord sea level & flat tops of icebergs (never green mounds)
-            icebergWallMask = tempSnowShift * nearWaterBand * smoothstep(0.14, 0.44, cliffSteep);
+            icebergWallMask = polarSnowShift * nearWaterBand * smoothstep(0.14, 0.44, cliffSteep);
             float bergPresence = clamp(icebergWallMask * 1.18 + smoothstep(0.20, 0.54, cliffSteep) * 0.36 * nearWaterBand, 0.0, 1.0);
-            icebergMask = tempSnowShift * nearWaterBand * max(bergPresence, (1.0 - smoothstep(1.5, 14.0, aboveWater)) * 0.54);
+            icebergMask = polarSnowShift * nearWaterBand * max(bergPresence, (1.0 - smoothstep(1.5, 14.0, aboveWater)) * 0.54);
             alpAlbedo = mix(alpAlbedo, bergCol, icebergMask);
           }
 
           float iceTopRough = mix(0.075, 0.30, smoothstep(0.60, 0.86, baseN.y));
-          alpRough = mix(0.84, mix(0.34, 0.42, tempSnowShift * sastrugiTrough), alpSnowMask);
+          alpRough = mix(0.84, mix(0.34, 0.42, polarSnowShift * sastrugiTrough), alpSnowMask);
           alpRough = mix(alpRough, mix(iceTopRough, 0.075, icebergBevelRim * 0.8), icebergMask * 0.92);
           alpSpec = mix(0.08, 0.46, alpSnowMask);
           float iceTopSpec = mix(0.94, 0.52, smoothstep(0.60, 0.86, baseN.y));
@@ -2216,12 +2221,12 @@ export function buildHyperRealTerrain(
           uHumidity,
           false
         );
-        // Subtle emerald-violet aurora reflection kissing Borealis-9 snow & glacial ice shelves
+        // Subtle emerald-violet aurora reflection kissing Borealis-9 snow & glacial ice shelves (muted on Orion-79)
         if (uAuroraIntensity > 0.01) {
           float aurWave = 0.5 + 0.5 * sin(pXZ.x * 0.008 + uTime * 0.25 + sin(pXZ.y * 0.006 - uTime * 0.18));
           vec3 aurTint = mix(vec3(0.08, 0.94, 0.60), vec3(0.48, 0.20, 0.96), aurWave);
           float iceSnowCatch = clamp(alpSnowMask * 0.52 + icebergMask * 0.88, 0.0, 1.0) * smoothstep(-0.15, 0.6, N.y);
-          lit += aurTint * iceSnowCatch * uAuroraIntensity * 0.26;
+          lit += aurTint * iceSnowCatch * uAuroraIntensity * 0.26 * (1.0 - uTwilightSlateFactor * 0.85);
         }
 
         // Clamp lit below bloom threshold BEFORE edge-melt so totalHaze -> 1.0 matches skyAerial 100% seamlessly!
@@ -2479,6 +2484,7 @@ export function buildHyperRealWater(
       uniform float uTime;
       uniform float uHasOcean;
       uniform float uWaveDepthAttenM;
+      uniform vec2 uMeshCenterXZ;
       uniform vec4 uWaveDirKAmp[4];
       uniform vec2 uWaveOmegaPhase[4];
 
@@ -2529,16 +2535,23 @@ export function buildHyperRealWater(
         vec3 pos = position;
         float depthAtten = smoothstep(0.0, uWaveDepthAttenM, aSignedDepth);
         float oceanWeight = uHasOcean * (1.0 - smoothstep(0.25, 0.75, aRiverMask));
+        // Fade vertex wave components before radial grid spacing exceeds Nyquist (~lambda / 3);
+        // analytical fragment ripples continue carrying crisp distant swell sparkle.
+        float meshDist = length(pos.xz - uMeshCenterXZ);
+        float longWaveFade = 1.0 - smoothstep(900.0, 2100.0, meshDist);
+        float midWaveFade = 1.0 - smoothstep(450.0, 1250.0, meshDist);
+        float shortWaveFade = 1.0 - smoothstep(260.0, 820.0, meshDist);
+        float fineWaveFade = 1.0 - smoothstep(140.0, 480.0, meshDist);
 
         vec3 disp = vec3(0.0);
         vec3 tangent = vec3(1.0, 0.0, 0.0);
         vec3 binormal = vec3(0.0, 0.0, 1.0);
 
         if (depthAtten > 0.0) {
-          addGerstner(pos.xz, uWaveDirKAmp[0], uWaveOmegaPhase[0], depthAtten, disp, tangent, binormal);
-          addGerstner(pos.xz, uWaveDirKAmp[1], uWaveOmegaPhase[1], depthAtten, disp, tangent, binormal);
-          addGerstner(pos.xz, uWaveDirKAmp[2], uWaveOmegaPhase[2], depthAtten, disp, tangent, binormal);
-          addGerstner(pos.xz, uWaveDirKAmp[3], uWaveOmegaPhase[3], depthAtten, disp, tangent, binormal);
+          addGerstner(pos.xz, uWaveDirKAmp[0], uWaveOmegaPhase[0], depthAtten * longWaveFade, disp, tangent, binormal);
+          addGerstner(pos.xz, uWaveDirKAmp[1], uWaveOmegaPhase[1], depthAtten * midWaveFade, disp, tangent, binormal);
+          addGerstner(pos.xz, uWaveDirKAmp[2], uWaveOmegaPhase[2], depthAtten * shortWaveFade, disp, tangent, binormal);
+          addGerstner(pos.xz, uWaveDirKAmp[3], uWaveOmegaPhase[3], depthAtten * fineWaveFade, disp, tangent, binormal);
         }
 
         pos += disp;
@@ -2629,6 +2642,8 @@ export function buildHyperRealWater(
         // Two-band distance LOD for capillary ripples, caustics & foam (silky glacial glass on arctic fjords!)
         float waterMicroLodW = 1.0 - smoothstep(180.0, 680.0, distToCam);
         float waterMidLodW = 1.0 - smoothstep(420.0, 1450.0, distToCam);
+        float openOceanDistFade = 1.0 - smoothstep(650.0, 2200.0, distToCam);
+        float openOceanCalm = mix(1.0, openOceanDistFade, oceanOpenMask);
         float detailFade = waterMidLodW;
 
         vec2 uv1 = pXZ * 0.16 - flow * (uTime * flowSpeed * 0.22);
@@ -2652,9 +2667,11 @@ export function buildHyperRealWater(
         float n2Weight = mix(0.35, 0.14, auroraWaterMask) * waterMicroLodW;
         float n1Weight = 1.0 - n2Weight;
         float rippleFade = mix(0.28 + 0.72 * detailFade, 0.06 + 0.76 * detailFade, auroraWaterMask);
+        rippleFade *= mix(1.0, 0.18 + 0.82 * openOceanDistFade, oceanOpenMask);
         float rippleAmp = (0.36 + 0.24 * vRiverMask) * rippleFade;
         vec2 grad = ((vec2(n1X - n1C, n1Z - n1C) * n1Weight + n2Grad * n2Weight) / rEps) * rippleAmp;
-        vec3 N = normalize(vWaveNormal + vec3(-grad.x, 0.0, -grad.y));
+        vec3 baseWaveN = normalize(mix(vec3(0.0, 1.0, 0.0), vWaveNormal, mix(1.0, 0.12 + 0.88 * openOceanDistFade, oceanOpenMask)));
+        vec3 N = normalize(baseWaveN + vec3(-grad.x, 0.0, -grad.y));
 
         // Live drifting cumulus cloud shadow + real-time 2048^2 3x3 PCF sun shadow projected across ocean & rivers!
         float rawCloudShadow = evalSyncedCloudCellsShadow(pXZ, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY, uCloudCells);
@@ -2671,7 +2688,7 @@ export function buildHyperRealWater(
         // Borealis-9 dark glassy arctic indigo-slate water so cyan rim-lit icebergs & aurora reflections pop dramatically
         vec3 arcticDeep = vec3(0.006, 0.026, 0.072);
         deepSapphire = mix(deepSapphire, arcticDeep, auroraWaterMask * 0.86);
-        deepSapphire *= mix(1.0, 0.66, vWaveTrough);
+        deepSapphire *= mix(1.0, 0.66, vWaveTrough * openOceanCalm);
         vec3 waterBody = mix(uWaterShallow, deepSapphire, smoothstep(0.0, 0.90, absorb));
 
         // Preserve luminous glowing Bora-Bora turquoise coral shoal lagoons on classic ocean worlds,
@@ -2709,10 +2726,11 @@ export function buildHyperRealWater(
         waterBody *= mix(0.54, 1.0, cloudShadow);
 
         // Deep glassy emerald-sapphire Beer-Lambert subsurface scatter through sunlit wave crests & shallow lagoons
-        float waveH = vWaveHeight;
+        float waveH = vWaveHeight * openOceanCalm;
+        float dampedWaveCrest = vWaveCrest * openOceanCalm;
         float crestTrans = smoothstep(0.16, 1.35, waveH) * oceanOpenMask;
         float sunForward = max(dot(viewDir, uSunDir), 0.0);
-        float sunBackScatter = pow(sunForward, 3.0) * (0.30 + 0.70 * vWaveCrest);
+        float sunBackScatter = pow(sunForward, 3.0) * (0.30 + 0.70 * dampedWaveCrest);
         float emeraldCrestGlow = crestTrans * (0.36 + 0.64 * pow(sunForward, 1.8));
         vec3 sssTint = mix(vec3(0.04, 0.50, 0.58), shoalCol, shoalBand * oceanOpenMask);
         sssTint = mix(sssTint, vec3(0.12, 0.68, 0.88), auroraWaterMask * 0.55);
@@ -2780,10 +2798,11 @@ export function buildHyperRealWater(
         // Sparkling Sun Specular Glitter Path dancing across rolling waves (softened cleanly on distant arctic fjords)
         vec3 H = normalize(uSunDir + V);
         float ndoth = max(dot(N, H), 0.0);
+        float openSpecDamp = mix(1.0, 0.16 + 0.84 * openOceanDistFade, oceanOpenMask);
         float tightExp = mix(380.0, 140.0, auroraWaterMask);
-        float tightGain = mix(2.55, 1.35, auroraWaterMask) * mix(1.0, 0.35 + 0.65 * waterMidLodW, auroraWaterMask);
+        float tightGain = mix(2.55, 1.35, auroraWaterMask) * mix(1.0, 0.35 + 0.65 * waterMidLodW, auroraWaterMask) * openSpecDamp;
         float glintTight = pow(ndoth, tightExp) * tightGain;
-        float glintPath = pow(ndoth, 46.0) * mix(0.42, 0.30, auroraWaterMask);
+        float glintPath = pow(ndoth, 46.0) * mix(0.42, 0.30, auroraWaterMask) * mix(1.0, 0.32 + 0.68 * openOceanDistFade, oceanOpenMask);
         col += uSunColor * (glintTight + glintPath) * (0.55 + 0.45 * fresnel) * cloudShadow;
 
         // Crisp Frothy Surf Collars Hugging Islands & Arches (vShoreDist < 12m) + Fine Directional Wind-Blown Deep-Ocean Whitecaps!
@@ -2819,7 +2838,7 @@ export function buildHyperRealWater(
           : 0.5;
         float windFiligree = smoothstep(0.58, 0.90, spinStreakA * 0.58 + spinStreakB * 0.42);
 
-        float crestPeak = smoothstep(0.45, 1.25, waveH) * smoothstep(0.44, 0.82, vWaveCrest);
+        float crestPeak = smoothstep(0.45, 1.25, waveH) * smoothstep(0.44, 0.82, dampedWaveCrest);
         float crestBreakup = waterMicroLodW > 0.01
           ? mix(0.5, smoothstep(0.54, 0.88, ridgedNoise2(vec2(alongW * 0.34 - uTime * 0.85, acrossW * 0.62 + n2C * 2.0))), waterMicroLodW)
           : 0.35;
@@ -2829,6 +2848,7 @@ export function buildHyperRealWater(
         float openOceanFoam =
           clamp((crestCaps * 0.20 + spindriftLines * 0.13) * (0.22 + 0.78 * detailFade), 0.0, 0.22) *
           oceanOpenMask *
+          openOceanDistFade *
           mix(0.38, 1.0, deepOceanRamp) *
           mix(1.0, 0.42, auroraWaterMask);
 

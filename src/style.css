@@ -447,6 +447,16 @@ body {
   background: transparent;
 }
 
+.corner-micro-strip[hidden] {
+  display: none;
+}
+
+.corner-micro-strip--contrast {
+  background: rgba(7, 14, 20, 0.46);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+
 .corner-micro-btn {
   appearance: none;
   background: transparent;

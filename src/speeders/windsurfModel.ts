@@ -8,6 +8,7 @@ export interface WindsurfVisual {
   rigPivot: THREE.Group;
   pilotAnchor: THREE.Object3D;
   boomAnchor: THREE.Object3D;
+  getSailSide(): -1 | 1;
   update(state: WindsurfState, dt: number, simTime: number): void;
   setRigRaiseAlpha(alpha: number): void;
   dispose(): void;
@@ -1455,6 +1456,10 @@ export function createWindsurfVisual(): WindsurfVisual {
     applyRigRaiseVisual(rigRaiseAlpha);
   }
 
+  function getSailSide(): -1 | 1 {
+    return lastSailSide < 0 ? 1 : -1;
+  }
+
   function emitParticle(
     isWaterMode: boolean,
     surface: SurfaceMaterialKind,
@@ -1469,14 +1474,14 @@ export function createWindsurfVisual(): WindsurfVisual {
     const rgb = SURFACE_SPRAY_RGB[surface] ?? SURFACE_SPRAY_RGB.water;
 
     if (isWaterMode) {
-      // Twin hydrofoil strut & wingtip aqua rooster-tail mist
-      spPos[i3] = sideSign * (0.04 + rand01() * 0.24);
-      spPos[i3 + 1] = -0.14 + rand01() * 0.14;
-      spPos[i3 + 2] = 0.34 + rand01() * 0.42;
+      // Twin hydrofoil strut & wingtip aqua rooster-tail mist (kept strictly below knee/deck level)
+      spPos[i3] = sideSign * (0.28 + rand01() * 0.28);
+      spPos[i3 + 1] = -0.34 + rand01() * 0.16;
+      spPos[i3 + 2] = 0.72 + rand01() * 0.46;
 
-      spVel[i3] = sideSign * (0.65 + rand01() * 1.45);
-      spVel[i3 + 1] = 0.65 + rand01() * 1.3 + sprayIntensity * 0.65;
-      spVel[i3 + 2] = 2.6 + speed * 0.18 + rand01() * 1.6;
+      spVel[i3] = sideSign * (0.75 + rand01() * 1.35);
+      spVel[i3 + 1] = clamp(0.32 + rand01() * 0.36 + sprayIntensity * 0.18, 0.32, 0.85);
+      spVel[i3 + 2] = 2.8 + speed * 0.18 + rand01() * 1.6;
     } else {
       // Twin outer mag-skate tail dust / snow / ember plumes
       spPos[i3] = sideSign * (0.38 + rand01() * 0.12);
@@ -1490,8 +1495,10 @@ export function createWindsurfVisual(): WindsurfVisual {
 
     spAge[idx] = 0;
     spLife[idx] = 0.32 + rand01() * 0.38;
-    spSize[idx] = 0.26 + rand01() * 0.34 + sprayIntensity * 0.24;
-    spAlpha[idx] = 0.56 * clamp(sprayIntensity, 0.2, 1.0);
+    spSize[idx] = isWaterMode
+      ? 0.16 + rand01() * 0.18 + sprayIntensity * 0.12
+      : 0.26 + rand01() * 0.34 + sprayIntensity * 0.24;
+    spAlpha[idx] = (isWaterMode ? 0.44 : 0.56) * clamp(sprayIntensity, 0.2, 1.0);
 
     const tintJitter = 0.9 + rand01() * 0.16;
     spColor[i3] = Math.min(0.82, rgb[0] * tintJitter);
@@ -1680,8 +1687,8 @@ export function createWindsurfVisual(): WindsurfVisual {
       spVel[i3 + 2] *= Math.max(0, 1 - 0.9 * safeDt);
 
       const t = spAge[i] / life;
-      spAlpha[i] = (1 - t) * (1 - t) * 0.54;
-      spSize[i] += safeDt * 0.55;
+      spAlpha[i] = (1 - t) * (1 - t) * 0.48;
+      spSize[i] += safeDt * 0.34;
     }
 
     spPosAttr.needsUpdate = true;
@@ -1705,6 +1712,7 @@ export function createWindsurfVisual(): WindsurfVisual {
     rigPivot,
     pilotAnchor,
     boomAnchor,
+    getSailSide,
     update,
     setRigRaiseAlpha,
     dispose,
