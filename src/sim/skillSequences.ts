@@ -14,12 +14,19 @@ export type SkillSequenceId =
   | 'APEX SNAP-STRAFE'
   | 'HYDRO-SKIM SLINGSHOT'
   | 'APEX THREAD'
+  | 'GRAVITY SLINGSHOT'
   | 'ORBITAL APEX';
+
+export type SkillTimingGrade = '' | 'CLEAN' | 'PERFECT';
 
 export interface SkillSequenceState {
   chainRank: number; // 0..5
   chainTimer: number; // seconds remaining before active flow chain decays
   lastSequence: SkillSequenceId;
+  timingGrade: SkillTimingGrade; // '' | 'CLEAN' | 'PERFECT' for most recent sequence
+  timingGradeTimer: number; // seconds remaining before timingGrade badge clears
+  lastWhipUnloadDelaySec: number; // elapsed seconds from carve unload to ignition (-1 when unknown)
+  momentumCarryBonus: number; // 0..0.14 smooth attached-flow kinetic momentum carry bonus
   sequenceFlashTimer: number; // seconds remaining for cockpit/HUD flash
   triggeredThisTick: boolean;
   boostGrant: number; // 0..0.35 one-tick boost capacitor grant
@@ -41,6 +48,11 @@ export interface SkillSequenceState {
   _snapUsed: boolean;
   _skimCooldown: number;
   _orbitalCooldown: number;
+  _lastSnapTime: number;
+  _lastGravityBoostTime: number;
+  _gravitySlingshotCooldown: number;
+  _whipUnloadStartTime: number;
+  _prevWhipPrimed: boolean;
 }
 
 export interface SkillSequenceInput {
@@ -58,28 +70,40 @@ export interface SkillSequenceInput {
   decohered: boolean;
   glocActive: boolean;
   whipTriggeredThisTick: boolean;
+  whipUnloadAgeSec?: number; // optional exact seconds elapsed in carve === 'released' before ignition
+  whipPrimed?: boolean; // optional fallback flag when carve === 'released'
   inShear: boolean;
   nearArchOrGap: boolean;
   threadId?: string;
   inPeriapsisSlingshot: boolean;
+  tidalSaddleFactor?: number; // optional 0..1 micro-G tidal-saddle boost harvest factor
   inWaterfallMist: boolean;
   inThermalPlume: boolean;
   karmanFraction: number;
   reentryHeatFactor: number;
   verticalSpeed: number;
   signature: number;
+  separationX?: number; // optional 0..1 attached-flow fraction (defaults to 1 when omitted)
+  highDrag?: boolean; // optional explicit high-drag indicator
 }
 
 const MAX_CHAIN_RANK = 5;
 const CHAIN_WINDOW_SEC = 7.5;
 const SNAP_WINDOW_SEC = 0.5;
 const SNAP_BANK_DELTA_RAD = 0.65;
+const PERFECT_SNAP_BANK_DELTA_RAD = 0.85;
+const PERFECT_SNAP_YAW_ABS = 0.55;
+const PERFECT_WHIP_WINDOW_SEC = 0.16;
+const GRAVITY_SLINGSHOT_WINDOW_SEC = 2.5;
+const GRAVITY_SLINGSHOT_COOLDOWN_SEC = 4.0;
 const SKIM_MAX_AGL_M = 12.0;
 const SKIM_MIN_SPEED_MS = 78.0;
 const SKIM_REQUIRED_SEC = 0.35;
 const THREAD_MIN_SPEED_MS = 65.0;
 const THREAD_COOLDOWN_SEC = 3.5;
 const SEQUENCE_FLASH_SEC = 1.8;
+const MAX_MOMENTUM_CARRY = 0.14;
+const ATTACHED_CARRY_SEP_THRESHOLD = 0.78;
 
 function finiteOr(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
@@ -88,6 +112,7 @@ function finiteOr(v: number, fallback = 0): number {
 function awardSequence(
   state: SkillSequenceState,
   id: SkillSequenceId,
+  grade: SkillTimingGrade,
   boostGrant: number,
   crispnessBoost: number,
   fovKickTarget: number,
@@ -96,6 +121,8 @@ function awardSequence(
   state.chainRank = Math.min(MAX_CHAIN_RANK, state.chainRank + 1);
   state.chainTimer = CHAIN_WINDOW_SEC;
   state.lastSequence = id;
+  state.timingGrade = grade;
+  state.timingGradeTimer = SEQUENCE_FLASH_SEC;
   state.sequenceFlashTimer = SEQUENCE_FLASH_SEC;
   state.triggeredThisTick = true;
   state.boostGrant = clamp(Math.max(state.boostGrant, boostGrant), 0, 0.35);
@@ -109,6 +136,10 @@ export function createSkillSequenceState(): SkillSequenceState {
     chainRank: 0,
     chainTimer: 0,
     lastSequence: '',
+    timingGrade: '',
+    timingGradeTimer: 0,
+    lastWhipUnloadDelaySec: -1,
+    momentumCarryBonus: 0,
     sequenceFlashTimer: 0,
     triggeredThisTick: false,
     boostGrant: 0,
@@ -129,6 +160,11 @@ export function createSkillSequenceState(): SkillSequenceState {
     _snapUsed: true,
     _skimCooldown: 0,
     _orbitalCooldown: 0,
+    _lastSnapTime: -999,
+    _lastGravityBoostTime: -999,
+    _gravitySlingshotCooldown: 0,
+    _whipUnloadStartTime: -1,
+    _prevWhipPrimed: false,
   };
 }
 
@@ -136,6 +172,10 @@ export function resetSkillSequenceState(state: SkillSequenceState): SkillSequenc
   state.chainRank = 0;
   state.chainTimer = 0;
   state.lastSequence = '';
+  state.timingGrade = '';
+  state.timingGradeTimer = 0;
+  state.lastWhipUnloadDelaySec = -1;
+  state.momentumCarryBonus = 0;
   state.sequenceFlashTimer = 0;
   state.triggeredThisTick = false;
   state.boostGrant = 0;
@@ -156,6 +196,11 @@ export function resetSkillSequenceState(state: SkillSequenceState): SkillSequenc
   state._snapUsed = true;
   state._skimCooldown = 0;
   state._orbitalCooldown = 0;
+  state._lastSnapTime = -999;
+  state._lastGravityBoostTime = -999;
+  state._gravitySlingshotCooldown = 0;
+  state._whipUnloadStartTime = -1;
+  state._prevWhipPrimed = false;
   return state;
 }
 
@@ -179,10 +224,16 @@ export function stepSkillSequences(
   const reentryHeatFactor = clamp(finiteOr(input.reentryHeatFactor, 0), 0, 1);
   const verticalSpeed = finiteOr(input.verticalSpeed, 0);
   const signature = clamp(finiteOr(input.signature, 0), 0, 1);
+  const sepX = clamp(finiteOr(input.separationX ?? 1, 1), 0, 1);
+  const tidalSaddleFactor = clamp(finiteOr(input.tidalSaddleFactor ?? 0, 0), 0, 1);
+  const whipPrimed = Boolean(input.whipPrimed);
 
   // Sanitize persistent numeric fields against external corruption
   state.chainRank = clamp(Math.floor(finiteOr(state.chainRank, 0)), 0, MAX_CHAIN_RANK);
   state.chainTimer = Math.max(0, finiteOr(state.chainTimer, 0));
+  state.timingGradeTimer = Math.max(0, finiteOr(state.timingGradeTimer, 0));
+  state.lastWhipUnloadDelaySec = finiteOr(state.lastWhipUnloadDelaySec, -1);
+  state.momentumCarryBonus = clamp(finiteOr(state.momentumCarryBonus, 0), 0, MAX_MOMENTUM_CARRY);
   state.sequenceFlashTimer = Math.max(0, finiteOr(state.sequenceFlashTimer, 0));
   state.crispnessBoost = clamp(finiteOr(state.crispnessBoost, 0), 0, 0.25);
   state.fovKickTarget = clamp(finiteOr(state.fovKickTarget, 0), 0, 1);
@@ -195,6 +246,10 @@ export function stepSkillSequences(
   state._refBankRad = clamp(finiteOr(state._refBankRad, 0), -Math.PI, Math.PI);
   state._skimCooldown = Math.max(0, finiteOr(state._skimCooldown, 0));
   state._orbitalCooldown = Math.max(0, finiteOr(state._orbitalCooldown, 0));
+  state._lastSnapTime = finiteOr(state._lastSnapTime, -999);
+  state._lastGravityBoostTime = finiteOr(state._lastGravityBoostTime, -999);
+  state._gravitySlingshotCooldown = Math.max(0, finiteOr(state._gravitySlingshotCooldown, 0));
+  state._whipUnloadStartTime = finiteOr(state._whipUnloadStartTime, -1);
 
   // Clear one-tick pulse outputs
   state.triggeredThisTick = false;
@@ -203,9 +258,16 @@ export function stepSkillSequences(
 
   // Decay timers cleanly
   state.sequenceFlashTimer = Math.max(0, state.sequenceFlashTimer - dt);
+  if (state.timingGradeTimer > 0) {
+    state.timingGradeTimer = Math.max(0, state.timingGradeTimer - dt);
+    if (state.timingGradeTimer === 0) {
+      state.timingGrade = '';
+    }
+  }
   state.threadCooldown = Math.max(0, state.threadCooldown - dt);
   state._skimCooldown = Math.max(0, state._skimCooldown - dt);
   state._orbitalCooldown = Math.max(0, state._orbitalCooldown - dt);
+  state._gravitySlingshotCooldown = Math.max(0, state._gravitySlingshotCooldown - dt);
   state.crispnessBoost = Math.max(0, state.crispnessBoost - dt * 0.28);
   state.fovKickTarget = Math.max(0, state.fovKickTarget - dt * 1.4);
 
@@ -213,14 +275,29 @@ export function stepSkillSequences(
     state.breakoutAwardedThisAscent = false;
   }
 
-  // Stall, decoherence, or G-LOC breaks the Kinetic Flow Chain immediately
+  // Track carve-unload rising edge as a fallback timer when whipUnloadAgeSec isn't supplied
+  if (whipPrimed && !state._prevWhipPrimed) {
+    state._whipUnloadStartTime = simTime;
+  } else if (!whipPrimed && !input.whipTriggeredThisTick) {
+    state._whipUnloadStartTime = -1;
+  }
+  state._prevWhipPrimed = whipPrimed;
+
+  // Stall, decoherence, or G-LOC breaks the Kinetic Flow Chain and momentum carry immediately
   if (input.isStalled || input.decohered || input.glocActive) {
     state.chainRank = 0;
     state.chainTimer = 0;
+    state.timingGrade = '';
+    state.timingGradeTimer = 0;
+    state.momentumCarryBonus = 0;
     state.skimAccumSec = 0;
     state.lastWhipTime = -999;
     state.lastWhipBankSign = 0;
     state.lastShearTime = -999;
+    state._lastSnapTime = -999;
+    state._lastGravityBoostTime = -999;
+    state._whipUnloadStartTime = -1;
+    state._prevWhipPrimed = false;
     state.reentryPeakHeat = 0;
     state.orbitalApexArmed = false;
     state._prevInShear = Boolean(input.inShear);
@@ -235,13 +312,47 @@ export function stepSkillSequences(
     }
   }
 
-  // 1. WHIP-CARVE SNAP
+  // Track active periapsis slingshot or high-G tidal-saddle boost window
+  const hasGravityBoost =
+    Boolean(input.inPeriapsisSlingshot) ||
+    (tidalSaddleFactor > 0.35 && Math.abs(gLoad) >= 2.2 && airspeed > 40);
+  if (hasGravityBoost) {
+    state._lastGravityBoostTime = simTime;
+  }
+  const dtGravity = simTime - state._lastGravityBoostTime;
+  const recentGravityBoost = dtGravity >= 0 && dtGravity <= GRAVITY_SLINGSHOT_WINDOW_SEC;
+  let gravitySlingshotAwardedThisTick = false;
+
+  // 1. WHIP-CARVE SNAP (or direct combo into GRAVITY SLINGSHOT if inside/just off a gravity boost!)
   if (input.whipTriggeredThisTick) {
+    let unloadDelaySec = -1;
+    if (
+      typeof input.whipUnloadAgeSec === 'number' &&
+      Number.isFinite(input.whipUnloadAgeSec) &&
+      input.whipUnloadAgeSec >= 0
+    ) {
+      unloadDelaySec = input.whipUnloadAgeSec;
+    } else if (state._whipUnloadStartTime >= 0 && simTime >= state._whipUnloadStartTime) {
+      unloadDelaySec = simTime - state._whipUnloadStartTime;
+    }
+    state.lastWhipUnloadDelaySec = unloadDelaySec;
+    state._whipUnloadStartTime = -1;
+
     state.lastWhipTime = simTime;
     state.lastWhipBankSign = bankRad > 0.05 ? 1 : bankRad < -0.05 ? -1 : rollCmd >= 0 ? 1 : -1;
     state._refBankRad = bankRad;
     state._snapUsed = false;
-    awardSequence(state, 'WHIP-CARVE SNAP', 0.12, 0.14, 0.45, 1.8);
+
+    const isPerfectWhip = unloadDelaySec >= 0 && unloadDelaySec <= PERFECT_WHIP_WINDOW_SEC;
+    if (recentGravityBoost && state._gravitySlingshotCooldown <= 0) {
+      awardSequence(state, 'GRAVITY SLINGSHOT', 'PERFECT', 0.24, 0.22, 0.9, 3.6);
+      state._gravitySlingshotCooldown = GRAVITY_SLINGSHOT_COOLDOWN_SEC;
+      gravitySlingshotAwardedThisTick = true;
+    } else if (isPerfectWhip) {
+      awardSequence(state, 'WHIP-CARVE SNAP', 'PERFECT', 0.2, 0.19, 0.65, 2.4);
+    } else {
+      awardSequence(state, 'WHIP-CARVE SNAP', 'CLEAN', 0.12, 0.14, 0.45, 1.8);
+    }
   }
 
   // Track rising edge of shear-layer crossing for APEX SNAP-STRAFE priming
@@ -264,13 +375,40 @@ export function stepSkillSequences(
     const inShearWindow = dtShear >= 0 && dtShear <= SNAP_WINDOW_SEC;
     if (inWhipWindow || inShearWindow) {
       const bankDelta = bankRad - state._refBankRad;
+      const absBankDelta = Math.abs(bankDelta);
       const coordinatedYaw = Math.abs(yawCmd) >= 0.35 && bankDelta * yawCmd > 0;
-      if (Math.abs(bankDelta) >= SNAP_BANK_DELTA_RAD && coordinatedYaw) {
+      if (absBankDelta >= SNAP_BANK_DELTA_RAD && coordinatedYaw) {
         state._snapUsed = true;
-        awardSequence(state, 'APEX SNAP-STRAFE', 0.14, 0.22, 0.62, 2.8);
+        state._lastSnapTime = simTime;
+        const isPerfectSnap =
+          absBankDelta >= PERFECT_SNAP_BANK_DELTA_RAD &&
+          Math.abs(yawCmd) >= PERFECT_SNAP_YAW_ABS;
+        if (recentGravityBoost && state._gravitySlingshotCooldown <= 0) {
+          awardSequence(state, 'GRAVITY SLINGSHOT', 'PERFECT', 0.24, 0.22, 0.9, 3.6);
+          state._gravitySlingshotCooldown = GRAVITY_SLINGSHOT_COOLDOWN_SEC;
+          gravitySlingshotAwardedThisTick = true;
+        } else if (isPerfectSnap) {
+          awardSequence(state, 'APEX SNAP-STRAFE', 'PERFECT', 0.2, 0.24, 0.78, 3.4);
+        } else {
+          awardSequence(state, 'APEX SNAP-STRAFE', 'CLEAN', 0.14, 0.22, 0.62, 2.8);
+        }
       }
     } else {
       state._snapUsed = true;
+    }
+  }
+
+  // 2b. GRAVITY SLINGSHOT (periapsis slingshot or high-G tidal-saddle boost directly after Whip-Carve or Snap-Strafe)
+  if (hasGravityBoost && !gravitySlingshotAwardedThisTick && state._gravitySlingshotCooldown <= 0) {
+    const dtLastWhip = simTime - state.lastWhipTime;
+    const dtLastSnap = simTime - state._lastSnapTime;
+    const recentWhipOrSnap =
+      (dtLastWhip >= 0 && dtLastWhip <= GRAVITY_SLINGSHOT_WINDOW_SEC) ||
+      (dtLastSnap >= 0 && dtLastSnap <= GRAVITY_SLINGSHOT_WINDOW_SEC);
+    if (recentWhipOrSnap) {
+      awardSequence(state, 'GRAVITY SLINGSHOT', 'PERFECT', 0.24, 0.22, 0.9, 3.6);
+      state._gravitySlingshotCooldown = GRAVITY_SLINGSHOT_COOLDOWN_SEC;
+      gravitySlingshotAwardedThisTick = true;
     }
   }
 
@@ -282,7 +420,7 @@ export function stepSkillSequences(
   if (skimming) {
     state.skimAccumSec = Math.min(2.0, state.skimAccumSec + dt);
     if (state.skimAccumSec >= SKIM_REQUIRED_SEC && (pitchCmd >= 0.45 || verticalSpeed >= 7.5)) {
-      awardSequence(state, 'HYDRO-SKIM SLINGSHOT', 0.18, 0.18, 0.72, 3.2);
+      awardSequence(state, 'HYDRO-SKIM SLINGSHOT', 'CLEAN', 0.18, 0.18, 0.72, 3.2);
       state.skimAccumSec = 0;
       state._skimCooldown = 3.0;
     }
@@ -292,7 +430,7 @@ export function stepSkillSequences(
     pullingUp &&
     airspeed > 72
   ) {
-    awardSequence(state, 'HYDRO-SKIM SLINGSHOT', 0.18, 0.18, 0.72, 3.2);
+    awardSequence(state, 'HYDRO-SKIM SLINGSHOT', 'CLEAN', 0.18, 0.18, 0.72, 3.2);
     state.skimAccumSec = 0;
     state._skimCooldown = 3.0;
   } else {
@@ -303,7 +441,7 @@ export function stepSkillSequences(
   let threadId = '';
   if (input.nearArchOrGap) {
     threadId = input.threadId && input.threadId.length > 0 ? input.threadId : 'arch';
-  } else if (input.inPeriapsisSlingshot) {
+  } else if (input.inPeriapsisSlingshot && !gravitySlingshotAwardedThisTick) {
     threadId = input.threadId && input.threadId.length > 0 ? input.threadId : 'periapsis';
   } else if (input.inWaterfallMist) {
     threadId = input.threadId && input.threadId.length > 0 ? input.threadId : 'waterfall';
@@ -312,7 +450,7 @@ export function stepSkillSequences(
   }
   if (threadId.length > 0 && airspeed > THREAD_MIN_SPEED_MS) {
     if (threadId !== state.lastThreadId || state.threadCooldown <= 0) {
-      awardSequence(state, 'APEX THREAD', 0.16, 0.16, 0.65, 2.5);
+      awardSequence(state, 'APEX THREAD', 'CLEAN', 0.16, 0.16, 0.65, 2.5);
       state.lastThreadId = threadId;
       state.threadCooldown = THREAD_COOLDOWN_SEC;
     }
@@ -334,7 +472,7 @@ export function stepSkillSequences(
     state.chainRank >= 1 &&
     state._orbitalCooldown <= 0
   ) {
-    awardSequence(state, 'ORBITAL APEX', 0.25, 0.25, 1.0, 4.5);
+    awardSequence(state, 'ORBITAL APEX', 'PERFECT', 0.25, 0.25, 1.0, 4.5);
     state.breakoutAwardedThisAscent = true;
     state._orbitalCooldown = 2.0;
   } else if (
@@ -344,11 +482,28 @@ export function stepSkillSequences(
     Math.abs(gLoad) < 4.0 &&
     state._orbitalCooldown <= 0
   ) {
-    awardSequence(state, 'ORBITAL APEX', 0.25, 0.25, 1.0, 4.5);
+    awardSequence(state, 'ORBITAL APEX', 'PERFECT', 0.25, 0.25, 1.0, 4.5);
     state.reentryPeakHeat = 0;
     state.orbitalApexArmed = false;
     state._orbitalCooldown = 3.0;
   }
 
+  // 6. Smooth attached-flow Kinetic Momentum Carry (0..0.14) — zero exploit / perpetual-motion guard
+  const highDrag =
+    sepX <= ATTACHED_CARRY_SEP_THRESHOLD || airspeed < 45 || Boolean(input.highDrag);
+  if (state.chainRank >= 1 && !highDrag) {
+    const flowFactor = clamp((sepX - ATTACHED_CARRY_SEP_THRESHOLD) / (1 - ATTACHED_CARRY_SEP_THRESHOLD), 0.2, 1.0);
+    const targetCarry = clamp((state.chainRank / MAX_CHAIN_RANK) * MAX_MOMENTUM_CARRY * flowFactor, 0, MAX_MOMENTUM_CARRY);
+    const alpha = dt > 0 ? 1 - Math.exp(-dt / 0.85) : 0;
+    state.momentumCarryBonus = clamp(
+      state.momentumCarryBonus + (targetCarry - state.momentumCarryBonus) * alpha,
+      0,
+      MAX_MOMENTUM_CARRY
+    );
+  } else {
+    state.momentumCarryBonus = Math.max(0, state.momentumCarryBonus - dt * 0.45);
+  }
+
   return state;
 }
+

@@ -27,6 +27,9 @@ export const NEG_G_REDOUT_THRESHOLD = -2.6;
 const REDOUT_EXPOSURE_TO_BLACKOUT = 16;
 export const GLOC_INCAPACITATION_SEC = 3.0;
 export const GLOC_WAKE_BLOOM_SEC = 1.25;
+export const MOTOR_RECOVERY_SEC = 1.6;
+export const AGSM_VALSALVA_PERIOD_SEC = 2.5;
+export const DEFAULT_KARMAN_ALTITUDE_M = 1200;
 
 export interface PilotPhysiologyState {
   cerebralPerfusion: number; // 1.0 = full arterial perfusion, 0.0 = G-LOC threshold
@@ -49,6 +52,9 @@ export interface PilotPhysiologyState {
   heartRateBpm: number; // 58..195 bpm arterial pulse driven by G, AGSM & thermal stress
   breathRateHz: number; // 0.2..1.4 Hz respiration cadence
   thermalStress: number; // 0..1 cumulative cockpit thermal/re-entry stress
+  motorSteadiness: number; // 0..1 pilot fine motor steadiness (drops on G-LOC, fatigue, heavy heat)
+  motorRecoveryTimerSec: number; // Remaining ALOC motor steadiness ramp duration (s)
+  agsmCycleSec: number; // 0..2.5s rhythmic AGSM Valsalva breathing cycle timer
 }
 
 export interface PilotPhysiologyInput {
@@ -61,6 +67,7 @@ export interface PilotPhysiologyInput {
   reentryHeatFactor?: number; // 0..1 normalized atmospheric re-entry heating
   ambientTempC?: number; // °C outside air temperature
   altitudeM?: number; // m geometric altitude
+  karmanAltitudeM?: number; // Optional effective Karman altitude (m, defaults to 1200)
 }
 
 export function createPilotPhysiologyState(): PilotPhysiologyState {
@@ -85,6 +92,9 @@ export function createPilotPhysiologyState(): PilotPhysiologyState {
     heartRateBpm: 72,
     breathRateHz: 0.25,
     thermalStress: 0,
+    motorSteadiness: 1.0,
+    motorRecoveryTimerSec: 0,
+    agsmCycleSec: 0,
   };
 }
 
@@ -109,6 +119,9 @@ export function resetPilotPhysiologyState(state: PilotPhysiologyState): PilotPhy
   state.heartRateBpm = 72;
   state.breathRateHz = 0.25;
   state.thermalStress = 0;
+  state.motorSteadiness = 1.0;
+  state.motorRecoveryTimerSec = 0;
+  state.agsmCycleSec = 0;
   return state;
 }
 
@@ -148,6 +161,9 @@ export function stepPilotPhysiology(
   if (!Number.isFinite(state.heartRateBpm)) state.heartRateBpm = 72;
   if (!Number.isFinite(state.breathRateHz)) state.breathRateHz = 0.25;
   if (!Number.isFinite(state.thermalStress)) state.thermalStress = 0;
+  if (!Number.isFinite(state.motorSteadiness)) state.motorSteadiness = 1.0;
+  if (!Number.isFinite(state.motorRecoveryTimerSec)) state.motorRecoveryTimerSec = 0;
+  if (!Number.isFinite(state.agsmCycleSec)) state.agsmCycleSec = 0;
 
   state.glocEnteredThisTick = false;
   state.glocWokeUpThisTick = false;
@@ -156,9 +172,12 @@ export function stepPilotPhysiology(
     state.glocActive = false;
     state.glocTimerSec = 0;
     state.glocRecoveryTimerSec = 0;
+    state.motorRecoveryTimerSec = 0;
+    state.agsmCycleSec = 0;
     state.agsmActive = false;
     state.cerebralPerfusion = clamp(state.cerebralPerfusion + dt * 0.65, 0, 1);
     state.stamina = clamp(state.stamina + dt * 0.4, 0, 1);
+    state.motorSteadiness = clamp(state.motorSteadiness + dt * 0.75, 0, 1);
     state.adrenalineIntensity = Math.max(0, state.adrenalineIntensity - dt * 2.0);
     state.greyoutFactor = Math.max(0, state.greyoutFactor - dt * 1.5);
     state.blackoutFactor = Math.max(0, state.blackoutFactor - dt * 1.2);
@@ -191,10 +210,16 @@ export function stepPilotPhysiology(
     state.stamina = clamp(state.stamina - 0.19 * dt, 0, 1);
     if (state.stamina <= 0.05) {
       state.agsmActive = false;
+      state.agsmCycleSec = 0;
+    } else {
+      state.agsmCycleSec = (state.agsmCycleSec + dt) % AGSM_VALSALVA_PERIOD_SEC;
     }
-  } else if (!agsmBrace && gLoad < 4.0) {
-    const unloadFactor = clamp((4.0 - Math.max(0, gLoad)) / 3.0, 0.25, 1.0);
-    state.stamina = clamp(state.stamina + (0.14 + 0.10 * unloadFactor) * dt, 0, 1);
+  } else {
+    state.agsmCycleSec = 0;
+    if (!agsmBrace && gLoad < 4.0) {
+      const unloadFactor = clamp((4.0 - Math.max(0, gLoad)) / 3.0, 0.25, 1.0);
+      state.stamina = clamp(state.stamina + (0.14 + 0.10 * unloadFactor) * dt, 0, 1);
+    }
   }
 
   // 1. Band 1 — Visceral High-G Adrenaline Sweet Spot (3.2G .. 7.5G+, NO vision dimming!)
@@ -253,9 +278,15 @@ export function stepPilotPhysiology(
       state.limpYawCmd = 0;
     }
 
+    // Hold motor steadiness depressed while unconscious
+    state.motorSteadiness = 0.25;
+    state.motorRecoveryTimerSec = MOTOR_RECOVERY_SEC;
+
     if (state.glocTimerSec <= 0 && !redoutLoad && !overload) {
       state.glocActive = false;
       state.glocRecoveryTimerSec = GLOC_WAKE_BLOOM_SEC;
+      state.motorRecoveryTimerSec = MOTOR_RECOVERY_SEC;
+      state.motorSteadiness = 0.25;
       state.glocWokeUpThisTick = true;
       // Restore partial perfusion on wake-up so pilot isn't instantly re-blacked-out on frame 1 of recovery
       state.cerebralPerfusion = Math.max(state.cerebralPerfusion, 0.58);
@@ -284,8 +315,11 @@ export function stepPilotPhysiology(
       state.cerebralPerfusion = 0;
       state.glocActive = true;
       state.agsmActive = false;
+      state.agsmCycleSec = 0;
       state.glocTimerSec = GLOC_INCAPACITATION_SEC;
       state.glocRecoveryTimerSec = 0;
+      state.motorRecoveryTimerSec = MOTOR_RECOVERY_SEC;
+      state.motorSteadiness = 0.25;
       state.glocSlumpRollSign = bankRad >= 0 ? 1 : -1;
       state.glocEnteredThisTick = true;
       state.limpPitchCmd = 1.0 * (0.18 + 0.82 * lowAltSafe);
@@ -299,6 +333,31 @@ export function stepPilotPhysiology(
       if (state.glocRecoveryTimerSec > 0) {
         state.glocRecoveryTimerSec = Math.max(0, state.glocRecoveryTimerSec - dt);
       }
+      // Fine motor steadiness ramps smoothly back to 1.0 over ~1.6s after ALOC wake-up,
+      // and dips slightly below 0.9 under extreme stamina exhaustion (<0.25) or heavy thermal stress (>0.7).
+      if (state.motorRecoveryTimerSec > 0) {
+        state.motorRecoveryTimerSec = Math.max(0, state.motorRecoveryTimerSec - dt);
+      }
+      const motorRecProgress = clamp(1 - state.motorRecoveryTimerSec / MOTOR_RECOVERY_SEC, 0, 1);
+      const motorRecSmooth = motorRecProgress * motorRecProgress * (3 - 2 * motorRecProgress);
+      const recoveryCap = 0.25 + 0.75 * motorRecSmooth;
+      const fatigueDip =
+        state.stamina < 0.25 ? clamp((0.25 - state.stamina) / 0.25, 0, 1) * 0.18 : 0;
+      const thermalDip =
+        state.thermalStress > 0.7 ? clamp((state.thermalStress - 0.7) / 0.3, 0, 1) * 0.16 : 0;
+      const steadyTarget = Math.min(clamp(1.0 - fatigueDip - thermalDip, 0.72, 1.0), recoveryCap);
+      const steadRate =
+        state.motorRecoveryTimerSec > 0
+          ? 14.0
+          : steadyTarget < state.motorSteadiness
+            ? 3.5
+            : 5.0;
+      const steadAlpha = 1 - Math.exp(-dt * steadRate);
+      state.motorSteadiness = clamp(
+        state.motorSteadiness + (steadyTarget - state.motorSteadiness) * steadAlpha,
+        0.25,
+        1.0
+      );
 
       // Greyout ONLY engages once perfusion drops below 0.62 (STRICTLY 0 in the 3.2G..7.5G adrenaline zone!)
       const targetGrey =
@@ -337,19 +396,31 @@ export function stepPilotPhysiology(
     }
   }
 
-  // 3. Physiological Heart Rate & Respiration Rate (coupled to G-load, AGSM effort, thermal stress & thin air)
-  const altHypoxia = clamp((altitudeM - 950) / 1600, 0, 0.35);
+  // 3. Physiological Heart Rate & Respiration Rate (coupled to G-load, rhythmic AGSM Valsalva, thermal stress & exosphere cabin O2)
+  const karmanAlt =
+    input.karmanAltitudeM !== undefined && Number.isFinite(input.karmanAltitudeM) && input.karmanAltitudeM > 200
+      ? input.karmanAltitudeM
+      : DEFAULT_KARMAN_ALTITUDE_M;
+  const altHypoxia = clamp((altitudeM - karmanAlt * 0.78) / (karmanAlt * 1.15), 0, 0.45);
+  const exoO2Demand = clamp((altitudeM - karmanAlt * 0.82) / (karmanAlt * 0.35), 0, 1);
   const gStress = clamp((Math.abs(gLoad) - 1.5) / 7.5, 0, 1);
   const agsmExert = state.agsmActive ? 1.0 : 0.0;
+  const valsalvaLoad = clamp((Math.abs(gLoad) - 1.5) / 5.0, 0.25, 1.0);
+  const valsalvaWave =
+    0.5 - 0.5 * Math.cos((state.agsmCycleSec / AGSM_VALSALVA_PERIOD_SEC) * Math.PI * 2);
+  const valsalvaPulse = state.agsmActive ? Math.pow(valsalvaWave, 3.0) * valsalvaLoad : 0;
+
   const targetHr = state.glocActive
     ? 64 + state.thermalStress * 18
     : 72 +
       gStress * 58 +
       state.adrenalineIntensity * 28 +
       agsmExert * 34 +
+      valsalvaPulse * 8 +
       state.thermalStress * 22 +
       (1 - state.cerebralPerfusion) * 24 +
-      altHypoxia * 16;
+      altHypoxia * 16 +
+      exoO2Demand * 14;
   const clampedHr = clamp(targetHr, 58, 195);
   const hrAlpha = 1 - Math.exp(-dt * (clampedHr > state.heartRateBpm ? 2.6 : 0.75));
   state.heartRateBpm = clamp(state.heartRateBpm + (clampedHr - state.heartRateBpm) * hrAlpha, 58, 195);
@@ -359,9 +430,11 @@ export function stepPilotPhysiology(
     : 0.25 +
       gStress * 0.34 +
       agsmExert * 0.42 +
+      valsalvaPulse * 0.24 +
       state.thermalStress * 0.24 +
       state.adrenalineIntensity * 0.14 +
-      altHypoxia * 0.18;
+      altHypoxia * 0.18 +
+      exoO2Demand * 0.14;
   const clampedBreath = clamp(targetBreath, 0.2, 1.4);
   const breathAlpha = 1 - Math.exp(-dt * (clampedBreath > state.breathRateHz ? 3.2 : 1.0));
   state.breathRateHz = clamp(

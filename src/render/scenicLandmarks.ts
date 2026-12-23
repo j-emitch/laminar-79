@@ -439,10 +439,12 @@ function createGeologicalLandmarkMaterial(
           float iceBlend = clamp(smoothstep(0.16, 0.74, vPart + (triBase - 0.5) * 0.24), 0.0, 1.0);
           float iceCleavage = ridgedNoise2(vec2(vWorldPos.x * 0.145 + vWorldPos.y * 0.095, vWorldPos.z * 0.145 - vWorldPos.y * 0.085));
           float iceVein = ridgedNoise2(vWorldPos.xy * 0.095 + vec2(vWorldPos.z * 0.065));
-          vec3 iceDeep = vec3(0.16, 0.49, 0.82);
-          vec3 iceBright = vec3(0.80, 0.93, 0.99);
-          vec3 iceCol = mix(iceDeep, iceBright, clamp(0.34 + 0.42 * iceCleavage + 0.28 * triFine + 0.18 * iceVein, 0.0, 1.0));
-          iceCol *= 1.0 - smoothstep(0.74, 0.96, iceVein) * 0.26;
+          float crystalFacet = smoothstep(0.72, 0.96, max(iceCleavage, iceVein));
+          vec3 iceDeep = vec3(0.14, 0.48, 0.86);
+          vec3 iceBright = vec3(0.84, 0.95, 1.0);
+          vec3 iceCol = mix(iceDeep, iceBright, clamp(0.36 + 0.42 * iceCleavage + 0.28 * triFine + 0.20 * iceVein, 0.0, 1.0));
+          iceCol = mix(iceCol, vec3(0.92, 0.99, 1.0), crystalFacet * 0.48);
+          iceCol *= 1.0 - smoothstep(0.76, 0.97, iceVein) * 0.22;
           albedo = mix(granCol, iceCol, iceBlend);
 
           // Crisp slope-driven alpine snow ledges anchored to flat granite/ice shelves
@@ -451,13 +453,14 @@ function createGeologicalLandmarkMaterial(
           vec3 snowCol = mix(vec3(0.76, 0.86, 0.96), vec3(0.95, 0.98, 1.0), 0.48 + 0.44 * triFine);
           albedo = mix(albedo, snowCol, topSnow * 0.88);
 
-          roughness = mix(0.82, 0.13, iceBlend * (1.0 - topSnow * 0.72));
-          specStrength = mix(0.12, 0.82, iceBlend * (1.0 - topSnow * 0.58));
-          sssWeight = iceBlend * 0.52;
-          sssTint = vec3(0.16, 0.62, 0.95);
-          fresnelBoost = mix(0.07, 0.38, iceBlend);
-          derivHeight = mix(granJoint * 0.55 + granStrata * 0.45, iceCleavage * 0.62 + iceVein * 0.38, iceBlend);
-          derivStrength = mix(0.28, 0.22, topSnow);
+          roughness = mix(0.82, 0.10, iceBlend * (1.0 - topSnow * 0.72));
+          specStrength = mix(0.12, 0.94, iceBlend * (1.0 - topSnow * 0.54));
+          sssWeight = iceBlend * 0.62;
+          sssTint = vec3(0.18, 0.68, 0.98);
+          fresnelBoost = mix(0.07, 0.50, iceBlend);
+          derivHeight = mix(granJoint * 0.55 + granStrata * 0.45, iceCleavage * 0.66 + iceVein * 0.40, iceBlend);
+          derivStrength = mix(0.28, 0.26, topSnow);
+          extraGlow += vec3(0.26, 0.68, 0.92) * crystalFacet * iceBlend * pow(clamp(1.0 - max(dot(baseN, V), 0.0), 0.0, 1.0), 2.8) * 0.28;
         } else if (uStyle < 1.5) {
           // ---- Style 1: KARST BRIDGE (Zhangjiajie Limestone Arch + Emerald Moss Crown + Wet Rock Seepage) ----
           float vertStreak = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.075, vWorldPos.y * 0.022));
@@ -610,14 +613,19 @@ function createGeologicalLandmarkMaterial(
           roughness = 0.88;
           specStrength = 0.08;
 
-          // Deep glowing geothermal magma fissures inside the sunken caldera bowl (vPart > 0.55)
-          float fissureCrack = smoothstep(0.60, 0.94, triCrag(vWorldPos * 1.15, triW, 0.14));
-          float pulse = 0.78 + 0.22 * sin(uTime * 1.35 + broadN * 6.283);
-          float emberBoost = 1.0 + uEmberIntensity * 1.15;
-          float magmaMask = smoothstep(0.32, 0.90, vPart) * fissureCrack;
-          extraGlow = mix(vec3(0.95, 0.20, 0.02), vec3(1.38, 0.56, 0.10), fissureCrack) * magmaMask * pulse * emberBoost;
+          // Deep glowing geothermal magma fissures inside the sunken caldera bowl & pulsing rim veins!
+          float fissureCrack = smoothstep(0.56, 0.92, triCrag(vWorldPos * 1.15, triW, 0.14));
+          float rimVein = smoothstep(0.68, 0.95, triCrag(vWorldPos * 0.72 + vec3(4.1, 0.0, -2.7), triW, 0.18));
+          float pulseA = 0.72 + 0.28 * sin(uTime * 1.45 + broadN * 6.283);
+          float pulseB = 0.68 + 0.32 * sin(uTime * 2.65 - vArchT * 9.0 + broadN * 4.0);
+          float emberBoost = 1.0 + uEmberIntensity * 1.25;
+          float throatMask = smoothstep(0.28, 0.88, vPart) * fissureCrack;
+          float collarMask = smoothstep(0.10, 0.45, vPart) * (1.0 - smoothstep(0.62, 0.95, vArchT)) * rimVein;
+          vec3 throatLava = mix(vec3(0.95, 0.18, 0.02), vec3(1.52, 0.62, 0.12), fissureCrack) * throatMask * pulseA;
+          vec3 rimLava = mix(vec3(0.92, 0.14, 0.02), vec3(1.42, 0.46, 0.08), rimVein) * collarMask * pulseB * 0.85;
+          extraGlow = (throatLava + rimLava) * emberBoost;
           derivHeight = triFracture * 0.6 + triFine * 0.4;
-          derivStrength = 0.26;
+          derivStrength = 0.28;
         }
 
         // ---- Triplanar + Screen-Space Fragment Derivative Micro-Normal Crag & Cleavage Relief ----
@@ -658,9 +666,9 @@ function createGeologicalLandmarkMaterial(
           lit += sssTint * sssWeight * backScatter * uSunColor * (0.45 + 0.55 * totalSunVis);
         }
         if (uAuroraIntensity > 0.01 && uStyle < 0.5) {
-          float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.015 + uTime * 0.45 + sin(vWorldPos.z * 0.012));
-          vec3 aurCol = mix(vec3(0.10, 0.94, 0.62), vec3(0.54, 0.24, 0.96), aurWave);
-          lit += aurCol * (0.20 + 0.48 * fresnel + 0.28 * max(N.y, 0.0)) * uAuroraIntensity * 0.34;
+          float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.015 + uTime * 0.52 + sin(vWorldPos.z * 0.012 - uTime * 0.22));
+          vec3 aurCol = mix(vec3(0.10, 0.96, 0.64), vec3(0.56, 0.26, 0.98), aurWave);
+          lit += aurCol * (0.24 + 0.62 * fresnel + 0.32 * max(N.y, 0.0)) * uAuroraIntensity * 0.42;
         }
         if (uEmberIntensity > 0.01 && uStyle > 3.5) {
           lit += vec3(0.95, 0.34, 0.08) * (0.25 + 0.75 * smoothstep(0.35, -0.5, N.y)) * uEmberIntensity * 0.24 * vPart;
@@ -1092,6 +1100,81 @@ function createHazeFadedEmissiveMaterial(
   });
   disposables.push(mat);
   return { mat, colorValue };
+}
+
+/**
+ * Long-range camera-facing aviation strobe / mast beacon flare halo so outer POIs
+ * (observatory_dome, solar_array, ocean_rig) remain readable across 2–4+ km vistas
+ * without blowing out up close or turning opaque in dense haze.
+ */
+function createLongRangeStrobeMesh(
+  initialColor: THREE.Color,
+  baseRadius: number,
+  maxRadius: number,
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms: Array<Record<string, THREE.IUniform>>
+): { mesh: THREE.Mesh; colorValue: THREE.Color; intensity: { value: number } } {
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const colorValue = initialColor.clone();
+  const intensity = { value: 1.0 };
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uGlowColor: { value: colorValue },
+    uIntensity: intensity,
+    uBaseRadius: { value: baseRadius },
+    uMaxRadius: { value: maxRadius },
+  };
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    uniforms,
+    vertexShader: /* glsl */ `
+      uniform float uBaseRadius;
+      uniform float uMaxRadius;
+      varying vec2 vUv;
+      varying float vDist;
+      void main() {
+        vUv = uv * 2.0 - 1.0;
+        vec3 centerWorld = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        float dist = length(cameraPosition - centerWorld);
+        vDist = dist;
+        float radius = clamp(uBaseRadius + dist * 0.0115, uBaseRadius, uMaxRadius);
+        vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+        vec3 up = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+        vec3 wp = centerWorld + (right * position.x + up * position.y) * radius * 2.0;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uGlowColor;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying float vDist;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0) discard;
+        // Tight incandescent bulb core + broad soft atmospheric halo + razor-thin diffraction cross
+        float core = exp(-r * r * 26.0);
+        float halo = exp(-r * 3.8) * 0.56;
+        float crossH = exp(-abs(vUv.y) * 28.0) * exp(-abs(vUv.x) * 2.8) * 0.44;
+        float crossV = exp(-abs(vUv.x) * 28.0) * exp(-abs(vUv.y) * 2.8) * 0.34;
+        float farFade = 1.0 - smoothstep(4600.0, 6800.0, vDist);
+        float nearCalm = mix(0.65, 1.0, smoothstep(80.0, 480.0, vDist));
+        float lum = (core * 1.45 + halo + crossH + crossV) * uIntensity * farFade * nearCalm;
+        if (lum < 0.004) discard;
+        vec3 col = mix(uGlowColor, vec3(1.0, 0.96, 0.92), core * 0.62);
+        gl_FragColor = vec4(col * lum, clamp(lum, 0.0, 1.0));
+      }
+    `,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 6;
+  disposables.push(geo, mat);
+  timeUniforms.push(uniforms);
+  return { mesh, colorValue, intensity };
 }
 
 // ============================================================================
@@ -1877,7 +1960,8 @@ function buildIcicleFringeMesh(
   spine: ArchCenterSample[],
   lm: ScenicLandmarkDef,
   env: SharedEnvUniforms,
-  disposables: Array<{ dispose(): void }>
+  disposables: Array<{ dispose(): void }>,
+  timeUniforms?: Array<Record<string, THREE.IUniform>>
 ): THREE.Mesh {
   const rng = makeRng(hashStringSeed(lm.id) ^ 0x51c1c1e);
   const pos: number[] = [];
@@ -1929,18 +2013,21 @@ function buildIcicleFringeMesh(
   geo.setAttribute('aTipFrac', new THREE.BufferAttribute(new Float32Array(fracY), 1));
   geo.computeBoundingSphere();
 
+  const uniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uSunDir: { value: env.sunDir.clone() },
+    uSunColor: { value: env.sunColor.clone() },
+    uSkyHorizon: { value: env.skyHorizon.clone() },
+    uHazeColor: { value: env.hazeColor.clone() },
+    uHazeDensity: { value: env.hazeDensity },
+    uAuroraIntensity: { value: env.auroraIntensity },
+  };
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
     fog: false,
-    uniforms: {
-      uSunDir: { value: env.sunDir.clone() },
-      uSunColor: { value: env.sunColor.clone() },
-      uSkyHorizon: { value: env.skyHorizon.clone() },
-      uHazeColor: { value: env.hazeColor.clone() },
-      uHazeDensity: { value: env.hazeDensity },
-    },
+    uniforms,
     vertexShader: /* glsl */ `
       attribute float aTipFrac;
       varying vec3 vWorldPos;
@@ -1955,11 +2042,13 @@ function buildIcicleFringeMesh(
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uTime;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyHorizon;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uAuroraIntensity;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying float vTipFrac;
@@ -1971,25 +2060,31 @@ function buildIcicleFringeMesh(
         vec3 V = toCam / max(distToCam, 0.001);
         vec3 H = normalize(uSunDir + V);
 
-        float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.5);
-        float spec = pow(max(abs(dot(N, H)), 0.0), 92.0) * 0.95;
-        float backGlow = pow(max(dot(-V, uSunDir), 0.0), 3.0) * 0.42;
+        float fres = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
+        float spec = pow(max(abs(dot(N, H)), 0.0), 96.0) * 1.08;
+        float backGlow = pow(max(dot(-V, uSunDir), 0.0), 3.0) * 0.46;
 
-        vec3 iceBase = mix(vec3(0.48, 0.78, 0.95), vec3(0.86, 0.95, 1.0), 0.4 + 0.45 * fres + 0.15 * vTipFrac);
-        vec3 col = iceBase * mix(vec3(0.75, 0.86, 0.95), uSunColor, 0.52) + uSunColor * (spec + backGlow);
+        vec3 iceBase = mix(vec3(0.46, 0.80, 0.98), vec3(0.88, 0.96, 1.0), 0.42 + 0.44 * fres + 0.14 * vTipFrac);
+        vec3 col = iceBase * mix(vec3(0.75, 0.86, 0.96), uSunColor, 0.50) + uSunColor * (spec + backGlow);
+        if (uAuroraIntensity > 0.01) {
+          float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.025 + uTime * 0.65 + vWorldPos.z * 0.018);
+          vec3 aurCol = mix(vec3(0.12, 0.98, 0.68), vec3(0.56, 0.28, 1.0), aurWave);
+          col += aurCol * (0.28 + 0.55 * fres + 0.25 * vTipFrac) * uAuroraIntensity * 0.45;
+        }
 
         float effDist = max(0.0, distToCam - 200.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity), 0.0, 0.86);
         col = mix(col, uHazeColor, fogF);
-        col = min(col, vec3(0.93));
+        col = min(col, vec3(0.94));
 
-        float alpha = clamp(mix(0.78, 0.48, vTipFrac) + fres * 0.22, 0.0, 0.88);
+        float alpha = clamp(mix(0.80, 0.50, vTipFrac) + fres * 0.24, 0.0, 0.90);
         gl_FragColor = vec4(col, alpha);
       }
     `,
   });
 
   disposables.push(geo, mat);
+  if (timeUniforms) timeUniforms.push(uniforms);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.renderOrder = 2;
   return mesh;
@@ -2716,7 +2811,40 @@ function buildNaturalArchLandmark(
 
   // Biome-specific signature craft details!
   if (isIce) {
-    root.add(buildIcicleFringeMesh(spine, lm, env, disposables));
+    const icicles = buildIcicleFringeMesh(spine, lm, env, disposables, timeUniforms);
+    root.add(icicles);
+    // Crystalline blue-white glacial rim facet shards catching skylight & aurora bounce along the upper crest
+    const shardRng = makeRng(seed ^ 0x1ce54a2);
+    const shardGeo = new THREE.OctahedronGeometry(1.0, 0);
+    disposables.push(shardGeo);
+    const shardCount = 24;
+    const shardInst = new THREE.InstancedMesh(shardGeo, icicles.material, shardCount);
+    const dummy = new THREE.Object3D();
+    for (let k = 0; k < shardCount; k++) {
+      const idx = 8 + Math.floor((k / (shardCount - 1)) * (spine.length - 17));
+      const c = spine[clamp(idx, 4, spine.length - 5)];
+      const sideSign = k % 2 === 0 ? 1 : -1;
+      dummy.position.set(
+        c.x + (shardRng() - 0.5) * 4.5,
+        c.y + c.radN * (0.82 + shardRng() * 0.25),
+        c.z + sideSign * c.radB * (0.58 + shardRng() * 0.30)
+      );
+      dummy.rotation.set(
+        (shardRng() - 0.5) * 0.65,
+        shardRng() * Math.PI * 2,
+        (shardRng() - 0.5) * 0.55
+      );
+      dummy.scale.set(
+        1.8 + shardRng() * 2.4,
+        3.8 + shardRng() * 5.2,
+        1.6 + shardRng() * 2.1
+      );
+      dummy.updateMatrix();
+      shardInst.setMatrixAt(k, dummy.matrix);
+    }
+    shardInst.instanceMatrix.needsUpdate = true;
+    shardInst.renderOrder = 2;
+    root.add(shardInst);
   } else if (isKarst) {
     root.add(buildHangingJungleVinesMesh(spine, lm, env, disposables, timeUniforms));
     root.add(buildArchCrownFoliageMesh(spine, lm, env, disposables, timeUniforms));
@@ -3122,22 +3250,30 @@ function buildObservatoryDomeLandmark(
 
   // Crisp Blinking Aviation Red Obstruction Beacons (Radar Spire Apex + Geodesic Dome Crown)
   const beaconApexY = plinthTopY + spireH + 1.0;
-  const beaconGeo = new THREE.SphereGeometry(0.78, 12, 8);
+  const beaconGeo = new THREE.SphereGeometry(0.88, 12, 8);
   disposables.push(beaconGeo);
   const beaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
   beaconMesh.position.set(spireX, beaconApexY, spireZ);
   const domeBeaconMesh = new THREE.Mesh(beaconGeo, beaconMat);
   domeBeaconMesh.position.set(0, domeCenterY + domeR + 0.55, -domeR * 0.14);
   domeBeaconMesh.scale.setScalar(0.75);
-  root.add(beaconMesh, domeBeaconMesh);
+  const spireStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 3.2, 52.0, disposables, timeUniforms);
+  spireStrobe.mesh.position.copy(beaconMesh.position);
+  const domeStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.18, 0.08), 2.4, 38.0, disposables, timeUniforms);
+  domeStrobe.mesh.position.copy(domeBeaconMesh.position);
+  root.add(beaconMesh, domeBeaconMesh, spireStrobe.mesh, domeStrobe.mesh);
 
   const phaseOffset = (hashStringSeed(lm.id) % 100) * 0.0628;
   updaters.push((simTime: number) => {
     dishPivot.rotation.y = simTime * 0.55 + phaseOffset;
     // Crisp aviation beacon blink cadence (~0.85 Hz double-sharp pulse)
     const blinkCycle = (simTime * 0.85 + phaseOffset) % 1.0;
-    const flash = blinkCycle < 0.20 ? Math.sin((blinkCycle / 0.20) * Math.PI) : 0.10;
-    beaconColor.setRGB(0.45 + flash * 1.45, 0.04 + flash * 0.14, 0.02 + flash * 0.06);
+    const flashA = blinkCycle < 0.14 ? Math.sin((blinkCycle / 0.14) * Math.PI) : 0.0;
+    const flashB = blinkCycle > 0.22 && blinkCycle < 0.34 ? Math.sin(((blinkCycle - 0.22) / 0.12) * Math.PI) : 0.0;
+    const flash = Math.max(flashA, flashB * 0.78, 0.08);
+    beaconColor.setRGB(0.45 + flash * 1.55, 0.04 + flash * 0.16, 0.02 + flash * 0.08);
+    spireStrobe.intensity.value = 0.24 + flash * 1.15;
+    domeStrobe.intensity.value = 0.18 + flash * 0.85;
   });
 
   return root;
@@ -4287,16 +4423,26 @@ function buildOceanRigLandmark(
   beamPivot.add(beamA, beamB);
   root.add(beamPivot);
 
+  const mastStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 2.8, 48.0, disposables, timeUniforms);
+  mastStrobe.mesh.position.copy(mastBeacon.position);
+  const lighthouseStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.72, 0.24), 3.6, 56.0, disposables, timeUniforms);
+  lighthouseStrobe.mesh.position.copy(beamPivot.position);
+  root.add(mastStrobe.mesh, lighthouseStrobe.mesh);
+
   const phaseOff = (hashStringSeed(lm.id) % 100) * 0.0628;
   updaters.push((simTime: number) => {
     beamPivot.rotation.y = simTime * 0.42 + phaseOff;
     radarPivot.rotation.y = -simTime * 2.15;
-    // Gentle marine amber nav-light breathing + crisp red aviation mast strobe
+    // Gentle marine amber nav-light breathing + crisp red aviation mast strobe + lighthouse sweep glint
     const navPulse = 0.82 + 0.18 * Math.sin(simTime * 2.2 + phaseOff);
     amberNavColor.setRGB(1.32 * navPulse, 0.78 * navPulse, 0.16 * navPulse);
     const blinkCycle = (simTime * 0.88 + phaseOff) % 1.0;
-    const flash = blinkCycle < 0.18 ? Math.sin((blinkCycle / 0.18) * Math.PI) : 0.08;
-    redBeaconColor.setRGB(0.42 + flash * 1.48, 0.04 + flash * 0.14, 0.02 + flash * 0.05);
+    const flashA = blinkCycle < 0.14 ? Math.sin((blinkCycle / 0.14) * Math.PI) : 0.0;
+    const flashB = blinkCycle > 0.22 && blinkCycle < 0.34 ? Math.sin(((blinkCycle - 0.22) / 0.12) * Math.PI) : 0.0;
+    const flash = Math.max(flashA, flashB * 0.72, 0.08);
+    redBeaconColor.setRGB(0.42 + flash * 1.56, 0.04 + flash * 0.15, 0.02 + flash * 0.06);
+    mastStrobe.intensity.value = 0.22 + flash * 1.15;
+    lighthouseStrobe.intensity.value = 0.34 + 0.42 * (0.5 + 0.5 * Math.sin(simTime * 0.84 + phaseOff));
   });
 
   return root;
@@ -4778,10 +4924,21 @@ function buildSolarArrayLandmark(
   mirrorInst.instanceMatrix.needsUpdate = true;
   root.add(pylonInst, mirrorInst);
 
+  const mastStrobe = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.16, 0.08), 3.4, 54.0, disposables, timeUniforms);
+  mastStrobe.mesh.position.copy(beacon.position);
+  const collectorGlint = createLongRangeStrobeMesh(new THREE.Color(1.0, 0.78, 0.30), 6.2, 72.0, disposables, timeUniforms);
+  collectorGlint.mesh.position.set(0, towerH * 0.86, 0);
+  root.add(mastStrobe.mesh, collectorGlint.mesh);
+
+  const phaseOff = (hashStringSeed(lm.id) % 100) * 0.0628;
   updaters.push((simTime: number) => {
-    const blink = (simTime * 0.9) % 1.0;
-    const f = blink < 0.16 ? Math.sin((blink / 0.16) * Math.PI) : 0.06;
-    beaconColor.setRGB(0.4 + f * 1.4, 0.05 + f * 0.15, 0.02 + f * 0.05);
+    const blink = (simTime * 0.9 + phaseOff) % 1.0;
+    const fA = blink < 0.14 ? Math.sin((blink / 0.14) * Math.PI) : 0.0;
+    const fB = blink > 0.22 && blink < 0.33 ? Math.sin(((blink - 0.22) / 0.11) * Math.PI) : 0.0;
+    const f = Math.max(fA, fB * 0.74, 0.06);
+    beaconColor.setRGB(0.4 + f * 1.56, 0.05 + f * 0.16, 0.02 + f * 0.06);
+    mastStrobe.intensity.value = 0.24 + f * 1.18;
+    collectorGlint.intensity.value = 0.26 + 0.08 * Math.sin(simTime * 1.4 + phaseOff);
   });
 
   return root;
@@ -4896,6 +5053,96 @@ function buildVolcanoVentLandmark(
   calderaMesh.receiveShadow = true;
   root.add(calderaMesh);
 
+  // 1A. Stepped Hexagonal Basalt Column Clusters flanking the caldera rim collar (deeply grounded!)
+  {
+    const bPos: number[] = [];
+    const bNorm: number[] = [];
+    const bPart: number[] = [];
+    const bArchT: number[] = [];
+    const bAO: number[] = [];
+    const pushBasaltTri = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      cx: number, cy: number, cz: number,
+      partVal: number, archT: number, aoA: number, aoB: number, aoC: number
+    ) => {
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = cx - ax, vy = cy - ay, vz = cz - az;
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz);
+      if (!Number.isFinite(len) || len < 1e-6) return;
+      nx /= len; ny /= len; nz /= len;
+      bPos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      bNorm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      bPart.push(partVal, partVal, partVal);
+      bArchT.push(archT, archT, archT);
+      bAO.push(aoA, aoB, aoC);
+    };
+    const addRimHexColumn = (
+      cx: number, cz: number, botY: number, topY: number, rBot: number, rTop: number,
+      rotY: number, innerGlowPart: number, archT: number
+    ) => {
+      if (topY - botY < 2.0) return;
+      const low: Array<[number, number, number]> = [];
+      const high: Array<[number, number, number]> = [];
+      for (let s = 0; s < 6; s++) {
+        const a = rotY + (s / 6) * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        low.push([cx + ca * rBot, botY, cz + sa * rBot]);
+        high.push([cx + ca * rTop, topY + (ca * 0.22 - sa * 0.14) * rTop, cz + sa * rTop]);
+      }
+      for (let s = 0; s < 6; s++) {
+        const n = (s + 1) % 6;
+        pushBasaltTri(low[s][0], low[s][1], low[s][2], high[s][0], high[s][1], high[s][2], low[n][0], low[n][1], low[n][2], innerGlowPart, archT, 0.34, 0.82, 0.34);
+        pushBasaltTri(high[s][0], high[s][1], high[s][2], high[n][0], high[n][1], high[n][2], low[n][0], low[n][1], low[n][2], innerGlowPart, archT, 0.82, 0.82, 0.34);
+        pushBasaltTri(cx, topY + 0.18 * rTop, cz, high[n][0], high[n][1], high[n][2], high[s][0], high[s][1], high[s][2], innerGlowPart * 0.65, archT, 0.92, 0.86, 0.86);
+      }
+    };
+
+    const clusterCenters = 5;
+    for (let c = 0; c < clusterCenters; c++) {
+      const baseAng = (c / clusterCenters) * Math.PI * 2 + rng() * 0.55;
+      const colsInCluster = 8;
+      for (let k = 0; k < colsInCluster; k++) {
+        const prox = 1.0 - k / colsInCluster; // inner rim-shoulder -> outer stepped flank
+        const radialFrac = 0.72 + (1.0 - prox) * 0.42 + rng() * 0.08;
+        const ang = baseAng + (rng() - 0.5) * 0.38;
+        const lx = Math.cos(ang) * rimR * radialFrac;
+        const lz = Math.sin(ang) * rimR * radialFrac;
+        const wXZ = localToWorldXZ(lm, lx, lz);
+        const groundY = terrain.heightAt(wXZ.wx, wXZ.wz) - lm.pos.y;
+        const stepH = 6.0 + prox * 22.0 + Math.floor(rng() * 4) * 4.5;
+        const rad = 2.8 + rng() * 2.6 + prox * 1.4;
+        const innerGlowPart = clamp(0.22 + prox * 0.46, 0.18, 0.72);
+        addRimHexColumn(
+          lx,
+          lz,
+          groundY - 12.0,
+          groundY + stepH,
+          rad * 1.12,
+          rad * 0.94,
+          (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.12,
+          innerGlowPart,
+          clamp(radialFrac * 0.62, 0.35, 0.88)
+        );
+      }
+    }
+    if (bPos.length > 0) {
+      const rimBasaltGeo = new THREE.BufferGeometry();
+      rimBasaltGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(bPos), 3));
+      rimBasaltGeo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(bNorm), 3));
+      rimBasaltGeo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(bPart), 1));
+      rimBasaltGeo.setAttribute('aArchT', new THREE.BufferAttribute(new Float32Array(bArchT), 1));
+      rimBasaltGeo.setAttribute('aRockAO', new THREE.BufferAttribute(new Float32Array(bAO), 1));
+      rimBasaltGeo.computeBoundingSphere();
+      const rimBasaltMesh = new THREE.Mesh(rimBasaltGeo, rockMat);
+      rimBasaltMesh.castShadow = true;
+      rimBasaltMesh.receiveShadow = true;
+      root.add(rimBasaltMesh);
+      disposables.push(rimBasaltGeo);
+    }
+  }
+
   // 1B. Cleanly grounded glowing molten magma pool seated inside the sunken caldera throat
   const throatRadius = rimR * 0.56;
   const centerGroundY = terrain.heightAt(lm.pos.x, lm.pos.z) - lm.pos.y;
@@ -4903,7 +5150,7 @@ function buildVolcanoVentLandmark(
   const magmaDiscGeo = new THREE.CircleGeometry(throatRadius, 36);
   const magmaUniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
-    uEmberBoost: { value: 1.0 + env.emberIntensity * 0.85 },
+    uEmberBoost: { value: 1.0 + env.emberIntensity * 0.95 },
   };
   const magmaMat = new THREE.ShaderMaterial({
     fog: false,
@@ -4927,14 +5174,17 @@ function buildVolcanoVentLandmark(
       void main() {
         float r = length(vLocal) / ${throatRadius.toFixed(2)};
         vec2 uv = vLocal * 0.065;
-        float warp = fbm2Fast(uv * 1.3 + vec2(uTime * 0.06, -uTime * 0.04));
-        float crust = ridgedNoise2(uv * 2.4 + vec2(warp * 1.8 - uTime * 0.05, uTime * 0.04));
-        float hotCrack = smoothstep(0.46, 0.90, crust + (1.0 - r) * 0.25);
-        float pulse = 0.82 + 0.18 * sin(uTime * 1.7 + r * 5.0);
-        vec3 darkCrust = vec3(0.06, 0.03, 0.025);
-        vec3 crimson = vec3(0.92, 0.16, 0.02);
-        vec3 moltenGold = vec3(1.42, 0.72, 0.14);
+        float warp = fbm2Fast(uv * 1.35 + vec2(uTime * 0.065, -uTime * 0.045));
+        float crustA = ridgedNoise2(uv * 2.4 + vec2(warp * 1.8 - uTime * 0.055, uTime * 0.04));
+        float crustB = ridgedNoise2(uv * 4.2 - vec2(uTime * 0.03, warp * 1.4));
+        float hotCrack = smoothstep(0.42, 0.90, max(crustA, crustB * 0.85) + (1.0 - r) * 0.28);
+        float whiteHot = smoothstep(0.82, 0.98, crustA + (1.0 - r) * 0.16);
+        float pulse = 0.78 + 0.22 * sin(uTime * 1.85 + r * 5.6);
+        vec3 darkCrust = vec3(0.055, 0.025, 0.022);
+        vec3 crimson = vec3(0.98, 0.16, 0.02);
+        vec3 moltenGold = vec3(1.58, 0.78, 0.16);
         vec3 lavaCol = mix(darkCrust, mix(crimson, moltenGold, hotCrack * hotCrack), hotCrack);
+        lavaCol = mix(lavaCol, vec3(1.85, 1.32, 0.56), whiteHot * 0.65);
         float edgeFade = 1.0 - smoothstep(0.76, 1.0, r);
         vec3 finalCol = mix(darkCrust, lavaCol * pulse * uEmberBoost, edgeFade);
         gl_FragColor = vec4(finalCol, 1.0);
@@ -4948,8 +5198,8 @@ function buildVolcanoVentLandmark(
   disposables.push(magmaDiscGeo, magmaMat);
   timeUniforms.push(magmaUniforms);
 
-  // 2. Tall, Billowing Geothermal Steam / Volcanic Ash Plumes (48 smooth INDEXED spheres!)
-  const puffCount = 48;
+  // 2. Tall, Billowing Geothermal Steam / Volcanic Ash Plumes (60 smooth INDEXED spheres!)
+  const puffCount = 60;
   const puffGeo = new THREE.SphereGeometry(1.0, 22, 16);
   const aOrigin = new Float32Array(puffCount * 4); // lx, ly, lz, baseRadius
   const aMotion = new Float32Array(puffCount * 4); // riseHeight, driftX, driftZ, speed
@@ -4957,23 +5207,23 @@ function buildVolcanoVentLandmark(
 
   for (let i = 0; i < puffCount; i++) {
     const ang = rng() * Math.PI * 2;
-    const rad = Math.sqrt(rng()) * rimR * 0.42;
+    const rad = Math.sqrt(rng()) * rimR * 0.44;
     const i4 = i * 4;
     aOrigin[i4] = Math.cos(ang) * rad;
-    aOrigin[i4 + 1] = magmaPoolY + 1.5 + rng() * 6.0;
+    aOrigin[i4 + 1] = magmaPoolY + 1.5 + rng() * 6.5;
     aOrigin[i4 + 2] = Math.sin(ang) * rad;
-    aOrigin[i4 + 3] = 14.0 + rng() * 14.0; // base radius at throat
+    aOrigin[i4 + 3] = 15.0 + rng() * 16.0; // base radius at throat
 
-    // Rise 240..360m up into the deck with prevailing wind drift!
-    aMotion[i4] = 245.0 + rng() * 115.0;
-    aMotion[i4 + 1] = 68.0 + rng() * 64.0;
-    aMotion[i4 + 2] = 38.0 + rng() * 52.0;
-    aMotion[i4 + 3] = 0.036 + rng() * 0.024;
+    // Rise 265..410m up into the deck with prevailing wind drift!
+    aMotion[i4] = 265.0 + rng() * 145.0;
+    aMotion[i4 + 1] = 74.0 + rng() * 72.0;
+    aMotion[i4 + 2] = 42.0 + rng() * 58.0;
+    aMotion[i4 + 3] = 0.036 + rng() * 0.028;
 
     aSeed[i4] = i / puffCount + rng() * 0.04;
-    aSeed[i4 + 1] = 10.0 + rng() * 14.0;
+    aSeed[i4 + 1] = 11.0 + rng() * 16.0;
     aSeed[i4 + 2] = rng() * Math.PI * 2;
-    aSeed[i4 + 3] = 0.56 + rng() * 0.30;
+    aSeed[i4 + 3] = 0.60 + rng() * 0.30;
   }
 
   puffGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(aOrigin, 4));
@@ -5075,21 +5325,21 @@ function buildVolcanoVentLandmark(
 
         // Sunlit steam OR dramatic dark billowing volcanic ash plume under-lit by magma glow!
         vec3 coolShadow = mix(uSkyZenith * 0.38 + vec3(0.24, 0.28, 0.34), uHazeColor * 0.72, 0.45);
-        coolShadow = mix(coolShadow, vec3(0.06, 0.05, 0.055), uAshFactor * 0.85);
+        coolShadow = mix(coolShadow, vec3(0.055, 0.045, 0.052), uAshFactor * 0.86);
         vec3 sunlitSteam = mix(vec3(0.96, 0.94, 0.90), uSunColor * 1.06, 0.52);
-        sunlitSteam = mix(sunlitSteam, vec3(0.24, 0.19, 0.17), uAshFactor * 0.78);
+        sunlitSteam = mix(sunlitSteam, vec3(0.26, 0.18, 0.16), uAshFactor * 0.78);
         vec3 col = mix(coolShadow, sunlitSteam, 0.28 + 0.72 * sunLit) + uSunColor * silverRim * (1.0 - uAshFactor * 0.55);
 
         // Fiery molten under-scatter lighting the lower ash/steam plume straight out of the caldera!
-        float throatGlow = (1.0 - smoothstep(0.0, mix(0.28, 0.48, uAshFactor), vLife)) * smoothstep(0.32, -0.75, N.y);
-        col += vec3(1.18, 0.38, 0.08) * throatGlow * (0.48 + uAshFactor * 0.92);
+        float throatGlow = (1.0 - smoothstep(0.0, mix(0.30, 0.54, uAshFactor), vLife)) * (1.0 - smoothstep(-0.78, 0.38, N.y));
+        col += vec3(1.38, 0.42, 0.08) * throatGlow * (0.56 + uAshFactor * 1.08);
 
         float effDist = max(0.0, distToCam - 220.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.88), 0.0, 0.86);
         col = mix(col, uHazeColor, fogF * 0.78);
         col = min(col, vec3(0.93));
 
-        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity * (0.62 + uAshFactor * 0.18), 0.0, 0.74);
+        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity * (0.66 + uAshFactor * 0.20), 0.0, 0.78);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -5108,22 +5358,22 @@ function buildVolcanoVentLandmark(
   steamMesh.instanceMatrix.needsUpdate = true;
   root.add(steamMesh);
 
-  // 3. Rising glowing volcanic ember sparks swirling up out of the caldera throat
-  const emberCount = 36;
+  // 3. Rising glowing volcanic ember sparks swirling up out of the caldera throat (72 flickering sparks!)
+  const emberCount = 72;
   const emberGeo = new THREE.SphereGeometry(0.95, 8, 6);
   const aEmberSeed = new Float32Array(emberCount * 4);
   for (let i = 0; i < emberCount; i++) {
     const i4 = i * 4;
     aEmberSeed[i4] = rng() * Math.PI * 2; // angle
-    aEmberSeed[i4 + 1] = 0.15 + rng() * 0.85; // radial frac
+    aEmberSeed[i4 + 1] = 0.14 + rng() * 0.92; // radial frac
     aEmberSeed[i4 + 2] = rng(); // phase
-    aEmberSeed[i4 + 3] = 0.11 + rng() * 0.12; // rise speed
+    aEmberSeed[i4 + 3] = 0.09 + rng() * 0.16; // rise speed
   }
   emberGeo.setAttribute('aEmberSeed', new THREE.InstancedBufferAttribute(aEmberSeed, 4));
   const emberUniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uBaseY: { value: magmaPoolY + 2.0 },
-    uThroatR: { value: throatRadius * 0.85 },
+    uThroatR: { value: throatRadius * 0.88 },
   };
   const emberMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -5137,23 +5387,28 @@ function buildVolcanoVentLandmark(
       uniform float uBaseY;
       uniform float uThroatR;
       varying float vLife;
+      varying float vSeed;
       void main() {
         float life = fract(aEmberSeed.z + uTime * aEmberSeed.w);
         vLife = life;
-        float ang = aEmberSeed.x + life * 4.5 + uTime * 0.7;
-        float r = uThroatR * aEmberSeed.y * (0.55 + life * 1.35);
-        vec3 center = vec3(cos(ang) * r + life * 42.0, uBaseY + life * 165.0, sin(ang) * r + life * 24.0);
-        float sc = 1.15 * (1.0 - life * 0.65);
+        vSeed = aEmberSeed.x;
+        float ang = aEmberSeed.x + life * 5.4 + uTime * 0.82;
+        float r = uThroatR * aEmberSeed.y * (0.52 + life * 1.65);
+        vec3 center = vec3(cos(ang) * r + life * 56.0, uBaseY + life * 220.0, sin(ang) * r + life * 32.0);
+        float sc = (0.85 + 0.72 * fract(aEmberSeed.x * 1.7)) * (1.0 - life * 0.58);
         vec4 wp = modelMatrix * vec4(center + position * sc, 1.0);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uTime;
       varying float vLife;
+      varying float vSeed;
       void main() {
-        float fade = smoothstep(0.0, 0.12, vLife) * (1.0 - smoothstep(0.55, 1.0, vLife));
-        vec3 col = mix(vec3(1.5, 0.82, 0.18), vec3(1.1, 0.24, 0.04), vLife);
-        gl_FragColor = vec4(col, fade * 0.92);
+        float flicker = 0.65 + 0.35 * sin(uTime * 10.5 + vSeed * 21.0);
+        float fade = smoothstep(0.0, 0.10, vLife) * (1.0 - smoothstep(0.58, 1.0, vLife));
+        vec3 col = mix(vec3(1.85, 0.96, 0.24), vec3(1.32, 0.26, 0.04), vLife) * flicker;
+        gl_FragColor = vec4(col, fade * 0.95);
       }
     `,
   });

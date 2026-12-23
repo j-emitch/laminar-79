@@ -7,6 +7,7 @@ import { routeAction, routeLabel, timedAction, type Instruments } from './flight
 
 const SPAN = 6;
 const SIZE = SPAN * 30 + 1;
+const G_GRID = [-15, -10, -5, 0, 5, 10, 15] as const;
 
 class Trace {
   readonly time = new Float64Array(SIZE);
@@ -143,6 +144,10 @@ export class LoadScope {
   draw(ctx: CanvasRenderingContext2D, data: Instruments, now: number, report?: readonly string[]) {
     const { flight, hull, seat, reserve, rating } = data;
     const gold = '#ffcf65', cyan = '#54ffeb', white = '#f1ffff', red = '#ff5890';
+    const emerald = '#58ffae', amber = '#ff9f1c';
+    const steadiness = clamp(data.motorSteadiness ?? 1, 0, 1);
+    const unsteady = steadiness < 0.92;
+    const pulse = 0.5 + 0.5 * Math.sin(now * 10);
     const label = (s: string, x: number, y: number, size: number, color: string, width = 472) => {
       ctx.font = 'bold ' + size + 'px monospace';
       ctx.fillStyle = color;
@@ -156,11 +161,33 @@ export class LoadScope {
     label('SEAT ' + seat.toFixed(1) + 'g', 267, 60, 35, data.overload ? red : cyan, 231);
 
     const y = (g: number) => 124 - clamp(g, -16, 16) * 3.25;
-    for (const g of [-15, -10, -5, 0, 5, 10, 15]) {
+    // Translucent safe physiological envelope (-2.6g .. +7.5g)
+    const ySafeTop = y(7.5);
+    const ySafeBot = y(-2.6);
+    ctx.fillStyle = data.agsmActive ? 'rgba(88, 255, 174, 0.08)' : 'rgba(84, 255, 235, 0.045)';
+    ctx.fillRect(16, ySafeTop, 480, ySafeBot - ySafeTop);
+    if (data.agsmActive) {
+      // Active AGSM raises effective tolerance visually along the +7.5g rail
+      ctx.fillStyle = 'rgba(88, 255, 174, 0.55)';
+      ctx.fillRect(16, ySafeTop - 1, 480, 2);
+    }
+
+    for (let gi = 0; gi < G_GRID.length; gi++) {
+      const g = G_GRID[gi];
       ctx.fillStyle = g === 0 ? '#377078' : '#16343f';
       ctx.fillRect(16, y(g), 480, 2);
     }
     for (let i = 0; i <= SPAN; i++) ctx.fillRect(16 + i * 80, 70, 2, 108);
+
+    // Subtle scope warning border when pilot motorSteadiness drops (post-G-LOC tremor / fatigue)
+    if (unsteady) {
+      ctx.strokeStyle = steadiness < 0.65
+        ? `rgba(255, 88, 144, ${(0.45 + pulse * 0.4).toFixed(2)})`
+        : `rgba(255, 159, 28, ${(0.35 + pulse * 0.35).toFixed(2)})`;
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(16, 70, 480, 108);
+    }
+
     const plot = (trace: Trace, values: Float32Array, origin: number, color: string, width: number) => {
       ctx.beginPath();
       ctx.lineWidth = width;
@@ -174,7 +201,27 @@ export class LoadScope {
       ctx.stroke();
     };
     plot(this.live, this.live.hull, now - SPAN, gold, 8);
-    plot(this.live, this.live.seat, now - SPAN, cyan, 4);
+    plot(
+      this.live,
+      this.live.seat,
+      now - SPAN,
+      data.overload ? red : steadiness < 0.65 ? '#ff9f66' : cyan,
+      4
+    );
+    // Crisp live electron-tip dots on Hull-G and Seat-G traces
+    if (this.live.count > 0) {
+      const tipIdx = (this.live.head + SIZE - 1) % SIZE;
+      const tipX = clamp(16 + (this.live.time[tipIdx] - (now - SPAN)) * 80, 16, 496);
+      ctx.fillStyle = '#fff2c2';
+      ctx.beginPath();
+      ctx.arc(tipX, y(this.live.hull[tipIdx]), 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = data.overload ? '#ff9bb8' : steadiness < 0.65 ? amber : '#d6ffff';
+      ctx.beginPath();
+      ctx.arc(tipX, y(this.live.seat[tipIdx]), 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     const best = this.best;
     if (best) {
       // A dashed reference remains visible even when following it exactly.
@@ -192,15 +239,89 @@ export class LoadScope {
       const row = report.length <= 3 ? 36 : 28;
       const first = 121 - (report.length - 1) * row / 2 + row / 3;
       report.forEach((line, i) => label(line, 16, first + i * row, row, white, 480));
-    } else if (flight) {
-      const heat = flight.reentryHeat ?? 0;
-      const chain = flight.flowChain ?? 0;
-      if (heat > 0.12) {
-        label(`HEAT ${Math.round(clamp(heat, 0, 1) * 100)}%`, 362, 96, 22, heat > 0.55 ? red : gold, 136);
-      } else if (chain >= 1) {
-        label(`CHAIN x${Math.min(10, Math.round(chain))}`, 362, 96, 22, cyan, 136);
-      } else if (flight.karmanAltitudeM != null && data.air) {
-        label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 356, 96, 20, '#9eefff', 142);
+    } else {
+      // Crisp AGSM brace pill (upper-left beside BEST if present)
+      if (data.agsmActive) {
+        const ax = best ? 102 : 22;
+        ctx.fillStyle = `rgba(12, 62, 46, ${(0.72 + pulse * 0.22).toFixed(2)})`;
+        ctx.fillRect(ax, 74, 72, 24);
+        ctx.strokeStyle = emerald;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(ax + 1, 75, 70, 22);
+        label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
+      }
+
+      // Upper-right thermal / chain / Karman context
+      if (flight) {
+        const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
+        const chain = flight.flowChain ?? 0;
+        if (heat > 0.12) {
+          label(`HEAT ${Math.round(heat * 100)}%`, 358, 94, 22, heat > 0.55 ? red : gold, 134);
+          ctx.fillStyle = 'rgba(255, 88, 144, 0.22)';
+          ctx.fillRect(358, 99, 132, 5);
+          ctx.fillStyle = heat > 0.65 ? '#ff5890' : heat > 0.35 ? amber : gold;
+          ctx.fillRect(358, 99, 132 * heat, 5);
+        } else if (chain >= 1) {
+          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 362, 96, 22, cyan, 136);
+        } else if (flight.karmanAltitudeM != null && data.air) {
+          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 356, 96, 20, '#9eefff', 142);
+        }
+      }
+
+      // Bottom-left motorSteadiness warning pill when pilot steadiness degrades
+      if (unsteady) {
+        ctx.fillStyle = 'rgba(58, 22, 10, 0.85)';
+        ctx.fillRect(22, 152, 126, 21);
+        ctx.strokeStyle = steadiness < 0.65 ? red : amber;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(22, 152, 126, 21);
+        label(
+          `STEADY ${Math.round(steadiness * 100)}%`,
+          29,
+          168,
+          16,
+          steadiness < 0.65 ? '#ffb0c8' : '#ffe0a8',
+          112
+        );
+      }
+
+      // Bottom-center timingGrade flash badge (PERFECT gleaming gold / CLEAN crisp mint)
+      if (data.timingGrade === 'PERFECT') {
+        const px = 198;
+        ctx.fillStyle = `rgba(92, 66, 8, ${(0.76 + pulse * 0.2).toFixed(2)})`;
+        ctx.fillRect(px, 149, 116, 24);
+        ctx.strokeStyle = pulse > 0.5 ? '#fff3b0' : gold;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px + 1, 150, 114, 22);
+        ctx.textAlign = 'center';
+        label('PERFECT', px + 58, 168, 20, '#fff7cc', 108);
+        ctx.textAlign = 'left';
+      } else if (data.timingGrade === 'CLEAN') {
+        const px = 212;
+        ctx.fillStyle = 'rgba(8, 52, 48, 0.82)';
+        ctx.fillRect(px, 152, 88, 21);
+        ctx.strokeStyle = emerald;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(px + 1, 153, 86, 19);
+        ctx.textAlign = 'center';
+        label('CLEAN', px + 44, 168, 16, '#ccffea', 80);
+        ctx.textAlign = 'left';
+      }
+
+      // Bottom-right Karman % & atmospheric layer context chip
+      const karmanPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1) * 100);
+      if (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12) {
+        const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');
+        ctx.textAlign = 'right';
+        label(
+          `KRM ${karmanPct}% · ${layerTag}`,
+          490,
+          170,
+          15,
+          karmanPct >= 95 ? gold : '#9eefff',
+          156
+        );
+        ctx.textAlign = 'left';
       }
     }
     const reserveColor = reserve !== null && reserve < 0.2 ? red : cyan;

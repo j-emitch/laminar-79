@@ -103,6 +103,11 @@ export interface DirectiveFrameInput {
   targetWorldLabel?: string;
   flowChainRank?: number;
   lastSkillSequence?: string;
+  timingGrade?: '' | 'CLEAN' | 'PERFECT';
+  atmosphereLayer?: 'TROPOSPHERE' | 'STRATOSPHERE' | 'MESOSPHERE' | 'EXOSPHERE';
+  entryCorridor?: 'OPTIMAL' | 'STEEP' | 'SHALLOW';
+  breakoutDeltaVMs?: number;
+  motorSteadiness?: number;
 }
 
 interface WorldArrivalBrief {
@@ -297,6 +302,15 @@ const INSIGHT_CATALOG: Record<string, InsightDef> = {
     body: 'High-speed compression is heating the canopy. Level wings & shallow your dive angle before pulling hard G.',
     keyHint: 'SHALLOW DIVE • MODULATE POWER',
     durationSec: 5.6,
+  },
+  steep_entry_corridor: {
+    id: 'steep_entry_corridor',
+    category: 'WORLD PHYSICS',
+    tone: 'crimson',
+    headline: 'STEEP RE-ENTRY CORRIDOR',
+    body: 'Entry angle is too steep — heat and structural load spike sharply. Lift the nose gently to re-enter the optimal band.',
+    keyHint: 'SHALLOW ENTRY • HOLD OPTIMAL CORRIDOR',
+    durationSec: 5.4,
   },
   kinetic_flow_chain: {
     id: 'kinetic_flow_chain',
@@ -722,7 +736,15 @@ export class DirectiveDirector {
     const dir = this.snapshot.directive;
     const isEmergencyRecovery = this.heroTimer > 0 && dir.category === 'EMERGENCY RECOVERY';
     if (isEmergencyRecovery) {
-      dir.body = input.isStalled ? stallAction(input.alpha ?? 0, this.inverted) + ' • STALL' : this.bodyTemplate;
+      const motorSteadiness =
+        typeof input.motorSteadiness === 'number' && Number.isFinite(input.motorSteadiness)
+          ? clamp(input.motorSteadiness, 0, 1)
+          : 1;
+      dir.body = input.isStalled
+        ? stallAction(input.alpha ?? 0, this.inverted) + ' • STALL'
+        : motorSteadiness < 0.72
+          ? this.bodyTemplate + ' • HANDS TREMBLING'
+          : this.bodyTemplate;
     }
     const hardHazardOverride = input.glocActive || input.terrainHazard || input.overGHazard;
     const hazardActive = Boolean(input.activeHazard) || input.glocActive;
@@ -769,6 +791,12 @@ export class DirectiveDirector {
         pickId = 'pitot_anti_ice';
       } else if (leeRotor > 0.26 && !this.shownInsights.has('leeward_rotor_escape')) {
         pickId = 'leeward_rotor_escape';
+      } else if (
+        input.entryCorridor === 'STEEP' &&
+        reentryHeat > 0.14 &&
+        !this.shownInsights.has('steep_entry_corridor')
+      ) {
+        pickId = 'steep_entry_corridor';
       } else if (reentryHeat >= 0.32 && !this.shownInsights.has('reentry_heat_manage')) {
         pickId = 'reentry_heat_manage';
       } else if (tidalSaddle > 0.3 && !this.shownInsights.has('tidal_saddle_physics')) {

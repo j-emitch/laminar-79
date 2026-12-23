@@ -1,5 +1,6 @@
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
+import { assertNever } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import type { AircraftState, SimSignals } from '../sim/types';
 import { getCockpitPbrMaps } from './pbrTextures';
@@ -39,23 +40,29 @@ interface ArmRig {
   fingers: FingerRig[]; // [0=index, 1=middle, 2=ring, 3=pinky]
   thumbBasePivot: THREE.Group;
   thumbDistPivot: THREE.Group;
-  watchBars?: THREE.Mesh[];
+  watchRows?: THREE.Mesh[][]; // [0=Perfusion, 1=Stamina, 2=Kinetic Chain Pulse] x 4 segments
 }
 
 const UPPER_LEN = 0.34;
 const LOWER_LEN = 0.34;
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 
-// Hard cockpit-local ceiling keeping gloves/knuckles strictly inside the lower third (zero FPM occlusion)
+// Hard cockpit-local ceiling keeping gloves/knuckles/rig strictly inside the lower third (zero FPM occlusion)
 const HAND_MAX_Y_LOCAL = -0.155;
+
+// Segmented 1979 wristwatch bar count per row (3 rows x 4 segments = 12 LEDs)
+const WATCH_SEGMENTS = 4;
 
 /**
  * Single Consistent v1 Operator Body Rig:
  * - Articulated cosmic-disco silver-lame flight sleeves & gloves with elbow/forearm/wrist seams
- * - Segmented 2-phalanx fingers + 2-segment thumb that visibly squeeze on K (fireHeld), F/J (resonanceLock) & Space (signature)
- * - Left-hand reach & tactile flick toward the physical pitch-trim wheel on trimRateDir != 0 (and tap on B auto-trim)
- * - Beat-synced LED knuckle strips (Cyan = laminar, Gold = energy harvest, Magenta = stall)
- * - 70s Red-LED digital wristwatch on left cuff driven by Specific Energy
+ * - Sculpted collar, retro-1979 stitched shoulder straps, chest harness plate, G-suit bladders,
+ *   illuminated chest O2-pressure & G-suit inflation gauge, and lower thigh harness / knee-pads
+ * - Craft-specific hand & finger grip postures across all 4 tiers (assertNever exhaustive switch)
+ * - Segmented 2-phalanx fingers + 2-segment thumb with physiological breathing, AGSM clench,
+ *   post-G-LOC motorSteadiness recovery tremor, and full G-LOC limp-hand release / ALOC re-grab
+ * - Beat-synced & flow-chain LED knuckle strips (Cyan/Emerald/Gold/Magenta; gold pulse on chain>=4 or PERFECT)
+ * - Upgraded 3x4 segmented 70s LED wristwatch on left cuff (Perfusion, Stamina, Kinetic Chain pulse)
  * - Pure cockpit-local analytic 2-bone IK with zero per-frame allocations and strict lower-third framing
  */
 export class EmbodiedPilotRig {
@@ -64,8 +71,31 @@ export class EmbodiedPilotRig {
   private readonly rightArm: ArmRig;
   private readonly ledMatL: THREE.MeshStandardMaterial;
   private readonly ledMatR: THREE.MeshStandardMaterial;
-  private readonly watchMat: THREE.MeshStandardMaterial;
+  private readonly knuckleMatL: THREE.MeshStandardMaterial;
+  private readonly knuckleMatR: THREE.MeshStandardMaterial;
+  private readonly watchPerfMat: THREE.MeshStandardMaterial;
+  private readonly watchStamMat: THREE.MeshStandardMaterial;
+  private readonly watchChainMat: THREE.MeshStandardMaterial;
+  private readonly watchSegOffMat: THREE.MeshStandardMaterial;
+  private readonly bladderMat: THREE.MeshStandardMaterial;
+  private readonly chestLedMat: THREE.MeshStandardMaterial;
+  private readonly gSuitBarMat: THREE.MeshStandardMaterial;
+  private readonly o2NeedleMat: THREE.MeshStandardMaterial;
   private readonly torsoGroup: THREE.Group;
+  private readonly thighGroup: THREE.Group;
+  private readonly chestBladderL: THREE.Mesh;
+  private readonly chestBladderR: THREE.Mesh;
+  private readonly thighBladderL: THREE.Mesh;
+  private readonly thighBladderR: THREE.Mesh;
+  private readonly o2NeedlePivot: THREE.Group;
+  private readonly gSuitBarPivot: THREE.Group;
+  private readonly gSuitBarMesh: THREE.Mesh;
+
+  // Base neutral material colors cached for zero-alloc lerp tinting
+  private readonly gloveBaseColor = new THREE.Color(0x98a6be);
+  private readonly agsmKnuckleColor = new THREE.Color(0xf6dfa0);
+  private readonly bladderBaseColor = new THREE.Color(0x282638);
+  private readonly bladderInflateColor = new THREE.Color(0x4b4764);
 
   // Shared geometries for both arms
   private readonly upperGeo: THREE.CylinderGeometry;
@@ -83,7 +113,7 @@ export class EmbodiedPilotRig {
   private readonly ledNodeGeo: THREE.SphereGeometry;
   private readonly jointBeadGeo: THREE.SphereGeometry;
 
-  // Smooth tactile actuation state
+  // Smooth tactile actuation & physiology state
   private fireBlend = 0;
   private fireKickTimer = 0;
   private lockBlend = 0;
@@ -96,8 +126,12 @@ export class EmbodiedPilotRig {
   private breathPhase = 0;
   private glocSlumpBlend = 0;
   private agsmBlend = 0;
+  private tremorSmooth = 0;
+  private gSuitInflation = 0.08;
+  private o2PressureNorm = 0.96;
+  private perfectFlashTimer = 0;
 
-  // Zero-allocation scratch math objects
+  // Zero-allocation scratch math objects & per-tier finger offset buffers
   private readonly tmpLeft = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpLeftRot = new THREE.Euler();
@@ -113,6 +147,8 @@ export class EmbodiedPilotRig {
   private readonly limbMid = new THREE.Vector3();
   private readonly limbDir = new THREE.Vector3();
   private readonly seamPos = new THREE.Vector3();
+  private readonly leftFingerOffsets = new Float32Array(4);
+  private readonly rightFingerOffsets = new Float32Array(4);
 
   constructor() {
     const pbr = getCockpitPbrMaps();
@@ -143,13 +179,17 @@ export class EmbodiedPilotRig {
       emissive: 0x0b0d18,
       emissiveIntensity: 0.06,
     });
+    // Dedicated MCP knuckle dome materials so AGSM bracing subtly blanches knuckles white-gold tense
+    this.knuckleMatL = gloveMat.clone();
+    this.knuckleMatR = gloveMat.clone();
+
     const seamMat = new THREE.MeshStandardMaterial({
       color: 0x222034,
       metalness: 0.48,
       roughness: 0.52,
       envMapIntensity: 0.45,
     });
-    // Stitched dark-leather gauntlet cuff & knuckle reinforcement leather
+    // Stitched dark-leather gauntlet cuff, harness straps & knuckle reinforcement leather
     const cuffMat = new THREE.MeshStandardMaterial({
       color: 0x1e1828,
       map: pbr.stitchedLeather.map,
@@ -159,6 +199,16 @@ export class EmbodiedPilotRig {
       metalness: 0.14,
       roughness: 0.74,
       envMapIntensity: 0.36,
+    });
+    const plateMat = new THREE.MeshStandardMaterial({
+      color: 0x252834,
+      map: pbr.brushedAluminum.map,
+      roughnessMap: pbr.brushedAluminum.roughnessMap,
+      bumpMap: pbr.brushedAluminum.bumpMap,
+      bumpScale: 0.0036,
+      metalness: 0.58,
+      roughness: 0.46,
+      envMapIntensity: 0.48,
     });
     const pipingMat = new THREE.MeshStandardMaterial({
       color: 0xb6a47e,
@@ -176,6 +226,24 @@ export class EmbodiedPilotRig {
       roughness: 0.76,
       envMapIntensity: 0.38,
     });
+    const strapStitchMat = new THREE.MeshStandardMaterial({
+      color: 0xcab07c,
+      metalness: 0.42,
+      roughness: 0.56,
+      envMapIntensity: 0.42,
+    });
+    this.bladderMat = new THREE.MeshStandardMaterial({
+      color: 0x282638,
+      map: pbr.rubberGasket.map,
+      roughnessMap: pbr.rubberGasket.roughnessMap,
+      bumpMap: pbr.rubberGasket.bumpMap,
+      bumpScale: 0.006,
+      metalness: 0.16,
+      roughness: 0.62,
+      envMapIntensity: 0.36,
+      emissive: 0x0b0e18,
+      emissiveIntensity: 0.05,
+    });
 
     // Refined non-blooming recessed knuckle indicator LEDs (crisp jeweled color, zero white blowout!)
     this.ledMatL = new THREE.MeshStandardMaterial({
@@ -187,11 +255,61 @@ export class EmbodiedPilotRig {
       envMapIntensity: 0.4,
     });
     this.ledMatR = this.ledMatL.clone();
-    this.watchMat = new THREE.MeshStandardMaterial({
+
+    // Segmented 1979 digital wristwatch materials (independent row colors: Perfusion, Stamina, Chain)
+    this.watchPerfMat = new THREE.MeshStandardMaterial({
+      color: 0x00e0ef,
+      emissive: 0x00d8ea,
+      emissiveIntensity: 0.9,
+      roughness: 0.24,
+      envMapIntensity: 0.35,
+    });
+    this.watchStamMat = new THREE.MeshStandardMaterial({
+      color: 0x38f8b0,
+      emissive: 0x30e8a2,
+      emissiveIntensity: 0.85,
+      roughness: 0.24,
+      envMapIntensity: 0.35,
+    });
+    this.watchChainMat = new THREE.MeshStandardMaterial({
       color: 0xe63535,
       emissive: 0xe02626,
       emissiveIntensity: 0.85,
       roughness: 0.24,
+      envMapIntensity: 0.35,
+    });
+    this.watchSegOffMat = new THREE.MeshStandardMaterial({
+      color: 0x261015,
+      emissive: 0x18060a,
+      emissiveIntensity: 0.14,
+      roughness: 0.36,
+      metalness: 0.18,
+      envMapIntensity: 0.25,
+    });
+
+    // Chest gauge illuminated status, O2 needle & G-suit inflation bar materials
+    this.chestLedMat = new THREE.MeshStandardMaterial({
+      color: 0x00d8ec,
+      emissive: 0x00d8ec,
+      emissiveIntensity: 0.78,
+      roughness: 0.24,
+      metalness: 0.18,
+      envMapIntensity: 0.38,
+    });
+    this.gSuitBarMat = new THREE.MeshStandardMaterial({
+      color: 0x38f8b0,
+      emissive: 0x38f8b0,
+      emissiveIntensity: 0.72,
+      roughness: 0.26,
+      metalness: 0.15,
+      envMapIntensity: 0.32,
+    });
+    this.o2NeedleMat = new THREE.MeshStandardMaterial({
+      color: 0xffd166,
+      emissive: 0xffc648,
+      emissiveIntensity: 0.88,
+      roughness: 0.28,
+      metalness: 0.2,
       envMapIntensity: 0.35,
     });
 
@@ -250,81 +368,322 @@ export class EmbodiedPilotRig {
       -1,
       sleeveMat,
       gloveMat,
+      this.knuckleMatL,
       seamMat,
       cuffMat,
       pipingMat,
       gripPadMat,
       this.ledMatL,
-      this.watchMat
+      true
     );
     this.rightArm = this.buildArm(
       1,
       sleeveMat,
       gloveMat,
+      this.knuckleMatR,
       seamMat,
       cuffMat,
       pipingMat,
       gripPadMat,
-      this.ledMatR
+      this.ledMatR,
+      false
     );
 
-    // Subtle lower-frame 3D pilot torso, G-suit shoulders & chest harness strictly below sightlines
+    // ---------------------------------------------------------------------------------
+    // Lower-frame 3D pilot torso, sculpted collar, chest harness plate, G-suit bladders,
+    // stitched shoulder straps & illuminated O2/G-suit chest gauge (ALL <= -0.26 Y)
+    // ---------------------------------------------------------------------------------
     this.torsoGroup = new THREE.Group();
     const chestGeo = new THREE.CapsuleGeometry(0.145, 0.16, 8, 16);
     chestGeo.scale(1.18, 1.0, 0.68);
     const chestMesh = new THREE.Mesh(chestGeo, sleeveMat);
-    chestMesh.position.set(0, -0.49, 0.25);
-    chestMesh.rotation.x = 0.22;
+    chestMesh.position.set(0, -0.505, 0.245);
+    chestMesh.rotation.x = 0.24;
     chestMesh.receiveShadow = true;
+    this.torsoGroup.add(chestMesh);
 
+    // Sculpted double-rim pressure-suit collar & padded neck seal (strictly <= -0.27 Y)
     const collarMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.095, 0.022, 8, 18),
+      new THREE.TorusGeometry(0.095, 0.022, 10, 22),
       cuffMat
     );
-    collarMesh.position.set(0, -0.34, 0.22);
-    collarMesh.rotation.x = Math.PI * 0.5 + 0.28;
+    collarMesh.position.set(0, -0.345, 0.215);
+    collarMesh.rotation.x = Math.PI * 0.5 + 0.30;
 
-    const shoulderGeo = new THREE.SphereGeometry(0.088, 12, 10);
-    shoulderGeo.scale(1.12, 0.85, 0.96);
-    const strapGeo = new THREE.BoxGeometry(0.044, 0.24, 0.016);
+    const collarFlange = new THREE.Mesh(
+      new THREE.TorusGeometry(0.108, 0.0082, 8, 24),
+      pipingMat
+    );
+    collarFlange.position.set(0, -0.354, 0.212);
+    collarFlange.rotation.x = Math.PI * 0.5 + 0.30;
+
+    const collarLiner = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.088, 0.104, 0.048, 18, 1, false),
+      seamMat
+    );
+    collarLiner.position.set(0, -0.37, 0.222);
+    collarLiner.rotation.x = 0.30;
+
+    const rearCollarBolster = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.028, 0.095, 6, 12),
+      cuffMat
+    );
+    rearCollarBolster.rotation.z = Math.PI * 0.5;
+    rearCollarBolster.position.set(0, -0.328, 0.282);
+    this.torsoGroup.add(collarMesh, collarFlange, collarLiner, rearCollarBolster);
+
+    // Shoulders & retro-1979 stitched shoulder harness webbing with dual piping & D-rings
+    const shoulderGeo = new THREE.SphereGeometry(0.088, 14, 10);
+    shoulderGeo.scale(1.14, 0.84, 0.96);
+    const epauletteGeo = new THREE.CapsuleGeometry(0.014, 0.072, 6, 10);
+    epauletteGeo.rotateZ(Math.PI * 0.5);
+    const strapGeo = new THREE.BoxGeometry(0.046, 0.255, 0.015);
+    const stitchPipeGeo = new THREE.BoxGeometry(0.0045, 0.245, 0.0175);
+    const dRingGeo = new THREE.TorusGeometry(0.014, 0.0032, 6, 14);
+    const adjusterGeo = new THREE.BoxGeometry(0.052, 0.018, 0.02);
+    const chestBladderGeo = new THREE.CapsuleGeometry(0.042, 0.095, 6, 12);
+    chestBladderGeo.scale(1.05, 1.0, 0.42);
+
+    const chestBladders: THREE.Mesh[] = [];
     for (const side of [-1, 1] as const) {
       const shoulderPad = new THREE.Mesh(shoulderGeo, sleeveMat);
-      shoulderPad.position.set(side * 0.285, -0.355, 0.235);
+      shoulderPad.position.set(side * 0.285, -0.36, 0.232);
       shoulderPad.receiveShadow = true;
       this.torsoGroup.add(shoulderPad);
 
-      const strap = new THREE.Mesh(strapGeo, cuffMat);
-      strap.position.set(side * 0.105, -0.44, 0.155);
-      strap.rotation.set(0.28, -side * 0.12, -side * 0.22);
-      this.torsoGroup.add(strap);
+      const epaulette = new THREE.Mesh(epauletteGeo, cuffMat);
+      epaulette.position.set(side * 0.255, -0.302, 0.228);
+      epaulette.rotation.set(0.18, 0, -side * 0.28);
+      this.torsoGroup.add(epaulette);
 
-      const trimPipe = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.22, 0.018), pipingMat);
-      trimPipe.position.set(side * 0.122, -0.44, 0.155);
-      trimPipe.rotation.set(0.28, -side * 0.12, -side * 0.22);
-      this.torsoGroup.add(trimPipe);
+      const strapGroup = new THREE.Group();
+      strapGroup.position.set(side * 0.106, -0.455, 0.145);
+      strapGroup.rotation.set(0.32, -side * 0.12, -side * 0.21);
+
+      const strap = new THREE.Mesh(strapGeo, cuffMat);
+      const stitchL = new THREE.Mesh(stitchPipeGeo, strapStitchMat);
+      stitchL.position.x = -0.018;
+      const stitchR = new THREE.Mesh(stitchPipeGeo, strapStitchMat);
+      stitchR.position.x = 0.018;
+      const adjuster = new THREE.Mesh(adjusterGeo, pipingMat);
+      adjuster.position.set(0, 0.056, -0.003);
+      const dRing = new THREE.Mesh(dRingGeo, pipingMat);
+      dRing.position.set(side * 0.012, 0.088, -0.008);
+      dRing.rotation.x = 0.45;
+      strapGroup.add(strap, stitchL, stitchR, adjuster, dRing);
+      this.torsoGroup.add(strapGroup);
+
+      // Bilateral G-suit chest inflation bladders flanking sternum
+      const bladder = new THREE.Mesh(chestBladderGeo, this.bladderMat);
+      bladder.position.set(side * 0.095, -0.525, 0.132);
+      bladder.rotation.set(0.36, -side * 0.16, -side * 0.08);
+      bladder.receiveShadow = true;
+      this.torsoGroup.add(bladder);
+      chestBladders.push(bladder);
+    }
+    this.chestBladderL = chestBladders[0];
+    this.chestBladderR = chestBladders[1];
+
+    // Ribbed pneumatic O2 & G-suit supply hose curving cleanly from collar flange to chest plate
+    const hoseCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.068, -0.368, 0.138),
+      new THREE.Vector3(0.086, -0.402, 0.092),
+      new THREE.Vector3(0.062, -0.438, 0.068),
+      new THREE.Vector3(0.036, -0.448, 0.072),
+    ]);
+    const hoseMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(hoseCurve, 14, 0.0082, 8, false),
+      seamMat
+    );
+    const hoseClampA = new THREE.Mesh(new THREE.TorusGeometry(0.0095, 0.0022, 6, 12), pipingMat);
+    hoseClampA.position.set(0.068, -0.368, 0.138);
+    hoseClampA.rotation.x = 0.6;
+    const hoseClampB = new THREE.Mesh(new THREE.TorusGeometry(0.0095, 0.0022, 6, 12), pipingMat);
+    hoseClampB.position.set(0.036, -0.448, 0.072);
+    hoseClampB.rotation.y = Math.PI * 0.5;
+    this.torsoGroup.add(hoseMesh, hoseClampA, hoseClampB);
+
+    // Sculpted chest harness plate & quick-release buckle angled squarely toward downward free-look
+    const chestPlateGroup = new THREE.Group();
+    chestPlateGroup.position.set(0, -0.448, 0.078);
+    chestPlateGroup.rotation.x = 0.18; // +Y top face angles smoothly up & slightly aft toward eye (0, 0.06, 0.08)
+
+    const plateBody = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.022, 0.092), plateMat);
+    plateBody.receiveShadow = true;
+    const plateRimL = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.025, 0.096), pipingMat);
+    plateRimL.position.x = -0.071;
+    const plateRimR = new THREE.Mesh(new THREE.BoxGeometry(0.011, 0.025, 0.096), pipingMat);
+    plateRimR.position.x = 0.071;
+    const plateBezelBack = new THREE.Mesh(new THREE.BoxGeometry(0.152, 0.024, 0.008), seamMat);
+    plateBezelBack.position.z = 0.044;
+    const plateBezelFront = new THREE.Mesh(new THREE.BoxGeometry(0.152, 0.024, 0.008), seamMat);
+    plateBezelFront.position.z = -0.044;
+    chestPlateGroup.add(plateBody, plateRimL, plateRimR, plateBezelBack, plateBezelFront);
+
+    // Corner brass rivets on chest harness plate
+    const rivetGeo = new THREE.CylinderGeometry(0.0032, 0.0032, 0.004, 8);
+    for (const rx of [-0.058, 0.058] as const) {
+      for (const rz of [-0.032, 0.032] as const) {
+        const rivet = new THREE.Mesh(rivetGeo, pipingMat);
+        rivet.position.set(rx, 0.012, rz);
+        chestPlateGroup.add(rivet);
+      }
     }
 
-    const chestBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.056, 0.024), pipingMat);
-    chestBuckle.position.set(0, -0.48, 0.14);
-    chestBuckle.rotation.x = 0.26;
-    const buckleInset = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.036, 0.028), seamMat);
+    // Illuminated chest O2-pressure & G-suit inflation gauge face (zero-alloc procedural dial)
+    const gaugeTex = createChestGaugeTexture();
+    const gaugeFaceMat = new THREE.MeshStandardMaterial({
+      color: gaugeTex ? 0xffffff : 0x101822,
+      map: gaugeTex ?? undefined,
+      emissiveMap: gaugeTex ?? undefined,
+      emissive: gaugeTex ? 0x9cecff : 0x143040,
+      emissiveIntensity: gaugeTex ? 0.56 : 0.25,
+      roughness: 0.32,
+      metalness: 0.14,
+      envMapIntensity: 0.28,
+    });
+    const gaugeFace = new THREE.Mesh(new THREE.PlaneGeometry(0.096, 0.06), gaugeFaceMat);
+    gaugeFace.rotation.x = -Math.PI * 0.5;
+    gaugeFace.position.set(-0.004, 0.0118, -0.002);
+    chestPlateGroup.add(gaugeFace);
+
+    // Circular bezel lip around O2 pressure dial on the left half of the chest gauge (UV: 80,86, r=50 -> x=-0.022, z=+0.00025, r=0.01875)
+    const o2Bezel = new THREE.Mesh(new THREE.TorusGeometry(0.0192, 0.0022, 6, 20), pipingMat);
+    o2Bezel.rotation.x = Math.PI * 0.5;
+    o2Bezel.position.set(-0.022, 0.0126, 0.00025);
+    chestPlateGroup.add(o2Bezel);
+
+    // Moving O2 pressure needle (rotates around +Y; -Z is 12 o'clock)
+    this.o2NeedlePivot = new THREE.Group();
+    this.o2NeedlePivot.position.set(-0.022, 0.014, 0.00025);
+    const o2Needle = new THREE.Mesh(new THREE.BoxGeometry(0.0022, 0.0018, 0.016), this.o2NeedleMat);
+    o2Needle.position.set(0, 0, -0.0068);
+    const o2Cap = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0032, 0.003, 10), pipingMat);
+    this.o2NeedlePivot.add(o2Needle, o2Cap);
+    chestPlateGroup.add(this.o2NeedlePivot);
+
+    // Physical illuminated G-suit inflation bar slot on right half of the chest gauge (UV: x=202 -> +0.02375, y=38..138 -> z=-0.01775..+0.01975)
+    const gBarSlot = new THREE.Mesh(new THREE.BoxGeometry(0.0108, 0.0015, 0.0385), seamMat);
+    gBarSlot.position.set(0.02375, 0.0122, 0.001);
+    this.gSuitBarPivot = new THREE.Group();
+    this.gSuitBarPivot.position.set(0.02375, 0.0136, 0.01975); // anchored at bottom (0 PSI = +Z)
+    this.gSuitBarMesh = new THREE.Mesh(new THREE.BoxGeometry(0.0082, 0.0026, 0.0375), this.gSuitBarMat);
+    this.gSuitBarMesh.position.set(0, 0, -0.01875);
+    this.gSuitBarPivot.add(this.gSuitBarMesh);
+    chestPlateGroup.add(gBarSlot, this.gSuitBarPivot);
+
+    // Micro status jewel (cyan nominal / gold AGSM+G-suit / emerald flow / magenta G-LOC+low O2)
+    const statusBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.0068, 0.003, 10), seamMat);
+    statusBezel.position.set(0.052, 0.0122, -0.018);
+    const statusLed = new THREE.Mesh(new THREE.SphereGeometry(0.0042, 8, 8), this.chestLedMat);
+    statusLed.scale.set(1, 0.58, 1);
+    statusLed.position.set(0.052, 0.0138, -0.018);
+    chestPlateGroup.add(statusBezel, statusLed);
+
+    this.torsoGroup.add(chestPlateGroup);
+
+    // Quick-release central waist/chest harness buckle positioned cleanly beneath chest plate
+    const chestBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.052, 0.022), pipingMat);
+    chestBuckle.position.set(0, -0.545, 0.128);
+    chestBuckle.rotation.x = 0.34;
+    const buckleInset = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.034, 0.026), seamMat);
     buckleInset.position.copy(chestBuckle.position);
     buckleInset.rotation.copy(chestBuckle.rotation);
+    this.torsoGroup.add(chestBuckle, buckleInset);
 
-    this.torsoGroup.add(chestMesh, collarMesh, chestBuckle, buckleInset);
     this.group.add(this.torsoGroup);
+
+    // ---------------------------------------------------------------------------------
+    // Lower thigh harness / G-suit leg bladders / sculpted knee-pad framing
+    // Anchored far below eye level (Y in [-0.73, -0.54], Z in [-0.30, -0.02]) for
+    // grounded downward free-look without touching controls (Z <= -0.445) or sightlines
+    // ---------------------------------------------------------------------------------
+    this.thighGroup = new THREE.Group();
+    const thighGeo = new THREE.CapsuleGeometry(0.072, 0.22, 8, 14);
+    thighGeo.rotateX(Math.PI * 0.5);
+    thighGeo.scale(1.06, 0.86, 1.0);
+    const thighStrapGeo = new THREE.TorusGeometry(0.071, 0.0085, 8, 18);
+    thighStrapGeo.scale(1.08, 0.9, 1.0);
+    const thighBladderGeo = new THREE.CapsuleGeometry(0.036, 0.12, 6, 10);
+    thighBladderGeo.rotateX(Math.PI * 0.5);
+    thighBladderGeo.scale(1.05, 0.48, 1.0);
+    const kneePadGeo = new THREE.SphereGeometry(0.054, 12, 10);
+    kneePadGeo.scale(1.02, 0.72, 1.15);
+
+    const thighBladders: THREE.Mesh[] = [];
+    for (const side of [-1, 1] as const) {
+      const txBase = side * 0.132;
+      const thigh = new THREE.Mesh(thighGeo, sleeveMat);
+      thigh.position.set(txBase, -0.635, -0.145);
+      thigh.rotation.set(0.06, -side * 0.08, 0);
+      thigh.receiveShadow = true;
+      this.thighGroup.add(thigh);
+
+      // Bilateral stitched thigh harness straps + brushed brass D-buckle
+      const strapRear = new THREE.Mesh(thighStrapGeo, cuffMat);
+      strapRear.position.set(txBase * 0.94, -0.63, -0.085);
+      strapRear.rotation.set(0.06, -side * 0.08, 0);
+      const strapFront = new THREE.Mesh(thighStrapGeo, cuffMat);
+      strapFront.position.set(txBase * 1.04, -0.638, -0.195);
+      strapFront.rotation.set(0.06, -side * 0.08, 0);
+      const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.008, 0.02), pipingMat);
+      buckle.position.set(txBase * 0.96, -0.568, -0.085);
+      this.thighGroup.add(strapRear, strapFront, buckle);
+
+      // G-suit thigh inflation bladder pad resting along top of each thigh
+      const tBladder = new THREE.Mesh(thighBladderGeo, this.bladderMat);
+      tBladder.position.set(txBase, -0.585, -0.14);
+      tBladder.rotation.set(0.06, -side * 0.08, 0);
+      this.thighGroup.add(tBladder);
+      thighBladders.push(tBladder);
+
+      // Sculpted dark-leather armored knee-pad capping distal thigh
+      const kneePad = new THREE.Mesh(kneePadGeo, cuffMat);
+      kneePad.position.set(txBase * 1.08, -0.618, -0.258);
+      kneePad.rotation.set(0.22, -side * 0.08, 0);
+      this.thighGroup.add(kneePad);
+    }
+    this.thighBladderL = thighBladders[0];
+    this.thighBladderR = thighBladders[1];
+
+    // Slim retro-1979 left knee-board chart frame (purely decorative grounding cue on downward look)
+    const kneeBoardGroup = new THREE.Group();
+    kneeBoardGroup.position.set(-0.132, -0.564, -0.165);
+    kneeBoardGroup.rotation.set(0.08, 0.08, 0.14);
+    const kbPlate = new THREE.Mesh(new THREE.BoxGeometry(0.084, 0.008, 0.106), plateMat);
+    const kbClip = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.008, 0.012), pipingMat);
+    kbClip.position.set(0, 0.006, -0.044);
+    const kbTex = createKneeboardTexture();
+    const kbMat = new THREE.MeshStandardMaterial({
+      color: kbTex ? 0xeaf4f2 : 0x162426,
+      map: kbTex ?? undefined,
+      emissiveMap: kbTex ?? undefined,
+      emissive: kbTex ? 0x22685e : 0x0b2420,
+      emissiveIntensity: kbTex ? 0.24 : 0.1,
+      roughness: 0.65,
+      metalness: 0.08,
+      envMapIntensity: 0.22,
+    });
+    const kbCard = new THREE.Mesh(new THREE.PlaneGeometry(0.072, 0.092), kbMat);
+    kbCard.rotation.x = -Math.PI * 0.5;
+    kbCard.position.set(0, 0.0046, 0.003);
+    kneeBoardGroup.add(kbPlate, kbClip, kbCard);
+    this.thighGroup.add(kneeBoardGroup);
+
+    this.group.add(this.thighGroup);
   }
 
   private buildArm(
     side: -1 | 1,
     sleeveMat: THREE.Material,
     gloveMat: THREE.Material,
+    knuckleMat: THREE.Material,
     seamMat: THREE.Material,
     cuffMat: THREE.Material,
     pipingMat: THREE.Material,
     gripPadMat: THREE.Material,
     ledMat: THREE.Material,
-    watchMat?: THREE.Material
+    hasWatch: boolean
   ): ArmRig {
     const upperArm = new THREE.Mesh(this.upperGeo, sleeveMat);
     upperArm.castShadow = true;
@@ -371,15 +730,16 @@ export class EmbodiedPilotRig {
     pipeBack.position.set(0, 0, 0.081);
     handGroup.add(pipeFront, pipeBack);
 
-    // 70s Red-LED Digital Wristwatch on left cuff (Specific Energy diegetic indicator!)
-    let watchBars: THREE.Mesh[] | undefined;
-    if (side === -1 && watchMat) {
+    // Upgraded 1979 3x4 Segmented LED Digital Wristwatch on left cuff
+    // Row 0: Cerebral Perfusion | Row 1: AGSM Stamina | Row 2: Kinetic Chain Pulse
+    let watchRows: THREE.Mesh[][] | undefined;
+    if (side === -1 && hasWatch) {
       const watchCase = new THREE.Mesh(
-        new THREE.BoxGeometry(0.034, 0.011, 0.042),
+        new THREE.BoxGeometry(0.036, 0.011, 0.043),
         new THREE.MeshStandardMaterial({
           color: 0x98a2b4,
-          metalness: 0.48,
-          roughness: 0.62,
+          metalness: 0.56,
+          roughness: 0.52,
           envMapIntensity: 0.52,
         })
       );
@@ -387,20 +747,49 @@ export class EmbodiedPilotRig {
       watchCase.castShadow = true;
       handGroup.add(watchCase);
 
+      const watchBezelMat = new THREE.MeshStandardMaterial({
+        color: 0xc2b28f,
+        metalness: 0.68,
+        roughness: 0.36,
+        envMapIntensity: 0.48,
+      });
+      const bezelL = new THREE.Mesh(new THREE.BoxGeometry(0.0022, 0.0028, 0.035), watchBezelMat);
+      bezelL.position.set(-0.0032, 0.0485, 0.052);
+      const bezelR = new THREE.Mesh(new THREE.BoxGeometry(0.0022, 0.0028, 0.035), watchBezelMat);
+      bezelR.position.set(0.0252, 0.0485, 0.052);
+      const bezelF = new THREE.Mesh(new THREE.BoxGeometry(0.0306, 0.0028, 0.0022), watchBezelMat);
+      bezelF.position.set(0.011, 0.0485, 0.0355);
+      const bezelB = new THREE.Mesh(new THREE.BoxGeometry(0.0306, 0.0028, 0.0022), watchBezelMat);
+      bezelB.position.set(0.011, 0.0485, 0.0685);
+      handGroup.add(bezelL, bezelR, bezelF, bezelB);
+
       const watchFace = new THREE.Mesh(
         new THREE.BoxGeometry(0.027, 0.003, 0.032),
-        new THREE.MeshStandardMaterial({ color: 0x1a0508, metalness: 0.32, roughness: 0.32, envMapIntensity: 0.35 })
+        new THREE.MeshStandardMaterial({
+          color: 0x160408,
+          metalness: 0.32,
+          roughness: 0.3,
+          envMapIntensity: 0.34,
+        })
       );
       watchFace.position.set(0.011, 0.048, 0.052);
       handGroup.add(watchFace);
 
-      watchBars = [];
-      const barGeo = new THREE.BoxGeometry(0.02, 0.0028, 0.005);
-      for (let b = 0; b < 3; b++) {
-        const bar = new THREE.Mesh(barGeo, watchMat);
-        bar.position.set(0.011, 0.0498, 0.042 + b * 0.01);
-        handGroup.add(bar);
-        watchBars.push(bar);
+      watchRows = [];
+      const segGeo = new THREE.BoxGeometry(0.0042, 0.0024, 0.0052);
+      const segPitchX = 0.0055;
+      const segStartX = 0.011 - ((WATCH_SEGMENTS - 1) * segPitchX) * 0.5;
+      const rowMats = [this.watchPerfMat, this.watchStamMat, this.watchChainMat];
+      for (let r = 0; r < 3; r++) {
+        const row: THREE.Mesh[] = [];
+        const rz = 0.042 + r * 0.01;
+        for (let s = 0; s < WATCH_SEGMENTS; s++) {
+          const seg = new THREE.Mesh(segGeo, rowMats[r]);
+          seg.position.set(segStartX + s * segPitchX, 0.0499, rz);
+          handGroup.add(seg);
+          row.push(seg);
+        }
+        watchRows.push(row);
       }
     }
 
@@ -452,8 +841,8 @@ export class EmbodiedPilotRig {
       const fx = -side * (0.027 - i * 0.018);
       const fr = fingerRadii[i];
 
-      // Sculpted rounded MCP knuckle dome + recessed circular non-blooming LED jewel
-      const knuckleDome = new THREE.Mesh(this.knuckleDomeGeo, gloveMat);
+      // Sculpted rounded MCP knuckle dome (dedicated knuckleMat blanches white-gold on AGSM brace!)
+      const knuckleDome = new THREE.Mesh(this.knuckleDomeGeo, knuckleMat);
       knuckleDome.position.set(fx, 0.0075, -0.058);
       knuckleDome.scale.set(0.95, 0.78, 0.95);
       knuckleDome.castShadow = true;
@@ -570,7 +959,7 @@ export class EmbodiedPilotRig {
       fingers,
       thumbBasePivot,
       thumbDistPivot,
-      watchBars,
+      watchRows,
     };
   }
 
@@ -581,6 +970,7 @@ export class EmbodiedPilotRig {
     dt = 1 / 60
   ): void {
     const safeDt = clamp(dt, 0.001, 0.05);
+    const simTime = Number.isFinite(signals.simTime) ? signals.simTime : 0;
 
     // Smooth actuation channels driven by live flight controls
     const fireRaw =
@@ -602,6 +992,8 @@ export class EmbodiedPilotRig {
     this.lockBlend += (lockTarget - this.lockBlend) * (1 - Math.exp(-safeDt / 0.065));
 
     const sigVal = clamp(craft.controls.signature ?? 0, 0, 1);
+    const yawCmd = Number.isFinite(craft.controls.yaw) ? clamp(craft.controls.yaw, -1, 1) : 0;
+    const rollCmd = Number.isFinite(craft.controls.roll) ? clamp(craft.controls.roll, -1, 1) : 0;
 
     // Left-hand reach & flick toward trim wheel when trimRateDir != 0 or B auto-trim tapped
     const trimDir = craft.controls.trimRateDir ?? 0;
@@ -618,9 +1010,9 @@ export class EmbodiedPilotRig {
     const trimTau = trimTarget > this.trimReachBlend ? 0.048 : 0.13;
     this.trimReachBlend += (trimTarget - this.trimReachBlend) * (1 - Math.exp(-safeDt / trimTau));
 
-    // Tactile aerodynamic stall buffet + stick shaker micro-tremor + high-G isometric forearm strain
+    // Tactile aerodynamic stall buffet + high-G strain + AGSM brace + G-LOC / ALOC recovery
     const panel = instruments(signals, craft);
-    const gLoad = panel.seat;
+    const gLoad = Number.isFinite(panel.seat) ? panel.seat : 1.0;
     const demand = clamp((Math.abs(panel.hull) - 1.4) / 4, 0, 1);
     const releasing = panel.releaseReady;
     const effort = releasing ? 0 : Math.max(demand, panel.carve === 'loaded' ? 0.75 : 0);
@@ -629,49 +1021,162 @@ export class EmbodiedPilotRig {
     this.boostPress += (boost - this.boostPress) * (1 - Math.exp(-safeDt * 25));
     const gStrainTarget = clamp((gLoad - 1.0) / 4.2, -0.35, 1.0);
     this.gStrainSmooth += (gStrainTarget - this.gStrainSmooth) * (1 - Math.exp(-safeDt * 6.5));
-    const agsmTarget = craft.aero.agsmActive ? 1 : 0;
-    this.agsmBlend += (agsmTarget - this.agsmBlend) * (1 - Math.exp(-safeDt * 12.0));
+
     const glocActive = Boolean(craft.aero.glocActive);
-    const glocRate = glocActive ? 5.5 : craft.aero.glocRecovering ? 3.2 : 6.0;
+    const glocRecovering = Boolean(craft.aero.glocRecovering);
+    const agsmTarget = craft.aero.agsmActive && !glocActive ? 1 : 0;
+    this.agsmBlend += (agsmTarget - this.agsmBlend) * (1 - Math.exp(-safeDt * 13.5));
+    const glocRate = glocActive ? 5.2 : glocRecovering ? 2.4 : 5.8;
     this.glocSlumpBlend +=
       ((glocActive ? 1 : 0) - this.glocSlumpBlend) * (1 - Math.exp(-safeDt * glocRate));
+    const slump = this.glocSlumpBlend;
 
-    const gIsometricTremor =
-      (clamp((gLoad - 3.6) / 3.5, 0, 1) * 0.0022 + this.agsmBlend * 0.0014) *
-      (1 - this.glocSlumpBlend * 0.7);
-
-    // Subtle anatomical pilot breathing cadence synced with pilotPhysiology breathRateHz & helmet visor!
+    // Breathing rate & depth driven by pilotBreathRateHz, quickening under AGSM, heat stress & exosphere
     const gExert = clamp((Math.abs(gLoad) - 3.2) / 2.6, 0, 1);
-    const breathHz = clamp(
-      craft.aero.pilotBreathRateHz ?? 0.22 + gExert * 0.24,
-      0.18,
-      1.4
-    );
+    const thermalStress = Number.isFinite(craft.aero.pilotThermalStress)
+      ? clamp(craft.aero.pilotThermalStress!, 0, 1)
+      : 0;
+    const karmanFrac = Number.isFinite(craft.aero.karmanFraction)
+      ? clamp(craft.aero.karmanFraction!, 0, 1.2)
+      : 0;
+    const atmoLayer = craft.aero.atmosphereLayer;
+    const exosphereUrgency =
+      atmoLayer === 'EXOSPHERE'
+        ? 1.0
+        : atmoLayer === 'MESOSPHERE'
+          ? 0.55
+          : clamp((karmanFrac - 0.7) / 0.35, 0, 1);
+    const rawBreathHz = craft.aero.pilotBreathRateHz;
+    const baseBreathHz = Number.isFinite(rawBreathHz)
+      ? rawBreathHz!
+      : 0.24 + gExert * 0.26 + this.agsmBlend * 0.36 + thermalStress * 0.24 + exosphereUrgency * 0.2;
+    // Layer subtle extra breathing quickening only if craft is in AGSM, heat stress or exosphere
+    const breathUrgencyBoost =
+      (this.agsmBlend * 0.14 + thermalStress * 0.1 + exosphereUrgency * 0.12) * (1 - slump * 0.85);
+    const breathHz = clamp(baseBreathHz + breathUrgencyBoost, 0.18, 1.75);
     this.breathPhase = (this.breathPhase + safeDt * breathHz * Math.PI * 2) % (Math.PI * 2);
-    const breathAmp = 0.0046 + gExert * 0.0022 + this.agsmBlend * 0.0016;
+    const breathAmp =
+      0.0048 +
+      gExert * 0.0024 +
+      this.agsmBlend * 0.0022 +
+      thermalStress * 0.0014 +
+      exosphereUrgency * 0.0012;
     const breathLift = Math.sin(this.breathPhase) * breathAmp;
-    const breathFwd = Math.cos(this.breathPhase) * (0.0022 + gExert * 0.0012);
+    const breathFwd =
+      Math.cos(this.breathPhase) * (0.0024 + gExert * 0.0014 + this.agsmBlend * 0.001);
+
+    // Subtle forward crouch during Mach shock-compression on Chronos-Dart
+    const shockComp = Number.isFinite(craft.aero.shockCompression)
+      ? clamp(craft.aero.shockCompression!, 0, 1)
+      : 0;
+    const tierCrouch = craft.tier === 'chronos_dart' ? shockComp : 0;
 
     // Drive lower-frame pilot torso & G-suit harness breathing heave, AGSM brace lift & G-LOC slump
     this.torsoGroup.position.set(
       0,
-      breathLift * 1.15 - Math.max(0, this.gStrainSmooth) * 0.009 - this.glocSlumpBlend * 0.022 + this.agsmBlend * 0.005,
-      -breathFwd * 0.8 - this.glocSlumpBlend * 0.014
+      breathLift * 1.2 - Math.max(0, this.gStrainSmooth) * 0.009 - slump * 0.026 + this.agsmBlend * 0.006,
+      -breathFwd * 0.85 - tierCrouch * 0.012 - slump * 0.016
     );
     this.torsoGroup.rotation.set(
-      Math.sin(this.breathPhase) * 0.018 + this.glocSlumpBlend * 0.095,
+      Math.sin(this.breathPhase) * (0.02 + this.agsmBlend * 0.012) - tierCrouch * 0.04 + slump * 0.11,
       0,
-      this.glocSlumpBlend * 0.055
+      slump * 0.06
+    );
+    // Grounded subtle G-load compression on lower thighs / knee-pads (always far below sightlines)
+    this.thighGroup.position.set(0, -Math.max(0, this.gStrainSmooth) * 0.007, 0);
+
+    // Animate G-suit chest & thigh inflation bladders + chest O2/G-suit gauge
+    const targetSuitInflation = clamp(
+      0.08 + clamp((gLoad - 1.6) / 6.2, 0, 0.78) + this.agsmBlend * 0.28 + thermalStress * 0.08,
+      0.06,
+      1.0
+    );
+    this.gSuitInflation += (targetSuitInflation - this.gSuitInflation) * (1 - Math.exp(-safeDt * 6.0));
+    const bladderExpand = 1 + this.gSuitInflation * 0.36;
+    const bladderWidth = 1 + this.gSuitInflation * 0.08;
+    this.chestBladderL.scale.set(bladderWidth, 1, bladderExpand);
+    this.chestBladderR.scale.set(bladderWidth, 1, bladderExpand);
+    this.thighBladderL.scale.set(bladderWidth, bladderExpand, 1);
+    this.thighBladderR.scale.set(bladderWidth, bladderExpand, 1);
+    this.bladderMat.color.lerpColors(
+      this.bladderBaseColor,
+      this.bladderInflateColor,
+      this.gSuitInflation * 0.85
+    );
+    this.bladderMat.emissiveIntensity = 0.04 + this.gSuitInflation * 0.12;
+
+    const perfusion = clamp(
+      Number.isFinite(craft.aero.cerebralPerfusion)
+        ? craft.aero.cerebralPerfusion!
+        : (signals.playerCerebralPerfusion ?? 1.0),
+      0,
+      1
+    );
+    const stamina = clamp(
+      Number.isFinite(craft.aero.pilotStamina) ? craft.aero.pilotStamina! : 1.0,
+      0,
+      1
+    );
+    const o2Target = clamp(
+      0.96 - exosphereUrgency * 0.22 - thermalStress * 0.12 - this.agsmBlend * 0.08 - (1 - perfusion) * 0.26,
+      0.14,
+      1.0
+    );
+    this.o2PressureNorm += (o2Target - this.o2PressureNorm) * (1 - Math.exp(-safeDt * 2.5));
+    // Needle sweeps from +2.26 rad (0.78*PI low-left) through 0 (12 o'clock) to -2.26 rad (2.22*PI full-right)
+    this.o2NeedlePivot.rotation.y =
+      2.26 - this.o2PressureNorm * 4.52 + Math.sin(this.breathPhase) * 0.05 * (1 + this.agsmBlend);
+    this.gSuitBarPivot.scale.z = clamp(this.gSuitInflation, 0.06, 1.0);
+
+    const chestGBarHex =
+      this.gSuitInflation > 0.72 || this.agsmBlend > 0.35
+        ? 0xffd166
+        : glocActive
+          ? 0xf23898
+          : 0x38f8b0;
+    this.gSuitBarMat.color.setHex(chestGBarHex);
+    this.gSuitBarMat.emissive.setHex(chestGBarHex);
+    this.gSuitBarMat.emissiveIntensity = 0.52 + this.gSuitInflation * 0.42;
+
+    const chestLedHex =
+      glocActive || this.o2PressureNorm < 0.45
+        ? 0xf23898
+        : this.agsmBlend > 0.35
+          ? 0xffea9f
+          : exosphereUrgency > 0.65 || thermalStress > 0.6
+            ? 0xffb84d
+            : 0x00d8ec;
+    this.chestLedMat.color.setHex(chestLedHex);
+    this.chestLedMat.emissive.setHex(chestLedHex);
+    this.chestLedMat.emissiveIntensity = clamp(
+      0.56 + 0.28 * (0.5 + 0.5 * Math.sin(simTime * (glocActive ? 14 : 4.5))),
+      0.42,
+      0.95
     );
 
-    const tremor = (panel.air ? craft.controls.stickShaker * 0.0025 : 0) + gIsometricTremor;
-    const tx = Math.sin(signals.simTime * 54) * tremor;
-    const ty = Math.cos(signals.simTime * 67) * tremor;
+    // High-G strain micro-tremor + post-G-LOC motorSteadiness recovery hand tremor
+    const rawSteadiness = craft.aero.motorSteadiness;
+    const motorSteadiness = Number.isFinite(rawSteadiness) ? clamp(rawSteadiness!, 0, 1) : 1;
+    const recoveryUnsteadiness = clamp(1 - motorSteadiness, 0, 1);
+    const tremorTarget = recoveryUnsteadiness * (1 - slump * 0.85);
+    this.tremorSmooth += (tremorTarget - this.tremorSmooth) * (1 - Math.exp(-safeDt * 10.0));
+
+    const gIsometricTremor =
+      (clamp((gLoad - 3.6) / 3.5, 0, 1) * 0.0022 + this.agsmBlend * 0.0016) * (1 - slump * 0.78);
+    const machTremor = craft.tier === 'chronos_dart' ? shockComp * 0.0011 * (1 - slump) : 0;
+    const baseTremor =
+      (panel.air ? craft.controls.stickShaker * 0.0025 : 0) + gIsometricTremor + machTremor;
+    const recAmp = this.tremorSmooth * 0.0046;
+    const recX =
+      (Math.sin(simTime * 29.0) * 0.68 + Math.sin(simTime * 43.7 + 1.1) * 0.32) * recAmp;
+    const recY =
+      (Math.cos(simTime * 34.3) * 0.64 + Math.sin(simTime * 51.2 + 0.7) * 0.36) * recAmp;
+    const tx = Math.sin(simTime * 54) * baseTremor + recX;
+    const ty = Math.cos(simTime * 67) * baseTremor + recY;
+    const recWristJitter = this.tremorSmooth * 0.028;
     const qPull = craft.controls.qStiffness * 0.002;
 
-    // Planetary gravity + G-load tactile posture bracing:
-    // Heavy gravity (1.28g Hyperion) or high-G pull sinks/braces forearms & gloves tighter;
-    // Low gravity (0.57g Saturnia) or 0g pushover poises elbows slightly lighter.
+    // Planetary gravity + G-load tactile posture bracing
     const localG = craft.aero.localG ?? signals.playerLocalG ?? 1.0;
     const gravSink = clamp(
       (localG - 1) * 0.012 + this.gStrainSmooth * 0.016 + this.agsmBlend * 0.006,
@@ -680,19 +1185,147 @@ export class EmbodiedPilotRig {
     );
     const gripDelta =
       this.gripEffort * 0.26 +
-      this.agsmBlend * 0.18 +
+      this.agsmBlend * 0.22 +
       craft.controls.qStiffness * 0.06 -
       (releasing ? 0.15 : 0);
 
-    // Compose left hand target (blending smoothly toward trim wheel with clearance arc + wheel-roll flick!)
+    // ---------------------------------------------------------------------------------
+    // Craft-specific hand & finger grip postures across ALL 4 tiers (assertNever!)
+    // ---------------------------------------------------------------------------------
     this.tmpLeft.copy(targets.leftPos);
     this.tmpLeftRot.copy(targets.leftRot);
+    this.tmpRight.copy(targets.rightPos);
+    this.tmpRightRot.copy(targets.rightRot);
 
-    if (targets.leftTrimTargetPos && this.trimReachBlend > 0.005 && this.glocSlumpBlend < 0.35) {
-      const b = this.trimReachBlend * (1 - this.glocSlumpBlend);
+    let leftGripTierBias = 0;
+    let rightGripTierBias = 0;
+    let spreadScaleL = 1.0;
+    let spreadScaleR = 1.0;
+    let thumbZLeft = -0.018;
+    let thumbZRight = -0.018;
+    let thumbXExtraR = 0;
+    let thumbYExtraR = 0;
+    let thumbZExtraR = 0;
+    let thumbDistExtraR = 0;
+    let thumbXExtraL = 0;
+    let useSolDrifterThumbOpp = false;
+    let sigThumbPressR = 0;
+
+    switch (craft.tier) {
+      case 'sol_drifter': {
+        // Classic firm yoke/horn wrap; right thumb opposition applied cleanly after IK
+        this.leftFingerOffsets[0] = 0.02;
+        this.leftFingerOffsets[1] = 0.04;
+        this.leftFingerOffsets[2] = 0.05;
+        this.leftFingerOffsets[3] = 0.06;
+        this.rightFingerOffsets[0] = 0.04;
+        this.rightFingerOffsets[1] = 0.06;
+        this.rightFingerOffsets[2] = 0.06;
+        this.rightFingerOffsets[3] = 0.05;
+        spreadScaleL = 0.88;
+        spreadScaleR = 0.88;
+        useSolDrifterThumbOpp = true;
+        break;
+      }
+      case 'velvet_saucer': {
+        // Dual vertical Avrocar gimbal-lever pincer grip + subtle radial hover micro-adjustments on Q/E slide
+        const hoverPhase = simTime * 6.2;
+        const slideMag = Math.abs(yawCmd);
+        const microRadL = Math.sin(hoverPhase) * (0.002 + slideMag * 0.0055);
+        const microRadR = Math.cos(hoverPhase * 1.08) * (0.002 + slideMag * 0.0055);
+        this.tmpLeft.x += yawCmd * 0.0085 + microRadL;
+        this.tmpLeft.z += -yawCmd * 0.0055 + Math.cos(hoverPhase) * 0.0025;
+        this.tmpLeftRot.y += yawCmd * 0.14;
+        this.tmpLeftRot.z -= yawCmd * 0.08 + rollCmd * 0.04;
+        this.tmpRight.x += yawCmd * 0.0085 + microRadR;
+        this.tmpRight.z += yawCmd * 0.0055 + Math.sin(hoverPhase) * 0.0025;
+        this.tmpRightRot.y += yawCmd * 0.14;
+        this.tmpRightRot.z -= yawCmd * 0.08 + rollCmd * 0.04;
+
+        // Pincer grip: index & middle pinch tightly on vertical gimbal collar; ring & pinky feather looser
+        leftGripTierBias = -0.06;
+        rightGripTierBias = -0.06;
+        this.leftFingerOffsets[0] = 0.18;
+        this.leftFingerOffsets[1] = 0.08;
+        this.leftFingerOffsets[2] = -0.14;
+        this.leftFingerOffsets[3] = -0.24;
+        this.rightFingerOffsets[0] = 0.18;
+        this.rightFingerOffsets[1] = 0.08;
+        this.rightFingerOffsets[2] = -0.14;
+        this.rightFingerOffsets[3] = -0.24;
+        spreadScaleL = 1.24;
+        spreadScaleR = 1.24;
+        thumbZLeft = -0.011;
+        thumbZRight = -0.011;
+        thumbXExtraL = -0.22;
+        thumbXExtraR = -0.22;
+        break;
+      }
+      case 'stardust': {
+        // Sleek hovering magnetic holo-orb spread fingers articulating with MHD signature discharge & yaw
+        const mhdWave = sigVal * 0.22;
+        const yawSpread = yawCmd * 0.18;
+        const orbOsc = simTime * (5.2 + sigVal * 8.5);
+        this.leftFingerOffsets[0] = -0.06 + Math.sin(orbOsc) * (0.06 + mhdWave) - yawSpread * 0.6;
+        this.leftFingerOffsets[1] = 0.08 + Math.sin(orbOsc + 0.8) * (0.05 + mhdWave * 0.8);
+        this.leftFingerOffsets[2] = 0.1 + Math.sin(orbOsc + 1.6) * (0.05 + mhdWave * 0.8);
+        this.leftFingerOffsets[3] = -0.08 + Math.sin(orbOsc + 2.4) * (0.07 + mhdWave) + yawSpread * 0.6;
+        this.rightFingerOffsets[0] = -0.06 + Math.cos(orbOsc) * (0.06 + mhdWave) + yawSpread * 0.5;
+        this.rightFingerOffsets[1] = 0.08 + Math.cos(orbOsc + 0.9) * (0.05 + mhdWave * 0.7);
+        this.rightFingerOffsets[2] = 0.1 + Math.cos(orbOsc + 1.7) * (0.05 + mhdWave * 0.7);
+        this.rightFingerOffsets[3] = -0.08 + Math.cos(orbOsc + 2.5) * (0.07 + mhdWave) - yawSpread * 0.5;
+        this.tmpLeftRot.x -= sigVal * 0.08;
+        this.tmpLeftRot.z -= yawCmd * 0.14;
+        this.tmpRightRot.x -= sigVal * 0.06;
+        this.tmpRightRot.z -= yawCmd * 0.06;
+        spreadScaleL = 1.82 - sigVal * 0.38;
+        spreadScaleR = 1.82 - this.lockBlend * 0.42;
+        thumbZLeft = -0.016;
+        thumbZRight = -0.016;
+        thumbYExtraR = 0.16;
+        break;
+      }
+      case 'chronos_dart': {
+        // Tight forward-swept twin-axis waverider grip leaning forward with Mach shockCompression
+        const fwdLean = shockComp * 0.016 * (1 - slump);
+        this.tmpLeft.z -= fwdLean;
+        this.tmpLeft.y -= shockComp * 0.005 * (1 - slump);
+        this.tmpLeftRot.x -= shockComp * 0.12 * (1 - slump);
+        this.tmpRight.z -= fwdLean;
+        this.tmpRight.y -= shockComp * 0.005 * (1 - slump);
+        this.tmpRightRot.x -= shockComp * 0.12 * (1 - slump);
+
+        leftGripTierBias = 0.08 + shockComp * 0.08;
+        rightGripTierBias = 0.1 + shockComp * 0.08;
+        this.leftFingerOffsets[0] = 0.12;
+        this.leftFingerOffsets[1] = 0.1;
+        this.leftFingerOffsets[2] = 0.08;
+        this.leftFingerOffsets[3] = 0.06;
+        this.rightFingerOffsets[0] = 0.18 + this.fireBlend * 0.08;
+        this.rightFingerOffsets[1] = 0.12;
+        this.rightFingerOffsets[2] = 0.1;
+        this.rightFingerOffsets[3] = 0.08;
+        spreadScaleL = 0.72;
+        spreadScaleR = 0.72;
+        thumbZLeft = -0.014;
+        // Right thumb seated onto emerald shock-compression trigger & depresses on fire OR signature!
+        thumbZRight = -0.008;
+        sigThumbPressR = sigVal * 0.65;
+        thumbXExtraR = -0.26;
+        thumbYExtraR = -0.14;
+        thumbZExtraR = -0.16;
+        thumbDistExtraR = -0.28;
+        break;
+      }
+      default:
+        assertNever(craft.tier, 'craft tier');
+    }
+
+    // Left-hand reach & flick toward trim wheel (suppressed during G-LOC slump)
+    if (targets.leftTrimTargetPos && this.trimReachBlend > 0.005 && slump < 0.35) {
+      const b = this.trimReachBlend * (1 - slump);
       const smoothB = b * b * (3 - 2 * b);
       this.tmpLeft.lerp(targets.leftTrimTargetPos, smoothB);
-      // Slight upward clearance arc during reach transition so glove never clips throttle rim
       this.tmpLeft.y += Math.sin(Math.PI * smoothB) * 0.026;
 
       if (targets.leftTrimTargetRot) {
@@ -701,45 +1334,52 @@ export class EmbodiedPilotRig {
         this.tmpLeftRot.z += (targets.leftTrimTargetRot.z - this.tmpLeftRot.z) * smoothB;
       }
 
-      // Tactile wheel-rolling flick synchronized to trimWheelAngle while actively trimming
       if (trimDir !== 0) {
         const wheelAngle = craft.controls.trimWheelAngle ?? 0;
-        const flickWave = Math.sin(wheelAngle * 2.2 + signals.simTime * 14 * trimDir);
+        const flickWave = Math.sin(wheelAngle * 2.2 + simTime * 14 * trimDir);
         this.tmpLeft.z += flickWave * 0.012 * smoothB;
         this.tmpLeft.y += Math.cos(wheelAngle * 2.2) * 0.006 * smoothB;
         this.tmpLeftRot.x += flickWave * 0.22 * smoothB * this.lastTrimDir;
       } else if (this.trimResetTimer > 0) {
-        // Quick decisive tap gesture on B auto-trim
         const tapWave = Math.sin((this.trimResetTimer / 0.34) * Math.PI);
         this.tmpLeft.y -= tapWave * 0.015 * smoothB;
       }
     }
 
-    // True G-LOC limp-hand slump: sag downward/outward off yoke & throttle and relax finger grip
-    const slump = this.glocSlumpBlend;
-    this.tmpLeft.x += tx - slump * 0.048;
-    this.tmpLeft.y = Math.min(this.tmpLeft.y + ty - gravSink * 0.09 - slump * 0.068, HAND_MAX_Y_LOCAL);
-    this.tmpLeft.z += qPull + slump * 0.036;
-    this.tmpLeftRot.x -= slump * 0.38;
-    this.tmpLeftRot.z += slump * 0.28;
+    // AGSM inward forearm brace clamp + authentic G-LOC limp-hand release & ALOC wake-up re-grab arc
+    const agsmClampIn = this.agsmBlend * 0.006 * (1 - slump);
+    const wakeArc = glocRecovering ? Math.sin(Math.PI * slump) * 0.018 : 0;
 
-    this.tmpRight.set(
-      targets.rightPos.x - tx + slump * 0.052,
-      Math.min(targets.rightPos.y + ty - gravSink * 0.09 - slump * 0.072, HAND_MAX_Y_LOCAL),
-      targets.rightPos.z + qPull + slump * 0.04
+    this.tmpLeft.x += tx + agsmClampIn - slump * 0.068;
+    this.tmpLeft.y = Math.min(
+      this.tmpLeft.y + ty - gravSink * 0.09 - slump * 0.094 + wakeArc,
+      HAND_MAX_Y_LOCAL
     );
-    this.tmpRightRot.copy(targets.rightRot);
-    // Subtle wrist squeeze micro-pitch when firing disc on K, relaxed wrist droop on G-LOC
-    this.tmpRightRot.x -= this.fireBlend * 0.06 + slump * 0.42;
-    this.tmpRightRot.z -= slump * 0.32;
+    this.tmpLeft.z += qPull + slump * 0.048;
+    this.tmpLeftRot.x += -slump * 0.52 + Math.sin(simTime * 31.4) * recWristJitter;
+    this.tmpLeftRot.z += slump * 0.4 + Math.cos(simTime * 27.1) * recWristJitter;
 
-    const slumpGripScale = 1 - slump * 0.85;
-    // Solve left & right 2-bone IK + articulated phalanx actuation
+    this.tmpRight.x += -tx - agsmClampIn + slump * 0.072;
+    this.tmpRight.y = Math.min(
+      this.tmpRight.y + ty - gravSink * 0.09 - slump * 0.098 + wakeArc,
+      HAND_MAX_Y_LOCAL
+    );
+    this.tmpRight.z += qPull + slump * 0.052;
+    // Subtle wrist squeeze micro-pitch when firing disc on K, relaxed wrist droop on G-LOC
+    this.tmpRightRot.x += -this.fireBlend * 0.06 - slump * 0.54 + Math.cos(simTime * 33.2) * recWristJitter;
+    this.tmpRightRot.z += -slump * 0.42 + Math.sin(simTime * 28.5) * recWristJitter;
+
+    const slumpGripScale = 1 - slump * 0.94;
+    const effectiveGripL = clamp((targets.leftGrip + leftGripTierBias + gripDelta) * slumpGripScale, 0.02, 1);
+    const effectiveGripR = clamp((targets.rightGrip + rightGripTierBias + gripDelta) * slumpGripScale, 0.02, 1);
+    const braceStrain = this.gStrainSmooth + this.agsmBlend * 0.55;
+
+    // Solve left & right 2-bone IK + craft-specific phalanx articulation
     this.applyArmIK(
       this.leftArm,
       this.tmpLeft,
       this.tmpLeftRot,
-      clamp((targets.leftGrip + gripDelta) * slumpGripScale, 0.04, 1),
+      effectiveGripL,
       0,
       Math.max(sigVal, this.boostPress * 0.8) * slumpGripScale,
       this.lockBlend * 0.55 * slumpGripScale,
@@ -748,14 +1388,22 @@ export class EmbodiedPilotRig {
       gravSink,
       breathLift,
       breathFwd,
-      this.gStrainSmooth + this.agsmBlend * 0.35
+      braceStrain,
+      this.leftFingerOffsets,
+      spreadScaleL,
+      thumbZLeft,
+      thumbXExtraL,
+      0,
+      0,
+      0,
+      slump
     );
     this.applyArmIK(
       this.rightArm,
       this.tmpRight,
       this.tmpRightRot,
-      clamp((targets.rightGrip + gripDelta) * slumpGripScale, 0.04, 1),
-      this.fireBlend * slumpGripScale,
+      effectiveGripR,
+      Math.max(this.fireBlend, sigThumbPressR) * slumpGripScale,
       0,
       this.lockBlend * slumpGripScale,
       0,
@@ -763,19 +1411,49 @@ export class EmbodiedPilotRig {
       gravSink,
       breathLift,
       breathFwd,
-      this.gStrainSmooth + this.agsmBlend * 0.35
+      braceStrain,
+      this.rightFingerOffsets,
+      spreadScaleR,
+      thumbZRight,
+      thumbXExtraR,
+      thumbYExtraR,
+      thumbZExtraR,
+      thumbDistExtraR,
+      slump
     );
-    if (craft.tier === 'sol_drifter') {
-      // Oppose the thumb across the vertical horn. Straighten the distal joint
-      // into the button's 7.5 mm travel instead of curling behind the plunger.
+
+    if (useSolDrifterThumbOpp) {
+      // Preserve exact sol_drifter thumb opposition across vertical horn into 7.5 mm plunger travel,
+      // blending limp outward only during G-LOC slump.
       const thumb = this.rightArm;
-      thumb.thumbBasePivot.position.z = 0.004;
-      thumb.thumbBasePivot.rotation.set(-0.74 + this.fireBlend * 0.17, 0.26, -0.16);
-      thumb.thumbDistPivot.rotation.x = -0.45 + this.fireBlend * 0.17;
+      const opp = 1 - slump;
+      thumb.thumbBasePivot.position.set(
+        -0.038,
+        -0.004,
+        -0.018 + (0.004 - -0.018) * opp
+      );
+      const fireEff = this.fireBlend * opp;
+      thumb.thumbBasePivot.rotation.set(
+        (-0.74 + fireEff * 0.17) * opp + 0.14 * slump,
+        0.26 * opp + 0.56 * slump,
+        -0.16 * opp - 0.24 * slump
+      );
+      thumb.thumbDistPivot.rotation.x = (-0.45 + fireEff * 0.17) * opp - 0.04 * slump;
     }
 
-    // Beat-synced LED Knuckle Strip color grammar + Kinetic Flow Chain pulse:
-    // Cyan = Attached Laminar | Emerald = Flow Chain / Breach | Gold = Energy Gain / AGSM | Magenta = Stall / Hazard
+    // Subtle white-gold knuckle tension blanching when AGSM anti-G straining maneuver is engaged
+    this.knuckleMatL.color.lerpColors(this.gloveBaseColor, this.agsmKnuckleColor, this.agsmBlend * 0.65);
+    this.knuckleMatR.color.lerpColors(this.gloveBaseColor, this.agsmKnuckleColor, this.agsmBlend * 0.65);
+    this.knuckleMatL.emissiveIntensity = 0.06 + this.agsmBlend * 0.18;
+    this.knuckleMatR.emissiveIntensity = 0.06 + this.agsmBlend * 0.18;
+
+    // Beat-synced LED Knuckle Strip color grammar + Kinetic Flow Chain & PERFECT gold pulse
+    if (craft.aero.timingGrade === 'PERFECT') {
+      this.perfectFlashTimer = 0.42;
+    } else if (this.perfectFlashTimer > 0) {
+      this.perfectFlashTimer = Math.max(0, this.perfectFlashTimer - safeDt);
+    }
+
     const slingshotPulse = craft.aero.slingshotPulse ?? signals.playerSlingshotPulse ?? 0;
     const groundEffectFactor = craft.aero.groundEffectFactor ?? signals.playerGroundEffect ?? 0;
     const flowChain = clamp(
@@ -784,26 +1462,33 @@ export class EmbodiedPilotRig {
       10
     );
     const chainNorm = clamp(flowChain / 5, 0, 1);
+    const isGoldenPeak =
+      flowChain >= 4 || craft.aero.timingGrade === 'PERFECT' || this.perfectFlashTimer > 0;
     const chainPulse =
-      flowChain >= 1
-        ? (0.08 + 0.12 * chainNorm) * (0.5 + 0.5 * Math.sin(signals.simTime * (8 + flowChain * 2.2)))
+      flowChain >= 1 || isGoldenPeak
+        ? (0.1 + 0.16 * Math.max(chainNorm, isGoldenPeak ? 1 : 0)) *
+          (0.5 + 0.5 * Math.sin(simTime * (8 + flowChain * 2.4)))
         : 0;
     const isSlingshotOrGroundGold = slingshotPulse > 0.2 || groundEffectFactor > 0.45;
     const gravGoldPulse = isSlingshotOrGroundGold
-      ? 0.14 + 0.10 * Math.sin(signals.simTime * 16) + slingshotPulse * 0.16
+      ? 0.14 + 0.1 * Math.sin(simTime * 16) + slingshotPulse * 0.16
       : 0;
 
-    // Refined non-blooming jewel LED intensities (0.45..0.98) — crisp color, zero white bloom blowout!
     const beatPulse = 0.52 + Math.pow(1 - signals.beatPhase, 2.2) * 0.24 + gravGoldPulse + chainPulse;
     let colorHex = 0x00d8ec;
     if (panel.hazard || panel.recovering) {
       colorHex = 0xf23898;
+    } else if (isGoldenPeak) {
+      // Gleaming gold pulse on flowChainRank >= 4 or timingGrade === 'PERFECT'
+      colorHex = 0xffd95a;
+    } else if (this.agsmBlend > 0.35) {
+      // Knuckles lock white-gold tense on active AGSM brace
+      colorHex = 0xffea9f;
     } else if (releasing || panel.flight?.medium === 'breaching' || flowChain >= 3) {
       colorHex = 0x38f8b0;
     } else if (
       (panel.air && craft.aero.stallMargin < 0.32) ||
       this.gripEffort > 0.42 ||
-      this.agsmBlend > 0.35 ||
       craft.aero.soarBoostPulse > 0.2 ||
       craft.aero.energyRate > 5.5 ||
       isSlingshotOrGroundGold
@@ -813,50 +1498,91 @@ export class EmbodiedPilotRig {
       colorHex = 0x42ffd2;
     }
 
-    // Knuckle rings swell in sequence as the hand closes, then flash together on release.
+    // Knuckle rings swell in sequence as hand closes, wave gleaming gold on peak chain/PERFECT
     for (let i = 0; i < 4; i++) {
       const chainScale = flowChain >= 1 ? 0.16 * chainNorm : 0;
-      const radius = releasing ? 1.85 : 1 + clamp(this.gripEffort * 4 - i, 0, 1) * 0.55 + chainScale;
+      const goldWave = isGoldenPeak
+        ? 0.28 * (0.5 + 0.5 * Math.sin(simTime * 16.0 - i * 0.9))
+        : 0;
+      const agsmSwell = this.agsmBlend * 0.14;
+      const radius = releasing
+        ? 1.85
+        : 1 + clamp(this.gripEffort * 4 - i, 0, 1) * 0.55 + chainScale + goldWave + agsmSwell;
       this.leftArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
       this.rightArm.knuckleLeds[i].scale.set(radius, 0.78, radius);
     }
-    const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : sigVal * 0.18 + this.agsmBlend * 0.14;
-    const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16 + this.agsmBlend * 0.14;
+    const leftBoost = this.trimReachBlend > 0.3 ? 0.14 : sigVal * 0.18 + this.agsmBlend * 0.18;
+    const rightBoost = this.fireBlend * 0.2 + this.lockBlend * 0.16 + this.agsmBlend * 0.18;
+    const peakGoldBoost = isGoldenPeak ? 0.18 : 0;
 
     this.ledMatL.color.setHex(sigVal > 0.35 && colorHex === 0x00d8ec ? 0xf0be4d : colorHex);
     this.ledMatL.emissive.copy(this.ledMatL.color);
-    this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost, 0.45, 0.96);
+    this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost + peakGoldBoost, 0.45, 1.04);
 
     this.ledMatR.color.setHex(
       this.fireBlend > 0.45 && colorHex === 0x00d8ec ? 0xf0be4d : colorHex
     );
     this.ledMatR.emissive.copy(this.ledMatR.color);
-    this.ledMatR.emissiveIntensity = clamp(beatPulse + rightBoost, 0.45, 0.96);
+    this.ledMatR.emissiveIntensity = clamp(beatPulse + rightBoost + peakGoldBoost, 0.45, 1.04);
 
-    // Left-cuff 70s LED wristwatch: bars reflect live perfusion/stamina + momentum-chain pulse
-    const perfusion = clamp(craft.aero.cerebralPerfusion ?? signals.playerCerebralPerfusion ?? 1.0, 0, 1);
-    const stamina = clamp(craft.aero.pilotStamina ?? 1.0, 0, 1);
+    // Upgraded 3x4 segmented 70s LED wristwatch: Row 0 Perfusion | Row 1 Stamina | Row 2 Kinetic Chain Pulse
     const energyNorm = panel.reserve ?? clamp(craft.aero.specificEnergy / 900, 0.15, 1.0);
-    const watchWave =
-      flowChain >= 1
-        ? 0.12 * Math.sin(signals.simTime * (10 + flowChain * 2))
-        : 0;
-    const watchColor =
+    const perfColor =
       perfusion < 0.45 || glocActive
         ? 0xff2a48
-        : this.agsmBlend > 0.35
-          ? 0xffd166
-          : flowChain >= 2
-            ? 0x38f8b0
-            : 0xe63535;
-    this.watchMat.color.setHex(watchColor);
-    this.watchMat.emissive.setHex(watchColor);
-    this.watchMat.emissiveIntensity = clamp(0.62 + perfusion * 0.42 + watchWave, 0.45, 1.18);
-    if (this.leftArm.watchBars) {
-      // Bar 0: Cerebral Perfusion | Bar 1: AGSM Stamina | Bar 2: Reserve / Momentum Energy
-      this.leftArm.watchBars[0].scale.x = clamp(perfusion, 0.06, 1.0);
-      this.leftArm.watchBars[1].scale.x = clamp(stamina, 0.06, 1.0);
-      this.leftArm.watchBars[2].scale.x = clamp(Math.max(energyNorm, chainNorm), 0.06, 1.0);
+        : perfusion < 0.72
+          ? 0xffb84d
+          : 0x00e0ef;
+    this.watchPerfMat.color.setHex(perfColor);
+    this.watchPerfMat.emissive.setHex(perfColor);
+    this.watchPerfMat.emissiveIntensity =
+      perfusion < 0.45 || glocActive
+        ? 0.65 + 0.4 * Math.sin(simTime * 15)
+        : 0.85;
+
+    const stamColor =
+      this.agsmBlend > 0.35
+        ? 0xffea9f
+        : stamina < 0.35
+          ? 0xff9f43
+          : 0x38f8b0;
+    this.watchStamMat.color.setHex(stamColor);
+    this.watchStamMat.emissive.setHex(stamColor);
+    this.watchStamMat.emissiveIntensity = this.agsmBlend > 0.35 ? 0.96 : 0.82;
+
+    const chainColor = isGoldenPeak
+      ? 0xffd95a
+      : flowChain >= 2
+        ? 0x38f8b0
+        : flowChain >= 1
+          ? 0x42ffd2
+          : 0xe63535;
+    const watchWave =
+      flowChain >= 1 || isGoldenPeak
+        ? 0.22 * (0.5 + 0.5 * Math.sin(simTime * (10 + flowChain * 2.5)))
+        : 0;
+    this.watchChainMat.color.setHex(chainColor);
+    this.watchChainMat.emissive.setHex(chainColor);
+    this.watchChainMat.emissiveIntensity = clamp(0.72 + watchWave + peakGoldBoost, 0.5, 1.08);
+
+    if (this.leftArm.watchRows) {
+      const perfLit = perfusion <= 0.04 ? 0 : Math.max(1, Math.ceil(perfusion * WATCH_SEGMENTS));
+      const stamLit = stamina <= 0.04 ? 0 : Math.max(1, Math.ceil(stamina * WATCH_SEGMENTS));
+      const chainLevel = Math.max(energyNorm * 0.75, chainNorm);
+      const chainLit =
+        chainLevel <= 0.08 ? 0 : Math.max(1, Math.ceil(clamp(chainLevel, 0, 1) * WATCH_SEGMENTS));
+      const pulseIdx = Math.floor(simTime * (3.5 + flowChain * 1.4)) % WATCH_SEGMENTS;
+
+      const row0 = this.leftArm.watchRows[0];
+      const row1 = this.leftArm.watchRows[1];
+      const row2 = this.leftArm.watchRows[2];
+      for (let s = 0; s < WATCH_SEGMENTS; s++) {
+        row0[s].material = s < perfLit ? this.watchPerfMat : this.watchSegOffMat;
+        row1[s].material = s < stamLit ? this.watchStamMat : this.watchSegOffMat;
+        const chainOn =
+          isGoldenPeak || s < chainLit || (flowChain >= 1 && s === pulseIdx);
+        row2[s].material = chainOn ? this.watchChainMat : this.watchSegOffMat;
+      }
     }
   }
 
@@ -917,21 +1643,29 @@ export class EmbodiedPilotRig {
     lockSqueeze: number,
     trimReach: number,
     trimDir: number,
-    gravSink = 0,
-    breathLift = 0,
-    breathFwd = 0,
-    gStrain = 0
+    gravSink: number,
+    breathLift: number,
+    breathFwd: number,
+    gStrain: number,
+    fingerOffsets: Float32Array,
+    spreadScale: number,
+    thumbZ: number,
+    thumbXExtra: number,
+    thumbYExtra: number,
+    thumbZExtra: number,
+    thumbDistExtra: number,
+    slump: number
   ): void {
-    // Gentle 0.22 Hz chest/shoulder breathing + G-load shoulder compression
+    // Breathing shoulder heave, G-load compression, and G-LOC downward shoulder slump
     this.ikShoulderAdjusted.set(
-      arm.shoulder.x,
-      arm.shoulder.y + breathLift - Math.max(0, gStrain) * 0.011,
-      arm.shoulder.z - breathFwd + Math.max(0, gStrain) * 0.008
+      arm.shoulder.x + arm.side * slump * 0.012,
+      Math.min(arm.shoulder.y + breathLift - Math.max(0, gStrain) * 0.011 - slump * 0.022, HAND_MAX_Y_LOCAL),
+      arm.shoulder.z - breathFwd + Math.max(0, gStrain) * 0.008 - slump * 0.012
     );
     this.ikPoleAdjusted.copy(arm.poleHint);
-    this.ikPoleAdjusted.y += breathLift * 0.65 - gravSink * 1.65;
-    // Elbows brace subtly inward under high-G load
-    this.ikPoleAdjusted.x -= arm.side * Math.max(0, gStrain) * 0.022;
+    this.ikPoleAdjusted.y += breathLift * 0.65 - gravSink * 1.65 - slump * 0.055;
+    // Elbows brace tighter inward under high-G load & AGSM, flare limp outward on G-LOC
+    this.ikPoleAdjusted.x -= arm.side * (Math.max(0, gStrain) * 0.032 - slump * 0.04);
 
     // Terminate each sleeve inside the cuff, not through the moving palm.
     const wrist = this.wrist.set(0, 0, 0.063).applyEuler(handEuler).add(handTarget);
@@ -962,13 +1696,14 @@ export class EmbodiedPilotRig {
     arm.handGroup.position.copy(handTarget);
     arm.handGroup.rotation.copy(handEuler);
 
-    // Segmented phalanx articulation driven by grip + K fire + F/J lock + Space signature + trim flick
+    // Craft-specific + actuation segmented phalanx articulation (relaxing cleanly on G-LOC)
     const baseGrip = clamp(grip, 0, 1);
+    const offsetScale = 1 - slump * 0.92;
+    const spreadTighten = clamp(baseGrip + sigSqueeze + fireSqueeze, 0, 1) * 0.65 * (1 - slump * 0.8);
 
     for (let i = 0; i < 4; i++) {
       const f = arm.fingers[i];
-      // Index & middle curl sharply on K trigger squeeze; middle/ring/pinky tighten on F/J resonance lock;
-      // all 4 squeeze on Space signature; index+middle form a pinching wheel roll on trim flick
+      const tierOff = fingerOffsets[i] * offsetScale;
       const triggerExtra = i <= 1 ? fireSqueeze * (i === 0 ? 0.42 : 0.3) : fireSqueeze * 0.14;
       const lockExtra = (i >= 1 ? 0.34 : 0.22) * lockSqueeze;
       const sigExtra = sigSqueeze * 0.42;
@@ -980,36 +1715,177 @@ export class EmbodiedPilotRig {
           : 0;
 
       const proxCurl = clamp(
-        baseGrip * 0.68 * f.flexBias + triggerExtra + lockExtra + sigExtra + trimExtra,
-        0.05,
-        1.28
+        baseGrip * 0.68 * f.flexBias + tierOff + triggerExtra + lockExtra + sigExtra + trimExtra,
+        0.02,
+        1.32
       );
       const distCurl = clamp(
-        baseGrip * 0.82 * f.flexBias + triggerExtra * 1.2 + lockExtra * 1.15 + sigExtra * 1.15 + trimExtra,
-        0.08,
-        1.42
+        baseGrip * 0.82 * f.flexBias + tierOff * 1.15 + triggerExtra * 1.2 + lockExtra * 1.15 + sigExtra * 1.15 + trimExtra,
+        0.04,
+        1.45
       );
 
       f.proxPivot.rotation.x = -proxCurl;
       f.distPivot.rotation.x = -distCurl;
-      // Fingers draw tightly parallel when squeezing, splay subtly when hovering open
-      f.proxPivot.rotation.y = f.baseSpreadY * (1 - clamp(baseGrip + sigSqueeze + fireSqueeze, 0, 1) * 0.65);
+      f.proxPivot.rotation.y = f.baseSpreadY * (spreadScale * (1 - slump * 0.2) + slump * 1.15) * (1 - spreadTighten);
     }
 
-    // 2-Segment Articulated Thumb:
-    // On right hand: K (fireHeld) visibly depresses thumb downward & inward onto yoke thumb trigger!
-    // On left hand: Space squeezes thumb down; trim flick pinches thumb against wheel rim!
+    // Reset & position 2-segment thumb cleanly per tier (zero stale offsets on tier switch!)
+    arm.thumbBasePivot.position.set(-arm.side * 0.038, -0.004, thumbZ);
     const thumbCurlBase = baseGrip * 0.32 + sigSqueeze * 0.35 + lockSqueeze * 0.22;
     const thumbFirePress = fireSqueeze * 0.58;
     const thumbTrimPinch = trimReach * 0.42;
 
     arm.thumbBasePivot.rotation.x =
-      0.08 - thumbCurlBase * 0.45 - thumbFirePress * 0.72 - thumbTrimPinch * 0.4;
+      0.08 + thumbXExtra * offsetScale - thumbCurlBase * 0.45 - thumbFirePress * 0.72 - thumbTrimPinch * 0.4 + slump * 0.12;
     arm.thumbBasePivot.rotation.y =
-      arm.side * (0.44 - baseGrip * 0.12 - fireSqueeze * 0.22 - trimReach * 0.16);
+      arm.side * (0.44 + thumbYExtra * offsetScale - baseGrip * 0.12 - fireSqueeze * 0.22 - trimReach * 0.16 + slump * 0.24);
     arm.thumbBasePivot.rotation.z =
-      -arm.side * (0.18 + fireSqueeze * 0.34 + sigSqueeze * 0.18);
+      -arm.side * (0.18 + thumbZExtra * offsetScale + fireSqueeze * 0.34 + sigSqueeze * 0.18 + slump * 0.14);
     arm.thumbDistPivot.rotation.x =
-      -0.12 - thumbCurlBase * 0.65 - thumbFirePress * 0.85 - thumbTrimPinch * 0.55;
+      -0.12 + thumbDistExtra * offsetScale - thumbCurlBase * 0.65 - thumbFirePress * 0.85 - thumbTrimPinch * 0.55 + slump * 0.08;
   }
 }
+
+/**
+ * Generates a crisp retro-1979 illuminated chest O2-pressure & G-suit inflation gauge face once at init.
+ * Guarded for headless Node test environments without a DOM.
+ */
+function createChestGaugeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#0c131a';
+  ctx.fillRect(0, 0, 256, 160);
+
+  // Subtle recessed panel border
+  ctx.strokeStyle = 'rgba(182, 164, 126, 0.55)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 248, 152);
+
+  // Left circular O2 pressure dial
+  const cx = 80;
+  const cy = 86;
+  const r = 50;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = '#111c24';
+  ctx.fill();
+
+  // Arc zones: low crimson, caution amber, nominal cyan-emerald
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 6, Math.PI * 0.78, Math.PI * 1.15);
+  ctx.strokeStyle = '#ff3868';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 6, Math.PI * 1.15, Math.PI * 1.48);
+  ctx.strokeStyle = '#ffd166';
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 6, Math.PI * 1.48, Math.PI * 2.22);
+  ctx.strokeStyle = '#38f8b0';
+  ctx.stroke();
+
+  // Dial tick marks
+  ctx.strokeStyle = '#d8eef4';
+  ctx.lineWidth = 2;
+  for (let i = 0; i <= 8; i++) {
+    const ang = Math.PI * 0.78 + (i / 8) * Math.PI * 1.44;
+    const x0 = cx + Math.cos(ang) * (r - 17);
+    const y0 = cy + Math.sin(ang) * (r - 17);
+    const x1 = cx + Math.cos(ang) * (r - 9);
+    const y1 = cy + Math.sin(ang) * (r - 9);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#b4e8f4';
+  ctx.font = 'bold 18px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('O2', cx, cy + 28);
+  ctx.font = 'bold 12px monospace';
+  ctx.fillStyle = '#ffd166';
+  ctx.fillText('PSI', cx, 26);
+
+  // Right vertical G-SUIT inflation bar scale
+  ctx.fillStyle = '#ffd166';
+  ctx.font = 'bold 13px monospace';
+  ctx.fillText('G-SUIT', 202, 26);
+  ctx.fillStyle = '#070b0f';
+  ctx.fillRect(190, 38, 24, 100);
+  ctx.strokeStyle = 'rgba(0, 216, 236, 0.5)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(190, 38, 24, 100);
+
+  ctx.fillStyle = '#9cdce8';
+  ctx.font = 'bold 11px monospace';
+  ctx.textAlign = 'left';
+  for (let i = 0; i <= 4; i++) {
+    const ty = 136 - i * 24;
+    ctx.fillRect(181, ty, 8, 2);
+    ctx.fillText(String(i * 2.5), 219, ty + 4);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a slim low-glare retro-1979 pilot knee-board reference card texture once at init.
+ */
+function createKneeboardTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#121d20';
+  ctx.fillRect(0, 0, 128, 160);
+  ctx.strokeStyle = 'rgba(56, 248, 176, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(6, 6, 116, 148);
+
+  ctx.fillStyle = '#7decd0';
+  ctx.font = 'bold 12px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('LAMINAR-79', 64, 26);
+
+  ctx.strokeStyle = 'rgba(125, 236, 208, 0.25)';
+  ctx.lineWidth = 1;
+  for (let y = 38; y < 146; y += 16) {
+    ctx.beginPath();
+    ctx.moveTo(14, y);
+    ctx.lineTo(114, y);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#c8b482';
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('U : AGSM BRACE', 16, 51);
+  ctx.fillText('T/G: PITCH TRIM', 16, 67);
+  ctx.fillText('I : ANTI-ICE', 16, 83);
+  ctx.fillText('H : FLIGHT LAW', 16, 99);
+  ctx.fillText('N : BOOST BURN', 16, 115);
+  ctx.fillText('V : PURE FLOW', 16, 131);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+

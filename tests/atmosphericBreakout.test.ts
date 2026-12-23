@@ -3,8 +3,11 @@ import { ENCOUNTERS } from '../src/campaign/encounters';
 import { FluidSimEngine } from '../src/sim/engine';
 import { FLIGHT_WORLDS } from '../src/sim/flightMastery';
 import {
+  classifyAtmosphereLayer,
+  computeBreakoutDeltaVRemaining,
   computeMaxQAndReentry,
   computeWorldAtmosphereProfile,
+  evaluateEntryCorridor,
   getOrbitalDestinations,
   vectorInSpace,
 } from '../src/sim/passage';
@@ -130,5 +133,50 @@ describe('Atmospheric breakout, Max-Q, reentry heat, and orbital destination bea
       expect(dests[1].isCircuitSouth).toBe(true);
       expect(dests[1].bearingRad).toBeCloseTo(Math.PI, 6);
     }
+  });
+
+  it('classifies all 4 atmospheric strata relative to each planet Karman interface', () => {
+    for (const worldId of ['twin_mirrors', 'calibration', 'grand_harmonic'] as const) {
+      const p = profileForWorld(worldId);
+      const k = p.karmanAltitudeM;
+      expect(classifyAtmosphereLayer(k * 0.12, p)).toBe('TROPOSPHERE');
+      expect(classifyAtmosphereLayer(k * 0.45, p)).toBe('STRATOSPHERE');
+      expect(classifyAtmosphereLayer(k * 0.78, p)).toBe('MESOSPHERE');
+      expect(classifyAtmosphereLayer(k * 1.02, p)).toBe('EXOSPHERE');
+    }
+    const aurelia = profileForWorld('calibration');
+    expect(classifyAtmosphereLayer(-50, aurelia)).toBe('TROPOSPHERE');
+    expect(classifyAtmosphereLayer(Number.NaN, aurelia)).toBe('TROPOSPHERE');
+  });
+
+  it('evaluates OPTIMAL, STEEP, and SHALLOW re-entry corridors from descent rate and heat', () => {
+    expect(evaluateEntryCorridor(-22, 110, 0.25)).toBe('OPTIMAL');
+    expect(evaluateEntryCorridor(-48, 110, 0.58)).toBe('STEEP');
+    expect(evaluateEntryCorridor(-4, 110, 0.02)).toBe('SHALLOW');
+  });
+
+  it('orders breakout delta-V physically across worlds, zeros at Karman, and drops with climb rate', () => {
+    const pelagia = profileForWorld('twin_mirrors');
+    const orion = profileForWorld('roche_slingshot');
+    const aurelia = profileForWorld('calibration');
+    const vulcan = profileForWorld('vulcan_caldera');
+    const sahara = profileForWorld('grand_harmonic');
+
+    const dvPelagia = computeBreakoutDeltaVRemaining(300, 90, 0, pelagia);
+    const dvOrion = computeBreakoutDeltaVRemaining(300, 90, 0, orion);
+    const dvAurelia = computeBreakoutDeltaVRemaining(300, 90, 0, aurelia);
+    const dvVulcan = computeBreakoutDeltaVRemaining(300, 90, 0, vulcan);
+    const dvSahara = computeBreakoutDeltaVRemaining(300, 90, 0, sahara);
+
+    expect(dvPelagia).toBeLessThan(dvOrion);
+    expect(dvOrion).toBeLessThan(dvAurelia);
+    expect(dvAurelia).toBeLessThan(dvVulcan);
+    expect(dvVulcan).toBeLessThan(dvSahara);
+
+    expect(computeBreakoutDeltaVRemaining(aurelia.karmanAltitudeM, 90, 0, aurelia)).toBe(0);
+    expect(computeBreakoutDeltaVRemaining(aurelia.karmanAltitudeM + 200, 90, 20, aurelia)).toBe(0);
+
+    const dvClimbing = computeBreakoutDeltaVRemaining(300, 90, 60, aurelia);
+    expect(dvClimbing).toBeLessThan(dvAurelia);
   });
 });

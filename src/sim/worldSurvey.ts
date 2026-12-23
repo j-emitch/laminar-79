@@ -6,14 +6,14 @@ import type { Vec3 } from './math';
 import type { AircraftState, ThermalColumnDef } from './types';
 
 export const SURVEY_LINES: Record<FlightWorld, string> = {
-  calibration: 'Glacier lift · follow the east plume up through shear',
-  twin_mirrors: 'Mirror vent · dive north through the blue channel, rise at the plume',
-  roche_slingshot: 'Binary saddle · cut through the violet pocket below the moons',
-  grand_harmonic: 'Salt spiral · ride the moving dust column above the playa',
-  velvet_shear: 'Mist vault · skim beneath the first karst bridge in the outflow',
-  vulcan_caldera: 'Caldera plume · rise straight out of the steaming central obsidian vent',
-  borealis_fjord: 'Aurora arch · skim low north beneath the glacial sky-arch in the fjord',
-  free_flight: 'Divide · fly south from alpine air through forest to ocean',
+  calibration: 'East cirque wave · climb the sunlit glacier plume through the upper shear floor',
+  twin_mirrors: 'Blue channel vent · dive north through the turquoise pass and rise out of the mirror plume',
+  roche_slingshot: 'Binary saddle · slip through the weightless violet pocket beneath Castor & Pollux',
+  grand_harmonic: 'Playa dust spiral · intercept the drifting desert vortex column above the white salt pan',
+  velvet_shear: 'Karst mist vault · skim beneath the Emerald Span through plunging tepui cataract outflow',
+  vulcan_caldera: 'Obsidian vent plume · spiral straight out of the steaming central caldera island at 24 m/s',
+  borealis_fjord: 'Aurora sky-arch · carve low north beneath the glowing glacial arch through polar air',
+  free_flight: 'Continental divide · cross south from alpine wave lift through tepui jungle to coral ocean',
 };
 
 export const DUST_COLUMN = 'playa_spiral';

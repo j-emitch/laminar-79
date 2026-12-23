@@ -11,7 +11,11 @@ import {
   type PilotHeadInput,
 } from '../cockpit/headKinematics';
 import { instruments } from '../cockpit/flightInstruments';
-import { createHelmetVisor, type HelmetVisorSystem } from '../cockpit/helmetVisor';
+import {
+  createHelmetVisor,
+  type HelmetVisorEnvHints,
+  type HelmetVisorSystem,
+} from '../cockpit/helmetVisor';
 import {
   buildLenticularCloudAnchors,
   buildLivingThermalCues,
@@ -297,6 +301,8 @@ export class WorldRenderer {
 
   private activeCockpit: ActiveCockpit;
   private readonly aeroVisuals = new AeroVisualsSystem();
+  private perfectTimingFovPunch = 0;
+  private prevTimingGrade: '' | 'CLEAN' | 'PERFECT' = '';
   private readonly reentryBowGroup = new THREE.Group();
   private readonly reentryBowMat: THREE.ShaderMaterial;
   private readonly reentryBowLight: THREE.PointLight;
@@ -304,6 +310,7 @@ export class WorldRenderer {
   private readonly ambientWindProbePos = { x: 0, y: 140, z: 0 };
   private readonly ambientWindScratch = { x: 0, y: 0, z: 0 };
   private helmetVisor: HelmetVisorSystem | null = null;
+  private readonly helmetEnvHints: HelmetVisorEnvHints = {};
   private radioRxActive = false;
   private terrainHandle: TerrainVisualHandle | null = null;
   private depths: ReturnType<typeof buildDepthScenery> | null = null;
@@ -538,6 +545,7 @@ export class WorldRenderer {
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
     this.playerAnchor.add(this.aeroVisuals.craftVaporGroup);
+    this.playerAnchor.add(this.aeroVisuals.machConeGroup);
     this.playerAnchor.add(this.aeroVisuals.kineticStreaksGroup);
 
     // Subtle aerothermal re-entry bow-shock plasma glow (strictly hidden unless reentryHeatFactor > 0.05)
@@ -2168,6 +2176,8 @@ export class WorldRenderer {
     this.resetHitBursts();
     this.resetCondensationRibbons();
     this.aeroVisuals.reset();
+    this.perfectTimingFovPunch = 0;
+    this.prevTimingGrade = '';
     if (!sim.passage.inbound) {
       resetPilotHeadState(this.headState);
       this.prevHeadVelValid = false;
@@ -3304,12 +3314,22 @@ export class WorldRenderer {
         canopy.scale.set(0.72, 0.42, 2.55);
         canopy.position.set(0, 0.58, -1.65);
 
-        // Central glowing prism chin shock-compression intake
+        // Central glowing prism chin shock-compression intake + recessed throat glow & splitter lip
         const intake = new THREE.Mesh(this.rivalChronosIntakeGeo, this.rivalIridescentMat);
         intake.position.set(0, -0.44, -0.65);
         const intakeLip = new THREE.Mesh(this.rivalChronosIntakeGeo, glowMat);
-        intakeLip.scale.set(0.92, 0.34, 0.14);
+        intakeLip.scale.set(0.94, 0.32, 0.12);
         intakeLip.position.set(0, -0.44, -2.56);
+        const intakeCore = new THREE.Mesh(this.rivalChronosIntakeGeo, secondaryGlowMat);
+        intakeCore.scale.set(0.76, 0.22, 0.34);
+        intakeCore.position.set(0, -0.44, -2.18);
+        const intakeSplitter = new THREE.Mesh(this.rivalChronosLeBarGeo, glowMat);
+        intakeSplitter.scale.set(0.32, 0.55, 0.52);
+        intakeSplitter.position.set(0, -0.44, -2.62);
+        const dorsalSpineGlow = new THREE.Mesh(this.rivalChronosLeBarGeo, secondaryGlowMat);
+        dorsalSpineGlow.rotation.y = Math.PI * 0.5;
+        dorsalSpineGlow.scale.set(0.82, 0.55, 0.72);
+        dorsalSpineGlow.position.set(0, 0.42, 1.55);
 
         // Forward-swept delta main wings + glowing emerald leading edges + forward canards + twin canted fins
         const spinGroup = new THREE.Group();
@@ -3342,20 +3362,23 @@ export class WorldRenderer {
           group.add(wing, leEdge, canard, fin, tipBeacon);
         }
 
-        // Twin vectored emerald->cyan afterburner plumes
+        // Twin vectored emerald->cyan afterburner plumes + crisp emerald inner shock-diamond cores
         const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
         for (const side of [-1, 1]) {
           const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
           plume.position.set(side * 0.92, 0.02, 5.2);
           plume.scale.set(0.72, 0.72, 13.8);
-          group.add(plume);
-          plumes.push(plume);
-          basePlumeLengths.push(13.8);
-          basePlumeRadii.push(0.72);
+          const corePlume = new THREE.Mesh(this.rivalPlumeGeo, glowMat);
+          corePlume.position.set(side * 0.92, 0.02, 5.16);
+          corePlume.scale.set(0.24, 0.24, 4.8);
+          group.add(plume, corePlume);
+          plumes.push(plume, corePlume);
+          basePlumeLengths.push(13.8, 4.8);
+          basePlumeRadii.push(0.72, 0.24);
         }
         plumeUniforms.push(pUni);
 
-        group.add(fuse, tailCone, canopy, intake, intakeLip, spinGroup);
+        group.add(fuse, tailCone, canopy, intake, intakeLip, intakeCore, intakeSplitter, dorsalSpineGlow, spinGroup);
         spinPart = spinGroup;
         break;
       }
@@ -4002,6 +4025,9 @@ export class WorldRenderer {
     this.smoothLongAccelG += (safeRawLongG - this.smoothLongAccelG) * Math.min(1, safeDt * 10);
 
     const panel = instruments(signals, player);
+    const reentryHeat = clamp(player.aero.reentryHeatFactor ?? 0, 0, 1);
+    const maxQVal = clamp(player.aero.maxQFactor ?? 0, 0, 1);
+    const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
     this.headInput.gLoad = panel.seat;
     this.headInput.longAccelG = this.smoothLongAccelG;
     this.headInput.bankRad = bankRad;
@@ -4011,6 +4037,14 @@ export class WorldRenderer {
     this.headInput.betaRad = player.aero.beta ?? 0;
     this.headInput.buffet = panel.air ? player.aero.buffet ?? 0 : 0;
     this.headInput.rotorTurbulence = player.aero.rotorTurbulence ?? 0;
+    this.headInput.reentryHeatFactor = reentryHeat;
+    this.headInput.maxQFactor = maxQVal;
+    this.headInput.agsmActive = Boolean(player.aero.agsmActive);
+    this.headInput.breathRateHz = player.aero.pilotBreathRateHz;
+    this.headInput.whipCarvePulse = whipPulse;
+    this.headInput.machNumber = player.aero.machNumber;
+    this.headInput.glocActive = Boolean(panel.blackout);
+    this.headInput.glocRecoveryFactor = player.aero.glocRecovering ? 1 : 0;
     this.headInput.targetGlanceYaw = this.targetGlanceYaw;
     this.headInput.targetHeadLookYaw = this.targetHeadLookYaw;
     this.headInput.targetHeadLookPitch = this.targetHeadLookPitch;
@@ -4025,15 +4059,23 @@ export class WorldRenderer {
 
     const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
     const boostLevel = clamp(signals.playerBoostLevel ?? player.aero.boostLevel ?? 0, 0, 1);
-    const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
+    const rawTimingGrade = player.aero.timingGrade ?? '';
+    const timingGrade: '' | 'CLEAN' | 'PERFECT' =
+      rawTimingGrade === 'PERFECT' || rawTimingGrade === 'CLEAN' ? rawTimingGrade : '';
+    if (timingGrade === 'PERFECT' && this.prevTimingGrade !== 'PERFECT') {
+      this.perfectTimingFovPunch = 1.0;
+    } else {
+      this.perfectTimingFovPunch *= Math.exp(-safeDt * 4.2);
+      if (this.perfectTimingFovPunch < 0.005) this.perfectTimingFovPunch = 0;
+    }
+    this.prevTimingGrade = timingGrade;
     const chainRankNorm = clamp((player.aero.flowChainRank ?? 0) / 5, 0, 1);
     const karmanFrac = player.aero.karmanFraction ?? 0;
     const karmanSurge = smoothstep(0.65, 1.08, karmanFrac);
-    const reentryHeat = clamp(player.aero.reentryHeatFactor ?? 0, 0, 1);
     const apexKineticBoost = clamp(
-      chainRankNorm * 2.6 + whipPulse * 2.2 + karmanSurge * 1.8,
+      chainRankNorm * 2.6 + whipPulse * 2.2 + karmanSurge * 1.8 + this.perfectTimingFovPunch * 2.1,
       0,
-      6.0
+      7.0
     );
     const soarFovSurge = Math.min(
       14.5,
@@ -4048,7 +4090,7 @@ export class WorldRenderer {
       84,
       106
     );
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, safeDt * 6.5);
     this.camera.updateProjectionMatrix();
 
     // Subtle aerothermal re-entry plasma glow when descending fast through upper atmosphere
@@ -4062,7 +4104,7 @@ export class WorldRenderer {
       this.reentryBowLight.intensity = 0;
     }
 
-    // Subtle bloom warmth pulse when harvesting disco shear, boosting, Apex-whipping, slingshotting, or re-entering
+    // Subtle bloom warmth pulse when harvesting disco shear, boosting, Apex-whipping, slingshotting, PERFECT timing, or re-entering
     const targetBloom =
       0.36 +
       Math.max(
@@ -4070,7 +4112,8 @@ export class WorldRenderer {
         slingshotPulse,
         boostLevel * 0.85,
         whipPulse,
-        reentryHeat * 0.9
+        reentryHeat * 0.9,
+        this.perfectTimingFovPunch * 0.65
       ) *
         0.095;
     this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, dt * 8);
@@ -4079,6 +4122,12 @@ export class WorldRenderer {
 
     // Update embodied hyper-real cockpit controls, canopy glass weather, CRT scope, 2-bone IK hands & 3D helmet visor!
     this.activeCockpit.update(player, signals, dt, this.activeClimate);
+    this.helmetEnvHints.worldAuroraFactor = player.aero.worldAuroraFactor;
+    this.helmetEnvHints.worldVolcanicFactor = player.aero.worldVolcanicFactor;
+    this.helmetEnvHints.reentryHeatFactor = reentryHeat;
+    this.helmetEnvHints.breathRateHz = player.aero.pilotBreathRateHz;
+    this.helmetEnvHints.heartRateBpm = player.aero.pilotHeartRateBpm;
+    this.helmetEnvHints.cerebralPerfusion = player.aero.cerebralPerfusion;
     this.helmetVisor?.update(
       player,
       signals,
@@ -4086,7 +4135,8 @@ export class WorldRenderer {
       this.activeClimate,
       this.radioRxActive,
       this.camera.fov,
-      this.camera.aspect
+      this.camera.aspect,
+      this.helmetEnvHints
     );
 
     // 1A. Real-Time 2048² Texel-Snapped Follow-Camera Exterior Sun Shadows (±340m frustum, zero per-frame allocs!)
@@ -4751,7 +4801,13 @@ export class WorldRenderer {
       wakeSurfaceY,
       this.sunDir,
       this.sunLight.color,
-      dt
+      dt,
+      {
+        timingGrade: player.aero.timingGrade,
+        reentryHeatFactor: player.aero.reentryHeatFactor,
+        worldVolcanicFactor: player.aero.worldVolcanicFactor,
+        worldAuroraFactor: player.aero.worldAuroraFactor,
+      }
     );
 
     // 9. Update Biot-Savart Twisted Neon Wake Vortices & Crow Rings

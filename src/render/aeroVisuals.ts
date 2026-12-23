@@ -188,6 +188,67 @@ interface VaporUniformSet {
   uSunTint: { value: THREE.Color };
 }
 
+export interface AeroVisualsUpdateOpts {
+  timingGrade?: '' | 'CLEAN' | 'PERFECT';
+  reentryHeatFactor?: number;
+  worldVolcanicFactor?: number;
+  worldAuroraFactor?: number;
+}
+
+const MACH_CONE_VERT = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  uniform float uFlowPhase;
+  uniform float uIntensity;
+
+  void main() {
+    vUv = uv;
+    vec3 pos = position;
+    float flutter = sin(uv.x * 24.0 + uFlowPhase * 16.0 + uv.y * 9.0) * 0.025 * uIntensity;
+    pos.x += normalize(vec2(pos.x, pos.y + 0.0001)).x * flutter;
+    pos.y += normalize(vec2(pos.x, pos.y + 0.0001)).y * flutter;
+    vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalView = normalize(normalMatrix * normal);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const MACH_CONE_FRAG = /* glsl */ `
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  uniform float uFlowPhase;
+  uniform float uIntensity;
+  uniform float uMach;
+  uniform vec3 uShockTint;
+  uniform vec3 uSunTint;
+
+  void main() {
+    if (uIntensity < 0.01) discard;
+
+    // Smooth axial bell centered across mid-aft collar so forward canopy view stays 100% clear
+    float axial = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
+    float ringEdge = smoothstep(0.0, 0.22, vUv.y) * (1.0 - smoothstep(0.68, 1.0, vUv.y));
+    float diamondWave = 0.72 + 0.28 * sin(vUv.y * (18.0 + uMach * 14.0) - uFlowPhase * 14.0 + sin(vUv.x * 12.566) * 0.9);
+    float streak = 0.80 + 0.20 * sin(vUv.x * 36.0 + uFlowPhase * 8.0);
+
+    // Grazing Fresnel rim keeps straight-through line of sight transparent
+    vec3 nView = normalize(vNormalView);
+    vec3 vDir = normalize(vViewPos);
+    float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
+    float rim = pow(1.0 - ndotv, 1.35) * 0.85 + 0.15;
+
+    float alpha = axial * ringEdge * diamondWave * streak * rim * uIntensity * 0.34;
+    if (alpha < 0.006) discard;
+
+    vec3 baseCol = mix(vec3(0.82, 0.94, 1.0), uSunTint, 0.32);
+    vec3 shockCol = mix(baseCol, uShockTint, 0.55);
+    gl_FragColor = vec4(shockCol, clamp(alpha, 0.0, 0.38));
+  }
+`;
+
 /**
  * Builds a wing-root-relative swept upper-surface suction vapor sheet aligned strictly to
  * the physical wing planform in cockpitBuilder.ts (root x = 0 .. tip x = side * spanLen).
@@ -315,6 +376,7 @@ export class AeroVisualsSystem {
   public readonly craftVaporGroup = new THREE.Group();
   public readonly surfaceWakeGroup = new THREE.Group();
   public readonly kineticStreaksGroup = new THREE.Group();
+  public readonly machConeGroup = new THREE.Group();
 
   // Tier 1, Tier 3 & Tier 4 wing-root-hinged vapor pivots (exact cockpitBuilder wing hinge alignment)
   private readonly t1LeftPivot = new THREE.Group();
@@ -336,6 +398,20 @@ export class AeroVisualsSystem {
   private readonly streakPhases = new Float32Array(KINETIC_STREAK_COUNT);
   private readonly streakSpeeds = new Float32Array(KINETIC_STREAK_COUNT);
   private streakIntensitySmooth = 0;
+
+  private readonly machConeGeo: THREE.CylinderGeometry;
+  private readonly machConeMat: THREE.ShaderMaterial;
+  private readonly machConeMesh: THREE.Mesh;
+  private readonly machConeUniforms: {
+    uFlowPhase: { value: number };
+    uIntensity: { value: number };
+    uMach: { value: number };
+    uShockTint: { value: THREE.Color };
+    uSunTint: { value: THREE.Color };
+  };
+  private machIntensitySmooth = 0;
+  private perfectStreakFlash = 0;
+  private prevTimingGrade: '' | 'CLEAN' | 'PERFECT' = '';
 
   private readonly vaporGeometries: THREE.BufferGeometry[] = [];
   private readonly leftUniforms: VaporUniformSet;
@@ -508,6 +584,33 @@ export class AeroVisualsSystem {
     this.kineticStreaksGroup.visible = false;
     this.kineticStreaksGroup.add(this.streakLines);
 
+    // Sleek Prandtl-Glauert transonic Mach shock-cone vapor collar around wings/hull (aft of canopy eye)
+    this.machConeGroup.name = 'PrandtlGlauertMachCone';
+    this.machConeUniforms = {
+      uFlowPhase: { value: 0 },
+      uIntensity: { value: 0 },
+      uMach: { value: 0.62 },
+      uShockTint: { value: new THREE.Color(0x9eeaff) },
+      uSunTint: { value: new THREE.Color(0xfff4e0) },
+    };
+    this.machConeGeo = new THREE.CylinderGeometry(2.6, 4.65, 2.35, 36, 1, true);
+    this.machConeGeo.rotateX(-Math.PI * 0.5);
+    this.machConeMat = new THREE.ShaderMaterial({
+      vertexShader: MACH_CONE_VERT,
+      fragmentShader: MACH_CONE_FRAG,
+      uniforms: this.machConeUniforms as unknown as Record<string, THREE.IUniform>,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.machConeMesh = new THREE.Mesh(this.machConeGeo, this.machConeMat);
+    this.machConeMesh.position.set(0, -0.18, 1.15);
+    this.machConeMesh.frustumCulled = false;
+    this.machConeMesh.renderOrder = 4;
+    this.machConeGroup.visible = false;
+    this.machConeGroup.add(this.machConeMesh);
+
     // Volumetric ground-effect downwash surface wake pool (single InstancedMesh draw call)
     this.wakeGeo = new THREE.SphereGeometry(1.0, 9, 7);
     this.wakeAlphaAttr = new THREE.InstancedBufferAttribute(this.wakeAlphaArray, 1);
@@ -592,6 +695,10 @@ export class AeroVisualsSystem {
     this.wakeMesh.visible = false;
     this.streakIntensitySmooth = 0;
     this.kineticStreaksGroup.visible = false;
+    this.machIntensitySmooth = 0;
+    this.machConeGroup.visible = false;
+    this.perfectStreakFlash = 0;
+    this.prevTimingGrade = '';
   }
 
   public update(
@@ -601,7 +708,8 @@ export class AeroVisualsSystem {
     surfaceY: number,
     sunDirWorld: { x: number; y: number; z: number },
     sunColor: THREE.Color,
-    dt: number
+    dt: number,
+    opts?: AeroVisualsUpdateOpts
   ): void {
     const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.08);
     this.setTier(player.tier);
@@ -658,42 +766,118 @@ export class AeroVisualsSystem {
       this.rightUniforms.uSunTint.value.copy(sunColor);
     }
 
-    // 1B. Subtle Peripheral Kinetic Mach / Speed-Line Streaks (Apex sensation, visible in Pure Flow, zero GC!)
-    const speedFrac = smoothstep(72, 165, player.aero.airspeed);
+    // 1A. Prandtl-Glauert Transonic Mach Shock-Cone Shimmer (past Mach 0.62, peaks transonically, zero view obstruction!)
+    const rawMach = player.aero.machNumber ?? player.aero.airspeed / 340.3;
+    const mach = Number.isFinite(rawMach) ? Math.max(0, rawMach) : 0;
+    const rawShock = player.aero.shockCompression ?? 0;
+    const shockComp = Number.isFinite(rawShock) ? clamp(rawShock, 0, 1) : 0;
+    const transonicRise = smoothstep(0.62, 0.94, mach);
+    const supersonicTaper = 1.0 - 0.52 * smoothstep(1.06, 1.55, mach);
+    const targetMachCone =
+      mach > 0.62
+        ? clamp(transonicRise * supersonicTaper * (0.72 + shockComp * 0.35 + (cond * 0.25)), 0, 1)
+        : 0;
+    this.machIntensitySmooth += (targetMachCone - this.machIntensitySmooth) * Math.min(1, safeDt * 6.5);
+    if (this.machIntensitySmooth > 0.015) {
+      this.machConeGroup.visible = true;
+      this.machConeUniforms.uFlowPhase.value = this.flowPhase;
+      this.machConeUniforms.uIntensity.value = this.machIntensitySmooth;
+      this.machConeUniforms.uMach.value = clamp(mach, 0.62, 2.2);
+      this.machConeUniforms.uSunTint.value.copy(sunColor);
+      if (this.currentTier === 'chronos_dart') {
+        this.machConeUniforms.uShockTint.value.setRGB(
+          0.32 + (1 - shockComp) * 0.28,
+          0.98,
+          0.74 + (1 - shockComp) * 0.22
+        );
+      } else {
+        this.machConeUniforms.uShockTint.value.setRGB(0.68, 0.92, 1.0);
+      }
+      // Subtle aft expansion cone angle sweep matching Mach angle sin(mu) ~ 1/M
+      const coneScaleXY = clamp(1.08 - smoothstep(0.85, 1.45, mach) * 0.16, 0.88, 1.12);
+      const coneScaleZ = clamp(0.95 + smoothstep(0.75, 1.35, mach) * 0.32, 0.95, 1.32);
+      this.machConeMesh.scale.set(coneScaleXY, coneScaleXY, coneScaleZ);
+    } else {
+      this.machConeGroup.visible = false;
+    }
+
+    // 1B. Dynamic Color-Shifting Peripheral Mach / Speed-Line Streaks (Apex sensation, visible in Pure Flow, zero GC!)
+    const rawTimingGrade = opts?.timingGrade ?? player.aero.timingGrade ?? '';
+    const timingGrade: '' | 'CLEAN' | 'PERFECT' =
+      rawTimingGrade === 'PERFECT' || rawTimingGrade === 'CLEAN' ? rawTimingGrade : '';
+    if (timingGrade === 'PERFECT' && this.prevTimingGrade !== 'PERFECT') {
+      this.perfectStreakFlash = 1.0;
+    } else {
+      this.perfectStreakFlash *= Math.exp(-safeDt * 2.8);
+      if (this.perfectStreakFlash < 0.01) this.perfectStreakFlash = 0;
+    }
+    this.prevTimingGrade = timingGrade;
+
+    const rawReentry = opts?.reentryHeatFactor ?? player.aero.reentryHeatFactor ?? 0;
+    const reentryGlow = Number.isFinite(rawReentry) ? clamp(rawReentry, 0, 1) : 0;
+    const rawVolcanic = opts?.worldVolcanicFactor ?? player.aero.worldVolcanicFactor ?? 0;
+    const volcanicGlow = Number.isFinite(rawVolcanic) ? clamp(rawVolcanic, 0, 1) : 0;
+    const rawAurora = opts?.worldAuroraFactor ?? player.aero.worldAuroraFactor ?? 0;
+    const auroraGlow = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
+    const chainRank = Number.isFinite(player.aero.flowChainRank) ? Math.max(0, player.aero.flowChainRank ?? 0) : 0;
+    const speedFrac = clamp(smoothstep(72, 165, player.aero.airspeed) + smoothstep(0.62, 1.05, mach) * 0.25, 0, 1);
     const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
-    const chainNorm = clamp((player.aero.flowChainRank ?? 0) / 5, 0, 1);
-    const reentryGlow = clamp(player.aero.reentryHeatFactor ?? 0, 0, 1);
-    const targetStreak = clamp(speedFrac * 0.55 + whipPulse * 0.55 + chainNorm * 0.35 + reentryGlow * 0.45, 0, 1);
+    const chainNorm = clamp(chainRank / 5, 0, 1);
+    const targetStreak = clamp(
+      speedFrac * 0.55 +
+        whipPulse * 0.55 +
+        chainNorm * 0.35 +
+        reentryGlow * 0.45 +
+        this.perfectStreakFlash * 0.42,
+      0,
+      1
+    );
     this.streakIntensitySmooth += (targetStreak - this.streakIntensitySmooth) * Math.min(1, safeDt * 7.5);
     if (this.streakIntensitySmooth > 0.02) {
       this.kineticStreaksGroup.visible = true;
       const posArr = this.streakPosArr;
       const colArr = this.streakColArr;
-      const travelRate = 1.4 + speedFrac * 2.6 + whipPulse * 1.8;
-      // Color grammar: crisp laminar cyan -> emerald (Chronos) -> golden chain -> warm reentry amber
+      const travelRate = 1.4 + speedFrac * 2.6 + whipPulse * 1.8 + this.perfectStreakFlash * 1.3;
+      // Dynamic color grammar:
+      // cool laminar cyan -> emerald (chronos_dart shock compression) -> gilded gold (chain >= 4 or PERFECT) -> incandescent orange-white (reentry > 0.25)
       let cr = 0.24;
       let cg = 0.92;
       let cb = 1.0;
-      if (reentryGlow > 0.25) {
-        cr = 1.0;
-        cg = 0.56;
-        cb = 0.22;
-      } else if (chainNorm > 0.4 || whipPulse > 0.35) {
-        cr = 1.0;
-        cg = 0.84;
-        cb = 0.42;
-      } else if (this.currentTier === 'chronos_dart') {
-        cr = 0.22;
-        cg = 0.97;
-        cb = 0.69;
+      if (this.currentTier === 'chronos_dart' || shockComp > 0.12) {
+        const emMix = this.currentTier === 'chronos_dart' ? clamp(0.68 + shockComp * 0.32, 0, 1) : shockComp;
+        cr = cr + (0.18 - cr) * emMix;
+        cg = cg + (0.98 - cg) * emMix;
+        cb = cb + (0.68 - cb) * emMix;
+      } else if (auroraGlow > 0.15) {
+        const auMix = auroraGlow * 0.42;
+        cr = cr + (0.34 - cr) * auMix;
+        cg = cg + (0.99 - cg) * auMix;
+        cb = cb + (0.86 - cb) * auMix;
+      } else if (volcanicGlow > 0.2) {
+        const voMix = volcanicGlow * 0.28;
+        cr = cr + (0.98 - cr) * voMix;
+        cg = cg + (0.64 - cg) * voMix;
+        cb = cb + (0.32 - cb) * voMix;
       }
-      const lenBase = 2.6 + speedFrac * 4.4 + whipPulse * 3.2;
+      if (chainRank >= 4 || timingGrade === 'PERFECT' || this.perfectStreakFlash > 0.18 || whipPulse > 0.35) {
+        const goldLift = timingGrade === 'PERFECT' || this.perfectStreakFlash > 0.25 ? 0.35 : 0;
+        cr = 1.0;
+        cg = 0.84 + goldLift * 0.12;
+        cb = 0.36 + goldLift * 0.36;
+      }
+      if (reentryGlow > 0.25) {
+        const whiteHot = smoothstep(0.25, 0.92, reentryGlow);
+        cr = 1.0;
+        cg = 0.54 + (0.94 - 0.54) * whiteHot;
+        cb = 0.18 + (0.82 - 0.18) * whiteHot;
+      }
+      const lenBase = 2.6 + speedFrac * 4.4 + whipPulse * 3.2 + this.perfectStreakFlash * 2.2;
       for (let i = 0; i < KINETIC_STREAK_COUNT; i++) {
         let ph = this.streakPhases[i] + safeDt * travelRate * this.streakSpeeds[i];
         if (ph > 1) ph -= Math.floor(ph);
         this.streakPhases[i] = ph;
         const ang = this.streakAngles[i];
-        const rad = this.streakRadii[i] * (1.0 - whipPulse * 0.14);
+        const rad = this.streakRadii[i] * (1.0 - whipPulse * 0.14 - this.perfectStreakFlash * 0.08);
         const sx = Math.cos(ang) * rad;
         const sy = Math.sin(ang) * rad * 0.68;
         const zHead = -18 + ph * 26;
@@ -847,6 +1031,8 @@ export class AeroVisualsSystem {
     this.rightVaporMat.dispose();
     this.streakGeo.dispose();
     this.streakMat.dispose();
+    this.machConeGeo.dispose();
+    this.machConeMat.dispose();
     this.wakeGeo.dispose();
     this.wakeMat.dispose();
   }

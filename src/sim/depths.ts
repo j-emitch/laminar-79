@@ -162,7 +162,10 @@ export function waterContact(craft: AircraftState, terrain: TerrainSample, diveH
   const minSink = CRAFT_SPECS[craft.tier].minDiveSink;
   // Require developed stick travel as well as the raw key: reject brief pulses
   // and the spring return after release without maintaining a second input timer.
-  const committed = diveHeld && craft.controls.pitch < -0.38 && !craft.decohered;
+  // When chronos_dart locks hydrofoil trim (Space), require slightly deeper dive pitch so carving skims stay crisp.
+  const hydrofoilCarving = craft.tier === 'chronos_dart' && craft.controls.signature > 0.5;
+  const divePitchCutoff = hydrofoilCarving ? -0.52 : -0.38;
+  const committed = diveHeld && craft.controls.pitch < divePitchCutoff && !craft.decohered;
   // A skip rebounds at just 2 m/s. Its damped return can never meet Stardust's
   // first-contact threshold. Require deeper stick travel to push through it.
   const pushingThrough = planing && craft.controls.pitch < -0.8 && craft.vel.y < -1;

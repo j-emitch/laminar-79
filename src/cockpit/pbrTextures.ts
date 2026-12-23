@@ -23,6 +23,34 @@ export type CwpLampKey =
   | 'ridge'
   | 'sling';
 
+export interface EngravedPlacardSpec {
+  title: string;
+  subtext?: string;
+  accentHex?: string;
+  width?: number;
+  height?: number;
+  borderTint?: string;
+  seed?: number;
+}
+
+export type InstrumentPlacardKey =
+  | 'ias'
+  | 'energy'
+  | 'aoa'
+  | 'blc'
+  | 'karman'
+  | 'sasLaw'
+  | 'coandaHalo'
+  | 'rotorTach'
+  | 'drift'
+  | 'mhdFlux'
+  | 'sculptor'
+  | 'shockCone'
+  | 'hydrofoil'
+  | 'blcManifold'
+  | 'karmanBar'
+  | 'chronosBadge';
+
 export interface CockpitPbrLibrary {
   brushedAluminum: PbrMaterialMaps;
   stitchedLeather: PbrMaterialMaps;
@@ -41,9 +69,12 @@ export interface CockpitPbrLibrary {
   vhfRxLamp: LampTexturePair;
   leftControlRailPlacard: THREE.CanvasTexture;
   rightControlRailPlacard: THREE.CanvasTexture;
+  placardRoughnessMap: THREE.CanvasTexture;
+  engravedPlacards: Record<InstrumentPlacardKey, THREE.CanvasTexture>;
 }
 
 let cachedLibrary: CockpitPbrLibrary | null = null;
+const cachedEngravedPlacards = new Map<string, THREE.CanvasTexture>();
 
 /** Fast deterministic PRNG (Mulberry32) for repeatable procedural grain. */
 function makeRng(seed: number): () => number {
@@ -1553,6 +1584,272 @@ function buildControlRailPlacard(segments: Array<{ label: string; keys: string }
 }
 
 /**
+ * 17. Disciplined Satin-Matte Anodized Placard Roughness Map (zero white specular bloom blowout).
+ * Center ~0.62 satin-matte, hairline brushing variation, subtly burnished ~0.46 perimeter edge wear.
+ */
+function buildPlacardRoughnessMap(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const rand = makeRng(197917);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Base ~0.62 roughness (158 / 255)
+    ctx.fillStyle = 'rgb(158, 158, 158)';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle burnished satin edge wear (~0.46 roughness) along chamfer perimeter
+    ctx.strokeStyle = 'rgb(118, 118, 118)';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+
+    // Fine horizontal hairline brushing roughness modulation
+    for (let i = 0; i < 240; i++) {
+      const x = rand() * w;
+      const y = rand() * h;
+      const len = 18 + rand() * 88;
+      const v = rand() > 0.5 ? 140 : 178;
+      ctx.fillStyle = `rgba(${v}, ${v}, ${v}, 0.35)`;
+      ctx.fillRect(x, y, len, 1.2);
+    }
+
+    // Light thumb/handling wear patches near corners
+    for (const [cx, cy] of [
+      [18, 18],
+      [w - 18, 18],
+      [18, h - 18],
+      [w - 18, h - 18],
+    ]) {
+      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, 22);
+      g.addColorStop(0, 'rgba(122, 122, 122, 0.45)');
+      g.addColorStop(1, 'rgba(158, 158, 158, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - 24, cy - 24, 48, 48);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 18. Warm Amber-Etched Engraved Cockpit Bezel Placard Decal Texture Helper.
+ * Cached by spec key so repeated calls across tiers/rebuilds are zero-cost.
+ * Disciplined mid-value metallic palette ensures crisp readability with zero bloom blowout.
+ */
+export function createEngravedPlacardTexture(spec: EngravedPlacardSpec): THREE.CanvasTexture {
+  const w = spec.width ?? 256;
+  const h = spec.height ?? 80;
+  const accentHex = spec.accentHex ?? '#e0b058';
+  const borderTint = spec.borderTint ?? '#8b7752';
+  const subtext = spec.subtext ?? '';
+  const seed = spec.seed ?? (197918 + spec.title.length * 131 + subtext.length * 17);
+  const cacheKey = `${w}x${h}|${spec.title}|${subtext}|${accentHex}|${borderTint}|${seed}`;
+  const existing = cachedEngravedPlacards.get(cacheKey);
+  if (existing) return existing;
+
+  const rand = makeRng(seed);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Dark anodized bronze-slate brushed plate
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+    bgGrad.addColorStop(0, '#1a1715');
+    bgGrad.addColorStop(0.5, '#121011');
+    bgGrad.addColorStop(1, '#0c0b0e');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle horizontal brushed metallic grain
+    for (let i = 0; i < Math.round((w * h) / 70); i++) {
+      const x = rand() * w;
+      const y = rand() * h;
+      const len = 18 + rand() * (w * 0.42);
+      ctx.fillStyle = rand() > 0.48 ? 'rgba(218, 196, 152, 0.045)' : 'rgba(6, 5, 8, 0.12)';
+      ctx.fillRect(x, y, len, 1);
+    }
+
+    // Subtle edge-wear metallic scuff specks along bezel rim
+    for (let i = 0; i < 28; i++) {
+      const onVert = rand() > 0.5;
+      const sx = onVert ? (rand() > 0.5 ? 2 + rand() * 5 : w - 7 + rand() * 5) : 6 + rand() * (w - 12);
+      const sy = onVert ? 6 + rand() * (h - 12) : (rand() > 0.5 ? 2 + rand() * 4 : h - 6 + rand() * 4);
+      ctx.fillStyle = 'rgba(186, 162, 118, 0.16)';
+      ctx.fillRect(sx, sy, 2 + rand() * 4, 1.2);
+    }
+
+    // Milled metallic outer border + recessed warm-amber inner hairline groove
+    ctx.strokeStyle = borderTint;
+    ctx.lineWidth = Math.max(2, h * 0.035);
+    ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
+
+    ctx.strokeStyle = accentHex;
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(8, 8, w - 16, h - 16);
+    ctx.globalAlpha = 1;
+
+    // Corner machined micro-rivets
+    const rivetInset = Math.max(9, Math.min(13, h * 0.18));
+    const rivetRad = Math.max(2.2, Math.min(3.4, h * 0.046));
+    drawCornerRivets(ctx, w, h, rivetInset, rivetRad);
+
+    // Crisp engraved warm-amber typography with subtle dark recessed drop offset
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const hasSub = subtext.length > 0;
+    const titleSize = Math.round(hasSub ? h * 0.34 : h * 0.43);
+    const titleY = hasSub ? h * 0.38 : h * 0.51;
+
+    ctx.font = `bold ${titleSize}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillStyle = 'rgba(4, 3, 5, 0.85)';
+    ctx.fillText(spec.title, w * 0.5 + 1.2, titleY + 1.4);
+    ctx.fillStyle = accentHex;
+    ctx.fillText(spec.title, w * 0.5, titleY);
+
+    if (hasSub) {
+      const subSize = Math.round(h * 0.2);
+      ctx.font = `bold ${subSize}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillStyle = 'rgba(4, 3, 5, 0.82)';
+      ctx.fillText(subtext, w * 0.5 + 1, h * 0.72 + 1);
+      ctx.fillStyle = '#b4a88e';
+      ctx.fillText(subtext, w * 0.5, h * 0.72);
+    }
+  }
+
+  const tex = finalizePlacardTexture(canvas);
+  cachedEngravedPlacards.set(cacheKey, tex);
+  return tex;
+}
+
+function buildInstrumentPlacards(): Record<InstrumentPlacardKey, THREE.CanvasTexture> {
+  return {
+    ias: createEngravedPlacardTexture({
+      title: 'IAS · MACH',
+      subtext: 'VMO 250 / M 0.82',
+      accentHex: '#e0b058',
+      borderTint: '#8e7a56',
+      seed: 197931,
+    }),
+    energy: createEngravedPlacardTexture({
+      title: 'dE/dt · SEAT G',
+      subtext: 'PK-G TELLTALE',
+      accentHex: '#e0b058',
+      borderTint: '#8e7a56',
+      seed: 197932,
+    }),
+    aoa: createEngravedPlacardTexture({
+      title: 'AOA VANE',
+      subtext: 'STALL > 15°',
+      accentHex: '#d8a64c',
+      borderTint: '#847254',
+      seed: 197933,
+    }),
+    blc: createEngravedPlacardTexture({
+      title: 'BLC SUCT',
+      subtext: 'Δα +1.8° · PUMP',
+      accentHex: '#d8a64c',
+      borderTint: '#7a887c',
+      seed: 197934,
+    }),
+    karman: createEngravedPlacardTexture({
+      title: 'KARMAN BARO',
+      subtext: '1013 → VAC',
+      accentHex: '#e2b65c',
+      borderTint: '#8c7a58',
+      seed: 197935,
+    }),
+    sasLaw: createEngravedPlacardTexture({
+      title: 'SAS · LAW',
+      subtext: 'HOLD / DIR',
+      accentHex: '#d8a850',
+      borderTint: '#80745c',
+      seed: 197936,
+    }),
+    coandaHalo: createEngravedPlacardTexture({
+      title: '8-SEC COANDA',
+      subtext: 'RIM ATTACH',
+      accentHex: '#dfae54',
+      borderTint: '#88728a',
+      seed: 197941,
+    }),
+    rotorTach: createEngravedPlacardTexture({
+      title: 'ROTOR · GYRO',
+      subtext: 'RPM / PRECESS',
+      accentHex: '#dfae54',
+      borderTint: '#8c7890',
+      seed: 197942,
+    }),
+    drift: createEngravedPlacardTexture({
+      title: 'DRIFT Q / E',
+      subtext: 'HOLONOMIC',
+      accentHex: '#e0b058',
+      borderTint: '#807090',
+      seed: 197943,
+    }),
+    mhdFlux: createEngravedPlacardTexture({
+      title: 'MHD · LORENTZ',
+      subtext: 'ΔCDi CANCEL',
+      accentHex: '#e2b254',
+      borderTint: '#a08446',
+      seed: 197951,
+    }),
+    sculptor: createEngravedPlacardTexture({
+      title: 'SCULPTOR COIL',
+      subtext: 'SPACE · RING',
+      accentHex: '#e2b254',
+      borderTint: '#a08446',
+      seed: 197952,
+    }),
+    shockCone: createEngravedPlacardTexture({
+      title: 'MACH · SHOCK',
+      subtext: 'OBLIQUE CONE',
+      accentHex: '#e2b458',
+      borderTint: '#4f8c76',
+      seed: 197961,
+    }),
+    hydrofoil: createEngravedPlacardTexture({
+      title: 'HYDROFOIL',
+      subtext: 'WATER TRIM',
+      accentHex: '#e2b458',
+      borderTint: '#488886',
+      seed: 197962,
+    }),
+    blcManifold: createEngravedPlacardTexture({
+      title: 'BLC 4-STAGE',
+      subtext: 'SUCT MANIFOLD',
+      accentHex: '#e0b056',
+      borderTint: '#4f8c76',
+      seed: 197963,
+    }),
+    karmanBar: createEngravedPlacardTexture({
+      title: 'KARMAN ALT',
+      subtext: 'EXO BREAKOUT',
+      accentHex: '#e2b458',
+      borderTint: '#8c7e4e',
+      seed: 197964,
+    }),
+    chronosBadge: createEngravedPlacardTexture({
+      title: 'CHRONOS-X',
+      subtext: 'WVR-04 · 1979',
+      accentHex: '#e4b85e',
+      borderTint: '#4b9278',
+      width: 320,
+      height: 76,
+      seed: 197965,
+    }),
+  };
+}
+
+/**
  * Returns the cached singleton library of procedural cockpit PBR texture maps.
  * Generated once on first cockpit build -> zero per-frame or tier-switch cost.
  */
@@ -1588,6 +1885,8 @@ export function getCockpitPbrMaps(): CockpitPbrLibrary {
         { label: 'SAS', keys: 'H' },
         { label: 'HGR', keys: 'ESC' },
       ]),
+      placardRoughnessMap: buildPlacardRoughnessMap(),
+      engravedPlacards: buildInstrumentPlacards(),
     };
   }
   return cachedLibrary;

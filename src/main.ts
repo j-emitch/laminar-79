@@ -1417,6 +1417,8 @@ class LaminarApp {
 
     const extSim = this.sim as ExtendedSimEngine;
     this.crtTacticalCtx.landmarks = this.sim.landmarks;
+    this.crtTacticalCtx.outerLandmarks = this.activeLandmarks;
+    this.crtTacticalCtx.waterfalls = this.sim.climate.config.waterfalls;
     this.crtTacticalCtx.thermals = this.sim.flowField.thermals;
     this.crtTacticalCtx.rings = this.sim.encounter.calibrationRings;
     this.crtTacticalCtx.orbitingBodies = extSim.gravity?.bodies ?? [];
@@ -1578,8 +1580,11 @@ class LaminarApp {
       const dx = chosenLmk.pos.x - player.pos.x;
       const dz = chosenLmk.pos.z - player.pos.z;
       const brg = formatBearing03(((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360);
+      const lmkLabel = chosenLmk.name
+        ? `${chosenLmk.name}${chosenLmk.poiTag ? ` [${chosenLmk.poiTag}]` : ''}`
+        : formatLandmarkDisplayName(chosenLmk.kind);
       parts.push(
-        `${formatLandmarkDisplayName(chosenLmk.kind)} bearing ${brg}° at ${Math.round(chosenLmkDist)}m.`
+        `${lmkLabel} bearing ${brg}° at ${Math.round(chosenLmkDist)}m.`
       );
     }
 
@@ -2276,7 +2281,7 @@ class LaminarApp {
         seqRank !== this.prevFlowChainRank ||
         seqTimer > this.prevFlowChainTimer + 0.25)
     ) {
-      this.audio.triggerSkillSequence(seqRank, seqLabel);
+      this.audio.triggerSkillSequence(seqRank, seqLabel, player.aero.timingGrade);
       if (seqLabel === 'APEX THREAD') {
         this.audio.triggerArchThread();
       }
@@ -2536,9 +2541,14 @@ class LaminarApp {
 
   private renderMissionsTab(): void {
     const panel = document.getElementById('panel-missions')!;
-    const f = flightOf(this.sim.getPlayer()!);
+    const player = this.sim.getPlayer()!;
+    const f = flightOf(player);
     panel.innerHTML = `
-      ${routeBoard(f)}
+      ${routeBoard(f, {
+        atmosphereLayer: player.aero.atmosphereLayer,
+        deltaVMs: player.aero.breakoutDeltaVMs,
+        entryCorridor: player.aero.entryCorridor,
+      })}
       <div class="card-grid">
         ${ENCOUNTERS.map((enc) => {
           const isSelected = !f.expedition && enc.id === this.currentEncounter.id;

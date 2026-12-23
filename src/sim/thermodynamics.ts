@@ -178,11 +178,14 @@ export function stepAeroThermodynamics(
 ): AeroThermoState {
   const safeT = Number.isFinite(input.tempC) ? clamp(input.tempC, -80, 70) : 15;
   const safeRh = Number.isFinite(input.humidity) ? clamp(input.humidity, 0.01, 1.0) : 0.5;
-  const safeRho = Number.isFinite(input.rho) ? clamp(input.rho, 0.08, 3.5) : 1.225;
+  const rawRho = Number.isFinite(input.rho) ? Math.max(0, input.rho) : 1.225;
+  const inVacuum = rawRho <= 1e-4;
+  const highAltFade = smoothstep(0.01, 0.12, rawRho);
+  const safeRho = clamp(rawRho, 0.08, 3.5);
   const safeV = Number.isFinite(input.airspeed) ? Math.max(0, input.airspeed) : 0;
   const safeQ = Number.isFinite(input.dynamicPressure)
     ? Math.max(0, input.dynamicPressure)
-    : 0.5 * safeRho * safeV * safeV;
+    : 0.5 * rawRho * safeV * safeV;
   const safeCl = Number.isFinite(input.cl) ? clamp(input.cl, -3.5, 3.5) : 0;
   const safePg = Number.isFinite(input.prandtlGlauertFactor)
     ? clamp(input.prandtlGlauertFactor, 1.0, 2.5)
@@ -222,11 +225,14 @@ export function stepAeroThermodynamics(
   const wingSubcoolC = dewpointC - suctionTempC;
   const tipSubcoolC = dewpointC - tipCoreTempC;
 
-  // Coherent suction vapor sheet requires meaningful dynamic speed and subcooling below dewpoint
+  // Coherent suction vapor sheet requires meaningful dynamic speed, air density, and subcooling
   const speedGate = smoothstep(28, 56, safeV);
-  const rawWingCond =
-    smoothstep(0.15, 5.2, wingSubcoolC) * speedGate * (0.38 + 0.62 * safeSep);
-  const rawTipCond = smoothstep(0.1, 4.4, tipSubcoolC) * smoothstep(24, 52, safeV);
+  const rawWingCond = inVacuum
+    ? 0
+    : smoothstep(0.15, 5.2, wingSubcoolC) * speedGate * (0.38 + 0.62 * safeSep) * highAltFade;
+  const rawTipCond = inVacuum
+    ? 0
+    : smoothstep(0.1, 4.4, tipSubcoolC) * smoothstep(24, 52, safeV) * highAltFade;
 
   // 3. Actuator-disc / Trefftz-plane induced downwash + Kelvin image-vortex surface sweep
   //    w_i = L / (rho * V_eff * (pi * b^2 / 2)), far-wake Trefftz downwash = 2 * w_i
@@ -258,11 +264,12 @@ export function stepAeroThermodynamics(
   // Low-altitude aerodynamic passage slipstream / ground-effect pressure wake over water, snow, or sand
   const passageSweep =
     smoothstep(18, 95, safeV) * safeV * (0.055 + 0.032 * clamp(absCl, 0, 2.0)) * heightAtten;
-  const surfaceDownwashMs =
-    (trefftzDownwash * heightAtten + imageVortexSweep + passageSweep) * aglFade;
+  const surfaceDownwashMs = inVacuum
+    ? 0
+    : (trefftzDownwash * heightAtten + imageVortexSweep + passageSweep) * aglFade * highAltFade;
 
   const surfaceKind =
-    safeAgl <= SURFACE_WAKE_MAX_AGL_M
+    !inVacuum && safeAgl <= SURFACE_WAKE_MAX_AGL_M
       ? classifySurfaceWakeKind(
           input.overWater,
           input.climateId,

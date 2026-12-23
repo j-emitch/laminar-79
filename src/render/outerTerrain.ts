@@ -99,6 +99,18 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
 export function outerTerrain(
   inner: THREE.Mesh, field: TerrainField, water: boolean, geo = outerGrid(inner.geometry, field, water)
 ): THREE.Mesh {
+  const mat = inner.material;
+  if (mat instanceof THREE.ShaderMaterial && mat.uniforms) {
+    if (mat.uniforms.uHasOuterTerrain) {
+      mat.uniforms.uHasOuterTerrain.value = 1.0;
+    }
+    if (mat.uniforms.uOuterExtent) {
+      mat.uniforms.uOuterExtent.value = REGION_RADIUS + 2450;
+    }
+    if (mat.uniforms.uWorldCenterXZ?.value instanceof THREE.Vector2) {
+      mat.uniforms.uWorldCenterXZ.value.set(TERRAIN_CENTER_X, TERRAIN_CENTER_Z);
+    }
+  }
   const mesh = new THREE.Mesh(geo, inner.material);
   mesh.renderOrder = inner.renderOrder;
   return mesh;

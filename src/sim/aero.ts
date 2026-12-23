@@ -2,6 +2,7 @@ import {
   clamp,
   qInvRotateVec,
   qRotateVec,
+  smoothstep,
   vAdd,
   vCross,
   vDot,
@@ -1226,7 +1227,9 @@ export class WaveriderAero implements AeroModel {
     const inducedTrim = 1 - 0.25 * sig;
     const effectiveCd = cd0Base + cdInduced * inducedTrim + cdSep + waveDrag;
 
-    const shockLiftBoost = 1 + 0.16 * sig + 0.08 * clamp(machNumber - 0.35, 0, 0.6);
+    const machTransition = smoothstep(0.35, 0.82, machNumber);
+    const transonicTrim = smoothstep(0.62, 0.88, machNumber);
+    const shockLiftBoost = 1 + 0.16 * sig * (1 + 0.25 * machTransition) + 0.065 * machTransition;
     const cl = clamp(polar.cl * shockLiftBoost * iceLiftScale, -2.3, 2.5);
 
     const liftMag = qBody * craft.wingArea * cl;
@@ -1295,11 +1298,12 @@ export class WaveriderAero implements AeroModel {
       wingWakeAsym = rightTipW - leftTipW;
     }
 
-    // Crisp control authority with propulsion crispness, SAS/TRIM-HOLD law & lagged tail downwash pitch trim
+    // Crisp control authority with propulsion crispness, SAS/TRIM-HOLD law, transonic damping & lagged tail downwash pitch trim
     const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBody);
     const qCapped = clamp(qBody, 0, 14000);
     const authority = 1 + clamp(qCapped / 5400, 0.38, 1.55);
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.9, 0, 0.6);
+    const transonicDamp = 1 + 0.18 * transonicTrim;
     const crispMult = 1 + (prop?.controlCrispness ?? 0);
     const pitchCmd = clamp(
       craft.controls.pitch * crispMult + lawAug.pitch + airTrimPitch * TRIM_PITCH_BIAS,
@@ -1309,14 +1313,18 @@ export class WaveriderAero implements AeroModel {
     const rollCmd = clamp(craft.controls.roll * crispMult + lawAug.roll, -1.34, 1.34);
     const yawCmd = clamp(craft.controls.yaw + lawAug.yaw, -1.3, 1.3);
     const downwashPitchTrim = nextTailDownwash * qCapped * 0.42;
+    const machCenterShift = -0.18 * transonicTrim * alpha * qCapped;
 
     const torqueBody = vec3(
       pitchCmd * 8800 * authority -
-        craft.omega.x * (3900 + qCapped * 0.34) * highAoADamp -
+        craft.omega.x * (3900 + qCapped * 0.34) * highAoADamp * transonicDamp -
         alpha * qCapped * 0.92 +
+        machCenterShift +
         downwashPitchTrim,
       -yawCmd * 6800 * authority - craft.omega.y * (3300 + qCapped * 0.3) - beta * qCapped * 1.35,
-      -rollCmd * 11200 * authority - craft.omega.z * (4100 + qCapped * 0.36) + wingWakeAsym * 360
+      -rollCmd * 11200 * authority -
+        craft.omega.z * (4100 + qCapped * 0.36) * transonicDamp +
+        wingWakeAsym * 360
     );
 
     // Asymmetric port/starboard wing separation & aeroelastic response
@@ -1462,7 +1470,11 @@ export function blendWaterWrench(
   const area = baseArea * (1 + 1.6 * flap - 0.56 * sheath - 0.42 * hydrofoil);
   const drag = 0.5 * 1025 * area * speed;
   const drive = (controls.throttle + boost * 0.85) * baseDrive;
-  const sideRate = velvet ? 1.15 - 0.7 * Math.abs(controls.yaw) : chronos ? 1.95 : 1.8;
+  const sideRate = velvet
+    ? 1.15 - 0.7 * Math.abs(controls.yaw)
+    : chronos
+      ? 1.95 + hydrofoil * 0.85
+      : 1.8;
   const normalRate = 1.2 + Math.min(2.4, speed * 0.038) + flap * 1.4 + jets + hydrofoil * 0.9;
   const poweredBody = vec3(
     velvet ? controls.yaw * drive * (1.1 + jets) : 0,
@@ -1473,7 +1485,7 @@ export function blendWaterWrench(
     -rel.x * (drag + mass * sideRate),
     -rel.y * (drag + mass * normalRate) +
       flap * Math.min(8500, speed * speed * 4) +
-      hydrofoil * Math.min(9200, speed * speed * 3.2),
+      hydrofoil * Math.min(9800, speed * speed * 3.4),
     -rel.z * drag
   );
   const world = qRotateVec(quat, vAdd(passive, poweredBody));
@@ -1487,10 +1499,11 @@ export function blendWaterWrench(
   const bank = holding ? controls._holdBankRad ?? 0 : 0;
   const pitchError = vertical.z + Math.sin(pitch);
   const bankError = vertical.x + Math.sin(bank) * Math.cos(pitch);
-  const rollGain = chronos ? 1.68 + hydrofoil * 0.25 : 1.48;
+  const yawGain = chronos ? 0.86 + hydrofoil * 0.22 : 0.72;
+  const rollGain = chronos ? 1.68 + hydrofoil * 0.34 : 1.48;
   const torque = vec3(
     inertia.x * 8 * (pitchRate * (controls.pitch + tab) + 1.48 * pitchError - omega.x),
-    inertia.y * 6 * (-(velvet ? 0 : 0.72 * controls.yaw) + 0.55 * vertical.x - omega.y),
+    inertia.y * 6 * (-(velvet ? 0 : yawGain * controls.yaw) + 0.55 * vertical.x - omega.y),
     inertia.z * 7 * (-rollGain * controls.roll - 1.25 * bankError - omega.z)
   );
   wrench.forceWorld = vLerp(wrench.forceWorld, world, wet);

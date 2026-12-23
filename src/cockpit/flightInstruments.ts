@@ -16,6 +16,77 @@ const destinations: Record<FlightWorld, string> = {
   free_flight: 'GAIA',
 };
 
+export function worldShortLabel(world: FlightWorld): string {
+  return destinations[world];
+}
+
+export function atmosphereLayerLabel(
+  craft?: Readonly<AircraftState>,
+  karmanAltitudeM?: number
+): 'TROPO' | 'STRATO' | 'MESO' | 'EXOSPHERE' {
+  const raw = craft?.aero.atmosphereLayer;
+  if (raw === 'EXOSPHERE') return 'EXOSPHERE';
+  if (raw === 'MESOSPHERE') return 'MESO';
+  if (raw === 'STRATOSPHERE') return 'STRATO';
+  if (raw === 'TROPOSPHERE') return 'TROPO';
+  const karman = Math.max(
+    200,
+    karmanAltitudeM ?? craft?.flight?.karmanAltitudeM ?? SPACE_ALTITUDE
+  );
+  const frac = clamp(
+    craft?.aero.karmanFraction ?? (craft ? craft.pos.y / karman : 0),
+    0,
+    2
+  );
+  if (frac >= 0.95) return 'EXOSPHERE';
+  if (frac >= 0.62) return 'MESO';
+  if (frac >= 0.3) return 'STRATO';
+  return 'TROPO';
+}
+
+export function entryCorridorLabel(
+  craft?: Readonly<AircraftState>
+): 'OPTIMAL' | 'STEEP' | 'SHALLOW' {
+  const raw = craft?.aero.entryCorridor;
+  if (raw === 'OPTIMAL' || raw === 'STEEP' || raw === 'SHALLOW') return raw;
+  if (!craft) return 'OPTIMAL';
+  const vy = craft.vel.y;
+  if (vy < -4) {
+    const vHoriz = Math.max(1, Math.hypot(craft.vel.x, craft.vel.z));
+    const fpaDeg = (Math.atan2(-vy, vHoriz) * 180) / Math.PI;
+    if (fpaDeg > 34) return 'STEEP';
+    if (fpaDeg < 9) return 'SHALLOW';
+  }
+  return 'OPTIMAL';
+}
+
+export function breakoutDeltaVMs(
+  craft?: Readonly<AircraftState>,
+  karmanAltitudeM?: number
+): number {
+  const raw = craft?.aero.breakoutDeltaVMs;
+  if (raw !== undefined && Number.isFinite(raw)) {
+    return Math.max(0, raw);
+  }
+  if (!craft) return 0;
+  const karman = Math.max(
+    200,
+    karmanAltitudeM ?? craft.flight?.karmanAltitudeM ?? SPACE_ALTITUDE
+  );
+  const dh = Math.max(0, karman - craft.pos.y);
+  if (dh <= 1) return 0;
+  const g = Math.max(1.5, finite(craft.aero.localG, 1) * 9.80665);
+  const climbCredit = Math.max(0, craft.vel.y) * 0.45;
+  return Math.max(0, Math.sqrt(2 * g * dh) - climbCredit);
+}
+
+export function breakoutDeltaVLabel(
+  craft?: Readonly<AircraftState>,
+  karmanAltitudeM?: number
+): string {
+  return `${Math.round(breakoutDeltaVMs(craft, karmanAltitudeM))} m/s`;
+}
+
 export function routeLabel(flight?: Readonly<FlightState>): string {
   const dest = flight?.targetWorld ?? flight?.destination;
   if (!dest) return '';
@@ -104,6 +175,13 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
   // current lesson rejected the bank. Never invite ignition over a retry.
   const releaseReady = !hazard && !recovering && air && !aero?.boostOverheated &&
     flight?.carve === 'released' && (!flight.cue || flight.cue === 'TAP N · BOOST');
+  const karmanM = flight?.karmanAltitudeM ?? SPACE_ALTITUDE;
+  const karmanFraction = clamp(
+    finite(aero?.karmanFraction, craft ? craft.pos.y / Math.max(200, karmanM) : 0),
+    0,
+    1.5
+  );
+  const reentryHeat = clamp(finite(aero?.reentryHeatFactor, finite(flight?.reentryHeat, 0)), 0, 1);
   return {
     flight, hull, seat, air, wet, near, stalled, blackout, overload, hazard,
     // retryApproach replaces the control state while retaining craft, chart
@@ -119,6 +197,14 @@ export function instruments(signals: SimSignals, craft?: AircraftState) {
     reserve: flight && Number.isFinite(flight.reserve) ? clamp(flight.reserve, 0, 1) : null,
     // Legacy whipPrimed also fires while holding back pressure.
     carve: flight?.carve ?? 'ready',
+    agsmActive: !!aero?.agsmActive,
+    motorSteadiness: clamp(finite(aero?.motorSteadiness, 1), 0, 1),
+    timingGrade: aero?.timingGrade ?? '',
+    karmanFraction,
+    reentryHeat,
+    atmosphereLayer: atmosphereLayerLabel(craft, karmanM),
+    entryCorridor: entryCorridorLabel(craft),
+    breakoutDeltaV: breakoutDeltaVMs(craft, karmanM),
   };
 }
 

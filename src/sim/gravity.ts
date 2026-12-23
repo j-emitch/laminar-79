@@ -189,8 +189,15 @@ export class GravityField {
    */
   public airDensity(altitudeY: number): number {
     const h = Math.max(0, Number.isFinite(altitudeY) ? altitudeY : 0);
-    const scaleH = Math.max(500, this.system.atmosphereScaleHeight);
-    return Math.max(0.01, this.system.seaLevelDensity) * Math.exp(-h / scaleH);
+    const scaleH =
+      Number.isFinite(this.system.atmosphereScaleHeight) && this.system.atmosphereScaleHeight > 0
+        ? Math.max(500, this.system.atmosphereScaleHeight)
+        : 8500;
+    const rho0 =
+      Number.isFinite(this.system.seaLevelDensity) && this.system.seaLevelDensity > 0
+        ? Math.max(0.01, this.system.seaLevelDensity)
+        : 1.225;
+    return rho0 * Math.exp(-h / scaleH);
   }
 
   /**
@@ -205,10 +212,17 @@ export class GravityField {
 
     // 1. Primary planet downward gravity with realistic inverse-square altitude falloff:
     //    g(y) = g_0 * (R / (R + y))^2
-    const R = Math.max(1000, this.system.planetRadiusMeters);
+    const R =
+      Number.isFinite(this.system.planetRadiusMeters) && this.system.planetRadiusMeters > 0
+        ? Math.max(1000, this.system.planetRadiusMeters)
+        : 6_371_000;
     const h = Math.max(0, py);
     const altRatio = R / (R + h);
-    const gPlanet = Math.max(0, this.system.surfaceGravity) * altRatio * altRatio;
+    const surfG =
+      Number.isFinite(this.system.surfaceGravity) && this.system.surfaceGravity >= 0
+        ? this.system.surfaceGravity
+        : STANDARD_GRAVITY;
+    const gPlanet = surfG * altRatio * altRatio;
 
     let ax = 0;
     let ay = -gPlanet;

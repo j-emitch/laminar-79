@@ -3575,9 +3575,41 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
 
     if (kind === 'ias') {
       // 0..300 KT mapped across -135 deg .. +135 deg
-      drawArc(-135, -81, r - 8, 7, 'rgba(255, 62, 165, 0.78)'); // 0..60 KT stall risk
-      drawArc(-81, 63, r - 8, 7, 'rgba(0, 245, 255, 0.72)'); // 60..220 KT laminar cruise
-      drawArc(63, 135, r - 8, 7, 'rgba(255, 209, 102, 0.85)'); // 220..300 KT overdrive
+      drawArc(-135, -81, r - 8, 7, 'rgba(255, 62, 165, 0.72)'); // 0..60 KT stall risk
+      drawArc(-81, 63, r - 8, 7, 'rgba(0, 224, 240, 0.68)'); // 60..220 KT laminar cruise
+      drawArc(63, 90, r - 8, 7, 'rgba(224, 176, 88, 0.78)'); // 220..250 KT caution amber
+
+      // Crisp alternating crimson / warm-cream diagonal VMO/MMO barber-pole band (250..300 KT)
+      const bpSteps = 10;
+      const bpSpan = 135 - 90;
+      for (let s = 0; s < bpSteps; s++) {
+        const d0 = 90 + (s / bpSteps) * bpSpan;
+        const d1 = 90 + ((s + 1) / bpSteps) * bpSpan;
+        drawArc(d0, d1, r - 7, 9, s % 2 === 0 ? '#c93042' : '#d2c9b4');
+      }
+
+      // Inner Mach calibration reference arc (M 0.2 .. M 0.85)
+      drawArc(-95, 128, r - 29, 1.8, 'rgba(218, 172, 82, 0.42)');
+      ctx.font = 'bold 10px ui-monospace, SFMono-Regular, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const mTick of [0.2, 0.4, 0.6, 0.8]) {
+        const ktEq = mTick * 340.3 * 1.94384 * 0.45; // Compact calibrated sub-scale marker spacing
+        const deg = -135 + clamp(ktEq / 300, 0, 1) * 270;
+        const ang = -Math.PI * 0.5 + (deg * Math.PI) / 180;
+        ctx.strokeStyle = '#d8a64c';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(ang) * (r - 31), cy + Math.sin(ang) * (r - 31));
+        ctx.lineTo(cx + Math.cos(ang) * (r - 24), cy + Math.sin(ang) * (r - 24));
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(220, 180, 96, 0.85)';
+        ctx.fillText(
+          `M.${Math.round(mTick * 10)}`,
+          cx + Math.cos(ang) * (r - 52),
+          cy + Math.sin(ang) * (r - 52)
+        );
+      }
 
       ctx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
       ctx.textAlign = 'center';
@@ -3587,8 +3619,15 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
         const deg = -135 + (kt / 300) * 270;
         const ang = -Math.PI * 0.5 + (deg * Math.PI) / 180;
         const isMajor = kt % 50 === 0;
+        const isPole = kt >= 250;
         const inner = isMajor ? r - 22 : r - 13;
-        ctx.strokeStyle = isMajor ? '#d8f8ff' : 'rgba(180, 225, 255, 0.5)';
+        ctx.strokeStyle = isPole
+          ? kt % 20 === 0
+            ? '#d94858'
+            : '#ddd4be'
+          : isMajor
+            ? '#d0e6ee'
+            : 'rgba(170, 212, 232, 0.48)';
         ctx.lineWidth = isMajor ? 2.6 : 1.3;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
@@ -3597,17 +3636,17 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
 
         if (isMajor) {
           const lr = r - 38;
-          ctx.fillStyle = kt <= 50 ? '#ff6ec0' : kt >= 250 ? '#ffd166' : '#c8f6ff';
+          ctx.fillStyle = kt <= 50 ? '#e868ad' : kt >= 250 ? '#d85662' : '#bddde8';
           ctx.fillText(String(kt), cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr);
         }
       }
 
-      ctx.fillStyle = '#00f5ff';
-      ctx.font = 'bold 17px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#00d8ec';
+      ctx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
       ctx.fillText('IAS', cx, cy - 26);
-      ctx.fillStyle = 'rgba(255, 209, 102, 0.85)';
-      ctx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('KNOTS', cx, cy + 44);
+      ctx.fillStyle = 'rgba(224, 176, 88, 0.88)';
+      ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText('KNOTS · VMO 250', cx, cy + 44);
     } else {
       // Right Dual Dial: Outer = Vertical Energy Rate dE/dt (-30..+30 m/s, 0 at 12 o'clock)
       // Inner arc = Protected seat load (±16g)
@@ -3623,7 +3662,7 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
       for (const gTick of [-16, -12, -8, -4, 0, 1, 4, 8, 12, 16]) {
         const gDeg = seatDialDegrees(gTick);
         const gAng = -Math.PI * 0.5 + (gDeg * Math.PI) / 180;
-        ctx.strokeStyle = gTick === 1 ? '#00f5ff' : '#ffffff';
+        ctx.strokeStyle = gTick === 1 ? '#00f5ff' : '#d6dce4';
         ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(gAng) * (r - 36), cy + Math.sin(gAng) * (r - 36));
@@ -3640,7 +3679,7 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
         const ang = -Math.PI * 0.5 + (deg * Math.PI) / 180;
         const isMajor = er % 10 === 0;
         const inner = isMajor ? r - 21 : r - 13;
-        ctx.strokeStyle = isMajor ? '#ffe9a8' : 'rgba(180, 225, 255, 0.45)';
+        ctx.strokeStyle = isMajor ? '#e4d49c' : 'rgba(170, 212, 232, 0.45)';
         ctx.lineWidth = isMajor ? 2.4 : 1.2;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
@@ -3649,18 +3688,18 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
 
         if (isMajor) {
           const lr = r - 44;
-          ctx.fillStyle = er > 0 ? '#ffd166' : er < 0 ? '#ff6ec0' : '#00f5ff';
+          ctx.fillStyle = er > 0 ? '#e4b85e' : er < 0 ? '#e868ad' : '#00d8ec';
           const label = er > 0 ? `+${er}` : String(er);
           ctx.fillText(label, cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr);
         }
       }
 
-      ctx.fillStyle = '#ffd166';
+      ctx.fillStyle = '#e4b85e';
       ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
       ctx.fillText('dE/dt', cx, cy - 22);
-      ctx.fillStyle = '#00f5ff';
-      ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('SEAT ±16g', cx, cy + 44);
+      ctx.fillStyle = '#00d8ec';
+      ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText('SEAT ±16g · PK', cx, cy + 44);
     }
   }
 
@@ -3668,6 +3707,330 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
+  return tex;
+}
+
+const cachedCustomDialTextures = new Map<string, THREE.CanvasTexture>();
+
+/** Compact beveled anodized plate hosting a warm amber-etched engraved placard decal (zero bloom blowout). */
+function makeEngravedPlacardMesh(
+  tex: THREE.CanvasTexture,
+  pbr: CockpitPbrLibrary,
+  width: number,
+  height: number,
+  backingMat: THREE.Material
+): THREE.Group {
+  const g = new THREE.Group();
+  const backing = new THREE.Mesh(
+    new THREE.BoxGeometry(width + 0.004, height + 0.003, 0.0032),
+    backingMat
+  );
+  backing.castShadow = false;
+  backing.receiveShadow = true;
+
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    roughnessMap: pbr.placardRoughnessMap,
+    metalness: 0.34,
+    roughness: 1.0,
+    envMapIntensity: 0.34,
+  });
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(width, height), faceMat);
+  face.position.z = 0.0018;
+  face.receiveShadow = true;
+  g.add(backing, face);
+  return g;
+}
+
+/** T1 Karman Atmospheric-Barometer Dial Face (`VAC` at lower-left dropping from `1013` at lower-right). */
+function createBarometerDialTexture(): THREE.CanvasTexture {
+  const key = 'karman_baro';
+  const hit = cachedCustomDialTextures.get(key);
+  if (hit) return hit;
+
+  const size = 192;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const r = size * 0.44;
+    const bg = ctx.createRadialGradient(cx, cy, 8, cx, cy, r + 10);
+    bg.addColorStop(0, '#0f131b');
+    bg.addColorStop(0.84, '#080b10');
+    bg.addColorStop(1, '#040509');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    const drawArc = (d0: number, d1: number, rad: number, lw: number, col: string) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, -Math.PI * 0.5 + (d0 * Math.PI) / 180, -Math.PI * 0.5 + (d1 * Math.PI) / 180);
+      ctx.stroke();
+    };
+    // 0 (VAC) at -128 deg -> 1.0 (1013 hPa) at +128 deg
+    drawArc(-128, -58, r - 8, 6, 'rgba(56, 224, 168, 0.72)'); // Exosphere / Karman VAC band
+    drawArc(-58, 36, r - 8, 6, 'rgba(56, 192, 224, 0.62)'); // Stratosphere / Mesosphere
+    drawArc(36, 128, r - 8, 6, 'rgba(218, 172, 82, 0.72)'); // Troposphere sea-level
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 16; i++) {
+      const f = i / 16;
+      const deg = -128 + f * 256;
+      const ang = -Math.PI * 0.5 + (deg * Math.PI) / 180;
+      const maj = i % 4 === 0;
+      ctx.strokeStyle = i <= 4 ? '#4ce4aa' : maj ? '#d8c8a2' : 'rgba(180, 198, 212, 0.48)';
+      ctx.lineWidth = maj ? 2.4 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * (maj ? r - 18 : r - 12), cy + Math.sin(ang) * (maj ? r - 18 : r - 12));
+      ctx.lineTo(cx + Math.cos(ang) * (r - 3), cy + Math.sin(ang) * (r - 3));
+      ctx.stroke();
+    }
+
+    ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillStyle = '#4ce4aa';
+    ctx.fillText('VAC', cx - 34, cy + 32);
+    ctx.fillStyle = '#e0b058';
+    ctx.fillText('1013', cx + 32, cy + 32);
+    ctx.fillStyle = '#a8d4e0';
+    ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('hPa', cx, cy - 30);
+    ctx.fillStyle = '#9aa8b4';
+    ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('BARO', cx, cy + 50);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  cachedCustomDialTextures.set(key, tex);
+  return tex;
+}
+
+/** T2 Avrocar Rotor Tachometer & Gyro-Precession Dial Face. */
+function createRotorTachDialTexture(): THREE.CanvasTexture {
+  const key = 'rotor_tach';
+  const hit = cachedCustomDialTextures.get(key);
+  if (hit) return hit;
+
+  const size = 192;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const r = size * 0.44;
+    const bg = ctx.createRadialGradient(cx, cy, 8, cx, cy, r + 10);
+    bg.addColorStop(0, '#181028');
+    bg.addColorStop(0.84, '#0c0818');
+    bg.addColorStop(1, '#06040c');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    const drawArc = (d0: number, d1: number, rad: number, lw: number, col: string) => {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, -Math.PI * 0.5 + (d0 * Math.PI) / 180, -Math.PI * 0.5 + (d1 * Math.PI) / 180);
+      ctx.stroke();
+    };
+    drawArc(-125, 45, r - 8, 6, 'rgba(0, 212, 232, 0.65)'); // Normal RPM band
+    drawArc(45, 95, r - 8, 6, 'rgba(224, 176, 88, 0.72)'); // High rotor RPM
+    drawArc(95, 125, r - 8, 6, 'rgba(220, 68, 148, 0.78)'); // Max shroud RPM
+    // Inner precession wobble arc
+    drawArc(-115, 115, r - 26, 3.2, 'rgba(182, 128, 224, 0.45)');
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 12; i++) {
+      const deg = -125 + (i / 12) * 250;
+      const ang = -Math.PI * 0.5 + (deg * Math.PI) / 180;
+      const maj = i % 3 === 0;
+      ctx.strokeStyle = i >= 10 ? '#e46ca8' : maj ? '#dfd0ea' : 'rgba(188, 168, 212, 0.52)';
+      ctx.lineWidth = maj ? 2.5 : 1.2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ang) * (maj ? r - 18 : r - 12), cy + Math.sin(ang) * (maj ? r - 18 : r - 12));
+      ctx.lineTo(cx + Math.cos(ang) * (r - 3), cy + Math.sin(ang) * (r - 3));
+      ctx.stroke();
+      if (maj) {
+        ctx.font = 'bold 15px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = i >= 9 ? '#e46ca8' : '#d2c2e4';
+        ctx.fillText(String(i), cx + Math.cos(ang) * (r - 34), cy + Math.sin(ang) * (r - 34));
+      }
+    }
+    ctx.fillStyle = '#00d8ec';
+    ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('RPM×1k', cx, cy + 44);
+    ctx.fillStyle = '#e0b058';
+    ctx.font = 'bold 10px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('GYRO', cx, cy - 26);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  cachedCustomDialTextures.set(key, tex);
+  return tex;
+}
+
+/** T4 Oblique Mach Shock-Cone Dial Face (twin cone angle grid μ = arcsin(1/M)). */
+function createMachConeDialTexture(): THREE.CanvasTexture {
+  const key = 'mach_cone';
+  const hit = cachedCustomDialTextures.get(key);
+  if (hit) return hit;
+
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const r = size * 0.45;
+    const bg = ctx.createRadialGradient(cx, cy, 10, cx, cy, r + 12);
+    bg.addColorStop(0, '#0b201c');
+    bg.addColorStop(0.84, '#061210');
+    bg.addColorStop(1, '#030808');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle concentric emerald radar/shock rings
+    ctx.strokeStyle = 'rgba(56, 224, 168, 0.2)';
+    ctx.lineWidth = 1.4;
+    for (const rr of [0.35, 0.62, 0.9]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Centerline vertical axis from nose vertex near top
+    const apexY = cy - r * 0.56;
+    ctx.strokeStyle = 'rgba(0, 212, 232, 0.28)';
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(cx, apexY);
+    ctx.lineTo(cx, cy + r * 0.72);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Reference oblique cone fan ticks (Mach 1.0, 1.4, 2.0)
+    const refMachs = [1.0, 1.4, 2.0];
+    ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const m of refMachs) {
+      const halfCone = Math.asin(Math.min(1, 1 / m)) * 0.72;
+      const len = r * 1.18;
+      ctx.strokeStyle = m >= 1.4 ? 'rgba(224, 176, 88, 0.36)' : 'rgba(56, 224, 168, 0.34)';
+      ctx.lineWidth = 1.4;
+      for (const s of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(cx, apexY);
+        ctx.lineTo(cx + s * Math.sin(halfCone) * len, apexY + Math.cos(halfCone) * len);
+        ctx.stroke();
+      }
+      ctx.fillStyle = m >= 2.0 ? '#e0b058' : '#4ce4aa';
+      ctx.fillText(`M${m.toFixed(1)}`, cx, apexY + Math.cos(halfCone) * len * 0.88);
+    }
+
+    // Outer Mach rim scale (0.0 .. 2.2)
+    ctx.strokeStyle = 'rgba(56, 224, 168, 0.58)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 6, Math.PI * 0.18, Math.PI * 0.82);
+    ctx.stroke();
+    ctx.fillStyle = '#e0b058';
+    ctx.font = 'bold 15px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('SHOCK CONE', cx, cy + r * 0.74);
+    ctx.fillStyle = '#4ce4aa';
+    ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('μ = arcsin(1/M)', cx, cy - r * 0.74);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  cachedCustomDialTextures.set(key, tex);
+  return tex;
+}
+
+/** T4 Hydrofoil Trim Attitude Dial Face (artificial waterline horizon + trim angle ticks). */
+function createHydrofoilDialTexture(): THREE.CanvasTexture {
+  const key = 'hydrofoil_trim';
+  const hit = cachedCustomDialTextures.get(key);
+  if (hit) return hit;
+
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const r = size * 0.45;
+    const bg = ctx.createRadialGradient(cx, cy, 8, cx, cy, r + 12);
+    bg.addColorStop(0, '#0a1e24');
+    bg.addColorStop(0.55, '#071418');
+    bg.addColorStop(1, '#040a0e');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle lower aqua sea-surface hemisphere shading below waterline
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 4, 0, Math.PI, false);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(0, 178, 212, 0.16)';
+    ctx.fill();
+    ctx.restore();
+
+    // Waterline datum bar
+    ctx.strokeStyle = 'rgba(0, 224, 240, 0.65)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.82, cy);
+    ctx.lineTo(cx + r * 0.82, cy);
+    ctx.stroke();
+
+    // Trim pitch/clearance ladder ticks
+    ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let step = -2; step <= 2; step++) {
+      if (step === 0) continue;
+      const ty = cy - step * 24;
+      const halfW = Math.abs(step) === 2 ? 32 : 20;
+      ctx.strokeStyle = step > 0 ? 'rgba(56, 224, 168, 0.6)' : 'rgba(0, 212, 232, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - halfW, ty);
+      ctx.lineTo(cx + halfW, ty);
+      ctx.stroke();
+      ctx.fillStyle = '#9cd8d2';
+      ctx.fillText(step > 0 ? `+${step * 5}°` : `${step * 5}°`, cx - halfW - 6, ty);
+    }
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#4ce4aa';
+    ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('HYDROFOIL', cx, cy - r * 0.68);
+    ctx.fillStyle = '#00d8ec';
+    ctx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('WATERLINE', cx, cy + r * 0.68);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  cachedCustomDialTextures.set(key, tex);
   return tex;
 }
 
@@ -4186,9 +4549,40 @@ function buildSolDrifterCockpit(
     primaryPivot.add(primaryBlade);
     g.add(primaryPivot);
 
-    // Secondary shorter G-Load needle for the right Energy/G-load dial
+    // Secondary shorter G-Load needle + resettable red mechanical peak-G telltale needle (energy dial)
     let secondaryPivot: THREE.Group | undefined;
     let secondaryNeedleMat: THREE.MeshStandardMaterial | undefined;
+    let telltalePivot: THREE.Group | undefined;
+    let telltaleResetBtn: THREE.Mesh | undefined;
+    if (kind === 'ias') {
+      // 3D physical alternating crimson / warm-ivory barber-pole bezel nibs spanning 250..300 KT (90°..135°)
+      const poleRedMat = new THREE.MeshStandardMaterial({
+        color: 0xc42838,
+        emissive: 0x6a1018,
+        emissiveIntensity: 0.24,
+        metalness: 0.32,
+        roughness: 0.44,
+      });
+      const poleIvoryMat = new THREE.MeshStandardMaterial({
+        color: 0xc8c0aa,
+        metalness: 0.22,
+        roughness: 0.56,
+      });
+      const poleNibGeo = new THREE.BoxGeometry(0.0046, 0.0085, 0.0038);
+      for (let p = 0; p < 10; p++) {
+        const deg = 90 + ((p + 0.5) / 10) * 45;
+        const rad = (deg * Math.PI) / 180;
+        const nib = new THREE.Mesh(poleNibGeo, p % 2 === 0 ? poleRedMat : poleIvoryMat);
+        nib.position.set(Math.sin(rad) * 0.068, Math.cos(rad) * 0.068, 0.0085);
+        nib.rotation.z = -rad;
+        g.add(nib);
+      }
+      // Subtle engraved Mach index marker bezel stud at M 0.8 position
+      const machStud = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.009, 0.0045), goldTrimMat);
+      machStud.position.set(0.068, 0.0, 0.009);
+      machStud.rotation.z = Math.PI * 0.5;
+      g.add(machStud);
+    }
     if (kind === 'energy') {
       secondaryNeedleMat = new THREE.MeshStandardMaterial({
         color: 0x00d8ec,
@@ -4205,10 +4599,59 @@ function buildSolDrifterCockpit(
       secBlade.position.y = 0.014;
       secondaryPivot.add(secBlade);
       g.add(secondaryPivot);
+
+      // Resettable mechanical crimson peak-G telltale needle riding just behind glass
+      const telltaleMat = new THREE.MeshStandardMaterial({
+        color: 0xd02638,
+        emissive: 0x8e1824,
+        emissiveIntensity: 0.36,
+        metalness: 0.35,
+        roughness: 0.42,
+      });
+      telltalePivot = new THREE.Group();
+      telltalePivot.position.z = 0.0138;
+      const ttStem = new THREE.Mesh(new THREE.BoxGeometry(0.002, 0.056, 0.0016), telltaleMat);
+      ttStem.position.y = 0.025;
+      const ttFlag = new THREE.Mesh(new THREE.ConeGeometry(0.0046, 0.0095, 3), telltaleMat);
+      ttFlag.position.set(0, 0.053, 0.0005);
+      ttFlag.rotation.z = Math.PI;
+      const ttPin = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0036, 0.0042, 10), goldTrimMat);
+      ttPin.rotation.x = Math.PI * 0.5;
+      ttPin.position.z = 0.0012;
+      telltalePivot.add(ttStem, ttFlag, ttPin);
+      g.add(telltalePivot);
+
+      // Physical knurled brass push-to-reset telltale knob on lower-right bezel flange
+      const resetCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.0082, 0.008, 10), darkRecessMat);
+      resetCollar.rotation.x = Math.PI * 0.5;
+      resetCollar.position.set(0.058, -0.058, 0.007);
+      telltaleResetBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.0048, 0.0052, 0.011, 10), goldTrimMat);
+      telltaleResetBtn.rotation.x = Math.PI * 0.5;
+      telltaleResetBtn.position.set(0.058, -0.058, 0.012);
+      g.add(resetCollar, telltaleResetBtn);
     }
 
+    // Warm amber-etched engraved cockpit placard decal directly beneath dial bezel
+    const placard = makeEngravedPlacardMesh(
+      kind === 'ias' ? pbr.engravedPlacards.ias : pbr.engravedPlacards.energy,
+      pbr,
+      0.098,
+      0.028,
+      darkRecessMat
+    );
+    placard.position.set(0, -0.088, 0.007);
+    g.add(placard);
+
     root.add(g);
-    return { group: g, primaryPivot, primaryNeedleMat, secondaryPivot, secondaryNeedleMat };
+    return {
+      group: g,
+      primaryPivot,
+      primaryNeedleMat,
+      secondaryPivot,
+      secondaryNeedleMat,
+      telltalePivot,
+      telltaleResetBtn,
+    };
   };
 
   // Raised slightly and tucked crisply beside the CRT hood so BOTH dials stay 100% unobstructed above the yoke!
@@ -4597,6 +5040,15 @@ function buildSolDrifterCockpit(
   sasNeedle.position.y = 0.006;
   sasNeedlePivot.add(sasNeedle);
   annuncGroup.add(govLamp, sasLamp, sasNeedlePivot);
+  const sasPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.sasLaw,
+    pbr,
+    0.072,
+    0.02,
+    darkRecessMat
+  );
+  sasPlacard.position.set(0, -0.028, 0.004);
+  annuncGroup.add(sasPlacard);
 
   // --- Tutorial Focus Highlight Bezels (zero cost when hidden) ---
   const focusPlaceholders: FocusMap = {};
@@ -4634,29 +5086,89 @@ function buildSolDrifterCockpit(
   root.add(fpmFocus);
   focusPlaceholders.fpm = fpmFocus;
 
-  // Unique T1 Physical Aux Gauges: AoA/VSI Vane Dial (left-low), BLC Suction Gauge (left-up), Karman Pressure Dial (right-low)
+  // Unique T1 Physical Aux Gauges: AoA Vane Dial (left-mid), BLC Suction Gauge (left-low, clear of CWP!),
+  // and Karman Atmospheric Barometer Dial (right-mid, dropping cleanly toward VAC!)
   const t1AuxBezelMat = new THREE.MeshStandardMaterial({
     color: 0x9ea8b8,
-    map: shared.pbr.brushedAluminum.map,
-    roughnessMap: shared.pbr.brushedAluminum.roughnessMap,
+    map: pbr.brushedAluminum.map,
+    roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.78,
-    roughness: 0.32,
-    envMapIntensity: 0.56,
+    roughness: 0.34,
+    envMapIntensity: 0.54,
   });
-  const t1AoaGauge = createMiniNeedleDial(t1AuxBezelMat, 0x07101c, 0x00f5ff, 0.026);
-  t1AoaGauge.group.position.set(-0.376, -0.228, -0.652);
+  const t1AoaGauge = createMiniNeedleDial(t1AuxBezelMat, 0x07101c, 0x00d8ec, 0.026);
+  t1AoaGauge.group.position.set(-0.388, -0.226, -0.648);
   t1AoaGauge.group.rotation.set(-0.18, 0.30, 0);
+  const aoaPlacard = makeEngravedPlacardMesh(pbr.engravedPlacards.aoa, pbr, 0.056, 0.016, darkRecessMat);
+  aoaPlacard.position.set(0, -0.036, 0.004);
+  t1AoaGauge.group.add(aoaPlacard);
   root.add(t1AoaGauge.group);
 
-  const t1BlcGauge = createMiniBarGauge(t1AuxBezelMat, 0.056, 0.015, 0x38f8b0);
-  t1BlcGauge.group.position.set(-0.365, -0.156, -0.648);
+  // Shrouded BLC Suction Manifold Gauge (repositioned cleanly below t1AoaGauge -> zero CWP overlap!)
+  const t1BlcGauge = createMiniBarGauge(t1AuxBezelMat, 0.046, 0.016, 0x38f8b0);
+  t1BlcGauge.group.position.set(-0.388, -0.304, -0.638);
   t1BlcGauge.group.rotation.set(-0.18, 0.30, 0);
+  const t1BlcTickGeo = new THREE.BoxGeometry(0.021, 0.0016, 0.002);
+  for (let t = 0; t < 5; t++) {
+    const tick = new THREE.Mesh(t1BlcTickGeo, t === 4 ? goldTrimMat : chromeMat);
+    tick.position.set(0, -0.018 + t * 0.009, 0.0092);
+    t1BlcGauge.group.add(tick);
+  }
+  const t1BlcPumpLedMat = new THREE.MeshStandardMaterial({
+    color: 0x1a3030,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.06,
+    roughness: 0.28,
+  });
+  const t1BlcPumpLed = new THREE.Mesh(new THREE.SphereGeometry(0.0046, 10, 8), t1BlcPumpLedMat);
+  t1BlcPumpLed.position.set(0, 0.032, 0.007);
+  const t1BlcLedCollar = new THREE.Mesh(new THREE.TorusGeometry(0.0052, 0.0012, 6, 14), goldTrimMat);
+  t1BlcLedCollar.position.set(0, 0.032, 0.006);
+  const blcPlacard = makeEngravedPlacardMesh(pbr.engravedPlacards.blc, pbr, 0.062, 0.018, darkRecessMat);
+  blcPlacard.position.set(0, -0.036, 0.004);
+  t1BlcGauge.group.add(t1BlcPumpLed, t1BlcLedCollar, blcPlacard);
   root.add(t1BlcGauge.group);
 
-  const t1KarmanGauge = createMiniNeedleDial(t1AuxBezelMat, 0x07101c, 0xffd166, 0.026);
-  t1KarmanGauge.group.position.set(0.368, -0.228, -0.652);
-  t1KarmanGauge.group.rotation.set(-0.18, -0.30, 0);
-  root.add(t1KarmanGauge.group);
+  // Bespoke T1 Karman Atmospheric-Barometer Dial (1013 hPa -> drops smoothly counter-clockwise toward VAC!)
+  const t1KarmanGroup = new THREE.Group();
+  t1KarmanGroup.position.set(0.386, -0.236, -0.648);
+  t1KarmanGroup.rotation.set(-0.18, -0.30, 0);
+  const kBaroCase = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.034, 0.018, 22), darkRecessMat);
+  kBaroCase.rotation.x = Math.PI * 0.5;
+  kBaroCase.position.z = -0.009;
+  const kBaroBezel = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.0038, 8, 24), t1AuxBezelMat);
+  const kBaroInnerRing = new THREE.Mesh(new THREE.TorusGeometry(0.0265, 0.0014, 6, 22), goldTrimMat);
+  kBaroInnerRing.position.z = 0.0015;
+  const kBaroFace = new THREE.Mesh(
+    new THREE.CircleGeometry(0.027, 24),
+    new THREE.MeshBasicMaterial({ map: createBarometerDialTexture(), color: 0xcce0ee })
+  );
+  kBaroFace.position.z = 0.0008;
+  const t1BaroNeedlePivot = new THREE.Group();
+  t1BaroNeedlePivot.position.z = 0.0038;
+  const t1BaroNeedleMat = new THREE.MeshStandardMaterial({
+    color: 0xe2b658,
+    emissive: 0xe2b658,
+    emissiveIntensity: 0.72,
+    roughness: 0.28,
+  });
+  const kBaroBlade = new THREE.Mesh(new THREE.BoxGeometry(0.0024, 0.023, 0.0016), t1BaroNeedleMat);
+  kBaroBlade.position.y = 0.009;
+  const kBaroHub = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.0044, 0.0034, 10), goldTrimMat);
+  kBaroHub.rotation.x = Math.PI * 0.5;
+  t1BaroNeedlePivot.add(kBaroBlade, kBaroHub);
+  const t1VacLedMat = new THREE.MeshStandardMaterial({
+    color: 0x162e26,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.06,
+    roughness: 0.26,
+  });
+  const t1VacLed = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 8), t1VacLedMat);
+  t1VacLed.position.set(-0.024, -0.024, 0.005);
+  const kBaroPlacard = makeEngravedPlacardMesh(pbr.engravedPlacards.karman, pbr, 0.064, 0.018, darkRecessMat);
+  kBaroPlacard.position.set(0, -0.041, 0.004);
+  t1KarmanGroup.add(kBaroCase, kBaroBezel, kBaroInnerRing, kBaroFace, t1BaroNeedlePivot, t1VacLed, kBaroPlacard);
+  root.add(t1KarmanGroup);
 
   // Hide all focus meshes initially
   focusCtrl.setFocus(null, 0);
@@ -4680,6 +5192,10 @@ function buildSolDrifterCockpit(
     rightThumbFire: 0,
   };
   let triggerAnim = 0;
+  let peakAbsG = 1;
+  let peakIdleTimer = 0;
+  let telltaleResetting = false;
+  let resetBtnAnim = 0;
 
   return {
     root,
@@ -4731,7 +5247,7 @@ function buildSolDrifterCockpit(
 
       if (energyDial.secondaryPivot && energyDial.secondaryNeedleMat) {
         const rawGLoad = panel.seat;
-        const gClockRad = seatDialDegrees(rawGLoad) * Math.PI / 180;
+        const gClockRad = (seatDialDegrees(rawGLoad) * Math.PI) / 180;
         energyDial.secondaryPivot.rotation.z = -gClockRad;
         const gHex =
           panel.overload || panel.blackout
@@ -4741,6 +5257,42 @@ function buildSolDrifterCockpit(
               : 0x00f5ff;
         energyDial.secondaryNeedleMat.color.setHex(gHex);
         energyDial.secondaryNeedleMat.emissive.setHex(gHex);
+
+        // Resettable red mechanical peak-G telltale needle (tracks |gLoad|, drops softly on auto-trim/reset or idle)
+        const safeDt = clamp(dt, 0.001, 0.05);
+        const absG = clamp(Math.abs(rawGLoad), 0, 16);
+        const thrNow = clamp(craft.controls.throttleLever ?? craft.controls.throttle, 0, 1);
+        const floorG = Math.max(1, absG);
+        if (absG > peakAbsG) {
+          peakAbsG = absG;
+          peakIdleTimer = 0;
+          telltaleResetting = false;
+        }
+        if (craft.controls.trimResetPulse) {
+          telltaleResetting = true;
+          resetBtnAnim = 1.0;
+        }
+        if (telltaleResetting) {
+          peakAbsG += (floorG - peakAbsG) * (1 - Math.exp(-safeDt * 5.2));
+          if (Math.abs(peakAbsG - floorG) < 0.06) {
+            peakAbsG = floorG;
+            telltaleResetting = false;
+          }
+        } else if ((!panel.air || thrNow < 0.05) && Math.abs(absG - 1) < 0.3 && !panel.hazard) {
+          peakIdleTimer += safeDt;
+          if (peakIdleTimer > 2.6) {
+            peakAbsG += (floorG - peakAbsG) * (1 - Math.exp(-safeDt * 0.45));
+          }
+        } else {
+          peakIdleTimer = 0;
+        }
+        if (energyDial.telltalePivot) {
+          energyDial.telltalePivot.rotation.z = -(seatDialDegrees(peakAbsG) * Math.PI) / 180;
+        }
+        if (energyDial.telltaleResetBtn) {
+          resetBtnAnim = Math.max(0, resetBtnAnim - safeDt * 4.5);
+          energyDial.telltaleResetBtn.position.z = 0.012 - resetBtnAnim * 0.0048;
+        }
       }
 
       // 2. Spinning Pitch-Trim Wheel & Trim Position Index
@@ -4835,16 +5387,43 @@ function buildSolDrifterCockpit(
       sasLampMat.emissiveIntensity = 0.25 + sasAuth * 1.85;
       sasNeedlePivot.rotation.z = 0.78 - sasAuth * 1.56;
 
-      // 6B. Unique T1 Physical Aux Gauges: AoA/VSI vane, Boundary-Layer Suction & Karman pressure dial
+      // 6B. Unique T1 Physical Aux Gauges: AoA Vane, BLC Suction Manifold & Karman Atmospheric Barometer
       const aoaNorm = clamp((craft.aero.alpha + 0.26) / 0.52, 0, 1);
-      const aoaHex = craft.aero.isStalled ? 0xff3ea5 : craft.aero.alpha > 0.19 ? 0xffd166 : 0x00f5ff;
+      const aoaHex = craft.aero.isStalled ? 0xff3ea5 : craft.aero.alpha > 0.19 ? 0xffd166 : 0x00d8ec;
       t1AoaGauge.setValue(aoaNorm, aoaHex, 0.78);
-      const blcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
-      const blcVal = blcOn ? clamp(craft.aero.boundaryLayerSuction ?? 0.85, 0.15, 1) : 0.08;
-      t1BlcGauge.setFill(blcVal, blcOn ? 0x38f8b0 : 0x264452, blcOn ? 0.92 : 0.18);
+
+      const blcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
+      const blcActive = Boolean(craft.aero.suctionPumpActive);
+      const blcReading = clamp(
+        craft.aero.boundaryLayerSuction ?? (blcActive ? 0.86 : blcFitted ? 0.22 : 0.0),
+        0,
+        1
+      );
+      const blcCol = blcActive ? 0x38f8b0 : blcFitted ? 0xd8a64c : 0x223842;
+      t1BlcGauge.setFill(
+        Math.max(0.05, blcReading),
+        blcCol,
+        blcActive ? 0.84 : blcFitted ? 0.42 : 0.14
+      );
+      t1BlcPumpLedMat.color.setHex(blcCol);
+      t1BlcPumpLedMat.emissive.setHex(blcCol);
+      t1BlcPumpLedMat.emissiveIntensity = blcActive
+        ? 0.76 + 0.1 * Math.sin(signals.simTime * 5.2)
+        : blcFitted
+          ? 0.34
+          : 0.06;
+
       const kAlt = craft.flight?.karmanAltitudeM ?? 1400;
       const kFrac = clamp(craft.aero.karmanFraction ?? craft.pos.y / Math.max(1, kAlt), 0, 1);
-      t1KarmanGauge.setValue(kFrac, kFrac > 0.72 ? 0x38f8b0 : 0xffd166, 0.78 + kFrac * 0.22);
+      // Pressure drops counter-clockwise from 1013 hPa (+128 deg right) smoothly toward VAC (-128 deg left)
+      const baroFrac = clamp(1 - kFrac, 0, 1);
+      const baroClockRad = ((-128 + baroFrac * 256) * Math.PI) / 180;
+      t1BaroNeedlePivot.rotation.z = -baroClockRad;
+      const baroHex = kFrac > 0.74 ? 0x38f8b0 : kFrac > 0.35 ? 0x4ccce6 : 0xe2b658;
+      t1BaroNeedleMat.color.setHex(baroHex);
+      t1BaroNeedleMat.emissive.setHex(baroHex);
+      t1BaroNeedleMat.emissiveIntensity = 0.68 + kFrac * 0.2;
+      t1VacLedMat.emissiveIntensity = kFrac > 0.74 ? 0.76 + 0.12 * Math.sin(signals.simTime * 7) : 0.06;
 
       // 7. Pure cockpit-local matrix composition for rock-solid IK hands (zero world-matrix lag!)
       yokePivot.updateMatrix();
@@ -5379,67 +5958,208 @@ function buildVelvetSaucerCockpit(
   t2SasJewel.position.set(0.225, -0.135, -0.648);
   root.add(t2SasJewel);
 
-  // Unique T2 Physical Aux Gauges: 8-sector Coanda LED Halo Ring, Gyro-Sync Precession Gauge,
-  // Holonomic Lateral Drift Vector Needle, and Boundary-Layer Suction Pressure Lamp
+  // Unique T2 Physical Aux Gauges: Shrouded 8-sector Coanda LED Halo Ring, Mechanical Rotor Tachometer /
+  // Gyro-Precession Twin-Needle Dial, Horizontal Holonomic Q/E Lateral Drift Bar & Jeweled BLC Suction Lamp
   const t2AuxChromeMat = new THREE.MeshStandardMaterial({
     color: 0xa292d4,
+    map: pbr.brushedAluminum.map,
+    roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.78,
-    roughness: 0.30,
+    roughness: 0.34,
     envMapIntensity: 0.56,
   });
+  const t2DarkHousingMat = new THREE.MeshStandardMaterial({
+    color: 0x120b1f,
+    metalness: 0.44,
+    roughness: 0.62,
+    envMapIntensity: 0.32,
+  });
+
   const coandaHaloGroup = new THREE.Group();
   coandaHaloGroup.position.set(0, -0.354, -0.574);
   coandaHaloGroup.rotation.x = -0.52;
+  // Curved dark optical bezel arc & satin-chrome rim framing the 8 Coanda sector lamps
+  const haloBackArc = new THREE.Mesh(
+    new THREE.TorusGeometry(0.088, 0.0085, 6, 26, Math.PI * 0.82),
+    t2DarkHousingMat
+  );
+  haloBackArc.scale.set(1.0, 0.32, 1.0);
+  haloBackArc.rotation.z = Math.PI * 0.09;
+  haloBackArc.position.set(0, -0.004, -0.003);
+  coandaHaloGroup.add(haloBackArc);
+
   const coandaHaloSegMats: THREE.MeshStandardMaterial[] = [];
-  const coandaSegGeo = new THREE.BoxGeometry(0.018, 0.0045, 0.0055);
+  const coandaSegGeo = new THREE.BoxGeometry(0.017, 0.0052, 0.006);
+  const coandaBaffleGeo = new THREE.BoxGeometry(0.0022, 0.009, 0.0075);
   for (let i = 0; i < 8; i++) {
-    const ang = -1.2 + (i / 7) * 2.4;
+    const ang = -1.18 + (i / 7) * 2.36;
     const mat = new THREE.MeshStandardMaterial({
-      color: 0x00f5ff,
-      emissive: 0x00f5ff,
-      emissiveIntensity: 0.78,
-      roughness: 0.24,
+      color: 0x00d8ec,
+      emissive: 0x00d8ec,
+      emissiveIntensity: 0.72,
+      roughness: 0.26,
     });
     const seg = new THREE.Mesh(coandaSegGeo, mat);
-    seg.position.set(Math.sin(ang) * 0.088, 0.022 * Math.cos(ang), 0);
+    seg.position.set(Math.sin(ang) * 0.086, 0.022 * Math.cos(ang), 0.001);
     seg.rotation.z = -ang * 0.45;
     coandaHaloGroup.add(seg);
     coandaHaloSegMats.push(mat);
+
+    if (i < 7) {
+      const midAng = -1.18 + ((i + 0.5) / 7) * 2.36;
+      const baffle = new THREE.Mesh(coandaBaffleGeo, t2AuxChromeMat);
+      baffle.position.set(Math.sin(midAng) * 0.086, 0.022 * Math.cos(midAng), 0.0015);
+      baffle.rotation.z = -midAng * 0.45;
+      coandaHaloGroup.add(baffle);
+    }
   }
+  const coandaPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.coandaHalo,
+    pbr,
+    0.068,
+    0.016,
+    t2DarkHousingMat
+  );
+  coandaPlacard.position.set(0, -0.008, 0.006);
+  coandaHaloGroup.add(coandaPlacard);
   root.add(coandaHaloGroup);
 
-  const t2GyroGauge = createMiniNeedleDial(t2AuxChromeMat, 0x160f28, 0xff3ea5, 0.022);
-  t2GyroGauge.group.position.set(0.278, -0.145, -0.642);
-  t2GyroGauge.group.rotation.set(-0.20, -0.26, 0);
-  root.add(t2GyroGauge.group);
+  // Mechanical Avrocar Rotor Tachometer / Gyro-Precession Twin-Needle Dial + SYNC LED
+  const t2RotorGroup = new THREE.Group();
+  t2RotorGroup.position.set(0.282, -0.145, -0.642);
+  t2RotorGroup.rotation.set(-0.20, -0.26, 0);
+  const t2RotorCase = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.032, 0.018, 22), t2DarkHousingMat);
+  t2RotorCase.rotation.x = Math.PI * 0.5;
+  t2RotorCase.position.z = -0.009;
+  const t2RotorBezel = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.0038, 8, 24), t2AuxChromeMat);
+  const t2RotorFace = new THREE.Mesh(
+    new THREE.CircleGeometry(0.0255, 22),
+    new THREE.MeshBasicMaterial({ map: createRotorTachDialTexture(), color: 0xd0d8e8 })
+  );
+  t2RotorFace.position.z = 0.0008;
+  // Primary tachometer RPM needle
+  const t2RpmPivot = new THREE.Group();
+  t2RpmPivot.position.z = 0.0034;
+  const t2RpmMat = new THREE.MeshStandardMaterial({
+    color: 0x00d8ec,
+    emissive: 0x00d8ec,
+    emissiveIntensity: 0.72,
+    roughness: 0.28,
+  });
+  const t2RpmBlade = new THREE.Mesh(new THREE.BoxGeometry(0.0024, 0.021, 0.0016), t2RpmMat);
+  t2RpmBlade.position.y = 0.0085;
+  t2RpmPivot.add(t2RpmBlade);
+  // Secondary shorter gyro-precession needle (calms near 0 when counterRotatingRotor upgrade installed!)
+  const t2PrecessPivot = new THREE.Group();
+  t2PrecessPivot.position.z = 0.0052;
+  const t2PrecessMat = new THREE.MeshStandardMaterial({
+    color: 0xff3ea5,
+    emissive: 0xff3ea5,
+    emissiveIntensity: 0.72,
+    roughness: 0.28,
+  });
+  const t2PrecessBlade = new THREE.Mesh(new THREE.BoxGeometry(0.0028, 0.014, 0.0016), t2PrecessMat);
+  t2PrecessBlade.position.y = 0.0055;
+  const t2RotorHub = new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0042, 0.0038, 10), goldMat);
+  t2RotorHub.rotation.x = Math.PI * 0.5;
+  t2PrecessPivot.add(t2PrecessBlade, t2RotorHub);
+  const t2SyncLedMat = new THREE.MeshStandardMaterial({
+    color: 0x162e26,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.06,
+    roughness: 0.28,
+  });
+  const t2SyncLed = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 8), t2SyncLedMat);
+  t2SyncLed.position.set(0.024, 0.022, 0.004);
+  const t2RotorPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.rotorTach,
+    pbr,
+    0.062,
+    0.017,
+    t2DarkHousingMat
+  );
+  t2RotorPlacard.position.set(0, -0.039, 0.004);
+  t2RotorGroup.add(t2RotorCase, t2RotorBezel, t2RotorFace, t2RpmPivot, t2PrecessPivot, t2SyncLed, t2RotorPlacard);
+  root.add(t2RotorGroup);
 
+  // Crisp Horizontal Bi-Directional Holonomic Q/E Lateral Drift Bar + Beta Bead
   const t2DriftPivot = new THREE.Group();
   t2DriftPivot.position.set(0, -0.342, -0.556);
-  const t2DriftBase = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.008, 0.01), t2AuxChromeMat);
-  const t2DriftNeedleMat = new THREE.MeshStandardMaterial({
-    color: 0x00f5ff,
-    emissive: 0x00f5ff,
-    emissiveIntensity: 0.9,
+  t2DriftPivot.rotation.x = -0.32;
+  const t2DriftHousing = new THREE.Mesh(new THREE.BoxGeometry(0.104, 0.016, 0.01), t2AuxChromeMat);
+  const t2DriftWell = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.009, 0.0112), t2DarkHousingMat);
+  const t2DriftZeroTick = new THREE.Mesh(new THREE.BoxGeometry(0.0024, 0.014, 0.0125), goldMat);
+  // Graduated L/R lateral ticks
+  const t2TickGeoSm = new THREE.BoxGeometry(0.0014, 0.006, 0.012);
+  for (const s of [-1, 1]) {
+    for (const frac of [0.33, 0.66, 1.0]) {
+      const tk = new THREE.Mesh(t2TickGeoSm, t2AuxChromeMat);
+      tk.position.set(s * frac * 0.042, 0.0045, 0.0);
+      t2DriftPivot.add(tk);
+    }
+  }
+  const t2DriftBarGeo = new THREE.BoxGeometry(0.042, 0.0056, 0.004);
+  t2DriftBarGeo.translate(0.021, 0, 0);
+  const t2DriftRightMat = new THREE.MeshStandardMaterial({
+    color: 0x00d8ec,
+    emissive: 0x00d8ec,
+    emissiveIntensity: 0.72,
+    roughness: 0.26,
+  });
+  const t2DriftLeftMat = new THREE.MeshStandardMaterial({
+    color: 0x00d8ec,
+    emissive: 0x00d8ec,
+    emissiveIntensity: 0.72,
+    roughness: 0.26,
+  });
+  const t2DriftBarR = new THREE.Mesh(t2DriftBarGeo, t2DriftRightMat);
+  t2DriftBarR.position.set(0.001, 0, 0.0058);
+  const t2DriftBarL = new THREE.Mesh(t2DriftBarGeo, t2DriftLeftMat);
+  t2DriftBarL.position.set(-0.001, 0, 0.0058);
+  t2DriftBarL.rotation.z = Math.PI;
+  const t2DriftBeadMat = new THREE.MeshStandardMaterial({
+    color: 0xe2b658,
+    emissive: 0xe2b658,
+    emissiveIntensity: 0.72,
     roughness: 0.24,
   });
-  const t2DriftNeedle = new THREE.Mesh(new THREE.ConeGeometry(0.005, 0.022, 8), t2DriftNeedleMat);
-  t2DriftNeedle.position.set(0, 0.008, 0.006);
-  t2DriftNeedle.rotation.x = -Math.PI * 0.5;
-  t2DriftPivot.add(t2DriftBase, t2DriftNeedle);
+  const t2DriftBead = new THREE.Mesh(new THREE.BoxGeometry(0.0042, 0.011, 0.005), t2DriftBeadMat);
+  t2DriftBead.position.set(0, 0, 0.0066);
+  const t2DriftPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.drift,
+    pbr,
+    0.056,
+    0.014,
+    t2DarkHousingMat
+  );
+  t2DriftPlacard.position.set(0, -0.016, 0.004);
+  t2DriftPivot.add(t2DriftHousing, t2DriftWell, t2DriftZeroTick, t2DriftBarR, t2DriftBarL, t2DriftBead, t2DriftPlacard);
   root.add(t2DriftPivot);
 
+  // Hooded Jeweled BLC Suction Lamp + Engraved Tag
   const t2BlcLampMat = new THREE.MeshStandardMaterial({
-    color: 0x1f3640,
+    color: 0x1a3034,
     emissive: 0x38f8b0,
-    emissiveIntensity: 0.08,
+    emissiveIntensity: 0.06,
     roughness: 0.24,
   });
-  const t2BlcBezel = new THREE.Mesh(new THREE.TorusGeometry(0.009, 0.0022, 8, 16), t2AuxChromeMat);
-  const t2BlcLamp = new THREE.Mesh(new THREE.SphereGeometry(0.0072, 10, 8), t2BlcLampMat);
+  const t2BlcHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.0125, 0.012, 14), t2DarkHousingMat);
+  t2BlcHousing.rotation.x = Math.PI * 0.5;
+  t2BlcHousing.position.z = -0.004;
+  const t2BlcBezel = new THREE.Mesh(new THREE.TorusGeometry(0.01, 0.0024, 8, 16), goldMat);
+  const t2BlcLamp = new THREE.Mesh(new THREE.SphereGeometry(0.0078, 12, 10), t2BlcLampMat);
+  const t2BlcPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.blc,
+    pbr,
+    0.052,
+    0.015,
+    t2DarkHousingMat
+  );
+  t2BlcPlacard.position.set(0, -0.022, 0.002);
   const t2BlcGroup = new THREE.Group();
-  t2BlcGroup.position.set(-0.225, -0.145, -0.642);
+  t2BlcGroup.position.set(-0.228, -0.145, -0.642);
   t2BlcGroup.rotation.set(-0.20, 0.24, 0);
-  t2BlcGroup.add(t2BlcBezel, t2BlcLamp);
+  t2BlcGroup.add(t2BlcHousing, t2BlcBezel, t2BlcLamp, t2BlcPlacard);
   root.add(t2BlcGroup);
 
   // --- Tutorial Focus Bezels ---
@@ -5643,24 +6363,84 @@ function buildVelvetSaucerCockpit(
       t2TrimBarMat.emissiveIntensity = (craft.controls.trimRateDir ?? 0) !== 0 ? 2.1 : 1.25;
       t2SasMat.emissiveIntensity = 0.3 + clamp(craft.controls.sasAuthority ?? 0, 0, 1) * 1.8;
 
-      // 4B. 3D 8-Sector Coanda Halo Ring, Gyro-Sync Precession Dial, Holonomic Drift Vector & BLC Lamp
+      // 4B. 3D 8-Sector Coanda Halo Ring (with live per-sector detachment flicker!),
+      //     Mechanical Rotor Tachometer / Gyro-Precession Twin-Needle Dial, Holonomic Q/E Drift Bar & BLC Lamp
       for (let i = 0; i < 8; i++) {
         const sVal = clamp(craft.aero.coandaSectors[i] ?? 1, 0, 1);
-        const sHex = sVal < 0.55 ? 0xff3ea5 : sVal > 0.85 && sig > 0.25 ? 0xffd166 : 0x00f5ff;
+        const detSev = clamp((0.72 - sVal) / 0.55, 0, 1);
+        const detFlicker =
+          detSev > 0.02
+            ? 0.45 +
+              0.55 *
+                (0.5 +
+                  0.5 *
+                    Math.sin(signals.simTime * (26 + i * 7.3) + i * 1.9) *
+                    Math.cos(signals.simTime * (17 + i * 3.1)))
+            : 1.0;
+        const sHex =
+          sVal < 0.55
+            ? 0xff3ea5
+            : sVal < 0.74
+              ? 0xf0a830
+              : sVal > 0.85 && sig > 0.25
+                ? 0xffd166
+                : 0x00d8ec;
         coandaHaloSegMats[i].color.setHex(sHex);
         coandaHaloSegMats[i].emissive.setHex(sHex);
-        coandaHaloSegMats[i].emissiveIntensity = 0.26 + sVal * 0.72;
+        coandaHaloSegMats[i].emissiveIntensity = (0.24 + sVal * 0.62) * (1 - detSev * (1 - detFlicker));
       }
-      const gyroNorm = counterSync ? 0.14 : clamp(precessMag / 0.9, 0, 1);
-      t2GyroGauge.setValue(gyroNorm, counterSync ? 0x00f5ff : precessMag > 0.45 ? 0xff3ea5 : 0xffd166, 0.8);
-      const driftAngle = clamp(-(yaw * 0.75 + beta * 1.8), -0.95, 0.95);
-      t2DriftNeedle.rotation.z = driftAngle;
-      t2DriftNeedle.position.x = clamp((yaw * 0.45 + beta * 0.9) * 0.024, -0.022, 0.022);
-      const t2DriftHex = Math.abs(beta) > 0.13 ? 0xff3ea5 : Math.abs(yaw) > 0.25 ? 0xffd166 : 0x00f5ff;
-      t2DriftNeedleMat.color.setHex(t2DriftHex);
-      t2DriftNeedleMat.emissive.setHex(t2DriftHex);
-      const t2BlcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
-      t2BlcLampMat.emissiveIntensity = t2BlcOn ? 0.85 + 0.15 * Math.sin(signals.simTime * 6) : 0.08;
+
+      // Rotor Tachometer (RPM) + Gyro-Precession needle (calms strongly with counterRotatingRotor!)
+      const rpmJitter =
+        (counterSync ? 0.008 : 0.055) *
+        Math.sin(signals.simTime * 21.3) *
+        (0.35 + precessMag * 0.9);
+      const rpmNorm = clamp((isGliding ? 0.16 : 0.34 + thr * 0.62) + rpmJitter, 0.04, 1);
+      const rpmClockRad = ((-125 + rpmNorm * 250) * Math.PI) / 180;
+      t2RpmPivot.rotation.z = -rpmClockRad;
+      const rpmHex = rpmNorm > 0.86 ? 0xff3ea5 : rpmNorm > 0.68 ? 0xe0b058 : 0x00d8ec;
+      t2RpmMat.color.setHex(rpmHex);
+      t2RpmMat.emissive.setHex(rpmHex);
+
+      const gyroNorm = counterSync
+        ? clamp(0.06 + precessMag * 0.18, 0.04, 0.22)
+        : clamp(precessMag / 0.85, 0.04, 1);
+      const precessClockRad = ((-115 + gyroNorm * 230) * Math.PI) / 180;
+      t2PrecessPivot.rotation.z = -precessClockRad;
+      const precHex = counterSync ? 0x38f8b0 : precessMag > 0.45 ? 0xff3ea5 : 0xe0b058;
+      t2PrecessMat.color.setHex(precHex);
+      t2PrecessMat.emissive.setHex(precHex);
+      t2SyncLedMat.emissiveIntensity = counterSync ? 0.78 : 0.06;
+
+      // Horizontal Bi-Directional Holonomic Q/E Lateral Drift Bar + Beta Sideslip Bead
+      const leftMag = clamp(-yaw, 0, 1);
+      const rightMag = clamp(yaw, 0, 1);
+      t2DriftBarL.scale.x = Math.max(0.03, leftMag);
+      t2DriftBarR.scale.x = Math.max(0.03, rightMag);
+      const yawCol = Math.abs(yaw) > 0.65 ? 0xffd166 : 0x00d8ec;
+      t2DriftLeftMat.color.setHex(leftMag > 0.04 ? yawCol : 0x163844);
+      t2DriftLeftMat.emissive.setHex(leftMag > 0.04 ? yawCol : 0x163844);
+      t2DriftLeftMat.emissiveIntensity = leftMag > 0.04 ? 0.42 + leftMag * 0.42 : 0.08;
+      t2DriftRightMat.color.setHex(rightMag > 0.04 ? yawCol : 0x163844);
+      t2DriftRightMat.emissive.setHex(rightMag > 0.04 ? yawCol : 0x163844);
+      t2DriftRightMat.emissiveIntensity = rightMag > 0.04 ? 0.42 + rightMag * 0.42 : 0.08;
+      t2DriftBead.position.x = clamp(beta * 0.16, -0.042, 0.042);
+      const beadHex = Math.abs(beta) > 0.13 ? 0xff3ea5 : 0xe2b658;
+      t2DriftBeadMat.color.setHex(beadHex);
+      t2DriftBeadMat.emissive.setHex(beadHex);
+
+      // Glowing BLC Suction Lamp (reads suctionPumpActive / boundaryLayerSuction / upgrade standby)
+      const t2BlcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
+      const t2BlcActive = Boolean(craft.aero.suctionPumpActive);
+      const t2BlcLevel = clamp(craft.aero.boundaryLayerSuction ?? (t2BlcActive ? 0.85 : 0), 0, 1);
+      const t2BlcCol = t2BlcActive ? 0x38f8b0 : t2BlcFitted ? 0xd8a64c : 0x1a3034;
+      t2BlcLampMat.color.setHex(t2BlcCol);
+      t2BlcLampMat.emissive.setHex(t2BlcCol);
+      t2BlcLampMat.emissiveIntensity = t2BlcActive
+        ? 0.62 + t2BlcLevel * 0.24 + 0.08 * Math.sin(signals.simTime * 5.8)
+        : t2BlcFitted
+          ? 0.34
+          : 0.06;
 
       // 5. Pure cockpit-local matrix transform for twin-gimbal IK hands
       leftGimbal.pivot.updateMatrix();
@@ -6194,37 +6974,134 @@ function buildStardustCockpit(
   const t3SlipBar = new THREE.Group();
   t3SlipBar.position.set(0, -0.352, -0.605);
 
-  // Unique T3 Physical Aux Gauges: MHD Plasma-Sheath Flux Bar, BLC Suction Flow Bar & Vortex-Ring Sculptor Collar
+  // Unique T3 Physical Aux Gauges: Curved 3D MHD Lorentz Plasma-Sheath Flux Arc + Induced-Drag Cancellation
+  // Prism Bar, Faceted BLC Suction Flow Bar & 3-Coil Vortex-Ring Sculptor Capacitor wrapping vortexPillar
   const t3AuxGoldMat = new THREE.MeshStandardMaterial({
     color: 0xc8a452,
-    metalness: 0.80,
-    roughness: 0.30,
-    envMapIntensity: 0.58,
+    map: pbr.brushedAluminum.map,
+    roughnessMap: pbr.brushedAluminum.roughnessMap,
+    metalness: 0.78,
+    roughness: 0.34,
+    envMapIntensity: 0.56,
   });
-  const t3MhdBar = createMiniBarGauge(t3AuxGoldMat, 0.068, 0.015, 0x00f5ff);
+
+  // Left Bayesian/MHD bay: induced-drag cancellation prism bar framed by 3D Lorentz plasma-sheath flux arc
+  const t3MhdBar = createMiniBarGauge(t3AuxGoldMat, 0.068, 0.015, 0x00d8ec);
   t3MhdBar.group.position.set(-0.222, -0.312, -0.635);
   t3MhdBar.group.rotation.set(-0.24, 0.22, 0);
+  const mhdTickGeo = new THREE.BoxGeometry(0.02, 0.0016, 0.002);
+  for (let t = 0; t < 5; t++) {
+    const tk = new THREE.Mesh(mhdTickGeo, t === 2 ? goldMat : t3AuxGoldMat);
+    tk.position.set(0, -0.024 + t * 0.012, 0.009);
+    t3MhdBar.group.add(tk);
+  }
+  // Curved 3D Lorentz plasma-sheath flux arc overarching the induced-drag cancellation prism bar
+  const t3FluxArcGroup = new THREE.Group();
+  t3FluxArcGroup.position.set(0, 0.002, 0.006);
+  const t3FluxCradle = new THREE.Mesh(
+    new THREE.TorusGeometry(0.036, 0.0024, 6, 22, Math.PI * 1.15),
+    obsidianMat
+  );
+  t3FluxCradle.rotation.z = -Math.PI * 0.075;
+  t3FluxArcGroup.add(t3FluxCradle);
+  const t3FluxBeadMats: THREE.MeshStandardMaterial[] = [];
+  const t3FluxBeadGeo = new THREE.BoxGeometry(0.0052, 0.0052, 0.0052);
+  for (let i = 0; i < 8; i++) {
+    const ang = -0.15 + (i / 7) * (Math.PI + 0.3);
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x00d8ec,
+      emissive: 0x00d8ec,
+      emissiveIntensity: 0.56,
+      roughness: 0.22,
+    });
+    const bead = new THREE.Mesh(t3FluxBeadGeo, mat);
+    bead.position.set(Math.cos(ang) * 0.036, Math.sin(ang) * 0.036, 0.002);
+    bead.rotation.z = ang + Math.PI * 0.25;
+    t3FluxArcGroup.add(bead);
+    t3FluxBeadMats.push(mat);
+  }
+  const t3MhdPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.mhdFlux,
+    pbr,
+    0.062,
+    0.017,
+    obsidianMat
+  );
+  t3MhdPlacard.position.set(0, -0.049, 0.004);
+  t3MhdBar.group.add(t3FluxArcGroup, t3MhdPlacard);
   root.add(t3MhdBar.group);
 
+  // Right BLC bay: faceted obsidian-gold suction flow bar + pump status LED jewel
   const t3BlcBar = createMiniBarGauge(t3AuxGoldMat, 0.068, 0.015, 0x38f8b0);
   t3BlcBar.group.position.set(0.222, -0.312, -0.635);
   t3BlcBar.group.rotation.set(-0.24, -0.22, 0);
+  for (let t = 0; t < 5; t++) {
+    const tk = new THREE.Mesh(mhdTickGeo, t === 4 ? goldMat : t3AuxGoldMat);
+    tk.position.set(0, -0.024 + t * 0.012, 0.009);
+    t3BlcBar.group.add(tk);
+  }
+  const t3BlcLedMat = new THREE.MeshStandardMaterial({
+    color: 0x162e26,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.06,
+    roughness: 0.26,
+  });
+  const t3BlcLed = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 10, 8), t3BlcLedMat);
+  t3BlcLed.position.set(0, 0.044, 0.007);
+  const t3BlcCollar = new THREE.Mesh(new THREE.TorusGeometry(0.0052, 0.0012, 6, 14), goldMat);
+  t3BlcCollar.position.set(0, 0.044, 0.006);
+  const t3BlcPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.blc,
+    pbr,
+    0.058,
+    0.017,
+    obsidianMat
+  );
+  t3BlcPlacard.position.set(0, -0.049, 0.004);
+  t3BlcBar.group.add(t3BlcLed, t3BlcCollar, t3BlcPlacard);
   root.add(t3BlcBar.group);
 
-  const t3SculptorMat = new THREE.MeshStandardMaterial({
-    color: 0xffd166,
-    emissive: 0xffd166,
-    emissiveIntensity: 0.32,
-    roughness: 0.22,
-    metalness: 0.35,
-  });
-  const t3SculptorRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.036, 0.0042, 8, 24),
-    t3SculptorMat
+  // 3D Vortex-Ring Sculptor Capacitor Coils (3 stacked toroidal coils + 4 vertical busbars around vortexPillar!)
+  const t3SculptorAnchor = new THREE.Group();
+  t3SculptorAnchor.position.set(0.435, -0.242, -0.625);
+  t3SculptorAnchor.rotation.y = -0.36;
+  const t3SculptorGroup = new THREE.Group();
+  t3SculptorAnchor.add(t3SculptorGroup);
+  const t3CoilMats: THREE.MeshStandardMaterial[] = [];
+  const t3CoilGeo = new THREE.TorusGeometry(0.039, 0.0038, 8, 26);
+  t3CoilGeo.rotateX(Math.PI * 0.5);
+  const t3CoilYs = [-0.042, 0.0, 0.086];
+  for (let i = 0; i < 3; i++) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: i === 2 ? 0xe0b058 : 0x00d8ec,
+      emissive: i === 2 ? 0xe0b058 : 0x00d8ec,
+      emissiveIntensity: 0.28,
+      roughness: 0.26,
+      metalness: 0.45,
+    });
+    const coil = new THREE.Mesh(t3CoilGeo, mat);
+    coil.position.y = t3CoilYs[i];
+    t3SculptorGroup.add(coil);
+    t3CoilMats.push(mat);
+  }
+  const busGeo = new THREE.BoxGeometry(0.0032, 0.132, 0.0042);
+  for (let b = 0; b < 4; b++) {
+    const ang = (b / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const bus = new THREE.Mesh(busGeo, goldMat);
+    bus.position.set(Math.cos(ang) * 0.041, 0.022, Math.sin(ang) * 0.041);
+    bus.rotation.y = -ang;
+    t3SculptorGroup.add(bus);
+  }
+  const t3SculptorPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.sculptor,
+    pbr,
+    0.068,
+    0.017,
+    obsidianMat
   );
-  t3SculptorRing.rotation.x = Math.PI * 0.5;
-  t3SculptorRing.position.set(0.435, -0.156, -0.625);
-  root.add(t3SculptorRing);
+  t3SculptorPlacard.position.set(0, -0.098, 0.042);
+  t3SculptorAnchor.add(t3SculptorPlacard);
+  root.add(t3SculptorAnchor);
   t3SlipBar.rotation.x = -0.24;
 
   // Sculpted obsidian & gold pedestal plinth resting cleanly atop the forward glareshield deck (top = -0.382)
@@ -6347,6 +7224,10 @@ function buildStardustCockpit(
   };
   let fireAnim = 0;
   let vortexPhase = 0;
+  let prevSig = 0;
+  let prevWake = 0;
+  let capacitorFlash = 0;
+  let sculptCooldown = 0;
 
   return {
     root,
@@ -6522,17 +7403,75 @@ function buildStardustCockpit(
       t3SlipBeadMat.color.setHex(highSlip ? 0xff3ea5 : 0xfff2cf);
       t3SlipBeadMat.emissive.setHex(highSlip ? 0xff3ea5 : 0xffd166);
 
-      // 5B. Unique T3 Aux Gauges: MHD Plasma-Sheath Flux Bar, BLC Suction Flow Bar & Sculptor Capacitor Ring
-      const mhdFlux = clamp(craft.aero.separationX * (0.65 + sig * 0.35), 0.1, 1);
-      t3MhdBar.setFill(mhdFlux, stallFlag ? 0xff3ea5 : sig > 0.25 ? 0xffd166 : 0x00f5ff, 0.72 + sig * 0.24);
-      const t3BlcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
-      const t3BlcVal = t3BlcOn ? clamp(craft.aero.boundaryLayerSuction ?? 0.85, 0.15, 1) : 0.08;
-      t3BlcBar.setFill(t3BlcVal, t3BlcOn ? 0x38f8b0 : 0x264452, t3BlcOn ? 0.90 : 0.18);
+      // 5B. Unique T3 Aux Gauges: MHD Lorentz Plasma-Sheath Flux Arc + Induced-Drag Cancellation Bar,
+      //     BLC Suction Flow Bar + Pump LED & 3-Coil Vortex-Ring Sculptor Capacitor Discharge
+      const safeDt = clamp(dt, 0.001, 0.05);
+      const laminarCancel = clamp(
+        craft.aero.separationX *
+          (1 - clamp(craft.aero.buffet, 0, 1) * 0.45) *
+          (0.45 + sig * 0.45 + craft.aero.laminarFlowScore * 0.25),
+        0.08,
+        1
+      );
+      const mhdHex = stallFlag ? 0xff3ea5 : sig > 0.25 ? 0xe0b058 : 0x00d8ec;
+      t3MhdBar.setFill(laminarCancel, mhdHex, 0.66 + sig * 0.24);
+      for (let i = 0; i < t3FluxBeadMats.length; i++) {
+        const wave = 0.5 + 0.5 * Math.sin(signals.simTime * (8.5 + sig * 11) - i * 0.85);
+        const beadCol = stallFlag
+          ? 0xff3ea5
+          : wave > 0.72 && laminarCancel > 0.55
+            ? 0x38f8b0
+            : mhdHex;
+        t3FluxBeadMats[i].color.setHex(beadCol);
+        t3FluxBeadMats[i].emissive.setHex(beadCol);
+        t3FluxBeadMats[i].emissiveIntensity = 0.16 + laminarCancel * (0.28 + wave * 0.44);
+      }
+
+      const t3BlcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
+      const t3BlcActive = Boolean(craft.aero.suctionPumpActive);
+      const t3BlcVal = clamp(
+        craft.aero.boundaryLayerSuction ?? (t3BlcActive ? 0.85 : t3BlcFitted ? 0.22 : 0),
+        0,
+        1
+      );
+      const t3BlcCol = t3BlcActive ? 0x38f8b0 : t3BlcFitted ? 0xd8a64c : 0x223842;
+      t3BlcBar.setFill(Math.max(0.05, t3BlcVal), t3BlcCol, t3BlcActive ? 0.84 : t3BlcFitted ? 0.42 : 0.14);
+      t3BlcLedMat.color.setHex(t3BlcCol);
+      t3BlcLedMat.emissive.setHex(t3BlcCol);
+      t3BlcLedMat.emissiveIntensity = t3BlcActive
+        ? 0.74 + 0.12 * Math.sin(signals.simTime * 5.6)
+        : t3BlcFitted
+          ? 0.34
+          : 0.06;
+
+      // Sculptor capacitor discharge on Space ring-shed rising edge OR sharp wake circulation burst
+      const wakeNow = craft.aero.wakeIntensity ?? 0;
+      sculptCooldown = Math.max(0, sculptCooldown - safeDt);
+      if (
+        sculptCooldown <= 0 &&
+        ((sig > 0.45 && prevSig <= 0.45) || (sig > 0.25 && wakeNow - prevWake > 2.5))
+      ) {
+        capacitorFlash = 1.0;
+        sculptCooldown = 0.28;
+      }
+      prevSig = sig;
+      prevWake = wakeNow;
+      capacitorFlash *= Math.exp(-safeDt * 4.2);
+
       const sculptorActive = Boolean(craft.upgrades.vortexSculptor || sig > 0.25);
-      t3SculptorRing.rotation.z += dt * (sculptorActive ? 2.8 : 0.6);
-      t3SculptorMat.color.setHex(sculptorActive ? 0x00f5ff : 0xffd166);
-      t3SculptorMat.emissive.setHex(sculptorActive ? 0x38f8b0 : 0xffd166);
-      t3SculptorMat.emissiveIntensity = sculptorActive ? 0.72 + sig * 0.28 : 0.24;
+      t3SculptorGroup.rotation.y += safeDt * (sculptorActive ? 0.35 + capacitorFlash * 2.2 : 0.0);
+      for (let i = 0; i < t3CoilMats.length; i++) {
+        // Sequential bottom -> middle -> crown flash wave during capacitor discharge
+        const phasePos = 1 - capacitorFlash;
+        const coilCenter = i * 0.32;
+        const flashWave = Math.max(0, 1 - Math.abs(phasePos - coilCenter) * 3.1) * capacitorFlash;
+        const baseInt = sculptorActive ? 0.34 + sig * 0.22 : 0.16;
+        const coilHex =
+          flashWave > 0.35 ? 0x38f8b0 : sculptorActive ? (i === 2 ? 0xffd166 : 0x00d8ec) : 0x5c4c2a;
+        t3CoilMats[i].color.setHex(coilHex);
+        t3CoilMats[i].emissive.setHex(coilHex);
+        t3CoilMats[i].emissiveIntensity = Math.min(1.22, baseInt + flashWave * 0.88);
+      }
 
       pilotRig.update(handTargets, craft, signals, dt);
     },
@@ -6556,45 +7495,68 @@ function buildChronosDartCockpit(
 ): ActiveCockpit {
   const { pbr } = shared;
 
-  // Obsidian-titanium prism hull & emerald-anodized trim (disciplined roughness >= 0.30, envMapIntensity <= 0.62)
+  // Obsidian-titanium prism hull, faceted brushed-titanium hoods & emerald-anodized trim (zero bloom blowout!)
   const hullMat = new THREE.MeshStandardMaterial({
     color: 0x0f1c1a,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     bumpMap: pbr.brushedAluminum.bumpMap,
-    bumpScale: 0.0038,
+    bumpScale: 0.0042,
     metalness: 0.78,
     roughness: 0.38,
     envMapIntensity: 0.56,
   });
+  const brushedTitaniumMat = new THREE.MeshStandardMaterial({
+    color: 0x4b5c58,
+    map: pbr.brushedAluminum.map,
+    roughnessMap: pbr.brushedAluminum.roughnessMap,
+    bumpMap: pbr.brushedAluminum.bumpMap,
+    bumpScale: 0.0034,
+    metalness: 0.76,
+    roughness: 0.34,
+    envMapIntensity: 0.56,
+    side: THREE.DoubleSide,
+  });
+  const darkRecessMat = new THREE.MeshStandardMaterial({
+    color: 0x07100f,
+    metalness: 0.45,
+    roughness: 0.64,
+    envMapIntensity: 0.3,
+  });
   const emeraldTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x38f8b0,
+    color: 0x32d49a,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.68,
+    roughness: 0.34,
+    envMapIntensity: 0.56,
+  });
+  const goldTrimMat = new THREE.MeshStandardMaterial({
+    color: 0xc8a44c,
+    metalness: 0.8,
     roughness: 0.32,
-    envMapIntensity: 0.58,
+    envMapIntensity: 0.56,
   });
   const cyanEdgeMat = new THREE.MeshStandardMaterial({
-    color: 0x00f5ff,
-    emissive: 0x00f5ff,
-    emissiveIntensity: 0.54,
-    roughness: 0.24,
-    metalness: 0.22,
+    color: 0x00d8ec,
+    emissive: 0x00d8ec,
+    emissiveIntensity: 0.48,
+    roughness: 0.26,
+    metalness: 0.28,
   });
   const goldJewelMat = new THREE.MeshStandardMaterial({
-    color: 0xffd166,
-    emissive: 0xffd166,
-    emissiveIntensity: 0.62,
-    roughness: 0.22,
-    metalness: 0.28,
+    color: 0xe2b658,
+    emissive: 0xe2b658,
+    emissiveIntensity: 0.52,
+    roughness: 0.26,
+    metalness: 0.32,
   });
   const gripMat = new THREE.MeshStandardMaterial({
     color: 0x162422,
     map: pbr.knurledGrip.map,
     roughnessMap: pbr.knurledGrip.roughnessMap,
     bumpMap: pbr.knurledGrip.bumpMap,
-    bumpScale: 0.005,
+    bumpScale: 0.0058,
     metalness: 0.24,
     roughness: 0.74,
     envMapIntensity: 0.36,
@@ -6604,13 +7566,13 @@ function buildChronosDartCockpit(
     map: pbr.stitchedLeather.map,
     roughnessMap: pbr.stitchedLeather.roughnessMap,
     bumpMap: pbr.stitchedLeather.bumpMap,
-    bumpScale: 0.005,
+    bumpScale: 0.0054,
     metalness: 0.14,
     roughness: 0.76,
     envMapIntensity: 0.34,
   });
 
-  // 1. Contoured Faceted Obsidian-Titanium Prism Deck & Glareshield
+  // 1. Contoured Faceted Obsidian-Titanium Prism Deck & Multi-Layered Anti-Glare Coaming
   const deckShape = new THREE.Shape();
   deckShape.moveTo(-0.62, -0.24);
   deckShape.lineTo(-0.46, 0.24);
@@ -6633,7 +7595,7 @@ function buildChronosDartCockpit(
   deckMesh.receiveShadow = true;
   root.add(deckMesh);
 
-  // Subtle emerald-anodized chevron glare-shield lip framing lower horizon
+  // Subtle emerald-anodized chevron glare-shield lip + flanking brushed-titanium rib plates
   const lipCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-0.56, -0.376, -0.49),
     new THREE.Vector3(-0.26, -0.372, -0.515),
@@ -6641,159 +7603,495 @@ function buildChronosDartCockpit(
     new THREE.Vector3(0.26, -0.372, -0.515),
     new THREE.Vector3(0.56, -0.376, -0.49),
   ]);
-  const lipBar = new THREE.Mesh(new THREE.TubeGeometry(lipCurve, 24, 0.0065, 6, false), emeraldTrimMat);
+  const lipBar = new THREE.Mesh(new THREE.TubeGeometry(lipCurve, 24, 0.0068, 6, false), emeraldTrimMat);
+  lipBar.receiveShadow = true;
   root.add(lipBar);
 
-  // Lower padded leather knee-bolster coaming strip
+  for (const s of [-1, 1] as const) {
+    const ribPlate = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.008, 0.022), brushedTitaniumMat);
+    ribPlate.position.set(s * 0.31, -0.371, -0.51);
+    ribPlate.rotation.y = s * 0.14;
+    ribPlate.receiveShadow = true;
+    root.add(ribPlate);
+  }
+
+  // Lower padded stitched emerald-leather knee-bolster coaming strip
   const bolster = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.044, 0.14), leatherMat);
   bolster.position.set(0, -0.398, -0.38);
   bolster.receiveShadow = true;
   root.add(bolster);
 
-  // 2. Collimated Emerald-Gold Holo-Scope Frame wrapping lower-center CRT binnacle (zero windshield block!)
+  // Riveted 1979 Aerospace Data Placard on right forward titanium sill
+  const t4DataPlate = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.112, 0.034),
+    new THREE.MeshStandardMaterial({
+      map: pbr.dashDataPlate,
+      roughnessMap: pbr.placardRoughnessMap,
+      metalness: 0.34,
+      roughness: 1.0,
+      envMapIntensity: 0.36,
+    })
+  );
+  t4DataPlate.position.set(0.422, -0.366, -0.532);
+  t4DataPlate.rotation.set(-1.32, -0.22, 0);
+  t4DataPlate.receiveShadow = true;
+  root.add(t4DataPlate);
+
+  // 2. Elevated Collimated Emerald-Gold Holo-Scope Frame + Faceted Brushed-Titanium Anti-Glare Hood
   const holoFrame = new THREE.Group();
-  const holoBarH = new THREE.BoxGeometry(0.388, 0.0085, 0.012);
-  const holoBarV = new THREE.BoxGeometry(0.0085, 0.252, 0.012);
+  const holoBarH = new THREE.BoxGeometry(0.392, 0.008, 0.014);
+  const holoBarV = new THREE.BoxGeometry(0.008, 0.254, 0.014);
   const hTop = new THREE.Mesh(holoBarH, emeraldTrimMat);
-  hTop.position.set(0, 0.126, 0.025);
+  hTop.position.set(0, 0.127, 0.025);
   const hBot = new THREE.Mesh(holoBarH, emeraldTrimMat);
-  hBot.position.set(0, -0.126, 0.025);
+  hBot.position.set(0, -0.127, 0.025);
   const hLeft = new THREE.Mesh(holoBarV, cyanEdgeMat);
-  hLeft.position.set(-0.194, 0, 0.025);
+  hLeft.position.set(-0.196, 0, 0.025);
   const hRight = new THREE.Mesh(holoBarV, cyanEdgeMat);
-  hRight.position.set(0.194, 0, 0.025);
+  hRight.position.set(0.196, 0, 0.025);
   holoFrame.add(hTop, hBot, hLeft, hRight);
-  for (const cx of [-0.194, 0.194]) {
-    for (const cy of [-0.126, 0.126]) {
-      const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.0085, 0), goldJewelMat);
-      jewel.position.set(cx, cy, 0.028);
-      holoFrame.add(jewel);
+
+  // Faceted brushed-titanium anti-glare upper canopy visor & angled cheek baffles overhanging CRT
+  const visorTop = new THREE.Mesh(new THREE.BoxGeometry(0.398, 0.008, 0.088), brushedTitaniumMat);
+  visorTop.position.set(0, 0.132, 0.056);
+  visorTop.rotation.x = 0.11;
+  visorTop.castShadow = true;
+  visorTop.receiveShadow = true;
+  const visorWingGeo = new THREE.BoxGeometry(0.012, 0.095, 0.068);
+  const visorWingL = new THREE.Mesh(visorWingGeo, brushedTitaniumMat);
+  visorWingL.position.set(-0.201, 0.084, 0.048);
+  visorWingL.rotation.set(0.08, 0.18, 0);
+  visorWingL.castShadow = true;
+  const visorWingR = new THREE.Mesh(visorWingGeo, brushedTitaniumMat);
+  visorWingR.position.set(0.201, 0.084, 0.048);
+  visorWingR.rotation.set(0.08, -0.18, 0);
+  visorWingR.castShadow = true;
+  holoFrame.add(visorTop, visorWingL, visorWingR);
+
+  // Mitered brushed-titanium corner brackets + chamfered gold fastener jewels + cyan vernier ticks
+  const bracketGeo = new THREE.BoxGeometry(0.024, 0.024, 0.018);
+  const vernierTickGeo = new THREE.BoxGeometry(0.009, 0.0022, 0.005);
+  for (const cx of [-0.196, 0.196]) {
+    for (const cy of [-0.127, 0.127]) {
+      const bracket = new THREE.Mesh(bracketGeo, brushedTitaniumMat);
+      bracket.position.set(cx, cy, 0.024);
+      bracket.rotation.z = Math.PI * 0.25;
+      const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.0072, 0), goldJewelMat);
+      jewel.position.set(cx, cy, 0.032);
+      holoFrame.add(bracket, jewel);
+    }
+    for (const ty of [-0.072, -0.024, 0.024, 0.072]) {
+      const tick = new THREE.Mesh(vernierTickGeo, goldTrimMat);
+      tick.position.set(cx * 0.96, ty, 0.031);
+      holoFrame.add(tick);
     }
   }
-  crtGroup.add(holoFrame);
-
-  // 3. Unique Physical Waverider Instruments (all strictly aligned to getHotspotSpecsForTier('chronos_dart')!)
-  // Left-inner: Mach-wave Shock-Compression Needle Dial ('ias' hotspot at -0.282, -0.228, -0.652)
-  const shockGauge = createMiniNeedleDial(emeraldTrimMat, 0x061412, 0x38f8b0, 0.044);
-  shockGauge.group.position.set(-0.282, -0.228, -0.652);
-  shockGauge.group.rotation.set(-0.18, 0.24, 0);
-  const shockPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.036, 8), hullMat);
-  shockPod.rotation.x = Math.PI * 0.5;
-  shockPod.position.z = -0.02;
-  shockGauge.group.add(shockPod);
-  root.add(shockGauge.group);
-
-  // Right-inner: Hydrofoil-Trim & Mach-Cone Dial ('alt' hotspot at +0.282, -0.228, -0.652)
-  const foilGauge = createMiniNeedleDial(emeraldTrimMat, 0x061412, 0x00f5ff, 0.044);
-  foilGauge.group.position.set(0.282, -0.228, -0.652);
-  foilGauge.group.rotation.set(-0.18, -0.24, 0);
-  const foilPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.036, 8), hullMat);
-  foilPod.rotation.x = Math.PI * 0.5;
-  foilPod.position.z = -0.02;
-  foilGauge.group.add(foilPod);
-  root.add(foilGauge.group);
-
-  // Left-outer flank: Boundary-Layer Suction Manifold Bar Gauge
-  const blcBar = createMiniBarGauge(emeraldTrimMat, 0.082, 0.018, 0x38f8b0);
-  blcBar.group.position.set(-0.376, -0.232, -0.635);
-  blcBar.group.rotation.set(-0.18, 0.34, 0);
-  root.add(blcBar.group);
-
-  // Right-outer flank: Karman Breakout Altitude Bar Gauge
-  const karmanBar = createMiniBarGauge(emeraldTrimMat, 0.082, 0.018, 0xffd166);
-  karmanBar.group.position.set(0.376, -0.232, -0.635);
-  karmanBar.group.rotation.set(-0.18, -0.34, 0);
-  root.add(karmanBar.group);
-
-  // 4. Slip/Skid Emerald-Gold Tube directly beneath CRT
-  const slipGroup = new THREE.Group();
-  slipGroup.position.set(0, -0.354, -0.605);
-  slipGroup.rotation.x = -0.24;
-  const slipTrack = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.012, 0.012), hullMat);
-  const slipBeadMat = new THREE.MeshStandardMaterial({
+  // Twin lower collimation projector lenses casting crisp emerald edge-glow along the bezel rim
+  const projLensGeo = new THREE.CylinderGeometry(0.0075, 0.009, 0.012, 12);
+  projLensGeo.rotateX(Math.PI * 0.5);
+  const projGlowMat = new THREE.MeshStandardMaterial({
     color: 0x38f8b0,
     emissive: 0x38f8b0,
-    emissiveIntensity: 0.92,
-    roughness: 0.2,
+    emissiveIntensity: 0.48,
+    roughness: 0.22,
   });
-  const slipBead = new THREE.Mesh(new THREE.SphereGeometry(0.0082, 12, 10), slipBeadMat);
-  slipBead.position.z = 0.008;
-  slipGroup.add(slipTrack, slipBead);
-  root.add(slipGroup);
+  for (const px of [-0.118, 0.118]) {
+    const pCollar = new THREE.Mesh(projLensGeo, goldTrimMat);
+    pCollar.position.set(px, -0.128, 0.032);
+    const pLens = new THREE.Mesh(new THREE.SphereGeometry(0.0058, 10, 8), projGlowMat);
+    pLens.position.set(px, -0.128, 0.038);
+    holoFrame.add(pCollar, pLens);
+  }
+  // Flagship engraved CHRONOS-X badge centered along lower holo-scope rail
+  const chronosBadge = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.chronosBadge,
+    pbr,
+    0.098,
+    0.022,
+    darkRecessMat
+  );
+  chronosBadge.position.set(0, -0.132, 0.034);
+  holoFrame.add(chronosBadge);
+  crtGroup.add(holoFrame);
 
-  // 5. Left Throttle Quadrant + Trim Wheel + Right Hydrofoil/Flap Paddle ('throttle', 'trim', 'flap' hotspots!)
-  const thrConsole = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.044, 0.24), hullMat);
-  thrConsole.position.set(-0.318, -0.312, -0.46);
-  root.add(thrConsole);
+  // Reusable faceted octagonal brushed-titanium anti-glare hood for primary T4 dial pods
+  const t4HoodGeo = new THREE.CylinderGeometry(
+    0.056,
+    0.053,
+    0.034,
+    8,
+    1,
+    true,
+    -Math.PI * 0.58,
+    Math.PI * 1.16
+  );
+  t4HoodGeo.rotateX(Math.PI * 0.5);
+  t4HoodGeo.rotateZ(Math.PI);
 
-  const thrHandle = new THREE.Group();
-  thrHandle.position.set(-0.318, -0.256, -0.46);
-  const thrStem = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.076, 0.018), emeraldTrimMat);
-  thrStem.position.y = 0.022;
-  const thrGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.076, 10), gripMat);
-  thrGrip.rotation.z = Math.PI * 0.5;
-  thrGrip.position.set(0, 0.058, 0);
-  const thrStripMat = new THREE.MeshStandardMaterial({
+  // 3. Unique Physical Waverider Instruments (EXACT 1:1 alignment with getHotspotSpecsForTier('chronos_dart')!)
+  // Left-inner ('ias' hotspot at -0.282, -0.228, -0.652): Live Sweeping Oblique Mach Shock-Cone Indicator!
+  const shockGroup = new THREE.Group();
+  shockGroup.position.set(-0.282, -0.228, -0.652);
+  shockGroup.rotation.set(-0.18, 0.24, 0);
+  const shockPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.038, 8), hullMat);
+  shockPod.rotation.x = Math.PI * 0.5;
+  shockPod.position.z = -0.019;
+  shockPod.castShadow = true;
+  const shockStalk = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.11, 0.022), hullMat);
+  shockStalk.position.set(0, -0.088, -0.02);
+  const shockBezel = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.0052, 8, 8), emeraldTrimMat);
+  shockBezel.rotation.z = Math.PI / 8;
+  shockBezel.position.z = 0.002;
+  const shockHood = new THREE.Mesh(t4HoodGeo, brushedTitaniumMat);
+  shockHood.position.z = 0.014;
+  shockHood.castShadow = true;
+  const shockFace = new THREE.Mesh(
+    new THREE.CircleGeometry(0.043, 24),
+    new THREE.MeshBasicMaterial({ map: createMachConeDialTexture(), color: 0xcbe4de })
+  );
+  shockFace.position.z = 0.001;
+
+  // Twin sweeping oblique Mach shock-wave cone indicator needles pivoted from forward nose apex!
+  const shockConeApex = new THREE.Group();
+  shockConeApex.position.set(0, 0.024, 0.0075);
+  const shockArmMat = new THREE.MeshStandardMaterial({
     color: 0x38f8b0,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.72,
     roughness: 0.24,
   });
-  const thrStrip = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.005, 0.006), thrStripMat);
-  thrStrip.position.set(0, 0.068, -0.012);
-  thrHandle.add(thrStem, thrGrip, thrStrip);
+  const shockArmGeo = new THREE.BoxGeometry(0.0028, 0.056, 0.0018);
+  shockArmGeo.translate(0, -0.028, 0);
+  const shockArmLPivot = new THREE.Group();
+  const shockArmRPivot = new THREE.Group();
+  shockArmLPivot.add(new THREE.Mesh(shockArmGeo, shockArmMat));
+  shockArmRPivot.add(new THREE.Mesh(shockArmGeo, shockArmMat));
+  const shockApexJewelMat = new THREE.MeshStandardMaterial({
+    color: 0xe2b658,
+    emissive: 0xe2b658,
+    emissiveIntensity: 0.65,
+    roughness: 0.22,
+  });
+  const shockApexJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.0046, 0), shockApexJewelMat);
+  shockApexJewel.position.z = 0.002;
+  shockConeApex.add(shockArmLPivot, shockArmRPivot, shockApexJewel);
+
+  // Centerline shock-compression lift vector arrow rising along centerline as shockCompression -> 1
+  const shockLiftArrowMat = new THREE.MeshStandardMaterial({
+    color: 0x00d8ec,
+    emissive: 0x00d8ec,
+    emissiveIntensity: 0.64,
+    roughness: 0.24,
+  });
+  const shockLiftGeo = new THREE.BoxGeometry(0.004, 0.044, 0.002);
+  shockLiftGeo.translate(0, 0.022, 0);
+  const shockLiftBar = new THREE.Mesh(shockLiftGeo, shockLiftArrowMat);
+  shockLiftBar.position.set(0, -0.032, 0.0055);
+  const shockPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.shockCone,
+    pbr,
+    0.072,
+    0.02,
+    darkRecessMat
+  );
+  shockPlacard.position.set(0, -0.06, 0.005);
+  shockGroup.add(shockPod, shockStalk, shockBezel, shockHood, shockFace, shockLiftBar, shockConeApex, shockPlacard);
+  root.add(shockGroup);
+
+  // Right-inner ('alt' hotspot at +0.282, -0.228, -0.652): Hydrofoil Trim Attitude Bar!
+  const foilGroup = new THREE.Group();
+  foilGroup.position.set(0.282, -0.228, -0.652);
+  foilGroup.rotation.set(-0.18, -0.24, 0);
+  const foilPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.038, 8), hullMat);
+  foilPod.rotation.x = Math.PI * 0.5;
+  foilPod.position.z = -0.019;
+  foilPod.castShadow = true;
+  const foilStalk = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.11, 0.022), hullMat);
+  foilStalk.position.set(0, -0.088, -0.02);
+  const foilBezel = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.0052, 8, 8), emeraldTrimMat);
+  foilBezel.rotation.z = Math.PI / 8;
+  foilBezel.position.z = 0.002;
+  const foilHood = new THREE.Mesh(t4HoodGeo, brushedTitaniumMat);
+  foilHood.position.z = 0.014;
+  foilHood.castShadow = true;
+  const foilFace = new THREE.Mesh(
+    new THREE.CircleGeometry(0.043, 24),
+    new THREE.MeshBasicMaterial({ map: createHydrofoilDialTexture(), color: 0xcbe4de })
+  );
+  foilFace.position.z = 0.001;
+
+  // Live horizontal Hydrofoil Trim Attitude Bar (shifts emerald -> aqua over water / hydrofoilTrim!)
+  const foilAttPivot = new THREE.Group();
+  foilAttPivot.position.set(0, 0, 0.0072);
+  const foilBarMat = new THREE.MeshStandardMaterial({
+    color: 0x38f8b0,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.72,
+    roughness: 0.24,
+  });
+  const foilBlade = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.005, 0.0026), foilBarMat);
+  const foilTipGeo = new THREE.BoxGeometry(0.004, 0.014, 0.0028);
+  const foilTipL = new THREE.Mesh(foilTipGeo, foilBarMat);
+  foilTipL.position.set(-0.029, 0.004, 0);
+  const foilTipR = new THREE.Mesh(foilTipGeo, foilBarMat);
+  foilTipR.position.set(0.029, 0.004, 0);
+  const foilCenterNode = new THREE.Mesh(new THREE.OctahedronGeometry(0.005, 0), goldJewelMat);
+  foilCenterNode.position.z = 0.0015;
+  foilAttPivot.add(foilBlade, foilTipL, foilTipR, foilCenterNode);
+
+  // Waterline-contact status LED chevron tucked inside lower rim
+  const foilWetLedMat = new THREE.MeshStandardMaterial({
+    color: 0x10282c,
+    emissive: 0x1ef2ff,
+    emissiveIntensity: 0.08,
+    roughness: 0.24,
+  });
+  const foilWetLed = new THREE.Mesh(new THREE.OctahedronGeometry(0.0048, 0), foilWetLedMat);
+  foilWetLed.position.set(0, -0.032, 0.006);
+
+  const foilPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.hydrofoil,
+    pbr,
+    0.072,
+    0.02,
+    darkRecessMat
+  );
+  foilPlacard.position.set(0, -0.06, 0.005);
+  foilGroup.add(foilPod, foilStalk, foilBezel, foilHood, foilFace, foilAttPivot, foilWetLed, foilPlacard);
+  root.add(foilGroup);
+
+  // Left-outer flank: Faceted 4-LED Boundary-Layer Suction Manifold (clearly below CWP left pod!)
+  const blcBar = createMiniBarGauge(brushedTitaniumMat, 0.074, 0.016, 0x38f8b0);
+  blcBar.group.position.set(-0.38, -0.246, -0.635);
+  blcBar.group.rotation.set(-0.18, 0.34, 0);
+  const blcStageLedMats: THREE.MeshStandardMaterial[] = [];
+  const blcLedGeo = new THREE.BoxGeometry(0.011, 0.0075, 0.0045);
+  const blcCollarGeo = new THREE.BoxGeometry(0.014, 0.0105, 0.003);
+  for (let s = 0; s < 4; s++) {
+    const sy = -0.025 + s * 0.0168;
+    const collar = new THREE.Mesh(blcCollarGeo, darkRecessMat);
+    collar.position.set(-0.021, sy, 0.004);
+    const lMat = new THREE.MeshStandardMaterial({
+      color: 0x162c28,
+      emissive: 0x38f8b0,
+      emissiveIntensity: 0.06,
+      roughness: 0.26,
+    });
+    const led = new THREE.Mesh(blcLedGeo, lMat);
+    led.position.set(-0.021, sy, 0.0068);
+    blcBar.group.add(collar, led);
+    blcStageLedMats.push(lMat);
+  }
+  const blcManifoldPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.blcManifold,
+    pbr,
+    0.066,
+    0.018,
+    darkRecessMat
+  );
+  blcManifoldPlacard.position.set(-0.008, -0.054, 0.004);
+  blcBar.group.add(blcManifoldPlacard);
+  root.add(blcBar.group);
+
+  // Right-outer flank: Faceted Karman Breakout Altitude Bar with 4 atmospheric stratum ticks
+  const karmanBar = createMiniBarGauge(brushedTitaniumMat, 0.074, 0.016, 0xe2b658);
+  karmanBar.group.position.set(0.38, -0.246, -0.635);
+  karmanBar.group.rotation.set(-0.18, -0.34, 0);
+  const kTickGeo = new THREE.BoxGeometry(0.022, 0.0018, 0.0022);
+  for (let s = 0; s < 4; s++) {
+    const tk = new THREE.Mesh(kTickGeo, s === 3 ? emeraldTrimMat : goldTrimMat);
+    tk.position.set(0, -0.025 + s * 0.0168, 0.009);
+    karmanBar.group.add(tk);
+  }
+  const karmanExoLedMat = new THREE.MeshStandardMaterial({
+    color: 0x162c28,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.06,
+    roughness: 0.24,
+  });
+  const karmanExoLed = new THREE.Mesh(new THREE.SphereGeometry(0.0048, 10, 8), karmanExoLedMat);
+  karmanExoLed.position.set(0, 0.047, 0.006);
+  const karmanBarPlacard = makeEngravedPlacardMesh(
+    pbr.engravedPlacards.karmanBar,
+    pbr,
+    0.066,
+    0.018,
+    darkRecessMat
+  );
+  karmanBarPlacard.position.set(0, -0.054, 0.004);
+  karmanBar.group.add(karmanExoLed, karmanBarPlacard);
+  root.add(karmanBar.group);
+
+  // 4. Slip/Skid Emerald-Gold Optical Tube directly beneath CRT
+  const slipGroup = new THREE.Group();
+  slipGroup.position.set(0, -0.354, -0.605);
+  slipGroup.rotation.x = -0.24;
+  const slipTrack = new THREE.Mesh(new THREE.BoxGeometry(0.156, 0.016, 0.014), hullMat);
+  const slipEndGeo = new THREE.CylinderGeometry(0.0095, 0.0095, 0.01, 10);
+  slipEndGeo.rotateZ(Math.PI * 0.5);
+  const slipCapL = new THREE.Mesh(slipEndGeo, emeraldTrimMat);
+  slipCapL.position.set(-0.078, 0, 0.005);
+  const slipCapR = new THREE.Mesh(slipEndGeo, emeraldTrimMat);
+  slipCapR.position.set(0.078, 0, 0.005);
+  const slipCageGeo = new THREE.BoxGeometry(0.0022, 0.016, 0.006);
+  const slipCageL = new THREE.Mesh(slipCageGeo, goldTrimMat);
+  slipCageL.position.set(-0.012, 0, 0.011);
+  const slipCageR = new THREE.Mesh(slipCageGeo, goldTrimMat);
+  slipCageR.position.set(0.012, 0, 0.011);
+  const slipBeadMat = new THREE.MeshStandardMaterial({
+    color: 0x38f8b0,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.78,
+    roughness: 0.22,
+  });
+  const slipBead = new THREE.Mesh(new THREE.SphereGeometry(0.0082, 12, 10), slipBeadMat);
+  slipBead.position.z = 0.008;
+  slipGroup.add(slipTrack, slipCapL, slipCapR, slipCageL, slipCageR, slipBead);
+  root.add(slipGroup);
+
+  // 5. Left Throttle Quadrant + Radial-Lug Trim Wheel + Chamfered Hydrofoil Paddle (EXACT hotspot fit!)
+  const thrConsole = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.044, 0.244), hullMat);
+  thrConsole.position.set(-0.318, -0.312, -0.46);
+  thrConsole.receiveShadow = true;
+  root.add(thrConsole);
+  const t4DetentMats: THREE.MeshStandardMaterial[] = [];
+  const t4DetentGeo = new THREE.BoxGeometry(0.009, 0.0045, 0.012);
+  for (let i = 0; i < 6; i++) {
+    const isMax = i >= 4;
+    const mat = new THREE.MeshStandardMaterial({
+      color: isMax ? 0xe2b658 : 0x38f8b0,
+      emissive: isMax ? 0xe2b658 : 0x38f8b0,
+      emissiveIntensity: 0.08,
+      roughness: 0.28,
+    });
+    const led = new THREE.Mesh(t4DetentGeo, mat);
+    led.position.set(-0.348, -0.288, -0.378 - i * 0.032);
+    root.add(led);
+    t4DetentMats.push(mat);
+  }
+
+  const thrHandle = new THREE.Group();
+  thrHandle.position.set(-0.318, -0.256, -0.46);
+  const thrStem = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.076, 0.018), brushedTitaniumMat);
+  thrStem.position.y = 0.022;
+  thrStem.castShadow = true;
+  const thrGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.078, 12), gripMat);
+  thrGrip.rotation.z = Math.PI * 0.5;
+  thrGrip.position.set(0, 0.058, 0);
+  thrGrip.castShadow = true;
+  const thrCapGeo = new THREE.CylinderGeometry(0.017, 0.017, 0.007, 12);
+  thrCapGeo.rotateZ(Math.PI * 0.5);
+  const thrCapL = new THREE.Mesh(thrCapGeo, emeraldTrimMat);
+  thrCapL.position.set(-0.04, 0.058, 0);
+  const thrCapR = new THREE.Mesh(thrCapGeo, emeraldTrimMat);
+  thrCapR.position.set(0.04, 0.058, 0);
+  const thrStripMat = new THREE.MeshStandardMaterial({
+    color: 0x38f8b0,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.68,
+    roughness: 0.26,
+  });
+  const thrStrip = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.0055, 0.007), thrStripMat);
+  thrStrip.position.set(0, 0.07, -0.012);
+  thrHandle.add(thrStem, thrGrip, thrCapL, thrCapR, thrStrip);
   root.add(thrHandle);
 
-  const trimPod = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.042, 0.11), hullMat);
+  const trimPod = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.042, 0.114), hullMat);
   trimPod.position.set(-0.224, -0.318, -0.48);
+  trimPod.receiveShadow = true;
   root.add(trimPod);
-  const trimWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.014, 16), emeraldTrimMat);
-  trimWheel.rotation.z = Math.PI * 0.5;
-  trimWheel.position.set(-0.224, -0.298, -0.48);
-  root.add(trimWheel);
+  const trimWheelGroup = new THREE.Group();
+  trimWheelGroup.position.set(-0.224, -0.298, -0.48);
+  const trimWheelCore = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.016, 18), gripMat);
+  trimWheelCore.rotation.z = Math.PI * 0.5;
+  trimWheelGroup.add(trimWheelCore);
+  const trimLugGeo = new THREE.BoxGeometry(0.018, 0.005, 0.006);
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    const lug = new THREE.Mesh(trimLugGeo, i % 2 === 0 ? emeraldTrimMat : goldTrimMat);
+    lug.position.set(0, Math.cos(a) * 0.037, Math.sin(a) * 0.037);
+    lug.rotation.x = a;
+    trimWheelGroup.add(lug);
+  }
+  root.add(trimWheelGroup);
 
   const flapPivot = new THREE.Group();
   flapPivot.position.set(0.342, -0.312, -0.52);
   flapPivot.rotation.y = -0.25;
-  const flapBase = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.032, 0.078), hullMat);
-  const flapBlade = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.066, 0.012), emeraldTrimMat);
-  flapBlade.position.set(0, 0.03, 0);
-  flapPivot.add(flapBase, flapBlade);
+  const flapBase = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.032, 0.082), hullMat);
+  const flapBlade = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.068, 0.012), brushedTitaniumMat);
+  flapBlade.position.set(0, 0.031, 0);
+  const flapTip = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.01, 0.014), emeraldTrimMat);
+  flapTip.position.set(0, 0.032, 0);
+  flapBlade.add(flapTip);
+  const flapBoltGeo = new THREE.CylinderGeometry(0.004, 0.004, 0.054, 8);
+  flapBoltGeo.rotateZ(Math.PI * 0.5);
+  const flapBolt = new THREE.Mesh(flapBoltGeo, goldTrimMat);
+  flapBolt.position.set(0, 0.012, 0);
+  flapPivot.add(flapBase, flapBolt, flapBlade);
   root.add(flapPivot);
 
-  // 6. Dual-Axis Forward-Swept Waverider Yoke (articulated pitch/roll/yaw + thumb fire trigger)
+  // 6. Sculpted Glowing Emerald/Gold Thumb-Trigger Forward-Swept Dual-Axis Waverider Yoke
   const yokePivot = new THREE.Group();
   yokePivot.position.set(0.185, -0.492, -0.445);
   root.add(yokePivot);
 
-  const yokeStem = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.21, 8), hullMat);
+  const yokeBoot = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.034, 0.046, 12), gripMat);
+  yokeBoot.position.y = 0.022;
+  const yokeStem = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.21, 10), brushedTitaniumMat);
   yokeStem.position.set(0, 0.11, 0);
-  yokePivot.add(yokeStem);
+  yokeStem.castShadow = true;
+  yokePivot.add(yokeBoot, yokeStem);
 
   const yokeWheel = new THREE.Group();
   yokeWheel.position.set(0, 0.216, 0.018);
   yokePivot.add(yokeWheel);
 
-  const yokeBridge = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.022, 0.024), emeraldTrimMat);
-  yokeWheel.add(yokeBridge);
+  const yokeBridge = new THREE.Mesh(new THREE.BoxGeometry(0.224, 0.024, 0.026), brushedTitaniumMat);
+  yokeBridge.castShadow = true;
+  const yokeBridgeStrip = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.006, 0.028), emeraldTrimMat);
+  const yokeHubHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.026, 0.032, 8), hullMat);
+  yokeHubHousing.rotation.x = Math.PI * 0.5;
+  const yokeHubJewelMat = new THREE.MeshStandardMaterial({
+    color: 0x38f8b0,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.52,
+    roughness: 0.24,
+  });
+  const yokeHubJewel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.034, 8), yokeHubJewelMat);
+  yokeHubJewel.rotation.x = Math.PI * 0.5;
+  yokeWheel.add(yokeBridge, yokeBridgeStrip, yokeHubHousing, yokeHubJewel);
+
   for (const s of [-1, 1] as const) {
-    const sweptHorn = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.095, 0.028), gripMat);
-    sweptHorn.position.set(s * 0.105, 0.038, -0.018);
-    sweptHorn.rotation.set(-0.24, -s * 0.18, s * 0.28); // forward-swept waverider horns!
-    const tipJewel = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.012, 0.016), cyanEdgeMat);
-    tipJewel.position.set(s * 0.118, 0.088, -0.032);
-    yokeWheel.add(sweptHorn, tipJewel);
+    // Knurled forward-swept waverider horn + brushed-titanium outer structural spine + emerald tip cap
+    const sweptHorn = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.0165, 0.102, 10), gripMat);
+    sweptHorn.position.set(s * 0.105, 0.042, -0.018);
+    sweptHorn.rotation.set(-0.24, -s * 0.18, s * 0.28);
+    sweptHorn.castShadow = true;
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.088, 0.018), emeraldTrimMat);
+    spine.position.set(s * 0.118, 0.044, -0.022);
+    spine.rotation.set(-0.24, -s * 0.18, s * 0.28);
+    const tipJewel = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.011, 0.02), cyanEdgeMat);
+    tipJewel.position.set(s * 0.118, 0.092, -0.034);
+    tipJewel.rotation.z = s * 0.28;
+    yokeWheel.add(sweptHorn, spine, tipJewel);
   }
+
+  // Prominent glowing emerald -> gold thumb trigger inside machined gold guard collar
+  const triggerCollarGeo = new THREE.CylinderGeometry(0.0125, 0.014, 0.012, 12);
+  triggerCollarGeo.rotateX(Math.PI * 0.5);
+  const triggerCollar = new THREE.Mesh(triggerCollarGeo, goldTrimMat);
+  triggerCollar.position.set(0.089, 0.072, -0.006);
   const triggerMat = new THREE.MeshStandardMaterial({
-    color: 0xffd166,
-    emissive: 0xffd166,
-    emissiveIntensity: 0.85,
+    color: 0x38f8b0,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.72,
     roughness: 0.22,
   });
-  const triggerBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.014, 10), triggerMat);
+  const triggerBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.0088, 0.0094, 0.016, 12), triggerMat);
   triggerBtn.rotation.x = Math.PI * 0.5;
-  triggerBtn.position.set(0.092, 0.072, -0.012);
-  yokeWheel.add(triggerBtn);
+  triggerBtn.position.set(0.089, 0.072, -0.001);
+  yokeWheel.add(triggerCollar, triggerBtn);
 
   // Tutorial Focus placeholder (fpm sightline indicator)
   const focusMap: FocusMap = {};
@@ -6857,52 +8155,113 @@ function buildChronosDartCockpit(
         0,
         1.14
       );
-      const mach = craft.aero.machNumber ?? craft.aero.airspeed / 340.3;
+      const mach = clamp(craft.aero.machNumber ?? craft.aero.airspeed / 340.3, 0, 4.0);
       const shock = clamp(craft.aero.shockCompression ?? Math.max(sig * 0.85, (mach - 0.55) * 1.3), 0, 1);
       const foil = clamp(craft.aero.hydrofoilTrim ?? (craft.aero.overWater ? sig : 0), 0, 1);
-      const blcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
-      const blcVal = blcOn ? clamp(craft.aero.boundaryLayerSuction ?? 0.9, 0.2, 1) : 0.1;
+      const overWater = Boolean(craft.aero.overWater);
+      const blcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
+      const blcActive = Boolean(craft.aero.suctionPumpActive);
+      const blcVal = clamp(
+        craft.aero.boundaryLayerSuction ?? (blcActive ? 0.9 : blcFitted ? 0.24 : 0),
+        0,
+        1
+      );
       const kAlt = craft.flight?.karmanAltitudeM ?? 1400;
       const karmanFrac = clamp(craft.aero.karmanFraction ?? craft.pos.y / Math.max(1, kAlt), 0, 1);
+      const panel = instruments(signals, craft);
 
-      // Physical gauges
-      shockGauge.setValue(shock, shock > 0.6 ? 0x38f8b0 : 0x00f5ff, 0.78 + shock * 0.25);
-      foilGauge.setValue(foil, foil > 0.3 ? 0x38f8b0 : 0x00f5ff, 0.76 + foil * 0.24);
-      blcBar.setFill(blcVal, blcOn ? 0x38f8b0 : 0x264452, blcOn ? 0.92 : 0.2);
-      karmanBar.setFill(karmanFrac, karmanFrac > 0.78 ? 0x38f8b0 : 0xffd166, 0.78 + karmanFrac * 0.22);
+      // 1. Live Sweeping Oblique Mach Shock-Cone Indicator (μ = arcsin(1/M) sweeps sharply back as M rises!)
+      const coneHalfRad =
+        mach >= 1.0
+          ? clamp(Math.asin(1 / mach) * 0.72, 0.26, 1.13)
+          : clamp(1.18 - mach * 0.22, 0.92, 1.22);
+      shockArmLPivot.rotation.z = -coneHalfRad;
+      shockArmRPivot.rotation.z = coneHalfRad;
+      const shockHex = shock > 0.65 ? 0xe2b658 : mach >= 0.95 ? 0x38f8b0 : 0x00d8ec;
+      shockArmMat.color.setHex(shockHex);
+      shockArmMat.emissive.setHex(shockHex);
+      shockArmMat.emissiveIntensity = 0.52 + shock * 0.34;
+      shockApexJewelMat.emissiveIntensity =
+        shock > 0.6 ? 0.68 + 0.18 * Math.sin(signals.simTime * 14) : 0.38;
+      shockLiftBar.scale.y = Math.max(0.08, shock);
+      shockLiftArrowMat.color.setHex(shock > 0.6 ? 0x38f8b0 : 0x00d8ec);
+      shockLiftArrowMat.emissive.setHex(shock > 0.6 ? 0x38f8b0 : 0x00d8ec);
 
-      // Slip bead
+      // 2. Hydrofoil Trim Attitude Bar (shifts emerald -> aqua over water / hydrofoilTrim!)
+      const hydroMode = overWater || foil > 0.12;
+      foilAttPivot.position.y = clamp((craft.controls.pitch * 0.28 + (foil - 0.35) * 0.65) * 0.022, -0.024, 0.024);
+      foilAttPivot.rotation.z = clamp(-craft.controls.roll * 0.38, -0.45, 0.45);
+      const foilHex = hydroMode ? 0x1ef2ff : 0x38f8b0;
+      foilBarMat.color.setHex(foilHex);
+      foilBarMat.emissive.setHex(foilHex);
+      foilBarMat.emissiveIntensity = hydroMode ? 0.64 + foil * 0.24 : 0.58;
+      foilWetLedMat.emissiveIntensity = overWater ? 0.72 + foil * 0.22 : 0.06;
+
+      // 3. 4-LED Boundary-Layer Suction Manifold + Karman Breakout Bar
+      const blcHex = blcActive ? 0x38f8b0 : blcFitted ? 0xd8a64c : 0x1c3430;
+      blcBar.setFill(Math.max(0.05, blcVal), blcHex, blcActive ? 0.84 : blcFitted ? 0.42 : 0.14);
+      for (let s = 0; s < 4; s++) {
+        const thresh = (s + 0.5) / 4;
+        const lit = blcVal >= thresh && (blcActive || blcFitted);
+        blcStageLedMats[s].color.setHex(lit ? blcHex : 0x142624);
+        blcStageLedMats[s].emissive.setHex(lit ? blcHex : 0x142624);
+        blcStageLedMats[s].emissiveIntensity = lit
+          ? (blcActive ? 0.74 + 0.1 * Math.sin(signals.simTime * 6 + s * 0.8) : 0.32)
+          : 0.06;
+      }
+
+      const kHex = karmanFrac > 0.78 ? 0x38f8b0 : 0xe2b658;
+      karmanBar.setFill(karmanFrac, kHex, 0.68 + karmanFrac * 0.2);
+      karmanExoLedMat.emissiveIntensity =
+        karmanFrac > 0.85 ? 0.76 + 0.14 * Math.sin(signals.simTime * 7.5) : 0.06;
+
+      // 4. Slip bead
       const beta = craft.aero.beta ?? 0;
       slipBead.position.x = clamp(beta * 0.22, -0.06, 0.06);
       const slipHex = Math.abs(beta) > 0.13 ? 0xff3ea5 : 0x38f8b0;
       slipBeadMat.color.setHex(slipHex);
       slipBeadMat.emissive.setHex(slipHex);
 
-      // Throttle, Trim Wheel & Hydrofoil Paddle
+      // 5. Throttle Quadrant + Detent LEDs, Radial-Lug Trim Wheel & Hydrofoil Paddle
       thrHandle.position.z = -0.37 - thr * 0.17;
       thrHandle.rotation.x = -sig * 0.38;
-      thrStripMat.emissiveIntensity = thr < 0.04 ? 0.32 : 0.68 + thr * 0.32;
-      trimWheel.rotation.x = craft.controls.trimWheelAngle ?? 0;
+      thrStripMat.emissiveIntensity = thr < 0.04 ? 0.28 : 0.62 + thr * 0.28;
+      for (let i = 0; i < t4DetentMats.length; i++) {
+        const thresh = (i + 0.35) / t4DetentMats.length;
+        t4DetentMats[i].emissiveIntensity = thr >= thresh ? (i >= 4 ? 0.82 : 0.66) : 0.06;
+      }
+      trimWheelGroup.rotation.x = craft.controls.trimWheelAngle ?? 0;
       flapBlade.rotation.x = -sig * 0.56;
 
-      // Dual-axis waverider yoke + trigger squeeze
+      // 6. Dual-axis forward-swept waverider yoke + emerald/gold thumb trigger squeeze
       const yawCmd = craft.controls.yaw ?? 0;
-      const shake = craft.controls.stickShaker * 0.03 * Math.sin(signals.simTime * 58);
+      const shake = panel.air ? craft.controls.stickShaker * 0.03 * Math.sin(signals.simTime * 58) : 0;
       yokePivot.rotation.x = clamp(craft.controls.pitch * 0.34 + shake, -0.44, 0.44);
       yokePivot.rotation.y = -yawCmd * 0.14;
       yokeWheel.rotation.z = clamp(-craft.controls.roll * 0.82 + shake * 1.2, -1.0, 1.0);
 
+      const hubHex = panel.hazard
+        ? 0xff3ea5
+        : craft.controls.resonanceLock
+          ? 0xe2b658
+          : 0x38f8b0;
+      yokeHubJewelMat.color.setHex(hubHex);
+      yokeHubJewelMat.emissive.setHex(hubHex);
+
       const fireTarget =
         craft.controls.fireHeld || craft.controls.firePressed || signals.recentDiscFire ? 1 : 0;
       triggerAnim += (fireTarget - triggerAnim) * Math.min(1, dt * 26);
-      triggerBtn.position.z = -0.012 - triggerAnim * 0.007;
-      triggerMat.emissiveIntensity = 0.75 + triggerAnim * 0.95;
+      triggerBtn.position.z = -0.001 - triggerAnim * 0.007;
+      const trigHex = triggerAnim > 0.3 ? 0xffd166 : 0x38f8b0;
+      triggerMat.color.setHex(trigHex);
+      triggerMat.emissive.setHex(trigHex);
+      triggerMat.emissiveIntensity = 0.62 + triggerAnim * 0.48;
 
       // Pure cockpit-local matrix composition for rock-solid IK hands
       yokePivot.updateMatrix();
       yokeWheel.updateMatrix();
       gripRightLocal
-        .set(0.105, 0.038, 0.025)
+        .set(0.105, 0.042, 0.025)
         .applyMatrix4(yokeWheel.matrix)
         .applyMatrix4(yokePivot.matrix);
 

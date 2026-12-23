@@ -3,6 +3,7 @@ import { createDefaultDossier, loadDossier, updateDossierPeaks } from '../src/ai
 import { computeAiVirtualKeys } from '../src/ai/maneuvers';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { getHotspotSpecsForTier } from '../src/cockpit/cockpitBuilder';
+import { createEngravedPlacardTexture, type EngravedPlacardSpec } from '../src/cockpit/pbrTextures';
 import { blendWaterWrench, createAeroModel, WaveriderAero } from '../src/sim/aero';
 import { getClimatePreset } from '../src/sim/climate';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
@@ -379,5 +380,108 @@ describe('CHRONOS-X waverider aerodynamics, boundary-layer pump, and new worlds'
     expect(dossier.maxMachReached).toBeCloseTo(0.88, 3);
     expect(dossier.maxGLoaded).toBeCloseTo(8.4, 3);
     expect(dossier.bestFlowChain).toBe(4);
+  });
+
+  it('gives every landmark across all 8 worlds a non-empty name and poiTag plus finite outer continental relief', () => {
+    expect(REGION_RADIUS).toBe(6400);
+    for (const enc of ENCOUNTERS) {
+      const sim = new FluidSimEngine(1979);
+      sim.initWorld({
+        ...enc,
+        encounterId: enc.id,
+        expedition: true,
+        spawns: [
+          {
+            id: 'p',
+            name: 'Pilot',
+            isPlayer: true,
+            tier: enc.recommendedTier,
+            upgrades: BASE_UPGRADES,
+            pos: enc.playerSpawnPos,
+            vel: enc.playerSpawnVel,
+            autoTrim: true,
+          },
+        ],
+      });
+      expect(sim.landmarks.length).toBeGreaterThanOrEqual(8);
+      for (const lm of sim.landmarks) {
+        expect(typeof lm.name).toBe('string');
+        expect((lm.name ?? '').trim().length).toBeGreaterThan(0);
+        expect(typeof lm.poiTag).toBe('string');
+        expect((lm.poiTag ?? '').trim().length).toBeGreaterThan(0);
+        expect(Math.hypot(lm.pos.x, lm.pos.z)).toBeLessThan(REGION_RADIUS);
+      }
+      // Verify outer continental terrain (1450..6400 m) remains finite in all 4 cardinal quadrants
+      for (const [sx, sz] of [
+        [2400, 0],
+        [-2400, 0],
+        [0, 3200],
+        [0, -3200],
+        [4200, -4200],
+      ]) {
+        const h = sim.terrain.heightAt(sx, sz);
+        expect(Number.isFinite(h)).toBe(true);
+      }
+    }
+  });
+
+  it('caches engraved cockpit placard textures cleanly and preserves hotspot specs for all 4 craft', () => {
+    const drawTextCalls: string[] = [];
+    const noop = () => {};
+    const mockCtx = {
+      createLinearGradient: () => ({ addColorStop: noop }),
+      fillRect: noop,
+      strokeRect: noop,
+      beginPath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      closePath: noop,
+      fill: noop,
+      stroke: noop,
+      measureText: (text: string) => ({ width: text.length * 8 }),
+      fillText: (text: string) => {
+        drawTextCalls.push(text);
+      },
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      font: '',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    };
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => mockCtx,
+      }),
+    });
+
+    const tierPlacards: Record<CraftTierId, EngravedPlacardSpec> = {
+      sol_drifter: { title: 'IAS / VMO', subtext: 'SOL-01' },
+      velvet_saucer: { title: 'COANDA HALO', subtext: 'VLV-02' },
+      stardust: { title: 'MHD FLUX ARC', subtext: 'STR-03' },
+      chronos_dart: { title: 'CHRONOS-X', subtext: 'WVR-04 · 1979' },
+    };
+
+    for (const tier of CRAFT_TIER_IDS) {
+      const spec = tierPlacards[tier];
+      const texA = createEngravedPlacardTexture(spec);
+      const texB = createEngravedPlacardTexture(spec);
+      expect(texA).toBe(texB);
+      expect(drawTextCalls).toContain(spec.title);
+
+      const specs = getHotspotSpecsForTier(tier);
+      expect(specs.length).toBeGreaterThanOrEqual(10);
+      expect(specs.some((s) => s.id === 'crt')).toBe(true);
+      expect(specs.some((s) => s.id === 'throttle')).toBe(true);
+      expect(specs.some((s) => s.id === 'trim')).toBe(true);
+      expect(specs.some((s) => s.id === 'flap')).toBe(true);
+      if (tier === 'sol_drifter' || tier === 'chronos_dart') {
+        expect(specs.some((s) => s.id === 'ias')).toBe(true);
+        expect(specs.some((s) => s.id === 'alt')).toBe(true);
+      }
+    }
   });
 });

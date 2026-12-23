@@ -12,34 +12,85 @@ export class RegionTerrain extends TerrainField {
     const distance = Math.max(Math.abs(x), Math.abs(z + 250));
     if (!this.extended || distance < 1450 || !Number.isFinite(distance)) return super.heightAt(x, z);
     const { seed, maxRelief, baseAltitude, biome } = this.config;
-    let coast: number;
+    const blend = smoothstep(1450, 2050, distance);
+    const outerReach = smoothstep(1850, 4800, distance);
+    // Smooth rotated long-wavelength harmonics (wavelengths >= ~750-2400 m) keep outerTerrain sag < 1.0 m
+    const rx = x * 0.819 - z * 0.574;
+    const rz = x * 0.574 + z * 0.819;
+    const macroA = Math.sin(rx / 1180 + seed * 0.37) * Math.cos(rz / 1040 - seed * 0.19);
+    const macroB = Math.sin((x + z * 0.65) / 1680 + seed * 0.61);
+    const swell = Math.cos((rx * 0.55 - rz) / 860 + seed * 0.23) * Math.sin((x - z * 0.45) / 960);
+
+    let rel: number;
     switch (biome) {
-      case 'saturnia_spires':
-        coast = -0.17;
+      case 'saturnia_spires': {
+        // Keep E/NE/N open sapphire horizon deep and unobstructed (well below waterY=42m);
+        // gently raise only far-western outer seamount arcs (x < -2200) and subtle south reef rises.
+        const westArc = smoothstep(-2100, -3400, x);
+        const abyssal = -0.19 + 0.045 * macroA + 0.025 * swell;
+        const farWestIsles = 0.22 * westArc * smoothstep(0.15, 0.85, 0.5 + 0.5 * macroB + 0.25 * swell);
+        rel = abyssal + farWestIsles;
         break;
-      case 'orrery_lab':
-        coast = -0.12 * Math.tanh(z / 800);
+      }
+      case 'orrery_lab': {
+        // Continental cross-biome relief: alpine cordillera (N), rolling tepui plateaus (W),
+        // broad erg swells (E), and shelving sapphire ocean (S).
+        const nsGrad = -0.15 * Math.tanh((z - 120) / 980);
+        const northCordillera = smoothstep(-1400, -3600, z) * (0.14 + 0.12 * (0.5 + 0.5 * macroA));
+        const westTepui = smoothstep(-1400, -3400, x) * (1 - smoothstep(400, 1800, z)) * (0.12 + 0.08 * macroB);
+        const eastErg = smoothstep(1400, 3400, x) * (1 - smoothstep(600, 2000, z)) * (0.06 + 0.09 * swell);
+        const southShelf = smoothstep(1000, 2600, z) * -0.09;
+        rel = nsGrad + northCordillera + westTepui + eastErg + southShelf + 0.065 * macroA + 0.035 * swell;
         break;
-      case 'obsidian_caldera':
-        // Broad elevated volcanic caldera basalt shield rim keeping outer terrain above crater lake datum
-        coast = 0.24 + 0.05 * Math.sin(z / 780 + seed * 0.13);
+      }
+      case 'obsidian_caldera': {
+        // Broad elevated volcanic basalt shield apron sloping gradually away from the caldera rim,
+        // ringed by smooth outer cinder ridges keeping shield terrain cleanly above crater lake datum.
+        const shieldRing = 0.09 * Math.sin((Math.hypot(x - 10, z + 460) - 1800) / 760);
+        const coast = 0.25 + 0.065 * Math.sin(z / 1120 + seed * 0.13) + shieldRing * outerReach;
+        rel = coast + 0.11 * macroA + 0.075 * macroB + 0.04 * swell;
         break;
-      case 'aurora_fjord':
-        // Glaciated sea-level fjord channel opening along X≈0 between raised coastal snow shelves
-        coast = lerp(-0.04, 0.14, smoothstep(260, 860, Math.abs(x)));
+      }
+      case 'aurora_fjord': {
+        // Sweeping sea-level glacial fjord widening north/south between lofty snow-capped coastal ranges.
+        const fjordCurve = 120 * Math.sin(z / 1600);
+        const fjordOffset = Math.abs(x - fjordCurve);
+        const corridor = lerp(-0.06, 0.18, smoothstep(320, 1180, fjordOffset));
+        const coastalRange = smoothstep(1180, 3400, fjordOffset) * (0.14 + 0.1 * (0.5 + 0.5 * macroB));
+        rel = corridor + coastalRange + 0.095 * macroA + 0.045 * swell;
         break;
-      case 'aurelia_mesa':
-      case 'calypso_canyon':
-      case 'hyperion_trench':
-        coast = 0.09;
+      }
+      case 'aurelia_mesa': {
+        // Broad glacial cordillera massifs flanking an open central alpine approach valley.
+        const valley = smoothstep(340, 1650, Math.abs(x - 80 * Math.sin(z / 1500)));
+        const outerPeaks = outerReach * valley * (0.16 + 0.12 * (0.5 + 0.5 * macroA));
+        rel = 0.08 + outerPeaks + 0.115 * macroA + 0.065 * macroB + 0.04 * swell;
         break;
+      }
+      case 'calypso_canyon': {
+        // Sweeping distant Roraima tepui plateau swells rising gently outside the flooded river basin.
+        const basinFlank = smoothstep(420, 1850, Math.abs(x - 160 * Math.sin(z / 1450)));
+        const plateauBand = Math.tanh(macroB * 1.45) * 0.085;
+        const outerHighlands = outerReach * basinFlank * (0.13 + 0.09 * (0.5 + 0.5 * macroA));
+        rel = 0.09 + plateauBand + outerHighlands + 0.085 * macroA + 0.04 * swell;
+        break;
+      }
+      case 'hyperion_trench': {
+        // Sweeping wind-aligned Saharan macro-erg waves and far continental escarpments.
+        const ergWave = 0.095 * Math.sin((x * 0.72 + z * 0.69) / 920 + seed * 0.29);
+        const escarpment = outerReach * (0.09 + 0.1 * Math.tanh(macroA * 1.35));
+        rel = 0.085 + ergWave + escarpment + 0.075 * macroB + 0.04 * swell;
+        break;
+      }
       default:
         assertNever(biome, 'TerrainBiomeId');
     }
-    const shelf = baseAltitude + maxRelief * (
-      coast + 0.12 * Math.sin(x / 450 + seed) * Math.cos(z / 370) + 0.06 * Math.sin((z + x) / 370 + seed)
-    );
-    if (distance >= 2050) return shelf;
-    return lerp(super.heightAt(x, z), shelf, smoothstep(1450, 2050, distance));
+
+    const shelf = baseAltitude + maxRelief * rel;
+    const safeShelf = Number.isFinite(shelf) ? shelf : baseAltitude;
+    if (distance >= 2050) return safeShelf;
+    const innerH = super.heightAt(x, z);
+    const out = lerp(Number.isFinite(innerH) ? innerH : baseAltitude, safeShelf, blend);
+    return Number.isFinite(out) ? out : baseAltitude;
   }
 }

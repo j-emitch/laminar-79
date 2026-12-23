@@ -374,7 +374,10 @@ export function buildLivingThermalCues(
     }
     const hasDustWhorl = localDesert || isVolcanic;
     const hasCumulusCap = !hasDustWhorl && !isPolar && humidEnoughForCap;
-    const birdCount = clamp(Math.round(3 + th.peakUpdraft * 0.35), 3, 7);
+    const safeUpdraft = Number.isFinite(th.peakUpdraft) ? Math.max(0, th.peakUpdraft) : 8;
+    const birdCount = isVolcanic
+      ? clamp(Math.round(3 + safeUpdraft * 0.05), 3, 4)
+      : clamp(Math.round(3 + safeUpdraft * 0.35), 3, 7);
 
     cues.push({
       thermalId: th.id,

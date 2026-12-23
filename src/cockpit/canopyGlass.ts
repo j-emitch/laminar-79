@@ -38,6 +38,8 @@ const CANOPY_FRAG = /* glsl */ `
   uniform float uDirectSun;
   uniform float uHeatShimmer;
   uniform float uReentryHeat;
+  uniform float uMachNumber;
+  uniform float uIcing;
   uniform float uTierStyle;
   uniform vec3 uSunDirLocal;
   uniform vec3 uSunColor;
@@ -312,19 +314,34 @@ const CANOPY_FRAG = /* glsl */ `
       }
     }
 
-    // 4. High-Altitude Alpine Rime Frost strictly confined to outer canopy perimeter & corners
-    if (uFrost > 0.03) {
-      float fNoise = fbm3(vCanopyUv * 16.0 + vec2(3.1, 1.7));
-      float fFine = vnoise(vCanopyUv * 68.0);
-      float cornerBias = edgeDist + abs(vLocalPos.x) * 0.24 + max(0.0, vLocalPos.y - 0.18) * 0.20;
-      float frostReach = 1.12 - uFrost * 0.46;
-      float frostMask = smoothstep(frostReach, frostReach + 0.24, cornerBias + fNoise * 0.34)
-        * smoothstep(0.56, 0.92, edgeDist);
-      float crystalSparkle = smoothstep(0.70, 0.96, fFine) * frostMask * (0.35 + 0.65 * sunDot);
+    // 4. Polar Rime-Frost Crystal Edge Creep strictly confined to outer canopy perimeter & corners
+    //    Driven by both canopy frost (uFrost) and sub-zero wing/airframe icing (uIcing)
+    float frostTotal = clamp(max(uFrost, uIcing * 0.96), 0.0, 1.0);
+    if (frostTotal > 0.03) {
+      float fNoise = fbm3(vCanopyUv * 15.0 + vec2(3.1, 1.7));
+      float fFine = vnoise(vCanopyUv * 72.0);
+      // Ridged dendritic ice-crystal needle filaments crawling inward from gasket frame
+      float dendriteA = 1.0 - abs(vnoise(vCanopyUv * vec2(44.0, 22.0) + fNoise * 1.4) * 2.0 - 1.0);
+      float dendriteB = 1.0 - abs(vnoise(vCanopyUv * vec2(26.0, 52.0) - fNoise * 1.1) * 2.0 - 1.0);
+      float crystals = pow(clamp(max(dendriteA, dendriteB), 0.0, 1.0), 3.0);
 
-      vec3 frostCol = mix(vec3(0.46, 0.60, 0.70), vec3(0.68, 0.74, 0.78), fNoise * 0.62 + crystalSparkle)
+      float gasketProx = max(
+        smoothstep(0.32, 0.50, abs(vCanopyUv.x - 0.5)),
+        max(smoothstep(0.76, 0.98, vCanopyUv.y), 1.0 - smoothstep(0.02, 0.24, vCanopyUv.y))
+      );
+      float cornerBias = edgeDist + abs(vLocalPos.x) * 0.24 + max(0.0, vLocalPos.y - 0.16) * 0.22 + gasketProx * 0.28;
+      float frostReach = 1.14 - frostTotal * 0.52;
+      float frostMask = smoothstep(frostReach, frostReach + 0.24, cornerBias + fNoise * 0.30 + crystals * 0.18)
+        * smoothstep(0.46, 0.88, edgeDist)
+        * (0.16 + 0.84 * centerClear);
+      float crystalSparkle = smoothstep(0.66, 0.96, fFine * 0.55 + crystals * 0.45) * frostMask * (0.38 + 0.62 * sunDot);
+      float iceRidgeEdge = smoothstep(0.35, 0.82, crystals) * smoothstep(frostReach - 0.04, frostReach + 0.14, cornerBias + fNoise * 0.28)
+        * smoothstep(0.46, 0.86, edgeDist) * frostTotal;
+
+      vec3 frostCol = mix(vec3(0.40, 0.62, 0.76), vec3(0.70, 0.80, 0.88), fNoise * 0.54 + crystals * 0.32 + crystalSparkle * 0.5)
         + uSunColor * crystalSparkle * 0.14;
-      blendOver(accumCol, accumAlpha, frostCol, frostMask * 0.42);
+      float frostAlpha = clamp(frostMask * 0.42 + iceRidgeEdge * 0.14, 0.0, 0.48);
+      blendOver(accumCol, accumAlpha, frostCol, frostAlpha);
     }
 
     // 5. Fine Desert Airborne Sand/Dust Micro-Streaks grazing the outer curved acrylic perimeter
@@ -384,15 +401,50 @@ const CANOPY_FRAG = /* glsl */ `
       blendOver(accumCol, accumAlpha, mirageCol, shimmer * 0.068);
     }
 
-    // 6D. Atmospheric Re-Entry Plasma Edge Glow (keeps center sightline optically clear!)
+    // 6D. Incandescent Crimson-Amber Re-Entry Plasma Edge Bloom crawling around curved canopy perimeter
     if (uReentryHeat > 0.02) {
-      float pEdge = smoothstep(0.36, 0.98, edgeDist) * (0.28 + 0.72 * centerClear);
-      float pFlicker = 0.72 + 0.28 * sin(uTime * 18.0 + vCanopyUv.x * 26.0 - vCanopyUv.y * 14.0);
-      float pStreak = smoothstep(0.35, 0.92, vnoise(vec2(vCanopyUv.x * 24.0, vCanopyUv.y * 8.0 - uTime * 4.5)));
-      vec3 plasmaCol = mix(vec3(0.95, 0.34, 0.10), vec3(1.0, 0.82, 0.46), clamp(uReentryHeat * 0.85 + pStreak * 0.35, 0.0, 1.0));
-      float pAlpha = clamp(pEdge * uReentryHeat * (0.18 + 0.22 * pFlicker * pStreak), 0.0, 0.36);
+      float bowBias = 1.0 - smoothstep(-0.10, 0.44, vLocalPos.y);
+      float gasketCrawl = max(
+        smoothstep(0.30, 0.495, abs(vCanopyUv.x - 0.5)),
+        max(smoothstep(0.74, 0.985, vCanopyUv.y), 1.0 - smoothstep(0.02, 0.28, vCanopyUv.y))
+      );
+      float pEdge = clamp(
+        smoothstep(0.30, 0.96, edgeDist) * 0.78 + gasketCrawl * 0.55 + bowBias * 0.24 * smoothstep(0.28, 0.76, edgeDist),
+        0.0,
+        1.0
+      ) * (0.14 + 0.86 * centerClear);
+
+      float flowT = uTime * (4.8 + uReentryHeat * 5.2);
+      float pFlicker = 0.72 + 0.28 * sin(uTime * 19.0 + vCanopyUv.x * 28.0 - vCanopyUv.y * 16.0);
+      float pTongue = fbm3(vec2(vCanopyUv.x * 11.0, vCanopyUv.y * 5.5 - flowT * 0.55));
+      float pStreak = smoothstep(0.32, 0.90, vnoise(vec2(vCanopyUv.x * 30.0 + pTongue * 1.4, vCanopyUv.y * 9.0 - flowT)));
+      float outerHalo = clamp(pEdge * (0.52 + 0.48 * pTongue) * uReentryHeat, 0.0, 1.0);
+      float hotFilaments = clamp(pEdge * pStreak * smoothstep(0.22, 0.92, uReentryHeat + gasketCrawl * 0.28), 0.0, 1.0);
+
+      vec3 crimsonPlasma = vec3(0.92, 0.16, 0.08);
+      vec3 amberCore = mix(vec3(1.0, 0.48, 0.10), vec3(1.0, 0.80, 0.40), clamp(uReentryHeat * 0.75 + pStreak * 0.35, 0.0, 1.0));
+      vec3 plasmaCol = mix(crimsonPlasma, amberCore, clamp(hotFilaments * 0.82 + pFlicker * 0.18, 0.0, 1.0));
+      float pAlpha = clamp((outerHalo * 0.26 + hotFilaments * 0.24) * (0.78 + 0.22 * pFlicker), 0.0, 0.46);
       if (pAlpha > 0.003) {
         blendOver(accumCol, accumAlpha, plasmaCol, pAlpha);
+      }
+    }
+
+    // 6E. Mach-Compression Refractive Glass Shimmer (subtle edge pressure ripples rising past M 0.55)
+    float machOnset = smoothstep(0.55, 1.15, uMachNumber);
+    if (machOnset > 0.015) {
+      vec2 stagM = vec2(clamp(uBeta * 0.38, -0.22, 0.22), clamp(-uAlpha * 0.34, -0.22, 0.22));
+      vec2 mPlane = vec2(vLocalPos.x / 0.78, (vLocalPos.y - 0.02) / 0.62) - stagM;
+      float mRad = length(mPlane);
+      float mWarp = vnoise(vCanopyUv * vec2(18.0, 12.0) - vec2(0.0, uTime * 7.5)) * 0.45;
+      float wave1 = sin((mRad * 34.0 - uTime * (12.0 + uMachNumber * 6.5)) + mWarp * 6.0);
+      float wave2 = sin((mRad * 58.0 - uTime * (18.0 + uMachNumber * 8.0)) - mWarp * 4.5);
+      float rippleBand = (0.5 + 0.5 * (wave1 * 0.62 + wave2 * 0.38));
+      float rippleMask = smoothstep(0.42, 0.96, edgeDist) * (0.14 + 0.86 * centerClear) * machOnset;
+      vec3 machTint = mix(vec3(0.58, 0.86, 0.96), vec3(0.92, 0.84, 0.68), smoothstep(0.88, 1.35, uMachNumber) * 0.45);
+      float machAlpha = clamp(rippleMask * smoothstep(0.48, 0.98, rippleBand) * 0.13 + rippleMask * 0.04, 0.0, 0.15);
+      if (machAlpha > 0.002) {
+        blendOver(accumCol, accumAlpha, machTint, machAlpha);
       }
     }
 
@@ -546,6 +598,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
     uDirectSun: { value: 1 },
     uHeatShimmer: { value: 0 },
     uReentryHeat: { value: 0 },
+    uMachNumber: { value: 0.2 },
+    uIcing: { value: 0 },
     uTierStyle: { value: tierStyle },
     uSunDirLocal: { value: new THREE.Vector3(-0.4, 0.6, -0.7).normalize() },
     uSunColor: { value: new THREE.Color(0xfff4dc) },
@@ -577,6 +631,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
   let directSunSmooth = 1;
   let heatShimmerSmooth = 0;
   let reentryHeatSmooth = 0;
+  let machSmooth = 0.2;
+  let icingSmooth = 0;
 
   let cachedClimateId: string | null = null;
   let cachedPreset: ClimateConfig = getClimatePreset('alpine_mountains');
@@ -602,6 +658,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       }
 
       // Smoothly damp environmental channels
+      const airspeed = clamp(craft.aero.airspeed ?? signals.playerAirspeed ?? 65, 0, 260);
       const rainRaw = clamp(signals.rainOnGlass ?? craft.aero.rainOnGlass ?? 0, 0, 1);
       const mistRaw = clamp(signals.mistOnGlass ?? craft.aero.mistOnGlass ?? 0, 0, 1);
       const sprayRaw = clamp(signals.seaSprayOnGlass ?? craft.aero.seaSprayOnGlass ?? 0, 0, 1);
@@ -611,6 +668,22 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       const sunRaw = clamp(craft.aero.directSunlight ?? 1 - cloudRaw * 0.7, 0, 1);
       const shimmerRaw = clamp(craft.aero.heatShimmer ?? 0, 0, 1);
       const reentryRaw = clamp(craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0, 0, 1);
+      const machRaw = clamp(
+        craft.aero.machNumber ?? airspeed / Math.max(240, craft.aero.speedOfSound ?? 340.3),
+        0,
+        3.5
+      );
+      const tempC = craft.aero.tempC ?? signals.tempC ?? 10;
+      const humidity = clamp(craft.aero.humidity ?? signals.humidity ?? 0, 0, 1);
+      const coldCreep =
+        tempC < -1 && humidity > 0.3
+          ? clamp((-1 - tempC) / 28, 0, 0.72) * clamp((humidity - 0.3) / 0.5, 0, 1)
+          : 0;
+      const icingRaw = clamp(
+        Math.max(signals.icingFactor ?? craft.aero.icingFactor ?? 0, coldCreep),
+        0,
+        1
+      );
 
       const fastRate = 1 - Math.exp(-safeDt * 4.5);
       const frostRate = 1 - Math.exp(-safeDt * 1.4); // Frost creeps/melts realistically slower!
@@ -624,9 +697,11 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       directSunSmooth += (sunRaw - directSunSmooth) * (1 - Math.exp(-safeDt * 9.0));
       heatShimmerSmooth += (shimmerRaw - heatShimmerSmooth) * fastRate;
       reentryHeatSmooth += (reentryRaw - reentryHeatSmooth) * (1 - Math.exp(-safeDt * 6.5));
+      machSmooth += (machRaw - machSmooth) * (1 - Math.exp(-safeDt * 7.5));
+      icingSmooth += (icingRaw - icingSmooth) * frostRate;
 
       uniforms.uTime.value = signals.simTime;
-      uniforms.uAirspeed.value = clamp(craft.aero.airspeed ?? signals.playerAirspeed ?? 65, 0, 260);
+      uniforms.uAirspeed.value = airspeed;
       uniforms.uAlpha.value = clamp(craft.aero.alpha ?? signals.playerAlpha ?? 0, -0.6, 0.6);
       uniforms.uBeta.value = clamp(craft.aero.beta ?? signals.playerBeta ?? 0, -0.6, 0.6);
       uniforms.uRain.value = rainSmooth;
@@ -638,6 +713,8 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       uniforms.uDirectSun.value = directSunSmooth;
       uniforms.uHeatShimmer.value = heatShimmerSmooth;
       uniforms.uReentryHeat.value = reentryHeatSmooth;
+      uniforms.uMachNumber.value = machSmooth;
+      uniforms.uIcing.value = icingSmooth;
 
       // Rotate world sunDir into craft body-local frame via inline conjugate quaternion (zero alloc!)
       const sx = cachedPreset.sunDir.x;

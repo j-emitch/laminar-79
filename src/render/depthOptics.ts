@@ -87,10 +87,24 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         basalt += ridgeGlow*ridge*(.5+.5*fleck)*(.55+.45*sin(rock.x+rock.y));
         light = mix(light, basalt, wall);
         float pool = caustic(mix(p,rock,wall)*.82 + relief);
-        light *= (.72 + 1.26*pool) * exp(-max(0.,surface-wp.y)*.019);
+        float thermalPool = caustic(mix(p,rock,wall)*1.42 - vec2(t*.09, t*.14) + relief*1.3);
+        float icePool = caustic(mix(p,rock,wall)*1.18 + vec2(sin(t*.12)*.22, cos(t*.10)*.18));
+        float caustMix = mix(pool, max(pool, thermalPool * 1.15), volcanic);
+        caustMix = mix(caustMix, pool * 0.65 + icePool * 0.88, polar);
+        light *= (.72 + 1.26*caustMix) * exp(-max(0.,surface-wp.y)*.019);
         float r = length(p - vent);
-        light += ocean * mix(vec3(2.7,1.15,.16), vec3(3.6,1.05,.18), volcanic) * exp(-r*(.17 - volcanic*.06)) * (.7+pool);
-        light += volcanic * vec3(1.1,0.32,0.06) * smoothstep(0.65, 0.96, pool) * 0.45;
+        light += ocean * mix(vec3(2.7,1.15,.16), vec3(3.8,1.12,.20), volcanic) * exp(-r*(.17 - volcanic*.068)) * (.72+caustMix);
+        // Volcanic underwater thermal caustics & rising warm amber vent haze wrapping nearby caldera floor
+        if (volcanic > 0.1) {
+          float ventHaze = exp(-r * 0.018) * (0.52 + 0.48 * sin(wp.y * 0.35 - t * 1.25 + r * 0.14));
+          vec3 emberCaust = mix(vec3(1.15, 0.24, 0.04), vec3(1.65, 0.72, 0.14), smoothstep(0.62, 0.96, thermalPool));
+          light += emberCaust * smoothstep(0.58, 0.96, thermalPool) * (0.38 + 0.46 * exp(-r * 0.032));
+          light += vec3(0.95, 0.36, 0.08) * ventHaze * 0.32 * smoothstep(0.0, 26.0, d);
+        }
+        // Polar glacial electric-cyan seafloor caustic shimmer
+        if (polar > 0.1) {
+          light += vec3(0.14, 0.72, 0.92) * smoothstep(0.58, 0.95, icePool) * 0.36;
+        }
         gl_FragColor = vec4(scatter(light, d),1.);
       }
     `,
@@ -111,18 +125,36 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         vec3 light = haze * (1.6 + ray.y + sheen*1.4);
         if (sky.y > 0.) {
           vec3 windowTint = mix(vec3(.39, .97, 1.08), vec3(1.25, .48, .18), volcanic);
-          windowTint = mix(windowTint, vec3(.28, .95, .86), polar);
+          windowTint = mix(windowTint, vec3(.22, .78, 1.05), polar);
           light += windowTint * (.45+sky.y);
           vec3 sunTint = mix(vec3(3.3, 3.1, 2.3), vec3(3.4, 1.4, .5), volcanic);
           light += sunTint * pow(max(0.,dot(sky,sun)), 38.);
-          // Subtle emerald-violet aurora shimmer visible through glacial Snell's window
+          // Crisp emerald-violet aurora ribbons streaming through glacial Snell's window
           if (polar > 0.1) {
-            float aur = 0.5 + 0.5 * sin(sky.x * 7.0 + t * 0.9 + sin(sky.z * 5.0 - t * 0.4));
-            light += mix(vec3(0.08, 0.95, 0.62), vec3(0.45, 0.22, 0.95), aur) * 0.42 * polar;
+            float aurA = 0.5 + 0.5 * sin(sky.x * 8.0 + t * 0.95 + sin(sky.z * 5.2 - t * 0.45));
+            float aurB = 0.5 + 0.5 * cos(sky.z * 11.0 - t * 0.72 + sky.x * 3.5);
+            float curtain = pow(aurA * 0.65 + aurB * 0.35, 1.8);
+            light += mix(vec3(0.08, 0.98, 0.68), vec3(0.48, 0.24, 1.0), aurB) * (0.28 + 0.72 * curtain) * smoothstep(0.0, 0.42, sky.y) * 0.62 * polar;
           }
+        } else if (polar > 0.1) {
+          // Sapphire total-internal-reflection under-ice crystalline rim & faint fracture sheen
+          float iceFacet = caustic(p * 0.28 + vec2(0.0, 1.4));
+          light += vec3(0.08, 0.42, 0.78) * (0.25 + 0.55 * iceFacet) * (1.0 - smoothstep(-0.35, 0.0, ray.y - 0.12)) * 0.52 * polar;
         }
         float shaft = pow(.5+.5*sin(ray.x*35. + wave(ray.xz*8.)*.42 + ray.y*5.),6.);
-        vec3 col = scatter(light,path) + haze*shaft*.38*smoothstep(-.18,.65,ray.y);
+        vec3 shaftCol = mix(haze, vec3(1.15, 0.48, 0.14), volcanic * 0.65);
+        shaftCol = mix(shaftCol, mix(vec3(0.14, 0.88, 1.0), vec3(0.42, 0.28, 0.98), 0.5 + 0.5 * sin(ray.x * 6.0 + t * 0.45)), polar * 0.85);
+        float polarShaft = polar * pow(0.5 + 0.5 * sin(ray.x * 16.0 - ray.z * 12.0 + t * 0.4), 5.0) * smoothstep(-0.08, 0.72, ray.y);
+        vec3 col = scatter(light,path) + shaftCol * (shaft * 0.40 + polarShaft * 0.48) * smoothstep(-.18,.65,ray.y);
+        // Rising warm amber thermal vent haze veil looking across the obsidian caldera water column
+        if (volcanic > 0.1) {
+          vec2 toVent = vent - cameraPosition.xz;
+          float vDist = length(toVent);
+          vec2 vDir = toVent / max(vDist, 0.001);
+          float ventAlign = pow(max(0.0, dot(normalize(ray.xz + vec2(0.0001)), vDir)), 6.0);
+          float riseHaze = ventAlign * exp(-vDist * 0.0085) * (0.45 + 0.55 * smoothstep(-0.3, 0.45, ray.y));
+          col += vec3(1.05, 0.38, 0.08) * riseHaze * 0.42;
+        }
         gl_FragColor = vec4(col,1.);
       }
     `,

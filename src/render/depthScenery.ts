@@ -105,7 +105,7 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
 
 function buildSuspension(optics: Optics, rng: SeededRNG) {
   const geometry = new THREE.BufferGeometry();
-  const seeds = Float32Array.from({ length: 2200 * 3 }, () => rng.next());
+  const seeds = Float32Array.from({ length: 2600 * 3 }, () => rng.next());
   geometry.setAttribute('position', new THREE.BufferAttribute(seeds, 3));
   const material = new THREE.ShaderMaterial({
     uniforms: optics.uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -113,37 +113,57 @@ function buildSuspension(optics: Optics, rng: SeededRNG) {
       uniform float surface, t, ocean, volcanic, polar;
       uniform vec2 vent;
       uniform vec3 drift;
-      varying float fade, warm, iceSpark;
+      varying float fade, warm, iceSpark, hazeMote, twinkle;
       void main() {
         vec3 span = vec3(96.,34.,96.);
         vec3 pos = position*span + drift;
-        pos.y += t*(mix(.3, 1.35, volcanic)+position.x*(.35 + volcanic*.45));
+        pos.y += t*(mix(.3, 1.42, volcanic)+position.x*(.35 + volcanic*.48));
         pos = mod(pos-cameraPosition,span) - .5*span + cameraPosition;
-        warm = step(mix(.76, .38, volcanic),position.z)*ocean;
-        iceSpark = polar * step(.42, position.x);
+        warm = step(mix(.76, .42, volcanic),position.z)*ocean;
+        hazeMote = volcanic * step(0.18, position.z) * (1.0 - step(0.42, position.z));
+        iceSpark = polar * step(.36, position.x);
+        twinkle = 1.0;
         if (warm > .5) {
-          float h = fract(position.x + t*(.27+.16*position.y + volcanic*.18));
+          float h = fract(position.x + t*(.27+.16*position.y + volcanic*.20));
           float a = position.z*286. + 2.8*h;
-          float r = (1. + (8. + volcanic*18.)*position.y) * (.42+h);
+          float wobble = volcanic * sin(h * 18.0 + position.z * 43.0) * 1.45;
+          float r = (1. + (8. + volcanic*20.)*position.y) * (.42+h) + wobble;
           pos = vec3(vent.x+cos(a)*r,surface-29.+h*29.,vent.y+sin(a)*r);
+        } else if (hazeMote > .5) {
+          float h = fract(position.y + t * (0.09 + 0.08 * position.x));
+          float a = position.z * 190.0 + h * 1.6;
+          float r = 4.0 + 38.0 * position.x;
+          pos = vec3(vent.x + cos(a) * r, surface - 28.0 + h * 26.0, vent.y + sin(a) * r);
+        } else if (iceSpark > .5) {
+          pos.x += sin(t * 0.45 + position.z * 31.0) * 0.65;
+          twinkle = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(t * (2.6 + position.y * 4.5) + position.z * 91.0), 5.0);
         }
         float d = length(cameraPosition-pos);
-        fade = smoothstep(1.4,5.,d)*(1.-smoothstep(25.+40.*warm,48.+80.*warm,d));
+        fade = smoothstep(1.4,5.,d)*(1.-smoothstep(25.+40.*warm+30.*hazeMote,48.+80.*warm+58.*hazeMote,d));
         fade *= smoothstep(0.,1.5,surface-pos.y);
-        gl_PointSize = clamp((44.+145.*warm+40.*iceSpark)/max(d,1.),1.,13.);
+        float pSize = (44.+150.*warm+46.*iceSpark*twinkle+320.*hazeMote)/max(d,1.);
+        gl_PointSize = clamp(pSize, 1., mix(14., 42., hazeMote));
         gl_Position = projectionMatrix * viewMatrix * vec4(pos,1.);
       }
     `,
     fragmentShader: /* glsl */ `
       uniform float volcanic, polar;
-      varying float fade, warm, iceSpark;
+      varying float fade, warm, iceSpark, hazeMote, twinkle;
       void main(){
-        float r = length(gl_PointCoord-.5)*2.;
-        vec3 cool = mix(vec3(.28,.85,.93), vec3(.58,.96,1.0), iceSpark);
+        vec2 uv = gl_PointCoord - .5;
+        float r = length(uv) * 2.;
+        // Crisp 4-point glacial crystal glint for aurora_fjord ice sparks
+        float starCross = iceSpark * max(0.0, 1.0 - abs(uv.x) * 9.0) * max(0.0, 1.0 - abs(uv.y) * 2.2)
+                        + iceSpark * max(0.0, 1.0 - abs(uv.y) * 9.0) * max(0.0, 1.0 - abs(uv.x) * 2.2);
+        vec3 cool = mix(vec3(.28,.85,.93), mix(vec3(.62,.96,1.0), vec3(.32,1.0,.82), 0.35), iceSpark);
         cool = mix(cool, vec3(.95,.46,.16), volcanic * .65);
-        vec3 hot = mix(vec3(2.7,1.45,.28), vec3(3.1,1.05,.22), volcanic);
+        vec3 hot = mix(vec3(2.7,1.45,.28), vec3(3.3,1.12,.22), volcanic);
         vec3 c = mix(cool, hot, warm);
-        gl_FragColor = vec4(c,fade*(1.-smoothstep(.12,1.,r))*(.48+.5*warm));
+        c = mix(c, vec3(1.15, 0.42, 0.08), hazeMote * 0.92);
+        float bubbleRim = warm * volcanic * smoothstep(0.32, 0.72, r) * (1.0 - smoothstep(0.76, 1.0, r));
+        float shape = (1. - smoothstep(.10, 1., r)) + clamp(starCross * 0.55, 0.0, 0.85) + bubbleRim * 0.48;
+        float alpha = fade * clamp(shape, 0.0, 1.0) * mix(.48 + .5*warm, .16, hazeMote) * mix(1.0, 0.55 + 0.85 * twinkle, iceSpark);
+        gl_FragColor = vec4(c, alpha);
       }
     `,
   });

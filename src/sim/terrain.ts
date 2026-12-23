@@ -49,6 +49,8 @@ export interface ScenicLandmarkDef {
   yaw: number; // orientation radians
   span: number; // arch span or structure footprint radius (m)
   height: number; // arch clearance or tower height (m)
+  name?: string; // evocative world-lore navigable POI name
+  poiTag?: string; // concise tactical CRT/nav tag ('ARCH', 'VENT', 'OBS', 'RIG', 'SOLAR', 'BRIDGE')
 }
 
 export interface TerrainSample {
@@ -1608,8 +1610,8 @@ export class TerrainField {
   }
 
   /**
-   * Place 3–5 breathtaking, terrain-snapped hero scenic landmarks per biome along dramatic
-   * forward & peripheral sightlines (strictly clear of spawn points and Act 00 calibration gates).
+   * Place evocative, terrain-snapped inner, mid-range, and outer-ring scenic landmark POIs per biome
+   * along dramatic sightlines (<= 10 per biome, strictly clear of spawns, open horizons & Act 00 gates).
    */
   public placeLandmarksForBiome(): ScenicLandmarkDef[] {
     const cfg = this.config;
@@ -1634,6 +1636,8 @@ export class TerrainField {
           {
             id: 'aurelia_ice_arch_1',
             kind: 'ice_arch',
+            name: 'Aurelia Sky-Arch',
+            poiTag: 'ARCH',
             pos: vec3(arch1X, snapSurfaceY(arch1X, -415), -415),
             yaw: 0.22,
             span: 135,
@@ -1642,6 +1646,8 @@ export class TerrainField {
           {
             id: 'aurelia_observatory_1',
             kind: 'observatory_dome',
+            name: 'East Cirque Dome',
+            poiTag: 'OBS',
             pos: vec3(obsX, snapGroundY(obsX, -385), -385),
             yaw: -1.15,
             span: 52,
@@ -1650,6 +1656,8 @@ export class TerrainField {
           {
             id: 'aurelia_ice_arch_2',
             kind: 'ice_arch',
+            name: 'Glacier Gate Arch',
+            poiTag: 'ARCH',
             pos: vec3(arch2X, snapSurfaceY(arch2X, -770), -770),
             yaw: -0.32,
             span: 126,
@@ -1658,15 +1666,19 @@ export class TerrainField {
           {
             id: 'aurelia_observatory_2',
             kind: 'observatory_dome',
+            name: 'West Ridge Dome',
+            poiTag: 'OBS',
             pos: vec3(obsWestX, snapGroundY(obsWestX, -680), -680),
             yaw: 0.95,
             span: 42,
             height: 48,
           },
-          // Outer / mid-range long-flight POIs (1100..2600 m range)
+          // Outer / mid-range long-flight POIs (1100..4000 m range)
           {
             id: 'aurelia_ice_arch_outer_n',
             kind: 'ice_arch',
+            name: 'North Saddle Arch',
+            poiTag: 'ARCH',
             pos: vec3(outerArchX, snapSurfaceY(outerArchX, -1780), -1780),
             yaw: 0.12,
             span: 148,
@@ -1675,6 +1687,8 @@ export class TerrainField {
           {
             id: 'aurelia_observatory_outer_e',
             kind: 'observatory_dome',
+            name: 'Zenith Outpost',
+            poiTag: 'OBS',
             pos: vec3(1580, snapGroundY(1580, -1120), -1120),
             yaw: -0.78,
             span: 48,
@@ -1683,10 +1697,32 @@ export class TerrainField {
           {
             id: 'aurelia_solar_outer_w',
             kind: 'solar_array',
+            name: 'Solstice Collector',
+            poiTag: 'SOLAR',
             pos: vec3(-1620, snapGroundY(-1620, -680), -680),
             yaw: 0.54,
             span: 50,
             height: 82,
+          },
+          {
+            id: 'aurelia_ice_arch_outer_nw',
+            kind: 'ice_arch',
+            name: 'Castor Pass Arch',
+            poiTag: 'ARCH',
+            pos: vec3(-2450, snapSurfaceY(-2450, -3100), -3100),
+            yaw: 0.48,
+            span: 156,
+            height: 128,
+          },
+          {
+            id: 'aurelia_observatory_outer_s',
+            kind: 'observatory_dome',
+            name: 'Perigee Beacon',
+            poiTag: 'OBS',
+            pos: vec3(1980, snapGroundY(1980, 2650), 2650),
+            yaw: -2.4,
+            span: 50,
+            height: 60,
           },
         ];
       }
@@ -1700,6 +1736,8 @@ export class TerrainField {
           {
             id: 'calypso_karst_bridge_1',
             kind: 'karst_bridge',
+            name: 'Emerald Span',
+            poiTag: 'BRIDGE',
             pos: vec3(br1X, snapSurfaceY(br1X, -185), -185),
             yaw: 0.18,
             span: 132,
@@ -1708,6 +1746,8 @@ export class TerrainField {
           {
             id: 'calypso_karst_bridge_2',
             kind: 'karst_bridge',
+            name: 'Cenote Vault',
+            poiTag: 'BRIDGE',
             pos: vec3(br2X, snapSurfaceY(br2X, -515), -515),
             yaw: -0.26,
             span: 142,
@@ -1716,6 +1756,8 @@ export class TerrainField {
           {
             id: 'calypso_tepui_observatory',
             kind: 'observatory_dome',
+            name: 'Roraima Dome',
+            poiTag: 'OBS',
             pos: vec3(tepuiObsX, snapGroundY(tepuiObsX, -350), -350),
             yaw: 0.85,
             span: 45,
@@ -1725,6 +1767,8 @@ export class TerrainField {
           {
             id: 'calypso_karst_bridge_outer_n',
             kind: 'karst_bridge',
+            name: 'Monsoon Causeway',
+            poiTag: 'BRIDGE',
             pos: vec3(outerBrX, snapSurfaceY(outerBrX, -1650), -1650),
             yaw: -0.15,
             span: 146,
@@ -1733,6 +1777,8 @@ export class TerrainField {
           {
             id: 'calypso_observatory_outer_e',
             kind: 'observatory_dome',
+            name: 'Canopy Relay',
+            poiTag: 'OBS',
             pos: vec3(1480, snapGroundY(1480, -920), -920),
             yaw: -0.92,
             span: 48,
@@ -1741,10 +1787,32 @@ export class TerrainField {
           {
             id: 'calypso_volcano_vent_outer_w',
             kind: 'volcano_vent',
+            name: 'West Tepui Fumarole',
+            poiTag: 'VENT',
             pos: vec3(-1720, snapGroundY(-1720, -1180), -1180),
             yaw: 0.25,
             span: 60,
             height: 46,
+          },
+          {
+            id: 'calypso_solar_outer_se',
+            kind: 'solar_array',
+            name: 'Delta Helio-Tower',
+            poiTag: 'SOLAR',
+            pos: vec3(2420, snapGroundY(2420, 1850), 1850),
+            yaw: -0.74,
+            span: 52,
+            height: 84,
+          },
+          {
+            id: 'calypso_karst_bridge_outer_nw',
+            kind: 'karst_bridge',
+            name: 'Cloud-Forest Arch',
+            poiTag: 'BRIDGE',
+            pos: vec3(-2850, snapSurfaceY(-2850, -2750), -2750),
+            yaw: 0.62,
+            span: 152,
+            height: 118,
           },
         ];
       }
@@ -1755,6 +1823,8 @@ export class TerrainField {
           {
             id: 'pelagia_sea_arch_1',
             kind: 'sea_arch',
+            name: 'East Coral Arch',
+            poiTag: 'ARCH',
             pos: vec3(185, seaY, -195),
             yaw: 0.45,
             span: 115,
@@ -1763,6 +1833,8 @@ export class TerrainField {
           {
             id: 'pelagia_sea_arch_2',
             kind: 'sea_arch',
+            name: 'Lagoon Mirror Arch',
+            poiTag: 'ARCH',
             pos: vec3(-135, seaY, -245),
             yaw: -0.36,
             span: 120,
@@ -1771,6 +1843,8 @@ export class TerrainField {
           {
             id: 'pelagia_volcano_vent_1',
             kind: 'volcano_vent',
+            name: 'Pelagia Caldera',
+            poiTag: 'VENT',
             pos: vec3(-265, snapGroundY(-265, -520), -520),
             yaw: 0,
             span: 58,
@@ -1779,6 +1853,8 @@ export class TerrainField {
           {
             id: 'pelagia_ocean_rig_1',
             kind: 'ocean_rig',
+            name: 'Atoll Platform 54',
+            poiTag: 'RIG',
             pos: vec3(140, snapSurfaceY(140, -35), -35),
             yaw: -0.4,
             span: 44,
@@ -1788,6 +1864,8 @@ export class TerrainField {
           {
             id: 'pelagia_sea_arch_outer_nw',
             kind: 'sea_arch',
+            name: 'Stormbreak Arch',
+            poiTag: 'ARCH',
             pos: vec3(-1320, seaY, -1160),
             yaw: 0.52,
             span: 136,
@@ -1796,6 +1874,8 @@ export class TerrainField {
           {
             id: 'pelagia_ocean_rig_outer_se',
             kind: 'ocean_rig',
+            name: 'Tradewind Station',
+            poiTag: 'RIG',
             pos: vec3(1180, snapSurfaceY(1180, 1340), 1340),
             yaw: -0.64,
             span: 48,
@@ -1804,10 +1884,32 @@ export class TerrainField {
           {
             id: 'pelagia_ocean_rig_outer_w',
             kind: 'ocean_rig',
+            name: 'West Reef Rig',
+            poiTag: 'RIG',
             pos: vec3(-1380, snapSurfaceY(-1380, 680), 680),
             yaw: 0.28,
             span: 46,
             height: 70,
+          },
+          {
+            id: 'pelagia_sea_arch_outer_sw',
+            kind: 'sea_arch',
+            name: 'Trenchbreak Arch',
+            poiTag: 'ARCH',
+            pos: vec3(-2680, seaY, 2240),
+            yaw: -0.44,
+            span: 148,
+            height: 98,
+          },
+          {
+            id: 'pelagia_ocean_rig_outer_far_s',
+            kind: 'ocean_rig',
+            name: 'Pelagic Array 79',
+            poiTag: 'RIG',
+            pos: vec3(420, snapSurfaceY(420, 3450), 3450),
+            yaw: 0.12,
+            span: 52,
+            height: 76,
           },
         ];
       }
@@ -1817,6 +1919,8 @@ export class TerrainField {
           {
             id: 'sahara_desert_arch_1',
             kind: 'desert_arch',
+            name: 'East Erg Arch',
+            poiTag: 'ARCH',
             pos: vec3(145, snapGroundY(145, -150), -150),
             yaw: 0.38,
             span: 120,
@@ -1825,6 +1929,8 @@ export class TerrainField {
           {
             id: 'sahara_desert_arch_2',
             kind: 'desert_arch',
+            name: 'Oasis Gateway',
+            poiTag: 'ARCH',
             pos: vec3(-220, snapGroundY(-220, -185), -185),
             yaw: -0.46,
             span: 124,
@@ -1833,6 +1939,8 @@ export class TerrainField {
           {
             id: 'sahara_solar_array_1',
             kind: 'solar_array',
+            name: 'Playa Helios Tower',
+            poiTag: 'SOLAR',
             pos: vec3(325, snapGroundY(325, -235), -235),
             yaw: -0.62,
             span: 48,
@@ -1841,6 +1949,8 @@ export class TerrainField {
           {
             id: 'sahara_butte_observatory',
             kind: 'observatory_dome',
+            name: 'Hyperion Mesa Dome',
+            poiTag: 'OBS',
             pos: vec3(280, snapGroundY(280, -610), -610),
             yaw: 1.15,
             span: 48,
@@ -1850,6 +1960,8 @@ export class TerrainField {
           {
             id: 'sahara_desert_arch_outer_n',
             kind: 'desert_arch',
+            name: 'North Dune Span',
+            poiTag: 'ARCH',
             pos: vec3(-420, snapGroundY(-420, -1720), -1720),
             yaw: 0.28,
             span: 138,
@@ -1858,6 +1970,8 @@ export class TerrainField {
           {
             id: 'sahara_solar_outer_e',
             kind: 'solar_array',
+            name: 'Mirage Relay East',
+            poiTag: 'SOLAR',
             pos: vec3(1680, snapGroundY(1680, -820), -820),
             yaw: -0.85,
             span: 52,
@@ -1866,10 +1980,32 @@ export class TerrainField {
           {
             id: 'sahara_observatory_outer_sw',
             kind: 'observatory_dome',
+            name: 'Starlight Butte',
+            poiTag: 'OBS',
             pos: vec3(-1460, snapGroundY(-1460, 960), 960),
             yaw: 0.65,
             span: 48,
             height: 56,
+          },
+          {
+            id: 'sahara_desert_arch_outer_se',
+            kind: 'desert_arch',
+            name: 'Sirocco Vault',
+            poiTag: 'ARCH',
+            pos: vec3(2780, snapGroundY(2780, 2150), 2150),
+            yaw: -0.52,
+            span: 148,
+            height: 114,
+          },
+          {
+            id: 'sahara_solar_outer_nw',
+            kind: 'solar_array',
+            name: 'Chronos Sundial',
+            poiTag: 'SOLAR',
+            pos: vec3(-2920, snapGroundY(-2920, -2450), -2450),
+            yaw: 0.72,
+            span: 54,
+            height: 92,
           },
         ];
       }
@@ -1882,6 +2018,8 @@ export class TerrainField {
           {
             id: 'gaia_ice_arch_north',
             kind: 'ice_arch',
+            name: 'Alpine Cirque Arch',
+            poiTag: 'ARCH',
             pos: vec3(northArchX, snapSurfaceY(northArchX, -490), -490),
             yaw: 0.14,
             span: 132,
@@ -1890,6 +2028,8 @@ export class TerrainField {
           {
             id: 'gaia_karst_bridge_west',
             kind: 'karst_bridge',
+            name: 'Tepui Jungle Span',
+            poiTag: 'BRIDGE',
             pos: vec3(-220, snapSurfaceY(-220, -265), -265),
             yaw: 0.56,
             span: 128,
@@ -1898,6 +2038,8 @@ export class TerrainField {
           {
             id: 'gaia_desert_arch_east',
             kind: 'desert_arch',
+            name: 'Red-Erg Arch',
+            poiTag: 'ARCH',
             pos: vec3(268, snapGroundY(268, -295), -295),
             yaw: -0.48,
             span: 122,
@@ -1906,6 +2048,8 @@ export class TerrainField {
           {
             id: 'gaia_sea_arch_south',
             kind: 'sea_arch',
+            name: 'Coral Atoll Arch',
+            poiTag: 'ARCH',
             pos: vec3(35, seaY, 340),
             yaw: 0.18,
             span: 118,
@@ -1914,6 +2058,8 @@ export class TerrainField {
           {
             id: 'gaia_solar_array_east',
             kind: 'solar_array',
+            name: 'Salt-Pan Solar',
+            poiTag: 'SOLAR',
             pos: vec3(318, snapGroundY(318, -255), -255),
             yaw: -0.65,
             span: 48,
@@ -1923,6 +2069,8 @@ export class TerrainField {
           {
             id: 'gaia_ice_arch_outer_n',
             kind: 'ice_arch',
+            name: 'North Divide Arch',
+            poiTag: 'ARCH',
             pos: vec3(outerNorthArchX, snapSurfaceY(outerNorthArchX, -1680), -1680),
             yaw: -0.1,
             span: 146,
@@ -1931,6 +2079,8 @@ export class TerrainField {
           {
             id: 'gaia_ocean_rig_outer_s',
             kind: 'ocean_rig',
+            name: 'South Reef Rig',
+            poiTag: 'RIG',
             pos: vec3(-280, snapSurfaceY(-280, 1520), 1520),
             yaw: 0.42,
             span: 48,
@@ -1939,10 +2089,32 @@ export class TerrainField {
           {
             id: 'gaia_observatory_outer_e',
             kind: 'observatory_dome',
+            name: 'Meridian Dome',
+            poiTag: 'OBS',
             pos: vec3(1740, snapGroundY(1740, -640), -640),
             yaw: -1.08,
             span: 48,
             height: 58,
+          },
+          {
+            id: 'gaia_karst_bridge_outer_w',
+            kind: 'karst_bridge',
+            name: 'Western Canopy Gate',
+            poiTag: 'BRIDGE',
+            pos: vec3(-3180, snapSurfaceY(-3180, -460), -460),
+            yaw: 0.34,
+            span: 150,
+            height: 116,
+          },
+          {
+            id: 'gaia_solar_outer_se',
+            kind: 'solar_array',
+            name: 'Tradewind Collector',
+            poiTag: 'SOLAR',
+            pos: vec3(2480, snapGroundY(2480, 2120), 2120),
+            yaw: -0.68,
+            span: 54,
+            height: 86,
           },
         ];
       }
@@ -1952,6 +2124,8 @@ export class TerrainField {
           {
             id: 'vulcan_caldera_vent',
             kind: 'volcano_vent',
+            name: 'Central Obsidian Vent',
+            poiTag: 'VENT',
             pos: vec3(10, snapGroundY(10, -460), -460),
             yaw: 0,
             span: 62,
@@ -1960,6 +2134,8 @@ export class TerrainField {
           {
             id: 'vulcan_obsidian_arch_1',
             kind: 'desert_arch',
+            name: 'Basalt Rift Arch',
+            poiTag: 'ARCH',
             pos: vec3(365, snapGroundY(365, -20), -20),
             yaw: -0.58,
             span: 126,
@@ -1968,6 +2144,8 @@ export class TerrainField {
           {
             id: 'vulcan_observatory_rim',
             kind: 'observatory_dome',
+            name: 'Caldera Rim Station',
+            poiTag: 'OBS',
             pos: vec3(-465, snapGroundY(-465, -640), -640),
             yaw: 0.88,
             span: 48,
@@ -1977,6 +2155,8 @@ export class TerrainField {
           {
             id: 'vulcan_outer_vent_nw',
             kind: 'volcano_vent',
+            name: 'Pyre Parasite Cone',
+            poiTag: 'VENT',
             pos: vec3(-1420, snapGroundY(-1420, -1380), -1380),
             yaw: 0.35,
             span: 68,
@@ -1985,6 +2165,8 @@ export class TerrainField {
           {
             id: 'vulcan_outer_solar_e',
             kind: 'solar_array',
+            name: 'Geothermal Array',
+            poiTag: 'SOLAR',
             pos: vec3(1560, snapGroundY(1560, -940), -940),
             yaw: -0.72,
             span: 52,
@@ -1993,10 +2175,32 @@ export class TerrainField {
           {
             id: 'vulcan_outer_arch_s',
             kind: 'desert_arch',
+            name: 'South Lava Bridge',
+            poiTag: 'ARCH',
             pos: vec3(480, snapGroundY(480, 1480), 1480),
             yaw: 0.22,
             span: 132,
             height: 102,
+          },
+          {
+            id: 'vulcan_outer_vent_ne',
+            kind: 'volcano_vent',
+            name: 'Ashfall Fissure',
+            poiTag: 'VENT',
+            pos: vec3(2650, snapGroundY(2650, -2580), -2580),
+            yaw: -0.45,
+            span: 72,
+            height: 54,
+          },
+          {
+            id: 'vulcan_outer_obs_sw',
+            kind: 'observatory_dome',
+            name: 'Cinder Watch',
+            poiTag: 'OBS',
+            pos: vec3(-2720, snapGroundY(-2720, 1980), 1980),
+            yaw: 0.94,
+            span: 50,
+            height: 58,
           },
         ];
       }
@@ -2008,6 +2212,8 @@ export class TerrainField {
           {
             id: 'borealis_ice_arch_1',
             kind: 'ice_arch',
+            name: 'Aurora Sky-Arch',
+            poiTag: 'ARCH',
             pos: vec3(arch1X, snapSurfaceY(arch1X, -320), -320),
             yaw: 0.16,
             span: 142,
@@ -2016,6 +2222,8 @@ export class TerrainField {
           {
             id: 'borealis_observatory_1',
             kind: 'observatory_dome',
+            name: 'Fjord Cliff Dome',
+            poiTag: 'OBS',
             pos: vec3(-380, snapGroundY(-380, -420), -420),
             yaw: 0.92,
             span: 46,
@@ -2024,6 +2232,8 @@ export class TerrainField {
           {
             id: 'borealis_ocean_rig_1',
             kind: 'ocean_rig',
+            name: 'Ice-Sea Research Rig',
+            poiTag: 'RIG',
             pos: vec3(85, snapSurfaceY(85, -820), -820),
             yaw: -0.35,
             span: 44,
@@ -2033,6 +2243,8 @@ export class TerrainField {
           {
             id: 'borealis_ice_arch_outer_n',
             kind: 'ice_arch',
+            name: 'Drift-Bay Arch',
+            poiTag: 'ARCH',
             pos: vec3(outerArchX, snapSurfaceY(outerArchX, -1640), -1640),
             yaw: -0.14,
             span: 152,
@@ -2041,6 +2253,8 @@ export class TerrainField {
           {
             id: 'borealis_observatory_outer_e',
             kind: 'observatory_dome',
+            name: 'Polaris Station',
+            poiTag: 'OBS',
             pos: vec3(1320, snapGroundY(1320, -1180), -1180),
             yaw: -0.82,
             span: 48,
@@ -2049,10 +2263,32 @@ export class TerrainField {
           {
             id: 'borealis_solar_outer_s',
             kind: 'solar_array',
+            name: 'Twilight Collector',
+            poiTag: 'SOLAR',
             pos: vec3(-1180, snapGroundY(-1180, 1320), 1320),
             yaw: 0.48,
             span: 48,
             height: 78,
+          },
+          {
+            id: 'borealis_ocean_rig_outer_nw',
+            kind: 'ocean_rig',
+            name: 'Glacia Buoy Station',
+            poiTag: 'RIG',
+            pos: vec3(-1880, snapSurfaceY(-1880, -3280), -3280),
+            yaw: 0.36,
+            span: 48,
+            height: 70,
+          },
+          {
+            id: 'borealis_ice_arch_outer_s',
+            kind: 'ice_arch',
+            name: 'Southern Flank Arch',
+            poiTag: 'ARCH',
+            pos: vec3(1680, snapSurfaceY(1680, 2740), 2740),
+            yaw: -0.28,
+            span: 150,
+            height: 122,
           },
         ];
       }

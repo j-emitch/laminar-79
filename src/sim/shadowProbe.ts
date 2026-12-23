@@ -69,11 +69,12 @@ export function applyLightingPresetToClimate(
       return {
         ...base,
         sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
-        sunColorHex: '#ffc07a',
-        skyZenithHex: '#281124',
-        skyHorizonHex: '#eb8142',
-        hazeColorHex: '#b25432',
-        groundBounceHex: '#8a3e24',
+        sunColorHex: '#ffb86c',
+        skyZenithHex: '#2c0f1e',
+        skyHorizonHex: '#ed6e36',
+        hazeColorHex: '#a8442c',
+        groundBounceHex: '#823420',
+        emberIntensity: Math.max(base.emberIntensity ?? 0, 0.8),
         waterfalls: base.waterfalls,
       };
     }
@@ -81,11 +82,12 @@ export function applyLightingPresetToClimate(
       return {
         ...base,
         sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
-        sunColorHex: '#d8f0ff',
-        skyZenithHex: '#0b183c',
-        skyHorizonHex: '#467ca2',
-        hazeColorHex: '#356084',
-        groundBounceHex: '#5c84a2',
+        sunColorHex: '#d8f2ff',
+        skyZenithHex: '#0a1a3e',
+        skyHorizonHex: '#3f7ea2',
+        hazeColorHex: '#2f5c80',
+        groundBounceHex: '#5680a0',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.72),
         waterfalls: base.waterfalls,
       };
     }
@@ -107,11 +109,12 @@ export function applyLightingPresetToClimate(
       return {
         ...base,
         sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
-        sunColorHex: '#ff6438',
-        skyZenithHex: '#120714',
-        skyHorizonHex: '#b83e22',
-        hazeColorHex: '#6e2618',
-        groundBounceHex: '#5e2014',
+        sunColorHex: '#ff522c',
+        skyZenithHex: '#100510',
+        skyHorizonHex: '#be2e1c',
+        hazeColorHex: '#681e16',
+        groundBounceHex: '#581912',
+        emberIntensity: Math.max(base.emberIntensity ?? 0, 0.96),
         waterfalls: base.waterfalls,
       };
     }
@@ -119,11 +122,12 @@ export function applyLightingPresetToClimate(
       return {
         ...base,
         sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
-        sunColorHex: '#90c8f8',
-        skyZenithHex: '#040818',
-        skyHorizonHex: '#1e4264',
-        hazeColorHex: '#162d48',
-        groundBounceHex: '#34506a',
+        sunColorHex: '#8ec8fa',
+        skyZenithHex: '#03081a',
+        skyHorizonHex: '#1a4268',
+        hazeColorHex: '#142c4a',
+        groundBounceHex: '#304d68',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 1.0),
         waterfalls: base.waterfalls,
       };
     }
@@ -146,11 +150,12 @@ export function applyLightingPresetToClimate(
     return {
       ...base,
       sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
-      sunColorHex: '#ff9a56',
-      skyZenithHex: '#1a0c1e',
-      skyHorizonHex: '#e06c38',
-      hazeColorHex: '#96452c',
-      groundBounceHex: '#7a341f',
+      sunColorHex: '#ff8e4c',
+      skyZenithHex: '#1c0918',
+      skyHorizonHex: '#e0542c',
+      hazeColorHex: '#923624',
+      groundBounceHex: '#74291a',
+      emberIntensity: Math.max(base.emberIntensity ?? 0, 0.9),
       waterfalls: base.waterfalls,
     };
   }
@@ -158,11 +163,12 @@ export function applyLightingPresetToClimate(
     return {
       ...base,
       sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
-      sunColorHex: '#b8e0ff',
-      skyZenithHex: '#060c24',
-      skyHorizonHex: '#2e587a',
-      hazeColorHex: '#21405e',
-      groundBounceHex: '#466a88',
+      sunColorHex: '#b8e4ff',
+      skyZenithHex: '#060d26',
+      skyHorizonHex: '#29587e',
+      hazeColorHex: '#1d3f5f',
+      groundBounceHex: '#446a88',
+      auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.92),
       waterfalls: base.waterfalls,
     };
   }

@@ -132,11 +132,16 @@ export function updateControlLaw(
   governorCanToggle: boolean
 ): void {
   const tuning = TIER_TUNING[tier];
+  const safeDt = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 0;
+  const safeQ = Number.isFinite(dynamicPressure) ? Math.max(0, dynamicPressure) : 0;
+  const safeBuffet = Number.isFinite(buffet) ? clamp(buffet, 0, 1) : 0;
+  const safeStallMargin = Number.isFinite(stallMargin) ? clamp(stallMargin, 0, 1) : 1;
 
   // Dynamic pressure stiffness (0..1): stiffens physical stick feel & gently caps snap rate at high q
-  const qStiffness = clamp((dynamicPressure - 1400) / tuning.qRef, 0, 1);
+  // Waverider active trim preserves crisper high-q control authority on chronos_dart.
+  const qStiffness = clamp((safeQ - 1400) / tuning.qRef, 0, 1);
   state.qStiffness = qStiffness;
-  const qRateScale = 1 - qStiffness * 0.24;
+  const qRateScale = 1 - qStiffness * (tier === 'chronos_dart' ? 0.16 : 0.24);
 
   const pitchTarget = (raw.pitchUp ? 1 : 0) - (raw.pitchDown ? 1 : 0);
   const rollTarget = (raw.rollRight ? 1 : 0) - (raw.rollLeft ? 1 : 0);
@@ -148,9 +153,9 @@ export function updateControlLaw(
   const prevRawPitch = typeof state._rawPitch === 'number' && Number.isFinite(state._rawPitch) ? state._rawPitch : state.pitch;
   const prevRawRoll = typeof state._rawRoll === 'number' && Number.isFinite(state._rawRoll) ? state._rawRoll : state.roll;
   const prevRawYaw = typeof state._rawYaw === 'number' && Number.isFinite(state._rawYaw) ? state._rawYaw : state.yaw;
-  state._rawPitch = stepAxis(prevRawPitch, pitchTarget, dt, effAttack, tuning.tauRelease);
-  state._rawRoll = stepAxis(prevRawRoll, rollTarget, dt, effAttack, tuning.tauRelease);
-  state._rawYaw = stepAxis(prevRawYaw, yawTarget, dt, effAttack * 1.1, tuning.tauRelease * 1.1);
+  state._rawPitch = stepAxis(prevRawPitch, pitchTarget, safeDt, effAttack, tuning.tauRelease);
+  state._rawRoll = stepAxis(prevRawRoll, rollTarget, safeDt, effAttack, tuning.tauRelease);
+  state._rawYaw = stepAxis(prevRawYaw, yawTarget, safeDt, effAttack * 1.1, tuning.tauRelease * 1.1);
   state.pitch = shapeControlAxis(state._rawPitch);
   state.roll = shapeControlAxis(state._rawRoll);
   state.yaw = shapeControlAxis(state._rawYaw);
@@ -169,26 +174,26 @@ export function updateControlLaw(
     if (raw.throttleCut) {
       lever = 0;
     } else if (raw.throttleDown) {
-      lever = clamp(lever - 0.95 * dt, 0, 1);
+      lever = clamp(lever - 0.95 * safeDt, 0, 1);
     } else if (raw.throttleUp) {
-      lever = clamp(lever + tuning.throttleRate * dt, 0, 1);
+      lever = clamp(lever + tuning.throttleRate * safeDt, 0, 1);
     }
     state.throttleLever = lever;
 
     const spoolTau = lever >= safeCurThrottle ? 0.22 : 0.34;
-    const spoolAlpha = dt > 0 ? 1 - Math.exp(-dt / spoolTau) : 1;
+    const spoolAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt / spoolTau) : 1;
     state.throttle = clamp(safeCurThrottle + (lever - safeCurThrottle) * spoolAlpha, 0, 1);
     if (lever <= 1e-4 && state.throttle < 1e-4) {
       state.throttle = 0;
     }
   } else {
     if (raw.throttleDown || raw.throttleCut) {
-      const cutAlpha = 1 - Math.exp(-dt / 0.14);
+      const cutAlpha = 1 - Math.exp(-safeDt / 0.14);
       state.throttle *= 1 - cutAlpha;
     } else if (raw.throttleUp) {
-      state.throttle = clamp(state.throttle + tuning.throttleRate * dt, 0, 1);
+      state.throttle = clamp(state.throttle + tuning.throttleRate * safeDt, 0, 1);
     } else {
-      const spoolAlpha = 1 - Math.exp(-dt / tuning.tauSpoolDown);
+      const spoolAlpha = 1 - Math.exp(-safeDt / tuning.tauSpoolDown);
       state.throttle *= 1 - spoolAlpha;
     }
     if (!raw.throttleUp && state.throttle < 1e-4) {
@@ -203,7 +208,7 @@ export function updateControlLaw(
   // Craft signature verb (Space) smooth ramp
   const sigTarget = raw.signature ? 1 : 0;
   state.signature = clamp(
-    state.signature + (sigTarget - state.signature) * (1 - Math.exp(-dt / 0.055)),
+    state.signature + (sigTarget - state.signature) * (1 - Math.exp(-safeDt / 0.055)),
     0,
     1
   );
@@ -222,7 +227,7 @@ export function updateControlLaw(
     // Vernier near neutral cruise for fine hands-off dialing; accelerates smoothly when wound out
     const rate = tuning.trimRate * (0.48 + 0.52 * Math.min(1, Math.abs(state.trimPitch) * 1.85));
     const prev = state.trimPitch;
-    state.trimPitch = clamp(state.trimPitch + trimDir * rate * dt, -1, 1);
+    state.trimPitch = clamp(state.trimPitch + trimDir * rate * safeDt, -1, 1);
     state.trimWheelAngle += (state.trimPitch - prev) * 14.0;
   }
   // B: auto-trim request (the engine solves the level-flight trim and applies it)
@@ -245,12 +250,12 @@ export function updateControlLaw(
   }
 
   // Stick shaker amplitude driven by real aerodynamic stall margin & buffet
-  state.stickShaker = clamp((1 - stallMargin) * 0.75 + buffet * 0.65, 0, 1);
+  state.stickShaker = clamp((1 - safeStallMargin) * 0.75 + safeBuffet * 0.65, 0, 1);
 
   // Physical Honor Gesture: Wing-Rock Salute (rapid A-D-A or D-A-D within 1.1 seconds)
   state.wingRockSalutePulse = false;
   if (state._saluteTimer > 0) {
-    state._saluteTimer = Math.max(0, state._saluteTimer - dt);
+    state._saluteTimer = Math.max(0, state._saluteTimer - safeDt);
     if (state._saluteTimer === 0) {
       state._saluteSeq = 0;
       state._lastRollDir = 0;

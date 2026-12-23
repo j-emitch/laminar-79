@@ -148,6 +148,81 @@ export function spaceBlend(y: number): number {
   return smoothstep(760, SPACE_ALTITUDE, y);
 }
 
+export type AtmosphereLayer = 'TROPOSPHERE' | 'STRATOSPHERE' | 'MESOSPHERE' | 'EXOSPHERE';
+
+export type EntryCorridorStatus = 'OPTIMAL' | 'STEEP' | 'SHALLOW';
+
+/** Classify flight altitude into planet-relative atmospheric strata against `profile.karmanAltitudeM`. */
+export function classifyAtmosphereLayer(
+  y: number,
+  profile: WorldAtmosphereProfile
+): AtmosphereLayer {
+  const safeY = Number.isFinite(y) ? Math.max(0, y) : 0;
+  const karman =
+    Number.isFinite(profile.karmanAltitudeM) && profile.karmanAltitudeM > 0
+      ? profile.karmanAltitudeM
+      : SPACE_ALTITUDE;
+  if (safeY < 0.38 * karman) return 'TROPOSPHERE';
+  if (safeY < 0.70 * karman) return 'STRATOSPHERE';
+  if (safeY < karman) return 'MESOSPHERE';
+  return 'EXOSPHERE';
+}
+
+/** Evaluate atmospheric re-entry corridor steepness from sink rate, speed, and thermal load. */
+export function evaluateEntryCorridor(
+  verticalSpeed: number,
+  speed: number,
+  reentryHeat: number
+): EntryCorridorStatus {
+  const safeVy = Number.isFinite(verticalSpeed) ? verticalSpeed : 0;
+  const safeV = Number.isFinite(speed) ? Math.max(0, speed) : 0;
+  const safeHeat = Number.isFinite(reentryHeat) ? clamp(reentryHeat, 0, 1) : 0;
+  if (safeVy < -42 || (safeHeat > 0.58 && safeVy < -20)) return 'STEEP';
+  if (safeVy > -8 && safeV > 55) return 'SHALLOW';
+  return 'OPTIMAL';
+}
+
+/** Estimate planet-specific delta-V (m/s) still required to climb to `profile.karmanAltitudeM`.
+ * Returns 0 once `y >= profile.karmanAltitudeM`, scales upward with heavy surface gravity and
+ * atmospheric density, and credits upward kinetic energy `0.5 * max(0, vy)^2` directly. */
+export function computeBreakoutDeltaVRemaining(
+  y: number,
+  speed: number,
+  verticalSpeed: number,
+  profile: WorldAtmosphereProfile
+): number {
+  const safeY = Number.isFinite(y) ? Math.max(0, y) : 0;
+  const karman =
+    Number.isFinite(profile.karmanAltitudeM) && profile.karmanAltitudeM > 0
+      ? profile.karmanAltitudeM
+      : SPACE_ALTITUDE;
+  if (safeY >= karman) return 0;
+
+  const g =
+    Number.isFinite(profile.surfaceGravity) && profile.surfaceGravity > 0
+      ? profile.surfaceGravity
+      : STD_GRAVITY;
+  const rho0 =
+    Number.isFinite(profile.seaLevelDensity) && profile.seaLevelDensity > 0
+      ? profile.seaLevelDensity
+      : REF_SEA_LEVEL_DENSITY;
+  const safeV = Number.isFinite(speed) ? Math.max(0, speed) : 0;
+  const vyUp = Number.isFinite(verticalSpeed) ? Math.max(0, verticalSpeed) : 0;
+
+  const remainingAlt = karman - safeY;
+  const potEnergy = g * remainingAlt;
+  const upwardKe = 0.5 * vyUp * vyUp;
+  // Cap zoom-climb transfer from horizontal speed so level flight below Karman still reports positive ΔV
+  const excessHorizV2 = Math.max(0, safeV * safeV - vyUp * vyUp);
+  const zoomCredit = Math.min(potEnergy * 0.22, 0.08 * excessHorizV2);
+  const remainingEnergy = Math.max(0, potEnergy - upwardKe - zoomCredit);
+  if (remainingEnergy <= 0) return 0;
+
+  const atmoDragFactor =
+    1 + 0.12 * clamp(rho0 / REF_SEA_LEVEL_DENSITY, 0.5, 1.5) * (remainingAlt / karman);
+  return Math.sqrt(2 * remainingEnergy) * atmoDragFactor;
+}
+
 /** Evaluate normalized Max-Q structural load, aerothermal reentry heating, and Karman altitude fraction. */
 export function computeMaxQAndReentry(
   y: number,
@@ -172,8 +247,10 @@ export function computeMaxQAndReentry(
   const interfaceBand =
     smoothstep(profile.breakoutStartM * 0.52, profile.breakoutStartM * 0.95, safeY) *
     (1 - smoothstep(karman * 1.02, karman * 1.55, safeY));
+  const steepPlungeBoost = 1 + 0.35 * smoothstep(36, 52, -safeVy);
   const descentHeat =
     smoothstep(8, 52, -safeVy) *
+    steepPlungeBoost *
     smoothstep(65, 165, safeV) *
     clamp(safeRho / Math.max(0.15, profile.seaLevelDensity * 0.55), 0, 1.4);
   const ascentHeat =
