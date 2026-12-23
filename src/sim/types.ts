@@ -307,6 +307,13 @@ export interface AircraftAeroTelemetry {
   shockCompression?: number; // 0..1 Chronos-X shock-wave compression lift factor
   hydrofoilTrim?: number; // 0..1 Chronos-X active hydrofoil water-skimming trim
   boundaryLayerSuction?: number; // 0..1 live boundary-layer suction intensity
+  timingGrade?: '' | 'CLEAN' | 'PERFECT'; // Timing-grade cue for skill maneuvers
+  atmosphereLayer?: 'TROPOSPHERE' | 'STRATOSPHERE' | 'MESOSPHERE' | 'EXOSPHERE'; // Active atmospheric stratum
+  entryCorridor?: 'OPTIMAL' | 'STEEP' | 'SHALLOW'; // Atmospheric re-entry corridor status
+  breakoutDeltaVMs?: number; // Estimated delta-V (m/s) toward orbital breakout
+  motorSteadiness?: number; // 0..1 pilot control/motor steadiness metric
+  worldVolcanicFactor?: number; // 0..1 active world volcanic intensity factor
+  worldAuroraFactor?: number; // 0..1 active world polar aurora intensity factor
 }
 
 export interface AircraftState {
