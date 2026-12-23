@@ -45,6 +45,9 @@ export interface PilotHeadState {
   inertRotX: number;
   inertRotY: number;
   inertRotZ: number;
+  // Embodied pilot G-LOC droop & respiration phase
+  glocDroop: number;
+  breathPhase: number;
 }
 
 export interface PilotHeadInput {
@@ -62,6 +65,13 @@ export interface PilotHeadInput {
   targetHeadLookPitch: number; // Mouse free-look pitch target (rad, + = up)
   dt: number; // Frame timestep (s)
   simTime: number; // Simulation time (s) for deterministic buffet tremor
+  glocActive?: boolean; // Unconscious G-LOC head droop
+  glocRecoveryFactor?: number; // 0..1 wake-up recovery progress (1 = just woke up -> crisp lift)
+  reentryHeatFactor?: number; // 0..1 atmospheric re-entry high-frequency cabin tremor
+  maxQFactor?: number; // 0..1 Max-Q dynamic pressure structural cabin tremor
+  agsmActive?: boolean; // Active AGSM brace neck stiffness
+  breathRateHz?: number; // Pilot respiration cycle frequency (Hz)
+  whipCarvePulse?: number; // 0..1 Apex Whip-Carve anticipation/kickback lean
 }
 
 export function createPilotHeadState(): PilotHeadState {
@@ -85,6 +95,8 @@ export function createPilotHeadState(): PilotHeadState {
     inertRotX: 0,
     inertRotY: 0,
     inertRotZ: 0,
+    glocDroop: 0,
+    breathPhase: 0,
   };
 }
 
@@ -108,6 +120,8 @@ export function resetPilotHeadState(state: PilotHeadState): PilotHeadState {
   state.inertRotX = 0;
   state.inertRotY = 0;
   state.inertRotZ = 0;
+  state.glocDroop = 0;
+  state.breathPhase = 0;
   return state;
 }
 
@@ -177,6 +191,21 @@ export function stepPilotHeadKinematics(
   const tgtGlance = Number.isFinite(input.targetGlanceYaw) ? clamp(input.targetGlanceYaw, -1.2, 1.2) : 0;
   const tgtLookYaw = Number.isFinite(input.targetHeadLookYaw) ? clamp(input.targetHeadLookYaw, -1.35, 1.35) : 0;
   const tgtLookPitch = Number.isFinite(input.targetHeadLookPitch) ? clamp(input.targetHeadLookPitch, -0.58, 0.78) : 0;
+  const glocActive = Boolean(input.glocActive);
+  const glocRecovery = Number.isFinite(input.glocRecoveryFactor)
+    ? clamp(input.glocRecoveryFactor!, 0, 1)
+    : 0;
+  const reentryHeat = Number.isFinite(input.reentryHeatFactor)
+    ? clamp(input.reentryHeatFactor!, 0, 1)
+    : 0;
+  const maxQ = Number.isFinite(input.maxQFactor) ? clamp(input.maxQFactor!, 0, 1) : 0;
+  const agsmActive = Boolean(input.agsmActive) && !glocActive;
+  const breathRateHz = Number.isFinite(input.breathRateHz)
+    ? clamp(input.breathRateHz!, 0.15, 1.6)
+    : 0.25;
+  const whipPulse = Number.isFinite(input.whipCarvePulse)
+    ? clamp(input.whipCarvePulse!, 0, 1)
+    : 0;
 
   // Sanitize internal state in case of external corruption
   if (!Number.isFinite(state.offsetX)) state.offsetX = 0;
@@ -191,6 +220,8 @@ export function stepPilotHeadKinematics(
   if (!Number.isFinite(state.inertRotX)) state.inertRotX = 0;
   if (!Number.isFinite(state.inertRotY)) state.inertRotY = 0;
   if (!Number.isFinite(state.inertRotZ)) state.inertRotZ = 0;
+  if (!Number.isFinite(state.glocDroop)) state.glocDroop = 0;
+  if (!Number.isFinite(state.breathPhase)) state.breathPhase = 0;
 
   // 1. Smooth voluntary head-look & peripheral wing-glance integration
   const glanceAlpha = dt > 0 ? 1 - Math.exp(-dt * 11.5) : 1;
@@ -201,6 +232,25 @@ export function stepPilotHeadKinematics(
   const totalHeadYaw = clamp(state.currentGlanceYaw + state.currentHeadLookYaw, -1.35, 1.35);
   state.totalHeadYaw = totalHeadYaw;
 
+  // 1B. G-LOC unconscious head droop & crisp wake-up lift + respiration cycle
+  const targetDroop = glocActive ? 1.0 : 0.0;
+  const droopRate = glocActive ? 3.2 : 6.2 + glocRecovery * 4.5;
+  const droopAlpha = dt > 0 ? 1 - Math.exp(-dt * droopRate) : 1;
+  state.glocDroop = clamp(state.glocDroop + (targetDroop - state.glocDroop) * droopAlpha, 0, 1);
+
+  if (dt > 0) {
+    state.breathPhase = (state.breathPhase + dt * breathRateHz * Math.PI * 2) % (Math.PI * 2);
+  }
+  const breathExert = clamp((breathRateHz - 0.25) / 0.85, 0, 1);
+  const breathSwayY =
+    input.breathRateHz !== undefined
+      ? Math.sin(state.breathPhase) * (0.0009 + breathExert * 0.0014)
+      : 0;
+  const breathSwayPitch =
+    input.breathRateHz !== undefined
+      ? Math.cos(state.breathPhase) * (0.0014 + breathExert * 0.0020)
+      : 0;
+
   // 2. Compute physically grounded inertial equilibrium targets (meters in cockpit-local frame)
   //    - Coordinated-turn apex lean: fighter pilots lean subtly into bank (+X on right bank),
   //      while uncoordinated sideslip (+beta = relative wind striking starboard +X -> aerodynamic
@@ -208,7 +258,12 @@ export function stepPilotHeadKinematics(
   //      cockpit slip-skid ball and pilot's head starboard +X!).
   //      Using un-clamped sin(bankRad) keeps a full 360° roll through ±PI inverted 100% continuous!
   const bankSin = Math.sin(bankRad);
-  const targetOffX = clamp(bankSin * 0.028 + rollCmd * 0.018 + betaRad * 0.032, -0.048, 0.048);
+  const agsmLatScale = agsmActive ? 0.86 : 1.0;
+  const targetOffX = clamp(
+    (bankSin * 0.028 + rollCmd * 0.018 + betaRad * 0.032) * agsmLatScale,
+    -0.048,
+    0.048
+  );
 
   //    - Vertical G-sag under high +G (-Y into seat cushion) & negative-G harness float (+Y!)
   const gDelta = gLoad - 1.0;
@@ -217,16 +272,16 @@ export function stepPilotHeadKinematics(
       ? -clamp(gDelta * 0.0095, 0, 0.044)
       : clamp(-gDelta * 0.016, 0, 0.034);
 
-  //    - Longitudinal headrest press (+Z back into headrest on +accel, -Z lean forward on braking!)
+  //    - Longitudinal headrest press (+Z back into headrest on +accel & Whip-Carve kickback, -Z on braking!)
   const targetOffZ =
     longAccelG >= 0
-      ? clamp(longAccelG * 0.014, 0, 0.038)
-      : -clamp(-longAccelG * 0.012, 0, 0.026);
+      ? clamp(longAccelG * 0.014 + whipPulse * 0.016, 0, 0.046)
+      : clamp(-(-longAccelG * 0.012) + whipPulse * 0.016, -0.026, 0.046);
 
   // 3. Semi-implicit 2nd-order spring-mass-damper step (omega_n = 14 rad/s, zeta = 0.80 -> crisp, zero nausea!)
   if (dt > 0) {
-    const kSpring = 196.0; // omega_n^2 = 14^2
-    const cDamp = 22.4; // 2 * zeta * omega_n = 2 * 0.80 * 14
+    const kSpring = agsmActive ? 236.0 : 196.0;
+    const cDamp = agsmActive ? 25.4 : 22.4;
     // Sub-step twice if dt > 0.025 for rock-solid unconditional numerical stability
     const subSteps = dt > 0.025 ? 2 : 1;
     const h = dt / subSteps;
@@ -239,7 +294,7 @@ export function stepPilotHeadKinematics(
       state.velZ += az * h;
       state.offsetX = clamp(state.offsetX + state.velX * h, -0.056, 0.056);
       state.offsetY = clamp(state.offsetY + state.velY * h, -0.052, 0.042);
-      state.offsetZ = clamp(state.offsetZ + state.velZ * h, -0.034, 0.048);
+      state.offsetZ = clamp(state.offsetZ + state.velZ * h, -0.034, 0.052);
     }
   } else {
     state.offsetX = targetOffX;
@@ -253,7 +308,13 @@ export function stepPilotHeadKinematics(
   // 4. Rotational apex look-into-turn, G-chin pitch, and subtle horizon-stabilizing head-roll
   const rotAlpha = dt > 0 ? 1 - Math.exp(-dt * 9.5) : 1;
   const targetInertRotY = clamp(-rollCmd * 0.032 - yawCmd * 0.022 - bankSin * 0.045, -0.085, 0.085);
-  const targetInertRotX = clamp(alphaRad * 0.105 + longAccelG * 0.008 - gDelta * 0.004, -0.05, 0.055);
+  const agsmChinTuck = agsmActive ? -0.012 : 0;
+  const whipPitchKick = whipPulse * 0.014;
+  const targetInertRotX = clamp(
+    alphaRad * 0.105 + longAccelG * 0.008 - gDelta * 0.004 + agsmChinTuck + whipPitchKick,
+    -0.06,
+    0.065
+  );
   // Counter-tilt head slightly toward horizon in gentle banks (attenuates cleanly when looking far left/right)
   const lookForwardFactor = clamp(Math.cos(totalHeadYaw), 0, 1);
   const targetInertRotZ = clamp(bankSin * 0.052 * lookForwardFactor, -0.055, 0.055);
@@ -262,22 +323,26 @@ export function stepPilotHeadKinematics(
   state.inertRotY += (targetInertRotY - state.inertRotY) * rotAlpha;
   state.inertRotZ += (targetInertRotZ - state.inertRotZ) * rotAlpha;
 
-  // 5. Deterministic aerodynamic stall buffet & leeward mountain-wave rotor helmet tremor
+  // 5. Deterministic aerodynamic stall buffet, leeward rotor, Max-Q & re-entry plasma cabin tremor
   const shakeDrive = clamp(
     Math.max(0, buffet - 0.25) * 0.85 + rotor * 0.55,
     0,
     1
   );
+  const highFreqDrive = clamp(maxQ * 0.55 + reentryHeat * 0.85, 0, 1);
   const shakePosAmp = shakeDrive * 0.0055;
-  const shakeRotAmp = shakeDrive * 0.009;
+  const highFreqPosAmp = highFreqDrive * 0.0038;
+  const shakeRotAmp = shakeDrive * 0.009 + highFreqDrive * 0.0042;
   const bufX =
-    shakePosAmp > 0
+    (shakePosAmp > 0
       ? shakePosAmp * (0.65 * Math.sin(simTime * 59.0) + 0.35 * Math.sin(simTime * 91.0))
-      : 0;
+      : 0) +
+    (highFreqPosAmp > 0 ? highFreqPosAmp * Math.sin(simTime * 117.0) : 0);
   const bufY =
-    shakePosAmp > 0
+    (shakePosAmp > 0
       ? shakePosAmp * (0.65 * Math.cos(simTime * 71.0) + 0.35 * Math.cos(simTime * 107.0))
-      : 0;
+      : 0) +
+    (highFreqPosAmp > 0 ? highFreqPosAmp * Math.cos(simTime * 139.0) : 0);
   const bufRoll =
     shakeRotAmp > 0 ? shakeRotAmp * Math.sin(simTime * 63.0 + 0.7) : 0;
 
@@ -285,12 +350,19 @@ export function stepPilotHeadKinematics(
   const glanceLateralShift = -Math.sin(totalHeadYaw) * 0.032;
   const glanceForwardShift = -(1 - Math.cos(totalHeadYaw)) * 0.012;
 
+  // 7. G-LOC unconscious head slump (downward pitch & roll droop)
+  const droopSign = bankRad >= 0 ? 1 : -1;
+  const droopPosY = -state.glocDroop * 0.026;
+  const droopPosZ = -state.glocDroop * 0.018;
+  const droopPitch = -state.glocDroop * 0.21;
+  const droopRoll = state.glocDroop * droopSign * 0.13;
+
   state.camX = state.offsetX + glanceLateralShift + bufX;
-  state.camY = BASE_HEAD_Y + state.offsetY + bufY;
-  state.camZ = BASE_HEAD_Z + state.offsetZ + glanceForwardShift;
-  state.rotX = state.inertRotX + state.currentHeadLookPitch;
+  state.camY = BASE_HEAD_Y + state.offsetY + bufY + breathSwayY + droopPosY;
+  state.camZ = BASE_HEAD_Z + state.offsetZ + glanceForwardShift + droopPosZ;
+  state.rotX = state.inertRotX + state.currentHeadLookPitch + breathSwayPitch + droopPitch;
   state.rotY = state.inertRotY + totalHeadYaw;
-  state.rotZ = state.inertRotZ + bufRoll;
+  state.rotZ = state.inertRotZ + bufRoll + droopRoll;
 
   return state;
 }

@@ -44,6 +44,11 @@ export interface PilotPhysiologyState {
   limpPitchCmd: number; // Slumped uncontrolled pitch command while glocActive (-1..+1)
   limpRollCmd: number; // Slumped asymmetric roll command while glocActive (-1..+1)
   limpYawCmd: number; // Slumped rudder drift while glocActive (-1..+1)
+  agsmActive: boolean; // True while active Anti-G Straining Maneuver brace is engaged
+  stamina: number; // 0..1 pilot muscular reserve for AGSM bracing
+  heartRateBpm: number; // 58..195 bpm arterial pulse driven by G, AGSM & thermal stress
+  breathRateHz: number; // 0.2..1.4 Hz respiration cadence
+  thermalStress: number; // 0..1 cumulative cockpit thermal/re-entry stress
 }
 
 export interface PilotPhysiologyInput {
@@ -52,6 +57,10 @@ export interface PilotPhysiologyInput {
   bankRad: number; // Current craft bank angle (rad, + = right wing down)
   aglM: number; // Current altitude above ground/water (m) for recoverable wake-up safeguard
   decohered: boolean;
+  agsmBrace?: boolean; // KeyU active anti-G straining maneuver brace
+  reentryHeatFactor?: number; // 0..1 normalized atmospheric re-entry heating
+  ambientTempC?: number; // °C outside air temperature
+  altitudeM?: number; // m geometric altitude
 }
 
 export function createPilotPhysiologyState(): PilotPhysiologyState {
@@ -71,6 +80,11 @@ export function createPilotPhysiologyState(): PilotPhysiologyState {
     limpPitchCmd: 0,
     limpRollCmd: 0,
     limpYawCmd: 0,
+    agsmActive: false,
+    stamina: 1.0,
+    heartRateBpm: 72,
+    breathRateHz: 0.25,
+    thermalStress: 0,
   };
 }
 
@@ -90,6 +104,11 @@ export function resetPilotPhysiologyState(state: PilotPhysiologyState): PilotPhy
   state.limpPitchCmd = 0;
   state.limpRollCmd = 0;
   state.limpYawCmd = 0;
+  state.agsmActive = false;
+  state.stamina = 1.0;
+  state.heartRateBpm = 72;
+  state.breathRateHz = 0.25;
+  state.thermalStress = 0;
   return state;
 }
 
@@ -105,6 +124,16 @@ export function stepPilotPhysiology(
   const gLoad = Number.isFinite(input.gLoad) ? input.gLoad : 1;
   const bankRad = Number.isFinite(input.bankRad) ? clamp(input.bankRad, -Math.PI, Math.PI) : 0;
   const aglM = Number.isFinite(input.aglM) ? Math.max(0, input.aglM) : 200;
+  const agsmBrace = Boolean(input.agsmBrace);
+  const reentryHeat = Number.isFinite(input.reentryHeatFactor)
+    ? clamp(input.reentryHeatFactor!, 0, 1)
+    : 0;
+  const hasAmbientTemp = input.ambientTempC !== undefined && Number.isFinite(input.ambientTempC);
+  const ambientTempC = hasAmbientTemp ? input.ambientTempC! : 15;
+  const altitudeM =
+    input.altitudeM !== undefined && Number.isFinite(input.altitudeM)
+      ? Math.max(0, input.altitudeM)
+      : aglM;
 
   // Sanitize state fields against external NaN corruption
   if (!Number.isFinite(state.cerebralPerfusion)) state.cerebralPerfusion = 1;
@@ -115,6 +144,10 @@ export function stepPilotPhysiology(
   if (!Number.isFinite(state.earMuffleFactor)) state.earMuffleFactor = 0;
   if (!Number.isFinite(state.glocTimerSec)) state.glocTimerSec = 0;
   if (!Number.isFinite(state.glocRecoveryTimerSec)) state.glocRecoveryTimerSec = 0;
+  if (!Number.isFinite(state.stamina)) state.stamina = 1.0;
+  if (!Number.isFinite(state.heartRateBpm)) state.heartRateBpm = 72;
+  if (!Number.isFinite(state.breathRateHz)) state.breathRateHz = 0.25;
+  if (!Number.isFinite(state.thermalStress)) state.thermalStress = 0;
 
   state.glocEnteredThisTick = false;
   state.glocWokeUpThisTick = false;
@@ -123,16 +156,45 @@ export function stepPilotPhysiology(
     state.glocActive = false;
     state.glocTimerSec = 0;
     state.glocRecoveryTimerSec = 0;
+    state.agsmActive = false;
     state.cerebralPerfusion = clamp(state.cerebralPerfusion + dt * 0.65, 0, 1);
+    state.stamina = clamp(state.stamina + dt * 0.4, 0, 1);
     state.adrenalineIntensity = Math.max(0, state.adrenalineIntensity - dt * 2.0);
     state.greyoutFactor = Math.max(0, state.greyoutFactor - dt * 1.5);
     state.blackoutFactor = Math.max(0, state.blackoutFactor - dt * 1.2);
     state.redoutFactor = Math.max(0, state.redoutFactor - dt * 1.8);
     state.earMuffleFactor = Math.max(0, state.earMuffleFactor - dt * 1.5);
+    state.thermalStress = Math.max(0, state.thermalStress - dt * 0.8);
+    state.heartRateBpm = clamp(state.heartRateBpm + (72 - state.heartRateBpm) * Math.min(1, dt * 1.8), 58, 195);
+    state.breathRateHz = clamp(state.breathRateHz + (0.25 - state.breathRateHz) * Math.min(1, dt * 1.8), 0.2, 1.4);
     state.limpPitchCmd = 0;
     state.limpRollCmd = 0;
     state.limpYawCmd = 0;
     return state;
+  }
+
+  // 0. Thermal stress coupling (re-entry plasma heat + extreme cockpit ambient temps >38°C or <-5°C)
+  const hotTempStress = ambientTempC > 38 ? clamp((ambientTempC - 38) / 28, 0, 0.75) : 0;
+  const coldTempStress = ambientTempC < -5 ? clamp((-5 - ambientTempC) / 35, 0, 0.6) : 0;
+  const targetThermal = clamp(Math.max(reentryHeat, hotTempStress, coldTempStress * 0.85), 0, 1);
+  const thermalRate = targetThermal > state.thermalStress ? 1.8 : 0.45;
+  state.thermalStress = clamp(
+    state.thermalStress + (targetThermal - state.thermalStress) * (1 - Math.exp(-dt * thermalRate)),
+    0,
+    1
+  );
+
+  // Active Anti-G Straining Maneuver (AGSM) brace: +1.4g +G threshold, 38% slower drain, costs stamina
+  const canAgsm = agsmBrace && !state.glocActive && state.stamina > 0.05;
+  state.agsmActive = canAgsm;
+  if (canAgsm) {
+    state.stamina = clamp(state.stamina - 0.19 * dt, 0, 1);
+    if (state.stamina <= 0.05) {
+      state.agsmActive = false;
+    }
+  } else if (!agsmBrace && gLoad < 4.0) {
+    const unloadFactor = clamp((4.0 - Math.max(0, gLoad)) / 3.0, 0.25, 1.0);
+    state.stamina = clamp(state.stamina + (0.14 + 0.10 * unloadFactor) * dt, 0, 1);
   }
 
   // 1. Band 1 — Visceral High-G Adrenaline Sweet Spot (3.2G .. 7.5G+, NO vision dimming!)
@@ -148,6 +210,10 @@ export function stepPilotPhysiology(
   // for recovery, the wake transition and the visible response.
   const redoutLoad = gLoad < NEG_G_REDOUT_THRESHOLD;
   const overload = gLoad > ULTRA_G_DRAIN_THRESHOLD;
+  const effectivePlusGThreshold = state.agsmActive
+    ? ULTRA_G_DRAIN_THRESHOLD + 1.4
+    : ULTRA_G_DRAIN_THRESHOLD;
+  const effectiveOverload = gLoad > effectivePlusGThreshold;
   // The visible haze saturates, exposure does not. Integrate the fraction of
   // the crossing tick beyond full redout too. Releasing briefly clears only
   // the elapsed portion of the haze, even on an immediate second push.
@@ -196,10 +262,11 @@ export function stepPilotPhysiology(
     }
   } else {
     // Conscious pilot: integrate cerebral perfusion reserve
-    if (overload) {
-      const excessG = gLoad - ULTRA_G_DRAIN_THRESHOLD;
+    if (effectiveOverload) {
+      const excessG = gLoad - effectivePlusGThreshold;
       // Nonlinear Stoll-Mosely curve: 8.5G drains ~0.24/s (~4s), 9.5G drains ~0.65/s (~1.5s), 11G drains ~1.4/s (<0.8s)
-      const drainPerSec = 0.24 * Math.pow(excessG, 1.45);
+      const drainScale = state.agsmActive ? 0.62 : 1.0;
+      const drainPerSec = 0.24 * Math.pow(excessG, 1.45) * drainScale;
       state.cerebralPerfusion = clamp(state.cerebralPerfusion - drainPerSec * dt, 0, 1);
     } else if (redoutLoad) {
       const loss = Math.max(0, redout - 1) / REDOUT_EXPOSURE_TO_BLACKOUT;
@@ -216,6 +283,7 @@ export function stepPilotPhysiology(
       const lowAltSafe = clamp((aglM - 40) / 45, 0, 1);
       state.cerebralPerfusion = 0;
       state.glocActive = true;
+      state.agsmActive = false;
       state.glocTimerSec = GLOC_INCAPACITATION_SEC;
       state.glocRecoveryTimerSec = 0;
       state.glocSlumpRollSign = bankRad >= 0 ? 1 : -1;
@@ -268,6 +336,39 @@ export function stepPilotPhysiology(
       state.limpYawCmd = 0;
     }
   }
+
+  // 3. Physiological Heart Rate & Respiration Rate (coupled to G-load, AGSM effort, thermal stress & thin air)
+  const altHypoxia = clamp((altitudeM - 950) / 1600, 0, 0.35);
+  const gStress = clamp((Math.abs(gLoad) - 1.5) / 7.5, 0, 1);
+  const agsmExert = state.agsmActive ? 1.0 : 0.0;
+  const targetHr = state.glocActive
+    ? 64 + state.thermalStress * 18
+    : 72 +
+      gStress * 58 +
+      state.adrenalineIntensity * 28 +
+      agsmExert * 34 +
+      state.thermalStress * 22 +
+      (1 - state.cerebralPerfusion) * 24 +
+      altHypoxia * 16;
+  const clampedHr = clamp(targetHr, 58, 195);
+  const hrAlpha = 1 - Math.exp(-dt * (clampedHr > state.heartRateBpm ? 2.6 : 0.75));
+  state.heartRateBpm = clamp(state.heartRateBpm + (clampedHr - state.heartRateBpm) * hrAlpha, 58, 195);
+
+  const targetBreath = state.glocActive
+    ? 0.22
+    : 0.25 +
+      gStress * 0.34 +
+      agsmExert * 0.42 +
+      state.thermalStress * 0.24 +
+      state.adrenalineIntensity * 0.14 +
+      altHypoxia * 0.18;
+  const clampedBreath = clamp(targetBreath, 0.2, 1.4);
+  const breathAlpha = 1 - Math.exp(-dt * (clampedBreath > state.breathRateHz ? 3.2 : 1.0));
+  state.breathRateHz = clamp(
+    state.breathRateHz + (clampedBreath - state.breathRateHz) * breathAlpha,
+    0.2,
+    1.4
+  );
 
   return state;
 }

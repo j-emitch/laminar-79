@@ -4,7 +4,7 @@ export interface CraftCatalogEntry {
   id: CraftTierId;
   codeName: string;
   title: string;
-  tierNumber: 1 | 2 | 3;
+  tierNumber: 1 | 2 | 3 | 4;
   tagline: string;
   aeroSummary: string;
   cockpitSummary: string;
@@ -68,6 +68,21 @@ export const CRAFT_CATALOG: CraftCatalogEntry[] = [
     requiredXp: 900,
     accentColor: '#ffd166',
   },
+  {
+    id: 'chronos_dart',
+    codeName: 'CHRONOS-X',
+    title: 'Chronos Dart',
+    tierNumber: 4,
+    tagline: 'RIDE THE SHOCK // Forward-Swept Hypersonic Waverider',
+    aeroSummary:
+      'Forward-swept wings delay tip stall deep into extreme alpha. Hold Space to compress shock lift in air or lock hydrofoil trim across water.',
+    cockpitSummary:
+      'Emerald-tinted titanium prism canopy, forward-swept strake sightlines, shock-compression Mach dial & active boundary-layer suction gauge.',
+    signatureVerbName: 'SPACE: Shock-Wave Compression & Hydrofoil Trim',
+    costCredits: 2600,
+    requiredXp: 1400,
+    accentColor: '#38f8b0',
+  },
 ];
 
 export const UPGRADE_CATALOG: UpgradeCatalogEntry[] = [
@@ -102,5 +117,13 @@ export const UPGRADE_CATALOG: UpgradeCatalogEntry[] = [
     tierHint: 'All Craft / Stardust',
     description:
       'Boosts trailing Lamb-Oseen wake circulation by +32% and accelerates Stardust neon vortex ring sculpting.',
+  },
+  {
+    id: 'laminarBoundaryPump',
+    name: 'Boundary-Layer Suction Pump',
+    costCredits: 760,
+    tierHint: 'All Craft / Chronos-X',
+    description:
+      'Actively bleeds low-momentum wing boundary air to delay AoA flow separation by +1.8 deg and reduce parasitic drag by 10%.',
   },
 ];

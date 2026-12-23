@@ -1,3 +1,4 @@
+import { assertNever } from './craftSpecs';
 import type { FluidSimEngine } from './engine';
 import { discoverWorld, flightOf, type FlightWorld } from './flightMastery';
 import { BinarySurvey } from './binarySurvey';
@@ -10,6 +11,8 @@ export const SURVEY_LINES: Record<FlightWorld, string> = {
   roche_slingshot: 'Binary saddle · cut through the violet pocket below the moons',
   grand_harmonic: 'Salt spiral · ride the moving dust column above the playa',
   velvet_shear: 'Mist vault · skim beneath the first karst bridge in the outflow',
+  vulcan_caldera: 'Caldera plume · rise straight out of the steaming central obsidian vent',
+  borealis_fjord: 'Aurora arch · skim low north beneath the glacial sky-arch in the fjord',
   free_flight: 'Divide · fly south from alpine air through forest to ocean',
 };
 
@@ -57,9 +60,25 @@ export class WorldSurvey {
         this.marks.push(fix(bridge.pos.x, bridge.pos.y + 38, bridge.pos.z, 31));
         break;
       }
+      case 'vulcan_caldera': {
+        const vent = sim.landmarks.find(l => l.id === 'vulcan_caldera_vent');
+        this.marks.push(fix(vent?.pos.x ?? 10, (vent?.pos.y ?? 34) + 145, vent?.pos.z ?? -460, 82));
+        break;
+      }
+      case 'borealis_fjord': {
+        const arch = sim.landmarks.find(l => l.id === 'borealis_ice_arch_1') ??
+          sim.landmarks.find(l => l.kind === 'ice_arch');
+        const ax = arch?.pos.x ?? sim.terrain.riverCenterX(-320);
+        const ay = (arch?.pos.y ?? 20) + 48;
+        const az = arch?.pos.z ?? -320;
+        this.marks.push(fix(ax, ay, az, 46));
+        break;
+      }
       case 'free_flight':
         this.marks.push(fix(-240, 285, -670, 109), fix(-360, 254, -130, 110), fix(-180, 126, 420, 100));
         break;
+      default:
+        assertNever(world, 'FlightWorld');
     }
     this.move(sim);
   }
@@ -106,9 +125,17 @@ export class WorldSurvey {
       case 'velvet_shear':
         if ((player.aero.waterfallProximity ?? 0) < 0.3) return false;
         break;
+      case 'vulcan_caldera':
+        if (player.flowSample.thermalUpdraft < 8) return false;
+        break;
+      case 'borealis_fjord':
+        if (player.vel.z >= 0 || (player.aero.agl ?? 999) > 130) return false;
+        break;
       case 'free_flight':
         if (player.vel.z <= 0) return false;
         break;
+      default:
+        assertNever(f.world, 'FlightWorld');
     }
     this.lastMark = sim.simTime;
     this.index = (this.index + 1) % this.marks.length;

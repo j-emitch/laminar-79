@@ -5,7 +5,9 @@ import { ENCOUNTERS, type EncounterDefinition } from './encounters';
 
 export const REGION_NAMES: Record<FlightWorld, string> = {
   calibration: 'Aurelia', twin_mirrors: 'Pelagia', roche_slingshot: 'Orion',
-  grand_harmonic: 'Sahara', velvet_shear: 'Calypso', free_flight: 'Gaia',
+  grand_harmonic: 'Sahara', velvet_shear: 'Calypso',
+  vulcan_caldera: 'Vulcan', borealis_fjord: 'Borealis',
+  free_flight: 'Gaia',
 };
 
 export function region(world: FlightWorld): EncounterDefinition {
@@ -29,7 +31,8 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   if (!before || before.decohered || sim.encounter.phase !== 'active') return null;
   const from = flightOf(before);
   if (!from.expedition || !from.destination || from.transit !== 1) return null;
-  const enc = region(from.destination);
+  const destination = from.destination;
+  const enc = region(destination);
   const { id, name, tier, upgrades, harmony, vel, quat } = before;
   const pos = approachPosition(before.pos.y, vel);
   const spawn: CraftSpawnConfig = { id, name, tier, upgrades, harmony, vel, quat, pos, isPlayer: true };
@@ -39,11 +42,17 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
     hudDisabledPureFlow: sim.encounter.hudDisabledPureFlow, spawns: [spawn],
   });
   sim.encounter.honorScore = honor;
-  sim.passage.arrivalSign = from.destination === adjacentWorld(from.world, 1) ? -1 : 1;
+  if (destination === adjacentWorld(from.world, 1)) {
+    sim.passage.arrivalSign = -1;
+  } else if (destination === adjacentWorld(from.world, -1)) {
+    sim.passage.arrivalSign = 1;
+  } else {
+    sim.passage.arrivalSign = vel.z <= 0 ? -1 : 1;
+  }
   const next = sim.getPlayer()!;
   const local = next.aero;
   Object.assign(next, {
-    flight: carryFlight(from, from.destination), maxHarmony: before.maxHarmony,
+    flight: carryFlight(from, destination), maxHarmony: before.maxHarmony,
     controls: before.controls, omega: before.omega, discCooldown: before.discCooldown,
     _physiology: before._physiology, _propulsion: before._propulsion,
     _icingFactor: before._icingFactor, _avionics: before._avionics,

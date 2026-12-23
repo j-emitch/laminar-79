@@ -101,6 +101,12 @@ const TIER_PROPULSION: Record<CraftTierId, TierPropulsionTuning> = {
     passiveRegen: 0.13,
     whipBonusFrac: 0.44,
   },
+  chronos_dart: {
+    boostExtraFrac: 1.24,
+    drainRate: 0.36,
+    passiveRegen: 0.14,
+    whipBonusFrac: 0.48,
+  },
 };
 
 export function createPropulsionState(initialLever = 0.58): PropulsionState {

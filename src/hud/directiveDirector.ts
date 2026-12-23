@@ -95,6 +95,14 @@ export interface DirectiveFrameInput {
   icingFactor: number;
   antiIceEnabled: boolean;
   agl: number;
+  agsmActive?: boolean;
+  pilotStamina?: number;
+  reentryHeatFactor?: number;
+  karmanFraction?: number;
+  maxQFactor?: number;
+  targetWorldLabel?: string;
+  flowChainRank?: number;
+  lastSkillSequence?: string;
 }
 
 interface WorldArrivalBrief {
@@ -140,6 +148,20 @@ const WORLD_ARRIVAL_BRIEFS: Record<string, WorldArrivalBrief> = {
     keyHint: '[CTRL/RMB] OBERTH BOOST • [F] LOCK PERIAPSIS-79',
     dockLabel: 'CHAIN CASTOR-79 ↔ POLLUX-79 SLINGSHOTS',
     tone: 'gold',
+  },
+  vulcan_caldera: {
+    headline: 'VULCAN-79 // OBSIDIAN CALDERA & PLUMES',
+    body: 'Superheated magma vents blast upward between obsidian spires. Engage [U] AGSM brace in high-G carves & surf thermal plumes!',
+    keyHint: '[U] AGSM BRACE • [SPACE] VERB • [CTRL/RMB] BOOST',
+    dockLabel: 'RIDE CALDERA PLUMES • ENGAGE IGNIS-01',
+    tone: 'gold',
+  },
+  borealis_fjord: {
+    headline: 'BOREALIS-9 // AURORA FJORD & GLACIAL ARCHES',
+    body: 'Dense sub-zero fjord air rewards crisp carving. Manage [I] anti-ice, thread ice arches & climb to orbital breakout!',
+    keyHint: '[I] ANTI-ICE • [SPACE] VERB • [CTRL/RMB] BOOST',
+    dockLabel: 'THREAD ICE ARCHES • ENGAGE VAPOR-79',
+    tone: 'cyan',
   },
   free_flight: {
     headline: 'GAIA-79 // GRAND PLANETARY TRAVERSE',
@@ -240,6 +262,15 @@ const INSIGHT_CATALOG: Record<string, InsightDef> = {
     keyHint: '[{down}] EASE POSITIVE LOAD',
     durationSec: 5.5,
   },
+  agsm_brace_tech: {
+    id: 'agsm_brace_tech',
+    category: 'PILOT TECH',
+    tone: 'gold',
+    headline: 'AGSM ANTI-G STRAINING MANEUVER',
+    body: 'Hold [U] in sustained high-G carves for +1.4G tolerance & -38% perfusion drain while muscular stamina lasts.',
+    keyHint: '[U] HOLD AGSM BRACE',
+    durationSec: 5.8,
+  },
   oberth_boost_physics: {
     id: 'oberth_boost_physics',
     category: 'GRAVITY MASTERY',
@@ -248,6 +279,33 @@ const INSIGHT_CATALOG: Record<string, InsightDef> = {
     body: 'Firing Boost deep inside a moon’s gravity well multiplies kinetic ΔV up to 2.2×. Exit tangent to sling faster!',
     keyHint: '[CTRL / RMB] BURN AT PERIAPSIS',
     durationSec: 6.5,
+  },
+  karman_breakout_climb: {
+    id: 'karman_breakout_climb',
+    category: 'GRAVITY MASTERY',
+    tone: 'cyan',
+    headline: 'APPROACHING KÁRMÁN BREAKOUT',
+    body: 'Climb past atmospheric breakout & align toward any orbital planet beacon to transit between all 8 worlds.',
+    keyHint: '[ / ] CYCLE TARGET WORLD • CLIMB TO CROSS',
+    durationSec: 6.2,
+  },
+  reentry_heat_manage: {
+    id: 'reentry_heat_manage',
+    category: 'WORLD PHYSICS',
+    tone: 'crimson',
+    headline: 'AEROTHERMAL RE-ENTRY PLASMA',
+    body: 'High-speed compression is heating the canopy. Level wings & shallow your dive angle before pulling hard G.',
+    keyHint: 'SHALLOW DIVE • MODULATE POWER',
+    durationSec: 5.6,
+  },
+  kinetic_flow_chain: {
+    id: 'kinetic_flow_chain',
+    category: 'PILOT TECH',
+    tone: 'gold',
+    headline: 'APEX KINETIC CHAIN ACTIVE',
+    body: 'Link Whip-Carves, Snap-Strafes, Hydro-Skims, Arch Threads & Orbital Apex climbs up to ×5 for speed & boost surges!',
+    keyHint: 'CHAIN MANEUVERS BEFORE TIMER DECAYS',
+    durationSec: 5.8,
   },
   tidal_saddle_physics: {
     id: 'tidal_saddle_physics',
@@ -470,6 +528,18 @@ export class DirectiveDirector {
     const leeRotor = Number.isFinite(input.leewardRotor) ? clamp(input.leewardRotor, 0, 1) : 0;
     const icing = Number.isFinite(input.icingFactor) ? clamp(input.icingFactor, 0, 1) : 0;
     const agl = Number.isFinite(input.agl) ? Math.max(0, input.agl) : 200;
+    const reentryHeat =
+      typeof input.reentryHeatFactor === 'number' && Number.isFinite(input.reentryHeatFactor)
+        ? clamp(input.reentryHeatFactor, 0, 1)
+        : 0;
+    const karmanFrac =
+      typeof input.karmanFraction === 'number' && Number.isFinite(input.karmanFraction)
+        ? clamp(input.karmanFraction, 0, 2)
+        : 0;
+    const flowChainRank =
+      typeof input.flowChainRank === 'number' && Number.isFinite(input.flowChainRank)
+        ? Math.max(0, Math.floor(input.flowChainRank))
+        : 0;
 
     // --- 1. Advance active timers ---
     if (this.heroTimer > 0) {
@@ -686,22 +756,39 @@ export class DirectiveDirector {
       let pickId = '';
       if ((greyout > 0.25 || perfusion < 0.55) && !this.shownInsights.has('ultra_g_greyout')) {
         pickId = 'ultra_g_greyout';
+      } else if (
+        Number.isFinite(input.gLoad) &&
+        gLoad >= 6.8 &&
+        !input.agsmActive &&
+        !this.shownInsights.has('agsm_brace_tech')
+      ) {
+        pickId = 'agsm_brace_tech';
       } else if (input.boostOverheated && !this.shownInsights.has('boost_overheat')) {
         pickId = 'boost_overheat';
       } else if (icing > 0.2 && !input.antiIceEnabled && !this.shownInsights.has('pitot_anti_ice')) {
         pickId = 'pitot_anti_ice';
       } else if (leeRotor > 0.26 && !this.shownInsights.has('leeward_rotor_escape')) {
         pickId = 'leeward_rotor_escape';
+      } else if (reentryHeat >= 0.32 && !this.shownInsights.has('reentry_heat_manage')) {
+        pickId = 'reentry_heat_manage';
       } else if (tidalSaddle > 0.3 && !this.shownInsights.has('tidal_saddle_physics')) {
         pickId = 'tidal_saddle_physics';
       } else if (oberthWin > 0.25 && !this.shownInsights.has('oberth_boost_physics')) {
         pickId = 'oberth_boost_physics';
+      } else if (
+        karmanFrac >= 0.7 &&
+        karmanFrac < 1.05 &&
+        !this.shownInsights.has('karman_breakout_climb')
+      ) {
+        pickId = 'karman_breakout_climb';
       } else if ((whipWin > 0.14 || input.recentWhipCarve) && !this.shownInsights.has('apex_whip_carve')) {
         pickId = 'apex_whip_carve';
       } else if (gLoad >= 3.5 && gLoad <= 7.2 && !this.shownInsights.has('high_g_adrenaline')) {
         pickId = 'high_g_adrenaline';
       } else if (soarPulse > 0.32 && !this.shownInsights.has('dynamic_soar_shear')) {
         pickId = 'dynamic_soar_shear';
+      } else if (flowChainRank >= 2 && !this.shownInsights.has('kinetic_flow_chain')) {
+        pickId = 'kinetic_flow_chain';
       } else if (groundEff > 0.24 && agl >= 10 && !this.shownInsights.has('ground_effect_harvest')) {
         pickId = 'ground_effect_harvest';
       } else if (

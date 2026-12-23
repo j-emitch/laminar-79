@@ -192,6 +192,16 @@ export class LoadScope {
       const row = report.length <= 3 ? 36 : 28;
       const first = 121 - (report.length - 1) * row / 2 + row / 3;
       report.forEach((line, i) => label(line, 16, first + i * row, row, white, 480));
+    } else if (flight) {
+      const heat = flight.reentryHeat ?? 0;
+      const chain = flight.flowChain ?? 0;
+      if (heat > 0.12) {
+        label(`HEAT ${Math.round(clamp(heat, 0, 1) * 100)}%`, 362, 96, 22, heat > 0.55 ? red : gold, 136);
+      } else if (chain >= 1) {
+        label(`CHAIN x${Math.min(10, Math.round(chain))}`, 362, 96, 22, cyan, 136);
+      } else if (flight.karmanAltitudeM != null && data.air) {
+        label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 356, 96, 20, '#9eefff', 142);
+      }
     }
     const reserveColor = reserve !== null && reserve < 0.2 ? red : cyan;
     label(rating === null ? 'CRADLE —' : 'CRADLE ' + rating + 'g', 16, 212, 33, white, 234);

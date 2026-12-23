@@ -1,4 +1,5 @@
 import { nextFlightLawMode } from './avionics';
+import { CRAFT_SPECS } from './craftSpecs';
 import { clamp } from './math';
 import { shapeControlAxis } from './propulsion';
 import type { ControlState, CraftTierId, RawKeyState } from './types';
@@ -77,7 +78,7 @@ const TIER_TUNING: Record<CraftTierId, ControlTuning> = {
     tauRelease: 0.068,
     throttleRate: 0.72,
     tauSpoolDown: 0.58,
-    qRef: 6800,
+    qRef: CRAFT_SPECS.sol_drifter.qRef,
     trimRate: 0.42,
   },
   velvet_saucer: {
@@ -85,7 +86,7 @@ const TIER_TUNING: Record<CraftTierId, ControlTuning> = {
     tauRelease: 0.058,
     throttleRate: 0.84,
     tauSpoolDown: 0.55,
-    qRef: 8200,
+    qRef: CRAFT_SPECS.velvet_saucer.qRef,
     trimRate: 0.5,
   },
   stardust: {
@@ -93,8 +94,16 @@ const TIER_TUNING: Record<CraftTierId, ControlTuning> = {
     tauRelease: 0.05,
     throttleRate: 0.96,
     tauSpoolDown: 0.48,
-    qRef: 11000,
+    qRef: CRAFT_SPECS.stardust.qRef,
     trimRate: 0.6,
+  },
+  chronos_dart: {
+    tauAttack: 0.052,
+    tauRelease: 0.044,
+    throttleRate: 1.04,
+    tauSpoolDown: 0.44,
+    qRef: CRAFT_SPECS.chronos_dart.qRef,
+    trimRate: 0.64,
   },
 };
 

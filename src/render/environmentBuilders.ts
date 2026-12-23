@@ -583,6 +583,76 @@ float evalSyncedCloudCellsShadow(
 // 1. Physically Based Rayleigh + Mie Atmospheric Sky Dome & Climate PMREM
 // ============================================================================
 
+// Smooth antialiased spherical radial starfield + emerald-violet Aurora Borealis + volcanic ember horizon glow
+const SKY_AURORA_EMBER_STARS_GLSL = /* glsl */ `
+float evalSphericalStars(vec3 p) {
+  vec3 cell = floor(p);
+  float s = hash13(cell);
+  vec3 jitter = vec3(hash13(cell + 17.3), hash13(cell + 43.1), hash13(cell + 91.7)) - 0.5;
+  float r = length(fract(p) - 0.5 - jitter * 0.42);
+  return smoothstep(0.935, 0.998, s) * (1.0 - smoothstep(0.025, 0.165, r));
+}
+
+vec3 evalSkyAuroraAndEmbers(
+  vec3 d,
+  float uTime,
+  float uAuroraIntensity,
+  float uEmberIntensity
+) {
+  vec3 addCol = vec3(0.0);
+
+  // Smooth antialiased spherical radial starfield (zero square blocks or horizon stretching!)
+  float starVis = clamp(max(uAuroraIntensity * 0.95, uEmberIntensity * 0.48), 0.0, 1.0);
+  if (starVis > 0.02 && d.y > 0.01) {
+    float horizonFade = smoothstep(0.01, 0.22, d.y);
+    float sNear = evalSphericalStars(d * 82.0);
+    float sFar = evalSphericalStars(d * 148.0 + vec3(11.3, 7.1, 19.7));
+    float twinkle = 0.78 + 0.22 * sin(uTime * 1.9 + hash13(floor(d * 82.0)) * 41.0);
+    vec3 starCol = vec3(0.84, 0.92, 1.0) * (sNear * 1.45 * twinkle + sFar * 0.62);
+    addCol += starCol * horizonFade * starVis;
+  }
+
+  // Multi-band animated emerald-violet Aurora Borealis curtains (Borealis-9)
+  if (uAuroraIntensity > 0.01 && d.y > 0.02) {
+    float elevFade = smoothstep(0.02, 0.20, d.y) * smoothstep(0.96, 0.34, d.y);
+    vec2 aUv = d.xz / (d.y + 0.28);
+    float ribbonA = sin(aUv.x * 1.85 + uTime * 0.16 + fbm2Fast(aUv * 0.85 + vec2(uTime * 0.04, 0.0)) * 3.1);
+    float ribbonB = sin(aUv.x * 2.7 - aUv.y * 1.15 - uTime * 0.12 + fbm2Fast(aUv * 1.1 + vec2(0.0, uTime * 0.035)) * 2.7);
+    float curtainA = exp(-pow(abs(ribbonA), 1.45) * 4.2);
+    float curtainB = exp(-pow(abs(ribbonB), 1.65) * 5.6);
+    float raysA = 0.45 + 0.55 * vnoise2(vec2(aUv.x * 16.0 + uTime * 0.32, d.y * 1.9 - uTime * 0.14));
+    float raysB = 0.42 + 0.58 * vnoise2(vec2(aUv.x * 22.0 - uTime * 0.26, d.y * 2.6 - uTime * 0.10));
+
+    float skirtMix = smoothstep(0.10, 0.54, d.y);
+    vec3 emerald = vec3(0.08, 0.96, 0.60);
+    vec3 cyan = vec3(0.10, 0.78, 0.98);
+    vec3 violet = vec3(0.58, 0.20, 0.96);
+    vec3 aurColA = mix(emerald, violet, skirtMix);
+    vec3 aurColB = mix(cyan, violet * 1.15, smoothstep(0.08, 0.46, d.y));
+    vec3 aurora = (aurColA * curtainA * raysA + aurColB * curtainB * raysB * 0.72) * elevFade;
+    addCol += aurora * uAuroraIntensity * 0.82;
+  }
+
+  // Pulsing volcanic magma/ember horizon scatter & subtle drifting ash glow (Vulcan-79)
+  if (uEmberIntensity > 0.01) {
+    float horizonBand = exp(-max(0.0, d.y + 0.04) * 5.2) * smoothstep(-0.22, 0.02, d.y);
+    float pulse = 0.76 + 0.24 * sin(uTime * 1.15 + atan(d.z, d.x) * 2.0);
+    float ashWave = fbm2Fast(vec2(atan(d.z, d.x) * 2.6 + uTime * 0.03, d.y * 6.5 - uTime * 0.05));
+    vec3 magmaHor = mix(vec3(0.55, 0.10, 0.03), vec3(1.18, 0.38, 0.08), smoothstep(0.28, 0.82, ashWave));
+    addCol += magmaHor * horizonBand * pulse * uEmberIntensity * 0.52;
+
+    // Subtle rising spherical ember sparks near the lower volcanic horizon
+    if (d.y > -0.02 && d.y < 0.46) {
+      vec3 ep = d * 46.0 + vec3(0.0, -uTime * 1.15, 0.0);
+      float emberMask = evalSphericalStars(ep) * smoothstep(0.46, 0.06, d.y) * smoothstep(-0.02, 0.05, d.y);
+      addCol += vec3(1.35, 0.52, 0.14) * emberMask * uEmberIntensity * 0.85;
+    }
+  }
+
+  return addCol;
+}
+`;
+
 export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDomeHandle {
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
@@ -594,6 +664,8 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
     uGroundBounce: { value: new THREE.Color(initialClimate.groundBounceHex) },
     uDustFactor: { value: initialClimate.dustIntensity },
     uHumidity: { value: initialClimate.baseHumidity },
+    uAuroraIntensity: { value: (initialClimate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
+    uEmberIntensity: { value: (initialClimate as { emberIntensity?: number }).emberIntensity ?? 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -621,10 +693,13 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
       uniform vec3 uGroundBounce;
       uniform float uDustFactor;
       uniform float uHumidity;
+      uniform float uAuroraIntensity;
+      uniform float uEmberIntensity;
       varying vec3 vDir;
 
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
+      ${SKY_AURORA_EMBER_STARS_GLSL}
 
       void main() {
         vec3 d = normalize(vDir);
@@ -650,9 +725,14 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
           float wisp = smoothstep(0.56, 0.84, cirrus) * smoothstep(0.08, 0.34, d.y) * smoothstep(0.96, 0.45, d.y);
           float sunSide = 0.65 + 0.35 * pow(max(dot(d, uSunDir), 0.0), 2.0);
           vec3 cirrusCol = mix(uSkyHorizon, uSunColor, 0.65) * (0.84 + 0.18 * sunSide);
-          col = mix(col, min(cirrusCol, vec3(1.06)), wisp * (0.28 + 0.18 * uHumidity) * (1.0 - uDustFactor * 0.45));
+          if (uEmberIntensity > 0.05) {
+            // Smoked volcanic ash cirrus tinted warmly from below
+            cirrusCol = mix(vec3(0.14, 0.10, 0.10), vec3(0.88, 0.34, 0.12), sunSide * 0.62);
+          }
+          col = mix(col, min(cirrusCol, vec3(1.06)), wisp * (0.28 + 0.18 * uHumidity + uEmberIntensity * 0.24) * (1.0 - uDustFactor * 0.45));
         }
 
+        col += evalSkyAuroraAndEmbers(d, uTime, uAuroraIntensity, uEmberIntensity);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -676,6 +756,8 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
       (uniforms.uGroundBounce.value as THREE.Color).set(climate.groundBounceHex);
       uniforms.uDustFactor.value = climate.dustIntensity;
       uniforms.uHumidity.value = climate.baseHumidity;
+      uniforms.uAuroraIntensity.value = (climate as { auroraIntensity?: number }).auroraIntensity ?? 0;
+      uniforms.uEmberIntensity.value = (climate as { emberIntensity?: number }).emberIntensity ?? 0;
     },
     update(simTime: number): void {
       uniforms.uTime.value = simTime;
@@ -685,7 +767,8 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
 
 /**
  * Generate a climate-matched PMREM reflection cubemap so chrome UFO hulls,
- * cockpit bezels, and metallic calibration gates catch genuine sunlit sky reflections.
+ * cockpit bezels, and metallic calibration gates catch genuine sunlit sky,
+ * emerald-violet aurora, and molten volcanic horizon reflections.
  */
 export function createClimateEnvironmentMap(
   renderer: THREE.WebGLRenderer,
@@ -698,6 +781,7 @@ export function createClimateEnvironmentMap(
   const envDomeMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     uniforms: {
+      uTime: { value: 0 },
       uSunDir: { value: new THREE.Vector3(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z).normalize() },
       uSunColor: { value: new THREE.Color(climate.sunColorHex) },
       uSkyZenith: { value: new THREE.Color(climate.skyZenithHex) },
@@ -706,6 +790,8 @@ export function createClimateEnvironmentMap(
       uGroundBounce: { value: new THREE.Color(climate.groundBounceHex) },
       uDustFactor: { value: climate.dustIntensity },
       uHumidity: { value: climate.baseHumidity },
+      uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
+      uEmberIntensity: { value: (climate as { emberIntensity?: number }).emberIntensity ?? 0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -715,6 +801,7 @@ export function createClimateEnvironmentMap(
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uTime;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyZenith;
@@ -723,11 +810,16 @@ export function createClimateEnvironmentMap(
       uniform vec3 uGroundBounce;
       uniform float uDustFactor;
       uniform float uHumidity;
+      uniform float uAuroraIntensity;
+      uniform float uEmberIntensity;
       varying vec3 vDir;
+      ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
+      ${SKY_AURORA_EMBER_STARS_GLSL}
       void main() {
+        vec3 d = normalize(vDir);
         vec3 col = evalRayleighMieSky(
-          vDir,
+          d,
           uSunDir,
           uSunColor,
           uSkyZenith,
@@ -738,6 +830,7 @@ export function createClimateEnvironmentMap(
           uHumidity,
           true
         );
+        col += evalSkyAuroraAndEmbers(d, uTime, uAuroraIntensity, uEmberIntensity);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -1037,6 +1130,9 @@ export function buildHyperRealTerrain(
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
     uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
+    uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
+    uSeaLevelTempC: { value: climate.seaLevelTempC },
+    uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -1092,6 +1188,9 @@ export function buildHyperRealTerrain(
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
       uniform vec4 uCloudCells[24];
+      uniform float uVolcanicFactor;
+      uniform float uSeaLevelTempC;
+      uniform float uAuroraIntensity;
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
@@ -1117,6 +1216,20 @@ export function buildHyperRealTerrain(
         float cZY = ridgedNoise2(wp.zy * sc + vec2(wp.x * sc * 0.35, 0.0));
         float cXZ = ridgedNoise2(wp.xz * sc);
         return cXY * tw.z + cZY * tw.x + cXZ * tw.y;
+      }
+
+      // 2D Hexagonal columnar basalt joint lattice for Vulcan-79 obsidian cliffs
+      vec2 evalHexBasaltTerrain(vec2 p) {
+        vec2 sc = vec2(1.0, 1.7320508);
+        vec2 mid = sc * 0.5;
+        vec2 cellA = mod(p, sc) - mid;
+        vec2 cellB = mod(p - mid, sc) - mid;
+        vec2 gv = dot(cellA, cellA) < dot(cellB, cellB) ? cellA : cellB;
+        vec2 ag = abs(gv);
+        float hexEdge = max(ag.x, dot(ag, normalize(sc)));
+        float joint = smoothstep(0.41, 0.495, hexEdge);
+        float cid = hash12(floor((p - gv) * 2.0 + 0.5));
+        return vec2(joint, cid);
       }
 
       // Bonneville / Salar de Uyuni hexagonal salt-crust polygon ridges + glossy alkaline brine pans
@@ -1238,28 +1351,37 @@ export function buildHyperRealTerrain(
         vec3 alpCobble = mix(vec3(0.30, 0.34, 0.36), vec3(0.49, 0.50, 0.48), talusGravel);
         alpAlbedo = mix(alpAlbedo, alpCobble, alpBank * 0.78);
 
-        // Crisp slope-driven wind-packed snow ledges, scoured Dolomite granite outcrops & sheltered couloirs
-        // Raised alpine base snowLine (~150m) + high-frequency wind-scour prevents white snow-pancake terraces
-        // on mid-altitude exposed rock promontories (140..225m) while keeping high summits (>235m) richly snow-mantled!
-        float snowLine = 150.0 + (alpCouloirCoarse - 0.5) * 14.0 + (fBroad - 0.5) * 14.0;
-        float elevSnow = smoothstep(snowLine - 12.0, snowLine + 16.0, y);
+        // Drive alpine snowline from uSeaLevelTempC:
+        // On Aurelia (+8°C) tempSnowShift == 0.0 -> snowLine stays identically at 150.0m!
+        // On Borealis (-14°C) tempSnowShift == 1.0 -> snowLine drops cleanly to uWaterLevel + 0.5m!
+        float tempSnowShift = smoothstep(4.0, -4.0, uSeaLevelTempC);
+        if (tempSnowShift > 0.01) {
+          vec3 polarRock = mix(vec3(0.08, 0.12, 0.18), vec3(0.24, 0.31, 0.40), alpCragSharp);
+          alpAlbedo = mix(alpAlbedo, polarRock, tempSnowShift * 0.92);
+        }
+
+        float baseSnowLine = mix(150.0, uWaterLevel + 0.5, tempSnowShift);
+        float snowNoiseAmp = mix(14.0, 2.5, tempSnowShift);
+        float snowLine = baseSnowLine + (alpCouloirCoarse - 0.5) * snowNoiseAmp + (fBroad - 0.5) * snowNoiseAmp;
+        float elevSnow = smoothstep(snowLine - mix(12.0, 2.0, tempSnowShift), snowLine + mix(16.0, 3.0, tempSnowShift), y);
         float rawSlope = 1.0 - baseN.y;
-        float slopeSnow = 1.0 - smoothstep(0.24, 0.38, rawSlope + (alpCragSharp - 0.52) * 0.14);
+        float slopeSnow = 1.0 - smoothstep(mix(0.24, 0.34, tempSnowShift), mix(0.38, 0.56, tempSnowShift), rawSlope + (alpCragSharp - 0.52) * 0.14);
 
         // Wind-scoured Dolomite granite rock-outcrop noise breaks solid snow on mid-altitude exposed rock shelves
         float rockScourCoarse = ridgedNoise2(pXZ * 0.048 + vec2(fMed * 2.4, -fBroad * 1.9));
         float rockScourFine = ridgedNoise2(pXZ * 0.145 + vec2(-fFine * 1.8, fMed * 2.1));
         float rockScour = clamp(rockScourCoarse * 0.58 + rockScourFine * 0.42, 0.0, 1.0);
         float exposedMidShelf =
+          (1.0 - tempSnowShift) *
           smoothstep(138.0, 156.0, y) *
           (1.0 - smoothstep(212.0, 238.0, y)) *
           smoothstep(0.84, 0.99, valleyAO);
-        float highSummitMantle = smoothstep(225.0, 255.0, y);
+        float highSummitMantle = smoothstep(mix(225.0, uWaterLevel + 8.0, tempSnowShift), mix(255.0, uWaterLevel + 32.0, tempSnowShift), y);
         float snowDriftRibs =
           smoothstep(0.56, 0.84, 1.0 - rockScour) *
           smoothstep(0.28, 0.72, 1.0 - alpCragSharp * 0.62);
         float scouredSlopeSnow = mix(slopeSnow, slopeSnow * (0.12 + 0.78 * snowDriftRibs), exposedMidShelf * 0.88);
-        scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.26, 0.44, rawSlope)));
+        scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.26, mix(0.44, 0.52, tempSnowShift), rawSlope)));
 
         float strataLedgeSnow =
           smoothstep(0.54, 0.78, 1.0 - alpStrataA) *
@@ -1269,7 +1391,7 @@ export function buildHyperRealTerrain(
         float couloirChuteSnow =
           smoothstep(0.56, 0.82, 1.0 - alpCouloirCoarse) *
           smoothstep(0.45, 0.75, 1.0 - alpCouloirFine) *
-          smoothstep(122.0, 154.0, y) *
+          smoothstep(mix(122.0, uWaterLevel, tempSnowShift), mix(154.0, uWaterLevel + 6.0, tempSnowShift), y) *
           (1.0 - smoothstep(0.22, 0.40, rawSlope));
         float alpSnowMask = clamp(max(elevSnow * max(scouredSlopeSnow, strataLedgeSnow * 0.90), couloirChuteSnow * 0.88), 0.0, 1.0);
         alpSnowMask = smoothstep(0.26, 0.64, alpSnowMask);
@@ -1278,8 +1400,27 @@ export function buildHyperRealTerrain(
         vec3 snowCol = mix(vec3(0.72, 0.84, 0.96), vec3(0.95, 0.97, 1.0), clamp(0.52 + baseN.y * 0.24 + windSastrugi * 0.24, 0.0, 1.0));
         alpAlbedo = mix(alpAlbedo, snowCol, alpSnowMask);
 
+        // Borealis-9 crisp faceted translucent blue-white glacial icebergs (flat-topped & steep walls near waterY+0..46m)
+        float icebergMask = 0.0;
+        if (tempSnowShift > 0.25 && aboveWater > -1.5 && aboveWater < 48.0) {
+          float nearWaterBand = smoothstep(48.0, 28.0, aboveWater) * smoothstep(-1.5, 0.8, aboveWater);
+          float iceCleavage = ridgedNoise2(vec2(vWorldPos.x * 0.14 + vWorldPos.y * 0.10, vWorldPos.z * 0.14 - vWorldPos.y * 0.09));
+          float iceFacet = smoothstep(0.32, 0.86, iceCleavage * 0.6 + triFineCrag * 0.4);
+          vec3 iceDeepBlue = vec3(0.12, 0.42, 0.78);
+          vec3 iceCyan = vec3(0.34, 0.76, 0.94);
+          vec3 iceSnowCap = vec3(0.86, 0.95, 1.0);
+          vec3 iceWallCol = mix(iceDeepBlue, iceCyan, iceFacet);
+          float iceTopCap = smoothstep(0.58, 0.86, max(baseN.y, faceN.y * 0.95));
+          vec3 bergCol = mix(iceWallCol, iceSnowCap, iceTopCap * (0.76 + 0.22 * windSastrugi));
+          // Steep walls near sea level clearly read as crystalline glacial icebergs
+          icebergMask = tempSnowShift * nearWaterBand * clamp(0.65 + cliffSteep * 0.9, 0.0, 1.0);
+          alpAlbedo = mix(alpAlbedo, bergCol, icebergMask);
+        }
+
         float alpRough = mix(0.84, 0.34, alpSnowMask);
+        alpRough = mix(alpRough, 0.16, icebergMask * 0.85);
         float alpSpec = mix(0.08, 0.46, alpSnowMask);
+        alpSpec = mix(alpSpec, 0.72, icebergMask * 0.85);
 
         // ---- 2. TROPICAL JUNGLE (Calypso-4 & Western Grand Traverse) ----
         // Deep rich shadowed rainforest humus, fern understory & dappled emergent moss floor (ZERO flat lawn!)
@@ -1406,6 +1547,54 @@ export function buildHyperRealTerrain(
           junSpec * wJungle +
           desSpec * wDesert +
           ocnSpec * wOcean;
+
+        // ---- 5. VULCAN-79 OBSIDIAN CALDERA (Fractured Glossy Obsidian + Hex Basalt + Sulfur Ash + Magma Cracks) ----
+        vec3 volcanicMagmaGlow = vec3(0.0);
+        if (uVolcanicFactor > 0.01) {
+          vec2 hexB = evalHexBasaltTerrain(pXZ * 0.24 + vec2((fBroad - 0.5) * 0.7, (0.5 - fBroad) * 0.6));
+          float hexJoint = hexB.x;
+          float colHash = hexB.y;
+          float coolPhase = fract(y * 0.26 + colHash * 3.1 + fBroad * 0.5);
+          float coolJoint = smoothstep(0.43, 0.50, abs(coolPhase - 0.5));
+          float obsFracture = ridgedNoise2(pXZ * 0.16 + vec2(y * 0.08, -fMed * 2.2));
+          float sideMask = clamp(1.0 - abs(baseN.y) * 0.72, 0.2, 1.0);
+
+          // Glossy fractured black obsidian glass across flat lava flows & crater benches
+          vec3 obsidianDeep = vec3(0.022, 0.024, 0.032);
+          vec3 obsidianSheen = vec3(0.075, 0.080, 0.098);
+          vec3 basaltChar = vec3(0.048, 0.050, 0.058);
+          vec3 basaltSlate = vec3(0.145, 0.142, 0.148);
+          vec3 ashDust = vec3(0.205, 0.185, 0.168);
+          vec3 sulfurCrust = vec3(0.46, 0.36, 0.12);
+
+          vec3 obsCol = mix(obsidianDeep, obsidianSheen, smoothstep(0.32, 0.86, obsFracture * 0.6 + triFineCrag * 0.4));
+          vec3 colBasalt = mix(basaltChar, basaltSlate, clamp(triRockBase * 0.55 + colHash * 0.30 + triFineCrag * 0.15, 0.0, 1.0));
+          colBasalt *= 1.0 - hexJoint * sideMask * 0.62;
+          colBasalt *= 1.0 - coolJoint * 0.44;
+          colBasalt *= 1.0 - cliffFractureCrevice * 0.45;
+
+          float basCliffMask = smoothstep(0.18, 0.42, cliffSteep);
+          vec3 vCol = mix(obsCol, colBasalt, basCliffMask);
+
+          // Volcanic ash & warm sulfur crust dusting high shelves / crater rim flanks
+          float ashMask = smoothstep(22.0, 88.0, aboveWater) * smoothstep(0.42, 0.84, baseN.y) * smoothstep(0.32, 0.78, fMed);
+          float sulfurMask = smoothstep(10.0, 48.0, aboveWater) * smoothstep(0.58, 0.88, triFineCrag) * smoothstep(0.25, 0.72, baseN.y);
+          vCol = mix(vCol, ashDust, ashMask * 0.52);
+          vCol = mix(vCol, sulfurCrust, sulfurMask * 0.36);
+
+          // Glowing molten magma cracks & caldera rim near water level (y <= uWaterLevel + 18m)
+          float calderaRimZone = smoothstep(18.0, -0.8, aboveWater) * step(-500.0, uWaterLevel);
+          float lavaCrack = smoothstep(0.74, 0.94, max(triFracture, ridgedNoise2(pXZ * 0.12 + vec2(fBroad * 2.4, -fMed * 1.9))));
+          float pulse = 0.78 + 0.22 * sin(uTime * 1.6 + fBroad * 6.283 + pXZ.x * 0.03);
+          float shorelineMelt = smoothstep(4.2, -0.5, aboveWater) * step(-500.0, uWaterLevel);
+          float magmaMask = clamp(max(calderaRimZone * lavaCrack, shorelineMelt * (0.45 + 0.55 * lavaCrack)), 0.0, 1.0);
+          vec3 magmaCol = mix(vec3(0.95, 0.20, 0.02), vec3(1.32, 0.58, 0.08), smoothstep(0.35, 0.92, magmaMask * (0.7 + 0.3 * obsFracture)));
+          volcanicMagmaGlow = magmaCol * magmaMask * pulse * uVolcanicFactor;
+
+          albedo = mix(albedo, vCol, uVolcanicFactor);
+          roughness = mix(roughness, mix(0.18, 0.78, clamp(basCliffMask * 0.75 + ashMask * 0.55, 0.0, 1.0)), uVolcanicFactor);
+          specStrength = mix(specStrength, mix(0.78, 0.16, clamp(basCliffMask * 0.65 + ashMask * 0.6, 0.0, 1.0)), uVolcanicFactor);
+        }
 
         // ---- Bonneville / Salar de Uyuni Mirror-Flat Hexagonal-Tile Salt Playa ----
         float saltPlayaMask = clamp(vSaltPlaya * smoothstep(0.22, 0.03, cliffSteep), 0.0, 1.0);
@@ -1593,12 +1782,20 @@ export function buildHyperRealTerrain(
           uHumidity,
           false
         );
+        // Subtle emerald-violet aurora reflection kissing Borealis-9 snow & glacial ice shelves
+        if (uAuroraIntensity > 0.01) {
+          float aurWave = 0.5 + 0.5 * sin(pXZ.x * 0.008 + uTime * 0.25 + sin(pXZ.y * 0.006 - uTime * 0.18));
+          vec3 aurTint = mix(vec3(0.08, 0.90, 0.58), vec3(0.46, 0.22, 0.92), aurWave);
+          float iceSnowCatch = clamp(alpSnowMask * 0.55 + icebergMask * 0.85, 0.0, 1.0) * smoothstep(-0.1, 0.6, N.y);
+          lit += aurTint * iceSnowCatch * uAuroraIntensity * 0.22;
+        }
+
         // Clamp lit below bloom threshold BEFORE edge-melt so totalHaze -> 1.0 matches skyAerial 100% seamlessly!
         vec3 clampedLit = min(lit, vec3(0.94));
         // Deeper Rayleigh-tinted mid-distance aerial perspective avoids milky pastel washout, meeting skyAerial seamlessly at horizon!
         vec3 midAerialTint = mix(uHazeColor * 0.86, mix(uSkyZenith, uHazeColor, 0.56), 0.36 * (1.0 - uDustFactor * 0.75));
         vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.22, 0.90, totalHaze));
-        vec3 finalCol = mix(clampedLit, hazeCol, totalHaze);
+        vec3 finalCol = mix(clampedLit, hazeCol, totalHaze) + volcanicMagmaGlow * (1.0 - totalHaze * 0.72);
         gl_FragColor = vec4(finalCol, 1.0);
       }
     `,
@@ -1814,6 +2011,8 @@ export function buildHyperRealWater(
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
     uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
+    uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
+    uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -1937,6 +2136,8 @@ export function buildHyperRealWater(
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
       uniform vec4 uCloudCells[24];
+      uniform float uVolcanicFactor;
+      uniform float uAuroraIntensity;
 
       varying vec3 vWorldPos;
       varying vec3 vWaveNormal;
@@ -2006,7 +2207,17 @@ export function buildHyperRealWater(
         float shoalBand = clamp(max(depthShoal, distShoal * 0.96), 0.0, 1.0);
         float reefMottle = fbm2Fast(pXZ * 0.045 + vec2(n1C * 0.85, -n2C * 0.65));
         vec3 coralTurquoise = mix(vec3(0.02, 0.66, 0.72), vec3(0.18, 0.96, 0.86), reefMottle);
-        waterBody = mix(waterBody, coralTurquoise, shoalBand * oceanOpenMask * 0.94);
+        float volcanicMask = clamp(uVolcanicFactor, 0.0, 1.0);
+        waterBody = mix(waterBody, coralTurquoise, shoalBand * oceanOpenMask * 0.94 * (1.0 - volcanicMask));
+        if (volcanicMask > 0.01) {
+          float rimGlow = clamp(1.0 - smoothstep(0.4, 8.5, depth), 0.0, 1.0);
+          float vein = smoothstep(0.54, 0.90, ridgedNoise2(pXZ * 0.11 + vec2(uTime * 0.08, -n2C * 1.4)));
+          float pulse = 0.80 + 0.20 * sin(uTime * 1.8 + pXZ.x * 0.04);
+          vec3 thermalDeep = mix(vec3(0.04, 0.022, 0.020), vec3(0.22, 0.06, 0.02), reefMottle * 0.7);
+          vec3 magmaRim = mix(vec3(0.92, 0.24, 0.03), vec3(1.24, 0.56, 0.10), vein) * pulse;
+          vec3 volWater = mix(thermalDeep, magmaRim, clamp(rimGlow * (0.58 + 0.42 * vein) + vein * 0.28, 0.0, 1.0));
+          waterBody = mix(waterBody, volWater, volcanicMask);
+        }
 
         // Apply drifting cloud shadow modulation to submerged water body radiance
         waterBody *= mix(0.54, 1.0, cloudShadow);
@@ -2017,19 +2228,21 @@ export function buildHyperRealWater(
         float sunBackScatter = pow(max(dot(viewDir, uSunDir), 0.0), 3.0) * (0.30 + 0.70 * vWaveCrest);
         float emeraldCrestGlow = crestTrans * (0.36 + 0.64 * pow(max(dot(viewDir, uSunDir), 0.0), 1.8));
         vec3 sssTint = mix(vec3(0.04, 0.50, 0.58), coralTurquoise, shoalBand * oceanOpenMask);
+        sssTint = mix(sssTint, vec3(0.95, 0.34, 0.08), volcanicMask);
         waterBody += sssTint * (sunBackScatter * 0.44 + emeraldCrestGlow * 0.34 + (1.0 - absorb) * 0.32) * uSunColor * cloudShadow;
 
         // Crisp shallow submerged sun caustic shimmer across coral shoals & clear riverbeds
         if ((depth < 12.5 || vShoreDist < 48.0) && detailFade > 0.05) {
           float caust = pow(0.5 + 0.5 * sin(uv1.x * 7.5 + n2C * 4.5) * cos(uv1.y * 7.5 - n1C * 4.5), 3.0);
           float caustMask = max(1.0 - smoothstep(0.5, 12.5, depth), (1.0 - smoothstep(4.0, 48.0, vShoreDist)) * oceanOpenMask * 0.85);
-          waterBody += mix(uWaterShallow, vec3(0.38, 0.98, 0.94), oceanOpenMask) * caust * caustMask * 0.44 * detailFade * cloudShadow;
+          vec3 caustTint = mix(mix(uWaterShallow, vec3(0.38, 0.98, 0.94), oceanOpenMask), vec3(1.15, 0.42, 0.10), volcanicMask);
+          waterBody += caustTint * caust * caustMask * 0.44 * detailFade * cloudShadow;
         }
 
         // Physical Schlick Fresnel (F0 = 0.02) blending water body with exact Rayleigh+Mie sky reflection
         float ndotv = clamp(dot(N, V), 0.0, 1.0);
         // Reduce grazing Fresnel over turquoise coral lagoons so reefs glow vividly even at low flight angles!
-        float fresnel = clamp(0.02 + 0.98 * pow(1.0 - ndotv, 5.0), 0.02, 0.92) * (1.0 - shoalBand * oceanOpenMask * 0.48);
+        float fresnel = clamp(0.02 + 0.98 * pow(1.0 - ndotv, 5.0), 0.02, 0.92) * (1.0 - shoalBand * oceanOpenMask * 0.48 * (1.0 - volcanicMask));
 
         vec3 R = reflect(-V, N);
         R.y = max(R.y, 0.015);
@@ -2045,6 +2258,11 @@ export function buildHyperRealWater(
           uHumidity,
           false
         );
+        if (uAuroraIntensity > 0.01) {
+          float rBand = 0.5 + 0.5 * sin(R.x * 4.2 + uTime * 0.35 + fbm2Fast(R.xz * 2.1 + vec2(uTime * 0.05)) * 2.8);
+          vec3 aurRefl = mix(vec3(0.08, 0.94, 0.60), vec3(0.52, 0.22, 0.95), smoothstep(0.18, 0.68, rBand));
+          skyRefl += aurRefl * uAuroraIntensity * 0.42 * (0.45 + 0.55 * rBand);
+        }
         skyRefl *= mix(0.76, 1.0, cloudShadow);
 
         vec3 col = mix(waterBody, skyRefl, fresnel);
@@ -3950,20 +4168,27 @@ export function* biomeSteps(
   }
 
   // Lush Unbroken Jungle Canopy on Calypso-4 & Gaia-79 (up to 11,200 smooth-normal rainforest trees!)
-  const isJungleWorld = cfg.biome === 'calypso_canyon' || cfg.biome === 'orrery_lab';
+  const biomeStr = cfg.biome as string;
+  const isVolcanicBiome = biomeStr === 'obsidian_caldera';
+  const isPolarFjordBiome = biomeStr === 'aurora_fjord';
+  const isJungleWorld = biomeStr === 'calypso_canyon' || biomeStr === 'orrery_lab';
   const gridStep =
-    cfg.biome === 'calypso_canyon'
+    biomeStr === 'calypso_canyon'
       ? 26
-      : cfg.biome === 'orrery_lab'
+      : biomeStr === 'orrery_lab'
         ? 28
-        : cfg.biome === 'aurelia_mesa'
+        : biomeStr === 'aurelia_mesa'
           ? 22
-          : cfg.biome === 'saturnia_spires'
+          : biomeStr === 'saturnia_spires'
             ? 24
-            : 44;
+            : isPolarFjordBiome
+              ? 36
+              : isVolcanicBiome
+                ? 52
+                : 44;
   const halfSpan = 1520;
-  const maxJungleCount = isJungleWorld ? 11200 : 1200;
-  const maxOtherCount = isJungleWorld ? 1850 : 2500;
+  const maxJungleCount = isJungleWorld ? 11200 : isVolcanicBiome || isPolarFjordBiome ? 0 : 1200;
+  const maxOtherCount = isJungleWorld ? 1850 : isVolcanicBiome ? 680 : isPolarFjordBiome ? 1150 : 2500;
   let jungleCount = 0;
   let otherCount = 0;
 
@@ -4121,6 +4346,54 @@ export function* biomeSteps(
       const steep = 1 - n.y;
       if (steep > 0.60) continue;
 
+      const yaw = nextRand() * Math.PI * 2;
+
+      if (isVolcanicBiome) {
+        if (otherCount >= maxOtherCount) continue;
+        // Minimal charred basalt boulders & obsidian spires (zero palm trees or lush pines!)
+        if (aboveWater < 2.5 || steep > 0.56 || nextRand() > 0.44) continue;
+        const shade = 0.72 + nextRand() * 0.42;
+        const placement: PropPlacement = {
+          x,
+          y: h,
+          z,
+          scale: 0.62 + nextRand() * 1.15,
+          yaw,
+          tintR: 0.095 * shade,
+          tintG: 0.095 * shade,
+          tintB: 0.115 * shade,
+          snowAmt: 0,
+        };
+        if (steep > 0.24 && nextRand() < 0.42) {
+          sandstoneSpires.push(placement);
+        } else {
+          sandstoneTalus.push(placement);
+        }
+        otherCount++;
+        continue;
+      }
+
+      if (isPolarFjordBiome) {
+        if (otherCount >= maxOtherCount) continue;
+        // Frosty alpine pines ONLY on snow-covered fjord flanks — NEVER on flat tabular icebergs (aboveWater < 40 & flat) or sheer cliffs!
+        const onFjordFlank = aboveWater >= 32 && h <= 128 && steep >= 0.08 && steep <= 0.34;
+        if (!onFjordFlank || nextRand() > 0.62) continue;
+        const shade = 0.76 + nextRand() * 0.32;
+        pines.push({
+          x,
+          y: h,
+          z,
+          scale: 0.64 + nextRand() * 0.66,
+          yaw,
+          tintR: 0.08 * shade,
+          tintG: (0.19 + nextRand() * 0.06) * shade,
+          tintB: (0.14 + nextRand() * 0.05) * shade,
+          snowAmt: 0.88 + nextRand() * 0.12,
+        });
+        otherCount++;
+        continue;
+      }
+
       const bw = terrain.biomeWeightsAt(x, z);
       const rPick = nextRand();
       let pick: 'alpine' | 'jungle' | 'desert' | 'ocean';
@@ -4128,8 +4401,6 @@ export function* biomeSteps(
       else if (rPick < bw.alpine + bw.jungle) pick = 'jungle';
       else if (rPick < bw.alpine + bw.jungle + bw.desert) pick = 'desert';
       else pick = 'ocean';
-
-      const yaw = nextRand() * Math.PI * 2;
 
       if (pick === 'jungle') {
         if (jungleCount >= maxJungleCount) continue;
@@ -5441,16 +5712,21 @@ export function buildClimateWeatherParticles(
   }
   baseGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(aSeed, 4));
 
+  const climateIdStr = climate.id as string;
   const mode =
-    climate.id === 'tropical_jungle'
+    climateIdStr === 'tropical_jungle'
       ? 0.0 // Tropical slanted rain streaks
-      : climate.id === 'arid_desert'
+      : climateIdStr === 'arid_desert'
         ? 1.0 // Blowing golden desert sand motes
-        : climate.id === 'open_ocean'
+        : climateIdStr === 'open_ocean'
           ? 2.0 // Sparkling sea-spray mist when low over waves
-          : climate.id === 'alpine_mountains'
+          : climateIdStr === 'alpine_mountains'
             ? 3.0 // Crisp alpine mist/snow crystals
-            : 4.0; // Grand traverse adaptive weather
+            : climateIdStr === 'volcanic_caldera'
+              ? 5.0 // Drifting volcanic ember sparks & warm ash flakes
+              : climateIdStr === 'polar_aurora'
+                ? 6.0 // Crisp polar sea-level snow & ice crystals
+                : 4.0; // Grand traverse adaptive weather
 
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
@@ -5496,11 +5772,36 @@ export function buildClimateWeatherParticles(
         vec3 tint = vec3(0.90, 0.95, 1.0);
 
         // Determine current climate particle kinematics
-        bool isRain = (uMode < 0.5) || (uMode > 3.5 && uRainIntensity > 0.28);
-        bool isDust = (uMode > 0.5 && uMode < 1.5) || (uMode > 3.5 && uDustIntensity > 0.25 && uOverWater < 0.5);
-        bool isSpray = (uMode > 1.5 && uMode < 2.5) || (uOverWater > 0.5 && uPlayerAgl < 38.0);
+        bool isVolcanicEmber = uMode > 4.5 && uMode < 5.5;
+        bool isPolarSnow = uMode > 5.5;
+        bool isRain = (uMode < 0.5) || (uMode > 3.5 && uMode < 4.5 && uRainIntensity > 0.28);
+        bool isDust = (uMode > 0.5 && uMode < 1.5) || (uMode > 3.5 && uMode < 4.5 && uDustIntensity > 0.25 && uOverWater < 0.5);
+        bool isSpray = (uMode > 1.5 && uMode < 2.5) || (!isVolcanicEmber && !isPolarSnow && uOverWater > 0.5 && uPlayerAgl < 38.0);
 
-        if (isSpray && uOverWater > 0.5 && uPlayerAgl < 42.0) {
+        if (isVolcanicEmber) {
+          // Rising warm glowing magma embers mixed with gently drifting dark ash
+          bool hotEmber = aSeed.z > 0.62;
+          vel = vec3(
+            3.8 + sin(uTime * 1.1 + aSeed.x * 16.0) * 2.8,
+            hotEmber ? (6.5 + aSeed.w * 4.5) : (-1.6 - aSeed.w * 1.4),
+            2.4 + cos(uTime * 0.9 + aSeed.y * 14.0) * 2.6
+          );
+          streakW = (hotEmber ? 0.34 : 0.42) * aSeed.w;
+          streakH = (hotEmber ? 0.42 : 0.36) * aSeed.w;
+          baseAlpha = hotEmber ? 0.58 : 0.30;
+          tint = hotEmber ? vec3(1.18, 0.44, 0.12) : vec3(0.28, 0.22, 0.20);
+        } else if (isPolarSnow) {
+          // Crisp swirling arctic ice crystals down to sea level
+          vel = vec3(
+            4.2 + sin(uTime * 0.95 + aSeed.x * 19.0) * 3.1,
+            -3.8 - aSeed.w * 2.2,
+            2.6 + cos(uTime * 0.85 + aSeed.z * 17.0) * 2.6
+          );
+          streakW = 0.34 * aSeed.w;
+          streakH = 0.34 * aSeed.w;
+          baseAlpha = 0.34;
+          tint = mix(vec3(0.84, 0.95, 1.0), vec3(0.55, 0.98, 0.84), step(0.76, aSeed.z) * 0.45);
+        } else if (isSpray && uOverWater > 0.5 && uPlayerAgl < 42.0) {
           // Sparkling sea-spray mist rising off waves when skimming low!
           vel = vec3(6.5, 4.5 + aSeed.w * 3.5, 4.0);
           streakW = 0.65 * aSeed.w;

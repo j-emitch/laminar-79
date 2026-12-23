@@ -24,6 +24,7 @@ import {
   computeFlightLawAugmentation,
   createFlightLawAugmentation,
 } from './avionics';
+import { CRAFT_SPECS, assertNever } from './craftSpecs';
 import type { FlowField } from './flowField';
 import { computeWieselsbergerFactor } from './terrain';
 import type { AircraftState, FlowSample } from './types';
@@ -286,7 +287,7 @@ export function computeSasAugmentation(craft: AircraftState, alpha: number, qBod
  * + Wagner Unsteady Lift Lag + Strippable Mechanical Yoke Governor.
  */
 export class BladeElementAero implements AeroModel {
-  private readonly maxThrust = 9200; // N
+  private readonly maxThrust = CRAFT_SPECS.sol_drifter.maxThrust;
   private readonly _lawAug = createFlightLawAugmentation();
 
   public computeWrench(
@@ -310,8 +311,11 @@ export class BladeElementAero implements AeroModel {
     // Step Goman-Khrabrov separation state x in [0, 1]
     // Alpine wing icing physically roughens the leading edge, lowering critical stall AoA by up to 3.5° (0.061 rad)
     // and degrading effective Cl_max by up to 16%!
+    // Active boundary-layer suction pump delays stall onset by +1.8° (0.0314 rad) and cuts parasitic drag by 10%.
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
-    const stallAngle = 0.265 - 0.061 * icingFactor; // ~15.2 deg clean -> ~11.7 deg fully iced
+    const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
+    const cd0Scale = pumpOn ? 0.9 : 1.0;
+    const stallAngle = 0.265 - 0.061 * icingFactor + (pumpOn ? 0.0314 : 0); // ~15.2 deg clean (+1.8 deg w/ suction)
     const iceLiftScale = 1 - 0.16 * icingFactor;
 
     // Local thermodynamics -> exact ideal-gas speed of sound a(T) & Prandtl-Glauert compressibility
@@ -472,7 +476,7 @@ export class BladeElementAero implements AeroModel {
         stripSep,
         strip.camberCl0 + camberBoost,
         strip.liftSlope * prandtlGlauertFactor,
-        strip.cd0 + (isTail ? 0 : waveDragAdd),
+        strip.cd0 * cd0Scale + (isTail ? 0 : waveDragAdd),
         strip.aspectRatio,
         0.82,
         isTail ? 1.0 : groundEffectPhi
@@ -585,7 +589,7 @@ export class BladeElementAero implements AeroModel {
 
     // Fuselage parasitic drag + mechanical air-brake (Space)
     if (airspeed > 0.5) {
-      const fDragArea = 0.16 + sig * 1.45; // Sleek retro-interceptor + air-brake petals on Space!
+      const fDragArea = 0.16 * cd0Scale + sig * 1.45; // Sleek retro-interceptor + air-brake petals on Space!
       const fFuseMag = qBody * fDragArea;
       const fFuse = vScale(vRelBody, -fFuseMag / airspeed);
       forceBody = vAdd(forceBody, fFuse);
@@ -677,7 +681,7 @@ export class BladeElementAero implements AeroModel {
 export class CoandaRadialAero implements AeroModel {
   private readonly numSectors = 8;
   private readonly discRadius = 4.6; // m
-  private readonly maxJetThrust = 17200; // N total radial jet momentum flux at full throttle
+  private readonly maxJetThrust = CRAFT_SPECS.velvet_saucer.maxThrust; // N total radial jet momentum flux at full throttle
   private readonly rotorAngMomentum = 1650; // kg*m^2/s (creates authentic Avrocar precession!)
   private readonly _lawAug = createFlightLawAugmentation();
 
@@ -713,6 +717,10 @@ export class CoandaRadialAero implements AeroModel {
     const throttle = Math.max(0, craft.controls.throttle);
     const overblow = craft.controls.signature; // Space = Coandă Rim Overblow Burst!
     const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
+    const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
+    const detachThresh = pumpOn ? 0.72 * 0.88 : 0.72; // ~12% lower detachment threshold w/ suction pump
+    const reattachThresh = pumpOn ? 0.96 * 0.88 : 0.96; // Easier boundary-layer reattachment w/ suction pump
+    const reattachSpan = Math.max(0.1, reattachThresh - 0.45);
 
     // True Wieselsberger Ground Effect & smooth Avrocar ground air-cushion boost (< 16m AGL)
     const agl = centerFlow.terrainAgl ?? 999;
@@ -772,17 +780,15 @@ export class CoandaRadialAero implements AeroModel {
       const blowingRatio = jetVelocityProxy / Math.max(12, windwardSpeed * 0.48 + aoaLoad);
 
       // Authentic Coandă detachment / reattachment hysteresis!
-      // Detaches when blowingRatio < 0.72; requires blowingRatio > 0.96 to cleanly reattach!
+      // Clean: detaches < 0.72, reattaches > 0.96; w/ laminarBoundaryPump: ~12% more margin!
       const prevAtt = craft._coandaAttachment[k] ?? 1;
       let targetAtt = prevAtt;
       if (overblow > 0.45) {
         targetAtt = 1.0; // Overblow burst forces boundary-layer reattachment!
       } else if (prevAtt > 0.5) {
-        // Currently attached: stays attached down to lower threshold (0.72)
-        targetAtt = blowingRatio < 0.72 ? clamp((blowingRatio - 0.42) / 0.3, 0.15, 1) : 1.0;
+        targetAtt = blowingRatio < detachThresh ? clamp((blowingRatio - (detachThresh - 0.3)) / 0.3, 0.15, 1) : 1.0;
       } else {
-        // Currently detached: hysteresis requires higher blowing (0.96) to reattach!
-        targetAtt = blowingRatio > 0.96 ? 1.0 : clamp((blowingRatio - 0.45) / 0.51, 0.12, 0.75);
+        targetAtt = blowingRatio > reattachThresh ? 1.0 : clamp((blowingRatio - 0.45) / reattachSpan, 0.12, 0.75);
       }
       const nextAtt = clamp(prevAtt + (targetAtt - prevAtt) * (1 - Math.exp(-dt / 0.11)), 0.12, 1.0);
       craft._coandaAttachment[k] = nextAtt;
@@ -828,8 +834,9 @@ export class CoandaRadialAero implements AeroModel {
       (Kp * sinA * cosA * cosA + Kv * sinA * Math.abs(sinA) * cosA + 0.02 + jetCircBonus) *
       iceLiftScale;
     const polhamusCl = polhamusClBase * groundLiftBoost;
+    const cd0Coanda = pumpOn ? 0.036 * 0.9 : 0.036;
     const polhamusCd =
-      0.036 + 0.17 * (polhamusClBase * polhamusClBase) * groundEffectPhi + 0.85 * sinA * sinA;
+      cd0Coanda + 0.17 * (polhamusClBase * polhamusClBase) * groundEffectPhi + 0.85 * sinA * sinA;
 
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
     const machNumber = airspeed / speedOfSound;
@@ -956,7 +963,7 @@ export class CoandaRadialAero implements AeroModel {
  * - Space triggers Vortex Sculptor: sheds high-circulation neon vortex rings as aerial terrain & traps!
  */
 export class PlasmaSheathAero implements AeroModel {
-  private readonly maxThrust = 11800; // N
+  private readonly maxThrust = CRAFT_SPECS.stardust.maxThrust; // N
   private sculptCooldown = 0;
   private readonly _lawAug = createFlightLawAugmentation();
 
@@ -980,7 +987,8 @@ export class PlasmaSheathAero implements AeroModel {
 
     // Active Plasma-Sheath Separation Control: pushes separation point x toward 1.0 even at high AoA!
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
-    const stallAngle = 0.44 - 0.061 * icingFactor;
+    const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
+    const stallAngle = 0.44 - 0.061 * icingFactor + (pumpOn ? 0.0314 : 0);
     const iceLiftScale = 1 - 0.16 * icingFactor;
     const rawGk = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.1, 0.16);
     const sheathAuth = 0.72 + 0.28 * craft.controls.signature;
@@ -1004,7 +1012,7 @@ export class PlasmaSheathAero implements AeroModel {
     const machNumber = airspeed / speedOfSound;
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const waveDrag = machNumber > 0.52 ? 0.55 * (machNumber - 0.52) ** 2 : 0;
-    const cd0Mhd = 0.018;
+    const cd0Mhd = pumpOn ? 0.018 * 0.9 : 0.018;
     const polar = evaluateAirfoilPolar(
       alpha,
       sepX,
@@ -1138,15 +1146,269 @@ export class PlasmaSheathAero implements AeroModel {
   }
 }
 
+/**
+ * TIER 4 — "Chronos-X" (chronos_dart)
+ * Forward-swept titanium-emerald waverider & high-speed hydrofoil skimmer:
+ * - Active Shock-Wave Compression (Space) trims induced drag (-25%) & energizes lift/separation
+ * - Delayed transonic wave-drag onset (M_crit = 0.68, k = 0.36)
+ * - Exact orthogonal lift/drag frame, spanwise wake sampling & convectively lagged tail downwash
+ * - Supports active laminarBoundaryPump (+1.8 deg AoA margin, -10% cd0Base)
+ */
+export class WaveriderAero implements AeroModel {
+  private readonly maxThrust = CRAFT_SPECS.chronos_dart.maxThrust;
+  private readonly _lawAug = createFlightLawAugmentation();
+  private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
+
+  public computeWrench(
+    craft: AircraftState,
+    field: FlowField,
+    centerFlow: FlowSample,
+    dt: number,
+    simTime: number,
+    airTrimPitch = craft.controls.trimPitch ?? 0
+  ): WrenchResult {
+    const rho = centerFlow.density;
+    const vRelWorld = vSub(craft.vel, centerFlow.velocity);
+    const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
+    const airspeed = vLen(vRelBody);
+    const uFwd = -vRelBody.z;
+    const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
+    const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
+    const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
+    craft._prevAlpha = alpha;
+
+    // Icing & active boundary-layer suction pump (+1.8 deg stall delay, -10% cd0Base)
+    const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
+    const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
+    const stallAngle = 0.41 - 0.061 * icingFactor + (pumpOn ? 0.0314 : 0);
+    const iceLiftScale = 1 - 0.16 * icingFactor;
+    const sig = clamp(craft.controls.signature, 0, 1); // Space = Shock-Wave Compression cushion
+
+    const rawGk = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.095, 0.15);
+    const sepX = clamp(rawGk + (1 - rawGk) * (0.28 + 0.52 * sig), 0.15, 1.0);
+    craft._gkSeparationX = sepX;
+
+    const qBody = 0.5 * rho * airspeed * airspeed;
+    const agl = centerFlow.terrainAgl ?? 999;
+    const inGroundEffect = agl < 1.4 * craft.wingspan;
+    const groundEffectPhi = inGroundEffect
+      ? Math.min(
+          computeWieselsbergerFactor(agl, craft.wingspan),
+          computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), craft.wingspan)
+        )
+      : 1.0;
+
+    // Compressibility & separated drag components:
+    // - cd0Base reduced 10% by laminarBoundaryPump (NOT scaled by shock compression!)
+    // - induced drag trimmed -25% by Space Shock-Wave Compression cushion
+    // - transonic waveDrag onset Mach 0.68, coeff 0.36 * (M - 0.68)^2 (NOT scaled by shock compression!)
+    const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
+    const machNumber = airspeed / speedOfSound;
+    const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
+    const waveDrag = machNumber > 0.68 ? 0.36 * (machNumber - 0.68) ** 2 : 0;
+    const cd0Base = pumpOn ? 0.0155 * 0.9 : 0.0155;
+    const aspectRatio = 6.4;
+    const tailArmM = 4.2;
+
+    const polar = evaluateAirfoilPolar(
+      alpha,
+      sepX,
+      0.15,
+      5.45 * (1 + (prandtlGlauertFactor - 1) * 0.65),
+      cd0Base,
+      aspectRatio,
+      0.92,
+      groundEffectPhi
+    );
+    const sinA = Math.sin(alpha);
+    const cdSep = 1.95 * sinA * sinA * (1 - clamp(sepX, 0, 1));
+    const cdInduced = Math.max(0, polar.cd - cd0Base - cdSep);
+    const inducedTrim = 1 - 0.25 * sig;
+    const effectiveCd = cd0Base + cdInduced * inducedTrim + cdSep + waveDrag;
+
+    const shockLiftBoost = 1 + 0.16 * sig + 0.08 * clamp(machNumber - 0.35, 0, 0.6);
+    const cl = clamp(polar.cl * shockLiftBoost * iceLiftScale, -2.3, 2.5);
+
+    const liftMag = qBody * craft.wingArea * cl;
+    const dragMag = qBody * craft.wingArea * effectiveCd;
+
+    // Convectively lagged tail downwash: (prev, polar.cl, aspectRatio=6.4, tailArmM=4.2, airspeed, dt)
+    const prevTailDownwash = craft._tailDownwashRad ?? 0;
+    const nextTailDownwash = stepTailDownwashLag(
+      prevTailDownwash,
+      polar.cl,
+      aspectRatio,
+      tailArmM,
+      airspeed,
+      dt
+    );
+    craft._tailDownwashRad = nextTailDownwash;
+
+    // Exact orthogonal lift/drag frame (forward is -Z, up +Y, right +X)
+    let forceBody = vec3(0, 0, 0);
+    if (airspeed > 1.0) {
+      const v2d = Math.hypot(uFwd, vRelBody.y) || 1;
+      const lHat = vec3(0, uFwd / v2d, vRelBody.y / v2d);
+      const dHat = vScale(vRelBody, -1 / airspeed);
+      forceBody = vAdd(vScale(lHat, liftMag), vScale(dHat, dragMag));
+    }
+
+    // Axial propulsion with density lapse, boost/whip fractions & anti-ice bleed penalty
+    // Strictly zero when throttle === 0, boost === 0, and airspeed === 0!
+    const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
+    const prop = craft._propulsion;
+    const boostExtra = prop
+      ? Math.max(0, prop.boostThrustFraction + prop.whipBonusThrustFraction)
+      : 0;
+    const rhoThrustScale = 0.45 + 0.55 * (rho / 1.225);
+    const thrust =
+      (Math.max(0, craft.controls.throttle) + boostExtra) *
+      this.maxThrust *
+      rhoThrustScale *
+      bleedThrustScale;
+    const poweredBody = vec3(
+      craft.controls.yaw * (2200 + clamp(qBody, 0, 10000) * 0.28),
+      0,
+      -thrust
+    );
+    forceBody.x -= vRelBody.x * 62 * (1 - Math.abs(craft.controls.yaw));
+    forceBody = vAdd(forceBody, poweredBody);
+
+    // Spanwise FlowField wake sampling across port/starboard wingtips
+    let wingWakeAsym = 0;
+    if (field.segments.length > 0) {
+      const centerWakeY = field.sample(craft.pos, simTime, craft.id).velocity.y;
+      const baseDeltaY = centerFlow.velocity.y - centerWakeY;
+      const halfSpan = craft.wingspan * 0.44;
+      const leftTipW =
+        field.sample(
+          vAdd(craft.pos, qRotateVec(craft.quat, vec3(-halfSpan, 0, 0.35))),
+          simTime,
+          craft.id
+        ).velocity.y + baseDeltaY;
+      const rightTipW =
+        field.sample(
+          vAdd(craft.pos, qRotateVec(craft.quat, vec3(halfSpan, 0, 0.35))),
+          simTime,
+          craft.id
+        ).velocity.y + baseDeltaY;
+      wingWakeAsym = rightTipW - leftTipW;
+    }
+
+    // Crisp control authority with propulsion crispness, SAS/TRIM-HOLD law & lagged tail downwash pitch trim
+    const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBody);
+    const qCapped = clamp(qBody, 0, 14000);
+    const authority = 1 + clamp(qCapped / 5400, 0.38, 1.55);
+    const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.9, 0, 0.6);
+    const crispMult = 1 + (prop?.controlCrispness ?? 0);
+    const pitchCmd = clamp(
+      craft.controls.pitch * crispMult + lawAug.pitch + airTrimPitch * TRIM_PITCH_BIAS,
+      -1.34,
+      1.34
+    );
+    const rollCmd = clamp(craft.controls.roll * crispMult + lawAug.roll, -1.34, 1.34);
+    const yawCmd = clamp(craft.controls.yaw + lawAug.yaw, -1.3, 1.3);
+    const downwashPitchTrim = nextTailDownwash * qCapped * 0.42;
+
+    const torqueBody = vec3(
+      pitchCmd * 8800 * authority -
+        craft.omega.x * (3900 + qCapped * 0.34) * highAoADamp -
+        alpha * qCapped * 0.92 +
+        downwashPitchTrim,
+      -yawCmd * 6800 * authority - craft.omega.y * (3300 + qCapped * 0.3) - beta * qCapped * 1.35,
+      -rollCmd * 11200 * authority - craft.omega.z * (4100 + qCapped * 0.36) + wingWakeAsym * 360
+    );
+
+    // Asymmetric port/starboard wing separation & aeroelastic response
+    const asymShift = clamp((beta * 0.26 + wingWakeAsym * 0.016) * (1 - sepX + 0.16), -0.25, 0.25);
+    const leftWingSepX = clamp(sepX + asymShift, 0.15, 1.0);
+    const rightWingSepX = clamp(sepX - asymShift, 0.15, 1.0);
+    if (!craft._aeroelastic) craft._aeroelastic = createAeroelasticWingState();
+    const halfSpanArm = craft.wingspan * 0.25;
+    const rollLoadShift =
+      (craft.controls.roll * 0.19 - wingWakeAsym * 0.022) * Math.abs(liftMag) * halfSpanArm;
+    const elastic = stepAeroelasticWings(
+      craft._aeroelastic,
+      craft.tier,
+      liftMag * 0.5 * halfSpanArm + rollLoadShift,
+      liftMag * 0.5 * halfSpanArm - rollLoadShift,
+      leftWingSepX,
+      rightWingSepX,
+      qBody,
+      centerFlow.turbulence,
+      dt,
+      simTime
+    );
+
+    // Stall buffet torque harmonics
+    const minWingSep = Math.min(leftWingSepX, rightWingSepX);
+    const buffet = clamp((1 - minWingSep) * 0.8 + centerFlow.turbulence * 0.4, 0, 1);
+    if (buffet > 0.05 && airspeed > 12) {
+      const vibA = Math.sin(simTime * 42.3) + 0.55 * Math.sin(simTime * 68.9);
+      const vibB = Math.cos(simTime * 49.1) + 0.48 * Math.sin(simTime * 79.4);
+      const scale = buffet * clamp(qBody / 2200, 0.2, 2.0);
+      torqueBody.x += vibA * 260 * scale;
+      torqueBody.z += vibB * 410 * scale;
+    }
+
+    const stallRef = Math.max(0.28, stallAngle + 0.14);
+    const stallMargin = clamp(
+      minWingSep * (1 - clamp(Math.abs(alpha) / stallRef, 0, 0.55)) * (1 - 0.1 * icingFactor),
+      0,
+      1
+    );
+
+    this._coandaBuf[0] = leftWingSepX;
+    this._coandaBuf[1] = leftWingSepX;
+    this._coandaBuf[2] = sepX;
+    this._coandaBuf[3] = sepX;
+    this._coandaBuf[4] = sepX;
+    this._coandaBuf[5] = sepX;
+    this._coandaBuf[6] = rightWingSepX;
+    this._coandaBuf[7] = rightWingSepX;
+
+    return {
+      forceWorld: qRotateVec(craft.quat, forceBody),
+      poweredWorld: qRotateVec(craft.quat, poweredBody),
+      torqueBody,
+      liftTotal: liftMag,
+      dragTotal: dragMag,
+      effectiveCl: cl,
+      effectiveCd,
+      alpha,
+      beta,
+      alphaDot,
+      separationX: sepX,
+      stallMargin,
+      buffet,
+      coandaSectors: this._coandaBuf,
+      sculptRingTriggered: false,
+      machNumber,
+      speedOfSound,
+      prandtlGlauertFactor,
+      tailDownwashRad: nextTailDownwash,
+      leftWingSepX,
+      rightWingSepX,
+      wingBendLeftRad: elastic.bendLeftRad,
+      wingBendRightRad: elastic.bendRightRad,
+      wingFlutterLeftRad: elastic.flutterLeftRad,
+      wingFlutterRightRad: elastic.flutterRightRad,
+    };
+  }
+}
+
 export function createAeroModel(tier: AircraftState['tier']): AeroModel {
   switch (tier) {
+    case 'sol_drifter':
+      return new BladeElementAero();
     case 'velvet_saucer':
       return new CoandaRadialAero();
     case 'stardust':
       return new PlasmaSheathAero();
-    case 'sol_drifter':
+    case 'chronos_dart':
+      return new WaveriderAero();
     default:
-      return new BladeElementAero();
+      return assertNever(tier, 'craft tier in createAeroModel');
   }
 }
 
@@ -1161,17 +1423,47 @@ export function blendWaterWrench(
   const { controls, mass, quat, inertia, omega, tier } = craft;
   const sol = tier === 'sol_drifter';
   const velvet = tier === 'velvet_saucer';
+  const stardust = tier === 'stardust';
+  const chronos = tier === 'chronos_dart';
   const boost = craft._propulsion?.boostLevel ?? 0;
-  const sheath = tier === 'stardust' ? boost : 0;
+  const sheath = stardust ? boost : 0;
   const flap = sol ? controls.signature : 0;
   const jets = velvet ? controls.signature : 0;
+  const hydrofoil = chronos ? controls.signature : 0;
   const rel = qInvRotateVec(quat, vSub(craft.vel, current));
   const speed = vLen(rel);
-  const area = (sol ? 0.009 : velvet ? 0.014 : 0.012) * (1 + 1.6 * flap - 0.56 * sheath);
+  let baseArea: number;
+  let baseDrive: number;
+  let pitchRate: number;
+  switch (tier) {
+    case 'sol_drifter':
+      baseArea = 0.009;
+      baseDrive = 10100;
+      pitchRate = 0.83 + flap * 0.35;
+      break;
+    case 'velvet_saucer':
+      baseArea = 0.014;
+      baseDrive = 14300;
+      pitchRate = 1.03 + jets * 0.42;
+      break;
+    case 'stardust':
+      baseArea = 0.012;
+      baseDrive = 13900;
+      pitchRate = 1.19 + sheath * 0.4;
+      break;
+    case 'chronos_dart':
+      baseArea = 0.0082;
+      baseDrive = CRAFT_SPECS.chronos_dart.maxThrust * 1.15;
+      pitchRate = 1.26 + hydrofoil * 0.45;
+      break;
+    default:
+      assertNever(tier, 'craft tier in blendWaterWrench');
+  }
+  const area = baseArea * (1 + 1.6 * flap - 0.56 * sheath - 0.42 * hydrofoil);
   const drag = 0.5 * 1025 * area * speed;
-  const drive = (controls.throttle + boost * 0.85) * (sol ? 10100 : velvet ? 14300 : 13900);
-  const sideRate = velvet ? 1.15 - 0.7 * Math.abs(controls.yaw) : 1.8;
-  const normalRate = 1.2 + Math.min(2.4, speed * 0.038) + flap * 1.4 + jets;
+  const drive = (controls.throttle + boost * 0.85) * baseDrive;
+  const sideRate = velvet ? 1.15 - 0.7 * Math.abs(controls.yaw) : chronos ? 1.95 : 1.8;
+  const normalRate = 1.2 + Math.min(2.4, speed * 0.038) + flap * 1.4 + jets + hydrofoil * 0.9;
   const poweredBody = vec3(
     velvet ? controls.yaw * drive * (1.1 + jets) : 0,
     jets * drive * 0.86,
@@ -1179,13 +1471,14 @@ export function blendWaterWrench(
   );
   const passive = vec3(
     -rel.x * (drag + mass * sideRate),
-    -rel.y * (drag + mass * normalRate) + flap * Math.min(8500, speed * speed * 4),
+    -rel.y * (drag + mass * normalRate) +
+      flap * Math.min(8500, speed * speed * 4) +
+      hydrofoil * Math.min(9200, speed * speed * 3.2),
     -rel.z * drag
   );
   const world = qRotateVec(quat, vAdd(passive, poweredBody));
   world.y -= mass * gravityY * 1.015;
   const vertical = qInvRotateVec(quat, vec3(0, 1, 0));
-  const pitchRate = sol ? 0.83 + flap * 0.35 : velvet ? 1.03 + jets * 0.42 : 1.19 + sheath * 0.4;
   // The wet trim tab loses authority as flow over the hull dies away.
   // Hold uses the same targets latched by the flight computer above water.
   const tab = controls.trimPitch * TRIM_PITCH_BIAS * Math.min(1, speed / 25);
@@ -1194,10 +1487,11 @@ export function blendWaterWrench(
   const bank = holding ? controls._holdBankRad ?? 0 : 0;
   const pitchError = vertical.z + Math.sin(pitch);
   const bankError = vertical.x + Math.sin(bank) * Math.cos(pitch);
+  const rollGain = chronos ? 1.68 + hydrofoil * 0.25 : 1.48;
   const torque = vec3(
     inertia.x * 8 * (pitchRate * (controls.pitch + tab) + 1.48 * pitchError - omega.x),
     inertia.y * 6 * (-(velvet ? 0 : 0.72 * controls.yaw) + 0.55 * vertical.x - omega.y),
-    inertia.z * 7 * (-1.48 * controls.roll - 1.25 * bankError - omega.z)
+    inertia.z * 7 * (-rollGain * controls.roll - 1.25 * bankError - omega.z)
   );
   wrench.forceWorld = vLerp(wrench.forceWorld, world, wet);
   wrench.poweredWorld = vLerp(wrench.poweredWorld, qRotateVec(quat, poweredBody), wet);

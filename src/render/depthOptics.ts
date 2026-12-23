@@ -4,26 +4,40 @@ import type { TerrainField } from '../sim/terrain';
 
 /** Shared water-column optics, in world metres. Reuse the region's actual terrain vertices. */
 export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
-  const biome = terrain.config.biome;
+  const biome = terrain.config.biome as string;
+  const isVolcanic = biome === 'obsidian_caldera';
+  const isPolar = biome === 'aurora_fjord';
+  const hazeHex = isVolcanic
+    ? 0x4b1c0a
+    : isPolar
+      ? 0x063858
+      : biome === 'calypso_canyon'
+        ? 0x107467
+        : biome === 'orrery_lab'
+          ? 0x244a87
+          : 0x035378;
   const uniforms = {
     t: { value: 0 },
     surface: { value: terrain.waterHeightAt(0, 0) },
     sun: { value: sun },
-    haze: { value: new THREE.Color(biome === 'calypso_canyon' ? 0x107467 :
-      biome === 'orrery_lab' ? 0x244a87 : 0x035378) },
-    vent: { value: new THREE.Vector2(VENT.x, VENT.z) },
-    ocean: { value: biome === 'saturnia_spires' ? 1 : 0 },
+    haze: { value: new THREE.Color(hazeHex) },
+    vent: { value: new THREE.Vector2(isVolcanic ? 10 : VENT.x, isVolcanic ? -460 : VENT.z) },
+    ocean: { value: biome === 'saturnia_spires' || isVolcanic ? 1 : 0 },
+    volcanic: { value: isVolcanic ? 1 : 0 },
+    polar: { value: isPolar ? 1 : 0 },
     tide: { value: new THREE.Vector2(TIDE.radiansPerSecond, TIDE.radiansPerMetre) },
     drift: { value: new THREE.Vector3() },
   };
   const common = /* glsl */ `
-    uniform float t, surface, ocean;
+    uniform float t, surface, ocean, volcanic, polar;
     uniform vec2 vent;
     uniform vec3 sun, haze;
     varying vec3 wp;
     vec3 scatter(vec3 light, float distanceM) {
       float depth = max(0., surface - cameraPosition.y);
-      vec3 transmission = exp(-vec3(.046, .018, .014) * distanceM);
+      vec3 absCoeff = mix(vec3(.046, .018, .014), vec3(.018, .036, .052), volcanic);
+      absCoeff = mix(absCoeff, vec3(.052, .016, .010), polar);
+      vec3 transmission = exp(-absCoeff * distanceM);
       return mix(haze * exp(-depth * .038), light, transmission);
     }
     float wave(vec2 p) {
@@ -52,7 +66,9 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         float relief = wave(p*.53 + 0.03*t) * .09;
         float sand = .5 + .5*sin(p.y*5. + sin(p.x*.68)*1.5 + sin(p.y*.43));
         float mottling = .5+.5*sin(p.x*.37+sin(p.y*1.2))*cos(p.y*.34+sin(p.x*.66));
-        vec3 light = mix(haze*.43,vec3(.16,.38,.39),mottling*.72 + sand*.23);
+        vec3 baseTint = mix(vec3(.16,.38,.39), vec3(.14,.09,.07), volcanic);
+        baseTint = mix(baseTint, vec3(.12,.34,.46), polar);
+        vec3 light = mix(haze*.43, baseTint, mottling*.72 + sand*.23);
         // Horizontal sand ripples stretch to stripes on a near-vertical
         // reef. Trace bedding planes in world height and light the ridges.
         vec3 normal = normalize(cross(dFdx(wp), dFdy(wp)));
@@ -62,14 +78,19 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
           + .36*sin(rock.y*9.) + .46*sin(rock.x*4.8-rock.y*.8));
         float fleck = sin(rock.x*6.+rock.y*2.) * cos(rock.y*5.-rock.x*.74);
         float ridge = smoothstep(.55, 1., strata + fleck*.28);
-        vec3 basalt = mix(haze*.36, vec3(.23,.21,.38), .5+.31*strata+.19*fleck);
+        vec3 basaltTone = mix(vec3(.23,.21,.38), vec3(.11,.08,.09), volcanic);
+        basaltTone = mix(basaltTone, vec3(.18,.34,.48), polar);
+        vec3 basalt = mix(haze*.36, basaltTone, .5+.31*strata+.19*fleck);
         basalt *= .7+.5*abs(dot(normal,normalize(vec3(.8,.4,.3))));
-        basalt += vec3(.18,.38,.49)*ridge*(.5+.5*fleck)*(.55+.45*sin(rock.x+rock.y));
+        vec3 ridgeGlow = mix(vec3(.18,.38,.49), vec3(.85,.30,.06), volcanic);
+        ridgeGlow = mix(ridgeGlow, vec3(.32,.68,.84), polar);
+        basalt += ridgeGlow*ridge*(.5+.5*fleck)*(.55+.45*sin(rock.x+rock.y));
         light = mix(light, basalt, wall);
         float pool = caustic(mix(p,rock,wall)*.82 + relief);
         light *= (.72 + 1.26*pool) * exp(-max(0.,surface-wp.y)*.019);
         float r = length(p - vent);
-        light += ocean * vec3(2.7,1.15,.16) * exp(-r*.17) * (.7+pool);
+        light += ocean * mix(vec3(2.7,1.15,.16), vec3(3.6,1.05,.18), volcanic) * exp(-r*(.17 - volcanic*.06)) * (.7+pool);
+        light += volcanic * vec3(1.1,0.32,0.06) * smoothstep(0.65, 0.96, pool) * 0.45;
         gl_FragColor = vec4(scatter(light, d),1.);
       }
     `,
@@ -89,8 +110,16 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         float sheen = caustic(p*.62);
         vec3 light = haze * (1.6 + ray.y + sheen*1.4);
         if (sky.y > 0.) {
-          light += vec3(.39, .97, 1.08) * (.45+sky.y);
-          light += vec3(3.3, 3.1, 2.3) * pow(max(0.,dot(sky,sun)), 38.);
+          vec3 windowTint = mix(vec3(.39, .97, 1.08), vec3(1.25, .48, .18), volcanic);
+          windowTint = mix(windowTint, vec3(.28, .95, .86), polar);
+          light += windowTint * (.45+sky.y);
+          vec3 sunTint = mix(vec3(3.3, 3.1, 2.3), vec3(3.4, 1.4, .5), volcanic);
+          light += sunTint * pow(max(0.,dot(sky,sun)), 38.);
+          // Subtle emerald-violet aurora shimmer visible through glacial Snell's window
+          if (polar > 0.1) {
+            float aur = 0.5 + 0.5 * sin(sky.x * 7.0 + t * 0.9 + sin(sky.z * 5.0 - t * 0.4));
+            light += mix(vec3(0.08, 0.95, 0.62), vec3(0.45, 0.22, 0.95), aur) * 0.42 * polar;
+          }
         }
         float shaft = pow(.5+.5*sin(ray.x*35. + wave(ray.xz*8.)*.42 + ray.y*5.),6.);
         vec3 col = scatter(light,path) + haze*shaft*.38*smoothstep(-.18,.65,ray.y);
@@ -127,7 +156,9 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
       void main() {
         float filaments = .75+.25*sin(52.*tip + t);
         vec3 light = tint*(.16+tip*tip*filaments + 2.4*smoothstep(.9,1.,tip));
-        light += (1.-ocean)*vec3(.6,1.,.65)*smoothstep(.69,.88,tip)*filaments;
+        vec3 bioGlow = mix(vec3(.6,1.,.65), vec3(1.2,.42,.12), volcanic);
+        bioGlow = mix(bioGlow, vec3(.28,.95,.88), polar);
+        light += mix(1.-ocean, 0.55, max(volcanic, polar))*bioGlow*smoothstep(.69,.88,tip)*filaments;
         gl_FragColor = vec4(scatter(light,length(wp-cameraPosition)),1.);
       }
     `,
@@ -149,7 +180,10 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         float d = length(wp-cameraPosition);
         float surge = pow(.5+.5*cos((wp.z+11.*t)*.17), 4.);
         float glow = .24 + .76*pow(abs(cos(st.y*6.283)), 4.);
-        vec3 col = mix(vec3(.01,1.55,1.95),vec3(3.,1.6,.24),1.-smoothstep(4.,50.,abs(wp.z-vent.y)));
+        vec3 colA = mix(vec3(.01,1.55,1.95), vec3(1.8,.55,.12), volcanic);
+        vec3 colB = mix(vec3(3.,1.6,.24), vec3(3.4,.85,.14), volcanic);
+        colA = mix(colA, vec3(.14,1.65,1.35), polar);
+        vec3 col = mix(colA,colB,1.-smoothstep(4.,50.,abs(wp.z-vent.y)));
         gl_FragColor = vec4(col,glow*(.34+surge)*smoothstep(1.,9.,d)*(1.-smoothstep(55.,150.,d)));
       }
     `,

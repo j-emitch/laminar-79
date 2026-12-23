@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
+import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import type { AircraftState, CraftTierId, SimSignals } from '../sim/types';
 
@@ -36,6 +37,7 @@ const CANOPY_FRAG = /* glsl */ `
   uniform float uInCloud;
   uniform float uDirectSun;
   uniform float uHeatShimmer;
+  uniform float uReentryHeat;
   uniform float uTierStyle;
   uniform vec3 uSunDirLocal;
   uniform vec3 uSunColor;
@@ -225,6 +227,9 @@ const CANOPY_FRAG = /* glsl */ `
     if (uTierStyle > 0.5 && uTierStyle < 1.5) {
       vec3 irid = 0.5 + 0.5 * cos(vec3(0.0, 2.0, 4.0) + edgeDist * 4.5 + ndotv * 5.0);
       glassCol = mix(glassCol, irid * 0.38, edgeBand * 0.34);
+    } else if (uTierStyle >= 2.5) {
+      vec3 emeraldSheen = vec3(0.18, 0.72, 0.56);
+      glassCol = mix(glassCol, emeraldSheen, edgeBand * (0.18 + fresnel * 0.40));
     } else if (uTierStyle >= 1.5) {
       glassCol = mix(glassCol, vec3(0.62, 0.52, 0.30), edgeBand * fresnel * 0.42);
     }
@@ -379,6 +384,18 @@ const CANOPY_FRAG = /* glsl */ `
       blendOver(accumCol, accumAlpha, mirageCol, shimmer * 0.068);
     }
 
+    // 6D. Atmospheric Re-Entry Plasma Edge Glow (keeps center sightline optically clear!)
+    if (uReentryHeat > 0.02) {
+      float pEdge = smoothstep(0.36, 0.98, edgeDist) * (0.28 + 0.72 * centerClear);
+      float pFlicker = 0.72 + 0.28 * sin(uTime * 18.0 + vCanopyUv.x * 26.0 - vCanopyUv.y * 14.0);
+      float pStreak = smoothstep(0.35, 0.92, vnoise(vec2(vCanopyUv.x * 24.0, vCanopyUv.y * 8.0 - uTime * 4.5)));
+      vec3 plasmaCol = mix(vec3(0.95, 0.34, 0.10), vec3(1.0, 0.82, 0.46), clamp(uReentryHeat * 0.85 + pStreak * 0.35, 0.0, 1.0));
+      float pAlpha = clamp(pEdge * uReentryHeat * (0.18 + 0.22 * pFlicker * pStreak), 0.0, 0.36);
+      if (pAlpha > 0.003) {
+        blendOver(accumCol, accumAlpha, plasmaCol, pAlpha);
+      }
+    }
+
     // 7. Dark Vulcanized Rubber Canopy Perimeter Seal Vignette (seats glass naturally into bow & A-pillars)
     float uvEdgeX = smoothstep(0.43, 0.50, abs(vCanopyUv.x - 0.5));
     float uvEdgeTop = smoothstep(0.84, 0.99, vCanopyUv.y);
@@ -402,9 +419,33 @@ const CANOPY_FRAG = /* glsl */ `
  * outside the cockpit instruments (forward nose z ~ -0.87, clear of CRT at -0.68 and struts at +/-0.59).
  */
 function buildCurvedCanopyGeometry(tier: CraftTierId): THREE.BufferGeometry {
-  const rx = tier === 'velvet_saucer' ? 0.81 : 0.78;
-  const ry = tier === 'velvet_saucer' ? 0.61 : 0.63;
-  const rz = tier === 'stardust' ? 0.88 : 0.85;
+  let rx: number;
+  let ry: number;
+  let rz: number;
+  switch (tier) {
+    case 'sol_drifter':
+      rx = 0.78;
+      ry = 0.63;
+      rz = 0.85;
+      break;
+    case 'velvet_saucer':
+      rx = 0.81;
+      ry = 0.61;
+      rz = 0.85;
+      break;
+    case 'stardust':
+      rx = 0.78;
+      ry = 0.63;
+      rz = 0.88;
+      break;
+    case 'chronos_dart':
+      rx = 0.76;
+      ry = 0.60;
+      rz = 0.91;
+      break;
+    default:
+      return assertNever(tier, 'CraftTierId');
+  }
   const centerY = 0.02;
   const centerZ = -0.02;
 
@@ -487,13 +528,9 @@ function buildCurvedCanopyGeometry(tier: CraftTierId): THREE.BufferGeometry {
  * Zero per-frame heap allocations inside update().
  */
 export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
-  const tierStyle = tier === 'velvet_saucer' ? 1.0 : tier === 'stardust' ? 2.0 : 0.0;
-  const internalTint =
-    tier === 'velvet_saucer'
-      ? new THREE.Color(0x523688)
-      : tier === 'stardust'
-        ? new THREE.Color(0x6e5a34)
-        : new THREE.Color(0x28627a);
+  const spec = CRAFT_SPECS[tier];
+  const tierStyle = spec.canopyTierStyle;
+  const internalTint = new THREE.Color(spec.canopyTintHex);
 
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
@@ -508,6 +545,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
     uInCloud: { value: 0 },
     uDirectSun: { value: 1 },
     uHeatShimmer: { value: 0 },
+    uReentryHeat: { value: 0 },
     uTierStyle: { value: tierStyle },
     uSunDirLocal: { value: new THREE.Vector3(-0.4, 0.6, -0.7).normalize() },
     uSunColor: { value: new THREE.Color(0xfff4dc) },
@@ -538,6 +576,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
   let cloudSmooth = 0;
   let directSunSmooth = 1;
   let heatShimmerSmooth = 0;
+  let reentryHeatSmooth = 0;
 
   let cachedClimateId: string | null = null;
   let cachedPreset: ClimateConfig = getClimatePreset('alpine_mountains');
@@ -571,6 +610,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       const cloudRaw = clamp(signals.inCloudFactor ?? craft.aero.inCloudFactor ?? 0, 0, 1);
       const sunRaw = clamp(craft.aero.directSunlight ?? 1 - cloudRaw * 0.7, 0, 1);
       const shimmerRaw = clamp(craft.aero.heatShimmer ?? 0, 0, 1);
+      const reentryRaw = clamp(craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0, 0, 1);
 
       const fastRate = 1 - Math.exp(-safeDt * 4.5);
       const frostRate = 1 - Math.exp(-safeDt * 1.4); // Frost creeps/melts realistically slower!
@@ -583,6 +623,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       cloudSmooth += (cloudRaw - cloudSmooth) * (1 - Math.exp(-safeDt * 5.0));
       directSunSmooth += (sunRaw - directSunSmooth) * (1 - Math.exp(-safeDt * 9.0));
       heatShimmerSmooth += (shimmerRaw - heatShimmerSmooth) * fastRate;
+      reentryHeatSmooth += (reentryRaw - reentryHeatSmooth) * (1 - Math.exp(-safeDt * 6.5));
 
       uniforms.uTime.value = signals.simTime;
       uniforms.uAirspeed.value = clamp(craft.aero.airspeed ?? signals.playerAirspeed ?? 65, 0, 260);
@@ -596,6 +637,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       uniforms.uInCloud.value = cloudSmooth;
       uniforms.uDirectSun.value = directSunSmooth;
       uniforms.uHeatShimmer.value = heatShimmerSmooth;
+      uniforms.uReentryHeat.value = reentryHeatSmooth;
 
       // Rotate world sunDir into craft body-local frame via inline conjugate quaternion (zero alloc!)
       const sx = cachedPreset.sunDir.x;

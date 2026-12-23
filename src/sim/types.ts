@@ -54,7 +54,7 @@ export type {
   GravitySample,
 };
 
-export type CraftTierId = 'sol_drifter' | 'velvet_saucer' | 'stardust';
+export type CraftTierId = 'sol_drifter' | 'velvet_saucer' | 'stardust' | 'chronos_dart';
 export type SurfaceWakeKind = 'none' | 'water' | 'snow' | 'sand' | 'foliage';
 export type FlightLawMode = 'SAS' | 'TRIM_HOLD' | 'DIRECT';
 
@@ -79,6 +79,7 @@ export interface RawKeyState {
   trimUp?: boolean; // T: roll the pitch-trim wheel nose-up (held)
   trimDown?: boolean; // G: roll the pitch-trim wheel nose-down (held)
   trimReset?: boolean; // B: auto-level / re-trim for level laminar flight (edge)
+  pilotBrace?: boolean; // U: active AGSM anti-G straining maneuver brace (held)
 }
 
 export interface ControlState {
@@ -123,6 +124,7 @@ export interface CraftUpgrades {
   counterRotatingRotor: boolean; // T2: cancels Avrocar gyroscopic precession
   harmonicCapacitor: boolean; // Faster disc recharge + stronger beat overdrive
   vortexSculptor: boolean; // Stronger trailing wake & sculpted rings
+  laminarBoundaryPump?: boolean; // Active boundary-layer suction: +1.8 deg AoA separation delay & -10% parasitic drag
 }
 
 export interface FlowSample {
@@ -289,6 +291,22 @@ export interface AircraftAeroTelemetry {
   binaryTidalStrength?: number; // 0..1 competing multi-body gravitational gradient intensity
   dominantBodyCircularSpeed?: number; // m/s local circular orbital speed around dominant moon
   slingshotChain?: number; // 0..4 consecutive chained orbital slingshots (escalates on binary body hops!)
+  // --- Reentry, Karman interface, AGSM physiology, flow chain & Chronos-X waverider telemetry ---
+  reentryHeatFactor?: number; // 0..1 normalized atmospheric reentry thermal heating
+  maxQFactor?: number; // 0..1 normalized Max-Q structural load
+  karmanFraction?: number; // 0..1+ altitude fraction toward effective Karman orbital interface
+  agsmActive?: boolean; // True while active AGSM anti-G straining maneuver brace (KeyU) is engaged
+  pilotStamina?: number; // 0..1 pilot muscular stamina reserve for AGSM bracing
+  pilotHeartRateBpm?: number; // Pilot heart rate (bpm) driven by G-load, adrenaline & exertion
+  pilotBreathRateHz?: number; // Pilot respiration cycle frequency (Hz)
+  pilotThermalStress?: number; // 0..1 cockpit/reentry pilot thermal stress load
+  flowChainRank?: number; // 0..10 active chained skill rank
+  flowChainTimer?: number; // Seconds remaining before active flow chain decays
+  lastSkillSequence?: string; // Compact readout of the latest chained skill sequence
+  suctionPumpActive?: boolean; // True when boundary-layer suction pump upgrade is actively bleeding flow
+  shockCompression?: number; // 0..1 Chronos-X shock-wave compression lift factor
+  hydrofoilTrim?: number; // 0..1 Chronos-X active hydrofoil water-skimming trim
+  boundaryLayerSuction?: number; // 0..1 live boundary-layer suction intensity
 }
 
 export interface AircraftState {

@@ -81,6 +81,17 @@ const TIER_STRUCTURAL_SPECS: Record<CraftTierId, TierStructuralSpec> = {
     flutterFreqA: 49.5,
     flutterFreqB: 79.7,
   },
+  // Forward-swept titanium-emerald waverider — taut supersonic structural response
+  chronos_dart: {
+    bendingStiffnessNmPerRad: 440_000,
+    omegaN: 27.5,
+    dampingRatio: 0.44,
+    minBendRad: -0.042,
+    maxBendRad: 0.082,
+    flutterAmpRad: 0.011,
+    flutterFreqA: 56.0,
+    flutterFreqB: 88.3,
+  },
 };
 
 export function createAeroelasticWingState(): AeroelasticWingState {

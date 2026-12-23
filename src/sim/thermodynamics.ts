@@ -155,13 +155,15 @@ export function classifySurfaceWakeKind(
     if (alpine >= jungle && alpine > 0.25) return 'snow';
     if (jungle > 0.25) return 'foliage';
   }
-  if (climateId === 'arid_desert') return 'sand';
-  if (climateId === 'alpine_mountains') return 'snow';
+  if (climateId === 'arid_desert' || climateId === 'volcanic_caldera') return 'sand';
+  if (climateId === 'alpine_mountains' || climateId === 'polar_aurora') return 'snow';
   if (climateId === 'tropical_jungle') return 'foliage';
   if (climateId === 'open_ocean') return 'sand';
   // Canonical biome fallback when climateId is grand_traverse without biomeWeights
-  if (biome === 'hyperion_trench' || biome === 'saturnia_spires') return 'sand';
-  if (biome === 'aurelia_mesa' || safeT < 1.5) return 'snow';
+  if (biome === 'hyperion_trench' || biome === 'saturnia_spires' || biome === 'obsidian_caldera') {
+    return 'sand';
+  }
+  if (biome === 'aurelia_mesa' || biome === 'aurora_fjord' || safeT < 1.5) return 'snow';
   if (biome === 'calypso_canyon') return 'foliage';
   return safeT < 2.0 ? 'snow' : 'sand';
 }
@@ -203,7 +205,13 @@ export function stepAeroThermodynamics(
   // 2. Suction-peak (upper-wing / LEX) & wingtip vortex-core isentropic cooling
   const absCl = Math.abs(safeCl);
   const tierLexGain =
-    input.tier === 'stardust' ? 1.15 : input.tier === 'velvet_saucer' ? 0.92 : 1.0;
+    input.tier === 'chronos_dart'
+      ? 1.22
+      : input.tier === 'stardust'
+        ? 1.15
+        : input.tier === 'velvet_saucer'
+          ? 0.92
+          : 1.0;
   const cpWing = -(0.2 + 1.35 * absCl + 0.72 * absCl * absCl) * safePg * tierLexGain;
   const cpTip = -(0.35 + 2.05 * absCl + 1.28 * absCl * absCl) * safePg * tierLexGain;
 

@@ -5,7 +5,9 @@ export type WorldClimateId =
   | 'tropical_jungle'
   | 'open_ocean'
   | 'arid_desert'
-  | 'grand_traverse';
+  | 'grand_traverse'
+  | 'volcanic_caldera'
+  | 'polar_aurora';
 
 export type ClimateTreeStyle =
   | 'alpine_pine'
@@ -64,6 +66,9 @@ export interface ClimateConfig {
   treeDensity: number; // 0..1
   treeStyle: ClimateTreeStyle;
   waterfalls: WaterfallDef[];
+  auroraIntensity?: number; // 0..1 polar aurora curtain emission
+  emberIntensity?: number; // 0..1 volcanic ember/ash sky scatter
+  volcanicIntensity?: number; // 0..1 volcanic caldera geothermal activity
 }
 
 export interface ClimateSample {
@@ -375,6 +380,102 @@ const CLIMATE_PRESETS: Record<WorldClimateId, ClimateConfig> = {
         width: 30,
         facingDir: vNorm(vec3(0.68, 0, 0.733)),
         mistRadius: 116.2,
+      },
+    ],
+  },
+
+  volcanic_caldera: {
+    id: 'volcanic_caldera',
+    name: 'Vulcan-79 Obsidian Caldera, Columnar Basalt Crags & Geothermal Magma Rift',
+    seaLevelTempC: 52,
+    lapseRateCPerKm: 8.6,
+    baseHumidity: 0.16,
+    rainIntensity: 0.0,
+    dustIntensity: 0.62,
+    cloudBaseY: 460,
+    cloudTopY: 690,
+    cloudDensity: 0.42,
+    sunDir: vNorm(vec3(0.46, 0.34, -0.82)),
+    sunColorHex: '#ff9a56',
+    skyZenithHex: '#1a0c1e',
+    skyHorizonHex: '#e06c38',
+    hazeColorHex: '#96452c',
+    hazeDensity: 0.00028,
+    groundBounceHex: '#7a341f',
+    waterDeepHex: '#2c100c',
+    waterShallowHex: '#ff6e24',
+    waterLevel: 16,
+    hasOcean: false,
+    hasRiver: true,
+    treeDensity: 0.08,
+    treeStyle: 'desert_rock',
+    auroraIntensity: 0,
+    emberIntensity: 0.88,
+    volcanicIntensity: 1.0,
+    waterfalls: [
+      {
+        id: 'vulcan_wf_1',
+        topPos: vec3(-265, 118, -320),
+        dropHeight: 102,
+        width: 26,
+        facingDir: vNorm(vec3(0.84, 0, -0.54)),
+        mistRadius: 90,
+      },
+      {
+        id: 'vulcan_wf_2',
+        topPos: vec3(285, 126, -595),
+        dropHeight: 110,
+        width: 28,
+        facingDir: vNorm(vec3(-0.88, 0, 0.47)),
+        mistRadius: 97,
+      },
+    ],
+  },
+
+  polar_aurora: {
+    id: 'polar_aurora',
+    name: 'Borealis-9 Polar Twilight Aurora Fjord, Tabular Icebergs & Sea Ice',
+    seaLevelTempC: -14,
+    lapseRateCPerKm: 5.8,
+    baseHumidity: 0.68,
+    rainIntensity: 0.06,
+    dustIntensity: 0.0,
+    cloudBaseY: 420,
+    cloudTopY: 640,
+    cloudDensity: 0.32,
+    sunDir: vNorm(vec3(-0.62, 0.22, -0.75)),
+    sunColorHex: '#b8e0ff',
+    skyZenithHex: '#060c24',
+    skyHorizonHex: '#2e587a',
+    hazeColorHex: '#21405e',
+    hazeDensity: 0.00019,
+    groundBounceHex: '#466a88',
+    waterDeepHex: '#061c38',
+    waterShallowHex: '#2498b8',
+    waterLevel: 20,
+    hasOcean: true,
+    hasRiver: true,
+    treeDensity: 0.28,
+    treeStyle: 'alpine_pine',
+    auroraIntensity: 0.94,
+    emberIntensity: 0,
+    volcanicIntensity: 0,
+    waterfalls: [
+      {
+        id: 'borealis_wf_1',
+        topPos: vec3(-262, 128, -290),
+        dropHeight: 108,
+        width: 28,
+        facingDir: vNorm(vec3(0.76, 0, 0.65)),
+        mistRadius: 95,
+      },
+      {
+        id: 'borealis_wf_2',
+        topPos: vec3(258, 134, -610),
+        dropHeight: 114,
+        width: 30,
+        facingDir: vNorm(vec3(-0.74, 0, 0.67)),
+        mistRadius: 100,
       },
     ],
   },

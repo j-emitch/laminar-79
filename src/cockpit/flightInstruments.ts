@@ -6,14 +6,24 @@ import { SPACE_ALTITUDE } from '../sim/passage';
 import type { AircraftState, SimSignals } from '../sim/types';
 
 const destinations: Record<FlightWorld, string> = {
-  calibration: 'AURELIA', twin_mirrors: 'PELAGIA', roche_slingshot: 'ORION',
-  grand_harmonic: 'SAHARA', velvet_shear: 'CALYPSO', free_flight: 'GAIA',
+  calibration: 'AURELIA',
+  twin_mirrors: 'PELAGIA',
+  roche_slingshot: 'ORION',
+  grand_harmonic: 'SAHARA',
+  velvet_shear: 'CALYPSO',
+  vulcan_caldera: 'VULCAN',
+  borealis_fjord: 'BOREALIS',
+  free_flight: 'GAIA',
 };
 
 export function routeLabel(flight?: Readonly<FlightState>): string {
-  if (!flight?.destination) return '';
-  const pct = Math.round(clamp(flight.transit, 0, 1) * 100);
-  return '→ ' + destinations[flight.destination] + ' ' + pct + '%';
+  const dest = flight?.targetWorld ?? flight?.destination;
+  if (!dest) return '';
+  const rawProgress = flight?.targetWorld
+    ? (flight.breakoutProgress ?? flight.transit)
+    : flight?.transit;
+  const pct = Math.round(clamp(rawProgress ?? 0, 0, 1) * 100);
+  return '→ ' + destinations[dest] + ' ' + pct + '%';
 }
 
 export function routeAction(flight: Readonly<FlightState>): string {
@@ -23,8 +33,9 @@ export function routeAction(flight: Readonly<FlightState>): string {
 
 // Breaking off a route and arriving at a new world both clear transit while still in space.
 export function airWarnings(flight?: Readonly<FlightState>, altitude = 0): boolean {
+  const spaceAlt = flight?.karmanAltitudeM ?? SPACE_ALTITUDE;
   return !flight || (flight.medium === 'air' && flight.transit <= 0 &&
-    !(flight.expedition && altitude >= SPACE_ALTITUDE));
+    !(flight.expedition && altitude >= spaceAlt));
 }
 
 function risingObstacleAhead({ aero }: AircraftState): boolean {
@@ -153,5 +164,7 @@ export function mediumReport(data: Instruments): string {
     const bed = data.clearance === null ? '—' : Math.round(data.clearance) + 'M';
     return 'DEPTH ' + Math.round(data.depth) + 'M • BED ' + bed;
   }
-  return data.flight?.destination ? routeLabel(data.flight) + ' • ' + routeAction(data.flight) : '';
+  return (data.flight?.targetWorld || data.flight?.destination)
+    ? routeLabel(data.flight) + ' • ' + routeAction(data.flight!)
+    : '';
 }

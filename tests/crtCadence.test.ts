@@ -94,7 +94,9 @@ describe('the physical display between ordinary repaints', () => {
     const signals = sim.step({});
     expect(sim.passage.inbound).toBe(true);
     const vector = expeditionVector(sim);
-    expect(vector).toContain('Descend below 850 m');
+    const rearmAlt = Math.round(sim.atmoProfile.karmanAltitudeM * (850 / 1200));
+    expect(rearmAlt).toBe(747);
+    expect(vector).toContain(`Pelagia · Descend below ${rearmAlt} m`);
     radio.tune(vector, 6, true, true, flight);
     setGlobalCrtMode(mode);
     const report = radio.cockpitReport(flight);

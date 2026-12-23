@@ -1,6 +1,7 @@
 /** A world key selects geography. Expedition visits do not complete its campaign sortie. */
 export const FLIGHT_WORLDS = [
-  'calibration', 'twin_mirrors', 'roche_slingshot', 'grand_harmonic', 'velvet_shear', 'free_flight',
+  'calibration', 'twin_mirrors', 'roche_slingshot', 'grand_harmonic', 'velvet_shear',
+  'vulcan_caldera', 'borealis_fjord', 'free_flight',
 ] as const;
 export type FlightWorld = typeof FLIGHT_WORLDS[number];
 
@@ -81,6 +82,14 @@ export interface FlightState {
   bottomClearanceM: number | null;
   cue: string; // current lesson, superseded by urgent warnings
   cueAction?: 'dive' | 'counterRoll' | 'steer'; // short windows independent of the lesson label
+  // Seamless cross-world breakout, Karman / reentry, and flow chain state
+  targetWorld?: FlightWorld | null;
+  breakoutProgress?: number; // 0..1 progress through cross-world boundary breakout
+  karmanAltitudeM?: number; // effective Karman altitude / orbital interface (m)
+  reentryHeat?: number; // 0..1 reentry thermal load
+  maxQFactor?: number; // 0..1 normalized Max-Q structural load
+  flowChain?: number; // 0..10 active chained skill rank
+  flowSequenceLabel?: string; // latest chained skill sequence readout
 }
 
 export function createFlight(world: FlightWorld = 'calibration', chart?: FlightChart): FlightState {
@@ -96,7 +105,10 @@ export function flightOf(craft: { flight?: FlightState }): FlightState {
   return craft.flight ??= createFlight();
 }
 
-/** Called at an airborne boundary. Pose, controls, propulsion and physiology travel separately. */
+/**
+ * Called at an airborne boundary. Pose, controls, propulsion and physiology travel separately.
+ * Transient targetWorld, breakoutProgress, reentryHeat, and maxQFactor are cleared cleanly on arrival.
+ */
 export function carryFlight(from: FlightState, world: FlightWorld): FlightState {
   const next = createFlight(world, from.chart);
   next.expedition = from.expedition;

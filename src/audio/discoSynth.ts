@@ -1,4 +1,5 @@
 import { rotateBinauralPan, rotateScalarPanByHeadYaw } from '../cockpit/headKinematics';
+import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import { instruments } from '../cockpit/flightInstruments';
 import type { AircraftState, SimSignals } from '../sim/types';
@@ -96,6 +97,23 @@ export class DiscoSynthAudio {
   private gStressOsc2: OscillatorNode | null = null;
   private gStressGain: GainNode | null = null;
 
+  // --- Chronos-X Emerald Waverider Harmonic Shimmer, Shock-Wave Compression & Hydrofoil Trim (cabinBus) ---
+  private waveriderOsc1: OscillatorNode | null = null;
+  private waveriderOsc2: OscillatorNode | null = null;
+  private waveriderFilter: BiquadFilterNode | null = null;
+  private waveriderNoiseFilter: BiquadFilterNode | null = null;
+  private waveriderGain: GainNode | null = null;
+
+  // --- AGSM Exertion Breathing & Chest-Strain Resonance (cabinBus, respects mute & musicEnabled separation) ---
+  private agsmStrainFilter: BiquadFilterNode | null = null;
+  private agsmStrainOsc: OscillatorNode | null = null;
+  private agsmStrainGain: GainNode | null = null;
+
+  // --- Re-Entry / Max-Q Plasma Crackle & Aerothermal Wind Roar (cabinBus) ---
+  private reentryRoarFilter: BiquadFilterNode | null = null;
+  private reentryCrackleFilter: BiquadFilterNode | null = null;
+  private reentryGain: GainNode | null = null;
+
   // --- Simulated Pilot Helmet Headset: Pressurized O2 Mask, Anti-G Suit & Stick-Shaker (headsetBus, 100% DRY!) ---
   private o2BreathFilter: BiquadFilterNode | null = null;
   private o2BreathGain: GainNode | null = null;
@@ -163,7 +181,12 @@ export class DiscoSynthAudio {
   private lastRadioSquelchTime = -10;
   private lastWhipSnapTime = -10;
   private lastHeartbeatTime = -10;
+  private lastCabinHeartTime = -10;
   private lastGlocWakeTime = -10;
+  private lastPlasmaCrackleTime = -10;
+  private lastSkillSeqTime = -10;
+  private lastKarmanBreakoutTime = -10;
+  private lastArchThreadTime = -10;
   private prevSeatG = 1;
   private releasing = false;
   private breaching = false;
@@ -823,6 +846,81 @@ export class DiscoSynthAudio {
     stallShakerGain.connect(headsetBus);
     stallShakerOsc.start();
 
+    // 13. Chronos-X Emerald Waverider Harmonic Shimmer, Shock-Wave Compression & Hydrofoil Trim (cabinBus)
+    const waveriderOsc1 = ctx.createOscillator();
+    waveriderOsc1.type = 'sine';
+    waveriderOsc1.frequency.value = 530;
+    const waveriderOsc2 = ctx.createOscillator();
+    waveriderOsc2.type = 'triangle';
+    waveriderOsc2.frequency.value = 795;
+    const waveriderOsc2Mix = ctx.createGain();
+    waveriderOsc2Mix.gain.value = 0.28;
+    const waveriderFilter = ctx.createBiquadFilter();
+    waveriderFilter.type = 'bandpass';
+    waveriderFilter.frequency.value = 980;
+    waveriderFilter.Q.value = 3.2;
+    const waveriderNoiseSrc = this.createLoopSource(ctx, pinkBuf, 2.27);
+    const waveriderNoiseFilter = ctx.createBiquadFilter();
+    waveriderNoiseFilter.type = 'bandpass';
+    waveriderNoiseFilter.frequency.value = 720;
+    waveriderNoiseFilter.Q.value = 2.4;
+    const waveriderNoiseMix = ctx.createGain();
+    waveriderNoiseMix.gain.value = 0.58;
+    const waveriderGain = ctx.createGain();
+    waveriderGain.gain.value = 0.0001;
+    waveriderOsc1.connect(waveriderFilter);
+    waveriderOsc2.connect(waveriderOsc2Mix);
+    waveriderOsc2Mix.connect(waveriderFilter);
+    waveriderFilter.connect(waveriderGain);
+    waveriderNoiseSrc.connect(waveriderNoiseFilter);
+    waveriderNoiseFilter.connect(waveriderNoiseMix);
+    waveriderNoiseMix.connect(waveriderGain);
+    waveriderGain.connect(cabinBus);
+    waveriderOsc1.start();
+    waveriderOsc2.start();
+
+    // 14. AGSM Exertion Breathing & Chest-Strain Resonance (cabinBus, respects mute & musicEnabled separation)
+    const agsmNoiseSrc = this.createLoopSource(ctx, pinkBuf, 4.43);
+    const agsmStrainFilter = ctx.createBiquadFilter();
+    agsmStrainFilter.type = 'bandpass';
+    agsmStrainFilter.frequency.value = 380;
+    agsmStrainFilter.Q.value = 2.2;
+    const agsmStrainOsc = ctx.createOscillator();
+    agsmStrainOsc.type = 'sine';
+    agsmStrainOsc.frequency.value = 92;
+    const agsmOscMix = ctx.createGain();
+    agsmOscMix.gain.value = 0.24;
+    const agsmStrainGain = ctx.createGain();
+    agsmStrainGain.gain.value = 0.0001;
+    agsmNoiseSrc.connect(agsmStrainFilter);
+    agsmStrainFilter.connect(agsmStrainGain);
+    agsmStrainOsc.connect(agsmOscMix);
+    agsmOscMix.connect(agsmStrainGain);
+    agsmStrainGain.connect(cabinBus);
+    agsmStrainOsc.start();
+
+    // 15. Re-Entry / Max-Q Plasma Crackle & Aerothermal Wind Roar (cabinBus)
+    const reentryRoarSrc = this.createLoopSource(ctx, brownBuf, 0.73);
+    const reentryRoarFilter = ctx.createBiquadFilter();
+    reentryRoarFilter.type = 'bandpass';
+    reentryRoarFilter.frequency.value = 210;
+    reentryRoarFilter.Q.value = 1.4;
+    const reentryCrackleSrc = this.createLoopSource(ctx, whiteBuf, 3.19);
+    const reentryCrackleFilter = ctx.createBiquadFilter();
+    reentryCrackleFilter.type = 'bandpass';
+    reentryCrackleFilter.frequency.value = 2250;
+    reentryCrackleFilter.Q.value = 4.2;
+    const reentryCrackleMix = ctx.createGain();
+    reentryCrackleMix.gain.value = 0.42;
+    const reentryGain = ctx.createGain();
+    reentryGain.gain.value = 0.0001;
+    reentryRoarSrc.connect(reentryRoarFilter);
+    reentryRoarFilter.connect(reentryGain);
+    reentryCrackleSrc.connect(reentryCrackleFilter);
+    reentryCrackleFilter.connect(reentryCrackleMix);
+    reentryCrackleMix.connect(reentryGain);
+    reentryGain.connect(cabinBus);
+
     this.wakeFilterL = wakeFilterL;
     this.wakeFilterR = wakeFilterR;
     this.wakePannerL = wakePannerL;
@@ -853,6 +951,17 @@ export class DiscoSynthAudio {
     this.gStressOsc1 = gStressOsc1;
     this.gStressOsc2 = gStressOsc2;
     this.gStressGain = gStressGain;
+    this.waveriderOsc1 = waveriderOsc1;
+    this.waveriderOsc2 = waveriderOsc2;
+    this.waveriderFilter = waveriderFilter;
+    this.waveriderNoiseFilter = waveriderNoiseFilter;
+    this.waveriderGain = waveriderGain;
+    this.agsmStrainFilter = agsmStrainFilter;
+    this.agsmStrainOsc = agsmStrainOsc;
+    this.agsmStrainGain = agsmStrainGain;
+    this.reentryRoarFilter = reentryRoarFilter;
+    this.reentryCrackleFilter = reentryCrackleFilter;
+    this.reentryGain = reentryGain;
     this.o2BreathFilter = o2BreathFilter;
     this.o2BreathGain = o2BreathGain;
     this.gSuitFilter = gSuitFilter;
@@ -935,6 +1044,9 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.flapRushGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.gStressGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.waveriderGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.agsmStrainGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.reentryGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.o2BreathGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.gSuitGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.stallShakerGain?.gain, 0.0001, now, 0.04);
@@ -971,7 +1083,7 @@ export class DiscoSynthAudio {
     const craft = acousticsCtx?.craft;
     const panel = instruments(signals, craft);
     const stallAlarm = panel.hazard === 'STALL';
-    const resonance = craft?.tier === 'velvet_saucer' ? 0.74 : craft?.tier === 'stardust' ? 1.32 : 1;
+    const resonance = craft ? CRAFT_SPECS[craft.tier].audioResonance : 1;
     const safeInWake = Number.isFinite(signals.playerInWake) ? signals.playerInWake : 0;
     const safeBuffet = panel.air && Number.isFinite(signals.playerBuffet) ? signals.playerBuffet : 0;
     const safeTime = Number.isFinite(signals.simTime) ? signals.simTime : 0;
@@ -1180,27 +1292,63 @@ export class DiscoSynthAudio {
     this.prevSeatG = panel.seat;
     const seatStress = clamp((Math.abs(panel.seat) - 3.2) / 3.3, 0, 1);
 
+    const agsmActive = Boolean(craft?.aero.agsmActive);
+    const rawBreathHz = craft?.aero.pilotBreathRateHz;
+    const safeBreathHz =
+      typeof rawBreathHz === 'number' && Number.isFinite(rawBreathHz)
+        ? clamp(rawBreathHz, 0.2, 1.4)
+        : null;
+    const rawHeartBpm = craft?.aero.pilotHeartRateBpm;
+    const safeHeartBpm =
+      typeof rawHeartBpm === 'number' && Number.isFinite(rawHeartBpm)
+        ? clamp(rawHeartBpm, 58, 195)
+        : null;
+
+    const exertionNorm = clamp(Math.max(0, Math.abs(panel.seat) - 1.6) / 4.2, 0, 1);
+    const breathHz = safeBreathHz ?? 0.25 + exertionNorm * 0.35 + (agsmActive ? 0.22 : 0);
+    this.breathPhase = (this.breathPhase + audioDt * breathHz) % 1;
+    const inhaleFrac = agsmActive ? 0.32 : 0.44;
+    const inhale = this.breathPhase < inhaleFrac;
+    const phaseU = inhale
+      ? this.breathPhase / inhaleFrac
+      : (this.breathPhase - inhaleFrac) / (1 - inhaleFrac);
+    const breathEnvelope = Math.sin(phaseU * Math.PI);
+
     if (this.o2BreathGain && this.o2BreathFilter) {
-      // Continuous pressurized O2 regulator inhale/exhale cadence:
-      // Whisper-subtle calm baseline (~15 breaths/min = 0.25 Hz) that deepens & accelerates under G-load (~36 breaths/min = 0.60 Hz)
-      const exertionNorm = clamp(Math.max(0, Math.abs(panel.seat) - 1.6) / 4.2, 0, 1);
-      const breathHz = 0.25 + exertionNorm * 0.35;
-      this.breathPhase = (this.breathPhase + audioDt * breathHz) % 1;
-      const inhale = this.breathPhase < 0.44;
-      const phaseU = inhale ? this.breathPhase / 0.44 : (this.breathPhase - 0.44) / 0.56;
-      const envelope = Math.sin(phaseU * Math.PI);
-      const baseBreathVol = 0.0055 + exertionNorm * 0.014 + seatStress * 0.048;
+      // Continuous pressurized O2 regulator inhale/exhale cadence driven by pilotBreathRateHz & AGSM straining maneuver
+      const baseBreathVol = 0.0055 + exertionNorm * 0.014 + seatStress * 0.048 + (agsmActive ? 0.022 : 0);
       const o2Vol = clamp(
-        baseBreathVol * Math.pow(Math.max(0, envelope), 0.78),
+        baseBreathVol * Math.pow(Math.max(0, breathEnvelope), 0.78),
         0.0001,
-        0.072
+        0.088
       );
-      // Inhalation: crisp pressurized regulator demand-valve whisper (1050–1520 Hz); Exhalation: warmer masked exhaust valve sigh (540–720 Hz)
-      const o2Freq = inhale ? 1050 + envelope * 460 + exertionNorm * 140 : 540 + envelope * 190;
-      const o2Q = inhale ? 2.5 : 1.7;
-      this.safeSetTarget(this.o2BreathGain.gain, o2Vol, now, 0.05);
-      this.safeSetTarget(this.o2BreathFilter.frequency, o2Freq, now, 0.045);
-      this.safeSetTarget(this.o2BreathFilter.Q, o2Q, now, 0.06);
+      const o2Freq = inhale
+        ? 1050 + breathEnvelope * 460 + exertionNorm * 140 + (agsmActive ? 220 : 0)
+        : 540 + breathEnvelope * 190 + (agsmActive ? 140 : 0);
+      const o2Q = inhale ? 2.5 : agsmActive ? 2.3 : 1.7;
+      this.safeSetTarget(this.o2BreathGain.gain, o2Vol, now, 0.045);
+      this.safeSetTarget(this.o2BreathFilter.frequency, o2Freq, now, 0.04);
+      this.safeSetTarget(this.o2BreathFilter.Q, o2Q, now, 0.055);
+    }
+
+    // Subtle cabin-bus AGSM exertion breathing & chest-strain resonance (respects mute & musicEnabled separation)
+    if (this.agsmStrainGain && this.agsmStrainFilter && this.agsmStrainOsc) {
+      const strainDrive = agsmActive ? clamp(0.62 + seatStress * 0.38, 0.5, 1) : clamp(seatStress * 0.45, 0, 0.45);
+      if (strainDrive > 0.04 && !this.muted && !this.paused) {
+        const pulse = agsmActive
+          ? inhale
+            ? Math.pow(Math.max(0, breathEnvelope), 0.9) * 0.72
+            : 0.42 + Math.pow(Math.max(0, breathEnvelope), 0.65) * 0.58
+          : Math.pow(Math.max(0, breathEnvelope), 0.85) * 0.65;
+        const strainVol = clamp(strainDrive * pulse * 0.048, 0.0001, 0.055);
+        const strainFreq = inhale ? 420 + strainDrive * 240 : 260 + strainDrive * 180;
+        const oscFreq = agsmActive ? 88 + seatStress * 26 + (inhale ? 8 : 0) : 78 + seatStress * 18;
+        this.safeSetTarget(this.agsmStrainGain.gain, strainVol, now, 0.045);
+        this.safeSetTarget(this.agsmStrainFilter.frequency, strainFreq, now, 0.05);
+        this.safeSetTarget(this.agsmStrainOsc.frequency, oscFreq, now, 0.05);
+      } else {
+        this.safeSetTarget(this.agsmStrainGain.gain, 0.0001, now, 0.08);
+      }
     }
 
     if (this.gSuitGain && this.gSuitFilter) {
@@ -1236,11 +1384,19 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.glocMuffleFilter.frequency, Math.min(muffleCutoff, mediumCutoff), now, 0.08);
     }
     if (safeEarMuffle > 0.22) {
-      const bpmHeart = 76 + safeEarMuffle * 42;
-      const beatInterval = 60 / bpmHeart;
+      const bpmHeart = safeHeartBpm ?? 76 + safeEarMuffle * 42;
+      const beatInterval = 60 / clamp(bpmHeart, 58, 195);
       if (now - this.lastHeartbeatTime >= beatInterval) {
         this.lastHeartbeatTime = now;
         this.triggerArterialHeartbeat(now, safeEarMuffle);
+      }
+    } else if ((agsmActive || (safeHeartBpm !== null && safeHeartBpm >= 112)) && !this.muted && !this.paused) {
+      const bpmHeart = safeHeartBpm ?? 116;
+      const beatInterval = 60 / clamp(bpmHeart, 58, 195);
+      if (now - this.lastCabinHeartTime >= beatInterval) {
+        this.lastCabinHeartTime = now;
+        const hrNorm = clamp((bpmHeart - 92) / 90, 0.15, 1);
+        this.triggerCabinHeartbeatPulse(now, agsmActive ? Math.max(0.45, hrNorm) : hrNorm * 0.65);
       }
     }
     if (signals.recentGlocWakeUp && now - this.lastGlocWakeTime >= 0.45) {
@@ -1248,16 +1404,83 @@ export class DiscoSynthAudio {
       this.triggerGlocWakeGasp(now);
     }
 
+    // 1A-4. Chronos-X Emerald Waverider Harmonic Shimmer, Shock-Wave Compression & Hydrofoil Trim (cabinBus)
+    const rawSig = craft?.controls.signature ?? 0;
+    const safeSig = Number.isFinite(rawSig) ? clamp(rawSig, 0, 1) : 0;
+    const rawShock = craft?.aero.shockCompression ?? 0;
+    const safeShock = Number.isFinite(rawShock) ? clamp(rawShock, 0, 1) : 0;
+    const rawHydro = craft?.aero.hydrofoilTrim ?? 0;
+    const safeHydro = Number.isFinite(rawHydro) ? clamp(rawHydro, 0, 1) : 0;
+    if (
+      this.waveriderGain &&
+      this.waveriderOsc1 &&
+      this.waveriderOsc2 &&
+      this.waveriderFilter &&
+      this.waveriderNoiseFilter
+    ) {
+      if (craft?.tier === 'chronos_dart' && !this.muted && !this.paused) {
+        const machNorm = clamp((craft.aero.machNumber ?? safeSpeed / 340.3) / 1.15, 0, 1.2);
+        const sigActive = safeSig > 0.1;
+        const compAmt = sigActive ? clamp(Math.max(safeSig, safeShock), 0, 1) : safeShock * 0.65;
+        const hydroAmt = Boolean(signals.overWater ?? craft.aero.overWater)
+          ? clamp(Math.max(safeHydro, sigActive ? safeSig * 0.7 : 0), 0, 1)
+          : 0;
+        const baseShimmer = panel.air || panel.wet ? clamp(0.008 + machNorm * 0.016, 0.005, 0.026) : 0.004;
+        const activeLayer = compAmt * 0.052 + hydroAmt * 0.036;
+        const wavVol = clamp(baseShimmer + activeLayer, 0.0001, 0.095);
+        const baseF1 = 340 * resonance + machNorm * 95 + compAmt * 72 + hydroAmt * 44;
+        const baseF2 = baseF1 * (hydroAmt > 0.15 ? 1.503 : 1.498) + Math.sin(safeTime * 6.2) * 4.5;
+        const bpFreq = 720 + machNorm * 580 + compAmt * 740 + hydroAmt * 480;
+        const noiseFreq = hydroAmt > 0.15 ? 1320 + hydroAmt * 980 : 540 + compAmt * 860 + machNorm * 320;
+        this.safeSetTarget(this.waveriderGain.gain, wavVol, now, 0.045);
+        this.safeSetTarget(this.waveriderOsc1.frequency, baseF1, now, 0.045);
+        this.safeSetTarget(this.waveriderOsc2.frequency, baseF2, now, 0.045);
+        this.safeSetTarget(this.waveriderFilter.frequency, bpFreq, now, 0.045);
+        this.safeSetTarget(this.waveriderNoiseFilter.frequency, noiseFreq, now, 0.045);
+        this.safeSetTarget(this.waveriderNoiseFilter.Q, hydroAmt > 0.15 ? 3.8 : 2.1, now, 0.06);
+      } else {
+        this.safeSetTarget(this.waveriderGain.gain, 0.0001, now, 0.08);
+      }
+    }
+
+    // 1A-5. Re-Entry / Max-Q Plasma Crackle & Aerothermal Wind Roar (cabinBus)
+    const rawReentry = craft?.aero.reentryHeatFactor ?? 0;
+    const safeReentry = Number.isFinite(rawReentry) ? clamp(rawReentry, 0, 1) : 0;
+    const rawMaxQ = craft?.aero.maxQFactor ?? 0;
+    const safeMaxQ = Number.isFinite(rawMaxQ) ? clamp(rawMaxQ, 0, 1) : 0;
+    if (this.reentryGain && this.reentryRoarFilter && this.reentryCrackleFilter) {
+      const thermalDrive = clamp(Math.max(safeReentry, safeMaxQ * 0.62), 0, 1);
+      if (thermalDrive > 0.03 && !this.muted && !this.paused) {
+        const roarVol = clamp(Math.pow(thermalDrive, 1.05) * 0.165, 0.0001, 0.18);
+        const roarFreq = 165 + safeMaxQ * 320 + safeReentry * 240 + Math.sin(safeTime * 9.5) * 28;
+        const crackleFreq = 1650 + safeReentry * 2100 + Math.cos(safeTime * 13.7) * 280;
+        const crackleQ = 3.2 + safeReentry * 3.4;
+        this.safeSetTarget(this.reentryGain.gain, roarVol, now, 0.05);
+        this.safeSetTarget(this.reentryRoarFilter.frequency, roarFreq, now, 0.045);
+        this.safeSetTarget(this.reentryCrackleFilter.frequency, crackleFreq, now, 0.04);
+        this.safeSetTarget(this.reentryCrackleFilter.Q, crackleQ, now, 0.05);
+
+        if (safeReentry > 0.1 && now - this.lastPlasmaCrackleTime >= 0.036) {
+          if (Math.random() < clamp(safeReentry * 0.72, 0.08, 0.72)) {
+            this.lastPlasmaCrackleTime = now;
+            this.triggerPlasmaCracklePop(now, safeReentry);
+          }
+        }
+      } else {
+        this.safeSetTarget(this.reentryGain.gain, 0.0001, now, 0.09);
+      }
+    }
+
     // 1B. Hyper-Realistic Flight & Climate Environmental Acoustics (cabinBus)
     // (a) True Dynamic-Pressure Slipstream Wind Roar + Dynamic Stereo Sheen (pink noise)
     if (this.windGain && this.windFilter && this.windSheenFilterL && this.windSheenFilterR) {
       const qNorm = clamp((safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
       const qClamped = clamp(qNorm, 0, 1);
-      const windCutoff = 180 + qClamped * 1220;
-      const sheenBase = 760 + qClamped * 1840;
+      const windCutoff = 180 + qClamped * 1220 + safeMaxQ * 420;
+      const sheenBase = 760 + qClamped * 1840 + safeMaxQ * 520;
       const sheenDrift = Math.sin(safeTime * 1.45) * 68;
       const aoaBoost = clamp(Math.abs(safeAlpha) * 0.028, 0, 0.03);
-      const windVol = clamp(0.014 + Math.pow(qClamped, 1.15) * 0.145 + aoaBoost, 0.008, 0.18);
+      const windVol = clamp(0.014 + Math.pow(qClamped, 1.15) * 0.145 + aoaBoost + safeMaxQ * 0.055, 0.008, 0.22);
 
       this.safeSetTarget(this.windFilter.frequency, windCutoff, now, 0.055);
       this.safeSetTarget(this.windSheenFilterL.frequency, sheenBase * 0.93 + sheenDrift, now, 0.06);
@@ -2568,5 +2791,394 @@ export class DiscoSynthAudio {
       osc.stop(t + n.dur + 0.01);
       overtone.stop(t + n.dur + 0.01);
     }
+  }
+
+  private triggerCabinHeartbeatPulse(time: number, intensity: number): void {
+    const dest = this.cabinBus ?? this.masterGain;
+    if (!this.ctx || !dest || !Number.isFinite(time)) return;
+    const safeInt = clamp(Number.isFinite(intensity) ? intensity : 0.4, 0.1, 1);
+    const pulses: Array<{ offset: number; startF: number; endF: number; gain: number }> = [
+      { offset: 0, startF: 64, endF: 38, gain: 0.072 * safeInt },
+      { offset: 0.15, startF: 54, endF: 34, gain: 0.048 * safeInt },
+    ];
+    for (let i = 0; i < pulses.length; i++) {
+      const p = pulses[i];
+      const t = time + p.offset;
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.startF, t);
+      osc.frequency.exponentialRampToValueAtTime(p.endF, t + 0.095);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(140, t);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(clamp(p.gain, 0.004, 0.09), t + 0.016);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.115);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.13);
+    }
+  }
+
+  private triggerPlasmaCracklePop(time: number, heat: number): void {
+    const dest = this.cabinBus ?? this.masterGain;
+    if (!this.ctx || !dest || !this.dropletNoiseBuf || !Number.isFinite(time)) return;
+    const safeHeat = clamp(Number.isFinite(heat) ? heat : 0.3, 0.05, 1);
+    const freq = 1550 + Math.random() * 2950;
+    const peak = clamp(0.018 + safeHeat * 0.058, 0.008, 0.078);
+    const pan = clamp((Math.random() * 2 - 1) * 0.82, -0.85, 0.85);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.dropletNoiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(freq, time);
+    bp.Q.value = 3.2 + Math.random() * 2.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(peak, time);
+    g.gain.exponentialRampToValueAtTime(0.0008, time + 0.017);
+    const panner = this.createPanner(this.ctx, pan);
+    src.connect(bp);
+    bp.connect(g);
+    this.connectWithPan(g, panner, dest);
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner?.disconnect();
+    };
+    src.start(time);
+  }
+
+  /**
+   * Escalating Apex Kinetic Chain & Sequence confirmation synth chime (rank 1..5).
+   * Respects mute, pause, finite guards, cooldowns, and disconnects all one-shot nodes in `onended`.
+   */
+  public triggerSkillSequence(rank: number, label: string): void {
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !headsetDest ||
+      !cabinDest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const time = this.ctx.currentTime;
+    if (!Number.isFinite(time) || time - this.lastSkillSeqTime < 0.11) return;
+    this.lastSkillSeqTime = time;
+
+    const safeRank = clamp(Math.round(Number.isFinite(rank) ? rank : 1), 1, 5);
+    const upper = (label || '').toUpperCase();
+    // D minor pentatonic retro-synth scale matching Laminar-79's D Dorian palette
+    const scale = [293.66, 349.23, 392.0, 440.0, 523.25, 587.33, 698.46, 783.99, 880.0, 1046.5];
+    const baseIdx = safeRank - 1;
+    const volScale = 0.085 + safeRank * 0.016;
+
+    if (upper.includes('WHIP')) {
+      // Crisp whip-crack transient on cabinBus (distinct from lower Apex Whip punch)
+      const crackBuf = this.clapNoiseBuf ?? this.radioSquelchOpenBuf;
+      if (crackBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = crackBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(3400, time);
+        bp.frequency.exponentialRampToValueAtTime(680, time + 0.075);
+        bp.Q.value = 3.2;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, time);
+        g.gain.linearRampToValueAtTime(clamp(0.14 + safeRank * 0.015, 0.08, 0.22), time + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0008, time + 0.085);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(cabinDest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+        };
+        src.start(time);
+      }
+      // Subtle punch only if triggerApexWhipSnap didn't just punch inside the same frame window
+      if (time - this.lastWhipSnapTime >= 0.08) {
+        const p = this.ctx.createOscillator();
+        const pg = this.ctx.createGain();
+        p.type = 'triangle';
+        p.frequency.setValueAtTime(175, time);
+        p.frequency.exponentialRampToValueAtTime(68, time + 0.1);
+        pg.gain.setValueAtTime(0.09, time);
+        pg.gain.exponentialRampToValueAtTime(0.0008, time + 0.11);
+        p.connect(pg);
+        pg.connect(cabinDest);
+        p.onended = () => {
+          p.disconnect();
+          pg.disconnect();
+        };
+        p.start(time);
+        p.stop(time + 0.12);
+      }
+    } else if (upper.includes('STRAFE') || upper.includes('HYDRO') || upper.includes('SKIM')) {
+      // Crisp rising harmonic sweep for Snap-Strafe / Hydro-Skim Slingshot
+      const sweep = this.ctx.createOscillator();
+      const bp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      const fStart = scale[baseIdx];
+      const fEnd = scale[Math.min(scale.length - 1, baseIdx + 4)] * 1.5;
+      sweep.type = 'sawtooth';
+      sweep.frequency.setValueAtTime(fStart, time);
+      sweep.frequency.exponentialRampToValueAtTime(fEnd, time + 0.16);
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(520, time);
+      bp.frequency.exponentialRampToValueAtTime(upper.includes('HYDRO') ? 2600 : 2100, time + 0.18);
+      bp.Q.value = 3.0;
+      g.gain.setValueAtTime(0.0008, time);
+      g.gain.linearRampToValueAtTime(clamp(volScale * 0.85, 0.05, 0.15), time + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0008, time + 0.22);
+      sweep.connect(bp);
+      bp.connect(g);
+      g.connect(headsetDest);
+      sweep.onended = () => {
+        sweep.disconnect();
+        bp.disconnect();
+        g.disconnect();
+      };
+      sweep.start(time);
+      sweep.stop(time + 0.24);
+    } else if (upper.includes('ORBITAL')) {
+      // Deep resonant fifth shimmer swell for Orbital Apex
+      const bassFreqs = [146.83, 220.0]; // D3 + A3
+      for (let i = 0; i < bassFreqs.length; i++) {
+        const sub = this.ctx.createOscillator();
+        const lp = this.ctx.createBiquadFilter();
+        const sg = this.ctx.createGain();
+        sub.type = i === 0 ? 'sine' : 'triangle';
+        sub.frequency.setValueAtTime(bassFreqs[i], time);
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(420, time);
+        lp.frequency.exponentialRampToValueAtTime(1400, time + 0.45);
+        sg.gain.setValueAtTime(0.0008, time);
+        sg.gain.linearRampToValueAtTime(i === 0 ? 0.14 : 0.075, time + 0.06);
+        sg.gain.exponentialRampToValueAtTime(0.0008, time + 0.88);
+        sub.connect(lp);
+        lp.connect(sg);
+        sg.connect(headsetDest);
+        sub.onended = () => {
+          sub.disconnect();
+          lp.disconnect();
+          sg.disconnect();
+        };
+        sub.start(time);
+        sub.stop(time + 0.92);
+      }
+    }
+
+    // Escalating pentatonic chord / chime scaled by rank 1..5
+    const chordCount = upper.includes('ORBITAL') ? 4 : Math.min(3, 1 + Math.ceil(safeRank * 0.5));
+    const stepDelay = upper.includes('ORBITAL') ? 0.055 : 0.036;
+    const noteDur = upper.includes('ORBITAL') ? 0.62 : 0.28 + safeRank * 0.035;
+    for (let i = 0; i < chordCount; i++) {
+      const f = scale[Math.min(scale.length - 1, baseIdx + i * 2)];
+      const t = time + i * stepDelay;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 0 && safeRank >= 4 ? 'sawtooth' : 'triangle';
+      const lp = i === 0 && safeRank >= 4 ? this.ctx.createBiquadFilter() : null;
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(clamp(volScale / Math.sqrt(chordCount), 0.04, 0.13), t + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + noteDur);
+      if (lp) {
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1850, t);
+        osc.connect(lp);
+        lp.connect(g);
+      } else {
+        osc.connect(g);
+      }
+      g.connect(headsetDest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp?.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + noteDur + 0.02);
+    }
+  }
+
+  /**
+   * Awe-inspiring atmospheric-to-vacuum Karman breakout drop & cosmic harmonic chord swell.
+   */
+  public triggerKarmanBreakout(): void {
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !headsetDest ||
+      !cabinDest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const time = this.ctx.currentTime;
+    if (!Number.isFinite(time) || time - this.lastKarmanBreakoutTime < 1.5) return;
+    this.lastKarmanBreakoutTime = time;
+
+    // 1. Sub-bass pressure drop into orbital silence (cabinBus)
+    const drop = this.ctx.createOscillator();
+    const dg = this.ctx.createGain();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(185, time);
+    drop.frequency.exponentialRampToValueAtTime(38, time + 0.72);
+    dg.gain.setValueAtTime(0.001, time);
+    dg.gain.linearRampToValueAtTime(0.22, time + 0.05);
+    dg.gain.exponentialRampToValueAtTime(0.0008, time + 0.85);
+    drop.connect(dg);
+    dg.connect(cabinDest);
+    drop.onended = () => {
+      drop.disconnect();
+      dg.disconnect();
+    };
+    drop.start(time);
+    drop.stop(time + 0.88);
+
+    // 2. Filtered atmosphere-leaving air sweep down into vacuum hush (cabinBus)
+    const airBuf = this.waterSprayFoamBuf ?? this.flapHydraulicBuf;
+    if (airBuf) {
+      const air = this.ctx.createBufferSource();
+      air.buffer = airBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1850, time);
+      bp.frequency.exponentialRampToValueAtTime(95, time + 0.5);
+      bp.Q.value = 1.6;
+      const ag = this.ctx.createGain();
+      ag.gain.setValueAtTime(0.001, time);
+      ag.gain.linearRampToValueAtTime(0.14, time + 0.04);
+      ag.gain.exponentialRampToValueAtTime(0.0008, time + 0.51);
+      air.connect(bp);
+      bp.connect(ag);
+      ag.connect(cabinDest);
+      air.onended = () => {
+        air.disconnect();
+        bp.disconnect();
+        ag.disconnect();
+      };
+      air.start(time);
+    }
+
+    // 3. Luminous D-major-9 vacuum chord blooming over 1.4s (headsetBus)
+    const chord = [293.66, 369.99, 440.0, 587.33, 659.25];
+    for (let i = 0; i < chord.length; i++) {
+      const t = time + 0.14 + i * 0.06;
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(chord[i], t);
+      osc.frequency.exponentialRampToValueAtTime(chord[i] * 1.003, t + 1.25);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(480, t);
+      lp.frequency.exponentialRampToValueAtTime(2200, t + 0.55);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(0.072, t + 0.24);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 1.38);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(headsetDest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 1.42);
+    }
+  }
+
+  /**
+   * Sleek Doppler-bandpass whoosh & crystalline chime when threading an arch, canyon gap, or spire gate.
+   */
+  public triggerArchThread(): void {
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !headsetDest ||
+      !cabinDest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const time = this.ctx.currentTime;
+    if (!Number.isFinite(time) || time - this.lastArchThreadTime < 0.35) return;
+    this.lastArchThreadTime = time;
+
+    // 1. Stereo-swept Doppler air pass whoosh (cabinBus)
+    const whooshBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
+    if (whooshBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = whooshBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2450, time);
+      bp.frequency.exponentialRampToValueAtTime(290, time + 0.23);
+      bp.Q.value = 3.4;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, time);
+      g.gain.linearRampToValueAtTime(0.16, time + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0008, time + 0.24);
+      const panner = this.createPanner(this.ctx, -0.72);
+      if (panner) {
+        panner.pan.setValueAtTime(-0.72, time);
+        panner.pan.linearRampToValueAtTime(0.72, time + 0.22);
+      }
+      src.connect(bp);
+      bp.connect(g);
+      this.connectWithPan(g, panner, cabinDest);
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        g.disconnect();
+        panner?.disconnect();
+      };
+      src.start(time);
+    }
+
+    // 2. Crystalline Doppler-bent harmonic chime (headsetBus)
+    const chime = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(1318.51, time);
+    chime.frequency.exponentialRampToValueAtTime(880.0, time + 0.19);
+    cg.gain.setValueAtTime(0.0008, time);
+    cg.gain.linearRampToValueAtTime(0.115, time + 0.014);
+    cg.gain.exponentialRampToValueAtTime(0.0008, time + 0.34);
+    chime.connect(cg);
+    cg.connect(headsetDest);
+    chime.onended = () => {
+      chime.disconnect();
+      cg.disconnect();
+    };
+    chime.start(time);
+    chime.stop(time + 0.36);
   }
 }

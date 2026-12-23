@@ -1,6 +1,7 @@
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
+import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import type { AircraftState, CraftTierId, SimSignals } from '../sim/types';
 import { getCockpitPbrMaps } from './pbrTextures';
@@ -90,6 +91,7 @@ const VISOR_FRAG = /* glsl */ `
   uniform float uPhotochromic;
   uniform float uBreathCondense;
   uniform float uBreathWave;
+  uniform float uHeartbeatPulse;
   uniform float uAdrenaline;
   uniform float uGloc;
   uniform float uBlackout;
@@ -166,6 +168,8 @@ const VISOR_FRAG = /* glsl */ `
     vec3 arTint = vec3(0.24, 0.42, 0.56);
     if (uTierStyle > 0.5 && uTierStyle < 1.5) {
       arTint = vec3(0.46, 0.28, 0.62);
+    } else if (uTierStyle >= 2.5) {
+      arTint = vec3(0.18, 0.62, 0.48);
     } else if (uTierStyle >= 1.5) {
       arTint = vec3(0.56, 0.44, 0.22);
     }
@@ -173,6 +177,12 @@ const VISOR_FRAG = /* glsl */ `
     float rimAlpha = (fresnel * 0.28 + extremeRim * 0.085) * outerRim;
     if (rimAlpha > 0.002) {
       blendLayer(accumCol, accumAlpha, rimCol, rimAlpha);
+    }
+
+    // 1B. Subtle Arterial Heartbeat Rim Pulse when heart rate is elevated under load or thermal stress
+    if (uHeartbeatPulse > 0.01 && radOval > 0.78) {
+      float pulseRim = smoothstep(0.78, 1.05, radOval);
+      blendLayer(accumCol, accumAlpha, vec3(0.68, 0.14, 0.18), clamp(pulseRim * uHeartbeatPulse * 0.14, 0.0, 0.14));
     }
 
     // 2. Photochromic Automatic Glare Adaptation (warm optical gold-smoke tint in desert/snow sun)
@@ -659,7 +669,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   };
 
   // --- 1. Curved Optical Polycarbonate Visor Glass Shader (depthTest: true, depthWrite: false, renderOrder: 10) ---
-  const tierStyle = tier === 'velvet_saucer' ? 1.0 : tier === 'stardust' ? 2.0 : 0.0;
+  const spec = CRAFT_SPECS[tier];
+  const tierStyle = spec.visorTierStyle;
   const visorUniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uTanHalfH: { value: BASE_TAN_H },
@@ -667,6 +678,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
     uPhotochromic: { value: 0 },
     uBreathCondense: { value: 0 },
     uBreathWave: { value: 0 },
+    uHeartbeatPulse: { value: 0 },
     uAdrenaline: { value: 0 },
     uGloc: { value: 0 },
     uBlackout: { value: 0 },
@@ -700,10 +712,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   inertialRig.add(visorMesh);
 
   // --- 2. Sculpted 3D Peripheral Helmet Shell, Stitched Brow Liner & Acoustic Cheek Cups (REAL depthTest & depthWrite!) ---
-  const shellColor =
-    tier === 'velvet_saucer' ? 0x1d142c : tier === 'stardust' ? 0x12101c : 0x171a22;
-  const accentTrimColor =
-    tier === 'velvet_saucer' ? 0x6e5aa8 : tier === 'stardust' ? 0x9c7c3a : 0x606b7d;
+  const shellColor = spec.shellColorHex;
+  const accentTrimColor = spec.accentTrimHex;
 
   const helmetShellMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -881,6 +891,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   let photochromicSmooth = 0;
   let breathCondenseSmooth = 0;
   let breathPhase = 0;
+  let heartbeatPhase = 0;
   let glocLevel = 0;
   let warnLevelSmooth = 0;
   let advisoryLevelSmooth = 0;
@@ -997,9 +1008,11 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       yawLagSmooth += (yawTarget - yawLagSmooth) * inertRate;
       pitchLagSmooth += (pitchTarget - pitchLagSmooth) * inertRate;
 
-      // Physiological breathing cadence (0.22 Hz resting -> 0.46 Hz under high-G strain)
-      const breathHz = 0.22 + gExert * 0.24;
+      // Physiological breathing cadence (synced to pilotPhysiology breathRateHz when available)
+      const breathHz = clamp(craft.aero.pilotBreathRateHz ?? 0.22 + gExert * 0.24, 0.18, 1.4);
       breathPhase = (breathPhase + safeDt * breathHz * Math.PI * 2) % (Math.PI * 2);
+      const heartRateBpm = clamp(craft.aero.pilotHeartRateBpm ?? 72 + gExert * 56, 58, 195);
+      heartbeatPhase = (heartbeatPhase + safeDt * (heartRateBpm / 60) * Math.PI * 2) % (Math.PI * 2);
       const breathSwayY = Math.sin(breathPhase) * (0.0012 + gExert * 0.0008);
       const breathSwayPitch = Math.cos(breathPhase) * (0.0020 + gExert * 0.0012);
 
@@ -1035,11 +1048,13 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       );
       photochromicSmooth += (photoTarget - photochromicSmooth) * (1 - Math.exp(-safeDt * 1.35));
 
-      // 5. Oxygen-Mask Breath Micro-Condensation (high-G > 3.2G, freezing air < 0°C, or high altitude)
+      // 5. Oxygen-Mask Breath Micro-Condensation (high-G > 3.2G, freezing air < 0°C, thermal stress, or high altitude)
       const coldFactor = clamp(-tempC / 10.0, 0, 1);
       const highAltFactor = clamp((craft.pos.y - 360) / 260, 0, 1);
+      const thermalStress = clamp(craft.aero.pilotThermalStress ?? 0, 0, 1);
       const condenseTarget = clamp(
-        Math.max(gExert * 0.92, coldFactor * 0.72, highAltFactor * 0.56) + coldFactor * gExert * 0.28,
+        Math.max(gExert * 0.92, coldFactor * 0.72, highAltFactor * 0.56, thermalStress * 0.48) +
+          coldFactor * gExert * 0.28,
         0,
         1
       );
@@ -1128,10 +1143,14 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       }
 
       // 8. Update visor shader uniforms (zero allocations)
+      const hrStress = clamp((heartRateBpm - 108) / 72, 0, 1);
+      const lub = Math.pow(Math.max(0, Math.sin(heartbeatPhase)), 8.0);
+      const dub = Math.pow(Math.max(0, Math.sin(heartbeatPhase - 0.55)), 10.0) * 0.55;
       visorUniforms.uTime.value = simTime;
       visorUniforms.uPhotochromic.value = photochromicSmooth;
       visorUniforms.uBreathCondense.value = breathCondenseSmooth;
       visorUniforms.uBreathWave.value = breathExhale;
+      visorUniforms.uHeartbeatPulse.value = clamp(Math.max(hrStress, simGreyout * 0.85, thermalStress * 0.55) * (lub + dub), 0, 1);
       visorUniforms.uAdrenaline.value = simAdrenaline;
       visorUniforms.uGloc.value = glocLevel;
       visorUniforms.uBlackout.value = simBlackout;

@@ -9,6 +9,7 @@ import {
   recordPlayerManeuver,
   saveChartChanges,
   saveDossier,
+  updateDossierPeaks,
   type PlayerDossier,
 } from './ai/dossier';
 import { JevCortexClient } from './ai/jevClient';
@@ -17,6 +18,11 @@ import { DiscoSynthAudio, type FlightAcousticsContext } from './audio/discoSynth
 import { CRAFT_CATALOG, UPGRADE_CATALOG } from './campaign/crafts';
 import { ENCOUNTERS, facingQuatTowardOrigin, type EncounterDefinition } from './campaign/encounters';
 import { hangarProgress, retryApproach } from './campaign/flightLessons';
+import {
+  getHotspotSpecsForTier,
+  type CockpitHotspotBoxSpec,
+  type CockpitHotspotId,
+} from './cockpit/cockpitBuilder';
 import {
   cycleGlobalCrtMode,
   getGlobalCrtMode,
@@ -37,11 +43,13 @@ import {
   nextLightingPreset,
 } from './sim/shadowProbe';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
+import { CRAFT_SPECS, CRAFT_TIER_IDS } from './sim/craftSpecs';
 import { FIXED_DT, FluidSimEngine, type CraftSpawnConfig } from './sim/engine';
 import { FlightKeys } from './sim/flightKeys';
 import { FlightJudge } from './sim/flightJudge';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
+import { getOrbitalDestinations } from './sim/passage';
 import { resetCarve } from './sim/propulsion';
 import type {
   ScenicLandmarkDef,
@@ -75,7 +83,9 @@ const BIOME_DISPLAY_NAMES: Record<TerrainBiomeId, string> = {
   calypso_canyon: 'Tropical Jungle / Rain / Waterfalls',
   saturnia_spires: 'Open Ocean / Swells / Sea-Cliffs',
   hyperion_trench: 'Desert Sand Dunes / Slot Canyons',
-  orrery_lab: 'All 6 Biomes Grand Traverse',
+  obsidian_caldera: 'Obsidian Caldera / Basalt Cliffs / Magma',
+  aurora_fjord: 'Polar Aurora Fjord / Tabular Icebergs',
+  orrery_lab: 'Multi-Biome Grand Traverse',
 };
 
 const CLIMATE_DISPLAY_SUMMARY: Record<WorldClimateId, string> = {
@@ -83,7 +93,9 @@ const CLIMATE_DISPLAY_SUMMARY: Record<WorldClimateId, string> = {
   tropical_jungle: 'Rainforest (+29°C • Monsoon Mist)',
   open_ocean: 'Maritime (+21°C • Ocean Spray)',
   arid_desert: 'Arid Desert (+44°C • Thermal Dust)',
-  grand_traverse: 'Multi-Biome (+18°C • All 6 Climates)',
+  volcanic_caldera: 'Volcanic (+52°C • Geothermal Embers)',
+  polar_aurora: 'Polar Aurora (-14°C • Glacial Ice)',
+  grand_traverse: 'Multi-Biome (+18°C • Grand Traverse)',
 };
 
 const FALLBACK_PLANET_META: Record<
@@ -131,11 +143,25 @@ const FALLBACK_PLANET_META: Record<
     climateLabel: 'Alpine (+8°C • Tidal Zero-G Saddle)',
     orbitLabel: 'Castor-79 & Pollux-79',
   },
+  vulcan_caldera: {
+    planetName: 'VULCAN-79',
+    surfaceG: '1.12g (11.0 m/s²)',
+    biomeLabel: 'Obsidian Caldera / Basalt Cliffs / Magma',
+    climateLabel: 'Volcanic (+52°C • Geothermal Embers)',
+    orbitLabel: 'Geothermal Ringless Horizon',
+  },
+  borealis_fjord: {
+    planetName: 'BOREALIS-9',
+    surfaceG: '0.94g (9.2 m/s²)',
+    biomeLabel: 'Polar Aurora Fjord / Tabular Icebergs',
+    climateLabel: 'Polar Aurora (-14°C • Glacial Ice)',
+    orbitLabel: 'Aurora Borealis Curtain',
+  },
   free_flight: {
     planetName: 'GAIA-79',
     surfaceG: '0.90g (8.8 m/s²)',
-    biomeLabel: 'All 6 Biomes Grand Traverse',
-    climateLabel: 'Multi-Biome (+18°C • All 6 Climates)',
+    biomeLabel: 'Multi-Biome Grand Traverse',
+    climateLabel: 'Multi-Biome (+18°C • Grand Traverse)',
     orbitLabel: 'Binary Gravity Planetoids',
   },
 };
@@ -181,22 +207,6 @@ function getEncounterWorldSummary(enc: EncounterDefinition): {
   return { planetName, surfaceG, biomeLabel, climateLabel, orbitLabel };
 }
 
-type CockpitHotspotId =
-  | 'crt'
-  | 'vhf'
-  | 'cwp_left'
-  | 'cwp_right'
-  | 'trim'
-  | 'throttle'
-  | 'flap'
-  | 'ias'
-  | 'alt'
-  | 'grav'
-  | 'compass'
-  | 'mirror'
-  | 'anti_ice'
-  | 'flight_law';
-
 interface CockpitHotspotBox {
   readonly id: CockpitHotspotId;
   readonly center: THREE.Vector3;
@@ -205,27 +215,15 @@ interface CockpitHotspotBox {
   readonly priorityBias: number;
 }
 
-function makeHotspotBox(
-  id: CockpitHotspotId,
-  cx: number,
-  cy: number,
-  cz: number,
-  hx: number,
-  hy: number,
-  hz: number,
-  rx = 0,
-  ry = 0,
-  rz = 0,
-  priorityBias = 0
-): CockpitHotspotBox {
-  const euler = new THREE.Euler(rx, ry, rz, 'YXZ');
+function hotspotFromSpec(spec: CockpitHotspotBoxSpec): CockpitHotspotBox {
+  const euler = new THREE.Euler(spec.rotX ?? 0, spec.rotY ?? 0, spec.rotZ ?? 0, 'YXZ');
   const invQuat = new THREE.Quaternion().setFromEuler(euler).invert();
   return {
-    id,
-    center: new THREE.Vector3(cx, cy, cz),
-    halfExtents: new THREE.Vector3(hx, hy, hz),
+    id: spec.id,
+    center: new THREE.Vector3(spec.center[0], spec.center[1], spec.center[2]),
+    halfExtents: new THREE.Vector3(spec.halfSize[0], spec.halfSize[1], spec.halfSize[2]),
     invQuat,
-    priorityBias,
+    priorityBias: spec.priorityBias ?? 0,
   };
 }
 
@@ -345,6 +343,12 @@ class LaminarApp {
   private lastProcessedHonorEventTime = 0;
   private lastSlingshotRadioTime = -10;
   private lastTerrainRadioTime = -10;
+  private dossierPeaksDirty = false;
+  private lastPeakSaveMs = 0;
+  private prevLastSkillSequence = '';
+  private prevFlowChainRank = 0;
+  private prevFlowChainTimer = 0;
+  private karmanBreakoutArmed = true;
   private activeLandmarks: ScenicLandmarkDef[] = [];
   private accumulator = 0;
   private lastFrameMs = performance.now();
@@ -415,218 +419,18 @@ class LaminarApp {
     hotspotsByTier: Record<CraftTierId, CockpitHotspotBox[]>;
     t1FlapHotspot: CockpitHotspotBox;
   } {
-    // Exact bowCurve from cockpitBuilder.ts for Mirror (0.61) & Whiskey Compass (0.39)
-    const bowCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.568, 0.305, -0.495),
-      new THREE.Vector3(-0.36, 0.422, -0.456),
-      new THREE.Vector3(0, 0.454, -0.436),
-      new THREE.Vector3(0.36, 0.422, -0.456),
-      new THREE.Vector3(0.568, 0.305, -0.495),
-    ]);
-    const mirrorBowPt = bowCurve.getPoint(0.61);
-    const compassBowPt = bowCurve.getPoint(0.39);
-    const avBowPt = bowCurve.getPoint(0.5);
-
-    const sharedCrt = makeHotspotBox('crt', 0, -0.268, -0.68, 0.188, 0.124, 0.055, -0.34, 0, 0, -0.015);
-    const sharedGrav = makeHotspotBox(
-      'grav',
-      -0.145,
-      -0.138,
-      -0.662,
-      0.044,
-      0.028,
-      0.026,
-      -0.18,
-      0.06,
-      0,
-      -0.01
-    );
-    const sharedMirror = makeHotspotBox(
-      'mirror',
-      mirrorBowPt.x,
-      mirrorBowPt.y - 0.044,
-      mirrorBowPt.z + 0.004,
-      0.068,
-      0.03,
-      0.028,
-      0.24,
-      -0.22,
-      -0.04
-    );
-    const sharedCompass = makeHotspotBox(
-      'compass',
-      compassBowPt.x,
-      compassBowPt.y - 0.048,
-      compassBowPt.z + 0.004,
-      0.044,
-      0.044,
-      0.038,
-      0.245,
-      0.22,
-      0
-    );
-    const sharedAntiIce = makeHotspotBox(
-      'anti_ice',
-      avBowPt.x - 0.032,
-      avBowPt.y - 0.034,
-      avBowPt.z + 0.012,
-      0.034,
-      0.024,
-      0.032,
-      0.26,
-      0,
-      0,
-      -0.012
-    );
-    const sharedFlightLaw = makeHotspotBox(
-      'flight_law',
-      avBowPt.x + 0.032,
-      avBowPt.y - 0.034,
-      avBowPt.z + 0.012,
-      0.034,
-      0.024,
-      0.032,
-      0.26,
-      0,
-      0,
-      -0.012
-    );
-
-    const t1Vhf = makeHotspotBox(
-      'vhf',
-      0.532,
-      -0.206,
-      -0.448,
-      0.094,
-      0.058,
-      0.048,
-      -0.22,
-      -0.78,
-      0.04
-    );
-    const t23Vhf = makeHotspotBox(
-      'vhf',
-      0.518,
-      -0.216,
-      -0.448,
-      0.092,
-      0.056,
-      0.046,
-      -0.22,
-      -0.78,
-      0.04
-    );
-
-    const cwpLeftT12 = makeHotspotBox(
-      'cwp_left',
-      -0.436,
-      -0.158,
-      -0.596,
-      0.086,
-      0.042,
-      0.032,
-      -0.22,
-      0.44,
-      -0.04
-    );
-    const cwpRightT12 = makeHotspotBox(
-      'cwp_right',
-      0.436,
-      -0.158,
-      -0.596,
-      0.086,
-      0.042,
-      0.032,
-      -0.22,
-      -0.44,
-      0.04
-    );
-    const cwpLeftT3 = makeHotspotBox(
-      'cwp_left',
-      -0.262,
-      -0.156,
-      -0.638,
-      0.074,
-      0.036,
-      0.028,
-      -0.22,
-      0.24,
-      0
-    );
-    const cwpRightT3 = makeHotspotBox(
-      'cwp_right',
-      0.262,
-      -0.156,
-      -0.638,
-      0.074,
-      0.036,
-      0.028,
-      -0.22,
-      -0.24,
-      0
-    );
-
-    // T1 Flap Paddle tracks live sliding throttle handle Z every frame
-    const t1FlapHotspot = makeHotspotBox(
-      'flap',
-      -0.326,
-      -0.244,
-      -0.495,
-      0.054,
-      0.034,
-      0.042,
-      0,
-      0,
-      0,
-      -0.025
-    );
-
-    const hotspotsByTier: Record<CraftTierId, CockpitHotspotBox[]> = {
-      sol_drifter: [
-        sharedCrt,
-        t1Vhf,
-        cwpLeftT12,
-        cwpRightT12,
-        sharedGrav,
-        sharedMirror,
-        sharedCompass,
-        sharedAntiIce,
-        sharedFlightLaw,
-        makeHotspotBox('ias', -0.268, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, 0.22, 0),
-        makeHotspotBox('alt', 0.268, -0.184, -0.675, 0.064, 0.064, 0.03, -0.18, -0.22, 0),
-        makeHotspotBox('trim', -0.228, -0.292, -0.462, 0.052, 0.068, 0.084, 0, 0, 0, -0.008),
-        t1FlapHotspot,
-        makeHotspotBox('throttle', -0.326, -0.278, -0.455, 0.062, 0.068, 0.138),
-      ],
-      velvet_saucer: [
-        sharedCrt,
-        t23Vhf,
-        cwpLeftT12,
-        cwpRightT12,
-        sharedGrav,
-        sharedMirror,
-        sharedCompass,
-        sharedAntiIce,
-        sharedFlightLaw,
-        makeHotspotBox('trim', -0.195, -0.298, -0.49, 0.05, 0.058, 0.072),
-        makeHotspotBox('throttle', -0.275, -0.272, -0.455, 0.072, 0.112, 0.076),
-        makeHotspotBox('flap', -0.282, -0.238, -0.635, 0.088, 0.068, 0.038, 0, 0.28, 0),
-      ],
-      stardust: [
-        sharedCrt,
-        t23Vhf,
-        cwpLeftT3,
-        cwpRightT3,
-        sharedGrav,
-        sharedMirror,
-        sharedCompass,
-        sharedAntiIce,
-        sharedFlightLaw,
-        makeHotspotBox('trim', -0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, 0.36, 0),
-        makeHotspotBox('throttle', -0.28, -0.228, -0.46, 0.078, 0.088, 0.078),
-        makeHotspotBox('flap', 0.425, -0.258, -0.625, 0.064, 0.102, 0.064, 0, -0.36, 0),
-      ],
-    };
+    const hotspotsByTier = {} as Record<CraftTierId, CockpitHotspotBox[]>;
+    for (const tier of CRAFT_TIER_IDS) {
+      hotspotsByTier[tier] = getHotspotSpecsForTier(tier).map(hotspotFromSpec);
+    }
+    const t1FlapHotspot =
+      hotspotsByTier.sol_drifter.find((box) => box.id === 'flap') ??
+      hotspotFromSpec({
+        id: 'flap',
+        center: [-0.326, -0.244, -0.495],
+        halfSize: [0.054, 0.034, 0.042],
+        priorityBias: -0.025,
+      });
 
     return { hotspotsByTier, t1FlapHotspot };
   }
@@ -772,6 +576,20 @@ class LaminarApp {
               false
             );
           }
+          return;
+        }
+
+        if (
+          (e.code === 'BracketLeft' || e.code === 'BracketRight') &&
+          !e.repeat &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.audio.unlock();
+          this.cycleTargetWorld(e.code === 'BracketRight' ? 1 : -1);
           return;
         }
 
@@ -1128,11 +946,44 @@ class LaminarApp {
     this.hud.showRadioBark(text, durationSec, withSquelch);
   }
 
+  private flushDirtyDossierPeaks(): void {
+    if (!this.dossierPeaksDirty) return;
+    this.dossierPeaksDirty = false;
+    this.lastPeakSaveMs = performance.now();
+    saveDossier(this.dossier);
+  }
+
+  private cycleTargetWorld(delta: -1 | 1): void {
+    const player = this.sim.getPlayer();
+    if (!player) return;
+    const f = flightOf(player);
+    const destinations = getOrbitalDestinations(f.world);
+    if (destinations.length === 0) return;
+    const curIdx = f.targetWorld ? destinations.findIndex((d) => d.world === f.targetWorld) : -1;
+    const nextIdx =
+      curIdx < 0
+        ? delta > 0
+          ? 0
+          : destinations.length - 1
+        : (curIdx + delta + destinations.length) % destinations.length;
+    const next = destinations[nextIdx];
+    f.targetWorld = next.world;
+    const bearingDeg = formatBearing03(((next.bearingRad * 180) / Math.PI + 360) % 360);
+    const karmanM = Math.round(this.sim.atmoProfile.karmanAltitudeM);
+    this.playCockpitFoley('crt');
+    this.transmitRadioBark(
+      `ORBITAL LOCK // ${REGION_NAMES[next.world].toUpperCase()} • BRG ${bearingDeg}° • KARMAN ${karmanM.toLocaleString('en-US')}M ([ / ] CYCLE)`,
+      4.4,
+      false
+    );
+  }
+
   private openHangar(): void {
     this.paused = true;
     this.setKneeboardOpen(false);
     this.clearFlightInput();
     this.clearHoverState();
+    this.flushDirtyDossierPeaks();
     this.audio.setPaused(true);
     this.renderDialogUI();
     if (!this.dialog.open) {
@@ -1254,6 +1105,10 @@ class LaminarApp {
     this.activeLandmarks = this.sim.landmarks;
     this.lastRouteEvent = '';
     this.lastSurveyCount = f.chart.discoveries.length;
+    this.prevLastSkillSequence = player.aero.lastSkillSequence ?? '';
+    this.prevFlowChainRank = player.aero.flowChainRank ?? 0;
+    this.prevFlowChainTimer = player.aero.flowChainTimer ?? 0;
+    this.karmanBreakoutArmed = (player.aero.karmanFraction ?? 0) < 0.85;
 
     this.renderer.setCockpitTier(player.tier);
     this.renderer.syncEncounterWorld(this.sim);
@@ -1409,7 +1264,12 @@ class LaminarApp {
         }
 
         const stepSig = this.sim.step(inputs, FIXED_DT);
-        if (player) this.flightJudge.step(player, stepSig);
+        if (player) {
+          this.flightJudge.step(player, stepSig);
+          if (updateDossierPeaks(this.dossier, player)) {
+            this.dossierPeaksDirty = true;
+          }
+        }
         latchedDiscFire = latchedDiscFire || stepSig.recentDiscFire;
         latchedDiscOverdrive = latchedDiscOverdrive || stepSig.recentDiscOverdrive;
         latchedHitConfirm = latchedHitConfirm || stepSig.recentHitConfirm;
@@ -1966,12 +1826,7 @@ class LaminarApp {
         // Immediate tactile toggle detent; DiscoSynthAudio.update() fires the synchronized cabinBus
         // hydraulic/pneumatic flap actuation whoosh + lock thump on the exact WebAudio clock next tick!
         this.playCockpitFoley('latch');
-        const verbLabel =
-          player?.tier === 'velvet_saucer'
-            ? 'COANDĂ RIM OVERBLOW'
-            : player?.tier === 'stardust'
-              ? 'MHD VORTEX SCULPT'
-              : 'HIGH-LIFT SPLIT FLAPS / AIRBRAKE';
+        const verbLabel = CRAFT_SPECS[player?.tier ?? this.dossier.selectedTier].verbLabel;
         this.transmitRadioBark(
           this.flapLatchActive
             ? `${verbLabel} // DEPLOYED (CLICK OR [SPACE] TO RETRACT)`
@@ -2144,12 +1999,7 @@ class LaminarApp {
           break;
         }
         case 'flap': {
-          const lbl =
-            player?.tier === 'velvet_saucer'
-              ? 'COANDĂ OVERBLOW'
-              : player?.tier === 'stardust'
-                ? 'MHD VORTEX PILLAR'
-                : 'FLAP / AIRBRAKE LEVER';
+          const lbl = CRAFT_SPECS[player?.tier ?? this.dossier.selectedTier].verbShortLabel;
           text = this.flapLatchActive
             ? `COCKPIT // [${lbl}: DEPLOYED] CLICK OR [SPACE]: RETRACT CLEAN`
             : `COCKPIT // [${lbl}: STOWED] CLICK OR [SPACE]: DEPLOY HIGH-LIFT FLAPS`;
@@ -2409,13 +2259,52 @@ class LaminarApp {
     this.audio.setPlayerThrottle(player.controls.throttle ?? 0);
     this.audio.update(this.lastSignals, ctx);
 
+    // Debounce persistent peak saves (120 Hz peaks captured continuously in loop())
+    const nowMs = performance.now();
+    if (this.dossierPeaksDirty && nowMs - this.lastPeakSaveMs >= 2000) {
+      this.flushDirtyDossierPeaks();
+    }
+
+    // Edge-triggered Apex Kinetic Flow Sequence, Arch Thread & Karman Breakout audio
+    const seqRank = player.aero.flowChainRank ?? 0;
+    const seqLabel = player.aero.lastSkillSequence ?? '';
+    const seqTimer = player.aero.flowChainTimer ?? 0;
+    if (
+      seqRank > 0 &&
+      seqLabel &&
+      (seqLabel !== this.prevLastSkillSequence ||
+        seqRank !== this.prevFlowChainRank ||
+        seqTimer > this.prevFlowChainTimer + 0.25)
+    ) {
+      this.audio.triggerSkillSequence(seqRank, seqLabel);
+      if (seqLabel === 'APEX THREAD') {
+        this.audio.triggerArchThread();
+      }
+    }
+    this.prevLastSkillSequence = seqLabel;
+    this.prevFlowChainRank = seqRank;
+    this.prevFlowChainTimer = seqTimer;
+
+    const karmanFrac = player.aero.karmanFraction ?? 0;
+    if (karmanFrac < 0.85) {
+      this.karmanBreakoutArmed = true;
+    } else if (karmanFrac >= 1.0 && this.karmanBreakoutArmed) {
+      this.karmanBreakoutArmed = false;
+      this.audio.triggerKarmanBreakout();
+    }
+
     const flight = flightOf(player);
     if (flight.expedition) {
+      const karmanM = Math.round(this.sim.atmoProfile.karmanAltitudeM);
+      const breakoutStartM = this.sim.atmoProfile.breakoutStartM;
       const routeEvent = this.sim.passage.inbound ? 'arrival'
-        : flight.transit >= 0.99 ? 'descend' : flight.destination ?? (player.pos.y >= 760 ? 'climb' : '');
+        : flight.transit >= 0.99 ? 'descend' : flight.destination ?? (player.pos.y >= breakoutStartM ? 'climb' : '');
       if (flight.chart.discoveries.length > this.lastSurveyCount) {
         this.lastSurveyCount = flight.chart.discoveries.length;
-        this.transmitRadioBark(`${REGION_NAMES[flight.world]} charted · ${this.lastSurveyCount}/6 · Climb above 1,200 m for the next arc.`, 5);
+        this.transmitRadioBark(
+          `${REGION_NAMES[flight.world]} charted · ${this.lastSurveyCount}/${FLIGHT_WORLDS.length} · Climb above ${karmanM.toLocaleString('en-US')} m for the next arc.`,
+          5
+        );
       } else if (this.lastRouteEvent !== routeEvent && routeEvent !== 'arrival') {
         this.transmitRadioBark(expeditionVector(this.sim), 5);
       }
@@ -2562,6 +2451,7 @@ class LaminarApp {
   }
 
   private handleEncounterOutcome(): void {
+    this.flushDirtyDossierPeaks();
     const enc = this.currentEncounter;
     const won = this.sim.encounter.phase === 'victory';
 
@@ -2754,8 +2644,8 @@ class LaminarApp {
         <button type="button" class="btn-secondary" id="btn-toggle-lab-preview">
           ${
             this.labPreviewAllCraft
-              ? 'TEST-PILOT LAB UNLOCK: ON (All 3 Cockpits Selectable)'
-              : 'ENABLE TEST-PILOT LAB PREVIEW (Try Tier 2 Saucer & Tier 3 Stardust Now)'
+              ? 'TEST-PILOT LAB UNLOCK: ON (All 4 Cockpits Selectable)'
+              : 'ENABLE TEST-PILOT LAB PREVIEW (Try Tier 2 Saucer, Tier 3 Stardust & Tier 4 Chronos-X)'
           }
         </button>
       </div>
@@ -2903,7 +2793,10 @@ class LaminarApp {
           }</td></tr>
           <tr><td><kbd>A</kbd> / <kbd>D</kbd> (or Left/Right)</td><td>Roll Left / Right • Rapid <strong>A-D-A</strong> = Physical Wing-Rock Honor Salute!</td></tr>
           <tr><td><kbd>T</kbd> / <kbd>G</kbd> / <kbd>B</kbd></td><td><strong>Physical Pitch-Trim Wheel</strong> — <kbd>T</kbd> trim nose-up, <kbd>G</kbd> trim nose-down, <kbd>B</kbd> auto-trim for current airspeed!</td></tr>
-          <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>T1: Rudder Yaw • <strong>T2 Velvet Saucer: Holonomic Coandă Lateral Slide!</strong> • T3: MHD Slip</td></tr>
+          <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>T1: Rudder Yaw • <strong>T2 Velvet Saucer: Holonomic Coandă Slide</strong> • T3: MHD Slip • <strong>T4 CHRONOS-X: Waverider Trim</strong></td></tr>
+          <tr><td><kbd>U</kbd> (Hold)</td><td><strong>AGSM Anti-G Straining Maneuver Brace</strong> — raises +G blackout threshold (+1.4 g) &amp; slows perfusion drain; consumes &amp; recovers pilot stamina</td></tr>
+          <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td><strong>Orbital Target World Lock</strong> — cycle destination lock across all 8 worlds (including <strong>Vulcan-79</strong> &amp; <strong>Borealis-9</strong>) above each planet's Karman interface</td></tr>
+          <tr><td><strong>Apex Flow Chain (×1..×5)</strong></td><td>Chain <strong>Whip-Carve Snap</strong>, <strong>Snap-Strafe</strong>, <strong>Hydro-Skim Slingshot</strong>, <strong>Apex Thread</strong> &amp; <strong>Orbital Apex</strong> for boost charge &amp; control crispness</td></tr>
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -22°..+45° pitch to inspect clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
@@ -2913,7 +2806,7 @@ class LaminarApp {
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
           <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td>Request a survey bearing or passage instructions in an expedition. Ask for local lift and landmarks in a sortie.</td></tr>
           <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
-          <tr><td><kbd>Space</kbd> / <strong>Water entry</strong></td><td>Hold nose down over deep water to dive, then ease off. Use Space for Sol flaps or Velvet jets. On Stardust, use <kbd>N</kbd> to cut drag underwater and Space for a vortex ring in air.</td></tr>
+          <tr><td><kbd>Space</kbd> / <strong>Water entry</strong></td><td>Hold nose down over deep water to dive, then ease off. Use Space for Sol flaps, Velvet jets, Stardust vortex ring, or <strong>CHRONOS-X shock compression / hydrofoil trim</strong>.</td></tr>
           <tr><td><kbd>F</kbd> or <kbd>J</kbd> (Hold)</td><td><strong>Resonance Lock</strong> — hold rival in cone while laminar to decohere their Harmony</td></tr>
           <tr><td><kbd>K</kbd> or <kbd>Enter</kbd> (Tap)</td><td><strong>Harmonic Toroid Disc</strong> — fluid-advected Magnus spinning disc (tap on 120 BPM beat for Gold Overdrive!)</td></tr>
           <tr><td><kbd>H</kbd> / <strong>Overhead LAW Switch</strong></td><td>Cycle 3-Mode <strong>Flight Control Law</strong> (<code>SAS</code> PIO damping → <code>TRIM-HOLD</code> hands-off attitude/bank hold → <code>DIRECT</code> raw manual authority)</td></tr>

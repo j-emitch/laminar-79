@@ -1,3 +1,4 @@
+import { CRAFT_SPECS } from './craftSpecs';
 import { flightOf } from './flightMastery';
 import { smoothstep, vAddScaled, vDot, vec3, vLerp, vNorm, vSub, type Vec3 } from './math';
 import type { TerrainBiomeId, TerrainField, TerrainSample } from './terrain';
@@ -68,14 +69,25 @@ export function waterCurrent(biome: TerrainBiomeId, pos: Vec3, time: number) {
 /** Linear in tide so rooted plants can cache the local mean and amplitude. */
 export function currentAtTide(biome: TerrainBiomeId, pos: Vec3, tide: number) {
   const { x, z } = pos;
-  if (biome === 'saturnia_spires') {
+  const biomeId = biome as string;
+  if (biomeId === 'saturnia_spires') {
     const jet = (1 - smoothstep(14, 62, Math.abs(x))) * smoothstep(40, 140, z)
       * (1 - smoothstep(365, 490, z));
     const plume = 1 - smoothstep(6, VENT.radius, Math.hypot(x - VENT.x, z - VENT.z));
     return vec3(1.45 * tide, 12 * plume + 0.32 * tide, -2 - 9 * jet);
   }
-  if (biome === 'calypso_canyon') return vec3(2 * tide, 0.45 * tide, 5 + tide);
-  if (biome === 'orrery_lab') return vec3(-4 + tide, -0.32 * tide, 1.8 * tide);
+  if (biomeId === 'calypso_canyon') return vec3(2 * tide, 0.45 * tide, 5 + tide);
+  if (biomeId === 'orrery_lab') return vec3(-4 + tide, -0.32 * tide, 1.8 * tide);
+  if (biomeId === 'obsidian_caldera') {
+    const distVent = Math.hypot(x - 10, z + 460);
+    const plume = 1 - smoothstep(10, 58, distVent);
+    const ringFlow = smoothstep(55, 190, distVent);
+    return vec3(1.1 * ringFlow * tide, 14.5 * plume + 0.38 * tide, 0.9 * ringFlow * tide);
+  }
+  if (biomeId === 'aurora_fjord') {
+    const channel = 1 - smoothstep(26, 95, Math.abs(x));
+    return vec3(1.65 * tide, 0.28 * tide, -(5.5 + 4.5 * channel) + 1.8 * tide);
+  }
   return vec3(0.7 * tide, 0.12 * tide, -1);
 }
 
@@ -147,7 +159,7 @@ function resolveBedStrike(terrain: TerrainField, safe: Vec3, inside: Vec3, to: V
 export function waterContact(craft: AircraftState, terrain: TerrainSample, diveHeld: boolean, planing: boolean) {
   const flight = flightOf(craft);
   if (!terrain.overWater || flight.medium !== 'air' || terrain.agl >= HULL_CLEARANCE) return 'clear';
-  const minSink = craft.tier === 'velvet_saucer' ? 1.5 : craft.tier === 'stardust' ? 3 : 2;
+  const minSink = CRAFT_SPECS[craft.tier].minDiveSink;
   // Require developed stick travel as well as the raw key: reject brief pulses
   // and the spring return after release without maintaining a second input timer.
   const committed = diveHeld && craft.controls.pitch < -0.38 && !craft.decohered;

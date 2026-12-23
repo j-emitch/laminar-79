@@ -17,6 +17,7 @@ import {
   buildLivingThermalCues,
 } from '../sim/atmosphereDynamics';
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
+import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import type { FluidSimEngine } from '../sim/engine';
 import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
 import { clamp, qSlerp, smoothstep, vLerp } from '../sim/math';
@@ -296,6 +297,9 @@ export class WorldRenderer {
 
   private activeCockpit: ActiveCockpit;
   private readonly aeroVisuals = new AeroVisualsSystem();
+  private readonly reentryBowGroup = new THREE.Group();
+  private readonly reentryBowMat: THREE.ShaderMaterial;
+  private readonly reentryBowLight: THREE.PointLight;
   private readonly skyPhenomena = new SkyPhenomenaSystem();
   private readonly ambientWindProbePos = { x: 0, y: 140, z: 0 };
   private readonly ambientWindScratch = { x: 0, y: 0, z: 0 };
@@ -405,6 +409,14 @@ export class WorldRenderer {
   private readonly rivalDrifterLeadEdgeGeo: THREE.BoxGeometry;
   private readonly rivalDrifterTailGeo: THREE.BoxGeometry;
   private readonly rivalDrifterNacelleGeo: THREE.TorusGeometry;
+  private readonly rivalChronosFuseGeo: THREE.ConeGeometry;
+  private readonly rivalChronosTailConeGeo: THREE.ConeGeometry;
+  private readonly rivalChronosWingGeo: THREE.ExtrudeGeometry;
+  private readonly rivalChronosCanardGeo: THREE.ExtrudeGeometry;
+  private readonly rivalChronosLeBarGeo: THREE.BoxGeometry;
+  private readonly rivalChronosFinGeo: THREE.ExtrudeGeometry;
+  private readonly rivalChronosIntakeGeo: THREE.BoxGeometry;
+  private readonly rivalChronosNozzleGeo: THREE.TorusGeometry;
 
   private readonly discTorusGeo: THREE.TorusGeometry;
   private readonly discInnerGeo: THREE.CircleGeometry;
@@ -526,6 +538,50 @@ export class WorldRenderer {
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
     this.playerAnchor.add(this.aeroVisuals.craftVaporGroup);
+    this.playerAnchor.add(this.aeroVisuals.kineticStreaksGroup);
+
+    // Subtle aerothermal re-entry bow-shock plasma glow (strictly hidden unless reentryHeatFactor > 0.05)
+    const reentryGeo = new THREE.CylinderGeometry(0.65, 3.6, 5.2, 24, 1, true);
+    reentryGeo.rotateX(Math.PI * 0.5);
+    this.reentryBowMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: { value: 0 },
+        uHeat: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform float uHeat;
+        varying vec2 vUv;
+        void main() {
+          if (uHeat <= 0.02) discard;
+          float axial = smoothstep(0.0, 0.24, vUv.y) * smoothstep(1.0, 0.42, vUv.y);
+          float streak = 0.65 + 0.35 * sin(vUv.x * 38.0 + uTime * 22.0 + vUv.y * 14.0);
+          float alpha = axial * streak * clamp(uHeat * 0.34, 0.0, 0.34);
+          vec3 col = mix(vec3(1.0, 0.26, 0.05), vec3(1.0, 0.78, 0.34), smoothstep(0.15, 0.85, uHeat) * streak);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const reentryMesh = new THREE.Mesh(reentryGeo, this.reentryBowMat);
+    reentryMesh.position.set(0, -0.05, -2.55);
+    reentryMesh.renderOrder = 7;
+    this.reentryBowLight = new THREE.PointLight(0xff6b24, 0, 14, 1.6);
+    this.reentryBowLight.position.set(0, 0.45, -2.4);
+    this.reentryBowGroup.add(reentryMesh, this.reentryBowLight);
+    this.reentryBowGroup.visible = false;
+    this.playerAnchor.add(this.reentryBowGroup);
+
     this.mountHelmetVisor('sol_drifter');
     this.scene.add(this.playerAnchor);
     this.scene.add(this.worldGroup);
@@ -609,6 +665,56 @@ export class WorldRenderer {
     this.rivalDrifterLeadEdgeGeo = new THREE.BoxGeometry(10.9, 0.12, 0.24);
     this.rivalDrifterTailGeo = new THREE.BoxGeometry(0.24, 2.7, 2.3);
     this.rivalDrifterNacelleGeo = new THREE.TorusGeometry(1.55, 0.22, 6, 16);
+
+    // Bespoke forward-swept Chronos-X lifting-body waverider geometries (nose points -Z)
+    this.rivalChronosFuseGeo = new THREE.ConeGeometry(1.38, 12.6, 6);
+    this.rivalChronosTailConeGeo = new THREE.ConeGeometry(1.32, 3.8, 6);
+    const wingShape = new THREE.Shape();
+    // Shape +Y rotates to -Z (forward) under rotateX(-PI/2)
+    wingShape.moveTo(0, -1.6);   // root trailing edge (aft +Z)
+    wingShape.lineTo(1.25, -2.0);
+    wingShape.lineTo(5.6, 2.85); // wingtip trailing edge sweeps FORWARD (-Z)!
+    wingShape.lineTo(5.35, 3.65);// sharp forward-swept tip leading edge
+    wingShape.lineTo(1.35, 1.85);// wing root strake leading edge
+    wingShape.lineTo(0, 1.9);
+    wingShape.closePath();
+    this.rivalChronosWingGeo = new THREE.ExtrudeGeometry(wingShape, {
+      depth: 0.22,
+      bevelEnabled: true,
+      bevelThickness: 0.04,
+      bevelSize: 0.04,
+      bevelSegments: 1,
+    });
+    this.rivalChronosWingGeo.rotateX(-Math.PI * 0.5);
+
+    const canardShape = new THREE.Shape();
+    canardShape.moveTo(0, -0.4);
+    canardShape.lineTo(2.1, -0.95);
+    canardShape.lineTo(1.9, 0.05);
+    canardShape.lineTo(0, 0.95);
+    canardShape.closePath();
+    this.rivalChronosCanardGeo = new THREE.ExtrudeGeometry(canardShape, {
+      depth: 0.14,
+      bevelEnabled: false,
+    });
+    this.rivalChronosCanardGeo.rotateX(-Math.PI * 0.5);
+
+    this.rivalChronosLeBarGeo = new THREE.BoxGeometry(4.55, 0.12, 0.22);
+
+    const finShape = new THREE.Shape();
+    finShape.moveTo(0, 0);
+    finShape.lineTo(3.4, 0);
+    finShape.lineTo(4.2, 2.35);
+    finShape.lineTo(2.85, 2.35);
+    finShape.closePath();
+    this.rivalChronosFinGeo = new THREE.ExtrudeGeometry(finShape, {
+      depth: 0.16,
+      bevelEnabled: false,
+    });
+    this.rivalChronosFinGeo.rotateY(-Math.PI * 0.5); // +X -> +Z aft
+
+    this.rivalChronosIntakeGeo = new THREE.BoxGeometry(1.75, 0.62, 3.8);
+    this.rivalChronosNozzleGeo = new THREE.TorusGeometry(0.68, 0.13, 6, 16);
 
     this.discTorusGeo = new THREE.TorusGeometry(0.72, 0.11, 8, 22);
     this.discInnerGeo = new THREE.CircleGeometry(0.52, 16);
@@ -1089,15 +1195,32 @@ export class WorldRenderer {
     this.skyDome.applyClimate(climate);
 
     // 2. Drive scene DirectionalLight sun & HemisphereLight sky/ground-bounce from live climate!
+    const cid = climate.id as string;
     this.sunLight.position.copy(this.sunDir).multiplyScalar(1800);
     this.sunLight.color.set(climate.sunColorHex);
-    this.sunLight.intensity = climate.id === 'arid_desert' ? 2.55 : climate.id === 'tropical_jungle' ? 2.15 : 2.35;
+    this.sunLight.intensity =
+      cid === 'arid_desert'
+        ? 2.55
+        : cid === 'tropical_jungle'
+          ? 2.15
+          : cid === 'volcanic_caldera'
+            ? 1.95
+            : cid === 'polar_aurora'
+              ? 1.38
+              : 2.35;
 
     this.scratchColorA.set(climate.skyHorizonHex);
     this.scratchColorB.set(climate.skyZenithHex);
     this.hemiLight.color.copy(this.scratchColorA).lerp(this.scratchColorB, 0.38);
     this.hemiLight.groundColor.set(climate.groundBounceHex);
-    this.hemiLight.intensity = climate.id === 'tropical_jungle' ? 1.15 : 1.05;
+    this.hemiLight.intensity =
+      cid === 'tropical_jungle'
+        ? 1.15
+        : cid === 'volcanic_caldera'
+          ? 0.92
+          : cid === 'polar_aurora'
+            ? 0.96
+            : 1.05;
 
     // 3. Match scene FogExp2 using climate.hazeDensity (~55%+ lower aerial fog density!)
     this.fog.color.set(climate.hazeColorHex);
@@ -1107,10 +1230,11 @@ export class WorldRenderer {
         : 0.00018 + climate.baseHumidity * 0.0001 + climate.dustIntensity * 0.00014;
     this.fog.density = baseHaze * 0.42;
 
-    // 4. Modulate faint high-altitude zenith stars (clearest in crisp alpine/ocean skies, fainter in dusty desert)
+    // 4. Modulate high-altitude zenith stars (brightest in Borealis twilight, warm dusk in Vulcan)
     if (this.starPoints) {
       const mat = this.starPoints.material as THREE.PointsMaterial;
-      mat.opacity = clamp(0.28 - climate.dustIntensity * 0.16 - climate.rainIntensity * 0.12, 0.08, 0.30);
+      const auroraBoost = ((climate as { auroraIntensity?: number }).auroraIntensity ?? 0) * 0.42;
+      mat.opacity = clamp(0.28 + auroraBoost - climate.dustIntensity * 0.16 - climate.rainIntensity * 0.12, 0.08, 0.68);
     }
 
     // 5. Rebuild climate-matched PMREM cubemap on encounter swap for realistic sunlit chrome reflections
@@ -1948,6 +2072,7 @@ export class WorldRenderer {
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
+    this.aeroVisuals.setTier(tier);
     this.mountHelmetVisor(tier);
   }
 
@@ -2981,18 +3106,9 @@ export class WorldRenderer {
 
   private createRivalMesh(enemy: AircraftState): RivalVisual {
     const group = new THREE.Group();
-    const accentHex =
-      enemy.tier === 'stardust'
-        ? COLOR_GOLD
-        : enemy.tier === 'velvet_saucer'
-          ? COLOR_MAGENTA
-          : COLOR_CYAN;
-    const secondaryHex =
-      enemy.tier === 'stardust'
-        ? COLOR_CYAN
-        : enemy.tier === 'velvet_saucer'
-          ? COLOR_GOLD
-          : COLOR_GOLD;
+    const spec = CRAFT_SPECS[enemy.tier];
+    const accentHex = spec.accentColorHex;
+    const secondaryHex = spec.secondaryColorHex;
 
     const glowMat = new THREE.MeshStandardMaterial({
       color: accentHex,
@@ -3021,14 +3137,8 @@ export class WorldRenderer {
     strobeHalo.rotation.x = Math.PI * 0.5;
     group.add(strobeHalo);
 
-    // 3 alternating disco rim-light materials (strictly non-white: accent / gold / cyan!)
-    const rimPalette =
-      enemy.tier === 'velvet_saucer'
-        ? [COLOR_MAGENTA, COLOR_GOLD, COLOR_CYAN]
-        : enemy.tier === 'stardust'
-          ? [COLOR_GOLD, COLOR_CYAN, COLOR_GOLD]
-          : [COLOR_CYAN, COLOR_GOLD, COLOR_CYAN];
-    const rimLightMats = rimPalette.map((hex) => {
+    // 3 alternating disco rim-light materials sourced from CRAFT_SPECS (strictly non-white!)
+    const rimLightMats = spec.rimPalette.map((hex) => {
       const m = new THREE.MeshBasicMaterial({
         color: hex,
         transparent: true,
@@ -3047,185 +3157,265 @@ export class WorldRenderer {
     let spinPart: THREE.Object3D | undefined;
     let counterSpinPart: THREE.Object3D | undefined;
 
-    if (enemy.tier === 'velvet_saucer') {
-      // Iconic Multi-Part Mirrored Faceted 70s Disco UFO Saucer (Studio 54-B / 54-C)!
-      const upperHull = new THREE.Mesh(this.rivalSaucerUpperGeo, this.rivalChromeMat);
-      upperHull.position.y = 0.58;
-      const lowerHull = new THREE.Mesh(this.rivalSaucerLowerGeo, this.rivalIridescentMat);
-      lowerHull.position.y = -0.52;
-      const dome = new THREE.Mesh(this.rivalSaucerDomeGeo, glowMat);
-      dome.scale.set(1, 0.52, 1);
-      dome.position.y = 1.15;
-      const collar = new THREE.Mesh(this.rivalSaucerCollarGeo, this.rivalChromeMat);
-      collar.rotation.x = Math.PI * 0.5;
-      collar.position.y = 1.2;
+    switch (enemy.tier) {
+      case 'velvet_saucer': {
+        // Iconic Multi-Part Mirrored Faceted 70s Disco UFO Saucer (Studio 54-B / 54-C)!
+        const upperHull = new THREE.Mesh(this.rivalSaucerUpperGeo, this.rivalChromeMat);
+        upperHull.position.y = 0.58;
+        const lowerHull = new THREE.Mesh(this.rivalSaucerLowerGeo, this.rivalIridescentMat);
+        lowerHull.position.y = -0.52;
+        const dome = new THREE.Mesh(this.rivalSaucerDomeGeo, glowMat);
+        dome.scale.set(1, 0.52, 1);
+        dome.position.y = 1.15;
+        const collar = new THREE.Mesh(this.rivalSaucerCollarGeo, this.rivalChromeMat);
+        collar.rotation.x = Math.PI * 0.5;
+        collar.position.y = 1.2;
 
-      // Spinning disco bumper rim studded with 12 alternating retro rim lights
-      const spinGroup = new THREE.Group();
-      const bumper = new THREE.Mesh(this.rivalSaucerBumperGeo, this.rivalIridescentMat);
-      bumper.rotation.x = Math.PI * 0.5;
-      const rimTrim = new THREE.Mesh(this.rivalSaucerRimTrimGeo, glowMat);
-      rimTrim.rotation.x = Math.PI * 0.5;
-      spinGroup.add(bumper, rimTrim);
+        // Spinning disco bumper rim studded with 12 alternating retro rim lights
+        const spinGroup = new THREE.Group();
+        const bumper = new THREE.Mesh(this.rivalSaucerBumperGeo, this.rivalIridescentMat);
+        bumper.rotation.x = Math.PI * 0.5;
+        const rimTrim = new THREE.Mesh(this.rivalSaucerRimTrimGeo, glowMat);
+        rimTrim.rotation.x = Math.PI * 0.5;
+        spinGroup.add(bumper, rimTrim);
 
-      for (let i = 0; i < 12; i++) {
-        const ang = (i / 12) * Math.PI * 2;
-        const bulb = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
-        bulb.position.set(Math.cos(ang) * 6.32, 0.08, Math.sin(ang) * 6.32);
-        bulb.scale.set(0.75, 0.55, 0.75);
-        spinGroup.add(bulb);
+        for (let i = 0; i < 12; i++) {
+          const ang = (i / 12) * Math.PI * 2;
+          const bulb = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
+          bulb.position.set(Math.cos(ang) * 6.32, 0.08, Math.sin(ang) * 6.32);
+          bulb.scale.set(0.75, 0.55, 0.75);
+          spinGroup.add(bulb);
+        }
+
+        // Counter-spinning lower Coandă glowing intake ring
+        const intakeGroup = new THREE.Group();
+        const intakeRing = new THREE.Mesh(this.rivalSaucerIntakeGeo, secondaryGlowMat);
+        intakeRing.rotation.x = Math.PI * 0.5;
+        intakeRing.position.y = -1.02;
+        intakeGroup.add(intakeRing);
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2;
+          const vane = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[(i + 1) % rimLightMats.length]);
+          vane.scale.set(0.45, 0.3, 1.2);
+          vane.position.set(Math.cos(ang) * 3.5, -1.02, Math.sin(ang) * 3.5);
+          vane.rotation.y = -ang;
+          intakeGroup.add(vane);
+        }
+
+        // Twin aft Coandă plasma vector plumes (Magenta core -> Gold plasma tip)
+        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        for (const side of [-1, 1]) {
+          const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
+          plume.position.set(side * 2.25, -0.15, 5.5);
+          plume.scale.set(1.05, 1.05, 11.5);
+          group.add(plume);
+          plumes.push(plume);
+          basePlumeLengths.push(11.5);
+          basePlumeRadii.push(1.05);
+        }
+        plumeUniforms.push(pUni);
+
+        group.add(upperHull, lowerHull, dome, collar, spinGroup, intakeGroup);
+        spinPart = spinGroup;
+        counterSpinPart = intakeGroup;
+        break;
       }
+      case 'stardust': {
+        // Apex Crystalline Golden UFO Prism (Grand Harmonic)!
+        const core = new THREE.Mesh(this.rivalStardustCoreGeo, this.rivalChromeMat);
+        core.scale.set(1.42, 0.54, 1.95);
+        const dorsalPrism = new THREE.Mesh(this.rivalStardustCoreGeo, this.rivalIridescentMat);
+        dorsalPrism.scale.set(0.85, 0.65, 1.35);
+        dorsalPrism.position.y = 0.72;
 
-      // Counter-spinning lower Coandă glowing intake ring
-      const intakeGroup = new THREE.Group();
-      const intakeRing = new THREE.Mesh(this.rivalSaucerIntakeGeo, secondaryGlowMat);
-      intakeRing.rotation.x = Math.PI * 0.5;
-      intakeRing.position.y = -1.02;
-      intakeGroup.add(intakeRing);
-      for (let i = 0; i < 6; i++) {
-        const ang = (i / 6) * Math.PI * 2;
-        const vane = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[(i + 1) % rimLightMats.length]);
-        vane.scale.set(0.45, 0.3, 1.2);
-        vane.position.set(Math.cos(ang) * 3.5, -1.02, Math.sin(ang) * 3.5);
-        vane.rotation.y = -ang;
-        intakeGroup.add(vane);
+        // Swept outboard crystal wing fins with gold leading accents
+        for (const side of [-1, 1]) {
+          const fin = new THREE.Mesh(this.rivalStardustWingGeo, this.rivalIridescentMat);
+          fin.scale.set(3.2, 0.38, 4.4);
+          fin.position.set(side * 4.5, 0, 1.1);
+          fin.rotation.y = side * -0.25;
+          const finTrim = new THREE.Mesh(this.rivalStardustWingGeo, glowMat);
+          finTrim.scale.set(3.35, 0.16, 0.55);
+          finTrim.position.set(side * 4.5, 0, -1.6);
+          finTrim.rotation.y = side * -0.25;
+          group.add(fin, finTrim);
+        }
+
+        // Spinning outer harmonic prism halo + 8 orbiting disco crystal nodes
+        const spinGroup = new THREE.Group();
+        const ring1 = new THREE.Mesh(this.rivalStardustOuterRingGeo, glowMat);
+        ring1.rotation.x = Math.PI * 0.5;
+        spinGroup.add(ring1);
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2;
+          const node = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
+          node.position.set(Math.cos(ang) * 6.72, 0, Math.sin(ang) * 6.72);
+          node.scale.setScalar(1.05);
+          spinGroup.add(node);
+        }
+
+        // Counter-spinning inner tilted harmonic gyroscope ring
+        const innerGroup = new THREE.Group();
+        const ring2 = new THREE.Mesh(this.rivalStardustInnerRingGeo, secondaryGlowMat);
+        ring2.rotation.x = Math.PI * 0.25;
+        innerGroup.add(ring2);
+
+        // Triple harmonic plasma plumes (large golden center + twin outboard cyan jets)
+        const { mat: mainPlumeMat, uniforms: mainUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        const mainPlume = new THREE.Mesh(this.rivalPlumeGeo, mainPlumeMat);
+        mainPlume.position.set(0, 0, 7.3);
+        mainPlume.scale.set(1.55, 1.55, 15.5);
+        group.add(mainPlume);
+        plumes.push(mainPlume);
+        basePlumeLengths.push(15.5);
+        basePlumeRadii.push(1.55);
+        plumeUniforms.push(mainUni);
+
+        const { mat: sidePlumeMat, uniforms: sideUni } = this.createPlasmaPlumeMaterial(secondaryHex, accentHex);
+        for (const side of [-1, 1]) {
+          const sp = new THREE.Mesh(this.rivalPlumeGeo, sidePlumeMat);
+          sp.position.set(side * 4.2, 0, 4.4);
+          sp.scale.set(0.75, 0.75, 9.5);
+          group.add(sp);
+          plumes.push(sp);
+          basePlumeLengths.push(9.5);
+          basePlumeRadii.push(0.75);
+        }
+        plumeUniforms.push(sideUni);
+
+        group.add(core, dorsalPrism, spinGroup, innerGroup);
+        spinPart = spinGroup;
+        counterSpinPart = innerGroup;
+        break;
       }
+      case 'chronos_dart': {
+        // Bespoke Tier 4 Chronos-X Forward-Swept Lifting-Body Waverider (NO circular gyro ring!)
+        const fuse = new THREE.Mesh(this.rivalChronosFuseGeo, this.rivalChromeMat);
+        fuse.rotation.x = -Math.PI * 0.5;
+        fuse.position.set(0, 0.08, -0.9);
+        fuse.scale.set(1.18, 1.0, 0.62);
 
-      // Twin aft Coandă plasma vector plumes (Magenta core -> Gold plasma tip)
-      const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(COLOR_MAGENTA, COLOR_GOLD);
-      for (const side of [-1, 1]) {
-        const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
-        plume.position.set(side * 2.25, -0.15, 5.5);
-        plume.scale.set(1.05, 1.05, 11.5);
-        group.add(plume);
-        plumes.push(plume);
-        basePlumeLengths.push(11.5);
-        basePlumeRadii.push(1.05);
+        const tailCone = new THREE.Mesh(this.rivalChronosTailConeGeo, this.rivalIridescentMat);
+        tailCone.rotation.x = Math.PI * 0.5;
+        tailCone.position.set(0, 0.04, 4.1);
+        tailCone.scale.set(1.22, 1.0, 0.58);
+
+        const canopy = new THREE.Mesh(this.rivalDrifterCanopyGeo, glowMat);
+        canopy.scale.set(0.72, 0.42, 2.55);
+        canopy.position.set(0, 0.58, -1.65);
+
+        // Central glowing prism chin shock-compression intake
+        const intake = new THREE.Mesh(this.rivalChronosIntakeGeo, this.rivalIridescentMat);
+        intake.position.set(0, -0.44, -0.65);
+        const intakeLip = new THREE.Mesh(this.rivalChronosIntakeGeo, glowMat);
+        intakeLip.scale.set(0.92, 0.34, 0.14);
+        intakeLip.position.set(0, -0.44, -2.56);
+
+        // Forward-swept delta main wings + glowing emerald leading edges + forward canards + twin canted fins
+        const spinGroup = new THREE.Group();
+        spinGroup.position.set(0, 0.02, 5.1);
+        for (const side of [-1, 1]) {
+          const wing = new THREE.Mesh(this.rivalChronosWingGeo, this.rivalChromeMat);
+          wing.position.set(0, side < 0 ? 0.12 : -0.10, 0.45);
+          if (side < 0) wing.rotation.z = Math.PI; // right-handed X mirror preserving outward normals & -Z sweep
+
+          const leEdge = new THREE.Mesh(this.rivalChronosLeBarGeo, glowMat);
+          leEdge.position.set(side * 3.35, -0.02, -2.18);
+          leEdge.rotation.y = side * -0.41;
+
+          const canard = new THREE.Mesh(this.rivalChronosCanardGeo, this.rivalIridescentMat);
+          canard.position.set(side * 0.45, side < 0 ? 0.16 : 0.02, -3.55);
+          if (side < 0) canard.rotation.z = Math.PI;
+
+          const fin = new THREE.Mesh(this.rivalChronosFinGeo, this.rivalIridescentMat);
+          fin.position.set(side * 1.12, 0.18, 1.45);
+          fin.rotation.z = side * -0.46;
+
+          const tipBeacon = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[side > 0 ? 0 : 1]);
+          tipBeacon.scale.set(0.44, 0.28, 0.95);
+          tipBeacon.position.set(side * 5.45, 0.0, -2.85);
+
+          const noz = new THREE.Mesh(this.rivalChronosNozzleGeo, secondaryGlowMat);
+          noz.position.set(side * 0.92, 0, 0);
+          spinGroup.add(noz);
+
+          group.add(wing, leEdge, canard, fin, tipBeacon);
+        }
+
+        // Twin vectored emerald->cyan afterburner plumes
+        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        for (const side of [-1, 1]) {
+          const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
+          plume.position.set(side * 0.92, 0.02, 5.2);
+          plume.scale.set(0.72, 0.72, 13.8);
+          group.add(plume);
+          plumes.push(plume);
+          basePlumeLengths.push(13.8);
+          basePlumeRadii.push(0.72);
+        }
+        plumeUniforms.push(pUni);
+
+        group.add(fuse, tailCone, canopy, intake, intakeLip, spinGroup);
+        spinPart = spinGroup;
+        break;
       }
-      plumeUniforms.push(pUni);
+      case 'sol_drifter': {
+        // Sleek Multi-Part Retro-1979 Alien Delta Skiff (Velvet Shear)!
+        const fuse = new THREE.Mesh(this.rivalDrifterFuseGeo, this.rivalChromeMat);
+        fuse.rotation.x = -Math.PI * 0.5;
+        const canopy = new THREE.Mesh(this.rivalDrifterCanopyGeo, glowMat);
+        canopy.scale.set(0.92, 0.52, 2.25);
+        canopy.position.set(0, 0.72, -1.1);
+        const wing = new THREE.Mesh(this.rivalDrifterWingGeo, this.rivalChromeMat);
+        wing.position.set(0, -0.05, 1.25);
+        const iridPanel = new THREE.Mesh(this.rivalDrifterPanelGeo, this.rivalIridescentMat);
+        iridPanel.position.set(0, 0.05, 1.25);
+        const leadEdge = new THREE.Mesh(this.rivalDrifterLeadEdgeGeo, glowMat);
+        leadEdge.position.set(0, -0.04, -0.42);
 
-      group.add(upperHull, lowerHull, dome, collar, spinGroup, intakeGroup);
-      spinPart = spinGroup;
-      counterSpinPart = intakeGroup;
-    } else if (enemy.tier === 'stardust') {
-      // Apex Crystalline Golden UFO Prism (Grand Harmonic)!
-      const core = new THREE.Mesh(this.rivalStardustCoreGeo, this.rivalChromeMat);
-      core.scale.set(1.42, 0.54, 1.95);
-      const dorsalPrism = new THREE.Mesh(this.rivalStardustCoreGeo, this.rivalIridescentMat);
-      dorsalPrism.scale.set(0.85, 0.65, 1.35);
-      dorsalPrism.position.y = 0.72;
+        // Twin canted retro V-tail stabilizers
+        for (const side of [-1, 1]) {
+          const vTail = new THREE.Mesh(this.rivalDrifterTailGeo, this.rivalIridescentMat);
+          vTail.position.set(side * 1.45, 1.25, 4.1);
+          vTail.rotation.z = side * -0.42;
+          const tailTip = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[side > 0 ? 0 : 1]);
+          tailTip.scale.set(0.55, 0.55, 0.85);
+          tailTip.position.set(side * 5.45, 0.08, 1.4);
+          group.add(vTail, tailTip);
+        }
 
-      // Swept outboard crystal wing fins with gold leading accents
-      for (const side of [-1, 1]) {
-        const fin = new THREE.Mesh(this.rivalStardustWingGeo, this.rivalIridescentMat);
-        fin.scale.set(3.2, 0.38, 4.4);
-        fin.position.set(side * 4.5, 0, 1.1);
-        fin.rotation.y = side * -0.25;
-        const finTrim = new THREE.Mesh(this.rivalStardustWingGeo, glowMat);
-        finTrim.scale.set(3.35, 0.16, 0.55);
-        finTrim.position.set(side * 4.5, 0, -1.6);
-        finTrim.rotation.y = side * -0.25;
-        group.add(fin, finTrim);
+        // Spinning rear turbo-disco intake ring with 8 pulsing Cyan/Gold rim lights
+        const spinGroup = new THREE.Group();
+        spinGroup.position.set(0, 0, 4.85);
+        const nacelle = new THREE.Mesh(this.rivalDrifterNacelleGeo, this.rivalChromeMat);
+        spinGroup.add(nacelle);
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2;
+          const bulb = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
+          bulb.scale.setScalar(0.58);
+          bulb.position.set(Math.cos(ang) * 1.72, Math.sin(ang) * 1.72, 0);
+          spinGroup.add(bulb);
+        }
+
+        // Twin aft laminar plasma plumes (Cyan core -> Gold overdrive tip)
+        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        for (const side of [-1, 1]) {
+          const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
+          plume.position.set(side * 1.05, -0.05, 5.4);
+          plume.scale.set(0.82, 0.82, 12.2);
+          group.add(plume);
+          plumes.push(plume);
+          basePlumeLengths.push(12.2);
+          basePlumeRadii.push(0.82);
+        }
+        plumeUniforms.push(pUni);
+
+        group.add(fuse, canopy, wing, iridPanel, leadEdge, spinGroup);
+        spinPart = spinGroup;
+        break;
       }
-
-      // Spinning outer harmonic prism halo + 8 orbiting disco crystal nodes
-      const spinGroup = new THREE.Group();
-      const ring1 = new THREE.Mesh(this.rivalStardustOuterRingGeo, glowMat);
-      ring1.rotation.x = Math.PI * 0.5;
-      spinGroup.add(ring1);
-      for (let i = 0; i < 8; i++) {
-        const ang = (i / 8) * Math.PI * 2;
-        const node = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
-        node.position.set(Math.cos(ang) * 6.72, 0, Math.sin(ang) * 6.72);
-        node.scale.setScalar(1.05);
-        spinGroup.add(node);
-      }
-
-      // Counter-spinning inner tilted harmonic gyroscope ring
-      const innerGroup = new THREE.Group();
-      const ring2 = new THREE.Mesh(this.rivalStardustInnerRingGeo, secondaryGlowMat);
-      ring2.rotation.x = Math.PI * 0.25;
-      innerGroup.add(ring2);
-
-      // Triple harmonic plasma plumes (large golden center + twin outboard cyan jets)
-      const { mat: mainPlumeMat, uniforms: mainUni } = this.createPlasmaPlumeMaterial(COLOR_GOLD, COLOR_CYAN);
-      const mainPlume = new THREE.Mesh(this.rivalPlumeGeo, mainPlumeMat);
-      mainPlume.position.set(0, 0, 7.3);
-      mainPlume.scale.set(1.55, 1.55, 15.5);
-      group.add(mainPlume);
-      plumes.push(mainPlume);
-      basePlumeLengths.push(15.5);
-      basePlumeRadii.push(1.55);
-      plumeUniforms.push(mainUni);
-
-      const { mat: sidePlumeMat, uniforms: sideUni } = this.createPlasmaPlumeMaterial(COLOR_CYAN, COLOR_GOLD);
-      for (const side of [-1, 1]) {
-        const sp = new THREE.Mesh(this.rivalPlumeGeo, sidePlumeMat);
-        sp.position.set(side * 4.2, 0, 4.4);
-        sp.scale.set(0.75, 0.75, 9.5);
-        group.add(sp);
-        plumes.push(sp);
-        basePlumeLengths.push(9.5);
-        basePlumeRadii.push(0.75);
-      }
-      plumeUniforms.push(sideUni);
-
-      group.add(core, dorsalPrism, spinGroup, innerGroup);
-      spinPart = spinGroup;
-      counterSpinPart = innerGroup;
-    } else {
-      // Sleek Multi-Part Retro-1979 Alien Delta Skiff (Velvet Shear)!
-      const fuse = new THREE.Mesh(this.rivalDrifterFuseGeo, this.rivalChromeMat);
-      fuse.rotation.x = -Math.PI * 0.5;
-      const canopy = new THREE.Mesh(this.rivalDrifterCanopyGeo, glowMat);
-      canopy.scale.set(0.92, 0.52, 2.25);
-      canopy.position.set(0, 0.72, -1.1);
-      const wing = new THREE.Mesh(this.rivalDrifterWingGeo, this.rivalChromeMat);
-      wing.position.set(0, -0.05, 1.25);
-      const iridPanel = new THREE.Mesh(this.rivalDrifterPanelGeo, this.rivalIridescentMat);
-      iridPanel.position.set(0, 0.05, 1.25);
-      const leadEdge = new THREE.Mesh(this.rivalDrifterLeadEdgeGeo, glowMat);
-      leadEdge.position.set(0, -0.04, -0.42);
-
-      // Twin canted retro V-tail stabilizers
-      for (const side of [-1, 1]) {
-        const vTail = new THREE.Mesh(this.rivalDrifterTailGeo, this.rivalIridescentMat);
-        vTail.position.set(side * 1.45, 1.25, 4.1);
-        vTail.rotation.z = side * -0.42;
-        const tailTip = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[side > 0 ? 0 : 1]);
-        tailTip.scale.set(0.55, 0.55, 0.85);
-        tailTip.position.set(side * 5.45, 0.08, 1.4);
-        group.add(vTail, tailTip);
-      }
-
-      // Spinning rear turbo-disco intake ring with 8 pulsing Cyan/Gold rim lights
-      const spinGroup = new THREE.Group();
-      spinGroup.position.set(0, 0, 4.85);
-      const nacelle = new THREE.Mesh(this.rivalDrifterNacelleGeo, this.rivalChromeMat);
-      spinGroup.add(nacelle);
-      for (let i = 0; i < 8; i++) {
-        const ang = (i / 8) * Math.PI * 2;
-        const bulb = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
-        bulb.scale.setScalar(0.58);
-        bulb.position.set(Math.cos(ang) * 1.72, Math.sin(ang) * 1.72, 0);
-        spinGroup.add(bulb);
-      }
-
-      // Twin aft laminar plasma plumes (Cyan core -> Gold overdrive tip)
-      const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(COLOR_CYAN, COLOR_GOLD);
-      for (const side of [-1, 1]) {
-        const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
-        plume.position.set(side * 1.05, -0.05, 5.4);
-        plume.scale.set(0.82, 0.82, 12.2);
-        group.add(plume);
-        plumes.push(plume);
-        basePlumeLengths.push(12.2);
-        basePlumeRadii.push(0.82);
-      }
-      plumeUniforms.push(pUni);
-
-      group.add(fuse, canopy, wing, iridPanel, leadEdge, spinGroup);
-      spinPart = spinGroup;
+      default:
+        assertNever(enemy.tier, 'WorldRenderer.createRivalMesh');
     }
 
     // Solid rival aircraft hulls, wings & domes cast crisp real-time sun shadows onto terrain & water
@@ -3566,9 +3756,10 @@ export class WorldRenderer {
     // Wingtip / forward-strake condensation emitter positions in craft-local frame,
     // flexing dynamically with port/starboard aeroelastic wing bending & stall flutter!
     const halfSpan = clamp(player.wingspan * 0.31, 2.75, 3.25);
-    const tipY = player.tier === 'stardust' ? -0.12 : -0.16;
-    const tipZ = player.tier === 'velvet_saucer' ? -2.25 : -2.35;
-    const flexGain = player.tier === 'velvet_saucer' ? 0.35 : 1.0;
+    const tierSpec = CRAFT_SPECS[player.tier];
+    const tipY = tierSpec.wingTipY;
+    const tipZ = tierSpec.wingTipZ;
+    const flexGain = tierSpec.wingFlexGain;
     const bendLeft = (player.aero.wingBendLeftRad ?? 0) + (player.aero.wingFlutterLeftRad ?? 0);
     const bendRight = (player.aero.wingBendRightRad ?? 0) + (player.aero.wingFlutterRightRad ?? 0);
 
@@ -3835,29 +4026,51 @@ export class WorldRenderer {
     const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
     const boostLevel = clamp(signals.playerBoostLevel ?? player.aero.boostLevel ?? 0, 0, 1);
     const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
+    const chainRankNorm = clamp((player.aero.flowChainRank ?? 0) / 5, 0, 1);
+    const karmanFrac = player.aero.karmanFraction ?? 0;
+    const karmanSurge = smoothstep(0.65, 1.08, karmanFrac);
+    const reentryHeat = clamp(player.aero.reentryHeatFactor ?? 0, 0, 1);
+    const apexKineticBoost = clamp(
+      chainRankNorm * 2.6 + whipPulse * 2.2 + karmanSurge * 1.8,
+      0,
+      6.0
+    );
     const soarFovSurge = Math.min(
-      11.5,
+      14.5,
       clamp(player.aero.soarBoostPulse, 0, 1) * 3.6 +
         slingshotPulse * 4.4 +
         boostLevel * 7.2 +
-        whipPulse * 4.8
+        whipPulse * 3.2 +
+        apexKineticBoost
     );
     const targetFov = clamp(
       84 + clamp((player.aero.airspeed - 50) / 110, 0, 1) * 10.0 + soarFovSurge,
       84,
-      104
+      106
     );
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 7);
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
     this.camera.updateProjectionMatrix();
 
-    // Subtle bloom warmth pulse when harvesting disco shear, boosting, Apex-whipping, or slingshotting
+    // Subtle aerothermal re-entry plasma glow when descending fast through upper atmosphere
+    if (reentryHeat > 0.05) {
+      this.reentryBowGroup.visible = true;
+      this.reentryBowMat.uniforms.uTime.value = simTimeNow;
+      this.reentryBowMat.uniforms.uHeat.value = reentryHeat;
+      this.reentryBowLight.intensity = reentryHeat * 3.6;
+    } else {
+      this.reentryBowGroup.visible = false;
+      this.reentryBowLight.intensity = 0;
+    }
+
+    // Subtle bloom warmth pulse when harvesting disco shear, boosting, Apex-whipping, slingshotting, or re-entering
     const targetBloom =
       0.36 +
       Math.max(
         clamp(player.aero.soarBoostPulse, 0, 1),
         slingshotPulse,
         boostLevel * 0.85,
-        whipPulse
+        whipPulse,
+        reentryHeat * 0.9
       ) *
         0.095;
     this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, dt * 8);
@@ -4332,12 +4545,39 @@ export class WorldRenderer {
       const distToPlayer = Math.hypot(ePos.x - pPos.x, ePos.y - pPos.y, ePos.z - pPos.z);
       vis.group.scale.setScalar(1 + clamp((distToPlayer - 140) / 520, 0, 0.45));
 
-      const spinRate = enemy.decohered ? 0.6 : enemy.tier === 'sol_drifter' ? 5.2 : 3.8;
+      let spinRate = 3.8;
+      if (enemy.decohered) {
+        spinRate = 0.6;
+      } else {
+        switch (enemy.tier) {
+          case 'sol_drifter':
+            spinRate = 5.2;
+            break;
+          case 'velvet_saucer':
+            spinRate = 3.8;
+            break;
+          case 'stardust':
+            spinRate = 3.8;
+            break;
+          case 'chronos_dart':
+            spinRate = 6.4;
+            break;
+          default:
+            assertNever(enemy.tier, 'WorldRenderer.render.rivalSpinRate');
+        }
+      }
       if (vis.spinPart) {
-        if (enemy.tier === 'sol_drifter') {
-          vis.spinPart.rotation.z += dt * spinRate;
-        } else {
-          vis.spinPart.rotation.y += dt * spinRate;
+        switch (enemy.tier) {
+          case 'sol_drifter':
+          case 'chronos_dart':
+            vis.spinPart.rotation.z += dt * spinRate;
+            break;
+          case 'velvet_saucer':
+          case 'stardust':
+            vis.spinPart.rotation.y += dt * spinRate;
+            break;
+          default:
+            assertNever(enemy.tier, 'WorldRenderer.render.rivalSpinAxis');
         }
       }
       if (vis.counterSpinPart) {
@@ -4809,6 +5049,10 @@ export class WorldRenderer {
       this.helmetVisor = null;
     }
     this.aeroVisuals.dispose();
+    this.reentryBowGroup.traverse(obj => {
+      if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+    });
+    this.reentryBowMat.dispose();
     this.skyPhenomena.dispose();
     this.mirrorRT.dispose();
     this.composer.dispose();

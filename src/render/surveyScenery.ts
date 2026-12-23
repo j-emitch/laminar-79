@@ -13,16 +13,32 @@ export function surveyScenery(sim: FluidSimEngine) {
   const dust = world === 'grand_harmonic';
   const water = world === 'twin_mirrors';
   const binary = world === 'roche_slingshot';
-  const count = dust ? 340 : 160;
+  const vulcan = world === 'vulcan_caldera';
+  const borealis = world === 'borealis_fjord';
+  const count = dust ? 340 : vulcan ? 260 : borealis ? 220 : 160;
   const random = new SeededRNG(1979);
   const geo = new THREE.BufferGeometry();
   const position = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
   const size = new THREE.BufferAttribute(new Float32Array(count), 1);
   geo.setAttribute('position', position);
   geo.setAttribute('aSize', size);
-  const tint = dust ? 0xffb361 : binary ? 0xbe92ff : world === 'free_flight' ? 0xc4ffc6 : 0xb2f5ff;
+  const tint = dust
+    ? 0xffb361
+    : vulcan
+      ? 0xff6a28
+      : borealis
+        ? 0x58ffd2
+        : binary
+          ? 0xbe92ff
+          : world === 'free_flight'
+            ? 0xc4ffc6
+            : 0xb2f5ff;
   const material = new THREE.ShaderMaterial({
-    uniforms: { uColor: { value: new THREE.Color(tint) }, uDust: { value: dust ? 1 : 0 } },
+    uniforms: {
+      uColor: { value: new THREE.Color(tint) },
+      uDust: { value: dust ? 1 : vulcan ? 0.55 : 0 },
+      uGlowBoost: { value: vulcan ? 1.85 : borealis ? 1.65 : 1.45 },
+    },
     transparent: true, depthWrite: false,
     vertexShader: `
       attribute float aSize;
@@ -37,10 +53,11 @@ export function surveyScenery(sim: FluidSimEngine) {
       varying float fade;
       uniform vec3 uColor;
       uniform float uDust;
+      uniform float uGlowBoost;
       void main(){
         float r = length(gl_PointCoord - .5) * 2.;
         float core = 1. - smoothstep(0.,1.,r);
-        gl_FragColor = vec4(uColor * mix(1.45, .78, uDust), fade * core * core * .42);
+        gl_FragColor = vec4(uColor * mix(uGlowBoost, .78, uDust), fade * core * core * .42);
       }`,
   });
   const plume = new THREE.Points(geo, material);
@@ -102,14 +119,18 @@ export function surveyScenery(sim: FluidSimEngine) {
       // carries a violet plume, so the timing remains visible with the visor off.
       intensity.value = preview ? 0.76 + 0.2 * Math.cos(t * 4) : 0.93;
       glow.value.setHex(preview ? 0xffb74a
-        : f.chart.discoveries.includes(world) ? 0x65ffdf : binary ? 0xd4a2ff : 0xffdb80);
+        : f.chart.discoveries.includes(world) ? 0x65ffdf
+        : binary ? 0xd4a2ff
+        : vulcan ? 0xff7b36
+        : borealis ? 0x38f8b0
+        : 0xffdb80);
       plume.visible = !preview;
       if (preview) return;
       // Surface glint only. The submerged channel belongs to the underwater scene.
       marker.visible = !water;
       const centerY = water ? sim.terrain.waterHeightAt(target.x, target.z) + 5 : target.y;
       plume.position.set(target.x, centerY, target.z);
-      const span = dust ? 310 : water ? 22 : target.radius * 1.5;
+      const span = dust ? 310 : vulcan ? 280 : borealis ? 190 : water ? 22 : target.radius * 1.5;
       const base = water ? 0 : -span / 2;
       if (t - lastTime > 0.1 || lastIndex !== survey.index) {
         for (let j = 0; j < winds.length; j++) {
@@ -124,15 +145,15 @@ export function surveyScenery(sim: FluidSimEngine) {
         const layer = i % winds.length;
         const wind = winds[layer];
         const age = (s.phase + t / 4) % 1;
-        const travel = (age - 0.5) * (dust ? 1.8 : 3);
+        const travel = (age - 0.5) * (dust ? 1.8 : vulcan ? 2.2 : 3);
         const level = (layer + s.size) / winds.length;
-        const a = s.theta + (dust ? level * 6 + t * 1.2 : 0);
-        const r = target.radius * s.radius * (dust ? 0.18 + level * 0.64 : 0.58);
+        const a = s.theta + (dust ? level * 6 + t * 1.2 : vulcan ? level * 4.5 + t * 1.5 : borealis ? Math.sin(t * 0.8 + level * 4) * 0.8 : 0);
+        const r = target.radius * s.radius * (dust ? 0.18 + level * 0.64 : vulcan ? 0.22 + level * 0.56 : 0.58);
         const x = r * Math.cos(a) + wind.x * travel;
-        const y = base + level * span + wind.y * travel;
+        const y = base + level * span + wind.y * travel + (vulcan ? age * 28 : 0);
         const z = r * Math.sin(a) + wind.z * travel;
         position.setXYZ(i, x, water ? Math.max(-4, y) : y, z);
-        size.setX(i, (dust ? 45 : binary ? 18 : 22) * (0.45 + s.size) * Math.sin(age * Math.PI));
+        size.setX(i, (dust ? 45 : vulcan ? 26 : borealis ? 20 : binary ? 18 : 22) * (0.45 + s.size) * Math.sin(age * Math.PI));
       }
       position.needsUpdate = size.needsUpdate = true;
     },

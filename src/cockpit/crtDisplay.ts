@@ -525,7 +525,14 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0
     );
 
-    this.drawModeHeaderBar(ctx, activeMode, !!report || (radioRxActive && !recovery && !timing), tactical, beatPhase);
+    this.drawModeHeaderBar(
+      ctx,
+      activeMode,
+      !!report || (radioRxActive && !recovery && !timing),
+      tactical,
+      beatPhase,
+      craft
+    );
     const terrainWarn = data?.near ?? clearanceWarning(craft.flight,
       !!craft.aero.terrainProximityWarn || (craft.aero.agl ?? Infinity) < 12, craft);
 
@@ -617,7 +624,8 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     mode: CrtDisplayMode,
     radioRxActive: boolean,
     tactical: CrtTacticalContext | null,
-    beatPhase: number
+    beatPhase: number,
+    craft?: AircraftState
   ): void {
     ctx.fillStyle = 'rgba(3, 12, 24, 0.92)';
     ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, HEADER_H);
@@ -667,6 +675,11 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       'rgba(255, 209, 102, 0.24)'
     );
 
+    const flowChain = Math.min(
+      10,
+      Math.max(0, Math.round(craft?.aero.flowChainRank ?? craft?.flight?.flowChain ?? 0))
+    );
+    const lastSeq = (craft?.aero.lastSkillSequence ?? craft?.flight?.flowSequenceLabel ?? '').trim();
     const biteActive = (tactical?.biteTestRemaining ?? 0) > 0;
     if (biteActive) {
       const pulse = beatPhase < 0.5;
@@ -693,6 +706,31 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillStyle = '#ffe599';
       ctx.textAlign = 'center';
       ctx.fillText('VHF 243 RX', rxX + 37, HEADER_Y + 11.2);
+      ctx.textAlign = 'left';
+      if (flowChain >= 1) {
+        const cx = rxX + 78;
+        ctx.fillStyle = 'rgba(56, 248, 176, 0.24)';
+        ctx.fillRect(cx, HEADER_Y + 2, 34, HEADER_H - 4);
+        ctx.strokeStyle = '#38f8b0';
+        ctx.strokeRect(cx + 0.5, HEADER_Y + 2, 33, HEADER_H - 4);
+        ctx.fillStyle = '#d6fff0';
+        ctx.textAlign = 'center';
+        ctx.fillText(`x${flowChain}`, cx + 17, HEADER_Y + 11.2);
+        ctx.textAlign = 'left';
+      }
+    } else if (flowChain >= 1) {
+      const fx = HEADER_X + 269;
+      const fw = 140;
+      const chainLabel = lastSeq ? `CHAIN x${flowChain} · ${lastSeq}` : `KINETIC CHAIN x${flowChain}`;
+      ctx.fillStyle = 'rgba(56, 248, 176, 0.22)';
+      ctx.fillRect(fx, HEADER_Y + 1.5, fw, HEADER_H - 3);
+      ctx.strokeStyle = '#38f8b0';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(fx + 0.5, HEADER_Y + 1.5, fw - 1, HEADER_H - 3);
+      ctx.font = 'bold 8.0px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#d8fff2';
+      ctx.textAlign = 'center';
+      ctx.fillText(chainLabel, fx + fw * 0.5, HEADER_Y + 11.2, fw - 6);
       ctx.textAlign = 'left';
     }
 
@@ -2407,6 +2445,34 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     ctx.textAlign = 'left';
 
     // Optimal Tangent Heading, Circular Orbital Speed Vc, Binary Tidal & Surface Clearance
+    const karmanFrac = clamp(
+      craft.aero.karmanFraction ??
+        (craft.flight?.karmanAltitudeM ? craft.pos.y / Math.max(1, craft.flight.karmanAltitudeM) : 0),
+      0,
+      1.5
+    );
+    const karmanPct = Math.round(clamp(karmanFrac, 0, 1) * 100);
+    const maxQ = clamp(craft.aero.maxQFactor ?? craft.flight?.maxQFactor ?? 0, 0, 1);
+    const reentryHeat = clamp(craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0, 0, 1);
+    const lockedTarget = craft.flight?.targetWorld ?? craft.flight?.destination ?? null;
+    const targetName = lockedTarget
+      ? lockedTarget === 'vulcan_caldera'
+        ? 'VULCAN'
+        : lockedTarget === 'borealis_fjord'
+          ? 'BOREALIS'
+          : lockedTarget === 'twin_mirrors'
+            ? 'PELAGIA'
+            : lockedTarget === 'roche_slingshot'
+              ? 'ORION'
+              : lockedTarget === 'grand_harmonic'
+                ? 'SAHARA'
+                : lockedTarget === 'velvet_shear'
+                  ? 'CALYPSO'
+                  : lockedTarget === 'calibration'
+                    ? 'AURELIA'
+                    : 'GAIA'
+      : null;
+
     ctx.font = 'bold 9.0px ui-monospace, SFMono-Regular, monospace';
     if (domBody && hasTangentSolution) {
       const surfClr = Math.max(0, Math.round(domDist - domBody.radius));
@@ -2417,26 +2483,42 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       ctx.fillText(`OPT HDG ${formatBearing3(optTangentHdg)}°${vcTag}`, pX + 6, pY + 47);
       ctx.fillStyle = '#ffe599';
       ctx.textAlign = 'right';
-      ctx.fillText(`CLR ${surfClr}M`, pX + pW - 6, pY + 47);
+      ctx.fillText(
+        targetName ? `TGT ${targetName} • K${karmanPct}%` : `CLR ${surfClr}M • K${karmanPct}%`,
+        pX + pW - 6,
+        pY + 47
+      );
       ctx.textAlign = 'left';
 
       ctx.font = '8.0px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
+      ctx.fillStyle = reentryHeat > 0.25 ? '#ff9f1c' : 'rgba(158, 239, 255, 0.80)';
       ctx.fillText(
-        `${domBody.name.toUpperCase()} • SKIM + [CTRL/RMB] BOOST${tidalTag}`,
+        `MAX-Q ${Math.round(maxQ * 100)}% • HEAT ${Math.round(reentryHeat * 100)}% • ${domBody.name.toUpperCase()}${tidalTag}`,
         pX + 6,
-        pY + 60
+        pY + 60,
+        pW - 12
       );
     } else {
-      ctx.fillStyle = 'rgba(158, 239, 255, 0.78)';
+      ctx.fillStyle = targetName ? '#38f8b0' : 'rgba(158, 239, 255, 0.82)';
       ctx.fillText(
-        `ALT ${Math.round(craft.pos.y)}M • LOC-G ${localG.toFixed(2)}g`,
+        targetName
+          ? `TGT ${targetName} • BRK ${Math.round(clamp(craft.flight?.breakoutProgress ?? craft.flight?.transit ?? 0, 0, 1) * 100)}%`
+          : `KARMAN ${karmanPct}% • ALT ${Math.round(craft.pos.y)}M`,
         pX + 6,
-        pY + 48
+        pY + 47
       );
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffe599';
+      ctx.fillText(`KARM ${karmanPct}%`, pX + pW - 6, pY + 47);
+      ctx.textAlign = 'left';
       ctx.font = '8px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillStyle = 'rgba(255, 224, 148, 0.72)';
-      ctx.fillText('VISIT ROCHE / CALYPSO / PELAGIA / SAHARA', pX + 6, pY + 60);
+      ctx.fillStyle = reentryHeat > 0.25 ? '#ff9f1c' : 'rgba(255, 224, 148, 0.78)';
+      ctx.fillText(
+        `MAX-Q ${Math.round(maxQ * 100)}% • HEAT ${Math.round(reentryHeat * 100)}% • g=${localG.toFixed(2)}`,
+        pX + 6,
+        pY + 60,
+        pW - 12
+      );
     }
   }
 
@@ -2669,6 +2751,111 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
                 : `LAW:${lawShort} I${iasKt}`;
         ctx.fillText(leftTag, x + 9, y + 121);
         ctx.fillStyle = thr > 0.85 || cruiseLatch ? '#ffd166' : '#00f5ff';
+        ctx.textAlign = 'right';
+        ctx.fillText(`THR ${Math.round(thr * 100)}%`, x + w - 9, y + 121);
+        ctx.textAlign = 'left';
+      }
+    } else if (craft.tier === 'chronos_dart') {
+      ctx.fillStyle = '#38f8b0';
+      ctx.fillText('CHRONOS-X WAVERIDER', x + 9, y + 13);
+      ctx.font = 'bold 8.5px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#00f5ff';
+      ctx.textAlign = 'right';
+      ctx.fillText(`M${machNum.toFixed(2)}`, x + w - 9, y + 13);
+      ctx.textAlign = 'left';
+
+      const cxW = x + w * 0.5;
+      const cyW = y + 66;
+      const shock = clamp(craft.aero.shockCompression ?? (machNum > 0.62 ? (machNum - 0.55) * 1.4 : craft.controls.signature ?? 0), 0, 1);
+      const foil = clamp(craft.aero.hydrofoilTrim ?? (craft.aero.overWater ? craft.controls.signature ?? 0 : 0), 0, 1);
+      const suction = clamp(craft.aero.boundaryLayerSuction ?? (craft.upgrades.laminarBoundaryPump ? 0.85 : 0), 0, 1);
+      const aoaDeg = Math.round((craft.aero.alpha * 180) / Math.PI);
+
+      // Emerald-cyan shock-compression sweep arc + Mach wave chevron
+      ctx.strokeStyle = 'rgba(56, 248, 176, 0.16)';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cxW, cyW, 38, Math.PI * 0.9, Math.PI * 2.1);
+      ctx.stroke();
+
+      ctx.strokeStyle = shock > 0.55 ? '#38f8b0' : '#00f5ff';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cxW, cyW, 38, Math.PI * 0.9, Math.PI * (0.9 + 1.2 * shock));
+      ctx.stroke();
+
+      // Inner Mach cone angle chevron (narrows as Mach rises)
+      const coneHalfAng = clamp(0.88 / Math.max(0.75, machNum + 0.35), 0.28, 0.88);
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cxW - Math.sin(coneHalfAng) * 28, cyW + 18);
+      ctx.lineTo(cxW, cyW - 18);
+      ctx.lineTo(cxW + Math.sin(coneHalfAng) * 28, cyW + 18);
+      ctx.stroke();
+
+      // Central shock % readout
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#d8fff2';
+      ctx.font = 'bold 10px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(`SHK ${Math.round(shock * 100)}%`, cxW, cyW + 4);
+      ctx.font = 'bold 7.6px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#9eefff';
+      ctx.fillText(`AOA ${aoaDeg >= 0 ? '+' : ''}${aoaDeg}°`, cxW, cyW + 15);
+      ctx.textAlign = 'left';
+
+      // Compact Hydrofoil Trim & Boundary-Layer Suction bars
+      ctx.font = 'bold 8.2px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillStyle = '#00f5ff';
+      ctx.fillText(`FOIL ${Math.round(foil * 100)}%`, x + 9, y + 96);
+      ctx.fillStyle = 'rgba(0, 245, 255, 0.16)';
+      ctx.fillRect(x + 62, y + 89, 54, 6);
+      ctx.fillStyle = '#00f5ff';
+      ctx.fillRect(x + 62, y + 89, 54 * foil, 6);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffd166';
+      ctx.fillText(`G:${(craft.aero.gLoad ?? 1).toFixed(1)}`, x + w - 9, y + 96);
+      ctx.textAlign = 'left';
+
+      const pumpOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
+      ctx.fillStyle = pumpOn ? '#38f8b0' : 'rgba(158, 239, 255, 0.65)';
+      ctx.fillText(pumpOn ? `BLC ON ${Math.round(suction * 100)}%` : 'BLC STBY', x + 9, y + 107);
+      ctx.fillStyle = 'rgba(56, 248, 176, 0.15)';
+      ctx.fillRect(x + 76, y + 100, w - 85, 6);
+      ctx.fillStyle = pumpOn ? '#38f8b0' : 'rgba(120, 175, 195, 0.45)';
+      ctx.fillRect(x + 76, y + 100, (w - 85) * suction, 6);
+
+      if (isGliding) {
+        const glideTag =
+          pitotIce > 0.25
+            ? 'GLIDE • PITOT ICE!'
+            : antiIceOn
+              ? `GLIDE • DE-ICE · ${lawShort}`
+              : `GLIDE • LAW:${lawShort}`;
+        this.drawGlideBanner(
+          ctx,
+          x + 9,
+          y + 109,
+          w - 18,
+          15,
+          beatPhase,
+          glideTag,
+          pitotIce > 0.25 ? '#ff9f1c' : '#38f8b0'
+        );
+      } else {
+        ctx.font = 'bold 9px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillStyle = pitotIce > 0.25 ? '#ff9f1c' : antiIceOn ? '#42ffd2' : lawColor;
+        const leftTag =
+          pitotIce > 0.25
+            ? 'PITOT ICE!'
+            : antiIceOn
+              ? `DE-ICE • ${lawShort}`
+              : cruiseLatch
+                ? `CRS • ${lawShort}`
+                : `LAW:${lawShort} I${iasKt}`;
+        ctx.fillText(leftTag, x + 9, y + 121);
+        ctx.fillStyle = thr > 0.85 || cruiseLatch ? '#ffd166' : '#38f8b0';
         ctx.textAlign = 'right';
         ctx.fillText(`THR ${Math.round(thr * 100)}%`, x + w - 9, y + 121);
         ctx.textAlign = 'left';

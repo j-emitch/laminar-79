@@ -11,6 +11,7 @@ export class RadioCaption {
   private world?: FlightState['world'];
   private medium?: FlightState['medium'];
   private destination?: FlightState['destination'];
+  private targetWorld?: FlightState['targetWorld'];
   private cue?: string;
   private passage: 'local' | 'transit' | 'crossing' = 'local';
   private fresh = false;
@@ -72,7 +73,8 @@ export class RadioCaption {
     // Physics can queue a new arrival or bearing before this frame's first HUD update.
     // Bind that caption to the new context, then invalidate on subsequent changes.
     if (this.pages.length && !this.fresh && (passage !== this.passage || flight?.world !== this.world ||
-        flight?.medium !== this.medium || flight?.destination !== this.destination || flight?.cue !== this.cue)) {
+        flight?.medium !== this.medium || flight?.destination !== this.destination ||
+        flight?.targetWorld !== this.targetWorld || flight?.cue !== this.cue)) {
       this.clear();
     }
     this.fresh = false;
@@ -80,6 +82,7 @@ export class RadioCaption {
     this.world = flight?.world;
     this.medium = flight?.medium;
     this.destination = flight?.destination;
+    this.targetWorld = flight?.targetWorld;
     this.cue = flight?.cue;
     if (!this.pages.length) return '';
     this.elapsed += dt;

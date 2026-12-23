@@ -12,10 +12,12 @@
  */
 
 import * as THREE from 'three';
+import { assertNever } from '../sim/craftSpecs';
 import { clamp, smoothstep } from '../sim/math';
 import type { AircraftState, CraftTierId, SurfaceWakeKind } from '../sim/types';
 
 const MAX_WAKE_PUFFS = 144;
+const KINETIC_STREAK_COUNT = 48;
 
 const VAPOR_CONE_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -312,14 +314,28 @@ function buildSaucerRimVaporGeometry(side: -1 | 1): THREE.BufferGeometry {
 export class AeroVisualsSystem {
   public readonly craftVaporGroup = new THREE.Group();
   public readonly surfaceWakeGroup = new THREE.Group();
+  public readonly kineticStreaksGroup = new THREE.Group();
 
-  // Tier 1 & Tier 3 wing-root-hinged vapor pivots (exact cockpitBuilder wing hinge alignment)
+  // Tier 1, Tier 3 & Tier 4 wing-root-hinged vapor pivots (exact cockpitBuilder wing hinge alignment)
   private readonly t1LeftPivot = new THREE.Group();
   private readonly t1RightPivot = new THREE.Group();
   private readonly t3LeftPivot = new THREE.Group();
   private readonly t3RightPivot = new THREE.Group();
+  private readonly t4LeftPivot = new THREE.Group();
+  private readonly t4RightPivot = new THREE.Group();
   // Tier 2 rigid rim pivot matching cockpitBuilder saucer rim roll-flex
   private readonly t2RimPivot = new THREE.Group();
+
+  private readonly streakGeo: THREE.BufferGeometry;
+  private readonly streakMat: THREE.LineBasicMaterial;
+  private readonly streakLines: THREE.LineSegments;
+  private readonly streakPosArr = new Float32Array(KINETIC_STREAK_COUNT * 2 * 3);
+  private readonly streakColArr = new Float32Array(KINETIC_STREAK_COUNT * 2 * 3);
+  private readonly streakAngles = new Float32Array(KINETIC_STREAK_COUNT);
+  private readonly streakRadii = new Float32Array(KINETIC_STREAK_COUNT);
+  private readonly streakPhases = new Float32Array(KINETIC_STREAK_COUNT);
+  private readonly streakSpeeds = new Float32Array(KINETIC_STREAK_COUNT);
+  private streakIntensitySmooth = 0;
 
   private readonly vaporGeometries: THREE.BufferGeometry[] = [];
   private readonly leftUniforms: VaporUniformSet;
@@ -355,6 +371,7 @@ export class AeroVisualsSystem {
   constructor() {
     this.craftVaporGroup.name = 'AeroVaporCones';
     this.surfaceWakeGroup.name = 'SurfaceDownwashWakes';
+    this.kineticStreaksGroup.name = 'PeripheralKineticStreaks';
 
     this.leftUniforms = {
       uFlowPhase: { value: 0 },
@@ -436,13 +453,60 @@ export class AeroVisualsSystem {
     t2RightMesh.renderOrder = 3;
     this.t2RimPivot.add(t2LeftMesh, t2RightMesh);
 
+    // Tier 4 Chronos-X forward-swept LEX / wingtip vapor sheets (leading edge sweeps forward outboard!)
+    const t4LeftGeo = buildWingVaporGeometry(-1, 3.05, -0.92, -1.48, 0.72, 0.14, 0.20);
+    const t4RightGeo = buildWingVaporGeometry(1, 3.05, -0.92, -1.48, 0.72, 0.14, 0.20);
+    this.vaporGeometries.push(t4LeftGeo, t4RightGeo);
+    const t4LeftMesh = new THREE.Mesh(t4LeftGeo, this.leftVaporMat);
+    const t4RightMesh = new THREE.Mesh(t4RightGeo, this.rightVaporMat);
+    t4LeftMesh.frustumCulled = false;
+    t4RightMesh.frustumCulled = false;
+    t4LeftMesh.renderOrder = 3;
+    t4RightMesh.renderOrder = 3;
+    this.t4LeftPivot.position.set(-1.02, -0.32, -0.22);
+    this.t4RightPivot.position.set(1.02, -0.32, -0.22);
+    this.t4LeftPivot.rotation.z = -0.025;
+    this.t4RightPivot.rotation.z = 0.025;
+    this.t4LeftPivot.add(t4LeftMesh);
+    this.t4RightPivot.add(t4RightMesh);
+
     this.craftVaporGroup.add(
       this.t1LeftPivot,
       this.t1RightPivot,
       this.t2RimPivot,
       this.t3LeftPivot,
-      this.t3RightPivot
+      this.t3RightPivot,
+      this.t4LeftPivot,
+      this.t4RightPivot
     );
+
+    // Subtle peripheral kinetic Mach / speed-line streaks (outer cylinder only -> zero HUD clutter!)
+    let sRng = 0x79c0d1 >>> 0;
+    const nextSRand = (): number => {
+      sRng = (Math.imul(sRng, 1664525) + 1013904223) >>> 0;
+      return sRng / 4294967296;
+    };
+    for (let i = 0; i < KINETIC_STREAK_COUNT; i++) {
+      this.streakAngles[i] = (i / KINETIC_STREAK_COUNT) * Math.PI * 2 + (nextSRand() - 0.5) * 0.18;
+      this.streakRadii[i] = 4.5 + nextSRand() * 4.2;
+      this.streakPhases[i] = nextSRand();
+      this.streakSpeeds[i] = 0.8 + nextSRand() * 0.9;
+    }
+    this.streakGeo = new THREE.BufferGeometry();
+    this.streakGeo.setAttribute('position', new THREE.BufferAttribute(this.streakPosArr, 3));
+    this.streakGeo.setAttribute('color', new THREE.BufferAttribute(this.streakColArr, 3));
+    this.streakMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.streakLines = new THREE.LineSegments(this.streakGeo, this.streakMat);
+    this.streakLines.frustumCulled = false;
+    this.streakLines.renderOrder = 6;
+    this.kineticStreaksGroup.visible = false;
+    this.kineticStreaksGroup.add(this.streakLines);
 
     // Volumetric ground-effect downwash surface wake pool (single InstancedMesh draw call)
     this.wakeGeo = new THREE.SphereGeometry(1.0, 9, 7);
@@ -526,6 +590,8 @@ export class AeroVisualsSystem {
     this.wakeAlphaAttr.needsUpdate = true;
     this.wakeMesh.instanceMatrix.needsUpdate = true;
     this.wakeMesh.visible = false;
+    this.streakIntensitySmooth = 0;
+    this.kineticStreaksGroup.visible = false;
   }
 
   public update(
@@ -554,19 +620,29 @@ export class AeroVisualsSystem {
     const showCones = cond > 0.015;
     this.craftVaporGroup.visible = showCones;
     if (showCones) {
-      // Exact cockpitBuilder dihedral & flex match per craft tier!
-      if (this.currentTier === 'velvet_saucer') {
-        this.t2RimPivot.rotation.z = clamp(
-          (bendR - bendL) * 0.45 + (fltR - fltL) * 0.6,
-          -0.04,
-          0.04
-        );
-      } else if (this.currentTier === 'stardust') {
-        this.t3LeftPivot.rotation.z = -0.04 - (bendL + fltL);
-        this.t3RightPivot.rotation.z = 0.04 + (bendR + fltR);
-      } else {
-        this.t1LeftPivot.rotation.z = -0.065 - (bendL + fltL);
-        this.t1RightPivot.rotation.z = 0.065 + (bendR + fltR);
+      // Exact cockpitBuilder dihedral & flex match per craft tier (exhaustive!)
+      switch (this.currentTier) {
+        case 'sol_drifter':
+          this.t1LeftPivot.rotation.z = -0.065 - (bendL + fltL);
+          this.t1RightPivot.rotation.z = 0.065 + (bendR + fltR);
+          break;
+        case 'velvet_saucer':
+          this.t2RimPivot.rotation.z = clamp(
+            (bendR - bendL) * 0.45 + (fltR - fltL) * 0.6,
+            -0.04,
+            0.04
+          );
+          break;
+        case 'stardust':
+          this.t3LeftPivot.rotation.z = -0.04 - (bendL + fltL);
+          this.t3RightPivot.rotation.z = 0.04 + (bendR + fltR);
+          break;
+        case 'chronos_dart':
+          this.t4LeftPivot.rotation.z = -0.025 - (bendL + fltL) * 0.85;
+          this.t4RightPivot.rotation.z = 0.025 + (bendR + fltR) * 0.85;
+          break;
+        default:
+          assertNever(this.currentTier, 'AeroVisualsSystem.update');
       }
 
       this.leftUniforms.uFlowPhase.value = this.flowPhase;
@@ -580,6 +656,68 @@ export class AeroVisualsSystem {
       this.rightUniforms.uSpanFrac.value = spanFrac;
       this.rightUniforms.uSepX.value = rightSep;
       this.rightUniforms.uSunTint.value.copy(sunColor);
+    }
+
+    // 1B. Subtle Peripheral Kinetic Mach / Speed-Line Streaks (Apex sensation, visible in Pure Flow, zero GC!)
+    const speedFrac = smoothstep(72, 165, player.aero.airspeed);
+    const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
+    const chainNorm = clamp((player.aero.flowChainRank ?? 0) / 5, 0, 1);
+    const reentryGlow = clamp(player.aero.reentryHeatFactor ?? 0, 0, 1);
+    const targetStreak = clamp(speedFrac * 0.55 + whipPulse * 0.55 + chainNorm * 0.35 + reentryGlow * 0.45, 0, 1);
+    this.streakIntensitySmooth += (targetStreak - this.streakIntensitySmooth) * Math.min(1, safeDt * 7.5);
+    if (this.streakIntensitySmooth > 0.02) {
+      this.kineticStreaksGroup.visible = true;
+      const posArr = this.streakPosArr;
+      const colArr = this.streakColArr;
+      const travelRate = 1.4 + speedFrac * 2.6 + whipPulse * 1.8;
+      // Color grammar: crisp laminar cyan -> emerald (Chronos) -> golden chain -> warm reentry amber
+      let cr = 0.24;
+      let cg = 0.92;
+      let cb = 1.0;
+      if (reentryGlow > 0.25) {
+        cr = 1.0;
+        cg = 0.56;
+        cb = 0.22;
+      } else if (chainNorm > 0.4 || whipPulse > 0.35) {
+        cr = 1.0;
+        cg = 0.84;
+        cb = 0.42;
+      } else if (this.currentTier === 'chronos_dart') {
+        cr = 0.22;
+        cg = 0.97;
+        cb = 0.69;
+      }
+      const lenBase = 2.6 + speedFrac * 4.4 + whipPulse * 3.2;
+      for (let i = 0; i < KINETIC_STREAK_COUNT; i++) {
+        let ph = this.streakPhases[i] + safeDt * travelRate * this.streakSpeeds[i];
+        if (ph > 1) ph -= Math.floor(ph);
+        this.streakPhases[i] = ph;
+        const ang = this.streakAngles[i];
+        const rad = this.streakRadii[i] * (1.0 - whipPulse * 0.14);
+        const sx = Math.cos(ang) * rad;
+        const sy = Math.sin(ang) * rad * 0.68;
+        const zHead = -18 + ph * 26;
+        const sLen = lenBase * (0.65 + 0.55 * (i % 3 === 0 ? 1 : 0.45));
+        const base = i * 6;
+        posArr[base] = sx;
+        posArr[base + 1] = sy;
+        posArr[base + 2] = zHead;
+        posArr[base + 3] = sx * 1.04;
+        posArr[base + 4] = sy * 1.04;
+        posArr[base + 5] = zHead + sLen;
+
+        const env = Math.sin(ph * Math.PI) * this.streakIntensitySmooth * 0.58;
+        colArr[base] = cr * env;
+        colArr[base + 1] = cg * env;
+        colArr[base + 2] = cb * env;
+        colArr[base + 3] = cr * env * 0.08;
+        colArr[base + 4] = cg * env * 0.08;
+        colArr[base + 5] = cb * env * 0.08;
+      }
+      (this.streakGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.streakGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+    } else {
+      this.kineticStreaksGroup.visible = false;
     }
 
     // 2. Teleport check for world-space wake puffs
@@ -707,19 +845,39 @@ export class AeroVisualsSystem {
     }
     this.leftVaporMat.dispose();
     this.rightVaporMat.dispose();
+    this.streakGeo.dispose();
+    this.streakMat.dispose();
     this.wakeGeo.dispose();
     this.wakeMat.dispose();
   }
 
   private applyTierVisibility(tier: CraftTierId): void {
-    const isT1 = tier === 'sol_drifter';
-    const isT2 = tier === 'velvet_saucer';
-    const isT3 = tier === 'stardust';
-    this.t1LeftPivot.visible = isT1;
-    this.t1RightPivot.visible = isT1;
-    this.t2RimPivot.visible = isT2;
-    this.t3LeftPivot.visible = isT3;
-    this.t3RightPivot.visible = isT3;
+    this.t1LeftPivot.visible = false;
+    this.t1RightPivot.visible = false;
+    this.t2RimPivot.visible = false;
+    this.t3LeftPivot.visible = false;
+    this.t3RightPivot.visible = false;
+    this.t4LeftPivot.visible = false;
+    this.t4RightPivot.visible = false;
+    switch (tier) {
+      case 'sol_drifter':
+        this.t1LeftPivot.visible = true;
+        this.t1RightPivot.visible = true;
+        break;
+      case 'velvet_saucer':
+        this.t2RimPivot.visible = true;
+        break;
+      case 'stardust':
+        this.t3LeftPivot.visible = true;
+        this.t3RightPivot.visible = true;
+        break;
+      case 'chronos_dart':
+        this.t4LeftPivot.visible = true;
+        this.t4RightPivot.visible = true;
+        break;
+      default:
+        assertNever(tier, 'AeroVisualsSystem.applyTierVisibility');
+    }
   }
 
   private nextRand(): number {

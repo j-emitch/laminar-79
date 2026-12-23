@@ -315,7 +315,7 @@ describe('practice approaches', () => {
     const gate = ENCOUNTERS[0].calibrationRings![1].instructorPrompt!;
     expect(gate).toMatch(/bank right/i);
     expect(gate).not.toMatch(/salute/i);
-    expect(hangarProgress(readFlightChart(null), true)).toMatch(/0\/6 DISCOVERIES.*0\/3 QUALIFICATIONS/);
+    expect(hangarProgress(readFlightChart(null), true)).toMatch(/0\/8 DISCOVERIES.*0\/3 QUALIFICATIONS/);
     expect(hangarProgress(readFlightChart(null), true)).toContain('pull W');
     expect(hangarProgress(readFlightChart({ qualifications: ['ridge'] }), false)).toContain('Pelagia');
     expect(hangarProgress(readFlightChart({ qualifications: ['ridge', 'breach', 'binary'] }), false))

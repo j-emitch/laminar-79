@@ -163,6 +163,8 @@ interface SharedEnvUniforms {
   cloudDensity: number;
   cloudBaseY: number;
   waterLevel: number;
+  auroraIntensity: number;
+  emberIntensity: number;
   fallbackShadowTex: THREE.DataTexture;
 }
 
@@ -188,6 +190,8 @@ function createSharedEnvUniforms(
     cloudDensity: climate.cloudDensity,
     cloudBaseY: climate.cloudBaseY,
     waterLevel,
+    auroraIntensity: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0,
+    emberIntensity: (climate as { emberIntensity?: number }).emberIntensity ?? 0,
     fallbackShadowTex,
   };
 }
@@ -266,6 +270,8 @@ function createGeologicalLandmarkMaterial(
     uSunShadowMap: { value: env.fallbackShadowTex },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uAuroraIntensity: { value: env.auroraIntensity },
+    uEmberIntensity: { value: env.emberIntensity },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -308,6 +314,8 @@ function createGeologicalLandmarkMaterial(
       uniform float uHumidity;
       uniform float uCloudDensity;
       uniform float uCloudBaseY;
+      uniform float uAuroraIntensity;
+      uniform float uEmberIntensity;
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
@@ -603,10 +611,11 @@ function createGeologicalLandmarkMaterial(
           specStrength = 0.08;
 
           // Deep glowing geothermal magma fissures inside the sunken caldera bowl (vPart > 0.55)
-          float fissureCrack = smoothstep(0.70, 0.95, triCrag(vWorldPos * 1.15, triW, 0.14));
+          float fissureCrack = smoothstep(0.60, 0.94, triCrag(vWorldPos * 1.15, triW, 0.14));
           float pulse = 0.78 + 0.22 * sin(uTime * 1.35 + broadN * 6.283);
-          float magmaMask = smoothstep(0.45, 0.92, vPart) * fissureCrack;
-          extraGlow = mix(vec3(0.85, 0.16, 0.02), vec3(1.18, 0.46, 0.08), fissureCrack) * magmaMask * pulse;
+          float emberBoost = 1.0 + uEmberIntensity * 1.15;
+          float magmaMask = smoothstep(0.32, 0.90, vPart) * fissureCrack;
+          extraGlow = mix(vec3(0.95, 0.20, 0.02), vec3(1.38, 0.56, 0.10), fissureCrack) * magmaMask * pulse * emberBoost;
           derivHeight = triFracture * 0.6 + triFine * 0.4;
           derivStrength = 0.26;
         }
@@ -643,10 +652,18 @@ function createGeologicalLandmarkMaterial(
         lit += mix(uSkyHorizon, uHazeColor, 0.45) * fresnel * fresnelBoost * ao;
         lit += waterBounceLight * (0.14 + 0.24 * fresnel);
 
-        // Glacial ice internal forward-scattered turquoise subsurface radiance
+        // Glacial ice internal forward-scattered turquoise subsurface radiance & Borealis aurora rim shimmer
         if (sssWeight > 0.01) {
           float backScatter = pow(max(dot(viewDir, uSunDir), 0.0), 2.8) * 0.55 + (1.0 - ndl) * 0.32;
           lit += sssTint * sssWeight * backScatter * uSunColor * (0.45 + 0.55 * totalSunVis);
+        }
+        if (uAuroraIntensity > 0.01 && uStyle < 0.5) {
+          float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.015 + uTime * 0.45 + sin(vWorldPos.z * 0.012));
+          vec3 aurCol = mix(vec3(0.10, 0.94, 0.62), vec3(0.54, 0.24, 0.96), aurWave);
+          lit += aurCol * (0.20 + 0.48 * fresnel + 0.28 * max(N.y, 0.0)) * uAuroraIntensity * 0.34;
+        }
+        if (uEmberIntensity > 0.01 && uStyle > 3.5) {
+          lit += vec3(0.95, 0.34, 0.08) * (0.25 + 0.75 * smoothstep(0.35, -0.5, N.y)) * uEmberIntensity * 0.24 * vPart;
         }
 
         // Crisp Exponential Valley Mist & Aerial Perspective (onset > 200m, matching terrain!)
@@ -4879,7 +4896,59 @@ function buildVolcanoVentLandmark(
   calderaMesh.receiveShadow = true;
   root.add(calderaMesh);
 
-  // 2. Tall, Billowing, Sunlit White-Amber Geothermal Steam Plumes (48 smooth INDEXED spheres!)
+  // 1B. Cleanly grounded glowing molten magma pool seated inside the sunken caldera throat
+  const throatRadius = rimR * 0.56;
+  const centerGroundY = terrain.heightAt(lm.pos.x, lm.pos.z) - lm.pos.y;
+  const magmaPoolY = Math.max(centerGroundY + 3.2, env.waterLevel - lm.pos.y + 1.4);
+  const magmaDiscGeo = new THREE.CircleGeometry(throatRadius, 36);
+  const magmaUniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uEmberBoost: { value: 1.0 + env.emberIntensity * 0.85 },
+  };
+  const magmaMat = new THREE.ShaderMaterial({
+    fog: false,
+    uniforms: magmaUniforms,
+    vertexShader: /* glsl */ `
+      varying vec2 vLocal;
+      varying vec3 vWorldPos;
+      void main() {
+        vLocal = position.xy;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uEmberBoost;
+      varying vec2 vLocal;
+      varying vec3 vWorldPos;
+      ${NOISE_GLSL}
+      void main() {
+        float r = length(vLocal) / ${throatRadius.toFixed(2)};
+        vec2 uv = vLocal * 0.065;
+        float warp = fbm2Fast(uv * 1.3 + vec2(uTime * 0.06, -uTime * 0.04));
+        float crust = ridgedNoise2(uv * 2.4 + vec2(warp * 1.8 - uTime * 0.05, uTime * 0.04));
+        float hotCrack = smoothstep(0.46, 0.90, crust + (1.0 - r) * 0.25);
+        float pulse = 0.82 + 0.18 * sin(uTime * 1.7 + r * 5.0);
+        vec3 darkCrust = vec3(0.06, 0.03, 0.025);
+        vec3 crimson = vec3(0.92, 0.16, 0.02);
+        vec3 moltenGold = vec3(1.42, 0.72, 0.14);
+        vec3 lavaCol = mix(darkCrust, mix(crimson, moltenGold, hotCrack * hotCrack), hotCrack);
+        float edgeFade = 1.0 - smoothstep(0.76, 1.0, r);
+        vec3 finalCol = mix(darkCrust, lavaCol * pulse * uEmberBoost, edgeFade);
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+  });
+  const magmaDisc = new THREE.Mesh(magmaDiscGeo, magmaMat);
+  magmaDisc.rotation.x = -Math.PI * 0.5;
+  magmaDisc.position.y = magmaPoolY;
+  root.add(magmaDisc);
+  disposables.push(magmaDiscGeo, magmaMat);
+  timeUniforms.push(magmaUniforms);
+
+  // 2. Tall, Billowing Geothermal Steam / Volcanic Ash Plumes (48 smooth INDEXED spheres!)
   const puffCount = 48;
   const puffGeo = new THREE.SphereGeometry(1.0, 22, 16);
   const aOrigin = new Float32Array(puffCount * 4); // lx, ly, lz, baseRadius
@@ -4891,11 +4960,11 @@ function buildVolcanoVentLandmark(
     const rad = Math.sqrt(rng()) * rimR * 0.42;
     const i4 = i * 4;
     aOrigin[i4] = Math.cos(ang) * rad;
-    aOrigin[i4 + 1] = 2.0 + rng() * 8.0;
+    aOrigin[i4 + 1] = magmaPoolY + 1.5 + rng() * 6.0;
     aOrigin[i4 + 2] = Math.sin(ang) * rad;
     aOrigin[i4 + 3] = 14.0 + rng() * 14.0; // base radius at throat
 
-    // Rise 240..360m right up into Pelagia-54's cumulus cloud deck with prevailing trade-wind drift!
+    // Rise 240..360m up into the deck with prevailing wind drift!
     aMotion[i4] = 245.0 + rng() * 115.0;
     aMotion[i4 + 1] = 68.0 + rng() * 64.0;
     aMotion[i4 + 2] = 38.0 + rng() * 52.0;
@@ -4918,6 +4987,7 @@ function buildVolcanoVentLandmark(
     uSkyZenith: { value: env.skyZenith.clone() },
     uHazeColor: { value: env.hazeColor.clone() },
     uHazeDensity: { value: env.hazeDensity },
+    uAshFactor: { value: clamp(env.emberIntensity, 0, 1) },
   };
 
   const steamMat = new THREE.ShaderMaterial({
@@ -4974,6 +5044,7 @@ function buildVolcanoVentLandmark(
       uniform vec3 uSkyZenith;
       uniform vec3 uHazeColor;
       uniform float uHazeDensity;
+      uniform float uAshFactor;
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
@@ -5002,21 +5073,23 @@ function buildVolcanoVentLandmark(
         float sunLit = smoothstep(-0.38, 0.86, dot(N, uSunDir) + (billowA - 0.5) * 0.42);
         float silverRim = pow(max(dot(-V, uSunDir), 0.0), 4.5) * 0.32 * pow(1.0 - ndotv, 1.6);
 
-        // Sunlit warm white-amber billowing steam with subtle geothermal glow near the crater throat!
+        // Sunlit steam OR dramatic dark billowing volcanic ash plume under-lit by magma glow!
         vec3 coolShadow = mix(uSkyZenith * 0.38 + vec3(0.24, 0.28, 0.34), uHazeColor * 0.72, 0.45);
+        coolShadow = mix(coolShadow, vec3(0.06, 0.05, 0.055), uAshFactor * 0.85);
         vec3 sunlitSteam = mix(vec3(0.96, 0.94, 0.90), uSunColor * 1.06, 0.52);
-        vec3 col = mix(coolShadow, sunlitSteam, 0.28 + 0.72 * sunLit) + uSunColor * silverRim;
+        sunlitSteam = mix(sunlitSteam, vec3(0.24, 0.19, 0.17), uAshFactor * 0.78);
+        vec3 col = mix(coolShadow, sunlitSteam, 0.28 + 0.72 * sunLit) + uSunColor * silverRim * (1.0 - uAshFactor * 0.55);
 
-        // Warm geothermal amber under-scatter on low steam puffs emerging directly out of the caldera!
-        float throatGlow = (1.0 - smoothstep(0.0, 0.28, vLife)) * smoothstep(0.25, -0.75, N.y);
-        col += vec3(0.95, 0.36, 0.08) * throatGlow * 0.48;
+        // Fiery molten under-scatter lighting the lower ash/steam plume straight out of the caldera!
+        float throatGlow = (1.0 - smoothstep(0.0, mix(0.28, 0.48, uAshFactor), vLife)) * smoothstep(0.32, -0.75, N.y);
+        col += vec3(1.18, 0.38, 0.08) * throatGlow * (0.48 + uAshFactor * 0.92);
 
         float effDist = max(0.0, distToCam - 220.0);
         float fogF = clamp(1.0 - exp(-effDist * uHazeDensity * 0.88), 0.0, 0.86);
         col = mix(col, uHazeColor, fogF * 0.78);
         col = min(col, vec3(0.93));
 
-        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity * 0.62, 0.0, 0.64);
+        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity * (0.62 + uAshFactor * 0.18), 0.0, 0.74);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -5034,6 +5107,66 @@ function buildVolcanoVentLandmark(
   }
   steamMesh.instanceMatrix.needsUpdate = true;
   root.add(steamMesh);
+
+  // 3. Rising glowing volcanic ember sparks swirling up out of the caldera throat
+  const emberCount = 36;
+  const emberGeo = new THREE.SphereGeometry(0.95, 8, 6);
+  const aEmberSeed = new Float32Array(emberCount * 4);
+  for (let i = 0; i < emberCount; i++) {
+    const i4 = i * 4;
+    aEmberSeed[i4] = rng() * Math.PI * 2; // angle
+    aEmberSeed[i4 + 1] = 0.15 + rng() * 0.85; // radial frac
+    aEmberSeed[i4 + 2] = rng(); // phase
+    aEmberSeed[i4 + 3] = 0.11 + rng() * 0.12; // rise speed
+  }
+  emberGeo.setAttribute('aEmberSeed', new THREE.InstancedBufferAttribute(aEmberSeed, 4));
+  const emberUniforms: Record<string, THREE.IUniform> = {
+    uTime: { value: 0 },
+    uBaseY: { value: magmaPoolY + 2.0 },
+    uThroatR: { value: throatRadius * 0.85 },
+  };
+  const emberMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+    uniforms: emberUniforms,
+    vertexShader: /* glsl */ `
+      attribute vec4 aEmberSeed;
+      uniform float uTime;
+      uniform float uBaseY;
+      uniform float uThroatR;
+      varying float vLife;
+      void main() {
+        float life = fract(aEmberSeed.z + uTime * aEmberSeed.w);
+        vLife = life;
+        float ang = aEmberSeed.x + life * 4.5 + uTime * 0.7;
+        float r = uThroatR * aEmberSeed.y * (0.55 + life * 1.35);
+        vec3 center = vec3(cos(ang) * r + life * 42.0, uBaseY + life * 165.0, sin(ang) * r + life * 24.0);
+        float sc = 1.15 * (1.0 - life * 0.65);
+        vec4 wp = modelMatrix * vec4(center + position * sc, 1.0);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying float vLife;
+      void main() {
+        float fade = smoothstep(0.0, 0.12, vLife) * (1.0 - smoothstep(0.55, 1.0, vLife));
+        vec3 col = mix(vec3(1.5, 0.82, 0.18), vec3(1.1, 0.24, 0.04), vLife);
+        gl_FragColor = vec4(col, fade * 0.92);
+      }
+    `,
+  });
+  const emberMesh = new THREE.InstancedMesh(emberGeo, emberMat, emberCount);
+  emberMesh.frustumCulled = false;
+  emberMesh.renderOrder = 5;
+  for (let i = 0; i < emberCount; i++) {
+    emberMesh.setMatrixAt(i, ident);
+  }
+  emberMesh.instanceMatrix.needsUpdate = true;
+  root.add(emberMesh);
+  disposables.push(emberGeo, emberMat);
+  timeUniforms.push(emberUniforms);
 
   return root;
 }
@@ -5678,7 +5811,8 @@ function buildAlpineSpindriftPlumes(
   disposables: Array<{ dispose(): void }>,
   timeUniforms: Array<Record<string, THREE.IUniform>>
 ): THREE.InstancedMesh | null {
-  if (climate.id !== 'alpine_mountains' && climate.id !== 'grand_traverse') {
+  const cid = climate.id as string;
+  if (cid !== 'alpine_mountains' && cid !== 'grand_traverse' && cid !== 'polar_aurora') {
     return null;
   }
 

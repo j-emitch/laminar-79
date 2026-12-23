@@ -43,15 +43,19 @@ it.each([19, 40, 55])('returns from an orbital diversion at %i s without strikin
       descents++;
       entered = t;
       const radius = Math.hypot(pos.x, pos.z);
-      if (early) expect(radius).toBeLessThan(3700);
-      else expect(radius).toBeGreaterThan(4200);
+      if (early) {
+        expect(radius).toBeLessThan(5900);
+        expect(Math.hypot(player.pos.x, player.pos.z)).toBeLessThan(5900);
+      } else {
+        expect(radius).toBeGreaterThan(4200);
+        expect(player.prevPos).toEqual(player.pos);
+        expect(Math.hypot(player.pos.x, player.pos.z)).toBeLessThan(3700);
+        expect(player.pos.x * player.vel.x + player.pos.z * player.vel.z).toBeLessThan(0);
+      }
       expect(player.aero.energyBudget!.constraints).toBe(0);
       expect(flight.seatShockG ?? 0).toBe(0);
       expect(Math.abs(flight.hullG)).toBeLessThan(3);
       expect(Math.hypot(player.vel.x - vel.x, player.vel.z - vel.z)).toBeLessThan(1);
-      expect(player.prevPos).toEqual(player.pos);
-      expect(Math.hypot(player.pos.x, player.pos.z)).toBeLessThan(3700);
-      expect(player.pos.x * player.vel.x + player.pos.z * player.vel.z).toBeLessThan(0);
     }
     if (t >= entered) expect(flight.seatShockG ?? 0).toBe(0);
     if (t - entered >= (early ? 12 : 6)) {

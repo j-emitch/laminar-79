@@ -65,6 +65,30 @@ export function applyLightingPresetToClimate(
   if (preset === 'high_noon') {
     const elevSin = 0.78; // ~51° high midday sun: bright open valleys, crisp overhead shadows
     const elevCos = Math.sqrt(1 - elevSin * elevSin);
+    if (base.id === 'volcanic_caldera') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#ffc07a',
+        skyZenithHex: '#281124',
+        skyHorizonHex: '#eb8142',
+        hazeColorHex: '#b25432',
+        groundBounceHex: '#8a3e24',
+        waterfalls: base.waterfalls,
+      };
+    }
+    if (base.id === 'polar_aurora') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#d8f0ff',
+        skyZenithHex: '#0b183c',
+        skyHorizonHex: '#467ca2',
+        hazeColorHex: '#356084',
+        groundBounceHex: '#5c84a2',
+        waterfalls: base.waterfalls,
+      };
+    }
     return {
       ...base,
       sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
@@ -79,6 +103,30 @@ export function applyLightingPresetToClimate(
   if (preset === 'alpenglow') {
     const elevSin = 0.175; // ~10° dramatic low alpine twilight: long cliff shadows & rose-gold peaks!
     const elevCos = Math.sqrt(1 - elevSin * elevSin);
+    if (base.id === 'volcanic_caldera') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#ff6438',
+        skyZenithHex: '#120714',
+        skyHorizonHex: '#b83e22',
+        hazeColorHex: '#6e2618',
+        groundBounceHex: '#5e2014',
+        waterfalls: base.waterfalls,
+      };
+    }
+    if (base.id === 'polar_aurora') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#90c8f8',
+        skyZenithHex: '#040818',
+        skyHorizonHex: '#1e4264',
+        hazeColorHex: '#162d48',
+        groundBounceHex: '#34506a',
+        waterfalls: base.waterfalls,
+      };
+    }
     return {
       ...base,
       sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
@@ -94,6 +142,30 @@ export function applyLightingPresetToClimate(
   // 'golden_hour': warm grazing ~22° sun (long dramatic canyon shadows & rich specular water/snow)
   const elevSin = 0.375;
   const elevCos = Math.sqrt(1 - elevSin * elevSin);
+  if (base.id === 'volcanic_caldera') {
+    return {
+      ...base,
+      sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+      sunColorHex: '#ff9a56',
+      skyZenithHex: '#1a0c1e',
+      skyHorizonHex: '#e06c38',
+      hazeColorHex: '#96452c',
+      groundBounceHex: '#7a341f',
+      waterfalls: base.waterfalls,
+    };
+  }
+  if (base.id === 'polar_aurora') {
+    return {
+      ...base,
+      sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+      sunColorHex: '#b8e0ff',
+      skyZenithHex: '#060c24',
+      skyHorizonHex: '#2e587a',
+      hazeColorHex: '#21405e',
+      groundBounceHex: '#466a88',
+      waterfalls: base.waterfalls,
+    };
+  }
   return {
     ...base,
     sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),

@@ -297,10 +297,17 @@ export function computeAiVirtualKeys(params: {
   }
 
   // Signature Craft Verb (Space):
-  // - T1: Flap-snap in tight turns; T2: Coanda overblow if sectors detach; T3: Sculpt vortex ring when crossing ahead!
+  // - T1: Flap-snap in tight turns; T2: Coanda overblow if sectors detach; T3: Sculpt vortex ring when crossing ahead;
+  //   T4 (IGNIS-01): Shock-Wave Compression during high-speed dives / high-G turns or flow separation!
   if (enemy.tier === 'velvet_saucer' && enemy.aero.separationX < 0.65) {
     keys.signature = true;
   } else if (enemy.tier === 'stardust' && maneuver === 'wake_trap' && dist < 240) {
+    keys.signature = true;
+  } else if (
+    enemy.tier === 'chronos_dart' &&
+    (enemy.aero.separationX < 0.72 ||
+      (enemy.aero.airspeed > 82 && (enemy.vel.y < -6 || enemy.aero.gLoad > 2.0)))
+  ) {
     keys.signature = true;
   }
 

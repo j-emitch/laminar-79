@@ -2,6 +2,7 @@ import { seatDialDegrees } from './loadForecast';
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
+import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, type Vec3 } from '../sim/math';
 import type { AircraftState, CraftTierId, SimSignals, TutorialFocus } from '../sim/types';
 import { createCanopyGlass, type CanopyGlassSystem } from './canopyGlass';
@@ -16,6 +17,219 @@ import { EmbodiedPilotRig, type HandPoseTargets } from './ikHands';
 import { getCockpitPbrMaps, type CockpitPbrLibrary, type CwpLampKey } from './pbrTextures';
 
 export { computeHelmetNdcBounds, createHelmetVisor, type HelmetNdcBounds, type HelmetVisorSystem };
+
+export type CockpitHotspotId =
+  | 'crt'
+  | 'vhf'
+  | 'cwp_left'
+  | 'cwp_right'
+  | 'grav'
+  | 'ias'
+  | 'alt'
+  | 'trim'
+  | 'throttle'
+  | 'flap'
+  | 'compass'
+  | 'mirror'
+  | 'anti_ice'
+  | 'flight_law';
+
+export interface CockpitHotspotBoxSpec {
+  readonly id: CockpitHotspotId;
+  readonly center: readonly [number, number, number];
+  readonly halfSize: readonly [number, number, number];
+  readonly rotX?: number;
+  readonly rotY?: number;
+  readonly rotZ?: number;
+  readonly priorityBias?: number;
+}
+
+const HOTSPOT_BOW_CURVE = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-0.568, 0.305, -0.495),
+  new THREE.Vector3(-0.36, 0.422, -0.456),
+  new THREE.Vector3(0, 0.454, -0.436),
+  new THREE.Vector3(0.36, 0.422, -0.456),
+  new THREE.Vector3(0.568, 0.305, -0.495),
+]);
+const MIRROR_BOW_PT = HOTSPOT_BOW_CURVE.getPoint(0.61);
+const COMPASS_BOW_PT = HOTSPOT_BOW_CURVE.getPoint(0.39);
+const AV_BOW_PT = HOTSPOT_BOW_CURVE.getPoint(0.5);
+
+const SHARED_CRT_SPEC: CockpitHotspotBoxSpec = {
+  id: 'crt',
+  center: [0, -0.268, -0.68],
+  halfSize: [0.188, 0.124, 0.055],
+  rotX: -0.34,
+  rotY: 0,
+  rotZ: 0,
+  priorityBias: -0.015,
+};
+const SHARED_GRAV_SPEC: CockpitHotspotBoxSpec = {
+  id: 'grav',
+  center: [-0.145, -0.138, -0.662],
+  halfSize: [0.044, 0.028, 0.026],
+  rotX: -0.18,
+  rotY: 0.06,
+  rotZ: 0,
+  priorityBias: -0.01,
+};
+const SHARED_MIRROR_SPEC: CockpitHotspotBoxSpec = {
+  id: 'mirror',
+  center: [MIRROR_BOW_PT.x, MIRROR_BOW_PT.y - 0.044, MIRROR_BOW_PT.z + 0.004],
+  halfSize: [0.068, 0.03, 0.028],
+  rotX: 0.24,
+  rotY: -0.22,
+  rotZ: -0.04,
+};
+const SHARED_COMPASS_SPEC: CockpitHotspotBoxSpec = {
+  id: 'compass',
+  center: [COMPASS_BOW_PT.x, COMPASS_BOW_PT.y - 0.048, COMPASS_BOW_PT.z + 0.004],
+  halfSize: [0.044, 0.044, 0.038],
+  rotX: 0.245,
+  rotY: 0.22,
+  rotZ: 0,
+};
+const SHARED_ANTI_ICE_SPEC: CockpitHotspotBoxSpec = {
+  id: 'anti_ice',
+  center: [AV_BOW_PT.x - 0.032, AV_BOW_PT.y - 0.034, AV_BOW_PT.z + 0.012],
+  halfSize: [0.034, 0.024, 0.032],
+  rotX: 0.26,
+  rotY: 0,
+  rotZ: 0,
+  priorityBias: -0.012,
+};
+const SHARED_FLIGHT_LAW_SPEC: CockpitHotspotBoxSpec = {
+  id: 'flight_law',
+  center: [AV_BOW_PT.x + 0.032, AV_BOW_PT.y - 0.034, AV_BOW_PT.z + 0.012],
+  halfSize: [0.034, 0.024, 0.032],
+  rotX: 0.26,
+  rotY: 0,
+  rotZ: 0,
+  priorityBias: -0.012,
+};
+const T1_VHF_SPEC: CockpitHotspotBoxSpec = {
+  id: 'vhf',
+  center: [0.532, -0.206, -0.448],
+  halfSize: [0.094, 0.058, 0.048],
+  rotX: -0.22,
+  rotY: -0.78,
+  rotZ: 0.04,
+};
+const T234_VHF_SPEC: CockpitHotspotBoxSpec = {
+  id: 'vhf',
+  center: [0.518, -0.216, -0.448],
+  halfSize: [0.092, 0.056, 0.046],
+  rotX: -0.22,
+  rotY: -0.78,
+  rotZ: 0.04,
+};
+const CWP_LEFT_WIDE: CockpitHotspotBoxSpec = {
+  id: 'cwp_left',
+  center: [-0.436, -0.158, -0.596],
+  halfSize: [0.086, 0.042, 0.032],
+  rotX: -0.22,
+  rotY: 0.44,
+  rotZ: -0.04,
+};
+const CWP_RIGHT_WIDE: CockpitHotspotBoxSpec = {
+  id: 'cwp_right',
+  center: [0.436, -0.158, -0.596],
+  halfSize: [0.086, 0.042, 0.032],
+  rotX: -0.22,
+  rotY: -0.44,
+  rotZ: 0.04,
+};
+const CWP_LEFT_TIGHT: CockpitHotspotBoxSpec = {
+  id: 'cwp_left',
+  center: [-0.262, -0.156, -0.638],
+  halfSize: [0.074, 0.036, 0.028],
+  rotX: -0.22,
+  rotY: 0.24,
+  rotZ: 0,
+};
+const CWP_RIGHT_TIGHT: CockpitHotspotBoxSpec = {
+  id: 'cwp_right',
+  center: [0.262, -0.156, -0.638],
+  halfSize: [0.074, 0.036, 0.028],
+  rotX: -0.22,
+  rotY: -0.24,
+  rotZ: 0,
+};
+
+/**
+ * Single source of truth for 3D cockpit interactive click targets across all 4 craft tiers.
+ * Returns fresh array references per call so callers may cache or update dynamic flap Z cleanly.
+ */
+export function getHotspotSpecsForTier(tier: CraftTierId): CockpitHotspotBoxSpec[] {
+  switch (tier) {
+    case 'sol_drifter':
+      return [
+        SHARED_CRT_SPEC,
+        T1_VHF_SPEC,
+        CWP_LEFT_WIDE,
+        CWP_RIGHT_WIDE,
+        SHARED_GRAV_SPEC,
+        SHARED_MIRROR_SPEC,
+        SHARED_COMPASS_SPEC,
+        SHARED_ANTI_ICE_SPEC,
+        SHARED_FLIGHT_LAW_SPEC,
+        { id: 'ias', center: [-0.268, -0.184, -0.675], halfSize: [0.064, 0.064, 0.03], rotX: -0.18, rotY: 0.22 },
+        { id: 'alt', center: [0.268, -0.184, -0.675], halfSize: [0.064, 0.064, 0.03], rotX: -0.18, rotY: -0.22 },
+        { id: 'trim', center: [-0.228, -0.292, -0.462], halfSize: [0.052, 0.068, 0.084], priorityBias: -0.008 },
+        { id: 'flap', center: [-0.326, -0.244, -0.495], halfSize: [0.054, 0.034, 0.042], priorityBias: -0.025 },
+        { id: 'throttle', center: [-0.326, -0.278, -0.455], halfSize: [0.062, 0.068, 0.138] },
+      ];
+    case 'velvet_saucer':
+      return [
+        SHARED_CRT_SPEC,
+        T234_VHF_SPEC,
+        CWP_LEFT_WIDE,
+        CWP_RIGHT_WIDE,
+        SHARED_GRAV_SPEC,
+        SHARED_MIRROR_SPEC,
+        SHARED_COMPASS_SPEC,
+        SHARED_ANTI_ICE_SPEC,
+        SHARED_FLIGHT_LAW_SPEC,
+        { id: 'trim', center: [-0.195, -0.298, -0.49], halfSize: [0.05, 0.058, 0.072] },
+        { id: 'throttle', center: [-0.275, -0.272, -0.455], halfSize: [0.072, 0.112, 0.076] },
+        { id: 'flap', center: [-0.282, -0.238, -0.635], halfSize: [0.088, 0.068, 0.038], rotY: 0.28 },
+      ];
+    case 'stardust':
+      return [
+        SHARED_CRT_SPEC,
+        T234_VHF_SPEC,
+        CWP_LEFT_TIGHT,
+        CWP_RIGHT_TIGHT,
+        SHARED_GRAV_SPEC,
+        SHARED_MIRROR_SPEC,
+        SHARED_COMPASS_SPEC,
+        SHARED_ANTI_ICE_SPEC,
+        SHARED_FLIGHT_LAW_SPEC,
+        { id: 'trim', center: [-0.425, -0.258, -0.625], halfSize: [0.064, 0.102, 0.064], rotY: 0.36 },
+        { id: 'throttle', center: [-0.28, -0.228, -0.46], halfSize: [0.078, 0.088, 0.078] },
+        { id: 'flap', center: [0.425, -0.258, -0.625], halfSize: [0.064, 0.102, 0.064], rotY: -0.36 },
+      ];
+    case 'chronos_dart':
+      return [
+        SHARED_CRT_SPEC,
+        T234_VHF_SPEC,
+        CWP_LEFT_WIDE,
+        CWP_RIGHT_WIDE,
+        SHARED_GRAV_SPEC,
+        SHARED_MIRROR_SPEC,
+        SHARED_COMPASS_SPEC,
+        SHARED_ANTI_ICE_SPEC,
+        SHARED_FLIGHT_LAW_SPEC,
+        { id: 'ias', center: [-0.282, -0.228, -0.652], halfSize: [0.062, 0.062, 0.034], rotX: -0.18, rotY: 0.24 },
+        { id: 'alt', center: [0.282, -0.228, -0.652], halfSize: [0.062, 0.062, 0.034], rotX: -0.18, rotY: -0.24 },
+        { id: 'trim', center: [-0.224, -0.312, -0.48], halfSize: [0.052, 0.056, 0.072], priorityBias: -0.008 },
+        { id: 'throttle', center: [-0.318, -0.278, -0.46], halfSize: [0.062, 0.068, 0.132] },
+        { id: 'flap', center: [0.342, -0.312, -0.52], halfSize: [0.056, 0.05, 0.052], rotY: -0.25 },
+      ];
+    default:
+      return assertNever(tier, 'CraftTierId');
+  }
+}
 
 const DEFAULT_WORLD_DOWN: Vec3 = { x: 0, y: -1, z: 0 };
 
@@ -459,11 +673,24 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
   dashLight.position.set(0, 0.06, -0.38);
   root.add(dashLight);
 
-  const warmAccentLight = new THREE.PointLight(
-    tier === 'velvet_saucer' ? 0xc268eb : 0xe88a58,
-    0.16,
-    1.7
-  );
+  let accentLightColor: number;
+  switch (tier) {
+    case 'sol_drifter':
+      accentLightColor = 0xe88a58;
+      break;
+    case 'velvet_saucer':
+      accentLightColor = 0xc268eb;
+      break;
+    case 'stardust':
+      accentLightColor = 0xe88a58;
+      break;
+    case 'chronos_dart':
+      accentLightColor = 0x38f8b0;
+      break;
+    default:
+      return assertNever(tier, 'CraftTierId');
+  }
+  const warmAccentLight = new THREE.PointLight(accentLightColor, 0.16, 1.7);
   warmAccentLight.position.set(-0.36, -0.06, -0.28);
   root.add(warmAccentLight);
 
@@ -737,10 +964,28 @@ function createMasterWarningPanel(
   const cwpRoot = new THREE.Group();
   root.add(cwpRoot);
 
-  const housingColor =
-    tier === 'velvet_saucer' ? 0x2a1f3d : tier === 'stardust' ? 0x161424 : 0x202532;
-  const trimColor =
-    tier === 'velvet_saucer' ? 0xa494d4 : tier === 'stardust' ? 0xc8a454 : 0xa0aab8;
+  let housingColor: number;
+  let trimColor: number;
+  switch (tier) {
+    case 'sol_drifter':
+      housingColor = 0x202532;
+      trimColor = 0xa0aab8;
+      break;
+    case 'velvet_saucer':
+      housingColor = 0x2a1f3d;
+      trimColor = 0xa494d4;
+      break;
+    case 'stardust':
+      housingColor = 0x161424;
+      trimColor = 0xc8a454;
+      break;
+    case 'chronos_dart':
+      housingColor = 0x0f1c1a;
+      trimColor = 0x38f8b0;
+      break;
+    default:
+      return assertNever(tier, 'CraftTierId');
+  }
 
   const housingMat = new THREE.MeshStandardMaterial({
     color: housingColor,
@@ -777,15 +1022,22 @@ function createMasterWarningPanel(
     const pod = new THREE.Group();
     pod.rotation.order = 'YXZ';
 
-    if (tier === 'stardust') {
-      // T3 Stardust: seated crisply between CRT/Gravitometer and side Holo Pillars!
-      pod.position.set(side * 0.262, -0.156, -0.638);
-      pod.rotation.set(-0.22, -side * 0.24, 0);
-      pod.scale.setScalar(0.84);
-    } else {
-      // T1 Sol-Drifter & T2 Velvet Saucer: upper-left & upper-right glareshield wing brow!
-      pod.position.set(side * 0.436, -0.158, -0.596);
-      pod.rotation.set(-0.22, -side * 0.44, side * 0.04);
+    switch (tier) {
+      case 'stardust':
+        // T3 Stardust: seated crisply between CRT/Gravitometer and side Holo Pillars!
+        pod.position.set(side * 0.262, -0.156, -0.638);
+        pod.rotation.set(-0.22, -side * 0.24, 0);
+        pod.scale.setScalar(0.84);
+        break;
+      case 'sol_drifter':
+      case 'velvet_saucer':
+      case 'chronos_dart':
+        // T1, T2 & T4: upper-left & upper-right glareshield wing brow!
+        pod.position.set(side * 0.436, -0.158, -0.596);
+        pod.rotation.set(-0.22, -side * 0.44, side * 0.04);
+        break;
+      default:
+        return assertNever(tier, 'CraftTierId');
     }
     cwpRoot.add(pod);
 
@@ -1019,10 +1271,9 @@ function createPeripheralCockpitHardware(
   const periphGroup = new THREE.Group();
   root.add(periphGroup);
 
-  const bowColor =
-    tier === 'velvet_saucer' ? 0x35264e : tier === 'stardust' ? 0x151224 : 0x222634;
-  const trimColor =
-    tier === 'velvet_saucer' ? 0xa292d4 : tier === 'stardust' ? 0xc6a252 : 0x9ea8b8;
+  const tierSpec = CRAFT_SPECS[tier];
+  const bowColor = tierSpec.shellColorHex;
+  const trimColor = tierSpec.accentTrimHex;
 
   const brushedAlloyMat = new THREE.MeshStandardMaterial({
     color: bowColor,
@@ -1069,7 +1320,7 @@ function createPeripheralCockpitHardware(
   });
 
   const leatherBolsterMat = new THREE.MeshStandardMaterial({
-    color: tier === 'velvet_saucer' ? 0x2c1442 : 0x252132,
+    color: tier === 'velvet_saucer' ? 0x2c1442 : tier === 'chronos_dart' ? 0x10221e : 0x252132,
     map: pbr.stitchedLeather.map,
     roughnessMap: pbr.stitchedLeather.roughnessMap,
     bumpMap: pbr.stitchedLeather.bumpMap,
@@ -1420,7 +1671,8 @@ function createPeripheralCockpitHardware(
     new THREE.Vector3(0.36, 0.422, -0.456),
     new THREE.Vector3(0.568, 0.305, -0.495),
   ]);
-  const bowRadialSegs = tier === 'stardust' ? 6 : tier === 'velvet_saucer' ? 8 : 12;
+  const bowRadialSegs =
+    tier === 'stardust' || tier === 'chronos_dart' ? 6 : tier === 'velvet_saucer' ? 8 : 12;
   const bowArch = new THREE.Mesh(
     new THREE.TubeGeometry(bowCurve, 32, 0.0175, bowRadialSegs, false),
     brushedAlloyMat
@@ -1492,8 +1744,10 @@ function createPeripheralCockpitHardware(
   });
   gussetGeo.center();
 
-  const pillarSegs = tier === 'stardust' ? 6 : tier === 'velvet_saucer' ? 8 : 12;
-  const pillarRad = tier === 'stardust' ? 0.0165 : tier === 'velvet_saucer' ? 0.0175 : 0.017;
+  const pillarSegs =
+    tier === 'stardust' || tier === 'chronos_dart' ? 6 : tier === 'velvet_saucer' ? 8 : 12;
+  const pillarRad =
+    tier === 'stardust' ? 0.0165 : tier === 'chronos_dart' ? 0.0158 : tier === 'velvet_saucer' ? 0.0175 : 0.017;
 
   for (const side of [-1, 1] as const) {
     // Sweeps continuously from lower side-console bulkhead socket straight into bowArch shoulder!
@@ -2386,6 +2640,15 @@ function createExteriorWings(
   tier: CraftTierId,
   pbr: CockpitPbrLibrary
 ): DynamicCockpitSubsystem {
+  switch (tier) {
+    case 'sol_drifter':
+    case 'velvet_saucer':
+    case 'stardust':
+    case 'chronos_dart':
+      break;
+    default:
+      return assertNever(tier, 'CraftTierId');
+  }
   const wingRoot = new THREE.Group();
   root.add(wingRoot);
 
@@ -2851,6 +3114,143 @@ function createExteriorWings(
           // Pitch up raises both trailing edges; roll right raises right elevon & lowers left elevon
           const deflect = clamp(-pitch * 0.34 - e.side * roll * 0.36, -0.52, 0.52);
           e.pivot.rotation.x = deflect;
+        }
+      },
+    };
+  }
+
+  if (tier === 'chronos_dart') {
+    // --- TIER 4: Forward-Swept Obsidian-Titanium & Emerald-Anodized Waverider Wings ---
+    const dartSkinMat = new THREE.MeshStandardMaterial({
+      color: 0x0f1c1a,
+      map: pbr.brushedAluminum.map,
+      roughnessMap: pbr.brushedAluminum.roughnessMap,
+      bumpMap: pbr.brushedAluminum.bumpMap,
+      bumpScale: 0.0034,
+      metalness: 0.80,
+      roughness: 0.34,
+      envMapIntensity: 0.62,
+    });
+    const dartTrimMat = new THREE.MeshStandardMaterial({
+      color: 0x38f8b0,
+      map: pbr.brushedAluminum.map,
+      roughnessMap: pbr.brushedAluminum.roughnessMap,
+      metalness: 0.72,
+      roughness: 0.30,
+      envMapIntensity: 0.60,
+    });
+    const shockStripMat = new THREE.MeshStandardMaterial({
+      color: 0x00f5ff,
+      emissive: 0x38f8b0,
+      emissiveIntensity: 0.42,
+      roughness: 0.24,
+      metalness: 0.22,
+    });
+    const dartWings: Array<{ group: THREE.Group; side: -1 | 1; baseDihedral: number }> = [];
+    const dartElevons: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
+    const dartCanards: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
+
+    for (const side of [-1, 1] as const) {
+      const wingGroup = new THREE.Group();
+      wingGroup.position.set(side * 0.62, -0.22, -0.18);
+      const baseDihedral = side * 0.04;
+      wingGroup.rotation.z = baseDihedral;
+      wingRoot.add(wingGroup);
+      dartWings.push({ group: wingGroup, side, baseDihedral });
+
+      // Forward-swept waverider main wing foil
+      const mainShape = new THREE.Shape();
+      mainShape.moveTo(0, -0.45);
+      mainShape.lineTo(side * 2.72, -1.05); // aggressive forward sweep!
+      mainShape.lineTo(side * 2.55, -0.42);
+      mainShape.lineTo(side * 0.15, 0.56);
+      mainShape.closePath();
+      const wingGeo = new THREE.ExtrudeGeometry(mainShape, {
+        depth: 0.055,
+        bevelEnabled: true,
+        bevelThickness: 0.015,
+        bevelSize: 0.018,
+        bevelSegments: 2,
+      });
+      wingGeo.rotateX(Math.PI * 0.5);
+      const wingMesh = new THREE.Mesh(wingGeo, dartSkinMat);
+      wingGroup.add(wingMesh);
+
+      // Anodized emerald leading-edge shock splitter rib + glowing plasma boundary strip
+      const leCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * 0.08, 0.018, -0.42),
+        new THREE.Vector3(side * 1.4, 0.018, -0.74),
+        new THREE.Vector3(side * 2.7, 0.018, -1.04),
+      ]);
+      const leRib = new THREE.Mesh(new THREE.TubeGeometry(leCurve, 12, 0.024, 6, false), dartTrimMat);
+      const shockRail = new THREE.Mesh(new THREE.TubeGeometry(leCurve, 12, 0.0085, 6, false), shockStripMat);
+      shockRail.position.y = 0.022;
+      wingGroup.add(leRib, shockRail);
+
+      // Small forward-mounted canard vane (visibly visible ahead of cockpit flanks!)
+      const canardPivot = new THREE.Group();
+      canardPivot.position.set(side * 0.12, 0.02, -0.72);
+      const canardMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.024, 0.18), dartTrimMat);
+      canardMesh.position.x = side * 0.23;
+      canardPivot.add(canardMesh);
+      wingGroup.add(canardPivot);
+      dartCanards.push({ pivot: canardPivot, side });
+
+      // Wingtip nav lights & strobes
+      const tipHousing = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.045, 0.24), navHousingMat);
+      tipHousing.position.set(side * 2.66, 0.01, -0.74);
+      const navBulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.022, 8, 8),
+        side === -1 ? navRedMat : navGreenMat
+      );
+      navBulb.position.set(side * 2.72, 0.01, -0.82);
+      const strobeBulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.02, 8, 8),
+        side === -1 ? strobeRedMat : strobeGreenMat
+      );
+      strobeBulb.position.set(side * 2.72, 0.036, -0.68);
+      wingGroup.add(tipHousing, navBulb, strobeBulb);
+
+      // Trailing-edge hydrofoil elevon
+      const elevonPivot = new THREE.Group();
+      elevonPivot.position.set(side * 1.4, -0.015, -0.14);
+      const elevonMesh = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.034, 0.2), dartTrimMat);
+      elevonMesh.position.z = 0.1;
+      elevonPivot.add(elevonMesh);
+      wingGroup.add(elevonPivot);
+      dartElevons.push({ pivot: elevonPivot, side });
+    }
+
+    wingRoot.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+
+    return {
+      update(craft: AircraftState, signals: SimSignals) {
+        updateWingtipStrobes(signals.simTime ?? 0);
+        const pitch = craft.controls.pitch ?? 0;
+        const roll = craft.controls.roll ?? 0;
+        const sig = clamp(craft.controls.signature ?? 0, 0, 1);
+        const shock = clamp(craft.aero.shockCompression ?? sig, 0, 1);
+        const hex = instruments(signals, craft).stalled ? 0xf03898 : shock > 0.45 ? 0x38f8b0 : 0x00f5ff;
+        shockStripMat.color.setHex(hex);
+        shockStripMat.emissive.setHex(hex);
+        shockStripMat.emissiveIntensity = 0.36 + shock * 0.56;
+
+        for (const w of dartWings) {
+          const bend = w.side === -1 ? (craft.aero.wingBendLeftRad ?? 0) : (craft.aero.wingBendRightRad ?? 0);
+          const flutter = w.side === -1 ? (craft.aero.wingFlutterLeftRad ?? 0) : (craft.aero.wingFlutterRightRad ?? 0);
+          w.group.rotation.z = w.baseDihedral + w.side * (bend + flutter);
+          w.group.rotation.x = flutter * 0.55;
+        }
+        for (const e of dartElevons) {
+          e.pivot.rotation.x = clamp(-pitch * 0.34 - e.side * roll * 0.38 + sig * 0.14, -0.52, 0.52);
+        }
+        for (const c of dartCanards) {
+          c.pivot.rotation.x = clamp(pitch * 0.28 + sig * 0.12, -0.35, 0.35);
         }
       },
     };
@@ -3418,13 +3818,120 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     pbr,
   };
 
-  if (tier === 'velvet_saucer') {
-    return buildVelvetSaucerCockpit(root, crt, crtGroup, pilotRig, shared);
+  switch (tier) {
+    case 'sol_drifter':
+      return buildSolDrifterCockpit(root, crt, crtGroup, pilotRig, shared);
+    case 'velvet_saucer':
+      return buildVelvetSaucerCockpit(root, crt, crtGroup, pilotRig, shared);
+    case 'stardust':
+      return buildStardustCockpit(root, crt, crtGroup, pilotRig, shared);
+    case 'chronos_dart':
+      return buildChronosDartCockpit(root, crt, crtGroup, pilotRig, shared);
+    default:
+      return assertNever(tier, 'CraftTierId');
   }
-  if (tier === 'stardust') {
-    return buildStardustCockpit(root, crt, crtGroup, pilotRig, shared);
+}
+
+interface MiniNeedleDial {
+  group: THREE.Group;
+  needlePivot: THREE.Group;
+  needleMat: THREE.MeshStandardMaterial;
+  setValue(norm: number, colorHex: number, emissiveIntensity?: number): void;
+}
+
+/** Compact Ron-Cobb machined mini dial gauge (radius ~0.024m) clear of primary sightlines. */
+function createMiniNeedleDial(
+  bezelMat: THREE.Material,
+  faceColorHex: number,
+  initialNeedleHex: number,
+  radius = 0.026
+): MiniNeedleDial {
+  const group = new THREE.Group();
+  const bezelGeo = new THREE.TorusGeometry(radius, 0.0036, 8, 22);
+  const bezel = new THREE.Mesh(bezelGeo, bezelMat);
+  const backMat = new THREE.MeshStandardMaterial({
+    color: faceColorHex,
+    metalness: 0.35,
+    roughness: 0.65,
+  });
+  const back = new THREE.Mesh(new THREE.CircleGeometry(radius - 0.002, 20), backMat);
+  back.position.z = -0.001;
+  const tickMat = new THREE.MeshBasicMaterial({ color: 0x89d6e8, transparent: true, opacity: 0.68 });
+  for (let i = -3; i <= 3; i++) {
+    const a = (i / 3) * 1.95;
+    const tick = new THREE.Mesh(new THREE.PlaneGeometry(0.0018, 0.0055), tickMat);
+    tick.position.set(Math.sin(a) * (radius - 0.0065), Math.cos(a) * (radius - 0.0065), 0.0005);
+    tick.rotation.z = -a;
+    group.add(tick);
   }
-  return buildSolDrifterCockpit(root, crt, crtGroup, pilotRig, shared);
+  const needlePivot = new THREE.Group();
+  needlePivot.position.z = 0.0025;
+  const needleMat = new THREE.MeshStandardMaterial({
+    color: initialNeedleHex,
+    emissive: initialNeedleHex,
+    emissiveIntensity: 0.82,
+    roughness: 0.25,
+  });
+  const needle = new THREE.Mesh(new THREE.BoxGeometry(0.0022, radius * 0.78, 0.0016), needleMat);
+  needle.position.y = radius * 0.3;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0042, 0.003, 10), bezelMat);
+  cap.rotation.x = Math.PI * 0.5;
+  needlePivot.add(needle, cap);
+  group.add(bezel, back, needlePivot);
+  return {
+    group,
+    needlePivot,
+    needleMat,
+    setValue(norm: number, colorHex: number, emissiveIntensity = 0.82) {
+      const clamped = clamp(norm, 0, 1);
+      needlePivot.rotation.z = 1.95 - clamped * 3.9;
+      needleMat.color.setHex(colorHex);
+      needleMat.emissive.setHex(colorHex);
+      needleMat.emissiveIntensity = emissiveIntensity;
+    },
+  };
+}
+
+interface MiniBarGauge {
+  group: THREE.Group;
+  fillMesh: THREE.Mesh;
+  fillMat: THREE.MeshStandardMaterial;
+  setFill(norm: number, colorHex: number, emissiveIntensity?: number): void;
+}
+
+/** Compact vertical luminous bar-graph gauge framed in brushed metal bezel. */
+function createMiniBarGauge(
+  bezelMat: THREE.Material,
+  height: number,
+  width: number,
+  initialHex: number
+): MiniBarGauge {
+  const group = new THREE.Group();
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(width + 0.008, height + 0.008, 0.01), bezelMat);
+  const wellMat = new THREE.MeshStandardMaterial({ color: 0x050912, roughness: 0.72, metalness: 0.28 });
+  const well = new THREE.Mesh(new THREE.BoxGeometry(width, height, 0.0115), wellMat);
+  const fillMat = new THREE.MeshStandardMaterial({
+    color: initialHex,
+    emissive: initialHex,
+    emissiveIntensity: 0.84,
+    roughness: 0.24,
+  });
+  const fillGeo = new THREE.BoxGeometry(width * 0.76, height * 0.94, 0.004);
+  fillGeo.translate(0, height * 0.47, 0);
+  const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+  fillMesh.position.set(0, -height * 0.47, 0.006);
+  group.add(housing, well, fillMesh);
+  return {
+    group,
+    fillMesh,
+    fillMat,
+    setFill(norm: number, colorHex: number, emissiveIntensity = 0.84) {
+      fillMesh.scale.y = clamp(norm, 0.04, 1.0);
+      fillMat.color.setHex(colorHex);
+      fillMat.emissive.setHex(colorHex);
+      fillMat.emissiveIntensity = emissiveIntensity;
+    },
+  };
 }
 
 /**
@@ -4127,6 +4634,30 @@ function buildSolDrifterCockpit(
   root.add(fpmFocus);
   focusPlaceholders.fpm = fpmFocus;
 
+  // Unique T1 Physical Aux Gauges: AoA/VSI Vane Dial (left-low), BLC Suction Gauge (left-up), Karman Pressure Dial (right-low)
+  const t1AuxBezelMat = new THREE.MeshStandardMaterial({
+    color: 0x9ea8b8,
+    map: shared.pbr.brushedAluminum.map,
+    roughnessMap: shared.pbr.brushedAluminum.roughnessMap,
+    metalness: 0.78,
+    roughness: 0.32,
+    envMapIntensity: 0.56,
+  });
+  const t1AoaGauge = createMiniNeedleDial(t1AuxBezelMat, 0x07101c, 0x00f5ff, 0.026);
+  t1AoaGauge.group.position.set(-0.376, -0.228, -0.652);
+  t1AoaGauge.group.rotation.set(-0.18, 0.30, 0);
+  root.add(t1AoaGauge.group);
+
+  const t1BlcGauge = createMiniBarGauge(t1AuxBezelMat, 0.056, 0.015, 0x38f8b0);
+  t1BlcGauge.group.position.set(-0.365, -0.156, -0.648);
+  t1BlcGauge.group.rotation.set(-0.18, 0.30, 0);
+  root.add(t1BlcGauge.group);
+
+  const t1KarmanGauge = createMiniNeedleDial(t1AuxBezelMat, 0x07101c, 0xffd166, 0.026);
+  t1KarmanGauge.group.position.set(0.368, -0.228, -0.652);
+  t1KarmanGauge.group.rotation.set(-0.18, -0.30, 0);
+  root.add(t1KarmanGauge.group);
+
   // Hide all focus meshes initially
   focusCtrl.setFocus(null, 0);
 
@@ -4303,6 +4834,17 @@ function buildSolDrifterCockpit(
       const sasAuth = clamp(craft.controls.sasAuthority ?? 0, 0, 1);
       sasLampMat.emissiveIntensity = 0.25 + sasAuth * 1.85;
       sasNeedlePivot.rotation.z = 0.78 - sasAuth * 1.56;
+
+      // 6B. Unique T1 Physical Aux Gauges: AoA/VSI vane, Boundary-Layer Suction & Karman pressure dial
+      const aoaNorm = clamp((craft.aero.alpha + 0.26) / 0.52, 0, 1);
+      const aoaHex = craft.aero.isStalled ? 0xff3ea5 : craft.aero.alpha > 0.19 ? 0xffd166 : 0x00f5ff;
+      t1AoaGauge.setValue(aoaNorm, aoaHex, 0.78);
+      const blcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
+      const blcVal = blcOn ? clamp(craft.aero.boundaryLayerSuction ?? 0.85, 0.15, 1) : 0.08;
+      t1BlcGauge.setFill(blcVal, blcOn ? 0x38f8b0 : 0x264452, blcOn ? 0.92 : 0.18);
+      const kAlt = craft.flight?.karmanAltitudeM ?? 1400;
+      const kFrac = clamp(craft.aero.karmanFraction ?? craft.pos.y / Math.max(1, kAlt), 0, 1);
+      t1KarmanGauge.setValue(kFrac, kFrac > 0.72 ? 0x38f8b0 : 0xffd166, 0.78 + kFrac * 0.22);
 
       // 7. Pure cockpit-local matrix composition for rock-solid IK hands (zero world-matrix lag!)
       yokePivot.updateMatrix();
@@ -4837,6 +5379,69 @@ function buildVelvetSaucerCockpit(
   t2SasJewel.position.set(0.225, -0.135, -0.648);
   root.add(t2SasJewel);
 
+  // Unique T2 Physical Aux Gauges: 8-sector Coanda LED Halo Ring, Gyro-Sync Precession Gauge,
+  // Holonomic Lateral Drift Vector Needle, and Boundary-Layer Suction Pressure Lamp
+  const t2AuxChromeMat = new THREE.MeshStandardMaterial({
+    color: 0xa292d4,
+    metalness: 0.78,
+    roughness: 0.30,
+    envMapIntensity: 0.56,
+  });
+  const coandaHaloGroup = new THREE.Group();
+  coandaHaloGroup.position.set(0, -0.354, -0.574);
+  coandaHaloGroup.rotation.x = -0.52;
+  const coandaHaloSegMats: THREE.MeshStandardMaterial[] = [];
+  const coandaSegGeo = new THREE.BoxGeometry(0.018, 0.0045, 0.0055);
+  for (let i = 0; i < 8; i++) {
+    const ang = -1.2 + (i / 7) * 2.4;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x00f5ff,
+      emissive: 0x00f5ff,
+      emissiveIntensity: 0.78,
+      roughness: 0.24,
+    });
+    const seg = new THREE.Mesh(coandaSegGeo, mat);
+    seg.position.set(Math.sin(ang) * 0.088, 0.022 * Math.cos(ang), 0);
+    seg.rotation.z = -ang * 0.45;
+    coandaHaloGroup.add(seg);
+    coandaHaloSegMats.push(mat);
+  }
+  root.add(coandaHaloGroup);
+
+  const t2GyroGauge = createMiniNeedleDial(t2AuxChromeMat, 0x160f28, 0xff3ea5, 0.022);
+  t2GyroGauge.group.position.set(0.278, -0.145, -0.642);
+  t2GyroGauge.group.rotation.set(-0.20, -0.26, 0);
+  root.add(t2GyroGauge.group);
+
+  const t2DriftPivot = new THREE.Group();
+  t2DriftPivot.position.set(0, -0.342, -0.556);
+  const t2DriftBase = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.008, 0.01), t2AuxChromeMat);
+  const t2DriftNeedleMat = new THREE.MeshStandardMaterial({
+    color: 0x00f5ff,
+    emissive: 0x00f5ff,
+    emissiveIntensity: 0.9,
+    roughness: 0.24,
+  });
+  const t2DriftNeedle = new THREE.Mesh(new THREE.ConeGeometry(0.005, 0.022, 8), t2DriftNeedleMat);
+  t2DriftNeedle.position.set(0, 0.008, 0.006);
+  t2DriftNeedle.rotation.x = -Math.PI * 0.5;
+  t2DriftPivot.add(t2DriftBase, t2DriftNeedle);
+  root.add(t2DriftPivot);
+
+  const t2BlcLampMat = new THREE.MeshStandardMaterial({
+    color: 0x1f3640,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.08,
+    roughness: 0.24,
+  });
+  const t2BlcBezel = new THREE.Mesh(new THREE.TorusGeometry(0.009, 0.0022, 8, 16), t2AuxChromeMat);
+  const t2BlcLamp = new THREE.Mesh(new THREE.SphereGeometry(0.0072, 10, 8), t2BlcLampMat);
+  const t2BlcGroup = new THREE.Group();
+  t2BlcGroup.position.set(-0.225, -0.145, -0.642);
+  t2BlcGroup.rotation.set(-0.20, 0.24, 0);
+  t2BlcGroup.add(t2BlcBezel, t2BlcLamp);
+  root.add(t2BlcGroup);
+
   // --- Tutorial Focus Bezels ---
   const focusMap: FocusMap = {};
   const focusCtrl = createFocusController(focusMap);
@@ -5037,6 +5642,25 @@ function buildVelvetSaucerCockpit(
       t2TrimMarker.position.z = clamp(craft.controls.trimPitch ?? 0, -1, 1) * 0.032;
       t2TrimBarMat.emissiveIntensity = (craft.controls.trimRateDir ?? 0) !== 0 ? 2.1 : 1.25;
       t2SasMat.emissiveIntensity = 0.3 + clamp(craft.controls.sasAuthority ?? 0, 0, 1) * 1.8;
+
+      // 4B. 3D 8-Sector Coanda Halo Ring, Gyro-Sync Precession Dial, Holonomic Drift Vector & BLC Lamp
+      for (let i = 0; i < 8; i++) {
+        const sVal = clamp(craft.aero.coandaSectors[i] ?? 1, 0, 1);
+        const sHex = sVal < 0.55 ? 0xff3ea5 : sVal > 0.85 && sig > 0.25 ? 0xffd166 : 0x00f5ff;
+        coandaHaloSegMats[i].color.setHex(sHex);
+        coandaHaloSegMats[i].emissive.setHex(sHex);
+        coandaHaloSegMats[i].emissiveIntensity = 0.26 + sVal * 0.72;
+      }
+      const gyroNorm = counterSync ? 0.14 : clamp(precessMag / 0.9, 0, 1);
+      t2GyroGauge.setValue(gyroNorm, counterSync ? 0x00f5ff : precessMag > 0.45 ? 0xff3ea5 : 0xffd166, 0.8);
+      const driftAngle = clamp(-(yaw * 0.75 + beta * 1.8), -0.95, 0.95);
+      t2DriftNeedle.rotation.z = driftAngle;
+      t2DriftNeedle.position.x = clamp((yaw * 0.45 + beta * 0.9) * 0.024, -0.022, 0.022);
+      const t2DriftHex = Math.abs(beta) > 0.13 ? 0xff3ea5 : Math.abs(yaw) > 0.25 ? 0xffd166 : 0x00f5ff;
+      t2DriftNeedleMat.color.setHex(t2DriftHex);
+      t2DriftNeedleMat.emissive.setHex(t2DriftHex);
+      const t2BlcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
+      t2BlcLampMat.emissiveIntensity = t2BlcOn ? 0.85 + 0.15 * Math.sin(signals.simTime * 6) : 0.08;
 
       // 5. Pure cockpit-local matrix transform for twin-gimbal IK hands
       leftGimbal.pivot.updateMatrix();
@@ -5569,6 +6193,38 @@ function buildStardustCockpit(
   // --- Forward Glareshield Top-Lip Aviation Inclinometer Slip & SAS Prism Bar ---
   const t3SlipBar = new THREE.Group();
   t3SlipBar.position.set(0, -0.352, -0.605);
+
+  // Unique T3 Physical Aux Gauges: MHD Plasma-Sheath Flux Bar, BLC Suction Flow Bar & Vortex-Ring Sculptor Collar
+  const t3AuxGoldMat = new THREE.MeshStandardMaterial({
+    color: 0xc8a452,
+    metalness: 0.80,
+    roughness: 0.30,
+    envMapIntensity: 0.58,
+  });
+  const t3MhdBar = createMiniBarGauge(t3AuxGoldMat, 0.068, 0.015, 0x00f5ff);
+  t3MhdBar.group.position.set(-0.222, -0.312, -0.635);
+  t3MhdBar.group.rotation.set(-0.24, 0.22, 0);
+  root.add(t3MhdBar.group);
+
+  const t3BlcBar = createMiniBarGauge(t3AuxGoldMat, 0.068, 0.015, 0x38f8b0);
+  t3BlcBar.group.position.set(0.222, -0.312, -0.635);
+  t3BlcBar.group.rotation.set(-0.24, -0.22, 0);
+  root.add(t3BlcBar.group);
+
+  const t3SculptorMat = new THREE.MeshStandardMaterial({
+    color: 0xffd166,
+    emissive: 0xffd166,
+    emissiveIntensity: 0.32,
+    roughness: 0.22,
+    metalness: 0.35,
+  });
+  const t3SculptorRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.036, 0.0042, 8, 24),
+    t3SculptorMat
+  );
+  t3SculptorRing.rotation.x = Math.PI * 0.5;
+  t3SculptorRing.position.set(0.435, -0.156, -0.625);
+  root.add(t3SculptorRing);
   t3SlipBar.rotation.x = -0.24;
 
   // Sculpted obsidian & gold pedestal plinth resting cleanly atop the forward glareshield deck (top = -0.382)
@@ -5865,6 +6521,396 @@ function buildStardustCockpit(
       const highSlip = Math.abs(beta) > 0.13;
       t3SlipBeadMat.color.setHex(highSlip ? 0xff3ea5 : 0xfff2cf);
       t3SlipBeadMat.emissive.setHex(highSlip ? 0xff3ea5 : 0xffd166);
+
+      // 5B. Unique T3 Aux Gauges: MHD Plasma-Sheath Flux Bar, BLC Suction Flow Bar & Sculptor Capacitor Ring
+      const mhdFlux = clamp(craft.aero.separationX * (0.65 + sig * 0.35), 0.1, 1);
+      t3MhdBar.setFill(mhdFlux, stallFlag ? 0xff3ea5 : sig > 0.25 ? 0xffd166 : 0x00f5ff, 0.72 + sig * 0.24);
+      const t3BlcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
+      const t3BlcVal = t3BlcOn ? clamp(craft.aero.boundaryLayerSuction ?? 0.85, 0.15, 1) : 0.08;
+      t3BlcBar.setFill(t3BlcVal, t3BlcOn ? 0x38f8b0 : 0x264452, t3BlcOn ? 0.90 : 0.18);
+      const sculptorActive = Boolean(craft.upgrades.vortexSculptor || sig > 0.25);
+      t3SculptorRing.rotation.z += dt * (sculptorActive ? 2.8 : 0.6);
+      t3SculptorMat.color.setHex(sculptorActive ? 0x00f5ff : 0xffd166);
+      t3SculptorMat.emissive.setHex(sculptorActive ? 0x38f8b0 : 0xffd166);
+      t3SculptorMat.emissiveIntensity = sculptorActive ? 0.72 + sig * 0.28 : 0.24;
+
+      pilotRig.update(handTargets, craft, signals, dt);
+    },
+  };
+}
+
+/**
+ * TIER 4 — CHRONOS-X "Chronos-Dart"
+ * - Faceted dark obsidian-titanium prism hull (#0f1c1a) + brushed emerald-anodized titanium trim (#38f8b0 / #00f5ff / #ffd166)
+ * - Dual-axis forward-swept waverider yoke articulated with pitch/roll/yaw + thumb fire trigger
+ * - Physical Mach-wave Shock-Compression gauge, Hydrofoil-Trim dial, Boundary-Layer Suction manifold gauge,
+ *   Karman Breakout altitude bar, and collimated emerald-gold holo-scope CRT frame
+ * - Strict zero-occlusion framing (all controls and hands cleanly in lower third, zero bloom blowout!)
+ */
+function buildChronosDartCockpit(
+  root: THREE.Group,
+  crt: CockpitCrtDisplay,
+  crtGroup: THREE.Group,
+  pilotRig: EmbodiedPilotRig,
+  shared: SharedCockpitSystems
+): ActiveCockpit {
+  const { pbr } = shared;
+
+  // Obsidian-titanium prism hull & emerald-anodized trim (disciplined roughness >= 0.30, envMapIntensity <= 0.62)
+  const hullMat = new THREE.MeshStandardMaterial({
+    color: 0x0f1c1a,
+    map: pbr.brushedAluminum.map,
+    roughnessMap: pbr.brushedAluminum.roughnessMap,
+    bumpMap: pbr.brushedAluminum.bumpMap,
+    bumpScale: 0.0038,
+    metalness: 0.78,
+    roughness: 0.38,
+    envMapIntensity: 0.56,
+  });
+  const emeraldTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x38f8b0,
+    map: pbr.brushedAluminum.map,
+    roughnessMap: pbr.brushedAluminum.roughnessMap,
+    metalness: 0.68,
+    roughness: 0.32,
+    envMapIntensity: 0.58,
+  });
+  const cyanEdgeMat = new THREE.MeshStandardMaterial({
+    color: 0x00f5ff,
+    emissive: 0x00f5ff,
+    emissiveIntensity: 0.54,
+    roughness: 0.24,
+    metalness: 0.22,
+  });
+  const goldJewelMat = new THREE.MeshStandardMaterial({
+    color: 0xffd166,
+    emissive: 0xffd166,
+    emissiveIntensity: 0.62,
+    roughness: 0.22,
+    metalness: 0.28,
+  });
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0x162422,
+    map: pbr.knurledGrip.map,
+    roughnessMap: pbr.knurledGrip.roughnessMap,
+    bumpMap: pbr.knurledGrip.bumpMap,
+    bumpScale: 0.005,
+    metalness: 0.24,
+    roughness: 0.74,
+    envMapIntensity: 0.36,
+  });
+  const leatherMat = new THREE.MeshStandardMaterial({
+    color: 0x10221e,
+    map: pbr.stitchedLeather.map,
+    roughnessMap: pbr.stitchedLeather.roughnessMap,
+    bumpMap: pbr.stitchedLeather.bumpMap,
+    bumpScale: 0.005,
+    metalness: 0.14,
+    roughness: 0.76,
+    envMapIntensity: 0.34,
+  });
+
+  // 1. Contoured Faceted Obsidian-Titanium Prism Deck & Glareshield
+  const deckShape = new THREE.Shape();
+  deckShape.moveTo(-0.62, -0.24);
+  deckShape.lineTo(-0.46, 0.24);
+  deckShape.lineTo(-0.20, 0.31);
+  deckShape.lineTo(0.20, 0.31);
+  deckShape.lineTo(0.46, 0.24);
+  deckShape.lineTo(0.62, -0.24);
+  deckShape.closePath();
+  const deckGeo = new THREE.ExtrudeGeometry(deckShape, {
+    depth: 0.12,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.014,
+    bevelSegments: 2,
+  });
+  deckGeo.rotateX(Math.PI * 0.5);
+  const deckMesh = new THREE.Mesh(deckGeo, hullMat);
+  deckMesh.position.set(0, -0.382, -0.58);
+  deckMesh.castShadow = true;
+  deckMesh.receiveShadow = true;
+  root.add(deckMesh);
+
+  // Subtle emerald-anodized chevron glare-shield lip framing lower horizon
+  const lipCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.56, -0.376, -0.49),
+    new THREE.Vector3(-0.26, -0.372, -0.515),
+    new THREE.Vector3(0, -0.37, -0.525),
+    new THREE.Vector3(0.26, -0.372, -0.515),
+    new THREE.Vector3(0.56, -0.376, -0.49),
+  ]);
+  const lipBar = new THREE.Mesh(new THREE.TubeGeometry(lipCurve, 24, 0.0065, 6, false), emeraldTrimMat);
+  root.add(lipBar);
+
+  // Lower padded leather knee-bolster coaming strip
+  const bolster = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.044, 0.14), leatherMat);
+  bolster.position.set(0, -0.398, -0.38);
+  bolster.receiveShadow = true;
+  root.add(bolster);
+
+  // 2. Collimated Emerald-Gold Holo-Scope Frame wrapping lower-center CRT binnacle (zero windshield block!)
+  const holoFrame = new THREE.Group();
+  const holoBarH = new THREE.BoxGeometry(0.388, 0.0085, 0.012);
+  const holoBarV = new THREE.BoxGeometry(0.0085, 0.252, 0.012);
+  const hTop = new THREE.Mesh(holoBarH, emeraldTrimMat);
+  hTop.position.set(0, 0.126, 0.025);
+  const hBot = new THREE.Mesh(holoBarH, emeraldTrimMat);
+  hBot.position.set(0, -0.126, 0.025);
+  const hLeft = new THREE.Mesh(holoBarV, cyanEdgeMat);
+  hLeft.position.set(-0.194, 0, 0.025);
+  const hRight = new THREE.Mesh(holoBarV, cyanEdgeMat);
+  hRight.position.set(0.194, 0, 0.025);
+  holoFrame.add(hTop, hBot, hLeft, hRight);
+  for (const cx of [-0.194, 0.194]) {
+    for (const cy of [-0.126, 0.126]) {
+      const jewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.0085, 0), goldJewelMat);
+      jewel.position.set(cx, cy, 0.028);
+      holoFrame.add(jewel);
+    }
+  }
+  crtGroup.add(holoFrame);
+
+  // 3. Unique Physical Waverider Instruments (all strictly aligned to getHotspotSpecsForTier('chronos_dart')!)
+  // Left-inner: Mach-wave Shock-Compression Needle Dial ('ias' hotspot at -0.282, -0.228, -0.652)
+  const shockGauge = createMiniNeedleDial(emeraldTrimMat, 0x061412, 0x38f8b0, 0.044);
+  shockGauge.group.position.set(-0.282, -0.228, -0.652);
+  shockGauge.group.rotation.set(-0.18, 0.24, 0);
+  const shockPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.036, 8), hullMat);
+  shockPod.rotation.x = Math.PI * 0.5;
+  shockPod.position.z = -0.02;
+  shockGauge.group.add(shockPod);
+  root.add(shockGauge.group);
+
+  // Right-inner: Hydrofoil-Trim & Mach-Cone Dial ('alt' hotspot at +0.282, -0.228, -0.652)
+  const foilGauge = createMiniNeedleDial(emeraldTrimMat, 0x061412, 0x00f5ff, 0.044);
+  foilGauge.group.position.set(0.282, -0.228, -0.652);
+  foilGauge.group.rotation.set(-0.18, -0.24, 0);
+  const foilPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.036, 8), hullMat);
+  foilPod.rotation.x = Math.PI * 0.5;
+  foilPod.position.z = -0.02;
+  foilGauge.group.add(foilPod);
+  root.add(foilGauge.group);
+
+  // Left-outer flank: Boundary-Layer Suction Manifold Bar Gauge
+  const blcBar = createMiniBarGauge(emeraldTrimMat, 0.082, 0.018, 0x38f8b0);
+  blcBar.group.position.set(-0.376, -0.232, -0.635);
+  blcBar.group.rotation.set(-0.18, 0.34, 0);
+  root.add(blcBar.group);
+
+  // Right-outer flank: Karman Breakout Altitude Bar Gauge
+  const karmanBar = createMiniBarGauge(emeraldTrimMat, 0.082, 0.018, 0xffd166);
+  karmanBar.group.position.set(0.376, -0.232, -0.635);
+  karmanBar.group.rotation.set(-0.18, -0.34, 0);
+  root.add(karmanBar.group);
+
+  // 4. Slip/Skid Emerald-Gold Tube directly beneath CRT
+  const slipGroup = new THREE.Group();
+  slipGroup.position.set(0, -0.354, -0.605);
+  slipGroup.rotation.x = -0.24;
+  const slipTrack = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.012, 0.012), hullMat);
+  const slipBeadMat = new THREE.MeshStandardMaterial({
+    color: 0x38f8b0,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.92,
+    roughness: 0.2,
+  });
+  const slipBead = new THREE.Mesh(new THREE.SphereGeometry(0.0082, 12, 10), slipBeadMat);
+  slipBead.position.z = 0.008;
+  slipGroup.add(slipTrack, slipBead);
+  root.add(slipGroup);
+
+  // 5. Left Throttle Quadrant + Trim Wheel + Right Hydrofoil/Flap Paddle ('throttle', 'trim', 'flap' hotspots!)
+  const thrConsole = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.044, 0.24), hullMat);
+  thrConsole.position.set(-0.318, -0.312, -0.46);
+  root.add(thrConsole);
+
+  const thrHandle = new THREE.Group();
+  thrHandle.position.set(-0.318, -0.256, -0.46);
+  const thrStem = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.076, 0.018), emeraldTrimMat);
+  thrStem.position.y = 0.022;
+  const thrGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.076, 10), gripMat);
+  thrGrip.rotation.z = Math.PI * 0.5;
+  thrGrip.position.set(0, 0.058, 0);
+  const thrStripMat = new THREE.MeshStandardMaterial({
+    color: 0x38f8b0,
+    emissive: 0x38f8b0,
+    emissiveIntensity: 0.72,
+    roughness: 0.24,
+  });
+  const thrStrip = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.005, 0.006), thrStripMat);
+  thrStrip.position.set(0, 0.068, -0.012);
+  thrHandle.add(thrStem, thrGrip, thrStrip);
+  root.add(thrHandle);
+
+  const trimPod = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.042, 0.11), hullMat);
+  trimPod.position.set(-0.224, -0.318, -0.48);
+  root.add(trimPod);
+  const trimWheel = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.014, 16), emeraldTrimMat);
+  trimWheel.rotation.z = Math.PI * 0.5;
+  trimWheel.position.set(-0.224, -0.298, -0.48);
+  root.add(trimWheel);
+
+  const flapPivot = new THREE.Group();
+  flapPivot.position.set(0.342, -0.312, -0.52);
+  flapPivot.rotation.y = -0.25;
+  const flapBase = new THREE.Mesh(new THREE.BoxGeometry(0.066, 0.032, 0.078), hullMat);
+  const flapBlade = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.066, 0.012), emeraldTrimMat);
+  flapBlade.position.set(0, 0.03, 0);
+  flapPivot.add(flapBase, flapBlade);
+  root.add(flapPivot);
+
+  // 6. Dual-Axis Forward-Swept Waverider Yoke (articulated pitch/roll/yaw + thumb fire trigger)
+  const yokePivot = new THREE.Group();
+  yokePivot.position.set(0.185, -0.492, -0.445);
+  root.add(yokePivot);
+
+  const yokeStem = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.21, 8), hullMat);
+  yokeStem.position.set(0, 0.11, 0);
+  yokePivot.add(yokeStem);
+
+  const yokeWheel = new THREE.Group();
+  yokeWheel.position.set(0, 0.216, 0.018);
+  yokePivot.add(yokeWheel);
+
+  const yokeBridge = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.022, 0.024), emeraldTrimMat);
+  yokeWheel.add(yokeBridge);
+  for (const s of [-1, 1] as const) {
+    const sweptHorn = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.095, 0.028), gripMat);
+    sweptHorn.position.set(s * 0.105, 0.038, -0.018);
+    sweptHorn.rotation.set(-0.24, -s * 0.18, s * 0.28); // forward-swept waverider horns!
+    const tipJewel = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.012, 0.016), cyanEdgeMat);
+    tipJewel.position.set(s * 0.118, 0.088, -0.032);
+    yokeWheel.add(sweptHorn, tipJewel);
+  }
+  const triggerMat = new THREE.MeshStandardMaterial({
+    color: 0xffd166,
+    emissive: 0xffd166,
+    emissiveIntensity: 0.85,
+    roughness: 0.22,
+  });
+  const triggerBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.014, 10), triggerMat);
+  triggerBtn.rotation.x = Math.PI * 0.5;
+  triggerBtn.position.set(0.092, 0.072, -0.012);
+  yokeWheel.add(triggerBtn);
+
+  // Tutorial Focus placeholder (fpm sightline indicator)
+  const focusMap: FocusMap = {};
+  const focusCtrl = createFocusController(focusMap);
+  const fMat = new THREE.MeshBasicMaterial({
+    color: 0x38f8b0,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  });
+  const fpmFocus = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.007, 0.008), fMat);
+  fpmFocus.position.set(0, -0.152, -0.69);
+  root.add(fpmFocus);
+  focusMap.fpm = fpmFocus;
+  focusCtrl.setFocus(null, 0);
+
+  // Pre-allocated zero-GC scratch objects
+  const gripLeftLocal = new THREE.Vector3();
+  const gripRightLocal = new THREE.Vector3();
+  const leftRot = new THREE.Euler();
+  const rightRot = new THREE.Euler();
+  const trimTargetLocal = new THREE.Vector3(-0.224, -0.258, -0.455);
+  const trimTargetRot = new THREE.Euler(-0.32, 0.22, -0.32);
+  const handTargets: HandPoseTargets = {
+    leftPos: gripLeftLocal,
+    leftRot,
+    leftGrip: 0.78,
+    rightPos: gripRightLocal,
+    rightRot,
+    rightGrip: 0.82,
+    leftTrimTargetPos: trimTargetLocal,
+    leftTrimTargetRot: trimTargetRot,
+    rightThumbFire: 0,
+  };
+  let triggerAnim = 0;
+
+  return {
+    root,
+    tier: 'chronos_dart',
+    crt,
+    pilotRig,
+    setMirrorTexture(tex: THREE.Texture) {
+      shared.peripherals.setMirrorTexture(tex);
+    },
+    setRadioRxActive(active: boolean) {
+      shared.peripherals.setRadioRxActive(active);
+    },
+    update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
+      crt.update(craft, signals.beatPhase, dt, signals, shared.peripherals.isRadioRxActive());
+      focusCtrl.setFocus(signals.tutorialFocus ?? null, signals.simTime);
+      shared.gravitometer.update(craft, signals);
+      shared.masterWarningPanel.update(craft, signals, dt, climate);
+      shared.lighting.update(craft, signals, dt, climate);
+      shared.canopyGlass.update(craft, signals, dt, climate);
+      shared.peripherals.update(craft, signals, dt, climate);
+      shared.exteriorWings.update(craft, signals, dt, climate);
+
+      const sig = clamp(craft.controls.signature ?? 0, 0, 1);
+      const thr = clamp(
+        (craft.controls.throttleLever ?? craft.controls.throttle) + (craft.aero.boostLevel ?? 0) * 0.14,
+        0,
+        1.14
+      );
+      const mach = craft.aero.machNumber ?? craft.aero.airspeed / 340.3;
+      const shock = clamp(craft.aero.shockCompression ?? Math.max(sig * 0.85, (mach - 0.55) * 1.3), 0, 1);
+      const foil = clamp(craft.aero.hydrofoilTrim ?? (craft.aero.overWater ? sig : 0), 0, 1);
+      const blcOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
+      const blcVal = blcOn ? clamp(craft.aero.boundaryLayerSuction ?? 0.9, 0.2, 1) : 0.1;
+      const kAlt = craft.flight?.karmanAltitudeM ?? 1400;
+      const karmanFrac = clamp(craft.aero.karmanFraction ?? craft.pos.y / Math.max(1, kAlt), 0, 1);
+
+      // Physical gauges
+      shockGauge.setValue(shock, shock > 0.6 ? 0x38f8b0 : 0x00f5ff, 0.78 + shock * 0.25);
+      foilGauge.setValue(foil, foil > 0.3 ? 0x38f8b0 : 0x00f5ff, 0.76 + foil * 0.24);
+      blcBar.setFill(blcVal, blcOn ? 0x38f8b0 : 0x264452, blcOn ? 0.92 : 0.2);
+      karmanBar.setFill(karmanFrac, karmanFrac > 0.78 ? 0x38f8b0 : 0xffd166, 0.78 + karmanFrac * 0.22);
+
+      // Slip bead
+      const beta = craft.aero.beta ?? 0;
+      slipBead.position.x = clamp(beta * 0.22, -0.06, 0.06);
+      const slipHex = Math.abs(beta) > 0.13 ? 0xff3ea5 : 0x38f8b0;
+      slipBeadMat.color.setHex(slipHex);
+      slipBeadMat.emissive.setHex(slipHex);
+
+      // Throttle, Trim Wheel & Hydrofoil Paddle
+      thrHandle.position.z = -0.37 - thr * 0.17;
+      thrHandle.rotation.x = -sig * 0.38;
+      thrStripMat.emissiveIntensity = thr < 0.04 ? 0.32 : 0.68 + thr * 0.32;
+      trimWheel.rotation.x = craft.controls.trimWheelAngle ?? 0;
+      flapBlade.rotation.x = -sig * 0.56;
+
+      // Dual-axis waverider yoke + trigger squeeze
+      const yawCmd = craft.controls.yaw ?? 0;
+      const shake = craft.controls.stickShaker * 0.03 * Math.sin(signals.simTime * 58);
+      yokePivot.rotation.x = clamp(craft.controls.pitch * 0.34 + shake, -0.44, 0.44);
+      yokePivot.rotation.y = -yawCmd * 0.14;
+      yokeWheel.rotation.z = clamp(-craft.controls.roll * 0.82 + shake * 1.2, -1.0, 1.0);
+
+      const fireTarget =
+        craft.controls.fireHeld || craft.controls.firePressed || signals.recentDiscFire ? 1 : 0;
+      triggerAnim += (fireTarget - triggerAnim) * Math.min(1, dt * 26);
+      triggerBtn.position.z = -0.012 - triggerAnim * 0.007;
+      triggerMat.emissiveIntensity = 0.75 + triggerAnim * 0.95;
+
+      // Pure cockpit-local matrix composition for rock-solid IK hands
+      yokePivot.updateMatrix();
+      yokeWheel.updateMatrix();
+      gripRightLocal
+        .set(0.105, 0.038, 0.025)
+        .applyMatrix4(yokeWheel.matrix)
+        .applyMatrix4(yokePivot.matrix);
+
+      thrHandle.updateMatrix();
+      gripLeftLocal.set(0, 0.058, 0.048).applyMatrix4(thrHandle.matrix);
+      leftRot.set(thrHandle.rotation.x, 0, 0);
+      rightRot.set(yokePivot.rotation.x, yokePivot.rotation.y, yokeWheel.rotation.z - 0.95);
+      handTargets.rightThumbFire = triggerAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
     },

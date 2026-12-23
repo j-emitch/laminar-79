@@ -39,6 +39,10 @@ export interface PlayerDossier {
   predictionSamples: number;
   brierSum: number;
   readabilityPct: number; // 50% (unreadable Flow master) .. 95% (predictable novice)
+  // Peak personal telemetry (single source of truth for worlds visited remains chart.discoveries)
+  maxMachReached?: number;
+  maxGLoaded?: number;
+  bestFlowChain?: number;
 }
 
 const STORAGE_KEY = 'laminar79_player_dossier_v1';
@@ -55,6 +59,7 @@ export function createDefaultDossier(): PlayerDossier {
       counterRotatingRotor: false,
       harmonicCapacitor: false,
       vortexSculptor: false,
+      laminarBoundaryPump: false,
     },
     completedEncounters: [],
     rivalMoods: {
@@ -63,6 +68,8 @@ export function createDefaultDossier(): PlayerDossier {
       studio_54c: 'curious',
       grand_harmonic: 'curious',
       periapsis_79: 'curious',
+      ignis_01: 'curious',
+      vapor_79: 'curious',
     },
     lastManeuvers: [],
     breakLeftCount: 1,
@@ -79,6 +86,9 @@ export function createDefaultDossier(): PlayerDossier {
     predictionSamples: 0,
     brierSum: 0,
     readabilityPct: 74, // Early initiates start readable; mastering Flow drives this toward 50%!
+    maxMachReached: 0,
+    maxGLoaded: 1,
+    bestFlowChain: 0,
   };
 }
 
@@ -112,12 +122,22 @@ export function loadDossier(): PlayerDossier {
       'xp', 'credits', 'breakLeftCount', 'breakRightCount', 'verticalCount', 'soarCount',
       'stallCount', 'feintAttempts', 'feintBites', 'salutesGiven', 'stalledRivalsSpared',
       'stalledRivalsStruck', 'predictionSamples', 'brierSum', 'avgAoAAggression', 'readabilityPct',
+      'maxMachReached', 'maxGLoaded', 'bestFlowChain',
     ] as const) {
       const n = parsed[key];
       if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) continue;
       if (key === 'avgAoAAggression' && n > 1) continue;
       if (key === 'readabilityPct' && n > 100) continue;
-      if (key !== 'avgAoAAggression' && key !== 'brierSum' && !Number.isSafeInteger(n)) continue;
+      if (key === 'maxMachReached' && n > 25) continue;
+      if (key === 'maxGLoaded' && n > 60) continue;
+      if (key === 'bestFlowChain' && (!Number.isSafeInteger(n) || n > 10)) continue;
+      if (
+        key !== 'avgAoAAggression' &&
+        key !== 'brierSum' &&
+        key !== 'maxMachReached' &&
+        key !== 'maxGLoaded' &&
+        !Number.isSafeInteger(n)
+      ) continue;
       def[key] = n;
     }
     for (const { id } of CRAFT_CATALOG) {
@@ -189,6 +209,61 @@ export function classifyPlayerManeuver(player: AircraftState): ManeuverToken {
   return 'extend';
 }
 
+/**
+ * Continuously update personal peak Mach, G-load, and flow chain without heap allocations.
+ * Returns true only if any peak increased.
+ */
+export function updateDossierPeaks(dossier: PlayerDossier, player: AircraftState): boolean {
+  let changed = false;
+
+  const machRaw = player.aero.machNumber;
+  if (typeof machRaw === 'number' && Number.isFinite(machRaw) && machRaw >= 0) {
+    const mach = clamp(machRaw, 0, 25);
+    const prevMach =
+      typeof dossier.maxMachReached === 'number' && Number.isFinite(dossier.maxMachReached)
+        ? dossier.maxMachReached
+        : 0;
+    if (mach > prevMach) {
+      dossier.maxMachReached = mach;
+      changed = true;
+    }
+  }
+
+  const gRaw = player.aero.gLoad;
+  if (typeof gRaw === 'number' && Number.isFinite(gRaw)) {
+    const gAbs = clamp(Math.abs(gRaw), 0, 60);
+    const prevG =
+      typeof dossier.maxGLoaded === 'number' && Number.isFinite(dossier.maxGLoaded)
+        ? dossier.maxGLoaded
+        : 1;
+    if (gAbs > prevG) {
+      dossier.maxGLoaded = gAbs;
+      changed = true;
+    }
+  }
+
+  const rankRaw = player.aero.flowChainRank;
+  const flightChainRaw = player.flight?.flowChain;
+  let chain = 0;
+  if (typeof rankRaw === 'number' && Number.isFinite(rankRaw) && rankRaw > chain) {
+    chain = rankRaw;
+  }
+  if (typeof flightChainRaw === 'number' && Number.isFinite(flightChainRaw) && flightChainRaw > chain) {
+    chain = flightChainRaw;
+  }
+  chain = Math.floor(clamp(chain, 0, 10));
+  const prevChain =
+    typeof dossier.bestFlowChain === 'number' && Number.isFinite(dossier.bestFlowChain)
+      ? dossier.bestFlowChain
+      : 0;
+  if (chain > prevChain) {
+    dossier.bestFlowChain = chain;
+    changed = true;
+  }
+
+  return changed;
+}
+
 export function recordPlayerManeuver(dossier: PlayerDossier, move: ManeuverToken, player: AircraftState): void {
   const last = dossier.lastManeuvers[dossier.lastManeuvers.length - 1];
   if (last !== move) {
@@ -203,6 +278,7 @@ export function recordPlayerManeuver(dossier: PlayerDossier, move: ManeuverToken
 
   const instAgg = clamp(Math.abs(player.aero.alpha) / 0.28, 0, 1);
   dossier.avgAoAAggression = dossier.avgAoAAggression * 0.92 + instAgg * 0.08;
+  updateDossierPeaks(dossier, player);
 }
 
 /**
@@ -232,6 +308,14 @@ export function summarizeDossierForJev(dossier: PlayerDossier): string {
   const totalBreaks = Math.max(1, dossier.breakLeftCount + dossier.breakRightCount);
   const leftBiasPct = Math.round((dossier.breakLeftCount / totalBreaks) * 100);
   const recent = dossier.lastManeuvers.slice(-5).join(',') || 'none';
+  const peakMach =
+    typeof dossier.maxMachReached === 'number' && Number.isFinite(dossier.maxMachReached)
+      ? dossier.maxMachReached
+      : 0;
+  const bestChain =
+    typeof dossier.bestFlowChain === 'number' && Number.isFinite(dossier.bestFlowChain)
+      ? dossier.bestFlowChain
+      : 0;
   return [
     `tier:${dossier.selectedTier}`,
     `recent5:[${recent}]`,
@@ -239,6 +323,8 @@ export function summarizeDossierForJev(dossier: PlayerDossier): string {
     `soars:${dossier.soarCount}`,
     `stalls:${dossier.stallCount}`,
     `aoaAgg:${dossier.avgAoAAggression.toFixed(2)}`,
+    `peakMach:${peakMach.toFixed(2)}`,
+    `bestChain:${bestChain}`,
     `honor(salutes:${dossier.salutesGiven},spared:${dossier.stalledRivalsSpared},cheap:${dossier.stalledRivalsStruck})`,
     `readPct:${dossier.readabilityPct}%`,
   ].join(' ');

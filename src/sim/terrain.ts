@@ -1,3 +1,4 @@
+import { assertNever } from './craftSpecs';
 import { clamp, lerp, smoothstep, vNorm, vec3, type Vec3 } from './math';
 import type { WaterfallDef, WorldClimateId } from './climate';
 
@@ -6,7 +7,9 @@ export type TerrainBiomeId =
   | 'calypso_canyon'
   | 'saturnia_spires'
   | 'hyperion_trench'
-  | 'orrery_lab';
+  | 'orrery_lab'
+  | 'obsidian_caldera'
+  | 'aurora_fjord';
 
 export interface BiomeWeights {
   alpine: number;
@@ -95,6 +98,12 @@ export function getClimateIdForBiome(biome: TerrainBiomeId): WorldClimateId {
       return 'arid_desert';
     case 'orrery_lab':
       return 'grand_traverse';
+    case 'obsidian_caldera':
+      return 'volcanic_caldera';
+    case 'aurora_fjord':
+      return 'polar_aurora';
+    default:
+      assertNever(biome, 'TerrainBiomeId');
   }
 }
 
@@ -186,6 +195,34 @@ const BIOME_PRESETS: Record<TerrainBiomeId, TerrainConfig> = {
     plateauTerracing: 0.36,
     waterLevel: 26,
     climateId: 'grand_traverse',
+  },
+  // Vulcan-79 Obsidian Caldera, Crater Lake Moat, Raised Central Vent Cone & Columnar Basalt Crags (crater lake y=16m)
+  obsidian_caldera: {
+    biome: 'obsidian_caldera',
+    seed: 5179,
+    baseAltitude: 6,
+    maxRelief: 292,
+    canyonDepth: 0.42,
+    ridgeSharpness: 2.45,
+    safeCorridorWidth: 260,
+    safeCorridorCenterX: 0,
+    plateauTerracing: 0.32,
+    waterLevel: 16,
+    climateId: 'volcanic_caldera',
+  },
+  // Borealis-9 Polar Twilight Glacial Fjord, Tabular Icebergs & Snow-Capped Coastal Cliffs (fjord sea y=20m)
+  aurora_fjord: {
+    biome: 'aurora_fjord',
+    seed: 6279,
+    baseAltitude: 4,
+    maxRelief: 268,
+    canyonDepth: 0.72,
+    ridgeSharpness: 2.25,
+    safeCorridorWidth: 240,
+    safeCorridorCenterX: 0,
+    plateauTerracing: 0.42,
+    waterLevel: 20,
+    climateId: 'polar_aurora',
   },
 };
 
@@ -538,6 +575,60 @@ export class TerrainField {
   }
 
   /**
+   * Half-width (m) of Borealis-9's deep glacial fjord, opening into arctic bays north & south.
+   */
+  private borealisFjordHalfWidth(z: number): number {
+    const base = 195 + 48 * Math.sin(z * 0.0024 + 0.5);
+    const northBay = smoothstep(-760, -1180, z) * 320;
+    const southSea = smoothstep(320, 740, z) * 360;
+    return base + northBay + southSea;
+  }
+
+  /**
+   * Radial distance & warped rim radius for Vulcan-79's obsidian caldera crater lake around (10, -460).
+   */
+  private vulcanCalderaInfo(x: number, z: number): { dCone: number; outerRimR: number; islandMask: number; lakeMask: number } {
+    const seed = this.config.seed | 0;
+    const dx = x - 10;
+    const dz = z + 460;
+    const dCone = Math.hypot(dx, dz);
+    const theta = Math.atan2(dz, dx);
+    const warp =
+      gradNoise2D(x * 0.0031, z * 0.0031, seed + 211) * 38 +
+      Math.cos(3 * theta + 0.5) * 26 +
+      Math.sin(5 * theta - 0.8) * 14;
+    const outerRimR = 395 + warp;
+    const islandWarp = gradNoise2D(x * 0.0072, z * 0.0072, seed + 307) * 14;
+    const effCone = Math.max(0, dCone + islandWarp);
+    // Central volcanic island cone cleanly rises out of the moat (radius ~112m)
+    const islandMask = 1 - smoothstep(92, 134, effCone);
+    const moatOuter = 1 - smoothstep(outerRimR - 32, outerRimR + 18, dCone);
+    const lakeMask = clamp(moatOuter * (1 - islandMask), 0, 1);
+    return { dCone, outerRimR, islandMask, lakeMask };
+  }
+
+  /**
+   * Flat-topped, steep-walled glacial tabular iceberg mesa rising 20..36m above fjord water datum.
+   */
+  private tabularIcebergMask(
+    x: number,
+    z: number,
+    cx: number,
+    cz: number,
+    rx: number,
+    rz: number,
+    seed: number
+  ): number {
+    const dx = x - cx;
+    const dz = z - cz;
+    if (Math.abs(dx) > rx * 1.45 || Math.abs(dz) > rz * 1.45) return 0;
+    const edgeWarp = gradNoise2D(x * 0.012, z * 0.012, seed) * 0.09;
+    const r = Math.hypot(dx / rx, dz / rz) + edgeWarp;
+    // Near-vertical sheared glacial wall dropping sharply outside r = 0.78..0.95
+    return 1 - smoothstep(0.76, 0.94, r);
+  }
+
+  /**
    * Multi-harmonic organic geological cove radius for Sahara-Prime's Artesian Spring Oasis
    * centered at (-120, -420), sculpting rocky sandstone headlands and natural spring coves.
    */
@@ -716,6 +807,20 @@ export class TerrainField {
         addDirectedAlcove('ocean_wf_3', -85, -715, 0.34, 0.94, 94, 26);
         break;
       }
+      case 'obsidian_caldera': {
+        // Vulcan-79: outer caldera basalt rim cascades plunging into the moat lake, clear of central vent island (10, -460)
+        addDirectedAlcove('vulcan_wf_1', -325, -310, 0.88, -0.47, 102, 26);
+        addDirectedAlcove('vulcan_wf_2', 350, -565, -0.92, 0.39, 110, 28);
+        break;
+      }
+      case 'aurora_fjord': {
+        // Borealis-9: hanging-glacier cataracts plunging off sheer fjord cliff walls into the deep polar fjord
+        addRiverAlcove('borealis_wf_1', -290, -1, Math.round(this.borealisFjordHalfWidth(-290) + 18), 108, 28, 0.65);
+        addRiverAlcove('borealis_wf_2', -610, 1, Math.round(this.borealisFjordHalfWidth(-610) + 18), 114, 30, 0.67);
+        break;
+      }
+      default:
+        assertNever(cfg.biome, 'TerrainBiomeId');
     }
 
     return alcoves;
@@ -811,6 +916,12 @@ export class TerrainField {
       const westBend = -145 * Math.exp(-Math.pow((z + 110) / 380, 2));
       return safeCorridorCenterX + westBend + 58 * Math.sin(z * 0.0024);
     }
+    if (biome === 'obsidian_caldera') {
+      return safeCorridorCenterX + 42 * Math.sin(z * 0.0022 + phase);
+    }
+    if (biome === 'aurora_fjord') {
+      return safeCorridorCenterX + 75 * Math.sin(z * 0.0018);
+    }
     return safeCorridorCenterX + 190 * Math.sin(z * 0.0013 + phase) - 190 * Math.sin(phase);
   }
 
@@ -823,7 +934,10 @@ export class TerrainField {
     if (biome === 'aurelia_mesa') return { alpine: 1, jungle: 0, desert: 0, ocean: 0 };
     if (biome === 'calypso_canyon') return { alpine: 0, jungle: 1, desert: 0, ocean: 0 };
     if (biome === 'saturnia_spires') return { alpine: 0, jungle: 0, desert: 0, ocean: 1 };
-    if (biome === 'hyperion_trench') return { alpine: 0, jungle: 0, desert: 1, ocean: 0 };
+    if (biome === 'hyperion_trench' || biome === 'obsidian_caldera') {
+      return { alpine: 0, jungle: 0, desert: 1, ocean: 0 };
+    }
+    if (biome === 'aurora_fjord') return { alpine: 1, jungle: 0, desert: 0, ocean: 0 };
 
     // Gaia-79 Grand Traverse (orrery_lab): seamless multi-biome world
     const safeX = Number.isFinite(x) ? x : 0;
@@ -884,6 +998,15 @@ export class TerrainField {
     }
     if (cfg.biome === 'hyperion_trench') {
       return this.saharaOasisMaskAt(x, z);
+    }
+    if (cfg.biome === 'obsidian_caldera') {
+      return this.vulcanCalderaInfo(x, z).lakeMask;
+    }
+    if (cfg.biome === 'aurora_fjord') {
+      const halfW = this.borealisFjordHalfWidth(z);
+      const shoreWarp = gradNoise2D(x * 0.0044, z * 0.0044, seed + 577) * 18;
+      const effDist = Math.max(0, dist + shoreWarp);
+      return 1 - smoothstep(Math.max(30, halfW - 26), halfW + 16, effDist);
     }
     if (cfg.biome === 'orrery_lab') {
       // River flows from northern alpine glacial tarn through western tepui jungle delta into southern ocean
@@ -1368,6 +1491,119 @@ export class TerrainField {
 
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
+
+      case 'obsidian_caldera': {
+        // Vulcan-79: Obsidian Caldera Rim, Columnar Basalt Crags, Crater Lake Moat &
+        // Raised Central Volcanic Island Cone (peaking ~y=34m above waterY=16m so vent never submerges!)
+        const lakeDatum = waterY > -900 ? waterY : 16;
+        const { dCone, outerRimR, islandMask, lakeMask } = this.vulcanCalderaInfo(x, z);
+
+        // Outer volcanic shield & jagged columnar basalt ridges rising outside caldera rim
+        const primaryRidge = ridgedFbm2D(x, z, seed + 17, 0.00142, Math.max(2.3, ridgeSharp), 4);
+        const crossRidge = ridgedFbm2D(x * 0.7 - z * 0.71, x * 0.71 + z * 0.7, seed + 97, 0.0019, 2.35, 3);
+        const basaltDetail = fbm2D(x, z, seed + 241, 0.0046);
+        const cragRaw = clamp(0.45 * primaryRidge + 0.35 * crossRidge + 0.2 * basaltDetail, 0, 1);
+        const basaltTerrace = smoothTerrace(cragRaw, 5, Math.max(0.32, terracing), 0.72);
+
+        // Caldera wall rises steeply from outerRimR to ~outerRimR + 145m, then slopes onto broad volcanic ash fields
+        const rimBoost = Math.exp(-Math.pow((dCone - (outerRimR + 95)) / 135, 2)) * 0.36;
+        const outerShieldFade = 1 - smoothstep(1100, 2600, dCone) * 0.28;
+        const wallRise = smoothstep(outerRimR - 18, outerRimR + 78, dCone);
+        // Parasitic volcanic cinder cones on distant shield for dramatic long-range flights
+        const outerCones =
+          smoothstep(0.72, 0.88, ridgedFbm2D(x, z, seed + 433, 0.00095, 2.1, 3)) *
+          smoothstep(950, 1400, dCone) *
+          88;
+
+        let landH =
+          lakeDatum +
+          18 +
+          wallRise * (0.28 + 0.72 * basaltTerrace + rimBoost) * (cfg.maxRelief - 38) * outerShieldFade +
+          outerCones;
+
+        // Open south spawn approach notch around (0, 320) overlooking the glowing moat & central cone
+        const spawnClear = 1 - smoothstep(95, 260, Math.hypot(x, z - 320));
+        landH = lerp(landH, lakeDatum + 72, spawnClear * 0.72);
+
+        // Raised central volcanic island & vent cone at (10, -460):
+        // crater rim peaks ~52m around r=48m, central steaming vent mound sits solidly at ~34.5m (> waterY=16m!)
+        let coneH = lakeDatum - 8.5;
+        if (dCone < 175) {
+          const rimRing = Math.exp(-Math.pow((dCone - 50) / 28, 2));
+          const skirtSlope = Math.pow(clamp(1 - dCone / 138, 0, 1), 1.35);
+          const ventPlug = 1 - smoothstep(8, 34, dCone);
+          const ribNoise = (basaltDetail - 0.5) * 6.5 * smoothstep(22, 65, dCone);
+          coneH = lerp(lakeDatum - 8.5, lakeDatum + 26, skirtSlope) + rimRing * 18 + ribNoise;
+          coneH = lerp(coneH, lakeDatum + 18.5, ventPlug);
+        }
+
+        // Shallow crater-lake moat bed (y = 6.5..10.5m, waterDepth = 5.5..9.5m)
+        const moatBedY = lakeDatum - 8.5 + 2.2 * fbm2D(x, z, seed + 613, 0.006);
+        let h = lerp(landH, moatBedY, lakeMask);
+        h = lerp(h, coneH, islandMask);
+
+        // Keep volcanic central vent mound safely raised & solid even against nearby noise
+        if (dCone < 32) {
+          h = Math.max(h, lakeDatum + 17.5);
+        }
+
+        h = this.applyWaterfallAlcoves(h, x, z);
+        return Number.isFinite(h) ? h : cfg.baseAltitude;
+      }
+
+      case 'aurora_fjord': {
+        // Borealis-9: Polar Twilight Deep Glacial Fjord, Steep Snow-Capped Cliffs &
+        // Steep-Walled Flat-Topped Tabular Icebergs rising 20..36m above waterY=20m!
+        const fjordWaterY = waterY > -900 ? waterY : 20;
+        const spineX = this.riverCenterX(z);
+        const halfW = this.borealisFjordHalfWidth(z);
+        const shoreWarp = gradNoise2D(x * 0.0044, z * 0.0044, seed + 577) * 18;
+        const effDist = Math.max(0, Math.abs(x - spineX) + shoreWarp);
+        const fjordWaterMask = 1 - smoothstep(Math.max(30, halfW - 26), halfW + 16, effDist);
+
+        // Glaciated fjord massif walls with stepped glacial benches & sharp horn crests
+        const fjordRidge = ridgedFbm2D(x, z, seed + 41, 0.00145, Math.max(2.1, ridgeSharp), 4);
+        const fjordMacro = fbm2D(x, z, seed + 127, 0.00086);
+        const bench = smoothTerrace(clamp(0.32 + 0.56 * fjordRidge + 0.2 * fjordMacro, 0, 1), 4, terracing, 0.72);
+        const cliffRise = smoothstep(halfW - 14, halfW + 96, effDist);
+        const coastalLandH = fjordWaterY + 8 + cliffRise * bench * (cfg.maxRelief - 26);
+
+        // Deep glacial fjord bed (y = 2..11m => 9..18m deep arctic water!)
+        const fjordBedY = fjordWaterY - 14 + 4.5 * fbm2D(x, z, seed + 709, 0.0045);
+        let h = lerp(coastalLandH, fjordBedY, fjordWaterMask);
+
+        // Flat-topped steep-walled tabular icebergs rising cleanly 20..36m above waterY=20m (summit y=40..56m!)
+        // Clear of spawn (0, 340), arch (riverCenterX(-320), -320), rival (30, -260) & central fjord sightline!
+        const bergs: Array<[number, number, number, number, number, number]> = [
+          // [cx, cz, rx, rz, heightAboveWaterM, seedOffset]
+          [-135, -80, 42, 32, 26, 811],
+          [145, -145, 46, 36, 32, 823],
+          [-155, -520, 52, 38, 34, 839],
+          [-145, -760, 48, 38, 28, 853],
+          // Outer fjord bay & southern icy sea tabular bergs for long flights
+          [-260, -1180, 66, 48, 36, 863],
+          [240, -1420, 72, 52, 31, 877],
+          [-380, -1980, 82, 56, 35, 887],
+          [310, 760, 64, 46, 24, 907],
+          [-340, 980, 74, 52, 29, 919],
+          [190, 1480, 68, 48, 33, 929],
+        ];
+        for (let i = 0; i < bergs.length; i++) {
+          const [bx, bz, rx, rz, topAboveM, sOff] = bergs[i];
+          const bm = this.tabularIcebergMask(x, z, bx, bz, rx, rz, seed + sOff);
+          if (bm > 0.001) {
+            const deckRelief = (fbm2D(x, z, seed + sOff + 5, 0.015) - 0.5) * 1.2;
+            const bergTopY = fjordWaterY + topAboveM + deckRelief;
+            h = lerp(h, Math.max(h, bergTopY), bm);
+          }
+        }
+
+        h = this.applyWaterfallAlcoves(h, x, z);
+        return Number.isFinite(h) ? h : cfg.baseAltitude;
+      }
+
+      default:
+        assertNever(cfg.biome, 'TerrainBiomeId');
     }
   }
 
@@ -1393,6 +1629,7 @@ export class TerrainField {
         const obsWestX = this.riverCenterX(-680) - Math.round(this.aureliaLakeHalfWidth(-680) + 74);
         const arch1X = this.riverCenterX(-415) - 18;
         const arch2X = this.riverCenterX(-770) + 32;
+        const outerArchX = this.riverCenterX(-1780);
         return [
           {
             id: 'aurelia_ice_arch_1',
@@ -1426,6 +1663,31 @@ export class TerrainField {
             span: 42,
             height: 48,
           },
+          // Outer / mid-range long-flight POIs (1100..2600 m range)
+          {
+            id: 'aurelia_ice_arch_outer_n',
+            kind: 'ice_arch',
+            pos: vec3(outerArchX, snapSurfaceY(outerArchX, -1780), -1780),
+            yaw: 0.12,
+            span: 148,
+            height: 122,
+          },
+          {
+            id: 'aurelia_observatory_outer_e',
+            kind: 'observatory_dome',
+            pos: vec3(1580, snapGroundY(1580, -1120), -1120),
+            yaw: -0.78,
+            span: 48,
+            height: 58,
+          },
+          {
+            id: 'aurelia_solar_outer_w',
+            kind: 'solar_array',
+            pos: vec3(-1620, snapGroundY(-1620, -680), -680),
+            yaw: 0.54,
+            span: 50,
+            height: 82,
+          },
         ];
       }
 
@@ -1433,6 +1695,7 @@ export class TerrainField {
         const br1X = this.riverCenterX(-185) + 12;
         const br2X = this.riverCenterX(-515) - 18;
         const tepuiObsX = this.riverCenterX(-350) - 210;
+        const outerBrX = this.riverCenterX(-1650);
         return [
           {
             id: 'calypso_karst_bridge_1',
@@ -1457,6 +1720,31 @@ export class TerrainField {
             yaw: 0.85,
             span: 45,
             height: 55,
+          },
+          // Outer / mid-range long-flight POIs
+          {
+            id: 'calypso_karst_bridge_outer_n',
+            kind: 'karst_bridge',
+            pos: vec3(outerBrX, snapSurfaceY(outerBrX, -1650), -1650),
+            yaw: -0.15,
+            span: 146,
+            height: 112,
+          },
+          {
+            id: 'calypso_observatory_outer_e',
+            kind: 'observatory_dome',
+            pos: vec3(1480, snapGroundY(1480, -920), -920),
+            yaw: -0.92,
+            span: 48,
+            height: 56,
+          },
+          {
+            id: 'calypso_volcano_vent_outer_w',
+            kind: 'volcano_vent',
+            pos: vec3(-1720, snapGroundY(-1720, -1180), -1180),
+            yaw: 0.25,
+            span: 60,
+            height: 46,
           },
         ];
       }
@@ -1496,6 +1784,31 @@ export class TerrainField {
             span: 44,
             height: 68,
           },
+          // Outer ocean POIs placed strictly outside E/NE open horizon corridor (az +20°..+80°)
+          {
+            id: 'pelagia_sea_arch_outer_nw',
+            kind: 'sea_arch',
+            pos: vec3(-1320, seaY, -1160),
+            yaw: 0.52,
+            span: 136,
+            height: 92,
+          },
+          {
+            id: 'pelagia_ocean_rig_outer_se',
+            kind: 'ocean_rig',
+            pos: vec3(1180, snapSurfaceY(1180, 1340), 1340),
+            yaw: -0.64,
+            span: 48,
+            height: 72,
+          },
+          {
+            id: 'pelagia_ocean_rig_outer_w',
+            kind: 'ocean_rig',
+            pos: vec3(-1380, snapSurfaceY(-1380, 680), 680),
+            yaw: 0.28,
+            span: 46,
+            height: 70,
+          },
         ];
       }
 
@@ -1533,12 +1846,38 @@ export class TerrainField {
             span: 48,
             height: 55,
           },
+          // Outer desert erg long-flight POIs
+          {
+            id: 'sahara_desert_arch_outer_n',
+            kind: 'desert_arch',
+            pos: vec3(-420, snapGroundY(-420, -1720), -1720),
+            yaw: 0.28,
+            span: 138,
+            height: 108,
+          },
+          {
+            id: 'sahara_solar_outer_e',
+            kind: 'solar_array',
+            pos: vec3(1680, snapGroundY(1680, -820), -820),
+            yaw: -0.85,
+            span: 52,
+            height: 88,
+          },
+          {
+            id: 'sahara_observatory_outer_sw',
+            kind: 'observatory_dome',
+            pos: vec3(-1460, snapGroundY(-1460, 960), 960),
+            yaw: 0.65,
+            span: 48,
+            height: 56,
+          },
         ];
       }
 
       case 'orrery_lab': {
         const seaY = waterY > -900 ? waterY : 26;
         const northArchX = this.riverCenterX(-490);
+        const outerNorthArchX = this.riverCenterX(-1680);
         return [
           {
             id: 'gaia_ice_arch_north',
@@ -1580,8 +1919,146 @@ export class TerrainField {
             span: 48,
             height: 82,
           },
+          // Outer four-quadrant long-flight POIs
+          {
+            id: 'gaia_ice_arch_outer_n',
+            kind: 'ice_arch',
+            pos: vec3(outerNorthArchX, snapSurfaceY(outerNorthArchX, -1680), -1680),
+            yaw: -0.1,
+            span: 146,
+            height: 118,
+          },
+          {
+            id: 'gaia_ocean_rig_outer_s',
+            kind: 'ocean_rig',
+            pos: vec3(-280, snapSurfaceY(-280, 1520), 1520),
+            yaw: 0.42,
+            span: 48,
+            height: 70,
+          },
+          {
+            id: 'gaia_observatory_outer_e',
+            kind: 'observatory_dome',
+            pos: vec3(1740, snapGroundY(1740, -640), -640),
+            yaw: -1.08,
+            span: 48,
+            height: 58,
+          },
         ];
       }
+
+      case 'obsidian_caldera': {
+        return [
+          {
+            id: 'vulcan_caldera_vent',
+            kind: 'volcano_vent',
+            pos: vec3(10, snapGroundY(10, -460), -460),
+            yaw: 0,
+            span: 62,
+            height: 48,
+          },
+          {
+            id: 'vulcan_obsidian_arch_1',
+            kind: 'desert_arch',
+            pos: vec3(365, snapGroundY(365, -20), -20),
+            yaw: -0.58,
+            span: 126,
+            height: 98,
+          },
+          {
+            id: 'vulcan_observatory_rim',
+            kind: 'observatory_dome',
+            pos: vec3(-465, snapGroundY(-465, -640), -640),
+            yaw: 0.88,
+            span: 48,
+            height: 56,
+          },
+          // Outer obsidian shield long-flight POIs
+          {
+            id: 'vulcan_outer_vent_nw',
+            kind: 'volcano_vent',
+            pos: vec3(-1420, snapGroundY(-1420, -1380), -1380),
+            yaw: 0.35,
+            span: 68,
+            height: 52,
+          },
+          {
+            id: 'vulcan_outer_solar_e',
+            kind: 'solar_array',
+            pos: vec3(1560, snapGroundY(1560, -940), -940),
+            yaw: -0.72,
+            span: 52,
+            height: 84,
+          },
+          {
+            id: 'vulcan_outer_arch_s',
+            kind: 'desert_arch',
+            pos: vec3(480, snapGroundY(480, 1480), 1480),
+            yaw: 0.22,
+            span: 132,
+            height: 102,
+          },
+        ];
+      }
+
+      case 'aurora_fjord': {
+        const arch1X = this.riverCenterX(-320);
+        const outerArchX = this.riverCenterX(-1640);
+        return [
+          {
+            id: 'borealis_ice_arch_1',
+            kind: 'ice_arch',
+            pos: vec3(arch1X, snapSurfaceY(arch1X, -320), -320),
+            yaw: 0.16,
+            span: 142,
+            height: 112,
+          },
+          {
+            id: 'borealis_observatory_1',
+            kind: 'observatory_dome',
+            pos: vec3(-380, snapGroundY(-380, -420), -420),
+            yaw: 0.92,
+            span: 46,
+            height: 56,
+          },
+          {
+            id: 'borealis_ocean_rig_1',
+            kind: 'ocean_rig',
+            pos: vec3(85, snapSurfaceY(85, -820), -820),
+            yaw: -0.35,
+            span: 44,
+            height: 64,
+          },
+          // Outer glacial bay & fjord rim long-flight POIs
+          {
+            id: 'borealis_ice_arch_outer_n',
+            kind: 'ice_arch',
+            pos: vec3(outerArchX, snapSurfaceY(outerArchX, -1640), -1640),
+            yaw: -0.14,
+            span: 152,
+            height: 120,
+          },
+          {
+            id: 'borealis_observatory_outer_e',
+            kind: 'observatory_dome',
+            pos: vec3(1320, snapGroundY(1320, -1180), -1180),
+            yaw: -0.82,
+            span: 48,
+            height: 58,
+          },
+          {
+            id: 'borealis_solar_outer_s',
+            kind: 'solar_array',
+            pos: vec3(-1180, snapGroundY(-1180, 1320), 1320),
+            yaw: 0.48,
+            span: 48,
+            height: 78,
+          },
+        ];
+      }
+
+      default:
+        assertNever(cfg.biome, 'TerrainBiomeId');
     }
   }
 

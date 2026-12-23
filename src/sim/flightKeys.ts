@@ -98,6 +98,7 @@ export class FlightKeys {
       trimUp: this.active('KeyT'),
       trimDown: this.active('KeyG'),
       trimReset: this.pressed.has('KeyB'),
+      pilotBrace: this.active('KeyU'),
     };
   }
 }
