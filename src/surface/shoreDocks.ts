@@ -135,11 +135,24 @@ function deckClearanceAboveWater(kind: LandingDockKind): number {
   }
 }
 
+const scratchDockProfile: DockRampProfile = {
+  halfLen: 0,
+  halfWid: 0,
+  landRampM: 0,
+  waterRampM: 0,
+  flatStartZ: 0,
+  flatEndZ: 0,
+  flatLen: 0,
+  landDropM: 0,
+  waterDropM: 0,
+};
+
 /**
  * Pure deterministic ramp profile derived solely from `LandingDockDef`,
- * guaranteeing exact parity between `sampleDockSurface` and `buildShoreDocksGroup`.
+ * writing in-place into `out` to guarantee zero allocations and exact parity
+ * between `sampleDockSurface` and `buildShoreDocksGroup`.
  */
-function getDockRampProfile(dock: LandingDockDef): DockRampProfile {
+function fillDockRampProfile(dock: LandingDockDef, out: DockRampProfile): DockRampProfile {
   const halfLen = Math.max(2, dock.lengthM * 0.5);
   const halfWid = Math.max(2, dock.widthM * 0.5);
   const clearance = deckClearanceAboveWater(dock.kind);
@@ -159,17 +172,30 @@ function getDockRampProfile(dock: LandingDockDef): DockRampProfile {
   const waterDropM = dock.hasRampToWater ? clearance + WATER_TIP_SUBMERGE_M : PAD_RAMP_DROP_DRY;
   const landDropM = dock.hasRampToWater ? LAND_RAMP_DROP_WATER_DOCK : PAD_RAMP_DROP_DRY;
 
-  return {
-    halfLen,
-    halfWid,
-    landRampM: safeLandRamp,
-    waterRampM: safeWaterRamp,
-    flatStartZ,
-    flatEndZ,
-    flatLen: Math.max(0.5, flatEndZ - flatStartZ),
-    landDropM,
-    waterDropM,
-  };
+  out.halfLen = halfLen;
+  out.halfWid = halfWid;
+  out.landRampM = safeLandRamp;
+  out.waterRampM = safeWaterRamp;
+  out.flatStartZ = flatStartZ;
+  out.flatEndZ = flatEndZ;
+  out.flatLen = Math.max(0.5, flatEndZ - flatStartZ);
+  out.landDropM = landDropM;
+  out.waterDropM = waterDropM;
+  return out;
+}
+
+function getDockRampProfile(dock: LandingDockDef): DockRampProfile {
+  return fillDockRampProfile(dock, {
+    halfLen: 0,
+    halfWid: 0,
+    landRampM: 0,
+    waterRampM: 0,
+    flatStartZ: 0,
+    flatEndZ: 0,
+    flatLen: 0,
+    landDropM: 0,
+    waterDropM: 0,
+  });
 }
 
 /**
@@ -749,21 +775,36 @@ export function getWorldLandingDocks(
 /**
  * Exact rotated OBB surface query across all landing docks and sloped end ramps.
  * Returns the highest valid dock surface beneath world `(x, z)`, or `null` if outside all docks.
+ * Zero-GC when `out` is supplied (mutates and returns `out` on hit; resets `out.onDock = false` and returns `null` on miss).
  */
 export function sampleDockSurface(
   docks: readonly LandingDockDef[],
   x: number,
-  z: number
+  z: number,
+  out?: DockSurfaceSample
 ): DockSurfaceSample | null {
   if (!Number.isFinite(x) || !Number.isFinite(z) || docks.length === 0) {
+    if (out !== undefined) {
+      out.onDock = false;
+      out.deckY = 0;
+      out.normal.x = 0;
+      out.normal.y = 1;
+      out.normal.z = 0;
+      out.dockId = '';
+    }
     return null;
   }
 
-  let best: DockSurfaceSample | null = null;
+  let found = false;
+  let bestDeckY = -Infinity;
+  let bestNx = 0;
+  let bestNy = 1;
+  let bestNz = 0;
+  let bestDockId = '';
 
   for (let i = 0; i < docks.length; i++) {
     const dock = docks[i];
-    const profile = getDockRampProfile(dock);
+    const profile = fillDockRampProfile(dock, scratchDockProfile);
     const cosY = Math.cos(dock.yawRad);
     const sinY = Math.sin(dock.yawRad);
 
@@ -803,17 +844,44 @@ export function sampleDockSurface(
     const nx = nzLocal * sinY;
     const nz = nzLocal * cosY;
 
-    if (best === null || deckY > best.deckY) {
-      best = {
-        onDock: true,
-        deckY,
-        normal: { x: nx, y: nyLocal, z: nz },
-        dockId: dock.id,
-      };
+    if (!found || deckY > bestDeckY) {
+      found = true;
+      bestDeckY = deckY;
+      bestNx = nx;
+      bestNy = nyLocal;
+      bestNz = nz;
+      bestDockId = dock.id;
     }
   }
 
-  return best;
+  if (!found) {
+    if (out !== undefined) {
+      out.onDock = false;
+      out.deckY = 0;
+      out.normal.x = 0;
+      out.normal.y = 1;
+      out.normal.z = 0;
+      out.dockId = '';
+    }
+    return null;
+  }
+
+  if (out !== undefined) {
+    out.onDock = true;
+    out.deckY = bestDeckY;
+    out.normal.x = bestNx;
+    out.normal.y = bestNy;
+    out.normal.z = bestNz;
+    out.dockId = bestDockId;
+    return out;
+  }
+
+  return {
+    onDock: true,
+    deckY: bestDeckY,
+    normal: { x: bestNx, y: bestNy, z: bestNz },
+    dockId: bestDockId,
+  };
 }
 
 /**

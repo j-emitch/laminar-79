@@ -1,14 +1,14 @@
 import { assertNever } from '../sim/craftSpecs';
 import { smoothstep, type Vec3 } from '../sim/math';
 import type { ClimateConfig } from '../sim/climate';
-import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
+import type { BiomeWeights, TerrainBiomeId, TerrainField } from '../sim/terrain';
 import {
   createEmptySurfaceSample,
   type SurfaceMaterialKind,
   type SurfaceMaterialSample,
 } from '../sim/vehicleMode';
 import { sampleGroundRamp, type GroundRampSample } from './groundRamps';
-import { sampleDockSurface, type LandingDockDef } from './shoreDocks';
+import { sampleDockSurface, type DockSurfaceSample, type LandingDockDef } from './shoreDocks';
 import {
   createEmptyWaterSample,
   sampleWaterSurface,
@@ -121,6 +121,19 @@ const _rampScratch: GroundRampSample = {
   id: '',
 };
 const _waterScratch: WaterSurfaceSample = createEmptyWaterSample();
+const _dockScratch: DockSurfaceSample = {
+  onDock: false,
+  deckY: 0,
+  normal: { x: 0, y: 1, z: 0 },
+  dockId: '',
+};
+const _biomeWeightsScratch: BiomeWeights = {
+  alpine: 0,
+  jungle: 0,
+  desert: 0,
+  ocean: 0,
+};
+const _normalScratch: Vec3 = { x: 0, y: 1, z: 0 };
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
@@ -252,7 +265,7 @@ function classifyLandMaterial(
       return safeNy >= 0.68 ? 'obsidian' : 'rock';
 
     case 'orrery_lab': {
-      const weights = terrain.biomeWeightsAt(x, z);
+      const weights = terrain.biomeWeightsAt(x, z, _biomeWeightsScratch);
       const wAlpine = finiteOr(weights.alpine, 0);
       const wJungle = finiteOr(weights.jungle, 0);
       const wDesert = finiteOr(weights.desert, 0);
@@ -320,7 +333,7 @@ export function sampleSurfaceMaterial(
 
   // 1. Base terrain elevation & normal
   const terrainHeight = finiteOr(terrain.heightAt(safeX, safeZ), fallbackGroundY);
-  const terrainNormal = terrain.normalAt(safeX, safeZ);
+  const terrainNormal = terrain.normalAt(safeX, safeZ, _normalScratch);
   const tnX = finiteOr(terrainNormal.x, 0);
   const tnY = finiteOr(terrainNormal.y, 1);
   const tnZ = finiteOr(terrainNormal.z, 0);
@@ -333,7 +346,7 @@ export function sampleSurfaceMaterial(
 
   // 3. Elevated landing pads, hydro-docks & ice-shelf ramps
   const dockHit =
-    docks.length > 0 ? sampleDockSurface(docks, safeX, safeZ) : null;
+    docks.length > 0 ? sampleDockSurface(docks, safeX, safeZ, _dockScratch) : null;
   const hasDock =
     dockHit !== null &&
     dockHit.onDock &&

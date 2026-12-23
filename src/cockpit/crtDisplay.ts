@@ -3665,7 +3665,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const pillH = 17;
     this.drawMicroStatusPill(ctx, x + 7, pillY, 44, pillH, 'GND EFF', gndEff > 0.25, '#ffd166');
     this.drawMicroStatusPill(ctx, x + 54, pillY, 38, pillH, 'RIDGE', ridgeLift > 0.8, '#00f5ff');
-    this.drawMicroStatusPill(ctx, x + 95, pillY, 45, pillH, 'VENTURI', venturiBoost > 1.0, '#00f5d4');
+    this.drawMicroStatusPill(ctx, x + 95, pillY, 45, pillH, 'VENTURI', venturiBoost > 0.18, '#00f5d4');
     this.drawMicroStatusPill(
       ctx,
       x + 143,

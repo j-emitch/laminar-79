@@ -1527,8 +1527,42 @@ describe('Round 7 regressions', () => {
     sunLight.target.position.set(10, 20, 30);
     sunLight.updateMatrixWorld();
     sunLight.target.updateMatrixWorld();
-    sunLight.shadow.map = { texture: new THREE.Texture() } as unknown as THREE.WebGLRenderTarget;
+    const existingShadowTex = new THREE.Texture();
+    sunLight.shadow.map = { texture: existingShadowTex } as unknown as THREE.WebGLRenderTarget;
     sunLight.shadow.updateMatrices(sunLight);
+
+    interface ShadowCallRecord {
+      tex: THREE.Texture | null;
+      matrix: number[];
+      enabled: boolean;
+    }
+    const makeShadowSpy = () => {
+      const calls: ShadowCallRecord[] = [];
+      const setSunShadow = vi.fn(
+        (tex: THREE.Texture | null, matrix: THREE.Matrix4, enabled: boolean) => {
+          calls.push({ tex, matrix: [...matrix.elements], enabled });
+        }
+      );
+      return { calls, setSunShadow };
+    };
+    const terrainSpy = makeShadowSpy();
+    const waterSpy = makeShadowSpy();
+    const biomePropsSpy = makeShadowSpy();
+    const scenicSpy = makeShadowSpy();
+    const allSpies = [
+      { name: 'terrainHandle', spy: terrainSpy },
+      { name: 'waterHandle', spy: waterSpy },
+      { name: 'biomePropsHandle', spy: biomePropsSpy },
+      { name: 'scenicLandmarks', spy: scenicSpy },
+    ];
+
+    let capturedInsideComposer: {
+      counts: Record<string, number>;
+      latestMatrices: Record<string, number[] | null>;
+      latestTextures: Record<string, THREE.Texture | null>;
+      latestEnabled: Record<string, boolean | null>;
+      sunMatrixAtRender: number[];
+    } | null = null;
 
     const noop = () => {};
     const emptyUniforms = { uTime: { value: 0 }, uHeat: { value: 0 } };
@@ -1556,15 +1590,40 @@ describe('Round 7 regressions', () => {
       aeroVisuals: { update: noop },
       ambientWindProbePos: new THREE.Vector3(),
       ambientWindScratch: { x: 0, y: 0, z: 0 },
-      biomePropsHandle: null,
+      biomePropsHandle: {
+        meshes: [],
+        update: noop,
+        setSunShadow: biomePropsSpy.setSunShadow,
+      },
       bloomPass: { strength: 0.24 },
       camera: new THREE.PerspectiveCamera(75, 1280 / 720, 0.1, 10000),
       cloudDeckHandle: null,
       cockpitShadowLayerCam: new THREE.PerspectiveCamera(),
       cockpitSunLight: null,
       cockpitVisible: true,
-      composer: { render: vi.fn() },
-      depths: new Map(),
+      composer: {
+        render: vi.fn(() => {
+          const counts: Record<string, number> = {};
+          const latestMatrices: Record<string, number[] | null> = {};
+          const latestTextures: Record<string, THREE.Texture | null> = {};
+          const latestEnabled: Record<string, boolean | null> = {};
+          for (const { name, spy } of allSpies) {
+            counts[name] = spy.calls.length;
+            const last = spy.calls.length > 0 ? spy.calls[spy.calls.length - 1] : null;
+            latestMatrices[name] = last ? last.matrix : null;
+            latestTextures[name] = last ? last.tex : null;
+            latestEnabled[name] = last ? last.enabled : null;
+          }
+          capturedInsideComposer = {
+            counts,
+            latestMatrices,
+            latestTextures,
+            latestEnabled,
+            sunMatrixAtRender: [...sunLight.shadow.matrix.elements],
+          };
+        }),
+      },
+      depths: null,
       discInnerGeo: null,
       discInnerMats: [],
       discMats: [],
@@ -1633,7 +1692,11 @@ describe('Round 7 regressions', () => {
       ridgeWispUniforms: null,
       rivalVisuals: new Map(),
       scene: new THREE.Scene(),
-      scenicLandmarks: null,
+      scenicLandmarks: {
+        group: new THREE.Group(),
+        update: noop,
+        setSunShadow: scenicSpy.setSunShadow,
+      },
       scratchCamFwd: new THREE.Vector3(),
       scratchCamWorldPos: new THREE.Vector3(),
       scratchColorA: new THREE.Color(),
@@ -1667,7 +1730,12 @@ describe('Round 7 regressions', () => {
       targetGlanceYaw: 0,
       targetHeadLookPitch: 0,
       targetHeadLookYaw: 0,
-      terrainHandle: null,
+      terrainHandle: {
+        mesh: new THREE.Mesh(),
+        uniforms: { uMeshCenterXZ: { value: new THREE.Vector2() } },
+        update: noop,
+        setSunShadow: terrainSpy.setSunShadow,
+      },
       thermalDiamondUniforms: null,
       thermalVisuals: [],
       tidalSaddleGroup: null,
@@ -1679,7 +1747,12 @@ describe('Round 7 regressions', () => {
       updateLocalProbeStreamlines: noop,
       updateVortexVisuals: noop,
       updateWingtipCondensation: noop,
-      waterHandle: null,
+      waterHandle: {
+        mesh: new THREE.Mesh(),
+        uniforms: { uMeshCenterXZ: { value: new THREE.Vector2() } },
+        update: noop,
+        setSunShadow: waterSpy.setSunShadow,
+      },
       waterfallHandle: null,
       weatherParticlesHandle: null,
       worldGroup: new THREE.Group(),
@@ -1702,8 +1775,18 @@ describe('Round 7 regressions', () => {
     expect(sunLight.position.distanceTo(beforePos)).toBe(0);
     expect(sunLight.target.position.distanceTo(beforeTarget)).toBe(0);
     expect(sunLight.shadow.matrix.elements).toEqual(beforeShadowMat.elements);
+    expect(capturedInsideComposer).not.toBeNull();
+    const frame1Mat = [...(mockSelf.lastRenderedSunShadowMatrix as THREE.Matrix4).elements];
+    for (const { name, spy } of allSpies) {
+      // Line 4662 binds previous lastRenderedSunShadowMatrix once per frame; deferred frame skips line 5537 sync
+      expect(capturedInsideComposer!.counts[name], `frame 1 deferred ${name}`).toBe(1);
+      expect(capturedInsideComposer!.latestMatrices[name], `frame 1 baseline ${name}`).toEqual(
+        frame1Mat
+      );
+      expect(spy.setSunShadow, `frame 1 no post-render sync ${name}`).toHaveBeenCalledTimes(1);
+    }
 
-    // Frame 2: mirror does NOT run (mirrorFrameCounter === 1) -> sun shadow updates & snaps sunLight
+    // Frame 2: active refresh frame with existing shadow.map -> custom shaders MUST receive NEW matrix BEFORE composer.render()
     craft.pos.x += 120;
     (mockSelf.extCamPos as THREE.Vector3).x += 120;
     WorldRenderer.prototype.render.call(mockSelf, sim, signals, 1, FIXED_DT);
@@ -1713,8 +1796,25 @@ describe('Round 7 regressions', () => {
     expect((mockSelf.lastRenderedSunShadowMatrix as THREE.Matrix4).elements).toEqual(
       sunLight.shadow.matrix.elements
     );
+    expect(capturedInsideComposer!.sunMatrixAtRender).not.toEqual([...beforeShadowMat.elements]);
+    for (const { name, spy } of allSpies) {
+      // Line 4662 + line 5537 active pre-composer sync = 2 new calls (total 3)
+      expect(capturedInsideComposer!.counts[name], `frame 2 pre-composer ${name}`).toBe(3);
+      expect(capturedInsideComposer!.latestTextures[name], `frame 2 tex ${name}`).toBe(
+        existingShadowTex
+      );
+      expect(capturedInsideComposer!.latestEnabled[name], `frame 2 enabled ${name}`).toBe(true);
+      expect(capturedInsideComposer!.latestMatrices[name], `frame 2 new matrix ${name}`).toEqual(
+        capturedInsideComposer!.sunMatrixAtRender
+      );
+      expect(capturedInsideComposer!.latestMatrices[name], `frame 2 not stale ${name}`).not.toEqual([
+        ...beforeShadowMat.elements,
+      ]);
+      // No redundant extra setSunShadow post-composer when shadow.map texture is unchanged
+      expect(spy.setSunShadow, `frame 2 no post-render duplicate ${name}`).toHaveBeenCalledTimes(3);
+    }
 
-    // Frame 3: mirror runs again after craft moved -> sunLight stays locked to Frame 2's transform & shadow matrix
+    // Frame 3: mirror runs again after craft moved -> sunLight & custom shaders stay locked to Frame 2's matrix
     const frame2Pos = sunLight.position.clone();
     const frame2Target = sunLight.target.position.clone();
     const frame2ShadowMat = sunLight.shadow.matrix.clone();
@@ -1726,5 +1826,30 @@ describe('Round 7 regressions', () => {
     expect(sunLight.position.distanceTo(frame2Pos)).toBe(0);
     expect(sunLight.target.position.distanceTo(frame2Target)).toBe(0);
     expect(sunLight.shadow.matrix.elements).toEqual(frame2ShadowMat.elements);
+    for (const { name, spy } of allSpies) {
+      expect(capturedInsideComposer!.counts[name], `frame 3 deferred ${name}`).toBe(4);
+      expect(capturedInsideComposer!.latestMatrices[name], `frame 3 locked matrix ${name}`).toEqual(
+        [...frame2ShadowMat.elements]
+      );
+      expect(spy.setSunShadow, `frame 3 no extra call ${name}`).toHaveBeenCalledTimes(4);
+    }
+
+    // Frame 4: second active refresh -> custom shaders receive Frame 4's NEW matrix (not stale Frame 2 matrix) inside composer.render()
+    craft.pos.x += 180;
+    (mockSelf.extCamPos as THREE.Vector3).x += 180;
+    WorldRenderer.prototype.render.call(mockSelf, sim, signals, 1, FIXED_DT);
+    expect(mockSelf.shadowForceRefresh).toBe(false);
+    expect(sunLight.shadow.needsUpdate).toBe(true);
+    expect(capturedInsideComposer!.sunMatrixAtRender).not.toEqual([...frame2ShadowMat.elements]);
+    for (const { name, spy } of allSpies) {
+      expect(capturedInsideComposer!.counts[name], `frame 4 pre-composer ${name}`).toBe(6);
+      expect(capturedInsideComposer!.latestMatrices[name], `frame 4 new matrix ${name}`).toEqual(
+        capturedInsideComposer!.sunMatrixAtRender
+      );
+      expect(capturedInsideComposer!.latestMatrices[name], `frame 4 not stale ${name}`).not.toEqual([
+        ...frame2ShadowMat.elements,
+      ]);
+      expect(spy.setSunShadow, `frame 4 no post-render duplicate ${name}`).toHaveBeenCalledTimes(6);
+    }
   });
 });

@@ -36,7 +36,6 @@ import {
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
 import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import type { FluidSimEngine } from '../sim/engine';
-import type { FlightWorld } from '../sim/flightMastery';
 import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
 import { clamp, smoothstep, type Vec3 } from '../sim/math';
 import { getClimateIdForBiome, type TerrainField } from '../sim/terrain';
@@ -434,7 +433,7 @@ export class WorldRenderer {
   private rivalVisuals = new Map<string, RivalVisual>();
   private discVisuals = new Map<number, DiscVisual>();
   private readonly discVisualPool: DiscVisual[] = [];
-  private lastPreparedTargetWorld: FlightWorld | null = null;
+  private lastPreparedTargetWorld: string | null = null;
   private readonly lastRenderedSunShadowMatrix = new THREE.Matrix4();
   private skylabGroup: THREE.Group | null = null;
   private readonly arrivals = new ArrivalViews(climate => createClimateEnvironmentMap(this.renderer, climate));
@@ -4468,8 +4467,9 @@ export class WorldRenderer {
     const flight = player.flight ?? signals.flight;
     if (sim.survey && !sim.encounter.calibrationRings.length && flight) {
       const targetWorld = flight.targetWorld ?? flight.destination ?? null;
-      if (targetWorld !== this.lastPreparedTargetWorld) {
-        this.lastPreparedTargetWorld = targetWorld;
+      const targetKey = targetWorld ? `${targetWorld}|${sim.lightingPreset}` : null;
+      if (targetKey !== this.lastPreparedTargetWorld) {
+        this.lastPreparedTargetWorld = targetKey;
         if (targetWorld && targetWorld !== flight.world) {
           this.regions.prepareTarget(targetWorld, sim.lightingPreset);
         }
@@ -5391,7 +5391,13 @@ export class WorldRenderer {
 
     // 11. Update Resonance Lock Harmonic Tether Beam
     if (player.lockedTargetId && player.lockProgress > 0.05) {
-      const target = sim.aircraft.find((a) => a.id === player.lockedTargetId);
+      let target: AircraftState | undefined;
+      for (let i = 0; i < sim.aircraft.length; i++) {
+        if (sim.aircraft[i].id === player.lockedTargetId) {
+          target = sim.aircraft[i];
+          break;
+        }
+      }
       if (target) {
         const posAttr = this.lockBeamLine.geometry.getAttribute('position') as THREE.BufferAttribute;
         posAttr.setXYZ(0, pPos.x, pPos.y - 0.6, pPos.z);
@@ -5491,6 +5497,7 @@ export class WorldRenderer {
     if (!aboveKarmanVacuum && shadowNeedsUpdate && !needsSunShadow) {
       this.shadowForceRefresh = true;
     }
+    let preBoundShadowTex: THREE.Texture | null = null;
     if (needsSunShadow) {
       this.shadowFrameCounter = 0;
       this.shadowForceRefresh = false;
@@ -5524,6 +5531,15 @@ export class WorldRenderer {
       this.sunLight.target.updateMatrixWorld();
       this.sunLight.updateMatrixWorld();
       this.sunLight.shadow.updateMatrices(this.sunLight);
+      const existingShadowTex = this.sunLight.shadow.map?.texture ?? null;
+      if (existingShadowTex !== null) {
+        this.lastRenderedSunShadowMatrix.copy(this.sunLight.shadow.matrix);
+        this.terrainHandle?.setSunShadow?.(existingShadowTex, this.lastRenderedSunShadowMatrix, true);
+        this.waterHandle?.setSunShadow?.(existingShadowTex, this.lastRenderedSunShadowMatrix, true);
+        this.biomePropsHandle?.setSunShadow?.(existingShadowTex, this.lastRenderedSunShadowMatrix, true);
+        this.scenicLandmarks?.setSunShadow?.(existingShadowTex, this.lastRenderedSunShadowMatrix, true);
+        preBoundShadowTex = existingShadowTex;
+      }
     }
     const needsCockpitShadow =
       this.cockpitVisible &&
@@ -5570,7 +5586,7 @@ export class WorldRenderer {
 
     if (needsSunShadow) {
       const updatedShadowTex = this.sunLight.shadow.map?.texture ?? null;
-      if (updatedShadowTex !== null) {
+      if (updatedShadowTex !== null && updatedShadowTex !== preBoundShadowTex) {
         this.lastRenderedSunShadowMatrix.copy(this.sunLight.shadow.matrix);
         this.terrainHandle?.setSunShadow?.(updatedShadowTex, this.lastRenderedSunShadowMatrix, true);
         this.waterHandle?.setSunShadow?.(updatedShadowTex, this.lastRenderedSunShadowMatrix, true);

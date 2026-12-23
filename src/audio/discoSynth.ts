@@ -1724,8 +1724,6 @@ export class DiscoSynthAudio {
     }
 
     // 1A-4. Chronos-X Emerald Waverider Harmonic Shimmer, Shock-Wave Compression & Hydrofoil Trim (cabinBus)
-    const rawSig = craft?.controls.signature ?? 0;
-    const safeSig = Number.isFinite(rawSig) ? clamp(rawSig, 0, 1) : 0;
     const rawShock = craft?.aero.shockCompression ?? 0;
     const safeShock = Number.isFinite(rawShock) ? clamp(rawShock, 0, 1) : 0;
     const rawHydro = craft?.aero.hydrofoilTrim ?? 0;
@@ -1741,12 +1739,9 @@ export class DiscoSynthAudio {
         const machNorm = clamp((craft.aero.machNumber ?? safeSpeed / 340.3) / 1.15, 0, 1.2);
         const rawMach = Number.isFinite(craft.aero.machNumber) ? craft.aero.machNumber! : safeSpeed / 340.3;
         const shockHiss = clamp((rawMach - 0.62) / 0.42, 0, 1);
-        const sigActive = safeSig > 0.1;
-        const compAmt = sigActive ? clamp(Math.max(safeSig, safeShock), 0, 1) : safeShock * 0.65;
-        const hydroAmt = Boolean(signals.overWater ?? craft.aero.overWater)
-          ? clamp(Math.max(safeHydro, sigActive ? safeSig * 0.7 : 0), 0, 1)
-          : 0;
-        const baseShimmer = panel.air || panel.wet ? clamp(0.008 + machNorm * 0.016, 0.005, 0.026) : 0.004;
+        const compAmt = clamp(safeShock, 0, 1);
+        const hydroAmt = Boolean(signals.overWater ?? craft.aero.overWater) ? clamp(safeHydro, 0, 1) : 0;
+        const baseShimmer = panel.air || panel.wet ? clamp(0.008 + machNorm * 0.016, 0.005, 0.026) : 0.0001;
         const activeLayer = compAmt * 0.052 + hydroAmt * 0.036 + shockHiss * 0.034;
         const wavVol = clamp(baseShimmer + activeLayer, 0.0001, 0.115);
         const baseF1 = 340 * resonance + machNorm * 95 + compAmt * 72 + hydroAmt * 44;

@@ -576,7 +576,11 @@ class LaminarApp {
     this.installReadOnlyTelemetryGetters();
 
     this.lastSignals = this.sim.step({}, FIXED_DT);
-    this.loadEncounter(ENCOUNTERS[0], true);
+    this.loadEncounter(
+      this.landingScreen ? region(this.selectedLandingWorldId) : ENCOUNTERS[0],
+      true,
+      Boolean(this.landingScreen)
+    );
 
     this.bindEvents();
     this.renderDialogUI();
@@ -1314,6 +1318,10 @@ class LaminarApp {
     const player = this.sim.getPlayer();
     if (!player) return;
     const f = flightOf(player);
+    if (!f.expedition) {
+      this.transmitRadioBark('ORBITAL TRANSIT REQUIRES EXPEDITION MODE', 3.4, false);
+      return;
+    }
     const destinations = getOrbitalDestinations(f.world);
     if (destinations.length === 0) return;
     const curIdx = f.targetWorld ? destinations.findIndex((d) => d.world === f.targetWorld) : -1;
@@ -1619,7 +1627,7 @@ class LaminarApp {
     this.selectedLandingWorldId = worldId;
     const enc = ENCOUNTERS.find((e) => e.id === worldId);
     if (enc) {
-      this.loadEncounter(enc, true, false);
+      this.loadEncounter(region(worldId), true, true);
       const ext = enc as ExtendedEncounterDef;
       const sys = ext.planetarySystem;
       this.landingScreen?.setTelemetry({
@@ -1694,12 +1702,14 @@ class LaminarApp {
       return;
     }
 
+    if (mode === 'hoverboard' || mode === 'windsurf') {
+      this.loadEncounter(region(worldId), false, true);
+      this.launchDirectlyIntoSpeeder(mode);
+      return;
+    }
+
     const enc = ENCOUNTERS.find((e) => e.id === worldId) ?? ENCOUNTERS[0];
     this.loadEncounter(enc, false, false);
-
-    if (mode === 'hoverboard' || mode === 'windsurf') {
-      this.launchDirectlyIntoSpeeder(mode);
-    }
   }
 
   private applyLandingShowcaseCamera(dt: number): void {
@@ -2111,6 +2121,11 @@ class LaminarApp {
         player.omega.z = 0;
         player.controls.throttle = 0.65;
         player.controls.throttleLever = 0.65;
+        player.controls.trimPitch = 0;
+        player.controls.pitch = 0;
+        player.controls._holdEngaged = false;
+        player.controls._holdPitchRad = 0;
+        player.controls._holdBankRad = 0;
         player.aero.terrainProximityWarn = false;
         player.aero.glocActive = false;
         this.prevLastSkillSequence = player.aero.lastSkillSequence ?? '';
@@ -4213,7 +4228,7 @@ class LaminarApp {
           <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>T1: Rudder Yaw • <strong>T2 Velvet Saucer: Holonomic Coandă Slide</strong> • T3: MHD Slip • <strong>T4 CHRONOS-X: Waverider Trim</strong></td></tr>
           <tr><td><kbd>O</kbd> / <kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd></td><td><strong>Vehicle Mount &amp; Amphibious Free-Ride</strong> — <kbd>O</kbd> Mount/Dismount Aircraft • <kbd>4</kbd> Hoverboard • <kbd>5</kbd> Windsurf Hydro-Sail • <kbd>6</kbd> Cycle Speeder Camera</td></tr>
           <tr><td><kbd>U</kbd> (Hold)</td><td><strong>AGSM Anti-G Straining Maneuver Brace</strong> — raises +G blackout threshold (+1.4 g) &amp; slows perfusion drain; consumes &amp; recovers pilot stamina</td></tr>
-          <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td><strong>Orbital Target World Lock</strong> — cycle destination lock across all 8 worlds (including <strong>Vulcan-79</strong> &amp; <strong>Borealis-9</strong>) above each planet's Karman interface</td></tr>
+          <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td><strong>Orbital Target World Lock</strong> (Expedition mode) — cycle destination lock across all 8 worlds (including <strong>Vulcan-79</strong> &amp; <strong>Borealis-9</strong>) above each planet's Karman interface</td></tr>
           <tr><td><strong>Apex Flow Chain (×1..×5)</strong></td><td>Chain <strong>Whip-Carve Snap</strong>, <strong>Snap-Strafe</strong>, <strong>Hydro-Skim Slingshot</strong>, <strong>Apex Thread</strong> &amp; <strong>Orbital Apex</strong> for boost charge &amp; control crispness</td></tr>
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -34°..+45° pitch to inspect chest O2/G-suit gauge, kneeboard, clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>

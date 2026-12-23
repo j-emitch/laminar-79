@@ -586,27 +586,27 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
   saturnia_spires: [],
   hyperion_trench: [
     // sahara_solar_outer_e
-    { cx: 1680, cz: -820, targetY: 56, padR: 76, skirtR: 155, outerOnly: true },
+    { cx: 1680, cz: -820, targetY: 56, padR: 76, skirtR: 155, outerOnly: false },
     // sahara_observatory_outer_sw
-    { cx: -1460, cz: 960, targetY: 76, padR: 36, skirtR: 115, outerOnly: true },
+    { cx: -1460, cz: 960, targetY: 76, padR: 36, skirtR: 115, outerOnly: false },
   ],
   orrery_lab: [
     // gaia_solar_array_east (skirtR=82 keeps gaia_playa_pad nearest corner at r=82.46m untouched)
     { cx: 425, cz: -185, targetY: 40, padR: 72, skirtR: 82, outerOnly: false },
     // gaia_observatory_outer_e
-    { cx: 1740, cz: -640, targetY: 99, padR: 36, skirtR: 115, outerOnly: true },
+    { cx: 1740, cz: -640, targetY: 99, padR: 36, skirtR: 115, outerOnly: false },
     // gaia_solar_outer_se
     { cx: 2480, cz: -320, targetY: 36, padR: 76, skirtR: 155, outerOnly: true },
   ],
   obsidian_caldera: [
     // vulcan_outer_solar_e
-    { cx: 1560, cz: -940, targetY: 171, padR: 76, skirtR: 155, outerOnly: true },
+    { cx: 1560, cz: -940, targetY: 171, padR: 76, skirtR: 155, outerOnly: false },
     // vulcan_outer_obs_sw
     { cx: -2720, cz: 1980, targetY: 76, padR: 36, skirtR: 115, outerOnly: true },
   ],
   aurora_fjord: [
     // borealis_solar_outer_s
-    { cx: -1180, cz: 1320, targetY: 153, padR: 76, skirtR: 155, outerOnly: true },
+    { cx: -1180, cz: 1320, targetY: 153, padR: 76, skirtR: 155, outerOnly: false },
   ],
   orion_ridge: [
     // orion_solar_w (widened so all r=70m outer heliostat rings sit level with receiver; 42m clear of orion_wf_1)
@@ -614,9 +614,9 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
     // orion_solar_outer_n
     { cx: 380, cz: -1620, targetY: 122, padR: 76, skirtR: 155, outerOnly: false },
     // orion_observatory_outer_nw
-    { cx: -1780, cz: -1480, targetY: 91, padR: 36, skirtR: 115, outerOnly: true },
+    { cx: -1780, cz: -1480, targetY: 91, padR: 36, skirtR: 115, outerOnly: false },
     // orion_solar_outer_sw
-    { cx: -1640, cz: 1680, targetY: 67, padR: 76, skirtR: 155, outerOnly: true },
+    { cx: -1640, cz: 1680, targetY: 67, padR: 76, skirtR: 155, outerOnly: false },
     // orion_observatory_outer_s
     { cx: 1820, cz: 2420, targetY: 120, padR: 36, skirtR: 115, outerOnly: true },
   ],
@@ -647,7 +647,9 @@ export function applyPoiCrownPads(
 
 export class TerrainField {
   public config: TerrainConfig = { ...DEFAULT_TERRAIN_CONFIG };
+  public extended = false;
   private heroAlcoves: HeroWaterfallAlcove[] = [];
+  private readonly _biomeScratch: BiomeWeights = { alpine: 0, jungle: 0, desert: 0, ocean: 0 };
 
   constructor(config?: Partial<TerrainConfig>) {
     this.reset(config);
@@ -827,7 +829,7 @@ export class TerrainField {
       return 1 - smoothstep(0.62, 1.08, nd);
     }
     if (cfg.biome === 'orrery_lab') {
-      const w = this.biomeWeightsAt(x, z);
+      const w = this.biomeWeightsAt(x, z, this._biomeScratch);
       if (w.desert <= 0.16) return 0;
       const wx = gradNoise2D(x * 0.0028, z * 0.0028, seed + 743) * 38;
       const wz = gradNoise2D(x * 0.0028 + 3.9, z * 0.0028 - 2.7, seed + 757) * 38;
@@ -1075,16 +1077,36 @@ export class TerrainField {
    * Smooth regional biome weights summing to 1.0.
    * Used by both the 3D terrain PBR shader and instanced foliage scatterer.
    */
-  public biomeWeightsAt(x: number, z: number): BiomeWeights {
+  public biomeWeightsAt(x: number, z: number, out?: BiomeWeights): BiomeWeights {
+    const target = out ?? { alpine: 0, jungle: 0, desert: 0, ocean: 0 };
     const biome = this.config.biome;
-    if (biome === 'aurelia_mesa') return { alpine: 1, jungle: 0, desert: 0, ocean: 0 };
-    if (biome === 'calypso_canyon') return { alpine: 0, jungle: 1, desert: 0, ocean: 0 };
-    if (biome === 'saturnia_spires') return { alpine: 0, jungle: 0, desert: 0, ocean: 1 };
-    if (biome === 'hyperion_trench' || biome === 'obsidian_caldera') {
-      return { alpine: 0, jungle: 0, desert: 1, ocean: 0 };
+    if (biome === 'aurelia_mesa' || biome === 'aurora_fjord' || biome === 'orion_ridge') {
+      target.alpine = 1;
+      target.jungle = 0;
+      target.desert = 0;
+      target.ocean = 0;
+      return target;
     }
-    if (biome === 'aurora_fjord' || biome === 'orion_ridge') {
-      return { alpine: 1, jungle: 0, desert: 0, ocean: 0 };
+    if (biome === 'calypso_canyon') {
+      target.alpine = 0;
+      target.jungle = 1;
+      target.desert = 0;
+      target.ocean = 0;
+      return target;
+    }
+    if (biome === 'saturnia_spires') {
+      target.alpine = 0;
+      target.jungle = 0;
+      target.desert = 0;
+      target.ocean = 1;
+      return target;
+    }
+    if (biome === 'hyperion_trench' || biome === 'obsidian_caldera') {
+      target.alpine = 0;
+      target.jungle = 0;
+      target.desert = 1;
+      target.ocean = 0;
+      return target;
     }
 
     // Gaia-79 Grand Traverse (orrery_lab): seamless multi-biome world
@@ -1103,12 +1125,11 @@ export class TerrainField {
     const wDesert = smoothstep(70, 410, safeX + warp * 0.65) * southFade * 1.2 + 0.03;
 
     const total = wAlpine + wJungle + wDesert + wOcean;
-    return {
-      alpine: wAlpine / total,
-      jungle: wJungle / total,
-      desert: wDesert / total,
-      ocean: wOcean / total,
-    };
+    target.alpine = wAlpine / total;
+    target.jungle = wJungle / total;
+    target.desert = wDesert / total;
+    target.ocean = wOcean / total;
+    return target;
   }
 
   /**
@@ -1607,14 +1628,15 @@ export class TerrainField {
             ? waterY - 6.6 + coveSandbar * 3.4 + 1.5 * fbm2D(x, z, seed + 809, 0.0065)
             : cfg.baseAltitude + 2;
 
-        const h = this.applyWaterfallAlcoves(lerp(landH, oasisBedY, oasisMask), x, z);
+        let h = this.applyWaterfallAlcoves(lerp(landH, oasisBedY, oasisMask), x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
       case 'orrery_lab': {
         // Gaia-79 Grand Planetary Traverse — Alpine Glacial Cirque (N), Tepui Karst Delta (W),
         // Erg Sand Sea & Mirror Salt Playa (E), and Coral Atoll Lagoon (S)!
-        const w = this.biomeWeightsAt(x, z);
+        const w = this.biomeWeightsAt(x, z, this._biomeScratch);
         const waterDatum = waterY > -900 ? waterY : 26;
 
         // 1. North Alpine Glacial Cirque & Jagged Peaks (up to 280m)
@@ -1767,6 +1789,7 @@ export class TerrainField {
         if (trenchBand > 0.001 && lakeMask > 0.85) {
           h = Math.min(h, moatBedY);
         }
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -1831,6 +1854,7 @@ export class TerrainField {
         }
 
         h = this.applyWaterfallAlcoves(h, x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -1947,6 +1971,20 @@ export class TerrainField {
       return waterY > -900 ? Math.max(gh, waterY) : gh;
     };
     const snapGroundY = (x: number, z: number): number => this.heightAt(x, z);
+    const all = this.buildLandmarksForBiome(waterY, snapSurfaceY, snapGroundY);
+    return this.extended
+      ? all
+      : all.filter(
+          (lm) => Math.abs(lm.pos.x) <= 1820 && lm.pos.z >= -2070 && lm.pos.z <= 1570
+        );
+  }
+
+  private buildLandmarksForBiome(
+    waterY: number,
+    snapSurfaceY: (x: number, z: number) => number,
+    snapGroundY: (x: number, z: number) => number
+  ): ScenicLandmarkDef[] {
+    const cfg = this.config;
 
     switch (cfg.biome) {
       case 'aurelia_mesa': {
@@ -2788,8 +2826,14 @@ export class TerrainField {
   /**
    * Accurate central-difference upward unit surface normal (-dh/dx, 1, -dh/dz).
    */
-  public normalAt(x: number, z: number): Vec3 {
+  public normalAt(x: number, z: number, out?: Vec3): Vec3 {
     if (this.config.maxRelief <= 0.001) {
+      if (out) {
+        out.x = 0;
+        out.y = 1;
+        out.z = 0;
+        return out;
+      }
       return vec3(0, 1, 0);
     }
     const eps = 2.0;
@@ -2799,7 +2843,17 @@ export class TerrainField {
     const hU = this.heightAt(x, z + eps);
     const dhdx = (hR - hL) / (2 * eps);
     const dhdz = (hU - hD) / (2 * eps);
-    return vNorm(vec3(-dhdx, 1, -dhdz));
+    const nx = -dhdx;
+    const ny = 1;
+    const nz = -dhdz;
+    const invLen = 1 / (Math.hypot(nx, ny, nz) || 1);
+    if (out) {
+      out.x = nx * invLen;
+      out.y = ny * invLen;
+      out.z = nz * invLen;
+      return out;
+    }
+    return vec3(nx * invLen, ny * invLen, nz * invLen);
   }
 
   /**

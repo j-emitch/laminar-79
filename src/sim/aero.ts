@@ -14,6 +14,7 @@ import {
   type Vec3,
 } from './math';
 import {
+  cloneAeroelasticWingState,
   computePrandtlGlauertFactor,
   computeSpeedOfSound,
   createAeroelasticWingState,
@@ -299,6 +300,37 @@ export function computeSasAugmentation(craft: AircraftState, alpha: number, qBod
 }
 
 /**
+ * Wrapper around computeFlightLawAugmentation that preserves craft.controls latch fields
+ * when isTrial is true so trial wrench probes never mutate live aircraft state.
+ */
+function computeTrialAwareLawAug(
+  out: SasAugmentation,
+  craft: AircraftState,
+  alpha: number,
+  qBody: number,
+  isTrial: boolean
+): SasAugmentation {
+  if (!isTrial) return computeFlightLawAugmentation(out, craft, alpha, qBody);
+  const ctl = craft.controls;
+  const hadHoldEngaged = Object.prototype.hasOwnProperty.call(ctl, '_holdEngaged');
+  const prevHoldEngaged = ctl._holdEngaged;
+  const hadHoldPitch = Object.prototype.hasOwnProperty.call(ctl, '_holdPitchRad');
+  const prevHoldPitch = ctl._holdPitchRad;
+  const hadHoldBank = Object.prototype.hasOwnProperty.call(ctl, '_holdBankRad');
+  const prevHoldBank = ctl._holdBankRad;
+  const prevSasAuth = ctl.sasAuthority;
+  const res = computeFlightLawAugmentation(out, craft, alpha, qBody);
+  if (hadHoldEngaged) ctl._holdEngaged = prevHoldEngaged;
+  else delete ctl._holdEngaged;
+  if (hadHoldPitch) ctl._holdPitchRad = prevHoldPitch;
+  else delete ctl._holdPitchRad;
+  if (hadHoldBank) ctl._holdBankRad = prevHoldBank;
+  else delete ctl._holdBankRad;
+  ctl.sasAuthority = prevSasAuth;
+  return res;
+}
+
+/**
  * TIER 1 — MK-I "Sol-Drifter"
  * Multi-element Blade-Element Aerodynamics + Goman-Khrabrov Dynamic Stall
  * + Wagner Unsteady Lift Lag + Strippable Mechanical Yoke Governor.
@@ -307,6 +339,7 @@ export class BladeElementAero implements AeroModel {
   private readonly maxThrust = CRAFT_SPECS.sol_drifter.maxThrust;
   private readonly _lawAug = createFlightLawAugmentation();
   private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
+  private readonly _trialCoandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
 
   public computeWrench(
     craft: AircraftState,
@@ -314,7 +347,8 @@ export class BladeElementAero implements AeroModel {
     centerFlow: FlowSample,
     dt: number,
     simTime: number,
-    airTrimPitch = craft.controls.trimPitch ?? 0
+    airTrimPitch = craft.controls.trimPitch ?? 0,
+    isTrial = false
   ): WrenchResult {
     const rho = centerFlow.density;
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
@@ -324,7 +358,7 @@ export class BladeElementAero implements AeroModel {
     const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
     const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
     const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
-    craft._prevAlpha = alpha;
+    if (!isTrial) craft._prevAlpha = alpha;
 
     // Step Goman-Khrabrov separation state x in [0, 1]
     // Alpine wing icing physically roughens the leading edge, lowering critical stall AoA by up to 3.5° (0.061 rad)
@@ -344,24 +378,47 @@ export class BladeElementAero implements AeroModel {
     const waveDragAdd = machNumber > 0.62 ? 0.42 * (machNumber - 0.62) ** 2 : 0;
 
     // Persistent per-strip separation, previous-alpha, downwash & aeroelastic states (zero per-tick alloc once initialized)
-    if (!craft._stripSeparationX || craft._stripSeparationX.length !== 6) {
-      craft._stripSeparationX = [
-        craft._gkSeparationX,
-        craft._gkSeparationX,
-        craft._gkSeparationX,
-        craft._gkSeparationX,
-        craft._gkSeparationX,
-        craft._gkSeparationX,
-      ];
+    let stripSepArr: number[];
+    let stripPrevAlphaArr: number[];
+    let elasticState: ReturnType<typeof createAeroelasticWingState>;
+    if (isTrial) {
+      stripSepArr =
+        craft._stripSeparationX && craft._stripSeparationX.length === 6
+          ? craft._stripSeparationX.slice()
+          : [
+              craft._gkSeparationX,
+              craft._gkSeparationX,
+              craft._gkSeparationX,
+              craft._gkSeparationX,
+              craft._gkSeparationX,
+              craft._gkSeparationX,
+            ];
+      stripPrevAlphaArr =
+        craft._stripPrevAlpha && craft._stripPrevAlpha.length === 6
+          ? craft._stripPrevAlpha.slice()
+          : [alpha, alpha, alpha, alpha, alpha, alpha];
+      elasticState = cloneAeroelasticWingState(craft._aeroelastic);
+    } else {
+      if (!craft._stripSeparationX || craft._stripSeparationX.length !== 6) {
+        craft._stripSeparationX = [
+          craft._gkSeparationX,
+          craft._gkSeparationX,
+          craft._gkSeparationX,
+          craft._gkSeparationX,
+          craft._gkSeparationX,
+          craft._gkSeparationX,
+        ];
+      }
+      if (!craft._stripPrevAlpha || craft._stripPrevAlpha.length !== 6) {
+        craft._stripPrevAlpha = [alpha, alpha, alpha, alpha, alpha, alpha];
+      }
+      if (!craft._aeroelastic) {
+        craft._aeroelastic = createAeroelasticWingState();
+      }
+      stripSepArr = craft._stripSeparationX;
+      stripPrevAlphaArr = craft._stripPrevAlpha;
+      elasticState = craft._aeroelastic;
     }
-    if (!craft._stripPrevAlpha || craft._stripPrevAlpha.length !== 6) {
-      craft._stripPrevAlpha = [alpha, alpha, alpha, alpha, alpha, alpha];
-    }
-    if (!craft._aeroelastic) {
-      craft._aeroelastic = createAeroelasticWingState();
-    }
-    const stripSepArr = craft._stripSeparationX;
-    const stripPrevAlphaArr = craft._stripPrevAlpha;
 
     // Convectively lagged wing downwash angle seen by horizontal stabilizer
     const tailDownwashRad = craft._tailDownwashRad ?? 0;
@@ -369,7 +426,13 @@ export class BladeElementAero implements AeroModel {
     // Pilot command + 1970s hydromechanical SAS (Mechanical Governor) series-actuator augmentation.
     // The SAS only moves the real control surfaces (limited authority) — every force below still
     // comes from the blade-element airflow, so stall, wake and dynamic soaring stay 100% physical.
-    const sas = computeFlightLawAugmentation(this._lawAug, craft, alpha, 0.5 * rho * airspeed * airspeed);
+    const sas = computeTrialAwareLawAug(
+      this._lawAug,
+      craft,
+      alpha,
+      0.5 * rho * airspeed * airspeed,
+      isTrial
+    );
     const crispMult = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmd = clamp(craft.controls.pitch * crispMult + sas.pitch, -1.28, 1.28);
     const rollCmd = clamp(craft.controls.roll * crispMult + sas.roll, -1.28, 1.28);
@@ -551,7 +614,7 @@ export class BladeElementAero implements AeroModel {
     const rightWingSepX =
       rightAreaSum > 0 ? clamp(rightSepAreaSum / rightAreaSum, 0, 1) : craft._gkSeparationX;
     const sepX = clamp(0.5 * (leftWingSepX + rightWingSepX), 0, 1);
-    craft._gkSeparationX = sepX;
+    if (!isTrial) craft._gkSeparationX = sepX;
 
     // Physical Wagner unsteady circulation build-up lag on main wing lift (85%..100% transient build-up on pitch/gust,
     // 1.00 identically in steady level trim/glide when alphaDot === 0)
@@ -559,15 +622,17 @@ export class BladeElementAero implements AeroModel {
     const qWing = Math.max(10, qBody * craft.wingArea);
     const wingOnlyCl = clamp(rawWingLift / qWing, -2.5, 2.8);
     const rawCl = clamp((rawWingLift + tailLift) / qWing, -2.5, 2.8);
+    let wagnerClLag = craft._wagnerClLag;
     if (Math.abs(alphaDot) < 1e-4) {
-      craft._wagnerClLag = rawCl;
+      wagnerClLag = rawCl;
     } else {
       const wagnerAlpha = 1 - Math.exp(-dt / 0.045);
-      craft._wagnerClLag += (rawCl - craft._wagnerClLag) * wagnerAlpha;
+      wagnerClLag += (rawCl - wagnerClLag) * wagnerAlpha;
     }
+    if (!isTrial) craft._wagnerClLag = wagnerClLag;
     const unsteadyGate = clamp(Math.abs(alphaDot) / 0.35, 0, 1);
     const lagRatio =
-      Math.abs(rawCl) > 0.08 ? clamp(craft._wagnerClLag / rawCl, 0.85, 1.08) : 1.0;
+      Math.abs(rawCl) > 0.08 ? clamp(wagnerClLag / rawCl, 0.85, 1.08) : 1.0;
     const wagnerLiftMult = 1 + (lagRatio - 1) * unsteadyGate;
 
     // Update convectively lagged tail downwash for next tick (AR = 6.5, tail moment arm l_t = 4.45m)
@@ -579,11 +644,11 @@ export class BladeElementAero implements AeroModel {
       airspeed,
       dt
     );
-    craft._tailDownwashRad = nextTailDownwash;
+    if (!isTrial) craft._tailDownwashRad = nextTailDownwash;
 
     // Step damped 2nd-order aeroelastic wing bending & stall-buffet flutter
     const elastic = stepAeroelasticWings(
-      craft._aeroelastic,
+      elasticState,
       craft.tier,
       bendMomentLeft * wagnerLiftMult,
       bendMomentRight * wagnerLiftMult,
@@ -641,14 +706,15 @@ export class BladeElementAero implements AeroModel {
       1
     );
 
-    this._coandaBuf[0] = stripSepArr[0];
-    this._coandaBuf[1] = stripSepArr[1];
-    this._coandaBuf[2] = stripSepArr[2];
-    this._coandaBuf[3] = sepX;
-    this._coandaBuf[4] = sepX;
-    this._coandaBuf[5] = stripSepArr[3];
-    this._coandaBuf[6] = stripSepArr[4];
-    this._coandaBuf[7] = stripSepArr[5];
+    const coandaOut = isTrial ? this._trialCoandaBuf : this._coandaBuf;
+    coandaOut[0] = stripSepArr[0];
+    coandaOut[1] = stripSepArr[1];
+    coandaOut[2] = stripSepArr[2];
+    coandaOut[3] = sepX;
+    coandaOut[4] = sepX;
+    coandaOut[5] = stripSepArr[3];
+    coandaOut[6] = stripSepArr[4];
+    coandaOut[7] = stripSepArr[5];
 
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
@@ -656,7 +722,7 @@ export class BladeElementAero implements AeroModel {
       torqueBody,
       liftTotal: totalLift,
       dragTotal: totalDrag,
-      effectiveCl: craft._wagnerClLag,
+      effectiveCl: wagnerClLag,
       effectiveCd,
       alpha,
       beta,
@@ -664,7 +730,7 @@ export class BladeElementAero implements AeroModel {
       separationX: sepX,
       stallMargin,
       buffet,
-      coandaSectors: this._coandaBuf,
+      coandaSectors: coandaOut,
       sculptRingTriggered: false,
       machNumber,
       speedOfSound,
@@ -697,6 +763,7 @@ export class CoandaRadialAero implements AeroModel {
   private readonly rotorAngMomentum = 1650; // kg*m^2/s (creates authentic Avrocar precession!)
   private readonly _lawAug = createFlightLawAugmentation();
   private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
+  private readonly _trialCoandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
 
   public computeWrench(
     craft: AircraftState,
@@ -704,7 +771,8 @@ export class CoandaRadialAero implements AeroModel {
     centerFlow: FlowSample,
     dt: number,
     simTime: number,
-    airTrimPitch = craft.controls.trimPitch ?? 0
+    airTrimPitch = craft.controls.trimPitch ?? 0,
+    isTrial = false
   ): WrenchResult {
     const rho = centerFlow.density;
     const rhoNorm = clamp(rho / 1.225, 0, 2);
@@ -716,11 +784,11 @@ export class CoandaRadialAero implements AeroModel {
     const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
     const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
     const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
-    craft._prevAlpha = alpha;
+    if (!isTrial) craft._prevAlpha = alpha;
 
     // Trim wheel biases the radial rim blowing & aerodynamic elevon balance; optional SAS/TRIM-HOLD augmentation
     const qBodyPre = 0.5 * rho * airspeed * airspeed;
-    const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBodyPre);
+    const lawAug = computeTrialAwareLawAug(this._lawAug, craft, alpha, qBodyPre, isTrial);
     const crispMultT2 = 1 + (craft._propulsion?.controlCrispness ?? 0);
     const pitchCmd = clamp(
       craft.controls.pitch * crispMultT2 + lawAug.pitch + airTrimPitch * TRIM_PITCH_BIAS,
@@ -767,7 +835,7 @@ export class CoandaRadialAero implements AeroModel {
     const verticalCushionScale = 0.38 + 0.62 * hoverTransition;
     let avgAttach = 0;
     let coandaLiftTotal = 0;
-    const sectors = this._coandaBuf;
+    const sectors = isTrial ? this._trialCoandaBuf : this._coandaBuf;
 
     for (let k = 0; k < this.numSectors; k++) {
       // Sector angle: k=0 is nose (-Z), rotating clockwise around +Y
@@ -802,7 +870,7 @@ export class CoandaRadialAero implements AeroModel {
         targetAtt = blowingRatio > reattachThresh ? 1.0 : clamp((blowingRatio - 0.45) / reattachSpan, 0.12, 0.75);
       }
       const nextAtt = clamp(prevAtt + (targetAtt - prevAtt) * (1 - Math.exp(-dt / 0.11)), 0.12, 1.0);
-      craft._coandaAttachment[k] = nextAtt;
+      if (!isTrial) craft._coandaAttachment[k] = nextAtt;
       sectors[k] = nextAtt;
       avgAttach += nextAtt;
 
@@ -914,7 +982,7 @@ export class CoandaRadialAero implements AeroModel {
     const leftWingSepX = clamp((sectors[5] + sectors[6] + sectors[7]) / 3, 0, 1);
 
     // Update separation state tracking from Coandă attachment
-    craft._gkSeparationX = avgAttach;
+    if (!isTrial) craft._gkSeparationX = avgAttach;
     const buffet = clamp((1 - avgAttach) * 1.1 + centerFlow.turbulence * 0.45, 0, 1);
     if (buffet > 0.08 && qBody > 5) {
       const scale = buffet * clamp(qBody / 1800, 0, 1.5);
@@ -923,10 +991,12 @@ export class CoandaRadialAero implements AeroModel {
     }
 
     const totalLift = aeroLift + coandaLiftTotal;
-    if (!craft._aeroelastic) craft._aeroelastic = createAeroelasticWingState();
+    const elasticState = isTrial
+      ? cloneAeroelasticWingState(craft._aeroelastic)
+      : (craft._aeroelastic ?? (craft._aeroelastic = createAeroelasticWingState()));
     const halfRimMoment = totalLift * 0.5 * (this.discRadius * 0.62);
     const elastic = stepAeroelasticWings(
-      craft._aeroelastic,
+      elasticState,
       craft.tier,
       halfRimMoment - rimWakeAsym * 320,
       halfRimMoment + rimWakeAsym * 320,
@@ -985,6 +1055,7 @@ export class PlasmaSheathAero implements AeroModel {
   private sculptCooldown = 0;
   private readonly _lawAug = createFlightLawAugmentation();
   private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
+  private readonly _trialCoandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
 
   public computeWrench(
     craft: AircraftState,
@@ -1005,7 +1076,7 @@ export class PlasmaSheathAero implements AeroModel {
     const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
     const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
     const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
-    craft._prevAlpha = alpha;
+    if (!isTrial) craft._prevAlpha = alpha;
 
     // Active Plasma-Sheath Separation Control: pushes separation point x toward 1.0 even at high AoA!
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
@@ -1015,7 +1086,7 @@ export class PlasmaSheathAero implements AeroModel {
     const rawGk = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.1, 0.16);
     const sheathAuth = 0.72 + 0.28 * craft.controls.signature;
     const sepX = clamp(rawGk + (1 - rawGk) * sheathAuth * 0.78, 0.25, 1.0);
-    craft._gkSeparationX = sepX;
+    if (!isTrial) craft._gkSeparationX = sepX;
 
     const qBody = 0.5 * rho * airspeed * airspeed;
     // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b]
@@ -1097,7 +1168,7 @@ export class PlasmaSheathAero implements AeroModel {
     }
 
     // Razor-sharp control authority with high-G AoA pitch damping & optional SAS/TRIM-HOLD augmentation
-    const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBody);
+    const lawAug = computeTrialAwareLawAug(this._lawAug, craft, alpha, qBody, isTrial);
     const qCapped = clamp(qBody, 0, 12000);
     const authority = (1 + clamp(qCapped / 5000, 0.35, 1.5)) * aeroGate;
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.8, 0, 0.55);
@@ -1123,12 +1194,14 @@ export class PlasmaSheathAero implements AeroModel {
     const asymShift = clamp((beta * 0.25 + wingWakeAsym * 0.015) * (1 - sepX + 0.15), -0.25, 0.25);
     const leftWingSepX = clamp(sepX + asymShift, 0.2, 1.0);
     const rightWingSepX = clamp(sepX - asymShift, 0.2, 1.0);
-    if (!craft._aeroelastic) craft._aeroelastic = createAeroelasticWingState();
+    const elasticState = isTrial
+      ? cloneAeroelasticWingState(craft._aeroelastic)
+      : (craft._aeroelastic ?? (craft._aeroelastic = createAeroelasticWingState()));
     const halfSpanArm = craft.wingspan * 0.24;
     const rollLoadShift =
       (craft.controls.roll * 0.18 - wingWakeAsym * 0.02) * Math.abs(liftMag) * halfSpanArm;
     const elastic = stepAeroelasticWings(
-      craft._aeroelastic,
+      elasticState,
       craft.tier,
       liftMag * 0.5 * halfSpanArm + rollLoadShift,
       liftMag * 0.5 * halfSpanArm - rollLoadShift,
@@ -1147,14 +1220,15 @@ export class PlasmaSheathAero implements AeroModel {
       1
     );
 
-    this._coandaBuf[0] = sepX;
-    this._coandaBuf[1] = sepX;
-    this._coandaBuf[2] = sepX;
-    this._coandaBuf[3] = sepX;
-    this._coandaBuf[4] = sepX;
-    this._coandaBuf[5] = sepX;
-    this._coandaBuf[6] = sepX;
-    this._coandaBuf[7] = sepX;
+    const coandaOut = isTrial ? this._trialCoandaBuf : this._coandaBuf;
+    coandaOut[0] = sepX;
+    coandaOut[1] = sepX;
+    coandaOut[2] = sepX;
+    coandaOut[3] = sepX;
+    coandaOut[4] = sepX;
+    coandaOut[5] = sepX;
+    coandaOut[6] = sepX;
+    coandaOut[7] = sepX;
 
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
@@ -1170,7 +1244,7 @@ export class PlasmaSheathAero implements AeroModel {
       separationX: sepX,
       stallMargin,
       buffet,
-      coandaSectors: this._coandaBuf,
+      coandaSectors: coandaOut,
       sculptRingTriggered,
       machNumber,
       speedOfSound,
@@ -1198,6 +1272,7 @@ export class WaveriderAero implements AeroModel {
   private readonly maxThrust = CRAFT_SPECS.chronos_dart.maxThrust;
   private readonly _lawAug = createFlightLawAugmentation();
   private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
+  private readonly _trialCoandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
 
   public computeWrench(
     craft: AircraftState,
@@ -1205,7 +1280,8 @@ export class WaveriderAero implements AeroModel {
     centerFlow: FlowSample,
     dt: number,
     simTime: number,
-    airTrimPitch = craft.controls.trimPitch ?? 0
+    airTrimPitch = craft.controls.trimPitch ?? 0,
+    isTrial = false
   ): WrenchResult {
     const rho = centerFlow.density;
     const rhoNorm = clamp(rho / 1.225, 0, 2);
@@ -1217,7 +1293,7 @@ export class WaveriderAero implements AeroModel {
     const alpha = airspeed > 1.5 ? Math.atan2(-vRelBody.y, Math.max(0.5, uFwd)) : 0;
     const beta = airspeed > 1.5 ? Math.asin(clamp(vRelBody.x / airspeed, -1, 1)) : 0;
     const alphaDot = dt > 1e-5 ? (alpha - craft._prevAlpha) / dt : 0;
-    craft._prevAlpha = alpha;
+    if (!isTrial) craft._prevAlpha = alpha;
 
     // Icing & active boundary-layer suction pump (+1.8 deg stall delay, -10% cd0Base)
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
@@ -1228,7 +1304,7 @@ export class WaveriderAero implements AeroModel {
 
     const rawGk = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.095, 0.15);
     const sepX = clamp(rawGk + (1 - rawGk) * (0.28 + 0.52 * sig), 0.15, 1.0);
-    craft._gkSeparationX = sepX;
+    if (!isTrial) craft._gkSeparationX = sepX;
 
     const qBody = 0.5 * rho * airspeed * airspeed;
     // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b]
@@ -1299,7 +1375,7 @@ export class WaveriderAero implements AeroModel {
       airspeed,
       dt
     );
-    craft._tailDownwashRad = nextTailDownwash;
+    if (!isTrial) craft._tailDownwashRad = nextTailDownwash;
 
     // Exact orthogonal lift/drag frame (forward is -Z, up +Y, right +X)
     let forceBody = vec3(0, 0, 0);
@@ -1351,7 +1427,7 @@ export class WaveriderAero implements AeroModel {
     }
 
     // Crisp control authority with propulsion crispness, SAS/TRIM-HOLD law, transonic damping & lagged tail downwash pitch trim
-    const lawAug = computeFlightLawAugmentation(this._lawAug, craft, alpha, qBody);
+    const lawAug = computeTrialAwareLawAug(this._lawAug, craft, alpha, qBody, isTrial);
     const qCapped = clamp(qBody, 0, 14000);
     const authority = (1 + clamp(qCapped / 5400, 0.38, 1.55)) * aeroGate;
     const highAoADamp = 1 + clamp((Math.abs(alpha) - 0.22) * 1.9, 0, 0.6);
@@ -1389,12 +1465,14 @@ export class WaveriderAero implements AeroModel {
     const asymShift = clamp((beta * 0.26 + wingWakeAsym * 0.016) * (1 - sepX + 0.16), -0.25, 0.25);
     const leftWingSepX = clamp(sepX + asymShift, 0.15, 1.0);
     const rightWingSepX = clamp(sepX - asymShift, 0.15, 1.0);
-    if (!craft._aeroelastic) craft._aeroelastic = createAeroelasticWingState();
+    const elasticState = isTrial
+      ? cloneAeroelasticWingState(craft._aeroelastic)
+      : (craft._aeroelastic ?? (craft._aeroelastic = createAeroelasticWingState()));
     const halfSpanArm = craft.wingspan * 0.25;
     const rollLoadShift =
       (craft.controls.roll * 0.19 - wingWakeAsym * 0.022) * Math.abs(liftMag) * halfSpanArm;
     const elastic = stepAeroelasticWings(
-      craft._aeroelastic,
+      elasticState,
       craft.tier,
       liftMag * 0.5 * halfSpanArm + rollLoadShift,
       liftMag * 0.5 * halfSpanArm - rollLoadShift,
@@ -1424,14 +1502,15 @@ export class WaveriderAero implements AeroModel {
       1
     );
 
-    this._coandaBuf[0] = leftWingSepX;
-    this._coandaBuf[1] = leftWingSepX;
-    this._coandaBuf[2] = sepX;
-    this._coandaBuf[3] = sepX;
-    this._coandaBuf[4] = sepX;
-    this._coandaBuf[5] = sepX;
-    this._coandaBuf[6] = rightWingSepX;
-    this._coandaBuf[7] = rightWingSepX;
+    const coandaOut = isTrial ? this._trialCoandaBuf : this._coandaBuf;
+    coandaOut[0] = leftWingSepX;
+    coandaOut[1] = leftWingSepX;
+    coandaOut[2] = sepX;
+    coandaOut[3] = sepX;
+    coandaOut[4] = sepX;
+    coandaOut[5] = sepX;
+    coandaOut[6] = rightWingSepX;
+    coandaOut[7] = rightWingSepX;
 
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
@@ -1447,7 +1526,7 @@ export class WaveriderAero implements AeroModel {
       separationX: sepX,
       stallMargin,
       buffet,
-      coandaSectors: this._coandaBuf,
+      coandaSectors: coandaOut,
       sculptRingTriggered: false,
       machNumber,
       speedOfSound,

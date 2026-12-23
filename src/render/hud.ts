@@ -1992,7 +1992,7 @@ export class FlightHud {
       typeof rawDeltaV === 'number' && Number.isFinite(rawDeltaV) && rawDeltaV > 0
         ? Math.round(rawDeltaV)
         : 0;
-    const targetWorld = flight?.targetWorld ?? (flight?.expedition ? flight.destination : null);
+    const targetWorld = flight?.expedition ? (flight.targetWorld ?? flight.destination) : null;
     const targetWorldLabel = targetWorld ? WORLD_SHORT_TAG[targetWorld] : '';
     const routeShownInMeta = Boolean(flight && route);
     const showTargetInOrbitalPill = Boolean(targetWorldLabel) && !routeShownInMeta;
@@ -2350,10 +2350,10 @@ export class FlightHud {
       if (reentryHeat > 0.24) {
         cueText = 'HMD // RE-ENTRY PLASMA — EASE DIVE';
         cueTone = 'cue-amber';
-      } else if (karmanFrac >= 0.92 && !targetWorldLabel) {
+      } else if (isExpedition && karmanFrac >= 0.92 && !targetWorldLabel) {
         cueText = 'HMD // KÁRMÁN BREAKOUT — ALIGN PLANET BEACON';
         cueTone = 'cue-gold';
-      } else if (targetWorldLabel && karmanFrac > 0.58) {
+      } else if (isExpedition && targetWorldLabel && karmanFrac > 0.58) {
         cueText = `HMD // ALIGN → ${targetWorldLabel}`;
         cueTone = 'cue-cyan';
       } else if (slingshotPulse > 0.2) {

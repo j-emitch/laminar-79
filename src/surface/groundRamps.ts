@@ -1591,8 +1591,9 @@ function appendRampSurface(
   const cols = segsX + 1;
   const rows = segsZ + 1;
 
-  // Color setup — specialize `table` on desert salt-playa to sun-bleached alabaster salt crust
-  const isPlayaTable = def.biome === 'hyperion_trench' && def.kind === 'table';
+  // Color setup — specialize desert salt-playa ramps (`table` and `*_playa_*`) to sun-bleached alabaster salt crust
+  const isPlayaTable =
+    def.biome === 'hyperion_trench' && (def.kind === 'table' || def.id.includes('_playa_'));
   const qTint = def.accentBiome ? QUADRANT_TINTS[def.accentBiome] : null;
 
   const baseColor = new THREE.Color(qTint ? qTint.deck : isPlayaTable ? '#d2cbbd' : palette.baseHex);

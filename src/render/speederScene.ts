@@ -27,6 +27,7 @@ import {
   buildShoreDocksGroup,
   sampleDockSurface,
   updateShoreDocks,
+  type DockSurfaceSample,
   type LandingDockDef,
 } from '../surface/shoreDocks';
 import {
@@ -206,6 +207,12 @@ export function createSpeederScene(): SpeederScene {
     rampBoost: 0,
     id: '',
   };
+  const dockSample: DockSurfaceSample = {
+    onDock: false,
+    deckY: 0,
+    normal: { x: 0, y: 1, z: 0 },
+    dockId: '',
+  };
   const windScratch: Vec3 = { x: CLOUD_WIND_VX, y: 0, z: CLOUD_WIND_VZ };
   const transitionWindsurfScratch: WindsurfState = createWindsurfState();
   const sprayPos: Vec3 = { x: 0, y: 0, z: 0 };
@@ -329,7 +336,7 @@ export function createSpeederScene(): SpeederScene {
     const groundY = Number.isFinite(rawGround) ? rawGround : 0;
     const ramp = sampleGroundRamp(biome, x, z, rampSample);
     const groundWithRamp = groundY + (ramp.isRamp ? finiteOr(ramp.heightAdd, 0) : 0);
-    const dockHit = docks.length > 0 ? sampleDockSurface(docks, x, z) : null;
+    const dockHit = docks.length > 0 ? sampleDockSurface(docks, x, z, dockSample) : null;
     const solidY =
       dockHit !== null &&
       dockHit.onDock &&
@@ -569,8 +576,14 @@ export function createSpeederScene(): SpeederScene {
       const latOut = isFoil ? 0.14 + spread01 * 0.18 : 0.6 + spread01 * 0.25;
       const aftOut = isFoil ? 0.52 + spread01 * 0.38 : 1.25;
       sprayPos.x = activePos.x + sinY * aftOut + rightX * side * latOut;
-      const rawSprayY = activePos.y - (isFoil ? safeFoilH + 0.12 : 0.40);
-      sprayPos.y = Number.isFinite(waterY) ? Math.max(waterY + 0.06, rawSprayY) : rawSprayY;
+      const rawFoilSprayY = activePos.y - (safeFoilH + 0.12);
+      sprayPos.y = isFoil
+        ? Number.isFinite(waterY)
+          ? Math.max(waterY + 0.06, rawFoilSprayY)
+          : rawFoilSprayY
+        : Number.isFinite(waterY)
+          ? waterY + 0.06
+          : activePos.y - 0.40;
       sprayPos.z = activePos.z + cosY * aftOut + rightZ * side * latOut;
 
       sprayVel.x = -activeVel.x * 0.15 + rightX * side * (1.2 + spread * 1.4);
@@ -851,15 +864,17 @@ export function createSpeederScene(): SpeederScene {
         const pYaw = finiteOr(trans.pilotYaw, 0);
         const cosY = Math.cos(pYaw);
         const sinY = Math.sin(pYaw);
-        // Invert windsurfMount.ts BOARD_PILOT_OFFSET_SIDE (0.15) & BOARD_PILOT_OFFSET_AFT (0.38)
+        const windOnRight = windScratch.x * cosY - windScratch.z * sinY;
+        const sailSide = windOnRight >= 0 ? 1 : -1;
+        // Invert windsurfMount.ts BOARD_PILOT_OFFSET_SIDE (0.15 * sailSide) & BOARD_PILOT_OFFSET_AFT (0.38)
         // so windsurfVisual.pilotAnchor lands directly beneath the pilot's world feet.
-        wsScratch.pos.x = finiteOr(trans.pilotWorldPos.x, 0) - (cosY * 0.15 + sinY * 0.38);
+        wsScratch.pos.x = finiteOr(trans.pilotWorldPos.x, 0) - (cosY * 0.15 * sailSide + sinY * 0.38);
         wsScratch.pos.y = transSurfY + (trans.parkedOnWater ? 0.16 : 0.10);
-        wsScratch.pos.z = finiteOr(trans.pilotWorldPos.z, 0) + (sinY * 0.15 - cosY * 0.38);
+        wsScratch.pos.z = finiteOr(trans.pilotWorldPos.z, 0) + (sinY * 0.15 * sailSide - cosY * 0.38);
         wsScratch.headingRad = pYaw;
         wsScratch.heelRad = 0;
         wsScratch.pitchRad = 0;
-        wsScratch.sailAngleRad = -0.35;
+        wsScratch.sailAngleRad = -0.35 * sailSide;
         wsScratch.apparentWindSpeed = Math.max(6, Math.hypot(windScratch.x, windScratch.z));
         wsScratch.foiling = false;
         wsScratch.foilHeightM = 0;

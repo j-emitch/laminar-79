@@ -289,12 +289,14 @@ function mergeStaticPilotByVertexColor(
     let totalVerts = 0;
     let hasNorm = false;
     let hasUv = false;
-    let maxRough = b.repMat.roughness;
+    let roughSum = 0;
+    let metalSum = 0;
     let minEnv = b.repMat.envMapIntensity;
     for (let i = 0; i < b.meshes.length; i++) {
       const mesh = b.meshes[i];
       const mat = mesh.material as THREE.MeshStandardMaterial;
-      maxRough = Math.max(maxRough, mat.roughness);
+      roughSum += mat.roughness;
+      metalSum += mat.metalness;
       minEnv = Math.min(minEnv, mat.envMapIntensity);
       const src = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
       src.applyMatrix4(b.relMats[i]);
@@ -369,7 +371,8 @@ function mergeStaticPilotByVertexColor(
     const mergedMat = b.repMat.clone();
     mergedMat.color.setHex(0xffffff);
     mergedMat.vertexColors = true;
-    mergedMat.roughness = maxRough;
+    mergedMat.roughness = roughSum / b.meshes.length;
+    mergedMat.metalness = metalSum / b.meshes.length;
     mergedMat.envMapIntensity = minEnv;
     if (!b.castShadow && mergedMat.emissiveIntensity <= 0.05) {
       mergedMat.emissive.setHex(0x000000);
@@ -1473,7 +1476,11 @@ export class EmbodiedPilotRig {
       side,
       slot,
       shoulder: new THREE.Vector3(side * 0.285, -0.295, -0.02),
-      poleHint: new THREE.Vector3(side * 0.44, -0.54, -0.12),
+      poleHint: new THREE.Vector3(
+        side === -1 ? -0.49 : side * 0.44,
+        side === -1 ? -0.24 : -0.54,
+        -0.12
+      ),
       handGroup,
       knuckleLedInst,
       knuckleBaseXs,
@@ -1909,6 +1916,17 @@ export class EmbodiedPilotRig {
     const effectiveGripL = clamp((targets.leftGrip + leftGripTierBias + gripDelta) * slumpGripScale, 0.02, 1);
     const effectiveGripR = clamp((targets.rightGrip + rightGripTierBias + gripDelta) * slumpGripScale, 0.02, 1);
     const braceStrain = this.gStrainSmooth + this.agsmBlend * 0.55;
+
+    // Dynamically lift and flare left elbow with throttle advance & trim reach so the forearm arcs
+    // cleanly above and outboard of the throttle quadrant, trim housings, and Stardust gyro well rings.
+    const leftThr = clamp(
+      (craft.controls.throttleLever ?? craft.controls.throttle) + (craft.aero.boostLevel ?? 0) * 0.14,
+      0,
+      1.14
+    );
+    const leftTrimLift = this.trimReachBlend * (1 - slump);
+    const leftElbowLift = clamp(Math.max(leftThr * 0.75, leftTrimLift), 0, 1);
+    this.leftArm.poleHint.set(-0.49 - leftElbowLift * 0.04, -0.24 + leftElbowLift * 0.035, -0.12);
 
     // Solve left & right 2-bone IK + craft-specific phalanx articulation
     this.applyArmIK(

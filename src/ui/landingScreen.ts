@@ -432,6 +432,7 @@ export function createLandingScreen(
       const sel = id === worldId;
       node.classList.toggle('is-selected', sel);
       node.setAttribute('aria-selected', String(sel));
+      node.tabIndex = sel ? 0 : -1;
       if (sel) {
         const reducedMotion = Boolean(
           window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
@@ -488,6 +489,9 @@ export function createLandingScreen(
             | undefined)
         : undefined;
     const frag = orderMatches ? null : document.createDocumentFragment();
+    const resolvedWorldId = nextWorlds.some((w) => w.id === activeWorldId)
+      ? activeWorldId
+      : nextWorlds[0]?.id;
 
     nextWorlds.forEach((w, idx) => {
       seen.add(w.id);
@@ -528,6 +532,7 @@ export function createLandingScreen(
       const isSel = w.id === activeWorldId;
       card.classList.toggle('is-selected', isSel);
       card.setAttribute('aria-selected', String(isSel));
+      card.tabIndex = w.id === resolvedWorldId ? 0 : -1;
       card.setAttribute(
         'aria-label',
         `${w.name}, ${w.biomeTag}, ${formatGravity(w.gravityG)}, ${formatTemp(w.tempC)}, Karman ${formatKarman(w.karmanAltitudeM)}${w.charted ? ', charted' : ''}`
@@ -707,8 +712,9 @@ export function createLandingScreen(
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     let nextIdx = -1;
     const curIdx = Math.max(0, MODE_SPECS.findIndex((m) => m.id === activeMode));
-    if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % MODE_SPECS.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + MODE_SPECS.length) % MODE_SPECS.length;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (curIdx + 1) % MODE_SPECS.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp')
+      nextIdx = (curIdx - 1 + MODE_SPECS.length) % MODE_SPECS.length;
     else if (e.key === 'Home') nextIdx = 0;
     else if (e.key === 'End') nextIdx = MODE_SPECS.length - 1;
     else return;
@@ -736,8 +742,9 @@ export function createLandingScreen(
       crafts.findIndex((c) => c.id === (focusedId ?? activeCraftId))
     );
     let nextIdx = -1;
-    if (e.key === 'ArrowRight') nextIdx = (curIdx + 1) % crafts.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (curIdx - 1 + crafts.length) % crafts.length;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIdx = (curIdx + 1) % crafts.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp')
+      nextIdx = (curIdx - 1 + crafts.length) % crafts.length;
     else if (e.key === 'Home') nextIdx = 0;
     else if (e.key === 'End') nextIdx = crafts.length - 1;
     else return;
@@ -754,8 +761,23 @@ export function createLandingScreen(
     craftNodes.get(targetCraft.id)?.focus?.();
   }
 
+  function onWorldStripKeyDown(e: KeyboardEvent): void {
+    if (!visible || isHangarModalOpen() || worlds.length === 0) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    let nextIdx = -1;
+    if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = worlds.length - 1;
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+    const nextId = worlds[nextIdx].id;
+    selectWorld(nextId, true);
+    worldNodes.get(nextId)?.focus?.();
+  }
+
   modeStrip.addEventListener('keydown', onModeStripKeyDown);
   craftStrip.addEventListener('keydown', onCraftStripKeyDown);
+  worldStrip.addEventListener('keydown', onWorldStripKeyDown);
 
   function isHangarModalOpen(): boolean {
     const dlg = document.getElementById('hangar-dialog');

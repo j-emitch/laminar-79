@@ -811,10 +811,11 @@ export class FluidSimEngine {
         flowChainTimer: 0,
         lastSkillSequence: '',
         timingGrade: '',
-        suctionPumpActive: Boolean(cfg.upgrades.laminarBoundaryPump),
+        suctionPumpActive:
+          Boolean(cfg.upgrades.laminarBoundaryPump) && smoothstep(0.005, 0.04, rho) > 0.05,
         shockCompression: 0,
         hydrofoilTrim: 0,
-        boundaryLayerSuction: cfg.upgrades.laminarBoundaryPump ? 1 : 0,
+        boundaryLayerSuction: cfg.upgrades.laminarBoundaryPump ? smoothstep(0.005, 0.04, rho) : 0,
         worldVolcanicFactor:
           this.climate.config.volcanicIntensity ??
           (this.climate.config.id === 'volcanic_caldera' ? 1 : 0),
@@ -1173,6 +1174,16 @@ export class FluidSimEngine {
       this.gravity,
       this.climate
     );
+    const space = flightOf(craft).expedition
+      ? spaceBlendForWorld(craft.pos.y, this.atmoProfile)
+      : 0;
+    if (space > 0) thinAtmosphere(centerFlow, space);
+    if (centerFlow.density <= 0.005) {
+      craft.controls.trimPitch = 0;
+      craft.controls.trimWheelAngle += (0 - prevTrim) * 14.0;
+      craft.controls._holdEngaged = false;
+      return;
+    }
     const gSample = this.gravity.sample(craft.pos);
 
     const axes = bodyAxes(craft.quat);
@@ -2681,8 +2692,9 @@ export class FluidSimEngine {
       flight.flowChain = seqState.chainRank;
       flight.flowSequenceLabel = seqState.lastSequence;
 
-      const suctionPumpActive = Boolean(craft.upgrades.laminarBoundaryPump);
       const aeroDensityGate = smoothstep(0.005, 0.04, centerFlow.density);
+      const suctionPumpActive =
+        Boolean(craft.upgrades.laminarBoundaryPump) && aeroDensityGate > 0.05;
       craft.aero = {
         airspeed,
         dynamicPressure: qDyn,
@@ -2806,7 +2818,7 @@ export class FluidSimEngine {
           craft.tier === 'chronos_dart' && cSample.overWater && (tSample.agl <= 8.0 || wet)
             ? craft.controls.signature
             : 0,
-        boundaryLayerSuction: suctionPumpActive ? 1 : 0,
+        boundaryLayerSuction: craft.upgrades.laminarBoundaryPump ? aeroDensityGate : 0,
         worldVolcanicFactor,
         worldAuroraFactor,
       };
