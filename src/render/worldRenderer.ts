@@ -10,12 +10,14 @@ import {
   stepPilotHeadKinematics,
   type PilotHeadInput,
 } from '../cockpit/headKinematics';
-import { instruments } from '../cockpit/flightInstruments';
+import { airWarnings } from '../cockpit/flightInstruments';
 import {
   createHelmetVisor,
   type HelmetVisorEnvHints,
   type HelmetVisorSystem,
 } from '../cockpit/helmetVisor';
+import { FrameGovernor } from '../perf/frameGovernor';
+import { CachedEnvMapRegistry, computeClimateCacheKey } from '../perf/shaderOptimizer';
 import {
   buildLenticularCloudAnchors,
   buildLivingThermalCues,
@@ -24,7 +26,7 @@ import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../
 import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import type { FluidSimEngine } from '../sim/engine';
 import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
-import { clamp, qSlerp, smoothstep, vLerp } from '../sim/math';
+import { clamp, smoothstep, type Vec3 } from '../sim/math';
 import { getClimateIdForBiome, type TerrainField } from '../sim/terrain';
 import type {
   AircraftState,
@@ -37,6 +39,7 @@ import type {
   SimSignals,
   WaterfallDef,
 } from '../sim/types';
+import type { PerfMetricsSnapshot } from '../sim/vehicleMode';
 import {
   buildClimateWeatherParticles,
   buildHyperRealTerrain,
@@ -287,6 +290,30 @@ export class WorldRenderer {
   private readonly playerAnchor = new THREE.Group();
   private readonly worldGroup = new THREE.Group();
   private readonly dynamicGroup = new THREE.Group();
+  private readonly externalMountRoot = new THREE.Group();
+  private readonly frameGovernor = new FrameGovernor();
+  private readonly envMapCache = new CachedEnvMapRegistry<THREE.WebGLRenderTarget>(8);
+  private readonly perfSnapshot: PerfMetricsSnapshot = {
+    fps: 60,
+    frameMs: 16.67,
+    drawCalls: 0,
+    triangles: 0,
+    pixelRatio: 1,
+    qualityTier: 'ULTRA',
+    geometries: 0,
+    textures: 0,
+  };
+  private viewportWidth = 1;
+  private viewportHeight = 1;
+  private shadowFrameCounter = 0;
+  private shadowForceRefresh = true;
+  private lastPerfNowMs = -1;
+  private cockpitVisible = true;
+  private extCamActive = false;
+  private readonly extCamPos = new THREE.Vector3();
+  private readonly extCamLookAt = new THREE.Vector3();
+  private extCamHasFov = false;
+  private extCamFovDeg = 72;
 
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
@@ -497,18 +524,34 @@ export class WorldRenderer {
   private readonly scratchShadowTarget = new THREE.Vector3();
   private readonly scratchLightRight = new THREE.Vector3();
   private readonly scratchLightUp = new THREE.Vector3();
+  private readonly scratchFocusPos = new THREE.Vector3();
+  private readonly scratchPlayerPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly scratchPlayerQuat = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly scratchEntityPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly scratchEntityQuat = { x: 0, y: 0, z: 0, w: 1 };
+  private readonly aeroVisualHints: {
+    timingGrade?: '' | 'CLEAN' | 'PERFECT';
+    reentryHeatFactor?: number;
+    worldVolcanicFactor?: number;
+    worldAuroraFactor?: number;
+  } = {};
 
   constructor(container: HTMLElement) {
+    this.viewportWidth = Math.max(1, container.clientWidth);
+    this.viewportHeight = Math.max(1, container.clientHeight);
+    const initialDpr = this.frameGovernor.targetPixelRatio;
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.setPixelRatio(initialDpr);
+    this.renderer.setSize(this.viewportWidth, this.viewportHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.info.autoReset = false;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -573,7 +616,7 @@ export class WorldRenderer {
         varying vec2 vUv;
         void main() {
           if (uHeat <= 0.02) discard;
-          float axial = smoothstep(0.0, 0.24, vUv.y) * smoothstep(1.0, 0.42, vUv.y);
+          float axial = smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.42, 1.0, vUv.y));
           float streak = 0.65 + 0.35 * sin(vUv.x * 38.0 + uTime * 22.0 + vUv.y * 14.0);
           float alpha = axial * streak * clamp(uHeat * 0.34, 0.0, 0.34);
           vec3 col = mix(vec3(1.0, 0.26, 0.05), vec3(1.0, 0.78, 0.34), smoothstep(0.15, 0.85, uHeat) * streak);
@@ -596,15 +639,19 @@ export class WorldRenderer {
     this.scene.add(this.dynamicGroup);
     this.scene.add(this.aeroVisuals.surfaceWakeGroup);
     this.scene.add(this.skyPhenomena.root);
+    this.externalMountRoot.name = 'ExternalMountRoot';
+    this.scene.add(this.externalMountRoot);
 
-    // Selective post-processing bloom (high 0.94 threshold so bright sunlit skies/snow/clouds stay crisp!)
+    // Selective post-processing bloom (threshold > 1.0 eliminates cockpit specular whiteout blobs while keeping vivid accents crisp!)
     this.composer = new EffectComposer(this.renderer);
+    this.composer.setPixelRatio(initialDpr);
+    this.composer.setSize(this.viewportWidth, this.viewportHeight);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(container.clientWidth, container.clientHeight),
-      0.34, // strength
-      0.32, // radius
-      0.94  // strict luminance threshold keeps natural daylight photographic!
+      new THREE.Vector2(this.viewportWidth * initialDpr, this.viewportHeight * initialDpr),
+      0.24, // softer strength prevents cockpit whiteout orbs
+      0.26, // tighter radius keeps accents crisp
+      1.02  // threshold > 1.0 stops metallic/daylight specular blowout!
     );
     this.composer.addPass(this.bloomPass);
     const outputPass = new OutputPass();
@@ -938,14 +985,21 @@ export class WorldRenderer {
   }
 
   private rebuildClimateEnvironmentMap(climate: ClimateConfig, prepared?: THREE.WebGLRenderTarget): void {
-    const prevRT = this.envRenderTarget;
-    const envRT = prepared ?? createClimateEnvironmentMap(this.renderer, climate);
+    const cacheKey = computeClimateCacheKey(climate);
+    let usedPrepared = false;
+    const envRT = this.envMapCache.getOrCreate(cacheKey, () => {
+      if (prepared) {
+        usedPrepared = true;
+        return prepared;
+      }
+      return createClimateEnvironmentMap(this.renderer, climate);
+    });
+    if (prepared && !usedPrepared && envRT !== prepared) {
+      prepared.dispose();
+    }
     this.envRenderTarget = envRT;
     this.scene.environment = envRT.texture;
-    this.scene.environmentIntensity = 0.78;
-    if (prevRT) {
-      prevRT.dispose();
-    }
+    this.scene.environmentIntensity = 0.64;
   }
 
   private buildLeadInRingPool(): void {
@@ -1066,9 +1120,9 @@ export class WorldRenderer {
 
   private buildStratosphericEnvironment(): void {
     // Dynamic physical sunlit key + climate-matched sky/ground hemisphere bounce light
-    this.hemiLight = new THREE.HemisphereLight(0x88bbe8, 0x5c6f7a, 1.08);
+    this.hemiLight = new THREE.HemisphereLight(0x88bbe8, 0x5c6f7a, 1.16);
     this.scene.add(this.hemiLight);
-    this.sunLight = new THREE.DirectionalLight(0xfff4dc, 2.25);
+    this.sunLight = new THREE.DirectionalLight(0xfff4dc, 1.66);
     this.sunLight.position.set(-900, 820, -1100);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -1208,14 +1262,14 @@ export class WorldRenderer {
     this.sunLight.color.set(climate.sunColorHex);
     this.sunLight.intensity =
       cid === 'arid_desert'
-        ? 2.55
+        ? 1.78
         : cid === 'tropical_jungle'
-          ? 2.15
+          ? 1.56
           : cid === 'volcanic_caldera'
-            ? 1.95
+            ? 1.46
             : cid === 'polar_aurora'
-              ? 1.38
-              : 2.35;
+              ? 1.12
+              : 1.66;
 
     this.scratchColorA.set(climate.skyHorizonHex);
     this.scratchColorB.set(climate.skyZenithHex);
@@ -1223,12 +1277,12 @@ export class WorldRenderer {
     this.hemiLight.groundColor.set(climate.groundBounceHex);
     this.hemiLight.intensity =
       cid === 'tropical_jungle'
-        ? 1.15
+        ? 1.24
         : cid === 'volcanic_caldera'
-          ? 0.92
+          ? 1.04
           : cid === 'polar_aurora'
-            ? 0.96
-            : 1.05;
+            ? 1.08
+            : 1.16;
 
     // 3. Match scene FogExp2 using climate.hazeDensity (~55%+ lower aerial fog density!)
     this.fog.color.set(climate.hazeColorHex);
@@ -1287,7 +1341,6 @@ export class WorldRenderer {
 
     const uniforms: Record<string, THREE.IUniform> = {
       uTime: { value: 0 },
-      uBeat: { value: 0 },
       uPlayerPos: { value: new THREE.Vector3(0, 200, 0) },
       uRidgeLift: { value: 0 },
     };
@@ -1314,7 +1367,7 @@ export class WorldRenderer {
         void main() {
           float speed = 0.14 + aOrigin.w * 0.11 + clamp(uRidgeLift * 0.012, 0.0, 0.16);
           float h = fract(aSeed.x + uTime * speed);
-          float env = smoothstep(0.0, 0.22, h) * smoothstep(1.0, 0.72, h);
+          float env = smoothstep(0.0, 0.22, h) * (1.0 - smoothstep(0.72, 1.0, h));
 
           float riseY = h * aSeed.y;
           float sway = sin(uTime * 1.4 + aSeed.w + h * 4.5) * (6.0 + h * 10.0);
@@ -1333,7 +1386,7 @@ export class WorldRenderer {
           vec3 worldPos = center + localP;
 
           float distToPlayer = length(center - uPlayerPos);
-          vDistFade = smoothstep(1450.0, 280.0, distToPlayer) * smoothstep(24.0, 72.0, distToPlayer);
+          vDistFade = (1.0 - smoothstep(280.0, 1450.0, distToPlayer)) * smoothstep(24.0, 72.0, distToPlayer);
           vWorldPos = worldPos;
           vLocalNorm = normalize(normal);
           vEnv = env * aOrigin.w;
@@ -1343,7 +1396,6 @@ export class WorldRenderer {
         }
       `,
       fragmentShader: `
-        uniform float uBeat;
         varying vec3 vWorldPos;
         varying vec3 vLocalNorm;
         varying float vEnv;
@@ -1524,7 +1576,7 @@ export class WorldRenderer {
                 if (rHit > uRingInner && rHit < uRingOuter) {
                   float rt = (rHit - uRingInner) / max(0.001, uRingOuter - uRingInner);
                   float cassini = smoothstep(0.55, 0.58, rt) * (1.0 - smoothstep(0.62, 0.65, rt));
-                  float edgeSoft = smoothstep(0.0, 0.06, rt) * smoothstep(1.0, 0.94, rt);
+                  float edgeSoft = smoothstep(0.0, 0.06, rt) * (1.0 - smoothstep(0.94, 1.0, rt));
                   ringShadow = mix(1.0, 0.32 + cassini * 0.55, edgeSoft);
                 }
               }
@@ -1566,8 +1618,8 @@ export class WorldRenderer {
           );
 
           float rayElev = rayDir.y;
-          float lowAltHaze = smoothstep(0.32, 0.02, rayElev);
-          float deepHorizonMelt = smoothstep(0.12, -0.01, rayElev);
+          float lowAltHaze = (1.0 - smoothstep(0.02, 0.32, rayElev));
+          float deepHorizonMelt = (1.0 - smoothstep(-0.01, 0.12, rayElev));
           float orbScatter = clamp(0.18 + (1.0 - exp(-distToCam * 0.00024)) * 0.34, 0.18, 0.54);
           float skyScatter = uIsHorizon > 0.5
             ? clamp(0.28 + lowAltHaze * 0.48 + deepHorizonMelt * 0.24, 0.26, 0.92)
@@ -1644,7 +1696,7 @@ export class WorldRenderer {
           float alpha = clamp(radial * sunWrap * uIntensity, 0.0, 0.54);
           if (uIsHorizon > 0.5) {
             float rayElev = normalize(vWorldPos - cameraPosition).y;
-            alpha *= 1.0 - smoothstep(0.26, 0.02, rayElev) * 0.72;
+            alpha *= 1.0 - (1.0 - smoothstep(0.02, 0.26, rayElev)) * 0.72;
           }
           gl_FragColor = vec4(uAtmoCol * 0.78, alpha);
         }
@@ -1715,7 +1767,7 @@ export class WorldRenderer {
           float r = length(vLocalPos.xy);
           float t = clamp((r - uInnerR) / max(0.001, uOuterR - uInnerR), 0.0, 1.0);
 
-          float edgeFade = smoothstep(0.0, 0.05, t) * smoothstep(1.0, 0.93, t);
+          float edgeFade = smoothstep(0.0, 0.05, t) * (1.0 - smoothstep(0.93, 1.0, t));
 
           // Multi-frequency concentric icy ringlet structure
           float ringlets =
@@ -1751,7 +1803,7 @@ export class WorldRenderer {
           col = min(col * (0.62 + 0.38 * density) * litRing, vec3(0.86));
           float alpha = edgeFade * density * uBaseOpacity * smoothstep(0.14, 0.88, planetShadow);
           float rayElev = normalize(vWorldPos - cameraPosition).y;
-          float ringHaze = smoothstep(0.28, 0.01, rayElev);
+          float ringHaze = (1.0 - smoothstep(0.01, 0.28, rayElev));
           float hazeWeight = uIsHorizon > 0.5 ? 0.64 : 0.36;
           float alphaFade = uIsHorizon > 0.5 ? 0.56 : 0.32;
           col = mix(col, min(uHorizonHazeCol, vec3(0.84)), ringHaze * hazeWeight);
@@ -1828,7 +1880,7 @@ export class WorldRenderer {
           float eqY = vLocalDir.y * 16.5;
           float eqRing = exp(-(eqY * eqY));
           float lonLine = 1.0 - smoothstep(0.010, 0.044, abs(fract(lon * 12.0 + uTime * 0.04) - 0.5));
-          float polarFade = smoothstep(0.98, 0.72, abs(vLocalDir.y));
+          float polarFade = (1.0 - smoothstep(0.72, 0.98, abs(vLocalDir.y)));
 
           float rawGrid = max(latLine * 0.85, lonLine * 0.44) * polarFade + eqRing * 0.88;
           float weightedGrid = rawGrid * faceMask;
@@ -2070,18 +2122,131 @@ export class WorldRenderer {
       this.helmetVisor = null;
     }
     this.helmetVisor = createHelmetVisor(tier);
+    this.helmetVisor.root.visible = this.cockpitVisible;
     this.camera.add(this.helmetVisor.root);
+  }
+
+  private disposeEncounterResources(): void {
+    const seen = new Set<{ dispose(): void }>();
+    for (const d of this.encounterDisposables) {
+      if (seen.has(d)) continue;
+      seen.add(d);
+      d.dispose();
+    }
+    this.encounterDisposables = [];
+  }
+
+  private disposeCockpit(cockpit: ActiveCockpit): void {
+    const geos = new Set<THREE.BufferGeometry>();
+    const mats = new Set<THREE.Material>();
+    const insts = new Set<THREE.InstancedMesh>();
+    cockpit.root.traverse((obj) => {
+      if (obj instanceof THREE.InstancedMesh) {
+        insts.add(obj);
+      }
+      const geo = (obj as { geometry?: unknown }).geometry;
+      if (geo instanceof THREE.BufferGeometry) {
+        geos.add(geo);
+      }
+      const rawMat = (obj as { material?: unknown }).material;
+      if (Array.isArray(rawMat)) {
+        for (let i = 0; i < rawMat.length; i++) {
+          if (rawMat[i] instanceof THREE.Material) mats.add(rawMat[i]);
+        }
+      } else if (rawMat instanceof THREE.Material) {
+        mats.add(rawMat);
+      }
+    });
+    for (const inst of insts) inst.dispose();
+    for (const geo of geos) geo.dispose();
+    for (const mat of mats) mat.dispose();
+    // Only dispose the strictly per-cockpit CRT CanvasTexture; shared PBR maps,
+    // module-cached dial/compass textures, and mirrorRT.texture are owned elsewhere.
+    cockpit.crt?.texture?.dispose();
   }
 
   public setCockpitTier(tier: CraftTierId): void {
     if (this.activeCockpit.tier === tier) return;
-    this.playerAnchor.remove(this.activeCockpit.root);
-    this.activeCockpit = buildCockpitForTier(tier);
+    const prevCockpit = this.activeCockpit;
+    const nextCockpit = buildCockpitForTier(tier);
+    this.playerAnchor.remove(prevCockpit.root);
+    this.disposeCockpit(prevCockpit);
+    this.activeCockpit = nextCockpit;
+    this.activeCockpit.root.visible = this.cockpitVisible;
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
     this.aeroVisuals.setTier(tier);
     this.mountHelmetVisor(tier);
+  }
+
+  /**
+   * World-space scene mount root for external speeders, docks, ramps, props, and 3D pilot rig.
+   * Persists across `syncEncounterWorld()` clears so external scene controllers own lifecycle.
+   */
+  public getExternalMountRoot(): THREE.Group {
+    return this.externalMountRoot;
+  }
+
+  /**
+   * Override camera pose in world space for 3rd-person speeder riding and boarding transitions
+   * while keeping sky, terrain, water, clouds, lighting, and post-processing live.
+   */
+  public setExternalCameraOverride(
+    active: boolean,
+    pos?: Vec3,
+    lookAt?: Vec3,
+    fovDeg?: number
+  ): void {
+    this.extCamActive = Boolean(active);
+    if (!this.extCamActive) {
+      this.extCamHasFov = false;
+      return;
+    }
+    if (
+      pos &&
+      Number.isFinite(pos.x) &&
+      Number.isFinite(pos.y) &&
+      Number.isFinite(pos.z)
+    ) {
+      this.extCamPos.set(pos.x, pos.y, pos.z);
+    }
+    if (
+      lookAt &&
+      Number.isFinite(lookAt.x) &&
+      Number.isFinite(lookAt.y) &&
+      Number.isFinite(lookAt.z)
+    ) {
+      this.extCamLookAt.set(lookAt.x, lookAt.y, lookAt.z);
+    }
+    if (typeof fovDeg === 'number' && Number.isFinite(fovDeg)) {
+      this.extCamFovDeg = clamp(fovDeg, 35, 115);
+      this.extCamHasFov = true;
+    } else {
+      this.extCamHasFov = false;
+    }
+  }
+
+  /**
+   * Hide/restore interior cockpit, helmet visor, canopy probe streamlines, and cockpit kinetic streaks
+   * during exterior boarding / 3rd-person speeder views.
+   */
+  public setCockpitVisible(visible: boolean): void {
+    const next = Boolean(visible);
+    this.cockpitVisible = next;
+    this.activeCockpit.root.visible = next;
+    if (this.helmetVisor) {
+      this.helmetVisor.root.visible = next;
+    }
+    this.probeLines.visible = next;
+    this.aeroVisuals.kineticStreaksGroup.visible = next;
+  }
+
+  /**
+   * Return the latest zero-GC performance snapshot populated by `FrameGovernor`.
+   */
+  public getPerfMetrics(): PerfMetricsSnapshot {
+    return this.perfSnapshot;
   }
 
   public setRadioRxActive(active: boolean): void {
@@ -2140,10 +2305,7 @@ export class WorldRenderer {
       vis.trailGeo.dispose();
       (vis.trailLine.material as THREE.Material).dispose();
     }
-    for (const d of this.encounterDisposables) {
-      d.dispose();
-    }
-    this.encounterDisposables = [];
+    this.disposeEncounterResources();
     this.terrainHandle = null;
     this.waterHandle = null;
     this.depths = null;
@@ -2169,6 +2331,8 @@ export class WorldRenderer {
     this.rivalVisuals.clear();
     this.discVisuals.clear();
     this.skylabGroup = null;
+    this.shadowForceRefresh = true;
+    this.shadowFrameCounter = 0;
 
     for (const lr of this.leadInRings) {
       lr.group.visible = false;
@@ -2419,7 +2583,7 @@ export class WorldRenderer {
             vec2 p = vUv * 2.0 - 1.0;
             float radial = length(p);
             if (radial > 1.0) discard;
-            float edgeFade = smoothstep(1.0, 0.48, radial);
+            float edgeFade = (1.0 - smoothstep(0.48, 1.0, radial));
 
             vec3 toFrag = vWorldPos - cameraPosition;
             float distToCam = length(toFrag);
@@ -2431,7 +2595,7 @@ export class WorldRenderer {
             // softly shimmering ONLY when pilot climbs/dives within 55m of shear height!
             float altDiff = uPlayerPos.y - uLayerAlt;
             float altDist = abs(altDiff);
-            float nearShear55 = smoothstep(55.0, 8.0, altDist);
+            float nearShear55 = (1.0 - smoothstep(8.0, 55.0, altDist));
             float playerSide = clamp(altDiff / max(uLayerThickness, 14.0), -1.0, 1.0);
 
             float horizDist = length(vWorldPos.xz - uPlayerPos.xz);
@@ -2442,7 +2606,7 @@ export class WorldRenderer {
             float lowerWisp = windWispField(worldXZ + vec2(43.0, -29.0), uLowerDir, uLowerSpeed, uTime, uPhase * 5.7 + 11.3);
 
             float upperWeight = 0.55 + 0.45 * smoothstep(-0.6, 0.7, playerSide);
-            float lowerWeight = 0.55 + 0.45 * smoothstep(0.6, -0.7, playerSide);
+            float lowerWeight = 0.55 + 0.45 * (1.0 - smoothstep(-0.7, 0.6, playerSide));
             float wispSignal = max(upperWisp * upperWeight, lowerWisp * lowerWeight);
 
             // Delicate atmospheric streamline palette: sunlit gold-cream upper flow + pale sky-cyan lower flow
@@ -2502,7 +2666,6 @@ export class WorldRenderer {
         const updraftScale = th.peakUpdraft / 15.0;
         const uniforms: Record<string, THREE.IUniform> = {
           uTime: { value: 0 },
-          uBeat: { value: 0 },
           uUpdraftScale: { value: updraftScale },
           uPhase: { value: tIdx * 1.9 },
           uIsDesert: { value: isDesertClimate ? 1.0 : 0.0 },
@@ -2552,7 +2715,6 @@ export class WorldRenderer {
           `,
           fragmentShader: `
             uniform float uTime;
-            uniform float uBeat;
             uniform float uUpdraftScale;
             uniform float uPhase;
             uniform float uIsDesert;
@@ -2569,7 +2731,7 @@ export class WorldRenderer {
               float ndotv = abs(dot(N, V));
 
               float edgeSoft = pow(smoothstep(0.0, 0.56, ndotv), 1.65);
-              float vertFade = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.65, vUv.y);
+              float vertFade = smoothstep(0.0, 0.22, vUv.y) * (1.0 - smoothstep(0.65, 1.0, vUv.y));
               float speed = 0.75 + uUpdraftScale * 1.15;
               float angle = vUv.x * 6.2831853;
 
@@ -2639,7 +2801,6 @@ export class WorldRenderer {
 
       const diamondUniforms: Record<string, THREE.IUniform> = {
         uTime: { value: 0 },
-        uBeat: { value: 0 },
         uBloomMult: { value: 1.0 },
         uIsDesert: { value: isDesertClimate ? 1.0 : 0.0 },
       };
@@ -2654,7 +2815,6 @@ export class WorldRenderer {
           attribute vec4 aThermalSpec;
           attribute vec4 aSeed;
           uniform float uTime;
-          uniform float uBeat;
           uniform float uBloomMult;
           uniform float uIsDesert;
 
@@ -2669,7 +2829,7 @@ export class WorldRenderer {
             float riseRate = (updraft * 2.15) / height;
             float h = fract(aSeed.x + uTime * riseRate);
 
-            float env = smoothstep(0.0, 0.15, h) * smoothstep(1.0, 0.80, h);
+            float env = smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(0.80, 1.0, h));
             float colRadius = aThermalSpec.x * mix(uIsDesert > 0.5 ? 0.45 : 0.68, uIsDesert > 0.5 ? 1.05 : 0.42, h) * aThermalSpec.w;
             float swirlAngle = aThermalSpec.z + h * (uIsDesert > 0.5 ? 7.5 : 4.8) + uTime * (0.32 + updraft * 0.025);
 
@@ -2691,7 +2851,6 @@ export class WorldRenderer {
         `,
         fragmentShader: `
           uniform float uTime;
-          uniform float uBeat;
           uniform float uIsDesert;
           varying vec3 vWorldPos;
           varying vec3 vLocalNorm;
@@ -3102,7 +3261,7 @@ export class WorldRenderer {
           float softEdge = smoothstep(0.0, 0.42, ndotv);
 
           // vUv.y = 0 at engine nozzle, 1 at aft plasma tail tip
-          float tailFade = smoothstep(1.0, 0.14, vUv.y) * smoothstep(0.0, 0.09, vUv.y);
+          float tailFade = (1.0 - smoothstep(0.14, 1.0, vUv.y)) * smoothstep(0.0, 0.09, vUv.y);
           float machWave = 0.68 + 0.32 * sin(vUv.y * 22.0 - uTime * 34.0);
           vec3 col = mix(uCoreCol, uTipCol, smoothstep(0.08, 0.85, vUv.y));
           float alpha = softEdge * tailFade * machWave * clamp(uThrust, 0.0, 1.35) * 0.78;
@@ -3957,14 +4116,104 @@ export class WorldRenderer {
     (ribbon.geo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
   }
 
+  private lerpVec3Into(out: Vec3, a: Vec3, b: Vec3, t: number): void {
+    out.x = a.x + (b.x - a.x) * t;
+    out.y = a.y + (b.y - a.y) * t;
+    out.z = a.z + (b.z - a.z) * t;
+  }
+
+  private slerpQuatInto(
+    out: { x: number; y: number; z: number; w: number },
+    a: { x: number; y: number; z: number; w: number },
+    b: { x: number; y: number; z: number; w: number },
+    t: number
+  ): void {
+    let dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+    let bx = b.x;
+    let by = b.y;
+    let bz = b.z;
+    let bw = b.w;
+    if (dot < 0) {
+      dot = -dot;
+      bx = -bx;
+      by = -by;
+      bz = -bz;
+      bw = -bw;
+    }
+    let rx: number;
+    let ry: number;
+    let rz: number;
+    let rw: number;
+    if (dot > 0.9995) {
+      rx = a.x + (bx - a.x) * t;
+      ry = a.y + (by - a.y) * t;
+      rz = a.z + (bz - a.z) * t;
+      rw = a.w + (bw - a.w) * t;
+    } else {
+      const theta0 = Math.acos(clamp(dot, -1, 1));
+      const sinTheta0 = Math.sin(theta0);
+      if (sinTheta0 < 1e-6) {
+        rx = a.x;
+        ry = a.y;
+        rz = a.z;
+        rw = a.w;
+      } else {
+        const theta = theta0 * t;
+        const s0 = Math.sin(theta0 - theta) / sinTheta0;
+        const s1 = Math.sin(theta) / sinTheta0;
+        rx = a.x * s0 + bx * s1;
+        ry = a.y * s0 + by * s1;
+        rz = a.z * s0 + bz * s1;
+        rw = a.w * s0 + bw * s1;
+      }
+    }
+    const len = Math.hypot(rx, ry, rz, rw);
+    if (len > 1e-8) {
+      const inv = 1 / len;
+      out.x = rx * inv;
+      out.y = ry * inv;
+      out.z = rz * inv;
+      out.w = rw * inv;
+    } else {
+      out.x = 0;
+      out.y = 0;
+      out.z = 0;
+      out.w = 1;
+    }
+  }
+
   public render(sim: FluidSimEngine, signals: SimSignals, alphaInterp: number, dt: number): void {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : -1;
+    if (nowMs >= 0) {
+      if (this.lastPerfNowMs >= 0) {
+        const frameMs = nowMs - this.lastPerfNowMs;
+        if (frameMs > 0.1 && frameMs < 500) {
+          if (this.frameGovernor.recordFrame(frameMs)) {
+            const nextDpr = this.frameGovernor.targetPixelRatio;
+            if (Math.abs(this.renderer.getPixelRatio() - nextDpr) > 1e-3) {
+              this.renderer.setPixelRatio(nextDpr);
+              this.renderer.setSize(this.viewportWidth, this.viewportHeight);
+              this.composer.setPixelRatio(nextDpr);
+              this.shadowForceRefresh = true;
+            }
+            this.bloomPass.enabled = this.frameGovernor.bloomEnabled;
+          }
+        }
+      }
+      this.lastPerfNowMs = nowMs;
+    }
+
     const simExt = sim as SimWithPlanetaryFields;
     const player = sim.getPlayer();
     if (!player) return;
 
-    // 1. Interpolate player 6DOF pose smoothly between 120Hz physics steps
-    const pPos = vLerp(player.prevPos, player.pos, alphaInterp);
-    const pQuat = qSlerp(player.prevQuat, player.quat, alphaInterp);
+    this.renderer.info.reset();
+
+    // 1. Interpolate player 6DOF pose smoothly between 120Hz physics steps (zero-GC)
+    this.lerpVec3Into(this.scratchPlayerPos, player.prevPos, player.pos, alphaInterp);
+    this.slerpQuatInto(this.scratchPlayerQuat, player.prevQuat, player.quat, alphaInterp);
+    const pPos = this.scratchPlayerPos;
+    const pQuat = this.scratchPlayerQuat;
     this.playerAnchor.position.set(pPos.x, pPos.y, pPos.z);
     this.playerAnchor.quaternion.set(pQuat.x, pQuat.y, pQuat.z, pQuat.w);
 
@@ -4024,39 +4273,25 @@ export class WorldRenderer {
     const safeRawLongG = Number.isFinite(rawLongAccelG) ? clamp(rawLongAccelG, -4.5, 5.0) : 0;
     this.smoothLongAccelG += (safeRawLongG - this.smoothLongAccelG) * Math.min(1, safeDt * 10);
 
-    const panel = instruments(signals, player);
+    const flight = player.flight ?? signals.flight;
+    const rawHullG =
+      typeof flight?.hullG === 'number' && Number.isFinite(flight.hullG)
+        ? flight.hullG
+        : typeof player.aero.gLoad === 'number' && Number.isFinite(player.aero.gLoad)
+          ? player.aero.gLoad
+          : typeof signals.playerGLoad === 'number' && Number.isFinite(signals.playerGLoad)
+            ? signals.playerGLoad
+            : 1;
+    const seatLoadG =
+      typeof flight?.pilotG === 'number' && Number.isFinite(flight.pilotG)
+        ? flight.pilotG
+        : rawHullG;
+    const inAir = airWarnings(flight, player.pos.y);
+    const blackout = Boolean(signals.playerGlocActive || player.aero.glocActive);
+
     const reentryHeat = clamp(player.aero.reentryHeatFactor ?? 0, 0, 1);
     const maxQVal = clamp(player.aero.maxQFactor ?? 0, 0, 1);
     const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
-    this.headInput.gLoad = panel.seat;
-    this.headInput.longAccelG = this.smoothLongAccelG;
-    this.headInput.bankRad = bankRad;
-    this.headInput.rollCmd = player.controls.roll ?? 0;
-    this.headInput.yawCmd = player.controls.yaw ?? 0;
-    this.headInput.alphaRad = player.aero.alpha ?? 0;
-    this.headInput.betaRad = player.aero.beta ?? 0;
-    this.headInput.buffet = panel.air ? player.aero.buffet ?? 0 : 0;
-    this.headInput.rotorTurbulence = player.aero.rotorTurbulence ?? 0;
-    this.headInput.reentryHeatFactor = reentryHeat;
-    this.headInput.maxQFactor = maxQVal;
-    this.headInput.agsmActive = Boolean(player.aero.agsmActive);
-    this.headInput.breathRateHz = player.aero.pilotBreathRateHz;
-    this.headInput.whipCarvePulse = whipPulse;
-    this.headInput.machNumber = player.aero.machNumber;
-    this.headInput.glocActive = Boolean(panel.blackout);
-    this.headInput.glocRecoveryFactor = player.aero.glocRecovering ? 1 : 0;
-    this.headInput.targetGlanceYaw = this.targetGlanceYaw;
-    this.headInput.targetHeadLookYaw = this.targetHeadLookYaw;
-    this.headInput.targetHeadLookPitch = this.targetHeadLookPitch;
-    this.headInput.dt = dt;
-    this.headInput.simTime = signals.simTime;
-
-    const head = stepPilotHeadKinematics(this.headState, this.headInput);
-    // Short-travel cushion vibration follows transmitted load independently of airframe buffet.
-    const seatTravel = clamp((Math.abs(panel.seat) - 2) / 6, 0, 1) * 0.0018;
-    this.camera.position.set(head.camX, head.camY + seatTravel * Math.sin(simTimeNow * 49), head.camZ);
-    this.camera.rotation.set(head.rotX, head.rotY, head.rotZ, 'YXZ');
-
     const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
     const boostLevel = clamp(signals.playerBoostLevel ?? player.aero.boostLevel ?? 0, 0, 1);
     const rawTimingGrade = player.aero.timingGrade ?? '';
@@ -4069,44 +4304,99 @@ export class WorldRenderer {
       if (this.perfectTimingFovPunch < 0.005) this.perfectTimingFovPunch = 0;
     }
     this.prevTimingGrade = timingGrade;
-    const chainRankNorm = clamp((player.aero.flowChainRank ?? 0) / 5, 0, 1);
-    const karmanFrac = player.aero.karmanFraction ?? 0;
-    const karmanSurge = smoothstep(0.65, 1.08, karmanFrac);
-    const apexKineticBoost = clamp(
-      chainRankNorm * 2.6 + whipPulse * 2.2 + karmanSurge * 1.8 + this.perfectTimingFovPunch * 2.1,
-      0,
-      7.0
-    );
-    const soarFovSurge = Math.min(
-      14.5,
-      clamp(player.aero.soarBoostPulse, 0, 1) * 3.6 +
-        slingshotPulse * 4.4 +
-        boostLevel * 7.2 +
-        whipPulse * 3.2 +
-        apexKineticBoost
-    );
-    const targetFov = clamp(
-      84 + clamp((player.aero.airspeed - 50) / 110, 0, 1) * 10.0 + soarFovSurge,
-      84,
-      106
-    );
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, safeDt * 6.5);
-    this.camera.updateProjectionMatrix();
+
+    if (this.extCamActive) {
+      // Transform world-space external camera override into playerAnchor's local frame (zero reparenting).
+      this.playerAnchor.updateMatrixWorld(true);
+      this.scratchMat4.copy(this.playerAnchor.matrixWorld).invert();
+      this.scratchVecA.copy(this.extCamPos).applyMatrix4(this.scratchMat4);
+      this.camera.position.copy(this.scratchVecA);
+
+      this.scratchVecB.subVectors(this.extCamLookAt, this.extCamPos);
+      if (this.scratchVecB.lengthSq() > 1e-6) {
+        this.scratchVecB.normalize();
+        const lookUp = Math.abs(this.scratchVecB.y) > 0.98 ? this.zAxis : this.worldUp;
+        this.scratchMat4.lookAt(this.extCamPos, this.extCamLookAt, lookUp);
+        this.scratchQuatA.setFromRotationMatrix(this.scratchMat4);
+        this.playerAnchor.getWorldQuaternion(this.scratchQuatB).invert();
+        this.camera.quaternion.multiplyQuaternions(this.scratchQuatB, this.scratchQuatA);
+      }
+
+      if (this.extCamHasFov && Math.abs(this.camera.fov - this.extCamFovDeg) > 1e-3) {
+        this.camera.fov = this.extCamFovDeg;
+        this.camera.updateProjectionMatrix();
+      }
+      this.scratchFocusPos.copy(this.extCamPos);
+    } else {
+      this.headInput.gLoad = seatLoadG;
+      this.headInput.longAccelG = this.smoothLongAccelG;
+      this.headInput.bankRad = bankRad;
+      this.headInput.rollCmd = player.controls.roll ?? 0;
+      this.headInput.yawCmd = player.controls.yaw ?? 0;
+      this.headInput.alphaRad = player.aero.alpha ?? 0;
+      this.headInput.betaRad = player.aero.beta ?? 0;
+      this.headInput.buffet = inAir ? player.aero.buffet ?? 0 : 0;
+      this.headInput.rotorTurbulence = player.aero.rotorTurbulence ?? 0;
+      this.headInput.reentryHeatFactor = reentryHeat;
+      this.headInput.maxQFactor = maxQVal;
+      this.headInput.agsmActive = Boolean(player.aero.agsmActive);
+      this.headInput.breathRateHz = player.aero.pilotBreathRateHz;
+      this.headInput.whipCarvePulse = whipPulse;
+      this.headInput.machNumber = player.aero.machNumber;
+      this.headInput.glocActive = blackout;
+      this.headInput.glocRecoveryFactor = player.aero.glocRecovering ? 1 : 0;
+      this.headInput.targetGlanceYaw = this.targetGlanceYaw;
+      this.headInput.targetHeadLookYaw = this.targetHeadLookYaw;
+      this.headInput.targetHeadLookPitch = this.targetHeadLookPitch;
+      this.headInput.dt = dt;
+      this.headInput.simTime = signals.simTime;
+
+      const head = stepPilotHeadKinematics(this.headState, this.headInput);
+      // Short-travel cushion vibration follows transmitted load independently of airframe buffet.
+      const seatTravel = clamp((Math.abs(seatLoadG) - 2) / 6, 0, 1) * 0.0018;
+      this.camera.position.set(head.camX, head.camY + seatTravel * Math.sin(simTimeNow * 49), head.camZ);
+      this.camera.rotation.set(head.rotX, head.rotY, head.rotZ, 'YXZ');
+
+      const chainRankNorm = clamp((player.aero.flowChainRank ?? 0) / 5, 0, 1);
+      const karmanFrac = player.aero.karmanFraction ?? 0;
+      const karmanSurge = smoothstep(0.65, 1.08, karmanFrac);
+      const apexKineticBoost = clamp(
+        chainRankNorm * 2.6 + whipPulse * 2.2 + karmanSurge * 1.8 + this.perfectTimingFovPunch * 2.1,
+        0,
+        7.0
+      );
+      const soarFovSurge = Math.min(
+        14.5,
+        clamp(player.aero.soarBoostPulse, 0, 1) * 3.6 +
+          slingshotPulse * 4.4 +
+          boostLevel * 7.2 +
+          whipPulse * 3.2 +
+          apexKineticBoost
+      );
+      const targetFov = clamp(
+        84 + clamp((player.aero.airspeed - 50) / 110, 0, 1) * 10.0 + soarFovSurge,
+        84,
+        106
+      );
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, safeDt * 6.5);
+      this.camera.updateProjectionMatrix();
+      this.scratchFocusPos.set(pPos.x, pPos.y, pPos.z);
+    }
 
     // Subtle aerothermal re-entry plasma glow when descending fast through upper atmosphere
-    if (reentryHeat > 0.05) {
+    if (reentryHeat > 0.05 && this.cockpitVisible) {
       this.reentryBowGroup.visible = true;
       this.reentryBowMat.uniforms.uTime.value = simTimeNow;
       this.reentryBowMat.uniforms.uHeat.value = reentryHeat;
-      this.reentryBowLight.intensity = reentryHeat * 3.6;
+      this.reentryBowLight.intensity = reentryHeat * 2.2;
     } else {
       this.reentryBowGroup.visible = false;
       this.reentryBowLight.intensity = 0;
     }
 
-    // Subtle bloom warmth pulse when harvesting disco shear, boosting, Apex-whipping, slingshotting, PERFECT timing, or re-entering
+    // Disciplined bloom pulse tuned above threshold 1.02 so metallic cockpit hardware never blows out
     const targetBloom =
-      0.36 +
+      0.24 +
       Math.max(
         clamp(player.aero.soarBoostPulse, 0, 1),
         slingshotPulse,
@@ -4115,79 +4405,105 @@ export class WorldRenderer {
         reentryHeat * 0.9,
         this.perfectTimingFovPunch * 0.65
       ) *
-        0.095;
-    this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, dt * 8);
+        0.08;
+    this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, safeDt * 8);
     this.playerAnchor.updateMatrixWorld(true);
     this.camera.updateMatrixWorld();
 
-    // Update embodied hyper-real cockpit controls, canopy glass weather, CRT scope, 2-bone IK hands & 3D helmet visor!
-    this.activeCockpit.update(player, signals, dt, this.activeClimate);
-    this.helmetEnvHints.worldAuroraFactor = player.aero.worldAuroraFactor;
-    this.helmetEnvHints.worldVolcanicFactor = player.aero.worldVolcanicFactor;
-    this.helmetEnvHints.reentryHeatFactor = reentryHeat;
-    this.helmetEnvHints.breathRateHz = player.aero.pilotBreathRateHz;
-    this.helmetEnvHints.heartRateBpm = player.aero.pilotHeartRateBpm;
-    this.helmetEnvHints.cerebralPerfusion = player.aero.cerebralPerfusion;
-    this.helmetVisor?.update(
-      player,
-      signals,
-      dt,
-      this.activeClimate,
-      this.radioRxActive,
-      this.camera.fov,
-      this.camera.aspect,
-      this.helmetEnvHints
-    );
+    // Update embodied cockpit controls, canopy glass weather, CRT scope, 2-bone IK hands & 3D helmet visor only when visible
+    if (this.cockpitVisible) {
+      this.activeCockpit.update(player, signals, dt, this.activeClimate);
+      this.helmetEnvHints.worldAuroraFactor = player.aero.worldAuroraFactor;
+      this.helmetEnvHints.worldVolcanicFactor = player.aero.worldVolcanicFactor;
+      this.helmetEnvHints.reentryHeatFactor = reentryHeat;
+      this.helmetEnvHints.breathRateHz = player.aero.pilotBreathRateHz;
+      this.helmetEnvHints.heartRateBpm = player.aero.pilotHeartRateBpm;
+      this.helmetEnvHints.cerebralPerfusion = player.aero.cerebralPerfusion;
+      this.helmetVisor?.update(
+        player,
+        signals,
+        dt,
+        this.activeClimate,
+        this.radioRxActive,
+        this.camera.fov,
+        this.camera.aspect,
+        this.helmetEnvHints
+      );
+    }
 
-    // 1A. Real-Time 2048² Texel-Snapped Follow-Camera Exterior Sun Shadows (±340m frustum, zero per-frame allocs!)
-    this.camera.getWorldDirection(this.scratchCamFwd);
-    this.scratchShadowTarget
-      .set(pPos.x, pPos.y, pPos.z)
-      .addScaledVector(this.scratchCamFwd, 110);
+    // 1A. Throttled 2048² Texel-Snapped Exterior Sun Shadows (paused above Karman vacuum!)
+    const karmanAltitudeM =
+      typeof flight?.karmanAltitudeM === 'number' &&
+      Number.isFinite(flight.karmanAltitudeM) &&
+      flight.karmanAltitudeM > 0
+        ? flight.karmanAltitudeM
+        : 1200;
+    const aboveKarmanVacuum = !this.extCamActive && pPos.y > karmanAltitudeM + 250;
 
-    const lightUpRef = Math.abs(this.sunDir.y) > 0.98 ? this.xAxis : this.worldUp;
-    this.scratchLightRight.crossVectors(lightUpRef, this.sunDir).normalize();
-    this.scratchLightUp.crossVectors(this.sunDir, this.scratchLightRight).normalize();
+    if (aboveKarmanVacuum) {
+      this.renderer.shadowMap.needsUpdate = false;
+      this.shadowForceRefresh = true;
+    } else {
+      this.shadowFrameCounter++;
+      const shadowInterval = this.frameGovernor.shadowRefreshEveryNFrames;
+      if (this.shadowForceRefresh || this.shadowFrameCounter >= shadowInterval) {
+        this.shadowFrameCounter = 0;
+        this.shadowForceRefresh = false;
 
-    const shadowTexelSize = 680 / 2048;
-    const snapU =
-      Math.round(this.scratchShadowTarget.dot(this.scratchLightRight) / shadowTexelSize) *
-      shadowTexelSize;
-    const snapV =
-      Math.round(this.scratchShadowTarget.dot(this.scratchLightUp) / shadowTexelSize) *
-      shadowTexelSize;
-    const alongSun = this.scratchShadowTarget.dot(this.sunDir);
+        this.camera.getWorldDirection(this.scratchCamFwd);
+        this.scratchShadowTarget
+          .copy(this.scratchFocusPos)
+          .addScaledVector(this.scratchCamFwd, this.extCamActive ? 28 : 110);
 
-    this.sunLight.target.position
-      .set(0, 0, 0)
-      .addScaledVector(this.scratchLightRight, snapU)
-      .addScaledVector(this.scratchLightUp, snapV)
-      .addScaledVector(this.sunDir, alongSun);
-    this.sunLight.position
-      .copy(this.sunLight.target.position)
-      .addScaledVector(this.sunDir, 620);
-    this.sunLight.target.updateMatrixWorld();
-    this.sunLight.updateMatrixWorld();
-    this.sunLight.shadow.updateMatrices(this.sunLight);
+        const lightUpRef = Math.abs(this.sunDir.y) > 0.98 ? this.xAxis : this.worldUp;
+        this.scratchLightRight.crossVectors(lightUpRef, this.sunDir).normalize();
+        this.scratchLightUp.crossVectors(this.sunDir, this.scratchLightRight).normalize();
+
+        const shadowTexelSize = 680 / 2048;
+        const snapU =
+          Math.round(this.scratchShadowTarget.dot(this.scratchLightRight) / shadowTexelSize) *
+          shadowTexelSize;
+        const snapV =
+          Math.round(this.scratchShadowTarget.dot(this.scratchLightUp) / shadowTexelSize) *
+          shadowTexelSize;
+        const alongSun = this.scratchShadowTarget.dot(this.sunDir);
+
+        this.sunLight.target.position
+          .set(0, 0, 0)
+          .addScaledVector(this.scratchLightRight, snapU)
+          .addScaledVector(this.scratchLightUp, snapV)
+          .addScaledVector(this.sunDir, alongSun);
+        this.sunLight.position
+          .copy(this.sunLight.target.position)
+          .addScaledVector(this.sunDir, 620);
+        this.sunLight.target.updateMatrixWorld();
+        this.sunLight.updateMatrixWorld();
+        this.sunLight.shadow.updateMatrices(this.sunLight);
+        this.renderer.shadowMap.needsUpdate = true;
+      } else {
+        this.renderer.shadowMap.needsUpdate = false;
+      }
+    }
 
     const shadowTex = this.sunLight.shadow.map?.texture ?? null;
-    const shadowReady = shadowTex !== null;
+    const shadowReady = shadowTex !== null && !aboveKarmanVacuum;
     this.terrainHandle?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
     this.waterHandle?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
     this.biomePropsHandle?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
     this.scenicLandmarks?.setSunShadow?.(shadowTex, this.sunLight.shadow.matrix, shadowReady);
 
     // 1B. Animate Hyper-Real Sky, Multi-Biome Terrain, Gerstner Water, Waterfalls, Forests, Clouds & Weather!
+    const focusPos = this.scratchFocusPos;
     this.skyDome.update(signals.simTime);
     if (this.passageSky) {
-      const atmosphere = this.passageSky.update(pPos) < 1;
+      const atmosphere = this.passageSky.update(focusPos) < 1;
       this.worldGroup.visible = this.skyPhenomena.root.visible = atmosphere;
       this.skyDome.mesh.visible = atmosphere;
       if (this.starPoints) this.starPoints.visible = atmosphere;
       this.surveyVisual?.update();
-      // Haze now follows the pilot across the outer land and sea grids.
+      // Haze now follows the active viewer across the outer land and sea grids.
       for (const handle of [this.terrainHandle, this.waterHandle]) {
-        handle?.uniforms.uMeshCenterXZ.value.set(pPos.x, pPos.z);
+        handle?.uniforms.uMeshCenterXZ.value.set(focusPos.x, focusPos.z);
       }
     }
 
@@ -4195,19 +4511,25 @@ export class WorldRenderer {
       signals.playerAgl ??
       player.aero.agl ??
       (simExt.terrain ? pPos.y - simExt.terrain.heightAt(pPos.x, pPos.z) : pPos.y);
+    const focusAgl = this.extCamActive && simExt.terrain
+      ? focusPos.y - simExt.terrain.heightAt(focusPos.x, focusPos.z)
+      : playerAgl;
     const groundEffect = signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0;
     const waterY = this.activeClimate.waterLevel;
     const overWater =
       signals.overWater ??
       player.aero.overWater ??
       (waterY > -900 && simExt.terrain ? simExt.terrain.heightAt(pPos.x, pPos.z) < waterY - 0.05 : false);
+    const focusOverWater = this.extCamActive && waterY > -900 && simExt.terrain
+      ? simExt.terrain.heightAt(focusPos.x, focusPos.z) < waterY - 0.05
+      : overWater;
 
     if (this.terrainHandle) {
-      this.terrainHandle.update(signals.simTime, pPos, playerAgl, groundEffect);
+      this.terrainHandle.update(signals.simTime, focusPos, focusAgl, this.extCamActive ? 0 : groundEffect);
     }
     if (this.waterHandle) {
       this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
-      this.depths?.update(pPos, signals.simTime, player.flight?.depthM ?? 0);
+      this.depths?.update(focusPos, signals.simTime, this.extCamActive ? 0 : (player.flight?.depthM ?? 0));
     }
     if (this.waterfallHandle) {
       const wfWind = sim.flowField.sampleAmbientWindInto(
@@ -4219,23 +4541,35 @@ export class WorldRenderer {
       this.waterfallHandle.update(signals.simTime, wfWind.x, wfWind.z, wfGrav);
     }
     this.skyPhenomena.update(signals.simTime);
-    this.scenicLandmarks?.update(signals.simTime, this.playerAnchor.position);
+    if (this.scenicLandmarks) {
+      this.scenicLandmarks.update(signals.simTime, focusPos);
+      const cullRegistry = this.scenicLandmarks.group.userData?.cullRegistry as
+        | { update?: (camX: number, camY: number, camZ: number) => void }
+        | undefined;
+      if (cullRegistry && typeof cullRegistry.update === 'function') {
+        this.camera.getWorldPosition(this.scratchCamWorldPos);
+        cullRegistry.update(
+          this.scratchCamWorldPos.x,
+          this.scratchCamWorldPos.y,
+          this.scratchCamWorldPos.z
+        );
+      }
+    }
     if (this.biomePropsHandle) {
       this.biomePropsHandle.update(signals.simTime);
     }
     if (this.cloudDeckHandle) {
-      this.cloudDeckHandle.update(signals.simTime, this.playerAnchor.position);
+      this.cloudDeckHandle.update(signals.simTime, focusPos);
     }
     if (this.weatherParticlesHandle) {
       const rainAmt = signals.rainOnGlass ?? player.aero.rainOnGlass ?? this.activeClimate.rainIntensity;
       const dustAmt = signals.dustOnGlass ?? player.aero.dustOnGlass ?? this.activeClimate.dustIntensity;
-      this.weatherParticlesHandle.update(signals.simTime, pPos, playerAgl, overWater, rainAmt, dustAmt);
+      this.weatherParticlesHandle.update(signals.simTime, focusPos, focusAgl, focusOverWater, rainAmt, dustAmt);
     }
 
     if (this.ridgeWispUniforms) {
       this.ridgeWispUniforms.uTime.value = signals.simTime;
-      this.ridgeWispUniforms.uBeat.value = signals.beatPhase;
-      (this.ridgeWispUniforms.uPlayerPos.value as THREE.Vector3).set(pPos.x, pPos.y, pPos.z);
+      (this.ridgeWispUniforms.uPlayerPos.value as THREE.Vector3).set(focusPos.x, focusPos.y, focusPos.z);
       this.ridgeWispUniforms.uRidgeLift.value = Math.max(
         0,
         signals.playerRidgeLift ?? player.aero.ridgeLift ?? 0
@@ -4411,12 +4745,10 @@ export class WorldRenderer {
 
     for (const tv of this.thermalVisuals) {
       tv.uniforms.uTime.value = signals.simTime;
-      tv.uniforms.uBeat.value = signals.beatPhase;
       tv.mesh.rotation.y += dt * tv.spinSpeed;
     }
     if (this.thermalDiamondUniforms) {
       this.thermalDiamondUniforms.uTime.value = signals.simTime;
-      this.thermalDiamondUniforms.uBeat.value = signals.beatPhase;
       this.thermalDiamondUniforms.uBloomMult.value = thermalBloomMult;
     }
 
@@ -4587,8 +4919,10 @@ export class WorldRenderer {
     for (const enemy of sim.getEnemies()) {
       const vis = this.rivalVisuals.get(enemy.id);
       if (!vis) continue;
-      const ePos = vLerp(enemy.prevPos, enemy.pos, alphaInterp);
-      const eQuat = qSlerp(enemy.prevQuat, enemy.quat, alphaInterp);
+      this.lerpVec3Into(this.scratchEntityPos, enemy.prevPos, enemy.pos, alphaInterp);
+      this.slerpQuatInto(this.scratchEntityQuat, enemy.prevQuat, enemy.quat, alphaInterp);
+      const ePos = this.scratchEntityPos;
+      const eQuat = this.scratchEntityQuat;
       vis.group.position.set(ePos.x, ePos.y, ePos.z);
       vis.group.quaternion.set(eQuat.x, eQuat.y, eQuat.z, eQuat.w);
       // Subtle distance presence scale so multi-part retro-UFO silhouettes read crisply at 180-520m dueling range
@@ -4716,7 +5050,8 @@ export class WorldRenderer {
         this.discVisuals.set(disc.id, vis);
       }
 
-      const dPos = vLerp(disc.prevPos, disc.pos, alphaInterp);
+      this.lerpVec3Into(this.scratchEntityPos, disc.prevPos, disc.pos, alphaInterp);
+      const dPos = this.scratchEntityPos;
       vis.group.position.set(dPos.x, dPos.y, dPos.z);
       vis.group.rotation.y += dt * disc.spinRate * 0.4;
       vis.group.rotation.z = clamp(disc.spinAxis.x * 0.45, -0.45, 0.45) + Math.sin(signals.simTime * 12) * 0.12;
@@ -4745,13 +5080,15 @@ export class WorldRenderer {
       (vis.trailGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
     }
 
-    for (const [id, vis] of this.discVisuals.entries()) {
-      if (!this.activeDiscIds.has(id)) {
-        this.dynamicGroup.remove(vis.group);
-        this.dynamicGroup.remove(vis.trailLine);
-        vis.trailGeo.dispose();
-        (vis.trailLine.material as THREE.Material).dispose();
-        this.discVisuals.delete(id);
+    if (this.discVisuals.size > this.activeDiscIds.size) {
+      for (const [id, vis] of this.discVisuals.entries()) {
+        if (!this.activeDiscIds.has(id)) {
+          this.dynamicGroup.remove(vis.group);
+          this.dynamicGroup.remove(vis.trailLine);
+          vis.trailGeo.dispose();
+          (vis.trailLine.material as THREE.Material).dispose();
+          this.discVisuals.delete(id);
+        }
       }
     }
 
@@ -4794,6 +5131,10 @@ export class WorldRenderer {
       : pPos.y - (player.aero.agl ?? 200);
     const wakeWaterY = simExt.terrain ? simExt.terrain.waterHeightAt(pPos.x, pPos.z) : waterY;
     const wakeSurfaceY = Math.max(wakeGroundY, wakeWaterY > -900 ? wakeWaterY : -9999);
+    this.aeroVisualHints.timingGrade = timingGrade;
+    this.aeroVisualHints.reentryHeatFactor = player.aero.reentryHeatFactor;
+    this.aeroVisualHints.worldVolcanicFactor = player.aero.worldVolcanicFactor;
+    this.aeroVisualHints.worldAuroraFactor = player.aero.worldAuroraFactor;
     this.aeroVisuals.update(
       player,
       pPos,
@@ -4802,12 +5143,7 @@ export class WorldRenderer {
       this.sunDir,
       this.sunLight.color,
       dt,
-      {
-        timingGrade: player.aero.timingGrade,
-        reentryHeatFactor: player.aero.reentryHeatFactor,
-        worldVolcanicFactor: player.aero.worldVolcanicFactor,
-        worldAuroraFactor: player.aero.worldAuroraFactor,
-      }
+      this.aeroVisualHints
     );
 
     // 9. Update Biot-Savart Twisted Neon Wake Vortices & Crow Rings
@@ -4833,24 +5169,23 @@ export class WorldRenderer {
       this.lockBeamMat.opacity = 0;
     }
 
-    // 12. Live Rear-View Mirror Pass (every 2nd frame looking backward along craft +Z,
-    //     hiding cockpit interior & pilot helmet visor so mirror reflects real mountains, waterfalls, clouds, sun & chasing rivals!)
+    // 12. Live Rear-View Mirror Pass (skipped when cockpit is hidden; preserves shadowMap.needsUpdate for main pass!)
     this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
-    if (this.mirrorFrameCounter === 0) {
+    if (this.cockpitVisible && this.mirrorFrameCounter === 0) {
       const prevCockpitVisible = this.activeCockpit.root.visible;
       const prevVisorVisible = this.helmetVisor?.root.visible ?? false;
       const prevProbeVisible = this.probeLines.visible;
-      const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+      const prevShadowNeedsUpdate = this.renderer.shadowMap.needsUpdate;
       this.activeCockpit.root.visible = false;
       if (this.helmetVisor) {
         this.helmetVisor.root.visible = false;
       }
       this.probeLines.visible = false;
-      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = false;
       this.renderer.setRenderTarget(this.mirrorRT);
       this.renderer.render(this.scene, this.mirrorCamera);
       this.renderer.setRenderTarget(null);
-      this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+      this.renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate;
       this.activeCockpit.root.visible = prevCockpitVisible;
       if (this.helmetVisor) {
         this.helmetVisor.root.visible = prevVisorVisible;
@@ -4861,7 +5196,11 @@ export class WorldRenderer {
     this.composer.render();
 
     // 13. Dedicated Real-Depth 3D Pilot Helmet & Optical Visor Pass (depthTest/depthWrite: true, zero bloom washout, never in mirrorRT!)
-    this.helmetVisor?.renderPass(this.renderer, this.camera);
+    if (this.cockpitVisible) {
+      this.helmetVisor?.renderPass(this.renderer, this.camera);
+    }
+
+    this.frameGovernor.getPerfSnapshot(this.renderer, this.perfSnapshot);
   }
 
   private updateVortexVisuals(sim: FluidSimEngine, player: AircraftState, simTime: number): void {
@@ -5076,29 +5415,34 @@ export class WorldRenderer {
   }
 
   public resize(width: number, height: number): void {
-    this.camera.aspect = width / Math.max(1, height);
+    this.viewportWidth = Math.max(1, width);
+    this.viewportHeight = Math.max(1, height);
+    this.camera.aspect = this.viewportWidth / this.viewportHeight;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
-    this.composer.setSize(width, height);
-    this.bloomPass.setSize(width, height);
+    if (typeof window !== 'undefined' && this.frameGovernor.setNativePixelRatio(window.devicePixelRatio)) {
+      const nextDpr = this.frameGovernor.targetPixelRatio;
+      this.renderer.setPixelRatio(nextDpr);
+      this.composer.setPixelRatio(nextDpr);
+    }
+    this.renderer.setSize(this.viewportWidth, this.viewportHeight);
+    this.composer.setSize(this.viewportWidth, this.viewportHeight);
+    this.shadowForceRefresh = true;
   }
 
   public dispose(): void {
     this.regions.dispose();
     this.arrivals.dispose();
-    for (const d of this.encounterDisposables) {
-      d.dispose();
-    }
-    this.encounterDisposables = [];
+    this.disposeEncounterResources();
     for (const vis of this.discVisuals.values()) {
       vis.trailGeo.dispose();
       (vis.trailLine.material as THREE.Material).dispose();
     }
     this.discVisuals.clear();
-    if (this.envRenderTarget) {
-      this.envRenderTarget.dispose();
-      this.envRenderTarget = null;
-    }
+    this.envMapCache.disposeAll();
+    this.envRenderTarget = null;
+    this.scene.environment = null;
+    this.playerAnchor.remove(this.activeCockpit.root);
+    this.disposeCockpit(this.activeCockpit);
     if (this.helmetVisor) {
       this.camera.remove(this.helmetVisor.root);
       this.helmetVisor.dispose();

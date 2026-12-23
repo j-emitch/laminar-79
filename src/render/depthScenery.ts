@@ -147,7 +147,7 @@ function buildSuspension(optics: Optics, rng: SeededRNG) {
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform float volcanic, polar;
+      uniform float volcanic;
       varying float fade, warm, iceSpark, hazeMote, twinkle;
       void main(){
         vec2 uv = gl_PointCoord - .5;

@@ -26,12 +26,11 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
     volcanic: { value: isVolcanic ? 1 : 0 },
     polar: { value: isPolar ? 1 : 0 },
     tide: { value: new THREE.Vector2(TIDE.radiansPerSecond, TIDE.radiansPerMetre) },
-    drift: { value: new THREE.Vector3() },
+    drift: { value: new THREE.Vector3() }, // Shared with buildSuspension in depthScenery.ts.
   };
   const common = /* glsl */ `
-    uniform float t, surface, ocean, volcanic, polar;
-    uniform vec2 vent;
-    uniform vec3 sun, haze;
+    uniform float t, surface, volcanic, polar;
+    uniform vec3 haze;
     varying vec3 wp;
     vec3 scatter(vec3 light, float distanceM) {
       float depth = max(0., surface - cameraPosition.y);
@@ -60,6 +59,8 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
   const floor = new THREE.ShaderMaterial({
     uniforms, vertexShader,
     fragmentShader: common + /* glsl */ `
+      uniform float ocean;
+      uniform vec2 vent;
       void main() {
         vec2 p = wp.xz;
         float d = length(wp-cameraPosition);
@@ -114,6 +115,8 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
   const ceiling = new THREE.ShaderMaterial({
     uniforms, vertexShader, side: THREE.BackSide,
     fragmentShader: common + /* glsl */ `
+      uniform vec2 vent;
+      uniform vec3 sun;
       void main() {
         vec3 ray = normalize(wp-cameraPosition);
         float depth = max(.12, surface-cameraPosition.y);
@@ -183,6 +186,7 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
       }
     `,
     fragmentShader: common + /* glsl */ `
+      uniform float ocean;
       varying vec3 tint;
       varying float tip;
       void main() {
@@ -207,6 +211,7 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
       }
     `,
     fragmentShader: common + /* glsl */ `
+      uniform vec2 vent;
       varying vec2 st;
       void main() {
         float d = length(wp-cameraPosition);

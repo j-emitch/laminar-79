@@ -34,10 +34,18 @@ import {
 } from './cockpit/crtDisplay';
 import { flightStepDue, region, REGION_NAMES, transfer } from './campaign/expedition';
 import { expeditionVector, routeBoard } from './campaign/routeBoard';
-import { FLIGHT_WORLDS, flightOf } from './sim/flightMastery';
+import { FLIGHT_WORLDS, flightOf, supportRating, type FlightWorld } from './sim/flightMastery';
 import { pitchKeys } from './hud/pitchGuidance';
-import { FlightHud } from './render/hud';
+import { FlightHud, type SpeederHudData } from './render/hud';
+import {
+  createSpeederScene,
+  type SpeederCameraMode,
+  type SpeederScene,
+  type SpeederSceneCameraOut,
+  type SpeederSceneUpdateParams,
+} from './render/speederScene';
 import { WorldRenderer } from './render/worldRenderer';
+import { createMountOrchestrator, type MountOrchestrator } from './boarding/mountOrchestrator';
 import {
   formatLightingPresetLabel,
   nextLightingPreset,
@@ -49,7 +57,7 @@ import { FlightKeys } from './sim/flightKeys';
 import { FlightJudge } from './sim/flightJudge';
 import { STANDARD_GRAVITY, type GravityField, type PlanetarySystemDef } from './sim/gravity';
 import { bodyAxes, clamp, type Vec3 } from './sim/math';
-import { getOrbitalDestinations } from './sim/passage';
+import { computeWorldAtmosphereProfile, getOrbitalDestinations } from './sim/passage';
 import { resetCarve } from './sim/propulsion';
 import type {
   ScenicLandmarkDef,
@@ -59,6 +67,22 @@ import type {
   TerrainField,
 } from './sim/terrain';
 import type { AircraftState, CraftTierId, RawKeyState, SimSignals } from './sim/types';
+import {
+  createEmptySpeederControl,
+  createEmptySurfaceSample,
+  type SpeederControlInput,
+  type SpeederKind,
+  type SurfaceMaterialSample,
+  type VehicleMode,
+} from './sim/vehicleMode';
+import { sampleSurfaceMaterial } from './surface/surfacePhysics';
+import {
+  createLandingScreen,
+  type LandingCraftCard,
+  type LandingMode,
+  type LandingScreenController,
+  type LandingWorldCard,
+} from './ui/landingScreen';
 
 type ExtendedEncounterDef = EncounterDefinition & {
   terrainConfig?: Partial<TerrainConfig>;
@@ -97,6 +121,68 @@ const CLIMATE_DISPLAY_SUMMARY: Record<WorldClimateId, string> = {
   polar_aurora: 'Polar Aurora (-14°C • Glacial Ice)',
   grand_traverse: 'Multi-Biome (+18°C • Grand Traverse)',
 };
+
+const BIOME_SHORT_TAGS: Record<TerrainBiomeId, string> = {
+  aurelia_mesa: 'ALPINE / TARN',
+  calypso_canyon: 'JUNGLE / RAIN',
+  saturnia_spires: 'OPEN OCEAN',
+  hyperion_trench: 'DESERT DUNES',
+  obsidian_caldera: 'VOLCANIC MAGMA',
+  aurora_fjord: 'POLAR AURORA',
+  orrery_lab: 'MULTI-BIOME',
+};
+
+const WORLD_ACCENT_COLORS: Record<FlightWorld, string> = {
+  calibration: '#38f8b0',
+  velvet_shear: '#45e69f',
+  twin_mirrors: '#38e8f2',
+  grand_harmonic: '#f2bd68',
+  roche_slingshot: '#a8d8ff',
+  vulcan_caldera: '#ff7d40',
+  borealis_fjord: '#7ee6ff',
+  free_flight: '#ffd166',
+};
+
+const WORLD_SURFACE_STATUS: Record<FlightWorld, string> = {
+  calibration: 'SNOW · TARN · DOCK',
+  velvet_shear: 'GRASS · RIVER · DOCK',
+  twin_mirrors: 'OCEAN FOIL · SAND',
+  grand_harmonic: 'DUNES · SALT FLAT',
+  roche_slingshot: 'ALPINE · 0G SADDLE',
+  vulcan_caldera: 'OBSIDIAN · SKATE',
+  borealis_fjord: 'ICE · FJORD FOIL',
+  free_flight: 'ALL-SURFACE READY',
+};
+
+const TIER_ACCENT_HEX: Record<CraftTierId, number> = {
+  sol_drifter: 0x00f5ff,
+  velvet_saucer: 0xff3ea5,
+  stardust: 0xffd166,
+  chronos_dart: 0x38f8b0,
+};
+
+interface LaminarTelemetrySnapshot {
+  readonly vehicleMode: VehicleMode;
+  readonly worldId: string;
+  readonly craftTier: CraftTierId;
+  readonly pos: Vec3;
+  readonly speedMs: number;
+  readonly altitudeM: number;
+  readonly aglM: number;
+  readonly surfaceKind: string;
+  readonly foiling: boolean;
+  readonly trickLabel: string;
+  readonly comboCount: number;
+  readonly boardingActive: boolean;
+  readonly perf: ReturnType<WorldRenderer['getPerfMetrics']>;
+}
+
+declare global {
+  interface Window {
+    readonly __laminarPerf?: ReturnType<WorldRenderer['getPerfMetrics']>;
+    readonly __laminarTelemetry?: LaminarTelemetrySnapshot;
+  }
+}
 
 const FALLBACK_PLANET_META: Record<
   string,
@@ -268,7 +354,7 @@ function isArchLandmark(kind: ScenicLandmarkKind): boolean {
 
 class LaminarApp {
   private static readonly MAX_HEAD_YAW_RAD = (75 * Math.PI) / 180;
-  private static readonly MIN_HEAD_PITCH_RAD = (-22 * Math.PI) / 180;
+  private static readonly MIN_HEAD_PITCH_RAD = (-34 * Math.PI) / 180;
   private static readonly MAX_HEAD_PITCH_RAD = (45 * Math.PI) / 180;
   private static readonly HEAD_LOOK_SENSITIVITY = 0.0042;
 
@@ -281,6 +367,9 @@ class LaminarApp {
   private readonly renderer: WorldRenderer;
   private readonly hud: FlightHud;
   private readonly hoverCalloutEl: HTMLDivElement;
+  private readonly orchestrator: MountOrchestrator;
+  private readonly speederScene: SpeederScene;
+  private readonly landingScreen: LandingScreenController | null;
 
   private readonly dialog: HTMLDialogElement;
   private readonly debriefBanner: HTMLElement;
@@ -298,6 +387,16 @@ class LaminarApp {
   private activeTab: 'missions' | 'hangar' | 'jev' | 'controls' = 'missions';
   private labPreviewAllCraft = false;
   private trialTier?: CraftTierId;
+  private inActiveSession = false;
+  private openedHangarFromLanding = false;
+  private selectedLandingMode: LandingMode = 'expedition';
+  private selectedLandingWorldId: FlightWorld = 'calibration';
+  private lastSpeederKind: SpeederKind = 'hoverboard';
+  private speederCameraMode: SpeederCameraMode = 'chase';
+  private speederTargetYaw = 0;
+  private landingShowcaseTime = 0;
+  private rafId: number | null = null;
+  private disposed = false;
 
   private get nextTier(): CraftTierId {
     return this.trialTier ?? this.dossier.selectedTier;
@@ -354,10 +453,32 @@ class LaminarApp {
   private lastFrameMs = performance.now();
   private lastSignals: SimSignals;
 
-  // Pre-allocated zero-GC CRT tactical context & raycast scratch vectors
+  // Pre-allocated zero-GC CRT tactical context, speeder/boarding & raycast scratch structs
   private readonly crtRivalsScratch: AircraftState[] = [];
   private readonly crtWindVecScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly crtTacticalCtx: CrtTacticalContext;
+  private readonly speederInputScratch: SpeederControlInput = createEmptySpeederControl();
+  private readonly speederCamOut: SpeederSceneCameraOut = {
+    active: false,
+    pos: { x: 0, y: 0, z: 0 },
+    lookAt: { x: 0, y: 0, z: 0 },
+    fovDeg: 64,
+  };
+  private readonly speederUpdateParams: SpeederSceneUpdateParams;
+  private readonly speederHudScratch: SpeederHudData = {
+    mode: 'aircraft',
+    speedMs: 0,
+    surfaceKind: 'rock',
+    clearanceM: 0,
+    boostCharge: 1,
+    boostLevel: 0,
+  };
+  private readonly surfaceSampleScratch: SurfaceMaterialSample = createEmptySurfaceSample();
+  private readonly parkedCraftPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly speederTargetPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly landingCamPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly landingCamLookAtScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly windDirScratch: Vec3 = { x: 0, y: 0, z: -1 };
   private readonly hotspotsByTier: Record<CraftTierId, CockpitHotspotBox[]>;
   private readonly t1FlapHotspot: CockpitHotspotBox;
   private readonly rayOriginScratch = new THREE.Vector3();
@@ -369,6 +490,7 @@ class LaminarApp {
   constructor() {
     const viewport = document.getElementById('viewport')!;
     const hudRoot = document.getElementById('hud-root')!;
+    const landingRoot = document.getElementById('landing-root');
     this.viewportEl = viewport;
     this.dialog = document.getElementById('hangar-dialog') as HTMLDialogElement;
     this.debriefBanner = document.getElementById('debrief-banner')!;
@@ -403,6 +525,46 @@ class LaminarApp {
     this.hud = new FlightHud(hudRoot);
     this.hoverCalloutEl = this.createCockpitHoverCallout(hudRoot);
 
+    this.orchestrator = createMountOrchestrator('aircraft');
+    this.speederScene = createSpeederScene();
+    this.renderer.getExternalMountRoot().add(this.speederScene.root);
+
+    this.speederUpdateParams = {
+      mode: 'aircraft',
+      transition: this.orchestrator.state,
+      parkedCraftVisual: null,
+      parkedCraftPos: this.orchestrator.state.parkedCraftPos,
+      parkedCraftYaw: 0,
+      parkedOnWater: false,
+      hoverboard: this.sim.getHoverboardState(),
+      windsurf: this.sim.getWindsurfState(),
+      hoverDeployAlpha: 0,
+      windsurfRigRaiseAlpha: 0,
+      magFlashPulse: 0,
+      tierAccentHex: TIER_ACCENT_HEX[this.dossier.selectedTier],
+      propRuntime: this.sim.getSpeederPropRuntime(),
+      biome: this.sim.terrain.config.biome,
+      terrain: this.sim.terrain,
+      climate: this.sim.climate.config,
+      docks: this.sim.getLandingDocks(),
+      cameraMode: this.speederCameraMode,
+      dt: FIXED_DT,
+      simTime: 0,
+      agsmActive: false,
+    };
+
+    this.landingScreen = landingRoot
+      ? createLandingScreen(landingRoot, {
+          onLaunch: (mode, worldId, craftId) => this.handleLandingLaunch(mode, worldId, craftId),
+          onSelectWorld: (worldId) => this.handleLandingSelectWorld(worldId),
+          onSelectCraft: (craftId) => this.handleLandingSelectCraft(craftId),
+          onToggleLabUnlock: (enabled) => this.handleLandingToggleLabUnlock(enabled),
+          onOpenHangar: (tab) => this.handleLandingOpenHangar(tab),
+        })
+      : null;
+
+    this.installReadOnlyTelemetryGetters();
+
     this.lastSignals = this.sim.step({}, FIXED_DT);
     this.loadEncounter(ENCOUNTERS[0], true);
 
@@ -410,9 +572,18 @@ class LaminarApp {
     this.renderDialogUI();
     void this.jev.checkServerStatus().then(() => this.renderDialogUI());
 
-    // Open native modal dialog cleanly on startup (lets player see live 3D cockpit & disco shear behind backdrop!)
-    this.openHangar();
-    requestAnimationFrame((t) => this.loop(t));
+    if (this.landingScreen) {
+      this.syncLandingScreenState();
+      this.renderer.setCockpitVisible(false);
+      this.hud.updateSpeederHud(null);
+      this.hud.setSpeederModeActive(true);
+      this.landingScreen.show(true);
+      this.applyLandingShowcaseCamera(0);
+    } else {
+      this.openHangar();
+    }
+
+    this.rafId = requestAnimationFrame((t) => this.loop(t));
   }
 
   private buildCockpitHotspots(): {
@@ -484,17 +655,59 @@ class LaminarApp {
       else this.lastFrameMs = performance.now();
     });
 
+    window.addEventListener('beforeunload', () => this.dispose(), { once: true });
+
     // Capture-phase Escape / P handler so Hangar ALWAYS opens reliably regardless of focused element!
     window.addEventListener(
       'keydown',
       (e) => {
-        if (this.dialog.open) return;
+        if (this.dialog.open || this.landingScreen?.isVisible()) return;
+
+        const target = e.target;
+        const isEditableTarget =
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement ||
+          (target instanceof HTMLElement && target.isContentEditable);
 
         if (e.code === 'Escape' || e.code === 'KeyP') {
           e.preventDefault();
           e.stopPropagation();
           this.openHangar();
           return;
+        }
+
+        if (isEditableTarget) return;
+
+        if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (e.code === 'KeyO') {
+            e.preventDefault();
+            e.stopPropagation();
+            this.audio.unlock();
+            if (!this.paused) this.handleMountToggleKey();
+            return;
+          }
+          if (e.code === 'Digit4' || e.code === 'Numpad4') {
+            e.preventDefault();
+            e.stopPropagation();
+            this.audio.unlock();
+            if (!this.paused) this.handleDeploySpeederKey('hoverboard');
+            return;
+          }
+          if (e.code === 'Digit5' || e.code === 'Numpad5') {
+            e.preventDefault();
+            e.stopPropagation();
+            this.audio.unlock();
+            if (!this.paused) this.handleDeploySpeederKey('windsurf');
+            return;
+          }
+          if (e.code === 'Digit6' || e.code === 'Numpad6') {
+            e.preventDefault();
+            e.stopPropagation();
+            this.audio.unlock();
+            if (!this.paused) this.handleCycleSpeederCameraKey();
+            return;
+          }
         }
 
         if (e.code === 'Tab' && !e.repeat) {
@@ -648,18 +861,25 @@ class LaminarApp {
 
     // Right-click on viewport engages Cohesive Laminar Boost (Apex-ergonomic mouse boost!)
     this.viewportEl.addEventListener('contextmenu', (e: MouseEvent) => {
-      if (!this.paused && !this.dialog.open) {
+      if (!this.paused && !this.dialog.open && !this.landingScreen?.isVisible()) {
         e.preventDefault();
       }
     });
 
-    // Interactive 3D Cockpit Raycast Click/Hover + Smooth Bubble-Canopy Free-Look Drag (±75° yaw, -22°..+45° pitch)
+    // Interactive 3D Cockpit Raycast Click/Hover + Smooth Bubble-Canopy Free-Look Drag (±75° yaw, -34°..+45° pitch)
     this.viewportEl.addEventListener('pointerdown', (e: PointerEvent) => {
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
       this.audio.unlock();
-      if (this.paused || this.dialog.open) return;
+      if (
+        this.paused ||
+        this.dialog.open ||
+        this.landingScreen?.isVisible() ||
+        this.sim.getVehicleMode() !== 'aircraft'
+      ) {
+        return;
+      }
       if (e.pointerType === 'mouse' && e.button === 2) {
         e.preventDefault();
         this.flightKeys.enqueue('MouseBoost', true, e.timeStamp);
@@ -693,7 +913,15 @@ class LaminarApp {
 
     // With multiple buttons held, intermediate presses/releases arrive as pointermove.
     window.addEventListener('pointermove', (e: PointerEvent) => {
-      if (this.paused || this.dialog.open || e.pointerType !== 'mouse') return;
+      if (
+        this.paused ||
+        this.dialog.open ||
+        this.landingScreen?.isVisible() ||
+        this.sim.getVehicleMode() !== 'aircraft' ||
+        e.pointerType !== 'mouse'
+      ) {
+        return;
+      }
       if (e.button === 2) {
         const down = (e.buttons & 2) !== 0;
         if (!down || (e.target instanceof Node && this.viewportEl.contains(e.target))) {
@@ -704,7 +932,12 @@ class LaminarApp {
     }, true);
 
     this.viewportEl.addEventListener('pointermove', (e: PointerEvent) => {
-      if (this.paused || this.dialog.open) {
+      if (
+        this.paused ||
+        this.dialog.open ||
+        this.landingScreen?.isVisible() ||
+        this.sim.getVehicleMode() !== 'aircraft'
+      ) {
         this.clearHoverState();
         return;
       }
@@ -806,7 +1039,15 @@ class LaminarApp {
     this.viewportEl.addEventListener(
       'wheel',
       (e: WheelEvent) => {
-        if (this.paused || this.dialog.open || this.kneeboardOpen) return;
+        if (
+          this.paused ||
+          this.dialog.open ||
+          this.kneeboardOpen ||
+          this.landingScreen?.isVisible() ||
+          this.sim.getVehicleMode() !== 'aircraft'
+        ) {
+          return;
+        }
         const rect = this.renderer.renderer.domElement.getBoundingClientRect();
         if (rect.width < 2 || rect.height < 2) return;
         const hit = this.raycastCockpitHotspot(e.clientX, e.clientY);
@@ -851,6 +1092,9 @@ class LaminarApp {
     });
 
     this.restartBtn.addEventListener('click', () => {
+      this.inActiveSession = true;
+      this.openedHangarFromLanding = false;
+      this.landingScreen?.hide();
       if (this.sim.survey) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
       else this.loadEncounter(this.currentEncounter, false);
       this.closeHangarAndFly();
@@ -860,10 +1104,34 @@ class LaminarApp {
     this.dialog.addEventListener('close', () => {
       const val = this.dialog.returnValue;
       this.dialog.returnValue = '';
+      if (val === '' && !this.inActiveSession && this.openedHangarFromLanding && this.landingScreen) {
+        this.openedHangarFromLanding = false;
+        this.paused = true;
+        this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
+        this.syncLandingScreenState();
+        this.renderer.setCockpitVisible(false);
+        this.hud.updateSpeederHud(null);
+        this.hud.setSpeederModeActive(true);
+        this.landingScreen.show(true);
+        return;
+      }
       if (val === 'resume' || val === '') {
         // The primary action launches again after a debrief. An ordinary
         // pause must keep its exact flight, including pending seat forces.
+        this.inActiveSession = true;
+        this.openedHangarFromLanding = false;
+        this.landingScreen?.hide();
         if (this.outcomeHandled) this.loadEncounter(this.currentEncounter, false);
+        const vMode = this.sim.getVehicleMode();
+        const isAircraft = vMode === 'aircraft';
+        this.renderer.setCockpitVisible(isAircraft);
+        if (isAircraft) {
+          this.renderer.setExternalCameraOverride(false);
+          this.hud.updateSpeederHud(null);
+          this.hud.setSpeederModeActive(false);
+        } else {
+          this.hud.setSpeederModeActive(true);
+        }
         this.paused = false;
         this.audio.unlock();
         this.audio.setPaused(false);
@@ -978,12 +1246,16 @@ class LaminarApp {
     );
   }
 
-  private openHangar(): void {
+  private openHangar(tab?: 'missions' | 'hangar' | 'jev' | 'controls'): void {
+    if (tab) {
+      this.activeTab = tab;
+    }
     this.paused = true;
     this.setKneeboardOpen(false);
     this.clearFlightInput();
     this.clearHoverState();
     this.flushDirtyDossierPeaks();
+    this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
     this.audio.setPaused(true);
     this.renderDialogUI();
     if (!this.dialog.open) {
@@ -993,6 +1265,19 @@ class LaminarApp {
   }
 
   private closeHangarAndFly(): void {
+    this.inActiveSession = true;
+    this.openedHangarFromLanding = false;
+    this.landingScreen?.hide();
+    const vMode = this.sim.getVehicleMode();
+    const isAircraft = vMode === 'aircraft';
+    this.renderer.setCockpitVisible(isAircraft);
+    if (isAircraft) {
+      this.renderer.setExternalCameraOverride(false);
+      this.hud.updateSpeederHud(null);
+      this.hud.setSpeederModeActive(false);
+    } else {
+      this.hud.setSpeederModeActive(true);
+    }
     this.audio.unlock();
     this.audio.setPaused(false);
     this.paused = false;
@@ -1110,8 +1395,32 @@ class LaminarApp {
     this.prevFlowChainTimer = player.aero.flowChainTimer ?? 0;
     this.karmanBreakoutArmed = (player.aero.karmanFraction ?? 0) < 0.85;
 
+    this.orchestrator.setActiveMode('aircraft');
+    this.speederScene.syncWorld(
+      this.sim.terrain.config.biome,
+      this.sim.terrain,
+      this.sim.climate.config,
+      this.sim.getLandingDocks(),
+      this.sim.getSpeederPropRuntime()
+    );
+    this.speederScene.setParkedCraftVisual(this.orchestrator.getCraftMountVisual(player.tier));
+    this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
+
+    const showingLandingShowcase =
+      !this.inActiveSession && Boolean(this.landingScreen?.isVisible());
     this.renderer.setCockpitTier(player.tier);
     this.renderer.syncEncounterWorld(this.sim);
+    if (showingLandingShowcase) {
+      this.renderer.setCockpitVisible(false);
+      this.hud.updateSpeederHud(null);
+      this.hud.setSpeederModeActive(true);
+    } else {
+      this.renderer.setCockpitVisible(true);
+      this.renderer.setExternalCameraOverride(false);
+      this.hud.updateSpeederHud(null);
+      this.hud.setSpeederModeActive(false);
+    }
+
     this.hud.notifyEncounterLoaded({
       encounterId: this.sim.encounter.encounterId,
       title: enc.title,
@@ -1120,6 +1429,11 @@ class LaminarApp {
       rivalCount: enc.rivals.length,
       calibrationGateCount: enc.calibrationRings?.length ?? 0,
     });
+
+    if (showingLandingShowcase) {
+      this.lastTutorialStep = enc.id === 'calibration' ? 0 : -1;
+      return;
+    }
 
     if (f.expedition) {
       this.lastTutorialStep = -1;
@@ -1134,6 +1448,773 @@ class LaminarApp {
       this.transmitRadioBark(enc.calibrationRings[0].instructorPrompt, 7.2, !keepPaused);
     } else {
       this.transmitRadioBark(`${enc.actLabel} // ${enc.subtitle}`, 5.0, !keepPaused);
+    }
+  }
+
+  private buildLandingWorldCards(): LandingWorldCard[] {
+    return FLIGHT_WORLDS.map((worldId) => {
+      const enc = ENCOUNTERS.find((e) => e.id === worldId) ?? ENCOUNTERS[0];
+      const ext = enc as ExtendedEncounterDef;
+      const sys = ext.planetarySystem;
+      const tCfg = ext.terrainConfig;
+      const cCfg = ext.climateConfig;
+      const gravityG = sys ? sys.surfaceGravity / STANDARD_GRAVITY : 1.0;
+      const tempC = cCfg?.seaLevelTempC ?? 15;
+      const karmanAltitudeM = sys ? computeWorldAtmosphereProfile(sys).karmanAltitudeM : 1200;
+      const biomeTag =
+        tCfg?.biome && BIOME_SHORT_TAGS[tCfg.biome]
+          ? BIOME_SHORT_TAGS[tCfg.biome]
+          : getEncounterWorldSummary(enc).biomeLabel;
+      return {
+        id: worldId,
+        name: REGION_NAMES[worldId] ?? sys?.planetName ?? worldId.toUpperCase(),
+        biomeTag,
+        gravityG,
+        tempC,
+        karmanAltitudeM,
+        charted: this.dossier.chart.discoveries.includes(worldId),
+        surfaceStatus: WORLD_SURFACE_STATUS[worldId],
+        accentColor: WORLD_ACCENT_COLORS[worldId],
+      };
+    });
+  }
+
+  private buildLandingCraftCards(): LandingCraftCard[] {
+    const activeCraftId = this.nextTier;
+    return CRAFT_CATALOG.map((craft) => ({
+      id: craft.id,
+      tierNumber: craft.tierNumber,
+      codeName: craft.codeName,
+      title: craft.title,
+      tagline: craft.tagline,
+      accentColor: craft.accentColor,
+      owned: this.dossier.unlockedTiers.includes(craft.id),
+      selected: craft.id === activeCraftId,
+      costCredits: craft.costCredits,
+      requiredXp: craft.requiredXp,
+    }));
+  }
+
+  private syncLandingScreenState(): void {
+    if (!this.landingScreen) return;
+    this.landingScreen.update({
+      worlds: this.buildLandingWorldCards(),
+      crafts: this.buildLandingCraftCards(),
+      dossier: {
+        xp: this.dossier.xp,
+        credits: this.dossier.credits,
+        discoveredCount: this.dossier.chart.discoveries.length,
+        totalWorlds: FLIGHT_WORLDS.length,
+        cradleRatingG: supportRating(this.dossier.chart),
+        peakMach: this.dossier.maxMachReached ?? 0,
+        peakG: this.dossier.maxGLoaded ?? 1,
+        bestFlowChain: this.dossier.bestFlowChain ?? 0,
+        labUnlockActive: this.labPreviewAllCraft,
+        activeWorldId: this.selectedLandingWorldId,
+        activeCraftId: this.nextTier,
+        activeMode: this.selectedLandingMode,
+        surfaceStatus: WORLD_SURFACE_STATUS[this.selectedLandingWorldId],
+      },
+    });
+  }
+
+  private handleLandingSelectWorld(worldId: FlightWorld): void {
+    this.selectedLandingWorldId = worldId;
+    const enc = ENCOUNTERS.find((e) => e.id === worldId);
+    if (enc) {
+      this.loadEncounter(enc, true, false);
+      const ext = enc as ExtendedEncounterDef;
+      const sys = ext.planetarySystem;
+      this.landingScreen?.setTelemetry({
+        worldName: REGION_NAMES[worldId] ?? sys?.planetName ?? worldId.toUpperCase(),
+        gravityG: sys ? sys.surfaceGravity / STANDARD_GRAVITY : 1.0,
+        tempC: ext.climateConfig?.seaLevelTempC ?? 15,
+        karmanAltitudeM: sys ? computeWorldAtmosphereProfile(sys).karmanAltitudeM : 1200,
+        surfaceStatus: WORLD_SURFACE_STATUS[worldId],
+      });
+    }
+    this.syncLandingScreenState();
+  }
+
+  private handleLandingSelectCraft(craftId: CraftTierId): void {
+    if (this.dossier.unlockedTiers.includes(craftId)) {
+      this.trialTier = undefined;
+      this.dossier.selectedTier = craftId;
+      saveDossier(this.dossier);
+    } else if (this.labPreviewAllCraft) {
+      this.trialTier = craftId;
+    } else {
+      return;
+    }
+    this.refreshHangarLoadout();
+    this.syncLandingScreenState();
+  }
+
+  private handleLandingToggleLabUnlock(enabled: boolean): void {
+    this.labPreviewAllCraft = Boolean(enabled);
+    if (!this.labPreviewAllCraft && this.trialTier) {
+      this.trialTier = undefined;
+      this.refreshHangarLoadout();
+    } else {
+      this.renderDialogUI();
+    }
+    this.syncLandingScreenState();
+  }
+
+  private handleLandingOpenHangar(tab?: 'missions' | 'hangar' | 'jev' | 'controls'): void {
+    this.openedHangarFromLanding = !this.inActiveSession;
+    this.landingScreen?.hide();
+    this.openHangar(tab ?? 'hangar');
+  }
+
+  private handleLandingLaunch(
+    mode: LandingMode,
+    worldId: FlightWorld,
+    craftId: CraftTierId
+  ): void {
+    this.selectedLandingMode = mode;
+    this.selectedLandingWorldId = worldId;
+    if (this.dossier.unlockedTiers.includes(craftId)) {
+      this.trialTier = undefined;
+      this.dossier.selectedTier = craftId;
+      saveDossier(this.dossier);
+    } else if (this.labPreviewAllCraft) {
+      this.trialTier = craftId;
+    }
+
+    this.inActiveSession = true;
+    this.openedHangarFromLanding = false;
+    this.landingScreen?.hide();
+    this.audio.unlock();
+    this.audio.setPaused(false);
+
+    if (mode === 'expedition') {
+      this.loadEncounter(region(worldId), false, true);
+      return;
+    }
+
+    const enc = ENCOUNTERS.find((e) => e.id === worldId) ?? ENCOUNTERS[0];
+    this.loadEncounter(enc, false, false);
+
+    if (mode === 'hoverboard' || mode === 'windsurf') {
+      this.launchDirectlyIntoSpeeder(mode);
+    }
+  }
+
+  private applyLandingShowcaseCamera(dt: number): void {
+    this.landingShowcaseTime += dt;
+    const enc = this.currentEncounter;
+    const sp = enc.playerSpawnPos;
+    const sv = enc.playerSpawnVel;
+    const vLen = Math.hypot(sv.x, sv.z);
+    const fx = vLen > 1e-3 ? sv.x / vLen : 0;
+    const fz = vLen > 1e-3 ? sv.z / vLen : -1;
+    const rx = -fz;
+    const rz = fx;
+
+    const focusX = sp.x + fx * 190;
+    const focusZ = sp.z + fz * 190;
+    const focusSurf = sampleSurfaceMaterial(
+      this.sim.terrain.config.biome,
+      this.sim.terrain,
+      this.sim.climate.config,
+      this.sim.getLandingDocks(),
+      focusX,
+      focusZ,
+      this.landingShowcaseTime,
+      this.surfaceSampleScratch
+    );
+    const focusY = Math.max(sp.y - 12, focusSurf.effectiveSurfaceY + 26);
+
+    const sway = Math.sin(this.landingShowcaseTime * 0.14) * 0.62;
+    const dist = 175;
+    const camX = focusX - (fx * Math.cos(sway) + rx * Math.sin(sway)) * dist;
+    const camZ = focusZ - (fz * Math.cos(sway) + rz * Math.sin(sway)) * dist;
+    const camSurf = sampleSurfaceMaterial(
+      this.sim.terrain.config.biome,
+      this.sim.terrain,
+      this.sim.climate.config,
+      this.sim.getLandingDocks(),
+      camX,
+      camZ,
+      this.landingShowcaseTime,
+      this.surfaceSampleScratch
+    );
+    const camY = Math.max(
+      sp.y + 28 + Math.sin(this.landingShowcaseTime * 0.22) * 10,
+      camSurf.effectiveSurfaceY + 34
+    );
+
+    this.landingCamPosScratch.x = camX;
+    this.landingCamPosScratch.y = camY;
+    this.landingCamPosScratch.z = camZ;
+    this.landingCamLookAtScratch.x = focusX;
+    this.landingCamLookAtScratch.y = focusY;
+    this.landingCamLookAtScratch.z = focusZ;
+
+    this.renderer.setCockpitVisible(false);
+    this.renderer.setExternalCameraOverride(
+      true,
+      this.landingCamPosScratch,
+      this.landingCamLookAtScratch,
+      62
+    );
+  }
+
+  private findValidSpeederSpawn(
+    kind: SpeederKind,
+    preferWorldDock: boolean
+  ): {
+    parkX: number;
+    parkY: number;
+    parkZ: number;
+    boardX: number;
+    boardY: number;
+    boardZ: number;
+    yaw: number;
+    parkOnWater: boolean;
+  } {
+    const biome = this.sim.terrain.config.biome;
+    const terrain = this.sim.terrain;
+    const climate = this.sim.climate.config;
+    const docks = this.sim.getLandingDocks();
+    const player = this.sim.getPlayer();
+    const baseX = player?.pos.x ?? 0;
+    const baseZ = player?.pos.z ?? 0;
+    let yaw = 0;
+    if (player) {
+      const axes = bodyAxes(player.quat);
+      if (Math.hypot(axes.forward.x, axes.forward.z) > 1e-4) {
+        yaw = Math.atan2(-axes.forward.x, -axes.forward.z);
+      }
+    }
+
+    const s = this.surfaceSampleScratch;
+
+    // 1. Landing-screen windsurf launches prefer open water right off a water-ramp dock.
+    if (kind === 'windsurf' && preferWorldDock) {
+      for (let i = 0; i < docks.length; i++) {
+        const dock = docks[i];
+        if (!dock.hasRampToWater) continue;
+        const sinD = Math.sin(dock.yawRad);
+        const cosD = Math.cos(dock.yawRad);
+        const wx = dock.pos.x + sinD * (dock.lengthM * 0.5 + 14);
+        const wz = dock.pos.z + cosD * (dock.lengthM * 0.5 + 14);
+        sampleSurfaceMaterial(biome, terrain, climate, docks, wx, wz, this.sim.simTime, s);
+        if (s.isOverWater && s.waterHeight > -900 && s.kind !== 'dock') {
+          const waterY = s.effectiveSurfaceY;
+          return {
+            parkX: dock.pos.x,
+            parkY: dock.deckY,
+            parkZ: dock.pos.z,
+            boardX: wx,
+            boardY: waterY + 0.14,
+            boardZ: wz,
+            yaw: dock.yawRad + Math.PI,
+            parkOnWater: false,
+          };
+        }
+      }
+    }
+
+    // 2. Landing-screen hoverboard launches prefer a scenic retro-1979 dock deck if available.
+    if (kind === 'hoverboard' && preferWorldDock && docks.length > 0) {
+      const dock = docks[0];
+      const sinD = Math.sin(dock.yawRad);
+      const cosD = Math.cos(dock.yawRad);
+      const parkDist = -Math.min(4, dock.lengthM * 0.18);
+      const boardDist = Math.min(4.8, dock.lengthM * 0.22);
+      const px = dock.pos.x + sinD * parkDist;
+      const pz = dock.pos.z + cosD * parkDist;
+      const bx = dock.pos.x + sinD * boardDist;
+      const bz = dock.pos.z + cosD * boardDist;
+      sampleSurfaceMaterial(biome, terrain, climate, docks, bx, bz, this.sim.simTime, s);
+      return {
+        parkX: px,
+        parkY: dock.deckY,
+        parkZ: pz,
+        boardX: bx,
+        boardY: s.effectiveSurfaceY + 0.85,
+        boardZ: bz,
+        yaw: dock.yawRad + Math.PI,
+        parkOnWater: false,
+      };
+    }
+
+    // 3. Direct surface sample beneath player (with shoreline open-water search for windsurf).
+    let sx = baseX;
+    let sz = baseZ;
+    sampleSurfaceMaterial(biome, terrain, climate, docks, sx, sz, this.sim.simTime, s);
+    if (kind === 'windsurf' && (!s.isOverWater || s.kind === 'dock')) {
+      const radii = preferWorldDock
+        ? [45, 95, 160, 260, 420, 620, 880]
+        : [25, 60, 110, 180];
+      const steps = preferWorldDock ? 12 : 8;
+      outer: for (let rIdx = 0; rIdx < radii.length; rIdx++) {
+        const r = radii[rIdx];
+        for (let aIdx = 0; aIdx < steps; aIdx++) {
+          const ang = (aIdx / steps) * Math.PI * 2;
+          const cx = baseX + Math.cos(ang) * r;
+          const cz = baseZ + Math.sin(ang) * r;
+          sampleSurfaceMaterial(biome, terrain, climate, docks, cx, cz, this.sim.simTime, s);
+          if (s.isOverWater && s.waterHeight > -900 && s.kind !== 'dock') {
+            sx = cx;
+            sz = cz;
+            break outer;
+          }
+        }
+      }
+      sampleSurfaceMaterial(biome, terrain, climate, docks, sx, sz, this.sim.simTime, s);
+    }
+
+    const parkY = s.effectiveSurfaceY;
+    const parkOnWater = s.isOverWater && s.kind !== 'dock';
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const bx = sx + fx * 3.6 - rx * 2.2;
+    const bz = sz + fz * 3.6 - rz * 2.2;
+    sampleSurfaceMaterial(biome, terrain, climate, docks, bx, bz, this.sim.simTime, s);
+    const clearance = kind === 'windsurf' ? (s.isOverWater ? 0.14 : 0.18) : s.isOverWater ? 0.92 : 0.85;
+
+    return {
+      parkX: sx,
+      parkY,
+      parkZ: sz,
+      boardX: bx,
+      boardY: s.effectiveSurfaceY + clearance,
+      boardZ: bz,
+      yaw,
+      parkOnWater,
+    };
+  }
+
+  private launchDirectlyIntoSpeeder(kind: SpeederKind): void {
+    const player = this.sim.getPlayer();
+    if (!player) return;
+    const spawn = this.findValidSpeederSpawn(kind, true);
+    this.lastSpeederKind = kind;
+    this.parkedCraftPosScratch.x = spawn.parkX;
+    this.parkedCraftPosScratch.y = spawn.parkY;
+    this.parkedCraftPosScratch.z = spawn.parkZ;
+    this.speederTargetPosScratch.x = spawn.boardX;
+    this.speederTargetPosScratch.y = spawn.boardY;
+    this.speederTargetPosScratch.z = spawn.boardZ;
+    this.speederTargetYaw = spawn.yaw;
+
+    this.sim.parkPlayerCraftAt(this.parkedCraftPosScratch, spawn.yaw, spawn.parkOnWater);
+    this.sim.deploySpeeder(kind, this.speederTargetPosScratch, spawn.yaw);
+    this.orchestrator.setActiveMode(kind);
+    this.orchestrator.state.craftTier = player.tier;
+    this.orchestrator.state.parkedCraftPos.x = spawn.parkX;
+    this.orchestrator.state.parkedCraftPos.y = spawn.parkY;
+    this.orchestrator.state.parkedCraftPos.z = spawn.parkZ;
+    this.orchestrator.state.parkedCraftYaw = spawn.yaw;
+    this.orchestrator.state.parkedOnWater = spawn.parkOnWater;
+    this.orchestrator.state.canopyOpen = 0.35;
+    this.orchestrator.state.rampDeploy = 1;
+
+    this.speederScene.setParkedCraftVisual(this.orchestrator.getCraftMountVisual(player.tier));
+    this.speederScene.resetCamera(this.speederTargetPosScratch, spawn.yaw);
+    this.renderer.setCockpitVisible(false);
+    this.hud.setSpeederModeActive(true);
+    this.clearFlightInput();
+    this.syncSpeederFrame(FIXED_DT);
+    this.transmitRadioBark(
+      kind === 'windsurf'
+        ? 'WINDSURF // HYDRO-SAIL RIGGED — [WASD] STEER · [SPACE] SHEET/POP · [O] CRAFT · [6] CAM'
+        : 'HOVERBOARD // COANDA-II DEPLOYED — [WASD] CARVE · [SPACE] JUMP · [O] CRAFT · [6] CAM',
+      5.0,
+      false
+    );
+  }
+
+  private fillSpeederInputFromKeys(out: SpeederControlInput): void {
+    out.forward = this.pressedCodes.has('KeyW') || this.pressedCodes.has('ArrowUp');
+    out.back = this.pressedCodes.has('KeyS') || this.pressedCodes.has('ArrowDown');
+    out.left = this.pressedCodes.has('KeyA') || this.pressedCodes.has('ArrowLeft');
+    out.right = this.pressedCodes.has('KeyD') || this.pressedCodes.has('ArrowRight');
+    out.jumpOrSheet = this.pressedCodes.has('Space');
+    out.boost =
+      this.pressedCodes.has('ShiftLeft') ||
+      this.pressedCodes.has('ShiftRight') ||
+      this.pressedCodes.has('KeyN') ||
+      this.pressedCodes.has('ControlLeft') ||
+      this.pressedCodes.has('ControlRight');
+    out.trick =
+      this.pressedCodes.has('KeyQ') ||
+      this.pressedCodes.has('KeyE') ||
+      this.pressedCodes.has('KeyK');
+    out.cameraToggle = false;
+  }
+
+  private handleMountToggleKey(): void {
+    const mode = this.sim.getVehicleMode();
+    if (mode === 'boarding' || this.orchestrator.state.active) return;
+    if (mode === 'aircraft') {
+      this.beginVehicleTransition(this.lastSpeederKind);
+    } else {
+      this.beginVehicleTransition('aircraft');
+    }
+  }
+
+  private handleDeploySpeederKey(kind: SpeederKind): void {
+    const mode = this.sim.getVehicleMode();
+    if (mode === 'boarding' || this.orchestrator.state.active || mode === kind) return;
+    this.beginVehicleTransition(kind);
+  }
+
+  private handleCycleSpeederCameraKey(): void {
+    const next: SpeederCameraMode =
+      this.speederCameraMode === 'chase'
+        ? 'low_action'
+        : this.speederCameraMode === 'low_action'
+          ? 'orbit'
+          : 'chase';
+    this.speederCameraMode = next;
+    this.playCockpitFoley('crt');
+    const label = next === 'chase' ? 'CHASE' : next === 'low_action' ? 'LOW ACTION' : 'ORBIT';
+    this.transmitRadioBark(`SPEEDER CAM // ${label} ([6] CYCLE)`, 2.2, false);
+  }
+
+  private beginVehicleTransition(toMode: Exclude<VehicleMode, 'boarding'>): void {
+    const player = this.sim.getPlayer();
+    if (!player) return;
+    const fromMode = this.sim.getVehicleMode();
+    if (fromMode === 'boarding' || fromMode === toMode) return;
+
+    this.setKneeboardOpen(false);
+    this.clearFlightInput();
+    this.clearHoverState();
+
+    const windSample = player.flowSample?.velocity;
+    this.windDirScratch.x = windSample?.x ?? 0;
+    this.windDirScratch.y = 0;
+    this.windDirScratch.z = windSample?.z ?? -1;
+
+    if (fromMode === 'aircraft' && (toMode === 'hoverboard' || toMode === 'windsurf')) {
+      const spawn = this.findValidSpeederSpawn(toMode, false);
+      this.parkedCraftPosScratch.x = spawn.parkX;
+      this.parkedCraftPosScratch.y = spawn.parkY;
+      this.parkedCraftPosScratch.z = spawn.parkZ;
+      this.speederTargetPosScratch.x = spawn.boardX;
+      this.speederTargetPosScratch.y = spawn.boardY;
+      this.speederTargetPosScratch.z = spawn.boardZ;
+      this.speederTargetYaw = spawn.yaw;
+      this.lastSpeederKind = toMode;
+
+      this.sim.parkPlayerCraftAt(this.parkedCraftPosScratch, spawn.yaw, spawn.parkOnWater);
+      this.sim.setVehicleMode('boarding');
+      this.speederScene.setParkedCraftVisual(this.orchestrator.getCraftMountVisual(player.tier));
+      this.renderer.setCockpitVisible(false);
+      this.hud.setSpeederModeActive(true);
+      this.orchestrator.startTransition(toMode, {
+        craftTier: player.tier,
+        craftPos: this.parkedCraftPosScratch,
+        craftYaw: spawn.yaw,
+        targetPos: this.speederTargetPosScratch,
+        targetYaw: spawn.yaw,
+        onWater: spawn.parkOnWater,
+        windDirXZ: this.windDirScratch,
+      });
+      this.audio.playMountFoley('dismount', toMode);
+      this.transmitRadioBark(
+        toMode === 'windsurf'
+          ? 'DISMOUNTING // RIGGING WINDSURF HYDRO-SAIL'
+          : 'DISMOUNTING // DEPLOYING HOVERBOARD COANDA-II',
+        2.6,
+        false
+      );
+      return;
+    }
+
+    const activePos =
+      fromMode === 'windsurf' ? this.sim.getWindsurfState().pos : this.sim.getHoverboardState().pos;
+    const activeYaw =
+      fromMode === 'windsurf'
+        ? this.sim.getWindsurfState().headingRad
+        : this.sim.getHoverboardState().yaw;
+    this.speederTargetPosScratch.x = activePos.x;
+    this.speederTargetPosScratch.y = activePos.y;
+    this.speederTargetPosScratch.z = activePos.z;
+    this.speederTargetYaw = activeYaw;
+
+    const surf = sampleSurfaceMaterial(
+      this.sim.terrain.config.biome,
+      this.sim.terrain,
+      this.sim.climate.config,
+      this.sim.getLandingDocks(),
+      activePos.x,
+      activePos.z,
+      this.sim.simTime,
+      this.surfaceSampleScratch
+    );
+
+    if (toMode === 'hoverboard' || toMode === 'windsurf') {
+      this.lastSpeederKind = toMode;
+    }
+    this.sim.setVehicleMode('boarding');
+    this.orchestrator.startTransition(toMode, {
+      craftTier: player.tier,
+      craftPos: this.orchestrator.state.parkedCraftPos,
+      craftYaw: this.orchestrator.state.parkedCraftYaw,
+      targetPos: this.speederTargetPosScratch,
+      targetYaw: activeYaw,
+      onWater: toMode === 'aircraft' ? this.orchestrator.state.parkedOnWater : surf.isOverWater,
+      windDirXZ: this.windDirScratch,
+    });
+    this.audio.playMountFoley(toMode === 'aircraft' ? 'mount' : 'dismount', toMode);
+  }
+
+  private completeVehicleTransition(completedMode: VehicleMode): void {
+    this.clearFlightInput();
+    if (completedMode === 'hoverboard' || completedMode === 'windsurf') {
+      this.lastSpeederKind = completedMode;
+      this.sim.deploySpeeder(completedMode, this.speederTargetPosScratch, this.speederTargetYaw);
+      this.speederScene.resetCamera(this.speederTargetPosScratch, this.speederTargetYaw);
+      this.renderer.setCockpitVisible(false);
+      this.hud.setSpeederModeActive(true);
+      return;
+    }
+
+    if (completedMode === 'aircraft') {
+      this.sim.setVehicleMode('aircraft');
+      const player = this.sim.getPlayer();
+      if (player) {
+        const surf = sampleSurfaceMaterial(
+          this.sim.terrain.config.biome,
+          this.sim.terrain,
+          this.sim.climate.config,
+          this.sim.getLandingDocks(),
+          player.pos.x,
+          player.pos.z,
+          this.sim.simTime,
+          this.surfaceSampleScratch
+        );
+        const yaw = this.orchestrator.state.parkedCraftYaw;
+        const fx = -Math.sin(yaw);
+        const fz = -Math.cos(yaw);
+        const safeAlt = Math.max(player.pos.y, surf.effectiveSurfaceY + 26);
+        player.pos.y = safeAlt;
+        player.prevPos.x = player.pos.x;
+        player.prevPos.y = safeAlt;
+        player.prevPos.z = player.pos.z;
+        player.vel.x = fx * 48;
+        player.vel.y = 4;
+        player.vel.z = fz * 48;
+        player.omega.x = 0;
+        player.omega.y = 0;
+        player.omega.z = 0;
+        player.controls.throttle = 0.65;
+        player.controls.throttleLever = 0.65;
+        player.aero.terrainProximityWarn = false;
+        player.aero.glocActive = false;
+        this.cruiseThrottleActive = true;
+      }
+      this.headLookLocked = false;
+      this.headLookTargetYaw = 0;
+      this.headLookTargetPitch = 0;
+      this.renderer.setCockpitVisible(true);
+      this.renderer.setExternalCameraOverride(false);
+      this.hud.updateSpeederHud(null);
+      this.hud.setSpeederModeActive(false);
+      this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
+      this.transmitRadioBark('COCKPIT SEALED // FLIGHT SYSTEMS ONLINE — SAFE CLIMB TRIM', 3.0, false);
+    }
+  }
+
+  private syncSpeederFrame(dt: number): void {
+    const player = this.sim.getPlayer();
+    const vMode = this.sim.getVehicleMode();
+    const hb = this.sim.getHoverboardState();
+    const ws = this.sim.getWindsurfState();
+    const tier = player?.tier ?? this.nextTier;
+
+    const sp = this.speederUpdateParams;
+    sp.mode = vMode;
+    sp.transition = this.orchestrator.state;
+    sp.parkedCraftVisual = this.orchestrator.getCraftMountVisual(tier);
+    sp.parkedCraftPos = this.orchestrator.state.parkedCraftPos;
+    sp.parkedCraftYaw = this.orchestrator.state.parkedCraftYaw;
+    sp.parkedOnWater = this.orchestrator.state.parkedOnWater;
+    sp.hoverboard = hb;
+    sp.windsurf = ws;
+    sp.hoverDeployAlpha = this.orchestrator.hoverDeployAlpha;
+    sp.windsurfRigRaiseAlpha = this.orchestrator.windsurfRigRaiseAlpha;
+    sp.magFlashPulse = this.orchestrator.magFlashPulse;
+    sp.tierAccentHex = TIER_ACCENT_HEX[tier];
+    sp.propRuntime = this.sim.getSpeederPropRuntime();
+    sp.biome = this.sim.terrain.config.biome;
+    sp.terrain = this.sim.terrain;
+    sp.climate = this.sim.climate.config;
+    sp.docks = this.sim.getLandingDocks();
+    sp.cameraMode = this.speederCameraMode;
+    sp.dt = dt;
+    sp.simTime = this.sim.simTime;
+    sp.agsmActive = Boolean(player?.aero.agsmActive);
+
+    this.speederScene.update(sp, this.speederCamOut);
+    this.renderer.setExternalCameraOverride(
+      this.speederCamOut.active,
+      this.speederCamOut.pos,
+      this.speederCamOut.lookAt,
+      this.speederCamOut.fovDeg
+    );
+
+    if (vMode === 'aircraft' && !this.orchestrator.state.active) {
+      this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
+      this.hud.updateSpeederHud(null);
+      return;
+    }
+
+    if (this.orchestrator.state.active || vMode === 'boarding') {
+      this.audio.setSpeederAudio('boarding', 0, 0, 0, false, false, 0);
+      const hudOut = this.speederHudScratch;
+      hudOut.mode = 'boarding';
+      hudOut.speedMs = 0;
+      hudOut.surfaceKind = hb.active ? hb.surfaceKind : ws.active ? ws.surfaceKind : 'dock';
+      hudOut.clearanceM = 0;
+      hudOut.boostCharge = 1;
+      hudOut.boostLevel = 0;
+      hudOut.cameraMode = this.speederCameraMode;
+      hudOut.transitionActive = true;
+      hudOut.transitionLabel =
+        this.orchestrator.state.toMode === 'aircraft'
+          ? 'BOARDING // AIRCRAFT'
+          : this.orchestrator.state.toMode === 'windsurf'
+            ? 'RIGGING // HYDRO-SAIL'
+            : 'DEPLOYING // HOVERBOARD';
+      this.hud.updateSpeederHud(hudOut);
+      return;
+    }
+
+    if (vMode === 'hoverboard') {
+      const speedMs = Math.hypot(hb.vel.x, hb.vel.y, hb.vel.z);
+      this.audio.setSpeederAudio(
+        'hoverboard',
+        speedMs,
+        hb.boostLevel,
+        hb.carveAngle,
+        hb.isOverWater,
+        false,
+        0
+      );
+      const hudOut = this.speederHudScratch;
+      hudOut.mode = 'hoverboard';
+      hudOut.speedMs = speedMs;
+      hudOut.surfaceKind = hb.surfaceKind;
+      hudOut.clearanceM = hb.hoverHeightM;
+      hudOut.boostCharge = hb.boostCharge;
+      hudOut.boostLevel = hb.boostLevel;
+      hudOut.carveAngleRad = hb.carveAngle;
+      hudOut.foiling = false;
+      hudOut.trickLabel = hb.trickLabel;
+      hudOut.trickCombo = hb.trickCombo;
+      hudOut.trickTimer = hb.trickTimer;
+      hudOut.cameraMode = this.speederCameraMode;
+      hudOut.transitionActive = false;
+      hudOut.transitionLabel = '';
+      this.hud.updateSpeederHud(hudOut);
+      return;
+    }
+
+    const speedMs = Math.hypot(ws.vel.x, ws.vel.y, ws.vel.z);
+    const sailBillow = clamp(ws.apparentWindSpeed / 24, 0, 1);
+    this.audio.setSpeederAudio(
+      'windsurf',
+      speedMs,
+      ws.boostLevel,
+      ws.heelRad,
+      ws.isOverWater,
+      ws.foiling,
+      sailBillow
+    );
+    const hudOut = this.speederHudScratch;
+    hudOut.mode = 'windsurf';
+    hudOut.speedMs = speedMs;
+    hudOut.surfaceKind = ws.surfaceKind;
+    hudOut.clearanceM = ws.foilHeightM;
+    hudOut.boostCharge = ws.boostCharge;
+    hudOut.boostLevel = ws.boostLevel;
+    hudOut.carveAngleRad = ws.heelRad;
+    hudOut.sailAngleRad = ws.sailAngleRad;
+    hudOut.apparentWindSpeed = ws.apparentWindSpeed;
+    hudOut.apparentWindAngleRad = ws.apparentWindAngleRad;
+    hudOut.foiling = ws.foiling;
+    hudOut.foilDeploy = ws.foilDeploy;
+    hudOut.landSkateDeploy = ws.landSkateDeploy;
+    hudOut.trickLabel = ws.trickLabel;
+    hudOut.trickCombo = ws.trickCombo;
+    hudOut.trickTimer = ws.trickTimer;
+    hudOut.cameraMode = this.speederCameraMode;
+    hudOut.transitionActive = false;
+    hudOut.transitionLabel = '';
+    this.hud.updateSpeederHud(hudOut);
+  }
+
+  private installReadOnlyTelemetryGetters(): void {
+    const app = this;
+    Object.defineProperty(window, '__laminarPerf', {
+      configurable: true,
+      enumerable: false,
+      get() {
+        return app.renderer.getPerfMetrics();
+      },
+    });
+    Object.defineProperty(window, '__laminarTelemetry', {
+      configurable: true,
+      enumerable: false,
+      get(): LaminarTelemetrySnapshot {
+        const mode = app.sim.getVehicleMode();
+        const player = app.sim.getPlayer();
+        const hb = app.sim.getHoverboardState();
+        const ws = app.sim.getWindsurfState();
+        const isHb = mode === 'hoverboard';
+        const isWs = mode === 'windsurf';
+        const srcPos = isHb ? hb.pos : isWs ? ws.pos : player?.pos ?? { x: 0, y: 0, z: 0 };
+        const srcVel = isHb ? hb.vel : isWs ? ws.vel : player?.vel ?? { x: 0, y: 0, z: 0 };
+        const speedMs = Math.hypot(srcVel.x, srcVel.y, srcVel.z);
+        const aglM = isHb
+          ? hb.hoverHeightM
+          : isWs
+            ? ws.foilHeightM
+            : player?.aero.agl ?? srcPos.y;
+        return {
+          vehicleMode: mode,
+          worldId: app.currentEncounter.id,
+          craftTier: player?.tier ?? app.dossier.selectedTier,
+          pos: { x: srcPos.x, y: srcPos.y, z: srcPos.z },
+          speedMs,
+          altitudeM: srcPos.y,
+          aglM,
+          surfaceKind: isHb ? hb.surfaceKind : isWs ? ws.surfaceKind : 'air',
+          foiling: isWs ? ws.foiling : false,
+          trickLabel: isHb ? hb.trickLabel : isWs ? ws.trickLabel : '',
+          comboCount: isHb ? hb.trickCombo : isWs ? ws.trickCombo : 0,
+          boardingActive: app.orchestrator.state.active,
+          perf: app.renderer.getPerfMetrics(),
+        };
+      },
+    });
+  }
+
+  private dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.flushDirtyDossierPeaks();
+    this.speederScene.dispose();
+    this.orchestrator.dispose();
+    this.landingScreen?.destroy();
+    this.audio.dispose();
+    this.renderer.dispose();
+    if (this.cockpitFoleyCtx) {
+      void this.cockpitFoleyCtx.close().catch(() => {});
+      this.cockpitFoleyCtx = null;
     }
   }
 
@@ -1152,15 +2233,22 @@ class LaminarApp {
   }
 
   private loop(nowMs: number): void {
-    requestAnimationFrame((t) => this.loop(t));
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame((t) => this.loop(t));
 
     const elapsed = Math.max(0, (nowMs - this.lastFrameMs) / 1000);
     const frameDt = Math.min(0.05, elapsed);
     this.lastFrameMs = nowMs;
 
+    const showingLandingShowcase =
+      !this.inActiveSession &&
+      (Boolean(this.landingScreen?.isVisible()) || this.dialog.open);
+    const isAircraftLoop =
+      this.sim.getVehicleMode() === 'aircraft' && !this.orchestrator.state.active;
+
     // Smooth Pilot Peripheral Wing-Glance (Z = +42 deg left, M = -42 deg right, spring-return on release)
     const glanceDir =
-      this.paused
+      this.paused || !isAircraftLoop
         ? 0
         : (this.pressedCodes.has('KeyZ') ? 1 : 0) - (this.pressedCodes.has('KeyM') ? 1 : 0);
     const targetGlanceRad = glanceDir * ((42 * Math.PI) / 180);
@@ -1172,9 +2260,11 @@ class LaminarApp {
     const extRenderer = this.renderer as ExtendedWorldRenderer;
     extRenderer.setGlanceYaw?.(this.glanceYawRad);
 
-    // Smooth Optional Mouse-Drag Bubble-Canopy Free-Look (±75° yaw, -22°..+45° pitch; spring-return or C lock)
-    const lookTargetYaw = this.paused && !this.headLookLocked ? 0 : this.headLookTargetYaw;
-    const lookTargetPitch = this.paused && !this.headLookLocked ? 0 : this.headLookTargetPitch;
+    // Smooth Optional Mouse-Drag Bubble-Canopy Free-Look (±75° yaw, -34°..+45° pitch; spring-return or C lock)
+    const lookTargetYaw =
+      (this.paused || !isAircraftLoop) && !this.headLookLocked ? 0 : this.headLookTargetYaw;
+    const lookTargetPitch =
+      (this.paused || !isAircraftLoop) && !this.headLookLocked ? 0 : this.headLookTargetPitch;
     const lookTau = this.activeLookPointerId !== null ? 0.045 : 0.11;
     const lookAlpha = 1 - Math.exp(-frameDt / lookTau);
     this.headLookYaw += (lookTargetYaw - this.headLookYaw) * lookAlpha;
@@ -1198,7 +2288,11 @@ class LaminarApp {
       }
       // Finish the departure frame with its own signals. Build exactly once,
       // before the first destination tick, even on displays faster than physics.
-      if (flightStepDue(this.accumulator) && this.sim.getPlayer()?.flight?.transit === 1) {
+      if (
+        this.sim.getVehicleMode() === 'aircraft' &&
+        flightStepDue(this.accumulator) &&
+        this.sim.getPlayer()?.flight?.transit === 1
+      ) {
         const arrival = transfer(this.sim);
         if (arrival) {
           this.currentEncounter = arrival;
@@ -1240,7 +2334,10 @@ class LaminarApp {
       while (flightStepDue(this.accumulator)) {
         const inputs: Record<string, RawKeyState> = {};
         const player = this.sim.getPlayer();
-        if (player) {
+        const tickMode = this.sim.getVehicleMode();
+        const inAircraftTick = tickMode === 'aircraft' && !this.orchestrator.state.active;
+
+        if (player && inAircraftTick) {
           // End of this substep in browser time, including a partial tick carried from the last frame.
           inputs[player.id] = this.samplePlayerRawKeys(nowMs - (this.accumulator - FIXED_DT) * 1000);
 
@@ -1264,7 +2361,32 @@ class LaminarApp {
         }
 
         const stepSig = this.sim.step(inputs, FIXED_DT);
-        if (player) {
+
+        if (this.orchestrator.state.active) {
+          const completed = this.orchestrator.step(FIXED_DT, this.sim.simTime);
+          if (completed !== null) {
+            this.completeVehicleTransition(completed);
+          }
+        } else if (tickMode === 'hoverboard' || tickMode === 'windsurf') {
+          this.fillSpeederInputFromKeys(this.speederInputScratch);
+          const spRes = this.sim.stepSpeeder(this.speederInputScratch, FIXED_DT);
+          if (spRes.propHits > 0 && spRes.lastPropKind) {
+            this.audio.playPropHit(spRes.lastPropKind);
+          }
+          if (tickMode === 'hoverboard') {
+            const hb = this.sim.getHoverboardState();
+            if (hb.trickTriggeredThisTick) {
+              this.audio.playSpeederTrick(Math.max(1, hb.trickCombo));
+            }
+          } else {
+            const ws = this.sim.getWindsurfState();
+            if (ws.trickTriggeredThisTick) {
+              this.audio.playSpeederTrick(Math.max(1, ws.trickCombo));
+            }
+          }
+        }
+
+        if (player && inAircraftTick) {
           this.flightJudge.step(player, stepSig);
           if (updateDossierPeaks(this.dossier, player)) {
             this.dossierPeaksDirty = true;
@@ -1324,10 +2446,12 @@ class LaminarApp {
           mistOnGlass: Math.max(stepSig.mistOnGlass ?? 0, latchedMistOnGlass),
           seaSprayOnGlass: Math.max(stepSig.seaSprayOnGlass ?? 0, latchedSeaSprayOnGlass),
         };
-        if (player && !stepSig.playerGlocActive) this.confirmControls(inputs[player.id], player);
+        if (player && inAircraftTick && !stepSig.playerGlocActive) {
+          this.confirmControls(inputs[player.id], player);
+        }
         this.accumulator = Math.max(0, this.accumulator - FIXED_DT);
         steps++;
-        if (player?.flight?.transit === 1) break;
+        if (inAircraftTick && player?.flight?.transit === 1) break;
       }
 
       if (steps === 0) {
@@ -1347,25 +2471,46 @@ class LaminarApp {
         this.lastSignals.recentGlocWakeUp = false;
       }
 
-      this.postPhysicsFrameUpdates(frameDt);
+      if (this.sim.getVehicleMode() === 'aircraft' && !this.orchestrator.state.active) {
+        this.postPhysicsFrameUpdates(frameDt);
+      }
     }
 
     const alpha = this.paused ? 1 : Math.min(1, this.accumulator / FIXED_DT);
     // Zero-allocation live tactical world feed to the 3-mode cockpit CRT MFD + live cockpit hover telemetry
     this.syncCrtTacticalContext(frameDt);
 
+    if (showingLandingShowcase) {
+      this.applyLandingShowcaseCamera(frameDt);
+      this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
+      this.hud.setSpeederModeActive(true);
+    } else {
+      this.syncSpeederFrame(this.paused ? 0 : frameDt);
+    }
+
     this.renderer.render(this.sim, this.lastSignals, alpha, frameDt);
-    this.hud.update(
-      this.sim,
-      this.renderer,
-      this.lastSignals,
-      this.dossier,
-      this.jev.telemetry,
-      this.paused ? 0 : frameDt,
-      this.invertPitch
-    );
-    this.updateHoverCallout();
-    const radioRxActive = this.hud.isRadioRxActive();
+
+    const activeAircraftHud =
+      !showingLandingShowcase &&
+      this.sim.getVehicleMode() === 'aircraft' &&
+      !this.orchestrator.state.active;
+    if (activeAircraftHud) {
+      this.hud.update(
+        this.sim,
+        this.renderer,
+        this.lastSignals,
+        this.dossier,
+        this.jev.telemetry,
+        this.paused ? 0 : frameDt,
+        this.invertPitch
+      );
+      this.updateHoverCallout();
+    } else if (this.lastHoverCalloutText !== '') {
+      this.lastHoverCalloutText = '';
+      this.hoverCalloutEl.style.opacity = '0';
+    }
+
+    const radioRxActive = activeAircraftHud && this.hud.isRadioRxActive();
     if (radioRxActive !== this.prevRadioRxActive && !this.paused) {
       this.audio.triggerHeadsetRadioSquelch(!radioRxActive);
     }
@@ -1966,7 +3111,15 @@ class LaminarApp {
   }
 
   private updateHoverCallout(): void {
-    if (!this.hud.canShowHover() || this.paused || this.dialog.open || this.kneeboardOpen || this.pointerDragged) {
+    if (
+      !this.hud.canShowHover() ||
+      this.paused ||
+      this.dialog.open ||
+      this.kneeboardOpen ||
+      this.pointerDragged ||
+      this.landingScreen?.isVisible() ||
+      this.sim.getVehicleMode() !== 'aircraft'
+    ) {
       if (this.lastHoverCalloutText !== '') {
         this.lastHoverCalloutText = '';
         this.hoverCalloutEl.style.opacity = '0';
@@ -2597,7 +3750,7 @@ class LaminarApp {
     const panel = document.getElementById('panel-hangar')!;
     panel.innerHTML = `
       ${hangarProgress(this.dossier.chart, this.invertPitch)}
-      <div class="section-heading">AIRCRAFT PROGRESSION (RIDE → REDIRECT → AUTHOR THE FLOW)</div>
+      <div class="section-heading">AIRCRAFT PROGRESSION — T1 SOL-DRIFTER · T2 VELVET SAUCER · T3 STARDUST · T4 CHRONOS-X (RIDE → REDIRECT → AUTHOR → RIDE THE SHOCK)</div>
       <div class="card-grid">
         ${CRAFT_CATALOG.map((craft) => {
           const owned = this.dossier.unlockedTiers.includes(craft.id) || this.labPreviewAllCraft;
@@ -2776,6 +3929,7 @@ class LaminarApp {
         Recent Maneuvers: [${safeManeuvers}] • Break-Left Bias: ${leftBias}% • Dynamic Soars: ${
           this.dossier.soarCount
         } • Stalls: ${this.dossier.stallCount}<br/>
+        Peak Telemetry: Max Mach <strong>M${(Number.isFinite(this.dossier.maxMachReached) ? this.dossier.maxMachReached! : 0).toFixed(2)}</strong> • Peak Load <strong>${(Number.isFinite(this.dossier.maxGLoaded) ? this.dossier.maxGLoaded! : 1).toFixed(1)} G</strong> • Best Flow Chain <strong>×${Math.max(0, Math.round(Number.isFinite(this.dossier.bestFlowChain) ? this.dossier.bestFlowChain! : 0))}</strong><br/>
         Honor Ledger: Wing-Rock Salutes: ${this.dossier.salutesGiven} • Spared Stalled Rivals: ${
           this.dossier.stalledRivalsSpared
         } • Cheap Shots: ${this.dossier.stalledRivalsStruck}
@@ -2804,11 +3958,12 @@ class LaminarApp {
           <tr><td><kbd>A</kbd> / <kbd>D</kbd> (or Left/Right)</td><td>Roll Left / Right • Rapid <strong>A-D-A</strong> = Physical Wing-Rock Honor Salute!</td></tr>
           <tr><td><kbd>T</kbd> / <kbd>G</kbd> / <kbd>B</kbd></td><td><strong>Physical Pitch-Trim Wheel</strong> — <kbd>T</kbd> trim nose-up, <kbd>G</kbd> trim nose-down, <kbd>B</kbd> auto-trim for current airspeed!</td></tr>
           <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>T1: Rudder Yaw • <strong>T2 Velvet Saucer: Holonomic Coandă Slide</strong> • T3: MHD Slip • <strong>T4 CHRONOS-X: Waverider Trim</strong></td></tr>
+          <tr><td><kbd>O</kbd> / <kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd></td><td><strong>Vehicle Mount &amp; Amphibious Free-Ride</strong> — <kbd>O</kbd> Mount/Dismount Aircraft • <kbd>4</kbd> Hoverboard • <kbd>5</kbd> Windsurf Hydro-Sail • <kbd>6</kbd> Cycle Speeder Camera</td></tr>
           <tr><td><kbd>U</kbd> (Hold)</td><td><strong>AGSM Anti-G Straining Maneuver Brace</strong> — raises +G blackout threshold (+1.4 g) &amp; slows perfusion drain; consumes &amp; recovers pilot stamina</td></tr>
           <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td><strong>Orbital Target World Lock</strong> — cycle destination lock across all 8 worlds (including <strong>Vulcan-79</strong> &amp; <strong>Borealis-9</strong>) above each planet's Karman interface</td></tr>
           <tr><td><strong>Apex Flow Chain (×1..×5)</strong></td><td>Chain <strong>Whip-Carve Snap</strong>, <strong>Snap-Strafe</strong>, <strong>Hydro-Skim Slingshot</strong>, <strong>Apex Thread</strong> &amp; <strong>Orbital Apex</strong> for boost charge &amp; control crispness</td></tr>
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
-          <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -22°..+45° pitch to inspect clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
+          <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -34°..+45° pitch to inspect chest O2/G-suit gauge, kneeboard, clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
           <tr><td><kbd>N</kbd> / <kbd>Ctrl</kbd> / <kbd>RMB</kbd> / <kbd>2×Shift</kbd></td><td><strong>Boost</strong> — Bank and pull, release both, then ignite as the load falls to earn a whip-carve. Early thrust still accelerates the craft.</td></tr>
           <tr><td><kbd>Y</kbd> / <strong>Flight Chart</strong></td><td>Set up the next approach or practice a completed line in its world. Earn <strong>9, 12 and 15 g</strong> of short-burst support. Unload to refill the cradle. Above 7.5 g at the seat, sustained load can cause blackout.</td></tr>

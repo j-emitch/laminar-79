@@ -859,7 +859,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
     shearLayers: [
       {
         id: 'vulcan_floor',
-        altitude: 280,
+        altitude: 360,
         thickness: 18,
         upperWind: vec3(32, 0, -18),
         lowerWind: vec3(-20, 0, 14),

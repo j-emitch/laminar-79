@@ -1,0 +1,775 @@
+import * as THREE from 'three';
+import type { CraftMountVisualLike } from '../boarding/mountChronosDart';
+import {
+  createPilot3DModel,
+  type Pilot3DModel,
+  type Pilot3DPoseParams,
+} from '../pilot/pilot3dModel';
+import { CLOUD_WIND_VX, CLOUD_WIND_VZ, type ClimateConfig } from '../sim/climate';
+import { clamp, type Vec3 } from '../sim/math';
+import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
+import type {
+  BoardingTransitionState,
+  HoverboardState,
+  Pilot3DPoseKind,
+  VehicleMode,
+  WindsurfState,
+} from '../sim/vehicleMode';
+import { createHoverboardVisual, type HoverboardVisual } from '../speeders/hoverboardModel';
+import { createWindsurfVisual, type WindsurfVisual } from '../speeders/windsurfModel';
+import { buildGroundRampsMesh } from '../surface/groundRamps';
+import {
+  buildShoreDocksGroup,
+  updateShoreDocks,
+  type LandingDockDef,
+} from '../surface/shoreDocks';
+import {
+  buildSpeederPropsGroup,
+  getSpeederPropsForBiome,
+  type SpeederPropRuntime,
+} from '../surface/speederProps';
+import {
+  buildWaveCrestSpraySystem,
+  createEmptyWaterSample,
+  sampleWaterSurface,
+  type WaveSpraySystem,
+} from '../surface/waterWaves';
+
+export type SpeederCameraMode = 'chase' | 'low_action' | 'orbit';
+
+export interface SpeederSceneUpdateParams {
+  mode: VehicleMode;
+  transition: BoardingTransitionState;
+  parkedCraftVisual?: CraftMountVisualLike | null;
+  parkedCraftPos?: Vec3;
+  parkedCraftYaw?: number;
+  parkedOnWater?: boolean;
+  hoverboard: HoverboardState;
+  windsurf: WindsurfState;
+  hoverDeployAlpha: number;
+  windsurfRigRaiseAlpha: number;
+  magFlashPulse?: number;
+  tierAccentHex: number;
+  propRuntime?: SpeederPropRuntime | null;
+  biome: TerrainBiomeId;
+  terrain: TerrainField;
+  climate: ClimateConfig;
+  docks: readonly LandingDockDef[];
+  cameraMode: SpeederCameraMode;
+  cameraYawOffset?: number;
+  dt: number;
+  simTime: number;
+  agsmActive?: boolean;
+}
+
+export interface SpeederSceneCameraOut {
+  active: boolean;
+  pos: Vec3;
+  lookAt: Vec3;
+  fovDeg: number;
+}
+
+export interface SpeederScene {
+  readonly root: THREE.Group;
+  syncWorld(
+    biome: TerrainBiomeId,
+    terrain: TerrainField,
+    climate: ClimateConfig,
+    docks: readonly LandingDockDef[],
+    propRuntime?: SpeederPropRuntime | null
+  ): void;
+  setParkedCraftVisual(visual: CraftMountVisualLike | null): void;
+  update(params: SpeederSceneUpdateParams, camOut: SpeederSceneCameraOut): void;
+  resetCamera(pos: Vec3, yaw: number): void;
+  dispose(): void;
+}
+
+type PilotMountTarget = 'none' | 'hoverboard' | 'windsurf' | 'root';
+
+const BASE_FOV_DEG = 64;
+const MAX_FOV_DEG = 78;
+const CAM_MIN_SURFACE_CLEARANCE_M = 1.2;
+const CAM_MAX_LAG_HORIZ_M = 2.2;
+const CAM_MAX_LAG_VERT_M = 1.2;
+const CAM_LOOK_MAX_LAG_HORIZ_M = 1.6;
+const CAM_LOOK_MAX_LAG_VERT_M = 0.9;
+const WATER_SPRAY_HEX_BOARD = 0x8ecad8;
+const WATER_SPRAY_HEX_FOIL = 0x7fd4cc;
+
+function finiteOr(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function isFiniteVec3(v: Vec3 | undefined | null): v is Vec3 {
+  return (
+    v !== undefined &&
+    v !== null &&
+    Number.isFinite(v.x) &&
+    Number.isFinite(v.y) &&
+    Number.isFinite(v.z)
+  );
+}
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function wrapAngleRad(angle: number): number {
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function lerpAngleRad(a: number, b: number, t: number): number {
+  return a + wrapAngleRad(b - a) * t;
+}
+
+/**
+ * Self-contained Three.js scene controller mounted under `worldRenderer.getExternalMountRoot()`.
+ * Owns the retro-1979 hoverboard, amphibious hydro-foil/mag-skate windsurf speeder, articulated
+ * 3D pilot rig, per-biome speeder props/ramps/docks/spray pool, and zero-GC chase camera solver.
+ */
+export function createSpeederScene(): SpeederScene {
+  const root = new THREE.Group();
+  root.name = 'speeder_scene_root';
+
+  const biomeGroup = new THREE.Group();
+  biomeGroup.name = 'speeder_biome_env';
+  root.add(biomeGroup);
+
+  const hoverboardVisual: HoverboardVisual = createHoverboardVisual();
+  hoverboardVisual.group.visible = false;
+  root.add(hoverboardVisual.group);
+
+  const windsurfVisual: WindsurfVisual = createWindsurfVisual();
+  windsurfVisual.group.visible = false;
+  root.add(windsurfVisual.group);
+
+  const pilot3d: Pilot3DModel = createPilot3DModel();
+  pilot3d.group.visible = false;
+  root.add(pilot3d.group);
+
+  let currentPilotMount: PilotMountTarget = 'root';
+  let attachedParkedVisual: CraftMountVisualLike | null = null;
+
+  const biomeDisposables: Array<{ dispose(): void }> = [];
+  const biomeInstancedMeshes: THREE.InstancedMesh[] = [];
+  let currentDocksGroup: THREE.Group | null = null;
+  let currentPropsUpdate: ((simTime: number, windDirXZ?: Vec3) => void) | null = null;
+  let waveSpray: WaveSpraySystem | null = null;
+  let hasSyncedWorld = false;
+  let sprayEmitAccum = 0;
+  let disposed = false;
+
+  // Pre-allocated zero-GC scratch structures for update()
+  const pilotPoseParams: Pilot3DPoseParams = {
+    leanX: 0,
+    leanZ: 0,
+    crouch: 0,
+    armReach: 0,
+    sailSide: 1,
+    windPull: 0,
+    walkPhase: 0,
+    breathRateHz: 0.28,
+    agsmActive: false,
+    boostLevel: 0,
+    airborne: false,
+    tierAccentHex: undefined,
+  };
+  const waterSample = createEmptyWaterSample();
+  const windScratch: Vec3 = { x: CLOUD_WIND_VX, y: 0, z: CLOUD_WIND_VZ };
+  const sprayPos: Vec3 = { x: 0, y: 0, z: 0 };
+  const sprayVel: Vec3 = { x: 0, y: 0, z: 0 };
+  const camPos: Vec3 = { x: 0, y: 4, z: 8 };
+  const camLookAt: Vec3 = { x: 0, y: 1.5, z: 0 };
+  const targetCamPos: Vec3 = { x: 0, y: 4, z: 8 };
+  const targetCamLookAt: Vec3 = { x: 0, y: 1.5, z: 0 };
+  let camFovDeg = BASE_FOV_DEG;
+  let camYawSmoothed = 0;
+  let camInitialized = false;
+  let lastTierAccentHex = -1;
+
+  function attachPilot(target: PilotMountTarget): void {
+    if (currentPilotMount === target) return;
+    currentPilotMount = target;
+    if (target === 'hoverboard') {
+      hoverboardVisual.pilotAnchor.add(pilot3d.group);
+      pilot3d.group.position.set(0, 0, 0);
+      pilot3d.group.rotation.set(0, 0, 0);
+      pilot3d.group.visible = true;
+    } else if (target === 'windsurf') {
+      windsurfVisual.pilotAnchor.add(pilot3d.group);
+      pilot3d.group.position.set(0, 0, 0);
+      pilot3d.group.rotation.set(0, 0, 0);
+      pilot3d.group.visible = true;
+    } else if (target === 'root') {
+      root.add(pilot3d.group);
+      pilot3d.group.visible = true;
+    } else {
+      root.add(pilot3d.group);
+      pilot3d.group.visible = false;
+    }
+  }
+
+  function setParkedCraftVisual(visual: CraftMountVisualLike | null): void {
+    if (disposed) return;
+    if (attachedParkedVisual === visual) return;
+    if (attachedParkedVisual && attachedParkedVisual.group.parent === root) {
+      root.remove(attachedParkedVisual.group);
+    }
+    // Caller retains ownership; never dispose parkedCraftVisual here.
+    attachedParkedVisual = visual;
+    if (attachedParkedVisual) {
+      root.add(attachedParkedVisual.group);
+    }
+  }
+
+  function disposeBiomeResources(): void {
+    if (waveSpray) {
+      waveSpray.dispose();
+      waveSpray = null;
+    }
+    for (let i = 0; i < biomeInstancedMeshes.length; i++) {
+      biomeInstancedMeshes[i].dispose();
+    }
+    biomeInstancedMeshes.length = 0;
+    for (let i = 0; i < biomeDisposables.length; i++) {
+      biomeDisposables[i].dispose();
+    }
+    biomeDisposables.length = 0;
+    currentDocksGroup = null;
+    currentPropsUpdate = null;
+    biomeGroup.clear();
+    hasSyncedWorld = false;
+  }
+
+  function syncWorld(
+    biome: TerrainBiomeId,
+    terrain: TerrainField,
+    climate: ClimateConfig,
+    docks: readonly LandingDockDef[],
+    propRuntime?: SpeederPropRuntime | null
+  ): void {
+    if (disposed) return;
+    disposeBiomeResources();
+
+    const rampsGroup = buildGroundRampsMesh(biome, terrain, climate, biomeDisposables);
+    const docksGroup = buildShoreDocksGroup(docks, climate, biomeDisposables);
+    const propsList = propRuntime ? propRuntime.props : getSpeederPropsForBiome(biome, terrain, climate);
+    const propsBuilt = buildSpeederPropsGroup(propsList, climate, biomeDisposables);
+    const spray = buildWaveCrestSpraySystem(320);
+
+    // Track InstancedMeshes owned by biome groups separately from waveSpray (which disposes its own mesh).
+    const collectInstanced = (grp: THREE.Object3D): void => {
+      grp.traverse((child) => {
+        if (child instanceof THREE.InstancedMesh) {
+          biomeInstancedMeshes.push(child);
+        }
+      });
+    };
+    collectInstanced(rampsGroup);
+    collectInstanced(docksGroup);
+    collectInstanced(propsBuilt.group);
+
+    biomeGroup.add(rampsGroup);
+    biomeGroup.add(docksGroup);
+    biomeGroup.add(propsBuilt.group);
+    biomeGroup.add(spray.mesh);
+
+    currentDocksGroup = docksGroup;
+    currentPropsUpdate = propsBuilt.update;
+    waveSpray = spray;
+    sprayEmitAccum = 0;
+    hasSyncedWorld = true;
+  }
+
+  function sampleSurfaceFloorY(
+    biome: TerrainBiomeId,
+    terrain: TerrainField,
+    climate: ClimateConfig,
+    x: number,
+    z: number,
+    simTime: number
+  ): number {
+    const rawGround = terrain.heightAt(x, z);
+    const groundY = Number.isFinite(rawGround) ? rawGround : 0;
+    const rawWater = terrain.waterHeightAt(x, z);
+    const fallbackWater =
+      rawWater > -900 ? rawWater : climate.waterLevel > -900 ? climate.waterLevel : -999;
+    if (fallbackWater > -900) {
+      sampleWaterSurface(biome, fallbackWater, x, z, simTime, undefined, waterSample);
+      const waveY = Number.isFinite(waterSample.waterY) ? waterSample.waterY : fallbackWater;
+      return Math.max(groundY, waveY);
+    }
+    return groundY;
+  }
+
+  function resetCamera(pos: Vec3, yaw: number): void {
+    if (disposed) return;
+    const px = finiteOr(pos.x, 0);
+    const py = finiteOr(pos.y, 0);
+    const pz = finiteOr(pos.z, 0);
+    const safeYaw = finiteOr(yaw, 0);
+    const backX = Math.sin(safeYaw);
+    const backZ = Math.cos(safeYaw);
+
+    camYawSmoothed = safeYaw;
+    camPos.x = px + backX * 6.0;
+    camPos.y = py + 2.4;
+    camPos.z = pz + backZ * 6.0;
+    camLookAt.x = px;
+    camLookAt.y = py + 1.2;
+    camLookAt.z = pz;
+    camFovDeg = BASE_FOV_DEG;
+    camInitialized = true;
+  }
+
+  function emitRiderSpray(
+    activePos: Vec3,
+    activeVel: Vec3,
+    yaw: number,
+    intensity: number,
+    isFoil: boolean,
+    dt: number
+  ): void {
+    if (!waveSpray || dt <= 0 || intensity <= 0.12) return;
+    const rate = clamp(intensity * (isFoil ? 42 : 52), 0, 75);
+    sprayEmitAccum += rate * dt;
+    let emitted = 0;
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const rightX = cosY;
+    const rightZ = -sinY;
+    const colorHex = isFoil ? WATER_SPRAY_HEX_FOIL : WATER_SPRAY_HEX_BOARD;
+
+    while (sprayEmitAccum >= 1 && emitted < 6) {
+      sprayEmitAccum -= 1;
+      emitted++;
+      const side = emitted % 2 === 0 ? 1 : -1;
+      const spread = 0.25 + ((emitted * 0.37) % 0.65);
+      sprayPos.x = activePos.x + sinY * 0.85 + rightX * side * (isFoil ? 0.28 : 0.42);
+      sprayPos.y = activePos.y - (isFoil ? 0.25 : 0.38);
+      sprayPos.z = activePos.z + cosY * 0.85 + rightZ * side * (isFoil ? 0.28 : 0.42);
+
+      sprayVel.x = -activeVel.x * 0.15 + rightX * side * (1.2 + spread * 1.4);
+      sprayVel.y = 1.15 + intensity * 2.1 + spread * 0.7;
+      sprayVel.z = -activeVel.z * 0.15 + rightZ * side * (1.2 + spread * 1.4);
+
+      waveSpray.emit(sprayPos, sprayVel, clamp(intensity * 0.72, 0.18, 0.75), colorHex);
+    }
+  }
+
+  function update(params: SpeederSceneUpdateParams, camOut: SpeederSceneCameraOut): void {
+    if (disposed) {
+      camOut.active = false;
+      return;
+    }
+
+    const safeDt = clamp(finiteOr(params.dt, 0.016), 0, 0.1);
+    const safeTime = finiteOr(params.simTime, 0);
+
+    if (params.parkedCraftVisual !== undefined) {
+      setParkedCraftVisual(params.parkedCraftVisual ?? null);
+    }
+
+    if (params.tierAccentHex !== lastTierAccentHex) {
+      lastTierAccentHex = params.tierAccentHex;
+      pilot3d.setTierAccent(params.tierAccentHex);
+    }
+
+    // Lazily ensure biome environment exists if caller forgot initial syncWorld.
+    if (!hasSyncedWorld) {
+      syncWorld(params.biome, params.terrain, params.climate, params.docks, params.propRuntime);
+    }
+
+    // Sample ambient wind at active craft/camera focus for waving windsocks and buoys.
+    const trans = params.transition;
+    const isTransitioning = Boolean(trans.active || params.mode === 'boarding');
+    const windProbeX =
+      params.mode === 'windsurf'
+        ? params.windsurf.pos.x
+        : params.mode === 'hoverboard'
+          ? params.hoverboard.pos.x
+          : trans.pilotWorldPos.x;
+    const windProbeZ =
+      params.mode === 'windsurf'
+        ? params.windsurf.pos.z
+        : params.mode === 'hoverboard'
+          ? params.hoverboard.pos.z
+          : trans.pilotWorldPos.z;
+    sampleWaterSurface(
+      params.biome,
+      params.climate.waterLevel > -900 ? params.climate.waterLevel : 0,
+      windProbeX,
+      windProbeZ,
+      safeTime,
+      undefined,
+      waterSample
+    );
+    windScratch.x = waterSample.windVec.x;
+    windScratch.y = 0;
+    windScratch.z = waterSample.windVec.z;
+
+    if (currentDocksGroup) {
+      updateShoreDocks(currentDocksGroup, safeTime, windScratch.x, windScratch.z);
+    }
+    if (currentPropsUpdate) {
+      currentPropsUpdate(safeTime, windScratch);
+    }
+
+    const hoverAlpha = clamp(finiteOr(params.hoverDeployAlpha, params.mode === 'hoverboard' ? 1 : 0), 0, 1);
+    const rigAlpha = clamp(finiteOr(params.windsurfRigRaiseAlpha, params.mode === 'windsurf' ? 1 : 0), 0, 1);
+    const magFlash = clamp(finiteOr(params.magFlashPulse, 0), 0, 1);
+
+    // Update parked aircraft mount visual cleanly (never double-disposed).
+    if (attachedParkedVisual) {
+      const showParked = isTransitioning || params.mode === 'hoverboard' || params.mode === 'windsurf';
+      attachedParkedVisual.group.visible = showParked;
+      if (showParked) {
+        if (isTransitioning) {
+          attachedParkedVisual.updateTransition(trans, safeDt, safeTime);
+        } else {
+          const pPos = isFiniteVec3(params.parkedCraftPos)
+            ? params.parkedCraftPos
+            : trans.parkedCraftPos;
+          const pYaw = finiteOr(params.parkedCraftYaw, trans.parkedCraftYaw);
+          const pOnWater = params.parkedOnWater ?? trans.parkedOnWater;
+          attachedParkedVisual.setParkedPose(
+            pPos,
+            pYaw,
+            Math.max(0.25, clamp(trans.canopyOpen, 0, 1)),
+            clamp(trans.rampDeploy, 0, 1),
+            pOnWater
+          );
+        }
+      }
+    }
+
+    // Pure aircraft flight mode: hide speeders, pilot, and release external camera override.
+    if (params.mode === 'aircraft' && !isTransitioning) {
+      hoverboardVisual.group.visible = false;
+      windsurfVisual.group.visible = false;
+      attachPilot('none');
+      if (waveSpray) {
+        waveSpray.update(safeDt, safeTime);
+      }
+      camInitialized = false;
+      camOut.active = false;
+      return;
+    }
+
+    // ── Active Speeder / Transition Visuals & 3D Pilot Rig ──────────────────
+    let showHover = false;
+    let showWindsurf = false;
+    let pilotPose: Pilot3DPoseKind = 'standing_idle';
+
+    if (isTransitioning) {
+      showHover =
+        hoverAlpha > 0.008 &&
+        (trans.toMode === 'hoverboard' || trans.fromMode === 'hoverboard' || params.hoverboard.active);
+      showWindsurf =
+        rigAlpha > 0.008 &&
+        (trans.toMode === 'windsurf' || trans.fromMode === 'windsurf' || params.windsurf.active);
+
+      attachPilot('root');
+      pilot3d.group.position.set(
+        finiteOr(trans.pilotWorldPos.x, 0),
+        finiteOr(trans.pilotWorldPos.y, 0),
+        finiteOr(trans.pilotWorldPos.z, 0)
+      );
+      pilot3d.group.rotation.set(0, finiteOr(trans.pilotYaw, 0), 0);
+      pilotPose = trans.pilotPose;
+
+      pilotPoseParams.leanX = 0;
+      pilotPoseParams.leanZ = 0;
+      pilotPoseParams.crouch = trans.pilotPose === 'boarding_climb' ? 0.35 : 0.05;
+      pilotPoseParams.armReach = trans.pilotPose === 'boarding_climb' ? 0.65 : 0.1;
+      pilotPoseParams.sailSide = 1;
+      pilotPoseParams.windPull = 0;
+      pilotPoseParams.walkPhase = safeTime * 5.2;
+      pilotPoseParams.breathRateHz = 0.34;
+      pilotPoseParams.agsmActive = Boolean(params.agsmActive || magFlash > 0.15);
+      pilotPoseParams.boostLevel = magFlash * 0.6;
+      pilotPoseParams.airborne = false;
+      pilotPoseParams.tierAccentHex = params.tierAccentHex;
+    } else if (params.mode === 'hoverboard') {
+      const hb = params.hoverboard;
+      showHover = hoverAlpha > 0.008;
+      attachPilot('hoverboard');
+      pilotPose = 'hoverboard_stance';
+
+      const speed = Math.hypot(hb.vel.x, hb.vel.y, hb.vel.z);
+      const speedNorm = clamp(speed / 36, 0, 1);
+      pilotPoseParams.leanX = clamp(hb.carveAngle, -1, 1);
+      pilotPoseParams.leanZ = clamp(hb.pitch * 1.4 - hb.boostLevel * 0.35, -1, 1);
+      pilotPoseParams.crouch = clamp(
+        0.18 + Math.abs(hb.carveAngle) * 0.32 + hb.boostLevel * 0.3 + hb.charge * 0.22,
+        0,
+        1
+      );
+      pilotPoseParams.armReach = clamp(0.15 + speedNorm * 0.25, 0, 1);
+      pilotPoseParams.sailSide = 1;
+      pilotPoseParams.windPull = 0;
+      pilotPoseParams.walkPhase = 0;
+      pilotPoseParams.breathRateHz = 0.28 + speedNorm * 0.22;
+      pilotPoseParams.agsmActive = Boolean(params.agsmActive || magFlash > 0.2);
+      pilotPoseParams.boostLevel = clamp(Math.max(hb.boostLevel, magFlash * 0.75), 0, 1);
+      pilotPoseParams.airborne = !hb.grounded && hb.airtimeSec > 0.12;
+      pilotPoseParams.tierAccentHex = params.tierAccentHex;
+
+      if (hb.isOverWater && hb.hoverHeightM < 2.2 && hb.airtimeSec < 0.25) {
+        emitRiderSpray(hb.pos, hb.vel, hb.yaw, hb.sprayIntensity, false, safeDt);
+      }
+    } else if (params.mode === 'windsurf') {
+      const ws = params.windsurf;
+      showWindsurf = true;
+      attachPilot('windsurf');
+      pilotPose = 'windsurf_stance';
+
+      const speed = Math.hypot(ws.vel.x, ws.vel.y, ws.vel.z);
+      const speedNorm = clamp(speed / 30, 0, 1);
+      const sailSide = ws.sailAngleRad >= 0 ? -1 : 1;
+      pilotPoseParams.leanX = clamp(-ws.heelRad * 1.6, -1, 1);
+      pilotPoseParams.leanZ = clamp(ws.pitchRad * 1.2, -1, 1);
+      pilotPoseParams.crouch = clamp(0.16 + speedNorm * 0.25 + (ws.foiling ? 0.12 : 0), 0, 1);
+      pilotPoseParams.armReach = clamp(0.55 + clamp(ws.apparentWindSpeed / 24, 0, 0.45), 0, 1);
+      pilotPoseParams.sailSide = sailSide;
+      pilotPoseParams.windPull = clamp(ws.apparentWindSpeed / 22, 0, 1);
+      pilotPoseParams.walkPhase = 0;
+      pilotPoseParams.breathRateHz = 0.28 + speedNorm * 0.24;
+      pilotPoseParams.agsmActive = Boolean(params.agsmActive || ws.jibing || magFlash > 0.2);
+      pilotPoseParams.boostLevel = clamp(Math.max(ws.boostLevel, magFlash * 0.75), 0, 1);
+      pilotPoseParams.airborne = ws.airtimeSec > 0.12;
+      pilotPoseParams.tierAccentHex = params.tierAccentHex;
+
+      if (ws.isOverWater && ws.airtimeSec < 0.2) {
+        emitRiderSpray(
+          ws.pos,
+          ws.vel,
+          ws.headingRad,
+          ws.sprayIntensity + (ws.foiling ? 0.22 : 0),
+          true,
+          safeDt
+        );
+      }
+    }
+
+    if (showHover) {
+      hoverboardVisual.setDeployAlpha(Math.max(0.01, hoverAlpha));
+      hoverboardVisual.update(params.hoverboard, safeDt, safeTime);
+      hoverboardVisual.group.visible = true;
+    } else {
+      hoverboardVisual.group.visible = false;
+    }
+
+    if (showWindsurf) {
+      windsurfVisual.setRigRaiseAlpha(rigAlpha);
+      windsurfVisual.update(params.windsurf, safeDt, safeTime);
+      windsurfVisual.group.visible = true;
+    } else {
+      windsurfVisual.group.visible = false;
+    }
+
+    if (currentPilotMount !== 'none') {
+      pilot3d.update(pilotPose, pilotPoseParams, safeDt, safeTime);
+    }
+
+    if (waveSpray) {
+      waveSpray.update(safeDt, safeTime);
+    }
+
+    // ── Zero-GC Camera Solver ───────────────────────────────────────────────
+    camOut.active = true;
+
+    if (isTransitioning) {
+      const tPos = trans.cameraPos;
+      const tLook = trans.cameraLookAt;
+      const followAlpha = camInitialized ? 1 - Math.exp(-14 * safeDt) : 1;
+      camPos.x = lerpNum(camPos.x, finiteOr(tPos.x, camPos.x), followAlpha);
+      camPos.y = lerpNum(camPos.y, finiteOr(tPos.y, camPos.y), followAlpha);
+      camPos.z = lerpNum(camPos.z, finiteOr(tPos.z, camPos.z), followAlpha);
+      camLookAt.x = lerpNum(camLookAt.x, finiteOr(tLook.x, camLookAt.x), followAlpha);
+      camLookAt.y = lerpNum(camLookAt.y, finiteOr(tLook.y, camLookAt.y), followAlpha);
+      camLookAt.z = lerpNum(camLookAt.z, finiteOr(tLook.z, camLookAt.z), followAlpha);
+
+      const transFloorY = sampleSurfaceFloorY(
+        params.biome,
+        params.terrain,
+        params.climate,
+        camPos.x,
+        camPos.z,
+        safeTime
+      );
+      if (camPos.y < transFloorY + 0.5) {
+        camPos.y = transFloorY + 0.5;
+      }
+      camFovDeg = lerpNum(camFovDeg, BASE_FOV_DEG, camInitialized ? 1 - Math.exp(-7 * safeDt) : 1);
+      camInitialized = true;
+    } else {
+      const isWindsurf = params.mode === 'windsurf';
+      const activePos = isWindsurf ? params.windsurf.pos : params.hoverboard.pos;
+      const activeVel = isWindsurf ? params.windsurf.vel : params.hoverboard.vel;
+      const activeYaw = isWindsurf ? params.windsurf.headingRad : params.hoverboard.yaw;
+      const activeBoost = isWindsurf ? params.windsurf.boostLevel : params.hoverboard.boostLevel;
+      const activeAirtime = isWindsurf ? params.windsurf.airtimeSec : params.hoverboard.airtimeSec;
+      const activeSpeed = Math.hypot(activeVel.x, activeVel.y, activeVel.z);
+      const yawOffset = finiteOr(params.cameraYawOffset, 0);
+
+      const px = finiteOr(activePos.x, 0);
+      const py = finiteOr(activePos.y, 0);
+      const pz = finiteOr(activePos.z, 0);
+
+      const yawBlend = camInitialized ? 1 - Math.exp(-10.0 * safeDt) : 1;
+      camYawSmoothed = lerpAngleRad(camYawSmoothed, finiteOr(activeYaw, 0), yawBlend);
+
+      const camAngle =
+        params.cameraMode === 'orbit'
+          ? camYawSmoothed + (yawOffset !== 0 ? yawOffset : safeTime * 0.28)
+          : camYawSmoothed + yawOffset;
+
+      // Forward is (-sin(yaw), 0, -cos(yaw)); trailing aft is (+sin(yaw), 0, +cos(yaw)).
+      const backX = Math.sin(camAngle);
+      const backZ = Math.cos(camAngle);
+      const rightX = Math.cos(camAngle);
+      const rightZ = -Math.sin(camAngle);
+
+      let dist = isWindsurf ? 7.2 : 5.0;
+      let height = isWindsurf ? 2.85 : 2.05;
+      let side = 0;
+      let lookAhead = isWindsurf ? 5.2 : 4.8;
+      let lookY = isWindsurf ? 2.05 : 1.12;
+
+      if (params.cameraMode === 'low_action') {
+        dist = (isWindsurf ? 6.2 : 4.15) + activeBoost * 0.55;
+        height = isWindsurf ? 1.85 : 1.3;
+        side = isWindsurf
+          ? (params.windsurf.sailAngleRad >= 0 ? -1.4 : 1.4)
+          : clamp(-params.hoverboard.carveAngle * 0.85, -1.1, 1.1) + 0.6;
+        lookAhead = isWindsurf ? 6.6 : 6.0;
+        lookY = isWindsurf ? 1.9 : 0.95;
+      } else if (params.cameraMode === 'orbit') {
+        dist = isWindsurf ? 8.2 : 5.4;
+        height = isWindsurf ? 3.0 : 2.2;
+        side = 0;
+        lookAhead = 0.0;
+        lookY = isWindsurf ? 2.05 : 1.05;
+      } else {
+        // Default chase mode pulls back subtly with boost while keeping rider & rig hero-sized.
+        dist += activeBoost * (isWindsurf ? 0.75 : 0.65);
+      }
+
+      targetCamPos.x = px + backX * dist + rightX * side;
+      targetCamPos.y = py + height;
+      targetCamPos.z = pz + backZ * dist + rightZ * side;
+
+      const fwdX = -Math.sin(camYawSmoothed);
+      const fwdZ = -Math.cos(camYawSmoothed);
+      targetCamLookAt.x = px + fwdX * lookAhead;
+      targetCamLookAt.y = py + lookY;
+      targetCamLookAt.z = pz + fwdZ * lookAhead;
+
+      const posAlpha = camInitialized ? 1 - Math.exp(-18.0 * safeDt) : 1;
+      const lookAlpha = camInitialized ? 1 - Math.exp(-22.0 * safeDt) : 1;
+      camPos.x = lerpNum(camPos.x, targetCamPos.x, posAlpha);
+      camPos.y = lerpNum(camPos.y, targetCamPos.y, posAlpha);
+      camPos.z = lerpNum(camPos.z, targetCamPos.z, posAlpha);
+      camLookAt.x = lerpNum(camLookAt.x, targetCamLookAt.x, lookAlpha);
+      camLookAt.y = lerpNum(camLookAt.y, targetCamLookAt.y, lookAlpha);
+      camLookAt.z = lerpNum(camLookAt.z, targetCamLookAt.z, lookAlpha);
+
+      // Hard-clamp world-space spring lag so boosted 70-110 m/s runs keep the rider crisp & hero-sized.
+      const lagX = camPos.x - targetCamPos.x;
+      const lagZ = camPos.z - targetCamPos.z;
+      const lagHoriz = Math.hypot(lagX, lagZ);
+      if (lagHoriz > CAM_MAX_LAG_HORIZ_M) {
+        const scale = CAM_MAX_LAG_HORIZ_M / lagHoriz;
+        camPos.x = targetCamPos.x + lagX * scale;
+        camPos.z = targetCamPos.z + lagZ * scale;
+      }
+      const lagY = camPos.y - targetCamPos.y;
+      if (Math.abs(lagY) > CAM_MAX_LAG_VERT_M) {
+        camPos.y = targetCamPos.y + Math.sign(lagY) * CAM_MAX_LAG_VERT_M;
+      }
+
+      const lookLagX = camLookAt.x - targetCamLookAt.x;
+      const lookLagZ = camLookAt.z - targetCamLookAt.z;
+      const lookLagHoriz = Math.hypot(lookLagX, lookLagZ);
+      if (lookLagHoriz > CAM_LOOK_MAX_LAG_HORIZ_M) {
+        const scale = CAM_LOOK_MAX_LAG_HORIZ_M / lookLagHoriz;
+        camLookAt.x = targetCamLookAt.x + lookLagX * scale;
+        camLookAt.z = targetCamLookAt.z + lookLagZ * scale;
+      }
+      const lookLagY = camLookAt.y - targetCamLookAt.y;
+      if (Math.abs(lookLagY) > CAM_LOOK_MAX_LAG_VERT_M) {
+        camLookAt.y = targetCamLookAt.y + Math.sign(lookLagY) * CAM_LOOK_MAX_LAG_VERT_M;
+      }
+
+      // Strict terrain / water clearance floor (>= effectiveSurfaceY + 1.2 m).
+      const floorY = sampleSurfaceFloorY(
+        params.biome,
+        params.terrain,
+        params.climate,
+        camPos.x,
+        camPos.z,
+        safeTime
+      );
+      const minY = floorY + CAM_MIN_SURFACE_CLEARANCE_M;
+      if (camPos.y < minY) {
+        camPos.y = minY;
+      }
+
+      // Dynamic FOV boost: 64° -> 78° during speeder boost / airtime / top speed.
+      const airborneBonus = activeAirtime > 0.14 ? 3.0 : 0;
+      const speedBonus = clamp(activeSpeed / 52, 0, 1) * 3.5;
+      const targetFov = clamp(
+        BASE_FOV_DEG + activeBoost * 9.5 + airborneBonus + speedBonus,
+        BASE_FOV_DEG,
+        MAX_FOV_DEG
+      );
+      camFovDeg = lerpNum(
+        camFovDeg,
+        targetFov,
+        camInitialized ? 1 - Math.exp(-6.5 * safeDt) : 1
+      );
+      camInitialized = true;
+    }
+
+    camOut.pos.x = camPos.x;
+    camOut.pos.y = camPos.y;
+    camOut.pos.z = camPos.z;
+    camOut.lookAt.x = camLookAt.x;
+    camOut.lookAt.y = camLookAt.y;
+    camOut.lookAt.z = camLookAt.z;
+    camOut.fovDeg = camFovDeg;
+  }
+
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+
+    if (attachedParkedVisual && attachedParkedVisual.group.parent === root) {
+      root.remove(attachedParkedVisual.group);
+    }
+    attachedParkedVisual = null;
+
+    disposeBiomeResources();
+    hoverboardVisual.dispose();
+    windsurfVisual.dispose();
+    pilot3d.dispose();
+
+    root.clear();
+    if (root.parent) {
+      root.parent.remove(root);
+    }
+  }
+
+  return {
+    root,
+    syncWorld,
+    setParkedCraftVisual,
+    update,
+    resetCamera,
+    dispose,
+  };
+}

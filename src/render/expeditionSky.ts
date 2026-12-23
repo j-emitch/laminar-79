@@ -77,7 +77,6 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
   const uniforms = {
     uBlend: { value: 0 }, uProgress: { value: 0 }, uTime: { value: 0 },
     uDirection: { value: 0 }, uOpposite: { value: 0 }, uArrival: { value: 0 },
-    uNorth: { value: new THREE.Color() }, uSouth: { value: new THREE.Color() },
     uNorthLand: { value: new THREE.Color() }, uSouthLand: { value: new THREE.Color() },
     uNorthType: { value: 0 }, uSouthType: { value: 0 },
     uAir: { value: new THREE.Color(sim.climate.config.skyHorizonHex) },
@@ -105,7 +104,7 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
     fragmentShader: `
       varying vec3 ray;
       uniform float uBlend, uProgress, uTime, uDirection, uOpposite, uArrival;
-      uniform vec3 uNorth, uSouth, uNorthLand, uSouthLand, uAir;
+      uniform vec3 uNorthLand, uSouthLand, uAir;
       uniform float uNorthType, uSouthType;
       uniform float uBeaconCount;
       uniform vec3 uBeaconDirs[${MAX_ORBITAL_BEACONS}];
@@ -535,10 +534,8 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       const inbound = sim.passage.inbound;
       const a = inbound && inboundSign < 0 ? curWorld : curNorth;
       const b = inbound && inboundSign > 0 ? curWorld : curSouth;
-      uniforms.uNorth.value.setHex(surfaces[a][0]);
       uniforms.uNorthLand.value.setHex(surfaces[a][1]);
       uniforms.uNorthType.value = WORLD_TYPE_INDEX[a];
-      uniforms.uSouth.value.setHex(surfaces[b][0]);
       uniforms.uSouthLand.value.setHex(surfaces[b][1]);
       uniforms.uSouthType.value = WORLD_TYPE_INDEX[b];
       const n = motion.north.update(f.destination === curNorth ? f.transit : 0, sim.simTime);

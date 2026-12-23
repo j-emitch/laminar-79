@@ -290,6 +290,7 @@ export function computeSasAugmentation(craft: AircraftState, alpha: number, qBod
 export class BladeElementAero implements AeroModel {
   private readonly maxThrust = CRAFT_SPECS.sol_drifter.maxThrust;
   private readonly _lawAug = createFlightLawAugmentation();
+  private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
 
   public computeWrench(
     craft: AircraftState,
@@ -630,6 +631,15 @@ export class BladeElementAero implements AeroModel {
       1
     );
 
+    this._coandaBuf[0] = stripSepArr[0];
+    this._coandaBuf[1] = stripSepArr[1];
+    this._coandaBuf[2] = stripSepArr[2];
+    this._coandaBuf[3] = sepX;
+    this._coandaBuf[4] = sepX;
+    this._coandaBuf[5] = stripSepArr[3];
+    this._coandaBuf[6] = stripSepArr[4];
+    this._coandaBuf[7] = stripSepArr[5];
+
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
       poweredWorld: qRotateVec(craft.quat, vec3(0, 0, -thrust)),
@@ -644,16 +654,7 @@ export class BladeElementAero implements AeroModel {
       separationX: sepX,
       stallMargin,
       buffet,
-      coandaSectors: [
-        stripSepArr[0],
-        stripSepArr[1],
-        stripSepArr[2],
-        sepX,
-        sepX,
-        stripSepArr[3],
-        stripSepArr[4],
-        stripSepArr[5],
-      ],
+      coandaSectors: this._coandaBuf,
       sculptRingTriggered: false,
       machNumber,
       speedOfSound,
@@ -685,6 +686,7 @@ export class CoandaRadialAero implements AeroModel {
   private readonly maxJetThrust = CRAFT_SPECS.velvet_saucer.maxThrust; // N total radial jet momentum flux at full throttle
   private readonly rotorAngMomentum = 1650; // kg*m^2/s (creates authentic Avrocar precession!)
   private readonly _lawAug = createFlightLawAugmentation();
+  private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
 
   public computeWrench(
     craft: AircraftState,
@@ -757,7 +759,7 @@ export class CoandaRadialAero implements AeroModel {
     const verticalCushionScale = 0.38 + 0.62 * hoverTransition;
     let avgAttach = 0;
     let coandaLiftTotal = 0;
-    const sectors: number[] = [];
+    const sectors = this._coandaBuf;
 
     for (let k = 0; k < this.numSectors; k++) {
       // Sector angle: k=0 is nose (-Z), rotating clockwise around +Y
@@ -793,7 +795,7 @@ export class CoandaRadialAero implements AeroModel {
       }
       const nextAtt = clamp(prevAtt + (targetAtt - prevAtt) * (1 - Math.exp(-dt / 0.11)), 0.12, 1.0);
       craft._coandaAttachment[k] = nextAtt;
-      sectors.push(nextAtt);
+      sectors[k] = nextAtt;
       avgAttach += nextAtt;
 
       if (sectorJet > 0) {
@@ -967,6 +969,7 @@ export class PlasmaSheathAero implements AeroModel {
   private readonly maxThrust = CRAFT_SPECS.stardust.maxThrust; // N
   private sculptCooldown = 0;
   private readonly _lawAug = createFlightLawAugmentation();
+  private readonly _coandaBuf: number[] = [1, 1, 1, 1, 1, 1, 1, 1];
 
   public computeWrench(
     craft: AircraftState,
@@ -1117,6 +1120,15 @@ export class PlasmaSheathAero implements AeroModel {
     const buffet = clamp((1 - Math.min(leftWingSepX, rightWingSepX)) * 0.65 + centerFlow.turbulence * 0.35, 0, 1);
     const stallMargin = clamp(sepX * (1 - clamp(Math.abs(alpha) / 0.62, 0, 0.45)), 0, 1);
 
+    this._coandaBuf[0] = sepX;
+    this._coandaBuf[1] = sepX;
+    this._coandaBuf[2] = sepX;
+    this._coandaBuf[3] = sepX;
+    this._coandaBuf[4] = sepX;
+    this._coandaBuf[5] = sepX;
+    this._coandaBuf[6] = sepX;
+    this._coandaBuf[7] = sepX;
+
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
       poweredWorld: qRotateVec(craft.quat, poweredBody),
@@ -1131,7 +1143,7 @@ export class PlasmaSheathAero implements AeroModel {
       separationX: sepX,
       stallMargin,
       buffet,
-      coandaSectors: Array(8).fill(sepX),
+      coandaSectors: this._coandaBuf,
       sculptRingTriggered,
       machNumber,
       speedOfSound,

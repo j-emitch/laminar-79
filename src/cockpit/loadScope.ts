@@ -157,8 +157,8 @@ export class LoadScope {
     ctx.textAlign = 'left';
     ctx.fillStyle = '#03131b';
     ctx.fillRect(0, 21, 512, 299);
-    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, 35, gold, 233);
-    label('SEAT ' + seat.toFixed(1) + 'g', 267, 60, 35, data.overload ? red : cyan, 231);
+    label('HULL ' + hull.toFixed(1) + 'g', 16, 64, 28, gold, 232);
+    label('SEAT ' + seat.toFixed(1) + 'g', 267, 64, 28, data.overload ? red : cyan, 229);
 
     const y = (g: number) => 124 - clamp(g, -16, 16) * 3.25;
     // Translucent safe physiological envelope (-2.6g .. +7.5g)
@@ -251,21 +251,37 @@ export class LoadScope {
         label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
       }
 
-      // Upper-right thermal / chain / Karman context
+      // Upper-margin telemetry strip (y=38 <= 64, cleanly above HULL/SEAT y=64 and plot y=70..178)
       if (flight) {
         const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
         const chain = flight.flowChain ?? 0;
         if (heat > 0.12) {
-          label(`HEAT ${Math.round(heat * 100)}%`, 358, 94, 22, heat > 0.55 ? red : gold, 134);
+          label(`HEAT ${Math.round(heat * 100)}%`, 16, 38, 16, heat > 0.55 ? red : gold, 108);
           ctx.fillStyle = 'rgba(255, 88, 144, 0.22)';
-          ctx.fillRect(358, 99, 132, 5);
+          ctx.fillRect(114, 30, 86, 5);
           ctx.fillStyle = heat > 0.65 ? '#ff5890' : heat > 0.35 ? amber : gold;
-          ctx.fillRect(358, 99, 132 * heat, 5);
+          ctx.fillRect(114, 30, 86 * heat, 5);
         } else if (chain >= 1) {
-          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 362, 96, 22, cyan, 136);
+          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 38, 16, cyan, 128);
         } else if (flight.karmanAltitudeM != null && data.air) {
-          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 356, 96, 20, '#9eefff', 142);
+          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 38, 16, '#9eefff', 148);
         }
+      }
+
+      // Upper-margin right Karman % & atmospheric layer context chip (y=38 <= 64)
+      const karmanPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1) * 100);
+      if (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12) {
+        const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');
+        ctx.textAlign = 'right';
+        label(
+          `KRM ${karmanPct}% · ${layerTag}`,
+          496,
+          38,
+          15,
+          karmanPct >= 95 ? gold : '#9eefff',
+          176
+        );
+        ctx.textAlign = 'left';
       }
 
       // Bottom-left motorSteadiness warning pill when pilot steadiness degrades
@@ -305,22 +321,6 @@ export class LoadScope {
         ctx.strokeRect(px + 1, 153, 86, 19);
         ctx.textAlign = 'center';
         label('CLEAN', px + 44, 168, 16, '#ccffea', 80);
-        ctx.textAlign = 'left';
-      }
-
-      // Bottom-right Karman % & atmospheric layer context chip
-      const karmanPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1) * 100);
-      if (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12) {
-        const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');
-        ctx.textAlign = 'right';
-        label(
-          `KRM ${karmanPct}% · ${layerTag}`,
-          490,
-          170,
-          15,
-          karmanPct >= 95 ? gold : '#9eefff',
-          156
-        );
         ctx.textAlign = 'left';
       }
     }

@@ -538,8 +538,10 @@ export class FlowField {
       turbulence = Math.max(turbulence, prox * 0.22);
     }
 
-    // Evaluate thermal updraft telemetry (and arid desert convective swirl amplification)
+    // Evaluate thermal updraft telemetry (and arid desert / volcanic caldera convective swirl amplification)
     const isAridDesert = climate?.config.id === 'arid_desert';
+    const isVolcanicCaldera = climate?.config.id === 'volcanic_caldera';
+    const isSuperheated = isAridDesert || isVolcanicCaldera;
     for (const th of this.thermals) {
       if (pos.y < th.baseY || pos.y > th.topY) continue;
       const dx = pos.x - th.x;
@@ -550,12 +552,14 @@ export class FlowField {
         const hNorm = clamp((pos.y - th.baseY) / Math.max(1, th.topY - th.baseY), 0, 1);
         const verticalEnv = Math.sin(hNorm * Math.PI);
         let colUpdraft = th.peakUpdraft * radial * verticalEnv;
-        if (isAridDesert) {
-          // Strengthen thermal convective swirl & updraft over superheated desert sand
-          vel.x += (-dz / (th.radius + 1)) * 1.15 * radial * verticalEnv;
-          vel.z += (dx / (th.radius + 1)) * 1.15 * radial * verticalEnv;
-          vel.y += 0.16 * colUpdraft;
-          colUpdraft *= 1.16;
+        if (isSuperheated) {
+          // Strengthen thermal convective swirl & updraft over superheated desert sand or geothermal caldera
+          const swirlGain = isVolcanicCaldera ? 1.35 : 1.15;
+          const updraftBoost = isVolcanicCaldera ? 0.2 : 0.16;
+          vel.x += (-dz / (th.radius + 1)) * swirlGain * radial * verticalEnv;
+          vel.z += (dx / (th.radius + 1)) * swirlGain * radial * verticalEnv;
+          vel.y += updraftBoost * colUpdraft;
+          colUpdraft *= 1 + updraftBoost;
         }
         thermalUpdraft = Math.max(thermalUpdraft, colUpdraft);
       }

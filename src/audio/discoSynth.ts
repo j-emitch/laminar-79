@@ -3,6 +3,7 @@ import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import { instruments } from '../cockpit/flightInstruments';
 import type { AircraftState, SimSignals } from '../sim/types';
+import type { VehicleMode } from '../sim/vehicleMode';
 
 export interface FlightAcousticsContext {
   craft?: AircraftState;
@@ -151,6 +152,25 @@ export class DiscoSynthAudio {
   private biomeTexFilter: BiquadFilterNode | null = null;
   private biomeTexPanner: StereoPannerNode | null = null;
   private biomeTexGain: GainNode | null = null;
+
+  // --- Amphibious Speeder Synthesis Bus (dry direct to masterGain, bypasses pressurized cabinConvolver) ---
+  private speederBus: GainNode | null = null;
+  private hbHumOsc1: OscillatorNode | null = null;
+  private hbHumOsc2: OscillatorNode | null = null;
+  private hbHumFilter: BiquadFilterNode | null = null;
+  private hbHumGain: GainNode | null = null;
+  private hbCarveFilter: BiquadFilterNode | null = null;
+  private hbCarveGain: GainNode | null = null;
+  private wsSailFilter: BiquadFilterNode | null = null;
+  private wsSailGain: GainNode | null = null;
+  private wsFoilFilter: BiquadFilterNode | null = null;
+  private wsFoilOsc: OscillatorNode | null = null;
+  private wsFoilGain: GainNode | null = null;
+  private speederPersistentSources: AudioScheduledSourceNode[] = [];
+  private speederPersistentNodes: AudioNode[] = [];
+  private lastSpeederTrickTime = -10;
+  private lastMountFoleyTime = -10;
+  private lastPropHitTime = -10;
 
   // --- Pre-allocated 5s Decorrelated Noise Buffers & Short Foley Buffers (zero runtime churn) ---
   private brownNoiseBuf: AudioBuffer | null = null;
@@ -1093,6 +1113,105 @@ export class DiscoSynthAudio {
     avionicsOsc.start();
     avionicsSubOsc.start();
 
+    // Amphibious Speeder dry bus (direct to masterGain so external speeder rides bypass cockpit cabinConvolver)
+    const speederBus = ctx.createGain();
+    speederBus.gain.value = 1.0;
+    speederBus.connect(master);
+    this.speederBus = speederBus;
+    this.speederPersistentNodes.push(speederBus);
+
+    // Hoverboard Coandă mag-lev harmonic hum (sine + triangle fifth -> lowpass -> gain)
+    const hbHumOsc1 = ctx.createOscillator();
+    hbHumOsc1.type = 'sine';
+    hbHumOsc1.frequency.value = 96;
+    const hbHumOsc2 = ctx.createOscillator();
+    hbHumOsc2.type = 'triangle';
+    hbHumOsc2.frequency.value = 144;
+    const hbHumOsc2Mix = ctx.createGain();
+    hbHumOsc2Mix.gain.value = 0.34;
+    const hbHumFilter = ctx.createBiquadFilter();
+    hbHumFilter.type = 'lowpass';
+    hbHumFilter.frequency.value = 420;
+    hbHumFilter.Q.value = 2.4;
+    const hbHumGain = ctx.createGain();
+    hbHumGain.gain.value = 0.0001;
+    hbHumOsc1.connect(hbHumFilter);
+    hbHumOsc2.connect(hbHumOsc2Mix);
+    hbHumOsc2Mix.connect(hbHumFilter);
+    hbHumFilter.connect(hbHumGain);
+    hbHumGain.connect(speederBus);
+    hbHumOsc1.start();
+    hbHumOsc2.start();
+
+    // Hoverboard edge-carve bandpass air/ground whoosh
+    const hbCarveSrc = this.createLoopSource(ctx, pinkBuf, 0.91);
+    const hbCarveFilter = ctx.createBiquadFilter();
+    hbCarveFilter.type = 'bandpass';
+    hbCarveFilter.frequency.value = 520;
+    hbCarveFilter.Q.value = 3.1;
+    const hbCarveGain = ctx.createGain();
+    hbCarveGain.gain.value = 0.0001;
+    hbCarveSrc.connect(hbCarveFilter);
+    hbCarveFilter.connect(hbCarveGain);
+    hbCarveGain.connect(speederBus);
+
+    // Windsurf sail-wind whistle (high-Q pink noise bandpass)
+    const wsSailSrc = this.createLoopSource(ctx, pinkBuf, 2.37);
+    const wsSailFilter = ctx.createBiquadFilter();
+    wsSailFilter.type = 'bandpass';
+    wsSailFilter.frequency.value = 780;
+    wsSailFilter.Q.value = 4.2;
+    const wsSailGain = ctx.createGain();
+    wsSailGain.gain.value = 0.0001;
+    wsSailSrc.connect(wsSailFilter);
+    wsSailFilter.connect(wsSailGain);
+    wsSailGain.connect(speederBus);
+
+    // Windsurf hydrofoil water hiss + subtle singing foil lift harmonic
+    const wsFoilSrc = this.createLoopSource(ctx, whiteBuf, 1.13);
+    const wsFoilFilter = ctx.createBiquadFilter();
+    wsFoilFilter.type = 'bandpass';
+    wsFoilFilter.frequency.value = 2100;
+    wsFoilFilter.Q.value = 1.6;
+    const wsFoilOsc = ctx.createOscillator();
+    wsFoilOsc.type = 'sine';
+    wsFoilOsc.frequency.value = 340;
+    const wsFoilOscMix = ctx.createGain();
+    wsFoilOscMix.gain.value = 0.14;
+    const wsFoilGain = ctx.createGain();
+    wsFoilGain.gain.value = 0.0001;
+    wsFoilSrc.connect(wsFoilFilter);
+    wsFoilFilter.connect(wsFoilGain);
+    wsFoilOsc.connect(wsFoilOscMix);
+    wsFoilOscMix.connect(wsFoilGain);
+    wsFoilGain.connect(speederBus);
+    wsFoilOsc.start();
+
+    this.hbHumOsc1 = hbHumOsc1;
+    this.hbHumOsc2 = hbHumOsc2;
+    this.hbHumFilter = hbHumFilter;
+    this.hbHumGain = hbHumGain;
+    this.hbCarveFilter = hbCarveFilter;
+    this.hbCarveGain = hbCarveGain;
+    this.wsSailFilter = wsSailFilter;
+    this.wsSailGain = wsSailGain;
+    this.wsFoilFilter = wsFoilFilter;
+    this.wsFoilOsc = wsFoilOsc;
+    this.wsFoilGain = wsFoilGain;
+    this.speederPersistentSources.push(hbHumOsc1, hbHumOsc2, hbCarveSrc, wsSailSrc, wsFoilSrc, wsFoilOsc);
+    this.speederPersistentNodes.push(
+      hbHumOsc2Mix,
+      hbHumFilter,
+      hbHumGain,
+      hbCarveFilter,
+      hbCarveGain,
+      wsSailFilter,
+      wsSailGain,
+      wsFoilFilter,
+      wsFoilOscMix,
+      wsFoilGain
+    );
+
     this.initialized = true;
   }
 
@@ -1144,6 +1263,10 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.turbineGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.04);
     }
   }
 
@@ -3499,5 +3622,436 @@ export class DiscoSynthAudio {
     };
     chime.start(time);
     chime.stop(time + 0.36);
+  }
+
+  /**
+   * Continuously modulate reusable speeder synthesis layers on the dry `speederBus`.
+   * Safely no-ops when AudioContext is suspended/unavailable; fades silently to 0 outside
+   * active `'hoverboard'` / `'windsurf'` riding.
+   */
+  public setSpeederAudio(
+    mode: VehicleMode,
+    speedMs: number,
+    boostLevel: number,
+    carveLoad: number,
+    onWater: boolean,
+    foilActive: boolean,
+    sailBillow: number
+  ): void {
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    if (this.muted || this.paused || mode === 'aircraft' || mode === 'boarding') {
+      this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.06);
+      return;
+    }
+
+    const speed = Number.isFinite(speedMs) ? Math.max(0, speedMs) : 0;
+    const speedNorm = clamp(speed / 38, 0, 1);
+    const boost = clamp(Number.isFinite(boostLevel) ? boostLevel : 0, 0, 1);
+    const carve = clamp(Number.isFinite(carveLoad) ? Math.abs(carveLoad) : 0, 0, 1);
+    const billow = clamp(Number.isFinite(sailBillow) ? Math.abs(sailBillow) : 0, 0, 1);
+
+    if (mode === 'hoverboard') {
+      const humBaseHz = 88 + speedNorm * 102 + boost * 56;
+      this.safeSetTarget(this.hbHumOsc1?.frequency, humBaseHz, now, 0.06);
+      this.safeSetTarget(this.hbHumOsc2?.frequency, humBaseHz * 1.5, now, 0.06);
+      this.safeSetTarget(this.hbHumFilter?.frequency, 280 + speedNorm * 580 + boost * 620, now, 0.06);
+      this.safeSetTarget(
+        this.hbHumGain?.gain,
+        clamp(0.032 + speedNorm * 0.055 + boost * 0.062, 0.0001, 0.16),
+        now,
+        0.07
+      );
+
+      this.safeSetTarget(
+        this.hbCarveFilter?.frequency,
+        360 + carve * 1240 + speedNorm * 420 + (onWater ? 260 : 0),
+        now,
+        0.05
+      );
+      this.safeSetTarget(this.hbCarveFilter?.Q, 2.2 + carve * 2.2, now, 0.06);
+      this.safeSetTarget(
+        this.hbCarveGain?.gain,
+        clamp(speedNorm * 0.035 + carve * 0.11 + (onWater ? speedNorm * 0.03 : 0), 0.0001, 0.18),
+        now,
+        0.06
+      );
+
+      // Fade windsurf layers cleanly down when riding hoverboard
+      this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.07);
+      this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.07);
+    } else {
+      // Windsurf mode: sail-wind whistle + hydrofoil water hiss / singing foil lift
+      this.safeSetTarget(this.wsSailFilter?.frequency, 520 + billow * 1120 + speedNorm * 680, now, 0.07);
+      this.safeSetTarget(this.wsSailFilter?.Q, 3.0 + billow * 2.6, now, 0.08);
+      this.safeSetTarget(
+        this.wsSailGain?.gain,
+        clamp(0.015 + billow * 0.085 + speedNorm * 0.048 + boost * 0.03, 0.0001, 0.17),
+        now,
+        0.08
+      );
+
+      const waterPresence = onWater ? 1.0 : 0.25;
+      const foilLift = foilActive ? 1.0 : 0.0;
+      this.safeSetTarget(
+        this.wsFoilFilter?.frequency,
+        onWater ? 1500 + speedNorm * 2200 + foilLift * 550 : 620 + speedNorm * 900,
+        now,
+        0.06
+      );
+      this.safeSetTarget(this.wsFoilOsc?.frequency, 280 + speedNorm * 320 + boost * 90, now, 0.08);
+      this.safeSetTarget(
+        this.wsFoilGain?.gain,
+        clamp(
+          (speedNorm * 0.062 + foilLift * 0.048 + carve * 0.038) * waterPresence,
+          0.0001,
+          0.16
+        ),
+        now,
+        0.07
+      );
+
+      // Fade hoverboard layers cleanly down when windsurfing
+      this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.07);
+      this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.07);
+    }
+  }
+
+  /**
+   * Crisp ascending retro D-Dorian harmonic chime scaled by trick combo (`1..5`).
+   */
+  public playSpeederTrick(combo: number): void {
+    const dest = this.speederBus ?? this.headsetBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now - this.lastSpeederTrickTime < 0.08) return;
+    this.lastSpeederTrickTime = now;
+
+    const safeCombo = clamp(Math.round(Number.isFinite(combo) ? combo : 1), 1, 5);
+    const scale = [392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    const startIdx = safeCombo - 1;
+    const notes = safeCombo >= 4 ? 3 : 2;
+
+    for (let i = 0; i < notes; i++) {
+      const t = now + i * 0.045;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === notes - 1 && safeCombo >= 3 ? 'triangle' : 'sine';
+      const freq = scale[Math.min(scale.length - 1, startIdx + i * 2)];
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.015, t + 0.16);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(0.095 - i * 0.012, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.24 + i * 0.04);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.28 + i * 0.04);
+    }
+  }
+
+  /**
+   * Tactile mount/dismount foley: pneumatic canopy hiss, magnetic boot clack, and sail snap.
+   */
+  public playMountFoley(direction: 'mount' | 'dismount', target: VehicleMode): void {
+    const dest = this.speederBus ?? this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now - this.lastMountFoleyTime < 0.14) return;
+    this.lastMountFoleyTime = now;
+
+    // 1. Pneumatic canopy hiss
+    const hissBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
+    if (hissBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = hissBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      if (direction === 'dismount') {
+        bp.frequency.setValueAtTime(2100, now);
+        bp.frequency.exponentialRampToValueAtTime(680, now + 0.22);
+      } else {
+        bp.frequency.setValueAtTime(720, now);
+        bp.frequency.exponentialRampToValueAtTime(1950, now + 0.22);
+      }
+      bp.Q.value = 1.9;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(dest);
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        g.disconnect();
+      };
+      src.start(now);
+    }
+
+    // 2. Magnetic boot clack
+    const clackT = now + 0.09;
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(direction === 'mount' ? 190 : 145, clackT);
+    osc.frequency.exponentialRampToValueAtTime(58, clackT + 0.075);
+    og.gain.setValueAtTime(0.0008, clackT);
+    og.gain.linearRampToValueAtTime(0.16, clackT + 0.005);
+    og.gain.exponentialRampToValueAtTime(0.0008, clackT + 0.09);
+    osc.connect(og);
+    og.connect(dest);
+    osc.onended = () => {
+      osc.disconnect();
+      og.disconnect();
+    };
+    osc.start(clackT);
+    osc.stop(clackT + 0.11);
+
+    // 3. Crisp Mylar sail snap when deploying or stowing windsurf rig
+    if (target === 'windsurf' && this.clapNoiseBuf) {
+      const snapT = now + 0.15;
+      const sSrc = this.ctx.createBufferSource();
+      sSrc.buffer = this.clapNoiseBuf;
+      const sBp = this.ctx.createBiquadFilter();
+      sBp.type = 'bandpass';
+      sBp.frequency.setValueAtTime(1650, snapT);
+      sBp.frequency.exponentialRampToValueAtTime(480, snapT + 0.08);
+      sBp.Q.value = 1.6;
+      const sGain = this.ctx.createGain();
+      sGain.gain.setValueAtTime(0.001, snapT);
+      sGain.gain.linearRampToValueAtTime(0.15, snapT + 0.006);
+      sGain.gain.exponentialRampToValueAtTime(0.0008, snapT + 0.09);
+      sSrc.connect(sBp);
+      sBp.connect(sGain);
+      sGain.connect(dest);
+      sSrc.onended = () => {
+        sSrc.disconnect();
+        sBp.disconnect();
+        sGain.disconnect();
+      };
+      sSrc.start(snapT);
+    }
+  }
+
+  /**
+   * Course prop collision feedback: boost gate arpeggio, slalom buoy chime, rail spark, or wind pylon whoosh.
+   */
+  public playPropHit(kind: string): void {
+    const dest = this.speederBus ?? this.headsetBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now - this.lastPropHitTime < 0.05) return;
+    this.lastPropHitTime = now;
+
+    if (kind === 'boost_gate') {
+      const arp = [293.66, 440.0, 587.33, 880.0];
+      for (let i = 0; i < arp.length; i++) {
+        const t = now + i * 0.036;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i === 0 ? 'sawtooth' : 'triangle';
+        const lp = i === 0 ? this.ctx.createBiquadFilter() : null;
+        osc.frequency.setValueAtTime(arp[i], t);
+        g.gain.setValueAtTime(0.0008, t);
+        g.gain.linearRampToValueAtTime(0.095, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.24);
+        if (lp) {
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(1600, t);
+          osc.connect(lp);
+          lp.connect(g);
+        } else {
+          osc.connect(g);
+        }
+        g.connect(dest);
+        osc.onended = () => {
+          osc.disconnect();
+          lp?.disconnect();
+          g.disconnect();
+        };
+        osc.start(t);
+        osc.stop(t + 0.27);
+      }
+    } else if (kind === 'slalom_buoy') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(783.99, now);
+      osc.frequency.exponentialRampToValueAtTime(1046.5, now + 0.09);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.1, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.24);
+    } else if (kind === 'skim_rail') {
+      const sparkBuf = this.scrapeNoiseBuf ?? this.clapNoiseBuf;
+      if (sparkBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = sparkBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2800, now);
+        bp.frequency.exponentialRampToValueAtTime(4200, now + 0.14);
+        bp.Q.value = 3.8;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.14, now + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(dest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+        };
+        src.start(now);
+      }
+      const ping = this.ctx.createOscillator();
+      const pg = this.ctx.createGain();
+      ping.type = 'triangle';
+      ping.frequency.setValueAtTime(1174.66, now);
+      ping.frequency.exponentialRampToValueAtTime(880.0, now + 0.12);
+      pg.gain.setValueAtTime(0.0008, now);
+      pg.gain.linearRampToValueAtTime(0.07, now + 0.008);
+      pg.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
+      ping.connect(pg);
+      pg.connect(dest);
+      ping.onended = () => {
+        ping.disconnect();
+        pg.disconnect();
+      };
+      ping.start(now);
+      ping.stop(now + 0.17);
+    } else if (kind === 'wind_pylon') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.14);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.09, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.3);
+    } else {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(659.25, now);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.08, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.18);
+    }
+  }
+
+  /**
+   * Idempotently stop/disconnect persistent speeder synthesis nodes and close AudioContext.
+   */
+  public dispose(): void {
+    for (let i = 0; i < this.speederPersistentSources.length; i++) {
+      const src = this.speederPersistentSources[i];
+      try {
+        if (typeof src.stop === 'function') src.stop();
+      } catch {
+        // Ignore already-stopped sources during shutdown.
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore already-disconnected sources.
+      }
+    }
+    this.speederPersistentSources.length = 0;
+
+    for (let i = 0; i < this.speederPersistentNodes.length; i++) {
+      try {
+        this.speederPersistentNodes[i].disconnect();
+      } catch {
+        // Ignore already-disconnected nodes.
+      }
+    }
+    this.speederPersistentNodes.length = 0;
+
+    this.speederBus = null;
+    this.hbHumOsc1 = null;
+    this.hbHumOsc2 = null;
+    this.hbHumFilter = null;
+    this.hbHumGain = null;
+    this.hbCarveFilter = null;
+    this.hbCarveGain = null;
+    this.wsSailFilter = null;
+    this.wsSailGain = null;
+    this.wsFoilFilter = null;
+    this.wsFoilOsc = null;
+    this.wsFoilGain = null;
+
+    if (this.ctx && typeof this.ctx.close === 'function' && this.ctx.state !== 'closed') {
+      try {
+        void this.ctx.close();
+      } catch {
+        // Ignore teardown failures in headless/mocked environments.
+      }
+    }
+    this.ctx = null;
+    this.initialized = false;
   }
 }

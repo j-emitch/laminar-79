@@ -103,41 +103,51 @@ export function computeWorldAtmosphereProfile(system: PlanetarySystemDef): World
   };
 }
 
+const ORBITAL_DESTINATIONS_CACHE = new Map<FlightWorld, readonly OrbitalDestinationBearing[]>();
+
 /** Return the 7 orbital destination bearings relative to `current`.
- * `adjacentWorld(current, +1)` sits strictly at North (0 rad), `adjacentWorld(current, -1)` at South (PI rad). */
+ * `adjacentWorld(current, +1)` sits strictly at North (0 rad), `adjacentWorld(current, -1)` at South (PI rad).
+ * Results are cached per world in a module-level Map so 120 Hz callers allocate zero arrays or objects. */
 export function getOrbitalDestinations(current: FlightWorld): OrbitalDestinationBearing[] {
+  const cached = ORBITAL_DESTINATIONS_CACHE.get(current);
+  if (cached) return cached as OrbitalDestinationBearing[];
+
   const northWorld = adjacentWorld(current, +1);
   const southWorld = adjacentWorld(current, -1);
   const count = FLIGHT_WORLDS.length;
   const startIdx = FLIGHT_WORLDS.indexOf(current);
   const out: OrbitalDestinationBearing[] = [
-    {
+    Object.freeze({
       world: northWorld,
       bearingRad: 0,
       ...WORLD_ORBITAL_VISUALS[northWorld],
       isCircuitNorth: true,
       isCircuitSouth: false,
-    },
-    {
+    }),
+    Object.freeze({
       world: southWorld,
       bearingRad: Math.PI,
       ...WORLD_ORBITAL_VISUALS[southWorld],
       isCircuitNorth: false,
       isCircuitSouth: true,
-    },
+    }),
   ];
   let nonCircuitIdx = 0;
   for (let offset = 2; offset < count - 1; offset++) {
     const world = FLIGHT_WORLDS[(startIdx + offset) % count];
-    out.push({
-      world,
-      bearingRad: NON_CIRCUIT_BEARINGS[nonCircuitIdx++],
-      ...WORLD_ORBITAL_VISUALS[world],
-      isCircuitNorth: false,
-      isCircuitSouth: false,
-    });
+    out.push(
+      Object.freeze({
+        world,
+        bearingRad: NON_CIRCUIT_BEARINGS[nonCircuitIdx++],
+        ...WORLD_ORBITAL_VISUALS[world],
+        isCircuitNorth: false,
+        isCircuitSouth: false,
+      })
+    );
   }
-  return out;
+  const frozen = Object.freeze(out);
+  ORBITAL_DESTINATIONS_CACHE.set(current, frozen);
+  return frozen as OrbitalDestinationBearing[];
 }
 
 export function spaceBlendForWorld(y: number, profile: WorldAtmosphereProfile): number {
@@ -223,14 +233,22 @@ export function computeBreakoutDeltaVRemaining(
   return Math.sqrt(2 * remainingEnergy) * atmoDragFactor;
 }
 
-/** Evaluate normalized Max-Q structural load, aerothermal reentry heating, and Karman altitude fraction. */
+export interface MaxQReentryResult {
+  maxQFactor: number;
+  reentryHeatFactor: number;
+  karmanFraction: number;
+}
+
+/** Evaluate normalized Max-Q structural load, aerothermal reentry heating, and Karman altitude fraction.
+ * When `out` is provided, writes directly into it with zero heap allocations. */
 export function computeMaxQAndReentry(
   y: number,
   speed: number,
   verticalSpeed: number,
   density: number,
-  profile: WorldAtmosphereProfile
-): { maxQFactor: number; reentryHeatFactor: number; karmanFraction: number } {
+  profile: WorldAtmosphereProfile,
+  out?: MaxQReentryResult
+): MaxQReentryResult {
   const safeY = Number.isFinite(y) ? Math.max(0, y) : 0;
   const safeV = Number.isFinite(speed) ? Math.max(0, speed) : 0;
   const safeVy = Number.isFinite(verticalSpeed) ? verticalSpeed : 0;
@@ -238,6 +256,12 @@ export function computeMaxQAndReentry(
   const karman = Math.max(200, profile.karmanAltitudeM);
   const karmanFraction = clamp(safeY / karman, 0, 2);
   if (safeRho <= 1e-4) {
+    if (out) {
+      out.maxQFactor = 0;
+      out.reentryHeatFactor = 0;
+      out.karmanFraction = karmanFraction;
+      return out;
+    }
     return { maxQFactor: 0, reentryHeatFactor: 0, karmanFraction };
   }
 
@@ -260,6 +284,12 @@ export function computeMaxQAndReentry(
     0.55;
   const reentryHeatFactor = clamp((descentHeat + ascentHeat) * interfaceBand, 0, 1);
 
+  if (out) {
+    out.maxQFactor = maxQFactor;
+    out.reentryHeatFactor = reentryHeatFactor;
+    out.karmanFraction = karmanFraction;
+    return out;
+  }
   return { maxQFactor, reentryHeatFactor, karmanFraction };
 }
 

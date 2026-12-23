@@ -109,23 +109,23 @@ const CANOPY_FRAG = /* glsl */ `
     // Fine crystal water micro-bead radius (~62% smaller than R6 0.175..0.30)
     float rad = 0.068 + rnd.y * 0.048;
 
-    float bead = smoothstep(rad, rad * 0.38, dist);
+    float bead = (1.0 - smoothstep(rad * 0.38, rad, dist));
     vec2 lensN = d / max(rad, 0.001);
     float rimZone = smoothstep(rad * 0.42, rad * 0.96, dist) * bead;
     // Ultra-thin dark upper refractive meniscus + subtle lower sunlit caustic edge
     float topShadow = smoothstep(0.08, 0.78, lensN.y) * rimZone;
-    float botCaustic = smoothstep(0.08, -0.80, lensN.y) * rimZone;
+    float botCaustic = (1.0 - smoothstep(-0.80, 0.08, lensN.y)) * rimZone;
     // Delicate upper-left pinpoint sky/sun optical sparkle
-    float pinGlint = smoothstep(rad * 0.38, rad * 0.08, length(d - vec2(-rad * 0.24, rad * 0.28))) * bead;
+    float pinGlint = (1.0 - smoothstep(rad * 0.08, rad * 0.38, length(d - vec2(-rad * 0.24, rad * 0.28)))) * bead;
 
     // Hair-fine gravity-aligned wet trickle tail above descending micro-bead
     float trailW = rad * 0.34;
-    float trailMask = smoothstep(trailW, 0.0, abs(d.x))
+    float trailMask = (1.0 - smoothstep(0.0, trailW, abs(d.x)))
       * smoothstep(0.02, 0.16, d.y)
-      * smoothstep(0.42, 0.04, d.y) * 0.24;
-    float trailEdge = smoothstep(trailW * 1.15, trailW * 0.35, abs(d.x))
+      * (1.0 - smoothstep(0.04, 0.42, d.y)) * 0.24;
+    float trailEdge = (1.0 - smoothstep(trailW * 0.35, trailW * 1.15, abs(d.x)))
       * smoothstep(0.0, trailW * 0.45, abs(d.x))
-      * smoothstep(0.02, 0.14, d.y) * smoothstep(0.40, 0.05, d.y) * 0.26;
+      * smoothstep(0.02, 0.14, d.y) * (1.0 - smoothstep(0.05, 0.40, d.y)) * 0.26;
 
     return vec4(
       clamp(bead + trailMask, 0.0, 1.0),
@@ -163,23 +163,23 @@ const CANOPY_FRAG = /* glsl */ `
     // Hair-fine crystal water trail width (~65% thinner than R6; stays crisp 2-3px everywhere)
     float physWidth = min(0.0024 + rnd.y * 0.0017, laneArc * 0.14);
     float streakLen = 0.34 + rnd.x * 0.32;
-    float tailEnv = smoothstep(-streakLen, -0.02, dy) * smoothstep(0.08, -0.02, dy);
+    float tailEnv = smoothstep(-streakLen, -0.02, dy) * (1.0 - smoothstep(-0.02, 0.08, dy));
     float taper = mix(0.42, 1.0, smoothstep(-streakLen, 0.0, dy));
     float wNow = physWidth * taper;
-    float filament = smoothstep(wNow, wNow * 0.18, absPhysDx) * tailEnv;
+    float filament = (1.0 - smoothstep(wNow * 0.18, wNow, absPhysDx)) * tailEnv;
 
     // Tiny crystal leading micro-droplet head streaming along the airflow vector
     float headRad = physWidth * 1.42;
     vec2 headD = vec2(physDx, physDy * 0.72);
     float headDist = length(headD);
-    float headMask = smoothstep(headRad, headRad * 0.32, headDist);
+    float headMask = (1.0 - smoothstep(headRad * 0.32, headRad, headDist));
     float headRim = smoothstep(headRad * 0.36, headRad * 0.94, headDist) * headMask;
 
     float darkEdge = smoothstep(0.04, 0.70, headD.y / max(headRad, 0.0005)) * headRim * 0.85
-      + smoothstep(0.0, wNow * 0.88, physDx) * smoothstep(wNow * 1.15, wNow * 0.24, physDx) * tailEnv * 0.44;
-    float brightEdge = smoothstep(-0.04, -0.70, headD.y / max(headRad, 0.0005)) * headRim * 0.85
-      + smoothstep(0.0, -wNow * 0.88, physDx) * smoothstep(-wNow * 1.15, -wNow * 0.24, physDx) * tailEnv * 0.44;
-    float headGlint = smoothstep(headRad * 0.44, headRad * 0.08, length(headD - vec2(-headRad * 0.20, -headRad * 0.24))) * headMask;
+      + smoothstep(0.0, wNow * 0.88, physDx) * (1.0 - smoothstep(wNow * 0.24, wNow * 1.15, physDx)) * tailEnv * 0.44;
+    float brightEdge = (1.0 - smoothstep(-0.70, -0.04, headD.y / max(headRad, 0.0005))) * headRim * 0.85
+      + (1.0 - smoothstep(-wNow * 0.88, 0.0, physDx)) * smoothstep(-wNow * 1.15, -wNow * 0.24, physDx) * tailEnv * 0.44;
+    float headGlint = (1.0 - smoothstep(headRad * 0.08, headRad * 0.44, length(headD - vec2(-headRad * 0.20, -headRad * 0.24)))) * headMask;
 
     return vec4(
       clamp(filament * 0.68 + headMask, 0.0, 1.0),
@@ -295,7 +295,7 @@ const CANOPY_FRAG = /* glsl */ `
       float pinGlint = clamp((b1.w * 1.05 + b2.w * 0.82) * slowWeight + (s1.w * 0.98 + s2.w * 0.78) * fastWeight * radialFade, 0.0, 1.0) * reticleKeep;
 
       // Fine sparkling ocean sea-spray micro-beads along lower/outer canopy cheeks when skimming < 42m AGL
-      float sprayRim = smoothstep(0.48, -0.14, vLocalPos.y) * (0.36 + 0.64 * edgeBand) * uSeaSpray;
+      float sprayRim = (1.0 - smoothstep(-0.14, 0.48, vLocalPos.y)) * (0.36 + 0.64 * edgeBand) * uSeaSpray;
       float sprayBead = smoothstep(0.72, 0.92, vnoise(flowPlane * 54.0 - vec2(0.0, uTime * 3.4))) * sprayRim;
 
       // Subtle optical acrylic liquid refraction: strictly <= 0.34 total alpha (ZERO opaque white lines or stamped commas!)
@@ -451,7 +451,7 @@ const CANOPY_FRAG = /* glsl */ `
     // 7. Dark Vulcanized Rubber Canopy Perimeter Seal Vignette (seats glass naturally into bow & A-pillars)
     float uvEdgeX = smoothstep(0.43, 0.50, abs(vCanopyUv.x - 0.5));
     float uvEdgeTop = smoothstep(0.84, 0.99, vCanopyUv.y);
-    float uvEdgeBot = smoothstep(0.14, 0.01, vCanopyUv.y);
+    float uvEdgeBot = (1.0 - smoothstep(0.01, 0.14, vCanopyUv.y));
     float gasketVignette = clamp(max(uvEdgeX, max(uvEdgeTop, uvEdgeBot * 0.72)) * 0.85 + smoothstep(0.96, 1.22, edgeDist) * 0.35, 0.0, 0.68);
     if (gasketVignette > 0.01) {
       blendOver(accumCol, accumAlpha, vec3(0.03, 0.035, 0.045), gasketVignette * 0.65);

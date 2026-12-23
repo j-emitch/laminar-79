@@ -53,15 +53,45 @@ import {
   thinAtmosphere,
   thinClimate,
   vectorInSpace,
+  type MaxQReentryResult,
   type WorldAtmosphereProfile,
 } from './passage';
 import {
   createSkillSequenceState,
   resetSkillSequenceState,
   stepSkillSequences,
+  type SkillSequenceId,
   type SkillSequenceInput,
   type SkillSequenceState,
 } from './skillSequences';
+import {
+  createEmptySurfaceSample,
+  type HoverboardState,
+  type SpeederControlInput,
+  type SpeederKind,
+  type SurfaceMaterialSample,
+  type VehicleMode,
+  type WindsurfState,
+} from './vehicleMode';
+import {
+  createHoverboardState,
+  stepHoverboardDynamics,
+  type HoverboardStepContext,
+} from '../speeders/hoverboardDynamics';
+import {
+  createWindsurfState,
+  stepWindsurfDynamics,
+  type WindsurfStepContext,
+} from '../speeders/windsurfDynamics';
+import { getWorldLandingDocks, type LandingDockDef } from '../surface/shoreDocks';
+import {
+  createSpeederPropRuntime,
+  getSpeederPropsForBiome,
+  type SpeederPropHit,
+  type SpeederPropRuntime,
+} from '../surface/speederProps';
+import { sampleSurfaceMaterial } from '../surface/surfacePhysics';
+import { createEmptyWaterSample, type WaterSurfaceSample } from '../surface/waterWaves';
 import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
@@ -160,7 +190,42 @@ export class FluidSimEngine {
 
   private baseClimateConfig: ClimateConfig | null = null;
   private readonly _solarScratch: SolarOcclusionSample = createSolarOcclusionSample();
+  private readonly _maxQScratch: MaxQReentryResult = {
+    maxQFactor: 0,
+    reentryHeatFactor: 0,
+    karmanFraction: 0,
+  };
   public atmoProfile: WorldAtmosphereProfile = computeWorldAtmosphereProfile(this.gravity.system);
+
+  private vehicleMode: VehicleMode = 'aircraft';
+  private hoverboard: HoverboardState = createHoverboardState();
+  private windsurf: WindsurfState = createWindsurfState();
+  private landingDocks: LandingDockDef[] = [];
+  private propRuntime: SpeederPropRuntime = createSpeederPropRuntime([]);
+  private readonly _surfaceSample: SurfaceMaterialSample = createEmptySurfaceSample();
+  private readonly _waterSample: WaterSurfaceSample = createEmptyWaterSample();
+  private readonly _speederPrevPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _parkedCraftPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private _parkedCraftYaw = 0;
+  private _parkedOnWater = false;
+  private _craftParked = false;
+  private _speederClock = 0;
+  private _lastSpeederSimTick = -1;
+  private _propHitCount = 0;
+  private _lastPropHitActive = false;
+  private readonly _lastPropHit: SpeederPropHit = {
+    id: '',
+    kind: 'slalom_buoy',
+    boostGrant: 0,
+    label: '',
+    accentHex: '',
+  };
+  private readonly _speederStepResult: { propHits: number; lastPropKind: string | null } = {
+    propHits: 0,
+    lastPropKind: null,
+  };
+  private readonly _hoverboardCtx: HoverboardStepContext;
+  private readonly _windsurfCtx: WindsurfStepContext;
 
   private aeroModels = new Map<string, AeroModel>();
   private skillSequences = new Map<string, SkillSequenceState>();
@@ -284,6 +349,25 @@ export class FluidSimEngine {
 
   constructor(seed = 1979) {
     this.rng = new SeededRNG(seed);
+    this.hoverboard.active = false;
+    this.windsurf.active = false;
+    this._hoverboardCtx = {
+      biome: this.terrain.config.biome,
+      terrain: this.terrain,
+      climate: this.climate.config,
+      docks: this.landingDocks,
+      gravityY: this.gravity.system.surfaceGravity,
+      surfOut: this._surfaceSample,
+    };
+    this._windsurfCtx = {
+      biome: this.terrain.config.biome,
+      terrain: this.terrain,
+      climate: this.climate.config,
+      docks: this.landingDocks,
+      gravityY: this.gravity.system.surfaceGravity,
+      surfOut: this._surfaceSample,
+      waterOut: this._waterSample,
+    };
     this.encounter = {
       encounterId: 'calibration',
       title: 'TRIAL 00 // LAMINAR CALIBRATION',
@@ -410,6 +494,40 @@ export class FluidSimEngine {
     this.gravity.reset(params.planetarySystem);
     this.gravity.step(this.simTime);
     this.atmoProfile = computeWorldAtmosphereProfile(this.gravity.system);
+
+    this.vehicleMode = 'aircraft';
+    this._craftParked = false;
+    this._parkedCraftYaw = 0;
+    this._parkedOnWater = false;
+    this._speederClock = 0;
+    this._lastSpeederSimTick = -1;
+    this._propHitCount = 0;
+    this._lastPropHitActive = false;
+    this._speederStepResult.propHits = 0;
+    this._speederStepResult.lastPropKind = null;
+    this.landingDocks = getWorldLandingDocks(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config
+    );
+    const speederProps = getSpeederPropsForBiome(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config
+    );
+    this.propRuntime = createSpeederPropRuntime(speederProps);
+    this.hoverboard = createHoverboardState();
+    this.hoverboard.active = false;
+    this.windsurf = createWindsurfState();
+    this.windsurf.active = false;
+    this._hoverboardCtx.biome = this.terrain.config.biome;
+    this._hoverboardCtx.climate = this.climate.config;
+    this._hoverboardCtx.docks = this.landingDocks;
+    this._hoverboardCtx.gravityY = this.gravity.system.surfaceGravity;
+    this._windsurfCtx.biome = this.terrain.config.biome;
+    this._windsurfCtx.climate = this.climate.config;
+    this._windsurfCtx.docks = this.landingDocks;
+    this._windsurfCtx.gravityY = this.gravity.system.surfaceGravity;
     // Synthesize geothermal updraft plumes above volcano_vent landmarks only when no encounter
     // thermal already sits within 90 m horizontally (prevents double-stacking on Vulcan-79).
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
@@ -1132,6 +1250,325 @@ export class FluidSimEngine {
     return this.aircraft.filter((a) => !a.isPlayer);
   }
 
+  public getVehicleMode(): VehicleMode {
+    return this.vehicleMode;
+  }
+
+  public setVehicleMode(mode: VehicleMode): void {
+    this.vehicleMode = mode;
+    if (mode === 'aircraft') {
+      this._craftParked = false;
+      this.hoverboard.active = false;
+      this.windsurf.active = false;
+    } else if (mode === 'hoverboard') {
+      this.hoverboard.active = true;
+      this.windsurf.active = false;
+    } else if (mode === 'windsurf') {
+      this.windsurf.active = true;
+      this.hoverboard.active = false;
+    }
+  }
+
+  public getHoverboardState(): HoverboardState {
+    return this.hoverboard;
+  }
+
+  public getWindsurfState(): WindsurfState {
+    return this.windsurf;
+  }
+
+  public getLandingDocks(): readonly LandingDockDef[] {
+    return this.landingDocks;
+  }
+
+  public getSpeederPropRuntime(): SpeederPropRuntime {
+    return this.propRuntime;
+  }
+
+  public getSpeederPropHitCount(): number {
+    return this._propHitCount;
+  }
+
+  public getLastSpeederPropHit(): SpeederPropHit | null {
+    return this._lastPropHitActive ? this._lastPropHit : null;
+  }
+
+  /**
+   * Snap and activate either amphibious speeder cleanly above land, dock, or open water
+   * without sinking or beach-blocking.
+   */
+  public deploySpeeder(kind: SpeederKind, pos?: Vec3, yaw?: number): void {
+    const player = this.getPlayer();
+    const x =
+      pos && Number.isFinite(pos.x)
+        ? pos.x
+        : player && Number.isFinite(player.pos.x)
+          ? player.pos.x
+          : 0;
+    const z =
+      pos && Number.isFinite(pos.z)
+        ? pos.z
+        : player && Number.isFinite(player.pos.z)
+          ? player.pos.z
+          : 0;
+
+    let targetYaw = 0;
+    if (yaw !== undefined && Number.isFinite(yaw)) {
+      targetYaw = yaw;
+    } else if (player) {
+      const axes = bodyAxes(player.quat);
+      if (Math.hypot(axes.forward.x, axes.forward.z) > 1e-4) {
+        targetYaw = Math.atan2(-axes.forward.x, -axes.forward.z);
+      }
+    }
+
+    const surf = sampleSurfaceMaterial(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config,
+      this.landingDocks,
+      x,
+      z,
+      this.simTime,
+      this._surfaceSample
+    );
+
+    if (kind === 'hoverboard') {
+      const hoverClearance = surf.isOverWater ? 0.92 : 0.85;
+      const hb = this.hoverboard;
+      hb.pos.x = x;
+      hb.pos.y = surf.effectiveSurfaceY + hoverClearance;
+      hb.pos.z = z;
+      hb.vel.x = 0;
+      hb.vel.y = 0;
+      hb.vel.z = 0;
+      hb.yaw = targetYaw;
+      hb.pitch = 0;
+      hb.roll = 0;
+      hb.hoverHeightM = hoverClearance;
+      hb.grounded = true;
+      hb.airtimeSec = 0;
+      hb.carveAngle = 0;
+      hb.charge = 0;
+      hb.trickCombo = 0;
+      hb.trickTimer = 0;
+      hb.trickLabel = '';
+      hb.trickTriggeredThisTick = false;
+      hb.surfaceKind = surf.kind;
+      hb.isOverWater = surf.isOverWater;
+      hb.shoreBlend = surf.shoreTransitionBlend;
+      hb.boostLevel = 0;
+      hb.boostCharge = 1.0;
+      hb.active = true;
+      hb.jumpCooldown = 0;
+      hb.lastRampId = '';
+      hb.sprayIntensity = 0;
+      this.windsurf.active = false;
+      this.vehicleMode = 'hoverboard';
+    } else {
+      const waterClearance = surf.isOverWater ? 0.14 : 0.18;
+      const onWater = surf.waterHeight > -900 && surf.isOverWater && surf.kind !== 'dock';
+      const ws = createWindsurfState(
+        { x, y: surf.effectiveSurfaceY + waterClearance, z },
+        targetYaw
+      );
+      ws.surfaceKind = surf.kind;
+      ws.isOverWater = onWater;
+      ws.shoreBlend = surf.shoreTransitionBlend;
+      ws.foilDeploy = onWater ? 1 : 0;
+      ws.landSkateDeploy = onWater ? 0 : 1;
+      ws.foilHeightM = 0;
+      ws.foiling = false;
+      ws.active = true;
+      this.windsurf = ws;
+      this.hoverboard.active = false;
+      this.vehicleMode = 'windsurf';
+    }
+  }
+
+  /**
+   * Hold the player aircraft safely parked on land, dock, or floating over water while
+   * riding speeders or playing boarding transitions.
+   */
+  public parkPlayerCraftAt(pos: Vec3, yaw: number, onWater: boolean): void {
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+
+    this._parkedCraftPos.x = px;
+    this._parkedCraftPos.y = py;
+    this._parkedCraftPos.z = pz;
+    this._parkedCraftYaw = safeYaw;
+    this._parkedOnWater = Boolean(onWater);
+    this._craftParked = true;
+
+    const player = this.getPlayer();
+    if (player) {
+      player.pos.x = px;
+      player.pos.y = py;
+      player.pos.z = pz;
+      player.prevPos.x = px;
+      player.prevPos.y = py;
+      player.prevPos.z = pz;
+      player.vel.x = 0;
+      player.vel.y = 0;
+      player.vel.z = 0;
+      player.omega.x = 0;
+      player.omega.y = 0;
+      player.omega.z = 0;
+      const q = qFromAxisAngle({ x: 0, y: 1, z: 0 }, safeYaw);
+      player.quat.x = q.x;
+      player.quat.y = q.y;
+      player.quat.z = q.z;
+      player.quat.w = q.w;
+      player.prevQuat.x = q.x;
+      player.prevQuat.y = q.y;
+      player.prevQuat.z = q.z;
+      player.prevQuat.w = q.w;
+      player.aero.terrainProximityWarn = false;
+      player.aero.glocActive = false;
+    }
+  }
+
+  /**
+   * Step the active amphibious speeder (`hoverboard` or `windsurf`) in place (zero-GC),
+   * check speeder course prop triggers, and feed boost/combo/tricks into `skillSequences`.
+   */
+  public stepSpeeder(
+    input: SpeederControlInput,
+    dt: number
+  ): { propHits: number; lastPropKind: string | null } {
+    this._speederStepResult.propHits = 0;
+    this._speederStepResult.lastPropKind = null;
+
+    if (this.vehicleMode !== 'hoverboard' && this.vehicleMode !== 'windsurf') {
+      return this._speederStepResult;
+    }
+    if (!Number.isFinite(dt) || dt <= 0) {
+      return this._speederStepResult;
+    }
+    const safeDt = dt > 0.05 ? 0.05 : dt;
+
+    // Stay in lockstep with step() when called together, or advance locally in standalone loops.
+    if (this.tickCount !== this._lastSpeederSimTick) {
+      this._speederClock = this.simTime;
+      this._lastSpeederSimTick = this.tickCount;
+    } else {
+      this._speederClock += safeDt;
+    }
+    const speederTime = this._speederClock;
+
+    let activePos: Vec3;
+    let activeVel: Vec3;
+    let activeCombo: number;
+    let trickTriggered: boolean;
+
+    if (this.vehicleMode === 'hoverboard') {
+      this._speederPrevPos.x = this.hoverboard.pos.x;
+      this._speederPrevPos.y = this.hoverboard.pos.y;
+      this._speederPrevPos.z = this.hoverboard.pos.z;
+
+      this._hoverboardCtx.biome = this.terrain.config.biome;
+      this._hoverboardCtx.climate = this.climate.config;
+      this._hoverboardCtx.docks = this.landingDocks;
+      this._hoverboardCtx.gravityY = this.gravity.system.surfaceGravity;
+      stepHoverboardDynamics(this.hoverboard, input, this._hoverboardCtx, safeDt, speederTime);
+
+      activePos = this.hoverboard.pos;
+      activeVel = this.hoverboard.vel;
+      activeCombo = this.hoverboard.trickCombo;
+      trickTriggered = this.hoverboard.trickTriggeredThisTick;
+    } else {
+      this._speederPrevPos.x = this.windsurf.pos.x;
+      this._speederPrevPos.y = this.windsurf.pos.y;
+      this._speederPrevPos.z = this.windsurf.pos.z;
+
+      this._windsurfCtx.biome = this.terrain.config.biome;
+      this._windsurfCtx.climate = this.climate.config;
+      this._windsurfCtx.docks = this.landingDocks;
+      this._windsurfCtx.gravityY = this.gravity.system.surfaceGravity;
+      stepWindsurfDynamics(this.windsurf, input, this._windsurfCtx, safeDt, speederTime);
+
+      activePos = this.windsurf.pos;
+      activeVel = this.windsurf.vel;
+      activeCombo = this.windsurf.trickCombo;
+      trickTriggered = this.windsurf.trickTriggeredThisTick;
+    }
+
+    const speed = Math.hypot(activeVel.x, activeVel.y, activeVel.z);
+    const hit = this.propRuntime.checkTrigger(
+      activePos,
+      this._speederPrevPos,
+      speed,
+      speederTime
+    );
+
+    if (hit !== null) {
+      this._propHitCount += 1;
+      this._lastPropHitActive = true;
+      this._lastPropHit.id = hit.id;
+      this._lastPropHit.kind = hit.kind;
+      this._lastPropHit.boostGrant = hit.boostGrant;
+      this._lastPropHit.label = hit.label;
+      this._lastPropHit.accentHex = hit.accentHex;
+      this._speederStepResult.propHits = 1;
+      this._speederStepResult.lastPropKind = hit.kind;
+
+      if (this.vehicleMode === 'hoverboard') {
+        this.hoverboard.boostCharge = clamp(this.hoverboard.boostCharge + hit.boostGrant, 0, 1);
+        this.hoverboard.trickCombo =
+          this.hoverboard.trickTimer > 0 ? Math.min(5, this.hoverboard.trickCombo + 1) : 1;
+        this.hoverboard.trickTimer = Math.max(this.hoverboard.trickTimer, 2.8);
+        this.hoverboard.trickLabel = hit.label;
+        this.hoverboard.trickTriggeredThisTick = true;
+        activeCombo = this.hoverboard.trickCombo;
+      } else {
+        this.windsurf.boostCharge = clamp(this.windsurf.boostCharge + hit.boostGrant, 0, 1);
+        this.windsurf.trickCombo =
+          this.windsurf.trickTimer > 0 ? Math.min(5, this.windsurf.trickCombo + 1) : 1;
+        this.windsurf.trickTimer = Math.max(this.windsurf.trickTimer, 2.8);
+        this.windsurf.trickLabel = hit.label;
+        this.windsurf.trickTriggeredThisTick = true;
+        activeCombo = this.windsurf.trickCombo;
+      }
+      trickTriggered = true;
+    }
+
+    const player = this.getPlayer();
+    if (player && (hit !== null || trickTriggered)) {
+      let seq = this.skillSequences.get(player.id);
+      if (!seq) {
+        seq = createSkillSequenceState();
+        this.skillSequences.set(player.id, seq);
+      }
+      let seqId: SkillSequenceId = seq.lastSequence;
+      if (hit !== null) {
+        if (hit.kind === 'skim_rail') seqId = 'HYDRO-SKIM SLINGSHOT';
+        else if (hit.kind === 'wind_pylon') seqId = 'WHIP-CARVE SNAP';
+        else seqId = 'APEX THREAD';
+      } else if (this.vehicleMode === 'windsurf') {
+        seqId = 'HYDRO-SKIM SLINGSHOT';
+      } else {
+        seqId = 'WHIP-CARVE SNAP';
+      }
+      seq.chainRank = clamp(Math.max(seq.chainRank, activeCombo, 1), 1, 5);
+      seq.chainTimer = Math.max(seq.chainTimer, 4.5);
+      seq.lastSequence = seqId;
+      seq.timingGrade = hit !== null && hit.kind === 'boost_gate' ? 'PERFECT' : 'CLEAN';
+      seq.timingGradeTimer = 2.0;
+      seq.boostGrant = hit !== null ? hit.boostGrant : 0.14;
+      seq.sequenceFlashTimer = Math.max(seq.sequenceFlashTimer, 0.85);
+      seq.triggeredThisTick = true;
+      player.aero.flowChainRank = seq.chainRank;
+      player.aero.flowChainTimer = seq.chainTimer;
+      player.aero.lastSkillSequence = seq.lastSequence;
+      player.aero.timingGrade = seq.timingGrade;
+    }
+
+    return this._speederStepResult;
+  }
+
   public getBeatInfo(): { beatPhase: number; barIndex: number; isDownbeatWindow: boolean } {
     const beatsPerSec = this.bpm / 60;
     const totalBeats = this.simTime * beatsPerSec;
@@ -1148,6 +1585,7 @@ export class FluidSimEngine {
    */
   public step(inputsByCraftId: Record<string, RawKeyState>, dt = FIXED_DT): SimSignals {
     this.simTime += dt;
+    this._speederClock = this.simTime;
     this.tickCount += 1;
     this.encounter.elapsed = this.simTime;
     this.recentDiscFire = false;
@@ -1178,6 +1616,26 @@ export class FluidSimEngine {
 
     // 2. Step each aircraft's control law, aerodynamics, 6DOF rigid body, and wake shedding
     for (const craft of this.aircraft) {
+      if (craft.isPlayer && this.vehicleMode !== 'aircraft') {
+        if (this._craftParked) {
+          craft.pos.x = this._parkedCraftPos.x;
+          craft.pos.y = this._parkedCraftPos.y;
+          craft.pos.z = this._parkedCraftPos.z;
+          craft.prevPos.x = this._parkedCraftPos.x;
+          craft.prevPos.y = this._parkedCraftPos.y;
+          craft.prevPos.z = this._parkedCraftPos.z;
+          craft.vel.x = 0;
+          craft.vel.y = 0;
+          craft.vel.z = 0;
+          craft.omega.x = 0;
+          craft.omega.y = 0;
+          craft.omega.z = 0;
+        }
+        craft.aero.terrainProximityWarn = false;
+        craft.aero.glocActive = false;
+        continue;
+      }
+
       craft.prevPos = vClone(craft.pos);
       craft.prevQuat = qClone(craft.quat);
       craft.discCooldown = Math.max(0, craft.discCooldown - dt);
@@ -1979,7 +2437,8 @@ export class FluidSimEngine {
         airspeed,
         craft.vel.y,
         centerFlow.density,
-        atmoProfile
+        atmoProfile,
+        this._maxQScratch
       );
       const atmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
       const entryCorridor = evaluateEntryCorridor(
@@ -2261,7 +2720,7 @@ export class FluidSimEngine {
 
     // 4. Check Calibration Rings sequentially (Act 00: 5-step guided cockpit submersion)
     const player = this.getPlayer();
-    if (player && this.encounter.calibrationRings.length > 0) {
+    if (player && this.vehicleMode === 'aircraft' && this.encounter.calibrationRings.length > 0) {
       const activeRing = this.encounter.calibrationRings.find((r) => !r.passed);
       if (activeRing) {
         const segmentPointDist = (a: Vec3, b: Vec3, p: Vec3): number => {
@@ -2296,24 +2755,27 @@ export class FluidSimEngine {
     }
 
     // 5. Step Resonance Lock, Wake-as-Weapon & Honorable Code
-    const combatOutcome = stepCombatAndHonor(
-      this.aircraft,
-      this.encounter,
-      dt,
-      this.simTime,
-      discStep.hits.map((h) => ({
-        ownerId: h.disc.ownerId,
-        target: h.target,
-        wasTargetStalled: h.wasTargetStalled,
-      })),
-      this.honorCooldowns
-    );
+    const combatOutcome =
+      this.vehicleMode === 'aircraft'
+        ? stepCombatAndHonor(
+            this.aircraft,
+            this.encounter,
+            dt,
+            this.simTime,
+            discStep.hits.map((h) => ({
+              ownerId: h.disc.ownerId,
+              target: h.target,
+              wasTargetStalled: h.wasTargetStalled,
+            })),
+            this.honorCooldowns
+          )
+        : { playerResonanceLocking: false, playerHitConfirmed: false };
     if (combatOutcome.playerHitConfirmed) {
       this.recentHitConfirm = true;
     }
 
     // 6. Evaluate Encounter Win / Decoherence conditions
-    if (this.encounter.phase === 'active' && player) {
+    if (this.encounter.phase === 'active' && player && this.vehicleMode === 'aircraft') {
       if (player.decohered) {
         this.encounter.phase = 'decohered';
       } else if (player.flight?.expedition) {
@@ -2480,6 +2942,7 @@ export class FluidSimEngine {
       playerOberthMultiplier: p?.aero.oberthMultiplier ?? 1,
       playerTidalSaddle: p?.aero.tidalSaddleFactor ?? 0,
       playerSlingshotChain: this.slingshotChain,
+      vehicleMode: this.vehicleMode,
     };
   }
 }

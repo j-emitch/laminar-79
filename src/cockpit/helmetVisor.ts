@@ -275,11 +275,11 @@ const VISOR_FRAG = /* glsl */ `
 
     // Primary Hazard / Caution Segmented Light-Pipe Micro-Ticks (Crimson: TERRAIN/STALL/OVER-G | Amber: ICE/SHEAR)
     if (uWarnLevel > 0.01 && absNdcX > 0.85) {
-      float vertSpan = smoothstep(0.58, 0.46, abs(ndc.y)) * smoothstep(0.06, 0.14, abs(ndc.y));
+      float vertSpan = (1.0 - smoothstep(0.46, 0.58, abs(ndc.y))) * smoothstep(0.06, 0.14, abs(ndc.y));
       float segPhase = fract(ndc.y * 14.0 + 0.5);
-      float segTick = smoothstep(0.18, 0.28, segPhase) * smoothstep(0.84, 0.74, segPhase);
-      float thinArc = smoothstep(0.005, 0.0015, arcDist) * vertSpan * segTick;
-      float tightHalo = smoothstep(0.018, 0.003, arcDist) * vertSpan * (0.35 + 0.65 * segTick) * 0.24;
+      float segTick = smoothstep(0.18, 0.28, segPhase) * (1.0 - smoothstep(0.74, 0.84, segPhase));
+      float thinArc = (1.0 - smoothstep(0.0015, 0.005, arcDist)) * vertSpan * segTick;
+      float tightHalo = (1.0 - smoothstep(0.003, 0.018, arcDist)) * vertSpan * (0.35 + 0.65 * segTick) * 0.24;
       float warnAlpha = clamp((thinArc * 0.78 + tightHalo) * uWarnLevel, 0.0, 0.72);
       if (warnAlpha > 0.004) {
         blendLayer(accumCol, accumAlpha, uWarnColor, warnAlpha);
@@ -290,11 +290,11 @@ const VISOR_FRAG = /* glsl */ `
     if (uAdvisoryLevel > 0.01 && absNdcX > 0.86) {
       float advCenterX = 0.925 - ndc.y * ndc.y * 0.020;
       float advArcDist = abs(absNdcX - advCenterX);
-      float advVert = smoothstep(0.56, 0.46, abs(ndc.y)) * smoothstep(0.20, 0.28, abs(ndc.y));
+      float advVert = (1.0 - smoothstep(0.46, 0.56, abs(ndc.y))) * smoothstep(0.20, 0.28, abs(ndc.y));
       float advSegPhase = fract(ndc.y * 16.0 + 0.25);
-      float advTick = smoothstep(0.22, 0.32, advSegPhase) * smoothstep(0.78, 0.68, advSegPhase);
-      float advCore = smoothstep(0.005, 0.0015, advArcDist) * advVert * advTick;
-      float advHalo = smoothstep(0.018, 0.003, advArcDist) * advVert * advTick * 0.18;
+      float advTick = smoothstep(0.22, 0.32, advSegPhase) * (1.0 - smoothstep(0.68, 0.78, advSegPhase));
+      float advCore = (1.0 - smoothstep(0.0015, 0.005, advArcDist)) * advVert * advTick;
+      float advHalo = (1.0 - smoothstep(0.003, 0.018, advArcDist)) * advVert * advTick * 0.18;
       float advAlpha = clamp((advCore * 0.62 + advHalo) * uAdvisoryLevel, 0.0, 0.42);
       if (advAlpha > 0.004) {
         blendLayer(accumCol, accumAlpha, uAdvisoryColor, advAlpha);
@@ -1110,7 +1110,18 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const alpineSnowGlare =
         cachedPreset.id === 'alpine_mountains' && tempC < 4.5 ? 0.36 : 0.0;
       const oceanGlintGlare = cachedPreset.id === 'open_ocean' ? 0.26 : 0.0;
-      const baseClimateGlare = Math.max(desertGlare, alpineSnowGlare, oceanGlintGlare, 0.12);
+      const polarAuroraGlare =
+        cachedPreset.id === 'polar_aurora' ? (tempC < 0 ? 0.42 : 0.32) : 0.0;
+      const volcanicCalderaGlare =
+        cachedPreset.id === 'volcanic_caldera' ? 0.48 : 0.0;
+      const baseClimateGlare = Math.max(
+        desertGlare,
+        alpineSnowGlare,
+        oceanGlintGlare,
+        polarAuroraGlare,
+        volcanicCalderaGlare,
+        0.12
+      );
       const photoTarget = clamp(
         (baseClimateGlare + forwardSunGlare * 0.56) * (1 - inCloud * 0.78),
         0,

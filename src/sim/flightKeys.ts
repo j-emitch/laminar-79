@@ -99,6 +99,10 @@ export class FlightKeys {
       trimDown: this.active('KeyG'),
       trimReset: this.pressed.has('KeyB'),
       pilotBrace: this.active('KeyU'),
+      mountToggle: this.pressed.has('KeyO'),
+      deployHoverboard: this.pressed.has('Digit4'),
+      deployWindsurf: this.pressed.has('Digit5'),
+      toggleSpeederCam: this.pressed.has('Digit6'),
     };
   }
 }

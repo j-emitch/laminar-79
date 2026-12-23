@@ -80,6 +80,10 @@ export interface RawKeyState {
   trimDown?: boolean; // G: roll the pitch-trim wheel nose-down (held)
   trimReset?: boolean; // B: auto-level / re-trim for level laminar flight (edge)
   pilotBrace?: boolean; // U: active AGSM anti-G straining maneuver brace (held)
+  mountToggle?: boolean; // O: mount/dismount parked craft (edge)
+  deployHoverboard?: boolean; // 4: deploy amphibious hoverboard speeder (edge)
+  deployWindsurf?: boolean; // 5: deploy amphibious hydro-foil/mag-skate windsurfer (edge)
+  toggleSpeederCam?: boolean; // 6: toggle speeder camera mode (edge)
 }
 
 export interface ControlState {
@@ -496,6 +500,7 @@ export interface SimSignals {
   playerOberthMultiplier?: number; // 1.0..2.2 live Oberth burn multiplier
   playerTidalSaddle?: number; // 0..1 micro-G / zero-G tidal saddle pocket intensity
   playerSlingshotChain?: number; // 0..4 active chained binary slingshot count
+  vehicleMode?: 'aircraft' | 'hoverboard' | 'windsurf' | 'boarding';
 }
 
 export interface EncounterRuntimeState {

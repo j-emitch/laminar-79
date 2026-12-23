@@ -154,18 +154,18 @@ export class EmbodiedPilotRig {
     const pbr = getCockpitPbrMaps();
 
     // Woven metallic silver-lame retro-70s cosmic flight suit material
-    // Disciplined roughness >= 0.40 & envMapIntensity <= 0.56 -> zero white specular bloom blowout!
+    // Disciplined roughness >= 0.50 & envMapIntensity <= 0.42 -> zero white specular bloom blowout!
     const sleeveMat = new THREE.MeshStandardMaterial({
       color: 0x8694ac,
       map: pbr.silverLameFabric.map,
       roughnessMap: pbr.silverLameFabric.roughnessMap,
       bumpMap: pbr.silverLameFabric.bumpMap,
       bumpScale: 0.0055,
-      metalness: 0.56,
-      roughness: 0.48,
-      envMapIntensity: 0.52,
+      metalness: 0.42,
+      roughness: 0.66,
+      envMapIntensity: 0.34,
       emissive: 0x090c16,
-      emissiveIntensity: 0.05,
+      emissiveIntensity: 0.04,
     });
     const gloveMat = new THREE.MeshStandardMaterial({
       color: 0x98a6be,
@@ -173,11 +173,11 @@ export class EmbodiedPilotRig {
       roughnessMap: pbr.silverLameFabric.roughnessMap,
       bumpMap: pbr.silverLameFabric.bumpMap,
       bumpScale: 0.0044,
-      metalness: 0.58,
-      roughness: 0.42,
-      envMapIntensity: 0.55,
+      metalness: 0.44,
+      roughness: 0.62,
+      envMapIntensity: 0.36,
       emissive: 0x0b0d18,
-      emissiveIntensity: 0.06,
+      emissiveIntensity: 0.05,
     });
     // Dedicated MCP knuckle dome materials so AGSM bracing subtly blanches knuckles white-gold tense
     this.knuckleMatL = gloveMat.clone();
@@ -185,9 +185,9 @@ export class EmbodiedPilotRig {
 
     const seamMat = new THREE.MeshStandardMaterial({
       color: 0x222034,
-      metalness: 0.48,
-      roughness: 0.52,
-      envMapIntensity: 0.45,
+      metalness: 0.36,
+      roughness: 0.62,
+      envMapIntensity: 0.32,
     });
     // Stitched dark-leather gauntlet cuff, harness straps & knuckle reinforcement leather
     const cuffMat = new THREE.MeshStandardMaterial({
@@ -196,9 +196,9 @@ export class EmbodiedPilotRig {
       roughnessMap: pbr.stitchedLeather.roughnessMap,
       bumpMap: pbr.stitchedLeather.bumpMap,
       bumpScale: 0.0055,
-      metalness: 0.14,
-      roughness: 0.74,
-      envMapIntensity: 0.36,
+      metalness: 0.12,
+      roughness: 0.78,
+      envMapIntensity: 0.28,
     });
     const plateMat = new THREE.MeshStandardMaterial({
       color: 0x252834,
@@ -206,15 +206,15 @@ export class EmbodiedPilotRig {
       roughnessMap: pbr.brushedAluminum.roughnessMap,
       bumpMap: pbr.brushedAluminum.bumpMap,
       bumpScale: 0.0036,
-      metalness: 0.58,
-      roughness: 0.46,
-      envMapIntensity: 0.48,
+      metalness: 0.42,
+      roughness: 0.68,
+      envMapIntensity: 0.32,
     });
     const pipingMat = new THREE.MeshStandardMaterial({
       color: 0xb6a47e,
-      metalness: 0.76,
-      roughness: 0.34,
-      envMapIntensity: 0.56,
+      metalness: 0.56,
+      roughness: 0.54,
+      envMapIntensity: 0.36,
     });
     const gripPadMat = new THREE.MeshStandardMaterial({
       color: 0x2c283e,
@@ -222,15 +222,15 @@ export class EmbodiedPilotRig {
       roughnessMap: pbr.knurledGrip.roughnessMap,
       bumpMap: pbr.knurledGrip.bumpMap,
       bumpScale: 0.005,
-      metalness: 0.24,
-      roughness: 0.76,
-      envMapIntensity: 0.38,
+      metalness: 0.2,
+      roughness: 0.78,
+      envMapIntensity: 0.3,
     });
     const strapStitchMat = new THREE.MeshStandardMaterial({
       color: 0xcab07c,
-      metalness: 0.42,
-      roughness: 0.56,
-      envMapIntensity: 0.42,
+      metalness: 0.34,
+      roughness: 0.62,
+      envMapIntensity: 0.32,
     });
     this.bladderMat = new THREE.MeshStandardMaterial({
       color: 0x282638,
@@ -238,79 +238,79 @@ export class EmbodiedPilotRig {
       roughnessMap: pbr.rubberGasket.roughnessMap,
       bumpMap: pbr.rubberGasket.bumpMap,
       bumpScale: 0.006,
-      metalness: 0.16,
-      roughness: 0.62,
-      envMapIntensity: 0.36,
+      metalness: 0.14,
+      roughness: 0.68,
+      envMapIntensity: 0.28,
       emissive: 0x0b0e18,
-      emissiveIntensity: 0.05,
+      emissiveIntensity: 0.04,
     });
 
-    // Refined non-blooming recessed knuckle indicator LEDs (crisp jeweled color, zero white blowout!)
+    // Refined non-blooming recessed knuckle indicator LEDs (strictly <= 0.80!)
     this.ledMatL = new THREE.MeshStandardMaterial({
       color: 0x00d8e8,
       emissive: 0x00d8e8,
-      emissiveIntensity: 0.68,
-      roughness: 0.26,
-      metalness: 0.2,
-      envMapIntensity: 0.4,
+      emissiveIntensity: 0.64,
+      roughness: 0.52,
+      metalness: 0.16,
+      envMapIntensity: 0.3,
     });
     this.ledMatR = this.ledMatL.clone();
 
     // Segmented 1979 digital wristwatch materials (independent row colors: Perfusion, Stamina, Chain)
     this.watchPerfMat = new THREE.MeshStandardMaterial({
-      color: 0x00e0ef,
-      emissive: 0x00d8ea,
-      emissiveIntensity: 0.9,
-      roughness: 0.24,
-      envMapIntensity: 0.35,
+      color: 0x00d6e6,
+      emissive: 0x00cbe0,
+      emissiveIntensity: 0.72,
+      roughness: 0.52,
+      envMapIntensity: 0.24,
     });
     this.watchStamMat = new THREE.MeshStandardMaterial({
-      color: 0x38f8b0,
-      emissive: 0x30e8a2,
-      emissiveIntensity: 0.85,
-      roughness: 0.24,
-      envMapIntensity: 0.35,
+      color: 0x38e8a6,
+      emissive: 0x30d898,
+      emissiveIntensity: 0.70,
+      roughness: 0.52,
+      envMapIntensity: 0.24,
     });
     this.watchChainMat = new THREE.MeshStandardMaterial({
       color: 0xe63535,
-      emissive: 0xe02626,
-      emissiveIntensity: 0.85,
-      roughness: 0.24,
-      envMapIntensity: 0.35,
+      emissive: 0xdc2626,
+      emissiveIntensity: 0.70,
+      roughness: 0.52,
+      envMapIntensity: 0.24,
     });
     this.watchSegOffMat = new THREE.MeshStandardMaterial({
       color: 0x261015,
       emissive: 0x18060a,
-      emissiveIntensity: 0.14,
-      roughness: 0.36,
-      metalness: 0.18,
-      envMapIntensity: 0.25,
+      emissiveIntensity: 0.12,
+      roughness: 0.56,
+      metalness: 0.14,
+      envMapIntensity: 0.2,
     });
 
     // Chest gauge illuminated status, O2 needle & G-suit inflation bar materials
     this.chestLedMat = new THREE.MeshStandardMaterial({
       color: 0x00d8ec,
       emissive: 0x00d8ec,
-      emissiveIntensity: 0.78,
-      roughness: 0.24,
-      metalness: 0.18,
-      envMapIntensity: 0.38,
+      emissiveIntensity: 0.68,
+      roughness: 0.52,
+      metalness: 0.14,
+      envMapIntensity: 0.28,
     });
     this.gSuitBarMat = new THREE.MeshStandardMaterial({
       color: 0x38f8b0,
       emissive: 0x38f8b0,
-      emissiveIntensity: 0.72,
-      roughness: 0.26,
-      metalness: 0.15,
-      envMapIntensity: 0.32,
+      emissiveIntensity: 0.68,
+      roughness: 0.52,
+      metalness: 0.12,
+      envMapIntensity: 0.26,
     });
     this.o2NeedleMat = new THREE.MeshStandardMaterial({
       color: 0xffd166,
       emissive: 0xffc648,
-      emissiveIntensity: 0.88,
-      roughness: 0.28,
-      metalness: 0.2,
-      envMapIntensity: 0.35,
+      emissiveIntensity: 0.74,
+      roughness: 0.52,
+      metalness: 0.14,
+      envMapIntensity: 0.28,
     });
 
     // Shared sculpted arm/hand geometries
@@ -391,74 +391,78 @@ export class EmbodiedPilotRig {
 
     // ---------------------------------------------------------------------------------
     // Lower-frame 3D pilot torso, sculpted collar, chest harness plate, G-suit bladders,
-    // stitched shoulder straps & illuminated O2/G-suit chest gauge (ALL <= -0.26 Y)
+    // stitched shoulder straps & illuminated O2/G-suit chest gauge.
+    // Positioned forward/below eye (0, 0.06, 0.08) so at pitch=0° ALL sit off-screen (ndcY < -1.25),
+    // and at pitch=-34° (-0.593 rad, FOV=86°) collar, O2/G-suit gauge, bladders & kneeboard
+    // all frame cleanly on-screen (ndcY in [-0.80, -0.29], depth > 0.27)!
     // ---------------------------------------------------------------------------------
     this.torsoGroup = new THREE.Group();
-    const chestGeo = new THREE.CapsuleGeometry(0.145, 0.16, 8, 16);
-    chestGeo.scale(1.18, 1.0, 0.68);
+    const chestGeo = new THREE.CapsuleGeometry(0.135, 0.16, 8, 16);
+    chestGeo.scale(1.18, 1.0, 0.54);
     const chestMesh = new THREE.Mesh(chestGeo, sleeveMat);
-    chestMesh.position.set(0, -0.505, 0.245);
-    chestMesh.rotation.x = 0.24;
+    chestMesh.position.set(0, -0.505, -0.102);
+    chestMesh.rotation.x = 0.58;
     chestMesh.receiveShadow = true;
     this.torsoGroup.add(chestMesh);
 
-    // Sculpted double-rim pressure-suit collar & padded neck seal (strictly <= -0.27 Y)
+    // Sculpted double-rim pressure-suit collar (dipped coaxially below the O2/G-suit chest plate so it never occludes the gauge at -34°)
+    const collarTilt = 0.50;
     const collarMesh = new THREE.Mesh(
-      new THREE.TorusGeometry(0.095, 0.022, 10, 22),
+      new THREE.TorusGeometry(0.092, 0.02, 10, 22),
       cuffMat
     );
-    collarMesh.position.set(0, -0.345, 0.215);
-    collarMesh.rotation.x = Math.PI * 0.5 + 0.30;
+    collarMesh.position.set(0, -0.312, -0.05);
+    collarMesh.rotation.x = Math.PI * 0.5 - collarTilt;
 
     const collarFlange = new THREE.Mesh(
-      new THREE.TorusGeometry(0.108, 0.0082, 8, 24),
+      new THREE.TorusGeometry(0.104, 0.0076, 8, 24),
       pipingMat
     );
-    collarFlange.position.set(0, -0.354, 0.212);
-    collarFlange.rotation.x = Math.PI * 0.5 + 0.30;
+    collarFlange.position.set(0, -0.322, -0.055);
+    collarFlange.rotation.x = Math.PI * 0.5 - collarTilt;
 
     const collarLiner = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.088, 0.104, 0.048, 18, 1, false),
+      new THREE.CylinderGeometry(0.084, 0.096, 0.036, 18, 1, false),
       seamMat
     );
-    collarLiner.position.set(0, -0.37, 0.222);
-    collarLiner.rotation.x = 0.30;
+    collarLiner.position.set(0, -0.332, -0.041);
+    collarLiner.rotation.x = -collarTilt;
 
     const rearCollarBolster = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.028, 0.095, 6, 12),
+      new THREE.CapsuleGeometry(0.024, 0.092, 6, 12),
       cuffMat
     );
     rearCollarBolster.rotation.z = Math.PI * 0.5;
-    rearCollarBolster.position.set(0, -0.328, 0.282);
+    rearCollarBolster.position.set(0, -0.268, 0.022);
     this.torsoGroup.add(collarMesh, collarFlange, collarLiner, rearCollarBolster);
 
     // Shoulders & retro-1979 stitched shoulder harness webbing with dual piping & D-rings
-    const shoulderGeo = new THREE.SphereGeometry(0.088, 14, 10);
+    const shoulderGeo = new THREE.SphereGeometry(0.086, 14, 10);
     shoulderGeo.scale(1.14, 0.84, 0.96);
-    const epauletteGeo = new THREE.CapsuleGeometry(0.014, 0.072, 6, 10);
+    const epauletteGeo = new THREE.CapsuleGeometry(0.014, 0.07, 6, 10);
     epauletteGeo.rotateZ(Math.PI * 0.5);
-    const strapGeo = new THREE.BoxGeometry(0.046, 0.255, 0.015);
-    const stitchPipeGeo = new THREE.BoxGeometry(0.0045, 0.245, 0.0175);
+    const strapGeo = new THREE.BoxGeometry(0.046, 0.24, 0.015);
+    const stitchPipeGeo = new THREE.BoxGeometry(0.0045, 0.23, 0.0175);
     const dRingGeo = new THREE.TorusGeometry(0.014, 0.0032, 6, 14);
     const adjusterGeo = new THREE.BoxGeometry(0.052, 0.018, 0.02);
-    const chestBladderGeo = new THREE.CapsuleGeometry(0.042, 0.095, 6, 12);
-    chestBladderGeo.scale(1.05, 1.0, 0.42);
+    const chestBladderGeo = new THREE.CapsuleGeometry(0.04, 0.09, 6, 12);
+    chestBladderGeo.scale(1.04, 1.0, 0.42);
 
     const chestBladders: THREE.Mesh[] = [];
     for (const side of [-1, 1] as const) {
       const shoulderPad = new THREE.Mesh(shoulderGeo, sleeveMat);
-      shoulderPad.position.set(side * 0.285, -0.36, 0.232);
+      shoulderPad.position.set(side * 0.255, -0.295, -0.042);
       shoulderPad.receiveShadow = true;
       this.torsoGroup.add(shoulderPad);
 
       const epaulette = new THREE.Mesh(epauletteGeo, cuffMat);
-      epaulette.position.set(side * 0.255, -0.302, 0.228);
-      epaulette.rotation.set(0.18, 0, -side * 0.28);
+      epaulette.position.set(side * 0.228, -0.246, -0.04);
+      epaulette.rotation.set(0.22, 0, -side * 0.24);
       this.torsoGroup.add(epaulette);
 
       const strapGroup = new THREE.Group();
-      strapGroup.position.set(side * 0.106, -0.455, 0.145);
-      strapGroup.rotation.set(0.32, -side * 0.12, -side * 0.21);
+      strapGroup.position.set(side * 0.104, -0.352, -0.145);
+      strapGroup.rotation.set(0.58, -side * 0.12, -side * 0.21);
 
       const strap = new THREE.Mesh(strapGeo, cuffMat);
       const stitchL = new THREE.Mesh(stitchPipeGeo, strapStitchMat);
@@ -466,17 +470,17 @@ export class EmbodiedPilotRig {
       const stitchR = new THREE.Mesh(stitchPipeGeo, strapStitchMat);
       stitchR.position.x = 0.018;
       const adjuster = new THREE.Mesh(adjusterGeo, pipingMat);
-      adjuster.position.set(0, 0.056, -0.003);
+      adjuster.position.set(0, 0.052, -0.003);
       const dRing = new THREE.Mesh(dRingGeo, pipingMat);
-      dRing.position.set(side * 0.012, 0.088, -0.008);
+      dRing.position.set(side * 0.012, 0.084, -0.008);
       dRing.rotation.x = 0.45;
       strapGroup.add(strap, stitchL, stitchR, adjuster, dRing);
       this.torsoGroup.add(strapGroup);
 
-      // Bilateral G-suit chest inflation bladders flanking sternum
+      // Bilateral G-suit chest inflation bladders flanking sternum on upper anterior chest
       const bladder = new THREE.Mesh(chestBladderGeo, this.bladderMat);
-      bladder.position.set(side * 0.095, -0.525, 0.132);
-      bladder.rotation.set(0.36, -side * 0.16, -side * 0.08);
+      bladder.position.set(side * 0.112, -0.398, -0.168);
+      bladder.rotation.set(0.58, -side * 0.14, -side * 0.08);
       bladder.receiveShadow = true;
       this.torsoGroup.add(bladder);
       chestBladders.push(bladder);
@@ -484,29 +488,33 @@ export class EmbodiedPilotRig {
     this.chestBladderL = chestBladders[0];
     this.chestBladderR = chestBladders[1];
 
-    // Ribbed pneumatic O2 & G-suit supply hose curving cleanly from collar flange to chest plate
+    // Ribbed pneumatic O2 & G-suit supply hose curving cleanly from lowered collar flange to chest plate side edge
     const hoseCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0.068, -0.368, 0.138),
-      new THREE.Vector3(0.086, -0.402, 0.092),
-      new THREE.Vector3(0.062, -0.438, 0.068),
-      new THREE.Vector3(0.036, -0.448, 0.072),
+      new THREE.Vector3(0.078, -0.334, -0.102),
+      new THREE.Vector3(0.104, -0.334, -0.142),
+      new THREE.Vector3(0.094, -0.318, -0.172),
+      new THREE.Vector3(0.072, -0.312, -0.178),
     ]);
     const hoseMesh = new THREE.Mesh(
       new THREE.TubeGeometry(hoseCurve, 14, 0.0082, 8, false),
       seamMat
     );
     const hoseClampA = new THREE.Mesh(new THREE.TorusGeometry(0.0095, 0.0022, 6, 12), pipingMat);
-    hoseClampA.position.set(0.068, -0.368, 0.138);
+    hoseClampA.position.set(0.078, -0.334, -0.102);
     hoseClampA.rotation.x = 0.6;
     const hoseClampB = new THREE.Mesh(new THREE.TorusGeometry(0.0095, 0.0022, 6, 12), pipingMat);
-    hoseClampB.position.set(0.036, -0.448, 0.072);
+    hoseClampB.position.set(0.072, -0.312, -0.178);
     hoseClampB.rotation.y = Math.PI * 0.5;
     this.torsoGroup.add(hoseMesh, hoseClampA, hoseClampB);
 
-    // Sculpted chest harness plate & quick-release buckle angled squarely toward downward free-look
+    // Sculpted chest harness plate & quick-release buckle angled squarely toward eye (0, 0.06, 0.08)
     const chestPlateGroup = new THREE.Group();
-    chestPlateGroup.position.set(0, -0.448, 0.078);
-    chestPlateGroup.rotation.x = 0.18; // +Y top face angles smoothly up & slightly aft toward eye (0, 0.06, 0.08)
+    chestPlateGroup.position.set(0, -0.342, -0.18);
+    chestPlateGroup.rotation.x = 0.72; // +Y normal tilts squarely toward pilot eye on -34° downward look!
+
+    const chestPlateMount = new THREE.Group();
+    chestPlateMount.position.set(0, 0.022, -0.028);
+    chestPlateGroup.add(chestPlateMount);
 
     const plateBody = new THREE.Mesh(new THREE.BoxGeometry(0.148, 0.022, 0.092), plateMat);
     plateBody.receiveShadow = true;
@@ -518,7 +526,7 @@ export class EmbodiedPilotRig {
     plateBezelBack.position.z = 0.044;
     const plateBezelFront = new THREE.Mesh(new THREE.BoxGeometry(0.152, 0.024, 0.008), seamMat);
     plateBezelFront.position.z = -0.044;
-    chestPlateGroup.add(plateBody, plateRimL, plateRimR, plateBezelBack, plateBezelFront);
+    chestPlateMount.add(plateBody, plateRimL, plateRimR, plateBezelBack, plateBezelFront);
 
     // Corner brass rivets on chest harness plate
     const rivetGeo = new THREE.CylinderGeometry(0.0032, 0.0032, 0.004, 8);
@@ -526,7 +534,7 @@ export class EmbodiedPilotRig {
       for (const rz of [-0.032, 0.032] as const) {
         const rivet = new THREE.Mesh(rivetGeo, pipingMat);
         rivet.position.set(rx, 0.012, rz);
-        chestPlateGroup.add(rivet);
+        chestPlateMount.add(rivet);
       }
     }
 
@@ -538,20 +546,20 @@ export class EmbodiedPilotRig {
       emissiveMap: gaugeTex ?? undefined,
       emissive: gaugeTex ? 0x9cecff : 0x143040,
       emissiveIntensity: gaugeTex ? 0.56 : 0.25,
-      roughness: 0.32,
-      metalness: 0.14,
-      envMapIntensity: 0.28,
+      roughness: 0.54,
+      metalness: 0.12,
+      envMapIntensity: 0.24,
     });
     const gaugeFace = new THREE.Mesh(new THREE.PlaneGeometry(0.096, 0.06), gaugeFaceMat);
     gaugeFace.rotation.x = -Math.PI * 0.5;
     gaugeFace.position.set(-0.004, 0.0118, -0.002);
-    chestPlateGroup.add(gaugeFace);
+    chestPlateMount.add(gaugeFace);
 
-    // Circular bezel lip around O2 pressure dial on the left half of the chest gauge (UV: 80,86, r=50 -> x=-0.022, z=+0.00025, r=0.01875)
+    // Circular bezel lip around O2 pressure dial on the left half of the chest gauge
     const o2Bezel = new THREE.Mesh(new THREE.TorusGeometry(0.0192, 0.0022, 6, 20), pipingMat);
     o2Bezel.rotation.x = Math.PI * 0.5;
     o2Bezel.position.set(-0.022, 0.0126, 0.00025);
-    chestPlateGroup.add(o2Bezel);
+    chestPlateMount.add(o2Bezel);
 
     // Moving O2 pressure needle (rotates around +Y; -Z is 12 o'clock)
     this.o2NeedlePivot = new THREE.Group();
@@ -560,17 +568,17 @@ export class EmbodiedPilotRig {
     o2Needle.position.set(0, 0, -0.0068);
     const o2Cap = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0032, 0.003, 10), pipingMat);
     this.o2NeedlePivot.add(o2Needle, o2Cap);
-    chestPlateGroup.add(this.o2NeedlePivot);
+    chestPlateMount.add(this.o2NeedlePivot);
 
-    // Physical illuminated G-suit inflation bar slot on right half of the chest gauge (UV: x=202 -> +0.02375, y=38..138 -> z=-0.01775..+0.01975)
+    // Physical illuminated G-suit inflation bar slot on right half of the chest gauge
     const gBarSlot = new THREE.Mesh(new THREE.BoxGeometry(0.0108, 0.0015, 0.0385), seamMat);
     gBarSlot.position.set(0.02375, 0.0122, 0.001);
     this.gSuitBarPivot = new THREE.Group();
-    this.gSuitBarPivot.position.set(0.02375, 0.0136, 0.01975); // anchored at bottom (0 PSI = +Z)
+    this.gSuitBarPivot.position.set(0.02375, 0.0136, 0.01975);
     this.gSuitBarMesh = new THREE.Mesh(new THREE.BoxGeometry(0.0082, 0.0026, 0.0375), this.gSuitBarMat);
     this.gSuitBarMesh.position.set(0, 0, -0.01875);
     this.gSuitBarPivot.add(this.gSuitBarMesh);
-    chestPlateGroup.add(gBarSlot, this.gSuitBarPivot);
+    chestPlateMount.add(gBarSlot, this.gSuitBarPivot);
 
     // Micro status jewel (cyan nominal / gold AGSM+G-suit / emerald flow / magenta G-LOC+low O2)
     const statusBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.0068, 0.003, 10), seamMat);
@@ -578,14 +586,14 @@ export class EmbodiedPilotRig {
     const statusLed = new THREE.Mesh(new THREE.SphereGeometry(0.0042, 8, 8), this.chestLedMat);
     statusLed.scale.set(1, 0.58, 1);
     statusLed.position.set(0.052, 0.0138, -0.018);
-    chestPlateGroup.add(statusBezel, statusLed);
+    chestPlateMount.add(statusBezel, statusLed);
 
     this.torsoGroup.add(chestPlateGroup);
 
     // Quick-release central waist/chest harness buckle positioned cleanly beneath chest plate
     const chestBuckle = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.052, 0.022), pipingMat);
-    chestBuckle.position.set(0, -0.545, 0.128);
-    chestBuckle.rotation.x = 0.34;
+    chestBuckle.position.set(0, -0.422, -0.205);
+    chestBuckle.rotation.x = 0.58;
     const buckleInset = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.034, 0.026), seamMat);
     buckleInset.position.copy(chestBuckle.position);
     buckleInset.rotation.copy(chestBuckle.rotation);
@@ -595,61 +603,60 @@ export class EmbodiedPilotRig {
 
     // ---------------------------------------------------------------------------------
     // Lower thigh harness / G-suit leg bladders / sculpted knee-pad framing
-    // Anchored far below eye level (Y in [-0.73, -0.54], Z in [-0.30, -0.02]) for
-    // grounded downward free-look without touching controls (Z <= -0.445) or sightlines
+    // Positioned cleanly below cockpit bolsters (y <= -0.42) and framed brightly at -34° pitch!
     // ---------------------------------------------------------------------------------
     this.thighGroup = new THREE.Group();
-    const thighGeo = new THREE.CapsuleGeometry(0.072, 0.22, 8, 14);
+    const thighGeo = new THREE.CapsuleGeometry(0.07, 0.22, 8, 14);
     thighGeo.rotateX(Math.PI * 0.5);
     thighGeo.scale(1.06, 0.86, 1.0);
-    const thighStrapGeo = new THREE.TorusGeometry(0.071, 0.0085, 8, 18);
+    const thighStrapGeo = new THREE.TorusGeometry(0.069, 0.0082, 8, 18);
     thighStrapGeo.scale(1.08, 0.9, 1.0);
-    const thighBladderGeo = new THREE.CapsuleGeometry(0.036, 0.12, 6, 10);
+    const thighBladderGeo = new THREE.CapsuleGeometry(0.035, 0.12, 6, 10);
     thighBladderGeo.rotateX(Math.PI * 0.5);
     thighBladderGeo.scale(1.05, 0.48, 1.0);
-    const kneePadGeo = new THREE.SphereGeometry(0.054, 12, 10);
+    const kneePadGeo = new THREE.SphereGeometry(0.052, 12, 10);
     kneePadGeo.scale(1.02, 0.72, 1.15);
 
     const thighBladders: THREE.Mesh[] = [];
     for (const side of [-1, 1] as const) {
-      const txBase = side * 0.132;
+      const txBase = side * 0.142;
       const thigh = new THREE.Mesh(thighGeo, sleeveMat);
-      thigh.position.set(txBase, -0.635, -0.145);
+      thigh.position.set(txBase, -0.502, -0.295);
       thigh.rotation.set(0.06, -side * 0.08, 0);
       thigh.receiveShadow = true;
       this.thighGroup.add(thigh);
 
       // Bilateral stitched thigh harness straps + brushed brass D-buckle
       const strapRear = new THREE.Mesh(thighStrapGeo, cuffMat);
-      strapRear.position.set(txBase * 0.94, -0.63, -0.085);
+      strapRear.position.set(txBase * 0.96, -0.496, -0.235);
       strapRear.rotation.set(0.06, -side * 0.08, 0);
       const strapFront = new THREE.Mesh(thighStrapGeo, cuffMat);
-      strapFront.position.set(txBase * 1.04, -0.638, -0.195);
+      strapFront.position.set(txBase * 1.03, -0.506, -0.345);
       strapFront.rotation.set(0.06, -side * 0.08, 0);
       const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.008, 0.02), pipingMat);
-      buckle.position.set(txBase * 0.96, -0.568, -0.085);
+      buckle.position.set(txBase * 0.96, -0.436, -0.235);
       this.thighGroup.add(strapRear, strapFront, buckle);
 
       // G-suit thigh inflation bladder pad resting along top of each thigh
       const tBladder = new THREE.Mesh(thighBladderGeo, this.bladderMat);
-      tBladder.position.set(txBase, -0.585, -0.14);
+      tBladder.position.set(txBase, -0.456, -0.29);
       tBladder.rotation.set(0.06, -side * 0.08, 0);
       this.thighGroup.add(tBladder);
       thighBladders.push(tBladder);
 
       // Sculpted dark-leather armored knee-pad capping distal thigh
       const kneePad = new THREE.Mesh(kneePadGeo, cuffMat);
-      kneePad.position.set(txBase * 1.08, -0.618, -0.258);
+      kneePad.position.set(txBase * 1.06, -0.488, -0.4);
       kneePad.rotation.set(0.22, -side * 0.08, 0);
       this.thighGroup.add(kneePad);
     }
     this.thighBladderL = thighBladders[0];
     this.thighBladderR = thighBladders[1];
 
-    // Slim retro-1979 left knee-board chart frame (purely decorative grounding cue on downward look)
+    // Slim retro-1979 left knee-board chart frame (angled gently upward for crisp legibility at -34°)
     const kneeBoardGroup = new THREE.Group();
-    kneeBoardGroup.position.set(-0.132, -0.564, -0.165);
-    kneeBoardGroup.rotation.set(0.08, 0.08, 0.14);
+    kneeBoardGroup.position.set(-0.142, -0.432, -0.285);
+    kneeBoardGroup.rotation.set(0.28, 0.08, 0.1);
     const kbPlate = new THREE.Mesh(new THREE.BoxGeometry(0.084, 0.008, 0.106), plateMat);
     const kbClip = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.008, 0.012), pipingMat);
     kbClip.position.set(0, 0.006, -0.044);
@@ -659,10 +666,10 @@ export class EmbodiedPilotRig {
       map: kbTex ?? undefined,
       emissiveMap: kbTex ?? undefined,
       emissive: kbTex ? 0x22685e : 0x0b2420,
-      emissiveIntensity: kbTex ? 0.24 : 0.1,
-      roughness: 0.65,
-      metalness: 0.08,
-      envMapIntensity: 0.22,
+      emissiveIntensity: kbTex ? 0.28 : 0.12,
+      roughness: 0.72,
+      metalness: 0.06,
+      envMapIntensity: 0.2,
     });
     const kbCard = new THREE.Mesh(new THREE.PlaneGeometry(0.072, 0.092), kbMat);
     kbCard.rotation.x = -Math.PI * 0.5;
@@ -737,10 +744,10 @@ export class EmbodiedPilotRig {
       const watchCase = new THREE.Mesh(
         new THREE.BoxGeometry(0.036, 0.011, 0.043),
         new THREE.MeshStandardMaterial({
-          color: 0x98a2b4,
-          metalness: 0.56,
-          roughness: 0.52,
-          envMapIntensity: 0.52,
+          color: 0x626b7a,
+          metalness: 0.36,
+          roughness: 0.64,
+          envMapIntensity: 0.26,
         })
       );
       watchCase.position.set(0.011, 0.042, 0.052);
@@ -748,10 +755,10 @@ export class EmbodiedPilotRig {
       handGroup.add(watchCase);
 
       const watchBezelMat = new THREE.MeshStandardMaterial({
-        color: 0xc2b28f,
-        metalness: 0.68,
-        roughness: 0.36,
-        envMapIntensity: 0.48,
+        color: 0x9c8e70,
+        metalness: 0.42,
+        roughness: 0.58,
+        envMapIntensity: 0.28,
       });
       const bezelL = new THREE.Mesh(new THREE.BoxGeometry(0.0022, 0.0028, 0.035), watchBezelMat);
       bezelL.position.set(-0.0032, 0.0485, 0.052);
@@ -767,9 +774,9 @@ export class EmbodiedPilotRig {
         new THREE.BoxGeometry(0.027, 0.003, 0.032),
         new THREE.MeshStandardMaterial({
           color: 0x160408,
-          metalness: 0.32,
-          roughness: 0.3,
-          envMapIntensity: 0.34,
+          metalness: 0.14,
+          roughness: 0.58,
+          envMapIntensity: 0.22,
         })
       );
       watchFace.position.set(0.011, 0.048, 0.052);
@@ -948,8 +955,8 @@ export class EmbodiedPilotRig {
 
     return {
       side,
-      shoulder: new THREE.Vector3(side * 0.34, -0.34, 0.24),
-      poleHint: new THREE.Vector3(side * 0.48, -0.58, 0.04),
+      shoulder: new THREE.Vector3(side * 0.285, -0.295, -0.02),
+      poleHint: new THREE.Vector3(side * 0.44, -0.54, -0.12),
       upperArm,
       forearm,
       elbowSeam,
@@ -1136,7 +1143,7 @@ export class EmbodiedPilotRig {
           : 0x38f8b0;
     this.gSuitBarMat.color.setHex(chestGBarHex);
     this.gSuitBarMat.emissive.setHex(chestGBarHex);
-    this.gSuitBarMat.emissiveIntensity = 0.52 + this.gSuitInflation * 0.42;
+    this.gSuitBarMat.emissiveIntensity = clamp(0.46 + this.gSuitInflation * 0.30, 0.42, 0.76);
 
     const chestLedHex =
       glocActive || this.o2PressureNorm < 0.45
@@ -1149,9 +1156,9 @@ export class EmbodiedPilotRig {
     this.chestLedMat.color.setHex(chestLedHex);
     this.chestLedMat.emissive.setHex(chestLedHex);
     this.chestLedMat.emissiveIntensity = clamp(
-      0.56 + 0.28 * (0.5 + 0.5 * Math.sin(simTime * (glocActive ? 14 : 4.5))),
-      0.42,
-      0.95
+      0.50 + 0.24 * (0.5 + 0.5 * Math.sin(simTime * (glocActive ? 14 : 4.5))),
+      0.40,
+      0.76
     );
 
     // High-G strain micro-tremor + post-G-LOC motorSteadiness recovery hand tremor
@@ -1517,13 +1524,13 @@ export class EmbodiedPilotRig {
 
     this.ledMatL.color.setHex(sigVal > 0.35 && colorHex === 0x00d8ec ? 0xf0be4d : colorHex);
     this.ledMatL.emissive.copy(this.ledMatL.color);
-    this.ledMatL.emissiveIntensity = clamp(beatPulse + leftBoost + peakGoldBoost, 0.45, 1.04);
+    this.ledMatL.emissiveIntensity = clamp(beatPulse * 0.74 + leftBoost * 0.65 + peakGoldBoost * 0.6, 0.36, 0.76);
 
     this.ledMatR.color.setHex(
       this.fireBlend > 0.45 && colorHex === 0x00d8ec ? 0xf0be4d : colorHex
     );
     this.ledMatR.emissive.copy(this.ledMatR.color);
-    this.ledMatR.emissiveIntensity = clamp(beatPulse + rightBoost + peakGoldBoost, 0.45, 1.04);
+    this.ledMatR.emissiveIntensity = clamp(beatPulse * 0.74 + rightBoost * 0.65 + peakGoldBoost * 0.6, 0.36, 0.76);
 
     // Upgraded 3x4 segmented 70s LED wristwatch: Row 0 Perfusion | Row 1 Stamina | Row 2 Kinetic Chain Pulse
     const energyNorm = panel.reserve ?? clamp(craft.aero.specificEnergy / 900, 0.15, 1.0);
@@ -1532,38 +1539,38 @@ export class EmbodiedPilotRig {
         ? 0xff2a48
         : perfusion < 0.72
           ? 0xffb84d
-          : 0x00e0ef;
+          : 0x00d6e6;
     this.watchPerfMat.color.setHex(perfColor);
     this.watchPerfMat.emissive.setHex(perfColor);
     this.watchPerfMat.emissiveIntensity =
       perfusion < 0.45 || glocActive
-        ? 0.65 + 0.4 * Math.sin(simTime * 15)
-        : 0.85;
+        ? clamp(0.54 + 0.24 * Math.sin(simTime * 15), 0.32, 0.78)
+        : 0.70;
 
     const stamColor =
       this.agsmBlend > 0.35
         ? 0xffea9f
         : stamina < 0.35
           ? 0xff9f43
-          : 0x38f8b0;
+          : 0x38e8a6;
     this.watchStamMat.color.setHex(stamColor);
     this.watchStamMat.emissive.setHex(stamColor);
-    this.watchStamMat.emissiveIntensity = this.agsmBlend > 0.35 ? 0.96 : 0.82;
+    this.watchStamMat.emissiveIntensity = this.agsmBlend > 0.35 ? 0.76 : 0.68;
 
     const chainColor = isGoldenPeak
       ? 0xffd95a
       : flowChain >= 2
-        ? 0x38f8b0
+        ? 0x38e8a6
         : flowChain >= 1
           ? 0x42ffd2
           : 0xe63535;
     const watchWave =
       flowChain >= 1 || isGoldenPeak
-        ? 0.22 * (0.5 + 0.5 * Math.sin(simTime * (10 + flowChain * 2.5)))
+        ? 0.16 * (0.5 + 0.5 * Math.sin(simTime * (10 + flowChain * 2.5)))
         : 0;
     this.watchChainMat.color.setHex(chainColor);
     this.watchChainMat.emissive.setHex(chainColor);
-    this.watchChainMat.emissiveIntensity = clamp(0.72 + watchWave + peakGoldBoost, 0.5, 1.08);
+    this.watchChainMat.emissiveIntensity = clamp(0.56 + watchWave + peakGoldBoost * 0.5, 0.42, 0.76);
 
     if (this.leftArm.watchRows) {
       const perfLit = perfusion <= 0.04 ? 0 : Math.max(1, Math.ceil(perfusion * WATCH_SEGMENTS));

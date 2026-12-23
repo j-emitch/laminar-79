@@ -13,7 +13,60 @@ import { FLIGHT_WORLDS, type FlightState, type FlightWorld } from '../sim/flight
 import type { FluidSimEngine } from '../sim/engine';
 import { bodyAxes, clamp, vLen, vNorm, vSub } from '../sim/math';
 import type { OrbitingBodyRuntime, SimSignals } from '../sim/types';
+import type { SurfaceMaterialKind, VehicleMode } from '../sim/vehicleMode';
 import type { WorldRenderer } from './worldRenderer';
+
+export interface SpeederHudData {
+  mode: VehicleMode;
+  speedMs: number;
+  surfaceKind: SurfaceMaterialKind;
+  clearanceM: number;
+  boostCharge: number;
+  boostLevel: number;
+  carveAngleRad?: number;
+  sailAngleRad?: number;
+  apparentWindSpeed?: number;
+  apparentWindAngleRad?: number;
+  foiling?: boolean;
+  foilDeploy?: number;
+  landSkateDeploy?: number;
+  trickLabel?: string;
+  trickCombo?: number;
+  trickTimer?: number;
+  cameraMode?: 'chase' | 'low_action' | 'orbit';
+  transitionActive?: boolean;
+  transitionLabel?: string;
+}
+
+const SURFACE_BADGE_LABELS: Record<SurfaceMaterialKind, string> = {
+  water: 'WATER',
+  snow: 'SNOW',
+  ice: 'ICE',
+  sand: 'SAND',
+  obsidian: 'OBSIDIAN',
+  salt: 'SALT',
+  grass: 'GRASS',
+  rock: 'ROCK',
+  dock: 'DOCK',
+};
+
+const SURFACE_BADGE_COLORS: Record<SurfaceMaterialKind, string> = {
+  water: '#38e8f2',
+  snow: '#d6ecff',
+  ice: '#7ee6ff',
+  sand: '#f2bd68',
+  obsidian: '#ff8a4c',
+  salt: '#e8e6da',
+  grass: '#5fe094',
+  rock: '#adb8c4',
+  dock: '#38f8b0',
+};
+
+const SPEEDER_CAM_TAG: Record<'chase' | 'low_action' | 'orbit', string> = {
+  chase: 'CHASE',
+  low_action: 'LOW',
+  orbit: 'ORBIT',
+};
 
 const BIOME_HUD_SHORT: Record<string, string> = {
   aurelia_mesa: 'ALPINE',
@@ -390,6 +443,50 @@ export class FlightHud {
   private lastVisorHdgText = '';
   private alertStackActive = false;
 
+  // Cockpit containers hidden cleanly during 3rd-person speeder / boarding views
+  private readonly cockpitTopLeftEl: HTMLElement;
+  private readonly cockpitLeftTapeEl: HTMLElement;
+  private readonly cockpitRightTapeEl: HTMLElement;
+  private readonly cockpitAlertStackEl: HTMLElement;
+  private speederModeActive = false;
+
+  // Retro-1979 Pure-Flow-compliant Speeder HUD strip elements & dirty-check cache
+  private readonly speederStripEl: HTMLElement;
+  private readonly speederTitleEl: HTMLElement;
+  private readonly speederCamEl: HTMLElement;
+  private readonly speederSpeedMsEl: HTMLElement;
+  private readonly speederSpeedKmhEl: HTMLElement;
+  private readonly speederSurfaceEl: HTMLElement;
+  private readonly speederClearanceLabelEl: HTMLElement;
+  private readonly speederClearanceValEl: HTMLElement;
+  private readonly speederBoostFillEl: HTMLElement;
+  private readonly speederBoostPctEl: HTMLElement;
+  private readonly speederTrimLabelEl: HTMLElement;
+  private readonly speederTrimPipEl: HTMLElement;
+  private readonly speederTrimMetaEl: HTMLElement;
+  private readonly speederStanceBadgeEl: HTMLElement;
+  private readonly speederTrickBannerEl: HTMLElement;
+  private readonly speederTrickLabelEl: HTMLElement;
+  private readonly speederTrickComboEl: HTMLElement;
+  private lastSpeederVis = false;
+  private lastSpeederTitle = '';
+  private lastSpeederCam = '';
+  private lastSpeederMs = -1;
+  private lastSpeederKmh = -1;
+  private lastSpeederSurface = '';
+  private lastSpeederClearLabel = '';
+  private lastSpeederClearQ = -999;
+  private lastSpeederBoostPct = -1;
+  private lastSpeederBoostHot = false;
+  private lastSpeederTrimLabel = '';
+  private lastSpeederTrimPct = -999;
+  private lastSpeederTrimMeta = '';
+  private lastSpeederStance = '';
+  private lastSpeederStanceVis = false;
+  private lastSpeederTrickVis = false;
+  private lastSpeederTrickLabel = '';
+  private lastSpeederTrickCombo = -1;
+
   constructor(root: HTMLElement) {
     this.root = root;
     // Port arc (Harmony): bottom-left (235°) to top-left (125°) — wait: in SVG +Y is down!
@@ -621,11 +718,81 @@ export class FlightHud {
         <span class="radio-rx-dot" aria-hidden="true"></span>
         <span class="radio-rx-text" id="hud-radio-text"></span>
       </div>
+
+      <!-- Retro-1979 Amphibious Speeder Telemetry Strip (Pure-Flow-compliant, auto-hidden in aircraft mode) -->
+      <div class="hud-speeder-strip hud-hideable" id="hud-speeder-strip" hidden style="position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;font-family:'JetBrains Mono','IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#d6f8f4;text-shadow:0 1px 2px rgba(0,0,0,0.92),0 0 8px rgba(56,248,176,0.28);z-index:26;max-width:min(94vw,680px);">
+        <div id="hud-speeder-trick-banner" style="display:none;align-items:center;gap:8px;padding:3px 11px;border:1px solid rgba(255,209,102,0.72);border-radius:3px;background:rgba(16,14,8,0.52);letter-spacing:0.14em;font-size:11px;font-weight:800;color:#ffd166;text-shadow:0 0 10px rgba(255,209,102,0.68),0 1px 2px rgba(0,0,0,0.95);">
+          <span id="hud-speeder-trick-label"></span>
+          <span id="hud-speeder-trick-combo" style="color:#fff4c2;"></span>
+        </div>
+        <div style="display:flex;flex-wrap:nowrap;align-items:center;gap:12px;padding:7px 14px;border:1px solid rgba(66,255,210,0.34);border-radius:4px;background:rgba(7,14,20,0.44);backdrop-filter:blur(3px);box-shadow:0 4px 18px rgba(0,0,0,0.32),inset 0 1px 0 rgba(160,255,235,0.08);">
+          <div style="display:flex;flex-direction:column;gap:2px;min-width:142px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+            <span id="hud-speeder-title" style="font-size:9.5px;font-weight:800;letter-spacing:0.14em;color:#42ffd2;white-space:nowrap;">HOVERBOARD // COANDA-II</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span id="hud-speeder-surface" style="font-size:8.5px;font-weight:800;letter-spacing:0.12em;padding:1px 5px;border-radius:2px;border:1px solid rgba(56,232,242,0.6);background:rgba(56,232,242,0.12);color:#38e8f2;">WATER</span>
+              <span id="hud-speeder-stance" style="display:none;font-size:8.5px;font-weight:800;letter-spacing:0.12em;padding:1px 5px;border-radius:2px;border:1px solid rgba(56,248,176,0.65);background:rgba(56,248,176,0.14);color:#38f8b0;">FOIL</span>
+              <span id="hud-speeder-cam" style="font-size:8px;font-weight:700;letter-spacing:0.1em;color:rgba(214,248,244,0.72);">CAM: CHASE</span>
+            </div>
+          </div>
+          <div style="display:flex;align-items:baseline;gap:5px;min-width:104px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+            <span id="hud-speeder-ms" style="font-size:20px;font-weight:800;line-height:1;letter-spacing:0.03em;color:#f0fffa;">0</span>
+            <div style="display:flex;flex-direction:column;line-height:1.1;">
+              <span style="font-size:7.5px;font-weight:700;letter-spacing:0.1em;color:#42ffd2;">M/S</span>
+              <span id="hud-speeder-kmh" style="font-size:8.5px;font-weight:700;letter-spacing:0.06em;color:rgba(214,248,244,0.72);">0 KM/H</span>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:center;min-width:52px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+            <span id="hud-speeder-clr-label" style="font-size:7.5px;font-weight:700;letter-spacing:0.12em;color:rgba(214,248,244,0.68);">HOVER</span>
+            <span id="hud-speeder-clr-val" style="font-size:12.5px;font-weight:800;color:#7ee6ff;">0.0M</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:84px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:7.5px;font-weight:700;letter-spacing:0.12em;">
+              <span style="color:rgba(214,248,244,0.72);">BOOST</span>
+              <span id="hud-speeder-boost-pct" style="color:#ffd166;">100%</span>
+            </div>
+            <div style="width:100%;height:4px;background:rgba(255,255,255,0.14);border-radius:2px;overflow:hidden;">
+              <div id="hud-speeder-boost-fill" style="width:100%;height:100%;background:#42ffd2;"></div>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:86px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:7.5px;font-weight:700;letter-spacing:0.12em;">
+              <span id="hud-speeder-trim-label" style="color:rgba(214,248,244,0.72);">CARVE</span>
+              <span id="hud-speeder-trim-meta" style="color:#7ee6ff;">0°</span>
+            </div>
+            <div style="position:relative;width:100%;height:4px;background:rgba(255,255,255,0.14);border-radius:2px;">
+              <div style="position:absolute;left:50%;top:-1px;width:1px;height:6px;background:rgba(214,248,244,0.55);transform:translateX(-50%);"></div>
+              <div id="hud-speeder-trim-pip" style="position:absolute;left:50%;top:-1.5px;width:5px;height:7px;border-radius:1px;background:#42ffd2;box-shadow:0 0 6px rgba(66,255,210,0.85);transform:translateX(-50%);"></div>
+            </div>
+          </div>
+        </div>
+        <div style="font-size:8.5px;font-weight:700;letter-spacing:0.14em;color:rgba(214,248,244,0.76);padding:0 6px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM</div>
+      </div>
     `;
 
     this.vignetteEl = root.querySelector('#hud-vignette')!;
     this.targetMarkersEl = root.querySelector('#hud-targets')!;
     this.canopySvgEl = root.querySelector('#hud-canopy-svg')!;
+    this.cockpitTopLeftEl = root.querySelector('.hud-top-left')!;
+    this.cockpitLeftTapeEl = root.querySelector('.hud-left-tape')!;
+    this.cockpitRightTapeEl = root.querySelector('.hud-right-tape')!;
+    this.cockpitAlertStackEl = root.querySelector('.hud-alert-stack')!;
+    this.speederStripEl = root.querySelector('#hud-speeder-strip')!;
+    this.speederTitleEl = root.querySelector('#hud-speeder-title')!;
+    this.speederCamEl = root.querySelector('#hud-speeder-cam')!;
+    this.speederSpeedMsEl = root.querySelector('#hud-speeder-ms')!;
+    this.speederSpeedKmhEl = root.querySelector('#hud-speeder-kmh')!;
+    this.speederSurfaceEl = root.querySelector('#hud-speeder-surface')!;
+    this.speederClearanceLabelEl = root.querySelector('#hud-speeder-clr-label')!;
+    this.speederClearanceValEl = root.querySelector('#hud-speeder-clr-val')!;
+    this.speederBoostFillEl = root.querySelector('#hud-speeder-boost-fill')!;
+    this.speederBoostPctEl = root.querySelector('#hud-speeder-boost-pct')!;
+    this.speederTrimLabelEl = root.querySelector('#hud-speeder-trim-label')!;
+    this.speederTrimPipEl = root.querySelector('#hud-speeder-trim-pip')!;
+    this.speederTrimMetaEl = root.querySelector('#hud-speeder-trim-meta')!;
+    this.speederStanceBadgeEl = root.querySelector('#hud-speeder-stance')!;
+    this.speederTrickBannerEl = root.querySelector('#hud-speeder-trick-banner')!;
+    this.speederTrickLabelEl = root.querySelector('#hud-speeder-trick-label')!;
+    this.speederTrickComboEl = root.querySelector('#hud-speeder-trick-combo')!;
     this.ladderGroupEl = root.querySelector('#hud-ladder-group')!;
     this.reticleGroupEl = root.querySelector('#hud-reticle-group')!;
     this.beatTicksEl = root.querySelector('#hud-beat-ticks')!;
@@ -825,6 +992,178 @@ export class FlightHud {
 
   public isRadioRxActive(): boolean {
     return this.receiving && this.radio.squelch;
+  }
+
+  /**
+   * Hide or restore cockpit visor symbology while riding amphibious speeders or boarding transitions.
+   */
+  public setSpeederModeActive(active: boolean): void {
+    const next = Boolean(active);
+    if (next === this.speederModeActive) return;
+    this.speederModeActive = next;
+    const disp = next ? 'none' : '';
+    this.canopySvgEl.style.display = disp;
+    this.targetMarkersEl.style.display = disp;
+    this.cockpitTopLeftEl.style.display = disp;
+    this.cockpitLeftTapeEl.style.display = disp;
+    this.cockpitRightTapeEl.style.display = disp;
+    this.cockpitAlertStackEl.style.display = disp;
+    this.directiveBannerEl.style.display = disp;
+    this.insightEl.style.display = disp;
+    if (next) {
+      this.hideMarkerPoolFrom(0);
+    }
+  }
+
+  /**
+   * Update the Pure-Flow-compliant retro-1979 Speeder HUD strip.
+   * Passing `null` or `mode === 'aircraft'` hides the strip and restores cockpit visor symbology.
+   */
+  public updateSpeederHud(data: SpeederHudData | null): void {
+    const show = data !== null && data.mode !== 'aircraft';
+    this.setSpeederModeActive(show);
+
+    if (show !== this.lastSpeederVis) {
+      this.lastSpeederVis = show;
+      this.speederStripEl.hidden = !show;
+      this.speederStripEl.style.display = show ? 'flex' : 'none';
+    }
+    if (!show || !data) return;
+
+    const isWindsurf = data.mode === 'windsurf';
+    const isTransition = Boolean(data.transitionActive || data.mode === 'boarding');
+    const titleStr = isTransition
+      ? data.transitionLabel || 'TRANSFER // BOARDING'
+      : isWindsurf
+        ? 'WINDSURF // HYDRO-SAIL'
+        : 'HOVERBOARD // COANDA-II';
+    if (titleStr !== this.lastSpeederTitle) {
+      this.lastSpeederTitle = titleStr;
+      this.speederTitleEl.textContent = titleStr;
+    }
+
+    const camMode = data.cameraMode ?? 'chase';
+    const camStr = `CAM: ${SPEEDER_CAM_TAG[camMode] ?? 'CHASE'}`;
+    if (camStr !== this.lastSpeederCam) {
+      this.lastSpeederCam = camStr;
+      this.speederCamEl.textContent = camStr;
+    }
+
+    const safeSpeedMs = Number.isFinite(data.speedMs) ? Math.max(0, data.speedMs) : 0;
+    const speedMsInt = Math.round(safeSpeedMs);
+    if (speedMsInt !== this.lastSpeederMs) {
+      this.lastSpeederMs = speedMsInt;
+      this.speederSpeedMsEl.textContent = String(speedMsInt);
+    }
+    const speedKmhInt = Math.round(safeSpeedMs * 3.6);
+    if (speedKmhInt !== this.lastSpeederKmh) {
+      this.lastSpeederKmh = speedKmhInt;
+      this.speederSpeedKmhEl.textContent = `${speedKmhInt} KM/H`;
+    }
+
+    const surfKey: SurfaceMaterialKind =
+      data.surfaceKind in SURFACE_BADGE_LABELS ? data.surfaceKind : 'rock';
+    const surfLabel = SURFACE_BADGE_LABELS[surfKey];
+    if (surfLabel !== this.lastSpeederSurface) {
+      this.lastSpeederSurface = surfLabel;
+      const surfCol = SURFACE_BADGE_COLORS[surfKey];
+      this.speederSurfaceEl.textContent = surfLabel;
+      this.speederSurfaceEl.style.color = surfCol;
+      this.speederSurfaceEl.style.borderColor = surfCol;
+    }
+
+    const showStance = isWindsurf;
+    if (showStance !== this.lastSpeederStanceVis) {
+      this.lastSpeederStanceVis = showStance;
+      this.speederStanceBadgeEl.style.display = showStance ? 'inline-block' : 'none';
+    }
+    if (showStance) {
+      const foilActive =
+        Boolean(data.foiling) ||
+        (data.foilDeploy ?? 0) >= (data.landSkateDeploy ?? 0);
+      const stanceText = foilActive ? 'FOIL' : 'SKATE';
+      if (stanceText !== this.lastSpeederStance) {
+        this.lastSpeederStance = stanceText;
+        this.speederStanceBadgeEl.textContent = stanceText;
+        this.speederStanceBadgeEl.style.color = foilActive ? '#38f8b0' : '#ffd166';
+        this.speederStanceBadgeEl.style.borderColor = foilActive
+          ? 'rgba(56,248,176,0.72)'
+          : 'rgba(255,209,102,0.72)';
+        this.speederStanceBadgeEl.style.background = foilActive
+          ? 'rgba(56,248,176,0.14)'
+          : 'rgba(255,209,102,0.14)';
+      }
+    }
+
+    const clrLabel = isWindsurf ? (data.foiling ? 'FOIL' : 'SKIM') : 'HOVER';
+    if (clrLabel !== this.lastSpeederClearLabel) {
+      this.lastSpeederClearLabel = clrLabel;
+      this.speederClearanceLabelEl.textContent = clrLabel;
+    }
+    const safeClr = Number.isFinite(data.clearanceM) ? Math.max(0, data.clearanceM) : 0;
+    const clrQ = Math.round(safeClr * 10);
+    if (clrQ !== this.lastSpeederClearQ) {
+      this.lastSpeederClearQ = clrQ;
+      this.speederClearanceValEl.textContent = `${(clrQ / 10).toFixed(1)}M`;
+    }
+
+    const boostPct = Math.round(clamp(Number.isFinite(data.boostCharge) ? data.boostCharge : 0, 0, 1) * 100);
+    if (boostPct !== this.lastSpeederBoostPct) {
+      this.lastSpeederBoostPct = boostPct;
+      this.speederBoostPctEl.textContent = `${boostPct}%`;
+      this.speederBoostFillEl.style.width = `${boostPct}%`;
+    }
+    const boostHot = (data.boostLevel ?? 0) > 0.12;
+    if (boostHot !== this.lastSpeederBoostHot) {
+      this.lastSpeederBoostHot = boostHot;
+      this.speederBoostFillEl.style.background = boostHot ? '#ffd166' : '#42ffd2';
+    }
+
+    const trimLabel = isWindsurf ? 'SAIL' : 'CARVE';
+    if (trimLabel !== this.lastSpeederTrimLabel) {
+      this.lastSpeederTrimLabel = trimLabel;
+      this.speederTrimLabelEl.textContent = trimLabel;
+    }
+    const trimAngleRad = isWindsurf
+      ? (Number.isFinite(data.sailAngleRad) ? data.sailAngleRad! : 0)
+      : (Number.isFinite(data.carveAngleRad) ? data.carveAngleRad! : 0);
+    const maxTrimRad = isWindsurf ? 1.35 : 0.9;
+    const trimNorm = clamp(trimAngleRad / maxTrimRad, -1, 1);
+    const trimPct = Math.round(clamp(50 + trimNorm * 45, 5, 95));
+    if (trimPct !== this.lastSpeederTrimPct) {
+      this.lastSpeederTrimPct = trimPct;
+      this.speederTrimPipEl.style.left = `${trimPct}%`;
+    }
+    let trimMeta = '';
+    if (isWindsurf) {
+      const windMs = Number.isFinite(data.apparentWindSpeed) ? Math.round(data.apparentWindSpeed!) : 0;
+      trimMeta = `${windMs}M/S`;
+    } else {
+      const deg = Math.round((trimAngleRad * 180) / Math.PI);
+      trimMeta = `${deg > 0 ? '+' : ''}${deg}°`;
+    }
+    if (trimMeta !== this.lastSpeederTrimMeta) {
+      this.lastSpeederTrimMeta = trimMeta;
+      this.speederTrimMetaEl.textContent = trimMeta;
+    }
+
+    const rawCombo = Number.isFinite(data.trickCombo) ? clamp(Math.floor(data.trickCombo!), 0, 5) : 0;
+    const rawLabel = data.trickLabel ?? '';
+    const showTrick = rawLabel !== '' && (data.trickTimer === undefined || data.trickTimer > 0);
+    if (showTrick !== this.lastSpeederTrickVis) {
+      this.lastSpeederTrickVis = showTrick;
+      this.speederTrickBannerEl.style.display = showTrick ? 'flex' : 'none';
+    }
+    if (showTrick) {
+      if (rawLabel !== this.lastSpeederTrickLabel) {
+        this.lastSpeederTrickLabel = rawLabel;
+        this.speederTrickLabelEl.textContent = rawLabel;
+      }
+      if (rawCombo !== this.lastSpeederTrickCombo) {
+        this.lastSpeederTrickCombo = rawCombo;
+        this.speederTrickComboEl.textContent = rawCombo > 0 ? `×${rawCombo}` : '';
+      }
+    }
   }
 
   public update(
@@ -1427,12 +1766,12 @@ export class FlightHud {
       const pipKey = `${doneCount}:${nextGateIdx}:${calRings.length}`;
       if (this.submersionPipsEl.dataset.key !== pipKey) {
         this.submersionPipsEl.dataset.key = pipKey;
-        this.submersionPipsEl.innerHTML = calRings
-          .map(
-            (r, i) =>
-              `<span class="sub-pip ${r.passed ? 'done' : i === nextGateIdx ? 'active' : ''}"></span>`
-          )
-          .join('');
+        let pipHtml = '';
+        for (let i = 0; i < calRings.length; i++) {
+          const cls = calRings[i].passed ? 'done' : i === nextGateIdx ? 'active' : '';
+          pipHtml += `<span class="sub-pip ${cls}"></span>`;
+        }
+        this.submersionPipsEl.innerHTML = pipHtml;
       }
       if (!this.submersionCueEl.hidden) this.submersionCueEl.hidden = true;
     } else {
@@ -1491,22 +1830,22 @@ export class FlightHud {
     const targetWorldLabel = targetWorld ? WORLD_SHORT_TAG[targetWorld] : '';
     const routeShownInMeta = Boolean(flight && route);
     const showTargetInOrbitalPill = Boolean(targetWorldLabel) && !routeShownInMeta;
-    const baseParts: string[] = [];
+    let baseStr = '';
     if (karmanFrac >= 1.0) {
-      baseParts.push('ORBITAL BREAKOUT');
+      baseStr = 'ORBITAL BREAKOUT';
     } else if (karmanFrac > 0.35) {
-      baseParts.push(`KÁRMÁN ${Math.round(clamp(karmanFrac, 0, 1) * 100)}%`);
+      baseStr = `KÁRMÁN ${Math.round(clamp(karmanFrac, 0, 1) * 100)}%`;
     }
     if (atmoShort) {
-      baseParts.push(atmoShort);
+      baseStr = baseStr ? `${baseStr} • ${atmoShort}` : atmoShort;
     }
     if (reentryHeat > 0.08) {
       const heatPct = Math.round(reentryHeat * 100);
-      baseParts.push(baseParts.length > 0 ? `HEAT ${heatPct}%` : `RE-ENTRY ${heatPct}%`);
+      baseStr = baseStr ? `${baseStr} • HEAT ${heatPct}%` : `RE-ENTRY ${heatPct}%`;
     } else if (maxQVal > 0.55) {
-      baseParts.push(`MAX-Q ${Math.round(maxQVal * 100)}%`);
+      const maxQPct = Math.round(maxQVal * 100);
+      baseStr = baseStr ? `${baseStr} • MAX-Q ${maxQPct}%` : `MAX-Q ${maxQPct}%`;
     }
-    const baseStr = baseParts.join(' • ');
 
     const showCorridor =
       Boolean(entryCorridor) &&
@@ -1518,14 +1857,13 @@ export class FlightHud {
           : entryCorridor
         : '';
 
-    const tailParts: string[] = [];
+    let tailText = '';
     if (breakoutDv > 0 && (karmanFrac > 0.25 || Boolean(targetWorldLabel))) {
-      tailParts.push(`ΔV ${breakoutDv}M/S`);
+      tailText = `ΔV ${breakoutDv}M/S`;
     }
     if (showTargetInOrbitalPill) {
-      tailParts.push(`→ ${targetWorldLabel}`);
+      tailText = tailText ? `${tailText} • → ${targetWorldLabel}` : `→ ${targetWorldLabel}`;
     }
-    const tailText = tailParts.join(' • ');
     const tailStr = tailText ? (baseStr || corrStr ? ` • ${tailText}` : tailText) : '';
 
     const wantsOrbitalPill =
@@ -2287,29 +2625,23 @@ export class FlightHud {
     }
 
     // 5. Canopy A-Pillar strut bands: keep full label width laterally clear of swept Tier 1/2/3 A-pillars
-    //    Left strut band [14.5%..24.0%] & Right strut band [76.0%..85.5%]
-    const pillarBands: Array<[number, number]> = [
-      [w * 0.145, w * 0.24],
-      [w * 0.76, w * 0.855],
-    ];
-    // Factor in each marker label's full half-width (capped safely so left/right bands never overlap on narrow screens)
+    //    Left strut band [14.5%..24.0%] & Right strut band [76.0%..85.5%] (zero-GC inline checks)
     const maxSafeHalf = Math.max(44, (w * 0.52 - 24) * 0.5);
     const pillarHalf = Math.min(m.halfW, maxSafeHalf);
-    for (const [bandL, bandR] of pillarBands) {
-      if (m.x + pillarHalf > bandL && m.x - pillarHalf < bandR) {
-        const isLeftPillar = (bandL + bandR) * 0.5 < w * 0.5;
-        // Prefer nudging inboard into the clear forward windscreen (or outboard only if already clear of side rails)
-        const inRailY = m.y + m.botExtent > midBandTop && m.y - m.topExtent < midBandBot;
-        if (isLeftPillar) {
-          const outCandidate = bandL - pillarHalf - 6;
-          const canGoOut = !inRailY && m.x < bandL && outCandidate >= minEdgeX;
-          m.x = clamp(canGoOut ? outCandidate : bandR + pillarHalf + 6, minEdgeX, maxEdgeX);
-        } else {
-          const outCandidate = bandR + pillarHalf + 6;
-          const canGoOut = !inRailY && m.x > bandR && outCandidate <= maxEdgeX;
-          m.x = clamp(canGoOut ? outCandidate : bandL - pillarHalf - 6, minEdgeX, maxEdgeX);
-        }
-      }
+    const inRailY = m.y + m.botExtent > midBandTop && m.y - m.topExtent < midBandBot;
+    const leftBandL = w * 0.145;
+    const leftBandR = w * 0.24;
+    if (m.x + pillarHalf > leftBandL && m.x - pillarHalf < leftBandR) {
+      const outCandidate = leftBandL - pillarHalf - 6;
+      const canGoOut = !inRailY && m.x < leftBandL && outCandidate >= minEdgeX;
+      m.x = clamp(canGoOut ? outCandidate : leftBandR + pillarHalf + 6, minEdgeX, maxEdgeX);
+    }
+    const rightBandL = w * 0.76;
+    const rightBandR = w * 0.855;
+    if (m.x + pillarHalf > rightBandL && m.x - pillarHalf < rightBandR) {
+      const outCandidate = rightBandR + pillarHalf + 6;
+      const canGoOut = !inRailY && m.x > rightBandR && outCandidate <= maxEdgeX;
+      m.x = clamp(canGoOut ? outCandidate : rightBandL - pillarHalf - 6, minEdgeX, maxEdgeX);
     }
 
     // 6. Physical Cockpit Glareshield & Instrument Panel Exclusion (y <= 57% center, y <= 61% wings)
@@ -2418,7 +2750,14 @@ export class FlightHud {
     }
 
     // 2. Next calibration ring optical vector cue (Act 00 — ZERO opaque pill!)
-    const nextRing = sim.encounter.calibrationRings.find((r) => !r.passed);
+    const ringsList = sim.encounter.calibrationRings;
+    let nextRing: (typeof ringsList)[number] | undefined;
+    for (let i = 0; i < ringsList.length; i++) {
+      if (!ringsList[i].passed) {
+        nextRing = ringsList[i];
+        break;
+      }
+    }
     if (nextRing && count < MARKER_POOL_SIZE) {
       const dist = Math.round(vLen(vSub(nextRing.pos, player.pos)));
       const proj = renderer.projectWorldToScreen(nextRing.pos);

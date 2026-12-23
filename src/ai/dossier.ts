@@ -312,6 +312,10 @@ export function summarizeDossierForJev(dossier: PlayerDossier): string {
     typeof dossier.maxMachReached === 'number' && Number.isFinite(dossier.maxMachReached)
       ? dossier.maxMachReached
       : 0;
+  const peakG =
+    typeof dossier.maxGLoaded === 'number' && Number.isFinite(dossier.maxGLoaded)
+      ? dossier.maxGLoaded
+      : 1;
   const bestChain =
     typeof dossier.bestFlowChain === 'number' && Number.isFinite(dossier.bestFlowChain)
       ? dossier.bestFlowChain
@@ -324,6 +328,7 @@ export function summarizeDossierForJev(dossier: PlayerDossier): string {
     `stalls:${dossier.stallCount}`,
     `aoaAgg:${dossier.avgAoAAggression.toFixed(2)}`,
     `peakMach:${peakMach.toFixed(2)}`,
+    `peakG:${peakG.toFixed(1)}`,
     `bestChain:${bestChain}`,
     `honor(salutes:${dossier.salutesGiven},spared:${dossier.stalledRivalsSpared},cheap:${dossier.stalledRivalsStruck})`,
     `readPct:${dossier.readabilityPct}%`,

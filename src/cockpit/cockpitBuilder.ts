@@ -256,7 +256,7 @@ function createGravitometerBrowCluster(
     color: 0x0b0916,
     metalness: 0.48,
     roughness: 0.54,
-    envMapIntensity: 0.45,
+    envMapIntensity: 0.36,
   });
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xaab4c4,
@@ -265,14 +265,14 @@ function createGravitometerBrowCluster(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0022,
     metalness: 0.78,
-    roughness: 0.32,
-    envMapIntensity: 0.58,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const goldTrimMat = new THREE.MeshStandardMaterial({
     color: 0xc29c4c,
     metalness: 0.80,
-    roughness: 0.32,
-    envMapIntensity: 0.58,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   // Compact housing plinth holding the Gravitometer Dome + side GND EFF / TERRAIN micro-lamp
@@ -373,9 +373,9 @@ function createGravitometerBrowCluster(
   const stemMat = new THREE.MeshStandardMaterial({
     color: 0xaaf7ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 0.85,
+    emissiveIntensity: 0.74,
     metalness: 0.65,
-    roughness: 0.2,
+    roughness: 0.52,
   });
   // Unit-length stem extending from local origin along +Z toward the floating jewel
   const plumbStemGeo = new THREE.CylinderGeometry(0.0012, 0.0017, 1.0, 8);
@@ -387,8 +387,8 @@ function createGravitometerBrowCluster(
   const plumbJewelMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.35,
-    roughness: 0.14,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
     metalness: 0.2,
   });
   const plumbJewel = new THREE.Mesh(
@@ -414,7 +414,7 @@ function createGravitometerBrowCluster(
     color: 0x00f5ff,
     emissive: 0x00f5ff,
     emissiveIntensity: 0.25,
-    roughness: 0.18,
+    roughness: 0.52,
   });
   const gndTerrainLamp = new THREE.Mesh(
     new THREE.SphereGeometry(0.0062, 10, 10),
@@ -500,30 +500,30 @@ function createGravitometerBrowCluster(
         const pulseWave = 0.5 + 0.5 * Math.sin(signals.simTime * 18);
         plumbJewelMat.color.setHex(0xffe599);
         plumbJewelMat.emissive.setHex(0xffd166);
-        plumbJewelMat.emissiveIntensity = 1.55 + pulseWave * 0.7 + slingshotPulse * 0.55;
+        plumbJewelMat.emissiveIntensity = clamp(0.60 + pulseWave * 0.12 + slingshotPulse * 0.06, 0.55, 0.78);
         stemMat.color.setHex(0xffe599);
         stemMat.emissive.setHex(0xffd166);
-        stemMat.emissiveIntensity = 1.25;
+        stemMat.emissiveIntensity = 0.72;
         glassDomeMat.emissive.setHex(0x523c10);
         domeSpecMat.color.setHex(0xffe799);
         domeSpecMat.emissive.setHex(0xffd166);
       } else if (gravityWellPull > 0.15) {
         plumbJewelMat.color.setHex(0xffd166);
         plumbJewelMat.emissive.setHex(0xffd166);
-        plumbJewelMat.emissiveIntensity = 1.35 + gravityWellPull * 0.65;
+        plumbJewelMat.emissiveIntensity = clamp(0.58 + gravityWellPull * 0.18, 0.54, 0.76);
         stemMat.color.setHex(0xffd166);
         stemMat.emissive.setHex(0xffd166);
-        stemMat.emissiveIntensity = 1.05;
+        stemMat.emissiveIntensity = 0.68;
         glassDomeMat.emissive.setHex(0x423212);
         domeSpecMat.color.setHex(0xffe28a);
         domeSpecMat.emissive.setHex(0xffd166);
       } else {
         plumbJewelMat.color.setHex(0x00f5ff);
         plumbJewelMat.emissive.setHex(0x00f5ff);
-        plumbJewelMat.emissiveIntensity = 1.28;
+        plumbJewelMat.emissiveIntensity = 0.72;
         stemMat.color.setHex(0xaaf7ff);
         stemMat.emissive.setHex(0x00f5ff);
-        stemMat.emissiveIntensity = 0.85;
+        stemMat.emissiveIntensity = 0.64;
         glassDomeMat.emissive.setHex(0x154a6a);
         domeSpecMat.color.setHex(0x8efaff);
         domeSpecMat.emissive.setHex(0x62efff);
@@ -537,15 +537,15 @@ function createGravitometerBrowCluster(
         const warnWave = 0.5 + 0.5 * Math.sin(signals.simTime * 22);
         gndTerrainLampMat.color.setHex(0xff3ea5);
         gndTerrainLampMat.emissive.setHex(0xff3ea5);
-        gndTerrainLampMat.emissiveIntensity = 1.35 + warnWave * 1.25;
+        gndTerrainLampMat.emissiveIntensity = 0.72 + warnWave * 0.20;
       } else if (groundEffectFactor > 0.25) {
         gndTerrainLampMat.color.setHex(0xffd166);
         gndTerrainLampMat.emissive.setHex(0xffd166);
-        gndTerrainLampMat.emissiveIntensity = 1.15 + groundEffectFactor * 1.05;
+        gndTerrainLampMat.emissiveIntensity = clamp(0.56 + groundEffectFactor * 0.22, 0.52, 0.78);
       } else {
         gndTerrainLampMat.color.setHex(0x00f5ff);
         gndTerrainLampMat.emissive.setHex(0x00f5ff);
-        gndTerrainLampMat.emissiveIntensity = 0.22 + groundEffectFactor * 0.8;
+        gndTerrainLampMat.emissiveIntensity = clamp(0.22 + groundEffectFactor * 0.52, 0.22, 0.74);
       }
     },
   };
@@ -695,12 +695,12 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
   root.add(warmAccentLight);
 
   // Dynamic sky & terrain world-bounce hemisphere light (balanced so directional sun shadows pop cleanly!)
-  const hemiBounce = new THREE.HemisphereLight(0xb0cfe8, 0x5c6e7c, 0.36);
+  const hemiBounce = new THREE.HemisphereLight(0xb0cfe8, 0x5c6e7c, 0.26);
   hemiBounce.position.set(0, 0.8, -0.2);
   root.add(hemiBounce);
 
-  // Real shadow-casting directional sunlight sweeping across brushed aluminum, stitched leather & gloves!
-  const sunBounceLight = new THREE.DirectionalLight(0xfff4dc, 1.48);
+  // Real shadow-casting directional sunlight sweeping across cockpit (restrained <= 0.72 to prevent stacking glare!)
+  const sunBounceLight = new THREE.DirectionalLight(0xfff4dc, 0.68);
   sunBounceLight.position.set(-1.1, 1.35, -1.45);
   sunBounceLight.castShadow = true;
   sunBounceLight.shadow.mapSize.set(1024, 1024);
@@ -817,11 +817,11 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
       const directSunRaw = clamp(craft.aero.directSunlight ?? 1 - inCloud * 0.68, 0, 1);
       sunSmooth += (directSunRaw - sunSmooth) * (1 - Math.exp(-safeDt * 10.5));
       const aboveHorizon = clamp((ly + 0.35) / 0.85, 0.16, 1.0);
-      const baseSunInt = tier === 'stardust' ? 0.96 : 1.24; // Strictly <= 1.65 -> rich crisp shadows, zero blowout!
+      const baseSunInt = tier === 'stardust' ? 0.56 : 0.68; // Strictly <= 0.72 -> crisp shadows, zero glare blowout!
       sunBounceLight.intensity = clamp(
-        baseSunInt * aboveHorizon * (0.12 + 0.88 * sunSmooth),
-        0.08,
-        1.62
+        baseSunInt * aboveHorizon * (0.14 + 0.86 * sunSmooth),
+        0.06,
+        0.72
       );
 
       // Align & modulate interior volumetric sun-beam shaft along sunLocalDir
@@ -835,7 +835,7 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
         clamp((ly - 0.04) / 0.24, 0, 1) *
         clamp((0.55 - lz) / 0.9, 0.2, 1.0) *
         (1 - inCloud * 0.85);
-      sunBeamUniforms.uIntensity.value = beamVis;
+      sunBeamUniforms.uIntensity.value = beamVis * 0.65;
       sunBeamUniforms.uColor.value.copy(sunBounceLight.color);
       sunBeamGroup.visible = beamVis > 0.02;
 
@@ -855,7 +855,7 @@ function createDynamicCockpitLighting(root: THREE.Group, tier: CraftTierId): Dyn
       sunBounceLight.color.lerp(targetSunCol, blend);
       hemiBounce.color.lerp(targetSkyCol, blend);
       hemiBounce.groundColor.lerp(targetGroundCol, blend);
-      hemiBounce.intensity = 0.36 + 0.14 * sunSmooth + inCloud * 0.16;
+      hemiBounce.intensity = 0.24 + 0.08 * sunSmooth + inCloud * 0.1;
     },
   };
 }
@@ -919,7 +919,7 @@ const MIRROR_FRAG = /* glsl */ `
     // Fine optical Fresnel bevel rim glint + subtle diagonal anti-glare sheen
     float bevelRim = (1.0 - smoothstep(0.0, 0.065, min(edgeD.x * 1.6, edgeD.y))) * 0.16;
     float sheen = smoothstep(0.32, 0.54, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35)
-      * smoothstep(0.74, 0.52, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35) * 0.06;
+      * (1.0 - smoothstep(0.52, 0.74, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35)) * 0.06;
     col += mix(uSkyHorizon, vec3(0.75, 0.85, 0.95), 0.5) * (bevelRim + sheen);
 
     // Strictly disciplined below 0.74 bloom threshold so mirror never blows out!
@@ -994,16 +994,16 @@ function createMasterWarningPanel(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0032,
     metalness: 0.72,
-    roughness: 0.38,
-    envMapIntensity: 0.54,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: trimColor,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.78,
-    roughness: 0.32,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const cavityMat = new THREE.MeshStandardMaterial({
     color: 0x090b10,
@@ -1115,7 +1115,7 @@ function createMasterWarningPanel(
         emissiveMap: pair.emissiveMap,
         emissiveIntensity: 0.04,
         metalness: 0.12,
-        roughness: 0.34,
+        roughness: 0.58,
         envMapIntensity: 0.36,
       });
       const tile = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), lampMat);
@@ -1282,8 +1282,8 @@ function createPeripheralCockpitHardware(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0045,
     metalness: 0.68,
-    roughness: 0.42,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   const satinChromeMat = new THREE.MeshStandardMaterial({
@@ -1293,8 +1293,8 @@ function createPeripheralCockpitHardware(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0025,
     metalness: 0.78,
-    roughness: 0.32,
-    envMapIntensity: 0.62,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   const darkAnodizedMat = new THREE.MeshStandardMaterial({
@@ -1304,8 +1304,8 @@ function createPeripheralCockpitHardware(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.003,
     metalness: 0.58,
-    roughness: 0.46,
-    envMapIntensity: 0.48,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
 
   const rubberGasketMat = new THREE.MeshStandardMaterial({
@@ -1337,8 +1337,8 @@ function createPeripheralCockpitHardware(
     bumpMap: pbr.walnutVeneer.bumpMap,
     bumpScale: 0.0038,
     metalness: 0.12,
-    roughness: 0.46,
-    envMapIntensity: 0.42,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
 
   const darkPanelMat = new THREE.MeshStandardMaterial({
@@ -1356,7 +1356,7 @@ function createPeripheralCockpitHardware(
     bumpScale: 0.008,
     metalness: 0.52,
     roughness: 0.52,
-    envMapIntensity: 0.48,
+    envMapIntensity: 0.36,
   });
 
   // Sculpted hinged translucent ruby-red safety guard cover material!
@@ -1365,8 +1365,8 @@ function createPeripheralCockpitHardware(
     emissive: 0x38050a,
     emissiveIntensity: 0.25,
     metalness: 0.14,
-    roughness: 0.32,
-    envMapIntensity: 0.52,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
     transparent: true,
     opacity: 0.58,
     side: THREE.DoubleSide,
@@ -1375,15 +1375,15 @@ function createPeripheralCockpitHardware(
   const brassHingeMat = new THREE.MeshStandardMaterial({
     color: 0xb8964e,
     metalness: 0.78,
-    roughness: 0.34,
-    envMapIntensity: 0.54,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   const redSolidAccentMat = new THREE.MeshStandardMaterial({
     color: 0xa41c2c,
     metalness: 0.25,
-    roughness: 0.42,
-    envMapIntensity: 0.42,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
 
   const toggleNutGeo = new THREE.CylinderGeometry(0.0048, 0.0052, 0.004, 6);
@@ -1395,8 +1395,8 @@ function createPeripheralCockpitHardware(
   const breakerCapMat = new THREE.MeshStandardMaterial({
     color: 0xb2bcc8,
     metalness: 0.32,
-    roughness: 0.48,
-    envMapIntensity: 0.44,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
 
   const leftLegendMat = new THREE.MeshStandardMaterial({
@@ -1543,7 +1543,7 @@ function createPeripheralCockpitHardware(
         color: 0xffc850,
         emissive: 0xffa820,
         emissiveIntensity: 0.56,
-        roughness: 0.28,
+        roughness: 0.52,
       });
       const armLed = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.004, 0.006), armLedMat);
       armLed.position.set(0, 0.003, 0.034);
@@ -1574,7 +1574,7 @@ function createPeripheralCockpitHardware(
           color: 0x0f2d3c,
           emissive: 0x00f5ff,
           emissiveIntensity: 0.08,
-          roughness: 0.28,
+          roughness: 0.52,
         });
         const lMesh = new THREE.Mesh(ledGeo, lMat);
         lMesh.position.set(0.004, 0.031, -0.006 + k * 0.029);
@@ -1661,6 +1661,92 @@ function createPeripheralCockpitHardware(
     ventTab.position.set(0, 0, 0.004);
     ventGroup.add(ventTab);
     periphGroup.add(ventGroup);
+  }
+
+  // --- 1B. Sealed Matte Titanium-Charcoal Lower Cockpit Tub (Watertight across ALL 4 craft tiers!) ---
+  // Eliminates open belly cutouts showing ocean/ground underneath the console, pedals, and pilot thighs
+  // at -34° pitch-down & side glances while keeping zero z-fighting with dash/consoles/yoke/thighs.
+  const cockpitTubMat = new THREE.MeshStandardMaterial({
+    color: 0x101318,
+    metalness: 0.28,
+    roughness: 0.84,
+    envMapIntensity: 0.12,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    side: THREE.DoubleSide,
+  });
+  const cockpitRibMat = new THREE.MeshStandardMaterial({
+    color: 0x191f28,
+    metalness: 0.34,
+    roughness: 0.80,
+    envMapIntensity: 0.14,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+
+  // Main cockpit floor pan (top y = -0.620 sits strictly below sol_drifter dashBase bottom -0.616,
+  // velvet_saucer t2DeckSlab bottom -0.605, pilot thighs -0.57, and yokeBoot -0.493!)
+  const tubFloor = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.024, 1.40), cockpitTubMat);
+  tubFloor.position.set(0, -0.632, -0.24); // x: [-0.69, +0.69], y: [-0.644, -0.620], z: [-0.94, +0.46]
+  tubFloor.receiveShadow = true;
+  periphGroup.add(tubFloor);
+
+  // Subtle matte structural floor ribs & forward heel-kick plate for grounded aerospace craft at -34°
+  const floorRibGeo = new THREE.BoxGeometry(0.022, 0.01, 0.88);
+  for (const rx of [-0.34, -0.18, 0.18, 0.34] as const) {
+    const rib = new THREE.Mesh(floorRibGeo, cockpitRibMat);
+    rib.position.set(rx, -0.615, -0.40);
+    rib.receiveShadow = true;
+    periphGroup.add(rib);
+  }
+  const heelPlate = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.008, 0.24), cockpitRibMat);
+  heelPlate.position.set(0, -0.616, -0.66);
+  heelPlate.receiveShadow = true;
+  periphGroup.add(heelPlate);
+
+  // Forward footwell bulkhead closing beneath instrument console down into the floor pan
+  const footwellBulkhead = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.28, 0.028), cockpitTubMat);
+  footwellBulkhead.position.set(0, -0.50, -0.925);
+  footwellBulkhead.receiveShadow = true;
+  periphGroup.add(footwellBulkhead);
+
+  // Sloped lower footwell toe-board angling cleanly from floor pan up behind dash base
+  const toeBoard = new THREE.Mesh(new THREE.BoxGeometry(1.30, 0.02, 0.36), cockpitTubMat);
+  toeBoard.position.set(0, -0.515, -0.78);
+  toeBoard.rotation.x = 0.72;
+  toeBoard.receiveShadow = true;
+  periphGroup.add(toeBoard);
+
+  // Aft cockpit bulkhead behind pilot shoulders/hips sealing rear lower glances
+  const aftBulkhead = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.44, 0.03), cockpitTubMat);
+  aftBulkhead.position.set(0, -0.42, 0.44);
+  aftBulkhead.receiveShadow = true;
+  periphGroup.add(aftBulkhead);
+
+  // Left & right angled lower side skirt liners bridging floor pan up under the side console bolsters
+  // (top y ≈ -0.32 stays strictly beneath canopy windows & wing roots on all 4 craft tiers!)
+  for (const side of [-1, 1] as const) {
+    const skirtWall = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.34, 1.38), cockpitTubMat);
+    skirtWall.position.set(side * 0.675, -0.476, -0.24);
+    skirtWall.rotation.z = -side * 0.31; // bottom tilts inward to floor (±0.62), top flares under bolster (±0.725)
+    skirtWall.receiveShadow = true;
+    periphGroup.add(skirtWall);
+
+    // Matte inner lower sill shelf capping gap between console deck outer edge and angled skirt wall
+    const sillClosure = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.022, 1.34), cockpitTubMat);
+    sillClosure.position.set(side * 0.645, -0.352, -0.25);
+    sillClosure.rotation.z = side * 0.16;
+    sillClosure.receiveShadow = true;
+    periphGroup.add(sillClosure);
+
+    // Structural diagonal side-wall rib battens
+    const sideRibGeo = new THREE.BoxGeometry(0.014, 0.28, 0.024);
+    for (const rz of [-0.62, -0.34, -0.06] as const) {
+      const sRib = new THREE.Mesh(sideRibGeo, cockpitRibMat);
+      sRib.position.set(side * 0.658, -0.476, rz);
+      sRib.rotation.z = -side * 0.31;
+      periphGroup.add(sRib);
+    }
   }
 
   // --- 2. Unified Continuous Mitered Canopy Frame (Bow Arch + Curved A-Pillars + Gussets + Rubber Gaskets) ---
@@ -2043,7 +2129,7 @@ function createPeripheralCockpitHardware(
     emissiveIntensity: 0.14,
     metalness: 0.12,
     roughness: 0.08,
-    envMapIntensity: 0.45,
+    envMapIntensity: 0.36,
     transparent: true,
     opacity: 0.16,
     depthWrite: false,
@@ -2069,8 +2155,8 @@ function createPeripheralCockpitHardware(
     new THREE.MeshStandardMaterial({
       color: 0xffc850,
       emissive: 0xffb720,
-      emissiveIntensity: 0.92,
-      roughness: 0.25,
+      emissiveIntensity: 0.74,
+      roughness: 0.52,
     })
   );
   lubberWire.position.set(0, 0, 0.0326);
@@ -2176,7 +2262,7 @@ function createPeripheralCockpitHardware(
     new THREE.PlaneGeometry(0.126, 0.03),
     new THREE.MeshStandardMaterial({
       map: avFaceTex,
-      roughness: 0.42,
+      roughness: 0.58,
       metalness: 0.18,
       emissive: 0x0b1620,
       emissiveIntensity: 0.4,
@@ -2203,7 +2289,7 @@ function createPeripheralCockpitHardware(
       color: 0x16222c,
       emissive: 0x00f5ff,
       emissiveIntensity: 0.15,
-      roughness: 0.22,
+      roughness: 0.52,
       metalness: 0.15,
     });
     const led = new THREE.Mesh(new THREE.SphereGeometry(0.0034, 8, 8), ledMat);
@@ -2309,7 +2395,7 @@ function createPeripheralCockpitHardware(
     emissiveMap: pbr.vhfRadioFaceplate.emissiveMap,
     emissiveIntensity: 0.62,
     metalness: 0.24,
-    roughness: 0.44,
+    roughness: 0.58,
     envMapIntensity: 0.36,
   });
   const vhfFace = new THREE.Mesh(new THREE.PlaneGeometry(vhfW - 0.004, vhfH - 0.004), vhfFaceMat);
@@ -2334,7 +2420,7 @@ function createPeripheralCockpitHardware(
     emissiveMap: pbr.vhfRxLamp.emissiveMap,
     emissiveIntensity: 0.04,
     metalness: 0.14,
-    roughness: 0.34,
+    roughness: 0.58,
     envMapIntensity: 0.36,
   });
   const vhfRxBezel = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.016, 0.004), darkPanelMat);
@@ -2346,7 +2432,7 @@ function createPeripheralCockpitHardware(
     color: 0xffaa22,
     emissive: 0xffa618,
     emissiveIntensity: 0.04,
-    roughness: 0.28,
+    roughness: 0.52,
   });
   const vhfRxBeacon = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 8, 8), vhfRxBeaconMat);
   vhfRxBeacon.position.set(0.045, 0.019, vhfD * 0.5 + 0.0025);
@@ -2363,7 +2449,7 @@ function createPeripheralCockpitHardware(
     bumpScale: 0.0045,
     metalness: 0.38,
     roughness: 0.64,
-    envMapIntensity: 0.42,
+    envMapIntensity: 0.36,
   });
   for (const [kx, rotZ] of [
     [-0.046, 0.55],
@@ -2399,8 +2485,8 @@ function createPeripheralCockpitHardware(
     emissiveMap: pbr.leftControlRailPlacard,
     emissiveIntensity: 0.18,
     metalness: 0.36,
-    roughness: 0.48,
-    envMapIntensity: 0.42,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
   const rightRailMat = new THREE.MeshStandardMaterial({
     color: 0xd8dce4,
@@ -2409,8 +2495,8 @@ function createPeripheralCockpitHardware(
     emissiveMap: pbr.rightControlRailPlacard,
     emissiveIntensity: 0.18,
     metalness: 0.36,
-    roughness: 0.48,
-    envMapIntensity: 0.42,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
 
   for (const side of [-1, 1] as const) {
@@ -2483,7 +2569,7 @@ function createPeripheralCockpitHardware(
       radioRxSmooth += (rxTarget - radioRxSmooth) * (1 - Math.exp(-safeDt * 16.0));
       const rxMod = 0.84 + 0.16 * Math.sin((signals.simTime ?? 0) * 18.0);
       vhfRxLampMat.emissiveIntensity = 0.04 + radioRxSmooth * (0.74 * rxMod - 0.04);
-      vhfRxBeaconMat.emissiveIntensity = 0.04 + radioRxSmooth * (0.82 * rxMod - 0.04);
+      vhfRxBeaconMat.emissiveIntensity = 0.04 + radioRxSmooth * (0.74 * rxMod - 0.04);
 
       // 1. Live Magnetic Standby Whiskey Compass: extract craft forward vector (0, 0, -1) in world space
       const qx = craft.quat.x;
@@ -2569,23 +2655,23 @@ function createPeripheralCockpitHardware(
         // [0] ICE anti-ice indicator (amber when active icing/frost!)
         const iceOn = panel.air && (icing > 0.08 || frost > 0.12);
         climateLedMats[0].emissive.setHex(iceOn ? 0xffb720 : 0x70d4e8);
-        climateLedMats[0].emissiveIntensity = iceOn ? 0.58 + Math.max(icing, frost) * 0.35 : 0.06;
+        climateLedMats[0].emissiveIntensity = iceOn ? clamp(0.52 + Math.max(icing, frost) * 0.24, 0.48, 0.76) : 0.06;
 
         // [1] RAIN / SPRAY moisture indicator
         climateLedMats[1].emissive.setHex(0x00d8ec);
-        climateLedMats[1].emissiveIntensity = wet > 0.08 ? 0.5 + wet * 0.36 : 0.06;
+        climateLedMats[1].emissiveIntensity = wet > 0.08 ? clamp(0.46 + wet * 0.28, 0.44, 0.74) : 0.06;
 
         // [2] IMC / CLOUD indicator
         climateLedMats[2].emissive.setHex(0x8ec4f0);
-        climateLedMats[2].emissiveIntensity = cloud > 0.15 ? 0.48 + cloud * 0.34 : 0.06;
+        climateLedMats[2].emissiveIntensity = cloud > 0.15 ? clamp(0.44 + cloud * 0.28, 0.42, 0.72) : 0.06;
 
         // [3] DUST / GPWS caution indicator
         if (panel.near) {
           climateLedMats[3].emissive.setHex(0xf03898);
-          climateLedMats[3].emissiveIntensity = 0.72 + 0.25 * Math.sin(signals.simTime * 18);
+          climateLedMats[3].emissiveIntensity = 0.62 + 0.14 * Math.sin(signals.simTime * 18);
         } else {
           climateLedMats[3].emissive.setHex(0xf0be4d);
-          climateLedMats[3].emissiveIntensity = dust > 0.1 ? 0.46 + dust * 0.36 : 0.06;
+          climateLedMats[3].emissiveIntensity = dust > 0.1 ? clamp(0.44 + dust * 0.28, 0.42, 0.72) : 0.06;
         }
       }
 
@@ -2598,7 +2684,7 @@ function createPeripheralCockpitHardware(
         (targetAntiIceRot - antiIceSwitch.pivot.rotation.x) * Math.min(1, dt * 16);
       if (antiIceOn) {
         antiIceSwitch.ledMat.emissive.setHex(0x42ffd2);
-        antiIceSwitch.ledMat.emissiveIntensity = 0.85;
+        antiIceSwitch.ledMat.emissiveIntensity = 0.74;
       } else if (panel.air && (pitotIce > 0.18 || wingIce > 0.12)) {
         const flash = 0.55 + 0.4 * Math.sin(signals.simTime * 14);
         antiIceSwitch.ledMat.emissive.setHex(0xff9f1c);
@@ -2614,7 +2700,7 @@ function createPeripheralCockpitHardware(
         (targetLawRot - lawSwitch.pivot.rotation.x) * Math.min(1, dt * 16);
       if (lawMode === 'TRIM_HOLD') {
         lawSwitch.ledMat.emissive.setHex(0xffd166);
-        lawSwitch.ledMat.emissiveIntensity = 0.85;
+        lawSwitch.ledMat.emissiveIntensity = 0.74;
       } else if (lawMode === 'SAS') {
         lawSwitch.ledMat.emissive.setHex(0x00f5ff);
         lawSwitch.ledMat.emissiveIntensity = 0.72;
@@ -2656,32 +2742,32 @@ function createExteriorWings(
   const navRedMat = new THREE.MeshStandardMaterial({
     color: 0xff2c38,
     emissive: 0xff1e2a,
-    emissiveIntensity: 0.92,
-    roughness: 0.24,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const navGreenMat = new THREE.MeshStandardMaterial({
     color: 0x20e868,
     emissive: 0x16d458,
-    emissiveIntensity: 0.92,
-    roughness: 0.24,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const strobeRedMat = new THREE.MeshStandardMaterial({
     color: 0xff5a68,
     emissive: 0xff3b4c,
     emissiveIntensity: 0.12,
-    roughness: 0.22,
+    roughness: 0.52,
   });
   const strobeGreenMat = new THREE.MeshStandardMaterial({
     color: 0x62ffa0,
     emissive: 0x2ef07a,
     emissiveIntensity: 0.12,
-    roughness: 0.22,
+    roughness: 0.52,
   });
   const navHousingMat = new THREE.MeshStandardMaterial({
     color: 0x1d202a,
     metalness: 0.65,
-    roughness: 0.42,
-    envMapIntensity: 0.45,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
   const seamAnodizedMat = new THREE.MeshStandardMaterial({
     color: 0x1c212c,
@@ -2689,7 +2775,7 @@ function createExteriorWings(
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.62,
     roughness: 0.50,
-    envMapIntensity: 0.44,
+    envMapIntensity: 0.36,
   });
   const hatchContrastMat = new THREE.MeshStandardMaterial({
     color: 0x7b889c,
@@ -2698,8 +2784,8 @@ function createExteriorWings(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0025,
     metalness: 0.80,
-    roughness: 0.31,
-    envMapIntensity: 0.60,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   // Realistic aviation wingtip double-flash strobe helper (zero allocations)
@@ -2709,8 +2795,8 @@ function createExteriorWings(
     const flashB =
       cycle > 0.16 && cycle < 0.245 ? Math.sin(((cycle - 0.16) / 0.085) * Math.PI) : 0;
     const pulse = Math.max(flashA, flashB);
-    strobeRedMat.emissiveIntensity = 0.10 + pulse * 1.15;
-    strobeGreenMat.emissiveIntensity = 0.10 + pulse * 1.15;
+    strobeRedMat.emissiveIntensity = 0.10 + pulse * 0.68;
+    strobeGreenMat.emissiveIntensity = 0.10 + pulse * 0.68;
   };
 
   if (tier === 'velvet_saucer') {
@@ -2722,22 +2808,22 @@ function createExteriorWings(
       bumpMap: pbr.wingLivery.bumpMap,
       bumpScale: 0.004,
       metalness: 0.78,
-      roughness: 0.34,
-      envMapIntensity: 0.62,
+      roughness: 0.58,
+      envMapIntensity: 0.32,
     });
     const plumBandMat = new THREE.MeshStandardMaterial({
       color: 0x3b1f5c,
       map: pbr.brushedAluminum.map,
       roughnessMap: pbr.brushedAluminum.roughnessMap,
       metalness: 0.62,
-      roughness: 0.38,
-      envMapIntensity: 0.54,
+      roughness: 0.58,
+      envMapIntensity: 0.32,
     });
     const louverMat = new THREE.MeshStandardMaterial({
       color: 0x1a1528,
       metalness: 0.72,
-      roughness: 0.4,
-      envMapIntensity: 0.48,
+      roughness: 0.58,
+      envMapIntensity: 0.36,
     });
     const sectorSlitMats: THREE.MeshStandardMaterial[] = [];
     const louverVanes: THREE.Mesh[] = [];
@@ -2839,7 +2925,7 @@ function createExteriorWings(
           color: 0x00d8ec,
           emissive: 0x00d8ec,
           emissiveIntensity: 0.42,
-          roughness: 0.26,
+          roughness: 0.52,
         });
         const slit = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.008, 0.028), slitMat);
         slit.position.set(0, 0.012, 0.056);
@@ -2899,7 +2985,7 @@ function createExteriorWings(
           const hex = att > 0.7 ? (sig > 0.25 ? 0xf0be4d : 0x00d8ec) : 0xf03898;
           sectorSlitMats[i].color.setHex(hex);
           sectorSlitMats[i].emissive.setHex(hex);
-          sectorSlitMats[i].emissiveIntensity = 0.28 + sig * 0.48 + att * 0.24;
+          sectorSlitMats[i].emissiveIntensity = clamp(0.28 + sig * 0.34 + att * 0.16, 0.28, 0.78);
         }
       },
     };
@@ -2914,22 +3000,22 @@ function createExteriorWings(
       bumpMap: pbr.brushedAluminum.bumpMap,
       bumpScale: 0.0036,
       metalness: 0.76,
-      roughness: 0.34,
-      envMapIntensity: 0.6,
+      roughness: 0.58,
+      envMapIntensity: 0.32,
     });
     const deltaGoldMat = new THREE.MeshStandardMaterial({
       color: 0xc8a452,
       map: pbr.brushedAluminum.map,
       roughnessMap: pbr.brushedAluminum.roughnessMap,
       metalness: 0.82,
-      roughness: 0.32,
-      envMapIntensity: 0.62,
+      roughness: 0.58,
+      envMapIntensity: 0.32,
     });
     const plasmaChannelMat = new THREE.MeshStandardMaterial({
       color: 0x00d8ec,
       emissive: 0x00d8ec,
       emissiveIntensity: 0.56,
-      roughness: 0.24,
+      roughness: 0.52,
     });
 
     const elevons: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
@@ -3101,7 +3187,7 @@ function createExteriorWings(
         const hex = instruments(signals, craft).stalled ? 0xf03898 : sig > 0.25 ? 0xf0be4d : 0x00d8ec;
         plasmaChannelMat.color.setHex(hex);
         plasmaChannelMat.emissive.setHex(hex);
-        plasmaChannelMat.emissiveIntensity = 0.44 + sig * 0.48;
+        plasmaChannelMat.emissiveIntensity = clamp(0.40 + sig * 0.36, 0.40, 0.76);
 
         for (const w of deltaWingGroups) {
           const bend = w.side === -1 ? (craft.aero.wingBendLeftRad ?? 0) : (craft.aero.wingBendRightRad ?? 0);
@@ -3121,29 +3207,37 @@ function createExteriorWings(
 
   if (tier === 'chronos_dart') {
     // --- TIER 4: Forward-Swept Obsidian-Titanium & Emerald-Anodized Waverider Wings ---
+    // Omit shiny brushedAluminum roughnessMap (~0.41 base) so effective roughness stays truly matte anti-glare!
     const dartSkinMat = new THREE.MeshStandardMaterial({
       color: 0x0f1c1a,
       map: pbr.brushedAluminum.map,
-      roughnessMap: pbr.brushedAluminum.roughnessMap,
       bumpMap: pbr.brushedAluminum.bumpMap,
       bumpScale: 0.0034,
-      metalness: 0.80,
-      roughness: 0.34,
-      envMapIntensity: 0.62,
+      metalness: 0.36,
+      roughness: 0.82,
+      envMapIntensity: 0.14,
+    });
+    const dartDeckMat = new THREE.MeshStandardMaterial({
+      color: 0x101918,
+      map: pbr.brushedAluminum.map,
+      bumpMap: pbr.brushedAluminum.bumpMap,
+      bumpScale: 0.0026,
+      metalness: 0.22,
+      roughness: 0.88,
+      envMapIntensity: 0.10,
     });
     const dartTrimMat = new THREE.MeshStandardMaterial({
       color: 0x38f8b0,
       map: pbr.brushedAluminum.map,
-      roughnessMap: pbr.brushedAluminum.roughnessMap,
-      metalness: 0.72,
-      roughness: 0.30,
-      envMapIntensity: 0.60,
+      metalness: 0.48,
+      roughness: 0.76,
+      envMapIntensity: 0.14,
     });
     const shockStripMat = new THREE.MeshStandardMaterial({
       color: 0x00f5ff,
       emissive: 0x38f8b0,
       emissiveIntensity: 0.42,
-      roughness: 0.24,
+      roughness: 0.52,
       metalness: 0.22,
     });
     const dartWings: Array<{ group: THREE.Group; side: -1 | 1; baseDihedral: number }> = [];
@@ -3187,12 +3281,72 @@ function createExteriorWings(
       shockRail.position.y = 0.022;
       wingGroup.add(leRib, shockRail);
 
-      // Small forward-mounted canard vane (visibly visible ahead of cockpit flanks!)
+      // Contoured anti-glare matte fuselage root strake / chine fairing bridging side hull flush into main wing & canard spindle
+      const strakeShape = new THREE.Shape();
+      strakeShape.moveTo(-side * 0.22, -0.28);
+      strakeShape.lineTo(side * 0.14, -0.44);
+      strakeShape.lineTo(side * 0.12, -0.86);
+      strakeShape.lineTo(side * 0.04, -1.04);
+      strakeShape.lineTo(-side * 0.22, -1.08);
+      strakeShape.closePath();
+      const strakeGeo = new THREE.ExtrudeGeometry(strakeShape, {
+        depth: 0.072,
+        bevelEnabled: true,
+        bevelThickness: 0.022,
+        bevelSize: 0.024,
+        bevelSegments: 3,
+      });
+      strakeGeo.rotateX(Math.PI * 0.5);
+      const strakeFairing = new THREE.Mesh(strakeGeo, dartDeckMat);
+      strakeFairing.position.y = 0.044;
+      strakeFairing.rotation.set(0.022, 0, -side * 0.04);
+      wingGroup.add(strakeFairing);
+
+      // Machined root actuator collar / torque fairing mounted solidly into the outer strake wall
+      const rootCollarGeo = new THREE.CylinderGeometry(0.032, 0.038, 0.14, 12);
+      rootCollarGeo.rotateZ(Math.PI * 0.5);
+      const rootCollar = new THREE.Mesh(rootCollarGeo, dartSkinMat);
+      rootCollar.position.set(side * 0.07, 0.02, -0.72);
+      const rootTrimRingGeo = new THREE.TorusGeometry(0.031, 0.0045, 6, 14);
+      rootTrimRingGeo.rotateY(Math.PI * 0.5);
+      const rootTrimRing = new THREE.Mesh(rootTrimRingGeo, dartTrimMat);
+      rootTrimRing.position.set(side * 0.132, 0.02, -0.72);
+      wingGroup.add(rootCollar, rootTrimRing);
+
+      // Sleek swept tapered delta-airfoil canard blade seated solidly inside the actuator collar
       const canardPivot = new THREE.Group();
-      canardPivot.position.set(side * 0.12, 0.02, -0.72);
-      const canardMesh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.024, 0.18), dartTrimMat);
-      canardMesh.position.x = side * 0.23;
-      canardPivot.add(canardMesh);
+      canardPivot.position.set(side * 0.11, 0.02, -0.72);
+      const canardShape = new THREE.Shape();
+      canardShape.moveTo(-side * 0.06, -0.14);
+      canardShape.lineTo(side * 0.44, 0.025);
+      canardShape.lineTo(side * 0.40, 0.105);
+      canardShape.lineTo(-side * 0.06, 0.155);
+      canardShape.closePath();
+      const canardGeo = new THREE.ExtrudeGeometry(canardShape, {
+        depth: 0.014,
+        bevelEnabled: true,
+        bevelThickness: 0.007,
+        bevelSize: 0.008,
+        bevelSegments: 2,
+      });
+      canardGeo.rotateX(Math.PI * 0.5);
+      canardGeo.translate(0, 0.007, 0);
+      const canardMesh = new THREE.Mesh(canardGeo, dartSkinMat);
+      const canardLeCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-side * 0.03, 0.003, -0.132),
+        new THREE.Vector3(side * 0.21, 0.003, -0.05),
+        new THREE.Vector3(side * 0.435, 0.003, 0.026),
+      ]);
+      const canardLeTrim = new THREE.Mesh(
+        new THREE.TubeGeometry(canardLeCurve, 10, 0.0085, 6, false),
+        dartTrimMat
+      );
+      const canardShockEdge = new THREE.Mesh(
+        new THREE.TubeGeometry(canardLeCurve, 10, 0.0032, 6, false),
+        shockStripMat
+      );
+      canardShockEdge.position.y = 0.009;
+      canardPivot.add(canardMesh, canardLeTrim, canardShockEdge);
       wingGroup.add(canardPivot);
       dartCanards.push({ pivot: canardPivot, side });
 
@@ -3238,7 +3392,7 @@ function createExteriorWings(
         const hex = instruments(signals, craft).stalled ? 0xf03898 : shock > 0.45 ? 0x38f8b0 : 0x00f5ff;
         shockStripMat.color.setHex(hex);
         shockStripMat.emissive.setHex(hex);
-        shockStripMat.emissiveIntensity = 0.36 + shock * 0.56;
+        shockStripMat.emissiveIntensity = clamp(0.36 + shock * 0.40, 0.36, 0.76);
 
         for (const w of dartWings) {
           const bend = w.side === -1 ? (craft.aero.wingBendLeftRad ?? 0) : (craft.aero.wingBendRightRad ?? 0);
@@ -3264,24 +3418,24 @@ function createExteriorWings(
     bumpMap: pbr.wingLivery.bumpMap,
     bumpScale: 0.0042,
     metalness: 0.74,
-    roughness: 0.36,
-    envMapIntensity: 0.6,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const wingTrimMat = new THREE.MeshStandardMaterial({
     color: 0x262c3a,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.68,
-    roughness: 0.42,
-    envMapIntensity: 0.52,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
   const aileronMat = new THREE.MeshStandardMaterial({
     color: 0x9aa6b8,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.76,
-    roughness: 0.36,
-    envMapIntensity: 0.58,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   const ailerons: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
@@ -3497,7 +3651,7 @@ function createFocusController(map: FocusMap): FocusController {
     transparent: true,
     opacity: 0.42,
     depthWrite: false,
-    roughness: 0.22,
+    roughness: 0.52,
     metalness: 0.15,
   });
   const cyanCol = new THREE.Color(0x26e2ec);
@@ -4091,8 +4245,8 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0038,
     metalness: 0.66,
-    roughness: 0.4,
-    envMapIntensity: 0.54,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const crtHoodMat = new THREE.MeshStandardMaterial({
     color: 0x221d32,
@@ -4111,8 +4265,8 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0024,
     metalness: 0.78,
-    roughness: 0.32,
-    envMapIntensity: 0.58,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const crtSocketMat = new THREE.MeshStandardMaterial({
     color: 0x0b0d14,
@@ -4232,8 +4386,8 @@ function createMiniNeedleDial(
   const needleMat = new THREE.MeshStandardMaterial({
     color: initialNeedleHex,
     emissive: initialNeedleHex,
-    emissiveIntensity: 0.82,
-    roughness: 0.25,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const needle = new THREE.Mesh(new THREE.BoxGeometry(0.0022, radius * 0.78, 0.0016), needleMat);
   needle.position.y = radius * 0.3;
@@ -4245,7 +4399,7 @@ function createMiniNeedleDial(
     group,
     needlePivot,
     needleMat,
-    setValue(norm: number, colorHex: number, emissiveIntensity = 0.82) {
+    setValue(norm: number, colorHex: number, emissiveIntensity = 0.74) {
       const clamped = clamp(norm, 0, 1);
       needlePivot.rotation.z = 1.95 - clamped * 3.9;
       needleMat.color.setHex(colorHex);
@@ -4276,8 +4430,8 @@ function createMiniBarGauge(
   const fillMat = new THREE.MeshStandardMaterial({
     color: initialHex,
     emissive: initialHex,
-    emissiveIntensity: 0.84,
-    roughness: 0.24,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const fillGeo = new THREE.BoxGeometry(width * 0.76, height * 0.94, 0.004);
   fillGeo.translate(0, height * 0.47, 0);
@@ -4288,7 +4442,7 @@ function createMiniBarGauge(
     group,
     fillMesh,
     fillMat,
-    setFill(norm: number, colorHex: number, emissiveIntensity = 0.84) {
+    setFill(norm: number, colorHex: number, emissiveIntensity = 0.74) {
       fillMesh.scale.y = clamp(norm, 0.04, 1.0);
       fillMat.color.setHex(colorHex);
       fillMat.emissive.setHex(colorHex);
@@ -4323,8 +4477,8 @@ function buildSolDrifterCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0048,
     metalness: 0.62,
-    roughness: 0.44,
-    envMapIntensity: 0.54,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const leatherDashMat = new THREE.MeshStandardMaterial({
     color: 0x252132,
@@ -4349,14 +4503,14 @@ function buildSolDrifterCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0024,
     metalness: 0.78,
-    roughness: 0.32,
-    envMapIntensity: 0.6,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const goldTrimMat = new THREE.MeshStandardMaterial({
     color: 0xc29c4c,
     metalness: 0.78,
-    roughness: 0.32,
-    envMapIntensity: 0.58,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const woodTrimMat = new THREE.MeshStandardMaterial({
     color: 0x824c2a,
@@ -4365,8 +4519,8 @@ function buildSolDrifterCockpit(
     bumpMap: pbr.walnutVeneer.bumpMap,
     bumpScale: 0.0038,
     metalness: 0.12,
-    roughness: 0.46,
-    envMapIntensity: 0.42,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
   const gripWrapMat = new THREE.MeshStandardMaterial({
     color: 0x232030,
@@ -4480,8 +4634,8 @@ function buildSolDrifterCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.003,
     metalness: 0.64,
-    roughness: 0.44,
-    envMapIntensity: 0.48,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
     side: THREE.DoubleSide,
   });
 
@@ -4536,8 +4690,8 @@ function buildSolDrifterCockpit(
     const primaryNeedleMat = new THREE.MeshStandardMaterial({
       color: kind === 'ias' ? 0x00d8ec : 0xf0be4d,
       emissive: kind === 'ias' ? 0x00d8ec : 0xf0be4d,
-      emissiveIntensity: 1.05,
-      roughness: 0.28,
+      emissiveIntensity: 0.74,
+      roughness: 0.52,
     });
     const primaryPivot = new THREE.Group();
     primaryPivot.position.z = 0.009;
@@ -4561,7 +4715,7 @@ function buildSolDrifterCockpit(
         emissive: 0x6a1018,
         emissiveIntensity: 0.24,
         metalness: 0.32,
-        roughness: 0.44,
+        roughness: 0.58,
       });
       const poleIvoryMat = new THREE.MeshStandardMaterial({
         color: 0xc8c0aa,
@@ -4587,8 +4741,8 @@ function buildSolDrifterCockpit(
       secondaryNeedleMat = new THREE.MeshStandardMaterial({
         color: 0x00d8ec,
         emissive: 0x00d8ec,
-        emissiveIntensity: 0.95,
-        roughness: 0.28,
+        emissiveIntensity: 0.74,
+        roughness: 0.52,
       });
       secondaryPivot = new THREE.Group();
       secondaryPivot.position.z = 0.012;
@@ -4606,7 +4760,7 @@ function buildSolDrifterCockpit(
         emissive: 0x8e1824,
         emissiveIntensity: 0.36,
         metalness: 0.35,
-        roughness: 0.42,
+        roughness: 0.58,
       });
       telltalePivot = new THREE.Group();
       telltalePivot.position.z = 0.0138;
@@ -4698,8 +4852,8 @@ function buildSolDrifterCockpit(
   const slipBallMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.85,
-    roughness: 0.18,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const slipBall = new THREE.Mesh(new THREE.SphereGeometry(0.0108, 12, 10), slipBallMat);
   slipBall.position.set(0, 0, 0.006);
@@ -4740,7 +4894,7 @@ function buildSolDrifterCockpit(
       color: isOverdrive ? 0xf0be4d : 0x00d8ec,
       emissive: isOverdrive ? 0xf0be4d : 0x00d8ec,
       emissiveIntensity: 0.1,
-      roughness: 0.28,
+      roughness: 0.52,
     });
     const led = new THREE.Mesh(detentLedGeo, mat);
     // i=0 at aft idle (+0.088), i=7 at full forward mil/overdrive (-0.088)
@@ -4770,7 +4924,7 @@ function buildSolDrifterCockpit(
     color: 0xf0be4d,
     emissive: 0xf0be4d,
     emissiveIntensity: 0.72,
-    roughness: 0.28,
+    roughness: 0.52,
   });
   const tStrip = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.008, 0.01), tStripMat);
   tStrip.position.set(0, 0.026, -0.012);
@@ -4822,14 +4976,14 @@ function buildSolDrifterCockpit(
     color: 0xd9a032,
     emissive: 0xd9a032,
     emissiveIntensity: 0.36,
-    roughness: 0.36,
+    roughness: 0.58,
     envMapIntensity: 0.35,
   });
   const tickMatCyan = new THREE.MeshStandardMaterial({
     color: 0x00b8cc,
     emissive: 0x00b8cc,
     emissiveIntensity: 0.34,
-    roughness: 0.36,
+    roughness: 0.58,
     envMapIntensity: 0.35,
   });
   for (let i = 0; i < 12; i++) {
@@ -4872,7 +5026,7 @@ function buildSolDrifterCockpit(
     color: 0xe6ad3e,
     emissive: 0xe6ad3e,
     emissiveIntensity: 0.44,
-    roughness: 0.34,
+    roughness: 0.58,
   });
   const trimPointer = new THREE.Mesh(
     new THREE.BoxGeometry(0.016, 0.01, 0.012),
@@ -4890,8 +5044,8 @@ function buildSolDrifterCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0032,
     metalness: 0.72,
-    roughness: 0.36,
-    envMapIntensity: 0.54,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   const yokePivot = new THREE.Group();
@@ -4962,7 +5116,7 @@ function buildSolDrifterCockpit(
     color: 0x00cce0,
     emissive: 0x00cce0,
     emissiveIntensity: 0.54,
-    roughness: 0.32,
+    roughness: 0.58,
     envMapIntensity: 0.4,
   });
   const hubLed = new THREE.Mesh(
@@ -4984,9 +5138,9 @@ function buildSolDrifterCockpit(
   const triggerBtnMat = new THREE.MeshStandardMaterial({
     color: 0xff3b58,
     emissive: 0xff2a48,
-    emissiveIntensity: 0.92,
+    emissiveIntensity: 0.74,
     metalness: 0.35,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const triggerBtnGeo = new THREE.CylinderGeometry(0.0102, 0.0108, 0.016, 14);
   triggerBtnGeo.rotateX(Math.PI * 0.5);
@@ -5017,7 +5171,7 @@ function buildSolDrifterCockpit(
   const govLampMat = new THREE.MeshStandardMaterial({
     color: 0xffd166,
     emissive: 0xffd166,
-    emissiveIntensity: 1.35,
+    emissiveIntensity: 0.74,
   });
   const govLamp = new THREE.Mesh(new THREE.SphereGeometry(0.0095, 10, 10), govLampMat);
   govLamp.position.set(-0.019, 0.002, 0.008);
@@ -5026,7 +5180,7 @@ function buildSolDrifterCockpit(
   const sasLampMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 0.9,
+    emissiveIntensity: 0.74,
   });
   const sasLamp = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 10, 10), sasLampMat);
   sasLamp.position.set(0.018, 0.006, 0.008);
@@ -5093,8 +5247,8 @@ function buildSolDrifterCockpit(
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.78,
-    roughness: 0.34,
-    envMapIntensity: 0.54,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const t1AoaGauge = createMiniNeedleDial(t1AuxBezelMat, 0x07101c, 0x00d8ec, 0.026);
   t1AoaGauge.group.position.set(-0.388, -0.226, -0.648);
@@ -5118,7 +5272,7 @@ function buildSolDrifterCockpit(
     color: 0x1a3030,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.06,
-    roughness: 0.28,
+    roughness: 0.52,
   });
   const t1BlcPumpLed = new THREE.Mesh(new THREE.SphereGeometry(0.0046, 10, 8), t1BlcPumpLedMat);
   t1BlcPumpLed.position.set(0, 0.032, 0.007);
@@ -5150,7 +5304,7 @@ function buildSolDrifterCockpit(
     color: 0xe2b658,
     emissive: 0xe2b658,
     emissiveIntensity: 0.72,
-    roughness: 0.28,
+    roughness: 0.52,
   });
   const kBaroBlade = new THREE.Mesh(new THREE.BoxGeometry(0.0024, 0.023, 0.0016), t1BaroNeedleMat);
   kBaroBlade.position.y = 0.009;
@@ -5161,7 +5315,7 @@ function buildSolDrifterCockpit(
     color: 0x162e26,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.06,
-    roughness: 0.26,
+    roughness: 0.52,
   });
   const t1VacLed = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 8), t1VacLedMat);
   t1VacLed.position.set(-0.024, -0.024, 0.005);
@@ -5243,7 +5397,7 @@ function buildSolDrifterCockpit(
       energyDial.primaryNeedleMat.color.setHex(eHex);
       energyDial.primaryNeedleMat.emissive.setHex(eHex);
       energyDial.primaryNeedleMat.emissiveIntensity =
-        1.35 + (craft.aero.soarBoostPulse ?? 0) * 0.9;
+        clamp(0.58 + (craft.aero.soarBoostPulse ?? 0) * 0.18, 0.54, 0.76);
 
       if (energyDial.secondaryPivot && energyDial.secondaryNeedleMat) {
         const rawGLoad = panel.seat;
@@ -5303,7 +5457,7 @@ function buildSolDrifterCockpit(
       trimWheelGroup.rotation.x = trimAngle;
       // Forward (-Z) = NOSE DN (-1), Aft (+Z) = NOSE UP (+1)
       trimPointer.position.z = trimPitch * 0.044;
-      trimPointerMat.emissiveIntensity = trimRateDir !== 0 ? 2.1 : 1.25;
+      trimPointerMat.emissiveIntensity = trimRateDir !== 0 ? 0.78 : 0.62;
 
       // 3. Glowing Slip / Skid Neon Ball Tube under CRT + Rudder Pedal Linkage Bars (Q/E yaw!)
       const beta = craft.aero.beta ?? 0;
@@ -5333,18 +5487,18 @@ function buildSolDrifterCockpit(
         const glideBreath = 0.5 + 0.5 * Math.sin(signals.simTime * 3.8);
         tStripMat.color.setHex(0x00f5ff);
         tStripMat.emissive.setHex(0x00f5ff);
-        tStripMat.emissiveIntensity = 0.34 + glideBreath * 0.22 + sig * 0.9;
+        tStripMat.emissiveIntensity = clamp(0.34 + glideBreath * 0.18 + sig * 0.26, 0.30, 0.78);
         for (let i = 0; i < 8; i++) {
           detentMats[i].emissiveIntensity = i === 0 ? 0.18 + glideBreath * 0.28 : 0.04;
         }
       } else {
         tStripMat.color.setHex(0xffd166);
         tStripMat.emissive.setHex(0xffd166);
-        tStripMat.emissiveIntensity = 0.72 + thr * 0.38 + sig * 0.95;
+        tStripMat.emissiveIntensity = clamp(0.52 + thr * 0.14 + sig * 0.12, 0.46, 0.78);
         for (let i = 0; i < 8; i++) {
           const thresh = (i + 0.3) / 8;
           const lit = thr >= thresh;
-          detentMats[i].emissiveIntensity = lit ? (i >= 6 ? 1.55 : 1.2) : 0.06;
+          detentMats[i].emissiveIntensity = lit ? (i >= 6 ? 0.76 : 0.62) : 0.06;
         }
       }
 
@@ -5362,7 +5516,7 @@ function buildSolDrifterCockpit(
       hubLedMat.color.setHex(hubHex);
       hubLedMat.emissive.setHex(hubHex);
       hubLedMat.emissiveIntensity =
-        panel.hazard || craft.controls.resonanceLock ? 0.84 : 0.68;
+        panel.hazard || craft.controls.resonanceLock ? 0.76 : 0.62;
 
       const fireTarget =
         craft.controls.fireHeld || craft.controls.firePressed || signals.recentDiscFire ? 1 : 0;
@@ -5372,7 +5526,7 @@ function buildSolDrifterCockpit(
       const trigHex = triggerAnim > 0.35 ? 0xffd166 : 0xff3b58;
       triggerBtnMat.color.setHex(trigHex);
       triggerBtnMat.emissive.setHex(trigHex);
-      triggerBtnMat.emissiveIntensity = 0.9 + triggerAnim * 1.35;
+      triggerBtnMat.emissiveIntensity = clamp(0.58 + triggerAnim * 0.20, 0.52, 0.78);
 
       // 6. Dual 3-Mode Flight Law / SAS Lamps & SAS Authority Micro-Needle
       const lawMode =
@@ -5381,16 +5535,16 @@ function buildSolDrifterCockpit(
         lawMode === 'TRIM_HOLD' ? 0xffd166 : lawMode === 'SAS' ? 0x00f5ff : 0xff3ea5;
       govLampMat.color.setHex(govHex);
       govLampMat.emissive.setHex(govHex);
-      govLampMat.emissiveIntensity = lawMode === 'DIRECT' ? 0.55 : 1.15;
+      govLampMat.emissiveIntensity = lawMode === 'DIRECT' ? 0.45 : 0.72;
 
       const sasAuth = clamp(craft.controls.sasAuthority ?? 0, 0, 1);
-      sasLampMat.emissiveIntensity = 0.25 + sasAuth * 1.85;
+      sasLampMat.emissiveIntensity = clamp(0.25 + sasAuth * 0.51, 0.25, 0.76);
       sasNeedlePivot.rotation.z = 0.78 - sasAuth * 1.56;
 
       // 6B. Unique T1 Physical Aux Gauges: AoA Vane, BLC Suction Manifold & Karman Atmospheric Barometer
       const aoaNorm = clamp((craft.aero.alpha + 0.26) / 0.52, 0, 1);
       const aoaHex = craft.aero.isStalled ? 0xff3ea5 : craft.aero.alpha > 0.19 ? 0xffd166 : 0x00d8ec;
-      t1AoaGauge.setValue(aoaNorm, aoaHex, 0.78);
+      t1AoaGauge.setValue(aoaNorm, aoaHex, 0.74);
 
       const blcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
       const blcActive = Boolean(craft.aero.suctionPumpActive);
@@ -5403,12 +5557,12 @@ function buildSolDrifterCockpit(
       t1BlcGauge.setFill(
         Math.max(0.05, blcReading),
         blcCol,
-        blcActive ? 0.84 : blcFitted ? 0.42 : 0.14
+        blcActive ? 0.76 : blcFitted ? 0.42 : 0.14
       );
       t1BlcPumpLedMat.color.setHex(blcCol);
       t1BlcPumpLedMat.emissive.setHex(blcCol);
       t1BlcPumpLedMat.emissiveIntensity = blcActive
-        ? 0.76 + 0.1 * Math.sin(signals.simTime * 5.2)
+        ? 0.64 + 0.12 * Math.sin(signals.simTime * 5.2)
         : blcFitted
           ? 0.34
           : 0.06;
@@ -5422,8 +5576,8 @@ function buildSolDrifterCockpit(
       const baroHex = kFrac > 0.74 ? 0x38f8b0 : kFrac > 0.35 ? 0x4ccce6 : 0xe2b658;
       t1BaroNeedleMat.color.setHex(baroHex);
       t1BaroNeedleMat.emissive.setHex(baroHex);
-      t1BaroNeedleMat.emissiveIntensity = 0.68 + kFrac * 0.2;
-      t1VacLedMat.emissiveIntensity = kFrac > 0.74 ? 0.76 + 0.12 * Math.sin(signals.simTime * 7) : 0.06;
+      t1BaroNeedleMat.emissiveIntensity = clamp(0.56 + kFrac * 0.20, 0.52, 0.76);
+      t1VacLedMat.emissiveIntensity = kFrac > 0.74 ? 0.64 + 0.12 * Math.sin(signals.simTime * 7) : 0.06;
 
       // 7. Pure cockpit-local matrix composition for rock-solid IK hands (zero world-matrix lag!)
       yokePivot.updateMatrix();
@@ -5468,8 +5622,8 @@ function buildVelvetSaucerCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0024,
     metalness: 0.8,
-    roughness: 0.32,
-    envMapIntensity: 0.62,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const iridescentChrome = new THREE.MeshStandardMaterial({
     color: 0x9282c8,
@@ -5478,8 +5632,8 @@ function buildVelvetSaucerCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0028,
     metalness: 0.78,
-    roughness: 0.34,
-    envMapIntensity: 0.6,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
     emissive: 0x160a30,
     emissiveIntensity: 0.14,
   });
@@ -5508,16 +5662,16 @@ function buildVelvetSaucerCockpit(
     emissive: 0x5c3c06,
     emissiveIntensity: 0.24,
     metalness: 0.8,
-    roughness: 0.32,
-    envMapIntensity: 0.58,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const eqCapMat = new THREE.MeshStandardMaterial({
     color: 0xdab45c,
     emissive: 0xb88014,
     emissiveIntensity: 0.38,
     metalness: 0.76,
-    roughness: 0.3,
-    envMapIntensity: 0.54,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   // --- Seamless Curved Velvet & Iridescent Saucer Dash Coaming (ZERO floating ends or gaps!) ---
@@ -5625,8 +5779,8 @@ function buildVelvetSaucerCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0025,
     metalness: 0.78,
-    roughness: 0.38,
-    envMapIntensity: 0.52,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
   const eqWellMat = new THREE.MeshStandardMaterial({
     color: 0x0a0d12,
@@ -5728,7 +5882,7 @@ function buildVelvetSaucerCockpit(
       emissiveMap: segmentedLedTex,
       emissiveIntensity: 0.62,
       metalness: 0.22,
-      roughness: 0.34,
+      roughness: 0.58,
     });
     const crystal = new THREE.Mesh(eqCrystalGeo, mat);
     crystal.position.set(localX, 0.012, 0.0);
@@ -5767,16 +5921,16 @@ function buildVelvetSaucerCockpit(
     const ringMatA = new THREE.MeshStandardMaterial({
       color: accentHex,
       emissive: accentHex,
-      emissiveIntensity: 1.15,
+      emissiveIntensity: 0.74,
       metalness: 0.7,
-      roughness: 0.18,
+      roughness: 0.52,
     });
     const ringMatB = new THREE.MeshStandardMaterial({
       color: 0x00f5ff,
       emissive: 0x00f5ff,
-      emissiveIntensity: 0.95,
+      emissiveIntensity: 0.74,
       metalness: 0.75,
-      roughness: 0.2,
+      roughness: 0.52,
     });
 
     const vecRingPivot = new THREE.Group();
@@ -5799,8 +5953,8 @@ function buildVelvetSaucerCockpit(
       emissive: accentHex,
       emissiveIntensity: 0.72,
       metalness: 0.68,
-      roughness: 0.32,
-      envMapIntensity: 0.56,
+      roughness: 0.58,
+      envMapIntensity: 0.32,
     });
     const orbTip = new THREE.Mesh(orbTipGeo, orbMat);
     orbTip.position.y = 0.154;
@@ -5813,9 +5967,9 @@ function buildVelvetSaucerCockpit(
       triggerMat = new THREE.MeshStandardMaterial({
         color: 0xff3b58,
         emissive: 0xff3b58,
-        emissiveIntensity: 1.25,
+        emissiveIntensity: 0.74,
         metalness: 0.45,
-        roughness: 0.2,
+        roughness: 0.52,
       });
       triggerCap = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.013, 0.012, 12), triggerMat);
       triggerCap.position.set(-0.015, 0.174, 0.012);
@@ -5886,8 +6040,8 @@ function buildVelvetSaucerCockpit(
   const rotorRingMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.35,
-    roughness: 0.18,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const rotorRing = new THREE.Mesh(
     new THREE.TorusGeometry(0.037, 0.0044, 8, 24),
@@ -5910,7 +6064,7 @@ function buildVelvetSaucerCockpit(
   const slipJewelMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.6,
+    emissiveIntensity: 0.74,
   });
   const slipJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.0085, 0), slipJewelMat);
   slipJewel.position.z = 0.01;
@@ -5942,7 +6096,7 @@ function buildVelvetSaucerCockpit(
   const t2TrimBarMat = new THREE.MeshStandardMaterial({
     color: 0xffd166,
     emissive: 0xffd166,
-    emissiveIntensity: 1.4,
+    emissiveIntensity: 0.74,
   });
   const t2TrimMarker = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.01, 0.011), t2TrimBarMat);
   t2TrimMarker.position.set(0.022, 0.024, 0);
@@ -5952,7 +6106,7 @@ function buildVelvetSaucerCockpit(
   const t2SasMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 0.9,
+    emissiveIntensity: 0.74,
   });
   const t2SasJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.009, 0), t2SasMat);
   t2SasJewel.position.set(0.225, -0.135, -0.648);
@@ -5965,8 +6119,8 @@ function buildVelvetSaucerCockpit(
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.78,
-    roughness: 0.34,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const t2DarkHousingMat = new THREE.MeshStandardMaterial({
     color: 0x120b1f,
@@ -5997,7 +6151,7 @@ function buildVelvetSaucerCockpit(
       color: 0x00d8ec,
       emissive: 0x00d8ec,
       emissiveIntensity: 0.72,
-      roughness: 0.26,
+      roughness: 0.52,
     });
     const seg = new THREE.Mesh(coandaSegGeo, mat);
     seg.position.set(Math.sin(ang) * 0.086, 0.022 * Math.cos(ang), 0.001);
@@ -6044,7 +6198,7 @@ function buildVelvetSaucerCockpit(
     color: 0x00d8ec,
     emissive: 0x00d8ec,
     emissiveIntensity: 0.72,
-    roughness: 0.28,
+    roughness: 0.52,
   });
   const t2RpmBlade = new THREE.Mesh(new THREE.BoxGeometry(0.0024, 0.021, 0.0016), t2RpmMat);
   t2RpmBlade.position.y = 0.0085;
@@ -6056,7 +6210,7 @@ function buildVelvetSaucerCockpit(
     color: 0xff3ea5,
     emissive: 0xff3ea5,
     emissiveIntensity: 0.72,
-    roughness: 0.28,
+    roughness: 0.52,
   });
   const t2PrecessBlade = new THREE.Mesh(new THREE.BoxGeometry(0.0028, 0.014, 0.0016), t2PrecessMat);
   t2PrecessBlade.position.y = 0.0055;
@@ -6067,7 +6221,7 @@ function buildVelvetSaucerCockpit(
     color: 0x162e26,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.06,
-    roughness: 0.28,
+    roughness: 0.52,
   });
   const t2SyncLed = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 8), t2SyncLedMat);
   t2SyncLed.position.set(0.024, 0.022, 0.004);
@@ -6104,13 +6258,13 @@ function buildVelvetSaucerCockpit(
     color: 0x00d8ec,
     emissive: 0x00d8ec,
     emissiveIntensity: 0.72,
-    roughness: 0.26,
+    roughness: 0.52,
   });
   const t2DriftLeftMat = new THREE.MeshStandardMaterial({
     color: 0x00d8ec,
     emissive: 0x00d8ec,
     emissiveIntensity: 0.72,
-    roughness: 0.26,
+    roughness: 0.52,
   });
   const t2DriftBarR = new THREE.Mesh(t2DriftBarGeo, t2DriftRightMat);
   t2DriftBarR.position.set(0.001, 0, 0.0058);
@@ -6121,7 +6275,7 @@ function buildVelvetSaucerCockpit(
     color: 0xe2b658,
     emissive: 0xe2b658,
     emissiveIntensity: 0.72,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const t2DriftBead = new THREE.Mesh(new THREE.BoxGeometry(0.0042, 0.011, 0.005), t2DriftBeadMat);
   t2DriftBead.position.set(0, 0, 0.0066);
@@ -6141,7 +6295,7 @@ function buildVelvetSaucerCockpit(
     color: 0x1a3034,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.06,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const t2BlcHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.0125, 0.012, 14), t2DarkHousingMat);
   t2BlcHousing.rotation.x = Math.PI * 0.5;
@@ -6273,7 +6427,7 @@ function buildVelvetSaucerCockpit(
       } else {
         leftGimbal.ringMatA.color.setHex(0xff3ea5);
         leftGimbal.ringMatA.emissive.setHex(0xff3ea5);
-        leftGimbal.ringMatA.emissiveIntensity = 0.85 + thr * 0.35;
+        leftGimbal.ringMatA.emissiveIntensity = clamp(0.52 + thr * 0.24, 0.48, 0.76);
       }
 
       rightGimbal.vecRingPivot.rotation.z = -craft.controls.roll * 0.38 - yaw * 0.18;
@@ -6297,11 +6451,11 @@ function buildVelvetSaucerCockpit(
         const tHex = fireAnim > 0.35 ? 0xffd166 : 0xff3b58;
         rightGimbal.triggerMat.color.setHex(tHex);
         rightGimbal.triggerMat.emissive.setHex(tHex);
-        rightGimbal.triggerMat.emissiveIntensity = 1.15 + fireAnim * 1.3;
+        rightGimbal.triggerMat.emissiveIntensity = clamp(0.58 + fireAnim * 0.20, 0.54, 0.78);
       }
 
       // 2. Live Asymmetric Multi-Zone Segmented LED Coandă EQ Bargraphs (teal -> amber -> crimson peaks!)
-      eqCapMat.emissiveIntensity = 0.42 + sig * 0.85 + (1 - signals.beatPhase) * 0.14;
+      eqCapMat.emissiveIntensity = clamp(0.38 + sig * 0.28 + (1 - signals.beatPhase) * 0.12, 0.36, 0.78);
       for (let i = 0; i < 8; i++) {
         const att = clamp(craft.aero.coandaSectors[i] ?? 1, 0.08, 1);
         const isRight = i >= 4;
@@ -6319,7 +6473,7 @@ function buildVelvetSaucerCockpit(
         // Preserve multi-zone segmented LED palette (teal/amber/crimson) without washing out to flat cyan-white!
         eqMats[i].color.setHex(att > 0.65 ? 0xffffff : 0xff7aa8);
         eqMats[i].emissive.setHex(att > 0.65 ? (sig > 0.28 ? 0xffe4a0 : 0xffffff) : 0xff5a98);
-        eqMats[i].emissiveIntensity = 0.52 + (1 - signals.beatPhase) * 0.12 + sig * 0.28;
+        eqMats[i].emissiveIntensity = clamp(0.42 + (1 - signals.beatPhase) * 0.12 + sig * 0.22, 0.40, 0.76);
       }
 
       // 3. Glowing Avrocar Rotor-Precession Indicator Ring
@@ -6360,8 +6514,8 @@ function buildVelvetSaucerCockpit(
       // 4. Coanda Trim Drum & SAS Jewel
       t2TrimDrum.rotation.x = craft.controls.trimWheelAngle ?? 0;
       t2TrimMarker.position.z = clamp(craft.controls.trimPitch ?? 0, -1, 1) * 0.032;
-      t2TrimBarMat.emissiveIntensity = (craft.controls.trimRateDir ?? 0) !== 0 ? 2.1 : 1.25;
-      t2SasMat.emissiveIntensity = 0.3 + clamp(craft.controls.sasAuthority ?? 0, 0, 1) * 1.8;
+      t2TrimBarMat.emissiveIntensity = (craft.controls.trimRateDir ?? 0) !== 0 ? 0.78 : 0.62;
+      t2SasMat.emissiveIntensity = clamp(0.3 + clamp(craft.controls.sasAuthority ?? 0, 0, 1) * 0.46, 0.28, 0.76);
 
       // 4B. 3D 8-Sector Coanda Halo Ring (with live per-sector detachment flicker!),
       //     Mechanical Rotor Tachometer / Gyro-Precession Twin-Needle Dial, Holonomic Q/E Drift Bar & BLC Lamp
@@ -6387,7 +6541,7 @@ function buildVelvetSaucerCockpit(
                 : 0x00d8ec;
         coandaHaloSegMats[i].color.setHex(sHex);
         coandaHaloSegMats[i].emissive.setHex(sHex);
-        coandaHaloSegMats[i].emissiveIntensity = (0.24 + sVal * 0.62) * (1 - detSev * (1 - detFlicker));
+        coandaHaloSegMats[i].emissiveIntensity = clamp((0.24 + sVal * 0.52) * (1 - detSev * (1 - detFlicker)), 0.08, 0.76);
       }
 
       // Rotor Tachometer (RPM) + Gyro-Precession needle (calms strongly with counterRotatingRotor!)
@@ -6420,10 +6574,10 @@ function buildVelvetSaucerCockpit(
       const yawCol = Math.abs(yaw) > 0.65 ? 0xffd166 : 0x00d8ec;
       t2DriftLeftMat.color.setHex(leftMag > 0.04 ? yawCol : 0x163844);
       t2DriftLeftMat.emissive.setHex(leftMag > 0.04 ? yawCol : 0x163844);
-      t2DriftLeftMat.emissiveIntensity = leftMag > 0.04 ? 0.42 + leftMag * 0.42 : 0.08;
+      t2DriftLeftMat.emissiveIntensity = leftMag > 0.04 ? clamp(0.38 + leftMag * 0.36, 0.36, 0.74) : 0.08;
       t2DriftRightMat.color.setHex(rightMag > 0.04 ? yawCol : 0x163844);
       t2DriftRightMat.emissive.setHex(rightMag > 0.04 ? yawCol : 0x163844);
-      t2DriftRightMat.emissiveIntensity = rightMag > 0.04 ? 0.42 + rightMag * 0.42 : 0.08;
+      t2DriftRightMat.emissiveIntensity = rightMag > 0.04 ? clamp(0.38 + rightMag * 0.36, 0.36, 0.74) : 0.08;
       t2DriftBead.position.x = clamp(beta * 0.16, -0.042, 0.042);
       const beadHex = Math.abs(beta) > 0.13 ? 0xff3ea5 : 0xe2b658;
       t2DriftBeadMat.color.setHex(beadHex);
@@ -6437,7 +6591,7 @@ function buildVelvetSaucerCockpit(
       t2BlcLampMat.color.setHex(t2BlcCol);
       t2BlcLampMat.emissive.setHex(t2BlcCol);
       t2BlcLampMat.emissiveIntensity = t2BlcActive
-        ? 0.62 + t2BlcLevel * 0.24 + 0.08 * Math.sin(signals.simTime * 5.8)
+        ? clamp(0.54 + t2BlcLevel * 0.16 + 0.06 * Math.sin(signals.simTime * 5.8), 0.50, 0.76)
         : t2BlcFitted
           ? 0.34
           : 0.06;
@@ -6478,8 +6632,8 @@ function buildStardustCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0038,
     metalness: 0.74,
-    roughness: 0.36,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const t3LeatherMat = new THREE.MeshStandardMaterial({
     color: 0x1f1c2e,
@@ -6500,16 +6654,16 @@ function buildStardustCockpit(
     emissive: 0x3a2404,
     emissiveIntensity: 0.18,
     metalness: 0.8,
-    roughness: 0.32,
-    envMapIntensity: 0.58,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const cyanMat = new THREE.MeshStandardMaterial({
     color: 0x00d8ec,
     emissive: 0x00d8ec,
     emissiveIntensity: 0.48,
     metalness: 0.72,
-    roughness: 0.3,
-    envMapIntensity: 0.52,
+    roughness: 0.58,
+    envMapIntensity: 0.36,
   });
 
   // Sculpted beveled obsidian prism lower cowling seated strictly below CRT bottom lip (top <= -0.375!)
@@ -6614,8 +6768,8 @@ function buildStardustCockpit(
       emissive: primaryHex,
       emissiveIntensity: primaryHex === 0xffd166 ? 0.52 : 0.62,
       metalness: 0.72,
-      roughness: 0.3,
-      envMapIntensity: 0.54,
+      roughness: 0.58,
+      envMapIntensity: 0.32,
     });
     const core = new THREE.Mesh(orbCoreGeo, coreMat);
     core.castShadow = true;
@@ -6755,28 +6909,28 @@ function buildStardustCockpit(
   const holoCyanBezelMat = new THREE.MeshStandardMaterial({
     color: 0x3ef6ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.55,
+    emissiveIntensity: 0.74,
     metalness: 0.45,
-    roughness: 0.22,
+    roughness: 0.52,
   });
   const holoGoldBezelMat = new THREE.MeshStandardMaterial({
     color: 0xffe08a,
     emissive: 0xffd166,
-    emissiveIntensity: 1.5,
+    emissiveIntensity: 0.74,
     metalness: 0.5,
-    roughness: 0.22,
+    roughness: 0.52,
   });
   const holoCyanTickMat = new THREE.MeshStandardMaterial({
     color: 0x72fbff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.35,
-    roughness: 0.2,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const holoGoldTickMat = new THREE.MeshStandardMaterial({
     color: 0xffe49c,
     emissive: 0xffd166,
-    emissiveIntensity: 1.35,
-    roughness: 0.2,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const pillarCrownLensMat = new THREE.MeshStandardMaterial({
     color: 0x0c2440,
@@ -6882,8 +7036,8 @@ function buildStardustCockpit(
   const trimLevelRingMat = new THREE.MeshStandardMaterial({
     color: 0xffe498,
     emissive: 0xffd166,
-    emissiveIntensity: 1.8,
-    roughness: 0.18,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const trimLevelRing = new THREE.Mesh(pillarRingGeo, trimLevelRingMat);
 
@@ -6891,7 +7045,7 @@ function buildStardustCockpit(
   const trimMarkerDiscMat = new THREE.MeshStandardMaterial({
     color: 0xffe498,
     emissive: 0xffd166,
-    emissiveIntensity: 1.55,
+    emissiveIntensity: 0.74,
     transparent: true,
     opacity: 0.56,
     depthWrite: false,
@@ -6933,7 +7087,7 @@ function buildStardustCockpit(
   const vortexCoreMat = new THREE.MeshStandardMaterial({
     color: 0x00f5ff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.25,
+    emissiveIntensity: 0.74,
     transparent: true,
     opacity: 0.56,
   });
@@ -6944,7 +7098,7 @@ function buildStardustCockpit(
   const vortexMarkerDiscMat = new THREE.MeshStandardMaterial({
     color: 0x72fbff,
     emissive: 0x00f5ff,
-    emissiveIntensity: 1.65,
+    emissiveIntensity: 0.74,
     transparent: true,
     opacity: 0.62,
     depthWrite: false,
@@ -6952,8 +7106,8 @@ function buildStardustCockpit(
   const vortexMarkerRingMat = new THREE.MeshStandardMaterial({
     color: 0xffe498,
     emissive: 0xffd166,
-    emissiveIntensity: 1.75,
-    roughness: 0.18,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const vortexMarkerGroup = new THREE.Group();
   vortexMarkerGroup.position.y = 0;
@@ -6981,8 +7135,8 @@ function buildStardustCockpit(
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.78,
-    roughness: 0.34,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
 
   // Left Bayesian/MHD bay: induced-drag cancellation prism bar framed by 3D Lorentz plasma-sheath flux arc
@@ -7012,7 +7166,7 @@ function buildStardustCockpit(
       color: 0x00d8ec,
       emissive: 0x00d8ec,
       emissiveIntensity: 0.56,
-      roughness: 0.22,
+      roughness: 0.52,
     });
     const bead = new THREE.Mesh(t3FluxBeadGeo, mat);
     bead.position.set(Math.cos(ang) * 0.036, Math.sin(ang) * 0.036, 0.002);
@@ -7044,7 +7198,7 @@ function buildStardustCockpit(
     color: 0x162e26,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.06,
-    roughness: 0.26,
+    roughness: 0.52,
   });
   const t3BlcLed = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 10, 8), t3BlcLedMat);
   t3BlcLed.position.set(0, 0.044, 0.007);
@@ -7076,7 +7230,7 @@ function buildStardustCockpit(
       color: i === 2 ? 0xe0b058 : 0x00d8ec,
       emissive: i === 2 ? 0xe0b058 : 0x00d8ec,
       emissiveIntensity: 0.28,
-      roughness: 0.26,
+      roughness: 0.52,
       metalness: 0.45,
     });
     const coil = new THREE.Mesh(t3CoilGeo, mat);
@@ -7149,8 +7303,8 @@ function buildStardustCockpit(
   const t3SlipBeadMat = new THREE.MeshStandardMaterial({
     color: 0xfff2cf,
     emissive: 0xffd166,
-    emissiveIntensity: 1.55,
-    roughness: 0.16,
+    emissiveIntensity: 0.74,
+    roughness: 0.52,
   });
   const t3SlipBead = new THREE.Mesh(new THREE.SphereGeometry(0.0086, 12, 10), t3SlipBeadMat);
   t3SlipBead.position.z = 0.008;
@@ -7300,7 +7454,7 @@ function buildStardustCockpit(
       rightWell.ringB.rotation.y += dt * (4.2 + (craft.controls.resonanceLock ? 4 : 0));
       rightWell.ringC.rotation.z -= dt * 3.8;
       rightWell.orbGroup.scale.setScalar(1 + fireAnim * 0.18 - (craft.controls.resonanceLock ? 0.06 : 0));
-      rightWell.coreMat.emissiveIntensity = 0.56 + fireAnim * 0.42;
+      rightWell.coreMat.emissiveIntensity = clamp(0.48 + fireAnim * 0.28, 0.44, 0.76);
 
       // 2. Gloved hand targets hovering behind/around the levitating orbs (zero alloc)
       lPos.set(
@@ -7360,8 +7514,8 @@ function buildStardustCockpit(
       trimSpinHolo.position.y = trimLevelRing.position.y;
       trimSpinHolo.rotation.y = craft.controls.trimWheelAngle ?? 0;
       const trimActive = (craft.controls.trimRateDir ?? 0) !== 0;
-      trimLevelRingMat.emissiveIntensity = trimActive ? 2.25 : 1.55;
-      trimMarkerDiscMat.emissiveIntensity = trimActive ? 2.0 : 1.4;
+      trimLevelRingMat.emissiveIntensity = trimActive ? 0.78 : 0.60;
+      trimMarkerDiscMat.emissiveIntensity = trimActive ? 0.74 : 0.56;
 
       const energyNorm = clamp(
         0.35 + (craft.aero.energyRate ?? 0) / 36 + craft.aero.laminarFlowScore * 0.45,
@@ -7414,7 +7568,7 @@ function buildStardustCockpit(
         1
       );
       const mhdHex = stallFlag ? 0xff3ea5 : sig > 0.25 ? 0xe0b058 : 0x00d8ec;
-      t3MhdBar.setFill(laminarCancel, mhdHex, 0.66 + sig * 0.24);
+      t3MhdBar.setFill(laminarCancel, mhdHex, clamp(0.56 + sig * 0.20, 0.52, 0.76));
       for (let i = 0; i < t3FluxBeadMats.length; i++) {
         const wave = 0.5 + 0.5 * Math.sin(signals.simTime * (8.5 + sig * 11) - i * 0.85);
         const beadCol = stallFlag
@@ -7424,7 +7578,7 @@ function buildStardustCockpit(
             : mhdHex;
         t3FluxBeadMats[i].color.setHex(beadCol);
         t3FluxBeadMats[i].emissive.setHex(beadCol);
-        t3FluxBeadMats[i].emissiveIntensity = 0.16 + laminarCancel * (0.28 + wave * 0.44);
+        t3FluxBeadMats[i].emissiveIntensity = clamp(0.16 + laminarCancel * (0.26 + wave * 0.34), 0.16, 0.76);
       }
 
       const t3BlcFitted = Boolean(craft.upgrades.laminarBoundaryPump);
@@ -7435,11 +7589,11 @@ function buildStardustCockpit(
         1
       );
       const t3BlcCol = t3BlcActive ? 0x38f8b0 : t3BlcFitted ? 0xd8a64c : 0x223842;
-      t3BlcBar.setFill(Math.max(0.05, t3BlcVal), t3BlcCol, t3BlcActive ? 0.84 : t3BlcFitted ? 0.42 : 0.14);
+      t3BlcBar.setFill(Math.max(0.05, t3BlcVal), t3BlcCol, t3BlcActive ? 0.76 : t3BlcFitted ? 0.42 : 0.14);
       t3BlcLedMat.color.setHex(t3BlcCol);
       t3BlcLedMat.emissive.setHex(t3BlcCol);
       t3BlcLedMat.emissiveIntensity = t3BlcActive
-        ? 0.74 + 0.12 * Math.sin(signals.simTime * 5.6)
+        ? 0.64 + 0.12 * Math.sin(signals.simTime * 5.6)
         : t3BlcFitted
           ? 0.34
           : 0.06;
@@ -7470,7 +7624,7 @@ function buildStardustCockpit(
           flashWave > 0.35 ? 0x38f8b0 : sculptorActive ? (i === 2 ? 0xffd166 : 0x00d8ec) : 0x5c4c2a;
         t3CoilMats[i].color.setHex(coilHex);
         t3CoilMats[i].emissive.setHex(coilHex);
-        t3CoilMats[i].emissiveIntensity = Math.min(1.22, baseInt + flashWave * 0.88);
+        t3CoilMats[i].emissiveIntensity = Math.min(0.78, baseInt + flashWave * 0.42);
       }
 
       pilotRig.update(handTargets, craft, signals, dt);
@@ -7503,8 +7657,8 @@ function buildChronosDartCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0042,
     metalness: 0.78,
-    roughness: 0.38,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const brushedTitaniumMat = new THREE.MeshStandardMaterial({
     color: 0x4b5c58,
@@ -7513,8 +7667,8 @@ function buildChronosDartCockpit(
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0034,
     metalness: 0.76,
-    roughness: 0.34,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
     side: THREE.DoubleSide,
   });
   const darkRecessMat = new THREE.MeshStandardMaterial({
@@ -7528,27 +7682,27 @@ function buildChronosDartCockpit(
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     metalness: 0.68,
-    roughness: 0.34,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const goldTrimMat = new THREE.MeshStandardMaterial({
     color: 0xc8a44c,
     metalness: 0.8,
-    roughness: 0.32,
-    envMapIntensity: 0.56,
+    roughness: 0.58,
+    envMapIntensity: 0.32,
   });
   const cyanEdgeMat = new THREE.MeshStandardMaterial({
     color: 0x00d8ec,
     emissive: 0x00d8ec,
     emissiveIntensity: 0.48,
-    roughness: 0.26,
+    roughness: 0.52,
     metalness: 0.28,
   });
   const goldJewelMat = new THREE.MeshStandardMaterial({
     color: 0xe2b658,
     emissive: 0xe2b658,
     emissiveIntensity: 0.52,
-    roughness: 0.26,
+    roughness: 0.52,
     metalness: 0.32,
   });
   const gripMat = new THREE.MeshStandardMaterial({
@@ -7594,6 +7748,29 @@ function buildChronosDartCockpit(
   deckMesh.castShadow = true;
   deckMesh.receiveShadow = true;
   root.add(deckMesh);
+
+  // Matte titanium-charcoal under-console closing sub-deck (sits cleanly between deckMesh bottom -0.514
+  // and tubFloor top -0.620, forward of pilot knees z=-0.40 & yokeBoot y=-0.493 — zero z-fighting!)
+  const underConsoleMat = new THREE.MeshStandardMaterial({
+    color: 0x0e1216,
+    metalness: 0.26,
+    roughness: 0.85,
+    envMapIntensity: 0.12,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  const underConsoleDeck = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.095, 0.44), underConsoleMat);
+  underConsoleDeck.position.set(0, -0.566, -0.64); // y: [-0.6135, -0.5185], z: [-0.86, -0.42]
+  underConsoleDeck.receiveShadow = true;
+  root.add(underConsoleDeck);
+
+  // Close tapered outboard lower gaps under the side consoles & forward brow deck
+  for (const s of [-1, 1] as const) {
+    const cheekClose = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.40), underConsoleMat);
+    cheekClose.position.set(s * 0.56, -0.505, -0.60);
+    cheekClose.receiveShadow = true;
+    root.add(cheekClose);
+  }
 
   // Subtle emerald-anodized chevron glare-shield lip + flanking brushed-titanium rib plates
   const lipCurve = new THREE.CatmullRomCurve3([
@@ -7693,7 +7870,7 @@ function buildChronosDartCockpit(
     color: 0x38f8b0,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.48,
-    roughness: 0.22,
+    roughness: 0.52,
   });
   for (const px of [-0.118, 0.118]) {
     const pCollar = new THREE.Mesh(projLensGeo, goldTrimMat);
@@ -7758,7 +7935,7 @@ function buildChronosDartCockpit(
     color: 0x38f8b0,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.72,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const shockArmGeo = new THREE.BoxGeometry(0.0028, 0.056, 0.0018);
   shockArmGeo.translate(0, -0.028, 0);
@@ -7770,7 +7947,7 @@ function buildChronosDartCockpit(
     color: 0xe2b658,
     emissive: 0xe2b658,
     emissiveIntensity: 0.65,
-    roughness: 0.22,
+    roughness: 0.52,
   });
   const shockApexJewel = new THREE.Mesh(new THREE.OctahedronGeometry(0.0046, 0), shockApexJewelMat);
   shockApexJewel.position.z = 0.002;
@@ -7781,7 +7958,7 @@ function buildChronosDartCockpit(
     color: 0x00d8ec,
     emissive: 0x00d8ec,
     emissiveIntensity: 0.64,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const shockLiftGeo = new THREE.BoxGeometry(0.004, 0.044, 0.002);
   shockLiftGeo.translate(0, 0.022, 0);
@@ -7827,7 +8004,7 @@ function buildChronosDartCockpit(
     color: 0x38f8b0,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.72,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const foilBlade = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.005, 0.0026), foilBarMat);
   const foilTipGeo = new THREE.BoxGeometry(0.004, 0.014, 0.0028);
@@ -7844,7 +8021,7 @@ function buildChronosDartCockpit(
     color: 0x10282c,
     emissive: 0x1ef2ff,
     emissiveIntensity: 0.08,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const foilWetLed = new THREE.Mesh(new THREE.OctahedronGeometry(0.0048, 0), foilWetLedMat);
   foilWetLed.position.set(0, -0.032, 0.006);
@@ -7875,7 +8052,7 @@ function buildChronosDartCockpit(
       color: 0x162c28,
       emissive: 0x38f8b0,
       emissiveIntensity: 0.06,
-      roughness: 0.26,
+      roughness: 0.52,
     });
     const led = new THREE.Mesh(blcLedGeo, lMat);
     led.position.set(-0.021, sy, 0.0068);
@@ -7907,7 +8084,7 @@ function buildChronosDartCockpit(
     color: 0x162c28,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.06,
-    roughness: 0.24,
+    roughness: 0.52,
   });
   const karmanExoLed = new THREE.Mesh(new THREE.SphereGeometry(0.0048, 10, 8), karmanExoLedMat);
   karmanExoLed.position.set(0, 0.047, 0.006);
@@ -7942,7 +8119,7 @@ function buildChronosDartCockpit(
     color: 0x38f8b0,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.78,
-    roughness: 0.22,
+    roughness: 0.52,
   });
   const slipBead = new THREE.Mesh(new THREE.SphereGeometry(0.0082, 12, 10), slipBeadMat);
   slipBead.position.z = 0.008;
@@ -7962,7 +8139,7 @@ function buildChronosDartCockpit(
       color: isMax ? 0xe2b658 : 0x38f8b0,
       emissive: isMax ? 0xe2b658 : 0x38f8b0,
       emissiveIntensity: 0.08,
-      roughness: 0.28,
+      roughness: 0.52,
     });
     const led = new THREE.Mesh(t4DetentGeo, mat);
     led.position.set(-0.348, -0.288, -0.378 - i * 0.032);
@@ -7989,7 +8166,7 @@ function buildChronosDartCockpit(
     color: 0x38f8b0,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.68,
-    roughness: 0.26,
+    roughness: 0.52,
   });
   const thrStrip = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.0055, 0.007), thrStripMat);
   thrStrip.position.set(0, 0.07, -0.012);
@@ -8032,8 +8209,9 @@ function buildChronosDartCockpit(
   root.add(flapPivot);
 
   // 6. Sculpted Glowing Emerald/Gold Thumb-Trigger Forward-Swept Dual-Axis Waverider Yoke
+  // Mounted at x=0.305 matching Sol-Drifter so left-most horn tip stays strictly x >= +0.19 (CRT 100% clear!)
   const yokePivot = new THREE.Group();
-  yokePivot.position.set(0.185, -0.492, -0.445);
+  yokePivot.position.set(0.305, -0.492, -0.445);
   root.add(yokePivot);
 
   const yokeBoot = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.034, 0.046, 12), gripMat);
@@ -8047,33 +8225,34 @@ function buildChronosDartCockpit(
   yokeWheel.position.set(0, 0.216, 0.018);
   yokePivot.add(yokeWheel);
 
-  const yokeBridge = new THREE.Mesh(new THREE.BoxGeometry(0.224, 0.024, 0.026), brushedTitaniumMat);
+  const yokeBridge = new THREE.Mesh(new THREE.BoxGeometry(0.184, 0.024, 0.026), brushedTitaniumMat);
   yokeBridge.castShadow = true;
-  const yokeBridgeStrip = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.006, 0.028), emeraldTrimMat);
+  const yokeBridgeStrip = new THREE.Mesh(new THREE.BoxGeometry(0.156, 0.006, 0.028), emeraldTrimMat);
   const yokeHubHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.026, 0.032, 8), hullMat);
   yokeHubHousing.rotation.x = Math.PI * 0.5;
   const yokeHubJewelMat = new THREE.MeshStandardMaterial({
     color: 0x38f8b0,
     emissive: 0x38f8b0,
     emissiveIntensity: 0.52,
-    roughness: 0.24,
+    roughness: 0.52,
+    envMapIntensity: 0.28,
   });
   const yokeHubJewel = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.034, 8), yokeHubJewelMat);
   yokeHubJewel.rotation.x = Math.PI * 0.5;
   yokeWheel.add(yokeBridge, yokeBridgeStrip, yokeHubHousing, yokeHubJewel);
 
   for (const s of [-1, 1] as const) {
-    // Knurled forward-swept waverider horn + brushed-titanium outer structural spine + emerald tip cap
+    // Knurled forward-swept inward-canted waverider horn + brushed-titanium outer spine + emerald tip cap
     const sweptHorn = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.0165, 0.102, 10), gripMat);
-    sweptHorn.position.set(s * 0.105, 0.042, -0.018);
-    sweptHorn.rotation.set(-0.24, -s * 0.18, s * 0.28);
+    sweptHorn.position.set(s * 0.088, 0.042, -0.018);
+    sweptHorn.rotation.set(-0.24, -s * 0.18, -s * 0.14);
     sweptHorn.castShadow = true;
     const spine = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.088, 0.018), emeraldTrimMat);
-    spine.position.set(s * 0.118, 0.044, -0.022);
-    spine.rotation.set(-0.24, -s * 0.18, s * 0.28);
+    spine.position.set(s * 0.098, 0.044, -0.022);
+    spine.rotation.set(-0.24, -s * 0.18, -s * 0.14);
     const tipJewel = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.011, 0.02), cyanEdgeMat);
-    tipJewel.position.set(s * 0.118, 0.092, -0.034);
-    tipJewel.rotation.z = s * 0.28;
+    tipJewel.position.set(s * 0.098, 0.092, -0.034);
+    tipJewel.rotation.z = -s * 0.14;
     yokeWheel.add(sweptHorn, spine, tipJewel);
   }
 
@@ -8081,16 +8260,17 @@ function buildChronosDartCockpit(
   const triggerCollarGeo = new THREE.CylinderGeometry(0.0125, 0.014, 0.012, 12);
   triggerCollarGeo.rotateX(Math.PI * 0.5);
   const triggerCollar = new THREE.Mesh(triggerCollarGeo, goldTrimMat);
-  triggerCollar.position.set(0.089, 0.072, -0.006);
+  triggerCollar.position.set(0.072, 0.072, -0.006);
   const triggerMat = new THREE.MeshStandardMaterial({
     color: 0x38f8b0,
     emissive: 0x38f8b0,
-    emissiveIntensity: 0.72,
-    roughness: 0.22,
+    emissiveIntensity: 0.66,
+    roughness: 0.52,
+    envMapIntensity: 0.28,
   });
   const triggerBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.0088, 0.0094, 0.016, 12), triggerMat);
   triggerBtn.rotation.x = Math.PI * 0.5;
-  triggerBtn.position.set(0.089, 0.072, -0.001);
+  triggerBtn.position.set(0.072, 0.072, -0.001);
   yokeWheel.add(triggerCollar, triggerBtn);
 
   // Tutorial Focus placeholder (fpm sightline indicator)
@@ -8180,9 +8360,9 @@ function buildChronosDartCockpit(
       const shockHex = shock > 0.65 ? 0xe2b658 : mach >= 0.95 ? 0x38f8b0 : 0x00d8ec;
       shockArmMat.color.setHex(shockHex);
       shockArmMat.emissive.setHex(shockHex);
-      shockArmMat.emissiveIntensity = 0.52 + shock * 0.34;
+      shockArmMat.emissiveIntensity = clamp(0.46 + shock * 0.30, 0.42, 0.76);
       shockApexJewelMat.emissiveIntensity =
-        shock > 0.6 ? 0.68 + 0.18 * Math.sin(signals.simTime * 14) : 0.38;
+        shock > 0.6 ? 0.62 + 0.14 * Math.sin(signals.simTime * 14) : 0.36;
       shockLiftBar.scale.y = Math.max(0.08, shock);
       shockLiftArrowMat.color.setHex(shock > 0.6 ? 0x38f8b0 : 0x00d8ec);
       shockLiftArrowMat.emissive.setHex(shock > 0.6 ? 0x38f8b0 : 0x00d8ec);
@@ -8194,26 +8374,26 @@ function buildChronosDartCockpit(
       const foilHex = hydroMode ? 0x1ef2ff : 0x38f8b0;
       foilBarMat.color.setHex(foilHex);
       foilBarMat.emissive.setHex(foilHex);
-      foilBarMat.emissiveIntensity = hydroMode ? 0.64 + foil * 0.24 : 0.58;
-      foilWetLedMat.emissiveIntensity = overWater ? 0.72 + foil * 0.22 : 0.06;
+      foilBarMat.emissiveIntensity = hydroMode ? clamp(0.56 + foil * 0.20, 0.50, 0.76) : 0.52;
+      foilWetLedMat.emissiveIntensity = overWater ? clamp(0.58 + foil * 0.18, 0.52, 0.76) : 0.06;
 
       // 3. 4-LED Boundary-Layer Suction Manifold + Karman Breakout Bar
       const blcHex = blcActive ? 0x38f8b0 : blcFitted ? 0xd8a64c : 0x1c3430;
-      blcBar.setFill(Math.max(0.05, blcVal), blcHex, blcActive ? 0.84 : blcFitted ? 0.42 : 0.14);
+      blcBar.setFill(Math.max(0.05, blcVal), blcHex, blcActive ? 0.76 : blcFitted ? 0.42 : 0.14);
       for (let s = 0; s < 4; s++) {
         const thresh = (s + 0.5) / 4;
         const lit = blcVal >= thresh && (blcActive || blcFitted);
         blcStageLedMats[s].color.setHex(lit ? blcHex : 0x142624);
         blcStageLedMats[s].emissive.setHex(lit ? blcHex : 0x142624);
         blcStageLedMats[s].emissiveIntensity = lit
-          ? (blcActive ? 0.74 + 0.1 * Math.sin(signals.simTime * 6 + s * 0.8) : 0.32)
+          ? (blcActive ? 0.64 + 0.10 * Math.sin(signals.simTime * 6 + s * 0.8) : 0.32)
           : 0.06;
       }
 
       const kHex = karmanFrac > 0.78 ? 0x38f8b0 : 0xe2b658;
-      karmanBar.setFill(karmanFrac, kHex, 0.68 + karmanFrac * 0.2);
+      karmanBar.setFill(karmanFrac, kHex, clamp(0.58 + karmanFrac * 0.18, 0.52, 0.76));
       karmanExoLedMat.emissiveIntensity =
-        karmanFrac > 0.85 ? 0.76 + 0.14 * Math.sin(signals.simTime * 7.5) : 0.06;
+        karmanFrac > 0.85 ? 0.64 + 0.12 * Math.sin(signals.simTime * 7.5) : 0.06;
 
       // 4. Slip bead
       const beta = craft.aero.beta ?? 0;
@@ -8225,10 +8405,10 @@ function buildChronosDartCockpit(
       // 5. Throttle Quadrant + Detent LEDs, Radial-Lug Trim Wheel & Hydrofoil Paddle
       thrHandle.position.z = -0.37 - thr * 0.17;
       thrHandle.rotation.x = -sig * 0.38;
-      thrStripMat.emissiveIntensity = thr < 0.04 ? 0.28 : 0.62 + thr * 0.28;
+      thrStripMat.emissiveIntensity = thr < 0.04 ? 0.28 : clamp(0.52 + thr * 0.22, 0.46, 0.76);
       for (let i = 0; i < t4DetentMats.length; i++) {
         const thresh = (i + 0.35) / t4DetentMats.length;
-        t4DetentMats[i].emissiveIntensity = thr >= thresh ? (i >= 4 ? 0.82 : 0.66) : 0.06;
+        t4DetentMats[i].emissiveIntensity = thr >= thresh ? (i >= 4 ? 0.74 : 0.60) : 0.06;
       }
       trimWheelGroup.rotation.x = craft.controls.trimWheelAngle ?? 0;
       flapBlade.rotation.x = -sig * 0.56;
@@ -8255,13 +8435,13 @@ function buildChronosDartCockpit(
       const trigHex = triggerAnim > 0.3 ? 0xffd166 : 0x38f8b0;
       triggerMat.color.setHex(trigHex);
       triggerMat.emissive.setHex(trigHex);
-      triggerMat.emissiveIntensity = 0.62 + triggerAnim * 0.48;
+      triggerMat.emissiveIntensity = clamp(0.52 + triggerAnim * 0.26, 0.48, 0.78);
 
       // Pure cockpit-local matrix composition for rock-solid IK hands
       yokePivot.updateMatrix();
       yokeWheel.updateMatrix();
       gripRightLocal
-        .set(0.105, 0.042, 0.025)
+        .set(0.088, 0.042, 0.025)
         .applyMatrix4(yokeWheel.matrix)
         .applyMatrix4(yokePivot.matrix);
 
