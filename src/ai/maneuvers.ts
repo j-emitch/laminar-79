@@ -60,6 +60,9 @@ export function computeAiVirtualKeys(params: {
   const livePlayerMove = classifyPlayerManeuver(player);
   let maneuver: CounterManeuver = 'lag_pursuit';
 
+  const isIgnis = enemy.tier === 'chronos_dart' || enemy.name === 'IGNIS-01';
+  const isVapor = enemy.tier === 'stardust' || enemy.name === 'VAPOR-79';
+
   if (policy) {
     if (enemyIndex === 1 && policy.squadRoleC) {
       maneuver = policy.squadRoleC;
@@ -74,6 +77,26 @@ export function computeAiVirtualKeys(params: {
     } else {
       maneuver = policy.counterIfBreakL;
     }
+  } else if (isIgnis) {
+    // IGNIS-01 favors high-energy climbs and fast shock-compression dive-pulls
+    const roughDist = vLen(vSub(player.pos, enemy.pos));
+    if (enemy.pos.y < player.pos.y + 55 && roughDist > 160) {
+      maneuver = 'energy_climb';
+    } else if (enemy.pos.y >= player.pos.y + 45 && roughDist < 460) {
+      maneuver = 'lead_pursuit';
+    } else {
+      maneuver = Math.sin(simTime * 0.65 + enemyIndex) >= 0 ? 'high_yoyo' : 'low_yoyo';
+    }
+  } else if (isVapor) {
+    // VAPOR-79 cycles vortex-sculpt bow crossings with cold boundary-layer ridge sweeps
+    const roughDist = vLen(vSub(player.pos, enemy.pos));
+    if (roughDist < 320 && Math.sin(simTime * 0.65 + enemyIndex * 2.1) > -0.15) {
+      maneuver = 'wake_trap';
+    } else if (roughDist >= 320) {
+      maneuver = 'lead_pursuit';
+    } else {
+      maneuver = 'soar_loop';
+    }
   }
 
   // Honorable Chorus Code: if player is genuinely stalled and honorable, switch to respectful wing standoff!
@@ -87,32 +110,39 @@ export function computeAiVirtualKeys(params: {
   const pAxes = bodyAxes(player.quat);
 
   let targetPos: Vec3 = { ...player.pos };
-  let desiredSpeed = 92;
+  let desiredSpeed = isIgnis ? 108 : isVapor ? 100 : 92;
+  let ignisRidgePassActive = false;
 
   switch (maneuver) {
     case 'lead_pursuit': {
       // Aim ahead of player's velocity vector for Harmonic Disc intercept
-      const leadTime = clamp(dist / 210, 0.25, 1.4);
+      const leadTime = clamp(dist / (isIgnis ? 225 : 210), 0.25, 1.45);
       targetPos = vAdd(player.pos, vScale(player.vel, leadTime));
-      desiredSpeed = 104;
+      if (isIgnis && enemy.pos.y > player.pos.y + 35 && dist < 440) {
+        // Shock-compression dive-pull: dip nose slightly beneath lead point to harvest Mach energy
+        targetPos.y -= 18;
+        desiredSpeed = 122;
+      } else {
+        desiredSpeed = isIgnis ? 116 : 104;
+      }
       break;
     }
     case 'lag_pursuit': {
       // Smoothly tuck onto player's 6 o'clock (behind player's tail) to hold clean Resonance Lock
       targetPos = vAdd(player.pos, vScale(pAxes.forward, -85));
-      desiredSpeed = clamp(player.aero.airspeed + 14, 72, 118);
+      desiredSpeed = clamp(player.aero.airspeed + (isIgnis ? 18 : 14), 72, isIgnis ? 126 : 118);
       break;
     }
     case 'high_yoyo': {
       // Trade airspeed for altitude above player before diving cleanly onto their vector
-      targetPos = vAdd(player.pos, vec3(0, 115, 0));
-      desiredSpeed = 96;
+      targetPos = vAdd(player.pos, vec3(0, isIgnis ? 135 : 115, 0));
+      desiredSpeed = isIgnis ? 112 : 96;
       break;
     }
     case 'low_yoyo': {
       // Dip below to harvest speed and cut inside player's turn radius
-      targetPos = vAdd(player.pos, vec3(0, -75, 0));
-      desiredSpeed = 112;
+      targetPos = vAdd(player.pos, vec3(0, isIgnis ? -90 : -75, 0));
+      desiredSpeed = isIgnis ? 124 : 112;
       break;
     }
     case 'scissors': {
@@ -122,33 +152,44 @@ export function computeAiVirtualKeys(params: {
         vAdd(player.pos, vScale(pAxes.right, side * 95)),
         vScale(pAxes.forward, 35)
       );
-      desiredSpeed = 88;
+      desiredSpeed = isIgnis ? 102 : 88;
       break;
     }
     case 'wake_trap': {
-      // Sweep right across the player's nose ~110m ahead to drape Lamb-Oseen neon vortices in their face!
+      // Sweep right across the player's projected nose to drape Lamb-Oseen neon vortices in their path!
       const crossDir = Math.cos(simTime * 0.9 + enemyIndex) >= 0 ? 1 : -1;
+      const bowLead = isVapor
+        ? vAdd(vScale(player.vel, 0.45), vScale(pAxes.forward, 105))
+        : vScale(pAxes.forward, 115);
       targetPos = vAdd(
-        vAdd(player.pos, vScale(pAxes.forward, 115)),
-        vScale(pAxes.right, crossDir * 65)
+        vAdd(player.pos, bowLead),
+        vScale(pAxes.right, crossDir * (isVapor ? 52 : 65))
       );
-      desiredSpeed = 108;
+      desiredSpeed = isVapor ? 116 : 108;
       break;
     }
     case 'soar_loop': {
-      // Dive & climb across the glowing 70s disco shear floor to harvest dynamic soaring energy!
-      const waveY = shearAltitude + Math.sin(simTime * 0.95) * 65;
-      targetPos = vec3(
-        player.pos.x + Math.cos(simTime * 0.5) * 180,
-        clamp(waveY, 120, 520),
-        player.pos.z + Math.sin(simTime * 0.5) * 180
-      );
-      desiredSpeed = 105;
+      // Dive & climb across the shear floor / cold ridge boundary to harvest dynamic soaring energy!
+      const orbitAngle = simTime * (isVapor ? 0.58 : 0.5);
+      const orbitR = isVapor ? 160 : 180;
+      const candX = player.pos.x + Math.cos(orbitAngle) * orbitR;
+      const candZ = player.pos.z + Math.sin(orbitAngle) * orbitR;
+      let waveY = shearAltitude + Math.sin(simTime * 0.95) * 65;
+      if (isVapor && terrain && terrain.config.maxRelief > 40) {
+        const localRidgeY = terrain.heightAt(candX, candZ);
+        waveY = Math.max(waveY, localRidgeY + 75);
+      }
+      targetPos = vec3(candX, clamp(waveY, 120, 520), candZ);
+      desiredSpeed = isVapor ? 112 : 105;
       break;
     }
     case 'energy_climb': {
-      targetPos = vec3(enemy.pos.x + (player.pos.x - enemy.pos.x) * 0.4, 460, enemy.pos.z + (player.pos.z - enemy.pos.z) * 0.4);
-      desiredSpeed = 100;
+      targetPos = vec3(
+        enemy.pos.x + (player.pos.x - enemy.pos.x) * 0.4,
+        isIgnis ? 510 : 460,
+        enemy.pos.z + (player.pos.z - enemy.pos.z) * 0.4
+      );
+      desiredSpeed = isIgnis ? 112 : 100;
       break;
     }
     case 'honor_standoff': {
@@ -156,6 +197,39 @@ export function computeAiVirtualKeys(params: {
       targetPos = vAdd(player.pos, vAdd(vScale(pAxes.right, 95), vec3(0, 35, 0)));
       desiredSpeed = 76;
       break;
+    }
+  }
+
+  // IGNIS-01 opportunistic high-energy ridge pass: when relief is steep, flank toward the higher ridge shoulder!
+  if (
+    isIgnis &&
+    maneuver !== 'honor_standoff' &&
+    terrain &&
+    terrain.config.maxRelief > 40 &&
+    dist > 140 &&
+    dist < 620 &&
+    Math.sin(simTime * 0.42 + enemyIndex * 1.7) > 0.4
+  ) {
+    const midX = enemy.pos.x + (targetPos.x - enemy.pos.x) * 0.5;
+    const midZ = enemy.pos.z + (targetPos.z - enemy.pos.z) * 0.5;
+    const perpLen = Math.max(1, Math.hypot(toPlayer.x, toPlayer.z));
+    const px = -toPlayer.z / perpLen;
+    const pz = toPlayer.x / perpLen;
+    const leftX = midX + px * 110;
+    const leftZ = midZ + pz * 110;
+    const rightX = midX - px * 110;
+    const rightZ = midZ - pz * 110;
+    const hLeft = terrain.heightAt(leftX, leftZ);
+    const hRight = terrain.heightAt(rightX, rightZ);
+    const bestH = Math.max(hLeft, hRight);
+    const midH = terrain.heightAt(midX, midZ);
+    if (bestH > midH + 22) {
+      ignisRidgePassActive = true;
+      const goLeft = hLeft >= hRight;
+      targetPos.x = goLeft ? leftX : rightX;
+      targetPos.z = goLeft ? leftZ : rightZ;
+      targetPos.y = clamp(bestH + 78, 130, 620);
+      desiredSpeed = Math.max(desiredSpeed, 118);
     }
   }
 
@@ -296,17 +370,55 @@ export function computeAiVirtualKeys(params: {
     keys.trimReset = true;
   }
 
-  // Signature Craft Verb (Space):
-  // - T1: Flap-snap in tight turns; T2: Coanda overblow if sectors detach; T3: Sculpt vortex ring when crossing ahead!
+  // 5. Signature Craft Verb (Space), Fair Boost & Combat Verbs (Resonance Lock + Beat/Syncopated Harmonic Discs)
+  const eAxes = bodyAxes(enemy.quat);
+  const cosToPlayer = vDot(eAxes.forward, toPlayer) / dist;
+
+  // - T1: Flap-snap in tight turns; T2: Coanda overblow if sectors detach;
+  // - T3 (VAPOR-79): Sculpt vortex ring when crossing ahead/beam + boundary-layer defense;
+  // - T4 (IGNIS-01): Shock-Wave Compression during high-speed dives, high-G turns, ridge passes, or separation!
   if (enemy.tier === 'velvet_saucer' && enemy.aero.separationX < 0.65) {
     keys.signature = true;
-  } else if (enemy.tier === 'stardust' && maneuver === 'wake_trap' && dist < 240) {
+  } else if (
+    isVapor &&
+    ((maneuver === 'wake_trap' && dist < 290) ||
+      (dist < 220 && Math.abs(cosToPlayer) < 0.55 && enemy.aero.airspeed > 72) ||
+      enemy.aero.separationX < 0.6)
+  ) {
+    keys.signature = true;
+  } else if (
+    isIgnis &&
+    (enemy.aero.separationX < 0.72 ||
+      (enemy.aero.airspeed > 82 && (enemy.vel.y < -6 || enemy.aero.gLoad > 2.0)) ||
+      (enemy.aero.airspeed > 88 && cosToPlayer > 0.2 && enemy.controls.pitch > 0.45) ||
+      (ignisRidgePassActive && enemy.aero.airspeed > 85 && (enemy.aero.ridgeLift ?? 0) > 1.5))
+  ) {
     keys.signature = true;
   }
 
-  // 5. Combat Verbs (Resonance Lock + Beat/Syncopated Harmonic Discs)
-  const eAxes = bodyAxes(enemy.quat);
-  const cosToPlayer = vDot(eAxes.forward, toPlayer) / dist;
+  // Fair rival virtual boost usage (identical propulsion capacitor & overheat rules as player!)
+  if (
+    maneuver !== 'honor_standoff' &&
+    !enemy.aero.boostOverheated &&
+    (enemy.aero.boostCharge ?? 0) > 0.35
+  ) {
+    if (
+      isIgnis &&
+      (enemy.aero.whipPrimed ||
+        ignisRidgePassActive ||
+        (maneuver === 'energy_climb' && enemy.aero.airspeed < 105) ||
+        (enemy.vel.y < -10 && dist > 180))
+    ) {
+      keys.boost = true;
+    } else if (
+      isVapor &&
+      (enemy.aero.whipPrimed ||
+        (maneuver === 'wake_trap' && dist < 240 && enemy.aero.airspeed < 112))
+    ) {
+      keys.boost = true;
+    }
+  }
+
   const fireTiming = policy?.fireTiming ?? 'on_beat';
 
   if (maneuver !== 'honor_standoff' && fireTiming !== 'hold' && dist < 440 && cosToPlayer > 0.945) {

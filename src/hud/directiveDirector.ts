@@ -48,6 +48,7 @@ export interface EncounterDirectiveSeed {
   hasOrbitingMoons: boolean;
   rivalCount: number;
   calibrationGateCount: number;
+  isExpedition?: boolean;
 }
 
 export interface DirectiveFrameInput {
@@ -95,6 +96,20 @@ export interface DirectiveFrameInput {
   icingFactor: number;
   antiIceEnabled: boolean;
   agl: number;
+  agsmActive?: boolean;
+  pilotStamina?: number;
+  reentryHeatFactor?: number;
+  karmanFraction?: number;
+  maxQFactor?: number;
+  targetWorldLabel?: string;
+  flowChainRank?: number;
+  lastSkillSequence?: string;
+  timingGrade?: '' | 'CLEAN' | 'PERFECT';
+  atmosphereLayer?: 'TROPOSPHERE' | 'STRATOSPHERE' | 'MESOSPHERE' | 'EXOSPHERE';
+  entryCorridor?: 'OPTIMAL' | 'STEEP' | 'SHALLOW';
+  breakoutDeltaVMs?: number;
+  motorSteadiness?: number;
+  isExpedition?: boolean;
 }
 
 interface WorldArrivalBrief {
@@ -109,43 +124,116 @@ const WORLD_ARRIVAL_BRIEFS: Record<string, WorldArrivalBrief> = {
   calibration: {
     headline: 'AURELIA-79 // LAMINAR FLIGHT CHECK',
     body: 'Fly through the 5 golden rings to calibrate persistent throttle, level trim, dynamic soaring & Magnus discs.',
-    keyHint: '[SHIFT/X] THROTTLE • [T/G] TRIM • [CTRL/RMB] BOOST',
+    keyHint: '[SHIFT/X] THROTTLE • [T/G] TRIM • [N/CTRL/RMB] BOOST',
     dockLabel: 'GATE 1: ALIGN FPM & TRIM LEVEL',
     tone: 'cyan',
   },
   velvet_shear: {
     headline: 'CALYPSO-4 // RAINFOREST KARST VENTURI',
     body: 'Thread mist-veiled karst spires & river canyons — ride Venturi airflow surges to out-turn Velvet Shear.',
-    keyHint: '[SPACE] VERB • [CTRL/RMB] APEX WHIP • [F] LOCK',
+    keyHint: '[SPACE] VERB • [N/CTRL/RMB] BOOST • [F] LOCK',
     dockLabel: 'RIDE KARST VENTURI • ENGAGE VELVET SHEAR',
     tone: 'cyan',
   },
   twin_mirrors: {
     headline: 'PELAGIA-54 // OCEAN SWELLS & TWIN MOONS',
     body: 'Skim ocean swells in Ground Effect for free Boost harvest, or climb into twin-moon gravity wells overhead.',
-    keyHint: '[CTRL/RMB] BOOST • [K] MAGNUS DISC • [F] LOCK',
+    keyHint: '[N/CTRL/RMB] BOOST • [K] MAGNUS DISC • [F] LOCK',
     dockLabel: 'SKIM OCEAN SWELLS • DECOHERE TWIN MIRRORS',
     tone: 'cyan',
   },
   grand_harmonic: {
     headline: 'SAHARA-PRIME // HYPERION 1.28G FINALE',
     body: 'Heavy 1.28g gravity amplifies turns beneath Skylab & Chronos-79 — surf desert thermals & guard >7.5G perfusion!',
-    keyHint: '[SHIFT/X] POWER • [CTRL/RMB] OBERTH BOOST • [F] LOCK',
+    keyHint: '[SHIFT/X] POWER • [N/CTRL/RMB] BOOST • [F] LOCK',
     dockLabel: 'CONFRONT GRAND HARMONIC • HARVEST CHRONOS-79',
     tone: 'gold',
   },
   roche_slingshot: {
     headline: 'ORION-79 // ROCHE BINARY SLINGSHOT',
     body: 'Skim Castor-79’s golden periapsis ring & fire BOOST for 2× Oberth ΔV — hop to Pollux-79 for Binary Chain!',
-    keyHint: '[CTRL/RMB] OBERTH BOOST • [F] LOCK PERIAPSIS-79',
+    keyHint: '[N/CTRL/RMB] BOOST • [F] LOCK PERIAPSIS-79',
     dockLabel: 'CHAIN CASTOR-79 ↔ POLLUX-79 SLINGSHOTS',
     tone: 'gold',
+  },
+  vulcan_caldera: {
+    headline: 'VULCAN-79 // OBSIDIAN CALDERA & PLUMES',
+    body: 'Superheated magma vents blast upward between obsidian spires. Engage [U] AGSM brace in high-G carves & surf thermal plumes!',
+    keyHint: '[U] AGSM BRACE • [SPACE] VERB • [N/CTRL/RMB] BOOST',
+    dockLabel: 'RIDE CALDERA PLUMES • ENGAGE IGNIS-01',
+    tone: 'gold',
+  },
+  borealis_fjord: {
+    headline: 'BOREALIS-9 // AURORA FJORD & GLACIAL ARCHES',
+    body: 'Dense sub-zero fjord air rewards crisp carving. Manage [I] anti-ice, thread ice arches & outmaneuver VAPOR-79!',
+    keyHint: '[I] ANTI-ICE • [SPACE] VERB • [N/CTRL/RMB] BOOST',
+    dockLabel: 'THREAD ICE ARCHES • ENGAGE VAPOR-79',
+    tone: 'cyan',
   },
   free_flight: {
     headline: 'GAIA-79 // GRAND PLANETARY TRAVERSE',
     body: 'Explore glacial cirques, jungle tepuis, desert ergs, coral atolls & twin moons Kepler-79A/B at your own pace.',
-    keyHint: '[SHIFT/X] THROTTLE • [CTRL/RMB] BOOST • [V] PURE FLOW',
+    keyHint: '[SHIFT/X] THROTTLE • [N/CTRL/RMB] BOOST • [V] PURE FLOW',
     dockLabel: 'EXPLORE GAIA-79 • MASTER FLOW & GRAVITY',
+    tone: 'cyan',
+  },
+};
+
+const EXPEDITION_ARRIVAL_BRIEFS: Record<string, WorldArrivalBrief> = {
+  calibration: {
+    headline: 'AURELIA-79 // EXPEDITION SURVEY',
+    body: 'Chart alpine mesas & wave thermals under Vesper-79 — skim low for Ground Effect & climb past Kármán for orbital transit.',
+    keyHint: '[SHIFT/X] THROTTLE • [T/G] TRIM • [N/CTRL/RMB] BOOST',
+    dockLabel: 'CHART AURELIA-79 • CLIMB TO KÁRMÁN FOR TRANSIT',
+    tone: 'cyan',
+  },
+  velvet_shear: {
+    headline: 'CALYPSO-4 // KARST EXPEDITION',
+    body: 'Carve mist-veiled karst spires, cenote thermals & river canyons beneath Phobos-54 — ride Venturi outflow to build airspeed.',
+    keyHint: '[SHIFT/X] THROTTLE • [N/CTRL/RMB] BOOST • [V] PURE FLOW',
+    dockLabel: 'SURVEY CALYPSO-4 • RIDE KARST VENTURI & THERMALS',
+    tone: 'cyan',
+  },
+  twin_mirrors: {
+    headline: 'PELAGIA-54 // OCEAN EXPEDITION',
+    body: 'Skim ocean swells & basalt sea-arches in Ground Effect, ride caldera vent updrafts, or climb between twin moons Mirror-I & Mirror-II.',
+    keyHint: '[SHIFT/X] THROTTLE • [N/CTRL/RMB] BOOST • [T/G] TRIM',
+    dockLabel: 'SKIM PELAGIA-54 • EXPLORE TWIN MOON WELLS',
+    tone: 'cyan',
+  },
+  grand_harmonic: {
+    headline: 'SAHARA-PRIME // 1.28G EXPEDITION',
+    body: 'Heavy 1.28g gravity shapes every turn beneath Chronos-79 — surf desert erg thermals & guard high-G perfusion with [U] AGSM brace.',
+    keyHint: '[SHIFT/X] POWER • [U] AGSM • [N/CTRL/RMB] BOOST',
+    dockLabel: 'TRAVERSE SAHARA-PRIME • SURF DESERT THERMALS',
+    tone: 'gold',
+  },
+  roche_slingshot: {
+    headline: 'ORION-79 // BINARY EXPEDITION',
+    body: 'Ride tidal ridge thermals & skim Castor-79 and Pollux-79 periapsis shells — fire Boost deep in each moon well for Oberth ΔV.',
+    keyHint: '[SHIFT/X] THROTTLE • [N/CTRL/RMB] BOOST • [ / ] TARGET',
+    dockLabel: 'CHART ORION-79 • CHAIN CASTOR & POLLUX WELLS',
+    tone: 'gold',
+  },
+  vulcan_caldera: {
+    headline: 'VULCAN-79 // CALDERA EXPEDITION',
+    body: 'Spiral up 24 m/s magma vent plumes between obsidian spires under Pyre-79 — use [U] AGSM brace during tight high-G climbs.',
+    keyHint: '[U] AGSM BRACE • [N/CTRL/RMB] BOOST • [ / ] TARGET',
+    dockLabel: 'RIDE CALDERA VENTS • SURVEY VULCAN-79',
+    tone: 'gold',
+  },
+  borealis_fjord: {
+    headline: 'BOREALIS-9 // AURORA EXPEDITION',
+    body: 'Glide beneath aurora curtains & Glacia-9 through glacial arches and katabatic shear — manage [I] anti-ice in sub-zero air.',
+    keyHint: '[I] ANTI-ICE • [N/CTRL/RMB] BOOST • [ / ] TARGET',
+    dockLabel: 'THREAD BOREALIS-9 ARCHES • MANAGE ANTI-ICE',
+    tone: 'cyan',
+  },
+  free_flight: {
+    headline: 'GAIA-79 // PLANETARY EXPEDITION',
+    body: 'Cross alpine ridges, jungle tepuis, desert ergs & ocean squalls beneath twin moons Kepler-79A & Kepler-79B at your own pace.',
+    keyHint: '[SHIFT/X] THROTTLE • [N/CTRL/RMB] BOOST • [V] PURE FLOW',
+    dockLabel: 'EXPLORE GAIA-79 • CHART ALL BIOMES & MOONS',
     tone: 'cyan',
   },
 };
@@ -219,7 +307,7 @@ const INSIGHT_CATALOG: Record<string, InsightDef> = {
     tone: 'gold',
     headline: 'APEX WHIP-CARVE PRIMED',
     body: 'Rolling out of a hard 3G+ carve primes your capacitor — fire BOOST right on roll-out for an instant snap-surge!',
-    keyHint: '[CTRL / RMB] SNAP WHIP-CARVE',
+    keyHint: '[N/CTRL/RMB] BOOST • SNAP WHIP-CARVE',
     durationSec: 6.2,
   },
   high_g_adrenaline: {
@@ -240,14 +328,59 @@ const INSIGHT_CATALOG: Record<string, InsightDef> = {
     keyHint: '[{down}] EASE POSITIVE LOAD',
     durationSec: 5.5,
   },
+  agsm_brace_tech: {
+    id: 'agsm_brace_tech',
+    category: 'PILOT TECH',
+    tone: 'gold',
+    headline: 'AGSM ANTI-G STRAINING MANEUVER',
+    body: 'Hold [U] in sustained high-G carves for +1.4G tolerance & -38% perfusion drain while muscular stamina lasts.',
+    keyHint: '[U] HOLD AGSM BRACE',
+    durationSec: 5.8,
+  },
   oberth_boost_physics: {
     id: 'oberth_boost_physics',
     category: 'GRAVITY MASTERY',
     tone: 'gold',
     headline: 'OBERTH EFFECT PERIAPSIS WINDOW',
     body: 'Firing Boost deep inside a moon’s gravity well multiplies kinetic ΔV up to 2.2×. Exit tangent to sling faster!',
-    keyHint: '[CTRL / RMB] BURN AT PERIAPSIS',
+    keyHint: '[N/CTRL/RMB] BOOST • BURN AT PERIAPSIS',
     durationSec: 6.5,
+  },
+  karman_breakout_climb: {
+    id: 'karman_breakout_climb',
+    category: 'GRAVITY MASTERY',
+    tone: 'cyan',
+    headline: 'APPROACHING KÁRMÁN BREAKOUT',
+    body: 'Climb past atmospheric breakout & align toward any orbital planet beacon to transit between all 8 worlds.',
+    keyHint: '[ / ] CYCLE TARGET WORLD • CLIMB TO CROSS',
+    durationSec: 6.2,
+  },
+  reentry_heat_manage: {
+    id: 'reentry_heat_manage',
+    category: 'WORLD PHYSICS',
+    tone: 'crimson',
+    headline: 'AEROTHERMAL RE-ENTRY PLASMA',
+    body: 'High-speed compression is heating the canopy. Level wings & shallow your dive angle before pulling hard G.',
+    keyHint: 'SHALLOW DIVE • MODULATE POWER',
+    durationSec: 5.6,
+  },
+  steep_entry_corridor: {
+    id: 'steep_entry_corridor',
+    category: 'WORLD PHYSICS',
+    tone: 'crimson',
+    headline: 'STEEP RE-ENTRY CORRIDOR',
+    body: 'Entry angle is too steep — heat and structural load spike sharply. Lift the nose gently to re-enter the optimal band.',
+    keyHint: 'SHALLOW ENTRY • HOLD OPTIMAL CORRIDOR',
+    durationSec: 5.4,
+  },
+  kinetic_flow_chain: {
+    id: 'kinetic_flow_chain',
+    category: 'PILOT TECH',
+    tone: 'gold',
+    headline: 'APEX KINETIC CHAIN ACTIVE',
+    body: 'Link Whip-Carves, Snap-Strafes, Hydro-Skims, Arch Threads & Orbital Apex climbs up to ×5 for speed & boost surges!',
+    keyHint: 'CHAIN MANEUVERS BEFORE TIMER DECAYS',
+    durationSec: 5.8,
   },
   tidal_saddle_physics: {
     id: 'tidal_saddle_physics',
@@ -273,7 +406,7 @@ const INSIGHT_CATALOG: Record<string, InsightDef> = {
     tone: 'crimson',
     headline: 'LEEWARD MOUNTAIN ROTOR SINK',
     body: 'Downwind mountain ridges curl air downward into turbulent sink. Bank toward sunlit windward slopes or Boost clear.',
-    keyHint: '[A/D] BANK CLEAR • [CTRL/RMB] BOOST',
+    keyHint: '[A/D] BANK CLEAR • [N/CTRL/RMB] BOOST',
     durationSec: 5.8,
   },
   pitot_anti_ice: {
@@ -379,7 +512,9 @@ export class DirectiveDirector {
     this.snapshot.insight.id = '';
     this.snapshot.insight.progress = 0;
 
-    const preset = WORLD_ARRIVAL_BRIEFS[seed.encounterId];
+    const preset = seed.isExpedition
+      ? EXPEDITION_ARRIVAL_BRIEFS[seed.encounterId]
+      : WORLD_ARRIVAL_BRIEFS[seed.encounterId];
     if (preset) {
       this.stickyDockLabel = preset.dockLabel;
       this.stickyDockTone = preset.tone;
@@ -395,18 +530,18 @@ export class DirectiveDirector {
       );
     } else {
       const cleanPlanet = (seed.planetName || 'SECTOR-79').split('//')[0].trim().toUpperCase();
-      const headline = `${cleanPlanet} // ${(seed.title || 'SORTIE').toUpperCase()}`;
+      const headline = `${cleanPlanet} // ${(seed.title || (seed.isExpedition ? 'EXPEDITION' : 'SORTIE')).toUpperCase()}`;
       const body = seed.hasOrbitingMoons
         ? 'Use overhead moon gravity wells for Oberth Boost slingshots & maintain high-flow airspeed.'
-        : seed.rivalCount > 0
-          ? 'Lock rivals in your forward resonance cone [F] and use Apex Whip-Carve Boost [CTRL/RMB] to out-maneuver.'
+        : !seed.isExpedition && seed.rivalCount > 0
+          ? 'Lock rivals in your forward resonance cone [F] and use Apex Whip-Carve Boost [N/CTRL/RMB] to out-maneuver.'
           : 'Explore living thermals, wind-shear layers, and ground-effect valleys.';
       const keyHint =
-        seed.rivalCount > 0
-          ? '[SHIFT/X] THROTTLE • [CTRL/RMB] BOOST • [F] LOCK'
-          : '[SHIFT/X] THROTTLE • [CTRL/RMB] BOOST • [T/G] TRIM';
+        !seed.isExpedition && seed.rivalCount > 0
+          ? '[SHIFT/X] THROTTLE • [N/CTRL/RMB] BOOST • [F] LOCK'
+          : '[SHIFT/X] THROTTLE • [N/CTRL/RMB] BOOST • [T/G] TRIM';
       const dockLabel =
-        seed.rivalCount > 0
+        !seed.isExpedition && seed.rivalCount > 0
           ? `ENGAGE ${seed.rivalCount} RIVAL${seed.rivalCount > 1 ? 'S' : ''}`
           : `EXPLORE ${cleanPlanet}`;
       this.stickyDockLabel = dockLabel;
@@ -470,6 +605,18 @@ export class DirectiveDirector {
     const leeRotor = Number.isFinite(input.leewardRotor) ? clamp(input.leewardRotor, 0, 1) : 0;
     const icing = Number.isFinite(input.icingFactor) ? clamp(input.icingFactor, 0, 1) : 0;
     const agl = Number.isFinite(input.agl) ? Math.max(0, input.agl) : 200;
+    const reentryHeat =
+      typeof input.reentryHeatFactor === 'number' && Number.isFinite(input.reentryHeatFactor)
+        ? clamp(input.reentryHeatFactor, 0, 1)
+        : 0;
+    const karmanFrac =
+      typeof input.karmanFraction === 'number' && Number.isFinite(input.karmanFraction)
+        ? clamp(input.karmanFraction, 0, 2)
+        : 0;
+    const flowChainRank =
+      typeof input.flowChainRank === 'number' && Number.isFinite(input.flowChainRank)
+        ? Math.max(0, Math.floor(input.flowChainRank))
+        : 0;
 
     // --- 1. Advance active timers ---
     if (this.heroTimer > 0) {
@@ -569,7 +716,7 @@ export class DirectiveDirector {
             'cyan',
             `GATE 0${gateNum} // ${cleanLabel}`,
             'Align your Flight-Path Marker cleanly through the next golden calibration gate.',
-            '[SHIFT/X] POWER • [CTRL/RMB] BOOST',
+            '[SHIFT/X] POWER • [N/CTRL/RMB] BOOST',
             dock,
             4.2
           );
@@ -615,7 +762,7 @@ export class DirectiveDirector {
           'gold',
           `BINARY SLINGSHOT CHAIN ×${slingChain} // ${bodyUpper}`,
           'Boost capacitor surged to 100% & overheat cleared! Arc straight toward the twin moon to extend your chain.',
-          '[CTRL/RMB] CHAIN BOOST • +HONOR ESCALATION',
+          '[N/CTRL/RMB] BOOST • CHAIN +HONOR',
           this.stickyDockLabel,
           4.0
         );
@@ -639,7 +786,7 @@ export class DirectiveDirector {
           'gold',
           `OBERTH PERIAPSIS WINDOW // ${bodyUpper}${multTag}`,
           'Skim tangent past the moon’s golden shell & ignite BOOST now for multiplied orbital exit ΔV!',
-          '[CTRL / RMB] IGNITE OBERTH BOOST',
+          '[N/CTRL/RMB] BOOST • OBERTH PERIAPSIS',
           this.stickyDockLabel,
           4.0
         );
@@ -652,7 +799,15 @@ export class DirectiveDirector {
     const dir = this.snapshot.directive;
     const isEmergencyRecovery = this.heroTimer > 0 && dir.category === 'EMERGENCY RECOVERY';
     if (isEmergencyRecovery) {
-      dir.body = input.isStalled ? stallAction(input.alpha ?? 0, this.inverted) + ' • STALL' : this.bodyTemplate;
+      const motorSteadiness =
+        typeof input.motorSteadiness === 'number' && Number.isFinite(input.motorSteadiness)
+          ? clamp(input.motorSteadiness, 0, 1)
+          : 1;
+      dir.body = input.isStalled
+        ? stallAction(input.alpha ?? 0, this.inverted) + ' • STALL'
+        : motorSteadiness < 0.72
+          ? this.bodyTemplate + ' • HANDS TREMBLING'
+          : this.bodyTemplate;
     }
     const hardHazardOverride = input.glocActive || input.terrainHazard || input.overGHazard;
     const hazardActive = Boolean(input.activeHazard) || input.glocActive;
@@ -686,22 +841,46 @@ export class DirectiveDirector {
       let pickId = '';
       if ((greyout > 0.25 || perfusion < 0.55) && !this.shownInsights.has('ultra_g_greyout')) {
         pickId = 'ultra_g_greyout';
+      } else if (
+        Number.isFinite(input.gLoad) &&
+        gLoad >= 6.8 &&
+        !input.agsmActive &&
+        !this.shownInsights.has('agsm_brace_tech')
+      ) {
+        pickId = 'agsm_brace_tech';
       } else if (input.boostOverheated && !this.shownInsights.has('boost_overheat')) {
         pickId = 'boost_overheat';
       } else if (icing > 0.2 && !input.antiIceEnabled && !this.shownInsights.has('pitot_anti_ice')) {
         pickId = 'pitot_anti_ice';
       } else if (leeRotor > 0.26 && !this.shownInsights.has('leeward_rotor_escape')) {
         pickId = 'leeward_rotor_escape';
+      } else if (
+        input.entryCorridor === 'STEEP' &&
+        reentryHeat > 0.14 &&
+        !this.shownInsights.has('steep_entry_corridor')
+      ) {
+        pickId = 'steep_entry_corridor';
+      } else if (reentryHeat >= 0.32 && !this.shownInsights.has('reentry_heat_manage')) {
+        pickId = 'reentry_heat_manage';
       } else if (tidalSaddle > 0.3 && !this.shownInsights.has('tidal_saddle_physics')) {
         pickId = 'tidal_saddle_physics';
       } else if (oberthWin > 0.25 && !this.shownInsights.has('oberth_boost_physics')) {
         pickId = 'oberth_boost_physics';
+      } else if (
+        Boolean(input.isExpedition) &&
+        karmanFrac >= 0.7 &&
+        karmanFrac < 1.05 &&
+        !this.shownInsights.has('karman_breakout_climb')
+      ) {
+        pickId = 'karman_breakout_climb';
       } else if ((whipWin > 0.14 || input.recentWhipCarve) && !this.shownInsights.has('apex_whip_carve')) {
         pickId = 'apex_whip_carve';
       } else if (gLoad >= 3.5 && gLoad <= 7.2 && !this.shownInsights.has('high_g_adrenaline')) {
         pickId = 'high_g_adrenaline';
       } else if (soarPulse > 0.32 && !this.shownInsights.has('dynamic_soar_shear')) {
         pickId = 'dynamic_soar_shear';
+      } else if (flowChainRank >= 2 && !this.shownInsights.has('kinetic_flow_chain')) {
+        pickId = 'kinetic_flow_chain';
       } else if (groundEff > 0.24 && agl >= 10 && !this.shownInsights.has('ground_effect_harvest')) {
         pickId = 'ground_effect_harvest';
       } else if (

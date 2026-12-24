@@ -101,13 +101,13 @@ describe('Expedition passage', () => {
     sky.mesh.material.dispose();
   });
 
-  it.each([1, -1] as const)('flies a continuous six-leg circuit with keys only, direction %i', direction => {
+  it.each([1, -1] as const)('flies a continuous eight-leg circuit with keys only, direction %i', direction => {
     const sim = launch();
     const reverse = direction < 0;
     const visits: FlightWorld[] = [];
     let descended = false;
     let high = false;
-    for (let i = 0; i < 120 * 190 && visits.length < 6; i++) {
+    for (let i = 0; i < 120 * 280 && visits.length < FLIGHT_WORLDS.length; i++) {
       const t = i / 120;
       const p = sim.getPlayer()!;
       const input = { ...keys, throttleUp: true, boost: t > 1 && t < 4, pitchUp: t > 1 && t < 2,
@@ -116,16 +116,19 @@ describe('Expedition passage', () => {
       if (visits.length) {
         // A test pilot follows the attitude indicator. Dive to rearm, climb through
         // the atmosphere, level the wings in space and dip toward the next disc.
-        if (p.pos.y < 850) descended = true;
-        if (descended && p.pos.y > 1400) high = true;
+        const rearmAlt = Math.round(sim.atmoProfile.karmanAltitudeM * (850 / 1200));
+        const spaceClimb = sim.atmoProfile.karmanAltitudeM + 200;
+        if (p.pos.y < rearmAlt) descended = true;
+        if (descended && p.pos.y > spaceClimb) high = true;
         const { forward, right } = bodyAxes(p.quat);
         const aim = !descended ? -0.36 : high ? -0.22 : 0.32;
-        const pitch = aim - forward.y - (p.pos.y < 1100 ? 0.48 : 0.2) * p.omega.x;
+        const pitch = aim - forward.y - (p.pos.y < sim.atmoProfile.karmanAltitudeM - 100 ? 0.48 : 0.2) * p.omega.x;
         input.pitchDown = pitch < -0.07;
         input.pitchUp = pitch > 0.07;
-        if (p.pos.y > 1150) {
+        if (p.pos.y > sim.atmoProfile.karmanAltitudeM - 50) {
           const bank = right.y + p.omega.z * 0.25;
-          const drift = direction * forward.x - p.omega.y * 0.25;
+          const wrongHemisphere = direction * forward.z > 0;
+          const drift = wrongHemisphere ? 1 : direction * forward.x - p.omega.y * 0.25;
           input.rollRight = bank > 0.07;
           input.rollLeft = bank < -0.07;
           input.yawRight = drift < -0.07;
@@ -141,12 +144,12 @@ describe('Expedition passage', () => {
     const expected = FLIGHT_WORLDS.slice(1);
     expect(visits).toEqual([...(reverse ? expected.reverse() : expected), 'calibration']);
     expect(sim.encounter).toMatchObject({ phase: 'active', xpEarned: 0, creditsEarned: 0 });
-  }, 30_000);
+  }, 45_000);
 
-  it.each([1, -1] as const)('crosses all six boundaries in direction %i without resetting the craft', direction => {
+  it.each([1, -1] as const)('crosses all eight boundaries in direction %i without resetting the craft', direction => {
     const sim = launch();
     let world: FlightWorld = 'calibration';
-    for (let leg = 0; leg < 6; leg++) {
+    for (let leg = 0; leg < FLIGHT_WORLDS.length; leg++) {
       const p = sim.getPlayer()!;
       // Isolate each approach. Fly the entire passage at the normal tick rate.
       p.pos = vec3(0, 1800, 0);
@@ -189,6 +192,49 @@ describe('Expedition passage', () => {
       expect(n._propulsion!.boostCharge).toBeLessThan(0.1);
     }
     expect(world).toBe('calibration');
+  });
+
+  it('transfers directly to non-circuit worlds via targetWorld and deliberate steady alignment', async () => {
+    const { getOrbitalDestinations } = await import('../src/sim/passage');
+    const sim = launch('calibration');
+    const p1 = sim.getPlayer()!;
+    const f1 = flightOf(p1);
+    const vulcanBearing = getOrbitalDestinations('calibration').find(d => d.world === 'vulcan_caldera')!;
+    expect(vulcanBearing.isCircuitNorth).toBe(false);
+    expect(vulcanBearing.isCircuitSouth).toBe(false);
+    const bx = Math.sin(vulcanBearing.bearingRad);
+    const bz = -Math.cos(vulcanBearing.bearingRad);
+    f1.targetWorld = 'vulcan_caldera';
+    p1.pos = vec3(0, 1800, 0);
+    p1.vel = vec3(bx * 120, -24, bz * 120);
+    p1.quat = qMul(qFromAxisAngle(vec3(0, 1), -vulcanBearing.bearingRad), qFromAxisAngle(vec3(1), -0.2));
+    p1.controls.throttle = p1.controls.throttleLever = 0.85;
+    for (let i = 0; i < 1200 && f1.transit < 1; i++) sim.step({ p: keys });
+    expect(f1.destination).toBe('vulcan_caldera');
+    expect(transfer(sim)?.id).toBe('vulcan_caldera');
+
+    // Now test deliberate steady heading auto-lock (without targetWorld) from vulcan_caldera -> borealis_fjord?
+    // Check whichever world sits on a non-circuit bearing from vulcan_caldera
+    const p2 = sim.getPlayer()!;
+    const f2 = flightOf(p2);
+    expect(f2.targetWorld ?? null).toBeNull();
+    const nonCircuit = getOrbitalDestinations('vulcan_caldera').find(
+      d => !d.isCircuitNorth && !d.isCircuitSouth && d.world === 'calibration'
+    ) ?? getOrbitalDestinations('vulcan_caldera')[2];
+    const nx = Math.sin(nonCircuit.bearingRad);
+    const nz = -Math.cos(nonCircuit.bearingRad);
+    sim.passage.inbound = false;
+    p2.pos = vec3(0, 1800, 0);
+    p2.omega = vec3(0, 0, 0);
+    p2.vel = vec3(nx * 120, 0, nz * 120);
+    p2.quat = qFromAxisAngle(vec3(0, 1), -nonCircuit.bearingRad);
+    p2.controls.throttle = p2.controls.throttleLever = 0.85;
+    for (let i = 0; i < 1500 && f2.transit < 0.99; i++) sim.step({ p: keys });
+    expect(f2.destination).toBe(nonCircuit.world);
+    p2.quat = qMul(qFromAxisAngle(vec3(0, 1), -nonCircuit.bearingRad), qFromAxisAngle(vec3(1), -0.2));
+    p2.vel = vec3(nx * 120, -24, nz * 120);
+    for (let i = 0; i < 120 && f2.transit < 1; i++) sim.step({ p: keys });
+    expect(transfer(sim)?.id).toBe(nonCircuit.world);
   });
 
   it.each([1, -1] as const)('keeps the arrival disc fixed when relighting after a reversal north/south %i', direction => {

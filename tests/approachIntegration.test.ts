@@ -246,7 +246,7 @@ describe('connected flight qualifications', () => {
       // A small descent correction after the six-second radio call is not a dive.
       tick({ pitchDown: i >= 750 && i < 810 });
       if (f.cue) cues.add(f.cue);
-      if (p.pos.y < 760) break;
+      if (p.pos.y < Math.round(sim.atmoProfile.karmanAltitudeM * (850 / 1200))) break;
     }
     expect(sim.passage.inbound).toBe(false);
     expect([...cues]).toEqual(['12 G · R FOR CHANNEL']);

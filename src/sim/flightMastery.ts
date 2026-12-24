@@ -1,8 +1,16 @@
+import type { ChorusFlight } from './chorus';
 /** A world key selects geography. Expedition visits do not complete its campaign sortie. */
 export const FLIGHT_WORLDS = [
-  'calibration', 'twin_mirrors', 'roche_slingshot', 'grand_harmonic', 'velvet_shear', 'free_flight',
+  'calibration', 'twin_mirrors', 'roche_slingshot', 'grand_harmonic', 'velvet_shear',
+  'vulcan_caldera', 'borealis_fjord', 'free_flight',
 ] as const;
 export type FlightWorld = typeof FLIGHT_WORLDS[number];
+
+/** Season II (Bring Chorus Home) operates strictly on the original 6-world rescue circuit. */
+export const CHORUS_WORLDS = [
+  'calibration', 'twin_mirrors', 'roche_slingshot', 'grand_harmonic', 'velvet_shear', 'free_flight',
+] as const;
+export type ChorusWorld = typeof CHORUS_WORLDS[number];
 
 export function isFlightWorld(value: unknown): value is FlightWorld {
   return FLIGHT_WORLDS.some(world => world === value);
@@ -11,6 +19,13 @@ export function isFlightWorld(value: unknown): value is FlightWorld {
 export function adjacentWorld(world: FlightWorld, direction: -1 | 1): FlightWorld {
   const count = FLIGHT_WORLDS.length;
   return FLIGHT_WORLDS[(FLIGHT_WORLDS.indexOf(world) + direction + count) % count];
+}
+
+export function adjacentChorusWorld(world: FlightWorld, direction: -1 | 1): FlightWorld {
+  const idx = (CHORUS_WORLDS as readonly FlightWorld[]).indexOf(world);
+  if (idx === -1) return adjacentWorld(world, direction);
+  const count = CHORUS_WORLDS.length;
+  return CHORUS_WORLDS[(idx + direction + count) % count];
 }
 
 export const QUALIFICATIONS = ['ridge', 'breach', 'binary'] as const;
@@ -66,6 +81,7 @@ export function readFlightChart(value: unknown): FlightChart {
 
 /** Mutable fixed-step state. Each producer owns its fields. Presentation only reads them. */
 export interface FlightState {
+  chorus?: ChorusFlight;
   chart: FlightChart;
   world: FlightWorld;
   expedition: boolean;
@@ -77,10 +93,19 @@ export interface FlightState {
   reserve: number; // 0..1 remaining support
   carve: 'ready' | 'loaded' | 'released' | 'exit';
   medium: 'air' | 'entering' | 'submerged' | 'breaching';
+  ventMps?: number; // measured vertical plume only, absent before an immersion sample
   depthM: number; // below local surface, zero in air
   bottomClearanceM: number | null;
   cue: string; // current lesson, superseded by urgent warnings
   cueAction?: 'dive' | 'counterRoll' | 'steer'; // short windows independent of the lesson label
+  // Seamless cross-world breakout, Karman / reentry, and flow chain state
+  targetWorld?: FlightWorld | null;
+  breakoutProgress?: number; // 0..1 progress through cross-world boundary breakout
+  karmanAltitudeM?: number; // effective Karman altitude / orbital interface (m)
+  reentryHeat?: number; // 0..1 reentry thermal load
+  maxQFactor?: number; // 0..1 normalized Max-Q structural load
+  flowChain?: number; // 0..10 active chained skill rank
+  flowSequenceLabel?: string; // latest chained skill sequence readout
 }
 
 export function createFlight(world: FlightWorld = 'calibration', chart?: FlightChart): FlightState {
@@ -96,10 +121,14 @@ export function flightOf(craft: { flight?: FlightState }): FlightState {
   return craft.flight ??= createFlight();
 }
 
-/** Called at an airborne boundary. Pose, controls, propulsion and physiology travel separately. */
+/**
+ * Called at an airborne boundary. Pose, controls, propulsion and physiology travel separately.
+ * Transient targetWorld, breakoutProgress, reentryHeat, and maxQFactor are cleared cleanly on arrival.
+ */
 export function carryFlight(from: FlightState, world: FlightWorld): FlightState {
   const next = createFlight(world, from.chart);
   next.expedition = from.expedition;
+  next.chorus = from.chorus;
   next.reserve = Number.isFinite(from.reserve) ? Math.max(0, Math.min(1, from.reserve)) : 0;
   next.hullG = from.hullG;
   next.pilotG = from.pilotG;

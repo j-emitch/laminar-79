@@ -1,3 +1,4 @@
+import { assertNever } from './craftSpecs';
 import type { FluidSimEngine } from './engine';
 import { discoverWorld, flightOf, type FlightWorld } from './flightMastery';
 import { BinarySurvey } from './binarySurvey';
@@ -5,15 +6,22 @@ import type { Vec3 } from './math';
 import type { AircraftState, ThermalColumnDef } from './types';
 
 export const SURVEY_LINES: Record<FlightWorld, string> = {
-  calibration: 'Glacier lift · follow the east plume up through shear',
-  twin_mirrors: 'Mirror vent · dive north through the blue channel, rise at the plume',
-  roche_slingshot: 'Binary saddle · cut through the violet pocket below the moons',
-  grand_harmonic: 'Salt spiral · ride the moving dust column above the playa',
-  velvet_shear: 'Mist vault · skim beneath the first karst bridge in the outflow',
-  free_flight: 'Divide · fly south from alpine air through forest to ocean',
+  calibration: 'East cirque wave · climb the sunlit glacier plume through the upper shear floor',
+  twin_mirrors: 'Blue channel vent · dive north through the turquoise pass and rise out of the mirror plume',
+  roche_slingshot: 'Binary saddle · slip through the weightless violet pocket beneath Castor & Pollux',
+  grand_harmonic: 'Playa dust spiral · intercept the drifting desert vortex column above the white salt pan',
+  velvet_shear: 'Karst mist vault · skim beneath the Emerald Span through plunging tepui cataract outflow',
+  vulcan_caldera: 'Obsidian vent plume · spiral straight out of the steaming central caldera island at 24 m/s',
+  borealis_fjord: 'Aurora sky-arch · carve low north beneath the glowing glacial arch through polar air',
+  free_flight: 'Continental divide · cross south from alpine wave lift through tepui jungle to coral ocean',
 };
 
 export const DUST_COLUMN = 'playa_spiral';
+
+/** Predict the same column the flow solver and scenery will use. */
+export function dustColumnAt(time: number): Vec3 {
+  return { x: 340 + Math.sin(time * 0.14) * 78, y: 221, z: -240 + Math.cos(time * 0.14) * 52 };
+}
 
 interface Fix extends Vec3 { radius: number }
 function fix(x: number, y: number, z: number, radius: number): Fix {
@@ -57,9 +65,25 @@ export class WorldSurvey {
         this.marks.push(fix(bridge.pos.x, bridge.pos.y + 38, bridge.pos.z, 31));
         break;
       }
+      case 'vulcan_caldera': {
+        const vent = sim.landmarks.find(l => l.id === 'vulcan_caldera_vent');
+        this.marks.push(fix(vent?.pos.x ?? 10, (vent?.pos.y ?? 34) + 145, vent?.pos.z ?? -460, 82));
+        break;
+      }
+      case 'borealis_fjord': {
+        const arch = sim.landmarks.find(l => l.id === 'borealis_ice_arch_1') ??
+          sim.landmarks.find(l => l.kind === 'ice_arch');
+        const ax = arch?.pos.x ?? sim.terrain.riverCenterX(-320);
+        const ay = (arch?.pos.y ?? 20) + 48;
+        const az = arch?.pos.z ?? -320;
+        this.marks.push(fix(ax, ay, az, 46));
+        break;
+      }
       case 'free_flight':
         this.marks.push(fix(-240, 285, -670, 109), fix(-360, 254, -130, 110), fix(-180, 126, 420, 100));
         break;
+      default:
+        assertNever(world, 'FlightWorld');
     }
     this.move(sim);
   }
@@ -72,8 +96,9 @@ export class WorldSurvey {
   move(sim: FluidSimEngine): void {
     const target = this.target;
     if (this.column) {
-      target.x = this.column.x = 340 + Math.sin(sim.simTime * 0.14) * 78;
-      target.z = this.column.z = -240 + Math.cos(sim.simTime * 0.14) * 52;
+      const position = dustColumnAt(sim.simTime);
+      target.x = this.column.x = position.x;
+      target.z = this.column.z = position.z;
     } else if (this.binary) {
       this.available = this.binary.move(sim, target);
     }
@@ -106,12 +131,22 @@ export class WorldSurvey {
       case 'velvet_shear':
         if ((player.aero.waterfallProximity ?? 0) < 0.3) return false;
         break;
+      case 'vulcan_caldera':
+        if (player.flowSample.thermalUpdraft < 8) return false;
+        break;
+      case 'borealis_fjord':
+        if (player.vel.z >= 0 || (player.aero.agl ?? 999) > 130) return false;
+        break;
       case 'free_flight':
         if (player.vel.z <= 0) return false;
         break;
+      default:
+        assertNever(f.world, 'FlightWorld');
     }
     this.lastMark = sim.simTime;
     this.index = (this.index + 1) % this.marks.length;
-    return this.index === 0 && discoverWorld(f.chart, f.world);
+    // Crew approaches can start directly on a survey line. They use the
+    // moving targets for navigation, but the solo chart is earned in solo flight.
+    return this.index === 0 && !f.chorus && discoverWorld(f.chart, f.world);
   }
 }

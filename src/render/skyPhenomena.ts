@@ -61,6 +61,30 @@ const LENTICULAR_FRAG = /* glsl */ `
   uniform vec3 uHazeColor;
   uniform float uOpacity;
 
+  float lentHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float lentNoise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = lentHash(i);
+    float b = lentHash(i + vec2(1.0, 0.0));
+    float c = lentHash(i + vec2(0.0, 1.0));
+    float d = lentHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float lentFbm2(vec2 p) {
+    float v = 0.56 * lentNoise2(p);
+    p = mat2(1.6, -1.2, 1.2, 1.6) * p + vec2(7.3, -4.1);
+    v += 0.29 * lentNoise2(p);
+    p = mat2(1.6, -1.2, 1.2, 1.6) * p + vec2(-5.2, 9.7);
+    v += 0.15 * lentNoise2(p);
+    return v;
+  }
+
   void main() {
     vec3 nW = normalize(vNormalWorld);
     vec3 nV = normalize(vNormalView);
@@ -68,21 +92,35 @@ const LENTICULAR_FRAG = /* glsl */ `
     vec3 sDir = normalize(uSunDirWorld);
     vec3 viewRayWorld = normalize(vWorldPos - cameraPosition);
 
-    // Smooth aerodynamic laminar bands flowing across the lens crest
-    float band = 0.88 + 0.12 * sin(vLocalPos.z * 9.5 - uTime * 0.65 + vLocalPos.y * 5.0);
-    float edgeFade = pow(clamp(abs(dot(nV, vDir)), 0.0, 1.0), 1.35);
-    float radialRim = 1.0 - smoothstep(0.68, 1.0, length(vLocalPos.xz));
+    // Soft 2D fBm wind-swept wisps feathering both radial skirt and vertical deck/crest
+    vec2 flowUv = vLocalPos.xz * 2.35 + vWorldPos.xz * 0.0022 + vec2(-uTime * 0.025, uTime * 0.011);
+    float wispMacro = lentFbm2(flowUv);
+    float wispFine = lentNoise2(flowUv * 2.7 + vec2(vLocalPos.y * 1.9, -uTime * 0.018));
+    float wisp = mix(wispMacro, wispFine, 0.35);
 
+    float radialDist = length(vLocalPos.xz) + (wisp - 0.5) * 0.28;
+    float radialFade = 1.0 - smoothstep(0.16, 0.94, radialDist);
+    float vertFade =
+      smoothstep(-0.88, -0.16, vLocalPos.y + (wisp - 0.5) * 0.14) *
+      (1.0 - smoothstep(0.40, 0.96, vLocalPos.y + (wispFine - 0.5) * 0.12));
+
+    float viewSoft = pow(clamp(abs(dot(nV, vDir)), 0.0, 1.0), 1.85);
+    float band = 0.78 + 0.22 * sin(vLocalPos.z * 7.2 - uTime * 0.42 + wispMacro * 2.8);
+
+    // Gentle sky sun-scatter & cool condensation under-shadow blending smoothly into horizon haze
     float ndotl = dot(nW, sDir);
-    float topLit = clamp(ndotl * 0.52 + 0.54, 0.15, 1.0);
-    float backScatter = pow(clamp(dot(viewRayWorld, sDir), 0.0, 1.0), 3.0) * 0.25;
+    float topLit = smoothstep(-0.46, 0.78, ndotl + vLocalPos.y * 0.34 + (wisp - 0.5) * 0.24);
+    float forwardScatter = pow(clamp(dot(viewRayWorld, sDir), 0.0, 1.0), 4.0) * 0.32;
+    float edgeSilver = pow(1.0 - clamp(abs(dot(nV, vDir)), 0.0, 1.0), 2.2) * clamp(dot(viewRayWorld, sDir) * 0.5 + 0.5, 0.0, 1.0);
 
-    vec3 shadowCol = mix(uHazeColor * 0.72, vec3(0.56, 0.66, 0.78), 0.5);
-    vec3 crestCol = mix(vec3(0.95, 0.97, 1.0), uSunColor * 1.12, 0.55);
-    vec3 col = mix(shadowCol, crestCol, topLit) + uSunColor * backScatter;
+    vec3 shadowCol = mix(uHazeColor * 0.80, vec3(0.56, 0.67, 0.82), 0.46);
+    vec3 crestCol = mix(vec3(0.95, 0.97, 1.0), uSunColor * 1.08, 0.46);
+    vec3 col = mix(shadowCol, crestCol, topLit) + uSunColor * (forwardScatter + edgeSilver * 0.18);
+    // Dissolve feathered outer wisps seamlessly into sky haze to eliminate dark disk rims
+    col = mix(uHazeColor, col, clamp(0.45 + 0.55 * radialFade, 0.0, 1.0));
 
-    float alpha = clamp(edgeFade * (0.35 + 0.65 * radialRim) * band * uOpacity, 0.0, 0.82);
-    if (alpha < 0.01) discard;
+    float feather = radialFade * radialFade * vertFade * viewSoft;
+    float alpha = clamp(feather * (0.58 + 0.42 * wisp) * band * uOpacity * 0.82, 0.0, 0.62);
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -260,7 +298,7 @@ export class SkyPhenomenaSystem {
   public readonly root = new THREE.Group();
 
   // Shared immutable base geometries (reused across encounter rebuilds)
-  private readonly lensSphereGeo = new THREE.SphereGeometry(1.0, 22, 12);
+  private readonly lensSphereGeo = new THREE.SphereGeometry(1.0, 28, 16);
   private readonly puffSphereGeo = new THREE.SphereGeometry(1.0, 12, 9);
   private readonly birdGeo = buildSoaringBirdGeometry();
   private readonly dustConeGeo = new THREE.CylinderGeometry(1.35, 0.32, 1.0, 18, 10, true);
@@ -309,7 +347,7 @@ export class SkyPhenomenaSystem {
           uSunDirWorld: { value: sunDir.clone() },
           uSunColor: { value: sunColor.clone() },
           uHazeColor: { value: hazeColor.clone() },
-          uOpacity: { value: clamp(0.45 + climate.cloudDensity * 0.35, 0.4, 0.78) },
+          uOpacity: { value: clamp(0.42 + climate.cloudDensity * 0.34, 0.38, 0.74) },
         },
         transparent: true,
         depthWrite: false,
@@ -321,19 +359,21 @@ export class SkyPhenomenaSystem {
         totalLenses
       );
       this.lenticularMesh.frustumCulled = false;
-      this.lenticularMesh.renderOrder = 1;
+      // Render after background volumetric cumulus strata (renderOrder 3..5) so cap clouds
+      // above ridges feather smoothly in front instead of getting cut by distant cloud passes.
+      this.lenticularMesh.renderOrder = 6;
 
       let idx = 0;
       for (const lc of lenticulars) {
         for (let layer = 0; layer < lc.layers; layer++) {
           const frac = layer / Math.max(1, lc.layers - 1);
-          const scaleShrink = 1.0 - frac * 0.34;
-          const yOff = layer * (lc.thickness * 0.78);
+          const scaleShrink = 1.0 - frac * 0.30;
+          const yOff = layer * (lc.thickness * 0.46);
           this.scratchDummy.position.set(lc.x, lc.y + yOff, lc.z);
-          this.scratchDummy.rotation.set(0, lc.yawRad, 0);
+          this.scratchDummy.rotation.set(0, lc.yawRad + layer * 0.08, 0);
           this.scratchDummy.scale.set(
             lc.radiusX * scaleShrink,
-            lc.thickness * (0.48 - frac * 0.1),
+            lc.thickness * (0.68 - frac * 0.14),
             lc.radiusZ * scaleShrink
           );
           this.scratchDummy.updateMatrix();

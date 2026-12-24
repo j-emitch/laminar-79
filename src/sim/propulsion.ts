@@ -26,6 +26,7 @@ export interface PropulsionState {
   boostActive: boolean; // True while boost thrust is actively burning
   boostOverheated: boolean; // Lockout until capacitor cools/recharges above 0.24
   whipWindowSec: number; // Primed turn-exit Apex Whip-Carve window (s)
+  releasedAgeSec?: number; // Elapsed seconds in carve === 'released' (preserved on 'exit' for golden-window grading)
   whipCarvePulse: number; // 0..1 decaying high-G turn-exit snap-surge pulse
   whipTriggeredThisTick: boolean; // One-tick edge when an Apex Whip-Carve snaps
   momentumChain: number; // 0..3 Flow Momentum skill chain multiplier
@@ -101,6 +102,12 @@ const TIER_PROPULSION: Record<CraftTierId, TierPropulsionTuning> = {
     passiveRegen: 0.13,
     whipBonusFrac: 0.44,
   },
+  chronos_dart: {
+    boostExtraFrac: 1.24,
+    drainRate: 0.36,
+    passiveRegen: 0.14,
+    whipBonusFrac: 0.48,
+  },
 };
 
 export function createPropulsionState(initialLever = 0.58): PropulsionState {
@@ -112,6 +119,7 @@ export function createPropulsionState(initialLever = 0.58): PropulsionState {
     boostActive: false,
     boostOverheated: false,
     whipWindowSec: 0,
+    releasedAgeSec: 0,
     whipCarvePulse: 0,
     whipTriggeredThisTick: false,
     momentumChain: 0,
@@ -138,7 +146,7 @@ export function createPropulsionState(initialLever = 0.58): PropulsionState {
 
 export function resolveThrottleDetentIndex(lever: number): number {
   const v = Number.isFinite(lever) ? clamp(lever, 0, 1) : 0;
-  if (v < 0.08) return 0; // IDLE
+  if (v < 0.03) return 0; // IDLE
   if (v < 0.74) return 1; // CRUISE
   if (v < 0.94) return 2; // MIL
   return 3; // MAX
@@ -165,6 +173,7 @@ export function resetCarve(state: PropulsionState): void {
   state._lastEaseG = undefined;
   state._settlingSec = 0;
   state.whipWindowSec = 0;
+  state.releasedAgeSec = 0;
   state.whipTriggeredThisTick = false;
 }
 
@@ -204,16 +213,26 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
     state.whipWindowSec = Math.max(0, state.whipWindowSec - dt);
     if (!unloaded || state.whipWindowSec <= dt + 1e-9 || boostRequested) {
       const success = state.carve === 'released' && unloaded && state.whipWindowSec >= 1e-9 && ignition;
+      const unloadAge =
+        state.carve === 'released'
+          ? (Number.isFinite(state.releasedAgeSec) ? state.releasedAgeSec! : 0) + dt
+          : 0;
       resetCarve(state);
       if (success) {
         state.carve = 'exit';
+        state.releasedAgeSec = unloadAge;
         state.whipCarvePulse = 1;
         state.whipTriggeredThisTick = true;
         state.momentumChain = Math.min(3, state.momentumChain + 1);
         state.momentumTimer = 6.5;
       }
     } else if (!state.boostOverheated) {
-      state.carve = 'released';
+      if (state.carve !== 'released') {
+        state.carve = 'released';
+        state.releasedAgeSec = 0;
+      } else {
+        state.releasedAgeSec = (Number.isFinite(state.releasedAgeSec) ? state.releasedAgeSec! : 0) + dt;
+      }
     }
     return;
   }
@@ -248,7 +267,10 @@ function stepCarve(state: PropulsionState, input: PropulsionInput, dt: number): 
     state._unloadedSec = unloaded ? state._unloadedSec + dt : 0;
     if (state._easeSec > 1.2 || (state._easeSec > 0.65 && state._settlingSec < 0.075)) resetCarve(state);
     else if (state._unloadedSec >= 0.025) {
-      if (!state.boostOverheated) state.carve = 'released';
+      if (!state.boostOverheated) {
+        state.carve = 'released';
+        state.releasedAgeSec = 0;
+      }
       state.whipWindowSec = 0.45;
     }
   } else if (state._loadSec > 0) {
@@ -284,6 +306,7 @@ export function stepPropulsionAndBoost(
   if (!Number.isFinite(state.boostCharge)) state.boostCharge = 1;
   if (!Number.isFinite(state.boostLevel)) state.boostLevel = 0;
   if (!Number.isFinite(state.whipWindowSec)) state.whipWindowSec = 0;
+  if (!Number.isFinite(state.releasedAgeSec)) state.releasedAgeSec = 0;
   if (!Number.isFinite(state.whipCarvePulse)) state.whipCarvePulse = 0;
   if (!Number.isFinite(state.momentumChain)) state.momentumChain = 0;
   if (!Number.isFinite(state.momentumTimer)) state.momentumTimer = 0;

@@ -1,12 +1,26 @@
+import { assertNever } from './craftSpecs';
+import { coastalSurface } from './swell';
 import { clamp, lerp, smoothstep, vNorm, vec3, type Vec3 } from './math';
 import type { WaterfallDef, WorldClimateId } from './climate';
+
+// The CRT needs the full return. When an intentional low pass over a deep
+// channel is safe, the pilot still needs a warning for any solid obstacle.
+// Preserve which near returns cross the warning line due solely to swell.
+const wavePeaks = new WeakMap<readonly number[], number>();
+
+export function wavePeak(profile: readonly number[], index: number) {
+  return !!((wavePeaks.get(profile) ?? 0) & (1 << index));
+}
 
 export type TerrainBiomeId =
   | 'aurelia_mesa'
   | 'calypso_canyon'
   | 'saturnia_spires'
   | 'hyperion_trench'
-  | 'orrery_lab';
+  | 'orrery_lab'
+  | 'obsidian_caldera'
+  | 'aurora_fjord'
+  | 'orion_ridge';
 
 export interface BiomeWeights {
   alpine: number;
@@ -46,6 +60,8 @@ export interface ScenicLandmarkDef {
   yaw: number; // orientation radians
   span: number; // arch span or structure footprint radius (m)
   height: number; // arch clearance or tower height (m)
+  name?: string; // evocative world-lore navigable POI name
+  poiTag?: string; // concise tactical CRT/nav tag ('ARCH', 'VENT', 'OBS', 'RIG', 'SOLAR', 'BRIDGE')
 }
 
 export interface TerrainSample {
@@ -95,6 +111,14 @@ export function getClimateIdForBiome(biome: TerrainBiomeId): WorldClimateId {
       return 'arid_desert';
     case 'orrery_lab':
       return 'grand_traverse';
+    case 'obsidian_caldera':
+      return 'volcanic_caldera';
+    case 'aurora_fjord':
+      return 'polar_aurora';
+    case 'orion_ridge':
+      return 'twilight_ridge';
+    default:
+      assertNever(biome, 'TerrainBiomeId');
   }
 }
 
@@ -187,6 +211,48 @@ const BIOME_PRESETS: Record<TerrainBiomeId, TerrainConfig> = {
     waterLevel: 26,
     climateId: 'grand_traverse',
   },
+  // Vulcan-79 Obsidian Caldera, Crater Lake Moat, Raised Central Vent Cone & Columnar Basalt Crags (crater lake y=16m)
+  obsidian_caldera: {
+    biome: 'obsidian_caldera',
+    seed: 5179,
+    baseAltitude: 6,
+    maxRelief: 292,
+    canyonDepth: 0.42,
+    ridgeSharpness: 2.45,
+    safeCorridorWidth: 260,
+    safeCorridorCenterX: 0,
+    plateauTerracing: 0.32,
+    waterLevel: 16,
+    climateId: 'volcanic_caldera',
+  },
+  // Borealis-9 Polar Twilight Glacial Fjord, Tabular Icebergs & Snow-Capped Coastal Cliffs (fjord sea y=20m)
+  aurora_fjord: {
+    biome: 'aurora_fjord',
+    seed: 6279,
+    baseAltitude: 4,
+    maxRelief: 268,
+    canyonDepth: 0.72,
+    ridgeSharpness: 2.25,
+    safeCorridorWidth: 240,
+    safeCorridorCenterX: 0,
+    plateauTerracing: 0.42,
+    waterLevel: 20,
+    climateId: 'polar_aurora',
+  },
+  // Orion-79 Twilight Fractured Slate/Quartz Amphitheater, Twin Gravity-Shear Spires & Sapphire Glacial Crater Tarn (tarn y=24m)
+  orion_ridge: {
+    biome: 'orion_ridge',
+    seed: 5479,
+    baseAltitude: 10,
+    maxRelief: 320,
+    canyonDepth: 0.46,
+    ridgeSharpness: 2.65,
+    safeCorridorWidth: 460,
+    safeCorridorCenterX: 0,
+    plateauTerracing: 0.14,
+    waterLevel: 24,
+    climateId: 'twilight_ridge',
+  },
 };
 
 /**
@@ -210,6 +276,17 @@ export function computeWieselsbergerFactor(agl: number, wingspan: number): numbe
   const r2 = ratio * ratio;
   const phi = r2 / (1 + r2);
   return clamp(phi, 0.45, 1.0);
+}
+
+export function groundProximity(agl: number, wingspan: number) {
+  const phi = computeWieselsbergerFactor(agl, wingspan);
+  const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
+  const hOverB = Math.max(0, agl) / b;
+  return clamp(
+    Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
+    0,
+    1
+  );
 }
 
 // 16 unit-length 2D gradient directions (flat table for zero-allocation noise)
@@ -484,9 +561,116 @@ function alpineGraniteSpur(
   return { height: finalH, footMask, crownLock };
 }
 
+/**
+ * Smooth radial flat plateau pad blending terrain cleanly onto a target elevation
+ * across `[0, padR]` with a C1-smooth transition skirt out to `skirtR`.
+ */
+export function applyFlatCrownPad(
+  h: number,
+  x: number,
+  z: number,
+  cx: number,
+  cz: number,
+  targetY: number,
+  padR: number,
+  skirtR: number
+): number {
+  const dx = x - cx;
+  const dz = z - cz;
+  if (Math.abs(dx) > skirtR || Math.abs(dz) > skirtR) return h;
+  const r = Math.hypot(dx, dz);
+  if (r >= skirtR) return h;
+  const mask = 1 - smoothstep(padR, skirtR, r);
+  return lerp(h, targetY, mask);
+}
+
+interface PoiCrownPadDef {
+  readonly cx: number;
+  readonly cz: number;
+  readonly targetY: number;
+  readonly padR: number;
+  readonly skirtR: number;
+  /** When true, pad matches RegionTerrain's extended outer shelf and only applies when extended=true. */
+  readonly outerOnly: boolean;
+}
+
+const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>> = {
+  aurelia_mesa: [
+    // aurelia_observatory_1 (46m clear of alpine_wf_2 lip)
+    { cx: 373, cz: -385, targetY: 194, padR: 34, skirtR: 95, outerOnly: false },
+    // aurelia_observatory_2
+    { cx: -171, cz: -680, targetY: 188, padR: 34, skirtR: 105, outerOnly: false },
+    // aurelia_solar_outer_w (wide crown covering r=70m heliostat ring across inner/outer shelf seam)
+    { cx: -1420, cz: -680, targetY: 189, padR: 76, skirtR: 155, outerOnly: false },
+  ],
+  calypso_canyon: [],
+  saturnia_spires: [],
+  hyperion_trench: [
+    // sahara_solar_outer_e
+    { cx: 1680, cz: -820, targetY: 56, padR: 76, skirtR: 155, outerOnly: false },
+    // sahara_observatory_outer_sw
+    { cx: -1460, cz: 960, targetY: 76, padR: 36, skirtR: 115, outerOnly: false },
+  ],
+  orrery_lab: [
+    // gaia_solar_array_east (skirtR=82 keeps gaia_playa_pad nearest corner at r=82.46m untouched)
+    { cx: 425, cz: -185, targetY: 40, padR: 72, skirtR: 82, outerOnly: false },
+    // gaia_observatory_outer_e
+    { cx: 1740, cz: -640, targetY: 99, padR: 36, skirtR: 115, outerOnly: false },
+    // gaia_solar_outer_se
+    { cx: 2480, cz: -320, targetY: 36, padR: 76, skirtR: 155, outerOnly: true },
+  ],
+  obsidian_caldera: [
+    // vulcan_outer_solar_e
+    { cx: 1560, cz: -940, targetY: 171, padR: 76, skirtR: 155, outerOnly: false },
+    // vulcan_outer_obs_sw
+    { cx: -2720, cz: 1980, targetY: 76, padR: 36, skirtR: 115, outerOnly: true },
+  ],
+  aurora_fjord: [
+    // borealis_solar_outer_s
+    { cx: -1180, cz: 1320, targetY: 153, padR: 76, skirtR: 155, outerOnly: false },
+  ],
+  orion_ridge: [
+    // orion_solar_w (widened so all r=70m outer heliostat rings sit level with receiver; 42m clear of orion_wf_1)
+    { cx: -445, cz: -180, targetY: 135, padR: 76, skirtR: 145, outerOnly: false },
+    // orion_solar_outer_n
+    { cx: 380, cz: -1620, targetY: 122, padR: 76, skirtR: 155, outerOnly: false },
+    // orion_observatory_outer_nw
+    { cx: -1780, cz: -1480, targetY: 91, padR: 36, skirtR: 115, outerOnly: false },
+    // orion_solar_outer_sw
+    { cx: -1640, cz: 1680, targetY: 67, padR: 76, skirtR: 155, outerOnly: false },
+    // orion_observatory_outer_s
+    { cx: 1820, cz: 2420, targetY: 120, padR: 36, skirtR: 115, outerOnly: true },
+  ],
+};
+
+/**
+ * Apply biome-specific flat crown pads for observatory domes and solar arrays.
+ * Zero-GC linear scan with early axis-aligned bounding checks.
+ */
+export function applyPoiCrownPads(
+  biome: TerrainBiomeId,
+  h: number,
+  x: number,
+  z: number,
+  includeOuter = true
+): number {
+  const pads = POI_CROWN_PADS[biome];
+  if (pads.length === 0) return h;
+  let out = h;
+  for (let i = 0; i < pads.length; i++) {
+    const p = pads[i];
+    if (p.outerOnly && !includeOuter) continue;
+    if (Math.abs(x - p.cx) > p.skirtR || Math.abs(z - p.cz) > p.skirtR) continue;
+    out = applyFlatCrownPad(out, x, z, p.cx, p.cz, p.targetY, p.padR, p.skirtR);
+  }
+  return out;
+}
+
 export class TerrainField {
   public config: TerrainConfig = { ...DEFAULT_TERRAIN_CONFIG };
+  public extended = false;
   private heroAlcoves: HeroWaterfallAlcove[] = [];
+  private readonly _biomeScratch: BiomeWeights = { alpine: 0, jungle: 0, desert: 0, ocean: 0 };
 
   constructor(config?: Partial<TerrainConfig>) {
     this.reset(config);
@@ -535,6 +719,72 @@ export class TerrainField {
     const portalPinch = Math.exp(-Math.pow(z / 112, 2));
     const deltaWave = 0.5 + 0.5 * Math.sin(z * 0.0044 + 0.65);
     return lerp(112 + 30 * deltaWave, 46, portalPinch);
+  }
+
+  /**
+   * Half-width (m) of Borealis-9's deep glacial fjord, opening into arctic bays north & south.
+   */
+  private borealisFjordHalfWidth(z: number): number {
+    const base = 195 + 48 * Math.sin(z * 0.0024 + 0.5);
+    const northBay = smoothstep(-760, -1180, z) * 320;
+    const southSea = smoothstep(320, 740, z) * 360;
+    return base + northBay + southSea;
+  }
+
+  /**
+   * Half-width (m) of Orion-79's wide sapphire glacial crater tarn & gravity-shear amphitheater.
+   * Centered around (0, -420) beneath Castor-79 & Pollux-79 while staying wide clear across
+   * spawn (+620) and north/south survey approaches (-940..+620).
+   */
+  private orionTarnHalfWidth(z: number): number {
+    const mainCrater = Math.exp(-Math.pow((z + 420) / 500, 2));
+    const southCorridor = Math.exp(-Math.pow((z - 120) / 360, 2));
+    const northPass = Math.exp(-Math.pow((z + 920) / 300, 2));
+    return 145 + 150 * mainCrater + 95 * southCorridor * (1 - mainCrater * 0.45) + 70 * northPass;
+  }
+
+  /**
+   * Radial distance & warped rim radius for Vulcan-79's obsidian caldera crater lake around (10, -460).
+   */
+  private vulcanCalderaInfo(x: number, z: number): { dCone: number; outerRimR: number; islandMask: number; lakeMask: number } {
+    const seed = this.config.seed | 0;
+    const dx = x - 10;
+    const dz = z + 460;
+    const dCone = Math.hypot(dx, dz);
+    const theta = Math.atan2(dz, dx);
+    const warp =
+      gradNoise2D(x * 0.0031, z * 0.0031, seed + 211) * 38 +
+      Math.cos(3 * theta + 0.5) * 26 +
+      Math.sin(5 * theta - 0.8) * 14;
+    const outerRimR = 395 + warp;
+    const islandWarp = gradNoise2D(x * 0.0072, z * 0.0072, seed + 307) * 14;
+    const effCone = Math.max(0, dCone + islandWarp);
+    // Central volcanic island cone cleanly rises out of the moat (radius ~112m)
+    const islandMask = 1 - smoothstep(92, 134, effCone);
+    const moatOuter = 1 - smoothstep(outerRimR - 32, outerRimR + 18, dCone);
+    const lakeMask = clamp(moatOuter * (1 - islandMask), 0, 1);
+    return { dCone, outerRimR, islandMask, lakeMask };
+  }
+
+  /**
+   * Flat-topped, steep-walled glacial tabular iceberg mesa rising 20..36m above fjord water datum.
+   */
+  private tabularIcebergMask(
+    x: number,
+    z: number,
+    cx: number,
+    cz: number,
+    rx: number,
+    rz: number,
+    seed: number
+  ): number {
+    const dx = x - cx;
+    const dz = z - cz;
+    if (Math.abs(dx) > rx * 1.45 || Math.abs(dz) > rz * 1.45) return 0;
+    const edgeWarp = gradNoise2D(x * 0.012, z * 0.012, seed) * 0.09;
+    const r = Math.hypot(dx / rx, dz / rz) + edgeWarp;
+    // Near-vertical sheared glacial wall dropping sharply outside r = 0.78..0.95
+    return 1 - smoothstep(0.76, 0.94, r);
   }
 
   /**
@@ -600,7 +850,7 @@ export class TerrainField {
       return 1 - smoothstep(0.62, 1.08, nd);
     }
     if (cfg.biome === 'orrery_lab') {
-      const w = this.biomeWeightsAt(x, z);
+      const w = this.biomeWeightsAt(x, z, this._biomeScratch);
       if (w.desert <= 0.16) return 0;
       const wx = gradNoise2D(x * 0.0028, z * 0.0028, seed + 743) * 38;
       const wz = gradNoise2D(x * 0.0028 + 3.9, z * 0.0028 - 2.7, seed + 757) * 38;
@@ -716,6 +966,27 @@ export class TerrainField {
         addDirectedAlcove('ocean_wf_3', -85, -715, 0.34, 0.94, 94, 26);
         break;
       }
+      case 'obsidian_caldera': {
+        // Vulcan-79: outer caldera basalt rim cascades plunging into the moat lake, clear of central vent island (10, -460)
+        addDirectedAlcove('vulcan_wf_1', -325, -310, 0.88, -0.47, 102, 26);
+        addDirectedAlcove('vulcan_wf_2', 350, -565, -0.92, 0.39, 110, 28);
+        break;
+      }
+      case 'aurora_fjord': {
+        // Borealis-9: hanging-glacier cataracts plunging off sheer fjord cliff walls into the deep polar fjord
+        addRiverAlcove('borealis_wf_1', -290, -1, Math.round(this.borealisFjordHalfWidth(-290) + 18), 108, 28, 0.65);
+        addRiverAlcove('borealis_wf_2', -610, 1, Math.round(this.borealisFjordHalfWidth(-610) + 18), 114, 30, 0.67);
+        break;
+      }
+      case 'orion_ridge': {
+        // Orion-79: high twilight crater-rim cataracts plunging into the sapphire glacial tarn
+        addRiverAlcove('orion_wf_1', -340, -1, Math.round(this.orionTarnHalfWidth(-340) + 18), 114, 30, 0.65);
+        addRiverAlcove('orion_wf_2', -540, 1, Math.round(this.orionTarnHalfWidth(-540) + 18), 122, 32, 0.67);
+        addRiverAlcove('orion_wf_3', -840, -1, Math.round(this.orionTarnHalfWidth(-840) + 18), 126, 28, 0.69);
+        break;
+      }
+      default:
+        assertNever(cfg.biome, 'TerrainBiomeId');
     }
 
     return alcoves;
@@ -807,9 +1078,18 @@ export class TerrainField {
       return -120 + t * 78 + Math.sin(t * Math.PI * 2.0) * 18;
     }
     if (biome === 'orrery_lab') {
-      // Winds from northern alpine cirque through western tepui jungle basin into southern coral atoll
+      // Winds from northern alpine cirque through western tepui jungle basin into southern ocean
       const westBend = -145 * Math.exp(-Math.pow((z + 110) / 380, 2));
       return safeCorridorCenterX + westBend + 58 * Math.sin(z * 0.0024);
+    }
+    if (biome === 'obsidian_caldera') {
+      return safeCorridorCenterX + 42 * Math.sin(z * 0.0022 + phase);
+    }
+    if (biome === 'aurora_fjord') {
+      return safeCorridorCenterX + 75 * Math.sin(z * 0.0018);
+    }
+    if (biome === 'orion_ridge') {
+      return safeCorridorCenterX - 38 + 46 * Math.sin((z + 420) * 0.0028);
     }
     return safeCorridorCenterX + 190 * Math.sin(z * 0.0013 + phase) - 190 * Math.sin(phase);
   }
@@ -818,12 +1098,37 @@ export class TerrainField {
    * Smooth regional biome weights summing to 1.0.
    * Used by both the 3D terrain PBR shader and instanced foliage scatterer.
    */
-  public biomeWeightsAt(x: number, z: number): BiomeWeights {
+  public biomeWeightsAt(x: number, z: number, out?: BiomeWeights): BiomeWeights {
+    const target = out ?? { alpine: 0, jungle: 0, desert: 0, ocean: 0 };
     const biome = this.config.biome;
-    if (biome === 'aurelia_mesa') return { alpine: 1, jungle: 0, desert: 0, ocean: 0 };
-    if (biome === 'calypso_canyon') return { alpine: 0, jungle: 1, desert: 0, ocean: 0 };
-    if (biome === 'saturnia_spires') return { alpine: 0, jungle: 0, desert: 0, ocean: 1 };
-    if (biome === 'hyperion_trench') return { alpine: 0, jungle: 0, desert: 1, ocean: 0 };
+    if (biome === 'aurelia_mesa' || biome === 'aurora_fjord' || biome === 'orion_ridge') {
+      target.alpine = 1;
+      target.jungle = 0;
+      target.desert = 0;
+      target.ocean = 0;
+      return target;
+    }
+    if (biome === 'calypso_canyon') {
+      target.alpine = 0;
+      target.jungle = 1;
+      target.desert = 0;
+      target.ocean = 0;
+      return target;
+    }
+    if (biome === 'saturnia_spires') {
+      target.alpine = 0;
+      target.jungle = 0;
+      target.desert = 0;
+      target.ocean = 1;
+      return target;
+    }
+    if (biome === 'hyperion_trench' || biome === 'obsidian_caldera') {
+      target.alpine = 0;
+      target.jungle = 0;
+      target.desert = 1;
+      target.ocean = 0;
+      return target;
+    }
 
     // Gaia-79 Grand Traverse (orrery_lab): seamless multi-biome world
     const safeX = Number.isFinite(x) ? x : 0;
@@ -841,12 +1146,11 @@ export class TerrainField {
     const wDesert = smoothstep(70, 410, safeX + warp * 0.65) * southFade * 1.2 + 0.03;
 
     const total = wAlpine + wJungle + wDesert + wOcean;
-    return {
-      alpine: wAlpine / total,
-      jungle: wJungle / total,
-      desert: wDesert / total,
-      ocean: wOcean / total,
-    };
+    target.alpine = wAlpine / total;
+    target.jungle = wJungle / total;
+    target.desert = wDesert / total;
+    target.ocean = wOcean / total;
+    return target;
   }
 
   /**
@@ -884,6 +1188,21 @@ export class TerrainField {
     }
     if (cfg.biome === 'hyperion_trench') {
       return this.saharaOasisMaskAt(x, z);
+    }
+    if (cfg.biome === 'obsidian_caldera') {
+      return this.vulcanCalderaInfo(x, z).lakeMask;
+    }
+    if (cfg.biome === 'aurora_fjord') {
+      const halfW = this.borealisFjordHalfWidth(z);
+      const shoreWarp = gradNoise2D(x * 0.0044, z * 0.0044, seed + 577) * 18;
+      const effDist = Math.max(0, dist + shoreWarp);
+      return 1 - smoothstep(Math.max(30, halfW - 26), halfW + 16, effDist);
+    }
+    if (cfg.biome === 'orion_ridge') {
+      const halfW = this.orionTarnHalfWidth(z);
+      const shoreWarp = gradNoise2D(x * 0.0062, z * 0.0062, seed + 733) * 14;
+      const effDist = Math.max(0, dist + shoreWarp);
+      return 1 - smoothstep(Math.max(28, halfW - 22), halfW + 14, effDist);
     }
     if (cfg.biome === 'orrery_lab') {
       // River flows from northern alpine glacial tarn through western tepui jungle delta into southern ocean
@@ -980,8 +1299,8 @@ export class TerrainField {
         const dryFloor = Math.max(cfg.baseAltitude + 12, waterY + 2.8);
         let mountainHeight = dryFloor + valleyWallMask * jaggedPeakFactor * (cfg.maxRelief - 46) + moraineSkirt;
 
-        // Craggy, faceted pyramidal alpine granite mountain ridge spurs (tight padR = 18..19m inside dark plinth rBase,
-        // steep ribbed shoulder 19..158m merging into Matterhorn walls & descending continuously to the tarn shoreline)
+        // Craggy, faceted pyramidal alpine granite mountain ridge spurs (padR = 23..24m so octagonal plinth,
+        // foundation skirt & radial buttress piers seat solidly on rock without cliff overhang!)
         const eastPromX = this.riverCenterX(-385) + Math.round(this.aureliaLakeHalfWidth(-385) + 76);
         const eastSpur = alpineGraniteSpur(
           x,
@@ -991,8 +1310,8 @@ export class TerrainField {
           1,
           194,
           waterY > -900 ? waterY : 18,
-          152,
-          19,
+          156,
+          24,
           seed + 911
         );
         if (eastSpur.footMask > 0.001) {
@@ -1009,14 +1328,36 @@ export class TerrainField {
           -1,
           188,
           waterY > -900 ? waterY : 18,
-          158,
-          18.5,
+          162,
+          23,
           seed + 947
         );
         if (westSpur.footMask > 0.001) {
           mountainHeight = Math.max(mountainHeight, westSpur.height);
           mountainHeight = lerp(mountainHeight, westSpur.height, westSpur.crownLock * 0.96);
         }
+
+        // Localized flat spur crown seating aurelia_solar_outer_w (-1420, -680) without cliff burial or outer-shelf blend slope
+        const outerSolarWestSpur = alpineGraniteSpur(
+          x,
+          z,
+          -1420,
+          -680,
+          -1,
+          189,
+          waterY > -900 ? waterY : 18,
+          104,
+          28,
+          seed + 1009
+        );
+        if (outerSolarWestSpur.footMask > 0.001) {
+          mountainHeight = Math.max(mountainHeight, outerSolarWestSpur.height);
+          mountainHeight = lerp(mountainHeight, outerSolarWestSpur.height, outerSolarWestSpur.crownLock);
+        }
+
+        // Gentle bench crown seating aurelia_observatory_outer_e (1580, -1120) flat; targetY=38 matches
+        // the RegionTerrain outer shelf (~26.5 m) closely enough that blend gradient drop stays < 2 m.
+        mountainHeight = applyFlatCrownPad(mountainHeight, x, z, 1580, -1120, 38, 34, 135);
 
         // Let the turquoise tarn shoreline wrap organically around the broad granite spur toes (no vertical cliff slice!)
         const spurShoreProtect = clamp(Math.max(eastSpur.footMask, westSpur.footMask), 0, 1);
@@ -1028,7 +1369,8 @@ export class TerrainField {
           waterY > -900
             ? waterY - (6.8 + 2.8 * deepTarnFactor) + 1.6 * fbm2D(x, z, seed + 701, 0.006)
             : cfg.baseAltitude + 2;
-        const h = this.applyWaterfallAlcoves(lerp(mountainHeight, riverBedY, riverMask), x, z);
+        let h = this.applyWaterfallAlcoves(lerp(mountainHeight, riverBedY, riverMask), x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
@@ -1089,6 +1431,24 @@ export class TerrainField {
         const karstPresence = karstSpire * clearSpawn * clearRival * clearGate0 * smoothstep(28, 72, effDist);
         const karstPeakH = waterY + 95 + 115 * smoothTerrace(karstRaw, 3, 0.7, 0.72);
         landH = lerp(landH, Math.max(landH, karstPeakH), karstPresence * 0.85);
+
+        // Localized bench crown seating calypso_volcano_vent_outer_w (-1420, -1180) flat across its magma throat
+        const outerVentWestPad = alpineGraniteSpur(
+          x,
+          z,
+          -1420,
+          -1180,
+          -1,
+          195,
+          waterY > -900 ? waterY : 24,
+          122,
+          42,
+          seed + 1013
+        );
+        if (outerVentWestPad.footMask > 0.001) {
+          landH = Math.max(landH, outerVentWestPad.height);
+          landH = lerp(landH, outerVentWestPad.height, outerVentWestPad.crownLock);
+        }
 
         const riverBedY =
           waterY > -900
@@ -1289,14 +1649,15 @@ export class TerrainField {
             ? waterY - 6.6 + coveSandbar * 3.4 + 1.5 * fbm2D(x, z, seed + 809, 0.0065)
             : cfg.baseAltitude + 2;
 
-        const h = this.applyWaterfallAlcoves(lerp(landH, oasisBedY, oasisMask), x, z);
+        let h = this.applyWaterfallAlcoves(lerp(landH, oasisBedY, oasisMask), x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
 
       case 'orrery_lab': {
         // Gaia-79 Grand Planetary Traverse — Alpine Glacial Cirque (N), Tepui Karst Delta (W),
         // Erg Sand Sea & Mirror Salt Playa (E), and Coral Atoll Lagoon (S)!
-        const w = this.biomeWeightsAt(x, z);
+        const w = this.biomeWeightsAt(x, z, this._biomeScratch);
         const waterDatum = waterY > -900 ? waterY : 26;
 
         // 1. North Alpine Glacial Cirque & Jagged Peaks (up to 280m)
@@ -1363,17 +1724,262 @@ export class TerrainField {
         const riverBedY = waterDatum - 8.5 + 1.8 * fbm2D(x, z, seed + 907, 0.006);
         h = lerp(h, riverBedY, riverMask);
         h = this.applyWaterfallAlcoves(h, x, z);
+        // Flat terrace seating gaia_solar_array_east (425, -185) across r=70m ring without touching gaia_playa_pad
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
         // The southern shelf falls away to a cross-current beyond the sea arch.
         h -= 19 * smoothstep(470, 610, z) * smoothstep(3, 6, waterDatum - h);
 
         return Number.isFinite(h) ? h : cfg.baseAltitude;
       }
+
+      case 'obsidian_caldera': {
+        // Vulcan-79: Obsidian Caldera Rim, Columnar Basalt Crags, Crater Lake Moat &
+        // Raised Central Volcanic Island Cone (peaking ~y=34m above waterY=16m so vent never submerges!)
+        const lakeDatum = waterY > -900 ? waterY : 16;
+        const { dCone, outerRimR, islandMask, lakeMask } = this.vulcanCalderaInfo(x, z);
+
+        // Outer volcanic shield & jagged columnar basalt ridges rising outside caldera rim
+        const primaryRidge = ridgedFbm2D(x, z, seed + 17, 0.00142, Math.max(2.3, ridgeSharp), 4);
+        const crossRidge = ridgedFbm2D(x * 0.7 - z * 0.71, x * 0.71 + z * 0.7, seed + 97, 0.0019, 2.35, 3);
+        const basaltDetail = fbm2D(x, z, seed + 241, 0.0046);
+        const cragRaw = clamp(0.45 * primaryRidge + 0.35 * crossRidge + 0.2 * basaltDetail, 0, 1);
+        const basaltTerrace = smoothTerrace(cragRaw, 5, Math.max(0.32, terracing), 0.72);
+
+        // Caldera wall rises steeply from outerRimR to ~outerRimR + 145m, then slopes onto broad volcanic ash fields
+        const rimBoost = Math.exp(-Math.pow((dCone - (outerRimR + 95)) / 135, 2)) * 0.36;
+        const outerShieldFade = 1 - smoothstep(1100, 2600, dCone) * 0.28;
+        const wallRise = smoothstep(outerRimR - 18, outerRimR + 78, dCone);
+        // Parasitic volcanic cinder cones on distant shield for dramatic long-range flights
+        const outerCones =
+          smoothstep(0.72, 0.88, ridgedFbm2D(x, z, seed + 433, 0.00095, 2.1, 3)) *
+          smoothstep(950, 1400, dCone) *
+          88;
+
+        let landH =
+          lakeDatum +
+          18 +
+          wallRise * (0.28 + 0.72 * basaltTerrace + rimBoost) * (cfg.maxRelief - 38) * outerShieldFade +
+          outerCones;
+
+        // Open south spawn approach notch around (0, 320) overlooking the glowing moat & central cone
+        const spawnClear = 1 - smoothstep(95, 260, Math.hypot(x, z - 320));
+        landH = lerp(landH, lakeDatum + 72, spawnClear * 0.72);
+
+        // Raised central volcanic island & vent cone at (10, -460):
+        // crater rim peaks ~52m around r=48m, central steaming vent mound sits solidly at ~34.5m (> waterY=16m!)
+        let coneH = lakeDatum - 8.5;
+        if (dCone < 175) {
+          const rimRing = Math.exp(-Math.pow((dCone - 50) / 28, 2));
+          const skirtSlope = Math.pow(clamp(1 - dCone / 138, 0, 1), 1.35);
+          const ventPlug = 1 - smoothstep(8, 34, dCone);
+          const ribNoise = (basaltDetail - 0.5) * 6.5 * smoothstep(22, 65, dCone);
+          coneH = lerp(lakeDatum - 8.5, lakeDatum + 26, skirtSlope) + rimRing * 18 + ribNoise;
+          coneH = lerp(coneH, lakeDatum + 18.5, ventPlug);
+        }
+
+        // Diveable geothermal crater-lake moat trench (r in [165, 310] => bed <= 0.5m, depth >= 15.5m vs waterY=16m)
+        // with deeper south hotspot around (10, -225) matching depths.ts VULCAN_MOAT_VENT.
+        const trenchBand = smoothstep(140, 165, dCone) * (1 - smoothstep(310, 338, dCone));
+        const trenchHotspot = Math.exp(-Math.pow(Math.hypot(x - 10, z + 225) / 85, 2));
+        const moatBedY =
+          lakeDatum - 8.5 - 10.5 * trenchBand - 3.0 * trenchHotspot + 1.8 * fbm2D(x, z, seed + 613, 0.006);
+        let h = lerp(landH, moatBedY, lakeMask);
+        h = lerp(h, coneH, islandMask);
+
+        // Keep volcanic central vent mound safely raised & solid even against nearby noise
+        if (dCone < 32) {
+          h = Math.max(h, lakeDatum + 17.5);
+        }
+
+        // Localized volcanic bench crowns seating outer Vulcan POIs flat without cliff burial
+        const outerVentNwPad = alpineGraniteSpur(x, z, -1420, -1380, -1, 210, lakeDatum, 124, 44, seed + 1019);
+        if (outerVentNwPad.footMask > 0.001) {
+          h = Math.max(h, outerVentNwPad.height);
+          h = lerp(h, outerVentNwPad.height, outerVentNwPad.crownLock);
+        }
+        const outerSolarEPad = alpineGraniteSpur(x, z, 1560, -940, 1, 184, lakeDatum, 98, 28, seed + 1021);
+        if (outerSolarEPad.footMask > 0.001) {
+          h = Math.max(h, outerSolarEPad.height);
+          h = lerp(h, outerSolarEPad.height, outerSolarEPad.crownLock);
+        }
+        // Flat rim crown seating vulcan_observatory_rim (-465, -640) cleanly inside the basalt rim crest
+        h = applyFlatCrownPad(h, x, z, -465, -640, 260, 32, 88);
+
+        h = this.applyWaterfallAlcoves(h, x, z);
+        // Preserve full diveable moat trench depth even where outer-rim waterfall plunge pools (waterY - 5.5) overlap r <= 310
+        if (trenchBand > 0.001 && lakeMask > 0.85) {
+          h = Math.min(h, moatBedY);
+        }
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
+        return Number.isFinite(h) ? h : cfg.baseAltitude;
+      }
+
+      case 'aurora_fjord': {
+        // Borealis-9: Polar Twilight Deep Glacial Fjord, Steep Snow-Capped Cliffs &
+        // Steep-Walled Flat-Topped Tabular Icebergs rising 20..36m above waterY=20m!
+        const fjordWaterY = waterY > -900 ? waterY : 20;
+        const spineX = this.riverCenterX(z);
+        const halfW = this.borealisFjordHalfWidth(z);
+        const shoreWarp = gradNoise2D(x * 0.0044, z * 0.0044, seed + 577) * 18;
+        const effDist = Math.max(0, Math.abs(x - spineX) + shoreWarp);
+        const fjordWaterMask = 1 - smoothstep(Math.max(30, halfW - 26), halfW + 16, effDist);
+
+        // Glaciated fjord massif walls with stepped glacial benches & sharp horn crests
+        const fjordRidge = ridgedFbm2D(x, z, seed + 41, 0.00145, Math.max(2.1, ridgeSharp), 4);
+        const fjordMacro = fbm2D(x, z, seed + 127, 0.00086);
+        const bench = smoothTerrace(clamp(0.32 + 0.56 * fjordRidge + 0.2 * fjordMacro, 0, 1), 4, terracing, 0.72);
+        const cliffRise = smoothstep(halfW - 14, halfW + 96, effDist);
+        const coastalLandH = fjordWaterY + 8 + cliffRise * bench * (cfg.maxRelief - 26);
+
+        // Deep glacial fjord bed (y = 2..11m => 9..18m deep arctic water!)
+        const fjordBedY = fjordWaterY - 14 + 4.5 * fbm2D(x, z, seed + 709, 0.0045);
+        let h = lerp(coastalLandH, fjordBedY, fjordWaterMask);
+
+        // Flat-topped steep-walled tabular icebergs rising cleanly 20..36m above waterY=20m (summit y=40..56m!)
+        // Clear of spawn (0, 340), arch (riverCenterX(-320), -320), rival (30, -260) & central fjord sightline!
+        const bergs: Array<[number, number, number, number, number, number]> = [
+          // [cx, cz, rx, rz, heightAboveWaterM, seedOffset]
+          [-135, -80, 42, 32, 26, 811],
+          [145, -145, 46, 36, 32, 823],
+          [-155, -520, 52, 38, 34, 839],
+          [-145, -760, 48, 38, 28, 853],
+          // Outer fjord bay & southern icy sea tabular bergs for long flights
+          [-260, -1180, 66, 48, 36, 863],
+          [240, -1420, 72, 52, 31, 877],
+          [-380, -1980, 82, 56, 35, 887],
+          [310, 760, 64, 46, 24, 907],
+          [-340, 980, 74, 52, 29, 919],
+          [190, 1480, 68, 48, 33, 929],
+        ];
+        for (let i = 0; i < bergs.length; i++) {
+          const [bx, bz, rx, rz, topAboveM, sOff] = bergs[i];
+          const bm = this.tabularIcebergMask(x, z, bx, bz, rx, rz, seed + sOff);
+          if (bm > 0.001) {
+            const deckRelief = (fbm2D(x, z, seed + sOff + 5, 0.015) - 0.5) * 1.2;
+            const bergTopY = fjordWaterY + topAboveM + deckRelief;
+            h = lerp(h, Math.max(h, bergTopY), bm);
+          }
+        }
+
+        // Localized granite spur crown seating borealis_observatory_1 (-380, -420) flat without cliff burial
+        const obsSpur = alpineGraniteSpur(x, z, -380, -420, -1, 182, fjordWaterY, 112, 32, seed + 977);
+        if (obsSpur.footMask > 0.001) {
+          h = Math.max(h, obsSpur.height);
+          h = lerp(h, obsSpur.height, obsSpur.crownLock);
+        }
+        // Localized granite spur crown seating borealis_observatory_outer_e (1320, -1180) flat without cliff burial
+        const obsOuterESpur = alpineGraniteSpur(x, z, 1320, -1180, 1, 198, fjordWaterY, 112, 32, seed + 1031);
+        if (obsOuterESpur.footMask > 0.001) {
+          h = Math.max(h, obsOuterESpur.height);
+          h = lerp(h, obsOuterESpur.height, obsOuterESpur.crownLock);
+        }
+
+        h = this.applyWaterfallAlcoves(h, x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
+        return Number.isFinite(h) ? h : cfg.baseAltitude;
+      }
+
+      case 'orion_ridge': {
+        // Orion-79: Twilight Fractured Slate/Quartz Ridges, Twin Gravity-Shear Cathedral Spires
+        // framing Castor-79 & Pollux-79, and a Wide Sapphire Glacial Crater Tarn (waterY = 24m)!
+        const tarnY = waterY > -900 ? waterY : 24;
+        const spineX = this.riverCenterX(z);
+        const halfW = this.orionTarnHalfWidth(z);
+        const shoreWarp = gradNoise2D(x * 0.0062, z * 0.0062, seed + 733) * 14;
+        const effDist = Math.max(0, Math.abs(x - spineX) + shoreWarp);
+        const tarnMask = 1 - smoothstep(Math.max(28, halfW - 22), halfW + 14, effDist);
+
+        // Rotated tectonic cleavage arêtes (~38° and ~-62°) for crisp fractured slate-quartz blades
+        const f1x = x * 0.788 - z * 0.616;
+        const f1z = x * 0.616 + z * 0.788;
+        const f2x = x * 0.469 + z * 0.883;
+        const f2z = -x * 0.883 + z * 0.469;
+        const slateBladeA = ridgedFbm2D(f1x, f1z, seed + 29, 0.00158, Math.max(2.5, ridgeSharp), 4);
+        const slateBladeB = ridgedFbm2D(f2x, f2z, seed + 163, 0.00192, 2.55, 4);
+        const quartzFracture = ridgedFbm2D(x, z, seed + 277, 0.0038, 2.45, 3);
+        const macroCrater = fbm2D(x, z, seed + 89, 0.00084);
+
+        const rawSpire = clamp(
+          0.44 * Math.pow(slateBladeA, 1.38) +
+            0.36 * Math.pow(slateBladeB, 1.48) +
+            0.20 * quartzFracture,
+          0,
+          1
+        );
+        // Light metamorphic slate stepping gives fractured tectonic facets unlike Aurelia's smooth horns
+        const slateFacet = smoothTerrace(rawSpire, 5, terracing, 0.72);
+        const hornSharp = Math.pow(clamp(slateBladeA * slateBladeB, 0, 1), 1.58) * 0.46;
+
+        // Steep gravity-shear amphitheater wall rising cleanly outside the sapphire tarn
+        const wallRise = Math.pow(smoothstep(halfW + 10, halfW + 220, effDist), 0.92);
+        const rimBoost =
+          Math.exp(-Math.pow((z + 420) / 560, 2)) *
+          smoothstep(halfW + 130, halfW + 310, effDist) *
+          0.26;
+        const dryShelf = tarnY + 4.2;
+        let mountainH =
+          dryShelf +
+          wallRise * (0.18 + 0.84 * slateFacet + hornSharp) * (0.76 + 0.34 * macroCrater + rimBoost) * (cfg.maxRelief - 52);
+
+        // Keep Pollux-79's low-skimming orbit annulus (center (0,-420), r=545) well clear of ridges (> 95m clearance)
+        // while letting fractured slate peaks soar dramatically to 320m+ just behind the moons!
+        const dRoche = Math.hypot(x, z + 420);
+        const moonSkimClear = 1 - smoothstep(540, 690, dRoche);
+        if (moonSkimClear > 0.001) {
+          mountainH = lerp(mountainH, Math.min(mountainH, 232), moonSkimClear * 0.95);
+        }
+
+        // Twin flanking fractured quartz cathedral spires towering behind Castor-79 & Pollux-79 (r ~ 770m)
+        const addQuartzSpire = (sx: number, sz: number, radius: number, peakAboveM: number, sOff: number) => {
+          const dx = x - sx;
+          const dz = z - sz;
+          const r = Math.hypot(dx, dz);
+          if (r > radius * 1.35) return;
+          const ang = Math.atan2(dz, dx);
+          const facet = 1 + 0.14 * Math.cos(ang * 4.0 + sOff * 0.1);
+          const rEff = r / (radius * facet);
+          if (rEff >= 1.0) return;
+          const bladeProfile = Math.pow(1 - rEff, 1.42);
+          const crag = (ridgedFbm2D(x, z, seed + sOff, 0.011, 2.3, 3) - 0.35) * 26 * smoothstep(0.12, 0.55, rEff);
+          const spireY = tarnY + 14 + peakAboveM * bladeProfile + crag;
+          mountainH = Math.max(mountainH, spireY);
+        };
+        addQuartzSpire(-765, -445, 195, 312, 601);
+        addQuartzSpire(775, -395, 200, 322, 617);
+
+        // Localized slate-quartz spur crowns seating orion_observatory_e (445, -720) & orion_solar_w (-445, -180)
+        const obsEastSpur = alpineGraniteSpur(x, z, 445, -720, 1, 202, tarnY, 116, 33, seed + 983);
+        if (obsEastSpur.footMask > 0.001) {
+          mountainH = Math.max(mountainH, obsEastSpur.height);
+          mountainH = lerp(mountainH, obsEastSpur.height, obsEastSpur.crownLock);
+        }
+        const solarWestSpur = alpineGraniteSpur(x, z, -445, -180, -1, 135, tarnY, 120, 40, seed + 991);
+        if (solarWestSpur.footMask > 0.001) {
+          mountainH = Math.max(mountainH, solarWestSpur.height);
+          mountainH = lerp(mountainH, solarWestSpur.height, solarWestSpur.crownLock);
+        }
+        // Wide crown pad seating orion_solar_outer_n (380, -1620) across its full 54m-span heliostat ring
+        const solarOuterNSpur = alpineGraniteSpur(x, z, 380, -1620, 1, 122, tarnY, 124, 42, seed + 997);
+        if (solarOuterNSpur.footMask > 0.001) {
+          mountainH = Math.max(mountainH, solarOuterNSpur.height);
+          mountainH = lerp(mountainH, solarOuterNSpur.height, solarOuterNSpur.crownLock);
+        }
+
+        // Clean glacial crater tarn bed (y = 10..16m => 8..14m crisp sapphire water depth)
+        const tarnBedY = tarnY - 11.2 + 2.4 * fbm2D(x, z, seed + 751, 0.0052);
+        let h = this.applyWaterfallAlcoves(lerp(mountainH, tarnBedY, tarnMask), x, z);
+        h = applyPoiCrownPads(cfg.biome, h, x, z, false);
+        return Number.isFinite(h) ? h : cfg.baseAltitude;
+      }
+
+      default:
+        assertNever(cfg.biome, 'TerrainBiomeId');
     }
   }
 
   /**
-   * Place 3–5 breathtaking, terrain-snapped hero scenic landmarks per biome along dramatic
-   * forward & peripheral sightlines (strictly clear of spawn points and Act 00 calibration gates).
+   * Place evocative, terrain-snapped inner, mid-range, and outer-ring scenic landmark POIs per biome
+   * along dramatic sightlines (<= 10 per biome, strictly clear of spawns, open horizons & Act 00 gates).
    */
   public placeLandmarksForBiome(): ScenicLandmarkDef[] {
     const cfg = this.config;
@@ -1386,6 +1992,18 @@ export class TerrainField {
       return waterY > -900 ? Math.max(gh, waterY) : gh;
     };
     const snapGroundY = (x: number, z: number): number => this.heightAt(x, z);
+    const all = this.buildLandmarksForBiome(waterY, snapSurfaceY, snapGroundY);
+    return this.extended
+      ? all
+      : all.filter((lm) => Math.max(Math.abs(lm.pos.x), Math.abs(lm.pos.z + 250)) <= 1650);
+  }
+
+  private buildLandmarksForBiome(
+    waterY: number,
+    snapSurfaceY: (x: number, z: number) => number,
+    snapGroundY: (x: number, z: number) => number
+  ): ScenicLandmarkDef[] {
+    const cfg = this.config;
 
     switch (cfg.biome) {
       case 'aurelia_mesa': {
@@ -1393,10 +2011,13 @@ export class TerrainField {
         const obsWestX = this.riverCenterX(-680) - Math.round(this.aureliaLakeHalfWidth(-680) + 74);
         const arch1X = this.riverCenterX(-415) - 18;
         const arch2X = this.riverCenterX(-770) + 32;
+        const outerArchX = this.riverCenterX(-1780);
         return [
           {
             id: 'aurelia_ice_arch_1',
             kind: 'ice_arch',
+            name: 'Aurelia Sky-Arch',
+            poiTag: 'ARCH',
             pos: vec3(arch1X, snapSurfaceY(arch1X, -415), -415),
             yaw: 0.22,
             span: 135,
@@ -1405,6 +2026,8 @@ export class TerrainField {
           {
             id: 'aurelia_observatory_1',
             kind: 'observatory_dome',
+            name: 'East Cirque Dome',
+            poiTag: 'OBS',
             pos: vec3(obsX, snapGroundY(obsX, -385), -385),
             yaw: -1.15,
             span: 52,
@@ -1413,6 +2036,8 @@ export class TerrainField {
           {
             id: 'aurelia_ice_arch_2',
             kind: 'ice_arch',
+            name: 'Glacier Gate Arch',
+            poiTag: 'ARCH',
             pos: vec3(arch2X, snapSurfaceY(arch2X, -770), -770),
             yaw: -0.32,
             span: 126,
@@ -1421,10 +2046,63 @@ export class TerrainField {
           {
             id: 'aurelia_observatory_2',
             kind: 'observatory_dome',
+            name: 'West Ridge Dome',
+            poiTag: 'OBS',
             pos: vec3(obsWestX, snapGroundY(obsWestX, -680), -680),
             yaw: 0.95,
             span: 42,
             height: 48,
+          },
+          // Outer / mid-range long-flight POIs (1100..4000 m range)
+          {
+            id: 'aurelia_ice_arch_outer_n',
+            kind: 'ice_arch',
+            name: 'North Saddle Arch',
+            poiTag: 'ARCH',
+            pos: vec3(outerArchX, snapSurfaceY(outerArchX, -1780), -1780),
+            yaw: 0.12,
+            span: 148,
+            height: 122,
+          },
+          {
+            id: 'aurelia_observatory_outer_e',
+            kind: 'observatory_dome',
+            name: 'Zenith Outpost',
+            poiTag: 'OBS',
+            pos: vec3(1580, snapGroundY(1580, -1120), -1120),
+            yaw: -0.78,
+            span: 48,
+            height: 58,
+          },
+          {
+            id: 'aurelia_solar_outer_w',
+            kind: 'solar_array',
+            name: 'Solstice Collector',
+            poiTag: 'SOLAR',
+            pos: vec3(-1420, snapGroundY(-1420, -680), -680),
+            yaw: 0.54,
+            span: 50,
+            height: 82,
+          },
+          {
+            id: 'aurelia_ice_arch_outer_nw',
+            kind: 'ice_arch',
+            name: 'Castor Pass Arch',
+            poiTag: 'ARCH',
+            pos: vec3(-2450, snapSurfaceY(-2450, -3100), -3100),
+            yaw: 0.48,
+            span: 156,
+            height: 128,
+          },
+          {
+            id: 'aurelia_observatory_outer_s',
+            kind: 'observatory_dome',
+            name: 'Perigee Beacon',
+            poiTag: 'OBS',
+            pos: vec3(1980, snapGroundY(1980, 2650), 2650),
+            yaw: -2.4,
+            span: 50,
+            height: 60,
           },
         ];
       }
@@ -1433,10 +2111,13 @@ export class TerrainField {
         const br1X = this.riverCenterX(-185) + 12;
         const br2X = this.riverCenterX(-515) - 18;
         const tepuiObsX = this.riverCenterX(-350) - 210;
+        const outerBrX = this.riverCenterX(-1650);
         return [
           {
             id: 'calypso_karst_bridge_1',
             kind: 'karst_bridge',
+            name: 'Emerald Span',
+            poiTag: 'BRIDGE',
             pos: vec3(br1X, snapSurfaceY(br1X, -185), -185),
             yaw: 0.18,
             span: 132,
@@ -1445,6 +2126,8 @@ export class TerrainField {
           {
             id: 'calypso_karst_bridge_2',
             kind: 'karst_bridge',
+            name: 'Cenote Vault',
+            poiTag: 'BRIDGE',
             pos: vec3(br2X, snapSurfaceY(br2X, -515), -515),
             yaw: -0.26,
             span: 142,
@@ -1453,10 +2136,63 @@ export class TerrainField {
           {
             id: 'calypso_tepui_observatory',
             kind: 'observatory_dome',
+            name: 'Roraima Dome',
+            poiTag: 'OBS',
             pos: vec3(tepuiObsX, snapGroundY(tepuiObsX, -350), -350),
             yaw: 0.85,
             span: 45,
             height: 55,
+          },
+          // Outer / mid-range long-flight POIs
+          {
+            id: 'calypso_karst_bridge_outer_n',
+            kind: 'karst_bridge',
+            name: 'Monsoon Causeway',
+            poiTag: 'BRIDGE',
+            pos: vec3(outerBrX, snapSurfaceY(outerBrX, -1650), -1650),
+            yaw: -0.15,
+            span: 146,
+            height: 112,
+          },
+          {
+            id: 'calypso_observatory_outer_e',
+            kind: 'observatory_dome',
+            name: 'Canopy Relay',
+            poiTag: 'OBS',
+            pos: vec3(1340, snapGroundY(1340, -820), -820),
+            yaw: -0.92,
+            span: 48,
+            height: 56,
+          },
+          {
+            id: 'calypso_volcano_vent_outer_w',
+            kind: 'volcano_vent',
+            name: 'West Tepui Fumarole',
+            poiTag: 'VENT',
+            pos: vec3(-1420, snapGroundY(-1420, -1180), -1180),
+            yaw: 0.25,
+            span: 60,
+            height: 46,
+          },
+          {
+            id: 'calypso_solar_outer_se',
+            kind: 'solar_array',
+            name: 'Delta Helio-Tower',
+            poiTag: 'SOLAR',
+            pos: vec3(2420, snapGroundY(2420, 1850), 1850),
+            yaw: -0.74,
+            span: 52,
+            height: 84,
+          },
+          {
+            id: 'calypso_karst_bridge_outer_nw',
+            kind: 'karst_bridge',
+            name: 'Cloud-Forest Arch',
+            poiTag: 'BRIDGE',
+            pos: vec3(-2850, snapSurfaceY(-2850, -2750), -2750),
+            yaw: 0.62,
+            span: 152,
+            height: 118,
           },
         ];
       }
@@ -1467,6 +2203,8 @@ export class TerrainField {
           {
             id: 'pelagia_sea_arch_1',
             kind: 'sea_arch',
+            name: 'East Coral Arch',
+            poiTag: 'ARCH',
             pos: vec3(185, seaY, -195),
             yaw: 0.45,
             span: 115,
@@ -1475,6 +2213,8 @@ export class TerrainField {
           {
             id: 'pelagia_sea_arch_2',
             kind: 'sea_arch',
+            name: 'Lagoon Mirror Arch',
+            poiTag: 'ARCH',
             pos: vec3(-135, seaY, -245),
             yaw: -0.36,
             span: 120,
@@ -1483,6 +2223,8 @@ export class TerrainField {
           {
             id: 'pelagia_volcano_vent_1',
             kind: 'volcano_vent',
+            name: 'Pelagia Caldera',
+            poiTag: 'VENT',
             pos: vec3(-265, snapGroundY(-265, -520), -520),
             yaw: 0,
             span: 58,
@@ -1491,10 +2233,63 @@ export class TerrainField {
           {
             id: 'pelagia_ocean_rig_1',
             kind: 'ocean_rig',
+            name: 'Atoll Platform 54',
+            poiTag: 'RIG',
             pos: vec3(140, snapSurfaceY(140, -35), -35),
             yaw: -0.4,
             span: 44,
             height: 68,
+          },
+          // Outer ocean POIs placed strictly outside E/NE open horizon corridor (az +20°..+80°)
+          {
+            id: 'pelagia_sea_arch_outer_nw',
+            kind: 'sea_arch',
+            name: 'Stormbreak Arch',
+            poiTag: 'ARCH',
+            pos: vec3(-1320, seaY, -1160),
+            yaw: 0.52,
+            span: 136,
+            height: 92,
+          },
+          {
+            id: 'pelagia_ocean_rig_outer_se',
+            kind: 'ocean_rig',
+            name: 'Tradewind Station',
+            poiTag: 'RIG',
+            pos: vec3(1180, snapSurfaceY(1180, 1340), 1340),
+            yaw: -0.64,
+            span: 48,
+            height: 72,
+          },
+          {
+            id: 'pelagia_ocean_rig_outer_w',
+            kind: 'ocean_rig',
+            name: 'West Reef Rig',
+            poiTag: 'RIG',
+            pos: vec3(-1380, snapSurfaceY(-1380, 680), 680),
+            yaw: 0.28,
+            span: 46,
+            height: 70,
+          },
+          {
+            id: 'pelagia_sea_arch_outer_sw',
+            kind: 'sea_arch',
+            name: 'Trenchbreak Arch',
+            poiTag: 'ARCH',
+            pos: vec3(-2680, seaY, 2240),
+            yaw: -0.44,
+            span: 148,
+            height: 98,
+          },
+          {
+            id: 'pelagia_ocean_rig_outer_far_s',
+            kind: 'ocean_rig',
+            name: 'Pelagic Array 79',
+            poiTag: 'RIG',
+            pos: vec3(420, snapSurfaceY(420, 3450), 3450),
+            yaw: 0.12,
+            span: 52,
+            height: 76,
           },
         ];
       }
@@ -1504,6 +2299,8 @@ export class TerrainField {
           {
             id: 'sahara_desert_arch_1',
             kind: 'desert_arch',
+            name: 'East Erg Arch',
+            poiTag: 'ARCH',
             pos: vec3(145, snapGroundY(145, -150), -150),
             yaw: 0.38,
             span: 120,
@@ -1512,6 +2309,8 @@ export class TerrainField {
           {
             id: 'sahara_desert_arch_2',
             kind: 'desert_arch',
+            name: 'Oasis Gateway',
+            poiTag: 'ARCH',
             pos: vec3(-220, snapGroundY(-220, -185), -185),
             yaw: -0.46,
             span: 124,
@@ -1520,6 +2319,8 @@ export class TerrainField {
           {
             id: 'sahara_solar_array_1',
             kind: 'solar_array',
+            name: 'Playa Helios Tower',
+            poiTag: 'SOLAR',
             pos: vec3(325, snapGroundY(325, -235), -235),
             yaw: -0.62,
             span: 48,
@@ -1528,10 +2329,63 @@ export class TerrainField {
           {
             id: 'sahara_butte_observatory',
             kind: 'observatory_dome',
+            name: 'Hyperion Mesa Dome',
+            poiTag: 'OBS',
             pos: vec3(280, snapGroundY(280, -610), -610),
             yaw: 1.15,
             span: 48,
             height: 55,
+          },
+          // Outer desert erg long-flight POIs
+          {
+            id: 'sahara_desert_arch_outer_n',
+            kind: 'desert_arch',
+            name: 'North Dune Span',
+            poiTag: 'ARCH',
+            pos: vec3(-420, snapGroundY(-420, -1720), -1720),
+            yaw: 0.28,
+            span: 138,
+            height: 108,
+          },
+          {
+            id: 'sahara_solar_outer_e',
+            kind: 'solar_array',
+            name: 'Mirage Relay East',
+            poiTag: 'SOLAR',
+            pos: vec3(1680, snapGroundY(1680, -820), -820),
+            yaw: -0.85,
+            span: 52,
+            height: 88,
+          },
+          {
+            id: 'sahara_observatory_outer_sw',
+            kind: 'observatory_dome',
+            name: 'Starlight Butte',
+            poiTag: 'OBS',
+            pos: vec3(-1460, snapGroundY(-1460, 960), 960),
+            yaw: 0.65,
+            span: 48,
+            height: 56,
+          },
+          {
+            id: 'sahara_desert_arch_outer_se',
+            kind: 'desert_arch',
+            name: 'Sirocco Vault',
+            poiTag: 'ARCH',
+            pos: vec3(2780, snapGroundY(2780, 2150), 2150),
+            yaw: -0.52,
+            span: 148,
+            height: 114,
+          },
+          {
+            id: 'sahara_solar_outer_nw',
+            kind: 'solar_array',
+            name: 'Chronos Sundial',
+            poiTag: 'SOLAR',
+            pos: vec3(-2920, snapGroundY(-2920, -2450), -2450),
+            yaw: 0.72,
+            span: 54,
+            height: 92,
           },
         ];
       }
@@ -1539,10 +2393,13 @@ export class TerrainField {
       case 'orrery_lab': {
         const seaY = waterY > -900 ? waterY : 26;
         const northArchX = this.riverCenterX(-490);
+        const outerNorthArchX = this.riverCenterX(-1680);
         return [
           {
             id: 'gaia_ice_arch_north',
             kind: 'ice_arch',
+            name: 'Alpine Cirque Arch',
+            poiTag: 'ARCH',
             pos: vec3(northArchX, snapSurfaceY(northArchX, -490), -490),
             yaw: 0.14,
             span: 132,
@@ -1551,6 +2408,8 @@ export class TerrainField {
           {
             id: 'gaia_karst_bridge_west',
             kind: 'karst_bridge',
+            name: 'Tepui Jungle Span',
+            poiTag: 'BRIDGE',
             pos: vec3(-220, snapSurfaceY(-220, -265), -265),
             yaw: 0.56,
             span: 128,
@@ -1559,6 +2418,8 @@ export class TerrainField {
           {
             id: 'gaia_desert_arch_east',
             kind: 'desert_arch',
+            name: 'Red-Erg Arch',
+            poiTag: 'ARCH',
             pos: vec3(268, snapGroundY(268, -295), -295),
             yaw: -0.48,
             span: 122,
@@ -1567,6 +2428,8 @@ export class TerrainField {
           {
             id: 'gaia_sea_arch_south',
             kind: 'sea_arch',
+            name: 'Coral Atoll Arch',
+            poiTag: 'ARCH',
             pos: vec3(35, seaY, 340),
             yaw: 0.18,
             span: 118,
@@ -1575,13 +2438,342 @@ export class TerrainField {
           {
             id: 'gaia_solar_array_east',
             kind: 'solar_array',
-            pos: vec3(318, snapGroundY(318, -255), -255),
+            name: 'Salt-Pan Solar',
+            poiTag: 'SOLAR',
+            pos: vec3(425, snapGroundY(425, -185), -185),
             yaw: -0.65,
             span: 48,
             height: 82,
           },
+          // Outer four-quadrant long-flight POIs
+          {
+            id: 'gaia_ice_arch_outer_n',
+            kind: 'ice_arch',
+            name: 'North Divide Arch',
+            poiTag: 'ARCH',
+            pos: vec3(outerNorthArchX, snapSurfaceY(outerNorthArchX, -1680), -1680),
+            yaw: -0.1,
+            span: 146,
+            height: 118,
+          },
+          {
+            id: 'gaia_ocean_rig_outer_s',
+            kind: 'ocean_rig',
+            name: 'South Reef Rig',
+            poiTag: 'RIG',
+            pos: vec3(-280, snapSurfaceY(-280, 1950), 1950),
+            yaw: 0.42,
+            span: 48,
+            height: 70,
+          },
+          {
+            id: 'gaia_observatory_outer_e',
+            kind: 'observatory_dome',
+            name: 'Meridian Dome',
+            poiTag: 'OBS',
+            pos: vec3(1740, snapGroundY(1740, -640), -640),
+            yaw: -1.08,
+            span: 48,
+            height: 58,
+          },
+          {
+            id: 'gaia_karst_bridge_outer_w',
+            kind: 'karst_bridge',
+            name: 'Western Canopy Gate',
+            poiTag: 'BRIDGE',
+            pos: vec3(-3180, snapSurfaceY(-3180, -460), -460),
+            yaw: 0.34,
+            span: 150,
+            height: 116,
+          },
+          {
+            id: 'gaia_solar_outer_se',
+            kind: 'solar_array',
+            name: 'Tradewind Collector',
+            poiTag: 'SOLAR',
+            pos: vec3(2480, snapGroundY(2480, -320), -320),
+            yaw: -0.68,
+            span: 54,
+            height: 86,
+          },
         ];
       }
+
+      case 'obsidian_caldera': {
+        return [
+          {
+            id: 'vulcan_caldera_vent',
+            kind: 'volcano_vent',
+            name: 'Central Obsidian Vent',
+            poiTag: 'VENT',
+            pos: vec3(10, snapGroundY(10, -460), -460),
+            yaw: 0,
+            span: 62,
+            height: 48,
+          },
+          {
+            id: 'vulcan_obsidian_arch_1',
+            kind: 'desert_arch',
+            name: 'Basalt Rift Arch',
+            poiTag: 'ARCH',
+            pos: vec3(365, snapGroundY(365, -20), -20),
+            yaw: -0.58,
+            span: 126,
+            height: 98,
+          },
+          {
+            id: 'vulcan_observatory_rim',
+            kind: 'observatory_dome',
+            name: 'Caldera Rim Station',
+            poiTag: 'OBS',
+            pos: vec3(-465, snapGroundY(-465, -640), -640),
+            yaw: 0.88,
+            span: 48,
+            height: 56,
+          },
+          // Outer obsidian shield long-flight POIs
+          {
+            id: 'vulcan_outer_vent_nw',
+            kind: 'volcano_vent',
+            name: 'Pyre Parasite Cone',
+            poiTag: 'VENT',
+            pos: vec3(-1420, snapGroundY(-1420, -1380), -1380),
+            yaw: 0.35,
+            span: 68,
+            height: 52,
+          },
+          {
+            id: 'vulcan_outer_solar_e',
+            kind: 'solar_array',
+            name: 'Geothermal Array',
+            poiTag: 'SOLAR',
+            pos: vec3(1560, snapGroundY(1560, -940), -940),
+            yaw: -0.72,
+            span: 52,
+            height: 84,
+          },
+          {
+            id: 'vulcan_outer_arch_s',
+            kind: 'desert_arch',
+            name: 'South Lava Bridge',
+            poiTag: 'ARCH',
+            pos: vec3(480, snapGroundY(480, 1480), 1480),
+            yaw: 0.22,
+            span: 132,
+            height: 102,
+          },
+          {
+            id: 'vulcan_outer_vent_ne',
+            kind: 'volcano_vent',
+            name: 'Ashfall Fissure',
+            poiTag: 'VENT',
+            pos: vec3(2650, snapGroundY(2650, -2580), -2580),
+            yaw: -0.45,
+            span: 72,
+            height: 54,
+          },
+          {
+            id: 'vulcan_outer_obs_sw',
+            kind: 'observatory_dome',
+            name: 'Cinder Watch',
+            poiTag: 'OBS',
+            pos: vec3(-2720, snapGroundY(-2720, 1980), 1980),
+            yaw: 0.94,
+            span: 50,
+            height: 58,
+          },
+        ];
+      }
+
+      case 'aurora_fjord': {
+        const arch1X = this.riverCenterX(-320);
+        const outerArchX = this.riverCenterX(-1640);
+        const rig1X = this.riverCenterX(-820);
+        return [
+          {
+            id: 'borealis_ice_arch_1',
+            kind: 'ice_arch',
+            name: 'Aurora Sky-Arch',
+            poiTag: 'ARCH',
+            pos: vec3(arch1X, snapSurfaceY(arch1X, -320), -320),
+            yaw: 0.16,
+            span: 142,
+            height: 112,
+          },
+          {
+            id: 'borealis_observatory_1',
+            kind: 'observatory_dome',
+            name: 'Fjord Cliff Dome',
+            poiTag: 'OBS',
+            pos: vec3(-380, snapGroundY(-380, -420), -420),
+            yaw: 0.92,
+            span: 46,
+            height: 56,
+          },
+          {
+            id: 'borealis_ocean_rig_1',
+            kind: 'ocean_rig',
+            name: 'Ice-Sea Research Rig',
+            poiTag: 'RIG',
+            pos: vec3(rig1X, snapSurfaceY(rig1X, -820), -820),
+            yaw: -0.35,
+            span: 44,
+            height: 64,
+          },
+          // Outer glacial bay & fjord rim long-flight POIs
+          {
+            id: 'borealis_ice_arch_outer_n',
+            kind: 'ice_arch',
+            name: 'Drift-Bay Arch',
+            poiTag: 'ARCH',
+            pos: vec3(outerArchX, snapSurfaceY(outerArchX, -1640), -1640),
+            yaw: -0.14,
+            span: 152,
+            height: 120,
+          },
+          {
+            id: 'borealis_observatory_outer_e',
+            kind: 'observatory_dome',
+            name: 'Polaris Station',
+            poiTag: 'OBS',
+            pos: vec3(1320, snapGroundY(1320, -1180), -1180),
+            yaw: -0.82,
+            span: 48,
+            height: 58,
+          },
+          {
+            id: 'borealis_solar_outer_s',
+            kind: 'solar_array',
+            name: 'Twilight Collector',
+            poiTag: 'SOLAR',
+            pos: vec3(-1180, snapGroundY(-1180, 1320), 1320),
+            yaw: 0.48,
+            span: 48,
+            height: 78,
+          },
+          {
+            id: 'borealis_ocean_rig_outer_nw',
+            kind: 'ocean_rig',
+            name: 'Glacia Buoy Station',
+            poiTag: 'RIG',
+            pos: vec3(-106, snapSurfaceY(-106, -3280), -3280),
+            yaw: 0.36,
+            span: 48,
+            height: 70,
+          },
+          {
+            id: 'borealis_ice_arch_outer_s',
+            kind: 'ice_arch',
+            name: 'Southern Flank Arch',
+            poiTag: 'ARCH',
+            pos: vec3(1680, snapSurfaceY(1680, 2740), 2740),
+            yaw: -0.28,
+            span: 150,
+            height: 122,
+          },
+        ];
+      }
+
+      case 'orion_ridge': {
+        const arch1X = this.riverCenterX(-510) + 18;
+        const arch2X = this.riverCenterX(-1140) - 22;
+        return [
+          {
+            id: 'orion_ice_arch_1',
+            kind: 'ice_arch',
+            name: 'Roche Spire Arch',
+            poiTag: 'ARCH',
+            pos: vec3(arch1X, snapSurfaceY(arch1X, -510), -510),
+            yaw: -0.18,
+            span: 144,
+            height: 116,
+          },
+          {
+            id: 'orion_solar_w',
+            kind: 'solar_array',
+            name: 'Castor Relay Array',
+            poiTag: 'SOLAR',
+            pos: vec3(-445, snapGroundY(-445, -180), -180),
+            yaw: 0.72,
+            span: 50,
+            height: 78,
+          },
+          {
+            id: 'orion_observatory_e',
+            kind: 'observatory_dome',
+            name: 'Pollux Watch Dome',
+            poiTag: 'OBS',
+            pos: vec3(445, snapGroundY(445, -720), -720),
+            yaw: -0.96,
+            span: 48,
+            height: 58,
+          },
+          {
+            id: 'orion_ice_arch_2',
+            kind: 'ice_arch',
+            name: 'Tidal Pass Arch',
+            poiTag: 'ARCH',
+            pos: vec3(arch2X, snapSurfaceY(arch2X, -1140), -1140),
+            yaw: 0.24,
+            span: 138,
+            height: 112,
+          },
+          // Outer twilight slate massif long-flight POIs
+          {
+            id: 'orion_solar_outer_n',
+            kind: 'solar_array',
+            name: 'Perigee Collector',
+            poiTag: 'SOLAR',
+            pos: vec3(380, snapGroundY(380, -1620), -1620),
+            yaw: -0.34,
+            span: 54,
+            height: 86,
+          },
+          {
+            id: 'orion_observatory_outer_nw',
+            kind: 'observatory_dome',
+            name: 'Apogee Citadel',
+            poiTag: 'OBS',
+            pos: vec3(-1780, snapGroundY(-1780, -1480), -1480),
+            yaw: 0.68,
+            span: 52,
+            height: 62,
+          },
+          {
+            id: 'orion_ice_arch_outer_e',
+            kind: 'ice_arch',
+            name: 'Quartz Rift Arch',
+            poiTag: 'ARCH',
+            pos: vec3(1960, snapSurfaceY(1960, -520), -520),
+            yaw: -0.52,
+            span: 152,
+            height: 124,
+          },
+          {
+            id: 'orion_solar_outer_sw',
+            kind: 'solar_array',
+            name: 'Binary Tether Dish',
+            poiTag: 'SOLAR',
+            pos: vec3(-1640, snapGroundY(-1640, 1680), 1680),
+            yaw: 0.44,
+            span: 50,
+            height: 82,
+          },
+          {
+            id: 'orion_observatory_outer_s',
+            kind: 'observatory_dome',
+            name: 'Lagrange Beacon',
+            poiTag: 'OBS',
+            pos: vec3(1820, snapGroundY(1820, 2420), 2420),
+            yaw: -1.18,
+            span: 50,
+            height: 60,
+          },
+        ];
+      }
+
+      default:
+        assertNever(cfg.biome, 'TerrainBiomeId');
     }
   }
 
@@ -1653,8 +2845,14 @@ export class TerrainField {
   /**
    * Accurate central-difference upward unit surface normal (-dh/dx, 1, -dh/dz).
    */
-  public normalAt(x: number, z: number): Vec3 {
+  public normalAt(x: number, z: number, out?: Vec3): Vec3 {
     if (this.config.maxRelief <= 0.001) {
+      if (out) {
+        out.x = 0;
+        out.y = 1;
+        out.z = 0;
+        return out;
+      }
       return vec3(0, 1, 0);
     }
     const eps = 2.0;
@@ -1664,7 +2862,17 @@ export class TerrainField {
     const hU = this.heightAt(x, z + eps);
     const dhdx = (hR - hL) / (2 * eps);
     const dhdz = (hU - hD) / (2 * eps);
-    return vNorm(vec3(-dhdx, 1, -dhdz));
+    const nx = -dhdx;
+    const ny = 1;
+    const nz = -dhdz;
+    const invLen = 1 / (Math.hypot(nx, ny, nz) || 1);
+    if (out) {
+      out.x = nx * invLen;
+      out.y = ny * invLen;
+      out.z = nz * invLen;
+      return out;
+    }
+    return vec3(nx * invLen, ny * invLen, nz * invLen);
   }
 
   /**
@@ -1681,14 +2889,7 @@ export class TerrainField {
       const overWater = waterDepth > 0.05;
       const surfaceH = overWater ? waterH : height;
       const agl = pos.y - surfaceH;
-      const phi = computeWieselsbergerFactor(agl, wingspan);
-      const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
-      const hOverB = Math.max(0, agl) / b;
-      const groundEffectFactor = clamp(
-        Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
-        0,
-        1
-      );
+      const groundEffectFactor = groundProximity(agl, wingspan);
       return {
         height,
         normal: vec3(0, 1, 0),
@@ -1725,14 +2926,7 @@ export class TerrainField {
     const agl = pos.y - surfaceH;
 
     // Wieselsberger ground-effect proximity metric (0..1) — works cleanly over both land & water!
-    const phi = computeWieselsbergerFactor(agl, wingspan);
-    const b = Math.max(0.5, Number.isFinite(wingspan) ? wingspan : 12);
-    const hOverB = Math.max(0, agl) / b;
-    const groundEffectFactor = clamp(
-      Math.sqrt(clamp((1 - phi) / 0.55, 0, 1)) * (1 - smoothstep(1.2, 2.5, hOverB)),
-      0,
-      1
-    );
+    const groundEffectFactor = groundProximity(agl, wingspan);
 
     // Flanking canyon wall heights at ±75m (and ±135m for wide gorges) along X & Z axes
     const flankNear = 75;
@@ -1799,7 +2993,8 @@ export class TerrainField {
     forwardDir: Vec3,
     samples = 24,
     stepMeters = 35,
-    submerged = false
+    submerged = false,
+    waveTime?: number
   ): number[] {
     const count = Math.max(1, Math.floor(samples));
     const step = Math.max(1, stepMeters);
@@ -1810,15 +3005,21 @@ export class TerrainField {
     const dirZ = horizLen > 1e-6 ? fzRaw / horizLen : -1;
 
     const out = new Array<number>(count);
+    const ocean = !submerged && waveTime !== undefined && this.config.maxRelief > .001 &&
+      (this.config.biome === 'saturnia_spires' || this.config.biome === 'orrery_lab');
+    let peaks = 0;
     for (let i = 0; i < count; i++) {
       const dist = (i + 1) * step;
       const sx = pos.x + dirX * dist;
       const sz = pos.z + dirZ * dist;
       const h = this.heightAt(sx, sz);
       const wl = this.waterHeightAt(sx, sz);
-      const surface = !submerged && wl > -900 ? Math.max(h, wl) : h;
+      const face = ocean ? coastalSurface(this, sx, sz, waveTime, h, wl)?.height ?? h : wl;
+      const surface = !submerged && wl > -900 ? Math.max(h, face) : h;
       out[i] = surface - pos.y;
+      if (i < 5 && out[i] > 2 && Math.max(h, wl) <= pos.y + 2) peaks |= 1 << i;
     }
+    if (peaks) wavePeaks.set(out, peaks);
     return out;
   }
 }

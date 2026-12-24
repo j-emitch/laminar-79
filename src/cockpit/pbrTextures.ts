@@ -23,6 +23,34 @@ export type CwpLampKey =
   | 'ridge'
   | 'sling';
 
+export interface EngravedPlacardSpec {
+  title: string;
+  subtext?: string;
+  accentHex?: string;
+  width?: number;
+  height?: number;
+  borderTint?: string;
+  seed?: number;
+}
+
+export type InstrumentPlacardKey =
+  | 'ias'
+  | 'energy'
+  | 'aoa'
+  | 'blc'
+  | 'karman'
+  | 'sasLaw'
+  | 'coandaHalo'
+  | 'rotorTach'
+  | 'drift'
+  | 'mhdFlux'
+  | 'sculptor'
+  | 'shockCone'
+  | 'hydrofoil'
+  | 'blcManifold'
+  | 'karmanBar'
+  | 'chronosBadge';
+
 export interface CockpitPbrLibrary {
   brushedAluminum: PbrMaterialMaps;
   stitchedLeather: PbrMaterialMaps;
@@ -41,9 +69,12 @@ export interface CockpitPbrLibrary {
   vhfRxLamp: LampTexturePair;
   leftControlRailPlacard: THREE.CanvasTexture;
   rightControlRailPlacard: THREE.CanvasTexture;
+  placardRoughnessMap: THREE.CanvasTexture;
+  engravedPlacards: Record<InstrumentPlacardKey, THREE.CanvasTexture>;
 }
 
 let cachedLibrary: CockpitPbrLibrary | null = null;
+const cachedEngravedPlacards = new Map<string, THREE.CanvasTexture>();
 
 /** Fast deterministic PRNG (Mulberry32) for repeatable procedural grain. */
 function makeRng(seed: number): () => number {
@@ -1176,9 +1207,9 @@ function buildSplitLegendLampPair(
     // Faint etched dead-front legend visible softly when unlit
     dCtx.textAlign = 'center';
     dCtx.textBaseline = 'middle';
-    dCtx.fillStyle = 'rgba(165, 174, 188, 0.24)';
-    dCtx.font = 'bold 42px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText(topLabel, w * 0.5, 46);
+    dCtx.fillStyle = '#68778b';
+    dCtx.font = 'bold 76px monospace';
+    dCtx.fillText(topLabel, w * 0.5, 46, 232);
     dCtx.font = 'bold 21px ui-monospace, SFMono-Regular, monospace';
     dCtx.fillStyle = 'rgba(148, 158, 174, 0.20)';
     dCtx.fillText(subLabel, w * 0.5, 101);
@@ -1211,10 +1242,10 @@ function buildSplitLegendLampPair(
     eCtx.textAlign = 'center';
     eCtx.textBaseline = 'middle';
     eCtx.shadowColor = litColorHex;
-    eCtx.shadowBlur = 10;
+    eCtx.shadowBlur = 4;
     eCtx.fillStyle = litAccentHex;
-    eCtx.font = 'bold 42px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText(topLabel, w * 0.5, 46);
+    eCtx.font = 'bold 76px monospace';
+    eCtx.fillText(topLabel, w * 0.5, 46, 232);
 
     // Illuminated lower split-legend sub-tag
     eCtx.shadowBlur = 6;
@@ -1315,7 +1346,7 @@ function drawSevenSegmentText(
 }
 
 /**
- * 14. Tactile 1979 Aviation VHF Headset Radio Stack Faceplate (`243.00 CHORUS // 121.50 GRD`).
+ * 14. Tactile 1979 Aviation VHF Headset Radio Stack Faceplate (`243.00 WING // 121.50 GRD`).
  */
 function buildVhfRadioFaceplate(): LampTexturePair {
   const w = 512;
@@ -1341,17 +1372,29 @@ function buildVhfRadioFaceplate(): LampTexturePair {
     dCtx.lineWidth = 4;
     dCtx.strokeRect(4, 4, w - 8, h - 8);
 
-    // Header label bar
-    dCtx.fillStyle = '#1b202c';
-    dCtx.fillRect(10, 10, w - 20, 28);
-    dCtx.fillStyle = '#d6d0bc';
-    dCtx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
-    dCtx.textAlign = 'left';
-    dCtx.textBaseline = 'middle';
-    dCtx.fillText('VHF COMM-1 // HEADSET', 22, 24);
-    dCtx.textAlign = 'right';
-    dCtx.fillStyle = '#e2b652';
-    dCtx.fillText('UHF-MIL 79', w - 22, 24);
+    // Both ends of the crew rocker are identified above the dial,
+    // with the same warm/cool distinction as the thumb piping.
+    const stencil = (ctx: CanvasRenderingContext2D) => {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 44px monospace';
+      ctx.fillStyle = '#ffcb72';
+      ctx.fillText('R CALL', 138, 27);
+      ctx.fillStyle = '#a2d5ff';
+      ctx.fillText('` TAIL', 367, 27);
+      ctx.fillStyle = '#f6ead6';
+      ctx.font = 'bold 32px monospace';
+      ctx.fillText('VOL', 78, 234);
+      ctx.fillText('SQ', 194, 234);
+      ctx.fillText('ICS', 322, 234);
+      ctx.fillText('GRD', 424, 234);
+      ctx.fillStyle = '#ffd27a';
+      ctx.font = 'bold 37px monospace';
+      ctx.fillText('WING', 276, 81);
+      ctx.fillStyle = '#dea958';
+      ctx.fillText('GUARD', 276, 136);
+    };
+    stencil(dCtx);
 
     // Recessed smoked-amber LED frequency window
     const winX = 20;
@@ -1369,19 +1412,8 @@ function buildVhfRadioFaceplate(): LampTexturePair {
     dCtx.fillRect(winX + 10, winY + 62, winW - 20, 1.5);
 
     // Active 7-segment 243.00 CHORUS + Standby 121.50 GRD on diffuse
-    drawSevenSegmentText(dCtx, '243.00', winX + 16, winY + 12, 22, 40, 4.2, '#ffb638', '#221409');
-    dCtx.textAlign = 'right';
-    dCtx.fillStyle = '#ffd27a';
-    dCtx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('CHORUS', winX + winW - 14, winY + 26);
-    dCtx.fillStyle = '#8ad8eb';
-    dCtx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('ACT MHz', winX + winW - 14, winY + 46);
-
-    drawSevenSegmentText(dCtx, '121.50', winX + 16, winY + 72, 16, 30, 3.2, '#d88c28', '#1d1208');
-    dCtx.fillStyle = '#d4a652';
-    dCtx.font = 'bold 15px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('121.50 GRD', winX + winW - 14, winY + 89);
+    drawSevenSegmentText(dCtx, '243.00', winX + 12, winY + 12, 22, 40, 4.2, '#ffb638', '#221409');
+    drawSevenSegmentText(dCtx, '121.50', winX + 12, winY + 72, 16, 30, 3.2, '#d88c28', '#1d1208');
 
     // Right-side RX lamp bay frame & stencil
     dCtx.fillStyle = '#090b10';
@@ -1394,15 +1426,6 @@ function buildVhfRadioFaceplate(): LampTexturePair {
     dCtx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
     dCtx.fillText('HEADSET', 433, 66);
     dCtx.fillText('SQ / MON', 433, 148);
-
-    // Bottom rotary knob & switch legend strip
-    dCtx.fillStyle = '#d6d0bc';
-    dCtx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-    dCtx.fillText('VOL', 78, 236);
-    dCtx.fillText('SQUELCH', 194, 236);
-    dCtx.fillText('INTERCOM', 322, 236);
-    dCtx.fillStyle = '#e5b850';
-    dCtx.fillText('GUARD', 436, 236);
 
     // Dial tick arcs around VOL & SQUELCH positions
     dCtx.strokeStyle = 'rgba(216, 210, 190, 0.55)';
@@ -1419,36 +1442,15 @@ function buildVhfRadioFaceplate(): LampTexturePair {
 
     drawCornerRivets(dCtx, w, h, 14, 4.5);
 
-    // --- Emissive map: ONLY the warm amber 7-segment LEDs & faint backlit tags ---
+    // Backlight the same switch engravings and frequency windows.
     eCtx.fillStyle = '#000000';
     eCtx.fillRect(0, 0, w, h);
-
+    stencil(eCtx);
     eCtx.shadowColor = '#ff9d1c';
-    eCtx.shadowBlur = 9;
-    drawSevenSegmentText(eCtx, '243.00', winX + 16, winY + 12, 22, 40, 4.2, '#ffbe42', '#0b0502');
     eCtx.shadowBlur = 5;
-    drawSevenSegmentText(eCtx, '121.50', winX + 16, winY + 72, 16, 30, 3.2, '#db8c24', '#080401');
-
-    eCtx.textAlign = 'right';
-    eCtx.textBaseline = 'middle';
-    eCtx.fillStyle = '#ffca66';
-    eCtx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('CHORUS', winX + winW - 14, winY + 26);
-    eCtx.fillStyle = '#5edef0';
-    eCtx.font = 'bold 12px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('ACT MHz', winX + winW - 14, winY + 46);
-    eCtx.fillStyle = '#d49636';
-    eCtx.font = 'bold 15px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('121.50 GRD', winX + winW - 14, winY + 89);
-
-    // Subtle edge-lit amber panel labels
-    eCtx.shadowBlur = 0;
-    eCtx.textAlign = 'center';
-    eCtx.fillStyle = 'rgba(218, 178, 110, 0.28)';
-    eCtx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-    eCtx.fillText('VOL', 78, 236);
-    eCtx.fillText('SQUELCH', 194, 236);
-    eCtx.fillText('INTERCOM', 322, 236);
+    drawSevenSegmentText(eCtx, '243.00', winX + 12, winY + 12, 22, 40, 4.2, '#ffbe42', '#0b0502');
+    eCtx.shadowBlur = 3;
+    drawSevenSegmentText(eCtx, '121.50', winX + 12, winY + 72, 16, 30, 3.2, '#db8c24', '#080401');
   }
 
   return {
@@ -1524,14 +1526,12 @@ function buildControlRailPlacard(segments: Array<{ label: string; keys: string }
       const isCompact = count >= 6;
       ctx.textAlign = 'center';
       ctx.fillStyle = '#c8d6e4';
-      ctx.font = isCompact
-        ? 'bold 21px ui-monospace, SFMono-Regular, monospace'
-        : 'bold 24px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(seg.label, cx, 42);
+      ctx.font = 'bold 39px monospace';
+      ctx.fillText(seg.label, cx, 39, cellW - 12);
 
       // Recessed etched key badge pill
       const badgeW = Math.min(cellW - 20, isCompact ? 116 : 158);
-      const badgeH = 38;
+      const badgeH = 46;
       const bx = cx - badgeW * 0.5;
       const by = 66;
       ctx.fillStyle = 'rgba(8, 11, 18, 0.85)';
@@ -1541,15 +1541,279 @@ function buildControlRailPlacard(segments: Array<{ label: string; keys: string }
       ctx.strokeRect(bx, by, badgeW, badgeH);
 
       ctx.fillStyle = '#ffe08a';
-      ctx.font = isCompact
-        ? 'bold 24px ui-monospace, SFMono-Regular, monospace'
-        : 'bold 27px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText(seg.keys, cx, by + badgeH * 0.5 + 1);
+      ctx.font = 'bold 42px monospace';
+      ctx.fillText(seg.keys, cx, by + badgeH * 0.5 + 1, badgeW - 6);
     }
 
     drawCornerRivets(ctx, w, h, 20, 5.5);
   }
   return finalizePlacardTexture(canvas);
+}
+
+/**
+ * 17. Disciplined Satin-Matte Anodized Placard Roughness Map (zero white specular bloom blowout).
+ * Center ~0.62 satin-matte, hairline brushing variation, subtly burnished ~0.46 perimeter edge wear.
+ */
+function buildPlacardRoughnessMap(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const rand = makeRng(197917);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Base ~0.62 roughness (158 / 255)
+    ctx.fillStyle = 'rgb(158, 158, 158)';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle burnished satin edge wear (~0.46 roughness) along chamfer perimeter
+    ctx.strokeStyle = 'rgb(118, 118, 118)';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+
+    // Fine horizontal hairline brushing roughness modulation
+    for (let i = 0; i < 240; i++) {
+      const x = rand() * w;
+      const y = rand() * h;
+      const len = 18 + rand() * 88;
+      const v = rand() > 0.5 ? 140 : 178;
+      ctx.fillStyle = `rgba(${v}, ${v}, ${v}, 0.35)`;
+      ctx.fillRect(x, y, len, 1.2);
+    }
+
+    // Light thumb/handling wear patches near corners
+    for (const [cx, cy] of [
+      [18, 18],
+      [w - 18, 18],
+      [18, h - 18],
+      [w - 18, h - 18],
+    ]) {
+      const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, 22);
+      g.addColorStop(0, 'rgba(122, 122, 122, 0.45)');
+      g.addColorStop(1, 'rgba(158, 158, 158, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(cx - 24, cy - 24, 48, 48);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 18. Warm Amber-Etched Engraved Cockpit Bezel Placard Decal Texture Helper.
+ * Cached by spec key so repeated calls across tiers/rebuilds are zero-cost.
+ * Disciplined mid-value metallic palette ensures crisp readability with zero bloom blowout.
+ */
+export function createEngravedPlacardTexture(spec: EngravedPlacardSpec): THREE.CanvasTexture {
+  const w = spec.width ?? 256;
+  const h = spec.height ?? 80;
+  const accentHex = spec.accentHex ?? '#e0b058';
+  const borderTint = spec.borderTint ?? '#8b7752';
+  const subtext = spec.subtext ?? '';
+  const seed = spec.seed ?? (197918 + spec.title.length * 131 + subtext.length * 17);
+  const cacheKey = `${w}x${h}|${spec.title}|${subtext}|${accentHex}|${borderTint}|${seed}`;
+  const existing = cachedEngravedPlacards.get(cacheKey);
+  if (existing) return existing;
+
+  const rand = makeRng(seed);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Dark anodized bronze-slate brushed plate
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+    bgGrad.addColorStop(0, '#1a1715');
+    bgGrad.addColorStop(0.5, '#121011');
+    bgGrad.addColorStop(1, '#0c0b0e');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle horizontal brushed metallic grain
+    for (let i = 0; i < Math.round((w * h) / 70); i++) {
+      const x = rand() * w;
+      const y = rand() * h;
+      const len = 18 + rand() * (w * 0.42);
+      ctx.fillStyle = rand() > 0.48 ? 'rgba(218, 196, 152, 0.045)' : 'rgba(6, 5, 8, 0.12)';
+      ctx.fillRect(x, y, len, 1);
+    }
+
+    // Subtle edge-wear metallic scuff specks along bezel rim
+    for (let i = 0; i < 28; i++) {
+      const onVert = rand() > 0.5;
+      const sx = onVert ? (rand() > 0.5 ? 2 + rand() * 5 : w - 7 + rand() * 5) : 6 + rand() * (w - 12);
+      const sy = onVert ? 6 + rand() * (h - 12) : (rand() > 0.5 ? 2 + rand() * 4 : h - 6 + rand() * 4);
+      ctx.fillStyle = 'rgba(186, 162, 118, 0.16)';
+      ctx.fillRect(sx, sy, 2 + rand() * 4, 1.2);
+    }
+
+    // Milled metallic outer border + recessed warm-amber inner hairline groove
+    ctx.strokeStyle = borderTint;
+    ctx.lineWidth = Math.max(2, h * 0.035);
+    ctx.strokeRect(2.5, 2.5, w - 5, h - 5);
+
+    ctx.strokeStyle = accentHex;
+    ctx.globalAlpha = 0.42;
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(8, 8, w - 16, h - 16);
+    ctx.globalAlpha = 1;
+
+    // Corner machined micro-rivets
+    const rivetInset = Math.max(9, Math.min(13, h * 0.18));
+    const rivetRad = Math.max(2.2, Math.min(3.4, h * 0.046));
+    drawCornerRivets(ctx, w, h, rivetInset, rivetRad);
+
+    // Crisp engraved warm-amber typography with subtle dark recessed drop offset
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const hasSub = subtext.length > 0;
+    const titleSize = Math.round(hasSub ? h * 0.34 : h * 0.43);
+    const titleY = hasSub ? h * 0.38 : h * 0.51;
+
+    ctx.font = `bold ${titleSize}px ui-monospace, SFMono-Regular, monospace`;
+    ctx.fillStyle = 'rgba(4, 3, 5, 0.85)';
+    ctx.fillText(spec.title, w * 0.5 + 1.2, titleY + 1.4);
+    ctx.fillStyle = accentHex;
+    ctx.fillText(spec.title, w * 0.5, titleY);
+
+    if (hasSub) {
+      const subSize = Math.round(h * 0.2);
+      ctx.font = `bold ${subSize}px ui-monospace, SFMono-Regular, monospace`;
+      ctx.fillStyle = 'rgba(4, 3, 5, 0.82)';
+      ctx.fillText(subtext, w * 0.5 + 1, h * 0.72 + 1);
+      ctx.fillStyle = '#b4a88e';
+      ctx.fillText(subtext, w * 0.5, h * 0.72);
+    }
+  }
+
+  const tex = finalizePlacardTexture(canvas);
+  cachedEngravedPlacards.set(cacheKey, tex);
+  return tex;
+}
+
+function buildInstrumentPlacards(): Record<InstrumentPlacardKey, THREE.CanvasTexture> {
+  return {
+    ias: createEngravedPlacardTexture({
+      title: 'IAS · MACH',
+      subtext: 'VMO 250 / M 0.82',
+      accentHex: '#e0b058',
+      borderTint: '#8e7a56',
+      seed: 197931,
+    }),
+    energy: createEngravedPlacardTexture({
+      title: 'dE/dt · SEAT G',
+      subtext: 'PK-G TELLTALE',
+      accentHex: '#e0b058',
+      borderTint: '#8e7a56',
+      seed: 197932,
+    }),
+    aoa: createEngravedPlacardTexture({
+      title: 'AOA VANE',
+      subtext: 'STALL > 15°',
+      accentHex: '#d8a64c',
+      borderTint: '#847254',
+      seed: 197933,
+    }),
+    blc: createEngravedPlacardTexture({
+      title: 'BLC SUCT',
+      subtext: 'Δα +1.8° · PUMP',
+      accentHex: '#d8a64c',
+      borderTint: '#7a887c',
+      seed: 197934,
+    }),
+    karman: createEngravedPlacardTexture({
+      title: 'KARMAN BARO',
+      subtext: '1013 → VAC',
+      accentHex: '#e2b65c',
+      borderTint: '#8c7a58',
+      seed: 197935,
+    }),
+    sasLaw: createEngravedPlacardTexture({
+      title: 'SAS · LAW',
+      subtext: 'HOLD / DIR',
+      accentHex: '#d8a850',
+      borderTint: '#80745c',
+      seed: 197936,
+    }),
+    coandaHalo: createEngravedPlacardTexture({
+      title: '8-SEC COANDA',
+      subtext: 'RIM ATTACH',
+      accentHex: '#dfae54',
+      borderTint: '#88728a',
+      seed: 197941,
+    }),
+    rotorTach: createEngravedPlacardTexture({
+      title: 'ROTOR · GYRO',
+      subtext: 'RPM / PRECESS',
+      accentHex: '#dfae54',
+      borderTint: '#8c7890',
+      seed: 197942,
+    }),
+    drift: createEngravedPlacardTexture({
+      title: 'DRIFT Q / E',
+      subtext: 'HOLONOMIC',
+      accentHex: '#e0b058',
+      borderTint: '#807090',
+      seed: 197943,
+    }),
+    mhdFlux: createEngravedPlacardTexture({
+      title: 'MHD · LORENTZ',
+      subtext: 'ΔCDi CANCEL',
+      accentHex: '#e2b254',
+      borderTint: '#a08446',
+      seed: 197951,
+    }),
+    sculptor: createEngravedPlacardTexture({
+      title: 'SCULPTOR COIL',
+      subtext: 'SPACE · RING',
+      accentHex: '#e2b254',
+      borderTint: '#a08446',
+      seed: 197952,
+    }),
+    shockCone: createEngravedPlacardTexture({
+      title: 'MACH · SHOCK',
+      subtext: 'OBLIQUE CONE',
+      accentHex: '#e2b458',
+      borderTint: '#4f8c76',
+      seed: 197961,
+    }),
+    hydrofoil: createEngravedPlacardTexture({
+      title: 'HYDROFOIL',
+      subtext: 'WATER TRIM',
+      accentHex: '#e2b458',
+      borderTint: '#488886',
+      seed: 197962,
+    }),
+    blcManifold: createEngravedPlacardTexture({
+      title: 'BLC 4-STAGE',
+      subtext: 'SUCT MANIFOLD',
+      accentHex: '#e0b056',
+      borderTint: '#4f8c76',
+      seed: 197963,
+    }),
+    karmanBar: createEngravedPlacardTexture({
+      title: 'KARMAN ALT',
+      subtext: 'EXO BREAKOUT',
+      accentHex: '#e2b458',
+      borderTint: '#8c7e4e',
+      seed: 197964,
+    }),
+    chronosBadge: createEngravedPlacardTexture({
+      title: 'CHRONOS-X',
+      subtext: 'WVR-04 · 1979',
+      accentHex: '#e4b85e',
+      borderTint: '#4b9278',
+      width: 320,
+      height: 76,
+      seed: 197965,
+    }),
+  };
 }
 
 /**
@@ -1588,7 +1852,41 @@ export function getCockpitPbrMaps(): CockpitPbrLibrary {
         { label: 'SAS', keys: 'H' },
         { label: 'HGR', keys: 'ESC' },
       ]),
+      placardRoughnessMap: buildPlacardRoughnessMap(),
+      engravedPlacards: buildInstrumentPlacards(),
     };
   }
   return cachedLibrary;
+}
+
+/**
+ * Disposes every cached procedural cockpit PBR texture (including nested lamp pairs,
+ * material map bundles, and engraved placard cache) and resets the singleton so the
+ * next `getCockpitPbrMaps()` call regenerates textures cleanly.
+ */
+export function disposeCockpitPbrMaps(): void {
+  const textures = new Set<THREE.Texture>();
+  const collect = (value: unknown): void => {
+    if (!value || typeof value !== 'object') return;
+    if (value instanceof THREE.Texture) {
+      textures.add(value);
+      return;
+    }
+    if (value instanceof Map) {
+      for (const entry of value.values()) collect(entry);
+      return;
+    }
+    for (const entry of Object.values(value as Record<string, unknown>)) {
+      collect(entry);
+    }
+  };
+  if (cachedLibrary) {
+    collect(cachedLibrary);
+    cachedLibrary = null;
+  }
+  collect(cachedEngravedPlacards);
+  cachedEngravedPlacards.clear();
+  for (const tex of textures) {
+    tex.dispose();
+  }
 }

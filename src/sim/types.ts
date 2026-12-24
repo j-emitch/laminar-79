@@ -1,4 +1,4 @@
-import type { FlightEnergy } from './flightEnergy';
+import type { FlightReceipt } from './flightEnergy';
 import type { FlightState } from './flightMastery';
 import type { Quat, Vec3 } from './math';
 import type { AeroelasticWingState } from './aeroelastic';
@@ -54,11 +54,16 @@ export type {
   GravitySample,
 };
 
-export type CraftTierId = 'sol_drifter' | 'velvet_saucer' | 'stardust';
+export type CraftTierId = 'sol_drifter' | 'velvet_saucer' | 'stardust' | 'chronos_dart';
 export type SurfaceWakeKind = 'none' | 'water' | 'snow' | 'sand' | 'foliage';
 export type FlightLawMode = 'SAS' | 'TRIM_HOLD' | 'DIRECT';
 
 export interface RawKeyState {
+  /** RCS lever deflections (right, up, forward). Only used in a passage. */
+  jets?: Vec3;
+  meteredPitch?: boolean; // Pilot just selected a fixed-duration pitch stroke
+  finePitch?: boolean; // Pilot-selected short travel on a manual Stardust stroke
+  fineRoll?: boolean;
   pitchUp: boolean;
   pitchDown: boolean;
   rollLeft: boolean;
@@ -79,9 +84,17 @@ export interface RawKeyState {
   trimUp?: boolean; // T: roll the pitch-trim wheel nose-up (held)
   trimDown?: boolean; // G: roll the pitch-trim wheel nose-down (held)
   trimReset?: boolean; // B: auto-level / re-trim for level laminar flight (edge)
+  pilotBrace?: boolean; // U: active AGSM anti-G straining maneuver brace (held)
+  mountToggle?: boolean; // O: mount/dismount parked craft (edge)
+  deployHoverboard?: boolean; // 4: deploy amphibious hoverboard speeder (edge)
+  deployWindsurf?: boolean; // 5: deploy amphibious hydro-foil/mag-skate windsurfer (edge)
+  toggleSpeederCam?: boolean; // 6: toggle speeder camera mode (edge)
 }
 
 export interface ControlState {
+  pitchCommand?: number; // signed requested pressure before the stick springs back
+  meteredPitch?: boolean; // One-shot announcement to the instructor
+  shortThrow?: boolean; // Current manual O pressure, for instruction selection
   pitch: number; // -1 (nose down) .. +1 (nose up)
   roll: number; // -1 (roll left) .. +1 (roll right)
   yaw: number; // -1 (yaw left / slide left) .. +1 (yaw right / slide right)
@@ -123,6 +136,7 @@ export interface CraftUpgrades {
   counterRotatingRotor: boolean; // T2: cancels Avrocar gyroscopic precession
   harmonicCapacitor: boolean; // Faster disc recharge + stronger beat overdrive
   vortexSculptor: boolean; // Stronger trailing wake & sculpted rings
+  laminarBoundaryPump?: boolean; // Active boundary-layer suction: +1.8 deg AoA separation delay & -10% parasitic drag
 }
 
 export interface FlowSample {
@@ -132,6 +146,7 @@ export interface FlowSample {
   shearProximity: number; // 0..1 proximity to a disco shear floor boundary
   shearDeltaU: number; // Wind-speed jump across nearest shear layer (m/s)
   thermalUpdraft: number; // Local upward thermal velocity (m/s)
+  foreignWake?: Vec3; // Signed sum of other aircraft’s trailing filaments, excluding rings (m/s)
   wakeUpwash: number; // Positive when riding outboard vortex upwash (goose-formation)
   wakeCoreHazard: number; // 0..1 when inside a rival's spinning vortex core
   wakeOwnerId: string | null; // Owner of strongest influencing wake
@@ -168,6 +183,7 @@ export interface ShearLayerDef {
   centerX: number;
   centerZ: number;
   phaseOffset: number;
+  billows?: { crestZ: number; wavelength: number; depth: number; peak: number; span: number };
 }
 
 export interface ThermalColumnDef {
@@ -192,7 +208,7 @@ export interface AircraftAeroTelemetry {
   stallMargin: number; // 0..1 (1 = deep laminar, 0 = stalled)
   buffet: number; // 0..1 stall buffet vibration
   gLoad: number; // Signed hull proper acceleration in standard g
-  energyBudget?: FlightEnergy; // Available after the first integrated step
+  energyBudget?: FlightReceipt; // Available after the first integrated step
   specificEnergy: number; // h + V^2 / (2g) (m)
   energyRate: number; // dE/dt (m/s) — positive during dynamic soaring / upwash!
   laminarFlowScore: number; // 0..1 instantaneous flow harmony metric
@@ -289,6 +305,30 @@ export interface AircraftAeroTelemetry {
   binaryTidalStrength?: number; // 0..1 competing multi-body gravitational gradient intensity
   dominantBodyCircularSpeed?: number; // m/s local circular orbital speed around dominant moon
   slingshotChain?: number; // 0..4 consecutive chained orbital slingshots (escalates on binary body hops!)
+  // --- Reentry, Karman interface, AGSM physiology, flow chain & Chronos-X waverider telemetry ---
+  reentryHeatFactor?: number; // 0..1 normalized atmospheric reentry thermal heating
+  maxQFactor?: number; // 0..1 normalized Max-Q structural load
+  karmanFraction?: number; // 0..1+ altitude fraction toward effective Karman orbital interface
+  agsmActive?: boolean; // True while active AGSM anti-G straining maneuver brace (KeyU) is engaged
+  pilotStamina?: number; // 0..1 pilot muscular stamina reserve for AGSM bracing
+  pilotHeartRateBpm?: number; // Pilot heart rate (bpm) driven by G-load, adrenaline & exertion
+  pilotBreathRateHz?: number; // Pilot respiration cycle frequency (Hz)
+  pilotThermalStress?: number; // 0..1 cockpit/reentry pilot thermal stress load
+  flowChainRank?: number; // 0..10 active chained skill rank
+  flowChainTimer?: number; // Seconds remaining before active flow chain decays
+  lastSkillSequence?: string; // Compact readout of the latest chained skill sequence
+  suctionPumpActive?: boolean; // True when boundary-layer suction pump upgrade is actively bleeding flow
+  shockCompression?: number; // 0..1 Chronos-X shock-wave compression lift factor
+  hydrofoilTrim?: number; // 0..1 Chronos-X active hydrofoil water-skimming trim
+  boundaryLayerSuction?: number; // 0..1 live boundary-layer suction intensity
+  timingGrade?: '' | 'CLEAN' | 'PERFECT'; // Timing-grade cue for skill maneuvers
+  atmosphereLayer?: 'TROPOSPHERE' | 'STRATOSPHERE' | 'MESOSPHERE' | 'EXOSPHERE'; // Active atmospheric stratum
+  entryCorridor?: 'OPTIMAL' | 'STEEP' | 'SHALLOW'; // Atmospheric re-entry corridor status
+  breakoutDeltaVMs?: number; // Estimated delta-V (m/s) toward orbital breakout
+  motorSteadiness?: number; // 0..1 pilot control/motor steadiness metric
+  worldVolcanicFactor?: number; // 0..1 active world volcanic intensity factor
+  worldAuroraFactor?: number; // 0..1 active world polar aurora intensity factor
+  nearArchThread?: boolean; // True when threading a real arch, bridge, or gap passage
 }
 
 export interface AircraftState {
@@ -471,6 +511,7 @@ export interface SimSignals {
   playerOberthMultiplier?: number; // 1.0..2.2 live Oberth burn multiplier
   playerTidalSaddle?: number; // 0..1 micro-G / zero-G tidal saddle pocket intensity
   playerSlingshotChain?: number; // 0..4 active chained binary slingshot count
+  vehicleMode?: 'aircraft' | 'hoverboard' | 'windsurf' | 'boarding';
 }
 
 export interface EncounterRuntimeState {

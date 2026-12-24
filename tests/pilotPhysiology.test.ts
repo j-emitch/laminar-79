@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DiscoSynthAudio } from '../src/audio/discoSynth';
+import { createHelmetVisor } from '../src/cockpit/helmetVisor';
+import { disposeCockpitPbrMaps } from '../src/cockpit/pbrTextures';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { flightOf } from '../src/sim/flightMastery';
@@ -238,16 +239,203 @@ describe('Item B — Two-Stage Visceral High-G Physiology & Ultra-High-G G-LOC B
     expect(rec.glocActive).toBe(false);
   });
 
-  it('7. HelmetVisor GLSL has strictly ascending smoothstep edges on new G-physiology blocks & DiscoSynthAudio keeps music OFF', () => {
-    const visorSrc = readFileSync(resolve(__dirname, '../src/cockpit/helmetVisor.ts'), 'utf8');
-    expect(visorSrc).toContain('uniform float uAdrenaline;');
-    expect(visorSrc).toContain('uniform float uBlackout;');
-    expect(visorSrc).toContain('uniform float uRedout;');
-    // Verify our newly added G-physiology smoothsteps strictly obey lo < hi
-    expect(visorSrc).toContain('smoothstep(0.74, 1.04, radOval)');
-    expect(visorSrc).toContain('smoothstep(0.45, 0.98, streakWave)');
-    expect(visorSrc).toContain('smoothstep(0.32, 1.08, radOval)');
-    expect(visorSrc).toContain('smoothstep(0.0, 0.85, radOval)');
+  it('7. HelmetVisor live ShaderMaterial has G-physiology uniforms, strictly ascending smoothstep edges, and DiscoSynthAudio keeps music OFF', () => {
+    const makeGradient = () => ({ addColorStop: vi.fn() });
+    const ctx = {
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      font: '12px monospace',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      lineWidth: 1,
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
+      arc: vi.fn(),
+      ellipse: vi.fn(),
+      rect: vi.fn(),
+      roundRect: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      clearRect: vi.fn(),
+      fillText: vi.fn(),
+      strokeText: vi.fn(),
+      measureText: (t: string) => ({ width: t.length * 6 }),
+      createLinearGradient: vi.fn(makeGradient),
+      createRadialGradient: vi.fn(makeGradient),
+      createPattern: vi.fn(() => null),
+      setLineDash: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      drawImage: vi.fn(),
+      putImageData: vi.fn(),
+      createImageData: (w: number, h: number) => ({
+        width: Math.max(1, w),
+        height: Math.max(1, h),
+        data: new Uint8ClampedArray(Math.max(1, w) * Math.max(1, h) * 4),
+      }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        width: Math.max(1, w),
+        height: Math.max(1, h),
+        data: new Uint8ClampedArray(Math.max(1, w) * Math.max(1, h) * 4),
+      }),
+    };
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        width: 256,
+        height: 256,
+        style: {},
+        getContext: () => ctx,
+      }),
+    });
+
+    const extractSmoothstepArgs = (glsl: string): Array<[string, string, string]> => {
+      const results: Array<[string, string, string]> = [];
+      const token = 'smoothstep(';
+      let idx = 0;
+      while ((idx = glsl.indexOf(token, idx)) !== -1) {
+        let pos = idx + token.length;
+        let depth = 1;
+        const args: string[] = [];
+        let start = pos;
+        while (pos < glsl.length && depth > 0) {
+          const ch = glsl[pos];
+          if (ch === '(') depth += 1;
+          else if (ch === ')') {
+            depth -= 1;
+            if (depth === 0) {
+              args.push(glsl.slice(start, pos).trim());
+              break;
+            }
+          } else if (ch === ',' && depth === 1) {
+            args.push(glsl.slice(start, pos).trim());
+            start = pos + 1;
+          }
+          pos += 1;
+        }
+        if (args.length === 3) {
+          results.push([args[0], args[1], args[2]]);
+        }
+        idx = pos + 1;
+      }
+      return results;
+    };
+
+    const visor = createHelmetVisor('sol_drifter');
+    try {
+      const helmetScene = visor.root.userData.helmetScene as THREE.Scene | undefined;
+      expect(helmetScene).toBeInstanceOf(THREE.Scene);
+      let visorMat: THREE.ShaderMaterial | null = null;
+      helmetScene!.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.material instanceof THREE.ShaderMaterial) {
+          visorMat = obj.material;
+        }
+      });
+      expect(visorMat).not.toBeNull();
+      const mat = visorMat!;
+      expect(mat.vertexShader.length).toBeGreaterThan(50);
+      expect(mat.fragmentShader.length).toBeGreaterThan(200);
+
+      for (const uniformName of [
+        'uAdrenaline',
+        'uGloc',
+        'uBlackout',
+        'uRedout',
+        'uTanHalfH',
+        'uTanHalfV',
+      ]) {
+        expect(mat.uniforms[uniformName], `uniform ${uniformName} present`).toBeDefined();
+        expect(mat.fragmentShader, `GLSL declares ${uniformName}`).toContain(
+          `uniform float ${uniformName};`
+        );
+      }
+
+      const calls = [
+        ...extractSmoothstepArgs(mat.vertexShader),
+        ...extractSmoothstepArgs(mat.fragmentShader),
+      ];
+      expect(calls.length).toBeGreaterThan(10);
+      let literalEdgePairs = 0;
+      for (const [loRaw, hiRaw, xExpr] of calls) {
+        const lo = Number(loRaw);
+        const hi = Number(hiRaw);
+        if (loRaw !== '' && hiRaw !== '' && Number.isFinite(lo) && Number.isFinite(hi)) {
+          literalEdgePairs += 1;
+          expect(lo, `smoothstep(${loRaw}, ${hiRaw}, ${xExpr}) must satisfy lo < hi`).toBeLessThan(hi);
+        }
+      }
+      expect(literalEdgePairs).toBeGreaterThan(10);
+
+      // Confirm live G-physiology uniform updates drive the shader material
+      const sim = new FluidSimEngine(1979);
+      sim.initWorld({
+        encounterId: 'visor_runtime_test',
+        title: 'Visor Test',
+        subtitle: '',
+        bpm: 120,
+        shearLayers: [],
+        thermals: [],
+        spawns: [
+          {
+            id: 'player',
+            name: 'Pilot',
+            isPlayer: true,
+            tier: 'sol_drifter',
+            upgrades: {
+              governorStripped: false,
+              counterRotatingRotor: false,
+              harmonicCapacitor: false,
+              vortexSculptor: false,
+            },
+            pos: vec3(0, 300, 0),
+            vel: vec3(0, 0, -60),
+          },
+        ],
+      });
+      const signals = sim.step({}, FIXED_DT);
+      const craft = sim.getPlayer()!;
+      craft.aero.adrenalineIntensity = 0.85;
+      craft.aero.blackoutFactor = 0.6;
+      craft.aero.redoutFactor = 0.45;
+      for (let i = 0; i < 40; i++) {
+        visor.update(craft, signals, 0.05);
+      }
+      expect(mat.uniforms.uAdrenaline.value).toBeGreaterThan(0.5);
+      expect(mat.uniforms.uBlackout.value).toBeGreaterThan(0.4);
+      expect(mat.uniforms.uRedout.value).toBeGreaterThan(0.3);
+
+      // Confirm G-physiology blocks contain live ascending radOval smoothsteps
+      for (const blockUniform of ['uAdrenaline', 'uRedout', 'uBlackout']) {
+        const blockStart = mat.fragmentShader.indexOf(`if (${blockUniform} >`);
+        expect(blockStart, `${blockUniform} shader block`).toBeGreaterThan(-1);
+        const blockCalls = extractSmoothstepArgs(
+          mat.fragmentShader.slice(blockStart, blockStart + 420)
+        );
+        const hasAscendingRadOval = blockCalls.some(
+          ([lo, hi, expr]) =>
+            expr === 'radOval' &&
+            Number.isFinite(Number(lo)) &&
+            Number.isFinite(Number(hi)) &&
+            Number(lo) < Number(hi)
+        );
+        expect(hasAscendingRadOval, `${blockUniform} ascending radOval smoothstep`).toBe(true);
+      }
+    } finally {
+      visor.dispose();
+      disposeCockpitPbrMaps();
+      vi.unstubAllGlobals();
+    }
 
     const audio = new DiscoSynthAudio();
     expect(audio.isMusicEnabled()).toBe(false);

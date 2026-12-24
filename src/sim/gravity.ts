@@ -138,6 +138,34 @@ function cloneSystem(sys: PlanetarySystemDef): PlanetarySystemDef {
   };
 }
 
+/** Per-body acceleration in m/s² for the integrator and optical markers.
+ * Keep the original squared separation when sampling the physical field. */
+export function bodyPullAtDistance(body: Readonly<OrbitingBodyDef>, r: number, r2 = r * r): number {
+  const eps = Math.max(1, body.softeningRadius, body.radius * 1.15);
+  const softDistSq = r2 + eps * eps;
+  const softDist = Math.sqrt(softDistSq);
+  const invDenom = 1 / (softDistSq * softDist); // (r^2 + eps^2)^(-3/2)
+
+  const mu = Math.max(0, body.mu);
+  const rawPullMag = r * mu * invDenom;
+
+  // Hill-sphere outer envelope: full pull inside 1.55x periapsisShellRadius,
+  // tapering smoothly to 0 at 2.45x periapsisShellRadius so spawn corridors
+  // feel pure planetary surface gravity before entering the planetoid's gravity well
+  const shellR = Math.max(body.radius * 1.5, body.periapsisShellRadius);
+  const hillInner = shellR * 1.55;
+  const hillOuter = shellR * 2.45;
+  const hillEnv = 1 - smoothstep(hillInner, hillOuter, r);
+
+  // Physical gravity-well saturation curve:
+  // Dense Singularity (Chronos-79) saturates smoothly around ~19.8 m/s^2 (~2.02g);
+  // Standard moonlets saturate smoothly around ~10.8 m/s^2 (~1.10g)
+  const isSingularity =
+    body.id === 'chronos_79' || (body.appearance === 'singularity_gold' && body.id !== 'kepler_b');
+  const maxBodyAccel = isSingularity ? 19.8 : 10.8;
+  return maxBodyAccel * Math.tanh(rawPullMag / maxBodyAccel) * hillEnv;
+}
+
 export class GravityField {
   public system: PlanetarySystemDef = getDefaultSystem();
   public bodies: OrbitingBodyRuntime[] = [];
@@ -189,8 +217,15 @@ export class GravityField {
    */
   public airDensity(altitudeY: number): number {
     const h = Math.max(0, Number.isFinite(altitudeY) ? altitudeY : 0);
-    const scaleH = Math.max(500, this.system.atmosphereScaleHeight);
-    return Math.max(0.01, this.system.seaLevelDensity) * Math.exp(-h / scaleH);
+    const scaleH =
+      Number.isFinite(this.system.atmosphereScaleHeight) && this.system.atmosphereScaleHeight > 0
+        ? Math.max(500, this.system.atmosphereScaleHeight)
+        : 8500;
+    const rho0 =
+      Number.isFinite(this.system.seaLevelDensity) && this.system.seaLevelDensity > 0
+        ? Math.max(0.01, this.system.seaLevelDensity)
+        : 1.225;
+    return rho0 * Math.exp(-h / scaleH);
   }
 
   /**
@@ -205,10 +240,17 @@ export class GravityField {
 
     // 1. Primary planet downward gravity with realistic inverse-square altitude falloff:
     //    g(y) = g_0 * (R / (R + y))^2
-    const R = Math.max(1000, this.system.planetRadiusMeters);
+    const R =
+      Number.isFinite(this.system.planetRadiusMeters) && this.system.planetRadiusMeters > 0
+        ? Math.max(1000, this.system.planetRadiusMeters)
+        : 6_371_000;
     const h = Math.max(0, py);
     const altRatio = R / (R + h);
-    const gPlanet = Math.max(0, this.system.surfaceGravity) * altRatio * altRatio;
+    const surfG =
+      Number.isFinite(this.system.surfaceGravity) && this.system.surfaceGravity >= 0
+        ? this.system.surfaceGravity
+        : STANDARD_GRAVITY;
+    const gPlanet = surfG * altRatio * altRatio;
 
     let ax = 0;
     let ay = -gPlanet;
@@ -239,29 +281,7 @@ export class GravityField {
       const r2 = dx * dx + dy * dy + dz * dz;
       const r = Math.sqrt(r2);
 
-      const eps = Math.max(1, body.softeningRadius, body.radius * 1.15);
-      const softDistSq = r2 + eps * eps;
-      const softDist = Math.sqrt(softDistSq);
-      const invDenom = 1 / (softDistSq * softDist); // (r^2 + eps^2)^(-3/2)
-
-      const mu = Math.max(0, body.mu);
-      const rawPullMag = r * mu * invDenom;
-
-      // Hill-sphere outer envelope: full pull inside 1.55x periapsisShellRadius,
-      // tapering smoothly to 0 at 2.45x periapsisShellRadius so spawn corridors
-      // feel pure planetary surface gravity before entering the planetoid's gravity well
-      const shellR = Math.max(body.radius * 1.5, body.periapsisShellRadius);
-      const hillInner = shellR * 1.55;
-      const hillOuter = shellR * 2.45;
-      const hillEnv = 1 - smoothstep(hillInner, hillOuter, r);
-
-      // Physical gravity-well saturation curve:
-      // Dense Singularity (Chronos-79) saturates smoothly around ~19.8 m/s^2 (~2.02g);
-      // Standard moonlets saturate smoothly around ~10.8 m/s^2 (~1.10g)
-      const isSingularity =
-        body.id === 'chronos_79' || (body.appearance === 'singularity_gold' && body.id !== 'kepler_b');
-      const maxBodyAccel = isSingularity ? 19.8 : 10.8;
-      const pullMag = maxBodyAccel * Math.tanh(rawPullMag / maxBodyAccel) * hillEnv;
+      const pullMag = bodyPullAtDistance(body, r, r2);
 
       if (r > 1e-6 && pullMag > 0) {
         const dirScale = pullMag / r;

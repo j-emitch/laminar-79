@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { finishSampling } from './sampling';
 import { clamp } from '../sim/math';
-import { REGION_RADIUS } from '../sim/passage';
+import { OUTER_EXTENT, OUTER_ROWS, swellScale } from '../sim/swell';
 import type { TerrainField } from '../sim/terrain';
 import { TERRAIN_CENTER_X, TERRAIN_CENTER_Z, TERRAIN_SPAN } from './environmentBuilders';
 
@@ -18,72 +18,240 @@ export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, wat
   return finishSampling(outerSteps(source, field, water));
 }
 
+let scratchPerimeterDx = new Float64Array(0);
+let scratchPerimeterDz = new Float64Array(0);
+
+function ensurePerimeterScratch(stride: number): void {
+  if (scratchPerimeterDx.length < stride) {
+    scratchPerimeterDx = new Float64Array(stride);
+    scratchPerimeterDz = new Float64Array(stride);
+  }
+}
+
+function computeTerrainNormalsAndSlope(
+  posArr: Float32Array,
+  normArr: Float32Array,
+  detailArr: Float32Array | null,
+  indexArr: Uint32Array,
+  vertCount: number,
+  preserveCount = 0
+): void {
+  normArr.fill(0, preserveCount * 3);
+  const idxLen = indexArr.length;
+  for (let i = 0; i < idxLen; i += 3) {
+    const ia = indexArr[i];
+    const ib = indexArr[i + 1];
+    const ic = indexArr[i + 2];
+    const a = ia * 3;
+    const b = ib * 3;
+    const c = ic * 3;
+
+    const pAx = posArr[a];
+    const pAy = posArr[a + 1];
+    const pAz = posArr[a + 2];
+
+    const cbX = posArr[c] - posArr[b];
+    const cbY = posArr[c + 1] - posArr[b + 1];
+    const cbZ = posArr[c + 2] - posArr[b + 2];
+
+    const abX = pAx - posArr[b];
+    const abY = pAy - posArr[b + 1];
+    const abZ = pAz - posArr[b + 2];
+
+    const nx = cbY * abZ - cbZ * abY;
+    const ny = cbZ * abX - cbX * abZ;
+    const nz = cbX * abY - cbY * abX;
+
+    if (ia >= preserveCount) {
+      normArr[a] += nx;
+      normArr[a + 1] += ny;
+      normArr[a + 2] += nz;
+    }
+    if (ib >= preserveCount) {
+      normArr[b] += nx;
+      normArr[b + 1] += ny;
+      normArr[b + 2] += nz;
+    }
+    if (ic >= preserveCount) {
+      normArr[c] += nx;
+      normArr[c + 1] += ny;
+      normArr[c + 2] += nz;
+    }
+  }
+
+  for (let i = preserveCount; i < vertCount; i++) {
+    const n3 = i * 3;
+    const nx = normArr[n3];
+    const ny = normArr[n3 + 1];
+    const nz = normArr[n3 + 2];
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    const invLen = len > 1e-12 ? 1 / len : 0;
+    const unitY = ny * invLen;
+    normArr[n3] = nx * invLen;
+    normArr[n3 + 1] = unitY;
+    normArr[n3 + 2] = nz * invLen;
+    if (detailArr) {
+      detailArr[i * 4 + 1] = 1 - unitY;
+    }
+  }
+}
+
 export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, water: boolean) {
   const geo = new THREE.BufferGeometry();
   const positions = source.getAttribute('position');
   const cols = Math.sqrt(positions.count);
   const side = cols - 1;
   const stride = 4 * side;
-  const rows = 80;
+  const innerBandRows = 92;
+  const outerBandRows = 12;
+  // Water rims must match swell.ts OUTER_ROWS linear spacing for exact CPU/GPU wave triangle intersection;
+  // land rims keep the dense two-band sampling across the expanded expedition perimeter.
+  const rows = water ? OUTER_ROWS : innerBandRows + outerBandRows;
   const count = stride * (rows + 1);
   const index = new Uint32Array(rows * stride * 6);
   const attrs: Record<string, THREE.BufferAttribute> = {};
-  for (const [name, attr] of Object.entries(source.attributes)) {
-    attrs[name] = new THREE.BufferAttribute(new Float32Array(count * attr.itemSize), attr.itemSize);
-    geo.setAttribute(name, attrs[name]);
+  const attrEntries = Object.entries(source.attributes);
+  for (let a = 0; a < attrEntries.length; a++) {
+    const [name, attr] = attrEntries[a];
+    const dst = new THREE.BufferAttribute(new Float32Array(count * attr.itemSize), attr.itemSize);
+    attrs[name] = dst;
+    geo.setAttribute(name, dst);
   }
 
-  for (let i = 0; i < stride; i++) {
-    const edge = perimeterIndex(i, cols);
-    for (const [name, attr] of Object.entries(attrs)) {
-      const input = source.getAttribute(name);
-      if (input instanceof THREE.BufferAttribute) attr.copyAt(i, input, edge);
+  // Copy perimeter row attribute-by-attribute via direct typed-array indexing.
+  for (let a = 0; a < attrEntries.length; a++) {
+    const [name, input] = attrEntries[a];
+    if (!(input instanceof THREE.BufferAttribute)) continue;
+    const dstArr = attrs[name].array as Float32Array;
+    const srcArr = input.array as Float32Array;
+    const itemSize = input.itemSize;
+    for (let i = 0; i < stride; i++) {
+      const srcOffset = perimeterIndex(i, cols) * itemSize;
+      const dstOffset = i * itemSize;
+      for (let c = 0; c < itemSize; c++) {
+        dstArr[dstOffset + c] = srcArr[srcOffset + c];
+      }
     }
   }
+
+  const posArr = attrs.position.array as Float32Array;
+  const swellArr = water ? (attrs.aSwell?.array as Float32Array | undefined) ?? null : null;
+  const signedDepthArr = water ? (attrs.aSignedDepth.array as Float32Array) : null;
+  const shoreDistArr = water ? (attrs.aShoreDist.array as Float32Array) : null;
+  const riverMaskArr = water ? (attrs.aRiverMask.array as Float32Array) : null;
+  const flowDirArr = water ? (attrs.aFlowDir.array as Float32Array) : null;
+  const biomeArr = !water ? (attrs.aBiome.array as Float32Array) : null;
+  const riverArr = !water ? (attrs.aRiver.array as Float32Array) : null;
+  const saltPlayaArr = !water ? (attrs.aSaltPlaya.array as Float32Array) : null;
+  const sunVisArr = !water ? (attrs.aSunVis.array as Float32Array) : null;
+  const detailArr = !water ? (attrs.aDetail.array as Float32Array) : null;
+
+  ensurePerimeterScratch(stride);
+  const baseDx = scratchPerimeterDx;
+  const baseDz = scratchPerimeterDz;
+  for (let i = 0; i < stride; i++) {
+    const i3 = i * 3;
+    baseDx[i] = posArr[i3] - TERRAIN_CENTER_X;
+    baseDz[i] = posArr[i3 + 2] - TERRAIN_CENTER_Z;
+  }
+
   const waterLevel = field.config.waterLevel ?? -999;
-  const extent = REGION_RADIUS + 2450; // beyond full shader haze even at the south rim
+  const extent = OUTER_EXTENT; // beyond full shader haze even at the expanded south rim
   const half = TERRAIN_SPAN / 2;
+  const invHalf = 1 / half;
+  const denseLimit = OUTER_EXTENT - 2370; // REGION_RADIUS + 80
+  const innerStep = (denseLimit - half) / innerBandRows;
+  const outerStep = (extent - denseLimit) / outerBandRows;
+  const waterStep = (extent - half) / OUTER_ROWS;
+  const baseAltitude = field.config.baseAltitude;
+  const invMaxRelief = field.config.maxRelief !== 0 ? 1 / field.config.maxRelief : 0;
+
   let cursor = 0;
   for (let row = 1; row <= rows; row++) {
     yield;
-    const scale = 1 + (extent / half - 1) * row / rows;
+    const radius = water
+      ? half + waterStep * row
+      : row <= innerBandRows
+        ? half + innerStep * row
+        : denseLimit + outerStep * (row - innerBandRows);
+    const scale = radius * invHalf;
+    const rowBase = row * stride;
+    const prevRowBase = rowBase - stride;
+
     for (let i = 0; i < stride; i++) {
-      const k = row * stride + i;
-      const next = row * stride + (i + 1) % stride;
+      const k = rowBase + i;
+      const nextI = i + 1 === stride ? 0 : i + 1;
+      const next = rowBase + nextI;
+      const prevK = prevRowBase + i;
+      const prevNext = prevRowBase + nextI;
       index[cursor++] = k;
-      index[cursor++] = k - stride;
+      index[cursor++] = prevK;
       index[cursor++] = next;
       index[cursor++] = next;
-      index[cursor++] = k - stride;
-      index[cursor++] = next - stride;
-      const x = TERRAIN_CENTER_X + (attrs.position.getX(i) - TERRAIN_CENTER_X) * scale;
-      const z = TERRAIN_CENTER_Z + (attrs.position.getZ(i) - TERRAIN_CENTER_Z) * scale;
+      index[cursor++] = prevK;
+      index[cursor++] = prevNext;
+
+      const x = TERRAIN_CENTER_X + baseDx[i] * scale;
+      const z = TERRAIN_CENTER_Z + baseDz[i] * scale;
       const h = field.heightAt(x, z);
       const depth = waterLevel - h;
       const river = field.riverMaskAt(x, z);
-      attrs.position.setXYZ(k, x, water ? waterLevel : h, z);
+      const k3 = k * 3;
+      posArr[k3] = x;
+      posArr[k3 + 1] = water ? waterLevel : h;
+      posArr[k3 + 2] = z;
+
       if (water) {
-        attrs.aSignedDepth.setX(k, depth);
-        attrs.aShoreDist.setX(k, clamp(depth * 6, 0, 140));
-        attrs.aRiverMask.setX(k, river);
+        if (swellArr) swellArr[k] = swellScale(field, x, z, depth, river);
+        signedDepthArr![k] = depth;
+        shoreDistArr![k] = clamp(depth * 6, 0, 140);
+        riverMaskArr![k] = river;
         const dx = field.riverCenterX(z + 12) - field.riverCenterX(z - 12);
-        const length = Math.hypot(dx, 24);
-        attrs.aFlowDir.setXY(k, dx / length, 24 / length);
+        const invLen = 1 / Math.sqrt(dx * dx + 576);
+        const k2 = k * 2;
+        flowDirArr![k2] = dx * invLen;
+        flowDirArr![k2 + 1] = 24 * invLen;
       } else {
         const b = field.biomeWeightsAt(x, z);
-        attrs.aBiome.setXYZW(k, b.alpine, b.jungle, b.desert, b.ocean);
-        attrs.aRiver.setX(k, river);
-        attrs.aSaltPlaya.setX(k, field.saltPlayaMaskAt(x, z));
-        attrs.aSunVis.setX(k, 1);
-        attrs.aDetail.setXYZW(k, clamp((h - field.config.baseAltitude) / field.config.maxRelief, 0, 1), 0, 1, depth);
+        const k4 = k * 4;
+        biomeArr![k4] = b.alpine;
+        biomeArr![k4 + 1] = b.jungle;
+        biomeArr![k4 + 2] = b.desert;
+        biomeArr![k4 + 3] = b.ocean;
+        riverArr![k] = river;
+        saltPlayaArr![k] = field.saltPlayaMaskAt(x, z);
+        const fadeT = row < 4 ? row * 0.25 : 1;
+        const aoFade = fadeT * fadeT * (3 - 2 * fadeT);
+        const row0SunVis = sunVisArr![i];
+        const row0ValleyAo = detailArr![i * 4 + 2];
+        sunVisArr![k] = row0SunVis + (1 - row0SunVis) * aoFade;
+        detailArr![k4] = clamp((h - baseAltitude) * invMaxRelief, 0, 1);
+        detailArr![k4 + 1] = 0;
+        detailArr![k4 + 2] = row0ValleyAo + (1 - row0ValleyAo) * aoFade;
+        detailArr![k4 + 3] = depth;
       }
     }
   }
   geo.setIndex(new THREE.BufferAttribute(index, 1));
   if (!water) {
     yield;
-    geo.computeVertexNormals();
-    for (let i = 0; i < count; i++) attrs.aDetail.setY(i, 1 - attrs.normal.getY(i));
+    const hadSourceNormals = Boolean(attrs.normal);
+    let normAttr = attrs.normal;
+    if (!normAttr) {
+      normAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+      attrs.normal = normAttr;
+      geo.setAttribute('normal', normAttr);
+    }
+    computeTerrainNormalsAndSlope(
+      posArr,
+      normAttr.array as Float32Array,
+      detailArr,
+      index,
+      count,
+      hadSourceNormals ? stride : 0
+    );
+    normAttr.needsUpdate = true;
+    attrs.aDetail.needsUpdate = true;
   }
   geo.computeBoundingSphere();
   return geo;
@@ -92,6 +260,18 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
 export function outerTerrain(
   inner: THREE.Mesh, field: TerrainField, water: boolean, geo = outerGrid(inner.geometry, field, water)
 ): THREE.Mesh {
+  const mat = inner.material;
+  if (mat instanceof THREE.ShaderMaterial && mat.uniforms) {
+    if (mat.uniforms.uHasOuterTerrain) {
+      mat.uniforms.uHasOuterTerrain.value = 1.0;
+    }
+    if (mat.uniforms.uOuterExtent) {
+      mat.uniforms.uOuterExtent.value = OUTER_EXTENT;
+    }
+    if (mat.uniforms.uWorldCenterXZ?.value instanceof THREE.Vector2) {
+      mat.uniforms.uWorldCenterXZ.value.set(TERRAIN_CENTER_X, TERRAIN_CENTER_Z);
+    }
+  }
   const mesh = new THREE.Mesh(geo, inner.material);
   mesh.renderOrder = inner.renderOrder;
   return mesh;

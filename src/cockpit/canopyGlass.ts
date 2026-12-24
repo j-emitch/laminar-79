@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
+import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import type { AircraftState, CraftTierId, SimSignals } from '../sim/types';
 
@@ -36,6 +37,9 @@ const CANOPY_FRAG = /* glsl */ `
   uniform float uInCloud;
   uniform float uDirectSun;
   uniform float uHeatShimmer;
+  uniform float uReentryHeat;
+  uniform float uMachNumber;
+  uniform float uIcing;
   uniform float uTierStyle;
   uniform vec3 uSunDirLocal;
   uniform vec3 uSunColor;
@@ -105,23 +109,23 @@ const CANOPY_FRAG = /* glsl */ `
     // Fine crystal water micro-bead radius (~62% smaller than R6 0.175..0.30)
     float rad = 0.068 + rnd.y * 0.048;
 
-    float bead = smoothstep(rad, rad * 0.38, dist);
+    float bead = (1.0 - smoothstep(rad * 0.38, rad, dist));
     vec2 lensN = d / max(rad, 0.001);
     float rimZone = smoothstep(rad * 0.42, rad * 0.96, dist) * bead;
     // Ultra-thin dark upper refractive meniscus + subtle lower sunlit caustic edge
     float topShadow = smoothstep(0.08, 0.78, lensN.y) * rimZone;
-    float botCaustic = smoothstep(0.08, -0.80, lensN.y) * rimZone;
+    float botCaustic = (1.0 - smoothstep(-0.80, 0.08, lensN.y)) * rimZone;
     // Delicate upper-left pinpoint sky/sun optical sparkle
-    float pinGlint = smoothstep(rad * 0.38, rad * 0.08, length(d - vec2(-rad * 0.24, rad * 0.28))) * bead;
+    float pinGlint = (1.0 - smoothstep(rad * 0.08, rad * 0.38, length(d - vec2(-rad * 0.24, rad * 0.28)))) * bead;
 
     // Hair-fine gravity-aligned wet trickle tail above descending micro-bead
     float trailW = rad * 0.34;
-    float trailMask = smoothstep(trailW, 0.0, abs(d.x))
+    float trailMask = (1.0 - smoothstep(0.0, trailW, abs(d.x)))
       * smoothstep(0.02, 0.16, d.y)
-      * smoothstep(0.42, 0.04, d.y) * 0.24;
-    float trailEdge = smoothstep(trailW * 1.15, trailW * 0.35, abs(d.x))
+      * (1.0 - smoothstep(0.04, 0.42, d.y)) * 0.24;
+    float trailEdge = (1.0 - smoothstep(trailW * 0.35, trailW * 1.15, abs(d.x)))
       * smoothstep(0.0, trailW * 0.45, abs(d.x))
-      * smoothstep(0.02, 0.14, d.y) * smoothstep(0.40, 0.05, d.y) * 0.26;
+      * smoothstep(0.02, 0.14, d.y) * (1.0 - smoothstep(0.05, 0.40, d.y)) * 0.26;
 
     return vec4(
       clamp(bead + trailMask, 0.0, 1.0),
@@ -159,23 +163,23 @@ const CANOPY_FRAG = /* glsl */ `
     // Hair-fine crystal water trail width (~65% thinner than R6; stays crisp 2-3px everywhere)
     float physWidth = min(0.0024 + rnd.y * 0.0017, laneArc * 0.14);
     float streakLen = 0.34 + rnd.x * 0.32;
-    float tailEnv = smoothstep(-streakLen, -0.02, dy) * smoothstep(0.08, -0.02, dy);
+    float tailEnv = smoothstep(-streakLen, -0.02, dy) * (1.0 - smoothstep(-0.02, 0.08, dy));
     float taper = mix(0.42, 1.0, smoothstep(-streakLen, 0.0, dy));
     float wNow = physWidth * taper;
-    float filament = smoothstep(wNow, wNow * 0.18, absPhysDx) * tailEnv;
+    float filament = (1.0 - smoothstep(wNow * 0.18, wNow, absPhysDx)) * tailEnv;
 
     // Tiny crystal leading micro-droplet head streaming along the airflow vector
     float headRad = physWidth * 1.42;
     vec2 headD = vec2(physDx, physDy * 0.72);
     float headDist = length(headD);
-    float headMask = smoothstep(headRad, headRad * 0.32, headDist);
+    float headMask = (1.0 - smoothstep(headRad * 0.32, headRad, headDist));
     float headRim = smoothstep(headRad * 0.36, headRad * 0.94, headDist) * headMask;
 
     float darkEdge = smoothstep(0.04, 0.70, headD.y / max(headRad, 0.0005)) * headRim * 0.85
-      + smoothstep(0.0, wNow * 0.88, physDx) * smoothstep(wNow * 1.15, wNow * 0.24, physDx) * tailEnv * 0.44;
-    float brightEdge = smoothstep(-0.04, -0.70, headD.y / max(headRad, 0.0005)) * headRim * 0.85
-      + smoothstep(0.0, -wNow * 0.88, physDx) * smoothstep(-wNow * 1.15, -wNow * 0.24, physDx) * tailEnv * 0.44;
-    float headGlint = smoothstep(headRad * 0.44, headRad * 0.08, length(headD - vec2(-headRad * 0.20, -headRad * 0.24))) * headMask;
+      + smoothstep(0.0, wNow * 0.88, physDx) * (1.0 - smoothstep(wNow * 0.24, wNow * 1.15, physDx)) * tailEnv * 0.44;
+    float brightEdge = (1.0 - smoothstep(-0.70, -0.04, headD.y / max(headRad, 0.0005))) * headRim * 0.85
+      + (1.0 - smoothstep(-wNow * 0.88, 0.0, physDx)) * smoothstep(-wNow * 1.15, -wNow * 0.24, physDx) * tailEnv * 0.44;
+    float headGlint = (1.0 - smoothstep(headRad * 0.08, headRad * 0.44, length(headD - vec2(-headRad * 0.20, -headRad * 0.24)))) * headMask;
 
     return vec4(
       clamp(filament * 0.68 + headMask, 0.0, 1.0),
@@ -225,6 +229,9 @@ const CANOPY_FRAG = /* glsl */ `
     if (uTierStyle > 0.5 && uTierStyle < 1.5) {
       vec3 irid = 0.5 + 0.5 * cos(vec3(0.0, 2.0, 4.0) + edgeDist * 4.5 + ndotv * 5.0);
       glassCol = mix(glassCol, irid * 0.38, edgeBand * 0.34);
+    } else if (uTierStyle >= 2.5) {
+      vec3 emeraldSheen = vec3(0.18, 0.72, 0.56);
+      glassCol = mix(glassCol, emeraldSheen, edgeBand * (0.18 + fresnel * 0.40));
     } else if (uTierStyle >= 1.5) {
       glassCol = mix(glassCol, vec3(0.62, 0.52, 0.30), edgeBand * fresnel * 0.42);
     }
@@ -288,7 +295,7 @@ const CANOPY_FRAG = /* glsl */ `
       float pinGlint = clamp((b1.w * 1.05 + b2.w * 0.82) * slowWeight + (s1.w * 0.98 + s2.w * 0.78) * fastWeight * radialFade, 0.0, 1.0) * reticleKeep;
 
       // Fine sparkling ocean sea-spray micro-beads along lower/outer canopy cheeks when skimming < 42m AGL
-      float sprayRim = smoothstep(0.48, -0.14, vLocalPos.y) * (0.36 + 0.64 * edgeBand) * uSeaSpray;
+      float sprayRim = (1.0 - smoothstep(-0.14, 0.48, vLocalPos.y)) * (0.36 + 0.64 * edgeBand) * uSeaSpray;
       float sprayBead = smoothstep(0.72, 0.92, vnoise(flowPlane * 54.0 - vec2(0.0, uTime * 3.4))) * sprayRim;
 
       // Subtle optical acrylic liquid refraction: strictly <= 0.34 total alpha (ZERO opaque white lines or stamped commas!)
@@ -307,19 +314,34 @@ const CANOPY_FRAG = /* glsl */ `
       }
     }
 
-    // 4. High-Altitude Alpine Rime Frost strictly confined to outer canopy perimeter & corners
-    if (uFrost > 0.03) {
-      float fNoise = fbm3(vCanopyUv * 16.0 + vec2(3.1, 1.7));
-      float fFine = vnoise(vCanopyUv * 68.0);
-      float cornerBias = edgeDist + abs(vLocalPos.x) * 0.24 + max(0.0, vLocalPos.y - 0.18) * 0.20;
-      float frostReach = 1.12 - uFrost * 0.46;
-      float frostMask = smoothstep(frostReach, frostReach + 0.24, cornerBias + fNoise * 0.34)
-        * smoothstep(0.56, 0.92, edgeDist);
-      float crystalSparkle = smoothstep(0.70, 0.96, fFine) * frostMask * (0.35 + 0.65 * sunDot);
+    // 4. Polar Rime-Frost Crystal Edge Creep strictly confined to outer canopy perimeter & corners
+    //    Driven by both canopy frost (uFrost) and sub-zero wing/airframe icing (uIcing)
+    float frostTotal = clamp(max(uFrost, uIcing * 0.96), 0.0, 1.0);
+    if (frostTotal > 0.03) {
+      float fNoise = fbm3(vCanopyUv * 15.0 + vec2(3.1, 1.7));
+      float fFine = vnoise(vCanopyUv * 72.0);
+      // Ridged dendritic ice-crystal needle filaments crawling inward from gasket frame
+      float dendriteA = 1.0 - abs(vnoise(vCanopyUv * vec2(44.0, 22.0) + fNoise * 1.4) * 2.0 - 1.0);
+      float dendriteB = 1.0 - abs(vnoise(vCanopyUv * vec2(26.0, 52.0) - fNoise * 1.1) * 2.0 - 1.0);
+      float crystals = pow(clamp(max(dendriteA, dendriteB), 0.0, 1.0), 3.0);
 
-      vec3 frostCol = mix(vec3(0.46, 0.60, 0.70), vec3(0.68, 0.74, 0.78), fNoise * 0.62 + crystalSparkle)
+      float gasketProx = max(
+        smoothstep(0.32, 0.50, abs(vCanopyUv.x - 0.5)),
+        max(smoothstep(0.76, 0.98, vCanopyUv.y), 1.0 - smoothstep(0.02, 0.24, vCanopyUv.y))
+      );
+      float cornerBias = edgeDist + abs(vLocalPos.x) * 0.24 + max(0.0, vLocalPos.y - 0.16) * 0.22 + gasketProx * 0.28;
+      float frostReach = 1.14 - frostTotal * 0.52;
+      float frostMask = smoothstep(frostReach, frostReach + 0.24, cornerBias + fNoise * 0.30 + crystals * 0.18)
+        * smoothstep(0.46, 0.88, edgeDist)
+        * (0.16 + 0.84 * centerClear);
+      float crystalSparkle = smoothstep(0.66, 0.96, fFine * 0.55 + crystals * 0.45) * frostMask * (0.38 + 0.62 * sunDot);
+      float iceRidgeEdge = smoothstep(0.35, 0.82, crystals) * smoothstep(frostReach - 0.04, frostReach + 0.14, cornerBias + fNoise * 0.28)
+        * smoothstep(0.46, 0.86, edgeDist) * frostTotal;
+
+      vec3 frostCol = mix(vec3(0.40, 0.62, 0.76), vec3(0.70, 0.80, 0.88), fNoise * 0.54 + crystals * 0.32 + crystalSparkle * 0.5)
         + uSunColor * crystalSparkle * 0.14;
-      blendOver(accumCol, accumAlpha, frostCol, frostMask * 0.42);
+      float frostAlpha = clamp(frostMask * 0.42 + iceRidgeEdge * 0.14, 0.0, 0.48);
+      blendOver(accumCol, accumAlpha, frostCol, frostAlpha);
     }
 
     // 5. Fine Desert Airborne Sand/Dust Micro-Streaks grazing the outer curved acrylic perimeter
@@ -379,10 +401,57 @@ const CANOPY_FRAG = /* glsl */ `
       blendOver(accumCol, accumAlpha, mirageCol, shimmer * 0.068);
     }
 
+    // 6D. Incandescent Crimson-Amber Re-Entry Plasma Edge Bloom crawling around curved canopy perimeter
+    if (uReentryHeat > 0.02) {
+      float bowBias = 1.0 - smoothstep(-0.10, 0.44, vLocalPos.y);
+      float gasketCrawl = max(
+        smoothstep(0.30, 0.495, abs(vCanopyUv.x - 0.5)),
+        max(smoothstep(0.74, 0.985, vCanopyUv.y), 1.0 - smoothstep(0.02, 0.28, vCanopyUv.y))
+      );
+      float pEdge = clamp(
+        smoothstep(0.30, 0.96, edgeDist) * 0.78 + gasketCrawl * 0.55 + bowBias * 0.24 * smoothstep(0.28, 0.76, edgeDist),
+        0.0,
+        1.0
+      ) * (0.14 + 0.86 * centerClear);
+
+      float flowT = uTime * (4.8 + uReentryHeat * 5.2);
+      float pFlicker = 0.72 + 0.28 * sin(uTime * 19.0 + vCanopyUv.x * 28.0 - vCanopyUv.y * 16.0);
+      float pTongue = fbm3(vec2(vCanopyUv.x * 11.0, vCanopyUv.y * 5.5 - flowT * 0.55));
+      float pStreak = smoothstep(0.32, 0.90, vnoise(vec2(vCanopyUv.x * 30.0 + pTongue * 1.4, vCanopyUv.y * 9.0 - flowT)));
+      float outerHalo = clamp(pEdge * (0.52 + 0.48 * pTongue) * uReentryHeat, 0.0, 1.0);
+      float hotFilaments = clamp(pEdge * pStreak * smoothstep(0.22, 0.92, uReentryHeat + gasketCrawl * 0.28), 0.0, 1.0);
+
+      vec3 crimsonPlasma = vec3(0.92, 0.16, 0.08);
+      vec3 amberCore = mix(vec3(1.0, 0.48, 0.10), vec3(1.0, 0.80, 0.40), clamp(uReentryHeat * 0.75 + pStreak * 0.35, 0.0, 1.0));
+      vec3 plasmaCol = mix(crimsonPlasma, amberCore, clamp(hotFilaments * 0.82 + pFlicker * 0.18, 0.0, 1.0));
+      float pAlpha = clamp((outerHalo * 0.26 + hotFilaments * 0.24) * (0.78 + 0.22 * pFlicker), 0.0, 0.46);
+      if (pAlpha > 0.003) {
+        blendOver(accumCol, accumAlpha, plasmaCol, pAlpha);
+      }
+    }
+
+    // 6E. Mach-Compression Refractive Glass Shimmer (subtle edge pressure ripples rising past M 0.55)
+    float machOnset = smoothstep(0.55, 1.15, uMachNumber);
+    if (machOnset > 0.015) {
+      vec2 stagM = vec2(clamp(uBeta * 0.38, -0.22, 0.22), clamp(-uAlpha * 0.34, -0.22, 0.22));
+      vec2 mPlane = vec2(vLocalPos.x / 0.78, (vLocalPos.y - 0.02) / 0.62) - stagM;
+      float mRad = length(mPlane);
+      float mWarp = vnoise(vCanopyUv * vec2(18.0, 12.0) - vec2(0.0, uTime * 7.5)) * 0.45;
+      float wave1 = sin((mRad * 34.0 - uTime * (12.0 + uMachNumber * 6.5)) + mWarp * 6.0);
+      float wave2 = sin((mRad * 58.0 - uTime * (18.0 + uMachNumber * 8.0)) - mWarp * 4.5);
+      float rippleBand = (0.5 + 0.5 * (wave1 * 0.62 + wave2 * 0.38));
+      float rippleMask = smoothstep(0.42, 0.96, edgeDist) * (0.14 + 0.86 * centerClear) * machOnset;
+      vec3 machTint = mix(vec3(0.58, 0.86, 0.96), vec3(0.92, 0.84, 0.68), smoothstep(0.88, 1.35, uMachNumber) * 0.45);
+      float machAlpha = clamp(rippleMask * smoothstep(0.48, 0.98, rippleBand) * 0.13 + rippleMask * 0.04, 0.0, 0.15);
+      if (machAlpha > 0.002) {
+        blendOver(accumCol, accumAlpha, machTint, machAlpha);
+      }
+    }
+
     // 7. Dark Vulcanized Rubber Canopy Perimeter Seal Vignette (seats glass naturally into bow & A-pillars)
     float uvEdgeX = smoothstep(0.43, 0.50, abs(vCanopyUv.x - 0.5));
     float uvEdgeTop = smoothstep(0.84, 0.99, vCanopyUv.y);
-    float uvEdgeBot = smoothstep(0.14, 0.01, vCanopyUv.y);
+    float uvEdgeBot = (1.0 - smoothstep(0.01, 0.14, vCanopyUv.y));
     float gasketVignette = clamp(max(uvEdgeX, max(uvEdgeTop, uvEdgeBot * 0.72)) * 0.85 + smoothstep(0.96, 1.22, edgeDist) * 0.35, 0.0, 0.68);
     if (gasketVignette > 0.01) {
       blendOver(accumCol, accumAlpha, vec3(0.03, 0.035, 0.045), gasketVignette * 0.65);
@@ -402,9 +471,33 @@ const CANOPY_FRAG = /* glsl */ `
  * outside the cockpit instruments (forward nose z ~ -0.87, clear of CRT at -0.68 and struts at +/-0.59).
  */
 function buildCurvedCanopyGeometry(tier: CraftTierId): THREE.BufferGeometry {
-  const rx = tier === 'velvet_saucer' ? 0.81 : 0.78;
-  const ry = tier === 'velvet_saucer' ? 0.61 : 0.63;
-  const rz = tier === 'stardust' ? 0.88 : 0.85;
+  let rx: number;
+  let ry: number;
+  let rz: number;
+  switch (tier) {
+    case 'sol_drifter':
+      rx = 0.78;
+      ry = 0.63;
+      rz = 0.85;
+      break;
+    case 'velvet_saucer':
+      rx = 0.81;
+      ry = 0.61;
+      rz = 0.85;
+      break;
+    case 'stardust':
+      rx = 0.78;
+      ry = 0.63;
+      rz = 0.88;
+      break;
+    case 'chronos_dart':
+      rx = 0.76;
+      ry = 0.60;
+      rz = 0.91;
+      break;
+    default:
+      return assertNever(tier, 'CraftTierId');
+  }
   const centerY = 0.02;
   const centerZ = -0.02;
 
@@ -487,13 +580,9 @@ function buildCurvedCanopyGeometry(tier: CraftTierId): THREE.BufferGeometry {
  * Zero per-frame heap allocations inside update().
  */
 export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
-  const tierStyle = tier === 'velvet_saucer' ? 1.0 : tier === 'stardust' ? 2.0 : 0.0;
-  const internalTint =
-    tier === 'velvet_saucer'
-      ? new THREE.Color(0x523688)
-      : tier === 'stardust'
-        ? new THREE.Color(0x6e5a34)
-        : new THREE.Color(0x28627a);
+  const spec = CRAFT_SPECS[tier];
+  const tierStyle = spec.canopyTierStyle;
+  const internalTint = new THREE.Color(spec.canopyTintHex);
 
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
@@ -508,6 +597,9 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
     uInCloud: { value: 0 },
     uDirectSun: { value: 1 },
     uHeatShimmer: { value: 0 },
+    uReentryHeat: { value: 0 },
+    uMachNumber: { value: 0.2 },
+    uIcing: { value: 0 },
     uTierStyle: { value: tierStyle },
     uSunDirLocal: { value: new THREE.Vector3(-0.4, 0.6, -0.7).normalize() },
     uSunColor: { value: new THREE.Color(0xfff4dc) },
@@ -538,6 +630,9 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
   let cloudSmooth = 0;
   let directSunSmooth = 1;
   let heatShimmerSmooth = 0;
+  let reentryHeatSmooth = 0;
+  let machSmooth = 0.2;
+  let icingSmooth = 0;
 
   let cachedClimateId: string | null = null;
   let cachedPreset: ClimateConfig = getClimatePreset('alpine_mountains');
@@ -563,6 +658,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       }
 
       // Smoothly damp environmental channels
+      const airspeed = clamp(craft.aero.airspeed ?? signals.playerAirspeed ?? 65, 0, 260);
       const rainRaw = clamp(signals.rainOnGlass ?? craft.aero.rainOnGlass ?? 0, 0, 1);
       const mistRaw = clamp(signals.mistOnGlass ?? craft.aero.mistOnGlass ?? 0, 0, 1);
       const sprayRaw = clamp(signals.seaSprayOnGlass ?? craft.aero.seaSprayOnGlass ?? 0, 0, 1);
@@ -571,6 +667,23 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       const cloudRaw = clamp(signals.inCloudFactor ?? craft.aero.inCloudFactor ?? 0, 0, 1);
       const sunRaw = clamp(craft.aero.directSunlight ?? 1 - cloudRaw * 0.7, 0, 1);
       const shimmerRaw = clamp(craft.aero.heatShimmer ?? 0, 0, 1);
+      const reentryRaw = clamp(craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0, 0, 1);
+      const machRaw = clamp(
+        craft.aero.machNumber ?? airspeed / Math.max(240, craft.aero.speedOfSound ?? 340.3),
+        0,
+        3.5
+      );
+      const tempC = craft.aero.tempC ?? signals.tempC ?? 10;
+      const humidity = clamp(craft.aero.humidity ?? signals.humidity ?? 0, 0, 1);
+      const coldCreep =
+        tempC < -1 && humidity > 0.3
+          ? clamp((-1 - tempC) / 28, 0, 0.72) * clamp((humidity - 0.3) / 0.5, 0, 1)
+          : 0;
+      const icingRaw = clamp(
+        Math.max(signals.icingFactor ?? craft.aero.icingFactor ?? 0, coldCreep),
+        0,
+        1
+      );
 
       const fastRate = 1 - Math.exp(-safeDt * 4.5);
       const frostRate = 1 - Math.exp(-safeDt * 1.4); // Frost creeps/melts realistically slower!
@@ -583,9 +696,12 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       cloudSmooth += (cloudRaw - cloudSmooth) * (1 - Math.exp(-safeDt * 5.0));
       directSunSmooth += (sunRaw - directSunSmooth) * (1 - Math.exp(-safeDt * 9.0));
       heatShimmerSmooth += (shimmerRaw - heatShimmerSmooth) * fastRate;
+      reentryHeatSmooth += (reentryRaw - reentryHeatSmooth) * (1 - Math.exp(-safeDt * 6.5));
+      machSmooth += (machRaw - machSmooth) * (1 - Math.exp(-safeDt * 7.5));
+      icingSmooth += (icingRaw - icingSmooth) * frostRate;
 
       uniforms.uTime.value = signals.simTime;
-      uniforms.uAirspeed.value = clamp(craft.aero.airspeed ?? signals.playerAirspeed ?? 65, 0, 260);
+      uniforms.uAirspeed.value = airspeed;
       uniforms.uAlpha.value = clamp(craft.aero.alpha ?? signals.playerAlpha ?? 0, -0.6, 0.6);
       uniforms.uBeta.value = clamp(craft.aero.beta ?? signals.playerBeta ?? 0, -0.6, 0.6);
       uniforms.uRain.value = rainSmooth;
@@ -596,6 +712,9 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       uniforms.uInCloud.value = cloudSmooth;
       uniforms.uDirectSun.value = directSunSmooth;
       uniforms.uHeatShimmer.value = heatShimmerSmooth;
+      uniforms.uReentryHeat.value = reentryHeatSmooth;
+      uniforms.uMachNumber.value = machSmooth;
+      uniforms.uIcing.value = icingSmooth;
 
       // Rotate world sunDir into craft body-local frame via inline conjugate quaternion (zero alloc!)
       const sx = cachedPreset.sunDir.x;

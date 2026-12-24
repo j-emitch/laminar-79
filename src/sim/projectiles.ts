@@ -11,6 +11,7 @@ import {
   vec3,
   type Vec3,
 } from './math';
+import { spaceBlendForWorld, thinAtmosphere, type WorldAtmosphereProfile } from './passage';
 import type { TerrainField } from './terrain';
 import type { AircraftState, HarmonicDiscProjectile } from './types';
 
@@ -40,9 +41,8 @@ export function spawnHarmonicDisc(
       : Math.abs(bankSin) > 0.05
         ? Math.sign(bankSin)
         : 1;
-  const spinRate = (overdrive ? 36 : 25) * curveIntensity * -curveDir;
-
   const capBoost = shooter.upgrades.harmonicCapacitor ? 1.25 : 1.0;
+  const spinRate = (overdrive ? 36 : 25) * curveIntensity * -curveDir * capBoost;
 
   return {
     id: nextDiscId++,
@@ -86,7 +86,9 @@ export function stepHarmonicDiscs(
   dt: number,
   simTime: number,
   gravity?: GravityField,
-  terrain?: TerrainField
+  terrain?: TerrainField,
+  atmoProfile?: WorldAtmosphereProfile,
+  expedition?: boolean
 ): DiscStepResult {
   const hits: DiscStepResult['hits'] = [];
   let terrainImpactPos: Vec3 | undefined;
@@ -105,12 +107,20 @@ export function stepHarmonicDiscs(
 
     // Sample live 3D atmosphere + Biot-Savart vortices at disc position!
     const flow = field.sample(disc.pos, simTime, undefined, terrain, gravity);
+    if (expedition && atmoProfile) {
+      const dSpace = spaceBlendForWorld(disc.pos.y, atmoProfile);
+      if (dSpace > 0) thinAtmosphere(flow, dSpace);
+    }
     const vRel = vSub(disc.vel, flow.velocity);
     const speedRel = vLen(vRel);
 
     // 1. Aerodynamic drag + shear-wind entrainment (pulls disc into ambient jetstream/wake!)
     const dragAcc = vScale(vRel, -dragCoeff * speedRel * flow.density);
-    const entrainmentAcc = vScale(vSub(flow.velocity, disc.vel), 0.14 * (1 + flow.shearProximity * 2.4));
+    const rhoNorm = clamp(flow.density / 1.225, 0, 2);
+    const entrainmentAcc =
+      rhoNorm === 0
+        ? vec3(0, 0, 0)
+        : vScale(vSub(flow.velocity, disc.vel), 0.14 * (1 + flow.shearProximity * 2.4) * rhoNorm);
 
     // 2. Aerodynamic Magnus Force: spin vector x relative velocity
     const omegaVec = vScale(disc.spinAxis, disc.spinRate);

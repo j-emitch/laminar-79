@@ -1,5 +1,10 @@
+import { LYRA, ORBIT_CLEARANCE } from './highOrbit';
+import { orbitalContact } from './orbitalContact';
+import { atmosphericContact } from './rimContact';
+import { velvetImpact } from './velvetPilot';
+import { CHORUS } from './chorus';
 import {
-  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact,
+  HULL_CLEARANCE, publishDepth, ROCK_RESTITUTION, sampleImmersion, seabedContact, seabedProfile, seabedWarning, waterContact, waveContact, skim,
 } from './depths';
 import { blendWaterWrench, createAeroModel, type AeroModel } from './aero';
 import {
@@ -34,16 +39,69 @@ import {
   stepPropulsionAndBoost,
   type PropulsionInput,
 } from './propulsion';
+import { CRAFT_SPECS } from './craftSpecs';
 import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
 import { forceWork, kinetic } from './flightEnergy';
 import { createFlight, flightOf, isFlightWorld } from './flightMastery';
 import { stepInertialSupport } from './inertialSupport';
-import { containRegion, Passage, spaceBlend, thinAtmosphere, thinClimate, vectorInSpace } from './passage';
+import {
+  classifyAtmosphereLayer,
+  computeBreakoutDeltaVRemaining,
+  computeMaxQAndReentry,
+  computeWorldAtmosphereProfile,
+  containRegion,
+  evaluateEntryCorridor,
+  Passage,
+  SPACE_ALTITUDE,
+  spaceBlendForWorld,
+  thinAtmosphere,
+  thinClimate,
+  vectorInSpace,
+  type MaxQReentryResult,
+  type WorldAtmosphereProfile,
+} from './passage';
+import {
+  createSkillSequenceState,
+  resetSkillSequenceState,
+  stepSkillSequences,
+  type SkillSequenceId,
+  type SkillSequenceInput,
+  type SkillSequenceState,
+} from './skillSequences';
+import {
+  createEmptySurfaceSample,
+  type HoverboardState,
+  type SpeederControlInput,
+  type SpeederKind,
+  type SurfaceMaterialSample,
+  type VehicleMode,
+  type WindsurfState,
+} from './vehicleMode';
+import {
+  createHoverboardState,
+  stepHoverboardDynamics,
+  type HoverboardStepContext,
+} from '../speeders/hoverboardDynamics';
+import {
+  createWindsurfState,
+  stepWindsurfDynamics,
+  type WindsurfStepContext,
+} from '../speeders/windsurfDynamics';
+import { getWorldLandingDocks, type LandingDockDef } from '../surface/shoreDocks';
+import {
+  createSpeederPropRuntime,
+  getSpeederPropsForBiome,
+  type SpeederPropHit,
+  type SpeederPropRuntime,
+} from '../surface/speederProps';
+import { sampleSurfaceMaterial } from '../surface/surfacePhysics';
+import { createEmptyWaterSample, type WaterSurfaceSample } from '../surface/waterWaves';
 import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';
+import { hullSupport } from './hullSupport';
 import {
   bodyAxes,
   clamp,
@@ -76,7 +134,7 @@ import {
   type LightingTimePreset,
   type SolarOcclusionSample,
 } from './shadowProbe';
-import { getClimateIdForBiome } from './terrain';
+import { getClimateIdForBiome, groundProximity } from './terrain';
 import { RegionTerrain } from './regionTerrain';
 import type {
   AircraftState,
@@ -139,8 +197,46 @@ export class FluidSimEngine {
 
   private baseClimateConfig: ClimateConfig | null = null;
   private readonly _solarScratch: SolarOcclusionSample = createSolarOcclusionSample();
+  private readonly _maxQScratch: MaxQReentryResult = {
+    maxQFactor: 0,
+    reentryHeatFactor: 0,
+    karmanFraction: 0,
+  };
+  public atmoProfile: WorldAtmosphereProfile = computeWorldAtmosphereProfile(this.gravity.system);
+
+  private vehicleMode: VehicleMode = 'aircraft';
+  private hoverboard: HoverboardState = createHoverboardState();
+  private windsurf: WindsurfState = createWindsurfState();
+  private landingDocks: LandingDockDef[] = [];
+  private propRuntime: SpeederPropRuntime = createSpeederPropRuntime([]);
+  private readonly _surfaceSample: SurfaceMaterialSample = createEmptySurfaceSample();
+  private readonly _waterSample: WaterSurfaceSample = createEmptyWaterSample();
+  private readonly _speederPrevPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _parkedCraftPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private _parkedCraftYaw = 0;
+  private _parkedOnWater = false;
+  private _craftParked = false;
+  private _speederClock = 0;
+  private _lastSpeederSimTick = -1;
+  private _propHitCount = 0;
+  private _lastPropHitActive = false;
+  private _lastSpeederTrickLabel = '';
+  private readonly _lastPropHit: SpeederPropHit = {
+    id: '',
+    kind: 'slalom_buoy',
+    boostGrant: 0,
+    label: '',
+    accentHex: '',
+  };
+  private readonly _speederStepResult: { propHits: number; lastPropKind: string | null } = {
+    propHits: 0,
+    lastPropKind: null,
+  };
+  private readonly _hoverboardCtx: HoverboardStepContext;
+  private readonly _windsurfCtx: WindsurfStepContext;
 
   private aeroModels = new Map<string, AeroModel>();
+  private skillSequences = new Map<string, SkillSequenceState>();
   private honorCooldowns = new Map<string, number>();
   private recentDiscFire = false;
   private recentDiscOverdrive = false;
@@ -168,6 +264,42 @@ export class FluidSimEngine {
     bankRad: 0,
     aglM: 200,
     decohered: false,
+    agsmBrace: false,
+    reentryHeatFactor: 0,
+    ambientTempC: 15,
+    altitudeM: 0,
+    karmanAltitudeM: 1200,
+  };
+  private readonly _skillSeqInput: SkillSequenceInput = {
+    dt: 0,
+    simTime: 0,
+    airspeed: 0,
+    agl: 200,
+    overWater: false,
+    bankRad: 0,
+    yawCmd: 0,
+    rollCmd: 0,
+    pitchCmd: 0,
+    gLoad: 1,
+    isStalled: false,
+    decohered: false,
+    glocActive: false,
+    whipTriggeredThisTick: false,
+    whipUnloadAgeSec: -1,
+    whipPrimed: false,
+    inShear: false,
+    nearArchOrGap: false,
+    threadId: '',
+    inPeriapsisSlingshot: false,
+    tidalSaddleFactor: 0,
+    inWaterfallMist: false,
+    inThermalPlume: false,
+    karmanFraction: 0,
+    reentryHeatFactor: 0,
+    verticalSpeed: 0,
+    signature: 0,
+    separationX: 1,
+    highDrag: false,
   };
   private readonly _propulsionInput: PropulsionInput = {
     dt: 0,
@@ -225,6 +357,25 @@ export class FluidSimEngine {
 
   constructor(seed = 1979) {
     this.rng = new SeededRNG(seed);
+    this.hoverboard.active = false;
+    this.windsurf.active = false;
+    this._hoverboardCtx = {
+      biome: this.terrain.config.biome,
+      terrain: this.terrain,
+      climate: this.climate.config,
+      docks: this.landingDocks,
+      gravityY: this.gravity.system.surfaceGravity,
+      surfOut: this._surfaceSample,
+    };
+    this._windsurfCtx = {
+      biome: this.terrain.config.biome,
+      terrain: this.terrain,
+      climate: this.climate.config,
+      docks: this.landingDocks,
+      gravityY: this.gravity.system.surfaceGravity,
+      surfOut: this._surfaceSample,
+      waterOut: this._waterSample,
+    };
     this.encounter = {
       encounterId: 'calibration',
       title: 'TRIAL 00 // LAMINAR CALIBRATION',
@@ -259,6 +410,32 @@ export class FluidSimEngine {
     this.slingshotChainTimer = 0;
   }
 
+  /** Snapshot a craft's kinetic flow chain state for interplanetary transfer continuity. */
+  public getSkillSequenceState(craftId: string): SkillSequenceState | undefined {
+    const state = this.skillSequences.get(craftId);
+    return state ? { ...state } : undefined;
+  }
+
+  /** Restore a carried kinetic flow chain state after initWorld(), clearing boundary-local edges. */
+  public restoreSkillSequenceState(craftId: string, prev: SkillSequenceState): void {
+    const next = createSkillSequenceState();
+    Object.assign(next, prev);
+    next.triggeredThisTick = false;
+    next.boostGrant = 0;
+    next.speedPreserveImpulse = 0;
+    next.lastThreadId = '';
+    next.lastThreadIsArch = false;
+    next.lastWhipTime = -999;
+    next.lastShearTime = -999;
+    next._lastSnapTime = -999;
+    next._lastGravityBoostTime = -999;
+    next._prevInShear = false;
+    next._snapUsed = true;
+    next._whipUnloadStartTime = -1;
+    next._prevWhipPrimed = false;
+    this.skillSequences.set(craftId, next);
+  }
+
   public initWorld(params: {
     encounterId: string;
     title: string;
@@ -275,15 +452,18 @@ export class FluidSimEngine {
     spawns: CraftSpawnConfig[];
     expedition?: boolean;
     arrivalTick?: number;
+    /** Start at a later phase of local weather without entering from orbit. */
+    practiceTick?: number;
   }): void {
     this.passage = new Passage(params.arrivalTick !== undefined);
-    this.tickCount = params.arrivalTick ?? 0;
+    this.tickCount = params.arrivalTick ?? params.practiceTick ?? 0;
     this.simTime = this.tickCount * FIXED_DT;
     this.bpm = params.bpm;
     this.projectiles = [];
     this.inputLog = [];
     this.honorCooldowns.clear();
     this.aeroModels.clear();
+    this.skillSequences.clear();
     this.wasPlayerStalled = false;
     this.recentTerrainScrape = false;
     this.recentWaterSplash = false;
@@ -322,11 +502,56 @@ export class FluidSimEngine {
     };
     this.baseClimateConfig = mergedClimate;
     this.climate.reset(applyLightingPresetToClimate(mergedClimate, this.lightingPreset));
-    this.gravity.reset(params.planetarySystem);
+    const system = params.planetarySystem;
+    const highOrbit = params.expedition && params.encounterId === 'roche_slingshot'
+      && params.spawns.some(a => a.id === CHORUS) && system
+      && !system.orbitingBodies.some(b => b.id === LYRA.id);
+    this.gravity.reset(highOrbit && system ? { ...system, orbitingBodies: [...system.orbitingBodies, LYRA] } : system);
     this.gravity.step(this.simTime);
-    // Synthesize genuine geothermal updraft plumes above any steaming volcano_vent landmarks
+    this.atmoProfile = computeWorldAtmosphereProfile(this.gravity.system);
+
+    this.vehicleMode = 'aircraft';
+    this._craftParked = false;
+    this._parkedCraftYaw = 0;
+    this._parkedOnWater = false;
+    this._speederClock = 0;
+    this._lastSpeederSimTick = -1;
+    this._propHitCount = 0;
+    this._lastPropHitActive = false;
+    this._lastSpeederTrickLabel = '';
+    this._speederStepResult.propHits = 0;
+    this._speederStepResult.lastPropKind = null;
+    this.landingDocks = getWorldLandingDocks(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config
+    );
+    const speederProps = getSpeederPropsForBiome(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config
+    );
+    this.propRuntime = createSpeederPropRuntime(speederProps);
+    this.hoverboard = createHoverboardState();
+    this.hoverboard.active = false;
+    this.windsurf = createWindsurfState();
+    this.windsurf.active = false;
+    this._hoverboardCtx.biome = this.terrain.config.biome;
+    this._hoverboardCtx.climate = this.climate.config;
+    this._hoverboardCtx.docks = this.landingDocks;
+    this._hoverboardCtx.gravityY = this.gravity.system.surfaceGravity;
+    this._windsurfCtx.biome = this.terrain.config.biome;
+    this._windsurfCtx.climate = this.climate.config;
+    this._windsurfCtx.docks = this.landingDocks;
+    this._windsurfCtx.gravityY = this.gravity.system.surfaceGravity;
+    // Synthesize geothermal updraft plumes above volcano_vent landmarks only when no encounter
+    // thermal already sits within 90 m horizontally (prevents double-stacking on Vulcan-79).
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
-      .filter((lm) => lm.kind === 'volcano_vent')
+      .filter(
+        (lm) =>
+          lm.kind === 'volcano_vent' &&
+          !params.thermals.some((th) => Math.hypot(th.x - lm.pos.x, th.z - lm.pos.z) <= 90)
+      )
       .map((lm) => ({
         id: `geothermal_${lm.id}`,
         x: lm.pos.x,
@@ -348,8 +573,10 @@ export class FluidSimEngine {
       const craft = this.createAircraftState(cfg, params.expedition);
       craft.flight = createFlight(isFlightWorld(params.encounterId) ? params.encounterId : undefined);
       craft.flight.expedition = Boolean(params.expedition);
+      craft.flight.karmanAltitudeM = this.atmoProfile.karmanAltitudeM;
       const aeroModel = createAeroModel(craft.tier);
       this.aeroModels.set(craft.id, aeroModel);
+      this.skillSequences.set(craft.id, createSkillSequenceState());
       if (cfg.autoTrim) {
         craft.aero.gLoad = this.solveLevelTrim(craft, aeroModel);
       }
@@ -389,13 +616,14 @@ export class FluidSimEngine {
   }
 
   private createAircraftState(cfg: CraftSpawnConfig, expedition = false): AircraftState {
-    const specs = this.getTierPhysicalSpecs(cfg.tier);
+    const specs = CRAFT_SPECS[cfg.tier];
     const quat = cfg.quat ? qClone(cfg.quat) : quatIdentity();
     const speed = vLen(cfg.vel);
     const gSample = this.gravity.sample(cfg.pos);
     const tSample = this.terrain.sample(cfg.pos, specs.wingspan);
+    waveContact(this.terrain, cfg.pos, tSample, this.simTime, specs.wingspan);
     const cSample = this.climate.sample(cfg.pos, tSample.agl, tSample.overWater, this.simTime, speed);
-    const space = expedition ? spaceBlend(cfg.pos.y) : 0;
+    const space = expedition ? spaceBlendForWorld(cfg.pos.y, this.atmoProfile) : 0;
     if (space > 0) thinClimate(cSample, space);
     const solarInit = sampleSolarOcclusion(
       this._solarScratch,
@@ -412,7 +640,8 @@ export class FluidSimEngine {
     const specificEnergy = cfg.pos.y + (speed * speed) / (2 * gSurface);
     const rho = cSample.airDensityKgM3 * (this.gravity.system.seaLevelDensity / 1.225);
     const speedOfSound = computeSpeedOfSound(initTempC);
-    const machNumber = speed / Math.max(100, speedOfSound);
+    const machNumber =
+      (speed / Math.max(100, speedOfSound)) * smoothstep(0.005, 0.04, rho);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const initThermo = createAeroThermoState();
     // TerrainField.sample() already measures agl above the water surface when overWater === true
@@ -467,7 +696,7 @@ export class FluidSimEngine {
       quat,
       omega: vec3(0, 0, 0),
       mass: specs.mass,
-      inertia: specs.inertia,
+      inertia: { ...specs.inertia },
       wingspan: specs.wingspan,
       wingArea: specs.wingArea,
       harmony: cfg.harmony ?? 100,
@@ -508,7 +737,7 @@ export class FluidSimEngine {
         dominantBodyName: gSample.dominantBodyName,
         slingshotPulse: 0,
         terrainProximityWarn: false,
-        forwardTerrainProfile: this.terrain.sampleForwardProfile(cfg.pos, bodyAxes(quat).forward),
+        forwardTerrainProfile: this.terrain.sampleForwardProfile(cfg.pos, bodyAxes(quat).forward, 24, 35, false, this.simTime),
         tempC: initTempC,
         humidity: cSample.humidity,
         rainOnGlass: cSample.rainOnGlass,
@@ -526,7 +755,7 @@ export class FluidSimEngine {
         machNumber,
         speedOfSound,
         prandtlGlauertFactor,
-        tailDownwashRad: cfg.tier === 'sol_drifter' ? 0.032 : 0,
+        tailDownwashRad: specs.tailDownwashInit,
         leftWingSepX: 1,
         rightWingSepX: 1,
         wingBendLeftRad: 0,
@@ -576,6 +805,38 @@ export class FluidSimEngine {
         binaryTidalStrength: gSample.binaryTidalStrength ?? 0,
         dominantBodyCircularSpeed: gSample.dominantBodyCircularSpeed ?? 0,
         slingshotChain: 0,
+        reentryHeatFactor: 0,
+        maxQFactor: 0,
+        karmanFraction: expedition
+          ? clamp(cfg.pos.y / Math.max(200, this.atmoProfile.karmanAltitudeM), 0, 2)
+          : Math.min(0.95, clamp(cfg.pos.y / Math.max(200, this.atmoProfile.karmanAltitudeM), 0, 2)),
+        atmosphereLayer:
+          !expedition && classifyAtmosphereLayer(cfg.pos.y, this.atmoProfile) === 'EXOSPHERE'
+            ? 'MESOSPHERE'
+            : classifyAtmosphereLayer(cfg.pos.y, this.atmoProfile),
+        entryCorridor: evaluateEntryCorridor(cfg.vel.y, speed, 0),
+        breakoutDeltaVMs: computeBreakoutDeltaVRemaining(cfg.pos.y, speed, cfg.vel.y, this.atmoProfile),
+        agsmActive: false,
+        pilotStamina: 1,
+        pilotHeartRateBpm: 72,
+        pilotBreathRateHz: 0.25,
+        pilotThermalStress: 0,
+        motorSteadiness: 1,
+        flowChainRank: 0,
+        flowChainTimer: 0,
+        lastSkillSequence: '',
+        timingGrade: '',
+        suctionPumpActive:
+          Boolean(cfg.upgrades.laminarBoundaryPump) && smoothstep(0.005, 0.04, rho) > 0.05,
+        shockCompression: 0,
+        hydrofoilTrim: 0,
+        boundaryLayerSuction: cfg.upgrades.laminarBoundaryPump ? smoothstep(0.005, 0.04, rho) : 0,
+        worldVolcanicFactor:
+          this.climate.config.volcanicIntensity ??
+          (this.climate.config.id === 'volcanic_caldera' ? 1 : 0),
+        worldAuroraFactor:
+          this.climate.config.auroraIntensity ??
+          (this.climate.config.id === 'polar_aurora' ? 0.94 : 0),
       },
       flowSample: {
         velocity: vec3(0, 0, 0),
@@ -607,7 +868,7 @@ export class FluidSimEngine {
       _icingFactor: 0,
       _stripSeparationX: [1, 1, 1, 1, 1, 1],
       _stripPrevAlpha: [0, 0, 0, 0, 0, 0],
-      _tailDownwashRad: cfg.tier === 'sol_drifter' ? 0.032 : 0,
+      _tailDownwashRad: specs.tailDownwashInit,
       _aeroelastic: createAeroelasticWingState(),
       _aeroThermo: initThermo,
       _avionics: initAvionics,
@@ -616,38 +877,6 @@ export class FluidSimEngine {
       prevPos: vClone(cfg.pos),
       prevQuat: qClone(quat),
     };
-  }
-
-  private getTierPhysicalSpecs(tier: CraftTierId): {
-    mass: number;
-    inertia: Vec3;
-    wingspan: number;
-    wingArea: number;
-  } {
-    switch (tier) {
-      case 'velvet_saucer':
-        return {
-          mass: 1080,
-          inertia: vec3(2400, 3800, 2400),
-          wingspan: 9.2,
-          wingArea: 22.5,
-        };
-      case 'stardust':
-        return {
-          mass: 920,
-          inertia: vec3(1850, 2900, 1750),
-          wingspan: 9.6,
-          wingArea: 19.0,
-        };
-      case 'sol_drifter':
-      default:
-        return {
-          mass: 1120,
-          inertia: vec3(2350, 3600, 2100),
-          wingspan: 10.2,
-          wingArea: 16.0,
-        };
-    }
   }
 
   public getPlayer(): AircraftState | undefined {
@@ -699,6 +928,7 @@ export class FluidSimEngine {
     );
     const gSample = this.gravity.sample(craft.pos);
     const tSample = this.terrain.sample(craft.pos, craft.wingspan);
+    waveContact(this.terrain, craft.pos, tSample, this.simTime, craft.wingspan);
     const baseQuat = qClone(craft.quat);
     const baseAxes = bodyAxes(baseQuat);
     const fwdHoriz = vNorm(vec3(baseAxes.forward.x, 0, baseAxes.forward.z));
@@ -748,7 +978,15 @@ export class FluidSimEngine {
       trial._stripSeparationX!.fill(1.0);
       trial._stripPrevAlpha!.fill(a);
       trial._tailDownwashRad = eqDownwash;
-      return aeroModel.computeWrench(trial, this.flowField, centerFlow, FIXED_DT, this.simTime);
+      return aeroModel.computeWrench(
+        trial,
+        this.flowField,
+        centerFlow,
+        FIXED_DT,
+        this.simTime,
+        trial.controls.trimPitch,
+        true
+      );
     };
 
     const gravFwd = vDot(gSample.accel, fwdHoriz) * craft.mass;
@@ -952,6 +1190,16 @@ export class FluidSimEngine {
       this.gravity,
       this.climate
     );
+    const space = flightOf(craft).expedition
+      ? spaceBlendForWorld(craft.pos.y, this.atmoProfile)
+      : 0;
+    if (space > 0) thinAtmosphere(centerFlow, space);
+    if (centerFlow.density <= 0.005) {
+      craft.controls.trimPitch = 0;
+      craft.controls.trimWheelAngle += (0 - prevTrim) * 14.0;
+      craft.controls._holdEngaged = false;
+      return;
+    }
     const gSample = this.gravity.sample(craft.pos);
 
     const axes = bodyAxes(craft.quat);
@@ -1008,7 +1256,15 @@ export class FluidSimEngine {
       trial._stripSeparationX!.fill(1.0);
       trial._stripPrevAlpha!.fill(a);
       trial._tailDownwashRad = eqDownwash;
-      return aeroModel.computeWrench(trial, this.flowField, centerFlow, FIXED_DT, this.simTime);
+      return aeroModel.computeWrench(
+        trial,
+        this.flowField,
+        centerFlow,
+        FIXED_DT,
+        this.simTime,
+        trial.controls.trimPitch,
+        true
+      );
     };
 
     for (let outer = 0; outer < 2; outer++) {
@@ -1042,7 +1298,385 @@ export class FluidSimEngine {
   }
 
   public getEnemies(): AircraftState[] {
-    return this.aircraft.filter((a) => !a.isPlayer);
+    return this.aircraft.filter((a) => !a.isPlayer && a.id !== CHORUS);
+  }
+
+  public getVehicleMode(): VehicleMode {
+    return this.vehicleMode;
+  }
+
+  public setVehicleMode(mode: VehicleMode): void {
+    this.vehicleMode = mode;
+    this._lastSpeederTrickLabel = '';
+    if (mode === 'aircraft') {
+      this._craftParked = false;
+      this.hoverboard.active = false;
+      this.windsurf.active = false;
+    } else if (mode === 'hoverboard') {
+      this.hoverboard.active = true;
+      this.windsurf.active = false;
+    } else if (mode === 'windsurf') {
+      this.windsurf.active = true;
+      this.hoverboard.active = false;
+    }
+  }
+
+  public getHoverboardState(): HoverboardState {
+    return this.hoverboard;
+  }
+
+  public getWindsurfState(): WindsurfState {
+    return this.windsurf;
+  }
+
+  public getLandingDocks(): readonly LandingDockDef[] {
+    return this.landingDocks;
+  }
+
+  public getSpeederPropRuntime(): SpeederPropRuntime {
+    return this.propRuntime;
+  }
+
+  public getSpeederPropHitCount(): number {
+    return this._propHitCount;
+  }
+
+  public getLastSpeederPropHit(): SpeederPropHit | null {
+    return this._lastPropHitActive ? this._lastPropHit : null;
+  }
+
+  /**
+   * Snap and activate either amphibious speeder cleanly above land, dock, or open water
+   * without sinking or beach-blocking.
+   */
+  public deploySpeeder(kind: SpeederKind, pos?: Vec3, yaw?: number): void {
+    const player = this.getPlayer();
+    const x =
+      pos && Number.isFinite(pos.x)
+        ? pos.x
+        : player && Number.isFinite(player.pos.x)
+          ? player.pos.x
+          : 0;
+    const z =
+      pos && Number.isFinite(pos.z)
+        ? pos.z
+        : player && Number.isFinite(player.pos.z)
+          ? player.pos.z
+          : 0;
+
+    let targetYaw = 0;
+    if (yaw !== undefined && Number.isFinite(yaw)) {
+      targetYaw = yaw;
+    } else if (player) {
+      const axes = bodyAxes(player.quat);
+      if (Math.hypot(axes.forward.x, axes.forward.z) > 1e-4) {
+        targetYaw = Math.atan2(-axes.forward.x, -axes.forward.z);
+      }
+    }
+
+    const surf = sampleSurfaceMaterial(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config,
+      this.landingDocks,
+      x,
+      z,
+      this.simTime,
+      this._surfaceSample
+    );
+
+    if (kind === 'hoverboard') {
+      const hoverClearance = surf.isOverWater ? 0.92 : 0.85;
+      const hb = this.hoverboard;
+      hb.pos.x = x;
+      hb.pos.y = surf.effectiveSurfaceY + hoverClearance;
+      hb.pos.z = z;
+      hb.vel.x = 0;
+      hb.vel.y = 0;
+      hb.vel.z = 0;
+      hb.yaw = targetYaw;
+      hb.pitch = 0;
+      hb.roll = 0;
+      hb.hoverHeightM = hoverClearance;
+      hb.grounded = true;
+      hb.airtimeSec = 0;
+      hb.carveAngle = 0;
+      hb.charge = 0;
+      hb.trickCombo = 0;
+      hb.trickTimer = 0;
+      hb.trickLabel = '';
+      hb.trickTriggeredThisTick = false;
+      hb.surfaceKind = surf.kind;
+      hb.isOverWater = surf.isOverWater;
+      hb.shoreBlend = surf.shoreTransitionBlend;
+      hb.boostLevel = 0;
+      hb.boostCharge = 1.0;
+      hb.active = true;
+      hb.jumpCooldown = 0;
+      hb.lastRampId = '';
+      hb.sprayIntensity = 0;
+      this.windsurf.active = false;
+      this.vehicleMode = 'hoverboard';
+      this._lastSpeederTrickLabel = '';
+    } else {
+      const waterClearance = surf.isOverWater ? 0.14 : 0.18;
+      const onWater = surf.waterHeight > -900 && surf.isOverWater && surf.kind !== 'dock';
+      const ws = createWindsurfState(
+        { x, y: surf.effectiveSurfaceY + waterClearance, z },
+        targetYaw
+      );
+      ws.surfaceKind = surf.kind;
+      ws.isOverWater = onWater;
+      ws.shoreBlend = surf.shoreTransitionBlend;
+      ws.foilDeploy = onWater ? 1 : 0;
+      ws.landSkateDeploy = onWater ? 0 : 1;
+      ws.foilHeightM = 0;
+      ws.foiling = false;
+      ws.active = true;
+      this.windsurf = ws;
+      this.hoverboard.active = false;
+      this.vehicleMode = 'windsurf';
+      this._lastSpeederTrickLabel = '';
+    }
+  }
+
+  /**
+   * Hold the player aircraft safely parked on land, dock, or floating over water while
+   * riding speeders or playing boarding transitions.
+   */
+  public parkPlayerCraftAt(pos: Vec3, yaw: number, onWater: boolean): void {
+    const px = Number.isFinite(pos.x) ? pos.x : 0;
+    const py = Number.isFinite(pos.y) ? pos.y : 0;
+    const pz = Number.isFinite(pos.z) ? pos.z : 0;
+    const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+
+    this._parkedCraftPos.x = px;
+    this._parkedCraftPos.y = py;
+    this._parkedCraftPos.z = pz;
+    this._parkedCraftYaw = safeYaw;
+    this._parkedOnWater = Boolean(onWater);
+    this._craftParked = true;
+
+    const player = this.getPlayer();
+    if (player) {
+      player.pos.x = px;
+      player.pos.y = py;
+      player.pos.z = pz;
+      player.prevPos.x = px;
+      player.prevPos.y = py;
+      player.prevPos.z = pz;
+      player.vel.x = 0;
+      player.vel.y = 0;
+      player.vel.z = 0;
+      player.omega.x = 0;
+      player.omega.y = 0;
+      player.omega.z = 0;
+      const q = qFromAxisAngle({ x: 0, y: 1, z: 0 }, safeYaw);
+      player.quat.x = q.x;
+      player.quat.y = q.y;
+      player.quat.z = q.z;
+      player.quat.w = q.w;
+      player.prevQuat.x = q.x;
+      player.prevQuat.y = q.y;
+      player.prevQuat.z = q.z;
+      player.prevQuat.w = q.w;
+      player.aero.terrainProximityWarn = false;
+      player.aero.glocActive = false;
+    }
+  }
+
+  /**
+   * Step the active amphibious speeder (`hoverboard` or `windsurf`) in place (zero-GC),
+   * check speeder course prop triggers, and feed boost/combo/tricks into `skillSequences`.
+   */
+  public stepSpeeder(
+    input: SpeederControlInput,
+    dt: number
+  ): { propHits: number; lastPropKind: string | null } {
+    this._speederStepResult.propHits = 0;
+    this._speederStepResult.lastPropKind = null;
+
+    if (this.vehicleMode !== 'hoverboard' && this.vehicleMode !== 'windsurf') {
+      return this._speederStepResult;
+    }
+    if (!Number.isFinite(dt) || dt <= 0) {
+      return this._speederStepResult;
+    }
+    const safeDt = dt > 0.05 ? 0.05 : dt;
+
+    // Decay active skill-sequence timers and clear one-tick flags even on idle speeder ticks
+    const player = this.getPlayer();
+    if (player) {
+      const activeSeq = this.skillSequences.get(player.id);
+      if (activeSeq) {
+        activeSeq.triggeredThisTick = false;
+        activeSeq.boostGrant = 0;
+        activeSeq.speedPreserveImpulse = 0;
+        activeSeq.sequenceFlashTimer = Math.max(0, activeSeq.sequenceFlashTimer - safeDt);
+        activeSeq.crispnessBoost = Math.max(0, activeSeq.crispnessBoost - safeDt * 0.28);
+        activeSeq.fovKickTarget = Math.max(0, activeSeq.fovKickTarget - safeDt * 1.4);
+        if (activeSeq.timingGradeTimer > 0) {
+          activeSeq.timingGradeTimer = Math.max(0, activeSeq.timingGradeTimer - safeDt);
+          if (activeSeq.timingGradeTimer === 0) {
+            activeSeq.timingGrade = '';
+          }
+        }
+        if (activeSeq.chainTimer > 0) {
+          activeSeq.chainTimer = Math.max(0, activeSeq.chainTimer - safeDt);
+          if (activeSeq.chainTimer === 0) {
+            activeSeq.chainRank = 0;
+            this._lastSpeederTrickLabel = '';
+          }
+        }
+        player.aero.flowChainRank = activeSeq.chainRank;
+        player.aero.flowChainTimer = activeSeq.chainTimer;
+        player.aero.timingGrade = activeSeq.timingGrade;
+      }
+    }
+
+    // Stay in lockstep with step() when called together, or advance locally in standalone loops.
+    if (this.tickCount !== this._lastSpeederSimTick) {
+      this._speederClock = this.simTime;
+      this._lastSpeederSimTick = this.tickCount;
+    } else {
+      this._speederClock += safeDt;
+    }
+    const speederTime = this._speederClock;
+
+    let activePos: Vec3;
+    let activeVel: Vec3;
+    let activeCombo: number;
+    let trickTriggered: boolean;
+    let prevHoverCharge = 0;
+
+    if (this.vehicleMode === 'hoverboard') {
+      this._speederPrevPos.x = this.hoverboard.pos.x;
+      this._speederPrevPos.y = this.hoverboard.pos.y;
+      this._speederPrevPos.z = this.hoverboard.pos.z;
+      prevHoverCharge = this.hoverboard.charge;
+
+      this._hoverboardCtx.biome = this.terrain.config.biome;
+      this._hoverboardCtx.climate = this.climate.config;
+      this._hoverboardCtx.docks = this.landingDocks;
+      this._hoverboardCtx.gravityY = this.gravity.system.surfaceGravity;
+      stepHoverboardDynamics(this.hoverboard, input, this._hoverboardCtx, safeDt, speederTime);
+
+      activePos = this.hoverboard.pos;
+      activeVel = this.hoverboard.vel;
+      activeCombo = this.hoverboard.trickCombo;
+      trickTriggered = this.hoverboard.trickTriggeredThisTick;
+    } else {
+      this._speederPrevPos.x = this.windsurf.pos.x;
+      this._speederPrevPos.y = this.windsurf.pos.y;
+      this._speederPrevPos.z = this.windsurf.pos.z;
+
+      this._windsurfCtx.biome = this.terrain.config.biome;
+      this._windsurfCtx.climate = this.climate.config;
+      this._windsurfCtx.docks = this.landingDocks;
+      this._windsurfCtx.gravityY = this.gravity.system.surfaceGravity;
+      stepWindsurfDynamics(this.windsurf, input, this._windsurfCtx, safeDt, speederTime);
+
+      activePos = this.windsurf.pos;
+      activeVel = this.windsurf.vel;
+      activeCombo = this.windsurf.trickCombo;
+      trickTriggered = this.windsurf.trickTriggeredThisTick;
+    }
+
+    const speed = Math.hypot(activeVel.x, activeVel.y, activeVel.z);
+    const hit = this.propRuntime.checkTrigger(
+      activePos,
+      this._speederPrevPos,
+      speed,
+      speederTime
+    );
+
+    if (hit !== null) {
+      this._propHitCount += 1;
+      this._lastPropHitActive = true;
+      this._lastPropHit.id = hit.id;
+      this._lastPropHit.kind = hit.kind;
+      this._lastPropHit.boostGrant = hit.boostGrant;
+      this._lastPropHit.label = hit.label;
+      this._lastPropHit.accentHex = hit.accentHex;
+      this._speederStepResult.propHits = 1;
+      this._speederStepResult.lastPropKind = hit.kind;
+
+      if (this.vehicleMode === 'hoverboard') {
+        this.hoverboard.boostCharge = clamp(this.hoverboard.boostCharge + hit.boostGrant, 0, 1);
+        this.hoverboard.trickCombo =
+          this.hoverboard.trickTimer > 0 ? Math.min(5, this.hoverboard.trickCombo + 1) : 1;
+        this.hoverboard.trickTimer = Math.max(this.hoverboard.trickTimer, 2.8);
+        this.hoverboard.trickLabel = hit.label;
+        this.hoverboard.trickTriggeredThisTick = true;
+        activeCombo = this.hoverboard.trickCombo;
+      } else {
+        this.windsurf.boostCharge = clamp(this.windsurf.boostCharge + hit.boostGrant, 0, 1);
+        this.windsurf.trickCombo =
+          this.windsurf.trickTimer > 0 ? Math.min(5, this.windsurf.trickCombo + 1) : 1;
+        this.windsurf.trickTimer = Math.max(this.windsurf.trickTimer, 2.8);
+        this.windsurf.trickLabel = hit.label;
+        this.windsurf.trickTriggeredThisTick = true;
+        activeCombo = this.windsurf.trickCombo;
+      }
+      trickTriggered = true;
+    }
+
+    if (player && (hit !== null || trickTriggered)) {
+      let seq = this.skillSequences.get(player.id);
+      if (!seq) {
+        seq = createSkillSequenceState();
+        this.skillSequences.set(player.id, seq);
+      }
+      let seqId: SkillSequenceId = seq.lastSequence;
+      if (hit !== null) {
+        if (hit.kind === 'skim_rail') seqId = 'HYDRO-SKIM SLINGSHOT';
+        else if (hit.kind === 'wind_pylon') seqId = 'WHIP-CARVE SNAP';
+        else seqId = 'APEX THREAD';
+      } else if (this.vehicleMode === 'windsurf') {
+        seqId = 'HYDRO-SKIM SLINGSHOT';
+      } else {
+        seqId = 'WHIP-CARVE SNAP';
+      }
+      const manualPerfect =
+        hit === null &&
+        ((this.vehicleMode === 'hoverboard' &&
+          this.hoverboard.trickLabel === 'CARVE SLINGSHOT' &&
+          prevHoverCharge >= 0.92) ||
+          (this.vehicleMode === 'windsurf' &&
+            (this.windsurf.trickLabel === 'FOIL JIBE' ||
+              this.windsurf.trickLabel === 'RAMP AIR') &&
+            speed >= 26));
+      const currentTrickLabel =
+        this.vehicleMode === 'hoverboard' ? this.hoverboard.trickLabel : this.windsurf.trickLabel;
+      const isDistinctManualTrick =
+        hit === null &&
+        currentTrickLabel !== '' &&
+        currentTrickLabel !== this._lastSpeederTrickLabel;
+      if (
+        seq.chainTimer > 0 &&
+        seq.chainRank >= activeCombo &&
+        (hit !== null || isDistinctManualTrick)
+      ) {
+        seq.chainRank = Math.min(5, seq.chainRank + 1);
+      } else {
+        seq.chainRank = clamp(Math.max(seq.chainRank, activeCombo, 1), 1, 5);
+      }
+      this._lastSpeederTrickLabel = hit !== null ? '' : currentTrickLabel;
+      seq.chainTimer = Math.max(seq.chainTimer, 4.5);
+      seq.lastSequence = seqId;
+      seq.timingGrade =
+        (hit !== null && hit.kind === 'boost_gate') || manualPerfect ? 'PERFECT' : 'CLEAN';
+      seq.timingGradeTimer = 4.2;
+      seq.boostGrant = hit !== null ? hit.boostGrant : 0.14;
+      seq.sequenceFlashTimer = Math.max(seq.sequenceFlashTimer, 0.85);
+      seq.triggeredThisTick = true;
+      player.aero.flowChainRank = seq.chainRank;
+      player.aero.flowChainTimer = seq.chainTimer;
+      player.aero.lastSkillSequence = seq.lastSequence;
+      player.aero.timingGrade = seq.timingGrade;
+    }
+
+    return this._speederStepResult;
   }
 
   public getBeatInfo(): { beatPhase: number; barIndex: number; isDownbeatWindow: boolean } {
@@ -1061,6 +1695,7 @@ export class FluidSimEngine {
    */
   public step(inputsByCraftId: Record<string, RawKeyState>, dt = FIXED_DT): SimSignals {
     this.simTime += dt;
+    this._speederClock = this.simTime;
     this.tickCount += 1;
     this.encounter.elapsed = this.simTime;
     this.recentDiscFire = false;
@@ -1089,8 +1724,41 @@ export class FluidSimEngine {
       if (this.slingshotChainTimer === 0) this.resetSlingshotChain();
     }
 
+    const pilot = this.getPlayer();
+    const formation = pilot?.flight?.chorus;
+    const wing = formation && this.aircraft.find(a => a.id === CHORUS);
+    const orbital = pilot && wing && orbitalContact(pilot, wing, dt);
+    const strike = orbital ?? (pilot && wing && atmosphericContact(pilot, wing, dt));
+    if (formation && orbital) {
+      formation.orbitStruck = true;
+      formation.breakaway = undefined;
+      formation.matchedSeconds = 0;
+      formation.orbitPlot = undefined;
+      formation.pairReady = false;
+    } else if (formation && strike) velvetImpact(formation);
+
     // 2. Step each aircraft's control law, aerodynamics, 6DOF rigid body, and wake shedding
     for (const craft of this.aircraft) {
+      if (craft.isPlayer && this.vehicleMode !== 'aircraft') {
+        if (this._craftParked) {
+          craft.pos.x = this._parkedCraftPos.x;
+          craft.pos.y = this._parkedCraftPos.y;
+          craft.pos.z = this._parkedCraftPos.z;
+          craft.prevPos.x = this._parkedCraftPos.x;
+          craft.prevPos.y = this._parkedCraftPos.y;
+          craft.prevPos.z = this._parkedCraftPos.z;
+          craft.vel.x = 0;
+          craft.vel.y = 0;
+          craft.vel.z = 0;
+          craft.omega.x = 0;
+          craft.omega.y = 0;
+          craft.omega.z = 0;
+        }
+        craft.aero.terrainProximityWarn = false;
+        craft.aero.glocActive = false;
+        continue;
+      }
+
       craft.prevPos = vClone(craft.pos);
       craft.prevQuat = qClone(craft.quat);
       craft.discCooldown = Math.max(0, craft.discCooldown - dt);
@@ -1112,8 +1780,9 @@ export class FluidSimEngine {
         this.climate
       );
       const immersion = sampleImmersion(craft, this.terrain, centerFlow, this.simTime);
+      const atmoProfile = this.atmoProfile;
       const expedition = craft.flight?.expedition;
-      const space = expedition ? spaceBlend(craft.pos.y) : 0;
+      const space = expedition ? spaceBlendForWorld(craft.pos.y, atmoProfile) : 0;
       if (space > 0) thinAtmosphere(centerFlow, space);
       craft.flowSample = centerFlow;
       const gSample = this.gravity.sample(craft.pos);
@@ -1147,8 +1816,13 @@ export class FluidSimEngine {
       physIn.bankRad = pBankRad;
       physIn.aglM = craft.aero.agl ?? centerFlow.terrainAgl ?? craft.pos.y;
       physIn.decohered = craft.decohered;
+      physIn.agsmBrace = Boolean(rawKeys.pilotBrace);
+      physIn.reentryHeatFactor = craft.aero.reentryHeatFactor ?? 0;
+      physIn.ambientTempC = craft.aero.tempC;
+      physIn.altitudeM = craft.pos.y;
+      physIn.karmanAltitudeM = atmoProfile.karmanAltitudeM;
       const phys = stepPilotPhysiology(craft._physiology, physIn);
-      const playerBlackedOut = phys.glocActive && craft.isPlayer && !craft.decohered;
+      const playerBlackedOut = phys.glocActive && (craft.isPlayer || craft.id === CHORUS) && !craft.decohered;
       if (craft.isPlayer) {
         if (phys.glocEnteredThisTick) this.recentGlocEnter = true;
         if (phys.glocWokeUpThisTick) this.recentGlocWakeUp = true;
@@ -1158,8 +1832,7 @@ export class FluidSimEngine {
       // bypass spring-return control law completely and integrate limp-stick slump directly on _raw*
       // (timestep-invariant, full stall/departure authority, zero TRIM_HOLD recapture!).
       if (playerBlackedOut) {
-        const qRef =
-          craft.tier === 'stardust' ? 11000 : craft.tier === 'velvet_saucer' ? 8200 : 6800;
+        const qRef = CRAFT_SPECS[craft.tier].qRef;
         craft.controls.qStiffness = clamp((craft.aero.dynamicPressure - 1400) / qRef, 0, 1);
         craft.controls.stickShaker = clamp(
           (1 - craft.aero.stallMargin) * 0.75 + craft.aero.buffet * 0.65,
@@ -1250,7 +1923,7 @@ export class FluidSimEngine {
       pIn.inPeriapsisZone = gSample.inPeriapsisSlingshotZone;
       pIn.slingshotPulse = craft.aero.slingshotPulse ?? 0;
       pIn.tidalSaddleFactor = gSample.tidalSaddleFactor ?? 0;
-      pIn.glocIncapacitated = phys.glocActive && craft.isPlayer;
+      pIn.glocIncapacitated = phys.glocActive && (craft.isPlayer || craft.id === CHORUS);
       const flight = flightOf(craft);
       // Propulsion can travel with the craft. A pending turn belongs to its original world.
       if (craft._propulsion.carveWorld !== flight.world) {
@@ -1258,6 +1931,22 @@ export class FluidSimEngine {
         craft._propulsion.carveWorld = flight.world;
       }
       const prop = stepPropulsionAndBoost(craft._propulsion, pIn);
+      let seqState = this.skillSequences.get(craft.id);
+      if (!seqState) {
+        seqState = createSkillSequenceState();
+        this.skillSequences.set(craft.id, seqState);
+      }
+      if (
+        seqState.crispnessBoost > 0 &&
+        seqState.lastSequence !== 'WHIP-CARVE SNAP' &&
+        !(seqState.lastSequence === 'APEX THREAD' && !seqState.lastThreadIsArch)
+      ) {
+        craft._propulsion.controlCrispness = clamp(
+          craft._propulsion.controlCrispness + seqState.crispnessBoost,
+          0,
+          0.35
+        );
+      }
       flight.carve = prop.carve;
       if (craft.isPlayer) {
         if (prop.whipTriggeredThisTick) this.recentWhipCarve = true;
@@ -1284,7 +1973,8 @@ export class FluidSimEngine {
       if (immersion) {
         blendWaterWrench(craft, wrench, immersion.current, immersion.fraction, gSample.accel.y);
       }
-      if (space > 0) vectorInSpace(craft, wrench, space, this.gravity.system.surfaceGravity);
+      if (space > 0) vectorInSpace(craft, wrench, space, this.gravity.system.surfaceGravity, atmoProfile,
+        playerBlackedOut ? undefined : rawKeys.jets);
 
       // Decohered craft lose harmony authority and glide down smoothly out of the Current
       let totalForceWorld = vClone(wrench.forceWorld);
@@ -1315,16 +2005,23 @@ export class FluidSimEngine {
 
       // Semi-implicit Euler 6DOF integration
       const velocityBefore = craft.vel;
+      // Split the shared impact from continuous forces so the pair's
+      // constraint work sums to the normal energy lost, even under thrust.
+      const kick = strike && (craft === pilot ? strike.player : craft === wing ? strike.wing : undefined);
+      const afterContact = kick ? vAdd(velocityBefore, kick) : velocityBefore;
       const accWorld = vScale(totalForceWorld, 1 / craft.mass);
-      craft.vel = vAddScaled(craft.vel, accWorld, dt);
-      const energyBudget = forceWork(craft, wrench, velocityBefore, nonGravityForce, gSample.accel, dt);
+      craft.vel = vAddScaled(afterContact, accWorld, dt);
+      const energyBudget = forceWork(craft, wrench, afterContact, nonGravityForce, gSample.accel, dt);
 
       // Orbital Periapsis Mechanics: True Oberth Kinetic Power Bonus + Moving-Body Gravity Assist + Binary Chain
       let slingshotPulse = Math.max(0, (craft.aero.slingshotPulse ?? 0) - dt * 1.25);
       const oberthWindowPre = gSample.oberthWindowFactor ?? 0;
       let oberthMultiplierNow = 1.0;
 
-      if (gSample.inPeriapsisSlingshotZone && gSample.dominantBodyId && !craft.decohered) {
+      // Lyra bends the rescue trajectory through the sampled acceleration
+      // alone. It is not one of the solo circuit's rewarded Oberth rings.
+      if (gSample.inPeriapsisSlingshotZone && gSample.dominantBodyId &&
+          gSample.dominantBodyId !== LYRA.id && !craft.decohered) {
         const bodyVel = gSample.dominantBodyVel ?? vec3(0, 0, 0);
         const bodyR = gSample.dominantBodyRadius ?? 70;
         const shellR = gSample.dominantBodyShellRadius ?? bodyR * 2.2;
@@ -1391,8 +2088,7 @@ export class FluidSimEngine {
           const progradeAlign = clamp(vDot(preAxes.forward, vHat), 0, 1);
           if (progradeAlign > 0.35) {
             const thrustFrac = clamp((effOberthThrottle - 0.55) / 0.45, 0, 1.65);
-            const nomThrust =
-              craft.tier === 'stardust' ? 11800 : craft.tier === 'velvet_saucer' ? 17200 : 9200;
+            const nomThrust = CRAFT_SPECS[craft.tier].maxThrust;
             const aThrustNom = (effOberthThrottle * nomThrust) / craft.mass;
             const oberthPotentialRatio =
               (Math.sqrt(speedWorld * speedWorld + 2 * deltaPhi) - speedWorld) / Math.max(25, speedWorld);
@@ -1478,13 +2174,19 @@ export class FluidSimEngine {
 
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
 
+      // Flight to the swept point precedes the change in momentum.
+      if (strike && kick) craft.pos = vAddScaled(craft.pos, kick, -strike.time);
+
       const beforeConstraints = kinetic(craft.vel);
-      let beforeImpact = expedition ? containRegion(craft, dt) : undefined;
+      const karman = craft.flight?.chorus ? SPACE_ALTITUDE : atmoProfile.karmanAltitudeM;
+      const partner = expedition && craft.prevPos.y >= karman && craft.pos.y < karman
+        ? this.aircraft.find(a => craft.id === CHORUS ? a.isPlayer : a.id === CHORUS) : undefined;
+      let beforeImpact = expedition ? containRegion(craft, dt, karman, partner) : undefined;
 
       // Orbiting Planetoid Atmospheric Surface Clearance
       let postGSample = this.gravity.bodies.length > 0 ? this.gravity.sample(craft.pos) : gSample;
-      if (postGSample.dominantBodyId && postGSample.dominantBodyDist < 8) {
-        const pushOut = 8 - postGSample.dominantBodyDist;
+      if (postGSample.dominantBodyId && postGSample.dominantBodyDist < ORBIT_CLEARANCE) {
+        const pushOut = ORBIT_CLEARANCE - postGSample.dominantBodyDist;
         const outwardDir =
           vLen(postGSample.dominantBodyDir) > 0.5
             ? vScale(postGSample.dominantBodyDir, -1)
@@ -1513,10 +2215,11 @@ export class FluidSimEngine {
       if (!immersion || (!bedStrike && craft.pos.y - tSample.height > HULL_CLEARANCE + 0.5)) {
         this.scrapingBed.delete(craft);
       }
+      const sea = waveContact(this.terrain, craft.pos, tSample, this.simTime, craft.wingspan);
       const diveHeld = rawKeys.pitchDown && !rawKeys.pitchUp && !playerBlackedOut;
       if (!tSample.overWater || tSample.agl >= 4) this.touchingWater.delete(craft);
       const touchingWater = this.touchingWater.has(craft);
-      const contact = waterContact(craft, tSample, diveHeld, touchingWater);
+      const contact = waterContact(craft, tSample, diveHeld, touchingWater, sea);
       if (contact === 'dive') {
         // Keep the air setting on the exposed wing during both transitions.
         this.airTrim.set(craft, craft.controls.trimPitch);
@@ -1531,15 +2234,12 @@ export class FluidSimEngine {
         }
       }
       const hFloor = tSample.height + HULL_CLEARANCE;
-      if (contact === 'skip') {
+      if (contact === 'skip' && sea) {
         beforeImpact ??= vClone(craft.vel);
-        craft.pos.y = hFloor + tSample.waterDepth;
-        craft.vel.y = Math.max(2, -craft.vel.y * 0.35);
-        craft.vel.x *= 0.96;
-        craft.vel.z *= 0.96;
-        craft.omega.x = Math.max(craft.omega.x, 0.32);
-        craft.omega.z *= 0.65;
-        tSample = this.terrain.sample(craft.pos, craft.wingspan);
+        const support = hullSupport(this.terrain, craft.pos, this.simTime, craft.wingspan, sea);
+        skim(craft, support, touchingWater, dt);
+        tSample.agl = HULL_CLEARANCE;
+        tSample.groundEffectFactor = groundProximity(tSample.agl, craft.wingspan);
       } else if (bedStrike || craft.pos.y < hFloor) {
         beforeImpact ??= vClone(craft.vel);
         if (!bedStrike) {
@@ -1571,6 +2271,7 @@ export class FluidSimEngine {
         }
         if (bedStrike) this.scrapingBed.add(craft);
         tSample = this.terrain.sample(craft.pos, craft.wingspan);
+        waveContact(this.terrain, craft.pos, tSample, this.simTime, craft.wingspan);
       } else if (!expedition && craft.pos.y > 1100) {
         craft.pos.y = 1100;
         if (craft.vel.y > 0) {
@@ -1646,6 +2347,7 @@ export class FluidSimEngine {
       }
 
       energyBudget.constraints = kinetic(craft.vel) - beforeConstraints;
+      if (kick) energyBudget.constraints += kinetic(afterContact) - kinetic(velocityBefore);
       energyBudget.kineticDelta = kinetic(craft.vel) - kinetic(velocityBefore);
 
       // Euler's rotational equations in principal body axes: I*wDot = tau - w x (I*w)
@@ -1705,7 +2407,8 @@ export class FluidSimEngine {
       const normalAccel = dt > 0
         ? (vDot(vSub(craft.vel, velocityBefore), axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
         : craft.aero.gLoad;
-      const impactG = impactVelocity && dt > 0 ? vDot(impactVelocity, axes.up) / (GRAVITY * dt) : 0;
+      const impactG = dt > 0 ? ((impactVelocity ? vDot(impactVelocity, axes.up) : 0)
+        + (kick ? vDot(kick, axes.up) : 0)) / (GRAVITY * dt) : 0;
       stepInertialSupport(flight, normalAccel, dt, impactG);
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,
@@ -1810,7 +2513,7 @@ export class FluidSimEngine {
       const forwardTerrainProfile =
         this.tickCount % 4 === 0 || !craft.aero.forwardTerrainProfile || wet !== Boolean(immersion)
           ? wet ? seabedProfile(this.terrain, craft, axes.forward)
-            : this.terrain.sampleForwardProfile(craft.pos, axes.forward)
+            : this.terrain.sampleForwardProfile(craft.pos, axes.forward, 24, 35, false, this.simTime)
           : craft.aero.forwardTerrainProfile;
 
       const recoveryAccel = wet && !beforeImpact && craft.controls.pitch > -0.08 && craft.omega.x > 0
@@ -1822,7 +2525,7 @@ export class FluidSimEngine {
             forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2));
 
       const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
-      const icedStallMargin = clamp(wrench.stallMargin * (1 - 0.12 * icingFactor), 0, 1);
+      const icedStallMargin = clamp(wrench.stallMargin, 0, 1);
       const icedBuffet = (1 - space) * clamp(wrench.buffet + 0.08 * icingFactor, 0, 1);
 
       if (!craft._aeroThermo) craft._aeroThermo = createAeroThermoState();
@@ -1863,7 +2566,181 @@ export class FluidSimEngine {
       this._avionicsInput.dt = dt;
       this._avionicsInput.simTime = this.simTime;
       const av = stepAvionics(craft._avionics, this._avionicsInput);
+      const aeroBreakout = computeMaxQAndReentry(
+        craft.pos.y,
+        airspeed,
+        craft.vel.y,
+        centerFlow.density,
+        atmoProfile,
+        this._maxQScratch
+      );
+      if (!expedition) {
+        if (aeroBreakout.karmanFraction > 0.95) {
+          aeroBreakout.karmanFraction = 0.95;
+        }
+        aeroBreakout.reentryHeatFactor = 0;
+      }
+      const rawAtmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
+      const atmosphereLayer =
+        !expedition && rawAtmosphereLayer === 'EXOSPHERE' ? 'MESOSPHERE' : rawAtmosphereLayer;
+      const entryCorridor = evaluateEntryCorridor(
+        craft.vel.y,
+        airspeed,
+        aeroBreakout.reentryHeatFactor
+      );
+      const breakoutDeltaVMs = computeBreakoutDeltaVRemaining(
+        craft.pos.y,
+        airspeed,
+        craft.vel.y,
+        atmoProfile
+      );
+      const worldVolcanicFactor =
+        this.climate.config.volcanicIntensity ??
+        (this.climate.config.id === 'volcanic_caldera' ? 1 : 0);
+      const worldAuroraFactor =
+        this.climate.config.auroraIntensity ??
+        (this.climate.config.id === 'polar_aurora' ? 0.94 : 0);
+      flight.karmanAltitudeM = atmoProfile.karmanAltitudeM;
+      flight.reentryHeat = aeroBreakout.reentryHeatFactor;
+      flight.maxQFactor = aeroBreakout.maxQFactor;
 
+      let nearArchOrGap = false;
+      if (craft.decohered) {
+        resetSkillSequenceState(seqState);
+      } else {
+        let threadId = '';
+        for (let li = 0; li < this.landmarks.length; li++) {
+          const lm = this.landmarks[li];
+          if (
+            lm.kind !== 'ice_arch' &&
+            lm.kind !== 'karst_bridge' &&
+            lm.kind !== 'sea_arch' &&
+            lm.kind !== 'desert_arch'
+          ) {
+            continue;
+          }
+          const hDist = Math.hypot(craft.pos.x - lm.pos.x, craft.pos.z - lm.pos.z);
+          if (
+            hDist <= lm.span * 0.72 &&
+            craft.pos.y >= lm.pos.y - 8 &&
+            craft.pos.y <= lm.pos.y + lm.height + 16
+          ) {
+            nearArchOrGap = true;
+            threadId = lm.id;
+            break;
+          }
+        }
+        const inWaterfallMist = (cSample.waterfallProximity ?? 0) > 0.45;
+        const inThermalPlume = (centerFlow.thermalUpdraft ?? 0) > 8.0;
+        const inPeriapsisSlingshot = Boolean(
+          postGSample.inPeriapsisSlingshotZone && slingshotPulse > 0.5
+        );
+        if (!threadId) {
+          if (inPeriapsisSlingshot) threadId = postGSample.dominantBodyId ?? 'periapsis';
+          else if (inWaterfallMist) threadId = 'waterfall_mist';
+          else if (inThermalPlume) threadId = 'thermal_plume';
+        }
+        const bankNow = Math.atan2(-axes.right.y, axes.up.y);
+        const sIn = this._skillSeqInput;
+        sIn.dt = dt;
+        sIn.simTime = this.simTime;
+        sIn.airspeed = airspeed;
+        sIn.agl = agl;
+        sIn.overWater = Boolean(cSample.overWater);
+        sIn.bankRad = bankNow;
+        sIn.yawCmd = craft.controls.yaw;
+        sIn.rollCmd = craft.controls.roll;
+        sIn.pitchCmd = craft.controls.pitch;
+        sIn.gLoad = normalAccel;
+        sIn.isStalled = isStalled;
+        sIn.decohered = craft.decohered;
+        sIn.glocActive = phys.glocActive;
+        sIn.whipTriggeredThisTick = prop.whipTriggeredThisTick;
+        sIn.whipUnloadAgeSec = prop.releasedAgeSec ?? -1;
+        sIn.whipPrimed = prop.carve === 'released';
+        sIn.inShear = (centerFlow.shearProximity ?? 0) > 0.35;
+        sIn.nearArchOrGap = nearArchOrGap;
+        sIn.threadId = threadId;
+        sIn.inPeriapsisSlingshot = inPeriapsisSlingshot;
+        sIn.tidalSaddleFactor = postGSample.tidalSaddleFactor ?? 0;
+        sIn.inWaterfallMist = inWaterfallMist;
+        sIn.inThermalPlume = inThermalPlume;
+        sIn.karmanFraction = aeroBreakout.karmanFraction;
+        sIn.reentryHeatFactor = aeroBreakout.reentryHeatFactor;
+        sIn.verticalSpeed = craft.vel.y;
+        sIn.signature = craft.controls.signature;
+        sIn.separationX = wrench.separationX;
+        sIn.highDrag = icedCd > 0.16 || (craft.tier === 'sol_drifter' && craft.controls.signature > 0.7);
+        stepSkillSequences(seqState, sIn);
+        // Never double-reward standalone whip-carves, passive thermal/waterfall rides, or
+        // unpowered moon gravity assists (which already carry exact propulsion/orbital physics).
+      const allowSequenceVelocity =
+        !craft.flight?.chorus && contact === 'clear' && !bedStrike;
+      const isPassiveOrRedundant =
+          seqState.lastSequence === 'WHIP-CARVE SNAP' ||
+          (seqState.lastSequence === 'APEX THREAD' && !nearArchOrGap);
+        if (seqState.triggeredThisTick && !isPassiveOrRedundant) {
+          if (
+            seqState.boostGrant > 0 &&
+            craft._propulsion &&
+            !craft._propulsion.boostOverheated
+          ) {
+            craft._propulsion.boostCharge = clamp(
+              craft._propulsion.boostCharge + seqState.boostGrant,
+              0,
+              1
+            );
+          }
+          if (seqState.speedPreserveImpulse > 0) {
+            const hasActivePropulsion =
+              craft.controls.throttle > 0.05 || (craft._propulsion?.boostLevel ?? 0) > 0.05;
+            if (hasActivePropulsion && allowSequenceVelocity) {
+              const beforeSeq = kinetic(craft.vel);
+              craft.vel = vAddScaled(craft.vel, axes.forward, seqState.speedPreserveImpulse);
+              const seqDelta = kinetic(craft.vel) - beforeSeq;
+              energyBudget.thrust += seqDelta;
+              energyBudget.kineticDelta += seqDelta;
+            } else {
+              // Unpowered glide: conserve physical energy (0 J/kg free thrust); bank reward into boost capacitor & control crispness
+              if (craft._propulsion && !craft._propulsion.boostOverheated) {
+                craft._propulsion.boostCharge = clamp(
+                  craft._propulsion.boostCharge + seqState.speedPreserveImpulse * 0.02,
+                  0,
+                  1
+                );
+              }
+              seqState.crispnessBoost = clamp(
+                seqState.crispnessBoost + Math.min(0.06, seqState.speedPreserveImpulse * 0.015),
+                0,
+                0.25
+              );
+            }
+          }
+        }
+        // Smooth attached-flow kinetic carry (strictly bounded drag offset while powered)
+        if (
+          allowSequenceVelocity &&
+          seqState.momentumCarryBonus > 0 &&
+          !isStalled &&
+          !phys.glocActive &&
+          craft.controls.throttle > 0.05 &&
+          airspeed >= 45 &&
+          wrench.dragTotal > 0
+        ) {
+          const carryAccel = Math.min(2.8, (wrench.dragTotal / craft.mass) * seqState.momentumCarryBonus);
+          const beforeCarry = kinetic(craft.vel);
+          craft.vel = vAddScaled(craft.vel, axes.forward, carryAccel * dt);
+          const carryDelta = kinetic(craft.vel) - beforeCarry;
+          energyBudget.thrust += carryDelta;
+          energyBudget.kineticDelta += carryDelta;
+        }
+      }
+      flight.flowChain = seqState.chainRank;
+      flight.flowSequenceLabel = seqState.lastSequence;
+
+      const aeroDensityGate = smoothstep(0.005, 0.04, centerFlow.density);
+      const suctionPumpActive =
+        Boolean(craft.upgrades.laminarBoundaryPump) && aeroDensityGate > 0.05;
       craft.aero = {
         airspeed,
         dynamicPressure: qDyn,
@@ -1942,7 +2819,7 @@ export class FluidSimEngine {
         heatShimmer: solarSample.heatShimmer,
         throttleLever: craft.controls.throttleLever ?? craft.controls.throttle,
         throttleDetent: prop.detentLabel,
-        boostCharge: prop.boostCharge,
+        boostCharge: craft._propulsion?.boostCharge ?? prop.boostCharge,
         boostLevel: prop.boostLevel,
         boostActive: prop.boostActive,
         boostOverheated: prop.boostOverheated,
@@ -1964,18 +2841,49 @@ export class FluidSimEngine {
         binaryTidalStrength: postGSample.binaryTidalStrength ?? 0,
         dominantBodyCircularSpeed: postGSample.dominantBodyCircularSpeed ?? 0,
         slingshotChain: craft.isPlayer ? this.slingshotChain : 0,
+        reentryHeatFactor: aeroBreakout.reentryHeatFactor,
+        maxQFactor: aeroBreakout.maxQFactor,
+        karmanFraction: aeroBreakout.karmanFraction,
+        atmosphereLayer,
+        entryCorridor,
+        breakoutDeltaVMs,
+        agsmActive: phys.agsmActive,
+        pilotStamina: phys.stamina,
+        pilotHeartRateBpm: phys.heartRateBpm,
+        pilotBreathRateHz: phys.breathRateHz,
+        pilotThermalStress: phys.thermalStress,
+        motorSteadiness: phys.motorSteadiness,
+        flowChainRank: seqState.chainRank,
+        flowChainTimer: seqState.chainTimer,
+        lastSkillSequence: seqState.lastSequence,
+        timingGrade: seqState.timingGrade,
+        suctionPumpActive,
+        shockCompression:
+          craft.tier === 'chronos_dart' ? craft.controls.signature * aeroDensityGate : 0,
+        hydrofoilTrim:
+          craft.tier === 'chronos_dart' && cSample.overWater && (tSample.agl <= 8.0 || wet)
+            ? craft.controls.signature
+            : 0,
+        boundaryLayerSuction: craft.upgrades.laminarBoundaryPump ? aeroDensityGate : 0,
+        worldVolcanicFactor,
+        worldAuroraFactor,
+        nearArchThread: nearArchOrGap,
       };
     }
 
     // 3. Step fluid-integrated Harmonic Disc projectiles
+    const contestants = this.getPlayer()?.flight?.chorus
+      ? this.aircraft.filter(a => a.id !== CHORUS) : this.aircraft;
     const discStep = stepHarmonicDiscs(
       this.projectiles,
-      this.aircraft,
+      contestants,
       this.flowField,
       dt,
       this.simTime,
       this.gravity,
-      this.terrain
+      this.terrain,
+      this.atmoProfile,
+      Boolean(this.getPlayer()?.flight?.expedition)
     );
 
     if (discStep.hits.length > 0) {
@@ -1986,7 +2894,7 @@ export class FluidSimEngine {
 
     // 4. Check Calibration Rings sequentially (Act 00: 5-step guided cockpit submersion)
     const player = this.getPlayer();
-    if (player && this.encounter.calibrationRings.length > 0) {
+    if (player && this.vehicleMode === 'aircraft' && this.encounter.calibrationRings.length > 0) {
       const activeRing = this.encounter.calibrationRings.find((r) => !r.passed);
       if (activeRing) {
         const segmentPointDist = (a: Vec3, b: Vec3, p: Vec3): number => {
@@ -2021,29 +2929,44 @@ export class FluidSimEngine {
     }
 
     // 5. Step Resonance Lock, Wake-as-Weapon & Honorable Code
-    const combatOutcome = stepCombatAndHonor(
-      this.aircraft,
-      this.encounter,
-      dt,
-      this.simTime,
-      discStep.hits.map((h) => ({
-        ownerId: h.disc.ownerId,
-        target: h.target,
-        wasTargetStalled: h.wasTargetStalled,
-      })),
-      this.honorCooldowns
-    );
+    // The companion is excluded from combat. The crew's salute counts
+    // on the step after the visible reply, when its evidence is complete.
+    const crew = contestants.length < this.aircraft.length ? player?.flight?.chorus : undefined;
+    const salute = crew
+      ? crew.answered && crew.wingmate.answerTick === this.tickCount - 1 &&
+        crew.wingmate.world === player?.flight?.world
+      : this.recentSalute;
+    const combatOutcome =
+      this.vehicleMode === 'aircraft'
+        ? stepCombatAndHonor(
+            contestants,
+            this.encounter,
+            dt,
+            this.simTime,
+            discStep.hits.map((h) => ({
+              ownerId: h.disc.ownerId,
+              target: h.target,
+              wasTargetStalled: h.wasTargetStalled,
+            })),
+            this.honorCooldowns,
+            salute
+          )
+        : { playerResonanceLocking: false, playerHitConfirmed: false, newHonorEvents: [] };
+    // Avoid a second +12 radio call while the Honor cooldown is active.
+    if (crew && this.vehicleMode === 'aircraft') {
+      this.recentSalute = combatOutcome.newHonorEvents.some(event => event.kind === 'wing_rock_salute');
+    }
     if (combatOutcome.playerHitConfirmed) {
       this.recentHitConfirm = true;
     }
 
     // 6. Evaluate Encounter Win / Decoherence conditions
-    if (this.encounter.phase === 'active' && player) {
+    if (this.encounter.phase === 'active' && player && this.vehicleMode === 'aircraft') {
       if (player.decohered) {
         this.encounter.phase = 'decohered';
       } else if (player.flight?.expedition) {
         this.survey?.step(this, player, this.recentTerrainScrape || this.recentWaterSplash || this.scrapingBed.has(player));
-        this.passage.step(player);
+        this.passage.step(player, this.atmoProfile);
       } else if (this.encounter.encounterId === 'calibration') {
         const allRings = this.encounter.calibrationRings.every((r) => r.passed);
         if (allRings && this.encounter.calibrationRings.length > 0) {
@@ -2205,6 +3128,7 @@ export class FluidSimEngine {
       playerOberthMultiplier: p?.aero.oberthMultiplier ?? 1,
       playerTidalSaddle: p?.aero.tidalSaddleFactor ?? 0,
       playerSlingshotChain: this.slingshotChain,
+      vehicleMode: this.vehicleMode,
     };
   }
 }

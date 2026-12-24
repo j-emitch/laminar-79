@@ -2240,7 +2240,7 @@ describe('LAMINAR // 79 — Scientific Fluid Mechanics Verification Suite', () =
       const fromTerrain = sim.terrain.placeLandmarksForBiome();
       expect(sim.landmarks.length).toBe(fromTerrain.length);
       expect(sim.landmarks.length).toBeGreaterThanOrEqual(3);
-      expect(sim.landmarks.length).toBeLessThanOrEqual(5);
+      expect(sim.landmarks.length).toBeLessThanOrEqual(10);
 
       const waterY = sim.terrain.waterHeightAt(0, 0);
       for (let i = 0; i < sim.landmarks.length; i++) {

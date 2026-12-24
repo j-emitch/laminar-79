@@ -65,6 +65,45 @@ export function applyLightingPresetToClimate(
   if (preset === 'high_noon') {
     const elevSin = 0.78; // ~51° high midday sun: bright open valleys, crisp overhead shadows
     const elevCos = Math.sqrt(1 - elevSin * elevSin);
+    if (base.id === 'volcanic_caldera') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#ffb86c',
+        skyZenithHex: '#2c0f1e',
+        skyHorizonHex: '#ed6e36',
+        hazeColorHex: '#a8442c',
+        groundBounceHex: '#823420',
+        emberIntensity: Math.max(base.emberIntensity ?? 0, 0.8),
+        waterfalls: base.waterfalls,
+      };
+    }
+    if (base.id === 'polar_aurora') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#d8f2ff',
+        skyZenithHex: '#0a1a3e',
+        skyHorizonHex: '#3f7ea2',
+        hazeColorHex: '#2f5c80',
+        groundBounceHex: '#5680a0',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.72),
+        waterfalls: base.waterfalls,
+      };
+    }
+    if (base.id === 'twilight_ridge') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#e2ecff',
+        skyZenithHex: '#182b5a',
+        skyHorizonHex: '#92a8d2',
+        hazeColorHex: '#6c82ac',
+        groundBounceHex: '#4b5c82',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.18),
+        waterfalls: base.waterfalls,
+      };
+    }
     return {
       ...base,
       sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
@@ -79,6 +118,45 @@ export function applyLightingPresetToClimate(
   if (preset === 'alpenglow') {
     const elevSin = 0.175; // ~10° dramatic low alpine twilight: long cliff shadows & rose-gold peaks!
     const elevCos = Math.sqrt(1 - elevSin * elevSin);
+    if (base.id === 'volcanic_caldera') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#ff522c',
+        skyZenithHex: '#100510',
+        skyHorizonHex: '#be2e1c',
+        hazeColorHex: '#681e16',
+        groundBounceHex: '#581912',
+        emberIntensity: Math.max(base.emberIntensity ?? 0, 0.96),
+        waterfalls: base.waterfalls,
+      };
+    }
+    if (base.id === 'polar_aurora') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#8ec8fa',
+        skyZenithHex: '#03081a',
+        skyHorizonHex: '#1a4268',
+        hazeColorHex: '#142c4a',
+        groundBounceHex: '#304d68',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 1.0),
+        waterfalls: base.waterfalls,
+      };
+    }
+    if (base.id === 'twilight_ridge') {
+      return {
+        ...base,
+        sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+        sunColorHex: '#b8c8f8',
+        skyZenithHex: '#09112b',
+        skyHorizonHex: '#4f5e94',
+        hazeColorHex: '#3b4a78',
+        groundBounceHex: '#2c3758',
+        auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.44),
+        waterfalls: base.waterfalls,
+      };
+    }
     return {
       ...base,
       sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
@@ -94,6 +172,45 @@ export function applyLightingPresetToClimate(
   // 'golden_hour': warm grazing ~22° sun (long dramatic canyon shadows & rich specular water/snow)
   const elevSin = 0.375;
   const elevCos = Math.sqrt(1 - elevSin * elevSin);
+  if (base.id === 'volcanic_caldera') {
+    return {
+      ...base,
+      sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+      sunColorHex: '#ff8e4c',
+      skyZenithHex: '#1c0918',
+      skyHorizonHex: '#e0542c',
+      hazeColorHex: '#923624',
+      groundBounceHex: '#74291a',
+      emberIntensity: Math.max(base.emberIntensity ?? 0, 0.9),
+      waterfalls: base.waterfalls,
+    };
+  }
+  if (base.id === 'polar_aurora') {
+    return {
+      ...base,
+      sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+      sunColorHex: '#b8e4ff',
+      skyZenithHex: '#060d26',
+      skyHorizonHex: '#29587e',
+      hazeColorHex: '#1d3f5f',
+      groundBounceHex: '#446a88',
+      auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.92),
+      waterfalls: base.waterfalls,
+    };
+  }
+  if (base.id === 'twilight_ridge') {
+    return {
+      ...base,
+      sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),
+      sunColorHex: '#d8e4ff',
+      skyZenithHex: '#101b3d',
+      skyHorizonHex: '#7890bc',
+      hazeColorHex: '#586d99',
+      groundBounceHex: '#3c4c70',
+      auroraIntensity: Math.max(base.auroraIntensity ?? 0, 0.32),
+      waterfalls: base.waterfalls,
+    };
+  }
   return {
     ...base,
     sunDir: vNorm(vec3(hx * elevCos, elevSin, hz * elevCos)),

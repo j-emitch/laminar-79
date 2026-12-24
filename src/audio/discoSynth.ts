@@ -1,7 +1,10 @@
+import { jetValve } from '../cockpit/jetValve';
 import { rotateBinauralPan, rotateScalarPanByHeadYaw } from '../cockpit/headKinematics';
+import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import { instruments } from '../cockpit/flightInstruments';
 import type { AircraftState, SimSignals } from '../sim/types';
+import type { VehicleMode } from '../sim/vehicleMode';
 
 export interface FlightAcousticsContext {
   craft?: AircraftState;
@@ -88,6 +91,7 @@ export class DiscoSynthAudio {
   // --- Deployed Flap / Airbrake Aerodynamic Drag Rush Layer (cabinBus) ---
   private flapRushFilter: BiquadFilterNode | null = null;
   private flapRushGain: GainNode | null = null;
+  private valvePan: StereoPannerNode | null = null;
 
   // --- High-G Airframe Structural Stress Groan Layer (cabinBus) ---
   private gStressNoiseFilter: BiquadFilterNode | null = null;
@@ -95,6 +99,23 @@ export class DiscoSynthAudio {
   private gStressOsc1: OscillatorNode | null = null;
   private gStressOsc2: OscillatorNode | null = null;
   private gStressGain: GainNode | null = null;
+
+  // --- Chronos-X Emerald Waverider Harmonic Shimmer, Shock-Wave Compression & Hydrofoil Trim (cabinBus) ---
+  private waveriderOsc1: OscillatorNode | null = null;
+  private waveriderOsc2: OscillatorNode | null = null;
+  private waveriderFilter: BiquadFilterNode | null = null;
+  private waveriderNoiseFilter: BiquadFilterNode | null = null;
+  private waveriderGain: GainNode | null = null;
+
+  // --- AGSM Exertion Breathing & Chest-Strain Resonance (cabinBus, respects mute & musicEnabled separation) ---
+  private agsmStrainFilter: BiquadFilterNode | null = null;
+  private agsmStrainOsc: OscillatorNode | null = null;
+  private agsmStrainGain: GainNode | null = null;
+
+  // --- Re-Entry / Max-Q Plasma Crackle & Aerothermal Wind Roar (cabinBus) ---
+  private reentryRoarFilter: BiquadFilterNode | null = null;
+  private reentryCrackleFilter: BiquadFilterNode | null = null;
+  private reentryGain: GainNode | null = null;
 
   // --- Simulated Pilot Helmet Headset: Pressurized O2 Mask, Anti-G Suit & Stick-Shaker (headsetBus, 100% DRY!) ---
   private o2BreathFilter: BiquadFilterNode | null = null;
@@ -113,8 +134,19 @@ export class DiscoSynthAudio {
   private windGain: GainNode | null = null;
   private turbineOsc1: OscillatorNode | null = null;
   private turbineOsc2: OscillatorNode | null = null;
+  private turbineHarmMix: GainNode | null = null;
   private turbineFilter: BiquadFilterNode | null = null;
   private turbineGain: GainNode | null = null;
+  private lastTurbineTier: string | null = null;
+  private volcanicSubFilter: BiquadFilterNode | null = null;
+  private volcanicMidFilter: BiquadFilterNode | null = null;
+  private volcanicGain: GainNode | null = null;
+  private auroraOsc1: OscillatorNode | null = null;
+  private auroraOsc2: OscillatorNode | null = null;
+  private auroraOsc3: OscillatorNode | null = null;
+  private auroraPadFilter: BiquadFilterNode | null = null;
+  private auroraWindFilter: BiquadFilterNode | null = null;
+  private auroraGain: GainNode | null = null;
   private waterfallLowFilter: BiquadFilterNode | null = null;
   private waterfallMidFilter: BiquadFilterNode | null = null;
   private waterfallPanner: StereoPannerNode | null = null;
@@ -122,6 +154,27 @@ export class DiscoSynthAudio {
   private biomeTexFilter: BiquadFilterNode | null = null;
   private biomeTexPanner: StereoPannerNode | null = null;
   private biomeTexGain: GainNode | null = null;
+
+  // --- Amphibious Speeder Synthesis Bus (dry direct to masterGain, bypasses pressurized cabinConvolver) ---
+  private speederBus: GainNode | null = null;
+  private hbHumOsc1: OscillatorNode | null = null;
+  private hbHumOsc2: OscillatorNode | null = null;
+  private hbHumFilter: BiquadFilterNode | null = null;
+  private hbHumGain: GainNode | null = null;
+  private hbCarveFilter: BiquadFilterNode | null = null;
+  private hbCarveGain: GainNode | null = null;
+  private wsSailFilter: BiquadFilterNode | null = null;
+  private wsSailGain: GainNode | null = null;
+  private wsFoilFilter: BiquadFilterNode | null = null;
+  private wsFoilOsc: OscillatorNode | null = null;
+  private wsFoilGain: GainNode | null = null;
+  private speederPersistentSources: AudioScheduledSourceNode[] = [];
+  private speederPersistentNodes: AudioNode[] = [];
+  private trackedSources: AudioScheduledSourceNode[] = [];
+  private trackedNodes: AudioNode[] = [];
+  private lastSpeederTrickTime = -10;
+  private lastMountFoleyTime = -10;
+  private lastPropHitTime = -10;
 
   // --- Pre-allocated 5s Decorrelated Noise Buffers & Short Foley Buffers (zero runtime churn) ---
   private brownNoiseBuf: AudioBuffer | null = null;
@@ -163,13 +216,21 @@ export class DiscoSynthAudio {
   private lastRadioSquelchTime = -10;
   private lastWhipSnapTime = -10;
   private lastHeartbeatTime = -10;
+  private lastCabinHeartTime = -10;
   private lastGlocWakeTime = -10;
+  private lastPlasmaCrackleTime = -10;
+  private lastCinderCrackleTime = -10;
+  private lastSkillSeqTime = -10;
+  private lastKarmanBreakoutTime = -10;
+  private lastArchThreadTime = -10;
   private prevSeatG = 1;
   private releasing = false;
   private breaching = false;
   private lastCueTime = -10;
-  private breathPhase = 0;
   private lastUpdateAudioTime = -1;
+  private avionicsGain: GainNode | null = null;
+  private aircraftAudioActive = true;
+  private aircraftAudioSilenced = false;
 
   // D Dorian 1979 cosmic-disco bassline (16 steps, Hz)
   private readonly bassPatternHz = [
@@ -284,6 +345,7 @@ export class DiscoSynthAudio {
     src.loopEnd = buf.duration;
     const safeOffset = clamp(offsetSec, 0, Math.max(0, buf.duration - 0.1));
     src.start(0, safeOffset);
+    this.trackedSources.push(src);
     return src;
   }
 
@@ -416,7 +478,7 @@ export class DiscoSynthAudio {
     this.glocMuffleFilter = glocMuffleFilter;
 
     const cabinBus = ctx.createGain();
-    cabinBus.gain.value = 1.0;
+    cabinBus.gain.value = this.aircraftAudioActive ? 1.0 : 0.0001;
     cabinBus.connect(glocMuffleFilter);
     this.cabinBus = cabinBus;
 
@@ -444,11 +506,14 @@ export class DiscoSynthAudio {
       }
       const cabinConvolver = ctx.createConvolver();
       cabinConvolver.buffer = irBuf;
+      this.trackedNodes.push(cabinConvolver);
       const cabinWet = ctx.createGain();
       cabinWet.gain.value = 0.135;
+      this.trackedNodes.push(cabinWet);
       const cabinHp = ctx.createBiquadFilter();
       cabinHp.type = 'highpass';
       cabinHp.frequency.value = 280;
+      this.trackedNodes.push(cabinHp);
       cabinBus.connect(cabinHp);
       cabinHp.connect(cabinConvolver);
       cabinConvolver.connect(cabinWet);
@@ -496,6 +561,7 @@ export class DiscoSynthAudio {
     choirFormant.connect(choirGain);
     choirGain.connect(cabinBus);
     this.choirGain = choirGain;
+    this.trackedNodes.push(choirFormant);
 
     const choirFreqs = [293.66, 349.23, 440.0, 523.25, 659.25]; // D4 F4 A4 C5 E5
     for (const f of choirFreqs) {
@@ -508,6 +574,8 @@ export class DiscoSynthAudio {
       g.connect(choirFormant);
       osc.start();
       this.choirOscs.push(osc);
+      this.trackedSources.push(osc);
+      this.trackedNodes.push(g);
     }
 
     // Continuous Resonance Lock crystalline harmonic hum (routes to dry headsetBus)
@@ -521,6 +589,7 @@ export class DiscoSynthAudio {
     lockOsc.start();
     this.lockOsc = lockOsc;
     this.lockGain = lockGain;
+    this.trackedSources.push(lockOsc);
 
     // 1. Dynamic Stereo Lamb-Oseen Wake Vortex Phaser Swoosh (decorrelated white noise L/R -> cabinBus)
     const wakeSrcL = this.createLoopSource(ctx, whiteBuf, 0.37);
@@ -632,7 +701,8 @@ export class DiscoSynthAudio {
     flapRushGain.gain.value = 0.0001;
     flapRushSrc.connect(flapRushFilter);
     flapRushFilter.connect(flapRushGain);
-    flapRushGain.connect(cabinBus);
+    this.valvePan = this.createPanner(ctx);
+    this.connectWithPan(flapRushGain, this.valvePan, cabinBus);
 
     // 4. Ground-Effect Air-Cushion Sub-Hum (D2 resonant drone + warm brown-noise cushion -> cabinBus)
     const groundSrc = this.createLoopSource(ctx, brownBuf, 3.21);
@@ -823,6 +893,147 @@ export class DiscoSynthAudio {
     stallShakerGain.connect(headsetBus);
     stallShakerOsc.start();
 
+    // 13. Chronos-X Emerald Waverider Harmonic Shimmer, Shock-Wave Compression & Hydrofoil Trim (cabinBus)
+    const waveriderOsc1 = ctx.createOscillator();
+    waveriderOsc1.type = 'sine';
+    waveriderOsc1.frequency.value = 530;
+    const waveriderOsc2 = ctx.createOscillator();
+    waveriderOsc2.type = 'triangle';
+    waveriderOsc2.frequency.value = 795;
+    const waveriderOsc2Mix = ctx.createGain();
+    waveriderOsc2Mix.gain.value = 0.28;
+    const waveriderFilter = ctx.createBiquadFilter();
+    waveriderFilter.type = 'bandpass';
+    waveriderFilter.frequency.value = 980;
+    waveriderFilter.Q.value = 3.2;
+    const waveriderNoiseSrc = this.createLoopSource(ctx, pinkBuf, 2.27);
+    const waveriderNoiseFilter = ctx.createBiquadFilter();
+    waveriderNoiseFilter.type = 'bandpass';
+    waveriderNoiseFilter.frequency.value = 720;
+    waveriderNoiseFilter.Q.value = 2.4;
+    const waveriderNoiseMix = ctx.createGain();
+    waveriderNoiseMix.gain.value = 0.58;
+    const waveriderGain = ctx.createGain();
+    waveriderGain.gain.value = 0.0001;
+    waveriderOsc1.connect(waveriderFilter);
+    waveriderOsc2.connect(waveriderOsc2Mix);
+    waveriderOsc2Mix.connect(waveriderFilter);
+    waveriderFilter.connect(waveriderGain);
+    waveriderNoiseSrc.connect(waveriderNoiseFilter);
+    waveriderNoiseFilter.connect(waveriderNoiseMix);
+    waveriderNoiseMix.connect(waveriderGain);
+    waveriderGain.connect(cabinBus);
+    waveriderOsc1.start();
+    waveriderOsc2.start();
+
+    // 14. AGSM Exertion Breathing & Chest-Strain Resonance (cabinBus, respects mute & musicEnabled separation)
+    const agsmNoiseSrc = this.createLoopSource(ctx, pinkBuf, 4.43);
+    const agsmStrainFilter = ctx.createBiquadFilter();
+    agsmStrainFilter.type = 'bandpass';
+    agsmStrainFilter.frequency.value = 380;
+    agsmStrainFilter.Q.value = 2.2;
+    const agsmStrainOsc = ctx.createOscillator();
+    agsmStrainOsc.type = 'sine';
+    agsmStrainOsc.frequency.value = 92;
+    const agsmOscMix = ctx.createGain();
+    agsmOscMix.gain.value = 0.24;
+    const agsmStrainGain = ctx.createGain();
+    agsmStrainGain.gain.value = 0.0001;
+    agsmNoiseSrc.connect(agsmStrainFilter);
+    agsmStrainFilter.connect(agsmStrainGain);
+    agsmStrainOsc.connect(agsmOscMix);
+    agsmOscMix.connect(agsmStrainGain);
+    agsmStrainGain.connect(cabinBus);
+    agsmStrainOsc.start();
+
+    // 15. Re-Entry / Max-Q Plasma Crackle & Aerothermal Wind Roar (cabinBus)
+    const reentryRoarSrc = this.createLoopSource(ctx, brownBuf, 0.73);
+    const reentryRoarFilter = ctx.createBiquadFilter();
+    reentryRoarFilter.type = 'bandpass';
+    reentryRoarFilter.frequency.value = 210;
+    reentryRoarFilter.Q.value = 1.4;
+    const reentryCrackleSrc = this.createLoopSource(ctx, whiteBuf, 3.19);
+    const reentryCrackleFilter = ctx.createBiquadFilter();
+    reentryCrackleFilter.type = 'bandpass';
+    reentryCrackleFilter.frequency.value = 2250;
+    reentryCrackleFilter.Q.value = 4.2;
+    const reentryCrackleMix = ctx.createGain();
+    reentryCrackleMix.gain.value = 0.42;
+    const reentryGain = ctx.createGain();
+    reentryGain.gain.value = 0.0001;
+    reentryRoarSrc.connect(reentryRoarFilter);
+    reentryRoarFilter.connect(reentryGain);
+    reentryCrackleSrc.connect(reentryCrackleFilter);
+    reentryCrackleFilter.connect(reentryCrackleMix);
+    reentryCrackleMix.connect(reentryGain);
+    reentryGain.connect(cabinBus);
+
+    // 16. World-Specific Volcanic Magma Rumble Ambience (cabinBus, independent of musicEnabled)
+    const volcanicSubSrc = this.createLoopSource(ctx, brownBuf, 1.13);
+    const volcanicSubFilter = ctx.createBiquadFilter();
+    volcanicSubFilter.type = 'lowpass';
+    volcanicSubFilter.frequency.value = 68;
+    volcanicSubFilter.Q.value = 2.8;
+    const volcanicMidSrc = this.createLoopSource(ctx, pinkBuf, 3.41);
+    const volcanicMidFilter = ctx.createBiquadFilter();
+    volcanicMidFilter.type = 'bandpass';
+    volcanicMidFilter.frequency.value = 185;
+    volcanicMidFilter.Q.value = 1.9;
+    const volcanicMidMix = ctx.createGain();
+    volcanicMidMix.gain.value = 0.36;
+    const volcanicGain = ctx.createGain();
+    volcanicGain.gain.value = 0.0001;
+    volcanicSubSrc.connect(volcanicSubFilter);
+    volcanicSubFilter.connect(volcanicGain);
+    volcanicMidSrc.connect(volcanicMidFilter);
+    volcanicMidFilter.connect(volcanicMidMix);
+    volcanicMidMix.connect(volcanicGain);
+    volcanicGain.connect(cabinBus);
+
+    // 17. World-Specific Aurora Ethereal Harmonic Pad & Polar Fjord Wind (cabinBus, independent of musicEnabled)
+    const auroraOsc1 = ctx.createOscillator();
+    auroraOsc1.type = 'sine';
+    auroraOsc1.frequency.value = 587.33; // D5
+    const auroraOsc2 = ctx.createOscillator();
+    auroraOsc2.type = 'sine';
+    auroraOsc2.frequency.value = 880.0; // A5
+    const auroraOsc3 = ctx.createOscillator();
+    auroraOsc3.type = 'sine';
+    auroraOsc3.frequency.value = 1174.66; // D6 shimmer
+    const auroraOsc2Mix = ctx.createGain();
+    auroraOsc2Mix.gain.value = 0.55;
+    const auroraOsc3Mix = ctx.createGain();
+    auroraOsc3Mix.gain.value = 0.30;
+    const auroraPadFilter = ctx.createBiquadFilter();
+    auroraPadFilter.type = 'bandpass';
+    auroraPadFilter.frequency.value = 1180;
+    auroraPadFilter.Q.value = 1.6;
+    const auroraPadMix = ctx.createGain();
+    auroraPadMix.gain.value = 0.32;
+    const auroraWindSrc = this.createLoopSource(ctx, whiteBuf, 2.57);
+    const auroraWindFilter = ctx.createBiquadFilter();
+    auroraWindFilter.type = 'bandpass';
+    auroraWindFilter.frequency.value = 1650;
+    auroraWindFilter.Q.value = 2.4;
+    const auroraWindMix = ctx.createGain();
+    auroraWindMix.gain.value = 0.48;
+    const auroraGain = ctx.createGain();
+    auroraGain.gain.value = 0.0001;
+    auroraOsc1.connect(auroraPadFilter);
+    auroraOsc2.connect(auroraOsc2Mix);
+    auroraOsc2Mix.connect(auroraPadFilter);
+    auroraOsc3.connect(auroraOsc3Mix);
+    auroraOsc3Mix.connect(auroraPadFilter);
+    auroraPadFilter.connect(auroraPadMix);
+    auroraPadMix.connect(auroraGain);
+    auroraWindSrc.connect(auroraWindFilter);
+    auroraWindFilter.connect(auroraWindMix);
+    auroraWindMix.connect(auroraGain);
+    auroraGain.connect(cabinBus);
+    auroraOsc1.start();
+    auroraOsc2.start();
+    auroraOsc3.start();
+
     this.wakeFilterL = wakeFilterL;
     this.wakeFilterR = wakeFilterR;
     this.wakePannerL = wakePannerL;
@@ -853,6 +1064,26 @@ export class DiscoSynthAudio {
     this.gStressOsc1 = gStressOsc1;
     this.gStressOsc2 = gStressOsc2;
     this.gStressGain = gStressGain;
+    this.waveriderOsc1 = waveriderOsc1;
+    this.waveriderOsc2 = waveriderOsc2;
+    this.waveriderFilter = waveriderFilter;
+    this.waveriderNoiseFilter = waveriderNoiseFilter;
+    this.waveriderGain = waveriderGain;
+    this.agsmStrainFilter = agsmStrainFilter;
+    this.agsmStrainOsc = agsmStrainOsc;
+    this.agsmStrainGain = agsmStrainGain;
+    this.reentryRoarFilter = reentryRoarFilter;
+    this.reentryCrackleFilter = reentryCrackleFilter;
+    this.reentryGain = reentryGain;
+    this.volcanicSubFilter = volcanicSubFilter;
+    this.volcanicMidFilter = volcanicMidFilter;
+    this.volcanicGain = volcanicGain;
+    this.auroraOsc1 = auroraOsc1;
+    this.auroraOsc2 = auroraOsc2;
+    this.auroraOsc3 = auroraOsc3;
+    this.auroraPadFilter = auroraPadFilter;
+    this.auroraWindFilter = auroraWindFilter;
+    this.auroraGain = auroraGain;
     this.o2BreathFilter = o2BreathFilter;
     this.o2BreathGain = o2BreathGain;
     this.gSuitFilter = gSuitFilter;
@@ -867,6 +1098,7 @@ export class DiscoSynthAudio {
     this.windGain = windGain;
     this.turbineOsc1 = turbineOsc1;
     this.turbineOsc2 = turbineOsc2;
+    this.turbineHarmMix = turbineHarmMix;
     this.turbineFilter = turbineFilter;
     this.turbineGain = turbineGain;
     this.waterfallLowFilter = waterfallLowFilter;
@@ -888,13 +1120,154 @@ export class DiscoSynthAudio {
     avionicsFilter.type = 'lowpass';
     avionicsFilter.frequency.value = 540;
     const avionicsGain = ctx.createGain();
-    avionicsGain.gain.value = 0.0042;
+    avionicsGain.gain.value = this.aircraftAudioActive ? 0.0042 : 0.0001;
     avionicsOsc.connect(avionicsFilter);
     avionicsSubOsc.connect(avionicsFilter);
     avionicsFilter.connect(avionicsGain);
     avionicsGain.connect(cabinBus);
     avionicsOsc.start();
     avionicsSubOsc.start();
+    this.avionicsGain = avionicsGain;
+    this.trackedSources.push(
+      ridgeHowlOsc,
+      calderaSubOsc,
+      groundEffectOsc,
+      gStressOsc1,
+      gStressOsc2,
+      waveriderOsc1,
+      waveriderOsc2,
+      agsmStrainOsc,
+      auroraOsc1,
+      auroraOsc2,
+      auroraOsc3,
+      stallShakerOsc,
+      turbineOsc1,
+      turbineOsc2,
+      avionicsOsc,
+      avionicsSubOsc
+    );
+    this.trackedNodes.push(
+      calderaBoilMix,
+      calderaOscMix,
+      groundNoiseMix,
+      gStressNoiseMix,
+      gStressOsc2Mix,
+      gStressToneMix,
+      windSheenMixL,
+      windSheenMixR,
+      waterfallMidMix,
+      stallShakerLp,
+      waveriderOsc2Mix,
+      waveriderNoiseMix,
+      agsmOscMix,
+      reentryCrackleMix,
+      volcanicMidMix,
+      auroraOsc2Mix,
+      auroraOsc3Mix,
+      auroraPadMix,
+      auroraWindMix,
+      avionicsFilter
+    );
+
+    // Amphibious Speeder dry bus (direct to masterGain so external speeder rides bypass cockpit cabinConvolver)
+    const speederBus = ctx.createGain();
+    speederBus.gain.value = 1.0;
+    speederBus.connect(master);
+    this.speederBus = speederBus;
+    this.speederPersistentNodes.push(speederBus);
+
+    // Hoverboard Coandă mag-lev harmonic hum (sine + triangle fifth -> lowpass -> gain)
+    const hbHumOsc1 = ctx.createOscillator();
+    hbHumOsc1.type = 'sine';
+    hbHumOsc1.frequency.value = 96;
+    const hbHumOsc2 = ctx.createOscillator();
+    hbHumOsc2.type = 'triangle';
+    hbHumOsc2.frequency.value = 144;
+    const hbHumOsc2Mix = ctx.createGain();
+    hbHumOsc2Mix.gain.value = 0.34;
+    const hbHumFilter = ctx.createBiquadFilter();
+    hbHumFilter.type = 'lowpass';
+    hbHumFilter.frequency.value = 420;
+    hbHumFilter.Q.value = 2.4;
+    const hbHumGain = ctx.createGain();
+    hbHumGain.gain.value = 0.0001;
+    hbHumOsc1.connect(hbHumFilter);
+    hbHumOsc2.connect(hbHumOsc2Mix);
+    hbHumOsc2Mix.connect(hbHumFilter);
+    hbHumFilter.connect(hbHumGain);
+    hbHumGain.connect(speederBus);
+    hbHumOsc1.start();
+    hbHumOsc2.start();
+
+    // Hoverboard edge-carve bandpass air/ground whoosh
+    const hbCarveSrc = this.createLoopSource(ctx, pinkBuf, 0.91);
+    const hbCarveFilter = ctx.createBiquadFilter();
+    hbCarveFilter.type = 'bandpass';
+    hbCarveFilter.frequency.value = 520;
+    hbCarveFilter.Q.value = 3.1;
+    const hbCarveGain = ctx.createGain();
+    hbCarveGain.gain.value = 0.0001;
+    hbCarveSrc.connect(hbCarveFilter);
+    hbCarveFilter.connect(hbCarveGain);
+    hbCarveGain.connect(speederBus);
+
+    // Windsurf sail-wind whistle (high-Q pink noise bandpass)
+    const wsSailSrc = this.createLoopSource(ctx, pinkBuf, 2.37);
+    const wsSailFilter = ctx.createBiquadFilter();
+    wsSailFilter.type = 'bandpass';
+    wsSailFilter.frequency.value = 780;
+    wsSailFilter.Q.value = 4.2;
+    const wsSailGain = ctx.createGain();
+    wsSailGain.gain.value = 0.0001;
+    wsSailSrc.connect(wsSailFilter);
+    wsSailFilter.connect(wsSailGain);
+    wsSailGain.connect(speederBus);
+
+    // Windsurf hydrofoil water hiss + subtle singing foil lift harmonic
+    const wsFoilSrc = this.createLoopSource(ctx, whiteBuf, 1.13);
+    const wsFoilFilter = ctx.createBiquadFilter();
+    wsFoilFilter.type = 'bandpass';
+    wsFoilFilter.frequency.value = 2100;
+    wsFoilFilter.Q.value = 1.6;
+    const wsFoilOsc = ctx.createOscillator();
+    wsFoilOsc.type = 'sine';
+    wsFoilOsc.frequency.value = 340;
+    const wsFoilOscMix = ctx.createGain();
+    wsFoilOscMix.gain.value = 0.14;
+    const wsFoilGain = ctx.createGain();
+    wsFoilGain.gain.value = 0.0001;
+    wsFoilSrc.connect(wsFoilFilter);
+    wsFoilFilter.connect(wsFoilGain);
+    wsFoilOsc.connect(wsFoilOscMix);
+    wsFoilOscMix.connect(wsFoilGain);
+    wsFoilGain.connect(speederBus);
+    wsFoilOsc.start();
+
+    this.hbHumOsc1 = hbHumOsc1;
+    this.hbHumOsc2 = hbHumOsc2;
+    this.hbHumFilter = hbHumFilter;
+    this.hbHumGain = hbHumGain;
+    this.hbCarveFilter = hbCarveFilter;
+    this.hbCarveGain = hbCarveGain;
+    this.wsSailFilter = wsSailFilter;
+    this.wsSailGain = wsSailGain;
+    this.wsFoilFilter = wsFoilFilter;
+    this.wsFoilOsc = wsFoilOsc;
+    this.wsFoilGain = wsFoilGain;
+    this.speederPersistentSources.push(hbHumOsc1, hbHumOsc2, hbCarveSrc, wsSailSrc, wsFoilSrc, wsFoilOsc);
+    this.trackedSources.push(hbHumOsc1, hbHumOsc2, wsFoilOsc);
+    this.speederPersistentNodes.push(
+      hbHumOsc2Mix,
+      hbHumFilter,
+      hbHumGain,
+      hbCarveFilter,
+      hbCarveGain,
+      wsSailFilter,
+      wsSailGain,
+      wsFoilFilter,
+      wsFoilOscMix,
+      wsFoilGain
+    );
 
     this.initialized = true;
   }
@@ -935,6 +1308,11 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.flapRushGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.gStressGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.waveriderGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.agsmStrainGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.reentryGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.volcanicGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.auroraGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.o2BreathGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.gSuitGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.stallShakerGain?.gain, 0.0001, now, 0.04);
@@ -942,6 +1320,10 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.turbineGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.04);
     }
   }
 
@@ -950,6 +1332,53 @@ export class DiscoSynthAudio {
       const target = this.muted || this.paused ? 0 : 0.32;
       this.safeSetTarget(this.masterGain.gain, target, this.ctx.currentTime, 0.045);
     }
+  }
+
+  /**
+   * Silence or restore aircraft cabin + continuous headset-only loops when switching
+   * between `'aircraft'` flight and external `'boarding'` / `'hoverboard'` / `'windsurf'` modes.
+   */
+  public setAircraftAudioActive(active: boolean): void {
+    const prevActive = this.aircraftAudioActive;
+    this.aircraftAudioActive = active;
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    if (!active) {
+      if (this.aircraftAudioSilenced) return;
+      this.aircraftAudioSilenced = true;
+      this.safeSetTarget(this.cabinBus?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.o2BreathGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.gSuitGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.stallShakerGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.lockGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.avionicsGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.choirGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.wakeGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.buffetGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.groundEffectGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.venturiGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.ridgeHowlToneGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.flapRushGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.gStressGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.waveriderGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.agsmStrainGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.reentryGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.volcanicGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.auroraGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.windGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.turbineGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.06);
+      return;
+    }
+
+    if (prevActive && !this.aircraftAudioSilenced) return;
+    this.aircraftAudioSilenced = false;
+    this.safeSetTarget(this.cabinBus?.gain, 1.0, now, 0.08);
+    this.safeSetTarget(this.avionicsGain?.gain, 0.0042, now, 0.08);
   }
 
   public isMuted(): boolean {
@@ -963,6 +1392,7 @@ export class DiscoSynthAudio {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
+    if (!this.aircraftAudioActive) return;
 
     // 1. Continuous physics-coupled timbre layers (strictly finite-guarded!)
     const safeSpeed = Number.isFinite(signals.playerAirspeed) ? signals.playerAirspeed : 70;
@@ -971,7 +1401,7 @@ export class DiscoSynthAudio {
     const craft = acousticsCtx?.craft;
     const panel = instruments(signals, craft);
     const stallAlarm = panel.hazard === 'STALL';
-    const resonance = craft?.tier === 'velvet_saucer' ? 0.74 : craft?.tier === 'stardust' ? 1.32 : 1;
+    const resonance = craft ? CRAFT_SPECS[craft.tier].audioResonance : 1;
     const safeInWake = Number.isFinite(signals.playerInWake) ? signals.playerInWake : 0;
     const safeBuffet = panel.air && Number.isFinite(signals.playerBuffet) ? signals.playerBuffet : 0;
     const safeTime = Number.isFinite(signals.simTime) ? signals.simTime : 0;
@@ -1009,7 +1439,7 @@ export class DiscoSynthAudio {
     // Dynamic stereo Lamb-Oseen wake vortex phaser swoosh (cabinBus, head-tracked)
     if (this.wakeGain && this.wakeFilterL && this.wakeFilterR) {
       const wakeAmt = clamp(safeInWake, 0, 1);
-      const wakeTarget = wakeAmt * 0.22 + safeBuffet * 0.045;
+      const wakeTarget = panel.air ? wakeAmt * 0.22 + safeBuffet * 0.045 : 0.0001;
       this.safeSetTarget(this.wakeGain.gain, wakeTarget, now, 0.05);
 
       const phaserL = 410 + (Math.sin(safeTime * 5.2) * 0.5 + 0.5) * 1580;
@@ -1060,13 +1490,20 @@ export class DiscoSynthAudio {
       this.ridgeHowlOsc &&
       this.ridgeHowlToneGain
     ) {
-      const vGain = shearHowlAmt > 0.025 ? clamp(Math.pow(shearHowlAmt, 1.08) * 0.175, 0.0001, 0.19) : 0.0001;
+      const vGain =
+        panel.air && shearHowlAmt > 0.025
+          ? clamp(Math.pow(shearHowlAmt, 1.08) * 0.175, 0.0001, 0.19)
+          : 0.0001;
       const vFreq = 920 + safeVenturi * 860 + ridgeNorm * 380 + Math.sin(safeTime * 3.8) * 140;
       const howlFreqL = 560 + shearHowlAmt * 620 + Math.sin(safeTime * 2.15) * 95;
       const howlFreqR = 680 + shearHowlAmt * 740 + Math.cos(safeTime * 2.45 + 0.9) * 110;
       const howlQ = 5.4 + ridgeNorm * 3.2;
       const whistleFreq = 440 + shearHowlAmt * 290 + Math.sin(safeTime * 1.8) * 28;
-      const whistleVol = ridgeNorm > 0.08 ? clamp(ridgeNorm * 0.095, 0.01, 0.1) : 0.015;
+      const whistleVol = panel.air
+        ? ridgeNorm > 0.08
+          ? clamp(ridgeNorm * 0.095, 0.01, 0.1)
+          : 0.015
+        : 0.0001;
 
       this.safeSetTarget(this.venturiGain.gain, vGain, now, 0.055);
       this.safeSetTarget(this.venturiFilter.frequency, vFreq, now, 0.05);
@@ -1099,7 +1536,7 @@ export class DiscoSynthAudio {
         : rotateScalarPanByHeadYaw(safeVolcanoBodyPan, safeHeadYaw, 1, 0.9);
 
     if (this.calderaGain && this.calderaSubFilter && this.calderaBoilFilter && this.calderaSubOsc) {
-      if (geothermalAmt > 0.015) {
+      if (panel.air && geothermalAmt > 0.015) {
         const magmaPulse = 0.78 + 0.22 * Math.sin(safeTime * 2.9 + Math.sin(safeTime * 1.1));
         const calderaVol = clamp(Math.pow(geothermalAmt, 1.12) * magmaPulse * 0.24, 0.0001, 0.25);
         const subCutoff = 54 + geothermalAmt * 62 + Math.sin(safeTime * 2.2) * 9;
@@ -1116,22 +1553,47 @@ export class DiscoSynthAudio {
     }
 
     // Hydraulic / Pneumatic Flap & Airbrake Deployment Whoosh + Latch Thump + Deployed Drag Rush (cabinBus)
-    const rawFlap = acousticsCtx?.flapDeployment ?? signals.flapDeployment ?? 0;
+    const rawFlap = acousticsCtx?.flapDeployment ?? craft?.controls.signature ?? signals.flapDeployment ?? 0;
     const safeFlap = Number.isFinite(rawFlap) ? clamp(rawFlap, 0, 1) : 0;
-    const flapDeployedNow =
-      acousticsCtx?.flapKeyHeld !== undefined ? Boolean(acousticsCtx.flapKeyHeld) : safeFlap > 0.14;
+    const saucer = craft?.tier === 'velvet_saucer';
+    const prism = craft?.tier === 'stardust';
+    const yaw = craft && Number.isFinite(craft.controls.yaw) ? clamp(craft.controls.yaw, -1, 1) : 0;
+    // Space operates the jet manifold in orbit. In atmosphere it works
+    // three different controls. Follow gimbal travel and field excitation,
+    // preserving the instantaneous mechanical paddle on the Sol-Drifter.
+    const jet = jetValve(craft);
+    const actuated = !jet && (panel.air || (panel.wet && !prism));
+    const flapDeployedNow = actuated && (prism ? safeFlap > 0.72 : saucer ? safeFlap > 0.14 :
+      acousticsCtx?.flapKeyHeld ?? (safeFlap > 0.14));
     if (flapDeployedNow !== this.prevFlapDeployed) {
       this.prevFlapDeployed = flapDeployedNow;
-      if (now - this.lastFlapActuationTime >= 0.09) {
+      if (actuated && !this.paused && !this.muted && !panel.hazard && !panel.recovering &&
+          now - this.lastFlapActuationTime >= 0.09) {
         this.lastFlapActuationTime = now;
-        this.triggerFlapAirbrakeActuation(now, flapDeployedNow, safeSpeed);
+        if (saucer || prism) this.triggerRimMotion(now, flapDeployedNow, prism, yaw, safeHeadYaw);
+        else this.triggerFlapAirbrakeActuation(now, flapDeployedNow, safeSpeed);
       }
     }
     if (this.flapRushGain && this.flapRushFilter) {
-      if (safeFlap > 0.03) {
+      const rhoSample = craft?.flowSample?.density;
+      const hasAir =
+        panel.air && (typeof rhoSample !== 'number' || !Number.isFinite(rhoSample) || rhoSample > 0.02);
+      // The noise in orbit comes through the cabin plumbing. Bias it
+      // toward the firing side (opposite lateral acceleration). Feed
+      // the actual metered pressure back on every counterpulse.
+      const pan = jet ? rotateBinauralPan(-jet.x * 0.72, -jet.z, safeHeadYaw, 0.8) : 0;
+      this.safeSetTarget(this.valvePan?.pan, pan, now, 0.02);
+      if (jet) {
+        const flow = Math.hypot(jet.x, jet.y, jet.z);
+        const pressure = Math.min(0.124, flow * 0.088);
+        const timbre = (780 - jet.z * 210 + jet.y * 145 + Math.abs(jet.x) * 330) * resonance;
+        this.safeSetTarget(this.flapRushGain.gain, Math.max(0.0001, pressure), now, 0.014);
+        this.safeSetTarget(this.flapRushFilter.frequency, timbre, now, 0.014);
+      } else if (actuated && (hasAir || panel.wet) && safeFlap > 0.03) {
         const qFactor = clamp(safeSpeed / 88, 0.35, 1.45);
-        const rushVol = clamp(safeFlap * qFactor * 0.125, 0.0001, 0.16);
-        const rushFreq = 340 + safeFlap * 310 + qFactor * 220;
+        const rushVol = clamp(safeFlap * qFactor * (saucer ? 0.092 : prism ? 0.05 : 0.125), 0.0001, 0.16);
+        const rushFreq = saucer ? 690 + safeFlap * 470 + Math.abs(yaw) * 580
+          : prism ? 240 + safeFlap * 330 : 340 + safeFlap * 310 + qFactor * 220;
         this.safeSetTarget(this.flapRushGain.gain, rushVol, now, 0.05);
         this.safeSetTarget(this.flapRushFilter.frequency, rushFreq, now, 0.05);
       } else {
@@ -1180,27 +1642,61 @@ export class DiscoSynthAudio {
     this.prevSeatG = panel.seat;
     const seatStress = clamp((Math.abs(panel.seat) - 3.2) / 3.3, 0, 1);
 
+    const agsmActive = Boolean(craft?.aero.agsmActive);
+    const rawHeartBpm = craft?.aero.pilotHeartRateBpm;
+    const safeHeartBpm =
+      typeof rawHeartBpm === 'number' && Number.isFinite(rawHeartBpm)
+        ? clamp(rawHeartBpm, 58, 195)
+        : null;
+
+    // The valve opens on the same fixed-step breath cycle as the shoulder rise,
+    // keeping immediate response under sustained seat load or AGSM straining.
+    const exertionNorm = Math.max(
+      panel.exertion,
+      clamp(Math.max(0, Math.abs(panel.seat) - 1.6) / 4.2, 0, 1)
+    );
+    const inhaleFrac = agsmActive ? 0.32 : 0.44;
+    const inhale = panel.cycle < inhaleFrac;
+    const phaseU = inhale
+      ? panel.cycle / inhaleFrac
+      : (panel.cycle - inhaleFrac) / (1 - inhaleFrac);
+    const breathEnvelope = Math.sin(phaseU * Math.PI);
+
     if (this.o2BreathGain && this.o2BreathFilter) {
-      // Continuous pressurized O2 regulator inhale/exhale cadence:
-      // Whisper-subtle calm baseline (~15 breaths/min = 0.25 Hz) that deepens & accelerates under G-load (~36 breaths/min = 0.60 Hz)
-      const exertionNorm = clamp(Math.max(0, Math.abs(panel.seat) - 1.6) / 4.2, 0, 1);
-      const breathHz = 0.25 + exertionNorm * 0.35;
-      this.breathPhase = (this.breathPhase + audioDt * breathHz) % 1;
-      const inhale = this.breathPhase < 0.44;
-      const phaseU = inhale ? this.breathPhase / 0.44 : (this.breathPhase - 0.44) / 0.56;
-      const envelope = Math.sin(phaseU * Math.PI);
-      const baseBreathVol = 0.0055 + exertionNorm * 0.014 + seatStress * 0.048;
+      // Continuous pressurized O2 regulator inhale/exhale cadence synced to pilot physiology & AGSM straining maneuver
+      const baseBreathVol = 0.0055 + exertionNorm * 0.014 + seatStress * 0.048 + (agsmActive ? 0.022 : 0);
       const o2Vol = clamp(
-        baseBreathVol * Math.pow(Math.max(0, envelope), 0.78),
+        baseBreathVol * Math.pow(Math.max(0, breathEnvelope), 0.78),
         0.0001,
-        0.072
+        0.088
       );
-      // Inhalation: crisp pressurized regulator demand-valve whisper (1050–1520 Hz); Exhalation: warmer masked exhaust valve sigh (540–720 Hz)
-      const o2Freq = inhale ? 1050 + envelope * 460 + exertionNorm * 140 : 540 + envelope * 190;
-      const o2Q = inhale ? 2.5 : 1.7;
-      this.safeSetTarget(this.o2BreathGain.gain, o2Vol, now, 0.05);
-      this.safeSetTarget(this.o2BreathFilter.frequency, o2Freq, now, 0.045);
-      this.safeSetTarget(this.o2BreathFilter.Q, o2Q, now, 0.06);
+      const o2Freq = inhale
+        ? 1050 + breathEnvelope * 460 + exertionNorm * 140 + (agsmActive ? 220 : 0)
+        : 540 + breathEnvelope * 190 + (agsmActive ? 140 : 0);
+      const o2Q = inhale ? 2.5 : agsmActive ? 2.3 : 1.7;
+      this.safeSetTarget(this.o2BreathGain.gain, o2Vol, now, 0.045);
+      this.safeSetTarget(this.o2BreathFilter.frequency, o2Freq, now, 0.04);
+      this.safeSetTarget(this.o2BreathFilter.Q, o2Q, now, 0.055);
+    }
+
+    // Subtle cabin-bus AGSM exertion breathing & chest-strain resonance (respects mute & musicEnabled separation)
+    if (this.agsmStrainGain && this.agsmStrainFilter && this.agsmStrainOsc) {
+      const strainDrive = agsmActive ? clamp(0.62 + seatStress * 0.38, 0.5, 1) : clamp(seatStress * 0.45, 0, 0.45);
+      if (strainDrive > 0.04 && !this.muted && !this.paused) {
+        const pulse = agsmActive
+          ? inhale
+            ? Math.pow(Math.max(0, breathEnvelope), 0.9) * 0.72
+            : 0.42 + Math.pow(Math.max(0, breathEnvelope), 0.65) * 0.58
+          : Math.pow(Math.max(0, breathEnvelope), 0.85) * 0.65;
+        const strainVol = clamp(strainDrive * pulse * 0.048, 0.0001, 0.055);
+        const strainFreq = inhale ? 420 + strainDrive * 240 : 260 + strainDrive * 180;
+        const oscFreq = agsmActive ? 88 + seatStress * 26 + (inhale ? 8 : 0) : 78 + seatStress * 18;
+        this.safeSetTarget(this.agsmStrainGain.gain, strainVol, now, 0.045);
+        this.safeSetTarget(this.agsmStrainFilter.frequency, strainFreq, now, 0.05);
+        this.safeSetTarget(this.agsmStrainOsc.frequency, oscFreq, now, 0.05);
+      } else {
+        this.safeSetTarget(this.agsmStrainGain.gain, 0.0001, now, 0.08);
+      }
     }
 
     if (this.gSuitGain && this.gSuitFilter) {
@@ -1215,7 +1711,7 @@ export class DiscoSynthAudio {
         const suitFreq = 2500 + seatStress * 1150 + inflateSurge * 780;
         this.safeSetTarget(this.gSuitGain.gain, suitVol, now, 0.045);
         this.safeSetTarget(this.gSuitFilter.frequency, suitFreq, now, 0.04);
-      } else if (prevG > 2.6 && gRate < -1.8) {
+      } else if (prevG > 3.2 && gRate < -1.8) {
         // Brief pneumatic dump-valve sigh as pilot unloads high G
         this.safeSetTarget(this.gSuitGain.gain, 0.022, now, 0.06);
         this.safeSetTarget(this.gSuitFilter.frequency, 1520, now, 0.06);
@@ -1232,15 +1728,23 @@ export class DiscoSynthAudio {
     if (this.glocMuffleFilter) {
       // Exponential frequency sweep: 20000 Hz transparent -> 260 Hz deep underwater blackout muffle!
       const muffleCutoff = 20000 * Math.pow(260 / 20000, safeEarMuffle);
-      const mediumCutoff = panel.flight?.medium === 'submerged' ? 680 : panel.wet ? 2350 : 20000;
+      const mediumCutoff = panel.wet ? 580 + 1770 * Math.exp(-panel.depth / 4) : 20000;
       this.safeSetTarget(this.glocMuffleFilter.frequency, Math.min(muffleCutoff, mediumCutoff), now, 0.08);
     }
     if (safeEarMuffle > 0.22) {
-      const bpmHeart = 76 + safeEarMuffle * 42;
-      const beatInterval = 60 / bpmHeart;
+      const bpmHeart = safeHeartBpm ?? 76 + safeEarMuffle * 42;
+      const beatInterval = 60 / clamp(bpmHeart, 58, 195);
       if (now - this.lastHeartbeatTime >= beatInterval) {
         this.lastHeartbeatTime = now;
         this.triggerArterialHeartbeat(now, safeEarMuffle);
+      }
+    } else if ((agsmActive || (safeHeartBpm !== null && safeHeartBpm >= 112)) && !this.muted && !this.paused) {
+      const bpmHeart = safeHeartBpm ?? 116;
+      const beatInterval = 60 / clamp(bpmHeart, 58, 195);
+      if (now - this.lastCabinHeartTime >= beatInterval) {
+        this.lastCabinHeartTime = now;
+        const hrNorm = clamp((bpmHeart - 92) / 90, 0.15, 1);
+        this.triggerCabinHeartbeatPulse(now, agsmActive ? Math.max(0.45, hrNorm) : hrNorm * 0.65);
       }
     }
     if (signals.recentGlocWakeUp && now - this.lastGlocWakeTime >= 0.45) {
@@ -1248,21 +1752,135 @@ export class DiscoSynthAudio {
       this.triggerGlocWakeGasp(now);
     }
 
+    // 1A-4. Chronos-X Emerald Waverider Harmonic Shimmer, Shock-Wave Compression & Hydrofoil Trim (cabinBus)
+    const rawShock = craft?.aero.shockCompression ?? 0;
+    const safeShock = Number.isFinite(rawShock) ? clamp(rawShock, 0, 1) : 0;
+    const rawHydro = craft?.aero.hydrofoilTrim ?? 0;
+    const safeHydro = Number.isFinite(rawHydro) ? clamp(rawHydro, 0, 1) : 0;
+    if (
+      this.waveriderGain &&
+      this.waveriderOsc1 &&
+      this.waveriderOsc2 &&
+      this.waveriderFilter &&
+      this.waveriderNoiseFilter
+    ) {
+      if (craft?.tier === 'chronos_dart' && !this.muted && !this.paused) {
+        const machNorm = clamp((craft.aero.machNumber ?? safeSpeed / 340.3) / 1.15, 0, 1.2);
+        const rawMach = Number.isFinite(craft.aero.machNumber) ? craft.aero.machNumber! : safeSpeed / 340.3;
+        const shockHiss = clamp((rawMach - 0.62) / 0.42, 0, 1);
+        const compAmt = clamp(safeShock, 0, 1);
+        const hydroAmt = Boolean(signals.overWater ?? craft.aero.overWater) ? clamp(safeHydro, 0, 1) : 0;
+        const baseShimmer = panel.air || panel.wet ? clamp(0.008 + machNorm * 0.016, 0.005, 0.026) : 0.0001;
+        const activeLayer = compAmt * 0.052 + hydroAmt * 0.036 + shockHiss * 0.034;
+        const wavVol = clamp(baseShimmer + activeLayer, 0.0001, 0.115);
+        const baseF1 = 340 * resonance + machNorm * 95 + compAmt * 72 + hydroAmt * 44;
+        const baseF2 = baseF1 * (hydroAmt > 0.15 ? 1.503 : 1.498) + Math.sin(safeTime * 6.2) * 4.5;
+        const bpFreq = 720 + machNorm * 580 + compAmt * 740 + hydroAmt * 480 + shockHiss * 620;
+        const noiseFreq =
+          hydroAmt > 0.15
+            ? 1320 + hydroAmt * 980
+            : 540 + compAmt * 860 + machNorm * 320 + shockHiss * 1650;
+        this.safeSetTarget(this.waveriderGain.gain, wavVol, now, 0.045);
+        this.safeSetTarget(this.waveriderOsc1.frequency, baseF1, now, 0.045);
+        this.safeSetTarget(this.waveriderOsc2.frequency, baseF2, now, 0.045);
+        this.safeSetTarget(this.waveriderFilter.frequency, bpFreq, now, 0.045);
+        this.safeSetTarget(this.waveriderNoiseFilter.frequency, noiseFreq, now, 0.045);
+        this.safeSetTarget(this.waveriderNoiseFilter.Q, hydroAmt > 0.15 ? 3.8 : shockHiss > 0.18 ? 4.2 : 2.1, now, 0.06);
+      } else {
+        this.safeSetTarget(this.waveriderGain.gain, 0.0001, now, 0.08);
+      }
+    }
+
+    // 1A-5. Re-Entry / Max-Q Plasma Crackle & Aerothermal Wind Roar (cabinBus)
+    const rawReentry = craft?.aero.reentryHeatFactor ?? 0;
+    const safeReentry = Number.isFinite(rawReentry) ? clamp(rawReentry, 0, 1) : 0;
+    const rawMaxQ = craft?.aero.maxQFactor ?? 0;
+    const safeMaxQ = Number.isFinite(rawMaxQ) ? clamp(rawMaxQ, 0, 1) : 0;
+    if (this.reentryGain && this.reentryRoarFilter && this.reentryCrackleFilter) {
+      const thermalDrive = clamp(Math.max(safeReentry, safeMaxQ * 0.62), 0, 1);
+      if (thermalDrive > 0.03 && !this.muted && !this.paused) {
+        const roarVol = clamp(Math.pow(thermalDrive, 1.05) * 0.165, 0.0001, 0.18);
+        const roarFreq = 165 + safeMaxQ * 320 + safeReentry * 240 + Math.sin(safeTime * 9.5) * 28;
+        const crackleFreq = 1650 + safeReentry * 2100 + Math.cos(safeTime * 13.7) * 280;
+        const crackleQ = 3.2 + safeReentry * 3.4;
+        this.safeSetTarget(this.reentryGain.gain, roarVol, now, 0.05);
+        this.safeSetTarget(this.reentryRoarFilter.frequency, roarFreq, now, 0.045);
+        this.safeSetTarget(this.reentryCrackleFilter.frequency, crackleFreq, now, 0.04);
+        this.safeSetTarget(this.reentryCrackleFilter.Q, crackleQ, now, 0.05);
+
+        if (safeReentry > 0.1 && now - this.lastPlasmaCrackleTime >= 0.036) {
+          if (Math.random() < clamp(safeReentry * 0.72, 0.08, 0.72)) {
+            this.lastPlasmaCrackleTime = now;
+            this.triggerPlasmaCracklePop(now, safeReentry);
+          }
+        }
+      } else {
+        this.safeSetTarget(this.reentryGain.gain, 0.0001, now, 0.09);
+      }
+    }
+
+    // 1A-6. World-Specific Volcanic Magma Rumble + Sparse Cinder Crackle (cabinBus, independent of musicEnabled!)
+    const rawVolcanic = craft?.aero.worldVolcanicFactor ?? 0;
+    const safeVolcanic = Number.isFinite(rawVolcanic) ? clamp(rawVolcanic, 0, 1) : 0;
+    if (this.volcanicGain && this.volcanicSubFilter && this.volcanicMidFilter) {
+      if (safeVolcanic > 0.02 && (panel.air || panel.wet) && !this.muted && !this.paused) {
+        const rumbleWave = 0.8 + 0.2 * Math.sin(safeTime * 1.4 + Math.cos(safeTime * 0.57));
+        const volVol = clamp(safeVolcanic * rumbleWave * 0.095, 0.0001, 0.11);
+        this.safeSetTarget(this.volcanicGain.gain, volVol, now, 0.12);
+        this.safeSetTarget(this.volcanicSubFilter.frequency, 52 + safeVolcanic * 38 + Math.sin(safeTime * 1.9) * 6, now, 0.1);
+        this.safeSetTarget(this.volcanicMidFilter.frequency, 150 + safeVolcanic * 95 + Math.cos(safeTime * 2.6) * 18, now, 0.1);
+        if (safeVolcanic > 0.18 && now - this.lastCinderCrackleTime >= 0.22) {
+          if (Math.random() < clamp(safeVolcanic * 0.22, 0.04, 0.24)) {
+            this.lastCinderCrackleTime = now;
+            this.triggerVolcanicCinderCrackle(now, safeVolcanic);
+          }
+        }
+      } else {
+        this.safeSetTarget(this.volcanicGain.gain, 0.0001, now, 0.14);
+      }
+    }
+
+    // 1A-7. World-Specific Aurora Ethereal Harmonic Pad + Polar Fjord Wind (cabinBus, independent of musicEnabled!)
+    const rawAurora = craft?.aero.worldAuroraFactor ?? 0;
+    const safeAurora = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
+    if (
+      this.auroraGain &&
+      this.auroraOsc1 &&
+      this.auroraOsc2 &&
+      this.auroraOsc3 &&
+      this.auroraPadFilter &&
+      this.auroraWindFilter
+    ) {
+      if (safeAurora > 0.02 && (panel.air || panel.wet) && !this.muted && !this.paused) {
+        const breathWave = 0.72 + 0.28 * Math.sin(safeTime * 0.55);
+        const auroraVol = clamp(safeAurora * breathWave * 0.048, 0.0001, 0.056);
+        this.safeSetTarget(this.auroraGain.gain, auroraVol, now, 0.16);
+        this.safeSetTarget(this.auroraOsc1.frequency, 587.33 + Math.sin(safeTime * 0.42) * 2.2, now, 0.18);
+        this.safeSetTarget(this.auroraOsc2.frequency, 880.0 + Math.cos(safeTime * 0.37) * 3.1, now, 0.18);
+        this.safeSetTarget(this.auroraOsc3.frequency, 1174.66 + Math.sin(safeTime * 0.61) * 4.5, now, 0.18);
+        this.safeSetTarget(this.auroraPadFilter.frequency, 1020 + safeAurora * 520 + Math.sin(safeTime * 0.33) * 180, now, 0.16);
+        this.safeSetTarget(this.auroraWindFilter.frequency, 1480 + safeAurora * 640 + Math.cos(safeTime * 0.9) * 210, now, 0.14);
+      } else {
+        this.safeSetTarget(this.auroraGain.gain, 0.0001, now, 0.18);
+      }
+    }
+
     // 1B. Hyper-Realistic Flight & Climate Environmental Acoustics (cabinBus)
     // (a) True Dynamic-Pressure Slipstream Wind Roar + Dynamic Stereo Sheen (pink noise)
     if (this.windGain && this.windFilter && this.windSheenFilterL && this.windSheenFilterR) {
-      const qNorm = clamp((safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
+      const densityRatio = !panel.air || !craft ? 1 : clamp(craft.flowSample.density / 1.225, 0, 1.3);
+      const qNorm = clamp(densityRatio * (safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
       const qClamped = clamp(qNorm, 0, 1);
-      const windCutoff = 180 + qClamped * 1220;
-      const sheenBase = 760 + qClamped * 1840;
+      const windCutoff = 180 + qClamped * 1220 + safeMaxQ * 420;
+      const sheenBase = 760 + qClamped * 1840 + safeMaxQ * 520;
       const sheenDrift = Math.sin(safeTime * 1.45) * 68;
       const aoaBoost = clamp(Math.abs(safeAlpha) * 0.028, 0, 0.03);
-      const windVol = clamp(0.014 + Math.pow(qClamped, 1.15) * 0.145 + aoaBoost, 0.008, 0.18);
+      const windVol = clamp(0.014 + Math.pow(qClamped, 1.15) * 0.145 + aoaBoost + safeMaxQ * 0.055, 0.008, 0.22);
 
       this.safeSetTarget(this.windFilter.frequency, windCutoff, now, 0.055);
       this.safeSetTarget(this.windSheenFilterL.frequency, sheenBase * 0.93 + sheenDrift, now, 0.06);
       this.safeSetTarget(this.windSheenFilterR.frequency, sheenBase * 1.07 - sheenDrift, now, 0.06);
-      this.safeSetTarget(this.windGain.gain, panel.air ? windVol : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
+      this.safeSetTarget(this.windGain.gain, panel.air ? windVol * Math.min(1, densityRatio * 3) : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
 
       const betaBias = clamp(safeBeta * 0.75, -0.22, 0.22);
       const gentleSpread = Math.sin(safeTime * 0.85) * 0.08;
@@ -1272,7 +1890,7 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.windSheenPannerR?.pan, windPanR, now, 0.06);
     }
 
-    // (b) Authentic Subtle Twin-Harmonic Turbine Spool Whine + Afterburner Boost Surge (340–1320 Hz)
+    // (b) Differentiated 4-Craft Cockpit Thruster / Airflow Harmonic Timbres + Afterburner Boost Surge
     const safeBoostLevel =
       typeof signals.playerBoostLevel === 'number' && Number.isFinite(signals.playerBoostLevel)
         ? clamp(signals.playerBoostLevel, 0, 1)
@@ -1281,16 +1899,66 @@ export class DiscoSynthAudio {
       const rawThr = clamp(this.playerThrottle, 0, 1);
       const spoolRate = rawThr > this.turbineSpool ? 0.11 : 0.065;
       this.turbineSpool = clamp(this.turbineSpool + (rawThr - this.turbineSpool) * spoolRate, 0, 1);
-      const f1 = 340 + this.turbineSpool * 315 + safeBoostLevel * 185;
-      const f2 = 425 + this.turbineSpool * 555 + safeBoostLevel * 320;
-      const lpFreq = 680 + this.turbineSpool * 1050 + safeBoostLevel * 920;
+      const tier = craft?.tier ?? 'sol_drifter';
+      if (tier !== this.lastTurbineTier) {
+        this.lastTurbineTier = tier;
+        if (tier === 'velvet_saucer') {
+          this.turbineOsc1.type = 'triangle';
+          this.turbineOsc2.type = 'sawtooth';
+        } else if (tier === 'stardust') {
+          this.turbineOsc1.type = 'sine';
+          this.turbineOsc2.type = 'sine';
+        } else if (tier === 'chronos_dart') {
+          this.turbineOsc1.type = 'sawtooth';
+          this.turbineOsc2.type = 'triangle';
+        } else {
+          this.turbineOsc1.type = 'sine';
+          this.turbineOsc2.type = 'triangle';
+        }
+      }
+      let f1 = 295 + this.turbineSpool * 295 + safeBoostLevel * 175;
+      let f2 = f1 * 1.498;
+      let lpFreq = 640 + this.turbineSpool * 940 + safeBoostLevel * 860;
+      let lpQ = 1.3;
+      let harmMix = 0.30;
+      let volBase = 0.041;
+      if (tier === 'velvet_saucer') {
+        // Deep saucer rotor pulse
+        const rotorRate = 9.0 + this.turbineSpool * 14.0 + safeBoostLevel * 5.0;
+        const rotorPulse = 0.8 + 0.2 * Math.sin(safeTime * rotorRate);
+        f1 = (118 + this.turbineSpool * 110 + safeBoostLevel * 65) * (0.985 + 0.015 * Math.sin(safeTime * rotorRate));
+        f2 = f1 * 1.995;
+        lpFreq = (360 + this.turbineSpool * 560 + safeBoostLevel * 420) * rotorPulse;
+        lpQ = 2.6;
+        harmMix = 0.42;
+        volBase = 0.048 * rotorPulse;
+      } else if (tier === 'stardust') {
+        // Glassy MHD plasma whine
+        f1 = 440 + this.turbineSpool * 400 + safeBoostLevel * 220;
+        f2 = f1 * 1.618 + Math.sin(safeTime * 4.5) * 3.5;
+        lpFreq = 1180 + this.turbineSpool * 1480 + safeBoostLevel * 920;
+        lpQ = 3.1;
+        harmMix = 0.36;
+        volBase = 0.036;
+      } else if (tier === 'chronos_dart') {
+        // Razor emerald waverider harmonic hum
+        f1 = 385 + this.turbineSpool * 375 + safeBoostLevel * 215;
+        f2 = f1 * 1.502;
+        lpFreq = 940 + this.turbineSpool * 1350 + safeBoostLevel * 1020;
+        lpQ = 2.3;
+        harmMix = 0.38;
+        volBase = 0.039;
+      }
       const turbVol =
         rawThr > 0.03 || this.turbineSpool > 0.025 || safeBoostLevel > 0.02
-          ? clamp(this.turbineSpool * 0.041 + safeBoostLevel * 0.048, 0.0001, 0.092)
+          ? clamp(this.turbineSpool * volBase + safeBoostLevel * 0.048, 0.0001, 0.095)
           : 0.0001;
-      this.safeSetTarget(this.turbineOsc1.frequency, f1 * resonance, now, 0.05);
-      this.safeSetTarget(this.turbineOsc2.frequency, f2 * resonance, now, 0.05);
-      this.safeSetTarget(this.turbineFilter.frequency, lpFreq, now, 0.05);
+      const safeRes = Number.isFinite(resonance) && resonance > 0 ? resonance : 1;
+      this.safeSetTarget(this.turbineOsc1.frequency, clamp(f1 * safeRes, 40, 6000), now, 0.05);
+      this.safeSetTarget(this.turbineOsc2.frequency, clamp(f2 * safeRes, 60, 8000), now, 0.05);
+      this.safeSetTarget(this.turbineFilter.frequency, clamp(lpFreq, 120, 9000), now, 0.05);
+      this.safeSetTarget(this.turbineFilter.Q, lpQ, now, 0.08);
+      this.safeSetTarget(this.turbineHarmMix?.gain, harmMix, now, 0.08);
       this.safeSetTarget(
         this.turbineGain.gain,
         turbVol,
@@ -1310,7 +1978,9 @@ export class DiscoSynthAudio {
         : rotateScalarPanByHeadYaw(safeWaterfallPan, safeHeadYaw, 1, 0.9);
     if (this.waterfallGain && this.waterfallLowFilter && this.waterfallMidFilter) {
       const wfGain =
-        safeWaterfall > 0.015 ? clamp(Math.pow(safeWaterfall, 1.1) * 0.25, 0.0001, 0.26) : 0.0001;
+        panel.air && safeWaterfall > 0.015
+          ? clamp(Math.pow(safeWaterfall, 1.1) * 0.25, 0.0001, 0.26)
+          : 0.0001;
       const wfLowFreq = 135 + safeWaterfall * 155;
       const wfMidFreq = 340 + safeWaterfall * 380 + Math.sin(safeTime * 4.6) * 30;
       this.safeSetTarget(this.waterfallGain.gain, wfGain, now, 0.065);
@@ -1327,17 +1997,19 @@ export class DiscoSynthAudio {
       let texGain = 0.0001;
       let texFreq = 380;
       let texQ = 1.9;
-      if (isOverWater && safeAgl < 65) {
-        const surfProx = 1 - clamp(safeAgl / 65, 0, 1);
-        const swellMod = 0.65 + 0.35 * Math.sin(safeTime * 1.65);
-        texGain = clamp(surfProx * swellMod * 0.115, 0.0001, 0.13);
-        texFreq = 210 + surfProx * 290 + Math.sin(safeTime * 1.65) * 45;
-        texQ = 1.5;
-      } else if (safeDust > 0.25) {
-        const dustAmt = clamp((safeDust - 0.25) / 0.75, 0, 1);
-        texGain = clamp(dustAmt * 0.095, 0.0001, 0.11);
-        texFreq = 1750 + dustAmt * 950 + Math.sin(safeTime * 6.4) * 180;
-        texQ = 3.2;
+      if (panel.air) {
+        if (isOverWater && safeAgl < 65) {
+          const surfProx = 1 - clamp(safeAgl / 65, 0, 1);
+          const swellMod = 0.65 + 0.35 * Math.sin(safeTime * 1.65);
+          texGain = clamp(surfProx * swellMod * 0.115, 0.0001, 0.13);
+          texFreq = 210 + surfProx * 290 + Math.sin(safeTime * 1.65) * 45;
+          texQ = 1.5;
+        } else if (safeDust > 0.25) {
+          const dustAmt = clamp((safeDust - 0.25) / 0.75, 0, 1);
+          texGain = clamp(dustAmt * 0.095, 0.0001, 0.11);
+          texFreq = 1750 + dustAmt * 950 + Math.sin(safeTime * 6.4) * 180;
+          texQ = 3.2;
+        }
       }
       this.safeSetTarget(this.biomeTexGain.gain, texGain, now, 0.07);
       this.safeSetTarget(this.biomeTexFilter.frequency, texFreq, now, 0.06);
@@ -1497,6 +2169,38 @@ export class DiscoSynthAudio {
           this.triggerHiHat(now, false, 0.12);
         }
       }
+    }
+  }
+
+  /** Rim valves move across the two earcups with Velvet's left gimbal.
+   * Stardust's paired wells converge in pitch as the sheath closes. */
+  private triggerRimMotion(time: number, opening: boolean, prism: boolean, yaw: number, headYaw: number) {
+    const ctx = this.ctx;
+    if (!ctx || !this.cabinBus) return;
+    for (const side of [-1, 1]) {
+      const osc = ctx.createOscillator();
+      osc.type = prism ? 'sine' : 'triangle';
+      const env = ctx.createGain();
+      const duration = prism ? 0.22 : 0.13;
+      const t = time + (side > 0 && !prism ? 0.034 : 0);
+      const neutral = prism ? 372 + side * 118 : 167 + side * 24;
+      const extended = prism ? 633 + side * 4 : 365 + side * 32;
+      const power = prism ? 0.037 : 0.052 * (1 + side * yaw * 0.6);
+      osc.frequency.setValueAtTime(opening ? neutral : extended, t);
+      osc.frequency.exponentialRampToValueAtTime(opening ? extended : neutral, t + duration * 0.76);
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(power, t + (prism ? 0.036 : 0.007));
+      env.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+      const pan = this.createPanner(ctx, rotateScalarPanByHeadYaw(side * 0.58, headYaw, 1, 0.88));
+      osc.connect(env);
+      this.connectWithPan(env, pan, this.cabinBus);
+      osc.onended = () => {
+        osc.disconnect();
+        env.disconnect();
+        pan?.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + duration + 0.01);
     }
   }
 
@@ -2568,5 +3272,1181 @@ export class DiscoSynthAudio {
       osc.stop(t + n.dur + 0.01);
       overtone.stop(t + n.dur + 0.01);
     }
+  }
+
+  private triggerCabinHeartbeatPulse(time: number, intensity: number): void {
+    const dest = this.cabinBus ?? this.masterGain;
+    if (!this.ctx || !dest || !Number.isFinite(time)) return;
+    const safeInt = clamp(Number.isFinite(intensity) ? intensity : 0.4, 0.1, 1);
+    const pulses: Array<{ offset: number; startF: number; endF: number; gain: number }> = [
+      { offset: 0, startF: 64, endF: 38, gain: 0.072 * safeInt },
+      { offset: 0.15, startF: 54, endF: 34, gain: 0.048 * safeInt },
+    ];
+    for (let i = 0; i < pulses.length; i++) {
+      const p = pulses[i];
+      const t = time + p.offset;
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.startF, t);
+      osc.frequency.exponentialRampToValueAtTime(p.endF, t + 0.095);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(140, t);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(clamp(p.gain, 0.004, 0.09), t + 0.016);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.115);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.13);
+    }
+  }
+
+  private triggerPlasmaCracklePop(time: number, heat: number): void {
+    const dest = this.cabinBus ?? this.masterGain;
+    if (!this.ctx || !dest || !this.dropletNoiseBuf || !Number.isFinite(time)) return;
+    const safeHeat = clamp(Number.isFinite(heat) ? heat : 0.3, 0.05, 1);
+    const freq = 1550 + Math.random() * 2950;
+    const peak = clamp(0.018 + safeHeat * 0.058, 0.008, 0.078);
+    const pan = clamp((Math.random() * 2 - 1) * 0.82, -0.85, 0.85);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.dropletNoiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(freq, time);
+    bp.Q.value = 3.2 + Math.random() * 2.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(peak, time);
+    g.gain.exponentialRampToValueAtTime(0.0008, time + 0.017);
+    const panner = this.createPanner(this.ctx, pan);
+    src.connect(bp);
+    bp.connect(g);
+    this.connectWithPan(g, panner, dest);
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner?.disconnect();
+    };
+    src.start(time);
+  }
+
+  private triggerVolcanicCinderCrackle(time: number, intensity: number): void {
+    const dest = this.cabinBus ?? this.masterGain;
+    if (!this.ctx || !dest || !this.dropletNoiseBuf || !Number.isFinite(time)) return;
+    const safeInt = clamp(Number.isFinite(intensity) ? intensity : 0.3, 0.05, 1);
+    const freq = 1950 + Math.random() * 2600;
+    const peak = clamp(0.012 + safeInt * 0.028, 0.006, 0.042);
+    const pan = clamp((Math.random() * 2 - 1) * 0.78, -0.85, 0.85);
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.dropletNoiseBuf;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(freq, time);
+    bp.Q.value = 4.2 + Math.random() * 2.5;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0008, time);
+    g.gain.linearRampToValueAtTime(peak, time + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0008, time + 0.017);
+    const panner = this.createPanner(this.ctx, pan);
+    src.connect(bp);
+    bp.connect(g);
+    this.connectWithPan(g, panner, dest);
+    src.onended = () => {
+      src.disconnect();
+      bp.disconnect();
+      g.disconnect();
+      panner?.disconnect();
+    };
+    src.start(time);
+  }
+
+  /**
+   * Escalating Apex Kinetic Chain & Sequence confirmation synth chime (rank 1..5).
+   * Respects mute, pause, finite guards, cooldowns, and disconnects all one-shot nodes in `onended`.
+   */
+  public triggerSkillSequence(
+    rank: number,
+    label: string,
+    timingGrade?: '' | 'CLEAN' | 'PERFECT'
+  ): void {
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !headsetDest ||
+      !cabinDest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const time = this.ctx.currentTime;
+    if (!Number.isFinite(time) || time - this.lastSkillSeqTime < 0.11) return;
+    this.lastSkillSeqTime = time;
+
+    const safeRank = clamp(Math.round(Number.isFinite(rank) ? rank : 1), 1, 5);
+    const upper = (label || '').toUpperCase();
+    const isPerfect = timingGrade === 'PERFECT';
+    const isBigApex = upper.includes('ORBITAL') || upper.includes('GRAVITY');
+    const isHydro = upper.includes('HYDRO') || upper.includes('SKIM');
+    const isStrafe = upper.includes('STRAFE');
+    // D minor pentatonic retro-synth scale matching Laminar-79's D Dorian palette
+    const scale = [293.66, 349.23, 392.0, 440.0, 523.25, 587.33, 698.46, 783.99, 880.0, 1046.5];
+    const baseIdx = safeRank - 1;
+    const volScale = 0.085 + safeRank * 0.016;
+
+    if (upper.includes('WHIP')) {
+      // Crisp whip-crack transient on cabinBus (distinct from lower Apex Whip punch)
+      const crackBuf = this.clapNoiseBuf ?? this.radioSquelchOpenBuf;
+      if (crackBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = crackBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(3400, time);
+        bp.frequency.exponentialRampToValueAtTime(680, time + 0.075);
+        bp.Q.value = 3.2;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, time);
+        g.gain.linearRampToValueAtTime(clamp(0.14 + safeRank * 0.015, 0.08, 0.22), time + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0008, time + 0.085);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(cabinDest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+        };
+        src.start(time);
+      }
+      // Subtle punch only if triggerApexWhipSnap didn't just punch inside the same frame window
+      if (time - this.lastWhipSnapTime >= 0.08) {
+        const p = this.ctx.createOscillator();
+        const pg = this.ctx.createGain();
+        p.type = 'triangle';
+        p.frequency.setValueAtTime(175, time);
+        p.frequency.exponentialRampToValueAtTime(68, time + 0.1);
+        pg.gain.setValueAtTime(0.0008, time);
+        pg.gain.linearRampToValueAtTime(0.09, time + 0.006);
+        pg.gain.exponentialRampToValueAtTime(0.0008, time + 0.11);
+        p.connect(pg);
+        pg.connect(cabinDest);
+        p.onended = () => {
+          p.disconnect();
+          pg.disconnect();
+        };
+        p.start(time);
+        p.stop(time + 0.12);
+      }
+    } else if (isStrafe || isHydro) {
+      // Crisp rising harmonic sweep for Snap-Strafe / Hydro-Skim Slingshot
+      const sweep = this.ctx.createOscillator();
+      const bp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      const fStart = scale[baseIdx];
+      const fEnd = scale[Math.min(scale.length - 1, baseIdx + 4)] * 1.5;
+      sweep.type = 'sawtooth';
+      sweep.frequency.setValueAtTime(fStart, time);
+      sweep.frequency.exponentialRampToValueAtTime(fEnd, time + 0.16);
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(520, time);
+      bp.frequency.exponentialRampToValueAtTime(isHydro ? 2600 : 2100, time + 0.18);
+      bp.Q.value = 3.0;
+      g.gain.setValueAtTime(0.0008, time);
+      g.gain.linearRampToValueAtTime(clamp(volScale * 0.85, 0.05, 0.15), time + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0008, time + 0.22);
+      sweep.connect(bp);
+      bp.connect(g);
+      g.connect(headsetDest);
+      sweep.onended = () => {
+        sweep.disconnect();
+        bp.disconnect();
+        g.disconnect();
+      };
+      sweep.start(time);
+      sweep.stop(time + 0.24);
+
+      if (isStrafe) {
+        // Rising stereo air-slice sweep on cabinBus (reusing pre-allocated buffer)
+        const airBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
+        if (airBuf) {
+          const asrc = this.ctx.createBufferSource();
+          asrc.buffer = airBuf;
+          const abp = this.ctx.createBiquadFilter();
+          abp.type = 'bandpass';
+          abp.frequency.setValueAtTime(650, time);
+          abp.frequency.exponentialRampToValueAtTime(3200, time + 0.18);
+          abp.Q.value = 2.8;
+          const ag = this.ctx.createGain();
+          ag.gain.setValueAtTime(0.0008, time);
+          ag.gain.linearRampToValueAtTime(0.145, time + 0.025);
+          ag.gain.exponentialRampToValueAtTime(0.0008, time + 0.21);
+          const apan = this.createPanner(this.ctx, -0.55);
+          if (apan) {
+            apan.pan.setValueAtTime(-0.55, time);
+            apan.pan.linearRampToValueAtTime(0.55, time + 0.19);
+          }
+          asrc.connect(abp);
+          abp.connect(ag);
+          this.connectWithPan(ag, apan, cabinDest);
+          asrc.onended = () => {
+            asrc.disconnect();
+            abp.disconnect();
+            ag.disconnect();
+            apan?.disconnect();
+          };
+          asrc.start(time);
+        }
+      } else if (isHydro) {
+        // Resonant hydrodynamic water whoosh on cabinBus (reusing pre-allocated buffers)
+        const bodyBuf = this.waterSplashBodyBuf ?? this.waterSprayFoamBuf;
+        if (bodyBuf) {
+          const wsrc = this.ctx.createBufferSource();
+          wsrc.buffer = bodyBuf;
+          const wbp = this.ctx.createBiquadFilter();
+          wbp.type = 'bandpass';
+          wbp.frequency.setValueAtTime(340, time);
+          wbp.frequency.exponentialRampToValueAtTime(1480, time + 0.18);
+          wbp.frequency.exponentialRampToValueAtTime(420, time + 0.36);
+          wbp.Q.value = 2.4;
+          const wg = this.ctx.createGain();
+          wg.gain.setValueAtTime(0.0008, time);
+          wg.gain.linearRampToValueAtTime(0.175, time + 0.045);
+          wg.gain.exponentialRampToValueAtTime(0.0008, time + 0.39);
+          wsrc.connect(wbp);
+          wbp.connect(wg);
+          wg.connect(cabinDest);
+          wsrc.onended = () => {
+            wsrc.disconnect();
+            wbp.disconnect();
+            wg.disconnect();
+          };
+          wsrc.start(time);
+        }
+      }
+    }
+
+    if (isBigApex) {
+      // Booming retro brass-synth swell for GRAVITY SLINGSHOT / ORBITAL APEX
+      const brassFreqs = [146.83, 220.0, 293.66]; // D3 + A3 + D4
+      for (let i = 0; i < brassFreqs.length; i++) {
+        const sub = this.ctx.createOscillator();
+        const lp = this.ctx.createBiquadFilter();
+        const sg = this.ctx.createGain();
+        sub.type = i === 0 ? 'sawtooth' : 'triangle';
+        sub.frequency.setValueAtTime(brassFreqs[i], time);
+        if (i === 1) sub.detune.value = 4.5;
+        if (i === 2) sub.detune.value = -4.5;
+        lp.type = 'lowpass';
+        lp.Q.value = 2.2;
+        lp.frequency.setValueAtTime(260, time);
+        lp.frequency.exponentialRampToValueAtTime(1920, time + 0.36);
+        lp.frequency.exponentialRampToValueAtTime(640, time + 0.88);
+        const peak = i === 0 ? 0.115 : i === 1 ? 0.075 : 0.055;
+        sg.gain.setValueAtTime(0.0008, time);
+        sg.gain.linearRampToValueAtTime(peak, time + 0.075);
+        sg.gain.exponentialRampToValueAtTime(0.0008, time + 0.92);
+        sub.connect(lp);
+        lp.connect(sg);
+        sg.connect(headsetDest);
+        sub.onended = () => {
+          sub.disconnect();
+          lp.disconnect();
+          sg.disconnect();
+        };
+        sub.start(time);
+        sub.stop(time + 0.95);
+      }
+    }
+
+    // Escalating pentatonic chord / chime scaled by rank 1..5
+    const chordCount = isBigApex ? 4 : Math.min(3, 1 + Math.ceil(safeRank * 0.5));
+    const stepDelay = isBigApex ? 0.055 : 0.036;
+    const noteDur = isBigApex ? 0.62 : 0.28 + safeRank * 0.035;
+    for (let i = 0; i < chordCount; i++) {
+      const f = scale[Math.min(scale.length - 1, baseIdx + i * 2)];
+      const t = time + i * stepDelay;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 0 && safeRank >= 4 ? 'sawtooth' : 'triangle';
+      const lp = i === 0 && safeRank >= 4 ? this.ctx.createBiquadFilter() : null;
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(clamp(volScale / Math.sqrt(chordCount), 0.04, 0.13), t + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + noteDur);
+      if (lp) {
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1850, t);
+        osc.connect(lp);
+        lp.connect(g);
+      } else {
+        osc.connect(g);
+      }
+      g.connect(headsetDest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp?.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + noteDur + 0.02);
+    }
+
+    // Golden sparkling harmonic overtone chord exclusively on PERFECT timing grade!
+    if (isPerfect) {
+      const sparkleFreqs = [1174.66, 1760.0, 2349.32, 2637.02]; // D6, A6, D7, E7 crystalline glint
+      for (let i = 0; i < sparkleFreqs.length; i++) {
+        const st = time + 0.018 + i * 0.026;
+        const so = this.ctx.createOscillator();
+        const sg = this.ctx.createGain();
+        so.type = 'sine';
+        so.frequency.setValueAtTime(sparkleFreqs[i], st);
+        sg.gain.setValueAtTime(0.0008, st);
+        sg.gain.linearRampToValueAtTime(clamp(0.062 - i * 0.008, 0.028, 0.068), st + 0.012);
+        sg.gain.exponentialRampToValueAtTime(0.0008, st + 0.42);
+        so.connect(sg);
+        sg.connect(headsetDest);
+        so.onended = () => {
+          so.disconnect();
+          sg.disconnect();
+        };
+        so.start(st);
+        so.stop(st + 0.44);
+      }
+    }
+  }
+
+  /**
+   * Awe-inspiring atmospheric-to-vacuum Karman breakout drop & cosmic harmonic chord swell.
+   */
+  public triggerKarmanBreakout(): void {
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !headsetDest ||
+      !cabinDest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const time = this.ctx.currentTime;
+    if (!Number.isFinite(time) || time - this.lastKarmanBreakoutTime < 1.5) return;
+    this.lastKarmanBreakoutTime = time;
+
+    // 1. Sub-bass pressure drop into orbital silence (cabinBus)
+    const drop = this.ctx.createOscillator();
+    const dg = this.ctx.createGain();
+    drop.type = 'sine';
+    drop.frequency.setValueAtTime(185, time);
+    drop.frequency.exponentialRampToValueAtTime(38, time + 0.72);
+    dg.gain.setValueAtTime(0.001, time);
+    dg.gain.linearRampToValueAtTime(0.22, time + 0.05);
+    dg.gain.exponentialRampToValueAtTime(0.0008, time + 0.85);
+    drop.connect(dg);
+    dg.connect(cabinDest);
+    drop.onended = () => {
+      drop.disconnect();
+      dg.disconnect();
+    };
+    drop.start(time);
+    drop.stop(time + 0.88);
+
+    // 2. Filtered atmosphere-leaving air sweep down into vacuum hush (cabinBus)
+    const airBuf = this.waterSprayFoamBuf ?? this.flapHydraulicBuf;
+    if (airBuf) {
+      const air = this.ctx.createBufferSource();
+      air.buffer = airBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1850, time);
+      bp.frequency.exponentialRampToValueAtTime(95, time + 0.5);
+      bp.Q.value = 1.6;
+      const ag = this.ctx.createGain();
+      ag.gain.setValueAtTime(0.001, time);
+      ag.gain.linearRampToValueAtTime(0.14, time + 0.04);
+      ag.gain.exponentialRampToValueAtTime(0.0008, time + 0.51);
+      air.connect(bp);
+      bp.connect(ag);
+      ag.connect(cabinDest);
+      air.onended = () => {
+        air.disconnect();
+        bp.disconnect();
+        ag.disconnect();
+      };
+      air.start(time);
+    }
+
+    // 3. Luminous D-major-9 vacuum chord blooming over 1.4s (headsetBus)
+    const chord = [293.66, 369.99, 440.0, 587.33, 659.25];
+    for (let i = 0; i < chord.length; i++) {
+      const t = time + 0.14 + i * 0.06;
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = i % 2 === 0 ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(chord[i], t);
+      osc.frequency.exponentialRampToValueAtTime(chord[i] * 1.003, t + 1.25);
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(480, t);
+      lp.frequency.exponentialRampToValueAtTime(2200, t + 0.55);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(0.072, t + 0.24);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 1.38);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(headsetDest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 1.42);
+    }
+  }
+
+  /**
+   * Sleek Doppler-bandpass whoosh & crystalline chime when threading an arch, canyon gap, or spire gate.
+   */
+  public triggerArchThread(): void {
+    const headsetDest = this.headsetBus ?? this.masterGain;
+    const cabinDest = this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !headsetDest ||
+      !cabinDest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const time = this.ctx.currentTime;
+    if (!Number.isFinite(time) || time - this.lastArchThreadTime < 0.35) return;
+    this.lastArchThreadTime = time;
+
+    // 1. Stereo-swept Doppler air pass whoosh (cabinBus)
+    const whooshBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
+    if (whooshBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = whooshBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(2450, time);
+      bp.frequency.exponentialRampToValueAtTime(290, time + 0.23);
+      bp.Q.value = 3.4;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, time);
+      g.gain.linearRampToValueAtTime(0.16, time + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0008, time + 0.24);
+      const panner = this.createPanner(this.ctx, -0.72);
+      if (panner) {
+        panner.pan.setValueAtTime(-0.72, time);
+        panner.pan.linearRampToValueAtTime(0.72, time + 0.22);
+      }
+      src.connect(bp);
+      bp.connect(g);
+      this.connectWithPan(g, panner, cabinDest);
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        g.disconnect();
+        panner?.disconnect();
+      };
+      src.start(time);
+    }
+
+    // 2. Crystalline Doppler-bent harmonic chime (headsetBus)
+    const chime = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(1318.51, time);
+    chime.frequency.exponentialRampToValueAtTime(880.0, time + 0.19);
+    cg.gain.setValueAtTime(0.0008, time);
+    cg.gain.linearRampToValueAtTime(0.115, time + 0.014);
+    cg.gain.exponentialRampToValueAtTime(0.0008, time + 0.34);
+    chime.connect(cg);
+    cg.connect(headsetDest);
+    chime.onended = () => {
+      chime.disconnect();
+      cg.disconnect();
+    };
+    chime.start(time);
+    chime.stop(time + 0.36);
+  }
+
+  /**
+   * Continuously modulate reusable speeder synthesis layers on the dry `speederBus`.
+   * Safely no-ops when AudioContext is suspended/unavailable; fades silently to 0 outside
+   * active `'hoverboard'` / `'windsurf'` riding.
+   */
+  public setSpeederAudio(
+    mode: VehicleMode,
+    speedMs: number,
+    boostLevel: number,
+    carveLoad: number,
+    onWater: boolean,
+    foilActive: boolean,
+    sailBillow: number
+  ): void {
+    if (mode !== 'aircraft') {
+      this.setAircraftAudioActive(false);
+    }
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    if (this.muted || this.paused || mode === 'aircraft' || mode === 'boarding') {
+      this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.06);
+      return;
+    }
+
+    const speed = Number.isFinite(speedMs) ? Math.max(0, speedMs) : 0;
+    const speedNorm = clamp(speed / 38, 0, 1);
+    const boost = clamp(Number.isFinite(boostLevel) ? boostLevel : 0, 0, 1);
+    const carve = clamp(Number.isFinite(carveLoad) ? Math.abs(carveLoad) : 0, 0, 1);
+    const billow = clamp(Number.isFinite(sailBillow) ? Math.abs(sailBillow) : 0, 0, 1);
+
+    if (mode === 'hoverboard') {
+      const humBaseHz = 88 + speedNorm * 102 + boost * 56;
+      this.safeSetTarget(this.hbHumOsc1?.frequency, humBaseHz, now, 0.06);
+      this.safeSetTarget(this.hbHumOsc2?.frequency, humBaseHz * 1.5, now, 0.06);
+      this.safeSetTarget(this.hbHumFilter?.frequency, 280 + speedNorm * 580 + boost * 620, now, 0.06);
+      this.safeSetTarget(
+        this.hbHumGain?.gain,
+        clamp(0.032 + speedNorm * 0.055 + boost * 0.062, 0.0001, 0.16),
+        now,
+        0.07
+      );
+
+      this.safeSetTarget(
+        this.hbCarveFilter?.frequency,
+        360 + carve * 1240 + speedNorm * 420 + (onWater ? 260 : 0),
+        now,
+        0.05
+      );
+      this.safeSetTarget(this.hbCarveFilter?.Q, 2.2 + carve * 2.2, now, 0.06);
+      this.safeSetTarget(
+        this.hbCarveGain?.gain,
+        clamp(speedNorm * 0.035 + carve * 0.11 + (onWater ? speedNorm * 0.03 : 0), 0.0001, 0.18),
+        now,
+        0.06
+      );
+
+      // Fade windsurf layers cleanly down when riding hoverboard
+      this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.07);
+      this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.07);
+    } else {
+      // Windsurf mode: sail-wind whistle + hydrofoil water hiss / singing foil lift
+      this.safeSetTarget(this.wsSailFilter?.frequency, 520 + billow * 1120 + speedNorm * 680, now, 0.07);
+      this.safeSetTarget(this.wsSailFilter?.Q, 3.0 + billow * 2.6, now, 0.08);
+      this.safeSetTarget(
+        this.wsSailGain?.gain,
+        clamp(0.015 + billow * 0.085 + speedNorm * 0.048 + boost * 0.03, 0.0001, 0.17),
+        now,
+        0.08
+      );
+
+      const waterPresence = onWater ? 1.0 : 0.25;
+      const foilLift = foilActive ? 1.0 : 0.0;
+      this.safeSetTarget(
+        this.wsFoilFilter?.frequency,
+        onWater ? 1500 + speedNorm * 2200 + foilLift * 550 : 620 + speedNorm * 900,
+        now,
+        0.06
+      );
+      this.safeSetTarget(this.wsFoilOsc?.frequency, 280 + speedNorm * 320 + boost * 90, now, 0.08);
+      this.safeSetTarget(
+        this.wsFoilGain?.gain,
+        clamp(
+          (speedNorm * 0.062 + foilLift * 0.048 + carve * 0.038) * waterPresence,
+          0.0001,
+          0.16
+        ),
+        now,
+        0.07
+      );
+
+      // Fade hoverboard layers cleanly down when windsurfing
+      this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.07);
+      this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.07);
+    }
+  }
+
+  /**
+   * Crisp ascending retro D-Dorian harmonic chime scaled by trick combo (`1..5`),
+   * with an optional high-harmonic sparkle chord on manual/gate `PERFECT` tricks.
+   */
+  public playSpeederTrick(combo: number, isPerfect?: boolean): void {
+    const dest = this.speederBus ?? this.headsetBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now - this.lastSpeederTrickTime < 0.08) return;
+    this.lastSpeederTrickTime = now;
+
+    const safeCombo = clamp(Math.round(Number.isFinite(combo) ? combo : 1), 1, 5);
+    const scale = [392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0, 1046.5];
+    const startIdx = safeCombo - 1;
+    const notes = safeCombo >= 4 ? 3 : 2;
+
+    for (let i = 0; i < notes; i++) {
+      const t = now + i * 0.045;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === notes - 1 && safeCombo >= 3 ? 'triangle' : 'sine';
+      const freq = scale[Math.min(scale.length - 1, startIdx + i * 2)];
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.015, t + 0.16);
+      g.gain.setValueAtTime(0.0008, t);
+      g.gain.linearRampToValueAtTime(0.095 - i * 0.012, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.24 + i * 0.04);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + 0.28 + i * 0.04);
+    }
+
+    if (isPerfect) {
+      const sparkleFreqs = [1174.66, 1567.98, 2093.0];
+      for (let i = 0; i < sparkleFreqs.length; i++) {
+        const t = now + 0.03 + i * 0.028;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i === 1 ? 'triangle' : 'sine';
+        const freq = sparkleFreqs[i];
+        osc.frequency.setValueAtTime(freq, t);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.008, t + 0.22);
+        g.gain.setValueAtTime(0.0006, t);
+        g.gain.linearRampToValueAtTime(0.048 - i * 0.009, t + 0.009);
+        g.gain.exponentialRampToValueAtTime(0.0006, t + 0.28 + i * 0.035);
+        osc.connect(g);
+        g.connect(dest);
+        osc.onended = () => {
+          osc.disconnect();
+          g.disconnect();
+        };
+        osc.start(t);
+        osc.stop(t + 0.32 + i * 0.035);
+      }
+    }
+  }
+
+  /**
+   * Tactile mount/dismount foley: pneumatic canopy hiss, magnetic boot clack, and sail snap.
+   */
+  public playMountFoley(direction: 'mount' | 'dismount', target: VehicleMode): void {
+    const dest = this.speederBus ?? this.cabinBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now - this.lastMountFoleyTime < 0.14) return;
+    this.lastMountFoleyTime = now;
+
+    // 1. Pneumatic canopy hiss
+    const hissBuf = this.flapHydraulicBuf ?? this.waterSprayFoamBuf;
+    if (hissBuf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = hissBuf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      if (direction === 'dismount') {
+        bp.frequency.setValueAtTime(2100, now);
+        bp.frequency.exponentialRampToValueAtTime(680, now + 0.22);
+      } else {
+        bp.frequency.setValueAtTime(720, now);
+        bp.frequency.exponentialRampToValueAtTime(1950, now + 0.22);
+      }
+      bp.Q.value = 1.9;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(dest);
+      src.onended = () => {
+        src.disconnect();
+        bp.disconnect();
+        g.disconnect();
+      };
+      src.start(now);
+    }
+
+    // 2. Magnetic boot clack
+    const clackT = now + 0.09;
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(direction === 'mount' ? 190 : 145, clackT);
+    osc.frequency.exponentialRampToValueAtTime(58, clackT + 0.075);
+    og.gain.setValueAtTime(0.0008, clackT);
+    og.gain.linearRampToValueAtTime(0.16, clackT + 0.005);
+    og.gain.exponentialRampToValueAtTime(0.0008, clackT + 0.09);
+    osc.connect(og);
+    og.connect(dest);
+    osc.onended = () => {
+      osc.disconnect();
+      og.disconnect();
+    };
+    osc.start(clackT);
+    osc.stop(clackT + 0.11);
+
+    // 3. Crisp Mylar sail snap when deploying or stowing windsurf rig
+    if (target === 'windsurf' && this.clapNoiseBuf) {
+      const snapT = now + 0.15;
+      const sSrc = this.ctx.createBufferSource();
+      sSrc.buffer = this.clapNoiseBuf;
+      const sBp = this.ctx.createBiquadFilter();
+      sBp.type = 'bandpass';
+      sBp.frequency.setValueAtTime(1650, snapT);
+      sBp.frequency.exponentialRampToValueAtTime(480, snapT + 0.08);
+      sBp.Q.value = 1.6;
+      const sGain = this.ctx.createGain();
+      sGain.gain.setValueAtTime(0.001, snapT);
+      sGain.gain.linearRampToValueAtTime(0.15, snapT + 0.006);
+      sGain.gain.exponentialRampToValueAtTime(0.0008, snapT + 0.09);
+      sSrc.connect(sBp);
+      sBp.connect(sGain);
+      sGain.connect(dest);
+      sSrc.onended = () => {
+        sSrc.disconnect();
+        sBp.disconnect();
+        sGain.disconnect();
+      };
+      sSrc.start(snapT);
+    }
+  }
+
+  /**
+   * Course prop collision feedback: boost gate arpeggio, slalom buoy chime, rail spark, or wind pylon whoosh.
+   */
+  public playPropHit(kind: string): void {
+    const dest = this.speederBus ?? this.headsetBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now) || now - this.lastPropHitTime < 0.05) return;
+    this.lastPropHitTime = now;
+
+    if (kind === 'boost_gate') {
+      const arp = [293.66, 440.0, 587.33, 880.0];
+      for (let i = 0; i < arp.length; i++) {
+        const t = now + i * 0.036;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i === 0 ? 'sawtooth' : 'triangle';
+        const lp = i === 0 ? this.ctx.createBiquadFilter() : null;
+        osc.frequency.setValueAtTime(arp[i], t);
+        g.gain.setValueAtTime(0.0008, t);
+        g.gain.linearRampToValueAtTime(0.095, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0008, t + 0.24);
+        if (lp) {
+          lp.type = 'lowpass';
+          lp.frequency.setValueAtTime(1600, t);
+          osc.connect(lp);
+          lp.connect(g);
+        } else {
+          osc.connect(g);
+        }
+        g.connect(dest);
+        osc.onended = () => {
+          osc.disconnect();
+          lp?.disconnect();
+          g.disconnect();
+        };
+        osc.start(t);
+        osc.stop(t + 0.27);
+      }
+    } else if (kind === 'slalom_buoy') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(783.99, now);
+      osc.frequency.exponentialRampToValueAtTime(1046.5, now + 0.09);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.1, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.22);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.24);
+    } else if (kind === 'skim_rail') {
+      const sparkBuf = this.scrapeNoiseBuf ?? this.clapNoiseBuf;
+      if (sparkBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = sparkBuf;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2800, now);
+        bp.frequency.exponentialRampToValueAtTime(4200, now + 0.14);
+        bp.Q.value = 3.8;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.14, now + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.17);
+        src.connect(bp);
+        bp.connect(g);
+        g.connect(dest);
+        src.onended = () => {
+          src.disconnect();
+          bp.disconnect();
+          g.disconnect();
+        };
+        src.start(now);
+      }
+      const ping = this.ctx.createOscillator();
+      const pg = this.ctx.createGain();
+      ping.type = 'triangle';
+      ping.frequency.setValueAtTime(1174.66, now);
+      ping.frequency.exponentialRampToValueAtTime(880.0, now + 0.12);
+      pg.gain.setValueAtTime(0.0008, now);
+      pg.gain.linearRampToValueAtTime(0.07, now + 0.008);
+      pg.gain.exponentialRampToValueAtTime(0.0008, now + 0.15);
+      ping.connect(pg);
+      pg.connect(dest);
+      ping.onended = () => {
+        ping.disconnect();
+        pg.disconnect();
+      };
+      ping.start(now);
+      ping.stop(now + 0.17);
+    } else if (kind === 'wind_pylon') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(523.25, now);
+      osc.frequency.exponentialRampToValueAtTime(783.99, now + 0.14);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.09, now + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.28);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.3);
+    } else {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(659.25, now);
+      g.gain.setValueAtTime(0.0008, now);
+      g.gain.linearRampToValueAtTime(0.08, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+      osc.connect(g);
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        g.disconnect();
+      };
+      osc.start(now);
+      osc.stop(now + 0.18);
+    }
+  }
+
+  /**
+   * Idempotently stop/disconnect persistent speeder synthesis nodes and close AudioContext.
+   */
+  public dispose(): void {
+    const allSources = new Set<AudioScheduledSourceNode>();
+    for (let i = 0; i < this.trackedSources.length; i++) allSources.add(this.trackedSources[i]);
+    for (let i = 0; i < this.speederPersistentSources.length; i++) {
+      allSources.add(this.speederPersistentSources[i]);
+    }
+    for (let i = 0; i < this.choirOscs.length; i++) allSources.add(this.choirOscs[i]);
+    const nonSpeederOscs: Array<OscillatorNode | null> = [
+      this.lockOsc,
+      this.groundEffectOsc,
+      this.ridgeHowlOsc,
+      this.calderaSubOsc,
+      this.gStressOsc1,
+      this.gStressOsc2,
+      this.waveriderOsc1,
+      this.waveriderOsc2,
+      this.agsmStrainOsc,
+      this.stallShakerOsc,
+      this.turbineOsc1,
+      this.turbineOsc2,
+      this.auroraOsc1,
+      this.auroraOsc2,
+      this.auroraOsc3,
+    ];
+    for (let i = 0; i < nonSpeederOscs.length; i++) {
+      const osc = nonSpeederOscs[i];
+      if (osc) allSources.add(osc);
+    }
+
+    for (const src of allSources) {
+      try {
+        if (typeof src.stop === 'function') src.stop();
+      } catch {
+        // Ignore already-stopped sources during shutdown.
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore already-disconnected sources.
+      }
+    }
+    this.trackedSources.length = 0;
+    this.speederPersistentSources.length = 0;
+    this.choirOscs.length = 0;
+
+    const allNodes = new Set<AudioNode>();
+    for (let i = 0; i < this.trackedNodes.length; i++) allNodes.add(this.trackedNodes[i]);
+    for (let i = 0; i < this.speederPersistentNodes.length; i++) {
+      allNodes.add(this.speederPersistentNodes[i]);
+    }
+    const nonSpeederNodes: Array<AudioNode | null> = [
+      this.compressor,
+      this.masterGain,
+      this.cabinBus,
+      this.glocMuffleFilter,
+      this.headsetBus,
+      this.bassFilter,
+      this.choirGain,
+      this.lockGain,
+      this.wakeFilterL,
+      this.wakeFilterR,
+      this.wakePannerL,
+      this.wakePannerR,
+      this.wakeGain,
+      this.buffetFilter,
+      this.buffetGain,
+      this.groundEffectFilter,
+      this.groundEffectGain,
+      this.venturiFilter,
+      this.ridgeHowlFilterL,
+      this.ridgeHowlFilterR,
+      this.ridgeHowlPannerL,
+      this.ridgeHowlPannerR,
+      this.ridgeHowlToneGain,
+      this.venturiGain,
+      this.calderaSubFilter,
+      this.calderaBoilFilter,
+      this.calderaPanner,
+      this.calderaGain,
+      this.flapRushFilter,
+      this.flapRushGain,
+      this.valvePan,
+      this.gStressNoiseFilter,
+      this.gStressToneFilter,
+      this.gStressGain,
+      this.waveriderFilter,
+      this.waveriderNoiseFilter,
+      this.waveriderGain,
+      this.agsmStrainFilter,
+      this.agsmStrainGain,
+      this.reentryRoarFilter,
+      this.reentryCrackleFilter,
+      this.reentryGain,
+      this.o2BreathFilter,
+      this.o2BreathGain,
+      this.gSuitFilter,
+      this.gSuitGain,
+      this.stallShakerGain,
+      this.windFilter,
+      this.windSheenFilterL,
+      this.windSheenFilterR,
+      this.windSheenPannerL,
+      this.windSheenPannerR,
+      this.windGain,
+      this.turbineHarmMix,
+      this.turbineFilter,
+      this.turbineGain,
+      this.volcanicSubFilter,
+      this.volcanicMidFilter,
+      this.volcanicGain,
+      this.auroraPadFilter,
+      this.auroraWindFilter,
+      this.auroraGain,
+      this.waterfallLowFilter,
+      this.waterfallMidFilter,
+      this.waterfallPanner,
+      this.waterfallGain,
+      this.biomeTexFilter,
+      this.biomeTexPanner,
+      this.biomeTexGain,
+      this.avionicsGain,
+    ];
+    for (let i = 0; i < nonSpeederNodes.length; i++) {
+      const node = nonSpeederNodes[i];
+      if (node) allNodes.add(node);
+    }
+    for (const node of allNodes) {
+      try {
+        node.disconnect();
+      } catch {
+        // Ignore already-disconnected nodes.
+      }
+    }
+    this.trackedNodes.length = 0;
+    this.speederPersistentNodes.length = 0;
+
+    this.compressor = null;
+    this.masterGain = null;
+    this.cabinBus = null;
+    this.glocMuffleFilter = null;
+    this.headsetBus = null;
+    this.bassFilter = null;
+    this.choirGain = null;
+    this.lockGain = null;
+    this.lockOsc = null;
+    this.wakeFilterL = null;
+    this.wakeFilterR = null;
+    this.wakePannerL = null;
+    this.wakePannerR = null;
+    this.wakeGain = null;
+    this.buffetFilter = null;
+    this.buffetGain = null;
+    this.groundEffectOsc = null;
+    this.groundEffectFilter = null;
+    this.groundEffectGain = null;
+    this.venturiFilter = null;
+    this.ridgeHowlFilterL = null;
+    this.ridgeHowlFilterR = null;
+    this.ridgeHowlPannerL = null;
+    this.ridgeHowlPannerR = null;
+    this.ridgeHowlOsc = null;
+    this.ridgeHowlToneGain = null;
+    this.venturiGain = null;
+    this.calderaSubFilter = null;
+    this.calderaBoilFilter = null;
+    this.calderaSubOsc = null;
+    this.calderaPanner = null;
+    this.calderaGain = null;
+    this.flapRushFilter = null;
+    this.flapRushGain = null;
+    this.valvePan = null;
+    this.gStressNoiseFilter = null;
+    this.gStressToneFilter = null;
+    this.gStressOsc1 = null;
+    this.gStressOsc2 = null;
+    this.gStressGain = null;
+    this.waveriderOsc1 = null;
+    this.waveriderOsc2 = null;
+    this.waveriderFilter = null;
+    this.waveriderNoiseFilter = null;
+    this.waveriderGain = null;
+    this.agsmStrainFilter = null;
+    this.agsmStrainOsc = null;
+    this.agsmStrainGain = null;
+    this.reentryRoarFilter = null;
+    this.reentryCrackleFilter = null;
+    this.reentryGain = null;
+    this.o2BreathFilter = null;
+    this.o2BreathGain = null;
+    this.gSuitFilter = null;
+    this.gSuitGain = null;
+    this.stallShakerOsc = null;
+    this.stallShakerGain = null;
+    this.windFilter = null;
+    this.windSheenFilterL = null;
+    this.windSheenFilterR = null;
+    this.windSheenPannerL = null;
+    this.windSheenPannerR = null;
+    this.windGain = null;
+    this.turbineOsc1 = null;
+    this.turbineOsc2 = null;
+    this.turbineHarmMix = null;
+    this.turbineFilter = null;
+    this.turbineGain = null;
+    this.lastTurbineTier = null;
+    this.volcanicSubFilter = null;
+    this.volcanicMidFilter = null;
+    this.volcanicGain = null;
+    this.auroraOsc1 = null;
+    this.auroraOsc2 = null;
+    this.auroraOsc3 = null;
+    this.auroraPadFilter = null;
+    this.auroraWindFilter = null;
+    this.auroraGain = null;
+    this.waterfallLowFilter = null;
+    this.waterfallMidFilter = null;
+    this.waterfallPanner = null;
+    this.waterfallGain = null;
+    this.biomeTexFilter = null;
+    this.biomeTexPanner = null;
+    this.biomeTexGain = null;
+    this.avionicsGain = null;
+    this.aircraftAudioActive = true;
+    this.aircraftAudioSilenced = false;
+
+    this.speederBus = null;
+    this.hbHumOsc1 = null;
+    this.hbHumOsc2 = null;
+    this.hbHumFilter = null;
+    this.hbHumGain = null;
+    this.hbCarveFilter = null;
+    this.hbCarveGain = null;
+    this.wsSailFilter = null;
+    this.wsSailGain = null;
+    this.wsFoilFilter = null;
+    this.wsFoilOsc = null;
+    this.wsFoilGain = null;
+
+    if (this.ctx && typeof this.ctx.close === 'function' && this.ctx.state !== 'closed') {
+      try {
+        void this.ctx.close();
+      } catch {
+        // Ignore teardown failures in headless/mocked environments.
+      }
+    }
+    this.ctx = null;
+    this.initialized = false;
   }
 }

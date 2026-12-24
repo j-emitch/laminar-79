@@ -1,9 +1,19 @@
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
+import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import type { AircraftState, CraftTierId, SimSignals } from '../sim/types';
 import { getCockpitPbrMaps } from './pbrTextures';
+
+export interface HelmetVisorEnvHints {
+  worldAuroraFactor?: number;
+  worldVolcanicFactor?: number;
+  reentryHeatFactor?: number;
+  breathRateHz?: number;
+  heartRateBpm?: number;
+  cerebralPerfusion?: number;
+}
 
 export interface HelmetVisorSystem {
   root: THREE.Group;
@@ -14,7 +24,8 @@ export interface HelmetVisorSystem {
     climate?: ClimateConfig,
     radioRxActive?: boolean,
     fovDeg?: number,
-    aspect?: number
+    aspect?: number,
+    envHints?: HelmetVisorEnvHints
   ): void;
   renderPass(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera): void;
   dispose(): void;
@@ -49,8 +60,8 @@ const APERTURE_HALF_W = -Z_APERTURE * BASE_TAN_H; // ≈ 0.290944707
 const APERTURE_HALF_H = -Z_APERTURE * BASE_TAN_V; // ≈ 0.181840442
 
 /** Target normalized NDC landmarks for peripheral hardware & optical warning arcs */
-const HINGE_BOSS_NDC_X = 0.915;
-const HINGE_BOSS_NDC_Y = 0.86;
+const HINGE_BOSS_NDC_X = 0.955;
+const HINGE_BOSS_NDC_Y = 0.91;
 const HINGE_BOSS_Z = -0.181;
 
 const BOOM_TIP_NDC_X = -0.74;
@@ -90,6 +101,7 @@ const VISOR_FRAG = /* glsl */ `
   uniform float uPhotochromic;
   uniform float uBreathCondense;
   uniform float uBreathWave;
+  uniform float uHeartbeatPulse;
   uniform float uAdrenaline;
   uniform float uGloc;
   uniform float uBlackout;
@@ -102,6 +114,9 @@ const VISOR_FRAG = /* glsl */ `
   uniform vec3 uSunColor;
   uniform vec3 uSkyBounce;
   uniform float uTierStyle;
+  uniform float uAuroraFactor;
+  uniform float uVolcanicFactor;
+  uniform float uReentryHeat;
 
   varying vec3 vVisorPos;
   varying vec3 vVisorNorm;
@@ -166,6 +181,8 @@ const VISOR_FRAG = /* glsl */ `
     vec3 arTint = vec3(0.24, 0.42, 0.56);
     if (uTierStyle > 0.5 && uTierStyle < 1.5) {
       arTint = vec3(0.46, 0.28, 0.62);
+    } else if (uTierStyle >= 2.5) {
+      arTint = vec3(0.18, 0.62, 0.48);
     } else if (uTierStyle >= 1.5) {
       arTint = vec3(0.56, 0.44, 0.22);
     }
@@ -173,6 +190,49 @@ const VISOR_FRAG = /* glsl */ `
     float rimAlpha = (fresnel * 0.28 + extremeRim * 0.085) * outerRim;
     if (rimAlpha > 0.002) {
       blendLayer(accumCol, accumAlpha, rimCol, rimAlpha);
+    }
+
+    // 1B. Subtle Arterial Heartbeat Rim Pulse when HR > 125 bpm or cerebral perfusion < 0.65
+    if (uHeartbeatPulse > 0.01 && radOval > 0.74) {
+      float pulseInner = mix(0.82, 0.74, uHeartbeatPulse);
+      float pulseRim = smoothstep(pulseInner, 1.05, radOval);
+      blendLayer(accumCol, accumAlpha, vec3(0.68, 0.14, 0.18), clamp(pulseRim * uHeartbeatPulse * 0.15, 0.0, 0.15));
+    }
+
+    // 1C. Environmental Rim Tint — Emerald-Violet Polar Aurora Shimmer along upper curved visor rim
+    if (uAuroraFactor > 0.01 && radOval > 0.68) {
+      float aurRim = smoothstep(0.68, 1.04, radOval);
+      float aurUpper = 0.45 + 0.55 * smoothstep(-0.25, 0.85, ndc.y);
+      float aurWave = 0.5 + 0.5 * sin(ndc.x * 5.2 + uTime * 0.85 + fbm2(vec2(ndc.x * 2.4, ndc.y * 2.0 - uTime * 0.18)) * 2.4);
+      vec3 aurCol = mix(vec3(0.14, 0.72, 0.56), vec3(0.52, 0.24, 0.76), smoothstep(0.28, 0.82, aurWave));
+      float aurAlpha = clamp(aurRim * aurUpper * (0.45 + 0.55 * aurWave) * uAuroraFactor * 0.15, 0.0, 0.15);
+      if (aurAlpha > 0.002) {
+        blendLayer(accumCol, accumAlpha, aurCol, aurAlpha);
+      }
+    }
+
+    // 1D. Environmental Rim Tint — Warm Molten Crimson-Amber Volcanic Rim Glow along lower/outer visor bevel
+    if (uVolcanicFactor > 0.01 && radOval > 0.68) {
+      float volRim = smoothstep(0.68, 1.04, radOval);
+      float volLower = 0.42 + 0.58 * (1.0 - smoothstep(-0.75, 0.65, ndc.y));
+      float volFlicker = 0.80 + 0.20 * valNoise(vec2(ndc.x * 4.5 + uTime * 1.4, uTime * 1.9));
+      vec3 volCol = mix(vec3(0.76, 0.18, 0.08), vec3(0.86, 0.48, 0.12), smoothstep(0.30, 0.90, volLower * volFlicker));
+      float volAlpha = clamp(volRim * volLower * volFlicker * uVolcanicFactor * 0.16, 0.0, 0.16);
+      if (volAlpha > 0.002) {
+        blendLayer(accumCol, accumAlpha, volCol, volAlpha);
+      }
+    }
+
+    // 1E. Atmospheric Re-Entry Plasma Incandescent Edge Bloom wrapping outer polycarbonate visor edge
+    if (uReentryHeat > 0.01 && radOval > 0.66) {
+      float heatRim = smoothstep(0.66, 1.02, radOval);
+      float heatHot = smoothstep(0.84, 1.06, radOval);
+      float heatWave = 0.72 + 0.28 * fbm2(vec2(atan(ndc.y, ndc.x) * 4.0 + uTime * 3.8, radOval * 5.0 - uTime * 6.5));
+      vec3 heatCol = mix(vec3(0.86, 0.34, 0.08), vec3(0.86, 0.74, 0.44), heatHot * 0.75);
+      float heatAlpha = clamp(heatRim * heatWave * uReentryHeat * (0.20 + 0.14 * heatHot), 0.0, 0.30);
+      if (heatAlpha > 0.002) {
+        blendLayer(accumCol, accumAlpha, heatCol, heatAlpha);
+      }
     }
 
     // 2. Photochromic Automatic Glare Adaptation (warm optical gold-smoke tint in desert/snow sun)
@@ -192,14 +252,15 @@ const VISOR_FRAG = /* glsl */ `
       }
     }
 
-    // 3. Oxygen-Mask Breath Micro-Condensation Pulse strictly at extreme lower visor rim (ndc.y < -0.58)
-    if (uBreathCondense > 0.01 && uBreathWave > 0.01 && ndc.y < -0.58) {
-      float lowZone = smoothstep(-0.58, -0.90, ndc.y);
-      // Twin subtle nasal-valve exhale lobes flanking bottom nose-bridge
-      float lobeL = exp(-pow((ndc.x + 0.12) / 0.20, 2.0));
-      float lobeR = exp(-pow((ndc.x - 0.12) / 0.20, 2.0));
+    // 3. Oxygen-Mask Breath Micro-Condensation Wave strictly at extreme lower visor rim (ndc.y < -0.58)
+    if (uBreathCondense > 0.01 && uBreathWave > 0.005 && ndc.y < -0.58) {
+      float lowZone = 1.0 - smoothstep(-0.90, -0.58, ndc.y);
+      // Twin subtle nasal-valve exhale lobes flanking bottom nose-bridge, expanding slightly at peak exhale
+      float lobeSpan = 0.19 + 0.04 * uBreathWave;
+      float lobeL = exp(-pow((ndc.x + 0.12) / lobeSpan, 2.0));
+      float lobeR = exp(-pow((ndc.x - 0.12) / lobeSpan, 2.0));
       float lobeShape = clamp((lobeL + lobeR) * 0.78, 0.0, 1.0);
-      float mistNoise = fbm2(vec2(ndc.x * 6.5, ndc.y * 6.5 - uTime * 0.14));
+      float mistNoise = fbm2(vec2(ndc.x * 6.5, ndc.y * 6.5 - uTime * 0.14 - uBreathWave * 0.32));
       float microBeads = valNoise(vec2(ndc.x * 30.0, ndc.y * 30.0 + uTime * 0.05));
       float breathMask = lowZone * lobeShape * uBreathCondense * uBreathWave
         * smoothstep(0.24, 0.78, mistNoise * 0.72 + microBeads * 0.28);
@@ -214,11 +275,11 @@ const VISOR_FRAG = /* glsl */ `
 
     // Primary Hazard / Caution Segmented Light-Pipe Micro-Ticks (Crimson: TERRAIN/STALL/OVER-G | Amber: ICE/SHEAR)
     if (uWarnLevel > 0.01 && absNdcX > 0.85) {
-      float vertSpan = smoothstep(0.58, 0.46, abs(ndc.y)) * smoothstep(0.06, 0.14, abs(ndc.y));
+      float vertSpan = (1.0 - smoothstep(0.46, 0.58, abs(ndc.y))) * smoothstep(0.06, 0.14, abs(ndc.y));
       float segPhase = fract(ndc.y * 14.0 + 0.5);
-      float segTick = smoothstep(0.18, 0.28, segPhase) * smoothstep(0.84, 0.74, segPhase);
-      float thinArc = smoothstep(0.005, 0.0015, arcDist) * vertSpan * segTick;
-      float tightHalo = smoothstep(0.018, 0.003, arcDist) * vertSpan * (0.35 + 0.65 * segTick) * 0.24;
+      float segTick = smoothstep(0.18, 0.28, segPhase) * (1.0 - smoothstep(0.74, 0.84, segPhase));
+      float thinArc = (1.0 - smoothstep(0.0015, 0.005, arcDist)) * vertSpan * segTick;
+      float tightHalo = (1.0 - smoothstep(0.003, 0.018, arcDist)) * vertSpan * (0.35 + 0.65 * segTick) * 0.24;
       float warnAlpha = clamp((thinArc * 0.78 + tightHalo) * uWarnLevel, 0.0, 0.72);
       if (warnAlpha > 0.004) {
         blendLayer(accumCol, accumAlpha, uWarnColor, warnAlpha);
@@ -229,11 +290,11 @@ const VISOR_FRAG = /* glsl */ `
     if (uAdvisoryLevel > 0.01 && absNdcX > 0.86) {
       float advCenterX = 0.925 - ndc.y * ndc.y * 0.020;
       float advArcDist = abs(absNdcX - advCenterX);
-      float advVert = smoothstep(0.56, 0.46, abs(ndc.y)) * smoothstep(0.20, 0.28, abs(ndc.y));
+      float advVert = (1.0 - smoothstep(0.46, 0.56, abs(ndc.y))) * smoothstep(0.20, 0.28, abs(ndc.y));
       float advSegPhase = fract(ndc.y * 16.0 + 0.25);
-      float advTick = smoothstep(0.22, 0.32, advSegPhase) * smoothstep(0.78, 0.68, advSegPhase);
-      float advCore = smoothstep(0.005, 0.0015, advArcDist) * advVert * advTick;
-      float advHalo = smoothstep(0.018, 0.003, advArcDist) * advVert * advTick * 0.18;
+      float advTick = smoothstep(0.22, 0.32, advSegPhase) * (1.0 - smoothstep(0.68, 0.78, advSegPhase));
+      float advCore = (1.0 - smoothstep(0.0015, 0.005, advArcDist)) * advVert * advTick;
+      float advHalo = (1.0 - smoothstep(0.003, 0.018, advArcDist)) * advVert * advTick * 0.18;
       float advAlpha = clamp((advCore * 0.62 + advHalo) * uAdvisoryLevel, 0.0, 0.42);
       if (advAlpha > 0.004) {
         blendLayer(accumCol, accumAlpha, uAdvisoryColor, advAlpha);
@@ -385,7 +446,7 @@ function evalHelmetApertureInner(theta: number, out: { x: number; y: number }): 
 
   if (s >= 0) {
     ny = sy * 0.945;
-    // Subtle top-corner carbon/fiberglass brow curve (tucks inside hinge bosses at ±0.915, +0.86 NDC)
+    // Subtle top-corner carbon/fiberglass brow curve (tucks inside hinge bosses at ±0.955, +0.91 NDC)
     if (s > 0.25) {
       const cornerFactor = Math.pow(Math.abs(c), 2.2) * Math.pow(s, 1.8);
       ny -= cornerFactor * 0.028;
@@ -659,7 +720,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   };
 
   // --- 1. Curved Optical Polycarbonate Visor Glass Shader (depthTest: true, depthWrite: false, renderOrder: 10) ---
-  const tierStyle = tier === 'velvet_saucer' ? 1.0 : tier === 'stardust' ? 2.0 : 0.0;
+  const spec = CRAFT_SPECS[tier];
+  const tierStyle = spec.visorTierStyle;
   const visorUniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uTanHalfH: { value: BASE_TAN_H },
@@ -667,6 +729,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
     uPhotochromic: { value: 0 },
     uBreathCondense: { value: 0 },
     uBreathWave: { value: 0 },
+    uHeartbeatPulse: { value: 0 },
     uAdrenaline: { value: 0 },
     uGloc: { value: 0 },
     uBlackout: { value: 0 },
@@ -679,6 +742,9 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
     uSunColor: { value: new THREE.Color(0xfff2d6) },
     uSkyBounce: { value: new THREE.Color(0xb8d9ee) },
     uTierStyle: { value: tierStyle },
+    uAuroraFactor: { value: 0 },
+    uVolcanicFactor: { value: 0 },
+    uReentryHeat: { value: 0 },
   };
 
   const visorMat = trackMat(
@@ -700,10 +766,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   inertialRig.add(visorMesh);
 
   // --- 2. Sculpted 3D Peripheral Helmet Shell, Stitched Brow Liner & Acoustic Cheek Cups (REAL depthTest & depthWrite!) ---
-  const shellColor =
-    tier === 'velvet_saucer' ? 0x1d142c : tier === 'stardust' ? 0x12101c : 0x171a22;
-  const accentTrimColor =
-    tier === 'velvet_saucer' ? 0x6e5aa8 : tier === 'stardust' ? 0x9c7c3a : 0x606b7d;
+  const shellColor = spec.shellColorHex;
+  const accentTrimColor = spec.accentTrimHex;
 
   const helmetShellMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -787,13 +851,25 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   outerShellMesh.frustumCulled = false;
   inertialRig.add(outerShellMesh);
 
-  // Subtle machined visor-lock hinge bosses tucked into extreme upper-left & upper-right brow corners (±0.915, +0.86 NDC)
-  const bossGeo = trackGeo(new THREE.CylinderGeometry(0.0085, 0.0095, 0.006, 12));
+  // Subtle dark-anodized visor-lock hinge bosses tucked into outer shell rim (±0.955, +0.91 NDC)
+  const bossGeo = trackGeo(new THREE.CylinderGeometry(0.0068, 0.0076, 0.005, 12));
   bossGeo.rotateX(Math.PI * 0.5);
+  const helmetBossMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x161922,
+      emissive: 0x05060a,
+      emissiveIntensity: 0.08,
+      metalness: 0.42,
+      roughness: 0.72,
+      envMapIntensity: 0.16,
+      depthTest: true,
+      depthWrite: true,
+    })
+  );
   const hingePosX = HINGE_BOSS_NDC_X * (-HINGE_BOSS_Z * BASE_TAN_H);
   const hingePosY = HINGE_BOSS_NDC_Y * (-HINGE_BOSS_Z * BASE_TAN_V);
   for (const side of [-1, 1] as const) {
-    const boss = new THREE.Mesh(bossGeo, helmetAccentMat);
+    const boss = new THREE.Mesh(bossGeo, helmetBossMat);
     boss.position.set(side * hingePosX, hingePosY, HINGE_BOSS_Z);
     boss.rotation.y = -side * 0.35;
     boss.frustumCulled = false;
@@ -881,10 +957,18 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   let photochromicSmooth = 0;
   let breathCondenseSmooth = 0;
   let breathPhase = 0;
+  let heartbeatPhase = 0;
   let glocLevel = 0;
   let warnLevelSmooth = 0;
   let advisoryLevelSmooth = 0;
   let radioRxSmooth = 0;
+  let auroraSmooth = 0;
+  let volcanicSmooth = 0;
+  let reentrySmooth = 0;
+  let breathFogSmooth = 0;
+
+  const finiteOr = (v: number | undefined, fallback: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 
   let cachedClimateId: string | null = null;
   let cachedPreset: ClimateConfig = getClimatePreset('alpine_mountains');
@@ -912,7 +996,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       climate?: ClimateConfig,
       radioRxActive = false,
       fovDeg?: number,
-      aspect?: number
+      aspect?: number,
+      envHints?: HelmetVisorEnvHints
     ) {
       const safeDt = clamp(dt, 0.001, 0.05);
       const simTime = signals.simTime ?? 0;
@@ -984,7 +1069,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const panel = instruments(signals, craft);
       const gLoad = panel.seat;
       const absG = Math.abs(gLoad);
-      const gExert = clamp((absG - 3.2) / 2.6, 0, 1);
+      const gExert = panel.exertion;
 
       const gSagTarget = clamp((gLoad - 1.0) / 5.0, -0.35, 1.0);
       const inertRate = 1 - Math.exp(-safeDt * 8.5);
@@ -997,11 +1082,25 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       yawLagSmooth += (yawTarget - yawLagSmooth) * inertRate;
       pitchLagSmooth += (pitchTarget - pitchLagSmooth) * inertRate;
 
-      // Physiological breathing cadence (0.22 Hz resting -> 0.46 Hz under high-G strain)
-      const breathHz = 0.22 + gExert * 0.24;
+      // Physiological breathing cadence (synced to pilotPhysiology breathRateHz & breathCycle when available)
+      const breathHz = clamp(
+        finiteOr(envHints?.breathRateHz ?? craft.aero.pilotBreathRateHz, 0.22 + gExert * 0.24),
+        0.18,
+        1.4
+      );
       breathPhase = (breathPhase + safeDt * breathHz * Math.PI * 2) % (Math.PI * 2);
-      const breathSwayY = Math.sin(breathPhase) * (0.0012 + gExert * 0.0008);
-      const breathSwayPitch = Math.cos(breathPhase) * (0.0020 + gExert * 0.0012);
+      const heartRateBpm = clamp(
+        finiteOr(envHints?.heartRateBpm ?? craft.aero.pilotHeartRateBpm, 72 + gExert * 56),
+        58,
+        195
+      );
+      heartbeatPhase = (heartbeatPhase + safeDt * (heartRateBpm / 60) * Math.PI * 2) % (Math.PI * 2);
+      const hasSimCycle = craft._physiology?.breathCycle !== undefined;
+      const breathSwayY =
+        (hasSimCycle ? panel.breathLift : Math.sin(breathPhase)) * (0.0012 + gExert * 0.0008);
+      const breathSwayPitch =
+        (hasSimCycle ? Math.sin(panel.cycle * Math.PI * 2) : Math.cos(breathPhase)) *
+        (0.0020 + gExert * 0.0012);
 
       // Aerodynamic stall buffet & high-G airframe vibration micro-tremor
       const buffet = panel.air ? clamp(Math.max(craft.aero.buffet ?? 0, craft.controls.stickShaker ?? 0), 0, 1) : 0;
@@ -1027,7 +1126,21 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const alpineSnowGlare =
         cachedPreset.id === 'alpine_mountains' && tempC < 4.5 ? 0.36 : 0.0;
       const oceanGlintGlare = cachedPreset.id === 'open_ocean' ? 0.26 : 0.0;
-      const baseClimateGlare = Math.max(desertGlare, alpineSnowGlare, oceanGlintGlare, 0.12);
+      const polarAuroraGlare =
+        cachedPreset.id === 'polar_aurora' ? (tempC < 0 ? 0.42 : 0.32) : 0.0;
+      const twilightRidgeGlare =
+        cachedPreset.id === 'twilight_ridge' ? (tempC < 0 ? 0.34 : 0.24) : 0.0;
+      const volcanicCalderaGlare =
+        cachedPreset.id === 'volcanic_caldera' ? 0.48 : 0.0;
+      const baseClimateGlare = Math.max(
+        desertGlare,
+        alpineSnowGlare,
+        oceanGlintGlare,
+        polarAuroraGlare,
+        twilightRidgeGlare,
+        volcanicCalderaGlare,
+        0.12
+      );
       const photoTarget = clamp(
         (baseClimateGlare + forwardSunGlare * 0.56) * (1 - inCloud * 0.78),
         0,
@@ -1035,16 +1148,24 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       );
       photochromicSmooth += (photoTarget - photochromicSmooth) * (1 - Math.exp(-safeDt * 1.35));
 
-      // 5. Oxygen-Mask Breath Micro-Condensation (high-G > 3.2G, freezing air < 0°C, or high altitude)
+      // 5. Oxygen-Mask Breath Micro-Condensation (high-G > 3.2G, freezing air < 0°C, thermal stress, or high altitude)
       const coldFactor = clamp(-tempC / 10.0, 0, 1);
       const highAltFactor = clamp((craft.pos.y - 360) / 260, 0, 1);
+      const thermalStress = clamp(craft.aero.pilotThermalStress ?? 0, 0, 1);
       const condenseTarget = clamp(
-        Math.max(gExert * 0.92, coldFactor * 0.72, highAltFactor * 0.56) + coldFactor * gExert * 0.28,
+        Math.max(gExert * 0.92, coldFactor * 0.72, highAltFactor * 0.56, thermalStress * 0.48) +
+          coldFactor * gExert * 0.28,
         0,
         1
       );
       breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 1.8));
-      const breathExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.75);
+      const cycleExhale =
+        panel.cycle > 0.44 ? Math.sin(((panel.cycle - 0.44) / 0.56) * Math.PI) ** 2 : 0;
+      const phaseExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
+      const rawExhale = craft._physiology?.breathCycle !== undefined ? cycleExhale : phaseExhale;
+      const fogRate = rawExhale > breathFogSmooth ? 9.5 + breathHz * 4.0 : 2.6 + breathHz * 1.4;
+      breathFogSmooth += (rawExhale - breathFogSmooth) * (1 - Math.exp(-safeDt * fogRate));
+      const breathExhale = clamp(breathFogSmooth, 0, 1);
 
       // 6. Two-Stage Visceral High-G Adrenaline vs Ultra-High-G (>7.5G) Greyout & Full G-LOC Blackout
       const simAdrenaline = clamp(
@@ -1128,16 +1249,54 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       }
 
       // 8. Update visor shader uniforms (zero allocations)
+      const perfusion = clamp(
+        finiteOr(
+          envHints?.cerebralPerfusion ?? craft.aero.cerebralPerfusion ?? signals.playerCerebralPerfusion,
+          1
+        ),
+        0,
+        1
+      );
+      const hrHighStress = heartRateBpm > 125 ? clamp((heartRateBpm - 125) / 55, 0, 1) : 0;
+      const perfusionStress = perfusion < 0.65 ? clamp((0.65 - perfusion) / 0.50, 0, 1) : 0;
+      const pulseDrive = clamp(Math.max(hrHighStress, perfusionStress, simGreyout * 0.85), 0, 1);
+      const lub = Math.pow(Math.max(0, Math.sin(heartbeatPhase)), 8.0);
+      const dub = Math.pow(Math.max(0, Math.sin(heartbeatPhase - 0.55)), 10.0) * 0.55;
+
+      const auroraTarget = clamp(
+        finiteOr(envHints?.worldAuroraFactor ?? craft.aero.worldAuroraFactor ?? cachedPreset.auroraIntensity, 0),
+        0,
+        1
+      );
+      const volcanicTarget = clamp(
+        finiteOr(envHints?.worldVolcanicFactor ?? craft.aero.worldVolcanicFactor ?? cachedPreset.volcanicIntensity, 0),
+        0,
+        1
+      );
+      const reentryTarget = clamp(
+        finiteOr(envHints?.reentryHeatFactor ?? craft.aero.reentryHeatFactor, 0),
+        0,
+        1
+      );
+      const envBlend = 1 - Math.exp(-safeDt * 2.8);
+      auroraSmooth += (auroraTarget - auroraSmooth) * envBlend;
+      volcanicSmooth += (volcanicTarget - volcanicSmooth) * envBlend;
+      reentrySmooth += (reentryTarget - reentrySmooth) * (1 - Math.exp(-safeDt * 5.2));
+
       visorUniforms.uTime.value = simTime;
       visorUniforms.uPhotochromic.value = photochromicSmooth;
       visorUniforms.uBreathCondense.value = breathCondenseSmooth;
       visorUniforms.uBreathWave.value = breathExhale;
+      visorUniforms.uHeartbeatPulse.value = clamp(pulseDrive * (lub + dub), 0, 1);
       visorUniforms.uAdrenaline.value = simAdrenaline;
       visorUniforms.uGloc.value = glocLevel;
       visorUniforms.uBlackout.value = simBlackout;
       visorUniforms.uRedout.value = simRedout;
       visorUniforms.uWarnLevel.value = warnLevelSmooth;
       visorUniforms.uAdvisoryLevel.value = advisoryLevelSmooth;
+      visorUniforms.uAuroraFactor.value = auroraSmooth;
+      visorUniforms.uVolcanicFactor.value = volcanicSmooth;
+      visorUniforms.uReentryHeat.value = reentrySmooth;
     },
     renderPass(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera) {
       if (!root.visible) return;

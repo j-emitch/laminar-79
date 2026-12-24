@@ -155,13 +155,15 @@ export function classifySurfaceWakeKind(
     if (alpine >= jungle && alpine > 0.25) return 'snow';
     if (jungle > 0.25) return 'foliage';
   }
-  if (climateId === 'arid_desert') return 'sand';
-  if (climateId === 'alpine_mountains') return 'snow';
+  if (climateId === 'arid_desert' || climateId === 'volcanic_caldera') return 'sand';
+  if (climateId === 'alpine_mountains' || climateId === 'polar_aurora' || climateId === 'twilight_ridge') return 'snow';
   if (climateId === 'tropical_jungle') return 'foliage';
   if (climateId === 'open_ocean') return 'sand';
   // Canonical biome fallback when climateId is grand_traverse without biomeWeights
-  if (biome === 'hyperion_trench' || biome === 'saturnia_spires') return 'sand';
-  if (biome === 'aurelia_mesa' || safeT < 1.5) return 'snow';
+  if (biome === 'hyperion_trench' || biome === 'saturnia_spires' || biome === 'obsidian_caldera') {
+    return 'sand';
+  }
+  if (biome === 'aurelia_mesa' || biome === 'aurora_fjord' || biome === 'orion_ridge' || safeT < 1.5) return 'snow';
   if (biome === 'calypso_canyon') return 'foliage';
   return safeT < 2.0 ? 'snow' : 'sand';
 }
@@ -176,11 +178,14 @@ export function stepAeroThermodynamics(
 ): AeroThermoState {
   const safeT = Number.isFinite(input.tempC) ? clamp(input.tempC, -80, 70) : 15;
   const safeRh = Number.isFinite(input.humidity) ? clamp(input.humidity, 0.01, 1.0) : 0.5;
-  const safeRho = Number.isFinite(input.rho) ? clamp(input.rho, 0.08, 3.5) : 1.225;
+  const rawRho = Number.isFinite(input.rho) ? Math.max(0, input.rho) : 1.225;
+  const inVacuum = rawRho <= 1e-4;
+  const highAltFade = smoothstep(0.01, 0.12, rawRho);
+  const safeRho = clamp(rawRho, 0.08, 3.5);
   const safeV = Number.isFinite(input.airspeed) ? Math.max(0, input.airspeed) : 0;
   const safeQ = Number.isFinite(input.dynamicPressure)
     ? Math.max(0, input.dynamicPressure)
-    : 0.5 * safeRho * safeV * safeV;
+    : 0.5 * rawRho * safeV * safeV;
   const safeCl = Number.isFinite(input.cl) ? clamp(input.cl, -3.5, 3.5) : 0;
   const safePg = Number.isFinite(input.prandtlGlauertFactor)
     ? clamp(input.prandtlGlauertFactor, 1.0, 2.5)
@@ -203,7 +208,13 @@ export function stepAeroThermodynamics(
   // 2. Suction-peak (upper-wing / LEX) & wingtip vortex-core isentropic cooling
   const absCl = Math.abs(safeCl);
   const tierLexGain =
-    input.tier === 'stardust' ? 1.15 : input.tier === 'velvet_saucer' ? 0.92 : 1.0;
+    input.tier === 'chronos_dart'
+      ? 1.22
+      : input.tier === 'stardust'
+        ? 1.15
+        : input.tier === 'velvet_saucer'
+          ? 0.92
+          : 1.0;
   const cpWing = -(0.2 + 1.35 * absCl + 0.72 * absCl * absCl) * safePg * tierLexGain;
   const cpTip = -(0.35 + 2.05 * absCl + 1.28 * absCl * absCl) * safePg * tierLexGain;
 
@@ -214,11 +225,14 @@ export function stepAeroThermodynamics(
   const wingSubcoolC = dewpointC - suctionTempC;
   const tipSubcoolC = dewpointC - tipCoreTempC;
 
-  // Coherent suction vapor sheet requires meaningful dynamic speed and subcooling below dewpoint
+  // Coherent suction vapor sheet requires meaningful dynamic speed, air density, and subcooling
   const speedGate = smoothstep(28, 56, safeV);
-  const rawWingCond =
-    smoothstep(0.15, 5.2, wingSubcoolC) * speedGate * (0.38 + 0.62 * safeSep);
-  const rawTipCond = smoothstep(0.1, 4.4, tipSubcoolC) * smoothstep(24, 52, safeV);
+  const rawWingCond = inVacuum
+    ? 0
+    : smoothstep(0.15, 5.2, wingSubcoolC) * speedGate * (0.38 + 0.62 * safeSep) * highAltFade;
+  const rawTipCond = inVacuum
+    ? 0
+    : smoothstep(0.1, 4.4, tipSubcoolC) * smoothstep(24, 52, safeV) * highAltFade;
 
   // 3. Actuator-disc / Trefftz-plane induced downwash + Kelvin image-vortex surface sweep
   //    w_i = L / (rho * V_eff * (pi * b^2 / 2)), far-wake Trefftz downwash = 2 * w_i
@@ -250,11 +264,12 @@ export function stepAeroThermodynamics(
   // Low-altitude aerodynamic passage slipstream / ground-effect pressure wake over water, snow, or sand
   const passageSweep =
     smoothstep(18, 95, safeV) * safeV * (0.055 + 0.032 * clamp(absCl, 0, 2.0)) * heightAtten;
-  const surfaceDownwashMs =
-    (trefftzDownwash * heightAtten + imageVortexSweep + passageSweep) * aglFade;
+  const surfaceDownwashMs = inVacuum
+    ? 0
+    : (trefftzDownwash * heightAtten + imageVortexSweep + passageSweep) * aglFade * highAltFade;
 
   const surfaceKind =
-    safeAgl <= SURFACE_WAKE_MAX_AGL_M
+    !inVacuum && safeAgl <= SURFACE_WAKE_MAX_AGL_M
       ? classifySurfaceWakeKind(
           input.overWater,
           input.climateId,

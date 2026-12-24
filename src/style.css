@@ -57,9 +57,9 @@ body {
   --hmd-amber: #ffca58;
   --hmd-crimson: #ff4b72;
   --hmd-ice: #c4f6ff;
-  --hmd-shadow-cyan: 0 0 2px rgba(2, 10, 14, 0.94), 0 1px 2px rgba(0, 0, 0, 0.92), 0 0 9px rgba(66, 255, 210, 0.56);
-  --hmd-shadow-amber: 0 0 2px rgba(14, 8, 2, 0.94), 0 1px 2px rgba(0, 0, 0, 0.92), 0 0 10px rgba(255, 202, 88, 0.62);
-  --hmd-shadow-crimson: 0 0 2px rgba(20, 2, 8, 0.96), 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 12px rgba(255, 75, 114, 0.78);
+  --hmd-shadow-cyan: 0 0 3px rgba(0, 4, 8, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 9px rgba(66, 255, 210, 0.52);
+  --hmd-shadow-amber: 0 0 3px rgba(10, 4, 0, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 10px rgba(255, 202, 88, 0.56);
+  --hmd-shadow-crimson: 0 0 3px rgba(16, 0, 4, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.88), 1px 0 2px rgba(0, 0, 0, 0.85), -1px 0 2px rgba(0, 0, 0, 0.85), 0 0 12px rgba(255, 75, 114, 0.78);
 }
 
 #hud-root {
@@ -137,9 +137,11 @@ body {
   letter-spacing: 0.09em;
   font-variant-numeric: tabular-nums;
   color: var(--hmd-phosphor);
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(4, 12, 18, 0.58);
+  border: 1px solid rgba(66, 255, 210, 0.22);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -149,10 +151,11 @@ body {
   font-weight: 700;
   font-size: 10.5px;
   letter-spacing: 0.14em;
-  padding: 0;
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(4, 14, 20, 0.62);
+  border: 1px solid rgba(82, 247, 255, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -206,17 +209,19 @@ body {
   letter-spacing: 0.1em;
   font-variant-numeric: tabular-nums;
   color: var(--hmd-amber);
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
-  padding: 0;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: rgba(6, 10, 16, 0.62);
+  border: 1px solid rgba(255, 202, 88, 0.24);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.48);
   text-shadow: var(--hmd-shadow-amber);
 }
 
 .grav-well-marker.distant .grav-well-meta {
   font-size: 8.5px;
-  color: rgba(255, 214, 128, 0.78);
+  color: rgba(255, 224, 148, 0.94);
+  background: rgba(6, 10, 16, 0.54);
+  border-color: rgba(255, 202, 88, 0.18);
 }
 
 .grav-well-title {
@@ -343,21 +348,22 @@ body {
   filter: drop-shadow(0 0 2px rgba(2, 8, 12, 0.94)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.85));
 }
 
-/* --- Top-Left Visor Optical Heading & World Climate Micro-Line (ZERO dark box, strictly inside clear curved visor aperture!) --- */
+/* --- Top-Left Visor Optical Heading & World Climate Micro-Line (subtle dark visor-glass scrim for bright-sky contrast) --- */
 .hud-top-left {
   position: absolute;
   top: max(56px, 7.8%);
   left: max(92px, 8.6%);
-  max-width: min(318px, 27vw);
+  max-width: min(380px, 32vw);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  background: transparent !important;
-  border: none !important;
+  background: linear-gradient(135deg, rgba(6, 14, 22, 0.56), rgba(6, 14, 22, 0.28)) !important;
+  border: 1px solid rgba(66, 255, 210, 0.16) !important;
+  border-radius: 6px;
   box-shadow: none !important;
   backdrop-filter: none !important;
-  padding: 0;
+  padding: 5px 10px 6px;
 }
 
 .hud-planet-chip {
@@ -381,6 +387,9 @@ body {
   line-height: 1.2;
   color: var(--hmd-amber);
   text-shadow: var(--hmd-shadow-amber);
+  overflow-wrap: normal;
+  word-break: keep-all;
+  text-wrap: balance;
 }
 
 .hud-sub-row {
@@ -388,7 +397,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.1em;
   font-variant-numeric: tabular-nums;
-  color: rgba(190, 255, 238, 0.82);
+  color: rgba(212, 255, 246, 0.94);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -447,6 +456,17 @@ body {
   background: transparent;
 }
 
+.corner-micro-strip[hidden] {
+  display: none;
+}
+
+.corner-micro-strip--contrast {
+  background: rgba(7, 14, 20, 0.52);
+  border: 1px solid rgba(154, 255, 232, 0.14);
+  border-radius: 4px;
+  padding: 3px 6px;
+}
+
 .corner-micro-btn {
   appearance: none;
   background: transparent;
@@ -490,7 +510,7 @@ body {
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.12em;
-  color: rgba(162, 248, 255, 0.78);
+  color: rgba(188, 250, 255, 0.92);
   text-shadow: var(--hmd-shadow-cyan);
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -574,6 +594,10 @@ body {
   gap: 5px;
 }
 
+.optical-row[hidden] {
+  display: none;
+}
+
 .optical-compact {
   gap: 4px;
 }
@@ -587,7 +611,7 @@ body {
   font-size: 8.5px;
   font-weight: 700;
   letter-spacing: 0.13em;
-  color: rgba(164, 255, 232, 0.72);
+  color: rgba(196, 255, 240, 0.9);
   text-shadow: var(--hmd-shadow-cyan);
 }
 
@@ -744,7 +768,7 @@ body {
 /* --- Collimated Helmet Visor Hazard Warning Optics & Whisper-Crisp Atmospheric Cues (ZERO pills!) --- */
 .hud-alert-stack {
   position: absolute;
-  top: 22%;
+  top: 28%;
   width: min(560px, 54vw);
   text-align: center;
   left: 50%;
@@ -821,9 +845,11 @@ body {
 }
 
 .hud-phenomenon-cue {
+  margin-top: 2px;
   font-size: clamp(12px, 1vw, 16px);
   font-weight: 700;
   letter-spacing: 0.16em;
+  line-height: 1.25;
   text-wrap: balance;
   opacity: 0;
   background: transparent !important;
@@ -853,10 +879,10 @@ body {
   text-shadow: var(--hmd-shadow-cyan);
 }
 
-/* Shared upper visor band keeps radio off the flight path. */
+/* Shared upper visor band keeps radio and alerts clear of the 3D overhead compass and flight path. */
 .hud-radio {
   position: absolute;
-  top: 22%;
+  top: 28%;
   left: 50%;
   transform: translateX(-50%);
   max-width: min(720px, 72vw);
@@ -877,6 +903,32 @@ body {
   text-shadow: var(--hmd-shadow-amber);
   opacity: 0;
   pointer-events: none;
+}
+
+/* Leave the lower edge of the rear-view mirror clear during crew flight. */
+.crew-flight .hud-alert-stack,
+.crew-flight .hud-radio {
+  top: 29.5%;
+}
+
+@media (min-height: 680px) {
+  .crew-flight .hud-alert-stack,
+  .crew-flight .hud-radio {
+    top: 31%;
+  }
+}
+
+.hud-phenomenon-cue.cue-work {
+  color: #ffe7a8;
+  text-shadow: var(--hmd-shadow-amber);
+  letter-spacing: 0.06em;
+  white-space: pre;
+  line-height: 1.2;
+}
+
+.hud-phenomenon-cue.cue-work::first-line {
+  color: var(--hmd-cyan);
+  text-shadow: var(--hmd-shadow-cyan);
 }
 
 .hud-radio.visible {
@@ -910,7 +962,7 @@ body {
   font-weight: 700;
   letter-spacing: 0.12em;
   font-variant-numeric: tabular-nums;
-  color: rgba(154, 255, 236, 0.76);
+  color: rgba(196, 255, 242, 0.92);
   text-shadow: var(--hmd-shadow-cyan);
   margin-top: -2px;
 }
@@ -995,8 +1047,8 @@ body {
 }
 
 .tape-grav-chip.saddle-glow {
-  color: #d7a6ff;
-  text-shadow: 0 0 6px rgba(199, 125, 255, 0.88), 0 1px 2px rgba(0, 0, 0, 0.9);
+  color: #e4c2ff;
+  text-shadow: 0 0 3px rgba(8, 2, 14, 0.98), 0 1px 3px rgba(0, 0, 0, 0.98), 0 -1px 2px rgba(0, 0, 0, 0.85), 1px 0 2px rgba(0, 0, 0, 0.82), -1px 0 2px rgba(0, 0, 0, 0.82), 0 0 8px rgba(199, 125, 255, 0.85);
 }
 
 .tape-gzone-chip {
@@ -1312,8 +1364,10 @@ body {
   right: 22px;
   bottom: 22px;
   z-index: 20;
-  width: min(560px, 92vw);
-  max-height: 76dvh;
+  width: min(clamp(560px, 44vw, 752px), 92vw);
+  --sheet-height: min(90dvh, calc(100dvh - 54px));
+  --print-size: clamp(10px, min(0.84vw, 1.32dvh), 13px);
+  max-height: var(--sheet-height);
   pointer-events: auto;
   filter: drop-shadow(0 18px 34px rgba(0, 0, 0, 0.62));
   transform-origin: bottom right;
@@ -1364,7 +1418,7 @@ body {
     inset 0 0 0 1px rgba(255, 252, 240, 0.65),
     inset 0 -14px 28px rgba(105, 86, 52, 0.16);
   overflow-y: auto;
-  max-height: calc(76dvh - 16px);
+  max-height: var(--sheet-height);
 }
 
 .kneeboard-header {
@@ -1395,7 +1449,7 @@ body {
 .kneeboard-close-btn {
   appearance: none;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: var(--print-size);
   font-weight: 800;
   letter-spacing: 0.09em;
   padding: 4px 9px;
@@ -1420,7 +1474,7 @@ body {
 .kneeboard-sec h3 {
   margin: 0 0 5px;
   padding-bottom: 3px;
-  font-size: 9.5px;
+  font-size: var(--print-size);
   font-weight: 800;
   letter-spacing: 0.1em;
   color: #1b3648;
@@ -1442,7 +1496,7 @@ body {
 }
 
 .kb-list dt {
-  font-size: 9.5px;
+  font-size: var(--print-size);
   font-weight: 800;
   letter-spacing: 0.06em;
   color: #8f231b;
@@ -1450,7 +1504,7 @@ body {
 
 .kb-list dd {
   margin: 0;
-  font-size: 9.5px;
+  font-size: var(--print-size);
   color: #252930;
 }
 
@@ -1480,8 +1534,8 @@ dialog {
   border-radius: 16px;
   background: var(--panel-bg);
   color: var(--text-main);
-  width: min(920px, 94vw);
-  max-height: 90dvh;
+  width: min(1160px, 95vw);
+  max-height: 94dvh;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.75), 0 0 40px rgba(0, 245, 255, 0.15);
   backdrop-filter: blur(14px);
 }
@@ -1507,29 +1561,29 @@ dialog::backdrop {
 .dialog-shell {
   display: flex;
   flex-direction: column;
-  max-height: 90dvh;
+  max-height: 94dvh;
 }
 
 .dialog-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
-  padding: 18px 24px 14px;
+  gap: 14px;
+  padding: 6px 20px 5px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .eyebrow {
-  margin: 0 0 3px;
+  margin: 0 0 2px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10px;
   letter-spacing: 0.16em;
   color: var(--magenta);
 }
 
 .dialog-header h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: 22px;
   letter-spacing: 0.12em;
   background: linear-gradient(90deg, var(--cyan), var(--gold), var(--magenta));
   -webkit-background-clip: text;
@@ -1545,9 +1599,9 @@ dialog::backdrop {
 
 .pill {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid transparent;
 }
@@ -1571,28 +1625,28 @@ dialog::backdrop {
 }
 
 .debrief-banner {
-  margin: 12px 24px 0;
-  padding: 12px 16px;
+  margin: 10px 20px 0;
+  padding: 9px 14px;
   border-radius: 10px;
   background: linear-gradient(90deg, rgba(0, 245, 255, 0.14), rgba(255, 209, 102, 0.14));
   border: 1px solid var(--gold);
-  font-size: 13px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 .tab-bar {
   display: flex;
   gap: 6px;
-  padding: 12px 24px 0;
+  padding: 5px 20px 0;
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .tab-btn {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  padding: 9px 14px;
+  padding: 6px 13px;
   border: 1px solid transparent;
   border-bottom: none;
   border-radius: 8px 8px 0 0;
@@ -1609,9 +1663,10 @@ dialog::backdrop {
 
 .tab-panel {
   display: none;
-  padding: 18px 24px;
+  padding: 5px 20px;
   overflow-y: auto;
   flex: 1;
+  min-height: 0;
 }
 
 .tab-panel.active {
@@ -1620,18 +1675,49 @@ dialog::backdrop {
 
 .card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+/* Keep 4-craft Hangar grid strictly 4x1 on desktop (2x2 on narrow viewports) so CHRONOS-X is never orphaned */
+.card-grid:has(> .card:nth-child(4):last-child),
+#panel-missions .card-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* Keep all 5 Hangar upgrades (including Boundary-Layer Suction Pump) on one crisp row at 1280x720+ */
+.card-grid:has(> .card:nth-child(5):last-child) {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+@media (max-width: 1060px) {
+  .card-grid:has(> .card:nth-child(4):last-child),
+  #panel-missions .card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .card-grid:has(> .card:nth-child(5):last-child) {
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .card-grid,
+  .card-grid:has(> .card:nth-child(4):last-child),
+  .card-grid:has(> .card:nth-child(5):last-child),
+  #panel-missions .card-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .card {
   background: rgba(23, 16, 46, 0.72);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  padding: 14px;
+  border-radius: 10px;
+  padding: 5px 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 2.5px;
 }
 
 .card.selected {
@@ -1641,45 +1727,47 @@ dialog::backdrop {
 
 .card-kicker {
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.12em;
+  font-size: 9px;
+  letter-spacing: 0.1em;
   color: var(--gold);
 }
 
 .card h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: 13px;
+  line-height: 1.15;
 }
 
 .card p {
   margin: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 10.5px;
+  line-height: 1.2;
   color: var(--text-muted);
 }
 
 .card-meta {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 9.5px;
+  line-height: 1.22;
   color: var(--cyan);
 }
 
 .planet-showcase-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
   margin-top: 2px;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
   background: rgba(11, 7, 25, 0.64);
   border: 1px solid rgba(0, 245, 255, 0.22);
 }
 
 .planet-chip {
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  padding: 2px 7px;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  padding: 1.5px 6px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
   color: var(--text-main);
@@ -1714,16 +1802,16 @@ dialog::backdrop {
 
 .card-actions {
   margin-top: auto;
-  padding-top: 6px;
+  padding-top: 2px;
   display: flex;
   gap: 8px;
   align-items: center;
 }
 
 .section-heading {
-  margin: 18px 0 10px;
+  margin: 4px 0 3px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 10.5px;
   letter-spacing: 0.12em;
   color: var(--gold);
 }
@@ -1736,14 +1824,14 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 10px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .stat-box {
   background: rgba(22, 15, 42, 0.8);
   border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 9px 11px;
 }
 
 .stat-box .lbl {
@@ -1753,9 +1841,9 @@ dialog::backdrop {
 }
 
 .stat-box .val {
-  margin-top: 4px;
+  margin-top: 3px;
   font-family: var(--font-mono);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--cyan);
 }
@@ -1763,38 +1851,38 @@ dialog::backdrop {
 .code-callout {
   background: rgba(6, 4, 15, 0.85);
   border: 1px solid rgba(255, 209, 102, 0.35);
-  border-radius: 10px;
-  padding: 12px 14px;
+  border-radius: 9px;
+  padding: 4px 11px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 10.5px;
+  line-height: 1.24;
   color: #dce8ff;
 }
 
 .controls-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .controls-table th,
 .controls-table td {
   text-align: left;
-  padding: 8px 10px;
+  padding: 7px 9px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .controls-table th {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--gold);
 }
 
 .toggle-row {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  margin-top: 14px;
+  margin-top: 4px;
 }
 
 .dialog-footer {
@@ -1802,13 +1890,13 @@ dialog::backdrop {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  padding: 14px 24px;
+  padding: 5px 20px;
   border-top: 1px solid var(--border-subtle);
 }
 
 .footer-status {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-muted);
 }
 
@@ -1829,24 +1917,24 @@ dialog::backdrop {
 }
 
 .btn-primary {
-  padding: 10px 18px;
-  font-size: 12px;
+  padding: 8px 16px;
+  font-size: 11.5px;
   border: none;
   color: #080514;
   background: linear-gradient(90deg, var(--cyan), var(--gold));
 }
 
 .btn-secondary {
-  padding: 10px 14px;
-  font-size: 11px;
+  padding: 7px 12px;
+  font-size: 10.5px;
   border: 1px solid var(--border-subtle);
   background: rgba(255, 255, 255, 0.06);
   color: var(--text-main);
 }
 
 .btn-small {
-  padding: 6px 11px;
-  font-size: 11px;
+  padding: 5px 9px;
+  font-size: 10px;
   border: 1px solid rgba(0, 245, 255, 0.4);
   background: rgba(0, 245, 255, 0.12);
   color: var(--cyan);
@@ -1867,4 +1955,90 @@ dialog::backdrop {
 .btn-secondary:hover,
 .btn-small:not(:disabled):hover {
   transform: translateY(-1px);
+}
+
+/* ==================== GLOBAL KEYBOARD FOCUS & REDUCED MOTION ==================== */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+.tab-btn:focus-visible,
+.btn-primary:focus-visible,
+.btn-secondary:focus-visible,
+.btn-small:focus-visible,
+.corner-micro-btn:focus-visible,
+.kneeboard-close-btn:focus-visible,
+#ui-readability:focus-visible {
+  outline: 2px solid #42ffd2;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px rgba(2, 10, 14, 0.88), 0 0 10px rgba(66, 255, 210, 0.55);
+}
+
+#ui-readability {
+  position: relative;
+  cursor: help;
+}
+
+#ui-readability[data-tooltip]:hover::after,
+#ui-readability[data-tooltip]:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  z-index: 40;
+  width: max-content;
+  max-width: min(320px, 75vw);
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 139, 200, 0.45);
+  background: rgba(5, 8, 18, 0.96);
+  color: #f4f7fb;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  white-space: normal;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pilot-kneeboard,
+  .tape-agl-chip.terrain-warn,
+  .hud-hazard-vector.hazard-terrain.visible .hazard-primary,
+  .hud-hazard-vector.hazard-stall.visible .hazard-primary,
+  .radio-rx-dot,
+  .tape-boost-chip.warn-crimson,
+  .tape-gzone-chip.zone-crimson {
+    animation: none !important;
+  }
+
+  #hud-root.pure-flow-hud-off .hud-hideable,
+  .hud-vignette,
+  .hud-fpm,
+  .hud-beat-ticks,
+  .hud-harmony-arc,
+  .hud-lock-arc,
+  .sub-pip,
+  .corner-micro-btn,
+  .tape-trim-pip,
+  .hud-hazard-vector,
+  .hud-phenomenon-cue,
+  .hud-bar-fill,
+  .hud-thr-lever-tick,
+  .hud-pilot-insight,
+  .btn-primary,
+  .btn-secondary,
+  .btn-small {
+    transition: none !important;
+  }
+
+  .corner-micro-btn:hover,
+  .corner-micro-btn[aria-expanded='true'],
+  .btn-primary:hover,
+  .btn-secondary:hover,
+  .btn-small:not(:disabled):hover {
+    transform: none;
+  }
 }

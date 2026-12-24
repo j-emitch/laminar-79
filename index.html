@@ -4,6 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>LAMINAR // 79 — Fluid Mechanics Disco-UFO Flight</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23051314'/%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%2338f8b0' stroke-width='1.8' stroke-opacity='0.85'/%3E%3Cpath d='M5 17.5c4-1.5 18-1.5 22 0' fill='none' stroke='%2342ffd2' stroke-width='2.2' stroke-linecap='round'/%3E%3Cpath d='M10.5 16c1.6-4.8 9.4-4.8 11 0z' fill='%2338f8b0'/%3E%3Ccircle cx='16' cy='21' r='1.6' fill='%23ffd166'/%3E%3C/svg%3E"
+    />
   </head>
   <body>
     <div id="app">
@@ -50,9 +55,9 @@
               type="button"
               id="close-kneeboard-btn"
               class="kneeboard-close-btn"
-              title="Fold Kneeboard Away (F1 / ?)"
+              title="Fold Kneeboard Away (F1 / ESC / ?)"
             >
-              STOW [F1]
+              STOW [F1 / ESC]
             </button>
           </header>
 
@@ -66,18 +71,25 @@
                 <div><dt>SHIFT / X (+ / -)</dt><dd><strong>Persistent Throttle</strong> (Holds Power) • <strong>2×X / 0</strong> Idle Glide</dd></div>
                 <div><dt>CTRL / RMB / N</dt><dd><strong>Laminar BOOST</strong> • Turn-Exit <strong>Apex Whip-Carve</strong></dd></div>
                 <div><dt>T / G / B</dt><dd>Pitch Trim Wheel Up/Down • <strong>B</strong> Auto-Trim</dd></div>
+                <div><dt>O</dt><dd><strong>Mount / Dismount</strong> Craft &amp; Surface Free-Ride (Flight School detent; <strong>Alt+O</strong> always)</dd></div>
               </dl>
             </section>
 
-            <section class="kneeboard-sec">
+            <section class="kneeboard-sec" data-crew-card hidden>
+              <h3></h3>
+              <dl class="kb-list"></dl>
+            </section>
+
+            <section class="kneeboard-sec" data-solo-card>
               <h3>02 // FLUID VERBS &amp; GRAVITY</h3>
               <dl class="kb-list">
-                <div><dt>SPACE</dt><dd>Signature Verb: T1 Flap • T2 Coandă • T3 Vortex</dd></div>
+                <div><dt>SPACE</dt><dd>Signature: T1 Flap • T2 Coandă • T3 Vortex • T4 Shock/Foil</dd></div>
                 <div><dt>HOLD F / J</dt><dd>Resonance Lock (Decohere Rival in Cone)</dd></div>
                 <div><dt>TAP K / ENTER</dt><dd>Harmonic Magnus Disc (Gold Beat Overdrive)</dd></div>
                 <div><dt>OBERTH BOOST</dt><dd>Skim Moon Shell + <strong>BOOST</strong> = up to 2.2× ΔV &amp; Binary Chain</dd></div>
-                <div><dt>0G SADDLE</dt><dd>Weightless L1 Pocket — Zero-Stall Flips + Boost Charge</dd></div>
+                <div><dt>0G SADDLE • [ / ]</dt><dd>Zero-G L1 Pocket • <strong>[ / ]</strong> Cycle 8-World Target Beacon</dd></div>
                 <div><dt>H / I • BOW POD</dt><dd><strong>H</strong> Flight Law (SAS·HLD·DIR) • <strong>I</strong> Anti-Ice (-8% THR)</dd></div>
+                <div><dt>4 / 5 / 6</dt><dd><strong>[4]</strong> Hoverboard • <strong>[5]</strong> Windsurf Hydro-Sail • <strong>[6]</strong> Speeder Cam (Flight School detents; <strong>Alt+4/5/6</strong> always)</dd></div>
               </dl>
             </section>
 
@@ -88,14 +100,17 @@
                 <div><dt>DRAG + C</dt><dd>Bubble-Canopy Free-Look • <strong>C</strong> Lock / Center</dd></div>
                 <div><dt>1 / 2 / 3 • TAB</dt><dd>CRT • 1 Loads / Polar • 2 Nav • 3 Orbit</dd></div>
                 <div><dt>V / L</dt><dd><strong>V</strong> Pure Flow Mode • <strong>L</strong> Time-of-Day Lighting</dd></div>
-                <div><dt>R • F1 / ESC</dt><dd><strong>R</strong> VHF Vector • <strong>F1</strong> Kneeboard • <strong>ESC</strong> Hangar</dd></div>
+                <div><dt>` • CLICK MIRROR</dt><dd>Live tail check • IN closing, OUT opening • ΔV relative speed</dd></div>
+                <div><dt>R • VHF</dt><dd>Live bearing • In orbit watch miss distance, time and gravity bend</dd></div>
               </dl>
             </section>
 
             <section class="kneeboard-sec">
               <h3>04 // G-PHYSIOLOGY, CWP &amp; COMMS</h3>
               <dl class="kb-list">
-                <div><dt>CRT LOADS</dt><dd>Gold hull • Cyan seat • Pale best exit • RSV support left</dd></div>
+                <div><dt>MIRROR LAMPS</dt><dd>Lit side tracks Velvet aft • Amber costs • Cyan helps • Sahara green confirms shared lift</dd></div>
+                <div><dt>CRT LOADS</dt><dd>Gold hull • Cyan seat • PK peak seat g over six seconds • RSV support left</dd></div>
+                <div><dt>HOLD U (AGSM)</dt><dd>Anti-G Brace (+1.4 g threshold, uses stamina)</dd></div>
                 <div><dt>&gt;7.5G SEAT</dt><dd>Ease pull • <strong data-pitch-down></strong> nose down • Level wings after G-LOC</dd></div>
                 <div><dt>▲ TERRAIN / ⚠ STALL</dt><dd>Pull up for terrain • Stall horn → Ease pitch toward neutral</dd></div>
                 <div><dt>❄ ICE • VHF RX</dt><dd>Press <strong>[I]</strong> Anti-Ice • Attention-Tiered Directives</dd></div>
@@ -104,11 +119,14 @@
           </div>
 
           <footer class="kneeboard-footer">
-            <span>CLICK 3D COCKPIT SWITCHES, TRIM WHEEL &amp; THROTTLE • [F1] STOW</span>
+            <span>CLICK 3D COCKPIT SWITCHES, TRIM WHEEL &amp; THROTTLE • STOW [F1 / ESC]</span>
             <span id="kneeboard-craft-tag">CRAFT: MK-I SOL-DRIFTER</span>
           </footer>
         </div>
       </aside>
+
+      <!-- Mission-Control Landing Screen (hidden by default until main.ts shows it) -->
+      <div id="landing-root" hidden></div>
 
       <!-- Native modal <dialog> following modern web guidance (no redundant role/aria-modal) -->
       <dialog id="hangar-dialog" aria-labelledby="hangar-title">
@@ -121,23 +139,23 @@
             <div class="wallet-strip">
               <span class="pill cyan" id="ui-xp">0 XP</span>
               <span class="pill gold" id="ui-credits">200 CR</span>
-              <span class="pill magenta" id="ui-readability">READ: 74%</span>
+              <span class="pill magenta" id="ui-readability" tabindex="0" data-tooltip="JEV Cortex Readability (lower = harder for rivals to predict)" aria-label="READ: 74% — JEV Cortex Readability (lower = harder for rivals to predict)" title="JEV Cortex Readability (lower = harder for rivals to predict)">READ: 74%</span>
             </div>
           </header>
 
           <div id="debrief-banner" class="debrief-banner" hidden></div>
 
-          <nav class="tab-bar" aria-label="Hangar Sections">
-            <button type="button" class="tab-btn active" data-tab="missions">MISSIONS</button>
-            <button type="button" class="tab-btn" data-tab="hangar">CRAFT &amp; UPGRADES</button>
-            <button type="button" class="tab-btn" data-tab="jev">JEV CORTEX &amp; DOSSIER</button>
-            <button type="button" class="tab-btn" data-tab="controls">CONTROLS &amp; AUDIO</button>
+          <nav class="tab-bar" role="tablist" aria-label="Hangar Sections">
+            <button type="button" class="tab-btn active" role="tab" id="tab-missions" aria-selected="true" aria-controls="panel-missions" tabindex="0" data-tab="missions">MISSIONS</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-hangar" aria-selected="false" aria-controls="panel-hangar" tabindex="-1" data-tab="hangar">CRAFT &amp; UPGRADES</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-jev" aria-selected="false" aria-controls="panel-jev" tabindex="-1" data-tab="jev">JEV CORTEX &amp; DOSSIER</button>
+            <button type="button" class="tab-btn" role="tab" id="tab-controls" aria-selected="false" aria-controls="panel-controls" tabindex="-1" data-tab="controls">CONTROLS &amp; AUDIO</button>
           </nav>
 
-          <section class="tab-panel active" id="panel-missions"></section>
-          <section class="tab-panel" id="panel-hangar"></section>
-          <section class="tab-panel" id="panel-jev"></section>
-          <section class="tab-panel" id="panel-controls"></section>
+          <section class="tab-panel active" id="panel-missions" role="tabpanel" aria-labelledby="tab-missions"></section>
+          <section class="tab-panel" id="panel-hangar" role="tabpanel" aria-labelledby="tab-hangar"></section>
+          <section class="tab-panel" id="panel-jev" role="tabpanel" aria-labelledby="tab-jev"></section>
+          <section class="tab-panel" id="panel-controls" role="tabpanel" aria-labelledby="tab-controls"></section>
 
           <footer class="dialog-footer">
             <div class="footer-status" id="footer-status">

@@ -11,6 +11,7 @@
  * Strictly zero Three.js / DOM / WebAudio imports, zero per-tick allocations, NaN/Inf-safe.
  */
 
+import { assertNever } from './craftSpecs';
 import { clamp, smoothstep, type Vec3 } from './math';
 import type { TerrainField } from './terrain';
 import type { ClimateConfig, ThermalColumnDef, WorldClimateId } from './types';
@@ -277,7 +278,12 @@ export function buildLenticularCloudAnchors(
 
   // Sort highest prominent ridges first & enforce minimum 340 m horizontal spacing
   candidates.sort((a, b) => b.h + b.ridge * 45 - (a.h + a.ridge * 45));
-  const maxClouds = climate.id === 'arid_desert' ? 3 : 6;
+  const maxClouds =
+    climate.id === 'arid_desert' || climate.id === 'volcanic_caldera'
+      ? 3
+      : climate.id === 'polar_aurora'
+        ? 4
+        : 6;
   const anchors: LenticularCloudDef[] = [];
 
   for (const cand of candidates) {
@@ -314,22 +320,26 @@ export function buildLenticularCloudAnchors(
 function birdKindForClimate(climateId: WorldClimateId): ThermalBirdKind {
   switch (climateId) {
     case 'open_ocean':
+    case 'polar_aurora':
       return 'seabird';
     case 'tropical_jungle':
       return 'macaw';
     case 'arid_desert':
+    case 'volcanic_caldera':
       return 'kestrel';
     case 'alpine_mountains':
+    case 'twilight_ridge':
     case 'grand_traverse':
-    default:
       return 'eagle';
+    default:
+      assertNever(climateId, 'WorldClimateId');
   }
 }
 
 /**
  * Generates readable living-sky visual cues co-located 1-to-1 with every active FlowField thermal.
- * Pilots can spot circling birds, desert dust whorls, or thermal-capped cumulus turrets out the
- * windshield and fly directly into the real updraft column!
+ * Pilots can spot circling birds, desert dust whorls, volcanic ash plumes, or thermal-capped
+ * cumulus turrets out the windshield and fly directly into the real updraft column!
  */
 export function buildLivingThermalCues(
   thermals: readonly ThermalColumnDef[],
@@ -339,6 +349,8 @@ export function buildLivingThermalCues(
   const cues: LivingThermalCueDef[] = [];
   const defaultBird = birdKindForClimate(climate.id);
   const isDesert = climate.id === 'arid_desert';
+  const isVolcanic = climate.id === 'volcanic_caldera';
+  const isPolar = climate.id === 'polar_aurora';
   const isTraverse = climate.id === 'grand_traverse';
   const humidEnoughForCap = climate.baseHumidity >= 0.42 && climate.cloudDensity >= 0.25;
 
@@ -358,12 +370,15 @@ export function buildLivingThermalCues(
       } else {
         localBird = 'eagle';
       }
-    } else if (localDesert) {
+    } else if (localDesert || isVolcanic) {
       localBird = 'kestrel';
     }
-    const hasDustWhorl = localDesert;
-    const hasCumulusCap = !hasDustWhorl && humidEnoughForCap;
-    const birdCount = clamp(Math.round(3 + th.peakUpdraft * 0.35), 3, 7);
+    const hasDustWhorl = localDesert || isVolcanic;
+    const hasCumulusCap = !hasDustWhorl && !isPolar && humidEnoughForCap;
+    const safeUpdraft = Number.isFinite(th.peakUpdraft) ? Math.max(0, th.peakUpdraft) : 8;
+    const birdCount = isVolcanic
+      ? clamp(Math.round(3 + safeUpdraft * 0.05), 3, 4)
+      : clamp(Math.round(3 + safeUpdraft * 0.35), 3, 7);
 
     cues.push({
       thermalId: th.id,
