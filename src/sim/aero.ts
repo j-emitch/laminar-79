@@ -364,16 +364,17 @@ export class BladeElementAero implements AeroModel {
     // Alpine wing icing physically roughens the leading edge, lowering critical stall AoA by up to 3.5° (0.061 rad)
     // and degrading effective Cl_max by up to 16%!
     // Active boundary-layer suction pump delays stall onset by +1.8° (0.0314 rad) and cuts parasitic drag by 10%.
+    const aeroGate = smoothstep(0.005, 0.04, rho);
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
     const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
-    const cd0Scale = pumpOn ? 0.9 : 1.0;
-    const stallAngle = 0.265 - 0.061 * icingFactor + (pumpOn ? 0.0314 : 0); // ~15.2 deg clean (+1.8 deg w/ suction)
+    const cd0Scale = 1 - (pumpOn ? 0.1 * aeroGate : 0);
+    const stallAngle = 0.265 - 0.061 * icingFactor + (pumpOn ? 0.0314 * aeroGate : 0); // ~15.2 deg clean (+1.8 deg w/ suction)
     const iceLiftScale = 1 - 0.16 * icingFactor;
 
     // Local thermodynamics -> exact ideal-gas speed of sound a(T) & Prandtl-Glauert compressibility
     const localTempC = craft.aero?.tempC ?? 15;
     const speedOfSound = computeSpeedOfSound(localTempC);
-    const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
+    const machNumber = (airspeed / speedOfSound) * aeroGate;
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const waveDragAdd = machNumber > 0.62 ? 0.42 * (machNumber - 0.62) ** 2 : 0;
 
@@ -800,11 +801,13 @@ export class CoandaRadialAero implements AeroModel {
     const throttle = Math.max(0, craft.controls.throttle);
     const overblow = craft.controls.signature; // Space = Coandă Rim Overblow Burst!
     const bleedThrustScale = craft.controls.antiIceEnabled ? 1 - BLEED_ANTI_ICE_THRUST_FRACTION : 1.0;
+    const blcGate = smoothstep(0.005, 0.04, rho);
     const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
     const iceThreshScale = 1 + 0.18 * icingFactor;
-    const detachThresh = (pumpOn ? 0.72 * 0.88 : 0.72) * iceThreshScale; // ~12% lower w/ suction pump; icing tightens attachment margin
-    const reattachThresh = (pumpOn ? 0.96 * 0.88 : 0.96) * iceThreshScale; // Easier reattachment w/ pump; harder w/ icing
+    const pumpThreshScale = 1 - (pumpOn ? 0.12 * blcGate : 0);
+    const detachThresh = 0.72 * pumpThreshScale * iceThreshScale; // ~12% lower w/ suction pump; icing tightens attachment margin
+    const reattachThresh = 0.96 * pumpThreshScale * iceThreshScale; // Easier reattachment w/ pump; harder w/ icing
     const reattachSpan = Math.max(0.1, reattachThresh - 0.45);
 
     // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b] & smooth Avrocar air-cushion boost (< 16m AGL)
@@ -913,7 +916,7 @@ export class CoandaRadialAero implements AeroModel {
       (Kp * sinA * cosA * cosA + Kv * sinA * Math.abs(sinA) * cosA + 0.02 + jetCircBonus) *
       iceLiftScale;
     const polhamusCl = polhamusClBase * groundLiftBoost;
-    const cd0Coanda = pumpOn ? 0.036 * 0.9 : 0.036;
+    const cd0Coanda = 0.036 * (1 - (pumpOn ? 0.1 * blcGate : 0));
     const polhamusCd =
       cd0Coanda + 0.17 * (polhamusClBase * polhamusClBase) * groundEffectPhi + 0.85 * sinA * sinA;
 
@@ -1079,9 +1082,10 @@ export class PlasmaSheathAero implements AeroModel {
     if (!isTrial) craft._prevAlpha = alpha;
 
     // Active Plasma-Sheath Separation Control: pushes separation point x toward 1.0 even at high AoA!
+    const blcGate = smoothstep(0.005, 0.04, rho);
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
     const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
-    const stallAngle = 0.44 - 0.061 * icingFactor + (pumpOn ? 0.0314 : 0);
+    const stallAngle = 0.44 - 0.061 * icingFactor + (pumpOn ? 0.0314 * blcGate : 0);
     const iceLiftScale = 1 - 0.16 * icingFactor;
     const rawGk = stepGomanKhrabrov(craft._gkSeparationX, alpha, alphaDot, dt, stallAngle, 0.1, 0.16);
     const sheathAuth = 0.72 + 0.28 * craft.controls.signature;
@@ -1096,10 +1100,10 @@ export class PlasmaSheathAero implements AeroModel {
     // Ultra-clean blended MHD wing with Lorentz induced-drag suppression (70% reduction -> L/D ~ 16-22+ in glide!)
     // Plus real temperature-dependent Mach number, Prandtl-Glauert lift scaling & transonic wave-drag rise
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
-    const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
+    const machNumber = (airspeed / speedOfSound) * blcGate;
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const waveDrag = machNumber > 0.52 ? 0.55 * (machNumber - 0.52) ** 2 : 0;
-    const cd0Mhd = pumpOn ? 0.018 * 0.9 : 0.018;
+    const cd0Mhd = 0.018 * (1 - (pumpOn ? 0.1 * blcGate : 0));
     const polar = evaluateAirfoilPolar(
       alpha,
       sepX,
@@ -1296,9 +1300,10 @@ export class WaveriderAero implements AeroModel {
     if (!isTrial) craft._prevAlpha = alpha;
 
     // Icing & active boundary-layer suction pump (+1.8 deg stall delay, -10% cd0Base)
+    const blcGate = smoothstep(0.005, 0.04, rho);
     const icingFactor = clamp(craft._icingFactor ?? craft.aero?.icingFactor ?? 0, 0, 1);
     const pumpOn = Boolean(craft.upgrades.laminarBoundaryPump);
-    const stallAngle = 0.41 - 0.061 * icingFactor + (pumpOn ? 0.0314 : 0);
+    const stallAngle = 0.41 - 0.061 * icingFactor + (pumpOn ? 0.0314 * blcGate : 0);
     const iceLiftScale = 1 - 0.16 * icingFactor;
     const sig = clamp(craft.controls.signature, 0, 1); // Space = Shock-Wave Compression cushion
 
@@ -1316,10 +1321,10 @@ export class WaveriderAero implements AeroModel {
     // - induced drag trimmed -25% by Space Shock-Wave Compression cushion
     // - transonic waveDrag onset Mach 0.68, coeff 0.36 * (M - 0.68)^2 (NOT scaled by shock compression!)
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
-    const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
+    const machNumber = (airspeed / speedOfSound) * blcGate;
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const waveDrag = machNumber > 0.68 ? 0.36 * (machNumber - 0.68) ** 2 : 0;
-    const cd0Base = pumpOn ? 0.0155 * 0.9 : 0.0155;
+    const cd0Base = 0.0155 * (1 - (pumpOn ? 0.1 * blcGate : 0));
     const aspectRatio = 6.4;
     const tailArmM = 4.2;
 

@@ -1999,7 +1999,7 @@ export class FlightHud {
     let baseStr = '';
     if (isExpedition && karmanFrac >= 1.0) {
       baseStr = 'ORBITAL BREAKOUT';
-    } else if (karmanFrac > 0.35 && (isExpedition || karmanFrac < 1.0)) {
+    } else if (isExpedition && karmanFrac > 0.35) {
       baseStr = `KÁRMÁN ${Math.round(clamp(karmanFrac, 0, 1) * 100)}%`;
     }
     if (atmoShort) {
@@ -2024,7 +2024,7 @@ export class FlightHud {
         : '';
 
     let tailText = '';
-    if (breakoutDv > 0 && (karmanFrac > 0.25 || Boolean(targetWorldLabel))) {
+    if (isExpedition && breakoutDv > 0 && (karmanFrac > 0.25 || Boolean(targetWorldLabel))) {
       tailText = `ΔV ${breakoutDv}M/S`;
     }
     if (showTargetInOrbitalPill) {
@@ -2033,10 +2033,10 @@ export class FlightHud {
     const tailStr = tailText ? (baseStr || corrStr ? ` • ${tailText}` : tailText) : '';
 
     const wantsOrbitalPill =
-      karmanFrac > 0.35 ||
+      (isExpedition && karmanFrac > 0.35) ||
       reentryHeat > 0.08 ||
       Boolean(targetWorldLabel) ||
-      (breakoutDv > 0 && karmanFrac > 0.25) ||
+      (isExpedition && breakoutDv > 0 && karmanFrac > 0.25) ||
       (atmoShort !== '' && atmoShort !== 'TROPO') ||
       (reentryHeat > 0.05 && Boolean(entryCorridor));
     const showOrbitalPill = wantsOrbitalPill && Boolean(baseStr || corrStr || tailStr);
@@ -2220,6 +2220,7 @@ export class FlightHud {
     dIn.entryCorridor = entryCorridor;
     dIn.breakoutDeltaVMs = breakoutDv;
     dIn.motorSteadiness = motorSteadiness;
+    dIn.isExpedition = isExpedition;
 
     const dirSnap = this.director.update(dIn, dt);
     const dirView = dirSnap.directive;

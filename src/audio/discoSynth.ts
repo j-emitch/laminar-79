@@ -1437,7 +1437,7 @@ export class DiscoSynthAudio {
     // Dynamic stereo Lamb-Oseen wake vortex phaser swoosh (cabinBus, head-tracked)
     if (this.wakeGain && this.wakeFilterL && this.wakeFilterR) {
       const wakeAmt = clamp(safeInWake, 0, 1);
-      const wakeTarget = wakeAmt * 0.22 + safeBuffet * 0.045;
+      const wakeTarget = panel.air ? wakeAmt * 0.22 + safeBuffet * 0.045 : 0.0001;
       this.safeSetTarget(this.wakeGain.gain, wakeTarget, now, 0.05);
 
       const phaserL = 410 + (Math.sin(safeTime * 5.2) * 0.5 + 0.5) * 1580;
@@ -1488,13 +1488,20 @@ export class DiscoSynthAudio {
       this.ridgeHowlOsc &&
       this.ridgeHowlToneGain
     ) {
-      const vGain = shearHowlAmt > 0.025 ? clamp(Math.pow(shearHowlAmt, 1.08) * 0.175, 0.0001, 0.19) : 0.0001;
+      const vGain =
+        panel.air && shearHowlAmt > 0.025
+          ? clamp(Math.pow(shearHowlAmt, 1.08) * 0.175, 0.0001, 0.19)
+          : 0.0001;
       const vFreq = 920 + safeVenturi * 860 + ridgeNorm * 380 + Math.sin(safeTime * 3.8) * 140;
       const howlFreqL = 560 + shearHowlAmt * 620 + Math.sin(safeTime * 2.15) * 95;
       const howlFreqR = 680 + shearHowlAmt * 740 + Math.cos(safeTime * 2.45 + 0.9) * 110;
       const howlQ = 5.4 + ridgeNorm * 3.2;
       const whistleFreq = 440 + shearHowlAmt * 290 + Math.sin(safeTime * 1.8) * 28;
-      const whistleVol = ridgeNorm > 0.08 ? clamp(ridgeNorm * 0.095, 0.01, 0.1) : 0.015;
+      const whistleVol = panel.air
+        ? ridgeNorm > 0.08
+          ? clamp(ridgeNorm * 0.095, 0.01, 0.1)
+          : 0.015
+        : 0.0001;
 
       this.safeSetTarget(this.venturiGain.gain, vGain, now, 0.055);
       this.safeSetTarget(this.venturiFilter.frequency, vFreq, now, 0.05);
@@ -1527,7 +1534,7 @@ export class DiscoSynthAudio {
         : rotateScalarPanByHeadYaw(safeVolcanoBodyPan, safeHeadYaw, 1, 0.9);
 
     if (this.calderaGain && this.calderaSubFilter && this.calderaBoilFilter && this.calderaSubOsc) {
-      if (geothermalAmt > 0.015) {
+      if (panel.air && geothermalAmt > 0.015) {
         const magmaPulse = 0.78 + 0.22 * Math.sin(safeTime * 2.9 + Math.sin(safeTime * 1.1));
         const calderaVol = clamp(Math.pow(geothermalAmt, 1.12) * magmaPulse * 0.24, 0.0001, 0.25);
         const subCutoff = 54 + geothermalAmt * 62 + Math.sin(safeTime * 2.2) * 9;
@@ -1948,7 +1955,9 @@ export class DiscoSynthAudio {
         : rotateScalarPanByHeadYaw(safeWaterfallPan, safeHeadYaw, 1, 0.9);
     if (this.waterfallGain && this.waterfallLowFilter && this.waterfallMidFilter) {
       const wfGain =
-        safeWaterfall > 0.015 ? clamp(Math.pow(safeWaterfall, 1.1) * 0.25, 0.0001, 0.26) : 0.0001;
+        panel.air && safeWaterfall > 0.015
+          ? clamp(Math.pow(safeWaterfall, 1.1) * 0.25, 0.0001, 0.26)
+          : 0.0001;
       const wfLowFreq = 135 + safeWaterfall * 155;
       const wfMidFreq = 340 + safeWaterfall * 380 + Math.sin(safeTime * 4.6) * 30;
       this.safeSetTarget(this.waterfallGain.gain, wfGain, now, 0.065);
@@ -1965,17 +1974,19 @@ export class DiscoSynthAudio {
       let texGain = 0.0001;
       let texFreq = 380;
       let texQ = 1.9;
-      if (isOverWater && safeAgl < 65) {
-        const surfProx = 1 - clamp(safeAgl / 65, 0, 1);
-        const swellMod = 0.65 + 0.35 * Math.sin(safeTime * 1.65);
-        texGain = clamp(surfProx * swellMod * 0.115, 0.0001, 0.13);
-        texFreq = 210 + surfProx * 290 + Math.sin(safeTime * 1.65) * 45;
-        texQ = 1.5;
-      } else if (safeDust > 0.25) {
-        const dustAmt = clamp((safeDust - 0.25) / 0.75, 0, 1);
-        texGain = clamp(dustAmt * 0.095, 0.0001, 0.11);
-        texFreq = 1750 + dustAmt * 950 + Math.sin(safeTime * 6.4) * 180;
-        texQ = 3.2;
+      if (panel.air) {
+        if (isOverWater && safeAgl < 65) {
+          const surfProx = 1 - clamp(safeAgl / 65, 0, 1);
+          const swellMod = 0.65 + 0.35 * Math.sin(safeTime * 1.65);
+          texGain = clamp(surfProx * swellMod * 0.115, 0.0001, 0.13);
+          texFreq = 210 + surfProx * 290 + Math.sin(safeTime * 1.65) * 45;
+          texQ = 1.5;
+        } else if (safeDust > 0.25) {
+          const dustAmt = clamp((safeDust - 0.25) / 0.75, 0, 1);
+          texGain = clamp(dustAmt * 0.095, 0.0001, 0.11);
+          texFreq = 1750 + dustAmt * 950 + Math.sin(safeTime * 6.4) * 180;
+          texQ = 3.2;
+        }
       }
       this.safeSetTarget(this.biomeTexGain.gain, texGain, now, 0.07);
       this.safeSetTarget(this.biomeTexFilter.frequency, texFreq, now, 0.06);

@@ -151,6 +151,7 @@ export interface BoardingTransitionState {
   parkedCraftPos: Vec3;
   parkedCraftYaw: number;
   parkedOnWater: boolean;
+  sailSide?: 1 | -1;
 }
 
 export type QualityTier = 'ULTRA' | 'HIGH' | 'BALANCED' | 'PERF';
@@ -211,6 +212,7 @@ export function createEmptyBoardingState(
     parkedCraftPos: { x: 0, y: 0, z: 0 },
     parkedCraftYaw: 0,
     parkedOnWater: false,
+    sailSide: 1,
   };
 }
 

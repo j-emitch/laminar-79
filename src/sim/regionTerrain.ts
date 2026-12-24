@@ -68,7 +68,11 @@ export class RegionTerrain extends TerrainField {
         // Broad glacial cordillera massifs flanking an open central alpine approach valley.
         const valley = smoothstep(340, 1650, Math.abs(x - 80 * Math.sin(z / 1500)));
         const outerPeaks = outerReach * valley * (0.16 + 0.12 * (0.5 + 0.5 * macroA));
-        rel = 0.08 + outerPeaks + 0.115 * macroA + 0.065 * macroB + 0.04 * swell;
+        const northWall =
+          smoothstep(2350, 3400, -z) *
+          (1 - smoothstep(1400, 2200, Math.abs(x))) *
+          (0.34 + 0.14 * (0.5 + 0.5 * macroA));
+        rel = 0.08 + outerPeaks + northWall + 0.115 * macroA + 0.065 * macroB + 0.04 * swell;
         break;
       }
       case 'calypso_canyon': {

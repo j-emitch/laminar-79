@@ -138,6 +138,7 @@ function copyPoseFromScratch(dst: BoardingTransitionState, src: BoardingTransiti
   dst.cameraLookAt.x = src.cameraLookAt.x;
   dst.cameraLookAt.y = src.cameraLookAt.y;
   dst.cameraLookAt.z = src.cameraLookAt.z;
+  dst.sailSide = src.sailSide;
 }
 
 class MountOrchestratorImpl implements MountOrchestrator {

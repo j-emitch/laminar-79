@@ -2520,7 +2520,7 @@ function createMasterWarningPanel(
       const sprayActive =
         (signals.seaSprayOnGlass ?? craft.aero.seaSprayOnGlass ?? 0) > 0.15;
       const venturiActive =
-        (signals.playerVenturiBoost ?? craft.aero.venturiBoost ?? 0) > 0.2;
+        (signals.playerVenturiBoost ?? craft.aero.venturiBoost ?? 0) > 0.18;
       const ridgeActive =
         (signals.playerRidgeLift ?? craft.aero.ridgeLift ?? 0) > 0.8;
       const slingActive =
@@ -2753,11 +2753,17 @@ function createPeripheralCockpitHardware(
       side === 1
         ? tier === 'sol_drifter'
           ? 0.624
+          : 0.59
+        : tier === 'sol_drifter'
+          ? 0.674
           : tier === 'chronos_dart'
-            ? 0.59
-            : 0.58
-        : 0.58;
-    consoleGroup.position.set(side * consoleX, -0.345, -0.43);
+            ? 0.664
+            : tier === 'stardust'
+              ? 0.59
+              : 0.58;
+    const consoleY =
+      side === -1 && (tier === 'sol_drifter' || tier === 'chronos_dart') ? -0.385 : -0.345;
+    consoleGroup.position.set(side * consoleX, consoleY, -0.43);
     consoleGroup.rotation.set(0.06, -side * 0.14, side * 0.44);
     periphGroup.add(consoleGroup);
 
@@ -9026,8 +9032,8 @@ function buildStardustCockpit(
   const rPos = new THREE.Vector3();
   const lRot = new THREE.Euler();
   const rRot = new THREE.Euler();
-  const t3TrimPos = new THREE.Vector3(-0.345, -0.265, -0.53);
-  const t3TrimRot = new THREE.Euler(-0.28, 0.36, -0.25);
+  const t3TrimPos = new THREE.Vector3(-0.345, -0.200, -0.53);
+  const t3TrimRot = new THREE.Euler(-0.22, 0.36, -0.25);
   const handTargets: HandPoseTargets = {
     leftPos: lPos,
     leftRot: lRot,
@@ -9132,7 +9138,7 @@ function buildStardustCockpit(
 
       leftWell.orbGroup.position.set(
         -0.28 + yaw * 0.072,
-        -0.22 + hoverBob + sig * 0.032,
+        -0.184 + hoverBob + sig * 0.032,
         -0.42 - thr * 0.095
       );
       leftWell.ringA.rotation.y += dt * (isGliding ? 0.9 : 2.6 + thr * 4);
@@ -9145,7 +9151,7 @@ function buildStardustCockpit(
 
       rightWell.orbGroup.position.set(
         0.28 + craft.controls.roll * 0.082,
-        -0.22 - hoverBob + craft.controls.pitch * 0.062,
+        -0.19 - hoverBob + craft.controls.pitch * 0.03,
         -0.46 - craft.controls.pitch * 0.052
       );
       rightWell.ringA.rotation.x += dt * (3.4 + fireAnim * 6);
@@ -9157,16 +9163,16 @@ function buildStardustCockpit(
       // 2. Gloved hand targets hovering behind/around the levitating orbs (zero alloc)
       lPos.set(
         leftWell.orbGroup.position.x - 0.015,
-        leftWell.orbGroup.position.y - 0.024,
+        leftWell.orbGroup.position.y - 0.008,
         leftWell.orbGroup.position.z + 0.068
       );
       rPos.set(
         rightWell.orbGroup.position.x + 0.015,
-        rightWell.orbGroup.position.y - 0.024,
+        rightWell.orbGroup.position.y - 0.008,
         rightWell.orbGroup.position.z + 0.068
       );
-      lRot.set(-0.34, 0.25, -yaw * 0.48);
-      rRot.set(-0.34 + craft.controls.pitch * 0.52, -0.25, -craft.controls.roll * 0.62);
+      lRot.set(-0.18, 0.25, -yaw * 0.48);
+      rRot.set(-0.18 + craft.controls.pitch * 0.22, -0.25, -craft.controls.roll * 0.62);
       handTargets.leftGrip = 0.24 + sig * 0.48;
       handTargets.rightGrip = 0.24 + (craft.controls.resonanceLock ? 0.48 : 0) + fireAnim * 0.22;
       handTargets.rightThumbFire = fireAnim;

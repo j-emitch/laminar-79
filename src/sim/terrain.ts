@@ -1974,9 +1974,7 @@ export class TerrainField {
     const all = this.buildLandmarksForBiome(waterY, snapSurfaceY, snapGroundY);
     return this.extended
       ? all
-      : all.filter(
-          (lm) => Math.abs(lm.pos.x) <= 1820 && lm.pos.z >= -2070 && lm.pos.z <= 1570
-        );
+      : all.filter((lm) => Math.max(Math.abs(lm.pos.x), Math.abs(lm.pos.z + 250)) <= 1650);
   }
 
   private buildLandmarksForBiome(

@@ -1934,10 +1934,41 @@ select:focus-visible,
 .btn-secondary:focus-visible,
 .btn-small:focus-visible,
 .corner-micro-btn:focus-visible,
-.kneeboard-close-btn:focus-visible {
+.kneeboard-close-btn:focus-visible,
+#ui-readability:focus-visible {
   outline: 2px solid #42ffd2;
   outline-offset: 2px;
   box-shadow: 0 0 0 2px rgba(2, 10, 14, 0.88), 0 0 10px rgba(66, 255, 210, 0.55);
+}
+
+#ui-readability {
+  position: relative;
+  cursor: help;
+}
+
+#ui-readability[data-tooltip]:hover::after,
+#ui-readability[data-tooltip]:focus-visible::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  z-index: 40;
+  width: max-content;
+  max-width: min(320px, 75vw);
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 139, 200, 0.45);
+  background: rgba(5, 8, 18, 0.96);
+  color: #f4f7fb;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  white-space: normal;
+  pointer-events: none;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
 @media (prefers-reduced-motion: reduce) {

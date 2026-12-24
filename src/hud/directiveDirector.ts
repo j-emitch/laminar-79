@@ -109,6 +109,7 @@ export interface DirectiveFrameInput {
   entryCorridor?: 'OPTIMAL' | 'STEEP' | 'SHALLOW';
   breakoutDeltaVMs?: number;
   motorSteadiness?: number;
+  isExpedition?: boolean;
 }
 
 interface WorldArrivalBrief {
@@ -164,7 +165,7 @@ const WORLD_ARRIVAL_BRIEFS: Record<string, WorldArrivalBrief> = {
   },
   borealis_fjord: {
     headline: 'BOREALIS-9 // AURORA FJORD & GLACIAL ARCHES',
-    body: 'Dense sub-zero fjord air rewards crisp carving. Manage [I] anti-ice, thread ice arches & climb to orbital breakout!',
+    body: 'Dense sub-zero fjord air rewards crisp carving. Manage [I] anti-ice, thread ice arches & outmaneuver VAPOR-79!',
     keyHint: '[I] ANTI-ICE • [SPACE] VERB • [N/CTRL/RMB] BOOST',
     dockLabel: 'THREAD ICE ARCHES • ENGAGE VAPOR-79',
     tone: 'cyan',
@@ -866,6 +867,7 @@ export class DirectiveDirector {
       } else if (oberthWin > 0.25 && !this.shownInsights.has('oberth_boost_physics')) {
         pickId = 'oberth_boost_physics';
       } else if (
+        Boolean(input.isExpedition) &&
         karmanFrac >= 0.7 &&
         karmanFrac < 1.05 &&
         !this.shownInsights.has('karman_breakout_climb')

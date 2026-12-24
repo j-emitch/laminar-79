@@ -820,16 +820,18 @@ export class AeroVisualsSystem {
     const volcanicGlow = Number.isFinite(rawVolcanic) ? clamp(rawVolcanic, 0, 1) : 0;
     const rawAurora = opts?.worldAuroraFactor ?? player.aero.worldAuroraFactor ?? 0;
     const auroraGlow = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
+    const airGate = smoothstep(0.005, 0.06, player.flowSample?.density ?? 1.225);
     const chainRank = Number.isFinite(player.aero.flowChainRank) ? Math.max(0, player.aero.flowChainRank ?? 0) : 0;
     const speedFrac = clamp(smoothstep(72, 165, player.aero.airspeed) + smoothstep(0.62, 1.05, mach) * 0.25, 0, 1);
     const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
     const chainNorm = clamp(chainRank / 5, 0, 1);
     const targetStreak = clamp(
-      speedFrac * 0.55 +
+      (speedFrac * 0.55 +
         whipPulse * 0.55 +
         chainNorm * 0.35 +
-        reentryGlow * 0.45 +
-        this.perfectStreakFlash * 0.42,
+        this.perfectStreakFlash * 0.42) *
+        airGate +
+        reentryGlow * 0.45,
       0,
       1
     );

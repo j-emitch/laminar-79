@@ -1591,16 +1591,15 @@ function appendRampSurface(
   const cols = segsX + 1;
   const rows = segsZ + 1;
 
-  // Color setup — specialize desert salt-playa ramps (`table` and `*_playa_*`) to sun-bleached alabaster salt crust
-  const isPlayaTable =
-    def.biome === 'hyperion_trench' && (def.kind === 'table' || def.id.includes('_playa_'));
+  // Color setup — specialize desert salt-playa ramps using live terrain salt-playa mask
+  const isPlayaTable = terrain.saltPlayaMaskAt(def.x, def.z) > 0.45;
   const qTint = def.accentBiome ? QUADRANT_TINTS[def.accentBiome] : null;
 
-  const baseColor = new THREE.Color(qTint ? qTint.deck : isPlayaTable ? '#d2cbbd' : palette.baseHex);
-  const deckColor = new THREE.Color(qTint ? qTint.deck : isPlayaTable ? '#dfd8ca' : palette.deckHex);
-  const crestColor = new THREE.Color(qTint ? qTint.trim : isPlayaTable ? '#e6e0d4' : palette.crestHex);
-  const skirtColor = new THREE.Color(qTint ? qTint.skirt : isPlayaTable ? '#a49b8c' : palette.skirtHex);
-  const troughColor = new THREE.Color(qTint ? qTint.skirt : isPlayaTable ? '#bdb5a6' : palette.troughHex);
+  const baseColor = new THREE.Color(isPlayaTable ? '#d2cbbd' : qTint ? qTint.deck : palette.baseHex);
+  const deckColor = new THREE.Color(isPlayaTable ? '#dfd8ca' : qTint ? qTint.deck : palette.deckHex);
+  const crestColor = new THREE.Color(isPlayaTable ? '#e6e0d4' : qTint ? qTint.trim : palette.crestHex);
+  const skirtColor = new THREE.Color(isPlayaTable ? '#a49b8c' : qTint ? qTint.skirt : palette.skirtHex);
+  const troughColor = new THREE.Color(isPlayaTable ? '#bdb5a6' : qTint ? qTint.skirt : palette.troughHex);
   const tmpColor = new THREE.Color();
 
   // Gently blend ambient bounce tint (~9%) so ramps sit organically inside each world's climate light

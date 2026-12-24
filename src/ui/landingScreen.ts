@@ -320,6 +320,7 @@ export function createLandingScreen(
 
   const worldStrip = el('div', 'ls-world-strip');
   worldStrip.setAttribute('role', 'listbox');
+  worldStrip.setAttribute('aria-orientation', 'horizontal');
   worldStrip.setAttribute('aria-label', 'Select world');
 
   const scrollNextBtn = el('button', 'ls-scroll-btn', '›');
@@ -764,6 +765,20 @@ export function createLandingScreen(
   function onWorldStripKeyDown(e: KeyboardEvent): void {
     if (!visible || isHangarModalOpen() || worlds.length === 0) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      cycleWorld(-1);
+      worldNodes.get(activeWorldId)?.focus?.();
+      return;
+    }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      cycleWorld(1);
+      worldNodes.get(activeWorldId)?.focus?.();
+      return;
+    }
     let nextIdx = -1;
     if (e.key === 'Home') nextIdx = 0;
     else if (e.key === 'End') nextIdx = worlds.length - 1;
@@ -802,8 +817,10 @@ export function createLandingScreen(
       if (
         isWithinElement(modeStrip, activeEl) ||
         isWithinElement(craftStrip, activeEl) ||
+        isWithinElement(worldStrip, activeEl) ||
         isWithinElement(modeStrip, target) ||
-        isWithinElement(craftStrip, target)
+        isWithinElement(craftStrip, target) ||
+        isWithinElement(worldStrip, target)
       ) {
         return;
       }

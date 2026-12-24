@@ -318,6 +318,7 @@ export interface AircraftAeroTelemetry {
   motorSteadiness?: number; // 0..1 pilot control/motor steadiness metric
   worldVolcanicFactor?: number; // 0..1 active world volcanic intensity factor
   worldAuroraFactor?: number; // 0..1 active world polar aurora intensity factor
+  nearArchThread?: boolean; // True when threading a real arch, bridge, or gap passage
 }
 
 export interface AircraftState {

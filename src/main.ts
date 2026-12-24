@@ -76,6 +76,7 @@ import {
   type VehicleMode,
 } from './sim/vehicleMode';
 import { sampleSurfaceMaterial } from './surface/surfacePhysics';
+import { createEmptyWaterSample, sampleWaterSurface } from './surface/waterWaves';
 import {
   createLandingScreen,
   type LandingCraftCard,
@@ -482,6 +483,7 @@ class LaminarApp {
     boostLevel: 0,
   };
   private readonly surfaceSampleScratch: SurfaceMaterialSample = createEmptySurfaceSample();
+  private readonly waterWindScratch = createEmptyWaterSample();
   private readonly parkedCraftPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly speederTargetPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly landingCamPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
@@ -1999,13 +2001,33 @@ class LaminarApp {
     this.clearFlightInput();
     this.clearHoverState();
 
-    const windSample = player.flowSample?.velocity;
-    this.windDirScratch.x = windSample?.x ?? 0;
-    this.windDirScratch.y = 0;
-    this.windDirScratch.z = windSample?.z ?? -1;
+    const sampleSurfaceWind = (probeX: number, probeZ: number): void => {
+      const terrainWaterDatum = this.sim.terrain.waterHeightAt(probeX, probeZ);
+      const waterDatum =
+        Number.isFinite(terrainWaterDatum) && terrainWaterDatum > -900
+          ? terrainWaterDatum
+          : Number.isFinite(this.sim.climate.config.waterLevel) &&
+              this.sim.climate.config.waterLevel > -900
+            ? this.sim.climate.config.waterLevel
+            : 0;
+      const windVec = sampleWaterSurface(
+        this.sim.terrain.config.biome,
+        waterDatum,
+        probeX,
+        probeZ,
+        this.sim.simTime,
+        undefined,
+        this.waterWindScratch,
+        this.sim.terrain
+      ).windVec;
+      this.windDirScratch.x = windVec.x;
+      this.windDirScratch.y = 0;
+      this.windDirScratch.z = windVec.z;
+    };
 
     if (fromMode === 'aircraft' && (toMode === 'hoverboard' || toMode === 'windsurf')) {
       const spawn = this.findValidSpeederSpawn(toMode, false);
+      sampleSurfaceWind(spawn.boardX, spawn.boardZ);
       this.parkedCraftPosScratch.x = spawn.parkX;
       this.parkedCraftPosScratch.y = spawn.parkY;
       this.parkedCraftPosScratch.z = spawn.parkZ;
@@ -2047,11 +2069,6 @@ class LaminarApp {
       fromMode === 'windsurf'
         ? this.sim.getWindsurfState().headingRad
         : this.sim.getHoverboardState().yaw;
-    this.speederTargetPosScratch.x = activePos.x;
-    this.speederTargetPosScratch.y = activePos.y;
-    this.speederTargetPosScratch.z = activePos.z;
-    this.speederTargetYaw = activeYaw;
-
     const surf = sampleSurfaceMaterial(
       this.sim.terrain.config.biome,
       this.sim.terrain,
@@ -2062,6 +2079,11 @@ class LaminarApp {
       this.sim.simTime,
       this.surfaceSampleScratch
     );
+    sampleSurfaceWind(activePos.x, activePos.z);
+    this.speederTargetPosScratch.x = activePos.x;
+    this.speederTargetPosScratch.y = surf.effectiveSurfaceY;
+    this.speederTargetPosScratch.z = activePos.z;
+    this.speederTargetYaw = activeYaw;
 
     if (toMode === 'hoverboard' || toMode === 'windsurf') {
       this.lastSpeederKind = toMode;
@@ -2123,6 +2145,12 @@ class LaminarApp {
         player.controls.throttleLever = 0.65;
         player.controls.trimPitch = 0;
         player.controls.pitch = 0;
+        player.controls.roll = 0;
+        player.controls.yaw = 0;
+        player.controls._rawPitch = 0;
+        player.controls._rawRoll = 0;
+        player.controls._rawYaw = 0;
+        player.controls.trimWheelAngle = 0;
         player.controls._holdEngaged = false;
         player.controls._holdPitchRad = 0;
         player.controls._holdBankRad = 0;
@@ -3607,7 +3635,7 @@ class LaminarApp {
         seqTimer > this.prevFlowChainTimer + 0.25)
     ) {
       this.audio.triggerSkillSequence(seqRank, seqLabel, player.aero.timingGrade);
-      if (seqLabel === 'APEX THREAD') {
+      if (seqLabel === 'APEX THREAD' && Boolean(player.aero.nearArchThread)) {
         this.audio.triggerArchThread();
       }
     }
@@ -3920,7 +3948,12 @@ class LaminarApp {
     // Wallet header
     document.getElementById('ui-xp')!.textContent = `${this.dossier.xp} XP`;
     document.getElementById('ui-credits')!.textContent = `${this.dossier.credits} CR`;
-    document.getElementById('ui-readability')!.textContent = `READ: ${this.dossier.readabilityPct}%`;
+    const readabilityEl = document.getElementById('ui-readability')!;
+    readabilityEl.textContent = `READ: ${this.dossier.readabilityPct}%`;
+    readabilityEl.setAttribute(
+      'aria-label',
+      `READ: ${this.dossier.readabilityPct}% — JEV Cortex Readability (lower = harder for rivals to predict)`
+    );
 
     const player = this.sim.getPlayer()!;
     const active = CRAFT_CATALOG.find(c => c.id === player.tier)!;
@@ -4307,7 +4340,11 @@ class LaminarApp {
       this.labPreviewAllCraft = false;
       this.dossier = createDefaultDossier();
       saveDossier(this.dossier);
-      this.loadEncounter(ENCOUNTERS[0], true);
+      this.loadEncounter(
+        this.inActiveSession ? ENCOUNTERS[0] : region(FLIGHT_WORLDS[0]),
+        true,
+        !this.inActiveSession
+      );
       this.renderDialogUI();
     });
   }

@@ -3133,7 +3133,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const isPerfect = timingGrade === 'PERFECT';
     const isClean = timingGrade === 'CLEAN';
     const gradePulse = beatPhase < 0.5;
-    const pumpOn = Boolean(craft.aero.suctionPumpActive || craft.upgrades.laminarBoundaryPump);
+    const pumpOn = Boolean(craft.aero.suctionPumpActive ?? craft.upgrades.laminarBoundaryPump);
     const suction = clamp(
       craft.aero.boundaryLayerSuction ?? (craft.upgrades.laminarBoundaryPump ? 0.85 : 0),
       0,

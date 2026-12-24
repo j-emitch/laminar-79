@@ -792,6 +792,7 @@ function makeWorldRendererMockForTargetPrep() {
     lastBurstSimTime: 0,
     lastMeasuredDvLongG: 0,
     lastPreparedTargetWorld: null,
+    lastPreparedTargetPreset: null,
     lastRenderedSunShadowMatrix: new THREE.Matrix4(),
     lastScrapeBurstTime: 0,
     lastSlingshotBurstTime: 0,
@@ -1161,7 +1162,7 @@ describe('Round 8 regressions', () => {
     expect(expeditionTotal).toBe(70);
   });
 
-  it('4. worldRenderer keys lastPreparedTargetWorld on ${targetWorld}|${sim.lightingPreset}', () => {
+  it('4. worldRenderer keys target preparation on separate lastPreparedTargetWorld and lastPreparedTargetPreset fields', () => {
     const { mockSelf, prepareTarget } = makeWorldRendererMockForTargetPrep();
     const { sim, signals, craft } = createSimForTier('sol_drifter', 'calibration', {
       expedition: true,
@@ -1177,7 +1178,8 @@ describe('Round 8 regressions', () => {
     sim.lightingPreset = 'golden_hour';
 
     WorldRenderer.prototype.render.call(mockSelf, sim, signals, 1, FIXED_DT);
-    expect(mockSelf.lastPreparedTargetWorld).toBe('twin_mirrors|golden_hour');
+    expect(mockSelf.lastPreparedTargetWorld).toBe('twin_mirrors');
+    expect(mockSelf.lastPreparedTargetPreset).toBe('golden_hour');
     expect(prepareTarget).toHaveBeenCalledTimes(1);
     expect(prepareTarget).toHaveBeenLastCalledWith('twin_mirrors', 'golden_hour');
 
@@ -1185,10 +1187,11 @@ describe('Round 8 regressions', () => {
     WorldRenderer.prototype.render.call(mockSelf, sim, signals, 1, FIXED_DT);
     expect(prepareTarget).toHaveBeenCalledTimes(1);
 
-    // Changing lighting preset -> re-stages with new preset key
+    // Changing lighting preset -> re-stages with new preset scalar
     sim.lightingPreset = 'high_noon';
     WorldRenderer.prototype.render.call(mockSelf, sim, signals, 1, FIXED_DT);
-    expect(mockSelf.lastPreparedTargetWorld).toBe('twin_mirrors|high_noon');
+    expect(mockSelf.lastPreparedTargetWorld).toBe('twin_mirrors');
+    expect(mockSelf.lastPreparedTargetPreset).toBe('high_noon');
     expect(prepareTarget).toHaveBeenCalledTimes(2);
     expect(prepareTarget).toHaveBeenLastCalledWith('twin_mirrors', 'high_noon');
   });

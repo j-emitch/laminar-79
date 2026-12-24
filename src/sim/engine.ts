@@ -626,7 +626,7 @@ export class FluidSimEngine {
     const rho = cSample.airDensityKgM3 * (this.gravity.system.seaLevelDensity / 1.225);
     const speedOfSound = computeSpeedOfSound(initTempC);
     const machNumber =
-      (speed / Math.max(100, speedOfSound)) * smoothstep(0.005, 0.04, clamp(rho / 1.225, 0, 1));
+      (speed / Math.max(100, speedOfSound)) * smoothstep(0.005, 0.04, rho);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     const initThermo = createAeroThermoState();
     // TerrainField.sample() already measures agl above the water surface when overWater === true
@@ -2561,10 +2561,10 @@ export class FluidSimEngine {
       flight.reentryHeat = aeroBreakout.reentryHeatFactor;
       flight.maxQFactor = aeroBreakout.maxQFactor;
 
+      let nearArchOrGap = false;
       if (craft.decohered) {
         resetSkillSequenceState(seqState);
       } else {
-        let nearArchOrGap = false;
         let threadId = '';
         for (let li = 0; li < this.landmarks.length; li++) {
           const lm = this.landmarks[li];
@@ -2821,6 +2821,7 @@ export class FluidSimEngine {
         boundaryLayerSuction: craft.upgrades.laminarBoundaryPump ? aeroDensityGate : 0,
         worldVolcanicFactor,
         worldAuroraFactor,
+        nearArchThread: nearArchOrGap,
       };
     }
 

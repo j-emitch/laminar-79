@@ -890,7 +890,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
       { id: 'vulcan_rim_sw', x: -220, z: -60, baseY: 42, topY: 630, radius: 74, peakUpdraft: 15.5 },
       { id: 'vulcan_rim_se', x: 240, z: -60, baseY: 42, topY: 630, radius: 74, peakUpdraft: 15.5 },
     ],
-    playerSpawnPos: vec3(0, 285, 320),
+    playerSpawnPos: vec3(0, 435, 225),
     playerSpawnVel: vec3(0, 0, -92),
     rivals: [
       {
@@ -901,7 +901,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         colorPrimary: 0x38f8b0,
         colorGlow: 0xff6a28,
         harmony: 145,
-        spawnPos: vec3(35, 315, -310),
+        spawnPos: vec3(35, 410, -310),
         spawnVel: vec3(-14, 0, 88),
         introBark: 'IGNIS-01: "Feel that 1.12 g weight? Ride the central vent plume or sink into the caldera!"',
         saluteBark: 'IGNIS-01: "Clean salute over molten glass. Let’s compress the shock wave!"',

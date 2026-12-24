@@ -865,7 +865,7 @@ export function createSpeederScene(): SpeederScene {
         const cosY = Math.cos(pYaw);
         const sinY = Math.sin(pYaw);
         const windOnRight = windScratch.x * cosY - windScratch.z * sinY;
-        const sailSide = windOnRight >= 0 ? 1 : -1;
+        const sailSide = trans.sailSide ?? (windOnRight >= 0 ? 1 : -1);
         // Invert windsurfMount.ts BOARD_PILOT_OFFSET_SIDE (0.15 * sailSide) & BOARD_PILOT_OFFSET_AFT (0.38)
         // so windsurfVisual.pilotAnchor lands directly beneath the pilot's world feet.
         wsScratch.pos.x = finiteOr(trans.pilotWorldPos.x, 0) - (cosY * 0.15 * sailSide + sinY * 0.38);
@@ -888,6 +888,15 @@ export function createSpeederScene(): SpeederScene {
         wsScratch.airtimeSec = 0;
         windsurfVisual.update(wsScratch, safeDt, safeTime);
         windsurfVisual.group.rotation.set(0, pYaw, 0);
+        if (trans.toMode === 'windsurf' && trans.progress >= 0.65) {
+          const footSnap = clamp((trans.progress - 0.65) / 0.25, 0, 1);
+          const wsDeckTopY = wsScratch.pos.y + 0.095;
+          pilot3d.group.position.set(
+            finiteOr(trans.pilotWorldPos.x, 0),
+            lerpNum(finiteOr(trans.pilotWorldPos.y, wsDeckTopY), wsDeckTopY, footSnap),
+            finiteOr(trans.pilotWorldPos.z, 0)
+          );
+        }
       } else {
         windsurfVisual.update(params.windsurf, safeDt, safeTime);
         if (isTransitioning) {

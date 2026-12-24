@@ -1477,9 +1477,9 @@ export class EmbodiedPilotRig {
       slot,
       shoulder: new THREE.Vector3(side * 0.285, -0.295, -0.02),
       poleHint: new THREE.Vector3(
-        side === -1 ? -0.49 : side * 0.44,
-        side === -1 ? -0.24 : -0.54,
-        -0.12
+        side === -1 ? -0.58 : side * 0.44,
+        side === -1 ? -0.45 : -0.54,
+        side === -1 ? -0.14 : -0.12
       ),
       handGroup,
       knuckleLedInst,
@@ -1917,16 +1917,54 @@ export class EmbodiedPilotRig {
     const effectiveGripR = clamp((targets.rightGrip + rightGripTierBias + gripDelta) * slumpGripScale, 0.02, 1);
     const braceStrain = this.gStrainSmooth + this.agsmBlend * 0.55;
 
-    // Dynamically lift and flare left elbow with throttle advance & trim reach so the forearm arcs
-    // cleanly above and outboard of the throttle quadrant, trim housings, and Stardust gyro well rings.
+    // Keep left elbow naturally below the shoulder (-0.295). Throttle-quadrant tiers flare
+    // gently outboard on throttle advance (staying <= -0.38) and tuck beneath the shoulder for
+    // inboard trim wheels; gimbal/gyro-well tiers keep natural downward symmetry clear of both
+    // the port side console and gimbal rings.
     const leftThr = clamp(
       (craft.controls.throttleLever ?? craft.controls.throttle) + (craft.aero.boostLevel ?? 0) * 0.14,
       0,
       1.14
     );
-    const leftTrimLift = this.trimReachBlend * (1 - slump);
-    const leftElbowLift = clamp(Math.max(leftThr * 0.75, leftTrimLift), 0, 1);
-    this.leftArm.poleHint.set(-0.49 - leftElbowLift * 0.04, -0.24 + leftElbowLift * 0.035, -0.12);
+    const thrNorm = clamp(leftThr, 0, 1);
+    const trimBlend = this.trimReachBlend * (1 - slump);
+    const inboardTrim =
+      targets.leftTrimTargetPos !== undefined && targets.leftTrimTargetPos.x > -0.25;
+    let basePx = -0.34;
+    let basePy = -0.46;
+    let basePz = -0.20;
+    if (craft.tier === 'sol_drifter') {
+      basePx = -0.46 - thrNorm * 0.26;
+      basePy = -0.50 + thrNorm * 0.04;
+      basePz = -0.10 - thrNorm * 0.12;
+    } else if (craft.tier === 'chronos_dart') {
+      basePx = -0.46 - thrNorm * 0.13;
+      basePy = -0.50 + thrNorm * 0.045;
+      basePz = -0.10 - thrNorm * 0.07;
+    } else if (craft.tier === 'stardust') {
+      basePx = -0.36 - thrNorm * 0.085;
+      basePy = -0.50 + thrNorm * 0.06;
+      basePz = -0.16 - thrNorm * 0.04;
+    } else {
+      // velvet_saucer: no side throttle quadrant, tuck comfortably clear of port console
+      basePx = -0.34;
+      basePy = -0.46;
+      basePz = -0.22;
+    }
+    const trimPx = inboardTrim ? -0.26 : -0.38;
+    const trimPy = inboardTrim ? -0.42 : -0.40;
+    const trimPz = inboardTrim ? -0.22 : -0.10;
+    this.leftArm.poleHint.set(
+      basePx + (trimPx - basePx) * trimBlend,
+      basePy + (trimPy - basePy) * trimBlend,
+      basePz + (trimPz - basePz) * trimBlend
+    );
+    if (craft.tier === 'stardust') {
+      // Gently clear Stardust's right gyro-well outer ring and starboard console simultaneously.
+      this.rightArm.poleHint.set(0.43, -0.42, -0.22);
+    } else {
+      this.rightArm.poleHint.set(0.44, -0.54, -0.12);
+    }
 
     // Solve left & right 2-bone IK + craft-specific phalanx articulation
     this.applyArmIK(

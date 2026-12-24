@@ -113,7 +113,7 @@ class WindsurfMountControllerImpl implements WindsurfMountController {
   private _standZ = 0;
 
   private _onWater = false;
-  private _sailSide = 1;
+  private _sailSide: 1 | -1 = 1;
   private _windX = 1;
   private _windZ = 0;
   private _windBiasAz = 0;
@@ -162,7 +162,7 @@ class WindsurfMountControllerImpl implements WindsurfMountController {
 
     const windOnRight = wx * rightX + wz * rightZ;
     const windOnAft = wx * aftX + wz * aftZ;
-    const sailSide = windOnRight >= 0 ? 1 : -1;
+    const sailSide: 1 | -1 = windOnRight >= 0 ? 1 : -1;
 
     // Subtle azimuth trim so the camera catches the cambered billowing wing-sail profile.
     const windBiasAz = clamp(windOnAft * 0.2, -0.2, 0.2);
@@ -249,6 +249,7 @@ class WindsurfMountControllerImpl implements WindsurfMountController {
     const rigAlpha = isMount ? ease : 1 - ease;
     this._rigRaiseAlpha = rigAlpha;
     state.progress = u;
+    state.sailSide = this._sailSide;
 
     const onWater = this._onWater;
     const side = this._sailSide;

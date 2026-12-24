@@ -1105,8 +1105,9 @@ describe('Round 7 regressions', () => {
         // Locate starboard console inboard lip bounding box from the real built cockpit mesh.
         // Starboard consoleGroup sits at (+consoleX, -0.345, -0.43) with rotation (0.06, -0.14, 0.44).
         const consoleX = tier === 'sol_drifter' ? 0.624 : 0.59;
-        // Verify the built merged walnutVeneer mesh reflects starboard consoleX shift outboard
-        let sawStarboardWalnut = false;
+        const leftConsoleX = tier === 'sol_drifter' ? 0.674 : 0.664;
+        // Verify the built merged walnutVeneer mesh reflects both starboard and port consoleX shifts outboard
+        let sawShiftedWalnut = false;
         cockpit.root.traverse((obj) => {
           if (!(obj instanceof THREE.Mesh)) return;
           const mat = obj.material;
@@ -1117,19 +1118,18 @@ describe('Round 7 regressions', () => {
           ) {
             const box = new THREE.Box3().setFromObject(obj);
             if (
-              box.min.x < -0.5 &&
-              box.max.x > 0.55 &&
-              box.min.y > -0.42 &&
+              box.min.x < -(leftConsoleX - 0.06) &&
+              box.max.x > consoleX - 0.06 &&
+              box.min.y > -0.46 &&
               box.max.y < -0.26 &&
               box.max.z < -0.15 &&
-              box.min.z > -0.72 &&
-              box.max.x > Math.abs(box.min.x) + 0.005
+              box.min.z > -0.72
             ) {
-              sawStarboardWalnut = true;
+              sawShiftedWalnut = true;
             }
           }
         });
-        expect(sawStarboardWalnut, `${tier} built starboard console mesh shifted outboard`).toBe(true);
+        expect(sawShiftedWalnut, `${tier} built side console meshes shifted outboard`).toBe(true);
 
         const consoleGroupMat = new THREE.Matrix4().compose(
           new THREE.Vector3(consoleX, -0.345, -0.43),

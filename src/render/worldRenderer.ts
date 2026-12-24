@@ -36,8 +36,10 @@ import {
 import { DEFAULT_CLIMATE_CONFIG, getClimatePreset, type ClimateField } from '../sim/climate';
 import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import type { FluidSimEngine } from '../sim/engine';
+import type { FlightWorld } from '../sim/flightMastery';
 import { createTidalSaddleProbe, type GravityField } from '../sim/gravity';
 import { clamp, smoothstep, type Vec3 } from '../sim/math';
+import type { LightingTimePreset } from '../sim/shadowProbe';
 import { getClimateIdForBiome, type TerrainField } from '../sim/terrain';
 import type {
   AircraftState,
@@ -433,7 +435,8 @@ export class WorldRenderer {
   private rivalVisuals = new Map<string, RivalVisual>();
   private discVisuals = new Map<number, DiscVisual>();
   private readonly discVisualPool: DiscVisual[] = [];
-  private lastPreparedTargetWorld: string | null = null;
+  private lastPreparedTargetWorld: FlightWorld | null = null;
+  private lastPreparedTargetPreset: LightingTimePreset | null = null;
   private readonly lastRenderedSunShadowMatrix = new THREE.Matrix4();
   private skylabGroup: THREE.Group | null = null;
   private readonly arrivals = new ArrivalViews(climate => createClimateEnvironmentMap(this.renderer, climate));
@@ -2483,6 +2486,7 @@ export class WorldRenderer {
     this.rivalVisuals.clear();
     this.discVisuals.clear();
     this.lastPreparedTargetWorld = null;
+    this.lastPreparedTargetPreset = null;
     this.skylabGroup = null;
     this.shadowForceRefresh = true;
     this.shadowFrameCounter = 0;
@@ -4467,9 +4471,12 @@ export class WorldRenderer {
     const flight = player.flight ?? signals.flight;
     if (sim.survey && !sim.encounter.calibrationRings.length && flight) {
       const targetWorld = flight.targetWorld ?? flight.destination ?? null;
-      const targetKey = targetWorld ? `${targetWorld}|${sim.lightingPreset}` : null;
-      if (targetKey !== this.lastPreparedTargetWorld) {
-        this.lastPreparedTargetWorld = targetKey;
+      if (
+        targetWorld !== this.lastPreparedTargetWorld ||
+        sim.lightingPreset !== this.lastPreparedTargetPreset
+      ) {
+        this.lastPreparedTargetWorld = targetWorld;
+        this.lastPreparedTargetPreset = sim.lightingPreset;
         if (targetWorld && targetWorld !== flight.world) {
           this.regions.prepareTarget(targetWorld, sim.lightingPreset);
         }
@@ -5840,6 +5847,8 @@ export class WorldRenderer {
     this.disposed = true;
     this.regions.dispose();
     this.arrivals.dispose();
+    this.lastPreparedTargetWorld = null;
+    this.lastPreparedTargetPreset = null;
     this.disposeEncounterResources();
     this.outerTerrainMeshes = [];
     for (const vis of this.discVisuals.values()) {
