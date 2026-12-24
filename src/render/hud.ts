@@ -1927,8 +1927,9 @@ export class FlightHud {
               .replace(/^GATE\s*\d+\s*\/\/\s*/i, '')
               .trim()
               .replace(/\s+&\s+/g, '\u00a0&\u00a0')
+              .replace(/-/g, '\u2011')
           : 'CALIBRATION COMPLETE';
-      objStr = objLabel ? `${actTag} • ${objLabel}` : actTag;
+      objStr = (objLabel ? `${actTag} • ${objLabel}` : actTag).replace(/-/g, '\u2011');
 
       if (this.submersionStripEl.hidden) this.submersionStripEl.hidden = false;
       const pipKey = `${doneCount}:${nextGateIdx}:${calRings.length}`;
@@ -1944,10 +1945,11 @@ export class FlightHud {
       if (!this.submersionCueEl.hidden) this.submersionCueEl.hidden = true;
     } else {
       if (!this.submersionStripEl.hidden) this.submersionStripEl.hidden = true;
+      const safeTitle = sim.encounter.title.replace(/-/g, '\u2011');
       objStr =
         aliveRivalCount > 0
-          ? `${sim.encounter.title} •\u00a0${aliveRivalCount}\u00a0RIVAL${aliveRivalCount > 1 ? 'S' : ''}`
-          : `${sim.encounter.title} •\u00a0CLEAR`;
+          ? `${safeTitle} •\u00a0${aliveRivalCount}\u00a0RIVAL${aliveRivalCount > 1 ? 'S' : ''}`
+          : `${safeTitle} •\u00a0CLEAR`;
     }
     if (objStr !== this.lastObjectiveText) {
       this.lastObjectiveText = objStr;

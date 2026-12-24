@@ -4375,12 +4375,16 @@ export class WorldRenderer {
     }
   }
 
+  public resetFrameClock(): void {
+    this.lastPerfNowMs = -1;
+  }
+
   public render(sim: FluidSimEngine, signals: SimSignals, alphaInterp: number, dt: number): void {
     const nowMs = typeof performance !== 'undefined' ? performance.now() : -1;
     if (nowMs >= 0) {
       if (this.lastPerfNowMs >= 0) {
         const frameMs = nowMs - this.lastPerfNowMs;
-        if (frameMs > 0.1 && frameMs < 500) {
+        if (frameMs > 0.1) {
           if (this.frameGovernor.recordFrame(frameMs)) {
             const nextDpr = this.frameGovernor.targetPixelRatio;
             if (Math.abs(this.renderer.getPixelRatio() - nextDpr) > 1e-3) {

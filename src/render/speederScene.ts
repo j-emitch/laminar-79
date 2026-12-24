@@ -106,7 +106,8 @@ const CAM_MAX_LAG_VERT_M = 1.2;
 const CAM_LOOK_MAX_LAG_HORIZ_M = 1.6;
 const CAM_LOOK_MAX_LAG_VERT_M = 0.9;
 const WATER_SPRAY_HEX_BOARD = 0x8ecad8;
-const WATER_SPRAY_HEX_FOIL = 0x7fd4cc;
+const WATER_SPRAY_HEX_FOIL = 0x3ecbe0;
+const WATER_SPRAY_HEX_FOIL_FOAM = 0xc8f6ff;
 
 function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -559,15 +560,14 @@ export function createSpeederScene(): SpeederScene {
     waterY = -Infinity
   ): void {
     if (!waveSpray || dt <= 0 || intensity <= 0.12) return;
-    const rate = clamp(intensity * (isFoil ? 68 : 52), 0, 75);
+    const rate = clamp(intensity * (isFoil ? 86 : 52), 0, 96);
     sprayEmitAccum += rate * dt;
     let emitted = 0;
-    const maxEmit = isFoil ? 8 : 6;
+    const maxEmit = isFoil ? 10 : 6;
     const sinY = Math.sin(yaw);
     const cosY = Math.cos(yaw);
     const rightX = cosY;
     const rightZ = -sinY;
-    const colorHex = isFoil ? WATER_SPRAY_HEX_FOIL : WATER_SPRAY_HEX_BOARD;
     const safeFoilH = clamp(finiteOr(foilHeightM, 0), 0, 1.4);
 
     while (sprayEmitAccum >= 1 && emitted < maxEmit) {
@@ -576,30 +576,36 @@ export function createSpeederScene(): SpeederScene {
       const side = emitted % 2 === 0 ? 1 : -1;
       const spread = 0.25 + ((emitted * 0.37) % 0.65);
       const spread01 = clamp((spread - 0.25) / 0.65, 0, 1);
-      const latOut = isFoil ? 0.22 + spread01 * 0.42 : 0.6 + spread01 * 0.25;
-      const aftOut = isFoil ? 0.35 + spread01 * 0.65 : 1.25;
+      const latOut = isFoil ? 0.16 + spread01 * 0.36 : 0.6 + spread01 * 0.25;
+      const aftOut = isFoil ? 0.22 + spread01 * 0.58 : 1.25;
+      const colorHex = isFoil
+        ? emitted % 2 === 0
+          ? WATER_SPRAY_HEX_FOIL
+          : WATER_SPRAY_HEX_FOIL_FOAM
+        : WATER_SPRAY_HEX_BOARD;
       sprayPos.x = activePos.x + sinY * aftOut + rightX * side * latOut;
       const rawFoilSprayY = activePos.y - (safeFoilH + 0.12);
       sprayPos.y = isFoil
         ? Number.isFinite(waterY)
-          ? Math.max(waterY + 0.06, rawFoilSprayY)
+          ? waterY + 0.08
           : rawFoilSprayY
         : Number.isFinite(waterY)
           ? waterY + 0.06
           : activePos.y - 0.40;
       sprayPos.z = activePos.z + cosY * aftOut + rightZ * side * latOut;
 
-      sprayVel.x = -activeVel.x * 0.15 + rightX * side * (1.2 + spread * 1.4);
+      sprayVel.x = -activeVel.x * 0.15 + rightX * side * (isFoil ? 1.35 + spread * 1.55 : 1.2 + spread * 1.4);
       sprayVel.y = isFoil
-        ? clamp(0.65 + intensity * 0.85 + spread01 * 0.35, 0.65, 1.65)
+        ? clamp(0.8 + intensity * 0.95 + spread01 * 0.4, 0.8, 1.9)
         : clamp(0.35 + intensity * 0.55 + spread01 * 0.25, 0.35, 1.15);
-      sprayVel.z = -activeVel.z * 0.15 + rightZ * side * (1.2 + spread * 1.4);
+      sprayVel.z = -activeVel.z * 0.15 + rightZ * side * (isFoil ? 1.35 + spread * 1.55 : 1.2 + spread * 1.4);
 
       waveSpray.emit(
         sprayPos,
         sprayVel,
-        isFoil ? clamp(intensity * 1.05, 0.48, 1.0) : clamp(intensity * 0.62, 0.16, 0.62),
-        colorHex
+        isFoil ? clamp(intensity * 1.12, 0.56, 1.0) : clamp(intensity * 0.62, 0.16, 0.62),
+        colorHex,
+        isFoil ? 1.65 : 1.0
       );
     }
   }

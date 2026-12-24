@@ -683,7 +683,10 @@ class LaminarApp {
     window.addEventListener('blur', () => this.clearFlightInput());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.clearFlightInput();
-      else this.lastFrameMs = performance.now();
+      else {
+        this.lastFrameMs = performance.now();
+        this.renderer.resetFrameClock?.();
+      }
     });
 
     window.addEventListener('beforeunload', () => this.dispose(), { once: true });
@@ -1396,6 +1399,7 @@ class LaminarApp {
     this.audio.unlock();
     this.audio.setPaused(false);
     this.paused = false;
+    this.renderer.resetFrameClock?.();
     if (this.dialog.open) {
       this.dialog.close('resume');
     }
@@ -1420,6 +1424,7 @@ class LaminarApp {
     this.lastTerrainRadioTime = -10;
     this.cruiseThrottleActive = false;
     this.clearFlightInput();
+    this.renderer.resetFrameClock?.();
     this.flapLatchActive = false;
     this.biteTestRemaining = 0;
     this.wheelTrimTimer = 0;

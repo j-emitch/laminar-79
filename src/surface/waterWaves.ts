@@ -83,7 +83,7 @@ export interface WaterWaveProfile {
 
 export interface WaveSpraySystem {
   mesh: THREE.InstancedMesh;
-  emit(pos: Vec3, vel: Vec3, intensity: number, colorHex: number): void;
+  emit(pos: Vec3, vel: Vec3, intensity: number, colorHex: number, scaleBoost?: number): void;
   update(dt: number, simTime: number): void;
   dispose(): void;
 }
@@ -762,7 +762,7 @@ export function buildWaveCrestSpraySystem(maxParticles = 320): WaveSpraySystem {
   let emitCounter = 0;
   let disposed = false;
 
-  function emit(pos: Vec3, vel: Vec3, intensity: number, colorHex: number): void {
+  function emit(pos: Vec3, vel: Vec3, intensity: number, colorHex: number, scaleBoost = 1): void {
     if (disposed) return;
     if (!Number.isFinite(intensity) || intensity <= 0.01) return;
     if (
@@ -784,6 +784,7 @@ export function buildWaveCrestSpraySystem(maxParticles = 320): WaveSpraySystem {
     const hash = Math.sin(emitCounter * 12.9898 + pos.x * 0.17 + pos.z * 0.23) * 43758.5453;
     const jitter = hash - Math.floor(hash); // [0, 1)
     const clampedIntensity = clamp01(intensity);
+    const boost = Number.isFinite(scaleBoost) ? Math.min(2.5, Math.max(0.5, scaleBoost)) : 1.0;
 
     active[slot] = 1;
     age[slot] = 0;
@@ -794,8 +795,8 @@ export function buildWaveCrestSpraySystem(maxParticles = 320): WaveSpraySystem {
     velX[slot] = vel.x;
     velY[slot] = vel.y;
     velZ[slot] = vel.z;
-    baseScale[slot] = 0.07 + clampedIntensity * 0.08 + jitter * 0.04;
-    growRate[slot] = 0.45 + clampedIntensity * 0.35 + jitter * 0.15;
+    baseScale[slot] = (0.07 + clampedIntensity * 0.08 + jitter * 0.04) * boost;
+    growRate[slot] = (0.45 + clampedIntensity * 0.35 + jitter * 0.15) * (0.8 + 0.2 * boost);
     spinAngle[slot] = jitter * TWO_PI;
     spinRate[slot] = (jitter - 0.5) * 4.2;
     dragRate[slot] = 1.35 + jitter * 0.75;

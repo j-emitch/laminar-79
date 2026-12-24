@@ -1397,8 +1397,8 @@ export function getHotspotSpecsForTier(tier: CraftTierId): CockpitHotspotBoxSpec
         SHARED_COMPASS_SPEC,
         SHARED_ANTI_ICE_SPEC,
         SHARED_FLIGHT_LAW_SPEC,
-        { id: 'ias', center: [-0.282, -0.228, -0.652], halfSize: [0.062, 0.062, 0.034], rotX: -0.18, rotY: 0.24 },
-        { id: 'alt', center: [0.282, -0.228, -0.652], halfSize: [0.062, 0.062, 0.034], rotX: -0.18, rotY: -0.24 },
+        { id: 'ias', center: [-0.268, -0.192, -0.652], halfSize: [0.062, 0.062, 0.034], rotX: -0.18, rotY: 0.24 },
+        { id: 'alt', center: [0.268, -0.192, -0.652], halfSize: [0.062, 0.062, 0.034], rotX: -0.18, rotY: -0.24 },
         { id: 'trim', center: [-0.224, -0.312, -0.48], halfSize: [0.052, 0.056, 0.072], priorityBias: -0.008 },
         { id: 'throttle', center: [-0.318, -0.278, -0.46], halfSize: [0.062, 0.068, 0.132] },
         { id: 'flap', center: [0.342, -0.312, -0.52], halfSize: [0.056, 0.05, 0.052], rotY: -0.25 },
@@ -9604,14 +9604,14 @@ function buildChronosDartCockpit(
   // 3. Unique Physical Waverider Instruments (EXACT 1:1 alignment with getHotspotSpecsForTier('chronos_dart')!)
   // Left-inner ('ias' hotspot at -0.282, -0.228, -0.652): Live Sweeping Oblique Mach Shock-Cone Indicator!
   const shockGroup = new THREE.Group();
-  shockGroup.position.set(-0.282, -0.228, -0.652);
+  shockGroup.position.set(-0.268, -0.192, -0.652);
   shockGroup.rotation.set(-0.18, 0.24, 0);
   const shockPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.038, 8), hullMat);
   shockPod.rotation.x = Math.PI * 0.5;
   shockPod.position.z = -0.019;
   shockPod.castShadow = true;
-  const shockStalk = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.11, 0.022), hullMat);
-  shockStalk.position.set(0, -0.088, -0.02);
+  const shockStalk = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.146, 0.022), hullMat);
+  shockStalk.position.set(0, -0.106, -0.02);
   const shockBezel = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.0052, 8, 8), emeraldTrimMat);
   shockBezel.rotation.z = Math.PI / 8;
   shockBezel.position.z = 0.002;
@@ -9671,16 +9671,16 @@ function buildChronosDartCockpit(
   shockGroup.add(shockPod, shockStalk, shockBezel, shockHood, shockFace, shockLiftBar, shockConeApex, shockPlacard);
   root.add(shockGroup);
 
-  // Right-inner ('alt' hotspot at +0.282, -0.228, -0.652): Hydrofoil Trim Attitude Bar!
+  // Right-inner ('alt' hotspot at +0.268, -0.192, -0.652): Hydrofoil Trim Attitude Bar!
   const foilGroup = new THREE.Group();
-  foilGroup.position.set(0.282, -0.228, -0.652);
+  foilGroup.position.set(0.268, -0.192, -0.652);
   foilGroup.rotation.set(-0.18, -0.24, 0);
   const foilPod = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.056, 0.038, 8), hullMat);
   foilPod.rotation.x = Math.PI * 0.5;
   foilPod.position.z = -0.019;
   foilPod.castShadow = true;
-  const foilStalk = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.11, 0.022), hullMat);
-  foilStalk.position.set(0, -0.088, -0.02);
+  const foilStalk = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.146, 0.022), hullMat);
+  foilStalk.position.set(0, -0.106, -0.02);
   const foilBezel = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.0052, 8, 8), emeraldTrimMat);
   foilBezel.rotation.z = Math.PI / 8;
   foilBezel.position.z = 0.002;

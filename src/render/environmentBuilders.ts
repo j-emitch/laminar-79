@@ -1491,9 +1491,12 @@ export function buildHyperRealTerrain(
           vec3 alpMeadow = mix(vec3(0.11, 0.23, 0.10), vec3(0.22, 0.35, 0.14), clamp(fFine * 0.62 + fBroad * 0.38, 0.0, 1.0));
           alpMeadow = mix(alpMeadow, vec3(0.09, 0.18, 0.10), smoothstep(64.0, 126.0, y));
 
+          // Smooth far-horizon alpine anti-aliasing (1400..2600m) prevents salt-and-pepper speckling on distant northWall ridges
+          float farAlpineLodW = 1.0 - smoothstep(1400.0, 2600.0, distToCam);
+
           // Vertical alpine couloir / avalanche-chute streaks stretched along world Y at 0.10 & 0.26
           vec3 couloirP = vec3(vWorldPos.x, vWorldPos.y * 0.24, vWorldPos.z);
-          float alpCouloirCoarse = triplanarCrag(couloirP, triW, 0.10);
+          float alpCouloirCoarse = mix(0.5, triplanarCrag(couloirP, triW, 0.10), farAlpineLodW);
           float alpCouloirFine = midLodW > 0.005
             ? mix(alpCouloirCoarse, triplanarCrag(couloirP + vec3(3.7, 0.0, -5.1), triW, 0.26), midLodW)
             : alpCouloirCoarse;
@@ -1505,7 +1508,7 @@ export function buildHyperRealTerrain(
             vWorldPos.y * 0.92 - vWorldPos.x * 0.34,
             vWorldPos.z * 0.94 + vWorldPos.y * 0.28
           );
-          float alpStrataA = triplanarCrag(vec3(alpTiltP.x * 0.46, alpTiltP.y * 1.48, alpTiltP.z * 0.46), triW, 0.10);
+          float alpStrataA = mix(0.5, triplanarCrag(vec3(alpTiltP.x * 0.46, alpTiltP.y * 1.48, alpTiltP.z * 0.46), triW, 0.10), farAlpineLodW);
           float alpStrataB = midLodW > 0.005
             ? mix(alpStrataA, triplanarCrag(vec3(alpTiltP.x * 0.74, alpTiltP.y * 1.98, alpTiltP.z * 0.74), triW, 0.26), midLodW)
             : alpStrataA;
@@ -1579,6 +1582,7 @@ export function buildHyperRealTerrain(
 
           // Wind-scoured Dolomite granite rock-outcrop noise breaks solid snow on mid-altitude exposed rock shelves
           float exposedMidShelf =
+            farAlpineLodW *
             (1.0 - polarSnowShift) *
             smoothstep(138.0, 156.0, y) *
             (1.0 - smoothstep(212.0, 238.0, y)) *
