@@ -1032,7 +1032,7 @@ describe('Round 10 regressions', () => {
     });
     expect(sortieRec.textDraws.some((d) => d.text.startsWith('KARM '))).toBe(false);
     expect(sortieRec.textDraws.some((d) => d.text.startsWith('KRM '))).toBe(false);
-    expect(sortieRec.rectDraws[0]).toMatchObject({ x: 0, y: 23, w: 512, h: 297 });
+    expect(sortieRec.rectDraws[0]).toMatchObject({ x: 0, y: 29, w: 512, h: 291 });
 
     // Expedition (expedition: true) shows KARM and KRM at y = 37
     const expKarmRec = drawWith({
@@ -1064,7 +1064,7 @@ describe('Round 10 regressions', () => {
     }
     const hullLabel = heatRec.textDraws.find((d) => d.text.startsWith('HULL '));
     expect(hullLabel).toBeDefined();
-    expect(hullLabel!.y).toBe(64);
+    expect(hullLabel!.y).toBe(60);
 
     // Undefined flight keeps KRM visible (flight?.expedition !== false)
     const undefFlightRec = drawWith({ flight: undefined, reentryHeat: 0, karmanFraction: 0.65 });
@@ -1083,10 +1083,10 @@ describe('Round 10 regressions', () => {
     const crt = new CockpitCrtDisplay();
     crt.setMode('aero');
     crt.update(craft, 0.5, 0.05, signals);
-    const tabDraw = crtRec.textDraws.find((d) => d.text.includes('1:AERO'));
+    const tabDraw = crtRec.textDraws.find((d) => d.text.includes('1 AERO'));
     expect(tabDraw).toBeDefined();
     expect(tabDraw!.y).toBeGreaterThanOrEqual(3);
-    expect(tabDraw!.y).toBeLessThanOrEqual(22);
+    expect(tabDraw!.y).toBeLessThanOrEqual(29);
     crt.texture.dispose();
   });
 

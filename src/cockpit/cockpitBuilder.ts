@@ -1,3 +1,7 @@
+import { jetValve, leverTravel } from './jetValve';
+import { trimReach } from './trimReach';
+import { gyroPosition, PILLAR } from './stardust';
+import { wingLamp } from './formationScope';
 import { seatDialDegrees } from './loadForecast';
 import { instruments } from './flightInstruments';
 import * as THREE from 'three';
@@ -62,6 +66,17 @@ function unifyStaticShadowFlags(
 }
 
 const cachedStaticCockpitTextures = new Map<string, THREE.CanvasTexture>();
+let lastDialDocRef: unknown = null;
+
+interface CachedAvSwitchFace {
+  doc: unknown;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D | null;
+  tex: THREE.CanvasTexture;
+  lastIce: boolean | undefined;
+  lastLaw: string;
+}
+let cachedAvSwitchFace: CachedAvSwitchFace | null = null;
 
 /**
  * Disposes all module-scoped static cockpit CanvasTexture caches and placard atlases,
@@ -74,6 +89,11 @@ export function disposeCockpitStaticTextureCaches(): void {
     tex.dispose();
   }
   cachedStaticCockpitTextures.clear();
+  lastDialDocRef = null;
+  if (cachedAvSwitchFace) {
+    cachedAvSwitchFace.tex.dispose();
+    cachedAvSwitchFace = null;
+  }
   for (const tex of cachedCustomDialTextures.values()) {
     tex.dispose();
   }
@@ -96,11 +116,11 @@ const PRESERVED_MATTE_HEXES = new Set<number>([
   0xaab4c4,
   0x1b1f2c,
   0x1e222a,
-  0xa4b0c0,
+  0x96a4b6,
   0x262c3a,
   0x9aa6b8,
-  0xa49ec0,
-  0x3b1f5c,
+  0x8a7ba8,
+  0x4b2272,
   0x1a1528,
   0x201c34,
   0xc8a452,
@@ -109,8 +129,11 @@ const PRESERVED_MATTE_HEXES = new Set<number>([
 // Verified static decorative trim hexes with faint non-animated emissive lift.
 const STATIC_EMISSIVE_TRIM_HEXES = new Set<number>([
   0xcba656,
+  0xdfba60,
   0xd0a850,
+  0xe6be5c,
   0x9282c8,
+  0x9a88d4,
   0xffc850,
   0x16222c,
   0xd9a032,
@@ -2071,6 +2094,7 @@ const MIRROR_FRAG = /* glsl */ `
       col = texture2D(uMirrorTex, clamp(mUv, 0.002, 0.998)).rgb;
       // Subtle automotive/aviation silvered optical glass tint
       col = mix(col, col * vec3(0.92, 0.97, 1.02), 0.35);
+      col = max(vec3(0.0), (col - 0.18) * 1.12 + 0.18);
     } else {
       // Dynamic horizon-tilting sky/ground/sun reflection fallback shader when unbound
       vec2 p = vMirrorUv * 2.0 - 1.0;
@@ -2097,7 +2121,7 @@ const MIRROR_FRAG = /* glsl */ `
     // Fine optical Fresnel bevel rim glint + subtle diagonal anti-glare sheen
     float bevelRim = (1.0 - smoothstep(0.0, 0.065, min(edgeD.x * 1.6, edgeD.y))) * 0.16;
     float sheen = smoothstep(0.32, 0.54, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35)
-      * (1.0 - smoothstep(0.52, 0.74, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35)) * 0.06;
+      * (1.0 - smoothstep(0.52, 0.74, vMirrorUv.x * 0.65 + vMirrorUv.y * 0.35)) * 0.025;
     col += mix(uSkyHorizon, vec3(0.75, 0.85, 0.95), 0.5) * (bevelRim + sheen);
 
     // Strictly disciplined below 0.74 bloom threshold so mirror never blows out!
@@ -2957,10 +2981,29 @@ function createPeripheralCockpitHardware(
       new THREE.Vector3(side * 0.618, -0.235, -0.51),
       new THREE.Vector3(side * 0.592, -0.12, -0.562),
     ]);
-    const cableGeo = new THREE.TubeGeometry(cableCurve, 18, 0.0115, 8, false);
-    const cableMesh = new THREE.Mesh(cableGeo, braidedCableMat);
-    cableMesh.receiveShadow = true;
-    periphGroup.add(cableMesh);
+    const segSplits: Array<[number, number]> =
+      side === -1
+        ? [
+            [0, 0.35],
+            [0.33, 0.68],
+            [0.66, 1],
+          ]
+        : [
+            [0, 0.51],
+            [0.49, 1],
+          ];
+    for (const [t0, t1] of segSplits) {
+      const subPts = [
+        cableCurve.getPoint(t0),
+        cableCurve.getPoint((t0 + t1) * 0.5),
+        cableCurve.getPoint(t1),
+      ];
+      const segGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(subPts), 8, 0.0115, 8, false);
+      const segMesh = new THREE.Mesh(segGeo, braidedCableMat);
+      segMesh.receiveShadow = true;
+      periphGroup.add(segMesh);
+      protectedObjects.add(segMesh);
+    }
 
     // Secondary thinner avionics wire bundle tucked alongside
     const wireCurve = new THREE.CatmullRomCurve3([
@@ -3303,7 +3346,8 @@ function createPeripheralCockpitHardware(
 
   // Articulated ball-joint stalk descending solidly from mirrorClamp to mirror housing rear socket
   const mirrorGroup = new THREE.Group();
-  mirrorGroup.position.set(mirrorBowPt.x, mirrorBowPt.y - 0.044, mirrorBowPt.z + 0.004);
+  mirrorGroup.position.set(mirrorBowPt.x, mirrorBowPt.y - 0.097, mirrorBowPt.z + 0.004);
+  mirrorGroup.scale.set(2.12, 2.45, 1);
   mirrorGroup.rotation.set(0.24, -0.22, -0.04);
   periphGroup.add(mirrorGroup);
 
@@ -3382,6 +3426,13 @@ function createPeripheralCockpitHardware(
   const mirrorGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.108, 0.032), mirrorGlassMat);
   mirrorGlass.position.z = 0.0096;
   mirrorGroup.add(upperStalk, ballJoint, rearSocket, mirrorCase, mirrorBezelRim, mirrorGlass);
+
+  const wingLamps = ([-1, 1] as const).map(side => {
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.0023, 0.001), new THREE.MeshBasicMaterial());
+    lamp.position.set(side * 0.033, -0.0187, 0.0097);
+    mirrorGroup.add(lamp);
+    return { side, lamp };
+  });
 
   // --- 4. Open-Front Matte-Black U-Shell Whiskey Compass + Curved Magnifying Glass Dome + Deviation Card ---
   const compassBowPt = bowCurve.getPoint(0.39);
@@ -3572,51 +3623,59 @@ function createPeripheralCockpitHardware(
 
   const avStalk = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.026, 0.014), darkAnodizedMat);
   avStalk.position.set(0, 0.022, -0.004);
-  const avHousing = new THREE.Mesh(new THREE.BoxGeometry(0.132, 0.034, 0.022), darkAnodizedMat);
+  const avHousing = new THREE.Mesh(new THREE.BoxGeometry(0.138, 0.047, 0.022), darkAnodizedMat);
   avHousing.castShadow = true;
   avHousing.receiveShadow = true;
 
-  let avFaceTex = cachedStaticCockpitTextures.get('av_face');
-  if (!avFaceTex) {
-    const avCanvas = document.createElement('canvas');
-    avCanvas.width = 256;
-    avCanvas.height = 64;
-    const avCtx = avCanvas.getContext('2d');
-    if (avCtx) {
-      avCtx.fillStyle = '#12161e';
-      avCtx.fillRect(0, 0, 256, 64);
-      avCtx.strokeStyle = 'rgba(0, 245, 255, 0.35)';
-      avCtx.lineWidth = 2;
-      avCtx.strokeRect(2, 2, 252, 60);
-      avCtx.beginPath();
-      avCtx.moveTo(128, 6);
-      avCtx.lineTo(128, 58);
-      avCtx.stroke();
-      avCtx.font = 'bold 13px ui-monospace, SFMono-Regular, monospace';
-      avCtx.fillStyle = '#e8f5ff';
-      avCtx.textAlign = 'center';
-      avCtx.fillText('DE-ICE [I]', 64, 18);
-      avCtx.fillText('LAW [H]', 192, 18);
-      avCtx.font = 'bold 9.5px ui-monospace, SFMono-Regular, monospace';
-      avCtx.fillStyle = '#ffd166';
-      avCtx.fillText('BLEED -8%', 64, 56);
-      avCtx.fillStyle = '#8ef6ff';
-      avCtx.fillText('HLD·SAS·DIR', 192, 56);
+  const currentDoc = typeof document !== 'undefined' ? document : null;
+  if (!cachedAvSwitchFace || cachedAvSwitchFace.doc !== currentDoc) {
+    if (cachedAvSwitchFace) {
+      cachedAvSwitchFace.tex.dispose();
     }
-    avFaceTex = new THREE.CanvasTexture(avCanvas);
+    const avCanvas = document.createElement('canvas');
+    avCanvas.width = 320;
+    avCanvas.height = 104;
+    const avCtx = avCanvas.getContext('2d');
+    const avFaceTex = new THREE.CanvasTexture(avCanvas);
     avFaceTex.colorSpace = THREE.SRGBColorSpace;
-    cachedStaticCockpitTextures.set('av_face', avFaceTex);
+    cachedAvSwitchFace = {
+      doc: currentDoc,
+      canvas: avCanvas,
+      ctx: avCtx,
+      tex: avFaceTex,
+      lastIce: undefined,
+      lastLaw: '',
+    };
   }
+  const avFace = cachedAvSwitchFace;
+  // Annunciators on the outboard edges clear the switch bats at both
+  // stops. Repaint the legend only on a real detent change. This leaves
+  // direct, damped and trim hold distinguishable without lamp colour.
+  const indicateSwitches = (ice: boolean, law: string) => {
+    if (!avFace.ctx || (avFace.lastIce === ice && avFace.lastLaw === law)) return;
+    avFace.lastIce = ice;
+    avFace.lastLaw = law;
+    const avCtx = avFace.ctx;
+    avCtx.fillStyle = '#071620';
+    avCtx.fillRect(0, 0, 320, 104);
+    avCtx.fillStyle = '#496676';
+    avCtx.fillRect(158, 0, 4, 104);
+    avCtx.font = 'bold 28px monospace';
+    avCtx.fillStyle = '#eefaff';
+    avCtx.textAlign = 'center';
+    avCtx.fillText('ICE [I]', 80, 26);
+    avCtx.fillText('LAW [H]', 240, 26);
+    avCtx.fillStyle = ice ? '#7dffdc' : '#ffcf72';
+    avCtx.fillText(ice ? '−8%' : 'OFF', 43, 98);
+    avCtx.fillStyle = law === 'SAS' ? '#83f7ff' : law === 'TRIM_HOLD' ? '#ffcf72' : '#ff9bd8';
+    avCtx.fillText(law === 'TRIM_HOLD' ? 'HOLD' : law === 'SAS' ? 'SAS' : 'DIR', 275, 98);
+    avFace.tex.needsUpdate = true;
+  };
   const avFaceMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.126, 0.03),
-    new THREE.MeshStandardMaterial({
-      map: avFaceTex,
-      roughness: 0.58,
-      metalness: 0.18,
-      emissive: 0x0b1620,
-      emissiveIntensity: 0.4,
-    })
+    new THREE.PlaneGeometry(0.132, 0.043),
+    new THREE.MeshBasicMaterial({ map: avFace.tex, transparent: true })
   );
+  avFaceMesh.renderOrder = 20;
   avFaceMesh.position.z = 0.0114;
 
   const buildAvToggle = (xPos: number) => {
@@ -3690,14 +3749,15 @@ function createPeripheralCockpitHardware(
   }
 
   // --- 6. Physical 1979 Cockpit VHF Headset Radio Stack (Forward-Right Console / Lower A-Pillar Rail) ---
-  // Tier 1 (sol_drifter) & Tier 4 (chronos_dart): shifted +0.024m outboard & +0.016m higher and angled
-  // gently toward the pilot eye so both 243.00 (active) & 121.50 (standby) clear the wide yoke & right wrist.
+  // On Sol the yoke horn and fingertips sweep higher than the other controls; carry the radio on a taller starboard post above them.
+  // Tier 4 (chronos_dart): shifted +0.024m outboard & +0.016m higher and angled toward eye to clear the wide yoke & right wrist.
   const isWideYokeVhf = tier === 'sol_drifter' || tier === 'chronos_dart';
+  const isSolDrifterVhf = tier === 'sol_drifter';
   const vhfGroup = new THREE.Group();
   vhfGroup.rotation.order = 'YXZ';
   vhfGroup.position.set(
-    isWideYokeVhf ? 0.542 : 0.518,
-    isWideYokeVhf ? -0.2 : -0.216,
+    isSolDrifterVhf ? 0.566 : isWideYokeVhf ? 0.542 : 0.518,
+    isSolDrifterVhf ? -0.151 : isWideYokeVhf ? -0.2 : -0.216,
     -0.448
   );
   vhfGroup.rotation.set(
@@ -3724,10 +3784,14 @@ function createPeripheralCockpitHardware(
 
   // Solid mounting support brackets anchoring VHF radio rack into right sill & A-pillar
   const vhfMountPost = new THREE.Mesh(
-    new THREE.BoxGeometry(0.016, isWideYokeVhf ? 0.106 : 0.088, 0.018),
+    new THREE.BoxGeometry(0.016, isSolDrifterVhf ? 0.158 : isWideYokeVhf ? 0.106 : 0.088, 0.018),
     darkAnodizedMat
   );
-  vhfMountPost.position.set(0.022, isWideYokeVhf ? -0.06 : -0.052, -0.012);
+  vhfMountPost.position.set(
+    0.022,
+    isSolDrifterVhf ? -0.086 : isWideYokeVhf ? -0.06 : -0.052,
+    -0.012
+  );
   vhfMountPost.rotation.z = -0.18;
   const vhfAftBrace = new THREE.Mesh(
     new THREE.BoxGeometry(0.064, 0.014, 0.014),
@@ -3742,10 +3806,10 @@ function createPeripheralCockpitHardware(
     map: pbr.vhfRadioFaceplate.map,
     emissive: 0xffffff,
     emissiveMap: pbr.vhfRadioFaceplate.emissiveMap,
-    emissiveIntensity: 0.62,
-    metalness: 0.24,
-    roughness: 0.58,
-    envMapIntensity: 0.36,
+    emissiveIntensity: 0.72,
+    metalness: 0.09,
+    roughness: 0.84,
+    envMapIntensity: 0.24,
   });
   const vhfFace = new THREE.Mesh(new THREE.PlaneGeometry(vhfW - 0.004, vhfH - 0.004), vhfFaceMat);
   vhfFace.position.z = vhfD * 0.5 + 0.0012;
@@ -3965,6 +4029,10 @@ function createPeripheralCockpitHardware(
         cachedClimateId = activeId;
       }
 
+      for (const { lamp, side } of wingLamps) {
+        lamp.visible = !!craft.flight?.chorus;
+        if (lamp.visible) lamp.material.color.setHex(wingLamp(craft.flight?.chorus, side));
+      }
       mirrorUniforms.uPitch.value = clamp(Math.asin(clamp(fwdY, -1, 1)), -1.1, 1.1);
       mirrorUniforms.uRoll.value = Math.atan2(rightY, upY);
 
@@ -4061,6 +4129,7 @@ function createPeripheralCockpitHardware(
       }
 
       const lawMode = craft.controls.flightLaw ?? (craft.controls.governorActive ? 'SAS' : 'DIRECT');
+      indicateSwitches(antiIceOn, lawMode);
       const targetLawRot = lawMode === 'TRIM_HOLD' ? -0.44 : lawMode === 'SAS' ? 0.0 : 0.44;
       lawSwitch.pivot.rotation.x +=
         (targetLawRot - lawSwitch.pivot.rotation.x) * Math.min(1, dt * 16);
@@ -4170,16 +4239,17 @@ function createExteriorWings(
     // --- TIER 2: Gleaming Circular Coandă Saucer Rim-Deck with Radial Louver Vents ---
     // Omit shiny roughnessMap (~0.41 base) so exterior saucer rim stays anti-glare matching chronos_dart!
     const saucerDeckMat = new THREE.MeshStandardMaterial({
-      color: 0xa49ec0,
+      // Rich lilac-violet enamel along the full ring with anti-glare roughness.
+      color: 0x8a7ba8,
       map: pbr.wingLivery.map,
       bumpMap: pbr.wingLivery.bumpMap,
       bumpScale: 0.004,
-      metalness: 0.38,
-      roughness: 0.82,
-      envMapIntensity: 0.14,
+      metalness: 0.19,
+      roughness: 0.79,
+      envMapIntensity: 0.44,
     });
     const plumBandMat = new THREE.MeshStandardMaterial({
-      color: 0x3b1f5c,
+      color: 0x4b2272,
       map: pbr.brushedAluminum.map,
       metalness: 0.42,
       roughness: 0.80,
@@ -4265,14 +4335,12 @@ function createExteriorWings(
     const vaneGeo = new THREE.BoxGeometry(0.42, 0.018, 0.11);
     const slitGeo = new THREE.BoxGeometry(0.38, 0.008, 0.028);
     const bezelGeo = new THREE.BoxGeometry(0.46, 0.032, 0.16);
-    const vaneInst = new THREE.InstancedMesh(vaneGeo, saucerDeckMat, 12);
+    const vaneMeshes: THREE.Mesh[] = [];
     const slitInst = new THREE.InstancedMesh(
       slitGeo,
       new THREE.MeshBasicMaterial({ color: 0xffffff }),
       12
     );
-    vaneInst.castShadow = true;
-    vaneInst.receiveShadow = true;
     const louverAnchors: Array<{ x: number; y: number; z: number; ang: number }> = [];
     const lMat4 = new THREE.Matrix4();
     const lPosV = new THREE.Vector3();
@@ -4301,11 +4369,13 @@ function createExteriorWings(
 
         const idx = louverAnchors.length;
         louverAnchors.push({ x: rx, y: ventY + 0.014, z: rz, ang });
-        lEuler.set(0.18, -ang, 0, 'YXZ');
-        lQuat.setFromEuler(lEuler);
-        lPosV.set(rx, ventY + 0.014, rz);
-        lMat4.compose(lPosV, lQuat, lScale);
-        vaneInst.setMatrixAt(idx, lMat4);
+        const vaneMesh = new THREE.Mesh(vaneGeo, saucerDeckMat);
+        vaneMesh.position.set(rx, ventY + 0.014, rz);
+        vaneMesh.rotation.set(0.18, -ang, 0, 'YXZ');
+        vaneMesh.castShadow = false;
+        vaneMesh.receiveShadow = true;
+        vaneMeshes.push(vaneMesh);
+        wingRoot.add(vaneMesh);
 
         lEuler.set(0, -ang, 0, 'YXZ');
         lQuat.setFromEuler(lEuler);
@@ -4338,10 +4408,9 @@ function createExteriorWings(
       navGroup.add(navPod, navBulb, strobeBulb);
       wingRoot.add(navGroup);
     }
-    vaneInst.instanceMatrix.needsUpdate = true;
     slitInst.instanceMatrix.needsUpdate = true;
     if (slitInst.instanceColor) slitInst.instanceColor.needsUpdate = true;
-    wingRoot.add(vaneInst, slitInst);
+    wingRoot.add(slitInst);
 
     wingRoot.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
@@ -4350,7 +4419,7 @@ function createExteriorWings(
       }
     });
     batchStaticSubtree(wingRoot, {
-      protectedObjects: new Set<THREE.Object3D>([vaneInst, slitInst]),
+      protectedObjects: new Set<THREE.Object3D>([...vaneMeshes, slitInst]),
       preserveNamed: true,
     });
     protectedObjects.add(wingRoot);
@@ -4373,11 +4442,7 @@ function createExteriorWings(
           const sideSign = isStarboard ? 1 : -1;
           const a = louverAnchors[i];
           const rotX = clamp(0.18 + sig * 0.42 + sideSign * roll * 0.28 + yaw * 0.16, -0.35, 0.72);
-          lEuler.set(rotX, -a.ang, 0, 'YXZ');
-          lQuat.setFromEuler(lEuler);
-          lPosV.set(a.x, a.y, a.z);
-          lMat4.compose(lPosV, lQuat, lScale);
-          vaneInst.setMatrixAt(i, lMat4);
+          vaneMeshes[i].rotation.set(rotX, -a.ang, 0, 'YXZ');
 
           const sectorIdx = Math.min(7, Math.floor((i / louverAnchors.length) * 8));
           const att = clamp(craft.aero.coandaSectors[sectorIdx] ?? 1, 0, 1);
@@ -4385,7 +4450,6 @@ function createExteriorWings(
           lCol.setHex(hex).multiplyScalar(clamp(0.28 + sig * 0.34 + att * 0.16, 0.28, 0.76));
           slitInst.setColorAt(i, lCol);
         }
-        vaneInst.instanceMatrix.needsUpdate = true;
         if (slitInst.instanceColor) slitInst.instanceColor.needsUpdate = true;
       },
     };
@@ -4837,13 +4901,20 @@ function createExteriorWings(
   // --- TIER 1: Sol-Drifter Brushed-Aluminum Retro-Livery Swept Laminar Wings + Live Ailerons ---
   // Omit shiny roughnessMap (~0.41 base) so exterior aluminum wings stay anti-glare matching chronos_dart!
   const wingSkinMat = new THREE.MeshStandardMaterial({
-    color: 0xa4b0c0,
+    // Crisp aerospace silver anti-glare enamel matching brushed alloy hardware.
+    color: 0x96a4b6,
     map: pbr.wingLivery.map,
     bumpMap: pbr.wingLivery.bumpMap,
     bumpScale: 0.0042,
-    metalness: 0.38,
-    roughness: 0.82,
-    envMapIntensity: 0.14,
+    metalness: 0.19,
+    roughness: 0.86,
+    envMapIntensity: 0.36,
+  });
+  // Non-reflective wing walk. This narrow horizontal strip sits on
+  // the eye's specular path to the sun during a low bank.
+  const wingWalk = new THREE.MeshStandardMaterial({
+    color: 0x262c3a, map: pbr.brushedAluminum.map,
+    metalness: 0.08, roughness: 0.96, envMapIntensity: 0.28,
   });
   const wingTrimMat = new THREE.MeshStandardMaterial({
     color: 0x262c3a,
@@ -4896,7 +4967,7 @@ function createExteriorWings(
     // Aerodynamic fuselage wingroot fillet fairing strake
     const rootFillet = new THREE.Mesh(
       new THREE.BoxGeometry(0.16, 0.078, 1.34),
-      wingTrimMat
+      wingWalk
     );
     rootFillet.position.set(side * 0.06, 0.024, -0.05);
     rootFillet.castShadow = true;
@@ -5206,6 +5277,17 @@ function createFocusController(map: FocusMap): FocusController {
  * Generates crisp retro-1979 illuminated analog dial face CanvasTexture (once at build time).
  */
 function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
+  const currentDoc = typeof document !== 'undefined' ? document : null;
+  if (lastDialDocRef !== currentDoc) {
+    for (const k of ['analog_ias', 'analog_energy']) {
+      const old = cachedStaticCockpitTextures.get(k);
+      if (old) {
+        old.dispose();
+        cachedStaticCockpitTextures.delete(k);
+      }
+    }
+    lastDialDocRef = currentDoc;
+  }
   const key = `analog_${kind}`;
   const hit = cachedStaticCockpitTextures.get(key);
   if (hit) return hit;
@@ -5283,7 +5365,7 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
         );
       }
 
-      ctx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = 'bold 28px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -5293,32 +5375,27 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
         const isMajor = kt % 50 === 0;
         const isPole = kt >= 250;
         const inner = isMajor ? r - 22 : r - 13;
-        ctx.strokeStyle = isPole
-          ? kt % 20 === 0
-            ? '#d94858'
-            : '#ddd4be'
-          : isMajor
-            ? '#d0e6ee'
-            : 'rgba(170, 212, 232, 0.48)';
-        ctx.lineWidth = isMajor ? 2.6 : 1.3;
+        ctx.strokeStyle = isMajor ? '#d8f8ff' : 'rgba(180, 225, 255, 0.5)';
+        ctx.lineWidth = isMajor ? 4.2 : 2.6;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
         ctx.lineTo(cx + Math.cos(ang) * (r - 2), cy + Math.sin(ang) * (r - 2));
         ctx.stroke();
 
         if (isMajor) {
-          const lr = r - 38;
-          ctx.fillStyle = kt <= 50 ? '#e868ad' : kt >= 250 ? '#d85662' : '#bddde8';
-          ctx.fillText(String(kt), cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr);
+          const lr = r - 40;
+          ctx.fillStyle = kt <= 50 ? '#ff6ec0' : kt >= 250 ? '#ffd166' : '#c8f6ff';
+          ctx.fillText(String(kt), cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr, 41);
         }
       }
 
-      ctx.fillStyle = '#00d8ec';
-      ctx.font = 'bold 16px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('IAS', cx, cy - 26);
-      ctx.fillStyle = 'rgba(224, 176, 88, 0.88)';
-      ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('KNOTS · VMO 250', cx, cy + 44);
+      // Keep the units in the clear sector below the hub. At 720p
+      // this entire face occupies only about 70 vertical pixels.
+      ctx.fillStyle = '#70faff';
+      ctx.font = 'bold 31px monospace';
+      ctx.fillText('IAS', cx, cy + 33);
+      ctx.fillStyle = '#ffdf88';
+      ctx.fillText('KT', cx, cy + 77);
     } else {
       // Right Dual Dial: Outer = Vertical Energy Rate dE/dt (-30..+30 m/s, 0 at 12 o'clock)
       // Inner arc = Protected seat load (±16g)
@@ -5327,22 +5404,22 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
       drawArc(18, 130, r - 8, 6.5, 'rgba(255, 209, 102, 0.88)'); // Dynamic soar harvest
 
       // Use the same signed sweep and warning limits as the live seat needle.
-      drawArc(-130, seatDialDegrees(-2.6), r - 30, 6, '#ff5890');
-      drawArc(seatDialDegrees(-2.6), seatDialDegrees(3.2), r - 30, 6, '#54ffeb');
-      drawArc(seatDialDegrees(3.2), seatDialDegrees(7.5), r - 30, 6, '#ffcf65');
-      drawArc(seatDialDegrees(7.5), 130, r - 30, 6, '#ff5890');
+      drawArc(-130, seatDialDegrees(-2.6), r - 63, 6, '#ff5890');
+      drawArc(seatDialDegrees(-2.6), seatDialDegrees(3.2), r - 63, 6, '#54ffeb');
+      drawArc(seatDialDegrees(3.2), seatDialDegrees(7.5), r - 63, 6, '#ffcf65');
+      drawArc(seatDialDegrees(7.5), 130, r - 63, 6, '#ff5890');
       for (const gTick of [-16, -12, -8, -4, 0, 1, 4, 8, 12, 16]) {
         const gDeg = seatDialDegrees(gTick);
         const gAng = -Math.PI * 0.5 + (gDeg * Math.PI) / 180;
-        ctx.strokeStyle = gTick === 1 ? '#00f5ff' : '#d6dce4';
-        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = gTick === 1 ? '#00f5ff' : '#ffffff';
+        ctx.lineWidth = 3.6;
         ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(gAng) * (r - 36), cy + Math.sin(gAng) * (r - 36));
-        ctx.lineTo(cx + Math.cos(gAng) * (r - 24), cy + Math.sin(gAng) * (r - 24));
+        ctx.moveTo(cx + Math.cos(gAng) * (r - 69), cy + Math.sin(gAng) * (r - 69));
+        ctx.lineTo(cx + Math.cos(gAng) * (r - 57), cy + Math.sin(gAng) * (r - 57));
         ctx.stroke();
       }
 
-      ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = 'bold 26px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -5351,33 +5428,32 @@ function createAnalogDialTexture(kind: 'ias' | 'energy'): THREE.CanvasTexture {
         const ang = -Math.PI * 0.5 + (deg * Math.PI) / 180;
         const isMajor = er % 10 === 0;
         const inner = isMajor ? r - 21 : r - 13;
-        ctx.strokeStyle = isMajor ? '#e4d49c' : 'rgba(170, 212, 232, 0.45)';
-        ctx.lineWidth = isMajor ? 2.4 : 1.2;
+        ctx.strokeStyle = isMajor ? '#ffe9a8' : 'rgba(180, 225, 255, 0.45)';
+        ctx.lineWidth = isMajor ? 4.2 : 2.6;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
         ctx.lineTo(cx + Math.cos(ang) * (r - 2), cy + Math.sin(ang) * (r - 2));
         ctx.stroke();
 
         if (isMajor) {
-          const lr = r - 44;
-          ctx.fillStyle = er > 0 ? '#e4b85e' : er < 0 ? '#e868ad' : '#00d8ec';
+          const lr = r - 35;
+          ctx.fillStyle = er > 0 ? '#ffd166' : er < 0 ? '#ff6ec0' : '#00f5ff';
           const label = er > 0 ? `+${er}` : String(er);
-          ctx.fillText(label, cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr);
+          ctx.fillText(label, cx + Math.cos(ang) * lr, cy + Math.sin(ang) * lr, 36);
         }
       }
 
-      ctx.fillStyle = '#e4b85e';
-      ctx.font = 'bold 14px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('dE/dt', cx, cy - 22);
-      ctx.fillStyle = '#00d8ec';
-      ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
-      ctx.fillText('SEAT ±16g · PK', cx, cy + 44);
+      ctx.fillStyle = '#ffd166';
+      ctx.font = 'bold 28px monospace';
+      ctx.fillText('E m/s', cx, cy + 39, 72);
+      ctx.fillStyle = '#70faff';
+      ctx.fillText('±16g', cx, cy + 81);
     }
   }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   cachedStaticCockpitTextures.set(key, tex);
   return tex;
@@ -5806,10 +5882,13 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   const crtBezel = new THREE.Mesh(new THREE.BoxGeometry(0.356, 0.228, 0.044), crtBezelMat);
   crtBezel.castShadow = true;
   crtBezel.receiveShadow = true;
-  const crtScreenMat = new THREE.MeshBasicMaterial({ map: crt.texture, color: 0xdcf0fc });
-  const crtScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.326, 0.204), crtScreenMat);
+  // The hood shields the phosphor screen from the additive cabin beam.
+  // Composite after the shafts, retaining the depth test for hands and bezel.
+  const crtScreenMat = new THREE.MeshBasicMaterial({ map: crt.texture, transparent: true });
+  const crtScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.341, 0.211), crtScreenMat);
   crtScreen.position.z = 0.024;
   protectedObjects.add(crtScreen);
+  crtScreen.renderOrder = 20;
 
   // Anti-glare angled padded leather CRT hood brow + rolled stitched-leather brow lip
   // Raised and retracted to z=0.036 so eye-to-top-screen ray clears the [1:AERO][2:NAV RADAR][3:ORBIT] header bar across all 4 tiers.
@@ -5846,8 +5925,10 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   }
 
   crtGroup.add(crtBezel, crtScreen, crtHood, crtBrowLip, crtLipBot, crtSideL, crtSideR);
-  crtGroup.position.set(0, -0.268, -0.68);
-  crtGroup.rotation.x = -0.34;
+  // Bring the tube 9 cm toward the seat and rake it toward the eye.
+  // Hold the brow below the slip indicator and the lip above the deck.
+  crtGroup.position.set(0, -0.264, -0.59);
+  crtGroup.rotation.x = -0.43;
   root.add(crtGroup);
 
   // Common Retro-1979 Gravitometer Plumb-Bob Dome + GND EFF / TERRAIN Micro-Lamp on left CRT glare-shield brow
@@ -5882,18 +5963,39 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     goldTrimMat,
   };
 
+  let cockpit: ActiveCockpit;
   switch (tier) {
     case 'sol_drifter':
-      return buildSolDrifterCockpit(root, crt, crtGroup, pilotRig, shared);
+      cockpit = buildSolDrifterCockpit(root, crt, crtGroup, pilotRig, shared);
+      break;
     case 'velvet_saucer':
-      return buildVelvetSaucerCockpit(root, crt, crtGroup, pilotRig, shared);
+      cockpit = buildVelvetSaucerCockpit(root, crt, crtGroup, pilotRig, shared);
+      break;
     case 'stardust':
-      return buildStardustCockpit(root, crt, crtGroup, pilotRig, shared);
+      cockpit = buildStardustCockpit(root, crt, crtGroup, pilotRig, shared);
+      break;
     case 'chronos_dart':
-      return buildChronosDartCockpit(root, crt, crtGroup, pilotRig, shared);
+      cockpit = buildChronosDartCockpit(root, crt, crtGroup, pilotRig, shared);
+      break;
     default:
       return assertNever(tier, 'CraftTierId');
   }
+  // The brushed panel texture encodes the measured satin roughness
+  // (~0.41). Multiplying by another 0.32 polished it to a mirror and
+  // flooded the starboard yoke and VHF panel with desert sunlight.
+  root.traverse((part) => {
+    if (
+      part instanceof THREE.Mesh &&
+      part.material instanceof THREE.MeshStandardMaterial &&
+      (part.material.roughnessMap === pbr.brushedAluminum.roughnessMap ||
+        part.material.roughnessMap === pbr.wingLivery.roughnessMap ||
+        part.material.roughnessMap === pbr.stitchedLeather.roughnessMap ||
+        part.material.roughnessMap === pbr.silverLameFabric.roughnessMap)
+    ) {
+      part.material.roughness = 1;
+    }
+  });
+  return cockpit;
 }
 
 interface MiniNeedleDial {
@@ -6051,9 +6153,9 @@ function buildSolDrifterCockpit(
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0024,
-    metalness: 0.78,
+    metalness: 0.84,
     roughness: 0.58,
-    envMapIntensity: 0.32,
+    envMapIntensity: 0.52,
   });
   const goldTrimMat = shared.goldTrimMat;
   const woodTrimMat = new THREE.MeshStandardMaterial({
@@ -6063,8 +6165,8 @@ function buildSolDrifterCockpit(
     bumpMap: pbr.walnutVeneer.bumpMap,
     bumpScale: 0.0038,
     metalness: 0.12,
-    roughness: 0.58,
-    envMapIntensity: 0.36,
+    roughness: 0.42,
+    envMapIntensity: 0.46,
   });
   const gripWrapMat = new THREE.MeshStandardMaterial({
     color: 0x232030,
@@ -6079,10 +6181,13 @@ function buildSolDrifterCockpit(
 
   // --- Sculpted Contoured Beveled Glare-Shield Coaming + Rolled Stitched-Leather Brow Lip ---
   // Strictly seated below CRT bottom lip (top <= -0.37) so 100% of the CRT remains unobstructed!
-  const dashBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.236, 0.44), hullMat);
+  // Continue the non-reflective glare shield under the instruments. The
+  // exposed deck beside the starboard yoke catches low, grazing sunlight.
+  const dashBase = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.236, 0.44), leatherDashMat);
   dashBase.position.set(0, -0.498, -0.68); // Top = -0.380 <= -0.37!
   dashBase.receiveShadow = true;
   root.add(dashBase);
+  shared.protectedObjects.add(dashBase);
 
   // Contoured beveled glare-shield slab (ExtrudeGeometry cross-section replacing raw sharp box!)
   const coamShape = new THREE.Shape();
@@ -6220,14 +6325,18 @@ function buildSolDrifterCockpit(
     const faceTex = createAnalogDialTexture(kind);
     const face = new THREE.Mesh(
       dialFaceGeo,
-      new THREE.MeshBasicMaterial({ map: faceTex, color: 0xcce0f0 })
+      new THREE.MeshBasicMaterial({ map: faceTex, toneMapped: false })
     );
-    face.position.z = 0.003;
+    // Leave 1.5 mm between the printed scale and the case cap. A
+    // coplanar front cap occludes alternating sectors as the head moves.
+    face.position.z = casing.position.z + dialCaseGeo.parameters.height / 2 + 0.0015;
 
     const hub = new THREE.Mesh(dialHubGeo, chromeMat);
     hub.position.z = 0.011;
 
     g.add(casing, bezel, innerRing, hood, face, hub);
+    shared.protectedObjects.add(casing);
+    shared.protectedObjects.add(face);
 
     // Primary animated glowing needle (pivots around Z at origin; points +Y at 12 o'clock)
     const primaryNeedleMat = new THREE.MeshStandardMaterial({
@@ -6290,10 +6399,10 @@ function buildSolDrifterCockpit(
       secondaryPivot = new THREE.Group();
       secondaryPivot.position.z = 0.012;
       const secBlade = new THREE.Mesh(
-        new THREE.BoxGeometry(0.0038, 0.036, 0.0022),
+        new THREE.BoxGeometry(0.0038, 0.031, 0.0022),
         secondaryNeedleMat
       );
-      secBlade.position.y = 0.014;
+      secBlade.position.y = 0.012;
       secondaryPivot.add(secBlade);
       g.add(secondaryPivot);
 
@@ -6352,8 +6461,8 @@ function buildSolDrifterCockpit(
   };
 
   // Raised slightly and tucked crisply beside the CRT hood so BOTH dials stay 100% unobstructed above the yoke!
-  const iasDial = buildAnalogDial(-0.268, -0.184, -0.675, 0.22, 'ias');
-  const energyDial = buildAnalogDial(0.268, -0.184, -0.675, -0.22, 'energy');
+  const iasDial = buildAnalogDial(-0.286, -0.184, -0.675, 0.22, 'ias');
+  const energyDial = buildAnalogDial(0.286, -0.184, -0.675, -0.22, 'energy');
 
   // --- Glowing Slip / Skid Neon Ball Tube + Twin Rudder Bars mounted on CRT Glare-Shield Brow (always visible!) ---
   const slipGroup = new THREE.Group();
@@ -6647,6 +6756,13 @@ function buildSolDrifterCockpit(
       yokeSatinAlumMat
     );
     tipCap.position.set(-s * 0.013, 0.109, -0.004);
+    if (s < 0) {
+      // A shorter inboard horn clears the −30 graduation at full
+      // forward travel. The outboard hand, trigger and throw stay fixed.
+      upperGrip.scale.y = 0.68;
+      upperGrip.position.set(0.005, 0.073, -0.004);
+      tipCap.position.set(0.009, 0.091, -0.004);
+    }
     hornGroup.add(lowerGrip, midCollar, upperGrip, tipCap);
     yokeWheelGroup.add(hornGroup);
   }
@@ -6876,8 +6992,9 @@ function buildSolDrifterCockpit(
 
   // Pre-allocated zero-GC scratch objects for update()
   const gripRightLocal = new THREE.Vector3();
+  const palmToHorn = new THREE.Vector3();
   const gripLeftLocal = new THREE.Vector3();
-  const trimTargetLocal = new THREE.Vector3(-0.228, -0.205, -0.409);
+  const trimTargetLocal = new THREE.Vector3(-0.228, -0.199, -0.409);
   const trimTargetRot = new THREE.Euler(-0.32, 0.24, -0.35);
   const leftRot = new THREE.Euler();
   const rightRot = new THREE.Euler();
@@ -7040,7 +7157,8 @@ function buildSolDrifterCockpit(
 
       // 3. Glowing Slip / Skid Neon Ball Tube under CRT + Rudder Pedal Linkage Bars (Q/E yaw!)
       const beta = craft.aero.beta ?? 0;
-      const yawCmd = craft.controls.yaw ?? 0;
+      const jet = jetValve(craft);
+      const yawCmd = jet?.x ?? craft.controls.yaw ?? 0;
       const ballX = clamp(beta * 0.26 - yawCmd * 0.015, -0.068, 0.068);
       slipBall.position.x = ballX;
       slipBall.position.y = ballX * ballX * 0.85 - 0.0015;
@@ -7058,11 +7176,26 @@ function buildSolDrifterCockpit(
       );
       const isGliding = thr < 0.04;
       const sig = clamp(craft.controls.signature ?? 0, 0, 1);
-      throttleHandle.position.z = -0.365 - thr * 0.175;
+      // The selector puts the lever on a spring-centred bidirectional
+      // valve. It returns to the saved throttle when Space is released.
+      throttleHandle.position.z = -0.365 - leverTravel(jet, thr) * 0.175;
       throttleHandle.rotation.x = -sig * 0.42;
       flapPaddle.rotation.x = -sig * 0.62;
 
-      if (isGliding) {
+      if (jet) {
+        const direction = jet.z < 0 ? 0xff9140 : jet.z > 0 ? 0x5affae : 0x62acff;
+        tStripMat.color.setHex(direction);
+        tStripMat.emissive.setHex(direction);
+        tStripMat.emissiveIntensity = clamp(0.45 + Math.abs(jet.z) * 0.33, 0.42, 0.78);
+        for (let i = 0; i < 8; i++) {
+          const distance = i - 3.5;
+          const flowing = Math.sign(distance) === Math.sign(jet.z) && Math.abs(distance) < Math.abs(jet.z) * 4;
+          t1DetentCol
+            .setHex(flowing ? direction : Math.abs(distance) < 1 ? 0x62acff : 0x00d8ec)
+            .multiplyScalar(flowing ? 0.78 : Math.abs(distance) < 1 ? 0.45 : 0.08);
+          detentInst.setColorAt(i, t1DetentCol);
+        }
+      } else if (isGliding) {
         const glideBreath = 0.5 + 0.5 * Math.sin(signals.simTime * 3.8);
         tStripMat.color.setHex(0x00f5ff);
         tStripMat.emissive.setHex(0x00f5ff);
@@ -7090,8 +7223,8 @@ function buildSolDrifterCockpit(
 
       // 5. Physical Yoke Pitch/Roll + Rudder-Interconnect Yaw Twist + Stick-Shaker + Red/Gold Thumb Trigger Depress
       const shake = panel.air ? craft.controls.stickShaker * 0.035 * Math.sin(signals.simTime * 58) : 0;
-      yokePivot.rotation.x = clamp(craft.controls.pitch * 0.36 + shake, -0.45, 0.45);
-      yokePivot.rotation.y = -yawCmd * 0.12;
+      yokePivot.rotation.x = clamp((jet?.y ?? craft.controls.pitch) * 0.36 + shake, -0.45, 0.45);
+      yokePivot.rotation.y = -yawCmd * (jet ? 0.24 : 0.12);
       yokeWheelGroup.rotation.z = clamp(-craft.controls.roll * 0.85 + shake * 1.4, -1.0, 1.0);
 
       const hubHex = panel.hazard
@@ -7170,16 +7303,20 @@ function buildSolDrifterCockpit(
       // 7. Pure cockpit-local matrix composition for rock-solid IK hands (zero world-matrix lag!)
       yokePivot.updateMatrix();
       yokeWheelGroup.updateMatrix();
+      // Keep the gripping fingers on the horn as the wrist bends around
+      // it. The dorsal pressure lights face the pilot instead of the wall.
+      rightRot.set(0.29 + yokePivot.rotation.x * 0.48, 0.28 + yokePivot.rotation.y,
+        yokeWheelGroup.rotation.z * 0.62 + 0.12);
       gripRightLocal
-        .set(0.122, 0.061, 0.051)
+        .set(0.097, 0.064, -0.003)
         .applyMatrix4(yokeWheelGroup.matrix)
-        .applyMatrix4(yokePivot.matrix);
+        .applyMatrix4(yokePivot.matrix)
+        .sub(palmToHorn.set(0, -0.029, -0.064).applyEuler(rightRot));
 
       throttleHandle.updateMatrix();
       gripLeftLocal.set(0, 0.048, 0.053).applyMatrix4(throttleHandle.matrix);
-      leftRot.set(throttleHandle.rotation.x, 0, 0);
-      // Rotate the palm inward around the vertical horn and follow its exact roll/yaw.
-      rightRot.set(yokePivot.rotation.x, yokePivot.rotation.y, yokeWheelGroup.rotation.z - 1.36);
+      const tReach = trimReach(craft, signals.simTime)?.amount ?? 0;
+      leftRot.set(throttleHandle.rotation.x * 0.45, -0.08 * (1 - tReach), 0);
       handTargets.rightThumbFire = triggerAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
@@ -7214,25 +7351,27 @@ function buildVelvetSaucerCockpit(
     roughness: 0.58,
     envMapIntensity: 0.32,
   });
-  const iridescentChrome = new THREE.MeshStandardMaterial({
-    color: 0x9282c8,
+  const iridescentChrome = new THREE.MeshPhysicalMaterial({
+    color: 0x9a88d4,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0028,
-    metalness: 0.78,
+    metalness: 0.84,
     roughness: 0.58,
-    envMapIntensity: 0.32,
+    iridescence: 0.75,
+    iridescenceIOR: 1.38,
+    envMapIntensity: 0.56,
     emissive: 0x160a30,
     emissiveIntensity: 0.14,
   });
   const velvetMat = new THREE.MeshStandardMaterial({
-    color: 0x2a143e,
+    color: 0x351650,
     map: pbr.stitchedLeather.map,
     roughnessMap: pbr.stitchedLeather.roughnessMap,
     bumpMap: pbr.stitchedLeather.bumpMap,
     bumpScale: 0.0062,
-    metalness: 0.14,
+    metalness: 0.08,
     roughness: 0.76,
     envMapIntensity: 0.34,
   });
@@ -7247,20 +7386,20 @@ function buildVelvetSaucerCockpit(
     envMapIntensity: 0.38,
   });
   const goldMat = new THREE.MeshStandardMaterial({
-    color: 0xd0a850,
+    color: 0xe6be5c,
     emissive: 0x5c3c06,
     emissiveIntensity: 0.24,
-    metalness: 0.8,
-    roughness: 0.58,
-    envMapIntensity: 0.32,
+    metalness: 0.90,
+    roughness: 0.30,
+    envMapIntensity: 0.62,
   });
   const eqCapMat = new THREE.MeshStandardMaterial({
     color: 0xdab45c,
     emissive: 0xb88014,
     emissiveIntensity: 0.38,
-    metalness: 0.76,
-    roughness: 0.58,
-    envMapIntensity: 0.32,
+    metalness: 0.88,
+    roughness: 0.32,
+    envMapIntensity: 0.58,
   });
 
   // --- Seamless Curved Velvet & Iridescent Saucer Dash Coaming (ZERO floating ends or gaps!) ---
@@ -7290,6 +7429,7 @@ function buildVelvetSaucerCockpit(
   t2DeckSlab.position.set(0, -0.495, -0.66);
   t2DeckSlab.receiveShadow = true;
   root.add(t2DeckSlab);
+  shared.protectedObjects.add(t2DeckSlab);
 
   // Curved forward bulkhead skirt sealing beneath outerArc down into the continuous saucer cowling
   const t2ForwardSkirt = new THREE.Mesh(
@@ -7317,6 +7457,7 @@ function buildVelvetSaucerCockpit(
   upperRib.receiveShadow = true;
   upperRib.castShadow = true;
   root.add(upperRib);
+  shared.protectedObjects.add(upperRib);
 
   // Lower brushed-chrome inner trim bead flanking the curved deck
   const t2LowerRibCurve = new THREE.CatmullRomCurve3([
@@ -7585,12 +7726,12 @@ function buildVelvetSaucerCockpit(
     };
   };
 
-  const leftGimbal = buildGimbal(-0.275, 0xff3ea5, false);
-  const rightGimbal = buildGimbal(0.275, 0x00f5ff, true);
+  const leftGimbal = buildGimbal(-0.321, 0xff3ea5, false);
+  const rightGimbal = buildGimbal(0.321, 0x00f5ff, true);
 
   // --- Low-Profile Avrocar Rotor-Precession Indicator Pod resting cleanly on Satin-Brass Deck Collar BELOW CRT bezel ---
   const rotorPod = new THREE.Group();
-  rotorPod.position.set(0, -0.362, -0.535);
+  rotorPod.position.set(0, -0.362, -0.430);
   rotorPod.rotation.x = -1.08;
   rotorPod.scale.setScalar(0.78);
   root.add(rotorPod);
@@ -7960,6 +8101,7 @@ function buildVelvetSaucerCockpit(
   const rPos = new THREE.Vector3();
   const lRot = new THREE.Euler();
   const rRot = new THREE.Euler();
+  const palmOffset = new THREE.Vector3();
   const t2TrimPos = new THREE.Vector3(-0.195, -0.256, -0.478);
   const t2TrimRot = new THREE.Euler(-0.34, 0.22, -0.32);
   const handTargets: HandPoseTargets = {
@@ -8034,7 +8176,9 @@ function buildVelvetSaucerCockpit(
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 
-      const yaw = craft.controls.yaw ?? 0;
+      const jet = jetValve(craft);
+      const yaw = jet?.x ?? craft.controls.yaw ?? 0;
+      const pitch = jet?.y ?? craft.controls.pitch;
       const sig = clamp(craft.controls.signature ?? 0, 0, 1);
       const thr = clamp(
         (craft.controls.throttleLever ?? craft.controls.throttle) + (craft.aero.boostLevel ?? 0) * 0.14,
@@ -8045,14 +8189,14 @@ function buildVelvetSaucerCockpit(
 
       // 1. Twin Gimbal Levers + Animated Concentric Radial Vector Rings tilting with Q/E slide!
       leftGimbal.pivot.rotation.z = -yaw * 0.54;
-      leftGimbal.pivot.rotation.x = -(thr - 0.5) * 0.65 - sig * 0.25;
+      leftGimbal.pivot.rotation.x = -(leverTravel(jet, thr) - 0.5) * 0.65 - sig * 0.25;
 
-      rightGimbal.pivot.rotation.x = craft.controls.pitch * 0.48;
+      rightGimbal.pivot.rotation.x = pitch * 0.48;
       rightGimbal.pivot.rotation.z = -craft.controls.roll * 0.54;
 
       // Concentric radial vector rings tilt visibly with Q/E holonomic slide & cant + counter-rotate!
       leftGimbal.vecRingPivot.rotation.z = -yaw * 0.46;
-      leftGimbal.vecRingPivot.rotation.x = -(thr - 0.5) * 0.28 - sig * 0.22;
+      leftGimbal.vecRingPivot.rotation.x = -(leverTravel(jet, thr) - 0.5) * 0.28 - sig * 0.22;
       leftGimbal.rInner.rotation.y += dt * (isGliding ? 0.65 : 2.2 + thr * 3.5);
       leftGimbal.rMid.rotation.y -= dt * (1.8 + Math.abs(yaw) * 4.0);
       leftGimbal.rOuter.rotation.y += dt * 0.9;
@@ -8069,7 +8213,7 @@ function buildVelvetSaucerCockpit(
       }
 
       rightGimbal.vecRingPivot.rotation.z = -craft.controls.roll * 0.38 - yaw * 0.18;
-      rightGimbal.vecRingPivot.rotation.x = craft.controls.pitch * 0.34;
+      rightGimbal.vecRingPivot.rotation.x = pitch * 0.34;
       rightGimbal.rInner.rotation.y -= dt * 2.6;
       rightGimbal.rMid.rotation.y += dt * (1.9 + sig * 4.5);
 
@@ -8259,10 +8403,15 @@ function buildVelvetSaucerCockpit(
       // 5. Pure cockpit-local matrix transform for twin-gimbal IK hands
       leftGimbal.pivot.updateMatrix();
       rightGimbal.pivot.updateMatrix();
-      lPos.set(0, 0.191, 0.053).applyMatrix4(leftGimbal.pivot.matrix);
-      rPos.set(0, 0.191, 0.053).applyMatrix4(rightGimbal.pivot.matrix);
-      lRot.set(leftGimbal.pivot.rotation.x - 0.12, 0.15, leftGimbal.pivot.rotation.z);
-      rRot.set(rightGimbal.pivot.rotation.x - 0.12, -0.15, rightGimbal.pivot.rotation.z);
+      // The palm follows the top of the ball. Approach from outboard,
+      // allowing the fingers to wrap across the far side while the
+      // wrist absorbs the lever angle. The cuff stays below the knuckles.
+      lRot.set(0.10 + leftGimbal.pivot.rotation.x * 0.28, -0.58, leftGimbal.pivot.rotation.z * 0.52);
+      rRot.set(0.10 + rightGimbal.pivot.rotation.x * 0.28, 0.58, rightGimbal.pivot.rotation.z * 0.52);
+      lPos.set(0, 0.195, 0).applyMatrix4(leftGimbal.pivot.matrix);
+      rPos.set(0, 0.195, 0).applyMatrix4(rightGimbal.pivot.matrix);
+      lPos.add(palmOffset.set(0, 0, 0.037).applyEuler(lRot));
+      rPos.add(palmOffset.set(0, 0, 0.037).applyEuler(rRot));
       handTargets.rightThumbFire = fireAnim;
 
       pilotRig.update(handTargets, craft, signals, dt);
@@ -8286,15 +8435,17 @@ function buildStardustCockpit(
   shared: SharedCockpitSystems
 ): ActiveCockpit {
   const { pbr } = shared;
-  const obsidianMat = new THREE.MeshStandardMaterial({
-    color: 0x171426,
+  const obsidianMat = new THREE.MeshPhysicalMaterial({
+    color: 0x110e1c,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0038,
-    metalness: 0.74,
-    roughness: 0.58,
-    envMapIntensity: 0.32,
+    metalness: 0.55,
+    roughness: 0.28,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.18,
+    envMapIntensity: 0.58,
   });
   const t3LeatherMat = new THREE.MeshStandardMaterial({
     color: 0x1f1c2e,
@@ -8307,31 +8458,32 @@ function buildStardustCockpit(
     envMapIntensity: 0.34,
   });
   const goldMat = new THREE.MeshStandardMaterial({
-    color: 0xcba656,
+    color: 0xdfba60,
     map: pbr.brushedAluminum.map,
     roughnessMap: pbr.brushedAluminum.roughnessMap,
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0022,
     emissive: 0x3a2404,
     emissiveIntensity: 0.18,
-    metalness: 0.8,
+    metalness: 0.92,
     roughness: 0.58,
-    envMapIntensity: 0.32,
+    envMapIntensity: 0.64,
   });
   const cyanMat = new THREE.MeshStandardMaterial({
     color: 0x00d8ec,
     emissive: 0x00d8ec,
     emissiveIntensity: 0.48,
-    metalness: 0.72,
-    roughness: 0.58,
-    envMapIntensity: 0.36,
+    metalness: 0.78,
+    roughness: 0.34,
+    envMapIntensity: 0.54,
   });
 
-  // Sculpted beveled obsidian prism lower cowling seated strictly below CRT bottom lip (top <= -0.375!)
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.14, 0.39), obsidianMat);
+  // Upholster the exposed top of the obsidian cowling, below the CRT lip.
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.14, 0.39), t3LeatherMat);
   deck.position.set(0, -0.452, -0.62); // Top = -0.382 <= -0.375!
   deck.receiveShadow = true;
   root.add(deck);
+  shared.protectedObjects.add(deck);
 
   // Stitched dark-leather rolled brow lip curving cleanly along the obsidian deck edge
   const t3BrowCurve = new THREE.CatmullRomCurve3([
@@ -8456,8 +8608,8 @@ function buildStardustCockpit(
     };
   };
 
-  const leftWell = makeGyroWell(-0.28, 0x00f5ff);
-  const rightWell = makeGyroWell(0.28, 0xffd166);
+  const leftWell = makeGyroWell(-0.316, 0x00f5ff);
+  const rightWell = makeGyroWell(0.316, 0xffd166);
 
   // --- Pulsing Harmonic Plasma Filaments connecting Gyro-Orbs directly to Gloves ---
   const FILAMENT_PTS = 10;
@@ -8543,8 +8695,8 @@ function buildStardustCockpit(
   };
 
   // --- Side Holographic Trim Pillar (Left) & Vortex-Charge Pillar (Right) ---
-  // Bespoke 1979 holographic cylindrical instruments: elevated cleanly to y = -0.242 and placed outboard at
-  // x = ±0.435 (totally clear of CWP stalks & magnetic gyro spheres), with machined circular obsidian-gold caps,
+  // The trim scale sits above the moving gyro, with its datum still
+  // visible at full lateral throw. Machined circular obsidian-gold caps,
   // recessed luminous cyan/gold annular bezel rings, translucent sapphire-gold glass (opacity = 0.28),
   // glowing internal graduated scale tick-rings, and active holographic marker discs!
   const pillarCapGeo = new THREE.CylinderGeometry(0.0355, 0.038, 0.012, 20);
@@ -8555,7 +8707,8 @@ function buildStardustCockpit(
   const pillarCrownApertureGeo = new THREE.TorusGeometry(0.0245, 0.0023, 8, 24);
   pillarCrownApertureGeo.rotateX(Math.PI * 0.5);
   const pillarCrownLensGeo = new THREE.CylinderGeometry(0.0225, 0.0225, 0.003, 20);
-  const pillarPedestalStemGeo = new THREE.CylinderGeometry(0.018, 0.024, 0.056, 16);
+  const pillarLift = PILLAR.y + 0.242;
+  const pillarPedestalStemGeo = new THREE.CylinderGeometry(0.018, 0.024, 0.056 + pillarLift, 16);
   const pillarDeckFlangeGeo = new THREE.CylinderGeometry(0.036, 0.042, 0.012, 20);
   const pillarHoloGeo = new THREE.CylinderGeometry(0.0302, 0.0302, 0.146, 20, 1, true);
   const pillarGuardRodGeo = new THREE.CylinderGeometry(0.0014, 0.0014, 0.148, 8);
@@ -8606,13 +8759,13 @@ function buildStardustCockpit(
     bezelMat: THREE.MeshStandardMaterial,
     tickMat: THREE.MeshStandardMaterial
   ) => {
-    // Anchored obsidian-gold pedestal descending solidly into the obsidian deck (world y = -0.382 -> local y = -0.140)
+    // Lengthen the stems as the pillar heads rise. Keep the flanges on the deck.
     const deckFlange = new THREE.Mesh(pillarDeckFlangeGeo, obsidianMat);
-    deckFlange.position.y = -0.138;
+    deckFlange.position.y = -0.138 - pillarLift;
     const deckRim = new THREE.Mesh(pillarOuterRimGeo, goldMat);
-    deckRim.position.y = -0.132;
+    deckRim.position.y = -0.132 - pillarLift;
     const stem = new THREE.Mesh(pillarPedestalStemGeo, obsidianMat);
-    stem.position.y = -0.11;
+    stem.position.y = -0.11 - pillarLift / 2;
 
     // Circular machined obsidian & brushed-gold top/bottom caps (eliminating flat dark-grey hexagons!)
     const baseCap = new THREE.Mesh(pillarCapGeo, obsidianMat);
@@ -8673,9 +8826,9 @@ function buildStardustCockpit(
     }
   };
 
-  // Left: Holographic Trim Pillar (elevated to y = -0.242 & outboard at x = -0.435, clear of CWP & gyro orb!)
+  // Port trim column
   const trimPillar = new THREE.Group();
-  trimPillar.position.set(-0.435, -0.242, -0.625);
+  trimPillar.position.set(-PILLAR.x, PILLAR.y, PILLAR.z);
   trimPillar.rotation.y = 0.36;
   root.add(trimPillar);
 
@@ -8722,9 +8875,9 @@ function buildStardustCockpit(
 
   trimPillar.add(trimHoloShell, trimLevelRing, trimSpinHolo);
 
-  // Right: Holographic Vortex-Charge / Energy Pillar (elevated to y = -0.242 & outboard at x = +0.435!)
+  // Starboard vortex charge
   const vortexPillar = new THREE.Group();
-  vortexPillar.position.set(0.435, -0.242, -0.625);
+  vortexPillar.position.set(PILLAR.x, PILLAR.y, PILLAR.z);
   vortexPillar.rotation.y = -0.36;
   root.add(vortexPillar);
 
@@ -8885,7 +9038,7 @@ function buildStardustCockpit(
 
   // 3D Vortex-Ring Sculptor Capacitor Coils (3 stacked toroidal coils + 4 vertical busbars around vortexPillar!)
   const t3SculptorAnchor = new THREE.Group();
-  t3SculptorAnchor.position.set(0.435, -0.242, -0.625);
+  t3SculptorAnchor.position.set(PILLAR.x, PILLAR.y, PILLAR.z);
   t3SculptorAnchor.rotation.y = -0.36;
   const t3SculptorGroup = new THREE.Group();
   t3SculptorAnchor.add(t3SculptorGroup);
@@ -9034,8 +9187,8 @@ function buildStardustCockpit(
   const rPos = new THREE.Vector3();
   const lRot = new THREE.Euler();
   const rRot = new THREE.Euler();
-  const t3TrimPos = new THREE.Vector3(-0.345, -0.200, -0.53);
-  const t3TrimRot = new THREE.Euler(-0.22, 0.36, -0.25);
+  const t3TrimPos = new THREE.Vector3(-PILLAR.x + 0.041, PILLAR.y - 0.006, PILLAR.z + 0.114);
+  const t3TrimRot = new THREE.Euler(-0.28, 0.36, -0.25);
   const handTargets: HandPoseTargets = {
     leftPos: lPos,
     leftRot: lRot,
@@ -9117,7 +9270,10 @@ function buildStardustCockpit(
         1.14
       );
       const isGliding = thr < 0.04;
-      const yaw = craft.controls.yaw ?? 0;
+      const jet = jetValve(craft);
+      const yaw = jet?.x ?? craft.controls.yaw ?? 0;
+      const pitch = jet?.y ?? craft.controls.pitch;
+      const lever = leverTravel(jet, thr);
       const hoverBob = Math.sin(signals.simTime * 4.5) * 0.011;
       const sigPulse = 1 + sig * 0.22;
 
@@ -9130,19 +9286,15 @@ function buildStardustCockpit(
       leftWell.wellMidRing.rotation.y -= dt * (isGliding ? 0.95 : 2.5 + thr * 3.5);
       leftWell.wellInnerRing.rotation.y += dt * (3.2 + sig * 5.0);
       leftWell.wellMidRing.rotation.z = -yaw * 0.32;
-      leftWell.wellInnerRing.rotation.x = -(thr - 0.5) * 0.28;
+      leftWell.wellInnerRing.rotation.x = -(lever - 0.5) * 0.28;
 
       rightWell.wellOuterRing.rotation.y -= dt * 1.5;
       rightWell.wellMidRing.rotation.y += dt * 2.8;
       rightWell.wellInnerRing.rotation.y -= dt * (3.6 + fireAnim * 6.0);
       rightWell.wellMidRing.rotation.z = -craft.controls.roll * 0.32;
-      rightWell.wellInnerRing.rotation.x = craft.controls.pitch * 0.28;
+      rightWell.wellInnerRing.rotation.x = pitch * 0.28;
 
-      leftWell.orbGroup.position.set(
-        -0.28 + yaw * 0.072,
-        -0.184 + hoverBob + sig * 0.032,
-        -0.42 - thr * 0.095
-      );
+      gyroPosition(leftWell.orbGroup.position, signals.simTime, yaw, lever, sig);
       leftWell.ringA.rotation.y += dt * (isGliding ? 0.9 : 2.6 + thr * 4);
       leftWell.ringB.rotation.z -= dt * (3.1 + sig * 8);
       leftWell.ringC.rotation.x += dt * 2.2;
@@ -9152,9 +9304,9 @@ function buildStardustCockpit(
         : 0.56 + thr * 0.16;
 
       rightWell.orbGroup.position.set(
-        0.28 + craft.controls.roll * 0.082,
-        -0.19 - hoverBob + craft.controls.pitch * 0.03,
-        -0.46 - craft.controls.pitch * 0.052
+        0.316 + craft.controls.roll * 0.082,
+        -0.22 - hoverBob + pitch * 0.062,
+        -0.46 - pitch * 0.052
       );
       rightWell.ringA.rotation.x += dt * (3.4 + fireAnim * 6);
       rightWell.ringB.rotation.y += dt * (4.2 + (craft.controls.resonanceLock ? 4 : 0));
@@ -9162,19 +9314,21 @@ function buildStardustCockpit(
       rightWell.orbGroup.scale.setScalar(1 + fireAnim * 0.18 - (craft.controls.resonanceLock ? 0.06 : 0));
       rightWell.coreMat.emissiveIntensity = clamp(0.48 + fireAnim * 0.28, 0.44, 0.76);
 
-      // 2. Gloved hand targets hovering behind/around the levitating orbs (zero alloc)
+      // 2. Approach the wells from outboard. Maintain a gap from the
+      // swelling field so that the fingers and connecting strands read
+      // separately even when the pilot closes the left hand completely.
       lPos.set(
-        leftWell.orbGroup.position.x - 0.015,
-        leftWell.orbGroup.position.y - 0.008,
-        leftWell.orbGroup.position.z + 0.088
+        leftWell.orbGroup.position.x - 0.098 - sig * 0.018,
+        leftWell.orbGroup.position.y + 0.013,
+        leftWell.orbGroup.position.z + 0.062
       );
       rPos.set(
-        rightWell.orbGroup.position.x + 0.015,
-        rightWell.orbGroup.position.y - 0.008,
-        rightWell.orbGroup.position.z + 0.088
+        rightWell.orbGroup.position.x + 0.098 + fireAnim * 0.012,
+        rightWell.orbGroup.position.y + 0.013,
+        rightWell.orbGroup.position.z + 0.062
       );
-      lRot.set(-0.18, 0.25, -yaw * 0.48);
-      rRot.set(-0.18 + craft.controls.pitch * 0.22, -0.25, -craft.controls.roll * 0.62);
+      lRot.set(0.12 + sig * 0.1, -0.54, -yaw * 0.35);
+      rRot.set(0.12 + pitch * 0.22, 0.54, -craft.controls.roll * 0.43);
       handTargets.leftGrip = 0.24 + sig * 0.48;
       handTargets.rightGrip = 0.24 + (craft.controls.resonanceLock ? 0.48 : 0) + fireAnim * 0.22;
       handTargets.rightThumbFire = fireAnim;
@@ -9358,33 +9512,39 @@ function buildChronosDartCockpit(
 ): ActiveCockpit {
   const { pbr } = shared;
 
-  // Obsidian-titanium prism hull, faceted titanium hoods & emerald-anodized trim (matte anti-glare, zero bloom blowout!)
-  const hullMat = new THREE.MeshStandardMaterial({
-    color: 0x0f1c1a,
+  // Obsidian-titanium prism hull, brushed titanium & anodized emerald-titanium waverider trims
+  const hullMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0d1e1b,
     map: pbr.brushedAluminum.map,
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0042,
-    metalness: 0.78,
-    roughness: 0.85,
-    envMapIntensity: 0.18,
+    metalness: 0.74,
+    roughness: 0.42,
+    clearcoat: 0.38,
+    clearcoatRoughness: 0.28,
+    envMapIntensity: 0.46,
   });
   const brushedTitaniumMat = new THREE.MeshStandardMaterial({
-    color: 0x4b5c58,
+    color: 0x5c726d,
     map: pbr.brushedAluminum.map,
     bumpMap: pbr.brushedAluminum.bumpMap,
     bumpScale: 0.0034,
-    metalness: 0.76,
-    roughness: 0.86,
-    envMapIntensity: 0.18,
+    metalness: 0.84,
+    roughness: 0.38,
+    envMapIntensity: 0.52,
     side: THREE.DoubleSide,
   });
   const darkRecessMat = shared.darkRecessMat;
-  const emeraldTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x32d49a,
+  const emeraldTrimMat = new THREE.MeshPhysicalMaterial({
+    color: 0x38e8a8,
+    emissive: 0x093626,
+    emissiveIntensity: 0.18,
     map: pbr.brushedAluminum.map,
-    metalness: 0.68,
-    roughness: 0.84,
-    envMapIntensity: 0.2,
+    metalness: 0.82,
+    roughness: 0.32,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.56,
   });
   const goldTrimMat = shared.goldTrimMat;
   const cyanEdgeMat = new THREE.MeshStandardMaterial({

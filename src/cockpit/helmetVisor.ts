@@ -1069,7 +1069,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const panel = instruments(signals, craft);
       const gLoad = panel.seat;
       const absG = Math.abs(gLoad);
-      const gExert = clamp((absG - 3.2) / 2.6, 0, 1);
+      const gExert = panel.exertion;
 
       const gSagTarget = clamp((gLoad - 1.0) / 5.0, -0.35, 1.0);
       const inertRate = 1 - Math.exp(-safeDt * 8.5);
@@ -1082,7 +1082,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       yawLagSmooth += (yawTarget - yawLagSmooth) * inertRate;
       pitchLagSmooth += (pitchTarget - pitchLagSmooth) * inertRate;
 
-      // Physiological breathing cadence (synced to pilotPhysiology breathRateHz when available)
+      // Physiological breathing cadence (synced to pilotPhysiology breathRateHz & breathCycle when available)
       const breathHz = clamp(
         finiteOr(envHints?.breathRateHz ?? craft.aero.pilotBreathRateHz, 0.22 + gExert * 0.24),
         0.18,
@@ -1095,8 +1095,12 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
         195
       );
       heartbeatPhase = (heartbeatPhase + safeDt * (heartRateBpm / 60) * Math.PI * 2) % (Math.PI * 2);
-      const breathSwayY = Math.sin(breathPhase) * (0.0012 + gExert * 0.0008);
-      const breathSwayPitch = Math.cos(breathPhase) * (0.0020 + gExert * 0.0012);
+      const hasSimCycle = craft._physiology?.breathCycle !== undefined;
+      const breathSwayY =
+        (hasSimCycle ? panel.breathLift : Math.sin(breathPhase)) * (0.0012 + gExert * 0.0008);
+      const breathSwayPitch =
+        (hasSimCycle ? Math.sin(panel.cycle * Math.PI * 2) : Math.cos(breathPhase)) *
+        (0.0020 + gExert * 0.0012);
 
       // Aerodynamic stall buffet & high-G airframe vibration micro-tremor
       const buffet = panel.air ? clamp(Math.max(craft.aero.buffet ?? 0, craft.controls.stickShaker ?? 0), 0, 1) : 0;
@@ -1155,7 +1159,10 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
         1
       );
       breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 1.8));
-      const rawExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
+      const cycleExhale =
+        panel.cycle > 0.44 ? Math.sin(((panel.cycle - 0.44) / 0.56) * Math.PI) ** 2 : 0;
+      const phaseExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
+      const rawExhale = craft._physiology?.breathCycle !== undefined ? cycleExhale : phaseExhale;
       const fogRate = rawExhale > breathFogSmooth ? 9.5 + breathHz * 4.0 : 2.6 + breathHz * 1.4;
       breathFogSmooth += (rawExhale - breathFogSmooth) * (1 - Math.exp(-safeDt * fogRate));
       const breathExhale = clamp(breathFogSmooth, 0, 1);

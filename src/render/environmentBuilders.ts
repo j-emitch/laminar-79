@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { finishSampling } from './sampling';
+import { coastalPatch } from './coastalPatch';
 import { computeWaterfallWindDeflection } from '../sim/atmosphereDynamics';
 import {
   CLOUD_FIELD_SPAN,
@@ -15,11 +16,12 @@ import { WATER_WAVE_DEPTH_ATTEN_M, getWaterWaveProfile } from '../surface/waterW
 
 export { CLOUD_FIELD_SPAN, CLOUD_WIND_VX, CLOUD_WIND_VZ, getSharedCloudCells, type CloudCellDef };
 
-export const TERRAIN_SPAN = 4200;
+import {
+  WAVE_TIME_GLSL, oceanGravity, packetGLSL, radialClusterCoord, SWELL_GLSL, swellScale, TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z,
+} from '../sim/swell';
+export { TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z };
 export const TERRAIN_SEGMENTS = 256;
-export const WATER_SEGMENTS = 224;
-export const TERRAIN_CENTER_X = 0;
-export const TERRAIN_CENTER_Z = -250;
+
 
 export type SharedCloudCellLike = CloudCellDef;
 
@@ -169,15 +171,6 @@ function packPrimaryCloudCellsUniform(climate: ClimateConfig): THREE.Vector4[] {
     }
   }
   return packed;
-}
-
-/**
- * Nonlinear radial-clustered grid mapping in [-1, 1] -> [-1, 1]:
- * concentrates ~5.5-7m vertex detail across the central canyon, waterfall alcoves,
- * sea-cliffs, and barchan dunes while spanning ±2100m cleanly to the horizon.
- */
-function radialClusterCoord(u: number): number {
-  return u * (0.38 + 0.62 * u * u);
 }
 
 /**
@@ -2261,10 +2254,12 @@ export function buildHyperRealTerrain(
   mesh.castShadow = true;
   mesh.receiveShadow = true;
 
+  const followShore = coastalPatch(terrain, mesh, disposables);
   return {
     mesh,
     uniforms,
     update(simTime, playerPos, playerAgl, groundEffect): void {
+      followShore?.(playerPos);
       uniforms.uTime.value = simTime;
       (uniforms.uPlayerPos.value as THREE.Vector3).set(playerPos.x, playerPos.y, playerPos.z);
       uniforms.uPlayerAgl.value = playerAgl;
@@ -2304,6 +2299,7 @@ export function* waterSteps(
   const halfSpan = TERRAIN_SPAN * 0.5;
 
   const positions = new Float32Array(vertCount * 3);
+  const scales = new Float32Array(vertCount);
   const signedDepths = new Float32Array(vertCount);
   const shoreDists = new Float32Array(vertCount);
   const riverMasks = new Float32Array(vertCount);
@@ -2343,6 +2339,7 @@ export function* waterSteps(
       positions[i3 + 1] = waterY;
       positions[i3 + 2] = wz;
 
+      scales[idx] = swellScale(terrain, wx, wz, depth, rm);
       signedDepths[idx] = depth;
       shoreDists[idx] = depth <= 0.35 ? 0 : 140;
       riverMasks[idx] = rm;
@@ -2420,6 +2417,7 @@ export function* waterSteps(
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aSwell', new THREE.BufferAttribute(scales, 1));
   geo.setAttribute('aSignedDepth', new THREE.BufferAttribute(signedDepths, 1));
   geo.setAttribute('aShoreDist', new THREE.BufferAttribute(shoreDists, 1));
   geo.setAttribute('aRiverMask', new THREE.BufferAttribute(riverMasks, 1));
@@ -2438,23 +2436,14 @@ export function buildHyperRealWater(
   if (!geo) return null;
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
   const hazeDensity = resolveHazeDensity(climate);
-  const waveProfile = getWaterWaveProfile(terrain.config.biome);
-  const waveDirKAmp = Array.from({ length: 4 }, (_, i) => {
-    const c = waveProfile.components[i];
-    return c ? new THREE.Vector4(c.dirX, c.dirZ, c.k, c.amp) : new THREE.Vector4(1, 0, 0, 0);
-  });
-  const waveOmegaPhase = Array.from({ length: 4 }, (_, i) => {
-    const c = waveProfile.components[i];
-    return c ? new THREE.Vector2(c.omega, c.phaseOffset) : new THREE.Vector2(0, 0);
-  });
+  const useOceanSwell =
+    terrain.config.biome === 'saturnia_spires' || terrain.config.biome === 'orrery_lab';
+  const gravity = oceanGravity(terrain);
 
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uWaterLevel: { value: waterY },
     uHasOcean: { value: climate.hasOcean ? 1.0 : 0.0 },
-    uWaveDepthAttenM: { value: WATER_WAVE_DEPTH_ATTEN_M },
-    uWaveDirKAmp: { value: waveDirKAmp },
-    uWaveOmegaPhase: { value: waveOmegaPhase },
     uWaterDeep: { value: new THREE.Color(climate.waterDeepHex) },
     uWaterShallow: { value: new THREE.Color(climate.waterShallowHex) },
     uSunDir: { value: new THREE.Vector3(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z).normalize() },
@@ -2485,12 +2474,113 @@ export function buildHyperRealWater(
     uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
   };
 
-  const mat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: true,
-    fog: false,
-    uniforms,
-    vertexShader: /* glsl */ `
+  if (!useOceanSwell) {
+    const waveProfile = getWaterWaveProfile(terrain.config.biome);
+    const waveDirKAmp = Array.from({ length: 4 }, (_, i) => {
+      const c = waveProfile.components[i];
+      return c ? new THREE.Vector4(c.dirX, c.dirZ, c.k, c.amp) : new THREE.Vector4(1, 0, 0, 0);
+    });
+    const waveOmegaPhase = Array.from({ length: 4 }, (_, i) => {
+      const c = waveProfile.components[i];
+      return c ? new THREE.Vector2(c.omega, c.phaseOffset) : new THREE.Vector2(0, 0);
+    });
+    uniforms.uWaveDepthAttenM = { value: WATER_WAVE_DEPTH_ATTEN_M };
+    uniforms.uWaveDirKAmp = { value: waveDirKAmp };
+    uniforms.uWaveOmegaPhase = { value: waveOmegaPhase };
+  }
+
+  const waveVertexShader = useOceanSwell
+    ? /* glsl */ `
+      attribute float aSwell;
+      attribute float aSignedDepth;
+      attribute float aShoreDist;
+      attribute float aRiverMask;
+      attribute vec2 aFlowDir;
+
+      uniform float uHasOcean;
+      uniform vec2 uMeshCenterXZ;
+
+      varying vec3 vWorldPos;
+      varying vec3 vWaveNormal;
+      varying float vSignedDepth;
+      varying float vShoreDist;
+      varying float vRiverMask;
+      varying vec2 vFlowDir;
+      varying float vWaveCrest;
+      varying float vWaveTrough;
+      varying float vWaveHeight;
+
+      void addGerstner(
+        vec2 p,
+        vec2 dir,
+        float steepness,
+        float wavelength,
+        float speed,
+        float ampScale,
+        inout vec3 disp,
+        inout vec3 tangent,
+        inout vec3 binormal
+      ) {
+        float k = 6.2831853 / wavelength;
+        float c = sqrt(${gravity} / k) * speed;
+        vec2 d = normalize(dir);
+        float f = k * (dot(d, p) - c * ${WAVE_TIME_GLSL});
+        float a = (steepness / k) * ampScale;
+
+        float cosF = cos(f);
+        float sinF = sin(f);
+        disp.x += d.x * (a * cosF);
+        disp.y += a * sinF;
+        disp.z += d.y * (a * cosF);
+
+        float wa = k * a;
+        tangent += vec3(
+          -d.x * d.x * (wa * sinF),
+          d.x * (wa * cosF),
+          -d.x * d.y * (wa * sinF)
+        );
+        binormal += vec3(
+          -d.x * d.y * (wa * sinF),
+          d.y * (wa * cosF),
+          -d.y * d.y * (wa * sinF)
+        );
+      }
+
+      void main() {
+        vec3 pos = position;
+        float oceanWeight = uHasOcean * (1.0 - smoothstep(0.25, 0.75, aRiverMask));
+        // Keep exact swell displacement within 2.4 km of focus/craft for hull contact parity;
+        // fade far-horizon outer rim waves past Nyquist.
+        float meshDist = length(pos.xz - uMeshCenterXZ);
+        float swellDistFade = 1.0 - smoothstep(2400.0, 4200.0, meshDist);
+        float waveScale = aSwell * swellDistFade * ${packetGLSL(gravity)};
+
+        vec3 disp = vec3(0.0);
+        vec3 tangent = vec3(1.0, 0.0, 0.0);
+        vec3 binormal = vec3(0.0, 0.0, 1.0);
+
+        if (aSwell > 0.005) {
+          ${SWELL_GLSL}
+        }
+
+        pos += disp;
+        vec3 N = normalize(cross(binormal, tangent));
+
+        vec4 wp = modelMatrix * vec4(pos, 1.0);
+        vWorldPos = wp.xyz;
+        vWaveNormal = N;
+        vSignedDepth = aSignedDepth;
+        vShoreDist = aShoreDist;
+        vRiverMask = aRiverMask;
+        vFlowDir = aFlowDir;
+        vWaveCrest = clamp(disp.y * 0.62 + (1.0 - N.y) * 2.5, 0.0, 1.0) * oceanWeight;
+        vWaveTrough = clamp(-disp.y * 0.48, 0.0, 1.0) * oceanWeight;
+        vWaveHeight = disp.y * oceanWeight;
+
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `
+    : /* glsl */ `
       attribute float aSignedDepth;
       attribute float aShoreDist;
       attribute float aRiverMask;
@@ -2585,7 +2675,14 @@ export function buildHyperRealWater(
 
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
-    `,
+    `;
+
+  const mat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: true,
+    fog: false,
+    uniforms,
+    vertexShader: waveVertexShader,
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform float uWaterLevel;
@@ -2637,8 +2734,11 @@ export function buildHyperRealWater(
         const vec2 WIND_AXIS = vec2(0.841178, 0.540758);
         const vec2 WIND_CROSS = vec2(-0.540758, 0.841178);
 
-        // Mask cleanly where dry terrain rises above water level
-        if (vSignedDepth < -0.08) discard;
+        // In open water the opaque land depth test traces the cliff.
+        // Interpolating the old dry mask across a displaced triangle
+        // can remove an entire channel of deep water. Keep inland banks.
+        float seaCoverage = uHasOcean * (1.0 - smoothstep(0.25, 0.75, vRiverMask));
+        if (seaCoverage <= 0.0 && vSignedDepth < -0.08) discard;
 
         vec3 toCam = cameraPosition - vWorldPos;
         float distToCam = length(toCam);
@@ -2945,7 +3045,8 @@ export function buildHyperRealWater(
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
         col = mix(clampedWater, mix(midAerialTint, skyHaze, smoothstep(0.28, 0.94, totalHaze)), totalHaze);
 
-        float baseAlpha = smoothstep(-0.08, 0.55, vSignedDepth) * mix(0.84, 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
+        float coverage = max(seaCoverage, smoothstep(-0.08, 0.55, vSignedDepth));
+        float baseAlpha = coverage * mix(0.84, 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
         float alpha = mix(baseAlpha, 1.0, edgeMelt);
         gl_FragColor = vec4(col, alpha);
       }

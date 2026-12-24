@@ -116,6 +116,14 @@ function stepAxis(current: number, target: number, dt: number, tauAttack: number
   return Math.abs(next) < 1e-4 && target === 0 ? 0 : clamp(next, -1, 1);
 }
 
+/** Spool from the current drive output towards a fixed lever setting. */
+export function spoolThrottle(throttle: number, lever: number, dt: number): number {
+  const tau = lever >= throttle ? 0.22 : 0.34;
+  const alpha = dt > 0 ? 1 - Math.exp(-dt / tau) : 1;
+  const next = clamp(throttle + (lever - throttle) * alpha, 0, 1);
+  return lever <= 1e-4 && next < 1e-4 ? 0 : next;
+}
+
 /**
  * Shared Keyboard -> Continuous Control Law.
  * Used identically by both the human player and AI virtual key-presses
@@ -144,6 +152,7 @@ export function updateControlLaw(
   const qRateScale = 1 - qStiffness * (tier === 'chronos_dart' ? 0.16 : 0.24);
 
   const pitchTarget = (raw.pitchUp ? 1 : 0) - (raw.pitchDown ? 1 : 0);
+  state.pitchCommand = pitchTarget;
   const rollTarget = (raw.rollRight ? 1 : 0) - (raw.rollLeft ? 1 : 0);
   const yawTarget = (raw.yawRight ? 1 : 0) - (raw.yawLeft ? 1 : 0);
 
@@ -153,8 +162,16 @@ export function updateControlLaw(
   const prevRawPitch = typeof state._rawPitch === 'number' && Number.isFinite(state._rawPitch) ? state._rawPitch : state.pitch;
   const prevRawRoll = typeof state._rawRoll === 'number' && Number.isFinite(state._rawRoll) ? state._rawRoll : state.roll;
   const prevRawYaw = typeof state._rawYaw === 'number' && Number.isFinite(state._rawYaw) ? state._rawYaw : state.yaw;
-  state._rawPitch = stepAxis(prevRawPitch, pitchTarget, safeDt, effAttack, tuning.tauRelease);
-  state._rawRoll = stepAxis(prevRawRoll, rollTarget, safeDt, effAttack, tuning.tauRelease);
+  // A mechanical short throw precedes the spring, pressure stiffness and
+  // nonlinear linkage. Release timing and all steering remain manual.
+  if (tier === 'stardust') {
+    state.shortThrow = Boolean(raw.finePitch || raw.fineRoll);
+    state.meteredPitch = Boolean(raw.meteredPitch);
+  }
+  const pitchTravel = tier === 'stardust' && raw.finePitch ? 0.4 : 1;
+  const rollTravel = tier === 'stardust' && raw.fineRoll ? 0.56 : 1;
+  state._rawPitch = stepAxis(prevRawPitch, pitchTarget * pitchTravel, safeDt, effAttack, tuning.tauRelease);
+  state._rawRoll = stepAxis(prevRawRoll, rollTarget * rollTravel, safeDt, effAttack, tuning.tauRelease);
   state._rawYaw = stepAxis(prevRawYaw, yawTarget, safeDt, effAttack * 1.1, tuning.tauRelease * 1.1);
   state.pitch = shapeControlAxis(state._rawPitch);
   state.roll = shapeControlAxis(state._rawRoll);
@@ -180,12 +197,7 @@ export function updateControlLaw(
     }
     state.throttleLever = lever;
 
-    const spoolTau = lever >= safeCurThrottle ? 0.22 : 0.34;
-    const spoolAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt / spoolTau) : 1;
-    state.throttle = clamp(safeCurThrottle + (lever - safeCurThrottle) * spoolAlpha, 0, 1);
-    if (lever <= 1e-4 && state.throttle < 1e-4) {
-      state.throttle = 0;
-    }
+    state.throttle = spoolThrottle(safeCurThrottle, lever, safeDt);
   } else {
     if (raw.throttleDown || raw.throttleCut) {
       const cutAlpha = 1 - Math.exp(-safeDt / 0.14);
@@ -262,6 +274,10 @@ export function updateControlLaw(
     }
   }
 
+  // Keep the last direction during a held third stroke and pauses within
+  // a salute. Once the completed stroke is released, either wing can lead
+  // a fresh signal, even if the first gesture was too shallow to be seen.
+  if (rollTarget === 0 && state._saluteSeq === 0) state._lastRollDir = 0;
   if (rollTarget !== 0 && rollTarget !== state._lastRollDir) {
     if (state._saluteSeq === 0) {
       state._saluteSeq = 1;

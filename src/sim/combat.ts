@@ -35,7 +35,8 @@ export function stepCombatAndHonor(
   dt: number,
   simTime: number,
   recentDiscHits: Array<{ ownerId: string; target: AircraftState; wasTargetStalled: boolean }>,
-  honorCooldowns: Map<string, number>
+  honorCooldowns: Map<string, number>,
+  salute: boolean
 ): CombatStepOutcome {
   const newHonorEvents: HonorEvent[] = [];
   let playerHitConfirmed = false;
@@ -68,7 +69,7 @@ export function stepCombatAndHonor(
   }
 
   // 2. Physical Wing-Rock Salute Detection (rapid A-D-A)
-  if (player && player.controls.wingRockSalutePulse && !honorCooldowns.has('salute')) {
+  if (player && salute && !honorCooldowns.has('salute')) {
     encounter.saluteAcknowledged = true;
     recordHonor(
       encounter,
@@ -76,7 +77,7 @@ export function stepCombatAndHonor(
       simTime,
       'wing_rock_salute',
       +12,
-      'Wing-Rock Salute accepted by The Chorus (+12 Honor)'
+      'Wing-Rock Salute accepted by Laminar Wing (+12 Honor)'
     );
     honorCooldowns.set('salute', 8.0);
   }

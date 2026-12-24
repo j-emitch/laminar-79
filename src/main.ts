@@ -1,3 +1,13 @@
+import { glideStops } from './sim/soaring';
+import { HALF_SWELL_SECONDS } from './sim/surf';
+import { crewApproach, positionCrew, prepareCrew } from './campaign/crewLaunch';
+import { recordLoad } from './cockpit/loadHistory';
+import { crewSwitchAvailable, hasContact, pressCrewSwitch } from './cockpit/formationScope';
+import { ChorusFlight, chorusInputs, chorusStep, interruptChorus } from './sim/chorus';
+import { crewCard, showCrewCard } from './campaign/crewCard';
+import { bindReplay, chorusBoard } from './campaign/chorusBoard';
+import { launchRescue, reportJourney } from './campaign/rescue';
+import { mayRetry } from './campaign/rescueLog';
 import './style.css';
 import { instruments, mediumReport } from './cockpit/flightInstruments';
 import * as THREE from 'three';
@@ -12,6 +22,9 @@ import {
   updateDossierPeaks,
   type PlayerDossier,
 } from './ai/dossier';
+import { trimReach } from './cockpit/trimReach';
+import { jetControls, jetValve, leverTravel, sampleFlapLatch } from './cockpit/jetValve';
+import { CORE_HALF_SIZE, gyroPosition, PILLAR } from './cockpit/stardust';
 import { JevCortexClient } from './ai/jevClient';
 import { computeAiVirtualKeys } from './ai/maneuvers';
 import { DiscoSynthAudio, type FlightAcousticsContext } from './audio/discoSynth';
@@ -491,6 +504,11 @@ class LaminarApp {
   private readonly windDirScratch: Vec3 = { x: 0, y: 0, z: -1 };
   private readonly hotspotsByTier: Record<CraftTierId, CockpitHotspotBox[]>;
   private readonly t1FlapHotspot: CockpitHotspotBox;
+  private readonly t3Gyro = hotspotFromSpec({
+    id: 'throttle',
+    center: [-0.316, -0.22, -0.42],
+    halfSize: [CORE_HALF_SIZE[0], CORE_HALF_SIZE[1], CORE_HALF_SIZE[2]],
+  });
   private readonly rayOriginScratch = new THREE.Vector3();
   private readonly rayDirScratch = new THREE.Vector3();
   private readonly rayLocalOrigScratch = new THREE.Vector3();
@@ -625,6 +643,26 @@ class LaminarApp {
     for (const tier of CRAFT_TIER_IDS) {
       hotspotsByTier[tier] = getHotspotSpecsForTier(tier).map(hotspotFromSpec);
     }
+    hotspotsByTier.stardust = hotspotsByTier.stardust.map((box) => {
+      if (box.id === 'throttle') return this.t3Gyro;
+      if (box.id === 'trim') {
+        return hotspotFromSpec({
+          id: 'trim',
+          center: [-PILLAR.x, PILLAR.y, PILLAR.z],
+          halfSize: [0.038, 0.086, 0.03],
+          rotY: 0.36,
+        });
+      }
+      if (box.id === 'flap') {
+        return hotspotFromSpec({
+          id: 'flap',
+          center: [PILLAR.x, PILLAR.y, PILLAR.z],
+          halfSize: [0.038, 0.086, 0.03],
+          rotY: -0.36,
+        });
+      }
+      return box;
+    });
     const t1FlapHotspot =
       hotspotsByTier.sol_drifter.find((box) => box.id === 'flap') ??
       hotspotFromSpec({
@@ -717,7 +755,16 @@ class LaminarApp {
 
         if (isEditableTarget) return;
 
-        if (!e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const pilotForKeys = this.sim.getPlayer();
+        const liftSchoolDetentsActive =
+          this.sim.getVehicleMode() === 'aircraft' &&
+          !this.orchestrator.state.active &&
+          !this.jetsAvailable() &&
+          Boolean(
+            glideStops(pilotForKeys?.flight?.world, pilotForKeys?.flight?.chorus, pilotForKeys?.tier)
+          );
+        const speederKeyAllowed = !liftSchoolDetentsActive || e.altKey;
+        if (!e.repeat && !e.ctrlKey && !e.metaKey && speederKeyAllowed) {
           if (e.code === 'KeyO') {
             e.preventDefault();
             e.stopPropagation();
@@ -782,15 +829,22 @@ class LaminarApp {
         }
 
         if (e.code === 'KeyY' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
+          if (this.relaunchChorus()) return;
           if (retryApproach(this.sim, this.flightJudge)) {
             // The cue can stay unchanged while the bearing moves hundreds of metres.
-            this.hud.clearRadio();
+            this.hud.clearRadio?.();
             this.clearFlightInput();
             this.cruiseThrottleActive = this.flapLatchActive = false;
           }
           return;
         }
 
+        if (e.code === 'Backquote' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !this.paused) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.performRearMirrorTailCheck();
+          return;
+        }
         if (e.code === 'KeyR' && !e.repeat) {
           e.preventDefault();
           e.stopPropagation();
@@ -1138,6 +1192,10 @@ class LaminarApp {
       this.inActiveSession = true;
       this.openedHangarFromLanding = false;
       this.landingScreen?.hide();
+      if (this.relaunchChorus()) {
+        this.closeHangarAndFly();
+        return;
+      }
       if (this.sim.survey) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
       else this.loadEncounter(this.currentEncounter, false);
       this.closeHangarAndFly();
@@ -1278,6 +1336,13 @@ class LaminarApp {
     }
   }
 
+  private syncCrewCard(): void {
+    const player = this.sim.getPlayer();
+    const f = player?.flight;
+    showCrewCard(this.kneeboardEl, player && f?.chorus
+      ? crewCard(f.world, f.chorus, player.tier, this.invertPitch) : undefined);
+  }
+
   private setKneeboardOpen(open: boolean): void {
     const wasOpen = this.kneeboardOpen;
     this.kneeboardOpen = open;
@@ -1295,6 +1360,7 @@ class LaminarApp {
             : null;
       }
       const { down, up, downArrow, upArrow } = pitchKeys(this.invertPitch);
+      this.syncCrewCard();
       this.kneeboardEl.querySelector('[data-pitch-keys]')!.textContent = `${down} / ${up} (${downArrow}/${upArrow})`;
       this.kneeboardEl.querySelector('[data-pitch-down]')!.textContent = `[${down}]`;
       this.clearHoverState();
@@ -1324,7 +1390,7 @@ class LaminarApp {
   }
 
   private transmitRadioBark(text: string, durationSec = 5.2, withSquelch = true): void {
-    this.hud.showRadioBark(text, durationSec, withSquelch);
+    this.hud.showRadioBark(text, durationSec, withSquelch, this.sim.getPlayer()?.flight);
   }
 
   private flushDirtyDossierPeaks(): void {
@@ -1415,7 +1481,37 @@ class LaminarApp {
     this.loadEncounter(this.currentEncounter, true);
   }
 
-  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false): void {
+  private relaunchChorus(): boolean {
+    const current = this.sim.getPlayer()?.flight?.chorus;
+    if (!current) return false;
+    if (!mayRetry(this.sim.aircraft)) {
+      this.transmitRadioBark('Crew recovering · relaunch checkpoint in Missions', 4);
+      return true;
+    }
+    const log = this.dossier.chorus;
+    const next = current.mode === 'practice' ? new ChorusFlight('practice', current.start) :
+      launchRescue(this.dossier.chart, { ...log, [current.mode]: current.journey?.stamps ?? [] }, current.mode);
+    if (next) {
+      next.glide.exercise = current.glide.exercise;
+      next.glide.jet = current.glide.jet;
+      next.glide.preferFine = current.glide.preferFine;
+      next.surf = current.surf;
+      next.openWater = current.openWater;
+      next.lyraChallenge = current.lyraChallenge;
+      if (current.crewMemory) next.crewMemory = { ...current.crewMemory };
+      if (next.journey && current.journey) next.journey.coastalApproach = current.journey.coastalApproach;
+      const pureFlow = this.sim.encounter.hudDisabledPureFlow;
+      this.loadEncounter(region(next.start), false, true, next, this.sim.aircraft);
+      this.sim.encounter.hudDisabledPureFlow = pureFlow;
+    }
+    return true;
+  }
+
+  private loadEncounter(enc: EncounterDefinition, keepPaused: boolean, expedition = false, chorus?: ChorusFlight, retry?: AircraftState[]): void {
+    const active = retry?.find(a => a.isPlayer);
+    const approach = crewApproach(enc, chorus, this.nextTier, active);
+    const playerTier = approach.playerTier;
+    enc = approach.enc;
     this.lastManeuverSampleTime = 0;
     this.currentEncounter = enc;
     this.outcomeHandled = false;
@@ -1443,14 +1539,13 @@ class LaminarApp {
     this.debriefBanner.hidden = true;
     this.jev.resetForEncounter();
 
-    const playerTier = this.nextTier;
     const spawns: CraftSpawnConfig[] = [
       {
         id: 'player',
         name: 'Operator',
         isPlayer: true,
         tier: playerTier,
-        upgrades: this.dossier.upgrades,
+        upgrades: active?.upgrades ?? this.dossier.upgrades,
         pos: enc.playerSpawnPos,
         vel: enc.playerSpawnVel,
         harmony: 100,
@@ -1475,6 +1570,7 @@ class LaminarApp {
       })),
     ];
 
+    if (chorus) positionCrew(enc, chorus, spawns);
     const extEnc = enc as ExtendedEncounterDef;
     const initParams: Parameters<FluidSimEngine['initWorld']>[0] & {
       terrainConfig?: Partial<TerrainConfig>;
@@ -1496,9 +1592,13 @@ class LaminarApp {
       ...(extEnc.planetarySystem ? { planetarySystem: extEnc.planetarySystem } : {}),
       ...(extEnc.climateConfig ? { climateConfig: extEnc.climateConfig } : {}),
     };
+    if (chorus?.surf === 'trough' && chorus.mode === 'practice') {
+      initParams.practiceTick = Math.round(HALF_SWELL_SECONDS / FIXED_DT);
+    }
     this.sim.initWorld(initParams);
     const launched = this.sim.getPlayer();
-    if (launched) hydrateChart(launched, enc.id, this.dossier);
+    if (launched) hydrateChart(launched, enc.id, this.dossier).chorus = chorus;
+    if (chorus) prepareCrew(this.sim, chorus, retry);
     this.presentWorld(enc, keepPaused);
     this.paused = keepPaused;
     this.renderDialogUI();
@@ -1529,6 +1629,7 @@ class LaminarApp {
     const showingLandingShowcase =
       !this.inActiveSession &&
       (Boolean(this.landingScreen?.isVisible()) || this.dialog.open);
+    if (this.kneeboardOpen) this.syncCrewCard();
     this.renderer.setCockpitTier(player.tier);
     this.renderer.syncEncounterWorld(this.sim);
     if (showingLandingShowcase) {
@@ -1561,6 +1662,9 @@ class LaminarApp {
 
     if (f.expedition) {
       this.lastTutorialStep = -1;
+      // The live drift cue tracks spool-down, separation and the coast.
+      // Do not cover it with a fixed-duration descent report on arrival.
+      if (f.world === 'roche_slingshot' && f.chorus?.journey?.awaitingDrift) return;
       if (this.sim.passage.inbound) this.hud.showRequestedReport(expeditionVector(this.sim), 6, !keepPaused);
       else this.transmitRadioBark(expeditionVector(this.sim), 6, !keepPaused);
       return;
@@ -2432,11 +2536,18 @@ class LaminarApp {
     }
   }
 
+  private jetsAvailable(): boolean {
+    return jetControls(this.sim.getPlayer());
+  }
+
   private samplePlayerRawKeys(untilMs: number): RawKeyState {
-    const raw = this.flightKeys.sample(untilMs, this.invertPitch);
+    const jets = this.jetsAvailable();
+    const pilot = this.sim.getPlayer();
+    const c = pilot?.flight?.chorus;
+    const detents = jets ? undefined : glideStops(pilot?.flight?.world, c, pilot?.tier);
+    const raw = this.flightKeys.sample(untilMs, this.invertPitch, jets, detents);
     if (raw.throttleUp || raw.throttleDown || raw.throttleCut) this.cruiseThrottleActive = false;
-    if (raw.signature) this.flapLatchActive = false;
-    raw.signature ||= this.flapLatchActive;
+    this.flapLatchActive = sampleFlapLatch(pilot, raw, this.flapLatchActive);
     raw.toggleAntiIce ||= this.pendingAntiIceToggle;
     raw.cycleFlightLaw ||= this.pendingCycleFlightLaw;
     raw.trimUp ||= this.wheelTrimTimer > 0 && this.wheelTrimDir > 0;
@@ -2493,12 +2604,13 @@ class LaminarApp {
 
     if (!this.paused) {
       const backlog = this.accumulator + elapsed;
-      this.accumulator = this.flightKeys.retainBacklog(backlog, nowMs);
+      this.accumulator = this.flightKeys.retainBacklog(backlog, nowMs, this.jetsAvailable());
       if (this.accumulator < backlog) {
         // An omitted interval cannot prove a continuous load or a timely release.
         const player = this.sim.getPlayer();
         if (player?._propulsion) resetCarve(player._propulsion);
         if (player?.flight) player.flight.carve = 'ready';
+        if (player) interruptChorus(player);
       }
       // Finish the departure frame with its own signals. Build exactly once,
       // before the first destination tick, even on displays faster than physics.
@@ -2574,8 +2686,8 @@ class LaminarApp {
           });
         }
 
+        if (player?.flight?.chorus) chorusInputs(this.sim, inputs);
         const stepSig = this.sim.step(inputs, FIXED_DT);
-
         if (this.orchestrator.state.active) {
           const completed = this.orchestrator.step(FIXED_DT, this.sim.simTime);
           if (completed !== null) {
@@ -2607,7 +2719,10 @@ class LaminarApp {
         }
 
         if (player && inAircraftTick) {
-          this.flightJudge.step(player, stepSig);
+          recordLoad(player, stepSig.simTime);
+          trimReach(player, stepSig.simTime);
+          if (player.flight?.chorus) chorusStep(this.sim, stepSig);
+          else this.flightJudge.step(player, stepSig);
           if (updateDossierPeaks(this.dossier, player)) {
             this.dossierPeaksDirty = true;
           }
@@ -2763,8 +2878,15 @@ class LaminarApp {
         0,
         1.14
       );
-      const handleZ = -0.365 - thr * 0.175;
+      const jet = jetValve(player);
+      const lever = leverTravel(jet, thr);
+      const handleZ = -0.365 - lever * 0.175;
       this.t1FlapHotspot.center.set(-0.326, -0.244, handleZ - 0.032);
+
+      if (player.tier === 'stardust') {
+        gyroPosition(this.t3Gyro.center, this.lastSignals.simTime, jet?.x ?? player.controls.yaw, lever,
+          clamp(player.controls.signature ?? 0, 0, 1));
+      }
 
       const fv = player.flowSample?.velocity;
       if (fv) {
@@ -2792,11 +2914,14 @@ class LaminarApp {
     this.crtTacticalCtx.surfaceGravity = extSim.gravity?.system.surfaceGravity ?? STANDARD_GRAVITY;
     this.crtTacticalCtx.planetName =
       this.sim.encounter.planetName ?? extSim.gravity?.system.planetName ?? 'AURELIA-79';
+    this.crtTacticalCtx.bearing = this.hud.formationBearing?.(this.sim) ?? '';
+    this.crtTacticalCtx.story = this.sim.encounter.hudDisabledPureFlow
+      ? (this.hud.transmissionLine?.(player?.flight) ?? '') : '';
     this.crtTacticalCtx.report = this.sim.encounter.hudDisabledPureFlow
-      ? this.hud.cockpitReport(player?.flight) : undefined;
+      ? this.hud.cockpitReport?.(player?.flight) : undefined;
     this.crtTacticalCtx.biteTestRemaining = this.biteTestRemaining;
     this.crtTacticalCtx.cruiseThrottleActive = this.cruiseThrottleActive;
-    this.crtTacticalCtx.flapLatchActive = this.flapLatchActive;
+    this.crtTacticalCtx.flapLatchActive = this.flapLatchActive && !jetControls(player);
     setGlobalCrtTacticalContext(this.crtTacticalCtx);
   }
 
@@ -2833,6 +2958,15 @@ class LaminarApp {
     const player = this.sim.getPlayer();
     if (!player) return;
 
+    if (hasContact(player.flight?.chorus)) {
+      const panel = instruments(this.lastSignals, player);
+      if (crewSwitchAvailable(panel)) {
+        pressCrewSwitch(player.flight, this.sim.simTime, 'R');
+        this.playCockpitFoley('latch');
+        this.hud.requestFormationBearing(player.flight);
+      }
+      return;
+    }
     if (flightOf(player).expedition) {
       this.hud.showRequestedReport(expeditionVector(this.sim), 6, true, player.flight);
       return;
@@ -2961,7 +3095,7 @@ class LaminarApp {
         ? 'Wing ice building — descend to warm air & hold α < 11°.'
         : 'Optimal glide trim +4.5° α.';
 
-    const advisory = `CHORUS TAC-NAV: "${parts.join(' ')}${targetClause} ${glideHint}"`;
+    const advisory = `WING TAC-NAV: "${parts.join(' ')}${targetClause} ${glideHint}"`;
     this.hud.showRequestedReport(advisory, 6.4, true, player.flight);
   }
 
@@ -2982,8 +3116,16 @@ class LaminarApp {
 
   private performRearMirrorTailCheck(): void {
     const player = this.sim.getPlayer();
-    if (!player) return;
+    if (!player || !crewSwitchAvailable(instruments(this.lastSignals, player))) return;
     this.playCockpitFoley('crt');
+    const c = player.flight?.chorus;
+    if (c && player.flight) {
+      pressCrewSwitch(player.flight, this.sim.simTime, 'U');
+      this.hud.clearRadio?.();
+      if (getGlobalCrtMode() !== 'aero' || showingPolar()) setGlobalCrtMode('aero');
+      if (!hasContact(c)) this.transmitRadioBark('VELVET-01 · NO CONTACT', 1.5);
+      return;
+    }
 
     const axes = bodyAxes(player.quat);
     const fLen = Math.hypot(axes.forward.x, axes.forward.z);
@@ -3177,6 +3319,9 @@ class LaminarApp {
         this.pendingTrimReset = true;
         break;
       case 'throttle': {
+        // A click on the spring-loaded valve must not move the
+        // disengaged main-drive lever behind the pilot's back.
+        if (jetValve(player)) break;
         const curLever = player?.controls.throttleLever ?? player?.controls.throttle ?? 0;
         const nextLever = curLever < 0.45 ? 0.65 : curLever < 0.8 ? 0.85 : 0.0;
         if (player) {
@@ -3194,6 +3339,7 @@ class LaminarApp {
         break;
       }
       case 'flap': {
+        if (jetControls(player)) break;
         this.flapLatchActive = !this.flapLatchActive;
         // Immediate tactile toggle detent; DiscoSynthAudio.update() fires the synchronized cabinBus
         // hydraulic/pneumatic flap actuation whoosh + lock thump on the exact WebAudio clock next tick!
@@ -3360,7 +3506,9 @@ class LaminarApp {
           break;
         }
         case 'vhf':
-          text = 'COCKPIT // [VHF 243.0 RADIO] CLICK OR [R]: REQUEST LIFT, LANDMARK & WEATHER VECTOR';
+          text = hasContact(player?.flight?.chorus)
+            ? 'VHF 243 · [R] OR CLICK FOR LIVE WINGMAN BEARING AND ORBITAL PREDICTION'
+            : 'COCKPIT // [VHF 243.0 RADIO] CLICK OR [R]: REQUEST LIFT, LANDMARK & WEATHER VECTOR';
           break;
         case 'cwp_left':
         case 'cwp_right':
@@ -3373,6 +3521,13 @@ class LaminarApp {
           break;
         }
         case 'throttle': {
+          const valve = jetValve(player);
+          if (valve) {
+            const thrust = Math.round(valve.z * 100);
+            text = 'JET VALVE · ' + (thrust === 0 ? 'NEUTRAL' : (thrust > 0 ? 'FWD ' : 'AFT ') + Math.abs(thrust) + '%')
+              + ' · SHIFT / X · RELEASE SPACE FOR DRIVE';
+            break;
+          }
           const leverPct = Math.round((player?.controls.throttleLever ?? player?.controls.throttle ?? 0) * 100);
           const detent = player?.aero.throttleDetent ?? 'CRUISE';
           text = `COCKPIT // [THROTTLE ${leverPct}% ${detent}] CLICK: CYCLE DETENT • [SHIFT/X] HOLD POWER • [CTRL/RMB] BOOST`;
@@ -3380,6 +3535,10 @@ class LaminarApp {
         }
         case 'flap': {
           const lbl = CRAFT_SPECS[player?.tier ?? this.dossier.selectedTier].verbShortLabel;
+          if (jetControls(player)) {
+            text = lbl + ' · STOWED ABOVE 1,100 M · HOLD SPACE FOR ORBITAL JETS';
+            break;
+          }
           text = this.flapLatchActive
             ? `COCKPIT // [${lbl}: DEPLOYED] CLICK OR [SPACE]: RETRACT CLEAN`
             : `COCKPIT // [${lbl}: STOWED] CLICK OR [SPACE]: DEPLOY HIGH-LIFT FLAPS`;
@@ -3438,7 +3597,7 @@ class LaminarApp {
           break;
         }
         case 'mirror':
-          text = "COCKPIT // [REAR-VIEW MIRROR] CLICK: LIVE 6-O'CLOCK TAIL & RIVAL CHECK";
+          text = 'COCKPIT // [REAR-VIEW MIRROR] CLICK OR [`] FOR A TAIL CHECK';
           break;
       }
     } else if (this.wheelCalloutTimer > 0 && player) {
@@ -3570,6 +3729,13 @@ class LaminarApp {
     if (!player) return;
 
     saveChartChanges(player, this.dossier);
+    const c = player.flight?.chorus;
+    if (c && reportJourney(c, this.dossier.chorus)) {
+      saveDossier(this.dossier);
+      this.audio.playGateAdvance();
+      this.transmitRadioBark(c.journey!.message, 6);
+      this.lastSurveyCount = flightOf(player).chart.discoveries.length;
+    }
 
     // Compute live volcano caldera 360° body-frame azimuth (right + forward) using pure scalar quaternion math (zero-GC!)
     const qx = player.quat.x;
@@ -3607,7 +3773,7 @@ class LaminarApp {
     const ctx = this.acousticsCtx;
     ctx.craft = player;
     ctx.flapDeployment = player.controls.signature ?? 0;
-    ctx.flapKeyHeld = this.pressedCodes.has('Space') || this.flapLatchActive;
+    ctx.flapKeyHeld = !jetControls(player) && (this.pressedCodes.has('Space') || this.flapLatchActive);
     ctx.volcanoProximity = volcanoProximity;
     ctx.volcanoPan = volcanoPan;
     ctx.volcanoForward = volcanoForward;
@@ -3736,11 +3902,11 @@ class LaminarApp {
         if (evt.kind === 'spared_stalled_rival') {
           this.dossier.stalledRivalsSpared += 1;
           honorDirty = true;
-          this.transmitRadioBark('CHORUS HONOR LEDGER // SPARED RECOVERING RIVAL (+8 HONOR)', 4.2);
+          this.transmitRadioBark('LAMINAR WING HONOR LEDGER // SPARED RECOVERING RIVAL (+8 HONOR)', 4.2);
         } else if (evt.kind === 'struck_stalled_rival') {
           this.dossier.stalledRivalsStruck += 1;
           honorDirty = true;
-          this.transmitRadioBark('CHORUS HONOR WARNING // STRUCK STALLED RIVAL (-HONOR)', 4.2);
+          this.transmitRadioBark('LAMINAR WING HONOR WARNING // STRUCK STALLED RIVAL (-HONOR)', 4.2);
         } else if (evt.kind === 'orbital_slingshot') {
           this.lastSlingshotRadioTime = this.sim.simTime;
           const boostTag = evt.delta > 8 ? ' • 100% BOOST REFILL!' : '';
@@ -3852,7 +4018,7 @@ class LaminarApp {
       this.debriefBanner.innerHTML = `
         <strong>SORTIE VICTORY — ${enc.title}</strong><br/>
         ${bark}<br/>
-        <span style="color:var(--gold)">+${totalXp} XP • +${totalCr} CR (includes +${honorBonusCr} CR Honor Bonus) • Chorus Readability: ${this.dossier.readabilityPct}%</span>
+        <span style="color:var(--gold)">+${totalXp} XP • +${totalCr} CR (includes +${honorBonusCr} CR Honor Bonus) • Wing Readability: ${this.dossier.readabilityPct}%</span>
       `;
     } else {
       // Even a decoherence teaches skill and awards partial learning XP/credits!
@@ -3995,9 +4161,11 @@ class LaminarApp {
     const preLaunch = !this.inActiveSession;
     this.restartBtn.textContent = preLaunch
       ? 'BACK TO LANDING'
-      : this.sim.survey
-        ? 'RESTART EXPEDITION'
-        : 'RESTART SORTIE';
+      : player.flight?.chorus
+        ? player.flight.chorus.mode === 'practice' ? 'RETRY DRILL' : 'RETRY RESCUE'
+        : this.sim.survey
+          ? 'RESTART EXPEDITION'
+          : 'RESTART SORTIE';
     this.launchResumeBtn.textContent = preLaunch
       ? this.sim.survey
         ? 'LAUNCH EXPEDITION'
@@ -4037,6 +4205,7 @@ class LaminarApp {
         entryCorridor: player.aero.entryCorridor,
         inActiveSession: this.inActiveSession,
       })}
+      ${chorusBoard(this.dossier.chart, this.dossier.chorus, f.chorus)}
       <div class="card-grid">
         ${ENCOUNTERS.map((enc) => {
           const isSelected = !f.expedition && enc.id === this.currentEncounter.id;
@@ -4066,6 +4235,63 @@ class LaminarApp {
       </div>
     `;
 
+    bindReplay(panel, this.dossier.chorus, f.chorus, () => saveDossier(this.dossier));
+    for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-rescue]')) {
+      button.addEventListener('click', () => {
+        const direction = button.dataset.rescue;
+        if (direction !== 'rescue' && direction !== 'reverse') return;
+        const next = launchRescue(this.dossier.chart, this.dossier.chorus, direction);
+        if (!next) return;
+        if (next.journey) next.journey.coastalApproach = button.dataset.approach === 'coast';
+        this.loadEncounter(region(next.start), false, true, next);
+        this.closeHangarAndFly();
+      });
+    }
+    for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-surf]')) {
+      button.addEventListener('click', () => {
+        const flight = new ChorusFlight('practice', 'twin_mirrors');
+        if (button.dataset.surf === 'channel') flight.openWater = true;
+        else flight.surf = button.dataset.surf === 'trough' ? 'trough' : 'crest';
+        this.loadEncounter(region('twin_mirrors'), false, true, flight);
+        this.closeHangarAndFly();
+      });
+    }
+    panel.querySelector('[data-lyra]')?.addEventListener('click', () => {
+      const sortie = new ChorusFlight('practice', 'roche_slingshot');
+      sortie.lyraChallenge = true;
+      this.loadEncounter(region(sortie.start), false, true, sortie);
+      this.closeHangarAndFly();
+    });
+    for (const button of panel.querySelectorAll<HTMLButtonElement>('[data-practice]')) {
+      button.addEventListener('click', () => {
+        const world = FLIGHT_WORLDS.find(w => w === button.dataset.practice);
+        if (!world) return;
+        this.loadEncounter(region(world), false, true, new ChorusFlight('practice', world));
+        this.closeHangarAndFly();
+      });
+    }
+    for (const exercise of ['crosswind', 'ridge', 'column'] as const) {
+      const launch = panel.querySelector<HTMLButtonElement>('[data-' + exercise + ']');
+      if (!launch) continue;
+      if (exercise === 'crosswind' && this.nextTier === 'velvet_saucer') {
+        launch.disabled = true;
+        launch.title = 'Select Sol-Drifter or Stardust for this rolling line.';
+        continue;
+      }
+      launch.addEventListener('click', () => {
+        const world = exercise === 'column' ? 'grand_harmonic' : 'calibration';
+        const c = new ChorusFlight('practice', world);
+        c.glide.exercise = exercise;
+        if (exercise === 'crosswind') {
+          c.glide.preferFine = this.nextTier === 'stardust' &&
+            !!panel.querySelector<HTMLInputElement>('[data-short-throw]')?.checked;
+          const jet = panel.querySelector<HTMLSelectElement>('[data-jet]')?.value;
+          if (jet === 'west' || jet === 'light') c.glide.jet = jet;
+        }
+        this.loadEncounter(region(world), false, true, c);
+        this.closeHangarAndFly();
+      });
+    }
     panel.querySelector('[data-expedition]')?.addEventListener('click', () => {
       const playerNow = this.sim.getPlayer();
       const pendingLoadoutChange =
@@ -4075,7 +4301,7 @@ class LaminarApp {
             playerNow.tier !== this.nextTier ||
             UPGRADE_CATALOG.some((u) => playerNow.upgrades[u.id] !== this.dossier.upgrades[u.id])
         );
-      if (!f.expedition) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
+      if (!f.expedition || f.chorus) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
       else if (pendingLoadoutChange) this.loadEncounter(this.currentEncounter, false, true);
       this.closeHangarAndFly();
     });
@@ -4234,7 +4460,7 @@ class LaminarApp {
           <div class="val">${t.configured ? 'LIVE SYSTEM ONE' : 'STUDENT FALLBACK'}</div>
         </div>
         <div class="stat-box">
-          <div class="lbl">CHORUS READABILITY (BRIER)</div>
+          <div class="lbl">WING READABILITY (BRIER)</div>
           <div class="val">${this.dossier.readabilityPct}%</div>
         </div>
         <div class="stat-box">
@@ -4302,10 +4528,12 @@ class LaminarApp {
           <tr><td><kbd>A</kbd> / <kbd>D</kbd> (or Left/Right)</td><td>Roll Left / Right • Rapid <strong>A-D-A</strong> = Physical Wing-Rock Honor Salute!</td></tr>
           <tr><td><kbd>T</kbd> / <kbd>G</kbd> / <kbd>B</kbd></td><td><strong>Physical Pitch-Trim Wheel</strong> — <kbd>T</kbd> trim nose-up, <kbd>G</kbd> trim nose-down, <kbd>B</kbd> auto-trim for current airspeed!</td></tr>
           <tr><td><kbd>Q</kbd> / <kbd>E</kbd></td><td>T1: Rudder Yaw • <strong>T2 Velvet Saucer: Holonomic Coandă Slide</strong> • T3: MHD Slip • <strong>T4 CHRONOS-X: Waverider Trim</strong></td></tr>
-          <tr><td><kbd>O</kbd> / <kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd></td><td><strong>Vehicle Mount &amp; Amphibious Free-Ride</strong> — <kbd>O</kbd> Mount/Dismount Aircraft • <kbd>4</kbd> Hoverboard • <kbd>5</kbd> Windsurf Hydro-Sail • <kbd>6</kbd> Cycle Speeder Camera</td></tr>
+          <tr><td><kbd>O</kbd> / <kbd>4</kbd> / <kbd>5</kbd> / <kbd>6</kbd></td><td><strong>Vehicle Mount &amp; Amphibious Free-Ride</strong> — <kbd>O</kbd> Mount/Dismount Aircraft • <kbd>4</kbd> Hoverboard • <kbd>5</kbd> Windsurf Hydro-Sail • <kbd>6</kbd> Cycle Speeder Camera (during Formation Flight School, <kbd>4</kbd>–<kbd>9</kbd>/<kbd>O</kbd> drive metered yoke detents; hold <kbd>Alt</kbd>+<kbd>4</kbd>/<kbd>5</kbd>/<kbd>6</kbd>/<kbd>O</kbd> anytime)</td></tr>
           <tr><td><kbd>U</kbd> (Hold)</td><td><strong>AGSM Anti-G Straining Maneuver Brace</strong> — raises +G blackout threshold (+1.4 g) &amp; slows perfusion drain; consumes &amp; recovers pilot stamina</td></tr>
+          <tr><td><kbd>&#96;</kbd> / <strong>Click Rear Mirror</strong></td><td><strong>6-O'Clock Tail Check</strong> — live aft scope during Wingman Rescue flights (IN closing, OUT opening, ΔV relative speed) or nearest bandit bearing</td></tr>
           <tr><td><kbd>[</kbd> / <kbd>]</kbd></td><td><strong>Orbital Target World Lock</strong> (Expedition mode) — cycle destination lock across all 8 worlds (including <strong>Vulcan-79</strong> &amp; <strong>Borealis-9</strong>) above each planet's Karman interface</td></tr>
           <tr><td><strong>Apex Flow Chain (×1..×5)</strong></td><td>Chain <strong>Whip-Carve Snap</strong>, <strong>Snap-Strafe</strong>, <strong>Hydro-Skim Slingshot</strong>, <strong>Apex Thread</strong> &amp; <strong>Orbital Apex</strong> for boost charge &amp; control crispness</td></tr>
+          <tr><td><kbd>Space</kbd> / <strong>Orbital jets</strong></td><td>With Velvet above 1,100 m, hold Space to select the jets. Slide left or right with Q/E, rise with ${pitchKeys(this.invertPitch).up} or sink with ${pitchKeys(this.invertPitch).down}. Watch the left glove. Shift opens the forward valve in green. X fires the braking jets in amber. Release Space to restore the main drive.</td></tr>
           <tr><td><kbd>Z</kbd> / <kbd>M</kbd> (Hold)</td><td><strong>Peripheral Wing-Glance</strong> — <kbd>Z</kbd> glance +42° Left, <kbd>M</kbd> glance -42° Right out curved side canopy glass (100% keyboard-only, spring-return on release)</td></tr>
           <tr><td><kbd>Mouse Drag</kbd> / <kbd>C</kbd></td><td><strong>Bubble-Canopy Free-Look</strong> — drag canvas to orbit pilot head (±75° yaw, -34°..+45° pitch to inspect chest O2/G-suit gauge, kneeboard, clouds, rings &amp; exterior wings); release springs back or tap <kbd>C</kbd> to lock / re-center</td></tr>
           <tr><td><kbd>Shift</kbd> / <kbd>X</kbd> (or <kbd>+</kbd>/<kbd>-</kbd>)</td><td><strong>Persistent Smooth Throttle Quadrant</strong> — <kbd>Shift</kbd> advances &amp; holds exact power output; <kbd>X</kbd> retards &amp; holds; double-tap <kbd>X</kbd> or <kbd>0</kbd>/<kbd>Backspace</kbd> = instant <code>0% IDLE GLIDE</code> • <strong>Click 3D Throttle</strong> cycles detents</td></tr>
@@ -4313,9 +4541,10 @@ class LaminarApp {
           <tr><td><kbd>Y</kbd> / <strong>Flight Chart</strong></td><td>Set up the next approach or practice a completed line in its world. Earn <strong>9, 12 and 15 g</strong> of short-burst support. Unload to refill the cradle. Above 7.5 g at the seat, sustained load can cause blackout.</td></tr>
           <tr><td><strong>Recovery</strong></td><td>Ease the pull and level with <kbd>A</kbd> or <kbd>D</kbd>. Follow the stall cue for nose down <kbd>${pitchKeys(this.invertPitch).down}</kbd> or nose up <kbd>${pitchKeys(this.invertPitch).up}</kbd>.</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> / <kbd>Tab</kbd> / <strong>Click 3D CRT</strong></td><td><strong>3-Mode Tactical CRT MFD</strong> — Direct select or cycle <code>1:AERO</code> (gold hull, cyan seat, pale best pass • press 1 again for CL-α &amp; terrain) → <code>2:NAV RADAR</code> (360° Lift &amp; Landmarks) → <code>3:ORBIT</code> (Oberth Slingshot)</td></tr>
-          <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td>Request a survey bearing or passage instructions in an expedition. Ask for local lift and landmarks in a sortie.</td></tr>
-          <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (6-O'Clock check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
-          <tr><td><kbd>Space</kbd> / <strong>Water entry</strong></td><td>Hold nose down over deep water to dive, then ease off. Use Space for Sol flaps, Velvet jets, Stardust vortex ring, or <strong>CHRONOS-X shock compression / hydrofoil trim</strong>.</td></tr>
+          <tr><td><kbd>R</kbd> / <strong>Click VHF Radio</strong></td><td>In formation, request a live bearing to Velvet from any CRT page. In orbit, R projects up to 12 seconds at fixed attitude and current power or centered Space jets, ending at reentry or contact. PASS marks closest approach. RANGE gives separation now or at the end of the forecast. BEND gives the net left or right change in velocity from drive and gravity. Return to the live tail scope with <kbd>&#96;</kbd>. Request a survey bearing or passage instructions in a solo expedition. Ask for local lift and landmarks in a sortie.</td></tr>
+          <tr><td><strong>Click / Scroll 3D Cockpit</strong></td><td>Click <strong>CWP Pods</strong> (1.6s BITE test), <strong>Trim Wheel</strong> (Auto-Trim / Scroll Wheel to fine-trim), <strong>Flap Lever</strong> (Latch), <strong>Rear Mirror</strong> (<kbd>&#96;</kbd> for tail check), <strong>Gravitometer</strong> &amp; dials!</td></tr>
+          <tr><td><kbd>4</kbd>–<kbd>9</kbd> / <kbd>O</kbd> / <strong>Formation Flight School</strong></td><td>During Formation Flight School, hold the number in brackets (and <kbd>O</kbd> for fine detent) and tap a direction for one measured stroke. Press the opposite direction to cancel. Use direct roll through the countdown. Read horizontal wind (H), vertical lift (V) and drag (D) in J/kg. Elsewhere (or with <kbd>Alt</kbd> held), <kbd>4</kbd>/<kbd>5</kbd>/<kbd>6</kbd>/<kbd>O</kbd> control Speeders &amp; Boarding.</td></tr>
+          <tr><td><kbd>Space</kbd> / <strong>Water entry</strong></td><td>Hold nose down over deep water to dive, then ease off. Use Space for Sol flaps, Velvet jets, Stardust vortex ring, or <strong>CHRONOS-X shock compression / hydrofoil trim</strong>. On Stardust, use <kbd>N</kbd> to cut drag. Add <kbd>Space</kbd> in the rising vent to catch the water jet with the rim, then release both at the ring load call. The guided dive starts in sheltered water. Offshore starts beyond the reef.</td></tr>
           <tr><td><kbd>F</kbd> or <kbd>J</kbd> (Hold)</td><td><strong>Resonance Lock</strong> — hold rival in cone while laminar to decohere their Harmony</td></tr>
           <tr><td><kbd>K</kbd> or <kbd>Enter</kbd> (Tap)</td><td><strong>Harmonic Toroid Disc</strong> — fluid-advected Magnus spinning disc (tap on 120 BPM beat for Gold Overdrive!)</td></tr>
           <tr><td><kbd>H</kbd> / <strong>Overhead LAW Switch</strong></td><td>Cycle 3-Mode <strong>Flight Control Law</strong> (<code>SAS</code> PIO damping → <code>TRIM-HOLD</code> hands-off attitude/bank hold → <code>DIRECT</code> raw manual authority)</td></tr>

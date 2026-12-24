@@ -27,6 +27,7 @@ import {
   createFlightLawAugmentation,
 } from './avionics';
 import { CRAFT_SPECS, assertNever } from './craftSpecs';
+import { pressureMargin, wetDrag } from './cavitation';
 import type { FlowField } from './flowField';
 import { computeWieselsbergerFactor } from './terrain';
 import type { AircraftState, FlowSample } from './types';
@@ -34,6 +35,9 @@ import type { AircraftState, FlowSample } from './types';
 export interface WrenchResult {
   forceWorld: Vec3;
   poweredWorld: Vec3; // Translational thrust included in forceWorld, sampled at the same attitude
+  // Extra wind power in watts from the spanwise flow differences actually
+  // sampled by the wing. A wet hull or vacuum blend exposes less wing.
+  stripPower?: { horizontal: number; vertical: number; wake: number; exposure: number };
   torqueBody: Vec3;
   liftTotal: number;
   dragTotal: number;
@@ -157,6 +161,7 @@ interface StripSpec {
   sampleWake: boolean; // Sample 3D wake at root/mid/tip for real induced-roll moments
 }
 
+const STILL = vec3();
 const SOL_DRIFTER_STRIPS: StripSpec[] = [
   // Left Wing (3 strips: outer, mid, inner)
   {
@@ -269,8 +274,15 @@ export const TRIM_PITCH_BIAS = 0.3;
  * C1-smooth Wieselsberger ground-effect induced-drag multiplier that tapers cleanly
  * to 1.0 across [1.15 * wingspan, 1.55 * wingspan] (eliminating the C0 step at 1.4 * b).
  */
-function computeGroundEffectPhi(agl: number, wingspan: number): number {
+function computeGroundEffectPhi(agl: number, wingspan: number, chorusExact = false): number {
   const b = Math.max(0.5, wingspan);
+  if (chorusExact) {
+    if (agl >= 1.4 * b) return 1.0;
+    return Math.min(
+      computeWieselsbergerFactor(agl, b),
+      computeWieselsbergerFactor(Math.max(0.2, (agl - 2.5) * 0.35), b)
+    );
+  }
   if (agl >= 1.55 * b) return 1.0;
   const rawPhi = Math.min(
     computeWieselsbergerFactor(agl, b),
@@ -444,7 +456,7 @@ export class BladeElementAero implements AeroModel {
 
     // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b]
     const agl = centerFlow.terrainAgl ?? 999;
-    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan);
+    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan, Boolean(craft.flight?.chorus));
 
     let forceBody = vec3(0, 0, 0);
     let torqueBody = vec3(0, 0, 0);
@@ -462,22 +474,21 @@ export class BladeElementAero implements AeroModel {
 
     // Reference ambient+wake velocity at CG so strip queries add ONLY spatial wake/shear delta
     // without erasing terrain ridge lift (+18 m/s), canyon Venturi speedup, or cloud/volcano updrafts!
-    const centerAmbientWakeVel =
-      field.segments.length > 0
-        ? field.sample(craft.pos, simTime, craft.id).velocity
-        : centerFlow.velocity;
+    const reference = field.segments.length > 0 ? field.sample(craft.pos, simTime, craft.id) : centerFlow;
+    let liftH = 0, liftV = 0, liftWake = 0;
+    let dragH = 0, dragV = 0, dragWake = 0;
 
     // Evaluate all 8 lifting strips (0..2 = port wing, 3..5 = starboard wing, 6 = H-tail, 7 = V-fin)
     for (let idx = 0; idx < SOL_DRIFTER_STRIPS.length; idx++) {
       const strip = SOL_DRIFTER_STRIPS[idx];
       let localWindWorld = centerFlow.velocity;
+      let local: FlowSample | undefined;
+      let difference: Vec3 | undefined;
       if (strip.sampleWake && field.segments.length > 0) {
         const stripWorldPos = vAdd(craft.pos, qRotateVec(craft.quat, strip.posBody));
-        const stripAmbientWakeVel = field.sample(stripWorldPos, simTime, craft.id).velocity;
-        localWindWorld = vAdd(
-          centerFlow.velocity,
-          vSub(stripAmbientWakeVel, centerAmbientWakeVel)
-        );
+        local = field.sample(stripWorldPos, simTime, craft.id);
+        difference = vSub(local.velocity, reference.velocity);
+        localWindWorld = vAdd(centerFlow.velocity, difference);
       }
 
       const vCgRelBody = qInvRotateVec(craft.quat, vSub(craft.vel, localWindWorld));
@@ -579,6 +590,22 @@ export class BladeElementAero implements AeroModel {
 
       const fLift = vScale(lHat, liftMag);
       const fDrag = vScale(dHat, dragMag);
+
+      // Only outboard wing strips sample a different flow. Retain the
+      // separate lift terms until the unsteady circulation factor is known.
+      if (local && difference) {
+        const lift = qRotateVec(craft.quat, fLift);
+        const drag = qRotateVec(craft.quat, fDrag);
+        liftH += lift.x * difference.x + lift.z * difference.z;
+        dragH += drag.x * difference.x + drag.z * difference.z;
+        liftV += lift.y * difference.y;
+        dragV += drag.y * difference.y;
+        if (local.foreignWake || reference.foreignWake) {
+          const wake = vSub(local.foreignWake ?? STILL, reference.foreignWake ?? STILL);
+          liftWake += vDot(lift, wake);
+          dragWake += vDot(drag, wake);
+        }
+      }
 
       if (!isTail) {
         wingLiftForceBody = vAdd(wingLiftForceBody, fLift);
@@ -720,6 +747,12 @@ export class BladeElementAero implements AeroModel {
     return {
       forceWorld: qRotateVec(craft.quat, forceBody),
       poweredWorld: qRotateVec(craft.quat, vec3(0, 0, -thrust)),
+      stripPower: {
+        horizontal: liftH * wagnerLiftMult + dragH,
+        vertical: liftV * wagnerLiftMult + dragV,
+        wake: liftWake * wagnerLiftMult + dragWake,
+        exposure: 1,
+      },
       torqueBody,
       liftTotal: totalLift,
       dragTotal: totalDrag,
@@ -812,7 +845,7 @@ export class CoandaRadialAero implements AeroModel {
 
     // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b] & smooth Avrocar air-cushion boost (< 16m AGL)
     const agl = centerFlow.terrainAgl ?? 999;
-    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan);
+    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan, Boolean(craft.flight?.chorus));
     const groundLiftBoost = 1 + (1 - groundEffectPhi) * 0.18;
     // C1-smooth ground-cushion ramp (no hard jump at agl === 16m!)
     const hoverCushionBoost = 1 + 0.22 * Math.pow(clamp(1 - agl / 16, 0, 1), 1.5);
@@ -1100,7 +1133,7 @@ export class PlasmaSheathAero implements AeroModel {
     const qBody = 0.5 * rho * airspeed * airspeed;
     // True Wieselsberger Ground Effect smoothly tapered to 1.0 across [1.15b, 1.55b]
     const agl = centerFlow.terrainAgl ?? 999;
-    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan);
+    const groundEffectPhi = computeGroundEffectPhi(agl, craft.wingspan, Boolean(craft.flight?.chorus));
 
     // Ultra-clean blended MHD wing with Lorentz induced-drag suppression (70% reduction -> L/D ~ 16-22+ in glide!)
     // Plus real temperature-dependent Mach number, Prandtl-Glauert lift scaling & transonic wave-drag rise
@@ -1145,11 +1178,12 @@ export class PlasmaSheathAero implements AeroModel {
     const activeThrustFrac = Math.max(0, craft.controls.throttle) + boostExtra;
     const thrust = activeThrustFrac * this.maxThrust * rhoThrustScale * bleedThrustScale;
     const poweredBody = vec3(
-      craft.controls.yaw * 2800 * activeThrustFrac * rhoThrustScale * bleedThrustScale,
+      craft.controls.yaw *
+        (2800 * activeThrustFrac * rhoThrustScale * bleedThrustScale +
+          clamp(qBody, 0, 9000) * 0.35 * aeroGate),
       0,
       -thrust
     );
-    forceBody.x += craft.controls.yaw * clamp(qBody, 0, 9000) * 0.35;
     forceBody.x -= vRelBody.x * 55 * rhoNorm * (1 - Math.abs(craft.controls.yaw));
 
     // Sculpted Vortex Ring Shedding (Space)
@@ -1568,6 +1602,29 @@ export function createAeroModel(tier: AircraftState['tier']): AeroModel {
 }
 
 /**
+ * Stardust's deployed sheath catches the rising jet around its rim.
+ * Two small wetted patches act as a low-aspect hydrofoil, 0.036 m² in all.
+ * Relative velocity and result are body-frame. Positive rise is the jet's
+ * upward speed in the world. The cross product can only turn the flow.
+ * Any net work on the craft comes from the jet, less profile + induced drag.
+ */
+export function vortexFoil(rel: Vec3, rise: number, boost: number, signature: number): Vec3 {
+  if (rise <= 0 || rel.z >= 0 || boost <= 0 || signature <= 0) return vec3();
+  const flow = Math.hypot(rel.y, rel.z);
+  const rim = boost * signature * Math.min(1, rise / 10);
+  // Ventilation limits circulation above 54 m/s. Project the captured
+  // flow onto the nose axis so near-vertical heave cannot drive the foil.
+  const cl = rim * (-rel.z / flow) * Math.min(1, 54 / flow);
+  const cd = .10 * rim + cl * cl / (Math.PI * 1.8 * .8);
+  const qAreaOverSpeed = .5 * 1025 * flow * .036;
+  return vec3(
+    0,
+    qAreaOverSpeed * (-cl * rel.z - cd * rel.y),
+    qAreaOverSpeed * (cl * rel.y - cd * rel.z)
+  );
+}
+
+/**
  * Submerged hulls displace their mass in local gravity. Narrow wetted drag areas
  * model a ventilated wake. Crossflow is much harder to push through than surge.
  * Rates are body-relative and the righting moment comes from buoyancy above CG.
@@ -1615,7 +1672,8 @@ export function blendWaterWrench(
       assertNever(tier, 'craft tier in blendWaterWrench');
   }
   const area = baseArea * (1 + 1.6 * flap - 0.56 * sheath - 0.42 * hydrofoil);
-  const drag = 0.5 * 1025 * area * speed;
+  const margin = pressureMargin(craft, craft.flight?.depthM ?? 0, -gravityY);
+  const drag = 0.5 * 1025 * area * speed * wetDrag(margin, speed, sheath);
   const drive = (controls.throttle + boost * 0.85) * baseDrive;
   const sideRate = velvet
     ? 1.15 - 0.7 * Math.abs(controls.yaw)
@@ -1635,6 +1693,17 @@ export function blendWaterWrench(
       hydrofoil * Math.min(9800, speed * speed * 3.4),
     -rel.z * drag
   );
+  let rimMoment = 0;
+  if (sheath > 0 && controls.signature > 0) {
+    // The resultant acts just aft of the mass centre. Include pitch motion
+    // at this same pressure centre for both the force and righting moment.
+    const aft = .05;
+    const local = vec3(rel.x + omega.y * aft, rel.y - omega.x * aft, rel.z);
+    const foil = vortexFoil(local, current.y, sheath, controls.signature);
+    passive.y += foil.y;
+    passive.z += foil.z;
+    rimMoment = -aft * foil.y;
+  }
   const world = qRotateVec(quat, vAdd(passive, poweredBody));
   world.y -= mass * gravityY * 1.015;
   const vertical = qInvRotateVec(quat, vec3(0, 1, 0));
@@ -1649,7 +1718,7 @@ export function blendWaterWrench(
   const yawGain = chronos ? 0.86 + hydrofoil * 0.22 : 0.72;
   const rollGain = chronos ? 1.68 + hydrofoil * 0.34 : 1.48;
   const torque = vec3(
-    inertia.x * 8 * (pitchRate * (controls.pitch + tab) + 1.48 * pitchError - omega.x),
+    rimMoment + inertia.x * 8 * (pitchRate * (controls.pitch + tab) + 1.48 * pitchError - omega.x),
     inertia.y * 6 * (-(velvet ? 0 : yawGain * controls.yaw) + 0.55 * vertical.x - omega.y),
     inertia.z * 7 * (-rollGain * controls.roll - 1.25 * bankError - omega.z)
   );
@@ -1657,6 +1726,7 @@ export function blendWaterWrench(
   wrench.poweredWorld = vLerp(wrench.poweredWorld, qRotateVec(quat, poweredBody), wet);
   wrench.torqueBody = vLerp(wrench.torqueBody, torque, wet);
   // Atmospheric wake circulation, stall and ring emission fade out with the exposed wing.
+  if (wrench.stripPower) wrench.stripPower.exposure *= 1 - wet;
   wrench.liftTotal *= 1 - wet;
   wrench.dragTotal *= 1 - wet;
   wrench.separationX += (1 - wrench.separationX) * wet;

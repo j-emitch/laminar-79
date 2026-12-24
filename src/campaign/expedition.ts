@@ -1,3 +1,7 @@
+import { CHORUS, wingSpawn } from '../sim/chorus';
+import { vAdd, vSub } from '../sim/math';
+import { pairedApproach } from '../sim/rendezvous';
+import type { AircraftState } from '../sim/types';
 import { FIXED_DT, type CraftSpawnConfig, type FluidSimEngine } from '../sim/engine';
 import { adjacentWorld, carryFlight, flightOf, type FlightWorld } from '../sim/flightMastery';
 import {
@@ -39,15 +43,39 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   const from = flightOf(before);
   if (!from.expedition || !from.destination || from.transit !== 1) return null;
   const destination = from.destination;
+  const c = from.chorus;
+  const wing = sim.aircraft.find(a => a.id === CHORUS);
+  if (c && (c.joined || wing || from.world === 'roche_slingshot') &&
+      (!c.joined || !wing || !pairedApproach(before, wing))) {
+    from.transit = 0.99;
+    return null;
+  }
   const enc = region(destination);
   const { id, name, tier, upgrades, harmony, vel, quat } = before;
   const pos = approachPosition(before.pos.y, vel);
   const spawn: CraftSpawnConfig = { id, name, tier, upgrades, harmony, vel, quat, pos, isPlayer: true };
+  const spawns = [spawn];
+  if (c && wing) {
+    // One translation for both craft. No forced alignment, velocity reset
+    // or fresh cradle when a close wingman crosses with the leader.
+    spawns.push({
+      id: wing.id, name: wing.name, tier: wing.tier, upgrades: wing.upgrades,
+      harmony: wing.harmony, vel: wing.vel, quat: wing.quat, isPlayer: false,
+      pos: vAdd(pos, vSub(wing.pos, before.pos)),
+    });
+  } else if (c && destination === 'roche_slingshot') {
+    if (!c.recorder && c.mode !== 'practice') {
+      from.transit = 0.99;
+      c.orbitCue = 'RECOVER RECORDER';
+      return null;
+    }
+    spawns.push(wingSpawn(spawn, destination));
+  }
   const honor = sim.encounter.honorScore;
   const prevSeq = sim.getSkillSequenceState(id);
   sim.initWorld({
     ...enc, encounterId: enc.id, expedition: true, arrivalTick: sim.tickCount,
-    hudDisabledPureFlow: sim.encounter.hudDisabledPureFlow, spawns: [spawn],
+    hudDisabledPureFlow: sim.encounter.hudDisabledPureFlow, spawns,
   });
   sim.encounter.honorScore = honor;
   if (prevSeq) sim.restoreSkillSequenceState(id, prevSeq);
@@ -60,7 +88,22 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
   } else {
     sim.passage.arrivalSign = vel.z <= 0 ? -1 : 1;
   }
-  const next = sim.getPlayer()!;
+  carryCraft(sim, enc, before, sim.getPlayer()!, destination);
+  if (c && wing) {
+    carryCraft(sim, enc, wing, sim.aircraft.find(a => a.id === CHORUS)!, destination);
+    c.pairedTransfers++;
+  }
+  return enc;
+}
+
+function carryCraft(
+  sim: FluidSimEngine,
+  enc: EncounterDefinition,
+  before: AircraftState,
+  next: AircraftState,
+  destination: FlightWorld,
+): void {
+  const from = flightOf(before);
   const local = next.aero;
   const destProfile = computeWorldAtmosphereProfile(sim.gravity.system);
   const carriedFlight = carryFlight(from, destination);
@@ -107,5 +150,4 @@ export function transfer(sim: FluidSimEngine): EncounterDefinition | null {
     atmosphereLayer, entryCorridor, breakoutDeltaVMs,
     worldVolcanicFactor, worldAuroraFactor,
   } satisfies Partial<typeof local>);
-  return enc;
 }

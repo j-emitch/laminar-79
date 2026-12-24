@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Vec3 } from '../sim/math';
+import { surfaceAt } from '../sim/swell';
 import { TerrainField, getTerrainPreset, type TerrainBiomeId } from '../sim/terrain';
 
 const TWO_PI = Math.PI * 2;
@@ -408,37 +409,10 @@ export function sampleWaterSurface(
   const t = Number.isFinite(simTime) ? simTime : 0;
   const activeTerrain = terrain ?? getPresetTerrain(profile.biome);
 
-  // 1. Horizontal pullback inversion: find Lagrangian (x0, z0) such that X(x0, z0) = wx, Z(x0, z0) = wz.
-  //    Damping late iterations keeps convergence tight even beside steep sea-cliffs where depthAtten ramps fast.
-  let x0 = wx;
-  let z0 = wz;
-  let depthAtten = evalWaveDepthAtten(activeTerrain, safeBaseY, x0, z0);
-  for (let iter = 0; iter < 5; iter++) {
-    let dx = 0;
-    let dz = 0;
-    if (depthAtten > 0) {
-      for (let i = 0; i < n; i++) {
-        const c = comps[i];
-        const f = wrapPhase(c.k * (c.dirX * x0 + c.dirZ * z0) - c.omega * t + c.phaseOffset);
-        const dispH = c.amp * depthAtten * Math.cos(f);
-        dx += c.dirX * dispH;
-        dz += c.dirZ * dispH;
-      }
-    }
-    const relax = iter < 2 ? 1.0 : 0.6;
-    x0 += (wx - dx - x0) * relax;
-    z0 += (wz - dz - z0) * relax;
-    depthAtten = evalWaveDepthAtten(activeTerrain, safeBaseY, x0, z0);
-  }
-
-  // 2. Final exact summation of elevation, tangent, binormal, orbital velocity, and chop energy.
   let dispY = 0;
-  let tanX = 1;
-  let tanY = 0;
-  let tanZ = 0;
-  let binX = 0;
-  let binY = 0;
-  let binZ = 1;
+  let nx = 0;
+  let ny = 1;
+  let nz = 0;
   let orbX = 0;
   let orbY = 0;
   let orbZ = 0;
@@ -446,63 +420,126 @@ export function sampleWaterSurface(
   let chopWeightSum = 0;
   let compression = 0;
 
-  if (depthAtten > 0) {
-    for (let i = 0; i < n; i++) {
-      const c = comps[i];
-      const f = wrapPhase(c.k * (c.dirX * x0 + c.dirZ * z0) - c.omega * t + c.phaseOffset);
-      const cosF = Math.cos(f);
-      const sinF = Math.sin(f);
+  if (
+    terrain !== undefined &&
+    terrain.config.maxRelief > 0.001 &&
+    (biome === 'saturnia_spires' || biome === 'orrery_lab') &&
+    safeBaseY > -900
+  ) {
+    const sea = surfaceAt(terrain, wx, wz, t);
+    const terrainWaterY = terrain.waterHeightAt(wx, wz);
+    const rawDispY = sea.height - terrainWaterY;
+    dispY = Number.isFinite(rawDispY) ? rawDispY : 0;
 
-      const a = c.amp * depthAtten;
-      const wa = c.wa * depthAtten;
-      const dx = c.dirX;
-      const dz = c.dirZ;
-
-      dispY += a * sinF;
-
-      const waSin = wa * sinF;
-      const waCos = wa * cosF;
-      tanX -= dx * dx * waSin;
-      tanY += dx * waCos;
-      tanZ -= dx * dz * waSin;
-
-      binX -= dx * dz * waSin;
-      binY += dz * waCos;
-      binZ -= dz * dz * waSin;
-
-      // Exact Lagrangian orbital velocity: d/dt of (x0 + d*a*cos(f), a*sin(f)) with df/dt = -omega
-      const aOmega = a * c.omega;
-      orbX += dx * aOmega * sinF;
-      orbY -= aOmega * cosF;
-      orbZ += dz * aOmega * sinF;
-
-      // Horizontal convergence (positive near sharp crests) and high-frequency chop signal
-      compression += waSin;
-      const localSlope = Math.abs(waCos);
-      const crestLift = sinF > 0 ? sinF : 0;
-      chopAccum += c.chopWeight * (localSlope * 2.2 + crestLift * 0.45);
-      chopWeightSum += c.chopWeight;
+    const snx = sea.normal.x;
+    const sny = sea.normal.y;
+    const snz = sea.normal.z;
+    const snLen = Math.hypot(snx, sny, snz);
+    if (snLen > 1e-9 && Number.isFinite(snLen)) {
+      nx = snx / snLen;
+      ny = sny / snLen;
+      nz = snz / snLen;
+      if (ny < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
     }
-  }
 
-  // 3. Analytical upward normal: normalize(cross(binormal, tangent))
-  let nx = binY * tanZ - binZ * tanY;
-  let ny = binZ * tanX - binX * tanZ;
-  let nz = binX * tanY - binY * tanX;
-  const nLen = Math.hypot(nx, ny, nz);
-  if (nLen > 1e-9 && Number.isFinite(nLen)) {
-    nx /= nLen;
-    ny /= nLen;
-    nz /= nLen;
-    if (ny < 0) {
-      nx = -nx;
-      ny = -ny;
-      nz = -nz;
-    }
+    orbX = Number.isFinite(sea.velocity.x) ? sea.velocity.x : 0;
+    orbY = Number.isFinite(sea.velocity.y) ? sea.velocity.y : 0;
+    orbZ = Number.isFinite(sea.velocity.z) ? sea.velocity.z : 0;
+
+    const oceanSlope = Math.hypot(nx, nz) / Math.max(0.25, ny);
+    compression = clampRange(dispY / Math.max(0.5, profile.referenceHeight), -0.5, 1.5) * 0.45;
+    chopAccum = oceanSlope * 1.4;
+    chopWeightSum = 1;
   } else {
-    nx = 0;
-    ny = 1;
-    nz = 0;
+    // 1. Horizontal pullback inversion: find Lagrangian (x0, z0) such that X(x0, z0) = wx, Z(x0, z0) = wz.
+    //    Damping late iterations keeps convergence tight even beside steep sea-cliffs where depthAtten ramps fast.
+    let x0 = wx;
+    let z0 = wz;
+    let depthAtten = evalWaveDepthAtten(activeTerrain, safeBaseY, x0, z0);
+    for (let iter = 0; iter < 5; iter++) {
+      let dx = 0;
+      let dz = 0;
+      if (depthAtten > 0) {
+        for (let i = 0; i < n; i++) {
+          const c = comps[i];
+          const f = wrapPhase(c.k * (c.dirX * x0 + c.dirZ * z0) - c.omega * t + c.phaseOffset);
+          const dispH = c.amp * depthAtten * Math.cos(f);
+          dx += c.dirX * dispH;
+          dz += c.dirZ * dispH;
+        }
+      }
+      const relax = iter < 2 ? 1.0 : 0.6;
+      x0 += (wx - dx - x0) * relax;
+      z0 += (wz - dz - z0) * relax;
+      depthAtten = evalWaveDepthAtten(activeTerrain, safeBaseY, x0, z0);
+    }
+
+    // 2. Final exact summation of elevation, tangent, binormal, orbital velocity, and chop energy.
+    let tanX = 1;
+    let tanY = 0;
+    let tanZ = 0;
+    let binX = 0;
+    let binY = 0;
+    let binZ = 1;
+
+    if (depthAtten > 0) {
+      for (let i = 0; i < n; i++) {
+        const c = comps[i];
+        const f = wrapPhase(c.k * (c.dirX * x0 + c.dirZ * z0) - c.omega * t + c.phaseOffset);
+        const cosF = Math.cos(f);
+        const sinF = Math.sin(f);
+
+        const a = c.amp * depthAtten;
+        const wa = c.wa * depthAtten;
+        const dx = c.dirX;
+        const dz = c.dirZ;
+
+        dispY += a * sinF;
+
+        const waSin = wa * sinF;
+        const waCos = wa * cosF;
+        tanX -= dx * dx * waSin;
+        tanY += dx * waCos;
+        tanZ -= dx * dz * waSin;
+
+        binX -= dx * dz * waSin;
+        binY += dz * waCos;
+        binZ -= dz * dz * waSin;
+
+        // Exact Lagrangian orbital velocity: d/dt of (x0 + d*a*cos(f), a*sin(f)) with df/dt = -omega
+        const aOmega = a * c.omega;
+        orbX += dx * aOmega * sinF;
+        orbY -= aOmega * cosF;
+        orbZ += dz * aOmega * sinF;
+
+        // Horizontal convergence (positive near sharp crests) and high-frequency chop signal
+        compression += waSin;
+        const localSlope = Math.abs(waCos);
+        const crestLift = sinF > 0 ? sinF : 0;
+        chopAccum += c.chopWeight * (localSlope * 2.2 + crestLift * 0.45);
+        chopWeightSum += c.chopWeight;
+      }
+    }
+
+    // 3. Analytical upward normal: normalize(cross(binormal, tangent))
+    const rawNx = binY * tanZ - binZ * tanY;
+    const rawNy = binZ * tanX - binX * tanZ;
+    const rawNz = binX * tanY - binY * tanX;
+    const nLen = Math.hypot(rawNx, rawNy, rawNz);
+    if (nLen > 1e-9 && Number.isFinite(nLen)) {
+      nx = rawNx / nLen;
+      ny = rawNy / nLen;
+      nz = rawNz / nLen;
+      if (ny < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+    }
   }
 
   const waveSlope = Math.hypot(nx, nz) / Math.max(0.25, ny);

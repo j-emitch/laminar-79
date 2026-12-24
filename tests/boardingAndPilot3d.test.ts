@@ -671,14 +671,15 @@ describe('3D projection regressions (real cockpit meshes & visor/scope calibrati
     camera.position.set(0, BASE_HEAD_Y, BASE_HEAD_Z);
     camera.rotation.set(0, 0, 0);
 
-    // Find the real CRT screen mesh (PlaneGeometry ~0.326 x 0.204 centered at x=0)
+    // Find the real CRT screen mesh via its dynamic CRT texture material
     let crtScreen: THREE.Mesh | null = null;
     cockpit.root.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.PlaneGeometry) {
-        const p = obj.geometry.parameters;
-        if (Math.abs(p.width - 0.326) < 0.01 && Math.abs(p.height - 0.204) < 0.01) {
-          crtScreen = obj;
-        }
+      if (
+        obj instanceof THREE.Mesh &&
+        obj.material instanceof THREE.MeshBasicMaterial &&
+        obj.material.map === cockpit.crt.texture
+      ) {
+        crtScreen = obj;
       }
     });
     expect(crtScreen).not.toBeNull();

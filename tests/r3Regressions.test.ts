@@ -864,19 +864,22 @@ describe('R2 Cockpit & CRT regressions', () => {
 
       let crtScreen: THREE.Mesh | null = null;
       cockpit.root.traverse((obj) => {
-        if (obj instanceof THREE.Mesh && obj.geometry instanceof THREE.PlaneGeometry) {
-          const p = obj.geometry.parameters;
-          if (Math.abs(p.width - 0.326) < 0.01 && Math.abs(p.height - 0.204) < 0.01) {
-            crtScreen = obj;
-          }
+        if (
+          obj instanceof THREE.Mesh &&
+          obj.geometry instanceof THREE.PlaneGeometry &&
+          obj.material instanceof THREE.MeshBasicMaterial &&
+          obj.material.map === cockpit.crt.texture
+        ) {
+          crtScreen = obj;
         }
       });
       expect(crtScreen, `${tier} crtScreen`).not.toBeNull();
 
       const screen = crtScreen!;
+      const p = (screen.geometry as THREE.PlaneGeometry).parameters;
       const topPts: THREE.Vector3[] = [];
-      const localHalfW = 0.326 * 0.5;
-      const localHalfH = 0.204 * 0.5;
+      const localHalfW = p.width * 0.5;
+      const localHalfH = p.height * 0.5;
       for (const u of [-0.9, -0.6, -0.3, 0, 0.3, 0.6, 0.9]) {
         for (const vFrac of [0.955, 0.92, 0.885]) {
           const local = new THREE.Vector3(
@@ -950,8 +953,8 @@ describe('R2 Cockpit & CRT regressions', () => {
   it('T1/T2/T3 exterior wing materials enforce roughness >= 0.78', () => {
     stubCanvasDocument();
     const expectedWingColors: Record<'sol_drifter' | 'velvet_saucer' | 'stardust', number[]> = {
-      sol_drifter: [0xa4b0c0, 0x262c3a, 0x9aa6b8],
-      velvet_saucer: [0xa49ec0, 0x3b1f5c, 0x1a1528],
+      sol_drifter: [0x96a4b6, 0x262c3a, 0x9aa6b8],
+      velvet_saucer: [0x8a7ba8, 0x4b2272, 0x1a1528],
       stardust: [0x201c34, 0xc8a452],
     };
 

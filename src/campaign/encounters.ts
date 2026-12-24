@@ -167,7 +167,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         kind: 'entry',
         label: 'STEP 01 // PERSISTENT THROTTLE & TRIM',
         instructorPrompt:
-          'CHORUS FLIGHT LEAD: "Dial smooth power with Shift/X — throttle holds where you set it! Double-tap X or 0 for silent glide, tap T/G to trim your Flight-Path Vector into Gate 01, and fire Ctrl/RMB for Boost."',
+          'WING LEAD: "Dial smooth power with Shift/X — throttle holds where you set it! Double-tap X or 0 for silent glide, tap T/G to trim your Flight-Path Vector into Gate 01, and fire Ctrl/RMB for Boost."',
       },
       {
         id: 'r2',
@@ -179,7 +179,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         bankAngle: 0.32,
         label: 'STEP 02 // BANK & ROLL AUTHORITY',
         instructorPrompt:
-          'CHORUS FLIGHT LEAD: "Bank right with D toward Gate 02. Ease off as the chevrons line up."',
+          'WING LEAD: "Bank right with D toward Gate 02. Ease off as the chevrons line up."',
       },
       {
         id: 'r3',
@@ -190,7 +190,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         kind: 'soar',
         label: 'STEP 03 // DISCO SHEAR CROSSING',
         instructorPrompt:
-          'CHORUS FLIGHT LEAD: "Ease the yoke back (S) and climb right through the glowing disco dance floor into the upper headwind — hear the strings and feel that Gold energy surge!"',
+          'WING LEAD: "Ease the yoke back (S) and climb right through the glowing disco dance floor into the upper headwind — hear the strings and feel that Gold energy surge!"',
       },
       {
         id: 'r4',
@@ -201,7 +201,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         kind: 'ridge',
         label: 'STEP 04 // UPPER LAMINAR RIDGE',
         instructorPrompt:
-          'CHORUS FLIGHT LEAD: "Carve left along the upper alpine ridge. Watch the CRT CL-α Lissajous scope — keep the phosphor trace in cyan, or push W to unload if it kisses magenta."',
+          'WING LEAD: "Carve left along the upper alpine ridge. Watch the CRT CL-α Lissajous scope — keep the phosphor trace in cyan, or push W to unload if it kisses magenta."',
       },
       {
         id: 'r5',
@@ -213,7 +213,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         kind: 'disc',
         label: 'STEP 05 // HARMONIC DISC TARGET (K)',
         instructorPrompt:
-          'CHORUS FLIGHT LEAD: "Mirror-ball target dead ahead! Tap K on the gold beat pulse to curve a spinning Harmonic Disc straight through the aperture."',
+          'WING LEAD: "Mirror-ball target dead ahead! Tap K on the gold beat pulse to curve a spinning Harmonic Disc straight through the aperture."',
       },
     ],
     playerSpawnPos: vec3(0, 205, 80),
@@ -326,7 +326,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
       {
         id: 'velvet_shear',
         name: 'Velvet Shear',
-        callsign: 'CHORUS-01',
+        callsign: 'VELVET-01',
         tier: 'sol_drifter',
         colorPrimary: 0xe6e0ff,
         colorGlow: 0x00f5ff,
@@ -334,7 +334,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         spawnPos: vec3(40, 325, -340),
         spawnVel: vec3(-12, 0, 76),
         introBark: 'VELVET SHEAR: "Show me clean air, rookie. Rock your wings if you fly with honor."',
-        saluteBark: 'VELVET SHEAR: "Wings level, heart steady. The Chorus welcomes your salute."',
+        saluteBark: 'VELVET SHEAR: "Wings level, heart steady. Laminar Wing welcomes your salute."',
         moodBarks: {
           curious: 'VELVET SHEAR: "You fight the yoke. Let the shear floor carry you."',
           respectful: 'VELVET SHEAR: "Smooth dynamic-stall release... you are listening to the Current."',
@@ -516,7 +516,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
           curious: '54-C: "Closing their exit vector."',
           respectful: '54-C: "Impressive slipstream balance."',
           obsessed: '54-C: "Can’t predict their break anymore!"',
-          grudging_ally: '54-C: "You belong among the Chorus."',
+          grudging_ally: '54-C: "You belong in Laminar Wing."',
         },
         victoryBark: '54-C: "Decohered with honor."',
       },
@@ -649,7 +649,7 @@ export const ENCOUNTERS: EncounterDefinition[] = [
           grudging_ally: 'GRAND HARMONIC: "You do not merely ride the Flow—you author it."',
         },
         victoryBark:
-          'GRAND HARMONIC: "The Chorus bows. You have embodied full Flow—LAMINAR // 79 is yours."',
+          'GRAND HARMONIC: "Laminar Wing bows. You have embodied full Flow—LAMINAR // 79 is yours."',
       },
     ],
   },
@@ -1181,9 +1181,9 @@ export const ENCOUNTERS: EncounterDefinition[] = [
         thickness: 15,
         upperWind: vec3(-16, 0, -14),
         lowerWind: vec3(12, 0, 10),
-        radius: 1050,
-        centerX: 80,
-        centerZ: 2650,
+        radius: 950,
+        centerX: -1250,
+        centerZ: 3400,
         phaseOffset: 2.5,
       },
     ],

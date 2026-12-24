@@ -1,5 +1,11 @@
+import { crewTitle } from '../hud/crewTitle';
+import { projectVelocity } from '../hud/flightPath';
+import { SPACE_ALTITUDE } from '../sim/passage';
+import { bodyPullAtDistance, STANDARD_GRAVITY } from '../sim/gravity';
+import { CHORUS } from '../sim/chorus';
+import { bearingLive, chorusGuidance, crewWarning, escapePlot, maneuverReply, formationBearing, hasContact, isTransmission } from '../cockpit/formationScope';
 import { instructorTemplate, pitchText, stallAction } from '../hud/pitchGuidance';
-import { instruments, mediumReport, routeLabel, timedAction } from '../cockpit/flightInstruments';
+import { instruments, recoveryAction, mediumReport, routeLabel, timedAction, stallStroke } from '../cockpit/flightInstruments';
 import { helmetChannel, RadioCaption } from '../hud/helmetChannel';
 import type { PlayerDossier } from '../ai/dossier';
 import type { JevTelemetrySnapshot } from '../ai/jevClient';
@@ -71,6 +77,30 @@ const SPEEDER_CAM_TAG: Record<'chase' | 'low_action' | 'orbit', string> = {
   low_action: 'LOW',
   orbit: 'ORBIT',
 };
+
+// In crew flight the VHF and guidance share the band directly below the
+// mirror. Reserve two lines before projecting even a steeply banked scale.
+// Mirror the CSS clamp without forcing layout during the draw.
+export function pitchLadderTop(width: number, height: number, crew: boolean): number {
+  if (!crew) return Math.max(188, Math.round(height * 0.245));
+  const size = clamp(width * 0.01, 12, 16);
+  const band = height >= 680 ? 0.31 : 0.295;
+  return Math.max(188, Math.ceil(height * band + 2.5 * size + 3));
+}
+
+/** On small displays the CRT is only a few pixels tall per character.
+ * Keep the live turn beside the command, then the signed work below it.
+ * A power interruption freezes the previous work. Label it accordingly. */
+export function crosswindVisor(cue: string, width: number, flight?: Readonly<FlightState>) {
+  const c = flight?.chorus;
+  if (!cue || width > 1152 || flight?.world !== 'calibration' || c?.mode !== 'practice' ||
+      c.joined || !c.glide.crosswind || !c.glide.receipt || !c.energyCue) return cue;
+  const { target, receipt } = c.glide;
+  const aim = target.replace(/^\[\d\] /, '');
+  const bank = aim.startsWith('BANK ') || aim.startsWith('FLARE ') || aim.startsWith('CLIMB ');
+  const last = target.startsWith('LAST · ');
+  return cue + (bank ? ' · ' + aim : '') + '\n' + (last ? 'LAST · ' : '') + receipt;
+}
 
 const BIOME_HUD_SHORT: Record<string, string> = {
   aurelia_mesa: 'ALPINE',
@@ -231,6 +261,7 @@ export class FlightHud {
   private readonly lockArcEl: SVGPathElement;
   private readonly boresightEl: SVGGElement;
   private readonly fpmEl: SVGGElement;
+  private readonly aftEl: SVGTextElement;
   private readonly aoaTetherEl: SVGLineElement;
   private readonly speedLabelEl: HTMLElement;
   private readonly speedEl: HTMLElement;
@@ -359,9 +390,10 @@ export class FlightHud {
   private lastPureFlow = false;
   private lastVignetteShadow = '';
   private lastSpeedLabel = 'IAS';
-  private lastSpeedKts = -9999;
+  private lastSpeed = '';
+  private lastSpeedInfo = '';
   private lastPitotIced = false;
-  private lastMach100 = -1;
+  private lastSpeedTooFast = false;
   private lastThrSpoolQ = -1;
   private lastThrLeverQ = -1;
   private lastThrChip = '';
@@ -601,6 +633,8 @@ export class FlightHud {
 
         <!-- Prograde Flight-Path Marker (FPM: true air-relative velocity vector) -->
         <g id="hud-fpm" class="hud-fpm" stroke="#42ffd2" fill="none" stroke-width="1.7" stroke-linecap="round">
+          <text id="hud-fpm-aft" x="0" y="23" font-family="monospace" font-size="13" font-weight="bold"
+                fill="#ffdc80" text-anchor="middle" paint-order="stroke" stroke="#14202e" stroke-dasharray="none" stroke-width="3">AFT</text>
           <circle cx="0" cy="0" r="6.5" />
           <line x1="-17" y1="0" x2="-6.5" y2="0" />
           <line x1="6.5" y1="0" x2="17" y2="0" />
@@ -846,6 +880,7 @@ export class FlightHud {
     this.lockArcEl = root.querySelector('#hud-lock-arc')!;
     this.boresightEl = root.querySelector('#hud-boresight')!;
     this.fpmEl = root.querySelector('#hud-fpm')!;
+    this.aftEl = root.querySelector('#hud-fpm-aft')!;
     this.aoaTetherEl = root.querySelector('#hud-aoa-tether')!;
     this.speedLabelEl = root.querySelector('#hud-speed-label')!;
     this.speedEl = root.querySelector('#hud-speed')!;
@@ -1017,12 +1052,43 @@ export class FlightHud {
     this.director.resetForEncounter(seed);
   }
 
+  private bearingSource?: Readonly<FlightState>;
+
+  public requestFormationBearing(source: Readonly<FlightState>) {
+    this.clearRadio();
+    this.bearingSource = source;
+  }
+
+  public formationBearing(sim: FluidSimEngine): string {
+    if (!this.bearingSource) return '';
+    if (!bearingLive(this.bearingSource, sim.simTime)) {
+      this.bearingSource = undefined;
+      return '';
+    }
+    const p = sim.getPlayer();
+    const wing = sim.aircraft.find(a => a.id === CHORUS && !a.decohered);
+    if (!p || !wing || p.flight !== this.bearingSource || !hasContact(p.flight.chorus)) {
+      this.bearingSource = undefined;
+      return '';
+    }
+    return formationBearing(wing.pos.x - p.pos.x, wing.pos.y - p.pos.y, wing.pos.z - p.pos.z);
+  }
+
   public clearRadio(): void {
+    this.bearingSource = undefined;
     this.radio.clear();
     this.receiving = false;
   }
 
-  public showRadioBark(text: string, durationSec = 5.2, squelch = true): void {
+  public transmissionLine(flight?: Readonly<FlightState>) {
+    return this.radio.transmissionLine(flight);
+  }
+
+  public showRadioBark(text: string, durationSec = 5.2, squelch = true, source?: Readonly<FlightState>): void {
+    if (source && !this.bearingSource && isTransmission(source.chorus, text)) {
+      this.radio.transmit(source, text, durationSec);
+      return;
+    }
     this.radio.tune(instructorTemplate(text), durationSec, squelch);
   }
 
@@ -1039,7 +1105,7 @@ export class FlightHud {
   }
 
   public isRadioRxActive(): boolean {
-    return this.receiving && this.radio.squelch;
+    return this.receiving && (this.radio.squelch || !!this.bearingSource);
   }
 
   /**
@@ -1333,6 +1399,7 @@ export class FlightHud {
     // Pure Flow HUD-off mode (V key or Finale exam)
     const pureFlow = Boolean(sim.encounter.hudDisabledPureFlow);
     this.setPureFlow(pureFlow);
+    this.root.classList.toggle('crew-flight', !!player.flight?.chorus);
 
     // Subtle peripheral stall-margin / soar visor edge tint (never dims or boxes the scenery)
     const danger = air ? clamp((0.5 - player.aero.stallMargin) / 0.5, 0, 1) : 0;
@@ -1349,15 +1416,16 @@ export class FlightHud {
     }
 
     // Update Canopy Glass Pitch Ladder, Boresight, FPM, and Integrated Circular Harmony/Lock Arcs
-    this.updateCanopyGlass(renderer, player, signals, dt, air);
+    this.updateCanopyGlass(renderer, player, signals, dt, air, !!player.flight?.chorus);
 
-    // Left Optical Rail: Pitot-Lagged IAS (or ORB true speed in exosphere/vacuum), Mach, Persistent Throttle Quadrant, Laminar Boost Bar, AoA, Trim, Law & Gravity
+    // Left Optical Rail: Pitot-Lagged IAS (or ORB true speed in exosphere/vacuum, WTR in water), Mach, Persistent Throttle Quadrant, Laminar Boost Bar, AoA, Trim, Law & Gravity
     const iasMs = player.aero.indicatedAirspeedMs ?? player.aero.airspeed;
+    const through = panel.throughWater;
     const rho = player.flowSample?.density ?? 1.225;
     const isExpedition = Boolean(player.flight?.expedition);
     const isOrbitalSpeed =
-      isExpedition && (player.aero.atmosphereLayer === 'EXOSPHERE' || rho < 0.02);
-    const speedLabel = isOrbitalSpeed ? 'ORB' : 'IAS';
+      through === null && isExpedition && (player.aero.atmosphereLayer === 'EXOSPHERE' || rho < 0.02);
+    const speedLabel = through !== null ? 'WTR' : isOrbitalSpeed ? 'ORB' : 'IAS';
     if (speedLabel !== this.lastSpeedLabel) {
       this.lastSpeedLabel = speedLabel;
       this.speedLabelEl.textContent = speedLabel;
@@ -1365,23 +1433,22 @@ export class FlightHud {
     const displaySpeedMs = isOrbitalSpeed
       ? Math.hypot(player.vel.x, player.vel.y, player.vel.z)
       : iasMs;
-    const pitotIced = !isOrbitalSpeed && (player.aero.pitotIcingFactor ?? 0) > 0.25;
-    const speedKts = Math.round(displaySpeedMs * 1.94384);
-    if (speedKts !== this.lastSpeedKts) {
-      this.lastSpeedKts = speedKts;
-      this.speedEl.textContent = `${speedKts}`;
-    }
+    const speed = through === null ? String(Math.round(displaySpeedMs * 1.94384)) : through.toFixed(1);
+    if (speed !== this.lastSpeed) this.speedEl.textContent = this.lastSpeed = speed;
+    const pitotIced = !isOrbitalSpeed && !wet && (player.aero.pitotIcingFactor ?? 0) > 0.25;
     if (pitotIced !== this.lastPitotIced) {
       this.lastPitotIced = pitotIced;
       this.speedEl.classList.toggle('warn-amber', pitotIced);
     }
-
-    const machVal = player.aero.machNumber ?? iasMs / 340.3;
-    const mach100 = Math.round(clamp(Number.isFinite(machVal) ? machVal : 0, 0, 9.99) * 100);
-    if (mach100 !== this.lastMach100) {
-      this.lastMach100 = mach100;
-      this.machEl.textContent = `M ${(mach100 / 100).toFixed(2)}`;
+    if (panel.tooFast !== this.lastSpeedTooFast) {
+      this.lastSpeedTooFast = panel.tooFast;
+      this.speedEl.classList.toggle('warn-crimson', panel.tooFast);
     }
+
+    const mach = player.aero.machNumber ?? iasMs / 340.3;
+    const info = through === null ? 'M ' + clamp(Number.isFinite(mach) ? mach : 0, 0, 9.99).toFixed(2)
+      : panel.couplingLimit === null ? 'M/S' : 'TOW <' + panel.couplingLimit + ' M/S';
+    if (info !== this.lastSpeedInfo) this.machEl.textContent = this.lastSpeedInfo = info;
 
     const thrSpool = clamp(player.controls.throttle ?? 0, 0, 1);
     const thrLever = clamp(player.controls.throttleLever ?? player.aero.throttleLever ?? thrSpool, 0, 1);
@@ -1917,8 +1984,15 @@ export class FlightHud {
       this.planetChipEl.textContent = planetChipStr;
     }
 
+    const route = routeLabel(flight);
     let objStr: string;
-    if (sim.encounter.encounterId === 'calibration') {
+    let metaStr = '';
+    if (flight?.chorus) {
+      const crew = crewTitle(flight.chorus, flight.world, route);
+      if (!this.submersionStripEl.hidden) this.submersionStripEl.hidden = true;
+      objStr = crew.title;
+      metaStr = crew.detail;
+    } else if (sim.encounter.encounterId === 'calibration') {
       const stepNum = Math.min(calRings.length, doneCount + (nextGateIdx >= 0 ? 1 : 0));
       const actTag = `ACT 00 ${stepNum}/${calRings.length}`;
       const objLabel =
@@ -1956,14 +2030,14 @@ export class FlightHud {
       this.objectiveEl.textContent = objStr;
     }
 
-    let metaStr: string;
-    const route = routeLabel(flight);
-    const routeShownInBanner = Boolean(flight && flight.transit > 0);
-    if (flight) {
-      const chartStr = `${flight.chart.qualifications.length}/3 QUALIFIED • ${flight.chart.discoveries.length}/${FLIGHT_WORLDS.length} CHARTED`;
-      metaStr = route && !routeShownInBanner ? `${chartStr} • ${route}` : chartStr;
-    } else {
-      metaStr = `${climateLabel} • HON ${Math.round(sim.encounter.honorScore)} • RD ${dossier.readabilityPct}%`;
+    if (!flight?.chorus) {
+      const routeShownInBanner = Boolean(flight && flight.transit > 0);
+      if (flight) {
+        const chartStr = `${flight.chart.qualifications.length}/3 QUALIFIED • ${flight.chart.discoveries.length}/${FLIGHT_WORLDS.length} CHARTED`;
+        metaStr = route && !routeShownInBanner ? `${chartStr} • ${route}` : chartStr;
+      } else {
+        metaStr = `${climateLabel} • HON ${Math.round(sim.encounter.honorScore)} • RD ${dossier.readabilityPct}%`;
+      }
     }
     if (metaStr !== this.lastMissionMetaText) {
       this.lastMissionMetaText = metaStr;
@@ -2130,13 +2204,14 @@ export class FlightHud {
     } else if (stalled) {
       hazardKind = 'hazard-stall';
       hazardPrimary = '⚠ STALL';
-      hazardSub = stallAction(player.aero.alpha, invertPitch);
+      const stroke = stallStroke(panel);
+      hazardSub = stallAction(player.aero.alpha, invertPitch) + (stroke ? ' · ' + stroke : '');
     } else if (overG) {
       hazardKind = 'hazard-overg';
       hazardPrimary = panel.hazard;
       hazardSub =
         gVal < 0
-          ? `${gVal.toFixed(1)}G SEAT • EASE FORWARD PRESSURE`
+          ? `${gVal.toFixed(1)}G SEAT • ${recoveryAction(panel).split(' · ').pop()}`
           : agsmActive
             ? `${gVal.toFixed(1)}G SEAT • AGSM BRACED — EASE PULL`
             : stamina > 0.15
@@ -2242,25 +2317,32 @@ export class FlightHud {
       hazardSub = '';
     }
 
-    const timing = timedAction(panel);
-    const guidance = timing || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
+    const timing = crewWarning(flight) || timedAction(panel);
+    const guidance = timing || chorusGuidance(flight) || flight?.cue.trim() || (flight?.medium === 'breaching' ? 'BREACH • STEADY THE NOSE'
       : mediumReport(panel));
+    if (hazardKind || panel.recovering || (timing && !escapePlot(flight, timing) &&
+        !maneuverReply(flight, timing, sim.simTime))) {
+      this.bearingSource = undefined;
+    }
+    const bearing = this.formationBearing(sim);
     const caption = this.radio.advance(dt, flight);
-    const channel = helmetChannel(dirSnap, hazardKind, guidance, caption,
-      pureFlow, this.radio.requested, !!timing);
+    const priority = this.radio.requested || this.radio.transmitting;
+    const channel = helmetChannel(dirSnap, hazardKind, guidance, bearing || caption,
+      pureFlow, !!bearing || priority, !!timing);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
-    this.receiving = channel === 'radio';
+    const glassOnly = channel === 'off' && priority && !timing && !hazardKind && !panel.hazard && !panel.recovering;
+    this.receiving = channel === 'radio' || !!bearing || (glassOnly && this.radio.transmitting);
     if (this.receiving) {
       const recovery = stalled ? stallAction(player.aero.alpha, invertPitch) : 'STEADY PITCH';
-      const text = 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
+      const text = bearing || 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
       if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
-    } else if (caption && !(channel === 'off' && this.radio.requested &&
-        !timing && !hazardKind && !panel.hazard && !panel.recovering)) {
-      // Pure Flow sends explicit requests to the physical glass only.
+    } else if (caption && !glassOnly) {
+      // A hazard cancels the transmission rather than resuming half a message.
       this.radio.clear();
     }
-    this.radioEl.classList.toggle('visible', this.receiving);
-    const showDirective = channel === 'directive';
+    this.radioEl.classList.toggle('visible', channel === 'radio');
+    const showDirective = channel === 'directive' &&
+      (!flight?.chorus || dirView.category === 'EMERGENCY RECOVERY');
     const showInsight = channel === 'insight';
 
     // Single dirty-checked write for Tier 0 Hazard Vector (tracks primary & sub independently so ULTRA-G -> G-LOC updates cleanly!)
@@ -2350,8 +2432,9 @@ export class FlightHud {
     let cueText = '';
     let cueTone = '';
     if (channel === 'guidance') {
-      cueText = guidance;
-      cueTone = 'cue-cyan';
+      cueText = flight?.chorus?.glide.crosswind && air && !panel.recovering && !panel.hazard
+        ? crosswindVisor(guidance, window.innerWidth, flight) : guidance;
+      cueTone = cueText === guidance ? 'cue-cyan' : 'cue-work';
     } else if (channel === 'ambient') {
       if (reentryHeat > 0.24) {
         cueText = 'HMD // RE-ENTRY PLASMA — EASE DIVE';
@@ -2362,7 +2445,7 @@ export class FlightHud {
       } else if (isExpedition && targetWorldLabel && karmanFrac > 0.58) {
         cueText = `HMD // ALIGN → ${targetWorldLabel}`;
         cueTone = 'cue-cyan';
-      } else if (slingshotPulse > 0.2) {
+      } else if (!flight?.chorus && slingshotPulse > 0.2) {
         cueText =
           slingshotChainVal > 1
             ? boostFull
@@ -2375,7 +2458,7 @@ export class FlightHud {
       } else if (tidalSaddleAmt > 0.28) {
         cueText = `HMD // TIDAL 0G SADDLE (${localG.toFixed(2)}G) — MICRO-G HARVEST`;
         cueTone = 'cue-cyan';
-      } else if (oberthWindowAmt > 0.22) {
+      } else if (!flight?.chorus && oberthWindowAmt > 0.22) {
         cueText =
           oberthMultVal > 1.08
             ? `HMD // OBERTH PERIAPSIS ×${oberthMultVal.toFixed(1)} BURN`
@@ -2424,7 +2507,7 @@ export class FlightHud {
     this.alertStackActive = Boolean(hazardKind || cueText || heroDirectiveShowing);
 
     // Update 3D->2D Projected Pure Optical Vector Cueing Brackets (zero-GC pooled slots)
-    this.renderTargetMarkers(sim, renderer, player);
+    this.renderTargetMarkers(sim, renderer, player, !!flight?.chorus);
   }
 
   private updateCanopyGlass(
@@ -2441,7 +2524,8 @@ export class FlightHud {
     },
     signals: SimSignals,
     dt: number,
-    air: boolean
+    air: boolean,
+    crew: boolean,
   ): void {
     const domEl = renderer.renderer?.domElement;
     const w = (domEl && domEl.clientWidth > 0 ? domEl.clientWidth : window.innerWidth) || 1280;
@@ -2528,7 +2612,7 @@ export class FlightHud {
     //    Side Optical Rails, and Cockpit Glareshield (shifts smoothly both up and down with craft-local head pitch)
     const headPitchDelta = camFwdX * axes.up.x + camFwdY * axes.up.y + camFwdZ * axes.up.z;
     const headPitchShift = headPitchDelta * focalPx * 0.65;
-    const baseTopY = Math.max(188, Math.round(h * 0.245));
+    const baseTopY = pitchLadderTop(w, h, crew);
     const topY = this.isAlertStackVisible() ? Math.max(baseTopY, Math.round(h * 0.345)) : baseTopY;
     const levelGlareshieldY = Math.min(h * 0.585, cy + Math.min(96, h * 0.145));
     const botY = clamp(levelGlareshieldY + headPitchShift, topY, h - 48);
@@ -2692,27 +2776,35 @@ export class FlightHud {
       this.boresightEl.setAttribute('opacity', '0');
     }
 
-    // 7. Prograde Flight-Path Vector (FPM: true air-relative velocity vector projected through camera basis)
-    const vRel = vSub(player.vel, player.flowSample.velocity);
+    // 7. In orbit prograde follows inertial drift. In atmosphere it
+    // follows the air mass so wind correction remains visible.
+    const orbital = !air && player.pos.y >= SPACE_ALTITUDE;
+    const vRel = orbital ? player.vel : vSub(player.vel, player.flowSample.velocity);
     const vRelLen = vLen(vRel);
     let rawOffsetX = 0;
     let rawOffsetY = 0;
-    if (vRelLen > 4) {
+    const glassHalfW = Math.min(260, w * 0.29);
+    const glassMinY = Math.max(188, cy - Math.min(205, h * 0.27));
+    const glassMaxY = Math.max(glassMinY, Math.min(cy + Math.min(102, h * 0.155), botY)); // Strictly above cockpit CRT & glareshield
+    let offAxis = false;
+    let aft = false;
+    this.fpmEl.style.display = orbital && vRelLen < 0.1 ? 'none' : '';
+    if (orbital ? vRelLen >= 0.1 : vRelLen > 4) {
       const vUnit = vNorm(vRel);
       const fvx = vUnit.x * camRightX + vUnit.y * camRightY + vUnit.z * camRightZ;
       const fvy = vUnit.x * camUpX + vUnit.y * camUpY + vUnit.z * camUpZ;
       const fvz = vUnit.x * camFwdX + vUnit.y * camFwdY + vUnit.z * camFwdZ;
-      if (fvz > 0.15) {
-        const fpmScreenX = cx + (fvx / fvz) * focalPx;
-        const fpmScreenY = cy - (fvy / fvz) * focalPx;
-        rawOffsetX = fpmScreenX - bx;
-        rawOffsetY = fpmScreenY - by;
-      }
+      const p = projectVelocity(fvx, fvy, fvz, focalPx, glassHalfW, cy - glassMinY, glassMaxY - cy);
+      rawOffsetX = cx + p.x - bx;
+      rawOffsetY = cy + p.y - by;
+      offAxis = p.edge;
+      aft = fvz < 0;
     }
 
     const safeDt = clamp(dt, 0.001, 0.05);
-    const smoothAlpha = this.fpmInitialized ? 1 - Math.exp(-safeDt / 0.022) : 1;
-    this.fpmInitialized = true;
+    // Do not interpolate a reciprocal direction through the boresight.
+    const smoothAlpha = !offAxis && this.fpmInitialized ? 1 - Math.exp(-safeDt / 0.022) : 1;
+    this.fpmInitialized = !offAxis;
     this.smoothFpmOffsetX += (rawOffsetX - this.smoothFpmOffsetX) * smoothAlpha;
     this.smoothFpmOffsetY += (rawOffsetY - this.smoothFpmOffsetY) * smoothAlpha;
 
@@ -2722,21 +2814,18 @@ export class FlightHud {
       this.aoaTetherEl.setAttribute('opacity', '0');
       return;
     }
-
-    const glassHalfW = Math.min(260, w * 0.29);
-    const glassMinY = Math.max(188, cy - Math.min(205, h * 0.27));
-    const glassMaxY = Math.max(glassMinY, Math.min(cy + Math.min(102, h * 0.155), botY)); // Strictly above cockpit CRT & glareshield
-
     const targetFx = bx + this.smoothFpmOffsetX;
     const targetFy = by + this.smoothFpmOffsetY;
     const fx = clamp(targetFx, cx - glassHalfW, cx + glassHalfW);
     const fy = clamp(targetFy, glassMinY, glassMaxY);
-    const isClamped = Math.abs(fx - targetFx) > 1.5 || Math.abs(fy - targetFy) > 1.5;
+    const isClamped = offAxis || Math.abs(fx - targetFx) > 1.5 || Math.abs(fy - targetFy) > 1.5;
 
     this.fpmEl.style.display = '';
     this.fpmEl.setAttribute('opacity', pitchDownVis.toFixed(2));
     this.fpmEl.setAttribute('transform', `translate(${fx.toFixed(1)}, ${fy.toFixed(1)})`);
     this.fpmEl.classList.toggle('clamped', isClamped);
+    this.aftEl.style.display = aft ? '' : 'none';
+    this.aftEl.setAttribute('y', fy > cy ? '-21' : '23');
 
     const fpmColor =
       player.aero.soarBoostPulse > 0.25
@@ -2774,7 +2863,8 @@ export class FlightHud {
   private applyMarkerExclusionZones(
     m: { x: number; y: number; halfW: number; topExtent: number; botExtent: number },
     w: number,
-    h: number
+    h: number,
+    baseMirrorY: number
   ): void {
     const visorSidePad = Math.max(58, w * 0.052);
     const minEdgeX = Math.min(w * 0.24, visorSidePad + m.halfW + 10);
@@ -2788,7 +2878,7 @@ export class FlightHud {
     // 1. Upper-center cockpit Rear-View Mirror & Whiskey Compass band (x in [26%..74%], push cleanly below y >= 188px)
     const mirrorLeft = w * 0.26;
     const mirrorRight = w * 0.74;
-    const mirrorSafeY = Math.max(188, Math.round(h * 0.245)) + Math.max(0, m.topExtent - 16);
+    const mirrorSafeY = baseMirrorY + Math.max(0, m.topExtent - 16);
     if (m.x + m.halfW * 0.55 > mirrorLeft && m.x - m.halfW * 0.55 < mirrorRight) {
       if (m.y < mirrorSafeY) {
         m.y = mirrorSafeY;
@@ -2937,7 +3027,8 @@ export class FlightHud {
   private renderTargetMarkers(
     sim: FluidSimEngine,
     renderer: WorldRenderer,
-    player: { id: string; pos: { x: number; y: number; z: number }; lockedTargetId: string | null; lockProgress: number }
+    player: { id: string; pos: { x: number; y: number; z: number }; lockedTargetId: string | null; lockProgress: number },
+    crew: boolean
   ): void {
     if (sim.encounter.hudDisabledPureFlow) {
       this.hideMarkerPoolFrom(0);
@@ -3062,10 +3153,9 @@ export class FlightHud {
       const body = gravBodies[bIdx];
       const centerDist = vLen(vSub(body.pos, player.pos));
       const surfaceDist = Math.max(0, Math.round(centerDist - (body.radius ?? 0)));
-      const eps = Math.max(1, body.softeningRadius ?? 60);
-      const softDistSq = centerDist * centerDist + eps * eps;
-      const pullAccel = (Math.max(0, body.mu ?? 0) * centerDist) / (softDistSq * Math.sqrt(softDistSq));
-      const bodyPull = clamp(1 - Math.exp(-pullAccel / (9.80665 * 0.95)), 0, 1);
+      // The bracket reports this moon's contribution in percent of one
+      // standard g. Never suggest an assist outside its Hill envelope.
+      const bodyPull = bodyPullAtDistance(body, centerDist) / STANDARD_GRAVITY;
       const pullPct = Math.round(bodyPull * 100);
       const isNearby = surfaceDist < 950 || bodyPull > 0.08;
 
@@ -3091,7 +3181,7 @@ export class FlightHud {
       const inPeriapsis =
         centerDist > (body.radius ?? 0) &&
         centerDist <= (body.periapsisShellRadius ?? body.radius * 2.2);
-      const slingshotReady = inPeriapsis || bodyPull > 0.22;
+      const slingshotReady = !sim.getPlayer()?.flight?.chorus && (inPeriapsis || bodyPull > 0.22);
       const markerOpacity = slingshotReady
         ? 0.96
         : isNearby
@@ -3130,8 +3220,11 @@ export class FlightHud {
     }
 
     // 4. Enforce zero-collision screen-space exclusion zones (Mirror/Compass, Optical Rails, Cockpit Glareshield)
+    // Keep the top of the marker below the same strip as the ladder.
+    // Reserve the space even when a bearing replaces a steering call.
+    const baseMirrorY = pitchLadderTop(w, h, crew) + (crew ? 16 : 0);
     for (let i = 0; i < count; i++) {
-      this.applyMarkerExclusionZones(this.markerDescriptors[i], w, h);
+      this.applyMarkerExclusionZones(this.markerDescriptors[i], w, h, baseMirrorY);
     }
 
     // 5. In-place insertion sort of active marker descriptors by priority desc, origY asc, origX asc (zero array alloc!)
@@ -3157,7 +3250,6 @@ export class FlightHud {
     const alertLeft = w * 0.24;
     const alertRight = w * 0.76;
     const baseMinY = Math.max(56, Math.round(h * 0.076));
-    const baseMirrorY = Math.max(188, Math.round(h * 0.245));
     const baseAlertY = heroActive ? Math.max(286, Math.round(h * 0.375)) : Math.max(242, Math.round(h * 0.305));
     for (let pass = 0; pass < 6; pass++) {
       let moved = false;
@@ -3199,7 +3291,7 @@ export class FlightHud {
           } else {
             b.x += b.x >= a.x ? 26 : -26;
           }
-          this.applyMarkerExclusionZones(b, w, h);
+          this.applyMarkerExclusionZones(b, w, h, baseMirrorY);
           moved = true;
         }
       }

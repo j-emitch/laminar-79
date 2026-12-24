@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { ENCOUNTERS } from '../src/campaign/encounters';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
-import type { FlightEnergy } from '../src/sim/flightEnergy';
-import { vDot, vLen, vLerp, vSub, vec3 } from '../src/sim/math';
+import { forceWork, type FlightEnergy } from '../src/sim/flightEnergy';
+import { BladeElementAero, blendWaterWrench, evaluateAirfoilPolar } from '../src/sim/aero';
+import { vectorInSpace } from '../src/sim/passage';
+import { quatIdentity, vDot, vLen, vLerp, vSub, vec3 } from '../src/sim/math';
 import type { AircraftState, CraftTierId } from '../src/sim/types';
 
 const cal = ENCOUNTERS.find(world => world.id === 'calibration')!;
@@ -116,4 +118,47 @@ describe('Fixed-step translational work in J/kg', () => {
       expect(work.thrust).toBeGreaterThan(0);
     }
   );
+});
+
+it.each([2, -2])('accounts for a %i m/s vertical wake on the port tip alone', vertical => {
+  const sim = lab('sol_drifter');
+  const p = sim.getPlayer()!;
+  p.quat = quatIdentity();
+  p.omega = vec3();
+  p._prevAlpha = 0;
+  p._icingFactor = 0;
+  const field = sim.flowField;
+  const centre = field.sample(p.pos, 0);
+  centre.velocity = vec3();
+  p.flowSample = centre;
+  // Trigger the wing's normal outboard queries. Prescribe a local
+  // tailwind and filament on the tip with perfectly still air at CG.
+  field.emitVortexSegment('lead', vec3(-4, 400, -20), vec3(-4, 400, 20), 55);
+  field.sample = pos => pos.x < -4 ? {
+    ...centre, velocity: vec3(0, vertical, -4), foreignWake: vec3(0, vertical),
+  } : centre;
+  const wrench = new BladeElementAero().computeWrench(p, field, centre, FIXED_DT, 0);
+  const sample = () => forceWork(p, wrench, p.vel, wrench.forceWorld, vec3(), FIXED_DT);
+  const receipt = sample();
+
+  // Independently integrate the exposed 2.35 m² strip. With zero centre
+  // alpha rate the Wagner multiplier is one. The other seven strips
+  // contribute force and zero wind work.
+  const chord = -p.vel.z - 4;
+  const speed = Math.hypot(chord, vertical);
+  const polar = evaluateAirfoilPolar(Math.atan2(vertical, chord), p._stripSeparationX![0],
+    0.21, 4.85 * wrench.prandtlGlauertFactor, 0.013, 6.5);
+  const scale = 0.5 * centre.density * speed * 2.35 * FIXED_DT / p.mass;
+  const horizontal = -4 * (chord * polar.cd - vertical * polar.cl) * scale;
+  const wake = vertical * (chord * polar.cl + vertical * polar.cd) * scale;
+  expect(receipt.horizontalWind).toBeCloseTo(horizontal, 11);
+  expect(receipt.wakeWork).toBeCloseTo(wake, 11);
+  expect(receipt.wind).toBeCloseTo(horizontal + wake, 11);
+  expect(receipt.wind + receipt.aerodynamics).toBeCloseTo(
+    vDot(wrench.forceWorld, p.vel) * FIXED_DT / p.mass, 11);
+  blendWaterWrench(p, wrench, vec3(), 0.25, -9.81);
+  expect(sample().wind).toBeCloseTo(receipt.wind * 0.75, 11);
+  vectorInSpace(p, wrench, 1, 9.81);
+  expect(sample().wind).toBe(0);
+  expect(sample().wakeWork).toBe(0);
 });

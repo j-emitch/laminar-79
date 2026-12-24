@@ -1,3 +1,4 @@
+import { advanceAscent, VENT, type VentAscent } from './depths';
 import { FIXED_DT } from './engine';
 import {
   flightOf, nextQualification, qualifyFlight, supportRating,
@@ -28,13 +29,19 @@ type Attempt =
   | { stage: 'dive' }
   | { stage: 'channel'; x: number; z: number; deep: number }
   | { stage: 'vent' }
-  | { stage: 'surface'; breached: boolean }
+  | ({ stage: 'surface' } & VentAscent)
   | { stage: 'hop'; first: string; aimed: boolean }
   | { stage: 'clearRing' }
   | { stage: 'recover'; stable: number; vx: number; vz: number; entrySlope?: number; lower?: boolean };
 
 const HOLD_SECONDS = 0.9;
 const FIRST_EXIT_SECONDS = 0.75;
+
+// The solo lesson teaches pulling before reaching the jet. Its established
+// approach circle allows a wide line. Wave heave outside it is never a vent.
+function ventApproach(p: AircraftState) {
+  return Math.hypot(p.pos.x - VENT.x, p.pos.z - VENT.z) < 70;
+}
 
 function steeringCue(p: AircraftState, f: FlightState): string {
   f.cueAction = 'steer';
@@ -262,14 +269,20 @@ export class FlightJudge {
       }
     } else if (a.stage === 'vent') {
       if (age > 15 || medium !== 'submerged') return this.retry('PULL UP AT VENT');
-      // Allow a wide approach and a moving plume measured in the submerged flow.
-      const plume = Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1;
-      if (plume && p.controls.pitch > 0.12 && p.vel.y > 1) {
-        this.begin({ stage: 'surface', breached: false });
+      if (ventApproach(p) && p.controls.pitch > 0.12 && p.vel.y > 1) {
+        // Legacy telemetry has only the approach circle. Live flights
+        // must intercept the actual jet on this climb before surfacing.
+        const ascent = { stage: 'surface' as const, plumeTicks: 0, rising: f.ventMps === undefined, breached: false };
+        advanceAscent(ascent, p, Math.hypot(p.pos.x - VENT.x, p.pos.z - VENT.z));
+        this.begin(ascent);
       }
     } else if (a.stage === 'surface') {
       if (age > 4 || medium === 'entering') return this.retry('RISE WITH VENT');
-      if (medium === 'breaching' && p.vel.y > 0) a.breached = true;
+      if (!advanceAscent(a, p, Math.hypot(p.pos.x - VENT.x, p.pos.z - VENT.z))) {
+        if (medium === 'submerged') return this.begin({ stage: 'vent' });
+        return this.retry('RISE WITH VENT');
+      }
+      if (medium === 'breaching' && !a.breached) return this.retry('FOLLOW THE CURRENT');
       if (medium === 'air') {
         if (a.breached && depthM === 0 && p.vel.y > 1) this.recover();
         else this.retry('RISE WITH VENT');
@@ -367,9 +380,23 @@ export class FlightJudge {
         return 'CLIMB THROUGH SHEAR';
       case 'dive': return 'RELEASE · RIDE CURRENT';
       case 'channel': return 'FOLLOW THE CURRENT';
-      case 'vent': return Math.hypot(p.pos.x, p.pos.z - 100) < 70 || p.flowSample.thermalUpdraft > 1
-        ? 'PULL UP AT VENT' : 'FOLLOW THE CURRENT';
-      case 'surface': return 'RISE THROUGH SWELL';
+      case 'surface':
+      case 'vent': {
+        // The pilot may start pulling anywhere in the approach circle.
+        // Keep coaching the intercept until this ascent touches the jet.
+        if (a.stage === 'surface' && (a.rising || (f.ventMps ?? 0) > 0)) return 'RISE THROUGH SWELL';
+        if (!ventApproach(p)) return 'FOLLOW THE CURRENT';
+        // A parallel pass can enter the lesson circle without ever
+        // intercepting the plume. Call the correction before the pull.
+        const dx = VENT.x - p.pos.x, dz = VENT.z - p.pos.z;
+        const speed = Math.hypot(p.vel.x, p.vel.z);
+        const cross = dz * p.vel.x - dx * p.vel.z;
+        if (f.ventMps !== undefined && f.ventMps <= 1) {
+          if (p.vel.x * dx + p.vel.z * dz <= 0) return 'TURN BACK TO VENT';
+          if (Math.abs(cross) > 37 * speed) return cross > 0 ? 'VENT RIGHT' : 'VENT LEFT';
+        }
+        return 'PULL UP AT VENT';
+      }
       case 'clearRing': return this.message;
       case 'hop':
         // A glancing pass can count on the very first tick in the shell.

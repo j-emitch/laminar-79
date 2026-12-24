@@ -1,4 +1,5 @@
 import './routeBoard.css';
+import { BRIEFING } from './rescue';
 import type { FluidSimEngine } from '../sim/engine';
 import { adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightState, type FlightWorld } from '../sim/flightMastery';
 import {
@@ -59,7 +60,7 @@ export function routeBoard(f: FlightState, live?: RouteBoardLiveTelemetry): stri
           <div class="card-kicker">EXPEDITION &nbsp; // &nbsp; ${count} / ${FLIGHT_WORLDS.length} CHARTED${targetBadge}</div>
           <h3>${f.expedition ? REGION_NAMES[current] + ' · ' : ''}Eight worlds, one flight</h3>
         </div>
-        <button type="button" class="btn-small gold" data-expedition>${expeditionBtnLabel}</button>
+        <button type="button" class="btn-small gold" data-expedition>${f.chorus ? 'LAUNCH FROM AURELIA' : expeditionBtnLabel}</button>
       </div>
       <ol>${FLIGHT_WORLDS.map(w => `<li ${w === current ? 'aria-current="step"' : ''}>
         ${REGION_NAMES[w]}${f.chart.discoveries.includes(w) ? ' ✓' : ''}</li>`).join('')}</ol>
@@ -75,6 +76,12 @@ export function routeBoard(f: FlightState, live?: RouteBoardLiveTelemetry): stri
 export function expeditionVector(sim: FluidSimEngine): string {
   const player = sim.getPlayer()!;
   const f = flightOf(player);
+  const orbit = f.chorus;
+  if (f.world === 'roche_slingshot' && orbit?.journey?.awaitingDrift) return BRIEFING.drift;
+  if (orbit?.orbitReport) return `${orbit.orbitCue} · ${orbit.orbitReport}`;
+  if (f.world === 'roche_slingshot' && orbit && !orbit.joined) {
+    return 'Hold SPACE for jets · Shift / X forward and reverse · Q / E slide · Pitch to lift or sink';
+  }
   const profile = computeWorldAtmosphereProfile(sim.gravity.system);
   const karman = Math.round(profile.karmanAltitudeM);
   const rearmAlt = Math.round(profile.karmanAltitudeM * (850 / SPACE_ALTITUDE));
@@ -122,6 +129,14 @@ export function expeditionVector(sim: FluidSimEngine): string {
       return `${shortLayer} · K ${karman}m · ${corridor} entry · 000° ${north} · [/]`;
     }
     return `${shortLayer} · K ${karman}m · 000° ${north} · 180° ${south} · [/] lock`;
+  }
+  const c = f.chorus;
+  if (c) {
+    const cue = c.objective || c.pilotCue || c.orbitCue || c.oceanCue || c.energyCue;
+    if (cue) return cue;
+    if (Number.isFinite(c.range)) {
+      return `VELVET · ${Math.round(c.range)} m · ${Math.round(Math.abs(c.right))} m ${c.right < 0 ? 'left' : 'right'} · ${Math.round(c.above)} m vertical`;
+    }
   }
   const survey = sim.survey!;
   const opensAt = survey.binary?.opensAt;

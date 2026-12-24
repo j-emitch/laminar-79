@@ -4,6 +4,7 @@ import { getClimatePreset, type ClimateConfig } from '../src/sim/climate';
 import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { FluidSimEngine } from '../src/sim/engine';
 import { REGION_RADIUS } from '../src/sim/passage';
+import { surfaceAt } from '../src/sim/swell';
 import {
   getClimateIdForBiome,
   getTerrainPreset,
@@ -856,6 +857,33 @@ describe('Physical environment modules across all 8 biomes', () => {
       expect(Number.isFinite(nanWater.waterY)).toBe(true);
       assertUnitUpNormal(nanWater.normal, `${biome} nan water normal`);
       expect(Math.hypot(nanWater.windVec.x, nanWater.windVec.z)).toBeGreaterThan(0);
+    }
+  });
+
+  it('sampleWaterSurface matches swell.ts surfaceAt on Pelagia and Gaia ocean swells', () => {
+    const out = createEmptyWaterSample();
+    const cases: Array<{ biome: 'saturnia_spires' | 'orrery_lab'; points: Array<[number, number]> }> = [
+      { biome: 'saturnia_spires', points: [[600, -400], [0, -300]] },
+      { biome: 'orrery_lab', points: [[350, 900], [-420, 1200]] },
+    ];
+    for (const { biome, points } of cases) {
+      const terrain = BIOME_ENVS[biome].terrain;
+      for (const [x, z] of points) {
+        const baseY = terrain.waterHeightAt(x, z);
+        for (const t of [0, 1.8, 4.2]) {
+          const sea = surfaceAt(terrain, x, z, t);
+          const ws = sampleWaterSurface(biome, baseY, x, z, t, undefined, out, terrain);
+          expect(ws).toBe(out);
+          expect(Math.abs(ws.waterY - sea.height)).toBeLessThan(1e-4);
+          expect(Math.abs(ws.normal.x - sea.normal.x)).toBeLessThan(1e-4);
+          expect(Math.abs(ws.normal.y - sea.normal.y)).toBeLessThan(1e-4);
+          expect(Math.abs(ws.normal.z - sea.normal.z)).toBeLessThan(1e-4);
+          expect(Math.abs(ws.orbitalVel.x - sea.velocity.x)).toBeLessThan(1e-4);
+          expect(Math.abs(ws.orbitalVel.y - sea.velocity.y)).toBeLessThan(1e-4);
+          expect(Math.abs(ws.orbitalVel.z - sea.velocity.z)).toBeLessThan(1e-4);
+          assertUnitUpNormal(ws.normal, `${biome} (${x},${z}) t=${t} swell normal`);
+        }
+      }
     }
   });
 

@@ -795,9 +795,7 @@ describe('R2 Cockpit Interior matte material regressions', () => {
     stubCanvasDocument();
     // Verify actual runtime MeshStandardMaterials across all 4 built cockpits for matte interior colors
     const targetHexes = new Set([
-      0x0f1c1a, // T4 hullMat & CWP chronos housing
-      0x4b5c58, // T4 brushedTitaniumMat
-      0x32d49a, // T4 emeraldTrimMat
+      0x0f1c1a, // CWP chronos housing
       0x1e1a30, // crtBezelMat
       0xa4aebc, // crtTrimMat
       0x090b10, // darkRecessMat / cavityMat
@@ -806,6 +804,8 @@ describe('R2 Cockpit Interior matte material regressions', () => {
       0x1b1f2c, // T1 dialHoodMat
       0x1e222a, // T2 eqHousingMat
     ]);
+    const chronosSignatureHexes = new Set([0x0d1e1b, 0x5c726d, 0x38e8a8]);
+    const seenChronosSig = new Set<number>();
     const seenHexes = new Set<number>();
     for (const tier of CRAFT_TIER_IDS) {
       const cockpit = buildCockpitForTier(tier);
@@ -821,9 +821,13 @@ describe('R2 Cockpit Interior matte material regressions', () => {
           matsToDispose.add(mat);
           if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
           const hex = mat.color.getHex();
+          if (tier === 'chronos_dart' && chronosSignatureHexes.has(hex)) {
+            seenChronosSig.add(hex);
+            expect(mat.roughnessMap, `chronos signature 0x${mat.color.getHexString()} roughnessMap`).toBeNull();
+          }
           if (!targetHexes.has(hex)) continue;
           // Canopy bow brushedAlloyMat shares chronos_dart shellColorHex 0x0f1c1a
-          // with matte CWP housingMat & T4 hullMat; skip only its exact brushed-alloy signature.
+          // with matte CWP housingMat; skip only its exact brushed-alloy signature.
           if (
             hex === 0x0f1c1a &&
             Math.abs(mat.metalness - 0.68) < 1e-4 &&
@@ -841,7 +845,7 @@ describe('R2 Cockpit Interior matte material regressions', () => {
       });
       expect(checked, `${tier} should expose built matte interior materials`).toBeGreaterThan(0);
       if (tier === 'chronos_dart') {
-        expect(checkedChronosMatte, 'chronos_dart must verify matte CWP/T4 0x0f1c1a meshes').toBeGreaterThan(0);
+        expect(checkedChronosMatte, 'chronos_dart must verify matte CWP 0x0f1c1a meshes').toBeGreaterThan(0);
       }
       for (const g of geos) g.dispose();
       for (const m of matsToDispose) m.dispose();
@@ -850,6 +854,9 @@ describe('R2 Cockpit Interior matte material regressions', () => {
     }
     expect(seenHexes.size, 'all target matte interior hexes should be verified at runtime').toBe(
       targetHexes.size
+    );
+    expect(seenChronosSig.size, 'all chronos_dart signature finishes should be verified at runtime').toBe(
+      chronosSignatureHexes.size
     );
   });
 });

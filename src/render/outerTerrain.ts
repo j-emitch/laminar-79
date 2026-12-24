@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { finishSampling } from './sampling';
 import { clamp } from '../sim/math';
-import { REGION_RADIUS } from '../sim/passage';
+import { OUTER_EXTENT, OUTER_ROWS, swellScale } from '../sim/swell';
 import type { TerrainField } from '../sim/terrain';
 import { TERRAIN_CENTER_X, TERRAIN_CENTER_Z, TERRAIN_SPAN } from './environmentBuilders';
 
@@ -104,7 +104,9 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   const stride = 4 * side;
   const innerBandRows = 92;
   const outerBandRows = 12;
-  const rows = innerBandRows + outerBandRows;
+  // Water rims must match swell.ts OUTER_ROWS linear spacing for exact CPU/GPU wave triangle intersection;
+  // land rims keep the dense two-band sampling across the expanded expedition perimeter.
+  const rows = water ? OUTER_ROWS : innerBandRows + outerBandRows;
   const count = stride * (rows + 1);
   const index = new Uint32Array(rows * stride * 6);
   const attrs: Record<string, THREE.BufferAttribute> = {};
@@ -133,6 +135,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   }
 
   const posArr = attrs.position.array as Float32Array;
+  const swellArr = water ? (attrs.aSwell?.array as Float32Array | undefined) ?? null : null;
   const signedDepthArr = water ? (attrs.aSignedDepth.array as Float32Array) : null;
   const shoreDistArr = water ? (attrs.aShoreDist.array as Float32Array) : null;
   const riverMaskArr = water ? (attrs.aRiverMask.array as Float32Array) : null;
@@ -153,20 +156,22 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   }
 
   const waterLevel = field.config.waterLevel ?? -999;
-  const extent = REGION_RADIUS + 2450; // beyond full shader haze even at the expanded rim
+  const extent = OUTER_EXTENT; // beyond full shader haze even at the expanded south rim
   const half = TERRAIN_SPAN / 2;
   const invHalf = 1 / half;
-  const denseLimit = REGION_RADIUS + 80;
+  const denseLimit = OUTER_EXTENT - 2370; // REGION_RADIUS + 80
   const innerStep = (denseLimit - half) / innerBandRows;
   const outerStep = (extent - denseLimit) / outerBandRows;
+  const waterStep = (extent - half) / OUTER_ROWS;
   const baseAltitude = field.config.baseAltitude;
   const invMaxRelief = field.config.maxRelief !== 0 ? 1 / field.config.maxRelief : 0;
 
   let cursor = 0;
   for (let row = 1; row <= rows; row++) {
     yield;
-    const radius =
-      row <= innerBandRows
+    const radius = water
+      ? half + waterStep * row
+      : row <= innerBandRows
         ? half + innerStep * row
         : denseLimit + outerStep * (row - innerBandRows);
     const scale = radius * invHalf;
@@ -197,6 +202,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
       posArr[k3 + 2] = z;
 
       if (water) {
+        if (swellArr) swellArr[k] = swellScale(field, x, z, depth, river);
         signedDepthArr![k] = depth;
         shoreDistArr![k] = clamp(depth * 6, 0, 140);
         riverMaskArr![k] = river;
@@ -260,7 +266,7 @@ export function outerTerrain(
       mat.uniforms.uHasOuterTerrain.value = 1.0;
     }
     if (mat.uniforms.uOuterExtent) {
-      mat.uniforms.uOuterExtent.value = REGION_RADIUS + 2450;
+      mat.uniforms.uOuterExtent.value = OUTER_EXTENT;
     }
     if (mat.uniforms.uWorldCenterXZ?.value instanceof THREE.Vector2) {
       mat.uniforms.uWorldCenterXZ.value.set(TERRAIN_CENTER_X, TERRAIN_CENTER_Z);

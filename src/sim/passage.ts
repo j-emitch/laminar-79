@@ -1,7 +1,7 @@
 import type { WrenchResult } from './aero';
-import { adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightWorld } from './flightMastery';
+import { adjacentChorusWorld, adjacentWorld, FLIGHT_WORLDS, flightOf, type FlightWorld } from './flightMastery';
 import type { PlanetarySystemDef } from './gravity';
-import { bodyAxes, clamp, smoothstep, vDot, vec3, vLen, vLerp, vScale, vSub, type Vec3 } from './math';
+import { bodyAxes, clamp, smoothstep, vAdd, vAddScaled, vDot, vec3, vLen, vLerp, vScale, vSub, type Vec3 } from './math';
 import type { AircraftState, ClimateSample, FlowSample } from './types';
 
 export const SPACE_ALTITUDE = 1200;
@@ -154,6 +154,11 @@ export function spaceBlendForWorld(y: number, profile: WorldAtmosphereProfile): 
   return smoothstep(profile.breakoutStartM, profile.karmanAltitudeM, y);
 }
 
+/** Centred translation stick, vertical acceleration in m/s². */
+export function verticalTrim(rate: number): number {
+  return -clamp(rate * 1.4, -12, 12);
+}
+
 export function spaceBlend(y: number): number {
   return smoothstep(760, SPACE_ALTITUDE, y);
 }
@@ -303,6 +308,7 @@ export function thinAtmosphere(flow: FlowSample, blend: number): void {
   flow.thermalUpdraft *= air;
   flow.wakeCoreHazard *= air;
   flow.wakeUpwash *= air;
+  if (flow.foreignWake) flow.foreignWake = vScale(flow.foreignWake, air);
   flow.ridgeLift = (flow.ridgeLift ?? 0) * air;
   flow.leeSink = (flow.leeSink ?? 0) * air;
   flow.venturiBoost = (flow.venturiBoost ?? 0) * air;
@@ -322,37 +328,68 @@ export function thinClimate(sample: ClimateSample, blend: number): void {
   sample.waterfallProximity *= air;
 }
 
+/** Powered vectoring damps slip and supports weight. At idle the trajectory is ballistic. */
+export function cruiseJets(
+  vel: Vec3,
+  forward: Vec3,
+  thrust: number,
+  gravity: number,
+  gravityDriveScale = 1.0
+): Vec3 {
+  const power = Math.min(1, thrust * 2);
+  const along = vDot(forward, vel);
+  const slip = vSub(vel, vScale(forward, along));
+  const jets = vScale(slip, -power * Math.min(0.95, 46 / Math.max(1, vLen(slip))));
+  jets.y += gravity * power;
+  return vAddScaled(jets, forward, thrust * 14 * gravityDriveScale * clamp((165 - along) / 60, 0, 1));
+}
+
+/** Body-axis nozzle limits and the simultaneous translation budget.
+ * Keep the approach plot and the live force calculation on one manifold. */
+export function translationJets(axes: ReturnType<typeof bodyAxes>, rcs: Vec3, rate: number, player: boolean): Vec3 {
+  const { right, up, forward } = axes;
+  const lateral = vScale(right, 12 * clamp(rcs.x, -1, 1));
+  const transverse = vAddScaled(lateral, up, 12 * clamp(rcs.y, -1, 1));
+  const jets = vAddScaled(transverse, forward, 16 * clamp(rcs.z, -1, 1));
+  if (!rcs.y && player) jets.y += verticalTrim(rate);
+  const cap = player ? 18 : 15;
+  return vScale(jets, Math.min(1, cap / Math.max(1, vLen(jets))));
+}
+
 /** Blend from aerodynamic authority to rate-controlled jets. Gravity stays live.
- * Powered vectoring damps slip and supports weight. At idle the trajectory is ballistic.
  * Apply to the wrench so physiology sees the actual thrust, including lateral corrections. */
 export function vectorInSpace(
   craft: AircraftState,
   wrench: WrenchResult,
   blend: number,
   gravity: number,
-  profile?: WorldAtmosphereProfile
+  profile?: WorldAtmosphereProfile,
+  rcs?: Vec3
 ): void {
   const { controls, inertia, omega, vel, mass } = craft;
-  const { forward } = bodyAxes(craft.quat);
-  const thrust = controls.throttle + (craft._propulsion?.boostThrustFraction ?? 0);
-  const power = craft.decohered ? 0 : Math.min(1, thrust * 2);
-  const along = vDot(forward, vel);
-  const slip = vSub(vel, vScale(forward, along));
-  const jets = vScale(slip, -power * Math.min(0.95, 46 / Math.max(1, vLen(slip))));
-  jets.y += gravity * power;
-  // Low-g worlds reward slingshot escapes while heavier worlds demand more climb delta-V
-  const gravityDriveScale = profile
-    ? clamp(Math.sqrt(STD_GRAVITY / Math.max(2.0, profile.surfaceGravity)), 0.82, 1.28)
-    : 1.0;
-  const drive = craft.decohered ? 0 : thrust * 14 * gravityDriveScale * clamp((165 - along) / 60, 0, 1);
-  jets.x += forward.x * drive;
-  jets.y += forward.y * drive;
-  jets.z += forward.z * drive;
+  const axes = bodyAxes(craft.quat);
+  let jets: Vec3;
+  if (rcs && !craft.decohered) {
+    // Translation manifold. Dedicated thrusters replace thrust vectoring. Trim
+    // supports the local planet and arrests vertical drift when the rocker
+    // centres. Tangential motion and differential lunar gravity remain free.
+    jets = translationJets(axes, rcs, vel.y, craft.isPlayer);
+    jets.y += gravity;
+  } else {
+    // Low-g worlds reward slingshot escapes while heavier worlds demand more climb delta-V
+    const gravityDriveScale =
+      profile && !craft.flight?.chorus
+        ? clamp(Math.sqrt(STD_GRAVITY / Math.max(2.0, profile.surfaceGravity)), 0.82, 1.28)
+        : 1.0;
+    const thrust = controls.throttle + (craft._propulsion?.boostThrustFraction ?? 0);
+    jets = cruiseJets(vel, axes.forward, craft.decohered ? 0 : thrust, gravity, gravityDriveScale);
+  }
   const powered = vScale(jets, mass);
   // At full vacuum all translational forces come from the thrusters. Avoid
   // leaving a small residual from cancelling two different atmospheric loads.
   wrench.forceWorld = blend === 1 ? powered : vLerp(wrench.forceWorld, powered, blend);
   wrench.poweredWorld = blend === 1 ? powered : vLerp(wrench.poweredWorld, powered, blend);
+  if (wrench.stripPower) wrench.stripPower.exposure *= 1 - blend;
   wrench.liftTotal *= 1 - blend;
   wrench.dragTotal *= 1 - blend;
   if (blend === 1) wrench.sculptRingTriggered = false;
@@ -372,19 +409,26 @@ export function approachPosition(height: number, vel: Vec3): Vec3 {
   return vec3(-vel.x * lead, height, -vel.z * lead);
 }
 
+/** A soft ceiling is a post-position constraint. Apply the correction
+ * after drifting, so the current tick moves on its uncorrected velocity. */
+export function applyCeilingReturn(height: number, vel: Vec3, dt: number): void {
+  if (height > 3200) {
+    vel.y -= Math.min(RETURN_ACCEL_LIMIT, (height - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
+  }
+}
+
 /** Soft return inside an expanded landscape, with a hard guard for extreme speeds.
  * Return the velocity just before a hard impact so the seat can absorb it.
  * Space is unbounded horizontally. Re-enter over a covered approach. */
 export function containRegion(
   craft: AircraftState,
   dt: number,
-  karmanAltitudeM = SPACE_ALTITUDE
+  karmanAltitudeM = SPACE_ALTITUDE,
+  partner?: AircraftState
 ): Vec3 | undefined {
   const { pos, vel } = craft;
   const karman = Number.isFinite(karmanAltitudeM) && karmanAltitudeM > 200 ? karmanAltitudeM : SPACE_ALTITUDE;
-  if (pos.y > 3200) {
-    vel.y -= Math.min(RETURN_ACCEL_LIMIT, (pos.y - 3200) * 0.25 + Math.max(0, vel.y) * 0.65) * dt;
-  }
+  applyCeilingReturn(pos.y, vel, dt);
   if (pos.y >= karman) return;
   const radius = Math.hypot(pos.x, pos.z);
   const brakeRadius = REGION_RADIUS - 500;
@@ -395,6 +439,14 @@ export function containRegion(
     // Aborting a distant orbit is a change of coordinates, just like an
     // arrival. Rebase under the opaque sky before testing atmospheric walls.
     craft.pos = approachPosition(pos.y, vel);
+    if (partner && partner.pos.y > 1000) {
+      // Keep a descending pair in one local frame. Never move an aircraft
+      // already flying among the terrain to rescue a diverging orbit.
+      const shift = vSub(craft.pos, pos);
+      partner.pos = vAdd(partner.pos, shift);
+      partner.prevPos = vAdd(partner.prevPos, shift);
+      partner._prevLeftTip = partner._prevRightTip = null;
+    }
     craft.prevPos = { ...craft.pos };
     craft._prevLeftTip = craft._prevRightTip = null;
     return;
@@ -422,6 +474,11 @@ export function containRegion(
   return beforeImpact;
 }
 
+// The route indicator and the distance counter use the same bearing gate.
+export function onPassageBearing(nose: Vec3): boolean {
+  return Math.abs(nose.z) >= 0.55 && Math.abs(nose.x) <= Math.abs(nose.z);
+}
+
 /** North advances the circuit, south retraces it, and all other orbital worlds sit
  * at dedicated E/W bearings above the planet's Karman altitude. Count displacement, never time.
  * A pilot can break away right up to the descent. Arrival re-arms below the clouds. */
@@ -435,6 +492,14 @@ export class Passage {
   arrivalBearingRad?: number;
 
   constructor(public inbound = false) {}
+
+  restart(): void {
+    this.inbound = false;
+    this.meters = 0;
+    this.nonCircuitDwellTicks = 0;
+    this.nonCircuitCandidate = null;
+    this.circuitAbortCooldownTicks = 0;
+  }
 
   private reset(f: ReturnType<typeof flightOf>, fromCircuitAbort = false): void {
     this.meters = 0;
@@ -456,6 +521,40 @@ export class Passage {
     const f = flightOf(player);
     if (!f.expedition || f.transit === 1) return;
     if (this.circuitAbortCooldownTicks > 0) this.circuitAbortCooldownTicks -= 1;
+
+    // Season II (Bring Chorus Home) routes strictly across the 6-world CHORUS_WORLDS ring
+    // using the rescue rendezvous altitude thresholds (1200 m / 850 m re-arm).
+    if (f.chorus) {
+      if (f.world === 'roche_slingshot' && !f.chorus.joined) return;
+      if (player.pos.y < 850) this.inbound = false;
+      const nose = bodyAxes(player.quat).forward;
+      const direction = nose.z < 0 ? 1 : -1;
+      const destination = adjacentChorusWorld(f.world, direction);
+      const progress = (player.prevPos.z - player.pos.z) * direction;
+      if (
+        this.inbound ||
+        player.pos.y < SPACE_ALTITUDE ||
+        player.decohered ||
+        player.aero.glocActive ||
+        !onPassageBearing(nose) ||
+        (f.destination && f.destination !== destination)
+      ) {
+        this.reset(f);
+        return;
+      }
+      if (progress <= 0 && !f.destination) return;
+      f.destination = destination;
+      this.meters = clamp(this.meters + progress, 0, PASSAGE_LENGTH);
+      const frac = this.progressFraction();
+      f.transit = frac;
+      f.breakoutProgress = frac;
+      if (this.meters >= PASSAGE_LENGTH && progress > 0 && nose.y < -0.12 && player.vel.y < -6) {
+        f.transit = 1;
+        f.breakoutProgress = 1;
+      }
+      return;
+    }
+
     const karman = profile?.karmanAltitudeM ?? SPACE_ALTITUDE;
     const rearmAlt = Math.round(karman * (850 / SPACE_ALTITUDE));
     if (player.pos.y < rearmAlt) this.inbound = false;
