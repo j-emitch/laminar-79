@@ -17,7 +17,7 @@ import { WATER_WAVE_DEPTH_ATTEN_M, getWaterWaveProfile } from '../surface/waterW
 export { CLOUD_FIELD_SPAN, CLOUD_WIND_VX, CLOUD_WIND_VZ, getSharedCloudCells, type CloudCellDef };
 
 import {
-  WAVE_TIME_GLSL, oceanGravity, packetGLSL, radialClusterCoord, SWELL_GLSL, swellScale, TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z,
+  SWELL_EPOCH, oceanGravity, packetGLSL, radialClusterCoord, SWELL_GLSL, swellScale, TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z,
 } from '../sim/swell';
 export { TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z };
 export const TERRAIN_SEGMENTS = 256;
@@ -2497,6 +2497,7 @@ export function buildHyperRealWater(
       attribute float aRiverMask;
       attribute vec2 aFlowDir;
 
+      uniform float uTime;
       uniform float uHasOcean;
       uniform vec2 uMeshCenterXZ;
 
@@ -2524,7 +2525,7 @@ export function buildHyperRealWater(
         float k = 6.2831853 / wavelength;
         float c = sqrt(${gravity} / k) * speed;
         vec2 d = normalize(dir);
-        float f = k * (dot(d, p) - c * ${WAVE_TIME_GLSL});
+        float f = k * (dot(d, p) - c * (uTime + ${SWELL_EPOCH}));
         float a = (steepness / k) * ampScale;
 
         float cosF = cos(f);
