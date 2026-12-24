@@ -81,9 +81,9 @@ const CAM_J_Z = -2.85;
 const CAM_Q1_X = CAM_J_X + (CAM_J_X - CAM_C2_X) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Y = CAM_J_Y + (CAM_J_Y - CAM_C2_Y) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Z = CAM_J_Z + (CAM_J_Z - CAM_C2_Z) * CAM_JOIN_TAN_SCALE;
-const CAM_Q2_X = -3.65;
-const CAM_Q2_Y = 3.15;
-const CAM_Q2_Z = -4.35;
+const CAM_Q2_X = -4.25;
+const CAM_Q2_Y = 3.85;
+const CAM_Q2_Z = -4.75;
 
 const LOOK_PAN_END_U = 0.06;
 const LOOK_COCKPIT_X = 0.0;
@@ -99,16 +99,16 @@ const LOOK_M2_X = -0.82;
 const LOOK_M2_Y = 1.08;
 const LOOK_M2_Z = -1.12;
 
-const CAM_EXT_LAND_X = -3.65;
-const CAM_EXT_LAND_Y = 3.05;
-const CAM_EXT_LAND_Z = -4.35;
+const CAM_EXT_LAND_X = -4.25;
+const CAM_EXT_LAND_Y = 3.75;
+const CAM_EXT_LAND_Z = -4.75;
 const LOOK_EXT_LAND_X = -1.05;
 const LOOK_EXT_LAND_Y = 0.96;
 const LOOK_EXT_LAND_Z = -1.08;
 
-const CAM_EXT_WATER_X = -3.80;
-const CAM_EXT_WATER_Y = 3.35;
-const CAM_EXT_WATER_Z = -4.35;
+const CAM_EXT_WATER_X = -4.35;
+const CAM_EXT_WATER_Y = 3.95;
+const CAM_EXT_WATER_Z = -4.75;
 const LOOK_EXT_WATER_X = -0.98;
 const LOOK_EXT_WATER_Y = 1.06;
 const LOOK_EXT_WATER_Z = -1.08;

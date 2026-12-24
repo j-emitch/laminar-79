@@ -131,10 +131,18 @@ const CAM_Q3_X = 1.65;
 const CAM_Q3_Y = 4.55;
 const CAM_Q3_Z = 6.08;
 
-// Overhead swoop & vertical plunge through the open center dorsal aperture (u in [0.83, 1.0])
-const CAM_SWOOP_C1_X = 0.45;
-const CAM_SWOOP_C1_Y = 4.95;
-const CAM_SWOOP_C1_Z = 1.95;
+// Overhead swoop & vertical plunge through the open center dorsal aperture (u in [0.83, 1.0]).
+// Stage-1 catmullRom4 has q3 = p3 + 0.45 * (p3 - p2), so dP/dt(1) = 0.5 * (q3 - p2) = 0.725 * (p3 - p2),
+// with dt/du = 3 / CAM_CRANE_END_U => dP_stage1_du = 0.725 * (CAM_Q3 - CAM_Q2) * (3 / CAM_CRANE_END_U).
+// Linear Stage-2 plungeT yields CAM_SWOOP_C1 = CAM_Q3 + (dP_stage1_du * (1 - CAM_CRANE_END_U)) / 3.
+const CAM_STAGE1_END_T_PER_U = 3 / CAM_CRANE_END_U;
+const CAM_STAGE2_LEN_U = 1.0 - CAM_CRANE_END_U;
+const CAM_SWOOP_C1_X =
+  CAM_Q3_X + (0.725 * (CAM_Q3_X - CAM_Q2_X) * CAM_STAGE1_END_T_PER_U * CAM_STAGE2_LEN_U) / 3;
+const CAM_SWOOP_C1_Y =
+  CAM_Q3_Y + (0.725 * (CAM_Q3_Y - CAM_Q2_Y) * CAM_STAGE1_END_T_PER_U * CAM_STAGE2_LEN_U) / 3;
+const CAM_SWOOP_C1_Z =
+  CAM_Q3_Z + (0.725 * (CAM_Q3_Z - CAM_Q2_Z) * CAM_STAGE1_END_T_PER_U * CAM_STAGE2_LEN_U) / 3;
 
 const CAM_SWOOP_C2_X = 0.0;
 const CAM_SWOOP_C2_Y = 3.25;
@@ -320,7 +328,7 @@ export function computeVelvetSaucerKeyframes(
     camLY = catmullRom4(CAM_Q0_Y, CAM_Q1_Y, CAM_Q2_Y, CAM_Q3_Y, craneU) + baseLift;
     camLZ = catmullRom4(CAM_Q0_Z, CAM_Q1_Z, CAM_Q2_Z, CAM_Q3_Z, craneU);
   } else {
-    const plungeT = smoothstep(CAM_CRANE_END_U, 1.0, u);
+    const plungeT = clamp((u - CAM_CRANE_END_U) / (1.0 - CAM_CRANE_END_U), 0, 1);
     camLX = cubicBezier1D(CAM_Q3_X, CAM_SWOOP_C1_X, CAM_SWOOP_C2_X, CAM_P3_X, plungeT);
     camLY = cubicBezier1D(CAM_Q3_Y, CAM_SWOOP_C1_Y, CAM_SWOOP_C2_Y, CAM_P3_Y, plungeT) + baseLift;
     camLZ = cubicBezier1D(CAM_Q3_Z, CAM_SWOOP_C1_Z, CAM_SWOOP_C2_Z, CAM_P3_Z, plungeT);

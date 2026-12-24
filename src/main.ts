@@ -1128,6 +1128,10 @@ class LaminarApp {
     });
 
     this.restartBtn.addEventListener('click', () => {
+      if (!this.inActiveSession && this.openedHangarFromLanding && this.landingScreen) {
+        this.dialog.close('');
+        return;
+      }
       this.inActiveSession = true;
       this.openedHangarFromLanding = false;
       this.landingScreen?.hide();
@@ -1162,10 +1166,21 @@ class LaminarApp {
       if (val === 'resume' || val === '') {
         // The primary action launches again after a debrief. An ordinary
         // pause must keep its exact flight, including pending seat forces.
+        const launchingFromLanding = !this.inActiveSession;
+        const playerNow = this.sim.getPlayer();
+        const pendingLoadoutChange =
+          launchingFromLanding &&
+          Boolean(
+            !playerNow ||
+              playerNow.tier !== this.nextTier ||
+              UPGRADE_CATALOG.some((u) => playerNow.upgrades[u.id] !== this.dossier.upgrades[u.id])
+          );
         this.inActiveSession = true;
         this.openedHangarFromLanding = false;
         this.landingScreen?.hide();
-        if (this.outcomeHandled) this.loadEncounter(this.currentEncounter, false);
+        if (this.outcomeHandled || pendingLoadoutChange) {
+          this.loadEncounter(this.currentEncounter, false, Boolean(this.sim.survey));
+        }
         const vMode = this.sim.getVehicleMode();
         const isAircraft = vMode === 'aircraft';
         this.syncCornerMicroStrip(false, true);
@@ -1503,7 +1518,7 @@ class LaminarApp {
       this.sim.getLandingDocks(),
       this.sim.getSpeederPropRuntime()
     );
-    this.speederScene.setParkedCraftVisual(this.orchestrator.getCraftMountVisual(player.tier));
+    this.speederScene.setParkedCraftVisual(null);
     this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
 
     const showingLandingShowcase =
@@ -2185,7 +2200,8 @@ class LaminarApp {
     const sp = this.speederUpdateParams;
     sp.mode = vMode;
     sp.transition = this.orchestrator.state;
-    sp.parkedCraftVisual = this.orchestrator.getCraftMountVisual(tier);
+    const needParkedVisual = vMode !== 'aircraft' || this.orchestrator.state.active;
+    sp.parkedCraftVisual = needParkedVisual ? this.orchestrator.getCraftMountVisual(tier) : null;
     sp.parkedCraftPos = this.orchestrator.state.parkedCraftPos;
     sp.parkedCraftYaw = this.orchestrator.state.parkedCraftYaw;
     sp.parkedOnWater = this.orchestrator.state.parkedOnWater;
@@ -3971,10 +3987,21 @@ class LaminarApp {
     if (this.kneeboardCraftTagEl) {
       this.kneeboardCraftTagEl.textContent = `CRAFT: ${active.codeName.toUpperCase()} ${active.title.toUpperCase()}`;
     }
-    this.restartBtn.textContent = this.sim.survey ? 'RESTART EXPEDITION' : 'RESTART SORTIE';
-    this.launchResumeBtn.textContent = this.sim.survey
-      ? 'RESUME EXPEDITION'
-      : this.sim.tickCount > 0 && !this.outcomeHandled ? 'RESUME FLIGHT' : 'LAUNCH INTO THE CURRENT';
+    const preLaunch = !this.inActiveSession;
+    this.restartBtn.textContent = preLaunch
+      ? 'BACK TO LANDING'
+      : this.sim.survey
+        ? 'RESTART EXPEDITION'
+        : 'RESTART SORTIE';
+    this.launchResumeBtn.textContent = preLaunch
+      ? this.sim.survey
+        ? 'LAUNCH EXPEDITION'
+        : 'LAUNCH INTO THE CURRENT'
+      : this.sim.survey
+        ? 'RESUME EXPEDITION'
+        : this.sim.tickCount > 0 && !this.outcomeHandled
+          ? 'RESUME FLIGHT'
+          : 'LAUNCH INTO THE CURRENT';
 
     // Update active tab styling & ARIA state
     for (const btn of this.dialog.querySelectorAll<HTMLButtonElement>('.tab-btn')) {
@@ -4003,6 +4030,7 @@ class LaminarApp {
         atmosphereLayer: player.aero.atmosphereLayer,
         deltaVMs: player.aero.breakoutDeltaVMs,
         entryCorridor: player.aero.entryCorridor,
+        inActiveSession: this.inActiveSession,
       })}
       <div class="card-grid">
         ${ENCOUNTERS.map((enc) => {
@@ -4034,7 +4062,16 @@ class LaminarApp {
     `;
 
     panel.querySelector('[data-expedition]')?.addEventListener('click', () => {
+      const playerNow = this.sim.getPlayer();
+      const pendingLoadoutChange =
+        !this.inActiveSession &&
+        Boolean(
+          !playerNow ||
+            playerNow.tier !== this.nextTier ||
+            UPGRADE_CATALOG.some((u) => playerNow.upgrades[u.id] !== this.dossier.upgrades[u.id])
+        );
       if (!f.expedition) this.loadEncounter(region(FLIGHT_WORLDS[0]), false, true);
+      else if (pendingLoadoutChange) this.loadEncounter(this.currentEncounter, false, true);
       this.closeHangarAndFly();
     });
 

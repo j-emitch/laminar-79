@@ -389,6 +389,7 @@ body {
   text-shadow: var(--hmd-shadow-amber);
   overflow-wrap: normal;
   word-break: keep-all;
+  text-wrap: balance;
 }
 
 .hud-sub-row {

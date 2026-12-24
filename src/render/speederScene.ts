@@ -298,10 +298,12 @@ export function createSpeederScene(): SpeederScene {
     const propsBuilt = buildSpeederPropsGroup(propsList, climate, biomeDisposables);
     const spray = buildWaveCrestSpraySystem(320);
 
-    // Track InstancedMeshes owned by biome groups separately from waveSpray (which disposes its own mesh).
+    // Track only InstancedMeshes not already registered in biomeDisposables (waveSpray disposes its own mesh).
+    const trackedDisposables = new Set<unknown>(biomeDisposables);
     const collectInstanced = (grp: THREE.Object3D): void => {
       grp.traverse((child) => {
-        if (child instanceof THREE.InstancedMesh) {
+        if (child instanceof THREE.InstancedMesh && !trackedDisposables.has(child)) {
+          trackedDisposables.add(child);
           biomeInstancedMeshes.push(child);
         }
       });
@@ -596,7 +598,7 @@ export function createSpeederScene(): SpeederScene {
       waveSpray.emit(
         sprayPos,
         sprayVel,
-        clamp(intensity * (isFoil ? 0.88 : 0.62), isFoil ? 0.32 : 0.16, isFoil ? 0.88 : 0.62),
+        isFoil ? clamp(intensity * 1.05, 0.48, 1.0) : clamp(intensity * 0.62, 0.16, 0.62),
         colorHex
       );
     }

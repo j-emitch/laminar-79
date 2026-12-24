@@ -723,6 +723,21 @@ function createGeologicalLandmarkMaterial(
           albedo = mix(sandCol, vec3(0.87, 0.65, 0.39), sandCap * 0.40);
           roughness = 0.87;
           specStrength = 0.09;
+          float volMix = smoothstep(0.10, 0.55, uEmberIntensity);
+          if (volMix > 0.001) {
+            vec3 basaltDark = vec3(0.055, 0.052, 0.058);
+            vec3 basaltMid = vec3(0.16, 0.145, 0.14);
+            vec3 basaltCol = mix(basaltDark, basaltMid, clamp(triBase * 0.62 + triFine * 0.38, 0.0, 1.0));
+            basaltCol *= 1.0 - crevice * 0.46;
+            basaltCol *= 1.0 - bedJoint * 0.34;
+            basaltCol *= 1.0 - vertJoint * 0.42;
+            albedo = mix(albedo, basaltCol, volMix);
+            roughness = mix(0.87, 0.48, volMix);
+            specStrength = mix(0.09, 0.28, volMix);
+            float crackVein = smoothstep(0.74, 0.96, max(max(crevice, vertJoint), bedJoint * 0.86));
+            float veinPulse = 0.72 + 0.28 * sin(uTime * 1.85 + broadN * 6.283 + vWorldPos.y * 0.08);
+            extraGlow += mix(vec3(0.92, 0.16, 0.02), vec3(1.42, 0.48, 0.08), crackVein) * crackVein * veinPulse * 0.42 * volMix * uEmberIntensity;
+          }
           derivHeight = bandB * 0.48 + triFine * 0.28 - bedJoint * 0.46 - vertJoint * 0.34;
           derivStrength = 0.32;
           extraNormalBias = vec3(0.0, (bedPhase - 0.5) * bedJoint * 0.58, 0.0);
@@ -798,8 +813,9 @@ function createGeologicalLandmarkMaterial(
           float rimStrength = mix(0.42, 0.18, uTwilightIce);
           lit += iceRimCol * (0.24 + 0.62 * fresnel + 0.32 * max(N.y, 0.0)) * uAuroraIntensity * rimStrength;
         }
-        if (uEmberIntensity > 0.01 && uStyle > 3.5) {
-          lit += vec3(0.95, 0.34, 0.08) * (0.25 + 0.75 * (1.0 - smoothstep(-0.5, 0.35, N.y))) * uEmberIntensity * 0.24 * vPart;
+        if (uEmberIntensity > 0.01 && (uStyle > 3.5 || (uStyle > 2.5 && uStyle < 3.5))) {
+          float emberPart = (uStyle > 2.5 && uStyle < 3.5) ? max(vPart, 0.55) : vPart;
+          lit += vec3(0.95, 0.34, 0.08) * (0.25 + 0.75 * (1.0 - smoothstep(-0.5, 0.35, N.y))) * uEmberIntensity * 0.24 * emberPart;
         }
 
         // Crisp Exponential Valley Mist & Aerial Perspective (onset > 420m, matching terrain/water!)

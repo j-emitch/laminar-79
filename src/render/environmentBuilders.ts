@@ -2861,9 +2861,9 @@ export function buildHyperRealWater(
           oceanOpenMask *
           openOceanDistFade *
           mix(0.38, 1.0, deepOceanRamp) *
-          mix(1.0, 0.42, auroraWaterMask);
+          mix(1.0, 0.24, auroraWaterMask);
 
-        float riverRapidFoam = vRiverMask * smoothstep(0.58, 0.90, shoreLace * 0.55 + shoreNoise * 0.45) * 0.34;
+        float riverRapidFoam = vRiverMask * smoothstep(0.58, 0.90, shoreLace * 0.55 + shoreNoise * 0.45) * 0.34 * mix(1.0, 0.36, auroraWaterMask);
         float wakeFoamTotal = 0.0;
 
         // Live Aircraft Ground-Effect Water Wake & Rooster-Tail Spray Trail (AGL < 24m)
@@ -2898,11 +2898,11 @@ export function buildHyperRealWater(
           );
         }
 
-        float nearAndWakeFoam = clamp(max(shoreFoam * mix(0.88, 0.74, auroraWaterMask), max(riverRapidFoam, wakeFoamTotal * 0.88)), 0.0, 0.90);
+        float nearAndWakeFoam = clamp(max(shoreFoam * mix(0.88, 0.52, auroraWaterMask), max(riverRapidFoam, wakeFoamTotal * 0.88)), 0.0, 0.90);
         float foamAlpha = clamp(max(nearAndWakeFoam, openOceanFoam), 0.0, 0.90);
 
         vec3 foamClassic = mix(vec3(0.84, 0.92, 0.98), vec3(0.98, 0.99, 1.0), 0.45 + 0.55 * max(dot(N, uSunDir), 0.0) * cloudShadow) * mix(vec3(0.76), uSunColor, 0.52);
-        vec3 foamArctic = mix(vec3(0.56, 0.80, 0.94), vec3(0.86, 0.94, 0.99), 0.55 + 0.45 * shoreLace);
+        vec3 foamArctic = mix(vec3(0.58, 0.79, 0.92), vec3(0.82, 0.91, 0.97), 0.52 + 0.36 * (shoreNoise * 0.68 + shoreLace * 0.32));
         vec3 foamVolcanic = mix(vec3(0.24, 0.14, 0.12), vec3(1.22, 0.42, 0.08), clamp(shoreEdge * 0.85 + shoreLace * 0.45, 0.0, 1.0));
         vec3 foamLit = mix(mix(foamClassic, foamArctic, auroraWaterMask * 0.78), foamVolcanic, volcanicMask);
         col = mix(col, min(foamLit, vec3(mix(0.94, 1.18, volcanicMask))), foamAlpha);

@@ -7153,17 +7153,19 @@ function buildSolDrifterCockpit(
           ? 0.34
           : 0.06;
 
+      const isExpedition = craft.flight?.expedition !== false;
       const kAlt = craft.flight?.karmanAltitudeM ?? 1400;
       const kFrac = clamp(craft.aero.karmanFraction ?? craft.pos.y / Math.max(1, kAlt), 0, 1);
       // Pressure drops counter-clockwise from 1013 hPa (+128 deg right) smoothly toward VAC (-128 deg left)
       const baroFrac = clamp(1 - kFrac, 0, 1);
       const baroClockRad = ((-128 + baroFrac * 256) * Math.PI) / 180;
       t1BaroNeedlePivot.rotation.z = -baroClockRad;
-      const baroHex = kFrac > 0.74 ? 0x38f8b0 : kFrac > 0.35 ? 0x4ccce6 : 0xe2b658;
+      const baroHex = isExpedition && kFrac > 0.74 ? 0x38f8b0 : kFrac > 0.35 ? 0x4ccce6 : 0xe2b658;
       t1BaroNeedleMat.color.setHex(baroHex);
       t1BaroNeedleMat.emissive.setHex(baroHex);
       t1BaroNeedleMat.emissiveIntensity = clamp(0.56 + kFrac * 0.20, 0.52, 0.76);
-      t1VacLedMat.emissiveIntensity = kFrac > 0.74 ? 0.64 + 0.12 * Math.sin(signals.simTime * 7) : 0.06;
+      t1VacLedMat.emissiveIntensity =
+        isExpedition && kFrac > 0.74 ? 0.64 + 0.12 * Math.sin(signals.simTime * 7) : 0.06;
 
       // 7. Pure cockpit-local matrix composition for rock-solid IK hands (zero world-matrix lag!)
       yokePivot.updateMatrix();
@@ -8381,9 +8383,9 @@ function buildStardustCockpit(
   wellRingInnerGeo.rotateX(Math.PI * 0.5);
   const emitterLensGeo = new THREE.CylinderGeometry(0.026, 0.032, 0.008, 12);
   const orbCoreGeo = new THREE.OctahedronGeometry(0.036, 1);
-  const orbRingAGeo = new THREE.TorusGeometry(0.054, 0.0042, 8, 24);
-  const orbRingBGeo = new THREE.TorusGeometry(0.066, 0.0036, 8, 24);
-  const orbRingCGeo = new THREE.TorusGeometry(0.044, 0.003, 6, 20);
+  const orbRingAGeo = new THREE.TorusGeometry(0.048, 0.0042, 8, 24);
+  const orbRingBGeo = new THREE.TorusGeometry(0.056, 0.0036, 8, 24);
+  const orbRingCGeo = new THREE.TorusGeometry(0.04, 0.003, 6, 20);
 
   const makeGyroWell = (xPos: number, primaryHex: number) => {
     const wellRoot = new THREE.Group();
@@ -9117,7 +9119,7 @@ function buildStardustCockpit(
       const isGliding = thr < 0.04;
       const yaw = craft.controls.yaw ?? 0;
       const hoverBob = Math.sin(signals.simTime * 4.5) * 0.011;
-      const sigPulse = 1 + sig * 0.32;
+      const sigPulse = 1 + sig * 0.22;
 
       const fireTarget =
         craft.controls.fireHeld || craft.controls.firePressed || signals.recentDiscFire ? 1 : 0;
@@ -9164,12 +9166,12 @@ function buildStardustCockpit(
       lPos.set(
         leftWell.orbGroup.position.x - 0.015,
         leftWell.orbGroup.position.y - 0.008,
-        leftWell.orbGroup.position.z + 0.068
+        leftWell.orbGroup.position.z + 0.088
       );
       rPos.set(
         rightWell.orbGroup.position.x + 0.015,
         rightWell.orbGroup.position.y - 0.008,
-        rightWell.orbGroup.position.z + 0.068
+        rightWell.orbGroup.position.z + 0.088
       );
       lRot.set(-0.18, 0.25, -yaw * 0.48);
       rRot.set(-0.18 + craft.controls.pitch * 0.22, -0.25, -craft.controls.roll * 0.62);
@@ -10109,10 +10111,15 @@ function buildChronosDartCockpit(
       }
       if (blcStageLedInst.instanceColor) blcStageLedInst.instanceColor.needsUpdate = true;
 
-      const kHex = karmanFrac > 0.78 ? 0x38f8b0 : 0xe2b658;
-      karmanBar.setFill(karmanFrac, kHex, clamp(0.58 + karmanFrac * 0.18, 0.52, 0.76));
+      const isExoExpedition = craft.flight?.expedition !== false;
+      const kHex = isExoExpedition && karmanFrac > 0.78 ? 0x38f8b0 : 0xe2b658;
+      karmanBar.setFill(
+        isExoExpedition ? karmanFrac : 0.06,
+        kHex,
+        isExoExpedition ? clamp(0.58 + karmanFrac * 0.18, 0.52, 0.76) : 0.14
+      );
       karmanExoLedMat.emissiveIntensity =
-        karmanFrac > 0.85 ? 0.64 + 0.12 * Math.sin(signals.simTime * 7.5) : 0.06;
+        isExoExpedition && karmanFrac > 0.85 ? 0.64 + 0.12 * Math.sin(signals.simTime * 7.5) : 0.06;
 
       // 4. Slip bead
       const beta = craft.aero.beta ?? 0;

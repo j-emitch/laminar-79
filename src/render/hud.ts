@@ -1923,7 +1923,10 @@ export class FlightHud {
       const actTag = `ACT 00 ${stepNum}/${calRings.length}`;
       const objLabel =
         nextGateIdx >= 0
-          ? nextGateLabel.replace(/^GATE\s*\d+\s*\/\/\s*/i, '').trim()
+          ? nextGateLabel
+              .replace(/^GATE\s*\d+\s*\/\/\s*/i, '')
+              .trim()
+              .replace(/\s+&\s+/g, '\u00a0&\u00a0')
           : 'CALIBRATION COMPLETE';
       objStr = objLabel ? `${actTag} • ${objLabel}` : actTag;
 
@@ -1943,8 +1946,8 @@ export class FlightHud {
       if (!this.submersionStripEl.hidden) this.submersionStripEl.hidden = true;
       objStr =
         aliveRivalCount > 0
-          ? `${sim.encounter.title} • ${aliveRivalCount} RIVAL${aliveRivalCount > 1 ? 'S' : ''}`
-          : `${sim.encounter.title} • CLEAR`;
+          ? `${sim.encounter.title} •\u00a0${aliveRivalCount}\u00a0RIVAL${aliveRivalCount > 1 ? 'S' : ''}`
+          : `${sim.encounter.title} •\u00a0CLEAR`;
     }
     if (objStr !== this.lastObjectiveText) {
       this.lastObjectiveText = objStr;
@@ -2523,7 +2526,8 @@ export class FlightHud {
     //    Side Optical Rails, and Cockpit Glareshield (shifts smoothly both up and down with craft-local head pitch)
     const headPitchDelta = camFwdX * axes.up.x + camFwdY * axes.up.y + camFwdZ * axes.up.z;
     const headPitchShift = headPitchDelta * focalPx * 0.65;
-    const topY = Math.max(188, Math.round(h * 0.245));
+    const baseTopY = Math.max(188, Math.round(h * 0.245));
+    const topY = this.isAlertStackVisible() ? Math.max(baseTopY, Math.round(h * 0.345)) : baseTopY;
     const levelGlareshieldY = Math.min(h * 0.585, cy + Math.min(96, h * 0.145));
     const botY = clamp(levelGlareshieldY + headPitchShift, topY, h - 48);
     const clipH = Math.max(0, botY - topY);

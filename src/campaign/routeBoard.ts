@@ -27,6 +27,7 @@ export interface RouteBoardLiveTelemetry {
   atmosphereLayer?: AtmosphereLayer;
   deltaVMs?: number;
   entryCorridor?: EntryCorridorStatus;
+  inActiveSession?: boolean;
 }
 
 export function routeBoard(f: FlightState, live?: RouteBoardLiveTelemetry): string {
@@ -46,6 +47,11 @@ export function routeBoard(f: FlightState, live?: RouteBoardLiveTelemetry): stri
   if (live?.entryCorridor && (f.reentryHeat ?? 0) > 0.08) {
     liveParts.push(`${live.entryCorridor} ENTRY`);
   }
+  const expeditionBtnLabel = f.expedition
+    ? live?.inActiveSession === false
+      ? 'LAUNCH EXPEDITION'
+      : 'RESUME EXPEDITION'
+    : 'LAUNCH FROM AURELIA';
   return `
     <section class="expedition" aria-label="Eight-world expedition">
       <div class="expedition-header">
@@ -53,7 +59,7 @@ export function routeBoard(f: FlightState, live?: RouteBoardLiveTelemetry): stri
           <div class="card-kicker">EXPEDITION &nbsp; // &nbsp; ${count} / ${FLIGHT_WORLDS.length} CHARTED${targetBadge}</div>
           <h3>${f.expedition ? REGION_NAMES[current] + ' · ' : ''}Eight worlds, one flight</h3>
         </div>
-        <button type="button" class="btn-small gold" data-expedition>${f.expedition ? 'RESUME EXPEDITION' : 'LAUNCH FROM AURELIA'}</button>
+        <button type="button" class="btn-small gold" data-expedition>${expeditionBtnLabel}</button>
       </div>
       <ol>${FLIGHT_WORLDS.map(w => `<li ${w === current ? 'aria-current="step"' : ''}>
         ${REGION_NAMES[w]}${f.chart.discoveries.includes(w) ? ' ✓' : ''}</li>`).join('')}</ol>

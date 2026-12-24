@@ -781,7 +781,7 @@ void main() {
   vec4 s = texture2D(uSprite, gl_PointCoord);
   float a = s.a * vAlpha;
   if (a < 0.015) discard;
-  vec3 col = min(vColor * s.rgb, vec3(0.82));
+  vec3 col = min(vColor * s.rgb, vec3(0.94));
   gl_FragColor = vec4(col, a);
 }
 `;
@@ -1385,6 +1385,7 @@ export function createWindsurfVisual(): WindsurfVisual {
   const spLife = new Float32Array(MAX_SPRAY_PARTICLES);
   const spSize = new Float32Array(MAX_SPRAY_PARTICLES);
   const spAlpha = new Float32Array(MAX_SPRAY_PARTICLES);
+  const spBaseAlpha = new Float32Array(MAX_SPRAY_PARTICLES);
   const spColor = new Float32Array(MAX_SPRAY_PARTICLES * 3);
 
   const sprayGeo = register(disposables, new THREE.BufferGeometry());
@@ -1502,14 +1503,16 @@ export function createWindsurfVisual(): WindsurfVisual {
     spAge[idx] = 0;
     spLife[idx] = 0.32 + rand01() * 0.38;
     spSize[idx] = isWaterMode
-      ? 0.16 + rand01() * 0.18 + sprayIntensity * 0.12
+      ? 0.22 + rand01() * 0.24 + sprayIntensity * 0.16
       : 0.26 + rand01() * 0.34 + sprayIntensity * 0.24;
-    spAlpha[idx] = (isWaterMode ? 0.44 : 0.56) * clamp(sprayIntensity, 0.2, 1.0);
+    const spawnAlpha = (isWaterMode ? 0.68 : 0.56) * clamp(sprayIntensity, 0.2, 1.0);
+    spAlpha[idx] = spawnAlpha;
+    spBaseAlpha[idx] = spawnAlpha;
 
     const tintJitter = 0.9 + rand01() * 0.16;
-    spColor[i3] = Math.min(0.82, rgb[0] * tintJitter);
-    spColor[i3 + 1] = Math.min(0.82, rgb[1] * tintJitter);
-    spColor[i3 + 2] = Math.min(0.82, rgb[2] * tintJitter);
+    spColor[i3] = Math.min(0.94, rgb[0] * tintJitter);
+    spColor[i3 + 1] = Math.min(0.94, rgb[1] * tintJitter);
+    spColor[i3 + 2] = Math.min(0.94, rgb[2] * tintJitter);
   }
 
   function update(state: WindsurfState, dt: number, simTime: number): void {
@@ -1700,7 +1703,7 @@ export function createWindsurfVisual(): WindsurfVisual {
       spVel[i3 + 2] *= Math.max(0, 1 - 0.9 * safeDt);
 
       const t = spAge[i] / life;
-      spAlpha[i] = (1 - t) * (1 - t) * 0.48;
+      spAlpha[i] = (1 - t) * (1 - t) * spBaseAlpha[i];
       spSize[i] += safeDt * 0.34;
     }
 
