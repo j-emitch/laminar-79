@@ -1507,7 +1507,8 @@ class LaminarApp {
     this.audio.setSpeederAudio('aircraft', 0, 0, 0, false, false, 0);
 
     const showingLandingShowcase =
-      !this.inActiveSession && Boolean(this.landingScreen?.isVisible());
+      !this.inActiveSession &&
+      (Boolean(this.landingScreen?.isVisible()) || this.dialog.open);
     this.renderer.setCockpitTier(player.tier);
     this.renderer.syncEncounterWorld(this.sim);
     if (showingLandingShowcase) {
@@ -4340,11 +4341,17 @@ class LaminarApp {
       this.labPreviewAllCraft = false;
       this.dossier = createDefaultDossier();
       saveDossier(this.dossier);
+      if (!this.inActiveSession) {
+        this.selectedLandingWorldId = FLIGHT_WORLDS[0];
+      }
       this.loadEncounter(
         this.inActiveSession ? ENCOUNTERS[0] : region(FLIGHT_WORLDS[0]),
         true,
         !this.inActiveSession
       );
+      if (!this.inActiveSession) {
+        this.syncLandingScreenState();
+      }
       this.renderDialogUI();
     });
   }

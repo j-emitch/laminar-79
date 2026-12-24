@@ -777,7 +777,7 @@ export class CoandaRadialAero implements AeroModel {
   ): WrenchResult {
     const rho = centerFlow.density;
     const rhoNorm = clamp(rho / 1.225, 0, 2);
-    const aeroGate = smoothstep(0.005, 0.08, clamp(rho / 1.225, 0, 1));
+    const aeroGate = smoothstep(0.005, 0.04, rho);
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
     const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
     const airspeed = vLen(vRelBody);
@@ -872,7 +872,12 @@ export class CoandaRadialAero implements AeroModel {
       } else {
         targetAtt = blowingRatio > reattachThresh ? 1.0 : clamp((blowingRatio - 0.45) / reattachSpan, 0.12, 0.75);
       }
-      const nextAtt = clamp(prevAtt + (targetAtt - prevAtt) * (1 - Math.exp(-dt / 0.11)), 0.12, 1.0);
+      targetAtt *= aeroGate;
+      const nextAtt = clamp(
+        prevAtt + (targetAtt - prevAtt) * (1 - Math.exp(-dt / 0.11)),
+        0.12 * aeroGate,
+        1.0
+      );
       if (!isTrial) craft._coandaAttachment[k] = nextAtt;
       sectors[k] = nextAtt;
       avgAttach += nextAtt;
@@ -1071,7 +1076,7 @@ export class PlasmaSheathAero implements AeroModel {
   ): WrenchResult {
     const rho = centerFlow.density;
     const rhoNorm = clamp(rho / 1.225, 0, 2);
-    const aeroGate = smoothstep(0.005, 0.08, clamp(rho / 1.225, 0, 1));
+    const aeroGate = smoothstep(0.005, 0.04, rho);
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
     const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
     const airspeed = vLen(vRelBody);
@@ -1289,7 +1294,7 @@ export class WaveriderAero implements AeroModel {
   ): WrenchResult {
     const rho = centerFlow.density;
     const rhoNorm = clamp(rho / 1.225, 0, 2);
-    const aeroGate = smoothstep(0.005, 0.08, clamp(rho / 1.225, 0, 1));
+    const aeroGate = smoothstep(0.005, 0.04, rho);
     const vRelWorld = vSub(craft.vel, centerFlow.velocity);
     const vRelBody = qInvRotateVec(craft.quat, vRelWorld);
     const airspeed = vLen(vRelBody);

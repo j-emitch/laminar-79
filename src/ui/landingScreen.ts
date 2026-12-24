@@ -692,6 +692,10 @@ export function createLandingScreen(
       node.classList.toggle('is-selected', selected);
       node.classList.toggle('is-locked', !selectable);
       node.setAttribute('aria-checked', String(selected));
+      node.setAttribute(
+        'aria-label',
+        `Tier ${c.tierNumber} ${c.codeName} ${c.title}${selectable ? '' : ', locked — open Hangar or enable Lab Unlock'}`
+      );
       node.querySelector('.ls-craft-badge')!.textContent = selected
         ? 'ACTIVE'
         : c.owned

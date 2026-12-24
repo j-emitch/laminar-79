@@ -3091,8 +3091,8 @@ export class FlightHud {
         : isNearby
         ? 0.88
         : surfaceDist > 1100
-        ? 0.42
-        : clamp(0.88 - ((surfaceDist - 950) / 150) * 0.46, 0.42, 0.88);
+        ? 0.74
+        : clamp(0.92 - ((surfaceDist - 950) / 150) * 0.18, 0.74, 0.92);
       const markerScale = inPeriapsis ? 1.06 : slingshotReady ? 1.02 : isNearby ? 0.98 : 0.84;
       const pullTag = isNearby && pullPct >= 2 ? ` • ${pullPct}%G` : '';
       const titleText = `${body.name.toUpperCase()} • ${surfaceDist}M${pullTag}`;

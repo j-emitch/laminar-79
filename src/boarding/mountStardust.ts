@@ -104,13 +104,13 @@ const CAM_J_Z = 0.3;
 const CAM_Q1_X = CAM_J_X + (CAM_J_X - CAM_C2_X) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Y = CAM_J_Y + (CAM_J_Y - CAM_C2_Y) * CAM_JOIN_TAN_SCALE;
 const CAM_Q1_Z = CAM_J_Z + (CAM_J_Z - CAM_C2_Z) * CAM_JOIN_TAN_SCALE;
-const CAM_Q2_X = -5.85;
-const CAM_Q2_Y = 2.78;
-const CAM_Q2_Z = 2.6;
+const CAM_Q2_X = -6.45;
+const CAM_Q2_Y = 3.25;
+const CAM_Q2_Z = 0.85;
 
-const CAM_EXT_X = -6.15;
-const CAM_EXT_Y = 2.35;
-const CAM_EXT_Z = 3.85;
+const CAM_EXT_X = -6.65;
+const CAM_EXT_Y = 2.85;
+const CAM_EXT_Z = 1.95;
 
 const LOOK_PAN_END_U = 0.06;
 const LOOK_J_X = -0.25;

@@ -324,6 +324,7 @@ export class WorldRenderer {
   private viewportHeight = 1;
   private shadowFrameCounter = 0;
   private shadowForceRefresh = true;
+  private cockpitShadowForceRefresh = true;
   private lastPerfNowMs = -1;
   private disposed = false;
   private cockpitVisible = true;
@@ -2230,6 +2231,7 @@ export class WorldRenderer {
       }
     });
     this.cockpitSunLight = sunBounce;
+    this.cockpitShadowForceRefresh = true;
   }
 
   private disposeCockpit(cockpit: ActiveCockpit): void {
@@ -2489,6 +2491,7 @@ export class WorldRenderer {
     this.lastPreparedTargetPreset = null;
     this.skylabGroup = null;
     this.shadowForceRefresh = true;
+    this.cockpitShadowForceRefresh = true;
     this.shadowFrameCounter = 0;
     this.mirrorFrameCounter = 0;
     this.mirrorHasRendered = false;
@@ -5422,10 +5425,14 @@ export class WorldRenderer {
     // 12. Live Rear-View Mirror Pass (staggered off sun-shadow update frames on HIGH/BALANCED/PERF;
     // alternates with 2048² sun-shadow updates on ULTRA so neither frame pays both passes simultaneously;
     // hides heavy biome props, outer terrain rim meshes & weather particles)
+    const needsInitialShadow =
+      (!aboveKarmanVacuum && this.sunLight.shadow.map === null) ||
+      (this.cockpitVisible && this.cockpitSunLight !== null && this.cockpitSunLight.shadow.map === null);
     const mirrorCadenceUnblocked =
-      !shadowNeedsUpdate ||
-      this.frameGovernor.shadowRefreshEveryNFrames <= 1 ||
-      !this.mirrorHasRendered;
+      !needsInitialShadow &&
+      (!shadowNeedsUpdate ||
+        this.frameGovernor.shadowRefreshEveryNFrames <= 1 ||
+        !this.mirrorHasRendered);
     const mirrorDue = !this.mirrorHasRendered || this.mirrorFrameCounter === 0;
     if (mirrorCadenceUnblocked) {
       this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
@@ -5548,10 +5555,16 @@ export class WorldRenderer {
         preBoundShadowTex = existingShadowTex;
       }
     }
+    const wantCockpitShadow = shadowNeedsUpdate || this.cockpitShadowForceRefresh;
     const needsCockpitShadow =
       this.cockpitVisible &&
       this.cockpitSunLight !== null &&
-      (shadowNeedsUpdate || this.cockpitSunLight.shadow.map === null);
+      (this.cockpitSunLight.shadow.map === null || (wantCockpitShadow && !ranMirrorThisFrame));
+    if (this.cockpitVisible && this.cockpitSunLight !== null && wantCockpitShadow && !needsCockpitShadow) {
+      this.cockpitShadowForceRefresh = true;
+    } else if (needsCockpitShadow) {
+      this.cockpitShadowForceRefresh = false;
+    }
     const prevCockpitLight = this.cockpitSunLight;
     if (needsCockpitShadow && prevCockpitLight !== null) {
       const prevTarget = this.renderer.getRenderTarget();

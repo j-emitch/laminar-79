@@ -68,10 +68,13 @@ export class RegionTerrain extends TerrainField {
         // Broad glacial cordillera massifs flanking an open central alpine approach valley.
         const valley = smoothstep(340, 1650, Math.abs(x - 80 * Math.sin(z / 1500)));
         const outerPeaks = outerReach * valley * (0.16 + 0.12 * (0.5 + 0.5 * macroA));
+        const crestEnv = 1 - smoothstep(3400, 4400, -z);
+        const ridgePeak = Math.cos(x * 0.0024 + 0.65);
+        const subPeak = 0.5 + 0.5 * Math.cos(x * 0.0044 - 0.9);
         const northWall =
-          smoothstep(2350, 3400, -z) *
-          (1 - smoothstep(1400, 2200, Math.abs(x))) *
-          (0.34 + 0.14 * (0.5 + 0.5 * macroA));
+          smoothstep(2380, 3300, -z) *
+          (1 - smoothstep(1150, 2400, Math.abs(x))) *
+          (0.48 + (0.34 * ridgePeak * ridgePeak + 0.10 * subPeak) * crestEnv + 0.14 * (0.5 + 0.5 * macroA));
         rel = 0.08 + outerPeaks + northWall + 0.115 * macroA + 0.065 * macroB + 0.04 * swell;
         break;
       }

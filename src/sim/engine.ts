@@ -417,6 +417,7 @@ export class FluidSimEngine {
     next.boostGrant = 0;
     next.speedPreserveImpulse = 0;
     next.lastThreadId = '';
+    next.lastThreadIsArch = false;
     next.lastWhipTime = -999;
     next.lastShearTime = -999;
     next._lastSnapTime = -999;
@@ -1650,7 +1651,7 @@ export class FluidSimEngine {
       seq.lastSequence = seqId;
       seq.timingGrade =
         (hit !== null && hit.kind === 'boost_gate') || manualPerfect ? 'PERFECT' : 'CLEAN';
-      seq.timingGradeTimer = 2.0;
+      seq.timingGradeTimer = 4.2;
       seq.boostGrant = hit !== null ? hit.boostGrant : 0.14;
       seq.sequenceFlashTimer = Math.max(seq.sequenceFlashTimer, 0.85);
       seq.triggeredThisTick = true;
@@ -1910,11 +1911,7 @@ export class FluidSimEngine {
       if (
         seqState.crispnessBoost > 0 &&
         seqState.lastSequence !== 'WHIP-CARVE SNAP' &&
-        !(
-          seqState.lastSequence === 'APEX THREAD' &&
-          !seqState.lastThreadId.includes('arch') &&
-          !seqState.lastThreadId.includes('bridge')
-        )
+        !(seqState.lastSequence === 'APEX THREAD' && !seqState.lastThreadIsArch)
       ) {
         craft._propulsion.controlCrispness = clamp(
           craft._propulsion.controlCrispness + seqState.crispnessBoost,
@@ -2534,8 +2531,11 @@ export class FluidSimEngine {
         atmoProfile,
         this._maxQScratch
       );
-      if (!expedition && aeroBreakout.karmanFraction > 0.95) {
-        aeroBreakout.karmanFraction = 0.95;
+      if (!expedition) {
+        if (aeroBreakout.karmanFraction > 0.95) {
+          aeroBreakout.karmanFraction = 0.95;
+        }
+        aeroBreakout.reentryHeatFactor = 0;
       }
       const rawAtmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
       const atmosphereLayer =

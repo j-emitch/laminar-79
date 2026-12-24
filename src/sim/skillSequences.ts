@@ -43,6 +43,7 @@ export interface SkillSequenceState {
   orbitalApexArmed: boolean; // true once reentryHeatFactor peak > 0.35
   breakoutAwardedThisAscent: boolean; // prevents repeat Karman breakout awards on one climb
   lastThreadId: string; // last awarded landmark/thread identifier
+  lastThreadIsArch: boolean; // true when last awarded APEX THREAD was an arch/bridge landmark
   // Internal anti-spam state (mutated in place, zero allocations)
   _refBankRad: number;
   _prevInShear: boolean;
@@ -156,6 +157,7 @@ export function createSkillSequenceState(): SkillSequenceState {
     orbitalApexArmed: false,
     breakoutAwardedThisAscent: false,
     lastThreadId: '',
+    lastThreadIsArch: false,
     _refBankRad: 0,
     _prevInShear: false,
     _snapUsed: true,
@@ -192,6 +194,7 @@ export function resetSkillSequenceState(state: SkillSequenceState): SkillSequenc
   state.orbitalApexArmed = false;
   state.breakoutAwardedThisAscent = false;
   state.lastThreadId = '';
+  state.lastThreadIsArch = false;
   state._refBankRad = 0;
   state._prevInShear = false;
   state._snapUsed = true;
@@ -441,8 +444,10 @@ export function stepSkillSequences(
 
   // 4. APEX THREAD (arch/gap, periapsis slingshot, waterfall mist, or thermal plume > 65 m/s)
   let threadId = '';
+  let threadIsArch = false;
   if (input.nearArchOrGap) {
     threadId = input.threadId && input.threadId.length > 0 ? input.threadId : 'arch';
+    threadIsArch = true;
   } else if (input.inPeriapsisSlingshot && !gravitySlingshotAwardedThisTick) {
     threadId = input.threadId && input.threadId.length > 0 ? input.threadId : 'periapsis';
   } else if (input.inWaterfallMist) {
@@ -454,6 +459,7 @@ export function stepSkillSequences(
     if (threadId !== state.lastThreadId || state.threadCooldown <= 0) {
       awardSequence(state, 'APEX THREAD', 'CLEAN', 0.16, 0.16, 0.65, 2.5);
       state.lastThreadId = threadId;
+      state.lastThreadIsArch = threadIsArch;
       state.threadCooldown = THREAD_COOLDOWN_SEC;
     }
   }

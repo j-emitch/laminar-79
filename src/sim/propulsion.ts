@@ -146,7 +146,7 @@ export function createPropulsionState(initialLever = 0.58): PropulsionState {
 
 export function resolveThrottleDetentIndex(lever: number): number {
   const v = Number.isFinite(lever) ? clamp(lever, 0, 1) : 0;
-  if (v < 0.08) return 0; // IDLE
+  if (v < 0.03) return 0; // IDLE
   if (v < 0.74) return 1; // CRUISE
   if (v < 0.94) return 2; // MIL
   return 3; // MAX

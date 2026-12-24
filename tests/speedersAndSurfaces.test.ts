@@ -770,7 +770,7 @@ describe('Continuous amphibious land -> shore -> water -> land crossings on aure
   });
 });
 
-describe('Physical environment modules across all 7 biomes', () => {
+describe('Physical environment modules across all 8 biomes', () => {
   it('getGroundRampsForBiome & sampleGroundRamp return non-empty, finite, aligned ramps with boost & clearance', () => {
     for (const biome of ALL_BIOMES) {
       const ramps: readonly GroundRampDef[] = getGroundRampsForBiome(biome);

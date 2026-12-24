@@ -557,9 +557,10 @@ export function createSpeederScene(): SpeederScene {
     waterY = -Infinity
   ): void {
     if (!waveSpray || dt <= 0 || intensity <= 0.12) return;
-    const rate = clamp(intensity * (isFoil ? 42 : 52), 0, 75);
+    const rate = clamp(intensity * (isFoil ? 68 : 52), 0, 75);
     sprayEmitAccum += rate * dt;
     let emitted = 0;
+    const maxEmit = isFoil ? 8 : 6;
     const sinY = Math.sin(yaw);
     const cosY = Math.cos(yaw);
     const rightX = cosY;
@@ -567,14 +568,14 @@ export function createSpeederScene(): SpeederScene {
     const colorHex = isFoil ? WATER_SPRAY_HEX_FOIL : WATER_SPRAY_HEX_BOARD;
     const safeFoilH = clamp(finiteOr(foilHeightM, 0), 0, 1.4);
 
-    while (sprayEmitAccum >= 1 && emitted < 6) {
+    while (sprayEmitAccum >= 1 && emitted < maxEmit) {
       sprayEmitAccum -= 1;
       emitted++;
       const side = emitted % 2 === 0 ? 1 : -1;
       const spread = 0.25 + ((emitted * 0.37) % 0.65);
       const spread01 = clamp((spread - 0.25) / 0.65, 0, 1);
-      const latOut = isFoil ? 0.14 + spread01 * 0.18 : 0.6 + spread01 * 0.25;
-      const aftOut = isFoil ? 0.52 + spread01 * 0.38 : 1.25;
+      const latOut = isFoil ? 0.22 + spread01 * 0.42 : 0.6 + spread01 * 0.25;
+      const aftOut = isFoil ? 0.35 + spread01 * 0.65 : 1.25;
       sprayPos.x = activePos.x + sinY * aftOut + rightX * side * latOut;
       const rawFoilSprayY = activePos.y - (safeFoilH + 0.12);
       sprayPos.y = isFoil
@@ -587,10 +588,17 @@ export function createSpeederScene(): SpeederScene {
       sprayPos.z = activePos.z + cosY * aftOut + rightZ * side * latOut;
 
       sprayVel.x = -activeVel.x * 0.15 + rightX * side * (1.2 + spread * 1.4);
-      sprayVel.y = clamp(0.35 + intensity * 0.55 + spread01 * 0.25, 0.35, 1.15);
+      sprayVel.y = isFoil
+        ? clamp(0.65 + intensity * 0.85 + spread01 * 0.35, 0.65, 1.65)
+        : clamp(0.35 + intensity * 0.55 + spread01 * 0.25, 0.35, 1.15);
       sprayVel.z = -activeVel.z * 0.15 + rightZ * side * (1.2 + spread * 1.4);
 
-      waveSpray.emit(sprayPos, sprayVel, clamp(intensity * 0.62, 0.16, 0.62), colorHex);
+      waveSpray.emit(
+        sprayPos,
+        sprayVel,
+        clamp(intensity * (isFoil ? 0.88 : 0.62), isFoil ? 0.32 : 0.16, isFoil ? 0.88 : 0.62),
+        colorHex
+      );
     }
   }
 

@@ -348,21 +348,22 @@ body {
   filter: drop-shadow(0 0 2px rgba(2, 8, 12, 0.94)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.85));
 }
 
-/* --- Top-Left Visor Optical Heading & World Climate Micro-Line (ZERO dark box, strictly inside clear curved visor aperture!) --- */
+/* --- Top-Left Visor Optical Heading & World Climate Micro-Line (subtle dark visor-glass scrim for bright-sky contrast) --- */
 .hud-top-left {
   position: absolute;
   top: max(56px, 7.8%);
   left: max(92px, 8.6%);
-  max-width: min(318px, 27vw);
+  max-width: min(380px, 32vw);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  background: transparent !important;
-  border: none !important;
+  background: linear-gradient(135deg, rgba(6, 14, 22, 0.56), rgba(6, 14, 22, 0.28)) !important;
+  border: 1px solid rgba(66, 255, 210, 0.16) !important;
+  border-radius: 6px;
   box-shadow: none !important;
   backdrop-filter: none !important;
-  padding: 0;
+  padding: 5px 10px 6px;
 }
 
 .hud-planet-chip {
@@ -386,6 +387,8 @@ body {
   line-height: 1.2;
   color: var(--hmd-amber);
   text-shadow: var(--hmd-shadow-amber);
+  overflow-wrap: normal;
+  word-break: keep-all;
 }
 
 .hud-sub-row {

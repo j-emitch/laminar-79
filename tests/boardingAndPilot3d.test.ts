@@ -885,8 +885,11 @@ describe('3D projection regressions (real cockpit meshes & visor/scope calibrati
     const drawn: string[] = [];
     const ctx = createMockCanvas2DContext(drawn) as unknown as CanvasRenderingContext2D;
     const scope = new LoadScope();
+    const baseInst = instruments(signals, craft);
+    expect(baseInst.flight).toBeDefined();
     const inst = {
-      ...instruments(signals, craft),
+      ...baseInst,
+      flight: { ...baseInst.flight!, expedition: true },
       air: true,
       agsmActive: true,
       motorSteadiness: 0.72,
@@ -901,5 +904,11 @@ describe('3D projection regressions (real cockpit meshes & visor/scope calibrati
     expect(drawn.some((t) => t.startsWith('STEADY '))).toBe(true);
     expect(drawn.some((t) => t.startsWith('HEAT '))).toBe(true);
     expect(drawn.some((t) => t.startsWith('KRM 65%'))).toBe(true);
+
+    // Sortie mode (expedition: false) hides KRM / KARM orbital scope chips
+    drawn.length = 0;
+    scope.draw(ctx, { ...inst, flight: { ...baseInst.flight!, expedition: false } }, 1.5);
+    expect(drawn.some((t) => t.startsWith('KRM 65%'))).toBe(false);
+    expect(drawn.some((t) => t.startsWith('KARM '))).toBe(false);
   });
 });

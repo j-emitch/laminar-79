@@ -1643,7 +1643,15 @@ describe('Round 9 regressions', () => {
       let worstLabel = '';
       let prevTrimDir = -1;
 
-      for (const thr of [0, 0.5, 1.0]) {
+      const throttleCases: ReadonlyArray<{ thr: number; boost: number }> = [
+        { thr: 0, boost: 0 },
+        { thr: 0.5, boost: 0 },
+        { thr: 1.0, boost: 0 },
+        { thr: 1.0, boost: 1.0 },
+      ];
+      for (const tc of throttleCases) {
+        const thr = tc.thr;
+        const boost = tc.boost;
         for (const trimDir of [0, 1]) {
           const steps = trimDir !== prevTrimDir ? 40 : 8;
           prevTrimDir = trimDir;
@@ -1656,7 +1664,7 @@ describe('Round 9 regressions', () => {
                 craft.controls.pitch = pitch;
                 craft.controls.roll = roll;
                 craft.controls.yaw = yaw;
-                craft.aero.boostLevel = 0;
+                craft.aero.boostLevel = boost;
                 const warmSteps = pitch === -1 && roll === -1 && yaw === -1 ? steps : 8;
                 for (let s = 0; s < warmSteps; s++) {
                   cockpit.update(craft, signals, 0.05, enc.climateConfig);
@@ -1670,7 +1678,7 @@ describe('Round 9 regressions', () => {
                 if (vTmp.y > maxElbowLY) maxElbowLY = vTmp.y;
 
                 const left = sampleArmPts(0, rigAny.leftArm.handGroup);
-                const poseTag = `t=${thr},tr=${trimDir},p=${pitch},r=${roll},y=${yaw}`;
+                const poseTag = `t=${thr},b=${boost},tr=${trimDir},p=${pitch},r=${roll},y=${yaw}`;
 
                 for (const pt of left.foreWorldPts) {
                   for (const b of tierBoxes[tier]) {
@@ -1714,11 +1722,19 @@ describe('Round 9 regressions', () => {
                       const d = pointToTorusSignedDist(pt, w, localTmp);
                       if (d < minRWell) minRWell = d;
                     }
+                    for (const c of rightConsoles) {
+                      const d = pointToObbSignedDist(pt, c, localTmp);
+                      if (d < minRCons) minRCons = d;
+                    }
                   }
                   for (const pt of right.handPts) {
                     for (const w of rightWells) {
                       const d = pointToTorusSignedDist(pt, w, localTmp);
                       if (d < minRWell) minRWell = d;
+                    }
+                    for (const c of rightConsoles) {
+                      const d = pointToObbSignedDist(pt, c, localTmp);
+                      if (d < minRCons) minRCons = d;
                     }
                   }
                 }
@@ -1737,6 +1753,12 @@ describe('Round 9 regressions', () => {
                   }
                 }
                 if (tier === 'sol_drifter' || tier === 'chronos_dart') {
+                  for (const pt of right.foreWorldPts) {
+                    for (const c of rightConsoles) {
+                      const d = pointToObbSignedDist(pt, c, localTmp);
+                      if (d < minRCons) minRCons = d;
+                    }
+                  }
                   for (const pt of right.cuffPts) {
                     for (const c of rightConsoles) {
                       const d = pointToObbSignedDist(pt, c, localTmp);
@@ -1758,11 +1780,13 @@ describe('Round 9 regressions', () => {
       if (tier === 'stardust') {
         expect(minLWell, 'stardust L_well').toBeGreaterThanOrEqual(0.0035);
         expect(minRWell, 'stardust R_well').toBeGreaterThanOrEqual(0.0035);
+        expect(minRCons, 'stardust R_cons').toBeGreaterThanOrEqual(0.0035);
       }
       if (tier === 'velvet_saucer') {
         expect(minRCons, 'velvet_saucer R_cons').toBeGreaterThanOrEqual(0.0035);
       }
       if (tier === 'sol_drifter' || tier === 'chronos_dart') {
+        expect(minRCons, `${tier} R_cons`).toBeGreaterThanOrEqual(0.0035);
         expect(minRCuff, `${tier} R_cuff`).toBeGreaterThanOrEqual(0.01);
       }
 
@@ -2352,38 +2376,47 @@ describe('Round 9 regressions', () => {
     expect(reboarded.controls.yaw).toBe(0);
     expect(reboarded.controls.trimWheelAngle).toBe(0);
 
-    // 6f. triggerArchThread only fires when nearArchThread === true
+    // 6f. triggerArchThread only fires when a real FluidSimEngine trajectory threads an arch landmark
     app.getLandingCbs().onLaunch('sortie', 'calibration', 'sol_drifter');
-    const flightPlayer = app.getLastSim().getPlayer()!;
+    const flightSim = app.getLastSim();
+    const flightPlayer = flightSim.getPlayer()!;
+    const archLm = flightSim.landmarks.find(
+      (l) =>
+        l.kind === 'ice_arch' ||
+        l.kind === 'karst_bridge' ||
+        l.kind === 'sea_arch' ||
+        l.kind === 'desert_arch'
+    );
+    expect(archLm).toBeDefined();
     app.triggerArchThread.mockClear();
-    flightPlayer.aero.flowChainRank = 2;
-    flightPlayer.aero.lastSkillSequence = 'APEX THREAD';
-    flightPlayer.aero.flowChainTimer = 1.5;
-    flightPlayer.aero.nearArchThread = false;
-    // Drive LaminarApp frame update (sim.step is mocked-safe if we invoke trigger check cleanly via step)
-    const origStep = app.getLastSim().step.bind(app.getLastSim());
-    app.getLastSim().step = () => {
-      const s = origStep({}, FIXED_DT);
-      const pl = app.getLastSim().getPlayer()!;
-      pl.aero.flowChainRank = 2;
-      pl.aero.lastSkillSequence = 'APEX THREAD';
-      pl.aero.flowChainTimer = 1.5;
-      pl.aero.nearArchThread = false;
-      return s;
-    };
-    app.pumpFrames(3, 50);
+
+    // Non-arch flight (even if a non-arch APEX THREAD is active via thermal plume) never calls triggerArchThread
+    const origThermal = flightSim.flowField.thermals[0];
+    if (origThermal) {
+      const thY = (origThermal.baseY + origThermal.topY) * 0.5;
+      flightPlayer.pos = vec3(origThermal.x, thY, origThermal.z + 10);
+      flightPlayer.prevPos = vec3(origThermal.x, thY, origThermal.z + 10);
+      flightPlayer.vel = vec3(0, 0, -90);
+      flightPlayer.quat = { x: 0, y: 0, z: 0, w: 1 };
+    } else {
+      flightPlayer.pos = vec3(0, 520, 0);
+      flightPlayer.prevPos = vec3(0, 520, 0);
+      flightPlayer.vel = vec3(0, 0, -90);
+      flightPlayer.quat = { x: 0, y: 0, z: 0, w: 1 };
+    }
+    app.pumpFrames(4, 50);
+    expect(flightPlayer.aero.nearArchThread).toBe(false);
     expect(app.triggerArchThread).toHaveBeenCalledTimes(0);
 
-    app.getLastSim().step = () => {
-      const s = origStep({}, FIXED_DT);
-      const pl = app.getLastSim().getPlayer()!;
-      pl.aero.flowChainRank = 3;
-      pl.aero.lastSkillSequence = 'APEX THREAD';
-      pl.aero.flowChainTimer = 2.0;
-      pl.aero.nearArchThread = true;
-      return s;
-    };
-    app.pumpFrames(3, 50);
+    // Real trajectory flying straight through the arch landmark aperture at > 65 m/s
+    const startZ = archLm!.pos.z + Math.min(18, archLm!.span * 0.6);
+    const passY = archLm!.pos.y + archLm!.height * 0.5;
+    flightPlayer.pos = vec3(archLm!.pos.x, passY, startZ);
+    flightPlayer.prevPos = vec3(archLm!.pos.x, passY, startZ);
+    flightPlayer.vel = vec3(0, 0, -95);
+    flightPlayer.quat = { x: 0, y: 0, z: 0, w: 1 };
+    app.pumpFrames(6, 50);
+    expect(flightPlayer.aero.lastSkillSequence).toBe('APEX THREAD');
     expect(app.triggerArchThread).toHaveBeenCalledTimes(1);
   });
 

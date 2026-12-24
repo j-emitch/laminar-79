@@ -80,11 +80,11 @@ function wingSepColor(v: number): string {
   return v < 0.45 ? '#ff3ea5' : v < 0.74 ? '#ffd166' : '#00f5ff';
 }
 
-// Top Phosphor Mode Header Bar (y = 4..20, spans both panes cleanly)
+// Top Phosphor Mode Header Bar (y = 3..22, spans both panes cleanly above SCOPE_Y/RIGHT_Y = 23)
 const HEADER_X = 12;
-const HEADER_Y = 4;
+const HEADER_Y = 3;
 const HEADER_W = 488;
-const HEADER_H = 16;
+const HEADER_H = 19;
 
 // Main Pane Layout (512x320) — bottom border at y = 296 (24px clear of lower CRT chrome bezel lip)
 const SCOPE_X = 12;
@@ -992,25 +992,25 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         ctx.strokeRect(tx + 0.5, HEADER_Y + 1.5, tw - 1, HEADER_H - 3);
       }
       ctx.font = active
-        ? 'bold 9.2px ui-monospace, SFMono-Regular, monospace'
-        : '8.8px ui-monospace, SFMono-Regular, monospace';
+        ? 'bold 11px ui-monospace, SFMono-Regular, monospace'
+        : 'bold 10.2px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = active ? '#ffffff' : 'rgba(130, 212, 232, 0.58)';
       ctx.textAlign = 'center';
-      ctx.fillText(label, tx + tw * 0.5, HEADER_Y + 11.4);
+      ctx.fillText(label, tx + tw * 0.5, HEADER_Y + 13.5, tw - 4);
       ctx.textAlign = 'left';
     };
 
     drawTab(HEADER_X + 3, 74, '1:AERO', mode === 'aero', '#00f5ff', 'rgba(0, 245, 255, 0.24)');
     drawTab(
       HEADER_X + 81,
-      98,
+      104,
       '2:NAV RADAR',
       mode === 'nav',
       '#42ffd2',
       'rgba(66, 255, 210, 0.24)'
     );
     drawTab(
-      HEADER_X + 183,
+      HEADER_X + 189,
       78,
       '3:ORBIT',
       mode === 'orbit',
@@ -1030,49 +1030,49 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const biteActive = (tactical?.biteTestRemaining ?? 0) > 0;
     if (biteActive) {
       const pulse = beatPhase < 0.5;
-      const bx = HEADER_X + 270;
-      const bw = 114;
+      const bx = HEADER_X + 272;
+      const bw = 132;
       ctx.fillStyle = pulse ? 'rgba(66, 255, 210, 0.30)' : 'rgba(255, 209, 102, 0.30)';
       ctx.fillRect(bx, HEADER_Y + 1.5, bw, HEADER_H - 3);
       ctx.strokeStyle = pulse ? '#42ffd2' : '#ffd166';
       ctx.lineWidth = 1.1;
       ctx.strokeRect(bx + 0.5, HEADER_Y + 1.5, bw - 1, HEADER_H - 3);
-      ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = 'bold 9.8px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
-      ctx.fillText('BITE: 10CH NOMINAL', bx + bw * 0.5, HEADER_Y + 11.2);
+      ctx.fillText('BITE: 10CH NOMINAL', bx + bw * 0.5, HEADER_Y + 13.2, bw - 6);
       ctx.textAlign = 'left';
     } else if (radioRxActive) {
       const rxX = HEADER_X + 272;
       ctx.fillStyle = 'rgba(255, 174, 32, 0.28)';
-      ctx.fillRect(rxX, HEADER_Y + 2, 74, HEADER_H - 4);
+      ctx.fillRect(rxX, HEADER_Y + 2, 78, HEADER_H - 4);
       ctx.strokeStyle = '#ffba24';
       ctx.lineWidth = 1.1;
-      ctx.strokeRect(rxX + 0.5, HEADER_Y + 2, 73, HEADER_H - 4);
-      ctx.font = 'bold 8.2px ui-monospace, SFMono-Regular, monospace';
+      ctx.strokeRect(rxX + 0.5, HEADER_Y + 2, 77, HEADER_H - 4);
+      ctx.font = 'bold 9.8px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = '#ffe599';
       ctx.textAlign = 'center';
-      ctx.fillText('VHF 243 RX', rxX + 37, HEADER_Y + 11.2);
+      ctx.fillText('VHF 243 RX', rxX + 39, HEADER_Y + 13.2, 72);
       ctx.textAlign = 'left';
       if (flowChain >= 1 || isPerfect) {
-        const cx = rxX + 78;
+        const cx = rxX + 82;
         ctx.fillStyle = isGold ? 'rgba(255, 209, 102, 0.28)' : 'rgba(56, 248, 176, 0.24)';
-        ctx.fillRect(cx, HEADER_Y + 2, 46, HEADER_H - 4);
+        ctx.fillRect(cx, HEADER_Y + 2, 50, HEADER_H - 4);
         ctx.strokeStyle = isGold ? '#ffd166' : '#38f8b0';
-        ctx.strokeRect(cx + 0.5, HEADER_Y + 2, 45, HEADER_H - 4);
+        ctx.strokeRect(cx + 0.5, HEADER_Y + 2, 49, HEADER_H - 4);
         ctx.fillStyle = isGold ? '#fff5c4' : '#d6fff0';
         ctx.textAlign = 'center';
         ctx.fillText(
           isPerfect && flowChain < 1 ? 'PERF' : `x${flowChain}${isPerfect ? '★' : ''}`,
-          cx + 23,
-          HEADER_Y + 11.2,
-          42
+          cx + 25,
+          HEADER_Y + 13.2,
+          46
         );
         ctx.textAlign = 'left';
       }
     } else if (flowChain >= 1 || isPerfect) {
-      const fx = HEADER_X + 266;
-      const fw = 150;
+      const fx = HEADER_X + 272;
+      const fw = 146;
       const pulse = beatPhase < 0.5;
       ctx.fillStyle = isGold
         ? pulse
@@ -1086,7 +1086,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
 
       // Compact x1..x5 Kinetic Chain pip array on the left of the badge
       const pipX0 = fx + 5;
-      const pipY = HEADER_Y + 4.8;
+      const pipY = HEADER_Y + 6;
       for (let p = 0; p < 5; p++) {
         ctx.fillStyle =
           p < chainPips
@@ -1094,7 +1094,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
               ? '#ffd166'
               : '#38f8b0'
             : 'rgba(255, 255, 255, 0.14)';
-        ctx.fillRect(pipX0 + p * 5, pipY, 3.6, 6.4);
+        ctx.fillRect(pipX0 + p * 5, pipY, 3.6, 7);
       }
 
       const labelX = fx + 34;
@@ -1106,17 +1106,17 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
         : lastSeq
           ? `x${flowChain} · ${lastSeq}`
           : `CHAIN x${flowChain}`;
-      ctx.font = 'bold 7.9px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = 'bold 9.8px ui-monospace, SFMono-Regular, monospace';
       ctx.fillStyle = isGold ? '#fff7d1' : '#d8fff2';
       ctx.textAlign = 'left';
-      ctx.fillText(chainLabel, labelX, HEADER_Y + 11.2, availW);
+      ctx.fillText(chainLabel, labelX, HEADER_Y + 13.2, availW);
     }
 
     // Crisp right-aligned mode switch hint
     ctx.font = 'bold 8.4px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = 'rgba(158, 239, 255, 0.82)';
     ctx.textAlign = 'right';
-    ctx.fillText('[TAB/CLICK]', HEADER_X + HEADER_W - 6, HEADER_Y + 11.2);
+    ctx.fillText('[TAB/CLICK]', HEADER_X + HEADER_W - 6, HEADER_Y + 12.8);
     ctx.textAlign = 'left';
   }
 

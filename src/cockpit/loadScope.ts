@@ -156,7 +156,7 @@ export class LoadScope {
     ctx.save();
     ctx.textAlign = 'left';
     ctx.fillStyle = '#03131b';
-    ctx.fillRect(0, 21, 512, 299);
+    ctx.fillRect(0, 23, 512, 297);
     label('HULL ' + hull.toFixed(1) + 'g', 16, 64, 28, gold, 232);
     label('SEAT ' + seat.toFixed(1) + 'g', 267, 64, 28, data.overload ? red : cyan, 229);
 
@@ -251,32 +251,33 @@ export class LoadScope {
         label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
       }
 
-      // Upper-margin telemetry strip (y=38 <= 64, cleanly above HULL/SEAT y=64 and plot y=70..178)
+      // Upper-margin telemetry strip (y=37, size 15, cap top ~26..37 — clear of header y=3..22 and HULL/SEAT cap top ~44)
+      const showOrbitalScope = flight?.expedition !== false;
       if (flight) {
         const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
         const chain = flight.flowChain ?? 0;
         if (heat > 0.12) {
-          label(`HEAT ${Math.round(heat * 100)}%`, 16, 38, 16, heat > 0.55 ? red : gold, 108);
+          label(`HEAT ${Math.round(heat * 100)}%`, 16, 37, 15, heat > 0.55 ? red : gold, 108);
           ctx.fillStyle = 'rgba(255, 88, 144, 0.22)';
-          ctx.fillRect(114, 30, 86, 5);
+          ctx.fillRect(114, 29, 86, 5);
           ctx.fillStyle = heat > 0.65 ? '#ff5890' : heat > 0.35 ? amber : gold;
-          ctx.fillRect(114, 30, 86 * heat, 5);
+          ctx.fillRect(114, 29, 86 * heat, 5);
         } else if (chain >= 1) {
-          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 38, 16, cyan, 128);
-        } else if (flight.karmanAltitudeM != null && data.air) {
-          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 38, 16, '#9eefff', 148);
+          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 37, 15, cyan, 128);
+        } else if (showOrbitalScope && flight.karmanAltitudeM != null && data.air) {
+          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 37, 15, '#9eefff', 148);
         }
       }
 
-      // Upper-margin right Karman % & atmospheric layer context chip (y=38 <= 64)
+      // Upper-margin right Karman % & atmospheric layer context chip (y=37, clear of header y=3..22 and HULL/SEAT cap top ~44)
       const karmanPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1) * 100);
-      if (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12) {
+      if (showOrbitalScope && (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12)) {
         const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');
         ctx.textAlign = 'right';
         label(
           `KRM ${karmanPct}% · ${layerTag}`,
           496,
-          38,
+          37,
           15,
           karmanPct >= 95 ? gold : '#9eefff',
           176
