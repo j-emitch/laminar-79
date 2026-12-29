@@ -1122,7 +1122,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(oLeft.wallSideSign).toBe(-1);
       expect(oLeft.contactLockL).toBe(1);
       expect(oLeft.contactLockR).toBe(0);
-      expect(oLeft.handTargetLZ - southFaceZ).toBeCloseTo(0.042, 4);
+      expect(oLeft.handTargetLZ - southFaceZ).toBeCloseTo(0.027, 4);
       expect(oLeft.wallNormalX).toBeCloseTo(0, 4);
       expect(oLeft.wallNormalZ).toBeCloseTo(1, 4);
       expect(oLeft.wallDirX).toBeCloseTo(1, 4);
@@ -1143,7 +1143,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(oRight.wallSideSign).toBe(1);
       expect(oRight.contactLockL).toBe(0);
       expect(oRight.contactLockR).toBe(1);
-      expect(oRight.handTargetRZ - southFaceZ).toBeCloseTo(0.042, 4);
+      expect(oRight.handTargetRZ - southFaceZ).toBeCloseTo(0.027, 4);
       expect(oRight.wallNormalX).toBeCloseTo(0, 4);
       expect(oRight.wallNormalZ).toBeCloseTo(1, 4);
       expect(oRight.wallDirX).toBeCloseTo(-1, 4);
@@ -1211,7 +1211,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(oBlock.contactLockR).toBe(1);
   });
 
-  it('advances wall-run bracing hand lead to 0.62m at y + 1.44m (4.2cm off wall face)', () => {
+  it('advances wall-run bracing hand lead to 0.62m at y + 1.44m (2.7cm off wall face)', () => {
     const wall = resolveCoursePiece(
       {
         id: 'ik_wall_lead',
@@ -1239,7 +1239,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(o.mode).toBe('wall_run');
       expect(o.handTargetLX - o.x).toBeCloseTo(0.62, 3);
       expect(o.handTargetLY - o.y).toBeCloseTo(1.44, 3);
-      expect(o.handTargetLZ - southFaceZ).toBeCloseTo(0.042, 4);
+      expect(o.handTargetLZ - southFaceZ).toBeCloseTo(0.027, 4);
     }
   });
 
@@ -1298,20 +1298,29 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       const uy = dy / dLen;
       const uz = dz / dLen;
 
-      // Exact front-braid live rope placement (-0.06m / +0.04m tangent, -0.022m vineDir, ±0.026m lateral)
-      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.06 - s.vineDirX * 0.022 - 0.026, 4);
-      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.04 - s.vineDirX * 0.022 + 0.026, 4);
-      expect(o.handTargetLY - o.y).toBeCloseTo(1.66 - uy * 0.06, 4);
-      expect(o.handTargetRY - o.y).toBeCloseTo(1.66 + uy * 0.04, 4);
-      expect(o.handTargetLZ - ropeEndZ).toBeCloseTo(-uz * 0.06 - s.vineDirZ * 0.022, 4);
-      expect(o.handTargetRZ - ropeEndZ).toBeCloseTo(uz * 0.04 - s.vineDirZ * 0.022, 4);
+      // Exact front-braid live rope placement (-0.06m / +0.04m tangent, +0.039m rope normal, ±0.068m lateral)
+      const nPerpX = -cosT * s.vineDirX;
+      const nPerpY = -sinT;
+      const nPerpZ = -cosT * s.vineDirZ;
+      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.06 + nPerpX * 0.039 - 0.068, 4);
+      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.04 + nPerpX * 0.039 + 0.068, 4);
+      expect(o.handTargetLY - o.y).toBeCloseTo(1.66 - uy * 0.06 + nPerpY * 0.039, 4);
+      expect(o.handTargetRY - o.y).toBeCloseTo(1.66 + uy * 0.04 + nPerpY * 0.039, 4);
+      expect(o.handTargetLZ - ropeEndZ).toBeCloseTo(-uz * 0.06 + nPerpZ * 0.039, 4);
+      expect(o.handTargetRZ - ropeEndZ).toBeCloseTo(uz * 0.04 + nPerpZ * 0.039, 4);
       expect(o.handTargetRY).toBeGreaterThan(o.handTargetLY);
 
-      // Hands stay strictly 2.2cm closer to camera than the rope centerline along -vineDir
-      const frontL = ((o.handTargetLX - (ropeEndX - ux * 0.06)) * -s.vineDirX) + ((o.handTargetLZ - (ropeEndZ - uz * 0.06)) * -s.vineDirZ);
-      const frontR = ((o.handTargetRX - (ropeEndX + ux * 0.04)) * -s.vineDirX) + ((o.handTargetRZ - (ropeEndZ + uz * 0.04)) * -s.vineDirZ);
-      expect(frontL).toBeCloseTo(0.022, 4);
-      expect(frontR).toBeCloseTo(0.022, 4);
+      // Hands stay strictly 3.9cm along the rope outward normal (frontBias = 0.039m)
+      const frontL =
+        (o.handTargetLX - (ropeEndX - ux * 0.06)) * nPerpX +
+        (o.handTargetLY - (ropeEndY - uy * 0.06)) * nPerpY +
+        (o.handTargetLZ - (ropeEndZ - uz * 0.06)) * nPerpZ;
+      const frontR =
+        (o.handTargetRX - (ropeEndX + ux * 0.04)) * nPerpX +
+        (o.handTargetRY - (ropeEndY + uy * 0.04)) * nPerpY +
+        (o.handTargetRZ - (ropeEndZ + uz * 0.04)) * nPerpZ;
+      expect(frontL).toBeCloseTo(0.039, 4);
+      expect(frontR).toBeCloseTo(0.039, 4);
 
       // Both hands remain comfortably inside clavicle-protracted arm reach (0.135 + 0.305 + 0.275 = 0.715m) from rest shoulders (±0.232, y + 1.359, 0)
       const reachL = Math.hypot(o.handTargetLX - (o.x - 0.232), o.handTargetLY - (o.y + 1.359), o.handTargetLZ - o.z);
@@ -1342,7 +1351,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(o.activeVineDirZ).toBe(0);
   });
 
-  it('sweeps vault rail hand targets inside deckY + 0.04..0.07m and clamps entry forward reach', () => {
+  it('sweeps vault rail hand targets inside deckY + 0.026..0.038m during plant and lifts smoothly on entry/release', () => {
     const rail = resolveCoursePiece(
       {
         id: 'ik_sweep_rail',
@@ -1365,7 +1374,8 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(o.mode).toBe('vault');
     const initialZ = o.handTargetLZ;
     const initialY = o.handTargetLY;
-    expect(initialY).toBeCloseTo(rail.deckY + 0.04, 3);
+    // Entry lift (+0.115m) eases from deckY + 0.141m down to palm seat deckY + 0.026m at t=0.16
+    expect(initialY).toBeCloseTo(rail.deckY + 0.026 + 0.115, 3);
     expect(o.contactLockL).toBe(1);
     // Entry forward offset is clamped inside anatomical upright-vault clavicle reach (<= 0.86m ahead of capsule)
     expect(o.z - o.handTargetLZ).toBeLessThanOrEqual(0.86);
@@ -1376,15 +1386,18 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       stepParkour(s, o, makeInput({ moveForward: 1 }), [rail], flatGround, dryWater);
       if (s.mode !== 'vault') break;
       const t = s.stateTimer / Math.max(0.08, s.vaultDuration);
-      expect(o.handTargetLY).toBeGreaterThanOrEqual(rail.deckY + 0.04 - 1e-4);
-      expect(o.handTargetLY).toBeLessThanOrEqual(rail.deckY + 0.07 + 1e-4);
+      expect(o.handTargetLY).toBeGreaterThanOrEqual(rail.deckY + 0.026 - 1e-4);
+      if (t >= 0.16 && t <= 0.42) {
+        expect(o.handTargetLY).toBeLessThanOrEqual(rail.deckY + 0.038 + 1e-4);
+      } else {
+        expect(o.handTargetLY).toBeLessThanOrEqual(rail.deckY + 0.026 + 0.012 + 0.12 + 1e-4);
+      }
       if (t >= 0.25 && t <= 0.45) {
         midSeen = true;
         expect(o.contactLockL).toBe(1);
         expect(o.handTargetLZ).toBeLessThan(initialZ);
-        expect(o.handTargetLY).toBeGreaterThan(initialY);
       }
-      if (t >= 0.75 && t < 0.98) {
+      if (t > 0.48 && t < 0.60) {
         lateDecaySeen = true;
         expect(o.contactLockL).toBeLessThan(1);
         expect(o.contactLockL).toBeGreaterThan(0);
@@ -1501,7 +1514,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(ov.contactLockL).toBeGreaterThan(0);
     expect(ov.contactLockL).toBeLessThanOrEqual(0.85);
     expect(ov.contactLockR).toBe(0);
-    expect(ov.handTargetLY).toBeCloseTo(rail.deckY + 0.04, 3);
+    expect(ov.handTargetLY).toBeCloseTo(rail.deckY + 0.135, 3);
 
     const vine = resolveCoursePiece(
       { id: 'pre_vine', kind: 'vine_anchor', biomeTag: 'calypso_canyon', x: 0, z: -4.2, yaw: 0, width: 0.6, depth: 0.6, elevationOffset: 7.5, ropeLength: 4.0 },

@@ -301,8 +301,14 @@ export function computeReentryForces(
 
   const atmoGate = smoothstep(0.01, 0.25, safeRho);
   const descentGate = safeVy < 0 ? smoothstep(0, 1.5, -safeVy) : 0;
+  const skipVertexGate = 1 - smoothstep(0.2, 3.2, safeVy);
 
-  if (atmoGate <= 0 || descentGate <= 0 || safeSpeed < 95 || safeHeat < 0.10) {
+  if (
+    atmoGate <= 0 ||
+    (descentGate <= 0 && skipVertexGate <= 0) ||
+    safeSpeed < 95 ||
+    safeHeat < 0.10
+  ) {
     target.dragSurgeAccel = 0;
     target.skipLiftAccel = 0;
     target.heatDelta = 0;
@@ -315,7 +321,7 @@ export function computeReentryForces(
     safeHeat >= 0.15
       ? atmoGate * descentGate * smoothstep(0.15, 0.35, safeHeat) * speedRamp
       : 0;
-  const skipGate = atmoGate * descentGate * smoothstep(0.10, 0.25, safeHeat) * speedRamp;
+  const skipGate = atmoGate * skipVertexGate * smoothstep(0.10, 0.22, safeHeat) * speedRamp;
 
   // Matches evaluateEntryCorridor() thresholds in src/sim/passage.ts without importing passage.ts.
   const steepVyBlend = smoothstep(38, 42, -safeVy);
@@ -342,20 +348,20 @@ export function computeReentryForces(
   const steepSkipG = 0.15 * bankLift;
 
   // SHALLOW entry: gentle drag with density-compensated Apollo lifting-body normal-G normalization
-  // so total felt G stays inside 2.3–3.0G across planetary atmospheric densities while preserving
-  // linear roll-bank lift modulation (wings level = 1.0, 90° bank = 0).
+  // so total felt G stays inside 2.35–2.95G across planetary atmospheric densities and through
+  // the bounce apex while preserving linear roll-bank lift modulation (wings level = 1.0, 90° bank = 0).
   const shallowDragG = 0.35 + 0.35 * safeHeat;
   const estAeroNormalG =
     aeroNormalG !== undefined && Number.isFinite(aeroNormalG)
       ? Math.max(0, aeroNormalG)
       : (0.5 * safeRho * safeSpeed * safeSpeed) / 4800;
-  const targetShallowNormalG = 2.48 + 0.24 * safeHeat;
+  const targetShallowNormalG = 2.56 + 0.22 * safeHeat;
   const shallowNormalGScale =
     estAeroNormalG > 2.45
       ? clamp(1 - (estAeroNormalG - 2.45) / 0.85, 0.0, 1.0)
       : 1.0;
   const shallowSkipG =
-    clamp(targetShallowNormalG - estAeroNormalG, 0.25, 2.20) *
+    clamp(targetShallowNormalG - estAeroNormalG, 0.25, 2.60) *
     bankLift *
     shallowNormalGScale;
 

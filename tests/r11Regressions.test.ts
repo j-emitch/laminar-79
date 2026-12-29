@@ -1425,15 +1425,15 @@ describe('Wave 11B main.ts regressions', () => {
   });
 
   it('[P2][D5] defines conservative 3D craft half-extents and clamps chronos_dart with 0.00m overhang on cal_deck_start', () => {
-    expect(mainSource).toMatch(/chronos_dart:\s*\{\s*halfSpan:\s*5\.2(?:0)?,\s*halfLength:\s*6\.4(?:0)?\s*\}/);
-    expect(mainSource).toMatch(/stardust:\s*\{\s*halfSpan:\s*4\.85,\s*halfLength:\s*5\.4(?:0)?\s*\}/);
-    expect(mainSource).toMatch(/velvet_saucer:\s*\{\s*halfSpan:\s*4\.35,\s*halfLength:\s*4\.7(?:0)?\s*\}/);
-    expect(mainSource).toMatch(/sol_drifter:\s*\{\s*halfSpan:\s*5\.55,\s*halfLength:\s*5\.2(?:0)?\s*\}/);
+    expect(mainSource).toMatch(/chronos_dart:\s*\{\s*halfSpan:\s*5\.20,\s*halfLength:\s*6\.33,\s*foreLength:\s*6\.33,\s*aftLength:\s*5\.38\s*\}/);
+    expect(mainSource).toMatch(/stardust:\s*\{\s*halfSpan:\s*4\.90,\s*halfLength:\s*5\.40,\s*foreLength:\s*5\.40,\s*aftLength:\s*5\.40\s*\}/);
+    expect(mainSource).toMatch(/velvet_saucer:\s*\{\s*halfSpan:\s*4\.70,\s*halfLength:\s*4\.85,\s*foreLength:\s*4\.85,\s*aftLength:\s*4\.85\s*\}/);
+    expect(mainSource).toMatch(/sol_drifter:\s*\{\s*halfSpan:\s*5\.55,\s*halfLength:\s*5\.20,\s*foreLength:\s*5\.20,\s*aftLength:\s*5\.20\s*\}/);
     expect(mainSource).toMatch(/private getCraftHalfSpan\(\): number \{\s*return this\.getCraftHalfExtents\(\)\.halfSpan;\s*\}/);
 
-    expect(mainSource).toMatch(/d\.lengthM >= \(halfLength \+ 0\.40\) \* 2/);
-    expect(mainSource).toMatch(/obb\.hz >= halfLength \+ 0\.40/);
-    expect(mainSource).toMatch(/obb\.hx >= halfLength \+ 0\.40/);
+    expect(mainSource).toMatch(/d\.lengthM >= foreLength \+ aftLength \+ 0\.80/);
+    expect(mainSource).toMatch(/obb\.hz \* 2 >= foreLength \+ aftLength \+ 0\.80/);
+    expect(mainSource).toMatch(/obb\.hx \* 2 >= foreLength \+ aftLength \+ 0\.80/);
 
     const reclampCalls =
       mainSource.match(/(?:this|app)\.reclampParkedCraftLateral\(/g) ?? [];
@@ -1472,7 +1472,7 @@ describe('Wave 11B main.ts regressions', () => {
     expect(mainSource).toMatch(/hi\.bodyYawRad = camBodyYaw;/);
 
     expect(mainSource).toMatch(/private pushOut1PCameraFromParkedCraft\(pos: Vec3\): void/);
-    expect(mainSource).toMatch(/this\.sim\.getParkedCraftExclusionRadius\(\)/);
+    expect(mainSource).toMatch(/this\.sim\.getParkedCraftFootprint\(\)/);
     expect(mainSource).toMatch(/this\.pushOut1PCameraFromParkedCraft\(this\.onFootCamPosScratch\);/);
 
     expect(mainSource).toMatch(/const onFootEvents = this\.sim\.getOnFootEvents\(\);/);

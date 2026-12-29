@@ -182,7 +182,7 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
 
     // Taper smoothly past the forward canopy bow with zero milky stagnation floor.
     float tipFade = smoothstep(0.02, 0.14, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.46, 1.0, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.56, 1.0, vUv.y);
     float noseHot = pow(max(1.0 - vUv.y, 1e-4), 1.45);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
@@ -202,22 +202,22 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
     float energy = (0.94 + 0.30 * hotCore) * (0.90 + 0.20 * uFlicker) * rfPulse;
 
     float coreMix = clamp(hotCore * 0.62 + noseHot * 0.24 * heatNorm + fresnel * 0.16 * machScale, 0.0, 1.0);
-    vec3 pureCore = vec3(max(uCoreColor.r, 0.96), max(uCoreColor.g, uCoreColor.r * 0.26), min(uCoreColor.b, 0.02));
-    vec3 vividAmber = mix(pureCore, vec3(1.0, 0.42, 0.015), hotCore * 0.52 * heatNorm);
-    vec3 burntMid = vec3(max(uMidColor.r, 0.74), max(uMidColor.g, 0.095), min(uMidColor.b, 0.01));
+    vec3 pureCore = vec3(max(uCoreColor.r, 1.06), max(uCoreColor.g, uCoreColor.r * 0.24), min(uCoreColor.b, 0.01));
+    vec3 vividAmber = mix(pureCore, vec3(1.16, 0.38, 0.008), hotCore * 0.56 * heatNorm);
+    vec3 burntMid = vec3(max(uMidColor.r, 0.90), max(uMidColor.g, 0.088), min(uMidColor.b, 0.005));
     vec3 shockCol = mix(burntMid, vividAmber, coreMix);
-    vec3 rimBacking = vec3(0.46, 0.065, 0.004) * (0.80 + 0.20 * heatNorm);
-    float leadRim = (1.0 - smoothstep(0.14, 0.50, vUv.y)) * rimWrap;
-    vec3 col = mix(rimBacking, shockCol, clamp(ribbon * 0.92 + hotCore * 0.26, 0.0, 1.0));
-    col = mix(col, vec3(0.92, 0.22, 0.008), leadRim * 0.34 * (1.0 - hotCore));
-    // Clamp into ACES Filmic high-chroma burnt-vermilion/amber range so daylight clouds never bleach.
-    col *= (0.94 + 0.32 * heatNorm + 0.10 * machScale) * energy;
-    col = min(col, vec3(1.32, 0.58, 0.04));
+    vec3 rimBacking = vec3(0.66, 0.068, 0.002) * (0.84 + 0.16 * heatNorm);
+    float leadRim = (1.0 - smoothstep(0.14, 0.52, vUv.y)) * rimWrap;
+    vec3 col = mix(rimBacking, shockCol, clamp(ribbon * 0.96 + hotCore * 0.30, 0.0, 1.0));
+    col = mix(col, vec3(1.08, 0.20, 0.004), leadRim * 0.42 * (1.0 - hotCore));
+    // Clamp into ACES Filmic high-chroma burnt-vermilion/amber range so bright daylight sky never washes it out.
+    col *= (1.04 + 0.34 * heatNorm + 0.10 * machScale) * energy;
+    col = min(col, vec3(1.52, 0.56, 0.025));
 
     float heatGate = smoothstep(0.03, 0.28, heatNorm);
     float backingMask = max(smoothstep(0.32, 0.66, offAxis), fresnelRim * centerClear);
-    float backingCover = backingMask * (0.18 + 0.24 * ribbon);
-    float alpha = tipFade * tailFade * rimGate * max(ribbon * 0.70, backingCover) * heatGate * clamp(0.84 + 0.16 * heatNorm, 0.0, 1.0);
+    float backingCover = backingMask * (0.24 + 0.30 * ribbon);
+    float alpha = tipFade * tailFade * rimGate * max(ribbon * 0.92, backingCover) * heatGate * clamp(0.96 + 0.14 * heatNorm, 0.0, 1.0);
     alpha = clamp(alpha, 0.0, 0.70);
     if (alpha < 0.008) discard;
 
@@ -332,7 +332,7 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
 
     // Leading vermilion-amber bow lip transitions swiftly into electric violet ionization wake.
     float tipFade = smoothstep(0.02, 0.14, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.44, 1.0, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.52, 1.0, vUv.y);
     float wakeMix = smoothstep(0.04, 0.24, vUv.y + uBlackout * 0.14);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
@@ -347,30 +347,30 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
     float periphLimb = smoothstep(0.26, 0.70, offAxis);
     float limbMask = max(periphLimb, fresnelLimb * centerClear);
 
-    vec3 leadBacking = vec3(0.36, 0.04, 0.006) * (0.78 + 0.22 * heatNorm);
-    vec3 wakeBacking = vec3(0.14, 0.015, 0.46) * (0.82 + 0.38 * uBlackout);
+    vec3 leadBacking = vec3(0.54, 0.055, 0.004) * (0.82 + 0.22 * heatNorm);
+    vec3 wakeBacking = vec3(0.18, 0.012, 0.56) * (0.86 + 0.38 * uBlackout);
     vec3 backingCol = mix(leadBacking, wakeBacking, wakeMix);
 
-    vec3 leadShock = uLeadingColor * (0.92 + 0.18 * heatNorm);
-    vec3 wakeViolet = mix(uWakeColor * (0.95 + 0.28 * uBlackout), vec3(0.46, 0.05, 1.28), 0.55 * uBlackout);
+    vec3 leadShock = uLeadingColor * (1.04 + 0.20 * heatNorm);
+    vec3 wakeViolet = mix(uWakeColor * (1.00 + 0.30 * uBlackout), vec3(0.48, 0.04, 1.38), 0.62 * uBlackout);
     vec3 bandCol = mix(leadShock, wakeViolet, wakeMix);
 
     // Organic curl-advected electric-violet ionization tendrils (zero radial starburst periodicity).
-    float ionWeight = 0.36 + 0.84 * uBlackout;
-    float tendrilA = smoothstep(0.58, 0.90, ridge1 * (0.48 + 0.52 * c2));
-    float tendrilB = smoothstep(0.62, 0.92, ridge2 * (0.48 + 0.52 * c1));
+    float ionWeight = 0.42 + 0.88 * uBlackout;
+    float tendrilA = smoothstep(0.56, 0.88, ridge1 * (0.48 + 0.52 * c2));
+    float tendrilB = smoothstep(0.60, 0.90, ridge2 * (0.48 + 0.52 * c1));
     float ionTendril = clamp(ionWeight * max(tendrilA, tendrilB * (0.55 + 0.45 * uBlackout)), 0.0, 1.0);
 
-    vec3 col = mix(backingCol, bandCol, clamp(wisp * 0.88 + limbMask * 0.22, 0.0, 1.0));
-    col = mix(col, vec3(0.50, 0.06, 1.32), clamp(ionTendril * wakeMix * (0.68 + 0.30 * uBlackout), 0.0, 0.94));
-    col *= (0.90 + 0.26 * heatNorm + 0.12 * uFlicker + 0.10 * machFactor);
+    vec3 col = mix(backingCol, bandCol, clamp(wisp * 0.90 + limbMask * 0.24, 0.0, 1.0));
+    col = mix(col, vec3(0.48, 0.04, 1.38), clamp(ionTendril * wakeMix * (0.74 + 0.30 * uBlackout), 0.0, 0.96));
+    col *= (0.94 + 0.28 * heatNorm + 0.12 * uFlicker + 0.10 * machFactor);
     // Keep colors inside ACES Filmic high-chroma electric-violet range without washing out orange ribbons.
-    col = min(col, vec3(1.08, 0.26, 1.36));
+    col = min(col, vec3(1.14, 0.22, 1.46));
 
     float heatGate = smoothstep(0.03, 0.30, heatNorm);
-    float tendrilCover = ionTendril * wakeMix * (0.36 + 0.20 * uBlackout);
-    float wispCover = wisp * wakeMix * 0.38;
-    float alpha = tipFade * tailFade * limbMask * centerClear * max(wispCover, tendrilCover) * heatGate * (0.76 + 0.18 * heatNorm + 0.14 * uBlackout);
+    float tendrilCover = ionTendril * wakeMix * (0.44 + 0.24 * uBlackout);
+    float wispCover = wisp * wakeMix * 0.44;
+    float alpha = tipFade * tailFade * limbMask * centerClear * max(wispCover, tendrilCover) * heatGate * (0.86 + 0.18 * heatNorm + 0.16 * uBlackout);
     alpha = clamp(alpha, 0.0, 0.54);
     if (alpha < 0.008) discard;
 

@@ -1203,8 +1203,12 @@ describe('Animation & Locomotion Lab', () => {
             (Math.acos(Math.max(-1, Math.min(1, b.clone().sub(a).normalize().dot(c.clone().sub(b).normalize())))) * 180) / Math.PI;
           expect(elbDeg(shL, elL, hL)).toBeGreaterThanOrEqual(22);
           expect(elbDeg(shR, elR, hR)).toBeGreaterThanOrEqual(22);
-          expect(Math.max(0, distPointToSeg(hL, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
-          expect(Math.max(0, distPointToSeg(hR, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
+          const hLq = rig.group.getObjectByName('pilot3d_hand_l')!.getWorldQuaternion(new THREE.Quaternion());
+          const hRq = rig.group.getObjectByName('pilot3d_hand_r')!.getWorldQuaternion(new THREE.Quaternion());
+          const palmL = new THREE.Vector3(0, -0.044, -0.015).applyQuaternion(hLq).add(hL);
+          const palmR = new THREE.Vector3(0, -0.044, -0.015).applyQuaternion(hRq).add(hR);
+          expect(Math.max(0, distPointToSeg(palmL, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
+          expect(Math.max(0, distPointToSeg(palmR, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
           const zRopeAtL = ropeEnd.z + unz * ((hL.y - ropeEnd.y) / Math.max(1e-4, uny));
           const zRopeAtR = ropeEnd.z + unz * ((hR.y - ropeEnd.y) / Math.max(1e-4, uny));
           expect(hL.z).toBeGreaterThan(zRopeAtL);

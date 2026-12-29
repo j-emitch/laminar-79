@@ -1723,15 +1723,20 @@ export function buildHyperRealTerrain(
           float alpCouloir = pow(max(clamp(alpCouloirCoarse * 0.56 + alpCouloirFine * 0.44, 0.0, 1.0), 0.0001), 1.55);
 
           // Tilted angular granite cleavage strata & fractured dihedrals at 0.10 & 0.26
+          // Multi-scale domain warp dissolves regular diagonal corrugation on shadowed Borealis ice cliffs
+          vec3 alpWarp = vec3(fBroad * 4.2 - 2.1, fMed * 2.8 - 1.4, -fBroad * 3.6 + 1.8);
           vec3 alpTiltP = vec3(
             vWorldPos.x * 0.92 + vWorldPos.y * 0.34,
             vWorldPos.y * 0.92 - vWorldPos.x * 0.34,
             vWorldPos.z * 0.94 + vWorldPos.y * 0.28
-          );
+          ) + alpWarp;
+          float alpCleavWarp = mix(0.5, triplanarFbm(alpTiltP * vec3(0.28, 0.42, 0.30) + vec3(fMed * 2.4, -fBroad * 1.8, fBroad * 1.6), triW, 0.046), farAlpineLodW);
           float alpStrataA = mix(0.5, triplanarCrag(vec3(alpTiltP.x * 0.46, alpTiltP.y * 1.48, alpTiltP.z * 0.46), triW, 0.10), farAlpineLodW);
           float alpStrataB = midLodW > 0.005
             ? mix(alpStrataA, triplanarCrag(vec3(alpTiltP.x * 0.74, alpTiltP.y * 1.98, alpTiltP.z * 0.74), triW, 0.26), midLodW)
             : alpStrataA;
+          alpStrataA = mix(alpStrataA, alpCleavWarp, 0.42);
+          alpStrataB = mix(alpStrataB, alpCleavWarp, 0.28);
           float alpStrataC = midLodW > 0.005 && cliffSteep > 0.16
             ? mix(0.5, triplanarCrag(vec3(alpTiltP.x * 1.42, alpTiltP.y * 3.85, alpTiltP.z * 1.42), triW, 0.34), midLodW * smoothstep(0.16, 0.40, cliffSteep))
             : 0.5;
@@ -1834,20 +1839,30 @@ export function buildHyperRealTerrain(
           float scouredSlopeSnow = mix(slopeSnow, slopeSnow * (0.18 + 0.76 * snowDriftRibs), exposedMidShelf * (0.55 + 0.33 * snowDistDamp));
           scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.22, mix(0.40, 0.50, polarSnowShift), rawSlope + (alpCragSharp - 0.5) * 0.12)));
 
+          // Domain-warped fbm2Fast anisotropic wind-drift tongues eliminate oval snow dots from ridgedNoise2 troughs
+          float windU = dot(pXZ, WIND_DIR);
+          float windV = dot(pXZ, CROSS_WIND);
+          float tongueWarp = fbm2Fast(vec2(windU * 0.011, windV * 0.036) + vec2(fBroad * 1.6, -fMed * 1.1)) - 0.5;
+          float ledgeTongue = fbm2Fast(vec2(windU * 0.014 + tongueWarp * 1.9, windV * 0.072 + y * 0.018 + fMed * 0.8));
+          float chuteTongue = fbm2Fast(vec2(windU * 0.018 - tongueWarp * 1.6, windV * 0.058 + y * 0.024 - fBroad * 1.2));
+          float snowTongueDamp = mix(0.30, 1.0, snowDistDamp);
           float strataLedgeSnow =
-            smoothstep(0.54, 0.78, 1.0 - alpStrataA) *
+            smoothstep(0.46, 0.78, ledgeTongue) *
             (1.0 - smoothstep(0.30, 0.48, rawSlope)) *
             elevSnow *
-            (1.0 - exposedMidShelf * (0.40 + 0.42 * rockScour));
+            (1.0 - exposedMidShelf * (0.48 + 0.42 * rockScour)) *
+            (1.0 - exposedMidShelf * (1.0 - snowTongueDamp) * 0.65);
           float couloirChuteSnow =
-            smoothstep(0.56, 0.82, 1.0 - alpCouloirCoarse) *
-            smoothstep(0.45, 0.75, 1.0 - alpCouloirFine) *
+            smoothstep(0.48, 0.80, chuteTongue) *
+            smoothstep(0.34, 0.74, mix(ledgeTongue, driftStreak, exposedMidShelf)) *
             smoothstep(
               mix(122.0 + 46.0 * uTwilightSlateFactor, uWaterLevel, polarSnowShift),
               mix(154.0 + 46.0 * uTwilightSlateFactor, uWaterLevel + 4.0, polarSnowShift),
               y
             ) *
-            (1.0 - smoothstep(0.22, 0.44, rawSlope));
+            (1.0 - smoothstep(0.22, 0.44, rawSlope)) *
+            (1.0 - exposedMidShelf * (0.46 + 0.40 * rockScour)) *
+            mix(1.0, snowTongueDamp, exposedMidShelf);
           alpSnowMask = clamp(max(elevSnow * max(scouredSlopeSnow, strataLedgeSnow * 0.90), couloirChuteSnow * 0.88), 0.0, 1.0);
           alpSnowMask = smoothstep(0.18, 0.72, alpSnowMask);
 
@@ -2092,17 +2107,21 @@ export function buildHyperRealTerrain(
           float colHash = hexTri.z;
           float colFacet = hexTri.w;
 
-          // Curved conchoidal black obsidian fracture bands & ropy pahoehoe lava ripples
-          vec2 obsWarp = vec2(fBroad * 2.2 - 1.1, fMed * 1.9 - 0.95);
-          float obsConchoidA = ridgedNoise2(pXZ * 0.14 + obsWarp + vec2(y * 0.07, -y * 0.05));
-          float obsConchoidB = microLodW > 0.005
-            ? mix(obsConchoidA, ridgedNoise2(pXZ * 0.34 - obsWarp * 0.8 + vec2(colHash * 2.1)), microLodW)
-            : obsConchoidA;
+          // Anisotropic domain-warped lava-flow facets across two rotated domains (zero ridgedNoise2 cellular rings or periodic cone rings)
+          vec2 obsWarp = vec2(fBroad * 2.6 - 1.3, fMed * 2.1 - 1.05);
+          vec2 obsFlowDomA = mat2(0.866, -0.5, 0.5, 0.866) * (pXZ * vec2(0.055, 0.018)) + obsWarp * 0.85 + vec2(y * 0.025, -y * 0.018);
+          vec2 obsFlowDomB = mat2(0.5, -0.866, 0.866, 0.5) * (pXZ * vec2(0.032, 0.092)) - obsWarp * 0.72 + vec2(y * 0.015, y * 0.028);
+          float obsFlowA = fbm2Fast(obsFlowDomA);
+          float obsFlowB = microLodW > 0.005
+            ? mix(obsFlowA, fbm2Fast(obsFlowDomB * 1.45 + vec2(obsFlowA * 1.65 - 0.82, colHash * 1.7)), microLodW)
+            : obsFlowA;
           vec2 coneXZ = pXZ - vec2(10.0, -460.0);
           float coneDist = length(coneXZ);
-          float obsFlowBand = 0.5 + 0.5 * sin(coneDist * 0.22 + fMed * 5.2);
-          float glassPocket = smoothstep(0.32, 0.78, obsConchoidA * 0.58 + obsFlowBand * 0.42);
-          float scoriaPocket = smoothstep(0.62, 0.90, fFine * 0.6 + obsConchoidB * 0.4);
+          float obsFlowSheet = fbm2Fast(obsFlowDomB * 0.75 + vec2(obsFlowA * 1.4 - 0.7, fBroad * 1.3));
+          float lowApron = 1.0 - smoothstep(18.0, 62.0, aboveWater);
+          float obsDistDamp = 1.0 - smoothstep(180.0, 560.0, distToCam);
+          float glassPocket = smoothstep(0.36, 0.78, obsFlowA * 0.54 + obsFlowSheet * 0.46);
+          float scoriaPocket = smoothstep(0.56, 0.88, fFine * 0.58 + obsFlowB * 0.42);
 
           // Glossy jet-black volcanic obsidian glass vs cool gunmetal charcoal basalt (ZERO flat brown walls!)
           vec3 obsidianJet = vec3(0.024, 0.026, 0.036);
@@ -2114,8 +2133,8 @@ export function buildHyperRealTerrain(
           vec3 tephraAsh = vec3(0.135, 0.126, 0.128);
           vec3 sulfurCrust = vec3(0.48, 0.38, 0.09);
 
-          vec3 obsCol = mix(obsidianJet, obsidianBlueSheen, smoothstep(0.28, 0.84, obsConchoidA * 0.62 + triFineCrag * 0.38));
-          obsCol = mix(obsCol, obsidianWarmGlint, smoothstep(0.72, 0.96, obsConchoidB) * 0.38);
+          vec3 obsCol = mix(obsidianJet, obsidianBlueSheen, smoothstep(0.28, 0.84, obsFlowA * 0.62 + triFineCrag * 0.38));
+          obsCol = mix(obsCol, obsidianWarmGlint, smoothstep(0.72, 0.96, obsFlowB) * 0.38 * lowApron);
 
           vec3 colBasalt = mix(basaltCrevice, basaltGunmetal, clamp(colFacet * 0.62 + triRockBase * 0.28 + colHash * 0.10, 0.0, 1.0));
           colBasalt = mix(colBasalt, basaltIronEdge, smoothstep(0.62, 0.92, colFacet) * 0.44);
@@ -2126,7 +2145,8 @@ export function buildHyperRealTerrain(
 
           float basCliffMask = smoothstep(0.16, 0.38, cliffSteep);
           volcanicWallMask = basCliffMask * uVolcanicFactor;
-          obsidianGlossMask = (1.0 - basCliffMask) * glassPocket * (1.0 - scoriaPocket * 0.72) * uVolcanicFactor;
+          obsidianGlossMask = (1.0 - basCliffMask) * glassPocket * (1.0 - scoriaPocket * 0.72)
+            * smoothstep(0.55, 0.88, baseN.y) * (0.16 + 0.84 * lowApron) * obsDistDamp * uVolcanicFactor;
           vec3 vCol = mix(obsCol, colBasalt, basCliffMask);
 
           // Fine dark volcanic tephra ash & sulfur fumarole crust restricted to high flat shelves
@@ -2186,11 +2206,13 @@ export function buildHyperRealTerrain(
           float rockRimHeat = smoothstep(0.28, 0.78, max(crackMajor, crackBranch * 0.7)) * calderaZone * (1.0 - magmaMask * 0.75) * farVolcLod;
           vCol += vec3(0.26, 0.055, 0.012) * rockRimHeat * pulse;
 
-          // Dramatic obsidian glass vs dull scoria/ash roughness & specular contrast
-          float obsRough = mix(0.06, 0.64, clamp(scoriaPocket * 0.85 + (1.0 - glassPocket) * 0.55, 0.0, 1.0));
-          float basaltRough = mix(0.46, 0.82, clamp(hexVertJoint * 0.55 + ashMask * 0.65, 0.0, 1.0));
+          // Dramatic obsidian glass on low caldera aprons vs matte scoria/ash roughness on mid/upper slopes
+          float midUpperFloor = mix(0.28, 0.44, smoothstep(35.0, 90.0, aboveWater)) * smoothstep(26.0, 35.0, aboveWater);
+          float obsRoughFloor = max(mix(0.10, 0.34, 1.0 - lowApron), midUpperFloor);
+          float obsRough = mix(obsRoughFloor, 0.68, clamp(scoriaPocket * 0.85 + (1.0 - glassPocket) * 0.55, 0.0, 1.0));
+          float basaltRough = mix(0.48, 0.84, clamp(hexVertJoint * 0.55 + ashMask * 0.65, 0.0, 1.0));
           volcanicGlassRough = mix(obsRough, basaltRough, clamp(basCliffMask * 0.88 + ashMask * 0.58, 0.0, 1.0));
-          float vSpec = mix(mix(0.96, 0.20, scoriaPocket * 0.82 + (1.0 - glassPocket) * 0.45), 0.32, clamp(basCliffMask * 0.82 + ashMask * 0.55, 0.0, 1.0));
+          float vSpec = mix(mix(mix(0.88, 0.36, 1.0 - lowApron), 0.18, scoriaPocket * 0.82 + (1.0 - glassPocket) * 0.45), 0.30, clamp(basCliffMask * 0.82 + ashMask * 0.55, 0.0, 1.0));
 
           albedo = mix(albedo, vCol, uVolcanicFactor);
           roughness = mix(roughness, volcanicGlassRough, uVolcanicFactor);
@@ -2325,10 +2347,14 @@ export function buildHyperRealTerrain(
             cragSideZ += ((1.0 - max(hDz.x * 0.85, hDz.y * 0.55)) - hDepth + (hDz.w - hexTri.w) * 0.35) * colAmp;
           }
           if (obsidianGlossMask > 0.05) {
-            float obsBase = ridgedNoise2(pXZ * 0.14 + vec2(y * 0.07, -y * 0.05));
-            float obsDx = ridgedNoise2((pXZ + vec2(0.55, 0.0)) * 0.14 + vec2(y * 0.07, -y * 0.05)) - obsBase;
-            float obsDz = ridgedNoise2((pXZ + vec2(0.0, 0.55)) * 0.14 + vec2(y * 0.07, -y * 0.05)) - obsBase;
-            microGrad += vec2(obsDx, obsDz) * 0.55 * obsidianGlossMask * microLodW;
+            vec2 obsBumpScale = vec2(0.055, 0.018);
+            vec2 obsBumpP = mat2(0.866, -0.5, 0.5, 0.866) * (pXZ * obsBumpScale) + vec2(y * 0.025, -y * 0.018);
+            vec2 obsBumpStepX = mat2(0.866, -0.5, 0.5, 0.866) * (vec2(0.65, 0.0) * obsBumpScale);
+            vec2 obsBumpStepZ = mat2(0.866, -0.5, 0.5, 0.866) * (vec2(0.0, 0.65) * obsBumpScale);
+            float obsBase = fbm2Fast(obsBumpP);
+            float obsDx = fbm2Fast(obsBumpP + obsBumpStepX) - obsBase;
+            float obsDz = fbm2Fast(obsBumpP + obsBumpStepZ) - obsBase;
+            microGrad += vec2(obsDx, obsDz) * 0.65 * obsidianGlossMask * microLodW;
           }
         }
 
@@ -2481,11 +2507,13 @@ export function buildHyperRealTerrain(
             false
           );
           obsSkyRefl *= mix(0.14, 1.0, realTimeSunShadow) * mix(0.45, 1.0, contactAO) * mix(0.72, 1.0, cloudShadow);
-          float glossWeight = clamp(1.0 - volcanicGlassRough * 1.35, 0.0, 1.0);
-          float obsFresnel = 0.08 + 0.82 * pow(oneMinusNdv, 3.2);
+          float glossWeight = clamp(1.0 - volcanicGlassRough * 1.45, 0.0, 1.0);
+          float obsFresnel = 0.06 + 0.72 * pow(oneMinusNdv, 3.4);
           // Subtle iridescent crimson-violet obsidian sheen
-          vec3 sheenTint = mix(vec3(1.06, 0.80, 0.72), vec3(0.82, 0.76, 1.12), fresnel);
-          lit = mix(lit, obsSkyRefl * sheenTint * 0.92, obsidianGlossMask * glossWeight * obsFresnel * 0.68);
+          vec3 sheenTint = mix(vec3(1.02, 0.78, 0.72), vec3(0.82, 0.76, 1.08), fresnel);
+          // Cap sky reflection blend strictly so far mid/upper hills never mirror blazing orange sky spots
+          float obsReflWeight = min(obsidianGlossMask * glossWeight * obsFresnel * 0.52, 0.34);
+          lit = mix(lit, obsSkyRefl * sheenTint * 0.86, obsReflWeight);
         }
 
         // Borealis-9 translucent aquamarine glacial crevice scatter & specular cyan bevel rim via shared SSS
@@ -6786,12 +6814,24 @@ export function buildVolumetricCloudDeck(
         vec3 viewDir = -V;
 
         float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        // Soften top-cap dome silhouettes viewed from above (V.y > 0.45) while leaving upward sky clouds (V.y <= 0) 100% untouched
+        float topDownView = smoothstep(0.45, 0.90, V.y);
         // Volumetric 3D cauliflower fBM edge erosion (feathered cotton-soft convective vapor)
         float billow = fbm3Fast(vWorldPos * 0.017 + vec3(vSeed * 0.27));
         float fineBillow = vnoise3(vWorldPos * 0.056 - vec3(vSeed * 0.19));
         float wispErode = 0.42 + 0.38 * billow + 0.20 * fineBillow;
-        float radialDissolve = 1.0 - smoothstep(0.60, 0.92, length(vLocalDir.xz) * (1.0 - abs(vLocalDir.y) * 0.35));
-        float softSilhouette = pow(ndotv, 1.8) * smoothstep(0.14, 0.56, ndotv * wispErode) * radialDissolve;
+        float topBreakup = 0.5;
+        if (topDownView > 0.005) {
+          float topAnvil = fbm3Fast(vWorldPos * 0.031 + vec3(-vSeed * 0.41, billow * 1.4, vSeed * 0.23));
+          float topRidge = 1.0 - abs(topAnvil * 2.0 - 1.0);
+          topBreakup = clamp(topAnvil * 0.58 + topRidge * 0.42, 0.0, 1.0);
+          float topErode = 0.26 + 0.44 * topBreakup + 0.30 * fineBillow;
+          wispErode = mix(wispErode, topErode, topDownView * 0.78);
+        }
+        float radInner = mix(0.60, 0.44, topDownView);
+        float radOuter = mix(0.92, 0.80, topDownView);
+        float radialDissolve = 1.0 - smoothstep(radInner, radOuter, length(vLocalDir.xz) * (1.0 - abs(vLocalDir.y) * mix(0.35, 0.12, topDownView)));
+        float softSilhouette = pow(max(ndotv, 0.0001), mix(1.8, 2.25, topDownView)) * smoothstep(mix(0.14, 0.22, topDownView), mix(0.56, 0.68, topDownView), ndotv * wispErode) * radialDissolve;
 
         float nearDissolve = smoothstep(14.0, 62.0, distToCam);
         float farFade = 1.0 - smoothstep(1550.0, 2180.0, distToCam);
@@ -6800,6 +6840,9 @@ export function buildVolumetricCloudDeck(
         // Multi-scattering cumulus illumination + deep dark ambient-occluded convective cloud bases
         // + Beer-Lambert powder effect on sunlit cauliflower crests!
         float ndlRaw = dot(N, uSunDir) + (billow - 0.5) * 0.44 + (fineBillow - 0.5) * 0.18;
+        if (topDownView > 0.005) {
+          ndlRaw += (topBreakup - 0.52) * 0.62 * topDownView;
+        }
         float sunWrap = smoothstep(-0.46, 0.84, ndlRaw);
         float baseAO = smoothstep(0.0, 0.48, vHeightFrac) * (0.52 + 0.48 * smoothstep(-0.55, 0.25, N.y));
         float powder = 1.0 - exp(-softSilhouette * 2.35);
@@ -6827,7 +6870,8 @@ export function buildVolumetricCloudDeck(
         col = mix(col, uHazeColor, distHaze * 0.64);
         col = min(col, vec3(0.95));
 
-        float alpha = clamp(softSilhouette * vOpacity * nearDissolve * farFade * (0.58 + 0.32 * uCloudDensity), 0.0, 0.86);
+        float topSoftCap = mix(1.0, 0.72 + 0.28 * smoothstep(0.20, 0.82, topBreakup), topDownView);
+        float alpha = clamp(softSilhouette * vOpacity * nearDissolve * farFade * (0.58 + 0.32 * uCloudDensity) * topSoftCap, 0.0, 0.86);
         gl_FragColor = vec4(col, alpha);
       }
     `,

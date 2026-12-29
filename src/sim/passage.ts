@@ -291,14 +291,15 @@ export function computeMaxQAndReentry(
       clamp(safeRho / Math.max(0.15, profile.seaLevelDensity * 0.7), 0, 1) *
       0.55;
     // Gentle high-speed shallow-entry compression term so solo SHALLOW descents
-    // (-8 < vy < 0, speed >= 110, karmanFrac >= 0.55) reach >= 0.10 heat and
-    // trigger Apollo skip-rebound cushion without crossing the 0.42 VHF blackout gate.
+    // and pull-out vertex arcs (-8 < vy < 3.5, speed >= 110, karmanFrac >= 0.55)
+    // reach >= 0.10 heat and hold Apollo skip-rebound cushion without crossing
+    // the 0.42 VHF blackout gate.
     const shallowCompressionHeat =
-      karmanFraction >= 0.55 && safeV >= 110 && safeVy < 0
-        ? 0.24 *
+      karmanFraction >= 0.55 && safeV >= 110 && safeVy < 3.5
+        ? 0.34 *
           (0.55 + 0.45 * smoothstep(0.55, 0.72, karmanFraction)) *
           (0.55 + 0.45 * smoothstep(110, 195, safeV)) *
-          smoothstep(0, 1.5, -safeVy) *
+          (1 - smoothstep(0.0, 3.5, safeVy)) *
           (1 - smoothstep(10, 20, -safeVy)) *
           clamp(safeRho / Math.max(0.08, profile.seaLevelDensity * 0.18), 0, 1.0)
         : 0;

@@ -109,6 +109,7 @@ import {
 } from './autoExposure';
 import {
   createFootprintDecals,
+  createFootprintStampInput,
   type FootprintDecalSystem,
   type FootprintStampInput,
 } from './footprintDecals';
@@ -489,6 +490,9 @@ export class WorldRenderer {
   };
   private viewportWidth = 1;
   private viewportHeight = 1;
+  private lastAutoViewportWidth = 0;
+  private lastAutoViewportHeight = 0;
+  private hasExplicitNonAutoResize = false;
   private pendingResize = false;
   private pendingResizeDpr = 0;
   private shadowFrameCounter = 0;
@@ -583,6 +587,7 @@ export class WorldRenderer {
   private lastDiscoveredSecretCount = -1;
   private speederScene: SpeederScene | null = null;
   private fallbackFootprintDecals: FootprintDecalSystem | null = null;
+  private footprintStampScratch: FootprintStampInput | null = null;
   private pureFlowMode = false;
   private microDetailVisible = true;
   private readonly expeditionHorizonScratch: ExpeditionHorizonParams = {};
@@ -891,6 +896,8 @@ export class WorldRenderer {
   constructor(container: HTMLElement) {
     this.viewportWidth = Math.max(1, container.clientWidth);
     this.viewportHeight = Math.max(1, container.clientHeight);
+    this.lastAutoViewportWidth = container.clientWidth > 0 ? container.clientWidth : 0;
+    this.lastAutoViewportHeight = container.clientHeight > 0 ? container.clientHeight : 0;
     const initialDpr = this.frameGovernor.targetPixelRatio;
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -3492,15 +3499,120 @@ export class WorldRenderer {
     this.onFootPilot?.resetContactPinState?.();
   }
 
+  private sampleRenderedTerrainMeshY(x: number, z: number): number | null {
+    const posAttr = this.terrainHandle?.mesh?.geometry?.getAttribute('position');
+    if (!posAttr || posAttr.count < 4 || !Number.isFinite(x) || !Number.isFinite(z)) {
+      return null;
+    }
+    const cols = Math.round(Math.sqrt(posAttr.count));
+    if (cols < 2 || cols * cols !== posAttr.count) {
+      return null;
+    }
+    const lastIdx = cols - 1;
+    const xMin = posAttr.getX(0);
+    const xMax = posAttr.getX(lastIdx);
+    const zMin = posAttr.getZ(0);
+    const zMax = posAttr.getZ(lastIdx * cols);
+    if (
+      !Number.isFinite(xMin) ||
+      !Number.isFinite(xMax) ||
+      !Number.isFinite(zMin) ||
+      !Number.isFinite(zMax) ||
+      xMax <= xMin ||
+      zMax <= zMin ||
+      x < xMin ||
+      x > xMax ||
+      z < zMin ||
+      z > zMax
+    ) {
+      return null;
+    }
+    let loX = 0;
+    let hiX = lastIdx - 1;
+    while (loX < hiX) {
+      const mid = (loX + hiX + 1) >> 1;
+      if (posAttr.getX(mid) <= x) {
+        loX = mid;
+      } else {
+        hiX = mid - 1;
+      }
+    }
+    const gx = loX;
+    let loZ = 0;
+    let hiZ = lastIdx - 1;
+    while (loZ < hiZ) {
+      const mid = (loZ + hiZ + 1) >> 1;
+      if (posAttr.getZ(mid * cols) <= z) {
+        loZ = mid;
+      } else {
+        hiZ = mid - 1;
+      }
+    }
+    const gz = loZ;
+    const x0 = posAttr.getX(gx);
+    const x1 = posAttr.getX(gx + 1);
+    const z0 = posAttr.getZ(gz * cols);
+    const z1 = posAttr.getZ((gz + 1) * cols);
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    if (!Number.isFinite(dx) || !Number.isFinite(dz) || dx <= 1e-8 || dz <= 1e-8) {
+      return null;
+    }
+    const u = clamp((x - x0) / dx, 0, 1);
+    const v = clamp((z - z0) / dz, 0, 1);
+    // Matches buildLandGrid quad index layout: tris (a, c, b) and (b, c, d).
+    const a = gz * cols + gx;
+    const b = a + 1;
+    const c = a + cols;
+    const d = c + 1;
+    const hA = posAttr.getY(a);
+    const hB = posAttr.getY(b);
+    const hC = posAttr.getY(c);
+    const hD = posAttr.getY(d);
+    const h =
+      u + v <= 1
+        ? hA + u * (hB - hA) + v * (hC - hA)
+        : hD + (1 - u) * (hC - hD) + (1 - v) * (hB - hD);
+    return Number.isFinite(h) ? h : null;
+  }
+
   public stampFootprint(input: FootprintStampInput): number {
+    let stampInput = input;
+    if (
+      input.surface !== 'water' &&
+      input.surface !== 'dock' &&
+      Number.isFinite(input.y)
+    ) {
+      const meshY = this.sampleRenderedTerrainMeshY(input.x, input.z);
+      if (meshY !== null && Number.isFinite(meshY) && meshY > input.y) {
+        let out = this.footprintStampScratch;
+        if (!out) {
+          out = createFootprintStampInput();
+          this.footprintStampScratch = out;
+        }
+        out.x = input.x;
+        out.y = meshY;
+        out.z = input.z;
+        out.nx = input.nx;
+        out.ny = input.ny;
+        out.nz = input.nz;
+        out.headingRad = input.headingRad;
+        out.surface = input.surface;
+        out.side = input.side;
+        out.wetStep = input.wetStep;
+        out.intensity = input.intensity;
+        out.lateralOffsetM = input.lateralOffsetM;
+        stampInput = out;
+      }
+    }
     if (this.speederScene) {
-      return this.speederScene.stampFootprint(input);
+      return this.speederScene.stampFootprint(stampInput);
     }
     if (!this.fallbackFootprintDecals) {
       this.fallbackFootprintDecals = createFootprintDecals();
       this.worldGroup.add(this.fallbackFootprintDecals.group);
     }
-    return this.fallbackFootprintDecals.stamp(input);
+    return this.fallbackFootprintDecals.stamp(stampInput);
   }
 
   public updateReentryPlasma(input: ReentryPlasmaInput): void {
@@ -8422,7 +8534,7 @@ export class WorldRenderer {
     };
   }
 
-  public resize(width: number, height: number): void {
+  private applyViewportResize(width: number, height: number): void {
     this.viewportWidth = Math.max(1, width);
     this.viewportHeight = Math.max(1, height);
     this.camera.aspect = this.viewportWidth / this.viewportHeight;
@@ -8437,14 +8549,62 @@ export class WorldRenderer {
     this.pendingResize = true;
   }
 
+  public resize(width: number, height: number): void {
+    const nextW = Math.max(1, width);
+    const nextH = Math.max(1, height);
+    const hostEl = this.renderer?.domElement?.parentElement;
+    const hostW = hostEl?.clientWidth ?? 0;
+    const hostH = hostEl?.clientHeight ?? 0;
+    let refW = 0;
+    let refH = 0;
+    if (hostW > 0 && hostH > 0) {
+      refW = hostW;
+      refH = hostH;
+    } else if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+      refW = window.innerWidth;
+      refH = window.innerHeight;
+    }
+    if (refW > 0 && refH > 0) {
+      this.lastAutoViewportWidth = refW;
+      this.lastAutoViewportHeight = refH;
+      this.hasExplicitNonAutoResize =
+        Math.round(nextW) !== Math.round(refW) || Math.round(nextH) !== Math.round(refH);
+    } else {
+      this.hasExplicitNonAutoResize = true;
+    }
+    this.applyViewportResize(nextW, nextH);
+  }
+
   private applyPendingResize(): void {
-    if (
-      typeof window !== 'undefined' &&
-      window.innerWidth > 0 &&
-      window.innerHeight > 0 &&
-      (window.innerWidth !== this.viewportWidth || window.innerHeight !== this.viewportHeight)
-    ) {
-      this.resize(window.innerWidth, window.innerHeight);
+    const hostEl = this.renderer?.domElement?.parentElement;
+    const hostW = hostEl?.clientWidth ?? 0;
+    const hostH = hostEl?.clientHeight ?? 0;
+    let autoW = 0;
+    let autoH = 0;
+    if (hostW > 0 && hostH > 0) {
+      autoW = hostW;
+      autoH = hostH;
+    } else if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+      autoW = window.innerWidth;
+      autoH = window.innerHeight;
+    }
+    if (autoW > 0 && autoH > 0) {
+      const autoChanged =
+        Math.round(autoW) !== Math.round(this.lastAutoViewportWidth || 0) ||
+        Math.round(autoH) !== Math.round(this.lastAutoViewportHeight || 0);
+      if (autoChanged) {
+        this.lastAutoViewportWidth = autoW;
+        this.lastAutoViewportHeight = autoH;
+        if (this.hasExplicitNonAutoResize) {
+          this.hasExplicitNonAutoResize = false;
+        }
+      }
+      if (
+        !this.hasExplicitNonAutoResize &&
+        (autoW !== this.viewportWidth || autoH !== this.viewportHeight)
+      ) {
+        this.applyViewportResize(autoW, autoH);
+      }
     }
     const activeDprNow = this.renderer.getPixelRatio();
     const expectedW = Math.max(1, Math.round(this.viewportWidth * activeDprNow));

@@ -87,6 +87,7 @@ import {
   type OnFootControlInput,
   type OnFootState,
   type ParkourVerbKind,
+  type Pilot3DPoseKind,
   type SpeederControlInput,
   type SpeederKind,
   type SurfaceMaterialKind,
@@ -344,6 +345,20 @@ const PARKOUR_SECRET_VERB_WINDOW_SEC = 6.0;
 /** Matches src/cockpit/jetValve.ts without inverting sim -> cockpit dependency direction. */
 const SOLO_RCS_KARMAN_FRAC = 0.92;
 
+interface ParkedCraftHullExtent {
+  readonly halfSpan: number;
+  readonly foreLength: number;
+  readonly aftLength: number;
+  readonly exclR: number;
+}
+
+const PARKED_CRAFT_HULL_EXTENTS: Readonly<Record<CraftTierId, ParkedCraftHullExtent>> = Object.freeze({
+  chronos_dart: Object.freeze({ halfSpan: 5.20, foreLength: 6.33, aftLength: 5.38, exclR: 4.2 }),
+  stardust: Object.freeze({ halfSpan: 4.90, foreLength: 5.40, aftLength: 5.40, exclR: 4.2 }),
+  velvet_saucer: Object.freeze({ halfSpan: 4.70, foreLength: 4.85, aftLength: 4.85, exclR: 3.9 }),
+  sol_drifter: Object.freeze({ halfSpan: 5.55, foreLength: 5.20, aftLength: 5.20, exclR: 3.9 }),
+});
+
 export interface ReentryTestStateOpts {
   karmanFraction?: number;
   heatFactor?: number;
@@ -458,6 +473,17 @@ export class FluidSimEngine {
   private readonly _waterSample: WaterSurfaceSample = createEmptyWaterSample();
   private readonly _speederPrevPos: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _parkedCraftPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _parkedCraftFootprintScratch = {
+    active: false,
+    x: 0,
+    y: 0,
+    z: 0,
+    yaw: 0,
+    halfSpan: 0,
+    foreLength: 0,
+    aftLength: 0,
+    exclR: 0,
+  };
   private readonly _speederDeployPosScratch: Vec3 = vec3(0, 0, 0);
   private _parkedCraftYaw = 0;
   private _parkedOnWater = false;
@@ -1984,7 +2010,49 @@ export class FluidSimEngine {
   public getParkedCraftExclusionRadius(): number {
     if (!this._craftParked) return 0;
     const tier = this.getPlayer()?.tier;
-    return tier === 'stardust' || tier === 'chronos_dart' ? 4.2 : 3.9;
+    return (PARKED_CRAFT_HULL_EXTENTS[tier ?? 'sol_drifter'] ?? PARKED_CRAFT_HULL_EXTENTS.sol_drifter).exclR;
+  }
+
+  public getParkedCraftFootprint(): Readonly<{
+    active: boolean;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    halfSpan: number;
+    foreLength: number;
+    aftLength: number;
+    exclR: number;
+  }> {
+    const out = this._parkedCraftFootprintScratch;
+    if (!this._craftParked) {
+      out.active = false;
+      out.x = 0;
+      out.y = 0;
+      out.z = 0;
+      out.yaw = 0;
+      out.halfSpan = 0;
+      out.foreLength = 0;
+      out.aftLength = 0;
+      out.exclR = 0;
+      return out;
+    }
+    const tier = this.getPlayer()?.tier;
+    const ext = PARKED_CRAFT_HULL_EXTENTS[tier ?? 'sol_drifter'] ?? PARKED_CRAFT_HULL_EXTENTS.sol_drifter;
+    out.active = true;
+    out.x = this._parkedCraftPos.x;
+    out.y = this._parkedCraftPos.y;
+    out.z = this._parkedCraftPos.z;
+    out.yaw = this._parkedCraftYaw;
+    out.halfSpan = ext.halfSpan;
+    out.foreLength = ext.foreLength;
+    out.aftLength = ext.aftLength;
+    out.exclR = ext.exclR;
+    return out;
+  }
+
+  public getOnFootPoseKind(): Pilot3DPoseKind | undefined {
+    return this.onFootAux.poseKind;
   }
 
   /**
@@ -3828,9 +3896,10 @@ export class FluidSimEngine {
       ps.lastVerb = 'none';
     }
 
-    // Enforce horizontal exclusion cylinder around parked craft hull (3.9m/4.2m < 6.8m repair reach).
-    // Skip during boarding/mounted (not in stepOnFootMode), active parkour wall_run/vault/vine_swing locks,
-    // or when outside the craft hull vertical band so overhead jumps/swings are unblocked.
+    // Enforce yaw-aligned hull-capsule exclusion around parked craft (lateral 3.9m/4.2m matching
+    // fuselage sides & [E] repair reach at 5.4–6.5m < 6.8m, longitudinal spine protecting full
+    // fore/aft nose & tail Box3 lengths). Skip during boarding/mounted, active parkour
+    // wall_run/vault/vine_swing locks, or outside the craft vertical band.
     if (
       this._craftParked &&
       ps.mode !== 'wall_run' &&
@@ -3839,25 +3908,43 @@ export class FluidSimEngine {
     ) {
       const cp = this._parkedCraftPos;
       if (ofs.pos.y <= cp.y + 3.2 && ofs.pos.y >= cp.y - 2.0) {
-        const exclR = this.getParkedCraftExclusionRadius();
+        const tier = this.getPlayer()?.tier;
+        const ext = PARKED_CRAFT_HULL_EXTENTS[tier ?? 'sol_drifter'] ?? PARKED_CRAFT_HULL_EXTENTS.sol_drifter;
+        const exclR = ext.exclR;
         if (exclR > 0) {
+          const yaw = this._parkedCraftYaw;
+          const rx = Math.cos(yaw);
+          const rz = -Math.sin(yaw);
+          const fx = -Math.sin(yaw);
+          const fz = -Math.cos(yaw);
           const dx = ofs.pos.x - cp.x;
           const dz = ofs.pos.z - cp.z;
-          const distSq = dx * dx + dz * dz;
+          const localRight = dx * rx + dz * rz;
+          const localFwd = dx * fx + dz * fz;
+          const foreSeg = Math.max(0, ext.foreLength - exclR);
+          const aftSeg = Math.max(0, ext.aftLength - exclR);
+          const clampedFwd = clamp(localFwd, -aftSeg, foreSeg);
+          const relRight = localRight;
+          const relFwd = localFwd - clampedFwd;
+          const distSq = relRight * relRight + relFwd * relFwd;
           if (distSq < exclR * exclR) {
-            let nx: number;
-            let nz: number;
+            let nRight: number;
+            let nFwd: number;
             if (distSq > 1e-8) {
               const invD = 1 / Math.sqrt(distSq);
-              nx = dx * invD;
-              nz = dz * invD;
+              nRight = relRight * invD;
+              nFwd = relFwd * invD;
             } else {
-              // Deterministic outward push along craft starboard (+right) when centered on hull.
-              nx = Math.cos(this._parkedCraftYaw);
-              nz = -Math.sin(this._parkedCraftYaw);
+              // Deterministic outward push along craft starboard (+right) when centered on hull spine.
+              nRight = 1;
+              nFwd = 0;
             }
-            ofs.pos.x = cp.x + nx * exclR;
-            ofs.pos.z = cp.z + nz * exclR;
+            const pushRight = nRight * exclR;
+            const pushFwd = clampedFwd + nFwd * exclR;
+            ofs.pos.x = cp.x + rx * pushRight + fx * pushFwd;
+            ofs.pos.z = cp.z + rz * pushRight + fz * pushFwd;
+            const nx = rx * nRight + fx * nFwd;
+            const nz = rz * nRight + fz * nFwd;
             const vn = ofs.vel.x * nx + ofs.vel.z * nz;
             if (vn < 0) {
               ofs.vel.x -= vn * nx;
@@ -4850,7 +4937,7 @@ export class FluidSimEngine {
         const prevHeat = flight.reentryHeat ?? 0;
         const curSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
         if (
-          craft.vel.y < 0 &&
+          craft.vel.y < 3.2 &&
           prevHeat >= 0.10 &&
           craft.pos.y >= 0.55 * atmoProfile.karmanAltitudeM &&
           curSpeed >= 95

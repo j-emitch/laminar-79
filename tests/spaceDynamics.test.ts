@@ -350,7 +350,7 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       expect(dragOnset.heatDelta).toBe(0);
       expect(dragOnset.skipLiftAccel).toBeGreaterThan(shallowSkipOnly.skipLiftAccel);
 
-      // Density-compensated Apollo lifting-body normalization targets 2.48 + 0.24*heat normal G,
+      // Density-compensated Apollo lifting-body normalization targets 2.56 + 0.22*heat normal G,
       // keeps hypot(dragG, aeroNormalG + skipG) inside [2.3, 3.0]G across densities, and damps > 2.45G -> 0 at 3.30G.
       const unscaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 1.2);
       const scaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 2.5);
@@ -358,7 +358,7 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       const unscaledDragG = unscaled.dragSurgeAccel / 9.80665;
       const unscaledSkipG = unscaled.skipLiftAccel / 9.80665;
       const scaledSkipG = scaled.skipLiftAccel / 9.80665;
-      expect(unscaledSkipG).toBeCloseTo(2.48 + 0.24 * 0.35 - 1.2, 4);
+      expect(unscaledSkipG).toBeCloseTo(2.56 + 0.22 * 0.35 - 1.2, 4);
       expect(Math.hypot(unscaledDragG, 1.2 + unscaledSkipG)).toBeGreaterThanOrEqual(2.3);
       expect(Math.hypot(unscaledDragG, 1.2 + unscaledSkipG)).toBeLessThanOrEqual(3.0);
       expect(scaledSkipG).toBeLessThan(unscaledSkipG * 0.25);

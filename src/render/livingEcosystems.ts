@@ -1202,12 +1202,12 @@ function buildMarineMesh(
 
   // Seed 6 hero mantas/whales downrange in the sunlit open lagoon lane of 03_pelagia_low_caustics.png (clear of dash cutoff & cliff shadows)
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [108, -352, 0],
-    [138, -385, 1],
-    [164, -365, 0],
-    [118, -425, 1],
-    [152, -412, 0],
-    [128, -305, 0],
+    [104, -352, 0],
+    [158, -385, 1],
+    [168, -365, 0],
+    [100, -425, 1],
+    [150, -412, 0],
+    [108, -326, 0],
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];

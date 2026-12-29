@@ -1272,9 +1272,10 @@ class LaminarApp {
     yHint: number,
     z: number,
     maxAboveM = 2.5
-  ): { topY: number; widthM: number } | null {
+  ): { topY: number; widthM: number; lengthM: number } | null {
     let bestTop: number | null = null;
     let bestWidth = 0;
+    let bestLength = 0;
     let bestDelta = maxAboveM;
     const docks = this.sim.getLandingDocks();
     for (let i = 0; i < docks.length; i++) {
@@ -1294,6 +1295,7 @@ class LaminarApp {
           bestDelta = dy;
           bestTop = d.deckY;
           bestWidth = d.widthM;
+          bestLength = d.lengthM;
         }
       }
     }
@@ -1318,27 +1320,38 @@ class LaminarApp {
               bestDelta = dy;
               bestTop = topY;
               bestWidth = Math.min(obb.hx, obb.hz) * 2;
+              bestLength = Math.max(obb.hx, obb.hz) * 2;
             }
           }
         }
       }
     }
-    return bestTop !== null ? { topY: bestTop, widthM: bestWidth } : null;
+    return bestTop !== null ? { topY: bestTop, widthM: bestWidth, lengthM: bestLength } : null;
   }
 
   private static readonly CRAFT_HALF_EXTENTS: Record<
     CraftTierId,
-    { readonly halfSpan: number; readonly halfLength: number }
+    {
+      readonly halfSpan: number;
+      readonly halfLength: number;
+      readonly foreLength: number;
+      readonly aftLength: number;
+    }
   > = {
-    chronos_dart: { halfSpan: 5.20, halfLength: 6.40 },
-    stardust: { halfSpan: 4.85, halfLength: 5.40 },
-    velvet_saucer: { halfSpan: 4.35, halfLength: 4.70 },
-    sol_drifter: { halfSpan: 5.55, halfLength: 5.20 },
+    chronos_dart: { halfSpan: 5.20, halfLength: 6.33, foreLength: 6.33, aftLength: 5.38 },
+    stardust: { halfSpan: 4.90, halfLength: 5.40, foreLength: 5.40, aftLength: 5.40 },
+    velvet_saucer: { halfSpan: 4.70, halfLength: 4.85, foreLength: 4.85, aftLength: 4.85 },
+    sol_drifter: { halfSpan: 5.55, halfLength: 5.20, foreLength: 5.20, aftLength: 5.20 },
   };
 
   private getCraftHalfExtents(
     tierOverride?: CraftTierId
-  ): { readonly halfSpan: number; readonly halfLength: number } {
+  ): {
+    readonly halfSpan: number;
+    readonly halfLength: number;
+    readonly foreLength: number;
+    readonly aftLength: number;
+  } {
     const tier =
       tierOverride ?? this.sim.getPlayer()?.tier ?? this.orchestrator.state.craftTier ?? this.nextTier;
     return LaminarApp.CRAFT_HALF_EXTENTS[tier];
@@ -1362,8 +1375,41 @@ class LaminarApp {
     return false;
   }
 
-  private reclampParkedCraftLateral(pPos: Vec3, yHint: number, maxAboveM = 2.5): void {
-    const { halfSpan, halfLength } = this.getCraftHalfExtents();
+  private pickSafeLateralWaterFloat(
+    fxPos: number,
+    fzPos: number,
+    fwdX: number,
+    fwdZ: number,
+    rightX: number,
+    rightZ: number,
+    out: Vec3
+  ): void {
+    const safeRightX = fxPos + rightX * 14.5;
+    const safeRightZ = fzPos + rightZ * 14.5;
+    const safeLeftX = fxPos - rightX * 14.5;
+    const safeLeftZ = fzPos - rightZ * 14.5;
+    if (!this.isNearVineAnchor(safeRightX, safeRightZ, 14)) {
+      out.x = safeRightX;
+      out.z = safeRightZ;
+    } else if (!this.isNearVineAnchor(safeLeftX, safeLeftZ, 14)) {
+      out.x = safeLeftX;
+      out.z = safeLeftZ;
+    } else {
+      out.x = fxPos - fwdX * 15.0;
+      out.z = fzPos - fwdZ * 15.0;
+    }
+  }
+
+  private reclampParkedCraftLateral(
+    pPos: Vec3,
+    yHint: number,
+    maxAboveM = 2.5,
+    yawOverride?: number
+  ): void {
+    const { halfSpan, foreLength, aftLength } = this.getCraftHalfExtents();
+    const craftYaw = yawOverride ?? this.orchestrator.state.parkedCraftYaw;
+    const cfx = -Math.sin(craftYaw);
+    const cfz = -Math.cos(craftYaw);
     const docks = this.sim.getLandingDocks();
     for (let i = 0; i < docks.length; i++) {
       const d = docks[i];
@@ -1386,9 +1432,18 @@ class LaminarApp {
           pPos.x += cosD * delta;
           pPos.z -= sinD * delta;
         }
-        if (d.lengthM >= (halfLength + 0.40) * 2) {
-          const maxLong = Math.max(0, d.lengthM * 0.5 - halfLength - 0.40);
-          const clampedAlong = clamp(along, -maxLong, maxLong);
+        if (d.lengthM >= foreLength + aftLength + 0.80) {
+          const fwdDot = cfx * sinD + cfz * cosD;
+          const posExt = fwdDot >= 0 ? foreLength : aftLength;
+          const negExt = fwdDot >= 0 ? aftLength : foreLength;
+          const halfLong = d.lengthM * 0.5;
+          const minBound = -(halfLong - negExt - 0.40);
+          const maxBound = halfLong - posExt - 0.40;
+          const clampedAlong = clamp(
+            along,
+            Math.min(minBound, maxBound),
+            Math.max(minBound, maxBound)
+          );
           if (clampedAlong !== along) {
             const delta = clampedAlong - along;
             pPos.x += sinD * delta;
@@ -1428,9 +1483,17 @@ class LaminarApp {
               pPos.x += obb.rx * delta;
               pPos.z += obb.rz * delta;
             }
-            if (obb.hz >= halfLength + 0.40) {
-              const maxLong = Math.max(0, obb.hz - halfLength - 0.40);
-              const clampedLz = clamp(lz, -maxLong, maxLong);
+            if (obb.hz * 2 >= foreLength + aftLength + 0.80) {
+              const fwdDot = cfx * obb.fx + cfz * obb.fz;
+              const posExt = fwdDot >= 0 ? foreLength : aftLength;
+              const negExt = fwdDot >= 0 ? aftLength : foreLength;
+              const minBound = -(obb.hz - negExt - 0.40);
+              const maxBound = obb.hz - posExt - 0.40;
+              const clampedLz = clamp(
+                lz,
+                Math.min(minBound, maxBound),
+                Math.max(minBound, maxBound)
+              );
               if (clampedLz !== lz) {
                 const delta = clampedLz - lz;
                 pPos.x += obb.fx * delta;
@@ -1446,9 +1509,17 @@ class LaminarApp {
               pPos.x += obb.fx * delta;
               pPos.z += obb.fz * delta;
             }
-            if (obb.hx >= halfLength + 0.40) {
-              const maxLong = Math.max(0, obb.hx - halfLength - 0.40);
-              const clampedLx = clamp(lx, -maxLong, maxLong);
+            if (obb.hx * 2 >= foreLength + aftLength + 0.80) {
+              const fwdDot = cfx * obb.rx + cfz * obb.rz;
+              const posExt = fwdDot >= 0 ? foreLength : aftLength;
+              const negExt = fwdDot >= 0 ? aftLength : foreLength;
+              const minBound = -(obb.hx - negExt - 0.40);
+              const maxBound = obb.hx - posExt - 0.40;
+              const clampedLx = clamp(
+                lx,
+                Math.min(minBound, maxBound),
+                Math.max(minBound, maxBound)
+              );
               if (clampedLx !== lx) {
                 const delta = clampedLx - lx;
                 pPos.x += obb.rx * delta;
@@ -1588,39 +1659,86 @@ class LaminarApp {
   }
 
   private pushOut1PCameraFromParkedCraft(pos: Vec3): void {
-    const exclR = this.sim.getParkedCraftExclusionRadius();
-    if (exclR <= 0) return;
-    const cp = this.sim.getParkedCraftPos();
-    if (pos.y > cp.y + 3.2 || pos.y < cp.y - 2.0) return;
-    const dx = pos.x - cp.x;
-    const dz = pos.z - cp.z;
-    const distSq = dx * dx + dz * dz;
-    if (distSq >= exclR * exclR) return;
-    let nx: number;
-    let nz: number;
+    const fp = this.sim.getParkedCraftFootprint();
+    if (!fp.active || fp.exclR <= 0) return;
+    if (pos.y > fp.y + 3.2 || pos.y < fp.y - 2.0) return;
+    const rx = Math.cos(fp.yaw);
+    const rz = -Math.sin(fp.yaw);
+    const fx = -Math.sin(fp.yaw);
+    const fz = -Math.cos(fp.yaw);
+    const dx = pos.x - fp.x;
+    const dz = pos.z - fp.z;
+    const localRight = dx * rx + dz * rz;
+    const localFwd = dx * fx + dz * fz;
+    const foreSeg = Math.max(0, fp.foreLength - fp.exclR);
+    const aftSeg = Math.max(0, fp.aftLength - fp.exclR);
+    const clampedFwd = clamp(localFwd, -aftSeg, foreSeg);
+    const relRight = localRight;
+    const relFwd = localFwd - clampedFwd;
+    const distSq = relRight * relRight + relFwd * relFwd;
+    if (distSq >= fp.exclR * fp.exclR) return;
+    let nRight: number;
+    let nFwd: number;
     if (distSq > 1e-8) {
       const invD = 1 / Math.sqrt(distSq);
-      nx = dx * invD;
-      nz = dz * invD;
+      nRight = relRight * invD;
+      nFwd = relFwd * invD;
     } else {
-      const yaw = this.orchestrator.state.parkedCraftYaw;
-      nx = Math.cos(yaw);
-      nz = -Math.sin(yaw);
+      nRight = 1;
+      nFwd = 0;
     }
-    pos.x = cp.x + nx * exclR;
-    pos.z = cp.z + nz * exclR;
+    const pushRight = nRight * fp.exclR;
+    const pushFwd = clampedFwd + nFwd * fp.exclR;
+    pos.x = fp.x + rx * pushRight + fx * pushFwd;
+    pos.z = fp.z + rz * pushRight + fz * pushFwd;
   }
 
   private clear3PCameraFromParkedCraft(pos: Vec3): void {
-    const exclR = this.sim.getParkedCraftExclusionRadius();
-    if (exclR <= 0) return;
-    const cp = this.sim.getParkedCraftPos();
-    if (pos.y >= cp.y + 4.1 || pos.y < cp.y - 2.0) return;
-    const dx = pos.x - cp.x;
-    const dz = pos.z - cp.z;
-    const minClearR = exclR + 1.5;
-    if (dx * dx + dz * dz < minClearR * minClearR) {
-      pos.y = Math.max(pos.y, cp.y + 4.2);
+    const fp = this.sim.getParkedCraftFootprint();
+    if (!fp.active || fp.exclR <= 0) return;
+    if (pos.y >= fp.y + 4.2 || pos.y < fp.y - 2.0) return;
+    const rx = Math.cos(fp.yaw);
+    const rz = -Math.sin(fp.yaw);
+    const fx = -Math.sin(fp.yaw);
+    const fz = -Math.cos(fp.yaw);
+    const dx = pos.x - fp.x;
+    const dz = pos.z - fp.z;
+    const localRight = dx * rx + dz * rz;
+    const localFwd = dx * fx + dz * fz;
+    const foreSeg = Math.max(0, fp.foreLength - fp.exclR);
+    const aftSeg = Math.max(0, fp.aftLength - fp.exclR);
+    const clampedFwd = clamp(localFwd, -aftSeg, foreSeg);
+    const relRight = localRight;
+    const relFwd = localFwd - clampedFwd;
+    const distSq = relRight * relRight + relFwd * relFwd;
+    const innerClear = fp.exclR + 0.6;
+    const outerClear = fp.exclR + 2.8;
+    if (distSq >= outerClear * outerClear) return;
+    const dist = Math.sqrt(distSq);
+    const u = clamp((dist - innerClear) / (outerClear - innerClear), 0, 1);
+    const liftBlend = 1 - u * u * (3 - 2 * u);
+    const targetY = pos.y + (fp.y + 4.2 - pos.y) * liftBlend;
+    if (targetY > pos.y) {
+      pos.y = targetY;
+    }
+    if (dist < fp.exclR && pos.y < fp.y + 3.6) {
+      let nRight: number;
+      let nFwd: number;
+      if (distSq > 1e-8) {
+        const invD = 1 / dist;
+        nRight = relRight * invD;
+        nFwd = relFwd * invD;
+      } else {
+        nRight = 1;
+        nFwd = 0;
+      }
+      const vFade = clamp((fp.y + 3.6 - pos.y) / 1.4, 0, 1);
+      const smoothFade = vFade * vFade * (3 - 2 * vFade);
+      const pushDist = dist + (fp.exclR - dist) * smoothFade;
+      const pushRight = nRight * pushDist;
+      const pushFwd = clampedFwd + nFwd * pushDist;
+      pos.x = fp.x + rx * pushRight + fx * pushFwd;
+      pos.z = fp.z + rz * pushRight + fz * pushFwd;
     }
   }
 
@@ -3601,14 +3719,17 @@ class LaminarApp {
       const rightX = Math.cos(facingYaw);
       const rightZ = -Math.sin(facingYaw);
       const support = this.sampleSupportDeckInfo(fxPos, footY, fzPos);
-      const narrowPier = support !== null && support.widthM <= 8;
+      const { halfSpan, halfLength, foreLength, aftLength } = this.getCraftHalfExtents();
+      const narrowPier =
+        support !== null &&
+        (support.widthM < (halfSpan + 0.40) * 2 ||
+          support.lengthM < foreLength + aftLength + 4.0);
       const nearVineAnchor = this.isNearVineAnchor(fxPos, fzPos, 14);
       const allowForwardCandidate = !narrowPier && !nearVineAnchor;
       const offCorridorDist = 12.5;
       const rearDist = narrowPier
         ? Math.max(9.8, preferredParkDist)
         : Math.max(8.5, preferredParkDist);
-      const { halfSpan, halfLength } = this.getCraftHalfExtents();
       const lateralOffset =
         support !== null
           ? narrowPier
@@ -3666,25 +3787,24 @@ class LaminarApp {
         }
         const resolved = this.sampleCraftParkingSurface(cx, footY, cz, s);
         if (!resolved.onWater) {
-          if (!foundDryFallback) {
+          const supported = this.isCraftFootprintSupported(
+            cx,
+            footY,
+            cz,
+            facingYaw,
+            resolved.y,
+            s,
+            halfSpan,
+            halfLength
+          );
+          if (!foundDryFallback && !(narrowPier && resolved.onDeck && !supported)) {
             parkX = cx;
             parkZ = cz;
             parkY = resolved.y;
             parkOnWater = false;
             foundDryFallback = true;
           }
-          if (
-            this.isCraftFootprintSupported(
-              cx,
-              footY,
-              cz,
-              facingYaw,
-              resolved.y,
-              s,
-              halfSpan,
-              halfLength
-            )
-          ) {
+          if (supported) {
             parkX = cx;
             parkZ = cz;
             parkY = resolved.y;
@@ -3696,20 +3816,17 @@ class LaminarApp {
       }
       if (!foundSupportedDryPark && !foundDryFallback) {
         if (nearVineAnchor || this.isNearVineAnchor(parkX, parkZ, 14)) {
-          const safeRightX = fxPos + rightX * 14.5;
-          const safeRightZ = fzPos + rightZ * 14.5;
-          const safeLeftX = fxPos - rightX * 14.5;
-          const safeLeftZ = fzPos - rightZ * 14.5;
-          if (!this.isNearVineAnchor(safeRightX, safeRightZ, 14)) {
-            parkX = safeRightX;
-            parkZ = safeRightZ;
-          } else if (!this.isNearVineAnchor(safeLeftX, safeLeftZ, 14)) {
-            parkX = safeLeftX;
-            parkZ = safeLeftZ;
-          } else {
-            parkX = fxPos - fwdX * 15.0;
-            parkZ = fzPos - fwdZ * 15.0;
-          }
+          this.pickSafeLateralWaterFloat(
+            fxPos,
+            fzPos,
+            fwdX,
+            fwdZ,
+            rightX,
+            rightZ,
+            this.parkedCraftPosScratch
+          );
+          parkX = this.parkedCraftPosScratch.x;
+          parkZ = this.parkedCraftPosScratch.z;
         }
         const resolved = this.sampleCraftParkingSurface(parkX, footY, parkZ, s);
         parkY = resolved.y;
@@ -3719,10 +3836,32 @@ class LaminarApp {
         this.parkedCraftPosScratch.x = parkX;
         this.parkedCraftPosScratch.y = parkY;
         this.parkedCraftPosScratch.z = parkZ;
-        this.reclampParkedCraftLateral(this.parkedCraftPosScratch, footY);
-        if (!this.isNearVineAnchor(this.parkedCraftPosScratch.x, this.parkedCraftPosScratch.z, 14)) {
+        this.reclampParkedCraftLateral(this.parkedCraftPosScratch, footY, 2.5, facingYaw);
+        const postReclampDist = Math.hypot(
+          this.parkedCraftPosScratch.x - fxPos,
+          this.parkedCraftPosScratch.z - fzPos
+        );
+        if (
+          postReclampDist >= Math.max(foreLength, halfLength) + 2.0 &&
+          !this.isNearVineAnchor(this.parkedCraftPosScratch.x, this.parkedCraftPosScratch.z, 14)
+        ) {
           parkX = this.parkedCraftPosScratch.x;
           parkZ = this.parkedCraftPosScratch.z;
+        } else {
+          this.pickSafeLateralWaterFloat(
+            fxPos,
+            fzPos,
+            fwdX,
+            fwdZ,
+            rightX,
+            rightZ,
+            this.parkedCraftPosScratch
+          );
+          parkX = this.parkedCraftPosScratch.x;
+          parkZ = this.parkedCraftPosScratch.z;
+          const resolved = this.sampleCraftParkingSurface(parkX, footY, parkZ, s);
+          parkY = resolved.y;
+          parkOnWater = resolved.onWater;
         }
       }
       return {
@@ -4762,11 +4901,35 @@ class LaminarApp {
     if (completedMode === 'aircraft') {
       const preserveChain = this.pendingHotSwapChainRank > 0;
       const kineticLaunch = this.pendingHotSwapSpeed >= 4.0;
+      const vx = this.pendingHotSwapVelScratch.x;
+      const vyRaw = this.pendingHotSwapVelScratch.y;
+      const vz = this.pendingHotSwapVelScratch.z;
+      const hSpeed = Math.hypot(vx, vz);
+      const parkedYaw = this.orchestrator.state.parkedCraftYaw;
+      let dirX: number;
+      let dirZ: number;
+      if (hSpeed >= 0.1) {
+        dirX = vx / hSpeed;
+        dirZ = vz / hSpeed;
+      } else {
+        dirX = -Math.sin(parkedYaw);
+        dirZ = -Math.cos(parkedYaw);
+      }
+      const launchYaw = kineticLaunch ? Math.atan2(-dirX, -dirZ) : parkedYaw;
+      const parkedFp = this.sim.getParkedCraftFootprint();
+      let launchPos = this.pendingHotSwapPosScratch;
+      if (!kineticLaunch && parkedFp.active) {
+        const cp = this.sim.getParkedCraftPos();
+        this.parkedCraftPosScratch.x = cp.x;
+        this.parkedCraftPosScratch.y = cp.y;
+        this.parkedCraftPosScratch.z = cp.z;
+        launchPos = this.parkedCraftPosScratch;
+      }
       if (kineticLaunch || preserveChain) {
         this.sim.hotBoardAircraft({
-          pos: this.pendingHotSwapPosScratch,
+          pos: launchPos,
           vel: this.pendingHotSwapVelScratch,
-          yaw: this.pendingHotSwapYaw,
+          yaw: launchYaw,
         });
       } else {
         this.sim.setVehicleMode('aircraft');
@@ -4792,7 +4955,7 @@ class LaminarApp {
         player.prevPos.y = safeAlt;
         player.prevPos.z = player.pos.z;
         if (!kineticLaunch) {
-          const yaw = this.orchestrator.state.parkedCraftYaw;
+          const yaw = parkedYaw;
           const fx = -Math.sin(yaw);
           const fz = -Math.cos(yaw);
           player.vel.x = fx * 48;
@@ -4801,21 +4964,7 @@ class LaminarApp {
           player.aero.airspeed = Math.hypot(player.vel.x, player.vel.y, player.vel.z);
         } else {
           // Retain >= 92% momentum from captured velocity while enforcing >= 32 m/s forward airspeed floor.
-          const vx = this.pendingHotSwapVelScratch.x;
-          const vyRaw = this.pendingHotSwapVelScratch.y;
-          const vz = this.pendingHotSwapVelScratch.z;
-          const hSpeed = Math.hypot(vx, vz);
           const srcSpeed = Math.hypot(vx, vyRaw, vz);
-          let dirX: number;
-          let dirZ: number;
-          if (hSpeed >= 0.1) {
-            dirX = vx / hSpeed;
-            dirZ = vz / hSpeed;
-          } else {
-            const yaw = this.orchestrator.state.parkedCraftYaw;
-            dirX = -Math.sin(yaw);
-            dirZ = -Math.cos(yaw);
-          }
           const vy = Math.max(2, vyRaw * 0.92);
           const minTotalSpeed = Math.max(32, srcSpeed * 0.92);
           const horizForMinTotal =
@@ -5268,10 +5417,8 @@ class LaminarApp {
       }
     }
 
-    // Slide-entry rising edge unified with onFootAux.poseKind
-    const auxPoseKind = (
-      this.sim as unknown as { onFootAux?: { poseKind?: Pilot3DPoseKind } }
-    ).onFootAux?.poseKind;
+    // Slide-entry rising edge unified with sim.getOnFootPoseKind()
+    const auxPoseKind = this.sim.getOnFootPoseKind();
     const isSlidingNow = ofs.parkourVerb === 'slide' || auxPoseKind === 'sliding';
     if (isSlidingNow && !this.prevOnFootSlideActive) {
       this.onFootSlideTriggerCount += 1;
@@ -5479,9 +5626,7 @@ class LaminarApp {
     const isSprinting =
       (this.pressedCodes.has('ShiftLeft') || this.pressedCodes.has('ShiftRight')) &&
       horizSpeed > 4.2;
-    const auxPoseKind = (
-      this.sim as unknown as { onFootAux?: { poseKind?: Pilot3DPoseKind } }
-    ).onFootAux?.poseKind;
+    const auxPoseKind = this.sim.getOnFootPoseKind();
     const isSliding = ofs.parkourVerb === 'slide' || auxPoseKind === 'sliding';
     const isCrouching =
       !isSliding &&
@@ -6253,14 +6398,13 @@ class LaminarApp {
       const riderYaw = vMode === 'windsurf' ? ws.headingRad : hb.yaw;
       const riderVel = vMode === 'windsurf' ? ws.vel : hb.vel;
       const speederSpeed = Math.hypot(riderVel.x, riderVel.z);
-      // At neutral look pitch, nudge FOV, pitch, and aft offset slightly so the board nose
-      // and foreground shoulder cue remain tangible above the bottom HUD bar without obstructing
-      // forward sightlines or encroaching on the 0.13m near plane; taper smoothly when looking.
+      // At neutral look pitch, nudge pitch gently down so the board nose reads above the bottom
+      // HUD bar while keeping the camera cleanly at getFirstPersonEyeWorldPos (zero aft offset
+      // into the neck/spine/shoulders).
       const neutralPitchWeight = 1 - clamp(Math.abs(this.speederLookPitch) / 0.35, 0, 1);
       const baseFovDeg = vMode === 'hoverboard' ? 92 : 90;
       const speederFovDeg = clamp(baseFovDeg + (speederSpeed / 36) * 4, baseFovDeg, baseFovDeg + 4);
-      const neutralPitchBias = vMode === 'hoverboard' ? -0.18 : -0.14;
-      const neutralAftBiasM = vMode === 'hoverboard' ? 0.28 : 0.22;
+      const neutralPitchBias = vMode === 'hoverboard' ? -0.14 : -0.12;
       const totalYaw = riderYaw + this.speederLookYaw;
       const totalPitch = clamp(
         this.speederLookPitch + neutralPitchBias * neutralPitchWeight,
@@ -6284,11 +6428,6 @@ class LaminarApp {
         this.onFootCamPosScratch.x = riderPos.x;
         this.onFootCamPosScratch.y = riderPos.y + 1.56;
         this.onFootCamPosScratch.z = riderPos.z;
-      }
-      const aftM = neutralAftBiasM * neutralPitchWeight;
-      if (aftM > 0) {
-        this.onFootCamPosScratch.x += Math.sin(riderYaw) * aftM;
-        this.onFootCamPosScratch.z += Math.cos(riderYaw) * aftM;
       }
       const fwdX = -Math.sin(totalYaw) * Math.cos(totalPitch);
       const fwdY = Math.sin(totalPitch);
@@ -6776,12 +6915,15 @@ class LaminarApp {
               ? app.sim.getSupportDeckTopY()
               : footSurf.effectiveSurfaceY;
         const support = app.sampleSupportDeckInfo(footX, footY, footZ);
-        const narrowPier = support !== null && support.widthM <= 8;
+        const { halfSpan, halfLength, foreLength, aftLength } = app.getCraftHalfExtents();
+        const narrowPier =
+          support !== null &&
+          (support.widthM < (halfSpan + 0.40) * 2 ||
+            support.lengthM < foreLength + aftLength + 4.0);
         const nearVineAnchor = app.isNearVineAnchor(footX, footZ, 14);
         const allowForwardCandidate = !narrowPier && !nearVineAnchor;
         const offCorridorDist = 12.5;
         const parkRear = narrowPier ? 9.8 : 8.5;
-        const { halfSpan, halfLength } = app.getCraftHalfExtents();
         const parkLat =
           support !== null
             ? narrowPier
@@ -6843,24 +6985,23 @@ class LaminarApp {
               app.surfaceSampleScratch
             );
             if (!altResolved.onWater) {
-              if (!foundDry) {
+              const supported = app.isCraftFootprintSupported(
+                cx,
+                footY,
+                cz,
+                yaw,
+                altResolved.y,
+                app.surfaceSampleScratch,
+                halfSpan,
+                halfLength
+              );
+              if (!foundDry && !(narrowPier && altResolved.onDeck && !supported)) {
                 parkX = cx;
                 parkZ = cz;
                 parkResolved = altResolved;
                 foundDry = true;
               }
-              if (
-                app.isCraftFootprintSupported(
-                  cx,
-                  footY,
-                  cz,
-                  yaw,
-                  altResolved.y,
-                  app.surfaceSampleScratch,
-                  halfSpan,
-                  halfLength
-                )
-              ) {
+              if (supported) {
                 parkX = cx;
                 parkZ = cz;
                 parkResolved = altResolved;
@@ -6871,20 +7012,17 @@ class LaminarApp {
           }
           if (!foundSupported && !foundDry) {
             if (nearVineAnchor || app.isNearVineAnchor(parkX, parkZ, 14)) {
-              const safeRightX = footX + rx * 14.5;
-              const safeRightZ = footZ + rz * 14.5;
-              const safeLeftX = footX - rx * 14.5;
-              const safeLeftZ = footZ - rz * 14.5;
-              if (!app.isNearVineAnchor(safeRightX, safeRightZ, 14)) {
-                parkX = safeRightX;
-                parkZ = safeRightZ;
-              } else if (!app.isNearVineAnchor(safeLeftX, safeLeftZ, 14)) {
-                parkX = safeLeftX;
-                parkZ = safeLeftZ;
-              } else {
-                parkX = footX - fx * 15.0;
-                parkZ = footZ - fz * 15.0;
-              }
+              app.pickSafeLateralWaterFloat(
+                footX,
+                footZ,
+                fx,
+                fz,
+                rx,
+                rz,
+                app.parkedCraftPosScratch
+              );
+              parkX = app.parkedCraftPosScratch.x;
+              parkZ = app.parkedCraftPosScratch.z;
             }
             parkResolved = app.sampleCraftParkingSurface(
               parkX,
@@ -6894,19 +7032,44 @@ class LaminarApp {
             );
           }
         }
-        const parkY = parkResolved.y;
-        const parkOnWater = parkResolved.onWater;
+        let parkY = parkResolved.y;
+        let parkOnWater = parkResolved.onWater;
         app.parkedCraftPosScratch.x = parkX;
         app.parkedCraftPosScratch.y = parkY;
         app.parkedCraftPosScratch.z = parkZ;
         if (!parkOnWater) {
-          app.reclampParkedCraftLateral(app.parkedCraftPosScratch, footY);
-          if (!app.isNearVineAnchor(app.parkedCraftPosScratch.x, app.parkedCraftPosScratch.z, 14)) {
+          app.reclampParkedCraftLateral(app.parkedCraftPosScratch, footY, 2.5, yaw);
+          const postReclampDist = Math.hypot(
+            app.parkedCraftPosScratch.x - footX,
+            app.parkedCraftPosScratch.z - footZ
+          );
+          if (
+            postReclampDist >= Math.max(foreLength, halfLength) + 2.0 &&
+            !app.isNearVineAnchor(app.parkedCraftPosScratch.x, app.parkedCraftPosScratch.z, 14)
+          ) {
             parkX = app.parkedCraftPosScratch.x;
             parkZ = app.parkedCraftPosScratch.z;
           } else {
-            app.parkedCraftPosScratch.x = parkX;
-            app.parkedCraftPosScratch.z = parkZ;
+            app.pickSafeLateralWaterFloat(
+              footX,
+              footZ,
+              fx,
+              fz,
+              rx,
+              rz,
+              app.parkedCraftPosScratch
+            );
+            parkX = app.parkedCraftPosScratch.x;
+            parkZ = app.parkedCraftPosScratch.z;
+            const fallbackResolved = app.sampleCraftParkingSurface(
+              parkX,
+              footY,
+              parkZ,
+              app.surfaceSampleScratch
+            );
+            parkY = fallbackResolved.y;
+            parkOnWater = fallbackResolved.onWater;
+            app.parkedCraftPosScratch.y = parkY;
           }
         }
         app.pendingHotSwapPosScratch.x = footX;
