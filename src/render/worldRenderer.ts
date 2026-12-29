@@ -1323,6 +1323,7 @@ export class WorldRenderer {
     });
     this.leftRibbon = this.createCondensationRibbon();
     this.rightRibbon = this.createCondensationRibbon();
+    this.prewarmPooledGpuObjects();
   }
 
   private rebuildClimateEnvironmentMap(climate: ClimateConfig, prepared?: THREE.WebGLRenderTarget): void {
@@ -1562,7 +1563,6 @@ export class WorldRenderer {
     // Apply initial climate lighting & default ringed gas giant before first syncEncounterWorld()
     this.applyClimateAtmosphere(this.activeClimate, false);
     this.buildHorizonPlanet(undefined);
-    this.prewarmPooledGpuObjects();
   }
 
   private prewarmPooledGpuObjects(): void {
