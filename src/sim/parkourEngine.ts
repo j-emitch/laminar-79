@@ -1313,7 +1313,7 @@ function applyApproachPreReach(
   }
   if (!upHeld) return;
 
-  // 2) Vine anchor overhead pre-reach (airborne with upHeld within 2.6m of hanging rope / latch shell)
+  // 2) Vine anchor overhead pre-reach (airborne with upHeld within 3.6m of hanging rope / latch shell)
   if (!state.grounded && state.mode === 'air' && state.vineCooldownTimer <= 0) {
     let bestDist = Infinity;
     let bestAx = 0;
@@ -1334,9 +1334,9 @@ function applyApproachPreReach(
       const dHoriz = Math.hypot(ax - state.x, az - state.z);
       const aheadDot = dHoriz > 0.25 ? ((ax - state.x) * dirX + (az - state.z) * dirZ) / dHoriz : 1;
       const effDist =
-        dRope <= 2.6
+        dRope <= 3.6
           ? dRope
-          : handY < ay - 0.3 && dAnchor <= L + 2.6 && aheadDot > 0.25
+          : handY < ay - 0.3 && dAnchor <= L + 3.6 && aheadDot > 0.2
             ? dAnchor - L
             : Infinity;
       if (effDist < bestDist) {
@@ -1344,32 +1344,39 @@ function applyApproachPreReach(
         bestAx = ax;
         bestAy = ay;
         bestAz = az;
-        bestSegY = clampVal(state.y + 1.68, ay - L, ay - 0.08);
+        bestSegY = clampVal(state.y + 1.62, ay - L, ay - 0.08);
       }
     }
-    if (bestDist <= 2.6) {
-      const w = smoothstepDescending(2.6, 0.8, bestDist) * 0.85;
+    if (bestDist <= 3.6) {
+      const w = smoothstepDescending(3.6, 1.4, bestDist) * 0.92;
       if (w > 0) {
-        const baseY = state.y + 1.38;
-        const targetY = Math.min(bestAy - 0.08, bestSegY);
-        const tx = bestAx - state.x;
-        const ty = Math.max(state.y + 1.56, targetY) - baseY;
-        const tz = bestAz - state.z;
-        const tLen = Math.hypot(tx, ty, tz);
-        const invT = tLen > 1e-4 ? 1 / tLen : 0;
-        const ux = invT > 0 ? tx * invT : fwdX * 0.5;
-        const uy = invT > 0 ? ty * invT : 0.86;
-        const uz = invT > 0 ? tz * invT : fwdZ * 0.5;
-        const reach = Math.min(0.48, Math.max(0.32, tLen));
-        const cx = state.x + ux * reach;
-        const cy = Math.min(bestAy - 0.04, Math.max(state.y + 1.56, baseY + uy * reach));
-        const cz = state.z + uz * reach;
-        out.handTargetLX = cx - rightX * 0.055;
-        out.handTargetLY = cy - 0.03;
-        out.handTargetLZ = cz - rightZ * 0.055;
-        out.handTargetRX = cx + rightX * 0.055;
-        out.handTargetRY = cy + 0.04;
-        out.handTargetRZ = cz + rightZ * 0.055;
+        // Aim pre-reach directly toward the forward-overhead vine grip coordinates so arms
+        // pre-align before latch, blending slightly toward the rope direction within 1.8m.
+        let cx = state.x + fwdX * 0.37;
+        const cy = Math.min(bestAy - 0.08, Math.max(state.y + 1.56, Math.min(state.y + 1.62, bestSegY)));
+        let cz = state.z + fwdZ * 0.37;
+        if (bestDist < 1.8) {
+          const baseY = state.y + 1.38;
+          const tx = bestAx - state.x;
+          const ty = Math.max(state.y + 1.56, bestSegY) - baseY;
+          const tz = bestAz - state.z;
+          const tLen = Math.hypot(tx, ty, tz);
+          if (tLen > 1e-4) {
+            const ropeBlend = smoothstepDescending(1.8, 0.4, bestDist) * 0.25;
+            const reach = Math.min(0.42, Math.max(0.32, tLen));
+            const rcx = state.x + (tx / tLen) * reach;
+            const rcz = state.z + (tz / tLen) * reach;
+            cx += (rcx - cx) * ropeBlend;
+            cz += (rcz - cz) * ropeBlend;
+            void ty;
+          }
+        }
+        out.handTargetLX = cx - rightX * 0.068;
+        out.handTargetLY = cy - 0.055;
+        out.handTargetLZ = cz - rightZ * 0.068;
+        out.handTargetRX = cx + rightX * 0.068;
+        out.handTargetRY = cy + 0.055;
+        out.handTargetRZ = cz + rightZ * 0.068;
         out.contactLockL = w;
         out.contactLockR = w;
       }

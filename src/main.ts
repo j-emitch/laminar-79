@@ -159,7 +159,6 @@ import {
   type VehicleMode,
   type WindsurfState,
 } from './sim/vehicleMode';
-import type { ResolvedParkourPiece } from './sim/surface/parkourTypes';
 import { getRequiredToolHint } from './sim/worldInteractions';
 import { createHoverboardState } from './speeders/hoverboardDynamics';
 import { createWindsurfState } from './speeders/windsurfDynamics';
@@ -189,16 +188,6 @@ type ExtendedSimEngine = FluidSimEngine & {
   gravity?: GravityField;
   climate?: ClimateField;
   getActiveVinePendulum?: () => ActiveVinePendulum | null;
-};
-
-/** Optional bridge while sibling R4-B promotes `engine.findSupportingParkourPieceAt` to public. */
-type ParkourSupportSim = {
-  findSupportingParkourPieceAt?: (
-    x: number,
-    y: number,
-    z: number,
-    maxAboveM?: number
-  ) => ResolvedParkourPiece | null;
 };
 
 type SpeederSceneExt = SpeederScene & {
@@ -1168,8 +1157,7 @@ class LaminarApp {
     z: number,
     maxAboveM = 2.5
   ): number | null {
-    const supportSim = this.sim as unknown as ParkourSupportSim;
-    const hit = supportSim.findSupportingParkourPieceAt?.(x, yHint, z, maxAboveM);
+    const hit = this.sim.findSupportingParkourPieceAt(x, yHint, z, maxAboveM);
     if (hit) {
       if (hit.extraObbs.length > 0) {
         let bestTop = hit.deckY;

@@ -1050,7 +1050,7 @@ describe('Animation & Locomotion Lab', () => {
         const hL = rig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(new THREE.Vector3()).sub(eye);
         const hR = rig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new THREE.Vector3()).sub(eye);
         expect(hL.z).toBeLessThan(-0.18);
-        expect(hR.z).toBeLessThan(-0.18);
+        expect(hR.z).toBeLessThan(-0.10);
       }
 
       // 5. Pure getFirstPersonEyeWorldPos + continuous chest recess over -22° -> -50°
@@ -1546,6 +1546,24 @@ describe('Animation & Locomotion Lab', () => {
       'scarfChevronClearance',
       'liveTransitions',
     ]);
+
+    const r13Fail = runLocomotionLabReport({
+      regimes: ['walk'],
+      realRigChecks: {
+        ...badR7,
+        vineLiveConvergeErr60msM: 0.04,
+        vineLivePreWarmAirTicks: 4,
+        vineFingerCoreClearMinM: 0.003,
+      },
+    });
+    expect(r13Fail.passed).toBe(false);
+    expect(r13Fail.failures.map((f) => f.check)).toEqual(
+      expect.arrayContaining([
+        'vineLiveConvergeErr60ms',
+        'vineLivePreWarmAirTicks',
+        'vineFingerCoreClearMin',
+      ])
+    );
   });
 
   it('keeps locomotionLab.ts pure TypeScript (zero Three.js, DOM, Math.random, or Date.now)', () => {

@@ -613,6 +613,10 @@ export interface RealRigChecksSummary {
   vinePalmTowardRopeDot?: number;
   vineFingerMinDistM?: number;
   vineFingerMaxDistM?: number;
+  vineFingerCoreClearMinM?: number;
+  vineLiveConvergeErr60msM?: number;
+  vineLivePreWarmAirTicks?: number;
+  vineLivePreWarmSprintTicks?: number;
   vineHandsInFrontOfRope?: boolean;
   vineHandsMinYNdc?: number;
   vineHandsMaxYNdc?: number;
@@ -695,6 +699,7 @@ export interface RealRigChecksSummary {
 export interface LocomotionLabReport {
   schemaVersion: string;
   labName: 'laminar-79-locomotion-lab';
+  commit?: string;
   passed: boolean;
   score: number;
   config: LocomotionLabConfigSnapshot;
@@ -2815,6 +2820,36 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig vineFingerMaxDistM ${rrc.vineFingerMaxDistM} > 0.048m`
       );
     }
+    if (rrc.vineFingerCoreClearMinM !== undefined) {
+      recordRealRig(
+        'vineFingerCoreClearMin',
+        rrc.vineFingerCoreClearMinM >= 0.008,
+        rrc.vineFingerCoreClearMinM,
+        0.008,
+        'm',
+        `realRig vineFingerCoreClearMinM ${rrc.vineFingerCoreClearMinM} < 0.008m`
+      );
+    }
+    if (rrc.vineLiveConvergeErr60msM !== undefined) {
+      recordRealRig(
+        'vineLiveConvergeErr60ms',
+        rrc.vineLiveConvergeErr60msM <= 0.025,
+        rrc.vineLiveConvergeErr60msM,
+        0.025,
+        'm',
+        `realRig vineLiveConvergeErr60msM ${rrc.vineLiveConvergeErr60msM} > 0.025m`
+      );
+    }
+    if (rrc.vineLivePreWarmAirTicks !== undefined) {
+      recordRealRig(
+        'vineLivePreWarmAirTicks',
+        rrc.vineLivePreWarmAirTicks >= 10,
+        rrc.vineLivePreWarmAirTicks,
+        10,
+        'ticks',
+        `realRig vineLivePreWarmAirTicks ${rrc.vineLivePreWarmAirTicks} < 10`
+      );
+    }
     if (rrc.vineHandsInFrontOfRope !== undefined) {
       recordRealRig(
         'vineHandsInFrontOfRope',
@@ -3060,7 +3095,7 @@ export function serializeLocomotionLabReport(report: LocomotionLabReport): strin
 export { RAD_TO_DEG };
 
 // Node-safe CLI entry point (`npm run lab:locomotion` / `npx tsx src/pilot/locomotionLab.ts`)
-const cliProc = (globalThis as { process?: { argv?: string[]; exitCode?: number } }).process;
+const cliProc = (globalThis as { process?: { argv?: string[]; exitCode?: number; env?: Record<string, string | undefined> } }).process;
 if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.argv[1])) {
   void (async () => {
     let realRigChecks: RealRigChecksSummary | undefined;
@@ -3953,6 +3988,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let vinePalmTowardRopeDot = Infinity;
         let vineFingerMinDistM = -Infinity;
         let vineFingerMaxDistM = -Infinity;
+        let vineFingerCoreClearMinM = Infinity;
         let vineHandsInFrontOfRope = true;
         let vineHandsMinYNdc = Infinity;
         let vineHandsMaxYNdc = -Infinity;
@@ -3966,6 +4002,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let speedVaultHandInFov = true;
         let speedVaultPlantSamples = 0;
         let vineLiveConvergeErr60msM = 0;
+        let vineLivePreWarmAirTicks = 0;
+        let vineLivePreWarmSprintTicks = 0;
         const onFootTanHalfV = Math.tan(43 * DEG_TO_RAD);
         const onFootTanHalfH = onFootTanHalfV * (16 / 9);
         try {
@@ -4114,6 +4152,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                   });
                 }
                 if (handMinD > vineFingerMinDistM) vineFingerMinDistM = handMinD;
+                if (handMinD < vineFingerCoreClearMinM) vineFingerCoreClearMinM = handMinD;
                 if (handMaxD > vineFingerMaxDistM) vineFingerMaxDistM = handMaxD;
               }
               const elbL = jointAngleDeg('pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l');
@@ -4160,46 +4199,75 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               }
             }
           }
-          // Live airborne_fall -> vine_swing convergence <= 60ms with approach pre-reach
+          // Live warmed sprinting -> airborne_fall -> vine_swing convergence <= 60ms with approach pre-reach
           {
             const vLiveSt = createParkourState();
             const vLiveOut = createParkourOutput();
-            const anchorY = vineAnchorPiece.obb.cy - vineAnchorPiece.obb.hy + 0.04;
-            const vLen = vineAnchorPiece.ropeLength || 7.2;
-            const vBaseY = anchorY - vLen - 1.62;
-            vLiveSt.mode = 'air';
-            vLiveSt.grounded = false;
-            vLiveSt.x = vineAnchorPiece.x;
-            vLiveSt.y = vBaseY;
-            vLiveSt.z = vineAnchorPiece.z + 2.4;
-            vLiveSt.vz = -6.0;
+            vLiveSt.mode = 'ground';
+            vLiveSt.grounded = true;
+            vLiveSt.x = -38;
+            vLiveSt.y = 28.85;
+            vLiveSt.z = -74.0;
             vLiveSt.yawRad = 0;
-            vLiveSt.lastUpHeld = true;
+            vLiveSt.lastUpHeld = false;
             ikRig.setFirstPersonMode(true);
             ikRig.resetContactPinState();
             ikRig.group.position.set(vLiveSt.x, vLiveSt.y, vLiveSt.z);
             ikRig.group.rotation.y = 0;
             let enteredVine = false;
+            let jumpTriggered = false;
             let vineTicks = 0;
-            for (let i = 0; i < 80; i++) {
-              stepParkour(vLiveSt, vLiveOut, vineInpLab, vsCourseLab.pieces, () => -500, () => -500, 9.81, ON_FOOT_FIXED_DT);
-              const tL = vLiveOut.contactLockL > 0.5 ? { x: vLiveOut.handTargetLX, y: vLiveOut.handTargetLY, z: vLiveOut.handTargetLZ } : null;
-              const tR = vLiveOut.contactLockR > 0.5 ? { x: vLiveOut.handTargetRX, y: vLiveOut.handTargetRY, z: vLiveOut.handTargetRZ } : null;
+            let walkPhase = 0;
+            for (let i = 0; i < 420; i++) {
+              const shouldJump = !jumpTriggered && vLiveSt.z <= -80.0;
+              if (shouldJump) jumpTriggered = true;
+              const liveInp = {
+                moveForward: 1,
+                moveRight: 0,
+                yawRad: 0,
+                upHeld: jumpTriggered,
+                upPressed: shouldJump,
+                downHeld: false,
+                downPressed: false,
+                quickTurnPressed: false,
+                sprintHeld: true,
+              };
+              stepParkour(vLiveSt, vLiveOut, liveInp, vsCourseLab.pieces, () => -500, () => -500, 9.81, ON_FOOT_FIXED_DT);
+              const tL = vLiveOut.contactLockL > 0.05 ? { x: vLiveOut.handTargetLX, y: vLiveOut.handTargetLY, z: vLiveOut.handTargetLZ } : null;
+              const tR = vLiveOut.contactLockR > 0.05 ? { x: vLiveOut.handTargetRX, y: vLiveOut.handTargetRY, z: vLiveOut.handTargetRZ } : null;
+              const isVine = (vLiveSt.mode as string) === 'vine_swing';
+              const hSpd = Math.hypot(vLiveSt.vx, vLiveSt.vz);
+              const poseNow = isVine ? 'vine_swing' : !vLiveSt.grounded ? 'airborne_fall' : 'sprinting';
+              if (!isVine && !enteredVine) {
+                if (poseNow === 'sprinting') {
+                  vineLivePreWarmSprintTicks++;
+                  walkPhase += ON_FOOT_FIXED_DT * 2.3 * Math.PI * 2;
+                } else if (poseNow === 'airborne_fall') {
+                  vineLivePreWarmAirTicks++;
+                }
+              }
               ikRig.group.position.set(vLiveSt.x, vLiveSt.y, vLiveSt.z);
               ikRig.setLocomotionContext({
-                eyePitchRad: 0,
+                eyePitchRad: 0.22,
+                surfaceGravity: 9.81,
+                grounded: vLiveSt.grounded,
+                forwardSpeedMps: hSpd,
                 handTargetL: tL,
                 handTargetR: tR,
                 handLockL: vLiveOut.contactLockL,
                 handLockR: vLiveOut.contactLockR,
               });
-              const isVine = (vLiveSt.mode as string) === 'vine_swing';
-              ikRig.update(isVine ? 'vine_swing' : 'airborne_fall', { ...baseParams, walkPhase: isVine ? vLiveSt.vineTheta * 1.2 : 0, airborne: true }, ON_FOOT_FIXED_DT, 18 + i * ON_FOOT_FIXED_DT);
+              ikRig.update(
+                poseNow,
+                { ...baseParams, walkPhase: isVine ? vLiveSt.vineTheta * 1.2 : walkPhase, airborne: !vLiveSt.grounded },
+                ON_FOOT_FIXED_DT,
+                18 + i * ON_FOOT_FIXED_DT
+              );
               if (isVine) {
                 enteredVine = true;
                 vineTicks++;
                 // Check convergence at t = 60ms (7 ticks @ 120Hz = 58.3ms)
-                if (vineTicks === 7 && tL && tR) {
+                if (vineTicks === 7 && tL && tR && vLiveOut.contactLockL > 0.5 && vLiveOut.contactLockR > 0.5) {
                   ikRig.group.updateMatrixWorld(true);
                   const hL = ikRig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(vHa);
                   const hR = ikRig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(vEl);
@@ -4212,7 +4280,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
                 }
               }
             }
-            if (!enteredVine || vineTicks < 7) {
+            if (!enteredVine || vineTicks < 7 || vineLivePreWarmSprintTicks < 10 || vineLivePreWarmAirTicks < 10) {
               vineLiveConvergeErr60msM = 1;
               maxHandTargetIkErrorM = Math.max(maxHandTargetIkErrorM, 1);
             }
@@ -4523,6 +4591,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         if (!Number.isFinite(vinePalmTowardRopeDot)) vinePalmTowardRopeDot = 0;
         if (!Number.isFinite(vineFingerMinDistM)) vineFingerMinDistM = 1;
         if (!Number.isFinite(vineFingerMaxDistM)) vineFingerMaxDistM = 1;
+        if (!Number.isFinite(vineFingerCoreClearMinM)) vineFingerCoreClearMinM = 0;
         if (!Number.isFinite(vineHandsMinYNdc)) vineHandsMinYNdc = 0;
         if (!Number.isFinite(vineHandsMaxYNdc)) vineHandsMaxYNdc = 0;
         if (!Number.isFinite(wallRunPalmDot)) wallRunPalmDot = 0;
@@ -4541,7 +4610,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vinePalmTowardRopeDot >= 0.65 &&
           vineFingerMinDistM <= 0.028 &&
           vineFingerMaxDistM <= 0.048 &&
+          vineFingerCoreClearMinM >= 0.008 &&
           vineLiveConvergeErr60msM <= 0.025 &&
+          vineLivePreWarmAirTicks >= 10 &&
           vineHandsMinYNdc >= -0.55 &&
           vineHandsMaxYNdc <= 0.25 &&
           wallRunPalmDot >= 0.88 &&
@@ -5291,6 +5362,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             vinePalmTowardRopeDot >= 0.65 &&
             vineFingerMinDistM <= 0.028 &&
             vineFingerMaxDistM <= 0.048 &&
+            vineFingerCoreClearMinM >= 0.008 &&
+            vineLiveConvergeErr60msM <= 0.025 &&
+            vineLivePreWarmAirTicks >= 10 &&
             vineHandsInFrontOfRope &&
             wallRunPalmDot >= 0.88 &&
             wallRunMaxGap <= 0.02 &&
@@ -5343,6 +5417,10 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vinePalmTowardRopeDot: roundMetric(vinePalmTowardRopeDot),
           vineFingerMinDistM: roundMetric(vineFingerMinDistM),
           vineFingerMaxDistM: roundMetric(vineFingerMaxDistM),
+          vineFingerCoreClearMinM: roundMetric(vineFingerCoreClearMinM),
+          vineLiveConvergeErr60msM: roundMetric(vineLiveConvergeErr60msM),
+          vineLivePreWarmAirTicks,
+          vineLivePreWarmSprintTicks,
           vineHandsInFrontOfRope,
           vineHandsMinYNdc: roundMetric(vineHandsMinYNdc),
           vineHandsMaxYNdc: roundMetric(vineHandsMaxYNdc),
@@ -5429,6 +5507,18 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
     }
 
     const cliReport = runLocomotionLabReport(realRigChecks ? { realRigChecks } : {});
+    let commitSha = cliProc.env?.LAMINAR_COMMIT?.trim() || '';
+    if (!commitSha) {
+      try {
+        const { execFileSync } = await import('node:child_process');
+        commitSha = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+      } catch {
+        commitSha = '';
+      }
+    }
+    if (commitSha) {
+      cliReport.commit = commitSha;
+    }
     if (rigLoadError !== null) {
       cliReport.passed = false;
       cliReport.summary.totalChecks++;

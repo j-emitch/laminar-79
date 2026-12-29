@@ -3554,6 +3554,12 @@ export class FluidSimEngine {
       if (Number.isFinite(override.vel.y)) srcVy = override.vel.y;
       if (Number.isFinite(override.vel.z)) srcVz = override.vel.z;
     }
+    if (override?.yaw === undefined) {
+      const hSpd = Math.hypot(srcVx, srcVz);
+      if (hSpd > 0.5) {
+        srcYaw = Math.atan2(-srcVx, -srcVz);
+      }
+    }
     if (override?.yaw !== undefined && Number.isFinite(override.yaw)) {
       srcYaw = override.yaw;
     }

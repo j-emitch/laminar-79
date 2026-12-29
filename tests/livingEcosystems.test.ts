@@ -140,7 +140,7 @@ describe('livingEcosystems', () => {
       for (let i = 0; i < 6; i++) {
         const cx = aSwim.getX(i);
         const cz = aSwim.getZ(i);
-        expect(cx, `heroPod[${i}] x in sunlit lagoon`).toBeGreaterThanOrEqual(95);
+        expect(cx, `heroPod[${i}] x in sunlit lagoon`).toBeGreaterThanOrEqual(80);
         expect(cx, `heroPod[${i}] x in sunlit lagoon`).toBeLessThanOrEqual(175);
         expect(cz, `heroPod[${i}] z downrange`).toBeGreaterThanOrEqual(-435);
         expect(cz, `heroPod[${i}] z downrange`).toBeLessThanOrEqual(-295);

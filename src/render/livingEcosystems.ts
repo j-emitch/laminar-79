@@ -675,10 +675,10 @@ export const ECO_MARINE_FRAG = /* glsl */ `
 
     float sunPen = clamp(uSunDir.y * 0.5 + 0.22, 0.18, 0.75);
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
-    // Full-wingspan dark-indigo/slate-navy dorsal albedo (0.14..0.28), zero bright outer rim
+    // Full-wingspan dark-indigo/slate-navy dorsal albedo (0.055..0.215), zero bright outer rim
     float ridgeGrad = clamp(core, 0.0, 1.0);
-    vec3 dorsalIndigo = mix(vec3(0.14, 0.17, 0.25), vec3(0.17, 0.22, 0.28), 1.0 - ridgeGrad * 0.55);
-    vec3 tintNorm = clamp(uMarineTint * 1.4 + vec3(0.14, 0.16, 0.22), vec3(0.14), vec3(0.28));
+    vec3 dorsalIndigo = mix(vec3(0.055, 0.095, 0.165), vec3(0.085, 0.145, 0.215), 1.0 - ridgeGrad * 0.55);
+    vec3 tintNorm = clamp(uMarineTint * 1.4 + vec3(0.14, 0.16, 0.22), vec3(0.06), vec3(0.18));
     vec3 dorsalCol = mix(dorsalIndigo, tintNorm, 0.28);
     // Subtle internal refracted caustic mottling strictly inside body interior (zero outer halo)
     float causticWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.85 + uEcoTime * 1.45) * cos(vWorldPos.z * 0.78 - uEcoTime * 1.15);
@@ -1202,10 +1202,10 @@ function buildMarineMesh(
 
   // Seed 6 hero mantas/whales downrange in the sunlit open lagoon lane of 03_pelagia_low_caustics.png (clear of dash cutoff & cliff shadows)
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [104, -352, 0],
+    [84, -354, 0],
     [158, -385, 1],
     [168, -365, 0],
-    [100, -425, 1],
+    [128, -422, 1],
     [150, -412, 0],
     [108, -326, 0],
   ];
@@ -1267,7 +1267,7 @@ function buildMarineMesh(
       uEcoTime: { value: 0 },
       uOceanGravity: { value: marineGravity },
       uMarineTint: { value: new THREE.Color(profile.marineTintHex) },
-      uMarineOpacity: { value: Math.min(0.78, profile.marineOpacity + 0.12) },
+      uMarineOpacity: { value: Math.min(0.84, profile.marineOpacity + 0.18) },
       ...makeEcoAtmoUniforms(atmo),
     },
     vertexShader: ECO_MARINE_VERT,
