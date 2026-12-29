@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildCalibrationCourse } from '../src/sim/surface/parkourCoursesA';
 import type { JevTelemetrySnapshot } from '../src/ai/jevClient';
 import { computeChronosDartKeyframes } from '../src/boarding/mountChronosDart';
 import { computeVelvetSaucerKeyframes } from '../src/boarding/mountVelvetSaucer';
@@ -1298,5 +1301,190 @@ describe('Round 11 regressions', () => {
     expect(disposedCounts.size).toBeGreaterThan(0);
     const duplicates = [...disposedCounts.entries()].filter(([, count]) => count > 1);
     expect(duplicates.length).toBe(0);
+  });
+});
+
+function clampW11b(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+const W11B_CRAFT_HALF_EXTENTS: Record<
+  CraftTierId,
+  { readonly halfSpan: number; readonly halfLength: number }
+> = {
+  chronos_dart: { halfSpan: 5.20, halfLength: 6.40 },
+  stardust: { halfSpan: 4.85, halfLength: 5.40 },
+  velvet_saucer: { halfSpan: 4.35, halfLength: 4.70 },
+  sol_drifter: { halfSpan: 5.55, halfLength: 5.20 },
+};
+
+describe('Wave 11B main.ts regressions', () => {
+  const mainSource = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
+
+  it('[P1][D1+D11+D12] enforces unconditional 14m vine-anchor parking exclusion at both sites', () => {
+    // Preserve HC2 invariant line verbatim
+    expect(mainSource).toMatch(/const allowForwardCandidate = !narrowPier && !nearVineAnchor;/);
+
+    // Default radiusM raised to 14
+    expect(mainSource).toMatch(/private isNearVineAnchor\(x: number, z: number, radiusM = 14\): boolean/);
+
+    // No conditional `nearVineAnchor && ...isNearVineAnchor(cx, cz, ...)` guard remains
+    expect(mainSource).not.toMatch(/nearVineAnchor\s*&&\s*(?:this|app)\.isNearVineAnchor\(/);
+
+    // Both candidate loops unconditionally reject candidates within 14m
+    const uncondMatches =
+      mainSource.match(/if \((?:this|app)\.isNearVineAnchor\(cx, cz, 14\)\)/g) ?? [];
+    expect(uncondMatches.length).toBe(2);
+
+    // Both fallback guards raised from 12m to 14m
+    const fallbackMatches =
+      mainSource.match(/if \(nearVineAnchor \|\| (?:this|app)\.isNearVineAnchor\(parkX, parkZ, 14\)\)/g) ??
+      [];
+    expect(fallbackMatches.length).toBe(2);
+
+    // Branch 4 dry-ground direct park also checks vine-anchor exclusion
+    expect(mainSource).toMatch(/if \(!candSurf\.onWater && !this\.isNearVineAnchor\(baseX, baseZ, 14\)\)/);
+
+    // No stale 12m vine-anchor calls remain in src/main.ts
+    expect(mainSource).not.toMatch(/isNearVineAnchor\([^)]*,\s*12\)/);
+  });
+
+  it('[P1][D9] splits warm-chain preservation from kinetic launch and prevents low-speed aircraft hot-board stall', () => {
+    // All 3 completion branches gate kinetic haptic pulse strictly on pendingHotSwapSpeed >= 4.0
+    const kineticDeclMatches =
+      mainSource.match(/const kineticLaunch = this\.pendingHotSwapSpeed >= 4\.0;/g) ?? [];
+    expect(kineticDeclMatches.length).toBe(3);
+    const hapticMatches =
+      mainSource.match(/if \(kineticLaunch\) \{\s*triggerHapticPulse\('kinetic_transfer'\);\s*\}/g) ??
+      [];
+    expect(hapticMatches.length).toBe(3);
+
+    // Aircraft hot-board preserves warm chain without haptic or stall on stationary transfer
+    expect(mainSource).toMatch(/const preserveChain = this\.pendingHotSwapChainRank > 0;/);
+    expect(mainSource).toMatch(/if \(kineticLaunch \|\| preserveChain\) \{\s*this\.sim\.hotBoardAircraft\(/);
+    expect(mainSource).not.toMatch(
+      /this\.pendingHotSwapSpeed >= 4\.0 \|\| this\.pendingHotSwapChainRank > 0/
+    );
+
+    // Stationary warm-chain branch launches at 48 m/s, vy = 4, and updates airspeed
+    expect(mainSource).toMatch(
+      /if \(!kineticLaunch\) \{[\s\S]*?player\.vel\.x = fx \* 48;\s*player\.vel\.y = 4;\s*player\.vel\.z = fz \* 48;\s*player\.aero\.airspeed = Math\.hypot\(player\.vel\.x, player\.vel\.y, player\.vel\.z\);/
+    );
+
+    // Jogging/kinetic branch enforces >= 32 m/s floor, >= 0.92 * srcSpeed retention, vy >= 2, and parkedCraftYaw fallback
+    expect(mainSource).toMatch(/const minTotalSpeed = Math\.max\(32, srcSpeed \* 0\.92\);/);
+    expect(mainSource).toMatch(/const vy = Math\.max\(2, vyRaw \* 0\.92\);/);
+    expect(mainSource).toMatch(/const targetHorizSpeed = Math\.max\(32, hSpeed \* 0\.92, horizForMinTotal\);/);
+    expect(mainSource).toMatch(/if \(hSpeed >= 0\.1\)/);
+
+    const computeKineticAircraftVel = (
+      vx: number,
+      vyRaw: number,
+      vz: number,
+      parkedCraftYaw: number
+    ) => {
+      const hSpeed = Math.hypot(vx, vz);
+      const srcSpeed = Math.hypot(vx, vyRaw, vz);
+      const dirX = hSpeed >= 0.1 ? vx / hSpeed : -Math.sin(parkedCraftYaw);
+      const dirZ = hSpeed >= 0.1 ? vz / hSpeed : -Math.cos(parkedCraftYaw);
+      const vy = Math.max(2, vyRaw * 0.92);
+      const minTotalSpeed = Math.max(32, srcSpeed * 0.92);
+      const horizForMinTotal =
+        minTotalSpeed > vy ? Math.sqrt(minTotalSpeed * minTotalSpeed - vy * vy) : 0;
+      const targetHorizSpeed = Math.max(32, hSpeed * 0.92, horizForMinTotal);
+      const outX = dirX * targetHorizSpeed;
+      const outZ = dirZ * targetHorizSpeed;
+      return {
+        vx: outX,
+        vy,
+        vz: outZ,
+        hSpeed: Math.hypot(outX, outZ),
+        airspeed: Math.hypot(outX, vy, outZ),
+        srcSpeed,
+      };
+    };
+
+    const jog = computeKineticAircraftVel(0, 0, -5.5, 0);
+    expect(jog.hSpeed).toBeGreaterThanOrEqual(32);
+    expect(jog.vy).toBe(2);
+    expect(jog.airspeed).toBeCloseTo(Math.hypot(32, 2), 6);
+
+    const fast = computeKineticAircraftVel(30, 10, -40, 0);
+    expect(fast.airspeed).toBeGreaterThanOrEqual(0.92 * fast.srcSpeed - 1e-6);
+    expect(fast.vy).toBeCloseTo(9.2, 6);
+
+    const dive = computeKineticAircraftVel(0, -10, -38, 0);
+    expect(dive.vy).toBe(2);
+    expect(dive.hSpeed).toBeGreaterThanOrEqual(32);
+    expect(dive.airspeed).toBeGreaterThanOrEqual(0.92 * dive.srcSpeed - 1e-6);
+
+    const vert = computeKineticAircraftVel(0, 6, 0, Math.PI * 0.5);
+    expect(vert.vx).toBeCloseTo(-32, 6);
+    expect(vert.vz).toBeCloseTo(0, 6);
+    expect(vert.vy).toBeCloseTo(5.52, 6);
+  });
+
+  it('[P2][D5] defines conservative 3D craft half-extents and clamps chronos_dart with 0.00m overhang on cal_deck_start', () => {
+    expect(mainSource).toMatch(/chronos_dart:\s*\{\s*halfSpan:\s*5\.2(?:0)?,\s*halfLength:\s*6\.4(?:0)?\s*\}/);
+    expect(mainSource).toMatch(/stardust:\s*\{\s*halfSpan:\s*4\.85,\s*halfLength:\s*5\.4(?:0)?\s*\}/);
+    expect(mainSource).toMatch(/velvet_saucer:\s*\{\s*halfSpan:\s*4\.35,\s*halfLength:\s*4\.7(?:0)?\s*\}/);
+    expect(mainSource).toMatch(/sol_drifter:\s*\{\s*halfSpan:\s*5\.55,\s*halfLength:\s*5\.2(?:0)?\s*\}/);
+    expect(mainSource).toMatch(/private getCraftHalfSpan\(\): number \{\s*return this\.getCraftHalfExtents\(\)\.halfSpan;\s*\}/);
+
+    expect(mainSource).toMatch(/d\.lengthM >= \(halfLength \+ 0\.40\) \* 2/);
+    expect(mainSource).toMatch(/obb\.hz >= halfLength \+ 0\.40/);
+    expect(mainSource).toMatch(/obb\.hx >= halfLength \+ 0\.40/);
+
+    const reclampCalls =
+      mainSource.match(/(?:this|app)\.reclampParkedCraftLateral\(/g) ?? [];
+    expect(reclampCalls.length).toBeGreaterThanOrEqual(3);
+
+    const course = buildCalibrationCourse();
+    const deckStart = course.pieces.find((p) => p.id === 'cal_deck_start');
+    expect(deckStart).toBeDefined();
+    const halfX = deckStart!.width * 0.5;
+    const halfZ = deckStart!.depth * 0.5;
+    const rearEdgeZ = deckStart!.z + halfZ;
+    expect(rearEdgeZ).toBeCloseTo(79.0, 6);
+
+    const ext = W11B_CRAFT_HALF_EXTENTS.chronos_dart;
+    const rawLx = 201.8 - deckStart!.x;
+    const rawLz = 74.5 - deckStart!.z;
+    const maxLat = Math.min(3.6, Math.max(0, halfX - ext.halfSpan - 0.40));
+    const maxLong = Math.max(0, halfZ - ext.halfLength - 0.40);
+    const clampedX = deckStart!.x + clampW11b(rawLx, -maxLat, maxLat);
+    const clampedZ = deckStart!.z + clampW11b(rawLz, -maxLong, maxLong);
+
+    expect(clampedZ + ext.halfLength).toBeLessThanOrEqual(rearEdgeZ - 0.40 + 1e-6);
+    expect(Math.max(0, clampedZ + ext.halfLength - rearEdgeZ)).toBe(0);
+    expect(clampedX + ext.halfSpan).toBeLessThanOrEqual(deckStart!.x + halfX - 0.40 + 1e-6);
+    expect(clampedX - ext.halfSpan).toBeGreaterThanOrEqual(deckStart!.x - halfX + 0.40 - 1e-6);
+  });
+
+  it('[P0][P1][D3] wires wall-run plane, 1P wall-run yaw steering, parked-craft 1P cam push-out, and typed getOnFootEvents()', () => {
+    expect(mainSource).toMatch(/const wallPlane = this\.sim\.getWallRunPlane\(\);/);
+    expect(mainSource).toMatch(/pCtx\.wallNormalX = wallPlane\.normalX;/);
+    expect(mainSource).toMatch(/pCtx\.wallDirZ = wallPlane\.dirZ;/);
+    expect(mainSource).toMatch(/pCtx\.wallFaceX = wallPlane\.faceX;/);
+
+    expect(mainSource).toMatch(/const steerAlpha = 1 - Math\.exp\(-16 \* safeDt\);/);
+    expect(mainSource).toMatch(/if \(diff \* inwardSign > 0\.12\)/);
+    expect(mainSource).toMatch(/hi\.bodyYawRad = camBodyYaw;/);
+
+    expect(mainSource).toMatch(/private pushOut1PCameraFromParkedCraft\(pos: Vec3\): void/);
+    expect(mainSource).toMatch(/this\.sim\.getParkedCraftExclusionRadius\(\)/);
+    expect(mainSource).toMatch(/this\.pushOut1PCameraFromParkedCraft\(this\.onFootCamPosScratch\);/);
+
+    expect(mainSource).toMatch(/const onFootEvents = this\.sim\.getOnFootEvents\(\);/);
+    expect(mainSource).not.toMatch(/_onFootEvents/);
+
+    const sim = new FluidSimEngine(1979);
+    sim.step({}, FIXED_DT);
+    const ev = sim.getOnFootEvents();
+    expect(typeof ev.wetBootPrintThisTick).toBe('boolean');
+    expect(typeof ev.landedThisTick).toBe('boolean');
+    const wp = sim.getWallRunPlane();
+    expect(wp.active).toBe(false);
+    expect(sim.getParkedCraftExclusionRadius()).toBe(0);
   });
 });

@@ -1200,13 +1200,14 @@ function buildMarineMesh(
     return true;
   };
 
-  // Seed 5 hero mantas/whales in the sunlit open lagoon lane of 03_pelagia_low_caustics.png (clear of dash & cliff shadows)
+  // Seed 6 hero mantas/whales downrange in the sunlit open lagoon lane of 03_pelagia_low_caustics.png (clear of dash cutoff & cliff shadows)
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [104, -268, 0],
-    [138, -292, 1],
-    [164, -274, 0],
-    [118, -334, 1],
-    [156, -322, 0],
+    [108, -352, 0],
+    [138, -385, 1],
+    [164, -365, 0],
+    [118, -425, 1],
+    [152, -412, 0],
+    [128, -305, 0],
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];

@@ -489,6 +489,8 @@ export class WorldRenderer {
   };
   private viewportWidth = 1;
   private viewportHeight = 1;
+  private pendingResize = false;
+  private pendingResizeDpr = 0;
   private shadowFrameCounter = 0;
   private shadowForceRefresh = true;
   private cockpitShadowForceRefresh = true;
@@ -2176,6 +2178,7 @@ export class WorldRenderer {
     }
     mesh.instanceMatrix.needsUpdate = true;
     this.worldGroup.add(mesh);
+    this.encounterDisposables.push(mesh);
     this.ridgeWispsMesh = mesh;
     this.ridgeWispUniforms = uniforms;
   }
@@ -3154,8 +3157,8 @@ export class WorldRenderer {
             `if (uReentryVeil > 0.001) {
       float wave = 0.5 + 0.5 * sin(vMirrorUv.x * 11.0 + uReentryTime * 9.0 + sin(vMirrorUv.y * 7.0 - uReentryTime * 5.0) * 1.4);
       vec3 veilCol = mix(vec3(0.62, 0.24, 0.09), vec3(0.69, 0.43, 0.18), wave * 0.65);
-      float veilMix = uReentryVeil * (0.42 + 0.24 * (1.0 - edgeMask) + 0.12 * wave);
-      col = mix(col, veilCol, clamp(veilMix, 0.0, 0.78));
+      float veilMix = uReentryVeil * 0.28 * (1.0 - edgeMask) * (0.75 + 0.25 * wave);
+      col = mix(col, veilCol, clamp(veilMix, 0.0, 0.28));
     }
     ${outputLine}`
           );
@@ -4715,6 +4718,7 @@ export class WorldRenderer {
       }
       diamondsMesh.instanceMatrix.needsUpdate = true;
       this.worldGroup.add(diamondsMesh);
+      this.encounterDisposables.push(diamondsMesh);
       this.thermalDiamondsMesh = diamondsMesh;
       this.thermalDiamondUniforms = diamondUniforms;
     }
@@ -5986,6 +5990,7 @@ export class WorldRenderer {
   }
 
   public render(sim: FluidSimEngine, signals: SimSignals, alphaInterp: number, dt: number): void {
+    this.applyPendingResize();
     const nowMs = typeof performance !== 'undefined' ? performance.now() : -1;
     if (nowMs >= 0) {
       if (this.lastPerfNowMs >= 0) {
@@ -7558,6 +7563,9 @@ export class WorldRenderer {
       const prevTarget = this.renderer.getRenderTarget();
       const prevCockpitVisible = this.activeCockpit.root.visible;
       const prevVisorVisible = this.helmetVisor?.root.visible ?? false;
+      const prevPlasmaVisible = this.reentryPlasma?.root
+        ? this.reentryPlasma.root.visible
+        : false;
       const prevProbeVisible = this.probeLines.visible;
       const prevShadowNeedsUpdate = this.renderer.shadowMap.needsUpdate;
       const prevWeatherVisible = this.weatherParticlesHandle
@@ -7604,6 +7612,9 @@ export class WorldRenderer {
         this.activeCockpit.root.visible = false;
         if (this.helmetVisor) {
           this.helmetVisor.root.visible = false;
+        }
+        if (this.reentryPlasma?.root) {
+          this.reentryPlasma.root.visible = false;
         }
         this.probeLines.visible = false;
         if (this.weatherParticlesHandle) {
@@ -7692,6 +7703,9 @@ export class WorldRenderer {
         this.activeCockpit.root.visible = prevCockpitVisible;
         if (this.helmetVisor) {
           this.helmetVisor.root.visible = prevVisorVisible;
+        }
+        if (this.reentryPlasma?.root) {
+          this.reentryPlasma.root.visible = prevPlasmaVisible;
         }
         this.probeLines.visible = prevProbeVisible;
         if (this.weatherParticlesHandle) {
@@ -8413,8 +8427,29 @@ export class WorldRenderer {
     this.viewportHeight = Math.max(1, height);
     this.camera.aspect = this.viewportWidth / this.viewportHeight;
     this.camera.updateProjectionMatrix();
-    if (typeof window !== 'undefined' && this.frameGovernor.setNativePixelRatio(window.devicePixelRatio)) {
-      const nextDpr = this.frameGovernor.targetPixelRatio;
+    if (
+      typeof window !== 'undefined' &&
+      typeof this.frameGovernor?.setNativePixelRatio === 'function' &&
+      this.frameGovernor.setNativePixelRatio(window.devicePixelRatio)
+    ) {
+      this.pendingResizeDpr = this.frameGovernor.targetPixelRatio;
+    }
+    this.pendingResize = true;
+  }
+
+  private applyPendingResize(): void {
+    if (!this.pendingResize) return;
+    this.pendingResize = false;
+    const pendingDpr = this.pendingResizeDpr;
+    this.pendingResizeDpr = 0;
+    const targetDpr = this.frameGovernor?.targetPixelRatio;
+    const nextDpr =
+      pendingDpr > 0
+        ? typeof targetDpr === 'number' && Number.isFinite(targetDpr) && targetDpr > 0
+          ? targetDpr
+          : pendingDpr
+        : 0;
+    if (nextDpr > 0) {
       this.renderer.setPixelRatio(nextDpr);
       this.composer?.setPixelRatio(nextDpr);
     }

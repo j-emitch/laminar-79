@@ -332,6 +332,8 @@ function computeTrialAwareLawAug(
   const prevHoldBank = ctl._holdBankRad;
   const prevSasAuth = ctl.sasAuthority;
   const res = computeFlightLawAugmentation(out, craft, alpha, qBody);
+  // createInitialControlState() seeds all three _hold* keys, so delete never fires on the live hot path;
+  // this branch preserves exact property-absence restoration for tests/r8Regressions.test.ts Variant B.
   if (hadHoldEngaged) ctl._holdEngaged = prevHoldEngaged;
   else delete ctl._holdEngaged;
   if (hadHoldPitch) ctl._holdPitchRad = prevHoldPitch;

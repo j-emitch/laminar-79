@@ -1310,7 +1310,25 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.32, 0.32, 15.6, 8), x, armillaryCenterY, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.48, 0.32, Math.PI * 0.5);
     for (let i = 0; i < 4; i++) {
       const a = i * Math.PI * 0.5 + 0.4;
-      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.0, 1.7, 6.2, 6), x + Math.cos(a) * 8.2, baseY + 3.2, z + Math.sin(a) * 8.2, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+      const px = x + Math.cos(a) * 8.2;
+      const pz = z + Math.sin(a) * 8.2;
+      // Chamfered plinth footing + fluted 12-sided tapered shaft + two-tier chamfered cap ring (0 extra DC)
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.56, 1.80, 0.72, 8), px, baseY + 0.42, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, a, 0);
+      const shaftGeo = new THREE.CylinderGeometry(0.98, 1.52, 5.10, 12, 1);
+      const sPos = shaftGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let v = 0; v < sPos.count; v++) {
+        const vx = sPos.getX(v);
+        const vz = sPos.getZ(v);
+        if (Math.hypot(vx, vz) > 0.05) {
+          const flute = 1.0 - 0.065 * Math.cos(Math.atan2(vz, vx) * 6.0);
+          sPos.setX(v, vx * flute);
+          sPos.setZ(v, vz * flute);
+        }
+      }
+      shaftGeo.computeVertexNormals();
+      addStaticPart(ctx, 'stone', shaftGeo, px, baseY + 3.25, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, a, 0);
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.24, 0.96, 0.42, 8), px, baseY + 5.92, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, a, 0);
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.12, 1.28, 0.34, 8), px, baseY + 6.26, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, a, 0);
       addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.1, 4.0, 5), x + Math.cos(a + 0.35) * 9.8, baseY + 2.2, z + Math.sin(a + 0.35) * 9.8, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.2, a, 0.18);
     }
     // Seabed coral mounds & slender kelp fronds ringing the stone terrace perimeter (0 extra DC)

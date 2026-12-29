@@ -1267,7 +1267,7 @@ export class FlightHud {
             </div>
           </div>
         </div>
-        <div id="hud-speeder-hint" style="font-size:8.5px;font-weight:700;letter-spacing:0.13em;color:rgba(214,248,244,0.86);background:rgba(7,14,20,0.56);border-radius:3px;padding:2px 8px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [7] FOOT • [6] CAM • [F3] 1P • [F2] ATLAS</div>
+        <div id="hud-speeder-hint" style="font-size:8.5px;font-weight:700;letter-spacing:0.13em;color:rgba(214,248,244,0.86);background:rgba(7,14,20,0.56);border-radius:3px;padding:2px 8px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [7] FOOT • [6] CAM • [F3] 1P</div>
       </div>
 
       <!-- On-Foot / Parkour Aerospace-Glass HUD Strip (Pure-Flow-compliant, shown strictly when mode === 'on_foot') -->
@@ -1910,7 +1910,7 @@ export class FlightHud {
       this.speederTransferEl.style.display = isTransition ? 'flex' : 'none';
       this.speederHintEl.textContent = isTransition
         ? 'TRANSFER IN PROGRESS • [6] CAM • [F3] 1P'
-        : '[O] CRAFT • [4] BOARD • [5] SAIL • [7] FOOT • [6] CAM • [F3] 1P • [F2] ATLAS';
+        : '[O] CRAFT • [4] BOARD • [5] SAIL • [7] FOOT • [6] CAM • [F3] 1P';
       if (isTransition) {
         this.resetSpeederTrickBannerDom();
       }

@@ -1656,12 +1656,28 @@ export class DiscoSynthAudio {
     const safeTime = Number.isFinite(signals.simTime) ? signals.simTime : 0;
     const safeHeadYaw = this.resolveHeadYaw(signals, acousticsCtx);
     const rhoSample = craft?.flowSample?.density;
+    const validRho = typeof rhoSample === 'number' && Number.isFinite(rhoSample);
+    const hasStaleRho = validRho && rhoSample <= 0.02;
+    const rawKarman = craft?.flight?.karmanAltitudeM;
+    const karmanAlt =
+      typeof rawKarman === 'number' && Number.isFinite(rawKarman) && rawKarman > 200
+        ? rawKarman
+        : 1200;
+    const extAlt = Number.isFinite(signals.playerAgl)
+      ? Math.max(0, signals.playerAgl!)
+      : Number.isFinite(craft?.pos?.y)
+        ? Math.max(0, craft!.pos.y)
+        : 0;
+    const exteriorHasAir = this.worldAmbienceActive && extAlt < karmanAlt * 0.75;
     const inVacuum =
       Boolean((signals as { inVacuum?: boolean }).inVacuum) ||
-      (typeof rhoSample === 'number' && Number.isFinite(rhoSample) && rhoSample <= 0.02);
+      (!exteriorHasAir && hasStaleRho);
     const ambientAir = !inVacuum;
-    const densityRatio =
-      !ambientAir || !craft ? (ambientAir ? 1 : 0) : clamp(craft.flowSample.density / 1.225, 0, 1.3);
+    const densityRatio = !ambientAir
+      ? 0
+      : !craft || !validRho || (this.worldAmbienceActive && hasStaleRho)
+        ? 1
+        : clamp(rhoSample / 1.225, 0, 1.3);
     if (!this.paused) {
       this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
       if (!this.aircraftAudioActive) {

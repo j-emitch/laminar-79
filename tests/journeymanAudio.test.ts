@@ -1526,6 +1526,101 @@ describe('JourneymanAudioEngine (D9)', () => {
 
     engine.dispose();
   });
+
+  it('21. [P2][D9] Keeps exterior world ambience alive despite stale orbital craft.flowSample.density when worldAmbienceActive is true', () => {
+    const mock = createMockAudioContext();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const synth = new DiscoSynthAudio();
+    try {
+      (globalThis as { window?: unknown }).window = {
+        AudioContext: function MockAudioContext() {
+          return mock.ctx;
+        },
+      };
+      synth.unlock();
+      synth.setWorldAmbienceActive(true);
+      synth.setAircraftAudioActive(false, true);
+
+      const internals = synth as unknown as {
+        windGain: MockAudioNode;
+        waterfallGain: MockAudioNode;
+        calderaGain: MockAudioNode;
+        volcanicGain: MockAudioNode;
+        auroraGain: MockAudioNode;
+        biomeTexGain: MockAudioNode;
+      };
+      const orbitalCraft = (density: number, posY = 1400, karmanAltitudeM = 1200) =>
+        ({
+          pos: { x: 0, y: posY, z: 0 },
+          flowSample: { density },
+          flight: { karmanAltitudeM },
+          aero: { worldVolcanicFactor: 0.8, worldAuroraFactor: 0.9 },
+        }) as unknown as NonNullable<Parameters<DiscoSynthAudio['updateWorldAmbience']>[1]>['craft'];
+
+      const groundSignals = {
+        playerAirspeed: 12,
+        simTime: 10,
+        playerAgl: 2,
+        overWater: true,
+        waterfallProximity: 0.85,
+        volcanoProximity: 0.75,
+      } as Parameters<DiscoSynthAudio['updateWorldAmbience']>[0];
+
+      // 1) Dismounted on ground (playerAgl = 2m) with stale orbital craft (density = 0, pos.y = 1400):
+      //    all exterior ambience beds must remain audible (densityRatio falls back to 1).
+      synth.updateWorldAmbience(groundSignals, { craft: orbitalCraft(0) });
+      expect(internals.windGain.gain!.value).toBeGreaterThan(0.01);
+      expect(internals.waterfallGain.gain!.value).toBeGreaterThan(0.05);
+      expect(internals.calderaGain.gain!.value).toBeGreaterThan(0.05);
+      expect(internals.volcanicGain.gain!.value).toBeGreaterThan(0.02);
+      expect(internals.auroraGain.gain!.value).toBeGreaterThan(0.01);
+      expect(internals.biomeTexGain.gain!.value).toBeGreaterThan(0.02);
+      const fallbackWind = internals.windGain.gain!.value;
+
+      // 2) Non-finite density stays audible with safe fallback (no NaN propagation).
+      synth.updateWorldAmbience(groundSignals, { craft: orbitalCraft(Number.NaN) });
+      expect(Number.isFinite(internals.windGain.gain!.value)).toBe(true);
+      expect(internals.windGain.gain!.value).toBeCloseTo(fallbackWind, 5);
+
+      // 3) Valid thin-air density (> 0.02) preserves real density scaling instead of overriding to 1.
+      synth.updateWorldAmbience(groundSignals, { craft: orbitalCraft(0.2) });
+      expect(internals.windGain.gain!.value).toBeGreaterThan(0.005);
+      expect(internals.windGain.gain!.value).toBeLessThan(fallbackWind);
+
+      // 4) Exterior altitude above 0.75 * karmanAltitudeM with zero density still mutes in exosphere/vacuum.
+      synth.updateWorldAmbience(
+        { ...groundSignals, playerAgl: 950 },
+        { craft: orbitalCraft(0, 1400, 1200) }
+      );
+      expect(internals.windGain.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(internals.waterfallGain.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(internals.calderaGain.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(internals.volcanicGain.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(internals.auroraGain.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(internals.biomeTexGain.gain!.value).toBeCloseTo(0.0001, 6);
+
+      // 5) Explicit inVacuum flag remains respected even at ground AGL.
+      synth.updateWorldAmbience(
+        { ...groundSignals, inVacuum: true } as Parameters<DiscoSynthAudio['updateWorldAmbience']>[0],
+        { craft: orbitalCraft(1.225) }
+      );
+      expect(internals.windGain.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(internals.waterfallGain.gain!.value).toBeCloseTo(0.0001, 6);
+
+      // 6) Non-exterior mode (worldAmbienceActive = false) preserves vacuum silence on density <= 0.02.
+      synth.setWorldAmbienceActive(false);
+      synth.updateWorldAmbience(groundSignals, { craft: orbitalCraft(0) });
+      expect(internals.windGain.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(internals.waterfallGain.gain!.value).toBeCloseTo(0.0001, 6);
+    } finally {
+      synth.dispose();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
 });
 
 describe('FrameGovernor.setQualityTier (D10)', () => {

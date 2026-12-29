@@ -161,7 +161,7 @@ function runCourseWithSimpleBot(course: ParkourCourse, maxTimeSec = 25) {
         wantUp ||
         st.mode === 'wall_climb' ||
         st.mode === 'ledge_mantle' ||
-        (st.grounded && climbDist <= 2.6) ||
+        (st.grounded && climbDist <= 2.6 && !lastUp) ||
         (!st.grounded && climbDist <= 3.6 && st.y < target.y - 0.35);
     } else if (action === 'wall_kick') wantUp = wantUp || (dist < 4.5 && st.mode === 'wall_run');
     else if (action === 'springboard') {

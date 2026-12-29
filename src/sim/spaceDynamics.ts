@@ -272,7 +272,7 @@ export function createReentryForcesResult(): ReentryForcesResult {
  * Strictly zeroed when `isChorus` is true, in vacuum, climbing, or below entry thresholds.
  * - Drag surge / heating / steep reentry: requires `heatFactor >= 0.15 && speed >= 95`.
  * - `STEEP` entry (`vy < -42`, or `heatFactor > 0.58 && vy < -20`): 4–6G braking surge at `heat >= 0.35 && speed >= 115`.
- * - `SHALLOW` entry (`vy > -8 && vy < 0 && speed >= 95 && heatFactor >= 0.10`): roll-bank-modulated upward skip cushion, independent of `dragSurgeAccel`, scaled down when aero normal G exceeds `1.5G`.
+ * - `SHALLOW` entry (`vy > -8 && vy < 0 && speed >= 95 && heatFactor >= 0.10`): density-compensated Apollo lifting-body skip cushion targeting `2.48 + 0.24 * heatFactor` normal G, independent of `dragSurgeAccel`, linearly bank-modulated, and damped cleanly above `2.45G` to `0` at `3.30G`.
  */
 export function computeReentryForces(
   vy: number,
@@ -341,21 +341,21 @@ export function computeReentryForces(
   const steepDragG = 4.0 + 1.85 * steepIntensity;
   const steepSkipG = 0.15 * bankLift;
 
-  // SHALLOW entry: gentle drag, restrained bank-modulated Apollo skip-rebound cushion scaled down
-  // when aero normal G (explicit or dynamic-pressure proxy) exceeds 1.5G so entry stays in 2.2–3.1G.
+  // SHALLOW entry: gentle drag with density-compensated Apollo lifting-body normal-G normalization
+  // so total felt G stays inside 2.3–3.0G across planetary atmospheric densities while preserving
+  // linear roll-bank lift modulation (wings level = 1.0, 90° bank = 0).
   const shallowDragG = 0.35 + 0.35 * safeHeat;
   const estAeroNormalG =
     aeroNormalG !== undefined && Number.isFinite(aeroNormalG)
       ? Math.max(0, aeroNormalG)
       : (0.5 * safeRho * safeSpeed * safeSpeed) / 4800;
+  const targetShallowNormalG = 2.48 + 0.24 * safeHeat;
   const shallowNormalGScale =
-    estAeroNormalG > 2.5
-      ? clamp(0.5 - (estAeroNormalG - 2.5) * 0.65, 0.0, 0.5)
-      : estAeroNormalG > 1.5
-        ? clamp(1 - (estAeroNormalG - 1.5) * 0.5, 0.5, 1.0)
-        : 1.0;
+    estAeroNormalG > 2.45
+      ? clamp(1 - (estAeroNormalG - 2.45) / 0.85, 0.0, 1.0)
+      : 1.0;
   const shallowSkipG =
-    (0.52 + 0.50 * smoothstep(55, 190, safeSpeed) * (0.5 + 0.5 * safeHeat)) *
+    clamp(targetShallowNormalG - estAeroNormalG, 0.25, 2.20) *
     bankLift *
     shallowNormalGScale;
 

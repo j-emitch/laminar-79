@@ -133,29 +133,42 @@ describe('livingEcosystems', () => {
       const aKin = geo.getAttribute('aSwimKin') as THREE.BufferAttribute;
       const aSwell = geo.getAttribute('aSwellScale') as THREE.BufferAttribute;
 
-      // Verify all 5 heroPod lagoon lanes sit in the sunlit open lagoon with depth >= 6m and unobstructed sightlines from Pelagia cockpit
+      // Verify all 6 heroPod lagoon lanes sit in the sunlit open lagoon with depth >= 6m and unobstructed sightlines
       const cam = { x: 96.5, y: 87.5, z: -45.8 };
-      for (let i = 0; i < 5; i++) {
+      const dashCam = { x: 128.4, y: 84.49, z: -222.04 };
+      let downrangeAboveDash = 0;
+      for (let i = 0; i < 6; i++) {
         const cx = aSwim.getX(i);
         const cz = aSwim.getZ(i);
         expect(cx, `heroPod[${i}] x in sunlit lagoon`).toBeGreaterThanOrEqual(95);
         expect(cx, `heroPod[${i}] x in sunlit lagoon`).toBeLessThanOrEqual(175);
-        expect(cz, `heroPod[${i}] z downrange`).toBeGreaterThanOrEqual(-345);
-        expect(cz, `heroPod[${i}] z downrange`).toBeLessThanOrEqual(-260);
+        expect(cz, `heroPod[${i}] z downrange`).toBeGreaterThanOrEqual(-435);
+        expect(cz, `heroPod[${i}] z downrange`).toBeLessThanOrEqual(-295);
         const wY = terrain.waterHeightAt(cx, cz);
         const depth = wY - terrain.heightAt(cx, cz);
         expect(depth, `heroPod[${i}] depth`).toBeGreaterThanOrEqual(6);
-        const dx = cx - cam.x;
-        const dy = wY - cam.y;
-        const dz = cz - cam.z;
-        for (let step = 1; step < 20; step++) {
-          const t = step / 20;
-          expect(
-            terrain.heightAt(cam.x + dx * t, cam.z + dz * t),
-            `heroPod[${i}] sightline clear at t=${t.toFixed(2)}`
-          ).toBeLessThan(cam.y + dy * t);
+        const elevDeg =
+          (Math.atan2(wY - dashCam.y, Math.hypot(cx - dashCam.x, cz - dashCam.z)) * 180) / Math.PI;
+        if (elevDeg >= -18.0 && elevDeg <= -8.0) {
+          downrangeAboveDash++;
+        }
+        for (const [label, c] of [
+          ['cockpit', cam],
+          ['dash', dashCam],
+        ] as const) {
+          const dx = cx - c.x;
+          const dy = wY - c.y;
+          const dz = cz - c.z;
+          for (let step = 1; step < 20; step++) {
+            const t = step / 20;
+            expect(
+              terrain.heightAt(c.x + dx * t, c.z + dz * t),
+              `heroPod[${i}] ${label} sightline clear at t=${t.toFixed(2)}`
+            ).toBeLessThan(c.y + dy * t);
+          }
         }
       }
+      expect(downrangeAboveDash, 'downrange heroPod entries above -18 deg dash cutoff').toBeGreaterThanOrEqual(5);
 
       // Verify 0/18 pods dip below depthWrite ocean swells across full body corners & wave timestamps
       const g = oceanGravity(terrain);

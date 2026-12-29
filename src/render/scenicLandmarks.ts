@@ -837,7 +837,7 @@ function createGeologicalLandmarkMaterial(
         float facetFade = 1.0 - smoothstep(420.0, 1550.0, distToCam) * 0.42;
         float facetMix = uStyle < 0.5
           ? 0.40
-          : (uStyle < 1.5 ? 0.22 : (uStyle < 2.5 ? 0.62 : (uStyle < 3.5 ? 0.44 : 0.34)));
+          : (uStyle < 1.5 ? 0.42 : (uStyle < 2.5 ? 0.62 : (uStyle < 3.5 ? 0.44 : 0.34)));
         vec3 baseN = normalize(mix(smoothN, faceN, facetMix * facetFade));
 
         vec3 triW = pow(abs(baseN), vec3(4.0));
@@ -902,17 +902,31 @@ function createGeologicalLandmarkMaterial(
           derivStrength = mix(0.28, 0.26, topSnow);
           extraGlow += vec3(0.42, 0.76, 0.96) * crystalFacet * iceBlend * pow(clamp(1.0 - max(dot(baseN, V), 0.0), 0.0, 1.0), 2.8) * 0.22;
         } else if (uStyle < 1.5) {
-          // ---- Style 1: KARST BRIDGE (Zhangjiajie Limestone Arch + Emerald Moss Crown + Wet Rock Seepage) ----
+          // ---- Style 1: KARST BRIDGE (Zhangjiajie Limestone Arch + Emerald Moss Crown + Matte Wet Seepage) ----
           float vertStreak = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.075, vWorldPos.y * 0.022));
           float strata = triFbm(vec3(warpPos.x * 0.26, warpPos.y * 1.45, warpPos.z * 0.26), triW, 0.055);
+          // 2-octave close-range (< 150m) triplanar limestone fracture breakup fading smoothly past 150m
+          float closeFade = 1.0 - smoothstep(120.0, 190.0, distToCam);
+          float closeFracA = 0.5;
+          float closeFracB = 0.5;
+          if (closeFade > 0.005) {
+            closeFracA = triCrag(vWorldPos, triW, 0.58);
+            closeFracB = triFbm(vWorldPos + vec3(7.3, -4.1, 11.7), triW, 1.24);
+          }
+          float closeFrac = clamp(closeFracA * 0.62 + closeFracB * 0.38, 0.0, 1.0);
+          float closeCrack = smoothstep(0.60, 0.94, closeFracA) * closeFade;
+          float microRough = (closeFracB - 0.5) * 0.22 * closeFade;
+
           vec3 limeDark = vec3(0.14, 0.16, 0.155);
           vec3 limeMid = vec3(0.36, 0.38, 0.35);
           vec3 limePale = vec3(0.56, 0.55, 0.48);
           vec3 karstRock = mix(limeDark, limeMid, clamp(triBase * 0.58 + strata * 0.42, 0.0, 1.0));
           karstRock = mix(karstRock, limePale, smoothstep(0.54, 0.88, triFine) * 0.38);
           karstRock *= 1.0 - crevice * 0.42;
+          karstRock *= mix(1.0, 0.78 + 0.36 * closeFrac, closeFade * 0.75);
+          karstRock *= 1.0 - closeCrack * 0.28;
 
-          // Dark wet tropical seepage streaks weeping down limestone faces & underside soffit
+          // Dark matte wet tropical seepage streaks weeping down limestone faces & underside soffit
           float wetSeep = smoothstep(0.46, 0.84, vertStreak) * (0.45 + 0.55 * (1.0 - smoothstep(-0.35, 0.35, baseN.y)));
           karstRock *= mix(1.0, 0.54, wetSeep * 0.75);
 
@@ -923,11 +937,13 @@ function createGeologicalLandmarkMaterial(
           vec3 mossCol = mix(mossDeep, mossSun, clamp(triFine * 0.6 + broadN * 0.4, 0.0, 1.0));
 
           albedo = mix(karstRock, mossCol, mossMask * 0.92);
-          roughness = mix(mix(0.76, 0.22, wetSeep), 0.88, mossMask);
-          specStrength = mix(mix(0.12, 0.52, wetSeep), 0.05, mossMask);
-          fresnelBoost = mix(0.06, 0.24, wetSeep * (1.0 - mossMask));
-          derivHeight = strata * 0.55 + triFine * 0.45;
-          derivStrength = mix(0.22, 0.08, mossMask);
+          float wetRough = clamp(mix(0.46, 0.60, closeFracB) + microRough * 0.35, 0.46, 0.60);
+          float dryRough = clamp(0.76 + microRough, 0.66, 0.90);
+          roughness = mix(mix(dryRough, wetRough, wetSeep), 0.88, mossMask);
+          specStrength = mix(mix(0.12, 0.22, wetSeep), 0.05, mossMask);
+          fresnelBoost = mix(0.06, 0.12, wetSeep * (1.0 - mossMask));
+          derivHeight = strata * 0.55 + triFine * 0.45 + (closeFrac - 0.5) * 0.55 * closeFade - closeCrack * 0.26;
+          derivStrength = mix(0.30, 0.08, mossMask);
         } else if (uStyle < 2.5) {
           // ---- Style 2: SEA ARCH (Hexagonal Columnar Volcanic Basalt + +8m Glossy Wet Tidal Spray + Lagoon Bounce + Lichen) ----
           vec2 hexCoord = vWorldPos.xz * 0.34 + vec2((broadN - 0.5) * 0.55, (0.5 - broadN) * 0.48);

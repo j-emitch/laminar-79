@@ -2088,6 +2088,7 @@ describe('WorldRenderer HC2 Integration', () => {
     const builtWisps = wispHost.ridgeWispsMesh as THREE.InstancedMesh;
     expect(builtWisps.count).toBe(180);
     expect(builtWisps.geometry.attributes.position.count / 3).toBe(8);
+    expect(wispHost.encounterDisposables as unknown[]).toContain(builtWisps);
 
     // 5. Rival control surfaces driven from enemy.controls (zero when decohered) & weathering isolated from player scorchGlow
     const rivalRig = makeHC2RendererRig('ULTRA');
@@ -2457,7 +2458,7 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.cockpitRoot.visible).toBe(true);
   });
 
-  it('R8-B: aligns mirror plasma veil (0.32..0.78, max 0.78) with freeze threshold (0.42) and forwards vhfBlackoutActive', () => {
+  it('R8-B / Wave 11A [D8]: aligns mirror plasma peripheral rim veil (0.32..0.78, max 0.28) with freeze threshold (0.42) and forwards vhfBlackoutActive', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
     const setVhfSpy = vi.fn();
@@ -2473,8 +2474,8 @@ describe('WorldRenderer HC2 Integration', () => {
     rig.cockpitRoot.add(mirrorGlass);
     (WorldRenderer.prototype as unknown as { attachMirrorPlasmaVeil: (r: THREE.Group) => void })
       .attachMirrorPlasmaVeil.call(rig.raw, rig.cockpitRoot);
-    expect(mirrorMat.fragmentShader).toContain('0.42 + 0.24 * (1.0 - edgeMask) + 0.12 * wave');
-    expect(mirrorMat.fragmentShader).toContain('clamp(veilMix, 0.0, 0.78)');
+    expect(mirrorMat.fragmentShader).toContain('uReentryVeil * 0.28 * (1.0 - edgeMask) * (0.75 + 0.25 * wave)');
+    expect(mirrorMat.fragmentShader).toContain('clamp(veilMix, 0.0, 0.28)');
 
     const spaceTelSpy = vi.spyOn(sim, 'getSpaceDynamicsTelemetry').mockReturnValue({
       maxQ: { normalizedLoad: 0, structuralRumble: 0, condensationCollar: 0, overstressed: false },
@@ -3071,5 +3072,187 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(samplePose('none', 5.49)).toBe('jogging');
     expect(samplePose('none', 5.5)).toBe('sprinting');
     expect(samplePose('none', 6.2)).toBe('sprinting');
+  });
+
+  it('Wave 11A [D8]: hides reentryPlasma.root during mirrorRT pass and restores visibility in finally (including throw & null guard)', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const plasmaRoot = (rig.raw.reentryPlasma as ReentryPlasmaVisual).root;
+    rig.raw.shadowForceRefresh = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.cockpitSunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+
+    // 1. prevPlasmaVisible = true -> hidden inside mirrorRT, restored to true after
+    player.aero.reentryHeatFactor = 0.25;
+    let visDuringMirror: boolean | undefined;
+    rig.rendererRender.mockImplementation(() => {
+      if ((rig.raw.renderer as { getRenderTarget: () => unknown }).getRenderTarget() === rig.raw.mirrorRT) {
+        visDuringMirror = plasmaRoot.visible;
+      }
+    });
+    const origPlasmaUpdate = (rig.raw.reentryPlasma as ReentryPlasmaVisual).update.bind(rig.raw.reentryPlasma);
+    vi.spyOn(rig.raw.reentryPlasma as ReentryPlasmaVisual, 'update').mockImplementation((input) => {
+      origPlasmaUpdate(input);
+      plasmaRoot.visible = true;
+    });
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(visDuringMirror).toBe(false);
+    expect(plasmaRoot.visible).toBe(true);
+
+    // 2. prevPlasmaVisible = false -> stays false after mirrorRT
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    visDuringMirror = undefined;
+    vi.spyOn(rig.raw.reentryPlasma as ReentryPlasmaVisual, 'update').mockImplementation(() => {
+      plasmaRoot.visible = false;
+    });
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(visDuringMirror).toBe(false);
+    expect(plasmaRoot.visible).toBe(false);
+
+    // 3. Restores visibility even if mirrorRT renderer.render throws
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    vi.spyOn(rig.raw.reentryPlasma as ReentryPlasmaVisual, 'update').mockImplementation(() => {
+      plasmaRoot.visible = true;
+    });
+    rig.rendererRender.mockImplementation(() => {
+      if ((rig.raw.renderer as { getRenderTarget: () => unknown }).getRenderTarget() === rig.raw.mirrorRT) {
+        visDuringMirror = plasmaRoot.visible;
+        throw new Error('mirror pass boom');
+      }
+    });
+    expect(() => WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT)).toThrow('mirror pass boom');
+    expect(visDuringMirror).toBe(false);
+    expect(plasmaRoot.visible).toBe(true);
+
+    // 4. Null reentryPlasma is safely guarded
+    rig.raw.reentryPlasma = null;
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    rig.rendererRender.mockImplementation(() => {});
+    expect(() => WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT)).not.toThrow();
+  });
+
+  it('Wave 11A [D10]: disposeEncounterResources disposes InstancedMesh instanceMatrix buffers without double-disposing geometry or material', () => {
+    const geo = new THREE.OctahedronGeometry(0.5, 0);
+    const mat = new THREE.ShaderMaterial();
+    const wisps = new THREE.InstancedMesh(geo, mat, 4);
+    const diamonds = new THREE.InstancedMesh(geo, mat, 4);
+    const geoDispose = vi.spyOn(geo, 'dispose');
+    const matDispose = vi.spyOn(mat, 'dispose');
+    const wispsDispose = vi.spyOn(wisps, 'dispose');
+    const diamondsDispose = vi.spyOn(diamonds, 'dispose');
+
+    const host: Record<string, unknown> = {
+      encounterDisposables: [geo, mat, wisps, geo, mat, diamonds, wisps, diamonds],
+    };
+    (WorldRenderer.prototype as unknown as { disposeEncounterResources: () => void })
+      .disposeEncounterResources.call(host);
+
+    expect(wispsDispose).toHaveBeenCalledTimes(1);
+    expect(diamondsDispose).toHaveBeenCalledTimes(1);
+    expect(geoDispose).toHaveBeenCalledTimes(1);
+    expect(matDispose).toHaveBeenCalledTimes(1);
+    expect(host.encounterDisposables).toEqual([]);
+  });
+
+  it('Wave 11A [D3+D10]: defers resize() GPU buffer reallocation to top of render() without clearing canvas while paused', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const rendererMock = rig.raw.renderer as {
+      getPixelRatio: () => number;
+      setPixelRatio: ReturnType<typeof vi.fn>;
+      setSize: ReturnType<typeof vi.fn>;
+    };
+    let activeDpr = 1;
+    rendererMock.getPixelRatio = () => activeDpr;
+    rendererMock.setPixelRatio.mockImplementation((dpr: number) => {
+      activeDpr = dpr;
+    });
+    const composerMock = {
+      render: rig.composerRender,
+      setPixelRatio: vi.fn(),
+      setSize: vi.fn(),
+      reset: vi.fn(),
+      passes: [],
+      dispose: vi.fn(),
+    };
+    const bloomMock = { strength: 0.24, enabled: true, setSize: vi.fn() };
+    rig.raw.composer = composerMock;
+    rig.raw.bloomPass = bloomMock;
+    const setNativeDpr = vi.fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
+    Object.assign(rig.frameGovernor, { setNativePixelRatio: setNativeDpr, shadowRefreshEveryNFrames: 4 });
+    rig.raw.shadowForceRefresh = false;
+    rig.raw.shadowFrameCounter = 0;
+    rig.raw.mirrorHasRendered = true;
+    rig.raw.mirrorFrameCounter = 1;
+    rig.raw.lastShadowKind = 'cockpit';
+    rig.raw.lastRtSlot = 'planarReflRT';
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.cockpitSunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.sunLight.shadow.needsUpdate = false;
+
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      value: { devicePixelRatio: 2 },
+      configurable: true,
+    });
+    try {
+      const updateProjSpy = vi.spyOn(rig.camera, 'updateProjectionMatrix');
+      rig.frameGovernor.targetPixelRatio = 2;
+
+      // First resize detects DPR change (true) -> updates camera immediately, defers all GPU setSize/setPixelRatio
+      rig.wr.resize(1600, 900);
+      expect(rig.raw.viewportWidth).toBe(1600);
+      expect(rig.raw.viewportHeight).toBe(900);
+      expect(rig.camera.aspect).toBeCloseTo(1600 / 900, 6);
+      expect(updateProjSpy).toHaveBeenCalledTimes(1);
+      expect(setNativeDpr).toHaveBeenCalledWith(2);
+      expect(rendererMock.setPixelRatio).not.toHaveBeenCalled();
+      expect(rendererMock.setSize).not.toHaveBeenCalled();
+      expect(composerMock.setPixelRatio).not.toHaveBeenCalled();
+      expect(composerMock.setSize).not.toHaveBeenCalled();
+      expect(bloomMock.setSize).not.toHaveBeenCalled();
+      expect(rig.raw.shadowForceRefresh).toBe(false);
+
+      // Second resize with no DPR change (false) preserves pending DPR change and updates dimensions
+      rig.wr.resize(1440, 810);
+      rig.frameGovernor.targetPixelRatio = 1.5;
+      expect(rendererMock.setSize).not.toHaveBeenCalled();
+
+      // Next render() applies deferred DPR (using latest targetPixelRatio) and sizes once before drawing
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+      expect(rendererMock.setPixelRatio).toHaveBeenCalledWith(1.5);
+      expect(composerMock.setPixelRatio).toHaveBeenCalledWith(1.5);
+      expect(rendererMock.setSize).toHaveBeenCalledWith(1440, 810);
+      expect(composerMock.setSize).toHaveBeenCalledWith(1440, 810);
+      expect(bloomMock.setSize).toHaveBeenCalledWith(2160, 1215);
+      expect(rendererMock.setSize.mock.invocationCallOrder[0]).toBeLessThan(
+        rig.composerRender.mock.invocationCallOrder[0]
+      );
+      expect(rig.sunLight.shadow.needsUpdate).toBe(true);
+
+      // Subsequent render() does not re-apply resize
+      rendererMock.setPixelRatio.mockClear();
+      rendererMock.setSize.mockClear();
+      composerMock.setPixelRatio.mockClear();
+      composerMock.setSize.mockClear();
+      bloomMock.setSize.mockClear();
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+      expect(rendererMock.setPixelRatio).not.toHaveBeenCalled();
+      expect(rendererMock.setSize).not.toHaveBeenCalled();
+      expect(composerMock.setPixelRatio).not.toHaveBeenCalled();
+      expect(composerMock.setSize).not.toHaveBeenCalled();
+      expect(bloomMock.setSize).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: origWindow,
+        configurable: true,
+      });
+    }
   });
 });

@@ -551,6 +551,15 @@ export class FluidSimEngine {
     dirX: number;
     dirZ: number;
   } = { pieceId: '', theta: 0, dirX: 0, dirZ: 0 };
+  private readonly _wallRunPlaneScratch = {
+    active: false,
+    normalX: 0,
+    normalZ: 0,
+    dirX: 0,
+    dirZ: 0,
+    faceX: 0,
+    faceZ: 0,
+  };
   private readonly _toolInput: JourneymanToolInput = {
     requestedTool: null,
     cycleNext: false,
@@ -1863,6 +1872,10 @@ export class FluidSimEngine {
     return this.onFootState;
   }
 
+  public getOnFootEvents(): Readonly<OnFootStepEvents> {
+    return this._onFootEvents;
+  }
+
   public getParkourCourse(): ParkourCourse | null {
     return this.parkourCourse;
   }
@@ -1877,6 +1890,37 @@ export class FluidSimEngine {
     v.dirX = po.activeVineDirX;
     v.dirZ = po.activeVineDirZ;
     return v;
+  }
+
+  public getWallRunPlane(): Readonly<{
+    active: boolean;
+    normalX: number;
+    normalZ: number;
+    dirX: number;
+    dirZ: number;
+    faceX: number;
+    faceZ: number;
+  }> {
+    const out = this._wallRunPlaneScratch;
+    if (this.vehicleMode !== 'on_foot' || this.onFootState.wallRunSide === 0 || !this._prevUsedParkour) {
+      out.active = false;
+      out.normalX = 0;
+      out.normalZ = 0;
+      out.dirX = 0;
+      out.dirZ = 0;
+      out.faceX = 0;
+      out.faceZ = 0;
+      return out;
+    }
+    const po = this._parkourOut;
+    out.active = true;
+    out.normalX = po.wallNormalX;
+    out.normalZ = po.wallNormalZ;
+    out.dirX = po.wallDirX;
+    out.dirZ = po.wallDirZ;
+    out.faceX = po.wallFaceX;
+    out.faceZ = po.wallFaceZ;
+    return out;
   }
 
   public getSecretApproachPieces(): readonly ResolvedParkourPiece[] {
@@ -1935,6 +1979,12 @@ export class FluidSimEngine {
 
   public getParkedCraftPos(): Readonly<Vec3> {
     return this._parkedCraftPos;
+  }
+
+  public getParkedCraftExclusionRadius(): number {
+    if (!this._craftParked) return 0;
+    const tier = this.getPlayer()?.tier;
+    return tier === 'stardust' || tier === 'chronos_dart' ? 4.2 : 3.9;
   }
 
   /**
@@ -2049,21 +2099,16 @@ export class FluidSimEngine {
       const isShallowAuto = isShallowHeat && !hasExplicitDir;
       // Decouple visual Mach readout from injecting supersonic q into dense 900 m air:
       // STEEP uses 162 m/s (<= 165 m/s so chronos_dart/velvet_saucer/stardust stay strictly inside 4.0-5.8G with -58 m/s descent),
-      // SHALLOW caps at 115 m/s (exact full speedRamp = 1.0 threshold) when speedDir is explicit and otherwise solves wind-/density-compensated q_ref = 8300 Pa with vy = -4.5 m/s,
+      // SHALLOW caps at 115 m/s (exact full speedRamp = 1.0 threshold) with vy = -4.5 m/s and exercises real density-compensated computeReentryForces(),
       // near-sonic low-heat collar tests (heat <= 0.01, M in [0.90, 1.25]) allow real supersonic speed up to 360 m/s,
       // and other regimes keep 155 m/s.
       const speedCap = isSteepAuto ? 162 : isShallowHeat ? 115 : 155;
-      let targetSpeed =
+      const targetSpeed =
         (opts.heatFactor ?? 0) <= 0.01 && mach >= 0.90 && mach <= 1.25
           ? Math.min(rawTargetSpeed, 360)
           : mach >= 1.0
             ? speedCap
             : Math.min(rawTargetSpeed, speedCap);
-      let velX = 0;
-      let velY = 0;
-      let velZ = 0;
-      let initAirspeed = targetSpeed;
-      let usedCompensatedShallow = false;
       if (hasExplicitDir) {
         const sLen = Math.hypot(sd!.x, sd!.y, sd!.z);
         if (sLen > 1e-4) {
@@ -2085,54 +2130,7 @@ export class FluidSimEngine {
           dy = fy / fLen;
           dz = fz / fLen;
         }
-        if (isShallowAuto && mach >= 1.0) {
-          // Sample local flow & density after karmanFraction placement so all 8 worlds enter
-          // SHALLOW at uniform wind-relative dynamic pressure (~2.36–2.89G across f1..f6) with vy = -4.5.
-          const horizLen = Math.hypot(dx, dz);
-          const hx = horizLen > 1e-4 ? dx / horizLen : 0;
-          const hz = horizLen > 1e-4 ? dz / horizLen : -1;
-          const localFlow = this.flowField.sample(
-            player.pos,
-            this.simTime,
-            player.id,
-            this.terrain,
-            this.gravity,
-            this.climate
-          );
-          const space = player.flight?.expedition
-            ? spaceBlendForWorld(player.pos.y, this.atmoProfile)
-            : 0;
-          if (space > 0) thinAtmosphere(localFlow, space);
-          const SHALLOW_TEST_REF_Q_PA = 8300;
-          const safeRho = Math.max(0.05, localFlow.density);
-          const targetVair = Math.sqrt((2 * SHALLOW_TEST_REF_Q_PA) / safeRho);
-          const vy0 = -4.5;
-          const wx = localFlow.velocity.x;
-          const wy = localFlow.velocity.y;
-          const wz = localFlow.velocity.z;
-          const hDotW = hx * wx + hz * wz;
-          const crossSq = Math.max(0, wx * wx + wz * wz - hDotW * hDotW);
-          const vertSq = (vy0 - wy) * (vy0 - wy);
-          const disc = Math.max(0, targetVair * targetVair - vertSq - crossSq);
-          const vh = clamp(hDotW + Math.sqrt(disc), 96, 220);
-          velX = hx * vh;
-          velY = vy0;
-          velZ = hz * vh;
-          targetSpeed = Math.hypot(velX, velY, velZ);
-          const ax = velX - wx;
-          const ay = velY - wy;
-          const az = velZ - wz;
-          const aLen = Math.hypot(ax, ay, az);
-          if (aLen > 1e-4) {
-            dx = ax / aLen;
-            dy = ay / aLen;
-            dz = az / aLen;
-            initAirspeed = aLen;
-          } else {
-            initAirspeed = targetSpeed;
-          }
-          usedCompensatedShallow = true;
-        } else if (
+        if (
           hasHeat &&
           opts.heatFactor! >= 0.15 &&
           (isShallowAuto || dy > -0.04 || (opts.heatFactor! <= 0.58 && dy * targetSpeed < -38))
@@ -2141,7 +2139,8 @@ export class FluidSimEngine {
           // and level out a previously steep dive when switching back down to OPTIMAL/SHALLOW heat.
           const targetVy = opts.heatFactor! > 0.58 ? -58 : isShallowAuto ? -4.5 : -14;
           const minDy = opts.heatFactor! > 0.58 ? -0.45 : -0.35;
-          const desiredDy = clamp(targetVy / Math.max(60, targetSpeed), minDy, -0.04);
+          const maxDy = isShallowAuto ? -0.03 : -0.04;
+          const desiredDy = clamp(targetVy / Math.max(60, targetSpeed), minDy, maxDy);
           const horizScale = Math.sqrt(Math.max(1e-4, 1 - desiredDy * desiredDy));
           const horizLen = Math.hypot(dx, dz);
           if (horizLen > 1e-4) {
@@ -2154,7 +2153,7 @@ export class FluidSimEngine {
           dy = desiredDy;
         }
       }
-      // Align nose pitch/yaw to the velocity vector (or air-relative vector for compensated SHALLOW) to avoid stale alpha/beta spikes.
+      // Align nose pitch/yaw to the velocity vector to avoid stale alpha/beta spikes.
       const yawRad = Math.atan2(-dx, -dz);
       const pitchRad = Math.atan2(dy, Math.hypot(dx, dz));
       const alignedQuat = qMul(
@@ -2166,17 +2165,10 @@ export class FluidSimEngine {
       player.omega.x = 0;
       player.omega.y = 0;
       player.omega.z = 0;
-      if (usedCompensatedShallow) {
-        player.vel.x = velX;
-        player.vel.y = velY;
-        player.vel.z = velZ;
-        player.aero.airspeed = initAirspeed;
-      } else {
-        player.vel.x = dx * targetSpeed;
-        player.vel.y = dy * targetSpeed;
-        player.vel.z = dz * targetSpeed;
-        player.aero.airspeed = targetSpeed;
-      }
+      player.vel.x = dx * targetSpeed;
+      player.vel.y = dy * targetSpeed;
+      player.vel.z = dz * targetSpeed;
+      player.aero.airspeed = targetSpeed;
     }
     if (typeof opts.vhfBlackout === 'boolean') {
       this._reentryTestHasVhf = true;
@@ -2558,6 +2550,9 @@ export class FluidSimEngine {
       player.aero.downwashSpeedMs = 0;
       player.aero.condensationIntensity = 0;
       player.aero.airspeed = 0;
+      if (player.flowSample) {
+        player.flowSample.density = Math.max(0.5, this.gravity.system.seaLevelDensity ?? 1.225);
+      }
     }
   }
 
@@ -3831,6 +3826,50 @@ export class FluidSimEngine {
       ps.activePieceKind = '';
       ps.wallSideSign = 0;
       ps.lastVerb = 'none';
+    }
+
+    // Enforce horizontal exclusion cylinder around parked craft hull (3.9m/4.2m < 6.8m repair reach).
+    // Skip during boarding/mounted (not in stepOnFootMode), active parkour wall_run/vault/vine_swing locks,
+    // or when outside the craft hull vertical band so overhead jumps/swings are unblocked.
+    if (
+      this._craftParked &&
+      ps.mode !== 'wall_run' &&
+      ps.mode !== 'vault' &&
+      ps.mode !== 'vine_swing'
+    ) {
+      const cp = this._parkedCraftPos;
+      if (ofs.pos.y <= cp.y + 3.2 && ofs.pos.y >= cp.y - 2.0) {
+        const exclR = this.getParkedCraftExclusionRadius();
+        if (exclR > 0) {
+          const dx = ofs.pos.x - cp.x;
+          const dz = ofs.pos.z - cp.z;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < exclR * exclR) {
+            let nx: number;
+            let nz: number;
+            if (distSq > 1e-8) {
+              const invD = 1 / Math.sqrt(distSq);
+              nx = dx * invD;
+              nz = dz * invD;
+            } else {
+              // Deterministic outward push along craft starboard (+right) when centered on hull.
+              nx = Math.cos(this._parkedCraftYaw);
+              nz = -Math.sin(this._parkedCraftYaw);
+            }
+            ofs.pos.x = cp.x + nx * exclR;
+            ofs.pos.z = cp.z + nz * exclR;
+            const vn = ofs.vel.x * nx + ofs.vel.z * nz;
+            if (vn < 0) {
+              ofs.vel.x -= vn * nx;
+              ofs.vel.z -= vn * nz;
+            }
+            ps.x = ofs.pos.x;
+            ps.z = ofs.pos.z;
+            ps.vx = ofs.vel.x;
+            ps.vz = ofs.vel.z;
+          }
+        }
+      }
     }
 
     // Unified x1..x5 Flow Chain update across parkour verbs

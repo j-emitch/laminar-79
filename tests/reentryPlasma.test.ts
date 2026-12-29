@@ -377,9 +377,21 @@ describe('ReentryPlasmaVisual', () => {
 
     expect(REENTRY_INNER_SHELL_FRAG).toContain('length(vViewPos.xy) / max(length(vViewPos), 1e-4)');
     expect(REENTRY_INNER_SHELL_FRAG).toContain('smoothstep(0.28, 0.72, offAxis)');
+    expect(REENTRY_INNER_SHELL_FRAG).toContain('smoothstep(0.18, 0.28, offAxis)');
+    expect(REENTRY_INNER_SHELL_FRAG).toContain('plasmaFbm');
+    expect(REENTRY_INNER_SHELL_FRAG).toContain('2.85');
+    expect(REENTRY_INNER_SHELL_FRAG).toContain('clamp(alpha, 0.0, 0.70)');
+    expect(REENTRY_INNER_SHELL_FRAG).not.toContain('37.69911');
+    expect(REENTRY_INNER_SHELL_FRAG).not.toContain('62.83185');
     expect(REENTRY_OUTER_SHELL_FRAG).toContain('length(vViewPos.xy) / max(length(vViewPos), 1e-4)');
     expect(REENTRY_OUTER_SHELL_FRAG).toContain('smoothstep(0.26, 0.70, offAxis)');
+    expect(REENTRY_OUTER_SHELL_FRAG).toContain('smoothstep(0.17, 0.26, offAxis)');
     expect(REENTRY_OUTER_SHELL_FRAG).toContain('smoothstep(0.04, 0.24, vUv.y + uBlackout * 0.14)');
+    expect(REENTRY_OUTER_SHELL_FRAG).toContain('sheathFbm');
+    expect(REENTRY_OUTER_SHELL_FRAG).toContain('2.90');
+    expect(REENTRY_OUTER_SHELL_FRAG).toContain('clamp(alpha, 0.0, 0.54)');
+    expect(REENTRY_OUTER_SHELL_FRAG).not.toContain('37.69911');
+    expect(REENTRY_OUTER_SHELL_FRAG).not.toContain('62.83185');
 
     visual.dispose();
   });

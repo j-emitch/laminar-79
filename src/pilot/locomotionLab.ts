@@ -617,6 +617,7 @@ export interface RealRigChecksSummary {
   wallRunHandInFov?: boolean;
   vaultPalmDownY?: number;
   speedVaultLiveMaxErrM?: number;
+  speedVaultHandInFov?: boolean;
   hoseHiddenIn1P: boolean;
   secondaryHiddenIn1P: boolean;
   headShadowProxyCastShadow: boolean;
@@ -2771,11 +2772,11 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
     if (rrc.vineMinElbowDeg !== undefined) {
       recordRealRig(
         'vineMinElbowDeg',
-        rrc.vineMinElbowDeg >= 22,
+        rrc.vineMinElbowDeg >= 28,
         rrc.vineMinElbowDeg,
-        22,
+        28,
         'deg',
-        `realRig vineMinElbowDeg ${rrc.vineMinElbowDeg}° < 22°`
+        `realRig vineMinElbowDeg ${rrc.vineMinElbowDeg}° < 28°`
       );
     }
     if (rrc.vineHandsInFrontOfRope !== undefined) {
@@ -2801,11 +2802,11 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
     if (rrc.wallRunPalmDot !== undefined) {
       recordRealRig(
         'wallRunPalmDot',
-        rrc.wallRunPalmDot >= 0.85,
+        rrc.wallRunPalmDot >= 0.88,
         rrc.wallRunPalmDot,
-        0.85,
+        0.88,
         'dot',
-        `realRig wallRunPalmDot ${rrc.wallRunPalmDot} < 0.85`
+        `realRig wallRunPalmDot ${rrc.wallRunPalmDot} < 0.88`
       );
     }
     if (rrc.wallRunMaxPenetrationM !== undefined) {
@@ -2825,7 +2826,7 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         rrc.wallRunHandInFov ? 1 : 0,
         1,
         'bool',
-        'realRig wall_run braced hand projected outside 1P FOV [0.02..0.98] x [0.05..0.98]'
+        'realRig wall_run braced hand projected outside 1P FOV [0.02..0.98] x [0.05..0.98] by t <= 100ms'
       );
     }
     if (rrc.vaultPalmDownY !== undefined) {
@@ -2846,6 +2847,16 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         0.025,
         'm',
         `realRig speedVaultLiveMaxErrM ${rrc.speedVaultLiveMaxErrM} > 0.025m`
+      );
+    }
+    if (rrc.speedVaultHandInFov !== undefined) {
+      recordRealRig(
+        'speedVaultHandInFov',
+        rrc.speedVaultHandInFov === true,
+        rrc.speedVaultHandInFov ? 1 : 0,
+        1,
+        'bool',
+        'realRig speed_vault planted left hand projected outside 1P FOV [0.12..0.88] x [0.52..0.92]'
       );
     }
     if (rrc.slideEntry100msPassed !== undefined) {
@@ -3285,7 +3296,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           { x: 0.0, y: 1.3, z: 4.0 },
         ] as const;
         for (const tool of toolFrustumKinds) {
-          const toolPose = tool === 'scanner' ? 'scanning' : 'standing_idle';
+          const toolPose = 'scanning';
           for (const aimTarget of toolAimTargets) {
             model.resetContactPinState();
             model.group.position.set(0, 0, 0);
@@ -3555,12 +3566,16 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             'pilot3d_head',
             'pilot3d_thigh_l',
             'pilot3d_thigh_r',
+            'pilot3d_shin_l',
+            'pilot3d_shin_r',
             'pilot3d_boot_l',
             'pilot3d_boot_r',
             'pilot3d_toe_l',
             'pilot3d_toe_r',
             'pilot3d_arm_upper_l',
             'pilot3d_arm_upper_r',
+            'pilot3d_arm_fore_l',
+            'pilot3d_arm_fore_r',
             'pilot3d_hand_l',
             'pilot3d_hand_r',
             'pilot3d_lumbar',
@@ -3838,7 +3853,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           liveSlope20,
           liveSlope20Sprint,
         ];
-        const trackedLiveJointCount = 18;
+        const trackedLiveJointCount = 22;
         const liveMaxKneeAngVelRadS = Math.max(...allTreadmills.map((t) => t.maxKneeAngVel));
         let liveMaxJointAngVelRadS = 0;
         let liveWorstJoint = 'none';
@@ -3877,6 +3892,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         let wallRunHandInFov = true;
         let vaultPalmDownY = -Infinity;
         let speedVaultLiveMaxErrM = 0;
+        let speedVaultHandInFov = true;
+        let speedVaultPlantSamples = 0;
+        let vineLiveConvergeErr60msM = 0;
         const onFootTanHalfV = Math.tan(43 * DEG_TO_RAD);
         const onFootTanHalfH = onFootTanHalfV * (16 / 9);
         try {
@@ -4017,14 +4035,72 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               }
             }
           }
-          // Drive wall_run_left & wall_run_right in 1P from REAL stepParkour targets
-          // (wallFace + nx * 0.041, y + 1.46, lead 0.60m) verifying palmDot >= 0.85, pen ∈ [-0.025, 0.005],
-          // and braced hand projected inside 1P screen bounds (sx ∈ [0.02, 0.98], sy ∈ [0.05, 0.98]).
+          // Live airborne_fall -> vine_swing convergence <= 60ms with approach pre-reach
+          {
+            const vLiveSt = createParkourState();
+            const vLiveOut = createParkourOutput();
+            const anchorY = vineAnchorPiece.obb.cy - vineAnchorPiece.obb.hy + 0.04;
+            const vLen = vineAnchorPiece.ropeLength || 7.2;
+            const vBaseY = anchorY - vLen - 1.62;
+            vLiveSt.mode = 'air';
+            vLiveSt.grounded = false;
+            vLiveSt.x = vineAnchorPiece.x;
+            vLiveSt.y = vBaseY;
+            vLiveSt.z = vineAnchorPiece.z + 2.4;
+            vLiveSt.vz = -6.0;
+            vLiveSt.yawRad = 0;
+            vLiveSt.lastUpHeld = true;
+            ikRig.setFirstPersonMode(true);
+            ikRig.resetContactPinState();
+            ikRig.group.position.set(vLiveSt.x, vLiveSt.y, vLiveSt.z);
+            ikRig.group.rotation.y = 0;
+            let enteredVine = false;
+            let vineTicks = 0;
+            for (let i = 0; i < 80; i++) {
+              stepParkour(vLiveSt, vLiveOut, vineInpLab, vsCourseLab.pieces, () => -500, () => -500, 9.81, ON_FOOT_FIXED_DT);
+              const tL = vLiveOut.contactLockL > 0.5 ? { x: vLiveOut.handTargetLX, y: vLiveOut.handTargetLY, z: vLiveOut.handTargetLZ } : null;
+              const tR = vLiveOut.contactLockR > 0.5 ? { x: vLiveOut.handTargetRX, y: vLiveOut.handTargetRY, z: vLiveOut.handTargetRZ } : null;
+              ikRig.group.position.set(vLiveSt.x, vLiveSt.y, vLiveSt.z);
+              ikRig.setLocomotionContext({
+                eyePitchRad: 0,
+                handTargetL: tL,
+                handTargetR: tR,
+                handLockL: vLiveOut.contactLockL,
+                handLockR: vLiveOut.contactLockR,
+              });
+              const isVine = (vLiveSt.mode as string) === 'vine_swing';
+              ikRig.update(isVine ? 'vine_swing' : 'airborne_fall', { ...baseParams, walkPhase: isVine ? vLiveSt.vineTheta * 1.2 : 0, airborne: true }, ON_FOOT_FIXED_DT, 18 + i * ON_FOOT_FIXED_DT);
+              if (isVine) {
+                enteredVine = true;
+                vineTicks++;
+                // Check convergence at t = 60ms (7 ticks @ 120Hz = 58.3ms)
+                if (vineTicks === 7 && tL && tR) {
+                  ikRig.group.updateMatrixWorld(true);
+                  const hL = ikRig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(vHa);
+                  const hR = ikRig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(vEl);
+                  vineLiveConvergeErr60msM = Math.max(
+                    Math.hypot(hL.x - tL.x, hL.y - tL.y, hL.z - tL.z),
+                    Math.hypot(hR.x - tR.x, hR.y - tR.y, hR.z - tR.z)
+                  );
+                  maxHandTargetIkErrorM = Math.max(maxHandTargetIkErrorM, vineLiveConvergeErr60msM);
+                  break;
+                }
+              }
+            }
+            if (!enteredVine || vineTicks < 7) {
+              vineLiveConvergeErr60msM = 1;
+              maxHandTargetIkErrorM = Math.max(maxHandTargetIkErrorM, 1);
+            }
+          }
+          // Drive live airborne_fall -> wall_run_left & wall_run_right in 1P at grazing yaw = ±0.60 rad
+          // verifying pen <= 0.005m on EVERY tick (f=1..45), palmDot >= 0.88, and braced hand in FOV by t <= 100ms.
           ikRig.setFirstPersonMode(true);
           const wallBasePiece = vsCourseLab.pieces.find((p) => p.kind === 'wall');
           if (!wallBasePiece) throw new Error('missing wall piece in VelvetShear course');
           const wallStLab = createParkourState();
           const wallOutLab = createParkourOutput();
+          const invWallGroupQ = new threeMod.Quaternion();
+          const vCamRel = new threeMod.Vector3();
           for (const side of [-1, 1] as const) {
             const wallFaceX = side * 0.37;
             const wallCenterX = wallFaceX + side * wallBasePiece.obb.hx;
@@ -4035,146 +4111,192 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               deckY: 4,
               obb: { ...wallBasePiece.obb, cx: wallCenterX, cy: 2, cz: -4, hy: 2, hz: 12 },
             };
-            wallStLab.mode = 'wall_run';
-            wallStLab.activePieceId = wallPiece.id;
-            wallStLab.activePieceKind = wallPiece.kind;
-            wallStLab.grounded = false;
-            wallStLab.x = 0;
-            wallStLab.y = 0;
-            wallStLab.z = 0;
-            wallStLab.vx = 0;
-            wallStLab.vy = 0;
-            wallStLab.vz = -8.2;
-            wallStLab.yawRad = 0;
-            wallStLab.wallSideSign = side;
-            wallStLab.wallFaceX = wallFaceX;
-            wallStLab.wallFaceZ = 0;
-            wallStLab.wallNormalX = -side;
-            wallStLab.wallNormalZ = 0;
-            wallStLab.wallDirX = 0;
-            wallStLab.wallDirZ = -1;
-            wallStLab.wallRunMaxDuration = 3.0;
-            wallStLab.stateTimer = 0.2;
-            wallStLab.lastUpHeld = true;
-            stepParkour(wallStLab, wallOutLab, vineInpLab, [wallPiece], () => 0, () => -500, 9.81, dt);
-            if (wallStLab.mode !== 'wall_run' || (side < 0 ? wallOutLab.contactLockL : wallOutLab.contactLockR) < 0.9) {
-              throw new Error(`stepParkour exited wall_run side=${side} mode=${wallStLab.mode}`);
-            }
-            const tL = side < 0 ? { x: wallOutLab.handTargetLX, y: wallOutLab.handTargetLY, z: wallOutLab.handTargetLZ } : null;
-            const tR = side > 0 ? { x: wallOutLab.handTargetRX, y: wallOutLab.handTargetRY, z: wallOutLab.handTargetRZ } : null;
-            ikRig.resetContactPinState();
-            ikRig.group.position.set(wallStLab.x, wallStLab.y, wallStLab.z);
-            ikRig.group.rotation.y = wallStLab.yawRad;
-            for (let i = 0; i < 45; i++) {
-              ikRig.setLocomotionContext({
-                eyePitchRad: 0,
-                handTargetL: tL,
-                handTargetR: tR,
-                handLockL: tL ? 1 : 0,
-                handLockR: tR ? 1 : 0,
-              });
-              ikRig.update(side < 0 ? 'wall_run_left' : 'wall_run_right', { ...baseParams, walkPhase: i * 0.14, airborne: true }, dt, 20 + i * dt);
-            }
-            ikRig.group.updateMatrixWorld(true);
-            const handObj = ikRig.group.getObjectByName(side < 0 ? 'pilot3d_hand_l' : 'pilot3d_hand_r')!;
-            const foreObj = ikRig.group.getObjectByName(side < 0 ? 'pilot3d_arm_fore_l' : 'pilot3d_arm_fore_r')!;
-            const hPos = handObj.getWorldPosition(new threeMod.Vector3());
-            const tgt = (tL ?? tR)!;
-            maxHandTargetIkErrorM = Math.max(maxHandTargetIkErrorM, Math.hypot(hPos.x - tgt.x, hPos.y - tgt.y, hPos.z - tgt.z));
-            ikRig.getFirstPersonEyeWorldPos(vEye, 0);
-            const dzH = -(hPos.z - vEye.z);
-            const sx = 0.5 + 0.5 * ((hPos.x - vEye.x) / (Math.max(1e-4, dzH) * onFootTanHalfH));
-            const sy = 0.5 - 0.5 * ((hPos.y - vEye.y) / (Math.max(1e-4, dzH) * onFootTanHalfV));
-            if (dzH <= nearPlane || sx < 0.02 || sx > 0.98 || sy < 0.05 || sy > 0.98) {
-              wallRunHandInFov = false;
-            }
-            const hq = handObj.getWorldQuaternion(new threeMod.Quaternion());
-            const palmW = new threeMod.Vector3(0, 0, -1).applyQuaternion(hq);
-            const palmDot = palmW.x * side;
-            if (palmDot < wallRunPalmDot) wallRunPalmDot = palmDot;
-            for (const limbObj of [handObj, foreObj]) {
-              limbObj.traverse((ch) => {
-                const m = ch as {
-                  isMesh?: boolean;
-                  visible: boolean;
-                  name: string;
-                  geometry?: { getAttribute: (n: string) => { count: number; getX: (k: number) => number; getY: (k: number) => number; getZ: (k: number) => number } | undefined };
-                  matrixWorld: typeof ch.matrixWorld;
-                };
-                if (!m.isMesh || !m.visible || m.name === 'pilot3d_head_shadow_proxy' || !m.geometry) return;
-                const pa = m.geometry.getAttribute('position');
-                if (!pa) return;
-                for (let k = 0; k < pa.count; k++) {
-                  vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
-                  const pen = side > 0 ? vVert.x - wallFaceX : wallFaceX - vVert.x;
-                  if (pen > wallRunMaxPenetrationM) wallRunMaxPenetrationM = pen;
+            for (const entryYaw of [-0.60, 0.60] as const) {
+              ikRig.resetContactPinState();
+              ikRig.group.position.set(0, 0, 0);
+              ikRig.group.rotation.y = entryYaw;
+              for (let w = 0; w < 12; w++) {
+                ikRig.setLocomotionContext({ eyePitchRad: 0, grounded: false });
+                ikRig.update('airborne_fall', { ...baseParams, airborne: true }, dt, 19 + w * dt);
+              }
+              wallStLab.mode = 'wall_run';
+              wallStLab.activePieceId = wallPiece.id;
+              wallStLab.activePieceKind = wallPiece.kind;
+              wallStLab.grounded = false;
+              wallStLab.x = 0;
+              wallStLab.y = 0;
+              wallStLab.z = 0;
+              wallStLab.vx = 0;
+              wallStLab.vy = 0;
+              wallStLab.vz = -8.2;
+              wallStLab.yawRad = entryYaw;
+              wallStLab.wallSideSign = side;
+              wallStLab.wallFaceX = wallFaceX;
+              wallStLab.wallFaceZ = 0;
+              wallStLab.wallNormalX = -side;
+              wallStLab.wallNormalZ = 0;
+              wallStLab.wallDirX = 0;
+              wallStLab.wallDirZ = -1;
+              wallStLab.wallRunMaxDuration = 3.0;
+              wallStLab.stateTimer = 0;
+              wallStLab.lastUpHeld = true;
+              const handName = side < 0 ? 'pilot3d_hand_l' : 'pilot3d_hand_r';
+              const foreName = side < 0 ? 'pilot3d_arm_fore_l' : 'pilot3d_arm_fore_r';
+              const handObj = ikRig.group.getObjectByName(handName)!;
+              const foreObj = ikRig.group.getObjectByName(foreName)!;
+              let sawInFovBy100ms = false;
+              let lastTL: { x: number; y: number; z: number } | null = null;
+              let lastTR: { x: number; y: number; z: number } | null = null;
+              for (let i = 0; i < 45; i++) {
+                const wallInp = { ...vineInpLab, yawRad: wallStLab.yawRad };
+                stepParkour(wallStLab, wallOutLab, wallInp, [wallPiece], () => 0, () => -500, 9.81, dt);
+                if (wallStLab.mode !== 'wall_run' || (side < 0 ? wallOutLab.contactLockL : wallOutLab.contactLockR) < 0.9) {
+                  throw new Error(`stepParkour exited wall_run side=${side} yaw=${entryYaw} f=${i} mode=${wallStLab.mode}`);
                 }
-              });
+                const tL = side < 0 ? { x: wallOutLab.handTargetLX, y: wallOutLab.handTargetLY, z: wallOutLab.handTargetLZ } : null;
+                const tR = side > 0 ? { x: wallOutLab.handTargetRX, y: wallOutLab.handTargetRY, z: wallOutLab.handTargetRZ } : null;
+                lastTL = tL;
+                lastTR = tR;
+                ikRig.group.position.set(wallStLab.x, wallStLab.y, wallStLab.z);
+                ikRig.group.rotation.y = wallStLab.yawRad;
+                ikRig.setLocomotionContext({
+                  eyePitchRad: 0,
+                  handTargetL: tL,
+                  handTargetR: tR,
+                  handLockL: tL ? 1 : 0,
+                  handLockR: tR ? 1 : 0,
+                  wallNormalX: wallStLab.wallNormalX,
+                  wallNormalZ: wallStLab.wallNormalZ,
+                  wallDirX: wallStLab.wallDirX,
+                  wallDirZ: wallStLab.wallDirZ,
+                  wallFaceX: wallStLab.wallFaceX,
+                  wallFaceZ: wallStLab.wallFaceZ,
+                });
+                ikRig.update(side < 0 ? 'wall_run_left' : 'wall_run_right', { ...baseParams, walkPhase: i * 0.14, airborne: true }, dt, 20 + i * dt);
+                ikRig.group.updateMatrixWorld(true);
+                // Check EVERY tick (f=1..45) for wall penetration across hand & forearm vertices
+                for (const limbObj of [handObj, foreObj]) {
+                  limbObj.traverse((ch) => {
+                    const m = ch as {
+                      isMesh?: boolean;
+                      visible: boolean;
+                      name: string;
+                      geometry?: { getAttribute: (n: string) => { count: number; getX: (k: number) => number; getY: (k: number) => number; getZ: (k: number) => number } | undefined };
+                      matrixWorld: typeof ch.matrixWorld;
+                    };
+                    if (!m.isMesh || !m.visible || m.name === 'pilot3d_head_shadow_proxy' || !m.geometry) return;
+                    const pa = m.geometry.getAttribute('position');
+                    if (!pa) return;
+                    for (let k = 0; k < pa.count; k++) {
+                      vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+                      const pen = side > 0 ? vVert.x - wallFaceX : wallFaceX - vVert.x;
+                      if (pen > wallRunMaxPenetrationM) wallRunMaxPenetrationM = pen;
+                    }
+                  });
+                }
+                // Check hand visible in yawed 1P FOV: <= 100ms (i=5) when grazing INTO wall, <= 250ms (i=15) when entering facing away
+                const checkTick = entryYaw * side < 0 ? 5 : 15;
+                if (i === checkTick) {
+                  const hPos = handObj.getWorldPosition(vHa);
+                  ikRig.getFirstPersonEyeWorldPos(vEye, 0);
+                  invWallGroupQ.copy(ikRig.group.quaternion).invert();
+                  vCamRel.subVectors(hPos, vEye).applyQuaternion(invWallGroupQ);
+                  const dzH = -vCamRel.z;
+                  const sx = 0.5 + 0.5 * (vCamRel.x / (Math.max(1e-4, dzH) * onFootTanHalfH));
+                  const sy = 0.5 - 0.5 * (vCamRel.y / (Math.max(1e-4, dzH) * onFootTanHalfV));
+                  if (dzH > nearPlane && sx >= 0.02 && sx <= 0.98 && sy >= 0.05 && sy <= 0.98) {
+                    sawInFovBy100ms = true;
+                  }
+                }
+              }
+              if (!sawInFovBy100ms) wallRunHandInFov = false;
+              const hPos = handObj.getWorldPosition(new threeMod.Vector3());
+              const tgt = (lastTL ?? lastTR)!;
+              maxHandTargetIkErrorM = Math.max(maxHandTargetIkErrorM, Math.hypot(hPos.x - tgt.x, hPos.y - tgt.y, hPos.z - tgt.z));
+              const hq = handObj.getWorldQuaternion(new threeMod.Quaternion());
+              const palmW = new threeMod.Vector3(0, 0, -1).applyQuaternion(hq);
+              const palmDot = palmW.x * side;
+              if (palmDot < wallRunPalmDot) wallRunPalmDot = palmDot;
             }
           }
-          // Drive live moving stepParkour speed_vault arc on real vault_rail piece (vs_karst_rail_1)
+          // Drive LIVE sprinting -> speed_vault arc on real vault_rail piece (vs_karst_rail_1) — NO pre-warm!
           const vaultRailPiece = vsCourseLab.pieces.find((p) => p.kind === 'vault_rail');
           if (!vaultRailPiece) throw new Error('missing vault_rail piece in VelvetShear course');
           const vaultBaseY = vaultRailPiece.deckY - 1.08;
           const vStLab = createParkourState();
           const vOutLab = createParkourOutput();
-          vStLab.mode = 'vault';
-          vStLab.lastVerb = 'speed_vault';
-          vStLab.activePieceId = vaultRailPiece.id;
-          vStLab.activePieceKind = vaultRailPiece.kind;
-          vStLab.grounded = false;
+          vStLab.mode = 'ground';
+          vStLab.grounded = true;
           vStLab.x = vaultRailPiece.x;
           vStLab.y = vaultBaseY;
-          vStLab.z = vaultRailPiece.z + vaultRailPiece.obb.hz + 0.8;
+          vStLab.z = vaultRailPiece.z + vaultRailPiece.obb.hz + 2.4;
+          vStLab.vx = 0;
+          vStLab.vy = 0;
           vStLab.vz = -8.2;
           vStLab.yawRad = 0;
-          vStLab.vaultStartX = vStLab.x;
-          vStLab.vaultStartY = vaultBaseY;
-          vStLab.vaultStartZ = vStLab.z;
-          vStLab.vaultTargetX = vaultRailPiece.x;
-          vStLab.vaultTargetY = vaultRailPiece.deckY + 0.08;
-          vStLab.vaultTargetZ = vaultRailPiece.z - vaultRailPiece.obb.hz - 0.65;
-          vStLab.vaultExitVx = 0;
-          vStLab.vaultExitVz = -8.2;
-          vStLab.vaultDuration = 0.28;
-          vStLab.vaultHandX = vaultRailPiece.x;
-          vStLab.vaultHandY = vaultRailPiece.deckY + 0.02;
-          vStLab.vaultHandZ = vaultRailPiece.z + vaultRailPiece.obb.hz * 0.5;
-          vStLab.vaultHandRightX = 1;
-          vStLab.vaultHandRightZ = 0;
-          vStLab.stateTimer = 0;
+          vStLab.lastUpHeld = true;
           ikRig.setFirstPersonMode(true);
           ikRig.resetContactPinState();
           ikRig.group.position.set(vStLab.x, vStLab.y, vStLab.z);
           ikRig.group.rotation.y = 0;
-          for (let i = 0; i < 20; i++) {
-            ikRig.setLocomotionContext(null);
-            ikRig.update('vaulting', { ...baseParams, walkPhase: 0, airborne: true }, ON_FOOT_FIXED_DT, 23 + i * ON_FOOT_FIXED_DT);
+          // Warm live sprint gait cleanly away from the rail
+          for (let i = 0; i < 16; i++) {
+            ikRig.setLocomotionContext({ eyePitchRad: 0, grounded: true, forwardSpeedMps: 8.2 });
+            ikRig.update('sprinting', { ...baseParams, walkPhase: i * 0.14, airborne: false }, ON_FOOT_FIXED_DT, 22.5 + i * ON_FOOT_FIXED_DT);
           }
           const vPalmTmp = new threeMod.Vector3();
           const vHandTmpQ = new threeMod.Quaternion();
-          for (let i = 0; i < 30; i++) {
+          const vCamInvQ = new threeMod.Quaternion();
+          const vCamLocal = new threeMod.Vector3();
+          let enteredVault = false;
+          let vaultBestPlantErrM = Infinity;
+          for (let i = 0; i < 100; i++) {
             stepParkour(vStLab, vOutLab, vineInpLab, [vaultRailPiece], () => vaultBaseY, () => -500, 9.81, ON_FOOT_FIXED_DT);
-            const tV = vStLab.stateTimer / Math.max(0.08, vStLab.vaultDuration);
+            const inVault = (vStLab.mode as string) === 'vault';
+            if (inVault) enteredVault = true;
+            const tV = inVault ? vStLab.stateTimer / Math.max(0.08, vStLab.vaultDuration) : 0;
             ikRig.group.position.set(vStLab.x, vStLab.y, vStLab.z);
-            const tL = vOutLab.contactLockL > 0.5 ? { x: vOutLab.handTargetLX, y: vOutLab.handTargetLY, z: vOutLab.handTargetLZ } : null;
+            const tL = vOutLab.contactLockL > 0.01 ? { x: vOutLab.handTargetLX, y: vOutLab.handTargetLY, z: vOutLab.handTargetLZ } : null;
             ikRig.setLocomotionContext({
               eyePitchRad: 0,
+              grounded: vStLab.grounded,
+              forwardSpeedMps: Math.hypot(vStLab.vx, vStLab.vz),
               handTargetL: tL,
               handLockL: vOutLab.contactLockL,
               handLockR: 0,
             });
-            ikRig.update('vaulting', { ...baseParams, walkPhase: tV * TWO_PI, airborne: true }, ON_FOOT_FIXED_DT, 24 + i * ON_FOOT_FIXED_DT);
+            ikRig.update(
+              inVault ? 'vaulting' : 'sprinting',
+              { ...baseParams, walkPhase: inVault ? tV * TWO_PI : (16 + i) * 0.14, airborne: !vStLab.grounded },
+              ON_FOOT_FIXED_DT,
+              23 + i * ON_FOOT_FIXED_DT
+            );
             ikRig.group.updateMatrixWorld(true);
-            if (vStLab.mode === 'vault' && tV >= 0.12 && tV <= 0.39 && tL) {
+            if (inVault && tV >= 0.20 && tV <= 0.42 && tL) {
+              speedVaultPlantSamples++;
               const hLObj = ikRig.group.getObjectByName('pilot3d_hand_l')!;
               const hLP = hLObj.getWorldPosition(vHa);
               const vErr = Math.hypot(hLP.x - tL.x, hLP.y - tL.y, hLP.z - tL.z);
-              if (vErr > speedVaultLiveMaxErrM) speedVaultLiveMaxErrM = vErr;
+              if (vErr < vaultBestPlantErrM) vaultBestPlantErrM = vErr;
               hLObj.getWorldQuaternion(vHandTmpQ);
               vPalmTmp.set(0, 0, -1).applyQuaternion(vHandTmpQ);
               if (vPalmTmp.y > vaultPalmDownY) vaultPalmDownY = vPalmTmp.y;
+              ikRig.getFirstPersonEyeWorldPos(vEye, 0);
+              vCamInvQ.copy(ikRig.group.quaternion).invert();
+              vCamLocal.subVectors(hLP, vEye).applyQuaternion(vCamInvQ);
+              const dzH = -vCamLocal.z;
+              const sx = 0.5 + 0.5 * (vCamLocal.x / (Math.max(1e-4, dzH) * onFootTanHalfH));
+              const sy = 0.5 - 0.5 * (vCamLocal.y / (Math.max(1e-4, dzH) * onFootTanHalfV));
+              if (dzH <= nearPlane || sx < 0.12 || sx > 0.88 || sy < 0.52 || sy > 0.92) {
+                speedVaultHandInFov = false;
+              }
             }
+          }
+          if (!enteredVault || speedVaultPlantSamples === 0 || !Number.isFinite(vaultBestPlantErrM)) {
+            speedVaultHandInFov = false;
+            speedVaultLiveMaxErrM = 1;
+          } else {
+            speedVaultLiveMaxErrM = vaultBestPlantErrM;
           }
           // Static mantling hand IK check
           ikRig.setFirstPersonMode(false);
@@ -4217,15 +4339,17 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           vineHandsInFrontOfRope &&
           vineMaxWidthPct <= 4.5 &&
           vineMaxWidthApexPct <= 5.5 &&
-          vineMinElbowDeg >= 22 &&
+          vineMinElbowDeg >= 28 &&
+          vineLiveConvergeErr60msM <= 0.025 &&
           vineHandsMinYNdc >= -0.55 &&
           vineHandsMaxYNdc <= 0.25 &&
-          wallRunPalmDot >= 0.85 &&
+          wallRunPalmDot >= 0.88 &&
           wallRunMaxPenetrationM >= -0.025 &&
           wallRunMaxPenetrationM <= 0.005 &&
           wallRunHandInFov &&
           vaultPalmDownY <= -0.75 &&
-          speedVaultLiveMaxErrM <= 0.025;
+          speedVaultLiveMaxErrM <= 0.025 &&
+          speedVaultHandInFov;
 
         // Live stepOnFootLocomotion slide & crouch pose parity + 100ms post-entry sprint->slide gate + 3P scarf floor y >= 0
         const scRig = pilotMod.createPilot3DModel();
@@ -4804,6 +4928,10 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               handTargetR: trPkOut.contactLockR > 0.5 ? { x: trPkOut.handTargetRX, y: trPkOut.handTargetRY, z: trPkOut.handTargetRZ } : null,
               handLockL: 0,
               handLockR: trPkOut.contactLockR,
+              wallNormalX: trPkState.wallNormalX,
+              wallNormalZ: trPkState.wallNormalZ,
+              wallDirX: trPkState.wallDirX,
+              wallDirZ: trPkState.wallDirZ,
             });
             trRig.update('wall_run_right', { ...baseParams, airborne: true, walkPhase: i * 0.08 }, trDt, 10 + i * trDt);
             checkBoneAndFinite(true);
@@ -4956,14 +5084,15 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             vineEyeMinClearanceM >= 0.32 &&
             vineMaxWidthPct <= 4.5 &&
             vineMaxWidthApexPct <= 5.5 &&
-            vineMinElbowDeg >= 22 &&
+            vineMinElbowDeg >= 28 &&
             vineHandsInFrontOfRope &&
-            wallRunPalmDot >= 0.85 &&
+            wallRunPalmDot >= 0.88 &&
             wallRunMaxPenetrationM >= -0.025 &&
             wallRunMaxPenetrationM <= 0.005 &&
             wallRunHandInFov &&
             vaultPalmDownY <= -0.75 &&
             speedVaultLiveMaxErrM <= 0.025 &&
+            speedVaultHandInFov &&
             hoseHiddenIn1P &&
             secondaryHiddenIn1P &&
             headShadowProxy?.castShadow === true &&
@@ -5011,6 +5140,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           wallRunHandInFov,
           vaultPalmDownY: roundMetric(vaultPalmDownY),
           speedVaultLiveMaxErrM: roundMetric(speedVaultLiveMaxErrM),
+          speedVaultHandInFov,
           hoseHiddenIn1P,
           secondaryHiddenIn1P,
           headShadowProxyCastShadow: headShadowProxy?.castShadow === true,

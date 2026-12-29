@@ -666,6 +666,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
             pos: { x: startX, y: startY, z: startZ },
             yaw: rail.yaw,
             vel: { x: -Math.sin(rail.yaw) * 7.5, y: 0, z: -Math.cos(rail.yaw) * 7.5 },
+            preserveParkedCraftPos: true,
             initialInput: { forward: true, sprint: true, jump: true },
           });
           let sawVaultVerb = false;
@@ -785,6 +786,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       pos: { x: deck.x, y: deck.deckY, z: deck.z + 8 },
       yaw: 0,
       vel: { x: 0, y: 0, z: 0 },
+      preserveParkedCraftPos: true,
     });
     sim.setOnFootInput({ forward: false, sprint: false, jump: false });
     sim.step({ player: rawKeys }, FIXED_DT);
@@ -1154,6 +1156,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       pos: { x: rail.x, y: deck.deckY, z: rail.z + 2.0 },
       yaw: 0,
       vel: { x: 0, y: 0, z: -7.5 },
+      preserveParkedCraftPos: true,
       initialInput: { forward: true, sprint: true, jump: true },
     });
 
@@ -2046,5 +2049,168 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     const seqSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'skillSequences.ts'), 'utf8');
     expect(engineSrc).not.toMatch(/from\s+['"]three(\/[^'"]*)?['"]/);
     expect(seqSrc).not.toMatch(/from\s+['"]three(\/[^'"]*)?['"]/);
+  });
+
+  it('enforces parked-craft hull exclusion cylinder (3.9m/4.2m), preserves [E] repair at 5.4m, and allows overhead clearance', () => {
+    const rawKeys = createEmptyRawKeys();
+    for (const [tier, expectedR] of [
+      ['sol_drifter', 3.9],
+      ['velvet_saucer', 3.9],
+      ['stardust', 4.2],
+      ['chronos_dart', 4.2],
+    ] as const) {
+      const sim = createSimForWorld('calibration', false);
+      sim.setPlayerCraftTier(tier);
+      expect(sim.getParkedCraftExclusionRadius()).toBe(0);
+
+      const px = 40;
+      const pz = 40;
+      const py = sim.terrain.heightAt(px, pz) + 0.5;
+      sim.parkPlayerCraftAt({ x: px, y: py, z: pz }, 0, false);
+      expect(sim.getParkedCraftExclusionRadius()).toBe(expectedR);
+
+      // Spawn inside hull at 2.0m with inward + tangential velocity -> pushed to expectedR, inward cancelled, tangent kept.
+      sim.deployOnFoot({
+        pos: { x: px + 2.0, y: py, z: pz },
+        yaw: 0,
+        vel: { x: -4.0, y: 0, z: 3.0 },
+        preserveParkedCraftPos: true,
+      });
+      sim.setOnFootInput({ forward: false, back: false, left: false, right: false, sprint: false, jump: false });
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const ofs = sim.getOnFootState();
+      const dist = Math.hypot(ofs.pos.x - px, ofs.pos.z - pz);
+      expect(dist, `${tier} push-out radius`).toBeGreaterThanOrEqual(expectedR - 1e-4);
+      expect(dist, `${tier} push-out exactness`).toBeLessThanOrEqual(expectedR + 0.05);
+      // Inward radial velocity cancelled; tangential (+Z) velocity remains positive.
+      const nx = (ofs.pos.x - px) / dist;
+      const nz = (ofs.pos.z - pz) / dist;
+      const vRadial = ofs.vel.x * nx + ofs.vel.z * nz;
+      expect(vRadial, `${tier} inward radial vel cancelled`).toBeGreaterThanOrEqual(-1e-6);
+      expect(ofs.vel.z, `${tier} tangential vel kept`).toBeGreaterThan(2.0);
+
+      // Exact center spawn (dx=dz=0) pushes deterministically outward without NaN.
+      sim.deployOnFoot({
+        pos: { x: px, y: py, z: pz },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: 0 },
+        preserveParkedCraftPos: true,
+      });
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const centerOfs = sim.getOnFootState();
+      expect(Number.isFinite(centerOfs.pos.x)).toBe(true);
+      expect(Number.isFinite(centerOfs.pos.z)).toBe(true);
+      expect(Math.hypot(centerOfs.pos.x - px, centerOfs.pos.z - pz)).toBeCloseTo(expectedR, 3);
+
+      // Overhead vertical band (y > cp.y + 3.2) is NOT blocked by exclusion cylinder.
+      sim.deployOnFoot({
+        pos: { x: px + 1.0, y: py + 4.0, z: pz },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: 0 },
+        preserveParkedCraftPos: true,
+      });
+      sim.step({ player: rawKeys }, FIXED_DT);
+      expect(Math.hypot(sim.getOnFootState().pos.x - px, sim.getOnFootState().pos.z - pz)).toBeLessThan(1.5);
+    }
+
+    // [E] handheld repair at 5.4m from parked craft stays outside hull exclusion and restores harmony.
+    const repairSim = createSimForWorld('calibration', false);
+    repairSim.setPlayerCraftTier('chronos_dart');
+    const rpx = 60;
+    const rpz = 60;
+    const rpy = repairSim.terrain.heightAt(rpx, rpz) + 0.5;
+    repairSim.parkPlayerCraftAt({ x: rpx, y: rpy, z: rpz }, 0, false);
+    const p = repairSim.getPlayer()!;
+    p.harmony = 40;
+    repairSim.deployOnFoot({
+      pos: { x: rpx + 5.4, y: repairSim.terrain.heightAt(rpx + 5.4, rpz), z: rpz },
+      yaw: Math.PI / 2,
+      vel: { x: 0, y: 0, z: 0 },
+      preserveParkedCraftPos: true,
+    });
+    repairSim.setOnFootInput({
+      forward: false,
+      back: false,
+      left: false,
+      right: false,
+      sprint: false,
+      jump: false,
+      interact: true,
+      toolSelect: 'repair',
+    });
+    for (let i = 0; i < 60; i++) {
+      repairSim.step({ player: rawKeys }, FIXED_DT);
+    }
+    const rDist = Math.hypot(repairSim.getOnFootState().pos.x - rpx, repairSim.getOnFootState().pos.z - rpz);
+    expect(rDist).toBeCloseTo(5.4, 2);
+    expect(p.harmony).toBeGreaterThan(40);
+  });
+
+  it('exposes zero-GC getWallRunPlane(), resets flowSample.density in parkPlayerCraftAt(), and exposes getOnFootEvents()', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+
+    // parkPlayerCraftAt() resets thin high-altitude flowSample.density back to sea-level (>= 0.5).
+    const player = sim.getPlayer()!;
+    player.flowSample.density = 0.04;
+    sim.parkPlayerCraftAt({ x: 10, y: 20, z: 30 }, 0.25, false);
+    expect(player.flowSample.density).toBeCloseTo(Math.max(0.5, sim.gravity.system.seaLevelDensity ?? 1.225), 6);
+
+    // getWallRunPlane() inactive & zeroed when not wall-running.
+    const planeRef0 = sim.getWallRunPlane();
+    expect(planeRef0.active).toBe(false);
+    expect(planeRef0.normalX).toBe(0);
+    expect(planeRef0.normalZ).toBe(0);
+
+    // Trigger a real wall-run along cal_ice_wall_east (park craft well clear of course).
+    const wall = sim.getParkourCourse()!.pieces.find((pc) => pc.id === 'cal_ice_wall_east')!;
+    const deck = sim.getParkourCourse()!.pieces.find((pc) => pc.id === 'cal_deck_start')!;
+    sim.parkPlayerCraftAt({ x: deck.x + 80, y: deck.deckY, z: deck.z + 80 }, 0, false);
+    // Approach wall east face grazing slightly into -X/+Z->-Z (yaw slightly right toward east wall at x=202.4).
+    const startX = wall.x - 1.1;
+    const startZ = wall.z + 7.0;
+    sim.deployOnFoot({
+      pos: { x: startX, y: deck.deckY + 0.6, z: startZ },
+      yaw: -0.52,
+      vel: { x: 4.5, y: 1.5, z: -8.0 },
+      preserveParkedCraftPos: true,
+      initialInput: { forward: true, sprint: true, jump: true },
+    });
+    let sawActiveWallRunPlane = false;
+    let sameRef = true;
+    for (let i = 0; i < 80; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const plane = sim.getWallRunPlane();
+      if (plane !== planeRef0) sameRef = false;
+      if (plane.active) {
+        sawActiveWallRunPlane = true;
+        expect(Math.hypot(plane.normalX, plane.normalZ)).toBeCloseTo(1, 3);
+        expect(Math.hypot(plane.dirX, plane.dirZ)).toBeCloseTo(1, 3);
+        expect(Number.isFinite(plane.faceX)).toBe(true);
+        expect(Number.isFinite(plane.faceZ)).toBe(true);
+        break;
+      }
+    }
+    expect(sameRef).toBe(true);
+    expect(sawActiveWallRunPlane).toBe(true);
+
+    // getOnFootEvents() exposes live typed landing event.
+    sim.deployOnFoot({
+      pos: { x: deck.x, y: deck.deckY + 2.0, z: deck.z + 10 },
+      yaw: 0,
+      vel: { x: 0, y: -5.0, z: 0 },
+      preserveParkedCraftPos: true,
+    });
+    let sawLanding = false;
+    for (let i = 0; i < 80; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const ev = sim.getOnFootEvents();
+      if (ev.landedThisTick) {
+        sawLanding = true;
+        expect(ev.impactSpeedMps).toBeGreaterThan(0);
+        break;
+      }
+    }
+    expect(sawLanding).toBe(true);
   });
 });

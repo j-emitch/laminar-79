@@ -953,7 +953,7 @@ export function createFieldAtlas(
 
     // Tier-3 Secrets (STRICT ANTI-SPOILER via toAntiSpoilerSecretCard)
     const secrets = getSecretsForWorld(activeWorldId);
-    t3Count.textContent = `${activeProg.discovered}/${activeProg.total}`;
+    t3Count.textContent = `${activeProg.discovered}/${activeProg.total} DISCOVERED`;
     const t3Frag = document.createDocumentFragment();
 
     for (let i = 0; i < secrets.length; i++) {

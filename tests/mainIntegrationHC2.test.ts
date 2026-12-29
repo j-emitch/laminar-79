@@ -311,11 +311,13 @@ describe('main.ts Hill Climb II integration contracts', () => {
     // Concrete arithmetic sanity: 13m apron with sol_drifter halfSpan=5.1 => 1.0m lateral offset (parkX=201.0)
     expect(Math.min(3.6, Math.max(0, 13 * 0.5 - 5.1 - 0.4))).toBeCloseTo(1.0, 6);
 
-    // [P1-13a] Unified >= 4.0 m/s kinetic transfer & haptic gating across all 12 pairs
-    const kineticMatches =
-      mainSource.match(/this\.pendingHotSwapSpeed >= 4\.0 \|\| this\.pendingHotSwapChainRank > 0/g) ??
-      [];
-    expect(kineticMatches.length).toBe(3);
+    // [P1-13a / Wave 11B D9] Unified >= 4.0 m/s kinetic launch & haptic gating split from warm-chain preservation
+    const kineticLaunchMatches =
+      mainSource.match(/const kineticLaunch = this\.pendingHotSwapSpeed >= 4\.0;/g) ?? [];
+    expect(kineticLaunchMatches.length).toBe(3);
+    expect(mainSource).toMatch(/const preserveChain = this\.pendingHotSwapChainRank > 0;/);
+    expect(mainSource).toMatch(/if \(kineticLaunch \|\| preserveChain\)/);
+    expect(mainSource).not.toMatch(/this\.pendingHotSwapSpeed >= 4\.0 \|\| this\.pendingHotSwapChainRank > 0/);
     expect(mainSource).not.toMatch(/this\.pendingHotSwapFromMode === 'on_foot' && this\.pendingHotSwapSpeed >= 4/);
 
     // [P0-3b] loadHistory reset inside teleportAircraft and setReentryState

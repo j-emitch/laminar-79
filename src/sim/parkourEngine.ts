@@ -281,6 +281,12 @@ export interface ParkourStepOutput {
   activeVineTheta: number;
   activeVineDirX: number;
   activeVineDirZ: number;
+  wallNormalX: number;
+  wallNormalZ: number;
+  wallDirX: number;
+  wallDirZ: number;
+  wallFaceX: number;
+  wallFaceZ: number;
 }
 
 interface FaceProbeScratch {
@@ -460,6 +466,12 @@ export function createParkourOutput(): ParkourStepOutput {
     activeVineTheta: 0,
     activeVineDirX: 0,
     activeVineDirZ: 0,
+    wallNormalX: 0,
+    wallNormalZ: 0,
+    wallDirX: 0,
+    wallDirZ: 0,
+    wallFaceX: 0,
+    wallFaceZ: 0,
   };
 }
 
@@ -467,11 +479,33 @@ function clampVal(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function smoothstepDescending(high: number, low: number, x: number): number {
+  const t = clampVal((high - x) / (high - low), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 function normalizeAngleRad(a: number): number {
   let r = a;
   while (r > Math.PI) r -= Math.PI * 2;
   while (r < -Math.PI) r += Math.PI * 2;
   return r;
+}
+
+function alignWallRunYaw(
+  currentYaw: number,
+  wallDirX: number,
+  wallDirZ: number,
+  wallSideSign: number,
+  steerAlpha: number,
+): number {
+  const wallYaw = Math.atan2(-wallDirX, -wallDirZ);
+  let diff = normalizeAngleRad(currentYaw - wallYaw);
+  // Right wall (wallSideSign > 0): -yaw faces into wall; left wall (< 0): +yaw faces into wall.
+  const inwardSign = wallSideSign >= 0 ? -1 : 1;
+  if (diff * inwardSign > 0.12) {
+    diff = 0.12 * inwardSign;
+  }
+  return normalizeAngleRad(wallYaw + diff * (1 - steerAlpha));
 }
 
 function computeLowGWallRunMult(gravity: number): number {
@@ -987,6 +1021,12 @@ function resetOutput(out: ParkourStepOutput): void {
   out.activeVineTheta = 0;
   out.activeVineDirX = 0;
   out.activeVineDirZ = 0;
+  out.wallNormalX = 0;
+  out.wallNormalZ = 0;
+  out.wallDirX = 0;
+  out.wallDirZ = 0;
+  out.wallFaceX = 0;
+  out.wallFaceZ = 0;
 }
 
 function finalizeOutput(
@@ -1030,7 +1070,7 @@ function finalizeOutput(
     const fwdX = rz;
     const fwdZ = -rx;
     // Sweep hands cleanly across the rail/block top through plant & push-off (t ∈ [0.05, 0.65])
-    // keeping palm/wrist pivot at deckY + 0.02..0.05m so hands contact rail inside lower 1P FOV.
+    // keeping palm/wrist pivot at deckY + 0.04..0.07m so hands contact rail inside lower 1P FOV.
     const pushU = clampVal((t - 0.05) / 0.60, 0, 1);
     const maxPushFwd = state.activePieceKind === 'vault_rail' ? 0.12 : 0.28;
     const pushFwd = pushU * maxPushFwd;
@@ -1038,20 +1078,19 @@ function finalizeOutput(
     const hy = state.vaultHandY + pushLift;
     let hx = state.vaultHandX + fwdX * pushFwd;
     let hz = state.vaultHandZ + fwdZ * pushFwd;
-    // Clamp forward offset relative to the pilot capsule so entry pre-reaches within anatomical
-    // clavicle-protracted arm reach (0.64m conservative inside 0.715m max) instead of overextending
-    // when triggered up to 0.99m away, and never lags past the shoulder plane during push-off.
+    // Clamp forward offset relative to upright 1P clavicle (y + 1.06, fwd +0.20, maxReach3D = 0.62)
+    // so entry pre-reaches anatomically and push-off never lags past the shoulder plane.
     const latOffset = isKong ? 0.22 : 0.18;
     const dxH = hx - state.x;
     const dzH = hz - state.z;
     const rawFwd = dxH * fwdX + dzH * fwdZ;
     const rawLat = dxH * rx + dzH * rz;
-    const clavDy = hy - (state.y + 0.88);
+    const clavDy = hy - (state.y + 1.06);
     const maxReach3D = 0.62;
     const latDelta = latOffset - 0.097;
     const remSq = maxReach3D * maxReach3D - clavDy * clavDy - latDelta * latDelta;
     const maxShFwd = remSq > 0 ? Math.sqrt(remSq) : 0;
-    const clavFwd = 0.24;
+    const clavFwd = 0.20;
     const clampedFwd = clampVal(rawFwd, clavFwd - maxShFwd, clavFwd + maxShFwd);
     hx = state.x + fwdX * clampedFwd + rx * rawLat;
     hz = state.z + fwdZ * clampedFwd + rz * rawLat;
@@ -1097,12 +1136,18 @@ function finalizeOutput(
   } else if (state.mode === 'wall_run' && state.wallSideSign !== 0) {
     const nx = state.wallNormalX;
     const nz = state.wallNormalZ;
-    // Project capsule onto wall plane through wallFaceX/Z, lead 0.60m along run dir at y + 1.46m
-    // so gloved hand/forearm tracks cleanly in 1P peripheral FOV, 4.1cm off wall face (zero penetration, <= 2.5cm clearance).
+    out.wallNormalX = nx;
+    out.wallNormalZ = nz;
+    out.wallDirX = state.wallDirX;
+    out.wallDirZ = state.wallDirZ;
+    out.wallFaceX = state.wallFaceX;
+    out.wallFaceZ = state.wallFaceZ;
+    // Project capsule onto wall plane through wallFaceX/Z, lead 0.62m along run dir at y + 1.44m
+    // so gloved hand/forearm tracks cleanly in 1P peripheral FOV, 4.2cm off wall face (zero penetration).
     const distFromFace = (state.x - state.wallFaceX) * nx + (state.z - state.wallFaceZ) * nz;
-    const wallHandX = state.x - nx * distFromFace + state.wallDirX * 0.60 + nx * 0.041;
-    const wallHandY = state.y + 1.46;
-    const wallHandZ = state.z - nz * distFromFace + state.wallDirZ * 0.60 + nz * 0.041;
+    const wallHandX = state.x - nx * distFromFace + state.wallDirX * 0.62 + nx * 0.042;
+    const wallHandY = state.y + 1.44;
+    const wallHandZ = state.z - nz * distFromFace + state.wallDirZ * 0.62 + nz * 0.042;
     if (state.wallSideSign < 0) {
       out.handTargetLX = wallHandX;
       out.handTargetLY = wallHandY;
@@ -1182,6 +1227,135 @@ function finalizeOutput(
     out.handTargetRZ = state.z;
     out.contactLockL = 0;
     out.contactLockR = 0;
+  }
+}
+
+function applyApproachPreReach(
+  state: ParkourState,
+  out: ParkourStepOutput,
+  pieces: readonly ResolvedParkourPiece[],
+  upHeld: boolean,
+): void {
+  if (!upHeld) return;
+  if (state.mode !== 'ground' && state.mode !== 'air') return;
+
+  const sinY = Math.sin(state.yawRad);
+  const cosY = Math.cos(state.yawRad);
+  const fwdX = -sinY;
+  const fwdZ = -cosY;
+  const rightX = cosY;
+  const rightZ = -sinY;
+  const hSpeed = Math.hypot(state.vx, state.vz);
+  const dirX = hSpeed >= 2.0 ? state.vx / hSpeed : fwdX;
+  const dirZ = hSpeed >= 2.0 ? state.vz / hSpeed : fwdZ;
+
+  // 1) Vault rail/block approach pre-reach (within 1.8m ahead while running/airborne with upHeld)
+  _faceScratch.found = false;
+  _faceScratch.dist = Infinity;
+  _faceScratch.pieceIndex = -1;
+  _faceScratch.obb = null;
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.kind !== 'vault_rail' && p.kind !== 'vault_block') continue;
+    const relTop = p.deckY - state.y;
+    if (relTop < 0.35 || relTop > 1.78) continue;
+    testObbHorizontalFace(state.x, state.y, state.z, state.capsuleHeight, i, p.obb, 1.8, _faceScratch);
+  }
+  if (_faceScratch.found) {
+    const p = pieces[_faceScratch.pieceIndex];
+    const approachDot = -(dirX * _faceScratch.nx + dirZ * _faceScratch.nz);
+    if (approachDot > 0.35) {
+      const w = smoothstepDescending(1.8, 0.7, _faceScratch.dist) * 0.85;
+      if (w > 0) {
+        const rx = -dirZ;
+        const rz = dirX;
+        const latOffset = 0.18;
+        const hy = p.deckY + 0.04;
+        const rawHx = _faceScratch.faceX + dirX * Math.min(0.22, p.depth * 0.45);
+        const rawHz = _faceScratch.faceZ + dirZ * Math.min(0.22, p.depth * 0.45);
+        const dxH = rawHx - state.x;
+        const dzH = rawHz - state.z;
+        const rawFwd = dxH * dirX + dzH * dirZ;
+        const rawLat = dxH * rx + dzH * rz;
+        const clavDy = hy - (state.y + 1.06);
+        const maxReach3D = 0.62;
+        const latDelta = latOffset - 0.097;
+        const remSq = maxReach3D * maxReach3D - clavDy * clavDy - latDelta * latDelta;
+        const maxShFwd = remSq > 0 ? Math.sqrt(remSq) : 0;
+        const clavFwd = 0.20;
+        const clampedFwd = clampVal(rawFwd, clavFwd - maxShFwd, clavFwd + maxShFwd);
+        const hx = state.x + dirX * clampedFwd + rx * rawLat;
+        const hz = state.z + dirZ * clampedFwd + rz * rawLat;
+        out.handTargetLX = hx - rx * latOffset;
+        out.handTargetLY = hy;
+        out.handTargetLZ = hz - rz * latOffset;
+        out.contactLockL = w;
+        return;
+      }
+    }
+  }
+
+  // 2) Vine anchor overhead pre-reach (airborne with upHeld within 2.6m of hanging rope / latch shell)
+  if (!state.grounded && state.mode === 'air' && state.vineCooldownTimer <= 0) {
+    let bestDist = Infinity;
+    let bestAx = 0;
+    let bestAy = 0;
+    let bestAz = 0;
+    let bestSegY = 0;
+    const handY = state.y + CAPSULE_STANDING_HEIGHT * 0.72;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.kind !== 'vine_anchor') continue;
+      const ax = p.x;
+      const ay = p.obb.cy - p.obb.hy + 0.04;
+      const az = p.z;
+      const L = Math.max(2.0, p.ropeLength);
+      const segY = clampVal(handY, ay - L, ay - 0.08);
+      const dRope = Math.hypot(state.x - ax, handY - segY, state.z - az);
+      const dAnchor = Math.hypot(state.x - ax, handY - ay, state.z - az);
+      const dHoriz = Math.hypot(ax - state.x, az - state.z);
+      const aheadDot = dHoriz > 0.25 ? ((ax - state.x) * dirX + (az - state.z) * dirZ) / dHoriz : 1;
+      const effDist =
+        dRope <= 2.6
+          ? dRope
+          : handY < ay - 0.3 && dAnchor <= L + 2.6 && aheadDot > 0.25
+            ? dAnchor - L
+            : Infinity;
+      if (effDist < bestDist) {
+        bestDist = effDist;
+        bestAx = ax;
+        bestAy = ay;
+        bestAz = az;
+        bestSegY = clampVal(state.y + 1.68, ay - L, ay - 0.08);
+      }
+    }
+    if (bestDist <= 2.6) {
+      const w = smoothstepDescending(2.6, 0.8, bestDist) * 0.85;
+      if (w > 0) {
+        const baseY = state.y + 1.38;
+        const targetY = Math.min(bestAy - 0.08, bestSegY);
+        const tx = bestAx - state.x;
+        const ty = Math.max(state.y + 1.56, targetY) - baseY;
+        const tz = bestAz - state.z;
+        const tLen = Math.hypot(tx, ty, tz);
+        const invT = tLen > 1e-4 ? 1 / tLen : 0;
+        const ux = invT > 0 ? tx * invT : fwdX * 0.5;
+        const uy = invT > 0 ? ty * invT : 0.86;
+        const uz = invT > 0 ? tz * invT : fwdZ * 0.5;
+        const reach = Math.min(0.48, Math.max(0.32, tLen));
+        const cx = state.x + ux * reach;
+        const cy = Math.min(bestAy - 0.04, Math.max(state.y + 1.56, baseY + uy * reach));
+        const cz = state.z + uz * reach;
+        out.handTargetLX = cx - rightX * 0.055;
+        out.handTargetLY = cy - 0.03;
+        out.handTargetLZ = cz - rightZ * 0.055;
+        out.handTargetRX = cx + rightX * 0.055;
+        out.handTargetRY = cy + 0.04;
+        out.handTargetRZ = cz + rightZ * 0.055;
+        out.contactLockL = w;
+        out.contactLockR = w;
+      }
+    }
   }
 }
 
@@ -1310,9 +1484,10 @@ export function stepParkour(
   if (state.mode === 'vault') {
     state.stateTimer += safeDt;
     const t = clampVal(state.stateTimer / Math.max(0.08, state.vaultDuration), 0, 1);
+    const uHoriz = state.lastVerb === 'kong_vault' ? t : Math.pow(t, 1.32);
     const arcLift = Math.sin(t * Math.PI) * 0.18;
-    const nextX = state.vaultStartX + (state.vaultTargetX - state.vaultStartX) * t;
-    const nextZ = state.vaultStartZ + (state.vaultTargetZ - state.vaultStartZ) * t;
+    const nextX = state.vaultStartX + (state.vaultTargetX - state.vaultStartX) * uHoriz;
+    const nextZ = state.vaultStartZ + (state.vaultTargetZ - state.vaultStartZ) * uHoriz;
     const rawNextTerrainY = heightAt(nextX, nextZ);
     const nextTerrainY = Number.isFinite(rawNextTerrainY) ? rawNextTerrainY : 0;
     const rawNextY = state.vaultStartY + (state.vaultTargetY - state.vaultStartY) * t + arcLift;
@@ -1552,9 +1727,9 @@ export function stepParkour(
     const ropeEndY = state.vineAnchorY - L * cosT;
     const ropeEndZ = state.vineAnchorZ + state.vineDirZ * (L * sinT);
 
-    state.x = ropeEndX - state.vineDirX * 0.40;
+    state.x = ropeEndX - state.vineDirX * 0.37;
     state.y = ropeEndY - 1.66;
-    state.z = ropeEndZ - state.vineDirZ * 0.40;
+    state.z = ropeEndZ - state.vineDirZ * 0.37;
 
     const tangSpeed = L * state.vineOmega;
     state.vx = state.vineDirX * tangSpeed * cosT;
@@ -1669,9 +1844,16 @@ export function stepParkour(
       state.y += state.vy * safeDt;
       state.z += state.vz * safeDt;
 
-      // Keep hugged smoothly against wall face
+      // Keep hugged smoothly against wall face and smoothly align yaw along wallDir
       state.wallFaceX = _faceScratch.faceX;
       state.wallFaceZ = _faceScratch.faceZ;
+      state.yawRad = alignWallRunYaw(
+        state.prevYawRad,
+        state.wallDirX,
+        state.wallDirZ,
+        state.wallSideSign,
+        1 - Math.exp(-14 * safeDt),
+      );
       const desiredDist = CAPSULE_RADIUS + 0.03;
       const err = _faceScratch.dist - desiredDist;
       if (Math.abs(err) < 0.35) {
@@ -2083,9 +2265,9 @@ export function stepParkour(
         state.vineLength = L;
         state.vineTheta = theta;
         state.vineOmega = tangDot / L;
-        state.x = ax + sdx * (L * sinT) - sdx * 0.40;
+        state.x = ax + sdx * (L * sinT) - sdx * 0.37;
         state.y = ay - L * cosT - 1.66;
-        state.z = az + sdz * (L * sinT) - sdz * 0.40;
+        state.z = az + sdz * (L * sinT) - sdz * 0.37;
         state.upBufferTimer = 0;
         out.vineAttachedThisTick = true;
         awardFlow(state, out, 'vine_swing', 0.28);
@@ -2163,13 +2345,17 @@ export function stepParkour(
         state.vaultStartY = state.y;
         state.vaultStartZ = state.z;
         state.vaultTargetX = tx;
-        state.vaultTargetY = Math.max(p.deckY + 0.08, safeTargetTerrainY + 0.05);
+        state.vaultTargetY = isKong
+          ? Math.max(p.deckY + 0.08, safeTargetTerrainY + 0.05)
+          : Math.max(state.y + 0.06, safeTargetTerrainY + 0.05);
         state.vaultTargetZ = tz;
-        state.vaultDuration = clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.22, 0.30);
+        state.vaultDuration = isKong
+          ? clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.22, 0.30)
+          : clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.34, 0.38);
         state.vaultExitVx = dirX * exitSpeed;
         state.vaultExitVz = dirZ * exitSpeed;
         state.vaultHandX = _faceScratch.faceX + dirX * Math.min(0.22, thickness * 0.45);
-        state.vaultHandY = p.deckY + 0.02;
+        state.vaultHandY = p.deckY + 0.04;
         state.vaultHandZ = _faceScratch.faceZ + dirZ * Math.min(0.22, thickness * 0.45);
         state.vaultHandRightX = -dirZ;
         state.vaultHandRightZ = dirX;
@@ -2267,6 +2453,13 @@ export function stepParkour(
         state.wallDirX = wDirX;
         state.wallDirZ = wDirZ;
         state.wallSideSign = sideDot >= 0 ? 1 : -1;
+        state.yawRad = alignWallRunYaw(
+          state.yawRad,
+          wDirX,
+          wDirZ,
+          state.wallSideSign,
+          1 - Math.exp(-14 * safeDt),
+        );
         state.wallRunSpeedMult = iceMult;
         state.wallRunMaxDuration = WALL_RUN_BASE_DURATION_SEC * lowGMult * iceMult;
         const entryRunSpeed = (WALL_RUN_BASE_SPEED + state.flowLevel * 2.8) * iceMult;
@@ -2580,4 +2773,5 @@ export function stepParkour(
 
   state.lastUpHeld = input.upHeld;
   finalizeOutput(state, out, waterHeightAt, heightAt);
+  applyApproachPreReach(state, out, pieces, input.upHeld);
 }

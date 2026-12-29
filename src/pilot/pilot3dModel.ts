@@ -135,6 +135,12 @@ export interface PilotLocomotionContext {
   toolAnchorWorldPos?: { x: number; y: number; z: number } | null;
   ikAimTarget?: { x: number; y: number; z: number } | null;
   ikAimWeight?: number;
+  wallNormalX?: number;
+  wallNormalZ?: number;
+  wallDirX?: number;
+  wallDirZ?: number;
+  wallFaceX?: number;
+  wallFaceZ?: number;
 }
 
 export interface PilotDrawableStats {
@@ -588,6 +594,14 @@ interface LocomotionInternalState {
   hasIkAimTarget: boolean;
   ikAimTarget: { x: number; y: number; z: number };
   ikAimWeight: number;
+  hasWallOrient: boolean;
+  hasWallPlane: boolean;
+  wallNormalX: number;
+  wallNormalZ: number;
+  wallDirX: number;
+  wallDirZ: number;
+  wallFaceX: number;
+  wallFaceZ: number;
 }
 
 function createLocomotionInternalState(): LocomotionInternalState {
@@ -654,6 +668,14 @@ function createLocomotionInternalState(): LocomotionInternalState {
     hasIkAimTarget: false,
     ikAimTarget: { x: 0, y: 0, z: 0 },
     ikAimWeight: 0,
+    hasWallOrient: false,
+    hasWallPlane: false,
+    wallNormalX: 0,
+    wallNormalZ: 0,
+    wallDirX: 0,
+    wallDirZ: 0,
+    wallFaceX: 0,
+    wallFaceZ: 0,
   };
 }
 
@@ -705,6 +727,14 @@ function resetLocomotionInternalState(dst: LocomotionInternalState): void {
   dst.hasToolAnchor = false;
   dst.hasIkAimTarget = false;
   dst.ikAimWeight = 0;
+  dst.hasWallOrient = false;
+  dst.hasWallPlane = false;
+  dst.wallNormalX = 0;
+  dst.wallNormalZ = 0;
+  dst.wallDirX = 0;
+  dst.wallDirZ = 0;
+  dst.wallFaceX = 0;
+  dst.wallFaceZ = 0;
 }
 
 function copyFiniteVec3(
@@ -2057,6 +2087,20 @@ export function createPilot3DModel(
   const tmpFootNormalR = new THREE.Vector3();
   const tmpLocalFwd = new THREE.Vector3();
   const tmpAimDir = new THREE.Vector3();
+  const tmpWallBasisX = new THREE.Vector3();
+  const tmpWallBasisY = new THREE.Vector3();
+  const tmpWallBasisZ = new THREE.Vector3();
+  const tmpQuatWorldHand = new THREE.Quaternion();
+  const tmpQuatWallGoal = new THREE.Quaternion();
+  const tmpSpineWorldPos = new THREE.Vector3();
+  const tmpWallSh = new THREE.Vector3();
+  const tmpWallEl = new THREE.Vector3();
+  const tmpWallHa = new THREE.Vector3();
+  const tmpWallU1 = new THREE.Vector3();
+  const tmpWallU2 = new THREE.Vector3();
+  const tmpWallBackDir = new THREE.Vector3();
+  const tmpWallElLocal = new THREE.Vector3();
+  const tmpWallHaLocal = new THREE.Vector3();
   let lastWindsurfSide = 0;
   let slopeHasDrop = false;
   let slopePelvisY: number = NOMINAL_PELVIS_Y;
@@ -2717,11 +2761,12 @@ export function createPilot3DModel(
         const phaseU = (((safePhase % TWO_PI) + TWO_PI) % TWO_PI) / TWO_PI;
         const sweepT = clamp((phaseU - 0.05) / 0.6, 0, 1);
         const sweepBell = Math.sin(sweepT * Math.PI);
-        // Tucked low athletic vault torso keeps shoulder within arm reach of 1.08m rail across t ∈ [0.08, 0.55]
-        targetPose.pelvisPos.set(0, 0.52 + Math.abs(s) * 0.02, 0.05);
-        targetPose.pelvisRot.set(-0.45, 0.08, 0.06);
-        targetPose.spineRot.set(-0.25, -0.06, -0.04);
-        targetPose.headRot.set(0.55, 0, 0);
+        // Athletic forward-tucked vault posture aligned with parkourEngine clavicle (y+1.06, fwd+0.20)
+        // keeps shoulder within 0.62m reach while framing palm-down left hand in lower 1P FOV.
+        targetPose.pelvisPos.set(0, 0.50 + Math.abs(s) * 0.02, 0.10);
+        targetPose.pelvisRot.set(-0.48, 0.08, 0.06);
+        targetPose.spineRot.set(-0.27, -0.06, -0.04);
+        targetPose.headRot.set(0.60, 0, 0);
         targetPose.leftFootPos.set(-0.14, 0.36, 0.32);
         targetPose.rightFootPos.set(0.14, 0.40, 0.28);
         targetPose.leftFootRot.set(-0.52, 0.05, 0);
@@ -2730,10 +2775,10 @@ export function createPilot3DModel(
         const vaultHandZ = -0.52 - sweepBell * 0.06;
         targetPose.leftHandPos.set(-0.20, vaultHandY, vaultHandZ);
         // Unpinned right arm naturally tucked forward-down (never palm-up over open deck)
-        targetPose.rightHandPos.set(0.24, 0.38 + sweepBell * 0.03, -0.50 - sweepBell * 0.04);
+        targetPose.rightHandPos.set(0.24, 0.38 + sweepBell * 0.03, -0.56 - sweepBell * 0.04);
         targetPose.leftHandRot.set(-0.88, 0.12, 2.38);
         targetPose.rightHandRot.set(-0.95, -0.35, -2.10);
-        targetPose.leftElbowPole.set(-0.32, 0.48, 0.82);
+        targetPose.leftElbowPole.set(-0.72, 0.25, 0.62);
         targetPose.rightElbowPole.set(0.75, -0.45, 0.45);
         targetPose.leftKneePole.set(-0.2, 0.35, -0.92);
         targetPose.rightKneePole.set(0.2, 0.35, -0.92);
@@ -2851,8 +2896,8 @@ export function createPilot3DModel(
         targetPose.rightHandPos.set(0.026, 0.732, -0.378);
         targetPose.leftHandRot.set(1.32, 0.26, -0.18);
         targetPose.rightHandRot.set(1.35, -0.10, 0.08);
-        targetPose.leftElbowPole.set(-0.74, -0.46, 0.48);
-        targetPose.rightElbowPole.set(0.90, -0.45, 0.25);
+        targetPose.leftElbowPole.set(-0.72, -0.24, -0.58);
+        targetPose.rightElbowPole.set(0.72, -0.24, -0.58);
         targetPose.leftKneePole.set(-0.14, 0.15, -0.97);
         targetPose.rightKneePole.set(0.14, 0.15, -0.97);
         targetPose.fingerCurlL = 0.98;
@@ -3487,7 +3532,7 @@ export function createPilot3DModel(
         const lowGFactor = locState.surfaceGravity < 8.5 ? clamp((8.5 - locState.surfaceGravity) / 2.9, 0, 1) : 0;
         const lowGCrouch =
           pose === 'sprinting'
-            ? lowGFactor * 0.15
+            ? lowGFactor * 0.08
             : pose === 'jogging'
               ? lowGFactor * 0.085
               : 0;
@@ -3785,6 +3830,12 @@ export function createPilot3DModel(
           ANATOMICAL_ROM_RAD.kneeFlexMax
         );
         kneeObj.quaternion.copy(thighObj.quaternion);
+      } else if (isPinned) {
+        // Keep shin hinge-aligned around thigh local +X so pinned flexed legs never flip 180 deg via orientSegment
+        const flex = clamp(ikOut.midFlexionRad, 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
+        tmpQuatKneeRel.setFromAxisAngle(UNIT_X, -flex);
+        shinObj.quaternion.multiplyQuaternions(thighObj.quaternion, tmpQuatKneeRel);
+        kneeObj.quaternion.copy(thighObj.quaternion);
       }
       prevThighQ.copy(thighObj.quaternion);
       prevShinQ.copy(shinObj.quaternion);
@@ -3933,7 +3984,10 @@ export function createPilot3DModel(
       activeToolKind !== 'none' &&
       locState.hasIkAimTarget &&
       locState.ikAimWeight > 0.01;
-    if (pinHandActiveL || pinHandActiveR || applyBoomTargets || applyToolAimR) {
+    const isWallRunPose = pose === 'wall_run_left' || pose === 'wall_run_right';
+    const useWallOrient = isWallRunPose && locState.active && locState.hasWallOrient;
+    const useWallPlane = isWallRunPose && locState.active && locState.hasWallPlane;
+    if (pinHandActiveL || pinHandActiveR || applyBoomTargets || applyToolAimR || useWallOrient || useWallPlane) {
       tmpEuler.set(lumbarPivot.rotation.x, lumbarPivot.rotation.y, lumbarPivot.rotation.z, 'YXZ');
       tmpQuatLumbar.setFromEuler(tmpEuler);
       tmpEuler.set(thoracicPivot.rotation.x, thoracicPivot.rotation.y, thoracicPivot.rotation.z, 'YXZ');
@@ -3952,7 +4006,7 @@ export function createPilot3DModel(
     }
 
     if (locState.active) {
-      if (pinHandActiveL || pinHandActiveR || applyToolAimR) {
+      if (pinHandActiveL || pinHandActiveR || applyToolAimR || useWallOrient || useWallPlane) {
         tmpWorldSpineQuat.multiplyQuaternions(group.quaternion, tmpSpineWorldQuat);
         tmpWorldSpineInvQuat.copy(tmpWorldSpineQuat).invert();
       }
@@ -4182,6 +4236,118 @@ export function createPilot3DModel(
       return [ikOut.midFlexionRad, true];
     };
 
+    const enforceWallPlaneArmExclusion = (
+      upperObj: THREE.Group,
+      elbowObj: THREE.Group,
+      foreObj: THREE.Group,
+      prevUpperQ: THREE.Quaternion,
+      prevForeQ: THREE.Quaternion,
+      shoulderSpinePos: THREE.Vector3,
+      ikOut: LimitedTwoBoneIKResult
+    ): number => {
+      const nx = locState.wallNormalX;
+      const nz = locState.wallNormalZ;
+      const fx = locState.wallFaceX;
+      const fz = locState.wallFaceZ;
+      const minElbowDist = 0.064;
+      const minHandDist = 0.047;
+      tmpSpineWorldPos.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
+      tmpWallSh.copy(shoulderSpinePos).applyQuaternion(tmpWorldSpineQuat).add(tmpSpineWorldPos);
+      tmpWallEl.set(ikOut.midPos.x, ikOut.midPos.y, ikOut.midPos.z).applyQuaternion(tmpWorldSpineQuat).add(tmpSpineWorldPos);
+      tmpWallHa.set(ikOut.endPos.x, ikOut.endPos.y, ikOut.endPos.z).applyQuaternion(tmpWorldSpineQuat).add(tmpSpineWorldPos);
+
+      const dSh = (tmpWallSh.x - fx) * nx + (tmpWallSh.z - fz) * nz;
+      const dEl = (tmpWallEl.x - fx) * nx + (tmpWallEl.z - fz) * nz;
+      const dHa = (tmpWallHa.x - fx) * nx + (tmpWallHa.z - fz) * nz;
+      if (dEl >= minElbowDist && dHa >= minHandDist) {
+        return ikOut.midFlexionRad;
+      }
+
+      const oldElX = tmpWallEl.x;
+      const oldElY = tmpWallEl.y;
+      const oldElZ = tmpWallEl.z;
+      const oldHaX = tmpWallHa.x;
+      const oldHaY = tmpWallHa.y;
+      const oldHaZ = tmpWallHa.z;
+
+      if (dEl < minElbowDist) {
+        tmpWallU1.subVectors(tmpWallEl, tmpWallSh);
+        const reqUn = clamp(minElbowDist - dSh, -UPPER_ARM_LEN, UPPER_ARM_LEN);
+        const u1n = tmpWallU1.x * nx + tmpWallU1.z * nz;
+        tmpWallU1.x -= nx * u1n;
+        tmpWallU1.z -= nz * u1n;
+        const tangSq = tmpWallU1.lengthSq();
+        const tangGoal = Math.sqrt(Math.max(0, UPPER_ARM_LEN * UPPER_ARM_LEN - reqUn * reqUn));
+        if (tangSq > 1e-10) {
+          tmpWallU1.multiplyScalar(tangGoal / Math.sqrt(tangSq));
+        } else {
+          tmpWallU1.set(-nz * tangGoal, 0, nx * tangGoal);
+        }
+        tmpWallU1.x += nx * reqUn;
+        tmpWallU1.z += nz * reqUn;
+        tmpWallEl.copy(tmpWallSh).add(tmpWallU1);
+      }
+
+      const dElNew = (tmpWallEl.x - fx) * nx + (tmpWallEl.z - fz) * nz;
+      const elMoved =
+        Math.abs(tmpWallEl.x - oldElX) > 1e-7 ||
+        Math.abs(tmpWallEl.y - oldElY) > 1e-7 ||
+        Math.abs(tmpWallEl.z - oldElZ) > 1e-7;
+      if (elMoved || dHa < minHandDist) {
+        tmpWallU2.set(oldHaX - tmpWallEl.x, oldHaY - tmpWallEl.y, oldHaZ - tmpWallEl.z);
+        const u2Len = tmpWallU2.length();
+        if (u2Len > 1e-6) {
+          tmpWallU2.multiplyScalar(FORE_ARM_LEN / u2Len);
+        } else {
+          tmpWallU2.set(0, -FORE_ARM_LEN, 0);
+        }
+        const u2n = tmpWallU2.x * nx + tmpWallU2.z * nz;
+        const reqU2n = clamp(minHandDist - dElNew, -FORE_ARM_LEN, FORE_ARM_LEN);
+        if (u2n < reqU2n) {
+          tmpWallU2.x -= nx * u2n;
+          tmpWallU2.z -= nz * u2n;
+          const tangSq2 = tmpWallU2.lengthSq();
+          const tangGoal2 = Math.sqrt(Math.max(0, FORE_ARM_LEN * FORE_ARM_LEN - reqU2n * reqU2n));
+          if (tangSq2 > 1e-10) {
+            tmpWallU2.multiplyScalar(tangGoal2 / Math.sqrt(tangSq2));
+          } else {
+            tmpWallU2.set(-nz * tangGoal2, 0, nx * tangGoal2);
+          }
+          tmpWallU2.x += nx * reqU2n;
+          tmpWallU2.z += nz * reqU2n;
+        }
+        tmpWallHa.copy(tmpWallEl).add(tmpWallU2);
+      }
+
+      tmpWallElLocal.copy(tmpWallEl).sub(tmpSpineWorldPos).applyQuaternion(tmpWorldSpineInvQuat);
+      tmpWallHaLocal.copy(tmpWallHa).sub(tmpSpineWorldPos).applyQuaternion(tmpWorldSpineInvQuat);
+
+      tmpWallBackDir.set(0, 0, 1).applyQuaternion(upperObj.quaternion);
+      orientSegment(upperObj, shoulderSpinePos, tmpWallElLocal, tmpWallBackDir);
+      tmpWallBackDir.set(0, 0, 1).applyQuaternion(foreObj.quaternion);
+      orientSegment(foreObj, tmpWallElLocal, tmpWallHaLocal, tmpWallBackDir);
+      elbowObj.position.copy(tmpWallElLocal);
+      elbowObj.quaternion.copy(upperObj.quaternion);
+      foreObj.position.copy(tmpWallElLocal);
+
+      prevUpperQ.copy(upperObj.quaternion);
+      prevForeQ.copy(foreObj.quaternion);
+      ikOut.midPos.x = tmpWallElLocal.x;
+      ikOut.midPos.y = tmpWallElLocal.y;
+      ikOut.midPos.z = tmpWallElLocal.z;
+      ikOut.endPos.x = tmpWallHaLocal.x;
+      ikOut.endPos.y = tmpWallHaLocal.y;
+      ikOut.endPos.z = tmpWallHaLocal.z;
+      tmpWallU1.subVectors(tmpWallElLocal, shoulderSpinePos).normalize();
+      tmpWallU2.subVectors(tmpWallHaLocal, tmpWallElLocal).normalize();
+      ikOut.midFlexionRad = clamp(
+        Math.acos(clamp(tmpWallU1.dot(tmpWallU2), -1, 1)),
+        0,
+        ANATOMICAL_ROM_RAD.elbowFlexMax
+      );
+      return ikOut.midFlexionRad;
+    };
+
     const allowArmSlew = !applyBoomTargets;
     [prevElbowFlexL, prevArmSlewValidL] = applyArmSlew(
       leftArm.upperGroup, leftArm.elbowGroup, leftArm.foreGroup,
@@ -4193,6 +4359,19 @@ export function createPilot3DModel(
       prevArmUpperQR, prevArmForeQR, prevElbowFlexR, prevArmSlewValidR,
       tmpShR, ikOutArmR, allowArmSlew
     );
+    if (useWallPlane) {
+      if (pose === 'wall_run_left') {
+        prevElbowFlexL = enforceWallPlaneArmExclusion(
+          leftArm.upperGroup, leftArm.elbowGroup, leftArm.foreGroup,
+          prevArmUpperQL, prevArmForeQL, tmpShL, ikOutArmL
+        );
+      } else {
+        prevElbowFlexR = enforceWallPlaneArmExclusion(
+          rightArm.upperGroup, rightArm.elbowGroup, rightArm.foreGroup,
+          prevArmUpperQR, prevArmForeQR, tmpShR, ikOutArmR
+        );
+      }
+    }
 
     const clampWristSwingTwist = (foreQ: THREE.Quaternion, targetWorldQ: THREE.Quaternion): void => {
       tmpQuatForeInv.copy(foreQ).invert();
@@ -4254,11 +4433,40 @@ export function createPilot3DModel(
       handRot: THREE.Vector3,
       prevHandQ: THREE.Quaternion,
       prevHandRelQ: THREE.Quaternion,
-      prevValid: boolean
+      prevValid: boolean,
+      useWorldWallOrient: boolean,
+      useWorldPalmDown: boolean
     ): boolean => {
       handGroup.position.set(handPos.x, handPos.y, handPos.z);
-      tmpEuler.set(handRot.x, handRot.y, handRot.z, 'YXZ');
-      tmpQuatTargetH.setFromEuler(tmpEuler);
+      if (useWorldWallOrient) {
+        // Orient palm (-Z) directly into -wallNormal and fingers (-Y) forward along wallDir in world space
+        tmpWallBasisZ.set(locState.wallNormalX, 0, locState.wallNormalZ);
+        tmpWallBasisY.set(-locState.wallDirX, 0, -locState.wallDirZ);
+        tmpWallBasisY.addScaledVector(tmpWallBasisZ, -tmpWallBasisY.dot(tmpWallBasisZ));
+        if (tmpWallBasisY.lengthSq() < 1e-6) {
+          tmpWallBasisY.set(0, 0, 1).addScaledVector(tmpWallBasisZ, -tmpWallBasisZ.z);
+        }
+        tmpWallBasisY.normalize();
+        tmpWallBasisX.crossVectors(tmpWallBasisY, tmpWallBasisZ).normalize();
+        ikBasisMat.makeBasis(tmpWallBasisX, tmpWallBasisY, tmpWallBasisZ);
+        tmpQuatWorldHand.setFromRotationMatrix(ikBasisMat);
+        tmpQuatTargetH.multiplyQuaternions(tmpWorldSpineInvQuat, tmpQuatWorldHand);
+        tmpQuatWallGoal.copy(tmpQuatTargetH);
+      } else if (useWorldPalmDown) {
+        // World palm-down (-Z -> -Y, fingers -Y -> pilot forward) for speed_vault rail plant & pre-reach
+        tmpWallBasisZ.set(0, 1, 0);
+        tmpWallBasisY.set(0, 0, 1).applyQuaternion(group.quaternion);
+        tmpWallBasisY.y = 0;
+        if (tmpWallBasisY.lengthSq() < 1e-6) tmpWallBasisY.set(0, 0, 1);
+        tmpWallBasisY.normalize();
+        tmpWallBasisX.crossVectors(tmpWallBasisY, tmpWallBasisZ).normalize();
+        ikBasisMat.makeBasis(tmpWallBasisX, tmpWallBasisY, tmpWallBasisZ);
+        tmpQuatWorldHand.setFromRotationMatrix(ikBasisMat);
+        tmpQuatTargetH.multiplyQuaternions(tmpWorldSpineInvQuat, tmpQuatWorldHand);
+      } else {
+        tmpEuler.set(handRot.x, handRot.y, handRot.z, 'YXZ');
+        tmpQuatTargetH.setFromEuler(tmpEuler);
+      }
       clampWristSwingTwist(foreGroup.quaternion, tmpQuatTargetH);
 
       // Per-frame slerp angular velocity limiter (<= 18.0 rad/s target, hard <= 23.2 rad/s
@@ -4300,6 +4508,42 @@ export function createPilot3DModel(
           }
         }
       }
+      if (useWorldWallOrient && useWallPlane) {
+        const wnx = locState.wallNormalX;
+        const wnz = locState.wallNormalZ;
+        tmpSpineWorldPos.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
+        tmpWallHa.set(handPos.x, handPos.y, handPos.z).applyQuaternion(tmpWorldSpineQuat).add(tmpSpineWorldPos);
+        const dWrist = (tmpWallHa.x - locState.wallFaceX) * wnx + (tmpWallHa.z - locState.wallFaceZ) * wnz;
+        const handExtentTowardWall = (qLocal: THREE.Quaternion): number => {
+          tmpQuatWorldHand.multiplyQuaternions(tmpWorldSpineQuat, qLocal);
+          tmpWallU1.set(0, -1, 0).applyQuaternion(tmpQuatWorldHand);
+          tmpWallU2.set(0, 0, 1).applyQuaternion(tmpQuatWorldHand);
+          tmpWallBackDir.set(1, 0, 0).applyQuaternion(tmpQuatWorldHand);
+          const fingerIn = Math.max(0, -(tmpWallU1.x * wnx + tmpWallU1.z * wnz));
+          const zDot = tmpWallU2.x * wnx + tmpWallU2.z * wnz;
+          const xAbs = Math.abs(tmpWallBackDir.x * wnx + tmpWallBackDir.z * wnz);
+          const palmOrBack = zDot < 0 ? 0.042 * -zDot : 0.036 * zDot;
+          return 0.156 * fingerIn + 0.076 * xAbs + palmOrBack;
+        };
+        if (dWrist - handExtentTowardWall(tmpQuatTargetH) < 0.001) {
+          tmpQuatSlew.copy(tmpQuatTargetH);
+          if (tmpQuatSlew.dot(tmpQuatWallGoal) < 0) {
+            tmpQuatWallGoal.set(-tmpQuatWallGoal.x, -tmpQuatWallGoal.y, -tmpQuatWallGoal.z, -tmpQuatWallGoal.w);
+          }
+          let lo = 0;
+          let hi = 1;
+          for (let it = 0; it < 6; it++) {
+            const mid = (lo + hi) * 0.5;
+            tmpQuatTargetH.copy(tmpQuatSlew).slerp(tmpQuatWallGoal, mid);
+            if (dWrist - handExtentTowardWall(tmpQuatTargetH) >= 0.001) {
+              hi = mid;
+            } else {
+              lo = mid;
+            }
+          }
+          tmpQuatTargetH.copy(tmpQuatSlew).slerp(tmpQuatWallGoal, hi);
+        }
+      }
       tmpQuatForeInv.copy(foreGroup.quaternion).invert();
       prevHandRelQ.multiplyQuaternions(tmpQuatForeInv, tmpQuatTargetH);
       handGroup.quaternion.copy(tmpQuatTargetH);
@@ -4309,15 +4553,28 @@ export function createPilot3DModel(
       return true;
     };
 
-    prevHandValidL = applyClampedWrist(leftArm.handGroup, leftArm.foreGroup, ikOutArmL.endPos, currentPose.leftHandRot, tmpQuatPrevHandL, tmpQuatPrevHandRelL, prevHandValidL);
+    const vaultPalmOrientL =
+      locState.active &&
+      locState.hasHandTargetL &&
+      locState.handLockL > 0.01 &&
+      (pose === 'vaulting' ||
+        (pose !== 'wall_run_left' &&
+          pose !== 'wall_run_right' &&
+          pose !== 'vine_swing' &&
+          pose !== 'wall_climb' &&
+          pose !== 'mantling' &&
+          !pinHandActiveR));
+    prevHandValidL = applyClampedWrist(leftArm.handGroup, leftArm.foreGroup, ikOutArmL.endPos, currentPose.leftHandRot, tmpQuatPrevHandL, tmpQuatPrevHandRelL, prevHandValidL, useWallOrient && pose === 'wall_run_left', vaultPalmOrientL);
     leftArm.fingerBlockPivot.rotation.x = currentPose.fingerCurlL * 1.15;
     leftArm.indexFingerPivot.rotation.x = currentPose.indexCurlL * 1.15;
-    leftArm.thumbPivot.rotation.x = 0.2 + currentPose.fingerCurlL * 0.45;
+    leftArm.thumbPivot.rotation.x =
+      pose === 'wall_run_left' ? -0.25 : 0.2 + currentPose.fingerCurlL * 0.45;
 
-    prevHandValidR = applyClampedWrist(rightArm.handGroup, rightArm.foreGroup, ikOutArmR.endPos, currentPose.rightHandRot, tmpQuatPrevHandR, tmpQuatPrevHandRelR, prevHandValidR);
+    prevHandValidR = applyClampedWrist(rightArm.handGroup, rightArm.foreGroup, ikOutArmR.endPos, currentPose.rightHandRot, tmpQuatPrevHandR, tmpQuatPrevHandRelR, prevHandValidR, useWallOrient && pose === 'wall_run_right', false);
     rightArm.fingerBlockPivot.rotation.x = currentPose.fingerCurlR * 1.15;
     rightArm.indexFingerPivot.rotation.x = currentPose.indexCurlR * 1.15;
-    rightArm.thumbPivot.rotation.x = 0.2 + currentPose.fingerCurlR * 0.45;
+    rightArm.thumbPivot.rotation.x =
+      pose === 'wall_run_right' ? -0.25 : 0.2 + currentPose.fingerCurlR * 0.45;
   }
 
   function writeRibbonChain(
@@ -4872,6 +5129,50 @@ export function createPilot3DModel(
     locState.hasToolAnchor = copyFiniteVec3(locState.toolAnchorWorldPos, ctx.toolAnchorWorldPos);
     locState.hasIkAimTarget = copyFiniteVec3(locState.ikAimTarget, ctx.ikAimTarget);
     locState.ikAimWeight = clamp(finiteOr(ctx.ikAimWeight, 0), 0, 1);
+    const wnx = ctx.wallNormalX;
+    const wnz = ctx.wallNormalZ;
+    const wdx = ctx.wallDirX;
+    const wdz = ctx.wallDirZ;
+    const wfx = ctx.wallFaceX;
+    const wfz = ctx.wallFaceZ;
+    const nLen =
+      wnx !== undefined && wnz !== undefined && Number.isFinite(wnx) && Number.isFinite(wnz)
+        ? Math.hypot(wnx, wnz)
+        : 0;
+    const dLen =
+      wdx !== undefined && wdz !== undefined && Number.isFinite(wdx) && Number.isFinite(wdz)
+        ? Math.hypot(wdx, wdz)
+        : 0;
+    if (nLen > 1e-4) {
+      locState.wallNormalX = wnx! / nLen;
+      locState.wallNormalZ = wnz! / nLen;
+    } else {
+      locState.wallNormalX = 0;
+      locState.wallNormalZ = 0;
+    }
+    if (dLen > 1e-4) {
+      locState.wallDirX = wdx! / dLen;
+      locState.wallDirZ = wdz! / dLen;
+    } else {
+      locState.wallDirX = 0;
+      locState.wallDirZ = 0;
+    }
+    locState.hasWallOrient = nLen > 1e-4 && dLen > 1e-4;
+    if (
+      nLen > 1e-4 &&
+      wfx !== undefined &&
+      wfz !== undefined &&
+      Number.isFinite(wfx) &&
+      Number.isFinite(wfz)
+    ) {
+      locState.wallFaceX = wfx;
+      locState.wallFaceZ = wfz;
+      locState.hasWallPlane = true;
+    } else {
+      locState.wallFaceX = 0;
+      locState.wallFaceZ = 0;
+      locState.hasWallPlane = false;
+    }
   }
 
   function getFirstPersonEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3 {
@@ -4903,12 +5204,12 @@ export function createPilot3DModel(
       slideExtraFwd -
       down * FP_EYE_DOWN_FORWARD_SHIFT_M -
       steepSmooth * FP_EYE_STEEP_DOWN_EXTRA_FWD_M;
-    // Smooth-blended cranial eye at skull center (z <= 0.00m, zero behind-skull pop)
+    // Smooth-blended cranial eye 2 cm aft of skull center (prevents behind-skull pop and nose/rope clip)
     tmpEyeOffset
       .set(
         FP_EYE_OFFSET_X,
         lerp(baseEyeY, 0.214, vineEyeBlend),
-        lerp(baseEyeZ, 0.0, vineEyeBlend)
+        lerp(baseEyeZ, 0.02, vineEyeBlend)
       )
       .applyQuaternion(tmpEyeSpineQuat);
     return out.add(tmpEyeOffset);
@@ -4991,7 +5292,24 @@ export function createPilot3DModel(
       const prevHeadX = currentPose.headRot.x;
       const prevHeadY = currentPose.headRot.y;
       const prevHeadZ = currentPose.headRot.z;
+      const prevFingerCurlL = currentPose.fingerCurlL;
+      const prevFingerCurlR = currentPose.fingerCurlR;
+      const prevIndexCurlL = currentPose.indexCurlL;
+      const prevIndexCurlR = currentPose.indexCurlR;
       blendPoseState(currentPose, targetPose, alpha);
+      const fastGripL = pose === 'vine_swing' || (locState.active && locState.handLockL > 0.5);
+      const fastGripR = pose === 'vine_swing' || (locState.active && locState.handLockR > 0.5);
+      if (fastGripL || fastGripR) {
+        const gripAlpha = 1 - Math.exp(-38.0 * safeDt);
+        if (fastGripL) {
+          currentPose.fingerCurlL = lerp(prevFingerCurlL, targetPose.fingerCurlL, gripAlpha);
+          currentPose.indexCurlL = lerp(prevIndexCurlL, targetPose.indexCurlL, gripAlpha);
+        }
+        if (fastGripR) {
+          currentPose.fingerCurlR = lerp(prevFingerCurlR, targetPose.fingerCurlR, gripAlpha);
+          currentPose.indexCurlR = lerp(prevIndexCurlR, targetPose.indexCurlR, gripAlpha);
+        }
+      }
       if (pose === 'sliding') {
         const headAlpha = 1 - Math.exp(-22.0 * safeDt);
         currentPose.headRot.set(

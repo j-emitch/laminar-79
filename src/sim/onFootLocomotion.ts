@@ -34,8 +34,8 @@ export const WALK_SPEED_MPS = 4.4;
 export const CROUCH_SPEED_MPS = 2.1;
 
 export const DRY_DEPTH_THRESHOLD_M = 0.05;
-export const HYDRO_SKIP_MIN_SPEED_MPS = 7.4;
-export const HYDRO_SKIP_EXIT_SPEED_MPS = 6.7;
+export const HYDRO_SKIP_MIN_SPEED_MPS = 8.5;
+export const HYDRO_SKIP_EXIT_SPEED_MPS = 7.6;
 export const HYDRO_SKIP_MAX_DEPTH_M = 0.6;
 export const WADE_EXIT_DEPTH_M = 1.1;
 export const SWIM_ENTER_DEPTH_M = 1.15;
@@ -609,7 +609,7 @@ export function stepOnFootLocomotion(
   const isWetZone = waterDepth > DRY_DEPTH_THRESHOLD_M;
   const isAirborneAboveWater = state.pos.y > waterH - 0.12;
 
-  // Evaluate hydro-skip eligibility in shallow lagoons (depth < 0.60m, >= 7.4 m/s, slide held).
+  // Evaluate hydro-skip eligibility in shallow lagoons (depth < 0.60m, >= 8.5 m/s, slide held).
   const canEnterHydroSkip =
     isWetZone &&
     !isDeepWater &&

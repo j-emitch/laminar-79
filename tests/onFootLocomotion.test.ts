@@ -404,10 +404,10 @@ describe('onFootLocomotion — strict ground vs water separation (no Jesus-walki
     expect(wade.wetBootSteps).toBe(WET_BOOT_MAX_STEPS);
   });
 
-  it('triggers hydro-skip only when depth < 0.60m, speed >= 7.4 m/s, and slide held, and allows jumping out', () => {
+  it('triggers hydro-skip only when depth < 0.60m, speed >= 8.5 m/s, and slide held, and allows jumping out', () => {
     const lagoon = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.35 });
 
-    // Too slow (7.3 m/s): must wade, not hydro-skip.
+    // Too slow (8.4 m/s): must wade, not hydro-skip.
     const slowState = createEmptyOnFootState();
     const slowAux = createOnFootLocomotionAux();
     const slowInput = createEmptyOnFootControl();
@@ -419,7 +419,7 @@ describe('onFootLocomotion — strict ground vs water separation (no Jesus-walki
     expect(slowState.hydroSkipping).toBe(false);
     expect(slowState.wading).toBe(true);
 
-    // At 7.4 m/s (widened sprint margin): enters hydro-skip and holds down to > 6.7 m/s.
+    // At 8.5 m/s (rubric sprint margin): enters hydro-skip and holds down to > 7.6 m/s.
     const threshState = createEmptyOnFootState();
     const threshAux = createOnFootLocomotionAux();
     const threshInput = createEmptyOnFootControl();

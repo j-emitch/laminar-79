@@ -350,14 +350,32 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       expect(dragOnset.heatDelta).toBe(0);
       expect(dragOnset.skipLiftAccel).toBeGreaterThan(shallowSkipOnly.skipLiftAccel);
 
-      // shallowSkipG scales down cleanly when aeroNormalG > 1.5G and stays inside 0.45..1.05G when <= 1.5G
+      // Density-compensated Apollo lifting-body normalization targets 2.48 + 0.24*heat normal G,
+      // keeps hypot(dragG, aeroNormalG + skipG) inside [2.3, 3.0]G across densities, and damps > 2.45G -> 0 at 3.30G.
       const unscaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 1.2);
       const scaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 2.5);
       const cappedHigh = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 3.4);
-      expect(unscaled.skipLiftAccel / 9.81).toBeGreaterThanOrEqual(0.45);
-      expect(unscaled.skipLiftAccel / 9.81).toBeLessThanOrEqual(1.05);
-      expect(scaled.skipLiftAccel).toBeCloseTo(unscaled.skipLiftAccel * 0.5, 4);
+      const unscaledDragG = unscaled.dragSurgeAccel / 9.80665;
+      const unscaledSkipG = unscaled.skipLiftAccel / 9.80665;
+      const scaledSkipG = scaled.skipLiftAccel / 9.80665;
+      expect(unscaledSkipG).toBeCloseTo(2.48 + 0.24 * 0.35 - 1.2, 4);
+      expect(Math.hypot(unscaledDragG, 1.2 + unscaledSkipG)).toBeGreaterThanOrEqual(2.3);
+      expect(Math.hypot(unscaledDragG, 1.2 + unscaledSkipG)).toBeLessThanOrEqual(3.0);
+      expect(scaledSkipG).toBeLessThan(unscaledSkipG * 0.25);
+      expect(scaledSkipG).toBeGreaterThan(0);
+      expect(Math.hypot(scaled.dragSurgeAccel / 9.80665, 2.5 + scaledSkipG)).toBeGreaterThanOrEqual(2.3);
+      expect(Math.hypot(scaled.dragSurgeAccel / 9.80665, 2.5 + scaledSkipG)).toBeLessThanOrEqual(3.0);
       expect(cappedHigh.skipLiftAccel).toBe(0);
+
+      for (const heat of [0.25, 0.35, 0.50]) {
+        for (const aeroN of [0.28, 0.85, 1.20, 1.75, 2.25, 2.45, 2.65, 2.80]) {
+          const r = computeReentryForces(-4, 132, 0.85, 0, heat, false, undefined, aeroN);
+          const felt = Math.hypot(r.dragSurgeAccel / 9.80665, aeroN + r.skipLiftAccel / 9.80665);
+          expect(felt, `heat=${heat} aeroN=${aeroN}`).toBeGreaterThanOrEqual(2.3);
+          expect(felt, `heat=${heat} aeroN=${aeroN}`).toBeLessThanOrEqual(3.0);
+          expect(r.skipLiftAccel, `heat=${heat} aeroN=${aeroN} skip`).toBeGreaterThan(0);
+        }
+      }
     });
   });
 
@@ -675,8 +693,13 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
         if (i >= 10) {
           const seatG = shallowP.flight?.pilotG ?? shallowP.aero.gLoad;
           expect(shallowP.aero.entryCorridor, `SHALLOW tick ${i}`).toBe('SHALLOW');
-          expect(seatG, `SHALLOW tick ${i} pilotG`).toBeGreaterThanOrEqual(2.2);
-          expect(seatG, `SHALLOW tick ${i} pilotG`).toBeLessThanOrEqual(3.1);
+          if (shallowP.vel.y < -1.5) {
+            expect(seatG, `SHALLOW tick ${i} active-skip pilotG`).toBeGreaterThanOrEqual(2.3);
+            expect(seatG, `SHALLOW tick ${i} active-skip pilotG`).toBeLessThanOrEqual(3.0);
+          } else {
+            expect(seatG, `SHALLOW tick ${i} handoff pilotG`).toBeGreaterThanOrEqual(2.1);
+            expect(seatG, `SHALLOW tick ${i} handoff pilotG`).toBeLessThanOrEqual(3.1);
+          }
           expect(shallowP.vel.y - initialVy, `SHALLOW tick ${i} deltaVy`).toBeGreaterThan(0);
           expect(shallowP.aero.glocActive, `SHALLOW tick ${i} gloc`).toBe(false);
         }
@@ -756,18 +779,26 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       const vy0 = shallowP.vel.y;
       let minShallowG = Infinity;
       let maxShallowG = 0;
+      let minActiveSkipG = Infinity;
+      let maxActiveSkipG = 0;
       for (let i = 1; i <= 60; i++) {
         shallowSim.step({ player: rawKeys }, FIXED_DT);
         if (i >= 10) {
           const seatG = shallowP.flight?.pilotG ?? shallowP.aero.gLoad;
           minShallowG = Math.min(minShallowG, seatG);
           maxShallowG = Math.max(maxShallowG, seatG);
+          if (shallowP.vel.y < -1.5) {
+            minActiveSkipG = Math.min(minActiveSkipG, seatG);
+            maxActiveSkipG = Math.max(maxActiveSkipG, seatG);
+          }
           expect(shallowP.aero.entryCorridor).toBe('SHALLOW');
           expect(shallowP.vel.y - vy0).toBeGreaterThan(0);
           expect(shallowP.aero.glocActive).toBe(false);
         }
       }
-      expect(minShallowG).toBeGreaterThanOrEqual(2.2);
+      expect(minActiveSkipG).toBeGreaterThanOrEqual(2.3);
+      expect(maxActiveSkipG).toBeLessThanOrEqual(3.0);
+      expect(minShallowG).toBeGreaterThanOrEqual(2.1);
       expect(maxShallowG).toBeLessThanOrEqual(3.1);
 
       // Near-sonic low-heat collar capture allows real speed up to 360 m/s (M >= 1.02)
@@ -816,6 +847,54 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       });
       chorusSim.step({ player: rawKeys }, FIXED_DT);
       expect(cp.flight?.pilotG ?? cp.aero.gLoad).toBeGreaterThan(10.0);
+    });
+
+    it('holds SHALLOW active skip inside [2.3, 3.0]G with +dVy across all 8 worlds for sol_drifter and chronos_dart', () => {
+      const rawKeys = createEmptyRawKeys();
+      for (const tier of ['sol_drifter', 'chronos_dart'] as const) {
+        for (const world of FLIGHT_WORLDS) {
+          const sim = new FluidSimEngine(1979);
+          sim.initWorld({
+            ...region(world),
+            encounterId: world,
+            expedition: true,
+            spawns: [
+              {
+                id: 'player',
+                name: 'SOL-79',
+                isPlayer: true,
+                tier,
+                upgrades: { ...createDefaultDossier().upgrades },
+                pos: { x: 0, y: 120, z: 0 },
+                vel: { x: 0, y: 0, z: -48 },
+                autoTrim: true,
+              },
+            ],
+          });
+          sim.applyReentryTestState({
+            karmanFraction: 0.72,
+            heatFactor: 0.35,
+            machNumber: 4.5,
+            speedDir: { x: 0, y: -4 / 132, z: -1 },
+          });
+          const p = sim.getPlayer()!;
+          const vy0 = p.vel.y;
+          let activeSkipCount = 0;
+          for (let i = 1; i <= 60; i++) {
+            sim.step({ player: rawKeys }, FIXED_DT);
+            const seatG = p.flight?.pilotG ?? p.aero.gLoad;
+            expect(p.aero.entryCorridor, `${tier} ${world} f${i}`).toBe('SHALLOW');
+            expect(p.aero.glocActive, `${tier} ${world} f${i} gloc`).toBe(false);
+            if (i <= 6 || p.vel.y < -1.5) {
+              activeSkipCount += 1;
+              expect(seatG, `${tier} ${world} f${i} pilotG`).toBeGreaterThanOrEqual(2.3);
+              expect(seatG, `${tier} ${world} f${i} pilotG`).toBeLessThanOrEqual(3.0);
+            }
+          }
+          expect(activeSkipCount, `${tier} ${world} activeSkipCount`).toBeGreaterThanOrEqual(10);
+          expect(p.vel.y - vy0, `${tier} ${world} dVy`).toBeGreaterThan(0);
+        }
+      }
     });
   });
 });

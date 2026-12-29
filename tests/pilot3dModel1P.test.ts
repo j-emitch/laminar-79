@@ -786,4 +786,97 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
 
     pilot.dispose();
   });
+
+  it('aligns wall_run palm flush into -wallNormal at grazing yaw ±0.60 with zero penetration, fast-clasps vine fingers, and places vine eyeZ at +0.02m', () => {
+    const pilot = createPilot3DModel(0x42ffd2);
+    pilot.setFirstPersonMode(true);
+
+    // 1. World-space wall_run wrist palmDot >= 0.95 and zero wall penetration > 0.005m at grazing yaw ±0.60
+    const vVert = new THREE.Vector3();
+    const palmW = new THREE.Vector3();
+    const hq = new THREE.Quaternion();
+    for (const side of [-1, 1] as const) {
+      const wallFaceX = side * 0.37;
+      const yaw = side * -0.6;
+      pilot.resetContactPinState();
+      pilot.group.position.set(0, 0, 0);
+      pilot.group.rotation.y = yaw;
+      for (let w = 0; w < 12; w++) {
+        pilot.setLocomotionContext({ eyePitchRad: 0, grounded: false });
+        pilot.update('airborne_fall', makeBaseParams({ airborne: true }), 1 / 60, w / 60);
+      }
+      const handName = side < 0 ? 'pilot3d_hand_l' : 'pilot3d_hand_r';
+      const foreName = side < 0 ? 'pilot3d_arm_fore_l' : 'pilot3d_arm_fore_r';
+      const handObj = pilot.group.getObjectByName(handName)!;
+      const foreObj = pilot.group.getObjectByName(foreName)!;
+      const tgt = { x: wallFaceX - side * 0.042, y: 1.44, z: -0.45 };
+      let maxPen = -Infinity;
+      for (let i = 0; i < 45; i++) {
+        pilot.setLocomotionContext({
+          eyePitchRad: 0,
+          handTargetL: side < 0 ? tgt : null,
+          handTargetR: side > 0 ? tgt : null,
+          handLockL: side < 0 ? 1 : 0,
+          handLockR: side > 0 ? 1 : 0,
+          wallNormalX: -side,
+          wallNormalZ: 0,
+          wallDirX: 0,
+          wallDirZ: -1,
+          wallFaceX,
+          wallFaceZ: 0,
+        });
+        pilot.update(
+          side < 0 ? 'wall_run_left' : 'wall_run_right',
+          makeBaseParams({ airborne: true, walkPhase: i * 0.14 }),
+          1 / 60,
+          1 + i / 60
+        );
+        pilot.group.updateMatrixWorld(true);
+        for (const limbObj of [handObj, foreObj]) {
+          limbObj.traverse((ch) => {
+            const m = ch as THREE.Mesh;
+            if (!m.isMesh || !m.visible || m.name === 'pilot3d_head_shadow_proxy' || !m.geometry) return;
+            const pa = m.geometry.getAttribute('position');
+            if (!pa) return;
+            for (let k = 0; k < pa.count; k++) {
+              vVert.set(pa.getX(k), pa.getY(k), pa.getZ(k)).applyMatrix4(m.matrixWorld);
+              const pen = side > 0 ? vVert.x - wallFaceX : wallFaceX - vVert.x;
+              if (pen > maxPen) maxPen = pen;
+            }
+          });
+        }
+      }
+      handObj.getWorldQuaternion(hq);
+      palmW.set(0, 0, -1).applyQuaternion(hq);
+      expect(palmW.x * side).toBeGreaterThanOrEqual(0.95);
+      expect(maxPen).toBeLessThanOrEqual(0.005);
+    }
+
+    // 2. Fast vine fingerCurl clasp (>= 0.85 * target within 60ms) and cranial eyeZ = +0.02m aft of skull center
+    pilot.resetContactPinState();
+    pilot.group.position.set(0, 0, 0);
+    pilot.group.rotation.y = 0;
+    pilot.setLocomotionContext({ eyePitchRad: 0, grounded: false });
+    for (let i = 0; i < 15; i++) {
+      pilot.update('airborne_fall', makeBaseParams({ airborne: true }), 1 / 60, 2 + i / 60);
+    }
+    const fingersL = pilot.group.getObjectByName('pilot3d_fingers_l')!;
+    const fingersR = pilot.group.getObjectByName('pilot3d_fingers_r')!;
+    for (let i = 0; i < 4; i++) {
+      pilot.update('vine_swing', makeBaseParams({ airborne: true }), 1 / 60, 3 + i / 60);
+    }
+    expect(fingersL.rotation.x).toBeGreaterThan(0.95);
+    expect(fingersR.rotation.x).toBeGreaterThan(0.95);
+
+    for (let i = 0; i < 30; i++) {
+      pilot.update('vine_swing', makeBaseParams({ airborne: true }), 1 / 60, 4 + i / 60);
+    }
+    pilot.group.updateMatrixWorld(true);
+    const headPos = pilot.headPivot.getWorldPosition(new THREE.Vector3());
+    const headInvQ = pilot.headPivot.getWorldQuaternion(new THREE.Quaternion()).invert();
+    const eyeLocal = pilot.getFirstPersonEyeWorldPos(new THREE.Vector3(), 0).sub(headPos).applyQuaternion(headInvQ);
+    expect(eyeLocal.z).toBeCloseTo(0.02, 2);
+
+    pilot.dispose();
+  });
 });

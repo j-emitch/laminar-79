@@ -1811,29 +1811,34 @@ export function buildHyperRealTerrain(
             (1.0 - smoothstep(212.0, 238.0, y)) *
             smoothstep(0.84, 0.99, valleyAO);
           float rockScour = 0.5;
+          float driftStreak = 0.5;
+          float snowDistDamp = 1.0 - smoothstep(250.0, 950.0, distToCam);
           if (exposedMidShelf > 0.005) {
             float windAlong = dot(pXZ, WIND_DIR);
             float windCross = dot(pXZ, CROSS_WIND);
-            float driftWarp = fbm2Fast(vec2(windAlong * 0.018, windCross * 0.062) + vec2(fBroad * 1.6, -fMed * 1.2)) - 0.5;
-            vec2 scourUV = vec2(windAlong * 0.024 + driftWarp * 2.2, windCross * 0.088 + fMed * 1.65);
-            float rockScourCoarse = ridgedNoise2(scourUV);
-            float rockScourFine = microLodW > 0.005
-              ? mix(0.5, ridgedNoise2(scourUV * vec2(1.9, 2.8) + vec2(-fFine * 1.3 + driftWarp * 1.4, fMed * 1.8)), microLodW)
+            float driftWarp = fbm2Fast(vec2(windAlong * 0.012, windCross * 0.045) + vec2(fBroad * 1.4, -fMed * 1.1)) - 0.5;
+            // Domain-warped anisotropic fbm2Fast wind-drift streaks eliminate polka-dot blobs from 1.0 - ridgedNoise2
+            vec2 scourUV = vec2(windAlong * 0.014 + driftWarp * 1.85, windCross * 0.082 + fMed * 0.95);
+            float driftCoarse = fbm2Fast(scourUV);
+            float driftFine = microLodW > 0.005
+              ? mix(0.5, fbm2Fast(scourUV * vec2(1.45, 2.35) + vec2(-fFine * 0.85 + driftWarp * 1.1, fMed * 1.25)), microLodW)
               : 0.5;
-            rockScour = clamp(rockScourCoarse * 0.60 + rockScourFine * 0.40, 0.0, 1.0);
+            driftStreak = clamp(driftCoarse * 0.65 + driftFine * 0.35, 0.0, 1.0);
+            driftStreak = mix(0.5, driftStreak, 0.35 + 0.65 * snowDistDamp);
+            rockScour = 1.0 - driftStreak;
           }
           float highSummitMantle = smoothstep(mix(225.0, uWaterLevel + 4.0, polarSnowShift), mix(255.0, uWaterLevel + 24.0, polarSnowShift), y);
           float snowDriftRibs =
-            smoothstep(0.56, 0.84, 1.0 - rockScour) *
+            smoothstep(0.32, 0.78, driftStreak) *
             smoothstep(0.28, 0.72, 1.0 - alpCragSharp * 0.62);
-          float scouredSlopeSnow = mix(slopeSnow, slopeSnow * (0.12 + 0.78 * snowDriftRibs), exposedMidShelf * 0.88);
+          float scouredSlopeSnow = mix(slopeSnow, slopeSnow * (0.18 + 0.76 * snowDriftRibs), exposedMidShelf * (0.55 + 0.33 * snowDistDamp));
           scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.22, mix(0.40, 0.50, polarSnowShift), rawSlope + (alpCragSharp - 0.5) * 0.12)));
 
           float strataLedgeSnow =
             smoothstep(0.54, 0.78, 1.0 - alpStrataA) *
             (1.0 - smoothstep(0.30, 0.48, rawSlope)) *
             elevSnow *
-            (1.0 - exposedMidShelf * (0.48 + 0.46 * rockScour));
+            (1.0 - exposedMidShelf * (0.40 + 0.42 * rockScour));
           float couloirChuteSnow =
             smoothstep(0.56, 0.82, 1.0 - alpCouloirCoarse) *
             smoothstep(0.45, 0.75, 1.0 - alpCouloirFine) *
@@ -1844,7 +1849,7 @@ export function buildHyperRealTerrain(
             ) *
             (1.0 - smoothstep(0.22, 0.44, rawSlope));
           alpSnowMask = clamp(max(elevSnow * max(scouredSlopeSnow, strataLedgeSnow * 0.90), couloirChuteSnow * 0.88), 0.0, 1.0);
-          alpSnowMask = smoothstep(0.24, 0.62, alpSnowMask);
+          alpSnowMask = smoothstep(0.18, 0.72, alpSnowMask);
 
           // Dual-scale anisotropic wind-carved snow sastrugi sculpted along the prevailing fjord wind
           float windSastrugi = 0.5;
@@ -2142,15 +2147,23 @@ export function buildHyperRealTerrain(
           float crackBranch = 0.0;
           float shorelineMelt = (1.0 - smoothstep(-0.4, 4.8, aboveWater)) * isWaterActive;
           if (calderaZone > 0.005 || shorelineMelt > 0.005) {
-            vec2 radDir = coneXZ / max(coneDist, 1.0);
-            vec2 tangDir = vec2(-radDir.y, radDir.x);
-            vec2 fissureWarp = vec2(fbm2Fast(pXZ * 0.042 + vec2(3.1, 7.4)), fbm2Fast(pXZ * 0.042 + vec2(11.3, 2.7))) - 0.5;
-            // Anisotropic radial/tangential fissure coordinates eliminate closed blurry orange contour loops
-            vec2 qFissure = vec2(dot(pXZ, tangDir) * 0.135, dot(pXZ, radDir) * 0.052) + fissureWarp * vec2(1.45, 0.85);
-            crackMajor = mix(0.06, smoothstep(0.86, 0.97, ridgedNoise2(qFissure)), farVolcLod);
-            vec2 qBranch = mat2(0.80, -0.60, 0.60, 0.80) * (pXZ * 0.19) + fissureWarp * 1.9 + vec2(fMed * 1.4, -fBroad * 1.2);
+            vec2 fissureWarp = vec2(fbm2Fast(pXZ * 0.038 + vec2(3.1, 7.4)), fbm2Fast(pXZ * 0.038 + vec2(11.3, 2.7))) - 0.5;
+            vec2 fineWarp = vec2(vnoise2(pXZ * 0.11 - vec2(4.7, 9.2)), vnoise2(pXZ * 0.11 + vec2(8.5, -3.4))) - 0.5;
+            // Continuous dual rotated orthonormal domains + cross-modulated ridges eliminate degenerate tangDir loops
+            vec2 qDomA = mat2(0.866, -0.5, 0.5, 0.866) * (pXZ * 0.068) + fissureWarp * 2.25 + fineWarp * 0.55;
+            vec2 qDomB = mat2(0.5, -0.866, 0.866, 0.5) * (pXZ * 0.094) + fissureWarp * 1.85 - fineWarp * 0.48 + vec2(5.7, -3.2);
+            float ridgeA = ridgedNoise2(qDomA * vec2(1.0, 0.42));
+            float ridgeB = ridgedNoise2(qDomB * vec2(0.46, 1.0));
+            float crackGate = smoothstep(0.32, 0.72, fbm2Fast(mat2(0.866, -0.5, 0.5, 0.866) * (pXZ * 0.026) + fissureWarp * 1.2));
+            float fissureNet = max(
+              smoothstep(0.88, 0.985, ridgeA) * smoothstep(0.38, 0.86, ridgeB + fMed * 0.28),
+              smoothstep(0.89, 0.985, ridgeB) * smoothstep(0.40, 0.86, ridgeA + fBroad * 0.25)
+            );
+            crackMajor = mix(0.05, fissureNet * (0.55 + 0.45 * crackGate), farVolcLod);
+            vec2 qBranch = mat2(0.5, -0.866, 0.866, 0.5) * (pXZ * 0.175) + fissureWarp * 2.05 + fineWarp * 0.75 + vec2(fMed * 1.4, -fBroad * 1.2);
+            float branchRidge = ridgedNoise2(qBranch * vec2(1.0, 0.52));
             crackBranch = midLodW > 0.005
-              ? smoothstep(0.88, 0.975, ridgedNoise2(qBranch)) * smoothstep(0.28, 0.78, fMed) * midLodW * farVolcLod
+              ? smoothstep(0.90, 0.985, branchRidge) * smoothstep(0.34, 0.76, max(ridgeA, ridgeB)) * smoothstep(0.28, 0.76, fMed) * midLodW * farVolcLod
               : 0.0;
           }
           float crackCliff = smoothstep(0.84, 0.96, triFracture) * (0.45 + 0.55 * hexVertJoint) * farVolcLod;
@@ -6570,8 +6583,8 @@ export function buildVolumetricCloudDeck(
 
   const deckSpan = CLOUD_FIELD_SPAN;
   const halfSpan = deckSpan * 0.5;
-  const baseGeo = createSculptedCumulusPuffGeometry(8, 5);
-  // Smooth 16x6 / 14x6 (even segH=6) puffs + inverse-scale normals + equatorial/radial edge dissolve eliminate translucent polygonal rims on alto/cirrus strata
+  const baseGeo = createSculptedCumulusPuffGeometry(12, 6);
+  // Smooth 12x6 / 16x6 / 14x6 (even segH=6) puffs + inverse-scale normals + equatorial/radial edge dissolve eliminate translucent polygonal rims
   const altoGeo = createSculptedCumulusPuffGeometry(16, 6);
   const cirrusGeo = createSculptedCumulusPuffGeometry(14, 6);
   const ident = new THREE.Matrix4();
@@ -6589,10 +6602,10 @@ export function buildVolumetricCloudDeck(
   // ==========================================================================
   const targetClusters = Math.max(
     stratum0Cells.length,
-    Math.round(40 + climate.cloudDensity * 46)
+    Math.round(34 + climate.cloudDensity * 38)
   );
   const clusterCount = targetClusters;
-  const lobesPerCluster = 6;
+  const lobesPerCluster = 5;
   const totalPuffs = clusterCount * lobesPerCluster;
 
   const basePuffOrigin = new Float32Array(totalPuffs * 4);
@@ -6626,9 +6639,9 @@ export function buildVolumetricCloudDeck(
     clusterCentersZ[c] = cz;
 
     for (let l = 0; l < lobesPerCluster; l++) {
-      // 3 broad flat-bottomed convective base lobes + 3 towering cauliflower turret crowns
-      const isCrown = l >= 3;
-      const isApex = l === 5;
+      // 2 broad flat-bottomed convective base lobes + 3 towering cauliflower turret crowns
+      const isCrown = l >= 2;
+      const isApex = l === 4;
       const ang = (l / lobesPerCluster) * Math.PI * 2 + nextRand() * 0.72;
       const radialOff =
         (isApex ? nextRand() * 14 : isCrown ? 16 + nextRand() * 28 : 26 + nextRand() * 56) *
@@ -6641,7 +6654,8 @@ export function buildVolumetricCloudDeck(
 
       const radXZ =
         (isApex ? 42 + nextRand() * 28 : isCrown ? 52 + nextRand() * 34 : 65 + nextRand() * 48) *
-        cellSpanScale;
+        cellSpanScale *
+        1.06;
       const radY =
         (isApex ? 36 + nextRand() * 28 : isCrown ? 32 + nextRand() * 24 : 22 + nextRand() * 15) *
         cellSpanScale;
@@ -6706,6 +6720,7 @@ export function buildVolumetricCloudDeck(
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
+      varying vec3 vLocalDir;
       varying float vHeightFrac;
       varying float vSeed;
       varying float vOpacity;
@@ -6721,13 +6736,20 @@ export function buildVolumetricCloudDeck(
         float cy = cos(yaw);
         float sy = sin(yaw);
         vec3 rotP = vec3(position.x * cy + position.z * sy, position.y, -position.x * sy + position.z * cy);
-        vec3 rotN = normalize(vec3(normal.x * cy + normal.z * sy, normal.y, -normal.x * sy + normal.z * cy));
+        vec3 invScale = vec3(
+          1.0 / max(aPuffOrigin.w, 1e-3),
+          1.0 / max(aPuffShape.x, 1e-3),
+          1.0 / max(aPuffOrigin.w, 1e-3)
+        );
+        vec3 nRot = vec3(normal.x * cy + normal.z * sy, normal.y, -normal.x * sy + normal.z * cy);
+        vec3 rotN = normalize(nRot * invScale);
 
         vec3 scaled = vec3(rotP.x * aPuffOrigin.w, rotP.y * aPuffShape.x, rotP.z * aPuffOrigin.w);
         vec3 wp = center + scaled;
 
         vWorldPos = wp;
         vWorldNormal = rotN;
+        vLocalDir = normalize(position);
         vHeightFrac = clamp(aPuffShape.y * 0.56 + (rotP.y * 0.5 + 0.5) * 0.44, 0.0, 1.0);
         vSeed = aPuffShape.z;
         vOpacity = aPuffShape.w;
@@ -6746,6 +6768,7 @@ export function buildVolumetricCloudDeck(
 
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
+      varying vec3 vLocalDir;
       varying float vHeightFrac;
       varying float vSeed;
       varying float vOpacity;
@@ -6765,7 +6788,8 @@ export function buildVolumetricCloudDeck(
         float billow = fbm3Fast(vWorldPos * 0.017 + vec3(vSeed * 0.27));
         float fineBillow = vnoise3(vWorldPos * 0.056 - vec3(vSeed * 0.19));
         float wispErode = 0.42 + 0.38 * billow + 0.20 * fineBillow;
-        float softSilhouette = pow(ndotv, 1.8) * smoothstep(0.14, 0.56, ndotv * wispErode);
+        float radialDissolve = 1.0 - smoothstep(0.60, 0.92, length(vLocalDir.xz) * (1.0 - abs(vLocalDir.y) * 0.35));
+        float softSilhouette = pow(ndotv, 1.8) * smoothstep(0.14, 0.56, ndotv * wispErode) * radialDissolve;
 
         float nearDissolve = smoothstep(14.0, 62.0, distToCam);
         float farFade = 1.0 - smoothstep(1550.0, 2180.0, distToCam);

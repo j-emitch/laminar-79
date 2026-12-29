@@ -130,24 +130,55 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
 
+  float plasmaFbm(vec2 p) {
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float acc = 0.0;
+    float amp = 0.52;
+    acc += amp * plasmaNoise(p);
+    p = rot * p * 2.04 + vec2(13.1, 7.7);
+    amp *= 0.50;
+    acc += amp * plasmaNoise(p);
+    p = rot * p * 2.07 + vec2(-5.3, 19.4);
+    amp *= 0.50;
+    acc += amp * plasmaNoise(p);
+    return acc / 0.91;
+  }
+
   void main() {
     float heatNorm = clamp(uHeat, 0.0, 1.0);
     if (heatNorm <= 0.03) discard;
 
     float machScale = clamp((uMach - 1.0) * 0.14, 0.0, 1.0);
-    float speed = 11.0 + machScale * 15.0;
-    // Organic domain-warped striations curling around the canopy bow.
-    float swirl = sin(vUv.y * 9.0 - uTime * 7.2 + cos(vUv.x * 12.5663706) * 0.85);
-    vec2 flowUv = vec2(vUv.x * 13.0 + sin(vUv.y * 7.5 - uTime * 6.5) * 0.72 + swirl * 0.46, vUv.y * 2.4 - uTime * speed * 0.36);
-    float nA = plasmaNoise(flowUv);
-    float nB = plasmaNoise(vec2(vUv.x * 24.0 - 2.3 + sin(vUv.y * 5.6 - uTime * 4.9) * 0.58 - swirl * 0.34, vUv.y * 3.8 - uTime * speed * 0.50));
-    float ridgeA = 1.0 - abs(nA * 2.0 - 1.0);
-    float ridgeB = 1.0 - abs(nB * 2.0 - 1.0);
-    float ribbonA = smoothstep(0.30, 0.92, ridgeA);
-    float ribbonB = smoothstep(0.38, 0.95, ridgeB);
-    float bandWave = 0.5 + 0.5 * sin(vUv.x * 37.69911 + nA * 5.2 + vUv.y * 5.8 + uTime * 8.6);
-    float ribbon = clamp(ribbonA * (0.44 + 0.56 * bandWave) + ribbonB * 0.56, 0.0, 1.0);
-    float hotCore = smoothstep(0.56, 0.96, ribbon);
+    float speed = 9.5 + machScale * 14.0;
+    // Seamless circular azimuthal coordinates eliminate the u=0/1 seam with zero rigid spokes.
+    float ang = vUv.x * 6.2831853;
+    vec2 ring = vec2(cos(ang), sin(ang));
+    vec2 flowA = vec2(0.0, uTime * speed * 0.22);
+    vec2 flowB = vec2(0.0, uTime * speed * 0.34);
+    vec2 baseUv = ring * 2.6 + vec2(0.0, vUv.y * 3.1) - flowA;
+
+    // Two-stage multi-octave domain-warped curl advection (>= 2.6x warp).
+    vec2 warp1 = vec2(
+      plasmaFbm(baseUv + vec2(1.7, 9.2)),
+      plasmaFbm(baseUv + vec2(8.3, 2.8) - flowB * 0.25)
+    ) - 0.5;
+    vec2 curl1 = vec2(-warp1.y, warp1.x);
+    vec2 warp2 = vec2(
+      plasmaFbm(baseUv * 1.45 + warp1 * 2.85 + vec2(4.1, -3.7) - flowB * 0.35),
+      plasmaFbm(baseUv * 1.45 + curl1 * 2.85 + vec2(-2.9, 6.4) - flowA * 0.28)
+    ) - 0.5;
+    float fA = plasmaFbm(baseUv + warp1 * 1.85 + warp2 * 2.85);
+    float fB = plasmaFbm(baseUv * 1.7 + vec2(warp2.y, -warp2.x) * 2.65 + vec2(-7.1, 4.3) - flowB * 0.30);
+
+    // Contrast-stretch 3-octave fBm so sky/terrain glow through open gaps between fiery ribbons.
+    float cA = clamp((fA - 0.22) / 0.56, 0.0, 1.0);
+    float cB = clamp((fB - 0.22) / 0.56, 0.0, 1.0);
+    float ridgeA = 1.0 - abs(cA * 2.0 - 1.0);
+    float ridgeB = 1.0 - abs(cB * 2.0 - 1.0);
+    float ribbonA = smoothstep(0.45, 0.90, ridgeA);
+    float ribbonB = smoothstep(0.48, 0.92, ridgeB);
+    float ribbon = clamp(ribbonA * 0.72 + ribbonB * 0.44, 0.0, 1.0) * smoothstep(0.32, 0.72, cA + 0.12);
+    float hotCore = smoothstep(0.52, 0.92, ribbon);
 
     // Taper smoothly past the forward canopy bow with zero milky stagnation floor.
     float tipFade = smoothstep(0.02, 0.14, vUv.y);
@@ -160,33 +191,34 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
     float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.65);
     float fresnelRim = smoothstep(0.14, 0.70, fresnel);
     // Combine exterior Fresnel with interior view-ray off-axis framing (sin angle from -Z axis)
-    // so the bow shock wraps around the 84-deg 1P windscreen periphery while central 18° stays clear.
+    // and enforce exact 0.00% plasma inside the central 18° sightline (sin 9° ≈ 0.1564 < 0.18).
     float offAxis = length(vViewPos.xy) / max(length(vViewPos), 1e-4);
+    float centerClear = smoothstep(0.18, 0.28, offAxis);
     float periphRim = smoothstep(0.28, 0.72, offAxis);
-    float rimWrap = max(periphRim, fresnelRim);
-    float rimGate = rimWrap;
+    float rimWrap = max(periphRim, fresnelRim * centerClear);
+    float rimGate = rimWrap * centerClear;
 
-    float rfPulse = 1.0 + uBlackout * (0.24 * sin(vUv.y * 44.0 - uTime * 52.0));
-    float energy = (0.92 + 0.32 * hotCore) * (0.90 + 0.20 * uFlicker) * rfPulse;
+    float rfPulse = 1.0 + uBlackout * (0.20 * sin(vUv.y * 32.0 - uTime * 42.0 + fA * 4.5));
+    float energy = (0.94 + 0.30 * hotCore) * (0.90 + 0.20 * uFlicker) * rfPulse;
 
-    float coreMix = clamp(hotCore * 0.60 + noseHot * 0.26 * heatNorm + fresnel * 0.16 * machScale, 0.0, 1.0);
+    float coreMix = clamp(hotCore * 0.62 + noseHot * 0.24 * heatNorm + fresnel * 0.16 * machScale, 0.0, 1.0);
     vec3 pureCore = vec3(max(uCoreColor.r, 0.96), max(uCoreColor.g, uCoreColor.r * 0.26), min(uCoreColor.b, 0.02));
-    vec3 vividAmber = mix(pureCore, vec3(1.0, 0.40, 0.015), hotCore * 0.48 * heatNorm);
-    vec3 burntMid = vec3(max(uMidColor.r, 0.72), max(uMidColor.g, 0.085), min(uMidColor.b, 0.01));
+    vec3 vividAmber = mix(pureCore, vec3(1.0, 0.42, 0.015), hotCore * 0.52 * heatNorm);
+    vec3 burntMid = vec3(max(uMidColor.r, 0.74), max(uMidColor.g, 0.095), min(uMidColor.b, 0.01));
     vec3 shockCol = mix(burntMid, vividAmber, coreMix);
-    vec3 rimBacking = vec3(0.48, 0.06, 0.004) * (0.80 + 0.20 * heatNorm);
+    vec3 rimBacking = vec3(0.46, 0.065, 0.004) * (0.80 + 0.20 * heatNorm);
     float leadRim = (1.0 - smoothstep(0.14, 0.50, vUv.y)) * rimWrap;
-    vec3 col = mix(rimBacking, shockCol, clamp(ribbon * 0.92 + hotCore * 0.28, 0.0, 1.0));
-    col = mix(col, vec3(0.92, 0.20, 0.008), leadRim * 0.35 * (1.0 - hotCore));
-    // Clamp into ACES Filmic high-chroma burnt-vermilion range so daylight clouds never bleach to pale peach.
-    col *= (0.92 + 0.32 * heatNorm + 0.10 * machScale) * energy;
-    col = min(col, vec3(1.34, 0.60, 0.04));
+    vec3 col = mix(rimBacking, shockCol, clamp(ribbon * 0.92 + hotCore * 0.26, 0.0, 1.0));
+    col = mix(col, vec3(0.92, 0.22, 0.008), leadRim * 0.34 * (1.0 - hotCore));
+    // Clamp into ACES Filmic high-chroma burnt-vermilion/amber range so daylight clouds never bleach.
+    col *= (0.94 + 0.32 * heatNorm + 0.10 * machScale) * energy;
+    col = min(col, vec3(1.32, 0.58, 0.04));
 
     float heatGate = smoothstep(0.03, 0.28, heatNorm);
-    float backingMask = max(smoothstep(0.32, 0.62, offAxis), fresnelRim);
-    float backingCover = backingMask * (0.74 + 0.22 * ribbon);
-    float alpha = tipFade * tailFade * rimGate * max(ribbon * 0.98, backingCover) * heatGate * clamp(0.86 + 0.16 * heatNorm, 0.0, 1.0);
-    alpha = clamp(alpha, 0.0, 0.94);
+    float backingMask = max(smoothstep(0.32, 0.66, offAxis), fresnelRim * centerClear);
+    float backingCover = backingMask * (0.18 + 0.24 * ribbon);
+    float alpha = tipFade * tailFade * rimGate * max(ribbon * 0.70, backingCover) * heatGate * clamp(0.84 + 0.16 * heatNorm, 0.0, 1.0);
+    alpha = clamp(alpha, 0.0, 0.70);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -250,20 +282,53 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
   }
 
+  float sheathFbm(vec2 p) {
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float acc = 0.0;
+    float amp = 0.52;
+    acc += amp * sheathNoise(p);
+    p = rot * p * 2.04 + vec2(13.1, 7.7);
+    amp *= 0.50;
+    acc += amp * sheathNoise(p);
+    p = rot * p * 2.07 + vec2(-5.3, 19.4);
+    amp *= 0.50;
+    acc += amp * sheathNoise(p);
+    return acc / 0.91;
+  }
+
   void main() {
     float heatNorm = clamp(uHeat, 0.0, 1.0);
     if (heatNorm <= 0.03) discard;
 
     float machFactor = clamp((uMach - 0.8) * 0.12, 0.0, 1.0);
-    float flowSpeed = 9.0 + machFactor * 13.0;
-    float curl = sin(vUv.y * 7.4 + uTime * 5.2 + sin(vUv.x * 12.5663706 - uTime * 3.1) * 1.1);
-    vec2 streakUv = vec2(vUv.x * 14.0 + sin(vUv.y * 6.2 + uTime * 4.8) * 0.78 + curl * 0.52, vUv.y * 2.8 - uTime * flowSpeed * 0.34);
-    float n1 = sheathNoise(streakUv);
-    float n2 = sheathNoise(vec2(vUv.x * 26.0 + 3.7 - sin(vUv.y * 4.9 + uTime * 3.9) * 0.62 - curl * 0.38, vUv.y * 4.4 - uTime * flowSpeed * 0.48));
-    float ridge1 = 1.0 - abs(n1 * 2.0 - 1.0);
-    float ridge2 = 1.0 - abs(n2 * 2.0 - 1.0);
-    // Softly feathered striated slipstream tendrils curling organically around the bow.
-    float wisp = clamp(smoothstep(0.72, 0.97, ridge1) * 0.68 + smoothstep(0.78, 0.98, ridge2) * 0.42, 0.0, 1.0);
+    float flowSpeed = 8.2 + machFactor * 12.0;
+    // Seamless circular azimuthal domain removes both the u=0/1 seam and any rigid starburst spokes.
+    float ang = vUv.x * 6.2831853;
+    vec2 ring = vec2(cos(ang), sin(ang));
+    vec2 driftA = vec2(0.0, uTime * flowSpeed * 0.20);
+    vec2 driftB = vec2(0.0, uTime * flowSpeed * 0.31);
+    vec2 baseUv = ring * 2.9 + vec2(0.0, vUv.y * 3.4) - driftA;
+
+    // Strong multi-octave domain-warped fBm/curl advection (>= 2.6x warp).
+    vec2 w1 = vec2(
+      sheathFbm(baseUv + vec2(2.3, 7.1)),
+      sheathFbm(baseUv + vec2(9.4, 1.8) - driftB * 0.25)
+    ) - 0.5;
+    vec2 curl1 = vec2(-w1.y, w1.x);
+    vec2 w2 = vec2(
+      sheathFbm(baseUv * 1.48 + w1 * 2.90 + vec2(3.7, -4.2) - driftB * 0.34),
+      sheathFbm(baseUv * 1.48 + curl1 * 2.90 + vec2(-5.1, 2.6) - driftA * 0.28)
+    ) - 0.5;
+    float f1 = sheathFbm(baseUv + w1 * 1.90 + w2 * 2.80);
+    float f2 = sheathFbm(baseUv * 1.65 + vec2(w2.y, -w2.x) * 2.70 + vec2(-6.3, 5.7) - driftB * 0.30);
+
+    float c1 = clamp((f1 - 0.22) / 0.56, 0.0, 1.0);
+    float c2 = clamp((f2 - 0.22) / 0.56, 0.0, 1.0);
+    float ridge1 = 1.0 - abs(c1 * 2.0 - 1.0);
+    float ridge2 = 1.0 - abs(c2 * 2.0 - 1.0);
+    // Softly feathered translucent slipstream wisps with organic open sky gaps.
+    float wisp = clamp(smoothstep(0.45, 0.90, ridge1) * 0.64 + smoothstep(0.50, 0.92, ridge2) * 0.42, 0.0, 1.0)
+      * smoothstep(0.28, 0.72, c1 + 0.14);
 
     // Leading vermilion-amber bow lip transitions swiftly into electric violet ionization wake.
     float tipFade = smoothstep(0.02, 0.14, vUv.y);
@@ -276,36 +341,37 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
     float limb = pow(max(1.0 - ndotv, 1e-4), 1.60);
     float fresnelLimb = smoothstep(0.12, 0.68, limb);
     // Combine exterior limb Fresnel with interior view-ray off-axis framing so outer violet
-    // ionization arcs render clearly in 1P periphery while central 18° stays unoccluded.
+    // ionization tendrils frame the periphery while central 18° sightline stays strictly clear.
     float offAxis = length(vViewPos.xy) / max(length(vViewPos), 1e-4);
+    float centerClear = smoothstep(0.17, 0.26, offAxis);
     float periphLimb = smoothstep(0.26, 0.70, offAxis);
-    float limbMask = max(periphLimb, fresnelLimb);
+    float limbMask = max(periphLimb, fresnelLimb * centerClear);
 
     vec3 leadBacking = vec3(0.36, 0.04, 0.006) * (0.78 + 0.22 * heatNorm);
-    vec3 wakeBacking = vec3(0.14, 0.015, 0.44) * (0.82 + 0.38 * uBlackout);
+    vec3 wakeBacking = vec3(0.14, 0.015, 0.46) * (0.82 + 0.38 * uBlackout);
     vec3 backingCol = mix(leadBacking, wakeBacking, wakeMix);
 
     vec3 leadShock = uLeadingColor * (0.92 + 0.18 * heatNorm);
-    vec3 wakeViolet = mix(uWakeColor * (0.92 + 0.28 * uBlackout), vec3(0.42, 0.04, 1.22), 0.50 * uBlackout);
+    vec3 wakeViolet = mix(uWakeColor * (0.95 + 0.28 * uBlackout), vec3(0.46, 0.05, 1.28), 0.55 * uBlackout);
     vec3 bandCol = mix(leadShock, wakeViolet, wakeMix);
 
-    // Vivid twin electric-violet ionization filaments crackling during VHF blackout.
-    float ionWeight = 0.28 + 0.92 * uBlackout;
-    float ionArcA = sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0 + curl * 1.4) * 0.5 + 0.5;
-    float ionArcB = sin(vUv.x * 62.83185 - uTime * 34.0 + vUv.y * 22.0 - curl * 1.9) * 0.5 + 0.5;
-    float ionArc = ionWeight * max(smoothstep(0.84, 0.97, ionArcA), smoothstep(0.90, 0.98, ionArcB) * (0.45 + 0.55 * uBlackout));
+    // Organic curl-advected electric-violet ionization tendrils (zero radial starburst periodicity).
+    float ionWeight = 0.36 + 0.84 * uBlackout;
+    float tendrilA = smoothstep(0.58, 0.90, ridge1 * (0.48 + 0.52 * c2));
+    float tendrilB = smoothstep(0.62, 0.92, ridge2 * (0.48 + 0.52 * c1));
+    float ionTendril = clamp(ionWeight * max(tendrilA, tendrilB * (0.55 + 0.45 * uBlackout)), 0.0, 1.0);
 
     vec3 col = mix(backingCol, bandCol, clamp(wisp * 0.88 + limbMask * 0.22, 0.0, 1.0));
-    col = mix(col, vec3(0.48, 0.05, 1.30), clamp(ionArc * wakeMix * (0.65 + 0.35 * uBlackout), 0.0, 0.96));
-    col *= (0.88 + 0.28 * heatNorm + 0.12 * uFlicker + 0.10 * machFactor);
-    // Keep colors inside ACES Filmic high-chroma violet shoulder without washing out inner orange bow shock.
-    col = min(col, vec3(1.10, 0.26, 1.34));
+    col = mix(col, vec3(0.50, 0.06, 1.32), clamp(ionTendril * wakeMix * (0.68 + 0.30 * uBlackout), 0.0, 0.94));
+    col *= (0.90 + 0.26 * heatNorm + 0.12 * uFlicker + 0.10 * machFactor);
+    // Keep colors inside ACES Filmic high-chroma electric-violet range without washing out orange ribbons.
+    col = min(col, vec3(1.08, 0.26, 1.36));
 
     float heatGate = smoothstep(0.03, 0.30, heatNorm);
-    float arcCover = ionArc * wakeMix * 0.95;
-    float wispCover = wisp * wakeMix * 0.40;
-    float alpha = tipFade * tailFade * limbMask * max(wispCover, arcCover) * heatGate * (0.74 + 0.20 * heatNorm + 0.16 * uBlackout);
-    alpha = clamp(alpha, 0.0, 0.90);
+    float tendrilCover = ionTendril * wakeMix * (0.36 + 0.20 * uBlackout);
+    float wispCover = wisp * wakeMix * 0.38;
+    float alpha = tipFade * tailFade * limbMask * centerClear * max(wispCover, tendrilCover) * heatGate * (0.76 + 0.18 * heatNorm + 0.14 * uBlackout);
+    alpha = clamp(alpha, 0.0, 0.54);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
