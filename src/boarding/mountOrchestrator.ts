@@ -230,6 +230,11 @@ class MountOrchestratorImpl implements MountOrchestrator {
         this._windsurfRigRaiseAlpha = 1;
         this._magFlashPulse = 0;
         break;
+      case 'on_foot':
+        this._hoverDeployAlpha = 0;
+        this._windsurfRigRaiseAlpha = 0;
+        this._magFlashPulse = 0;
+        break;
       case 'boarding':
         break;
       default:

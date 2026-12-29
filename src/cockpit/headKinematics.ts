@@ -463,3 +463,585 @@ export function stepPilotHeadKinematics(
 
   return state;
 }
+
+// ============================================================================
+// On-Foot 1P Journeyman & Parkour Head Kinematics (Mirror's Edge anti-nausea)
+// Reuses the 2nd-order semi-implicit spring-damper integration, breathPhase
+// progression, and rotateBinauralPan projection from aircraft headKinematics.
+// Strictly pure TypeScript, zero heap allocations, full NaN/Infinity guards.
+// ============================================================================
+
+export const ON_FOOT_STANDING_EYE_HEIGHT_M = 1.62;
+export const ON_FOOT_CROUCH_EYE_HEIGHT_M = 1.08;
+export const ON_FOOT_SLIDE_EYE_HEIGHT_M = 0.76; // Mid-range of 0.72–0.82 m target band
+export const ON_FOOT_MAX_VERTICAL_BOB_M = 0.025; // Hard anti-nausea cap
+export const ON_FOOT_WALK_BOB_AMP_M = 0.004; // 0.004 m half-amp / 0.008 m peak-to-peak
+export const ON_FOOT_SPRINT_BOB_MIN_AMP_M = 0.0105; // >= 0.010 m half-amp / 0.021 m p2p
+export const ON_FOOT_SPRINT_BOB_MAX_AMP_M = 0.012; // 0.012 m half-amp / 0.024 m p2p (<= 0.025 m)
+export const ON_FOOT_WALL_RUN_CANT_MIN_RAD = (9.5 * Math.PI) / 180; // ~0.166 rad (inside 8°–14° / 0.14–0.244 rad)
+export const ON_FOOT_WALL_RUN_CANT_MAX_RAD = (13.5 * Math.PI) / 180; // ~0.236 rad (inside 8°–14° / 0.14–0.244 rad)
+export const ON_FOOT_MAX_CANT_RATE_RAD_S = (115 * Math.PI) / 180; // ~2.007 rad/s (<= 120°/s / 2.09 rad/s)
+export const ON_FOOT_SLIDE_CANT_RAD = (4.5 * Math.PI) / 180;
+export const ON_FOOT_COMFORT_ROLL_DIP_RAD = (64 * Math.PI) / 180; // ~1.117 rad (<= 68° / 1.187 rad)
+export const ON_FOOT_COMFORT_ROLL_CANT_RAD = (18 * Math.PI) / 180; // ±18°
+export const ON_FOOT_VETERAN_ROLL_CANT_RAD = (8 * Math.PI) / 180;
+export const ON_FOOT_ROLL_DURATION_SEC = 0.56; // Veteran inverted dwell = ~0.264 * 0.56 = 0.148 s (<= 0.18 s)
+export const ON_FOOT_MAX_ROLL_DURATION_SEC = 0.66; // Max allowed duration (~0.174 s inverted dwell <= 0.18 s)
+export const ON_FOOT_BASE_FOV_DEG = 86;
+export const ON_FOOT_FLOW_FOV_MIN_DEG = 4;
+export const ON_FOOT_FLOW_FOV_MAX_DEG = 10;
+export const ON_FOOT_MAX_FOV_DEG = 100;
+export const ON_FOOT_FOV_PUNCH_MIN_DEG = 2.5;
+export const ON_FOOT_FOV_PUNCH_MAX_DEG = 4.0;
+export const ON_FOOT_FOV_PUNCH_DECAY_SEC = 0.35;
+export const ON_FOOT_REFERENCE_GRAVITY = 9.81;
+
+const TWO_PI = Math.PI * 2;
+
+function wrapAnglePi(rad: number): number {
+  let a = (rad + Math.PI) % TWO_PI;
+  if (a < 0) a += TWO_PI;
+  return a - Math.PI;
+}
+
+export interface OnFootHeadInput {
+  /** Player locomotion speed along ground or wall (m/s). */
+  speedMs: number;
+  /** Stride cycle phase (rad), matching `pilot3dModel.ts` `walkPhase` (`sin`/`cos` synced). */
+  walkPhase: number;
+  /** True while grounded on a walkable surface. */
+  grounded: boolean;
+  /** True while sprinting (selects sprint bob band 0.010–0.024 m). */
+  isSprinting?: boolean;
+  /** True while crouching (lowers eye and scales bob down). */
+  isCrouching?: boolean;
+  /** True while sliding (smooth eye drop toward 0.72–0.82 m with subtle cant). */
+  isSliding?: boolean;
+  /** Optional sign for subtle slide cant (-1 = right tilt, +1 = left tilt). */
+  slideCantSign?: number;
+  /** Active wall-run side: -1 = wall on left, 0 = none, +1 = wall on right. */
+  wallRunSide?: number;
+  /** True while swimming (suppresses ground stride bob). */
+  isSwimming?: boolean;
+  /** True while performing a parkour landing/safety roll. */
+  rollActive?: boolean;
+  /** Optional explicit normalized roll progress [0, 1]; omits internal timer integration when provided. */
+  rollProgress?: number;
+  /** Roll duration (s) when integrating internally; clamped <= 0.66 s so Veteran inverted dwell <= 0.18 s. */
+  rollDurationSec?: number;
+  /** Roll shoulder cant direction (-1 or +1, default +1). */
+  rollDirection?: number;
+  /** False (default) = Comfort Roll (dipped <= 68° + ±18° cant); true = Veteran 360° Roll. */
+  veteranRoll?: boolean;
+  /** Vertical speed at landing impact (m/s; magnitude used; 0 when no landing impact). */
+  landingImpactVy?: number;
+  /** Local surface gravity (m/s²; default 9.81). Scales landing compression shock. */
+  surfaceGravity?: number;
+  /** Runner's Flow intensity [0, 1] driving +4°..+10° FOV kick and slight stride energy. */
+  flowFactor?: number;
+  /** Vault / wall-kick micro-punch trigger (0..1; rising edge fires +2.5°..+4.0° FOV kick over ~0.35 s). */
+  vaultKickPulse?: number;
+  /** Respiration rate (Hz; defaults to effort-coupled 0.28–0.95 Hz). */
+  breathRateHz?: number;
+  /** Player body heading yaw around +Y (rad, + = left). */
+  bodyYawRad: number;
+  /** Voluntary head free-look yaw relative to body (rad, + = left). */
+  lookYawRad: number;
+  /** Voluntary head look pitch (rad, + = up). */
+  lookPitchRad: number;
+  /** Optional ambient sound right-axis projection in world/reference frame (default 0). */
+  soundRight?: number;
+  /** Optional ambient sound forward-axis projection in world/reference frame (default 1). */
+  soundForward?: number;
+}
+
+export interface OnFootHeadState {
+  // 2nd-order spring-damper eye height (m above feet)
+  eyeHeightM: number;
+  eyeHeightVel: number;
+  // 2nd-order spring-damper landing compression shock (m, <= 0 downward flex)
+  impactOffsetY: number;
+  impactVelY: number;
+  // 2nd-order spring-damper landing pitch nod (rad)
+  impactPitchRad: number;
+  impactPitchVel: number;
+  // Rate-limited horizon cant (rad, + = tilt left)
+  cantRad: number;
+  // Stride bob state (m & rad)
+  bobOffsetY: number;
+  bobOffsetX: number;
+  bobPitchRad: number;
+  bobAmpSmooth: number;
+  bobBlend: number;
+  // Respiration phase (reusing aircraft headKinematics convention, rad in [0, 2π))
+  breathPhase: number;
+  // Roll progression & current offsets
+  rollTimerSec: number;
+  rollCompleted: boolean;
+  prevRollActive: boolean;
+  rollPitchRad: number;
+  rollCantRad: number;
+  // Dynamic FOV kick state (deg)
+  flowFovBoostDeg: number;
+  fovPunchPeakDeg: number;
+  fovPunchTimerSec: number;
+  // Edge detection state
+  prevLandingImpactSpeed: number;
+  prevVaultKickPulse: number;
+  // Combined head yaw (rad, wrapped [-π, π])
+  totalHeadYawRad: number;
+}
+
+export interface OnFootHeadOutput {
+  /** Vertical eye offset relative to standing 1.62 m (m). */
+  eyeOffsetY: number;
+  /** Absolute eye height above feet (m). */
+  eyeHeightM: number;
+  /** Lateral stride sway offset (m). */
+  offsetX: number;
+  /** VOR-damped vertical stride bob offset (m; peak-to-peak <= 0.025 m). */
+  bobOffsetY: number;
+  /** Downward landing compression shock offset (m). */
+  impactOffsetY: number;
+  /** Total camera pitch (rad, + = look up). */
+  pitchRad: number;
+  /** Total camera yaw (rad, + = look left; matches totalHeadYawRad). */
+  yawRad: number;
+  /** Total camera roll/cant (rad, + = tilt left). */
+  rollRad: number;
+  /** Roll-only pitch tuck offset (rad). */
+  rollPitchOffsetRad: number;
+  /** True while Veteran 360° roll camera is inverted (cos(rollPitch) < 0). */
+  rollInverted: boolean;
+  /** Dynamic vertical FOV in degrees (base 86°, clamped <= 100°). */
+  fovDeg: number;
+  /** Combined body + look yaw wrapped to [-π, π] (rad, + = left). */
+  totalHeadYawRad: number;
+  /** Right-ear projection computed via rotateBinauralPan(..., totalHeadYawRad, 1.0). */
+  binauralRight: number;
+  /** Forward projection computed via rotateBinauralPan(..., totalHeadYawRad, 1.0). */
+  binauralForward: number;
+  /** Stereo pan value in [-0.92, 0.92] from rotateBinauralPan for StereoPannerNode. */
+  binauralPan: number;
+  /** Respiration phase (rad in [0, 2π)). */
+  breathPhase: number;
+}
+
+export function createOnFootHeadState(): OnFootHeadState {
+  return {
+    eyeHeightM: ON_FOOT_STANDING_EYE_HEIGHT_M,
+    eyeHeightVel: 0,
+    impactOffsetY: 0,
+    impactVelY: 0,
+    impactPitchRad: 0,
+    impactPitchVel: 0,
+    cantRad: 0,
+    bobOffsetY: 0,
+    bobOffsetX: 0,
+    bobPitchRad: 0,
+    bobAmpSmooth: 0,
+    bobBlend: 0,
+    breathPhase: 0,
+    rollTimerSec: 0,
+    rollCompleted: false,
+    prevRollActive: false,
+    rollPitchRad: 0,
+    rollCantRad: 0,
+    flowFovBoostDeg: 0,
+    fovPunchPeakDeg: 0,
+    fovPunchTimerSec: 0,
+    prevLandingImpactSpeed: 0,
+    prevVaultKickPulse: 0,
+    totalHeadYawRad: 0,
+  };
+}
+
+export function createOnFootHeadOutput(): OnFootHeadOutput {
+  return {
+    eyeOffsetY: 0,
+    eyeHeightM: ON_FOOT_STANDING_EYE_HEIGHT_M,
+    offsetX: 0,
+    bobOffsetY: 0,
+    impactOffsetY: 0,
+    pitchRad: 0,
+    yawRad: 0,
+    rollRad: 0,
+    rollPitchOffsetRad: 0,
+    rollInverted: false,
+    fovDeg: ON_FOOT_BASE_FOV_DEG,
+    totalHeadYawRad: 0,
+    binauralRight: 0,
+    binauralForward: 1,
+    binauralPan: 0,
+    breathPhase: 0,
+  };
+}
+
+export function resetOnFootHeadState(state: OnFootHeadState): OnFootHeadState {
+  state.eyeHeightM = ON_FOOT_STANDING_EYE_HEIGHT_M;
+  state.eyeHeightVel = 0;
+  state.impactOffsetY = 0;
+  state.impactVelY = 0;
+  state.impactPitchRad = 0;
+  state.impactPitchVel = 0;
+  state.cantRad = 0;
+  state.bobOffsetY = 0;
+  state.bobOffsetX = 0;
+  state.bobPitchRad = 0;
+  state.bobAmpSmooth = 0;
+  state.bobBlend = 0;
+  state.breathPhase = 0;
+  state.rollTimerSec = 0;
+  state.rollCompleted = false;
+  state.prevRollActive = false;
+  state.rollPitchRad = 0;
+  state.rollCantRad = 0;
+  state.flowFovBoostDeg = 0;
+  state.fovPunchPeakDeg = 0;
+  state.fovPunchTimerSec = 0;
+  state.prevLandingImpactSpeed = 0;
+  state.prevVaultKickPulse = 0;
+  state.totalHeadYawRad = 0;
+  return state;
+}
+
+/**
+ * Advances anti-nausea Mirror's Edge 1P on-foot & parkour head kinematics strictly in place
+ * on `state` and `out` (zero heap allocations, full NaN/Infinity guards) and returns `out`.
+ */
+export function stepOnFootHeadKinematics(
+  state: OnFootHeadState,
+  out: OnFootHeadOutput,
+  input: OnFootHeadInput,
+  dt: number
+): OnFootHeadOutput {
+  const safeDt = Number.isFinite(dt) ? clamp(dt, 0, 0.05) : 0;
+  const speedMs = Number.isFinite(input.speedMs) ? clamp(input.speedMs, 0, 40) : 0;
+  const walkPhase = Number.isFinite(input.walkPhase) ? input.walkPhase : 0;
+  const grounded = Boolean(input.grounded);
+  const isSprinting = Boolean(input.isSprinting);
+  const isCrouching = Boolean(input.isCrouching);
+  const isSliding = Boolean(input.isSliding);
+  const isSwimming = Boolean(input.isSwimming);
+  const wallSideRaw = Number.isFinite(input.wallRunSide) ? input.wallRunSide! : 0;
+  const wallRunSide = wallSideRaw > 0.25 ? 1 : wallSideRaw < -0.25 ? -1 : 0;
+  const wallRunning = wallRunSide !== 0;
+  const slideSignRaw = Number.isFinite(input.slideCantSign) ? input.slideCantSign! : 1;
+  const slideCantSign = slideSignRaw < 0 ? -1 : 1;
+  const rollActive = Boolean(input.rollActive);
+  const hasExplicitRollProgress =
+    input.rollProgress !== undefined && Number.isFinite(input.rollProgress);
+  const explicitRollProgress = hasExplicitRollProgress ? clamp(input.rollProgress!, 0, 1) : 0;
+  const rollDurationSec = Number.isFinite(input.rollDurationSec)
+    ? clamp(input.rollDurationSec!, 0.35, ON_FOOT_MAX_ROLL_DURATION_SEC)
+    : ON_FOOT_ROLL_DURATION_SEC;
+  const rollDirRaw = Number.isFinite(input.rollDirection) ? input.rollDirection! : 1;
+  const rollDirection = rollDirRaw < 0 ? -1 : 1;
+  const veteranRoll = Boolean(input.veteranRoll);
+  const impactSpeed = Number.isFinite(input.landingImpactVy)
+    ? clamp(Math.abs(input.landingImpactVy!), 0, 45)
+    : 0;
+  const surfaceGravity = Number.isFinite(input.surfaceGravity)
+    ? clamp(input.surfaceGravity!, 1.0, 25.0)
+    : ON_FOOT_REFERENCE_GRAVITY;
+  const flowFactor = Number.isFinite(input.flowFactor) ? clamp(input.flowFactor!, 0, 1) : 0;
+  const vaultKickPulse = Number.isFinite(input.vaultKickPulse)
+    ? clamp(input.vaultKickPulse!, 0, 1)
+    : 0;
+  const bodyYawRad = Number.isFinite(input.bodyYawRad) ? input.bodyYawRad : 0;
+  const lookYawRad = Number.isFinite(input.lookYawRad) ? clamp(input.lookYawRad, -1.55, 1.55) : 0;
+  const lookPitchRad = Number.isFinite(input.lookPitchRad)
+    ? clamp(input.lookPitchRad, -1.45, 1.45)
+    : 0;
+  const soundRight = Number.isFinite(input.soundRight) ? input.soundRight! : 0;
+  const soundForward = Number.isFinite(input.soundForward) ? input.soundForward! : 1;
+
+  const effortBreath = clamp((speedMs / 8.8) * 0.45 + flowFactor * 0.25 + (isSprinting ? 0.15 : 0), 0, 1);
+  const breathRateHz = Number.isFinite(input.breathRateHz)
+    ? clamp(input.breathRateHz!, 0.15, 1.6)
+    : 0.28 + effortBreath * 0.67;
+
+  // Sanitize state in case of external corruption
+  if (!Number.isFinite(state.eyeHeightM)) state.eyeHeightM = ON_FOOT_STANDING_EYE_HEIGHT_M;
+  if (!Number.isFinite(state.eyeHeightVel)) state.eyeHeightVel = 0;
+  if (!Number.isFinite(state.impactOffsetY)) state.impactOffsetY = 0;
+  if (!Number.isFinite(state.impactVelY)) state.impactVelY = 0;
+  if (!Number.isFinite(state.impactPitchRad)) state.impactPitchRad = 0;
+  if (!Number.isFinite(state.impactPitchVel)) state.impactPitchVel = 0;
+  if (!Number.isFinite(state.cantRad)) state.cantRad = 0;
+  if (!Number.isFinite(state.bobOffsetY)) state.bobOffsetY = 0;
+  if (!Number.isFinite(state.bobOffsetX)) state.bobOffsetX = 0;
+  if (!Number.isFinite(state.bobPitchRad)) state.bobPitchRad = 0;
+  if (!Number.isFinite(state.bobAmpSmooth)) state.bobAmpSmooth = 0;
+  if (!Number.isFinite(state.bobBlend)) state.bobBlend = 0;
+  if (!Number.isFinite(state.breathPhase)) state.breathPhase = 0;
+  if (!Number.isFinite(state.rollTimerSec)) state.rollTimerSec = 0;
+  if (!Number.isFinite(state.rollPitchRad)) state.rollPitchRad = 0;
+  if (!Number.isFinite(state.rollCantRad)) state.rollCantRad = 0;
+  if (!Number.isFinite(state.flowFovBoostDeg)) state.flowFovBoostDeg = 0;
+  if (!Number.isFinite(state.fovPunchPeakDeg)) state.fovPunchPeakDeg = 0;
+  if (!Number.isFinite(state.fovPunchTimerSec)) state.fovPunchTimerSec = 0;
+  if (!Number.isFinite(state.prevLandingImpactSpeed)) state.prevLandingImpactSpeed = 0;
+  if (!Number.isFinite(state.prevVaultKickPulse)) state.prevVaultKickPulse = 0;
+
+  // 1. Respiration phase (exact same formula as aircraft stepPilotHeadKinematics)
+  if (safeDt > 0) {
+    state.breathPhase = (state.breathPhase + safeDt * breathRateHz * TWO_PI) % TWO_PI;
+  }
+
+  // 2. Comfort Roll (default: <= 68° dipped pitch + ±18° cant) vs Veteran 360° Roll (<= 0.18 s inverted dwell)
+  let inActiveRoll = false;
+  let rollU = 0;
+  if (rollActive) {
+    if (hasExplicitRollProgress) {
+      rollU = explicitRollProgress;
+      inActiveRoll = rollU > 0 && rollU < 1;
+      state.rollCompleted = rollU >= 1;
+    } else {
+      if (!state.prevRollActive) {
+        state.rollTimerSec = 0;
+        state.rollCompleted = false;
+      }
+      if (!state.rollCompleted) {
+        state.rollTimerSec = Math.min(rollDurationSec, state.rollTimerSec + safeDt);
+        rollU = clamp(state.rollTimerSec / rollDurationSec, 0, 1);
+        inActiveRoll = rollU < 1;
+        if (rollU >= 1) state.rollCompleted = true;
+      }
+    }
+  } else {
+    state.rollTimerSec = 0;
+    state.rollCompleted = false;
+  }
+  state.prevRollActive = rollActive;
+
+  let targetRollPitch = 0;
+  let targetRollCant = 0;
+  if (rollActive && !state.rollCompleted && rollU > 0) {
+    const tuckSin = Math.sin(Math.PI * rollU);
+    if (veteranRoll) {
+      // C2 monotonic ease accelerating briskly through [-π/2, -3π/2]: inverted span Δu ≈ 0.264
+      const tuck = rollU - Math.sin(TWO_PI * rollU) / TWO_PI;
+      targetRollPitch = -TWO_PI * tuck;
+      targetRollCant = rollDirection * ON_FOOT_VETERAN_ROLL_CANT_RAD * tuckSin;
+    } else {
+      // Comfort Roll: dipped horizon strictly <= 68° (-1.187 rad) with ±18° shoulder cant
+      targetRollPitch = -ON_FOOT_COMFORT_ROLL_DIP_RAD * tuckSin;
+      targetRollCant = rollDirection * ON_FOOT_COMFORT_ROLL_CANT_RAD * tuckSin;
+    }
+  }
+
+  if (inActiveRoll || (rollActive && hasExplicitRollProgress)) {
+    state.rollPitchRad = targetRollPitch;
+    state.rollCantRad = targetRollCant;
+  } else {
+    // At roll completion (u=1 -> -2π equivalent to 0 upright), reset seamlessly without unwinding
+    const rollDecayAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt * 18.0) : 1;
+    if (Math.abs(state.rollPitchRad + TWO_PI) < 0.15 || state.rollCompleted) {
+      state.rollPitchRad = 0;
+      state.rollCantRad = 0;
+    } else {
+      state.rollPitchRad += (0 - state.rollPitchRad) * rollDecayAlpha;
+      state.rollCantRad += (0 - state.rollCantRad) * rollDecayAlpha;
+    }
+  }
+  const rollInverted = Math.cos(state.rollPitchRad) < 0;
+
+  // 3. Eye height target (standing 1.62 m, slide 0.76 m in [0.72, 0.82] m, crouch 1.08 m, roll tuck)
+  //    Uses the same semi-implicit 2nd-order spring-damper integration & 2-substep guard as aircraft.
+  let targetEyeHeightM = ON_FOOT_STANDING_EYE_HEIGHT_M;
+  if (isSliding) {
+    targetEyeHeightM = ON_FOOT_SLIDE_EYE_HEIGHT_M;
+  } else if (isCrouching) {
+    targetEyeHeightM = ON_FOOT_CROUCH_EYE_HEIGHT_M;
+  }
+  if (inActiveRoll || (rollActive && hasExplicitRollProgress && rollU < 1)) {
+    const rollDropEye = ON_FOOT_STANDING_EYE_HEIGHT_M - (veteranRoll ? 0.72 : 0.78);
+    const tuckEyeM = ON_FOOT_STANDING_EYE_HEIGHT_M - rollDropEye * Math.sin(Math.PI * rollU);
+    if (tuckEyeM < targetEyeHeightM) targetEyeHeightM = tuckEyeM;
+  }
+
+  if (safeDt > 0) {
+    // Slightly overdamped (k=165, c=26.8 -> ζ≈1.04) so slide smoothly settles in 0.72–0.82 m with no dip overshoot
+    const kEye = 165.0;
+    const cEye = 26.8;
+    const subSteps = safeDt > 0.025 ? 2 : 1;
+    const h = safeDt / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      const a = kEye * (targetEyeHeightM - state.eyeHeightM) - cEye * state.eyeHeightVel;
+      state.eyeHeightVel += a * h;
+      state.eyeHeightM = clamp(state.eyeHeightM + state.eyeHeightVel * h, 0.60, 1.80);
+    }
+  } else {
+    state.eyeHeightM = targetEyeHeightM;
+    state.eyeHeightVel = 0;
+  }
+
+  // 4. Landing compression shock scaled by impact vy & surfaceGravity (2nd-order spring-damper)
+  if (safeDt > 0) {
+    if (impactSpeed > 0.25 && state.prevLandingImpactSpeed <= 0.25) {
+      const gravScale = clamp(surfaceGravity / ON_FOOT_REFERENCE_GRAVITY, 0.45, 2.0);
+      const speedFactor = clamp(impactSpeed / 10.0, 0, 1.8);
+      state.impactVelY -= (0.55 + 1.45 * speedFactor) * gravScale;
+      state.impactPitchVel -= (0.28 + 0.85 * speedFactor) * gravScale;
+    }
+    state.prevLandingImpactSpeed = impactSpeed;
+
+    const kShock = 196.0;
+    const cShock = 24.0;
+    const kNod = 180.0;
+    const cNod = 22.4;
+    const subSteps = safeDt > 0.025 ? 2 : 1;
+    const h = safeDt / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      const ay = kShock * (0 - state.impactOffsetY) - cShock * state.impactVelY;
+      state.impactVelY += ay * h;
+      state.impactOffsetY = clamp(state.impactOffsetY + state.impactVelY * h, -0.22, 0.03);
+
+      const ap = kNod * (0 - state.impactPitchRad) - cNod * state.impactPitchVel;
+      state.impactPitchVel += ap * h;
+      state.impactPitchRad = clamp(state.impactPitchRad + state.impactPitchVel * h, -0.22, 0.08);
+    }
+  } else {
+    state.impactOffsetY = 0;
+    state.impactVelY = 0;
+    state.impactPitchRad = 0;
+    state.impactPitchVel = 0;
+  }
+
+  // 5. VOR-damped vertical stride bob synced to walkPhase (sin/cos)
+  //    Walk: 0.004 m half-amp (0.008 m p2p); Sprint: 0.0105–0.012 m half-amp (0.021–0.024 m p2p, <= 0.025 m)
+  const bobEligible = !isSliding && !isSwimming && !inActiveRoll && (grounded || wallRunning) && speedMs > 0.15;
+  let targetBobAmp = 0;
+  if (bobEligible) {
+    if (wallRunning) {
+      targetBobAmp = 0.008 * clamp(speedMs / 6.0, 0.4, 1.0);
+    } else if (isCrouching) {
+      targetBobAmp = 0.0025 * clamp(speedMs / 2.2, 0, 1);
+    } else if (isSprinting || speedMs > 5.5) {
+      const sprintBlend = clamp((speedMs - 5.5) / 8.0, 0, 1);
+      targetBobAmp = clamp(
+        ON_FOOT_SPRINT_BOB_MIN_AMP_M + sprintBlend * 0.001 + flowFactor * 0.0005,
+        ON_FOOT_SPRINT_BOB_MIN_AMP_M,
+        ON_FOOT_SPRINT_BOB_MAX_AMP_M
+      );
+    } else {
+      targetBobAmp = ON_FOOT_WALK_BOB_AMP_M * clamp(speedMs / 3.0, 0, 1);
+    }
+  }
+
+  const bobAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt * 12.0) : 1;
+  state.bobAmpSmooth += (targetBobAmp - state.bobAmpSmooth) * bobAlpha;
+  const targetBobBlend = bobEligible ? 1 : 0;
+  state.bobBlend += (targetBobBlend - state.bobBlend) * bobAlpha;
+
+  const idleBreathScale = 1 - clamp(state.bobBlend, 0, 1);
+  const breathSwayY =
+    Math.sin(state.breathPhase) * (0.0011 + effortBreath * 0.0009) * idleBreathScale;
+  const breathSwayPitch =
+    Math.cos(state.breathPhase) * (0.0014 + effortBreath * 0.0012) * idleBreathScale;
+
+  // At 2× stride frequency: lowest on double-support/heel-strike, highest at single-leg mid-stance
+  const rawBobY = -Math.cos(walkPhase * 2) * state.bobAmpSmooth + breathSwayY;
+  state.bobOffsetY = clamp(
+    rawBobY,
+    -ON_FOOT_MAX_VERTICAL_BOB_M * 0.5,
+    ON_FOOT_MAX_VERTICAL_BOB_M * 0.5
+  );
+  state.bobOffsetX = Math.sin(walkPhase) * state.bobAmpSmooth * 0.45;
+  // Subtle VOR counter-pitch keeps the horizon retinal image steady
+  state.bobPitchRad = Math.cos(walkPhase * 2) * state.bobAmpSmooth * 0.25 + breathSwayPitch;
+
+  // 6. Rate-limited horizon cant (wall-run 8°–14°, slide subtle cant, roll ±18°/±8°, capped <= 120°/s)
+  const rollDrivingCant = inActiveRoll || (rollActive && hasExplicitRollProgress && rollU < 1);
+  let targetCantRad = 0;
+  if (rollDrivingCant) {
+    targetCantRad = state.rollCantRad;
+  } else if (wallRunning) {
+    // Wall on right (+1) -> lean/tilt head left (+rotZ); wall on left (-1) -> tilt head right (-rotZ)
+    const wallSpeedT = clamp((speedMs - 5.0) / 8.0, 0, 1);
+    const mag =
+      ON_FOOT_WALL_RUN_CANT_MIN_RAD +
+      (ON_FOOT_WALL_RUN_CANT_MAX_RAD - ON_FOOT_WALL_RUN_CANT_MIN_RAD) *
+        clamp(wallSpeedT * 0.65 + flowFactor * 0.35, 0, 1);
+    targetCantRad = wallRunSide * mag;
+  } else if (isSliding) {
+    targetCantRad = slideCantSign * ON_FOOT_SLIDE_CANT_RAD;
+  }
+
+  if (safeDt > 0) {
+    const maxDelta = ON_FOOT_MAX_CANT_RATE_RAD_S * safeDt;
+    const desiredDelta = rollDrivingCant
+      ? targetCantRad - state.cantRad
+      : (targetCantRad - state.cantRad) * (1 - Math.exp(-safeDt * 12.0));
+    state.cantRad += clamp(desiredDelta, -maxDelta, maxDelta);
+  } else {
+    state.cantRad = targetCantRad;
+  }
+
+  // 7. Dynamic FOV kick: base 86°, Flow +4°..+10° (<= 100° max), vault/wall-kick +2.5°..+4.0° over ~0.35 s
+  const targetFlowBoostDeg =
+    flowFactor > 0.001
+      ? ON_FOOT_FLOW_FOV_MIN_DEG +
+        (ON_FOOT_FLOW_FOV_MAX_DEG - ON_FOOT_FLOW_FOV_MIN_DEG) * flowFactor
+      : 0;
+  const fovAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt * 6.5) : 1;
+  state.flowFovBoostDeg += (targetFlowBoostDeg - state.flowFovBoostDeg) * fovAlpha;
+
+  let triggeredPunchThisTick = false;
+  if (vaultKickPulse > 0.05 && state.prevVaultKickPulse <= 0.05) {
+    state.fovPunchPeakDeg = clamp(
+      ON_FOOT_FOV_PUNCH_MIN_DEG +
+        (ON_FOOT_FOV_PUNCH_MAX_DEG - ON_FOOT_FOV_PUNCH_MIN_DEG) * vaultKickPulse,
+      ON_FOOT_FOV_PUNCH_MIN_DEG,
+      ON_FOOT_FOV_PUNCH_MAX_DEG
+    );
+    state.fovPunchTimerSec = ON_FOOT_FOV_PUNCH_DECAY_SEC;
+    triggeredPunchThisTick = true;
+  }
+  state.prevVaultKickPulse = vaultKickPulse;
+
+  let fovPunchDeg = 0;
+  if (state.fovPunchTimerSec > 0) {
+    if (safeDt > 0 && !triggeredPunchThisTick) {
+      state.fovPunchTimerSec = Math.max(0, state.fovPunchTimerSec - safeDt);
+    }
+    const rem = clamp(state.fovPunchTimerSec / ON_FOOT_FOV_PUNCH_DECAY_SEC, 0, 1);
+    fovPunchDeg = state.fovPunchPeakDeg * rem * rem;
+    if (state.fovPunchTimerSec === 0) state.fovPunchPeakDeg = 0;
+  }
+
+  const fovDeg = clamp(
+    ON_FOOT_BASE_FOV_DEG + state.flowFovBoostDeg + fovPunchDeg,
+    ON_FOOT_BASE_FOV_DEG,
+    ON_FOOT_MAX_FOV_DEG
+  );
+
+  // 8. Head-tracked binaural pan projection reusing rotateBinauralPan
+  const totalHeadYawRad = wrapAnglePi(bodyYawRad + lookYawRad);
+  state.totalHeadYawRad = totalHeadYawRad;
+  const binauralRight = rotateBinauralPan(soundRight, soundForward, totalHeadYawRad, 1.0);
+  const binauralForward = rotateBinauralPan(soundForward, -soundRight, totalHeadYawRad, 1.0);
+  const binauralPan = clamp(binauralRight, -0.92, 0.92);
+
+  // 9. Populate pre-allocated output struct in place
+  out.eyeHeightM = state.eyeHeightM;
+  out.eyeOffsetY = state.eyeHeightM - ON_FOOT_STANDING_EYE_HEIGHT_M;
+  out.offsetX = state.bobOffsetX;
+  out.bobOffsetY = state.bobOffsetY;
+  out.impactOffsetY = state.impactOffsetY;
+  out.pitchRad = lookPitchRad + state.bobPitchRad + state.impactPitchRad + state.rollPitchRad;
+  out.yawRad = totalHeadYawRad;
+  out.rollRad = state.cantRad;
+  out.rollPitchOffsetRad = state.rollPitchRad;
+  out.rollInverted = rollInverted;
+  out.fovDeg = fovDeg;
+  out.totalHeadYawRad = totalHeadYawRad;
+  out.binauralRight = binauralRight;
+  out.binauralForward = binauralForward;
+  out.binauralPan = binauralPan;
+  out.breathPhase = state.breathPhase;
+
+  return out;
+}
+

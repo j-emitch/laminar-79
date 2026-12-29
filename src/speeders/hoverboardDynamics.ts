@@ -26,13 +26,13 @@ import {
   type SurfaceMaterialKind,
   type SurfaceMaterialSample,
 } from '../sim/vehicleMode';
-import type { LandingDockDef } from '../surface/shoreDocks';
-import { sampleSurfaceMaterial } from '../surface/surfacePhysics';
+import type { LandingDockDef } from '../sim/surface/shoreDocksData';
+import { sampleSurfaceMaterial } from '../sim/surface/surfacePhysicsData';
 import {
   createEmptyWaterSample,
   sampleWaterSurface,
   type WaterSurfaceSample,
-} from '../surface/waterWaves';
+} from '../sim/surface/waterWavesData';
 
 export interface HoverboardStepContext {
   biome: TerrainBiomeId;

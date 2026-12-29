@@ -1,0 +1,799 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  COYOTE_TIME_SEC,
+  GRAVITY_TIERS,
+  HYDRO_SKIP_MIN_SPEED_MPS,
+  JUMP_BUFFER_SEC,
+  ON_FOOT_FIXED_DT,
+  ROLL_BUFFER_SEC,
+  SPRINT_MAX_SPEED_MPS,
+  SPRINT_RAMP_SEC,
+  SWIM_SUBMERSION_OFFSET_M,
+  WET_BOOT_MAX_STEPS,
+  computeGravityLocomotionProfile,
+  createEmptyGravityProfile,
+  createEmptyOnFootStepEvents,
+  createOnFootLocomotionAux,
+  interpolateOnFootPose,
+  stepOnFootLocomotion,
+  wrapAngleRad,
+} from '../src/sim/onFootLocomotion';
+import type { OnFootSurfaceProbe } from '../src/sim/onFootLocomotion';
+import {
+  createEmptyOnFootControl,
+  createEmptyOnFootState,
+} from '../src/sim/vehicleMode';
+
+const DT = ON_FOOT_FIXED_DT;
+
+function makeProbe(overrides: Partial<OnFootSurfaceProbe> = {}): OnFootSurfaceProbe {
+  return {
+    kind: 'rock',
+    friction: 0.65,
+    dragCoeff: 0.02,
+    tempC: 18,
+    groundHeight: 0,
+    waterHeight: -10,
+    normal: { x: 0, y: 1, z: 0 },
+    ...overrides,
+  };
+}
+
+function assertAllFinite(state: ReturnType<typeof createEmptyOnFootState>): void {
+  const nums = [
+    state.pos.x,
+    state.pos.y,
+    state.pos.z,
+    state.prevPos.x,
+    state.prevPos.y,
+    state.prevPos.z,
+    state.vel.x,
+    state.vel.y,
+    state.vel.z,
+    state.yaw,
+    state.prevYaw,
+    state.pitch,
+    state.prevPitch,
+    state.rollRad,
+    state.coyoteTimer,
+    state.jumpBufferTimer,
+    state.rollBufferTimer,
+    state.verbTimer,
+    state.flowMeter,
+    state.flowSpeed,
+    state.groundHeight,
+    state.waterHeight,
+    state.waterDepth,
+    state.wetBootSteps,
+    state.heatLoad,
+    state.frostLoad,
+    state.stamina,
+    state.breathRateHz,
+    state.heartRateBpm,
+    state.walkPhase,
+    state.quickTurnTimer,
+  ];
+  for (const n of nums) {
+    expect(Number.isFinite(n)).toBe(true);
+  }
+}
+
+function simulateJump(gravity: number): { apexM: number; hangTimeSec: number; peakImpactMps: number; peakCompression: number } {
+  const state = createEmptyOnFootState();
+  const aux = createOnFootLocomotionAux();
+  const input = createEmptyOnFootControl();
+  const probe = makeProbe();
+  const ev = createEmptyOnFootStepEvents();
+
+  // Settle on ground for 2 ticks.
+  stepOnFootLocomotion(state, aux, input, probe, gravity, DT, ev);
+  stepOnFootLocomotion(state, aux, input, probe, gravity, DT, ev);
+
+  // Trigger jump on tick 3.
+  input.jump = true;
+  stepOnFootLocomotion(state, aux, input, probe, gravity, DT, ev);
+  expect(ev.jumpedThisTick).toBe(true);
+  input.jump = false;
+
+  let apexM = state.pos.y;
+  let hangTimeSec = DT;
+  let peakImpactMps = 0;
+  let peakCompression = 0;
+
+  for (let i = 0; i < 600; i++) {
+    stepOnFootLocomotion(state, aux, input, probe, gravity, DT, ev);
+    if (state.pos.y > apexM) apexM = state.pos.y;
+    if (ev.landedThisTick) {
+      peakImpactMps = ev.impactSpeedMps;
+      peakCompression = aux.landingCompression;
+      break;
+    }
+    hangTimeSec += DT;
+  }
+
+  assertAllFinite(state);
+  return { apexM, hangTimeSec, peakImpactMps, peakCompression };
+}
+
+function simulateDropLanding(gravity: number, dropHeightM: number, fixedImpactVy?: number) {
+  const state = createEmptyOnFootState();
+  const aux = createOnFootLocomotionAux();
+  const input = createEmptyOnFootControl();
+  const probe = makeProbe();
+  const ev = createEmptyOnFootStepEvents();
+
+  state.grounded = false;
+  aux.airtimeSec = 0.2;
+  if (fixedImpactVy !== undefined) {
+    state.pos.y = 0.01;
+    state.vel.y = -fixedImpactVy;
+  } else {
+    state.pos.y = dropHeightM;
+    state.vel.y = 0;
+  }
+
+  let impactSpeed = 0;
+  let peakComp = 0;
+  for (let i = 0; i < 400; i++) {
+    stepOnFootLocomotion(state, aux, input, probe, gravity, DT, ev);
+    if (aux.landingCompression > peakComp) peakComp = aux.landingCompression;
+    if (ev.landedThisTick) {
+      impactSpeed = ev.impactSpeedMps;
+      break;
+    }
+  }
+  return { impactSpeed, peakComp, parkourVerb: state.parkourVerb };
+}
+
+describe('onFootLocomotion — purity & zero-GC invariants', () => {
+  it('imports only ./math and ./vehicleMode with zero three/DOM usage', () => {
+    const src = readFileSync(
+      resolve(__dirname, '../src/sim/onFootLocomotion.ts'),
+      'utf8'
+    );
+    const codeOnly = src
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    const imports = [...codeOnly.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
+    expect(imports.every((i) => i === './math' || i === './vehicleMode')).toBe(true);
+    expect(codeOnly).not.toMatch(/['"]three['"]/);
+    expect(codeOnly).not.toMatch(/\b(window|document|HTMLElement|requestAnimationFrame)\b/);
+    // Ensure allocating math helpers are never imported or called.
+    expect(codeOnly).not.toMatch(/\b(vAdd|vSub|vScale|vAddScaled|vNorm|vCross|vLerp|vClone|qMul)\b/);
+  });
+
+  it('performs zero per-tick object reference replacements across 10,000 ticks', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const probe = makeProbe();
+    const ev = createEmptyOnFootStepEvents();
+
+    const posRef = state.pos;
+    const prevPosRef = state.prevPos;
+    const velRef = state.vel;
+    const normalRef = state.lastSurfaceNormal;
+
+    input.forward = true;
+    input.sprint = true;
+    for (let i = 0; i < 10_000; i++) {
+      input.jump = i % 240 === 10;
+      input.crouchOrSlide = i % 360 > 320;
+      input.lookYawDelta = Math.sin(i * 0.01) * 0.002;
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+    }
+
+    expect(state.pos).toBe(posRef);
+    expect(state.prevPos).toBe(prevPosRef);
+    expect(state.vel).toBe(velRef);
+    expect(state.lastSurfaceNormal).toBe(normalRef);
+    assertAllFinite(state);
+  });
+});
+
+describe('onFootLocomotion — gravity coupling across all 6 gravity tiers', () => {
+  const tiers = [
+    ['pelagia', GRAVITY_TIERS.pelagia],
+    ['orion', GRAVITY_TIERS.orion],
+    ['borealis', GRAVITY_TIERS.borealis],
+    ['aurelia', GRAVITY_TIERS.aurelia],
+    ['vulcan', GRAVITY_TIERS.vulcan],
+    ['sahara', GRAVITY_TIERS.sahara],
+  ] as const;
+
+  it('scales profile metrics monotonically across Pelagia -> Sahara', () => {
+    const prof = createEmptyGravityProfile();
+    const profiles = tiers.map(([name, g]) => {
+      computeGravityLocomotionProfile(g, prof);
+      return { name, g, ...prof };
+    });
+
+    for (let i = 1; i < profiles.length; i++) {
+      const prev = profiles[i - 1];
+      const cur = profiles[i];
+      expect(cur.strideCadenceScale).toBeGreaterThan(prev.strideCadenceScale);
+      expect(cur.strideLengthScale).toBeLessThan(prev.strideLengthScale);
+      expect(cur.jumpVelocityMps).toBeLessThan(prev.jumpVelocityMps);
+      expect(cur.expectedApexM).toBeLessThan(prev.expectedApexM);
+      expect(cur.expectedHangTimeSec).toBeLessThan(prev.expectedHangTimeSec);
+      expect(cur.airAccelMps2).toBeLessThan(prev.airAccelMps2);
+      expect(cur.fallThresholdMps).toBeLessThan(prev.fallThresholdMps);
+      expect(cur.landingCompressionScale).toBeGreaterThan(prev.landingCompressionScale);
+    }
+  });
+
+  it('Pelagia (0.57g) jump apex is >= 1.65x Aurelia (1.0g) and hang time is noticeably longer', () => {
+    const pelagia = simulateJump(GRAVITY_TIERS.pelagia);
+    const orion = simulateJump(GRAVITY_TIERS.orion);
+    const borealis = simulateJump(GRAVITY_TIERS.borealis);
+    const aurelia = simulateJump(GRAVITY_TIERS.aurelia);
+    const vulcan = simulateJump(GRAVITY_TIERS.vulcan);
+    const sahara = simulateJump(GRAVITY_TIERS.sahara);
+
+    expect(pelagia.apexM / aurelia.apexM).toBeGreaterThanOrEqual(1.65);
+    expect(pelagia.apexM).toBeGreaterThan(orion.apexM);
+    expect(orion.apexM).toBeGreaterThan(borealis.apexM);
+    expect(borealis.apexM).toBeGreaterThan(aurelia.apexM);
+    expect(aurelia.apexM).toBeGreaterThan(vulcan.apexM);
+    expect(vulcan.apexM).toBeGreaterThan(sahara.apexM);
+    expect(pelagia.hangTimeSec).toBeGreaterThan(aurelia.hangTimeSec * 1.6);
+    expect(sahara.hangTimeSec).toBeLessThan(aurelia.hangTimeSec);
+  });
+
+  it('Sahara (1.28g) produces heavier landing compression than Aurelia and Pelagia', () => {
+    const pelagiaSameDrop = simulateDropLanding(GRAVITY_TIERS.pelagia, 2.0);
+    const aureliaSameDrop = simulateDropLanding(GRAVITY_TIERS.aurelia, 2.0);
+    const saharaSameDrop = simulateDropLanding(GRAVITY_TIERS.sahara, 2.0);
+
+    expect(saharaSameDrop.impactSpeed).toBeGreaterThan(aureliaSameDrop.impactSpeed);
+    expect(saharaSameDrop.peakComp).toBeGreaterThan(aureliaSameDrop.peakComp);
+    expect(aureliaSameDrop.peakComp).toBeGreaterThan(pelagiaSameDrop.peakComp);
+
+    const pelagiaSameVy = simulateDropLanding(GRAVITY_TIERS.pelagia, 0, 6.0);
+    const aureliaSameVy = simulateDropLanding(GRAVITY_TIERS.aurelia, 0, 6.0);
+    const saharaSameVy = simulateDropLanding(GRAVITY_TIERS.sahara, 0, 6.0);
+
+    expect(saharaSameVy.peakComp).toBeGreaterThan(aureliaSameVy.peakComp);
+    expect(aureliaSameVy.peakComp).toBeGreaterThan(pelagiaSameVy.peakComp);
+  });
+
+  it('couples stride cadence to gravity (slower loping steps on Pelagia, faster on Sahara)', () => {
+    const countSteps = (gravity: number) => {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const probe = makeProbe();
+      const ev = createEmptyOnFootStepEvents();
+      input.forward = true;
+      let steps = 0;
+      for (let i = 0; i < 480; i++) {
+        stepOnFootLocomotion(state, aux, input, probe, gravity, DT, ev);
+        if (ev.footstepThisTick) steps++;
+      }
+      return steps;
+    };
+
+    const pSteps = countSteps(GRAVITY_TIERS.pelagia);
+    const aSteps = countSteps(GRAVITY_TIERS.aurelia);
+    const sSteps = countSteps(GRAVITY_TIERS.sahara);
+    expect(pSteps).toBeLessThan(aSteps);
+    expect(sSteps).toBeGreaterThan(aSteps);
+  });
+});
+
+describe('onFootLocomotion — strict ground vs water separation (no Jesus-walking)', () => {
+  it('treats depth <= 0.05m as dry land and decrements wetBootSteps 6 -> 0 step-by-step', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const ev = createEmptyOnFootStepEvents();
+
+    // First wade in 0.40m water to soak boots.
+    const wadeProbe = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.4 });
+    input.forward = true;
+    for (let i = 0; i < 30; i++) {
+      stepOnFootLocomotion(state, aux, input, wadeProbe, GRAVITY_TIERS.aurelia, DT, ev);
+    }
+    expect(state.wading).toBe(true);
+    expect(state.wetBootSteps).toBe(WET_BOOT_MAX_STEPS);
+
+    // Transition to damp dry land (depth === 0.05m <= threshold).
+    const dryProbe = makeProbe({ kind: 'sand', groundHeight: 0, waterHeight: 0.05 });
+    const history: number[] = [state.wetBootSteps];
+    let wetPrintCount = 0;
+    for (let i = 0; i < 600 && state.wetBootSteps > 0; i++) {
+      stepOnFootLocomotion(state, aux, input, dryProbe, GRAVITY_TIERS.aurelia, DT, ev);
+      expect(state.wading).toBe(false);
+      expect(state.swimming).toBe(false);
+      expect(state.pos.y).toBeCloseTo(0, 6);
+      if (ev.footstepThisTick) {
+        history.push(state.wetBootSteps);
+        if (ev.wetBootPrintThisTick) wetPrintCount++;
+      }
+    }
+
+    expect(history).toEqual([6, 5, 4, 3, 2, 1, 0]);
+    expect(wetPrintCount).toBe(6);
+
+    // Additional footsteps keep wetBootSteps clamped at 0.
+    for (let i = 0; i < 120; i++) {
+      stepOnFootLocomotion(state, aux, input, dryProbe, GRAVITY_TIERS.aurelia, DT, ev);
+    }
+    expect(state.wetBootSteps).toBe(0);
+  });
+
+  it('wades on groundHeight with hydrodynamic drag and splash (never floats on waterHeight)', () => {
+    const runSteadySpeed = (probe: OnFootSurfaceProbe) => {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const ev = createEmptyOnFootStepEvents();
+      input.forward = true;
+      input.sprint = true;
+      let maxSplash = 0;
+      for (let i = 0; i < 360; i++) {
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+        if (ev.splashIntensity > maxSplash) maxSplash = ev.splashIntensity;
+      }
+      return {
+        speed: Math.hypot(state.vel.x, state.vel.z),
+        posY: state.pos.y,
+        wading: state.wading,
+        swimming: state.swimming,
+        wetBootSteps: state.wetBootSteps,
+        maxSplash,
+      };
+    };
+
+    const dry = runSteadySpeed(makeProbe({ groundHeight: 0, waterHeight: -1 }));
+    const wade = runSteadySpeed(makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.75 }));
+
+    expect(wade.wading).toBe(true);
+    expect(wade.swimming).toBe(false);
+    expect(wade.posY).toBeCloseTo(0, 5);
+    expect(wade.speed).toBeLessThan(dry.speed * 0.65);
+    expect(wade.maxSplash).toBeGreaterThan(0.2);
+    expect(wade.wetBootSteps).toBe(WET_BOOT_MAX_STEPS);
+  });
+
+  it('triggers hydro-skip only when depth < 0.60m, speed >= 8.5 m/s, and slide held, and allows jumping out', () => {
+    const lagoon = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.35 });
+
+    // Too slow (8.4 m/s): must wade, not hydro-skip.
+    const slowState = createEmptyOnFootState();
+    const slowAux = createOnFootLocomotionAux();
+    const slowInput = createEmptyOnFootControl();
+    slowState.pos.y = 0;
+    slowState.vel.z = -(HYDRO_SKIP_MIN_SPEED_MPS - 0.1);
+    slowState.grounded = true;
+    slowInput.crouchOrSlide = true;
+    stepOnFootLocomotion(slowState, slowAux, slowInput, lagoon, GRAVITY_TIERS.aurelia, DT);
+    expect(slowState.hydroSkipping).toBe(false);
+    expect(slowState.wading).toBe(true);
+
+    // Too deep (0.65m): must wade, not hydro-skip.
+    const deepLagoon = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.65 });
+    const deepState = createEmptyOnFootState();
+    const deepAux = createOnFootLocomotionAux();
+    const deepInput = createEmptyOnFootControl();
+    deepState.vel.z = -8.8;
+    deepState.grounded = true;
+    deepInput.crouchOrSlide = true;
+    stepOnFootLocomotion(deepState, deepAux, deepInput, deepLagoon, GRAVITY_TIERS.aurelia, DT);
+    expect(deepState.hydroSkipping).toBe(false);
+    expect(deepState.wading).toBe(true);
+
+    // Fast (8.8 m/s), shallow (0.35m), slide held: enters hydro-skip on waterHeight!
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const ev = createEmptyOnFootStepEvents();
+    state.vel.z = -8.8;
+    state.grounded = true;
+    input.crouchOrSlide = true;
+    stepOnFootLocomotion(state, aux, input, lagoon, GRAVITY_TIERS.aurelia, DT, ev);
+    expect(state.hydroSkipping).toBe(true);
+    expect(state.wading).toBe(false);
+    expect(state.swimming).toBe(false);
+    expect(state.parkourVerb).toBe('hydro_skip');
+    expect(state.pos.y).toBeCloseTo(0.35, 5);
+    expect(ev.hydroSkipStartedThisTick).toBe(true);
+    expect(ev.splashIntensity).toBeGreaterThan(0.35);
+
+    // Jumping off hydro-skip breaks cleanly upward without getting re-captured.
+    input.jump = true;
+    stepOnFootLocomotion(state, aux, input, lagoon, GRAVITY_TIERS.aurelia, DT, ev);
+    expect(ev.jumpedThisTick).toBe(true);
+    expect(state.hydroSkipping).toBe(false);
+    input.jump = false;
+    for (let i = 0; i < 10; i++) {
+      stepOnFootLocomotion(state, aux, input, lagoon, GRAVITY_TIERS.aurelia, DT, ev);
+    }
+    expect(state.pos.y).toBeGreaterThan(0.6);
+    expect(state.hydroSkipping).toBe(false);
+  });
+
+  it('never walks flat on deep water (depth >= 1.15m): sinks via buoyancy and propels as swimming', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const ev = createEmptyOnFootStepEvents();
+    const deepWater = makeProbe({ kind: 'water', groundHeight: -5, waterHeight: 2.0 });
+
+    // Deliberately attempt to stand at exact waterHeight = 2.0.
+    state.pos.y = 2.0;
+    state.grounded = true;
+    input.forward = true;
+
+    let enteredWater = false;
+    for (let i = 0; i < 360; i++) {
+      stepOnFootLocomotion(state, aux, input, deepWater, GRAVITY_TIERS.aurelia, DT, ev);
+      if (ev.waterEnteredThisTick) enteredWater = true;
+    }
+
+    expect(enteredWater).toBe(true);
+    expect(state.swimming).toBe(true);
+    expect(state.grounded).toBe(false);
+    expect(state.wading).toBe(false);
+    expect(state.hydroSkipping).toBe(false);
+    expect(state.pos.y).toBeLessThan(deepWater.waterHeight - 0.8);
+    expect(state.pos.y).toBeCloseTo(deepWater.waterHeight - SWIM_SUBMERSION_OFFSET_M, 1);
+    expect(state.pos.z).toBeLessThan(-3.0);
+    expect(aux.poseKind).toBe('swimming');
+    assertAllFinite(state);
+
+    // Hysteresis: staying at 1.12m (between 1.10 and 1.15) keeps swimming without flicker.
+    const hysteresisWater = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 1.12 });
+    stepOnFootLocomotion(state, aux, input, hysteresisWater, GRAVITY_TIERS.aurelia, DT, ev);
+    expect(state.swimming).toBe(true);
+
+    // Stepping into 1.05m exits swimming into wading.
+    const exitWater = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 1.05 });
+    stepOnFootLocomotion(state, aux, input, exitWater, GRAVITY_TIERS.aurelia, DT, ev);
+    expect(state.swimming).toBe(false);
+  });
+});
+
+describe('onFootLocomotion — inertia, sprint ramp, slopes, pivot, quick-turn', () => {
+  it('ramps sprint smoothly over 2.4s to 8.8 m/s', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const probe = makeProbe();
+    input.forward = true;
+    input.sprint = true;
+
+    // At 0.5s still ramping below peak.
+    for (let i = 0; i < Math.round(0.5 / DT); i++) {
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+    }
+    const midSpeed = Math.hypot(state.vel.x, state.vel.z);
+    expect(midSpeed).toBeGreaterThan(4.5);
+    expect(midSpeed).toBeLessThan(SPRINT_MAX_SPEED_MPS - 0.5);
+    expect(state.parkourVerb).toBe('sprint_ramp');
+
+    // Past 2.4s reaches ~8.8 m/s.
+    for (let i = 0; i < Math.round((SPRINT_RAMP_SEC + 0.4) / DT); i++) {
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+    }
+    const peakSpeed = Math.hypot(state.vel.x, state.vel.z);
+    expect(peakSpeed).toBeGreaterThan(8.55);
+    expect(peakSpeed).toBeLessThanOrEqual(SPRINT_MAX_SPEED_MPS + 0.05);
+  });
+
+  it('detects 180° plant-and-pivot and banks into turns', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const probe = makeProbe();
+    const ev = createEmptyOnFootStepEvents();
+
+    // Run forward + turn left to bank.
+    input.forward = true;
+    input.sprint = true;
+    input.lookYawDelta = 0.025;
+    for (let i = 0; i < 120; i++) {
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+    }
+    expect(Math.abs(state.rollRad)).toBeGreaterThan(0.05);
+
+    // Reverse sharply 180°.
+    input.lookYawDelta = 0;
+    input.forward = false;
+    input.back = true;
+    let pivoted = false;
+    let sawPivotPose = false;
+    for (let i = 0; i < 30; i++) {
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+      if (ev.pivotTriggeredThisTick) {
+        pivoted = true;
+        sawPivotPose = aux.poseKind === 'turn_pivot';
+        break;
+      }
+    }
+    expect(pivoted).toBe(true);
+    expect(sawPivotPose).toBe(true);
+  });
+
+  it('completes smooth 180° quick-turn', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const probe = makeProbe();
+    input.quickTurn = true;
+    stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+    input.quickTurn = false;
+    for (let i = 0; i < 40; i++) {
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+    }
+    expect(Math.abs(wrapAngleRad(state.yaw - Math.PI))).toBeLessThan(1e-4);
+  });
+
+  it('scrambles slowly up to 35° and slides back downhill above 42°', () => {
+    const runOnSlope = (deg: number) => {
+      const rad = (deg * Math.PI) / 180;
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      // Normal points toward +Z (so downhill is +Z, uphill is -Z = forward).
+      const probe = makeProbe({
+        normal: { x: 0, y: Math.cos(rad), z: Math.sin(rad) },
+      });
+      input.forward = true;
+      for (let i = 0; i < 240; i++) {
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+      }
+      return {
+        vz: state.vel.z,
+        scramble: aux.slopeScramble,
+        slidingBack: aux.slopeSlidingBack,
+      };
+    };
+
+    const flat = runOnSlope(0);
+    const scramble = runOnSlope(34);
+    const tooSteep = runOnSlope(50);
+
+    // Uphill (-Z) succeeds on flat & 34°, slower on 34°.
+    expect(flat.vz).toBeLessThan(-3.5);
+    expect(scramble.vz).toBeLessThan(-1.5);
+    expect(Math.abs(scramble.vz)).toBeLessThan(Math.abs(flat.vz) * 0.72);
+    expect(scramble.scramble).toBe(true);
+    expect(scramble.slidingBack).toBe(false);
+
+    // > 42° slides back downhill (+Z) even while holding forward uphill!
+    expect(tooSteep.slidingBack).toBe(true);
+    expect(tooSteep.vz).toBeGreaterThan(2.0);
+  });
+});
+
+describe('onFootLocomotion — coyote time, jump buffer, roll buffer, determinism', () => {
+  it('supports coyote time (0.135s) and rejects jump after expiration', () => {
+    const tryCoyoteJump = (delaySec: number) => {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const ev = createEmptyOnFootStepEvents();
+
+      // Grounded on ledge at y = 10.
+      stepOnFootLocomotion(
+        state,
+        aux,
+        input,
+        makeProbe({ groundHeight: 10 }),
+        GRAVITY_TIERS.aurelia,
+        DT,
+        ev
+      );
+
+      // Step off cliff (groundHeight = 0).
+      const airTicks = Math.round(delaySec / DT);
+      for (let i = 0; i < airTicks; i++) {
+        stepOnFootLocomotion(
+          state,
+          aux,
+          input,
+          makeProbe({ groundHeight: 0 }),
+          GRAVITY_TIERS.aurelia,
+          DT,
+          ev
+        );
+      }
+
+      input.jump = true;
+      stepOnFootLocomotion(
+        state,
+        aux,
+        input,
+        makeProbe({ groundHeight: 0 }),
+        GRAVITY_TIERS.aurelia,
+        DT,
+        ev
+      );
+      return ev.jumpedThisTick;
+    };
+
+    expect(tryCoyoteJump(COYOTE_TIME_SEC * 0.7)).toBe(true);
+    expect(tryCoyoteJump(COYOTE_TIME_SEC + 0.03)).toBe(false);
+  });
+
+  it('executes buffered jump (0.165s) on exact landing tick and expires past window', () => {
+    const tryBufferedJump = (leadSec: number) => {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const probe = makeProbe();
+      const ev = createEmptyOnFootStepEvents();
+
+      // Place player falling at -5 m/s so touchdown happens after leadSec.
+      const yStart = 5 * leadSec + 0.5 * GRAVITY_TIERS.aurelia * leadSec * leadSec;
+      state.grounded = false;
+      state.pos.y = yStart;
+      state.vel.y = -5;
+      aux.airtimeSec = 0.25;
+
+      // Tap jump once midair.
+      input.jump = true;
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+      input.jump = false;
+
+      let jumpedOnLand = false;
+      for (let i = 0; i < 120; i++) {
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+        if (ev.jumpedThisTick) {
+          jumpedOnLand = true;
+          break;
+        }
+      }
+      return jumpedOnLand;
+    };
+
+    expect(tryBufferedJump(JUMP_BUFFER_SEC * 0.55)).toBe(true);
+    expect(tryBufferedJump(JUMP_BUFFER_SEC + 0.06)).toBe(false);
+  });
+
+  it('rewards timed skill roll (0.30s buffer) on hard landing and stumbles when missed', () => {
+    const runHardLanding = (pressRollAtLeadSec: number | null) => {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const probe = makeProbe();
+      const ev = createEmptyOnFootStepEvents();
+
+      const preSpeed = 8.0;
+      const fallVy = 10.0;
+      state.grounded = false;
+      state.vel.z = -preSpeed;
+      state.vel.y = -fallVy;
+      state.pos.y = pressRollAtLeadSec !== null
+        ? fallVy * pressRollAtLeadSec + 0.5 * GRAVITY_TIERS.aurelia * pressRollAtLeadSec * pressRollAtLeadSec
+        : 0.4;
+      aux.airtimeSec = 0.4;
+
+      if (pressRollAtLeadSec !== null) {
+        input.crouchOrSlide = true;
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+        input.crouchOrSlide = false;
+      }
+
+      let skillRoll = false;
+      let stumble = false;
+      let speedAtLand = 0;
+      for (let i = 0; i < 180; i++) {
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+        if (ev.landedThisTick) {
+          skillRoll = ev.skillRollThisTick;
+          stumble = ev.stumbleThisTick;
+          speedAtLand = Math.hypot(state.vel.x, state.vel.z);
+          break;
+        }
+      }
+      return { skillRoll, stumble, retention: speedAtLand / preSpeed };
+    };
+
+    const rolled = runHardLanding(ROLL_BUFFER_SEC * 0.5);
+    expect(rolled.skillRoll).toBe(true);
+    expect(rolled.stumble).toBe(false);
+    expect(rolled.retention).toBeGreaterThanOrEqual(0.85);
+
+    const missed = runHardLanding(null);
+    expect(missed.skillRoll).toBe(false);
+    expect(missed.stumble).toBe(true);
+    expect(missed.retention).toBeGreaterThanOrEqual(0.4);
+    expect(missed.retention).toBeLessThanOrEqual(0.55);
+  });
+
+  it('is strictly deterministic across repeated runs', () => {
+    const run = () => {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const probe = makeProbe();
+      for (let i = 0; i < 360; i++) {
+        input.forward = i < 250;
+        input.sprint = i > 30 && i < 220;
+        input.jump = i === 120 || i === 240;
+        input.lookYawDelta = i % 15 === 0 ? 0.08 : 0;
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.vulcan, DT);
+      }
+      return { pos: { ...state.pos }, vel: { ...state.vel }, yaw: state.yaw, hr: state.heartRateBpm };
+    };
+
+    expect(run()).toEqual(run());
+  });
+});
+
+describe('onFootLocomotion — interpolation, physiology, and NaN safety', () => {
+  it('saves prevPos/prevYaw/prevPitch and interpolates shortest arc across ±π', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const probe = makeProbe();
+    state.yaw = Math.PI - 0.1;
+    state.pos.x = 1;
+    state.pitch = 0.2;
+    input.forward = true;
+    input.lookYawDelta = 0.2;
+    input.lookPitchDelta = 0.1;
+    stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+
+    expect(state.prevPos.x).toBe(1);
+    expect(state.prevYaw).toBeCloseTo(Math.PI - 0.1, 6);
+    expect(state.prevPitch).toBeCloseTo(0.2, 6);
+
+    const outPos = { x: 0, y: 0, z: 0 };
+    const outAng = { yaw: 0, pitch: 0 };
+    interpolateOnFootPose(outPos, outAng, state, 0.5);
+    expect(Math.abs(Math.abs(outAng.yaw) - Math.PI)).toBeLessThan(0.01);
+    expect(outAng.pitch).toBeCloseTo(0.25, 6);
+  });
+
+  it('computes breathRateHz, heartRateBpm, heatLoad, and frostLoad from exertion & tempC', () => {
+    const runEnv = (tempC: number, sprint: boolean) => {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const probe = makeProbe({ tempC });
+      input.forward = sprint;
+      input.sprint = sprint;
+      for (let i = 0; i < 960; i++) {
+        stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT);
+      }
+      return state;
+    };
+
+    const rest = runEnv(18, false);
+    const vulcanSprint = runEnv(62, true);
+    const borealisRest = runEnv(-22, false);
+
+    expect(vulcanSprint.heartRateBpm).toBeGreaterThan(rest.heartRateBpm + 40);
+    expect(vulcanSprint.breathRateHz).toBeGreaterThan(rest.breathRateHz + 0.2);
+    expect(vulcanSprint.heatLoad).toBeGreaterThan(0.5);
+    expect(vulcanSprint.frostLoad).toBe(0);
+    expect(borealisRest.frostLoad).toBeGreaterThan(0.4);
+    expect(borealisRest.heatLoad).toBe(0);
+  });
+
+  it('survives non-finite inputs without producing NaN', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    input.lookYawDelta = Number.NaN;
+    input.lookPitchDelta = Number.POSITIVE_INFINITY;
+    input.moveX = Number.NaN;
+    const badProbe = makeProbe({
+      groundHeight: Number.NaN,
+      waterHeight: Number.POSITIVE_INFINITY,
+      friction: Number.NaN,
+      dragCoeff: Number.NaN,
+      tempC: Number.NaN,
+      normal: { x: Number.NaN, y: 0, z: 0 },
+    });
+    stepOnFootLocomotion(state, aux, input, badProbe, Number.NaN, DT);
+    assertAllFinite(state);
+    stepOnFootLocomotion(state, aux, input, badProbe, 0, Number.NaN);
+    assertAllFinite(state);
+  });
+});

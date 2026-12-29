@@ -89,15 +89,15 @@ import {
   stepWindsurfDynamics,
   type WindsurfStepContext,
 } from '../speeders/windsurfDynamics';
-import { getWorldLandingDocks, type LandingDockDef } from '../surface/shoreDocks';
+import { getWorldLandingDocks, type LandingDockDef } from './surface/shoreDocksData';
 import {
   createSpeederPropRuntime,
   getSpeederPropsForBiome,
   type SpeederPropHit,
   type SpeederPropRuntime,
-} from '../surface/speederProps';
-import { sampleSurfaceMaterial } from '../surface/surfacePhysics';
-import { createEmptyWaterSample, type WaterSurfaceSample } from '../surface/waterWaves';
+} from './surface/speederPropsData';
+import { sampleSurfaceMaterial } from './surface/surfacePhysicsData';
+import { createEmptyWaterSample, type WaterSurfaceSample } from './surface/waterWavesData';
 import { WorldSurvey } from './worldSurvey';
 import { FlowField } from './flowField';
 import { GravityField } from './gravity';

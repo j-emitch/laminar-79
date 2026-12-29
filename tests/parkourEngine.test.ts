@@ -1,0 +1,827 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CAPSULE_COIL_HEIGHT,
+  CAPSULE_RADIUS,
+  CAPSULE_SLIDE_HEIGHT,
+  CAPSULE_STANDING_HEIGHT,
+  ICE_WALL_BONUS_MULT,
+  ORION_LOW_G_WALL_RUN_MULT,
+  PARKOUR_FIXED_DT,
+  SPRINT_BASE_SPEED,
+  SPRINT_FLOW_MAX_SPEED,
+  SPRINT_FLOW_MIN_SPEED,
+  STANDARD_GRAVITY,
+  THERMAL_VENT_MIN_VY,
+  VERT_CLIMB_MAX_REACH_1G,
+  createParkourOutput,
+  createParkourState,
+  stepParkour,
+  sweepCapsuleVsOBB,
+  createSweptOBBHit,
+  type ParkourInput,
+} from '../src/sim/parkourEngine';
+import {
+  FOUNDATION_EMBED_DEPTH_M,
+  resolveCoursePiece,
+  type ParkourPieceKind,
+  type ResolvedParkourPiece,
+} from '../src/sim/surface/parkourTypes';
+
+const ALL_KINDS: readonly ParkourPieceKind[] = [
+  'wall',
+  'vault_block',
+  'vault_rail',
+  'ledge',
+  'springboard',
+  'hex_pillar',
+  'vine_anchor',
+  'snow_cushion',
+  'thermal_vent',
+  'ice_wall',
+  'chimney_pair',
+];
+
+function makeInput(overrides: Partial<ParkourInput> = {}): ParkourInput {
+  return {
+    moveForward: 0,
+    moveRight: 0,
+    yawRad: 0,
+    upHeld: false,
+    upPressed: false,
+    downHeld: false,
+    downPressed: false,
+    quickTurnPressed: false,
+    ...overrides,
+  };
+}
+
+const flatGround = () => 0;
+const dryWater = () => -999;
+
+describe('parkourTypes — 4-corner + center terrain probing', () => {
+  it('resolves all 11 ParkourPieceKind values with grounding invariants on steep slopes and water', () => {
+    // Steep diagonal terrain rising toward (+X, +Z)
+    const slopedHeight = (x: number, z: number) => 2.0 + 0.5 * x + 0.35 * z;
+    const lagoonWater = (x: number, z: number) => (x < 0 ? 5.2 : -999);
+
+    for (const kind of ALL_KINDS) {
+      const piece = resolveCoursePiece(
+        {
+          id: `test_${kind}`,
+          kind,
+          biomeTag: 'aurelia_mesa',
+          x: 2,
+          z: -1,
+          yaw: 0.65, // rotated non-axis-aligned footprint
+          width: 4.0,
+          depth: 6.0,
+          deckClearance: 0.35,
+        },
+        slopedHeight,
+        lagoonWater,
+      );
+
+      const maxCorner = Math.max(...piece.cornerHeights);
+      const minCorner = Math.min(...piece.cornerHeights);
+      const maxAll = Math.max(maxCorner, piece.centerHeight);
+      const minAll = Math.min(minCorner, piece.centerHeight);
+      const waterFloor = piece.waterY > -500 ? piece.waterY : -Infinity;
+
+      // Never buried on slope or under water
+      expect(piece.deckY).toBeGreaterThanOrEqual(Math.max(maxAll, waterFloor) + 0.35 - 1e-9);
+      // Never floating above lowest terrain corner/center
+      expect(piece.foundationBottomY).toBeCloseTo(minAll - FOUNDATION_EMBED_DEPTH_M, 9);
+      expect(piece.cueColorHex).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(piece.biomeTag).toBe('aurelia_mesa');
+
+      if (kind === 'chimney_pair') {
+        expect(piece.extraObbs).toHaveLength(2);
+        const gapMeasured =
+          Math.hypot(
+            piece.extraObbs[1].cx - piece.extraObbs[0].cx,
+            piece.extraObbs[1].cz - piece.extraObbs[0].cz,
+          ) -
+          (piece.extraObbs[0].hx + piece.extraObbs[1].hx);
+        expect(gapMeasured).toBeCloseTo(piece.chimneyGap, 6);
+      } else {
+        expect(piece.extraObbs).toHaveLength(0);
+      }
+    }
+  });
+
+  it('elevates decks cleanly above water when terrain bed is submerged', () => {
+    const deepBed = () => -4.0;
+    const ocean = () => 6.0;
+    const block = resolveCoursePiece(
+      {
+        id: 'ocean_vault',
+        kind: 'vault_block',
+        biomeTag: 'saturnia_spires',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 2.5,
+        depth: 1.0,
+        height: 1.15,
+        deckClearance: 0.4,
+      },
+      deepBed,
+      ocean,
+    );
+
+    expect(block.deckY).toBeGreaterThanOrEqual(6.0 + 0.4);
+    expect(block.foundationBottomY).toBeCloseTo(-4.0 - 3.0, 9);
+  });
+});
+
+describe('parkourEngine — swept-capsule vs OBB collision', () => {
+  it('prevents tunneling at 25 m/s (and 60 m/s) across thin axis-aligned and yaw-rotated walls', () => {
+    const yaws = [0, Math.PI / 4, -Math.PI / 3];
+    const hit = createSweptOBBHit();
+
+    for (const yaw of yaws) {
+      const thinWall = resolveCoursePiece(
+        {
+          id: `thin_${yaw.toFixed(2)}`,
+          kind: 'wall',
+          biomeTag: 'aurelia_mesa',
+          x: 0,
+          z: 0,
+          yaw,
+          width: 8.0,
+          depth: 0.15,
+          height: 5.0,
+        },
+        flatGround,
+        dryWater,
+      );
+
+      // Move straight perpendicular through the wall along local -Z
+      const fx = Math.sin(yaw);
+      const fz = Math.cos(yaw);
+      const startX = fx * 0.45;
+      const startZ = fz * 0.45;
+      const dx = -fx * 1.0; // > 60 m/s equivalent in 1 tick!
+      const dz = -fz * 1.0;
+
+      const collided = sweepCapsuleVsOBB(
+        startX,
+        0.1,
+        startZ,
+        dx,
+        0,
+        dz,
+        CAPSULE_RADIUS,
+        CAPSULE_STANDING_HEIGHT,
+        thinWall.obb,
+        hit,
+      );
+      expect(collided).toBe(true);
+      expect(hit.toi).toBeGreaterThanOrEqual(0);
+      expect(hit.toi).toBeLessThan(1);
+      // Normal must point back toward start side (+local Z)
+      expect(hit.nx * fx + hit.nz * fz).toBeGreaterThan(0.95);
+    }
+
+    // End-to-end 120 Hz step test at 25 m/s straight into a 0.15 m wall
+    const wall = resolveCoursePiece(
+      {
+        id: 'thin_step_wall',
+        kind: 'wall',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 10.0,
+        depth: 0.15,
+        height: 5.0,
+      },
+      flatGround,
+      dryWater,
+    );
+    const state = createParkourState(0, 0, 1.0, 0);
+    state.vx = 0;
+    state.vz = -25.0; // 25 m/s toward z = 0
+    const out = createParkourOutput();
+    for (let i = 0; i < 60; i++) {
+      stepParkour(state, out, makeInput({ moveForward: 0 }), [wall], flatGround, dryWater, STANDARD_GRAVITY, PARKOUR_FIXED_DT);
+      expect(state.z).toBeGreaterThan(0.075 + CAPSULE_RADIUS - 0.01);
+    }
+  });
+});
+
+describe('parkourEngine — all 9 Mirror’s Edge verbs', () => {
+  it('1. sprint_ramp accelerates smoothly to 8.8 m/s in ~2.5s (within 2.2-2.8s)', () => {
+    const state = createParkourState(0, 0, 0, 0);
+    const out = createParkourOutput();
+    let reachedAtSec = -1;
+
+    for (let i = 1; i <= Math.round(3.5 / PARKOUR_FIXED_DT); i++) {
+      stepParkour(state, out, makeInput({ moveForward: 1 }), [], flatGround, dryWater, STANDARD_GRAVITY, PARKOUR_FIXED_DT);
+      if (reachedAtSec < 0 && out.horizSpeed >= SPRINT_BASE_SPEED - 0.08) {
+        reachedAtSec = i * PARKOUR_FIXED_DT;
+      }
+    }
+    expect(reachedAtSec).toBeGreaterThanOrEqual(2.2);
+    expect(reachedAtSec).toBeLessThanOrEqual(2.8);
+    expect(out.horizSpeed).toBeCloseTo(SPRINT_BASE_SPEED, 1);
+  });
+
+  it('2. slide drops capsule height to 0.82m and preserves brisk entry momentum', () => {
+    const state = createParkourState(0, 0, 0, 0);
+    state.vz = -8.8;
+    const out = createParkourOutput();
+    stepParkour(state, out, makeInput({ moveForward: 1, downPressed: true, downHeld: true }), [], flatGround, dryWater);
+    expect(out.mode).toBe('slide');
+    expect(out.activeVerb).toBe('slide');
+    expect(out.capsuleHeight).toBeCloseTo(CAPSULE_SLIDE_HEIGHT, 4);
+    expect(out.horizSpeed).toBeGreaterThanOrEqual(8.8);
+  });
+
+  it('3. speed_vault & kong_vault retain >= 95% entry horizontal speed across blocks and rails', () => {
+    const rail = resolveCoursePiece(
+      {
+        id: 'vault_rail_1',
+        kind: 'vault_rail',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -0.9,
+        yaw: 0,
+        width: 4.0,
+        depth: 0.25,
+        height: 0.16,
+      },
+      flatGround,
+      dryWater,
+    );
+    const s1 = createParkourState(0, 0, 0, 0);
+    s1.vz = -6.0;
+    const o1 = createParkourOutput();
+    stepParkour(s1, o1, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], flatGround, dryWater);
+    expect(o1.vaultTriggeredThisTick).toBe(true);
+    expect(o1.activeVerb).toBe('speed_vault');
+    expect(o1.horizSpeed / 6.0).toBeGreaterThanOrEqual(0.95);
+
+    const block = resolveCoursePiece(
+      {
+        id: 'vault_block_1',
+        kind: 'vault_block',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -1.3,
+        yaw: 0,
+        width: 3.0,
+        depth: 1.4,
+        height: 1.15,
+      },
+      flatGround,
+      dryWater,
+    );
+    const s2 = createParkourState(0, 0, 0, 0);
+    s2.vz = -8.8;
+    const o2 = createParkourOutput();
+    stepParkour(s2, o2, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [block], flatGround, dryWater);
+    expect(o2.vaultTriggeredThisTick).toBe(true);
+    expect(o2.activeVerb).toBe('kong_vault');
+    expect(o2.horizSpeed / 8.8).toBeGreaterThanOrEqual(0.95);
+    // Step through full vault arc and verify clear landing beyond the block
+    for (let i = 0; i < 60; i++) {
+      stepParkour(s2, o2, makeInput({ moveForward: 1 }), [block], flatGround, dryWater);
+    }
+    expect(s2.z).toBeLessThan(-2.0);
+  });
+
+  it('4. horiz_wall_run engages at grazing 25-72°, with ice_wall +25% and Orion low-G +35% bonuses', () => {
+    const buildWall = (kind: 'wall' | 'ice_wall') =>
+      resolveCoursePiece(
+        {
+          id: `run_${kind}`,
+          kind,
+          biomeTag: kind === 'ice_wall' ? 'aurora_fjord' : 'aurelia_mesa',
+          x: 0,
+          z: 0,
+          yaw: 0,
+          width: 40,
+          depth: 0.5,
+          height: 5.0,
+        },
+        flatGround,
+        dryWater,
+      );
+
+    const concreteWall = buildWall('wall');
+    const iceWall = buildWall('ice_wall');
+
+    const runDuration = (wall: ResolvedParkourPiece, gravity: number) => {
+      const s = createParkourState(0, 1.0, 0.25 + 0.38, 0);
+      s.grounded = false;
+      s.mode = 'air';
+      // 45° grazing into south face (normal +Z)
+      const spd = 8.8;
+      s.vx = spd * Math.SQRT1_2;
+      s.vz = -spd * Math.SQRT1_2;
+      const o = createParkourOutput();
+      stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [wall], flatGround, dryWater, gravity);
+      expect(o.wallRunStartedThisTick).toBe(true);
+      expect(o.activeVerb).toBe('horiz_wall_run');
+      return { maxDur: s.wallRunMaxDuration, speed: o.horizSpeed };
+    };
+
+    const aureliaConcrete = runDuration(concreteWall, STANDARD_GRAVITY);
+    const aureliaIce = runDuration(iceWall, STANDARD_GRAVITY);
+    const orionConcrete = runDuration(concreteWall, 6.67);
+
+    // Ice wall crampon +25%
+    expect(aureliaIce.speed / aureliaConcrete.speed).toBeCloseTo(ICE_WALL_BONUS_MULT, 2);
+    expect(aureliaIce.maxDur / aureliaConcrete.maxDur).toBeCloseTo(ICE_WALL_BONUS_MULT, 2);
+    // Orion low-G +35%
+    expect(orionConcrete.maxDur / aureliaConcrete.maxDur).toBeCloseTo(ORION_LOW_G_WALL_RUN_MULT, 2);
+  });
+
+  it('5. vert_wall_climb triggers within ±25° and caps reach at <= 3.6m at 1g', () => {
+    const tallWall = resolveCoursePiece(
+      {
+        id: 'tall_wall',
+        kind: 'wall',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 8,
+        depth: 0.6,
+        height: 12.0,
+      },
+      flatGround,
+      dryWater,
+    );
+    const s = createParkourState(0, 0.5, 0.3 + CAPSULE_RADIUS + 0.12, 0);
+    s.grounded = false;
+    s.mode = 'air';
+    s.vz = -6.0; // 0° perpendicular into south face
+    const o = createParkourOutput();
+    let maxY = s.y;
+    let started = false;
+    for (let i = 0; i < 240; i++) {
+      stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [tallWall], flatGround, dryWater, STANDARD_GRAVITY);
+      if (o.wallClimbStartedThisTick) started = true;
+      if (o.y > maxY) maxY = o.y;
+    }
+    expect(started).toBe(true);
+    expect(maxY - 0.5).toBeLessThanOrEqual(VERT_CLIMB_MAX_REACH_1G + 1e-4);
+    expect(maxY - 0.5).toBeGreaterThan(2.8);
+  });
+
+  it('6. wall_kick_180 flips yaw by pi and kicks away; chimney_pair supports opposing kicks', () => {
+    const chimney = resolveCoursePiece(
+      {
+        id: 'chimney_1',
+        kind: 'chimney_pair',
+        biomeTag: 'orion_ridge',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 1.0,
+        depth: 4.0,
+        height: 9.0,
+        chimneyGap: 1.4,
+        wallThickness: 0.5,
+      },
+      flatGround,
+      dryWater,
+    );
+
+    const s = createParkourState(-0.3, 0.5, 0, Math.PI / 2); // facing -X toward left wall
+    s.grounded = false;
+    s.mode = 'air';
+    s.vx = -6.0;
+    const o = createParkourOutput();
+    stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [chimney], flatGround, dryWater);
+    expect(o.wallClimbStartedThisTick).toBe(true);
+
+    // Hold briefly then press quickTurn to execute wall_kick_180
+    for (let i = 0; i < 12; i++) {
+      stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [chimney], flatGround, dryWater);
+    }
+    stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true, quickTurnPressed: true }), [chimney], flatGround, dryWater);
+    expect(o.wallKickTriggeredThisTick).toBe(true);
+    expect(o.quickTurnDeltaRad).toBeCloseTo(Math.PI, 6);
+    expect(o.vx).toBeGreaterThan(5.0); // propelled across gap toward right wall!
+  });
+
+  it('7. ledge_mantle & cat_leap grab cleanly, mantle to deckY, and cancel/drop in <= 0.10s', () => {
+    const ledge = resolveCoursePiece(
+      {
+        id: 'ledge_1',
+        kind: 'ledge',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -1.0,
+        yaw: 0,
+        width: 8.0,
+        depth: 2.0,
+        height: 0.45,
+        elevationOffset: 2.6,
+      },
+      flatGround,
+      dryWater,
+    );
+
+    // Test grab + cat_leap + instant drop cancel
+    const sDrop = createParkourState(0, 1.2, 0.4, 0);
+    sDrop.grounded = false;
+    sDrop.mode = 'air';
+    sDrop.vz = -7.0; // high speed -> cat_leap
+    const o = createParkourOutput();
+    stepParkour(sDrop, o, makeInput({ moveForward: 1, upHeld: true }), [ledge], flatGround, dryWater);
+    expect(o.ledgeGrabbedThisTick).toBe(true);
+    expect(o.activeVerb).toBe('cat_leap');
+    expect(o.mode).toBe('ledge_hang');
+
+    // Drop cancel resolves on the very next tick (0.0083s <= 0.10s!)
+    stepParkour(sDrop, o, makeInput({ downPressed: true, downHeld: true }), [ledge], flatGround, dryWater);
+    expect(o.ledgeDroppedThisTick).toBe(true);
+    expect(o.mode).toBe('air');
+    expect(PARKOUR_FIXED_DT).toBeLessThanOrEqual(0.10);
+
+    // Test grab + full mantle onto deckY
+    const sMantle = createParkourState(0, 1.2, 0.4, 0);
+    sMantle.grounded = false;
+    sMantle.mode = 'air';
+    sMantle.vz = -4.0;
+    stepParkour(sMantle, o, makeInput({ moveForward: 1, upHeld: true }), [ledge], flatGround, dryWater);
+    expect(o.mode).toBe('ledge_hang');
+    stepParkour(sMantle, o, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [ledge], flatGround, dryWater);
+    expect(o.mode).toBe('ledge_mantle');
+    for (let i = 0; i < 60; i++) {
+      stepParkour(sMantle, o, makeInput({ moveForward: 1 }), [ledge], flatGround, dryWater);
+    }
+    expect(o.grounded).toBe(true);
+    expect(o.y).toBeCloseTo(ledge.deckY, 2);
+  });
+
+  it('8. coil_jump tucks legs with extra vertical pop; springboard launches cleanly upward', () => {
+    const sCoil = createParkourState(0, 0, 0, 0);
+    const sNorm = createParkourState(0, 0, 0, 0);
+    const oCoil = createParkourOutput();
+    const oNorm = createParkourOutput();
+    stepParkour(sCoil, oCoil, makeInput({ upPressed: true, upHeld: true, downHeld: true }), [], flatGround, dryWater);
+    stepParkour(sNorm, oNorm, makeInput({ upPressed: true, upHeld: true }), [], flatGround, dryWater);
+    expect(oCoil.activeVerb).toBe('coil_jump');
+    expect(oCoil.capsuleHeight).toBeCloseTo(CAPSULE_COIL_HEIGHT, 4);
+    expect(oNorm.capsuleHeight).toBeCloseTo(CAPSULE_STANDING_HEIGHT, 4);
+    expect(oCoil.vy).toBeGreaterThan(oNorm.vy);
+
+    const spring = resolveCoursePiece(
+      {
+        id: 'spring_1',
+        kind: 'springboard',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 3.0,
+        depth: 3.0,
+        height: 0.5,
+        springLaunchSpeed: 12.5,
+      },
+      flatGround,
+      dryWater,
+    );
+    const sSpring = createParkourState(0, spring.deckY + 0.15, 0, 0);
+    sSpring.grounded = false;
+    sSpring.mode = 'air';
+    sSpring.vy = -5.0;
+    const oSpring = createParkourOutput();
+    let bounced = false;
+    for (let i = 0; i < 10; i++) {
+      stepParkour(sSpring, oSpring, makeInput(), [spring], flatGround, dryWater);
+      if (oSpring.springboardTriggeredThisTick) {
+        bounced = true;
+        break;
+      }
+    }
+    expect(bounced).toBe(true);
+    expect(oSpring.vy).toBeGreaterThanOrEqual(12.5);
+  });
+
+  it('9. timed_skill_roll ([-0.30s, +0.12s]) retains >= 85% speed vs missed-roll stumble 45-60% drop, and snow_cushion prevents stumble', () => {
+    // Pre-impact roll (-0.18s before impact)
+    const sPre = createParkourState(0, 1.8, 0, 0);
+    sPre.grounded = false;
+    sPre.mode = 'air';
+    sPre.vy = -9.5;
+    sPre.vz = -10.0;
+    const oPre = createParkourOutput();
+    stepParkour(sPre, oPre, makeInput({ downPressed: true, downHeld: true }), [], flatGround, dryWater);
+    for (let i = 0; i < 40 && !oPre.rollTriggeredThisTick; i++) {
+      stepParkour(sPre, oPre, makeInput({ downHeld: true }), [], flatGround, dryWater);
+    }
+    expect(oPre.rollTriggeredThisTick).toBe(true);
+    expect(sPre.lastRollRetainedRatio).toBeGreaterThanOrEqual(0.85);
+    expect(oPre.horizSpeed / 10.0).toBeGreaterThanOrEqual(0.85);
+
+    // Post-impact roll (+0.07s inside +0.12s grace window)
+    const sPost = createParkourState(0, 0.05, 0, 0);
+    sPost.grounded = false;
+    sPost.mode = 'air';
+    sPost.vy = -10.0;
+    sPost.vz = -10.0;
+    const oPost = createParkourOutput();
+    stepParkour(sPost, oPost, makeInput(), [], flatGround, dryWater);
+    expect(sPost.rollGraceTimer).toBeGreaterThan(0);
+    for (let i = 0; i < 8; i++) {
+      stepParkour(sPost, oPost, makeInput(), [], flatGround, dryWater);
+    }
+    stepParkour(sPost, oPost, makeInput({ downPressed: true, downHeld: true }), [], flatGround, dryWater);
+    expect(oPost.rollTriggeredThisTick).toBe(true);
+    expect(oPost.horizSpeed / 10.0).toBeGreaterThanOrEqual(0.85);
+
+    // Missed roll -> stumble (45-60% drop => retained ratio 0.40-0.55)
+    const sMiss = createParkourState(0, 0.05, 0, 0);
+    sMiss.grounded = false;
+    sMiss.mode = 'air';
+    sMiss.vy = -10.0;
+    sMiss.vz = -10.0;
+    const oMiss = createParkourOutput();
+    stepParkour(sMiss, oMiss, makeInput(), [], flatGround, dryWater);
+    let stumbled = false;
+    for (let i = 0; i < 30; i++) {
+      stepParkour(sMiss, oMiss, makeInput(), [], flatGround, dryWater);
+      if (oMiss.stumbleTriggeredThisTick) {
+        stumbled = true;
+        break;
+      }
+    }
+    expect(stumbled).toBe(true);
+    const dropFrac = 1 - oMiss.horizSpeed / 10.0;
+    expect(dropFrac).toBeGreaterThanOrEqual(0.45);
+    expect(dropFrac).toBeLessThanOrEqual(0.60);
+
+    // Snow cushion absorbs hard drop with zero stumble
+    const cushion = resolveCoursePiece(
+      {
+        id: 'snow_1',
+        kind: 'snow_cushion',
+        biomeTag: 'aurora_fjord',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 5,
+        depth: 5,
+        height: 0.7,
+      },
+      flatGround,
+      dryWater,
+    );
+    const sSnow = createParkourState(0, cushion.deckY + 0.05, 0, 0);
+    sSnow.grounded = false;
+    sSnow.mode = 'air';
+    sSnow.vy = -12.0;
+    sSnow.vz = -8.0;
+    const oSnow = createParkourOutput();
+    for (let i = 0; i < 40; i++) {
+      stepParkour(sSnow, oSnow, makeInput(), [cushion], flatGround, dryWater);
+      expect(oSnow.stumbleTriggeredThisTick).toBe(false);
+    }
+    expect(sSnow.lastVerb).toBe('snow_cushion');
+  });
+});
+
+describe('parkourEngine — strict oblique rejection, buffer/coyote, pendulum, thermal & Flow', () => {
+  it('rejects 0/100 unintended sticky ledge grabs across all oblique angles > 70°', () => {
+    const ledge = resolveCoursePiece(
+      {
+        id: 'oblique_ledge',
+        kind: 'ledge',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -1.0,
+        yaw: 0,
+        width: 40.0,
+        depth: 2.0,
+        height: 0.45,
+        elevationOffset: 2.6,
+      },
+      flatGround,
+      dryWater,
+    );
+
+    let grabs = 0;
+    const o = createParkourOutput();
+    for (let i = 0; i < 100; i++) {
+      // Sweep 100 angles strictly from 70.5° through 179.5° off the inward normal (0, 0, -1)
+      const deg = 70.5 + (i / 99) * 109.0;
+      const rad = (deg * Math.PI) / 180;
+      const s = createParkourState(0, 1.2, 0.38, 0);
+      s.grounded = false;
+      s.mode = 'air';
+      s.vx = Math.sin(rad) * 7.5;
+      s.vz = -Math.cos(rad) * 7.5;
+      stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [ledge], flatGround, dryWater);
+      if (o.ledgeGrabbedThisTick || o.mode === 'ledge_hang' || o.mode === 'ledge_mantle') {
+        grabs += 1;
+      }
+    }
+    expect(grabs).toBe(0);
+  });
+
+  it('fires a buffered jump (165ms) on landing tick 1 and honors 135ms coyote time', () => {
+    // Drop from y = 0.25 with vy = -2.5 (~0.095s to land, inside 165ms buffer; post-jump so coyote=0)
+    const s = createParkourState(0, 0.25, 0, 0);
+    s.grounded = false;
+    s.mode = 'air';
+    s.coyoteTimer = 0;
+    s.vy = -2.5;
+    const o = createParkourOutput();
+    stepParkour(s, o, makeInput({ upPressed: true, upHeld: true }), [], flatGround, dryWater);
+    expect(o.jumpedThisTick).toBe(false);
+
+    let landedAndJumpedTick1 = false;
+    for (let i = 0; i < 40; i++) {
+      stepParkour(s, o, makeInput({ upHeld: true }), [], flatGround, dryWater);
+      if (o.jumpedThisTick) {
+        landedAndJumpedTick1 = true;
+        expect(o.y).toBeCloseTo(0, 3);
+        break;
+      }
+    }
+    expect(landedAndJumpedTick1).toBe(true);
+    expect(o.vy).toBeGreaterThan(4.5);
+
+    // Coyote time: step off elevated air at 0.10s -> allowed; at 0.15s -> rejected
+    const sc = createParkourState(0, 2.0, 0, 0);
+    sc.grounded = false;
+    sc.mode = 'air';
+    sc.coyoteTimer = 0.135;
+    for (let i = 0; i < 12; i++) {
+      stepParkour(sc, o, makeInput(), [], flatGround, dryWater); // 0.10s elapsed
+    }
+    stepParkour(sc, o, makeInput({ upPressed: true, upHeld: true }), [], flatGround, dryWater);
+    expect(o.jumpedThisTick).toBe(true);
+
+    const scExp = createParkourState(0, 2.0, 0, 0);
+    scExp.grounded = false;
+    scExp.mode = 'air';
+    scExp.coyoteTimer = 0.135;
+    for (let i = 0; i < 18; i++) {
+      stepParkour(scExp, o, makeInput(), [], flatGround, dryWater); // 0.15s elapsed
+    }
+    stepParkour(scExp, o, makeInput({ upPressed: true, upHeld: true }), [], flatGround, dryWater);
+    expect(o.jumpedThisTick).toBe(false);
+  });
+
+  it('scales vine_anchor pendulum period as T = 2π√(L/g) across Pelagia, Aurelia, and Sahara gravities', () => {
+    const L = 4.0;
+    const vine = resolveCoursePiece(
+      {
+        id: 'vine_1',
+        kind: 'vine_anchor',
+        biomeTag: 'calypso_canyon',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 0.6,
+        depth: 0.6,
+        elevationOffset: 7.5,
+        ropeLength: L,
+      },
+      flatGround,
+      dryWater,
+    );
+
+    const gravities = [5.6, STANDARD_GRAVITY, 12.6];
+    for (const g of gravities) {
+      const s = createParkourState(0, 7.5 - L - CAPSULE_STANDING_HEIGHT * 0.72, 0.8, 0);
+      s.grounded = false;
+      s.mode = 'air';
+      s.vz = -1.0;
+      const o = createParkourOutput();
+      // Attach to vine
+      stepParkour(s, o, makeInput({ upHeld: true, upPressed: true }), [vine], flatGround, dryWater, g);
+      expect(o.vineAttachedThisTick).toBe(true);
+      // Set pure small-angle initial release (zero pump) to measure natural period accurately
+      s.vineTheta = 0.20;
+      s.vineOmega = 0;
+
+      const crossingTimes: number[] = [];
+      let prevTheta = s.vineTheta;
+      for (let step = 1; step <= Math.round(12.0 / PARKOUR_FIXED_DT); step++) {
+        stepParkour(s, o, makeInput({ upHeld: true }), [vine], flatGround, dryWater, g);
+        if (prevTheta > 0 && s.vineTheta <= 0) {
+          crossingTimes.push(step * PARKOUR_FIXED_DT);
+          if (crossingTimes.length >= 2) break;
+        }
+        prevTheta = s.vineTheta;
+      }
+
+      expect(crossingTimes).toHaveLength(2);
+      const measuredT = crossingTimes[1] - crossingTimes[0];
+      const analyticT = 2 * Math.PI * Math.sqrt(L / g);
+      expect(Math.abs(measuredT - analyticT) / analyticT).toBeLessThan(0.03);
+    }
+  });
+
+  it('thermal_vent drives updraft vault vy >= +5.5 m/s', () => {
+    const vent = resolveCoursePiece(
+      {
+        id: 'vent_1',
+        kind: 'thermal_vent',
+        biomeTag: 'obsidian_caldera',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 3.0,
+        depth: 3.0,
+        height: 0.65,
+      },
+      flatGround,
+      dryWater,
+    );
+    const s = createParkourState(0, vent.deckY + 0.5, 0, 0);
+    s.grounded = false;
+    s.mode = 'air';
+    s.vy = -2.0;
+    const o = createParkourOutput();
+    stepParkour(s, o, makeInput(), [vent], flatGround, dryWater);
+    expect(o.thermalVaultTriggeredThisTick).toBe(true);
+    expect(o.vy).toBeGreaterThanOrEqual(THERMAL_VENT_MIN_VY);
+  });
+
+  it('ramps Runner’s Flow speed into 11.5–13.5 m/s with distinct moves and rejects spam repeats', () => {
+    const rail = resolveCoursePiece(
+      { id: 'f_rail', kind: 'vault_rail', biomeTag: 'aurelia_mesa', x: 0, z: -0.9, yaw: 0, width: 4, depth: 0.25 },
+      flatGround,
+      dryWater,
+    );
+    const wall = resolveCoursePiece(
+      { id: 'f_wall', kind: 'wall', biomeTag: 'aurelia_mesa', x: 0.6, z: -4, yaw: Math.PI / 2, width: 10, depth: 0.4, height: 5 },
+      flatGround,
+      dryWater,
+    );
+
+    const s = createParkourState(0, 0, 0, 0);
+    s.vz = -8.8;
+    const o = createParkourOutput();
+
+    // Verb 1: slide
+    stepParkour(s, o, makeInput({ moveForward: 1, downPressed: true, downHeld: true }), [], flatGround, dryWater);
+    const flowAfterFirstSlide = s.flowLevel;
+    expect(flowAfterFirstSlide).toBeGreaterThan(0);
+
+    // Spam repeat: slide again immediately after ending slide -> rejected!
+    s.mode = 'ground';
+    s.grounded = true;
+    s.vz = -8.8;
+    stepParkour(s, o, makeInput({ moveForward: 1, downPressed: true, downHeld: true }), [], flatGround, dryWater);
+    expect(o.flowSpamRejectedThisTick).toBe(true);
+    expect(s.flowLevel).toBeCloseTo(flowAfterFirstSlide, 6);
+
+    // Verb 2: distinct speed_vault
+    s.mode = 'ground';
+    s.grounded = true;
+    s.x = 0;
+    s.y = 0;
+    s.z = 0;
+    s.vz = -6.0;
+    stepParkour(s, o, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], flatGround, dryWater);
+    expect(s.flowLevel).toBeGreaterThan(flowAfterFirstSlide);
+
+    // Verb 3: distinct horiz_wall_run
+    s.mode = 'air';
+    s.grounded = false;
+    s.x = 0.0;
+    s.y = 1.0;
+    s.z = -4.0;
+    s.vx = 5.5;
+    s.vz = -5.5;
+    stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [wall], flatGround, dryWater);
+    expect(o.wallRunStartedThisTick).toBe(true);
+
+    // Verb 4: distinct timed_skill_roll
+    s.mode = 'air';
+    s.grounded = false;
+    s.x = 0;
+    s.y = 0.05;
+    s.z = 20;
+    s.vx = 0;
+    s.vz = -10.0;
+    s.vy = -10.0;
+    stepParkour(s, o, makeInput({ downPressed: true, downHeld: true }), [], flatGround, dryWater);
+    expect(o.rollTriggeredThisTick).toBe(true);
+    expect(s.flowLevel).toBeGreaterThanOrEqual(0.8);
+
+    // Verify Flow sprint cap sits in 11.5–13.5 m/s range
+    s.mode = 'ground';
+    s.grounded = true;
+    s.sprintRampTimer = 2.5;
+    s.flowLevel = 1.0;
+    for (let i = 0; i < 120; i++) {
+      stepParkour(s, o, makeInput({ moveForward: 1 }), [], flatGround, dryWater);
+      expect(Number.isFinite(o.x)).toBe(true);
+      expect(Number.isFinite(o.y)).toBe(true);
+      expect(Number.isFinite(o.z)).toBe(true);
+    }
+    expect(o.horizSpeed).toBeGreaterThanOrEqual(SPRINT_FLOW_MIN_SPEED);
+    expect(o.horizSpeed).toBeLessThanOrEqual(SPRINT_FLOW_MAX_SPEED + 0.01);
+  });
+});

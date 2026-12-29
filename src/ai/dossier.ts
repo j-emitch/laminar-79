@@ -14,6 +14,12 @@ export type ManeuverToken =
 
 export type RivalMood = 'curious' | 'respectful' | 'obsessed' | 'grudging_ally';
 
+export interface FieldAtlasSave {
+  secrets: string[];
+  spottedPois: string[];
+  scannedCount?: number;
+}
+
 export interface PlayerDossier {
   chart: FlightChart;
   chorus: RescueLog;
@@ -45,6 +51,9 @@ export interface PlayerDossier {
   maxMachReached?: number;
   maxGLoaded?: number;
   bestFlowChain?: number;
+  // Optional Field Atlas & Parkour PB persistence (strictly separate from chart)
+  atlas?: FieldAtlasSave;
+  parkourBestMs?: Record<string, number>;
 }
 
 const STORAGE_KEY = 'laminar79_player_dossier_v1';
@@ -104,6 +113,71 @@ const VALID_MANEUVERS = new Set<ManeuverToken>([
   'soar',
 ]);
 
+const ATLAS_ID_RE = /^[a-z0-9_:-]{1,64}$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_ATLAS_SECRETS = 64;
+const MAX_ATLAS_POIS = 256;
+const MAX_PARKOUR_COURSES = 64;
+
+function isSafeAtlasId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !FORBIDDEN_KEYS.has(value) &&
+    ATLAS_ID_RE.test(value)
+  );
+}
+
+function sanitizeIdList(raw: unknown, maxLen: number): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const item: unknown = raw[i];
+    if (!isSafeAtlasId(item) || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function readFieldAtlas(raw: unknown): FieldAtlasSave | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const secrets = hasOwn(rec, 'secrets') ? sanitizeIdList(rec.secrets, MAX_ATLAS_SECRETS) : [];
+  const spottedPois = hasOwn(rec, 'spottedPois') ? sanitizeIdList(rec.spottedPois, MAX_ATLAS_POIS) : [];
+  const scannedRaw = hasOwn(rec, 'scannedCount') ? rec.scannedCount : undefined;
+  const hasValidScanned =
+    typeof scannedRaw === 'number' && Number.isSafeInteger(scannedRaw) && scannedRaw >= 0;
+  if (secrets.length === 0 && spottedPois.length === 0 && !hasValidScanned) {
+    return undefined;
+  }
+  const atlas: FieldAtlasSave = { secrets, spottedPois };
+  if (hasValidScanned) {
+    atlas.scannedCount = scannedRaw;
+  }
+  return atlas;
+}
+
+function readParkourBestMs(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const key of Object.keys(rec)) {
+    if (count >= MAX_PARKOUR_COURSES) break;
+    if (!hasOwn(rec, key) || !isSafeAtlasId(key)) continue;
+    const ms = rec[key];
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) continue;
+    out[key] = ms;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
 export function loadDossier(): PlayerDossier {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
@@ -159,6 +233,14 @@ export function loadDossier(): PlayerDossier {
     def.completedEncounters = safeCompleted;
     def.chart = readFlightChart(parsed.chart);
     def.chorus = readRescueLog(parsed.chorus, supportRating(def.chart) === 15);
+    if (hasOwn(parsedRaw, 'atlas')) {
+      const safeAtlas = readFieldAtlas(parsed.atlas);
+      if (safeAtlas) def.atlas = safeAtlas;
+    }
+    if (hasOwn(parsedRaw, 'parkourBestMs')) {
+      const safeParkour = readParkourBestMs(parsed.parkourBestMs);
+      if (safeParkour) def.parkourBestMs = safeParkour;
+    }
     return def;
   } catch {
     return createDefaultDossier();
@@ -338,3 +420,78 @@ export function summarizeDossierForJev(dossier: PlayerDossier): string {
     `readPct:${dossier.readabilityPct}%`,
   ].join(' ');
 }
+
+/**
+ * Purely record a discovered Field Atlas secret without mutating `dossier` or `dossier.chart`.
+ * Returns the original `dossier` reference when invalid, disallowed, duplicate, or at capacity.
+ */
+export function recordSecretDiscovered(
+  dossier: PlayerDossier,
+  secretId: string,
+  allowedIds?: ReadonlySet<string> | readonly string[],
+): PlayerDossier {
+  if (!isSafeAtlasId(secretId)) return dossier;
+  if (allowedIds !== undefined) {
+    const allowed = 'has' in allowedIds ? allowedIds.has(secretId) : allowedIds.includes(secretId);
+    if (!allowed) return dossier;
+  }
+  const current = readFieldAtlas(dossier.atlas);
+  const secrets = current?.secrets ?? [];
+  if (secrets.includes(secretId) || secrets.length >= MAX_ATLAS_SECRETS) return dossier;
+  const atlas: FieldAtlasSave = {
+    secrets: [...secrets, secretId],
+    spottedPois: current?.spottedPois ?? [],
+  };
+  if (current?.scannedCount !== undefined) {
+    atlas.scannedCount = current.scannedCount;
+  }
+  return { ...dossier, atlas };
+}
+
+/**
+ * Purely record a spotted Field Atlas POI without mutating `dossier` or `dossier.chart`.
+ * Returns the original `dossier` reference when invalid, duplicate, or at capacity.
+ */
+export function recordPoiSpotted(
+  dossier: PlayerDossier,
+  poiId: string,
+): PlayerDossier {
+  if (!isSafeAtlasId(poiId)) return dossier;
+  const current = readFieldAtlas(dossier.atlas);
+  const spottedPois = current?.spottedPois ?? [];
+  if (spottedPois.includes(poiId) || spottedPois.length >= MAX_ATLAS_POIS) return dossier;
+  const atlas: FieldAtlasSave = {
+    secrets: current?.secrets ?? [],
+    spottedPois: [...spottedPois, poiId],
+  };
+  if (current?.scannedCount !== undefined) {
+    atlas.scannedCount = current.scannedCount;
+  }
+  return { ...dossier, atlas };
+}
+
+/**
+ * Purely record a parkour course personal best (ms) only when strictly faster than existing PB.
+ * Returns the original `dossier` reference on invalid input, cap overflow, or non-improvement.
+ */
+export function recordParkourBestMs(
+  dossier: PlayerDossier,
+  courseId: string,
+  elapsedMs: number,
+): PlayerDossier {
+  if (!isSafeAtlasId(courseId)) return dossier;
+  if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+    return dossier;
+  }
+  const current = readParkourBestMs(dossier.parkourBestMs) ?? {};
+  const existing = hasOwn(current, courseId) ? current[courseId] : undefined;
+  if (existing !== undefined && elapsedMs >= existing) return dossier;
+  if (existing === undefined && Object.keys(current).length >= MAX_PARKOUR_COURSES) {
+    return dossier;
+  }
+  return {
+    ...dossier,
+    parkourBestMs: { ...current, [courseId]: elapsedMs },
+  };
+}
+

@@ -48,28 +48,42 @@ function readAttrScalar(
   return attr.getX(index);
 }
 
+type AttrLike = THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+
 /**
  * Lightweight zero-dependency static geometry merger.
  * Safely merges indexed and non-indexed geometries into a single non-indexed
  * BufferGeometry containing `position`, and (when present on any input)
- * `normal` and `uv`. Drops triangles with non-finite vertex positions and
- * returns a clean empty BufferGeometry if no valid triangles remain.
- * Never mutates or disposes the input geometries.
+ * `normal`, `uv`, `color` (RGB/RGBA, default fill `1.0`), `aAO` (scalar float,
+ * default fill `1.0`), `aCueState` (scalar or vec2-4, default fill `0.0`), and
+ * `tangent` (vec4, default fill `(1, 0, 0, 1)`). Drops triangles with
+ * non-finite vertex positions and returns a clean empty BufferGeometry if no
+ * valid triangles remain. Never mutates or disposes the input geometries.
  */
 export function mergeStaticGeometries(
   geometries: readonly THREE.BufferGeometry[]
 ): THREE.BufferGeometry {
   const merged = new THREE.BufferGeometry();
   const validGeos: Array<{
-    pos: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
-    norm: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
-    uv: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
+    pos: AttrLike;
+    norm: AttrLike | null;
+    uv: AttrLike | null;
+    color: AttrLike | null;
+    ao: AttrLike | null;
+    cue: AttrLike | null;
+    tangent: AttrLike | null;
     index: THREE.BufferAttribute | null;
     triCount: number;
   }> = [];
 
   let hasAnyNormal = false;
   let hasAnyUv = false;
+  let hasAnyColor = false;
+  let colorSize = 3;
+  let hasAnyAO = false;
+  let hasAnyCueState = false;
+  let cueStateSize = 1;
+  let hasAnyTangent = false;
   let validTriTotal = 0;
 
   for (let g = 0; g < geometries.length; g++) {
@@ -86,6 +100,18 @@ export function mergeStaticGeometries(
     const norm = normAttr && normAttr.itemSize >= 3 && normAttr.count >= pos.count ? normAttr : null;
     const uvAttr = geo.getAttribute('uv');
     const uv = uvAttr && uvAttr.itemSize >= 2 && uvAttr.count >= pos.count ? uvAttr : null;
+    const colorAttr = geo.getAttribute('color');
+    const color =
+      colorAttr && colorAttr.itemSize >= 3 && colorAttr.count >= pos.count ? colorAttr : null;
+    const aoAttr = geo.getAttribute('aAO');
+    const ao = aoAttr && aoAttr.itemSize >= 1 && aoAttr.count >= pos.count ? aoAttr : null;
+    const cueAttr = geo.getAttribute('aCueState');
+    const cue = cueAttr && cueAttr.itemSize >= 1 && cueAttr.count >= pos.count ? cueAttr : null;
+    const tangentAttr = geo.getAttribute('tangent');
+    const tangent =
+      tangentAttr && tangentAttr.itemSize >= 4 && tangentAttr.count >= pos.count
+        ? tangentAttr
+        : null;
 
     if (norm) hasAnyNormal = true;
     if (uv) hasAnyUv = true;
@@ -121,7 +147,20 @@ export function mergeStaticGeometries(
     }
 
     if (geoValidTris > 0) {
-      validGeos.push({ pos, norm, uv, index, triCount });
+      // Only let optional attributes on surviving geometries enable extra output buffers.
+      if (color) {
+        hasAnyColor = true;
+        if (color.itemSize >= 4) colorSize = 4;
+      }
+      if (ao) hasAnyAO = true;
+      if (cue) {
+        hasAnyCueState = true;
+        const clampedCueSize = Math.min(4, cue.itemSize);
+        if (clampedCueSize > cueStateSize) cueStateSize = clampedCueSize;
+      }
+      if (tangent) hasAnyTangent = true;
+
+      validGeos.push({ pos, norm, uv, color, ao, cue, tangent, index, triCount });
       validTriTotal += geoValidTris;
     }
   }
@@ -137,11 +176,15 @@ export function mergeStaticGeometries(
   const outPos = new Float32Array(outVerts * 3);
   const outNorm = hasAnyNormal ? new Float32Array(outVerts * 3) : null;
   const outUv = hasAnyUv ? new Float32Array(outVerts * 2) : null;
+  const outColor = hasAnyColor ? new Float32Array(outVerts * colorSize) : null;
+  const outAO = hasAnyAO ? new Float32Array(outVerts) : null;
+  const outCueState = hasAnyCueState ? new Float32Array(outVerts * cueStateSize) : null;
+  const outTangent = hasAnyTangent ? new Float32Array(outVerts * 4) : null;
 
   let vCursor = 0;
 
   for (let g = 0; g < validGeos.length; g++) {
-    const { pos, norm, uv, index, triCount } = validGeos[g];
+    const { pos, norm, uv, color, ao, cue, tangent, index, triCount } = validGeos[g];
     for (let t = 0; t < triCount; t++) {
       const i0 = index ? readAttrScalar(index, t * 3) : t * 3;
       const i1 = index ? readAttrScalar(index, t * 3 + 1) : t * 3 + 1;
@@ -244,6 +287,113 @@ export function mergeStaticGeometries(
         // Else leave pre-zeroed Float32Array values as (0, 0).
       }
 
+      if (outColor) {
+        const cBase = vCursor * colorSize;
+        if (color) {
+          const hasAlpha = color.itemSize >= 4;
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const dst = cBase + k * colorSize;
+            const r = color.getX(idx);
+            const gVal = color.getY(idx);
+            const b = color.getZ(idx);
+            outColor[dst] = Number.isFinite(r) ? r : 1;
+            outColor[dst + 1] = Number.isFinite(gVal) ? gVal : 1;
+            outColor[dst + 2] = Number.isFinite(b) ? b : 1;
+            if (colorSize === 4) {
+              const a = hasAlpha ? color.getW(idx) : 1;
+              outColor[dst + 3] = Number.isFinite(a) ? a : 1;
+            }
+          }
+        } else {
+          // Neutral unoccluded white fallback when another geometry carries vertex colors / crevice AO.
+          const end = cBase + 3 * colorSize;
+          for (let dst = cBase; dst < end; dst++) {
+            outColor[dst] = 1;
+          }
+        }
+      }
+
+      if (outAO) {
+        if (ao) {
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const v = ao.getX(idx);
+            outAO[vCursor + k] = Number.isFinite(v) ? v : 1;
+          }
+        } else {
+          // Unoccluded scalar crevice AO fallback.
+          outAO[vCursor] = 1;
+          outAO[vCursor + 1] = 1;
+          outAO[vCursor + 2] = 1;
+        }
+      }
+
+      if (outCueState) {
+        if (cue) {
+          const srcSize = cue.itemSize;
+          const qBase = vCursor * cueStateSize;
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const dst = qBase + k * cueStateSize;
+            const x = cue.getX(idx);
+            outCueState[dst] = Number.isFinite(x) ? x : 0;
+            if (cueStateSize >= 2 && srcSize >= 2) {
+              const y = cue.getY(idx);
+              outCueState[dst + 1] = Number.isFinite(y) ? y : 0;
+            }
+            if (cueStateSize >= 3 && srcSize >= 3) {
+              const z = cue.getZ(idx);
+              outCueState[dst + 2] = Number.isFinite(z) ? z : 0;
+            }
+            if (cueStateSize >= 4 && srcSize >= 4) {
+              const w = cue.getW(idx);
+              outCueState[dst + 3] = Number.isFinite(w) ? w : 0;
+            }
+          }
+        }
+        // Else leave pre-zeroed Float32Array values as 0.0 (inactive cue state).
+      }
+
+      if (outTangent) {
+        const tBase = vCursor * 4;
+        if (tangent) {
+          for (let k = 0; k < 3; k++) {
+            const idx = k === 0 ? i0 : k === 1 ? i1 : i2;
+            const dst = tBase + k * 4;
+            const tx = tangent.getX(idx);
+            const ty = tangent.getY(idx);
+            const tz = tangent.getZ(idx);
+            const tw = tangent.getW(idx);
+            if (
+              Number.isFinite(tx) &&
+              Number.isFinite(ty) &&
+              Number.isFinite(tz) &&
+              Number.isFinite(tw)
+            ) {
+              outTangent[dst] = tx;
+              outTangent[dst + 1] = ty;
+              outTangent[dst + 2] = tz;
+              outTangent[dst + 3] = tw;
+            } else {
+              outTangent[dst] = 1;
+              outTangent[dst + 1] = 0;
+              outTangent[dst + 2] = 0;
+              outTangent[dst + 3] = 1;
+            }
+          }
+        } else {
+          // Unit-length right-handed tangent fallback avoids NaN from normalize(vec3(0)).
+          for (let k = 0; k < 3; k++) {
+            const dst = tBase + k * 4;
+            outTangent[dst] = 1;
+            outTangent[dst + 1] = 0;
+            outTangent[dst + 2] = 0;
+            outTangent[dst + 3] = 1;
+          }
+        }
+      }
+
       vCursor += 3;
     }
   }
@@ -254,6 +404,18 @@ export function mergeStaticGeometries(
   }
   if (outUv) {
     merged.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+  }
+  if (outColor) {
+    merged.setAttribute('color', new THREE.BufferAttribute(outColor, colorSize));
+  }
+  if (outAO) {
+    merged.setAttribute('aAO', new THREE.BufferAttribute(outAO, 1));
+  }
+  if (outCueState) {
+    merged.setAttribute('aCueState', new THREE.BufferAttribute(outCueState, cueStateSize));
+  }
+  if (outTangent) {
+    merged.setAttribute('tangent', new THREE.BufferAttribute(outTangent, 4));
   }
   merged.computeBoundingSphere();
   return merged;
@@ -511,6 +673,12 @@ export interface BatchStaticSubtreeOptions {
   protectedObjects?: ReadonlySet<THREE.Object3D>;
   /** When true, meshes with a non-empty `name` are left unmerged. */
   preserveNamed?: boolean;
+  /**
+   * When true, static meshes using `material.vertexColors` with a `color` attribute
+   * (such as baked vertex crevice AO) are eligible to merge into a single draw call.
+   * Defaults to `false` to preserve backwards-compatible batch skipping.
+   */
+  preserveVertexColors?: boolean;
   /** Optional sink receiving newly created merged geometries for caller teardown. */
   disposableGeometries?: Set<THREE.BufferGeometry> | Array<{ dispose(): void }>;
   /** Additional shared/cached geometries that must never be disposed when originals are removed. */
@@ -558,6 +726,18 @@ function swapAttributeVertices(
 
 /** Flip triangle winding (v1 <-> v2) after baking a reflection matrix so CCW culling stays outward. */
 function flipGeometryWinding(geo: THREE.BufferGeometry): void {
+  const tangent = geo.getAttribute('tangent');
+  if (tangent && tangent.itemSize >= 4) {
+    for (let i = 0; i < tangent.count; i++) {
+      const w = tangent.getW(i);
+      if (Number.isFinite(w)) {
+        tangent.setW(i, -w);
+      }
+    }
+    if ('needsUpdate' in tangent) {
+      tangent.needsUpdate = true;
+    }
+  }
   const index = geo.index;
   if (index) {
     for (let i = 0; i + 2 < index.count; i += 3) {
@@ -597,6 +777,7 @@ export function batchStaticSubtree(
 ): { mergedCount: number; createdMeshes: THREE.Mesh[] } {
   const protectedObjects = options?.protectedObjects;
   const preserveNamed = options?.preserveNamed ?? false;
+  const preserveVertexColors = options?.preserveVertexColors ?? false;
   const disposableGeometries = options?.disposableGeometries;
   const sharedCacheGeometries = options?.sharedCacheGeometries;
 
@@ -653,7 +834,7 @@ export function batchStaticSubtree(
         const usesVertexColors =
           Boolean((mat as THREE.Material & { vertexColors?: boolean }).vertexColors) &&
           Boolean(asAny.geometry.getAttribute('color'));
-        if (!usesVertexColors) {
+        if (preserveVertexColors || !usesVertexColors) {
           const relMat = new THREE.Matrix4().multiplyMatrices(rootInv, obj.matrixWorld);
           const det = relMat.determinant();
           if (Number.isFinite(det) && Math.abs(det) >= 1e-12) {

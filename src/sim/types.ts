@@ -511,7 +511,7 @@ export interface SimSignals {
   playerOberthMultiplier?: number; // 1.0..2.2 live Oberth burn multiplier
   playerTidalSaddle?: number; // 0..1 micro-G / zero-G tidal saddle pocket intensity
   playerSlingshotChain?: number; // 0..4 active chained binary slingshot count
-  vehicleMode?: 'aircraft' | 'hoverboard' | 'windsurf' | 'boarding';
+  vehicleMode?: 'aircraft' | 'hoverboard' | 'windsurf' | 'on_foot' | 'boarding';
 }
 
 export interface EncounterRuntimeState {
