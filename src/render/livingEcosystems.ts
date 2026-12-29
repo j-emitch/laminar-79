@@ -175,7 +175,7 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     flockBaseAglM: 76,
     flockHeightSpanM: 52,
     marineEnabled: true,
-    marineCount: 12,
+    marineCount: 18,
     marineTintHex: 0x061632,
     marineOpacity: 0.64,
     floraCount: 120,
@@ -1127,11 +1127,11 @@ function buildMarineMesh(
 
   // Seed 5 hero mantas/whales in the wide open sunlit turquoise lagoon lanes visible in 03_pelagia_low_caustics.png
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [28, -162, 1],
-    [35, -196, 0],
-    [24, -228, 0],
-    [130, -160, 1],
-    [144, -206, 0],
+    [68, -112, 0],
+    [82, -135, 1],
+    [115, -92, 0],
+    [128, -112, 1],
+    [145, -128, 0],
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];

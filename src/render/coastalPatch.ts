@@ -30,7 +30,8 @@ export function coastalPatch(terrain: TerrainField, land: Mesh, resources: Array
   const patch = new BufferGeometry();
   const mesh = new Mesh(patch, land.material);
   mesh.name = COAST;
-  mesh.castShadow = mesh.receiveShadow = true;
+  mesh.castShadow = false;
+  mesh.receiveShadow = true;
   mesh.frustumCulled = false;
   land.add(mesh);
   resources.push(patch);

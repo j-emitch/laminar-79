@@ -880,27 +880,27 @@ function createGeologicalLandmarkMaterial(
           float iceCleavage = ridgedNoise2(vec2(vWorldPos.x * 0.145 + vWorldPos.y * 0.095, vWorldPos.z * 0.145 - vWorldPos.y * 0.085));
           float iceVein = ridgedNoise2(vWorldPos.xy * 0.095 + vec2(vWorldPos.z * 0.065));
           float crystalFacet = smoothstep(0.72, 0.96, max(iceCleavage, iceVein));
-          vec3 iceDeep = vec3(0.14, 0.48, 0.86);
-          vec3 iceBright = vec3(0.84, 0.95, 1.0);
-          vec3 iceCol = mix(iceDeep, iceBright, clamp(0.36 + 0.42 * iceCleavage + 0.28 * triFine + 0.20 * iceVein, 0.0, 1.0));
-          iceCol = mix(iceCol, vec3(0.92, 0.99, 1.0), crystalFacet * 0.48);
-          iceCol *= 1.0 - smoothstep(0.76, 0.97, iceVein) * 0.22;
+          vec3 iceDeep = vec3(0.24, 0.52, 0.78);
+          vec3 iceBright = vec3(0.88, 0.96, 1.0);
+          vec3 iceCol = mix(iceDeep, iceBright, clamp(0.42 + 0.40 * iceCleavage + 0.26 * triFine + 0.18 * iceVein, 0.0, 1.0));
+          iceCol = mix(iceCol, vec3(0.94, 0.985, 1.0), crystalFacet * 0.42);
+          iceCol *= 1.0 - smoothstep(0.76, 0.97, iceVein) * 0.18;
           albedo = mix(granCol, iceCol, iceBlend);
 
           // Crisp slope-driven alpine snow ledges anchored to flat granite/ice shelves
           float ledgeUp = max(baseN.y, faceN.y * 0.96);
           float topSnow = smoothstep(0.46, 0.78, ledgeUp + (triBase - 0.5) * 0.18) * smoothstep(-0.18, 0.42, vRockAO);
-          vec3 snowCol = mix(vec3(0.76, 0.86, 0.96), vec3(0.95, 0.98, 1.0), 0.48 + 0.44 * triFine);
+          vec3 snowCol = mix(vec3(0.80, 0.88, 0.96), vec3(0.96, 0.985, 1.0), 0.48 + 0.44 * triFine);
           albedo = mix(albedo, snowCol, topSnow * 0.88);
 
-          roughness = mix(0.82, 0.10, iceBlend * (1.0 - topSnow * 0.72));
-          specStrength = mix(0.12, 0.94, iceBlend * (1.0 - topSnow * 0.54));
-          sssWeight = iceBlend * 0.62;
-          sssTint = vec3(0.18, 0.68, 0.98);
-          fresnelBoost = mix(0.07, 0.50, iceBlend);
+          roughness = mix(0.82, 0.12, iceBlend * (1.0 - topSnow * 0.72));
+          specStrength = mix(0.12, 0.90, iceBlend * (1.0 - topSnow * 0.54));
+          sssWeight = iceBlend * 0.52;
+          sssTint = vec3(0.32, 0.70, 0.94);
+          fresnelBoost = mix(0.07, 0.46, iceBlend);
           derivHeight = mix(granJoint * 0.55 + granStrata * 0.45, iceCleavage * 0.66 + iceVein * 0.40, iceBlend);
           derivStrength = mix(0.28, 0.26, topSnow);
-          extraGlow += vec3(0.26, 0.68, 0.92) * crystalFacet * iceBlend * pow(clamp(1.0 - max(dot(baseN, V), 0.0), 0.0, 1.0), 2.8) * 0.28;
+          extraGlow += vec3(0.42, 0.76, 0.96) * crystalFacet * iceBlend * pow(clamp(1.0 - max(dot(baseN, V), 0.0), 0.0, 1.0), 2.8) * 0.22;
         } else if (uStyle < 1.5) {
           // ---- Style 1: KARST BRIDGE (Zhangjiajie Limestone Arch + Emerald Moss Crown + Wet Rock Seepage) ----
           float vertStreak = ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.075, vWorldPos.y * 0.022));
@@ -1142,10 +1142,10 @@ function createGeologicalLandmarkMaterial(
         }
         if (uAuroraIntensity > 0.01 && uStyle < 0.5) {
           float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.015 + uTime * 0.52 + sin(vWorldPos.z * 0.012 - uTime * 0.22));
-          vec3 aurCol = mix(vec3(0.08, 0.76, 0.58), vec3(0.22, 0.42, 0.68), aurWave);
-          vec3 twilightQuartzRim = mix(vec3(0.42, 0.52, 0.72), vec3(0.64, 0.70, 0.86), aurWave);
+          vec3 aurCol = mix(vec3(0.20, 0.78, 0.68), vec3(0.42, 0.62, 0.86), aurWave);
+          vec3 twilightQuartzRim = mix(vec3(0.50, 0.58, 0.74), vec3(0.68, 0.74, 0.86), aurWave);
           vec3 iceRimCol = mix(aurCol, twilightQuartzRim, uTwilightIce);
-          float rimStrength = mix(0.11, 0.07, uTwilightIce);
+          float rimStrength = mix(0.08, 0.06, uTwilightIce);
           lit += iceRimCol * (0.14 + 0.48 * fresnel + 0.22 * max(N.y, 0.0)) * uAuroraIntensity * rimStrength;
         }
         if (uEmberIntensity > 0.01 && (uStyle > 3.5 || (uStyle > 2.5 && uStyle < 3.5))) {
@@ -1814,8 +1814,8 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
   const isBasalt = spec.partMode === 'basalt';
   const isIce = spec.partMode === 'ice';
   const isSandstone = spec.partMode === 'sandstone';
-  const segU = isBasalt ? 48 : 52;
-  const segV = isBasalt ? 22 : 24;
+  const segU = isBasalt ? 38 : 52;
+  const segV = isBasalt ? 16 : 24;
   const rows = segU + 1;
   const cols = segV + 1;
 
@@ -2202,26 +2202,20 @@ function buildHexBasaltColumnClusterGeometry(
       const fSub = clamp((subShelfY - bottomY) / h, 0.06, 0.72);
       const fSplash = clamp((splashShoulderY - bottomY) / h, fSub + 0.06, 0.90);
       const rAtSplash = radiusBot + (radiusTop - radiusBot) * fSplash;
-      const rSub = radiusBot * (1.0 + splashFlare * 1.12);
       const rDeep = radiusBot * (1.0 + splashFlare * 1.38);
 
       const botRing = makeRing(0.0, bottomY, rDeep, false, 0.14);
-      const subRing = makeRing(fSub, bottomY + fSub * h, rSub, false, 0.12);
       const splashRing = makeRing(fSplash, bottomY + fSplash * h, rAtSplash * (1.0 + splashFlare * 0.16), false, 0.04);
       topRing = makeRing(1.0, topY, radiusTop, true, 0.0);
 
-      pushRingStrip(botRing, subRing, 0.32, archT, botAO, botAO);
-      pushRingStrip(subRing, splashRing, 0.38, archT, botAO, midAO);
+      pushRingStrip(botRing, splashRing, 0.34, archT, botAO, midAO);
       pushRingStrip(splashRing, topRing, 0.45, archT, midAO, topAO);
     } else if (hasSplashFlare) {
       // Low tide-washed coastal basalt shelves (topY <= waterY + 5.2m): organic bevel/taper into irregular sloped rocks!
-      const fSub = clamp((subShelfY - bottomY) / h, 0.12, 0.72);
-      const rSub = radiusBot * (1.0 + splashFlare * 1.18);
-      const rDeep = radiusBot * (1.0 + splashFlare * 1.48);
+      const rDeep = radiusBot * (1.0 + splashFlare * 1.44);
       const rBevel = radiusTop * (0.62 + splashFlare * 0.14);
       const slopeBoost = 1.65;
       const botRing = makeRing(0.0, bottomY, rDeep, false, 0.22);
-      const subRing = makeRing(fSub, bottomY + fSub * h, rSub, false, 0.20);
       topRing = makeRing(1.0, topY, rBevel, false, 0.24);
       // Apply stronger organic slope across top ring vertices instead of boxy flat-topped step
       for (let s = 0; s < 6; s++) {
@@ -2231,8 +2225,7 @@ function buildHexBasaltColumnClusterGeometry(
         topRing[s][1] += slopeTilt + stepJag;
       }
 
-      pushRingStrip(botRing, subRing, 0.30, archT, botAO, botAO);
-      pushRingStrip(subRing, topRing, 0.42, archT, botAO, topAO);
+      pushRingStrip(botRing, topRing, 0.40, archT, botAO, topAO);
     } else {
       const botRing = makeRing(0.0, bottomY, radiusBot, false, 0.0);
       topRing = makeRing(1.0, topY, radiusTop, true, 0.0);
@@ -2264,7 +2257,7 @@ function buildHexBasaltColumnClusterGeometry(
     const pierX = s * halfSpan * 1.02;
 
     // 1A. Outer Giant's Causeway stepped hexagonal sea-stack footings (tide-washed low steps -> tall outer crags)
-    const stackCols = 16;
+    const stackCols = 11;
     for (let k = 0; k < stackCols; k++) {
       const ringFrac = k / stackCols;
       const ang = ringFrac * Math.PI * 2 * 2.618 + rng() * 0.45;
@@ -2306,7 +2299,7 @@ function buildHexBasaltColumnClusterGeometry(
     }
 
     // 1B. Tall Fractured Tapered Basalt Buttress Spires rising tightly up both pier flanks & front/back faces
-    const pilasterCount = 10;
+    const pilasterCount = 7;
     for (let k = 0; k < pilasterCount; k++) {
       const a = (k / pilasterCount) * Math.PI * 2 + rng() * 0.25;
       const ca = Math.cos(a);
@@ -2340,7 +2333,7 @@ function buildHexBasaltColumnClusterGeometry(
 
     // 1C. Low Wave-Washed Outer Tidal Basalt Splash-Zone Reef Shelves (below waterY + 3.6m)
     //     Organically tapering the outer Giant's Causeway perimeter down into breaking surf collars!
-    const reefStepCount = 8;
+    const reefStepCount = 5;
     for (let k = 0; k < reefStepCount; k++) {
       const ang = (k / reefStepCount) * Math.PI * 2 + (rng() - 0.5) * 0.32;
       const radialDist = spec.pierThicknessX * (1.72 + rng() * 0.82);
@@ -2377,7 +2370,7 @@ function buildHexBasaltColumnClusterGeometry(
   }
 
   // 2. Stepped Asymmetric Volcanic Basalt Pinnacle Crown (strictly rooted atop upper arch extrados!)
-  const crownCount = 12;
+  const crownCount = 8;
   for (let k = 0; k < crownCount; k++) {
     const t = k / Math.max(1, crownCount - 1);
     const u = 0.25 + t * 0.50;
@@ -2410,8 +2403,8 @@ function buildHexBasaltColumnClusterGeometry(
 
   // 3. Wave-Carved Sea-Cave Soffit Haunch Corbel Ribs (strictly flanking outer haunches, aperture 100% clear!)
   for (const haunchSign of [-1, 1] as const) {
-    for (let r = 0; r < 5; r++) {
-      const u = haunchSign < 0 ? 0.23 + r * 0.024 : 0.77 - r * 0.024;
+    for (let r = 0; r < 3; r++) {
+      const u = haunchSign < 0 ? 0.23 + r * 0.036 : 0.77 - r * 0.036;
       const sIdx = clamp(Math.round(u * (spine.length - 1)), 1, spine.length - 2);
       const c = spine[sIdx];
       // Strict inner aperture safety check
@@ -2495,15 +2488,18 @@ function buildSculptedRockMoundGeometry(
     let py = ny >= 0 ? ny * ryTop * disp : ny * Math.abs(ryBottom);
 
     if (angularMode === 'faceted') {
-      // Sharp faceted alpine granite & glacial crag facets
+      // Sculpted beveled glacial ice shelves tapering smoothly upward toward wind-carved tabular shoulders
+      const shelfWave = Math.sin(ny * 7.2 + n1 * 3.1) * 0.055;
+      const shoulderTaper = ny > 0.42 ? 1.0 - (ny - 0.42) * 0.62 : 1.0 - Math.max(0.0, ny) * 0.14;
+      const undercut = ny < 0.08 && ny > -0.25 ? 0.90 + Math.abs(ny + 0.08) * 0.45 : 1.0;
       const ang = Math.atan2(nz, nx);
-      const sec = Math.PI / 3;
-      const loc = ((ang % sec) + sec) % sec;
-      const hexFac = 0.88 / Math.max(0.76, Math.cos(loc - sec * 0.5));
-      disp *= hexFac;
-      if (ny > 0.35) {
-        py = ny * ryTop * (disp * 1.08);
-        baseFlare *= 0.86;
+      const ridgeMod = 0.94 + 0.08 * Math.cos(ang * 3.0 + sx) + 0.05 * Math.sin(ang * 5.0 - sz);
+      disp *= ridgeMod * (1.0 + shelfWave);
+      baseFlare *= shoulderTaper * undercut;
+      if (ny > 0.56) {
+        py = (0.56 + (ny - 0.56) * 0.46) * ryTop * (0.94 + n1 * 0.24);
+      } else if (ny > 0.0) {
+        py = ny * ryTop * (0.98 + n2 * 0.14);
       }
     } else if (angularMode === 'stratified') {
       // Terraced horizontal Navajo sandstone benches with flat weathered mesa cap
@@ -3194,7 +3190,7 @@ function buildSurfFoamCollarMesh(
   const isSeaArch = Boolean(waveOpts?.isSeaArch);
   const safeInnerR = Math.max(0.25, innerR);
   const safeOuterR = Math.max(safeInnerR + 0.5, outerR);
-  const geo = new THREE.RingGeometry(safeInnerR, safeOuterR, isSeaArch ? 36 : 24, isSeaArch ? 6 : 3);
+  const geo = new THREE.RingGeometry(safeInnerR, safeOuterR, isSeaArch ? 20 : 16, isSeaArch ? 3 : 2);
   geo.rotateX(-Math.PI * 0.5);
 
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
@@ -6735,8 +6731,8 @@ function buildLivingBirdFlocks(
  * Local axes: +Z = forward head, ±X = sweeping pectoral wingtips.
  */
 function createMantaRaySilhouetteGeometry(): THREE.BufferGeometry {
-  const segX = 16;
-  const segZ = 14;
+  const segX = 10;
+  const segZ = 8;
   const cols = segX + 1;
   const rows = segZ + 1;
   const positions = new Float32Array(cols * rows * 3);

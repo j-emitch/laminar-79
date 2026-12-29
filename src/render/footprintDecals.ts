@@ -349,7 +349,11 @@ export const FOOTPRINT_DECAL_FRAG = /* glsl */ `
     float sideSign = vSide < 0.0 ? -1.0 : 1.0;
     p.x *= sideSign;
 
-    vec3 col = vColor;
+    // Convert authored sRGB instance colors to linear space before HDR blending.
+    vec3 baseCol = pow(max(vColor, vec3(0.0)), vec3(2.2));
+    float isWet = smoothstep(0.35, 0.65, vWet);
+
+    vec3 col = baseCol;
     float mask = 0.0;
 
     if (vShape < 0.5) {
@@ -357,24 +361,27 @@ export const FOOTPRINT_DECAL_FRAG = /* glsl */ `
       float d = fpBootDistance(p);
       float core = 1.0 - smoothstep(-0.06, 0.06, d);
       float tread = fpTreadMask(p);
-      float recess = core * mix(0.72, 1.0, tread);
+      float recess = core * mix(0.68, 1.0, tread);
       // Soft pushed displacement lip right outside boot wall
       float rim = (1.0 - smoothstep(0.02, 0.24, abs(d - 0.09))) * (1.0 - core);
-      float shadowShade = mix(1.0, 0.72, core * (1.0 - 0.35 * tread));
-      float rimLift = rim * mix(0.18, 0.08, vWet);
-      col = clamp(vColor * shadowShade + vec3(rimLift), vec3(0.0), vec3(0.92));
+      float shadowShade = mix(1.0, 0.42, core * (1.0 - 0.38 * tread)) * mix(1.0, 0.62, isWet * core);
+      float rimLift = rim * mix(0.065, 0.018, isWet);
+      col = clamp(baseCol * shadowShade + vec3(rimLift), vec3(0.0), vec3(0.92));
       mask = clamp(recess + rim * 0.52, 0.0, 1.0);
     } else if (vShape < 1.5) {
       // Shape 1: crisp boot tread (obsidian / grass / rock / dock)
       float d = fpBootDistance(p);
-      float padEdge = mix(0.04, 0.09, vWet);
+      float padEdge = mix(0.035, 0.085, isWet);
       float core = 1.0 - smoothstep(-0.05, padEdge, d);
       float tread = fpTreadMask(p);
-      float wetHalo = (1.0 - smoothstep(0.0, 0.16, d)) * vWet * 0.32;
-      float dampSheen = (1.0 - smoothstep(0.0, 0.12, abs(d))) * vWet * 0.07;
-      float coreShade = mix(1.0, 0.84, tread * vWet);
-      col = clamp(vColor * coreShade + vec3(dampSheen), vec3(0.0), vec3(0.92));
-      mask = clamp(core * mix(0.76, 1.0, tread) + wetHalo, 0.0, 1.0);
+      float grooveDepth = mix(0.48, 1.0, tread);
+      float wetHalo = (1.0 - smoothstep(0.0, 0.16, d)) * isWet * 0.38;
+      // Tight glossy meniscus rim along wet damp sole contour (stays well below bloom)
+      float wetEdge = 1.0 - smoothstep(0.0, 0.09, abs(d));
+      float dampSheen = pow(max(wetEdge, 0.0), 2.4) * isWet * 0.055;
+      float coreShade = mix(0.84, 0.48, isWet) * mix(0.66, 1.0, tread);
+      col = clamp(baseCol * coreShade + vec3(dampSheen), vec3(0.0), vec3(0.92));
+      mask = clamp(core * mix(grooveDepth, 1.0, isWet * 0.25) + wetHalo, 0.0, 1.0);
     } else if (vShape < 2.5) {
       // Shape 2: ice crampon scratches (sharp forefoot & heel claw bites)
       float d0 = fpSdSegment(p, vec2(-0.26, 0.66), vec2(-0.22, 0.34));
@@ -387,7 +394,7 @@ export const FOOTPRINT_DECAL_FRAG = /* glsl */ `
       float scratch = 1.0 - smoothstep(0.025, 0.085, dMin);
       float dBoot = fpBootDistance(p);
       float frostAura = (1.0 - smoothstep(-0.04, 0.14, dBoot)) * 0.24;
-      col = clamp(vColor + vec3(scratch * 0.10), vec3(0.0), vec3(0.92));
+      col = clamp(baseCol * mix(1.0, 0.68, isWet) + vec3(scratch * mix(0.055, 0.025, isWet)), vec3(0.0), vec3(0.92));
       mask = clamp(scratch + frostAura, 0.0, 1.0);
     } else if (vShape < 3.5) {
       // Shape 3: subtle expanding water capillary ripple rings
@@ -395,7 +402,7 @@ export const FOOTPRINT_DECAL_FRAG = /* glsl */ `
       float outerRing = 1.0 - smoothstep(0.03, 0.15, abs(r - 0.76));
       float innerRing = (1.0 - smoothstep(0.025, 0.13, abs(r - 0.50))) * 0.58;
       float env = 1.0 - smoothstep(0.84, 0.98, r);
-      col = clamp(vColor + vec3(outerRing * 0.06), vec3(0.0), vec3(0.92));
+      col = clamp(baseCol + vec3(outerRing * 0.035), vec3(0.0), vec3(0.92));
       mask = clamp((outerRing + innerRing) * env, 0.0, 1.0);
     } else {
       // Shape 4: fractured salt crust ring around sole impression
@@ -405,10 +412,10 @@ export const FOOTPRINT_DECAL_FRAG = /* glsl */ `
       float core = 1.0 - smoothstep(-0.06, 0.05, dFrac);
       float tread = fpTreadMask(p);
       float crustLip = (1.0 - smoothstep(0.015, 0.16, abs(dFrac - 0.08))) * (1.0 - core);
-      vec3 coreTint = vColor * mix(0.86, 0.70, vWet);
-      vec3 crustTint = clamp(vColor + vec3(0.14), vec3(0.0), vec3(0.92));
+      vec3 coreTint = baseCol * mix(0.68, 0.42, isWet) * mix(0.72, 1.0, tread);
+      vec3 crustTint = clamp(baseCol + vec3(0.065), vec3(0.0), vec3(0.92));
       col = mix(coreTint, crustTint, crustLip);
-      mask = clamp(core * mix(0.75, 1.0, tread) + crustLip * 0.68, 0.0, 1.0);
+      mask = clamp(core * mix(0.72, 1.0, tread) + crustLip * 0.68, 0.0, 1.0);
     }
 
     float finalAlpha = clamp(mask * outAlpha, 0.0, 0.92);

@@ -1065,6 +1065,10 @@ export function checkSecretDiscoveryClaim(
     }
 
     if (site.claimMode === 'submerged' && ctx.waterDepthM !== undefined && ctx.waterDepthM < 1.5) {
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        wrongHint = 'submerged';
+      }
       continue;
     }
     if (site.claimMode === 'low_pass' && ctx.aglM !== undefined && ctx.aglM > 95) {

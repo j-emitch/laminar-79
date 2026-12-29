@@ -215,6 +215,7 @@ export const SECRET_TELL_EMISSIVE_VERT = /* glsl */ `
   varying float vLocalY;
   varying float vSiteIdx;
   varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
 
   void main() {
     vTint = color;
@@ -223,6 +224,8 @@ export const SECRET_TELL_EMISSIVE_VERT = /* glsl */ `
     vSiteIdx = aSiteIdx;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
+    vec3 wn = mat3(modelMatrix) * normal;
+    vWorldNormal = normalize(wn + vec3(0.0, 1e-6, 0.0));
     gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
@@ -246,17 +249,34 @@ export const SECRET_TELL_EMISSIVE_FRAG = /* glsl */ `
   varying float vLocalY;
   varying float vSiteIdx;
   varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
 
   ${AERIAL_FOG_GLSL}
 
   void main() {
     if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
+    vec3 N = normalize(vWorldNormal + vec3(0.0, 1e-6, 0.0));
+    vec3 V = normalize(cameraPosition - vWorldPos + vec3(0.0, 1e-6, 0.0));
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float fresnel = pow(max(1.0 - ndotv, 0.0), 2.35);
+
+    vec3 sunN = normalize(uSunDir + vec3(0.0, 1e-6, 0.0));
+    float sunWrap = clamp(dot(N, sunN) * 0.5 + 0.5, 0.0, 1.0);
+    float hemi = 0.5 + 0.5 * N.y;
+
     float wave = 0.5 + 0.5 * sin(uTime * vPulse.y * 6.2831853 + vPulse.x + vLocalY * 0.14);
-    float shimmer = 0.42 + 0.52 * wave;
+    float caustic = 0.86 + 0.14 * sin(vWorldPos.x * 0.95 + uTime * 2.0 + vPulse.x)
+      * cos(vWorldPos.z * 1.05 - uTime * 1.55 + vLocalY * 0.35);
+    float shimmer = (0.38 + 0.48 * wave) * caustic;
+
     float cap = clamp(uMaxEmissive, 0.0, 0.90);
     float siteFade = vSiteIdx < 0.5 ? uSiteFade.x : uSiteFade.y;
     float fade = clamp(siteFade, 0.15, 1.0);
-    vec3 col = clamp(vTint * shimmer * cap * fade, vec3(0.0), vec3(0.90));
+
+    vec3 coreTint = vTint * (0.30 + 0.34 * hemi + 0.28 * sunWrap);
+    vec3 rimTint = mix(vTint, mix(uSkyHorizon, uSunColor, 0.35), 0.32) * (0.65 + 0.45 * fresnel);
+    vec3 shaded = mix(coreTint, rimTint, clamp(0.18 + 0.78 * fresnel, 0.0, 1.0));
+    vec3 col = clamp(shaded * shimmer * cap * fade, vec3(0.0), vec3(0.90));
     vec3 fogged = evalAerialVolumetricFog(
       col,
       cameraPosition,
@@ -669,6 +689,9 @@ function addEmissivePart(
   _tmpMat4.makeRotationFromEuler(_tmpEuler.set(rotX, rotY, rotZ));
   _tmpMat4.setPosition(x, y, z);
   nonIndexed.applyMatrix4(_tmpMat4);
+  if (!nonIndexed.getAttribute('normal')) {
+    nonIndexed.computeVertexNormals();
+  }
 
   const pos = nonIndexed.getAttribute('position');
   _tmpColorA.setHex(colorHex);
@@ -997,8 +1020,39 @@ function addTellVisuals(
         siteIdx,
         false
       );
-      const ringY = Math.max(y + 0.8, Math.min(topY - 2.5, discY - 3.5));
-      addEmissivePart(ctx, new THREE.TorusGeometry(4.2, 0.24, 6, 20), x, ringY, z, 0x45cec6, phase, 0.35, Math.PI * 0.5, 0, 0);
+      if (site.id === 'pelagia_sunken_astrolabe') {
+        // Seat the Fresnel-shaded coral crystal ring cleanly around the stone cradle terrace
+        // (radius 11.6m, outside the 7.36m bronze armillary and 9.8m crystal shards).
+        const baseY = Math.min(24.5, y - 6.5);
+        addEmissivePart(
+          ctx,
+          new THREE.TorusGeometry(11.6, 0.28, 10, 32),
+          x,
+          baseY + 1.58,
+          z,
+          0x45cec6,
+          phase,
+          0.35,
+          Math.PI * 0.5,
+          0,
+          0
+        );
+      } else {
+        const ringY = Math.max(y + 0.8, Math.min(topY - 2.5, discY - 3.5));
+        addEmissivePart(
+          ctx,
+          new THREE.TorusGeometry(4.2, 0.24, 8, 24),
+          x,
+          ringY,
+          z,
+          0x45cec6,
+          phase,
+          0.35,
+          Math.PI * 0.5,
+          0,
+          0
+        );
+      }
       addMoteCluster(ctx, x, Math.min(topY - 4.0, y + 1.0), z, 10, 'coral', 0x6ce3dc, 5, 16, 0, 4.5, 0.28, 0.56, 0.62);
       break;
     }
@@ -1047,7 +1101,7 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     );
 
     // Carved stepped basalt sanctuary dais & chamfered altar curb elongated along Z
-    // (widest trim stays <= cx + 2.48, preserving >= 2.32m clearance from sec_cal_chime_ledge).
+    // (widest trim stays <= cx + 2.48, preserving >= 2.25m clearance from sec_cal_chime_ledge).
     const makeChamferedSlabGeo = (w: number, h: number, d: number, bevel: number): THREE.BufferGeometry => {
       const b = Math.min(bevel, w * 0.25, h * 0.25, d * 0.25);
       const sw = w - b * 2;
@@ -1097,9 +1151,9 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     // Twin carved multi-tier leaning basalt portal pylons flanking along Z (z ± 6.8), facing ±X
     for (const side of [-1, 1] as const) {
       const pz = z + side * 6.8;
-      // Lower carved plinth footing + beveled plinth cap molding
-      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.4, 5.2, 4.4), cx, y + 5.1, pz + side * 0.6, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, side * 0.04, 0, 0, 0.56, 0.92);
-      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.8, 0.72, 4.8), cx, y + 7.75, pz + side * 0.55, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
+      // Chamfered lower carved plinth footing + beveled plinth cap molding (matches dais; >= 2.25m clearance)
+      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.4, 5.2, 4.4, 0.14), cx, y + 5.1, pz + side * 0.6, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, side * 0.04, 0, 0, 0.56, 0.92);
+      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.8, 0.72, 4.8, 0.10), cx, y + 7.75, pz + side * 0.55, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
       // Tapered chamfered basalt main shaft
       addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 16.5, 3.2), cx, y + 13.8, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, side * 0.08, 0, 0, 0.64, 0.98);
       // Carved vertical basalt rib buttresses flanking north/south faces + mid-shaft stone collar rib
@@ -1203,6 +1257,62 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
       const a = i * Math.PI * 0.5 + 0.4;
       addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.0, 1.7, 6.2, 6), x + Math.cos(a) * 8.2, baseY + 3.2, z + Math.sin(a) * 8.2, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
       addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.1, 4.0, 5), x + Math.cos(a + 0.35) * 9.8, baseY + 2.2, z + Math.sin(a + 0.35) * 9.8, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.2, a, 0.18);
+    }
+    // Seabed coral mounds & slender kelp fronds ringing the stone terrace perimeter (0 extra DC)
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + 0.22;
+      const rCoral = 12.6 + (i % 2) * 0.85;
+      const coralH = 1.6 + (i % 3) * 0.55;
+      addStaticPart(
+        ctx,
+        'stone',
+        new THREE.DodecahedronGeometry(0.95 + (i % 2) * 0.28, 0),
+        x + Math.cos(a) * rCoral,
+        baseY + 1.45,
+        z + Math.sin(a) * rCoral,
+        ctx.palette.stoneSkirt,
+        i % 2 === 0 ? 0x5c7c79 : 0x6f7368,
+        0.15 * (i % 3),
+        a,
+        0.12
+      );
+      if (i % 2 === 0) {
+        const ka = a + 0.18;
+        const kr = 13.5;
+        const kelpH = 3.8 + (i % 4) * 0.7;
+        addStaticPart(
+          ctx,
+          'crystal',
+          new THREE.ConeGeometry(0.32, kelpH, 5),
+          x + Math.cos(ka) * kr,
+          baseY + 1.35 + kelpH * 0.45,
+          z + Math.sin(ka) * kr,
+          0x1e5c57,
+          0x3ca69c,
+          0.18 * Math.sin(ka),
+          ka,
+          0.18 * Math.cos(ka),
+          0.62,
+          0.98
+        );
+      } else {
+        // Low branching reef coral fan
+        addStaticPart(
+          ctx,
+          'crystal',
+          new THREE.ConeGeometry(0.68, coralH, 5),
+          x + Math.cos(a + 0.14) * (rCoral - 0.35),
+          baseY + 1.4 + coralH * 0.45,
+          z + Math.sin(a + 0.14) * (rCoral - 0.35),
+          0x3b6f75,
+          0x63c9be,
+          0.22,
+          a + 0.8,
+          -0.16,
+          0.68,
+          0.98
+        );
+      }
     }
     return 39.8;
   },
@@ -1884,7 +1994,8 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
     geos: THREE.BufferGeometry[],
     attrName: string,
     itemSize: number,
-    includeSiteIdx = false
+    includeSiteIdx = false,
+    includeNormals = false
   ): THREE.BufferGeometry | null => {
     if (geos.length === 0) return null;
     let totalVerts = 0;
@@ -1899,6 +2010,7 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
       return null;
     }
     const outPos = new Float32Array(totalVerts * 3);
+    const outNorm = includeNormals ? new Float32Array(totalVerts * 3) : null;
     const outCol = new Float32Array(totalVerts * 3);
     const outCustom = new Float32Array(totalVerts * itemSize);
     const outSiteIdx = includeSiteIdx ? new Float32Array(totalVerts) : null;
@@ -1906,7 +2018,11 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
     let offset = 0;
     for (let i = 0; i < geos.length; i++) {
       const g = geos[i];
+      if (includeNormals && !g.getAttribute('normal')) {
+        g.computeVertexNormals();
+      }
       const p = g.getAttribute('position');
+      const n = outNorm ? g.getAttribute('normal') : null;
       const c = g.getAttribute('color');
       const a = g.getAttribute(attrName);
       const s = outSiteIdx ? g.getAttribute('aSiteIdx') : null;
@@ -1920,6 +2036,17 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
         outPos[dst3] = p.getX(v);
         outPos[dst3 + 1] = p.getY(v);
         outPos[dst3 + 2] = p.getZ(v);
+        if (outNorm) {
+          if (n) {
+            outNorm[dst3] = n.getX(v);
+            outNorm[dst3 + 1] = n.getY(v);
+            outNorm[dst3 + 2] = n.getZ(v);
+          } else {
+            outNorm[dst3] = 0;
+            outNorm[dst3 + 1] = 1;
+            outNorm[dst3 + 2] = 0;
+          }
+        }
         if (c) {
           outCol[dst3] = c.getX(v);
           outCol[dst3 + 1] = c.getY(v);
@@ -1950,6 +2077,7 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
     }
     const merged = new THREE.BufferGeometry();
     merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+    if (outNorm) merged.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
     merged.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
     merged.setAttribute(attrName, new THREE.BufferAttribute(outCustom, itemSize));
     if (outSiteIdx) merged.setAttribute('aSiteIdx', new THREE.BufferAttribute(outSiteIdx, 1));
@@ -1958,7 +2086,7 @@ roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldN
     return merged;
   };
 
-  const emissiveGeo = mergeWithCustomAttr(ctx.emissiveGeos, 'aTellPulse', 2, true);
+  const emissiveGeo = mergeWithCustomAttr(ctx.emissiveGeos, 'aTellPulse', 2, true, true);
   if (emissiveGeo) {
     ownedGeos.add(emissiveGeo);
     const emissiveMesh = new THREE.Mesh(emissiveGeo, emissiveMaterial);

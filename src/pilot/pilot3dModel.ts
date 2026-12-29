@@ -1221,6 +1221,12 @@ export function createPilot3DModel(
   chuteGeo.rotateZ(Math.PI * 0.5);
   addColoredPart(packStaticGroup, chuteGeo, COL_LEATHER, 0, 0.158, 0.02, 0, 0, 0, 1, 1, 1, true);
 
+  // Right shoulder/pack collar clasp seating DEFAULT_PILOT_ANCHORS.scarfTether ({0.176, 0.438, 0.155} in spinePivot)
+  addColoredPart(packStaticGroup, new THREE.BoxGeometry(0.056, 0.020, 0.032), COL_LEATHER, 0.150, 0.170, -0.010, 0, 0, 0.16, 1, 1, 1, true);
+  const claspPinGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.024, 10);
+  claspPinGeo.rotateZ(Math.PI * 0.5);
+  addColoredPart(packStaticGroup, claspPinGeo, COL_BRASS, 0.173, 0.180, -0.010, 0, 0, 0, 1, 1, 1, true);
+
   for (let side = -1; side <= 1; side += 2) {
     for (let k = 0; k < 4; k++) {
       addColoredPart(
@@ -2088,7 +2094,45 @@ export function createPilot3DModel(
   let relWeightL = 0;
   let relWeightR = 0;
   let prevPoseKind: Pilot3DPoseKind | null = null;
-  let prevPelvisY: number = NOMINAL_PELVIS_Y;
+  const prevPelvisYDefault = NOMINAL_PELVIS_Y;
+  let prevPelvisY: number = prevPelvisYDefault;
+  // Zero-GC swing-twist wrist & FK-preserving leg/ankle slew limiter state
+  const MAX_WRIST_SLEW_RAD_S = 18.0;
+  const MAX_LEG_SLEW_RAD_S = 21.8;
+  const tmpQuatTwist = new THREE.Quaternion();
+  const tmpQuatTwistInv = new THREE.Quaternion();
+  const tmpQuatSwing = new THREE.Quaternion();
+  const tmpQuatSlew = new THREE.Quaternion();
+  const tmpQuatKneeRel = new THREE.Quaternion();
+  const tmpQuatTargetH = new THREE.Quaternion();
+  const tmpVecUnitDown = new THREE.Vector3(0, -1, 0);
+  const tmpLegDir = new THREE.Vector3();
+  const tmpQuatPrevHandL = new THREE.Quaternion();
+  const tmpQuatPrevHandR = new THREE.Quaternion();
+  let prevHandValidL = false;
+  let prevHandValidR = false;
+  const prevThighQL = new THREE.Quaternion();
+  const prevThighQR = new THREE.Quaternion();
+  const prevShinQL = new THREE.Quaternion();
+  const prevShinQR = new THREE.Quaternion();
+  let prevKneeFlexL = 0;
+  let prevKneeFlexR = 0;
+  let prevLegSlewValidL = false;
+  let prevLegSlewValidR = false;
+  const prevArmUpperQL = new THREE.Quaternion();
+  const prevArmUpperQR = new THREE.Quaternion();
+  const prevArmForeQL = new THREE.Quaternion();
+  const prevArmForeQR = new THREE.Quaternion();
+  let prevElbowFlexL = 0;
+  let prevElbowFlexR = 0;
+  let prevArmSlewValidL = false;
+  let prevArmSlewValidR = false;
+  const prevBootQL = new THREE.Quaternion();
+  const prevBootQR = new THREE.Quaternion();
+  let prevBootQuatValidL = false;
+  let prevBootQuatValidR = false;
+  let contactResetJustHappened = false;
+  let poseChangedThisFrame = false;
   const TURN_PIVOT_LIFT_DUR_SEC = 0.14;
   const TURN_PIVOT_LIFT_PEAK_M = 0.04;
   const SWING_RELEASE_RATE = 14.0;
@@ -2583,10 +2627,10 @@ export function createPilot3DModel(
         targetPose.pelvisRot.set(0.56, 0.12, -0.1 - leanX * 0.16);
         targetPose.spineRot.set(0.40 + breath * 0.015, -0.16, 0.08 - leanX * 0.1);
         targetPose.headRot.set(-0.86, 0.06, 0.04);
-        targetPose.leftFootPos.set(-0.23, 0.30, -0.88);
-        targetPose.rightFootPos.set(0.17, 0.12, -0.32);
+        targetPose.leftFootPos.set(-0.23, 0.40, -0.88);
+        targetPose.rightFootPos.set(0.17, ANKLE_HEIGHT, -0.32);
         targetPose.leftFootRot.set(0.42, 0.14, 0.05);
-        targetPose.rightFootRot.set(-0.15, -0.35, 0);
+        targetPose.rightFootRot.set(-0.05, -0.35, 0);
         targetPose.leftHandPos.set(-0.42, 0.02 + s * 0.03, 0.12);
         targetPose.rightHandPos.set(0.44, 0.16 - s * 0.03, -0.26);
         targetPose.leftHandRot.set(-0.2, 0.3, -0.5);
@@ -2618,16 +2662,18 @@ export function createPilot3DModel(
         applyGaitFootToPose(targetPose.rightFootPos, targetPose.rightFootRot, gaitFrame.rightFoot, 0.14 + wallSign * 0.04, 0.26, toeRollR, false);
         applyGaitArmsToPose(gaitFrame, -1, targetPose.leftHandPos, targetPose.leftHandRot);
         applyGaitArmsToPose(gaitFrame, 1, targetPose.rightHandPos, targetPose.rightHandRot);
-        // Wall-side arm extends laterally bracing against wall surface
+        // Wall-side arm extends laterally with flat -Z palm grip pad flush against ±X wall and fingers forward (-Z)
         if (wallSign < 0) {
           targetPose.leftHandPos.set(-0.46, 0.24, -0.22);
-          targetPose.leftHandRot.set(0.85, 0.4, -0.8);
+          targetPose.leftHandRot.set(-0.534, 1.409, 1.977);
+          targetPose.leftElbowPole.set(0.78, -0.15, 0.60);
+          targetPose.rightElbowPole.set(0.66, -0.45, 0.6);
         } else {
           targetPose.rightHandPos.set(0.46, 0.24, -0.22);
-          targetPose.rightHandRot.set(0.85, -0.4, 0.8);
+          targetPose.rightHandRot.set(-0.483, -1.566, -2.041);
+          targetPose.leftElbowPole.set(-0.66, -0.45, 0.6);
+          targetPose.rightElbowPole.set(-0.78, -0.15, 0.60);
         }
-        targetPose.leftElbowPole.set(-0.66, -0.45, 0.6);
-        targetPose.rightElbowPole.set(0.66, -0.45, 0.6);
         targetPose.leftKneePole.set(wallSign * -0.3, 0.15, -0.94);
         targetPose.rightKneePole.set(wallSign * -0.3, 0.15, -0.94);
         targetPose.fingerCurlL = wallSign < 0 ? 0.12 : 0.65;
@@ -2785,19 +2831,20 @@ export function createPilot3DModel(
 
       case 'vine_swing': {
         const s = Math.sin(safePhase);
-        targetPose.pelvisPos.set(0, (firstPersonMode ? 1.15 : 0.88) + Math.abs(s) * 0.025, -0.06 + s * 0.02);
-        targetPose.pelvisRot.set(0.02 + s * 0.04, 0, 0);
-        targetPose.spineRot.set(0.02 + s * 0.03, 0, 0);
-        targetPose.headRot.set(0.10, 0, 0);
-        targetPose.leftFootPos.set(-0.11, (firstPersonMode ? 0.47 : 0.22) + Math.max(0, s) * 0.08, 0.24 + s * 0.14);
-        targetPose.rightFootPos.set(0.11, (firstPersonMode ? 0.49 : 0.24) + Math.max(0, -s) * 0.08, 0.28 + s * 0.14);
+        // Unified 1P/3P vine hang matching parkourEngine aftOffset=0.46m, state.y=ropeEndY-1.66m
+        targetPose.pelvisPos.set(0, 0.89 + Math.abs(s) * 0.025, 0.015);
+        targetPose.pelvisRot.set(0.01 + s * 0.015, 0, 0);
+        targetPose.spineRot.set(0.01 + s * 0.015, 0, 0);
+        targetPose.headRot.set(0.70, 0, 0);
+        targetPose.leftFootPos.set(-0.11, 0.24 + Math.max(0, s) * 0.08, 0.24 + s * 0.14);
+        targetPose.rightFootPos.set(0.11, 0.26 + Math.max(0, -s) * 0.08, 0.28 + s * 0.14);
         targetPose.leftFootRot.set(-0.48, 0.04, 0);
         targetPose.rightFootRot.set(-0.45, -0.04, 0);
-        targetPose.leftHandPos.set(-0.05, firstPersonMode ? 0.50 : 0.72, -0.38);
-        targetPose.rightHandPos.set(0.05, firstPersonMode ? 0.53 : 0.75, -0.38);
-        targetPose.leftHandRot.set(1.35, 0.1, -0.08);
-        targetPose.rightHandRot.set(1.35, -0.1, 0.08);
-        targetPose.leftElbowPole.set(-0.90, -0.45, 0.25);
+        targetPose.leftHandPos.set(-0.03, 0.615, -0.46);
+        targetPose.rightHandPos.set(0.03, 0.715, -0.46);
+        targetPose.leftHandRot.set(1.32, 0.26, -0.18);
+        targetPose.rightHandRot.set(1.35, -0.10, 0.08);
+        targetPose.leftElbowPole.set(-0.74, -0.46, 0.48);
         targetPose.rightElbowPole.set(0.90, -0.45, 0.25);
         targetPose.leftKneePole.set(-0.14, 0.15, -0.97);
         targetPose.rightKneePole.set(0.14, 0.15, -0.97);
@@ -3637,6 +3684,112 @@ export function createPilot3DModel(
       if (tmpVecB.y < minClearY) tmpVecB.y = minClearY;
     }
 
+    const applyLegSlewAndPin = (
+      side: -1 | 1,
+      thighObj: THREE.Group,
+      kneeObj: THREE.Group,
+      shinObj: THREE.Group,
+      bootObj: THREE.Group,
+      prevThighQ: THREE.Quaternion,
+      prevShinQ: THREE.Quaternion,
+      prevKneeFlex: number,
+      prevValid: boolean,
+      hipPos: THREE.Vector3,
+      ikOut: LimitedTwoBoneIKResult,
+      ankleAngles: AnkleAngles,
+      footRotY: number,
+      allowWideY: boolean,
+      prevBootQ: THREE.Quaternion,
+      prevBootValid: boolean,
+      isPinned: boolean
+    ): [number, boolean, boolean] => {
+      const canSlew = dt > 0 && !contactResetJustHappened && prevValid && (!isPinned || poseChangedThisFrame);
+      if (canSlew) {
+        const maxStep = MAX_LEG_SLEW_RAD_S * dt;
+        const dotT = clamp(Math.abs(prevThighQ.dot(thighObj.quaternion)), 0, 1);
+        const angT = 2 * Math.acos(dotT);
+        if (angT > maxStep && angT > 1e-6) {
+          tmpQuatSlew.copy(thighObj.quaternion);
+          if (prevThighQ.dot(tmpQuatSlew) < 0) {
+            tmpQuatSlew.set(-tmpQuatSlew.x, -tmpQuatSlew.y, -tmpQuatSlew.z, -tmpQuatSlew.w);
+          }
+          thighObj.quaternion.copy(prevThighQ).slerp(tmpQuatSlew, maxStep / angT);
+        }
+        // Derive clamped knee hinge flexion in thigh plane so zero hyperextension & exact bone lengths hold
+        const targetFlex = clamp(ikOut.midFlexionRad, 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
+        const clampedFlex = clamp(targetFlex, prevKneeFlex - maxStep, prevKneeFlex + maxStep);
+        tmpQuatKneeRel.setFromAxisAngle(UNIT_X, -clampedFlex);
+        shinObj.quaternion.multiplyQuaternions(thighObj.quaternion, tmpQuatKneeRel);
+        // Re-check shin world-in-pelvis angular delta too
+        const dotS = clamp(Math.abs(prevShinQ.dot(shinObj.quaternion)), 0, 1);
+        const angS = 2 * Math.acos(dotS);
+        if (angS > maxStep && angS > 1e-6) {
+          tmpQuatSlew.copy(shinObj.quaternion);
+          if (prevShinQ.dot(tmpQuatSlew) < 0) {
+            tmpQuatSlew.set(-tmpQuatSlew.x, -tmpQuatSlew.y, -tmpQuatSlew.z, -tmpQuatSlew.w);
+          }
+          shinObj.quaternion.copy(prevShinQ).slerp(tmpQuatSlew, maxStep / angS);
+        }
+        // Reconstruct knee and boot positions strictly via FK from THIGH_LEN / SHIN_LEN
+        thighObj.position.copy(hipPos);
+        tmpLegDir.copy(tmpVecUnitDown).applyQuaternion(thighObj.quaternion).normalize();
+        kneeObj.position.set(
+          hipPos.x + tmpLegDir.x * THIGH_LEN,
+          hipPos.y + tmpLegDir.y * THIGH_LEN,
+          hipPos.z + tmpLegDir.z * THIGH_LEN
+        );
+        shinObj.position.copy(kneeObj.position);
+        const curThighX = tmpLegDir.x;
+        const curThighY = tmpLegDir.y;
+        const curThighZ = tmpLegDir.z;
+        tmpLegDir.copy(tmpVecUnitDown).applyQuaternion(shinObj.quaternion).normalize();
+        ikOut.midPos.x = kneeObj.position.x;
+        ikOut.midPos.y = kneeObj.position.y;
+        ikOut.midPos.z = kneeObj.position.z;
+        ikOut.endPos.x = kneeObj.position.x + tmpLegDir.x * SHIN_LEN;
+        ikOut.endPos.y = kneeObj.position.y + tmpLegDir.y * SHIN_LEN;
+        ikOut.endPos.z = kneeObj.position.z + tmpLegDir.z * SHIN_LEN;
+        ikOut.midFlexionRad = clamp(
+          Math.acos(clamp(curThighX * tmpLegDir.x + curThighY * tmpLegDir.y + curThighZ * tmpLegDir.z, -1, 1)),
+          0,
+          ANATOMICAL_ROM_RAD.kneeFlexMax
+        );
+        kneeObj.quaternion.copy(thighObj.quaternion);
+      }
+      prevThighQ.copy(thighObj.quaternion);
+      prevShinQ.copy(shinObj.quaternion);
+
+      bootObj.position.set(ikOut.endPos.x, ikOut.endPos.y, ikOut.endPos.z);
+      const yawVal = allowWideY ? footRotY : ankleAngles.yawRad;
+      tmpEuler.set(ankleAngles.pitchRad, yawVal, ankleAngles.rollRad, 'YXZ');
+      tmpQuatTargetH.setFromEuler(tmpEuler);
+      if (dt > 0 && !contactResetJustHappened && prevBootValid && !isPinned) {
+        const maxStep = MAX_LEG_SLEW_RAD_S * dt;
+        const dotB = clamp(Math.abs(prevBootQ.dot(tmpQuatTargetH)), 0, 1);
+        const angB = 2 * Math.acos(dotB);
+        if (angB > maxStep && angB > 1e-6) {
+          if (prevBootQ.dot(tmpQuatTargetH) < 0) {
+            tmpQuatTargetH.set(-tmpQuatTargetH.x, -tmpQuatTargetH.y, -tmpQuatTargetH.z, -tmpQuatTargetH.w);
+          }
+          tmpQuatTargetH.copy(prevBootQ).slerp(tmpQuatTargetH, maxStep / angB);
+          // Re-clamp Euler ankle ROM after slerp
+          tmpEuler.setFromQuaternion(tmpQuatTargetH, 'YXZ');
+          sFootGroundL.x = tmpEuler.x;
+          ankleAngles.pitchRad = tmpEuler.x;
+          ankleAngles.rollRad = tmpEuler.z;
+          ankleAngles.yawRad = allowWideY ? tmpEuler.y : clamp(tmpEuler.y, -ANATOMICAL_ROM_RAD.ankleYawMax, ANATOMICAL_ROM_RAD.ankleYawMax);
+          if (!allowWideY) clampAnkleAngles(ankleAngles, ankleAngles, side);
+          tmpEuler.set(ankleAngles.pitchRad, allowWideY ? tmpEuler.y : ankleAngles.yawRad, ankleAngles.rollRad, 'YXZ');
+          tmpQuatTargetH.setFromEuler(tmpEuler);
+        }
+      }
+      bootObj.quaternion.copy(tmpQuatTargetH);
+      bootObj.rotation.order = 'YXZ';
+      bootObj.rotation.setFromQuaternion(tmpQuatTargetH, 'YXZ');
+      prevBootQ.copy(tmpQuatTargetH);
+      return [ikOut.midFlexionRad, true, true];
+    };
+
     // Limited pole-stabilized 2-bone IK for legs (strict 0..145 deg knee ROM, zero hyperextension)
     applySolvedTwoBone(
       ikOutLegL,
@@ -3667,7 +3820,46 @@ export function createPilot3DModel(
       false
     );
 
-    // Pin boot origins strictly to solved ankle endpoints (0.000 m bone error) + rate-limited MTP toe hinges (<= 16 rad/s)
+    [prevKneeFlexL, prevLegSlewValidL, prevBootQuatValidL] = applyLegSlewAndPin(
+      -1,
+      leftLeg.thighGroup,
+      leftLeg.kneeGroup,
+      leftLeg.shinGroup,
+      leftLeg.bootGroup,
+      prevThighQL,
+      prevShinQL,
+      prevKneeFlexL,
+      prevLegSlewValidL,
+      tmpHipL,
+      ikOutLegL,
+      sAnkleAnglesL,
+      currentPose.leftFootRot.y,
+      allowWideYaw,
+      prevBootQL,
+      prevBootQuatValidL,
+      pinFootL.isPinned
+    );
+    [prevKneeFlexR, prevLegSlewValidR, prevBootQuatValidR] = applyLegSlewAndPin(
+      1,
+      rightLeg.thighGroup,
+      rightLeg.kneeGroup,
+      rightLeg.shinGroup,
+      rightLeg.bootGroup,
+      prevThighQR,
+      prevShinQR,
+      prevKneeFlexR,
+      prevLegSlewValidR,
+      tmpHipR,
+      ikOutLegR,
+      sAnkleAnglesR,
+      currentPose.rightFootRot.y,
+      allowWideYaw,
+      prevBootQR,
+      prevBootQuatValidR,
+      pinFootR.isPinned
+    );
+
+    // Rate-limited MTP toe hinges (<= 16 rad/s)
     let leftToeExt = toeRollActiveL
       ? clamp(toeExtTargetL, 0, Math.PI / 3)
       : isGroundGait && sAnkleAnglesL.pitchRad < 0
@@ -3679,13 +3871,6 @@ export function createPilot3DModel(
     }
     prevToeExtL = leftToeExt;
     prevToeExtValidL = true;
-    leftLeg.bootGroup.position.set(ikOutLegL.endPos.x, ikOutLegL.endPos.y, ikOutLegL.endPos.z);
-    leftLeg.bootGroup.rotation.order = 'YXZ';
-    leftLeg.bootGroup.rotation.set(
-      sAnkleAnglesL.pitchRad,
-      allowWideYaw ? currentPose.leftFootRot.y : sAnkleAnglesL.yawRad,
-      sAnkleAnglesL.rollRad
-    );
     leftLeg.toePivot.rotation.set(leftToeExt, 0, 0);
 
     let rightToeExt = toeRollActiveR
@@ -3699,13 +3884,6 @@ export function createPilot3DModel(
     }
     prevToeExtR = rightToeExt;
     prevToeExtValidR = true;
-    rightLeg.bootGroup.position.set(ikOutLegR.endPos.x, ikOutLegR.endPos.y, ikOutLegR.endPos.z);
-    rightLeg.bootGroup.rotation.order = 'YXZ';
-    rightLeg.bootGroup.rotation.set(
-      sAnkleAnglesR.pitchRad,
-      allowWideYaw ? currentPose.rightFootRot.y : sAnkleAnglesR.yawRad,
-      sAnkleAnglesR.rollRad
-    );
     rightLeg.toePivot.rotation.set(rightToeExt, 0, 0);
 
     // Resolve hand contact pins, Journeyman tool aiming, & windsurf boom targets in final spinePivot frame
@@ -3892,38 +4070,175 @@ export function createPilot3DModel(
       true
     );
 
+    const applyArmSlew = (
+      upperObj: THREE.Group,
+      elbowObj: THREE.Group,
+      foreObj: THREE.Group,
+      prevUpperQ: THREE.Quaternion,
+      prevForeQ: THREE.Quaternion,
+      prevFlex: number,
+      prevValid: boolean,
+      shoulderPos: THREE.Vector3,
+      ikOut: LimitedTwoBoneIKResult,
+      allowSlew: boolean
+    ): [number, boolean] => {
+      if (allowSlew && dt > 0 && !contactResetJustHappened && prevValid) {
+        const maxStep = MAX_LEG_SLEW_RAD_S * dt;
+        const dotU = clamp(Math.abs(prevUpperQ.dot(upperObj.quaternion)), 0, 1);
+        const angU = 2 * Math.acos(dotU);
+        if (angU > maxStep && angU > 1e-6) {
+          tmpQuatSlew.copy(upperObj.quaternion);
+          if (prevUpperQ.dot(tmpQuatSlew) < 0) {
+            tmpQuatSlew.set(-tmpQuatSlew.x, -tmpQuatSlew.y, -tmpQuatSlew.z, -tmpQuatSlew.w);
+          }
+          upperObj.quaternion.copy(prevUpperQ).slerp(tmpQuatSlew, maxStep / angU);
+        }
+        // Elbow bends +Z (padFacesBack=true -> lower swings forward toward -Z -> +flexion around +X)
+        const targetFlex = clamp(ikOut.midFlexionRad, 0, ANATOMICAL_ROM_RAD.elbowFlexMax);
+        const clampedFlex = clamp(targetFlex, prevFlex - maxStep, prevFlex + maxStep);
+        tmpQuatKneeRel.setFromAxisAngle(UNIT_X, clampedFlex);
+        foreObj.quaternion.multiplyQuaternions(upperObj.quaternion, tmpQuatKneeRel);
+        const dotF = clamp(Math.abs(prevForeQ.dot(foreObj.quaternion)), 0, 1);
+        const angF = 2 * Math.acos(dotF);
+        if (angF > maxStep && angF > 1e-6) {
+          tmpQuatSlew.copy(foreObj.quaternion);
+          if (prevForeQ.dot(tmpQuatSlew) < 0) {
+            tmpQuatSlew.set(-tmpQuatSlew.x, -tmpQuatSlew.y, -tmpQuatSlew.z, -tmpQuatSlew.w);
+          }
+          foreObj.quaternion.copy(prevForeQ).slerp(tmpQuatSlew, maxStep / angF);
+        }
+        upperObj.position.copy(shoulderPos);
+        tmpLegDir.copy(tmpVecUnitDown).applyQuaternion(upperObj.quaternion).normalize();
+        const ux = tmpLegDir.x, uy = tmpLegDir.y, uz = tmpLegDir.z;
+        elbowObj.position.set(
+          shoulderPos.x + ux * UPPER_ARM_LEN,
+          shoulderPos.y + uy * UPPER_ARM_LEN,
+          shoulderPos.z + uz * UPPER_ARM_LEN
+        );
+        foreObj.position.copy(elbowObj.position);
+        elbowObj.quaternion.copy(upperObj.quaternion);
+        tmpLegDir.copy(tmpVecUnitDown).applyQuaternion(foreObj.quaternion).normalize();
+        ikOut.midPos.x = elbowObj.position.x;
+        ikOut.midPos.y = elbowObj.position.y;
+        ikOut.midPos.z = elbowObj.position.z;
+        ikOut.endPos.x = elbowObj.position.x + tmpLegDir.x * FORE_ARM_LEN;
+        ikOut.endPos.y = elbowObj.position.y + tmpLegDir.y * FORE_ARM_LEN;
+        ikOut.endPos.z = elbowObj.position.z + tmpLegDir.z * FORE_ARM_LEN;
+        ikOut.midFlexionRad = clamp(
+          Math.acos(clamp(ux * tmpLegDir.x + uy * tmpLegDir.y + uz * tmpLegDir.z, -1, 1)),
+          0,
+          ANATOMICAL_ROM_RAD.elbowFlexMax
+        );
+      }
+      prevUpperQ.copy(upperObj.quaternion);
+      prevForeQ.copy(foreObj.quaternion);
+      return [ikOut.midFlexionRad, true];
+    };
+
+    [prevElbowFlexL, prevArmSlewValidL] = applyArmSlew(
+      leftArm.upperGroup, leftArm.elbowGroup, leftArm.foreGroup,
+      prevArmUpperQL, prevArmForeQL, prevElbowFlexL, prevArmSlewValidL,
+      tmpShL, ikOutArmL, !pinHandActiveL && !applyBoomTargets
+    );
+    [prevElbowFlexR, prevArmSlewValidR] = applyArmSlew(
+      rightArm.upperGroup, rightArm.elbowGroup, rightArm.foreGroup,
+      prevArmUpperQR, prevArmForeQR, prevElbowFlexR, prevArmSlewValidR,
+      tmpShR, ikOutArmR, !pinHandActiveR && !applyBoomTargets
+    );
+
+    const clampWristSwingTwist = (foreQ: THREE.Quaternion, targetWorldQ: THREE.Quaternion): void => {
+      tmpQuatForeInv.copy(foreQ).invert();
+      tmpQuatWristRel.multiplyQuaternions(tmpQuatForeInv, targetWorldQ);
+      // Canonicalize to shortest hemisphere (w >= 0) before swing-twist split
+      if (tmpQuatWristRel.w < 0) {
+        tmpQuatWristRel.set(-tmpQuatWristRel.x, -tmpQuatWristRel.y, -tmpQuatWristRel.z, -tmpQuatWristRel.w);
+      }
+      // Forearm bone axis is local +Y (orientSegment sets ikUpAxis = elbow - hand -> +Y).
+      const tyRaw = tmpQuatWristRel.y;
+      const twRaw = tmpQuatWristRel.w;
+      const twistLenSq = tyRaw * tyRaw + twRaw * twRaw;
+      if (twistLenSq > 1e-12) {
+        const invTwist = 1 / Math.sqrt(twistLenSq);
+        let ty = tyRaw * invTwist;
+        let tw = twRaw * invTwist;
+        if (tw < 0) { ty = -ty; tw = -tw; }
+        const twistAngle = 2 * Math.atan2(ty, tw);
+        const clampedTwist = clamp(twistAngle, -ANATOMICAL_ROM_RAD.wristTwistMax, ANATOMICAL_ROM_RAD.wristTwistMax);
+        const hT = clampedTwist * 0.5;
+        tmpQuatTwist.set(0, Math.sin(hT), 0, Math.cos(hT));
+      } else {
+        tmpQuatTwist.set(0, 0, 0, 1);
+      }
+      // Extract residual XZ swing in forearm frame: qRel = qTwist * qSwing
+      tmpQuatTwistInv.set(0, -tmpQuatTwist.y, 0, tmpQuatTwist.w);
+      tmpQuatSwing.multiplyQuaternions(tmpQuatTwistInv, tmpQuatWristRel);
+      if (tmpQuatSwing.w < 0) {
+        tmpQuatSwing.set(-tmpQuatSwing.x, -tmpQuatSwing.y, -tmpQuatSwing.z, -tmpQuatSwing.w);
+      }
+      const sLen = Math.hypot(tmpQuatSwing.x, tmpQuatSwing.z);
+      if (sLen > 1e-8) {
+        const swingAngle = 2 * Math.atan2(sLen, tmpQuatSwing.w);
+        const invS = 1 / sLen;
+        const rx = clamp(swingAngle * tmpQuatSwing.x * invS, -ANATOMICAL_ROM_RAD.wristExtMax, ANATOMICAL_ROM_RAD.wristFlexMax);
+        const rz = clamp(swingAngle * tmpQuatSwing.z * invS, -ANATOMICAL_ROM_RAD.wristDeviationMax, ANATOMICAL_ROM_RAD.wristDeviationMax);
+        const cLen = Math.hypot(rx, rz);
+        if (cLen > 1e-8) {
+          const halfC = cLen * 0.5;
+          const sinH = Math.sin(halfC) / cLen;
+          tmpQuatSwing.set(rx * sinH, 0, rz * sinH, Math.cos(halfC));
+        } else {
+          tmpQuatSwing.set(0, 0, 0, 1);
+        }
+      } else {
+        tmpQuatSwing.set(0, 0, 0, 1);
+      }
+      tmpQuatWristRel.multiplyQuaternions(tmpQuatTwist, tmpQuatSwing);
+      targetWorldQ.multiplyQuaternions(foreQ, tmpQuatWristRel);
+      if (targetWorldQ.w < 0) {
+        targetWorldQ.set(-targetWorldQ.x, -targetWorldQ.y, -targetWorldQ.z, -targetWorldQ.w);
+      }
+    };
+
     const applyClampedWrist = (
       handGroup: THREE.Group,
       foreGroup: THREE.Group,
       handPos: IkVec3,
       handRot: THREE.Vector3,
-      sWrist: WristAngles
-    ): void => {
+      prevHandQ: THREE.Quaternion,
+      prevValid: boolean
+    ): boolean => {
       handGroup.position.set(handPos.x, handPos.y, handPos.z);
       tmpEuler.set(handRot.x, handRot.y, handRot.z, 'YXZ');
-      tmpQuatWristRel.setFromEuler(tmpEuler);
-      tmpQuatForeInv.copy(foreGroup.quaternion).invert();
-      tmpQuatWristRel.premultiply(tmpQuatForeInv);
-      tmpEuler.setFromQuaternion(tmpQuatWristRel, 'YXZ');
-      sWrist.flexionRad = tmpEuler.x;
-      sWrist.twistRad = tmpEuler.y;
-      sWrist.deviationRad = tmpEuler.z;
-      if (clampWristAngles(sWrist, sWrist)) {
-        tmpEuler.set(sWrist.flexionRad, sWrist.twistRad, sWrist.deviationRad, 'YXZ');
-        tmpQuatWristRel.setFromEuler(tmpEuler);
-        handGroup.quaternion.multiplyQuaternions(foreGroup.quaternion, tmpQuatWristRel);
-      } else {
-        handGroup.rotation.order = 'YXZ';
-        handGroup.rotation.set(handRot.x, handRot.y, handRot.z);
+      tmpQuatTargetH.setFromEuler(tmpEuler);
+      clampWristSwingTwist(foreGroup.quaternion, tmpQuatTargetH);
+
+      // Per-frame slerp angular velocity limiter (<= 18.0 rad/s, bypassed on dt <= 0 / first frame / reset)
+      if (dt > 0 && !contactResetJustHappened && prevValid) {
+        const maxStep = MAX_WRIST_SLEW_RAD_S * dt;
+        const dotH = clamp(Math.abs(prevHandQ.dot(tmpQuatTargetH)), 0, 1);
+        const angH = 2 * Math.acos(dotH);
+        if (angH > maxStep && angH > 1e-6) {
+          if (prevHandQ.dot(tmpQuatTargetH) < 0) {
+            tmpQuatTargetH.set(-tmpQuatTargetH.x, -tmpQuatTargetH.y, -tmpQuatTargetH.z, -tmpQuatTargetH.w);
+          }
+          tmpQuatTargetH.copy(prevHandQ).slerp(tmpQuatTargetH, maxStep / angH);
+          // Re-clamp against live forearm ROM so slerp lag never violates wrist limits
+          clampWristSwingTwist(foreGroup.quaternion, tmpQuatTargetH);
+        }
       }
+      handGroup.quaternion.copy(tmpQuatTargetH);
+      handGroup.rotation.order = 'YXZ';
+      handGroup.rotation.setFromQuaternion(tmpQuatTargetH, 'YXZ');
+      prevHandQ.copy(tmpQuatTargetH);
+      return true;
     };
 
-    applyClampedWrist(leftArm.handGroup, leftArm.foreGroup, ikOutArmL.endPos, currentPose.leftHandRot, sWristAnglesL);
+    prevHandValidL = applyClampedWrist(leftArm.handGroup, leftArm.foreGroup, ikOutArmL.endPos, currentPose.leftHandRot, tmpQuatPrevHandL, prevHandValidL);
     leftArm.fingerBlockPivot.rotation.x = currentPose.fingerCurlL * 1.15;
     leftArm.indexFingerPivot.rotation.x = currentPose.indexCurlL * 1.15;
     leftArm.thumbPivot.rotation.x = 0.2 + currentPose.fingerCurlL * 0.45;
 
-    applyClampedWrist(rightArm.handGroup, rightArm.foreGroup, ikOutArmR.endPos, currentPose.rightHandRot, sWristAnglesR);
+    prevHandValidR = applyClampedWrist(rightArm.handGroup, rightArm.foreGroup, ikOutArmR.endPos, currentPose.rightHandRot, tmpQuatPrevHandR, prevHandValidR);
     rightArm.fingerBlockPivot.rotation.x = currentPose.fingerCurlR * 1.15;
     rightArm.indexFingerPivot.rotation.x = currentPose.indexCurlR * 1.15;
     rightArm.thumbPivot.rotation.x = 0.2 + currentPose.fingerCurlR * 0.45;
@@ -3934,7 +4249,8 @@ export function createPilot3DModel(
     n: number,
     vertStart: number,
     baseWidth: number,
-    tipWidth: number
+    tipWidth: number,
+    flankBroadside = false
   ): void {
     let vCursor = vertStart;
     let sx = -1, sy = 0, sz = 0;
@@ -3957,9 +4273,21 @@ export function createPilot3DModel(
       }
 
       if (i === 0) {
-        // Project broadside shoulder axis (-X) orthogonal to root tangent so ribbons
-        // stay broadside hanging down (0,-1,0) AND streaming back (0,0,+1) without +Z snap
-        if (Math.abs(tx) < 0.92) {
+        if (flankBroadside) {
+          // Orient scarf broadside flat along the +X shoulder flank (sx === 0)
+          // so root ribbon edges never stab inward into the backpack AABB even at 35 m/s crosswind.
+          if (Math.abs(tx) < 0.92) {
+            sx = 0;
+            sy = tz;
+            sz = -ty;
+          } else {
+            sx = 0;
+            sy = 1;
+            sz = 0;
+          }
+        } else if (Math.abs(tx) < 0.92) {
+          // Project broadside shoulder axis (-X) orthogonal to root tangent so front straps
+          // stay broadside hanging down (0,-1,0) AND streaming back (0,0,+1) without +Z snap
           sx = -1 + tx * tx;
           sy = tx * ty;
           sz = tx * tz;
@@ -4118,17 +4446,41 @@ export function createPilot3DModel(
     for (let i = 0; i <= SCARF_SEGMENTS; i++) {
       const cOff = i * 3;
       sampleChainCatmullRom(scarfChain.positions, scarfChain.nodeCount, i / SCARF_SEGMENTS, scarfCenters, cOff);
-      pushPointOutOfAABB(
-        scarfCenters[cOff],
-        scarfCenters[cOff + 1],
-        scarfCenters[cOff + 2],
-        DEFAULT_PILOT_BACKPACK_AABB,
-        0.038,
-        scarfCenters,
-        cOff
-      );
+      if (i > 0) {
+        const scarfMargin = (i / SCARF_SEGMENTS) * 0.026;
+        pushPointOutOfAABB(
+          scarfCenters[cOff],
+          scarfCenters[cOff + 1],
+          scarfCenters[cOff + 2],
+          DEFAULT_PILOT_BACKPACK_AABB,
+          scarfMargin,
+          scarfCenters,
+          cOff
+        );
+      }
     }
-    writeRibbonChain(scarfCenters, SCARF_SEGMENTS + 1, scarfVertStart, 0.048, 0.072);
+    writeRibbonChain(scarfCenters, SCARF_SEGMENTS + 1, scarfVertStart, 0.048, 0.072, true);
+    // Guarantee zero ribbon-edge penetration on downstream vertices while keeping root i=0 untouched
+    for (let vIdx = scarfVertStart; vIdx < scarfVertStart + scarfTriCount * 3; vIdx++) {
+      if (vIdx === scarfVertStart || vIdx === scarfVertStart + 2 || vIdx === scarfVertStart + 3) continue;
+      const pOff = vIdx * 3;
+      const px = secPositions[pOff];
+      const py = secPositions[pOff + 1];
+      const pz = secPositions[pOff + 2];
+      if (
+        px > DEFAULT_PILOT_BACKPACK_AABB.min.x - 0.002 &&
+        px < DEFAULT_PILOT_BACKPACK_AABB.max.x + 0.002 &&
+        py > DEFAULT_PILOT_BACKPACK_AABB.min.y - 0.002 &&
+        py < DEFAULT_PILOT_BACKPACK_AABB.max.y + 0.002 &&
+        pz > DEFAULT_PILOT_BACKPACK_AABB.min.z - 0.002 &&
+        pz < DEFAULT_PILOT_BACKPACK_AABB.max.z + 0.002
+      ) {
+        pushPointOutOfAABB(px, py, pz, DEFAULT_PILOT_BACKPACK_AABB, 0.002, scarfCenters, 0);
+        secPositions[pOff] = scarfCenters[0];
+        secPositions[pOff + 1] = scarfCenters[1];
+        secPositions[pOff + 2] = scarfCenters[2];
+      }
+    }
     writeRibbonChain(secondaryState.strapL.positions, secondaryState.strapL.nodeCount, strapLVertStart, 0.036, 0.026);
     writeRibbonChain(secondaryState.strapR.positions, secondaryState.strapR.nodeCount, strapRVertStart, 0.036, 0.026);
     secPosAttr.needsUpdate = true;
@@ -4345,6 +4697,15 @@ export function createPilot3DModel(
     prevToeExtValidL = false;
     prevToeExtValidR = false;
     prevPelvisY = NOMINAL_PELVIS_Y;
+    prevHandValidL = false;
+    prevHandValidR = false;
+    prevLegSlewValidL = false;
+    prevLegSlewValidR = false;
+    prevArmSlewValidL = false;
+    prevArmSlewValidR = false;
+    prevBootQuatValidL = false;
+    prevBootQuatValidR = false;
+    contactResetJustHappened = true;
   }
 
   function setFirstPersonMode(enabled: boolean): void {
@@ -4546,7 +4907,18 @@ export function createPilot3DModel(
             ? -24.0
             : -9.0;
       const alpha = 1 - Math.exp(blendRate * safeDt);
+      const prevHeadX = currentPose.headRot.x;
+      const prevHeadY = currentPose.headRot.y;
+      const prevHeadZ = currentPose.headRot.z;
       blendPoseState(currentPose, targetPose, alpha);
+      if (pose === 'sliding') {
+        const headAlpha = 1 - Math.exp(-30.0 * safeDt);
+        currentPose.headRot.set(
+          lerp(prevHeadX, targetPose.headRot.x, headAlpha),
+          lerp(prevHeadY, targetPose.headRot.y, headAlpha),
+          lerp(prevHeadZ, targetPose.headRot.z, headAlpha)
+        );
+      }
       if (isCyclicGaitPose(pose)) {
         const footAlpha = pose === prevPoseKind ? 1.0 : 1 - Math.exp(-32.0 * safeDt);
         lerpVec3(currentPose.leftFootPos, targetPose.leftFootPos, footAlpha);
@@ -4554,11 +4926,13 @@ export function createPilot3DModel(
       }
       currentComBobY = lerp(currentComBobY, targetComBobY, alpha);
     }
+    poseChangedThisFrame = prevPoseKind !== null && prevPoseKind !== pose;
     prevPoseKind = pose;
 
     // Contact-pinned feet/hands strictly overwrite AFTER global exp(-9*dt) blend!
     applyContactPinningAndSlope(pose, safeDt);
     applyPoseAndKinematics(pose, params, safeDt);
+    contactResetJustHappened = false;
     stepSecondary(safeDt, params, wasFirst);
 
     // Subtle breathing chest expansion + smooth continuous 1P lookdown recess (-22° -> -50°)

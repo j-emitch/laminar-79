@@ -527,6 +527,11 @@ export class WorldRenderer {
 
   private readonly planarReflection = new PlanarReflectionController();
   private planarPrevWeatherVis = false;
+  private planarPrevWorldInteractVis = false;
+  private planarPrevCloudStratum1Vis = false;
+  private planarPrevCloudStratum2Vis = false;
+  private planarPrevCockpitVis = false;
+  private aeroSurfaceWakeSuppressed = false;
   private planarRenderOpts: PlanarReflectionRenderInput | null = null;
   private planarOnBeforeRenderFn: ((reflCam: THREE.PerspectiveCamera) => void) | null = null;
   private planarOnAfterRenderFn: (() => void) | null = null;
@@ -2984,8 +2989,8 @@ export class WorldRenderer {
             `if (uReentryVeil > 0.001) {
       float wave = 0.5 + 0.5 * sin(vMirrorUv.x * 11.0 + uReentryTime * 9.0 + sin(vMirrorUv.y * 7.0 - uReentryTime * 5.0) * 1.4);
       vec3 veilCol = mix(vec3(0.62, 0.24, 0.09), vec3(0.69, 0.43, 0.18), wave * 0.65);
-      float veilMix = uReentryVeil * (0.28 + 0.16 * (1.0 - edgeMask) + 0.08 * wave);
-      col = mix(col, veilCol, clamp(veilMix, 0.0, 0.52));
+      float veilMix = uReentryVeil * (0.42 + 0.24 * (1.0 - edgeMask) + 0.12 * wave);
+      col = mix(col, veilCol, clamp(veilMix, 0.0, 0.78));
     }
     ${outputLine}`
           );
@@ -3440,6 +3445,29 @@ export class WorldRenderer {
       if (this.weatherParticlesHandle) {
         this.weatherParticlesHandle.mesh.visible = false;
       }
+      this.planarPrevWorldInteractVis = this.worldInteractionsVisual?.group
+        ? this.worldInteractionsVisual.group.visible
+        : false;
+      if (this.worldInteractionsVisual?.group) {
+        this.worldInteractionsVisual.group.visible = false;
+      }
+      const cloudStrata = this.cloudDeckHandle?.strataMeshes;
+      const stratum1 = cloudStrata?.[1];
+      const stratum2 = cloudStrata?.[2];
+      this.planarPrevCloudStratum1Vis = stratum1 ? stratum1.visible : false;
+      this.planarPrevCloudStratum2Vis = stratum2 ? stratum2.visible : false;
+      if (stratum1) {
+        stratum1.visible = false;
+      }
+      if (stratum2) {
+        stratum2.visible = false;
+      }
+      this.planarPrevCockpitVis = this.activeCockpit?.root
+        ? this.activeCockpit.root.visible
+        : false;
+      if (this.activeCockpit?.root) {
+        this.activeCockpit.root.visible = false;
+      }
       const outerMeshes = this.outerTerrainMeshes;
       if (outerMeshes.length > 0) {
         this.planarPrevOuterVisScratch.length = outerMeshes.length;
@@ -3457,6 +3485,19 @@ export class WorldRenderer {
         for (let i = 0; i < outerMeshes.length; i++) {
           outerMeshes[i].visible = this.planarPrevOuterVisScratch[i] ?? true;
         }
+      }
+      if (this.activeCockpit?.root) {
+        this.activeCockpit.root.visible = this.planarPrevCockpitVis;
+      }
+      const cloudStrata = this.cloudDeckHandle?.strataMeshes;
+      if (cloudStrata?.[1]) {
+        cloudStrata[1].visible = this.planarPrevCloudStratum1Vis;
+      }
+      if (cloudStrata?.[2]) {
+        cloudStrata[2].visible = this.planarPrevCloudStratum2Vis;
+      }
+      if (this.worldInteractionsVisual?.group) {
+        this.worldInteractionsVisual.group.visible = this.planarPrevWorldInteractVis;
       }
       if (this.weatherParticlesHandle) {
         this.weatherParticlesHandle.mesh.visible = this.planarPrevWeatherVis;
@@ -6056,6 +6097,9 @@ export class WorldRenderer {
 
     // Update embodied cockpit controls, canopy glass weather, CRT scope, 2-bone IK hands & 3D helmet visor only when visible
     if (this.cockpitVisible) {
+      this.activeCockpit.setVhfBlackoutActive?.(
+        spaceTel?.vhfBlackout ? Boolean(spaceTel.vhfBlackout.blackoutActive) : null
+      );
       this.activeCockpit.update(player, signals, dt, this.activeClimate);
       const moistureBurst = clamp(spaceTel?.cloudPunch?.canopyMoistureBurst ?? 0, 0, 1);
       if (this.activeCanopyUniforms && moistureBurst > 0.001) {
@@ -6216,6 +6260,7 @@ export class WorldRenderer {
       this.terrainHandle.update(signals.simTime, focusPos, focusAgl, this.extCamActive ? 0 : groundEffect);
     }
     if (this.waterHandle) {
+      const allowDownwashWake = vModeForFrame !== 'on_foot';
       if (this.extCamActive) {
         if (this.extFocusExplicit) {
           const exPos = this.extFocusExplicitPos;
@@ -6227,15 +6272,33 @@ export class WorldRenderer {
             (waterY > -900 && simExt.terrain
               ? simExt.terrain.heightAt(exPos.x, exPos.z) < waterY - 0.05
               : focusOverWater);
-          this.waterHandle.update(signals.simTime, exPos, this.extFocusExplicitVel, exAgl, exOverWater);
+          this.waterHandle.update(
+            signals.simTime,
+            exPos,
+            this.extFocusExplicitVel,
+            exAgl,
+            allowDownwashWake && exOverWater
+          );
         } else {
           if (vModeForFrame === 'hoverboard' && typeof sim.getHoverboardState === 'function') {
             const hb = sim.getHoverboardState();
-            this.waterHandle.update(signals.simTime, hb.pos, hb.vel, hb.hoverHeightM, hb.isOverWater);
+            this.waterHandle.update(
+              signals.simTime,
+              hb.pos,
+              hb.vel,
+              hb.hoverHeightM,
+              allowDownwashWake && hb.isOverWater
+            );
           } else if (vModeForFrame === 'windsurf' && typeof sim.getWindsurfState === 'function') {
             const ws = sim.getWindsurfState();
             const wsAgl = ws.foiling ? ws.foilHeightM : (ws.clearanceM ?? ws.foilHeightM);
-            this.waterHandle.update(signals.simTime, ws.pos, ws.vel, wsAgl, ws.isOverWater);
+            this.waterHandle.update(
+              signals.simTime,
+              ws.pos,
+              ws.vel,
+              wsAgl,
+              allowDownwashWake && ws.isOverWater
+            );
           } else {
             if (this.hasPrevExtLookAt && safeDt > 1e-4) {
               const invDt = 1 / safeDt;
@@ -6266,12 +6329,18 @@ export class WorldRenderer {
               this.extCamLookAt,
               this.extFocusVelScratch,
               lookAgl,
-              lookOverWater
+              allowDownwashWake && lookOverWater
             );
           }
         }
       } else {
-        this.waterHandle.update(signals.simTime, pPos, player.vel, playerAgl, overWater);
+        this.waterHandle.update(
+          signals.simTime,
+          pPos,
+          player.vel,
+          playerAgl,
+          allowDownwashWake && overWater
+        );
       }
       const immersed = player.flight?.medium !== 'air' && overWater;
       const chorus = player.flight?.chorus;
@@ -7107,10 +7176,29 @@ export class WorldRenderer {
 
     // 8. Update Dewpoint Wing/LEX Vapor Cones, Tip Ribbons & Ground-Effect Downwash Surface Wakes
     this.updateWingtipCondensation(player, pPos, pQuat, dt, signals.simTime);
+    const inAircraftAeroMode = vModeForFrame === 'aircraft';
+    if (!inAircraftAeroMode) {
+      if (!this.aeroSurfaceWakeSuppressed) {
+        this.aeroSurfaceWakeSuppressed = true;
+        if (typeof this.aeroVisuals.reset === 'function') {
+          this.aeroVisuals.reset();
+        }
+      }
+      if (this.aeroVisuals.surfaceWakeGroup) {
+        this.aeroVisuals.surfaceWakeGroup.visible = false;
+      }
+    } else if (this.aeroSurfaceWakeSuppressed) {
+      this.aeroSurfaceWakeSuppressed = false;
+      if (this.aeroVisuals.surfaceWakeGroup) {
+        this.aeroVisuals.surfaceWakeGroup.visible = true;
+      }
+    }
     const wakeGroundY = simExt.terrain
       ? simExt.terrain.heightAt(pPos.x, pPos.z)
       : pPos.y - (player.aero.agl ?? 200);
-    const wakeSurfaceY = Math.max(wakeGroundY, waterY > -900 ? waterY : -9999);
+    const wakeSurfaceY = inAircraftAeroMode
+      ? Math.max(wakeGroundY, waterY > -900 ? waterY : -9999)
+      : Number.NaN;
     this.aeroVisualHints.timingGrade = timingGrade;
     this.aeroVisualHints.reentryHeatFactor = player.aero.reentryHeatFactor;
     this.aeroVisualHints.worldVolcanicFactor = player.aero.worldVolcanicFactor;
@@ -7124,7 +7212,7 @@ export class WorldRenderer {
       this.sunLight.color,
       dt,
       this.aeroVisualHints,
-      spaceTel?.maxQ?.condensationCollar ?? 0
+      inAircraftAeroMode ? (spaceTel?.maxQ?.condensationCollar ?? 0) : 0
     );
 
     // 9. Update Biot-Savart Twisted Neon Wake Vortices & Crow Rings
@@ -7252,11 +7340,11 @@ export class WorldRenderer {
       this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
     }
     if (this.mirrorPlasmaUniforms) {
-      this.mirrorPlasmaUniforms.uReentryVeil.value = smoothstep(0.45, 0.85, reentryHeat);
+      this.mirrorPlasmaUniforms.uReentryVeil.value = smoothstep(0.32, 0.78, reentryHeat);
       this.mirrorPlasmaUniforms.uReentryTime.value = signals.simTime;
     }
     let ranMirrorThisFrame = false;
-    if (this.cockpitVisible && reentryHeat <= 0.35 && mirrorCadenceUnblocked && mirrorDue) {
+    if (this.cockpitVisible && reentryHeat <= 0.42 && mirrorCadenceUnblocked && mirrorDue) {
       const fov = player.flight?.chorus ? 46 : 58;
       if (this.mirrorCamera.fov !== fov) {
         this.mirrorCamera.fov = fov;

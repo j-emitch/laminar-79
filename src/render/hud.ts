@@ -184,6 +184,41 @@ function resolveCloudPunchLabel(
   }
 }
 
+/**
+ * Shared reentry corridor gate for `#hud-corridor-badge` and `#hud-orbital-pill`.
+ * Strictly returns false in cold vacuum (`karmanFraction >= 1.02 && reentryHeat <= 0.05`)
+ * so `OPTIMAL` / `STEEP` / `SHALLOW` never leak above the Kármán line.
+ */
+export function isInReentryCorridorRegime(
+  karmanFraction: number,
+  reentryHeat: number,
+  reentryActive: boolean,
+  velY: number,
+  speed: number
+): boolean {
+  const safeKarman = Number.isFinite(karmanFraction) ? karmanFraction : 0;
+  const safeHeat = Number.isFinite(reentryHeat) ? clamp(reentryHeat, 0, 1) : 0;
+  const safeVelY = Number.isFinite(velY) ? velY : 0;
+  const safeSpeed = Number.isFinite(speed) ? Math.max(0, speed) : 0;
+  if (safeKarman >= 1.02 && safeHeat <= 0.05) {
+    return false;
+  }
+  return (
+    safeHeat > 0.05 ||
+    Boolean(reentryActive) ||
+    (safeVelY < -4 && safeKarman >= 0.48 && safeKarman < 1.02 && safeSpeed >= 80)
+  );
+}
+
+function isTransientCameraToastText(text: string): boolean {
+  const trimmed = text.trimStart();
+  return (
+    trimmed.startsWith('CAMERA //') ||
+    trimmed.startsWith('JOURNEYMAN CAM //') ||
+    trimmed.startsWith('SPEEDER CAM //')
+  );
+}
+
 function formatWrongModeHint(
   raw: string | null | undefined,
   mode: VehicleMode = 'aircraft'
@@ -691,6 +726,7 @@ export class FlightHud {
   private hoverAvailable = false;
   private radioCaptionFromCockpit = false;
   private lastRadioText = '';
+  private lastRadioIsCameraToast = false;
   private readonly altitudeLabelEl: HTMLElement;
   private readonly supportEl: HTMLElement;
   private lastWet = false;
@@ -1567,6 +1603,25 @@ export class FlightHud {
     this.receiving = false;
     this.radioCaptionFromCockpit = false;
     this.lastRadioText = '';
+    this.lastRadioIsCameraToast = false;
+    if (this.radioTextEl.textContent !== '') {
+      this.radioTextEl.textContent = '';
+    }
+    this.radioEl.classList.remove('visible');
+  }
+
+  /**
+   * Immediately dismiss transient camera-mode toasts (`CAMERA //`, `JOURNEYMAN CAM //`,
+   * `SPEEDER CAM //`). Gameplay toasts (secrets, thin ice, VHF blackout, rival barks,
+   * requested reports) are strictly preserved.
+   */
+  public clearTransientCameraToast(): void {
+    if (!this.lastRadioIsCameraToast) return;
+    this.lastRadioIsCameraToast = false;
+    this.radio.clear();
+    this.receiving = false;
+    this.radioCaptionFromCockpit = false;
+    this.lastRadioText = '';
     if (this.radioTextEl.textContent !== '') {
       this.radioTextEl.textContent = '';
     }
@@ -1580,15 +1635,21 @@ export class FlightHud {
   public showRadioBark(text: string, durationSec = 5.2, squelch = true, source?: Readonly<FlightState>): void {
     if (source && !this.bearingSource && isTransmission(source.chorus, text)) {
       this.radioCaptionFromCockpit = true;
+      this.lastRadioIsCameraToast = false;
       this.radio.transmit(source, text, durationSec);
       return;
     }
+    const protectedActive = this.radio.requested || this.radio.transmitting;
     this.radioCaptionFromCockpit = false;
     this.radio.tune(instructorTemplate(text), durationSec, squelch);
+    if (!protectedActive) {
+      this.lastRadioIsCameraToast = isTransientCameraToastText(text);
+    }
   }
 
   public showRequestedReport(text: string, durationSec: number, squelch = true, source?: Readonly<FlightState>): void {
     this.radioCaptionFromCockpit = Boolean(source);
+    this.lastRadioIsCameraToast = false;
     this.radio.tune(text, durationSec, squelch, true, source);
   }
 
@@ -1611,8 +1672,9 @@ export class FlightHud {
         this.lastRadioText = text;
         this.radioTextEl.textContent = text;
       }
-    } else if (!caption && (this.lastRadioText !== '' || this.radioTextEl.textContent !== '')) {
+    } else if (!caption && (this.lastRadioText !== '' || this.radioTextEl.textContent !== '' || this.lastRadioIsCameraToast)) {
       this.lastRadioText = '';
+      this.lastRadioIsCameraToast = false;
       this.radioTextEl.textContent = '';
       this.radioCaptionFromCockpit = false;
     }
@@ -2667,13 +2729,13 @@ export class FlightHud {
 
     // 3. OPTIMAL / STEEP / SHALLOW reentry corridor indicator
     const safeHeat = Number.isFinite(reentryHeatFactor) ? clamp(reentryHeatFactor, 0, 1) : 0;
-    const safeSpeed = Number.isFinite(speed) ? Math.max(0, speed) : 0;
-    const inVacuumCold = karmanFraction >= 1.02 && safeHeat <= 0.05;
-    const inReentryRegime =
-      !inVacuumCold &&
-      (safeHeat > 0.05 ||
-        reentryActive ||
-        (velY < -4 && karmanFraction >= 0.48 && karmanFraction < 1.02 && safeSpeed >= 80));
+    const inReentryRegime = isInReentryCorridorRegime(
+      karmanFraction,
+      safeHeat,
+      reentryActive,
+      velY,
+      speed
+    );
     const showCorridor =
       inReentryRegime &&
       (entryCorridor === 'OPTIMAL' || entryCorridor === 'STEEP' || entryCorridor === 'SHALLOW');
@@ -3448,11 +3510,17 @@ export class FlightHud {
     const routeShownInMeta = Boolean(flight && route);
     const showTargetInOrbitalPill = Boolean(targetWorldLabel) && !routeShownInMeta;
     // Aircraft-only Space / Reentry HUD cues run FIRST so #hud-orbital-pill deduplicates MAX-Q / corridor on the same frame.
+    const spaceTel =
+      typeof sim.getSpaceDynamicsTelemetry === 'function'
+        ? sim.getSpaceDynamicsTelemetry()
+        : null;
+    const reentryActive = Boolean(
+      spaceTel &&
+        (spaceTel.reentryForces.dragSurgeAccel > 0.5 ||
+          spaceTel.reentryForces.skipLiftAccel > 0.5)
+    );
+    const playerSpeed = Math.hypot(player.vel.x, player.vel.y, player.vel.z);
     if (!this.spaceHudExternalOverride) {
-      const spaceTel =
-        typeof sim.getSpaceDynamicsTelemetry === 'function'
-          ? sim.getSpaceDynamicsTelemetry()
-          : null;
       const isChorusFlight = Boolean(flight?.chorus) || Boolean(spaceTel?.gatedByChorus);
       const currentMode: VehicleMode =
         typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
@@ -3471,18 +3539,14 @@ export class FlightHud {
         reentryHeat,
         player.vel.y,
         karmanFrac,
-        Boolean(
-          spaceTel &&
-            (spaceTel.reentryForces.dragSurgeAccel > 0.5 ||
-              spaceTel.reentryForces.skipLiftAccel > 0.5)
-        ),
+        reentryActive,
         Boolean(spaceTel?.vhfBlackout.blackoutActive),
         spaceTel?.cloudPunch.lastEvent ?? 'NONE',
         Boolean(spaceTel?.cloudPunch.punchedOutThisTick),
         Boolean(spaceTel?.cloudPunch.punchedInThisTick),
         spaceTel?.cloudPunch.whiteoutBloom ?? 0,
         spaceTel?.cloudPunch.breakoutImpulse ?? 0,
-        Math.hypot(player.vel.x, player.vel.y, player.vel.z)
+        playerSpeed
       );
     }
 
@@ -3506,7 +3570,13 @@ export class FlightHud {
     const showCorridor =
       Boolean(entryCorridor) &&
       !this.lastCorridorVis &&
-      (player.vel.y < -4 || reentryHeat > 0.06);
+      isInReentryCorridorRegime(
+        karmanFrac,
+        reentryHeat,
+        reentryActive,
+        player.vel.y,
+        playerSpeed
+      );
     const corrStr =
       showCorridor && entryCorridor
         ? baseStr
@@ -3758,6 +3828,9 @@ export class FlightHud {
       this.radio.clear();
       this.radioCaptionFromCockpit = false;
       this.lastRadioText = '';
+      this.lastRadioIsCameraToast = false;
+    } else if (!caption && this.lastRadioIsCameraToast) {
+      this.lastRadioIsCameraToast = false;
     }
     this.radioEl.classList.toggle('visible', !vhfBlocked && channel === 'radio');
     const showDirective = channel === 'directive' &&

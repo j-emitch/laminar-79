@@ -48,7 +48,7 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
   const volcanic = biome === 'obsidian_caldera';
   const polar = biome === 'aurora_fjord';
   const orion = biome === 'orion_ridge';
-  const blade = new THREE.ConeGeometry(.42, 1, 5, 5, true).translate(0, .5, 0);
+  const blade = new THREE.ConeGeometry(.16, 1, 4, 10, true).translate(0, .5, 0);
   const forest = new THREE.InstancedMesh(blade, optics.vegetation, 3600);
   const flow = new THREE.InstancedBufferAttribute(new Float32Array(forest.count * 4), 4);
   blade.setAttribute('flow', flow);
@@ -101,7 +101,8 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
       if (limit < 3) continue;
       node.position.set(px, root, pz);
       node.rotation.set(rng.signed() * .11, rng.next() * 6, j * .08);
-      node.scale.set(ocean ? 1.8 : volcanic ? 1.4 : 2.5, Math.min(height, limit) * (.65 + rng.next() * .35), 1);
+      const frondW = (ocean ? 0.65 : volcanic ? 0.55 : 0.58) + rng.next() * 0.28;
+      node.scale.set(frondW, Math.min(height, limit) * (.65 + rng.next() * .35), 0.72 + rng.next() * 0.23);
       const mean = currentAtTide(terrain.config.biome, node.position, 0);
       const high = currentAtTide(terrain.config.biome, node.position, 1);
       flow.setXYZW(count, mean.x, mean.z, high.x - mean.x, high.z - mean.z);

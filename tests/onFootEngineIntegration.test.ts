@@ -1598,7 +1598,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(engineSrc).not.toContain('as unknown as SecretClaimMode');
   });
 
-  it('defaults STEEP reentry test vy=-34, gates engine reentry at 95 m/s, holds unforced STEEP >= 6 frames without G-LOC, and keeps SHALLOW below STEEP', () => {
+  it('defaults STEEP reentry test vy=-58, gates engine reentry at 95 m/s, holds unforced STEEP >= 6 frames without G-LOC, and keeps SHALLOW below STEEP', () => {
     const rawKeys = createEmptyRawKeys();
     const alignPrograde = (sim: FluidSimEngine, vy: number, speed: number) => {
       const p = sim.getPlayer()!;
@@ -1616,7 +1616,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       p.controls._holdEngaged = false;
     };
 
-    // 1. applyReentryTestState default STEEP entry vy = -34
+    // 1. applyReentryTestState default STEEP entry vy = -58
     const testSim = createSimForWorld('calibration', true);
     testSim.applyReentryTestState({
       karmanFraction: 0.72,
@@ -1624,7 +1624,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       machNumber: 3.2,
       vhfBlackout: false,
     });
-    expect(testSim.getPlayer()!.vel.y).toBeCloseTo(-34, 1);
+    expect(testSim.getPlayer()!.vel.y).toBeCloseTo(-58, 1);
 
     // 2. Engine reentry guard matches spaceDynamics.ts speedRamp (95 m/s), Chorus untouched
     const belowSim = createSimForWorld('calibration', true);
@@ -1696,6 +1696,24 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       expect(shallowGloc, `${world} SHALLOW gloc`).toBe(false);
       expect(shallowPeakG, `${world} SHALLOW peakG < STEEP peakG`).toBeLessThan(steepPeakG);
     }
+  });
+
+  it('zeroes parked-craft aero wake fields and airspeed in parkPlayerCraftAt', () => {
+    const sim = createSimForWorld('calibration', true);
+    const p = sim.getPlayer()!;
+    p.aero.surfaceWakeIntensity = 0.85;
+    p.aero.surfaceWakeKind = 'water';
+    p.aero.downwashSpeedMs = 42.5;
+    p.aero.condensationIntensity = 0.6;
+    p.aero.airspeed = 110;
+
+    sim.parkPlayerCraftAt({ x: 10, y: 20, z: 30 }, 0.5, false);
+
+    expect(p.aero.surfaceWakeIntensity).toBe(0);
+    expect(p.aero.surfaceWakeKind).toBe('none');
+    expect(p.aero.downwashSpeedMs).toBe(0);
+    expect(p.aero.condensationIntensity).toBe(0);
+    expect(p.aero.airspeed).toBe(0);
   });
 
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {

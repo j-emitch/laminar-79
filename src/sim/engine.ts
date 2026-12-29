@@ -2004,11 +2004,6 @@ export class FluidSimEngine {
         player.aero.speedOfSound || computeSpeedOfSound(player.aero.tempC ?? 15)
       );
       const rawTargetSpeed = mach * sos;
-      // Decouple visual Mach readout from injecting supersonic q into dense 900 m air:
-      // 260-320 m/s sits just below soloHypersonicGate (M > 1.0) and spikes to 7-15G+,
-      // while 155 m/s stays above reentry force thresholds (>120 m/s) at 1.0-4.8G across all 8 worlds x 4 tiers.
-      const targetSpeed =
-        mach >= 1.0 ? 155 : Math.min(rawTargetSpeed, 155);
       let dx = 0;
       let dy = 0;
       let dz = -1;
@@ -2018,6 +2013,16 @@ export class FluidSimEngine {
         Number.isFinite(sd!.x) &&
         Number.isFinite(sd!.y) &&
         Number.isFinite(sd!.z);
+      const hasHeat = typeof opts.heatFactor === 'number' && Number.isFinite(opts.heatFactor);
+      const isSteepAuto = hasHeat && opts.heatFactor! > 0.58 && !hasExplicitDir;
+      const isShallowHeat = hasHeat && opts.heatFactor! > 0 && opts.heatFactor! <= 0.45;
+      // Decouple visual Mach readout from injecting supersonic q into dense 900 m air:
+      // STEEP uses 162 m/s (<= 165 m/s so chronos_dart/velvet_saucer/stardust stay strictly inside 4.0-5.8G with -58 m/s descent),
+      // SHALLOW caps at 115 m/s (exact full speedRamp = 1.0 threshold) so cambered Sol-Drifter wing lift holds ~2.5-3.0G (no 3.6-3.7G overshoot),
+      // and other regimes keep 155 m/s.
+      const speedCap = isSteepAuto ? 162 : isShallowHeat ? 115 : 155;
+      const targetSpeed =
+        mach >= 1.0 ? speedCap : Math.min(rawTargetSpeed, speedCap);
       if (hasExplicitDir) {
         const sLen = Math.hypot(sd!.x, sd!.y, sd!.z);
         if (sLen > 1e-4) {
@@ -2039,10 +2044,16 @@ export class FluidSimEngine {
           dy = fy / fLen;
           dz = fz / fLen;
         }
-        // Apply a gentle negative vertical component so OPTIMAL/STEEP reentry corridors engage.
-        if (typeof opts.heatFactor === 'number' && Number.isFinite(opts.heatFactor) && opts.heatFactor >= 0.15 && dy > -0.04) {
-          const targetVy = opts.heatFactor > 0.58 ? -34 : -14;
-          const desiredDy = clamp(targetVy / Math.max(60, targetSpeed), -0.35, -0.04);
+        // Apply a gentle negative vertical component so OPTIMAL/STEEP reentry corridors engage,
+        // and level out a previously steep dive when switching back down to OPTIMAL/SHALLOW heat.
+        if (
+          hasHeat &&
+          opts.heatFactor! >= 0.15 &&
+          (dy > -0.04 || (opts.heatFactor! <= 0.58 && dy * targetSpeed < -38))
+        ) {
+          const targetVy = opts.heatFactor! > 0.58 ? -58 : -14;
+          const minDy = opts.heatFactor! > 0.58 ? -0.45 : -0.35;
+          const desiredDy = clamp(targetVy / Math.max(60, targetSpeed), minDy, -0.04);
           const horizScale = Math.sqrt(Math.max(1e-4, 1 - desiredDy * desiredDy));
           const horizLen = Math.hypot(dx, dz);
           if (horizLen > 1e-4) {
@@ -2054,16 +2065,19 @@ export class FluidSimEngine {
           }
           dy = desiredDy;
         }
-        // Align nose pitch/roll to the velocity vector (preserving heading) to avoid stale auto-trim alpha spikes.
-        const yawRad = Math.atan2(-dx, -dz);
-        const pitchRad = Math.atan2(dy, Math.hypot(dx, dz));
-        const alignedQuat = qMul(
-          qFromAxisAngle({ x: 0, y: 1, z: 0 }, yawRad),
-          qFromAxisAngle({ x: 1, y: 0, z: 0 }, pitchRad)
-        );
-        player.quat = alignedQuat;
-        player.prevQuat = qClone(alignedQuat);
       }
+      // Align nose pitch/yaw to the velocity vector (both explicit and implicit dirs) to avoid stale auto-trim alpha spikes.
+      const yawRad = Math.atan2(-dx, -dz);
+      const pitchRad = Math.atan2(dy, Math.hypot(dx, dz));
+      const alignedQuat = qMul(
+        qFromAxisAngle({ x: 0, y: 1, z: 0 }, yawRad),
+        qFromAxisAngle({ x: 1, y: 0, z: 0 }, pitchRad)
+      );
+      player.quat = alignedQuat;
+      player.prevQuat = qClone(alignedQuat);
+      player.omega.x = 0;
+      player.omega.y = 0;
+      player.omega.z = 0;
       player.vel.x = dx * targetSpeed;
       player.vel.y = dy * targetSpeed;
       player.vel.z = dz * targetSpeed;
@@ -2359,6 +2373,11 @@ export class FluidSimEngine {
       player.prevQuat.w = q.w;
       player.aero.terrainProximityWarn = false;
       player.aero.glocActive = false;
+      player.aero.surfaceWakeIntensity = 0;
+      player.aero.surfaceWakeKind = 'none';
+      player.aero.downwashSpeedMs = 0;
+      player.aero.condensationIntensity = 0;
+      player.aero.airspeed = 0;
     }
   }
 
@@ -3674,7 +3693,8 @@ export class FluidSimEngine {
       tIn,
       dt,
       this.worldInteractables,
-      this._terrainHeightQuery
+      this._terrainHeightQuery,
+      this._waterHeightQuery
     );
     ofs.activeTool = this._toolOut.activeTool;
     if (this._toolOut.grapplePhase === 'pulling') {

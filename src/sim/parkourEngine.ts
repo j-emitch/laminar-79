@@ -1124,8 +1124,8 @@ function finalizeOutput(
     out.activeVineTheta = state.vineTheta;
     out.activeVineDirX = state.vineDirX;
     out.activeVineDirZ = state.vineDirZ;
-    // Place hand targets directly on the live pendulum rope segment (ropePt ± 0.045m stacked
-    // along rope tangent, ±0.035m lateral, y ≈ state.y + 1.56 / 1.65) inside 0.58m arm reach.
+    // Place hand targets directly on the live pendulum rope segment (ropePt - 0.06m / + 0.04m
+    // along rope tangent, ±0.030m lateral, y ≈ state.y + 1.60 / 1.70) inside 0.55m arm reach.
     const L = Math.max(1.5, state.vineLength);
     const sinT = Math.sin(state.vineTheta);
     const cosT = Math.cos(state.vineTheta);
@@ -1144,14 +1144,15 @@ function finalizeOutput(
     const ux = invD > 0 ? dx * invD : 0;
     const uy = invD > 0 ? dy * invD : 1;
     const uz = invD > 0 ? dz * invD : 0;
-    const gripHalfStack = 0.045;
-    const gripLateral = 0.035;
-    out.handTargetLX = ropeEndX - ux * gripHalfStack - rightX * gripLateral;
-    out.handTargetLY = Math.min(ropeEndY - uy * gripHalfStack, state.vineAnchorY - 0.08);
-    out.handTargetLZ = ropeEndZ - uz * gripHalfStack - rightZ * gripLateral;
-    out.handTargetRX = ropeEndX + ux * gripHalfStack + rightX * gripLateral;
-    out.handTargetRY = Math.min(ropeEndY + uy * gripHalfStack, state.vineAnchorY - 0.01);
-    out.handTargetRZ = ropeEndZ + uz * gripHalfStack + rightZ * gripLateral;
+    const gripBackStack = 0.06;
+    const gripFwdStack = 0.04;
+    const gripLateral = 0.030;
+    out.handTargetLX = ropeEndX - ux * gripBackStack - rightX * gripLateral;
+    out.handTargetLY = Math.min(ropeEndY - uy * gripBackStack, state.vineAnchorY - 0.08);
+    out.handTargetLZ = ropeEndZ - uz * gripBackStack - rightZ * gripLateral;
+    out.handTargetRX = ropeEndX + ux * gripFwdStack + rightX * gripLateral;
+    out.handTargetRY = Math.min(ropeEndY + uy * gripFwdStack, state.vineAnchorY - 0.01);
+    out.handTargetRZ = ropeEndZ + uz * gripFwdStack + rightZ * gripLateral;
     out.contactLockL = 1;
     out.contactLockR = 1;
   } else {
@@ -1533,9 +1534,9 @@ export function stepParkour(
     const ropeEndY = state.vineAnchorY - L * cosT;
     const ropeEndZ = state.vineAnchorZ + state.vineDirZ * (L * sinT);
 
-    state.x = ropeEndX - fwdX * 0.36;
-    state.y = ropeEndY - 1.62;
-    state.z = ropeEndZ - fwdZ * 0.36;
+    state.x = ropeEndX - state.vineDirX * 0.46;
+    state.y = ropeEndY - 1.66;
+    state.z = ropeEndZ - state.vineDirZ * 0.46;
 
     const tangSpeed = L * state.vineOmega;
     state.vx = state.vineDirX * tangSpeed * cosT;
@@ -2064,9 +2065,9 @@ export function stepParkour(
         state.vineLength = L;
         state.vineTheta = theta;
         state.vineOmega = tangDot / L;
-        state.x = ax + sdx * (L * sinT) - fwdX * 0.36;
-        state.y = ay - L * cosT - 1.62;
-        state.z = az + sdz * (L * sinT) - fwdZ * 0.36;
+        state.x = ax + sdx * (L * sinT) - sdx * 0.46;
+        state.y = ay - L * cosT - 1.66;
+        state.z = az + sdz * (L * sinT) - sdz * 0.46;
         state.upBufferTimer = 0;
         out.vineAttachedThisTick = true;
         awardFlow(state, out, 'vine_swing', 0.28);

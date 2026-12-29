@@ -1223,7 +1223,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     }
   });
 
-  it('offsets swinging pilot aft of vine (-0.36m fwd, -1.62m y) and places hand targets on live rope within 0.58m reach', () => {
+  it('offsets swinging pilot aft of vine (-0.46m fwd, -1.66m y) and places hand targets on live rope within clavicle-protracted reach', () => {
     const vine = resolveCoursePiece(
       {
         id: 'ik_vine',
@@ -1262,13 +1262,13 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       const ropeEndY = s.vineAnchorY - L * cosT;
       const ropeEndZ = s.vineAnchorZ + s.vineDirZ * (L * sinT);
 
-      // Pilot sits 0.36m aft of ropeEnd (so 1P eye at -0.125m Z sees vine ~0.235m ahead, inside 0.22..0.28m)
-      expect(ropeEndZ - o.z).toBeCloseTo(-0.36, 4);
+      // Pilot sits 0.46m aft of ropeEnd (so 1P eye at -0.125m Z sees vine ~0.335m ahead, safely clear of near plane)
+      expect(ropeEndZ - o.z).toBeCloseTo(-0.46, 4);
       expect(ropeEndX - o.x).toBeCloseTo(0, 4);
-      expect(o.y).toBeCloseTo(ropeEndY - 1.62, 4);
+      expect(o.y).toBeCloseTo(ropeEndY - 1.66, 4);
       const eyeToVineAhead = (o.z - 0.125) - ropeEndZ;
-      expect(eyeToVineAhead).toBeGreaterThanOrEqual(0.22);
-      expect(eyeToVineAhead).toBeLessThanOrEqual(0.28);
+      expect(eyeToVineAhead).toBeGreaterThanOrEqual(0.28);
+      expect(eyeToVineAhead).toBeLessThanOrEqual(0.38);
 
       // Unit rope tangent pointing up toward anchor
       const dx = s.vineAnchorX - ropeEndX;
@@ -1279,14 +1279,14 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       const uy = dy / dLen;
       const uz = dz / dLen;
 
-      // Exact live rope placement (±0.045m tangent, ±0.035m lateral)
-      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.045 - 0.035, 4);
-      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.045 + 0.035, 4);
-      expect(o.handTargetLY - o.y).toBeCloseTo(1.62 - uy * 0.045, 4);
-      expect(o.handTargetRY - o.y).toBeCloseTo(1.62 + uy * 0.045, 4);
+      // Exact live rope placement (-0.06m / +0.04m tangent, ±0.030m lateral)
+      expect(o.handTargetLX - ropeEndX).toBeCloseTo(-ux * 0.06 - 0.030, 4);
+      expect(o.handTargetRX - ropeEndX).toBeCloseTo(ux * 0.04 + 0.030, 4);
+      expect(o.handTargetLY - o.y).toBeCloseTo(1.66 - uy * 0.06, 4);
+      expect(o.handTargetRY - o.y).toBeCloseTo(1.66 + uy * 0.04, 4);
       expect(o.handTargetRY).toBeGreaterThan(o.handTargetLY);
 
-      // Perpendicular distance from each hand target to live rope chord equals 0.035m lateral grip offset
+      // Perpendicular distance from each hand target to live rope chord equals 0.030m lateral grip offset
       const perpDist = (hx: number, hy: number, hz: number) => {
         const vx = hx - ropeEndX;
         const vy = hy - ropeEndY;
@@ -1294,14 +1294,14 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
         const proj = vx * ux + vy * uy + vz * uz;
         return Math.hypot(vx - proj * ux, vy - proj * uy, vz - proj * uz);
       };
-      expect(perpDist(o.handTargetLX, o.handTargetLY, o.handTargetLZ)).toBeCloseTo(0.035, 4);
-      expect(perpDist(o.handTargetRX, o.handTargetRY, o.handTargetRZ)).toBeCloseTo(0.035, 4);
+      expect(perpDist(o.handTargetLX, o.handTargetLY, o.handTargetLZ)).toBeCloseTo(0.030, 4);
+      expect(perpDist(o.handTargetRX, o.handTargetRY, o.handTargetRZ)).toBeCloseTo(0.030, 4);
 
-      // Both hands remain comfortably inside 0.58m anatomical arm reach from shoulders (±0.232, y + 1.359, 0)
+      // Both hands remain comfortably inside clavicle-protracted arm reach (0.135 + 0.305 + 0.275 = 0.715m) from rest shoulders (±0.232, y + 1.359, 0)
       const reachL = Math.hypot(o.handTargetLX - (o.x - 0.232), o.handTargetLY - (o.y + 1.359), o.handTargetLZ - o.z);
       const reachR = Math.hypot(o.handTargetRX - (o.x + 0.232), o.handTargetRY - (o.y + 1.359), o.handTargetRZ - o.z);
-      expect(reachL).toBeLessThanOrEqual(0.58);
-      expect(reachR).toBeLessThanOrEqual(0.58);
+      expect(reachL).toBeLessThanOrEqual(0.65);
+      expect(reachR).toBeLessThanOrEqual(0.65);
     };
 
     checkVineGeometry();
@@ -1460,7 +1460,7 @@ describe('journeymanTools rangefinder locks', () => {
     expect(out.rangefinderHasLock).toBe(true);
     expect(out.rangefinderTargetLabel).toBe(lm.name);
     expect(Math.abs(out.rangefinderDistM - lmDist)).toBeLessThan(0.5);
-    expect(out.activePrompt).toBe(`LOCK ${lmDist.toFixed(0)}m · ${lm.name.toUpperCase()}`);
+    expect(out.activePrompt).toBe(`LOCK ${Math.round(lmDist)}M · ${lm.name.toUpperCase()}`);
 
     const poi = TIER2_POIS.find((e) => e.worldId === 'calibration')!;
     const poiEye = { x: poi.pos.x + 120, y: poi.pos.y + 10, z: poi.pos.z + 120 };
@@ -1481,7 +1481,7 @@ describe('journeymanTools rangefinder locks', () => {
     );
     expect(out.rangefinderHasLock).toBe(true);
     expect(out.rangefinderTargetLabel).toBe(poi.name);
-    expect(out.activePrompt).toBe(`LOCK ${poiDist.toFixed(0)}m · ${poi.name.toUpperCase()}`);
+    expect(out.activePrompt).toBe(`LOCK ${Math.round(poiDist)}M · ${poi.name.toUpperCase()}`);
   });
 
   it('never locks undiscovered Tier-3 secrets in rangefinder scan', () => {
@@ -1532,7 +1532,7 @@ describe('journeymanTools rangefinder locks', () => {
     expect(out.rangefinderHasLock).toBe(true);
     expect(out.rangefinderTargetLabel).toBe('WATER');
     expect(Math.abs(out.rangefinderDistM - 40)).toBeLessThan(0.5);
-    expect(out.activePrompt).toMatch(/^LOCK 40m · WATER$/);
+    expect(out.activePrompt).toMatch(/^LOCK 40M · WATER$/);
 
     // Explicit waterHeightAt without registry
     stepJourneymanTools(
@@ -1550,7 +1550,7 @@ describe('journeymanTools rangefinder locks', () => {
     expect(out.rangefinderHasLock).toBe(true);
     expect(out.rangefinderTargetLabel).toBe('WATER');
     expect(Math.abs(out.rangefinderDistM - 30)).toBeLessThan(0.5);
-    expect(out.activePrompt).toBe('LOCK 30m · WATER');
+    expect(out.activePrompt).toBe('LOCK 30M · WATER');
 
     // Underwater camera looking horizontally must not self-lock onto the water ceiling
     stepJourneymanTools(

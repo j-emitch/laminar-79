@@ -651,8 +651,8 @@ export function stepJourneymanTools(
       out.rangefinderTargetLabel = label;
       out.activePrompt = locked
         ? label
-          ? `LOCK ${bestDist.toFixed(0)}m · ${label.toUpperCase()}`
-          : `LOCK ${bestDist.toFixed(0)}m`
+          ? `LOCK ${Math.round(bestDist)}M · ${label.toUpperCase()}`
+          : `LOCK ${Math.round(bestDist)}M`
         : 'AIM RANGEFINDER';
       break;
     }

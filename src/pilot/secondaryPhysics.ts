@@ -97,7 +97,7 @@ export interface VerletChainConfig {
  */
 export const DEFAULT_PILOT_ANCHORS: Readonly<Required<PilotSecondaryAnchors>> = {
   antenna: { x: -0.11, y: 0.488, z: 0.205 },
-  scarfTether: { x: 0.145, y: 0.448, z: 0.292 },
+  scarfTether: { x: 0.176, y: 0.438, z: 0.155 },
   strapL: { x: -0.088, y: 0.15, z: -0.148 },
   strapR: { x: 0.088, y: 0.15, z: -0.148 },
   o2HoseStart: { x: 0.072, y: 0.242, z: -0.173 },
@@ -155,9 +155,9 @@ export const PILOT_CHAIN_CONFIGS: Readonly<Record<SecondaryChainName, VerletChai
     maxStretchRatio: 1.05,
     maxAngleRad: 1.32,
     capsuleMargin: 0.016,
-    // Rests mostly downward with mild aft drape off-center to clear dorsal chevron.
-    restDirLocal: [0.08, -0.82, -0.57],
-    fallbackPushLocal: [0.0, 0.12, -0.99],
+    // Cleanly routes off right (+X) flank clear of dorsal cyan chevron (pilot forward is -Z -> -0.59 is +Z aft).
+    restDirLocal: [0.46, -0.66, -0.59],
+    fallbackPushLocal: [0.76, 0.08, -0.64],
     catenaryBowM: 0.0,
     phaseSeed: 1.15,
   },
@@ -768,7 +768,8 @@ export function isPointInsideAABB(
 function pushNodeOutOfScratchBox(
   pos: Float64Array,
   idx: number,
-  margin: number
+  margin: number,
+  biasPosX = false
 ): boolean {
   _lastPushAxis = -1;
   if (!_boxValid) return false;
@@ -787,7 +788,7 @@ function pushNodeOutOfScratchBox(
     return false;
   }
 
-  // Compute exit distances to all 6 faces; prefer +Z (aft of backpack) on ties so dorsal cloth drapes rearward.
+  // Compute exit distances to all 6 faces; prefer +X (right flank) for scarf or +Z (aft) otherwise.
   const dPosZ = maxZ - pz;
   const dNegX = px - minX;
   const dPosX = maxX - px;
@@ -795,16 +796,29 @@ function pushNodeOutOfScratchBox(
   const dNegY = py - minY;
   const dNegZ = pz - minZ;
 
-  let bestD = dPosZ;
-  let axis = 2;
-  let face = maxZ;
-
-  if (dNegX < bestD) { bestD = dNegX; axis = 0; face = minX; }
-  if (dPosX < bestD) { bestD = dPosX; axis = 0; face = maxX; }
-  if (dPosY < bestD) { bestD = dPosY; axis = 1; face = maxY; }
-  if (dNegY < bestD) { bestD = dNegY; axis = 1; face = minY; }
-  // Slight preference against pushing forward (-Z) into the torso gap unless strongly closer.
-  if (dNegZ + 0.015 < bestD) { bestD = dNegZ; axis = 2; face = minZ; }
+  let bestD: number;
+  let axis: number;
+  let face: number;
+  if (biasPosX) {
+    bestD = dPosX;
+    axis = 0;
+    face = maxX;
+    if (dPosZ + 0.032 < bestD) { bestD = dPosZ; axis = 2; face = maxZ; }
+    if (dPosY + 0.025 < bestD) { bestD = dPosY; axis = 1; face = maxY; }
+    if (dNegY + 0.025 < bestD) { bestD = dNegY; axis = 1; face = minY; }
+    if (dNegZ + 0.060 < bestD) { bestD = dNegZ; axis = 2; face = minZ; }
+    if (dNegX + 0.095 < bestD) { bestD = dNegX; axis = 0; face = minX; }
+  } else {
+    bestD = dPosZ;
+    axis = 2;
+    face = maxZ;
+    if (dNegX < bestD) { bestD = dNegX; axis = 0; face = minX; }
+    if (dPosX < bestD) { bestD = dPosX; axis = 0; face = maxX; }
+    if (dPosY < bestD) { bestD = dPosY; axis = 1; face = maxY; }
+    if (dNegY < bestD) { bestD = dNegY; axis = 1; face = minY; }
+    // Slight preference against pushing forward (-Z) into the torso gap unless strongly closer.
+    if (dNegZ + 0.015 < bestD) { bestD = dNegZ; axis = 2; face = minZ; }
+  }
 
   if (axis === 0) pos[idx] = face;
   else if (axis === 1) pos[idx + 1] = face;
@@ -1369,8 +1383,19 @@ function stepSingleChainSubstep(
       }
       if (_boxValid) {
         for (let i = 1; i <= lastFree; i++) {
-          const mI = isScarf ? 0.024 + 0.014 * (i / Math.max(1, n - 1)) + 0.006 : boxMargin;
-          pushNodeOutOfScratchBox(pos, i * 3, mI);
+          const mI = isScarf ? 0.008 + 0.020 * ((i - 1) / Math.max(1, n - 2)) : boxMargin;
+          pushNodeOutOfScratchBox(pos, i * 3, mI, isScarf);
+          if (isScarf) {
+            const k = i * 3;
+            const py = pos[k + 1];
+            const pz = pos[k + 2];
+            if (py > 0.08 && py < _boxMaxY + 0.05 && pz > _boxMinZ - 0.08) {
+              const flankMinX = pz < _boxMaxZ + 0.06 ? _boxMaxX + 0.036 : 0.165;
+              if (pos[k] < flankMinX) {
+                pos[k] += (flankMinX - pos[k]) * 0.65;
+              }
+            }
+          }
         }
       }
       if (_floorValid && isScarf) {
@@ -1390,7 +1415,7 @@ function stepSingleChainSubstep(
 
   // Final exact endpoint pinning + residual distribution (dual-pinned) or forward projection (single-pinned).
   const isScarfFinal = chain.name === 'scarfTether';
-  const finalBoxMargin = isScarfFinal ? 0.042 : Math.min(cfg.capsuleMargin, 0.008);
+  const finalBoxMargin = Math.min(cfg.capsuleMargin, 0.008);
   if (chain.dualPinned) {
     // Distribute tiny residual from last backward FABRIK pass linearly so both pins are exact
     // while segment lengths stay tightly conserved.
@@ -1423,27 +1448,24 @@ function stepSingleChainSubstep(
     for (let i = 0; i < n - 1; i++) {
       const pIdx = i * 3;
       const cIdx = (i + 1) * 3;
-      const nodeBoxMargin = isScarfFinal ? 0.024 + 0.014 * ((i + 1) / Math.max(1, n - 1)) + 0.006 : finalBoxMargin;
+      const nodeBoxMargin = isScarfFinal ? 0.008 + 0.020 * (i / Math.max(1, n - 2)) : finalBoxMargin;
       solveDistancePair(pos, pIdx, cIdx, 0, 1, effectiveSegLen, maxAllowedSegLen);
       if (_capValid) {
         pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
       }
       if (_boxValid) {
-        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + 0.085) {
-          // Keep draped scarf + ribbon half-width strictly behind dorsal pack face so chords/edges never cut pack corners
-          pos[cIdx + 2] = _boxMaxZ + 0.064;
-          const dx = pos[cIdx] - pos[pIdx];
-          const dy = pos[cIdx + 1] - pos[pIdx + 1];
-          const dz = pos[cIdx + 2] - pos[pIdx + 2];
-          const remSq = effectiveSegLen * effectiveSegLen - dz * dz;
-          const xySq = dx * dx + dy * dy;
-          if (remSq > 0 && xySq > EPSILON) {
-            const sc = Math.sqrt(remSq / xySq);
-            pos[cIdx] = pos[pIdx] + dx * sc;
-            pos[cIdx + 1] = pos[pIdx + 1] + dy * sc;
+        if (isScarfFinal) {
+          const py = pos[cIdx + 1];
+          const pz = pos[cIdx + 2];
+          if (py > 0.08 && py < _boxMaxY + 0.05 && pz > _boxMinZ - 0.08) {
+            const flankMinX = pz < _boxMaxZ + 0.06 ? _boxMaxX + 0.036 : 0.165;
+            if (pos[cIdx] < flankMinX) {
+              pos[cIdx] = flankMinX;
+              solveDistancePair(pos, pIdx, cIdx, 0, 1, effectiveSegLen, maxAllowedSegLen);
+            }
           }
         }
-        if (pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin)) {
+        if (pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin, isScarfFinal)) {
           const axis = _lastPushAxis;
           const face = _lastPushFace;
           projectNodeOutsideBoxTangent(pos, pIdx, cIdx, effectiveSegLen, axis, face, nodeBoxMargin);
@@ -1451,10 +1473,16 @@ function stepSingleChainSubstep(
             pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
           }
           // Re-guarantee zero AABB penetration if capsule push moved node toward the box.
-          pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin);
+          pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin, isScarfFinal);
         }
-        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + 0.085) {
-          pos[cIdx + 2] = _boxMaxZ + 0.064;
+        if (isScarfFinal) {
+          const mx = 0.5 * (pos[pIdx] + pos[cIdx]);
+          const my = 0.5 * (pos[pIdx + 1] + pos[cIdx + 1]);
+          const mz = 0.5 * (pos[pIdx + 2] + pos[cIdx + 2]);
+          if (mx > _boxMinX && mx < _boxMaxX && my > _boxMinY && my < _boxMaxY && mz > _boxMinZ && mz < _boxMaxZ) {
+            pos[cIdx] = Math.max(pos[cIdx], _boxMaxX + Math.max(nodeBoxMargin, 0.032));
+            solveDistancePair(pos, pIdx, cIdx, 0, 1, effectiveSegLen, maxAllowedSegLen);
+          }
         }
       }
       if (_floorValid && isScarfFinal) {
@@ -1486,7 +1514,7 @@ function stepSingleChainSubstep(
               }
             }
           }
-          if (_boxValid) pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin);
+          if (_boxValid) pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin, isScarfFinal);
         }
       }
     }

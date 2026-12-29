@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getSharedCausticsTexture } from './causticsShader';
 import { TIDE, VENT, VULCAN_MOAT_VENT } from '../sim/depths';
 import type { TerrainField } from '../sim/terrain';
 
@@ -30,6 +31,7 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
     polar: { value: isPolar ? 1 : 0 },
     tide: { value: new THREE.Vector2(TIDE.radiansPerSecond, TIDE.radiansPerMetre) },
     drift: { value: new THREE.Vector3() }, // Shared with buildSuspension in depthScenery.ts.
+    uCausticsTex: { value: getSharedCausticsTexture() },
   };
   const common = /* glsl */ `
     uniform float t, surface, volcanic, polar;
@@ -45,11 +47,22 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
     float wave(vec2 p) {
       return sin(p.x + t) + cos(1.31*p.y - t*.81) + sin(.7*p.x + .62*p.y + t*.47);
     }
+  `;
+  const causticsCommon = /* glsl */ `
+    uniform sampler2D uCausticsTex;
     float caustic(vec2 p) {
-      p += vec2(wave(p*.44),wave(p.yx*.51))*.68;
-      float a = abs(wave(p));
-      float b = abs(wave(p*1.37 + 7.));
-      return pow(max(0., 1.-min(a,b)*1.42), 4.);
+      vec2 uv1 = p * 0.088 + vec2(t * 0.022, t * 0.011);
+      vec2 ripple = vec2(sin(uv1.y * 6.2831853 + t * 0.55), cos(uv1.x * 6.2831853 - t * 0.45)) * 0.016;
+      vec4 tap1 = texture2D(uCausticsTex, uv1 + ripple);
+      vec2 uv2 = p * 0.142 - vec2(t * 0.018, -t * 0.016) + vec2(0.37, 0.61);
+      vec2 warp = vec2(tap1.a - 0.5) * vec2(0.075, -0.055);
+      vec4 tap2 = texture2D(uCausticsTex, uv2 + warp);
+      float ridgeCoarse = exp(-min(tap1.r, tap2.r) * 7.4);
+      float ridgeFine = exp(-min(tap1.g, tap2.g) * 8.6);
+      float knot = exp(-(tap1.r + tap2.r) * 5.2);
+      float halo = 0.5 * (tap1.b + tap2.b);
+      float modN = 0.82 + 0.36 * (0.5 * (tap1.a + tap2.a));
+      return clamp((ridgeCoarse * 0.56 + ridgeFine * 0.34 + knot * 0.36 + halo * 0.18) * modN, 0.0, 1.45);
     }
   `;
   const vertexShader = /* glsl */ `
@@ -61,7 +74,7 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
   `;
   const floor = new THREE.ShaderMaterial({
     uniforms, vertexShader,
-    fragmentShader: common + /* glsl */ `
+    fragmentShader: common + causticsCommon + /* glsl */ `
       uniform float ocean;
       uniform vec2 vent;
       void main() {
@@ -117,7 +130,7 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
   // through the same displaced water triangles that the keel hits.
   const ceiling = new THREE.ShaderMaterial({
     uniforms, vertexShader, side: THREE.BackSide,
-    fragmentShader: common + /* glsl */ `
+    fragmentShader: common + causticsCommon + /* glsl */ `
       uniform vec2 vent;
       uniform vec3 sun;
       void main() {
@@ -196,8 +209,9 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         tip = uv.y;
         float phase = dot(tide, vec2(t, instanceMatrix[3].z));
         vec2 surge = flow.xy + flow.zw * sin(phase);
-        vec2 wave = vec2(sin(wp.z*.52+t+tip*1.8), cos(wp.x*.34+t));
-        vec2 bend = surge * .115 + wave * .075;
+        vec2 wave = vec2(sin(wp.z*.52+t+tip*2.4), cos(wp.x*.34+t*0.88+tip*1.9));
+        float ripple = sin(tip * 4.2 - t * 1.35 + instanceMatrix[3].x * 0.37) * 0.045 * tip;
+        vec2 bend = surge * .115 + wave * .068 + vec2(ripple, ripple * 0.6);
         bend *= inversesqrt(1. + dot(bend,bend));
         float lengthM = length(instanceMatrix[1].xyz);
         wp.xz += tip*tip * lengthM * bend;

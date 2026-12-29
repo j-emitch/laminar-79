@@ -116,6 +116,8 @@ export interface SpeederSceneUpdateParams {
   instantFirstPersonCam?: boolean;
   /** Optional active vine pendulum state syncing the grabbed vineRopeMesh to physics theta. */
   activeVine?: ActiveVinePendulum | null;
+  /** Optional explicit distance (m) from the on-foot pilot to the parked craft (falls back to focusPos when in on_foot mode). */
+  onFootPilotDistM?: number;
 }
 
 export interface SpeederSceneCameraOut {
@@ -1094,11 +1096,32 @@ export function createSpeederScene(): SpeederScene {
             : trans.parkedCraftPos;
           const pYaw = finiteOr(params.parkedCraftYaw, trans.parkedCraftYaw);
           const pOnWater = params.parkedOnWater ?? trans.parkedOnWater;
+          const baseCanopy = clamp(trans.canopyOpen, 0, 1);
+          const baseRamp = clamp(trans.rampDeploy, 0, 1);
+          let proxCrack = 0;
+          if (params.mode === 'on_foot') {
+            const pilotDist =
+              typeof params.onFootPilotDistM === 'number' &&
+              Number.isFinite(params.onFootPilotDistM) &&
+              params.onFootPilotDistM >= 0
+                ? params.onFootPilotDistM
+                : isFiniteVec3(params.focusPos) && isFiniteVec3(pPos)
+                  ? Math.hypot(
+                      params.focusPos.x - pPos.x,
+                      params.focusPos.y - pPos.y,
+                      params.focusPos.z - pPos.z
+                    )
+                  : Number.POSITIVE_INFINITY;
+            if (pilotDist < 6.0) {
+              const nearFrac = clamp(1 - pilotDist / 6.0, 0, 1);
+              proxCrack = 0.35 + 0.20 * nearFrac;
+            }
+          }
           attachedParkedVisual.setParkedPose(
             pPos,
             pYaw,
-            clamp(trans.canopyOpen, 0, 1),
-            clamp(trans.rampDeploy, 0, 1),
+            Math.max(baseCanopy, proxCrack),
+            Math.max(baseRamp, proxCrack),
             pOnWater
           );
           updateAutoParkedTerrainConform(

@@ -132,14 +132,14 @@ describe('createJourneymanToolVisuals', () => {
     expect(scalesWave2[1]).toBeGreaterThan(scalesWave2[0] + 1.0);
     expect(scalesWave2[2]).toBeGreaterThan(scalesWave2[1] + 1.0);
 
-    // Thicker grapple cable (0.009m radius) with calibrated emissive <= 0.55
+    // Thicker grapple cable (0.013m radius) with calibrated emissive <= 0.55
     const grappleLine = tools.group.getObjectByName('grapple_line') as THREE.Mesh;
     const gPos = grappleLine.geometry.getAttribute('position');
     let maxCableR = 0;
     for (let i = 0; i < gPos.count; i++) {
       maxCableR = Math.max(maxCableR, Math.hypot(gPos.getX(i), gPos.getZ(i)));
     }
-    expect(maxCableR).toBeCloseTo(0.009, 4);
+    expect(maxCableR).toBeCloseTo(0.013, 4);
     tools.update('grapple', 1.0, 0, true, 0, { x: 0, y: 2, z: -12 });
     expect((grappleLine.material as THREE.MeshStandardMaterial).emissiveIntensity).toBeLessThanOrEqual(0.55);
 

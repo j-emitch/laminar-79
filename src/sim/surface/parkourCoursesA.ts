@@ -263,7 +263,7 @@ const CALIBRATION_DEF: ParkourCourseDef = {
       x: 200,
       z: 66,
       yaw: 0,
-      width: 6.0,
+      width: 13.0,
       depth: 26.0,
       height: 0.55,
       elevationOffset: 0.6,
@@ -555,14 +555,43 @@ const TWIN_MIRRORS_DEF: ParkourCourseDef = {
       label: 'Super-Leap Coral Terrace B',
     },
     {
+      id: 'tm_prekick_deck',
+      kind: 'ledge',
+      biomeTag: 'saturnia_spires',
+      x: 398,
+      z: -413.5,
+      yaw: 0,
+      width: 6.0,
+      depth: 22.0,
+      height: 0.35,
+      elevationOffset: 0.1,
+      materialTag: 'stone',
+      cueColorHex: '#48cae4',
+      label: 'Coral Chimney Approach Deck',
+    },
+    {
+      id: 'tm_prekick_wall',
+      kind: 'wall',
+      biomeTag: 'saturnia_spires',
+      x: 396.15,
+      z: -406.5,
+      yaw: 0,
+      width: 1.0,
+      depth: 6.5,
+      height: 6.2,
+      materialTag: 'stone',
+      cueColorHex: '#48cae4',
+      label: 'Coral Chimney Approach Wall',
+    },
+    {
       id: 'tm_seastack_chimney',
       kind: 'chimney_pair',
       biomeTag: 'saturnia_spires',
       x: 398,
-      z: -418,
+      z: -420,
       yaw: 0,
       width: 4.0,
-      depth: 12.0,
+      depth: 16.0,
       height: 6.2,
       chimneyGap: 2.3,
       wallThickness: 0.85,
@@ -1073,6 +1102,7 @@ export function buildTwinMirrorsCourse(terrain?: TerrainField): ParkourCourse {
   const motuEntry = byId.get('tm_motu_landing_ledge')!;
   const super1 = byId.get('tm_super_ledge_1')!;
   const super2 = byId.get('tm_super_ledge_2')!;
+  const prekick = byId.get('tm_prekick_wall')!;
   const chimney = byId.get('tm_seastack_chimney')!;
   const rail = byId.get('tm_super_rail')!;
   const block = byId.get('tm_super_block_finish')!;
@@ -1088,7 +1118,7 @@ export function buildTwinMirrorsCourse(terrain?: TerrainField): ParkourCourse {
     wpOnPiece(super1, 'ledge_grab', 0, 0, 2.0),
     wpOnPiece(super1, 'jump', -2.8, 0, 2.0),
     wpOnPiece(super2, 'ledge_grab', 0, 0, 2.0),
-    wpOnTerrain(tf, 398, -409, 'run', 2.8),
+    wpOnTerrain(tf, 397.4, -406.5, 'wall_run', 2.8, prekick.id, 1),
     wpOnTerrain(tf, 398, -418, 'wall_kick', 3.0, chimney.id),
     wpOnTerrain(tf, 398, -428, 'run', 2.8),
     wpOnTerrain(tf, 398, rail.z, 'vault', 2.8, rail.id),

@@ -365,6 +365,8 @@ export class FrameGovernor {
     this._targetPixelRatio = clampDprForProfile(TIER_ORDER[this.tierIdx].maxDpr, this.nativePixelRatio);
     this.reusableSnapshot.qualityTier = TIER_ORDER[this.tierIdx].tier;
     this.reusableSnapshot.pixelRatio = this._targetPixelRatio;
+    this.reusableSnapshot.frameMs = 16.67;
+    this.reusableSnapshot.fps = 60;
     this.hasSample = false;
     this.sampleCount = 0;
     this.cooldownRemainingMs = 0;

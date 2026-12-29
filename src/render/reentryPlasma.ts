@@ -158,21 +158,23 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
     float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.85);
-    // Soft peripheral canopy-frame wrap; clean center sightline framed by curling bow tongues.
-    float rimWrap = smoothstep(0.16, 0.76, fresnel);
-    float rimGate = mix(0.03 + 0.97 * rimWrap, 0.10 + 0.90 * fresnel, noseHot * 0.45);
+    // Tight peripheral canopy-frame wrap; zero milky center wash while boosting vermilion-amber bow rim.
+    float rimWrap = smoothstep(0.24, 0.82, fresnel);
+    float rimGate = mix(0.01 + 0.99 * rimWrap, 0.035 + 0.965 * rimWrap, noseHot * 0.36);
 
     float rfPulse = 1.0 + uBlackout * (0.28 * sin(vUv.y * 44.0 - uTime * 52.0));
     float energy = (0.95 + 0.92 * hotCore) * (0.82 + 0.36 * uFlicker) * rfPulse;
 
-    float coreMix = clamp(hotCore * 0.76 + noseHot * 0.38 * heatNorm + fresnel * 0.20 * machScale, 0.0, 1.0);
-    vec3 hotAmber = mix(uCoreColor, vec3(1.0, 0.95, 0.80), hotCore * 0.42 * heatNorm);
-    vec3 col = mix(uMidColor * 0.90, hotAmber, coreMix);
-    col *= (1.16 + 0.78 * heatNorm + 0.28 * machScale) * energy;
+    float coreMix = clamp(hotCore * 0.68 + noseHot * 0.32 * heatNorm + fresnel * 0.22 * machScale, 0.0, 1.0);
+    vec3 hotAmber = mix(uCoreColor, vec3(1.0, 0.72, 0.30), hotCore * 0.34 * heatNorm);
+    float leadRim = (1.0 - smoothstep(0.14, 0.50, vUv.y)) * rimWrap;
+    vec3 col = mix(uMidColor * 1.14, hotAmber, coreMix);
+    col += vec3(0.46, 0.11, 0.015) * leadRim * (0.45 + 0.55 * heatNorm);
+    col *= (1.12 + 0.72 * heatNorm + 0.26 * machScale) * energy;
 
     float heatGate = smoothstep(0.03, 0.32, heatNorm);
-    float alpha = tipFade * tailFade * rimGate * ribbon * heatGate * (0.50 + 0.42 * heatNorm);
-    alpha = clamp(alpha, 0.0, 0.90);
+    float alpha = tipFade * tailFade * rimGate * ribbon * heatGate * (0.44 + 0.46 * heatNorm);
+    alpha = clamp(alpha, 0.0, 0.88);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -252,25 +254,30 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
     float wisp = clamp(smoothstep(0.32, 0.94, ridge1) + smoothstep(0.42, 0.96, ridge2) * 0.54, 0.0, 1.0);
 
     // Leading vermilion-amber bow lip transitions swiftly into electric violet ionization wake.
-    float tipFade = smoothstep(0.02, 0.20, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.46, 1.0, vUv.y);
-    float wakeMix = smoothstep(0.08, 0.56, vUv.y + uBlackout * 0.24);
+    float tipFade = smoothstep(0.02, 0.18, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.44, 1.0, vUv.y);
+    float wakeMix = smoothstep(0.10, 0.54, vUv.y + uBlackout * 0.22);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float limb = pow(max(1.0 - ndotv, 1e-4), 1.65);
-    float limbMask = smoothstep(0.12, 0.72, limb);
+    float limb = pow(max(1.0 - ndotv, 1e-4), 1.80);
+    float limbMask = smoothstep(0.18, 0.78, limb);
 
-    vec3 col = mix(uLeadingColor, uWakeColor, wakeMix);
-    float ionWeight = 0.28 + 0.72 * uBlackout;
-    float ionArc = ionWeight * smoothstep(0.52, 0.95, sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0 + curl * 1.4) * 0.5 + 0.5);
-    col += vec3(0.48, 0.14, 1.0) * ionArc * wakeMix;
-    col *= (1.06 + 0.68 * heatNorm + 0.24 * uFlicker + 0.20 * machFactor);
+    vec3 leadBoost = uLeadingColor * (1.28 + 0.24 * heatNorm);
+    vec3 wakeBoost = uWakeColor * (1.22 + 0.32 * uBlackout);
+    vec3 col = mix(leadBoost, wakeBoost, wakeMix);
+    float leadEdge = (1.0 - wakeMix) * limbMask;
+    col += vec3(0.55, 0.14, 0.02) * leadEdge * (0.35 + 0.65 * heatNorm);
+    float ionWeight = 0.26 + 0.92 * uBlackout;
+    float ionArcWave = sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0 + curl * 1.4) * 0.5 + 0.5;
+    float ionArc = ionWeight * smoothstep(0.58, 0.94, ionArcWave);
+    col += vec3(0.62, 0.14, 1.38) * ionArc * wakeMix * (0.72 + 0.48 * uBlackout);
+    col *= (1.04 + 0.64 * heatNorm + 0.22 * uFlicker + 0.18 * machFactor);
 
     float heatGate = smoothstep(0.03, 0.34, heatNorm);
-    float alpha = tipFade * tailFade * limbMask * wisp * heatGate * (0.44 + 0.44 * heatNorm + 0.16 * uBlackout);
-    alpha = clamp(alpha, 0.0, 0.86);
+    float alpha = tipFade * tailFade * limbMask * wisp * heatGate * (0.42 + 0.46 * heatNorm + 0.18 * uBlackout);
+    alpha = clamp(alpha, 0.0, 0.88);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);

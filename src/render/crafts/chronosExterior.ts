@@ -1426,6 +1426,44 @@ export function createChronosExterior(
     );
     noseStrut.position.set(0, -0.37, -0.04);
     noseStrut.rotation.x = 0.12;
+    // Merged upper/lower oleo collars and aft torque scissor arms (0 extra DC / casters).
+    const noseUpperCollar = addHullMesh(
+      noseGearPivot,
+      prepAO(new THREE.CylinderGeometry(0.072, 0.082, 0.22, 8)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    noseUpperCollar.position.set(0, -0.14, -0.012);
+    noseUpperCollar.rotation.x = 0.12;
+    const noseLowerCollar = addHullMesh(
+      noseGearPivot,
+      prepAO(new THREE.CylinderGeometry(0.068, 0.066, 0.09, 8)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    noseLowerCollar.position.set(0, -0.52, -0.058);
+    noseLowerCollar.rotation.x = 0.12;
+    const noseScissorUpper = addHullMesh(
+      noseGearPivot,
+      prepAO(new THREE.BoxGeometry(0.052, 0.16, 0.075)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    noseScissorUpper.position.set(0, -0.38, 0.045);
+    noseScissorUpper.rotation.x = -0.38;
+    const noseScissorLower = addHullMesh(
+      noseGearPivot,
+      prepAO(new THREE.BoxGeometry(0.048, 0.16, 0.070)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    noseScissorLower.position.set(0, -0.51, 0.032);
+    noseScissorLower.rotation.x = 0.42;
+
     const noseBrace = addHullMesh(
       noseGearPivot,
       prepAO(new THREE.BoxGeometry(0.055, 0.045, 0.50)),
@@ -1444,6 +1482,10 @@ export function createChronosExterior(
     );
 
     const mainStrutGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.055, 0.068, 0.78, 8)));
+    const mainUpperCollarGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.088, 0.10, 0.24, 8)));
+    const mainLowerCollarGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.082, 0.080, 0.10, 8)));
+    const mainScissorUpperGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.058, 0.17, 0.082)));
+    const mainScissorLowerGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.054, 0.17, 0.076)));
     const mainBraceGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.065, 0.055, 0.54)));
     const mainPadGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.28, 0.08, 0.96)));
 
@@ -1455,6 +1497,22 @@ export function createChronosExterior(
       const strut = addHullMesh(pivot, mainStrutGeo, brushedTitaniumMat, true, true);
       strut.position.set(side * 0.06, -0.37, 0);
       strut.rotation.z = side * 0.22;
+
+      const upperCollar = addHullMesh(pivot, mainUpperCollarGeo, brushedTitaniumMat, true, true);
+      upperCollar.position.set(side * 0.01, -0.14, 0);
+      upperCollar.rotation.z = side * 0.22;
+
+      const lowerCollar = addHullMesh(pivot, mainLowerCollarGeo, brushedTitaniumMat, true, true);
+      lowerCollar.position.set(side * 0.093, -0.52, 0);
+      lowerCollar.rotation.z = side * 0.22;
+
+      const scissorUpper = addHullMesh(pivot, mainScissorUpperGeo, brushedTitaniumMat, true, true);
+      scissorUpper.position.set(side * 0.072, -0.38, 0.072);
+      scissorUpper.rotation.set(0.36, 0, side * 0.22);
+
+      const scissorLower = addHullMesh(pivot, mainScissorLowerGeo, brushedTitaniumMat, true, true);
+      scissorLower.position.set(side * 0.102, -0.52, 0.062);
+      scissorLower.rotation.set(-0.40, 0, side * 0.22);
 
       const brace = addHullMesh(pivot, mainBraceGeo, brushedTitaniumMat, true, true);
       brace.position.set(side * 0.05, -0.22, -0.18);

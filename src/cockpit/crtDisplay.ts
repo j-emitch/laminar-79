@@ -1030,8 +1030,23 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       0,
       1
     );
+    const karmanMPanel = craft.flight?.karmanAltitudeM ?? 1200;
+    const karmanFracPanel = clamp(
+      data.karmanFraction ??
+        craft.aero.karmanFraction ??
+        craft.pos.y / Math.max(200, karmanMPanel),
+      0,
+      1.5
+    );
+    const speedPanel = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
     const showCorridorPanel =
-      Boolean(data.entryCorridor) && (craft.vel.y < -4 || reentryHeatPanel > 0.06);
+      Boolean(data.entryCorridor) &&
+      !(karmanFracPanel >= 1.02 && reentryHeatPanel <= 0.05) &&
+      (reentryHeatPanel > 0.05 ||
+        (craft.vel.y < -4 &&
+          karmanFracPanel >= 0.48 &&
+          karmanFracPanel < 1.02 &&
+          speedPanel >= 80));
     const stageTag =
       data.timingGrade ||
       (showCorridorPanel && data.entryCorridor ? data.entryCorridor : data.carve.toUpperCase());
@@ -2915,7 +2930,11 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     const karmanPct = Math.round(clamp(karmanFrac, 0, 1) * 100);
     const maxQ = clamp(craft.aero.maxQFactor ?? craft.flight?.maxQFactor ?? 0, 0, 1);
     const reentryHeat = clamp(craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0, 0, 1);
-    const showCorridor = craft.vel.y < -4 || reentryHeat > 0.06;
+    const speed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
+    const showCorridor =
+      !(karmanFrac >= 1.02 && reentryHeat <= 0.05) &&
+      (reentryHeat > 0.05 ||
+        (craft.vel.y < -4 && karmanFrac >= 0.48 && karmanFrac < 1.02 && speed >= 80));
     const layerTag = atmosphereLayerLabel(craft, karmanM);
     const corridorTag = showCorridor ? entryCorridorLabel(craft) : '';
     const dvMs = Math.round(breakoutDeltaVMs(craft, karmanM));

@@ -439,4 +439,72 @@ describe('secretSitesVisual', () => {
     const src = readFileSync(resolve(__dirname, '../src/render/secretSitesVisual.ts'), 'utf8');
     expect(src).not.toMatch(/crtDisplay|filterVisibleForNav|inputRouter|hud\.ts/);
   });
+
+  it('passes valid unit normals for Fresnel-shaded emissive tells, seats astrolabe coral ring on terrace, and clears chime ledge >= 2.25m', () => {
+    expect(SECRET_TELL_EMISSIVE_VERT).toContain('varying vec3 vWorldNormal');
+    expect(SECRET_TELL_EMISSIVE_FRAG).toContain('varying vec3 vWorldNormal');
+    expect(SECRET_TELL_EMISSIVE_FRAG).toContain('fresnel');
+
+    for (const world of FLIGHT_WORLDS) {
+      const handle = buildSecretSitesVisual(world, { terrain: makeTerrain(world) });
+      const emMesh = handle.group.children.find((c) => c.name.endsWith('_emissive_tells')) as THREE.Mesh | undefined;
+      if (emMesh) {
+        const norm = emMesh.geometry.getAttribute('normal');
+        expect(norm, `${world} emissive normal attribute`).toBeDefined();
+        expect(norm.itemSize).toBe(3);
+        expect(norm.count).toBe(emMesh.geometry.getAttribute('position').count);
+        for (let i = 0; i < norm.count; i++) {
+          const len = Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i));
+          expect(Number.isFinite(len)).toBe(true);
+          expect(len).toBeGreaterThan(0.5);
+        }
+      }
+      handle.dispose();
+    }
+
+    // pelagia_sunken_astrolabe coral_beacon ring sits cleanly around terrace pedestal (not slicing bronze armillary)
+    const pelagia = buildSecretSitesVisual('twin_mirrors', { terrain: makeTerrain('twin_mirrors') });
+    const astro = pelagia.sites.find((s) => s.id === 'pelagia_sunken_astrolabe')!;
+    const pEm = pelagia.group.children.find((c) => c.name.endsWith('_emissive_tells')) as THREE.Mesh;
+    const pPos = pEm.geometry.getAttribute('position');
+    let ringVerts = 0;
+    let minRingR = Infinity;
+    let maxRingY = -Infinity;
+    for (let i = 0; i < pPos.count; i++) {
+      const dx = pPos.getX(i) - astro.pos.x;
+      const dz = pPos.getZ(i) - astro.pos.z;
+      const r = Math.hypot(dx, dz);
+      const y = pPos.getY(i);
+      if (r < 40) {
+        ringVerts++;
+        if (r < minRingR) minRingR = r;
+        if (y > maxRingY) maxRingY = y;
+      }
+    }
+    expect(ringVerts).toBeGreaterThan(0);
+    expect(minRingR).toBeGreaterThan(10.0);
+    expect(maxRingY).toBeLessThanOrEqual(27.0);
+    pelagia.dispose();
+
+    // aurelia_glacier_chime preserves >= 2.25m clearance from sec_cal_chime_ledge (x = -737)
+    const aurelia = buildSecretSitesVisual('calibration', { terrain: makeTerrain('calibration') });
+    const chime = aurelia.sites.find((s) => s.id === 'aurelia_glacier_chime')!;
+    const aStatic = aurelia.group.children.find((c) => c.name.endsWith('_static'))!;
+    aurelia.group.updateMatrixWorld(true);
+    let maxAboveGroundX = -Infinity;
+    const tmp = new THREE.Vector3();
+    aStatic.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const pos = mesh.geometry.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld);
+        if (Math.hypot(tmp.x - chime.pos.x, tmp.z - chime.pos.z) <= 30 && tmp.y >= chime.pos.y) {
+          if (tmp.x > maxAboveGroundX) maxAboveGroundX = tmp.x;
+        }
+      }
+    });
+    expect(-737 - maxAboveGroundX).toBeGreaterThanOrEqual(2.25);
+    aurelia.dispose();
+  });
 });

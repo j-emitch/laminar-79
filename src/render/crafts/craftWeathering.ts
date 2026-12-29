@@ -142,7 +142,7 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
       cwSandMask *= smoothstep(0.34, 0.84, cwSandNoise);
       cwSandMask = clamp(cwSandMask, 0.0, 0.36);
       vec3 cwSandAlbedo = vec3(0.68, 0.52, 0.34);
-      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwSandAlbedo, cwSandMask * 0.24);
+      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwSandAlbedo, cwSandMask * 0.36);
       cwRoughness = mix(cwRoughness, 0.78, cwSandMask * 0.52);
       cwMetalness = mix(cwMetalness, 0.44, cwSandMask * 0.36);
     }
@@ -171,7 +171,7 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
       cwFrostMask = clamp(cwFrostMask, 0.0, 0.56);
       float cwRimeGlint = smoothstep(0.62, 0.92, cwFrostNoise);
       vec3 cwFrostAlbedo = mix(vec3(0.76, 0.87, 0.97), vec3(0.92, 0.97, 1.0), cwRimeGlint * 0.55);
-      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwFrostAlbedo, cwFrostMask * 0.36);
+      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwFrostAlbedo, cwFrostMask * 0.48);
       cwRoughness = mix(cwRoughness, mix(0.64, 0.28, cwRimeGlint), cwFrostMask * 0.75);
       cwMetalness = mix(cwMetalness, 0.36, cwFrostMask * 0.46);
     }

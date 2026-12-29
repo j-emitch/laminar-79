@@ -26,8 +26,14 @@ import {
 import { createDefaultDossier } from '../src/ai/dossier';
 import type { JevTelemetrySnapshot } from '../src/ai/jevClient';
 import { ENCOUNTERS } from '../src/campaign/encounters';
-import { buildInstancedBiomeProps } from '../src/render/environmentBuilders';
+import {
+  buildInstancedBiomeProps,
+  buildLandGrid,
+  buildWaterGrid,
+} from '../src/render/environmentBuilders';
+import { triggerHapticPulse, type HapticPulseKind } from '../src/perf/haptics';
 import { FlightHud } from '../src/render/hud';
+import { outerGrid } from '../src/render/outerTerrain';
 import { buildScenicLandmarksAndLife } from '../src/render/scenicLandmarks';
 import type { WorldRenderer } from '../src/render/worldRenderer';
 import { getClimatePreset, type WorldClimateId } from '../src/sim/climate';
@@ -39,6 +45,7 @@ import {
   getOrbitalDestinations,
   type MaxQReentryResult,
 } from '../src/sim/passage';
+import { OUTER_ROWS } from '../src/sim/swell';
 import type { SimSignals } from '../src/sim/types';
 import type { PerfMetricsSnapshot } from '../src/sim/vehicleMode';
 
@@ -542,13 +549,18 @@ describe('R9 FrameGovernor', () => {
     expect(callerOut.triangles).toBe(12345);
     expect(snapA.drawCalls).toBe(0);
 
-    // Step down, then reset back to initialTier and clean EMA/warmup state.
+    // Step down, capture dirty snapshot, then reset back to initialTier and clean EMA/warmup/snapshot state.
     for (let i = 0; i < 40; i++) gov.recordFrame(60);
     expect(gov.qualityTier).not.toBe('HIGH');
+    gov.getPerfSnapshot(makeMockRenderer(10, 1000, 5, 5, 1.0));
+    expect(snapA.frameMs).not.toBe(16.67);
+    expect(snapA.fps).not.toBe(60);
     gov.reset();
     expect(gov.qualityTier).toBe('HIGH');
     expect(gov.emaFrameMs).toBeCloseTo(16.67, 5);
     expect(gov.targetPixelRatio).toBe(1.25);
+    expect(snapA.frameMs).toBe(16.67);
+    expect(snapA.fps).toBe(60);
     // Warmup must be active again after reset.
     for (let i = 0; i < 9; i++) {
       expect(gov.recordFrame(60)).toBe(false);
@@ -564,6 +576,9 @@ describe('R9 FrameGovernor', () => {
     for (let i = 0; i < 120; i++) {
       expect(gov.recordFrame(8)).toBe(false);
     }
+    gov.getPerfSnapshot(makeMockRenderer(20, 2000, 6, 6, 0.85));
+    expect(snapA.frameMs).not.toBe(16.67);
+    expect(snapA.fps).not.toBe(60);
     expect(gov.qualityTier).toBe('PERF');
 
     gov.reset();
@@ -573,6 +588,8 @@ describe('R9 FrameGovernor', () => {
     // Verify reusableSnapshot synced inside reset() even before calling getPerfSnapshot().
     expect(snapA.qualityTier).toBe('HIGH');
     expect(snapA.pixelRatio).toBe(1.25);
+    expect(snapA.frameMs).toBe(16.67);
+    expect(snapA.fps).toBe(60);
 
     let steppedAfterReset = false;
     for (let i = 0; i < 60; i++) {
@@ -1218,6 +1235,164 @@ describe('R9 Zero Hot-Loop Allocations & Architectural Invariants', () => {
           item.dispose();
         }
       }
+    }
+  });
+
+  it('keeps OUTER_ROWS <= 24 and per-world terrain+water+prop static budget below 750_000 tris across all 8 worlds', () => {
+    expect(
+      OUTER_ROWS,
+      `OUTER_ROWS (${OUTER_ROWS}) must stay <= 24 for ocean-swell outer water parity headroom`
+    ).toBeLessThanOrEqual(24);
+
+    const LIVE_CEILING = 750_000;
+    const countGeoTris = (geo: THREE.BufferGeometry | null): number => {
+      if (!geo) return 0;
+      if (geo.index) return geo.index.count / 3;
+      const pos = geo.getAttribute('position');
+      return pos ? pos.count / 3 : 0;
+    };
+
+    const report: string[] = [];
+    let maxWorldTris = 0;
+    let worstWorld = '';
+
+    for (const world of FLIGHT_WORLDS) {
+      const sim = new FluidSimEngine(1979);
+      sim.initWorld({ ...region(world), expedition: true, encounterId: world, spawns: [] });
+
+      const disposables: Array<{ dispose(): void }> = [];
+      let landGeo: THREE.BufferGeometry | null = null;
+      let outerLandGeo: THREE.BufferGeometry | null = null;
+      let waterGeo: THREE.BufferGeometry | null = null;
+      let outerWaterGeo: THREE.BufferGeometry | null = null;
+
+      try {
+        landGeo = buildLandGrid(sim.terrain, sim.climate.config);
+        outerLandGeo = outerGrid(landGeo, sim.terrain, false);
+        waterGeo = buildWaterGrid(sim.terrain, sim.climate.config);
+        if (waterGeo) {
+          outerWaterGeo = outerGrid(waterGeo, sim.terrain, true);
+        }
+
+        const propsHandle = buildInstancedBiomeProps(
+          sim.terrain,
+          sim.climate.config,
+          sim.encounter.calibrationRings,
+          disposables
+        );
+        let propTris = 0;
+        if (propsHandle) {
+          const propRoot = new THREE.Group();
+          for (const mesh of propsHandle.meshes) {
+            propRoot.add(mesh);
+          }
+          propTris = countSceneDrawables(propRoot, false).triangles;
+        }
+
+        const landTris = countGeoTris(landGeo);
+        const outerLandTris = countGeoTris(outerLandGeo);
+        const waterTris = countGeoTris(waterGeo);
+        const outerWaterTris = countGeoTris(outerWaterGeo);
+        const totalTris = landTris + outerLandTris + waterTris + outerWaterTris + propTris;
+
+        if (totalTris > maxWorldTris) {
+          maxWorldTris = totalTris;
+          worstWorld = world;
+        }
+        report.push(
+          `${world}: total=${totalTris} (land=${landTris}, outerLand=${outerLandTris}, water=${waterTris}, outerWater=${outerWaterTris}, props=${propTris})`
+        );
+        expect(
+          totalTris,
+          `${world} static terrain+water+prop budget exceeded ${LIVE_CEILING}: ${report[report.length - 1]}`
+        ).toBeLessThan(LIVE_CEILING);
+      } finally {
+        landGeo?.dispose();
+        outerLandGeo?.dispose();
+        waterGeo?.dispose();
+        outerWaterGeo?.dispose();
+        for (const item of disposables) {
+          item.dispose();
+        }
+      }
+    }
+
+    expect(maxWorldTris, `worst=${worstWorld}\n${report.join('\n')}`).toBeLessThan(LIVE_CEILING);
+  }, 30_000);
+
+  it('triggerHapticPulse guards missing navigator/errors and reuses static effect & vibrate references', async () => {
+    const allKinds: readonly HapticPulseKind[] = [
+      'mach_boom',
+      'vault_slap',
+      'landing_roll',
+      'landing_slam',
+      'thin_ice_rupture',
+      'kinetic_transfer',
+      'secret_discover',
+    ];
+
+    // Safe with navigator undefined in headless Node.
+    vi.stubGlobal('navigator', undefined);
+    try {
+      for (const kind of allKinds) {
+        expect(() => triggerHapticPulse(kind)).not.toThrow();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Verify vibrate + Gamepad playEffect invocations, static object identity, and error/rejection guards.
+    const vibrateMock = vi.fn((_pattern: number | readonly number[]) => true);
+    const rejectingPlayEffect = vi.fn((_type: string, _params: unknown) =>
+      Promise.reject(new Error('tab unfocused'))
+    );
+    const throwingPlayEffect = vi.fn((_type: string, _params: unknown) => {
+      throw new Error('gamepad disconnected');
+    });
+    const fakeNavigator = {
+      vibrate: vibrateMock,
+      getGamepads: vi.fn(() => [
+        null,
+        { vibrationActuator: { playEffect: rejectingPlayEffect } },
+        { vibrationActuator: { playEffect: throwingPlayEffect } },
+        { vibrationActuator: null },
+      ]),
+    };
+
+    vi.stubGlobal('navigator', fakeNavigator);
+    try {
+      for (const kind of allKinds) {
+        vibrateMock.mockClear();
+        rejectingPlayEffect.mockClear();
+        throwingPlayEffect.mockClear();
+
+        triggerHapticPulse(kind);
+        triggerHapticPulse(kind);
+
+        expect(vibrateMock).toHaveBeenCalledTimes(2);
+        expect(rejectingPlayEffect).toHaveBeenCalledTimes(2);
+        expect(throwingPlayEffect).toHaveBeenCalledTimes(2);
+
+        // Strict === reference reuse guarantees zero per-call pattern/effect heap allocations.
+        expect(vibrateMock.mock.calls[0][0]).toBe(vibrateMock.mock.calls[1][0]);
+        expect(rejectingPlayEffect.mock.calls[0][0]).toBe('dual-rumble');
+        expect(rejectingPlayEffect.mock.calls[0][1]).toBe(rejectingPlayEffect.mock.calls[1][1]);
+        expect(Object.isFrozen(rejectingPlayEffect.mock.calls[0][1])).toBe(true);
+      }
+
+      // Unknown runtime key and prototype property names must be ignored safely.
+      vibrateMock.mockClear();
+      rejectingPlayEffect.mockClear();
+      triggerHapticPulse('toString' as HapticPulseKind);
+      triggerHapticPulse('unknown_kind' as HapticPulseKind);
+      expect(vibrateMock).not.toHaveBeenCalled();
+      expect(rejectingPlayEffect).not.toHaveBeenCalled();
+
+      // Flush microtask queue so any unhandled promise rejection from playEffect would surface.
+      await Promise.resolve();
+      await Promise.resolve();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

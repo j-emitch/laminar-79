@@ -617,5 +617,67 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       expect(hot.pilotG).toBe(cold.pilotG);
       expect(hot.gLoad).toBe(cold.gLoad);
     });
+
+    it('holds chronos_dart STEEP (>=120 ticks) and sol_drifter SHALLOW (10..60 ticks) within corridor G envelopes with zero G-LOC', () => {
+      const rawKeys = createEmptyRawKeys();
+
+      // chronos_dart STEEP via applyReentryTestState across >= 120 ticks (1.0s)
+      const steepSim = createExpeditionSim('calibration');
+      steepSim.applyReentryTestState({
+        karmanFraction: 0.75,
+        heatFactor: 0.88,
+        machNumber: 5.5,
+        vhfBlackout: true,
+      });
+      const steepP = steepSim.getPlayer()!;
+      for (let i = 0; i < 120; i++) {
+        steepSim.step({ player: rawKeys }, FIXED_DT);
+        const seatG = steepP.flight?.pilotG ?? steepP.aero.gLoad;
+        expect(steepP.aero.entryCorridor, `STEEP tick ${i}`).toBe('STEEP');
+        expect(seatG, `STEEP tick ${i} pilotG`).toBeGreaterThanOrEqual(4.0);
+        expect(seatG, `STEEP tick ${i} pilotG`).toBeLessThanOrEqual(5.8);
+        expect(steepP.aero.glocActive, `STEEP tick ${i} gloc`).toBe(false);
+      }
+
+      // sol_drifter SHALLOW via applyReentryTestState across 10..60 ticks
+      const shallowSim = new FluidSimEngine(1979);
+      const enc = region('calibration');
+      shallowSim.initWorld({
+        ...enc,
+        encounterId: 'calibration',
+        expedition: true,
+        spawns: [
+          {
+            id: 'player',
+            name: 'SOL-79',
+            isPlayer: true,
+            tier: 'sol_drifter',
+            upgrades: { ...createDefaultDossier().upgrades },
+            pos: { x: 0, y: 120, z: 0 },
+            vel: { x: 0, y: 0, z: -48 },
+            autoTrim: true,
+          },
+        ],
+      });
+      shallowSim.applyReentryTestState({
+        karmanFraction: 0.72,
+        heatFactor: 0.25,
+        machNumber: 4.5,
+        speedDir: { x: 0, y: -4 / 132, z: -1 },
+      });
+      const shallowP = shallowSim.getPlayer()!;
+      const initialVy = shallowP.vel.y;
+      for (let i = 1; i <= 60; i++) {
+        shallowSim.step({ player: rawKeys }, FIXED_DT);
+        if (i >= 10) {
+          const seatG = shallowP.flight?.pilotG ?? shallowP.aero.gLoad;
+          expect(shallowP.aero.entryCorridor, `SHALLOW tick ${i}`).toBe('SHALLOW');
+          expect(seatG, `SHALLOW tick ${i} pilotG`).toBeGreaterThanOrEqual(2.2);
+          expect(seatG, `SHALLOW tick ${i} pilotG`).toBeLessThanOrEqual(3.1);
+          expect(shallowP.vel.y - initialVy, `SHALLOW tick ${i} deltaVy`).toBeGreaterThan(0);
+          expect(shallowP.aero.glocActive, `SHALLOW tick ${i} gloc`).toBe(false);
+        }
+      }
+    });
   });
 });

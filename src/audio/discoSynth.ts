@@ -1362,6 +1362,9 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.04);
     } else if (this.aircraftAudioActive || this.worldAmbienceActive) {
       this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
+      if (!this.aircraftAudioActive && this.ctx.state === 'running') {
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, this.exteriorUnderwaterCutoffHz, now, 0.08);
+      }
     }
   }
 
@@ -4574,6 +4577,70 @@ export class DiscoSynthAudio {
       };
       osc.start(now);
       osc.stop(now + 0.18);
+    }
+  }
+
+  /**
+   * Bespoke secret discovery harmonic triad pitched to the site's `scannerFreqHz`.
+   * Routes dry to `headsetBus` (or `masterGain`) so it stays crisp across aircraft,
+   * on-foot, speeder, and underwater modes, and safely no-ops in headless Node.
+   */
+  public playSecretDiscoveryChord(freqHz?: number): void {
+    const dest = this.headsetBus ?? this.masterGain;
+    if (
+      !this.initialized ||
+      !this.ctx ||
+      !dest ||
+      this.ctx.state !== 'running' ||
+      this.muted ||
+      this.paused
+    ) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+
+    const rootHz =
+      freqHz !== undefined && Number.isFinite(freqHz) && freqHz > 0
+        ? clamp(freqHz, 160, 1400)
+        : 440;
+    const triadRatios = [1.0, 1.25, 1.5];
+    const peakGains = [0.085, 0.068, 0.062];
+
+    for (let i = 0; i < triadRatios.length; i++) {
+      const t = now + i * 0.032;
+      const noteHz = rootHz * triadRatios[i];
+      const decaySec = 1.15 + i * 0.1;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const lp = i === 0 ? this.ctx.createBiquadFilter() : null;
+
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(noteHz, t);
+      osc.frequency.exponentialRampToValueAtTime(noteHz * 1.0025, t + decaySec * 0.85);
+
+      g.gain.setValueAtTime(0.0006, t);
+      g.gain.linearRampToValueAtTime(peakGains[i], t + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0006, t + decaySec);
+
+      if (lp) {
+        lp.type = 'lowpass';
+        lp.Q.value = 2.6;
+        lp.frequency.setValueAtTime(clamp(rootHz * 4.5, 320, 12000), t);
+        lp.frequency.exponentialRampToValueAtTime(clamp(rootHz * 2.1, 240, 8000), t + decaySec);
+        osc.connect(lp);
+        lp.connect(g);
+      } else {
+        osc.connect(g);
+      }
+      g.connect(dest);
+      osc.onended = () => {
+        osc.disconnect();
+        lp?.disconnect();
+        g.disconnect();
+      };
+      osc.start(t);
+      osc.stop(t + decaySec + 0.04);
     }
   }
 

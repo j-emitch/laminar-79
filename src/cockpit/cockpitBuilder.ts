@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { getClimatePreset, type ClimateConfig } from '../sim/climate';
 import { assertNever, CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp, type Vec3 } from '../sim/math';
+import { VHF_BLACKOUT_OFF_HEAT, VHF_BLACKOUT_ON_HEAT } from '../sim/spaceDynamics';
 import type { AircraftState, CraftTierId, SimSignals, TutorialFocus } from '../sim/types';
 import { createCanopyGlass, type CanopyGlassSystem } from './canopyGlass';
 import { CockpitCrtDisplay } from './crtDisplay';
@@ -1775,6 +1776,7 @@ export interface ActiveCockpit {
   weatheringUniforms?: CraftWeatheringUniforms;
   setMirrorTexture?(tex: THREE.Texture): void;
   setRadioRxActive?(active: boolean): void;
+  setVhfBlackoutActive?(active: boolean | null): void;
   update(
     craft: AircraftState,
     signals: SimSignals,
@@ -1796,6 +1798,7 @@ interface PeripheralHardwareSystem extends DynamicCockpitSubsystem {
   setMirrorTexture(tex: THREE.Texture): void;
   setRadioRxActive(active: boolean): void;
   isRadioRxActive(): boolean;
+  setVhfBlackoutActive?(active: boolean | null): void;
 }
 
 interface SharedCockpitSystems {
@@ -3986,6 +3989,13 @@ function createPeripheralCockpitHardware(
   let compassRollSmooth = 0;
   let radioRxActive = false;
   let radioRxSmooth = 0;
+  let vhfBlackoutOverride: boolean | null = null;
+  let vhfBlackoutHyst = false;
+  let vhfBlackoutSmooth = 0;
+  let vhfLastSimTime = 0;
+  const vhfAmberBeaconBaseColor = new THREE.Color(0xffaa22);
+  const vhfAmberBeaconColor = new THREE.Color(0xffa618);
+  const vhfFaultBeaconColor = new THREE.Color(0xff2030);
   let cachedClimateId: string | null = null;
   let cachedPreset: ClimateConfig = getClimatePreset('alpine_mountains');
   const targetSkyZenith = new THREE.Color(0x1b4f9c);
@@ -4035,15 +4045,63 @@ function createPeripheralCockpitHardware(
     isRadioRxActive() {
       return radioRxActive;
     },
+    setVhfBlackoutActive(active: boolean | null) {
+      vhfBlackoutOverride = active === null ? null : Boolean(active);
+    },
     update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
       const safeDt = clamp(dt, 0.001, 0.05);
 
-      // 0. Pulse physical cockpit VHF Headset Radio RX lamp 1:1 with incoming headset transmissions!
+      // 0. Pulse physical cockpit VHF Headset Radio RX lamp 1:1 with incoming headset transmissions,
+      // and flicker/dim faceplate + pulse crimson fault beacon during VHF plasma blackout.
+      const simTimeNow = signals.simTime ?? vhfLastSimTime;
+      vhfLastSimTime = simTimeNow;
+      const isChorus = Boolean(craft.flight?.chorus);
+      const reentryHeat = clamp(
+        craft.aero.reentryHeatFactor ?? craft.flight?.reentryHeat ?? 0,
+        0,
+        1
+      );
+      if (isChorus) {
+        vhfBlackoutHyst = false;
+      } else if (!vhfBlackoutHyst && reentryHeat >= VHF_BLACKOUT_ON_HEAT) {
+        vhfBlackoutHyst = true;
+      } else if (vhfBlackoutHyst && reentryHeat < VHF_BLACKOUT_OFF_HEAT) {
+        vhfBlackoutHyst = false;
+      }
+      const vhfBlackoutActive =
+        vhfBlackoutOverride !== null ? vhfBlackoutOverride && !isChorus : vhfBlackoutHyst;
+      const boTarget = vhfBlackoutActive ? 1.0 : 0.0;
+      vhfBlackoutSmooth += (boTarget - vhfBlackoutSmooth) * (1 - Math.exp(-safeDt * 18.0));
+
       const rxTarget = radioRxActive ? 1.0 : 0.0;
       radioRxSmooth += (rxTarget - radioRxSmooth) * (1 - Math.exp(-safeDt * 16.0));
-      const rxMod = 0.84 + 0.16 * Math.sin((signals.simTime ?? 0) * 18.0);
-      vhfRxLampMat.emissiveIntensity = 0.04 + radioRxSmooth * (0.74 * rxMod - 0.04);
-      vhfRxBeaconMat.emissiveIntensity = 0.04 + radioRxSmooth * (0.74 * rxMod - 0.04);
+      const rxMod = 0.84 + 0.16 * Math.sin(simTimeNow * 18.0);
+      const normalRxIntensity = 0.04 + radioRxSmooth * (0.74 * rxMod - 0.04);
+
+      if (vhfBlackoutSmooth > 0.002) {
+        const staticWave =
+          0.5 + 0.3 * Math.sin(simTimeNow * 43.0) + 0.2 * Math.sin(simTimeNow * 71.0 + 1.1);
+        const dropout = staticWave < 0.28 ? 0.12 : staticWave;
+        const faceBlackout = 0.08 + 0.3 * dropout;
+        vhfFaceMat.emissiveIntensity = 0.72 + (faceBlackout - 0.72) * vhfBlackoutSmooth;
+        const faultPulse = 0.5 + 0.5 * Math.sin(simTimeNow * 14.0);
+        const faultBeacon = 0.22 + 0.62 * faultPulse;
+        vhfRxBeaconMat.color
+          .copy(vhfAmberBeaconBaseColor)
+          .lerp(vhfFaultBeaconColor, vhfBlackoutSmooth);
+        vhfRxBeaconMat.emissive
+          .copy(vhfAmberBeaconColor)
+          .lerp(vhfFaultBeaconColor, vhfBlackoutSmooth);
+        vhfRxBeaconMat.emissiveIntensity =
+          normalRxIntensity + (faultBeacon - normalRxIntensity) * vhfBlackoutSmooth;
+        vhfRxLampMat.emissiveIntensity = normalRxIntensity * (1 - 0.82 * vhfBlackoutSmooth);
+      } else {
+        vhfFaceMat.emissiveIntensity = 0.72;
+        vhfRxBeaconMat.color.copy(vhfAmberBeaconBaseColor);
+        vhfRxBeaconMat.emissive.copy(vhfAmberBeaconColor);
+        vhfRxLampMat.emissiveIntensity = normalRxIntensity;
+        vhfRxBeaconMat.emissiveIntensity = normalRxIntensity;
+      }
 
       // 1. Live Magnetic Standby Whiskey Compass: extract craft forward vector (0, 0, -1) in world space
       const qx = craft.quat.x;
@@ -7178,6 +7236,9 @@ function buildSolDrifterCockpit(
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
     },
+    setVhfBlackoutActive(active: boolean | null) {
+      shared.peripherals.setVhfBlackoutActive?.(active);
+    },
     update(
       craft: AircraftState,
       signals: SimSignals,
@@ -8293,6 +8354,9 @@ function buildVelvetSaucerCockpit(
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
     },
+    setVhfBlackoutActive(active: boolean | null) {
+      shared.peripherals.setVhfBlackoutActive?.(active);
+    },
     update(
       craft: AircraftState,
       signals: SimSignals,
@@ -9383,6 +9447,9 @@ function buildStardustCockpit(
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
     },
+    setVhfBlackoutActive(active: boolean | null) {
+      shared.peripherals.setVhfBlackoutActive?.(active);
+    },
     update(
       craft: AircraftState,
       signals: SimSignals,
@@ -10342,6 +10409,9 @@ function buildChronosDartCockpit(
     },
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
+    },
+    setVhfBlackoutActive(active: boolean | null) {
+      shared.peripherals.setVhfBlackoutActive?.(active);
     },
     update(
       craft: AircraftState,

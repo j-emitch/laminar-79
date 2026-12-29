@@ -751,12 +751,12 @@ export function createJourneymanToolVisuals(
     toneMapped: true,
   });
   const grappleLineMat = new THREE.MeshStandardMaterial({
-    color: 0x90a2b4,
+    color: 0xc2d0de,
     emissive: initialAccentHex,
     emissiveIntensity: 0.34,
-    metalness: 0.42,
-    roughness: Math.max(MIN_ROUGHNESS, 0.44),
-    envMapIntensity: 0.65,
+    metalness: 0.78,
+    roughness: Math.max(MIN_ROUGHNESS, 0.35),
+    envMapIntensity: 0.92,
     toneMapped: true,
   });
 
@@ -849,25 +849,49 @@ export function createJourneymanToolVisuals(
   const buildRepairSparkVfx = (): THREE.BufferGeometry => {
     const sub = new THREE.Group();
     const sparkMat = new THREE.MeshBasicMaterial();
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * TWO_PI + 0.35;
-      const elev = (i % 2 === 0 ? 1 : -1) * 0.35;
-      const shard = new THREE.OctahedronGeometry(0.016 + (i % 3) * 0.005, 0);
-      shard.scale(0.65, 2.2, 0.65);
-      shard.rotateZ(a + Math.PI * 0.5);
-      shard.translate(Math.cos(a) * 0.065, Math.sin(a) * 0.065 + elev * 0.03, -0.035 - (i % 2) * 0.04);
-      sub.add(new THREE.Mesh(shard, sparkMat));
-      tempGeos.add(shard);
+    const colorTmp = new THREE.Color();
+
+    // Tight hot blue-white arc core at electrode tip origin (0,0,0 -> mounted at z = -0.242)
+    const core = new THREE.SphereGeometry(0.0085, 8, 6);
+    applyUniformVertexColor(core, 0x9de6ff, colorTmp);
+    sub.add(new THREE.Mesh(core, sparkMat));
+    tempGeos.add(core);
+
+    for (let i = 0; i < 4; i++) {
+      const spike = new THREE.CylinderGeometry(0.0008, 0.0022, 0.044, 4, 1);
+      applyUniformVertexColor(spike, 0xd9f4ff, colorTmp);
+      spike.rotateZ((i - 1.5) * 0.68);
+      spike.rotateX(0.45 * (i % 2 === 0 ? 1 : -1));
+      sub.add(new THREE.Mesh(spike, sparkMat));
+      tempGeos.add(spike);
     }
-    for (let i = 0; i < 3; i++) {
-      const arc = new THREE.BoxGeometry(0.008, 0.095, 0.008);
-      arc.rotateZ((i - 1) * 0.72);
-      arc.rotateX(0.32 * (i % 2 === 0 ? 1 : -1));
-      arc.translate(0, 0, -0.025);
-      sub.add(new THREE.Mesh(arc, sparkMat));
-      tempGeos.add(arc);
+
+    // Slender radial incandescent spark streaks fanning forward & outward from electrode tip
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * TWO_PI + (i % 3) * 0.14;
+      const spreadR = 0.032 + (i % 3) * 0.022;
+      const streakLen = 0.046 + (i % 4) * 0.015;
+      const streak = new THREE.CylinderGeometry(0.0007, 0.0022, streakLen, 4, 1);
+      const streakHex = i % 3 === 0 ? 0xffe8a6 : i % 3 === 1 ? 0xffb347 : 0xff7b29;
+      applyUniformVertexColor(streak, streakHex, colorTmp);
+      // Local cylinder +Y points outward along radial direction with slight -Z forward bias
+      const dir = new THREE.Vector3(
+        Math.cos(a) * 0.88,
+        Math.sin(a) * 0.88,
+        -0.42 - (i % 2) * 0.30
+      ).normalize();
+      const quat = new THREE.Quaternion().setFromUnitVectors(UP_AXIS, dir);
+      const mat4 = new THREE.Matrix4().compose(
+        dir.clone().multiplyScalar(spreadR),
+        quat,
+        new THREE.Vector3(1, 1, 1)
+      );
+      streak.applyMatrix4(mat4);
+      sub.add(new THREE.Mesh(streak, sparkMat));
+      tempGeos.add(streak);
     }
-    batchStaticSubtree(sub, { preserveVertexColors: false, disposableGeometries: tempGeos });
+
+    batchStaticSubtree(sub, { preserveVertexColors: true, disposableGeometries: tempGeos });
     const merged = findBatchedGeometryForMaterial(sub, sparkMat)!;
     sparkMat.dispose();
     return merged;
@@ -879,10 +903,11 @@ export function createJourneymanToolVisuals(
     grapple: null,
     repair: buildRepairSparkVfx(),
   };
-  const packedVfx = packToolSlices(vfxGeos, false);
+  const packedVfx = packToolSlices(vfxGeos, true);
   const vfxRanges = packedVfx.ranges;
   const vfxMat = new THREE.MeshStandardMaterial({
-    color: SCAN_CYAN_HEX,
+    color: 0xffffff,
+    vertexColors: true,
     emissive: SCAN_CYAN_HEX,
     emissiveIntensity: 0.38,
     metalness: 0.1,
@@ -908,7 +933,7 @@ export function createJourneymanToolVisuals(
   };
 
   // Unit-length braided grapple tether cable anchored at base (0,0,0) -> tip (0,1,0)
-  const grappleLineGeo = new THREE.CylinderGeometry(0.009, 0.009, 1.0, 6, 1);
+  const grappleLineGeo = new THREE.CylinderGeometry(0.013, 0.013, 1.0, 8, 1);
   grappleLineGeo.translate(0, 0.5, 0);
   grappleLineGeo.computeBoundingBox();
   grappleLineGeo.computeBoundingSphere();
@@ -1129,18 +1154,18 @@ export function createJourneymanToolVisuals(
         offX = 0.0016 * Math.sin(safeTime * 43.0);
         offY = 0.0014 * Math.cos(safeTime * 51.0);
 
-        // Zero-GC flickering repair weld-spark / electric arc burst at torch nozzle
+        // Zero-GC flickering repair weld-spark / electric arc burst at electrode tip (z = -0.242)
         if (vfxRanges.repair.count > 0) {
           showVfx = true;
           applyDrawRange(vfxMesh, vfxRanges.repair);
-          const burst = 0.65 + 0.95 * (0.5 + 0.5 * Math.sin(safeTime * 47.0));
-          vfxMesh.position.set(offX * 2.0, 0.05 + offY * 2.0, -0.255);
-          vfxMesh.rotation.set(Math.sin(safeTime * 29.0) * 0.5, Math.cos(safeTime * 31.0) * 0.4, safeTime * 17.0);
-          vfxMesh.scale.set(burst, burst, 0.8 + flicker * 0.6);
-          vfxMat.color.copy(arcAmberColor);
-          vfxMat.emissive.copy(arcAmberColor);
-          vfxMat.emissiveIntensity = clamp(0.32 + flicker * 0.22, 0, MAX_EMISSIVE);
-          vfxMat.opacity = clamp(0.48 + flicker * 0.34, 0.2, 0.82);
+          const burst = 0.72 + 0.68 * (0.5 + 0.5 * Math.sin(safeTime * 47.0));
+          vfxMesh.position.set(offX * 1.5, 0.05 + offY * 1.5, -0.242);
+          vfxMesh.rotation.set(Math.sin(safeTime * 29.0) * 0.42, Math.cos(safeTime * 31.0) * 0.35, safeTime * 19.0);
+          vfxMesh.scale.set(burst, burst, 0.85 + flicker * 0.55);
+          vfxMat.color.setHex(0xffffff);
+          vfxMat.emissive.copy(arcAmberColor).lerp(scanCyanColor, 0.38);
+          vfxMat.emissiveIntensity = clamp(0.36 + flicker * 0.18, 0, MAX_EMISSIVE);
+          vfxMat.opacity = clamp(0.62 + flicker * 0.30, 0.2, 0.92);
         }
       } else {
         emissiveLevel = 0.18 + progress * 0.3;

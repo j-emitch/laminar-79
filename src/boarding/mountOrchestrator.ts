@@ -47,8 +47,8 @@ import {
 
 export type CraftMountVisualLike = CraftMountVisual;
 
-/** Maximum 1P boarding transition duration (<= 0.88 s, completes at 52 ticks @ 60 Hz for nearby craft). */
-export const FIRST_PERSON_MOUNT_DURATION_SEC = 0.86;
+/** Maximum 1P boarding transition duration (<= 0.80 s, completes at 47 ticks @ 60 Hz for nearby craft). */
+export const FIRST_PERSON_MOUNT_DURATION_SEC = 0.78;
 /** Snappy 1P swap duration for nearby speeder <-> on_foot / speeder <-> speeder transitions. */
 export const FIRST_PERSON_SWAP_DURATION_SEC = 0.80;
 

@@ -9,10 +9,12 @@ import { buildCockpitForTier } from '../src/cockpit/cockpitBuilder';
 import { CockpitCrtDisplay } from '../src/cockpit/crtDisplay';
 import { instruments } from '../src/cockpit/flightInstruments';
 import { LoadScope } from '../src/cockpit/loadScope';
+import { RadioCaption } from '../src/hud/helmetChannel';
 import {
   CRAFT_WEATHERING_CACHE_KEY,
   createCraftWeatheringUniforms,
 } from '../src/render/crafts/craftWeathering';
+import { FlightHud, isInReentryCorridorRegime } from '../src/render/hud';
 import { WorldRenderer } from '../src/render/worldRenderer';
 import { createAeroModel } from '../src/sim/aero';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -1543,5 +1545,86 @@ describe('Round 10 regressions', () => {
       cockpit.crt.texture.dispose();
       cockpit.pilotRig.dispose();
     }
+  });
+
+  it('9. isInReentryCorridorRegime strictly blocks vacuum OPTIMAL leaks in both corridor badge and orbital pill', () => {
+    // Cold vacuum above Kármán line must strictly return false even while descending or flagged active.
+    expect(isInReentryCorridorRegime(1.02, 0.0, false, -80, 420)).toBe(false);
+    expect(isInReentryCorridorRegime(1.18, 0.05, true, -140, 500)).toBe(false);
+    expect(isInReentryCorridorRegime(1.45, 0.02, true, -12, 260)).toBe(false);
+
+    // Genuine reentry heat or atmospheric descent inside [0.48, 1.02) returns true.
+    expect(isInReentryCorridorRegime(1.05, 0.12, false, -40, 320)).toBe(true);
+    expect(isInReentryCorridorRegime(0.82, 0.0, false, -18, 140)).toBe(true);
+    expect(isInReentryCorridorRegime(0.82, 0.0, true, 0, 20)).toBe(true);
+
+    // Non-reentry sub-Kármán or slow descent stays suppressed; non-finite inputs fail closed.
+    expect(isInReentryCorridorRegime(0.82, 0.0, false, -2, 180)).toBe(false);
+    expect(isInReentryCorridorRegime(0.82, 0.0, false, -20, 65)).toBe(false);
+    expect(isInReentryCorridorRegime(0.35, 0.0, false, -30, 160)).toBe(false);
+    expect(isInReentryCorridorRegime(Number.NaN, Number.NaN, false, -50, 200)).toBe(false);
+  });
+
+  it('10. FlightHud.clearTransientCameraToast dismisses camera toasts while preserving gameplay toasts', () => {
+    const radioTextEl = new FakeElement('div');
+    const radioEl = new FakeElement('div');
+    const hud = Object.create(FlightHud.prototype) as FlightHud & Record<string, unknown>;
+    Object.assign(hud, {
+      bearingSource: undefined,
+      radio: new RadioCaption(),
+      receiving: false,
+      radioCaptionFromCockpit: false,
+      lastRadioText: '',
+      lastRadioIsCameraToast: false,
+      vhfBlackoutActive: false,
+      lastPureFlow: false,
+      radioTextEl,
+      radioEl,
+      setPureFlow(v: boolean) {
+        this.lastPureFlow = v;
+      },
+    });
+
+    // Camera toasts must be dismissed immediately after being shown.
+    const camToasts = [
+      'CAMERA // CHASE ([6] CYCLE · [F3] 1P/3P)',
+      'JOURNEYMAN CAM // 1ST-PERSON VISOR (F3 / \\ TOGGLE)',
+      'SPEEDER CAM // 1ST-PERSON VISOR (F3 / \\ TOGGLE)',
+    ];
+    for (const msg of camToasts) {
+      hud.showRadioBark(msg, 2.2, false);
+      hud.advanceRadioOverlay(0.016, false, false);
+      expect(radioEl.classList.contains('visible'), msg).toBe(true);
+      expect(radioTextEl.textContent, msg).toContain(msg.split(' //')[0]);
+      hud.clearTransientCameraToast();
+      expect(radioEl.classList.contains('visible'), `${msg} hidden`).toBe(false);
+      expect(radioTextEl.textContent, `${msg} cleared`).toBe('');
+      hud.advanceRadioOverlay(0.016, false, false);
+      expect(radioTextEl.textContent, `${msg} stays cleared`).toBe('');
+    }
+
+    // Gameplay / priority toasts must NEVER be cleared by clearTransientCameraToast().
+    const gameplayToasts = [
+      'FIELD ATLAS // SECRET DISCOVERED (AURELIA GLACIER CHIME)',
+      'THIN ICE // RUPTURE — COLD WATER IMMERSION',
+      'VHF // PLASMA BLACKOUT',
+      'VELVET-01 // HOLD THAT LINE, ROOKIE',
+    ];
+    for (const msg of gameplayToasts) {
+      hud.showRadioBark(msg, 4.0, false);
+      hud.advanceRadioOverlay(0.016, false, false);
+      expect(radioEl.classList.contains('visible'), msg).toBe(true);
+      hud.clearTransientCameraToast();
+      expect(radioEl.classList.contains('visible'), `${msg} preserved`).toBe(true);
+      expect(radioTextEl.textContent, `${msg} text preserved`).toBe(msg);
+    }
+
+    // A transient camera toast arriving while a requested report is active must not clobber it.
+    hud.showRequestedReport('VECTOR // 045° 12KM', 5.0, true);
+    hud.showRadioBark('CAMERA // ORBIT ([6] CYCLE · [F3] 1P/3P)', 2.2, false);
+    hud.advanceRadioOverlay(0.016, false, false);
+    hud.clearTransientCameraToast();
+    expect(radioEl.classList.contains('visible')).toBe(true);
+    expect(radioTextEl.textContent).toContain('VECTOR // 045° 12KM');
   });
 });

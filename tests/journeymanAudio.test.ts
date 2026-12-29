@@ -1023,6 +1023,160 @@ describe('JourneymanAudioEngine (D9)', () => {
       }
     }
   });
+
+  it('15. Preserves exterior underwater muffle across pause/unpause and syncs surfacing changes made while paused', () => {
+    const mock = createMockAudioContext();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const synth = new DiscoSynthAudio();
+    try {
+      (globalThis as { window?: unknown }).window = {
+        AudioContext: function MockAudioContext() {
+          return mock.ctx;
+        },
+      };
+      synth.unlock();
+      const masterGain = mock.nodes.find((n) => n.kind === 'gain');
+      const glocMuffleFilter = mock.nodes.find((n) => n.kind === 'biquad');
+      const worldAmbienceBus = mock.nodes.filter((n) => n.kind === 'gain')[2];
+      expect(masterGain).toBeDefined();
+      expect(glocMuffleFilter).toBeDefined();
+      expect(worldAmbienceBus).toBeDefined();
+
+      const emptySignals = {
+        playerAirspeed: 2,
+        simTime: 10,
+      } as Parameters<DiscoSynthAudio['updateWorldAmbience']>[0];
+
+      // Enter exterior mode and dive deep so muffle drops to ~280 Hz and bubbles engage.
+      synth.setWorldAmbienceActive(true);
+      synth.setAircraftAudioActive(false, true);
+      synth.updateJourneymanAudio({ underwaterDepthM: 4.5, speedMs: 2.5 }, 1 / 60);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+      expect(synth.getJourneymanAudioTelemetry().underwaterActive).toBe(true);
+      expect(synth.getJourneymanAudioTelemetry().underwaterBubbleGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+
+      // Pause while submerged: master/worldAmbience/bubble mute, muffle stays submerged.
+      synth.setPaused(true);
+      expect(masterGain!.gain!.value).toBe(0);
+      expect(worldAmbienceBus!.gain!.value).toBeCloseTo(0.0001, 6);
+      expect(synth.getJourneymanAudioTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+
+      // Updating while paused must keep bubble muted and filter muffled without overwriting cutoff.
+      const callsWhilePaused = glocMuffleFilter!.frequency!.calls.length;
+      synth.updateJourneymanAudio({ underwaterDepthM: 4.5, speedMs: 2.5 }, 1 / 60);
+      synth.updateWorldAmbience(emptySignals);
+      expect(synth.getJourneymanAudioTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
+      expect(glocMuffleFilter!.frequency!.calls.length).toBe(callsWhilePaused);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+
+      // Unpause while still submerged: master & worldAmbience restore, muffle remains ~280 Hz.
+      synth.setPaused(false);
+      expect(masterGain!.gain!.value).toBeCloseTo(0.32, 4);
+      expect(worldAmbienceBus!.gain!.value).toBeCloseTo(1.0, 4);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+      synth.updateWorldAmbience(emptySignals);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+      synth.updateJourneymanAudio({ underwaterDepthM: 4.5, speedMs: 2.5 }, 1 / 60);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+      expect(synth.getJourneymanAudioTelemetry().underwaterBubbleGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+
+      // If surfaced while paused, unpause must immediately restore dry 20000 Hz cutoff.
+      synth.setPaused(true);
+      synth.updateJourneymanAudio({ underwaterDepthM: 0, speedMs: 2.5 }, 1 / 60);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+      synth.setPaused(false);
+      expect(glocMuffleFilter!.frequency!.value).toBe(20000);
+      expect(synth.getJourneymanAudioTelemetry().underwaterActive).toBe(false);
+    } finally {
+      synth.dispose();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
+
+  it('16. Guards playSecretDiscoveryChord in headless Node and synthesizes a resonant scannerFreqHz triad with cleanup', () => {
+    // Headless Node (no window / no AudioContext): never throws across omitted/invalid/valid frequencies.
+    const headless = new DiscoSynthAudio();
+    expect(() => headless.playSecretDiscoveryChord()).not.toThrow();
+    expect(() => headless.playSecretDiscoveryChord(528)).not.toThrow();
+    expect(() => headless.playSecretDiscoveryChord(Number.NaN)).not.toThrow();
+    expect(() => headless.playSecretDiscoveryChord(Number.POSITIVE_INFINITY)).not.toThrow();
+    expect(() => headless.playSecretDiscoveryChord(-120)).not.toThrow();
+    expect(() => headless.playSecretDiscoveryChord(0)).not.toThrow();
+    headless.dispose();
+
+    const mock = createMockAudioContext();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const synth = new DiscoSynthAudio();
+    try {
+      (globalThis as { window?: unknown }).window = {
+        AudioContext: function MockAudioContext() {
+          return mock.ctx;
+        },
+      };
+      synth.unlock();
+      // Even in exterior mode (cabinBus silenced), secret chord must route dry through headsetBus -> destination.
+      synth.setAircraftAudioActive(false, true);
+
+      const startIdx = mock.nodes.length;
+      synth.playSecretDiscoveryChord(528);
+      const chordNodes = mock.nodes.slice(startIdx);
+      const oscs = chordNodes.filter((n) => n.kind === 'oscillator');
+      expect(oscs).toHaveLength(3);
+      expect(oscs[0].frequency?.calls[0]?.value).toBeCloseTo(528, 3);
+      expect(oscs[1].frequency?.calls[0]?.value).toBeCloseTo(528 * 1.25, 3);
+      expect(oscs[2].frequency?.calls[0]?.value).toBeCloseTo(528 * 1.5, 3);
+      expect(oscs.every((o) => o.started && o.stopped)).toBe(true);
+      expect(mock.canReach(oscs[0], mock.ctx.destination as unknown as MockAudioNode)).toBe(true);
+      const filters = chordNodes.filter((n) => n.kind === 'biquad');
+      expect(filters).toHaveLength(1);
+      expect(filters[0].type).toBe('lowpass');
+
+      for (const o of oscs) {
+        expect(typeof o.onended).toBe('function');
+        o.onended?.();
+      }
+      for (const node of chordNodes) {
+        expect(node.disconnected).toBe(true);
+      }
+
+      // Omitted / non-finite / non-positive frequencies fall back cleanly to 440 Hz triad.
+      for (const badFreq of [undefined, Number.NaN, Number.POSITIVE_INFINITY, -440, 0]) {
+        const before = mock.nodes.length;
+        synth.playSecretDiscoveryChord(badFreq);
+        const fallbackOscs = mock.nodes.slice(before).filter((n) => n.kind === 'oscillator');
+        expect(fallbackOscs).toHaveLength(3);
+        expect(fallbackOscs[0].frequency?.calls[0]?.value).toBeCloseTo(440, 3);
+        expect(fallbackOscs[1].frequency?.calls[0]?.value).toBeCloseTo(550, 3);
+        expect(fallbackOscs[2].frequency?.calls[0]?.value).toBeCloseTo(660, 3);
+        for (const o of fallbackOscs) o.onended?.();
+      }
+
+      // Muted and paused suppress chord synthesis.
+      synth.setMuted(true);
+      const mutedStart = mock.nodes.length;
+      synth.playSecretDiscoveryChord(528);
+      expect(mock.nodes.length).toBe(mutedStart);
+      synth.setMuted(false);
+
+      synth.setPaused(true);
+      const pausedStart = mock.nodes.length;
+      synth.playSecretDiscoveryChord(528);
+      expect(mock.nodes.length).toBe(pausedStart);
+      synth.setPaused(false);
+    } finally {
+      synth.dispose();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
 });
 
 describe('FrameGovernor.setQualityTier (D10)', () => {

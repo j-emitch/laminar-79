@@ -37,6 +37,12 @@ import {
   createEmptyOnFootControl,
   createEmptyOnFootState,
 } from '../src/sim/vehicleMode';
+import {
+  createParkourOutput,
+  createParkourState,
+  stepParkour,
+} from '../src/sim/parkourEngine';
+import { buildVelvetShearCourse } from '../src/sim/surface/parkourCoursesB';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -890,8 +896,10 @@ describe('Animation & Locomotion Lab', () => {
       }
     }
 
-    // 7. Scarf anchor clears backpack (z >= 0.265)
-    expect(DEFAULT_PILOT_ANCHORS.scarfTether.z).toBeGreaterThanOrEqual(0.265);
+    // 7. Scarf anchor sits flush on right shoulder/pack collar clasp outside pack AABB by <= 0.010m
+    expect(isPointInsideAABB(DEFAULT_PILOT_ANCHORS.scarfTether, DEFAULT_PILOT_BACKPACK_AABB, 0)).toBe(false);
+    expect(DEFAULT_PILOT_ANCHORS.scarfTether.x - DEFAULT_PILOT_BACKPACK_AABB.max.x).toBeGreaterThan(0);
+    expect(DEFAULT_PILOT_ANCHORS.scarfTether.x - DEFAULT_PILOT_BACKPACK_AABB.max.x).toBeLessThanOrEqual(0.010);
 
     // 8. runLocomotionLabReport counts realRigChecks failures in score/failedChecks
     const failingRealRig: RealRigChecksSummary = {
@@ -1103,7 +1111,23 @@ describe('Animation & Locomotion Lab', () => {
 
     const rig = createPilot3DModel();
     try {
-      // 1. vine_swing 1P & 3P hand-to-target IK <= 0.025m and rope-chord distance <= 0.025m across theta ∈ [-1, 1]
+      // 1. vine_swing 1P & 3P driven by REAL stepParkour outputs across theta ∈ [-0.85, +0.85]
+      const vsCourse = buildVelvetShearCourse();
+      const vinePiece = vsCourse.pieces.find((p) => p.id === 'vs_vine_anchor_1')!;
+      const pState = createParkourState();
+      const pOut = createParkourOutput();
+      const pInp = {
+        moveForward: 1,
+        moveRight: 0,
+        yawRad: 0,
+        upHeld: true,
+        upPressed: false,
+        downHeld: false,
+        downPressed: false,
+        quickTurnPressed: false,
+      };
+      const VINE_R = 0.04;
+      const tanHalfV = Math.tan(37.5 * DEG);
       const distPointToSeg = (
         p: { x: number; y: number; z: number },
         a: { x: number; y: number; z: number },
@@ -1120,14 +1144,41 @@ describe('Animation & Locomotion Lab', () => {
       };
       for (const fp of [true, false]) {
         rig.setFirstPersonMode(fp);
-        for (const theta of [-1, -0.5, 0, 0.5, 1]) {
-          const ropeEnd = { x: 0, y: 1.62, z: -0.36 };
-          const uY = Math.cos(theta);
-          const uZ = Math.sin(theta);
-          const anchor = { x: 0, y: ropeEnd.y + 3.5 * uY, z: ropeEnd.z + 3.5 * uZ };
-          const ropeLow = { x: 0, y: ropeEnd.y - 0.5 * uY, z: ropeEnd.z - 0.5 * uZ };
-          const tL = { x: -0.018, y: ropeEnd.y - uY * 0.045, z: ropeEnd.z - uZ * 0.045 };
-          const tR = { x: 0.018, y: ropeEnd.y + uY * 0.045, z: ropeEnd.z + uZ * 0.045 };
+        for (const theta of [-0.85, -0.45, 0, 0.45, 0.85]) {
+          pState.mode = 'vine_swing';
+          pState.activePieceId = vinePiece.id;
+          pState.activePieceKind = 'vine_anchor';
+          pState.vineAnchorX = vinePiece.x;
+          pState.vineAnchorY = vinePiece.deckY;
+          pState.vineAnchorZ = vinePiece.z;
+          pState.vineDirX = 0;
+          pState.vineDirZ = -1;
+          pState.vineLength = vinePiece.ropeLength || 7.2;
+          pState.vineTheta = theta;
+          pState.vineOmega = 0;
+          pState.yawRad = 0;
+          pState.stateTimer = 0.2;
+          pState.lastUpHeld = true;
+          stepParkour(pState, pOut, pInp, vsCourse.pieces, () => 0, () => -500, 9.81, dt);
+          const L = pState.vineLength;
+          const anchor = { x: pState.vineAnchorX, y: pState.vineAnchorY, z: pState.vineAnchorZ };
+          const ropeEnd = {
+            x: anchor.x + pState.vineDirX * L * Math.sin(theta),
+            y: anchor.y - L * Math.cos(theta),
+            z: anchor.z + pState.vineDirZ * L * Math.sin(theta),
+          };
+          const ux = anchor.x - ropeEnd.x, uy = anchor.y - ropeEnd.y, uz = anchor.z - ropeEnd.z;
+          const uLen = Math.hypot(ux, uy, uz) || 1;
+          const ropeGripLow = {
+            x: ropeEnd.x - (ux / uLen) * 0.06,
+            y: ropeEnd.y - (uy / uLen) * 0.06,
+            z: ropeEnd.z - (uz / uLen) * 0.06,
+          };
+          const tL = { x: pOut.handTargetLX, y: pOut.handTargetLY, z: pOut.handTargetLZ };
+          const tR = { x: pOut.handTargetRX, y: pOut.handTargetRY, z: pOut.handTargetRZ };
+          rig.resetContactPinState();
+          rig.group.position.set(pState.x, pState.y, pState.z);
+          rig.group.rotation.y = pState.yawRad;
           for (let i = 0; i < 30; i++) {
             rig.setLocomotionContext({ eyePitchRad: 0, handTargetL: tL, handTargetR: tR, handLockL: 1, handLockR: 1 });
             rig.update('vine_swing', { ...baseParams, walkPhase: theta * 1.2, airborne: true }, dt, i * dt);
@@ -1137,10 +1188,22 @@ describe('Animation & Locomotion Lab', () => {
           const hR = rig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new THREE.Vector3());
           expect(hL.distanceTo(new THREE.Vector3(tL.x, tL.y, tL.z))).toBeLessThanOrEqual(0.025);
           expect(hR.distanceTo(new THREE.Vector3(tR.x, tR.y, tR.z))).toBeLessThanOrEqual(0.025);
-          expect(distPointToSeg(hL, ropeLow, anchor)).toBeLessThanOrEqual(0.025);
-          expect(distPointToSeg(hR, ropeLow, anchor)).toBeLessThanOrEqual(0.025);
+          expect(Math.max(0, distPointToSeg(hL, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
+          expect(Math.max(0, distPointToSeg(hR, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
+          if (fp) {
+            const eye = rig.getFirstPersonEyeWorldPos(new THREE.Vector3(), 0);
+            expect(Math.max(0, distPointToSeg(eye, ropeEnd, anchor) - VINE_R)).toBeGreaterThanOrEqual(0.25);
+            const yNdcL = (hL.y - eye.y) / (Math.max(1e-4, -(hL.z - eye.z)) * tanHalfV);
+            const yNdcR = (hR.y - eye.y) / (Math.max(1e-4, -(hR.z - eye.z)) * tanHalfV);
+            expect(yNdcL).toBeGreaterThanOrEqual(-0.55);
+            expect(yNdcL).toBeLessThanOrEqual(0.25);
+            expect(yNdcR).toBeGreaterThanOrEqual(-0.55);
+            expect(yNdcR).toBeLessThanOrEqual(0.25);
+          }
         }
       }
+      rig.group.position.set(0, 0, 0);
+      rig.group.rotation.y = 0;
 
       // 2. 100ms post-entry sprint -> slide framing (eyeY ∈ [0.72, 0.82]m and bootL yNdc ∈ [-0.72, -0.20])
       const flatSurf = {
@@ -1177,17 +1240,19 @@ describe('Animation & Locomotion Lab', () => {
       rig.group.updateMatrixWorld(true);
       const eye100 = rig.getFirstPersonEyeWorldPos(new THREE.Vector3(), 0);
       const bootL100 = rig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new THREE.Vector3());
-      const yNdc100 = (bootL100.y - eye100.y) / (-(bootL100.z - eye100.z) * Math.tan(37.5 * DEG));
+      const yNdc100 = (bootL100.y - eye100.y) / (-(bootL100.z - eye100.z) * tanHalfV);
       expect(eye100.y).toBeGreaterThanOrEqual(0.72);
       expect(eye100.y).toBeLessThanOrEqual(0.82);
       expect(yNdc100).toBeGreaterThanOrEqual(-0.72);
       expect(yNdc100).toBeLessThanOrEqual(-0.20);
 
-      // 3. Rendered Catmull-Rom scarf mesh vertices stay outside DEFAULT_PILOT_BACKPACK_AABB (0 hits)
+      // 3. Rendered Catmull-Rom scarf mesh vertices stay outside DEFAULT_PILOT_BACKPACK_AABB (0 hits),
+      //    root stays <= 0.015m from anchor, and dorsal chevron stays clear under [-6, +6] m/s wind
       rig.setFirstPersonMode(false);
       const secMesh = rig.group.getObjectByName('pilot3d_secondary_chains') as THREE.Mesh;
       const sPa = secMesh.geometry.getAttribute('position');
       let renderedHits = 0;
+      let maxRootGap = 0;
       for (let i = 0; i < 240; i++) {
         const wind = i < 80 ? { x: 0, y: 0, z: -35 } : i < 160 ? { x: 35, y: 0, z: -12 } : { x: -35, y: 0, z: -12 };
         const accel = i >= 180 ? { x: 0, y: 0, z: 32 } : { x: 0, y: 0, z: 0 };
@@ -1198,6 +1263,17 @@ describe('Animation & Locomotion Lab', () => {
           acceleration: accel,
         });
         rig.update('standing_idle', baseParams, dt, 2 + i * dt);
+        const mx = 0.5 * (sPa.getX(72) + sPa.getX(74));
+        const my = 0.5 * (sPa.getY(72) + sPa.getY(74));
+        const mz = 0.5 * (sPa.getZ(72) + sPa.getZ(74));
+        maxRootGap = Math.max(
+          maxRootGap,
+          Math.hypot(
+            mx - DEFAULT_PILOT_ANCHORS.scarfTether.x,
+            my - DEFAULT_PILOT_ANCHORS.scarfTether.y,
+            mz - DEFAULT_PILOT_ANCHORS.scarfTether.z
+          )
+        );
         for (let k = 72; k < 72 + 16 * 6; k++) {
           if (isPointInsideAABB({ x: sPa.getX(k), y: sPa.getY(k), z: sPa.getZ(k) }, DEFAULT_PILOT_BACKPACK_AABB, 0)) {
             renderedHits++;
@@ -1205,6 +1281,22 @@ describe('Animation & Locomotion Lab', () => {
         }
       }
       expect(renderedHits).toBe(0);
+      expect(maxRootGap).toBeLessThanOrEqual(0.015);
+      let chevronHits = 0;
+      for (const wx of [-6, 0, 6]) {
+        for (const wz of [-6, 0, 6]) {
+          for (let i = 0; i < 60; i++) {
+            rig.setLocomotionContext({ surfaceGravity: 9.81, wind: { x: wx, y: 0, z: wz } });
+            rig.update('standing_idle', baseParams, dt, 6 + i * dt);
+            if (i < 25) continue;
+            for (let k = 72; k < 72 + 16 * 6; k++) {
+              const px = sPa.getX(k), py = sPa.getY(k), pz = sPa.getZ(k);
+              if (Math.abs(px) < 0.10 && py >= 0.14 && py <= 0.36 && pz > 0.24) chevronHits++;
+            }
+          }
+        }
+      }
+      expect(chevronHits).toBe(0);
 
       // 4. Rate-limited MTP toe hinges stay <= 16 rad/s even on steep 20° uphill sprint
       const slopeRad = 20 * DEG;

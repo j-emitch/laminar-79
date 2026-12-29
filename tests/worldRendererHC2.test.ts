@@ -225,6 +225,11 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     sunLightBaseIntensity: 1.66,
     planarReflection,
     planarPrevWeatherVis: false,
+    planarPrevWorldInteractVis: false,
+    planarPrevCloudStratum1Vis: false,
+    planarPrevCloudStratum2Vis: false,
+    planarPrevCockpitVis: false,
+    aeroSurfaceWakeSuppressed: false,
     planarRenderOpts: null,
     planarOnBeforeRenderFn: null,
     planarOnAfterRenderFn: null,
@@ -1805,7 +1810,7 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(reflMesh.layers.test(refLayer)).toBe(true);
     expect(cloudStrata1.visible).toBe(false);
 
-    // 3. mirrorRT skipped entirely when reentryHeat > 0.35
+    // 3. mirrorRT skipped entirely when reentryHeat > 0.42
     rig.raw.mirrorHasRendered = false;
     rendererMock.render.mockClear();
     player.aero.reentryHeatFactor = 0.6;
@@ -1933,7 +1938,7 @@ describe('WorldRenderer HC2 Integration', () => {
       }
     });
 
-    // Attach mirror plasma veil shader and verify reentryHeat <= 0.45 -> 0 vs > 0.45 -> > 0
+    // Attach mirror plasma veil shader and verify reentryHeat <= 0.32 -> 0 vs > 0.32 -> > 0
     const mirrorMat = new THREE.ShaderMaterial({
       uniforms: { uMirrorTex: { value: null } },
       vertexShader: 'varying vec2 vMirrorUv; void main() { vMirrorUv = uv; gl_Position = vec4(position, 1.0); }',
@@ -2297,5 +2302,225 @@ describe('WorldRenderer HC2 Integration', () => {
       vi.resetModules();
       vi.unstubAllGlobals();
     }
+  });
+
+  it('R8-B: disables water downwash wake on on_foot across all branches while preserving depths camera depth', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, -1.5, 0));
+    signals.overWater = true;
+    signals.playerAgl = 0.5;
+    const depthsRoot = new THREE.Group();
+    const depthsUpdateSpy = vi.fn();
+    rig.raw.depths = { root: depthsRoot, update: depthsUpdateSpy };
+    vi.spyOn(sim, 'getVehicleMode').mockReturnValue('on_foot');
+
+    // Branch 1: 1P (!extCamActive)
+    rig.wr.setExternalCameraOverride(false);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.waterHandle.update.mock.calls.at(-1)?.[4]).toBe(false);
+    expect(depthsUpdateSpy).toHaveBeenCalledTimes(1);
+
+    // Branch 2: extCamActive + explicit focus over water (live camera depth unchanged by wake suppression)
+    rig.wr.setExternalCameraOverride(true, vec3(0, -2.0, 0), vec3(0, -2.0, -10), 75);
+    rig.wr.setExternalFocusState(vec3(0, 0.5, 0), vec3(0, 0, -2), 0.5, true);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.waterHandle.update.mock.calls.at(-1)?.[4]).toBe(false);
+    const camDepth1 = depthsUpdateSpy.mock.calls.at(-1)?.[2] as number;
+    expect(camDepth1).toBeGreaterThan(0);
+    rig.wr.setExternalCameraOverride(true, vec3(0, -3.5, 0), vec3(0, -3.5, -10), 75);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.waterHandle.update.mock.calls.at(-1)?.[4]).toBe(false);
+    expect((depthsUpdateSpy.mock.calls.at(-1)?.[2] as number) - camDepth1).toBeCloseTo(1.5, 4);
+
+    // Branch 3: extCamActive default lookAt branch over water
+    rig.wr.setExternalFocusState(undefined);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.waterHandle.update.mock.calls.at(-1)?.[4]).toBe(false);
+    expect(depthsUpdateSpy.mock.calls.at(-1)?.[2]).toBeGreaterThan(0);
+
+    // Sanity: aircraft mode still passes overWater=true
+    vi.spyOn(sim, 'getVehicleMode').mockReturnValue('aircraft');
+    rig.wr.setExternalCameraOverride(false);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.waterHandle.update.mock.calls.at(-1)?.[4]).toBe(true);
+  });
+
+  it('R8-B: pauses aero wake spawning and clears/hides residual wake outside aircraft mode', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 8, 0));
+    player.aero.surfaceWakeIntensity = 0.95;
+    player.aero.surfaceWakeKind = 'water';
+    player.aero.surfaceWakeRadiusM = 8;
+    player.aero.downwashSpeedMs = 20;
+
+    const realAero = new AeroVisualsSystem();
+    const resetSpy = vi.spyOn(realAero, 'reset');
+    const updateSpy = vi.spyOn(realAero, 'update');
+    rig.raw.aeroVisuals = realAero;
+    vi.spyOn(sim, 'getSpaceDynamicsTelemetry').mockReturnValue({
+      maxQ: { normalizedLoad: 0.4, structuralRumble: 0, condensationCollar: 0.65, overstressed: false },
+      cloudPunch: {
+        initialized: false, prevInCloudFactor: 0, prevAltM: 8, inCloudRate: 0,
+        whiteoutBloom: 0, canopyMoistureBurst: 0, breakoutImpulse: 0,
+        punchedOutThisTick: false, punchedInThisTick: false, lastEvent: 'NONE', cooldownSec: 0,
+      },
+      vhfBlackout: { blackoutActive: false, signalLoss: 0, radioStatic: 0, navDrift: 0, plasmaIntensity: 0 },
+    } as unknown as ReturnType<typeof sim.getSpaceDynamicsTelemetry>);
+
+    try {
+      const modeSpy = vi.spyOn(sim, 'getVehicleMode').mockReturnValue('aircraft');
+      // Spawn wake puffs while in aircraft mode
+      for (let i = 0; i < 6; i++) {
+        WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 0.05);
+      }
+      expect(realAero.surfaceWakeGroup.visible).toBe(true);
+      const wakeMesh = realAero.surfaceWakeGroup.children[0] as THREE.InstancedMesh;
+      expect(wakeMesh.visible).toBe(true);
+
+      // Exit to on_foot -> reset called once, surfaceWakeGroup hidden, NaN surfaceY & 0 collar boost
+      modeSpy.mockReturnValue('on_foot');
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 0.05);
+      expect(resetSpy).toHaveBeenCalledTimes(1);
+      expect(realAero.surfaceWakeGroup.visible).toBe(false);
+      expect(wakeMesh.visible).toBe(false);
+      expect(Number.isNaN(updateSpy.mock.calls.at(-1)?.[3] as number)).toBe(true);
+      expect(updateSpy.mock.calls.at(-1)?.[8]).toBe(0);
+
+      // Repeated hoverboard / windsurf frames do not re-trigger reset or spawn puffs
+      modeSpy.mockReturnValue('hoverboard');
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 0.05);
+      modeSpy.mockReturnValue('windsurf');
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 0.05);
+      expect(resetSpy).toHaveBeenCalledTimes(1);
+      expect(realAero.surfaceWakeGroup.visible).toBe(false);
+      expect(wakeMesh.visible).toBe(false);
+
+      // Returning to aircraft restores surfaceWakeGroup and finite surfaceY
+      modeSpy.mockReturnValue('aircraft');
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 0.05);
+      expect(realAero.surfaceWakeGroup.visible).toBe(true);
+      expect(Number.isFinite(updateSpy.mock.calls.at(-1)?.[3] as number)).toBe(true);
+      expect(updateSpy.mock.calls.at(-1)?.[8]).toBeCloseTo(0.65, 5);
+    } finally {
+      realAero.dispose();
+    }
+  });
+
+  it('R8-B: hides worldInteractions, cloud strata 1/2 (keeping cumulus stratum 0), and activeCockpit during planarReflRT and restores exact visibility', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    signals.playerAgl = 60;
+    signals.overWater = true;
+
+    const worldInteractGroup = new THREE.Group();
+    worldInteractGroup.visible = true;
+    rig.raw.worldInteractionsVisual = { group: worldInteractGroup, update: vi.fn() };
+
+    const stratum0 = new THREE.Mesh();
+    stratum0.visible = true;
+    const stratum1 = new THREE.Mesh();
+    stratum1.visible = true;
+    const stratum2 = new THREE.Mesh();
+    stratum2.visible = false; // preserve false on restore
+    rig.cloudDeckHandle.strataMeshes = [stratum0, stratum1, stratum2];
+    rig.cockpitRoot.visible = true;
+
+    let snap: Record<string, boolean> | null = null;
+    rig.terrainHandle.setPlanarClipPass.mockImplementation((on: boolean) => {
+      if (on) {
+        snap = {
+          worldInteract: worldInteractGroup.visible,
+          stratum0: stratum0.visible,
+          stratum1: stratum1.visible,
+          stratum2: stratum2.visible,
+          cockpit: rig.cockpitRoot.visible,
+        };
+      }
+    });
+
+    for (let i = 0; i < 4; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    }
+    expect(snap).toEqual({
+      worldInteract: false,
+      stratum0: true,
+      stratum1: false,
+      stratum2: false,
+      cockpit: false,
+    });
+    expect(worldInteractGroup.visible).toBe(true);
+    expect(stratum0.visible).toBe(true);
+    expect(stratum1.visible).toBe(true);
+    expect(stratum2.visible).toBe(false);
+    expect(rig.cockpitRoot.visible).toBe(true);
+  });
+
+  it('R8-B: aligns mirror plasma veil (0.32..0.78, max 0.78) with freeze threshold (0.42) and forwards vhfBlackoutActive', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const setVhfSpy = vi.fn();
+    const cockpitUpdateSpy = vi.fn();
+    rig.raw.activeCockpit = { root: rig.cockpitRoot, update: cockpitUpdateSpy, setVhfBlackoutActive: setVhfSpy };
+
+    const mirrorMat = new THREE.ShaderMaterial({
+      uniforms: { uMirrorTex: { value: null } },
+      vertexShader: 'varying vec2 vMirrorUv; void main() { vMirrorUv = uv; gl_Position = vec4(position, 1.0); }',
+      fragmentShader: 'uniform sampler2D uMirrorTex; varying vec2 vMirrorUv; void main() { vec3 col = vec3(0.2); float edgeMask = 1.0; gl_FragColor = vec4(clamp(col, 0.0, 0.70), 1.0); }',
+    });
+    const mirrorGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.03), mirrorMat);
+    rig.cockpitRoot.add(mirrorGlass);
+    (WorldRenderer.prototype as unknown as { attachMirrorPlasmaVeil: (r: THREE.Group) => void })
+      .attachMirrorPlasmaVeil.call(rig.raw, rig.cockpitRoot);
+    expect(mirrorMat.fragmentShader).toContain('0.42 + 0.24 * (1.0 - edgeMask) + 0.12 * wave');
+    expect(mirrorMat.fragmentShader).toContain('clamp(veilMix, 0.0, 0.78)');
+
+    const spaceTelSpy = vi.spyOn(sim, 'getSpaceDynamicsTelemetry').mockReturnValue({
+      maxQ: { normalizedLoad: 0, structuralRumble: 0, condensationCollar: 0, overstressed: false },
+      cloudPunch: {
+        initialized: false, prevInCloudFactor: 0, prevAltM: 60, inCloudRate: 0,
+        whiteoutBloom: 0, canopyMoistureBurst: 0, breakoutImpulse: 0,
+        punchedOutThisTick: false, punchedInThisTick: false, lastEvent: 'NONE', cooldownSec: 0,
+      },
+      vhfBlackout: { blackoutActive: true, signalLoss: 1, radioStatic: 1, navDrift: 0.4, plasmaIntensity: 0.9 },
+    } as unknown as ReturnType<typeof sim.getSpaceDynamicsTelemetry>);
+
+    // 0.30 -> veil off, mirror runs, vhfBlackout=true forwarded before update
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.shadowForceRefresh = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.cockpitSunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    player.aero.reentryHeatFactor = 0.30;
+    rig.passLog.length = 0;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mirrorMat.uniforms.uReentryVeil.value).toBe(0);
+    expect(rig.passLog).toContain('mirrorRT');
+    expect(setVhfSpy).toHaveBeenLastCalledWith(true);
+    expect(setVhfSpy.mock.invocationCallOrder[0]).toBeLessThan(cockpitUpdateSpy.mock.invocationCallOrder[0]);
+
+    // 0.38 -> veil already fading in while mirror still runs (<= 0.42)
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    player.aero.reentryHeatFactor = 0.38;
+    rig.passLog.length = 0;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mirrorMat.uniforms.uReentryVeil.value).toBeGreaterThan(0);
+    expect(rig.passLog).toContain('mirrorRT');
+
+    // 0.45 -> veil active and mirror frozen (> 0.42)
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.lastRtSlot = 'planarReflRT';
+    player.aero.reentryHeatFactor = 0.45;
+    rig.passLog.length = 0;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mirrorMat.uniforms.uReentryVeil.value).toBeGreaterThan(0);
+    expect(rig.passLog).not.toContain('mirrorRT');
+
+    // 0.80 -> veil saturated at 1.0, and missing vhfBlackout forwards null
+    spaceTelSpy.mockReturnValue(undefined as unknown as ReturnType<typeof sim.getSpaceDynamicsTelemetry>);
+    player.aero.reentryHeatFactor = 0.80;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mirrorMat.uniforms.uReentryVeil.value).toBe(1);
+    expect(setVhfSpy).toHaveBeenLastCalledWith(null);
   });
 });

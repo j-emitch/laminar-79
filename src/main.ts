@@ -100,9 +100,11 @@ import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate'
 import { CRAFT_SPECS, CRAFT_TIER_IDS } from './sim/craftSpecs';
 import {
   formatSecretDisplayName,
+  SECRET_SITE_BY_ID,
   SECRET_SITE_IDS,
   TIER2_POIS,
 } from './sim/discoveryAtlas';
+import { triggerHapticPulse } from './perf/haptics';
 import {
   FIXED_DT,
   FluidSimEngine,
@@ -3875,6 +3877,9 @@ class LaminarApp {
 
   private toggleFirstPersonCamera(): void {
     const mode = this.sim.getVehicleMode();
+    if (mode === 'boarding') {
+      return;
+    }
     if (mode === 'aircraft') {
       this.renderer.setCockpitVisible(true);
       this.renderer.setVisorVisible?.(true);
@@ -3889,13 +3894,15 @@ class LaminarApp {
       this.renderer.setVisorVisible?.(this.onFootFirstPerson);
       this.speederScene.setFirstPersonMode?.(this.onFootFirstPerson);
       this.playCockpitFoley('crt');
-      this.transmitRadioBark(
-        this.onFootFirstPerson
-          ? 'JOURNEYMAN CAM // 1ST-PERSON VISOR (F3 / \\ TOGGLE)'
-          : 'JOURNEYMAN CAM // 3RD-PERSON FOLLOW (F3 / \\ TOGGLE)',
-        2.2,
-        false
-      );
+      if (this.sim.getOnFootState().parkourVerb === 'none') {
+        this.transmitRadioBark(
+          this.onFootFirstPerson
+            ? 'JOURNEYMAN CAM // 1ST-PERSON VISOR (F3 / \\ TOGGLE)'
+            : 'JOURNEYMAN CAM // 3RD-PERSON FOLLOW (F3 / \\ TOGGLE)',
+          2.2,
+          false
+        );
+      }
       return;
     }
     this.beginCameraModeBlend(0);
@@ -3982,9 +3989,10 @@ class LaminarApp {
           : next === 'low_action'
             ? 'LOW ACTION'
             : 'ORBIT';
-    const activeParkourVerb =
-      mode === 'on_foot' && this.sim.getOnFootState().parkourVerb !== 'none';
-    if (!activeParkourVerb) {
+    const suppressCamToast =
+      mode === 'boarding' ||
+      (mode === 'on_foot' && this.sim.getOnFootState().parkourVerb !== 'none');
+    if (!suppressCamToast) {
       this.transmitRadioBark(`CAMERA // ${label} ([6] CYCLE · [F3] 1P/3P)`, 2.2, false);
     }
   }
@@ -3995,6 +4003,7 @@ class LaminarApp {
     const fromMode = this.sim.getVehicleMode();
     if (fromMode === 'boarding' || fromMode === toMode) return;
 
+    this.hud.clearTransientCameraToast?.();
     this.setKneeboardOpen(false);
     this.clearFlightInput();
     this.clearHoverState();
@@ -4397,6 +4406,9 @@ class LaminarApp {
       this.hud.setSpeederModeActive(true);
       this.audio.setWorldAmbienceActive?.(true);
       this.audio.setAircraftAudioActive(false, true);
+      if (this.pendingHotSwapSpeed >= 12 || this.pendingHotSwapChainRank > 0) {
+        triggerHapticPulse('kinetic_transfer');
+      }
       return;
     }
 
@@ -4409,6 +4421,7 @@ class LaminarApp {
           vel: this.pendingHotSwapVelScratch,
           yaw: this.pendingHotSwapYaw,
         });
+        triggerHapticPulse('kinetic_transfer');
       } else {
         this.sim.setVehicleMode('aircraft');
       }
@@ -4642,6 +4655,8 @@ class LaminarApp {
   private pollDiscoveryAndPoiEvents(): void {
     const events = this.sim.consumeDiscoveryEvents();
     let changed = false;
+    let secretDiscovered = false;
+    let secretDiscoveredFreqHz: number | undefined;
     if (events.length > 0) {
       for (let i = 0; i < events.length; i++) {
         const ev = events[i];
@@ -4649,6 +4664,11 @@ class LaminarApp {
         if (updated !== this.dossier) {
           this.dossier = updated;
           changed = true;
+          secretDiscovered = true;
+          const siteDef = SECRET_SITE_BY_ID[ev.secretId];
+          if (secretDiscoveredFreqHz === undefined && siteDef?.scannerFreqHz !== undefined) {
+            secretDiscoveredFreqHz = siteDef.scannerFreqHz;
+          }
           const displayName = ev.name || formatSecretDisplayName(ev.secretId);
           this.transmitRadioBark(`FIELD ATLAS // SECRET DISCOVERED (${displayName.toUpperCase()})`, 4.8, false);
         }
@@ -4663,6 +4683,11 @@ class LaminarApp {
         if (updated !== this.dossier) {
           this.dossier = updated;
           changed = true;
+          secretDiscovered = true;
+          const siteDef = SECRET_SITE_BY_ID[secretId];
+          if (secretDiscoveredFreqHz === undefined && siteDef?.scannerFreqHz !== undefined) {
+            secretDiscoveredFreqHz = siteDef.scannerFreqHz;
+          }
           this.transmitRadioBark(
             `FIELD ATLAS // SECRET DISCOVERED (${formatSecretDisplayName(secretId).toUpperCase()})`,
             4.8,
@@ -4744,7 +4769,10 @@ class LaminarApp {
 
     if (changed) {
       saveDossier(this.dossier);
-      if (poiOrSecretChanged) {
+      if (secretDiscovered) {
+        this.audio.playSecretDiscoveryChord?.(secretDiscoveredFreqHz);
+        triggerHapticPulse('secret_discover');
+      } else if (poiOrSecretChanged) {
         this.audio.playGateAdvance();
       }
       this.syncAtlasState();
@@ -4818,6 +4846,7 @@ class LaminarApp {
         ofs.parkourVerb === 'thermal_vault'
       ) {
         this.audio.triggerVaultSlap?.(0.9);
+        triggerHapticPulse('vault_slap');
         this.onFootVaultKickPulse = 1.0;
       } else if (ofs.parkourVerb === 'wall_kick') {
         const kickSide = ofs.wallRunSide !== 0 ? ofs.wallRunSide : this.lastWallRunSide || 1;
@@ -4832,6 +4861,11 @@ class LaminarApp {
       const impactVy = Math.abs(this.prevOnFootVelY);
       const rolledClean = ofs.parkourVerb === 'skill_roll';
       this.audio.triggerLandingImpact?.(impactVy, ofs.surfaceKind, rolledClean);
+      if (rolledClean) {
+        triggerHapticPulse('landing_roll');
+      } else if (impactVy >= 5.0) {
+        triggerHapticPulse('landing_slam');
+      }
       this.onFootLandingImpactVy = impactVy;
     }
     this.prevOnFootGrounded = ofs.grounded;
@@ -4843,6 +4877,7 @@ class LaminarApp {
       const ev = iEvents[i];
       if (ev.thinIceRuptured) {
         this.audio.triggerLandingImpact?.(8.5, 'water', false);
+        triggerHapticPulse('thin_ice_rupture');
         this.transmitRadioBark('THIN ICE // RUPTURE — COLD WATER IMMERSION', 3.4, false);
       } else if (ev.thinIceFractureState === 'cracking' || ev.thinIceFractureState === 'warning') {
         this.audio.triggerFootstep?.('ice', 0.9, false, true);
@@ -4977,6 +5012,9 @@ class LaminarApp {
       this.lastWallRunSide = ofs.wallRunSide;
     }
     const horizSpeed = Math.hypot(ofs.vel.x, ofs.vel.z);
+    if (ofs.parkourVerb !== 'none' || horizSpeed > 1.8) {
+      this.hud.clearTransientCameraToast?.();
+    }
     const totalSpeed = Math.hypot(ofs.vel.x, ofs.vel.y, ofs.vel.z);
     const isSprinting =
       (this.pressedCodes.has('ShiftLeft') || this.pressedCodes.has('ShiftRight')) &&
@@ -5431,6 +5469,7 @@ class LaminarApp {
 
     if (spaceTel.boomCount > this.prevMachBoomCount && isAircraftActive && !this.paused) {
       this.audio.triggerMachBoom?.(clamp(spaceTel.boomStrength || 1, 0.4, 1.0));
+      triggerHapticPulse('mach_boom');
     }
     this.prevMachBoomCount = spaceTel.boomCount;
 
@@ -5683,9 +5722,20 @@ class LaminarApp {
       const riderYaw = vMode === 'windsurf' ? ws.headingRad : hb.yaw;
       const riderVel = vMode === 'windsurf' ? ws.vel : hb.vel;
       const speederSpeed = Math.hypot(riderVel.x, riderVel.z);
-      const speederFovDeg = clamp(84 + (speederSpeed / 36) * 4, 84, 88);
+      // At neutral look pitch, nudge FOV, pitch, and aft offset slightly so the board nose
+      // and foreground shoulder cue remain tangible above the bottom HUD bar without obstructing
+      // forward sightlines or encroaching on the 0.13m near plane; taper smoothly when looking.
+      const neutralPitchWeight = 1 - clamp(Math.abs(this.speederLookPitch) / 0.35, 0, 1);
+      const baseFovDeg = vMode === 'hoverboard' ? 92 : 90;
+      const speederFovDeg = clamp(baseFovDeg + (speederSpeed / 36) * 4, baseFovDeg, baseFovDeg + 4);
+      const neutralPitchBias = vMode === 'hoverboard' ? -0.18 : -0.14;
+      const neutralAftBiasM = vMode === 'hoverboard' ? 0.28 : 0.22;
       const totalYaw = riderYaw + this.speederLookYaw;
-      const totalPitch = clamp(this.speederLookPitch, -0.66, 0.78);
+      const totalPitch = clamp(
+        this.speederLookPitch + neutralPitchBias * neutralPitchWeight,
+        -0.66,
+        0.78
+      );
       const eyeWorld = (this.speederScene as SpeederSceneExt).getFirstPersonEyeWorldPos?.(
         this.speederEyeScratch,
         totalPitch
@@ -5703,6 +5753,11 @@ class LaminarApp {
         this.onFootCamPosScratch.x = riderPos.x;
         this.onFootCamPosScratch.y = riderPos.y + 1.56;
         this.onFootCamPosScratch.z = riderPos.z;
+      }
+      const aftM = neutralAftBiasM * neutralPitchWeight;
+      if (aftM > 0) {
+        this.onFootCamPosScratch.x += Math.sin(riderYaw) * aftM;
+        this.onFootCamPosScratch.z += Math.cos(riderYaw) * aftM;
       }
       const fwdX = -Math.sin(totalYaw) * Math.cos(totalPitch);
       const fwdY = Math.sin(totalPitch);
