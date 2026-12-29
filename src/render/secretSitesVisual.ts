@@ -1,0 +1,1543 @@
+/**
+ * D7 3D visual builder for all 16 Tier-3 hidden secret sites from `src/sim/discoveryAtlas.ts`
+ * (2 per world across all 8 worlds: 1 `inner_mid` + 1 `outer_frontier`).
+ *
+ * Design guarantees:
+ * - Strictly `<= 8` drawables per world (target: 6 = 3 batched static PBR meshes via
+ *   `batchStaticSubtree` + 1 subtle emissive inlay mesh + 1 volumetric tell mesh + 1 kinetic
+ *   `InstancedMesh` for circling `wildlife_line` wings / drifting motes).
+ * - Deep battered foundation skirts reaching strictly below sampled surrounding terrain
+ *   (including steep ridges and deep abyssal seamounts) so no site ever floats.
+ * - Restrained emissive glow strictly `<= 0.90` (default cap `0.85`) to prevent whiteout bloom.
+ * - Zero GLSL ES reserved words, zero dead uniforms, zero inverted `smoothstep` bounds.
+ * - Zero per-frame heap allocations in `update()`.
+ * - Clean, idempotent `dispose()`.
+ * - Strictly NO registration onto `2:NAV` radar or `KeyR` waypoint cycling.
+ */
+
+import * as THREE from 'three';
+import {
+  batchStaticSubtree,
+  countSceneDrawables,
+} from '../perf/geometryOptimizer';
+import { setUniformIfChanged } from '../perf/shaderOptimizer';
+import {
+  getSecretsForWorld,
+  type SecretClaimMode,
+  type SecretSiteDef,
+  type SecretSiteId,
+  type WorldTellKind,
+} from '../sim/discoveryAtlas';
+import type { FlightWorld } from '../sim/flightMastery';
+import { clamp } from '../sim/math';
+import { RegionTerrain } from '../sim/regionTerrain';
+import { getTerrainPreset, type TerrainBiomeId, type TerrainField } from '../sim/terrain';
+import { enableReflectionLayer } from './planarReflection';
+
+export const SECRET_SITES_MAX_DRAWABLES = 8;
+export const SECRET_SITES_MAX_EMISSIVE = 0.9;
+export const SECRET_SITES_DEFAULT_EMISSIVE_CAP = 0.85;
+export const SECRET_SITES_SKIRT_EMBED_MARGIN_M = 10;
+export const SECRET_SITES_MIN_SKIRT_DEPTH_M = 16;
+
+const WORLD_TO_BIOME: Readonly<Record<FlightWorld, TerrainBiomeId>> = Object.freeze({
+  calibration: 'aurelia_mesa',
+  twin_mirrors: 'saturnia_spires',
+  roche_slingshot: 'orion_ridge',
+  grand_harmonic: 'hyperion_trench',
+  velvet_shear: 'calypso_canyon',
+  vulcan_caldera: 'obsidian_caldera',
+  borealis_fjord: 'aurora_fjord',
+  free_flight: 'orrery_lab',
+});
+
+export interface SecretSiteBuildOptions {
+  /** TerrainField (typically extended RegionTerrain) used to ground foundation skirts. */
+  terrain?: TerrainField;
+  /** Optional shared disposables list; disposal stays idempotent. */
+  disposables?: Array<{ dispose(): void }>;
+  /** Whether primary stone and metal silhouettes cast shadows (default true). */
+  castShadow?: boolean;
+  /** Whether primary stone and metal silhouettes receive shadows (default true). */
+  receiveShadow?: boolean;
+  /** Register static hero meshes onto Layer-2 planar water reflections (default true). */
+  enableReflections?: boolean;
+  /** Optional root group name (default `secret_sites_${worldId}`). */
+  name?: string;
+  /** Ceiling on tell emissive brightness, clamped to `<= 0.90` (default `0.85`). */
+  maxEmissive?: number;
+}
+
+export interface SecretSiteMeta {
+  readonly id: SecretSiteId;
+  readonly worldId: FlightWorld;
+  readonly band: 'inner_mid' | 'outer_frontier';
+  readonly tellKind: WorldTellKind;
+  readonly claimMode: SecretClaimMode;
+  readonly pos: Readonly<{ x: number; y: number; z: number }>;
+  readonly groundMinY: number;
+  readonly skirtBottomY: number;
+  readonly topY: number;
+  readonly radiusM: number;
+}
+
+export interface SecretSitesVisualHandle {
+  readonly worldId: FlightWorld;
+  readonly group: THREE.Group;
+  readonly sites: readonly SecretSiteMeta[];
+  readonly drawableCount: number;
+  readonly shadowCasterCount: number;
+  readonly maxEmissive: number;
+  readonly emissiveMaterial: THREE.ShaderMaterial;
+  readonly volumetricMaterial: THREE.ShaderMaterial;
+  readonly tellInstancedMesh: THREE.InstancedMesh | null;
+  update(simTime: number, playerPos?: THREE.Vector3): void;
+  setDiscoveredMask(discoveredIds: ReadonlySet<string>): void;
+  getDrawableCount(): number;
+  isDisposed(): boolean;
+  dispose(): void;
+}
+
+// ---------------------------------------------------------------------------
+// GLSL Shaders (zero reserved words, zero dead uniforms, zero inverted smoothstep)
+// ---------------------------------------------------------------------------
+
+export const SECRET_TELL_EMISSIVE_VERT = /* glsl */ `
+  attribute vec2 aTellPulse;
+
+  varying vec3 vTint;
+  varying vec2 vPulse;
+  varying float vLocalY;
+
+  void main() {
+    vTint = color;
+    vPulse = aTellPulse;
+    vLocalY = position.y;
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+export const SECRET_TELL_EMISSIVE_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uMaxEmissive;
+  uniform float uGlobalFade;
+
+  varying vec3 vTint;
+  varying vec2 vPulse;
+  varying float vLocalY;
+
+  void main() {
+    float wave = 0.5 + 0.5 * sin(uTime * vPulse.y * 6.2831853 + vPulse.x + vLocalY * 0.14);
+    float shimmer = 0.42 + 0.52 * wave;
+    float cap = clamp(uMaxEmissive, 0.0, 0.90);
+    float fade = clamp(uGlobalFade, 0.15, 1.0);
+    vec3 col = clamp(vTint * shimmer * cap * fade, vec3(0.0), vec3(0.90));
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
+export const SECRET_TELL_VOLUMETRIC_VERT = /* glsl */ `
+  attribute vec4 aTellMeta;
+
+  uniform float uTime;
+
+  varying vec2 vUv;
+  varying vec3 vTint;
+  varying vec4 vMeta;
+
+  void main() {
+    vUv = uv;
+    vTint = color;
+    vMeta = aTellMeta;
+
+    vec3 pos = position;
+    float kind = aTellMeta.x;
+    float phase = aTellMeta.y;
+    float sway = aTellMeta.z;
+    float rise = smoothstep(0.0, 1.0, uv.y);
+
+    if (kind < 0.5) {
+      // Aurora curtain sway
+      float drift = sin(uv.y * 4.2 - uTime * 0.85 + phase) * 0.65
+        + cos(uv.x * 5.0 + uTime * 0.55 - phase * 0.7) * 0.35;
+      pos.x += drift * sway * rise;
+      pos.z += cos(uv.y * 3.1 - uTime * 0.62 + phase * 1.3) * sway * 0.55 * rise;
+    } else if (kind < 1.5) {
+      // Rising vapor plume drift
+      float drift = sin(uv.y * 5.0 - uTime * 1.3 + phase) * sway * rise;
+      pos.x += drift;
+      pos.z += cos(uv.y * 4.2 - uTime * 1.1 + phase * 0.8) * sway * 0.7 * rise;
+    } else if (kind < 3.5 && kind > 2.5) {
+      // Magma heat wisp flicker
+      pos.x += sin(uv.y * 8.0 - uTime * 2.4 + phase) * sway * 0.45 * rise;
+    }
+
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  }
+`;
+
+export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uMaxEmissive;
+  uniform float uDistFade;
+
+  varying vec2 vUv;
+  varying vec3 vTint;
+  varying vec4 vMeta;
+
+  float secretHash21(vec2 p) {
+    vec2 q = fract(p * vec2(127.1, 311.7));
+    q += dot(q, q + 34.23);
+    return fract(q.x * q.y);
+  }
+
+  float secretNoise2(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = secretHash21(cell);
+    float b = secretHash21(cell + vec2(1.0, 0.0));
+    float c = secretHash21(cell + vec2(0.0, 1.0));
+    float d = secretHash21(cell + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  void main() {
+    float kind = vMeta.x;
+    float phase = vMeta.y;
+    float alphaScale = vMeta.w;
+    float cap = clamp(uMaxEmissive, 0.0, 0.90);
+    float fade = clamp(uDistFade, 0.0, 1.0);
+
+    float edgeX = smoothstep(0.0, 0.24, vUv.x) * (1.0 - smoothstep(0.76, 1.0, vUv.x));
+    float edgeY = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.72, 1.0, vUv.y));
+    float mask = 0.0;
+    float lum = 0.72;
+
+    if (kind < 0.5) {
+      // Aurora pillar: delicate vertical striations with gentle drift
+      float band = 0.55 + 0.45 * sin(vUv.x * 16.0 + uTime * 0.9 + phase + secretNoise2(vec2(vUv.x * 4.0, vUv.y * 2.0 - uTime * 0.22)) * 2.4);
+      float taper = pow(max(1.0 - vUv.y, 1e-4), 0.85);
+      mask = edgeX * smoothstep(0.0, 0.12, vUv.y) * taper * band * 0.52;
+      lum = 0.82;
+    } else if (kind < 1.5) {
+      // Vapor plume: softly rising billowing mist wisps
+      float n1 = secretNoise2(vec2(vUv.x * 3.8 + phase * 0.3, vUv.y * 4.2 - uTime * 0.55));
+      float n2 = secretNoise2(vec2(vUv.x * 7.2 - phase * 0.2, vUv.y * 7.5 - uTime * 0.85));
+      float wisp = smoothstep(0.28, 0.84, n1 * 0.65 + n2 * 0.35);
+      mask = edgeX * edgeY * wisp * 0.46;
+      lum = 0.76;
+    } else if (kind < 2.5) {
+      // Sun glint: subtle four-point star diamond flash
+      vec2 c = vUv - vec2(0.5);
+      float ax = abs(c.x);
+      float ay = abs(c.y);
+      float dist = length(c);
+      float core = 1.0 - smoothstep(0.0, 0.24, dist);
+      float spikeH = (1.0 - smoothstep(0.0, 0.48, ax)) * (1.0 - smoothstep(0.0, 0.08, ay));
+      float spikeV = (1.0 - smoothstep(0.0, 0.08, ax)) * (1.0 - smoothstep(0.0, 0.48, ay));
+      float twinkle = 0.58 + 0.42 * sin(uTime * 2.3 + phase);
+      mask = clamp(core * 0.7 + (spikeH + spikeV) * 0.48, 0.0, 1.0) * twinkle * 0.58;
+      lum = 0.90;
+    } else if (kind < 3.5) {
+      // Magma glow: restrained warm breathing shimmer above basalt vents
+      float n = secretNoise2(vec2(vUv.x * 4.5 + phase, vUv.y * 4.8 - uTime * 0.9));
+      float pulse = 0.62 + 0.38 * sin(uTime * 1.45 + phase);
+      mask = edgeX * edgeY * (0.45 + 0.55 * n) * pulse * 0.46;
+      lum = 0.80;
+    } else {
+      // Coral beacon: concentric soft caustic ring pulse
+      float ringPos = fract(uTime * 0.32 + phase * 0.1591549);
+      vec2 c = vUv - vec2(0.5);
+      float r = length(c) * 2.0;
+      float ring = 1.0 - smoothstep(0.0, 0.16, abs(r - ringPos));
+      float centerGlow = (1.0 - smoothstep(0.0, 0.38, r)) * (0.42 + 0.32 * sin(uTime * 1.8 + phase));
+      float outerFade = 1.0 - smoothstep(0.82, 1.0, r);
+      mask = clamp(ring * 0.72 + centerGlow, 0.0, 1.0) * outerFade * 0.56;
+      lum = 0.84;
+    }
+
+    float finalAlpha = clamp(mask * alphaScale * fade, 0.0, 0.70);
+    if (finalAlpha < 0.008) discard;
+    vec3 col = clamp(vTint * lum * cap, vec3(0.0), vec3(0.90));
+    gl_FragColor = vec4(col, finalAlpha);
+  }
+`;
+
+// ---------------------------------------------------------------------------
+// Biome Palettes & Math Utilities
+// ---------------------------------------------------------------------------
+
+interface BiomePalette {
+  stonePrimary: number;
+  stoneSecondary: number;
+  stoneSkirt: number;
+  metalPrimary: number;
+  metalPatina: number;
+  crystalPrimary: number;
+  crystalEmissive: number;
+}
+
+const BIOME_PALETTES: Readonly<Record<TerrainBiomeId, BiomePalette>> = {
+  aurelia_mesa: {
+    stonePrimary: 0x8b959e,
+    stoneSecondary: 0xc2ccd4,
+    stoneSkirt: 0x56606b,
+    metalPrimary: 0xa68352,
+    metalPatina: 0x5b7c7a,
+    crystalPrimary: 0x9ed4ea,
+    crystalEmissive: 0x16313d,
+  },
+  saturnia_spires: {
+    stonePrimary: 0x707875,
+    stoneSecondary: 0xa8a496,
+    stoneSkirt: 0x3b484c,
+    metalPrimary: 0xb28a4f,
+    metalPatina: 0x45807c,
+    crystalPrimary: 0x59c2b8,
+    crystalEmissive: 0x0f3033,
+  },
+  orion_ridge: {
+    stonePrimary: 0x525766,
+    stoneSecondary: 0x7b8093,
+    stoneSkirt: 0x323642,
+    metalPrimary: 0x9aa4b5,
+    metalPatina: 0x6f6894,
+    crystalPrimary: 0x8db2de,
+    crystalEmissive: 0x1c2540,
+  },
+  hyperion_trench: {
+    stonePrimary: 0xb98d62,
+    stoneSecondary: 0xd4ad82,
+    stoneSkirt: 0x7c593d,
+    metalPrimary: 0xc6994f,
+    metalPatina: 0x8b6c42,
+    crystalPrimary: 0xd9b86c,
+    crystalEmissive: 0x2e2310,
+  },
+  calypso_canyon: {
+    stonePrimary: 0x6e7561,
+    stoneSecondary: 0x8e967b,
+    stoneSkirt: 0x454f3f,
+    metalPrimary: 0x8c744c,
+    metalPatina: 0x4e7459,
+    crystalPrimary: 0x8cc2a2,
+    crystalEmissive: 0x142c22,
+  },
+  obsidian_caldera: {
+    stonePrimary: 0x38363a,
+    stoneSecondary: 0x544d4b,
+    stoneSkirt: 0x242226,
+    metalPrimary: 0x9b6e44,
+    metalPatina: 0x614433,
+    crystalPrimary: 0x2e2b33,
+    crystalEmissive: 0x2e170a,
+  },
+  aurora_fjord: {
+    stonePrimary: 0x62707e,
+    stoneSecondary: 0xb4c6d4,
+    stoneSkirt: 0x3e4954,
+    metalPrimary: 0x8698a6,
+    metalPatina: 0x587f80,
+    crystalPrimary: 0x9be2dc,
+    crystalEmissive: 0x112d33,
+  },
+  orrery_lab: {
+    stonePrimary: 0x697074,
+    stoneSecondary: 0x9da5a2,
+    stoneSkirt: 0x3c4449,
+    metalPrimary: 0xb08b53,
+    metalPatina: 0x4f7c78,
+    crystalPrimary: 0x76cfc8,
+    crystalEmissive: 0x112e30,
+  },
+};
+
+function makeRng(seed: number): () => number {
+  let s = (seed >>> 0) || 791979;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function hashId(id: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+// ---------------------------------------------------------------------------
+// Internal Scene Builders & Geometry Helpers
+// ---------------------------------------------------------------------------
+
+type MoteMode = 'bird' | 'ember' | 'vapor' | 'coral' | 'glint' | 'aurora';
+
+interface MoteSpec {
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  radiusMin: number;
+  radiusMax: number;
+  heightBase: number;
+  heightAmp: number;
+  speed: number;
+  phase: number;
+  tilt: number;
+  scale: number;
+  mode: MoteMode;
+  colorHex: number;
+}
+
+interface SiteBuildContext {
+  readonly palette: BiomePalette;
+  readonly stoneGroup: THREE.Group;
+  readonly metalGroup: THREE.Group;
+  readonly crystalGroup: THREE.Group;
+  readonly stoneMat: THREE.MeshStandardMaterial;
+  readonly metalMat: THREE.MeshStandardMaterial;
+  readonly crystalMat: THREE.MeshStandardMaterial;
+  readonly emissiveGeos: THREE.BufferGeometry[];
+  readonly volumetricGeos: THREE.BufferGeometry[];
+  readonly ownedGeos: Set<THREE.BufferGeometry>;
+  readonly motes: MoteSpec[];
+  readonly rng: () => number;
+}
+
+const _tmpColorA = new THREE.Color();
+const _tmpColorB = new THREE.Color();
+const _tmpColorOut = new THREE.Color();
+const _tmpMat4 = new THREE.Matrix4();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpEuler = new THREE.Euler();
+const _tmpPos = new THREE.Vector3();
+const _tmpScale = new THREE.Vector3();
+
+function bakeColorGradient(
+  geo: THREE.BufferGeometry,
+  bottomHex: number,
+  topHex: number,
+  bottomAo = 0.72,
+  topLift = 1.04
+): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position');
+  if (!pos) return geo;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const span = Math.max(0.001, maxY - minY);
+  _tmpColorA.setHex(bottomHex);
+  _tmpColorB.setHex(topHex);
+  const colors = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {
+    const t = clamp((pos.getY(i) - minY) / span, 0, 1);
+    _tmpColorOut.lerpColors(_tmpColorA, _tmpColorB, t);
+    const shade = bottomAo + (topLift - bottomAo) * t;
+    colors[i * 3] = clamp(_tmpColorOut.r * shade, 0, 1);
+    colors[i * 3 + 1] = clamp(_tmpColorOut.g * shade, 0, 1);
+    colors[i * 3 + 2] = clamp(_tmpColorOut.b * shade, 0, 1);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
+}
+
+function addStaticPart(
+  ctx: SiteBuildContext,
+  bucket: 'stone' | 'metal' | 'crystal',
+  geo: THREE.BufferGeometry,
+  x: number,
+  y: number,
+  z: number,
+  bottomHex: number,
+  topHex: number,
+  rotX = 0,
+  rotY = 0,
+  rotZ = 0,
+  bottomAo = 0.74,
+  topLift = 1.04
+): void {
+  bakeColorGradient(geo, bottomHex, topHex, bottomAo, topLift);
+  ctx.ownedGeos.add(geo);
+  const mat = bucket === 'stone' ? ctx.stoneMat : bucket === 'metal' ? ctx.metalMat : ctx.crystalMat;
+  const parent =
+    bucket === 'stone' ? ctx.stoneGroup : bucket === 'metal' ? ctx.metalGroup : ctx.crystalGroup;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  mesh.rotation.set(rotX, rotY, rotZ);
+  mesh.castShadow = bucket !== 'crystal';
+  mesh.receiveShadow = true;
+  parent.add(mesh);
+}
+
+function addEmissivePart(
+  ctx: SiteBuildContext,
+  geo: THREE.BufferGeometry,
+  x: number,
+  y: number,
+  z: number,
+  colorHex: number,
+  phase: number,
+  speedHz: number,
+  rotX = 0,
+  rotY = 0,
+  rotZ = 0
+): void {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+  if (nonIndexed !== geo) geo.dispose();
+  _tmpMat4.makeRotationFromEuler(_tmpEuler.set(rotX, rotY, rotZ));
+  _tmpMat4.setPosition(x, y, z);
+  nonIndexed.applyMatrix4(_tmpMat4);
+
+  const pos = nonIndexed.getAttribute('position');
+  _tmpColorA.setHex(colorHex);
+  const colors = new Float32Array(pos.count * 3);
+  const pulses = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    colors[i * 3] = _tmpColorA.r;
+    colors[i * 3 + 1] = _tmpColorA.g;
+    colors[i * 3 + 2] = _tmpColorA.b;
+    pulses[i * 2] = phase;
+    pulses[i * 2 + 1] = speedHz;
+  }
+  nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  nonIndexed.setAttribute('aTellPulse', new THREE.BufferAttribute(pulses, 2));
+  ctx.emissiveGeos.push(nonIndexed);
+}
+
+function addVolumetricPart(
+  ctx: SiteBuildContext,
+  geo: THREE.BufferGeometry,
+  x: number,
+  y: number,
+  z: number,
+  colorHex: number,
+  tellCode: number,
+  phase: number,
+  swayAmp: number,
+  alphaScale: number,
+  rotX = 0,
+  rotY = 0,
+  rotZ = 0
+): void {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
+  if (nonIndexed !== geo) geo.dispose();
+  _tmpMat4.makeRotationFromEuler(_tmpEuler.set(rotX, rotY, rotZ));
+  _tmpMat4.setPosition(x, y, z);
+  nonIndexed.applyMatrix4(_tmpMat4);
+
+  const pos = nonIndexed.getAttribute('position');
+  _tmpColorA.setHex(colorHex);
+  const colors = new Float32Array(pos.count * 3);
+  const meta = new Float32Array(pos.count * 4);
+  for (let i = 0; i < pos.count; i++) {
+    colors[i * 3] = _tmpColorA.r;
+    colors[i * 3 + 1] = _tmpColorA.g;
+    colors[i * 3 + 2] = _tmpColorA.b;
+    meta[i * 4] = tellCode;
+    meta[i * 4 + 1] = phase;
+    meta[i * 4 + 2] = swayAmp;
+    meta[i * 4 + 3] = alphaScale;
+  }
+  nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  nonIndexed.setAttribute('aTellMeta', new THREE.BufferAttribute(meta, 4));
+  ctx.volumetricGeos.push(nonIndexed);
+}
+
+/**
+ * Sample surrounding terrain elevations to seat the foundation skirt strictly below
+ * slopes, ridges, craters, and abyssal ocean beds.
+ */
+function sampleSiteGroundMinY(site: SecretSiteDef, terrain: TerrainField | null): number {
+  if (!terrain) {
+    return site.pos.y - SECRET_SITES_MIN_SKIRT_DEPTH_M;
+  }
+  let minY = Infinity;
+  const centerH = terrain.heightAt(site.pos.x, site.pos.z);
+  if (Number.isFinite(centerH)) minY = Math.min(minY, centerH);
+
+  const rings = site.band === 'outer_frontier' ? [12, 24, 38] : [10, 20, 30];
+  for (let rIdx = 0; rIdx < rings.length; rIdx++) {
+    const r = rings[rIdx];
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      const h = terrain.heightAt(
+        site.pos.x + Math.cos(ang) * r,
+        site.pos.z + Math.sin(ang) * r
+      );
+      if (Number.isFinite(h)) minY = Math.min(minY, h);
+    }
+  }
+  if (!Number.isFinite(minY)) {
+    return site.pos.y - SECRET_SITES_MIN_SKIRT_DEPTH_M;
+  }
+  return minY;
+}
+
+/**
+ * Add a wide battered foundation skirt & stepped plinth collar reaching strictly below
+ * `skirtBottomY` so the site is visually anchored from every angle (including underwater).
+ */
+function addFoundationSkirt(
+  ctx: SiteBuildContext,
+  cx: number,
+  topY: number,
+  cz: number,
+  skirtBottomY: number,
+  topRadius: number,
+  radialSegs: number,
+  buttressCount = 4
+): void {
+  const height = Math.max(SECRET_SITES_MIN_SKIRT_DEPTH_M, topY - skirtBottomY);
+  const flare = 1.24 + Math.min(0.65, height * 0.008);
+  const bottomRadius = topRadius * flare;
+  const skirtGeo = new THREE.CylinderGeometry(topRadius, bottomRadius, height, radialSegs, 1);
+  addStaticPart(
+    ctx,
+    'stone',
+    skirtGeo,
+    cx,
+    topY - height * 0.5 + 0.4,
+    cz,
+    ctx.palette.stoneSkirt,
+    ctx.palette.stonePrimary,
+    0,
+    Math.PI / radialSegs,
+    0,
+    0.58,
+    0.98
+  );
+
+  // Upper beveled terrace collar
+  const capGeo = new THREE.CylinderGeometry(topRadius * 0.92, topRadius * 1.03, 1.8, radialSegs, 1);
+  addStaticPart(
+    ctx,
+    'stone',
+    capGeo,
+    cx,
+    topY + 0.6,
+    cz,
+    ctx.palette.stonePrimary,
+    ctx.palette.stoneSecondary,
+    0,
+    Math.PI / radialSegs,
+    0,
+    0.78,
+    1.04
+  );
+
+  // Anchoring radial rock/masonry buttress fins around upper skirt
+  const finH = Math.min(height * 0.58, 16);
+  for (let i = 0; i < buttressCount; i++) {
+    const ang = (i / buttressCount) * Math.PI * 2 + 0.35;
+    const fx = cx + Math.cos(ang) * topRadius * 0.96;
+    const fz = cz + Math.sin(ang) * topRadius * 0.96;
+    const finGeo = new THREE.BoxGeometry(2.6, finH, 5.2);
+    addStaticPart(
+      ctx,
+      'stone',
+      finGeo,
+      fx,
+      topY - finH * 0.42,
+      fz,
+      ctx.palette.stoneSkirt,
+      ctx.palette.stonePrimary,
+      0.16,
+      -ang + Math.PI * 0.5,
+      0,
+      0.66,
+      0.96
+    );
+  }
+}
+
+function addMoteCluster(
+  ctx: SiteBuildContext,
+  cx: number,
+  cy: number,
+  cz: number,
+  count: number,
+  mode: MoteMode,
+  colorHex: number,
+  radiusMin: number,
+  radiusMax: number,
+  heightBase: number,
+  heightAmp: number,
+  speedMin: number,
+  speedMax: number,
+  scaleBase: number
+): void {
+  for (let i = 0; i < count; i++) {
+    const u = ctx.rng();
+    ctx.motes.push({
+      centerX: cx,
+      centerY: cy,
+      centerZ: cz,
+      radiusMin,
+      radiusMax: radiusMax,
+      heightBase: heightBase + (ctx.rng() - 0.5) * heightAmp * 0.55,
+      heightAmp,
+      speed: speedMin + (speedMax - speedMin) * ctx.rng(),
+      phase: (i / count) * Math.PI * 2 + u * 0.9,
+      tilt: (ctx.rng() - 0.5) * 0.32,
+      scale: scaleBase * (0.78 + ctx.rng() * 0.52),
+      mode,
+      colorHex,
+    });
+  }
+}
+
+function addCrossedRibbonPillar(
+  ctx: SiteBuildContext,
+  cx: number,
+  baseY: number,
+  cz: number,
+  width: number,
+  height: number,
+  colorHex: number,
+  tellCode: number,
+  phase: number,
+  swayAmp: number,
+  alphaScale: number
+): void {
+  for (let p = 0; p < 2; p++) {
+    const plane = new THREE.PlaneGeometry(width, height, 3, 10);
+    plane.translate(0, height * 0.5, 0);
+    addVolumetricPart(
+      ctx,
+      plane,
+      cx,
+      baseY,
+      cz,
+      colorHex,
+      tellCode,
+      phase + p * 1.57,
+      swayAmp,
+      alphaScale,
+      0,
+      p * Math.PI * 0.5 + 0.38,
+      0
+    );
+  }
+}
+
+function addTellVisuals(
+  ctx: SiteBuildContext,
+  site: SecretSiteDef,
+  topY: number,
+  siteSeed: number
+): void {
+  const { x, y, z } = site.pos;
+  const phase = (siteSeed % 1000) * 0.006283;
+  switch (site.tellKind) {
+    case 'sun_glint': {
+      // Crossed subtle four-point star flare near reflective apex
+      const flareY = topY - 1.5;
+      for (let i = 0; i < 2; i++) {
+        const card = new THREE.PlaneGeometry(14, 14, 1, 1);
+        addVolumetricPart(ctx, card, x, flareY, z, 0xffeed2, 2.0, phase + i * 0.7, 0, 0.78, 0, i * Math.PI * 0.5 + 0.25, 0);
+      }
+      addEmissivePart(ctx, new THREE.OctahedronGeometry(1.15, 0), x, flareY, z, 0xffe4b8, phase, 0.45);
+      addMoteCluster(ctx, x, topY - 8, z, 8, 'glint', 0xf6e6c8, 4, 18, 2, 10, 0.22, 0.45, 0.55);
+      break;
+    }
+    case 'aurora_pillar': {
+      const tint =
+        site.worldId === 'roche_slingshot'
+          ? 0xa58cff
+          : site.worldId === 'borealis_fjord'
+            ? 0x5be0c1
+            : 0x82d8e8;
+      addCrossedRibbonPillar(ctx, x, topY - 2, z, 18, 72, tint, 0.0, phase, 3.2, 0.68);
+      addMoteCluster(ctx, x, topY, z, 9, 'aurora', tint, 4, 16, 4, 26, 0.18, 0.36, 0.65);
+      break;
+    }
+    case 'vapor_plume': {
+      const tint = site.worldId === 'grand_harmonic' ? 0xd9e8e6 : 0xe4eef4;
+      addCrossedRibbonPillar(ctx, x, topY - 1, z, 14, 44, tint, 1.0, phase, 2.4, 0.64);
+      addMoteCluster(ctx, x, topY + 2, z, 10, 'vapor', tint, 2, 12, 0, 22, 0.25, 0.55, 1.15);
+      break;
+    }
+    case 'magma_glow': {
+      addCrossedRibbonPillar(ctx, x, y + 4, z, 15, 22, 0xe87b35, 3.0, phase, 1.4, 0.62);
+      addMoteCluster(ctx, x, y + 3, z, 12, 'ember', 0xf08c42, 3, 14, 2, 18, 0.32, 0.68, 0.58);
+      break;
+    }
+    case 'coral_beacon': {
+      // Gentle underwater caustic pulse disc hovering near crown
+      const disc = new THREE.PlaneGeometry(34, 34, 1, 1);
+      addVolumetricPart(ctx, disc, x, Math.max(y + 2.5, topY - 6), z, 0x4fdad2, 4.0, phase, 0, 0.72, -Math.PI * 0.5, 0, 0);
+      addEmissivePart(ctx, new THREE.TorusGeometry(4.2, 0.24, 6, 20), x, y + 4.5, z, 0x45cec6, phase, 0.35, Math.PI * 0.5, 0, 0);
+      addMoteCluster(ctx, x, y + 2, z, 10, 'coral', 0x6ce3dc, 5, 16, 0, 12, 0.28, 0.56, 0.62);
+      break;
+    }
+    case 'wildlife_line': {
+      const birdColor =
+        site.worldId === 'twin_mirrors'
+          ? 0xe8edf0
+          : site.worldId === 'velvet_shear'
+            ? 0x6dc79e
+            : 0xcfd6de;
+      addMoteCluster(ctx, x, topY + 6, z, 18, 'bird', birdColor, 16, 44, 6, 16, 0.42, 0.72, 1.35);
+      break;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 16 Bespoke Biome-Native Hero Silhouette Structures
+// ---------------------------------------------------------------------------
+
+type SiteGeometryFn = (ctx: SiteBuildContext, site: SecretSiteDef, skirtBottomY: number) => number;
+
+const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
+  // 1A. Aurelia-79 inner_mid — Glacier Tuning Chime
+  aurelia_glacier_chime(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 13, 8, 4);
+    // Twin leaning granite teeth
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.4, 3.8, 22, 6), x - 7.2, y + 10.5, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0.3, -0.14);
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.6, 4.1, 25, 6), x + 7.2, y + 12.0, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, -0.4, 0.12);
+    // Bronze tuning yoke & 5 graduated chime pipes
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(15.4, 1.2, 1.6), x, y + 19.2, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    for (let i = 0; i < 5; i++) {
+      const len = 6.5 + i * 2.1;
+      const cx = x - 4.8 + i * 2.4;
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.42, 0.42, len, 10), cx, y + 18.6 - len * 0.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    }
+    // Cold glacial quartz shards wedged along podium rim
+    for (let i = 0; i < 4; i++) {
+      const a = i * 1.57 + 0.55;
+      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.9, 6.2 + (i % 2) * 2.6, 5), x + Math.cos(a) * 8.4, y + 3.2, z + Math.sin(a) * 8.4, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, (i % 2 ? 0.25 : -0.2), a, 0.18);
+    }
+    return y + 25.0;
+  },
+
+  // 1B. Aurelia-79 outer_frontier — Wind-Bell Saddle
+  aurelia_wind_bell_saddle(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 17, 8, 6);
+    // Stepped stone saddle sanctuary + tall pale wind-fluted monolith
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(9.5, 13.0, 4.0, 8), x, y + 2.8, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.9, 5.4, 38, 8), x, y + 22.0, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    // Wind-harp side fins & bronze collar rings
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI * 0.5;
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(0.9, 26, 4.4), x + Math.cos(a) * 4.2, y + 16.0, z + Math.sin(a) * 4.2, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, -a, 0);
+    }
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(4.6, 0.45, 8, 20), x, y + 29.0, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(3.2, 0.38, 8, 20), x, y + 36.2, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'crystal', new THREE.OctahedronGeometry(2.3, 0), x, y + 43.2, z, ctx.palette.crystalPrimary, 0xd8f4ff);
+    addEmissivePart(ctx, new THREE.TorusGeometry(3.3, 0.16, 6, 20), x, y + 36.2, z, 0x80d6e8, 0.8, 0.25, Math.PI * 0.5, 0, 0);
+    return y + 45.0;
+  },
+
+  // 2A. Pelagia-54 inner_mid — Sunken Reef Astrolabe
+  pelagia_sunken_astrolabe(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 15, 10, 6);
+    // Concentric tilted brass astrolabe armillary rings
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(9.6, 0.65, 10, 28), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.48, 0.32, 0);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(7.2, 0.52, 10, 24), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, -0.62, 0.9, 0.2);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(4.8, 0.38, 8, 20), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 1.15, 0.15, -0.4);
+    // Central alidade sighting bar & cardinal cradle pillars
+    addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.35, 0.35, 22, 8), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.48, 0.32, Math.PI * 0.5);
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI * 0.5 + 0.4;
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.1, 1.8, 7.5, 6), x + Math.cos(a) * 9.8, y + 3.8, z + Math.sin(a) * 9.8, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.2, 4.4, 5), x + Math.cos(a + 0.35) * 11.2, y + 2.4, z + Math.sin(a + 0.35) * 11.2, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.2, a, 0.18);
+    }
+    return y + 18.0;
+  },
+
+  // 2B. Pelagia-54 outer_frontier — Western Seamount Shrine
+  pelagia_western_seamount_shrine(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 20, 10, 6);
+    // Wave-cut volcanic stone pavilion with 4 corner pillars & bronze wind crown
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(12.5, 16.5, 3.6, 8), x, y + 2.4, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI * 0.5 + Math.PI * 0.25;
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.25, 1.9, 14.5, 7), x + Math.cos(a) * 7.8, y + 10.6, z + Math.sin(a) * 7.8, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    }
+    addStaticPart(ctx, 'stone', new THREE.TorusGeometry(8.2, 1.25, 6, 16), x, y + 18.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'metal', new THREE.ConeGeometry(6.8, 7.2, 8), x, y + 22.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    addStaticPart(ctx, 'crystal', new THREE.CylinderGeometry(3.4, 2.2, 2.6, 8), x, y + 5.2, z, ctx.palette.stonePrimary, ctx.palette.crystalPrimary);
+    return y + 27.0;
+  },
+
+  // 3A. Orion-79 inner_mid — Perigee Quartz Prism
+  orion_perigee_prism(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 13, 6, 5);
+    // Dark slate cradle arms
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 15.0, 4.2), x - 5.2, y + 7.4, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, -0.26);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 15.0, 4.2), x + 5.2, y + 7.4, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0.26);
+    // Split hexagonal quartz needle halves
+    addStaticPart(ctx, 'crystal', new THREE.CylinderGeometry(0.6, 2.5, 29, 6), x - 2.3, y + 17.5, z, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, 0, 0.2, 0.08);
+    addStaticPart(ctx, 'crystal', new THREE.CylinderGeometry(0.6, 2.2, 24, 6), x + 2.4, y + 14.5, z, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, 0, -0.35, -0.09);
+    // Calibration titanium collars & suspended central diamond
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(4.8, 0.36, 8, 20), x, y + 13.0, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(3.6, 0.3, 8, 20), x, y + 21.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    return y + 32.0;
+  },
+
+  // 3B. Orion-79 outer_frontier — Lagrange Basalt Monolith
+  orion_lagrange_monolith(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 17, 6, 6);
+    // Carved twin-slab split basalt portal monolith
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(5.6, 36.0, 8.6), x - 4.4, y + 18.0, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0, 0.03);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(5.6, 36.0, 8.6), x + 4.4, y + 18.0, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0, -0.03);
+    // Spanning lintel crown & violet tuning bands
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(15.2, 4.6, 9.2), x, y + 36.8, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    for (let h = 10; h <= 28; h += 9) {
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(14.8, 0.65, 9.5), x, y + h, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    }
+    addEmissivePart(ctx, new THREE.BoxGeometry(1.4, 29, 0.6), x, y + 18.5, z, 0x9b82e8, 1.4, 0.28);
+    return y + 39.5;
+  },
+
+  // 4A. Sahara-Prime inner_mid — Singing Sandstone Cistern
+  sahara_singing_cistern(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 16, 12, 4);
+    // Circular acoustic sandstone drum wall
+    addStaticPart(ctx, 'stone', new THREE.TorusGeometry(10.5, 2.5, 8, 24), x, y + 3.2, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'stone', new THREE.TorusGeometry(8.8, 1.8, 8, 24), x, y + 6.4, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, Math.PI * 0.5, 0, 0);
+    // 6 carved wind-catcher cowl piers & bronze resonator ring
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(2.4, 9.2, 3.2), x + Math.cos(a) * 9.6, y + 9.2, z + Math.sin(a) * 9.6, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0.14, -a + Math.PI * 0.5, 0);
+    }
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(7.2, 0.55, 8, 24), x, y + 13.6, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(14.5, 0.65, 0.85), x, y + 13.6, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    return y + 15.0;
+  },
+
+  // 4B. Sahara-Prime outer_frontier — Helios Mirror Obelisk
+  sahara_helios_obelisk(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 18, 8, 4);
+    // Stepped solar plinth + chamfered sandstone obelisk shaft
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(8.5, 13.2, 5.2, 4), x, y + 3.0, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, Math.PI * 0.25, 0);
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(2.0, 5.0, 34, 4), x, y + 22.0, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, Math.PI * 0.25, 0);
+    // Cardinal bronze sundial fins
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI * 0.5;
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(0.65, 11.0, 5.2), x + Math.cos(a) * 6.2, y + 8.8, z + Math.sin(a) * 6.2, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, -a + Math.PI * 0.5, 0);
+    }
+    // Mirror-gold pyramidion & gimbaled heliostat ring
+    addStaticPart(ctx, 'metal', new THREE.ConeGeometry(2.9, 6.2, 4), x, y + 41.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, Math.PI * 0.25, 0);
+    addStaticPart(ctx, 'crystal', new THREE.TorusGeometry(3.6, 0.34, 6, 16), x, y + 39.2, z, ctx.palette.metalPrimary, ctx.palette.crystalPrimary, 0.35, 0.6, 0);
+    return y + 45.0;
+  },
+
+  // 5A. Calypso-4 inner_mid — Cenote Root Harp
+  calypso_cenote_harp(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 14, 10, 5);
+    // Sweeping karst stone harp arch framing taut bronze resonator strings
+    addStaticPart(ctx, 'stone', new THREE.TorusGeometry(11.5, 2.2, 8, 22, Math.PI * 1.12), x, y + 4.5, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0.2, -0.06 * Math.PI);
+    for (let i = 0; i < 7; i++) {
+      const t = (i - 3) / 3.4;
+      const sx = x + t * 8.2;
+      const h = 11.5 + Math.cos(t * 1.35) * 6.8;
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.16, 0.16, h, 6), sx, y + 4.5 + h * 0.42, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, 0, 0);
+    }
+    // Mossy stone capstone counterweights
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.8, 2.6, 4.2, 7), x - 9.8, y + 4.2, z + 1.5, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(2.1, 2.9, 5.0, 7), x + 9.6, y + 4.6, z - 1.2, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    return y + 18.5;
+  },
+
+  // 5B. Calypso-4 outer_frontier — Cloud-Ribbon Tepui Sanctum
+  calypso_tepui_sanctum(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 19, 10, 6);
+    // Concentric stepped sanctuary terraces
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(13.5, 16.0, 3.2, 8), x, y + 2.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(8.5, 10.5, 3.0, 8), x, y + 5.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    // 6 perimeter sentinel pillars + broken stone ring lintel
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.3, 1.75, 16.5, 6), x + Math.cos(a) * 11.2, y + 11.8, z + Math.sin(a) * 11.2, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    }
+    addStaticPart(ctx, 'stone', new THREE.TorusGeometry(11.2, 1.4, 6, 18), x, y + 20.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, Math.PI * 0.5, 0, 0);
+    // Central mist basin
+    addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(4.2, 3.0, 2.2, 10), x, y + 7.6, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    return y + 22.0;
+  },
+
+  // 6A. Vulcan-79 inner_mid — Columnar Basalt Organ
+  vulcan_basalt_organ(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 16, 6, 6);
+    // 19 graduated hexagonal basalt organ pipes curving in an amphitheater arc
+    for (let i = 0; i < 19; i++) {
+      const t = i / 18;
+      const ang = (t - 0.5) * Math.PI * 1.15;
+      const rad = 8.4 + (i % 2) * 2.1;
+      const h = 11.0 + Math.sin(t * Math.PI) * 17.5 + (i % 3) * 2.2;
+      const px = x + Math.sin(ang) * rad;
+      const pz = z - Math.cos(ang) * rad * 0.72;
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.18, 1.42, h, 6), px, y + h * 0.5, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+      if (i % 4 === 0) {
+        addEmissivePart(ctx, new THREE.CylinderGeometry(0.45, 0.55, h * 0.34, 6), px, y + h * 0.19, pz, 0xe87b35, i * 0.7, 0.24);
+      }
+    }
+    // Central bronze hearth ring
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(4.4, 0.55, 8, 18), x, y + 2.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    return y + 29.0;
+  },
+
+  // 6B. Vulcan-79 outer_frontier — Pyre Plinth Archive
+  vulcan_pyre_archive(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 19, 8, 6);
+    // Central chamfered obsidian archive plinth
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(3.2, 6.2, 26, 6), x, y + 13.0, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary);
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(7.2, 1.2, 7.2), x, y + 15.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    addStaticPart(ctx, 'metal', new THREE.OctahedronGeometry(2.4, 0), x, y + 28.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    // 8 tilted perimeter ember-fissure monolith markers
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const mx = x + Math.cos(a) * 13.8;
+      const mz = z + Math.sin(a) * 13.8;
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(1.9, 8.8 + (i % 2) * 3.2, 2.4), mx, y + 4.4, mz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0.14, -a + Math.PI * 0.5, 0);
+      addEmissivePart(ctx, new THREE.BoxGeometry(0.45, 5.0, 0.45), mx, y + 3.4, mz, 0xdc6d2c, i * 0.9, 0.22);
+    }
+    addEmissivePart(ctx, new THREE.TorusGeometry(4.6, 0.28, 6, 20), x, y + 2.2, z, 0xe87d38, 0.3, 0.26, Math.PI * 0.5, 0, 0);
+    return y + 31.0;
+  },
+
+  // 7A. Borealis-9 inner_mid — Frost-Ringed Orrery
+  borealis_frost_orrery(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 15, 10, 5);
+    // Heavy rime-crusted stone pedestal + tilted steel meridian arc
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(6.8, 9.8, 5.2, 8), x, y + 2.8, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(10.8, 0.65, 8, 28, Math.PI * 1.15), x, y + 11.2, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.22, 0.4, -0.2);
+    // 3 nested orbital rings + small icy planetary spheres
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(8.2, 0.42, 8, 24), x, y + 13.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.55, 0.2, 0);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(5.6, 0.34, 8, 20), x, y + 13.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, -0.7, 0.9, 0);
+    addStaticPart(ctx, 'crystal', new THREE.SphereGeometry(2.0, 10, 8), x, y + 13.8, z, ctx.palette.stoneSecondary, ctx.palette.crystalPrimary);
+    addStaticPart(ctx, 'crystal', new THREE.SphereGeometry(0.95, 8, 6), x + 7.2, y + 16.5, z + 3.2, ctx.palette.stoneSecondary, ctx.palette.crystalPrimary);
+    addStaticPart(ctx, 'crystal', new THREE.SphereGeometry(0.75, 8, 6), x - 4.8, y + 11.2, z - 2.6, ctx.palette.stoneSecondary, ctx.palette.crystalPrimary);
+    return y + 22.5;
+  },
+
+  // 7B. Borealis-9 outer_frontier — Midnight Steam Lighthouse
+  borealis_midnight_lighthouse(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 16, 8, 6);
+    // Tapered arctic stone-and-steel lighthouse tower
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(3.5, 6.8, 28, 10), x, y + 14.0, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    // Corbeled gallery deck & brass lantern cage
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(5.4, 3.8, 2.2, 10), x, y + 28.6, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(4.8, 0.25, 6, 16), x, y + 31.2, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'metal', new THREE.ConeGeometry(4.2, 4.4, 10), x, y + 36.2, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    // Warm frosted beacon lens (restrained emissive <= 0.85, zero whiteout bloom)
+    addEmissivePart(ctx, new THREE.CylinderGeometry(2.3, 2.3, 3.8, 12), x, y + 32.0, z, 0xffe0a6, 0.4, 0.22);
+    // Side geothermal steam exhaust stack
+    addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(1.1, 1.45, 18.0, 8), x + 6.4, y + 9.4, z + 2.0, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    return y + 39.0;
+  },
+
+  // 8A. Gaia-79 inner_mid — Meridian Crossing Cairn
+  gaia_meridian_cairn(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 14, 10, 4);
+    // 7 tapered stacked basalt cairn slabs subtly offset for sculptural silhouette
+    let curY = y + 1.5;
+    for (let i = 0; i < 7; i++) {
+      const w = 8.4 - i * 0.92;
+      const h = 2.6 - i * 0.14;
+      const ox = Math.sin(i * 1.4) * 0.48;
+      const oz = Math.cos(i * 1.8) * 0.42;
+      addStaticPart(
+        ctx,
+        'stone',
+        new THREE.CylinderGeometry(w * 0.72, w, h, 7),
+        x + ox,
+        curY + h * 0.5,
+        z + oz,
+        ctx.palette.stoneSkirt,
+        ctx.palette.stoneSecondary,
+        0,
+        i * 0.52,
+        0
+      );
+      curY += h * 0.96;
+    }
+    // Vertical brass meridian sighting needle & compass arc
+    addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.24, 0.48, 12.5, 8), x, curY + 5.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(6.8, 0.34, 8, 22), x, curY - 4.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0.15, 0);
+    return curY + 12.5;
+  },
+
+  // 8B. Gaia-79 outer_frontier — Southern Pelagic Vault
+  gaia_pelagic_vault(ctx, site, skirtBottomY) {
+    const { x, y, z } = site.pos;
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 18, 10, 6);
+    // Domed hexagonal pressure sanctum / buried pelagic observatory vault
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(11.4, 14.2, 6.2, 8), x, y + 3.4, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    addStaticPart(ctx, 'stone', new THREE.SphereGeometry(9.6, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), x, y + 6.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    // Heavy bronze collar ring + 6 radial buttresses
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(10.2, 0.85, 8, 24), x, y + 6.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(1.1, 10.5, 4.2), x + Math.cos(a) * 8.4, y + 9.2, z + Math.sin(a) * 8.4, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.32, -a + Math.PI * 0.5, 0);
+      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.0, 3.8, 5), x + Math.cos(a + 0.52) * 12.6, y + 3.2, z + Math.sin(a + 0.52) * 12.6, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.16, a, 0.12);
+    }
+    addStaticPart(ctx, 'crystal', new THREE.CylinderGeometry(2.8, 3.6, 2.2, 8), x, y + 15.8, z, ctx.palette.stonePrimary, ctx.palette.crystalPrimary);
+    return y + 17.5;
+  },
+};
+
+function makeMoteGeometry(): THREE.BufferGeometry {
+  // Compact winged chevron silhouette reads clearly as banking birds at range and motes at small scale
+  const positions = new Float32Array([
+    // Left wing
+    0.0, 0.0, 0.65,   -1.35, 0.14, -0.35,   0.0, 0.0, -0.25,
+    // Right wing
+    0.0, 0.0, 0.65,    0.0, 0.0, -0.25,     1.35, 0.14, -0.35,
+  ]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function updateMoteMatrices(
+  mesh: THREE.InstancedMesh,
+  motes: readonly MoteSpec[],
+  simTime: number
+): void {
+  const n = motes.length;
+  for (let i = 0; i < n; i++) {
+    const m = motes[i];
+    const ang = simTime * m.speed + m.phase;
+    const radius =
+      m.radiusMin +
+      (m.radiusMax - m.radiusMin) * (0.5 + 0.5 * Math.sin(simTime * m.speed * 0.42 + m.phase * 1.7));
+
+    if (m.mode === 'bird') {
+      const px = m.centerX + Math.cos(ang) * radius;
+      const pz = m.centerZ + Math.sin(ang) * radius;
+      const py = m.centerY + m.heightBase + Math.sin(ang * 2.0 + m.phase) * m.heightAmp * 0.28;
+      // Tangent heading along circle
+      const yaw = -ang;
+      const flap = Math.sin(simTime * 5.2 + m.phase * 2.1) * 0.26;
+      _tmpPos.set(px, py, pz);
+      _tmpEuler.set(flap * 0.35, yaw, 0.24 + flap * 0.18, 'YXZ');
+      _tmpQuat.setFromEuler(_tmpEuler);
+      _tmpScale.set(m.scale, m.scale * (0.7 + 0.4 * Math.abs(Math.cos(simTime * 5.2 + m.phase * 2.1))), m.scale);
+    } else if (m.mode === 'ember' || m.mode === 'vapor' || m.mode === 'aurora') {
+      const cycle = ((simTime * m.speed * 0.35 + m.phase * 0.1591549) % 1 + 1) % 1;
+      const swirl = ang * 0.65;
+      const px = m.centerX + Math.cos(swirl) * (m.radiusMin + (m.radiusMax - m.radiusMin) * cycle * 0.8);
+      const pz = m.centerZ + Math.sin(swirl) * (m.radiusMin + (m.radiusMax - m.radiusMin) * cycle * 0.8);
+      const py = m.centerY + m.heightBase + cycle * m.heightAmp;
+      const fadeScale = m.scale * Math.sin(cycle * Math.PI);
+      _tmpPos.set(px, py, pz);
+      _tmpEuler.set(m.tilt, swirl, simTime * 0.6 + m.phase);
+      _tmpQuat.setFromEuler(_tmpEuler);
+      _tmpScale.set(fadeScale, fadeScale, fadeScale);
+    } else {
+      // coral / glint orbital shimmer
+      const px = m.centerX + Math.cos(ang) * radius;
+      const pz = m.centerZ + Math.sin(ang) * radius;
+      const py = m.centerY + m.heightBase + Math.sin(simTime * 1.15 + m.phase) * m.heightAmp * 0.35;
+      const pulse = m.scale * (0.7 + 0.35 * Math.sin(simTime * 2.4 + m.phase));
+      _tmpPos.set(px, py, pz);
+      _tmpEuler.set(0.3 + simTime * 0.4, ang, m.tilt);
+      _tmpQuat.setFromEuler(_tmpEuler);
+      _tmpScale.set(pulse, pulse, pulse);
+    }
+    _tmpMat4.compose(_tmpPos, _tmpQuat, _tmpScale);
+    mesh.setMatrixAt(i, _tmpMat4);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Public Entry Point
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds both Tier-3 hidden secret sites for `worldId` with biome-native hero silhouettes,
+ * deep grounded foundation skirts, restrained diegetic tells (`<= 0.90` emissive), and
+ * strictly `<= 8` drawables total per world.
+ */
+export function buildSecretSitesVisual(
+  worldId: FlightWorld,
+  options?: SecretSiteBuildOptions
+): SecretSitesVisualHandle {
+  const sites = getSecretsForWorld(worldId);
+  const biome = WORLD_TO_BIOME[worldId];
+  const palette = BIOME_PALETTES[biome];
+  const castShadow = options?.castShadow ?? true;
+  const receiveShadow = options?.receiveShadow ?? true;
+  const enableReflections = options?.enableReflections ?? true;
+  const maxEmissive = clamp(
+    options?.maxEmissive ?? SECRET_SITES_DEFAULT_EMISSIVE_CAP,
+    0,
+    SECRET_SITES_MAX_EMISSIVE
+  );
+
+  // Use caller-provided terrain or create a deterministic extended fallback so skirts always ground.
+  let terrain: TerrainField | null = options?.terrain ?? null;
+  if (!terrain) {
+    const fallback = new RegionTerrain();
+    fallback.config = { ...getTerrainPreset(biome) };
+    fallback.extended = true;
+    terrain = fallback;
+  }
+
+  const group = new THREE.Group();
+  group.name = options?.name ?? `secret_sites_${worldId}`;
+  group.userData = {
+    tier: 3,
+    noNav: true,
+    secretSiteIds: sites.map((s) => s.id),
+  };
+
+  const staticGroup = new THREE.Group();
+  staticGroup.name = `${group.name}_static`;
+  const stoneGroup = new THREE.Group();
+  const metalGroup = new THREE.Group();
+  const crystalGroup = new THREE.Group();
+  staticGroup.add(stoneGroup, metalGroup, crystalGroup);
+
+  const stoneMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.08,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.34,
+    metalness: 0.78,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+  });
+  const crystalMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.2,
+    metalness: 0.14,
+    emissive: new THREE.Color(palette.crystalEmissive),
+    emissiveIntensity: Math.min(0.24, maxEmissive),
+  });
+
+  const ownedGeos = new Set<THREE.BufferGeometry>();
+  const ctx: SiteBuildContext = {
+    palette,
+    stoneGroup,
+    metalGroup,
+    crystalGroup,
+    stoneMat,
+    metalMat,
+    crystalMat,
+    emissiveGeos: [],
+    volumetricGeos: [],
+    ownedGeos,
+    motes: [],
+    rng: makeRng(hashId(worldId) ^ 0x51a7e3),
+  };
+
+  const metas: SecretSiteMeta[] = [];
+
+  for (let i = 0; i < sites.length; i++) {
+    const site = sites[i];
+    const groundMinY = sampleSiteGroundMinY(site, terrain);
+    const skirtBottomY = Math.min(
+      site.pos.y - SECRET_SITES_MIN_SKIRT_DEPTH_M,
+      groundMinY - SECRET_SITES_SKIRT_EMBED_MARGIN_M
+    );
+    const builder = SITE_BUILDERS[site.id];
+    const topY = builder(ctx, site, skirtBottomY);
+    addTellVisuals(ctx, site, topY, hashId(site.id));
+    metas.push(
+      Object.freeze({
+        id: site.id,
+        worldId: site.worldId,
+        band: site.band,
+        tellKind: site.tellKind,
+        claimMode: site.claimMode,
+        pos: Object.freeze({ x: site.pos.x, y: site.pos.y, z: site.pos.z }),
+        groundMinY,
+        skirtBottomY,
+        topY,
+        radiusM: site.band === 'outer_frontier' ? 20 : 16,
+      })
+    );
+  }
+
+  // Batch all static stone / metal / crystal parts into <= 3 drawables via batchStaticSubtree
+  batchStaticSubtree(staticGroup, {
+    preserveVertexColors: true,
+    disposableGeometries: ownedGeos,
+  });
+
+  // Apply shadow flags + optional planar reflection tagging on static hero silhouettes
+  let shadowCasterCount = 0;
+  staticGroup.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const isCrystal = mesh.material === crystalMat;
+    mesh.castShadow = castShadow && !isCrystal;
+    mesh.receiveShadow = receiveShadow;
+    if (mesh.castShadow) shadowCasterCount++;
+    if (enableReflections) enableReflectionLayer(mesh, false);
+  });
+  group.add(staticGroup);
+
+  // Shared emissive tell material (clamped <= 0.90)
+  const emissiveMaterial = new THREE.ShaderMaterial({
+    vertexShader: SECRET_TELL_EMISSIVE_VERT,
+    fragmentShader: SECRET_TELL_EMISSIVE_FRAG,
+    vertexColors: true,
+    uniforms: {
+      uTime: { value: 0 },
+      uMaxEmissive: { value: maxEmissive },
+      uGlobalFade: { value: 1.0 },
+    },
+  });
+
+  // Merge custom-attribute emissive & volumetric geometries cleanly
+  const mergeWithCustomAttr = (
+    geos: THREE.BufferGeometry[],
+    attrName: string,
+    itemSize: number
+  ): THREE.BufferGeometry | null => {
+    if (geos.length === 0) return null;
+    let totalVerts = 0;
+    let anyUv = false;
+    for (let i = 0; i < geos.length; i++) {
+      const p = geos[i].getAttribute('position');
+      if (p) totalVerts += p.count;
+      if (geos[i].getAttribute('uv')) anyUv = true;
+    }
+    if (totalVerts < 3) {
+      for (let i = 0; i < geos.length; i++) geos[i].dispose();
+      return null;
+    }
+    const outPos = new Float32Array(totalVerts * 3);
+    const outCol = new Float32Array(totalVerts * 3);
+    const outCustom = new Float32Array(totalVerts * itemSize);
+    const outUv = anyUv ? new Float32Array(totalVerts * 2) : null;
+    let offset = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const g = geos[i];
+      const p = g.getAttribute('position');
+      const c = g.getAttribute('color');
+      const a = g.getAttribute(attrName);
+      const u = outUv ? g.getAttribute('uv') : null;
+      if (!p) {
+        g.dispose();
+        continue;
+      }
+      for (let v = 0; v < p.count; v++) {
+        const dst3 = (offset + v) * 3;
+        outPos[dst3] = p.getX(v);
+        outPos[dst3 + 1] = p.getY(v);
+        outPos[dst3 + 2] = p.getZ(v);
+        if (c) {
+          outCol[dst3] = c.getX(v);
+          outCol[dst3 + 1] = c.getY(v);
+          outCol[dst3 + 2] = c.getZ(v);
+        } else {
+          outCol[dst3] = 1;
+          outCol[dst3 + 1] = 1;
+          outCol[dst3 + 2] = 1;
+        }
+        if (a) {
+          const dstA = (offset + v) * itemSize;
+          outCustom[dstA] = a.getX(v);
+          if (itemSize >= 2) outCustom[dstA + 1] = a.getY(v);
+          if (itemSize >= 3) outCustom[dstA + 2] = a.getZ(v);
+          if (itemSize >= 4) outCustom[dstA + 3] = a.getW(v);
+        }
+        if (outUv && u) {
+          const dst2 = (offset + v) * 2;
+          outUv[dst2] = u.getX(v);
+          outUv[dst2 + 1] = u.getY(v);
+        }
+      }
+      offset += p.count;
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+    merged.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
+    merged.setAttribute(attrName, new THREE.BufferAttribute(outCustom, itemSize));
+    if (outUv) merged.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
+    merged.computeBoundingSphere();
+    return merged;
+  };
+
+  const emissiveGeo = mergeWithCustomAttr(ctx.emissiveGeos, 'aTellPulse', 2);
+  if (emissiveGeo) {
+    ownedGeos.add(emissiveGeo);
+    const emissiveMesh = new THREE.Mesh(emissiveGeo, emissiveMaterial);
+    emissiveMesh.name = `${group.name}_emissive_tells`;
+    emissiveMesh.castShadow = false;
+    emissiveMesh.receiveShadow = false;
+    if (enableReflections) enableReflectionLayer(emissiveMesh, false);
+    group.add(emissiveMesh);
+  }
+
+  const volumetricMaterial = new THREE.ShaderMaterial({
+    vertexShader: SECRET_TELL_VOLUMETRIC_VERT,
+    fragmentShader: SECRET_TELL_VOLUMETRIC_FRAG,
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.NormalBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uMaxEmissive: { value: maxEmissive },
+      uDistFade: { value: 1.0 },
+    },
+  });
+
+  const volumetricGeo = mergeWithCustomAttr(ctx.volumetricGeos, 'aTellMeta', 4);
+  if (volumetricGeo) {
+    ownedGeos.add(volumetricGeo);
+    const volMesh = new THREE.Mesh(volumetricGeo, volumetricMaterial);
+    volMesh.name = `${group.name}_volumetric_tells`;
+    volMesh.castShadow = false;
+    volMesh.receiveShadow = false;
+    volMesh.renderOrder = 3;
+    group.add(volMesh);
+  }
+
+  let tellInstancedMesh: THREE.InstancedMesh | null = null;
+  let moteMat: THREE.MeshStandardMaterial | null = null;
+  if (ctx.motes.length > 0) {
+    const moteGeo = makeMoteGeometry();
+    ownedGeos.add(moteGeo);
+    moteMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.55,
+      metalness: 0.12,
+      emissive: new THREE.Color(0x182228),
+      emissiveIntensity: Math.min(0.14, maxEmissive),
+      side: THREE.DoubleSide,
+    });
+    tellInstancedMesh = new THREE.InstancedMesh(moteGeo, moteMat, ctx.motes.length);
+    tellInstancedMesh.name = `${group.name}_kinetic_tells`;
+    tellInstancedMesh.castShadow = false;
+    tellInstancedMesh.receiveShadow = false;
+    for (let i = 0; i < ctx.motes.length; i++) {
+      _tmpColorA.setHex(ctx.motes[i].colorHex);
+      tellInstancedMesh.setColorAt(i, _tmpColorA);
+    }
+    if (tellInstancedMesh.instanceColor) tellInstancedMesh.instanceColor.needsUpdate = true;
+    updateMoteMatrices(tellInstancedMesh, ctx.motes, 0);
+    tellInstancedMesh.computeBoundingSphere();
+    group.add(tellInstancedMesh);
+  }
+
+  const finalGeos = new Set<THREE.BufferGeometry>(ownedGeos);
+  const finalMats = new Set<THREE.Material>([stoneMat, metalMat, crystalMat, emissiveMaterial, volumetricMaterial]);
+  if (moteMat) finalMats.add(moteMat);
+  group.traverse((obj) => {
+    const asMesh = obj as THREE.Mesh;
+    if (asMesh.geometry) finalGeos.add(asMesh.geometry);
+    if (asMesh.material && !Array.isArray(asMesh.material)) finalMats.add(asMesh.material);
+  });
+
+  const counts = countSceneDrawables(group);
+  const drawableCount = counts.meshes + counts.instancedMeshes;
+
+  let disposed = false;
+
+  const handle: SecretSitesVisualHandle = {
+    worldId,
+    group,
+    sites: Object.freeze(metas),
+    drawableCount,
+    shadowCasterCount,
+    maxEmissive,
+    emissiveMaterial,
+    volumetricMaterial,
+    tellInstancedMesh,
+    update(simTime: number, playerPos?: THREE.Vector3): void {
+      if (disposed) return;
+      const safeTime = Number.isFinite(simTime) ? simTime : 0;
+      setUniformIfChanged(emissiveMaterial.uniforms.uTime, safeTime);
+      setUniformIfChanged(volumetricMaterial.uniforms.uTime, safeTime);
+
+      if (playerPos) {
+        let minDist = Infinity;
+        for (let i = 0; i < metas.length; i++) {
+          const s = metas[i].pos;
+          const d = Math.hypot(playerPos.x - s.x, playerPos.y - s.y, playerPos.z - s.z);
+          if (d < minDist) minDist = d;
+        }
+        // Subtle atmospheric distance fade beyond 2.8 km while staying visible as horizon tells
+        const distFade = minDist <= 2800 ? 1.0 : clamp(1.0 - (minDist - 2800) / 3600, 0.25, 1.0);
+        setUniformIfChanged(volumetricMaterial.uniforms.uDistFade, distFade);
+      }
+
+      if (tellInstancedMesh) {
+        updateMoteMatrices(tellInstancedMesh, ctx.motes, safeTime);
+      }
+    },
+    setDiscoveredMask(discoveredIds: ReadonlySet<string>): void {
+      if (disposed) return;
+      let allDiscovered = metas.length > 0;
+      for (let i = 0; i < metas.length; i++) {
+        if (!discoveredIds.has(metas[i].id)) {
+          allDiscovered = false;
+          break;
+        }
+      }
+      // Gently calm tell glow once all sites in the world have been discovered
+      setUniformIfChanged(emissiveMaterial.uniforms.uGlobalFade, allDiscovered ? 0.45 : 1.0);
+    },
+    getDrawableCount(): number {
+      return drawableCount;
+    },
+    isDisposed(): boolean {
+      return disposed;
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      if (group.parent) group.parent.remove(group);
+      if (tellInstancedMesh) {
+        tellInstancedMesh.dispose();
+      }
+      for (const geo of finalGeos) {
+        geo.dispose();
+      }
+      finalGeos.clear();
+      for (const mat of finalMats) {
+        mat.dispose();
+      }
+      finalMats.clear();
+    },
+  };
+
+  if (options?.disposables) {
+    options.disposables.push({ dispose: () => handle.dispose() });
+  }
+
+  return handle;
+}

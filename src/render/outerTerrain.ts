@@ -4,6 +4,7 @@ import { clamp } from '../sim/math';
 import { OUTER_EXTENT, OUTER_ROWS, swellScale } from '../sim/swell';
 import type { TerrainField } from '../sim/terrain';
 import { TERRAIN_CENTER_X, TERRAIN_CENTER_Z, TERRAIN_SPAN } from './environmentBuilders';
+import { enableReflectionLayer } from './planarReflection';
 
 export function perimeterIndex(i: number, cols: number): number {
   const side = cols - 1;
@@ -274,5 +275,8 @@ export function outerTerrain(
   }
   const mesh = new THREE.Mesh(geo, inner.material);
   mesh.renderOrder = inner.renderOrder;
+  if (!water) {
+    enableReflectionLayer(mesh, false);
+  }
   return mesh;
 }

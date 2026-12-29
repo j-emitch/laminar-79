@@ -27,22 +27,137 @@ function* assemble(
   const terrain = new RegionTerrain(request.terrain);
   terrain.extended = true;
   const landmarks = buildScenicLandmarksAndLife(terrain.placeLandmarksForBiome(), terrain, climate, resources);
-  yield;
+  yield 'landmarks';
   const falls = terrain.placeWaterfallsForBiome();
   const waterfalls = buildWaterfallsAndMist(falls.length ? falls : climate.waterfalls, terrain, climate, resources);
-  yield;
+  yield 'waterfalls';
   const land = buildHyperRealTerrain(terrain, climate, resources, unpack(data.land));
+  yield 'terrain';
   const water = buildHyperRealWater(terrain, climate, resources, data.water && unpack(data.water));
   const depths = water && buildDepthScenery(terrain, land.mesh, water.mesh, new THREE.Vector3().copy(climate.sunDir));
   if (depths) resources.push(depths);
-  yield;
+  yield 'water';
   const props = buildInstancedBiomeProps(terrain, climate, [], resources, data.props);
-  yield;
+  yield 'props';
   const reflections = reflect(climate);
   return { landmarks, waterfalls, land, water, depths, props, reflections };
 }
 
 type Views = ReturnType<typeof assemble> extends Generator<unknown, infer V> ? V : never;
+
+export type ArrivalViewBuildResult = Views;
+
+export interface BuildArrivalViewAsyncOptions {
+  /** Optional AbortSignal to cancel chunked assembly and release partial resources. */
+  signal?: AbortSignal;
+  /** Delay between macrotask yields in milliseconds (defaults to 0). */
+  yieldMs?: number;
+  /** Optional custom yield function (e.g. requestAnimationFrame or scheduler.yield). */
+  yieldFn?: () => Promise<void>;
+  /** Optional progress callback invoked after each completed build stage. */
+  onProgress?: (completedSteps: number, totalSteps: number, stage: string) => void;
+  /** Optional sink populated with created disposables only if the build completes without abort/error. */
+  resources?: Resource[];
+}
+
+export interface AsyncArrivalViewHandle extends ArrivalViewBuildResult {
+  /** Disposables owned by this result (empty when transferred into `options.resources`). */
+  resources: Resource[];
+  /** Idempotently dispose `reflections` and any retained `resources`. */
+  dispose(): void;
+}
+
+const ASSEMBLE_STAGE_COUNT = 6;
+
+function createAbortError(): Error {
+  const err = new Error('Arrival view build aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function disposePartial(resources: Resource[], reflections?: THREE.WebGLRenderTarget): void {
+  reflections?.dispose();
+  for (let i = 0; i < resources.length; i++) {
+    resources[i].dispose();
+  }
+  resources.length = 0;
+}
+
+/**
+ * Chunked async arrival view builder that yields between expensive terrain,
+ * landmark, waterfall, water, prop, and PMREM reflection stages without blocking
+ * the main thread. Cleans up all partial GPU resources if aborted or if a stage throws.
+ *
+ * When `options.resources` is provided, ownership of created disposables transfers
+ * to that array on completion (leaving `handle.dispose()` to release `reflections` only).
+ */
+export async function buildArrivalViewAsync(
+  reflect: Reflections,
+  request: RegionRequest,
+  data: RegionScenery,
+  options?: BuildArrivalViewAsyncOptions
+): Promise<AsyncArrivalViewHandle> {
+  const signal = options?.signal;
+  const yieldMs =
+    typeof options?.yieldMs === 'number' && Number.isFinite(options.yieldMs) && options.yieldMs >= 0
+      ? options.yieldMs
+      : 0;
+  const yieldStep =
+    options?.yieldFn ??
+    (() => new Promise<void>((resolve) => {
+      setTimeout(resolve, yieldMs);
+    }));
+
+  const localResources: Resource[] = [];
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const tasks = assemble(reflect, request, data, localResources);
+  let completedSteps = 0;
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        disposePartial(localResources);
+        throw createAbortError();
+      }
+      const step = tasks.next();
+      completedSteps++;
+      if (step.done) {
+        if (signal?.aborted) {
+          disposePartial(localResources, step.value.reflections);
+          throw createAbortError();
+        }
+        options?.onProgress?.(ASSEMBLE_STAGE_COUNT, ASSEMBLE_STAGE_COUNT, 'reflections');
+        const views = step.value;
+        const ownedResources: Resource[] = [];
+        if (options?.resources) {
+          options.resources.push(...localResources);
+          localResources.length = 0;
+        } else {
+          ownedResources.push(...localResources);
+          localResources.length = 0;
+        }
+        let disposed = false;
+        return {
+          ...views,
+          resources: ownedResources,
+          dispose(): void {
+            if (disposed) return;
+            disposed = true;
+            disposePartial(ownedResources, views.reflections);
+          },
+        };
+      }
+      options?.onProgress?.(completedSteps, ASSEMBLE_STAGE_COUNT, String(step.value));
+      await yieldStep();
+    }
+  } catch (err) {
+    disposePartial(localResources);
+    throw err;
+  }
+}
 
 class Pending {
   private readonly resources: Resource[] = [];

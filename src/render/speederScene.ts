@@ -6,7 +6,9 @@ import {
   type Pilot3DPoseParams,
 } from '../pilot/pilot3dModel';
 import { CLOUD_WIND_VX, CLOUD_WIND_VZ, type ClimateConfig } from '../sim/climate';
+import type { FlightWorld } from '../sim/flightMastery';
 import { clamp, type Vec3 } from '../sim/math';
+import { getParkourCourseByWorld } from '../sim/parkourRunnerbot';
 import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
 import type {
   BoardingTransitionState,
@@ -42,8 +44,32 @@ import {
   sampleWaterSurface,
   type WaveSpraySystem,
 } from '../surface/waterWaves';
+import {
+  createFootprintDecals,
+  type FootprintDecalSystem,
+  type FootprintStampInput,
+} from './footprintDecals';
+import {
+  ECOSYSTEM_CULL_AGL_M,
+  createLivingEcosystems,
+  type LivingEcosystemsSystem,
+} from './livingEcosystems';
+import { buildParkourMeshes, type ParkourMeshesHandle } from './surface/parkourMeshes';
 
 export type SpeederCameraMode = 'chase' | 'low_action' | 'orbit';
+
+export const MICRO_DETAIL_CULL_AGL_M = ECOSYSTEM_CULL_AGL_M;
+
+const BIOME_TO_WORLD: Readonly<Record<TerrainBiomeId, FlightWorld>> = {
+  aurelia_mesa: 'calibration',
+  saturnia_spires: 'twin_mirrors',
+  orion_ridge: 'roche_slingshot',
+  hyperion_trench: 'grand_harmonic',
+  calypso_canyon: 'velvet_shear',
+  obsidian_caldera: 'vulcan_caldera',
+  aurora_fjord: 'borealis_fjord',
+  orrery_lab: 'free_flight',
+};
 
 export interface SpeederSceneUpdateParams {
   mode: VehicleMode;
@@ -68,6 +94,14 @@ export interface SpeederSceneUpdateParams {
   dt: number;
   simTime: number;
   agsmActive?: boolean;
+  /** Optional aircraft/camera altitude above ground (m) driving >220m micro-detail auto-culling. */
+  aglM?: number;
+  /** Optional world focus point (aircraft/player position) centering weather drift shafts. */
+  focusPos?: Vec3;
+  /** Optional dynamic weather intensity multiplier [0..1.25] for ecosystem drift shafts. */
+  weatherIntensity?: number;
+  /** Optional Pure Flow (V) mode toggle dimming diegetic parkour edge cues & weather drift. */
+  pureFlow?: boolean;
 }
 
 export interface SpeederSceneCameraOut {
@@ -87,6 +121,13 @@ export interface SpeederScene {
     propRuntime?: SpeederPropRuntime | null
   ): void;
   setParkedCraftVisual(visual: CraftMountVisualLike | null): void;
+  setMicroDetailVisible(visible: boolean): void;
+  isMicroDetailVisible(): boolean;
+  setPureFlow(enabled: boolean): void;
+  stampFootprint(input: FootprintStampInput): number;
+  getParkourMeshes(): ParkourMeshesHandle | null;
+  getFootprintDecals(): FootprintDecalSystem;
+  getLivingEcosystems(): LivingEcosystemsSystem | null;
   update(params: SpeederSceneUpdateParams, camOut: SpeederSceneCameraOut): void;
   resetCamera(pos: Vec3, yaw: number): void;
   dispose(): void;
@@ -166,13 +207,22 @@ export function createSpeederScene(): SpeederScene {
   let currentPilotMount: PilotMountTarget = 'root';
   let attachedParkedVisual: CraftMountVisualLike | null = null;
 
+  const footprintDecals: FootprintDecalSystem = createFootprintDecals();
+  biomeGroup.add(footprintDecals.group);
+
   const biomeDisposables: Array<{ dispose(): void }> = [];
   const biomeInstancedMeshes: THREE.InstancedMesh[] = [];
   const EMPTY_PROPS: readonly SpeederPropDef[] = [];
+  let currentRampsGroup: THREE.Group | null = null;
   let currentDocksGroup: THREE.Group | null = null;
+  let currentPropsGroup: THREE.Group | null = null;
   let currentPropsUpdate: ((simTime: number, windDirXZ?: Vec3) => void) | null = null;
   let currentProps: readonly SpeederPropDef[] = EMPTY_PROPS;
+  let parkourMeshes: ParkourMeshesHandle | null = null;
+  let livingEcosystems: LivingEcosystemsSystem | null = null;
   let waveSpray: WaveSpraySystem | null = null;
+  let microDetailVisible = true;
+  let pureFlowEnabled = false;
   let hasSyncedWorld = false;
   let sprayEmitAccum = 0;
   let disposed = false;
@@ -228,6 +278,54 @@ export function createSpeederScene(): SpeederScene {
   let lastTierAccentHex = -1;
   let lastWindsurfSailSide: -1 | 1 | 0 = 0;
 
+  function applyMicroDetailVisibility(): void {
+    const show = microDetailVisible;
+    if (currentRampsGroup) currentRampsGroup.visible = show;
+    if (currentDocksGroup) currentDocksGroup.visible = show;
+    if (currentPropsGroup) currentPropsGroup.visible = show;
+    if (parkourMeshes) parkourMeshes.group.visible = show;
+    footprintDecals.group.visible = show;
+    if (livingEcosystems) livingEcosystems.setMicroDetailVisible(show);
+  }
+
+  function setMicroDetailVisible(visible: boolean): void {
+    if (disposed) return;
+    const next = Boolean(visible);
+    if (microDetailVisible === next) return;
+    microDetailVisible = next;
+    applyMicroDetailVisibility();
+  }
+
+  function isMicroDetailVisible(): boolean {
+    return microDetailVisible;
+  }
+
+  function setPureFlow(enabled: boolean): void {
+    if (disposed) return;
+    const next = Boolean(enabled);
+    if (pureFlowEnabled === next) return;
+    pureFlowEnabled = next;
+    if (parkourMeshes) parkourMeshes.setPureFlow(next);
+    if (livingEcosystems) livingEcosystems.setPureFlow(next);
+  }
+
+  function stampFootprint(input: FootprintStampInput): number {
+    if (disposed) return -1;
+    return footprintDecals.stamp(input);
+  }
+
+  function getParkourMeshes(): ParkourMeshesHandle | null {
+    return parkourMeshes;
+  }
+
+  function getFootprintDecals(): FootprintDecalSystem {
+    return footprintDecals;
+  }
+
+  function getLivingEcosystems(): LivingEcosystemsSystem | null {
+    return livingEcosystems;
+  }
+
   function attachPilot(target: PilotMountTarget): void {
     if (currentPilotMount === target) return;
     currentPilotMount = target;
@@ -264,6 +362,14 @@ export function createSpeederScene(): SpeederScene {
   }
 
   function disposeBiomeResources(): void {
+    if (parkourMeshes) {
+      parkourMeshes.dispose();
+      parkourMeshes = null;
+    }
+    if (livingEcosystems) {
+      livingEcosystems.dispose();
+      livingEcosystems = null;
+    }
     if (waveSpray) {
       waveSpray.dispose();
       waveSpray = null;
@@ -276,10 +382,13 @@ export function createSpeederScene(): SpeederScene {
       biomeDisposables[i].dispose();
     }
     biomeDisposables.length = 0;
+    currentRampsGroup = null;
     currentDocksGroup = null;
+    currentPropsGroup = null;
     currentPropsUpdate = null;
     currentProps = EMPTY_PROPS;
     biomeGroup.clear();
+    footprintDecals.clear();
     hasSyncedWorld = false;
   }
 
@@ -299,7 +408,26 @@ export function createSpeederScene(): SpeederScene {
     const propsBuilt = buildSpeederPropsGroup(propsList, climate, biomeDisposables);
     const spray = buildWaveCrestSpraySystem(320);
 
-    // Track only InstancedMeshes not already registered in biomeDisposables (waveSpray disposes its own mesh).
+    const worldId = BIOME_TO_WORLD[biome];
+    const course = worldId ? getParkourCourseByWorld(worldId) : undefined;
+    const builtParkour = course
+      ? buildParkourMeshes(course.pieces, {
+          biomeId: biome,
+          pureFlow: pureFlowEnabled,
+        })
+      : null;
+
+    const builtEcosystems = createLivingEcosystems({
+      biome,
+      terrain,
+      climate,
+    });
+    if (pureFlowEnabled) {
+      builtEcosystems.setPureFlow(true);
+    }
+
+    // Track ONLY InstancedMeshes from ramps/docks/props not already in biomeDisposables;
+    // waveSpray, parkourMeshes, livingEcosystems, and footprintDecals dispose their own meshes once.
     const trackedDisposables = new Set<unknown>(biomeDisposables);
     const collectInstanced = (grp: THREE.Object3D): void => {
       grp.traverse((child) => {
@@ -313,16 +441,27 @@ export function createSpeederScene(): SpeederScene {
     collectInstanced(docksGroup);
     collectInstanced(propsBuilt.group);
 
+    // Keep micro props strictly off REFLECTION_LAYER (excluded from mirrorRT / planarReflRT).
     biomeGroup.add(rampsGroup);
     biomeGroup.add(docksGroup);
     biomeGroup.add(propsBuilt.group);
+    if (builtParkour) {
+      biomeGroup.add(builtParkour.group);
+    }
+    biomeGroup.add(footprintDecals.group);
+    biomeGroup.add(builtEcosystems.group);
     biomeGroup.add(spray.mesh);
 
+    currentRampsGroup = rampsGroup;
     currentDocksGroup = docksGroup;
+    currentPropsGroup = propsBuilt.group;
     currentPropsUpdate = propsBuilt.update;
     currentProps = propsList;
+    parkourMeshes = builtParkour;
+    livingEcosystems = builtEcosystems;
     waveSpray = spray;
     sprayEmitAccum = 0;
+    applyMicroDetailVisibility();
     hasSyncedWorld = true;
   }
 
@@ -623,6 +762,10 @@ export function createSpeederScene(): SpeederScene {
       setParkedCraftVisual(params.parkedCraftVisual ?? null);
     }
 
+    if (params.pureFlow !== undefined) {
+      setPureFlow(params.pureFlow);
+    }
+
     if (params.tierAccentHex !== lastTierAccentHex) {
       lastTierAccentHex = params.tierAccentHex;
       pilot3d.setTierAccent(params.tierAccentHex);
@@ -633,21 +776,29 @@ export function createSpeederScene(): SpeederScene {
       syncWorld(params.biome, params.terrain, params.climate, params.docks, params.propRuntime);
     }
 
-    // Sample ambient wind at active craft/camera focus for waving windsocks and buoys.
     const trans = params.transition;
     const isTransitioning = Boolean(trans.active || params.mode === 'boarding');
-    const windProbeX =
-      params.mode === 'windsurf'
-        ? params.windsurf.pos.x
+
+    // Auto-cull micro props (docks/ramps/props/parkour/footprints/flora/drift) in high-altitude flight (>220m AGL).
+    if (typeof params.aglM === 'number' && Number.isFinite(params.aglM)) {
+      if (params.mode === 'aircraft' && !isTransitioning) {
+        setMicroDetailVisible(params.aglM <= MICRO_DETAIL_CULL_AGL_M);
+      } else {
+        setMicroDetailVisible(true);
+      }
+    }
+
+    // Sample ambient wind at active craft/camera focus for waving windsocks, buoys, flora, and drift shafts.
+    const focusFallback = isFiniteVec3(params.focusPos)
+      ? params.focusPos
+      : params.mode === 'windsurf'
+        ? params.windsurf.pos
         : params.mode === 'hoverboard'
-          ? params.hoverboard.pos.x
-          : trans.pilotWorldPos.x;
-    const windProbeZ =
-      params.mode === 'windsurf'
-        ? params.windsurf.pos.z
-        : params.mode === 'hoverboard'
-          ? params.hoverboard.pos.z
-          : trans.pilotWorldPos.z;
+          ? params.hoverboard.pos
+          : trans.pilotWorldPos;
+    const windProbeX = finiteOr(focusFallback.x, 0);
+    const windProbeY = finiteOr(focusFallback.y, 20);
+    const windProbeZ = finiteOr(focusFallback.z, -140);
     const probeWater = params.terrain.waterHeightAt(windProbeX, windProbeZ);
     const probeWaterDatum =
       probeWater > -900
@@ -673,11 +824,29 @@ export function createSpeederScene(): SpeederScene {
     windScratch.y = 0;
     windScratch.z = waterSample.windVec.z;
 
-    if (currentDocksGroup) {
-      updateShoreDocks(currentDocksGroup, safeTime, windScratch.x, windScratch.z);
+    if (microDetailVisible) {
+      if (currentDocksGroup) {
+        updateShoreDocks(currentDocksGroup, safeTime, windScratch.x, windScratch.z);
+      }
+      if (currentPropsUpdate) {
+        currentPropsUpdate(safeTime, windScratch);
+      }
+      if (parkourMeshes) {
+        parkourMeshes.update(safeDt);
+      }
     }
-    if (currentPropsUpdate) {
-      currentPropsUpdate(safeTime, windScratch);
+    footprintDecals.update(safeDt);
+    if (livingEcosystems) {
+      livingEcosystems.update(
+        safeDt,
+        safeTime,
+        windProbeX,
+        windProbeY,
+        windProbeZ,
+        windScratch.x,
+        windScratch.z,
+        params.weatherIntensity
+      );
     }
 
     const hoverAlpha = clamp(finiteOr(params.hoverDeployAlpha, params.mode === 'hoverboard' ? 1 : 0), 0, 1);
@@ -686,7 +855,11 @@ export function createSpeederScene(): SpeederScene {
 
     // Update parked aircraft mount visual cleanly (never double-disposed).
     if (attachedParkedVisual) {
-      const showParked = isTransitioning || params.mode === 'hoverboard' || params.mode === 'windsurf';
+      const showParked =
+        isTransitioning ||
+        params.mode === 'hoverboard' ||
+        params.mode === 'windsurf' ||
+        params.mode === 'on_foot';
       attachedParkedVisual.group.visible = showParked;
       if (showParked) {
         if (isTransitioning) {
@@ -708,8 +881,8 @@ export function createSpeederScene(): SpeederScene {
       }
     }
 
-    // Pure aircraft flight mode: hide speeders, pilot, and release external camera override.
-    if (params.mode === 'aircraft' && !isTransitioning) {
+    // Pure aircraft flight or standalone on-foot mode: hide speeders, pilot, and release external camera override.
+    if ((params.mode === 'aircraft' || params.mode === 'on_foot') && !isTransitioning) {
       hoverboardVisual.group.visible = false;
       windsurfVisual.group.visible = false;
       attachPilot('none');
@@ -1270,6 +1443,7 @@ export function createSpeederScene(): SpeederScene {
     attachedParkedVisual = null;
 
     disposeBiomeResources();
+    footprintDecals.dispose();
     hoverboardVisual.dispose();
     windsurfVisual.dispose();
     pilot3d.dispose();
@@ -1284,6 +1458,13 @@ export function createSpeederScene(): SpeederScene {
     root,
     syncWorld,
     setParkedCraftVisual,
+    setMicroDetailVisible,
+    isMicroDetailVisible,
+    setPureFlow,
+    stampFootprint,
+    getParkourMeshes,
+    getFootprintDecals,
+    getLivingEcosystems,
     update,
     resetCamera,
     dispose,

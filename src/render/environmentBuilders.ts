@@ -19,6 +19,20 @@ export { CLOUD_FIELD_SPAN, CLOUD_WIND_VX, CLOUD_WIND_VZ, getSharedCloudCells, ty
 import {
   SWELL_EPOCH, oceanGravity, packetGLSL, radialClusterCoord, SWELL_GLSL, swellScale, TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z,
 } from '../sim/swell';
+import {
+  VORONOI_CAUSTICS_GLSL,
+  disposeSharedCausticsTexture,
+  getSharedCausticsTexture,
+} from './causticsShader';
+import { AERIAL_FOG_GLSL } from './atmosphericFog';
+import { SUBSURFACE_SCATTER_GLSL } from './subsurfaceShaders';
+import {
+  CONTACT_AO_GLSL,
+  createContactAOUniforms,
+  updateContactOccluders,
+  type ContactOccludersInput,
+} from './ambientOcclusion';
+import { computeWaterClipY, enableReflectionLayer } from './planarReflection';
 export { TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z };
 export const TERRAIN_SEGMENTS = 256;
 
@@ -49,6 +63,7 @@ export function disposeEnvironmentStaticCaches(): void {
     sharedDummyShadowTex.dispose();
     sharedDummyShadowTex = null;
   }
+  disposeSharedCausticsTexture();
 }
 
 const fallbackCloudCellsCache = new Map<string, readonly SharedCloudCellLike[]>();
@@ -213,6 +228,8 @@ export interface TerrainVisualHandle {
     groundEffect: number
   ): void;
   setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
+  setShadowTapCount?: (count: number) => void;
+  setContactOccluders?: (occluders: ContactOccludersInput) => void;
 }
 
 export interface WaterVisualHandle {
@@ -226,6 +243,15 @@ export interface WaterVisualHandle {
     overWater: boolean
   ): void;
   setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
+  setShadowTapCount?: (count: number) => void;
+  setCausticsChromatic?: (enabled: boolean) => void;
+  setPlanarReflection?: (
+    reflectionMap: THREE.Texture | null,
+    reflectionMatrix: THREE.Matrix4,
+    enabled: boolean,
+    waterClipY?: number
+  ) => void;
+  setContactOccluders?: (occluders: ContactOccludersInput) => void;
 }
 
 export interface WaterfallVisualHandle {
@@ -267,6 +293,7 @@ export interface BiomePropsHandle {
   uniformsList: Record<string, THREE.IUniform>[];
   update(simTime: number): void;
   setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
+  setShadowTapCount?: (count: number) => void;
 }
 
 // ============================================================================
@@ -479,37 +506,18 @@ float unpackShadowDepthRGBA(const in vec4 v) {
   return dot(v, SHADOW_UNPACK_FACTORS);
 }
 
-// Smooth manual 2x2 bilinear hardware-style depth comparison tap (zero jagged texel blocks)
-float evalShadowBilinearTap(sampler2D shadowMap, vec2 uv, float compareDepth) {
-  const float SHADOW_INV_SIZE = 1.0 / 2048.0;
-  vec2 texelPos = uv * 2048.0 - 0.5;
-  vec2 f = fract(texelPos);
-  vec2 baseUv = (floor(texelPos) + 0.5) * SHADOW_INV_SIZE;
-  float invSize = SHADOW_INV_SIZE;
-
-  float d00 = unpackShadowDepthRGBA(texture2D(shadowMap, baseUv));
-  float d10 = unpackShadowDepthRGBA(texture2D(shadowMap, baseUv + vec2(invSize, 0.0)));
-  float d01 = unpackShadowDepthRGBA(texture2D(shadowMap, baseUv + vec2(0.0, invSize)));
-  float d11 = unpackShadowDepthRGBA(texture2D(shadowMap, baseUv + vec2(invSize, invSize)));
-
-  float s00 = step(compareDepth, d00);
-  float s10 = step(compareDepth, d10);
-  float s01 = step(compareDepth, d01);
-  float s11 = step(compareDepth, d11);
-
-  return mix(mix(s00, s10, f.x), mix(s01, s11, f.x), f.y);
-}
-
-// Smooth 9-tap rotated Poisson disk + 2x2 bilinear PCF sun shadow with tan(acos(ndl)) slope bias & grazing cliff fade
+// Tier-scaled single-fetch rotated Vogel-disk PCF sun shadow (ULTRA=9, HIGH=5, BALANCED/PERF=4; gated > 360m)
 float evalSunShadowMap(
   sampler2D shadowMap,
   mat4 shadowMatrix,
   float hasShadow,
   vec3 worldPos,
   vec3 worldNormal,
-  vec3 sunDir
+  vec3 sunDir,
+  float distToCam,
+  float shadowTapCount
 ) {
-  if (hasShadow < 0.5) return 1.0;
+  if (hasShadow < 0.5 || distToCam > 360.0) return 1.0;
 
   float ndl = clamp(dot(worldNormal, sunDir), 0.0, 1.0);
   float ndlFade = smoothstep(0.08, 0.28, ndl);
@@ -528,30 +536,30 @@ float evalSunShadowMap(
   float maxEdge = max(edgeBox, edgeZ);
   if (maxEdge >= 0.995) return 1.0;
   float frustumFade = 1.0 - smoothstep(0.85, 0.995, maxEdge);
+  float distFade = 1.0 - smoothstep(260.0, 360.0, distToCam);
 
   float bias = 0.00085 + 0.00068 * slopeTan;
   float currentDepth = proj.z - bias;
   float spread = 1.85 / 2048.0;
 
-  // Low-discrepancy interleaved gradient disk rotation removes Poisson banding cleanly
+  // Low-discrepancy interleaved gradient disk rotation removes Vogel/Poisson banding cleanly
   float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
-  float cs = cos(rotAng);
-  float sn = sin(rotAng);
-  mat2 rotMat = mat2(cs, -sn, sn, cs);
+  float tapF = clamp(floor(shadowTapCount + 0.5), 1.0, 9.0);
+  int tapCount = int(tapF);
 
   float litSum = 0.0;
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2(-0.613,  0.168)) * spread, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2( 0.341,  0.562)) * spread, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2( 0.654, -0.214)) * spread, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2(-0.184, -0.631)) * spread, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2(-0.822, -0.514)) * spread, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2(-0.371,  0.892)) * spread, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2( 0.884,  0.432)) * spread, currentDepth);
-  litSum += evalShadowBilinearTap(shadowMap, proj.xy + (rotMat * vec2( 0.421, -0.878)) * spread, currentDepth);
+  for (int i = 0; i < 9; i++) {
+    if (i >= tapCount) break;
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / tapF);
+    float theta = fi * 2.39996323 + rotAng;
+    vec2 offset = vec2(cos(theta), sin(theta)) * (r * spread);
+    float d = unpackShadowDepthRGBA(texture2D(shadowMap, proj.xy + offset));
+    litSum += step(currentDepth, d);
+  }
 
-  float pcfShadow = litSum / 9.0;
-  return mix(1.0, pcfShadow, ndlFade * frustumFade);
+  float pcfShadow = litSum / tapF;
+  return mix(1.0, pcfShadow, ndlFade * frustumFade * distFade);
 }
 
 // Direct 24-cell cumulus shadow projection locked to getSharedCloudCells() at (+5.2, +2.4) m/s
@@ -819,6 +827,7 @@ export function createAtmosphericSkyDome(initialClimate: ClimateConfig): SkyDome
   const geo = new THREE.SphereGeometry(5200, 40, 28);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
+  enableReflectionLayer(mesh);
 
   return {
     mesh,
@@ -1189,6 +1198,7 @@ export function buildHyperRealTerrain(
   const waterY = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
   const valleyBaseY = waterY > -900 ? waterY : terrain.config.baseAltitude;
   const hazeDensity = resolveHazeDensity(climate);
+  const contactAOUniforms = createContactAOUniforms();
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
     uPlayerPos: { value: new THREE.Vector3(0, 200, 0) },
@@ -1214,6 +1224,7 @@ export function buildHyperRealTerrain(
     uSunShadowMap: { value: getSafeDummyShadowMap() },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uShadowTapCount: { value: 9.0 },
     uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
     uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
     uTwilightSlateFactor: {
@@ -1221,6 +1232,8 @@ export function buildHyperRealTerrain(
     },
     uSeaLevelTempC: { value: climate.seaLevelTempC },
     uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
+    uContactOccluders: contactAOUniforms.uContactOccluders,
+    uContactFade: contactAOUniforms.uContactFade,
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -1278,6 +1291,7 @@ export function buildHyperRealTerrain(
       uniform sampler2D uSunShadowMap;
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
+      uniform float uShadowTapCount;
       uniform vec4 uCloudCells[24];
       uniform float uVolcanicFactor;
       uniform float uTwilightSlateFactor;
@@ -1295,6 +1309,9 @@ export function buildHyperRealTerrain(
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
       ${SUN_SHADOW_AND_CLOUD_CELLS_GLSL}
+      ${AERIAL_FOG_GLSL}
+      ${SUBSURFACE_SCATTER_GLSL}
+      ${CONTACT_AO_GLSL}
 
       const vec2 HEX_EDGE_NORM = vec2(0.5, 0.8660254);
 
@@ -1904,12 +1921,10 @@ export function buildHyperRealTerrain(
           float pulse = 0.74 + 0.26 * (0.55 * radialWave + 0.45 * sin(uTime * 1.7 + pXZ.x * 0.032 - pXZ.y * 0.028));
           float magmaMask = clamp(max(calderaZone * magmaCrack * (0.72 + 0.42 * coneProximity), shorelineMelt * (0.42 + 0.58 * magmaCrack)), 0.0, 1.0);
 
-          // Physical blackbody magma temperature ramp: crimson crust -> orange -> amber -> incandescent yellow core
-          float heat = clamp(magmaMask * (0.62 + 0.38 * obsConchoidA + 0.22 * coneProximity) * pulse, 0.0, 1.35);
-          vec3 magmaCol = mix(vec3(0.42, 0.05, 0.01), vec3(1.08, 0.22, 0.02), smoothstep(0.08, 0.42, heat));
-          magmaCol = mix(magmaCol, vec3(1.44, 0.62, 0.10), smoothstep(0.38, 0.78, heat));
-          magmaCol = mix(magmaCol, vec3(1.78, 1.20, 0.38), smoothstep(0.76, 1.18, heat));
-          volcanicMagmaGlow = magmaCol * magmaMask * uVolcanicFactor;
+          // Physical blackbody magma temperature ramp + Beer-Lambert cooled basalt subsurface crust glow
+          float crustThickness = clamp(1.25 - calderaZone * 0.65 - magmaCrack * 0.95 - shorelineMelt * 0.55, 0.05, 1.4);
+          vec3 magmaCol = evalMagmaCrustGlowSSS(baseN, V, crustThickness, magmaCrack, pulse, uVolcanicFactor);
+          volcanicMagmaGlow = magmaCol * magmaMask;
 
           // Subtle warm incandescent rim bounce directly illuminating adjacent cooled basalt crack edges
           float rockRimHeat = smoothstep(0.28, 0.78, max(crackMajor, crackBranch * 0.7)) * calderaZone * (1.0 - magmaMask * 0.75);
@@ -2074,22 +2089,24 @@ export function buildHyperRealTerrain(
           -(microGrad.y * bumpAmp + cragSideZ * triBumpAmp + sandRippleGrad.y + playaRidgeGrad.y + sastrugiGrad.y)
         ));
 
-        // ---- True Physical Daylight PBR Lighting + Precomputed Sun-Horizon, Bilinear Poisson Sun Map & Live Cloud Shadows ----
+        // ---- True Physical Daylight PBR Lighting + Precomputed Sun-Horizon, Vogel-Disk PCF Sun Map & Live Cloud Shadows ----
         float rawNdl = dot(N, uSunDir);
         float ndl = max(rawNdl, 0.0);
         float macroShadow = smoothstep(-0.14, 0.22, dot(baseN, uSunDir));
         float cloudShadow = evalSyncedCloudCellsShadow(pXZ, y, uSunDir, uTime, uCloudDensity, uCloudBaseY, uCloudCells);
-        float realTimeSunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, baseN, uSunDir);
+        float realTimeSunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, baseN, uSunDir, distToCam, uShadowTapCount);
         // Also attenuate real-time shadow-map contrast cleanly on grazing triangle faces so sheer cliffs never show acne teeth
         vec3 geomN = faceN * (dot(faceN, baseN) >= 0.0 ? 1.0 : -1.0);
         float geomNdlFade = smoothstep(0.08, 0.28, dot(geomN, uSunDir));
         realTimeSunShadow = mix(1.0, realTimeSunShadow, geomNdlFade);
         float totalSunVis = vSunVis * mix(0.20, 1.0, realTimeSunShadow) * cloudShadow * mix(0.24, 1.0, macroShadow);
+        float contactAO = aoEvalContactOccluders(vWorldPos, baseN);
+        float combinedAO = aoCombineCreviceAndContact(valleyAO, contactAO, 1.0);
 
         vec3 sunKey = uSunColor * (ndl * 1.62 * totalSunVis);
         vec3 skyTopFill = mix(uSkyHorizon, uSkyZenith, 0.46);
         // Cool sky-filled shadow bounce creates dramatic photographic sunlit vs shadowed relief!
-        vec3 hemiFill = mix(uGroundBounce * 0.52, skyTopFill * 0.72, N.y * 0.5 + 0.5) * (0.44 + 0.56 * valleyAO);
+        vec3 hemiFill = mix(uGroundBounce * 0.52, skyTopFill * 0.72, N.y * 0.5 + 0.5) * (0.44 + 0.56 * combinedAO);
 
         // Physically balanced Blinn-Phong + Fresnel specular (obsidian glass, icebergs, snow sparkle, wet shore, sand glint)
         vec3 H = normalize(uSunDir + V);
@@ -2113,9 +2130,9 @@ export function buildHyperRealTerrain(
         float o2 = oneMinusNdv * oneMinusNdv;
         float fresnel = o2 * o2;
         float fresnelIce = pow(oneMinusNdv, 2.8);
-        vec3 lit = albedo * (hemiFill + sunKey * (0.64 + 0.36 * valleyAO));
+        vec3 lit = albedo * (hemiFill + sunKey * (0.64 + 0.36 * combinedAO));
         lit += uSunColor * (specBase * 0.82 + snowSparkle);
-        lit += mix(uSkyHorizon, uHazeColor, 0.45) * fresnel * (0.04 + wetShore * 0.32) * (0.5 + 0.5 * valleyAO);
+        lit += mix(uSkyHorizon, uHazeColor, 0.45) * fresnel * (0.04 + wetShore * 0.32) * (0.5 + 0.5 * combinedAO);
 
         // Vulcan-79 glossy volcanic obsidian glass sky reflection catching fiery crimson-amber sky dome
         if (obsidianGlossMask > 0.02) {
@@ -2140,13 +2157,13 @@ export function buildHyperRealTerrain(
           lit = mix(lit, obsSkyRefl * sheenTint * 0.92, obsidianGlossMask * glossWeight * obsFresnel * 0.68);
         }
 
-        // Borealis-9 translucent aquamarine glacial crevice scatter & specular cyan bevel rim on tabular icebergs
+        // Borealis-9 translucent aquamarine glacial crevice scatter & specular cyan bevel rim via shared SSS
         if (icebergMask > 0.02) {
-          float sunTransIce = pow(max(dot(viewDir, uSunDir) * 0.5 + 0.5, 0.0001), 2.4) * (0.35 + 0.65 * totalSunVis);
-          vec3 aquaSSS = vec3(0.08, 0.86, 0.95) * (icebergCrevice * 0.56 + 0.16 * icebergWallMask) * (0.45 + 0.55 * sunTransIce);
+          float iceThick = mix(2.2, 0.35, clamp(icebergCrevice * 0.85 + icebergBevelRim * 0.65, 0.0, 1.0));
+          vec3 aquaSSS = evalGlacierIceSSS(N, V, uSunDir, uSunColor, iceThick, icebergCrevice, totalSunVis, uAuroraIntensity);
           float bevelSpec = pow(max(ndhPos, 0.0001), 58.0) * icebergBevelRim * (0.35 + 0.65 * totalSunVis);
-          vec3 cyanRim = vec3(0.32, 0.94, 1.00) * (fresnelIce * (icebergWallMask * 0.58 + icebergBevelRim * 0.44) + bevelSpec * 0.62);
-          lit += (aquaSSS + cyanRim) * icebergMask;
+          vec3 cyanRim = vec3(0.32, 0.94, 1.00) * (fresnelIce * icebergBevelRim * 0.34 + bevelSpec * 0.56);
+          lit += (aquaSSS * (0.58 + 0.42 * icebergWallMask) + cyanRim) * icebergMask;
         }
 
         // Salar de Uyuni / Bonneville mirror sky reflection & animated desert heat-shimmer micro-glint!
@@ -2196,13 +2213,19 @@ export function buildHyperRealTerrain(
           lit = mix(lit, washTint, clamp(geVis * ringBand * swirl * 0.26, 0.0, 0.28));
         }
 
-        // ---- Long-Flight Exponential Valley Mist & Crisp Monumental Aerial Perspective (Onset > 420m!) ----
+        // ---- Height-Stratified Analytical Volumetric Aerial Fog & Dual-Lobe Mie Scatter (Onset > 420m) ----
         // Keeps 2-4 km outer POIs, ridges, volcanoes & fjord massifs reading as sculptural silhouettes!
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float aerialFactor = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+        float aerialDensity = uHazeDensity * (0.68 + 0.32 * (1.0 - uDustFactor * 0.55));
+        float aerialOptical = evalAerialOpticalDepth(
+          cameraPosition.y,
+          y,
+          distToCam,
+          420.0,
+          aerialDensity,
+          uValleyBaseY,
+          115.0
+        );
+        float aerialFactor = clamp(1.0 - exp(-aerialOptical), 0.0, 0.78);
 
         // Dual-mode horizon melt: classic inner-only grid vs expanded 12.8km outerTerrain rim
         vec2 relXZ = pXZ - uMeshCenterXZ;
@@ -2237,12 +2260,27 @@ export function buildHyperRealTerrain(
           lit += aurTint * iceSnowCatch * uAuroraIntensity * 0.26 * (1.0 - uTwilightSlateFactor * 0.85);
         }
 
-        // Clamp lit below bloom threshold BEFORE edge-melt so totalHaze -> 1.0 matches skyAerial 100% seamlessly!
+        // Clamp lit below bloom threshold BEFORE volumetric fog & edge-melt so edgeMelt -> 1.0 matches skyAerial 100% seamlessly!
         vec3 clampedLit = min(lit, vec3(0.94));
-        // Deeper Rayleigh-tinted mid-distance aerial perspective preserves crisp 2-4 km silhouettes, meeting skyAerial at horizon!
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-        vec3 finalCol = mix(clampedLit, hazeCol, totalHaze) + volcanicMagmaGlow * (1.0 - totalHaze * 0.70);
+        vec3 foggedLit = evalAerialVolumetricFog(
+          clampedLit,
+          cameraPosition,
+          vWorldPos,
+          uSunDir,
+          uSunColor,
+          midAerialTint,
+          skyAerial,
+          aerialDensity,
+          uValleyBaseY,
+          115.0,
+          420.0,
+          cloudShadow,
+          uDustFactor,
+          0.78
+        );
+        foggedLit = min(foggedLit, vec3(1.02));
+        vec3 finalCol = mix(foggedLit, skyAerial, edgeMelt) + volcanicMagmaGlow * (1.0 - totalHaze * 0.70);
         gl_FragColor = vec4(finalCol, 1.0);
       }
     `,
@@ -2255,6 +2293,7 @@ export function buildHyperRealTerrain(
   mesh.receiveShadow = true;
 
   const followShore = coastalPatch(terrain, mesh, disposables);
+  enableReflectionLayer(mesh);
   return {
     mesh,
     uniforms,
@@ -2269,6 +2308,12 @@ export function buildHyperRealTerrain(
       uniforms.uSunShadowMap.value = shadowMap ?? getSafeDummyShadowMap();
       (uniforms.uSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
       uniforms.uHasSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
+    },
+    setShadowTapCount(count): void {
+      uniforms.uShadowTapCount.value = Number.isFinite(count) ? clamp(Math.round(count), 1, 9) : 9;
+    },
+    setContactOccluders(occluders): void {
+      updateContactOccluders(contactAOUniforms, occluders);
     },
   };
 }
@@ -2439,6 +2484,7 @@ export function buildHyperRealWater(
   const useOceanSwell =
     terrain.config.biome === 'saturnia_spires' || terrain.config.biome === 'orrery_lab';
   const gravity = oceanGravity(terrain);
+  const contactAOUniforms = createContactAOUniforms();
 
   const uniforms: Record<string, THREE.IUniform> = {
     uTime: { value: 0 },
@@ -2469,9 +2515,18 @@ export function buildHyperRealWater(
     uSunShadowMap: { value: getSafeDummyShadowMap() },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uShadowTapCount: { value: 9.0 },
+    uCausticsTex: { value: getSharedCausticsTexture() },
+    uCausticsChromatic: { value: 0.0 },
+    uPlanarReflectionMap: { value: getSafeDummyShadowMap() },
+    uPlanarReflectionMatrix: { value: new THREE.Matrix4() },
+    uHasPlanarReflection: { value: 0.0 },
+    uWaterClipY: { value: computeWaterClipY(waterY) },
     uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
     uVolcanicFactor: { value: (climate.id as string) === 'volcanic_caldera' ? 1.0 : 0.0 },
     uAuroraIntensity: { value: (climate as { auroraIntensity?: number }).auroraIntensity ?? 0 },
+    uContactOccluders: contactAOUniforms.uContactOccluders,
+    uContactFade: contactAOUniforms.uContactFade,
   };
 
   if (!useOceanSwell) {
@@ -2713,6 +2768,11 @@ export function buildHyperRealWater(
       uniform sampler2D uSunShadowMap;
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
+      uniform float uShadowTapCount;
+      uniform sampler2D uPlanarReflectionMap;
+      uniform mat4 uPlanarReflectionMatrix;
+      uniform float uHasPlanarReflection;
+      uniform float uWaterClipY;
       uniform vec4 uCloudCells[24];
       uniform float uVolcanicFactor;
       uniform float uAuroraIntensity;
@@ -2730,6 +2790,10 @@ export function buildHyperRealWater(
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
       ${SUN_SHADOW_AND_CLOUD_CELLS_GLSL}
+      ${VORONOI_CAUSTICS_GLSL}
+      ${AERIAL_FOG_GLSL}
+      ${SUBSURFACE_SCATTER_GLSL}
+      ${CONTACT_AO_GLSL}
 
       void main() {
         const vec2 WIND_AXIS = vec2(0.841178, 0.540758);
@@ -2789,10 +2853,11 @@ export function buildHyperRealWater(
         vec3 baseWaveN = normalize(mix(vec3(0.0, 1.0, 0.0), vWaveNormal, mix(1.0, 0.12 + 0.88 * openOceanDistFade, oceanOpenMask)));
         vec3 N = normalize(baseWaveN + vec3(-grad.x, 0.0, -grad.y));
 
-        // Live drifting cumulus cloud shadow + real-time 2048^2 3x3 PCF sun shadow projected across ocean & rivers!
+        // Live drifting cumulus cloud shadow + tier-scaled Vogel-disk PCF sun shadow projected across ocean & rivers
         float rawCloudShadow = evalSyncedCloudCellsShadow(pXZ, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY, uCloudCells);
-        float realTimeSunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, vec3(0.0, 1.0, 0.0), uSunDir);
+        float realTimeSunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, vec3(0.0, 1.0, 0.0), uSunDir, distToCam, uShadowTapCount);
         float cloudShadow = rawCloudShadow * mix(0.24, 1.0, realTimeSunShadow);
+        float waterContactAO = aoEvalContactOccluders(vWorldPos, vec3(0.0, 1.0, 0.0));
 
         // Deep Glassy Emerald-Sapphire Beer-Lambert Ocean Troughs + Glowing Bora-Bora Turquoise Coral Shoals!
         float depth = max(vSignedDepth, 0.0);
@@ -2838,37 +2903,37 @@ export function buildHyperRealWater(
           waterBody = mix(waterBody, volWater, volcanicMask);
         }
 
-        // Apply drifting cloud shadow modulation to submerged water body radiance
-        waterBody *= mix(0.54, 1.0, cloudShadow);
+        // Apply drifting cloud shadow & hull contact AO modulation to submerged water body radiance
+        waterBody *= mix(0.54, 1.0, cloudShadow) * mix(0.45, 1.0, waterContactAO);
 
         // Deep glassy emerald-sapphire Beer-Lambert subsurface scatter through sunlit wave crests & shallow lagoons
         float waveH = vWaveHeight * openOceanCalm;
         float dampedWaveCrest = vWaveCrest * openOceanCalm;
-        float crestTrans = smoothstep(0.16, 1.35, waveH) * oceanOpenMask;
-        float sunForward = max(dot(viewDir, uSunDir), 0.0);
-        float sunBackScatter = pow(sunForward, 3.0) * (0.30 + 0.70 * dampedWaveCrest);
-        float emeraldCrestGlow = crestTrans * (0.36 + 0.64 * pow(sunForward, 1.8));
-        vec3 sssTint = mix(vec3(0.04, 0.50, 0.58), shoalCol, shoalBand * oceanOpenMask);
-        sssTint = mix(sssTint, vec3(0.12, 0.68, 0.88), auroraWaterMask * 0.55);
-        sssTint = mix(sssTint, vec3(1.05, 0.38, 0.08), volcanicMask);
-        waterBody += sssTint * (sunBackScatter * 0.44 + emeraldCrestGlow * 0.34 + (1.0 - absorb) * 0.32) * uSunColor * cloudShadow;
+        vec3 sssShoalTint = mix(shoalCol, vec3(0.12, 0.68, 0.88), auroraWaterMask * 0.55);
+        vec3 waveSSS = evalWaveCrestBeerLambertSSS(N, V, uSunDir, uSunColor, sssShoalTint, depth, waveH, cloudShadow);
+        vec3 magmaWaterSSS = volcanicMask > 0.01
+          ? evalMagmaCrustGlowSSS(
+              N,
+              V,
+              clamp(depth * 0.14, 0.05, 1.3),
+              clamp(1.0 - smoothstep(0.0, 2.8, depth), 0.0, 1.0),
+              0.85 + 0.15 * sin(uTime * 1.9),
+              volcanicMask
+            ) * 0.35
+          : vec3(0.0);
+        waterBody += waveSSS * (0.62 * (1.0 - volcanicMask)) + magmaWaterSSS * cloudShadow;
 
-        // Crisp shallow submerged sun caustic shimmer across coral shoals, arctic ice shelves & thermal caldera rims
-        if ((depth < 12.5 || vShoreDist < 48.0) && detailFade > 0.05) {
-          float caustA = pow(max(0.5 + 0.5 * sin(uv1.x * 7.5 + n2C * 4.5) * cos(uv1.y * 7.5 - n1C * 4.5), 0.0001), 3.0);
-          float caustB = waterMicroLodW > 0.01
-            ? pow(max(0.5 + 0.5 * sin(uv2.x * 5.2 - n1C * 3.8 + uTime * 0.4) * cos(uv2.y * 5.2 + n2C * 3.8), 0.0001), 3.2) * waterMicroLodW
-            : 0.0;
-          float caust = max(caustA, caustB * 0.85);
-          float caustMask = max(1.0 - smoothstep(0.5, 12.5, depth), (1.0 - smoothstep(4.0, 48.0, vShoreDist)) * oceanOpenMask * 0.85);
+        // Dual-layer animated Voronoi water caustics strictly gated to depth in (0, 14m) and dist < 420m
+        if (depth > 0.0 && depth < 14.0 && distToCam < 420.0) {
+          vec3 caustRgb = evalVoronoiCaustics(pXZ, flow, uTime, depth, distToCam);
           vec3 caustTint = mix(uWaterShallow, vec3(0.38, 0.98, 0.94), oceanOpenMask);
           caustTint = mix(caustTint, vec3(0.26, 0.86, 1.00), auroraWaterMask * 0.72);
           caustTint = mix(caustTint, vec3(1.32, 0.48, 0.10), volcanicMask);
-          float caustAmp = mix(mix(0.44, 0.22, auroraWaterMask), 0.62, volcanicMask);
-          waterBody += caustTint * caust * caustMask * caustAmp * detailFade * cloudShadow;
+          float caustAmp = mix(mix(0.42, 0.22, auroraWaterMask), 0.58, volcanicMask);
+          waterBody += caustTint * caustRgb * caustAmp * cloudShadow * waterContactAO;
         }
 
-        // Physical Schlick Fresnel (F0 = 0.02) blending water body with exact Rayleigh+Mie sky reflection
+        // Physical Schlick Fresnel (F0 = 0.02) blending water body with exact Rayleigh+Mie sky / Layer-2 planar reflection
         float ndotv = clamp(dot(N, V), 0.0, 1.0);
         // Reduce grazing Fresnel over turquoise coral lagoons so reefs glow vividly; boost slightly on arctic & volcanic mirror water!
         float fresnelBase = clamp(0.02 + 0.98 * pow(max(1.0 - ndotv, 0.0001), 5.0), 0.02, 0.92);
@@ -2908,8 +2973,26 @@ export function buildHyperRealWater(
           auroraRippleGlint = mix(vec3(0.12, 0.96, 0.66), vec3(0.58, 0.28, 0.96), wB) * rippleShimmer * softSpec * auroraWaterMask * 0.34;
         }
         skyRefl *= mix(0.76, 1.0, cloudShadow);
+        if (uHasPlanarReflection > 0.5) {
+          vec4 reflProj = uPlanarReflectionMatrix * vec4(vWorldPos, 1.0);
+          float clipVis = smoothstep(uWaterClipY - 1.5, uWaterClipY + 0.5, vWorldPos.y);
+          if (reflProj.w > 0.001 && clipVis > 0.001) {
+            vec2 reflUv = reflProj.xy / reflProj.w;
+            vec2 reflDistort = N.xz * mix(0.028, 0.012, auroraWaterMask) * (0.35 + 0.65 * waterMidLodW);
+            vec2 planarUv = clamp(reflUv + reflDistort, vec2(0.002), vec2(0.998));
+            float uvInBounds =
+              step(0.001, reflUv.x) * step(reflUv.x, 0.999) *
+              step(0.001, reflUv.y) * step(reflUv.y, 0.999);
+            float edgeFeather =
+              smoothstep(0.0, 0.06, planarUv.x) * (1.0 - smoothstep(0.94, 1.0, planarUv.x)) *
+              smoothstep(0.0, 0.06, planarUv.y) * (1.0 - smoothstep(0.94, 1.0, planarUv.y));
+            float reflBlend = uvInBounds * edgeFeather * clipVis * 0.88;
+            vec3 planarCol = texture2D(uPlanarReflectionMap, planarUv).rgb;
+            skyRefl = mix(skyRefl, planarCol, reflBlend);
+          }
+        }
 
-        vec3 col = mix(waterBody, skyRefl, fresnel) + auroraRippleGlint;
+        vec3 col = mix(waterBody, skyRefl * mix(0.58, 1.0, waterContactAO), fresnel) + auroraRippleGlint;
 
         // Sparkling Sun Specular Glitter Path dancing across rolling waves (softened cleanly on distant arctic fjords)
         vec3 H = normalize(uSunDir + V);
@@ -3012,12 +3095,7 @@ export function buildHyperRealWater(
         vec3 foamLit = mix(mix(foamClassic, foamArctic, auroraWaterMask * 0.78), foamVolcanic, volcanicMask);
         col = mix(col, min(foamLit, vec3(mix(0.94, 1.18, volcanicMask))), foamAlpha);
 
-        // Long-Flight Ocean/River Aerial Perspective Haze (Onset > 420m!) matching terrain silhouettes seamlessly!
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float aerialFactor = clamp(1.0 - exp(-effDist * distScale * uHazeDensity * 0.64), 0.0, 0.78);
-
-        // Dual-mode horizon melt: classic inner-only grid vs expanded 12.8km outerTerrain rim
+        // Height-Stratified Analytical Volumetric Aerial Fog & Dual-Lobe Mie Scatter (Onset > 420m) matching terrain silhouettes
         vec2 relXZ = pXZ - uMeshCenterXZ;
         float innerEdgeDist = max(max(abs(relXZ.x), abs(relXZ.y)), length(relXZ) * 0.82);
         float innerEdgeMelt = smoothstep(1660.0, 2060.0, innerEdgeDist);
@@ -3028,7 +3106,6 @@ export function buildHyperRealWater(
           smoothstep(3750.0, 5050.0, distToCam)
         );
         float edgeMelt = mix(innerEdgeMelt, outerEdgeMelt, step(0.5, uHasOuterTerrain));
-        float totalHaze = clamp(max(aerialFactor, edgeMelt), 0.0, 1.0);
 
         vec3 skyHaze = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
@@ -3044,7 +3121,23 @@ export function buildHyperRealWater(
         );
         vec3 clampedWater = min(col, vec3(mix(0.94, 1.24, volcanicMask)));
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        col = mix(clampedWater, mix(midAerialTint, skyHaze, smoothstep(0.28, 0.94, totalHaze)), totalHaze);
+        vec3 foggedWater = evalAerialVolumetricFog(
+          clampedWater,
+          cameraPosition,
+          vWorldPos,
+          uSunDir,
+          uSunColor,
+          midAerialTint,
+          skyHaze,
+          uHazeDensity * 0.78,
+          uWaterLevel,
+          115.0,
+          420.0,
+          cloudShadow,
+          uDustFactor,
+          0.78
+        );
+        col = mix(min(foggedWater, vec3(mix(1.02, 1.24, volcanicMask))), skyHaze, edgeMelt);
 
         float coverage = max(seaCoverage, smoothstep(-0.08, 0.55, vSignedDepth));
         float baseAlpha = coverage * mix(0.84, 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
@@ -3081,6 +3174,23 @@ export function buildHyperRealWater(
       uniforms.uSunShadowMap.value = shadowMap ?? getSafeDummyShadowMap();
       (uniforms.uSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
       uniforms.uHasSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
+    },
+    setShadowTapCount(count): void {
+      uniforms.uShadowTapCount.value = Number.isFinite(count) ? clamp(Math.round(count), 1, 9) : 9;
+    },
+    setCausticsChromatic(enabled): void {
+      uniforms.uCausticsChromatic.value = enabled ? 1.0 : 0.0;
+    },
+    setPlanarReflection(reflectionMap, reflectionMatrix, enabled, waterClipY): void {
+      uniforms.uPlanarReflectionMap.value = reflectionMap ?? getSafeDummyShadowMap();
+      (uniforms.uPlanarReflectionMatrix.value as THREE.Matrix4).copy(reflectionMatrix);
+      uniforms.uHasPlanarReflection.value = enabled && reflectionMap ? 1.0 : 0.0;
+      if (typeof waterClipY === 'number' && Number.isFinite(waterClipY)) {
+        uniforms.uWaterClipY.value = waterClipY;
+      }
+    },
+    setContactOccluders(occluders): void {
+      updateContactOccluders(contactAOUniforms, occluders);
     },
   };
 }
@@ -4356,6 +4466,7 @@ function createPropInstancedMesh(
     uSunShadowMap: { value: getSafeDummyShadowMap() },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uShadowTapCount: { value: 9.0 },
     uCloudCells: { value: packPrimaryCloudCellsUniform(climate) },
   };
 
@@ -4432,6 +4543,7 @@ function createPropInstancedMesh(
       uniform sampler2D uSunShadowMap;
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
+      uniform float uShadowTapCount;
       uniform vec4 uCloudCells[24];
 
       varying vec3 vWorldPos;
@@ -4445,6 +4557,8 @@ function createPropInstancedMesh(
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
       ${SUN_SHADOW_AND_CLOUD_CELLS_GLSL}
+      ${AERIAL_FOG_GLSL}
+      ${SUBSURFACE_SCATTER_GLSL}
 
       void main() {
         vec3 baseN = normalize(vWorldNormal);
@@ -4529,21 +4643,19 @@ function createPropInstancedMesh(
         }
 
         float cloudShadow = evalSyncedCloudCellsShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY, uCloudCells);
-        float sunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, N, uSunDir);
+        float sunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, N, uSunDir, distToCam, uShadowTapCount);
         float totalSunVis = cloudShadow * mix(0.24, 1.0, sunShadow);
         float ndl = max(dot(N, uSunDir), 0.0);
-        // Foliage crown warm wrap-lighting + subtle chlorophyll back-scatter translucency modulated by branchAO
+        // Foliage crown warm wrap-lighting + physical chlorophyll back-scatter translucency modulated by branchAO
         float wrapNdl = vPart > 0.75 ? max((dot(N, uSunDir) + 0.36) / 1.36, 0.0) : ndl;
-        float leafSSS = vPart > 0.75 ? pow(max(dot(viewDir, uSunDir), 0.0), 3.0) * 0.30 * vHFrac * branchAO * totalSunVis : 0.0;
+        vec3 leafSSS = vPart > 0.75
+          ? evalFoliageTranslucencySSS(N, -viewDir, uSunDir, albedo, uSunColor, mix(1.4, 0.32, vHFrac), vHFrac, branchAO, totalSunVis)
+          : vec3(0.0);
         vec3 hemiFill = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
-        vec3 lit = albedo * (hemiFill * (0.44 + 0.56 * vHFrac) * mix(0.54, 1.0, branchAO) + uSunColor * (wrapNdl * 1.48 * mix(0.60, 1.0, branchAO) * totalSunVis + leafSSS));
+        vec3 lit = albedo * (hemiFill * (0.44 + 0.56 * vHFrac) * mix(0.54, 1.0, branchAO) + uSunColor * (wrapNdl * 1.48 * mix(0.60, 1.0, branchAO) * totalSunVis)) + leafSSS * 0.52;
 
-        // Exact matching long-flight valley mist & crisp aerial perspective (onset > 420m!)
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float fogFactor = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+        // Height-stratified volumetric aerial fog matching terrain & water (onset > 420m)
+        float aerialDensity = uHazeDensity * (0.68 + 0.32 * (1.0 - uDustFactor * 0.55));
         vec3 skyHaze = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -4557,7 +4669,23 @@ function createPropInstancedMesh(
           false
         );
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 col = mix(min(lit, vec3(0.92)), mix(midAerialTint, skyHaze, smoothstep(0.28, 0.94, fogFactor)), fogFactor);
+        vec3 col = evalAerialVolumetricFog(
+          min(lit, vec3(0.92)),
+          cameraPosition,
+          vWorldPos,
+          uSunDir,
+          uSunColor,
+          midAerialTint,
+          skyHaze,
+          aerialDensity,
+          uValleyBaseY,
+          115.0,
+          420.0,
+          cloudShadow,
+          uDustFactor,
+          0.78
+        );
+        col = min(col, vec3(1.02));
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -5318,6 +5446,12 @@ export function buildInstancedBiomeProps(
         uniformsList[i].uSunShadowMap.value = tex;
         (uniformsList[i].uSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
         uniformsList[i].uHasSunShadow.value = flag;
+      }
+    },
+    setShadowTapCount(count): void {
+      const taps = Number.isFinite(count) ? clamp(Math.round(count), 1, 9) : 9;
+      for (let i = 0; i < uniformsList.length; i++) {
+        uniformsList[i].uShadowTapCount.value = taps;
       }
     },
   };

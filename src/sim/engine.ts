@@ -44,7 +44,7 @@ import { ClimateField, getClimatePreset } from './climate';
 import { stepCombatAndHonor } from './combat';
 import { createEmptyRawKeys, createInitialControlState, updateControlLaw } from './controlLaw';
 import { forceWork, kinetic } from './flightEnergy';
-import { createFlight, flightOf, isFlightWorld } from './flightMastery';
+import { createFlight, flightOf, isFlightWorld, type FlightWorld } from './flightMastery';
 import { stepInertialSupport } from './inertialSupport';
 import {
   classifyAtmosphereLayer,
@@ -64,21 +64,103 @@ import {
 } from './passage';
 import {
   createSkillSequenceState,
+  MIN_TRANSFER_CHAIN_WINDOW_SEC,
+  preserveChainForTransfer,
+  recordExternalSequence,
   resetSkillSequenceState,
   stepSkillSequences,
+  tickSkillSequenceTimers,
   type SkillSequenceId,
   type SkillSequenceInput,
   type SkillSequenceState,
 } from './skillSequences';
 import {
+  createEmptyLocomotionVisorTelemetry,
+  createEmptyOnFootControl,
+  createEmptyOnFootState,
   createEmptySurfaceSample,
   type HoverboardState,
+  type LocomotionVisorTelemetry,
+  type OnFootControlInput,
+  type OnFootState,
+  type ParkourVerbKind,
   type SpeederControlInput,
   type SpeederKind,
   type SurfaceMaterialSample,
   type VehicleMode,
   type WindsurfState,
 } from './vehicleMode';
+import {
+  createEmptyOnFootStepEvents,
+  createOnFootLocomotionAux,
+  resetOnFootLocomotionAux,
+  stepOnFootLocomotion,
+  type OnFootLocomotionAux,
+  type OnFootStepEvents,
+} from './onFootLocomotion';
+import {
+  createParkourOutput,
+  createParkourState,
+  stepParkour,
+  type ParkourInput,
+  type ParkourState,
+  type ParkourStepOutput,
+  type ParkourVerb,
+} from './parkourEngine';
+import { getParkourCourseByWorld, type ParkourCourse } from './parkourRunnerbot';
+import type { ResolvedParkourPiece } from './surface/parkourTypes';
+import {
+  buildWorldInteractables,
+  createNearestInteractableResult,
+  findNearestInteractable,
+  stepInteractableAction,
+  stepThinIcePatches,
+  type NearestInteractableResult,
+  type WorldInteractable,
+  type WorldInteractableRegistry,
+} from './worldInteractions';
+import {
+  createJourneymanToolOutput,
+  createJourneymanToolState,
+  resetJourneymanToolState,
+  stepJourneymanTools,
+  type JourneymanToolInput,
+  type JourneymanToolOutput,
+  type JourneymanToolState,
+} from './journeymanTools';
+import {
+  checkSecretDiscoveryClaim,
+  createEmptyClaimResult,
+  createEmptyScannerOutput,
+  evaluateHarmonicScanner,
+  type HarmonicScannerOutput,
+  type SecretClaimContext,
+  type SecretClaimResult,
+} from './discoveryAtlas';
+import {
+  computeHighAltMachAssist,
+  computeMaxQEnvelope,
+  computeReentryForces,
+  createCloudPunchThroughState,
+  createHighAltMachAssistResult,
+  createMachBoomDetectorState,
+  createMaxQEnvelopeResult,
+  createReentryForcesResult,
+  createVhfPlasmaBlackoutState,
+  DEFAULT_MAX_Q_REF_PA,
+  resetCloudPunchThroughState,
+  resetMachBoomDetectorState,
+  resetVhfPlasmaBlackoutState,
+  stepCloudPunchThrough,
+  stepMachBoomDetector,
+  stepVhfPlasmaBlackout,
+  type CloudPunchThroughState,
+  type HighAltMachAssistResult,
+  type MachBoomDetectorState,
+  type MaxQEnvelopeResult,
+  type ReentryForcesResult,
+  type VhfPlasmaBlackoutState,
+} from './spaceDynamics';
 import {
   createHoverboardState,
   stepHoverboardDynamics,
@@ -177,6 +259,67 @@ export interface InputLogEntry {
   keys: RawKeyState;
 }
 
+export interface DeployOnFootOptions {
+  pos?: Vec3;
+  yaw?: number;
+  vel?: Vec3;
+  initialInput?: Partial<OnFootControlInput>;
+  /** Velocity retention ratio on kinetic hot-swap, clamped to [0.85, 1.0]. Defaults to 0.92. */
+  momentumRetention?: number;
+}
+
+export interface SpaceDynamicsTelemetry {
+  machNumber: number;
+  machBoomActive: boolean;
+  sonicBoomCrossedThisTick: boolean;
+  boomStrength: number;
+  boomCount: number;
+  highAltAssist: Readonly<HighAltMachAssistResult>;
+  maxQ: Readonly<MaxQEnvelopeResult>;
+  reentryForces: Readonly<ReentryForcesResult>;
+  vhfBlackout: Readonly<VhfPlasmaBlackoutState>;
+  cloudPunch: Readonly<CloudPunchThroughState>;
+  gatedByChorus: boolean;
+}
+
+const HOT_SWAP_MOMENTUM_RETENTION = 0.92;
+const EMPTY_PARKOUR_PIECES: readonly ResolvedParkourPiece[] = Object.freeze([]);
+
+const PARKOUR_VERB_LABELS: Readonly<Record<ParkourVerbKind, string>> = Object.freeze({
+  none: '',
+  sprint_ramp: 'FLOW SPRINT',
+  slide: 'SLIDE',
+  speed_vault: 'SPEED VAULT',
+  kong_vault: 'KONG VAULT',
+  horiz_wall_run_l: 'WALL RUN L',
+  horiz_wall_run_r: 'WALL RUN R',
+  vert_wall_climb: 'WALL CLIMB',
+  wall_kick: 'WALL-KICK',
+  ledge_mantle: 'MANTLE',
+  cat_leap: 'CAT LEAP',
+  coil_jump: 'COIL JUMP',
+  springboard: 'SPRINGBOARD',
+  skill_roll: 'SKILL ROLL',
+  stumble: 'STUMBLE',
+  vine_swing: 'VINE SWING',
+  hydro_skip: 'HYDRO-SKIP',
+  thermal_vault: 'THERMAL VAULT',
+});
+
+function mapParkourVerbToKind(verb: ParkourVerb, wallSideSign: number): ParkourVerbKind {
+  switch (verb) {
+    case 'horiz_wall_run':
+      return wallSideSign < 0 ? 'horiz_wall_run_l' : 'horiz_wall_run_r';
+    case 'wall_kick_180':
+      return 'wall_kick';
+    case 'timed_skill_roll':
+    case 'snow_cushion':
+      return 'skill_roll';
+    default:
+      return verb;
+  }
+}
+
 export class FluidSimEngine {
   public readonly flowField = new FlowField();
   public readonly terrain = new RegionTerrain();
@@ -195,6 +338,7 @@ export class FluidSimEngine {
   public inputLog: InputLogEntry[] = [];
   public readonly rng: SeededRNG;
 
+  private activeWorldId: FlightWorld = 'calibration';
   private baseClimateConfig: ClimateConfig | null = null;
   private readonly _solarScratch: SolarOcclusionSample = createSolarOcclusionSample();
   private readonly _maxQScratch: MaxQReentryResult = {
@@ -234,6 +378,99 @@ export class FluidSimEngine {
   };
   private readonly _hoverboardCtx: HoverboardStepContext;
   private readonly _windsurfCtx: WindsurfStepContext;
+
+  // On-foot locomotion, parkour, tools, world interactions, secret discovery & space dynamics
+  private onFootState: OnFootState = createEmptyOnFootState();
+  private onFootAux: OnFootLocomotionAux = createOnFootLocomotionAux();
+  private parkourState: ParkourState = createParkourState();
+  private parkourCourse: ParkourCourse | null = null;
+  private worldInteractables: WorldInteractableRegistry = {
+    worldId: 'calibration',
+    items: [],
+    grappleAnchors: [],
+    thinIcePatches: [],
+  };
+  private journeymanTools: JourneymanToolState = createJourneymanToolState();
+  private scannerOut: HarmonicScannerOutput = createEmptyScannerOutput();
+  private machBoomState: MachBoomDetectorState = createMachBoomDetectorState();
+  private vhfBlackoutState: VhfPlasmaBlackoutState = createVhfPlasmaBlackoutState();
+  private cloudPunchState: CloudPunchThroughState = createCloudPunchThroughState();
+  private discoveredSecrets: Set<string> = new Set<string>();
+  private comfortRoll = false;
+  private firstPersonOnFoot = false;
+  private readonly _onFootInput: OnFootControlInput = createEmptyOnFootControl();
+  private readonly _onFootEvents: OnFootStepEvents = createEmptyOnFootStepEvents();
+  private readonly _parkourInput: ParkourInput = {
+    moveForward: 0,
+    moveRight: 0,
+    yawRad: 0,
+    upHeld: false,
+    upPressed: false,
+    downHeld: false,
+    downPressed: false,
+    quickTurnPressed: false,
+    sprintHeld: false,
+  };
+  private readonly _parkourOut: ParkourStepOutput = createParkourOutput();
+  private readonly _toolInput: JourneymanToolInput = {
+    requestedTool: null,
+    cycleNext: false,
+    cyclePrev: false,
+    primaryHeld: false,
+    primaryPressed: false,
+    cancelPressed: false,
+    playerPos: { x: 0, y: 0, z: 0 },
+    playerVel: { x: 0, y: 0, z: 0 },
+    eyePos: { x: 0, y: 0, z: 0 },
+    aimDir: { x: 0, y: 0, z: -1 },
+    surfaceGravity: GRAVITY,
+    stamina: 1,
+    craftPos: null,
+    craftIntegrity: 1,
+    rangefinderHitDistM: undefined,
+    isOnFoot: false,
+  };
+  private readonly _toolOut: JourneymanToolOutput = createJourneymanToolOutput();
+  private readonly _nearestInteractableOut: NearestInteractableResult = createNearestInteractableResult();
+  private readonly _secretClaimCtx: SecretClaimContext = {
+    worldId: 'calibration',
+    pos: { x: 0, y: 0, z: 0 },
+    activeMode: 'on_foot',
+    aglM: 0,
+    waterDepthM: 0,
+    discoveredSet: this.discoveredSecrets,
+  };
+  private readonly _lastClaimResult: SecretClaimResult = createEmptyClaimResult();
+  private readonly _eyePosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _aimDirScratch: Vec3 = { x: 0, y: 0, z: -1 };
+  private readonly _highAltMachOut: HighAltMachAssistResult = createHighAltMachAssistResult();
+  private readonly _maxQEnvOut: MaxQEnvelopeResult = createMaxQEnvelopeResult();
+  private readonly _reentryForcesOut: ReentryForcesResult = createReentryForcesResult();
+  private readonly _spaceTelemetry: SpaceDynamicsTelemetry = {
+    machNumber: 0,
+    machBoomActive: false,
+    sonicBoomCrossedThisTick: false,
+    boomStrength: 0,
+    boomCount: 0,
+    highAltAssist: this._highAltMachOut,
+    maxQ: this._maxQEnvOut,
+    reentryForces: this._reentryForcesOut,
+    vhfBlackout: this.vhfBlackoutState,
+    cloudPunch: this.cloudPunchState,
+    gatedByChorus: false,
+  };
+  private readonly _visorTelemetry: LocomotionVisorTelemetry = createEmptyLocomotionVisorTelemetry();
+  private _lastThinIcePatch: WorldInteractable | null = null;
+  private _prevParkourUpHeld = false;
+  private _prevParkourDownHeld = false;
+  private _prevParkourQuickTurnHeld = false;
+  private _prevToolPrimaryHeld = false;
+  private _prevToolScannerHeld = false;
+  private _prevToolGrappleHeld = false;
+  private readonly _terrainHeightQuery = (x: number, z: number): number =>
+    this.terrain.heightAt(x, z);
+  private readonly _waterHeightQuery = (x: number, z: number): number =>
+    this.terrain.waterHeightAt(x, z);
 
   private aeroModels = new Map<string, AeroModel>();
   private skillSequences = new Map<string, SkillSequenceState>();
@@ -544,6 +781,85 @@ export class FluidSimEngine {
     this._windsurfCtx.climate = this.climate.config;
     this._windsurfCtx.docks = this.landingDocks;
     this._windsurfCtx.gravityY = this.gravity.system.surfaceGravity;
+    this.activeWorldId = isFlightWorld(params.encounterId) ? params.encounterId : 'calibration';
+    this.onFootState = createEmptyOnFootState();
+    this.onFootState.firstPerson = this.firstPersonOnFoot;
+    this.onFootState.comfortRoll = this.comfortRoll;
+    resetOnFootLocomotionAux(this.onFootAux);
+    this.parkourState = createParkourState();
+    this.parkourCourse = getParkourCourseByWorld(this.activeWorldId) ?? null;
+    this.worldInteractables = buildWorldInteractables(
+      this.activeWorldId,
+      this._terrainHeightQuery,
+      this._waterHeightQuery
+    );
+    resetJourneymanToolState(this.journeymanTools);
+    this.scannerOut.active = false;
+    this.scannerOut.signalStrength = 0;
+    this.scannerOut.bearingCone = 'NONE';
+    this.scannerOut.pulseRateHz = 0;
+    this.scannerOut.resonanceFreqHz = 0;
+    this.scannerOut.tellKind = null;
+    resetMachBoomDetectorState(this.machBoomState);
+    resetVhfPlasmaBlackoutState(this.vhfBlackoutState);
+    resetCloudPunchThroughState(this.cloudPunchState);
+    this._highAltMachOut.assistFactor = 0;
+    this._highAltMachOut.extraAccelMs2 = 0;
+    this._highAltMachOut.waveDragScale = 1;
+    this._highAltMachOut.targetSpeedMs = 0;
+    this._highAltMachOut.active = false;
+    this._highAltMachOut.regime = 'NONE';
+    this._maxQEnvOut.normalizedLoad = 0;
+    this._maxQEnvOut.structuralRumble = 0;
+    this._maxQEnvOut.condensationCollar = 0;
+    this._maxQEnvOut.overstressed = false;
+    this._reentryForcesOut.dragSurgeAccel = 0;
+    this._reentryForcesOut.skipLiftAccel = 0;
+    this._reentryForcesOut.heatDelta = 0;
+    this._reentryForcesOut.gLoadHint = 0;
+    this._spaceTelemetry.machNumber = 0;
+    this._spaceTelemetry.machBoomActive = false;
+    this._spaceTelemetry.sonicBoomCrossedThisTick = false;
+    this._spaceTelemetry.boomStrength = 0;
+    this._spaceTelemetry.boomCount = 0;
+    this._spaceTelemetry.gatedByChorus = false;
+    this._onFootInput.forward = false;
+    this._onFootInput.back = false;
+    this._onFootInput.left = false;
+    this._onFootInput.right = false;
+    this._onFootInput.jump = false;
+    this._onFootInput.crouchOrSlide = false;
+    this._onFootInput.sprint = false;
+    this._onFootInput.quickTurn = false;
+    this._onFootInput.interact = false;
+    this._onFootInput.scanner = false;
+    this._onFootInput.grapple = false;
+    this._onFootInput.cameraToggle = false;
+    this._onFootInput.lookYawDelta = 0;
+    this._onFootInput.lookPitchDelta = 0;
+    this._onFootInput.moveX = 0;
+    this._onFootInput.moveZ = 0;
+    this._nearestInteractableOut.found = false;
+    this._nearestInteractableOut.item = null;
+    this._nearestInteractableOut.index = -1;
+    this._nearestInteractableOut.distM = Infinity;
+    this._nearestInteractableOut.promptLabel = '';
+    this._nearestInteractableOut.actionVerb = '';
+    this._nearestInteractableOut.progress = 0;
+    this._nearestInteractableOut.completed = false;
+    this._nearestInteractableOut.canInteract = false;
+    this._nearestInteractableOut.fractureState = 'intact';
+    this._lastClaimResult.claimed = false;
+    this._lastClaimResult.secretId = null;
+    this._lastClaimResult.entry = null;
+    this._lastClaimResult.wrongModeHint = null;
+    this._lastThinIcePatch = null;
+    this._prevParkourUpHeld = false;
+    this._prevParkourDownHeld = false;
+    this._prevParkourQuickTurnHeld = false;
+    this._prevToolPrimaryHeld = false;
+    this._prevToolScannerHeld = false;
+    this._prevToolGrappleHeld = false;
     // Synthesize geothermal updraft plumes above volcano_vent landmarks only when no encounter
     // thermal already sits within 90 m horizontally (prevents double-stacking on Vulcan-79).
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
@@ -1312,12 +1628,21 @@ export class FluidSimEngine {
       this._craftParked = false;
       this.hoverboard.active = false;
       this.windsurf.active = false;
+      this.onFootState.active = false;
     } else if (mode === 'hoverboard') {
       this.hoverboard.active = true;
       this.windsurf.active = false;
+      this.onFootState.active = false;
     } else if (mode === 'windsurf') {
       this.windsurf.active = true;
       this.hoverboard.active = false;
+      this.onFootState.active = false;
+    } else if (mode === 'on_foot') {
+      this.onFootState.active = true;
+      this.hoverboard.active = false;
+      this.windsurf.active = false;
+    } else {
+      this.onFootState.active = false;
     }
   }
 
@@ -1343,6 +1668,158 @@ export class FluidSimEngine {
 
   public getLastSpeederPropHit(): SpeederPropHit | null {
     return this._lastPropHitActive ? this._lastPropHit : null;
+  }
+
+  public getActiveWorldId(): FlightWorld {
+    return this.getPlayer()?.flight?.world ?? this.activeWorldId;
+  }
+
+  public getOnFootState(): Readonly<OnFootState> {
+    return this.onFootState;
+  }
+
+  public getParkourCourse(): ParkourCourse | null {
+    return this.parkourCourse;
+  }
+
+  public getWorldInteractables(): Readonly<WorldInteractableRegistry> {
+    return this.worldInteractables;
+  }
+
+  public getJourneymanToolState(): Readonly<JourneymanToolState> {
+    return this.journeymanTools;
+  }
+
+  public getScannerOutput(): Readonly<HarmonicScannerOutput> {
+    return this.scannerOut;
+  }
+
+  public getSpaceDynamicsTelemetry(): Readonly<SpaceDynamicsTelemetry> {
+    return this._spaceTelemetry;
+  }
+
+  public getNearestInteractable(): Readonly<NearestInteractableResult> {
+    if (this.vehicleMode === 'on_foot') {
+      findNearestInteractable(
+        this._nearestInteractableOut,
+        this.worldInteractables,
+        this.onFootState.pos
+      );
+    }
+    return this._nearestInteractableOut;
+  }
+
+  public getDiscoveredSecrets(): ReadonlySet<string> {
+    return this.discoveredSecrets;
+  }
+
+  public setDiscoveredSecrets(ids: Iterable<string>): void {
+    this.discoveredSecrets.clear();
+    for (const id of ids) {
+      if (typeof id === 'string' && id.length > 0) {
+        this.discoveredSecrets.add(id);
+      }
+    }
+  }
+
+  public setFirstPersonOnFoot(enabled: boolean): void {
+    this.firstPersonOnFoot = Boolean(enabled);
+    this.onFootState.firstPerson = this.firstPersonOnFoot;
+  }
+
+  public setComfortRoll(enabled: boolean): void {
+    this.comfortRoll = Boolean(enabled);
+    this.onFootState.comfortRoll = this.comfortRoll;
+  }
+
+  public setOnFootInput(input: Partial<OnFootControlInput>): void {
+    if (input.forward !== undefined) this._onFootInput.forward = Boolean(input.forward);
+    if (input.back !== undefined) this._onFootInput.back = Boolean(input.back);
+    if (input.left !== undefined) this._onFootInput.left = Boolean(input.left);
+    if (input.right !== undefined) this._onFootInput.right = Boolean(input.right);
+    if (input.jump !== undefined) this._onFootInput.jump = Boolean(input.jump);
+    if (input.crouchOrSlide !== undefined) this._onFootInput.crouchOrSlide = Boolean(input.crouchOrSlide);
+    if (input.sprint !== undefined) this._onFootInput.sprint = Boolean(input.sprint);
+    if (input.quickTurn !== undefined) this._onFootInput.quickTurn = Boolean(input.quickTurn);
+    if (input.interact !== undefined) this._onFootInput.interact = Boolean(input.interact);
+    if (input.scanner !== undefined) this._onFootInput.scanner = Boolean(input.scanner);
+    if (input.grapple !== undefined) this._onFootInput.grapple = Boolean(input.grapple);
+    if (input.cameraToggle !== undefined) this._onFootInput.cameraToggle = Boolean(input.cameraToggle);
+    if (typeof input.lookYawDelta === 'number' && Number.isFinite(input.lookYawDelta)) {
+      this._onFootInput.lookYawDelta += input.lookYawDelta;
+    }
+    if (typeof input.lookPitchDelta === 'number' && Number.isFinite(input.lookPitchDelta)) {
+      this._onFootInput.lookPitchDelta += input.lookPitchDelta;
+    }
+    if (input.moveX !== undefined && Number.isFinite(input.moveX)) {
+      this._onFootInput.moveX = clamp(input.moveX, -1, 1);
+    }
+    if (input.moveZ !== undefined && Number.isFinite(input.moveZ)) {
+      this._onFootInput.moveZ = clamp(input.moveZ, -1, 1);
+    }
+  }
+
+  public getLocomotionVisorTelemetry(): Readonly<LocomotionVisorTelemetry> {
+    const out = this._visorTelemetry;
+    const player = this.getPlayer();
+    const seq = player ? this.skillSequences.get(player.id) : undefined;
+    const ofs = this.onFootState;
+    out.mode = this.vehicleMode;
+    out.cameraMode =
+      this.vehicleMode === 'on_foot' && this.firstPersonOnFoot ? 'first_person' : 'chase';
+
+    let speedMps = 0;
+    let yawRad = ofs.yaw;
+    let elevationM = ofs.pos.y;
+    if (this.vehicleMode === 'on_foot') {
+      speedMps = Math.hypot(ofs.vel.x, ofs.vel.y, ofs.vel.z);
+    } else if (this.vehicleMode === 'hoverboard') {
+      speedMps = Math.hypot(this.hoverboard.vel.x, this.hoverboard.vel.y, this.hoverboard.vel.z);
+      yawRad = this.hoverboard.yaw;
+      elevationM = this.hoverboard.pos.y;
+    } else if (this.vehicleMode === 'windsurf') {
+      speedMps = Math.hypot(this.windsurf.vel.x, this.windsurf.vel.y, this.windsurf.vel.z);
+      yawRad = this.windsurf.headingRad;
+      elevationM = this.windsurf.pos.y;
+    } else if (player) {
+      speedMps = player.aero.airspeed;
+      elevationM = player.pos.y;
+      const axes = bodyAxes(player.quat);
+      yawRad = Math.atan2(-axes.forward.x, -axes.forward.z);
+    }
+
+    const rawDeg = ((-yawRad * 180) / Math.PI) % 360;
+    out.speedMps = Number.isFinite(speedMps) ? speedMps : 0;
+    out.flowMeter = ofs.flowMeter;
+    out.flowSpeed = ofs.flowSpeed;
+    out.chainRank = seq ? seq.chainRank : ofs.chainRank;
+    out.chainTimer = seq ? seq.chainTimer : ofs.chainTimer;
+    out.parkourVerb = ofs.parkourVerb;
+    out.surfaceKind = ofs.surfaceKind;
+    out.grounded = ofs.grounded;
+    out.wading = ofs.wading;
+    out.swimming = ofs.swimming;
+    out.hydroSkipping = ofs.hydroSkipping;
+    out.wallRunSide = ofs.wallRunSide;
+    out.activeTool = ofs.activeTool;
+    out.stamina = ofs.stamina;
+    out.heatLoad = ofs.heatLoad;
+    out.frostLoad = ofs.frostLoad;
+    out.breathRateHz = ofs.breathRateHz;
+    out.heartRateBpm = ofs.heartRateBpm;
+    out.firstPerson = this.firstPersonOnFoot;
+    out.comfortRoll = this.comfortRoll;
+    out.headingDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+    out.elevationM = Number.isFinite(elevationM) ? elevationM : 0;
+    out.waterDepthM = ofs.waterDepth;
+    // Strictly anti-spoiler: expose active tool pulse radius, never exact secret distance.
+    out.scannerRangeM = this.journeymanTools.scannerRadiusM;
+    out.interactPrompt =
+      this._nearestInteractableOut.found && this._nearestInteractableOut.canInteract
+        ? this._nearestInteractableOut.promptLabel
+        : this._toolOut.activePrompt;
+    out.verbLabel = PARKOUR_VERB_LABELS[ofs.parkourVerb] ?? '';
+    return out;
   }
 
   /**
@@ -1677,6 +2154,637 @@ export class FluidSimEngine {
     }
 
     return this._speederStepResult;
+  }
+
+  private getOrCreateSkillSequence(craftId: string): SkillSequenceState {
+    let seq = this.skillSequences.get(craftId);
+    if (!seq) {
+      seq = createSkillSequenceState();
+      this.skillSequences.set(craftId, seq);
+    }
+    return seq;
+  }
+
+  private syncUnifiedChainTelemetry(player: AircraftState | undefined, seq: SkillSequenceState): void {
+    this.onFootState.chainRank = seq.chainRank;
+    this.onFootState.chainTimer = seq.chainTimer;
+    if (!player) return;
+    player.aero.flowChainRank = seq.chainRank;
+    player.aero.flowChainTimer = seq.chainTimer;
+    player.aero.lastSkillSequence = seq.lastSequence;
+    player.aero.timingGrade = seq.timingGrade;
+    const flight = flightOf(player);
+    flight.flowChain = seq.chainRank;
+    flight.flowSequenceLabel = seq.lastSequence;
+  }
+
+  private applyTransferFlowChain(player: AircraftState | undefined, srcSpeed: number): void {
+    if (!player) return;
+    const seq = this.getOrCreateSkillSequence(player.id);
+    if (srcSpeed > 1.0) {
+      recordExternalSequence(seq, 'KINETIC TRANSFER', 'PERFECT', 0.22, 0.22, 0.8, 2.4);
+    } else if (seq.chainRank > 0) {
+      preserveChainForTransfer(seq, MIN_TRANSFER_CHAIN_WINDOW_SEC);
+    }
+    this.syncUnifiedChainTelemetry(player, seq);
+  }
+
+  /**
+   * Kinetic hot-dismount into on-foot mode retaining >= 85% velocity and preserving
+   * the unified x1..x5 flow chain (chainTimer >= 6.0 s).
+   */
+  public deployOnFoot(input?: DeployOnFootOptions): void {
+    const player = this.getPlayer();
+    const prevMode = this.vehicleMode;
+    let srcX = 0;
+    let srcY = 0;
+    let srcZ = 0;
+    let srcVx = 0;
+    let srcVy = 0;
+    let srcVz = 0;
+    let srcYaw = 0;
+
+    if (prevMode === 'aircraft' && player) {
+      srcX = player.pos.x;
+      srcY = player.pos.y;
+      srcZ = player.pos.z;
+      srcVx = player.vel.x;
+      srcVy = player.vel.y;
+      srcVz = player.vel.z;
+      const axes = bodyAxes(player.quat);
+      if (Math.hypot(axes.forward.x, axes.forward.z) > 1e-4) {
+        srcYaw = Math.atan2(-axes.forward.x, -axes.forward.z);
+      }
+    } else if (prevMode === 'hoverboard') {
+      srcX = this.hoverboard.pos.x;
+      srcY = this.hoverboard.pos.y;
+      srcZ = this.hoverboard.pos.z;
+      srcVx = this.hoverboard.vel.x;
+      srcVy = this.hoverboard.vel.y;
+      srcVz = this.hoverboard.vel.z;
+      srcYaw = this.hoverboard.yaw;
+    } else if (prevMode === 'windsurf') {
+      srcX = this.windsurf.pos.x;
+      srcY = this.windsurf.pos.y;
+      srcZ = this.windsurf.pos.z;
+      srcVx = this.windsurf.vel.x;
+      srcVy = this.windsurf.vel.y;
+      srcVz = this.windsurf.vel.z;
+      srcYaw = this.windsurf.headingRad;
+    } else {
+      srcX = this.onFootState.pos.x;
+      srcY = this.onFootState.pos.y;
+      srcZ = this.onFootState.pos.z;
+      srcVx = this.onFootState.vel.x;
+      srcVy = this.onFootState.vel.y;
+      srcVz = this.onFootState.vel.z;
+      srcYaw = this.onFootState.yaw;
+    }
+
+    if (input?.pos) {
+      if (Number.isFinite(input.pos.x)) srcX = input.pos.x;
+      if (Number.isFinite(input.pos.y)) srcY = input.pos.y;
+      if (Number.isFinite(input.pos.z)) srcZ = input.pos.z;
+    }
+    if (input?.vel) {
+      if (Number.isFinite(input.vel.x)) srcVx = input.vel.x;
+      if (Number.isFinite(input.vel.y)) srcVy = input.vel.y;
+      if (Number.isFinite(input.vel.z)) srcVz = input.vel.z;
+    }
+    if (input?.yaw !== undefined && Number.isFinite(input.yaw)) {
+      srcYaw = input.yaw;
+    }
+
+    const retention = clamp(
+      input?.momentumRetention !== undefined && Number.isFinite(input.momentumRetention)
+        ? input.momentumRetention
+        : HOT_SWAP_MOMENTUM_RETENTION,
+      0.85,
+      1.0
+    );
+    const srcSpeed = Math.hypot(srcVx, srcVy, srcVz);
+
+    const surf = sampleSurfaceMaterial(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config,
+      this.landingDocks,
+      srcX,
+      srcZ,
+      this.simTime,
+      this._surfaceSample
+    );
+
+    const waterDepth = Math.max(0, surf.waterHeight - surf.groundHeight);
+    let spawnY = srcY;
+    let grounded = false;
+    if (spawnY < surf.groundHeight) {
+      spawnY = surf.groundHeight;
+      grounded = waterDepth < 1.15;
+    } else if (Math.abs(spawnY - surf.effectiveSurfaceY) <= 2.5 && Math.abs(srcVy) < 1.5) {
+      spawnY = surf.effectiveSurfaceY;
+      grounded = waterDepth < 1.15;
+    }
+
+    if (prevMode === 'aircraft' && player) {
+      this._parkedCraftPos.x = srcX;
+      this._parkedCraftPos.y = Math.max(srcY, surf.groundHeight + 0.5);
+      this._parkedCraftPos.z = srcZ;
+      this.parkPlayerCraftAt(this._parkedCraftPos, srcYaw, surf.isOverWater);
+    }
+
+    const ofs = this.onFootState;
+    ofs.pos.x = srcX;
+    ofs.pos.y = spawnY;
+    ofs.pos.z = srcZ;
+    ofs.prevPos.x = srcX;
+    ofs.prevPos.y = spawnY;
+    ofs.prevPos.z = srcZ;
+    ofs.vel.x = srcVx * retention;
+    ofs.vel.y = srcVy * retention;
+    ofs.vel.z = srcVz * retention;
+    ofs.yaw = srcYaw;
+    ofs.prevYaw = srcYaw;
+    ofs.pitch = 0;
+    ofs.prevPitch = 0;
+    ofs.rollRad = 0;
+    ofs.grounded = grounded;
+    ofs.surfaceKind = surf.kind;
+    ofs.groundHeight = surf.groundHeight;
+    ofs.waterHeight = surf.waterHeight;
+    ofs.waterDepth = waterDepth;
+    ofs.lastSurfaceNormal.x = surf.normal.x;
+    ofs.lastSurfaceNormal.y = surf.normal.y;
+    ofs.lastSurfaceNormal.z = surf.normal.z;
+    ofs.parkourVerb = 'none';
+    ofs.verbTimer = 0;
+    ofs.wallRunSide = 0;
+    ofs.wallRunTimer = 0;
+    ofs.ledgeGrabActive = false;
+    ofs.firstPerson = this.firstPersonOnFoot;
+    ofs.comfortRoll = this.comfortRoll;
+    ofs.active = true;
+
+    resetOnFootLocomotionAux(this.onFootAux);
+    this.onFootAux.prevYawForRate = srcYaw;
+    this.onFootAux.wasGrounded = grounded;
+    this.onFootAux.wasInWater = waterDepth > 0.05;
+
+    const ps = this.parkourState;
+    ps.x = srcX;
+    ps.y = spawnY;
+    ps.z = srcZ;
+    ps.prevX = srcX;
+    ps.prevY = spawnY;
+    ps.prevZ = srcZ;
+    ps.vx = ofs.vel.x;
+    ps.vy = ofs.vel.y;
+    ps.vz = ofs.vel.z;
+    ps.yawRad = srcYaw;
+    ps.prevYawRad = srcYaw;
+    ps.grounded = grounded;
+    ps.mode = grounded ? 'ground' : 'air';
+    ps.activePieceId = '';
+    ps.activePieceKind = '';
+    ps.stateTimer = 0;
+    ps.wallCooldownTimer = 0;
+    ps.ledgeCooldownTimer = 0;
+    ps.vineCooldownTimer = 0;
+    ps.lastVerb = 'none';
+
+    resetJourneymanToolState(this.journeymanTools);
+    this._prevParkourUpHeld = false;
+    this._prevParkourDownHeld = false;
+    this._prevParkourQuickTurnHeld = false;
+    this._prevToolPrimaryHeld = false;
+    this._prevToolScannerHeld = false;
+    this._prevToolGrappleHeld = false;
+
+    this.hoverboard.active = false;
+    this.windsurf.active = false;
+    this.vehicleMode = 'on_foot';
+    this._lastSpeederTrickLabel = '';
+
+    if (input?.initialInput) {
+      this.setOnFootInput(input.initialInput);
+    }
+
+    this.applyTransferFlowChain(player, srcSpeed);
+  }
+
+  /**
+   * Kinetic hot-swap from on-foot (or current vehicle) onto either amphibious speeder
+   * retaining >= 85% velocity and preserving the unified x1..x5 chain (chainTimer >= 6.0 s).
+   */
+  public exitOnFootToSpeeder(kind: SpeederKind): void {
+    const player = this.getPlayer();
+    const prevMode = this.vehicleMode;
+    let srcX = this.onFootState.pos.x;
+    let srcY = this.onFootState.pos.y;
+    let srcZ = this.onFootState.pos.z;
+    let srcVx = this.onFootState.vel.x;
+    let srcVy = this.onFootState.vel.y;
+    let srcVz = this.onFootState.vel.z;
+    let srcYaw = this.onFootState.yaw;
+
+    if (prevMode === 'hoverboard') {
+      srcX = this.hoverboard.pos.x;
+      srcY = this.hoverboard.pos.y;
+      srcZ = this.hoverboard.pos.z;
+      srcVx = this.hoverboard.vel.x;
+      srcVy = this.hoverboard.vel.y;
+      srcVz = this.hoverboard.vel.z;
+      srcYaw = this.hoverboard.yaw;
+    } else if (prevMode === 'windsurf') {
+      srcX = this.windsurf.pos.x;
+      srcY = this.windsurf.pos.y;
+      srcZ = this.windsurf.pos.z;
+      srcVx = this.windsurf.vel.x;
+      srcVy = this.windsurf.vel.y;
+      srcVz = this.windsurf.vel.z;
+      srcYaw = this.windsurf.headingRad;
+    } else if (prevMode === 'aircraft' && player) {
+      srcX = player.pos.x;
+      srcY = player.pos.y;
+      srcZ = player.pos.z;
+      srcVx = player.vel.x;
+      srcVy = player.vel.y;
+      srcVz = player.vel.z;
+      const axes = bodyAxes(player.quat);
+      if (Math.hypot(axes.forward.x, axes.forward.z) > 1e-4) {
+        srcYaw = Math.atan2(-axes.forward.x, -axes.forward.z);
+      }
+    }
+
+    const srcSpeed = Math.hypot(srcVx, srcVy, srcVz);
+    const retention = HOT_SWAP_MOMENTUM_RETENTION;
+    this._parkedCraftPos.x = srcX;
+    this._parkedCraftPos.y = srcY;
+    this._parkedCraftPos.z = srcZ;
+    this.deploySpeeder(kind, this._parkedCraftPos, srcYaw);
+    this.onFootState.active = false;
+    resetJourneymanToolState(this.journeymanTools);
+
+    if (kind === 'hoverboard') {
+      this.hoverboard.pos.y = Math.max(this.hoverboard.pos.y, srcY);
+      this.hoverboard.vel.x = srcVx * retention;
+      this.hoverboard.vel.y = srcVy * retention;
+      this.hoverboard.vel.z = srcVz * retention;
+    } else {
+      this.windsurf.pos.y = Math.max(this.windsurf.pos.y, srcY);
+      this.windsurf.vel.x = srcVx * retention;
+      this.windsurf.vel.y = srcVy * retention;
+      this.windsurf.vel.z = srcVz * retention;
+    }
+
+    this.applyTransferFlowChain(player, srcSpeed);
+    if (player) {
+      const seq = this.skillSequences.get(player.id);
+      if (seq && seq.chainRank > 0) {
+        if (kind === 'hoverboard') {
+          this.hoverboard.trickCombo = Math.min(5, seq.chainRank);
+          this.hoverboard.trickTimer = Math.max(this.hoverboard.trickTimer, seq.chainTimer);
+        } else {
+          this.windsurf.trickCombo = Math.min(5, seq.chainRank);
+          this.windsurf.trickTimer = Math.max(this.windsurf.trickTimer, seq.chainTimer);
+        }
+      }
+    }
+  }
+
+  /**
+   * Kinetic hot-board directly into the aircraft retaining >= 85% velocity and
+   * preserving the unified x1..x5 flow chain (chainTimer >= 6.0 s).
+   * Leaves stationary <= 0.9 s boarding transitions untouched.
+   */
+  public hotBoardAircraft(): void {
+    const prevMode = this.vehicleMode;
+    if (prevMode === 'aircraft') return;
+
+    let srcX = this.onFootState.pos.x;
+    let srcY = this.onFootState.pos.y;
+    let srcZ = this.onFootState.pos.z;
+    let srcVx = this.onFootState.vel.x;
+    let srcVy = this.onFootState.vel.y;
+    let srcVz = this.onFootState.vel.z;
+    let srcYaw = this.onFootState.yaw;
+
+    if (prevMode === 'hoverboard') {
+      srcX = this.hoverboard.pos.x;
+      srcY = this.hoverboard.pos.y;
+      srcZ = this.hoverboard.pos.z;
+      srcVx = this.hoverboard.vel.x;
+      srcVy = this.hoverboard.vel.y;
+      srcVz = this.hoverboard.vel.z;
+      srcYaw = this.hoverboard.yaw;
+    } else if (prevMode === 'windsurf') {
+      srcX = this.windsurf.pos.x;
+      srcY = this.windsurf.pos.y;
+      srcZ = this.windsurf.pos.z;
+      srcVx = this.windsurf.vel.x;
+      srcVy = this.windsurf.vel.y;
+      srcVz = this.windsurf.vel.z;
+      srcYaw = this.windsurf.headingRad;
+    }
+
+    const srcSpeed = Math.hypot(srcVx, srcVy, srcVz);
+    const retention = HOT_SWAP_MOMENTUM_RETENTION;
+    this.onFootState.active = false;
+    this.hoverboard.active = false;
+    this.windsurf.active = false;
+    this._craftParked = false;
+    this.vehicleMode = 'aircraft';
+    this._lastSpeederTrickLabel = '';
+    resetJourneymanToolState(this.journeymanTools);
+
+    const player = this.getPlayer();
+    if (player) {
+      const floorY = this.terrain.heightAt(srcX, srcZ) + HULL_CLEARANCE;
+      const finalY = Math.max(srcY, floorY);
+      player.pos.x = srcX;
+      player.pos.y = finalY;
+      player.pos.z = srcZ;
+      player.prevPos.x = srcX;
+      player.prevPos.y = finalY;
+      player.prevPos.z = srcZ;
+      player.vel.x = srcVx * retention;
+      player.vel.y = srcVy * retention;
+      player.vel.z = srcVz * retention;
+      player.omega.x = 0;
+      player.omega.y = 0;
+      player.omega.z = 0;
+      const q = qFromAxisAngle({ x: 0, y: 1, z: 0 }, srcYaw);
+      player.quat.x = q.x;
+      player.quat.y = q.y;
+      player.quat.z = q.z;
+      player.quat.w = q.w;
+      player.prevQuat.x = q.x;
+      player.prevQuat.y = q.y;
+      player.prevQuat.z = q.z;
+      player.prevQuat.w = q.w;
+      player.aero.airspeed = Math.hypot(player.vel.x, player.vel.y, player.vel.z);
+      player.aero.terrainProximityWarn = false;
+      player.aero.glocActive = false;
+      this.applyTransferFlowChain(player, srcSpeed);
+    }
+  }
+
+  /**
+   * Fixed-step zero-GC on-foot loop combining locomotion, 9-verb parkour against the active
+   * world course, journeyman tools, harmonic scanner, secret claim, thin ice, and interactables.
+   */
+  private stepOnFootMode(dt: number): void {
+    const ofs = this.onFootState;
+    const inp = this._onFootInput;
+    const player = this.getPlayer();
+    const worldId = this.getActiveWorldId();
+    const gSurface = Math.max(0.5, this.gravity.system.surfaceGravity);
+
+    const surf = sampleSurfaceMaterial(
+      this.terrain.config.biome,
+      this.terrain,
+      this.climate.config,
+      this.landingDocks,
+      ofs.pos.x,
+      ofs.pos.z,
+      this.simTime,
+      this._surfaceSample
+    );
+
+    const preX = ofs.pos.x;
+    const preY = ofs.pos.y;
+    const preZ = ofs.pos.z;
+    const preVx = ofs.vel.x;
+    const preVy = ofs.vel.y;
+    const preVz = ofs.vel.z;
+
+    stepOnFootLocomotion(
+      ofs,
+      this.onFootAux,
+      inp,
+      surf,
+      gSurface,
+      dt,
+      this._onFootEvents
+    );
+
+    // Sync rising edges & input axes into zero-GC ParkourInput scratch struct
+    const upHeld = inp.jump;
+    const downHeld = inp.crouchOrSlide;
+    const quickTurnHeld = inp.quickTurn;
+    const pIn = this._parkourInput;
+    const moveFwd =
+      inp.moveZ !== undefined && Math.abs(inp.moveZ) > 0.01
+        ? -inp.moveZ
+        : (inp.forward ? 1 : 0) - (inp.back ? 1 : 0);
+    const moveRight =
+      inp.moveX !== undefined && Math.abs(inp.moveX) > 0.01
+        ? inp.moveX
+        : (inp.right ? 1 : 0) - (inp.left ? 1 : 0);
+    pIn.moveForward = clamp(moveFwd, -1, 1);
+    pIn.moveRight = clamp(moveRight, -1, 1);
+    pIn.yawRad = ofs.yaw;
+    pIn.upHeld = upHeld;
+    pIn.upPressed = upHeld && !this._prevParkourUpHeld;
+    pIn.downHeld = downHeld;
+    pIn.downPressed = downHeld && !this._prevParkourDownHeld;
+    pIn.quickTurnPressed = quickTurnHeld && !this._prevParkourQuickTurnHeld;
+    pIn.sprintHeld = inp.sprint;
+    this._prevParkourUpHeld = upHeld;
+    this._prevParkourDownHeld = downHeld;
+    this._prevParkourQuickTurnHeld = quickTurnHeld;
+
+    const ps = this.parkourState;
+    ps.x = preX;
+    ps.y = preY;
+    ps.z = preZ;
+    ps.vx = preVx;
+    ps.vy = preVy;
+    ps.vz = preVz;
+    ps.yawRad = ofs.yaw;
+
+    const pieces = this.parkourCourse ? this.parkourCourse.pieces : EMPTY_PARKOUR_PIECES;
+    stepParkour(
+      ps,
+      this._parkourOut,
+      pIn,
+      pieces,
+      this._terrainHeightQuery,
+      this._waterHeightQuery,
+      gSurface,
+      dt
+    );
+
+    const po = this._parkourOut;
+    const inWater = ofs.wading || ofs.swimming || ofs.hydroSkipping;
+    const useParkour =
+      !inWater &&
+      (po.activePieceId !== '' ||
+        po.activeVerb !== 'none' ||
+        po.vaultTriggeredThisTick ||
+        po.wallRunStartedThisTick ||
+        po.wallClimbStartedThisTick ||
+        po.wallKickTriggeredThisTick ||
+        po.ledgeGrabbedThisTick ||
+        po.rollTriggeredThisTick ||
+        po.stumbleTriggeredThisTick ||
+        po.springboardTriggeredThisTick ||
+        po.thermalVaultTriggeredThisTick ||
+        po.vineAttachedThisTick ||
+        ps.mode === 'vault' ||
+        ps.mode === 'wall_run' ||
+        ps.mode === 'wall_climb' ||
+        ps.mode === 'ledge_hang' ||
+        ps.mode === 'ledge_mantle' ||
+        ps.mode === 'vine_swing' ||
+        ps.mode === 'skill_roll' ||
+        ps.mode === 'stumble');
+
+    if (useParkour) {
+      ofs.pos.x = po.x;
+      ofs.pos.y = po.y;
+      ofs.pos.z = po.z;
+      ofs.vel.x = po.vx;
+      ofs.vel.y = po.vy;
+      ofs.vel.z = po.vz;
+      ofs.yaw = po.yawRad;
+      ofs.grounded = po.grounded;
+      ofs.flowMeter = po.flowLevel;
+      ofs.flowSpeed = po.horizSpeed;
+      ofs.wallRunSide = po.wallSideSign < 0 ? -1 : po.wallSideSign > 0 ? 1 : 0;
+      ofs.ledgeGrabActive = ps.mode === 'ledge_hang' || ps.mode === 'ledge_mantle';
+      if (po.activeVerb !== 'none') {
+        ofs.parkourVerb = mapParkourVerbToKind(po.activeVerb, po.wallSideSign);
+      }
+    } else {
+      ps.x = ofs.pos.x;
+      ps.y = ofs.pos.y;
+      ps.z = ofs.pos.z;
+      ps.vx = ofs.vel.x;
+      ps.vy = ofs.vel.y;
+      ps.vz = ofs.vel.z;
+      ps.grounded = ofs.grounded;
+      ps.mode = ofs.grounded ? 'ground' : 'air';
+    }
+
+    // Unified x1..x5 Flow Chain update across parkour verbs
+    if (player) {
+      const seq = this.getOrCreateSkillSequence(player.id);
+      tickSkillSequenceTimers(seq, dt);
+      if (po.wallKickTriggeredThisTick) {
+        recordExternalSequence(seq, 'WALL-KICK CHAIN', 'PERFECT', 0.18, 0.2, 0.72, 2.0);
+      } else if (po.vaultTriggeredThisTick) {
+        recordExternalSequence(
+          seq,
+          'SPEED VAULT',
+          po.activeVerb === 'kong_vault' ? 'PERFECT' : 'CLEAN',
+          0.12,
+          0.16,
+          0.55,
+          1.4
+        );
+      } else if (po.rollTriggeredThisTick || this._onFootEvents.skillRollThisTick) {
+        recordExternalSequence(seq, 'MOMENTUM ROLL', 'CLEAN', 0.14, 0.15, 0.48, 1.6);
+      }
+      this.syncUnifiedChainTelemetry(player, seq);
+    }
+
+    // Journeyman tools (scanner, rangefinder, grapple, repair)
+    const cosPitch = Math.cos(ofs.pitch);
+    this._aimDirScratch.x = -Math.sin(ofs.yaw) * cosPitch;
+    this._aimDirScratch.y = Math.sin(ofs.pitch);
+    this._aimDirScratch.z = -Math.cos(ofs.yaw) * cosPitch;
+    this._eyePosScratch.x = ofs.pos.x;
+    this._eyePosScratch.y = ofs.pos.y + 1.62;
+    this._eyePosScratch.z = ofs.pos.z;
+
+    const scannerPressed = inp.scanner && !this._prevToolScannerHeld;
+    const grapplePressed = inp.grapple && !this._prevToolGrappleHeld;
+    const primaryHeld = inp.scanner || inp.grapple || inp.interact;
+    const primaryPressed = primaryHeld && !this._prevToolPrimaryHeld;
+    this._prevToolScannerHeld = inp.scanner;
+    this._prevToolGrappleHeld = inp.grapple;
+    this._prevToolPrimaryHeld = primaryHeld;
+
+    const tIn = this._toolInput;
+    if (scannerPressed) tIn.requestedTool = 'scanner';
+    else if (grapplePressed) tIn.requestedTool = 'grapple';
+    else tIn.requestedTool = null;
+    tIn.cycleNext = false;
+    tIn.cyclePrev = false;
+    tIn.primaryHeld = primaryHeld;
+    tIn.primaryPressed = primaryPressed;
+    tIn.cancelPressed = false;
+    tIn.playerPos = ofs.pos;
+    tIn.playerVel = ofs.vel;
+    tIn.eyePos = this._eyePosScratch;
+    tIn.aimDir = this._aimDirScratch;
+    tIn.surfaceGravity = gSurface;
+    tIn.stamina = ofs.stamina;
+    tIn.craftPos = this._craftParked ? this._parkedCraftPos : null;
+    tIn.craftIntegrity = player ? clamp(player.harmony / 100, 0, 1) : 1;
+    tIn.isOnFoot = true;
+
+    stepJourneymanTools(
+      this.journeymanTools,
+      this._toolOut,
+      tIn,
+      dt,
+      this.worldInteractables,
+      this._terrainHeightQuery
+    );
+    ofs.activeTool = this._toolOut.activeTool;
+    if (this._toolOut.grapplePhase === 'pulling') {
+      ofs.vel.x += this._toolOut.grappleAccel.x * dt;
+      ofs.vel.y += this._toolOut.grappleAccel.y * dt;
+      ofs.vel.z += this._toolOut.grappleAccel.z * dt;
+      ps.vx = ofs.vel.x;
+      ps.vy = ofs.vel.y;
+      ps.vz = ofs.vel.z;
+    }
+    if (this._toolOut.grappleStaminaDrain > 0) {
+      ofs.stamina = clamp(ofs.stamina - this._toolOut.grappleStaminaDrain, 0, 1);
+    }
+
+    // Passive Harmonic Resonance Scanner (strictly anti-spoiler)
+    evaluateHarmonicScanner(this.scannerOut, ofs.pos, ofs.yaw, worldId, this.discoveredSecrets);
+
+    // Tier-3 hidden secret physical discovery claim
+    const cCtx = this._secretClaimCtx;
+    cCtx.worldId = worldId;
+    cCtx.pos = ofs.pos;
+    cCtx.activeMode = ofs.swimming && ofs.waterDepth >= 1.5 ? 'submerged' : 'on_foot';
+    cCtx.aglM = Math.max(0, ofs.pos.y - ofs.groundHeight);
+    cCtx.waterDepthM = ofs.waterDepth;
+    cCtx.discoveredSet = this.discoveredSecrets;
+    checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
+    if (this._lastClaimResult.claimed && this._lastClaimResult.secretId) {
+      this.discoveredSecrets.add(this._lastClaimResult.secretId);
+    }
+
+    // Thin-ice patch fracture state + nearest world interactable action
+    this._lastThinIcePatch = stepThinIcePatches(
+      this.worldInteractables,
+      ofs.pos,
+      0.34,
+      dt,
+      inp.sprint
+    );
+    findNearestInteractable(this._nearestInteractableOut, this.worldInteractables, ofs.pos);
+    if (this._nearestInteractableOut.item) {
+      stepInteractableAction(
+        this._nearestInteractableOut.item,
+        dt,
+        inp.interact && this._nearestInteractableOut.canInteract,
+        ofs.activeTool
+      );
+    }
+
+    // Keep accessibility/camera toggles synchronized & clear per-tick look deltas
+    ofs.firstPerson = this.firstPersonOnFoot;
+    ofs.comfortRoll = this.comfortRoll;
+    inp.lookYawDelta = 0;
+    inp.lookPitchDelta = 0;
   }
 
   public getBeatInfo(): { beatPhase: number; barIndex: number; isDownbeatWindow: boolean } {
@@ -2172,6 +3280,92 @@ export class FluidSimEngine {
         }
       }
 
+      // D8 Space Dynamics: strictly gated to solo expedition aircraft (!flight.chorus)
+      // and high-altitude/reentry regimes so low-altitude flight & 26-leg crewJourney stay bit-identical.
+      if (craft.isPlayer && this.vehicleMode === 'aircraft' && expedition && !flight.chorus) {
+        const preSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
+        if (craft.pos.y > 0.38 * atmoProfile.karmanAltitudeM) {
+          computeHighAltMachAssist(
+            craft.pos.y,
+            atmoProfile.karmanAltitudeM,
+            prop.boostActive,
+            craft.tier === 'chronos_dart',
+            craft.vel.y,
+            this._highAltMachOut
+          );
+          if (
+            this._highAltMachOut.active &&
+            this._highAltMachOut.extraAccelMs2 > 0 &&
+            preSpeed < this._highAltMachOut.targetSpeedMs
+          ) {
+            const qx = craft.quat.x;
+            const qy = craft.quat.y;
+            const qz = craft.quat.z;
+            const qw = craft.quat.w;
+            const fx = -2 * (qx * qz + qw * qy);
+            const fy = 2 * (qw * qx - qy * qz);
+            const fz = -(1 - 2 * (qx * qx + qy * qy));
+            const maxStepDv = this._highAltMachOut.targetSpeedMs - preSpeed;
+            const dv = Math.min(this._highAltMachOut.extraAccelMs2 * dt, maxStepDv);
+            const beforeMach = kinetic(craft.vel);
+            craft.vel = vAddScaled(craft.vel, vec3(fx, fy, fz), dv);
+            energyBudget.thrust += kinetic(craft.vel) - beforeMach;
+          }
+        } else {
+          this._highAltMachOut.assistFactor = 0;
+          this._highAltMachOut.extraAccelMs2 = 0;
+          this._highAltMachOut.waveDragScale = 1;
+          this._highAltMachOut.targetSpeedMs = 0;
+          this._highAltMachOut.active = false;
+          this._highAltMachOut.regime = 'NONE';
+        }
+
+        const prevHeat = flight.reentryHeat ?? 0;
+        if (
+          craft.vel.y < 0 &&
+          prevHeat > 0.01 &&
+          craft.pos.y > 0.25 * atmoProfile.karmanAltitudeM
+        ) {
+          const curSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
+          computeReentryForces(
+            craft.vel.y,
+            curSpeed,
+            centerFlow.density,
+            pBankAbs,
+            prevHeat,
+            false,
+            this._reentryForcesOut
+          );
+          if (this._reentryForcesOut.dragSurgeAccel > 0 && curSpeed > 1) {
+            const invS = 1 / curSpeed;
+            const brakeDv = Math.min(this._reentryForcesOut.dragSurgeAccel * dt, curSpeed * 0.25);
+            const beforeReentry = kinetic(craft.vel);
+            craft.vel = {
+              x: craft.vel.x - craft.vel.x * invS * brakeDv,
+              y: craft.vel.y - craft.vel.y * invS * brakeDv + this._reentryForcesOut.skipLiftAccel * dt,
+              z: craft.vel.z - craft.vel.z * invS * brakeDv,
+            };
+            energyBudget.aerodynamics += kinetic(craft.vel) - beforeReentry;
+          }
+        } else {
+          this._reentryForcesOut.dragSurgeAccel = 0;
+          this._reentryForcesOut.skipLiftAccel = 0;
+          this._reentryForcesOut.heatDelta = 0;
+          this._reentryForcesOut.gLoadHint = 0;
+        }
+      } else if (craft.isPlayer) {
+        this._highAltMachOut.assistFactor = 0;
+        this._highAltMachOut.extraAccelMs2 = 0;
+        this._highAltMachOut.waveDragScale = 1;
+        this._highAltMachOut.targetSpeedMs = 0;
+        this._highAltMachOut.active = false;
+        this._highAltMachOut.regime = 'NONE';
+        this._reentryForcesOut.dragSurgeAccel = 0;
+        this._reentryForcesOut.skipLiftAccel = 0;
+        this._reentryForcesOut.heatDelta = 0;
+        this._reentryForcesOut.gLoadHint = 0;
+      }
+
       craft.pos = vAddScaled(craft.pos, craft.vel, dt);
 
       // Flight to the swept point precedes the change in momentum.
@@ -2604,6 +3798,45 @@ export class FluidSimEngine {
       flight.reentryHeat = aeroBreakout.reentryHeatFactor;
       flight.maxQFactor = aeroBreakout.maxQFactor;
 
+      if (craft.isPlayer && this.vehicleMode === 'aircraft') {
+        if (!flight.chorus) {
+          stepMachBoomDetector(this.machBoomState, wrench.machNumber, centerFlow.density);
+          computeMaxQEnvelope(qDyn, DEFAULT_MAX_Q_REF_PA, this._maxQEnvOut);
+          stepVhfPlasmaBlackout(this.vhfBlackoutState, aeroBreakout.reentryHeatFactor, false);
+          stepCloudPunchThrough(
+            this.cloudPunchState,
+            cSample.inCloudFactor,
+            craft.pos.y,
+            this.climate.config.cloudBaseY,
+            this.climate.config.cloudTopY,
+            dt
+          );
+          this._spaceTelemetry.machNumber = wrench.machNumber;
+          this._spaceTelemetry.machBoomActive = this.machBoomState.supersonic;
+          this._spaceTelemetry.sonicBoomCrossedThisTick = this.machBoomState.sonicBoomCrossedThisTick;
+          this._spaceTelemetry.boomStrength = this.machBoomState.boomStrength;
+          this._spaceTelemetry.boomCount = this.machBoomState.boomCount;
+          this._spaceTelemetry.gatedByChorus = false;
+        } else {
+          this.machBoomState.sonicBoomCrossedThisTick = false;
+          this.machBoomState.boomStrength = 0;
+          this.machBoomState.supersonic = false;
+          stepVhfPlasmaBlackout(this.vhfBlackoutState, 0, true);
+          this.cloudPunchState.punchedInThisTick = false;
+          this.cloudPunchState.punchedOutThisTick = false;
+          this._maxQEnvOut.normalizedLoad = 0;
+          this._maxQEnvOut.structuralRumble = 0;
+          this._maxQEnvOut.condensationCollar = 0;
+          this._maxQEnvOut.overstressed = false;
+          this._spaceTelemetry.machNumber = wrench.machNumber;
+          this._spaceTelemetry.machBoomActive = false;
+          this._spaceTelemetry.sonicBoomCrossedThisTick = false;
+          this._spaceTelemetry.boomStrength = 0;
+          this._spaceTelemetry.boomCount = this.machBoomState.boomCount;
+          this._spaceTelemetry.gatedByChorus = true;
+        }
+      }
+
       let nearArchOrGap = false;
       if (craft.decohered) {
         resetSkillSequenceState(seqState);
@@ -2869,6 +4102,10 @@ export class FluidSimEngine {
         worldAuroraFactor,
         nearArchThread: nearArchOrGap,
       };
+    }
+
+    if (this.vehicleMode === 'on_foot') {
+      this.stepOnFootMode(dt);
     }
 
     // 3. Step fluid-integrated Harmonic Disc projectiles

@@ -4,6 +4,7 @@ import { getClimatePreset, type ClimateConfig } from '../sim/climate';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import type { AircraftState, CraftTierId, SimSignals } from '../sim/types';
+import type { LocomotionVisorTelemetry } from '../sim/vehicleMode';
 import { getCockpitPbrMaps } from './pbrTextures';
 
 export interface HelmetVisorEnvHints {
@@ -26,6 +27,16 @@ export interface HelmetVisorSystem {
     fovDeg?: number,
     aspect?: number,
     envHints?: HelmetVisorEnvHints
+  ): void;
+  updateFromLocomotion(
+    telemetry: LocomotionVisorTelemetry,
+    cameraWorldQuat: THREE.Quaternion,
+    sunDir: THREE.Vector3,
+    ambientTempC: number,
+    dt: number,
+    simTime: number,
+    fovDeg?: number,
+    aspect?: number
   ): void;
   renderPass(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera): void;
   dispose(): void;
@@ -117,6 +128,9 @@ const VISOR_FRAG = /* glsl */ `
   uniform float uAuroraFactor;
   uniform float uVolcanicFactor;
   uniform float uReentryHeat;
+  uniform float uFlowStreaks;
+  uniform float uFixationDot;
+  uniform vec2 uViewportSize;
 
   varying vec3 vVisorPos;
   varying vec3 vVisorNorm;
@@ -211,13 +225,14 @@ const VISOR_FRAG = /* glsl */ `
       }
     }
 
-    // 1D. Environmental Rim Tint — Warm Molten Crimson-Amber Volcanic Rim Glow along lower/outer visor bevel
+    // 1D. Environmental Rim Tint — Warm Molten Crimson-Amber Volcanic Rim Glow & Heat Shimmer along lower/outer visor bevel
     if (uVolcanicFactor > 0.01 && radOval > 0.68) {
       float volRim = smoothstep(0.68, 1.04, radOval);
       float volLower = 0.42 + 0.58 * (1.0 - smoothstep(-0.75, 0.65, ndc.y));
-      float volFlicker = 0.80 + 0.20 * valNoise(vec2(ndc.x * 4.5 + uTime * 1.4, uTime * 1.9));
+      float volShimmer = 0.5 + 0.5 * fbm2(vec2(ndc.x * 7.5 + sin(ndc.y * 8.0 - uTime * 3.6) * 0.45, ndc.y * 5.0 - uTime * 2.4));
+      float volFlicker = 0.78 + 0.22 * mix(valNoise(vec2(ndc.x * 4.5 + uTime * 1.4, uTime * 1.9)), volShimmer, 0.65);
       vec3 volCol = mix(vec3(0.76, 0.18, 0.08), vec3(0.86, 0.48, 0.12), smoothstep(0.30, 0.90, volLower * volFlicker));
-      float volAlpha = clamp(volRim * volLower * volFlicker * uVolcanicFactor * 0.16, 0.0, 0.16);
+      float volAlpha = clamp(volRim * volLower * volFlicker * uVolcanicFactor * 0.18, 0.0, 0.18);
       if (volAlpha > 0.002) {
         blendLayer(accumCol, accumAlpha, volCol, volAlpha);
       }
@@ -257,8 +272,10 @@ const VISOR_FRAG = /* glsl */ `
       float lowZone = 1.0 - smoothstep(-0.90, -0.58, ndc.y);
       // Twin subtle nasal-valve exhale lobes flanking bottom nose-bridge, expanding slightly at peak exhale
       float lobeSpan = 0.19 + 0.04 * uBreathWave;
-      float lobeL = exp(-pow((ndc.x + 0.12) / lobeSpan, 2.0));
-      float lobeR = exp(-pow((ndc.x - 0.12) / lobeSpan, 2.0));
+      float dxL = (ndc.x + 0.12) / lobeSpan;
+      float dxR = (ndc.x - 0.12) / lobeSpan;
+      float lobeL = exp(-(dxL * dxL));
+      float lobeR = exp(-(dxR * dxR));
       float lobeShape = clamp((lobeL + lobeR) * 0.78, 0.0, 1.0);
       float mistNoise = fbm2(vec2(ndc.x * 6.5, ndc.y * 6.5 - uTime * 0.14 - uBreathWave * 0.32));
       float microBeads = valNoise(vec2(ndc.x * 30.0, ndc.y * 30.0 + uTime * 0.05));
@@ -348,6 +365,31 @@ const VISOR_FRAG = /* glsl */ `
       maxOutAlpha = mix(0.88, 0.985, clamp(uBlackout * 1.4, 0.0, 1.0));
     }
 
+    // 5E. Peripheral Runner's Flow Speed Streaks (> 9.5 m/s on foot — central 70%+ stays crystal clear)
+    if (uFlowStreaks > 0.005 && radOval > 0.76) {
+      float flowRim = smoothstep(0.76, 1.05, radOval);
+      float flowAngle = atan(ndc.y, ndc.x);
+      float rayA = sin(flowAngle * 24.0 + uTime * 11.0);
+      float rayB = sin(flowAngle * 39.0 - uTime * 17.5 + 1.4);
+      float streakBands = smoothstep(0.35, 0.96, 0.5 + 0.30 * rayA + 0.20 * rayB);
+      float radialTail = smoothstep(0.25, 0.92, valNoise(vec2(flowAngle * 14.0, radOval * 6.5 - uTime * 9.5)));
+      vec3 flowCol = mix(vec3(0.46, 0.80, 0.86), vec3(0.84, 0.86, 0.82), radialTail * 0.45);
+      float flowAlpha = clamp(flowRim * (0.04 + 0.20 * streakBands * (0.45 + 0.55 * radialTail)) * uFlowStreaks, 0.0, 0.24);
+      if (flowAlpha > 0.002) {
+        blendLayer(accumCol, accumAlpha, flowCol, flowAlpha);
+      }
+    }
+
+    // 6. Subtle 2-3 px center anti-nausea fixation dot (1P on-foot only)
+    if (uFixationDot > 0.5) {
+      vec2 halfPx = 0.5 * max(uViewportSize, vec2(320.0, 200.0));
+      float rPx = length(ndc * halfPx);
+      float dotAlpha = (1.0 - smoothstep(0.85, 1.45, rPx)) * 0.46;
+      if (dotAlpha > 0.004) {
+        blendLayer(accumCol, accumAlpha, vec3(0.84, 0.86, 0.86), dotAlpha);
+      }
+    }
+
     if (accumAlpha < 0.003) discard;
 
     // Strictly sub-bloom RGB clamp (<= 0.86 < 0.94 threshold -> crisp optics, zero whiteout bloom!)
@@ -428,24 +470,24 @@ function buildCurvedVisorGeometry(): THREE.BufferGeometry {
 /**
  * Evaluates the sculpted 1979 aerospace helmet visor-port inner aperture curve at angle `theta`
  * on reference plane `z = Z_APERTURE = -0.195`:
- * - Horizontal clear aperture spans ±0.945 NDC (94.5% viewport width open!)
- * - Vertical clear aperture spans +0.945 to -0.935 NDC
- * - Bottom center oxygen-mask nose-bridge crest sits at -0.885 NDC (strictly <= -0.87 NDC, never touching CRT/yoke!)
+ * - Horizontal clear aperture spans ±0.962 NDC (96.2% viewport width open!)
+ * - Vertical clear aperture spans +0.962 to -0.952 NDC (>= 88% open viewport area!)
+ * - Bottom center oxygen-mask nose-bridge crest sits at -0.902 NDC (strictly <= -0.87 NDC, never touching CRT/yoke!)
  */
 function evalHelmetApertureInner(theta: number, out: { x: number; y: number }): void {
   const c = Math.cos(theta);
   const s = Math.sin(theta);
 
-  // Superellipse base (pow = 0.28 -> p ≈ 7.14) for panoramic aerospace visor port with sculpted corners
-  const pow = 0.28;
+  // Superellipse base (pow = 0.22 -> p ≈ 9.09) for panoramic aerospace visor port with sculpted corners
+  const pow = 0.22;
   const sx = Math.sign(c) * Math.pow(Math.abs(c), pow);
   const sy = Math.sign(s) * Math.pow(Math.abs(s), pow);
 
-  let nx = sx * 0.945;
+  let nx = sx * 0.962;
   let ny: number;
 
   if (s >= 0) {
-    ny = sy * 0.945;
+    ny = sy * 0.962;
     // Subtle top-corner carbon/fiberglass brow curve (tucks inside hinge bosses at ±0.955, +0.91 NDC)
     if (s > 0.25) {
       const cornerFactor = Math.pow(Math.abs(c), 2.2) * Math.pow(s, 1.8);
@@ -453,10 +495,10 @@ function evalHelmetApertureInner(theta: number, out: { x: number; y: number }): 
       nx -= Math.sign(c) * cornerFactor * 0.016;
     }
   } else {
-    // Smooth C1 flat lower sill across |c| <= 0.24 so bottom clear aperture reaches exact -0.935 NDC
+    // Smooth C1 flat lower sill across |c| <= 0.24 so bottom clear aperture reaches exact -0.952 NDC
     const cEff = Math.max(0, Math.abs(c) - 0.24) / 0.76;
     const sEff = Math.sqrt(Math.max(0, 1 - cEff * cEff));
-    ny = -0.935 * Math.pow(sEff, pow);
+    ny = -0.952 * Math.pow(sEff, pow);
 
     // Contoured lower acoustic cheek-cup tuck at extreme lower-left & lower-right periphery (|c| > 0.42)
     if (Math.abs(c) > 0.42) {
@@ -745,6 +787,9 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
     uAuroraFactor: { value: 0 },
     uVolcanicFactor: { value: 0 },
     uReentryHeat: { value: 0 },
+    uFlowStreaks: { value: 0 },
+    uFixationDot: { value: 0 },
+    uViewportSize: { value: new THREE.Vector2(1280, 720) },
   };
 
   const visorMat = trackMat(
@@ -966,6 +1011,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   let volcanicSmooth = 0;
   let reentrySmooth = 0;
   let breathFogSmooth = 0;
+  let flowStreakSmooth = 0;
 
   const finiteOr = (v: number | undefined, fallback: number): number =>
     typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -975,6 +1021,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
 
   const scratchSunDir = new THREE.Vector3(-0.4, 0.5, -0.75);
   const scratchInvCamQuat = new THREE.Quaternion();
+  const scratchViewport = new THREE.Vector2(1280, 720);
   const targetSunColor = new THREE.Color(0xfff2d6);
   const targetSkyColor = new THREE.Color(0xb8d9ee);
   const targetGroundColor = new THREE.Color(0x5c6e7c);
@@ -986,6 +1033,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   const skyColorUniform = visorUniforms.uSkyBounce.value as THREE.Color;
   const warnColorUniform = visorUniforms.uWarnColor.value as THREE.Color;
   const advisoryColorUniform = visorUniforms.uAdvisoryColor.value as THREE.Color;
+  const viewportSizeUniform = visorUniforms.uViewportSize.value as THREE.Vector2;
 
   return {
     root,
@@ -1283,6 +1331,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       volcanicSmooth += (volcanicTarget - volcanicSmooth) * envBlend;
       reentrySmooth += (reentryTarget - reentrySmooth) * (1 - Math.exp(-safeDt * 5.2));
 
+      flowStreakSmooth = 0;
+
       visorUniforms.uTime.value = simTime;
       visorUniforms.uPhotochromic.value = photochromicSmooth;
       visorUniforms.uBreathCondense.value = breathCondenseSmooth;
@@ -1297,6 +1347,199 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       visorUniforms.uAuroraFactor.value = auroraSmooth;
       visorUniforms.uVolcanicFactor.value = volcanicSmooth;
       visorUniforms.uReentryHeat.value = reentrySmooth;
+      visorUniforms.uFlowStreaks.value = 0;
+      visorUniforms.uFixationDot.value = 0;
+    },
+    updateFromLocomotion(
+      telemetry: LocomotionVisorTelemetry,
+      cameraWorldQuat: THREE.Quaternion,
+      sunDir: THREE.Vector3,
+      ambientTempC: number,
+      dt: number,
+      simTime: number,
+      fovDeg?: number,
+      aspect?: number
+    ) {
+      const safeDt = clamp(finiteOr(dt, 1 / 60), 0.001, 0.05);
+      const safeTime = finiteOr(simTime, 0);
+
+      // 0. Lock helmet rig scale & visor shader projection uniforms to live camera FOV & aspect
+      const parentCam = (root.parent as THREE.PerspectiveCamera | null)?.isPerspectiveCamera
+        ? (root.parent as THREE.PerspectiveCamera)
+        : null;
+      const resolvedFov = fovDeg ?? parentCam?.fov ?? currentFovDeg;
+      const resolvedAspect = aspect ?? parentCam?.aspect ?? currentAspect;
+      syncProjectionAndScale(resolvedFov, resolvedAspect);
+
+      // 1. Transform world sunDir by live cameraWorldQuat (NEVER parked craft.quat!) — zero allocations
+      const rawSx = finiteOr(sunDir?.x, -0.4);
+      const rawSy = finiteOr(sunDir?.y, 0.5);
+      const rawSz = finiteOr(sunDir?.z, -0.75);
+      const sunLenSq = rawSx * rawSx + rawSy * rawSy + rawSz * rawSz;
+      if (sunLenSq > 1e-8) {
+        const invLen = 1 / Math.sqrt(sunLenSq);
+        scratchSunDir.set(rawSx * invLen, rawSy * invLen, rawSz * invLen);
+      } else {
+        scratchSunDir.set(-0.4, 0.5, -0.75).normalize();
+      }
+
+      const qx = finiteOr(cameraWorldQuat?.x, 0);
+      const qy = finiteOr(cameraWorldQuat?.y, 0);
+      const qz = finiteOr(cameraWorldQuat?.z, 0);
+      const qw = finiteOr(cameraWorldQuat?.w, 1);
+      const qLenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+      if (qLenSq > 1e-8) {
+        const invQLen = 1 / Math.sqrt(qLenSq);
+        scratchInvCamQuat.set(qx * invQLen, qy * invQLen, qz * invQLen, qw * invQLen).invert();
+        scratchSunDir.applyQuaternion(scratchInvCamQuat);
+      }
+      scratchSunDir.normalize();
+      sunDirUniform.copy(scratchSunDir);
+
+      // 2. Sync dedicated helmetScene lights to live camera-relative sun & ambient temperature
+      const safeTempC = finiteOr(ambientTempC, 15);
+      const heatLoad = clamp(finiteOr(telemetry.heatLoad, 0), 0, 1);
+      const frostLoad = clamp(finiteOr(telemetry.frostLoad, 0), 0, 1);
+      const hotFactor = clamp((safeTempC - 28.0) / 42.0, 0, 1);
+      const coldFactor = safeTempC < 0 ? clamp(-safeTempC / 12.0, 0, 1) : 0;
+
+      const colBlend = 1 - Math.exp(-safeDt * 3.0);
+      if (hotFactor > coldFactor) {
+        targetSunColor.setRGB(1.0, 0.88 - hotFactor * 0.16, 0.72 - hotFactor * 0.24);
+        targetSkyColor.setRGB(0.84, 0.72 - hotFactor * 0.12, 0.62 - hotFactor * 0.18);
+        targetGroundColor.setRGB(0.42, 0.26, 0.20);
+      } else if (coldFactor > 0) {
+        targetSunColor.setRGB(0.88, 0.94, 1.0);
+        targetSkyColor.setRGB(0.66, 0.82, 0.94);
+        targetGroundColor.setRGB(0.46, 0.56, 0.66);
+      } else {
+        targetSunColor.setHex(0xfff2d6);
+        targetSkyColor.setHex(0xb8d9ee);
+        targetGroundColor.setHex(0x5c6e7c);
+      }
+      sunColorUniform.lerp(targetSunColor, colBlend);
+      skyColorUniform.lerp(targetSkyColor, colBlend);
+      helmetSunLight.color.lerp(targetSunColor, colBlend);
+      helmetHemiLight.color.lerp(targetSkyColor, colBlend);
+      helmetHemiLight.groundColor.lerp(targetGroundColor, colBlend);
+      helmetSunLight.position.set(
+        scratchSunDir.x * 1.25,
+        scratchSunDir.y * 1.25,
+        Math.max(0.38, Math.abs(scratchSunDir.z) * 0.85)
+      );
+      const aboveHorizon = clamp((scratchSunDir.y + 0.35) / 0.85, 0.2, 1.0);
+      helmetSunLight.intensity = clamp(1.38 * aboveHorizon, 0.22, 1.52);
+      helmetHemiLight.intensity = 0.54;
+
+      // 3. Relax aircraft inertial G-sag cleanly; apply gentle on-foot physiological breath sway
+      const inertRate = 1 - Math.exp(-safeDt * 10.0);
+      gSagSmooth += (0 - gSagSmooth) * inertRate;
+      rollLagSmooth += (0 - rollLagSmooth) * inertRate;
+      yawLagSmooth += (0 - yawLagSmooth) * inertRate;
+      pitchLagSmooth += (0 - pitchLagSmooth) * inertRate;
+
+      const breathHz = clamp(finiteOr(telemetry.breathRateHz, 0.25), 0.18, 1.8);
+      breathPhase = (breathPhase + safeDt * breathHz * Math.PI * 2) % (Math.PI * 2);
+      const heartRateBpm = clamp(finiteOr(telemetry.heartRateBpm, 68), 45, 210);
+      heartbeatPhase = (heartbeatPhase + safeDt * (heartRateBpm / 60) * Math.PI * 2) % (Math.PI * 2);
+
+      const exertionFromBreath = clamp((breathHz - 0.30) / 0.90, 0, 1);
+      const stamina = clamp(finiteOr(telemetry.stamina, 1), 0, 1);
+      const exertionFromStamina = clamp((1 - stamina) * 0.65, 0, 1);
+      const swayScale = telemetry.firstPerson && telemetry.mode === 'on_foot' ? 0.45 : 0.75;
+      const breathSwayY = Math.sin(breathPhase) * (0.0008 + exertionFromBreath * 0.0006) * swayScale;
+      const breathSwayPitch =
+        Math.cos(breathPhase) * (0.0012 + exertionFromBreath * 0.0008) * swayScale;
+
+      inertialRig.position.set(
+        yawLagSmooth * 0.14,
+        -gSagSmooth * 0.0055 + breathSwayY,
+        Math.max(0, gSagSmooth) * 0.0024
+      );
+      inertialRig.rotation.set(
+        pitchLagSmooth + breathSwayPitch,
+        yawLagSmooth * 0.48,
+        rollLagSmooth
+      );
+
+      // 4. Photochromic sun glare adaptation driven purely by camera-relative sunDir & ambient temp
+      const forwardSunGlare = clamp((-scratchSunDir.z - 0.15) / 0.85, 0, 1);
+      const photoTarget = clamp(
+        0.10 + forwardSunGlare * 0.68 + hotFactor * 0.18 + coldFactor * 0.16,
+        0,
+        1
+      );
+      photochromicSmooth += (photoTarget - photochromicSmooth) * (1 - Math.exp(-safeDt * 1.8));
+
+      // 5. Breath condensation responds to Borealis cold (< 0°C), frostLoad, and breathRateHz
+      const condenseTarget = clamp(
+        Math.max(
+          coldFactor * 0.92,
+          frostLoad * 0.85,
+          exertionFromBreath * 0.78,
+          exertionFromStamina * 0.40
+        ) +
+          coldFactor * exertionFromBreath * 0.25,
+        0,
+        1
+      );
+      breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 2.2));
+      const rawExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
+      const fogRate = rawExhale > breathFogSmooth ? 9.5 + breathHz * 4.0 : 2.6 + breathHz * 1.4;
+      breathFogSmooth += (rawExhale - breathFogSmooth) * (1 - Math.exp(-safeDt * fogRate));
+      const breathExhale = clamp(breathFogSmooth, 0, 1);
+
+      // 6. Thermal rim shimmer responds to Vulcan heat / heatLoad; decay unrelated aircraft env uniforms
+      const thermalTarget = clamp(Math.max(heatLoad, hotFactor * 0.85), 0, 1);
+      const envBlend = 1 - Math.exp(-safeDt * 3.2);
+      volcanicSmooth += (thermalTarget - volcanicSmooth) * envBlend;
+      auroraSmooth += (0 - auroraSmooth) * envBlend;
+      reentrySmooth += (0 - reentrySmooth) * (1 - Math.exp(-safeDt * 6.0));
+
+      // 7. Heartbeat vignette pulse reads live heartRateBpm (> 125 bpm stress band)
+      const hrStress = heartRateBpm > 125 ? clamp((heartRateBpm - 125) / 55, 0, 1) : 0;
+      const lub = Math.pow(Math.max(0, Math.sin(heartbeatPhase)), 8.0);
+      const dub = Math.pow(Math.max(0, Math.sin(heartbeatPhase - 0.55)), 10.0) * 0.55;
+
+      // 8. Peripheral Runner's Flow speed streaks activate smoothly strictly above speedMps > 9.5
+      const safeSpeed = Math.max(0, finiteOr(telemetry.speedMps, 0));
+      let flowStreakTarget = 0;
+      if (safeSpeed > 9.5) {
+        const speedT = clamp((safeSpeed - 9.5) / 4.5, 0, 1);
+        const smoothT = speedT * speedT * (3 - 2 * speedT);
+        const flowBoost = 0.72 + 0.28 * clamp(finiteOr(telemetry.flowMeter, 0), 0, 1);
+        flowStreakTarget = clamp(smoothT * flowBoost, 0, 1);
+      }
+      flowStreakSmooth += (flowStreakTarget - flowStreakSmooth) * (1 - Math.exp(-safeDt * 6.5));
+      if (safeSpeed <= 9.5 && flowStreakSmooth < 0.002) {
+        flowStreakSmooth = 0;
+      }
+
+      // 9. Suppress ALL false aircraft STALL / TERRAIN / GLOC / blackout / redout bezel warnings when mode !== 'aircraft'
+      warnLevelSmooth = 0;
+      advisoryLevelSmooth = 0;
+      glocLevel = 0;
+      radioRxSmooth = 0;
+      micLedMat.color.setHex(0x163834);
+      micLedMat.opacity = 0.42;
+
+      visorUniforms.uTime.value = safeTime;
+      visorUniforms.uPhotochromic.value = photochromicSmooth;
+      visorUniforms.uBreathCondense.value = breathCondenseSmooth;
+      visorUniforms.uBreathWave.value = breathExhale;
+      visorUniforms.uHeartbeatPulse.value = clamp(hrStress * (lub + dub), 0, 1);
+      visorUniforms.uAdrenaline.value = 0;
+      visorUniforms.uGloc.value = 0;
+      visorUniforms.uBlackout.value = 0;
+      visorUniforms.uRedout.value = 0;
+      visorUniforms.uWarnLevel.value = 0;
+      visorUniforms.uAdvisoryLevel.value = 0;
+      visorUniforms.uAuroraFactor.value = auroraSmooth;
+      visorUniforms.uVolcanicFactor.value = volcanicSmooth;
+      visorUniforms.uReentryHeat.value = reentrySmooth;
+      visorUniforms.uFlowStreaks.value = flowStreakSmooth;
+      visorUniforms.uFixationDot.value =
+        telemetry.firstPerson && telemetry.mode === 'on_foot' ? 1 : 0;
     },
     renderPass(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera) {
       if (!root.visible) return;
@@ -1304,6 +1547,12 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const fov = mainCamera.fov || currentFovDeg;
       const aspect = mainCamera.aspect || currentAspect;
       syncProjectionAndScale(fov, aspect);
+      if (typeof renderer.getDrawingBufferSize === 'function') {
+        renderer.getDrawingBufferSize(scratchViewport);
+        if (scratchViewport.x > 0 && scratchViewport.y > 0) {
+          viewportSizeUniform.copy(scratchViewport);
+        }
+      }
 
       helmetCamera.fov = fov;
       helmetCamera.aspect = aspect;

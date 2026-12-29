@@ -3,9 +3,32 @@ import type { FluidSimEngine } from '../sim/engine';
 import { adjacentWorld, flightOf, type FlightWorld } from '../sim/flightMastery';
 import { clamp, smoothstep, type Vec3 } from '../sim/math';
 import { getOrbitalDestinations, SPACE_ALTITUDE, type OrbitalDestinationBearing } from '../sim/passage';
+import {
+  computeCurvedHorizonParams,
+  createCurvedHorizonParams,
+  DEFAULT_PLANET_RADIUS_M,
+  DEFAULT_SCALE_HEIGHT_M,
+} from '../sim/spaceDynamics';
 import { NOISE_GLSL } from './environmentBuilders';
 
 const MAX_ORBITAL_BEACONS = 5;
+const AURELIA_DEFAULT_AIR_HEX = 0xb8d9ee;
+const AURELIA_DEFAULT_SUN_DIR = new THREE.Vector3(-0.56, 0.48, -0.67).normalize();
+
+export interface ExpeditionSkyOptions {
+  /** Override planetary radius (m) for analytic curved horizon. Defaults to active world radius or Aurelia baseline. */
+  planetRadiusM?: number;
+  /** Override atmospheric scale height (m) for Rayleigh/limb profile. Defaults to active world scale height or Aurelia baseline. */
+  scaleHeightM?: number;
+  /** Override curved-horizon deep biome surface tint. Defaults to active world palette base (Aurelia: 0x35517a). */
+  biomeBaseColor?: THREE.ColorRepresentation;
+  /** Override curved-horizon accent/highland biome surface tint. Defaults to active world palette accent (Aurelia: 0xe1f8ff). */
+  biomeAccentColor?: THREE.ColorRepresentation;
+  /** Override Rayleigh atmospheric horizon tint. Defaults to sim.climate.config.skyHorizonHex (Aurelia: #b8d9ee). */
+  atmosphereColor?: THREE.ColorRepresentation;
+  /** Override normalized sun direction for the solar terminator & Mie scatter. */
+  sunDir?: Vec3;
+}
 
 const WORLD_TYPE_INDEX: Record<FlightWorld, number> = {
   calibration: 0,
@@ -60,11 +83,56 @@ function skyMotion(sim: FluidSimEngine) {
 
 /** A continuous celestial sphere. The last outbound frame and the first
  * inbound frame share the same disc, heading, noise phase and starfield. */
-export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof skyMotion>) {
+export function expeditionSky(
+  sim: FluidSimEngine,
+  previous?: ReturnType<typeof skyMotion>,
+  options?: ExpeditionSkyOptions
+) {
   const motion = previous?.passage === sim.passage ? previous : skyMotion(sim);
   const player = sim.getPlayer()!;
   const f = flightOf(player);
   const inboundSign = sim.passage.arrivalSign ?? Math.sign(player.vel.z);
+
+  const horizonParams = createCurvedHorizonParams();
+  const initialRadiusM =
+    typeof options?.planetRadiusM === 'number' && Number.isFinite(options.planetRadiusM) && options.planetRadiusM > 0
+      ? options.planetRadiusM
+      : (Number.isFinite(sim.gravity?.system?.planetRadiusMeters) && sim.gravity.system.planetRadiusMeters > 0
+          ? sim.gravity.system.planetRadiusMeters
+          : DEFAULT_PLANET_RADIUS_M);
+  const initialScaleHeightM =
+    typeof options?.scaleHeightM === 'number' && Number.isFinite(options.scaleHeightM) && options.scaleHeightM > 0
+      ? options.scaleHeightM
+      : (Number.isFinite(sim.atmoProfile?.scaleHeightM) && sim.atmoProfile.scaleHeightM > 0
+          ? sim.atmoProfile.scaleHeightM
+          : DEFAULT_SCALE_HEIGHT_M);
+  const initialBaseColor = options?.biomeBaseColor !== undefined
+    ? new THREE.Color(options.biomeBaseColor)
+    : new THREE.Color(surfaces[f.world]?.[0] ?? surfaces.calibration[0]);
+  const initialAccentColor = options?.biomeAccentColor !== undefined
+    ? new THREE.Color(options.biomeAccentColor)
+    : new THREE.Color(surfaces[f.world]?.[1] ?? surfaces.calibration[1]);
+  const initialAirHex = sim.climate?.config?.skyHorizonHex;
+  const initialAirColor = options?.atmosphereColor !== undefined
+    ? new THREE.Color(options.atmosphereColor)
+    : (initialAirHex !== undefined ? new THREE.Color(initialAirHex) : new THREE.Color(AURELIA_DEFAULT_AIR_HEX));
+  const initialSunDir = new THREE.Vector3().copy(AURELIA_DEFAULT_SUN_DIR);
+  const rawInitSun = options?.sunDir ?? sim.climate?.config?.sunDir;
+  if (rawInitSun && Number.isFinite(rawInitSun.x) && Number.isFinite(rawInitSun.y) && Number.isFinite(rawInitSun.z)) {
+    const lenSq = rawInitSun.x * rawInitSun.x + rawInitSun.y * rawInitSun.y + rawInitSun.z * rawInitSun.z;
+    if (lenSq > 1e-8) {
+      initialSunDir.set(rawInitSun.x, rawInitSun.y, rawInitSun.z).normalize();
+    }
+  }
+  const hasAirOverride = options?.atmosphereColor !== undefined;
+  const hasBaseOverride = options?.biomeBaseColor !== undefined;
+  const hasAccentOverride = options?.biomeAccentColor !== undefined;
+  const hasSunOverride = options?.sunDir !== undefined;
+  let lastAirHex: string | number | undefined = hasAirOverride ? undefined : initialAirHex;
+
+  computeCurvedHorizonParams(player.pos.y, initialRadiusM, initialScaleHeightM, horizonParams);
+  const initKarman = f.karmanAltitudeM ?? SPACE_ALTITUDE;
+  const initKarmanFactor = smoothstep(initKarman * 0.72, initKarman * 1.15, player.pos.y);
 
   const beaconDirs = Array.from({ length: MAX_ORBITAL_BEACONS }, () => new THREE.Vector3(1, -0.06, 0).normalize());
   const beaconColors = Array.from({ length: MAX_ORBITAL_BEACONS }, () => new THREE.Color(0x64b5f6));
@@ -79,7 +147,17 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
     uDirection: { value: 0 }, uOpposite: { value: 0 }, uArrival: { value: 0 },
     uNorthLand: { value: new THREE.Color() }, uSouthLand: { value: new THREE.Color() },
     uNorthType: { value: 0 }, uSouthType: { value: 0 },
-    uAir: { value: new THREE.Color(sim.climate.config.skyHorizonHex) },
+    uAir: { value: initialAirColor },
+    uSinTheta: { value: horizonParams.sinTheta },
+    uHorizonDip: { value: horizonParams.horizonDipRad },
+    uRayleighBlend: { value: horizonParams.rayleighBlend },
+    uStarfieldBlend: { value: horizonParams.starfieldBlend },
+    uLimbGlow: { value: horizonParams.limbGlow },
+    uKarmanFactor: { value: initKarmanFactor },
+    uHorizonBase: { value: initialBaseColor },
+    uHorizonAccent: { value: initialAccentColor },
+    uHorizonType: { value: WORLD_TYPE_INDEX[f.world] ?? 0 },
+    uSunDir: { value: initialSunDir },
     uBeaconCount: { value: 0 },
     uBeaconDirs: { value: beaconDirs },
     uBeaconColors: { value: beaconColors },
@@ -112,6 +190,8 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       uniform float uBlend, uProgress, uTime, uDirection, uOpposite, uArrival;
       uniform vec3 uNorthLand, uSouthLand, uAir;
       uniform float uNorthType, uSouthType;
+      uniform float uSinTheta, uHorizonDip, uRayleighBlend, uStarfieldBlend, uLimbGlow, uKarmanFactor, uHorizonType;
+      uniform vec3 uHorizonBase, uHorizonAccent, uSunDir;
       uniform float uBeaconCount;
       uniform vec3 uBeaconDirs[${MAX_ORBITAL_BEACONS}];
       uniform vec3 uBeaconColors[${MAX_ORBITAL_BEACONS}];
@@ -361,26 +441,136 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
         vec3 land = north ? uNorthLand : uSouthLand;
         float wType = north ? uNorthType : uSouthType;
         float p = uArrivalBearingActive > 0.5 ? 0.0 : (uDirection == signZ ? uProgress : uOpposite);
-        float band = exp(-abs(d.y - .24 * d.x - .24) * 7.);
-        vec3 sky = vec3(.003,.005,.02) + vec3(.09,.04,.14) * band * fbm3Fast(d * 12.);
-        sky += vec3(.8,.91,1.) * (stars(d * 80.) * 2.1 + stars(d * 153.) * .82);
-        vec3 air = mix(vec3(.09,.33,.65), uAir, .12);
-        float horizon = smoothstep(.16,.48,-d.y);
-        sky = mix(sky, air * .04, horizon);
-        sky += air * .24 * exp(-abs(d.y + .38) * 34.);
+        vec3 sunD = normalize(uSunDir + vec3(0.0001, 0.0, 0.0));
+        float mu = clamp(dot(d, sunD), -1.0, 1.0);
+        float rayleighPhase = 0.75 * (1.0 + mu * mu);
+        float hgG = 0.74;
+        float mieDenom = pow(max(0.05, 1.0 + hgG * hgG - 2.0 * hgG * mu), 1.5);
+        float miePhase = clamp((1.0 - hgG * hgG) / (12.5663706 * mieDenom), 0.0, 2.8);
 
-        // Curved planet-limb atmospheric horizon halo glowing softly below near/past Karman (uBlend > 0.25)
-        float limbStrength = smoothstep(0.25, 0.85, uBlend);
-        if (limbStrength > 0.001) {
-          float limbElev = -0.24 - 0.14 * limbStrength - 0.06 * (d.x * d.x + d.z * d.z);
-          float limbDist = d.y - limbElev;
-          float outerAtmo = exp(-max(0.0, limbDist) * 14.5) * smoothstep(-0.08, 0.015, limbDist);
-          float crispEdge = exp(-abs(limbDist) * 62.0);
-          float beneathBody = 1.0 - smoothstep(-0.09, 0.01, limbDist);
-          vec3 limbCol = mix(vec3(0.14, 0.62, 1.0), uAir, 0.26);
-          vec3 limbGlow = mix(limbCol, vec3(0.76, 0.96, 1.0), crispEdge * 0.65);
-          sky = mix(sky, air * 0.03 + vec3(0.006, 0.018, 0.045), beneathBody * 0.62 * limbStrength);
-          sky += limbGlow * (outerAtmo * 0.44 + crispEdge * 0.58) * limbStrength;
+        // Exact angular limb depression below horizontal: sin(theta) = R_vis / (R_vis + h_eff)
+        float sinT = clamp(uSinTheta, 0.08, 1.0);
+        float cosLimb = sqrt(max(0.0, 1.0 - sinT * sinT));
+        float rayDip = asin(clamp(-d.y, -1.0, 1.0));
+        float angAboveLimb = uHorizonDip - rayDip;
+
+        // Deep space base + richer Milky Way galactic band, dust lanes, and 3-tier starfield emerging above karman
+        vec3 air = mix(vec3(0.09, 0.34, 0.72), uAir, 0.32);
+        vec3 galNormal = normalize(vec3(0.28, 0.90, -0.34));
+        float galLat = dot(d, galNormal);
+        float mwCore = exp(-galLat * galLat * 18.0);
+        float mwSpine = exp(-galLat * galLat * 68.0);
+        float mwCloud = fbm3Fast(d * 6.5 + vec3(1.4, -0.8, 2.6));
+        float mwDust = smoothstep(0.40, 0.74, fbm3Fast(d * 9.8 + vec3(2.2, 4.1, -1.8)));
+        float mwRift = 1.0 - mwDust * 0.68 * mwSpine;
+        float coreBulge = exp(-acos(clamp(dot(d, normalize(vec3(-0.70, 0.36, -0.61))), -1.0, 1.0)) * 2.1);
+        float starVis = clamp(0.18 + 0.82 * uStarfieldBlend, 0.0, 1.0);
+        float mwGain = (0.35 + 1.35 * uKarmanFactor) * starVis;
+
+        vec3 sky = vec3(0.002, 0.004, 0.016);
+        vec3 atmoZenith = mix(vec3(0.015, 0.045, 0.16), air * 0.38, 0.52);
+        sky += atmoZenith * uRayleighBlend * (0.28 + 0.36 * rayleighPhase) * (1.0 - smoothstep(0.15, 0.92, max(0.0, d.y)));
+
+        vec3 mwArmCol = mix(vec3(0.10, 0.14, 0.32), vec3(0.26, 0.16, 0.38), smoothstep(0.38, 0.76, mwCloud));
+        vec3 mwCoreCol = mix(vec3(0.42, 0.34, 0.56), vec3(0.76, 0.56, 0.34), coreBulge * 0.62);
+        sky += (mwArmCol * mwCore * (0.42 + 0.85 * mwCloud) + mwCoreCol * mwSpine * (0.32 + 0.68 * coreBulge)) * mwRift * mwGain;
+
+        float abovePlanetMask = smoothstep(-0.008, 0.025, angAboveLimb);
+        float coarseStars = stars(d * 80.0);
+        float midStars = stars(d * 153.0);
+        float fineDustStars = stars(d * 240.0) * (0.22 + 1.35 * mwCore * mwRift) * uKarmanFactor;
+        vec3 starTint = mix(vec3(0.80, 0.90, 1.0), vec3(1.0, 0.90, 0.74), coreBulge * 0.45);
+        sky += starTint * (coarseStars * 2.1 + midStars * 0.86 + fineDustStars * 0.92) * starVis * abovePlanetMask;
+
+        // Analytic Rayleigh/Mie curved planetary horizon hemisphere below y = 0
+        float hLen = length(d.xz);
+        vec2 hDir = hLen > 0.0001 ? d.xz / hLen : vec2(0.0, -1.0);
+        vec3 limbNorm = normalize(vec3(hDir.x * cosLimb, sinT, hDir.y * cosLimb));
+        float limbNdl = dot(limbNorm, sunD);
+        float limbDay = smoothstep(-0.24, 0.24, limbNdl);
+        float limbTwilight = exp(-abs(limbNdl + 0.02) * 8.0) * smoothstep(-0.34, 0.06, limbNdl);
+
+        float limbFade = 1.0 - smoothstep(0.0, 0.10, max(0.0, d.y));
+        float planetDiscMask = smoothstep(-0.006, 0.015, -angAboveLimb) * smoothstep(-0.004, 0.016, -d.y);
+        if (planetDiscMask > 0.001) {
+          float bDown = max(0.0, -d.y);
+          float disc = bDown * bDown - (1.0 - sinT * sinT);
+          float tHit = bDown - sqrt(max(0.0, disc));
+          vec3 pHit = tHit * d + vec3(0.0, 1.0, 0.0);
+          vec3 pNorm = normalize(pHit + vec3(0.0, 0.0001, 0.0));
+
+          float pSpin = uTime * 0.0085;
+          float cs = cos(pSpin);
+          float sn = sin(pSpin);
+          vec3 pRot = vec3(pNorm.x * cs - pNorm.z * sn, pNorm.y, pNorm.x * sn + pNorm.z * cs);
+          vec3 tp = pRot * 5.2 + vec3(1.8, -0.7, 2.9);
+          float continent = fbm3Fast(tp);
+          float ridge = ridgedNoise2(tp.xz * 1.85 + vec2(tp.y * 0.7, continent * 1.2));
+          float elev = continent * 0.62 + ridge * 0.38;
+
+          vec3 surfCol = mix(uHorizonBase, uHorizonAccent, smoothstep(0.36, 0.64, elev));
+          surfCol = mix(surfCol, mix(uHorizonAccent, vec3(0.92, 0.96, 1.0), 0.45), smoothstep(0.62, 0.88, elev + abs(pNorm.y) * 0.14) * 0.42);
+
+          float cSpin = uTime * 0.0125;
+          float ccs = cos(cSpin);
+          float csn = sin(cSpin);
+          vec2 cloudUv = vec2(pNorm.x * ccs - pNorm.z * csn, pNorm.x * csn + pNorm.z * ccs) * 6.4 + vec2(pNorm.y * 2.2, -continent * 1.1);
+          float cirrus = smoothstep(0.50, 0.78, fbm2(cloudUv));
+          surfCol = mix(surfCol, mix(vec3(0.90, 0.96, 1.0), uHorizonAccent, 0.25), cirrus * 0.38);
+
+          // Subtle biome night/surface accent keyed to uHorizonType
+          vec3 surfNightGlow = vec3(0.0);
+          float ndl = dot(pNorm, sunD);
+          if (abs(uHorizonType - 5.0) < 0.5) {
+            float crack = ridgedNoise2(tp.xz * 2.9 + vec2(continent * 2.1, -tp.y));
+            float magmaMask = smoothstep(0.64, 0.94, crack) * (1.0 - smoothstep(-0.08, 0.22, ndl));
+            surfNightGlow += mix(vec3(0.95, 0.20, 0.03), vec3(1.4, 0.58, 0.12), magmaMask) * magmaMask * 0.68;
+          } else if (abs(uHorizonType - 6.0) < 0.5) {
+            float aurArc = exp(-abs(length(pNorm.xz) - 0.56) * 14.0);
+            float aurWave = 0.5 + 0.5 * sin(atan(pRot.x, pRot.z + 0.001) * 6.0 + uTime * 0.9);
+            surfNightGlow += mix(vec3(0.14, 0.96, 0.66), vec3(0.56, 0.28, 1.0), aurWave) * aurArc * 0.34;
+          } else if (abs(uHorizonType - 1.0) < 0.5) {
+            vec3 halfSun = normalize(sunD - d);
+            float glint = pow(max(0.0, dot(pNorm, halfSun)), 24.0) * (1.0 - cirrus * 0.7) * max(0.0, ndl);
+            surfNightGlow += vec3(0.38, 0.86, 1.0) * glint * 0.45;
+          }
+
+          // Crisp solar terminator with narrow golden-coral twilight scatter band
+          float dayMask = smoothstep(-0.06, 0.14, ndl);
+          float twilightBand = exp(-abs(ndl + 0.015) * 18.0) * smoothstep(-0.22, 0.02, ndl);
+          float viewFres = pow(max(0.0, 1.0 - max(0.0, dot(pNorm, -d))), 2.8);
+          vec3 dayCol = surfCol * (0.14 + 1.18 * max(0.0, ndl));
+          vec3 nightCol = surfCol * 0.026 + vec3(0.004, 0.010, 0.026);
+          vec3 twilightCol = mix(vec3(0.98, 0.42, 0.18), air, 0.28) * twilightBand * (0.58 + 0.42 * viewFres);
+          vec3 planetCol = mix(nightCol, dayCol, dayMask) + twilightCol + surfNightGlow;
+
+          // Aerial Rayleigh haze thickening smoothly toward the limb edge
+          vec3 hazeCol = mix(vec3(0.10, 0.42, 0.92), air, 0.42);
+          float limbHaze = viewFres * (0.34 + 0.46 * max(uRayleighBlend, uLimbGlow)) * (0.28 + 0.72 * dayMask);
+          planetCol = mix(planetCol, hazeCol * (0.55 + 0.55 * rayleighPhase), clamp(limbHaze, 0.0, 0.82));
+          sky = mix(sky, planetCol, planetDiscMask);
+        }
+
+        // Luminous Rayleigh-to-indigo-to-black atmospheric limb halo + Mie forward scatter
+        float atmoWeight = clamp(0.18 + 0.82 * max(uLimbGlow, uRayleighBlend * 0.72), 0.0, 1.0) * limbFade;
+        if (atmoWeight > 0.001) {
+          float innerCrisp = exp(-abs(angAboveLimb) * 76.0);
+          float midRayleigh = exp(-max(0.0, angAboveLimb) * 18.0) * smoothstep(-0.035, 0.006, angAboveLimb);
+          float outerIndigo = exp(-max(0.0, angAboveLimb) * 6.8) * smoothstep(-0.025, 0.02, angAboveLimb);
+          vec3 nearLimbCol = mix(vec3(0.46, 0.88, 1.0), air, 0.28);
+          vec3 midBlueCol = mix(vec3(0.09, 0.36, 0.92), air, 0.18);
+          vec3 deepIndigoCol = vec3(0.04, 0.05, 0.26);
+          vec3 twilightEdgeCol = mix(vec3(1.0, 0.46, 0.16), vec3(0.42, 0.24, 0.86), 0.32);
+
+          float limbIllum = 0.20 + 0.80 * limbDay;
+          vec3 limbSpectrum =
+            nearLimbCol * innerCrisp * (0.58 + 0.42 * rayleighPhase) +
+            midBlueCol * midRayleigh * (0.44 + 0.34 * rayleighPhase) +
+            deepIndigoCol * outerIndigo * 0.56;
+          limbSpectrum *= limbIllum;
+          limbSpectrum += twilightEdgeCol * limbTwilight * (innerCrisp * 0.72 + midRayleigh * 0.48);
+          limbSpectrum += mix(vec3(1.0, 0.86, 0.62), nearLimbCol, 0.38) * miePhase * (innerCrisp * 0.18 + midRayleigh * 0.26) * (0.25 + 0.75 * limbDay);
+          sky += limbSpectrum * atmoWeight * (0.72 + 0.28 * smoothstep(0.45, 0.90, uRayleighBlend));
         }
 
         // Broken orbit traces converge on North/South circuit bearings. Their lit beads
@@ -668,6 +858,50 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
           : (sim.atmoProfile?.breakoutStartM ?? Math.max(540, karman - 440));
       uniforms.uArrival.value = inbound ? clamp((karman - pos.y) / 280, 0, 1) : 0;
       uniforms.uBlend.value = smoothstep(breakoutStart + 60, karman, pos.y);
+
+      const liveRadiusM =
+        typeof options?.planetRadiusM === 'number' && Number.isFinite(options.planetRadiusM) && options.planetRadiusM > 0
+          ? options.planetRadiusM
+          : (Number.isFinite(sim.gravity?.system?.planetRadiusMeters) && sim.gravity.system.planetRadiusMeters > 0
+              ? sim.gravity.system.planetRadiusMeters
+              : DEFAULT_PLANET_RADIUS_M);
+      const liveScaleHeightM =
+        typeof options?.scaleHeightM === 'number' && Number.isFinite(options.scaleHeightM) && options.scaleHeightM > 0
+          ? options.scaleHeightM
+          : (Number.isFinite(sim.atmoProfile?.scaleHeightM) && sim.atmoProfile.scaleHeightM > 0
+              ? sim.atmoProfile.scaleHeightM
+              : DEFAULT_SCALE_HEIGHT_M);
+      computeCurvedHorizonParams(pos.y, liveRadiusM, liveScaleHeightM, horizonParams);
+      uniforms.uSinTheta.value = horizonParams.sinTheta;
+      uniforms.uHorizonDip.value = horizonParams.horizonDipRad;
+      uniforms.uRayleighBlend.value = horizonParams.rayleighBlend;
+      uniforms.uStarfieldBlend.value = horizonParams.starfieldBlend;
+      uniforms.uLimbGlow.value = horizonParams.limbGlow;
+      uniforms.uKarmanFactor.value = smoothstep(karman * 0.72, karman * 1.15, pos.y);
+      uniforms.uHorizonType.value = WORLD_TYPE_INDEX[curWorld] ?? 0;
+      if (!hasBaseOverride) {
+        uniforms.uHorizonBase.value.setHex(surfaces[curWorld]?.[0] ?? surfaces.calibration[0]);
+      }
+      if (!hasAccentOverride) {
+        uniforms.uHorizonAccent.value.setHex(surfaces[curWorld]?.[1] ?? surfaces.calibration[1]);
+      }
+      if (!hasAirOverride) {
+        const liveAirHex = sim.climate?.config?.skyHorizonHex;
+        if (liveAirHex !== undefined && liveAirHex !== lastAirHex) {
+          uniforms.uAir.value.set(liveAirHex);
+          lastAirHex = liveAirHex;
+        }
+      }
+      if (!hasSunOverride) {
+        const liveSun = sim.climate?.config?.sunDir;
+        if (liveSun && Number.isFinite(liveSun.x) && Number.isFinite(liveSun.y) && Number.isFinite(liveSun.z)) {
+          const lenSq = liveSun.x * liveSun.x + liveSun.y * liveSun.y + liveSun.z * liveSun.z;
+          if (lenSq > 1e-8) {
+            const invLen = 1 / Math.sqrt(lenSq);
+            uniforms.uSunDir.value.set(liveSun.x * invLen, liveSun.y * invLen, liveSun.z * invLen);
+          }
+        }
+      }
       // At 18 m the transit veil occluded the real companion. During
       // approach clear the close formation envelope, then place the sky
       // behind the orbital traffic once the scenery is fully masked.
@@ -681,5 +915,6 @@ export function expeditionSky(sim: FluidSimEngine, previous?: ReturnType<typeof 
       mesh.visible = uniforms.uBlend.value > 0;
       return uniforms.uBlend.value;
     },
+    horizonParams,
   };
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import { batchStaticSubtree } from '../perf/geometryOptimizer';
-import { CRAFT_SPECS } from '../sim/craftSpecs';
+import { mergeStaticGeometries } from '../perf/geometryOptimizer';
+import { createCraftWeatheringUniforms } from '../render/crafts/craftWeathering';
+import { createVelvetExterior } from '../render/crafts/velvetExterior';
 import { clamp, lerp, smoothstep, type Vec3 } from '../sim/math';
 import type { BoardingTransitionState, Pilot3DPoseKind } from '../sim/vehicleMode';
 
@@ -13,6 +14,15 @@ export interface CraftMountVisualLike {
     canopyOpen: number,
     rampDeploy: number,
     onWater: boolean
+  ): void;
+  setGearDeploy?(t: number): void;
+  setControlSurfaces?(pitch: number, roll: number, yaw: number): void;
+  setWeathering?(
+    scorch: number,
+    frost: number,
+    wetSalt: number,
+    sand: number,
+    scorchGlow: number
   ): void;
   dispose(): void;
 }
@@ -30,19 +40,16 @@ export interface VelvetSaucerMount {
 export const VELVET_SAUCER_MOUNT_DURATION_SEC = 1.1;
 
 // Physical layout anchored to CRAFT_SPECS.velvet_saucer (9.2 m nominal diameter, forward = -Z, +Y up)
-const SPEC = CRAFT_SPECS.velvet_saucer;
-const SAUCER_OUTER_RADIUS = SPEC.wingspan * 0.5; // 4.60 m including disco bumper rim
 const IRIS_OPENING_RADIUS = 1.32;
-const IRIS_HINGE_Y = 2.02;
+const IRIS_HINGE_Y = 2.26; // Flush atop velvetExterior dorsal collar (y = 2.28..2.30)
 const IRIS_PETAL_COUNT = 6;
-const DISCO_LIGHTS_PER_CHANNEL = 12; // 36 alternating magenta/gold/cyan lights across 3 InstancedMeshes
 const WATER_HOVER_OFFSET_Y = 0.16;
 
-// Disciplined PBR bounds preventing whiteout specular bloom blobs (UnrealBloomPass threshold 0.94-1.02)
-const MIN_ROUGHNESS = 0.44;
-const MAX_EMISSIVE_INTENSITY = 0.80;
+// Disciplined PBR bounds matching mount audit thresholds (UnrealBloomPass threshold 0.94-1.02)
+const MIN_ROUGHNESS = 0.42;
+const MAX_EMISSIVE_INTENSITY = 0.85;
 
-// Upper lenticular deck shared by LatheGeometry AND pilot climb path (exact boot-to-hull alignment)
+// Upper lenticular deck shared by pilot climb path (exact boot-to-hull alignment)
 const UPPER_HULL_PROFILE: readonly { r: number; y: number }[] = [
   { r: 1.32, y: 1.98 },
   { r: 1.58, y: 1.94 },
@@ -53,32 +60,6 @@ const UPPER_HULL_PROFILE: readonly { r: number; y: number }[] = [
   { r: 4.46, y: 1.09 },
   { r: 4.54, y: 1.02 },
 ];
-
-const LOWER_HULL_PROFILE: readonly { r: number; y: number }[] = [
-  { r: 4.54, y: 0.94 },
-  { r: 4.42, y: 0.80 },
-  { r: 3.95, y: 0.56 },
-  { r: 3.10, y: 0.40 },
-  { r: 2.10, y: 0.31 },
-  { r: 1.26, y: 0.28 },
-  { r: 1.05, y: 0.42 },
-  { r: 0.02, y: 0.44 },
-];
-
-// Ramp articulated kinematics along local +Z aft axis so pilot stays aligned with forward -Z
-const RAMP_WIDTH = 1.12;
-const RAMP_UPPER_LEN = 1.18;
-const RAMP_LOWER_LEN = 1.12;
-const RAMP_UPPER_HINGE_Z_STOW = 2.86;
-const RAMP_UPPER_HINGE_Y_STOW = 0.84;
-const RAMP_UPPER_HINGE_Z_OPEN = 4.32;
-const RAMP_UPPER_HINGE_Y_OPEN = 1.04;
-const RAMP_UPPER_ROT_STOW = 0.16;
-const RAMP_UPPER_ROT_OPEN = 0.44;
-const RAMP_LOWER_Z_STOW = 0.04;
-const RAMP_LOWER_Z_OPEN = RAMP_UPPER_LEN;
-const RAMP_LOWER_ROT_STOW = -0.14;
-const RAMP_LOWER_ROT_OPEN = 0.04; // total 0.48 rad -> toe kisses y = 0.020 m on land
 
 // Pilot local-space path waypoints parameterized by u in [0 = outside standing, 1 = seated sealed]
 // Sampled with sampleUpperHullY so boots track the curved upper saucer shell directly.
@@ -362,85 +343,6 @@ export function computeVelvetSaucerKeyframes(
   out.parkedOnWater = onWater;
 }
 
-/** Generate safe brushed-radial Avrocar shell textures when running with DOM canvas support. */
-function createSafeBrushedMaps(): {
-  albedo: THREE.CanvasTexture | null;
-  roughness: THREE.CanvasTexture | null;
-} {
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-    return { albedo: null, roughness: null };
-  }
-  const size = 256;
-  const albedoCanvas = document.createElement('canvas');
-  if (!albedoCanvas.getContext) {
-    return { albedo: null, roughness: null };
-  }
-  const aCtx = albedoCanvas.getContext('2d');
-  if (!aCtx) {
-    return { albedo: null, roughness: null };
-  }
-  albedoCanvas.width = size;
-  albedoCanvas.height = size;
-
-  // Anisotropic brushed silver-lavender bands & subtle retro-1979 hull panel seams
-  aCtx.fillStyle = '#c8c3da';
-  aCtx.fillRect(0, 0, size, size);
-  for (let y = 0; y < size; y++) {
-    const wave = Math.sin(y * 0.42) * 8 + Math.cos(y * 1.13) * 5;
-    const base = Math.round(clamp(192 + wave, 168, 224));
-    const b = Math.round(clamp(base + 16, 180, 240));
-    aCtx.fillStyle = `rgb(${base - 4},${base - 6},${b})`;
-    aCtx.fillRect(0, y, size, 1);
-  }
-  // Circumferential panel seam grooves
-  aCtx.fillStyle = 'rgba(54, 38, 78, 0.42)';
-  aCtx.fillRect(0, 48, size, 2);
-  aCtx.fillRect(0, 112, size, 2);
-  aCtx.fillRect(0, 184, size, 2);
-  // Subtle plum accent pinstripe near outer apron
-  aCtx.fillStyle = 'rgba(130, 56, 148, 0.36)';
-  aCtx.fillRect(0, 194, size, 5);
-  // Vertical sector seams (12 saucer panels)
-  aCtx.fillStyle = 'rgba(48, 36, 70, 0.28)';
-  for (let i = 0; i < 6; i++) {
-    aCtx.fillRect(Math.round((i * size) / 6), 0, 1, size);
-  }
-
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rCtx = roughCanvas.getContext('2d');
-  let roughTex: THREE.CanvasTexture | null = null;
-  if (rCtx) {
-    // Values strictly in [208..250] (0.816..0.980); multiplied by material.roughness 0.56 => >= 0.457
-    rCtx.fillStyle = 'rgb(228,228,228)';
-    rCtx.fillRect(0, 0, size, size);
-    for (let y = 0; y < size; y++) {
-      const lum = Math.round(clamp(226 + Math.sin(y * 0.55) * 14 + Math.cos(y * 1.4) * 6, 208, 250));
-      rCtx.fillStyle = `rgb(${lum},${lum},${lum})`;
-      rCtx.fillRect(0, y, size, 1);
-    }
-    rCtx.fillStyle = 'rgb(248,248,248)';
-    rCtx.fillRect(0, 48, size, 2);
-    rCtx.fillRect(0, 112, size, 2);
-    rCtx.fillRect(0, 184, size, 2);
-    roughTex = new THREE.CanvasTexture(roughCanvas);
-    roughTex.wrapS = THREE.RepeatWrapping;
-    roughTex.wrapT = THREE.RepeatWrapping;
-    roughTex.repeat.set(2, 1);
-    roughTex.needsUpdate = true;
-  }
-
-  const albedoTex = new THREE.CanvasTexture(albedoCanvas);
-  albedoTex.wrapS = THREE.RepeatWrapping;
-  albedoTex.wrapT = THREE.RepeatWrapping;
-  albedoTex.repeat.set(2, 1);
-  albedoTex.colorSpace = THREE.SRGBColorSpace;
-  albedoTex.needsUpdate = true;
-
-  return { albedo: albedoTex, roughness: roughTex };
-}
-
 /** Build a single curved dome-sector iris petal mesh extending from hinge z=0 toward apex z=-1.32. */
 function buildIrisPetalGeometry(): THREE.BufferGeometry {
   const segR = 8;
@@ -456,8 +358,6 @@ function buildIrisPetalGeometry(): THREE.BufferGeometry {
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  // Create top shell vertices and bottom shell vertices in local hinge space:
-  // Hinge sits at (x=0, y=0, z=0), outer rim curves along X, blade tapers inward toward z=-rOuter.
   const rows = segR + 1;
   const cols = segA + 1;
 
@@ -468,7 +368,6 @@ function buildIrisPetalGeometry(): THREE.BufferGeometry {
       const fr = ir / segR; // 0 = rim (z=0), 1 = apex (z=-rOuter)
       const rad = lerp(rOuter, rInner, fr);
       const domeY = Math.sin(fr * Math.PI * 0.5) * domeHeight + yShift;
-      // Subtle radial slope normal tilt
       const nR = Math.cos(fr * Math.PI * 0.5) * 0.42;
       const ny = sign * 0.90;
       for (let ia = 0; ia <= segA; ia++) {
@@ -477,7 +376,7 @@ function buildIrisPetalGeometry(): THREE.BufferGeometry {
         const sinA = Math.sin(ang);
         const cosA = Math.cos(ang);
         const x = rad * sinA;
-        const z = rad * cosA - rOuter; // rim center sits at z = 0, apex sits near z = -rOuter
+        const z = rad * cosA - rOuter;
         positions.push(x, domeY, z);
         const nx = sign * sinA * nR;
         const nz = sign * cosA * nR;
@@ -495,9 +394,7 @@ function buildIrisPetalGeometry(): THREE.BufferGeometry {
       const b = a + 1;
       const c = a + cols;
       const d = c + 1;
-      // Top surface (+Y winding)
       indices.push(a, c, b, b, c, d);
-      // Bottom surface (-Y winding)
       const a2 = layerVerts + a;
       const b2 = layerVerts + b;
       const c2 = layerVerts + c;
@@ -506,15 +403,12 @@ function buildIrisPetalGeometry(): THREE.BufferGeometry {
     }
   }
 
-  // Stitch outer side edges for clean closed silhouette when petals lift open
   for (let ir = 0; ir < segR; ir++) {
-    // Left edge (ia = 0)
     const lt0 = ir * cols;
     const lt1 = (ir + 1) * cols;
     const lb0 = layerVerts + lt0;
     const lb1 = layerVerts + lt1;
     indices.push(lt0, lb0, lt1, lt1, lb0, lb1);
-    // Right edge (ia = segA)
     const rt0 = ir * cols + segA;
     const rt1 = (ir + 1) * cols + segA;
     const rb0 = layerVerts + rt0;
@@ -531,81 +425,103 @@ function buildIrisPetalGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/** Build curved magnetic boarding deck segment geometry extending along +Z from 0 to length. */
-function buildCurvedRampSegmentGeometry(
-  length: number,
-  width: number,
-  archHeight: number,
-  thickness: number
-): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  const segs = 10;
-  // Side profile in (x = local Z along ramp, y = vertical camber) extruded across width
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const z = t * length;
-    const y = Math.sin(t * Math.PI) * archHeight;
-    if (i === 0) shape.moveTo(z, y);
-    else shape.lineTo(z, y);
+/** Bake a static InstancedMesh into one non-instanced THREE.Mesh (never disposes input geo/mat). */
+function convertInstancedToMergedMesh(
+  inst: THREE.InstancedMesh,
+  trackedGeos: THREE.BufferGeometry[],
+  name: string
+): THREE.Mesh {
+  const mat4 = new THREE.Matrix4();
+  const baseGeo = inst.geometry;
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < inst.count; i++) {
+    inst.getMatrixAt(i, mat4);
+    const g = baseGeo.clone();
+    g.applyMatrix4(mat4);
+    parts.push(g);
   }
-  for (let i = segs; i >= 0; i--) {
-    const t = i / segs;
-    const z = t * length;
-    const y = Math.sin(t * Math.PI) * archHeight - thickness;
-    shape.lineTo(z, y);
+  const merged = mergeStaticGeometries(parts);
+  for (let i = 0; i < parts.length; i++) {
+    parts[i].dispose();
   }
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: width,
-    bevelEnabled: true,
-    bevelThickness: 0.015,
-    bevelSize: 0.012,
-    bevelSegments: 2,
-    curveSegments: 6,
-  });
-  // Extrude runs along +Z; rotate so profile X -> +Z (ramp forward), extrude depth -> X centered [-w/2, +w/2]
-  geo.translate(0, 0, -width * 0.5);
-  geo.rotateY(-Math.PI * 0.5);
-  geo.computeVertexNormals();
-  return geo;
+  trackedGeos.push(merged);
+  const mesh = new THREE.Mesh(merged, inst.material);
+  mesh.name = name;
+  mesh.castShadow = inst.castShadow;
+  mesh.receiveShadow = inst.receiveShadow;
+  return mesh;
 }
 
-/** Build contoured side magnetic rail following the same curved arch profile. */
-function buildCurvedRampRailGeometry(
-  length: number,
-  archHeight: number,
-  railHeight: number
-): THREE.BufferGeometry {
-  const shape = new THREE.Shape();
-  const segs = 10;
-  for (let i = 0; i <= segs; i++) {
-    const t = i / segs;
-    const z = t * length;
-    const taper = Math.sin(Math.min(1, t * 1.15) * Math.PI * 0.5);
-    const y = Math.sin(t * Math.PI) * archHeight + railHeight * (0.45 + 0.55 * taper);
-    if (i === 0) shape.moveTo(z, y);
-    else shape.lineTo(z, y);
-  }
-  for (let i = segs; i >= 0; i--) {
-    const t = i / segs;
-    const z = t * length;
-    const y = Math.sin(t * Math.PI) * archHeight - 0.02;
-    shape.lineTo(z, y);
-  }
-  shape.closePath();
-
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.055,
-    bevelEnabled: false,
+function enforceMountPbrAndRenderOrder(
+  root: THREE.Object3D,
+  emissiveOut: THREE.MeshStandardMaterial[]
+): void {
+  const seen = new Set<THREE.Material>();
+  root.traverse((obj) => {
+    const anyObj = obj as THREE.Object3D & {
+      isMesh?: boolean;
+      isInstancedMesh?: boolean;
+      isLine?: boolean;
+      isPoints?: boolean;
+      material?: THREE.Material | THREE.Material[];
+    };
+    if (!anyObj.isMesh && !anyObj.isInstancedMesh && !anyObj.isLine && !anyObj.isPoints) {
+      return;
+    }
+    const mats = Array.isArray(anyObj.material)
+      ? anyObj.material
+      : anyObj.material
+        ? [anyObj.material]
+        : [];
+    let hasTransparent = false;
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      if (!m) continue;
+      if (m.transparent) hasTransparent = true;
+      if (seen.has(m)) continue;
+      seen.add(m);
+      if (m instanceof THREE.MeshStandardMaterial) {
+        if (m.roughness < MIN_ROUGHNESS) {
+          m.roughness = MIN_ROUGHNESS;
+        }
+        const hasEmissive =
+          m.emissiveMap !== null || m.emissive.r + m.emissive.g + m.emissive.b > 0;
+        if (hasEmissive) {
+          if (m.emissiveIntensity > MAX_EMISSIVE_INTENSITY) {
+            m.emissiveIntensity = MAX_EMISSIVE_INTENSITY;
+          }
+          emissiveOut.push(m);
+        }
+      }
+      if (
+        m instanceof THREE.MeshPhysicalMaterial &&
+        m.clearcoat > 0 &&
+        m.clearcoatRoughness < MIN_ROUGHNESS
+      ) {
+        m.clearcoatRoughness = MIN_ROUGHNESS;
+      }
+    }
+    if (hasTransparent && obj.renderOrder <= 1) {
+      obj.renderOrder = 2;
+    }
   });
-  geo.translate(0, 0, -0.0275);
-  geo.rotateY(-Math.PI * 0.5);
-  geo.computeVertexNormals();
-  return geo;
 }
 
-/** Build the parked exterior Tier 2 Velvet Saucer mount rig & 1.1s transition controller. */
+function clampEmissiveList(mats: readonly THREE.MeshStandardMaterial[]): void {
+  for (let i = 0; i < mats.length; i++) {
+    const m = mats[i];
+    if (m.emissiveIntensity > MAX_EMISSIVE_INTENSITY) {
+      m.emissiveIntensity = MAX_EMISSIVE_INTENSITY;
+    }
+  }
+}
+
+/**
+ * Build the parked exterior Tier 2 Velvet Saucer mount rig backed by the upgraded
+ * `velvetExterior` hero airframe (`<= 32` drawables, `6` shadow casters, shared
+ * weathering uniforms, 4 live InstancedMeshes) plus dorsal radial iris hatch and
+ * 1.1 s boarding transition controller.
+ */
 export function createVelvetSaucerMount(): VelvetSaucerMount {
   const group = new THREE.Group();
   group.name = 'velvet_saucer_parked_mount';
@@ -616,7 +532,6 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
 
   const disposableGeometries: THREE.BufferGeometry[] = [];
   const disposableMaterials: THREE.Material[] = [];
-  const disposableTextures: THREE.Texture[] = [];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposableGeometries.push(g);
@@ -627,57 +542,122 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     return m;
   };
 
-  const brushed = createSafeBrushedMaps();
-  if (brushed.albedo) disposableTextures.push(brushed.albedo);
-  if (brushed.roughness) disposableTextures.push(brushed.roughness);
+  // Instantiate upgraded hero exterior grounded on tri-leg mag-pads (y = 0.000 m)
+  const weatheringUniforms = createCraftWeatheringUniforms();
+  const exterior = createVelvetExterior({
+    weatheringUniforms,
+    initialGearDeploy: 1,
+    initialHatchOpen: 0,
+  });
+  hullGroup.add(exterior.group);
 
-  // --- Disciplined Retro-1979 Avrocar PBR Palette (roughness >= 0.44, emissive <= 0.80) ---
-  const upperShellMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xbcb6d8,
-      map: brushed.albedo,
-      roughnessMap: brushed.roughness,
-      metalness: 0.80,
-      roughness: brushed.roughness ? 0.56 : clampRoughness(0.46), // >= 0.457 effective with map
-      envMapIntensity: 0.48,
-    })
-  );
+  // Consolidate 4 auxiliary static InstancedMeshes into regular Meshes so the mount stays
+  // strictly at 4 live InstancedMeshes (3 disco optic channels + 1 louver shutter bank)
+  // and 29 total drawables (<= 32) with 6 shadow casters (2..6).
+  // Removed InstancedMeshes remain tracked by exterior.dispose() (zero double-dispose).
+  const discoRimGroup = exterior.group.getObjectByName('velvet_disco_rim_group');
+  const discoBezelInst = exterior.group.getObjectByName('velvet_disco_bezels') as
+    | THREE.InstancedMesh
+    | undefined;
+  if (discoBezelInst && discoRimGroup) {
+    discoRimGroup.add(
+      convertInstancedToMergedMesh(discoBezelInst, disposableGeometries, 'velvet_disco_bezels_merged')
+    );
+    discoRimGroup.remove(discoBezelInst);
+  }
 
-  const lowerShellMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x766e92,
-      map: brushed.albedo,
-      roughnessMap: brushed.roughness,
-      metalness: 0.78,
-      roughness: brushed.roughness ? 0.60 : clampRoughness(0.50),
-      envMapIntensity: 0.44,
-    })
-  );
+  const ventralIntakeGroup = exterior.group.getObjectByName('velvet_ventral_intake_spin');
+  const turbineInst = exterior.group.getObjectByName('velvet_ventral_turbine_blades') as
+    | THREE.InstancedMesh
+    | undefined;
+  if (turbineInst && ventralIntakeGroup) {
+    ventralIntakeGroup.add(
+      convertInstancedToMergedMesh(
+        turbineInst,
+        disposableGeometries,
+        'velvet_ventral_turbine_merged'
+      )
+    );
+    ventralIntakeGroup.remove(turbineInst);
+  }
 
-  const plumCollarMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: SPEC.shellColorHex, // 0x35264e
-      metalness: 0.62,
-      roughness: clampRoughness(0.52),
-      envMapIntensity: 0.40,
-    })
-  );
+  const louverGlowInst = exterior.group.getObjectByName('velvet_coanda_louver_glow') as
+    | THREE.InstancedMesh
+    | undefined;
+  if (louverGlowInst) {
+    exterior.group.add(
+      convertInstancedToMergedMesh(
+        louverGlowInst,
+        disposableGeometries,
+        'velvet_coanda_louver_glow_merged'
+      )
+    );
+    exterior.group.remove(louverGlowInst);
+  }
 
+  // Replace legGlow InstancedMesh with 3 direct pad-mounted ring meshes inside velvet_leg_pad_i
+  const padGlowMeshes: THREE.Mesh[] = [];
+  const legGlowInst = exterior.group.getObjectByName('velvet_mag_pad_glow_rings') as
+    | THREE.InstancedMesh
+    | undefined;
+  const landingPadsGroup = new THREE.Group();
+  landingPadsGroup.name = 'velvet_saucer_landing_pads';
+  exterior.group.add(landingPadsGroup);
+
+  const sharedPadRingGeo = legGlowInst
+    ? trackGeo(legGlowInst.geometry.clone().rotateX(Math.PI * 0.5))
+    : null;
+  for (let i = 0; i < 3; i++) {
+    const legRoot = exterior.group.getObjectByName(`velvet_leg_root_${i}`);
+    if (legRoot) {
+      landingPadsGroup.add(legRoot);
+    }
+    const legPad = exterior.group.getObjectByName(`velvet_leg_pad_${i}`);
+    if (legPad && legGlowInst && sharedPadRingGeo) {
+      const ring = new THREE.Mesh(sharedPadRingGeo, legGlowInst.material);
+      ring.name = `velvet_mag_pad_glow_ring_${i}`;
+      ring.position.set(0, -0.118, 0);
+      ring.castShadow = false;
+      ring.receiveShadow = false;
+      legPad.add(ring);
+      padGlowMeshes.push(ring);
+    }
+  }
+  if (legGlowInst) {
+    exterior.group.remove(legGlowInst);
+  }
+
+  // Collect references to surviving disco optic InstancedMeshes and ventral boarding ramp bay
+  const discoLightMeshes: THREE.InstancedMesh[] = [];
+  for (let ch = 0; ch < 3; ch++) {
+    const inst = exterior.group.getObjectByName(`velvet_disco_optics_ch${ch}`) as
+      | THREE.InstancedMesh
+      | undefined;
+    if (inst) discoLightMeshes.push(inst);
+  }
+
+  const rampRoot =
+    (exterior.group.getObjectByName('velvet_ventral_hatch_bay') as THREE.Group | undefined) ??
+    new THREE.Group();
+  rampRoot.name = 'velvet_saucer_boarding_ramp';
+  const rampUpperPivot = exterior.group.getObjectByName('velvet_ramp_upper') as
+    | THREE.Group
+    | undefined;
+  const rampLowerPivot = exterior.group.getObjectByName('velvet_ramp_lower') as
+    | THREE.Group
+    | undefined;
+  const domeMesh = exterior.group.getObjectByName('velvet_dome_glass') as THREE.Mesh | undefined;
+
+  const exteriorEmissiveMats: THREE.MeshStandardMaterial[] = [];
+  enforceMountPbrAndRenderOrder(exterior.group, exteriorEmissiveMats);
+
+  // --- Mount-only boarding hardware (dorsal iris petals, cabin glow materials, ground-cushion halo) ---
   const trimChromeMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: SPEC.accentTrimHex, // 0xa292d4
+      color: 0xa292d4,
       metalness: 0.82,
       roughness: clampRoughness(0.45),
       envMapIntensity: 0.50,
-    })
-  );
-
-  const darkBumperMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x1c1528,
-      metalness: 0.58,
-      roughness: clampRoughness(0.58),
-      envMapIntensity: 0.36,
     })
   );
 
@@ -715,26 +695,6 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     })
   );
 
-  const seatMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x3b2048,
-      metalness: 0.20,
-      roughness: clampRoughness(0.76),
-      envMapIntensity: 0.22,
-    })
-  );
-
-  const coandaSlitMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xff3ea5,
-      emissive: SPEC.accentColorHex,
-      emissiveIntensity: clampEmissive(0.40),
-      metalness: 0.30,
-      roughness: clampRoughness(0.50),
-      envMapIntensity: 0.22,
-    })
-  );
-
   const cushionGlowMat = trackMat(
     new THREE.MeshBasicMaterial({
       color: 0x7b6dff,
@@ -745,194 +705,7 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     })
   );
 
-  const rampDeckMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x2b223b,
-      metalness: 0.66,
-      roughness: clampRoughness(0.56),
-      envMapIntensity: 0.38,
-    })
-  );
-
-  const rampRailMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x9f92c8,
-      metalness: 0.78,
-      roughness: clampRoughness(0.46),
-      envMapIntensity: 0.44,
-    })
-  );
-
-  const rampGlowMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x45e8ff,
-      emissive: 0x00d9ff,
-      emissiveIntensity: clampEmissive(0.55),
-      metalness: 0.25,
-      roughness: clampRoughness(0.48),
-      envMapIntensity: 0.20,
-    })
-  );
-
-  // 3 shared non-blooming disco bumper rim materials pulled straight from CRAFT_SPECS.velvet_saucer.rimPalette
-  const rimColors = SPEC.rimPalette; // [0xff3ea5, 0xffd166, 0x00f5ff]
-  const discoLightMats: THREE.MeshStandardMaterial[] = [
-    trackMat(
-      new THREE.MeshStandardMaterial({
-        color: rimColors[0],
-        emissive: rimColors[0],
-        emissiveIntensity: clampEmissive(0.52),
-        metalness: 0.2,
-        roughness: clampRoughness(0.46),
-        envMapIntensity: 0.22,
-      })
-    ),
-    trackMat(
-      new THREE.MeshStandardMaterial({
-        color: rimColors[1],
-        emissive: rimColors[1],
-        emissiveIntensity: clampEmissive(0.48),
-        metalness: 0.2,
-        roughness: clampRoughness(0.46),
-        envMapIntensity: 0.22,
-      })
-    ),
-    trackMat(
-      new THREE.MeshStandardMaterial({
-        color: rimColors[2],
-        emissive: rimColors[2],
-        emissiveIntensity: clampEmissive(0.50),
-        metalness: 0.2,
-        roughness: clampRoughness(0.46),
-        envMapIntensity: 0.22,
-      })
-    ),
-  ];
-
-  // --- Upper & Lower Lenticular Saucer Hull Shells ---
-  const upperLathePts = UPPER_HULL_PROFILE.map((p) => new THREE.Vector2(p.r, p.y));
-  const upperShell = new THREE.Mesh(trackGeo(new THREE.LatheGeometry(upperLathePts, 48)), upperShellMat);
-  upperShell.name = 'velvet_saucer_upper_shell';
-  upperShell.castShadow = true;
-  upperShell.receiveShadow = true;
-  hullGroup.add(upperShell);
-
-  const lowerLathePts = LOWER_HULL_PROFILE.map((p) => new THREE.Vector2(p.r, p.y));
-  const lowerShell = new THREE.Mesh(trackGeo(new THREE.LatheGeometry(lowerLathePts, 48)), lowerShellMat);
-  lowerShell.name = 'velvet_saucer_lower_shell';
-  lowerShell.castShadow = true;
-  lowerShell.receiveShadow = true;
-  hullGroup.add(lowerShell);
-
-  // Concentric accent trim rings & radial Coandă louver ribs (InstancedMesh = 1 draw call!)
-  const midTrimRing = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(2.86, 0.032, 8, 48)),
-    plumCollarMat
-  );
-  midTrimRing.rotation.x = Math.PI * 0.5;
-  midTrimRing.position.y = 1.66;
-  hullGroup.add(midTrimRing);
-
-  const louverCount = 12;
-  const louverGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.045, 0.72));
-  const louverMesh = new THREE.InstancedMesh(louverGeo, plumCollarMat, louverCount);
-  louverMesh.name = 'velvet_saucer_coanda_louvers';
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < louverCount; i++) {
-    const a = (i / louverCount) * Math.PI * 2 + Math.PI / louverCount;
-    dummy.position.set(Math.sin(a) * 3.88, 1.33, Math.cos(a) * 3.88);
-    dummy.rotation.set(-0.34, a, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    louverMesh.setMatrixAt(i, dummy.matrix);
-  }
-  louverMesh.instanceMatrix.needsUpdate = true;
-  hullGroup.add(louverMesh);
-
-  // --- Disco Bumper Rim & 36 Alternating Magenta / Gold / Cyan Lights ---
-  const bumperCore = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(SAUCER_OUTER_RADIUS - 0.10, 0.13, 12, 64)),
-    darkBumperMat
-  );
-  bumperCore.name = 'velvet_saucer_disco_bumper';
-  bumperCore.rotation.x = Math.PI * 0.5;
-  bumperCore.scale.set(1, 1, 0.72);
-  bumperCore.position.y = 0.99;
-  hullGroup.add(bumperCore);
-
-  const bumperLipTop = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(SAUCER_OUTER_RADIUS - 0.08, 0.028, 8, 64)),
-    trimChromeMat
-  );
-  bumperLipTop.rotation.x = Math.PI * 0.5;
-  bumperLipTop.position.y = 1.075;
-  hullGroup.add(bumperLipTop);
-
-  const bumperLipBot = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(SAUCER_OUTER_RADIUS - 0.08, 0.028, 8, 64)),
-    trimChromeMat
-  );
-  bumperLipBot.rotation.x = Math.PI * 0.5;
-  bumperLipBot.position.y = 0.905;
-  hullGroup.add(bumperLipBot);
-
-  const coandaSlitRing = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(SAUCER_OUTER_RADIUS - 0.16, 0.022, 8, 64)),
-    coandaSlitMat
-  );
-  coandaSlitRing.rotation.x = Math.PI * 0.5;
-  coandaSlitRing.position.y = 1.12;
-  hullGroup.add(coandaSlitRing);
-
-  const lightPodGeo = trackGeo(new THREE.SphereGeometry(0.082, 10, 8));
-  const discoLightMeshes: THREE.InstancedMesh[] = [];
-  const totalLights = DISCO_LIGHTS_PER_CHANNEL * 3;
-  for (let ch = 0; ch < 3; ch++) {
-    const inst = new THREE.InstancedMesh(lightPodGeo, discoLightMats[ch], DISCO_LIGHTS_PER_CHANNEL);
-    inst.name = `velvet_saucer_disco_lights_ch${ch}`;
-    for (let k = 0; k < DISCO_LIGHTS_PER_CHANNEL; k++) {
-      const idx = k * 3 + ch;
-      // Offset half-step so +Z ramp bay sits cleanly between adjacent light pods
-      const ang = ((idx + 0.5) / totalLights) * Math.PI * 2;
-      const rLight = SAUCER_OUTER_RADIUS - 0.015;
-      dummy.position.set(Math.sin(ang) * rLight, 0.99, Math.cos(ang) * rLight);
-      dummy.rotation.set(0, ang, 0);
-      dummy.scale.set(1.25, 0.62, 0.68);
-      dummy.updateMatrix();
-      inst.setMatrixAt(k, dummy.matrix);
-    }
-    inst.instanceMatrix.needsUpdate = true;
-    discoLightMeshes.push(inst);
-    hullGroup.add(inst);
-  }
-
-  // --- Lower Plenum Ring, 3 Landing Cushion Pads & Ground-Cushion Glow Halo ---
-  const plenumRing = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(1.58, 0.09, 10, 32)),
-    plumCollarMat
-  );
-  plenumRing.rotation.x = Math.PI * 0.5;
-  plenumRing.position.y = 0.29;
-  hullGroup.add(plenumRing);
-
-  const landingPadsGroup = new THREE.Group();
-  landingPadsGroup.name = 'velvet_saucer_landing_pads';
-  const padFootGeo = trackGeo(new THREE.CylinderGeometry(0.32, 0.42, 0.24, 16));
-  const padStrutGeo = trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 0.26, 12));
-  // 60°, 180°, 300° keep the +Z (0°) boarding ramp corridor completely clear
-  for (let i = 0; i < 3; i++) {
-    const a = (i * 2 + 1) * (Math.PI / 3);
-    const padX = Math.sin(a) * 2.55;
-    const padZ = Math.cos(a) * 2.55;
-    const strut = new THREE.Mesh(padStrutGeo, plumCollarMat);
-    strut.position.set(padX, 0.27, padZ);
-    landingPadsGroup.add(strut);
-    const foot = new THREE.Mesh(padFootGeo, darkBumperMat);
-    foot.position.set(padX, 0.12, padZ);
-    landingPadsGroup.add(foot);
-  }
-  hullGroup.add(landingPadsGroup);
-
+  // Ground-cushion glow halo (stays at ground/water surface beneath hullGroup)
   const cushionRingGeo = trackGeo(new THREE.RingGeometry(1.35, 3.65, 48));
   const cushionGlow = new THREE.Mesh(cushionRingGeo, cushionGlowMat);
   cushionGlow.name = 'velvet_saucer_ground_cushion_halo';
@@ -941,91 +714,32 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
   cushionGlow.renderOrder = 3;
   group.add(cushionGlow);
 
-  // --- Dorsal Collar & Warm Violet Interior Cabin Tub ---
-  const collarBase = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(1.56, 1.66, 0.24, 36, 1, true)),
-    plumCollarMat
-  );
-  collarBase.position.y = 1.98;
-  hullGroup.add(collarBase);
-
-  const collarRim = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(1.44, 0.085, 10, 48)),
-    trimChromeMat
-  );
-  collarRim.name = 'velvet_saucer_dorsal_collar';
-  collarRim.rotation.x = Math.PI * 0.5;
-  collarRim.position.y = 2.04;
-  hullGroup.add(collarRim);
-
-  // Interior recessed tub (visible whenever iris petals open)
+  // Interior glowing violet cabin tub & ring revealed when iris opens
   const cabinTub = new THREE.Mesh(
-    trackGeo(new THREE.CylinderGeometry(1.26, 1.06, 1.24, 32, 1, true)),
+    trackGeo(new THREE.CylinderGeometry(1.24, 1.04, 1.0, 24, 1, true)),
     cabinWallMat
   );
   cabinTub.name = 'velvet_saucer_cabin_tub';
-  cabinTub.position.y = 1.38;
+  cabinTub.position.y = 1.72;
   hullGroup.add(cabinTub);
 
-  const cabinFloor = new THREE.Mesh(
-    trackGeo(new THREE.CircleGeometry(1.08, 32)),
-    plumCollarMat
-  );
-  cabinFloor.rotation.x = -Math.PI * 0.5;
-  cabinFloor.position.y = 0.76;
-  hullGroup.add(cabinFloor);
-
   const cabinInnerGlowRing = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(1.16, 0.042, 8, 36)),
+    trackGeo(new THREE.TorusGeometry(1.16, 0.042, 8, 32)),
     cabinGlowRingMat
   );
   cabinInnerGlowRing.name = 'velvet_saucer_cabin_glow_ring';
   cabinInnerGlowRing.rotation.x = Math.PI * 0.5;
-  cabinInnerGlowRing.position.y = 1.62;
+  cabinInnerGlowRing.position.y = 2.02;
   hullGroup.add(cabinInnerGlowRing);
 
-  const cabinFloorGlowRing = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(0.92, 0.032, 8, 32)),
-    cabinGlowRingMat
-  );
-  cabinFloorGlowRing.rotation.x = Math.PI * 0.5;
-  cabinFloorGlowRing.position.y = 0.80;
-  hullGroup.add(cabinFloorGlowRing);
-
-  // Interior Tier 2 cockpit seat & twin gimbal lever silhouettes (facing -Z)
-  const seatGroup = new THREE.Group();
-  seatGroup.position.set(0, 0.76, 0.08);
-  const seatPan = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.56, 0.14, 0.52)), seatMat);
-  seatPan.position.set(0, 0.12, -0.02);
-  seatGroup.add(seatPan);
-  const seatBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.52, 0.68, 0.14)), seatMat);
-  seatBack.position.set(0, 0.46, 0.22);
-  seatBack.rotation.x = -0.16;
-  seatGroup.add(seatBack);
-  const seatHead = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.20, 0.12)), plumCollarMat);
-  seatHead.position.set(0, 0.86, 0.29);
-  seatGroup.add(seatHead);
-  const dashCowl = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.84, 0.22, 0.30)), darkBumperMat);
-  dashCowl.position.set(0, 0.48, -0.68);
-  seatGroup.add(dashCowl);
-  const stickGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.024, 0.28, 8));
-  const stickL = new THREE.Mesh(stickGeo, trimChromeMat);
-  stickL.position.set(-0.28, 0.36, -0.34);
-  stickL.rotation.x = -0.18;
-  seatGroup.add(stickL);
-  const stickR = new THREE.Mesh(stickGeo, trimChromeMat);
-  stickR.position.set(0.28, 0.36, -0.34);
-  stickR.rotation.x = -0.18;
-  seatGroup.add(stickR);
-  hullGroup.add(seatGroup);
-
-  // --- Radial Dorsal Iris Hatch (6 articulated petal blades!) ---
+  // --- Radial Dorsal Iris Hatch (6 articulated petal blades flush on dorsal collar) ---
   const irisGroup = new THREE.Group();
   irisGroup.name = 'velvet_saucer_iris_hatch';
   hullGroup.add(irisGroup);
 
   const sharedPetalGeo = trackGeo(buildIrisPetalGeometry());
   const sharedKnuckleGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.055, 0.18, 10));
+  const sharedRibGeo = trackGeo(new THREE.BoxGeometry(0.045, 0.025, 0.92));
   const irisPetalSlides: THREE.Group[] = [];
   const irisPetalHinges: THREE.Group[] = [];
 
@@ -1042,7 +756,6 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
 
     const slide = new THREE.Group();
     slide.name = `velvet_saucer_iris_slide_${i}`;
-    // Microscopic axial stagger avoids Z-fighting across overlapping closed crescent blades
     slide.position.set(0, IRIS_HINGE_Y + (i % 2) * 0.016 + i * 0.004, IRIS_OPENING_RADIUS);
     mount.add(slide);
     irisPetalSlides.push(slide);
@@ -1051,12 +764,11 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     hinge.name = `velvet_saucer_iris_petal_${i}`;
     hinge.rotation.order = 'YXZ';
     const blade = new THREE.Mesh(sharedPetalGeo, irisPetalMat);
-    blade.castShadow = true;
+    blade.castShadow = false;
     blade.receiveShadow = true;
     hinge.add(blade);
 
-    // Subtle radial spine accent rib on exterior face of each petal
-    const rib = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.045, 0.025, 0.92)), trimChromeMat);
+    const rib = new THREE.Mesh(sharedRibGeo, trimChromeMat);
     rib.position.set(0, 0.24, -0.56);
     rib.rotation.x = 0.25;
     hinge.add(rib);
@@ -1064,133 +776,6 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     slide.add(hinge);
     irisPetalHinges.push(hinge);
   }
-
-  // --- Curved Upper Deck Boarding Guide Strips (exact contour hug from collar r=1.48 to lip r=4.34) ---
-  const deckGuideShape = new THREE.Shape();
-  const guideSamples = 14;
-  const gZ0 = 1.48;
-  const gZ1 = 4.34;
-  for (let i = 0; i <= guideSamples; i++) {
-    const z = lerp(gZ0, gZ1, i / guideSamples);
-    const y = sampleUpperHullY(z) + 0.036;
-    if (i === 0) deckGuideShape.moveTo(z, y);
-    else deckGuideShape.lineTo(z, y);
-  }
-  for (let i = guideSamples; i >= 0; i--) {
-    const z = lerp(gZ0, gZ1, i / guideSamples);
-    const y = sampleUpperHullY(z) - 0.01;
-    deckGuideShape.lineTo(z, y);
-  }
-  deckGuideShape.closePath();
-  const deckGuideGeo = trackGeo(
-    new THREE.ExtrudeGeometry(deckGuideShape, { depth: 0.048, bevelEnabled: false })
-  );
-  deckGuideGeo.translate(0, 0, -0.024);
-  deckGuideGeo.rotateY(-Math.PI * 0.5);
-  deckGuideGeo.computeVertexNormals();
-  for (const side of [-1, 1]) {
-    const guide = new THREE.Mesh(deckGuideGeo, rampGlowMat);
-    guide.name = side < 0 ? 'velvet_saucer_deck_guide_left' : 'velvet_saucer_deck_guide_right';
-    guide.position.x = side * (RAMP_WIDTH * 0.5 + 0.03);
-    hullGroup.add(guide);
-  }
-
-  // Flush boarding threshold pad bridging the bumper rim lip onto the upper lenticular deck
-  const thresholdPad = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(RAMP_WIDTH, 0.045, 0.34)),
-    rampDeckMat
-  );
-  thresholdPad.name = 'velvet_saucer_boarding_threshold';
-  thresholdPad.position.set(0, 1.09, 4.32);
-  thresholdPad.rotation.x = 0.34;
-  hullGroup.add(thresholdPad);
-
-  // --- Lowered Curved Magnetic Boarding Ramp (+Z aft axis, 2 articulated segments) ---
-  const rampRoot = new THREE.Group();
-  rampRoot.name = 'velvet_saucer_boarding_ramp';
-  hullGroup.add(rampRoot);
-
-  const rampUpperPivot = new THREE.Group();
-  rampUpperPivot.name = 'velvet_saucer_ramp_upper';
-  rampUpperPivot.position.set(0, RAMP_UPPER_HINGE_Y_STOW, RAMP_UPPER_HINGE_Z_STOW);
-  rampUpperPivot.rotation.x = RAMP_UPPER_ROT_STOW;
-  rampRoot.add(rampUpperPivot);
-
-  const upperDeckMesh = new THREE.Mesh(
-    trackGeo(buildCurvedRampSegmentGeometry(RAMP_UPPER_LEN, RAMP_WIDTH, 0.06, 0.075)),
-    rampDeckMat
-  );
-  rampUpperPivot.add(upperDeckMesh);
-
-  const upperRailGeo = trackGeo(buildCurvedRampRailGeometry(RAMP_UPPER_LEN, 0.06, 0.085));
-  for (const side of [-1, 1]) {
-    const rail = new THREE.Mesh(upperRailGeo, rampRailMat);
-    rail.position.x = side * (RAMP_WIDTH * 0.5 + 0.025);
-    rampUpperPivot.add(rail);
-  }
-
-  // Illuminated tread bars across upper ramp deck
-  const treadGeo = trackGeo(new THREE.BoxGeometry(RAMP_WIDTH - 0.14, 0.016, 0.048));
-  for (let i = 0; i < 4; i++) {
-    const t = (i + 0.5) / 4;
-    const tread = new THREE.Mesh(treadGeo, rampGlowMat);
-    tread.position.set(0, Math.sin(t * Math.PI) * 0.06 + 0.012, t * RAMP_UPPER_LEN);
-    rampUpperPivot.add(tread);
-  }
-
-  const rampLowerPivot = new THREE.Group();
-  rampLowerPivot.name = 'velvet_saucer_ramp_lower';
-  rampLowerPivot.position.set(0, 0, RAMP_LOWER_Z_STOW);
-  rampLowerPivot.rotation.x = RAMP_LOWER_ROT_STOW;
-  rampUpperPivot.add(rampLowerPivot);
-
-  const lowerDeckMesh = new THREE.Mesh(
-    trackGeo(buildCurvedRampSegmentGeometry(RAMP_LOWER_LEN, RAMP_WIDTH - 0.06, 0.04, 0.065)),
-    rampDeckMat
-  );
-  rampLowerPivot.add(lowerDeckMesh);
-
-  const lowerRailGeo = trackGeo(buildCurvedRampRailGeometry(RAMP_LOWER_LEN, 0.04, 0.07));
-  for (const side of [-1, 1]) {
-    const rail = new THREE.Mesh(lowerRailGeo, rampRailMat);
-    rail.position.x = side * (RAMP_WIDTH * 0.5 - 0.005);
-    rampLowerPivot.add(rail);
-  }
-
-  for (let i = 0; i < 4; i++) {
-    const t = (i + 0.5) / 4;
-    const tread = new THREE.Mesh(treadGeo, rampGlowMat);
-    tread.scale.x = 0.92;
-    tread.position.set(0, Math.sin(t * Math.PI) * 0.04 + 0.012, t * RAMP_LOWER_LEN);
-    rampLowerPivot.add(tread);
-  }
-
-  // Toe magnetic hover lip bar (visible contact indicator kissing ground/water)
-  const rampToeGlow = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(RAMP_WIDTH - 0.08, 0.032, 0.08)),
-    rampGlowMat
-  );
-  rampToeGlow.position.set(0, -0.01, RAMP_LOWER_LEN - 0.02);
-  rampLowerPivot.add(rampToeGlow);
-
-  // Batch static same-material sub-meshes while leaving iris petals, ramp pivots, and InstancedMeshes intact.
-  const hullSkip = new Set<THREE.Object3D>([
-    irisGroup,
-    rampRoot,
-    landingPadsGroup,
-    louverMesh,
-    ...discoLightMeshes,
-  ]);
-  batchStaticSubtree(hullGroup, {
-    protectedObjects: hullSkip,
-    disposableGeometries: disposableGeometries,
-  });
-  batchStaticSubtree(landingPadsGroup, { disposableGeometries });
-  batchStaticSubtree(rampUpperPivot, {
-    protectedObjects: new Set([rampLowerPivot]),
-    disposableGeometries,
-  });
-  batchStaticSubtree(rampLowerPivot, { disposableGeometries });
 
   // Expose structured inspection references for integration/headless verification
   group.userData.irisPetals = irisPetalHinges;
@@ -1206,7 +791,12 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
 
   let disposed = false;
 
-  function applyArticulation(canopyRaw: number, rampRaw: number, onWater: boolean, simTime: number): void {
+  function applyArticulation(
+    canopyRaw: number,
+    rampRaw: number,
+    onWater: boolean,
+    simTime: number
+  ): void {
     const c = clamp(finiteOr(canopyRaw, 0), 0, 1);
     const r = clamp(finiteOr(rampRaw, 0), 0, 1);
     const t = finiteOr(simTime, 0);
@@ -1217,7 +807,7 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
       hullGroup.position.y = WATER_HOVER_OFFSET_Y + Math.sin(t * 1.45) * 0.055;
       hullGroup.rotation.x = Math.sin(t * 0.92) * 0.016;
       hullGroup.rotation.z = Math.cos(t * 1.18) * 0.018;
-      landingPadsGroup.position.y = 0.09; // slightly tucked over water cushion
+      landingPadsGroup.position.y = 0.09;
     } else {
       hullGroup.position.y = Math.sin(t * 1.85) * 0.012;
       hullGroup.rotation.x = 0;
@@ -1228,7 +818,9 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     // Ground-cushion halo gentle breath (never whiteout)
     const cushionScale = 1.0 + Math.sin(t * 2.2) * 0.025 + (waterMode ? 0.05 : 0);
     cushionGlow.scale.set(cushionScale, cushionScale, 1);
-    cushionGlowMat.opacity = waterMode ? 0.28 + Math.sin(t * 2.6) * 0.05 : 0.16 + Math.sin(t * 2.0) * 0.03;
+    cushionGlowMat.opacity = waterMode
+      ? 0.28 + Math.sin(t * 2.6) * 0.05
+      : 0.16 + Math.sin(t * 2.0) * 0.03;
 
     // 6 radial dorsal iris petals pivot + tangential iris swirl + slide radially outward
     const easedC = smoothstep(0, 1, c);
@@ -1239,46 +831,37 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
       hinge.rotation.x = easedC * 1.18;
       hinge.rotation.y = easedC * 0.42;
     }
+    if (domeMesh) {
+      domeMesh.visible = easedC < 0.08;
+    }
 
     // Warm violet interior cabin glow intensifies smoothly as iris opens
     cabinWallMat.emissiveIntensity = clampEmissive(0.12 + easedC * 0.50);
     cabinGlowRingMat.emissiveIntensity = clampEmissive(0.24 + easedC * 0.50);
     irisPetalMat.emissiveIntensity = clampEmissive(0.14 + easedC * 0.16);
 
-    // Lowered curved magnetic boarding ramp telescoping & pitching outward/downward
+    // Lowered curved magnetic ventral boarding ramp driven by velvetExterior.setHatchOpen
     const easedR = smoothstep(0, 1, r);
+    exterior.setHatchOpen(easedR);
     rampRoot.visible = easedR > 0.012;
-    rampUpperPivot.position.set(
-      0,
-      lerp(RAMP_UPPER_HINGE_Y_STOW, RAMP_UPPER_HINGE_Y_OPEN, easedR),
-      lerp(RAMP_UPPER_HINGE_Z_STOW, RAMP_UPPER_HINGE_Z_OPEN, easedR)
-    );
-    rampUpperPivot.rotation.x = lerp(RAMP_UPPER_ROT_STOW, RAMP_UPPER_ROT_OPEN, easedR);
-    rampLowerPivot.position.z = lerp(RAMP_LOWER_Z_STOW, RAMP_LOWER_Z_OPEN, easedR);
-    rampLowerPivot.rotation.x = lerp(RAMP_LOWER_ROT_STOW, RAMP_LOWER_ROT_OPEN, easedR);
-    rampGlowMat.emissiveIntensity = clampEmissive(0.16 + easedR * 0.56);
-
-    // Disco bumper rim alternating non-blooming light chase (strictly <= 0.78!)
-    for (let ch = 0; ch < 3; ch++) {
-      const phase = t * 2.8 - ch * ((Math.PI * 2) / 3);
-      const pulse = 0.5 + 0.5 * Math.sin(phase);
-      discoLightMats[ch].emissiveIntensity = clampEmissive(0.28 + pulse * 0.48);
-    }
-    coandaSlitMat.emissiveIntensity = clampEmissive(0.26 + 0.14 * Math.sin(t * 2.1));
   }
 
   const visual: CraftMountVisualLike = {
     group,
 
-    updateTransition(state: BoardingTransitionState, _dt: number, simTime: number): void {
+    updateTransition(state: BoardingTransitionState, dt: number, simTime: number): void {
       if (disposed) return;
-      const px = finiteOr(state.parkedCraftPos.x, 0);
-      const py = finiteOr(state.parkedCraftPos.y, 0);
-      const pz = finiteOr(state.parkedCraftPos.z, 0);
-      const yaw = finiteOr(state.parkedCraftYaw, 0);
-      group.position.set(px, py, pz);
-      group.rotation.set(0, yaw, 0);
-      applyArticulation(state.canopyOpen, state.rampDeploy, state.parkedOnWater, simTime);
+      const safeDt = clamp(finiteOr(dt, 0), 0, 0.1);
+      const safeTime = finiteOr(simTime, 0);
+      group.position.set(
+        finiteOr(state.parkedCraftPos.x, 0),
+        finiteOr(state.parkedCraftPos.y, 0),
+        finiteOr(state.parkedCraftPos.z, 0)
+      );
+      group.rotation.set(0, finiteOr(state.parkedCraftYaw, 0), 0);
+      applyArticulation(state.canopyOpen, state.rampDeploy, state.parkedOnWater, safeTime);
+      exterior.update(safeDt, safeTime, 0.18);
+      clampEmissiveList(exteriorEmissiveMats);
     },
 
     setParkedPose(
@@ -1294,14 +877,44 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
       applyArticulation(canopyOpen, rampDeploy, onWater, 0);
     },
 
+    setGearDeploy(t: number): void {
+      if (disposed) return;
+      const clean = clamp(finiteOr(t, 1), 0, 1);
+      exterior.setGearDeploy(clean);
+      const showGlow = clean > 0.12;
+      for (let i = 0; i < padGlowMeshes.length; i++) {
+        padGlowMeshes[i].visible = showGlow;
+      }
+    },
+
+    setControlSurfaces(pitch: number, roll: number, yaw: number): void {
+      if (disposed) return;
+      exterior.setControlSurfaces(finiteOr(pitch, 0), finiteOr(roll, 0), finiteOr(yaw, 0));
+    },
+
+    setWeathering(
+      scorch: number,
+      frost: number,
+      wetSalt: number,
+      sand: number,
+      scorchGlow: number
+    ): void {
+      if (disposed) return;
+      weatheringUniforms.uWeathering.value.set(
+        clamp(finiteOr(scorch, 0), 0, 1),
+        clamp(finiteOr(frost, 0), 0, 1),
+        clamp(finiteOr(wetSalt, 0), 0, 1),
+        clamp(finiteOr(sand, 0), 0, 1)
+      );
+      weatheringUniforms.uScorchGlow.value = clamp(safeNum(scorchGlow, 0), 0, 1);
+    },
+
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      louverMesh.dispose();
-      for (let i = 0; i < discoLightMeshes.length; i++) {
-        discoLightMeshes[i].dispose();
-      }
+      exterior.dispose();
       discoLightMeshes.length = 0;
+      padGlowMeshes.length = 0;
       for (let i = 0; i < disposableGeometries.length; i++) {
         disposableGeometries[i].dispose();
       }
@@ -1310,10 +923,7 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
         disposableMaterials[i].dispose();
       }
       disposableMaterials.length = 0;
-      for (let i = 0; i < disposableTextures.length; i++) {
-        disposableTextures[i].dispose();
-      }
-      disposableTextures.length = 0;
+      exteriorEmissiveMats.length = 0;
       group.clear();
       if (group.parent) {
         group.parent.remove(group);
@@ -1329,4 +939,8 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     durationSec: VELVET_SAUCER_MOUNT_DURATION_SEC,
     computeKeyframes: computeVelvetSaucerKeyframes,
   };
+}
+
+function safeNum(v: number, fallback: number): number {
+  return finiteOr(v, fallback);
 }

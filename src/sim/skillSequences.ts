@@ -16,7 +16,11 @@ export type SkillSequenceId =
   | 'GROUND-EFFECT SKIM'
   | 'APEX THREAD'
   | 'GRAVITY SLINGSHOT'
-  | 'ORBITAL APEX';
+  | 'ORBITAL APEX'
+  | 'SPEED VAULT'
+  | 'WALL-KICK CHAIN'
+  | 'MOMENTUM ROLL'
+  | 'KINETIC TRANSFER';
 
 export type SkillTimingGrade = '' | 'CLEAN' | 'PERFECT';
 
@@ -87,10 +91,16 @@ export interface SkillSequenceInput {
   signature: number;
   separationX?: number; // optional 0..1 attached-flow fraction (defaults to 1 when omitted)
   highDrag?: boolean; // optional explicit high-drag indicator
+  speedVaultThisTick?: boolean; // optional on-foot parkour speed/kong vault edge
+  wallKickThisTick?: boolean; // optional on-foot wall-kick chain edge
+  momentumRollThisTick?: boolean; // optional on-foot timed skill/momentum roll edge
+  kineticTransferThisTick?: boolean; // optional hot-swap transfer across aircraft/speeder/on-foot
 }
 
 const MAX_CHAIN_RANK = 5;
-const CHAIN_WINDOW_SEC = 7.5;
+export const UNIFIED_CHAIN_WINDOW_SEC = 7.5;
+export const MIN_TRANSFER_CHAIN_WINDOW_SEC = 6.0;
+const CHAIN_WINDOW_SEC = UNIFIED_CHAIN_WINDOW_SEC;
 const SNAP_WINDOW_SEC = 0.5;
 const SNAP_BANK_DELTA_RAD = 0.65;
 const PERFECT_SNAP_BANK_DELTA_RAD = 0.85;
@@ -131,6 +141,77 @@ function awardSequence(
   state.crispnessBoost = clamp(Math.max(state.crispnessBoost, crispnessBoost), 0, 0.25);
   state.fovKickTarget = clamp(Math.max(state.fovKickTarget, fovKickTarget), 0, 1);
   state.speedPreserveImpulse = Math.max(state.speedPreserveImpulse, speedPreserveImpulse);
+}
+
+/**
+ * Records an externally detected parkour, speeder, or kinetic hot-swap sequence
+ * directly onto the unified x1..x5 chain state (zero allocations).
+ */
+export function recordExternalSequence(
+  state: SkillSequenceState,
+  id: SkillSequenceId,
+  grade: SkillTimingGrade = 'CLEAN',
+  boostGrant = 0.14,
+  crispnessBoost = 0.16,
+  fovKickTarget = 0.55,
+  speedPreserveImpulse = 1.6
+): SkillSequenceState {
+  state.chainRank = clamp(Math.floor(finiteOr(state.chainRank, 0)), 0, MAX_CHAIN_RANK);
+  state.chainTimer = Math.max(0, finiteOr(state.chainTimer, 0));
+  awardSequence(state, id, grade, boostGrant, crispnessBoost, fovKickTarget, speedPreserveImpulse);
+  return state;
+}
+
+/**
+ * Preserves an active unified flow chain across aircraft <-> speeder <-> on-foot
+ * transfers, guaranteeing `chainTimer >= minTimerSec` (default 6.0 s) while clearing
+ * single-tick edge pulses.
+ */
+export function preserveChainForTransfer(
+  state: SkillSequenceState,
+  minTimerSec = MIN_TRANSFER_CHAIN_WINDOW_SEC
+): SkillSequenceState {
+  const rank = clamp(Math.floor(finiteOr(state.chainRank, 0)), 0, MAX_CHAIN_RANK);
+  const timer = Math.max(0, finiteOr(state.chainTimer, 0));
+  const floorSec = Math.max(0, finiteOr(minTimerSec, MIN_TRANSFER_CHAIN_WINDOW_SEC));
+  state.chainRank = rank;
+  state.chainTimer = rank > 0 ? Math.max(timer, floorSec) : 0;
+  state.triggeredThisTick = false;
+  state.boostGrant = 0;
+  state.speedPreserveImpulse = 0;
+  return state;
+}
+
+/**
+ * Decays unified chain/flash/timing timers by `dt` seconds outside aircraft `step()`
+ * (zero allocations, used by speeder and on-foot loops).
+ */
+export function tickSkillSequenceTimers(
+  state: SkillSequenceState,
+  dt: number
+): SkillSequenceState {
+  const safeDt = clamp(finiteOr(dt, 0), 0, 0.1);
+  state.triggeredThisTick = false;
+  state.boostGrant = 0;
+  state.speedPreserveImpulse = 0;
+  state.sequenceFlashTimer = Math.max(0, finiteOr(state.sequenceFlashTimer, 0) - safeDt);
+  state.crispnessBoost = Math.max(0, finiteOr(state.crispnessBoost, 0) - safeDt * 0.28);
+  state.fovKickTarget = Math.max(0, finiteOr(state.fovKickTarget, 0) - safeDt * 1.4);
+  state.timingGradeTimer = Math.max(0, finiteOr(state.timingGradeTimer, 0));
+  if (state.timingGradeTimer > 0) {
+    state.timingGradeTimer = Math.max(0, state.timingGradeTimer - safeDt);
+    if (state.timingGradeTimer === 0) {
+      state.timingGrade = '';
+    }
+  }
+  state.chainTimer = Math.max(0, finiteOr(state.chainTimer, 0));
+  if (state.chainTimer > 0) {
+    state.chainTimer = Math.max(0, state.chainTimer - safeDt);
+    if (state.chainTimer === 0) {
+      state.chainRank = 0;
+    }
+  }
+  return state;
 }
 
 export function createSkillSequenceState(): SkillSequenceState {
@@ -494,6 +575,17 @@ export function stepSkillSequences(
     state.reentryPeakHeat = 0;
     state.orbitalApexArmed = false;
     state._orbitalCooldown = 3.0;
+  }
+
+  // 5b. On-foot parkour & cross-mode kinetic transfer sequences (unified x1..x5 chain)
+  if (input.kineticTransferThisTick) {
+    awardSequence(state, 'KINETIC TRANSFER', 'PERFECT', 0.22, 0.22, 0.8, 2.4);
+  } else if (input.wallKickThisTick) {
+    awardSequence(state, 'WALL-KICK CHAIN', 'PERFECT', 0.18, 0.2, 0.72, 2.0);
+  } else if (input.speedVaultThisTick) {
+    awardSequence(state, 'SPEED VAULT', 'CLEAN', 0.12, 0.16, 0.55, 1.4);
+  } else if (input.momentumRollThisTick) {
+    awardSequence(state, 'MOMENTUM ROLL', 'CLEAN', 0.14, 0.15, 0.48, 1.6);
   }
 
   // 6. Smooth attached-flow Kinetic Momentum Carry (0..0.14) — zero exploit / perpetual-motion guard

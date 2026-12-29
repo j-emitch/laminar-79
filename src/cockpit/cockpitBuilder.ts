@@ -20,6 +20,13 @@ import {
 import { EmbodiedPilotRig, type HandPoseTargets } from './ikHands';
 import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { getCockpitPbrMaps, type CockpitPbrLibrary, type CwpLampKey } from './pbrTextures';
+import {
+  createCockpitMicroRealism,
+  createTactileSwitchRecoil,
+  stepSwitchRecoil,
+  type CockpitLightRefs,
+  type CockpitMicroRealismSystem,
+} from './cockpitMicroRealism';
 
 /** Unify cast/receive shadow flags across unprotected opaque static meshes sharing the exact same material. */
 function unifyStaticShadowFlags(
@@ -1747,6 +1754,7 @@ export interface ActiveCockpit {
   crt: CockpitCrtDisplay;
   pilotRig: EmbodiedPilotRig;
   disposableTextures?: THREE.Texture[];
+  microRealism?: CockpitMicroRealismSystem;
   setMirrorTexture?(tex: THREE.Texture): void;
   setRadioRxActive?(active: boolean): void;
   update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig): void;
@@ -1754,6 +1762,10 @@ export interface ActiveCockpit {
 
 interface DynamicCockpitSubsystem {
   update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig): void;
+}
+
+interface DynamicCockpitLightingSystem extends DynamicCockpitSubsystem {
+  lights: CockpitLightRefs;
 }
 
 interface PeripheralHardwareSystem extends DynamicCockpitSubsystem {
@@ -1765,7 +1777,7 @@ interface PeripheralHardwareSystem extends DynamicCockpitSubsystem {
 interface SharedCockpitSystems {
   gravitometer: GravitometerBrowCluster;
   masterWarningPanel: DynamicCockpitSubsystem;
-  lighting: DynamicCockpitSubsystem;
+  lighting: DynamicCockpitLightingSystem;
   canopyGlass: CanopyGlassSystem;
   peripherals: PeripheralHardwareSystem;
   exteriorWings: DynamicCockpitSubsystem;
@@ -1866,7 +1878,7 @@ function createDynamicCockpitLighting(
   root: THREE.Group,
   tier: CraftTierId,
   protectedObjects: Set<THREE.Object3D>
-): DynamicCockpitSubsystem {
+): DynamicCockpitLightingSystem {
   // Subtle CRT & interior instrument fill lights (strictly restrained against bloom blowout)
   const dashLight = new THREE.PointLight(0x6de4ff, 0.34, 1.9);
   dashLight.position.set(0, 0.06, -0.38);
@@ -1978,6 +1990,12 @@ function createDynamicCockpitLighting(
   const beamUpAxis = new THREE.Vector3(0, 1, 0);
 
   return {
+    lights: {
+      dashLight,
+      warmAccentLight,
+      hemiBounce,
+      sunBounceLight,
+    },
     update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
       const safeDt = clamp(dt, 0.001, 0.05);
       const activeId = climate?.id ?? signals.climateId ?? craft.aero.climateId ?? 'alpine_mountains';
@@ -3964,6 +3982,20 @@ function createPeripheralCockpitHardware(
   protectedObjects.add(compassPendulumPivot);
   protectedObjects.add(antiIceSwitch.pivot);
   protectedObjects.add(lawSwitch.pivot);
+  let antiIceRotBase = antiIceSwitch.pivot.rotation.x;
+  let lawRotBase = lawSwitch.pivot.rotation.x;
+  const antiIceRecoil = createTactileSwitchRecoil({
+    stiffness: 260,
+    damping: 16,
+    maxOffset: 0.085,
+    impulseScale: 2.3,
+  });
+  const lawRecoil = createTactileSwitchRecoil({
+    stiffness: 260,
+    damping: 16,
+    maxOffset: 0.085,
+    impulseScale: 2.3,
+  });
 
   return {
     setMirrorTexture(tex: THREE.Texture) {
@@ -4114,8 +4146,9 @@ function createPeripheralCockpitHardware(
       const pitotIce = clamp(craft.aero.pitotIcingFactor ?? 0, 0, 1);
       const wingIce = clamp(craft.aero.icingFactor ?? signals.icingFactor ?? 0, 0, 1);
       const targetAntiIceRot = antiIceOn ? -0.42 : 0.38; // -X tilts protruding +Z bat UP toward canopy!
-      antiIceSwitch.pivot.rotation.x +=
-        (targetAntiIceRot - antiIceSwitch.pivot.rotation.x) * Math.min(1, dt * 16);
+      antiIceRotBase += (targetAntiIceRot - antiIceRotBase) * Math.min(1, dt * 30);
+      antiIceSwitch.pivot.rotation.x =
+        antiIceRotBase + stepSwitchRecoil(antiIceRecoil, safeDt, antiIceOn ? 1 : 0, antiIceOn ? -1 : 1);
       if (antiIceOn) {
         antiIceSwitch.ledMat.emissive.setHex(0x42ffd2);
         antiIceSwitch.ledMat.emissiveIntensity = 0.74;
@@ -4130,9 +4163,10 @@ function createPeripheralCockpitHardware(
 
       const lawMode = craft.controls.flightLaw ?? (craft.controls.governorActive ? 'SAS' : 'DIRECT');
       indicateSwitches(antiIceOn, lawMode);
-      const targetLawRot = lawMode === 'TRIM_HOLD' ? -0.44 : lawMode === 'SAS' ? 0.0 : 0.44;
-      lawSwitch.pivot.rotation.x +=
-        (targetLawRot - lawSwitch.pivot.rotation.x) * Math.min(1, dt * 16);
+      const lawIdx = lawMode === 'TRIM_HOLD' ? -1 : lawMode === 'SAS' ? 0 : 1;
+      const targetLawRot = lawIdx * 0.44;
+      lawRotBase += (targetLawRot - lawRotBase) * Math.min(1, dt * 30);
+      lawSwitch.pivot.rotation.x = lawRotBase + stepSwitchRecoil(lawRecoil, safeDt, lawIdx);
       if (lawMode === 'TRIM_HOLD') {
         lawSwitch.ledMat.emissive.setHex(0xffd166);
         lawSwitch.ledMat.emissiveIntensity = 0.74;
@@ -5827,6 +5861,13 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   root.add(canopyGlass.mesh);
   protectedObjects.add(canopyGlass.mesh);
 
+  // D5 micro-realism: exterior ambient light bounce tinting + canopy frost/rain/scorch micro-sheen (0 extra drawables)
+  const microRealism = createCockpitMicroRealism({
+    tier,
+    canopyMesh: canopyGlass.mesh,
+    lights: lighting.lights,
+  });
+
   // Sculpted peripheral cockpit hardware: angled side consoles with walnut inlays & stencil legends,
   // hinged translucent red master-arm guard, braided cable looms, unified mitered canopy bow & curved
   // A-pillars with rubber gaskets, live optical rear-view mirror & open-front Whiskey Compass!
@@ -5995,6 +6036,12 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
       part.material.roughness = 1;
     }
   });
+  const baseUpdate = cockpit.update;
+  cockpit.microRealism = microRealism;
+  cockpit.update = (craft, signals, dt, climate) => {
+    baseUpdate(craft, signals, dt, climate);
+    microRealism.update(craft, signals, dt, climate);
+  };
   return cockpit;
 }
 
@@ -7010,6 +7057,12 @@ function buildSolDrifterCockpit(
     rightThumbFire: 0,
   };
   let triggerAnim = 0;
+  const triggerRecoil = createTactileSwitchRecoil({
+    stiffness: 520,
+    damping: 26,
+    maxOffset: 0.0022,
+    impulseScale: 0.055,
+  });
   let peakAbsG = 1;
   let peakIdleTimer = 0;
   let telltaleResetting = false;
@@ -7240,8 +7293,9 @@ function buildSolDrifterCockpit(
       const fireTarget =
         craft.controls.fireHeld || craft.controls.firePressed || signals.recentDiscFire ? 1 : 0;
       triggerAnim += (fireTarget - triggerAnim) * Math.min(1, dt * 26);
-      // Physically depress thumb plunger inward into collar & flare bright gold!
-      triggerBtn.position.z = 0.008 - triggerAnim * 0.0075;
+      // Physically depress thumb plunger inward into collar with crisp tactile detent recoil!
+      const triggerKick = stepSwitchRecoil(triggerRecoil, dt, fireTarget, fireTarget ? -1 : 1);
+      triggerBtn.position.z = clamp(0.008 - triggerAnim * 0.0075 + triggerKick, -0.0015, 0.011);
       const trigHex = triggerAnim > 0.35 ? 0xffd166 : 0xff3b58;
       triggerBtnMat.color.setHex(trigHex);
       triggerBtnMat.emissive.setHex(trigHex);
@@ -10166,6 +10220,12 @@ function buildChronosDartCockpit(
     rightThumbFire: 0,
   };
   let triggerAnim = 0;
+  const triggerRecoil = createTactileSwitchRecoil({
+    stiffness: 520,
+    damping: 26,
+    maxOffset: 0.0022,
+    impulseScale: 0.055,
+  });
 
   shared.protectedObjects.add(shockArmLPivot);
   shared.protectedObjects.add(shockArmRPivot);
@@ -10321,7 +10381,8 @@ function buildChronosDartCockpit(
       const fireTarget =
         craft.controls.fireHeld || craft.controls.firePressed || signals.recentDiscFire ? 1 : 0;
       triggerAnim += (fireTarget - triggerAnim) * Math.min(1, dt * 26);
-      triggerBtn.position.z = -0.001 - triggerAnim * 0.007;
+      const triggerKick = stepSwitchRecoil(triggerRecoil, dt, fireTarget, fireTarget ? -1 : 1);
+      triggerBtn.position.z = clamp(-0.001 - triggerAnim * 0.007 + triggerKick, -0.0105, 0.002);
       const trigHex = triggerAnim > 0.3 ? 0xffd166 : 0x38f8b0;
       triggerMat.color.setHex(trigHex);
       triggerMat.emissive.setHex(trigHex);

@@ -1,6 +1,112 @@
 import { assertNever } from './craftSpecs';
+import { getCrownPadSitesForWorld, type SecretSiteId } from './discoveryAtlas';
+import type { FlightWorld } from './flightMastery';
 import { lerp, smoothstep, type Vec3 } from './math';
-import { applyPoiCrownPads, groundProximity, TerrainField, type TerrainConfig, type TerrainSample } from './terrain';
+import {
+  applyPoiCrownPads,
+  groundProximity,
+  TerrainField,
+  type TerrainBiomeId,
+  type TerrainConfig,
+  type TerrainSample,
+} from './terrain';
+
+export interface OuterSecretCrownPadDef {
+  readonly id: SecretSiteId;
+  readonly cx: number;
+  readonly cz: number;
+  readonly targetY: number;
+  readonly padR: number;
+  readonly skirtR: number;
+  /** C1 piecewise-quadratic inflection in (0, 1); defaults to symmetric 0.5. */
+  readonly inflection: number;
+  /** Blend strength toward targetY in (0, 1]; defaults to 1.0 (exact plateau). */
+  readonly flatten: number;
+}
+
+const DEFAULT_OUTER_PAD_RADII = { padR: 64, skirtR: 460, inflection: 0.5, flatten: 1 } as const;
+
+/**
+ * Per-site plateau and C1-smoothstep skirt radii tuned to keep outerTerrain (47.6m radial rows)
+ * triangle sag < 1.0m while seating each outer_frontier secret cleanly above terrain/water
+ * and leaving inner terrain (r < 2050m from both origin and terrain center) untouched.
+ */
+const OUTER_PAD_RADII_BY_ID: Readonly<
+  Partial<
+    Record<
+      SecretSiteId,
+      { readonly padR: number; readonly skirtR: number; readonly inflection?: number; readonly flatten?: number }
+    >
+  >
+> = {
+  // Partial flatten on the steep northWall flank preserves adjacent ridge crests (> 220 m at x=900, z=-3100)
+  // while keeping outerTerrain centroid sag < 0.88 m and seating the saddle shrine within 0.11 m at center.
+  aurelia_wind_bell_saddle: { padR: 58, skirtR: 480, inflection: 0.3, flatten: 0.5 },
+  pelagia_western_seamount_shrine: { padR: 72, skirtR: 480 },
+  orion_lagrange_monolith: { padR: 64, skirtR: 460 },
+  sahara_helios_obelisk: { padR: 68, skirtR: 360 },
+  calypso_tepui_sanctum: { padR: 64, skirtR: 460 },
+  vulcan_pyre_archive: { padR: 68, skirtR: 360 },
+  borealis_midnight_lighthouse: { padR: 60, skirtR: 360 },
+  gaia_pelagic_vault: { padR: 68, skirtR: 540 },
+};
+
+function buildOuterSecretPads(world: FlightWorld): readonly OuterSecretCrownPadDef[] {
+  return Object.freeze(
+    getCrownPadSitesForWorld(world).map((site) => {
+      const radii = OUTER_PAD_RADII_BY_ID[site.id] ?? DEFAULT_OUTER_PAD_RADII;
+      return Object.freeze({
+        id: site.id,
+        cx: site.pos.x,
+        cz: site.pos.z,
+        targetY: site.pos.y,
+        padR: radii.padR,
+        skirtR: radii.skirtR,
+        inflection: radii.inflection ?? 0.5,
+        flatten: radii.flatten ?? 1,
+      });
+    })
+  );
+}
+
+/** Deterministic plateau pads for all 8 outer_frontier secret sites (sourced from discoveryAtlas). */
+export const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly OuterSecretCrownPadDef[]>> = Object.freeze({
+  aurelia_mesa: buildOuterSecretPads('calibration'),
+  saturnia_spires: buildOuterSecretPads('twin_mirrors'),
+  orion_ridge: buildOuterSecretPads('roche_slingshot'),
+  hyperion_trench: buildOuterSecretPads('grand_harmonic'),
+  calypso_canyon: buildOuterSecretPads('velvet_shear'),
+  obsidian_caldera: buildOuterSecretPads('vulcan_caldera'),
+  aurora_fjord: buildOuterSecretPads('borealis_fjord'),
+  orrery_lab: buildOuterSecretPads('free_flight'),
+});
+
+/**
+ * Zero-GC application of outer_frontier secret crown pads with AABB early-out and
+ * minimum-curvature C1 piecewise-quadratic easing, keeping outerTerrain (47.6m radial rows)
+ * triangle sag < 1.0m on all 8 worlds while returning exact `targetY` on full-flatten plateaus.
+ */
+function applyOuterSecretCrownPads(biome: TerrainBiomeId, h: number, x: number, z: number): number {
+  const pads = POI_CROWN_PADS[biome];
+  let out = h;
+  for (let i = 0; i < pads.length; i++) {
+    const p = pads[i];
+    const dx = x - p.cx;
+    const dz = z - p.cz;
+    if (Math.abs(dx) > p.skirtR || Math.abs(dz) > p.skirtR) continue;
+    const r = Math.hypot(dx, dz);
+    if (r >= p.skirtR) continue;
+    if (r <= p.padR) {
+      out = p.flatten >= 1 ? p.targetY : lerp(out, p.targetY, p.flatten);
+      continue;
+    }
+    const t = (r - p.padR) / (p.skirtR - p.padR);
+    const k = p.inflection;
+    const mask = t < k ? 1 - (t * t) / k : ((1 - t) * (1 - t)) / (1 - k);
+    out = lerp(out, p.targetY, mask * p.flatten);
+  }
+  return out;
+}
 
 /** The outer grid can resolve broad hills and shelving coasts, but not the
  * narrow karst towers and spires of the central basin. Blend out those features
@@ -156,10 +262,13 @@ export class RegionTerrain extends TerrainField {
       shelf = diff < 60 ? minDryY + k * Math.log1p(Math.exp(diff / k)) : shelf;
     }
     const safeShelf = Number.isFinite(shelf) ? shelf : baseAltitude;
-    if (distance >= 2050) return applyPoiCrownPads(biome, safeShelf, x, z, true);
+    if (distance >= 2050) {
+      return applyOuterSecretCrownPads(biome, applyPoiCrownPads(biome, safeShelf, x, z, true), x, z);
+    }
     const innerH = super.heightAt(x, z);
     const out = lerp(Number.isFinite(innerH) ? innerH : baseAltitude, safeShelf, blend);
-    return applyPoiCrownPads(biome, Number.isFinite(out) ? out : baseAltitude, x, z, true);
+    const safeOut = Number.isFinite(out) ? out : baseAltitude;
+    return applyOuterSecretCrownPads(biome, applyPoiCrownPads(biome, safeOut, x, z, true), x, z);
   }
 }
 
