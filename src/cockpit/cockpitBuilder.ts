@@ -1757,7 +1757,13 @@ export interface ActiveCockpit {
   microRealism?: CockpitMicroRealismSystem;
   setMirrorTexture?(tex: THREE.Texture): void;
   setRadioRxActive?(active: boolean): void;
-  update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig): void;
+  update(
+    craft: AircraftState,
+    signals: SimSignals,
+    dt: number,
+    climate?: ClimateConfig,
+    moistureBurst?: number
+  ): void;
 }
 
 interface DynamicCockpitSubsystem {
@@ -7111,13 +7117,19 @@ function buildSolDrifterCockpit(
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
     },
-    update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
+    update(
+      craft: AircraftState,
+      signals: SimSignals,
+      dt: number,
+      climate?: ClimateConfig,
+      moistureBurst?: number
+    ) {
       crt.update(craft, signals.beatPhase, dt, signals, shared.peripherals.isRadioRxActive());
       focusCtrl.setFocus(signals.tutorialFocus ?? null, signals.simTime);
       shared.gravitometer.update(craft, signals);
       shared.masterWarningPanel.update(craft, signals, dt, climate);
       shared.lighting.update(craft, signals, dt, climate);
-      shared.canopyGlass.update(craft, signals, dt, climate);
+      shared.canopyGlass.update(craft, signals, dt, climate, moistureBurst);
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 
@@ -8220,13 +8232,19 @@ function buildVelvetSaucerCockpit(
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
     },
-    update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
+    update(
+      craft: AircraftState,
+      signals: SimSignals,
+      dt: number,
+      climate?: ClimateConfig,
+      moistureBurst?: number
+    ) {
       crt.update(craft, signals.beatPhase, dt, signals, shared.peripherals.isRadioRxActive());
       focusCtrl.setFocus(signals.tutorialFocus ?? null, signals.simTime);
       shared.gravitometer.update(craft, signals);
       shared.masterWarningPanel.update(craft, signals, dt, climate);
       shared.lighting.update(craft, signals, dt, climate);
-      shared.canopyGlass.update(craft, signals, dt, climate);
+      shared.canopyGlass.update(craft, signals, dt, climate, moistureBurst);
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 
@@ -9307,13 +9325,19 @@ function buildStardustCockpit(
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
     },
-    update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
+    update(
+      craft: AircraftState,
+      signals: SimSignals,
+      dt: number,
+      climate?: ClimateConfig,
+      moistureBurst?: number
+    ) {
       crt.update(craft, signals.beatPhase, dt, signals, shared.peripherals.isRadioRxActive());
       focusCtrl.setFocus(signals.tutorialFocus ?? null, signals.simTime);
       shared.gravitometer.update(craft, signals);
       shared.masterWarningPanel.update(craft, signals, dt, climate);
       shared.lighting.update(craft, signals, dt, climate);
-      shared.canopyGlass.update(craft, signals, dt, climate);
+      shared.canopyGlass.update(craft, signals, dt, climate, moistureBurst);
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 
@@ -10260,13 +10284,19 @@ function buildChronosDartCockpit(
     setRadioRxActive(active: boolean) {
       shared.peripherals.setRadioRxActive(active);
     },
-    update(craft: AircraftState, signals: SimSignals, dt: number, climate?: ClimateConfig) {
+    update(
+      craft: AircraftState,
+      signals: SimSignals,
+      dt: number,
+      climate?: ClimateConfig,
+      moistureBurst?: number
+    ) {
       crt.update(craft, signals.beatPhase, dt, signals, shared.peripherals.isRadioRxActive());
       focusCtrl.setFocus(signals.tutorialFocus ?? null, signals.simTime);
       shared.gravitometer.update(craft, signals);
       shared.masterWarningPanel.update(craft, signals, dt, climate);
       shared.lighting.update(craft, signals, dt, climate);
-      shared.canopyGlass.update(craft, signals, dt, climate);
+      shared.canopyGlass.update(craft, signals, dt, climate, moistureBurst);
       shared.peripherals.update(craft, signals, dt, climate);
       shared.exteriorWings.update(craft, signals, dt, climate);
 

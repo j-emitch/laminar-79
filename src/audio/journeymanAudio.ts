@@ -358,6 +358,11 @@ export interface JourneymanAudioTelemetry {
   scannerPan: number;
   scannerFreqHz: number;
   scannerPulseRateHz: number;
+  slideActive: boolean;
+  lastSlideSurface: SurfaceMaterialKind | null;
+  slideFreqHz: number;
+  slideGain: number;
+  slideTriggerCount: number;
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -521,6 +526,19 @@ export class JourneymanAudioEngine {
   private scannerPanner: StereoPannerNode | null = null;
   private scannerGain: GainNode | null = null;
 
+  // Persistent 9-surface on-foot slide scrape bed (zero-GC modulation via setSlideScrape)
+  private slideWhiteSource: AudioBufferSourceNode | null = null;
+  private slidePinkSource: AudioBufferSourceNode | null = null;
+  private slideBrownSource: AudioBufferSourceNode | null = null;
+  private slideCrackleSource: AudioBufferSourceNode | null = null;
+  private slideWhiteGain: GainNode | null = null;
+  private slidePinkGain: GainNode | null = null;
+  private slideBrownGain: GainNode | null = null;
+  private slideCrackleGain: GainNode | null = null;
+  private slideFilter: BiquadFilterNode | null = null;
+  private slideGain: GainNode | null = null;
+  private slideReverbTap: GainNode | null = null;
+
   // Deterministic phase / PRNG accumulators (primitive fields, zero GC)
   private lcgState = 0x51a7f3c9;
   private continuousTime = 0;
@@ -557,6 +575,11 @@ export class JourneymanAudioEngine {
     scannerPan: 0,
     scannerFreqHz: 440,
     scannerPulseRateHz: 0,
+    slideActive: false,
+    lastSlideSurface: null,
+    slideFreqHz: 1180,
+    slideGain: MIN_AUDIO_GAIN,
+    slideTriggerCount: 0,
   };
 
   constructor(ctx: AudioContext | null = null, options: JourneymanAudioOptions = {}) {
@@ -585,6 +608,12 @@ export class JourneymanAudioEngine {
     if (this.ctx && this.masterGain) {
       const target = this.muted ? MIN_AUDIO_GAIN : Math.max(MIN_AUDIO_GAIN, this.masterGainLevel);
       setParamTarget(this.masterGain.gain, target, this.now(), 0.025);
+    }
+    if (this.muted) {
+      this.telemetry.slideGain = MIN_AUDIO_GAIN;
+      if (this.ctx && this.slideGain) {
+        setParamTarget(this.slideGain.gain, MIN_AUDIO_GAIN, this.now(), 0.025);
+      }
     }
   }
 
@@ -774,6 +803,110 @@ export class JourneymanAudioEngine {
         0.18
       );
     }
+  }
+
+  /**
+   * Modulates the persistent zero-GC 9-surface on-foot slide scrape bed.
+   * Reuses the pre-generated noise buffers via 4 crossfaded looping buffer sources
+   * routed through a shared surface-tuned `BiquadFilterNode` (zero heap or node allocs).
+   */
+  public setSlideScrape(
+    active: boolean,
+    surfaceKind: SurfaceMaterialKind,
+    speedMs: number
+  ): void {
+    const recipe = getSurfaceFootstepRecipe(surfaceKind);
+    const speed = Math.max(0, finiteOr(speedMs, 0));
+    const speedNorm = clamp(speed / 14, 0, 1.4);
+    const isActive = Boolean(active) && speed > 0.35;
+    const freqHz = safeFreq(recipe.noiseFreqHz * (0.72 + speedNorm * 0.56));
+    const q = Math.max(0.45, recipe.noiseQ * 0.78);
+    const targetGain =
+      isActive && !this.muted
+        ? safeGain(recipe.noiseGain * 0.78 * clamp((speed - 0.35) / 10.5, 0.08, 1.0))
+        : MIN_AUDIO_GAIN;
+
+    this.telemetry.slideActive = isActive;
+    if (isActive) {
+      this.telemetry.lastSlideSurface = recipe.kind;
+      this.telemetry.slideFreqHz = freqHz;
+    }
+    this.telemetry.slideGain = targetGain;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed) return;
+
+    const now = this.now();
+    if (isActive && !this.muted) {
+      if (this.slideFilter) {
+        this.slideFilter.type = recipe.filterType;
+        setParamTarget(this.slideFilter.frequency, freqHz, now, 0.03);
+        setParamTarget(this.slideFilter.Q, q, now, 0.035);
+      }
+      if (this.slideReverbTap) {
+        setParamTarget(this.slideReverbTap.gain, clamp(recipe.reverbSendGain * 0.85, 0, 1), now, 0.04);
+      }
+      const activeKind = recipe.noiseBufferKind;
+      if (this.slideWhiteGain) {
+        setParamTarget(this.slideWhiteGain.gain, activeKind === 'white' ? 1.0 : MIN_AUDIO_GAIN, now, 0.02);
+      }
+      if (this.slidePinkGain) {
+        setParamTarget(this.slidePinkGain.gain, activeKind === 'pink' ? 1.0 : MIN_AUDIO_GAIN, now, 0.02);
+      }
+      if (this.slideBrownGain) {
+        setParamTarget(this.slideBrownGain.gain, activeKind === 'brown' ? 1.0 : MIN_AUDIO_GAIN, now, 0.02);
+      }
+      if (this.slideCrackleGain) {
+        setParamTarget(this.slideCrackleGain.gain, activeKind === 'crackle' ? 1.0 : MIN_AUDIO_GAIN, now, 0.02);
+      }
+      if (this.slideGain) {
+        setParamTarget(this.slideGain.gain, targetGain, now, 0.03);
+      }
+    } else if (this.slideGain) {
+      setParamTarget(this.slideGain.gain, MIN_AUDIO_GAIN, now, 0.045);
+    }
+  }
+
+  /**
+   * Triggers a one-shot surface-tinted slide scrape sweep across all 9 `SurfaceMaterialKind`
+   * values using existing noise buffers with clean `onended` node disposal.
+   */
+  public triggerSlideScrape(
+    surfaceKind: SurfaceMaterialKind,
+    speedMs: number,
+    durationSec = 0.24
+  ): void {
+    const recipe = getSurfaceFootstepRecipe(surfaceKind);
+    const speed = Math.max(0, finiteOr(speedMs, 0));
+    const speedNorm = clamp(speed / 14, 0.1, 1.4);
+    const dur = clamp(finiteOr(durationSec, 0.24), 0.06, 0.9);
+    const startFreq = safeFreq(recipe.noiseFreqHz * (1.08 + speedNorm * 0.28));
+    const endFreq = safeFreq(recipe.noiseFreqHz * (0.64 + speedNorm * 0.18));
+    const peak = safeGain(recipe.noiseGain * 0.85 * clamp(speedNorm, 0.2, 1.1));
+
+    this.telemetry.slideTriggerCount += 1;
+    this.telemetry.lastSlideSurface = recipe.kind;
+    this.telemetry.slideFreqHz = startFreq;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.dryBus ?? this.masterGain ?? ctx.destination;
+    this.playNoiseSweep(
+      ctx,
+      dest,
+      this.getBuffer(recipe.noiseBufferKind),
+      recipe.filterType,
+      startFreq,
+      endFreq,
+      Math.max(0.45, recipe.noiseQ * 0.78),
+      peak,
+      0.015,
+      dur,
+      now,
+      recipe.reverbSendGain * 0.85
+    );
   }
 
   /**
@@ -1541,6 +1674,45 @@ export class JourneymanAudioEngine {
     this.scannerOsc = this.startOsc(ctx, 'sine', 440, scannerFilter, now);
     this.scannerHarmonicOsc = this.startOsc(ctx, 'triangle', 660, harmonicGain, now);
 
+    // Continuous 7: Persistent 9-surface slide scrape bed (reuses pre-generated noise buffers, zero GC)
+    const slideFilter = ctx.createBiquadFilter();
+    slideFilter.type = 'bandpass';
+    slideFilter.frequency.value = 1180;
+    slideFilter.Q.value = 1.2;
+    const slideGain = ctx.createGain();
+    slideGain.gain.value = MIN_AUDIO_GAIN;
+    slideFilter.connect(slideGain);
+    slideGain.connect(dryBus);
+    const slideReverbTap = ctx.createGain();
+    slideReverbTap.gain.value = 0.22;
+    slideGain.connect(slideReverbTap);
+    slideReverbTap.connect(reverbSend);
+
+    const slideWhiteGain = ctx.createGain();
+    slideWhiteGain.gain.value = MIN_AUDIO_GAIN;
+    slideWhiteGain.connect(slideFilter);
+    const slidePinkGain = ctx.createGain();
+    slidePinkGain.gain.value = MIN_AUDIO_GAIN;
+    slidePinkGain.connect(slideFilter);
+    const slideBrownGain = ctx.createGain();
+    slideBrownGain.gain.value = MIN_AUDIO_GAIN;
+    slideBrownGain.connect(slideFilter);
+    const slideCrackleGain = ctx.createGain();
+    slideCrackleGain.gain.value = MIN_AUDIO_GAIN;
+    slideCrackleGain.connect(slideFilter);
+
+    this.slideFilter = slideFilter;
+    this.slideGain = slideGain;
+    this.slideReverbTap = slideReverbTap;
+    this.slideWhiteGain = slideWhiteGain;
+    this.slidePinkGain = slidePinkGain;
+    this.slideBrownGain = slideBrownGain;
+    this.slideCrackleGain = slideCrackleGain;
+    this.slideWhiteSource = this.startLoopBuffer(ctx, this.whiteBuf, slideWhiteGain, now);
+    this.slidePinkSource = this.startLoopBuffer(ctx, this.pinkBuf, slidePinkGain, now);
+    this.slideBrownSource = this.startLoopBuffer(ctx, this.brownBuf, slideBrownGain, now);
+    this.slideCrackleSource = this.startLoopBuffer(ctx, this.crackleBuf, slideCrackleGain, now);
+
     this.initialized = true;
     this.telemetry.ready = true;
   }
@@ -1555,6 +1727,10 @@ export class JourneymanAudioEngine {
     stopSafe(this.vhfStaticSource);
     stopSafe(this.scannerOsc);
     stopSafe(this.scannerHarmonicOsc);
+    stopSafe(this.slideWhiteSource);
+    stopSafe(this.slidePinkSource);
+    stopSafe(this.slideBrownSource);
+    stopSafe(this.slideCrackleSource);
 
     disconnectSafe(this.windSource);
     disconnectSafe(this.windFilter);
@@ -1579,6 +1755,17 @@ export class JourneymanAudioEngine {
     disconnectSafe(this.scannerFilter);
     disconnectSafe(this.scannerPanner);
     disconnectSafe(this.scannerGain);
+    disconnectSafe(this.slideWhiteSource);
+    disconnectSafe(this.slidePinkSource);
+    disconnectSafe(this.slideBrownSource);
+    disconnectSafe(this.slideCrackleSource);
+    disconnectSafe(this.slideWhiteGain);
+    disconnectSafe(this.slidePinkGain);
+    disconnectSafe(this.slideBrownGain);
+    disconnectSafe(this.slideCrackleGain);
+    disconnectSafe(this.slideFilter);
+    disconnectSafe(this.slideGain);
+    disconnectSafe(this.slideReverbTap);
     disconnectSafe(this.reverbSend);
     disconnectSafe(this.cavernConvolver);
     disconnectSafe(this.reverbWetGain);
@@ -1610,6 +1797,19 @@ export class JourneymanAudioEngine {
     this.scannerFilter = null;
     this.scannerPanner = null;
     this.scannerGain = null;
+    this.slideWhiteSource = null;
+    this.slidePinkSource = null;
+    this.slideBrownSource = null;
+    this.slideCrackleSource = null;
+    this.slideWhiteGain = null;
+    this.slidePinkGain = null;
+    this.slideBrownGain = null;
+    this.slideCrackleGain = null;
+    this.slideFilter = null;
+    this.slideGain = null;
+    this.slideReverbTap = null;
+    this.telemetry.slideActive = false;
+    this.telemetry.slideGain = MIN_AUDIO_GAIN;
     this.reverbSend = null;
     this.cavernConvolver = null;
     this.reverbWetGain = null;

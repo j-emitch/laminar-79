@@ -1,4 +1,11 @@
 import * as THREE from 'three';
+import {
+  CONTACT_AO_GLSL,
+  createContactAOUniforms,
+  updateContactOccluders,
+  type ContactAOUniforms,
+  type ContactOccludersInput,
+} from '../ambientOcclusion';
 import type { TerrainBiomeId } from '../../sim/terrain';
 import type {
   ParkourPieceKind,
@@ -15,7 +22,7 @@ export const PARKOUR_BLOOM_THRESHOLD = 0.94;
 /** Residual Runner's Vision cue intensity multiplier while Pure Flow (V) is active. */
 export const PARKOUR_PURE_FLOW_DIM_FACTOR = 0.16;
 /** Shared WebGL2 program cache key so all parkour archetypes compile as one program. */
-export const PARKOUR_PROGRAM_CACHE_KEY = 'parkour-diegetic-pbr-v1';
+export const PARKOUR_PROGRAM_CACHE_KEY = 'parkour-diegetic-pbr-v2';
 
 /** Canonical ordering of all 11 authored parkour archetypes. */
 export const PARKOUR_PIECE_KINDS: readonly ParkourPieceKind[] = [
@@ -58,7 +65,15 @@ export interface ParkourDiegeticCue {
   wetness: number;
 }
 
-export interface ParkourCueUniforms {
+export interface ParkourNearShadowUniforms {
+  uNearSunShadowMap: { value: THREE.Texture };
+  uNearSunShadowMatrix: { value: THREE.Matrix4 };
+  uHasNearSunShadow: { value: number };
+  uNearShadowRadius: { value: number };
+  uNearShadowCenter: { value: THREE.Vector3 };
+}
+
+export interface ParkourCueUniforms extends ContactAOUniforms, ParkourNearShadowUniforms {
   uPureFlowDim: { value: number };
   uParkourTime: { value: number };
 }
@@ -74,6 +89,10 @@ export interface BuildParkourMeshesOptions {
   receiveShadow?: boolean;
   /** Optional root group name (default 'parkour_course_meshes'). */
   name?: string;
+  /** Optional shared 4-slot contact-AO uniform bag from `worldRenderer.ts`. */
+  contactAOUniforms?: ContactAOUniforms;
+  /** Optional shared near-sun CSM shadow uniform bag (`±18m` cascade). */
+  nearShadowUniforms?: Partial<ParkourNearShadowUniforms>;
 }
 
 export interface ParkourMeshesHandle {
@@ -88,6 +107,14 @@ export interface ParkourMeshesHandle {
   readonly pureFlowEnabled: boolean;
   uniforms: ParkourCueUniforms;
   setPureFlow(enabled: boolean): void;
+  setContactOccluders(input: ContactOccludersInput): void;
+  setNearSunShadow(
+    shadowMap: THREE.Texture | null,
+    shadowMatrix: THREE.Matrix4,
+    enabled: boolean,
+    center?: { x: number; y: number; z: number } | null,
+    radiusM?: number
+  ): void;
   update(dtSec: number): void;
   getMeshForKind(kind: ParkourPieceKind): THREE.InstancedMesh | undefined;
   getDrawableCount(): number;
@@ -111,7 +138,7 @@ const ELEVATED_KINDS = new Set<ParkourPieceKind>([
 
 /**
  * Restrained base PBR properties per archetype.
- * All emissiveIntensity values stay strictly <= 0.42 (<= 0.45 cap, << 0.94 bloom).
+ * All emissiveIntensity values stay strictly <= 0.44 (<= 0.45 cap, << 0.94 bloom).
  */
 const ARCHETYPE_MATERIAL_SPECS: Record<ParkourPieceKind, ArchetypeMaterialSpec> = {
   wall: { baseColor: 0x858a90, roughness: 0.86, metalness: 0.04, emissiveIntensity: 0.34 },
@@ -122,8 +149,8 @@ const ARCHETYPE_MATERIAL_SPECS: Record<ParkourPieceKind, ArchetypeMaterialSpec> 
   hex_pillar: { baseColor: 0x4b4e52, roughness: 0.88, metalness: 0.08, emissiveIntensity: 0.36 },
   vine_anchor: { baseColor: 0x6b5842, roughness: 0.90, metalness: 0.02, emissiveIntensity: 0.36 },
   snow_cushion: { baseColor: 0x8fb8cc, roughness: 0.88, metalness: 0.0, emissiveIntensity: 0.36 },
-  thermal_vent: { baseColor: 0x423c3a, roughness: 0.91, metalness: 0.06, emissiveIntensity: 0.44 },
-  ice_wall: { baseColor: 0x66a9c2, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.40 },
+  thermal_vent: { baseColor: 0x353130, roughness: 0.92, metalness: 0.06, emissiveIntensity: 0.34 },
+  ice_wall: { baseColor: 0x5ca4bf, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.32 },
   chimney_pair: { baseColor: 0x787d82, roughness: 0.87, metalness: 0.05, emissiveIntensity: 0.34 },
 };
 
@@ -338,6 +365,21 @@ vec3 pkEvalTrimColor(
   body *= mix(0.91, 1.09, grain);
   body *= mix(1.0, 0.80, joint * 0.72);
 
+  // Crystalline ice micro-grain & frost veining independent of concreteWeight (prevents flat painted stripes).
+  float iceWeight = 1.0 - smoothstep(0.26, 0.34, baseRough);
+  if (iceWeight > 0.02) {
+    vec3 tw = pkTriplanarWeights(normalize(worldNormal + vec3(0.0, 1e-6, 0.0)));
+    float veinX = abs(pkFbm3(worldPos.zy * 2.1 + vec2(3.1, -1.7)) - 0.5);
+    float veinY = abs(pkFbm3(worldPos.xz * 2.1 + vec2(-2.4, 4.3)) - 0.5);
+    float veinZ = abs(pkFbm3(worldPos.xy * 2.1 + vec2(1.9, 2.8)) - 0.5);
+    float veinField = veinX * tw.x + veinY * tw.y + veinZ * tw.z;
+    float frostVein = 1.0 - smoothstep(0.02, 0.14, veinField);
+    float facetMicro = pkNoise2(worldPos.xy * 7.5 + worldPos.zy * 4.3);
+    vec3 deepGlacier = body * vec3(0.68, 0.88, 1.04);
+    vec3 frostTint = vec3(0.76, 0.91, 0.97);
+    body = mix(body, mix(deepGlacier, frostTint, frostVein * 0.72 + facetMicro * 0.22), iceWeight * 0.68);
+  }
+
   // Organic weathered edge bevel wear along slab/pier arrises (modulated by world-space noise).
   vec3 lp = abs(localPos);
   float ex = max(0.0, 0.5 - lp.x);
@@ -376,6 +418,11 @@ float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask, vec3 worldP
   float wetness = clamp(cueState.z, 0.0, 1.0);
   vec2 detail = pkEvalConcreteDetail(worldPos, worldNormal, baseRough);
   float r = baseRough + (detail.x - 0.5) * 0.14 + detail.y * 0.08;
+  float iceWeight = 1.0 - smoothstep(0.26, 0.34, baseRough);
+  if (iceWeight > 0.02) {
+    float frostMicro = pkFbm3(worldPos.xz * 2.6 + worldPos.xy * 1.7);
+    r += (smoothstep(0.48, 0.82, frostMicro) * 0.24) * iceWeight;
+  }
   r = mix(r, max(0.18, r * 0.48), wetness * 0.72);
   if (cueMask > 0.05) {
     if (styleCode < 0.5) {
@@ -411,6 +458,53 @@ vec3 pkEvalCueEmissive(vec3 baseEmissive, vec3 cueTint, vec4 cueState, float cue
   // Single Pure Flow dim multiply via uPureFlowDim (material.emissiveIntensity stays fixed <= 0.45).
   float weight = clamp(mask * strength * flowDim * stylePulse, 0.0, 1.0);
   return baseEmissive * cueTint * weight;
+}
+`;
+
+/**
+ * Contact-AO (`uContactOccluders[4]`, `uContactFade[4]`) + optional ±18m near-sun CSM shadow
+ * blend chunk matching `environmentBuilders.ts` uniform names (`zero` dead uniforms).
+ */
+export const PARKOUR_NEAR_SHADOW_AND_AO_PARS = /* glsl */ `
+${CONTACT_AO_GLSL}
+uniform sampler2D uNearSunShadowMap;
+uniform mat4 uNearSunShadowMatrix;
+uniform float uHasNearSunShadow;
+uniform float uNearShadowRadius;
+uniform vec3 uNearShadowCenter;
+
+const vec4 PK_SHADOW_UNPACK = vec4(
+  1.0 / (256.0 * 256.0 * 256.0),
+  1.0 / (256.0 * 256.0),
+  1.0 / 256.0,
+  1.0
+);
+
+float pkEvalNearSunShadow(vec3 worldPos, vec3 worldNormal) {
+  if (uHasNearSunShadow < 0.5) return 1.0;
+  float rad = max(uNearShadowRadius, 4.0);
+  float distXZ = length(worldPos.xz - uNearShadowCenter.xz);
+  if (distXZ >= rad) return 1.0;
+  float edgeFade = 1.0 - smoothstep(rad * 0.78, rad, distXZ);
+  vec3 offsetPos = worldPos + worldNormal * 0.045;
+  vec4 sc = uNearSunShadowMatrix * vec4(offsetPos, 1.0);
+  vec3 proj = sc.xyz / max(sc.w, 0.0001);
+  vec2 ndc = proj.xy * 2.0 - 1.0;
+  float maxEdge = max(max(abs(ndc.x), abs(ndc.y)), abs(proj.z * 2.0 - 1.0));
+  if (maxEdge >= 0.99) return 1.0;
+  float boxFade = 1.0 - smoothstep(0.84, 0.99, maxEdge);
+  float bias = 0.0012;
+  float d0 = dot(texture2D(uNearSunShadowMap, proj.xy), PK_SHADOW_UNPACK);
+  float d1 = dot(texture2D(uNearSunShadowMap, proj.xy + vec2(0.0011, 0.0)), PK_SHADOW_UNPACK);
+  float d2 = dot(texture2D(uNearSunShadowMap, proj.xy + vec2(-0.0011, 0.0011)), PK_SHADOW_UNPACK);
+  float d3 = dot(texture2D(uNearSunShadowMap, proj.xy + vec2(0.0, -0.0011)), PK_SHADOW_UNPACK);
+  float lit = (
+    step(proj.z - bias, d0) +
+    step(proj.z - bias, d1) +
+    step(proj.z - bias, d2) +
+    step(proj.z - bias, d3)
+  ) * 0.25;
+  return mix(1.0, lit, edgeFade * boxFade);
 }
 `;
 
@@ -613,7 +707,13 @@ export function resolveDiegeticCue(
       break;
   }
 
-  _tmpColorA.set(piece.kind === 'snow_cushion' ? '#18a8d1' : palette.cueHex);
+  _tmpColorA.set(
+    piece.kind === 'snow_cushion'
+      ? '#18a8d1'
+      : piece.kind === 'ice_wall'
+        ? '#1eb9d9'
+        : palette.cueHex
+  );
   if (typeof piece.cueColorHex === 'string' && piece.cueColorHex.length >= 4) {
     try {
       _tmpColorB.set(piece.cueColorHex);
@@ -660,16 +760,26 @@ function applyParkourShaderPatch(
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPureFlowDim = sharedUniforms.uPureFlowDim;
     shader.uniforms.uParkourTime = sharedUniforms.uParkourTime;
+    shader.uniforms.uContactOccluders = sharedUniforms.uContactOccluders;
+    shader.uniforms.uContactFade = sharedUniforms.uContactFade;
+    shader.uniforms.uNearSunShadowMap = sharedUniforms.uNearSunShadowMap;
+    shader.uniforms.uNearSunShadowMatrix = sharedUniforms.uNearSunShadowMatrix;
+    shader.uniforms.uHasNearSunShadow = sharedUniforms.uHasNearSunShadow;
+    shader.uniforms.uNearShadowRadius = sharedUniforms.uNearShadowRadius;
+    shader.uniforms.uNearShadowCenter = sharedUniforms.uNearShadowCenter;
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${PARKOUR_CUE_VERTEX_PARS}`)
       .replace('#include <color_vertex>', `#include <color_vertex>\n${PARKOUR_CUE_VERTEX_BODY}`);
 
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\n${PARKOUR_CUE_FRAGMENT_PARS}`)
+      .replace(
+        '#include <common>',
+        `#include <common>\n${PARKOUR_CUE_FRAGMENT_PARS}\n${PARKOUR_NEAR_SHADOW_AND_AO_PARS}`,
+      )
       .replace(
         '#include <color_fragment>',
-        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos, vPkWorldPos, vPkWorldNormal, vPkGroundOffsetM, roughness);`,
+        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos, vPkWorldPos, vPkWorldNormal, vPkGroundOffsetM, roughness);\ndiffuseColor.rgb *= mix(0.42, 1.0, aoEvalContactOccluders(vPkWorldPos, vPkWorldNormal));`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -678,6 +788,10 @@ function applyParkourShaderPatch(
       .replace(
         '#include <emissivemap_fragment>',
         /* glsl */ `#include <emissivemap_fragment>\ntotalEmissiveRadiance = pkEvalCueEmissive(totalEmissiveRadiance, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos);`,
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        /* glsl */ `outgoingLight *= mix(0.36, 1.0, pkEvalNearSunShadow(vPkWorldPos, vPkWorldNormal));\n#include <opaque_fragment>`,
       );
   };
   mat.needsUpdate = true;
@@ -1003,16 +1117,16 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
       break;
     }
     case 'thermal_vent': {
-      // Octagonal volcanic cone with glowing recessed caldera rim & exact +0.5 flat lip
+      // Octagonal dark basalt volcanic cone with subtle recessed ember throat & exact +0.5 flat lip
       const outerBot = makeOctRing(0.5, 0.5);
       const outerMid = makeOctRing(0.46, 0.46);
       const outerTop = makeOctRing(0.40, 0.40);
-      const innerTop = makeOctRing(0.26, 0.26);
-      const innerBot = makeOctRing(0.18, 0.18);
+      const innerTop = makeOctRing(0.24, 0.24);
+      const innerBot = makeOctRing(0.15, 0.15);
 
       b.ringBand(outerBot, -0.5, outerMid, 0.28, 0.0);
-      b.ringBand(outerMid, 0.28, outerTop, 0.5, 0.86);
-      // Flat rim ring between outerTop and innerTop at exact y = +0.5
+      b.ringBand(outerMid, 0.28, outerTop, 0.5, 0.12);
+      // Flat basalt rim ring between outerTop and innerTop at exact y = +0.5 (low cue prevents orange pancake!)
       const n = outerTop.length;
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
@@ -1021,22 +1135,22 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
           [outerTop[j][0], 0.5, outerTop[j][1]],
           [innerTop[j][0], 0.5, innerTop[j][1]],
           [innerTop[i][0], 0.5, innerTop[i][1]],
-          0.95,
+          0.22,
           [0, 1, 0],
         );
-        // Inner glowing throat sloping down toward caldera core
+        // Recessed inner throat sloping down toward subtle glowing caldera core
         const midX = (innerTop[i][0] + innerTop[j][0]) * 0.5;
         const midZ = (innerTop[i][1] + innerTop[j][1]) * 0.5;
         b.quad(
           [innerTop[i][0], 0.5, innerTop[i][1]],
           [innerTop[j][0], 0.5, innerTop[j][1]],
-          [innerBot[j][0], 0.28, innerBot[j][1]],
-          [innerBot[i][0], 0.28, innerBot[i][1]],
-          1.0,
+          [innerBot[j][0], 0.20, innerBot[j][1]],
+          [innerBot[i][0], 0.20, innerBot[i][1]],
+          0.32,
           [-midX, 0.4, -midZ],
         );
       }
-      b.capRing(innerBot, 0.28, true, 1.0);
+      b.capRing(innerBot, 0.20, true, 0.35);
       b.capRing(outerBot, -0.5, false, 0.0);
       break;
     }
@@ -1366,9 +1480,28 @@ export function buildParkourMeshes(
   const group = new THREE.Group();
   group.name = options.name ?? 'parkour_course_meshes';
 
+  let ownDummyShadowTex: THREE.DataTexture | null = null;
+  const getLocalDummyShadowMap = (): THREE.Texture => {
+    if (!ownDummyShadowTex) {
+      const data = new Uint8Array([255, 255, 255, 255]);
+      ownDummyShadowTex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+      ownDummyShadowTex.needsUpdate = true;
+    }
+    return ownDummyShadowTex;
+  };
+  const resolvedContactAO = options.contactAOUniforms ?? createContactAOUniforms();
+  const nearCfg = options.nearShadowUniforms;
+
   const sharedUniforms: ParkourCueUniforms = {
     uPureFlowDim: { value: initialPureFlow ? PARKOUR_PURE_FLOW_DIM_FACTOR : 1.0 },
     uParkourTime: { value: 0 },
+    uContactOccluders: resolvedContactAO.uContactOccluders,
+    uContactFade: resolvedContactAO.uContactFade,
+    uNearSunShadowMap: nearCfg?.uNearSunShadowMap ?? { value: getLocalDummyShadowMap() },
+    uNearSunShadowMatrix: nearCfg?.uNearSunShadowMatrix ?? { value: new THREE.Matrix4() },
+    uHasNearSunShadow: nearCfg?.uHasNearSunShadow ?? { value: 0.0 },
+    uNearShadowRadius: nearCfg?.uNearShadowRadius ?? { value: 18.0 },
+    uNearShadowCenter: nearCfg?.uNearShadowCenter ?? { value: new THREE.Vector3() },
   };
 
   // Group pieces cleanly by ParkourPieceKind in canonical order.
@@ -1802,6 +1935,30 @@ export function buildParkourMeshes(
       sharedUniforms.uPureFlowDim.value = pureFlowEnabled ? PARKOUR_PURE_FLOW_DIM_FACTOR : 1.0;
     },
 
+    setContactOccluders(input: ContactOccludersInput): void {
+      if (disposed) return;
+      updateContactOccluders(sharedUniforms, input);
+    },
+
+    setNearSunShadow(
+      shadowMap: THREE.Texture | null,
+      shadowMatrix: THREE.Matrix4,
+      enabled: boolean,
+      center?: { x: number; y: number; z: number } | null,
+      radiusM?: number
+    ): void {
+      if (disposed) return;
+      sharedUniforms.uNearSunShadowMap.value = shadowMap ?? getLocalDummyShadowMap();
+      sharedUniforms.uNearSunShadowMatrix.value.copy(shadowMatrix);
+      sharedUniforms.uHasNearSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
+      if (center && Number.isFinite(center.x) && Number.isFinite(center.y) && Number.isFinite(center.z)) {
+        sharedUniforms.uNearShadowCenter.value.set(center.x, center.y, center.z);
+      }
+      if (typeof radiusM === 'number' && Number.isFinite(radiusM) && radiusM > 0) {
+        sharedUniforms.uNearShadowRadius.value = radiusM;
+      }
+    },
+
     update(dtSec: number): void {
       if (disposed) return;
       if (!Number.isFinite(dtSec) || dtSec <= 0) return;
@@ -1841,6 +1998,10 @@ export function buildParkourMeshes(
       ownedMeshes.length = 0;
       ownedMaterials.length = 0;
       vineRopeEntries.length = 0;
+      if (ownDummyShadowTex) {
+        ownDummyShadowTex.dispose();
+        ownDummyShadowTex = null;
+      }
       skirtMesh = null;
       vineRopeMesh = null;
       vineArchMesh = null;

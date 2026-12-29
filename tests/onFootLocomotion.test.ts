@@ -964,3 +964,128 @@ describe('onFootLocomotion — GR1 R2-FIX-A regressions', () => {
     }
   });
 });
+
+describe('onFootLocomotion — R4 stance reach sync & terrain mesh parity', () => {
+  it('keeps locked stance foot targets pinned (slide < 0.015m) and within Pilot3D lowered-pelvis leg reach across Pelagia/Aurelia/Sahara', () => {
+    const legMaxReach = 0.815; // thigh (0.425) + shin (0.390)
+    const loweredDy = 0.6;
+    const maxHorizAtLowered = Math.sqrt(legMaxReach * legMaxReach - loweredDy * loweredDy);
+    const hipHalfW = 0.102;
+    const probe = makeProbe({ kind: 'rock', friction: 0.7, groundHeight: 0, waterHeight: -10 });
+
+    const cases = [
+      { label: 'pelagia', g: GRAVITY_TIERS.pelagia },
+      { label: 'aurelia', g: GRAVITY_TIERS.aurelia },
+      { label: 'sahara', g: GRAVITY_TIERS.sahara },
+    ] as const;
+
+    const gaits = ['walk', 'crouch', 'jog', 'sprint'] as const;
+    for (const { label, g } of cases) {
+      for (const gait of gaits) {
+        const state = createEmptyOnFootState();
+        const aux = createOnFootLocomotionAux();
+        const input = createEmptyOnFootControl();
+        if (gait === 'walk') {
+          input.moveZ = 0.5;
+          state.vel.z = -2.2;
+        } else {
+          input.forward = true;
+          input.sprint = gait === 'sprint';
+          input.crouchOrSlide = gait === 'crouch';
+        }
+
+        let maxHipOff = 0;
+        let maxTickTargetDrift = 0;
+        let maxSoleGap = 0;
+        let prevLockL = false;
+        let prevLx = 0;
+        let prevLz = 0;
+        let lockedTicks = 0;
+        let anchorLx = 0;
+        let anchorLz = 0;
+
+        for (let i = 0; i < 600; i++) {
+          if (gait === 'walk') {
+            // Hold steady true walking velocity (~2.2 m/s) to exercise duty = 0.62
+            state.vel.z = -2.2;
+          }
+          stepOnFootLocomotion(state, aux, input, probe, g, DT);
+          if (i < 300) continue;
+          const lLocked = state.footLockL > 0.5;
+          if (lLocked) {
+            lockedTicks++;
+            if (!prevLockL) {
+              anchorLx = state.footContactL.x;
+              anchorLz = state.footContactL.z;
+            } else {
+              const drift = Math.hypot(state.footContactL.x - prevLx, state.footContactL.z - prevLz);
+              if (drift > maxTickTargetDrift) maxTickTargetDrift = drift;
+            }
+            const hipOff = Math.hypot(anchorLx - (state.pos.x - hipHalfW), anchorLz - state.pos.z);
+            if (hipOff > maxHipOff) maxHipOff = hipOff;
+            if (hipOff > maxHorizAtLowered) {
+              const gap = Math.hypot(hipOff, loweredDy) - legMaxReach;
+              if (gap > maxSoleGap) maxSoleGap = gap;
+            }
+            prevLx = state.footContactL.x;
+            prevLz = state.footContactL.z;
+          }
+          prevLockL = lLocked;
+        }
+
+        expect(lockedTicks, `${label}/${gait} lockedTicks`).toBeGreaterThan(20);
+        expect(maxHipOff, `${label}/${gait} hipOff`).toBeLessThanOrEqual(0.92 * 0.6);
+        expect(maxHipOff, `${label}/${gait} loweredReach`).toBeLessThanOrEqual(0.92 * maxHorizAtLowered + 1e-3);
+        expect(maxTickTargetDrift, `${label}/${gait} targetDrift`).toBeLessThan(0.015);
+        expect(maxSoleGap, `${label}/${gait} soleGap`).toBeLessThanOrEqual(0.04);
+      }
+    }
+  });
+
+  it('keeps inner-grid mesh chords within <= 0.35m of heightAt() across all inner_mid secrets and approach corridors', async () => {
+    const { TerrainField, getTerrainPreset } = await import('../src/sim/terrain');
+    const { sampleRenderedInnerGridHeight } = await import('../src/sim/surface/surfacePhysicsData');
+    const { SECRET_SITES } = await import('../src/sim/discoveryAtlas');
+    const { SECRET_APPROACH_DEFS_A } = await import('../src/sim/surface/parkourCoursesA');
+    const { SECRET_APPROACH_DEFS_B } = await import('../src/sim/surface/parkourCoursesB');
+
+    const worldToBiome = {
+      calibration: 'aurelia_mesa',
+      twin_mirrors: 'saturnia_spires',
+      roche_slingshot: 'orion_ridge',
+      grand_harmonic: 'hyperion_trench',
+      velvet_shear: 'calypso_canyon',
+      vulcan_caldera: 'obsidian_caldera',
+      borealis_fjord: 'aurora_fjord',
+      free_flight: 'orrery_lab',
+    } as const;
+    const allApproaches = { ...SECRET_APPROACH_DEFS_A, ...SECRET_APPROACH_DEFS_B };
+
+    for (const [worldId, biome] of Object.entries(worldToBiome) as [
+      keyof typeof worldToBiome,
+      (typeof worldToBiome)[keyof typeof worldToBiome],
+    ][]) {
+      const terrain = new TerrainField(getTerrainPreset(biome));
+      for (const secret of SECRET_SITES.filter((s) => s.worldId === worldId && s.band === 'inner_mid')) {
+        const exactY = terrain.heightAt(secret.pos.x, secret.pos.z);
+        const meshY = sampleRenderedInnerGridHeight(terrain, secret.pos.x, secret.pos.z);
+        expect(Math.abs(meshY - exactY), `${secret.id} chord delta`).toBeLessThanOrEqual(0.35);
+      }
+      for (const piece of allApproaches[worldId] ?? []) {
+        const exactY = terrain.heightAt(piece.x, piece.z);
+        const meshY = sampleRenderedInnerGridHeight(terrain, piece.x, piece.z);
+        expect(Math.abs(meshY - exactY), `${piece.id} chord delta`).toBeLessThanOrEqual(0.35);
+      }
+      if (worldId === 'calibration') {
+        const exactY = terrain.heightAt(-713.5, -1020);
+        const meshY = sampleRenderedInnerGridHeight(terrain, -713.5, -1020);
+        expect(Math.abs(meshY - exactY), 'shot15 (-713.5, -1020) chord delta').toBeLessThanOrEqual(0.05);
+      }
+    }
+
+    // Outside inner grid span falls back cleanly to analytic heightAt()
+    const aurelia = new TerrainField(getTerrainPreset('aurelia_mesa'));
+    expect(sampleRenderedInnerGridHeight(aurelia, 3000, -3000)).toBe(aurelia.heightAt(3000, -3000));
+  });
+});
+

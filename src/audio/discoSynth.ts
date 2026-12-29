@@ -1533,6 +1533,30 @@ export class DiscoSynthAudio {
     this.journeyman.triggerVhfCarrierPop(intensity);
   }
 
+  /**
+   * Continuous zero-GC 9-surface on-foot slide scrape bed modulation.
+   * Forwards directly to `JourneymanAudioEngine.setSlideScrape`.
+   */
+  public setSlideScrape(
+    active: boolean,
+    surfaceKind: SurfaceMaterialKind,
+    speedMs: number
+  ): void {
+    this.journeyman.setSlideScrape(active, surfaceKind, speedMs);
+  }
+
+  /**
+   * One-shot surface-tinted slide scrape transient with automatic `onended` disposal.
+   * Forwards directly to `JourneymanAudioEngine.triggerSlideScrape`.
+   */
+  public triggerSlideScrape(
+    surfaceKind: SurfaceMaterialKind,
+    speedMs: number,
+    durationSec = 0.24
+  ): void {
+    this.journeyman.triggerSlideScrape(surfaceKind, speedMs, durationSec);
+  }
+
   public getJourneymanAudioTelemetry(): Readonly<JourneymanAudioTelemetry> {
     return this.journeyman.getTelemetry();
   }
@@ -1557,8 +1581,13 @@ export class DiscoSynthAudio {
 
   /**
    * Update only binaural world ambience beds (wind, waterfalls, caldera rumble,
-   * volcanic magma, aurora shimmer, biome bed) panned to live 1P `totalHeadYawRad`.
+   * volcanic magma, aurora shimmer, biome bed) rotated by `safeHeadYaw`.
    * Safe to call in `on_foot`, `hoverboard`, and `windsurf` modes while cabin audio is muted.
+   *
+   * Reference-frame contract (prevents 2× yaw double-rotation):
+   * `volcanoPan`/`volcanoForward` and `waterfallPan`/`waterfallForward` MUST match `totalHeadYawRad`:
+   * - Either pass facing-basis `(dot(d, right), dot(d, forward))` with `totalHeadYawRad = 0` & `headLookYaw = 0`,
+   * - OR pass world-basis `(dx/dist, -dz/dist)` with `totalHeadYawRad = yawRad` (recommended so aurora/wind/biome also rotate).
    */
   public updateWorldAmbience(
     signals: SimSignals & Partial<FlightAcousticsContext>,

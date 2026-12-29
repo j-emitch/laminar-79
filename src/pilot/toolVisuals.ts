@@ -18,7 +18,8 @@ export interface JourneymanToolVisuals {
     scanPulse: number,
     grappleLatched: boolean,
     repairProgress: number,
-    worldAnchorPos?: ToolVec3Like | null
+    worldAnchorPos?: ToolVec3Like | null,
+    scannerPulseRadiusM?: number
   ): void;
   setTierAccent(hex: number): void;
   dispose(): void;
@@ -817,6 +818,80 @@ export function createJourneymanToolVisuals(
   const packedTrim = packToolSlices(trimGeos, true);
   const packedIndicator = packToolSlices(indicatorGeos, false);
 
+  // Build 1-dc zero-GC VFX buffer packing scanner pulse wave ring + repair weld-spark/arc burst.
+  const buildScannerPulseVfx = (): THREE.BufferGeometry => {
+    const sub = new THREE.Group();
+    const ringMat = new THREE.MeshBasicMaterial();
+    const ring = new THREE.TorusGeometry(0.24, 0.011, 6, 24);
+    sub.add(new THREE.Mesh(ring, ringMat));
+    tempGeos.add(ring);
+    const innerRing = new THREE.TorusGeometry(0.14, 0.006, 5, 18);
+    innerRing.translate(0, 0, -0.06);
+    sub.add(new THREE.Mesh(innerRing, ringMat));
+    tempGeos.add(innerRing);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * TWO_PI;
+      const tick = new THREE.BoxGeometry(0.012, 0.06, 0.012);
+      tick.rotateZ(a);
+      tick.translate(Math.sin(a) * 0.24, Math.cos(a) * 0.24, -0.02);
+      sub.add(new THREE.Mesh(tick, ringMat));
+      tempGeos.add(tick);
+    }
+    batchStaticSubtree(sub, { preserveVertexColors: false, disposableGeometries: tempGeos });
+    const merged = findBatchedGeometryForMaterial(sub, ringMat)!;
+    ringMat.dispose();
+    return merged;
+  };
+
+  const buildRepairSparkVfx = (): THREE.BufferGeometry => {
+    const sub = new THREE.Group();
+    const sparkMat = new THREE.MeshBasicMaterial();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * TWO_PI + 0.35;
+      const elev = (i % 2 === 0 ? 1 : -1) * 0.35;
+      const shard = new THREE.OctahedronGeometry(0.016 + (i % 3) * 0.005, 0);
+      shard.scale(0.65, 2.2, 0.65);
+      shard.rotateZ(a + Math.PI * 0.5);
+      shard.translate(Math.cos(a) * 0.065, Math.sin(a) * 0.065 + elev * 0.03, -0.035 - (i % 2) * 0.04);
+      sub.add(new THREE.Mesh(shard, sparkMat));
+      tempGeos.add(shard);
+    }
+    for (let i = 0; i < 3; i++) {
+      const arc = new THREE.BoxGeometry(0.008, 0.095, 0.008);
+      arc.rotateZ((i - 1) * 0.72);
+      arc.rotateX(0.32 * (i % 2 === 0 ? 1 : -1));
+      arc.translate(0, 0, -0.025);
+      sub.add(new THREE.Mesh(arc, sparkMat));
+      tempGeos.add(arc);
+    }
+    batchStaticSubtree(sub, { preserveVertexColors: false, disposableGeometries: tempGeos });
+    const merged = findBatchedGeometryForMaterial(sub, sparkMat)!;
+    sparkMat.dispose();
+    return merged;
+  };
+
+  const vfxGeos: Record<ActiveToolKind, THREE.BufferGeometry | null> = {
+    scanner: buildScannerPulseVfx(),
+    rangefinder: null,
+    grapple: null,
+    repair: buildRepairSparkVfx(),
+  };
+  const packedVfx = packToolSlices(vfxGeos, false);
+  const vfxRanges = packedVfx.ranges;
+  const vfxMat = new THREE.MeshStandardMaterial({
+    color: SCAN_CYAN_HEX,
+    emissive: SCAN_CYAN_HEX,
+    emissiveIntensity: 0.38,
+    metalness: 0.1,
+    roughness: Math.max(MIN_ROUGHNESS, 0.42),
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: true,
+  });
+  ownedMaterials.push(vfxMat);
+
   // Dispose every build-time geometry once packed (zero leak)
   for (const geo of tempGeos) {
     geo.dispose();
@@ -839,10 +914,11 @@ export function createJourneymanToolVisuals(
     packedChassis.geometry,
     packedTrim.geometry,
     packedIndicator.geometry,
-    grappleLineGeo
+    grappleLineGeo,
+    packedVfx.geometry
   );
 
-  // Exactly 4 drawables total (<= 4 hard budget)
+  // 5 drawables total (4 base + 1 packed VFX mesh for scanner wave ring & repair weld sparks)
   const chassisMesh = new THREE.Mesh(packedChassis.geometry, chassisMat);
   chassisMesh.name = 'tool_chassis';
   chassisMesh.castShadow = true;
@@ -864,13 +940,20 @@ export function createJourneymanToolVisuals(
   grappleLineMesh.receiveShadow = false;
   grappleLineMesh.frustumCulled = false;
 
-  group.add(chassisMesh, trimMesh, indicatorMesh, grappleLineMesh);
+  const vfxMesh = new THREE.Mesh(packedVfx.geometry, vfxMat);
+  vfxMesh.name = 'tool_vfx';
+  vfxMesh.castShadow = false;
+  vfxMesh.receiveShadow = false;
+  vfxMesh.frustumCulled = false;
+
+  group.add(chassisMesh, trimMesh, indicatorMesh, grappleLineMesh, vfxMesh);
 
   // Initialize hidden state ('none')
   chassisMesh.visible = false;
   trimMesh.visible = false;
   indicatorMesh.visible = false;
   grappleLineMesh.visible = false;
+  vfxMesh.visible = false;
   group.visible = false;
 
   // Pre-allocated zero-GC scratch math for update()
@@ -894,6 +977,9 @@ export function createJourneymanToolVisuals(
     chassisMesh.rotation.set(0, 0, 0);
     trimMesh.rotation.set(0, 0, 0);
     indicatorMesh.rotation.set(0, 0, 0);
+    vfxMesh.position.set(0, 0, 0);
+    vfxMesh.rotation.set(0, 0, 0);
+    vfxMesh.scale.set(1, 1, 1);
   }
 
   function setTierAccent(hex: number): void {
@@ -911,13 +997,18 @@ export function createJourneymanToolVisuals(
     scanPulse: number,
     grappleLatched: boolean,
     repairProgress: number,
-    worldAnchorPos?: ToolVec3Like | null
+    worldAnchorPos?: ToolVec3Like | null,
+    scannerPulseRadiusM?: number
   ): void {
     if (disposed) return;
 
     const safeTime = sanitizeFinite(simTime, 0);
     const pulse = clamp(sanitizeFinite(scanPulse, 0), 0, 1);
     const progress = clamp(sanitizeFinite(repairProgress, 0), 0, 1);
+    const safePulseRadius =
+      typeof scannerPulseRadiusM === 'number' && Number.isFinite(scannerPulseRadiusM) && scannerPulseRadiusM > 0
+        ? scannerPulseRadiusM
+        : -1;
 
     if (toolKind === 'none') {
       group.visible = false;
@@ -926,6 +1017,8 @@ export function createJourneymanToolVisuals(
       indicatorMesh.visible = false;
       grappleLineMesh.visible = false;
       grappleLineMesh.scale.set(1, 1, 1);
+      vfxMesh.visible = false;
+      vfxMesh.scale.set(1, 1, 1);
       lastToolKind = 'none';
       return;
     }
@@ -951,6 +1044,7 @@ export function createJourneymanToolVisuals(
     let rotZ = 0;
     let emissiveLevel = 0.24;
     tmpColor.copy(accentColor);
+    let showVfx = false;
 
     if (toolKind === 'scanner') {
       const idleWave = 0.5 + 0.5 * Math.sin(safeTime * 2.8);
@@ -958,6 +1052,21 @@ export function createJourneymanToolVisuals(
       tmpColor.lerp(scanCyanColor, pulse * 0.45);
       emissiveLevel = 0.2 + idleWave * 0.1 + pulse * (0.2 + sweepWave * 0.05);
       rotZ = pulse * 0.032 * Math.sin(safeTime * 7.2);
+
+      // Expanding 3D scanner pulse wave ring driven by scannerPulseRadiusM or scanPulse alpha
+      if (pulse > 0.02 && vfxRanges.scanner.count > 0) {
+        showVfx = true;
+        applyDrawRange(vfxMesh, vfxRanges.scanner);
+        const expandNorm = safePulseRadius > 0 ? clamp(safePulseRadius / 45.0, 0.08, 1.0) : 1.0 - pulse;
+        const ringScale = 0.85 + expandNorm * 4.6;
+        vfxMesh.position.set(0, 0.05, -0.25 - expandNorm * 2.1);
+        vfxMesh.rotation.set(0, 0, safeTime * 2.2);
+        vfxMesh.scale.set(ringScale, ringScale, 1.0);
+        vfxMat.color.copy(scanCyanColor);
+        vfxMat.emissive.copy(scanCyanColor);
+        vfxMat.emissiveIntensity = clamp(0.18 + pulse * 0.34, 0, MAX_EMISSIVE);
+        vfxMat.opacity = clamp(pulse * 0.78, 0.04, 0.78);
+      }
     } else if (toolKind === 'rangefinder') {
       const glint = 0.5 + 0.5 * Math.sin(safeTime * 3.1);
       emissiveLevel = 0.28 + glint * 0.12;
@@ -978,9 +1087,28 @@ export function createJourneymanToolVisuals(
         emissiveLevel = 0.34 + progress * 0.15 + flicker * 0.06;
         offX = 0.0016 * Math.sin(safeTime * 43.0);
         offY = 0.0014 * Math.cos(safeTime * 51.0);
+
+        // Zero-GC flickering repair weld-spark / electric arc burst at torch nozzle
+        if (vfxRanges.repair.count > 0) {
+          showVfx = true;
+          applyDrawRange(vfxMesh, vfxRanges.repair);
+          const burst = 0.65 + 0.95 * (0.5 + 0.5 * Math.sin(safeTime * 47.0));
+          vfxMesh.position.set(offX * 2.0, 0.05 + offY * 2.0, -0.255);
+          vfxMesh.rotation.set(Math.sin(safeTime * 29.0) * 0.5, Math.cos(safeTime * 31.0) * 0.4, safeTime * 17.0);
+          vfxMesh.scale.set(burst, burst, 0.8 + flicker * 0.6);
+          vfxMat.color.copy(arcAmberColor);
+          vfxMat.emissive.copy(arcAmberColor);
+          vfxMat.emissiveIntensity = clamp(0.32 + flicker * 0.22, 0, MAX_EMISSIVE);
+          vfxMat.opacity = clamp(0.48 + flicker * 0.34, 0.2, 0.82);
+        }
       } else {
         emissiveLevel = 0.18 + progress * 0.3;
       }
+    }
+
+    if (!showVfx) {
+      vfxMesh.visible = false;
+      vfxMesh.scale.set(1, 1, 1);
     }
 
     chassisMesh.position.set(offX, offY, offZ);

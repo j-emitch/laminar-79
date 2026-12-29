@@ -83,7 +83,7 @@ export interface VerletChainConfig {
  */
 export const DEFAULT_PILOT_ANCHORS: Readonly<Required<PilotSecondaryAnchors>> = {
   antenna: { x: -0.11, y: 0.488, z: 0.205 },
-  scarfTether: { x: 0.015, y: 0.436, z: 0.118 },
+  scarfTether: { x: 0.015, y: 0.436, z: 0.272 },
   strapL: { x: -0.088, y: 0.15, z: -0.148 },
   strapR: { x: 0.088, y: 0.15, z: -0.148 },
   o2HoseStart: { x: 0.072, y: 0.242, z: -0.173 },

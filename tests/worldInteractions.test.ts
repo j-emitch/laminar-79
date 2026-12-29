@@ -3,15 +3,25 @@ import { describe, expect, it } from 'vitest';
 import { countSceneDrawables } from '../src/perf/geometryOptimizer';
 import { FLIGHT_WORLDS, type FlightWorld } from '../src/sim/flightMastery';
 import { RegionTerrain } from '../src/sim/regionTerrain';
+import {
+  radialClusterCoord,
+  TERRAIN_CENTER_X,
+  TERRAIN_CENTER_Z,
+  TERRAIN_SPAN,
+} from '../src/sim/swell';
 import { getTerrainPreset, type TerrainBiomeId } from '../src/sim/terrain';
 import {
   buildWorldInteractables,
+  createInteractableStepResult,
   createNearestGrappleAnchorResult,
   createNearestInteractableResult,
   findNearestGrappleAnchor,
   findNearestInteractable,
+  getInteractablePromptText,
+  getRequiredToolHint,
   resetWorldInteractables,
   stepInteractableAction,
+  stepInteractableActionDetailed,
   stepThinIcePatches,
   type InteractableKind,
 } from '../src/sim/worldInteractions';
@@ -266,6 +276,108 @@ describe('worldInteractions registry', () => {
       stepInteractableAction(wipe, 0.05, false);
     }
     expect(stepInteractableAction(wipe, 0.016, true)).toBe(true);
+  });
+
+  it('exposes requiredToolMissing, requiredToolHint, actionVerb, and holdProgress cleanly for empty-handed [E]', () => {
+    const reg = buildWorldInteractables('free_flight', mockTerrain, () => -999);
+    const beacon = reg.items.find((i) => i.kind === 'field_repair_beacon')!;
+    const out = createNearestInteractableResult();
+    const stepOut = createInteractableStepResult();
+
+    expect(getRequiredToolHint('scanner')).toBe('[1] EQUIP SCANNER');
+    expect(getRequiredToolHint('rangefinder')).toBe('[2] EQUIP RANGEFINDER');
+    expect(getRequiredToolHint('grapple')).toBe('[3] EQUIP GRAPPLE');
+    expect(getRequiredToolHint('repair')).toBe('[G] EQUIP REPAIR');
+    expect(getRequiredToolHint('none')).toBe('');
+
+    // Empty-handed query surfaces explicit missing-tool hint without hiding the interactable.
+    findNearestInteractable(out, reg, beacon.pos, 14, false, 'none');
+    expect(out.found).toBe(true);
+    expect(out.canInteract).toBe(true);
+    expect(out.requiredTool).toBe('repair');
+    expect(out.requiredToolMissing).toBe(true);
+    expect(out.requiredToolHint).toBe('[G] EQUIP REPAIR');
+    expect(out.actionVerb).toBe('REPAIR / RE-TRIM');
+    expect(out.holdProgress).toBe(0);
+    expect(getInteractablePromptText(out)).toContain('[G] EQUIP REPAIR');
+
+    // Empty-handed step reports missing tool without mutating hold progress.
+    stepInteractableActionDetailed(stepOut, beacon, 0.05, true, 'none');
+    expect(stepOut.completed).toBe(false);
+    expect(stepOut.requiredToolMissing).toBe(true);
+    expect(stepOut.requiredToolHint).toBe('[G] EQUIP REPAIR');
+    expect(stepOut.holdProgress).toBe(0);
+
+    // Equipping matching tool clears requiredToolMissing and advances holdProgress.
+    stepInteractableActionDetailed(stepOut, beacon, 0.05, true, 'repair');
+    expect(stepOut.requiredToolMissing).toBe(false);
+    expect(stepOut.holdProgress).toBeGreaterThan(0);
+    findNearestInteractable(out, reg, beacon.pos, 14, false, 'repair');
+    expect(out.requiredToolMissing).toBe(false);
+    expect(out.requiredToolHint).toBe('');
+    expect(out.holdProgress).toBeCloseTo(stepOut.holdProgress, 6);
+    expect(getInteractablePromptText(out)).toMatch(/REPAIR \/ RE-TRIM · .*\(\d+%\)/);
+  });
+
+  it('keeps |meshTriY - exactY| <= 0.35m on all 34 dry interactables across the 256x256 radial-clustered terrain mesh', () => {
+    const segs = 256;
+    const cols = segs + 1;
+    const half = TERRAIN_SPAN * 0.5;
+    const axisX = new Float32Array(cols);
+    const axisZ = new Float32Array(cols);
+    for (let g = 0; g < cols; g++) {
+      const c = radialClusterCoord((g / segs) * 2 - 1) * half;
+      axisX[g] = TERRAIN_CENTER_X + c;
+      axisZ[g] = TERRAIN_CENTER_Z + c;
+    }
+    const findCell = (axis: Float32Array, v: number): number => {
+      let lo = 0;
+      let hi = segs - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (axis[mid] <= v) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+
+    let dryCount = 0;
+    const offenders: string[] = [];
+    for (const worldId of FLIGHT_WORLDS) {
+      const terrain = new RegionTerrain(getTerrainPreset(WORLD_TO_BIOME[worldId]));
+      terrain.extended = true;
+      const reg = buildWorldInteractables(
+        worldId,
+        (x, z) => terrain.heightAt(x, z),
+        (x, z) => terrain.waterHeightAt(x, z)
+      );
+      for (const item of reg.items) {
+        if (INTENTIONAL_WATER_IDS.has(item.id)) continue;
+        dryCount++;
+        const gx = findCell(axisX, item.pos.x);
+        const gz = findCell(axisZ, item.pos.z);
+        const x0 = axisX[gx];
+        const x1 = axisX[gx + 1];
+        const z0 = axisZ[gz];
+        const z1 = axisZ[gz + 1];
+        const tx = (item.pos.x - x0) / (x1 - x0);
+        const tz = (item.pos.z - z0) / (z1 - z0);
+        const ha = terrain.heightAt(x0, z0);
+        const hb = terrain.heightAt(x1, z0);
+        const hc = terrain.heightAt(x0, z1);
+        const hd = terrain.heightAt(x1, z1);
+        const triY =
+          tx + tz <= 1
+            ? ha + (hb - ha) * tx + (hc - ha) * tz
+            : hd + (hc - hd) * (1 - tx) + (hb - hd) * (1 - tz);
+        const diff = triY - item.groundHeight;
+        if (Math.abs(diff) > 0.35) {
+          offenders.push(`${worldId}/${item.id}: diff=${diff.toFixed(2)}m`);
+        }
+      }
+    }
+    expect(dryCount).toBe(34);
+    expect(offenders, offenders.join('\n')).toEqual([]);
   });
 
   it('transitions Borealis thin-ice fracture patches intact -> warning -> cracking -> ruptured', () => {

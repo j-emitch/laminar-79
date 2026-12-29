@@ -55,11 +55,11 @@ function collectGeometries(root: THREE.Object3D): THREE.BufferGeometry[] {
 }
 
 describe('createJourneymanToolVisuals', () => {
-  it('stays strictly within <= 4 batched drawables with calibrated PBR and zero bloom blowout', () => {
+  it('stays strictly within <= 5 batched drawables (4 base + 1 VFX) with calibrated PBR and zero bloom blowout', () => {
     const tools = createJourneymanToolVisuals();
     const drawables = collectDrawables(tools.group);
     expect(drawables.length).toBeGreaterThan(0);
-    expect(drawables.length).toBeLessThanOrEqual(4);
+    expect(drawables.length).toBeLessThanOrEqual(5);
 
     const mats = collectStandardMaterials(tools.group);
     expect(mats.length).toBeGreaterThanOrEqual(1);
@@ -69,6 +69,10 @@ describe('createJourneymanToolVisuals', () => {
       expect(mat.emissiveIntensity).toBeLessThan(0.94);
     }
 
+    const vfx = tools.group.getObjectByName('tool_vfx') as THREE.Mesh;
+    expect(vfx).toBeDefined();
+    expect(vfx.visible).toBe(false);
+
     // Stress emissive caps across extreme states and NaN inputs
     const states: Array<{
       kind: JourneymanToolKind;
@@ -77,9 +81,10 @@ describe('createJourneymanToolVisuals', () => {
       latched: boolean;
       progress: number;
       anchor?: { x: number; y: number; z: number } | null;
+      pulseRadius?: number;
     }> = [
-      { kind: 'scanner', t: 0.4, pulse: 1, latched: false, progress: 0 },
-      { kind: 'scanner', t: 12.3, pulse: 99, latched: false, progress: 0 },
+      { kind: 'scanner', t: 0.4, pulse: 1, latched: false, progress: 0, pulseRadius: 12 },
+      { kind: 'scanner', t: 12.3, pulse: 99, latched: false, progress: 0, pulseRadius: 40 },
       { kind: 'rangefinder', t: 3.1, pulse: 0, latched: false, progress: 0 },
       { kind: 'grapple', t: 7.7, pulse: 0, latched: true, progress: 0, anchor: { x: 0, y: 2, z: -15 } },
       { kind: 'repair', t: 5.5, pulse: 0, latched: false, progress: 0.5 },
@@ -88,7 +93,14 @@ describe('createJourneymanToolVisuals', () => {
     ];
 
     for (const s of states) {
-      tools.update(s.kind, s.t, s.pulse, s.latched, s.progress, s.anchor);
+      tools.update(s.kind, s.t, s.pulse, s.latched, s.progress, s.anchor, s.pulseRadius);
+      if (s.kind === 'scanner' && s.pulse > 0.02) {
+        expect(vfx.visible).toBe(true);
+      } else if (s.kind === 'repair' && s.progress > 0 && s.progress < 1) {
+        expect(vfx.visible).toBe(true);
+      } else {
+        expect(vfx.visible).toBe(false);
+      }
       for (const mat of mats) {
         expect(Number.isFinite(mat.emissiveIntensity)).toBe(true);
         expect(mat.roughness).toBeGreaterThanOrEqual(0.35);
@@ -279,8 +291,8 @@ describe('createJourneymanToolVisuals', () => {
     const tools = createJourneymanToolVisuals();
     const geos = collectGeometries(tools.group);
     const mats = collectStandardMaterials(tools.group);
-    expect(geos.length).toBe(4);
-    expect(mats.length).toBe(4);
+    expect(geos.length).toBe(5);
+    expect(mats.length).toBe(5);
 
     const geoSpies = geos.map((g) => vi.spyOn(g, 'dispose'));
     const matSpies = mats.map((m) => vi.spyOn(m, 'dispose'));

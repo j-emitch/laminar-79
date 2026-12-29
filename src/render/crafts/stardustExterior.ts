@@ -81,6 +81,8 @@ export interface StardustExteriorHandle {
   readonly parts: StardustExteriorParts;
   /** Deploy or retract articulated tri-pod magnetic landing feet (`0` retracted, `1` deployed flush at y = 0). */
   setGearDeploy(deploy01: number): void;
+  /** Tilt deployed magnetic landing feet flush with terrain slope and apply per-leg vertical offsets `[port, starboard, nose]` (m). */
+  setTerrainConform(pitchRad: number, rollRad: number, offsets?: readonly number[]): void;
   /** Open or close dorsal prismatic gull-wing boarding hatch (`0` sealed, `1` open 68°). */
   setHatchOpen(open01: number): void;
   /** Drive MHD plasma trim louvers and subtle gyro gimbal tilt (`pitch`, `roll`, `yaw` in `[-1, 1]`). */
@@ -100,6 +102,7 @@ interface GearLegRig {
   readonly footPivot: THREE.Group;
   readonly strutMesh: THREE.Mesh;
   readonly deployedLength: number;
+  readonly invVertCos: number;
   readonly qDeployed: THREE.Quaternion;
   readonly qRetracted: THREE.Quaternion;
 }
@@ -160,61 +163,143 @@ function flipNonIndexedWinding(geo: THREE.BufferGeometry): void {
   pos.needsUpdate = true;
 }
 
-/** Optional deterministic brushed obsidian lacquer panel seam texture (browser only). */
-function createObsidianLacquerTexture(
-  ownedTextures: Set<THREE.Texture>
-): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-    return null;
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+const MAX_PAD_TILT_RAD = 0.28;
+const MAX_OLEO_OFFSET_M = 0.16;
 
-  ctx.fillStyle = '#181429';
-  ctx.fillRect(0, 0, 256, 256);
+interface StardustPanelTextureSet {
+  albedoTex: THREE.DataTexture;
+  roughnessTex: THREE.DataTexture;
+  normalTex: THREE.DataTexture;
+}
 
-  // Subtle gold metallic micro-flake sheen streaks
-  ctx.strokeStyle = 'rgba(212, 174, 86, 0.085)';
-  ctx.lineWidth = 1;
-  for (let i = -256; i < 512; i += 8) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i + 128, 256);
-    ctx.stroke();
-  }
+let cachedStardustTexSet: StardustPanelTextureSet | null = null;
+let stardustTexRefCount = 0;
 
-  // Crisp aerospace panel seam grid
-  ctx.strokeStyle = 'rgba(6, 5, 14, 0.72)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(8, 8, 240, 240);
-  ctx.beginPath();
-  ctx.moveTo(128, 8);
-  ctx.lineTo(128, 248);
-  ctx.moveTo(8, 128);
-  ctx.lineTo(248, 128);
-  ctx.stroke();
+function hash2i(x: number, y: number): number {
+  let n = (x * 374761393 + y * 668265263) | 0;
+  n = ((n ^ (n >> 13)) * 1274126177) | 0;
+  return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+}
 
-  // Micro flush liquid-gold fasteners at panel corners
-  ctx.fillStyle = 'rgba(222, 184, 98, 0.42)';
-  const rivets = [16, 120, 136, 240];
-  for (let i = 0; i < rivets.length; i++) {
-    for (let j = 0; j < rivets.length; j++) {
-      ctx.beginPath();
-      ctx.arc(rivets[i], rivets[j], 1.5, 0, TWO_PI);
-      ctx.fill();
+/**
+ * DOM-free 256×256 procedural obsidian lacquer & gold micro-flake panel maps
+ * (neutral-bright albedo preserving `0x151224` obsidian tint, satin roughness,
+ * and tangent-space panel seam + fastener normal map).
+ */
+function createStardustPanelTextures(): StardustPanelTextureSet {
+  const size = 256;
+  const albedoData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const normalData = new Uint8Array(size * size * 4);
+  const heights = new Float32Array(size * size);
+  const cell = 64;
+
+  for (let y = 0; y < size; y++) {
+    const py = y % cell;
+    const tileY = (y / cell) | 0;
+    for (let x = 0; x < size; x++) {
+      const px = x % cell;
+      const tileX = (x / cell) | 0;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const panelHash = hash2i(tileX + 7, tileY + 19);
+      const diag = ((x + y) & 7) === 0;
+      const fine = (hash2i(x, y) - 0.5) * 0.05;
+      const onSeam = px === 0 || py === 0;
+      const onBevel = px === 1 || py === 1;
+      const onCornerEdge = px === 5 || px === cell - 5 || py === 5 || py === cell - 5;
+      const isRivet =
+        onCornerEdge &&
+        ((px === 5 || px === cell - 5) && (py === 5 || py === cell - 5 || py === cell / 2) ||
+          (py === 5 || py === cell - 5) && px === cell / 2);
+
+      let lum = 0.90 + (panelHash - 0.5) * 0.07 + fine;
+      let rFactor = 0.84 + (panelHash - 0.5) * 0.08 + (diag ? -0.05 : 0);
+      let h = 0.60 + (panelHash - 0.5) * 0.06 + fine * 0.35;
+      let goldTint = diag ? 0.07 : 0;
+
+      if (onSeam) {
+        lum = 0.38;
+        rFactor = 1.0;
+        h = 0.08;
+        goldTint = 0;
+      } else if (onBevel) {
+        lum = Math.min(1.0, lum + 0.07);
+        rFactor = Math.max(0.78, rFactor - 0.04);
+        h = 0.76;
+      } else if (isRivet) {
+        lum = 0.96;
+        rFactor = 0.82;
+        h = 0.28;
+        goldTint = 0.16;
+      }
+
+      heights[pIdx] = h;
+      albedoData[idx] = clamp(Math.round((lum + goldTint * 0.5) * 255), 0, 255);
+      albedoData[idx + 1] = clamp(Math.round((lum + goldTint * 0.15) * 255), 0, 255);
+      albedoData[idx + 2] = clamp(Math.round((lum - goldTint * 0.45) * 255), 0, 255);
+      albedoData[idx + 3] = 255;
+
+      const rg = clamp(Math.round(rFactor * 255), 0, 255);
+      roughData[idx] = rg;
+      roughData[idx + 1] = rg;
+      roughData[idx + 2] = rg;
+      roughData[idx + 3] = 255;
     }
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(2, 2);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  ownedTextures.add(tex);
-  return tex;
+  const strength = 2.8;
+  for (let y = 0; y < size; y++) {
+    const yUp = (y + size - 1) % size;
+    const yDn = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xLt = (x + size - 1) % size;
+      const xRt = (x + 1) % size;
+      const nx = (heights[y * size + xLt] - heights[y * size + xRt]) * strength;
+      const ny = (heights[yUp * size + x] - heights[yDn * size + x]) * strength;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const idx = (y * size + x) * 4;
+      normalData[idx] = clamp(Math.round((nx * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 1] = clamp(Math.round((ny * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 2] = clamp(Math.round((invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 3] = 255;
+    }
+  }
+
+  const configure = (tex: THREE.DataTexture, isColor: boolean): THREE.DataTexture => {
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(2, 2);
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    albedoTex: configure(new THREE.DataTexture(albedoData, size, size, THREE.RGBAFormat), true),
+    roughnessTex: configure(new THREE.DataTexture(roughData, size, size, THREE.RGBAFormat), false),
+    normalTex: configure(new THREE.DataTexture(normalData, size, size, THREE.RGBAFormat), false),
+  };
+}
+
+function acquireStardustPanelTextures(): StardustPanelTextureSet {
+  if (!cachedStardustTexSet) {
+    cachedStardustTexSet = createStardustPanelTextures();
+  }
+  stardustTexRefCount++;
+  return cachedStardustTexSet;
+}
+
+function releaseStardustPanelTextures(): void {
+  if (stardustTexRefCount <= 0) return;
+  stardustTexRefCount--;
+  if (stardustTexRefCount === 0 && cachedStardustTexSet) {
+    cachedStardustTexSet.albedoTex.dispose();
+    cachedStardustTexSet.roughnessTex.dispose();
+    cachedStardustTexSet.normalTex.dispose();
+    cachedStardustTexSet = null;
+  }
 }
 
 /** Build a sculpted swept delta MHD half-blade (starboard +X; mirrored cleanly for port). */
@@ -384,7 +469,6 @@ export function createStardustExterior(
   const weatheringUniforms = options?.weatheringUniforms ?? createCraftWeatheringUniforms();
   const ownedGeos = new Set<THREE.BufferGeometry>();
   const ownedMats = new Set<THREE.Material>();
-  const ownedTextures = new Set<THREE.Texture>();
 
   const root = new THREE.Group();
   root.name = 'stardust_hero_exterior';
@@ -397,14 +481,19 @@ export function createStardustExterior(
   hullStaticGroup.name = 'stardust_hull_static';
   hullGroup.add(hullStaticGroup);
 
-  const obsidianMap = createObsidianLacquerTexture(ownedTextures);
+  const { albedoTex, roughnessTex, normalTex } = acquireStardustPanelTextures();
+  const hullNormalScale = new THREE.Vector2(0.42, 0.42);
+  const trimNormalScale = new THREE.Vector2(0.36, 0.36);
 
   // ---------------------------------------------------------------------------
   // 1. Signature PBR Materials (clearcoat obsidian + burnished liquid gold)
   // ---------------------------------------------------------------------------
   const obsidianLacquerMat = new THREE.MeshPhysicalMaterial({
     color: SPEC.shellColorHex,
-    map: obsidianMap,
+    map: albedoTex,
+    roughnessMap: roughnessTex,
+    normalMap: normalTex,
+    normalScale: hullNormalScale,
     metalness: 0.72,
     roughness: 0.24,
     clearcoat: 0.96,
@@ -416,6 +505,9 @@ export function createStardustExterior(
   });
   const liquidGoldMat = new THREE.MeshPhysicalMaterial({
     color: SPEC.accentTrimHex,
+    roughnessMap: roughnessTex,
+    normalMap: normalTex,
+    normalScale: trimNormalScale,
     metalness: 0.92,
     roughness: 0.22,
     clearcoat: 0.48,
@@ -427,6 +519,9 @@ export function createStardustExterior(
   });
   const obsidianFrameMat = new THREE.MeshStandardMaterial({
     color: 0x0e0c18,
+    roughnessMap: roughnessTex,
+    normalMap: normalTex,
+    normalScale: trimNormalScale,
     metalness: 0.48,
     roughness: 0.56,
     vertexColors: true,
@@ -434,6 +529,9 @@ export function createStardustExterior(
   });
   const gunmetalMat = new THREE.MeshStandardMaterial({
     color: 0x353b4d,
+    roughnessMap: roughnessTex,
+    normalMap: normalTex,
+    normalScale: trimNormalScale,
     metalness: 0.72,
     roughness: 0.46,
     vertexColors: true,
@@ -1143,11 +1241,13 @@ export function createStardustExterior(
     legPivot.add(footPivot);
     hullGroup.add(legPivot);
 
+    const invVertCos = 1 / Math.max(0.35, -deployedDir.y);
     gearLegs.push({
       legPivot,
       footPivot,
       strutMesh,
       deployedLength,
+      invVertCos,
       qDeployed,
       qRetracted,
     });
@@ -1207,9 +1307,15 @@ export function createStardustExterior(
   // ---------------------------------------------------------------------------
   // 7. Zero-Allocation Runtime State & Articulation Control
   // ---------------------------------------------------------------------------
+  const scratchConformEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+  const scratchConformQuat = new THREE.Quaternion();
   let disposed = false;
   let simTimeSec = 0;
   let gearDeploy = 1;
+  let groundPitchRad = 0;
+  let groundRollRad = 0;
+  // Indexed to gearLegs order: [nose(0), port(1), stbd(2)]
+  const legOffsetsY: [number, number, number] = [0, 0, 0];
   let hatchOpen = 0;
   let pitchCmd = 0;
   let rollCmd = 0;
@@ -1218,14 +1324,26 @@ export function createStardustExterior(
 
   const applyGear = (): void => {
     const eased = smoothstep(0, 1, gearDeploy);
+    const conformW = smoothstep(0.65, 1.0, gearDeploy);
     const lenScale = lerp(GEAR_RETRACT_SCALE, 1, eased);
+    const pTilt = clamp(finiteOr(groundPitchRad, 0), -MAX_PAD_TILT_RAD, MAX_PAD_TILT_RAD) * conformW;
+    const rTilt = clamp(finiteOr(groundRollRad, 0), -MAX_PAD_TILT_RAD, MAX_PAD_TILT_RAD) * conformW;
+    scratchConformEuler.set(pTilt, 0, rTilt);
+    scratchConformQuat.setFromEuler(scratchConformEuler);
+
     for (let i = 0; i < gearLegs.length; i++) {
       const leg = gearLegs[i];
+      const offY = clamp(finiteOr(legOffsetsY[i], 0), -MAX_OLEO_OFFSET_M, MAX_OLEO_OFFSET_M) * conformW;
+      const adjScale = clamp(
+        lenScale - (offY * leg.invVertCos) / leg.deployedLength,
+        GEAR_RETRACT_SCALE,
+        1.35
+      );
       leg.legPivot.quaternion.slerpQuaternions(leg.qRetracted, leg.qDeployed, eased);
-      leg.strutMesh.scale.y = lenScale;
-      leg.footPivot.position.y = -leg.deployedLength * lenScale;
-      // Keep magnetic footpad bottom strictly horizontal at every deploy angle
-      leg.footPivot.quaternion.copy(leg.legPivot.quaternion).invert();
+      leg.strutMesh.scale.y = adjScale;
+      leg.footPivot.position.y = -leg.deployedLength * adjScale;
+      // Tilt magnetic footpad flush with craft-frame terrain slope
+      leg.footPivot.quaternion.copy(leg.legPivot.quaternion).invert().multiply(scratchConformQuat);
     }
   };
 
@@ -1256,6 +1374,23 @@ export function createStardustExterior(
   const setGearDeploy = (deploy01: number): void => {
     if (disposed) return;
     gearDeploy = clamp(finiteOr(deploy01, gearDeploy), 0, 1);
+    applyGear();
+  };
+
+  const setTerrainConform = (
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void => {
+    if (disposed) return;
+    groundPitchRad = finiteOr(pitchRad, 0);
+    groundRollRad = finiteOr(rollRad, 0);
+    if (offsets) {
+      // Public offset order matches Sol: [port, starboard, nose] -> gearLegs [1, 2, 0].
+      if (offsets[0] !== undefined) legOffsetsY[1] = finiteOr(offsets[0], 0);
+      if (offsets[1] !== undefined) legOffsetsY[2] = finiteOr(offsets[1], 0);
+      if (offsets[2] !== undefined) legOffsetsY[0] = finiteOr(offsets[2], 0);
+    }
     applyGear();
   };
 
@@ -1308,10 +1443,7 @@ export function createStardustExterior(
       mat.dispose();
     }
     ownedMats.clear();
-    for (const tex of ownedTextures) {
-      tex.dispose();
-    }
-    ownedTextures.clear();
+    releaseStardustPanelTextures();
     root.clear();
   };
 
@@ -1339,6 +1471,7 @@ export function createStardustExterior(
       stbdYawLouver,
     },
     setGearDeploy,
+    setTerrainConform,
     setHatchOpen,
     setControlSurfaces,
     setThrottle,

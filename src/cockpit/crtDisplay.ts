@@ -1054,10 +1054,10 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     tailTab: boolean,
     craft?: AircraftState
   ): void {
-    const height = loadPage ? 29 : 22;
+    const height = loadPage ? 25 : 22;
     ctx.save();
     ctx.fillStyle = '#071520';
-    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, height);
+    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, loadPage ? 29 : height);
     ctx.textAlign = 'center';
     ctx.font = loadPage ? 'bold 27px monospace' : 'bold 23px monospace';
     const tab = (x: number, w: number, text: string, active: boolean, tint: string) => {
@@ -2975,15 +2975,15 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
       corridorTag === 'OPTIMAL' ? '#42ffd2' : corridorTag === 'STEEP' ? '#ff5890' : '#ffd166';
     ctx.font = 'bold 7.9px ui-monospace, SFMono-Regular, monospace';
     ctx.fillStyle = karmanPct >= 95 ? '#ffd166' : '#9eefff';
-    ctx.fillText(`KARM ${karmanPct}%`, pX + 6, pY + 26.2);
+    ctx.fillText(`KARM ${karmanPct}%`, pX + 6, pY + 26.2, 50);
     ctx.fillStyle = maxQ > 0.78 ? '#ff5890' : maxQ > 0.5 ? '#ffd166' : '#9eefff';
-    ctx.fillText(`MAX-Q ${Math.round(maxQ * 100)}%`, pX + 57, pY + 26.2);
+    ctx.fillText(`MAX-Q ${Math.round(maxQ * 100)}%`, pX + 62, pY + 26.2, 58);
     ctx.fillStyle = layerTag === 'EXOSPHERE' ? '#ffd166' : '#d8ffff';
-    ctx.fillText(layerTag, pX + 120, pY + 26.2);
+    ctx.fillText(layerTag, pX + 126, pY + 26.2, 68);
     if (corridorTag) {
       ctx.textAlign = 'right';
       ctx.fillStyle = corrColor;
-      ctx.fillText(corridorTag, pX + pW - 6, pY + 26.2);
+      ctx.fillText(corridorTag, pX + pW - 6, pY + 26.2, 62);
       ctx.textAlign = 'left';
     }
 

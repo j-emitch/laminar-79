@@ -111,21 +111,21 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
   aurelia_mesa: {
     seed: 1041,
     birdKind: 'raptor',
-    birdPrimaryHex: 0x221e1b,
-    birdSecondaryHex: 0x5d4d3e,
-    birdScale: 1.92,
-    birdSpeed: 0.42,
-    flockBaseAglM: 106,
-    flockHeightSpanM: 58,
+    birdPrimaryHex: 0x1a1513,
+    birdSecondaryHex: 0x7b6046,
+    birdScale: 2.38,
+    birdSpeed: 0.40,
+    flockBaseAglM: 108,
+    flockHeightSpanM: 50,
     marineEnabled: false,
     marineCount: 0,
     marineTintHex: 0x1a3f50,
     marineOpacity: 0.0,
-    floraCount: 168,
-    floraBaseHex: 0x4b5633,
-    floraTipHex: 0x9b9b66,
-    floraHeightM: 0.80,
-    floraWidthM: 0.30,
+    floraCount: 360,
+    floraBaseHex: 0x3b5227,
+    floraTipHex: 0xb9aa52,
+    floraHeightM: 0.94,
+    floraWidthM: 0.34,
     driftKind: 'snow',
     driftCount: 96,
     driftHex: 0xd9e8f5,
@@ -175,8 +175,8 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     flockHeightSpanM: 52,
     marineEnabled: true,
     marineCount: 12,
-    marineTintHex: 0x091f42,
-    marineOpacity: 0.56,
+    marineTintHex: 0x061632,
+    marineOpacity: 0.64,
     floraCount: 120,
     floraBaseHex: 0x5d6c4d,
     floraTipHex: 0xaeb38a,
@@ -261,7 +261,7 @@ const BIOME_PROFILES: Readonly<Record<TerrainBiomeId, BiomeEcosystemProfile>> = 
     marineCount: 0,
     marineTintHex: 0x1a3f50,
     marineOpacity: 0.0,
-    floraCount: 84,
+    floraCount: 0,
     floraBaseHex: 0x4b4338,
     floraTipHex: 0x87775c,
     floraHeightM: 0.58,
@@ -495,11 +495,12 @@ export const ECO_FLOCK_FRAG = /* glsl */ `
 
     float ndl = max(dot(N, uSunDir), 0.0);
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
-    vec3 hemi = mix(uSkyHorizon * 0.46, skyFill * 0.84, N.y * 0.5 + 0.5);
-    float rim = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
-    float tipAccent = 0.88 + 0.16 * clamp(vWingSpan, 0.0, 1.4);
-    vec3 lit = vTint * tipAccent * (hemi + uSunColor * (ndl * 1.18 + 0.10));
-    lit += mix(uSkyHorizon, uSunColor, 0.35) * rim * 0.14;
+    vec3 hemi = mix(uSkyHorizon * 0.42, skyFill * 0.78, N.y * 0.5 + 0.5);
+    float rim = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.1);
+    float backlit = pow(clamp(dot(-V, uSunDir), 0.0, 1.0), 2.4);
+    float tipAccent = 0.84 + 0.24 * clamp(vWingSpan, 0.0, 1.5);
+    vec3 lit = vTint * tipAccent * (hemi * 0.78 + uSunColor * (ndl * 1.05 + 0.08));
+    lit += mix(uSkyHorizon, uSunColor, 0.55) * rim * (0.20 + backlit * 0.22);
 
     vec3 fogged = evalAerialVolumetricFog(
       min(lit, vec3(0.94)),
@@ -587,28 +588,40 @@ export const ECO_MARINE_FRAG = /* glsl */ `
   void main() {
     vec2 q = (vBodyUv - 0.5) * 2.0;
     float mask = 0.0;
+    float core = 0.0;
     if (vSpecies < 0.5) {
       // Manta ray diamond wings + trailing whip tail
-      float wing = 1.0 - smoothstep(0.68, 0.98, abs(q.x) * 1.05 + abs(q.y + 0.12) * 1.55);
-      float tail = (1.0 - smoothstep(0.03, 0.10, abs(q.x))) * smoothstep(-0.08, 0.18, q.y) * (1.0 - smoothstep(0.75, 0.98, q.y));
-      mask = max(wing, tail * 0.72);
+      float wingField = abs(q.x) * 1.02 + abs(q.y + 0.10) * 1.48;
+      float wing = 1.0 - smoothstep(0.64, 0.98, wingField);
+      core = 1.0 - smoothstep(0.22, 0.68, wingField);
+      float tail = (1.0 - smoothstep(0.035, 0.11, abs(q.x))) * smoothstep(-0.08, 0.18, q.y) * (1.0 - smoothstep(0.75, 0.98, q.y));
+      mask = max(wing, tail * 0.78);
     } else {
       // Baleen whale silhouette with pectoral fins & crescent fluke
-      float body = 1.0 - smoothstep(0.72, 0.98, (q.x * q.x) / 0.14 + (q.y * q.y) / 0.68);
-      float fins = 1.0 - smoothstep(0.45, 0.85, (abs(q.x) - 0.28) * 3.0 + abs(q.y + 0.22) * 4.2);
-      float fluke = (1.0 - smoothstep(0.08, 0.20, abs(q.y - 0.76))) * (1.0 - smoothstep(0.42, 0.72, abs(q.x)));
-      mask = clamp(max(body, max(fins * 0.85, fluke * 0.85)), 0.0, 1.0);
+      float bodyField = (q.x * q.x) / 0.15 + (q.y * q.y) / 0.70;
+      float body = 1.0 - smoothstep(0.68, 0.98, bodyField);
+      core = 1.0 - smoothstep(0.18, 0.72, bodyField);
+      float fins = 1.0 - smoothstep(0.45, 0.88, (abs(q.x) - 0.28) * 2.9 + abs(q.y + 0.20) * 4.0);
+      float fluke = (1.0 - smoothstep(0.08, 0.22, abs(q.y - 0.76))) * (1.0 - smoothstep(0.44, 0.76, abs(q.x)));
+      mask = clamp(max(body, max(fins * 0.90, fluke * 0.90)), 0.0, 1.0);
     }
-    float alpha = mask * uMarineOpacity;
-    if (alpha < 0.015) discard;
+    vec3 toCam = cameraPosition - vWorldPos;
+    float distToCam = length(toCam);
+    float ndv = clamp(abs(toCam.y) / max(distToCam, 0.001), 0.0, 1.0);
+    // Depth/grazing modulation keeps surface-skimming silhouettes looking submerged beneath turquoise lagoon water
+    float lookDownMod = mix(0.46, 1.0, smoothstep(0.08, 0.62, ndv));
+    float alpha = mask * uMarineOpacity * lookDownMod;
+    if (alpha < 0.02) discard;
 
-    float sunPen = clamp(uSunDir.y * 0.7 + 0.35, 0.25, 1.0);
+    float sunPen = clamp(uSunDir.y * 0.5 + 0.22, 0.18, 0.75);
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
-    vec3 lit = uMarineTint * mix(vec3(0.68, 0.78, 0.86), uSunColor * 1.08 + skyFill * 0.18, sunPen * 0.55);
-    float distToCam = length(cameraPosition - vWorldPos);
+    // Darker deep-indigo dorsal core edged subtly by refracted turquoise lagoon tint
+    vec3 lagoonRim = vec3(0.04, 0.24, 0.34);
+    vec3 dorsalCol = mix(lagoonRim, uMarineTint * 0.58, 0.55 + 0.45 * core);
+    vec3 lit = dorsalCol * mix(vec3(0.55, 0.68, 0.82), uSunColor * 0.62 + skyFill * 0.22, sunPen * 0.45);
     float farFade = 1.0 - smoothstep(420.0, 1100.0, distToCam);
     vec3 fogged = evalAerialVolumetricFog(
-      min(lit, vec3(0.88)),
+      min(lit, vec3(0.82)),
       cameraPosition,
       vWorldPos,
       uSunDir,
@@ -623,7 +636,7 @@ export const ECO_MARINE_FRAG = /* glsl */ `
       uDustFactor,
       0.78
     );
-    gl_FragColor = vec4(fogged, alpha * max(farFade, 0.08));
+    gl_FragColor = vec4(fogged, alpha * max(farFade, 0.10));
   }
 `;
 
@@ -678,14 +691,17 @@ export const ECO_FLORA_FRAG = /* glsl */ `
   ${AERIAL_FOG_GLSL}
 
   void main() {
-    vec3 albedo = mix(uFloraBase, uFloraTip, smoothstep(0.05, 0.96, vBladeH));
+    float goldShift = smoothstep(0.28, 0.88, vTintMix);
+    vec3 variedTip = mix(uFloraTip * vec3(0.82, 1.06, 0.72), uFloraTip * vec3(1.12, 1.02, 0.66), goldShift);
+    vec3 variedBase = mix(uFloraBase * vec3(0.86, 1.05, 0.78), uFloraBase * vec3(1.10, 0.94, 0.72), goldShift * 0.7);
+    vec3 albedo = mix(variedBase, variedTip, smoothstep(0.05, 0.96, vBladeH));
     // Ground contact AO near soil root
-    float rootAo = mix(0.56, 1.0, smoothstep(0.0, 0.44, vBladeH));
+    float rootAo = mix(0.52, 1.0, smoothstep(0.0, 0.44, vBladeH));
     vec3 viewDir = normalize(vWorldPos - cameraPosition);
     float sunWrap = max((uSunDir.y * 0.65 + 0.52) / 1.17, 0.22);
-    float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.6) * vBladeH * 0.30;
+    float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.6) * vBladeH * 0.34;
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
-    vec3 lit = albedo * rootAo * (0.90 + 0.18 * vTintMix) * (skyFill * 0.52 + uSunColor * (sunWrap * 0.88 + sss));
+    vec3 lit = albedo * rootAo * (0.86 + 0.26 * vTintMix) * (skyFill * 0.52 + uSunColor * (sunWrap * 0.88 + sss));
 
     vec3 fogged = evalAerialVolumetricFog(
       min(lit, vec3(0.92)),
@@ -887,6 +903,7 @@ function makeEcoAtmoUniforms(atmo: EcoAtmosphereUniforms): Record<string, THREE.
 }
 
 function buildFlockMesh(
+  biome: TerrainBiomeId,
   profile: BiomeEcosystemProfile,
   terrain: TerrainField,
   climate: ClimateConfig,
@@ -901,22 +918,25 @@ function buildFlockMesh(
   // Well-separated thermal anchors keeping Flock 0 framed squarely along the central valley sightline
   const baseAngles = [-Math.PI * 0.5, -2.02, 0.72];
   for (let f = 0; f < flockCount; f++) {
+    const isHeroAurelia = biome === 'aurelia_mesa' && f === 0;
     const angle = f === 0 ? baseAngles[0] + (rng() - 0.5) * 0.14 : baseAngles[f] + (rng() - 0.5) * 0.36;
-    const dist = f === 0 ? 92 + rng() * 34 : 190 + f * 145 + rng() * 95;
+    const dist = isHeroAurelia ? 55 + rng() * 30 : f === 0 ? 92 + rng() * 34 : 190 + f * 145 + rng() * 95;
     const cx = Math.cos(angle) * dist;
-    const cz = Math.sin(angle) * dist - (f === 0 ? 115 : 140);
+    const cz = isHeroAurelia ? Math.sin(angle) * dist - 65 : Math.sin(angle) * dist - (f === 0 ? 115 : 140);
     const gY = finiteOr(terrain.heightAt(cx, cz), 0);
     const wY = finiteOr(terrain.waterHeightAt(cx, cz), -999);
     const floorY = Math.max(gY, wY > -900 ? wY : climate.waterLevel > -900 ? climate.waterLevel : gY);
-    const baseY = floorY + profile.flockBaseAglM * (f === 0 ? 0.62 : 0.88) + f * 22;
-    const radiusM = f === 0 ? 28 + rng() * 10 : 34 + f * 11 + rng() * 16;
+    const baseY = isHeroAurelia
+      ? floorY + 80
+      : floorY + profile.flockBaseAglM * (f === 0 ? 0.62 : 0.88) + f * 22;
+    const radiusM = isHeroAurelia ? 20 + rng() * 7 : f === 0 ? 28 + rng() * 10 : 34 + f * 11 + rng() * 16;
     cues.push({
       id: `eco_thermal_${f}`,
       x: cx,
       y: baseY,
       z: cz,
       radiusM,
-      heightM: profile.flockHeightSpanM * (f === 0 ? 0.72 : 1.0),
+      heightM: isHeroAurelia ? 26 : profile.flockHeightSpanM * (f === 0 ? 0.72 : 1.0),
       birdCount: birdsPerFlock,
       birdKind: profile.birdKind,
     });
@@ -961,7 +981,7 @@ function buildFlockMesh(
       kinArr[o] = dir * profile.birdSpeed * (0.82 + rng() * 0.36);
       kinArr[o + 1] = (b / cue.birdCount) * Math.PI * 2 + rng() * 0.7;
       kinArr[o + 2] = 4.2 + rng() * 2.4;
-      kinArr[o + 3] = profile.birdScale * (f === 0 ? 1.62 : 1.48) * (0.86 + rng() * 0.34);
+      kinArr[o + 3] = profile.birdScale * (f === 0 ? 1.68 : 1.48) * (0.86 + rng() * 0.34);
 
       scratchCol.copy(primary).lerp(secondary, rng());
       mesh.setMatrixAt(idx, ident);
@@ -1001,20 +1021,22 @@ function buildMarineMesh(
     const depth = wY - gY;
     if (depth < 2.6) return false;
 
-    const subDepth = Math.min(1.4, Math.max(0.6, 0.6 + rng() * 0.72));
+    // Place silhouette pass just above the water plane at renderOrder=2 so water alpha never crushes pod contrast.
     anchors.push({
       x,
-      y: wY - subDepth,
+      y: wY + 0.04,
       z,
       r: rMin + rng() * rSpan,
-      scale: species > 0.5 ? 17.5 + rng() * 5.0 : 8.4 + rng() * 2.8,
+      scale: species > 0.5 ? 19.5 + rng() * 5.5 : 10.2 + rng() * 3.4,
       species,
     });
     return true;
   };
 
-  // Seed at least 1 hero marine pod (mantas + baleen whales) right inside the shallow/mid lagoon entry corridor
+  // Seed foreground lagoon pods (mantas + baleen whales) clearly visible in low-altitude reef/lagoon sightlines
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
+    [12, -124, 1],
+    [-14, -138, 0],
     [14, -148, 1],
     [-18, -162, 0],
     [32, -172, 0],
@@ -1023,7 +1045,7 @@ function buildMarineMesh(
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];
-    tryAddMarine(px, pz, sp, sp > 0.5 ? 24 : 16, sp > 0.5 ? 12 : 10);
+    tryAddMarine(px, pz, sp, sp > 0.5 ? 20 : 14, sp > 0.5 ? 10 : 8);
   }
 
   for (let attempt = 0; attempt < 280 && anchors.length < profile.marineCount; attempt++) {
@@ -1064,7 +1086,7 @@ function buildMarineMesh(
     uniforms: {
       uEcoTime: { value: 0 },
       uMarineTint: { value: new THREE.Color(profile.marineTintHex) },
-      uMarineOpacity: { value: Math.min(0.74, profile.marineOpacity + 0.16) },
+      uMarineOpacity: { value: Math.min(0.78, profile.marineOpacity + 0.12) },
       ...makeEcoAtmoUniforms(atmo),
     },
     vertexShader: ECO_MARINE_VERT,
@@ -1076,6 +1098,7 @@ function buildMarineMesh(
 
   const mesh = new THREE.InstancedMesh(geo, mat, anchors.length);
   mesh.name = 'living_eco_marine_silhouettes';
+  mesh.renderOrder = 2;
   mesh.frustumCulled = false;
   mesh.castShadow = false;
   mesh.receiveShadow = false;
@@ -1139,10 +1162,27 @@ function buildFloraMesh(
     }
   };
 
-  // Pass 1: Seed dense multi-tuft clumps along actual biome parkour courses / trails
+  // Pass 0 (Aurelia): dense green-gold shoreline grass clumps framing cal_deck_start/docks tarn bank
   const courseAnchors = getBiomeParkourAnchors(biome);
+  if (biome === 'aurelia_mesa' && courseAnchors.length > 0) {
+    const dockAnchor = courseAnchors[0];
+    const dockTarget = Math.floor(profile.floraCount * 0.36);
+    for (let i = 0; i < dockTarget * 12 && placements.length < dockTarget; i++) {
+      const angle = i * 2.39996 + rng() * 0.5;
+      const dist = 2.5 + rng() * 38;
+      tryPlaceClump(
+        dockAnchor.x + Math.cos(angle) * dist,
+        dockAnchor.z + Math.sin(angle) * dist,
+        0.88,
+        dockTarget,
+        i < dockTarget * 6
+      );
+    }
+  }
+
+  // Pass 1: Seed dense multi-tuft clumps along actual biome parkour courses / trails
   if (courseAnchors.length > 0) {
-    const courseTarget = Math.floor(profile.floraCount * 0.6);
+    const courseTarget = Math.floor(profile.floraCount * 0.72);
     const courseAttempts = courseTarget * 10;
     for (let i = 0; i < courseAttempts && placements.length < courseTarget; i++) {
       const anchor = courseAnchors[i % courseAnchors.length];
@@ -1309,7 +1349,7 @@ export function createLivingEcosystems(options: LivingEcosystemsOptions): Living
   const group = new THREE.Group();
   group.name = `living_ecosystems_${biome}`;
 
-  const flockBuilt = buildFlockMesh(profile, terrain, climate, atmo, rng);
+  const flockBuilt = buildFlockMesh(biome, profile, terrain, climate, atmo, rng);
   const marineBuilt = buildMarineMesh(profile, terrain, climate, atmo, rng);
   const floraBuilt = buildFloraMesh(biome, profile, terrain, climate, atmo, rng);
   const driftBuilt = buildDriftShaftsMesh(profile, atmo, rng);

@@ -9,6 +9,7 @@ import {
   computeCavernFactor,
 } from '../src/audio/journeymanAudio';
 import { ALL_SURFACE_MATERIALS } from '../src/sim/vehicleMode';
+import { FrameGovernor } from '../src/perf/frameGovernor';
 
 interface ParamCall {
   op: 'set' | 'target' | 'lin' | 'exp' | 'cancel';
@@ -648,5 +649,122 @@ describe('JourneymanAudioEngine (D9)', () => {
     expect(engine.getTelemetry().reverbWetGain).toBeGreaterThan(0.25);
 
     engine.dispose();
+  });
+
+  it('10. Modulates zero-GC 9-surface slide scrape bed with distinct spectral routing and cleans up one-shot triggerSlideScrape', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+    const nodesAfterInit = mock.nodes.length;
+    const buffersAfterInit = mock.getBuffersCreated();
+    const slideFilter = mock.nodes.filter((n) => n.kind === 'biquad')[6];
+    expect(slideFilter).toBeDefined();
+
+    // Zero node/buffer allocations across all 9 surfaces at two speeds
+    const signatures = new Set<string>();
+    for (const kind of ALL_SURFACE_MATERIALS) {
+      const recipe = SURFACE_FOOTSTEP_RECIPES[kind];
+      engine.setSlideScrape(true, kind, 4.0);
+      const lowFreq = engine.getTelemetry().slideFreqHz;
+      const lowGain = engine.getTelemetry().slideGain;
+      expect(engine.getTelemetry().slideActive).toBe(true);
+      expect(engine.getTelemetry().lastSlideSurface).toBe(kind);
+      expect(lowGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+
+      engine.setSlideScrape(true, kind, 14.0);
+      const highFreq = engine.getTelemetry().slideFreqHz;
+      const highGain = engine.getTelemetry().slideGain;
+      expect(highFreq).toBeGreaterThan(lowFreq);
+      expect(highGain).toBeGreaterThan(lowGain);
+      expect(slideFilter.type).toBe(recipe.filterType);
+
+      signatures.add(`${recipe.noiseBufferKind}:${slideFilter.type}:${Math.round(highFreq)}:${recipe.noiseQ}`);
+    }
+    expect(signatures.size).toBe(9);
+    expect(mock.nodes.length).toBe(nodesAfterInit);
+    expect(mock.getBuffersCreated()).toBe(buffersAfterInit);
+
+    // Turning off or dropping speed below threshold silences bed cleanly
+    engine.setSlideScrape(false, 'ice', 12.0);
+    expect(engine.getTelemetry().slideActive).toBe(false);
+    expect(engine.getTelemetry().slideGain).toBe(MIN_AUDIO_GAIN);
+
+    engine.setSlideScrape(true, 'snow', 0.1);
+    expect(engine.getTelemetry().slideActive).toBe(false);
+    expect(engine.getTelemetry().slideGain).toBe(MIN_AUDIO_GAIN);
+
+    // Muting while sliding immediately clamps slideGain to MIN_AUDIO_GAIN
+    engine.setSlideScrape(true, 'obsidian', 11.0);
+    expect(engine.getTelemetry().slideGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+    engine.setMuted(true);
+    expect(engine.getTelemetry().slideGain).toBe(MIN_AUDIO_GAIN);
+    engine.setMuted(false);
+
+    // One-shot triggerSlideScrape creates a sweep with clean onended disposal
+    const beforeTrigger = mock.nodes.length;
+    engine.triggerSlideScrape('ice', 10.0, 0.25);
+    expect(engine.getTelemetry().slideTriggerCount).toBe(1);
+    const triggerNodes = mock.nodes.slice(beforeTrigger);
+    const sources = triggerNodes.filter((n) => n.kind === 'bufferSource');
+    expect(sources.length).toBe(1);
+    expect(typeof sources[0].onended).toBe('function');
+    sources[0].onended?.();
+    for (const node of triggerNodes) {
+      expect(node.disconnected).toBe(true);
+    }
+
+    // Also safe when unattached (null AudioContext)
+    const nullEngine = new JourneymanAudioEngine(null);
+    nullEngine.setSlideScrape(true, 'salt', 8.0);
+    nullEngine.triggerSlideScrape('dock', 9.0);
+    expect(nullEngine.getTelemetry().lastSlideSurface).toBe('dock');
+    expect(nullEngine.getTelemetry().slideTriggerCount).toBe(1);
+    nullEngine.dispose();
+
+    engine.dispose();
+    expect(engine.getTelemetry().slideActive).toBe(false);
+    expect(engine.getTelemetry().slideGain).toBe(MIN_AUDIO_GAIN);
+  });
+});
+
+describe('FrameGovernor.setQualityTier (D10)', () => {
+  it('switches quality tier immediately, clamps targetPixelRatio, updates snapshot, and resets streaks', () => {
+    const gov = new FrameGovernor({ nativePixelRatio: 2.0, initialTier: 'ULTRA' });
+    expect(gov.qualityTier).toBe('ULTRA');
+    expect(gov.targetPixelRatio).toBeCloseTo(1.5, 5);
+    expect(gov.bloomEnabled).toBe(true);
+
+    // Accumulate slow frames so internal streaks/samples are non-zero
+    for (let i = 0; i < 8; i++) gov.recordFrame(60);
+
+    gov.setQualityTier('PERF');
+    expect(gov.qualityTier).toBe('PERF');
+    expect(gov.targetPixelRatio).toBeCloseTo(0.85, 5);
+    expect(gov.shadowRefreshEveryNFrames).toBe(4);
+    expect(gov.bloomEnabled).toBe(false);
+
+    const snap = gov.getPerfSnapshot({
+      info: {
+        render: { calls: 120, triangles: 250000 },
+        memory: { geometries: 42, textures: 18 },
+      },
+    });
+    expect(snap.qualityTier).toBe('PERF');
+    expect(snap.pixelRatio).toBeCloseTo(0.85, 5);
+
+    gov.setQualityTier('BALANCED');
+    expect(gov.qualityTier).toBe('BALANCED');
+    expect(gov.targetPixelRatio).toBeCloseTo(1.0, 5);
+    expect(gov.shadowRefreshEveryNFrames).toBe(3);
+    expect(gov.bloomEnabled).toBe(true);
+
+    gov.setQualityTier('HIGH');
+    expect(gov.qualityTier).toBe('HIGH');
+    expect(gov.targetPixelRatio).toBeCloseTo(1.25, 5);
+    expect(gov.shadowRefreshEveryNFrames).toBe(2);
+
+    // Unknown tier string must be safely ignored without mutating current tier
+    gov.setQualityTier('INVALID' as 'ULTRA');
+    expect(gov.qualityTier).toBe('HIGH');
+    expect(gov.targetPixelRatio).toBeCloseTo(1.25, 5);
   });
 });

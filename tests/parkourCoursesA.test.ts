@@ -101,15 +101,20 @@ function runCourseWithSimpleBot(course: ParkourCourse, maxTimeSec = 25) {
             : (wp?.radius ?? 2.6);
 
     const wallRunHold = action === 'wall_run' && wpPiece?.isWallRunnable;
+    const wallClimbHold = action === 'wall_climb' && wpPiece?.isClimbable;
     const pastWallEnd = wallRunHold && wpPiece ? st.z <= wpPiece.z - wpPiece.depth * 0.5 + 1.0 : false;
+    const clearedClimb =
+      wallClimbHold && wpPiece ? st.y >= wpPiece.deckY - 0.35 || st.mode === 'ledge_mantle' : false;
     if (
       wp &&
       (wallRunHold
         ? (st.mode === 'wall_run' && modeMatchesWp) || pastWallEnd
-        : dist <= effectiveRad ||
-          (action === 'vault' && st.mode === 'vault' && modeMatchesWp) ||
-          (action === 'springboard' && out.springboardTriggeredThisTick && modeMatchesWp) ||
-          (action === 'springboard' && !st.grounded && st.z < wp.z - 2.0))
+        : wallClimbHold
+          ? clearedClimb
+          : dist <= effectiveRad ||
+            (action === 'vault' && st.mode === 'vault' && modeMatchesWp) ||
+            (action === 'springboard' && out.springboardTriggeredThisTick && modeMatchesWp) ||
+            (action === 'springboard' && !st.grounded && st.z < wp.z - 2.0))
     ) {
       if (action === 'jump') holdJumpTimer = 0.25;
       if (action === 'vault') holdVaultTimer = 0.22;
@@ -150,7 +155,15 @@ function runCourseWithSimpleBot(course: ParkourCourse, maxTimeSec = 25) {
     else if (action === 'ledge_grab' || raisedRunLedge) {
       wantUp = !st.grounded || (ledgeFaceDist < 4.5 && !lastUp);
     } else if (action === 'wall_run') wantUp = wantUp || wallRunReady || st.mode === 'wall_run';
-    else if (action === 'wall_kick') wantUp = wantUp || (dist < 4.5 && st.mode === 'wall_run');
+    else if (action === 'wall_climb') {
+      const climbDist = wpPiece ? Math.max(0, Math.abs(st.z - wpPiece.z) - wpPiece.depth * 0.5) : dist;
+      wantUp =
+        wantUp ||
+        st.mode === 'wall_climb' ||
+        st.mode === 'ledge_mantle' ||
+        (st.grounded && climbDist <= 2.6) ||
+        (!st.grounded && climbDist <= 3.6 && st.y < target.y - 0.35);
+    } else if (action === 'wall_kick') wantUp = wantUp || (dist < 4.5 && st.mode === 'wall_run');
     else if (action === 'springboard') {
       wantUp = st.grounded && dist <= 4.3 && dist >= 2.8 && st.y < target.y + 0.05;
     }
@@ -416,11 +429,23 @@ describe('parkourCoursesA (Worlds 1–4)', () => {
       const mainIds = new Set(course.pieces.map((p) => p.id));
       const pieces = getSecretApproachPiecesA(secret.worldId, tf);
 
-      expect(pieces.length, `${secret.id} piece count`).toBeGreaterThanOrEqual(2);
+      expect(pieces.length, `${secret.id} piece count`).toBeGreaterThanOrEqual(3);
       const nearPieces = pieces.filter(
         (p) => Math.hypot(p.x - secret.pos.x, p.z - secret.pos.z) <= 35,
       );
-      expect(nearPieces.length, `${secret.id} pieces within 35m`).toBeGreaterThanOrEqual(2);
+      expect(nearPieces.length, `${secret.id} pieces within 35m`).toBeGreaterThanOrEqual(3);
+
+      if (secret.worldId === 'calibration') {
+        const cal = getParkourCourseA('calibration')!;
+        const deckFin = cal.pieces.find((p) => p.id === 'cal_deck_finish')!;
+        const climbWall = cal.pieces.find((p) => p.id === 'cal_climb_wall')!;
+        expect(climbWall, 'cal_climb_wall exists').toBeDefined();
+        expect(climbWall.deckY - deckFin.deckY).toBeLessThanOrEqual(3.6);
+        const takeoffDeck = pieces.find((p) => p.id === 'sec_cal_chime_approach_deck')!;
+        expect(takeoffDeck, 'sec_cal_chime_approach_deck exists').toBeDefined();
+        expect(takeoffDeck.x - takeoffDeck.depth * 0.5).toBeLessThanOrEqual(-722);
+        expect(takeoffDeck.x + takeoffDeck.depth * 0.5).toBeGreaterThanOrEqual(-711);
+      }
 
       const seenIds = new Set<string>();
       for (const p of pieces) {

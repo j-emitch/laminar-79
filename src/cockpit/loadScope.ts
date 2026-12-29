@@ -339,9 +339,10 @@ export class LoadScope {
     // At 720p the two columns need an eight-pixel gutter or the
     // load units can appear to run directly into the track numbers.
     const loadWidth = partOfHeader ? 153 : motion ? 210 : 222;
-    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, expanded ? 39 : 35, gold, loadWidth);
+    const loadSize = expanded ? 28 : 25;
+    label('HULL ' + hull.toFixed(1) + 'g', 16, 60, loadSize, gold, loadWidth);
     label('SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
-      expanded ? 100 : 60, expanded ? 39 : 35, data.overload ? red : cyan, loadWidth);
+      expanded ? 100 : 60, loadSize, data.overload ? red : cyan, loadWidth);
     if (expanded) label(SPAN + 's · ±' + 15 * factor + 'g', 16, 178, 35, cyan, 220);
     if (motion) {
       const r = formationReadings(c);
@@ -358,14 +359,14 @@ export class LoadScope {
     const showFactor = stacked && !checking && factor > 1;
     if (peak) {
       const x = expanded ? 12 : partOfHeader ? 343 : 245;
-      const topY = expanded ? 108 : partOfHeader ? 31 : 67;
+      const topY = expanded ? 108 : partOfHeader ? 40 : 67;
       const w = expanded ? 222 : partOfHeader ? 158 : showFactor ? 186 : 251;
       ctx.fillStyle = '#491627';
-      ctx.fillRect(x, topY, w, partOfHeader ? 34 : 37);
+      ctx.fillRect(x, topY, w, partOfHeader ? 25 : 37);
       ctx.fillStyle = red;
-      ctx.fillRect(x, topY, 6, partOfHeader ? 34 : 37);
+      ctx.fillRect(x, topY, 6, partOfHeader ? 25 : 37);
       label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g',
-        x + 10, expanded ? 139 : partOfHeader ? 60 : 98, partOfHeader ? 33 : 37, white, w - 14);
+        x + 10, expanded ? 139 : partOfHeader ? 60 : 98, partOfHeader ? 24 : 37, white, w - 14);
     }
     const best = this.best;
     if (best && !compact && !expanded) {
@@ -452,34 +453,34 @@ export class LoadScope {
         label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
       }
 
-      // Upper-margin telemetry strip (y=37, size 15, cap top ~26..37 — clear of header y=3..22 and HULL/SEAT cap top ~44)
+      // Upper-margin telemetry strip (y=37, size 12, span ~28..37 — clear of tab fill y=0..25 and HULL/SEAT cap top ~42)
       const showOrbitalScope = flight?.expedition !== false;
       if (flight) {
         const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
         const chain = flight.flowChain ?? 0;
         if (heat > 0.12) {
-          label(`HEAT ${Math.round(heat * 100)}%`, 16, 37, 15, heat > 0.55 ? red : gold, 108);
+          label(`HEAT ${Math.round(heat * 100)}%`, 16, 37, 12, heat > 0.55 ? red : gold, 94);
           ctx.fillStyle = 'rgba(255, 88, 144, 0.22)';
           ctx.fillRect(114, 29, 86, 5);
           ctx.fillStyle = heat > 0.65 ? '#ff5890' : heat > 0.35 ? amber : gold;
           ctx.fillRect(114, 29, 86 * heat, 5);
         } else if (chain >= 1) {
-          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 37, 15, cyan, 128);
+          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 37, 12, cyan, 128);
         } else if (showOrbitalScope && flight.karmanAltitudeM != null && data.air) {
-          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 37, 15, '#9eefff', 148);
+          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 37, 12, '#9eefff', 148);
         }
       }
 
-      // Upper-margin right Karman % & atmospheric layer context chip (y=37, clear of header y=3..22 and HULL/SEAT cap top ~44)
+      // Upper-margin right Karman % & atmospheric layer context chip (y=37, clear of tab fill y=0..25, HULL/SEAT cap top ~42, and motion box)
       const karmanPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1) * 100);
-      if (showOrbitalScope && (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12)) {
+      if (showOrbitalScope && !motion && (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12)) {
         const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');
         ctx.textAlign = 'right';
         label(
           `KRM ${karmanPct}% · ${layerTag}`,
           496,
           37,
-          15,
+          12,
           karmanPct >= 95 ? gold : '#9eefff',
           176
         );

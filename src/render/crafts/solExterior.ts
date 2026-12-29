@@ -325,9 +325,12 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const geometries = new Set<THREE.BufferGeometry>();
 
   const trackMat = <T extends THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial>(
-    mat: T
+    mat: T,
+    applyWeather = true
   ): T => {
-    applyCraftWeathering(mat, weatheringUniforms);
+    if (applyWeather) {
+      applyCraftWeathering(mat, weatheringUniforms);
+    }
     materials.add(mat);
     return mat;
   };
@@ -446,7 +449,8 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       envMapIntensity: 0.58,
       emissive: 0x0e2a38,
       emissiveIntensity: 0.14,
-    })
+    }),
+    false
   );
 
   const amberBeaconMat = trackMat(

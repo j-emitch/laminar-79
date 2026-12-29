@@ -127,7 +127,12 @@ describe('livingEcosystems', () => {
         expect(eco.getDrawableCount()).toBe(eco.drawableCount);
         expect(eco.thermalCues.length).toBe(3);
         expect(eco.counts.birds).toBe(36);
-        expect(eco.counts.flora).toBeGreaterThan(0);
+        if (biome === 'obsidian_caldera') {
+          expect(eco.counts.flora, 'obsidian_caldera zero flora on volcanic obsidian').toBe(0);
+          expect(eco.floraMesh).toBeNull();
+        } else {
+          expect(eco.counts.flora).toBeGreaterThan(0);
+        }
         expect(eco.counts.driftShafts).toBeGreaterThan(0);
 
         if (biome === 'saturnia_spires') {
@@ -135,6 +140,7 @@ describe('livingEcosystems', () => {
           expect(eco.counts.flora, 'saturnia_spires >= 90% target flora').toBeGreaterThanOrEqual(108);
           expect(eco.counts.marine, `${biome} marine silhouettes`).toBeGreaterThan(0);
           expect(eco.marineMesh).not.toBeNull();
+          expect(eco.marineMesh!.renderOrder).toBe(2);
           const aFlora = eco.floraMesh!.geometry.getAttribute('aFlora') as THREE.BufferAttribute;
           let nearParkour = 0;
           for (let i = 0; i < aFlora.count; i++) {
@@ -143,16 +149,6 @@ describe('livingEcosystems', () => {
             if (Math.hypot(dx, dz) < 160) nearParkour++;
           }
           expect(nearParkour, 'Pelagia parkour flora coverage').toBeGreaterThan(0);
-        }
-        if (biome === 'obsidian_caldera') {
-          const aFlora = eco.floraMesh!.geometry.getAttribute('aFlora') as THREE.BufferAttribute;
-          let nearParkour = 0;
-          for (let i = 0; i < aFlora.count; i++) {
-            const dx = aFlora.getX(i) + 24;
-            const dz = aFlora.getZ(i) - 340;
-            if (Math.hypot(dx, dz) < 160) nearParkour++;
-          }
-          expect(nearParkour, 'Vulcan parkour flora coverage').toBeGreaterThan(0);
         }
         if (biome === 'calypso_canyon') {
           expect(eco.counts.marine, `${biome} marine silhouettes`).toBeGreaterThan(0);

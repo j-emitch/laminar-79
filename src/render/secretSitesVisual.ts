@@ -32,13 +32,25 @@ import type { FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import { RegionTerrain } from '../sim/regionTerrain';
 import { getTerrainPreset, type TerrainBiomeId, type TerrainField } from '../sim/terrain';
-import { enableReflectionLayer } from './planarReflection';
+import {
+  AERIAL_FOG_GLSL,
+  DEFAULT_AERIAL_FOG_MAX_OPACITY,
+  DEFAULT_AERIAL_FOG_ONSET_DIST,
+  DEFAULT_AERIAL_FOG_SCALE_HEIGHT,
+} from './atmosphericFog';
+import {
+  createPlanarClipUniforms,
+  enableReflectionLayer,
+  registerPlanarClipTarget,
+  type PlanarClipUniforms,
+} from './planarReflection';
 
 export const SECRET_SITES_MAX_DRAWABLES = 8;
 export const SECRET_SITES_MAX_EMISSIVE = 0.9;
 export const SECRET_SITES_DEFAULT_EMISSIVE_CAP = 0.85;
 export const SECRET_SITES_SKIRT_EMBED_MARGIN_M = 10;
 export const SECRET_SITES_MIN_SKIRT_DEPTH_M = 16;
+export const SECRET_SITES_SOLID_CACHE_KEY = 'secret-sites-pbr-fog-v1';
 
 const WORLD_TO_BIOME: Readonly<Record<FlightWorld, TerrainBiomeId>> = Object.freeze({
   calibration: 'aurelia_mesa',
@@ -51,9 +63,100 @@ const WORLD_TO_BIOME: Readonly<Record<FlightWorld, TerrainBiomeId>> = Object.fre
   free_flight: 'orrery_lab',
 });
 
+export interface SecretSitesAtmosphere {
+  sunDir: readonly [number, number, number];
+  sunColor: number;
+  hazeColor: number;
+  skyHorizon: number;
+  hazeDensity: number;
+  valleyBaseY: number;
+  dustFactor: number;
+}
+
+const SECRET_ATMOSPHERE_DEFAULTS: Readonly<Record<FlightWorld, SecretSitesAtmosphere>> = {
+  calibration: {
+    sunDir: [0.58, 0.56, 0.59],
+    sunColor: 0xffe4bc,
+    hazeColor: 0x9ab8cf,
+    skyHorizon: 0xc2d4e2,
+    hazeDensity: 0.00022,
+    valleyBaseY: 12,
+    dustFactor: 0.08,
+  },
+  twin_mirrors: {
+    sunDir: [0.52, 0.68, 0.52],
+    sunColor: 0xffe7c2,
+    hazeColor: 0x7cb0c4,
+    skyHorizon: 0xaad2df,
+    hazeDensity: 0.00020,
+    valleyBaseY: 42,
+    dustFactor: 0.06,
+  },
+  roche_slingshot: {
+    sunDir: [0.48, 0.62, -0.62],
+    sunColor: 0xf4dfbd,
+    hazeColor: 0x8ea6bc,
+    skyHorizon: 0xb6c7d6,
+    hazeDensity: 0.00018,
+    valleyBaseY: 20,
+    dustFactor: 0.14,
+  },
+  grand_harmonic: {
+    sunDir: [0.62, 0.48, 0.62],
+    sunColor: 0xffd39c,
+    hazeColor: 0xcab89d,
+    skyHorizon: 0xe3cfb2,
+    hazeDensity: 0.00028,
+    valleyBaseY: 14,
+    dustFactor: 0.48,
+  },
+  velvet_shear: {
+    sunDir: [-0.55, 0.44, 0.71],
+    sunColor: 0xffc69e,
+    hazeColor: 0x748ca0,
+    skyHorizon: 0x9eb2c4,
+    hazeDensity: 0.00024,
+    valleyBaseY: 26,
+    dustFactor: 0.22,
+  },
+  vulcan_caldera: {
+    sunDir: [0.46, 0.42, -0.78],
+    sunColor: 0xffb37c,
+    hazeColor: 0x5c473e,
+    skyHorizon: 0x8c634f,
+    hazeDensity: 0.00034,
+    valleyBaseY: 16,
+    dustFactor: 0.42,
+  },
+  borealis_fjord: {
+    sunDir: [0.36, 0.34, 0.87],
+    sunColor: 0xd9ecff,
+    hazeColor: 0x6f8fa8,
+    skyHorizon: 0x93b4cc,
+    hazeDensity: 0.00024,
+    valleyBaseY: 20,
+    dustFactor: 0.05,
+  },
+  free_flight: {
+    sunDir: [0.55, 0.55, 0.63],
+    sunColor: 0xffdfba,
+    hazeColor: 0x93b0c4,
+    skyHorizon: 0xbad0de,
+    hazeDensity: 0.00021,
+    valleyBaseY: 24,
+    dustFactor: 0.12,
+  },
+};
+
 export interface SecretSiteBuildOptions {
   /** TerrainField (typically extended RegionTerrain) used to ground foundation skirts. */
   terrain?: TerrainField;
+  /** Whether outer frontier crown-pad secrets are built (defaults to terrain.extended if boolean, else true). */
+  extended?: boolean;
+  /** Optional initial water plane Y for planar reflection clipping. */
+  waterLevel?: number;
+  /** Optional overrides for shared aerial fog uniforms. */
+  atmosphere?: Partial<SecretSitesAtmosphere>;
   /** Optional shared disposables list; disposal stays idempotent. */
   disposables?: Array<{ dispose(): void }>;
   /** Whether primary stone and metal silhouettes cast shadows (default true). */
@@ -109,13 +212,15 @@ export const SECRET_TELL_EMISSIVE_VERT = /* glsl */ `
   varying vec3 vTint;
   varying vec2 vPulse;
   varying float vLocalY;
+  varying vec3 vWorldPos;
 
   void main() {
     vTint = color;
     vPulse = aTellPulse;
     vLocalY = position.y;
-    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-    gl_Position = projectionMatrix * mvPos;
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
@@ -123,18 +228,47 @@ export const SECRET_TELL_EMISSIVE_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
   uniform float uGlobalFade;
+  uniform float uIsPlanarPass;
+  uniform float uWaterClipY;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uHazeColor;
+  uniform vec3 uSkyHorizon;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
+  uniform float uDustFactor;
 
   varying vec3 vTint;
   varying vec2 vPulse;
   varying float vLocalY;
+  varying vec3 vWorldPos;
+
+  ${AERIAL_FOG_GLSL}
 
   void main() {
+    if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
     float wave = 0.5 + 0.5 * sin(uTime * vPulse.y * 6.2831853 + vPulse.x + vLocalY * 0.14);
     float shimmer = 0.42 + 0.52 * wave;
     float cap = clamp(uMaxEmissive, 0.0, 0.90);
     float fade = clamp(uGlobalFade, 0.15, 1.0);
     vec3 col = clamp(vTint * shimmer * cap * fade, vec3(0.0), vec3(0.90));
-    gl_FragColor = vec4(col, 1.0);
+    vec3 fogged = evalAerialVolumetricFog(
+      col,
+      cameraPosition,
+      vWorldPos,
+      uSunDir,
+      uSunColor,
+      uHazeColor,
+      uSkyHorizon,
+      uHazeDensity,
+      uValleyBaseY,
+      ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)},
+      ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+      0.85,
+      uDustFactor,
+      ${DEFAULT_AERIAL_FOG_MAX_OPACITY.toFixed(2)}
+    );
+    gl_FragColor = vec4(clamp(fogged, vec3(0.0), vec3(0.90)), 1.0);
   }
 `;
 
@@ -148,6 +282,7 @@ export const SECRET_TELL_VOLUMETRIC_VERT = /* glsl */ `
   varying vec3 vTint;
   varying vec4 vMeta;
   varying float vSiteIdx;
+  varying vec3 vWorldPos;
 
   void main() {
     vUv = uv;
@@ -177,7 +312,9 @@ export const SECRET_TELL_VOLUMETRIC_VERT = /* glsl */ `
       pos.x += sin(uv.y * 8.0 - uTime * 2.4 + phase) * sway * 0.45 * rise;
     }
 
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+    vec4 wp = modelMatrix * vec4(pos, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
@@ -185,11 +322,18 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
   uniform vec2 uDistFade;
+  uniform float uIsPlanarPass;
+  uniform float uWaterClipY;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
 
   varying vec2 vUv;
   varying vec3 vTint;
   varying vec4 vMeta;
   varying float vSiteIdx;
+  varying vec3 vWorldPos;
+
+  ${AERIAL_FOG_GLSL}
 
   float secretHash21(vec2 p) {
     vec2 q = fract(p * vec2(127.1, 311.7));
@@ -209,6 +353,7 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
   }
 
   void main() {
+    if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
     float kind = vMeta.x;
     float phase = vMeta.y;
     float alphaScale = vMeta.w;
@@ -268,9 +413,19 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
       lum = 0.84;
     }
 
-    float finalAlpha = clamp(mask * alphaScale * fade, 0.0, maxAlpha);
+    float optDepth = evalAerialOpticalDepth(
+      cameraPosition.y,
+      vWorldPos.y,
+      length(vWorldPos - cameraPosition),
+      ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+      uHazeDensity,
+      uValleyBaseY,
+      ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)}
+    );
+    float fogTrans = clamp(exp(-optDepth * 0.55), 0.25, 1.0);
+    float finalAlpha = clamp(mask * alphaScale * fade * fogTrans, 0.0, maxAlpha);
     if (finalAlpha < 0.008) discard;
-    vec3 col = clamp(vTint * lum * cap, vec3(0.0), vec3(0.90));
+    vec3 col = clamp(vTint * lum * cap * fogTrans, vec3(0.0), vec3(0.90));
     gl_FragColor = vec4(col, finalAlpha);
   }
 `;
@@ -856,26 +1011,73 @@ function addTellVisuals(
 type SiteGeometryFn = (ctx: SiteBuildContext, site: SecretSiteDef, skirtBottomY: number) => number;
 
 const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
-  // 1A. Aurelia-79 inner_mid — Glacier Tuning Chime
+  // 1A. Aurelia-79 inner_mid — Glacier Tuning Chime (carved stepped basalt frame + suspended bronze resonance plates)
   aurelia_glacier_chime(ctx, site, skirtBottomY) {
     const { x, y, z } = site.pos;
-    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 13, 8, 4);
-    // Twin leaning granite teeth
-    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.4, 3.8, 22, 6), x - 7.2, y + 10.5, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0.3, -0.14);
-    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.6, 4.1, 25, 6), x + 7.2, y + 12.0, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, -0.4, 0.12);
-    // Bronze tuning yoke & 5 graduated chime pipes
-    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(15.4, 1.2, 1.6), x, y + 19.2, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 13.5, 8, 6);
+
+    // Carved stepped basalt sanctuary dais & altar curb
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(8.8, 10.6, 1.8, 8), x, y + 1.4, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, Math.PI / 8, 0, 0.62, 0.96);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(15.6, 1.2, 4.8), x, y + 2.6, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.70, 1.0);
+
+    // Twin carved multi-tier leaning basalt portal pylons with shoulder pilasters & cornice brackets
+    for (const side of [-1, 1] as const) {
+      const px = x + side * 6.8;
+      // Lower carved plinth footing
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.4, 5.2, 4.6), px + side * 0.6, y + 5.1, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, -side * 0.04, 0.56, 0.92);
+      // Tapered chamfered basalt main shaft
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.2, 16.5, 3.6), px, y + 13.8, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0, -side * 0.08, 0.66, 0.98);
+      // Carved vertical basalt rib buttresses flanking inner & outer faces
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(1.1, 13.0, 4.4), px + side * 1.4, y + 12.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, -side * 0.08, 0.62, 0.96);
+      // Stepped cornice capital bracket
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.6, 1.8, 4.8), px - side * 0.4, y + 21.8, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.74, 1.02);
+      // Tall finial stone crest tooth
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(0.65, 1.55, 5.6, 6), px + side * 0.2, y + 25.0, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, side * 0.35, -side * 0.14, 0.72, 1.04);
+      // Cast bronze collar clamp binding pylon to crossbeam
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(3.8, 0.75, 4.1), px - side * 0.3, y + 19.6, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    }
+
+    // Carved basalt lintel beam & central keystone wedge spanning the portal
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(16.8, 2.2, 3.8), x, y + 22.8, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.72, 1.0);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 3.8, 4.4), x, y + 23.6, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.78, 1.04);
+    addEmissivePart(ctx, new THREE.BoxGeometry(0.55, 2.4, 4.55), x, y + 23.6, z, 0x7fd6ea, 0.5, 0.22);
+
+    // Bronze suspension crossbar & diagonal tie-rods
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(13.8, 0.9, 1.2), x, y + 19.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(13.4, 0.32, 0.32), x, y + 18.6, z, ctx.palette.metalPrimary, ctx.palette.metalPrimary);
+
+    // 5 graduated suspended flat bronze resonance plates with raised tuning bosses & hanger rods
     for (let i = 0; i < 5; i++) {
-      const len = 6.5 + i * 2.1;
-      const cx = x - 4.8 + i * 2.4;
-      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.42, 0.42, len, 10), cx, y + 18.6 - len * 0.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+      const distMid = Math.abs(i - 2);
+      const plateW = 1.65 - distMid * 0.14;
+      const plateH = 9.4 - distMid * 1.45;
+      const plateD = 0.28;
+      const cx = x - 4.4 + i * 2.2;
+      const topAnchorY = y + 18.6;
+      const hangerH = 1.25 + distMid * 0.28;
+      const plateCenterY = topAnchorY - hangerH - plateH * 0.5;
+      const twistY = (i - 2) * 0.11;
+      // Twin slender bronze hanger straps
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.08, 0.08, hangerH + 0.35, 6), cx - plateW * 0.28, topAnchorY - hangerH * 0.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.08, 0.08, hangerH + 0.35, 6), cx + plateW * 0.28, topAnchorY - hangerH * 0.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+      // Flat beveled bronze resonance plate
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateW, plateH, plateD), cx, plateCenterY, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, twistY, 0);
+      // Central raised harmonic boss disc on front/back faces
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(plateW * 0.28, plateW * 0.32, plateD + 0.18, 10), cx, plateCenterY + plateH * 0.12, z, ctx.palette.metalPrimary, 0xd9b36b, Math.PI * 0.5, twistY, 0);
+      // Subtle patina frame lip at bottom of each plate
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateW * 1.08, 0.32, plateD + 0.12), cx, plateCenterY - plateH * 0.46, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, twistY, 0);
+      // Faint harmonic inlay slit on central resonant plate
+      if (i === 2) {
+        addEmissivePart(ctx, new THREE.BoxGeometry(0.18, plateH * 0.52, plateD + 0.22), cx, plateCenterY - 0.6, z, 0x8adcf0, 0.9, 0.25);
+      }
     }
-    // Cold glacial quartz shards wedged along podium rim
+
+    // Cold glacial quartz shards wedged along the stepped basalt podium corners
     for (let i = 0; i < 4; i++) {
-      const a = i * 1.57 + 0.55;
-      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.9, 6.2 + (i % 2) * 2.6, 5), x + Math.cos(a) * 8.4, y + 3.2, z + Math.sin(a) * 8.4, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, (i % 2 ? 0.25 : -0.2), a, 0.18);
+      const a = i * 1.57 + 0.58;
+      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.5, 5.4 + (i % 2) * 2.4, 5), x + Math.cos(a) * 8.6, y + 3.6, z + Math.sin(a) * 8.6, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, (i % 2 ? 0.28 : -0.22), a, 0.18);
     }
-    return y + 25.0;
+    return y + 27.6;
   },
 
   // 1B. Aurelia-79 outer_frontier — Wind-Bell Saddle
@@ -1244,7 +1446,7 @@ export function buildSecretSitesVisual(
   worldId: FlightWorld,
   options?: SecretSiteBuildOptions
 ): SecretSitesVisualHandle {
-  const sites = getSecretsForWorld(worldId);
+  const allSites = getSecretsForWorld(worldId);
   const biome = WORLD_TO_BIOME[worldId];
   const palette = BIOME_PALETTES[biome];
   const castShadow = options?.castShadow ?? true;
@@ -1264,6 +1466,116 @@ export function buildSecretSitesVisual(
     fallback.extended = true;
     terrain = fallback;
   }
+
+  // Respect Sortie mode: skip outer_frontier monuments requiring crown pads when extended === false.
+  const isExtended =
+    options?.extended ??
+    (typeof (terrain as { extended?: boolean }).extended === 'boolean'
+      ? Boolean((terrain as { extended?: boolean }).extended)
+      : true);
+  const sites = allSites.filter((s) => isExtended || !s.requiresCrownPad);
+
+  let initialWaterLevel = typeof options?.waterLevel === 'number' && Number.isFinite(options.waterLevel)
+    ? options.waterLevel
+    : -999;
+  if (initialWaterLevel <= -900) {
+    const defAtmo = SECRET_ATMOSPHERE_DEFAULTS[worldId] ?? SECRET_ATMOSPHERE_DEFAULTS.calibration;
+    initialWaterLevel = defAtmo.valleyBaseY;
+  }
+  const atmoBase = SECRET_ATMOSPHERE_DEFAULTS[worldId] ?? SECRET_ATMOSPHERE_DEFAULTS.calibration;
+  const atmoCfg = options?.atmosphere;
+  const sunTuple = atmoCfg?.sunDir ?? atmoBase.sunDir;
+  const sunVec = new THREE.Vector3(sunTuple[0], sunTuple[1], sunTuple[2]);
+  if (sunVec.lengthSq() > 1e-6) sunVec.normalize();
+  else sunVec.set(0.58, 0.56, 0.59).normalize();
+
+  const planarClipUniforms: PlanarClipUniforms = createPlanarClipUniforms(initialWaterLevel);
+  const unregisterPlanarClip = registerPlanarClipTarget(planarClipUniforms);
+  const sharedAtmoUniforms = {
+    uSunDir: { value: sunVec },
+    uSunColor: { value: new THREE.Color(atmoCfg?.sunColor ?? atmoBase.sunColor) },
+    uHazeColor: { value: new THREE.Color(atmoCfg?.hazeColor ?? atmoBase.hazeColor) },
+    uSkyHorizon: { value: new THREE.Color(atmoCfg?.skyHorizon ?? atmoBase.skyHorizon) },
+    uHazeDensity: { value: atmoCfg?.hazeDensity ?? atmoBase.hazeDensity },
+    uValleyBaseY: { value: atmoCfg?.valleyBaseY ?? atmoBase.valleyBaseY },
+    uDustFactor: { value: atmoCfg?.dustFactor ?? atmoBase.dustFactor },
+  };
+
+  const applySecretSolidFogClipPatch = (mat: THREE.MeshStandardMaterial): void => {
+    mat.customProgramCacheKey = () => SECRET_SITES_SOLID_CACHE_KEY;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uIsPlanarPass = planarClipUniforms.uIsPlanarPass;
+      shader.uniforms.uWaterClipY = planarClipUniforms.uWaterClipY;
+      shader.uniforms.uSunDir = sharedAtmoUniforms.uSunDir;
+      shader.uniforms.uSunColor = sharedAtmoUniforms.uSunColor;
+      shader.uniforms.uHazeColor = sharedAtmoUniforms.uHazeColor;
+      shader.uniforms.uSkyHorizon = sharedAtmoUniforms.uSkyHorizon;
+      shader.uniforms.uHazeDensity = sharedAtmoUniforms.uHazeDensity;
+      shader.uniforms.uValleyBaseY = sharedAtmoUniforms.uValleyBaseY;
+      shader.uniforms.uDustFactor = sharedAtmoUniforms.uDustFactor;
+
+      const vertPars = /* glsl */ `varying vec3 vSecWorldPos;`;
+      const vertBody = /* glsl */ `
+mat4 secWorldMat = modelMatrix;
+#ifdef USE_INSTANCING
+  secWorldMat = modelMatrix * instanceMatrix;
+#endif
+vSecWorldPos = (secWorldMat * vec4(transformed, 1.0)).xyz;
+`;
+      const fragPars = /* glsl */ `
+uniform float uIsPlanarPass;
+uniform float uWaterClipY;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uHazeColor;
+uniform vec3 uSkyHorizon;
+uniform float uHazeDensity;
+uniform float uValleyBaseY;
+uniform float uDustFactor;
+varying vec3 vSecWorldPos;
+
+${AERIAL_FOG_GLSL}
+
+bool secShouldClipPlanar(float worldY) {
+  return uIsPlanarPass > 0.5 && worldY < uWaterClipY;
+}
+
+vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
+  return evalAerialVolumetricFog(
+    col,
+    cameraPosition,
+    worldPos,
+    uSunDir,
+    uSunColor,
+    uHazeColor,
+    uSkyHorizon,
+    uHazeDensity,
+    uValleyBaseY,
+    ${DEFAULT_AERIAL_FOG_SCALE_HEIGHT.toFixed(1)},
+    ${DEFAULT_AERIAL_FOG_ONSET_DIST.toFixed(1)},
+    0.85,
+    uDustFactor,
+    ${DEFAULT_AERIAL_FOG_MAX_OPACITY.toFixed(2)}
+  );
+}
+`;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\n${vertPars}`)
+        .replace('#include <project_vertex>', `${vertBody}\n#include <project_vertex>`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\n${fragPars}`)
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>\nif (secShouldClipPlanar(vSecWorldPos.y)) discard;`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `outgoingLight = secApplyAerialFog(outgoingLight, vSecWorldPos);\n#include <opaque_fragment>`
+        )
+        .replace('#include <fog_fragment>', '/* aerial fog applied pre-tonemap */');
+    };
+    mat.needsUpdate = true;
+  };
 
   const group = new THREE.Group();
   group.name = options?.name ?? `secret_sites_${worldId}`;
@@ -1304,6 +1616,9 @@ export function buildSecretSitesVisual(
     emissive: new THREE.Color(palette.crystalEmissive),
     emissiveIntensity: Math.min(0.24, maxEmissive),
   });
+  applySecretSolidFogClipPatch(stoneMat);
+  applySecretSolidFogClipPatch(metalMat);
+  applySecretSolidFogClipPatch(crystalMat);
 
   const ownedGeos = new Set<THREE.BufferGeometry>();
   const ctx: SiteBuildContext = {
@@ -1369,7 +1684,7 @@ export function buildSecretSitesVisual(
   });
   group.add(staticGroup);
 
-  // Shared emissive tell material (clamped <= 0.90)
+  // Shared emissive tell material (clamped <= 0.90) with aerial fog + planar clip
   const emissiveMaterial = new THREE.ShaderMaterial({
     vertexShader: SECRET_TELL_EMISSIVE_VERT,
     fragmentShader: SECRET_TELL_EMISSIVE_FRAG,
@@ -1378,6 +1693,15 @@ export function buildSecretSitesVisual(
       uTime: { value: 0 },
       uMaxEmissive: { value: maxEmissive },
       uGlobalFade: { value: 1.0 },
+      uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
+      uWaterClipY: planarClipUniforms.uWaterClipY,
+      uSunDir: sharedAtmoUniforms.uSunDir,
+      uSunColor: sharedAtmoUniforms.uSunColor,
+      uHazeColor: sharedAtmoUniforms.uHazeColor,
+      uSkyHorizon: sharedAtmoUniforms.uSkyHorizon,
+      uHazeDensity: sharedAtmoUniforms.uHazeDensity,
+      uValleyBaseY: sharedAtmoUniforms.uValleyBaseY,
+      uDustFactor: sharedAtmoUniforms.uDustFactor,
     },
   });
 
@@ -1487,6 +1811,10 @@ export function buildSecretSitesVisual(
       uTime: sharedTellTime,
       uMaxEmissive: sharedTellMaxEmissive,
       uDistFade: sharedDistFade,
+      uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
+      uWaterClipY: planarClipUniforms.uWaterClipY,
+      uHazeDensity: sharedAtmoUniforms.uHazeDensity,
+      uValleyBaseY: sharedAtmoUniforms.uValleyBaseY,
     },
   });
 
@@ -1517,6 +1845,10 @@ export function buildSecretSitesVisual(
         uTime: sharedTellTime,
         uMaxEmissive: sharedTellMaxEmissive,
         uDistFade: sharedDistFade,
+        uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
+        uWaterClipY: planarClipUniforms.uWaterClipY,
+        uHazeDensity: sharedAtmoUniforms.uHazeDensity,
+        uValleyBaseY: sharedAtmoUniforms.uValleyBaseY,
       },
     });
     const glintMesh = new THREE.Mesh(sunGlintGeo, sunGlintMaterial);
@@ -1540,6 +1872,7 @@ export function buildSecretSitesVisual(
       emissiveIntensity: Math.min(0.14, maxEmissive),
       side: THREE.DoubleSide,
     });
+    applySecretSolidFogClipPatch(moteMat);
     tellInstancedMesh = new THREE.InstancedMesh(moteGeo, moteMat, ctx.motes.length);
     tellInstancedMesh.name = `${group.name}_kinetic_tells`;
     tellInstancedMesh.castShadow = false;
@@ -1628,6 +1961,7 @@ export function buildSecretSitesVisual(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      unregisterPlanarClip();
       if (group.parent) group.parent.remove(group);
       if (tellInstancedMesh) {
         tellInstancedMesh.dispose();

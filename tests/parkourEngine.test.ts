@@ -1075,3 +1075,107 @@ describe('parkourEngine — GR1 P0/P1 regression fixes', () => {
     }
   });
 });
+
+describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
+  it('emits wall-side hand IK locked <= 2.5cm off the wall face on both left and right wall runs', () => {
+    const wall = resolveCoursePiece(
+      {
+        id: 'ik_wall',
+        kind: 'wall',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 40,
+        depth: 0.5, // south face sits at z = +0.25
+        height: 5.0,
+      },
+      flatGround,
+      dryWater,
+    );
+    const southFaceZ = 0.25;
+
+    // Running East (+X) along south face => wall is on LEFT (-Z), wallSideSign = -1
+    const sLeft = createParkourState(0, 1.0, southFaceZ + CAPSULE_RADIUS + 0.25, -Math.PI / 2);
+    sLeft.grounded = false;
+    sLeft.mode = 'air';
+    sLeft.vx = 6.2;
+    sLeft.vz = -6.2;
+    const oLeft = createParkourOutput();
+    for (let i = 0; i < 15; i++) {
+      stepParkour(sLeft, oLeft, makeInput({ moveForward: 1, upHeld: true }), [wall], flatGround, dryWater);
+      expect(oLeft.mode).toBe('wall_run');
+      expect(oLeft.wallSideSign).toBe(-1);
+      expect(oLeft.contactLockL).toBe(1);
+      expect(oLeft.contactLockR).toBe(0);
+      expect(Math.abs(oLeft.handTargetLZ - southFaceZ)).toBeLessThanOrEqual(0.025);
+    }
+
+    // Running West (-X) along south face => wall is on RIGHT (-Z), wallSideSign = +1
+    const sRight = createParkourState(0, 1.0, southFaceZ + CAPSULE_RADIUS + 0.25, Math.PI / 2);
+    sRight.grounded = false;
+    sRight.mode = 'air';
+    sRight.vx = -6.2;
+    sRight.vz = -6.2;
+    const oRight = createParkourOutput();
+    for (let i = 0; i < 15; i++) {
+      stepParkour(sRight, oRight, makeInput({ moveForward: 1, upHeld: true }), [wall], flatGround, dryWater);
+      expect(oRight.mode).toBe('wall_run');
+      expect(oRight.wallSideSign).toBe(1);
+      expect(oRight.contactLockL).toBe(0);
+      expect(oRight.contactLockR).toBe(1);
+      expect(Math.abs(oRight.handTargetRZ - southFaceZ)).toBeLessThanOrEqual(0.025);
+    }
+  });
+
+  it('uses single-hand speed_vault on narrow vault_rail even at sprint speed and two-hand kong_vault on vault_block', () => {
+    const rail = resolveCoursePiece(
+      {
+        id: 'fast_rail',
+        kind: 'vault_rail',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -0.9,
+        yaw: 0,
+        width: 4.0,
+        depth: 0.25,
+        height: 0.16,
+      },
+      flatGround,
+      dryWater,
+    );
+    const sRail = createParkourState(0, 0, 0, 0);
+    sRail.vz = -9.2; // above old 7.2 m/s threshold
+    const oRail = createParkourOutput();
+    stepParkour(sRail, oRail, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], flatGround, dryWater);
+    expect(oRail.vaultTriggeredThisTick).toBe(true);
+    expect(oRail.activeVerb).toBe('speed_vault');
+    expect(oRail.contactLockL).toBe(1);
+    expect(oRail.contactLockR).toBe(0);
+
+    const block = resolveCoursePiece(
+      {
+        id: 'slow_block',
+        kind: 'vault_block',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -1.1,
+        yaw: 0,
+        width: 3.0,
+        depth: 0.9,
+        height: 1.05,
+      },
+      flatGround,
+      dryWater,
+    );
+    const sBlock = createParkourState(0, 0, 0, 0);
+    sBlock.vz = -5.5;
+    const oBlock = createParkourOutput();
+    stepParkour(sBlock, oBlock, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [block], flatGround, dryWater);
+    expect(oBlock.vaultTriggeredThisTick).toBe(true);
+    expect(oBlock.activeVerb).toBe('kong_vault');
+    expect(oBlock.contactLockL).toBe(1);
+    expect(oBlock.contactLockR).toBe(1);
+  });
+});
+

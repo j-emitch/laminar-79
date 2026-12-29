@@ -437,6 +437,7 @@ export class PlanarReflectionController {
   private targetHeight = 0;
   private hasRendered = false;
   private framesSinceLastRender = 0;
+  private lastRenderedFrameIndex = -999;
   private disposed = false;
 
   constructor() {
@@ -489,6 +490,18 @@ export class PlanarReflectionController {
 
   public hasValidReflection(): boolean {
     return this.uniforms.uHasPlanarReflection.value > 0.5 && this.renderTarget !== null;
+  }
+
+  /**
+   * Reset cadence tracking and cached-reflection validity without reallocating the
+   * render target. Call from world switches (`syncEncounterWorld`) or teleports so
+   * the next eligible unblocked frame immediately refreshes the reflection pass.
+   */
+  public reset(): void {
+    this.hasRendered = false;
+    this.framesSinceLastRender = 0;
+    this.lastRenderedFrameIndex = -999;
+    this.uniforms.uHasPlanarReflection.value = 0;
   }
 
   /**
@@ -563,6 +576,7 @@ export class PlanarReflectionController {
       this.uniforms.uHasPlanarReflection.value = 0;
       this.hasRendered = false;
       this.framesSinceLastRender = 0;
+      this.lastRenderedFrameIndex = -999;
       return false;
     }
 
@@ -578,6 +592,7 @@ export class PlanarReflectionController {
       this.uniforms.uHasPlanarReflection.value = 0;
       this.hasRendered = false;
       this.framesSinceLastRender = 0;
+      this.lastRenderedFrameIndex = -999;
       return false;
     }
 
@@ -591,11 +606,23 @@ export class PlanarReflectionController {
       this.targetHeight = cfg.height;
       this.hasRendered = false;
       this.framesSinceLastRender = 0;
+      this.lastRenderedFrameIndex = -999;
       this.uniforms.uHasPlanarReflection.value = 0;
     }
 
     if (this.hasRendered) {
       this.framesSinceLastRender++;
+      // Track true render-frame cadence even when the caller only invokes renderIfDue on slot-2 frames.
+      if (
+        Number.isFinite(input.frameIndex) &&
+        this.lastRenderedFrameIndex > -999 &&
+        input.frameIndex >= this.lastRenderedFrameIndex
+      ) {
+        const frameDelta = Math.trunc(input.frameIndex) - this.lastRenderedFrameIndex;
+        if (frameDelta > this.framesSinceLastRender) {
+          this.framesSinceLastRender = frameDelta;
+        }
+      }
     }
 
     const due = shouldRenderPlanarReflection({
@@ -637,6 +664,9 @@ export class PlanarReflectionController {
       renderer.render(scene, this.reflectionCamera);
       this.hasRendered = true;
       this.framesSinceLastRender = 0;
+      this.lastRenderedFrameIndex = Number.isFinite(input.frameIndex)
+        ? Math.trunc(input.frameIndex)
+        : 0;
       this.uniforms.uPlanarReflectionMap.value = rt.texture;
       this.uniforms.uHasPlanarReflection.value = 1;
       return true;
@@ -661,6 +691,7 @@ export class PlanarReflectionController {
     this.uniforms.uHasPlanarReflection.value = 0;
     this.hasRendered = false;
     this.framesSinceLastRender = 0;
+    this.lastRenderedFrameIndex = -999;
   }
 
   private ensureRenderTarget(width: number, height: number): THREE.WebGLRenderTarget {
@@ -684,6 +715,7 @@ export class PlanarReflectionController {
       this.targetHeight = height;
       this.hasRendered = false;
       this.framesSinceLastRender = 0;
+      this.lastRenderedFrameIndex = -999;
       this.uniforms.uHasPlanarReflection.value = 0;
     }
     return this.renderTarget;

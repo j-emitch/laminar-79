@@ -24,6 +24,11 @@ export interface CraftMountVisualLike {
     sand: number,
     scorchGlow: number
   ): void;
+  setTerrainConform?(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void;
   dispose(): void;
 }
 
@@ -907,6 +912,15 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
         clamp(finiteOr(sand, 0), 0, 1)
       );
       weatheringUniforms.uScorchGlow.value = clamp(safeNum(scorchGlow, 0), 0, 1);
+    },
+
+    setTerrainConform(
+      pitchRad: number,
+      rollRad: number,
+      offsets?: readonly number[]
+    ): void {
+      if (disposed) return;
+      exterior.setTerrainConform(finiteOr(pitchRad, 0), finiteOr(rollRad, 0), offsets);
     },
 
     dispose(): void {

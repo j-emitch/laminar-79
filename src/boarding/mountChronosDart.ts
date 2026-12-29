@@ -24,6 +24,11 @@ export interface CraftMountVisualLike {
     sand: number,
     scorchGlow: number
   ): void;
+  setTerrainConform?(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void;
   dispose(): void;
 }
 
@@ -587,7 +592,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
     const rampDeploy = clamp(finiteOr(rampDeployRaw, 0), 0, 1);
     const targetHydro = waterMode ? 1 : 0;
 
-    if (snapWater || dt <= 0) {
+    if (snapWater || dt <= 0 || !waterMode) {
       hydroDeploy = targetHydro;
     } else {
       const rate = Math.min(1, clamp(dt, 0, 0.1) * 6.5);
@@ -627,7 +632,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
     hullRoot.rotation.z = rollBob;
     hullRoot.rotation.x = pitchBob;
 
-    exterior.setGearDeploy(hd > 0.01 ? lerp(userGearDeploy, 0.35, hd) : userGearDeploy);
+    exterior.setGearDeploy(waterMode && hd > 0.01 ? lerp(userGearDeploy, 0.35, hd) : userGearDeploy);
 
     const showHydro = hd > 0.01;
     hydroDockGroup.visible = showHydro;
@@ -717,6 +722,15 @@ export function createChronosDartMount(): ChronosDartMountHandle {
     weatheringUniforms.uScorchGlow.value = clamp(finiteOr(scorchGlow, 0), 0, 1);
   }
 
+  function setTerrainConform(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void {
+    if (disposed) return;
+    exterior.setTerrainConform(finiteOr(pitchRad, 0), finiteOr(rollRad, 0), offsets);
+  }
+
   function dispose(): void {
     if (disposed) return;
     disposed = true;
@@ -745,6 +759,7 @@ export function createChronosDartMount(): ChronosDartMountHandle {
       setGearDeploy,
       setControlSurfaces,
       setWeathering,
+      setTerrainConform,
       dispose,
     },
     durationSec: DURATION_SEC,

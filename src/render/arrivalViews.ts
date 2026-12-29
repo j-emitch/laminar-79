@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RegionTerrain } from '../sim/regionTerrain';
 import type { ClimateConfig } from '../sim/types';
+import type { QualityTier } from '../sim/vehicleMode';
 import { buildDepthScenery } from './depthScenery';
 import {
   buildHyperRealTerrain, buildHyperRealWater, buildInstancedBiomeProps,
@@ -21,7 +22,11 @@ function palette(climate: ClimateConfig): string {
 /** Build detached objects, never attaching a partial landscape to the scene.
  * Each expensive builder gets its own browser task while the pilot approaches. */
 function* assemble(
-  reflect: Reflections, request: RegionRequest, data: RegionScenery, resources: Resource[]
+  reflect: Reflections,
+  request: RegionRequest,
+  data: RegionScenery,
+  resources: Resource[],
+  canBakePmrem: () => boolean = () => true
 ) {
   const { climate } = request;
   const terrain = new RegionTerrain(request.terrain);
@@ -39,7 +44,7 @@ function* assemble(
   yield 'water';
   const props = buildInstancedBiomeProps(terrain, climate, [], resources, data.props);
   yield 'props';
-  const reflections = reflect(climate);
+  const reflections = canBakePmrem() ? reflect(climate) : undefined;
   return { landmarks, waterfalls, land, water, depths, props, reflections };
 }
 
@@ -58,6 +63,10 @@ export interface BuildArrivalViewAsyncOptions {
   onProgress?: (completedSteps: number, totalSteps: number, stage: string) => void;
   /** Optional sink populated with created disposables only if the build completes without abort/error. */
   resources?: Resource[];
+  /** Allow Stage-6 `reflect(climate)` PMREM bake (defaults to true). Always skipped on `'PERF'`. */
+  allowPmremBake?: boolean;
+  /** Quality tier gate; Stage-6 PMREM bake is skipped when `'PERF'`. */
+  qualityTier?: QualityTier;
 }
 
 export interface AsyncArrivalViewHandle extends ArrivalViewBuildResult {
@@ -65,6 +74,19 @@ export interface AsyncArrivalViewHandle extends ArrivalViewBuildResult {
   resources: Resource[];
   /** Idempotently dispose `reflections` and any retained `resources`. */
   dispose(): void;
+}
+
+export interface ArrivalViewsOptions {
+  /**
+   * Allow background Stage-6 `reflect(climate)` PMREM bakes.
+   * Defaults to `true` for backward compatibility; pass `false` in `WorldRenderer`
+   * and toggle via `setAllowPmremBake(true)` only during flight transit.
+   */
+  allowPmremBake?: boolean;
+  /** Optional live quality-tier provider; Stage-6 PMREM bakes are always skipped on `'PERF'`. */
+  getQualityTier?: () => QualityTier;
+  /** Optional initial quality tier when `getQualityTier` is omitted. */
+  qualityTier?: QualityTier;
 }
 
 const ASSEMBLE_STAGE_COUNT = 6;
@@ -107,13 +129,15 @@ export async function buildArrivalViewAsync(
     (() => new Promise<void>((resolve) => {
       setTimeout(resolve, yieldMs);
     }));
+  const canBakePmrem = () =>
+    (options?.allowPmremBake ?? true) && options?.qualityTier !== 'PERF';
 
   const localResources: Resource[] = [];
   if (signal?.aborted) {
     throw createAbortError();
   }
 
-  const tasks = assemble(reflect, request, data, localResources);
+  const tasks = assemble(reflect, request, data, localResources, canBakePmrem);
   let completedSteps = 0;
 
   try {
@@ -162,45 +186,118 @@ export async function buildArrivalViewAsync(
 class Pending {
   private readonly resources: Resource[] = [];
   private timer?: ReturnType<typeof setTimeout>;
+  private bakeTimer?: ReturnType<typeof setTimeout>;
   private views?: Views;
+  private awaitingPmrem = false;
+  private disposed = false;
   readonly lighting: string;
 
-  constructor(reflect: Reflections, request: RegionRequest, scene: RegionScenery) {
+  constructor(
+    private readonly reflect: Reflections,
+    request: RegionRequest,
+    scene: RegionScenery,
+    private readonly canBakePmrem: () => boolean
+  ) {
+    this.climate = request.climate;
     this.lighting = palette(request.climate);
-    const tasks = assemble(reflect, request, scene, this.resources);
+    const tasks = assemble(reflect, request, scene, this.resources, canBakePmrem);
     const advance = () => {
+      if (this.disposed) return;
       const step = tasks.next();
-      if (step.done) this.views = step.value;
-      else this.timer = setTimeout(advance, 8);
+      if (step.done) {
+        this.views = step.value;
+        this.awaitingPmrem = !step.value.reflections;
+      } else {
+        this.timer = setTimeout(advance, 8);
+      }
     };
     this.timer = setTimeout(advance, 8);
   }
 
+  private readonly climate: ClimateConfig;
+
+  /** Schedule a deferred Stage-6 PMREM bake if geometry completed while baking was gated off. */
+  maybeBakePmrem(): void {
+    if (this.disposed || !this.awaitingPmrem || !this.views || this.views.reflections) return;
+    if (this.bakeTimer !== undefined || !this.canBakePmrem()) return;
+    this.bakeTimer = setTimeout(() => {
+      this.bakeTimer = undefined;
+      if (this.disposed || !this.awaitingPmrem || !this.views || this.views.reflections) return;
+      if (!this.canBakePmrem()) return;
+      this.views.reflections = this.reflect(this.climate);
+      this.awaitingPmrem = false;
+    }, 8);
+  }
+
+  cancelPendingBake(): void {
+    if (this.bakeTimer !== undefined) {
+      clearTimeout(this.bakeTimer);
+      this.bakeTimer = undefined;
+    }
+  }
+
   take(resources: Resource[]) {
     if (!this.views) return;
+    this.cancelPendingBake();
     resources.push(...this.resources);
     this.resources.length = 0;
     const result = this.views;
     this.views = undefined;
+    this.awaitingPmrem = false;
     return result;
   }
 
   dispose() {
+    this.disposed = true;
     clearTimeout(this.timer);
-    this.views?.reflections.dispose();
+    this.cancelPendingBake();
+    this.views?.reflections?.dispose();
     for (const item of this.resources) item.dispose();
   }
 }
 
-export class ArrivalViews {
+class ArrivalViewsImpl {
   private activeKey?: string;
+  private allowPmremBake: boolean;
+  private qualityTier?: QualityTier;
+  private readonly getQualityTier?: () => QualityTier;
   private readonly pending = new Map<RegionScenery, Pending>();
 
-  constructor(private readonly reflect: Reflections) {}
+  constructor(private readonly reflect: Reflections, options?: ArrivalViewsOptions) {
+    this.allowPmremBake = options?.allowPmremBake ?? true;
+    this.qualityTier = options?.qualityTier;
+    this.getQualityTier = options?.getQualityTier;
+  }
+
+  /** Returns true iff Stage-6 background PMREM baking is allowed and active tier is not `'PERF'`. */
+  public canBakePmrem(): boolean {
+    const tier = this.getQualityTier ? this.getQualityTier() : this.qualityTier;
+    return this.allowPmremBake && tier !== 'PERF';
+  }
+
+  /** Gate or ungate deferred Stage-6 `reflect(climate)` PMREM bakes (e.g. during flight transit). */
+  public setAllowPmremBake(allow: boolean): void {
+    this.allowPmremBake = Boolean(allow);
+    if (this.canBakePmrem()) {
+      for (const item of this.pending.values()) item.maybeBakePmrem();
+    } else {
+      for (const item of this.pending.values()) item.cancelPendingBake();
+    }
+  }
+
+  /** Update the cached quality tier when `getQualityTier` was not provided. Always skips bake on `'PERF'`. */
+  public setQualityTier(tier: QualityTier): void {
+    this.qualityTier = tier;
+    if (this.canBakePmrem()) {
+      for (const item of this.pending.values()) item.maybeBakePmrem();
+    } else {
+      for (const item of this.pending.values()) item.cancelPendingBake();
+    }
+  }
 
   stage(request: RegionRequest, scene: RegionScenery) {
     this.pending.get(scene)?.dispose();
-    this.pending.set(scene, new Pending(this.reflect, request, scene));
+    this.pending.set(scene, new Pending(this.reflect, request, scene, () => this.canBakePmrem()));
   }
 
   enter(scene: RegionScenery | undefined, climate: ClimateConfig, resources: Resource[]) {
@@ -218,3 +315,34 @@ export class ArrivalViews {
     this.activeKey = undefined;
   }
 }
+
+export interface ArrivalViewsInstance<
+  TReflection extends THREE.WebGLRenderTarget | undefined = THREE.WebGLRenderTarget | undefined,
+> {
+  canBakePmrem(): boolean;
+  /** Gate or ungate deferred Stage-6 PMREM bakes. Pass `options` to the constructor when gating so `reflections` is typed as optional. */
+  setAllowPmremBake(allow: boolean): void;
+  setQualityTier(tier: QualityTier): void;
+  stage(request: RegionRequest, scene: RegionScenery): void;
+  enter(
+    scene: RegionScenery | undefined,
+    climate: ClimateConfig,
+    resources: Resource[]
+  ): (Omit<Views, 'reflections'> & { reflections: TReflection }) | undefined;
+  dispose(): void;
+}
+
+export interface ArrivalViewsConstructor {
+  new (reflect: Reflections): ArrivalViewsInstance<THREE.WebGLRenderTarget>;
+  new (
+    reflect: Reflections,
+    options: ArrivalViewsOptions
+  ): ArrivalViewsInstance<THREE.WebGLRenderTarget | undefined>;
+}
+
+export type ArrivalViews<
+  TReflection extends THREE.WebGLRenderTarget | undefined = THREE.WebGLRenderTarget | undefined,
+> = ArrivalViewsInstance<TReflection>;
+
+export const ArrivalViews: ArrivalViewsConstructor =
+  ArrivalViewsImpl as unknown as ArrivalViewsConstructor;

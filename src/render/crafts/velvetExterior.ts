@@ -127,6 +127,8 @@ export interface VelvetExteriorRig {
   readonly specs: VelvetExteriorSpecs;
   /** Deploy/retract articulated tri-leg mag-pads (`0` stowed inside wells .. `1` pads grounded at `y = 0`). */
   setGearDeploy(alpha: number): void;
+  /** Tilt deployed mag-pads flush with terrain slope and apply per-leg vertical oleo offsets `[port, starboard, nose]` (m). */
+  setTerrainConform(pitchRad: number, rollRad: number, offsets?: readonly number[]): void;
   /** Open/close ventral clamshell bay doors and telescoping boarding ramp (`0` flush .. `1` grounded at `y = 0`). */
   setHatchOpen(alpha: number): void;
   /** Articulate the 12 radial Coanda louver shutters (`pitch`, `roll`, `yaw` in `[-1..1]`). */
@@ -161,17 +163,29 @@ function hash2i(x: number, y: number): number {
   return ((n ^ (n >> 16)) >>> 0) / 4294967295;
 }
 
-/**
- * Create DOM-free 256×256 brushed lilac-plum hull panel albedo & roughness DataTextures
- * (radial seam grooves, alternating plate grain, and subtle micro-rivet trim).
- */
-function createVelvetPanelTextures(): {
+const MAX_PAD_TILT_RAD = 0.28;
+const MAX_OLEO_OFFSET_M = 0.16;
+
+interface VelvetPanelTextureSet {
   albedoTex: THREE.DataTexture;
   roughnessTex: THREE.DataTexture;
-} {
+  normalTex: THREE.DataTexture;
+}
+
+let cachedVelvetTexSet: VelvetPanelTextureSet | null = null;
+let velvetTexRefCount = 0;
+
+/**
+ * Create DOM-free 256×256 brushed lilac-plum hull panel albedo, roughness &
+ * tangent-space normal DataTextures (radial seam grooves, alternating plate grain,
+ * and subtle micro-rivet trim).
+ */
+function createVelvetPanelTextures(): VelvetPanelTextureSet {
   const size = 256;
   const albedoData = new Uint8Array(size * size * 4);
   const roughData = new Uint8Array(size * size * 4);
+  const normalData = new Uint8Array(size * size * 4);
+  const heights = new Float32Array(size * size);
 
   const cell = 32; // 8×8 panel plates across the wrapped UV shell
   for (let y = 0; y < size; y++) {
@@ -181,7 +195,8 @@ function createVelvetPanelTextures(): {
       const px = x % cell;
       const tileX = (x / cell) | 0;
 
-      const idx = (y * size + x) * 4;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
       const panelHash = hash2i(tileX + 11, tileY + 29);
       const streak = Math.sin((y * 0.42 + panelHash * 6.283) + Math.sin(x * 0.08) * 1.1) * 0.5 + 0.5;
       const microGrain = (hash2i(x, y) - 0.5) * 0.06;
@@ -196,17 +211,23 @@ function createVelvetPanelTextures(): {
       const plateShift = (panelHash - 0.5) * 0.08;
       let lum = 0.88 + plateShift + (streak - 0.5) * 0.07 + microGrain;
       let rFactor = 0.78 + (panelHash - 0.5) * 0.08 + (1 - streak) * 0.08;
+      let h = 0.58 + plateShift * 0.45 + (streak - 0.5) * 0.06 + microGrain * 0.35;
 
       if (onSeam) {
         lum = 0.48;
         rFactor = 0.98;
+        h = 0.08;
       } else if (onHighlight) {
         lum = Math.min(1.0, lum + 0.07);
         rFactor = Math.max(0.68, rFactor - 0.06);
+        h = 0.74;
       } else if (isRivet) {
         lum = 0.62;
         rFactor = 0.92;
+        h = 0.24;
       }
+
+      heights[pIdx] = h;
 
       // Faint lilac-violet tint preserved so base material color controls royal-plum vs lilac balance.
       albedoData[idx] = clamp(Math.round(lum * 246), 0, 255);
@@ -219,6 +240,24 @@ function createVelvetPanelTextures(): {
       roughData[idx + 1] = rg;
       roughData[idx + 2] = rg;
       roughData[idx + 3] = 255;
+    }
+  }
+
+  const strength = 2.6;
+  for (let y = 0; y < size; y++) {
+    const yUp = (y + size - 1) % size;
+    const yDn = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xLt = (x + size - 1) % size;
+      const xRt = (x + 1) % size;
+      const nx = (heights[y * size + xLt] - heights[y * size + xRt]) * strength;
+      const ny = (heights[yUp * size + x] - heights[yDn * size + x]) * strength;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const idx = (y * size + x) * 4;
+      normalData[idx] = clamp(Math.round((nx * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 1] = clamp(Math.round((ny * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 2] = clamp(Math.round((invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 3] = 255;
     }
   }
 
@@ -236,7 +275,33 @@ function createVelvetPanelTextures(): {
   roughnessTex.repeat.set(3, 1);
   roughnessTex.needsUpdate = true;
 
-  return { albedoTex, roughnessTex };
+  const normalTex = new THREE.DataTexture(normalData, size, size, THREE.RGBAFormat);
+  normalTex.colorSpace = THREE.NoColorSpace;
+  normalTex.wrapS = THREE.RepeatWrapping;
+  normalTex.wrapT = THREE.RepeatWrapping;
+  normalTex.repeat.set(3, 1);
+  normalTex.needsUpdate = true;
+
+  return { albedoTex, roughnessTex, normalTex };
+}
+
+function acquireVelvetPanelTextures(): VelvetPanelTextureSet {
+  if (!cachedVelvetTexSet) {
+    cachedVelvetTexSet = createVelvetPanelTextures();
+  }
+  velvetTexRefCount++;
+  return cachedVelvetTexSet;
+}
+
+function releaseVelvetPanelTextures(): void {
+  if (velvetTexRefCount <= 0) return;
+  velvetTexRefCount--;
+  if (velvetTexRefCount === 0 && cachedVelvetTexSet) {
+    cachedVelvetTexSet.albedoTex.dispose();
+    cachedVelvetTexSet.roughnessTex.dispose();
+    cachedVelvetTexSet.normalTex.dispose();
+    cachedVelvetTexSet = null;
+  }
 }
 
 /** Multiply a subtle flat vertex tint into geometry `color` before baking crevice AO. */
@@ -311,26 +376,21 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   const weatheringUniforms = options?.weatheringUniforms ?? createCraftWeatheringUniforms();
   const mergedGeos = new Set<THREE.BufferGeometry>();
   const trackedMaterials = new Set<THREE.Material>();
-  const trackedTextures = new Set<THREE.Texture>();
   const trackedInstanced: THREE.InstancedMesh[] = [];
 
   const trackMat = <T extends THREE.Material>(m: T): T => {
     trackedMaterials.add(m);
     return m;
   };
-  const trackTex = <T extends THREE.Texture>(t: T): T => {
-    trackedTextures.add(t);
-    return t;
-  };
   const trackInst = <T extends THREE.InstancedMesh>(inst: T): T => {
     trackedInstanced.push(inst);
     return inst;
   };
 
-  // --- Shared DOM-free procedural panel textures ---
-  const { albedoTex, roughnessTex } = createVelvetPanelTextures();
-  trackTex(albedoTex);
-  trackTex(roughnessTex);
+  // --- Shared cached DOM-free procedural panel textures ---
+  const { albedoTex, roughnessTex, normalTex } = acquireVelvetPanelTextures();
+  const hullNormalScale = new THREE.Vector2(0.42, 0.42);
+  const trimNormalScale = new THREE.Vector2(0.32, 0.32);
 
   // --- Signature Iridescent Lilac / Royal-Plum / Polished-Gold PBR Palette ---
   // All hull/trim PBR materials share `applyCraftWeathering` ('craft-weather-pbr-v1').
@@ -339,6 +399,8 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
       color: 0xa790dc,
       map: albedoTex,
       roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: hullNormalScale,
       vertexColors: true,
       metalness: 0.78,
       roughness: 0.54, // effective ~0.41..0.53 via roughnessMap -> satin sheen without whiteout
@@ -359,6 +421,8 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
       color: ROYAL_PLUM_HEX,
       map: albedoTex,
       roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: hullNormalScale,
       vertexColors: true,
       metalness: 0.68,
       roughness: 0.58,
@@ -372,9 +436,12 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   const goldTrimMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: POLISHED_GOLD_HEX,
+      roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: trimNormalScale,
       vertexColors: true,
       metalness: 0.90,
-      roughness: 0.36,
+      roughness: 0.44,
       emissive: 0x000000,
       emissiveIntensity: NON_ACCENT_EMISSIVE_CAP,
       envMapIntensity: 0.70,
@@ -385,9 +452,12 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   const lilacTrimMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: IRIDESCENT_LILAC_HEX,
+      roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: trimNormalScale,
       vertexColors: true,
       metalness: 0.80,
-      roughness: 0.42,
+      roughness: 0.50,
       emissive: 0x000000,
       emissiveIntensity: NON_ACCENT_EMISSIVE_CAP,
       envMapIntensity: 0.58,
@@ -398,9 +468,12 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   const darkChassisMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: DARK_CHASSIS_HEX,
+      roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: trimNormalScale,
       vertexColors: true,
       metalness: 0.56,
-      roughness: 0.58,
+      roughness: 0.66,
       emissive: 0x000000,
       emissiveIntensity: NON_ACCENT_EMISSIVE_CAP,
       envMapIntensity: 0.38,
@@ -1016,8 +1089,22 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   const scratchScale = new THREE.Vector3(1, 1, 1);
   const scratchQuat = new THREE.Quaternion();
   const scratchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const scratchConformEuler = new THREE.Euler(0, 0, 0, 'XYZ');
+  const scratchConformQuat = new THREE.Quaternion();
+  const scratchRingBaseQuat = new THREE.Quaternion().setFromAxisAngle(
+    new THREE.Vector3(1, 0, 0),
+    Math.PI * 0.5
+  );
+  const scratchLegPitchQuat = new THREE.Quaternion();
+  const scratchYawQuat = new THREE.Quaternion();
+  const scratchYawInvQuat = new THREE.Quaternion();
+  const scratchAxisX = new THREE.Vector3(1, 0, 0);
+  const scratchAxisY = new THREE.Vector3(0, 1, 0);
 
   let gearDeploy = 0;
+  let groundPitchRad = 0;
+  let groundRollRad = 0;
+  const legOffsetsY: [number, number, number] = [0, 0, 0]; // [stbd(0), nose(1), port(2)] matching LEG_ANGLES_RAD
   let hatchOpen = 0;
   let ctrlPitch = 0;
   let ctrlRoll = 0;
@@ -1029,14 +1116,13 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   const syncLegPadGlow = (): void => {
     const glowScale = lerp(0.001, 1.0, smoothstep(0.18, 0.85, gearDeploy));
     scratchScale.set(glowScale, glowScale, glowScale);
+    scratchQuat.copy(scratchConformQuat).multiply(scratchRingBaseQuat);
     for (let i = 0; i < LEG_COUNT; i++) {
       const a = LEG_ANGLES_RAD[i];
       const legRot = legUpperPivots[i].rotation.x;
       const rPad = LEG_HIP_RADIUS + LEG_LENGTH * Math.cos(legRot);
       const yPad = LEG_HIP_Y - LEG_LENGTH * Math.sin(legRot) - LEG_PAD_HEIGHT + 0.012;
       scratchPos.set(Math.sin(a) * rPad, yPad, Math.cos(a) * rPad);
-      scratchEuler.set(Math.PI * 0.5, 0, 0);
-      scratchQuat.setFromEuler(scratchEuler);
       scratchMat.compose(scratchPos, scratchQuat, scratchScale);
       legGlowInst.setMatrixAt(i, scratchMat);
     }
@@ -1044,20 +1130,58 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
     legGlowInst.visible = gearDeploy > 0.12;
   };
 
-  const setGearDeploy = (alpha: number): void => {
-    const clean = clamp(finiteOr(alpha, gearDeploy), 0, 1);
-    gearDeploy = clean;
-    const eased = smoothstep(0, 1, clean);
-    const legRot = lerp(LEG_ROT_STOWED, LEG_ROT_DEPLOYED, eased);
+  const applyGear = (): void => {
+    const eased = smoothstep(0, 1, gearDeploy);
+    const conformW = smoothstep(0.65, 1.0, gearDeploy);
+    const pTilt = clamp(finiteOr(groundPitchRad, 0), -MAX_PAD_TILT_RAD, MAX_PAD_TILT_RAD) * conformW;
+    const rTilt = clamp(finiteOr(groundRollRad, 0), -MAX_PAD_TILT_RAD, MAX_PAD_TILT_RAD) * conformW;
+    scratchConformEuler.set(pTilt, 0, rTilt);
+    scratchConformQuat.setFromEuler(scratchConformEuler);
+
     for (let i = 0; i < LEG_COUNT; i++) {
+      const offY = clamp(finiteOr(legOffsetsY[i], 0), -MAX_OLEO_OFFSET_M, MAX_OLEO_OFFSET_M) * conformW;
+      const deployedRot = Math.asin(clamp((LEG_HIP_Y - LEG_PAD_HEIGHT - offY) / LEG_LENGTH, -0.95, 0.95));
+      const legRot = lerp(LEG_ROT_STOWED, deployedRot, eased);
+      const a = LEG_ANGLES_RAD[i];
       legUpperPivots[i].rotation.x = legRot;
-      // Keep mag-pad strictly level horizontal across the entire extension arc.
-      legPadPivots[i].rotation.x = -legRot;
+      // Tilt pad flush with craft-frame terrain slope while keeping strut joined and yaw invariant.
+      scratchLegPitchQuat.setFromAxisAngle(scratchAxisX, -legRot);
+      scratchYawInvQuat.setFromAxisAngle(scratchAxisY, -a);
+      scratchYawQuat.setFromAxisAngle(scratchAxisY, a);
+      legPadPivots[i].quaternion
+        .copy(scratchLegPitchQuat)
+        .multiply(scratchYawInvQuat)
+        .multiply(scratchConformQuat)
+        .multiply(scratchYawQuat);
     }
     syncLegPadGlow();
   };
 
+  const setGearDeploy = (alpha: number): void => {
+    if (disposed) return;
+    gearDeploy = clamp(finiteOr(alpha, gearDeploy), 0, 1);
+    applyGear();
+  };
+
+  const setTerrainConform = (
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void => {
+    if (disposed) return;
+    groundPitchRad = finiteOr(pitchRad, 0);
+    groundRollRad = finiteOr(rollRad, 0);
+    if (offsets) {
+      // Public offset order matches Sol: [port, starboard, nose] -> LEG_ANGLES_RAD [2, 0, 1].
+      if (offsets[0] !== undefined) legOffsetsY[2] = finiteOr(offsets[0], 0);
+      if (offsets[1] !== undefined) legOffsetsY[0] = finiteOr(offsets[1], 0);
+      if (offsets[2] !== undefined) legOffsetsY[1] = finiteOr(offsets[2], 0);
+    }
+    applyGear();
+  };
+
   const setHatchOpen = (alpha: number): void => {
+    if (disposed) return;
     const clean = clamp(finiteOr(alpha, hatchOpen), 0, 1);
     hatchOpen = clean;
 
@@ -1107,6 +1231,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   };
 
   const setControlSurfaces = (pitch: number, roll: number, yaw: number): void => {
+    if (disposed) return;
     ctrlPitch = clamp(finiteOr(pitch, 0), -1, 1);
     ctrlRoll = clamp(finiteOr(roll, 0), -1, 1);
     ctrlYaw = clamp(finiteOr(yaw, 0), -1, 1);
@@ -1162,10 +1287,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
     }
     trackedMaterials.clear();
 
-    for (const tex of trackedTextures) {
-      tex.dispose();
-    }
-    trackedTextures.clear();
+    releaseVelvetPanelTextures();
   };
 
   // Initialize deterministic poses immediately (zero uninitialized matrices on frame 0).
@@ -1178,6 +1300,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
     weatheringUniforms,
     specs: VELVET_EXTERIOR_SPECS,
     setGearDeploy,
+    setTerrainConform,
     setHatchOpen,
     setControlSurfaces,
     update,

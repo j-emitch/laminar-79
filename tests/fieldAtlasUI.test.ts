@@ -674,4 +674,68 @@ describe('fieldAtlas UI & passive Harmonic Resonance Scanner', () => {
 
     atlas.destroy();
   });
+
+  it('badges outer_frontier secret cards as EXPEDITION ONLY during Sortie (extended === false) with zero spoilers', () => {
+    const atlas = createFieldAtlas(root as unknown as HTMLElement);
+    atlas.update({
+      activeWorldId: 'calibration',
+      discoveredSecrets: [],
+      extended: false,
+    });
+    atlas.show();
+
+    for (const worldId of FLIGHT_WORLDS) {
+      atlas.selectWorld(worldId);
+      const secrets = getSecretsForWorld(worldId);
+      const cards = root.querySelectorAll('.fa-secret-card');
+      expect(cards.length).toBe(secrets.length);
+
+      const outerCards = cards.filter((c) => c.dataset.expeditionOnly === 'true');
+      const innerCards = cards.filter((c) => c.dataset.expeditionOnly !== 'true');
+      expect(outerCards.length).toBe(secrets.filter((s) => s.band === 'outer_frontier').length);
+      expect(innerCards.length).toBe(secrets.filter((s) => s.band === 'inner_mid').length);
+
+      for (const card of outerCards) {
+        expect(card.textContent).toContain('EXPEDITION ONLY');
+        expect(card.dataset.secretId).toBeUndefined();
+        expect(card.textContent).not.toMatch(/\d/);
+        const dump = collectTextAndSemanticAttrs(card);
+        for (const secret of secrets) {
+          expect(dump).not.toContain(secret.name);
+          expect(dump).not.toContain(secret.id);
+          expect(dump).not.toContain(String(secret.pos.x));
+          expect(dump).not.toContain(String(secret.pos.z));
+        }
+      }
+      for (const card of innerCards) {
+        expect(card.textContent).not.toContain('EXPEDITION ONLY');
+      }
+    }
+
+    // Switching back to Expedition (extended: true) removes EXPEDITION ONLY badges
+    atlas.update({
+      activeWorldId: 'calibration',
+      discoveredSecrets: [],
+      extended: true,
+    });
+    expect(root.querySelectorAll('.fa-secret-card').some((c) => c.textContent.includes('EXPEDITION ONLY'))).toBe(false);
+    expect(root.querySelectorAll('[data-expedition-only="true"]').length).toBe(0);
+
+    // Partial updates without explicit `extended` keep Sortie state sticky, and discovered outer cards still badge truthfully
+    const outerFound = SECRET_SITE_BY_ID.aurelia_wind_bell_saddle!;
+    atlas.update({
+      activeWorldId: 'calibration',
+      discoveredSecrets: [outerFound.id],
+      extended: false,
+    });
+    atlas.update({
+      activeWorldId: 'calibration',
+      discoveredSecrets: [outerFound.id],
+    });
+    const foundOuterCard = root.querySelector(`[data-secret-id="${outerFound.id}"]`);
+    expect(foundOuterCard?.dataset.expeditionOnly).toBe('true');
+    expect(foundOuterCard?.textContent).toContain('EXPEDITION ONLY');
+
+    atlas.destroy();
+  });
 });

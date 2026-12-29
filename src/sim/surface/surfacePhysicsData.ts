@@ -10,6 +10,12 @@ import {
 import { sampleGroundRamp, type GroundRampSample } from './groundRampsData';
 import { sampleDockSurface, type DockSurfaceSample, type LandingDockDef } from './shoreDocksData';
 import {
+  TERRAIN_CENTER_X,
+  TERRAIN_CENTER_Z,
+  TERRAIN_SPAN,
+  radialClusterCoord,
+} from '../swell';
+import {
   createEmptyWaterSample,
   sampleWaterSurface,
   type WaterSurfaceSample,
@@ -304,6 +310,75 @@ function classifyLandMaterial(
     default:
       assertNever(biome, 'TerrainBiomeId');
   }
+}
+
+const INNER_GRID_SEGMENTS = 256; // matches src/render/environmentBuilders.ts TERRAIN_SEGMENTS = 256
+const INNER_GRID_COLS = INNER_GRID_SEGMENTS + 1;
+const INNER_GRID_HALF_SPAN = TERRAIN_SPAN * 0.5;
+const _innerGridAxisX = new Float64Array(INNER_GRID_COLS);
+const _innerGridAxisZ = new Float64Array(INNER_GRID_COLS);
+for (let g = 0; g < INNER_GRID_COLS; g++) {
+  const u = (g / INNER_GRID_SEGMENTS) * 2 - 1;
+  const clustered = radialClusterCoord(u) * INNER_GRID_HALF_SPAN;
+  _innerGridAxisX[g] = TERRAIN_CENTER_X + clustered;
+  _innerGridAxisZ[g] = TERRAIN_CENTER_Z + clustered;
+}
+
+function findInnerGridCell(axis: Float64Array, v: number): number {
+  let lo = 0;
+  let hi = INNER_GRID_SEGMENTS;
+  while (hi > lo + 1) {
+    const mid = (lo + hi) >> 1;
+    if (axis[mid] > v) hi = mid;
+    else lo = mid;
+  }
+  return lo < 0 ? 0 : lo >= INNER_GRID_SEGMENTS ? INNER_GRID_SEGMENTS - 1 : lo;
+}
+
+/**
+ * Pure-TS, zero-GC exact triangle height query matching the rendered 256x256
+ * radial-clustered inner terrain mesh (`environmentBuilders.ts:1065-1194`).
+ * Falls back cleanly to `terrain.heightAt(x, z)` outside the inner grid span
+ * or for non-finite coordinates.
+ */
+export function sampleRenderedInnerGridHeight(
+  terrain: TerrainField,
+  x: number,
+  z: number
+): number {
+  const fallback = finiteOr(terrain.config.baseAltitude, 0);
+  if (!Number.isFinite(x) || !Number.isFinite(z)) {
+    return fallback;
+  }
+  if (
+    x < _innerGridAxisX[0] ||
+    x > _innerGridAxisX[INNER_GRID_SEGMENTS] ||
+    z < _innerGridAxisZ[0] ||
+    z > _innerGridAxisZ[INNER_GRID_SEGMENTS]
+  ) {
+    return finiteOr(terrain.heightAt(x, z), fallback);
+  }
+  const gx = findInnerGridCell(_innerGridAxisX, x);
+  const gz = findInnerGridCell(_innerGridAxisZ, z);
+  const x0 = _innerGridAxisX[gx];
+  const x1 = _innerGridAxisX[gx + 1];
+  const z0 = _innerGridAxisZ[gz];
+  const z1 = _innerGridAxisZ[gz + 1];
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const u = dx > 1e-9 ? (x - x0) / dx : 0;
+  const v = dz > 1e-9 ? (z - z0) / dz : 0;
+
+  // Triangle winding matches environmentBuilders.ts:1187-1192:
+  // tri 1: (a, c, b) for u + v <= 1; tri 2: (b, c, d) for u + v > 1.
+  const hb = finiteOr(terrain.heightAt(x1, z0), fallback);
+  const hc = finiteOr(terrain.heightAt(x0, z1), fallback);
+  if (u + v <= 1) {
+    const ha = finiteOr(terrain.heightAt(x0, z0), fallback);
+    return ha + u * (hb - ha) + v * (hc - ha);
+  }
+  const hd = finiteOr(terrain.heightAt(x1, z1), fallback);
+  return hd + (1 - u) * (hc - hd) + (1 - v) * (hb - hd);
 }
 
 /**

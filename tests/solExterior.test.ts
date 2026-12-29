@@ -84,6 +84,7 @@ describe('solExterior', () => {
     let sawWalnut = false;
     let sawBrushedSilver = false;
     for (const mat of uniqueMats) {
+      if (mat.transparent) continue;
       expect(mat.customProgramCacheKey()).toBe('craft-weather-pbr-v1');
       const std = mat as THREE.MeshStandardMaterial;
       expect(std.roughness).toBeGreaterThanOrEqual(0.42);

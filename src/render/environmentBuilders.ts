@@ -235,6 +235,13 @@ export interface TerrainVisualHandle {
     groundEffect: number
   ): void;
   setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
+  setNearSunShadow?: (
+    shadowMap: THREE.Texture | null,
+    shadowMatrix: THREE.Matrix4,
+    enabled: boolean,
+    nearCenter?: { x: number; y: number; z: number },
+    nearRadius?: number
+  ) => void;
   setShadowTapCount?: (count: number) => void;
   setContactOccluders?: (occluders: ContactOccludersInput) => void;
   setPlanarClipPass?: (enabled: boolean, clipY?: number) => void;
@@ -252,6 +259,13 @@ export interface WaterVisualHandle {
     overWater: boolean
   ): void;
   setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
+  setNearSunShadow?: (
+    shadowMap: THREE.Texture | null,
+    shadowMatrix: THREE.Matrix4,
+    enabled: boolean,
+    nearCenter?: { x: number; y: number; z: number },
+    nearRadius?: number
+  ) => void;
   setShadowTapCount?: (count: number) => void;
   setCausticsChromatic?: (enabled: boolean) => void;
   setPlanarReflection?: (
@@ -273,6 +287,7 @@ export interface VolumetricGodRaysHandle {
   mesh: THREE.InstancedMesh;
   uniforms: Record<string, THREE.IUniform>;
   update(simTime: number, playerPos: { x: number; y: number; z: number }): void;
+  setGodRayCount?: (count: number) => void;
 }
 
 export interface CloudDeckHandle {
@@ -281,6 +296,7 @@ export interface CloudDeckHandle {
   strataMeshes?: THREE.InstancedMesh[];
   godRaysMesh?: THREE.InstancedMesh;
   godRaysUniforms?: Record<string, THREE.IUniform>;
+  setGodRayCount?: (count: number) => void;
   update(simTime: number, playerPos: { x: number; y: number; z: number }): void;
 }
 
@@ -577,6 +593,94 @@ float evalSunShadowMap(
 
   float pcfShadow = litSum / tapF;
   return mix(1.0, pcfShadow, ndlFade * frustumFade * distFade);
+}
+
+// Fine ±18m near-cascade PCF shadow (1024², ~3.5 cm/texel) for grounded close-up shadows
+float evalNearSunShadowMap(
+  sampler2D nearShadowMap,
+  mat4 nearShadowMatrix,
+  float hasNearShadow,
+  vec3 worldPos,
+  vec3 worldNormal,
+  vec3 sunDir,
+  float shadowTapCount
+) {
+  if (hasNearShadow < 0.5) return 1.0;
+
+  float ndl = clamp(dot(worldNormal, sunDir), 0.0, 1.0);
+  float ndlFade = smoothstep(0.06, 0.24, ndl);
+  if (ndlFade <= 0.001) return 1.0;
+
+  float safeNdl = clamp(ndl, 0.06, 0.9995);
+  float slopeTan = clamp(tan(acos(safeNdl)), 0.0, 5.0);
+
+  vec3 offsetPos = worldPos + worldNormal * (0.045 + 0.035 * min(slopeTan, 3.0)) + sunDir * 0.03;
+  vec4 sc = nearShadowMatrix * vec4(offsetPos, 1.0);
+  vec3 proj = sc.xyz / max(sc.w, 0.0001);
+
+  vec2 ndcXY = proj.xy * 2.0 - 1.0;
+  float edgeBox = max(abs(ndcXY.x), abs(ndcXY.y));
+  float edgeZ = abs(proj.z * 2.0 - 1.0);
+  float maxEdge = max(edgeBox, edgeZ);
+  if (maxEdge >= 0.995) return 1.0;
+
+  float bias = 0.00035 + 0.00030 * slopeTan;
+  float currentDepth = proj.z - bias;
+  float spread = 1.45 / 1024.0;
+
+  float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float tapF = clamp(floor(shadowTapCount + 0.5), 1.0, 9.0);
+  int tapCount = int(tapF);
+
+  float litSum = 0.0;
+  for (int i = 0; i < 9; i++) {
+    if (i >= tapCount) break;
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / tapF);
+    float theta = fi * 2.39996323 + rotAng;
+    vec2 offset = vec2(cos(theta), sin(theta)) * (r * spread);
+    float d = unpackShadowDepthRGBA(texture2D(nearShadowMap, proj.xy + offset));
+    litSum += step(currentDepth, d);
+  }
+
+  return mix(1.0, litSum / tapF, ndlFade);
+}
+
+// Single-sun dual-cascade blend: smoothly blends near cascade (14..18m for radius 18m) into far 2048² shadow map
+float evalDualCascadeSunShadow(
+  sampler2D farShadowMap,
+  mat4 farShadowMatrix,
+  float hasFarShadow,
+  sampler2D nearShadowMap,
+  mat4 nearShadowMatrix,
+  float hasNearShadow,
+  float nearRadius,
+  vec3 nearCenter,
+  vec3 worldPos,
+  vec3 worldNormal,
+  vec3 sunDir,
+  float distToCam,
+  float shadowTapCount
+) {
+  float farShadow = evalSunShadowMap(farShadowMap, farShadowMatrix, hasFarShadow, worldPos, worldNormal, sunDir, distToCam, shadowTapCount);
+  if (hasNearShadow < 0.5 || nearRadius <= 0.01) return farShadow;
+
+  float radialDist = length(worldPos.xz - nearCenter.xz);
+  float blendStart = nearRadius * (14.0 / 18.0);
+  if (radialDist >= nearRadius) return farShadow;
+
+  vec4 scCheck = nearShadowMatrix * vec4(worldPos, 1.0);
+  vec3 projCheck = scCheck.xyz / max(scCheck.w, 0.0001);
+  float boxEdge = max(max(abs(projCheck.x * 2.0 - 1.0), abs(projCheck.y * 2.0 - 1.0)), abs(projCheck.z * 2.0 - 1.0));
+  if (boxEdge >= 0.995) return farShadow;
+
+  float radialW = 1.0 - smoothstep(blendStart, nearRadius, radialDist);
+  float boxW = 1.0 - smoothstep(0.82, 0.995, boxEdge);
+  float nearWeight = radialW * boxW;
+  if (nearWeight <= 0.001) return farShadow;
+
+  float nearShadow = evalNearSunShadowMap(nearShadowMap, nearShadowMatrix, hasNearShadow, worldPos, worldNormal, sunDir, shadowTapCount);
+  return mix(farShadow, nearShadow, nearWeight);
 }
 
 // Direct 24-cell cumulus shadow projection locked to getSharedCloudCells() at (+5.2, +2.4) m/s
@@ -1242,6 +1346,11 @@ export function buildHyperRealTerrain(
     uSunShadowMap: { value: getSafeDummyShadowMap() },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uNearSunShadowMap: { value: getSafeDummyShadowMap() },
+    uNearSunShadowMatrix: { value: new THREE.Matrix4() },
+    uHasNearSunShadow: { value: 0.0 },
+    uNearShadowRadius: { value: 18.0 },
+    uNearShadowCenter: { value: new THREE.Vector3() },
     uShadowTapCount: { value: 9.0 },
     uCausticsTex: { value: getSharedCausticsTexture() },
     uCausticsChromatic: { value: 0.0 },
@@ -1313,6 +1422,11 @@ export function buildHyperRealTerrain(
       uniform sampler2D uSunShadowMap;
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
+      uniform sampler2D uNearSunShadowMap;
+      uniform mat4 uNearSunShadowMatrix;
+      uniform float uHasNearSunShadow;
+      uniform float uNearShadowRadius;
+      uniform vec3 uNearShadowCenter;
       uniform float uShadowTapCount;
       uniform float uIsPlanarPass;
       uniform float uWaterClipY;
@@ -1995,9 +2109,11 @@ export function buildHyperRealTerrain(
           specStrength = mix(specStrength, playaSpec, saltPlayaMask);
         }
 
-        // Shared proceduralMaterials micro-detail grain (P1-P4) fading smoothly past 210m + calibrated shoreline wetness
+        // Shared proceduralMaterials micro-detail grain (P1-P4) fading smoothly past 210m + decimeter close grain (<45m)
         float pmGrain = pmMicroDetail2(pXZ * 0.42, distToCam, 35.0, 210.0);
+        float pmCloseGrain = pmMicroDetail2(pXZ * 3.2, distToCam, 14.0, 45.0);
         albedo *= 1.0 + pmGrain * (0.065 * (1.0 - saltPlayaMask * 0.85) * (1.0 - alpSnowMask * 0.55));
+        albedo *= 1.0 + pmCloseGrain * (0.085 * (1.0 - saltPlayaMask * 0.88) * (1.0 - alpSnowMask * 0.45));
         float wetShore = 0.0;
         if (uWaterLevel > -500.0) {
           wetShore = pmWetnessFactor(y, uWaterLevel, baseN.y, 2.8, 0.22);
@@ -2127,13 +2243,31 @@ export function buildHyperRealTerrain(
           -cragUp * triBumpAmp * 0.85,
           -(microGrad.y * bumpAmp + cragSideZ * triBumpAmp + sandRippleGrad.y + playaRidgeGrad.y + sastrugiGrad.y)
         ));
+        float closeMicroBump = 0.35 * (1.0 - saltPlayaMask * 0.85) * (1.0 - obsidianGlossMask * 0.45);
+        if (distToCam < 45.0 && closeMicroBump > 0.002) {
+          N = pmTriplanarPerturbNormal(vWorldPos, N, 2.2, closeMicroBump, 4.0, distToCam, 16.0, 45.0);
+        }
 
-        // ---- True Physical Daylight PBR Lighting + Precomputed Sun-Horizon, Vogel-Disk PCF Sun Map & Live Cloud Shadows ----
+        // ---- True Physical Daylight PBR Lighting + Precomputed Sun-Horizon, Dual-Cascade CSM & Live Cloud Shadows ----
         float rawNdl = dot(N, uSunDir);
         float ndl = max(rawNdl, 0.0);
         float macroShadow = smoothstep(-0.14, 0.22, dot(baseN, uSunDir));
         float cloudShadow = evalSyncedCloudCellsShadow(pXZ, y, uSunDir, uTime, uCloudDensity, uCloudBaseY, uCloudCells);
-        float realTimeSunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, baseN, uSunDir, distToCam, uShadowTapCount);
+        float realTimeSunShadow = evalDualCascadeSunShadow(
+          uSunShadowMap,
+          uSunShadowMatrix,
+          uHasSunShadow,
+          uNearSunShadowMap,
+          uNearSunShadowMatrix,
+          uHasNearSunShadow,
+          uNearShadowRadius,
+          uNearShadowCenter,
+          vWorldPos,
+          baseN,
+          uSunDir,
+          distToCam,
+          uShadowTapCount
+        );
         // Also attenuate real-time shadow-map contrast cleanly on grazing triangle faces so sheer cliffs never show acne teeth
         vec3 geomN = faceN * (dot(faceN, baseN) >= 0.0 ? 1.0 : -1.0);
         float geomNdlFade = smoothstep(0.08, 0.28, dot(geomN, uSunDir));
@@ -2365,6 +2499,21 @@ export function buildHyperRealTerrain(
       (uniforms.uSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
       uniforms.uHasSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
     },
+    setNearSunShadow(shadowMap, shadowMatrix, enabled, nearCenter, nearRadius): void {
+      uniforms.uNearSunShadowMap.value = shadowMap ?? getSafeDummyShadowMap();
+      (uniforms.uNearSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
+      uniforms.uHasNearSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
+      if (nearCenter) {
+        (uniforms.uNearShadowCenter.value as THREE.Vector3).set(
+          nearCenter.x,
+          nearCenter.y,
+          nearCenter.z
+        );
+      }
+      if (typeof nearRadius === 'number' && Number.isFinite(nearRadius) && nearRadius > 0) {
+        uniforms.uNearShadowRadius.value = nearRadius;
+      }
+    },
     setShadowTapCount(count): void {
       uniforms.uShadowTapCount.value = Number.isFinite(count) ? clamp(Math.round(count), 1, 9) : 9;
     },
@@ -2577,6 +2726,11 @@ export function buildHyperRealWater(
     uSunShadowMap: { value: getSafeDummyShadowMap() },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uNearSunShadowMap: { value: getSafeDummyShadowMap() },
+    uNearSunShadowMatrix: { value: new THREE.Matrix4() },
+    uHasNearSunShadow: { value: 0.0 },
+    uNearShadowRadius: { value: 18.0 },
+    uNearShadowCenter: { value: new THREE.Vector3() },
     uShadowTapCount: { value: 9.0 },
     uCausticsTex: { value: getSharedCausticsTexture() },
     uCausticsChromatic: { value: 0.0 },
@@ -2831,6 +2985,11 @@ export function buildHyperRealWater(
       uniform sampler2D uSunShadowMap;
       uniform mat4 uSunShadowMatrix;
       uniform float uHasSunShadow;
+      uniform sampler2D uNearSunShadowMap;
+      uniform mat4 uNearSunShadowMatrix;
+      uniform float uHasNearSunShadow;
+      uniform float uNearShadowRadius;
+      uniform vec3 uNearShadowCenter;
       uniform float uShadowTapCount;
       uniform sampler2D uPlanarReflectionMap;
       uniform mat4 uPlanarReflectionMatrix;
@@ -2923,9 +3082,23 @@ export function buildHyperRealWater(
         vec3 baseWaveN = normalize(mix(vec3(0.0, 1.0, 0.0), vWaveNormal, mix(0.12 + 0.88 * distCalmFactor, 0.12 + 0.88 * openOceanDistFade, oceanOpenMask)));
         vec3 N = normalize(baseWaveN + vec3(-grad.x, 0.0, -grad.y));
 
-        // Live drifting cumulus cloud shadow + tier-scaled Vogel-disk PCF sun shadow projected across ocean & rivers
+        // Live drifting cumulus cloud shadow + dual-cascade (±18m near / 2048² far) Vogel-disk PCF sun shadow
         float rawCloudShadow = evalSyncedCloudCellsShadow(pXZ, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY, uCloudCells);
-        float realTimeSunShadow = evalSunShadowMap(uSunShadowMap, uSunShadowMatrix, uHasSunShadow, vWorldPos, vec3(0.0, 1.0, 0.0), uSunDir, distToCam, uShadowTapCount);
+        float realTimeSunShadow = evalDualCascadeSunShadow(
+          uSunShadowMap,
+          uSunShadowMatrix,
+          uHasSunShadow,
+          uNearSunShadowMap,
+          uNearSunShadowMatrix,
+          uHasNearSunShadow,
+          uNearShadowRadius,
+          uNearShadowCenter,
+          vWorldPos,
+          vec3(0.0, 1.0, 0.0),
+          uSunDir,
+          distToCam,
+          uShadowTapCount
+        );
         float cloudShadow = rawCloudShadow * mix(0.24, 1.0, realTimeSunShadow);
         float waterContactAO = aoEvalContactOccluders(vWorldPos, vec3(0.0, 1.0, 0.0));
 
@@ -2950,7 +3123,7 @@ export function buildHyperRealWater(
         vec3 coralTurquoise = mix(vec3(0.02, 0.54, 0.64), vec3(0.14, 0.84, 0.80), reefMottle);
         vec3 glacialShelfTint = mix(vec3(0.02, 0.20, 0.36), vec3(0.10, 0.56, 0.72), reefMottle * 0.75 + (1.0 - smoothstep(0.3, 6.5, depth)) * 0.25);
         vec3 shoalCol = mix(coralTurquoise, glacialShelfTint, auroraWaterMask);
-        float shoalStrength = mix(0.66, 0.52, auroraWaterMask);
+        float shoalStrength = mix(0.50, 0.52, auroraWaterMask);
         waterBody = mix(waterBody, shoalCol, shoalBand * oceanOpenMask * shoalStrength * (1.0 - volcanicMask));
 
         if (volcanicMask > 0.01) {
@@ -3008,12 +3181,12 @@ export function buildHyperRealWater(
         // Lift shallow low-angle transmittance over <3m coral lagoons so Pelagia reefs & caustic webs read vividly,
         // while easing suppression past 4m depth so basalt sea-stacks & ice arches cast unmistakable reflections.
         float fresnelBase = clamp(0.02 + 0.98 * pow(max(1.0 - ndotv, 0.0001), 5.0), 0.02, 0.92);
-        float deepPastShoal = smoothstep(2.8, 4.4, depth);
-        float shoalSuppress = mix(0.68, 0.38, deepPastShoal);
+        float deepPastShoal = smoothstep(2.0, 3.8, depth);
+        float shoalSuppress = mix(0.62, 0.28, deepPastShoal);
         float fresnel = fresnelBase * (1.0 - shoalBand * oceanOpenMask * shoalSuppress * (1.0 - volcanicMask) * (1.0 - auroraWaterMask));
         float calmTarnMask = 1.0 - oceanOpenMask;
-        float tarnReflFloor = mix(0.18, 0.24, smoothstep(0.6, 2.5, depth));
-        float deepOceanFloor = 0.19 * smoothstep(2.6, 4.4, depth);
+        float tarnReflFloor = mix(0.30, 0.42, smoothstep(0.6, 2.5, depth));
+        float deepOceanFloor = mix(0.28, 0.36, smoothstep(3.5, 9.0, depth)) * smoothstep(1.8, 2.8, depth);
         float planarReflFloor = mix(deepOceanFloor, tarnReflFloor, calmTarnMask) * (1.0 - volcanicMask);
         fresnel = max(fresnel, max(planarReflFloor, mix(0.0, 0.16, auroraWaterMask) + volcanicMask * 0.10));
 
@@ -3063,7 +3236,7 @@ export function buildHyperRealWater(
             float edgeFeather =
               smoothstep(0.0, 0.06, planarUv.x) * (1.0 - smoothstep(0.94, 1.0, planarUv.x)) *
               smoothstep(0.0, 0.06, planarUv.y) * (1.0 - smoothstep(0.94, 1.0, planarUv.y));
-            float reflBlend = uvInBounds * edgeFeather * clipVis * clamp(uPlanarReflectionFade, 0.0, 1.0) * 0.90;
+            float reflBlend = uvInBounds * edgeFeather * clipVis * clamp(uPlanarReflectionFade, 0.0, 1.0) * 0.94;
             vec3 planarCol = texture2D(uPlanarReflectionMap, planarUv).rgb;
             skyRefl = mix(skyRefl, planarCol, reflBlend);
           }
@@ -3220,7 +3393,11 @@ export function buildHyperRealWater(
 
         float coverage = max(seaCoverage, smoothstep(-0.08, 0.55, vSignedDepth));
         float shallowClear = shoalBand * oceanOpenMask * (1.0 - volcanicMask) * (1.0 - auroraWaterMask);
-        float baseAlpha = coverage * mix(mix(0.84, 0.66, shallowClear), 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
+        float lagoonClear = (1.0 - smoothstep(4.5, 9.5, depth)) * oceanOpenMask * (1.0 - volcanicMask) * (1.0 - auroraWaterMask);
+        float stdAlpha = mix(mix(0.84, 0.54, shallowClear), 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
+        float lagoonAlpha = mix(0.48, 0.58, clamp(depth / 8.0, 0.0, 1.0));
+        lagoonAlpha = mix(lagoonAlpha, 0.96, clamp(foamAlpha * 0.85, 0.0, 1.0));
+        float baseAlpha = coverage * mix(stdAlpha, lagoonAlpha, lagoonClear);
         float alpha = mix(baseAlpha, 1.0, edgeMelt);
         gl_FragColor = vec4(col, alpha);
       }
@@ -3254,6 +3431,21 @@ export function buildHyperRealWater(
       uniforms.uSunShadowMap.value = shadowMap ?? getSafeDummyShadowMap();
       (uniforms.uSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
       uniforms.uHasSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
+    },
+    setNearSunShadow(shadowMap, shadowMatrix, enabled, nearCenter, nearRadius): void {
+      uniforms.uNearSunShadowMap.value = shadowMap ?? getSafeDummyShadowMap();
+      (uniforms.uNearSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
+      uniforms.uHasNearSunShadow.value = enabled && shadowMap ? 1.0 : 0.0;
+      if (nearCenter) {
+        (uniforms.uNearShadowCenter.value as THREE.Vector3).set(
+          nearCenter.x,
+          nearCenter.y,
+          nearCenter.z
+        );
+      }
+      if (typeof nearRadius === 'number' && Number.isFinite(nearRadius) && nearRadius > 0) {
+        uniforms.uNearShadowRadius.value = nearRadius;
+      }
     },
     setShadowTapCount(count): void {
       uniforms.uShadowTapCount.value = Number.isFinite(count) ? clamp(Math.round(count), 1, 9) : 9;
@@ -3306,8 +3498,8 @@ export function buildWaterfallsAndMist(
 
   const mistPuffsPerFall = 32;
   const totalMistPuffs = waterfalls.length * mistPuffsPerFall;
-  // Indexed smooth sphere (NEVER non-indexed Icosahedron!) for zero cotton-ball/crystal facets
-  const mistBaseGeo = new THREE.SphereGeometry(1.0, 20, 14);
+  // Indexed smooth sphere (NEVER non-indexed Icosahedron!) for soft mist puffs with bounded tris
+  const mistBaseGeo = new THREE.SphereGeometry(1.0, 10, 6);
   const aMistOrigin = new Float32Array(totalMistPuffs * 4);
   const aMistDir = new Float32Array(totalMistPuffs * 4);
   const aMistSeed = new Float32Array(totalMistPuffs * 4);
@@ -3336,8 +3528,8 @@ export function buildWaterfallsAndMist(
 
     // Helper to build a clearance-guaranteed plunging cascade curtain (main sheet or outer spray veil)
     const buildCurtainMesh = (forwardOffset: number, isOuterVeil: boolean): THREE.Mesh => {
-      const segU = 20;
-      const segV = 30;
+      const segU = 14;
+      const segV = 20;
       const cols = segU + 1;
       const rows = segV + 1;
       const posArr = new Float32Array(cols * rows * 3);
@@ -4216,13 +4408,14 @@ function finalizePropGeometry(b: RawMeshBuilder): THREE.BufferGeometry {
 function createAlpinePineGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 24;
-  // Buried root (-2.5m) + tapered spruce trunk
-  addFrustum(b, 5, 0, -2.5, 0, 1.05, 0, 8.5, 0, 0.45, 0.0, hMax);
-  // 4 stacked irregular conifer foliage tiers
-  addIrregularFrustum(b, 7, 0, 4.6, 0, 5.1, 5.1, 0, 11.8, 0, 0.45, 0.45, 1.0, hMax, 11, 0.16);
-  addIrregularFrustum(b, 7, 0, 9.2, 0, 4.2, 4.2, 0, 16.5, 0, 0.35, 0.35, 1.0, hMax, 23, 0.16);
-  addIrregularFrustum(b, 6, 0, 13.8, 0, 3.1, 3.1, 0, 20.6, 0, 0.22, 0.22, 1.0, hMax, 37, 0.15);
-  addIrregularFrustum(b, 6, 0, 18.0, 0, 1.9, 1.9, 0, 24.0, 0, 0.06, 0.06, 1.0, hMax, 53, 0.12);
+  // Flared irregular root buttress (-2.5m..1.4m) + gently leaning tapered bark trunk (1.4m..9.2m)
+  addIrregularFrustum(b, 6, 0, -2.5, 0, 1.38, 1.32, 0.02, 1.4, -0.01, 0.72, 0.68, 0.0, hMax, 3, 0.18);
+  addIrregularFrustum(b, 5, 0.02, 1.4, -0.01, 0.72, 0.68, 0.08, 9.2, -0.05, 0.36, 0.34, 0.0, hMax, 7, 0.09);
+  // 4 stacked irregular conifer foliage tiers with ragged lower branch-skirt silhouette
+  addIrregularFrustum(b, 7, 0.03, 4.4, -0.02, 5.2, 5.1, 0.05, 11.8, -0.03, 0.48, 0.46, 1.0, hMax, 11, 0.22);
+  addIrregularFrustum(b, 7, 0.05, 9.1, -0.03, 4.3, 4.2, 0.06, 16.5, -0.04, 0.36, 0.35, 1.0, hMax, 23, 0.19);
+  addIrregularFrustum(b, 6, 0.06, 13.8, -0.04, 3.1, 3.1, 0.07, 20.6, -0.05, 0.22, 0.22, 1.0, hMax, 37, 0.16);
+  addIrregularFrustum(b, 6, 0.07, 18.0, -0.05, 1.9, 1.9, 0.08, 24.0, -0.05, 0.06, 0.06, 1.0, hMax, 53, 0.13);
   return finalizePropGeometry(b);
 }
 
@@ -4346,29 +4539,24 @@ function addSmoothCanopyDome(
 function createJungleEmergentGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 37;
-  // Buttressed leaning Kapok / Ceiba trunk + two main spreading canopy forks (32 tris wood)
+  // Buttressed leaning Kapok / Ceiba trunk (16 tris wood)
   addIrregularFrustum(b, 4, 0, -4.2, 0, 2.35, 2.15, 0.35, 9.2, -0.2, 1.15, 1.08, 0.0, hMax, 71, 0.16);
   addIrregularFrustum(b, 4, 0.35, 9.2, -0.2, 1.15, 1.08, 0.9, 23.0, -0.45, 0.68, 0.65, 0.0, hMax, 79, 0.12);
-  addFrustum(b, 4, 0.5, 13.6, -0.3, 0.52, 5.4, 16.6, 3.4, 0.26, 0.0, hMax);
-  addFrustum(b, 4, 0.8, 19.6, -0.4, 0.50, -5.6, 24.8, -3.2, 0.26, 0.0, hMax);
 
-  // Two cascading lower/mid-trunk foliage bays + three broad upper emergent umbrella crowns
-  // (164 tris total vs 1,938 tris previously; widened radii preserve full visual canopy spread)
-  const lowerMidLobes: Array<[number, number, number, number, number, number, number]> = [
-    [-5.2, 13.8, 3.8, 8.2, 4.6, 6.8, 83],
-    [5.4, 15.2, -3.4, 7.9, 4.8, 8.4, 103],
-  ];
-  for (const [lx, ly, lz, lrx, lh, lrz, sd] of lowerMidLobes) {
-    addSmoothCanopyDome(b, lx, ly, lz, lrx, lh, lrz, hMax, sd, 6, 3);
-  }
-  addSmoothCanopyDome(b, 0.8, 26.4, -0.5, 11.4, 5.6, 9.2, hMax, 131, 6, 4);
-  const upperFlankLobes: Array<[number, number, number, number, number, number, number]> = [
-    [7.1, 24.4, 3.2, 8.8, 4.7, 7.1, 139],
-    [-6.8, 25.4, -3.5, 8.2, 4.9, 9.2, 149],
-  ];
-  for (const [lx, ly, lz, lrx, lh, lrz, sd] of upperFlankLobes) {
-    addSmoothCanopyDome(b, lx, ly, lz, lrx, lh, lrz, hMax, sd, 6, 3);
-  }
+  // 3 broad scalloped umbrella canopy tiers (72 tris foliage; total = 88 tris vs 164 previously)
+  addSmoothCanopyDome(b, -4.6, 14.5, 3.2, 9.6, 5.2, 8.2, hMax, 83, 6, 3);
+  addSmoothCanopyDome(b, 0.8, 26.2, -0.5, 12.6, 6.0, 10.4, hMax, 131, 6, 3);
+  addSmoothCanopyDome(b, 6.6, 23.8, -2.6, 9.8, 5.2, 8.8, hMax, 149, 6, 3);
+  return finalizePropGeometry(b);
+}
+
+/** Lightweight distant emergent canopy (48 tris) for outer non-shadow-casting rings. */
+function createJungleEmergentFarGeometry(): THREE.BufferGeometry {
+  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
+  const hMax = 37;
+  addIrregularFrustum(b, 4, 0, -4.2, 0, 2.2, 2.0, 0.8, 22.8, -0.4, 0.72, 0.68, 0.0, hMax, 71, 0.14);
+  addSmoothCanopyDome(b, -3.2, 16.0, 2.2, 10.4, 5.4, 9.2, hMax, 83, 5, 3);
+  addSmoothCanopyDome(b, 1.4, 25.8, -1.0, 13.4, 6.2, 11.4, hMax, 131, 5, 3);
   return finalizePropGeometry(b);
 }
 
@@ -4380,14 +4568,19 @@ function createJungleMidstoryGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 25;
   addFrustum(b, 4, 0, -3.2, 0, 1.38, 0.3, 13.4, -0.2, 0.60, 0.0, hMax);
-  addFrustum(b, 4, 0.2, 10.6, -0.1, 0.42, 4.6, 13.6, 2.8, 0.22, 0.0, hMax);
 
-  // Broad undulating upper umbrella + cascading lower bay + two flanking tufts
-  // (112 tris total vs 1,236 tris previously; full edge-to-edge canopy interlock!)
-  addSmoothCanopyDome(b, 4.2, 7.6, -2.4, 7.8, 4.2, 6.4, hMax, 193, 5, 3);
-  addSmoothCanopyDome(b, 0.2, 15.0, -0.1, 10.6, 5.2, 8.8, hMax, 211, 6, 4);
-  addSmoothCanopyDome(b, 5.8, 13.2, 3.4, 8.2, 4.4, 6.8, hMax, 223, 5, 3);
-  addSmoothCanopyDome(b, -5.8, 13.8, -3.0, 7.8, 4.6, 8.4, hMax, 233, 5, 3);
+  // Broad undulating upper umbrella + cascading flanking lower bay (44 tris foliage; total = 52 tris vs 112 previously)
+  addSmoothCanopyDome(b, 3.6, 8.8, -2.0, 9.2, 4.8, 7.8, hMax, 193, 5, 3);
+  addSmoothCanopyDome(b, -0.4, 15.0, 0.2, 11.8, 5.6, 10.2, hMax, 211, 6, 3);
+  return finalizePropGeometry(b);
+}
+
+/** Lightweight distant mid-story canopy (28 tris) for outer non-shadow-casting rings. */
+function createJungleMidstoryFarGeometry(): THREE.BufferGeometry {
+  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
+  const hMax = 25;
+  addFrustum(b, 4, 0, -3.2, 0, 1.35, 0.3, 13.0, -0.2, 0.60, 0.0, hMax);
+  addSmoothCanopyDome(b, 0.2, 14.2, -0.1, 13.2, 6.2, 11.4, hMax, 211, 5, 3);
   return finalizePropGeometry(b);
 }
 
@@ -4500,7 +4693,8 @@ function createPropInstancedMesh(
   climate: ClimateConfig,
   valleyBaseY: number,
   isDeciduous: boolean,
-  disposables: Array<{ dispose(): void }>
+  disposables: Array<{ dispose(): void }>,
+  castShadow = true
 ): { mesh: THREE.InstancedMesh; uniforms: Record<string, THREE.IUniform> } {
   const count = placements.length;
   const aTransform = new Float32Array(count * 4);
@@ -4650,8 +4844,16 @@ function createPropInstancedMesh(
         vec3 albedo;
         float branchAO = 1.0;
         if (vPart < 0.25) {
-          // Warm dark organic tree bark
-          albedo = vec3(0.22, 0.15, 0.10) * (0.82 + 0.34 * vHFrac);
+          // Triplanar-safe furrowed vertical bark ridges, root-collar AO & close-up normal relief
+          vec2 barkUV = abs(baseN.x) > abs(baseN.z) ? vWorldPos.zy : vWorldPos.xy;
+          float barkFurrow = ridgedNoise2(vec2(barkUV.x * 3.8, barkUV.y * 0.65));
+          float barkGrain = fbm2Fast(vec2(barkUV.x * 1.9, barkUV.y * 1.1));
+          float rootAO = smoothstep(0.0, 0.24, vHFrac);
+          albedo = mix(vec3(0.10, 0.068, 0.044), vec3(0.27, 0.185, 0.118), barkFurrow * 0.55 + barkGrain * 0.45) * (0.60 + 0.40 * rootAO);
+          float barkRelief = 1.0 - smoothstep(20.0, 65.0, distToCam);
+          if (barkRelief > 0.01) {
+            N = normalize(baseN + vec3(barkFurrow - 0.5, 0.0, barkGrain - 0.5) * (0.28 * barkRelief));
+          }
         } else if (vPart < 0.75) {
           // Warped stratified Navajo sandstone spires, cliff-fins & talus boulders (NO sin(y) stripes!)
           float warp = fbm2Fast(vWorldPos.xz * 0.04) * 5.0;
@@ -4775,7 +4977,7 @@ function createPropInstancedMesh(
   const mesh = new THREE.InstancedMesh(baseGeo, mat, count);
   disposables.push(mesh);
   mesh.frustumCulled = false;
-  mesh.castShadow = true;
+  mesh.castShadow = castShadow;
   mesh.receiveShadow = true;
   mesh.renderOrder = 0;
 
@@ -5131,7 +5333,7 @@ export function* biomeSteps(
     // Widely staggered trunk heights & root-sink offsets create natural undulating Amazonian / Roraima jungle curtains!
     const rootSink = isEmergent ? 0.8 + nextRand() * 3.4 : 1.0 + nextRand() * 3.2;
     const jungleCrownScale =
-      biomeStr === 'calypso_canyon' ? 1.28 : isJungleWorld ? 1.16 : 1.0;
+      biomeStr === 'calypso_canyon' ? 1.38 : isJungleWorld ? 1.18 : 1.0;
     const placement: PropPlacement = {
       x: tx,
       y: th - rootSink,
@@ -5493,21 +5695,51 @@ export function buildInstancedBiomeProps(
   const addPropBatch = (
     geoFactory: () => THREE.BufferGeometry,
     batch: PropPlacement[],
-    isDeciduous: boolean
+    isDeciduous: boolean,
+    castShadow = true
   ): void => {
     if (batch.length === 0) return;
-    const built = createPropInstancedMesh(geoFactory(), batch, climate, valleyBaseY, isDeciduous, disposables);
+    const built = createPropInstancedMesh(geoFactory(), batch, climate, valleyBaseY, isDeciduous, disposables, castShadow);
     meshes.push(built.mesh);
     uniformsList.push(built.uniforms);
   };
 
-  addPropBatch(createAlpinePineGeometry, pines, false);
-  addPropBatch(createJungleEmergentGeometry, jungleEmergents, true);
-  addPropBatch(createJungleMidstoryGeometry, jungleMidstory, true);
-  addPropBatch(createCoastalPalmGeometry, palms, false);
-  addPropBatch(createSandstoneSpireGeometry, sandstoneSpires, false);
-  addPropBatch(createSandstoneCliffFinGeometry, sandstoneFins, false);
-  addPropBatch(createSandstoneTalusBoulderGeometry, sandstoneTalus, false);
+  const splitNearFar = (
+    batch: PropPlacement[],
+    nearRadiusM: number
+  ): [PropPlacement[], PropPlacement[]] => {
+    const near: PropPlacement[] = [];
+    const far: PropPlacement[] = [];
+    const rSq = nearRadiusM * nearRadiusM;
+    for (let i = 0; i < batch.length; i++) {
+      const p = batch[i];
+      const dx = p.x - TERRAIN_CENTER_X;
+      const dz = p.z - -350;
+      if (dx * dx + dz * dz <= rSq) {
+        near.push(p);
+      } else {
+        far.push(p);
+      }
+    }
+    return [near, far];
+  };
+
+  const [nearPines, farPines] = splitNearFar(pines, 520);
+  addPropBatch(createAlpinePineGeometry, nearPines, false, true);
+  addPropBatch(createAlpinePineGeometry, farPines, false, false);
+
+  const [nearEmergents, farEmergents] = splitNearFar(jungleEmergents, 480);
+  addPropBatch(createJungleEmergentGeometry, nearEmergents, true, true);
+  addPropBatch(createJungleEmergentFarGeometry, farEmergents, true, false);
+
+  const [nearMidstory, farMidstory] = splitNearFar(jungleMidstory, 480);
+  addPropBatch(createJungleMidstoryGeometry, nearMidstory, true, true);
+  addPropBatch(createJungleMidstoryFarGeometry, farMidstory, true, false);
+
+  addPropBatch(createCoastalPalmGeometry, palms, false, true);
+  addPropBatch(createSandstoneSpireGeometry, sandstoneSpires, false, true);
+  addPropBatch(createSandstoneCliffFinGeometry, sandstoneFins, false, true);
+  addPropBatch(createSandstoneTalusBoulderGeometry, sandstoneTalus, false, true);
 
   if (meshes.length === 0) return null;
 
@@ -5546,9 +5778,7 @@ export function buildInstancedBiomeProps(
  * cauliflower cumulus turret puff (indexed geometry guarantees silky smooth interpolated normals
  * with ZERO flat-shaded crystal triangles!).
  */
-function createSculptedCumulusPuffGeometry(): THREE.BufferGeometry {
-  const segW = 20;
-  const segH = 12;
+function createSculptedCumulusPuffGeometry(segW = 12, segH = 7): THREE.BufferGeometry {
   const geo = new THREE.SphereGeometry(1.0, segW, segH);
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
 
@@ -5945,6 +6175,11 @@ export function buildVolumetricGodRays(
       uniforms.uTime.value = simTime;
       (uniforms.uPlayerPos.value as THREE.Vector3).set(playerPos.x, playerPos.y, playerPos.z);
     },
+    setGodRayCount(count: number): void {
+      const clamped = Number.isFinite(count) ? clamp(Math.round(count), 0, shaftCount) : shaftCount;
+      mesh.count = clamped;
+      mesh.visible = clamped > 0;
+    },
   };
   lastBuiltGodRaysHandle = handle;
   lastBuiltGodRaysDisposables = disposables ?? null;
@@ -5977,10 +6212,10 @@ export function buildVolumetricCloudDeck(
 
   const deckSpan = CLOUD_FIELD_SPAN;
   const halfSpan = deckSpan * 0.5;
-  const baseGeo = createSculptedCumulusPuffGeometry();
-  // Clone before attaching Stratum-0 instanced attributes so Stratum-1/2 don't allocate unused GPU buffers
-  const altoGeo = baseGeo.clone();
-  const cirrusGeo = baseGeo.clone();
+  const baseGeo = createSculptedCumulusPuffGeometry(12, 7);
+  // Use slightly lighter 10x6 puffs on high thin distant alto/cirrus strata
+  const altoGeo = createSculptedCumulusPuffGeometry(10, 6);
+  const cirrusGeo = createSculptedCumulusPuffGeometry(10, 6);
   const ident = new THREE.Matrix4();
 
   let rng = ((seed | 0) * 1103515245 + 7919) >>> 0;
@@ -5996,7 +6231,7 @@ export function buildVolumetricCloudDeck(
   // ==========================================================================
   const targetClusters = Math.max(
     stratum0Cells.length,
-    Math.round(48 + climate.cloudDensity * 64)
+    Math.round(40 + climate.cloudDensity * 46)
   );
   const clusterCount = targetClusters;
   const lobesPerCluster = 8;
@@ -6606,6 +6841,9 @@ export function buildVolumetricCloudDeck(
     strataMeshes: [mesh, stratum1Mesh, stratum2Mesh],
     godRaysMesh: godRaysHandle?.mesh,
     godRaysUniforms: godRaysHandle?.uniforms,
+    setGodRayCount(count: number): void {
+      godRaysHandle?.setGodRayCount?.(count);
+    },
     update(simTime, playerPos): void {
       uniforms.uTime.value = simTime;
       (uniforms.uPlayerPos.value as THREE.Vector3).set(playerPos.x, playerPos.y, playerPos.z);

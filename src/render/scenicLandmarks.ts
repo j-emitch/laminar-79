@@ -1003,8 +1003,8 @@ function createGeologicalLandmarkMaterial(
             0.0,
             1.0
           );
-          vec3 seaFoamCol = vec3(0.86, 0.95, 0.98);
-          albedo = mix(basalt, seaFoamCol, splashLine * 0.58);
+          vec3 seaFoamCol = vec3(0.94, 0.99, 1.0);
+          albedo = mix(basalt, seaFoamCol, splashLine * 0.78);
 
           // Turquoise coral-lagoon upward caustic bounce light kissing wet tidal basalt & overhanging sea-cave soffit!
           float causticShim = 0.74 + 0.26 * sin(vWorldPos.x * 0.38 + uTime * 1.9) * cos(vWorldPos.z * 0.38 - uTime * 1.6);
@@ -1020,15 +1020,25 @@ function createGeologicalLandmarkMaterial(
           derivStrength = 0.34 * (1.0 - splashLine * 0.55);
           extraNormalBias = vec3(hexData.z * sideMask * 0.55, (coolPhase - 0.5) * coolJoint * 0.45, hexData.w * sideMask * 0.55);
         } else if (uStyle < 3.5) {
-          // ---- Style 3: DESERT ARCH (Sharply Stratified Navajo Terracotta Sandstone + Wind-Sculpted Sedimentary Ledges) ----
-          vec3 strataP = vec3(warpPos.x * 0.14, warpPos.y * 2.85 + broadN * 4.2, warpPos.z * 0.14);
-          float bandA = triFbm(strataP, triW, 0.062);
-          float bandB = triCrag(vec3(warpPos.x * 0.24, warpPos.y * 2.15, warpPos.z * 0.24), triW, 0.105);
-          // Crisp horizontal sedimentary rock-bed step lines
-          float bedPhase = fract(warpPos.y * 0.36 + broadN * 1.45);
-          float bedJoint = smoothstep(0.41, 0.495, abs(bedPhase - 0.5));
-          float vertJoint = smoothstep(0.68, 0.95, ridgedNoise2(vec2((vWorldPos.x - vWorldPos.z) * 0.11, vWorldPos.y * 0.032)));
-          float varnish = smoothstep(0.58, 0.88, ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.085, vWorldPos.y * 0.025)));
+          // ---- Style 3: DESERT ARCH (Domain-Warped Navajo Terracotta Sandstone Strata — Zero Plaid Grid) ----
+          float warpXZ = vnoise2(vWorldPos.xz * 0.048 + vec2(3.7, -7.1));
+          float warpCross = ridgedNoise2(vec2(vWorldPos.x * 0.036 - vWorldPos.z * 0.041, vWorldPos.y * 0.055));
+          float strataWarp = (broadN - 0.5) * 6.8 + (warpXZ - 0.5) * 4.4 + (warpCross - 0.5) * 2.6;
+          vec3 strataP = vec3(warpPos.x * 0.12 + warpXZ * 1.8, warpPos.y * 2.45 + strataWarp, warpPos.z * 0.12 - warpCross * 1.6);
+          float bandA = triFbm(strataP, triW, 0.058);
+          float bandB = triCrag(vec3(warpPos.x * 0.22 - warpCross * 1.3, warpPos.y * 1.85 + broadN * 3.1, warpPos.z * 0.22 + warpXZ * 1.4), triW, 0.095);
+          // Irregular multi-scale sedimentary bedding lines modulated by noise so seams fade naturally instead of repeating in uniform bands
+          float bedY = warpPos.y * 0.24 + strataWarp * 0.34 + sin(vWorldPos.x * 0.035 + vWorldPos.z * 0.029) * 0.85;
+          float bedPhase = fract(bedY);
+          float bedMask = smoothstep(0.32, 0.78, triBase * 0.65 + warpCross * 0.35);
+          float bedJoint = smoothstep(0.425, 0.495, abs(bedPhase - 0.5)) * bedMask;
+          // Sparse sinuous sandstone fracture fissures warped by bedding & lateral noise (never diagonal checkerboard stripes!)
+          float fracCoordA = (vWorldPos.x * 0.072 + vWorldPos.z * 0.051) + (warpXZ - 0.5) * 2.8 + sin(vWorldPos.y * 0.17 + broadN * 4.2) * 0.65;
+          float fracCoordB = (vWorldPos.y * 0.044 + (warpCross - 0.5) * 1.6);
+          float fracRaw = ridgedNoise2(vec2(fracCoordA, fracCoordB));
+          float fracGate = smoothstep(0.38, 0.74, vnoise2(vWorldPos.xz * 0.09 + vec2(0.0, bedY * 0.55)));
+          float vertJoint = smoothstep(0.80, 0.96, fracRaw) * fracGate;
+          float varnish = smoothstep(0.58, 0.88, ridgedNoise2(vec2((vWorldPos.x + vWorldPos.z) * 0.078 + warpXZ * 1.2, vWorldPos.y * 0.024)));
 
           vec3 redDeep = vec3(0.37, 0.125, 0.064);
           vec3 terraMid = vec3(0.70, 0.295, 0.138);
@@ -1036,8 +1046,8 @@ function createGeologicalLandmarkMaterial(
           vec3 sandCol = mix(redDeep, terraMid, smoothstep(0.16, 0.78, bandA));
           sandCol = mix(sandCol, navajoBuff, smoothstep(0.44, 0.84, bandB * 0.65 + triFine * 0.35) * 0.68);
           sandCol *= 1.0 - crevice * 0.44;
-          sandCol *= 1.0 - bedJoint * 0.34;
-          sandCol *= 1.0 - vertJoint * 0.38;
+          sandCol *= 1.0 - bedJoint * 0.26;
+          sandCol *= 1.0 - vertJoint * 0.30;
           // Dark vertical manganese desert varnish streaks on wind-sheltered flanks
           sandCol *= mix(1.0, 0.64, varnish * 0.48 * (1.0 - abs(baseN.y)));
 
@@ -1052,8 +1062,8 @@ function createGeologicalLandmarkMaterial(
             vec3 basaltMid = vec3(0.16, 0.145, 0.14);
             vec3 basaltCol = mix(basaltDark, basaltMid, clamp(triBase * 0.62 + triFine * 0.38, 0.0, 1.0));
             basaltCol *= 1.0 - crevice * 0.46;
-            basaltCol *= 1.0 - bedJoint * 0.34;
-            basaltCol *= 1.0 - vertJoint * 0.42;
+            basaltCol *= 1.0 - bedJoint * 0.28;
+            basaltCol *= 1.0 - vertJoint * 0.36;
             albedo = mix(albedo, basaltCol, volMix);
             roughness = mix(0.87, 0.48, volMix);
             specStrength = mix(0.09, 0.28, volMix);
@@ -1061,9 +1071,9 @@ function createGeologicalLandmarkMaterial(
             float veinPulse = 0.72 + 0.28 * sin(uTime * 1.85 + broadN * 6.283 + vWorldPos.y * 0.08);
             extraGlow += mix(vec3(0.92, 0.16, 0.02), vec3(1.42, 0.48, 0.08), crackVein) * crackVein * veinPulse * 0.42 * volMix * uEmberIntensity;
           }
-          derivHeight = bandB * 0.48 + triFine * 0.28 - bedJoint * 0.46 - vertJoint * 0.34;
+          derivHeight = bandB * 0.48 + triFine * 0.28 - bedJoint * 0.36 - vertJoint * 0.28;
           derivStrength = 0.32;
-          extraNormalBias = vec3(0.0, (bedPhase - 0.5) * bedJoint * 0.58, 0.0);
+          extraNormalBias = vec3(0.0, (bedPhase - 0.5) * bedJoint * 0.42, 0.0);
         } else {
           // ---- Style 4: VOLCANO VENT (Scorched Volcanic Caldera Rim & Glowing Geothermal Fissures) ----
           vec3 charDark = vec3(0.045, 0.045, 0.052);
@@ -1782,9 +1792,17 @@ function evalArchSpine(spec: ArchSculptSpec, u: number): ArchCenterSample {
   const footFlare =
     spec.partMode === 'ice'
       ? Math.pow(smoothstep(0.16, 0.96, distFromCenter), 1.18)
-      : smoothstep(0.32, 0.95, distFromCenter);
-  const radN = spec.crownThicknessY + (spec.pierThicknessX - spec.crownThicknessY) * footFlare;
-  const radB = spec.depthZCrown + (spec.depthZBase - spec.depthZCrown) * footFlare;
+      : spec.partMode === 'basalt'
+        ? Math.pow(smoothstep(0.24, 0.98, distFromCenter), 1.38)
+        : smoothstep(0.32, 0.95, distFromCenter);
+  const radN =
+    spec.partMode === 'basalt'
+      ? spec.crownThicknessY * 0.86 + (spec.pierThicknessX * 1.14 - spec.crownThicknessY * 0.86) * footFlare
+      : spec.crownThicknessY + (spec.pierThicknessX - spec.crownThicknessY) * footFlare;
+  const radB =
+    spec.partMode === 'basalt'
+      ? spec.depthZCrown * 0.84 + (spec.depthZBase * 1.16 - spec.depthZCrown * 0.84) * footFlare
+      : spec.depthZCrown + (spec.depthZBase - spec.depthZCrown) * footFlare;
 
   return { x, y, z: zSway, tx: 1, ty: 0, tz: 0, radN, radB };
 }
@@ -2260,31 +2278,34 @@ function buildHexBasaltColumnClusterGeometry(
 
       const distFromPier = Math.hypot(lx - pierX, lz);
       const prox = clamp(1.0 - distFromPier / (spec.pierThicknessX * 2.35), 0.05, 1.0);
-      // Dramatic stepped organ-pipe terraces: low wave-washed basalt slopes (+2.2..+14m) rising to rugged cliff stacks (+22..+44m)!
-      const tierStep = Math.floor(rng() * 5) * 4.2;
-      const topY = waterLocalY + 2.2 + prox * spec.height * 0.46 + tierStep * (0.45 + prox * 0.55);
-      const rad = 2.9 + rng() * 3.1 + prox * 1.5;
+      // Dramatic stepped volcanic spire silhouettes: low wave-washed basalt slopes rising nonlinearly to tapered crag spires!
+      const spireCurve = Math.pow(prox, 1.45);
+      const tierStep = Math.floor(rng() * 5) * 4.8;
+      const topY = waterLocalY + 1.8 + spireCurve * spec.height * 0.50 + tierStep * (0.35 + prox * 0.72);
+      const rad = 2.8 + rng() * 3.0 + prox * 1.5;
       const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.22;
-      const outerFlare = 0.26 + (1.0 - prox) * 0.22;
+      const outerFlare = 0.30 + (1.0 - prox) * 0.24;
+      const topTaper = 0.54 + rng() * 0.09; // 0.54-0.63x base radius for organic spire silhouette
+      const baseRad = rad * 1.30;
       addHexPrism(
         lx,
         lz,
         leg.bottomY,
         topY,
-        rad * 1.24,
-        rad * 0.82,
+        baseRad,
+        baseRad * topTaper,
         rot,
-        (rng() - 0.5) * 2.0,
-        (rng() - 0.5) * 2.0,
-        (rng() - 0.5) * 0.58,
-        (rng() - 0.5) * 0.58,
+        -s * (0.6 + prox * 1.4) + (rng() - 0.5) * 1.6,
+        (rng() - 0.5) * 1.8,
+        (rng() - 0.5) * 0.72,
+        (rng() - 0.5) * 0.72,
         s < 0 ? 0.08 : 0.92,
         0.56 + prox * 0.22,
         outerFlare
       );
     }
 
-    // 1B. Tall Fractured Vertical Basalt Buttress Pilasters rising tightly up both pier flanks & front/back faces
+    // 1B. Tall Fractured Tapered Basalt Buttress Spires rising tightly up both pier flanks & front/back faces
     const pilasterCount = 10;
     for (let k = 0; k < pilasterCount; k++) {
       const a = (k / pilasterCount) * Math.PI * 2 + rng() * 0.25;
@@ -2294,28 +2315,30 @@ function buildHexBasaltColumnClusterGeometry(
       if (s * ca < -0.32) continue;
       const lx = s * halfSpan * 0.96 + ca * spec.pierThicknessX * (0.68 + rng() * 0.34);
       const lz = sa * spec.depthZBase * (0.72 + rng() * 0.38);
-      const topY = spec.height * (0.42 + rng() * 0.44);
-      const rad = 2.7 + rng() * 2.5;
-      const leanTowardCenter = -s * (1.2 + rng() * 2.2) * (topY / Math.max(40, spec.height));
+      const topY = spec.height * (0.34 + Math.pow(rng(), 0.82) * 0.54);
+      const rad = 2.6 + rng() * 2.4;
+      const baseRad = rad * 1.26;
+      const topTaper = 0.52 + rng() * 0.11; // 0.52-0.63x base radius
+      const leanTowardCenter = -s * (1.8 + rng() * 2.6) * (topY / Math.max(40, spec.height));
       addHexPrism(
         lx,
         lz,
         leg.bottomY,
         topY,
-        rad * 1.18,
-        rad * 0.88,
+        baseRad,
+        baseRad * topTaper,
         (rng() - 0.5) * 0.22,
         leanTowardCenter,
         (rng() - 0.5) * 1.4,
-        (rng() - 0.5) * 0.52,
-        (rng() - 0.5) * 0.52,
+        (rng() - 0.5) * 0.68,
+        (rng() - 0.5) * 0.68,
         s < 0 ? 0.16 : 0.84,
         0.64,
-        0.26
+        0.30
       );
     }
 
-    // 1C. Low Wave-Washed Outer Tidal Basalt Splash-Zone Reef Shelves (below waterY + 4.5m)
+    // 1C. Low Wave-Washed Outer Tidal Basalt Splash-Zone Reef Shelves (below waterY + 3.6m)
     //     Organically tapering the outer Giant's Causeway perimeter down into breaking surf collars!
     const reefStepCount = 8;
     for (let k = 0; k < reefStepCount; k++) {
@@ -2327,8 +2350,10 @@ function buildHexBasaltColumnClusterGeometry(
       if (s < 0 && lx > -halfSpan * 0.78) lx = -halfSpan * 0.78 - rng() * 5.0;
       if (s > 0 && lx < halfSpan * 0.78) lx = halfSpan * 0.78 + rng() * 5.0;
 
-      const topY = waterLocalY + 0.65 + rng() * 3.15;
-      const rad = 3.5 + rng() * 2.6;
+      const topY = waterLocalY + 0.55 + rng() * 2.85;
+      const rad = 3.4 + rng() * 2.5;
+      const baseRad = rad * 1.42;
+      const topTaper = 0.50 + rng() * 0.08;
       const rot = (Math.floor(rng() * 6) * Math.PI) / 3 + (rng() - 0.5) * 0.28;
       activeBuf = detailBuf;
       addHexPrism(
@@ -2336,16 +2361,16 @@ function buildHexBasaltColumnClusterGeometry(
         lz,
         leg.bottomY,
         topY,
-        rad * 1.38,
-        rad * 0.72,
+        baseRad,
+        baseRad * topTaper,
         rot,
         (rng() - 0.5) * 1.8,
         (rng() - 0.5) * 1.8,
-        (rng() - 0.5) * 0.56,
-        (rng() - 0.5) * 0.56,
+        (rng() - 0.5) * 0.72,
+        (rng() - 0.5) * 0.72,
         s < 0 ? 0.04 : 0.96,
         0.46,
-        0.48
+        0.52
       );
       activeBuf = mainBuf;
     }
@@ -3343,18 +3368,18 @@ function buildSurfFoamCollarMesh(
           float swashC = smoothstep(0.42, 0.90, 0.5 + 0.5 * sin(t * 11.5 + uTime * 2.15 + shoreBreak * 3.6));
 
           // Feathered breaking whitewater apron hugging both sea-arch basalt clusters vs compact rig leg collar
-          float innerCoreEnd = mix(0.28, 0.34, vIsSeaArch);
-          float innerApron = (1.0 - smoothstep(0.02, innerCoreEnd, t)) * mix(0.84, 0.74, vIsSeaArch);
-          float breakerRing = max(swashA, max(swashB * 0.86, swashC * 0.68)) *
-            smoothstep(0.02, 0.16, t) * (1.0 - smoothstep(mix(0.32, 0.44, vIsSeaArch), 0.96, t));
+          float innerCoreEnd = mix(0.30, 0.38, vIsSeaArch);
+          float innerApron = (1.0 - smoothstep(0.02, innerCoreEnd, t)) * mix(0.88, 0.92, vIsSeaArch);
+          float breakerRing = max(swashA, max(swashB * 0.90, swashC * 0.72)) *
+            smoothstep(0.02, 0.14, t) * (1.0 - smoothstep(mix(0.34, 0.48, vIsSeaArch), 0.96, t));
 
           // Wide lacy erosion mask so inner core and outer tendrils dissolve organically with ZERO white tape edge!
-          float outerFeather = (1.0 - smoothstep(0.46, 0.96, t)) * (1.0 - smoothstep(0.78, 1.0, rawT));
-          float erosionGate = smoothstep(0.24, 0.78, lacy * 0.62 + coastLobeB * 0.28 + innerApron * 0.30);
-          float whiteCrest = clamp((innerApron * (0.58 + 0.46 * fineWeb) + breakerRing * (0.52 + 0.60 * fineWeb)) * erosionGate, 0.0, 1.0);
+          float outerFeather = (1.0 - smoothstep(0.48, 0.96, t)) * (1.0 - smoothstep(0.80, 1.0, rawT));
+          float erosionGate = smoothstep(0.20, 0.72, lacy * 0.64 + coastLobeB * 0.28 + innerApron * 0.34);
+          float whiteCrest = clamp((innerApron * (0.68 + 0.48 * fineWeb) + breakerRing * (0.62 + 0.62 * fineWeb)) * erosionGate, 0.0, 1.0);
           // Turbulent turquoise-aqua aerated under-foam glowing right around breaking surf
           float aquaChurn = clamp(
-            (innerApron * 0.62 + breakerRing * 0.48) * smoothstep(0.16, 0.58, coastLobeA * 0.55 + lacy * 0.45) * outerFeather,
+            (innerApron * 0.66 + breakerRing * 0.54) * smoothstep(0.14, 0.54, coastLobeA * 0.55 + lacy * 0.45) * outerFeather,
             0.0,
             1.0
           );
@@ -3363,10 +3388,10 @@ function buildSurfFoamCollarMesh(
           float distToCam = length(toCam);
           vec3 viewDir = -toCam / max(distToCam, 0.001);
 
-          vec3 aquaCol = vec3(0.24, 0.86, 0.88);
-          vec3 crispWhite = vec3(0.96, 0.99, 1.0);
-          vec3 foamBase = mix(aquaCol, crispWhite, smoothstep(0.16, 0.66, whiteCrest));
-          vec3 litFoam = foamBase * mix(vec3(0.84, 0.90, 0.94), uSunColor * 1.04, 0.54);
+          vec3 aquaCol = vec3(0.16, 0.84, 0.90);
+          vec3 crispWhite = vec3(0.98, 1.0, 1.0);
+          vec3 foamBase = mix(aquaCol, crispWhite, smoothstep(0.12, 0.56, whiteCrest));
+          vec3 litFoam = foamBase * mix(vec3(0.90, 0.94, 0.97), uSunColor * 1.06, 0.52);
 
           // Unified terrain-matched analytical volumetric aerial perspective
           vec3 skyAerial = evalRayleighMieSky(
@@ -3398,9 +3423,9 @@ function buildSurfFoamCollarMesh(
             uDustFactor,
             0.78
           );
-          finalCol = min(finalCol, vec3(0.94));
+          finalCol = min(finalCol, vec3(0.96));
 
-          float alpha = clamp(max(whiteCrest * 0.76, aquaChurn * 0.44) * outerFeather, 0.0, 0.76);
+          float alpha = clamp(max(whiteCrest * 0.88, aquaChurn * 0.50) * outerFeather, 0.0, 0.86);
           if (alpha < 0.015) discard;
           gl_FragColor = vec4(finalCol, alpha);
         }

@@ -45,6 +45,7 @@ import {
   sampleWaterSurface,
   type WaveSpraySystem,
 } from '../surface/waterWaves';
+import { type ContactOccludersInput } from './ambientOcclusion';
 import {
   createFootprintDecals,
   type FootprintDecalSystem,
@@ -126,10 +127,24 @@ export interface SpeederScene {
     propRuntime?: SpeederPropRuntime | null
   ): void;
   setParkedCraftVisual(visual: CraftMountVisualLike | null): void;
+  setParkedCraftTerrainConform(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void;
   setMicroDetailVisible(visible: boolean): void;
   isMicroDetailVisible(): boolean;
   setPureFlow(enabled: boolean): void;
   setFirstPersonMode(enabled: boolean): void;
+  getFirstPersonEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3 | null;
+  setParkourContactOccluders(input: ContactOccludersInput): void;
+  setParkourNearSunShadow(
+    shadowMap: THREE.Texture | null,
+    shadowMatrix: THREE.Matrix4,
+    enabled: boolean,
+    center?: { x: number; y: number; z: number } | null,
+    radiusM?: number
+  ): void;
   stampFootprint(input: FootprintStampInput): number;
   getParkourMeshes(): ParkourMeshesHandle | null;
   getFootprintDecals(): FootprintDecalSystem;
@@ -235,6 +250,27 @@ export function createSpeederScene(): SpeederScene {
   let sprayEmitAccum = 0;
   let disposed = false;
 
+  const MAX_PARKED_PAD_TILT_RAD = 0.28;
+  const MAX_PARKED_OLEO_OFFSET_M = 0.16;
+  const parkedNormalScratch: Vec3 = { x: 0, y: 1, z: 0 };
+  const parkedConformOffsets: [number, number, number] = [0, 0, 0];
+  let parkedConformPitchRad = 0;
+  let parkedConformRollRad = 0;
+  let parkedConformHasOffsets = false;
+  let manualParkedConformActive = false;
+  let lastAutoConformX = NaN;
+  let lastAutoConformZ = NaN;
+  let lastAutoConformYaw = NaN;
+  let lastAutoConformOnWater = false;
+
+  type TerrainConformableParkedVisual = CraftMountVisualLike & {
+    setTerrainConform?(
+      pitchRad: number,
+      rollRad: number,
+      offsets?: readonly number[]
+    ): void;
+  };
+
   // Pre-allocated zero-GC scratch structures for update()
   const boomLeftLocal = { x: 0, y: 0, z: 0 };
   const boomRightLocal = { x: 0, y: 0, z: 0 };
@@ -330,6 +366,146 @@ export function createSpeederScene(): SpeederScene {
     applyPilotFirstPerson(firstPersonMode);
   }
 
+  function getFirstPersonEyeWorldPos(
+    out: THREE.Vector3,
+    pitchRad: number
+  ): THREE.Vector3 | null {
+    if (disposed || currentPilotMount === 'none' || !pilot3d.group.visible) {
+      return null;
+    }
+    pilot3d.group.updateWorldMatrix(true, true);
+    return pilot3d.getFirstPersonEyeWorldPos(out, pitchRad);
+  }
+
+  function setParkourContactOccluders(input: ContactOccludersInput): void {
+    if (disposed || !parkourMeshes) return;
+    parkourMeshes.setContactOccluders(input);
+  }
+
+  function setParkourNearSunShadow(
+    shadowMap: THREE.Texture | null,
+    shadowMatrix: THREE.Matrix4,
+    enabled: boolean,
+    center?: { x: number; y: number; z: number } | null,
+    radiusM?: number
+  ): void {
+    if (disposed || !parkourMeshes) return;
+    parkourMeshes.setNearSunShadow(shadowMap, shadowMatrix, enabled, center, radiusM);
+  }
+
+  function applyParkedTerrainConform(): void {
+    if (!attachedParkedVisual) return;
+    const fn = (attachedParkedVisual as TerrainConformableParkedVisual).setTerrainConform;
+    if (typeof fn !== 'function') return;
+    fn(
+      parkedConformPitchRad,
+      parkedConformRollRad,
+      parkedConformHasOffsets ? parkedConformOffsets : undefined
+    );
+  }
+
+  function setParkedCraftTerrainConform(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void {
+    if (disposed) return;
+    parkedConformPitchRad = clamp(finiteOr(pitchRad, 0), -MAX_PARKED_PAD_TILT_RAD, MAX_PARKED_PAD_TILT_RAD);
+    parkedConformRollRad = clamp(finiteOr(rollRad, 0), -MAX_PARKED_PAD_TILT_RAD, MAX_PARKED_PAD_TILT_RAD);
+    if (offsets) {
+      parkedConformOffsets[0] = clamp(finiteOr(offsets[0], 0), -MAX_PARKED_OLEO_OFFSET_M, MAX_PARKED_OLEO_OFFSET_M);
+      parkedConformOffsets[1] = clamp(finiteOr(offsets[1], 0), -MAX_PARKED_OLEO_OFFSET_M, MAX_PARKED_OLEO_OFFSET_M);
+      parkedConformOffsets[2] = clamp(finiteOr(offsets[2], 0), -MAX_PARKED_OLEO_OFFSET_M, MAX_PARKED_OLEO_OFFSET_M);
+      parkedConformHasOffsets = true;
+    } else {
+      parkedConformHasOffsets = false;
+    }
+    manualParkedConformActive = true;
+    applyParkedTerrainConform();
+  }
+
+  function updateAutoParkedTerrainConform(
+    biome: TerrainBiomeId,
+    terrain: TerrainField,
+    docks: readonly LandingDockDef[],
+    px: number,
+    pz: number,
+    yawRad: number,
+    onWater: boolean
+  ): void {
+    if (manualParkedConformActive || !attachedParkedVisual) return;
+    const fn = (attachedParkedVisual as TerrainConformableParkedVisual).setTerrainConform;
+    if (typeof fn !== 'function') return;
+    const moved =
+      Number.isNaN(lastAutoConformX) ||
+      Math.abs(px - lastAutoConformX) > 0.02 ||
+      Math.abs(pz - lastAutoConformZ) > 0.02 ||
+      Math.abs(wrapAngleRad(yawRad - lastAutoConformYaw)) > 0.01 ||
+      onWater !== lastAutoConformOnWater;
+    if (!moved) return;
+
+    lastAutoConformX = px;
+    lastAutoConformZ = pz;
+    lastAutoConformYaw = yawRad;
+    lastAutoConformOnWater = onWater;
+
+    if (onWater) {
+      parkedConformPitchRad = 0;
+      parkedConformRollRad = 0;
+      parkedConformOffsets[0] = 0;
+      parkedConformOffsets[1] = 0;
+      parkedConformOffsets[2] = 0;
+      parkedConformHasOffsets = true;
+      fn(0, 0, parkedConformOffsets);
+      return;
+    }
+
+    const dockHit = docks.length > 0 ? sampleDockSurface(docks, px, pz, dockSample) : null;
+    if (dockHit && dockHit.onDock && dockHit.normal.y > 0.995) {
+      parkedConformPitchRad = 0;
+      parkedConformRollRad = 0;
+      parkedConformOffsets[0] = 0;
+      parkedConformOffsets[1] = 0;
+      parkedConformOffsets[2] = 0;
+      parkedConformHasOffsets = true;
+      fn(0, 0, parkedConformOffsets);
+      return;
+    }
+
+    const ramp = sampleGroundRamp(biome, px, pz, rampSample);
+    const n = dockHit && dockHit.onDock
+      ? dockHit.normal
+      : ramp.isRamp
+        ? ramp.normal
+        : terrain.normalAt(px, pz, parkedNormalScratch);
+    const cosY = Math.cos(yawRad);
+    const sinY = Math.sin(yawRad);
+    const nLocalX = finiteOr(n.x, 0) * cosY - finiteOr(n.z, 0) * sinY;
+    const nLocalZ = finiteOr(n.x, 0) * sinY + finiteOr(n.z, 0) * cosY;
+    const nLocalY = Math.max(0.1, finiteOr(n.y, 1));
+    parkedConformPitchRad = clamp(
+      Math.atan2(nLocalZ, nLocalY),
+      -MAX_PARKED_PAD_TILT_RAD,
+      MAX_PARKED_PAD_TILT_RAD
+    );
+    parkedConformRollRad = clamp(
+      Math.atan2(-nLocalX, nLocalY),
+      -MAX_PARKED_PAD_TILT_RAD,
+      MAX_PARKED_PAD_TILT_RAD
+    );
+
+    // Gear triangle in craft-local XZ: port (-1.6, 0.6), starboard (+1.6, 0.6), nose (0, -2.0).
+    const hCenter = finiteOr(terrain.heightAt(px, pz), 0);
+    const hPort = finiteOr(terrain.heightAt(px - 1.6 * cosY + 0.6 * sinY, pz + 1.6 * sinY + 0.6 * cosY), hCenter);
+    const hStbd = finiteOr(terrain.heightAt(px + 1.6 * cosY + 0.6 * sinY, pz - 1.6 * sinY + 0.6 * cosY), hCenter);
+    const hNose = finiteOr(terrain.heightAt(px - 2.0 * sinY, pz - 2.0 * cosY), hCenter);
+    parkedConformOffsets[0] = clamp(hPort - hCenter, -MAX_PARKED_OLEO_OFFSET_M, MAX_PARKED_OLEO_OFFSET_M);
+    parkedConformOffsets[1] = clamp(hStbd - hCenter, -MAX_PARKED_OLEO_OFFSET_M, MAX_PARKED_OLEO_OFFSET_M);
+    parkedConformOffsets[2] = clamp(hNose - hCenter, -MAX_PARKED_OLEO_OFFSET_M, MAX_PARKED_OLEO_OFFSET_M);
+    parkedConformHasOffsets = true;
+    fn(parkedConformPitchRad, parkedConformRollRad, parkedConformOffsets);
+  }
+
   function stampFootprint(input: FootprintStampInput): number {
     if (disposed) return -1;
     return footprintDecals.stamp(input);
@@ -377,6 +553,8 @@ export function createSpeederScene(): SpeederScene {
     }
     // Caller retains ownership; never dispose parkedCraftVisual here.
     attachedParkedVisual = visual;
+    manualParkedConformActive = false;
+    lastAutoConformX = NaN;
     if (attachedParkedVisual) {
       root.add(attachedParkedVisual.group);
     }
@@ -893,6 +1071,15 @@ export function createSpeederScene(): SpeederScene {
       if (showParked) {
         if (isTransitioning) {
           attachedParkedVisual.updateTransition(trans, safeDt, safeTime);
+          updateAutoParkedTerrainConform(
+            params.biome,
+            params.terrain,
+            params.docks,
+            finiteOr(trans.parkedCraftPos.x, 0),
+            finiteOr(trans.parkedCraftPos.z, 0),
+            finiteOr(trans.parkedCraftYaw, 0),
+            Boolean(trans.parkedOnWater)
+          );
         } else {
           const pPos = isFiniteVec3(params.parkedCraftPos)
             ? params.parkedCraftPos
@@ -905,6 +1092,15 @@ export function createSpeederScene(): SpeederScene {
             clamp(trans.canopyOpen, 0, 1),
             clamp(trans.rampDeploy, 0, 1),
             pOnWater
+          );
+          updateAutoParkedTerrainConform(
+            params.biome,
+            params.terrain,
+            params.docks,
+            finiteOr(pPos.x, 0),
+            finiteOr(pPos.z, 0),
+            pYaw,
+            Boolean(pOnWater)
           );
         }
       }
@@ -1488,10 +1684,14 @@ export function createSpeederScene(): SpeederScene {
     root,
     syncWorld,
     setParkedCraftVisual,
+    setParkedCraftTerrainConform,
     setMicroDetailVisible,
     isMicroDetailVisible,
     setPureFlow,
     setFirstPersonMode,
+    getFirstPersonEyeWorldPos,
+    setParkourContactOccluders,
+    setParkourNearSunShadow,
     stampFootprint,
     getParkourMeshes,
     getFootprintDecals,

@@ -343,6 +343,53 @@ function computeTrialAwareLawAug(
 }
 
 /**
+ * Returns a smooth [0, 1] guard factor strictly for solo expedition flights
+ * (`expedition && !chorus`) in supersonic/hypersonic upper-atmosphere regimes:
+ * - Upper band (`y > 0.55 * karman`): ramps smoothly across Mach 1.0..1.08.
+ * - Mid-upper hypersonic (`y > 0.35 * karman && M > 2.2`): ramps across Mach 2.2..2.5.
+ * Returns exact 0 for all low-altitude, subsonic/transonic (M <= 1.0), and Chorus flight
+ * so existing aero physics remain 100% bit-identical.
+ */
+function soloHypersonicGate(craft: AircraftState, machNumber: number): number {
+  if (!craft.flight?.expedition || craft.flight?.chorus || machNumber <= 1.0) {
+    return 0;
+  }
+  const rawKarman = craft.flight.karmanAltitudeM;
+  const karman =
+    typeof rawKarman === 'number' && Number.isFinite(rawKarman) && rawKarman > 200
+      ? rawKarman
+      : 1200;
+  if (craft.pos.y > 0.55 * karman) {
+    return smoothstep(1.0, 1.08, machNumber);
+  }
+  if (craft.pos.y > 0.35 * karman && machNumber > 2.2) {
+    return smoothstep(2.2, 2.5, machNumber);
+  }
+  return 0;
+}
+
+/**
+ * Caps effective dynamic pressure so peak upper-atmosphere supersonic/hypersonic
+ * lift and drag stay in a controllable ~3-6G envelope instead of spiking to >70G G-LOC.
+ * Exact no-op when `gate <= 0` or `q <= qCap`.
+ */
+function applySoloHypersonicQCap(
+  q: number,
+  gate: number,
+  craft: AircraftState
+): number {
+  if (gate <= 0) return q;
+  const qCap = (craft.mass * 9.80665 * 1.6) / Math.max(8, craft.wingArea);
+  if (q <= qCap) return q;
+  return q + (qCap - q) * gate;
+}
+
+function applySoloHypersonicWaveDragCap(rawWaveDrag: number, gate: number): number {
+  if (gate <= 0 || rawWaveDrag <= 0.55) return rawWaveDrag;
+  return rawWaveDrag + (0.55 - rawWaveDrag) * gate;
+}
+
+/**
  * TIER 1 — MK-I "Sol-Drifter"
  * Multi-element Blade-Element Aerodynamics + Goman-Khrabrov Dynamic Stall
  * + Wagner Unsteady Lift Lag + Strippable Mechanical Yoke Governor.
@@ -387,8 +434,12 @@ export class BladeElementAero implements AeroModel {
     const localTempC = craft.aero?.tempC ?? 15;
     const speedOfSound = computeSpeedOfSound(localTempC);
     const machNumber = (airspeed / speedOfSound) * aeroGate;
+    const hyperGate = soloHypersonicGate(craft, machNumber);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
-    const waveDragAdd = machNumber > 0.62 ? 0.42 * (machNumber - 0.62) ** 2 : 0;
+    const waveDragAdd = applySoloHypersonicWaveDragCap(
+      machNumber > 0.62 ? 0.42 * (machNumber - 0.62) ** 2 : 0,
+      hyperGate
+    );
 
     // Persistent per-strip separation, previous-alpha, downwash & aeroelastic states (zero per-tick alloc once initialized)
     let stripSepArr: number[];
@@ -569,7 +620,7 @@ export class BladeElementAero implements AeroModel {
         isTail ? 1.0 : groundEffectPhi
       );
 
-      const qLocalBase = 0.5 * rho * v2d * v2d;
+      const qLocalBase = applySoloHypersonicQCap(0.5 * rho * v2d * v2d, hyperGate, craft);
       // High-AoA stalled wing wake partially blankets the dorsal vertical fin (physical spin-entry mechanism!)
       const finWakeScale =
         strip.controlType === 'rudder' ? 0.45 + 0.55 * craft._gkSeparationX : 1.0;
@@ -646,7 +697,7 @@ export class BladeElementAero implements AeroModel {
 
     // Physical Wagner unsteady circulation build-up lag on main wing lift (85%..100% transient build-up on pitch/gust,
     // 1.00 identically in steady level trim/glide when alphaDot === 0)
-    const qBody = 0.5 * rho * airspeed * airspeed;
+    const qBody = applySoloHypersonicQCap(0.5 * rho * airspeed * airspeed, hyperGate, craft);
     const qWing = Math.max(10, qBody * craft.wingArea);
     const wingOnlyCl = clamp(rawWingLift / qWing, -2.5, 2.8);
     const rawCl = clamp((rawWingLift + tailLift) / qWing, -2.5, 2.8);
@@ -960,17 +1011,22 @@ export class CoandaRadialAero implements AeroModel {
 
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
     const machNumber = (airspeed / speedOfSound) * smoothstep(0.005, 0.04, rho);
+    const hyperGate = soloHypersonicGate(craft, machNumber);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
     // Transonic compressibility wave-drag rise past Mach 0.55 prevents unphysical runaway speed
-    const waveDrag = airspeed > 2.0 && machNumber > 0.55 ? 0.45 * (machNumber - 0.55) ** 2 : 0;
+    const waveDrag = applySoloHypersonicWaveDragCap(
+      airspeed > 2.0 && machNumber > 0.55 ? 0.45 * (machNumber - 0.55) ** 2 : 0,
+      hyperGate
+    );
     const effectiveCd = polhamusCd + waveDrag;
     const effectiveCl = polhamusCl * (1 + (prandtlGlauertFactor - 1) * 0.45);
+    const qAero = applySoloHypersonicQCap(qBody, hyperGate, craft);
 
     let aeroLift = 0;
     let aeroDrag = 0;
     if (airspeed > 2.0) {
-      aeroLift = qBody * discArea * effectiveCl;
-      aeroDrag = qBody * discArea * effectiveCd;
+      aeroLift = qAero * discArea * effectiveCl;
+      aeroDrag = qAero * discArea * effectiveCd;
 
       const v2d = Math.hypot(uFwd, vRelBody.y) || 1;
       // Exact unit vector orthogonal to vRel2d = (0, vRelBody.y, -uFwd): dot = 0 identically!
@@ -979,9 +1035,9 @@ export class CoandaRadialAero implements AeroModel {
       forceBody = vAdd(forceBody, vAdd(vScale(lHat, aeroLift), vScale(dHat, aeroDrag)));
 
       // Reflex lenticular rim self-trims near 1-G cruise while aerodynamic center behind CG gives restoring pitch stability
-      torqueBody.x += qBody * discArea * 0.0042 - aeroLift * 0.095 * cosA;
+      torqueBody.x += qAero * discArea * 0.0042 - aeroLift * 0.095 * cosA;
       // Positive weathervane yaw stability from dorsal disco keel fin (fades during active Q/E holonomic slide)
-      torqueBody.y -= qBody * 2.2 * beta * (1 - Math.abs(slideCmd) * 0.72);
+      torqueBody.y -= qAero * 2.2 * beta * (1 - Math.abs(slideCmd) * 0.72);
     }
 
     // Physical aerodynamic rim elevons & dorsal louver vanes (real dynamic-pressure control even during 0% glide!)
@@ -991,9 +1047,9 @@ export class CoandaRadialAero implements AeroModel {
     torqueBody.y -= slideCmd * (620 * clamp(jetPower, 0, 1.2) + qCtrl * 0.28);
 
     // Natural aerodynamic + active Coandă rate damping
-    torqueBody.x -= craft.omega.x * (2100 * aeroGate + qBody * 0.25);
-    torqueBody.y -= craft.omega.y * (1900 * aeroGate + qBody * 0.2);
-    torqueBody.z -= craft.omega.z * (2100 * aeroGate + qBody * 0.25);
+    torqueBody.x -= craft.omega.x * (2100 * aeroGate + qAero * 0.25);
+    torqueBody.y -= craft.omega.y * (1900 * aeroGate + qAero * 0.2);
+    torqueBody.z -= craft.omega.z * (2100 * aeroGate + qAero * 0.25);
 
     // 3. Central Turborotor Gyroscopic Precession: tau_gyro = -omega x L_rotor
     // Pitching the saucer couples into roll — cancelled when Counter-Rotating Rotor upgrade is installed!
@@ -1139,8 +1195,12 @@ export class PlasmaSheathAero implements AeroModel {
     // Plus real temperature-dependent Mach number, Prandtl-Glauert lift scaling & transonic wave-drag rise
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
     const machNumber = (airspeed / speedOfSound) * blcGate;
+    const hyperGate = soloHypersonicGate(craft, machNumber);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
-    const waveDrag = machNumber > 0.52 ? 0.55 * (machNumber - 0.52) ** 2 : 0;
+    const waveDrag = applySoloHypersonicWaveDragCap(
+      machNumber > 0.52 ? 0.55 * (machNumber - 0.52) ** 2 : 0,
+      hyperGate
+    );
     const cd0Mhd = 0.018 * (1 - (pumpOn ? 0.1 * blcGate : 0));
     const polar = evaluateAirfoilPolar(
       alpha,
@@ -1156,8 +1216,9 @@ export class PlasmaSheathAero implements AeroModel {
     const cd = cd0Mhd + Math.max(0, polar.cd - cd0Mhd) * inducedSuppression + waveDrag;
     const cl = clamp(polar.cl * (1 + craft.controls.signature * 0.18) * iceLiftScale, -2.2, 2.4);
 
-    const liftMag = qBody * craft.wingArea * cl;
-    const dragMag = qBody * craft.wingArea * cd;
+    const qAero = applySoloHypersonicQCap(qBody, hyperGate, craft);
+    const liftMag = qAero * craft.wingArea * cl;
+    const dragMag = qAero * craft.wingArea * cd;
 
     let forceBody = vec3(0, 0, 0);
     if (airspeed > 1.0) {
@@ -1361,8 +1422,12 @@ export class WaveriderAero implements AeroModel {
     // - transonic waveDrag onset Mach 0.68, coeff 0.36 * (M - 0.68)^2 (NOT scaled by shock compression!)
     const speedOfSound = computeSpeedOfSound(craft.aero?.tempC ?? 15);
     const machNumber = (airspeed / speedOfSound) * blcGate;
+    const hyperGate = soloHypersonicGate(craft, machNumber);
     const prandtlGlauertFactor = computePrandtlGlauertFactor(machNumber);
-    const waveDrag = machNumber > 0.68 ? 0.36 * (machNumber - 0.68) ** 2 : 0;
+    const waveDrag = applySoloHypersonicWaveDragCap(
+      machNumber > 0.68 ? 0.36 * (machNumber - 0.68) ** 2 : 0,
+      hyperGate
+    );
     const cd0Base = 0.0155 * (1 - (pumpOn ? 0.1 * blcGate : 0));
     const aspectRatio = 6.4;
     const tailArmM = 4.2;
@@ -1406,8 +1471,9 @@ export class WaveriderAero implements AeroModel {
     }
     const totalCl = cl + hydroCl;
     const totalCd = effectiveCd + hydroCd;
-    const liftMag = qBody * craft.wingArea * totalCl;
-    const dragMag = qBody * craft.wingArea * totalCd;
+    const qAero = applySoloHypersonicQCap(qBody, hyperGate, craft);
+    const liftMag = qAero * craft.wingArea * totalCl;
+    const dragMag = qAero * craft.wingArea * totalCd;
 
     // Convectively lagged tail downwash: (prev, polar.cl, aspectRatio=6.4, tailArmM=4.2, airspeed, dt)
     const prevTailDownwash = craft._tailDownwashRad ?? 0;

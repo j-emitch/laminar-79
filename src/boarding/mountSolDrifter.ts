@@ -25,6 +25,11 @@ export interface CraftMountVisual {
     sand: number,
     scorchGlow: number
   ): void;
+  setTerrainConform?(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void;
   dispose(): void;
 }
 
@@ -788,6 +793,21 @@ export function createSolDrifterMount(): CraftMountSequence {
         clamp(safeFinite(sand, 0), 0, 1)
       );
       weatheringUniforms.uScorchGlow.value = clamp(safeFinite(scorchGlow, 0), 0, 1);
+    },
+
+    setTerrainConform(
+      pitchRad: number,
+      rollRad: number,
+      offsets?: readonly number[]
+    ): void {
+      if (disposed) return;
+      exterior.setTerrainConform(
+        safeFinite(pitchRad, 0),
+        safeFinite(rollRad, 0),
+        offsets && offsets[0] !== undefined ? safeFinite(offsets[0], 0) : undefined,
+        offsets && offsets[1] !== undefined ? safeFinite(offsets[1], 0) : undefined,
+        offsets && offsets[2] !== undefined ? safeFinite(offsets[2], 0) : undefined
+      );
     },
 
     dispose(): void {

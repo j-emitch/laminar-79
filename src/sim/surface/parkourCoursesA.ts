@@ -244,7 +244,7 @@ const CALIBRATION_DEF: ParkourCourseDef = {
   gravityMs2: 9.81,
   startXZ: [200, 74],
   startYaw: 0,
-  finishXZ: [200, -86],
+  finishXZ: [200, -92],
   finishRadius: 6.5,
   pureFlowAccentHex: '#7ae7ff',
   wallRunBonusMult: 1.25,
@@ -382,12 +382,12 @@ const CALIBRATION_DEF: ParkourCourseDef = {
       kind: 'ledge',
       biomeTag: 'aurelia_mesa',
       x: 200,
-      z: -59,
+      z: -62,
       yaw: 0,
       width: 6.8,
-      depth: 64.0,
+      depth: 70.0,
       height: 0.55,
-      elevationOffset: 0.6, // deckY = 18.60, extends south beneath drop zone (-27..-91)
+      elevationOffset: 0.6, // deckY = 18.60, extends south beneath drop zone (-27..-97)
       materialTag: 'concrete',
       cueColorHex: '#b8f2ff',
       label: 'North Tarn Finish Pier',
@@ -435,6 +435,20 @@ const CALIBRATION_DEF: ParkourCourseDef = {
       materialTag: 'metal',
       cueColorHex: '#ff5a26',
       label: 'Tarn Finish Vault Rail',
+    },
+    {
+      id: 'cal_climb_wall',
+      kind: 'ice_wall',
+      biomeTag: 'aurelia_mesa',
+      x: 200,
+      z: -79,
+      yaw: 0,
+      width: 6.0,
+      depth: 1.6,
+      height: 3.8, // deckY = 21.80 -> 3.20m vertical climb above cal_deck_finish (<= 3.6m at 1g)
+      materialTag: 'ice',
+      cueColorHex: '#7ae7ff',
+      label: 'North Tarn Climb Wall',
     },
   ],
 };
@@ -1017,6 +1031,7 @@ export function buildCalibrationCourse(terrain?: TerrainField): ParkourCourse {
   const deckFin = byId.get('cal_deck_finish')!;
   const iceW = byId.get('cal_ice_wall_west')!;
   const rail2 = byId.get('cal_vault_rail_2')!;
+  const climbWall = byId.get('cal_climb_wall')!;
 
   const waypoints: ParkourWaypoint[] = [
     wpAtY(200, deckStart.deckY, 62, 'run', 2.6, deckStart.id),
@@ -1034,6 +1049,7 @@ export function buildCalibrationCourse(terrain?: TerrainField): ParkourCourse {
     wpAtY(198.6, deckFin.deckY, -55, 'wall_run', 2.8, iceW.id, -1),
     wpAtY(200, deckFin.deckY, -66, 'run', 2.8, deckFin.id),
     wpAtY(200, rail2.deckY, -72, 'vault', 2.8, rail2.id),
+    wpAtY(200, climbWall.deckY, -79, 'wall_climb', 2.6, climbWall.id),
   ];
 
   const snowDropHeightM = Math.max(0, dropLedge.deckY - snowPad.deckY);
@@ -1196,6 +1212,21 @@ export const SECRET_APPROACH_DEFS_A: Readonly<Partial<Record<FlightWorld, readon
   // Aurelia-79 (`calibration`) — leads east-to-west onto `aurelia_glacier_chime` (-740, 141, -1020)
   calibration: [
     {
+      id: 'sec_cal_chime_approach_deck',
+      kind: 'ledge',
+      biomeTag: 'aurelia_mesa',
+      materialTag: 'stone',
+      x: -716.5,
+      z: -1020,
+      yaw: Math.PI / 2,
+      width: 5.2,
+      depth: 12.0,
+      height: 0.55,
+      elevationOffset: 0.05, // deckY = 140.80m (+0.60m clear above flat 140.20m crown pad across x=-711..-722)
+      cueColorHex: '#b8f2ff',
+      label: 'Cirque Chime Takeoff Deck',
+    },
+    {
       id: 'sec_cal_chime_rail',
       kind: 'vault_rail',
       biomeTag: 'aurelia_mesa',
@@ -1206,7 +1237,7 @@ export const SECRET_APPROACH_DEFS_A: Readonly<Partial<Record<FlightWorld, readon
       width: 4.4,
       depth: 0.35,
       height: 0.16,
-      elevationOffset: 1.05,
+      elevationOffset: 1.65, // 1.05m above sec_cal_chime_approach_deck (140.80m)
       cueColorHex: '#ff5a26',
       label: 'Cirque Chime Approach Rail',
     },
@@ -1282,7 +1313,7 @@ export const SECRET_APPROACH_DEFS_A: Readonly<Partial<Record<FlightWorld, readon
       width: 4.0,
       depth: 4.5,
       height: 0.5,
-      elevationOffset: 1.0,
+      elevationOffset: 1.45, // extra clearance above concave ridge chord seam
       cueColorHex: '#7ef9ff',
       label: 'Perigee Prism Overlook Ledge',
     },

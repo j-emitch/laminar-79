@@ -131,24 +131,78 @@ function computeTerrainNormalsAndSlope(
   }
 }
 
+interface OuterBandSpec {
+  readonly endRadius: number;
+  readonly rows: number;
+  /** Vertex stride multiplier relative to inner perimeter (1, 2, or 4). */
+  readonly step: number;
+}
+
 export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, water: boolean) {
   const geo = new THREE.BufferGeometry();
   const positions = source.getAttribute('position');
   const cols = Math.sqrt(positions.count);
   const side = cols - 1;
   const stride = 4 * side;
-  const innerBandRows = 92;
-  const outerBandRows = 8;
-  // Water rims must match swell.ts OUTER_ROWS linear spacing for exact CPU/GPU wave triangle intersection;
-  // land rims keep the dense two-band sampling across the expanded expedition perimeter.
-  const rows = water ? OUTER_ROWS : innerBandRows + outerBandRows;
-  const count = stride * (rows + 1);
-  const index = new Uint32Array(rows * stride * 6);
+  const extent = OUTER_EXTENT; // beyond full shader haze even at the expanded south rim
+  const half = TERRAIN_SPAN / 2;
+  const invHalf = 1 / half;
+  const isOceanSwellBiome =
+    field.config.biome === 'saturnia_spires' || field.config.biome === 'orrery_lab';
+
+  // Water rims on ocean swell worlds MUST match swell.ts OUTER_ROWS linear spacing for exact CPU/GPU wave triangle intersection.
+  // Non-ocean flat water (swellScale === 0) and outer land use multi-band rings with 2:1 T-junction-free collapse,
+  // preserving exact perimeter sharing and <1m terrain sag inside REGION_RADIUS while cutting ~190k tris on non-ocean worlds.
+  const bands: readonly OuterBandSpec[] = water
+    ? isOceanSwellBiome
+      ? [{ endRadius: extent, rows: OUTER_ROWS, step: 1 }]
+      : [
+          { endRadius: Math.min(extent, 5200), rows: 16, step: 1 },
+          { endRadius: extent, rows: 4, step: 1 },
+        ]
+    : [
+        { endRadius: Math.min(extent, 4100), rows: 44, step: 1 },
+        { endRadius: Math.min(extent, 6480), rows: 30, step: 2 },
+        { endRadius: extent, rows: 2, step: 4 },
+      ];
+
+  const rowRadii: number[] = [half];
+  const rowSteps: number[] = [1];
+  const rowOffsets: number[] = [0];
+  let totalVerts = stride;
+  let totalTris = 0;
+  let prevBandEnd = half;
+  let prevStep = 1;
+
+  for (let b = 0; b < bands.length; b++) {
+    const band = bands[b];
+    const span = band.endRadius - prevBandEnd;
+    for (let k = 1; k <= band.rows; k++) {
+      const radius = prevBandEnd + (span * k) / band.rows;
+      const step = band.step;
+      const ringVerts = Math.ceil(stride / step);
+      rowRadii.push(radius);
+      rowSteps.push(step);
+      rowOffsets.push(totalVerts);
+      totalVerts += ringVerts;
+      if (step === prevStep) {
+        totalTris += ringVerts * 2;
+      } else {
+        // 2:1 transition stitches 2 inner segments to 1 outer segment with 3 triangles (zero T-junctions)
+        totalTris += ringVerts * 3;
+      }
+      prevStep = step;
+    }
+    prevBandEnd = band.endRadius;
+  }
+
+  const totalRows = rowRadii.length - 1;
+  const index = new Uint32Array(totalTris * 3);
   const attrs: Record<string, THREE.BufferAttribute> = {};
   const attrEntries = Object.entries(source.attributes);
   for (let a = 0; a < attrEntries.length; a++) {
     const [name, attr] = attrEntries[a];
-    const dst = new THREE.BufferAttribute(new Float32Array(count * attr.itemSize), attr.itemSize);
+    const dst = new THREE.BufferAttribute(new Float32Array(totalVerts * attr.itemSize), attr.itemSize);
     attrs[name] = dst;
     geo.setAttribute(name, dst);
   }
@@ -190,41 +244,59 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   }
 
   const waterLevel = field.config.waterLevel ?? -999;
-  const extent = OUTER_EXTENT; // beyond full shader haze even at the expanded south rim
-  const half = TERRAIN_SPAN / 2;
-  const invHalf = 1 / half;
-  const denseLimit = OUTER_EXTENT - 2370; // REGION_RADIUS + 80
-  const innerStep = (denseLimit - half) / innerBandRows;
-  const outerStep = (extent - denseLimit) / outerBandRows;
-  const waterStep = (extent - half) / OUTER_ROWS;
   const baseAltitude = field.config.baseAltitude;
   const invMaxRelief = field.config.maxRelief !== 0 ? 1 / field.config.maxRelief : 0;
 
   let cursor = 0;
-  for (let row = 1; row <= rows; row++) {
+  for (let row = 1; row <= totalRows; row++) {
     yield;
-    const radius = water
-      ? half + waterStep * row
-      : row <= innerBandRows
-        ? half + innerStep * row
-        : denseLimit + outerStep * (row - innerBandRows);
+    const radius = rowRadii[row];
     const scale = radius * invHalf;
-    const rowBase = row * stride;
-    const prevRowBase = rowBase - stride;
+    const curStep = rowSteps[row];
+    const prevRowStep = rowSteps[row - 1];
+    const rowBase = rowOffsets[row];
+    const prevRowBase = rowOffsets[row - 1];
+    const curRingVerts = Math.ceil(stride / curStep);
+    const prevRingVerts = Math.ceil(stride / prevRowStep);
 
-    for (let i = 0; i < stride; i++) {
-      const k = rowBase + i;
-      const nextI = i + 1 === stride ? 0 : i + 1;
-      const next = rowBase + nextI;
-      const prevK = prevRowBase + i;
-      const prevNext = prevRowBase + nextI;
-      index[cursor++] = k;
-      index[cursor++] = prevK;
-      index[cursor++] = next;
-      index[cursor++] = next;
-      index[cursor++] = prevK;
-      index[cursor++] = prevNext;
+    if (curStep === prevRowStep) {
+      for (let q = 0; q < curRingVerts; q++) {
+        const nextQ = q + 1 === curRingVerts ? 0 : q + 1;
+        const k = rowBase + q;
+        const next = rowBase + nextQ;
+        const prevK = prevRowBase + q;
+        const prevNext = prevRowBase + nextQ;
+        index[cursor++] = k;
+        index[cursor++] = prevK;
+        index[cursor++] = next;
+        index[cursor++] = next;
+        index[cursor++] = prevK;
+        index[cursor++] = prevNext;
+      }
+    } else {
+      for (let q = 0; q < curRingVerts; q++) {
+        const nextQ = q + 1 === curRingVerts ? 0 : q + 1;
+        const p0 = prevRowBase + ((q * 2) % prevRingVerts);
+        const p1 = prevRowBase + ((q * 2 + 1) % prevRingVerts);
+        const p2 = prevRowBase + ((q * 2 + 2) % prevRingVerts);
+        const c0 = rowBase + q;
+        const c2 = rowBase + nextQ;
+        // Upward (+Y) winding matching the uniform band triangles
+        index[cursor++] = c0;
+        index[cursor++] = p0;
+        index[cursor++] = p1;
+        index[cursor++] = c0;
+        index[cursor++] = p1;
+        index[cursor++] = c2;
+        index[cursor++] = c2;
+        index[cursor++] = p1;
+        index[cursor++] = p2;
+      }
+    }
 
+    for (let q = 0; q < curRingVerts; q++) {
+      const i = q * curStep;
+      const k = rowBase + q;
       const x = TERRAIN_CENTER_X + baseDx[i] * scale;
       const z = TERRAIN_CENTER_Z + baseDz[i] * scale;
       const h = field.heightAt(x, z);
@@ -266,13 +338,13 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
       }
     }
   }
-  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  geo.setIndex(new THREE.BufferAttribute(cursor === index.length ? index : index.subarray(0, cursor), 1));
   if (!water) {
     yield;
     const hadSourceNormals = Boolean(attrs.normal);
     let normAttr = attrs.normal;
     if (!normAttr) {
-      normAttr = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
+      normAttr = new THREE.BufferAttribute(new Float32Array(totalVerts * 3), 3);
       attrs.normal = normAttr;
       geo.setAttribute('normal', normAttr);
     }
@@ -281,7 +353,7 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
       normAttr.array as Float32Array,
       detailArr,
       index,
-      count,
+      totalVerts,
       hadSourceNormals ? stride : 0
     );
     normAttr.needsUpdate = true;

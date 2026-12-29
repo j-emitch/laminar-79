@@ -11,12 +11,24 @@ import {
   DEFAULT_NEAR_PLANE_M,
   LAB_REGIME_IDS,
   auditGlslMacroBalance,
+  computeEyeSteepDownExtraShiftM,
   evaluateFirstPersonEyeClearance,
   runLocomotionLabReport,
   serializeLocomotionLabReport,
+  type RealRigChecksSummary,
 } from '../src/pilot/locomotionLab';
 import { createPilot3DModel } from '../src/pilot/pilot3dModel';
 import { PILOT_RIG_METRICS } from '../src/pilot/pilotIkRig';
+import { DEFAULT_PILOT_ANCHORS } from '../src/pilot/secondaryPhysics';
+import {
+  ON_FOOT_FIXED_DT,
+  createOnFootLocomotionAux,
+  stepOnFootLocomotion,
+} from '../src/sim/onFootLocomotion';
+import {
+  createEmptyOnFootControl,
+  createEmptyOnFootState,
+} from '../src/sim/vehicleMode';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -416,7 +428,9 @@ describe('Animation & Locomotion Lab', () => {
             .set(
               DEFAULT_EYE_LOCAL_OFFSET.x,
               DEFAULT_EYE_LOCAL_OFFSET.y - down * 0.014,
-              DEFAULT_EYE_LOCAL_OFFSET.z - down * DEFAULT_EYE_PITCH_FORWARD_SHIFT_M
+              DEFAULT_EYE_LOCAL_OFFSET.z -
+                down * DEFAULT_EYE_PITCH_FORWARD_SHIFT_M -
+                computeEyeSteepDownExtraShiftM(pitchRad)
             )
             .applyQuaternion(spineQuat);
           const expectedEye = headWorld.clone().add(eyeOff);
@@ -517,6 +531,308 @@ describe('Animation & Locomotion Lab', () => {
     } finally {
       model.dispose();
     }
+  });
+
+  it('keeps idle yaw turn uncrossed, resets pins cleanly, passes live sim->rig treadmill, and keeps -82° boot sightline clear', () => {
+    const baseParams = {
+      leanX: 0,
+      leanZ: 0,
+      crouch: 0,
+      armReach: 0,
+      sailSide: 1,
+      windPull: 0,
+      walkPhase: 0,
+      breathRateHz: 0.28,
+      agsmActive: false,
+      boostLevel: 0,
+      airborne: false,
+    };
+    const dt = 1 / 60;
+
+    // 1. Idle yaw turn 0 -> PI + 0.42 (must NOT cross legs even with stale world footContactL/R)
+    const yawRig = createPilot3DModel();
+    try {
+      yawRig.group.position.set(0, 0, 0);
+      yawRig.group.rotation.y = 0;
+      yawRig.setLocomotionContext({
+        surfaceGravity: 9.81,
+        grounded: true,
+        footContactL: { x: -0.11, y: 0, z: 0 },
+        footContactR: { x: 0.11, y: 0, z: 0 },
+        footLockL: 1,
+        footLockR: 1,
+      });
+      for (let i = 0; i < 10; i++) yawRig.update('standing_idle', baseParams, dt, i * dt);
+      yawRig.group.rotation.y = Math.PI + 0.42;
+      for (let i = 10; i < 25; i++) yawRig.update('standing_idle', baseParams, dt, i * dt);
+      yawRig.group.updateMatrixWorld(true);
+      const invQ = yawRig.group.quaternion.clone().invert();
+      const bootLLocal = yawRig.group
+        .getObjectByName('pilot3d_boot_l')!
+        .getWorldPosition(new THREE.Vector3())
+        .sub(yawRig.group.position)
+        .applyQuaternion(invQ);
+      const bootRLocal = yawRig.group
+        .getObjectByName('pilot3d_boot_r')!
+        .getWorldPosition(new THREE.Vector3())
+        .sub(yawRig.group.position)
+        .applyQuaternion(invQ);
+      expect(bootLLocal.x).toBeLessThan(-0.05);
+      expect(bootRLocal.x).toBeGreaterThan(0.05);
+
+      // resetContactPinState clears stale pins cleanly for teleport/deploy
+      yawRig.resetContactPinState();
+      yawRig.group.position.set(25, 0, -40);
+      yawRig.group.rotation.y = 0;
+      yawRig.setLocomotionContext({
+        surfaceGravity: 9.81,
+        grounded: true,
+        footContactL: { x: 24.89, y: 0, z: -40 },
+        footContactR: { x: 25.11, y: 0, z: -40 },
+        footLockL: 1,
+        footLockR: 1,
+      });
+      yawRig.update('standing_idle', baseParams, dt, 1.0);
+      yawRig.group.updateMatrixWorld(true);
+      const postResetL = yawRig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new THREE.Vector3());
+      expect(postResetL.distanceTo(new THREE.Vector3(24.89, PILOT_RIG_METRICS.ankleHeight, -40))).toBeLessThan(0.02);
+    } finally {
+      yawRig.dispose();
+    }
+
+    // 2. Live stepOnFootLocomotion -> Pilot3DModel treadmill (walk, jog, sprint at 120 Hz)
+    const flatSurface = {
+      kind: 'dock' as const,
+      friction: 1.0,
+      dragCoeff: 0,
+      tempC: 18,
+      groundHeight: 0,
+      waterHeight: -5,
+      normal: { x: 0, y: 1, z: 0 },
+    };
+    for (const mode of ['walk', 'jog', 'sprint'] as const) {
+      const ofs = createEmptyOnFootState();
+      ofs.grounded = true;
+      const aux = createOnFootLocomotionAux();
+      const rig = createPilot3DModel();
+      const ctrl = createEmptyOnFootControl();
+      ctrl.forward = true;
+      ctrl.sprint = mode === 'sprint';
+      if (mode === 'walk') ctrl.moveZ = -0.5;
+      let maxSlide = 0;
+      let maxSkate = 0;
+      let maxGap = 0;
+      let pinL: { x: number; z: number } | null = null;
+      let pinR: { x: number; z: number } | null = null;
+      let prevL: { x: number; z: number } | null = null;
+      let prevR: { x: number; z: number } | null = null;
+      const tmpW = new THREE.Vector3();
+      try {
+        for (let i = 0; i < 600; i++) {
+          stepOnFootLocomotion(ofs, aux, ctrl, flatSurface, 9.81, ON_FOOT_FIXED_DT);
+          rig.group.position.set(ofs.pos.x, ofs.pos.y, ofs.pos.z);
+          rig.group.rotation.y = ofs.yaw;
+          const spd = Math.hypot(ofs.vel.x, ofs.vel.z);
+          rig.setLocomotionContext({
+            surfaceGravity: 9.81,
+            grounded: ofs.grounded,
+            forwardSpeedMps: spd,
+            footContactL: ofs.grounded && ofs.footLockL > 0 ? ofs.footContactL : null,
+            footContactR: ofs.grounded && ofs.footLockR > 0 ? ofs.footContactR : null,
+            footLockL: ofs.grounded ? ofs.footLockL : 0,
+            footLockR: ofs.grounded ? ofs.footLockR : 0,
+            footNormalL: ofs.lastSurfaceNormal,
+            footNormalR: ofs.lastSurfaceNormal,
+          });
+          rig.update(aux.poseKind, { ...baseParams, walkPhase: ofs.walkPhase }, ON_FOOT_FIXED_DT, i * ON_FOOT_FIXED_DT);
+          if (i < 300) continue;
+          rig.group.updateMatrixWorld(true);
+          const wL = rig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(tmpW);
+          if (ofs.footLockL > 0.5) {
+            if (!pinL) pinL = { x: wL.x, z: wL.z };
+            else {
+              maxSlide = Math.max(maxSlide, Math.hypot(wL.x - pinL.x, wL.z - pinL.z));
+              if (prevL) maxSkate = Math.max(maxSkate, Math.hypot(wL.x - prevL.x, wL.z - prevL.z) / ON_FOOT_FIXED_DT);
+            }
+            maxGap = Math.max(maxGap, Math.abs(wL.y - PILOT_RIG_METRICS.ankleHeight));
+            prevL = { x: wL.x, z: wL.z };
+          } else {
+            pinL = null;
+            prevL = null;
+          }
+          const wR = rig.group.getObjectByName('pilot3d_boot_r')!.getWorldPosition(tmpW);
+          if (ofs.footLockR > 0.5) {
+            if (!pinR) pinR = { x: wR.x, z: wR.z };
+            else {
+              maxSlide = Math.max(maxSlide, Math.hypot(wR.x - pinR.x, wR.z - pinR.z));
+              if (prevR) maxSkate = Math.max(maxSkate, Math.hypot(wR.x - prevR.x, wR.z - prevR.z) / ON_FOOT_FIXED_DT);
+            }
+            maxGap = Math.max(maxGap, Math.abs(wR.y - PILOT_RIG_METRICS.ankleHeight));
+            prevR = { x: wR.x, z: wR.z };
+          } else {
+            pinR = null;
+            prevR = null;
+          }
+        }
+      } finally {
+        rig.dispose();
+      }
+      expect(maxSlide, `${mode} maxSlideM`).toBeLessThan(0.015);
+      expect(maxSkate, `${mode} maxSkateMs`).toBeLessThan(0.35);
+      expect(maxGap, `${mode} maxSoleGapM`).toBeLessThanOrEqual(0.04);
+    }
+
+    // 3. Standing -82° downward raycast boot-sightline check (chest/spine must NOT occlude boots; shadows intact)
+    const sightRig = createPilot3DModel();
+    try {
+      sightRig.setFirstPersonMode(true);
+      for (let i = 0; i < 60; i++) sightRig.update('standing_idle', baseParams, dt, i * dt);
+      const eyePos = new THREE.Vector3();
+      sightRig.getFirstPersonEyeWorldPos(eyePos, (-82 * Math.PI) / 180);
+      sightRig.group.updateMatrixWorld(true);
+      expect(sightRig.getDrawableStats().shadowCasters).toBe(8);
+      expect(sightRig.getDrawableStats().visibleShadowCasters).toBe(7);
+
+      const visMeshes: THREE.Object3D[] = [];
+      sightRig.group.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || obj.name === 'pilot3d_head_shadow_proxy') return;
+        let p: THREE.Object3D | null = obj;
+        while (p) {
+          if (!p.visible) return;
+          p = p.parent;
+        }
+        visMeshes.push(obj);
+      });
+      const rc = new THREE.Raycaster();
+      const firstHitName = (target: THREE.Vector3): string => {
+        rc.set(eyePos, target.clone().sub(eyePos).normalize());
+        const hits = rc.intersectObjects(visMeshes, false);
+        if (hits.length === 0) return 'NONE';
+        let cur: THREE.Object3D | null = hits[0].object;
+        while (cur && !cur.name.startsWith('pilot3d_')) cur = cur.parent;
+        return cur?.name || 'unnamed';
+      };
+      const bootLTarget = sightRig.group
+        .getObjectByName('pilot3d_boot_l')!
+        .getWorldPosition(new THREE.Vector3())
+        .add(new THREE.Vector3(0, -0.05, -0.14));
+      const bootRTarget = sightRig.group
+        .getObjectByName('pilot3d_boot_r')!
+        .getWorldPosition(new THREE.Vector3())
+        .add(new THREE.Vector3(0, -0.05, -0.14));
+      expect(firstHitName(bootLTarget)).toBe('pilot3d_boot_l');
+      expect(firstHitName(bootRTarget)).toBe('pilot3d_boot_r');
+
+      // Restoring level pitch restores chest armor visibility
+      sightRig.getFirstPersonEyeWorldPos(eyePos, 0);
+      expect(sightRig.group.getObjectByName('pilot3d_chest_armor')!.visible).toBe(true);
+
+      // 4. 1P headPivot suppresses comBobY (3P stays fixed at 0.478, 1P counter-shifts)
+      let min1P = Infinity;
+      let max1P = -Infinity;
+      for (let i = 0; i < 90; i++) {
+        sightRig.update('sprinting', { ...baseParams, walkPhase: i * 0.14 }, dt, i * dt);
+        if (i < 30) continue;
+        min1P = Math.min(min1P, sightRig.headPivot.position.y);
+        max1P = Math.max(max1P, sightRig.headPivot.position.y);
+      }
+      expect(max1P - min1P).toBeGreaterThan(0.01);
+
+      // 5. All 4 tools wire ikAimTarget/ikAimWeight and independent index curl
+      for (const tool of ['scanner', 'rangefinder', 'grapple', 'repair'] as const) {
+        sightRig.setLocomotionContext({
+          activeTool: tool,
+          scanPulse: 0.4,
+          grappleLatched: tool === 'grapple',
+          repairProgress: tool === 'repair' ? 0.5 : 0,
+          ikAimTarget: { x: 0.25, y: 1.45, z: -2.5 },
+          ikAimWeight: 0.9,
+        });
+        for (let i = 0; i < 15; i++) sightRig.update('standing_idle', baseParams, dt, 2 + i * dt);
+        const handR = sightRig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new THREE.Vector3());
+        expect(handR.z, `${tool} aims forward`).toBeLessThan(-0.2);
+        const idxR = sightRig.group.getObjectByName('pilot3d_index_r')!;
+        const finR = sightRig.group.getObjectByName('pilot3d_fingers_r')!;
+        expect(Math.abs(idxR.rotation.x - finR.rotation.x), `${tool} index curl`).toBeGreaterThan(0.1);
+      }
+    } finally {
+      sightRig.dispose();
+    }
+
+    // 6. Slope ankle alignment across yaws {0, +90°, 180°, -90°}
+    const slopeRad = (20 * Math.PI) / 180;
+    const slopeWorldN = { x: 0, y: Math.cos(slopeRad), z: Math.sin(slopeRad) };
+    const slopeVec = new THREE.Vector3(slopeWorldN.x, slopeWorldN.y, slopeWorldN.z);
+    for (const yaw of [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5]) {
+      const sRig = createPilot3DModel();
+      try {
+        sRig.group.position.set(0, 0, 0);
+        sRig.group.rotation.y = yaw;
+        sRig.setLocomotionContext({
+          surfaceGravity: 9.81,
+          grounded: true,
+          slopeDeg: 20,
+          footContactL: { x: -0.11, y: 0, z: 0 },
+          footContactR: { x: 0.11, y: 0, z: 0 },
+          footLockL: 1,
+          footLockR: 1,
+          footNormalL: slopeWorldN,
+          footNormalR: slopeWorldN,
+        });
+        for (let i = 0; i < 30; i++) sRig.update('standing_idle', baseParams, dt, i * dt);
+        const bootUp = new THREE.Vector3(0, 1, 0).applyQuaternion(
+          sRig.group.getObjectByName('pilot3d_boot_l')!.getWorldQuaternion(new THREE.Quaternion())
+        );
+        const errDeg = (Math.acos(Math.max(-1, Math.min(1, bootUp.dot(slopeVec)))) * 180) / Math.PI;
+        expect(errDeg, `slope yaw ${yaw}`).toBeLessThanOrEqual(3.0);
+      } finally {
+        sRig.dispose();
+      }
+    }
+
+    // 7. Scarf anchor clears backpack (z >= 0.265)
+    expect(DEFAULT_PILOT_ANCHORS.scarfTether.z).toBeGreaterThanOrEqual(0.265);
+
+    // 8. runLocomotionLabReport counts realRigChecks failures in score/failedChecks
+    const failingRealRig: RealRigChecksSummary = {
+      passed: false,
+      totalDrawables: 36,
+      maxBoneLengthErrorM: 0,
+      handRegrabErrorM: 0,
+      hoseHiddenIn1P: true,
+      secondaryHiddenIn1P: true,
+      headShadowProxyCastShadow: true,
+      minEyeClearanceM: 0.2,
+      shaderMacrosValid: true,
+      independentIndexPivots: true,
+      liveTreadmillPassed: false,
+      liveWalkMaxSlideM: 0.3,
+      liveWalkMaxSkateMs: 3.0,
+      liveWalkMaxSoleGapM: 0.25,
+      liveJogMaxSlideM: 0,
+      liveJogMaxSkateMs: 0,
+      liveJogMaxSoleGapM: 0,
+      liveSprintMaxSlideM: 0,
+      liveSprintMaxSkateMs: 0,
+      liveSprintMaxSoleGapM: 0,
+      idleYawTurnPassed: true,
+      idleYawBootLLocalX: -0.138,
+      idleYawBootRLocalX: 0.138,
+      bootSightlinePassed: false,
+      bootSightlineHits: {
+        bootL: 'pilot3d_spine',
+        bootR: 'pilot3d_chest_armor',
+        bootLBlockedByTorso: true,
+        bootRBlockedByTorso: true,
+      },
+      slopeYawAlignedPassed: true,
+      slopeYawMaxErrDeg: 2.35,
+    };
+    const scored = runLocomotionLabReport({ regimes: ['walk'], realRigChecks: failingRealRig });
+    expect(scored.passed).toBe(false);
+    expect(scored.summary.failedChecks).toBe(2);
+    expect(scored.score).toBeLessThan(100);
+    expect(scored.failures.map((f) => f.check)).toEqual(['liveTreadmill', 'bootSightline']);
   });
 
   it('keeps locomotionLab.ts pure TypeScript (zero Three.js, DOM, Math.random, or Date.now)', () => {

@@ -172,6 +172,8 @@ export interface ParkourState {
   // Active wall-run / climb / ledge / vault / vine state
   wallNormalX: number;
   wallNormalZ: number;
+  wallFaceX: number;
+  wallFaceZ: number;
   wallDirX: number;
   wallDirZ: number;
   wallRunMaxDuration: number;
@@ -350,6 +352,8 @@ export function createParkourState(x = 0, y = 0, z = 0, yawRad = 0): ParkourStat
     lastUpHeld: false,
     wallNormalX: 0,
     wallNormalZ: 0,
+    wallFaceX: 0,
+    wallFaceZ: 0,
     wallDirX: 0,
     wallDirZ: 0,
     wallRunMaxDuration: WALL_RUN_BASE_DURATION_SEC,
@@ -1049,6 +1053,34 @@ function finalizeOutput(
     out.handTargetRZ = lipZ + rz * 0.24;
     out.contactLockL = lock;
     out.contactLockR = lock;
+  } else if (state.mode === 'wall_run' && state.wallSideSign !== 0) {
+    const nx = state.wallNormalX;
+    const nz = state.wallNormalZ;
+    // Project capsule onto wall plane through wallFaceX/Z, lead slightly along run dir,
+    // and offset 1.5cm outward from wall face (strictly <= 2.5cm off wall face).
+    const distFromFace = (state.x - state.wallFaceX) * nx + (state.z - state.wallFaceZ) * nz;
+    const wallHandX = state.x - nx * distFromFace + state.wallDirX * 0.26 + nx * 0.015;
+    const wallHandY = state.y + 1.24;
+    const wallHandZ = state.z - nz * distFromFace + state.wallDirZ * 0.26 + nz * 0.015;
+    if (state.wallSideSign < 0) {
+      out.handTargetLX = wallHandX;
+      out.handTargetLY = wallHandY;
+      out.handTargetLZ = wallHandZ;
+      out.handTargetRX = state.x;
+      out.handTargetRY = state.y + 1.1;
+      out.handTargetRZ = state.z;
+      out.contactLockL = 1;
+      out.contactLockR = 0;
+    } else {
+      out.handTargetLX = state.x;
+      out.handTargetLY = state.y + 1.1;
+      out.handTargetLZ = state.z;
+      out.handTargetRX = wallHandX;
+      out.handTargetRY = wallHandY;
+      out.handTargetRZ = wallHandZ;
+      out.contactLockL = 0;
+      out.contactLockR = 1;
+    }
   } else if (state.mode === 'wall_climb') {
     const wallX = state.x - state.wallNormalX * (CAPSULE_RADIUS + 0.02);
     const wallZ = state.z - state.wallNormalZ * (CAPSULE_RADIUS + 0.02);
@@ -1578,6 +1610,8 @@ export function stepParkour(
       state.z += state.vz * safeDt;
 
       // Keep hugged smoothly against wall face
+      state.wallFaceX = _faceScratch.faceX;
+      state.wallFaceZ = _faceScratch.faceZ;
       const desiredDist = CAPSULE_RADIUS + 0.03;
       const err = _faceScratch.dist - desiredDist;
       if (Math.abs(err) < 0.35) {
@@ -2024,7 +2058,8 @@ export function stepParkour(
       const relTop = p.deckY - state.y;
       const approachDot = -((state.vx * _faceScratch.nx + state.vz * _faceScratch.nz) / entrySpeed);
       if (relTop >= 0.35 && relTop <= 1.68 && approachDot > 0.45) {
-        const isKong = entrySpeed >= 7.2 || p.depth >= 1.1;
+        // Narrow vault rails always use single-hand speed_vault; wide/deep vault blocks use two-hand kong_vault.
+        const isKong = p.kind === 'vault_block' || (p.kind !== 'vault_rail' && p.depth >= 1.1);
         const retention = isKong ? KONG_VAULT_RETENTION : SPEED_VAULT_RETENTION;
         const exitSpeed = entrySpeed * retention;
         const dirX = state.vx / entrySpeed;
@@ -2163,6 +2198,8 @@ export function stepParkour(
         state.activePieceKind = p.kind;
         state.wallNormalX = nx;
         state.wallNormalZ = nz;
+        state.wallFaceX = _faceScratch.faceX;
+        state.wallFaceZ = _faceScratch.faceZ;
         state.wallDirX = wDirX;
         state.wallDirZ = wDirZ;
         state.wallSideSign = sideDot >= 0 ? 1 : -1;

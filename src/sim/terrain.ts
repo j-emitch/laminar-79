@@ -602,6 +602,8 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
     { cx: -171, cz: -680, targetY: 188, padR: 34, skirtR: 105, outerOnly: false },
     // aurelia_solar_outer_w (wide crown covering r=70m heliostat ring across inner/outer shelf seam)
     { cx: -1420, cz: -680, targetY: 189, padR: 76, skirtR: 155, outerOnly: false },
+    // aurelia_glacier_chime & secret parkour approach corridor (x=-740..-713.5, z=-1020)
+    { cx: -726, cz: -1020, targetY: 140.2, padR: 40, skirtR: 84, outerOnly: false },
   ],
   calypso_canyon: [],
   saturnia_spires: [],
@@ -610,6 +612,8 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
     { cx: 1680, cz: -820, targetY: 56, padR: 76, skirtR: 155, outerOnly: false },
     // sahara_observatory_outer_sw
     { cx: -1460, cz: 960, targetY: 76, padR: 36, skirtR: 115, outerOnly: false },
+    // sahara_singing_cistern (inner_mid secret)
+    { cx: -690, cz: -940, targetY: 76.9, padR: 28, skirtR: 64, outerOnly: false },
   ],
   orrery_lab: [
     // gaia_solar_array_east (skirtR=82 keeps gaia_playa_pad nearest corner at r=82.46m untouched)
@@ -618,16 +622,22 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
     { cx: 1740, cz: -640, targetY: 99, padR: 36, skirtR: 115, outerOnly: false },
     // gaia_solar_outer_se
     { cx: 2480, cz: -320, targetY: 36, padR: 76, skirtR: 155, outerOnly: true },
+    // gaia_meridian_cairn (inner_mid secret)
+    { cx: -920, cz: -1160, targetY: 189.0, padR: 34, skirtR: 76, outerOnly: false },
   ],
   obsidian_caldera: [
     // vulcan_outer_solar_e
     { cx: 1560, cz: -940, targetY: 171, padR: 76, skirtR: 155, outerOnly: false },
     // vulcan_outer_obs_sw
     { cx: -2720, cz: 1980, targetY: 76, padR: 36, skirtR: 115, outerOnly: true },
+    // vulcan_basalt_organ (inner_mid secret)
+    { cx: 840, cz: -720, targetY: 214.6, padR: 30, skirtR: 70, outerOnly: false },
   ],
   aurora_fjord: [
     // borealis_solar_outer_s
     { cx: -1180, cz: 1320, targetY: 153, padR: 76, skirtR: 155, outerOnly: false },
+    // borealis_frost_orrery & secret approach corridor (x=720..744, z=-610)
+    { cx: 732, cz: -610, targetY: 227.0, padR: 38, skirtR: 78, outerOnly: false },
   ],
   orion_ridge: [
     // orion_solar_w (widened so all r=70m outer heliostat rings sit level with receiver; 42m clear of orion_wf_1)
@@ -640,6 +650,8 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
     { cx: -1640, cz: 1680, targetY: 67, padR: 76, skirtR: 155, outerOnly: false },
     // orion_observatory_outer_s
     { cx: 1820, cz: 2420, targetY: 120, padR: 36, skirtR: 115, outerOnly: true },
+    // orion_perigee_prism & secret approach corridor (x=780..794, z=-960..-946)
+    { cx: 787, cz: -953, targetY: 175.2, padR: 38, skirtR: 80, outerOnly: false },
   ],
 };
 

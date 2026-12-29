@@ -193,6 +193,7 @@ export interface AeroVisualsUpdateOpts {
   reentryHeatFactor?: number;
   worldVolcanicFactor?: number;
   worldAuroraFactor?: number;
+  boostActive?: boolean;
 }
 
 const MACH_CONE_VERT = /* glsl */ `
@@ -398,6 +399,7 @@ export class AeroVisualsSystem {
   private readonly streakPhases = new Float32Array(KINETIC_STREAK_COUNT);
   private readonly streakSpeeds = new Float32Array(KINETIC_STREAK_COUNT);
   private streakIntensitySmooth = 0;
+  private warpIntensitySmooth = 0;
 
   private readonly machConeGeo: THREE.CylinderGeometry;
   private readonly machConeMat: THREE.ShaderMaterial;
@@ -695,6 +697,7 @@ export class AeroVisualsSystem {
     this.wakeMesh.instanceMatrix.needsUpdate = true;
     this.wakeMesh.visible = false;
     this.streakIntensitySmooth = 0;
+    this.warpIntensitySmooth = 0;
     this.kineticStreaksGroup.visible = false;
     this.machIntensitySmooth = 0;
     this.machConeGroup.visible = false;
@@ -828,6 +831,32 @@ export class AeroVisualsSystem {
     const rawAurora = opts?.worldAuroraFactor ?? player.aero.worldAuroraFactor ?? 0;
     const auroraGlow = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
     const airGate = smoothstep(0.005, 0.06, player.flowSample?.density ?? 1.225);
+    const isSoloExpedition = Boolean(player.flight?.expedition && !player.flight?.chorus);
+    const karmanAltRaw = player.flight?.karmanAltitudeM;
+    const karmanAlt =
+      typeof karmanAltRaw === 'number' && Number.isFinite(karmanAltRaw) && karmanAltRaw > 200
+        ? karmanAltRaw
+        : 1200;
+    const rawKarmanFrac = player.aero.karmanFraction;
+    const karmanFrac =
+      typeof rawKarmanFrac === 'number' && Number.isFinite(rawKarmanFrac)
+        ? rawKarmanFrac
+        : pPos.y / karmanAlt;
+    const boostActive = Boolean(opts?.boostActive ?? player.aero.boostActive);
+    const boostLevel = Number.isFinite(player.aero.boostLevel)
+      ? clamp(player.aero.boostLevel ?? 0, 0, 1)
+      : boostActive
+        ? 1
+        : 0;
+    const supercruiseActive = isSoloExpedition && boostActive && karmanFrac >= 0.85;
+    const warpGate = supercruiseActive
+      ? clamp(0.45 + 0.55 * smoothstep(0.85, 1.0, karmanFrac), 0, 1) *
+        clamp(0.65 + 0.35 * boostLevel, 0, 1)
+      : 0;
+    this.warpIntensitySmooth += (warpGate - this.warpIntensitySmooth) * Math.min(1, safeDt * 6.0);
+    if (this.warpIntensitySmooth < 0.005 && warpGate === 0) this.warpIntensitySmooth = 0;
+    const warpBlend = this.warpIntensitySmooth;
+
     const chainRank = Number.isFinite(player.aero.flowChainRank) ? Math.max(0, player.aero.flowChainRank ?? 0) : 0;
     const speedFrac = clamp(smoothstep(72, 165, player.aero.airspeed) + smoothstep(0.62, 1.05, mach) * 0.25, 0, 1);
     const whipPulse = clamp(player.aero.whipCarvePulse ?? 0, 0, 1);
@@ -838,7 +867,8 @@ export class AeroVisualsSystem {
         chainNorm * 0.35 +
         this.perfectStreakFlash * 0.42) *
         airGate +
-        reentryGlow * 0.45,
+        reentryGlow * 0.45 +
+        warpGate * 0.92,
       0,
       1
     );
@@ -847,9 +877,14 @@ export class AeroVisualsSystem {
       this.kineticStreaksGroup.visible = true;
       const posArr = this.streakPosArr;
       const colArr = this.streakColArr;
-      const travelRate = 1.4 + speedFrac * 2.6 + whipPulse * 1.8 + this.perfectStreakFlash * 1.3;
+      const travelRate =
+        1.4 +
+        speedFrac * 2.6 +
+        whipPulse * 1.8 +
+        this.perfectStreakFlash * 1.3 +
+        (warpBlend > 0 ? warpBlend * 4.8 : 0);
       // Dynamic color grammar:
-      // cool laminar cyan -> emerald (chronos_dart shock compression) -> gilded gold (chain >= 4 or PERFECT) -> incandescent orange-white (reentry > 0.25)
+      // cool laminar cyan -> emerald (chronos_dart shock compression) -> gilded gold (chain >= 4 or PERFECT) -> incandescent orange-white (reentry > 0.25) -> star-white/cyan-indigo (solo orbital Boost Supercruise)
       let cr = 0.24;
       let cg = 0.92;
       let cb = 1.0;
@@ -875,38 +910,64 @@ export class AeroVisualsSystem {
         cg = 0.84 + goldLift * 0.12;
         cb = 0.36 + goldLift * 0.36;
       }
+      if (warpBlend > 0) {
+        cr = cr + (0.80 - cr) * warpBlend;
+        cg = cg + (0.94 - cg) * warpBlend;
+        cb = cb + (1.0 - cb) * warpBlend;
+      }
       if (reentryGlow > 0.25) {
         const whiteHot = smoothstep(0.25, 0.92, reentryGlow);
         cr = 1.0;
         cg = 0.54 + (0.94 - 0.54) * whiteHot;
         cb = 0.18 + (0.82 - 0.18) * whiteHot;
       }
-      const lenBase = 2.6 + speedFrac * 4.4 + whipPulse * 3.2 + this.perfectStreakFlash * 2.2;
+      const lenBase =
+        2.6 +
+        speedFrac * 4.4 +
+        whipPulse * 3.2 +
+        this.perfectStreakFlash * 2.2 +
+        (warpBlend > 0 ? warpBlend * 9.5 : 0);
       for (let i = 0; i < KINETIC_STREAK_COUNT; i++) {
         let ph = this.streakPhases[i] + safeDt * travelRate * this.streakSpeeds[i];
         if (ph > 1) ph -= Math.floor(ph);
         this.streakPhases[i] = ph;
         const ang = this.streakAngles[i];
-        const rad = this.streakRadii[i] * (1.0 - whipPulse * 0.14 - this.perfectStreakFlash * 0.08);
+        const radialExpand = warpBlend > 0 ? 1.0 + warpBlend * (0.35 + ph * 1.15) : 1.0;
+        const rad =
+          this.streakRadii[i] *
+          (1.0 - whipPulse * 0.14 - this.perfectStreakFlash * 0.08) *
+          radialExpand;
         const sx = Math.cos(ang) * rad;
         const sy = Math.sin(ang) * rad * 0.68;
-        const zHead = -18 + ph * 26;
+        const zHead = warpBlend > 0 ? -18 - warpBlend * 14 + ph * (26 + warpBlend * 22) : -18 + ph * 26;
+        const tailExpand = warpBlend > 0 ? 1.04 + warpBlend * (0.28 + ph * 0.42) : 1.04;
         const sLen = lenBase * (0.65 + 0.55 * (i % 3 === 0 ? 1 : 0.45));
         const base = i * 6;
         posArr[base] = sx;
         posArr[base + 1] = sy;
         posArr[base + 2] = zHead;
-        posArr[base + 3] = sx * 1.04;
-        posArr[base + 4] = sy * 1.04;
+        posArr[base + 3] = sx * tailExpand;
+        posArr[base + 4] = sy * tailExpand;
         posArr[base + 5] = zHead + sLen;
 
-        const env = Math.sin(ph * Math.PI) * this.streakIntensitySmooth * 0.58;
-        colArr[base] = cr * env;
-        colArr[base + 1] = cg * env;
-        colArr[base + 2] = cb * env;
-        colArr[base + 3] = cr * env * 0.08;
-        colArr[base + 4] = cg * env * 0.08;
-        colArr[base + 5] = cb * env * 0.08;
+        const env =
+          Math.sin(ph * Math.PI) *
+          this.streakIntensitySmooth *
+          (warpBlend > 0 ? 0.58 + warpBlend * 0.34 : 0.58);
+        let scr = cr;
+        let scg = cg;
+        let scb = cb;
+        if (warpBlend > 0 && reentryGlow <= 0.25 && (i & 3) === 0) {
+          scr = cr + (1.0 - cr) * warpBlend * 0.85;
+          scg = cg + (0.92 - cg) * warpBlend * 0.35;
+          scb = cb + (0.82 - cb) * warpBlend * 0.85;
+        }
+        colArr[base] = scr * env;
+        colArr[base + 1] = scg * env;
+        colArr[base + 2] = scb * env;
+        colArr[base + 3] = scr * env * 0.08;
+        colArr[base + 4] = scg * env * 0.08;
+        colArr[base + 5] = scb * env * 0.08;
       }
       (this.streakGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
       (this.streakGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;

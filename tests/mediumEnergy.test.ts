@@ -78,12 +78,20 @@ describe.each(stock)('%s mechanical work and seat exposure', tier => {
     player.controls.throttle = player.controls.throttleLever = throttle;
     for (let i = 0; i < 18; i++) {
       const before = { ...player.vel };
-      step({ yawRight: true, signature: true });
+      step({ yawRight: true, signature: throttle > 0 });
       const b = audit(player, before);
       expect(b.aerodynamics).toBeCloseTo(0, 10);
       expect(b.wind).toBeCloseTo(0, 10);
       if (throttle === 0) expect(b.thrust).toBeCloseTo(0, 10);
       else expect(b.thrust).toBeGreaterThan(0);
+    }
+    if (throttle === 0) {
+      const before = { ...player.vel };
+      step({ yawRight: true, signature: true });
+      const b = audit(player, before);
+      expect(b.aerodynamics).toBeCloseTo(0, 10);
+      expect(b.wind).toBeCloseTo(0, 10);
+      expect(b.thrust).toBeGreaterThan(0);
     }
   });
 

@@ -471,12 +471,20 @@ describe('parkourCoursesB (worlds 5–8)', () => {
       const biome = biomeByWorld[secret.worldId]!;
       const terrain = new TerrainField(getTerrainPreset(biome));
       const pieces = getSecretApproachPieces(secret.worldId, terrain);
-      expect(pieces.length, `${secret.id} piece count`).toBeGreaterThanOrEqual(2);
+      expect(pieces.length, `${secret.id} piece count`).toBeGreaterThanOrEqual(3);
 
       const within35 = pieces.filter(
         (p) => Math.hypot(p.x - secret.pos.x, p.z - secret.pos.z) <= 35,
       );
-      expect(within35.length, `${secret.id} within 35m`).toBeGreaterThanOrEqual(2);
+      expect(within35.length, `${secret.id} within 35m`).toBeGreaterThanOrEqual(3);
+
+      if (secret.worldId === 'borealis_fjord') {
+        const bf = getParkourCourseB('borealis_fjord')!;
+        const berg4 = bf.pieces.find((p) => p.id === 'bf_berg_4')!;
+        const climb = bf.pieces.find((p) => p.id === 'bf_ice_climb_wall')!;
+        expect(climb, 'bf_ice_climb_wall exists').toBeDefined();
+        expect(climb.deckY - berg4.deckY).toBeLessThanOrEqual(3.6);
+      }
 
       const courseB = getParkourCourseB(secret.worldId);
       const mainIds = new Set(courseB ? courseB.pieces.map((p) => p.id) : []);

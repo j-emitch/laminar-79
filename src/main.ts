@@ -26,7 +26,7 @@ import {
   type PlayerDossier,
 } from './ai/dossier';
 import { trimReach } from './cockpit/trimReach';
-import { jetControls, jetValve, leverTravel, sampleFlapLatch } from './cockpit/jetValve';
+import { CHORUS_RCS_ALTITUDE_M, SOLO_RCS_KARMAN_FRAC, jetControls, jetValve, leverTravel, sampleFlapLatch } from './cockpit/jetValve';
 import { CORE_HALF_SIZE, gyroPosition, PILLAR } from './cockpit/stardust';
 import { JevCortexClient } from './ai/jevClient';
 import { computeAiVirtualKeys } from './ai/maneuvers';
@@ -153,6 +153,8 @@ import {
   type VehicleMode,
   type WindsurfState,
 } from './sim/vehicleMode';
+import type { ResolvedParkourPiece } from './sim/surface/parkourTypes';
+import { getRequiredToolHint } from './sim/worldInteractions';
 import { createHoverboardState } from './speeders/hoverboardDynamics';
 import { createWindsurfState } from './speeders/windsurfDynamics';
 import { sampleSurfaceMaterial } from './surface/surfacePhysics';
@@ -178,12 +180,28 @@ type ExtendedSimEngine = FluidSimEngine & {
   climate?: ClimateField;
 };
 
+/** Optional bridge while sibling R4-B promotes `engine.findSupportingParkourPieceAt` to public. */
+type ParkourSupportSim = {
+  findSupportingParkourPieceAt?: (
+    x: number,
+    y: number,
+    z: number,
+    maxAboveM?: number
+  ) => ResolvedParkourPiece | null;
+};
+
+type SpeederSceneExt = SpeederScene & {
+  getFirstPersonEyeWorldPos?: (out: THREE.Vector3, pitchRad: number) => THREE.Vector3 | null;
+};
+
 type ExtendedWorldRenderer = WorldRenderer & {
   setGlanceYaw?: (rad: number) => void;
   setHeadLook?: (yawRad: number, pitchRad: number) => void;
   setRadioRxActive?: (active: boolean) => void;
   getOnFoot1PEyeWorldPos?: (out: THREE.Vector3, pitchRad: number) => THREE.Vector3 | null;
   resetVisorEnvSmoothers?: () => void;
+  resetOnFootContactPins?: () => void;
+  setQualityTier?: (tier: QualityTier) => void;
   setLandingSceneryVisible?: (visible: boolean) => void;
   setRenderPausedFlag?: (paused: boolean) => void;
 };
@@ -317,6 +335,7 @@ interface LaminarTelemetrySnapshot {
   readonly chainRank?: number;
   readonly discoveredSecretsCount?: number;
   readonly vhfBlackoutActive?: boolean;
+  readonly walkPhase?: number | null;
   readonly perf: ReturnType<WorldRenderer['getPerfMetrics']>;
 }
 
@@ -596,6 +615,27 @@ class LaminarApp {
   private speederCameraMode: SpeederCameraMode = 'chase';
   private nonAircraftCameraMode: CameraMode = 'first_person';
   private onFootFirstPerson = true;
+  private comfortRoll = true;
+  private speederLookYaw = 0;
+  private speederLookPitch = 0;
+  private activeSpeederLookPointerId: number | null = null;
+  private lastSpeederLookClientX = 0;
+  private lastSpeederLookClientY = 0;
+  private camBlendActive = false;
+  private camBlendElapsed = 0;
+  private readonly camBlendDuration = 0.25;
+  private camBlendStartFov = 75;
+  private camBlendStartRoll = 0;
+  private camBlendHasQuat = false;
+  private readonly camBlendStartPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly camBlendStartLookAt: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly camBlendStartQuat = new THREE.Quaternion();
+  private readonly camBlendPosOut: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly camBlendLookAtOut: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly camBlendQuatOut = new THREE.Quaternion();
+  private readonly camBlendTargetQuatScratch = new THREE.Quaternion();
+  private readonly camBlendMatScratch = new THREE.Matrix4();
+  private readonly speederEyeScratch = new THREE.Vector3();
   private speederTargetYaw = 0;
   private landingShowcaseTime = 0;
   private rafId: number | null = null;
@@ -626,6 +666,9 @@ class LaminarApp {
   private pendingToolSelect: JourneymanToolKind | null = null;
   private pendingToolCycleDelta = 0;
   private pendingToolCancel = false;
+  private prevOnFootInteractPressed = false;
+  private prevHandheldScanPulseActive = false;
+  private cloudBreakoutShock = 0;
   private prevRadioRxActive = false;
   private prevMachBoomCount = 0;
   private prevVhfBlackoutActive = false;
@@ -737,6 +780,7 @@ class LaminarApp {
   private readonly pilotAccelScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly pilotWindScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly pilotToolAnchorScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly pilotIkAimTargetScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly visorTelemetryScratch: LocomotionVisorTelemetry = {
     mode: 'aircraft',
     cameraMode: 'first_person',
@@ -810,6 +854,8 @@ class LaminarApp {
     repairProgress: 0,
     toolAnchorWorldPos: null,
     pilotWorldPos: { x: 0, y: 0, z: 0 },
+    ikAimTarget: null,
+    ikAimWeight: 0,
   };
   private readonly footprintStampScratch: FootprintStampInput = {
     x: 0,
@@ -833,6 +879,27 @@ class LaminarApp {
   private readonly expeditionHorizonScratch: ExpeditionHorizonParams = {};
   private readonly hbPrevPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly wsPrevPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly hbInterpPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly wsInterpPosScratch: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly onFootInputScratch: OnFootControlInputExt = {
+    forward: false,
+    back: false,
+    left: false,
+    right: false,
+    jump: false,
+    crouchOrSlide: false,
+    sprint: false,
+    quickTurn: false,
+    interact: false,
+    scanner: false,
+    grapple: false,
+    cameraToggle: false,
+    lookYawDelta: 0,
+    lookPitchDelta: 0,
+    toolSelect: null,
+    toolCycleDelta: 0,
+    toolCancel: false,
+  };
   private readonly hbRenderScratch: HoverboardState = createHoverboardState();
   private readonly wsRenderScratch: WindsurfState = createWindsurfState();
   private readonly crtRivalsScratch: AircraftState[] = [];
@@ -977,7 +1044,7 @@ class LaminarApp {
 
     this.installReadOnlyTelemetryGetters();
 
-    this.lastSignals = this.sim.step({}, FIXED_DT);
+    this.lastSignals = { ...this.sim.step({}, FIXED_DT) };
     this.loadEncounter(
       this.landingScreen ? region(this.selectedLandingWorldId) : ENCOUNTERS[0],
       true,
@@ -1007,10 +1074,253 @@ class LaminarApp {
   }
 
   private syncLandingSceneryVisibility(onLanding: boolean): void {
-    const visible = !onLanding;
+    const vModeForFrame = this.sim.getVehicleMode();
+    const visible = !onLanding && vModeForFrame === 'aircraft';
     if (this.lastLandingSceneryVisible === visible) return;
     this.lastLandingSceneryVisible = visible;
     (this.renderer as ExtendedWorldRenderer).setLandingSceneryVisible?.(visible);
+  }
+
+  private sampleParkourDeckSupport(
+    x: number,
+    yHint: number,
+    z: number,
+    maxAboveM = 2.5
+  ): number | null {
+    const supportSim = this.sim as unknown as ParkourSupportSim;
+    const hit = supportSim.findSupportingParkourPieceAt?.(x, yHint, z, maxAboveM);
+    if (hit) {
+      if (hit.extraObbs.length > 0) {
+        let bestTop = hit.deckY;
+        let bestDy = Infinity;
+        for (let i = 0; i < hit.extraObbs.length; i++) {
+          const obb = hit.extraObbs[i];
+          const relX = x - obb.cx;
+          const relZ = z - obb.cz;
+          const lx = relX * obb.rx + relZ * obb.rz;
+          const lz = relX * obb.fx + relZ * obb.fz;
+          if (Math.abs(lx) <= obb.hx + 0.34 && Math.abs(lz) <= obb.hz + 0.34) {
+            const topY = obb.cy + obb.hy;
+            const dy = Math.abs(yHint - topY);
+            if (dy < bestDy) {
+              bestDy = dy;
+              bestTop = topY;
+            }
+          }
+        }
+        return bestTop;
+      }
+      return hit.obb.cy + hit.obb.hy;
+    }
+
+    // Fallback query over active parkour course pieces when public helper is unavailable.
+    const pieces = this.sim.getParkourCourse()?.pieces;
+    if (!pieces || pieces.length === 0) return null;
+    let bestTop: number | null = null;
+    let bestDelta = maxAboveM;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard') {
+        continue;
+      }
+      if (p.extraObbs.length > 0) {
+        for (let j = 0; j < p.extraObbs.length; j++) {
+          const obb = p.extraObbs[j];
+          const relX = x - obb.cx;
+          const relZ = z - obb.cz;
+          const lx = relX * obb.rx + relZ * obb.rz;
+          const lz = relX * obb.fx + relZ * obb.fz;
+          if (Math.abs(lx) <= obb.hx + 0.34 && Math.abs(lz) <= obb.hz + 0.34) {
+            const topY = obb.cy + obb.hy;
+            const dy = Math.abs(yHint - topY);
+            if (dy <= bestDelta) {
+              bestDelta = dy;
+              bestTop = topY;
+            }
+          }
+        }
+      } else {
+        const obb = p.obb;
+        const relX = x - obb.cx;
+        const relZ = z - obb.cz;
+        const lx = relX * obb.rx + relZ * obb.rz;
+        const lz = relX * obb.fx + relZ * obb.fz;
+        if (Math.abs(lx) <= obb.hx + 0.34 && Math.abs(lz) <= obb.hz + 0.34) {
+          const topY = obb.cy + obb.hy;
+          const dy = Math.abs(yHint - topY);
+          if (dy <= bestDelta) {
+            bestDelta = dy;
+            bestTop = topY;
+          }
+        }
+      }
+    }
+    return bestTop;
+  }
+
+  private sampleCraftParkingSurface(
+    x: number,
+    yHint: number,
+    z: number,
+    outSample: SurfaceMaterialSample,
+    maxAboveM = 2.5
+  ): { y: number; onWater: boolean; onDeck: boolean } {
+    sampleSurfaceMaterial(
+      this.sim.terrain.config.biome,
+      this.sim.terrain,
+      this.sim.climate.config,
+      this.sim.getLandingDocks(),
+      x,
+      z,
+      this.sim.simTime,
+      outSample
+    );
+    const deckTopY = this.sampleParkourDeckSupport(x, yHint, z, maxAboveM);
+    if (deckTopY !== null && deckTopY >= outSample.effectiveSurfaceY - 0.25) {
+      return { y: deckTopY, onWater: false, onDeck: true };
+    }
+    return {
+      y: outSample.effectiveSurfaceY,
+      onWater: outSample.isOverWater && outSample.kind !== 'dock',
+      onDeck: false,
+    };
+  }
+
+  private pushOut1PCameraFromParkourWalls(pos: Vec3): void {
+    const pieces = this.sim.getParkourCourse()?.pieces;
+    if (!pieces || pieces.length === 0) return;
+    const minClear = 0.24; // >= 0.22m clearance against steep -82° lookdown and walls
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard') {
+        continue;
+      }
+      const obbCount = p.extraObbs.length > 0 ? p.extraObbs.length : 1;
+      for (let j = 0; j < obbCount; j++) {
+        const obb = p.extraObbs.length > 0 ? p.extraObbs[j] : p.obb;
+        const minY = obb.cy - obb.hy - 0.12;
+        const maxY = obb.cy + obb.hy + 0.12;
+        if (pos.y < minY || pos.y > maxY) continue;
+        const relX = pos.x - obb.cx;
+        const relZ = pos.z - obb.cz;
+        const lx = relX * obb.rx + relZ * obb.rz;
+        const lz = relX * obb.fx + relZ * obb.fz;
+        const penX = obb.hx + minClear - Math.abs(lx);
+        const penZ = obb.hz + minClear - Math.abs(lz);
+        if (penX <= 0 || penZ <= 0) continue;
+        const topY = obb.cy + obb.hy;
+        if (pos.y >= topY - 0.25 && topY + minClear - pos.y < Math.min(penX, penZ)) {
+          pos.y = topY + minClear;
+        } else if (penX <= penZ) {
+          const signX = lx >= 0 ? 1 : -1;
+          pos.x += obb.rx * signX * penX;
+          pos.z += obb.rz * signX * penX;
+        } else {
+          const signZ = lz >= 0 ? 1 : -1;
+          pos.x += obb.fx * signZ * penZ;
+          pos.z += obb.fz * signZ * penZ;
+        }
+      }
+    }
+  }
+
+  private beginCameraModeBlend(startRoll = 0): void {
+    const cam = this.renderer.camera;
+    cam.updateMatrixWorld(true);
+    cam.getWorldPosition(this.transStartCamPosVec);
+    cam.getWorldQuaternion(this.camBlendStartQuat);
+    this.transStartCamFwdVec.set(0, 0, -1).applyQuaternion(this.camBlendStartQuat);
+    this.camBlendStartPos.x = this.transStartCamPosVec.x;
+    this.camBlendStartPos.y = this.transStartCamPosVec.y;
+    this.camBlendStartPos.z = this.transStartCamPosVec.z;
+    this.camBlendStartLookAt.x = this.camBlendStartPos.x + this.transStartCamFwdVec.x * 10;
+    this.camBlendStartLookAt.y = this.camBlendStartPos.y + this.transStartCamFwdVec.y * 10;
+    this.camBlendStartLookAt.z = this.camBlendStartPos.z + this.transStartCamFwdVec.z * 10;
+    this.camBlendStartFov = Number.isFinite(cam.fov) ? cam.fov : 75;
+    this.camBlendStartRoll = Number.isFinite(startRoll) ? startRoll : 0;
+    this.camBlendHasQuat = true;
+    this.camBlendElapsed = 0;
+    this.camBlendActive = true;
+  }
+
+  private applyCameraBlendAndOverride(
+    targetPos: Vec3,
+    targetLookAt: Vec3,
+    targetFov: number,
+    targetRoll: number,
+    targetQuat: THREE.Quaternion | undefined,
+    nearPlane: number,
+    dt: number
+  ): void {
+    if (!this.camBlendActive) {
+      this.renderer.setExternalCameraOverride(
+        true,
+        targetPos,
+        targetLookAt,
+        targetFov,
+        targetRoll,
+        targetQuat,
+        nearPlane
+      );
+      return;
+    }
+    this.camBlendElapsed += Math.max(0, dt);
+    const t = clamp(this.camBlendElapsed / this.camBlendDuration, 0, 1);
+    const s = t * t * (3 - 2 * t);
+    this.camBlendPosOut.x = this.camBlendStartPos.x + (targetPos.x - this.camBlendStartPos.x) * s;
+    this.camBlendPosOut.y = this.camBlendStartPos.y + (targetPos.y - this.camBlendStartPos.y) * s;
+    this.camBlendPosOut.z = this.camBlendStartPos.z + (targetPos.z - this.camBlendStartPos.z) * s;
+    this.camBlendLookAtOut.x =
+      this.camBlendStartLookAt.x + (targetLookAt.x - this.camBlendStartLookAt.x) * s;
+    this.camBlendLookAtOut.y =
+      this.camBlendStartLookAt.y + (targetLookAt.y - this.camBlendStartLookAt.y) * s;
+    this.camBlendLookAtOut.z =
+      this.camBlendStartLookAt.z + (targetLookAt.z - this.camBlendStartLookAt.z) * s;
+    const blendedFov = this.camBlendStartFov + (targetFov - this.camBlendStartFov) * s;
+    const blendedRoll = this.camBlendStartRoll + (targetRoll - this.camBlendStartRoll) * s;
+    let outQuat: THREE.Quaternion | undefined;
+    if (this.camBlendHasQuat) {
+      if (targetQuat) {
+        this.camBlendTargetQuatScratch.copy(targetQuat);
+      } else {
+        this.speederCamPosVec.set(targetPos.x, targetPos.y, targetPos.z);
+        this.speederCamLookVec.set(targetLookAt.x, targetLookAt.y, targetLookAt.z);
+        this.camBlendMatScratch.lookAt(
+          this.speederCamPosVec,
+          this.speederCamLookVec,
+          this.worldUpVec
+        );
+        this.camBlendTargetQuatScratch.setFromRotationMatrix(this.camBlendMatScratch);
+      }
+      this.camBlendQuatOut.copy(this.camBlendStartQuat).slerp(this.camBlendTargetQuatScratch, s);
+      outQuat = this.camBlendQuatOut;
+    }
+    this.renderer.setExternalCameraOverride(
+      true,
+      this.camBlendPosOut,
+      this.camBlendLookAtOut,
+      blendedFov,
+      blendedRoll,
+      outQuat,
+      nearPlane
+    );
+    if (t >= 1) {
+      this.camBlendActive = false;
+      this.camBlendHasQuat = false;
+    }
+  }
+
+  private toggleComfortRollWithFeedback(): void {
+    this.comfortRoll = !this.comfortRoll;
+    this.sim.setComfortRoll(this.comfortRoll);
+    this.playCockpitFoley('crt');
+    this.transmitRadioBark(
+      this.comfortRoll
+        ? 'PARKOUR ROLL // COMFORT HORIZON LOCK'
+        : 'PARKOUR ROLL // VETERAN 360° FULL ROLL',
+      2.6,
+      false
+    );
   }
 
   private syncCornerMicroStrip(hidden: boolean, speederContrast: boolean): void {
@@ -1107,6 +1417,8 @@ class LaminarApp {
     this.pendingToolCycleDelta = 0;
     this.pendingToolCancel = false;
     this.activeOnFootLookPointerId = null;
+    this.activeSpeederLookPointerId = null;
+    this.prevOnFootInteractPressed = false;
     this.accumulator = 0;
     this.endFreeLookDrag();
   }
@@ -1406,7 +1718,7 @@ class LaminarApp {
       true
     );
 
-    // Pointer Lock relative mouse-look when active in on-foot 1P/3P mode.
+    // Pointer Lock relative mouse-look when active in on-foot 1P/3P or speeder 1P mode.
     document.addEventListener('mousemove', (e: MouseEvent) => {
       if (
         !this.isPointerLockActive() ||
@@ -1414,15 +1726,31 @@ class LaminarApp {
         this.dialog.open ||
         this.atlasOpen ||
         this.kneeboardOpen ||
-        this.landingScreen?.isVisible() ||
-        this.sim.getVehicleMode() !== 'on_foot'
+        this.landingScreen?.isVisible()
       ) {
         return;
       }
+      const vMode = this.sim.getVehicleMode();
       const dx = Number.isFinite(e.movementX) ? clamp(e.movementX, -180, 180) : 0;
       const dy = Number.isFinite(e.movementY) ? clamp(e.movementY, -180, 180) : 0;
-      this.pendingOnFootLookYaw -= dx * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY;
-      this.pendingOnFootLookPitch -= dy * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY;
+      if (vMode === 'on_foot') {
+        this.pendingOnFootLookYaw -= dx * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY;
+        this.pendingOnFootLookPitch -= dy * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY;
+      } else if (
+        (vMode === 'hoverboard' || vMode === 'windsurf') &&
+        this.nonAircraftCameraMode === 'first_person'
+      ) {
+        this.speederLookYaw = clamp(
+          this.speederLookYaw - dx * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY,
+          -LaminarApp.MAX_HEAD_YAW_RAD,
+          LaminarApp.MAX_HEAD_YAW_RAD
+        );
+        this.speederLookPitch = clamp(
+          this.speederLookPitch - dy * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY,
+          -0.66,
+          0.78
+        );
+      }
     });
 
     // Right-click on viewport engages Cohesive Laminar Boost (Apex-ergonomic mouse boost!)
@@ -1448,6 +1776,31 @@ class LaminarApp {
       }
 
       const vMode = this.sim.getVehicleMode();
+      if (
+        (vMode === 'hoverboard' || vMode === 'windsurf') &&
+        this.nonAircraftCameraMode === 'first_person'
+      ) {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        this.activeSpeederLookPointerId = e.pointerId;
+        this.lastSpeederLookClientX = e.clientX;
+        this.lastSpeederLookClientY = e.clientY;
+        if (!this.isPointerLockActive() && !this.kneeboardOpen && e.pointerType === 'mouse') {
+          try {
+            const p = this.renderer.renderer.domElement.requestPointerLock?.() as
+              | Promise<void>
+              | undefined;
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          } catch {
+            // Pointer Lock unsupported or rejected; drag fallback active.
+          }
+        }
+        try {
+          this.viewportEl.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore capture errors on synthetic pointer events
+        }
+        return;
+      }
       if (vMode === 'on_foot') {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         this.activeOnFootLookPointerId = e.pointerId;
@@ -1537,6 +1890,31 @@ class LaminarApp {
       }
 
       const vMode = this.sim.getVehicleMode();
+      if (
+        (vMode === 'hoverboard' || vMode === 'windsurf') &&
+        this.nonAircraftCameraMode === 'first_person'
+      ) {
+        this.clearHoverState();
+        if (this.activeSpeederLookPointerId === e.pointerId && !this.isPointerLockActive()) {
+          const dx = e.clientX - this.lastSpeederLookClientX;
+          const dy = e.clientY - this.lastSpeederLookClientY;
+          this.lastSpeederLookClientX = e.clientX;
+          this.lastSpeederLookClientY = e.clientY;
+          if (Number.isFinite(dx) && Number.isFinite(dy)) {
+            this.speederLookYaw = clamp(
+              this.speederLookYaw - clamp(dx, -180, 180) * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY,
+              -LaminarApp.MAX_HEAD_YAW_RAD,
+              LaminarApp.MAX_HEAD_YAW_RAD
+            );
+            this.speederLookPitch = clamp(
+              this.speederLookPitch - clamp(dy, -180, 180) * LaminarApp.ON_FOOT_MOUSE_SENSITIVITY,
+              -0.66,
+              0.78
+            );
+          }
+        }
+        return;
+      }
       if (vMode === 'on_foot') {
         this.clearHoverState();
         if (this.activeOnFootLookPointerId === e.pointerId && !this.isPointerLockActive()) {
@@ -1622,6 +2000,14 @@ class LaminarApp {
         }
         this.activeOnFootLookPointerId = null;
       }
+      if (this.activeSpeederLookPointerId === e.pointerId) {
+        try {
+          this.viewportEl.releasePointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore release errors
+        }
+        this.activeSpeederLookPointerId = null;
+      }
       if (e.pointerType === 'mouse' && !this.paused) {
         this.flightKeys.enqueue('MouseBoost', false, e.timeStamp);
         if (e.button === 2) return;
@@ -1651,6 +2037,9 @@ class LaminarApp {
       if (this.activeOnFootLookPointerId === e.pointerId) {
         this.activeOnFootLookPointerId = null;
       }
+      if (this.activeSpeederLookPointerId === e.pointerId) {
+        this.activeSpeederLookPointerId = null;
+      }
       this.flightKeys.enqueue('MouseBoost', false, e.timeStamp);
       this.endFreeLookDrag(e.pointerId);
     });
@@ -1658,6 +2047,9 @@ class LaminarApp {
     this.viewportEl.addEventListener('lostpointercapture', (e: PointerEvent) => {
       if (this.activeOnFootLookPointerId === e.pointerId) {
         this.activeOnFootLookPointerId = null;
+      }
+      if (this.activeSpeederLookPointerId === e.pointerId) {
+        this.activeSpeederLookPointerId = null;
       }
       if (this.pointerDragged || !this.pointerDownHotspotId) {
         this.endFreeLookDrag(e.pointerId);
@@ -1993,6 +2385,7 @@ class LaminarApp {
     if (!this.fieldAtlas) return;
     this.fieldAtlas.update({
       activeWorldId: this.sim.getActiveWorldId(),
+      extended: this.sim.terrain.extended,
       discoveredSecrets: this.dossier.atlas?.secrets ?? [],
       spottedPois: this.dossier.atlas?.spottedPois ?? [],
       parkourBestMs: this.dossier.parkourBestMs,
@@ -2244,7 +2637,18 @@ class LaminarApp {
     this.sim.setDiscoveredSecrets(this.dossier.atlas?.secrets ?? []);
     this.prevSecretCount = this.sim.getDiscoveredSecrets().size;
     this.sim.setFirstPersonOnFoot(this.onFootFirstPerson);
+    this.sim.setComfortRoll(this.comfortRoll);
     resetOnFootHeadState(this.onFootHeadState);
+    (this.renderer as ExtendedWorldRenderer).resetOnFootContactPins?.();
+    this.camBlendActive = false;
+    this.camBlendHasQuat = false;
+    this.speederLookYaw = 0;
+    this.speederLookPitch = 0;
+    this.activeSpeederLookPointerId = null;
+    this.prevOnFootInteractPressed = false;
+    this.prevHandheldScanPulseActive = false;
+    this.cloudBreakoutShock = 0;
+    this.audio.setSlideScrape?.(false, 'rock', 0);
     this.prevOnFootStepIdx = 0;
     this.prevOnFootWallStepIdx = 0;
     this.prevOnFootGrounded = true;
@@ -2727,9 +3131,9 @@ class LaminarApp {
       }
     }
     const s = this.surfaceSampleScratch;
-    sampleSurfaceMaterial(biome, terrain, climate, docks, baseX, baseZ, this.sim.simTime, s);
-    const directIsDry = !s.isOverWater || s.kind === 'dock';
-    const directAgl = Math.abs(baseY - s.effectiveSurfaceY);
+    const directSurf = this.sampleCraftParkingSurface(baseX, baseY, baseZ, s);
+    const directIsDry = !directSurf.onWater;
+    const directAgl = Math.abs(baseY - directSurf.y);
 
     const buildSpawnFromPilotPoint = (
       fxPos: number,
@@ -2762,20 +3166,20 @@ class LaminarApp {
       for (let i = 0; i < offsets.length; i++) {
         const cx = fxPos + offsets[i][0];
         const cz = fzPos + offsets[i][1];
-        sampleSurfaceMaterial(biome, terrain, climate, docks, cx, cz, this.sim.simTime, s);
-        if (!s.isOverWater || s.kind === 'dock') {
+        const resolved = this.sampleCraftParkingSurface(cx, footY, cz, s);
+        if (!resolved.onWater) {
           parkX = cx;
           parkZ = cz;
-          parkY = s.effectiveSurfaceY;
+          parkY = resolved.y;
           parkOnWater = false;
           foundDryPark = true;
           break;
         }
       }
       if (!foundDryPark) {
-        sampleSurfaceMaterial(biome, terrain, climate, docks, parkX, parkZ, this.sim.simTime, s);
-        parkY = s.effectiveSurfaceY;
-        parkOnWater = s.isOverWater && s.kind !== 'dock';
+        const resolved = this.sampleCraftParkingSurface(parkX, footY, parkZ, s);
+        parkY = resolved.y;
+        parkOnWater = resolved.onWater;
       }
       return {
         parkX,
@@ -2868,19 +3272,19 @@ class LaminarApp {
     const rz = -Math.sin(yaw);
     const candX = baseX + fx * 6.5 - rx * 1.4;
     const candZ = baseZ + fz * 6.5 - rz * 1.4;
-    sampleSurfaceMaterial(biome, terrain, climate, docks, candX, candZ, this.sim.simTime, s);
-    if (!s.isOverWater || s.kind === 'dock') {
-      const footY = s.effectiveSurfaceY;
-      sampleSurfaceMaterial(biome, terrain, climate, docks, baseX, baseZ, this.sim.simTime, s);
+    const candSurf = this.sampleCraftParkingSurface(candX, baseY, candZ, s);
+    if (!candSurf.onWater) {
+      const footY = candSurf.y;
+      const parkSurf = this.sampleCraftParkingSurface(baseX, baseY, baseZ, s);
       return {
         parkX: baseX,
-        parkY: s.effectiveSurfaceY,
+        parkY: parkSurf.y,
         parkZ: baseZ,
         footX: candX,
         footY,
         footZ: candZ,
         yaw,
-        parkOnWater: s.isOverWater && s.kind !== 'dock',
+        parkOnWater: parkSurf.onWater,
       };
     }
     return buildSpawnFromPilotPoint(baseX, baseZ, yaw);
@@ -2914,7 +3318,11 @@ class LaminarApp {
     ofs.swimming = false;
     ofs.wading = false;
     this.sim.setFirstPersonOnFoot(this.onFootFirstPerson);
+    this.sim.setComfortRoll(this.comfortRoll);
     resetOnFootHeadState(this.onFootHeadState);
+    (this.renderer as ExtendedWorldRenderer).resetOnFootContactPins?.();
+    this.camBlendActive = false;
+    this.camBlendHasQuat = false;
     this.prevOnFootStepIdx = 0;
     this.prevOnFootWallStepIdx = 0;
     this.prevOnFootGrounded = true;
@@ -2944,6 +3352,7 @@ class LaminarApp {
     this.renderer.setCockpitVisible(false);
     this.renderer.setFirstPersonPilot?.(this.onFootFirstPerson);
     this.renderer.setVisorVisible?.(this.onFootFirstPerson);
+    this.syncLandingSceneryVisibility(false);
     this.hud.updateSpeederHud(null);
     this.hud.setSpeederModeActive(false);
     this.audio.setWorldAmbienceActive?.(true);
@@ -3047,28 +3456,41 @@ class LaminarApp {
     this.pendingToolCycleDelta = 0;
     this.pendingToolCancel = false;
 
-    const extInput: OnFootControlInputExt = {
-      forward: this.pressedCodes.has('KeyW') || this.pressedCodes.has('ArrowUp'),
-      back: this.pressedCodes.has('KeyS') || this.pressedCodes.has('ArrowDown'),
-      left: this.pressedCodes.has('KeyA'),
-      right: this.pressedCodes.has('KeyD'),
-      jump: this.pressedCodes.has('Space'),
-      crouchOrSlide:
-        this.pressedCodes.has('KeyC') ||
-        this.pressedCodes.has('ControlLeft') ||
-        this.pressedCodes.has('ControlRight'),
-      sprint: this.pressedCodes.has('ShiftLeft') || this.pressedCodes.has('ShiftRight'),
-      quickTurn: this.pressedCodes.has('KeyQ'),
-      interact: this.pressedCodes.has('KeyE'),
-      scanner: this.pressedCodes.has('KeyR'),
-      grapple: this.pressedCodes.has('KeyF'),
-      cameraToggle: false,
-      lookYawDelta,
-      lookPitchDelta,
-      toolSelect,
-      toolCycleDelta,
-      toolCancel,
-    };
+    const interactPressed = this.pressedCodes.has('KeyE');
+    let effectiveToolSelect = toolSelect;
+    if (interactPressed && !this.prevOnFootInteractPressed) {
+      const nearest = this.sim.getNearestInteractable();
+      if (nearest.found && nearest.canInteract) {
+        const reqTool = nearest.requiredTool ?? nearest.item?.requiresTool ?? 'none';
+        if (reqTool !== 'none' && this.sim.getOnFootState().activeTool !== reqTool) {
+          effectiveToolSelect = reqTool;
+          this.playCockpitFoley('crt');
+        }
+      }
+    }
+    this.prevOnFootInteractPressed = interactPressed;
+
+    const extInput = this.onFootInputScratch;
+    extInput.forward = this.pressedCodes.has('KeyW') || this.pressedCodes.has('ArrowUp');
+    extInput.back = this.pressedCodes.has('KeyS') || this.pressedCodes.has('ArrowDown');
+    extInput.left = this.pressedCodes.has('KeyA');
+    extInput.right = this.pressedCodes.has('KeyD');
+    extInput.jump = this.pressedCodes.has('Space');
+    extInput.crouchOrSlide =
+      this.pressedCodes.has('KeyC') ||
+      this.pressedCodes.has('ControlLeft') ||
+      this.pressedCodes.has('ControlRight');
+    extInput.sprint = this.pressedCodes.has('ShiftLeft') || this.pressedCodes.has('ShiftRight');
+    extInput.quickTurn = this.pressedCodes.has('KeyQ');
+    extInput.interact = interactPressed;
+    extInput.scanner = this.pressedCodes.has('KeyR');
+    extInput.grapple = this.pressedCodes.has('KeyF');
+    extInput.cameraToggle = false;
+    extInput.lookYawDelta = lookYawDelta;
+    extInput.lookPitchDelta = lookPitchDelta;
+    extInput.toolSelect = effectiveToolSelect;
+    extInput.toolCycleDelta = toolCycleDelta;
+    extInput.toolCancel = toolCancel;
     this.sim.setOnFootInput(extInput);
   }
 
@@ -3095,11 +3517,10 @@ class LaminarApp {
     const pz = raw.prevPos ? raw.prevPos.z : this.hbPrevPosScratch.z;
     const pyaw = raw.prevYaw !== undefined ? raw.prevYaw : this.hbPrevYaw;
     if (hasPrev) {
-      dst.pos = {
-        x: px + (raw.pos.x - px) * alpha,
-        y: py + (raw.pos.y - py) * alpha,
-        z: pz + (raw.pos.z - pz) * alpha,
-      };
+      this.hbInterpPosScratch.x = px + (raw.pos.x - px) * alpha;
+      this.hbInterpPosScratch.y = py + (raw.pos.y - py) * alpha;
+      this.hbInterpPosScratch.z = pz + (raw.pos.z - pz) * alpha;
+      dst.pos = this.hbInterpPosScratch;
       dst.yaw = lerpAngleRad(pyaw, raw.yaw, alpha);
     }
     return dst;
@@ -3114,11 +3535,10 @@ class LaminarApp {
     const pz = raw.prevPos ? raw.prevPos.z : this.wsPrevPosScratch.z;
     const pyaw = raw.prevYaw !== undefined ? raw.prevYaw : this.wsPrevYaw;
     if (hasPrev) {
-      dst.pos = {
-        x: px + (raw.pos.x - px) * alpha,
-        y: py + (raw.pos.y - py) * alpha,
-        z: pz + (raw.pos.z - pz) * alpha,
-      };
+      this.wsInterpPosScratch.x = px + (raw.pos.x - px) * alpha;
+      this.wsInterpPosScratch.y = py + (raw.pos.y - py) * alpha;
+      this.wsInterpPosScratch.z = pz + (raw.pos.z - pz) * alpha;
+      dst.pos = this.wsInterpPosScratch;
       dst.headingRad = lerpAngleRad(pyaw, raw.headingRad, alpha);
     }
     return dst;
@@ -3146,9 +3566,67 @@ class LaminarApp {
 
   private handleCraftRecall(): void {
     const mode = this.sim.getVehicleMode();
-    if (mode === 'on_foot' && !this.orchestrator.state.active) {
-      this.beginVehicleTransition('aircraft');
+    if (mode !== 'on_foot' || this.orchestrator.state.active) return;
+    const ofs = this.sim.getOnFootState();
+    const parked = this.orchestrator.state.parkedCraftPos;
+    const dist = Math.hypot(
+      parked.x - ofs.pos.x,
+      parked.y - ofs.pos.y,
+      parked.z - ofs.pos.z
+    );
+    if (dist > 25) {
+      // Stage parked craft safely near the player instead of a terrain-clipping straight-line camera flight.
+      const fwdX = -Math.sin(ofs.yaw);
+      const fwdZ = -Math.cos(ofs.yaw);
+      const rightX = Math.cos(ofs.yaw);
+      const rightZ = -Math.sin(ofs.yaw);
+      const offsets: readonly [number, number][] = [
+        [fwdX * 6.5 + rightX * 1.6, fwdZ * 6.5 + rightZ * 1.6],
+        [fwdX * 6.5 - rightX * 1.6, fwdZ * 6.5 - rightZ * 1.6],
+        [rightX * 6.5, rightZ * 6.5],
+        [-rightX * 6.5, -rightZ * 6.5],
+        [-fwdX * 6.5, -fwdZ * 6.5],
+      ];
+      let stageX = ofs.pos.x + fwdX * 6.5;
+      let stageZ = ofs.pos.z + fwdZ * 6.5;
+      let stageY = ofs.groundHeight;
+      let stageOnWater = ofs.swimming;
+      const s = this.surfaceSampleScratch;
+      let foundDry = false;
+      for (let i = 0; i < offsets.length; i++) {
+        const cx = ofs.pos.x + offsets[i][0];
+        const cz = ofs.pos.z + offsets[i][1];
+        const resolved = this.sampleCraftParkingSurface(cx, ofs.pos.y, cz, s);
+        if (!resolved.onWater) {
+          stageX = cx;
+          stageZ = cz;
+          stageY = resolved.y;
+          stageOnWater = false;
+          foundDry = true;
+          break;
+        }
+      }
+      if (!foundDry) {
+        const fallback = this.sampleCraftParkingSurface(stageX, ofs.pos.y, stageZ, s);
+        stageY = fallback.y;
+        stageOnWater = fallback.onWater;
+      }
+      const craftYaw = ofs.yaw + Math.PI;
+      this.parkedCraftPosScratch.x = stageX;
+      this.parkedCraftPosScratch.y = stageY;
+      this.parkedCraftPosScratch.z = stageZ;
+      this.orchestrator.state.parkedCraftPos.x = stageX;
+      this.orchestrator.state.parkedCraftPos.y = stageY;
+      this.orchestrator.state.parkedCraftPos.z = stageZ;
+      this.orchestrator.state.parkedCraftYaw = craftYaw;
+      this.orchestrator.state.parkedOnWater = stageOnWater;
+      this.sim.parkPlayerCraftAt(this.parkedCraftPosScratch, craftYaw, stageOnWater);
+      this.audio.triggerHydraulicGear?.(true);
+      this.playCockpitFoley('crt');
+      this.transmitRadioBark('CRAFT RECALL // STAGED NEARBY — PRESS [B] OR [O] TO BOARD', 3.4, false);
+      return;
     }
+    this.beginVehicleTransition('aircraft');
   }
 
   private handleDeploySpeederKey(kind: SpeederKind): void {
@@ -3165,6 +3643,7 @@ class LaminarApp {
       return;
     }
     if (mode === 'on_foot') {
+      this.beginCameraModeBlend(this.onFootFirstPerson ? this.onFootHeadOut.rollRad : 0);
       this.onFootFirstPerson = !this.onFootFirstPerson;
       this.nonAircraftCameraMode = this.onFootFirstPerson ? 'first_person' : this.speederCameraMode;
       this.sim.setFirstPersonOnFoot(this.onFootFirstPerson);
@@ -3181,13 +3660,18 @@ class LaminarApp {
       );
       return;
     }
+    this.beginCameraModeBlend(0);
     if (this.nonAircraftCameraMode === 'first_person') {
       this.nonAircraftCameraMode = this.speederCameraMode;
+      this.speederLookYaw = 0;
+      this.speederLookPitch = 0;
       this.renderer.setFirstPersonPilot?.(false);
       this.renderer.setVisorVisible?.(false);
       this.speederScene.setFirstPersonMode?.(false);
     } else {
       this.nonAircraftCameraMode = 'first_person';
+      this.speederLookYaw = 0;
+      this.speederLookPitch = 0;
       this.renderer.setFirstPersonPilot?.(true);
       this.renderer.setVisorVisible?.(true);
       this.speederScene.setFirstPersonMode?.(true);
@@ -3213,9 +3697,16 @@ class LaminarApp {
           : this.nonAircraftCameraMode === 'low_action'
             ? 'orbit'
             : 'first_person');
+    if (mode !== 'aircraft' && mode !== 'boarding' && next !== this.nonAircraftCameraMode) {
+      this.beginCameraModeBlend(
+        mode === 'on_foot' && this.onFootFirstPerson ? this.onFootHeadOut.rollRad : 0
+      );
+    }
     this.nonAircraftCameraMode = next;
     if (next !== 'first_person') {
       this.speederCameraMode = next;
+      this.speederLookYaw = 0;
+      this.speederLookPitch = 0;
     }
     if (mode === 'on_foot') {
       this.onFootFirstPerson = next === 'first_person';
@@ -3225,6 +3716,10 @@ class LaminarApp {
       this.speederScene.setFirstPersonMode?.(this.onFootFirstPerson);
     } else if (mode === 'hoverboard' || mode === 'windsurf') {
       const fp = next === 'first_person';
+      if (fp) {
+        this.speederLookYaw = 0;
+        this.speederLookPitch = 0;
+      }
       this.renderer.setFirstPersonPilot?.(fp);
       this.renderer.setVisorVisible?.(fp);
       this.speederScene.setFirstPersonMode?.(fp);
@@ -3582,7 +4077,14 @@ class LaminarApp {
         vel: this.pendingHotSwapVelScratch,
       });
       this.sim.setFirstPersonOnFoot(this.onFootFirstPerson);
+      this.sim.setComfortRoll(this.comfortRoll);
       resetOnFootHeadState(this.onFootHeadState);
+      (this.renderer as ExtendedWorldRenderer).resetOnFootContactPins?.();
+      this.camBlendActive = false;
+      this.camBlendHasQuat = false;
+      this.speederLookYaw = 0;
+      this.speederLookPitch = 0;
+      this.prevOnFootInteractPressed = false;
       this.prevOnFootStepIdx = 0;
       this.prevOnFootWallStepIdx = 0;
       this.prevOnFootGrounded = this.sim.getOnFootState().grounded;
@@ -3597,6 +4099,7 @@ class LaminarApp {
       this.renderer.setCockpitVisible(false);
       this.renderer.setFirstPersonPilot?.(this.onFootFirstPerson);
       this.renderer.setVisorVisible?.(this.onFootFirstPerson);
+      this.syncLandingSceneryVisibility(false);
       this.hud.updateSpeederHud(null);
       this.hud.setSpeederModeActive(false);
       this.audio.setWorldAmbienceActive?.(true);
@@ -3757,12 +4260,9 @@ class LaminarApp {
   private updateExteriorAcoustics(
     pos: Readonly<Vec3>,
     yawRad: number,
-    overWater: boolean
+    overWater: boolean,
+    speedMs = 0
   ): void {
-    const fx = -Math.sin(yawRad);
-    const fz = -Math.cos(yawRad);
-    const rx = Math.cos(yawRad);
-    const rz = -Math.sin(yawRad);
     let volcanoProximity = 0;
     let volcanoPan = 0;
     let volcanoForward = 0;
@@ -3778,8 +4278,9 @@ class LaminarApp {
       if (prox > volcanoProximity) {
         volcanoProximity = prox;
         const invDist = 1 / Math.max(25, Math.hypot(dx, dy, dz));
-        volcanoPan = clamp((dx * rx + dz * rz) * invDist, -1, 1);
-        volcanoForward = clamp((dx * fx + dz * fz) * invDist, -1, 1);
+        // World-basis (dx/dist, -dz/dist) paired with ctx.totalHeadYawRad = yawRad (no 2x rotation).
+        volcanoPan = clamp(dx * invDist, -1, 1);
+        volcanoForward = clamp(-dz * invDist, -1, 1);
       }
     }
 
@@ -3832,8 +4333,8 @@ class LaminarApp {
       const rangeGain = 1 - st * st * (3 - 2 * st);
       if (rangeGain > 0.001 && Number.isFinite(minDist)) {
         const invDist = 1 / Math.max(25, minDist);
-        waterfallPan = clamp((bestDx * rx + bestDz * rz) * invDist * rangeGain, -1, 1);
-        waterfallForward = clamp((bestDx * fx + bestDz * fz) * invDist * rangeGain, -1, 1);
+        waterfallPan = clamp(bestDx * invDist * rangeGain, -1, 1);
+        waterfallForward = clamp(-bestDz * invDist * rangeGain, -1, 1);
       }
     }
 
@@ -3851,6 +4352,7 @@ class LaminarApp {
       Object.assign(this.exteriorAcousticsSignalsScratch, this.lastSignals);
     }
     const extSig = this.exteriorAcousticsSignalsScratch;
+    extSig.playerAirspeed = Number.isFinite(speedMs) ? Math.max(0, speedMs) : 0;
     extSig.overWater = effectiveOverWater;
     extSig.playerAgl = playerAgl;
     extSig.waterfallProximity = waterfallProximity;
@@ -3910,6 +4412,27 @@ class LaminarApp {
     // Record Tier-2 POI sightings on proximity or active scanner sweep across all modes.
     const vMode = this.sim.getVehicleMode();
     const player = this.sim.getPlayer();
+    const toolOut = this.sim.getJourneymanToolOutput();
+    const handheldScanPulse = vMode === 'on_foot' && toolOut.scannerPulseAlpha > 0;
+    const pulseJustStarted =
+      vMode === 'on_foot' &&
+      (toolOut.scannerTriggeredThisTick ||
+        (handheldScanPulse && !this.prevHandheldScanPulseActive));
+    this.prevHandheldScanPulseActive = handheldScanPulse;
+    let poiOrSecretChanged = changed;
+    if (pulseJustStarted) {
+      const prevAtlas = this.dossier.atlas ?? { secrets: [], spottedPois: [] };
+      this.dossier = {
+        ...this.dossier,
+        atlas: {
+          secrets: prevAtlas.secrets,
+          spottedPois: prevAtlas.spottedPois,
+          scannedCount: (prevAtlas.scannedCount ?? 0) + 1,
+        },
+      };
+      changed = true;
+    }
+
     const pos =
       vMode === 'on_foot'
         ? this.sim.getOnFootState().pos
@@ -3921,8 +4444,18 @@ class LaminarApp {
     if (pos) {
       const worldId = this.sim.getActiveWorldId();
       const scanner = this.sim.getScannerOutput();
-      const scanActive = Boolean(scanner?.active && scanner.signalStrength > 0.25);
-      const spotRadius = vMode === 'on_foot' ? (scanActive ? 160 : 90) : vMode === 'aircraft' ? 240 : 150;
+      const scanActive = Boolean(scanner?.active && scanner.signalStrength > 0.25) || handheldScanPulse;
+      const handheldPulseRadius = handheldScanPulse
+        ? clamp(Math.max(160, toolOut.scannerPulseRadiusM || 0), 160, 320)
+        : 160;
+      const spotRadius =
+        vMode === 'on_foot'
+          ? scanActive
+            ? handheldPulseRadius
+            : 90
+          : vMode === 'aircraft'
+            ? 240
+            : 150;
       const spotRadiusSq = spotRadius * spotRadius;
       let poiChanged = false;
       for (let i = 0; i < TIER2_POIS.length; i++) {
@@ -3939,12 +4472,17 @@ class LaminarApp {
           }
         }
       }
-      if (poiChanged) changed = true;
+      if (poiChanged) {
+        changed = true;
+        poiOrSecretChanged = true;
+      }
     }
 
     if (changed) {
       saveDossier(this.dossier);
-      this.audio.playGateAdvance();
+      if (poiOrSecretChanged) {
+        this.audio.playGateAdvance();
+      }
       this.syncAtlasState();
     }
   }
@@ -4149,7 +4687,9 @@ class LaminarApp {
     const rightZ = -Math.sin(interpYaw);
     const bodyFwdX = -Math.sin(interpYaw);
     const bodyFwdZ = -Math.cos(interpYaw);
-    const floorY = Math.max(ofs.groundHeight, ofs.waterHeight > -900 ? ofs.waterHeight : -900);
+    const floorY = ofs.swimming
+      ? ofs.groundHeight
+      : Math.max(ofs.groundHeight, ofs.waterHeight > -900 ? ofs.waterHeight : -900);
 
     const tier = player?.tier ?? this.nextTier;
     const pParams = this.onFootPilotParamsScratch;
@@ -4281,6 +4821,21 @@ class LaminarApp {
     pCtx.grappleLatched = grappleLatched;
     pCtx.repairProgress = toolOut.repairProgress;
     pCtx.toolAnchorWorldPos = hasToolAnchor ? this.pilotToolAnchorScratch : null;
+    const hasIkAim =
+      toolOut.ikAimWeight > 0.001 &&
+      Number.isFinite(toolOut.ikAimTarget.x) &&
+      Number.isFinite(toolOut.ikAimTarget.y) &&
+      Number.isFinite(toolOut.ikAimTarget.z);
+    if (hasIkAim) {
+      this.pilotIkAimTargetScratch.x = toolOut.ikAimTarget.x;
+      this.pilotIkAimTargetScratch.y = toolOut.ikAimTarget.y;
+      this.pilotIkAimTargetScratch.z = toolOut.ikAimTarget.z;
+      pCtx.ikAimTarget = this.pilotIkAimTargetScratch;
+      pCtx.ikAimWeight = clamp(toolOut.ikAimWeight, 0, 1);
+    } else {
+      pCtx.ikAimTarget = null;
+      pCtx.ikAimWeight = 0;
+    }
 
     this.renderer.setFirstPersonPilot?.(this.onFootFirstPerson);
     this.renderer.setPilotLocomotionContext?.(pCtx);
@@ -4296,8 +4851,7 @@ class LaminarApp {
     this.wasOnFootRendered = true;
 
     if (this.onFootFirstPerson) {
-      // Single source of truth anchored to Pilot3D headPivot/spinePivot (matching locomotionLab.test.ts);
-      // layer VOR sway, bob, impact, and roll offsets cleanly on top.
+      // Single source of truth anchored to Pilot3D headPivot/spinePivot (comBobY is already suppressed inside Pilot3DModel).
       const eyeWorld = (this.renderer as ExtendedWorldRenderer).getOnFoot1PEyeWorldPos?.(
         this.onFootEyeScratch,
         headOut.pitchRad
@@ -4331,22 +4885,23 @@ class LaminarApp {
       this.onFootCamPosScratch.x = camX;
       this.onFootCamPosScratch.y = camY;
       this.onFootCamPosScratch.z = camZ;
+      this.pushOut1PCameraFromParkourWalls(this.onFootCamPosScratch);
       this.onFootCamEuler.set(headOut.pitchRad, headOut.yawRad, headOut.rollRad, 'YXZ');
       this.onFootCamQuat.setFromEuler(this.onFootCamEuler);
       const fwdX = -Math.sin(headOut.yawRad) * Math.cos(headOut.pitchRad);
       const fwdY = Math.sin(headOut.pitchRad);
       const fwdZ = -Math.cos(headOut.yawRad) * Math.cos(headOut.pitchRad);
-      this.onFootCamLookAtScratch.x = camX + fwdX * 10;
-      this.onFootCamLookAtScratch.y = camY + fwdY * 10;
-      this.onFootCamLookAtScratch.z = camZ + fwdZ * 10;
-      this.renderer.setExternalCameraOverride(
-        true,
+      this.onFootCamLookAtScratch.x = this.onFootCamPosScratch.x + fwdX * 10;
+      this.onFootCamLookAtScratch.y = this.onFootCamPosScratch.y + fwdY * 10;
+      this.onFootCamLookAtScratch.z = this.onFootCamPosScratch.z + fwdZ * 10;
+      this.applyCameraBlendAndOverride(
         this.onFootCamPosScratch,
         this.onFootCamLookAtScratch,
         headOut.fovDeg,
         headOut.rollRad,
         this.onFootCamQuat,
-        LaminarApp.ON_FOOT_NEAR_PLANE
+        LaminarApp.ON_FOOT_NEAR_PLANE,
+        dt
       );
     } else {
       const mode = this.speederCameraMode;
@@ -4372,14 +4927,14 @@ class LaminarApp {
       this.onFootCamLookAtScratch.x = interpX;
       this.onFootCamLookAtScratch.y = interpY + 1.32;
       this.onFootCamLookAtScratch.z = interpZ;
-      this.renderer.setExternalCameraOverride(
-        true,
+      this.applyCameraBlendAndOverride(
         this.onFootCamPosScratch,
         this.onFootCamLookAtScratch,
         clamp(headOut.fovDeg - 16, 62, 78),
         0,
         undefined,
-        LaminarApp.ON_FOOT_NEAR_PLANE
+        LaminarApp.ON_FOOT_NEAR_PLANE,
+        dt
       );
     }
 
@@ -4399,6 +4954,17 @@ class LaminarApp {
         this.sim.climate.config.seaLevelTempC
       );
     }
+
+    const nearest = this.sim.getNearestInteractable();
+    const hasInteract = nearest.found && nearest.canInteract;
+    const reqTool = hasInteract ? (nearest.requiredTool ?? nearest.item?.requiresTool ?? 'none') : 'none';
+    const reqToolMissing =
+      hasInteract &&
+      (nearest.requiredToolMissing ?? (reqTool !== 'none' && ofs.activeTool !== reqTool));
+    const reqToolHint = reqToolMissing
+      ? nearest.requiredToolHint || getRequiredToolHint(reqTool)
+      : '';
+    const holdProg = hasInteract ? (nearest.holdProgress ?? nearest.progress ?? 0) : 0;
 
     const hudOut = this.onFootHudScratch;
     hudOut.mode = 'on_foot';
@@ -4420,7 +4986,16 @@ class LaminarApp {
     hudOut.activeTool = visorTel.activeTool;
     hudOut.cameraMode = this.nonAircraftCameraMode;
     hudOut.firstPerson = this.onFootFirstPerson;
-    hudOut.interactPrompt = visorTel.interactPrompt || toolOut.activePrompt;
+    hudOut.grounded = ofs.grounded;
+    hudOut.aglM = Math.max(0, ofs.pos.y - ofs.groundHeight);
+    hudOut.interactPrompt = hasInteract ? nearest.promptLabel : '';
+    hudOut.interactActionVerb = hasInteract ? nearest.actionVerb : '';
+    hudOut.interactLabel = hasInteract ? (nearest.item?.label ?? '') : '';
+    hudOut.interactRequiredTool = reqTool;
+    hudOut.interactRequiredToolMissing = reqToolMissing;
+    hudOut.interactRequiredToolHint = reqToolHint;
+    hudOut.interactHoldProgress = holdProg;
+    hudOut.toolPrompt = toolOut.activePrompt;
     hudOut.scanner = this.sim.getScannerOutput();
     hudOut.pureFlowDisabled = Boolean(this.sim.encounter.hudDisabledPureFlow);
     hudOut.wrongModeHint = this.sim.getWrongModeHint();
@@ -4432,10 +5007,12 @@ class LaminarApp {
 
     this.audio.setWorldAmbienceActive?.(true);
     this.audio.setAircraftAudioActive(false, true);
+    this.audio.setSlideScrape?.(isSliding && !this.paused, ofs.surfaceKind, totalSpeed);
     this.updateExteriorAcoustics(
       this.onFootInterpPos,
       headOut.totalHeadYawRad,
-      ofs.wading || ofs.swimming || ofs.hydroSkipping
+      ofs.wading || ofs.swimming || ofs.hydroSkipping,
+      totalSpeed
     );
 
     const jAudio = this.journeymanAudioScratch;
@@ -4469,6 +5046,14 @@ class LaminarApp {
       this.audio.triggerMachBoom?.(clamp(spaceTel.boomStrength || 1, 0.4, 1.0));
     }
     this.prevMachBoomCount = spaceTel.boomCount;
+
+    const rawBreakout = isAircraftActive ? (spaceTel.cloudPunch?.breakoutImpulse ?? 0) : 0;
+    if (rawBreakout > 0.01 && !this.paused) {
+      this.cloudBreakoutShock = Math.min(1, Math.max(this.cloudBreakoutShock, rawBreakout));
+    } else if (this.cloudBreakoutShock > 0.001) {
+      this.cloudBreakoutShock *= Math.exp(-5.5 * Math.max(0, frameDt));
+      if (this.cloudBreakoutShock < 0.002) this.cloudBreakoutShock = 0;
+    }
 
     const corridor = player?.aero.entryCorridor;
     const corridorStatus: 'OPTIMAL' | 'STEEP' | 'SHALLOW' =
@@ -4629,6 +5214,7 @@ class LaminarApp {
     }
 
     this.hud.updateOnFootHud?.(null);
+    this.audio.setSlideScrape?.(false, 'rock', 0);
 
     if (isTransitioning) {
       const showTransVisor = this.orchestrator.isFirstPerson;
@@ -4684,17 +5270,37 @@ class LaminarApp {
     } else if (isSpeederFirstPerson) {
       const riderPos = vMode === 'windsurf' ? ws.pos : hb.pos;
       const riderYaw = vMode === 'windsurf' ? ws.headingRad : hb.yaw;
-      const eyeY = riderPos.y + 1.56;
-      const fwdX = -Math.sin(riderYaw);
-      const fwdZ = -Math.cos(riderYaw);
-      this.onFootCamPosScratch.x = riderPos.x;
-      this.onFootCamPosScratch.y = eyeY;
-      this.onFootCamPosScratch.z = riderPos.z;
-      this.onFootCamLookAtScratch.x = riderPos.x + fwdX * 14;
-      this.onFootCamLookAtScratch.y = eyeY - 0.12;
-      this.onFootCamLookAtScratch.z = riderPos.z + fwdZ * 14;
+      const riderVel = vMode === 'windsurf' ? ws.vel : hb.vel;
+      const speederSpeed = Math.hypot(riderVel.x, riderVel.z);
+      const speederFovDeg = clamp(84 + (speederSpeed / 36) * 4, 84, 88);
+      const totalYaw = riderYaw + this.speederLookYaw;
+      const totalPitch = clamp(this.speederLookPitch, -0.66, 0.78);
+      const eyeWorld = (this.speederScene as SpeederSceneExt).getFirstPersonEyeWorldPos?.(
+        this.speederEyeScratch,
+        totalPitch
+      );
+      if (
+        eyeWorld &&
+        Number.isFinite(eyeWorld.x) &&
+        Number.isFinite(eyeWorld.y) &&
+        Number.isFinite(eyeWorld.z)
+      ) {
+        this.onFootCamPosScratch.x = eyeWorld.x;
+        this.onFootCamPosScratch.y = eyeWorld.y;
+        this.onFootCamPosScratch.z = eyeWorld.z;
+      } else {
+        this.onFootCamPosScratch.x = riderPos.x;
+        this.onFootCamPosScratch.y = riderPos.y + 1.56;
+        this.onFootCamPosScratch.z = riderPos.z;
+      }
+      const fwdX = -Math.sin(totalYaw) * Math.cos(totalPitch);
+      const fwdY = Math.sin(totalPitch);
+      const fwdZ = -Math.cos(totalYaw) * Math.cos(totalPitch);
+      this.onFootCamLookAtScratch.x = this.onFootCamPosScratch.x + fwdX * 14;
+      this.onFootCamLookAtScratch.y = this.onFootCamPosScratch.y + fwdY * 14;
+      this.onFootCamLookAtScratch.z = this.onFootCamPosScratch.z + fwdZ * 14;
       const rollRad = vMode === 'windsurf' ? -ws.heelRad * 0.45 : -hb.roll * 0.45;
-      this.onFootCamEuler.set(-Math.atan2(0.12, 14), riderYaw, rollRad, 'YXZ');
+      this.onFootCamEuler.set(totalPitch, totalYaw, rollRad, 'YXZ');
       this.speederCamQuatScratch.setFromEuler(this.onFootCamEuler);
       const vt = this.visorTelemetryScratch;
       Object.assign(vt, this.sim.getLocomotionVisorTelemetry());
@@ -4711,26 +5317,38 @@ class LaminarApp {
         this.sim.simTime,
         this.sim.climate.config.seaLevelTempC
       );
-      this.renderer.setExternalCameraOverride(
-        true,
+      this.applyCameraBlendAndOverride(
         this.onFootCamPosScratch,
         this.onFootCamLookAtScratch,
-        78,
+        speederFovDeg,
         rollRad,
-        undefined,
-        LaminarApp.ON_FOOT_NEAR_PLANE
+        this.speederCamQuatScratch,
+        LaminarApp.ON_FOOT_NEAR_PLANE,
+        dt
       );
     } else {
       if (!isAircraftActive) {
         this.renderer.setFirstPersonPilot?.(false);
         this.renderer.setVisorVisible?.(false);
       }
-      this.renderer.setExternalCameraOverride(
-        this.speederCamOut.active,
-        this.speederCamOut.pos,
-        this.speederCamOut.lookAt,
-        this.speederCamOut.fovDeg
-      );
+      if (!isAircraftActive && this.speederCamOut.active) {
+        this.applyCameraBlendAndOverride(
+          this.speederCamOut.pos,
+          this.speederCamOut.lookAt,
+          this.speederCamOut.fovDeg,
+          0,
+          undefined,
+          LaminarApp.ON_FOOT_NEAR_PLANE,
+          dt
+        );
+      } else {
+        this.renderer.setExternalCameraOverride(
+          this.speederCamOut.active,
+          this.speederCamOut.pos,
+          this.speederCamOut.lookAt,
+          this.speederCamOut.fovDeg
+        );
+      }
     }
 
     this.audio.setWorldAmbienceActive?.(!isAircraftActive);
@@ -4752,17 +5370,22 @@ class LaminarApp {
           : hb.pos;
     const activeExtYaw =
       isTransitioning
-        ? this.orchestrator.state.parkedCraftYaw
+        ? this.orchestrator.state.pilotYaw
         : vMode === 'windsurf'
-          ? ws.headingRad
-          : hb.yaw;
+          ? ws.headingRad + this.speederLookYaw
+          : hb.yaw + this.speederLookYaw;
     const activeOverWater =
       isTransitioning
         ? this.orchestrator.state.parkedOnWater
         : vMode === 'windsurf'
           ? ws.isOverWater
           : hb.isOverWater;
-    this.updateExteriorAcoustics(activeExtPos, activeExtYaw, activeOverWater);
+    const activeExtSpeed = isTransitioning
+      ? 0
+      : vMode === 'windsurf'
+        ? Math.hypot(ws.vel.x, ws.vel.y, ws.vel.z)
+        : Math.hypot(hb.vel.x, hb.vel.y, hb.vel.z);
+    this.updateExteriorAcoustics(activeExtPos, activeExtYaw, activeOverWater, activeExtSpeed);
 
     const pureFlowDisabled = Boolean(this.sim.encounter.hudDisabledPureFlow);
     const wrongModeHint = this.sim.getWrongModeHint();
@@ -4956,6 +5579,7 @@ class LaminarApp {
           chainRank: player?.aero.flowChainRank ?? ofs.chainRank,
           discoveredSecretsCount: app.sim.getDiscoveredSecrets().size,
           vhfBlackoutActive: !isChorus && Boolean(spaceTel.vhfBlackout.blackoutActive),
+          walkPhase: isOnFoot ? ofs.walkPhase : null,
           perf: app.renderer.getPerfMetrics(),
         };
       },
@@ -4965,16 +5589,20 @@ class LaminarApp {
       teleportAircraft(opts) {
         const player = app.sim.getPlayer();
         if (!player) return;
+        app.camBlendActive = false;
+        app.camBlendHasQuat = false;
         app.sim.setVehicleMode('aircraft');
         app.orchestrator.setActiveMode('aircraft');
         app.renderer.setParkedCraftMount?.(null);
         app.renderer.setFirstPersonPilot?.(false);
+        (app.renderer as ExtendedWorldRenderer).resetOnFootContactPins?.();
         app.renderer.setCockpitVisible(true);
         app.renderer.setVisorVisible?.(true);
         app.renderer.setExternalCameraOverride(false);
         app.hud.updateSpeederHud(null);
         app.hud.updateOnFootHud?.(null);
         app.hud.setSpeederModeActive(false);
+        app.syncLandingSceneryVisibility(false);
         if (opts.pos) {
           if (Number.isFinite(opts.pos.x)) player.pos.x = opts.pos.x;
           if (Number.isFinite(opts.pos.y)) player.pos.y = opts.pos.y;
@@ -5035,18 +5663,11 @@ class LaminarApp {
           opts?.pos && Number.isFinite(opts.pos.y) ? opts.pos.y : footSurf.effectiveSurfaceY;
         const parkX = opts?.pos ? footX - fx * 6.5 : spawn.parkX;
         const parkZ = opts?.pos ? footZ - fz * 6.5 : spawn.parkZ;
-        const parkSurf = sampleSurfaceMaterial(
-          app.sim.terrain.config.biome,
-          app.sim.terrain,
-          app.sim.climate.config,
-          app.sim.getLandingDocks(),
-          parkX,
-          parkZ,
-          app.sim.simTime,
-          app.surfaceSampleScratch
-        );
-        const parkY = opts?.pos ? parkSurf.effectiveSurfaceY : spawn.parkY;
-        const parkOnWater = opts?.pos ? parkSurf.isOverWater && parkSurf.kind !== 'dock' : spawn.parkOnWater;
+        const parkResolved = opts?.pos
+          ? app.sampleCraftParkingSurface(parkX, footY, parkZ, app.surfaceSampleScratch)
+          : { y: spawn.parkY, onWater: spawn.parkOnWater, onDeck: false };
+        const parkY = parkResolved.y;
+        const parkOnWater = parkResolved.onWater;
         app.parkedCraftPosScratch.x = parkX;
         app.parkedCraftPosScratch.y = parkY;
         app.parkedCraftPosScratch.z = parkZ;
@@ -5073,6 +5694,7 @@ class LaminarApp {
         ofs.swimming = false;
         ofs.wading = false;
         app.sim.setFirstPersonOnFoot(app.onFootFirstPerson);
+        app.sim.setComfortRoll(app.comfortRoll);
         app.orchestrator.setActiveMode('on_foot');
         app.orchestrator.state.craftTier = player.tier;
         app.orchestrator.state.parkedCraftPos.x = parkX;
@@ -5084,6 +5706,9 @@ class LaminarApp {
         app.speederScene.setParkedCraftVisual(mount);
         app.renderer.setParkedCraftMount?.(mount);
         resetOnFootHeadState(app.onFootHeadState);
+        (app.renderer as ExtendedWorldRenderer).resetOnFootContactPins?.();
+        app.camBlendActive = false;
+        app.camBlendHasQuat = false;
         app.prevPilotVelValid = false;
         app.prevQuickTurnActive = false;
         app.parkourRunActive = false;
@@ -5092,6 +5717,7 @@ class LaminarApp {
         app.renderer.setCockpitVisible(false);
         app.renderer.setFirstPersonPilot?.(app.onFootFirstPerson);
         app.renderer.setVisorVisible?.(app.onFootFirstPerson);
+        app.syncLandingSceneryVisibility(false);
         app.hud.updateSpeederHud(null);
         app.hud.setSpeederModeActive(false);
         app.modalFrameRendered = false;
@@ -5099,10 +5725,13 @@ class LaminarApp {
       },
       setOnFootPose(opts) {
         const ofs = app.sim.getOnFootState() as OnFootState;
+        app.camBlendActive = false;
+        app.camBlendHasQuat = false;
         if (opts.pos) {
           if (Number.isFinite(opts.pos.x)) ofs.pos.x = ofs.prevPos.x = opts.pos.x;
           if (Number.isFinite(opts.pos.y)) ofs.pos.y = ofs.prevPos.y = opts.pos.y;
           if (Number.isFinite(opts.pos.z)) ofs.pos.z = ofs.prevPos.z = opts.pos.z;
+          (app.renderer as ExtendedWorldRenderer).resetOnFootContactPins?.();
         }
         if (opts.vel) {
           if (Number.isFinite(opts.vel.x)) ofs.vel.x = opts.vel.x;
@@ -5135,6 +5764,8 @@ class LaminarApp {
       },
       setCameraAngles(opts) {
         const mode = app.sim.getVehicleMode();
+        app.camBlendActive = false;
+        app.camBlendHasQuat = false;
         if (typeof opts.firstPerson === 'boolean') {
           if (mode === 'on_foot') {
             app.onFootFirstPerson = opts.firstPerson;
@@ -5208,55 +5839,15 @@ class LaminarApp {
         };
       },
       setQualityTier(tier) {
-        const tierOrder: readonly ('ULTRA' | 'HIGH' | 'BALANCED' | 'PERF')[] = [
-          'ULTRA',
-          'HIGH',
-          'BALANCED',
-          'PERF',
-        ];
-        const idx = tierOrder.indexOf(tier);
-        if (idx < 0) return;
-        const r = app.renderer as unknown as {
-          frameGovernor?: {
-            tierIdx: number;
-            _targetPixelRatio: number;
-            nativePixelRatio: number;
-            downStreak: number;
-            upStreak: number;
-            severeDownStreak: number;
-            cooldownRemainingMs: number;
-            hasSample: boolean;
-            sampleCount: number;
-            reusableSnapshot: { qualityTier: string; pixelRatio: number };
-          };
-          bloomPass?: { enabled: boolean };
-          applyQualityTierSettings?: (t: string) => void;
-          renderer?: { setPixelRatio?: (dpr: number) => void };
-        };
-        const dprTable = [1.5, 1.25, 1.0, 0.85] as const;
-        if (r.frameGovernor) {
-          const gov = r.frameGovernor;
-          gov.tierIdx = idx;
-          const nativeDpr =
-            Number.isFinite(gov.nativePixelRatio) && gov.nativePixelRatio > 0
-              ? gov.nativePixelRatio
-              : 1;
-          const targetDpr = Math.max(0.85, Math.min(dprTable[idx], nativeDpr));
-          gov._targetPixelRatio = targetDpr;
-          gov.downStreak = 0;
-          gov.upStreak = 0;
-          gov.severeDownStreak = 0;
-          gov.cooldownRemainingMs = 0;
-          gov.hasSample = false;
-          gov.sampleCount = 0;
-          gov.reusableSnapshot.qualityTier = tier;
-          gov.reusableSnapshot.pixelRatio = targetDpr;
-          r.renderer?.setPixelRatio?.(targetDpr);
+        if (
+          tier !== 'ULTRA' &&
+          tier !== 'HIGH' &&
+          tier !== 'BALANCED' &&
+          tier !== 'PERF'
+        ) {
+          return;
         }
-        if (r.bloomPass) {
-          r.bloomPass.enabled = tier !== 'PERF';
-        }
-        r.applyQualityTierSettings?.(tier);
+        (app.renderer as ExtendedWorldRenderer).setQualityTier?.(tier);
         app.modalFrameRendered = false;
       },
       setCraftTier(tier) {
@@ -5275,20 +5866,16 @@ class LaminarApp {
           app.renderer.setParkedCraftMount?.(mount);
           if (mode === 'on_foot') {
             const pPos = app.orchestrator.state.parkedCraftPos;
-            const pSurf = sampleSurfaceMaterial(
-              app.sim.terrain.config.biome,
-              app.sim.terrain,
-              app.sim.climate.config,
-              app.sim.getLandingDocks(),
+            const yHint = Math.max(pPos.y, app.sim.getOnFootState().pos.y);
+            const resolved = app.sampleCraftParkingSurface(
               pPos.x,
+              yHint,
               pPos.z,
-              app.sim.simTime,
               app.surfaceSampleScratch
             );
-            const onWater = pSurf.isOverWater && pSurf.kind !== 'dock';
-            pPos.y = pSurf.effectiveSurfaceY;
-            app.orchestrator.state.parkedOnWater = onWater;
-            app.sim.parkPlayerCraftAt(pPos, app.orchestrator.state.parkedCraftYaw, onWater);
+            pPos.y = resolved.y;
+            app.orchestrator.state.parkedOnWater = resolved.onWater;
+            app.sim.parkPlayerCraftAt(pPos, app.orchestrator.state.parkedCraftYaw, resolved.onWater);
           }
           app.syncSpeederFrame(FIXED_DT, 1);
         }
@@ -5388,7 +5975,10 @@ class LaminarApp {
     if (Math.abs(this.headLookPitch) < 1e-4 && lookTargetPitch === 0) {
       this.headLookPitch = 0;
     }
-    extRenderer.setHeadLook?.(this.headLookYaw, this.headLookPitch);
+    const shock = isAircraftLoop && this.cloudBreakoutShock > 0.005 ? this.cloudBreakoutShock : 0;
+    const shockYaw = shock > 0 ? Math.cos(this.sim.simTime * 31) * 0.014 * shock : 0;
+    const shockPitch = shock > 0 ? Math.sin(this.sim.simTime * 42) * 0.018 * shock : 0;
+    extRenderer.setHeadLook?.(this.headLookYaw + shockYaw, this.headLookPitch + shockPitch);
 
     if (!this.paused) {
       const backlog = this.accumulator + elapsed;
@@ -5551,33 +6141,34 @@ class LaminarApp {
         latchedRainOnGlass = Math.max(latchedRainOnGlass, stepSig.rainOnGlass ?? 0);
         latchedMistOnGlass = Math.max(latchedMistOnGlass, stepSig.mistOnGlass ?? 0);
         latchedSeaSprayOnGlass = Math.max(latchedSeaSprayOnGlass, stepSig.seaSprayOnGlass ?? 0);
-        this.lastSignals = {
-          ...stepSig,
-          recentDiscFire: latchedDiscFire,
-          recentDiscOverdrive: latchedDiscOverdrive,
-          recentHitConfirm: latchedHitConfirm,
-          recentSalute: latchedSalute,
-          recentDiscHitRing: latchedDiscHitRing,
-          hitBurstPos: latchedHitBurstPos,
-          playerSoarPulse: latchedSoarPulse,
-          playerStalled: latchedStalled,
-          recentTerrainScrape: latchedTerrainScrape,
-          recentWaterSplash: latchedWaterSplash,
-          recentSlingshot: latchedSlingshot,
-          recentWhipCarve: latchedWhipCarve,
-          recentThrottleDetent: latchedThrottleDetent,
-          recentGlocEnter: latchedGlocEnter,
-          recentGlocWakeUp: latchedGlocWakeUp,
-          playerSlingshotPulse: latchedSlingshotPulse,
-          playerOberthWindow: latchedOberthWindow,
-          playerOberthMultiplier: latchedOberthMult,
-          playerTidalSaddle: latchedTidalSaddle,
-          playerSlingshotChain: latchedSlingshotChain,
-          waterfallProximity: Math.max(stepSig.waterfallProximity ?? 0, latchedWaterfallProx),
-          rainOnGlass: Math.max(stepSig.rainOnGlass ?? 0, latchedRainOnGlass),
-          mistOnGlass: Math.max(stepSig.mistOnGlass ?? 0, latchedMistOnGlass),
-          seaSprayOnGlass: Math.max(stepSig.seaSprayOnGlass ?? 0, latchedSeaSprayOnGlass),
-        };
+        if (this.lastSignals !== stepSig) {
+          Object.assign(this.lastSignals, stepSig);
+        }
+        const sigOut = this.lastSignals;
+        sigOut.recentDiscFire = latchedDiscFire;
+        sigOut.recentDiscOverdrive = latchedDiscOverdrive;
+        sigOut.recentHitConfirm = latchedHitConfirm;
+        sigOut.recentSalute = latchedSalute;
+        sigOut.recentDiscHitRing = latchedDiscHitRing;
+        sigOut.hitBurstPos = latchedHitBurstPos;
+        sigOut.playerSoarPulse = latchedSoarPulse;
+        sigOut.playerStalled = latchedStalled;
+        sigOut.recentTerrainScrape = latchedTerrainScrape;
+        sigOut.recentWaterSplash = latchedWaterSplash;
+        sigOut.recentSlingshot = latchedSlingshot;
+        sigOut.recentWhipCarve = latchedWhipCarve;
+        sigOut.recentThrottleDetent = latchedThrottleDetent;
+        sigOut.recentGlocEnter = latchedGlocEnter;
+        sigOut.recentGlocWakeUp = latchedGlocWakeUp;
+        sigOut.playerSlingshotPulse = latchedSlingshotPulse;
+        sigOut.playerOberthWindow = latchedOberthWindow;
+        sigOut.playerOberthMultiplier = latchedOberthMult;
+        sigOut.playerTidalSaddle = latchedTidalSaddle;
+        sigOut.playerSlingshotChain = latchedSlingshotChain;
+        sigOut.waterfallProximity = Math.max(stepSig.waterfallProximity ?? 0, latchedWaterfallProx);
+        sigOut.rainOnGlass = Math.max(stepSig.rainOnGlass ?? 0, latchedRainOnGlass);
+        sigOut.mistOnGlass = Math.max(stepSig.mistOnGlass ?? 0, latchedMistOnGlass);
+        sigOut.seaSprayOnGlass = Math.max(stepSig.seaSprayOnGlass ?? 0, latchedSeaSprayOnGlass);
         if (player && inAircraftTick && !stepSig.playerGlocActive) {
           this.confirmControls(inputs[player.id], player);
         }
@@ -6363,7 +6954,12 @@ class LaminarApp {
         case 'flap': {
           const lbl = CRAFT_SPECS[player?.tier ?? this.dossier.selectedTier].verbShortLabel;
           if (jetControls(player)) {
-            text = lbl + ' · STOWED ABOVE 1,100 M · HOLD SPACE FOR ORBITAL JETS';
+            const altThreshM = player?.flight?.chorus
+              ? CHORUS_RCS_ALTITUDE_M
+              : Math.round(
+                  SOLO_RCS_KARMAN_FRAC * (this.sim.atmoProfile.karmanAltitudeM ?? 1200)
+                );
+            text = `${lbl} · STOWED ABOVE ${altThreshM.toLocaleString('en-US')} M · HOLD SPACE FOR ORBITAL JETS`;
             break;
           }
           text = this.flapLatchActive
@@ -7402,6 +7998,9 @@ class LaminarApp {
         <button type="button" class="btn-secondary" id="btn-invert-pitch">
           PITCH MODE: ${this.invertPitch ? 'ARCADE (W = UP)' : 'FLIGHT YOKE (S = PULL UP)'}
         </button>
+        <button type="button" class="btn-secondary" id="btn-comfort-roll">
+          PARKOUR ROLL: ${this.comfortRoll ? 'COMFORT (HORIZON LOCK)' : 'VETERAN (360° ROLL)'}
+        </button>
         <button type="button" class="btn-secondary" id="btn-toggle-music">
           DISCO SCORE: ${this.audio.isMusicEnabled() ? 'ON (120 BPM + ACOUSTICS)' : 'PURE ACOUSTICS'}
         </button>
@@ -7424,6 +8023,11 @@ class LaminarApp {
 
     panel.querySelector('#btn-invert-pitch')?.addEventListener('click', () => {
       this.invertPitch = !this.invertPitch;
+      this.renderDialogUI();
+    });
+
+    panel.querySelector('#btn-comfort-roll')?.addEventListener('click', () => {
+      this.toggleComfortRollWithFeedback();
       this.renderDialogUI();
     });
 

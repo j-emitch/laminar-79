@@ -26,6 +26,12 @@ import {
 import { getClimatePreset } from '../src/sim/climate';
 import { FLIGHT_WORLDS, type FlightWorld } from '../src/sim/flightMastery';
 import { RegionTerrain } from '../src/sim/regionTerrain';
+import {
+  radialClusterCoord,
+  TERRAIN_CENTER_X,
+  TERRAIN_CENTER_Z,
+  TERRAIN_SPAN,
+} from '../src/sim/swell';
 import { getWorldLandingDocks, sampleDockSurface } from '../src/sim/surface/shoreDocksData';
 import {
   TerrainField,
@@ -730,6 +736,70 @@ describe('discoveryAtlas', () => {
         const sample = rt.sample({ x: item.pos.x, y: item.groundHeight, z: item.pos.z });
         expect(sample.normal.y, `${wid} gentle ground`).toBeGreaterThanOrEqual(0.7);
       }
+    }
+  });
+
+  it('grounds all 7 bare Tier-2 POIs dryly with |meshTriY - exactY| <= 0.35m and zero burying', () => {
+    const barePoiIds = [
+      'aurelia_tarn_shore',
+      'pelagia_reef_shelf',
+      'orion_tarn_overlook',
+      'orion_slate_shelf',
+      'sahara_salt_flats',
+      'calypso_mist_alcove',
+      'borealis_ice_cove',
+    ] as const;
+
+    const segs = 256;
+    const cols = segs + 1;
+    const half = TERRAIN_SPAN * 0.5;
+    const axisX = new Float32Array(cols);
+    const axisZ = new Float32Array(cols);
+    for (let g = 0; g < cols; g++) {
+      const c = radialClusterCoord((g / segs) * 2 - 1) * half;
+      axisX[g] = TERRAIN_CENTER_X + c;
+      axisZ[g] = TERRAIN_CENTER_Z + c;
+    }
+    const findCell = (axis: Float32Array, v: number): number => {
+      let lo = 0;
+      let hi = segs - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (axis[mid] <= v) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+
+    for (const id of barePoiIds) {
+      const poi = TIER2_POIS.find((p) => p.id === id);
+      expect(poi, `missing bare T2 POI ${id}`).toBeDefined();
+      const rt = new RegionTerrain(getTerrainPreset(WORLD_BIOME[poi!.worldId]));
+      rt.extended = true;
+      const gY = rt.heightAt(poi!.pos.x, poi!.pos.z);
+      const wY = rt.waterHeightAt(poi!.pos.x, poi!.pos.z);
+      expect(poi!.pos.y, `${id} exact groundY`).toBeCloseTo(gY, 4);
+      expect(wY <= -900 || gY > wY + 0.5, `${id} stays dry`).toBe(true);
+      const sample = rt.sample({ x: poi!.pos.x, y: gY, z: poi!.pos.z });
+      expect(sample.normal.y, `${id} flat footing`).toBeGreaterThanOrEqual(0.9);
+
+      const gx = findCell(axisX, poi!.pos.x);
+      const gz = findCell(axisZ, poi!.pos.z);
+      const x0 = axisX[gx];
+      const x1 = axisX[gx + 1];
+      const z0 = axisZ[gz];
+      const z1 = axisZ[gz + 1];
+      const tx = (poi!.pos.x - x0) / (x1 - x0);
+      const tz = (poi!.pos.z - z0) / (z1 - z0);
+      const ha = rt.heightAt(x0, z0);
+      const hb = rt.heightAt(x1, z0);
+      const hc = rt.heightAt(x0, z1);
+      const hd = rt.heightAt(x1, z1);
+      const triY =
+        tx + tz <= 1
+          ? ha + (hb - ha) * tx + (hc - ha) * tz
+          : hd + (hc - hd) * (1 - tx) + (hb - hd) * (1 - tz);
+      expect(Math.abs(triY - gY), `${id} meshTriY diff=${(triY - gY).toFixed(2)}m`).toBeLessThanOrEqual(0.35);
     }
   });
 });

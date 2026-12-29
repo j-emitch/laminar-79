@@ -30,16 +30,22 @@ import {
   createLimitedTwoBoneIKResult,
   createSlopePelvisAnkleResult,
   createSpineSplitResult,
+  DEFAULT_STANCE_PIN_MAX_DRIFT_M,
+  DEFAULT_STANCE_PIN_MAX_YAW_DELTA_RAD,
   ELBOW_IK_LIMITS,
+  evaluateStancePinReanchor,
   KNEE_IK_LIMITS,
   PILOT_RIG_METRICS,
-  resetContactPinState,
+  resetContactPinState as resetIkContactPinState,
   solveClavicleShoulder,
   solveLimitedTwoBoneIK,
   splitSpineCounterRotation,
+  STANCE_PIN_LEFT_MIDLINE_X,
+  STANCE_PIN_RIGHT_MIDLINE_X,
   stepContactPinning,
   type ContactPinState,
   type LimitedTwoBoneIKResult,
+  type StancePinReanchorResult,
   type Vec3 as IkVec3,
 } from './pilotIkRig';
 import {
@@ -111,6 +117,8 @@ export interface PilotLocomotionContext {
   grappleLatched?: boolean;
   repairProgress?: number;
   toolAnchorWorldPos?: { x: number; y: number; z: number } | null;
+  ikAimTarget?: { x: number; y: number; z: number } | null;
+  ikAimWeight?: number;
 }
 
 export interface PilotDrawableStats {
@@ -130,6 +138,8 @@ export interface Pilot3DModel {
   setTierAccent(hex: number): void;
   setFirstPersonMode(enabled: boolean): void;
   setLocomotionContext(ctx: PilotLocomotionContext | null): void;
+  /** Clears foot/hand contact pins cleanly on teleport, respawn, or deploy transitions. */
+  resetContactPinState(): void;
   /** Zero-GC world-space 1P cranial eye position anchored to headPivot in spinePivot orientation frame. */
   getFirstPersonEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3;
   getDrawableStats(): PilotDrawableStats;
@@ -137,12 +147,16 @@ export interface Pilot3DModel {
 }
 
 // First-person cranial eye anchor relative to headPivot (oriented by spinePivot world quaternion).
-// Matches locomotionLab.ts DEFAULT_EYE_LOCAL_OFFSET ({0, 0.165, -0.125}) & pitch shift (0.032).
+// Matches locomotionLab.ts DEFAULT_EYE_LOCAL_OFFSET ({0, 0.165, -0.125}) & pitch shift (0.032),
+// plus steep-downward look pitch extra clearance shift starting at -0.45 rad (~-25.8°).
 const FP_EYE_OFFSET_X = 0;
 const FP_EYE_OFFSET_Y = 0.165;
 const FP_EYE_OFFSET_Z = -0.125;
 const FP_EYE_DOWN_DROP_M = 0.014;
 const FP_EYE_DOWN_FORWARD_SHIFT_M = 0.032;
+const FP_EYE_STEEP_DOWN_START_RAD = 0.45;
+const FP_EYE_STEEP_DOWN_END_RAD = 1.35;
+const FP_EYE_STEEP_DOWN_EXTRA_FWD_M = 0.085;
 
 // Realistic ~1.78 m adult human proportions (feet soles at y = 0, facing -Z, +Y up, +X right)
 const ANKLE_HEIGHT = PILOT_RIG_METRICS.ankleHeight;
@@ -536,6 +550,9 @@ interface LocomotionInternalState {
   repairProgress: number;
   hasToolAnchor: boolean;
   toolAnchorWorldPos: { x: number; y: number; z: number };
+  hasIkAimTarget: boolean;
+  ikAimTarget: { x: number; y: number; z: number };
+  ikAimWeight: number;
 }
 
 function createLocomotionInternalState(): LocomotionInternalState {
@@ -596,6 +613,9 @@ function createLocomotionInternalState(): LocomotionInternalState {
     repairProgress: 0,
     hasToolAnchor: false,
     toolAnchorWorldPos: { x: 0, y: 0, z: 0 },
+    hasIkAimTarget: false,
+    ikAimTarget: { x: 0, y: 0, z: 0 },
+    ikAimWeight: 0,
   };
 }
 
@@ -642,6 +662,8 @@ function resetLocomotionInternalState(dst: LocomotionInternalState): void {
   dst.grappleLatched = false;
   dst.repairProgress = 0;
   dst.hasToolAnchor = false;
+  dst.hasIkAimTarget = false;
+  dst.ikAimWeight = 0;
 }
 
 function copyFiniteVec3(
@@ -803,16 +825,6 @@ export function createPilot3DModel(
       roughness: 0.44,
       emissive: accentHex,
       emissiveIntensity: 0.56,
-    })
-  );
-
-  const thrusterGlowMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x1e2433,
-      metalness: 0.32,
-      roughness: 0.46,
-      emissive: accentHex,
-      emissiveIntensity: 0.14,
     })
   );
 
@@ -1096,7 +1108,7 @@ export function createPilot3DModel(
 
     const glowGeo = trackTempGeo(new THREE.CircleGeometry(0.03, 12));
     glowGeo.rotateX(Math.PI * 0.5);
-    const glow = new THREE.Mesh(glowGeo, thrusterGlowMat);
+    const glow = new THREE.Mesh(glowGeo, accentStripeMat);
     glow.position.y = -0.048;
     podHolder.add(glow);
   }
@@ -1765,9 +1777,24 @@ export function createPilot3DModel(
   const sBendDirV = new THREE.Vector3();
   const sSlopeFootL: IkVec3 = { x: 0, y: 0, z: 0 };
   const sSlopeFootR: IkVec3 = { x: 0, y: 0, z: 0 };
+  const sLocalNormalL: IkVec3 = { x: 0, y: 1, z: 0 };
+  const sLocalNormalR: IkVec3 = { x: 0, y: 1, z: 0 };
+  const sPinLocal: IkVec3 = { x: 0, y: 0, z: 0 };
+  const sReanchorRes: StancePinReanchorResult = {
+    shouldReanchor: false,
+    reason: 'none',
+    driftM: 0,
+    absYawDeltaRad: 0,
+  };
   const sFootGroundL: IkVec3 = { x: 0, y: 0, z: 0 };
   const sFootGroundR: IkVec3 = { x: 0, y: 0, z: 0 };
   const sSpineAngles = { pitch: 0, yaw: 0, roll: 0 };
+  const tmpHipOffL = new THREE.Vector3();
+  const tmpHipOffR = new THREE.Vector3();
+  const tmpFootNormalL = new THREE.Vector3();
+  const tmpFootNormalR = new THREE.Vector3();
+  const tmpLocalFwd = new THREE.Vector3();
+  const tmpAimDir = new THREE.Vector3();
   let lastWindsurfSide = 0;
   let slopeHasDrop = false;
   let slopePelvisY: number = NOMINAL_PELVIS_Y;
@@ -1777,6 +1804,16 @@ export function createPilot3DModel(
   let slopeAnkleLRoll = 0;
   let slopeAnkleRPitch = 0;
   let slopeAnkleRRoll = 0;
+  let pinAnchorYawL = 0;
+  let pinAnchorYawR = 0;
+  let turnLiftTimerL = 0;
+  let turnLiftTimerR = 0;
+  let targetComBobY = 0;
+  let currentComBobY = 0;
+  let lastEyePitchRad = 0;
+  const TURN_PIVOT_LIFT_DUR_SEC = 0.14;
+  const TURN_PIVOT_LIFT_PEAK_M = 0.04;
+  const SWING_RELEASE_RATE = 22.0;
 
   const hoseCenters = new Float64Array(HOSE_RINGS * 3);
   const sWorldVec = new THREE.Vector3();
@@ -1957,6 +1994,7 @@ export function createPilot3DModel(
     const breath = Math.sin(simTime * breathHz * TWO_PI);
     const agsm = params.agsmActive ? 1 : 0;
     const safePhase = Number.isFinite(params.walkPhase) ? params.walkPhase : 0;
+    targetComBobY = 0;
 
     switch (pose) {
       case 'seated': {
@@ -1999,12 +2037,13 @@ export function createPilot3DModel(
         targetPose.rightFootPos.set(0.138, ANKLE_HEIGHT, 0.02);
         targetPose.leftFootRot.set(0, 0.12, 0);
         targetPose.rightFootRot.set(0, -0.12, 0);
-        targetPose.leftHandPos.set(-0.31, -0.1 + breath * 0.008 + agsm * 0.06, -0.08 - armReach * 0.16);
-        targetPose.rightHandPos.set(0.31, -0.1 + breath * 0.008 + agsm * 0.06, -0.06 - armReach * 0.16);
-        targetPose.leftHandRot.set(0.08, 0.22, -0.12);
-        targetPose.rightHandRot.set(0.08, -0.22, 0.12);
-        targetPose.leftElbowPole.set(-0.66, -0.35, 0.66);
-        targetPose.rightElbowPole.set(0.66, -0.35, 0.66);
+        // Relaxed arms hanging naturally beside hips with elbows tucked rearward (no stiff akimbo flare)
+        targetPose.leftHandPos.set(-0.255, -0.175 + breath * 0.006 + agsm * 0.06, -0.045 - armReach * 0.16);
+        targetPose.rightHandPos.set(0.255, -0.175 + breath * 0.006 + agsm * 0.06, -0.032 - armReach * 0.16);
+        targetPose.leftHandRot.set(0.12, 0.1, -0.05);
+        targetPose.rightHandRot.set(0.12, -0.1, 0.05);
+        targetPose.leftElbowPole.set(-0.34, -0.2, 0.92);
+        targetPose.rightElbowPole.set(0.34, -0.2, 0.92);
         targetPose.leftKneePole.set(-0.18, 0.06, -0.98);
         targetPose.rightKneePole.set(0.18, 0.06, -0.98);
         targetPose.fingerCurlL = agsm ? 0.96 : 0.28;
@@ -2195,7 +2234,9 @@ export function createPilot3DModel(
 
         const crouchDrop =
           pose === 'crouching' ? 0.24 + crouch * 0.08 : pose === 'wading' ? 0.1 : pose === 'sprinting' ? 0.05 : pose === 'jogging' ? 0.025 : 0;
-        const baseY = NOMINAL_PELVIS_Y - crouchDrop + gaitFrame.comBobY * 0.65;
+        const bobY = gaitFrame.comBobY * 0.65;
+        targetComBobY = bobY;
+        const baseY = NOMINAL_PELVIS_Y - crouchDrop + bobY;
         targetPose.pelvisPos.set(gaitFrame.comSwayX * 0.8 + leanX * 0.04, baseY, gaitFrame.comSurgeZ * 0.6);
         targetPose.pelvisRot.set(gaitFrame.pelvisPitchRad, gaitFrame.pelvisYawRad, gaitFrame.pelvisRollRad - leanX * 0.12);
         targetPose.spineRot.set(gaitFrame.thoraxPitchRad + breath * 0.014, gaitFrame.thoraxYawRad, gaitFrame.thoraxRollRad - leanX * 0.1);
@@ -2247,7 +2288,9 @@ export function createPilot3DModel(
         getGaitRegimeParams(regime, locState.surfaceGravity, gaitParams);
         evaluateGaitFrame(gaitFrame, gaitParams, safePhase);
 
-        targetPose.pelvisPos.set(-wallSign * 0.09, 0.84 + gaitFrame.comBobY * 0.5, 0);
+        const wallBobY = gaitFrame.comBobY * 0.5;
+        targetComBobY = wallBobY;
+        targetPose.pelvisPos.set(-wallSign * 0.09, 0.84 + wallBobY, 0);
         targetPose.pelvisRot.set(-0.18, gaitFrame.pelvisYawRad * 0.8, wallSign * 0.28);
         targetPose.spineRot.set(gaitFrame.thoraxPitchRad, gaitFrame.thoraxYawRad, wallSign * 0.24);
         targetPose.headRot.set(0.14, -gaitFrame.thoraxYawRad * 0.4, -wallSign * 0.26);
@@ -2370,7 +2413,9 @@ export function createPilot3DModel(
         const regime = mapPoseToGaitRegime('stumble', locState.surfaceGravity, false);
         getGaitRegimeParams(regime, locState.surfaceGravity, gaitParams);
         evaluateGaitFrame(gaitFrame, gaitParams, safePhase);
-        targetPose.pelvisPos.set(gaitFrame.comSwayX * 1.4, 0.78 + gaitFrame.comBobY * 0.6, 0.06);
+        const stumbleBobY = gaitFrame.comBobY * 0.6;
+        targetComBobY = stumbleBobY;
+        targetPose.pelvisPos.set(gaitFrame.comSwayX * 1.4, 0.78 + stumbleBobY, 0.06);
         targetPose.pelvisRot.set(-0.24, gaitFrame.pelvisYawRad * 1.15, gaitFrame.pelvisRollRad * 1.35);
         targetPose.spineRot.set(-0.34, gaitFrame.thoraxYawRad * 1.1, gaitFrame.thoraxRollRad * 1.15);
         targetPose.headRot.set(0.18, -gaitFrame.thoraxYawRad * 0.5, -0.14);
@@ -2528,7 +2573,7 @@ export function createPilot3DModel(
       }
     }
 
-    // Drive independent index finger curl for scanner/trigger tool poses (default matches 3-finger cluster).
+    // Drive independent index finger curl for ALL 4 Journeyman tools (default matches 3-finger cluster).
     const activeToolKind: JourneymanToolKind = locState.hasActiveTool
       ? locState.activeTool
       : pose === 'scanning'
@@ -2537,6 +2582,9 @@ export function createPilot3DModel(
     if (pose === 'scanning' || activeToolKind === 'scanner') {
       targetPose.indexCurlL = pose === 'scanning' ? 0.22 : targetPose.fingerCurlL;
       targetPose.indexCurlR = 0.42 + clamp(locState.scanPulse, 0, 1) * 0.34;
+    } else if (activeToolKind === 'rangefinder') {
+      targetPose.indexCurlL = targetPose.fingerCurlL;
+      targetPose.indexCurlR = 0.46 + clamp(locState.scanPulse, 0, 1) * 0.28;
     } else if (activeToolKind === 'grapple' || activeToolKind === 'repair') {
       targetPose.indexCurlL = targetPose.fingerCurlL;
       targetPose.indexCurlR =
@@ -2621,6 +2669,168 @@ export function createPilot3DModel(
     }
   }
 
+  function stepSingleFootPin(
+    side: 'left' | 'right',
+    pin: ContactPinState,
+    hasContact: boolean,
+    contactWorld: IkVec3,
+    lockVal: number,
+    dstFootPos: THREE.Vector3,
+    nominalFootPos: THREE.Vector3,
+    dt: number,
+    bodyYaw: number,
+    checkMidline: boolean,
+    allowSwingRelease: boolean
+  ): boolean {
+    const isLeft = side === 'left';
+    const pinActive = hasContact && lockVal > 0.5;
+    let anchorYaw = isLeft ? pinAnchorYawL : pinAnchorYawR;
+    let liftTimer = isLeft ? turnLiftTimerL : turnLiftTimerR;
+
+    if (hasContact) {
+      sTargetIk.x = contactWorld.x;
+      sTargetIk.y = contactWorld.y;
+      sTargetIk.z = contactWorld.z;
+    } else {
+      // Ease swing release toward the active procedural ankle target (not a stale frozen point)
+      tmpVecB.set(dstFootPos.x, dstFootPos.y - ANKLE_HEIGHT, dstFootPos.z)
+        .applyQuaternion(group.quaternion)
+        .add(group.position);
+      sTargetIk.x = tmpVecB.x;
+      sTargetIk.y = tmpVecB.y;
+      sTargetIk.z = tmpVecB.z;
+    }
+
+    const ensureUncrossedTarget = (): void => {
+      if (!checkMidline) return;
+      tmpVecB.set(sTargetIk.x, sTargetIk.y, sTargetIk.z)
+        .sub(group.position)
+        .applyQuaternion(tmpGroupInvQuat);
+      const targetCrossed = isLeft
+        ? tmpVecB.x > STANCE_PIN_LEFT_MIDLINE_X
+        : tmpVecB.x < STANCE_PIN_RIGHT_MIDLINE_X;
+      if (targetCrossed) {
+        // Synthesize rotated stance target in world space preserving caller ground Y
+        tmpVecB.set(nominalFootPos.x, tmpVecB.y, nominalFootPos.z)
+          .applyQuaternion(group.quaternion)
+          .add(group.position);
+        sTargetIk.x = tmpVecB.x;
+        sTargetIk.y = tmpVecB.y;
+        sTargetIk.z = tmpVecB.z;
+      }
+    };
+
+    let usedPin = false;
+    if (pinActive) {
+      const wasPinned = pin.initialized && pin.isPinned;
+      if (wasPinned) {
+        tmpVecA.set(pin.anchorWorldPos.x, pin.anchorWorldPos.y, pin.anchorWorldPos.z)
+          .sub(group.position)
+          .applyQuaternion(tmpGroupInvQuat);
+        sPinLocal.x = tmpVecA.x;
+        sPinLocal.y = tmpVecA.y;
+        sPinLocal.z = tmpVecA.z;
+        evaluateStancePinReanchor(
+          pin,
+          sTargetIk,
+          sPinLocal,
+          bodyYaw - anchorYaw,
+          side,
+          checkMidline,
+          DEFAULT_STANCE_PIN_MAX_DRIFT_M,
+          DEFAULT_STANCE_PIN_MAX_YAW_DELTA_RAD,
+          sReanchorRes
+        );
+        if (sReanchorRes.shouldReanchor) {
+          ensureUncrossedTarget();
+          resetIkContactPinState(pin, sTargetIk);
+          stepContactPinning(
+            pin,
+            sTargetIk,
+            true,
+            dt,
+            false,
+            SWING_RELEASE_RATE,
+            DEFAULT_STANCE_PIN_MAX_DRIFT_M
+          );
+          anchorYaw = bodyYaw;
+          if (sReanchorRes.reason === 'midline_cross' || sReanchorRes.reason === 'yaw_turn') {
+            liftTimer = TURN_PIVOT_LIFT_DUR_SEC;
+          }
+        } else {
+          stepContactPinning(
+            pin,
+            sTargetIk,
+            true,
+            dt,
+            false,
+            SWING_RELEASE_RATE,
+            DEFAULT_STANCE_PIN_MAX_DRIFT_M
+          );
+          liftTimer = Math.max(0, liftTimer - dt);
+        }
+      } else {
+        ensureUncrossedTarget();
+        stepContactPinning(
+          pin,
+          sTargetIk,
+          true,
+          dt,
+          false,
+          SWING_RELEASE_RATE,
+          DEFAULT_STANCE_PIN_MAX_DRIFT_M
+        );
+        anchorYaw = bodyYaw;
+        liftTimer = Math.max(0, liftTimer - dt);
+      }
+
+      const liftU = clamp(1 - liftTimer / TURN_PIVOT_LIFT_DUR_SEC, 0, 1);
+      const liftY = liftTimer > 0 ? Math.sin(Math.PI * liftU) * TURN_PIVOT_LIFT_PEAK_M : 0;
+
+      tmpVecA.set(pin.worldPos.x, pin.worldPos.y, pin.worldPos.z)
+        .sub(group.position)
+        .applyQuaternion(tmpGroupInvQuat);
+      // Allow downhill foot to drop below pilot root Y on slopes (no Math.max(0, ...) clamp)
+      dstFootPos.set(tmpVecA.x, tmpVecA.y + ANKLE_HEIGHT + liftY, tmpVecA.z);
+      usedPin = true;
+    } else {
+      liftTimer = Math.max(0, liftTimer - dt);
+      if (pin.initialized) {
+        stepContactPinning(
+          pin,
+          sTargetIk,
+          false,
+          dt,
+          false,
+          SWING_RELEASE_RATE,
+          DEFAULT_STANCE_PIN_MAX_DRIFT_M
+        );
+        if (allowSwingRelease && pin.contactLock > 0.01) {
+          tmpVecA.set(pin.worldPos.x, pin.worldPos.y, pin.worldPos.z)
+            .sub(group.position)
+            .applyQuaternion(tmpGroupInvQuat);
+          const releaseDist = Math.hypot(
+            tmpVecA.x - dstFootPos.x,
+            tmpVecA.y + ANKLE_HEIGHT - dstFootPos.y,
+            tmpVecA.z - dstFootPos.z
+          );
+          if (releaseDist <= 0.85) {
+            dstFootPos.set(tmpVecA.x, tmpVecA.y + ANKLE_HEIGHT, tmpVecA.z);
+          }
+        }
+      }
+    }
+
+    if (isLeft) {
+      pinAnchorYawL = anchorYaw;
+      turnLiftTimerL = liftTimer;
+    } else {
+      pinAnchorYawR = anchorYaw;
+      turnLiftTimerR = liftTimer;
+    }
+    return usedPin;
+  }
+
   function applyContactPinningAndSlope(pose: Pilot3DPoseKind, dt: number): void {
     slopeHasDrop = false;
     slopePelvisY = NOMINAL_PELVIS_Y;
@@ -2633,43 +2843,49 @@ export function createPilot3DModel(
     if (!locState.active) return;
 
     tmpGroupInvQuat.copy(group.quaternion).invert();
+    tmpLocalFwd.set(0, 0, -1).applyQuaternion(group.quaternion);
+    const bodyYaw = Math.atan2(-tmpLocalFwd.x, -tmpLocalFwd.z);
+
+    const checkMidline =
+      pose !== 'windsurf_stance' && pose !== 'hoverboard_stance' && pose !== 'sliding';
+    const allowSwingRelease =
+      pose !== 'seated' &&
+      pose !== 'windsurf_stance' &&
+      pose !== 'hoverboard_stance' &&
+      pose !== 'swimming' &&
+      pose !== 'airborne_fall' &&
+      pose !== 'vine_swing' &&
+      pose !== 'sliding';
 
     // Foot contact pins bypass the global exp(-9*dt) blend strictly for zero foot-slide!
-    const pinActiveL = locState.hasFootContactL && locState.footLockL > 0.5;
-    if (locState.hasFootContactL) {
-      sTargetIk.x = locState.footContactL.x;
-      sTargetIk.y = locState.footContactL.y;
-      sTargetIk.z = locState.footContactL.z;
-      stepContactPinning(pinFootL, sTargetIk, pinActiveL, dt, false);
-      if (pinActiveL) {
-        tmpVecA.set(pinFootL.worldPos.x, pinFootL.worldPos.y, pinFootL.worldPos.z)
-          .sub(group.position)
-          .applyQuaternion(tmpGroupInvQuat);
-        // Allow downhill foot to drop below pilot root Y on slopes (no Math.max(0, ...) clamp)
-        currentPose.leftFootPos.set(tmpVecA.x, tmpVecA.y + ANKLE_HEIGHT, tmpVecA.z);
-      }
-    } else if (pinFootL.initialized) {
-      stepContactPinning(pinFootL, pinFootL.worldPos, false, dt, false);
-    }
+    const pinActiveL = stepSingleFootPin(
+      'left',
+      pinFootL,
+      locState.hasFootContactL,
+      locState.footContactL,
+      locState.footLockL,
+      currentPose.leftFootPos,
+      targetPose.leftFootPos,
+      dt,
+      bodyYaw,
+      checkMidline,
+      allowSwingRelease
+    );
+    const pinActiveR = stepSingleFootPin(
+      'right',
+      pinFootR,
+      locState.hasFootContactR,
+      locState.footContactR,
+      locState.footLockR,
+      currentPose.rightFootPos,
+      targetPose.rightFootPos,
+      dt,
+      bodyYaw,
+      checkMidline,
+      allowSwingRelease
+    );
 
-    const pinActiveR = locState.hasFootContactR && locState.footLockR > 0.5;
-    if (locState.hasFootContactR) {
-      sTargetIk.x = locState.footContactR.x;
-      sTargetIk.y = locState.footContactR.y;
-      sTargetIk.z = locState.footContactR.z;
-      stepContactPinning(pinFootR, sTargetIk, pinActiveR, dt, false);
-      if (pinActiveR) {
-        tmpVecA.set(pinFootR.worldPos.x, pinFootR.worldPos.y, pinFootR.worldPos.z)
-          .sub(group.position)
-          .applyQuaternion(tmpGroupInvQuat);
-        // Allow downhill foot to drop below pilot root Y on slopes (no Math.max(0, ...) clamp)
-        currentPose.rightFootPos.set(tmpVecA.x, tmpVecA.y + ANKLE_HEIGHT, tmpVecA.z);
-      }
-    } else if (pinFootR.initialized) {
-      stepContactPinning(pinFootR, pinFootR.worldPos, false, dt, false);
-    }
-
-    // Slope pelvis drop + ankle alignment when surface normals are provided (non-accumulating per-frame offsets)
+    // Slope pelvis drop + ankle alignment when surface normals are provided (rotate world normals into group local space!)
     if (locState.hasFootNormalL && locState.hasFootNormalR && (pinActiveL || pinActiveR || isCyclicGaitPose(pose))) {
       sSlopeFootL.x = currentPose.leftFootPos.x;
       sSlopeFootL.y = currentPose.leftFootPos.y - ANKLE_HEIGHT;
@@ -2678,11 +2894,24 @@ export function createPilot3DModel(
       sSlopeFootR.y = currentPose.rightFootPos.y - ANKLE_HEIGHT;
       sSlopeFootR.z = currentPose.rightFootPos.z;
 
+      tmpFootNormalL
+        .set(locState.footNormalL.x, locState.footNormalL.y, locState.footNormalL.z)
+        .applyQuaternion(tmpGroupInvQuat);
+      tmpFootNormalR
+        .set(locState.footNormalR.x, locState.footNormalR.y, locState.footNormalR.z)
+        .applyQuaternion(tmpGroupInvQuat);
+      sLocalNormalL.x = tmpFootNormalL.x;
+      sLocalNormalL.y = tmpFootNormalL.y;
+      sLocalNormalL.z = tmpFootNormalL.z;
+      sLocalNormalR.x = tmpFootNormalR.x;
+      sLocalNormalR.y = tmpFootNormalR.y;
+      sLocalNormalR.z = tmpFootNormalR.z;
+
       computeSlopePelvisAndAnkles(
         sSlopeFootL,
         sSlopeFootR,
-        locState.footNormalL,
-        locState.footNormalR,
+        sLocalNormalL,
+        sLocalNormalR,
         35,
         slopeResult,
         NOMINAL_PELVIS_Y,
@@ -2712,16 +2941,68 @@ export function createPilot3DModel(
       currentPose.pelvisRot.y
     );
 
-    pelvisPivot.position.set(
-      currentPose.pelvisPos.x,
-      slopeHasDrop ? Math.min(currentPose.pelvisPos.y, slopePelvisY) : currentPose.pelvisPos.y,
-      currentPose.pelvisPos.z
-    );
     pelvisPivot.rotation.order = 'YXZ';
     pelvisPivot.rotation.set(
       currentPose.pelvisRot.x + slopePelvisPitch,
       currentPose.pelvisRot.y,
       currentPose.pelvisRot.z + slopePelvisRoll
+    );
+    tmpEuler.set(pelvisPivot.rotation.x, pelvisPivot.rotation.y, pelvisPivot.rotation.z, 'YXZ');
+    tmpQuatPelvis.setFromEuler(tmpEuler);
+
+    // Reach-triangle pelvis lowering so stance/pinned feet reach the floor cleanly without IK clamping
+    let solvedPelvisY = slopeHasDrop
+      ? Math.min(currentPose.pelvisPos.y, slopePelvisY)
+      : currentPose.pelvisPos.y;
+    const applyReachLower =
+      pose !== 'seated' &&
+      pose !== 'windsurf_stance' &&
+      pose !== 'hoverboard_stance' &&
+      pose !== 'swimming' &&
+      pose !== 'airborne_fall' &&
+      pose !== 'vine_swing' &&
+      pose !== 'sliding' &&
+      pose !== 'skill_roll';
+    if (applyReachLower) {
+      const effReach = THIGH_LEN + SHIN_LEN - 0.002;
+      const effReachSq = effReach * effReach;
+      tmpHipOffL.set(-HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis);
+      tmpHipOffR.set(HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis);
+      const checkL = locState.active
+        ? pinFootL.isPinned
+        : isCyclicGaitPose(pose) || pose === 'standing_idle';
+      const checkR = locState.active
+        ? pinFootR.isPinned
+        : isCyclicGaitPose(pose) || pose === 'standing_idle';
+      if (checkL) {
+        const dxL = currentPose.leftFootPos.x - (currentPose.pelvisPos.x + tmpHipOffL.x);
+        const dzL = currentPose.leftFootPos.z - (currentPose.pelvisPos.z + tmpHipOffL.z);
+        const hSqL = dxL * dxL + dzL * dzL;
+        const maxYL =
+          currentPose.leftFootPos.y -
+          tmpHipOffL.y +
+          (hSqL < effReachSq ? Math.sqrt(effReachSq - hSqL) : 0);
+        if (maxYL < solvedPelvisY) solvedPelvisY = maxYL;
+      }
+      if (checkR) {
+        const dxR = currentPose.rightFootPos.x - (currentPose.pelvisPos.x + tmpHipOffR.x);
+        const dzR = currentPose.rightFootPos.z - (currentPose.pelvisPos.z + tmpHipOffR.z);
+        const hSqR = dxR * dxR + dzR * dzR;
+        const maxYR =
+          currentPose.rightFootPos.y -
+          tmpHipOffR.y +
+          (hSqR < effReachSq ? Math.sqrt(effReachSq - hSqR) : 0);
+        if (maxYR < solvedPelvisY) solvedPelvisY = maxYR;
+      }
+      // Keep pelvis strictly above minimum 145-deg flexed leg length (~0.247 m) so stance boots never sink
+      const minFloorPelvisY = Math.min(currentPose.leftFootPos.y, currentPose.rightFootPos.y) + 0.255;
+      if (solvedPelvisY < minFloorPelvisY) solvedPelvisY = minFloorPelvisY;
+    }
+
+    pelvisPivot.position.set(
+      currentPose.pelvisPos.x,
+      solvedPelvisY,
+      currentPose.pelvisPos.z
     );
 
     spinePivot.rotation.order = 'YXZ';
@@ -2736,12 +3017,11 @@ export function createPilot3DModel(
       );
     }
 
+    headPivot.position.set(0, HEAD_PIVOT_Y - (firstPersonMode ? currentComBobY : 0), 0);
     headPivot.rotation.order = 'YXZ';
     headPivot.rotation.set(currentPose.headRot.x, currentPose.headRot.y, currentPose.headRot.z);
 
     // Direct hip positions in pilot.group space (zero GC)
-    tmpEuler.set(pelvisPivot.rotation.x, pelvisPivot.rotation.y, pelvisPivot.rotation.z, 'YXZ');
-    tmpQuatPelvis.setFromEuler(tmpEuler);
     tmpHipL.set(-HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis).add(pelvisPivot.position);
     tmpHipR.set(HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis).add(pelvisPivot.position);
 
@@ -2792,11 +3072,23 @@ export function createPilot3DModel(
       currentPose.rightFootRot.z + slopeAnkleRRoll
     );
 
-    // Resolve hand contact pins & windsurf boom targets strictly in the final solved pelvisPivot/spinePivot frame
+    // Resolve hand contact pins, Journeyman tool aiming, & windsurf boom targets in final spinePivot frame
     const applyBoomTargets = pose === 'windsurf_stance' && hasFiniteBoomTargets(params);
+    const activeToolKind: JourneymanToolKind = locState.hasActiveTool
+      ? locState.activeTool
+      : pose === 'scanning'
+        ? 'scanner'
+        : 'none';
     const pinHandActiveL = locState.active && locState.hasHandTargetL && locState.handLockL > 0.5;
     const pinHandActiveR = locState.active && locState.hasHandTargetR && locState.handLockR > 0.5;
-    if (pinHandActiveL || pinHandActiveR || applyBoomTargets) {
+    const applyToolAimR =
+      locState.active &&
+      !pinHandActiveR &&
+      !applyBoomTargets &&
+      activeToolKind !== 'none' &&
+      locState.hasIkAimTarget &&
+      locState.ikAimWeight > 0.01;
+    if (pinHandActiveL || pinHandActiveR || applyBoomTargets || applyToolAimR) {
       tmpEuler.set(spinePivot.rotation.x, spinePivot.rotation.y, spinePivot.rotation.z, 'YXZ');
       tmpQuatSpine.setFromEuler(tmpEuler);
       tmpSpineOrigin.set(0, SPINE_OFFSET_Y, 0).applyQuaternion(tmpQuatPelvis).add(pelvisPivot.position);
@@ -2805,7 +3097,7 @@ export function createPilot3DModel(
     }
 
     if (locState.active) {
-      if (pinHandActiveL || pinHandActiveR) {
+      if (pinHandActiveL || pinHandActiveR || applyToolAimR) {
         tmpWorldSpineQuat.multiplyQuaternions(group.quaternion, tmpSpineWorldQuat);
         tmpWorldSpineInvQuat.copy(tmpWorldSpineQuat).invert();
       }
@@ -2846,6 +3138,36 @@ export function createPilot3DModel(
         stepContactPinning(pinHandR, sTargetIk, false, dt, false);
       } else if (pinHandR.initialized) {
         stepContactPinning(pinHandR, pinHandR.worldPos, false, dt, false);
+      }
+
+      if (applyToolAimR) {
+        const w = clamp(locState.ikAimWeight, 0, 1);
+        tmpVecB.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
+        tmpVecA
+          .set(locState.ikAimTarget.x, locState.ikAimTarget.y, locState.ikAimTarget.z)
+          .sub(tmpVecB)
+          .applyQuaternion(tmpWorldSpineInvQuat);
+        tmpAimDir.set(
+          tmpVecA.x - SHOULDER_OFFSET_X,
+          tmpVecA.y - SHOULDER_OFFSET_Y,
+          tmpVecA.z
+        );
+        const dirLen = tmpAimDir.length();
+        if (dirLen > 1e-4) {
+          tmpAimDir.multiplyScalar(1 / dirLen);
+          const aimReach = clamp(dirLen * 0.65, 0.36, 0.48);
+          const targetHx = SHOULDER_OFFSET_X + tmpAimDir.x * aimReach;
+          const targetHy = SHOULDER_OFFSET_Y + tmpAimDir.y * aimReach;
+          const targetHz = Math.min(-0.14, tmpAimDir.z * aimReach);
+          currentPose.rightHandPos.x = lerp(currentPose.rightHandPos.x, targetHx, w);
+          currentPose.rightHandPos.y = lerp(currentPose.rightHandPos.y, targetHy, w);
+          currentPose.rightHandPos.z = lerp(currentPose.rightHandPos.z, targetHz, w);
+          const aimHoriz = Math.max(1e-4, Math.hypot(tmpAimDir.x, tmpAimDir.z));
+          const aimPitch = clamp(Math.atan2(tmpAimDir.y, aimHoriz), -1.1, 1.1);
+          const aimYaw = clamp(Math.atan2(-tmpAimDir.x, -tmpAimDir.z), -1.1, 1.1);
+          currentPose.rightHandRot.x = lerp(currentPose.rightHandRot.x, aimPitch, w);
+          currentPose.rightHandRot.y = lerp(currentPose.rightHandRot.y, aimYaw, w);
+        }
       }
     } else {
       if (pinHandL.initialized) {
@@ -3279,7 +3601,6 @@ export function createPilot3DModel(
     accentStripeMat.color.setHex(cleanHex);
     accentStripeMat.emissive.setHex(cleanHex);
     visorMat.emissive.setHex(cleanHex);
-    thrusterGlowMat.emissive.setHex(cleanHex);
     o2LedMat.color.setHex(cleanHex);
     o2LedMat.emissive.setHex(cleanHex);
     wristLedMat.color.setHex(cleanHex);
@@ -3292,16 +3613,37 @@ export function createPilot3DModel(
     toolVisuals.setTierAccent(cleanHex);
   }
 
+  function resetContactPinState(): void {
+    if (disposed) return;
+    resetIkContactPinState(pinFootL, ZERO_VEC3);
+    resetIkContactPinState(pinFootR, ZERO_VEC3);
+    resetIkContactPinState(pinHandL, ZERO_VEC3);
+    resetIkContactPinState(pinHandR, ZERO_VEC3);
+    pinFootL.initialized = false;
+    pinFootR.initialized = false;
+    pinHandL.initialized = false;
+    pinHandR.initialized = false;
+    pinAnchorYawL = 0;
+    pinAnchorYawR = 0;
+    turnLiftTimerL = 0;
+    turnLiftTimerR = 0;
+  }
+
   function setFirstPersonMode(enabled: boolean): void {
     if (disposed) return;
     firstPersonMode = Boolean(enabled);
+    if (!firstPersonMode) {
+      lastEyePitchRad = 0;
+    }
     // Hide head/helmet/neck visuals, severed O2 hose, and secondary chains in 1P mode; keep shadow proxy casting!
     headVisualGroup.visible = !firstPersonMode;
     neckVisualGroup.visible = !firstPersonMode;
     hoseMesh.visible = !firstPersonMode;
     secondaryChainsMesh.visible = !firstPersonMode;
+    chestGroup.visible = !(firstPersonMode && lastEyePitchRad < -FP_EYE_STEEP_DOWN_START_RAD);
     headShadowProxy.visible = true;
     headShadowProxy.castShadow = true;
+    headPivot.position.y = HEAD_PIVOT_Y - (firstPersonMode ? currentComBobY : 0);
   }
 
   function setLocomotionContext(ctx: PilotLocomotionContext | null): void {
@@ -3313,6 +3655,8 @@ export function createPilot3DModel(
       pinFootR.isPinned = false;
       pinHandL.isPinned = false;
       pinHandR.isPinned = false;
+      turnLiftTimerL = 0;
+      turnLiftTimerR = 0;
       return;
     }
     locState.active = true;
@@ -3359,20 +3703,39 @@ export function createPilot3DModel(
     locState.grappleLatched = Boolean(ctx.grappleLatched);
     locState.repairProgress = clamp(finiteOr(ctx.repairProgress, 0), 0, 1);
     locState.hasToolAnchor = copyFiniteVec3(locState.toolAnchorWorldPos, ctx.toolAnchorWorldPos);
+    locState.hasIkAimTarget = copyFiniteVec3(locState.ikAimTarget, ctx.ikAimTarget);
+    locState.ikAimWeight = clamp(finiteOr(ctx.ikAimWeight, 0), 0, 1);
   }
 
   function getFirstPersonEyeWorldPos(out: THREE.Vector3, pitchRad: number): THREE.Vector3 {
     const safePitch = Number.isFinite(pitchRad)
       ? clamp(pitchRad, -Math.PI * 0.5, Math.PI * 0.5)
       : 0;
+    lastEyePitchRad = safePitch;
     const down = safePitch < 0 ? Math.sin(-safePitch) : 0;
+    const steepT =
+      safePitch < -FP_EYE_STEEP_DOWN_START_RAD
+        ? clamp(
+            (-safePitch - FP_EYE_STEEP_DOWN_START_RAD) /
+              (FP_EYE_STEEP_DOWN_END_RAD - FP_EYE_STEEP_DOWN_START_RAD),
+            0,
+            1
+          )
+        : 0;
+    const steepSmooth = steepT * steepT * (3 - 2 * steepT);
+    if (firstPersonMode) {
+      // Hide non-shadow-casting chest plate/harness/O2 LEDs during steep lookdown so boots stay unobstructed
+      chestGroup.visible = safePitch >= -FP_EYE_STEEP_DOWN_START_RAD;
+    }
     headPivot.getWorldPosition(out);
     spinePivot.getWorldQuaternion(tmpEyeSpineQuat);
     tmpEyeOffset
       .set(
         FP_EYE_OFFSET_X,
         FP_EYE_OFFSET_Y - down * FP_EYE_DOWN_DROP_M,
-        FP_EYE_OFFSET_Z - down * FP_EYE_DOWN_FORWARD_SHIFT_M
+        FP_EYE_OFFSET_Z -
+          down * FP_EYE_DOWN_FORWARD_SHIFT_M -
+          steepSmooth * FP_EYE_STEEP_DOWN_EXTRA_FWD_M
       )
       .applyQuaternion(tmpEyeSpineQuat);
     return out.add(tmpEyeOffset);
@@ -3438,20 +3801,15 @@ export function createPilot3DModel(
     const wasFirst = firstUpdate;
     if (firstUpdate || safeDt <= 0 || isWindsurfTackFlip) {
       copyPoseState(currentPose, targetPose);
+      currentComBobY = targetComBobY;
       if (firstUpdate) {
-        resetContactPinState(pinFootL, ZERO_VEC3);
-        resetContactPinState(pinFootR, ZERO_VEC3);
-        resetContactPinState(pinHandL, ZERO_VEC3);
-        resetContactPinState(pinHandR, ZERO_VEC3);
-        pinFootL.initialized = false;
-        pinFootR.initialized = false;
-        pinHandL.initialized = false;
-        pinHandR.initialized = false;
+        resetContactPinState();
       }
       firstUpdate = false;
     } else {
       const alpha = 1 - Math.exp(-9.0 * safeDt);
       blendPoseState(currentPose, targetPose, alpha);
+      currentComBobY = lerp(currentComBobY, targetComBobY, alpha);
     }
 
     // Contact-pinned feet/hands strictly overwrite AFTER global exp(-9*dt) blend!
@@ -3484,11 +3842,10 @@ export function createPilot3DModel(
       (0.36 + boost * 0.24 + (params.agsmActive ? 0.16 : 0)) * (0.92 + 0.08 * Math.sin(safeTime * breathHz * TWO_PI))
     );
 
-    thrusterGlowMat.emissiveIntensity = Math.min(
+    accentStripeMat.emissiveIntensity = Math.min(
       MAX_EMISSIVE,
-      0.08 + boost * 0.72 + (boost > 0.05 ? 0.04 * Math.sin(safeTime * 28.0) : 0)
+      0.24 + boost * 0.44 + (boost > 0.05 ? 0.04 * Math.sin(safeTime * 28.0) : 0)
     );
-    accentStripeMat.emissiveIntensity = Math.min(MAX_EMISSIVE, 0.28 + boost * 0.18);
 
     // Update mounted Journeyman tools
     const effectiveTool: JourneymanToolKind = locState.hasActiveTool
@@ -3570,6 +3927,7 @@ export function createPilot3DModel(
     setTierAccent,
     setFirstPersonMode,
     setLocomotionContext,
+    resetContactPinState,
     getFirstPersonEyeWorldPos,
     getDrawableStats,
     dispose,

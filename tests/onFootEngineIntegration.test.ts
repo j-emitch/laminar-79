@@ -657,8 +657,8 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
           expect(rail).toBeDefined();
           const distToSecret = Math.hypot(rail.obb.cx - secret.pos.x, rail.obb.cz - secret.pos.z);
           expect(distToSecret).toBeLessThanOrEqual(secret.claimRadiusM);
-          const startX = rail.x + Math.sin(rail.yaw) * 2.4;
-          const startZ = rail.z + Math.cos(rail.yaw) * 2.4;
+          const startX = rail.x + Math.sin(rail.yaw) * 1.4;
+          const startZ = rail.z + Math.cos(rail.yaw) * 1.4;
           const startY = sim.terrain.heightAt(startX, startZ);
           sim.deployOnFoot({
             pos: { x: startX, y: startY, z: startZ },
@@ -1053,17 +1053,35 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     }
   });
 
-  it('persists applyReentryTestState across subsequent sim.step() ticks and clears on initWorld', () => {
+  it('persists applyReentryTestState across subsequent sim.step() ticks, keeps seatG<=6 & zero G-LOC, and clears on initWorld', () => {
     const rawKeys = createEmptyRawKeys();
     const sim = createSimForWorld('calibration', true);
+    const pPre = sim.getPlayer()!;
+    // Seed hostile pre-test trim, angular spin, and active G-LOC state to confirm reset.
+    pPre.controls.trimPitch = 0.7;
+    pPre.omega = { x: 1.5, y: 0.8, z: -2.0 };
+    pPre.aero.glocActive = true;
+    pPre.aero.blackoutFactor = 1.0;
+
     sim.applyReentryTestState({
       karmanFraction: 0.75,
       heatFactor: 0.88,
       machNumber: 5.5,
       vhfBlackout: true,
     });
-    for (let i = 0; i < 6; i++) {
+    expect(pPre.controls.trimPitch).toBe(0);
+    expect(pPre.omega.x).toBe(0);
+    expect(pPre.aero.glocActive).toBe(false);
+    expect(pPre.aero.blackoutFactor).toBe(0);
+    expect(Math.hypot(pPre.vel.x, pPre.vel.y, pPre.vel.z)).toBeLessThanOrEqual(320.1);
+    expect(pPre.vel.y).toBeLessThan(-10);
+
+    for (let i = 0; i < 60; i++) {
       sim.step({ player: rawKeys }, FIXED_DT);
+      const stepP = sim.getPlayer()!;
+      expect(Math.abs(stepP.flight?.pilotG ?? stepP.aero.gLoad)).toBeLessThanOrEqual(6.0);
+      expect(stepP.aero.glocActive).toBe(false);
+      expect(stepP.aero.blackoutFactor).toBe(0);
     }
     const p = sim.getPlayer()!;
     const tel = sim.getSpaceDynamicsTelemetry();
@@ -1071,8 +1089,23 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(p.aero.machNumber).toBeCloseTo(5.5, 2);
     expect(p.aero.reentryHeatFactor).toBeCloseTo(0.88, 2);
     expect(p.aero.karmanFraction).toBeCloseTo(0.75, 2);
+    expect(p.aero.entryCorridor).toBe('STEEP');
     expect(tel.vhfBlackout.blackoutActive).toBe(true);
     expect(tel.vhfBlackout.signalStrength).toBe(0);
+
+    // OPTIMAL corridor preview stays gentle, unblacked-out, and within 1..5G
+    sim.applyReentryTestState({
+      karmanFraction: 0.72,
+      heatFactor: 0.35,
+      machNumber: 3.2,
+      vhfBlackout: false,
+    });
+    for (let i = 0; i < 30; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+    }
+    expect(sim.getPlayer()!.aero.entryCorridor).toBe('OPTIMAL');
+    expect(Math.abs(sim.getPlayer()!.flight?.pilotG ?? sim.getPlayer()!.aero.gLoad)).toBeLessThanOrEqual(6.0);
+    expect(sim.getPlayer()!.aero.glocActive).toBe(false);
 
     // Re-initializing world clears the test hook automatically
     const enc = region('calibration');
@@ -1097,6 +1130,168 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(sim.getSpaceDynamicsTelemetry().machNumber).toBeLessThan(1.0);
     expect(sim.getSpaceDynamicsTelemetry().vhfBlackout.blackoutActive).toBe(false);
     expect(sim.getPlayer()!.aero.reentryHeatFactor).toBeLessThan(0.1);
+  });
+
+  it('keeps airborne vaults over cal_vault_rail_1 on surfaceKind=dock with aglM<=1.5 and exposes widened findSupportingParkourPieceAt', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+    const course = sim.getParkourCourse()!;
+    const deck = course.pieces.find((p) => p.id === 'cal_deck_start')!;
+    const rail = course.pieces.find((p) => p.id === 'cal_vault_rail_1')!;
+    expect(deck).toBeDefined();
+    expect(rail).toBeDefined();
+
+    // Widened 0.85m vertical capture window and optional maxAboveM support lookup
+    expect(sim.findSupportingParkourPieceAt(deck.x, deck.deckY - 0.72, deck.z + 8)?.id).toBe(deck.id);
+    expect(sim.getSupportDeckTopY()).toBeCloseTo(deck.deckY, 3);
+    expect(sim.findSupportingParkourPieceAt(deck.x, deck.deckY + 2.2, deck.z + 8)).toBeNull();
+    expect(sim.findSupportingParkourPieceAt(deck.x, deck.deckY + 2.2, deck.z + 8, 3.0)?.id).toBe(deck.id);
+
+    sim.deployOnFoot({
+      pos: { x: rail.x, y: deck.deckY, z: rail.z + 2.0 },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: -7.5 },
+      initialInput: { forward: true, sprint: true, jump: true },
+    });
+
+    let sawAirborneVaultOverPier = false;
+    for (let i = 0; i < 60; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const ofs = sim.getOnFootState();
+      if (!ofs.grounded && (ofs.parkourVerb === 'speed_vault' || ofs.parkourVerb === 'kong_vault')) {
+        sawAirborneVaultOverPier = true;
+        const aglM = ofs.pos.y - ofs.groundHeight;
+        expect(ofs.surfaceKind).toBe('dock');
+        expect(ofs.waterDepth).toBe(0);
+        expect(aglM).toBeGreaterThanOrEqual(-0.01);
+        expect(aglM).toBeLessThanOrEqual(1.5);
+      }
+    }
+    expect(sawAirborneVaultOverPier).toBe(true);
+  });
+
+  it('wires solo 6-DOF RCS orbitJets/jetFlow above 0.92*karman and unlocks SHALLOW skip-rebound vs Chorus 0', () => {
+    // 1. Solo SHALLOW skip-rebound (heat in [0.10, 0.15) band AND >= 0.15) vs Chorus 0
+    const soloSim = createSimForWorld('calibration', true);
+    const sp = soloSim.getPlayer()!;
+    flightOf(sp).reentryHeat = 0.12;
+    sp.pos = { x: 0, y: soloSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    sp.vel = { x: 0, y: -4, z: -180 };
+    soloSim.step({ player: createEmptyRawKeys() }, FIXED_DT);
+    expect(sp.aero.entryCorridor).toBe('SHALLOW');
+    expect(soloSim.getSpaceDynamicsTelemetry().reentryForces.skipLiftAccel).toBeGreaterThan(0);
+
+    const chorusSim = createSimForWorld('calibration', true);
+    const cp = chorusSim.getPlayer()!;
+    flightOf(cp).chorus = new ChorusFlight('rescue', 'calibration');
+    flightOf(cp).reentryHeat = 0.12;
+    cp.pos = { x: 0, y: chorusSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    cp.vel = { x: 0, y: -4, z: -180 };
+    chorusSim.step({ player: createEmptyRawKeys() }, FIXED_DT);
+    expect(chorusSim.getSpaceDynamicsTelemetry().reentryForces.skipLiftAccel).toBe(0);
+    expect(cp.aero.reentryHeatFactor).toBe(0);
+
+    // 2. Solo 6-DOF RCS routes Space+stick/lever through manualJets and mirrors orbitJets/jetFlow
+    const rcsSim = createSimForWorld('calibration', true);
+    const rp = rcsSim.getPlayer()!;
+    rp.pos = { x: 0, y: rcsSim.atmoProfile.karmanAltitudeM * 0.95, z: 0 };
+    rp.vel = { x: 0, y: 0, z: -40 };
+    const rcsKeys = { ...createEmptyRawKeys(), signature: true, yawRight: true, throttleUp: true };
+    rcsSim.step({ player: rcsKeys }, FIXED_DT);
+    const soloFlight = flightOf(rp) as { orbitJets?: boolean; jetFlow?: { x: number; y: number; z: number } };
+    expect(soloFlight.orbitJets).toBe(true);
+    expect(soloFlight.jetFlow?.x).toBeGreaterThan(0);
+    expect(soloFlight.jetFlow?.z).toBeGreaterThan(0);
+
+    // Releasing Space clears orbitJets and zeroes jetFlow immediately
+    rcsSim.step({ player: createEmptyRawKeys() }, FIXED_DT);
+    expect(soloFlight.orbitJets).toBe(false);
+    expect(soloFlight.jetFlow).toEqual({ x: 0, y: 0, z: 0 });
+  });
+
+  it('requires a real parkour verb within 6s at aurelia_glacier_chime instead of stationary proximity', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', true);
+    const secret = getSecretsForWorld('calibration').find((s) => s.id === 'aurelia_glacier_chime')!;
+    expect(secret).toBeDefined();
+
+    // Stationary 0 m/s right on aurelia_glacier_chime emits wrongModeHint='parkour'
+    sim.deployOnFoot({
+      pos: { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    expect(sim.getDiscoveredSecrets().has(secret.id)).toBe(false);
+    expect(sim.getWrongModeHint()).toBe('parkour');
+
+    // Vaulting sec_cal_chime_rail unlocks the 6s verb window and claims aurelia_glacier_chime
+    const rail = sim.getSecretApproachPieces().find((p) => p.kind === 'vault_rail')!;
+    expect(rail).toBeDefined();
+    const startX = rail.x + Math.sin(rail.yaw) * 2.4;
+    const startZ = rail.z + Math.cos(rail.yaw) * 2.4;
+    const deck = sim.getSecretApproachPieces().find((p) => p.id === 'sec_cal_chime_approach_deck');
+    const startY = deck ? deck.deckY : sim.terrain.heightAt(startX, startZ);
+    sim.deployOnFoot({
+      pos: { x: startX, y: startY, z: startZ },
+      yaw: rail.yaw,
+      vel: { x: -Math.sin(rail.yaw) * 7.5, y: 0, z: -Math.cos(rail.yaw) * 7.5 },
+      initialInput: { forward: true, sprint: true, jump: true },
+    });
+    let sawVault = false;
+    for (let i = 0; i < 60; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const verb = sim.getOnFootState().parkourVerb;
+      if (verb === 'speed_vault' || verb === 'kong_vault') sawVault = true;
+      if (sawVault && sim.getDiscoveredSecrets().has(secret.id)) break;
+    }
+    expect(sawVault).toBe(true);
+    expect(sim.getDiscoveredSecrets().has(secret.id)).toBe(true);
+    expect(sim.getWrongModeHint()).toBeNull();
+  });
+
+  it('surfaces missing-tool hints from findNearestInteractable and visor telemetry and suppresses handheld repair at field_repair_beacon', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+    const scannerItem = sim.getWorldInteractables().items.find((it) => it.requiresTool === 'scanner')!;
+    expect(scannerItem).toBeDefined();
+
+    sim.deployOnFoot({
+      pos: { x: scannerItem.pos.x, y: scannerItem.pos.y, z: scannerItem.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    const nearMissing = sim.getNearestInteractable();
+    expect(nearMissing.found).toBe(true);
+    expect(nearMissing.requiredToolMissing).toBe(true);
+    expect(nearMissing.requiredToolHint).toBe('[1] EQUIP SCANNER');
+    const visorMissing = sim.getLocomotionVisorTelemetry();
+    expect(visorMissing.requiredToolMissing).toBe(true);
+    expect(visorMissing.requiredToolHint).toBe('[1] EQUIP SCANNER');
+    expect(visorMissing.interactPrompt).toContain('[1] EQUIP SCANNER');
+
+    // Equipping the required scanner clears the missing-tool hint
+    sim.setOnFootInput({ toolSelect: 'scanner' });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    expect(sim.getNearestInteractable().requiredToolMissing).toBe(false);
+    expect(sim.getNearestInteractable().requiredToolHint).toBe('');
+    expect(sim.getLocomotionVisorTelemetry().requiredToolMissing).toBe(false);
+
+    // Suppress handheld repair while interacting with field_repair_beacon
+    const gaia = createSimForWorld('free_flight', false);
+    const gp = gaia.getPlayer()!;
+    gp.harmony = 40;
+    const beacon = gaia.getWorldInteractables().items.find((it) => it.id === 'gaia_field_repair_beacon')!;
+    expect(beacon).toBeDefined();
+    gaia.deployOnFoot({
+      pos: { x: beacon.pos.x, y: beacon.pos.y, z: beacon.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    gaia.setOnFootInput({ toolSelect: 'repair', interact: true });
+    gaia.step({ player: rawKeys }, FIXED_DT);
+    expect(gaia.getJourneymanToolOutput().repairDelta).toBe(0);
   });
 
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {

@@ -58,6 +58,8 @@ export interface FieldAtlasState {
   parkourBestMs?: Readonly<Record<string, number>>;
   scanner?: Readonly<HarmonicScannerOutput>;
   simTimeSec?: number;
+  /** When `false` (Sortie mode), `outer_frontier` secret cards are badged `EXPEDITION ONLY`. Defaults to `true`. */
+  extended?: boolean;
 }
 
 export interface FieldAtlasOptions {
@@ -715,6 +717,7 @@ export function createFieldAtlas(
   let parkourEntries: Array<[string, number]> = [];
   let scannerState: HarmonicScannerOutput = createEmptyScannerOutput();
   let lastSimTimeSec = 0;
+  let extendedTerrain = true;
 
   // --- Compact passive Harmonic Resonance Scanner HUD ---
   const scannerHudWrap = el('aside', 'fa-scanner-hud');
@@ -969,6 +972,11 @@ export function createFieldAtlas(
       const body = el('div', 'fa-secret-body');
       const head = el('div', 'fa-secret-head');
 
+      const isExpeditionLocked = !extendedTerrain && cardData.band === 'outer_frontier';
+      if (isExpeditionLocked) {
+        card.dataset.expeditionOnly = 'true';
+      }
+
       if (cardData.discovered) {
         // Discovered secret: reveal full name, region, band, claim mode, and verified coords.
         card.dataset.secretId = cardData.id;
@@ -984,6 +992,9 @@ export function createFieldAtlas(
           el('span', 'fa-tag is-muted', CLAIM_MODE_LABELS[cardData.claimMode]),
           el('span', 'fa-coords', `${cardData.regionLabel} · ${formatSecretCoords(cardData.pos)}`)
         );
+        if (isExpeditionLocked) {
+          meta.append(el('span', 'fa-tag is-muted', 'EXPEDITION ONLY'));
+        }
         body.append(head, clue, meta);
       } else {
         // Undiscovered secret: STRICTLY no secret id, name, coordinates, distance, radius, or frequency!
@@ -995,6 +1006,9 @@ export function createFieldAtlas(
         const clue = el('p', 'fa-secret-clue', cardData.clue);
         const meta = el('div', 'fa-secret-tell-meta');
         meta.append(el('span', 'fa-tag is-gold', TELL_KIND_LABELS[cardData.tellKind]));
+        if (isExpeditionLocked) {
+          meta.append(el('span', 'fa-tag is-muted', 'EXPEDITION ONLY'));
+        }
         body.append(head, clue, meta);
       }
 
@@ -1135,6 +1149,9 @@ export function createFieldAtlas(
     discoveredSet = toValidSecretSet(state.discoveredSecrets);
     spottedPoisSet = toSafeIdSet(state.spottedPois);
     parkourEntries = sanitizeParkourMap(state.parkourBestMs);
+    if (state.extended !== undefined) {
+      extendedTerrain = Boolean(state.extended);
+    }
     if (state.simTimeSec !== undefined) {
       lastSimTimeSec = safeFinite(state.simTimeSec, lastSimTimeSec);
     }

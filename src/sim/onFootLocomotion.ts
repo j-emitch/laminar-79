@@ -125,6 +125,8 @@ export interface OnFootLocomotionAux {
   wasInWater: boolean;
   wasHydroSkipping: boolean;
   wasGrounded: boolean;
+  /** Synchronized half-span (m) traveled forward/back relative to hip during one locked stance. */
+  stanceHalfSpanM: number;
 }
 
 /** Per-tick edge events populated into a caller-reused struct (zero allocations). */
@@ -192,6 +194,7 @@ export function createOnFootLocomotionAux(): OnFootLocomotionAux {
     wasInWater: false,
     wasHydroSkipping: false,
     wasGrounded: true,
+    stanceHalfSpanM: 0,
   };
 }
 
@@ -222,6 +225,7 @@ export function resetOnFootLocomotionAux(aux: OnFootLocomotionAux): void {
   aux.wasInWater = false;
   aux.wasHydroSkipping = false;
   aux.wasGrounded = true;
+  aux.stanceHalfSpanM = 0;
 }
 
 export function createEmptyOnFootStepEvents(): OnFootStepEvents {
@@ -1186,6 +1190,35 @@ export function stepOnFootLocomotion(
   updateOnFootContactTargets(state, aux);
 }
 
+/** Pilot3D total leg reach (thigh 0.425m + shin 0.390m = 0.815m). */
+const PILOT_LEG_MAX_REACH_M = 0.815;
+/** Lowered pelvis vertical clearance above ankle (0.60m) for reach envelope budgeting. */
+const PILOT_LOWERED_PELVIS_DY_M = 0.60;
+/**
+ * Maximum horizontal stance half-span (m), bounded within `0.92 * sqrt(0.815^2 - 0.60^2) (~0.507m)`
+ * and strictly below `0.92 * 0.60m (0.552m)` so lowered-pelvis IK never rips boots off the ground.
+ */
+const MAX_STANCE_HALF_SPAN_M = Math.min(
+  0.50,
+  0.92 * Math.sqrt(PILOT_LEG_MAX_REACH_M * PILOT_LEG_MAX_REACH_M - PILOT_LOWERED_PELVIS_DY_M * PILOT_LOWERED_PELVIS_DY_M)
+);
+/** Nominal 1g stance half-span (m): keeps Pelagia (1.61x) < 0.50m while matching upright gait. */
+const NOMINAL_STANCE_HALF_SPAN_1G_M = 0.305;
+
+function resolveGaitPoseForStride(
+  horizSpeed: number,
+  crouching: boolean,
+  inWadeBand: boolean,
+  pivoting: boolean
+): Pilot3DPoseKind {
+  if (inWadeBand) return 'wading';
+  if (pivoting) return 'turn_pivot';
+  if (crouching) return 'crouching';
+  if (horizSpeed >= 6.2) return 'sprinting';
+  if (horizSpeed >= 3.2) return 'jogging';
+  return 'walking';
+}
+
 /**
  * Advance stride gait phase & footstep / wet-boot tracking (zero-GC).
  * Shared by terrain locomotion and elevated parkour decks / wall-runs.
@@ -1205,9 +1238,26 @@ export function stepOnFootStridePhase(
   if (h <= 0 || !Number.isFinite(horizSpeed) || horizSpeed <= 0.35) return 0;
 
   const prof = computeGravityLocomotionProfile(surfaceGravity, _scratchProfile);
-  const strideLen = BASE_STRIDE_LENGTH_M * prof.strideLengthScale * (aux.crouching ? 0.68 : 1.0);
-  const speedRatio = horizSpeed / Math.max(0.25, strideLen);
-  const dPhase = speedRatio * prof.strideCadenceScale * Math.PI * h;
+  const gaitPose = resolveGaitPoseForStride(
+    horizSpeed,
+    aux.crouching,
+    inWadeBand,
+    aux.pivotTimer > 0
+  );
+  const duty = resolveGaitDutyFactor(gaitPose, horizSpeed);
+  // Couple step travel monotonically to gravity (slower loping steps in low-G, quicker in high-G)
+  // while keeping locked-stance travel `2 * halfSpan` strictly inside Pilot3D's leg reach envelope.
+  const gravityStepScale = prof.strideLengthScale / prof.strideCadenceScale;
+  const rawHalfSpan =
+    NOMINAL_STANCE_HALF_SPAN_1G_M * (aux.crouching ? 0.68 : 1.0) * gravityStepScale;
+  const maxHalfSpan = clamp(rawHalfSpan, 0.08, MAX_STANCE_HALF_SPAN_M);
+  const effStepLen = Math.min(
+    BASE_STRIDE_LENGTH_M * prof.strideLengthScale * (aux.crouching ? 0.68 : 1.0),
+    maxHalfSpan / Math.max(0.15, duty)
+  );
+  // Exact 1:1 lock: distance traveled over locked duty window equals 2 * (effStepLen * duty).
+  aux.stanceHalfSpanM = clamp(effStepLen * duty, 0.08, MAX_STANCE_HALF_SPAN_M);
+  const dPhase = (horizSpeed / Math.max(0.25, effStepLen)) * Math.PI * h;
   const prevStepIdx = Math.floor(state.walkPhase / Math.PI);
   const nextPhase = state.walkPhase + dPhase;
   const nextStepIdx = Math.floor(nextPhase / Math.PI);
@@ -1264,14 +1314,14 @@ function resolveGaitDutyFactor(pose: Pilot3DPoseKind, speed: number): number {
     case 'turn_pivot':
       return 0.62;
     case 'jogging':
-      return 0.39;
+      return 0.36;
     case 'sprinting':
-      return 0.26;
+      return 0.25;
     default:
       if (speed < 0.25) return 1.0;
       if (speed < 3.2) return 0.62;
-      if (speed < 6.2) return 0.39;
-      return 0.26;
+      if (speed < 6.2) return 0.36;
+      return 0.25;
   }
 }
 
@@ -1333,10 +1383,30 @@ export function updateOnFootContactTargets(
   if (speed >= 0.25 && duty < 1) {
     dirX = state.vel.x / speed;
     dirZ = state.vel.z / speed;
-    const halfSpan = clamp(speed * 0.085, 0.08, 0.34);
+    const halfSpan =
+      aux.stanceHalfSpanM > 0
+        ? clamp(aux.stanceHalfSpanM, 0.08, MAX_STANCE_HALF_SPAN_M)
+        : clamp(
+            NOMINAL_STANCE_HALF_SPAN_1G_M * (aux.crouching ? 0.68 : 1.0),
+            0.08,
+            MAX_STANCE_HALF_SPAN_M
+          );
+    // Align fore offset phase exactly with `computeStanceLockWeight > 0.5` rising edge (`1 - 0.5*edge`)
+    // through falling edge (`duty - 0.5*edge`) so touchdown lead + locked travel match 1:1.
+    const edge = Math.min(0.06, duty * 0.25, (1 - duty) * 0.25);
+    const lockStart = 1 - 0.5 * edge;
     const invDuty = 1 / Math.max(0.15, duty);
-    foreL = uL <= duty ? lerp(halfSpan, -halfSpan, uL * invDuty) : lerp(-halfSpan, halfSpan, (uL - duty) / Math.max(0.15, 1 - duty));
-    foreR = uR <= duty ? lerp(halfSpan, -halfSpan, uR * invDuty) : lerp(-halfSpan, halfSpan, (uR - duty) / Math.max(0.15, 1 - duty));
+    const invSwing = 1 / Math.max(0.15, 1 - duty);
+    const uFromLockL = wrapUnit01(uL - lockStart);
+    const uFromLockR = wrapUnit01(uR - lockStart);
+    foreL =
+      uFromLockL <= duty
+        ? lerp(halfSpan, -halfSpan, uFromLockL * invDuty)
+        : lerp(-halfSpan, halfSpan, (uFromLockL - duty) * invSwing);
+    foreR =
+      uFromLockR <= duty
+        ? lerp(halfSpan, -halfSpan, uFromLockR * invDuty)
+        : lerp(-halfSpan, halfSpan, (uFromLockR - duty) * invSwing);
   }
 
   const lx = baseLx + dirX * foreL;

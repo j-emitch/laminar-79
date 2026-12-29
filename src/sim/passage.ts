@@ -252,7 +252,8 @@ export function computeMaxQAndReentry(
   verticalSpeed: number,
   density: number,
   profile: WorldAtmosphereProfile,
-  out?: MaxQReentryResult
+  out?: MaxQReentryResult,
+  isChorus = false
 ): MaxQReentryResult {
   const safeY = Number.isFinite(y) ? Math.max(0, y) : 0;
   const safeV = Number.isFinite(speed) ? Math.max(0, speed) : 0;
@@ -273,21 +274,40 @@ export function computeMaxQAndReentry(
   const q = 0.5 * safeRho * safeV * safeV;
   const maxQFactor = clamp(q / Math.max(1000, profile.maxQDynamicPressurePa), 0, 1);
 
-  const interfaceBand =
-    smoothstep(profile.breakoutStartM * 0.52, profile.breakoutStartM * 0.95, safeY) *
-    (1 - smoothstep(karman * 1.02, karman * 1.55, safeY));
-  const steepPlungeBoost = 1 + 0.35 * smoothstep(36, 52, -safeVy);
-  const descentHeat =
-    smoothstep(8, 52, -safeVy) *
-    steepPlungeBoost *
-    smoothstep(65, 165, safeV) *
-    clamp(safeRho / Math.max(0.15, profile.seaLevelDensity * 0.55), 0, 1.4);
-  const ascentHeat =
-    smoothstep(140, 220, safeV) *
-    smoothstep(0.35, 0.85, karmanFraction) *
-    clamp(safeRho / Math.max(0.15, profile.seaLevelDensity * 0.7), 0, 1) *
-    0.55;
-  const reentryHeatFactor = clamp((descentHeat + ascentHeat) * interfaceBand, 0, 1);
+  let reentryHeatFactor = 0;
+  if (!isChorus) {
+    const interfaceBand =
+      smoothstep(profile.breakoutStartM * 0.52, profile.breakoutStartM * 0.95, safeY) *
+      (1 - smoothstep(karman * 1.02, karman * 1.55, safeY));
+    const steepPlungeBoost = 1 + 0.35 * smoothstep(36, 52, -safeVy);
+    const descentHeat =
+      smoothstep(8, 52, -safeVy) *
+      steepPlungeBoost *
+      smoothstep(65, 165, safeV) *
+      clamp(safeRho / Math.max(0.15, profile.seaLevelDensity * 0.55), 0, 1.4);
+    const ascentHeat =
+      smoothstep(140, 220, safeV) *
+      smoothstep(0.35, 0.85, karmanFraction) *
+      clamp(safeRho / Math.max(0.15, profile.seaLevelDensity * 0.7), 0, 1) *
+      0.55;
+    // Gentle high-speed shallow-entry compression term so solo SHALLOW descents
+    // (-8 < vy < 0, speed >= 110, karmanFrac >= 0.55) reach >= 0.10 heat and
+    // trigger Apollo skip-rebound cushion without crossing the 0.42 VHF blackout gate.
+    const shallowCompressionHeat =
+      karmanFraction >= 0.55 && safeV >= 110 && safeVy < 0
+        ? 0.24 *
+          (0.55 + 0.45 * smoothstep(0.55, 0.72, karmanFraction)) *
+          (0.55 + 0.45 * smoothstep(110, 195, safeV)) *
+          smoothstep(0, 1.5, -safeVy) *
+          (1 - smoothstep(10, 20, -safeVy)) *
+          clamp(safeRho / Math.max(0.08, profile.seaLevelDensity * 0.18), 0, 1.0)
+        : 0;
+    reentryHeatFactor = clamp(
+      Math.max(descentHeat + ascentHeat, shallowCompressionHeat) * interfaceBand,
+      0,
+      1
+    );
+  }
 
   if (out) {
     out.maxQFactor = maxQFactor;

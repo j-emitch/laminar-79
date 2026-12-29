@@ -52,6 +52,16 @@ export interface OnFootHudData {
   cameraMode?: CameraMode;
   firstPerson?: boolean;
   interactPrompt?: string;
+  interactActionVerb?: string;
+  interactLabel?: string;
+  interactRequiredTool?: JourneymanToolKind;
+  interactRequiredToolMissing?: boolean;
+  interactRequiredToolHint?: string;
+  interactHoldProgress?: number;
+  /** Separate active handheld tool readout (e.g. `LOCK 123m` / `PULSE SCAN`), decoupled from `[E]` interact pill. */
+  toolPrompt?: string;
+  grounded?: boolean;
+  aglM?: number;
   /** Passive Harmonic Resonance Scanner readout (bearing cone & strength only — zero distance/coords). */
   scanner?: Readonly<HarmonicScannerOutput> | null;
   scannerActive?: boolean;
@@ -757,7 +767,9 @@ export class FlightHud {
   private readonly onFootStripEl: HTMLElement;
   private readonly onFootVerbFlashEl: HTMLElement;
   private readonly onFootInteractEl: HTMLElement;
+  private readonly onFootInteractKeyEl: HTMLElement;
   private readonly onFootInteractTextEl: HTMLElement;
+  private readonly onFootToolPromptEl: HTMLElement;
   private readonly onFootModeTagEl: HTMLElement;
   private readonly onFootSurfaceEl: HTMLElement;
   private readonly onFootToolBadgeEl: HTMLElement;
@@ -782,7 +794,11 @@ export class FlightHud {
   private lastOnFootVerbText = '';
   private lastOnFootVerbTone = '';
   private lastOnFootInteractVis = false;
+  private lastOnFootInteractKeyVis = true;
+  private lastOnFootInteractWarn = false;
   private lastOnFootInteractText = '';
+  private lastOnFootToolPromptVis = false;
+  private lastOnFootToolPromptText = '';
   private lastOnFootModeTag = '';
   private lastOnFootSurface = '';
   private lastOnFootToolLabel = '';
@@ -1121,8 +1137,9 @@ export class FlightHud {
       <!-- On-Foot / Parkour Aerospace-Glass HUD Strip (Pure-Flow-compliant, shown strictly when mode === 'on_foot') -->
       <div class="hud-onfoot-strip hud-hideable" id="hud-onfoot-strip" hidden style="display:none;">
         <div class="onfoot-verb-flash" id="hud-onfoot-verb-flash" hidden></div>
+        <div class="onfoot-interact-prompt" id="hud-onfoot-tool-prompt" hidden style="border-color:rgba(82,247,255,0.52);color:#b7f8ff;padding:2px 9px;font-size:8.5px;"></div>
         <div class="onfoot-interact-prompt" id="hud-onfoot-interact" hidden>
-          <span class="onfoot-keycap" aria-hidden="true">E</span>
+          <span class="onfoot-keycap" id="hud-onfoot-interact-key" aria-hidden="true">E</span>
           <span id="hud-onfoot-interact-text"></span>
         </div>
         <div class="onfoot-panel" id="hud-onfoot-panel">
@@ -1184,7 +1201,9 @@ export class FlightHud {
     this.onFootStripEl = root.querySelector('#hud-onfoot-strip')!;
     this.onFootVerbFlashEl = root.querySelector('#hud-onfoot-verb-flash')!;
     this.onFootInteractEl = root.querySelector('#hud-onfoot-interact')!;
+    this.onFootInteractKeyEl = root.querySelector('#hud-onfoot-interact-key')!;
     this.onFootInteractTextEl = root.querySelector('#hud-onfoot-interact-text')!;
+    this.onFootToolPromptEl = root.querySelector('#hud-onfoot-tool-prompt')!;
     this.onFootModeTagEl = root.querySelector('#hud-onfoot-mode-tag')!;
     this.onFootSurfaceEl = root.querySelector('#hud-onfoot-surface')!;
     this.onFootToolBadgeEl = root.querySelector('#hud-onfoot-tool')!;
@@ -1854,6 +1873,10 @@ export class FlightHud {
         this.lastOnFootInteractVis = false;
         this.onFootInteractEl.hidden = true;
       }
+      if (this.lastOnFootToolPromptVis) {
+        this.lastOnFootToolPromptVis = false;
+        this.onFootToolPromptEl.hidden = true;
+      }
     }
   }
 
@@ -1912,6 +1935,8 @@ export class FlightHud {
     const hydroSkipping = Boolean(data.hydroSkipping ?? tel?.hydroSkipping);
     const swimming = Boolean(data.swimming ?? tel?.swimming);
     const wading = Boolean(data.wading ?? tel?.wading);
+    const isGrounded = data.grounded ?? tel?.grounded ?? true;
+    const isAirborneHigh = !isGrounded && (data.aglM ?? 0) > 1.5;
     const rawSurf: SurfaceMaterialKind = data.surfaceKind ?? tel?.surfaceKind ?? 'rock';
     const surfKey: SurfaceMaterialKind =
       rawSurf in SURFACE_BADGE_LABELS ? rawSurf : 'rock';
@@ -1921,11 +1946,17 @@ export class FlightHud {
         ? 'SWIM'
         : wading
           ? 'WADE'
-          : SURFACE_BADGE_LABELS[surfKey];
+          : isAirborneHigh
+            ? 'AIR'
+            : SURFACE_BADGE_LABELS[surfKey];
     if (surfLabel !== this.lastOnFootSurface) {
       this.lastOnFootSurface = surfLabel;
       const surfCol =
-        hydroSkipping || swimming || wading ? '#38e8f2' : SURFACE_BADGE_COLORS[surfKey];
+        hydroSkipping || swimming || wading
+          ? '#38e8f2'
+          : isAirborneHigh
+            ? '#a8d8ff'
+            : SURFACE_BADGE_COLORS[surfKey];
       this.onFootSurfaceEl.textContent = surfLabel;
       this.onFootSurfaceEl.style.color = surfCol;
       this.onFootSurfaceEl.style.borderColor = surfCol;
@@ -1999,16 +2030,67 @@ export class FlightHud {
       }
     }
 
-    // 4. Contextual [E] interact prompt (strictly hidden when empty; safe textContent only)
-    const promptClean = sanitizeInteractPrompt(data.interactPrompt ?? tel?.interactPrompt ?? '');
+    // 4a. Active handheld tool readout pill (strictly separated from [E] interact pill)
+    const toolPromptClean = sanitizeInteractPrompt(data.toolPrompt ?? '');
+    const showToolPrompt = toolPromptClean.length > 0;
+    if (showToolPrompt !== this.lastOnFootToolPromptVis) {
+      this.lastOnFootToolPromptVis = showToolPrompt;
+      this.onFootToolPromptEl.hidden = !showToolPrompt;
+    }
+    if (showToolPrompt && toolPromptClean !== this.lastOnFootToolPromptText) {
+      this.lastOnFootToolPromptText = toolPromptClean;
+      this.onFootToolPromptEl.textContent = toolPromptClean;
+    }
+
+    // 4b. Contextual [E] interact prompt (supports missing-tool hints & ACTION · LABEL (XX%) hold progress)
+    const rawHold = data.interactHoldProgress ?? 0;
+    const holdProg = Number.isFinite(rawHold) ? clamp(rawHold, 0, 1) : 0;
+    const missingTool = Boolean(data.interactRequiredToolMissing);
+    const missingHint = (data.interactRequiredToolHint ?? '').trim();
+    const verbClean = (data.interactActionVerb ?? '').trim().toUpperCase();
+    const labelClean = (data.interactLabel ?? '').trim().toUpperCase();
+    const basePromptClean = sanitizeInteractPrompt(data.interactPrompt ?? tel?.interactPrompt ?? '');
+    let promptClean = '';
+    let showKeycapE = true;
+    if (missingTool) {
+      promptClean = missingHint || basePromptClean || 'EQUIP TOOL';
+      showKeycapE = false;
+    } else if (holdProg > 0 && holdProg < 1) {
+      const pct = Math.round(holdProg * 100);
+      if (verbClean && labelClean) {
+        promptClean = `${verbClean} \u00b7 ${labelClean} (${pct}%)`;
+      } else if (basePromptClean) {
+        promptClean = basePromptClean.includes('%')
+          ? basePromptClean
+          : `${basePromptClean} (${pct}%)`;
+      }
+    } else if (verbClean && labelClean) {
+      promptClean = `${verbClean} \u00b7 ${labelClean}`;
+    } else {
+      promptClean = basePromptClean;
+    }
+
     const showPrompt = promptClean.length > 0;
     if (showPrompt !== this.lastOnFootInteractVis) {
       this.lastOnFootInteractVis = showPrompt;
       this.onFootInteractEl.hidden = !showPrompt;
     }
-    if (showPrompt && promptClean !== this.lastOnFootInteractText) {
-      this.lastOnFootInteractText = promptClean;
-      this.onFootInteractTextEl.textContent = promptClean;
+    if (showPrompt) {
+      if (showKeycapE !== this.lastOnFootInteractKeyVis) {
+        this.lastOnFootInteractKeyVis = showKeycapE;
+        this.onFootInteractKeyEl.hidden = !showKeycapE;
+      }
+      if (missingTool !== this.lastOnFootInteractWarn) {
+        this.lastOnFootInteractWarn = missingTool;
+        this.onFootInteractEl.style.borderColor = missingTool
+          ? 'rgba(255,209,102,0.82)'
+          : 'rgba(66,255,210,0.54)';
+        this.onFootInteractEl.style.color = missingTool ? '#ffe59e' : '#ecfffa';
+      }
+      if (promptClean !== this.lastOnFootInteractText) {
+        this.lastOnFootInteractText = promptClean;
+        this.onFootInteractTextEl.textContent = promptClean;
+      }
     }
 
     // 5. Stamina & thermal heat/frost slim bars

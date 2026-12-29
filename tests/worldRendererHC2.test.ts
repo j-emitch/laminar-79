@@ -111,6 +111,14 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     bloomEnabled: initialTier !== 'PERF',
     targetPixelRatio: 1,
     recordFrame: () => false,
+    setQualityTier: vi.fn((tier: QualityTier) => {
+      frameGovernor.qualityTier = tier;
+      frameGovernor.shadowRefreshEveryNFrames =
+        tier === 'ULTRA' ? 1 : tier === 'HIGH' ? 2 : tier === 'BALANCED' ? 3 : 4;
+      frameGovernor.bloomEnabled = tier !== 'PERF';
+      frameGovernor.targetPixelRatio =
+        tier === 'ULTRA' ? 1 : tier === 'HIGH' ? 1 : tier === 'BALANCED' ? 1 : 0.85;
+    }),
     getPerfSnapshot: noop,
   };
 
@@ -119,6 +127,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     uniforms: { uMeshCenterXZ: { value: new THREE.Vector2() } },
     update: vi.fn(),
     setSunShadow: vi.fn(),
+    setNearSunShadow: vi.fn(),
     setShadowTapCount: vi.fn(),
     setCausticsChromatic: vi.fn(),
     setPlanarClipPass: vi.fn(),
@@ -129,6 +138,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     uniforms: { uMeshCenterXZ: { value: new THREE.Vector2() } },
     update: vi.fn(),
     setSunShadow: vi.fn(),
+    setNearSunShadow: vi.fn(),
     setShadowTapCount: vi.fn(),
     setCausticsChromatic: vi.fn(),
     setPlanarReflection: vi.fn(),
@@ -147,6 +157,19 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     setSunShadow: vi.fn(),
     setShadowTapCount: vi.fn(),
     setPlanarClipPass: vi.fn(),
+  };
+  const cloudDeckHandle = {
+    mesh: new THREE.Mesh(),
+    strataMeshes: [] as THREE.Mesh[],
+    update: vi.fn(),
+    setGodRayCount: vi.fn(),
+  };
+  const arrivals = {
+    setAllowPmremBake: vi.fn(),
+    setQualityTier: vi.fn(),
+    enter: vi.fn(() => undefined),
+    stage: vi.fn(),
+    dispose: vi.fn(),
   };
   const outerTerrainClipSpy = vi.fn();
   const outerTerrainMesh = new THREE.Mesh();
@@ -241,6 +264,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
       fps: 60, frameMs: 16.67, drawCalls: 120, triangles: 40000,
       pixelRatio: 1, qualityTier: initialTier, geometries: 10, textures: 5,
       renderPaused: false, activeDrawCalls: 120,
+      nearCascadeActive: false, planarReflectionActive: false,
     },
     onFootPilot: null,
     firstPersonPilotEnabled: false,
@@ -278,10 +302,11 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     aeroVisuals: { update: noop, kineticStreaksGroup },
     ambientWindProbePos: { x: 0, y: 140, z: 0 },
     ambientWindScratch: { x: 0, y: 0, z: 0 },
+    arrivals,
     biomePropsHandle,
     bloomPass: { strength: 0.24, enabled: initialTier !== 'PERF', setSize: noop },
     camera,
-    cloudDeckHandle: null,
+    cloudDeckHandle,
     cockpitShadowForceRefresh: true,
     cockpitShadowLayerCam: new THREE.PerspectiveCamera(),
     cockpitSunLight,
@@ -300,6 +325,18 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     cockpitSunLightOrigFar: 4.2,
     cockpitSunLightOrigBias: -0.0005,
     cockpitSunLightOrigNormalBias: 0.005,
+    nearCascadeActive: false,
+    lastNearShadowMatrix: new THREE.Matrix4(),
+    lastNearShadowCenter: new THREE.Vector3(),
+    nearSunShadowStateOut: {
+      shadowMap: null,
+      shadowMatrix: new THREE.Matrix4(),
+      enabled: false,
+      center: { x: 0, y: 0, z: 0 },
+      radiusM: 18.0,
+    },
+    nearOuterVisScratch: [],
+    nearStrataVisScratch: [],
     composer: { render: composerRender, setPixelRatio: noop, setSize: noop, reset: vi.fn(), passes: [], dispose: vi.fn() },
     composerRtType: THREE.HalfFloatType,
     depths: null,
@@ -452,6 +489,8 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     waterHandle,
     biomePropsHandle,
     scenicLandmarks,
+    cloudDeckHandle,
+    arrivals,
     outerTerrainClipSpy,
     selectClouds,
     helmetVisor,
@@ -530,33 +569,80 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.kineticStreaksGroup.visible).toBe(false);
   });
 
-  it('disables exterior near-cascade cleanly (nearCascadeActive=false, zero wasted shadowScratchRT) and restores ±0.92m Layer-1 in cockpit', () => {
+  it('activates real single-sun dual-cascade ±18m near-CSM (intensity=0) in exterior mode and restores ±0.92m Layer-1 in cockpit', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals } = createTestSim('twin_mirrors', vec3(12, 40, -18));
     signals.playerAgl = 40;
     const baseTotal = rig.sunLight.intensity;
+    const parkourMeshes = {
+      setNearSunShadow: vi.fn(),
+      setContactOccluders: vi.fn(),
+    };
+    rig.raw.speederScene = {
+      getParkourMeshes: () => parkourMeshes,
+      setMicroDetailVisible: vi.fn(),
+      getLivingEcosystems: () => null,
+    };
 
-    // Switch to exterior -> single 2048² sunLight stays at full intensity, cockpitSunLight disabled cleanly
+    // Switch to exterior -> cockpitSunLight reparents to scene with ±18m Layer-0 frustum & intensity=0 (zero double-lighting!)
     rig.wr.setCockpitVisible(false);
-    expect(rig.cockpitSunLight.parent).toBe(rig.cockpitRoot);
+    expect(rig.cockpitSunLight.parent).toBe(rig.scene);
     expect(rig.cockpitSunLight.intensity).toBe(0);
-    expect(rig.cockpitSunLight.castShadow).toBe(false);
+    expect(rig.cockpitSunLight.castShadow).toBe(true);
+    expect(rig.cockpitSunLight.layers.mask).toBe(1); // Layer 0 only
+    expect(rig.cockpitSunLight.shadow.camera.left).toBeCloseTo(-18, 4);
+    expect(rig.cockpitSunLight.shadow.camera.right).toBeCloseTo(18, 4);
+    expect(rig.cockpitSunLight.shadow.camera.top).toBeCloseTo(18, 4);
+    expect(rig.cockpitSunLight.shadow.camera.bottom).toBeCloseTo(-18, 4);
     expect(rig.sunLight.intensity).toBeCloseTo(baseTotal, 4);
     expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(false);
+    expect(rig.wr.getPerfMetrics().nearCascadeActive).toBe(false);
 
-    // Frames 0..2: only sunLight shadow initializes; zero wasted exterior shadowScratchRT passes
+    // Frame 0 initializes far sunLight shadow; Frame 1 renders ±18m near-CSM into shadowScratchRT (mutually excluded!)
     rig.wr.setExternalCameraOverride(true, vec3(14.37, 2.0, -7.83), vec3(14.37, 2.0, -20), 75, 0, undefined, 0.13);
-    for (let i = 0; i < 3; i++) {
-      rig.passLog.length = 0;
-      rig.raw.cockpitShadowForceRefresh = true;
-      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
-      expect(rig.passLog).not.toContain('shadowScratchRT');
-    }
+    rig.passLog.length = 0;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
     expect(rig.sunLight.shadow.map).not.toBeNull();
-    expect(rig.cockpitSunLight.shadow.map).toBeNull();
-    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(false);
+    expect(rig.passLog).not.toContain('shadowScratchRT');
 
-    // Switch back to cockpit -> exact Layer-1 ±0.92m restore
+    rig.passLog.length = 0;
+    rig.raw.cockpitShadowForceRefresh = true;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.passLog).toContain('shadowScratchRT');
+    expect(rig.cockpitSunLight.shadow.map).not.toBeNull();
+    expect(rig.cockpitSunLight.intensity).toBe(0);
+    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(true);
+    expect(rig.wr.getPerfMetrics().nearCascadeActive).toBe(true);
+
+    const nearState = rig.wr.getNearSunShadowState();
+    expect(nearState.enabled).toBe(true);
+    expect(nearState.shadowMap).toBe(rig.cockpitSunLight.shadow.map!.texture);
+    expect(nearState.radiusM).toBe(18);
+    expect(rig.terrainHandle.setNearSunShadow).toHaveBeenLastCalledWith(
+      rig.cockpitSunLight.shadow.map!.texture,
+      expect.any(THREE.Matrix4),
+      true,
+      expect.objectContaining({ x: expect.any(Number), y: expect.any(Number), z: expect.any(Number) }),
+      18
+    );
+    expect(rig.waterHandle.setNearSunShadow).toHaveBeenLastCalledWith(
+      rig.cockpitSunLight.shadow.map!.texture,
+      expect.any(THREE.Matrix4),
+      true,
+      expect.anything(),
+      18
+    );
+    expect(parkourMeshes.setNearSunShadow).toHaveBeenLastCalledWith(
+      rig.cockpitSunLight.shadow.map!.texture,
+      expect.any(THREE.Matrix4),
+      true,
+      expect.anything(),
+      18
+    );
+    // Verify uContactOccluders[4] also forwards into parkourMeshes
+    expect(parkourMeshes.setContactOccluders).toHaveBeenCalled();
+
+    // Switch back to cockpit -> exact Layer-1 ±0.92m restore and near-cascade disabled cleanly
     rig.wr.setCockpitVisible(true);
     expect(rig.cockpitSunLight.parent).toBe(rig.cockpitRoot);
     expect(rig.cockpitSunLight.shadow.camera.left).toBeCloseTo(-0.92, 4);
@@ -565,6 +651,16 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.cockpitSunLight.castShadow).toBe(true);
     expect(rig.sunLight.intensity).toBeCloseTo(baseTotal, 4);
     expect(rig.cockpitSunLight.intensity).toBeCloseTo(0.68, 4);
+    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(false);
+    expect(rig.wr.getPerfMetrics().nearCascadeActive).toBe(false);
+    expect(rig.wr.getNearSunShadowState().enabled).toBe(false);
+    expect(parkourMeshes.setNearSunShadow).toHaveBeenLastCalledWith(
+      null,
+      expect.any(THREE.Matrix4),
+      false,
+      expect.anything(),
+      18
+    );
   });
 
   it('staggers sunShadow, mirrorRT, and planarReflRT, clips Layer-2 targets, uses mean waterLevel, hoists opts, drops selectClouds(reflCam), and obeys tier maxAglM + 40m fade', () => {
@@ -1000,5 +1096,124 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(canopyUniforms.uMist.value).toBeCloseTo(0.8, 5);
     expect(canopyUniforms.uFrost.value).toBe(0);
     expect(canopyUniforms.uIcing.value).toBe(0);
+  });
+
+  it('wires R4-B APIs: setQualityTier, god-rays 20/20/12/0, ArrivalViews PMREM transit gating, orbitLoop troposphere fade, resetOnFootContactPins, planarReflectionActive, and rival emissive cap', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    signals.playerAgl = 60;
+
+    // setQualityTier propagates to FrameGovernor, ArrivalViews, godRays (20/20/12/0), and shadow taps
+    rig.wr.setQualityTier('HIGH');
+    expect(rig.frameGovernor.setQualityTier).toHaveBeenLastCalledWith('HIGH');
+    expect(rig.arrivals.setQualityTier).toHaveBeenLastCalledWith('HIGH');
+    expect(rig.cloudDeckHandle.setGodRayCount).toHaveBeenLastCalledWith(20);
+    expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(5);
+
+    rig.wr.setQualityTier('BALANCED');
+    expect(rig.cloudDeckHandle.setGodRayCount).toHaveBeenLastCalledWith(12);
+    expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(4);
+
+    rig.wr.setQualityTier('PERF');
+    expect(rig.cloudDeckHandle.setGodRayCount).toHaveBeenLastCalledWith(0);
+    expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(4);
+
+    rig.wr.setQualityTier('ULTRA');
+    expect(rig.cloudDeckHandle.setGodRayCount).toHaveBeenLastCalledWith(20);
+    expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(9);
+
+    // ArrivalViews PMREM gating: false on low altitude/grounded, true in upper-atmosphere transit
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.arrivals.setAllowPmremBake).toHaveBeenLastCalledWith(false);
+    player.pos.y = 960; // >= 0.65 * 1200
+    if (player.flight) {
+      player.flight.transit = 1;
+      player.flight.targetWorld = 'grand_harmonic';
+      player.flight.karmanAltitudeM = 1200;
+    }
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.arrivals.setAllowPmremBake).toHaveBeenLastCalledWith(true);
+
+    // orbitLoop fades/hides below 0.65 * karman and fades in above
+    const orbitLoop = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ opacity: 0.16, transparent: true }));
+    const orbitMat = orbitLoop.material as THREE.LineBasicMaterial;
+    rig.raw.orbitingPlanetVisuals = [
+      {
+        bodyId: 'mock_moon',
+        root: new THREE.Group(),
+        planetMesh: new THREE.Mesh(),
+        planetUniforms: { uTime: { value: 0 }, uPlanetCenter: { value: new THREE.Vector3() } },
+        ringUniforms: null,
+        shellUniforms: {
+          uTime: { value: 0 },
+          uBeat: { value: 0 },
+          uSlingshotIntensity: { value: 0 },
+          uGravityPull: { value: 0 },
+        },
+        periapsisRingMat: new THREE.MeshBasicMaterial(),
+        periapsisRingMesh: new THREE.Mesh(),
+        orbitLoop,
+        orbitMat,
+        radius: 50,
+        periapsisShellRadius: 90,
+        spinSpeed: 0.1,
+      },
+    ];
+    player.pos.y = 120;
+    (rig.raw.scratchCamWorldPos as THREE.Vector3).set(0, 120, 0);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(orbitLoop.visible).toBe(false);
+    expect(orbitMat.opacity).toBe(0);
+
+    player.pos.y = 1080;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(orbitLoop.visible).toBe(true);
+    expect(orbitMat.opacity).toBeCloseTo(0.16, 4);
+
+    // resetOnFootContactPins delegates safely
+    const resetPinSpy = vi.fn();
+    rig.wr.resetOnFootContactPins(); // no-op when unmounted
+    rig.raw.onFootPilot = { group: new THREE.Group(), resetContactPinState: resetPinSpy };
+    rig.wr.resetOnFootContactPins();
+    expect(resetPinSpy).toHaveBeenCalledTimes(1);
+
+    // planarReflectionActive exposed honestly on getPerfMetrics()
+    expect(rig.wr.getPerfMetrics().planarReflectionActive).toBe(rig.planarReflection.hasValidReflection());
+
+    // createRivalMesh caps legacy emissives <= 0.85 and rim opacity <= 0.85
+    const rivalRig = makeHC2RendererRig('ULTRA');
+    Object.assign(rivalRig.raw, {
+      encounterDisposables: [],
+      rivalStrobeGeo: new THREE.TorusGeometry(7.2, 0.34, 4, 8),
+      rivalSaucerUpperGeo: new THREE.CylinderGeometry(2.5, 6.1, 1.35, 6),
+      rivalSaucerLowerGeo: new THREE.CylinderGeometry(6.1, 2.9, 1.1, 6),
+      rivalSaucerDomeGeo: new THREE.IcosahedronGeometry(2.35, 0),
+      rivalSaucerCollarGeo: new THREE.TorusGeometry(2.65, 0.24, 4, 8),
+      rivalSaucerBumperGeo: new THREE.TorusGeometry(6.1, 0.3, 4, 8),
+      rivalSaucerRimTrimGeo: new THREE.TorusGeometry(6.1, 0.1, 4, 8),
+      rivalSaucerIntakeGeo: new THREE.TorusGeometry(3.4, 0.2, 4, 8),
+      rivalRimLightGeo: new THREE.OctahedronGeometry(0.42, 0),
+      rivalPlumeGeo: new THREE.ConeGeometry(1, 1, 6, 2, true),
+      rivalChromeMat: new THREE.MeshStandardMaterial(),
+      rivalIridescentMat: new THREE.MeshPhysicalMaterial(),
+    });
+    const rivalVis = (WorldRenderer.prototype as unknown as {
+      createRivalMesh: (e: typeof player) => {
+        group: THREE.Group;
+        rimLightMats: THREE.MeshBasicMaterial[];
+      };
+    }).createRivalMesh.call(rivalRig.raw, { ...player, id: 'rival_1', tier: 'velvet_saucer' });
+    let checkedEmissive = 0;
+    rivalVis.group.traverse((obj) => {
+      const m = (obj as THREE.Mesh).material;
+      if (m instanceof THREE.MeshStandardMaterial && m.emissive.getHex() !== 0) {
+        checkedEmissive++;
+        expect(m.emissiveIntensity).toBeLessThanOrEqual(0.85);
+      }
+    });
+    expect(checkedEmissive).toBeGreaterThanOrEqual(2);
+    for (const rimMat of rivalVis.rimLightMats) {
+      expect(rimMat.opacity).toBeLessThanOrEqual(0.85);
+    }
   });
 });

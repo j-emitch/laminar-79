@@ -1166,13 +1166,97 @@ export function solveArmSwingFK(
  *   `worldPos` blends smoothly toward the swing `targetWorld` with eased release
  *   (zero liftoff pop, zero rubber-banding).
  */
+export const DEFAULT_STANCE_PIN_MAX_DRIFT_M = 0.3;
+export const DEFAULT_STANCE_PIN_MAX_YAW_DELTA_RAD = (40 * Math.PI) / 180;
+export const STANCE_PIN_LEFT_MIDLINE_X = -0.02;
+export const STANCE_PIN_RIGHT_MIDLINE_X = 0.02;
+
+export interface StancePinReanchorResult {
+  shouldReanchor: boolean;
+  reason: 'none' | 'midline_cross' | 'drift' | 'yaw_turn';
+  driftM: number;
+  absYawDeltaRad: number;
+}
+
+/** Wrap signed angular delta into [-pi, pi]. */
+function wrapSignedAngleRad(rad: number): number {
+  let d = rad % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/**
+ * Pure-TS guard determining when a static stance pin should release & replant
+ * onto the rotated stance target (preventing crossed idle legs on in-place turns
+ * or stale pins left behind after large drifts/teleports).
+ */
+export function evaluateStancePinReanchor(
+  pinState: ContactPinState,
+  targetWorld: Vec3,
+  pinLocalPos: Vec3,
+  bodyYawDeltaRad: number,
+  side: 'left' | 'right',
+  checkMidline: boolean = true,
+  maxDriftM: number = DEFAULT_STANCE_PIN_MAX_DRIFT_M,
+  maxYawDeltaRad: number = DEFAULT_STANCE_PIN_MAX_YAW_DELTA_RAD,
+  out: StancePinReanchorResult = {
+    shouldReanchor: false,
+    reason: 'none',
+    driftM: 0,
+    absYawDeltaRad: 0,
+  }
+): StancePinReanchorResult {
+  const driftM = Math.hypot(
+    pinState.anchorWorldPos.x - finiteOr(targetWorld.x, pinState.anchorWorldPos.x),
+    pinState.anchorWorldPos.y - finiteOr(targetWorld.y, pinState.anchorWorldPos.y),
+    pinState.anchorWorldPos.z - finiteOr(targetWorld.z, pinState.anchorWorldPos.z)
+  );
+  const absYawDeltaRad = Math.abs(wrapSignedAngleRad(finiteOr(bodyYawDeltaRad, 0)));
+  out.driftM = driftM;
+  out.absYawDeltaRad = absYawDeltaRad;
+
+  if (!pinState.initialized || !pinState.isPinned) {
+    out.shouldReanchor = false;
+    out.reason = 'none';
+    return out;
+  }
+
+  if (
+    checkMidline &&
+    ((side === 'left' && pinLocalPos.x > STANCE_PIN_LEFT_MIDLINE_X) ||
+      (side === 'right' && pinLocalPos.x < STANCE_PIN_RIGHT_MIDLINE_X))
+  ) {
+    out.shouldReanchor = true;
+    out.reason = 'midline_cross';
+    return out;
+  }
+
+  if (Number.isFinite(maxDriftM) && driftM > maxDriftM) {
+    out.shouldReanchor = true;
+    out.reason = 'drift';
+    return out;
+  }
+
+  if (Number.isFinite(maxYawDeltaRad) && absYawDeltaRad > maxYawDeltaRad) {
+    out.shouldReanchor = true;
+    out.reason = 'yaw_turn';
+    return out;
+  }
+
+  out.shouldReanchor = false;
+  out.reason = 'none';
+  return out;
+}
+
 export function stepContactPinning(
   pinState: ContactPinState,
   targetWorld: Vec3,
   contactActive: boolean,
   dt: number,
   followMovingAnchor: boolean = false,
-  releaseRate: number = 14.0
+  releaseRate: number = 14.0,
+  maxAnchorDriftM: number = Infinity
 ): ContactPinState {
   const safeDt = clamp(finiteOr(dt, 0), 0, 0.25);
   const safeRate = Math.max(1.0, finiteOr(releaseRate, 14.0));
@@ -1192,8 +1276,18 @@ export function stepContactPinning(
   }
 
   if (contactActive) {
-    if (!pinState.isPinned) {
-      // Fresh touchdown / grab onset: instant hard lock (alpha = 1)!
+    const anchorTargetDrift = Math.hypot(
+      pinState.anchorWorldPos.x - tx,
+      pinState.anchorWorldPos.y - ty,
+      pinState.anchorWorldPos.z - tz
+    );
+    const exceedMaxDrift =
+      pinState.isPinned &&
+      !followMovingAnchor &&
+      Number.isFinite(maxAnchorDriftM) &&
+      anchorTargetDrift > maxAnchorDriftM;
+    if (!pinState.isPinned || exceedMaxDrift) {
+      // Fresh touchdown / grab onset / drift re-anchor: instant hard lock (alpha = 1)!
       setVec3(pinState.anchorWorldPos, tx, ty, tz);
       setVec3(pinState.worldPos, tx, ty, tz);
       pinState.maxLockedDriftM = 0;

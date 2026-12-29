@@ -49,6 +49,11 @@ export interface CraftMountVisualLike {
     sand: number,
     scorchGlow: number
   ): void;
+  setTerrainConform?(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void;
   dispose(): void;
 }
 
@@ -716,6 +721,15 @@ export function createStardustMount(): StardustMountHandle {
     exterior.setWeatheringState(weatherScratch);
   };
 
+  const setTerrainConform = (
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void => {
+    if (disposed) return;
+    exterior.setTerrainConform(finiteOr(pitchRad, 0), finiteOr(rollRad, 0), offsets);
+  };
+
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
@@ -740,6 +754,7 @@ export function createStardustMount(): StardustMountHandle {
       setGearDeploy,
       setControlSurfaces,
       setWeathering,
+      setTerrainConform,
       dispose,
     },
     durationSec: STARDUST_DURATION_SEC,

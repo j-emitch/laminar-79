@@ -211,6 +211,32 @@ export class FrameGovernor {
   }
 
   /**
+   * Manually pin the active quality tier, recomputing `targetPixelRatio` and resetting
+   * adaptive hysteresis streaks/samples so the requested tier takes effect immediately.
+   * Unknown tier strings are safely ignored.
+   */
+  public setQualityTier(tier: QualityTier): void {
+    let idx = -1;
+    for (let i = 0; i < TIER_ORDER.length; i++) {
+      if (TIER_ORDER[i].tier === tier) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return;
+    this.tierIdx = idx;
+    this._targetPixelRatio = clampDprForProfile(TIER_ORDER[idx].maxDpr, this.nativePixelRatio);
+    this.downStreak = 0;
+    this.upStreak = 0;
+    this.severeDownStreak = 0;
+    this.cooldownRemainingMs = 0;
+    this.hasSample = false;
+    this.sampleCount = 0;
+    this.reusableSnapshot.qualityTier = TIER_ORDER[idx].tier;
+    this.reusableSnapshot.pixelRatio = this._targetPixelRatio;
+  }
+
+  /**
    * Record one rendered frame duration (wall-clock ms).
    * Returns true strictly when qualityTier or targetPixelRatio changed.
    */

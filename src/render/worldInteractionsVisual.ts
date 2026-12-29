@@ -22,6 +22,7 @@ import {
   mergeStaticGeometries,
 } from '../perf/geometryOptimizer';
 import { setUniformIfChanged } from '../perf/shaderOptimizer';
+import type { ClimateConfig } from '../sim/climate';
 import type { FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import type {
@@ -42,7 +43,7 @@ export const WORLD_INTERACTIONS_MAX_EMISSIVE = 0.65;
 export const WORLD_INTERACTIONS_SOLID_CACHE_KEY = 'wi-solid-pbr-fog-v1';
 export const WORLD_INTERACTIONS_KINETIC_CACHE_KEY = 'wi-kinetics-pbr-fog-v1';
 
-const SKIRT_DEPTH_M = 1.4;
+const SKIRT_DEPTH_M = 4.8;
 const ORDINARY_STROBE_MAX_DIST_M = 42;
 const MAJOR_STROBE_FADE_START_M = 65;
 const MAJOR_STROBE_MAX_DIST_M = 135;
@@ -68,13 +69,14 @@ const WORLD_ATMOSPHERE_DEFAULTS: Readonly<Record<FlightWorld, WorldInteractionsA
     dustFactor: 0.08,
   },
   twin_mirrors: {
-    sunDir: [0.62, 0.48, 0.62],
-    sunColor: 0xffd39c,
-    hazeColor: 0xcab89d,
-    skyHorizon: 0xe3cfb2,
-    hazeDensity: 0.00028,
-    valleyBaseY: 14,
-    dustFactor: 0.48,
+    // Pelagia ocean: marine haze, sea-level datum >= 40, low dust
+    sunDir: [0.52, 0.68, 0.52],
+    sunColor: 0xffe7c2,
+    hazeColor: 0x7cb0c4,
+    skyHorizon: 0xaad2df,
+    hazeDensity: 0.00020,
+    valleyBaseY: 42,
+    dustFactor: 0.06,
   },
   roche_slingshot: {
     sunDir: [0.48, 0.62, -0.62],
@@ -86,13 +88,14 @@ const WORLD_ATMOSPHERE_DEFAULTS: Readonly<Record<FlightWorld, WorldInteractionsA
     dustFactor: 0.14,
   },
   grand_harmonic: {
-    sunDir: [0.52, 0.68, 0.52],
-    sunColor: 0xffe7c2,
-    hazeColor: 0x7cb0c4,
-    skyHorizon: 0xaad2df,
-    hazeDensity: 0.00020,
-    valleyBaseY: 42,
-    dustFactor: 0.06,
+    // Sahara desert: warm arid dust haze
+    sunDir: [0.62, 0.48, 0.62],
+    sunColor: 0xffd39c,
+    hazeColor: 0xcab89d,
+    skyHorizon: 0xe3cfb2,
+    hazeDensity: 0.00028,
+    valleyBaseY: 14,
+    dustFactor: 0.48,
   },
   velvet_shear: {
     sunDir: [-0.55, 0.44, 0.71],
@@ -145,7 +148,9 @@ export interface WorldInteractionsVisualOptions {
   name?: string;
   /** Optional initial water plane Y for planar reflection clipping. */
   waterLevel?: number;
-  /** Optional overrides for shared aerial fog uniforms. */
+  /** Optional live ClimateConfig override used to derive aerial fog & water plane defaults. */
+  climate?: Partial<ClimateConfig>;
+  /** Optional overrides for shared aerial fog uniforms (takes precedence over `climate`). */
   atmosphere?: Partial<WorldInteractionsAtmosphere>;
   /** Optional shared disposables array; disposal remains idempotent. */
   disposables?: Array<{ dispose(): void }>;
@@ -760,6 +765,19 @@ function buildPropGeometry(
       addPart(solidParts, new THREE.CylinderGeometry(0.42, 0.58, 1.45, 8), 0xd4a438, x, y + 0.72, z, 0, 0, 0, 0.72, 1.0, MAT_PAINTED_METAL);
       pushEmissive(new THREE.TorusGeometry(0.54, 0.07, 5, 12), item.colorHex, x, y + anchorRelY, z, Math.PI * 0.5, 0, 0);
       kinetics.push({ item, role: 'buoy_flash', localOffsetY: anchorRelY + 0.32, scale: 0.85, colorHex: item.colorHex });
+
+      // Surface marker float + acoustic ring at waterY so submerged buoys remain readable from the surface.
+      if (item.submerged && Number.isFinite(item.waterHeight) && item.waterHeight > y + 0.6) {
+        const wY = item.waterHeight;
+        const tetherH = Math.max(0.5, wY - (y + 1.2));
+        addPart(solidParts, new THREE.CylinderGeometry(0.045, 0.045, tetherH, 6), 0x627180, x, y + 1.2 + tetherH * 0.5, z, 0, 0, 0, 0.42, 0.85, MAT_BRUSHED_METAL);
+        addPart(solidParts, new THREE.CylinderGeometry(0.56, 0.88, 0.78, 10), 0xd96b27, x, wY + 0.10, z, 0, 0, 0, 0.48, 0.18, MAT_PAINTED_METAL);
+        addPart(solidParts, new THREE.CylinderGeometry(0.07, 0.10, 1.55, 6), 0xcad4de, x, wY + 1.05, z, 0, 0, 0, 0.34, 0.86, MAT_BRUSHED_METAL);
+        addPart(solidParts, new THREE.CylinderGeometry(0.36, 0.36, 0.22, 6), 0x8ea0b2, x, wY + 1.62, z, 0, 0, 0, 0.32, 0.88, MAT_BRUSHED_METAL);
+        pushEmissive(new THREE.TorusGeometry(1.28, 0.075, 6, 18), item.colorHex, x, wY + 0.10, z, Math.PI * 0.5, 0, 0);
+        pushEmissive(new THREE.SphereGeometry(0.18, 8, 6), item.colorHex, x, wY + 1.92, z);
+        kinetics.push({ item, role: 'ring', localOffsetY: wY - y + 0.22, scale: 1.42, colorHex: item.colorHex });
+      }
       break;
     }
 
@@ -1353,10 +1371,16 @@ export function buildWorldInteractionsVisual(
   const group = new THREE.Group();
   group.name = options.name ?? `world_interactions_${registry.worldId}`;
 
+  const climateCfg = options.climate;
+  const climateWater =
+    typeof climateCfg?.waterLevel === 'number' && Number.isFinite(climateCfg.waterLevel) && climateCfg.waterLevel > -900
+      ? climateCfg.waterLevel
+      : undefined;
+
   let initialWaterLevel = typeof options.waterLevel === 'number' && Number.isFinite(options.waterLevel)
     ? options.waterLevel
-    : 0;
-  if (options.waterLevel === undefined) {
+    : climateWater ?? 0;
+  if (options.waterLevel === undefined && climateWater === undefined) {
     for (let i = 0; i < registry.items.length; i++) {
       const wh = registry.items[i].waterHeight;
       if (Number.isFinite(wh) && wh > -500) {
@@ -1368,7 +1392,9 @@ export function buildWorldInteractionsVisual(
 
   const atmoBase = WORLD_ATMOSPHERE_DEFAULTS[registry.worldId] ?? WORLD_ATMOSPHERE_DEFAULTS.calibration;
   const atmoCfg = options.atmosphere;
-  const sunDirTuple = atmoCfg?.sunDir ?? atmoBase.sunDir;
+  const sunDirTuple =
+    atmoCfg?.sunDir ??
+    (climateCfg?.sunDir ? [climateCfg.sunDir.x, climateCfg.sunDir.y, climateCfg.sunDir.z] as const : atmoBase.sunDir);
   const sunVec = new THREE.Vector3(sunDirTuple[0], sunDirTuple[1], sunDirTuple[2]);
   if (sunVec.lengthSq() > 1e-6) sunVec.normalize();
   else sunVec.set(0.58, 0.56, 0.59).normalize();
@@ -1377,12 +1403,12 @@ export function buildWorldInteractionsVisual(
   const unregisterPlanarClip = registerPlanarClipTarget(planarClipUniforms);
   const atmoUniforms: SharedAtmosphereUniforms = {
     uSunDir: { value: sunVec },
-    uSunColor: { value: new THREE.Color(atmoCfg?.sunColor ?? atmoBase.sunColor) },
-    uHazeColor: { value: new THREE.Color(atmoCfg?.hazeColor ?? atmoBase.hazeColor) },
-    uSkyHorizon: { value: new THREE.Color(atmoCfg?.skyHorizon ?? atmoBase.skyHorizon) },
-    uHazeDensity: { value: atmoCfg?.hazeDensity ?? atmoBase.hazeDensity },
-    uValleyBaseY: { value: atmoCfg?.valleyBaseY ?? atmoBase.valleyBaseY },
-    uDustFactor: { value: atmoCfg?.dustFactor ?? atmoBase.dustFactor },
+    uSunColor: { value: new THREE.Color(atmoCfg?.sunColor ?? climateCfg?.sunColorHex ?? atmoBase.sunColor) },
+    uHazeColor: { value: new THREE.Color(atmoCfg?.hazeColor ?? climateCfg?.hazeColorHex ?? atmoBase.hazeColor) },
+    uSkyHorizon: { value: new THREE.Color(atmoCfg?.skyHorizon ?? climateCfg?.skyHorizonHex ?? atmoBase.skyHorizon) },
+    uHazeDensity: { value: atmoCfg?.hazeDensity ?? climateCfg?.hazeDensity ?? atmoBase.hazeDensity },
+    uValleyBaseY: { value: atmoCfg?.valleyBaseY ?? climateWater ?? atmoBase.valleyBaseY },
+    uDustFactor: { value: atmoCfg?.dustFactor ?? climateCfg?.dustIntensity ?? atmoBase.dustFactor },
   };
   const kineticTimeUniform = { value: 0 };
 

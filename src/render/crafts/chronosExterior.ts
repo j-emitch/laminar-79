@@ -67,6 +67,8 @@ export interface ChronosExteriorHandle {
   shadowCasters: readonly THREE.Mesh[];
   /** Deploy (`1`) or retract (`0`) the articulated tri-gear landing skids. */
   setGearDeploy(deploy: number): void;
+  /** Tilt deployed landing skid shoes flush with terrain slope and apply per-leg oleo offsets `[port, starboard, nose]` (m). */
+  setTerrainConform(pitchRad: number, rollRad: number, offsets?: readonly number[]): void;
   /** Open (`1`) or close (`0`) the forward-sliding canopy rail, dorsal airlock hatch, and boarding rails. */
   setHatchOpen(open: number): void;
   /**
@@ -86,6 +88,141 @@ export interface ChronosExteriorHandle {
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
+}
+
+const MAX_PAD_TILT_RAD = 0.28;
+const MAX_OLEO_OFFSET_M = 0.16;
+
+interface ChronosPanelTextureSet {
+  albedoTex: THREE.DataTexture;
+  roughnessTex: THREE.DataTexture;
+  normalTex: THREE.DataTexture;
+}
+
+let cachedChronosTexSet: ChronosPanelTextureSet | null = null;
+let chronosTexRefCount = 0;
+
+function hash2i(x: number, y: number): number {
+  let n = (x * 374761393 + y * 668265263) | 0;
+  n = ((n ^ (n >> 13)) * 1274126177) | 0;
+  return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+}
+
+/**
+ * DOM-free 256×256 procedural supersonic carbon-weave & titanium panel maps
+ * (neutral-cool albedo preserving slate/titanium/emerald colors, satin
+ * roughness `0.80..1.0`, and tangent-space panel seam + fastener normal map).
+ */
+function createChronosPanelTextures(): ChronosPanelTextureSet {
+  const size = 256;
+  const albedoData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const normalData = new Uint8Array(size * size * 4);
+  const heights = new Float32Array(size * size);
+  const cell = 32;
+
+  for (let y = 0; y < size; y++) {
+    const py = y % cell;
+    const tileY = (y / cell) | 0;
+    for (let x = 0; x < size; x++) {
+      const px = x % cell;
+      const tileX = (x / cell) | 0;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const panelHash = hash2i(tileX + 23, tileY + 5);
+      // Subtle supersonic diagonal carbon-weave twill micro-pattern
+      const twill = ((x + y) & 3) < 2 ? 0.03 : -0.025;
+      const fine = (hash2i(x, y) - 0.5) * 0.04;
+      const onSeam = px === 0 || py === 0;
+      const onBevel = px === 1 || py === 1;
+      const isRivet =
+        (px === 3 || px === cell - 3) && (py === 3 || py === cell - 3 || py === cell / 2) ||
+        (py === 3 || py === cell - 3) && px === cell / 2;
+
+      let lum = 0.90 + (panelHash - 0.5) * 0.07 + twill + fine;
+      let rFactor = 0.86 + (panelHash - 0.5) * 0.08 - twill * 0.8;
+      let h = 0.56 + (panelHash - 0.5) * 0.06 + twill * 1.4 + fine * 0.3;
+
+      if (onSeam) {
+        lum = 0.44;
+        rFactor = 1.0;
+        h = 0.08;
+      } else if (onBevel) {
+        lum = Math.min(1.0, lum + 0.06);
+        rFactor = Math.max(0.80, rFactor - 0.05);
+        h = 0.72;
+      } else if (isRivet) {
+        lum = 0.62;
+        rFactor = 0.94;
+        h = 0.24;
+      }
+
+      heights[pIdx] = h;
+      albedoData[idx] = clamp(Math.round(lum * 244), 0, 255);
+      albedoData[idx + 1] = clamp(Math.round(lum * 252), 0, 255);
+      albedoData[idx + 2] = clamp(Math.round(lum * 250), 0, 255);
+      albedoData[idx + 3] = 255;
+
+      const rg = clamp(Math.round(rFactor * 255), 0, 255);
+      roughData[idx] = rg;
+      roughData[idx + 1] = rg;
+      roughData[idx + 2] = rg;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const strength = 2.6;
+  for (let y = 0; y < size; y++) {
+    const yUp = (y + size - 1) % size;
+    const yDn = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xLt = (x + size - 1) % size;
+      const xRt = (x + 1) % size;
+      const nx = (heights[y * size + xLt] - heights[y * size + xRt]) * strength;
+      const ny = (heights[yUp * size + x] - heights[yDn * size + x]) * strength;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const idx = (y * size + x) * 4;
+      normalData[idx] = clamp(Math.round((nx * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 1] = clamp(Math.round((ny * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 2] = clamp(Math.round((invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 3] = 255;
+    }
+  }
+
+  const configure = (tex: THREE.DataTexture, isColor: boolean): THREE.DataTexture => {
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(3, 3);
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    albedoTex: configure(new THREE.DataTexture(albedoData, size, size, THREE.RGBAFormat), true),
+    roughnessTex: configure(new THREE.DataTexture(roughData, size, size, THREE.RGBAFormat), false),
+    normalTex: configure(new THREE.DataTexture(normalData, size, size, THREE.RGBAFormat), false),
+  };
+}
+
+function acquireChronosPanelTextures(): ChronosPanelTextureSet {
+  if (!cachedChronosTexSet) {
+    cachedChronosTexSet = createChronosPanelTextures();
+  }
+  chronosTexRefCount++;
+  return cachedChronosTexSet;
+}
+
+function releaseChronosPanelTextures(): void {
+  if (chronosTexRefCount <= 0) return;
+  chronosTexRefCount--;
+  if (chronosTexRefCount === 0 && cachedChronosTexSet) {
+    cachedChronosTexSet.albedoTex.dispose();
+    cachedChronosTexSet.roughnessTex.dispose();
+    cachedChronosTexSet.normalTex.dispose();
+    cachedChronosTexSet = null;
+  }
 }
 
 /**
@@ -315,9 +452,17 @@ export function createChronosExterior(
   // Materials: dark carbon-slate + brushed titanium + anodized emerald-titanium
   // All weathered materials share `'craft-weather-pbr-v1'`; emissive <= 0.78.
   // =========================================================================
+  const { albedoTex, roughnessTex, normalTex } = acquireChronosPanelTextures();
+  const hullNormalScale = new THREE.Vector2(0.44, 0.44);
+  const trimNormalScale = new THREE.Vector2(0.38, 0.38);
+
   const carbonSlateMat = weatherMat(
     new THREE.MeshStandardMaterial({
       color: 0x182528,
+      map: albedoTex,
+      roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: hullNormalScale,
       metalness: 0.70,
       roughness: 0.46,
       envMapIntensity: 0.58,
@@ -327,6 +472,10 @@ export function createChronosExterior(
   const brushedTitaniumMat = weatherMat(
     new THREE.MeshStandardMaterial({
       color: 0x70827e,
+      map: albedoTex,
+      roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: hullNormalScale,
       metalness: 0.80,
       roughness: 0.44,
       envMapIntensity: 0.64,
@@ -336,6 +485,10 @@ export function createChronosExterior(
   const emeraldTrimMat = weatherMat(
     new THREE.MeshStandardMaterial({
       color: 0x1fb382,
+      map: albedoTex,
+      roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: trimNormalScale,
       metalness: 0.72,
       roughness: 0.42,
       envMapIntensity: 0.60,
@@ -345,13 +498,16 @@ export function createChronosExterior(
   const satinCavityMat = weatherMat(
     new THREE.MeshStandardMaterial({
       color: 0x0c1313,
+      roughnessMap: roughnessTex,
+      normalMap: normalTex,
+      normalScale: trimNormalScale,
       metalness: 0.28,
       roughness: 0.78,
       envMapIntensity: 0.24,
       vertexColors: true,
     })
   );
-  const canopyGlassMat = weatherMat(
+  const canopyGlassMat = trackMat(
     new THREE.MeshPhysicalMaterial({
       color: spec.canopyTintHex, // 0x1e6e58 emerald prism glass
       emissive: 0x0a2e24,
@@ -1210,15 +1366,18 @@ export function createChronosExterior(
   );
   noseBrace.position.set(0, -0.14, 0.12);
   noseBrace.rotation.x = -0.62;
-  const nosePad = addHullMesh(
-    noseGearPivot,
+  const nosePadPivot = new THREE.Group();
+  nosePadPivot.name = 'chronos_gear_nose_pad';
+  // Bottom strictly at y = GEAR_NOSE_PIVOT_Y - 0.525 - 0.035 = 0.000 m.
+  nosePadPivot.position.set(0, -0.525, -0.08);
+  noseGearPivot.add(nosePadPivot);
+  addHullMesh(
+    nosePadPivot,
     prepAO(new THREE.BoxGeometry(0.24, 0.07, 0.66)),
     satinCavityMat,
     false,
     true
   );
-  // Bottom strictly at y = GEAR_NOSE_PIVOT_Y - 0.525 - 0.035 = 0.000 m.
-  nosePad.position.set(0, -0.525, -0.08);
 
   const mainGearLeftPivot = new THREE.Group();
   mainGearLeftPivot.name = 'chronos_gear_main_left';
@@ -1226,13 +1385,18 @@ export function createChronosExterior(
   mainGearRightPivot.name = 'chronos_gear_main_right';
   hullRoot.add(mainGearLeftPivot, mainGearRightPivot);
 
+  const mainLeftPadPivot = new THREE.Group();
+  mainLeftPadPivot.name = 'chronos_gear_main_left_pad';
+  const mainRightPadPivot = new THREE.Group();
+  mainRightPadPivot.name = 'chronos_gear_main_right_pad';
+
   const mainStrutGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.055, 0.068, 0.54, 8)));
   const mainBraceGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.065, 0.055, 0.42)));
   const mainPadGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.28, 0.08, 0.96)));
 
-  for (const [side, pivot] of [
-    [-1, mainGearLeftPivot],
-    [1, mainGearRightPivot],
+  for (const [side, pivot, padPivot] of [
+    [-1, mainGearLeftPivot, mainLeftPadPivot],
+    [1, mainGearRightPivot, mainRightPadPivot],
   ] as const) {
     pivot.position.set(side * GEAR_MAIN_PIVOT_X, GEAR_MAIN_PIVOT_Y, GEAR_MAIN_PIVOT_Z);
     const strut = addHullMesh(pivot, mainStrutGeo, brushedTitaniumMat, true, true);
@@ -1243,9 +1407,10 @@ export function createChronosExterior(
     brace.position.set(side * 0.02, -0.16, -0.18);
     brace.rotation.x = 0.65;
 
-    const pad = addHullMesh(pivot, mainPadGeo, satinCavityMat, false, true);
     // Bottom strictly at y = GEAR_MAIN_PIVOT_Y - 0.52 - 0.04 = 0.000 m.
-    pad.position.set(side * 0.12, -0.52, 0);
+    padPivot.position.set(side * 0.12, -0.52, 0);
+    pivot.add(padPivot);
+    addHullMesh(padPivot, mainPadGeo, satinCavityMat, false, true);
   }
 
   // =========================================================================
@@ -1451,9 +1616,18 @@ export function createChronosExterior(
   batchStaticSubtree(airlockHatchPivot, batchOpts);
   batchStaticSubtree(boardingRailLeft, batchOpts);
   batchStaticSubtree(boardingRailRight, batchOpts);
-  batchStaticSubtree(noseGearPivot, batchOpts);
-  batchStaticSubtree(mainGearLeftPivot, batchOpts);
-  batchStaticSubtree(mainGearRightPivot, batchOpts);
+  batchStaticSubtree(noseGearPivot, {
+    ...batchOpts,
+    protectedObjects: new Set<THREE.Object3D>([nosePadPivot]),
+  });
+  batchStaticSubtree(mainGearLeftPivot, {
+    ...batchOpts,
+    protectedObjects: new Set<THREE.Object3D>([mainLeftPadPivot]),
+  });
+  batchStaticSubtree(mainGearRightPivot, {
+    ...batchOpts,
+    protectedObjects: new Set<THREE.Object3D>([mainRightPadPivot]),
+  });
   batchStaticSubtree(canardLeftPivot, batchOpts);
   batchStaticSubtree(canardRightPivot, batchOpts);
   batchStaticSubtree(elevonLeftPivot, batchOpts);
@@ -1488,6 +1662,11 @@ export function createChronosExterior(
   // =========================================================================
   let disposed = false;
   let gearDeploy = 1;
+  let groundPitchRad = 0;
+  let groundRollRad = 0;
+  let portOffsetY = 0;
+  let stbdOffsetY = 0;
+  let noseOffsetY = 0;
   let hatchOpen = 0;
 
   const elevonLeftBaseRotY = elevonLeftPivot.rotation.y;
@@ -1495,28 +1674,58 @@ export function createChronosExterior(
   const elevonLeftBaseRotZ = elevonLeftPivot.rotation.z;
   const elevonRightBaseRotZ = elevonRightPivot.rotation.z;
 
-  function setGearDeploy(deployRaw: number): void {
-    if (disposed) return;
-    const d = clamp(finiteOr(deployRaw, 1), 0, 1);
-    gearDeploy = d;
+  function applyGear(): void {
+    const d = gearDeploy;
     const ease = smoothstep(0, 1, d);
     const retracted = 1 - ease;
     const visible = d > 0.01;
+    const conformW = smoothstep(0.65, 1.0, d);
+    const pTilt = clamp(finiteOr(groundPitchRad, 0), -MAX_PAD_TILT_RAD, MAX_PAD_TILT_RAD) * conformW;
+    const rTilt = clamp(finiteOr(groundRollRad, 0), -MAX_PAD_TILT_RAD, MAX_PAD_TILT_RAD) * conformW;
+    const pOff = clamp(finiteOr(portOffsetY, 0), -MAX_OLEO_OFFSET_M, MAX_OLEO_OFFSET_M) * conformW;
+    const sOff = clamp(finiteOr(stbdOffsetY, 0), -MAX_OLEO_OFFSET_M, MAX_OLEO_OFFSET_M) * conformW;
+    const nOff = clamp(finiteOr(noseOffsetY, 0), -MAX_OLEO_OFFSET_M, MAX_OLEO_OFFSET_M) * conformW;
 
     noseGearPivot.visible = visible;
-    noseGearPivot.position.y = lerp(GEAR_NOSE_PIVOT_Y + 0.16, GEAR_NOSE_PIVOT_Y, ease);
+    noseGearPivot.position.y = lerp(GEAR_NOSE_PIVOT_Y + 0.16, GEAR_NOSE_PIVOT_Y + nOff, ease);
     noseGearPivot.rotation.x = -retracted * 1.42;
     noseGearPivot.scale.setScalar(lerp(0.55, 1.0, ease));
+    nosePadPivot.rotation.set(pTilt, 0, rTilt);
 
     mainGearLeftPivot.visible = visible;
-    mainGearLeftPivot.position.y = lerp(GEAR_MAIN_PIVOT_Y + 0.16, GEAR_MAIN_PIVOT_Y, ease);
+    mainGearLeftPivot.position.y = lerp(GEAR_MAIN_PIVOT_Y + 0.16, GEAR_MAIN_PIVOT_Y + pOff, ease);
     mainGearLeftPivot.rotation.z = -retracted * 1.38;
     mainGearLeftPivot.scale.setScalar(lerp(0.55, 1.0, ease));
+    mainLeftPadPivot.rotation.set(pTilt, 0, rTilt);
 
     mainGearRightPivot.visible = visible;
-    mainGearRightPivot.position.y = lerp(GEAR_MAIN_PIVOT_Y + 0.16, GEAR_MAIN_PIVOT_Y, ease);
+    mainGearRightPivot.position.y = lerp(GEAR_MAIN_PIVOT_Y + 0.16, GEAR_MAIN_PIVOT_Y + sOff, ease);
     mainGearRightPivot.rotation.z = retracted * 1.38;
     mainGearRightPivot.scale.setScalar(lerp(0.55, 1.0, ease));
+    mainRightPadPivot.rotation.set(pTilt, 0, rTilt);
+  }
+
+  function setGearDeploy(deployRaw: number): void {
+    if (disposed) return;
+    gearDeploy = clamp(finiteOr(deployRaw, 1), 0, 1);
+    applyGear();
+  }
+
+  function setTerrainConform(
+    pitchRad: number,
+    rollRad: number,
+    offsets?: readonly number[]
+  ): void {
+    if (disposed) return;
+    groundPitchRad = finiteOr(pitchRad, 0);
+    groundRollRad = finiteOr(rollRad, 0);
+    if (offsets) {
+      // Public offset order matches Sol: [port, starboard, nose].
+      if (offsets[0] !== undefined) portOffsetY = finiteOr(offsets[0], 0);
+      if (offsets[1] !== undefined) stbdOffsetY = finiteOr(offsets[1], 0);
+      if (offsets[2] !== undefined) noseOffsetY = finiteOr(offsets[2], 0);
+    }
+    applyGear();
   }
 
   function setHatchOpen(openRaw: number): void {
@@ -1626,6 +1835,7 @@ export function createChronosExterior(
       mats[i].dispose();
     }
     mats.length = 0;
+    releaseChronosPanelTextures();
     group.clear();
   }
 
@@ -1640,6 +1850,7 @@ export function createChronosExterior(
     weatheredMaterials,
     shadowCasters,
     setGearDeploy,
+    setTerrainConform,
     setHatchOpen,
     setControlSurfaces,
     update,

@@ -81,9 +81,22 @@ export interface NearestInteractableResult {
   promptLabel: string;
   actionVerb: string;
   progress: number;
+  holdProgress: number;
   completed: boolean;
   canInteract: boolean;
+  requiredTool: JourneymanToolKind;
+  requiredToolMissing: boolean;
+  requiredToolHint: string;
   fractureState: IceFractureState;
+}
+
+export interface InteractableStepResult {
+  completed: boolean;
+  requiredTool: JourneymanToolKind;
+  requiredToolMissing: boolean;
+  requiredToolHint: string;
+  actionVerb: string;
+  holdProgress: number;
 }
 
 export interface NearestGrappleAnchorResult {
@@ -264,8 +277,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'scan',
           label: 'Ice-Core Telemetry Beacon',
           actionVerb: 'SAMPLE',
-          x: 394,
-          z: -224,
+          x: 399,
+          z: -225,
           anchorOffsetY: 1.9,
           interactRadius: 5.5,
           requiredDurationSec: 2.2,
@@ -345,7 +358,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'grapple',
           label: 'Reef Spire Handhold',
           actionVerb: 'GRAPPLE',
-          x: 301,
+          x: 299,
           z: -73,
           anchorOffsetY: 3.6,
           interactRadius: 5.0,
@@ -489,7 +502,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'interact',
           label: 'Playa Margin Solar Mast',
           actionVerb: 'BRUSH SAND',
-          x: -101,
+          x: -103,
           z: -231,
           anchorOffsetY: 3.0,
           interactRadius: 5.5,
@@ -522,8 +535,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'grapple',
           label: 'Karst Canopy Vine Anchor',
           actionVerb: 'SWING',
-          x: -75,
-          z: -6,
+          x: -79,
+          z: 2,
           anchorOffsetY: 5.8,
           interactRadius: 5.0,
           grappleable: true,
@@ -537,8 +550,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'grapple',
           label: 'Tepui Ledge Vine Anchor',
           actionVerb: 'SWING',
-          x: 37,
-          z: -203,
+          x: 89,
+          z: -219,
           anchorOffsetY: 6.2,
           interactRadius: 5.0,
           grappleable: true,
@@ -552,8 +565,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'interact',
           label: 'Waterfall Mist Wipe Station',
           actionVerb: 'WIPE VISOR',
-          x: -10,
-          z: -244,
+          x: 18,
+          z: -204,
           anchorOffsetY: 1.6,
           interactRadius: 6.5,
           colorHex: 0x48bfe3,
@@ -564,7 +577,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'scan',
           label: 'Bioluminescent Canopy Orchid',
           actionVerb: 'SCAN',
-          x: 62,
+          x: 110,
           z: -156,
           anchorOffsetY: 1.1,
           interactRadius: 5.0,
@@ -688,7 +701,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'interact',
           label: 'Aurora Beacon Tuner',
           actionVerb: 'TUNE',
-          x: -108,
+          x: -112,
           z: -86,
           anchorOffsetY: 3.0,
           interactRadius: 6.0,
@@ -704,8 +717,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'scan',
           label: 'Ice Cavern Resonance Wall',
           actionVerb: 'SCAN',
-          x: 119,
-          z: -130,
+          x: 118,
+          z: -135,
           anchorOffsetY: 2.6,
           interactRadius: 6.5,
           grappleable: true,
@@ -752,8 +765,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'interact',
           label: 'Tepui-Coast Cairn',
           actionVerb: 'LOG CAIRN',
-          x: -222,
-          z: -52,
+          x: -238,
+          z: -60,
           anchorOffsetY: 1.8,
           interactRadius: 6.0,
           colorHex: 0x52b788,
@@ -765,8 +778,8 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'interact',
           label: 'Coral Atoll Cairn',
           actionVerb: 'LOG CAIRN',
-          x: -96,
-          z: 210,
+          x: -103,
+          z: 209,
           anchorOffsetY: 1.8,
           interactRadius: 6.0,
           colorHex: 0x48cae4,
@@ -792,7 +805,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           category: 'grapple',
           label: 'Ridge Weather Relay Mount',
           actionVerb: 'GRAPPLE',
-          x: 132,
+          x: 76,
           z: -172,
           anchorOffsetY: 4.0,
           interactRadius: 5.5,
@@ -842,6 +855,41 @@ export function buildWorldInteractables(
   return { worldId, items, grappleAnchors, thinIcePatches };
 }
 
+/** Human-readable equip key hint for interactables that require a Journeyman tool. */
+export function getRequiredToolHint(tool: JourneymanToolKind): string {
+  switch (tool) {
+    case 'scanner':
+      return '[1] EQUIP SCANNER';
+    case 'rangefinder':
+      return '[2] EQUIP RANGEFINDER';
+    case 'grapple':
+      return '[3] EQUIP GRAPPLE';
+    case 'repair':
+      return '[G] EQUIP REPAIR';
+    case 'none':
+    default:
+      return '';
+  }
+}
+
+/**
+ * Formats an unambiguous HUD interaction prompt including tool-equip hints or
+ * timed hold progress percentage so `[E]` never silently fails.
+ */
+export function getInteractablePromptText(res: Readonly<NearestInteractableResult>): string {
+  if (!res.found) return '';
+  if (res.requiredToolMissing && res.requiredToolHint) {
+    return `${res.requiredToolHint} · ${res.promptLabel}`;
+  }
+  const pct = Math.round(clamp(res.holdProgress, 0, 1) * 100);
+  if (pct > 0 && pct < 100) {
+    return res.actionVerb
+      ? `${res.actionVerb} · ${res.promptLabel} (${pct}%)`
+      : `${res.promptLabel} (${pct}%)`;
+  }
+  return res.actionVerb ? `${res.actionVerb} · ${res.promptLabel}` : res.promptLabel;
+}
+
 /** Zero-GC out-param factory for nearest interactable queries. */
 export function createNearestInteractableResult(): NearestInteractableResult {
   return {
@@ -852,9 +900,25 @@ export function createNearestInteractableResult(): NearestInteractableResult {
     promptLabel: '',
     actionVerb: '',
     progress: 0,
+    holdProgress: 0,
     completed: false,
     canInteract: false,
+    requiredTool: 'none',
+    requiredToolMissing: false,
+    requiredToolHint: '',
     fractureState: 'intact',
+  };
+}
+
+/** Zero-GC out-param factory for detailed interactable step results. */
+export function createInteractableStepResult(): InteractableStepResult {
+  return {
+    completed: false,
+    requiredTool: 'none',
+    requiredToolMissing: false,
+    requiredToolHint: '',
+    actionVerb: '',
+    holdProgress: 0,
   };
 }
 
@@ -873,13 +937,17 @@ export function createNearestGrappleAnchorResult(): NearestGrappleAnchorResult {
 /**
  * Zero-GC proximity query writing the nearest interactable into `out`.
  * Prefers actionable in-radius items over merely visible nearby items.
+ * When `activeTool` is provided, populates `requiredToolMissing` and
+ * `requiredToolHint` so callers can auto-equip or display an equip hint
+ * instead of silently failing `[E]` presses.
  */
 export function findNearestInteractable(
   out: NearestInteractableResult,
   registry: WorldInteractableRegistry,
   pos: Vec3,
   maxRangeM = DEFAULT_MAX_QUERY_RANGE_M,
-  includeCompleted = false
+  includeCompleted = false,
+  activeTool?: JourneymanToolKind
 ): NearestInteractableResult {
   const items = registry.items;
   let bestActionIdx = -1;
@@ -933,8 +1001,12 @@ export function findNearestInteractable(
     out.promptLabel = '';
     out.actionVerb = '';
     out.progress = 0;
+    out.holdProgress = 0;
     out.completed = false;
     out.canInteract = false;
+    out.requiredTool = 'none';
+    out.requiredToolMissing = false;
+    out.requiredToolHint = '';
     out.fractureState = 'intact';
     return out;
   }
@@ -942,6 +1014,10 @@ export function findNearestInteractable(
   const chosen = items[chosenIdx];
   const chosenDist = bestActionIdx >= 0 ? bestActionDist : bestAnyDist;
   const repeatable = isRepeatableKind(chosen.kind);
+  const requiredToolMissing =
+    activeTool !== undefined &&
+    chosen.requiresTool !== 'none' &&
+    activeTool !== chosen.requiresTool;
 
   out.found = true;
   out.item = chosen;
@@ -950,11 +1026,15 @@ export function findNearestInteractable(
   out.promptLabel = chosen.label;
   out.actionVerb = chosen.actionVerb;
   out.progress = chosen.progress;
+  out.holdProgress = chosen.progress;
   out.completed = chosen.completed;
   out.canInteract =
     chosenDist <= chosen.interactRadius &&
     chosen.cooldownSec <= 0 &&
     (!chosen.completed || repeatable);
+  out.requiredTool = chosen.requiresTool;
+  out.requiredToolMissing = requiredToolMissing;
+  out.requiredToolHint = requiredToolMissing ? getRequiredToolHint(chosen.requiresTool) : '';
   out.fractureState = chosen.fractureState;
   return out;
 }
@@ -1097,6 +1177,31 @@ export function stepInteractableAction(
     return true;
   }
   return false;
+}
+
+/**
+ * Zero-GC detailed wrapper over `stepInteractableAction` exposing missing-tool
+ * state, equip hint, `actionVerb`, and live `holdProgress` (`0..1`).
+ */
+export function stepInteractableActionDetailed(
+  out: InteractableStepResult,
+  item: WorldInteractable,
+  dt: number,
+  isInteracting: boolean,
+  activeTool?: JourneymanToolKind
+): InteractableStepResult {
+  const requiredToolMissing =
+    activeTool !== undefined &&
+    item.requiresTool !== 'none' &&
+    activeTool !== item.requiresTool;
+  const completed = stepInteractableAction(item, dt, isInteracting, activeTool);
+  out.completed = completed;
+  out.requiredTool = item.requiresTool;
+  out.requiredToolMissing = requiredToolMissing;
+  out.requiredToolHint = requiredToolMissing ? getRequiredToolHint(item.requiresTool) : '';
+  out.actionVerb = item.actionVerb;
+  out.holdProgress = completed ? 1 : item.progress;
+  return out;
 }
 
 /**
