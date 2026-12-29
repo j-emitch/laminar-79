@@ -4,7 +4,14 @@ import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { clamp } from '../sim/math';
 import { instruments } from '../cockpit/flightInstruments';
 import type { AircraftState, SimSignals } from '../sim/types';
-import type { VehicleMode } from '../sim/vehicleMode';
+import type { SurfaceMaterialKind, VehicleMode } from '../sim/vehicleMode';
+import {
+  JourneymanAudioEngine,
+  type JourneymanAudioState,
+  type JourneymanAudioTelemetry,
+} from './journeymanAudio';
+
+export type { JourneymanAudioState, JourneymanAudioTelemetry };
 
 export interface FlightAcousticsContext {
   craft?: AircraftState;
@@ -22,6 +29,8 @@ export interface FlightAcousticsContext {
   waterfallForward?: number;
   /** Live pilot head yaw angle (rad, + = looking left) for head-tracked binaural exterior panning */
   headLookYaw?: number;
+  /** Cumulative 1P head yaw angle (rad, + = looking left, unwrapped) for 360° exterior binaural panning */
+  totalHeadYawRad?: number;
   /** Local upward thermal / geothermal plume velocity (m/s) */
   thermalUpdraft?: number;
   /** Orographic upward ridge lift experienced by craft (m/s) */
@@ -51,6 +60,7 @@ export class DiscoSynthAudio {
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
   private cabinBus: GainNode | null = null;
+  private worldAmbienceBus: GainNode | null = null;
   private glocMuffleFilter: BiquadFilterNode | null = null;
   private headsetBus: GainNode | null = null;
   private bassFilter: BiquadFilterNode | null = null;
@@ -146,6 +156,7 @@ export class DiscoSynthAudio {
   private auroraOsc3: OscillatorNode | null = null;
   private auroraPadFilter: BiquadFilterNode | null = null;
   private auroraWindFilter: BiquadFilterNode | null = null;
+  private auroraPanner: StereoPannerNode | null = null;
   private auroraGain: GainNode | null = null;
   private waterfallLowFilter: BiquadFilterNode | null = null;
   private waterfallMidFilter: BiquadFilterNode | null = null;
@@ -231,6 +242,8 @@ export class DiscoSynthAudio {
   private avionicsGain: GainNode | null = null;
   private aircraftAudioActive = true;
   private aircraftAudioSilenced = false;
+  private worldAmbienceActive = false;
+  private readonly journeyman = new JourneymanAudioEngine(null);
 
   // D Dorian 1979 cosmic-disco bassline (16 steps, Hz)
   private readonly bassPatternHz = [
@@ -482,6 +495,13 @@ export class DiscoSynthAudio {
     cabinBus.connect(glocMuffleFilter);
     this.cabinBus = cabinBus;
 
+    // BUS 1B: worldAmbienceBus -> routes binaural world ambience (wind, waterfall, caldera, aurora, biome)
+    // directly to glocMuffleFilter (bypassing pressurized cabinConvolver) so ambience stays alive outside aircraft!
+    const worldAmbienceBus = ctx.createGain();
+    worldAmbienceBus.gain.value = this.aircraftAudioActive || this.worldAmbienceActive ? 1.0 : 0.0001;
+    worldAmbienceBus.connect(glocMuffleFilter);
+    this.worldAmbienceBus = worldAmbienceBus;
+
     // BUS 2: headsetBus -> routes DIRECTLY to master output (100% DRY inside sealed acoustic earcups, BYPASSING cabinConvolver!)
     const headsetBus = ctx.createGain();
     headsetBus.gain.value = 1.0;
@@ -688,7 +708,7 @@ export class DiscoSynthAudio {
     calderaBoilMix.connect(calderaGain);
     calderaSubOsc.connect(calderaOscMix);
     calderaOscMix.connect(calderaSubFilter);
-    this.connectWithPan(calderaGain, calderaPanner, cabinBus);
+    this.connectWithPan(calderaGain, calderaPanner, worldAmbienceBus);
     calderaSubOsc.start();
 
     // 3C. Continuous Deployed Flap / Airbrake Aerodynamic Drag Rush (cabinBus)
@@ -794,7 +814,7 @@ export class DiscoSynthAudio {
     windSheenSrcR.connect(windSheenFilterR);
     windSheenFilterR.connect(windSheenMixR);
     this.connectWithPan(windSheenMixR, windSheenPannerR, windGain);
-    windGain.connect(cabinBus);
+    windGain.connect(worldAmbienceBus);
 
     // 7. Authentic Twin-Harmonic Turbine Spool Whine (340–980 Hz, silky volume <= 0.045 -> cabinBus)
     const turbineOsc1 = ctx.createOscillator();
@@ -840,9 +860,9 @@ export class DiscoSynthAudio {
     waterfallLowFilter.connect(waterfallGain);
     waterfallMidFilter.connect(waterfallMidMix);
     waterfallMidMix.connect(waterfallGain);
-    this.connectWithPan(waterfallGain, waterfallPanner, cabinBus);
+    this.connectWithPan(waterfallGain, waterfallPanner, worldAmbienceBus);
 
-    // 9. Ocean Surf Shimmer / Dry Canyon Sand Wind Texture (decorrelated pink noise + subtle stereo sway -> cabinBus)
+    // 9. Ocean Surf Shimmer / Dry Canyon Sand Wind Texture (decorrelated pink noise + subtle stereo sway -> worldAmbienceBus)
     const biomeTexSrc = this.createLoopSource(ctx, pinkBuf, 4.11);
     const biomeTexFilter = ctx.createBiquadFilter();
     biomeTexFilter.type = 'bandpass';
@@ -853,7 +873,7 @@ export class DiscoSynthAudio {
     const biomeTexPanner = this.createPanner(ctx, 0);
     biomeTexSrc.connect(biomeTexFilter);
     biomeTexFilter.connect(biomeTexGain);
-    this.connectWithPan(biomeTexGain, biomeTexPanner, cabinBus);
+    this.connectWithPan(biomeTexGain, biomeTexPanner, worldAmbienceBus);
 
     // 10. Simulated Pilot Helmet Pressurized Oxygen-Mask Breathing Regulator (100% DRY -> headsetBus!)
     const o2BreathSrc = this.createLoopSource(ctx, pinkBuf, 0.91);
@@ -988,9 +1008,9 @@ export class DiscoSynthAudio {
     volcanicMidSrc.connect(volcanicMidFilter);
     volcanicMidFilter.connect(volcanicMidMix);
     volcanicMidMix.connect(volcanicGain);
-    volcanicGain.connect(cabinBus);
+    volcanicGain.connect(worldAmbienceBus);
 
-    // 17. World-Specific Aurora Ethereal Harmonic Pad & Polar Fjord Wind (cabinBus, independent of musicEnabled)
+    // 17. World-Specific Aurora Ethereal Harmonic Pad & Polar Fjord Wind (worldAmbienceBus, independent of musicEnabled)
     const auroraOsc1 = ctx.createOscillator();
     auroraOsc1.type = 'sine';
     auroraOsc1.frequency.value = 587.33; // D5
@@ -1017,6 +1037,7 @@ export class DiscoSynthAudio {
     auroraWindFilter.Q.value = 2.4;
     const auroraWindMix = ctx.createGain();
     auroraWindMix.gain.value = 0.48;
+    const auroraPanner = this.createPanner(ctx, 0);
     const auroraGain = ctx.createGain();
     auroraGain.gain.value = 0.0001;
     auroraOsc1.connect(auroraPadFilter);
@@ -1029,7 +1050,7 @@ export class DiscoSynthAudio {
     auroraWindSrc.connect(auroraWindFilter);
     auroraWindFilter.connect(auroraWindMix);
     auroraWindMix.connect(auroraGain);
-    auroraGain.connect(cabinBus);
+    this.connectWithPan(auroraGain, auroraPanner, worldAmbienceBus);
     auroraOsc1.start();
     auroraOsc2.start();
     auroraOsc3.start();
@@ -1083,6 +1104,7 @@ export class DiscoSynthAudio {
     this.auroraOsc3 = auroraOsc3;
     this.auroraPadFilter = auroraPadFilter;
     this.auroraWindFilter = auroraWindFilter;
+    this.auroraPanner = auroraPanner;
     this.auroraGain = auroraGain;
     this.o2BreathFilter = o2BreathFilter;
     this.o2BreathGain = o2BreathGain;
@@ -1269,11 +1291,15 @@ export class DiscoSynthAudio {
       wsFoilGain
     );
 
+    this.journeyman.attachContext(ctx, master);
+    this.journeyman.setMuted(this.muted || this.paused);
+
     this.initialized = true;
   }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    this.journeyman.setMuted(this.muted || this.paused);
     this.syncMasterGain();
   }
 
@@ -1295,10 +1321,12 @@ export class DiscoSynthAudio {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+    this.journeyman.setMuted(this.muted || this.paused);
     this.syncMasterGain();
-    if (paused && this.ctx && this.initialized) {
-      const now = this.ctx.currentTime;
-      if (!Number.isFinite(now)) return;
+    if (!this.ctx || !this.initialized) return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+    if (paused) {
       this.safeSetTarget(this.choirGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.lockGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.wakeGain?.gain, 0.0001, now, 0.04);
@@ -1320,10 +1348,13 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.turbineGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.04);
+      this.safeSetTarget(this.worldAmbienceBus?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.04);
       this.safeSetTarget(this.wsFoilGain?.gain, 0.0001, now, 0.04);
+    } else if (this.aircraftAudioActive || this.worldAmbienceActive) {
+      this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
     }
   }
 
@@ -1335,18 +1366,58 @@ export class DiscoSynthAudio {
   }
 
   /**
-   * Silence or restore aircraft cabin + continuous headset-only loops when switching
-   * between `'aircraft'` flight and external `'boarding'` / `'hoverboard'` / `'windsurf'` modes.
+   * Explicitly keep binaural world ambience (wind, waterfall, caldera, aurora, biome bed)
+   * alive or silenced while outside the aircraft (`on_foot`, `hoverboard`, `windsurf`).
    */
-  public setAircraftAudioActive(active: boolean): void {
+  public setWorldAmbienceActive(active: boolean): void {
+    this.worldAmbienceActive = Boolean(active);
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+    if (this.worldAmbienceActive && !this.paused) {
+      this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
+      if (!this.aircraftAudioActive) {
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+      }
+    } else if (!this.aircraftAudioActive) {
+      this.safeSetTarget(this.worldAmbienceBus?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.volcanicGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.auroraGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.windGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.06);
+      this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.06);
+    }
+  }
+
+  /**
+   * Silence or restore aircraft cabin + continuous headset-only loops when switching
+   * between `'aircraft'` flight and external `'boarding'` / `'on_foot'` / `'hoverboard'` / `'windsurf'` modes.
+   * When `keepWorldAmbience` is true (or `setWorldAmbienceActive(true)` / speeder ambience is already active),
+   * binaural world ambience layers stay alive outside the aircraft!
+   */
+  public setAircraftAudioActive(active: boolean, keepWorldAmbience?: boolean): void {
     const prevActive = this.aircraftAudioActive;
     this.aircraftAudioActive = active;
+    if (keepWorldAmbience !== undefined) {
+      this.worldAmbienceActive = Boolean(keepWorldAmbience);
+    } else if (active) {
+      this.worldAmbienceActive = false;
+    }
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
+    const preserveWorld = this.worldAmbienceActive;
+
     if (!active) {
-      if (this.aircraftAudioSilenced) return;
+      if (this.aircraftAudioSilenced) {
+        if (preserveWorld && !this.paused) {
+          this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
+          this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+        }
+        return;
+      }
       this.aircraftAudioSilenced = true;
       this.safeSetTarget(this.cabinBus?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.o2BreathGain?.gain, 0.0001, now, 0.06);
@@ -1360,29 +1431,343 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.groundEffectGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.venturiGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.ridgeHowlToneGain?.gain, 0.0001, now, 0.06);
-      this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.flapRushGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.gStressGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.waveriderGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.agsmStrainGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.reentryGain?.gain, 0.0001, now, 0.06);
-      this.safeSetTarget(this.volcanicGain?.gain, 0.0001, now, 0.06);
-      this.safeSetTarget(this.auroraGain?.gain, 0.0001, now, 0.06);
-      this.safeSetTarget(this.windGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.turbineGain?.gain, 0.0001, now, 0.06);
-      this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.06);
-      this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.06);
+      if (preserveWorld) {
+        if (!this.paused) {
+          this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
+        }
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+      } else {
+        this.safeSetTarget(this.worldAmbienceBus?.gain, 0.0001, now, 0.06);
+        this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.06);
+        this.safeSetTarget(this.volcanicGain?.gain, 0.0001, now, 0.06);
+        this.safeSetTarget(this.auroraGain?.gain, 0.0001, now, 0.06);
+        this.safeSetTarget(this.windGain?.gain, 0.0001, now, 0.06);
+        this.safeSetTarget(this.waterfallGain?.gain, 0.0001, now, 0.06);
+        this.safeSetTarget(this.biomeTexGain?.gain, 0.0001, now, 0.06);
+      }
       return;
     }
 
     if (prevActive && !this.aircraftAudioSilenced) return;
     this.aircraftAudioSilenced = false;
     this.safeSetTarget(this.cabinBus?.gain, 1.0, now, 0.08);
+    this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
     this.safeSetTarget(this.avionicsGain?.gain, 0.0042, now, 0.08);
   }
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  /**
+   * D9 Journeyman continuous spatial audio update (Runner's Flow wind, cavern reverb,
+   * Max-Q creak, vacuum hum, reentry plasma roar, VHF blackout static, Harmonic Scanner pulses).
+   * Pass cumulative 1P `totalHeadYawRad` via `state.headYawRad` for binaural scanner panning.
+   */
+  public updateJourneymanAudio(state: JourneymanAudioState, dt: number): void {
+    this.journeyman.update(state, dt);
+    if ((this.muted || this.paused) && !this.journeyman.isMuted()) {
+      this.journeyman.setMuted(true);
+    }
+  }
+
+  public triggerFootstep(
+    surfaceKind: SurfaceMaterialKind,
+    intensity = 0.8,
+    wetBoot = false,
+    isLeft = true
+  ): void {
+    this.journeyman.triggerFootstep(surfaceKind, intensity, wetBoot, isLeft);
+  }
+
+  public triggerWallRunTap(side: -1 | 1, intensity = 0.85): void {
+    this.journeyman.triggerWallRunTap(side, intensity);
+  }
+
+  public triggerVaultSlap(intensity = 0.85): void {
+    this.journeyman.triggerVaultSlap(intensity);
+  }
+
+  public triggerLandingImpact(
+    vy: number,
+    surfaceKind: SurfaceMaterialKind,
+    rolledClean: boolean
+  ): void {
+    this.journeyman.triggerLandingImpact(vy, surfaceKind, rolledClean);
+  }
+
+  public triggerHydraulicGear(deploying: boolean): void {
+    this.journeyman.triggerHydraulicGear(deploying);
+  }
+
+  public triggerMachBoom(intensity = 1.0): void {
+    this.journeyman.triggerMachBoom(intensity);
+  }
+
+  public triggerVhfCarrierPop(intensity = 0.85): void {
+    this.journeyman.triggerVhfCarrierPop(intensity);
+  }
+
+  public getJourneymanAudioTelemetry(): Readonly<JourneymanAudioTelemetry> {
+    return this.journeyman.getTelemetry();
+  }
+
+  /**
+   * Wrap cumulative head yaw (rad, + = looking left) cleanly to [-pi, pi]
+   * so 360° exterior panning rotates continuously without clamping past ±180°.
+   */
+  private resolveHeadYaw(
+    signals: Partial<FlightAcousticsContext>,
+    acousticsCtx?: FlightAcousticsContext
+  ): number {
+    const rawHeadYaw =
+      acousticsCtx?.totalHeadYawRad ??
+      acousticsCtx?.headLookYaw ??
+      signals.totalHeadYawRad ??
+      signals.headLookYaw ??
+      0;
+    if (!Number.isFinite(rawHeadYaw)) return 0;
+    return Math.atan2(Math.sin(rawHeadYaw), Math.cos(rawHeadYaw));
+  }
+
+  /**
+   * Update only binaural world ambience beds (wind, waterfalls, caldera rumble,
+   * volcanic magma, aurora shimmer, biome bed) panned to live 1P `totalHeadYawRad`.
+   * Safe to call in `on_foot`, `hoverboard`, and `windsurf` modes while cabin audio is muted.
+   */
+  public updateWorldAmbience(
+    signals: SimSignals & Partial<FlightAcousticsContext>,
+    acousticsCtx?: FlightAcousticsContext
+  ): void {
+    if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    if (!Number.isFinite(now)) return;
+    const craft = acousticsCtx?.craft;
+    const safeSpeed = Number.isFinite(signals.playerAirspeed) ? signals.playerAirspeed : 0;
+    const safeTime = Number.isFinite(signals.simTime) ? signals.simTime : 0;
+    const safeHeadYaw = this.resolveHeadYaw(signals, acousticsCtx);
+    const rhoSample = craft?.flowSample?.density;
+    const inVacuum =
+      Boolean((signals as { inVacuum?: boolean }).inVacuum) ||
+      (typeof rhoSample === 'number' && Number.isFinite(rhoSample) && rhoSample <= 0.02);
+    const ambientAir = !inVacuum;
+    const densityRatio =
+      !ambientAir || !craft ? (ambientAir ? 1 : 0) : clamp(craft.flowSample.density / 1.225, 0, 1.3);
+    if (!this.paused) {
+      this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
+      if (!this.aircraftAudioActive) {
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+      }
+    }
+    this.updateWorldAmbienceLayers(
+      signals,
+      acousticsCtx,
+      now,
+      safeTime,
+      safeHeadYaw,
+      ambientAir,
+      false,
+      densityRatio,
+      craft,
+      safeSpeed,
+      0,
+      0,
+      0,
+      true
+    );
+  }
+
+  private updateWorldAmbienceLayers(
+    signals: SimSignals & Partial<FlightAcousticsContext>,
+    acousticsCtx: FlightAcousticsContext | undefined,
+    now: number,
+    safeTime: number,
+    safeHeadYaw: number,
+    panelAir: boolean,
+    panelWet: boolean,
+    densityRatio: number,
+    craft: AircraftState | undefined,
+    safeSpeed: number,
+    safeAlpha: number,
+    safeBeta: number,
+    safeMaxQ: number,
+    exteriorMode: boolean
+  ): void {
+    // Deep Sub-Bass Geothermal Caldera Rumble (volcano_vent proximity / strong geothermal updraft -> worldAmbienceBus)
+    const rawVolcanoProx = acousticsCtx?.volcanoProximity ?? signals.volcanoProximity ?? 0;
+    const safeVolcanoProx = Number.isFinite(rawVolcanoProx) ? clamp(rawVolcanoProx, 0, 1) : 0;
+    const rawThermalUp = acousticsCtx?.thermalUpdraft ?? signals.thermalUpdraft ?? 0;
+    const safeThermalNorm = Number.isFinite(rawThermalUp) ? clamp(Math.max(0, rawThermalUp - 1.2) / 14, 0, 0.78) : 0;
+    const geothermalAmt = clamp(Math.max(safeVolcanoProx, safeThermalNorm), 0, 1);
+    const rawVolcanoPan = acousticsCtx?.volcanoPan ?? signals.volcanoPan ?? 0;
+    const safeVolcanoBodyPan = Number.isFinite(rawVolcanoPan) ? clamp(rawVolcanoPan, -1, 1) : 0;
+    const rawVolcanoFwd = acousticsCtx?.volcanoForward;
+    const safeVolcanoPan =
+      typeof rawVolcanoFwd === 'number' && Number.isFinite(rawVolcanoFwd)
+        ? rotateBinauralPan(safeVolcanoBodyPan, rawVolcanoFwd, safeHeadYaw, 0.9)
+        : rotateScalarPanByHeadYaw(safeVolcanoBodyPan, safeHeadYaw, 1, 0.9);
+
+    if (this.calderaGain && this.calderaSubFilter && this.calderaBoilFilter && this.calderaSubOsc) {
+      if (panelAir && geothermalAmt > 0.015 && !this.muted && !this.paused) {
+        const magmaPulse = 0.78 + 0.22 * Math.sin(safeTime * 2.9 + Math.sin(safeTime * 1.1));
+        const calderaVol = clamp(Math.pow(geothermalAmt, 1.12) * magmaPulse * 0.24, 0.0001, 0.25);
+        const subCutoff = 54 + geothermalAmt * 62 + Math.sin(safeTime * 2.2) * 9;
+        const boilFreq = 135 + geothermalAmt * 115 + Math.cos(safeTime * 3.7) * 22;
+        const droneFreq = 39.5 + geothermalAmt * 11.5 + Math.sin(safeTime * 1.7) * 2.2;
+        this.safeSetTarget(this.calderaGain.gain, calderaVol, now, 0.07);
+        this.safeSetTarget(this.calderaSubFilter.frequency, subCutoff, now, 0.06);
+        this.safeSetTarget(this.calderaBoilFilter.frequency, boilFreq, now, 0.06);
+        this.safeSetTarget(this.calderaSubOsc.frequency, droneFreq, now, 0.06);
+        this.safeSetTarget(this.calderaPanner?.pan, safeVolcanoPan, now, 0.08);
+      } else {
+        this.safeSetTarget(this.calderaGain.gain, 0.0001, now, 0.09);
+      }
+    }
+
+    // World-Specific Volcanic Magma Rumble + Sparse Cinder Crackle (worldAmbienceBus, independent of musicEnabled!)
+    const rawVolcanic = craft?.aero.worldVolcanicFactor ?? 0;
+    const safeVolcanic = Number.isFinite(rawVolcanic) ? clamp(rawVolcanic, 0, 1) : 0;
+    if (this.volcanicGain && this.volcanicSubFilter && this.volcanicMidFilter) {
+      if (safeVolcanic > 0.02 && (panelAir || panelWet) && !this.muted && !this.paused) {
+        const rumbleWave = 0.8 + 0.2 * Math.sin(safeTime * 1.4 + Math.cos(safeTime * 0.57));
+        const volVol = clamp(safeVolcanic * rumbleWave * 0.095, 0.0001, 0.11);
+        this.safeSetTarget(this.volcanicGain.gain, volVol, now, 0.12);
+        this.safeSetTarget(this.volcanicSubFilter.frequency, 52 + safeVolcanic * 38 + Math.sin(safeTime * 1.9) * 6, now, 0.1);
+        this.safeSetTarget(this.volcanicMidFilter.frequency, 150 + safeVolcanic * 95 + Math.cos(safeTime * 2.6) * 18, now, 0.1);
+        if (!exteriorMode && safeVolcanic > 0.18 && now - this.lastCinderCrackleTime >= 0.22) {
+          if (Math.random() < clamp(safeVolcanic * 0.22, 0.04, 0.24)) {
+            this.lastCinderCrackleTime = now;
+            this.triggerVolcanicCinderCrackle(now, safeVolcanic);
+          }
+        }
+      } else {
+        this.safeSetTarget(this.volcanicGain.gain, 0.0001, now, 0.14);
+      }
+    }
+
+    // World-Specific Aurora Ethereal Harmonic Pad + Polar Fjord Wind (worldAmbienceBus, head-tracked & independent of musicEnabled!)
+    const rawAurora = craft?.aero.worldAuroraFactor ?? 0;
+    const safeAurora = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
+    if (
+      this.auroraGain &&
+      this.auroraOsc1 &&
+      this.auroraOsc2 &&
+      this.auroraOsc3 &&
+      this.auroraPadFilter &&
+      this.auroraWindFilter
+    ) {
+      if (safeAurora > 0.02 && (panelAir || panelWet) && !this.muted && !this.paused) {
+        const breathWave = 0.72 + 0.28 * Math.sin(safeTime * 0.55);
+        const auroraVol = clamp(safeAurora * breathWave * 0.048, 0.0001, 0.056);
+        this.safeSetTarget(this.auroraGain.gain, auroraVol, now, 0.16);
+        this.safeSetTarget(this.auroraOsc1.frequency, 587.33 + Math.sin(safeTime * 0.42) * 2.2, now, 0.18);
+        this.safeSetTarget(this.auroraOsc2.frequency, 880.0 + Math.cos(safeTime * 0.37) * 3.1, now, 0.18);
+        this.safeSetTarget(this.auroraOsc3.frequency, 1174.66 + Math.sin(safeTime * 0.61) * 4.5, now, 0.18);
+        this.safeSetTarget(this.auroraPadFilter.frequency, 1020 + safeAurora * 520 + Math.sin(safeTime * 0.33) * 180, now, 0.16);
+        this.safeSetTarget(this.auroraWindFilter.frequency, 1480 + safeAurora * 640 + Math.cos(safeTime * 0.9) * 210, now, 0.14);
+        const auroraPan = rotateBinauralPan(Math.sin(safeTime * 0.25) * 0.3, 0.5, safeHeadYaw, 0.72);
+        this.safeSetTarget(this.auroraPanner?.pan, auroraPan, now, 0.12);
+      } else {
+        this.safeSetTarget(this.auroraGain.gain, 0.0001, now, 0.18);
+      }
+    }
+
+    // Dynamic-Pressure Slipstream / Exterior Ambient Wind + Stereo Sheen (pink noise -> worldAmbienceBus)
+    if (this.windGain && this.windFilter && this.windSheenFilterL && this.windSheenFilterR) {
+      const qNorm = exteriorMode
+        ? clamp(safeSpeed / 36, 0, 0.45)
+        : clamp(densityRatio * (safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
+      const qClamped = clamp(qNorm, 0, 1);
+      const windCutoff = exteriorMode
+        ? 240 + qClamped * 680 + Math.sin(safeTime * 0.7) * 32
+        : 180 + qClamped * 1220 + safeMaxQ * 420;
+      const sheenBase = exteriorMode
+        ? 680 + qClamped * 620
+        : 760 + qClamped * 1840 + safeMaxQ * 520;
+      const sheenDrift = Math.sin(safeTime * 1.45) * 68;
+      const aoaBoost = exteriorMode ? 0 : clamp(Math.abs(safeAlpha) * 0.028, 0, 0.03);
+      const windVol = exteriorMode
+        ? clamp(0.018 + qClamped * 0.048 + Math.sin(safeTime * 0.52) * 0.004, 0.008, 0.08)
+        : clamp(0.014 + Math.pow(qClamped, 1.15) * 0.145 + aoaBoost + safeMaxQ * 0.055, 0.008, 0.22);
+
+      this.safeSetTarget(this.windFilter.frequency, windCutoff, now, 0.055);
+      this.safeSetTarget(this.windSheenFilterL.frequency, sheenBase * 0.93 + sheenDrift, now, 0.06);
+      this.safeSetTarget(this.windSheenFilterR.frequency, sheenBase * 1.07 - sheenDrift, now, 0.06);
+      const windTarget =
+        this.muted || this.paused
+          ? 0.0001
+          : panelAir
+          ? windVol * Math.min(1, densityRatio * 3)
+          : panelWet
+          ? windVol * 0.42
+          : 0.0001;
+      this.safeSetTarget(this.windGain.gain, windTarget, now, 0.055);
+
+      const betaBias = exteriorMode ? 0 : clamp(safeBeta * 0.75, -0.22, 0.22);
+      const gentleSpread = Math.sin(safeTime * 0.85) * 0.08;
+      const windPanL = rotateScalarPanByHeadYaw(clamp(-0.62 + betaBias + gentleSpread, -0.9, -0.22), safeHeadYaw, 1, 0.92);
+      const windPanR = rotateScalarPanByHeadYaw(clamp(0.62 + betaBias - gentleSpread, 0.22, 0.9), safeHeadYaw, 1, 0.92);
+      this.safeSetTarget(this.windSheenPannerL?.pan, windPanL, now, 0.06);
+      this.safeSetTarget(this.windSheenPannerR?.pan, windPanR, now, 0.06);
+    }
+
+    // True Stereo Spatialized Thundering Waterfall Rush (tracks paired signals.waterfallPan/Forward + pilot head yaw!)
+    const safeWaterfall = Number.isFinite(signals.waterfallProximity)
+      ? clamp(signals.waterfallProximity!, 0, 1)
+      : 0;
+    const safeWaterfallPan = Number.isFinite(signals.waterfallPan) ? clamp(signals.waterfallPan!, -1, 1) : 0;
+    const rawWfFwd = acousticsCtx?.waterfallForward ?? signals.waterfallForward;
+    const trackedWfPan =
+      typeof rawWfFwd === 'number' && Number.isFinite(rawWfFwd)
+        ? rotateBinauralPan(safeWaterfallPan, rawWfFwd, safeHeadYaw, 0.9)
+        : rotateScalarPanByHeadYaw(safeWaterfallPan, safeHeadYaw, 1, 0.9);
+    if (this.waterfallGain && this.waterfallLowFilter && this.waterfallMidFilter) {
+      const wfGain =
+        panelAir && safeWaterfall > 0.015 && !this.muted && !this.paused
+          ? clamp(Math.pow(safeWaterfall, 1.1) * 0.25, 0.0001, 0.26)
+          : 0.0001;
+      const wfLowFreq = 135 + safeWaterfall * 155;
+      const wfMidFreq = 340 + safeWaterfall * 380 + Math.sin(safeTime * 4.6) * 30;
+      this.safeSetTarget(this.waterfallGain.gain, wfGain, now, 0.065);
+      this.safeSetTarget(this.waterfallLowFilter.frequency, wfLowFreq, now, 0.06);
+      this.safeSetTarget(this.waterfallMidFilter.frequency, wfMidFreq, now, 0.06);
+      this.safeSetTarget(this.waterfallPanner?.pan, trackedWfPan, now, 0.055);
+    }
+
+    // Ocean Surf Shimmer (overWater && agl < 65) / Desert Canyon Sand Hiss (dustOnGlass > 0.25)
+    const safeAgl = Number.isFinite(signals.playerAgl) ? Math.max(0, signals.playerAgl!) : exteriorMode ? 2 : 120;
+    const isOverWater = Boolean(signals.overWater);
+    const safeDust = Number.isFinite(signals.dustOnGlass) ? clamp(signals.dustOnGlass!, 0, 1) : 0;
+    if (this.biomeTexGain && this.biomeTexFilter) {
+      let texGain = 0.0001;
+      let texFreq = 380;
+      let texQ = 1.9;
+      if (panelAir && !this.muted && !this.paused) {
+        if (isOverWater && safeAgl < 65) {
+          const surfProx = 1 - clamp(safeAgl / 65, 0, 1);
+          const swellMod = 0.65 + 0.35 * Math.sin(safeTime * 1.65);
+          texGain = clamp(surfProx * swellMod * 0.115, 0.0001, 0.13);
+          texFreq = 210 + surfProx * 290 + Math.sin(safeTime * 1.65) * 45;
+          texQ = 1.5;
+        } else if (safeDust > 0.25) {
+          const dustAmt = clamp((safeDust - 0.25) / 0.75, 0, 1);
+          texGain = clamp(dustAmt * 0.095, 0.0001, 0.11);
+          texFreq = 1750 + dustAmt * 950 + Math.sin(safeTime * 6.4) * 180;
+          texQ = 3.2;
+        }
+      }
+      this.safeSetTarget(this.biomeTexGain.gain, texGain, now, 0.07);
+      this.safeSetTarget(this.biomeTexFilter.frequency, texFreq, now, 0.06);
+      this.safeSetTarget(this.biomeTexFilter.Q, texQ, now, 0.06);
+      const biomePan = rotateScalarPanByHeadYaw(Math.sin(safeTime * 0.62) * 0.26, safeHeadYaw, 1, 0.88);
+      this.safeSetTarget(this.biomeTexPanner?.pan, biomePan, now, 0.08);
+    }
   }
 
   public update(
@@ -1392,7 +1777,12 @@ export class DiscoSynthAudio {
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
-    if (!this.aircraftAudioActive) return;
+    if (!this.aircraftAudioActive) {
+      if (this.worldAmbienceActive) {
+        this.updateWorldAmbience(signals, acousticsCtx);
+      }
+      return;
+    }
 
     // 1. Continuous physics-coupled timbre layers (strictly finite-guarded!)
     const safeSpeed = Number.isFinite(signals.playerAirspeed) ? signals.playerAirspeed : 70;
@@ -1433,8 +1823,7 @@ export class DiscoSynthAudio {
 
     // Live pilot head-look yaw (rad, + = looking left) for true head-tracked binaural exterior panning
     // (Rotates world/cabinBus sources across earcups while keeping sealed headsetBus 100% ear-locked!)
-    const rawHeadYaw = acousticsCtx?.headLookYaw ?? 0;
-    const safeHeadYaw = Number.isFinite(rawHeadYaw) ? clamp(rawHeadYaw, -Math.PI, Math.PI) : 0;
+    const safeHeadYaw = this.resolveHeadYaw(signals, acousticsCtx);
 
     // Dynamic stereo Lamb-Oseen wake vortex phaser swoosh (cabinBus, head-tracked)
     if (this.wakeGain && this.wakeFilterL && this.wakeFilterR) {
@@ -1521,36 +1910,7 @@ export class DiscoSynthAudio {
       this.safeSetTarget(this.ridgeHowlPannerR?.pan, howlPanR, now, 0.06);
     }
 
-    // Deep Sub-Bass Geothermal Caldera Rumble (volcano_vent proximity / strong geothermal updraft -> cabinBus)
-    const rawVolcanoProx = acousticsCtx?.volcanoProximity ?? signals.volcanoProximity ?? 0;
-    const safeVolcanoProx = Number.isFinite(rawVolcanoProx) ? clamp(rawVolcanoProx, 0, 1) : 0;
-    const rawThermalUp = acousticsCtx?.thermalUpdraft ?? signals.thermalUpdraft ?? 0;
-    const safeThermalNorm = Number.isFinite(rawThermalUp) ? clamp(Math.max(0, rawThermalUp - 1.2) / 14, 0, 0.78) : 0;
-    const geothermalAmt = clamp(Math.max(safeVolcanoProx, safeThermalNorm), 0, 1);
-    const rawVolcanoPan = acousticsCtx?.volcanoPan ?? signals.volcanoPan ?? 0;
-    const safeVolcanoBodyPan = Number.isFinite(rawVolcanoPan) ? clamp(rawVolcanoPan, -1, 1) : 0;
-    const rawVolcanoFwd = acousticsCtx?.volcanoForward;
-    const safeVolcanoPan =
-      typeof rawVolcanoFwd === 'number' && Number.isFinite(rawVolcanoFwd)
-        ? rotateBinauralPan(safeVolcanoBodyPan, rawVolcanoFwd, safeHeadYaw, 0.9)
-        : rotateScalarPanByHeadYaw(safeVolcanoBodyPan, safeHeadYaw, 1, 0.9);
-
-    if (this.calderaGain && this.calderaSubFilter && this.calderaBoilFilter && this.calderaSubOsc) {
-      if (panel.air && geothermalAmt > 0.015) {
-        const magmaPulse = 0.78 + 0.22 * Math.sin(safeTime * 2.9 + Math.sin(safeTime * 1.1));
-        const calderaVol = clamp(Math.pow(geothermalAmt, 1.12) * magmaPulse * 0.24, 0.0001, 0.25);
-        const subCutoff = 54 + geothermalAmt * 62 + Math.sin(safeTime * 2.2) * 9;
-        const boilFreq = 135 + geothermalAmt * 115 + Math.cos(safeTime * 3.7) * 22;
-        const droneFreq = 39.5 + geothermalAmt * 11.5 + Math.sin(safeTime * 1.7) * 2.2;
-        this.safeSetTarget(this.calderaGain.gain, calderaVol, now, 0.07);
-        this.safeSetTarget(this.calderaSubFilter.frequency, subCutoff, now, 0.06);
-        this.safeSetTarget(this.calderaBoilFilter.frequency, boilFreq, now, 0.06);
-        this.safeSetTarget(this.calderaSubOsc.frequency, droneFreq, now, 0.06);
-        this.safeSetTarget(this.calderaPanner?.pan, safeVolcanoPan, now, 0.08);
-      } else {
-        this.safeSetTarget(this.calderaGain.gain, 0.0001, now, 0.09);
-      }
-    }
+    // (Geothermal caldera rumble is updated in updateWorldAmbienceLayers() on worldAmbienceBus.)
 
     // Hydraulic / Pneumatic Flap & Airbrake Deployment Whoosh + Latch Thump + Deployed Drag Rush (cabinBus)
     const rawFlap = acousticsCtx?.flapDeployment ?? craft?.controls.signature ?? signals.flapDeployment ?? 0;
@@ -1819,76 +2179,24 @@ export class DiscoSynthAudio {
       }
     }
 
-    // 1A-6. World-Specific Volcanic Magma Rumble + Sparse Cinder Crackle (cabinBus, independent of musicEnabled!)
-    const rawVolcanic = craft?.aero.worldVolcanicFactor ?? 0;
-    const safeVolcanic = Number.isFinite(rawVolcanic) ? clamp(rawVolcanic, 0, 1) : 0;
-    if (this.volcanicGain && this.volcanicSubFilter && this.volcanicMidFilter) {
-      if (safeVolcanic > 0.02 && (panel.air || panel.wet) && !this.muted && !this.paused) {
-        const rumbleWave = 0.8 + 0.2 * Math.sin(safeTime * 1.4 + Math.cos(safeTime * 0.57));
-        const volVol = clamp(safeVolcanic * rumbleWave * 0.095, 0.0001, 0.11);
-        this.safeSetTarget(this.volcanicGain.gain, volVol, now, 0.12);
-        this.safeSetTarget(this.volcanicSubFilter.frequency, 52 + safeVolcanic * 38 + Math.sin(safeTime * 1.9) * 6, now, 0.1);
-        this.safeSetTarget(this.volcanicMidFilter.frequency, 150 + safeVolcanic * 95 + Math.cos(safeTime * 2.6) * 18, now, 0.1);
-        if (safeVolcanic > 0.18 && now - this.lastCinderCrackleTime >= 0.22) {
-          if (Math.random() < clamp(safeVolcanic * 0.22, 0.04, 0.24)) {
-            this.lastCinderCrackleTime = now;
-            this.triggerVolcanicCinderCrackle(now, safeVolcanic);
-          }
-        }
-      } else {
-        this.safeSetTarget(this.volcanicGain.gain, 0.0001, now, 0.14);
-      }
-    }
-
-    // 1A-7. World-Specific Aurora Ethereal Harmonic Pad + Polar Fjord Wind (cabinBus, independent of musicEnabled!)
-    const rawAurora = craft?.aero.worldAuroraFactor ?? 0;
-    const safeAurora = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
-    if (
-      this.auroraGain &&
-      this.auroraOsc1 &&
-      this.auroraOsc2 &&
-      this.auroraOsc3 &&
-      this.auroraPadFilter &&
-      this.auroraWindFilter
-    ) {
-      if (safeAurora > 0.02 && (panel.air || panel.wet) && !this.muted && !this.paused) {
-        const breathWave = 0.72 + 0.28 * Math.sin(safeTime * 0.55);
-        const auroraVol = clamp(safeAurora * breathWave * 0.048, 0.0001, 0.056);
-        this.safeSetTarget(this.auroraGain.gain, auroraVol, now, 0.16);
-        this.safeSetTarget(this.auroraOsc1.frequency, 587.33 + Math.sin(safeTime * 0.42) * 2.2, now, 0.18);
-        this.safeSetTarget(this.auroraOsc2.frequency, 880.0 + Math.cos(safeTime * 0.37) * 3.1, now, 0.18);
-        this.safeSetTarget(this.auroraOsc3.frequency, 1174.66 + Math.sin(safeTime * 0.61) * 4.5, now, 0.18);
-        this.safeSetTarget(this.auroraPadFilter.frequency, 1020 + safeAurora * 520 + Math.sin(safeTime * 0.33) * 180, now, 0.16);
-        this.safeSetTarget(this.auroraWindFilter.frequency, 1480 + safeAurora * 640 + Math.cos(safeTime * 0.9) * 210, now, 0.14);
-      } else {
-        this.safeSetTarget(this.auroraGain.gain, 0.0001, now, 0.18);
-      }
-    }
-
-    // 1B. Hyper-Realistic Flight & Climate Environmental Acoustics (cabinBus)
-    // (a) True Dynamic-Pressure Slipstream Wind Roar + Dynamic Stereo Sheen (pink noise)
-    if (this.windGain && this.windFilter && this.windSheenFilterL && this.windSheenFilterR) {
-      const densityRatio = !panel.air || !craft ? 1 : clamp(craft.flowSample.density / 1.225, 0, 1.3);
-      const qNorm = clamp(densityRatio * (safeSpeed * safeSpeed) / (114 * 114), 0, 1.25);
-      const qClamped = clamp(qNorm, 0, 1);
-      const windCutoff = 180 + qClamped * 1220 + safeMaxQ * 420;
-      const sheenBase = 760 + qClamped * 1840 + safeMaxQ * 520;
-      const sheenDrift = Math.sin(safeTime * 1.45) * 68;
-      const aoaBoost = clamp(Math.abs(safeAlpha) * 0.028, 0, 0.03);
-      const windVol = clamp(0.014 + Math.pow(qClamped, 1.15) * 0.145 + aoaBoost + safeMaxQ * 0.055, 0.008, 0.22);
-
-      this.safeSetTarget(this.windFilter.frequency, windCutoff, now, 0.055);
-      this.safeSetTarget(this.windSheenFilterL.frequency, sheenBase * 0.93 + sheenDrift, now, 0.06);
-      this.safeSetTarget(this.windSheenFilterR.frequency, sheenBase * 1.07 - sheenDrift, now, 0.06);
-      this.safeSetTarget(this.windGain.gain, panel.air ? windVol * Math.min(1, densityRatio * 3) : panel.wet ? windVol * 0.42 : 0.0001, now, 0.055);
-
-      const betaBias = clamp(safeBeta * 0.75, -0.22, 0.22);
-      const gentleSpread = Math.sin(safeTime * 0.85) * 0.08;
-      const windPanL = rotateScalarPanByHeadYaw(clamp(-0.62 + betaBias + gentleSpread, -0.9, -0.22), safeHeadYaw, 1, 0.92);
-      const windPanR = rotateScalarPanByHeadYaw(clamp(0.62 + betaBias - gentleSpread, 0.22, 0.9), safeHeadYaw, 1, 0.92);
-      this.safeSetTarget(this.windSheenPannerL?.pan, windPanL, now, 0.06);
-      this.safeSetTarget(this.windSheenPannerR?.pan, windPanR, now, 0.06);
-    }
+    // 1A-6 / 1A-7 / 1B(a,c,d). Head-tracked binaural world ambience (worldAmbienceBus: caldera, volcanic, aurora, wind, waterfall, biome)
+    const densityRatio = !panel.air || !craft ? 1 : clamp(craft.flowSample.density / 1.225, 0, 1.3);
+    this.updateWorldAmbienceLayers(
+      signals,
+      acousticsCtx,
+      now,
+      safeTime,
+      safeHeadYaw,
+      panel.air,
+      panel.wet,
+      densityRatio,
+      craft,
+      safeSpeed,
+      safeAlpha,
+      safeBeta,
+      safeMaxQ,
+      false
+    );
 
     // (b) Differentiated 4-Craft Cockpit Thruster / Airflow Harmonic Timbres + Afterburner Boost Surge
     const safeBoostLevel =
@@ -1967,7 +2275,8 @@ export class DiscoSynthAudio {
       );
     }
 
-    // (c) True Stereo Spatialized Thundering Waterfall Rush (tracks paired signals.waterfallPan/Forward + pilot head yaw!)
+    // (c)/(d) Waterfall & biome bed are modulated in updateWorldAmbienceLayers() on worldAmbienceBus;
+    // keep safeWaterfall/trackedWfPan for mist droplet panning below.
     const safeWaterfall = Number.isFinite(signals.waterfallProximity)
       ? clamp(signals.waterfallProximity!, 0, 1)
       : 0;
@@ -1976,47 +2285,6 @@ export class DiscoSynthAudio {
       typeof rawWfFwd === 'number' && Number.isFinite(rawWfFwd)
         ? rotateBinauralPan(safeWaterfallPan, rawWfFwd, safeHeadYaw, 0.9)
         : rotateScalarPanByHeadYaw(safeWaterfallPan, safeHeadYaw, 1, 0.9);
-    if (this.waterfallGain && this.waterfallLowFilter && this.waterfallMidFilter) {
-      const wfGain =
-        panel.air && safeWaterfall > 0.015
-          ? clamp(Math.pow(safeWaterfall, 1.1) * 0.25, 0.0001, 0.26)
-          : 0.0001;
-      const wfLowFreq = 135 + safeWaterfall * 155;
-      const wfMidFreq = 340 + safeWaterfall * 380 + Math.sin(safeTime * 4.6) * 30;
-      this.safeSetTarget(this.waterfallGain.gain, wfGain, now, 0.065);
-      this.safeSetTarget(this.waterfallLowFilter.frequency, wfLowFreq, now, 0.06);
-      this.safeSetTarget(this.waterfallMidFilter.frequency, wfMidFreq, now, 0.06);
-      this.safeSetTarget(this.waterfallPanner?.pan, trackedWfPan, now, 0.055);
-    }
-
-    // (d) Ocean Surf Shimmer (overWater && agl < 65) / Desert Canyon Sand Hiss (dustOnGlass > 0.25)
-    const safeAgl = Number.isFinite(signals.playerAgl) ? Math.max(0, signals.playerAgl!) : 120;
-    const isOverWater = Boolean(signals.overWater);
-    const safeDust = Number.isFinite(signals.dustOnGlass) ? clamp(signals.dustOnGlass!, 0, 1) : 0;
-    if (this.biomeTexGain && this.biomeTexFilter) {
-      let texGain = 0.0001;
-      let texFreq = 380;
-      let texQ = 1.9;
-      if (panel.air) {
-        if (isOverWater && safeAgl < 65) {
-          const surfProx = 1 - clamp(safeAgl / 65, 0, 1);
-          const swellMod = 0.65 + 0.35 * Math.sin(safeTime * 1.65);
-          texGain = clamp(surfProx * swellMod * 0.115, 0.0001, 0.13);
-          texFreq = 210 + surfProx * 290 + Math.sin(safeTime * 1.65) * 45;
-          texQ = 1.5;
-        } else if (safeDust > 0.25) {
-          const dustAmt = clamp((safeDust - 0.25) / 0.75, 0, 1);
-          texGain = clamp(dustAmt * 0.095, 0.0001, 0.11);
-          texFreq = 1750 + dustAmt * 950 + Math.sin(safeTime * 6.4) * 180;
-          texQ = 3.2;
-        }
-      }
-      this.safeSetTarget(this.biomeTexGain.gain, texGain, now, 0.07);
-      this.safeSetTarget(this.biomeTexFilter.frequency, texFreq, now, 0.06);
-      this.safeSetTarget(this.biomeTexFilter.Q, texQ, now, 0.06);
-      const biomePan = rotateScalarPanByHeadYaw(Math.sin(safeTime * 0.62) * 0.26, safeHeadYaw, 1, 0.88);
-      this.safeSetTarget(this.biomeTexPanner?.pan, biomePan, now, 0.08);
-    }
 
     // (e) Stereo Canopy Dome Rain, Waterfall Mist & Ocean Sea-Spray Droplet Patter ([-0.85, +0.85] -> cabinBus)
     const safeRain = Number.isFinite(signals.rainOnGlass) ? clamp(signals.rainOnGlass!, 0, 1) : 0;
@@ -3806,13 +4074,24 @@ export class DiscoSynthAudio {
     sailBillow: number
   ): void {
     if (mode !== 'aircraft') {
-      this.setAircraftAudioActive(false);
+      const keepWorld =
+        mode === 'on_foot' ||
+        mode === 'hoverboard' ||
+        mode === 'windsurf' ||
+        (mode === 'boarding' && this.worldAmbienceActive);
+      this.setAircraftAudioActive(false, keepWorld);
     }
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
 
-    if (this.muted || this.paused || mode === 'aircraft' || mode === 'boarding') {
+    if (
+      this.muted ||
+      this.paused ||
+      mode === 'aircraft' ||
+      mode === 'boarding' ||
+      mode === 'on_foot'
+    ) {
       this.safeSetTarget(this.hbHumGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.hbCarveGain?.gain, 0.0001, now, 0.06);
       this.safeSetTarget(this.wsSailGain?.gain, 0.0001, now, 0.06);
@@ -4255,6 +4534,7 @@ export class DiscoSynthAudio {
       this.compressor,
       this.masterGain,
       this.cabinBus,
+      this.worldAmbienceBus,
       this.glocMuffleFilter,
       this.headsetBus,
       this.bassFilter,
@@ -4313,6 +4593,7 @@ export class DiscoSynthAudio {
       this.volcanicGain,
       this.auroraPadFilter,
       this.auroraWindFilter,
+      this.auroraPanner,
       this.auroraGain,
       this.waterfallLowFilter,
       this.waterfallMidFilter,
@@ -4340,6 +4621,7 @@ export class DiscoSynthAudio {
     this.compressor = null;
     this.masterGain = null;
     this.cabinBus = null;
+    this.worldAmbienceBus = null;
     this.glocMuffleFilter = null;
     this.headsetBus = null;
     this.bassFilter = null;
@@ -4414,6 +4696,7 @@ export class DiscoSynthAudio {
     this.auroraOsc3 = null;
     this.auroraPadFilter = null;
     this.auroraWindFilter = null;
+    this.auroraPanner = null;
     this.auroraGain = null;
     this.waterfallLowFilter = null;
     this.waterfallMidFilter = null;
@@ -4425,6 +4708,7 @@ export class DiscoSynthAudio {
     this.avionicsGain = null;
     this.aircraftAudioActive = true;
     this.aircraftAudioSilenced = false;
+    this.worldAmbienceActive = false;
 
     this.speederBus = null;
     this.hbHumOsc1 = null;
@@ -4438,6 +4722,8 @@ export class DiscoSynthAudio {
     this.wsFoilFilter = null;
     this.wsFoilOsc = null;
     this.wsFoilGain = null;
+
+    this.journeyman.dispose();
 
     if (this.ctx && typeof this.ctx.close === 'function' && this.ctx.state !== 'closed') {
       try {

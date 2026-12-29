@@ -16,11 +16,152 @@ import {
 } from '../hud/directiveDirector';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import { FLIGHT_WORLDS, type FlightState, type FlightWorld } from '../sim/flightMastery';
-import type { FluidSimEngine } from '../sim/engine';
+import type { HarmonicScannerOutput, ScannerBearingCone } from '../sim/discoveryAtlas';
+import type { FluidSimEngine, SpaceDynamicsTelemetry } from '../sim/engine';
 import { bodyAxes, clamp, vLen, vNorm, vSub } from '../sim/math';
 import type { OrbitingBodyRuntime, SimSignals } from '../sim/types';
-import type { SurfaceMaterialKind, VehicleMode } from '../sim/vehicleMode';
+import type {
+  CameraMode,
+  JourneymanToolKind,
+  LocomotionVisorTelemetry,
+  ParkourVerbKind,
+  SurfaceMaterialKind,
+  VehicleMode,
+} from '../sim/vehicleMode';
 import type { WorldRenderer } from './worldRenderer';
+
+export interface OnFootHudData {
+  mode: VehicleMode;
+  speedMps?: number;
+  speedMs?: number;
+  flowMeter?: number;
+  flowSpeed?: number;
+  chainRank?: number;
+  chainTimer?: number;
+  parkourVerb?: ParkourVerbKind | string;
+  verbLabel?: string;
+  stamina?: number;
+  heatLoad?: number;
+  frostLoad?: number;
+  surfaceKind?: SurfaceMaterialKind;
+  wading?: boolean;
+  swimming?: boolean;
+  hydroSkipping?: boolean;
+  wallRunSide?: -1 | 0 | 1;
+  activeTool?: JourneymanToolKind;
+  cameraMode?: CameraMode;
+  firstPerson?: boolean;
+  interactPrompt?: string;
+  /** Passive Harmonic Resonance Scanner readout (bearing cone & strength only — zero distance/coords). */
+  scanner?: Readonly<HarmonicScannerOutput> | null;
+  scannerActive?: boolean;
+  scannerBearingCone?: ScannerBearingCone;
+  scannerSignalStrength?: number;
+  scannerPulseRateHz?: number;
+  pureFlowDisabled?: boolean;
+  headingDeg?: number;
+  elevationM?: number;
+  /** Optional direct pass-through of `sim.getLocomotionVisorTelemetry()`. */
+  telemetry?: Readonly<LocomotionVisorTelemetry>;
+}
+
+export interface SpaceDynamicsHudData {
+  mode?: VehicleMode;
+  telemetry?: Readonly<SpaceDynamicsTelemetry> | null;
+  machNumber?: number;
+  machBoomActive?: boolean;
+  sonicBoomCrossedThisTick?: boolean;
+  maxQLoad?: number;
+  maxQOverstressed?: boolean;
+  entryCorridor?: 'OPTIMAL' | 'STEEP' | 'SHALLOW' | '';
+  reentryHeatFactor?: number;
+  velY?: number;
+  karmanFraction?: number;
+  reentryActive?: boolean;
+  vhfBlackoutActive?: boolean;
+  isChorus?: boolean;
+  cloudPunchEvent?: 'NONE' | 'ENTER_BASE' | 'EXIT_TOP' | 'EXIT_BASE' | 'ENTER_TOP';
+  cloudPunchedOutThisTick?: boolean;
+  cloudPunchedInThisTick?: boolean;
+  cloudWhiteoutBloom?: number;
+  cloudBreakoutImpulse?: number;
+  dt?: number;
+  pureFlowDisabled?: boolean;
+}
+
+const VALID_SCANNER_CONES: ReadonlySet<string> = new Set([
+  'AHEAD',
+  'LEFT',
+  'RIGHT',
+  'BEHIND',
+  'NONE',
+]);
+
+const ONFOOT_VERB_FALLBACK_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  none: '',
+  sprint_ramp: 'FLOW SPRINT',
+  slide: 'SLIDE',
+  speed_vault: 'SPEED VAULT',
+  kong_vault: 'KONG VAULT',
+  horiz_wall_run_l: 'WALL RUN L',
+  horiz_wall_run_r: 'WALL RUN R',
+  vert_wall_climb: 'WALL CLIMB',
+  wall_kick: 'WALL-KICK',
+  ledge_mantle: 'MANTLE',
+  cat_leap: 'CAT LEAP',
+  coil_jump: 'COIL JUMP',
+  springboard: 'SPRINGBOARD',
+  skill_roll: 'SKILL ROLL',
+  stumble: 'STUMBLE',
+  vine_swing: 'VINE SWING',
+  hydro_skip: 'HYDRO-SKIP',
+  thermal_vault: 'THERMAL VAULT',
+});
+
+function resolveOnFootVerbTone(verb: string): '' | 'tone-gold' | 'tone-cyan' | 'tone-crimson' {
+  switch (verb) {
+    case 'speed_vault':
+    case 'kong_vault':
+    case 'wall_kick':
+    case 'springboard':
+    case 'thermal_vault':
+      return 'tone-gold';
+    case 'horiz_wall_run_l':
+    case 'horiz_wall_run_r':
+    case 'vert_wall_climb':
+    case 'hydro_skip':
+    case 'vine_swing':
+    case 'ledge_mantle':
+    case 'cat_leap':
+      return 'tone-cyan';
+    case 'stumble':
+      return 'tone-crimson';
+    default:
+      return '';
+  }
+}
+
+function sanitizeInteractPrompt(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/^(?:\[E\]|E:|\(E\))\s*/i, '').trim();
+}
+
+function resolveCloudPunchLabel(
+  event: 'NONE' | 'ENTER_BASE' | 'EXIT_TOP' | 'EXIT_BASE' | 'ENTER_TOP'
+): string {
+  switch (event) {
+    case 'EXIT_TOP':
+      return 'CLOUD BREAKOUT // CAVOK';
+    case 'EXIT_BASE':
+      return 'CLEAR BELOW DECK';
+    case 'ENTER_TOP':
+    case 'ENTER_BASE':
+      return 'CLOUD DECK ENTRY';
+    default:
+      return '';
+  }
+}
 
 export interface SpeederHudData {
   mode: VehicleMode;
@@ -545,6 +686,80 @@ export class FlightHud {
   private lastSpeederTrickLabel = '';
   private lastSpeederTrickCombo = -1;
 
+  // Space / Reentry aerospace-glass cue pills & hysteresis/flash caches (strictly aircraft mode)
+  private readonly spaceCuesEl: HTMLElement;
+  private readonly machFlashEl: HTMLElement;
+  private readonly maxQTickEl: HTMLElement;
+  private readonly maxQLabelEl: HTMLElement;
+  private readonly maxQFillEl: HTMLElement;
+  private readonly corridorBadgeEl: HTMLElement;
+  private readonly vhfBlackoutEl: HTMLElement;
+  private readonly cloudPunchEl: HTMLElement;
+  private spaceHudExternalOverride = false;
+  private machBoomFlashTimer = 0;
+  private cloudPunchTimer = 0;
+  private cloudPunchActiveLabel = '';
+  private vhfBlackoutActive = false;
+  private lastSpaceCuesVis = false;
+  private lastMachVis = false;
+  private lastMachFlashOn = false;
+  private lastMaxQVis = false;
+  private lastMaxQPct = -1;
+  private lastMaxQLabel = '';
+  private lastMaxQWarnClass = '';
+  private lastMaxQColor = '';
+  private lastCorridorVis = false;
+  private lastCorridorText = '';
+  private lastCorridorClass = '';
+  private lastVhfBlackoutVis = false;
+  private lastCloudPunchVis = false;
+  private lastCloudPunchText = '';
+  private lastCloudPunchOpacity = '';
+
+  // On-foot / Parkour aerospace-glass HUD strip (strictly mode === 'on_foot')
+  private readonly onFootStripEl: HTMLElement;
+  private readonly onFootVerbFlashEl: HTMLElement;
+  private readonly onFootInteractEl: HTMLElement;
+  private readonly onFootInteractTextEl: HTMLElement;
+  private readonly onFootModeTagEl: HTMLElement;
+  private readonly onFootSurfaceEl: HTMLElement;
+  private readonly onFootSpeedEl: HTMLElement;
+  private readonly onFootChainEl: HTMLElement;
+  private readonly onFootFlowFillEl: HTMLElement;
+  private readonly onFootStaminaPctEl: HTMLElement;
+  private readonly onFootStaminaFillEl: HTMLElement;
+  private readonly onFootThermalLabelEl: HTMLElement;
+  private readonly onFootThermalPctEl: HTMLElement;
+  private readonly onFootThermalFillEl: HTMLElement;
+  private readonly onFootScannerLabelEl: HTMLElement;
+  private readonly onFootScannerPulseFillEl: HTMLElement;
+  private readonly scanArcAheadEl: SVGPathElement;
+  private readonly scanArcRightEl: SVGPathElement;
+  private readonly scanArcBehindEl: SVGPathElement;
+  private readonly scanArcLeftEl: SVGPathElement;
+  private onFootHudVisible = false;
+  private lastOnFootVis = false;
+  private lastOnFootVerbVis = false;
+  private lastOnFootVerbText = '';
+  private lastOnFootVerbTone = '';
+  private lastOnFootInteractVis = false;
+  private lastOnFootInteractText = '';
+  private lastOnFootModeTag = '';
+  private lastOnFootSurface = '';
+  private lastOnFootSpeedStr = '';
+  private lastOnFootChainRank = -1;
+  private lastOnFootFlowPct = -1;
+  private lastOnFootStaminaPct = -1;
+  private lastOnFootStaminaColor = '';
+  private lastOnFootThermalLabel = '';
+  private lastOnFootThermalPct = -1;
+  private lastOnFootThermalColor = '';
+  private lastOnFootScanCone: ScannerBearingCone = 'NONE';
+  private lastOnFootScanStrong = false;
+  private lastOnFootScanPct = -1;
+  private lastOnFootScanPulsing = false;
+  private lastOnFootScanDur = '';
+
   constructor(root: HTMLElement) {
     this.root = root;
     // Port arc (Harmony): bottom-left (235°) to top-left (125°) — wait: in SVG +Y is down!
@@ -552,6 +767,11 @@ export class FlightHud {
     const harmonyPath = polarArcPath(RETICLE_ARC_R, 125, 235);
     // Starboard arc (Lock / Beat): bottom-right (55°) counter-clockwise to top-right (-55°)
     const lockPath = polarArcPath(RETICLE_ARC_R, 55, -55);
+    // Passive Harmonic Resonance Scanner 4-sector cone arcs (zero distance/coords)
+    const scanAheadPath = polarArcPath(12, -125, -55);
+    const scanRightPath = polarArcPath(12, -35, 35);
+    const scanBehindPath = polarArcPath(12, 55, 125);
+    const scanLeftPath = polarArcPath(12, 145, 215);
 
     this.root.innerHTML = `
       <div class="hud-vignette" id="hud-vignette"></div>
@@ -652,6 +872,19 @@ export class FlightHud {
           <div class="submersion-cue" id="hud-submersion-cue"></div>
         </div>
         <div class="hud-sub-row" id="hud-orbital-pill" hidden style="font-size:9px;font-weight:700;letter-spacing:0.11em;color:#ffd166;text-shadow:var(--hmd-shadow-amber);margin-top:2px;font-variant-numeric:tabular-nums;"><span id="hud-orbital-base"></span><span id="hud-orbital-corridor"></span><span id="hud-orbital-tail"></span></div>
+        <div class="hud-space-cues" id="hud-space-cues" hidden aria-live="polite">
+          <span class="space-pill space-pill--mach" id="hud-mach-flash" hidden>MACH 1.0+</span>
+          <span class="space-pill space-pill--maxq" id="hud-maxq-tick" hidden>
+            <span id="hud-maxq-label">MAX-Q</span>
+            <span class="space-maxq-track" aria-hidden="true">
+              <span class="space-maxq-fill" id="hud-maxq-fill"></span>
+              <span class="space-maxq-ref"></span>
+            </span>
+          </span>
+          <span class="space-pill space-pill--corridor" id="hud-corridor-badge" hidden></span>
+          <span class="space-pill space-pill--vhf-blackout" id="hud-vhf-blackout" role="alert" hidden>VHF // PLASMA BLACKOUT</span>
+          <span class="space-pill space-pill--cloud-punch" id="hud-cloud-punch" hidden></span>
+        </div>
       </div>
 
       <!-- Top-Right Pure Optical JEV LIVE Micro-Tag (only when configured) -->
@@ -839,7 +1072,89 @@ export class FlightHud {
         </div>
         <div id="hud-speeder-hint" style="font-size:8.5px;font-weight:700;letter-spacing:0.14em;color:rgba(214,248,244,0.86);background:rgba(7,14,20,0.56);border-radius:3px;padding:2px 8px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM</div>
       </div>
+
+      <!-- On-Foot / Parkour Aerospace-Glass HUD Strip (Pure-Flow-compliant, shown strictly when mode === 'on_foot') -->
+      <div class="hud-onfoot-strip hud-hideable" id="hud-onfoot-strip" hidden style="display:none;">
+        <div class="onfoot-verb-flash" id="hud-onfoot-verb-flash" hidden></div>
+        <div class="onfoot-interact-prompt" id="hud-onfoot-interact" hidden>
+          <span class="onfoot-keycap" aria-hidden="true">E</span>
+          <span id="hud-onfoot-interact-text"></span>
+        </div>
+        <div class="onfoot-panel" id="hud-onfoot-panel">
+          <div class="onfoot-col onfoot-col-sep">
+            <div class="onfoot-meta-row">
+              <span class="onfoot-mode-tag" id="hud-onfoot-mode-tag">ON&nbsp;FOOT</span>
+              <span class="onfoot-surface-badge" id="hud-onfoot-surface">ROCK</span>
+            </div>
+            <div class="onfoot-speed-row">
+              <span class="onfoot-speed-val" id="hud-onfoot-speed">0.0</span>
+              <span class="onfoot-unit">M/S</span>
+              <span class="onfoot-chain-badge" id="hud-onfoot-chain" hidden>×1</span>
+            </div>
+            <div class="onfoot-bar-track" aria-hidden="true">
+              <div class="onfoot-bar-fill" id="hud-onfoot-flow-fill" style="width:0%;"></div>
+            </div>
+          </div>
+          <div class="onfoot-col onfoot-col-sep onfoot-bars-col">
+            <div class="onfoot-bar-row">
+              <div class="onfoot-bar-head"><span>STM</span><span id="hud-onfoot-stamina-pct">100%</span></div>
+              <div class="onfoot-bar-track"><div class="onfoot-bar-fill" id="hud-onfoot-stamina-fill" style="width:100%;"></div></div>
+            </div>
+            <div class="onfoot-bar-row">
+              <div class="onfoot-bar-head"><span id="hud-onfoot-thermal-label">TEMP</span><span id="hud-onfoot-thermal-pct">0%</span></div>
+              <div class="onfoot-bar-track"><div class="onfoot-bar-fill" id="hud-onfoot-thermal-fill" style="width:0%;"></div></div>
+            </div>
+          </div>
+          <div class="onfoot-scanner-group" aria-label="Harmonic Resonance Scanner">
+            <svg class="onfoot-scanner-svg" viewBox="-17 -17 34 34" aria-hidden="true">
+              <path id="hud-scan-ahead" class="onfoot-scan-arc" d="${scanAheadPath}" />
+              <path id="hud-scan-right" class="onfoot-scan-arc" d="${scanRightPath}" />
+              <path id="hud-scan-behind" class="onfoot-scan-arc" d="${scanBehindPath}" />
+              <path id="hud-scan-left" class="onfoot-scan-arc" d="${scanLeftPath}" />
+              <circle class="onfoot-scan-dot" cx="0" cy="0" r="1.8" />
+            </svg>
+            <div class="onfoot-scan-meta">
+              <span class="onfoot-scan-title">SCAN</span>
+              <span class="onfoot-scan-cone" id="hud-onfoot-scanner-label">NONE</span>
+              <div class="onfoot-scan-pulse-track" aria-hidden="true">
+                <div class="onfoot-scan-pulse-fill" id="hud-onfoot-scanner-pulse-fill" style="width:0%;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="onfoot-hints" id="hud-onfoot-hints">7&nbsp;FOOT · 6/F3&nbsp;CAM · F2&nbsp;ATLAS · Q&nbsp;TURN · R&nbsp;SCAN</div>
+      </div>
     `;
+
+    this.spaceCuesEl = root.querySelector('#hud-space-cues')!;
+    this.machFlashEl = root.querySelector('#hud-mach-flash')!;
+    this.maxQTickEl = root.querySelector('#hud-maxq-tick')!;
+    this.maxQLabelEl = root.querySelector('#hud-maxq-label')!;
+    this.maxQFillEl = root.querySelector('#hud-maxq-fill')!;
+    this.corridorBadgeEl = root.querySelector('#hud-corridor-badge')!;
+    this.vhfBlackoutEl = root.querySelector('#hud-vhf-blackout')!;
+    this.cloudPunchEl = root.querySelector('#hud-cloud-punch')!;
+
+    this.onFootStripEl = root.querySelector('#hud-onfoot-strip')!;
+    this.onFootVerbFlashEl = root.querySelector('#hud-onfoot-verb-flash')!;
+    this.onFootInteractEl = root.querySelector('#hud-onfoot-interact')!;
+    this.onFootInteractTextEl = root.querySelector('#hud-onfoot-interact-text')!;
+    this.onFootModeTagEl = root.querySelector('#hud-onfoot-mode-tag')!;
+    this.onFootSurfaceEl = root.querySelector('#hud-onfoot-surface')!;
+    this.onFootSpeedEl = root.querySelector('#hud-onfoot-speed')!;
+    this.onFootChainEl = root.querySelector('#hud-onfoot-chain')!;
+    this.onFootFlowFillEl = root.querySelector('#hud-onfoot-flow-fill')!;
+    this.onFootStaminaPctEl = root.querySelector('#hud-onfoot-stamina-pct')!;
+    this.onFootStaminaFillEl = root.querySelector('#hud-onfoot-stamina-fill')!;
+    this.onFootThermalLabelEl = root.querySelector('#hud-onfoot-thermal-label')!;
+    this.onFootThermalPctEl = root.querySelector('#hud-onfoot-thermal-pct')!;
+    this.onFootThermalFillEl = root.querySelector('#hud-onfoot-thermal-fill')!;
+    this.onFootScannerLabelEl = root.querySelector('#hud-onfoot-scanner-label')!;
+    this.onFootScannerPulseFillEl = root.querySelector('#hud-onfoot-scanner-pulse-fill')!;
+    this.scanArcAheadEl = root.querySelector('#hud-scan-ahead') as SVGPathElement;
+    this.scanArcRightEl = root.querySelector('#hud-scan-right') as SVGPathElement;
+    this.scanArcBehindEl = root.querySelector('#hud-scan-behind') as SVGPathElement;
+    this.scanArcLeftEl = root.querySelector('#hud-scan-left') as SVGPathElement;
 
     this.vignetteEl = root.querySelector('#hud-vignette')!;
     this.targetMarkersEl = root.querySelector('#hud-targets')!;
@@ -1105,11 +1420,16 @@ export class FlightHud {
   }
 
   public isRadioRxActive(): boolean {
+    if (this.vhfBlackoutActive) return false;
     return this.receiving && (this.radio.squelch || !!this.bearingSource);
   }
 
+  public isVhfBlackoutActive(): boolean {
+    return this.vhfBlackoutActive;
+  }
+
   /**
-   * Hide or restore cockpit visor symbology while riding amphibious speeders or boarding transitions.
+   * Hide or restore cockpit visor symbology while riding amphibious speeders, on foot, or boarding transitions.
    */
   public setSpeederModeActive(active: boolean): void {
     const next = Boolean(active);
@@ -1126,11 +1446,12 @@ export class FlightHud {
     this.insightEl.style.display = disp;
     if (next) {
       this.hideMarkerPoolFrom(0);
+      this.hideSpaceCuesDom();
     }
   }
 
   /**
-   * Toggle Pure Flow HUD-off mode immediately across both aircraft optics and speeder telemetry.
+   * Toggle Pure Flow HUD-off mode immediately across aircraft optics, speeder, on-foot telemetry, and top utility strip.
    */
   public setPureFlow(disabled: boolean): void {
     const next = Boolean(disabled);
@@ -1142,14 +1463,28 @@ export class FlightHud {
 
   /**
    * Update the Pure-Flow-compliant retro-1979 Speeder HUD strip.
-   * Passing `null` or `mode === 'aircraft'` hides the strip and restores cockpit visor symbology.
+   * Passing `null` or `mode === 'aircraft'` hides the strip and restores cockpit visor symbology
+   * (unless the on-foot strip is currently active).
    */
   public updateSpeederHud(data: SpeederHudData | null): void {
     if (data !== null && data.pureFlowDisabled !== undefined) {
       this.setPureFlow(data.pureFlowDisabled);
     }
-    const show = data !== null && data.mode !== 'aircraft';
-    this.setSpeederModeActive(show);
+    const isOnFoot = data !== null && data.mode === 'on_foot';
+    const isAircraft = data !== null && data.mode === 'aircraft';
+    if (isAircraft && this.lastOnFootVis) {
+      this.setOnFootStripVisible(false);
+    }
+
+    const show = data !== null && !isAircraft && !isOnFoot;
+    if (show && this.lastOnFootVis) {
+      this.setOnFootStripVisible(false);
+    }
+    if (show || isOnFoot) {
+      this.setSpeederModeActive(true);
+    } else if (!this.onFootHudVisible) {
+      this.setSpeederModeActive(false);
+    }
 
     if (show !== this.lastSpeederVis) {
       this.lastSpeederVis = show;
@@ -1194,7 +1529,9 @@ export class FlightHud {
             ? '→ HOVERBOARD'
             : data.transitionTargetMode === 'windsurf'
               ? '→ WINDSURF'
-              : 'TRANSFERRING';
+              : data.transitionTargetMode === 'on_foot'
+                ? '→ ON FOOT'
+                : 'TRANSFERRING';
       if (targetStr !== this.lastSpeederTransferTarget) {
         this.lastSpeederTransferTarget = targetStr;
         this.speederTransferTargetEl.textContent = targetStr;
@@ -1380,6 +1717,514 @@ export class FlightHud {
     this.speederTrickGradeEl.textContent = '';
     this.speederTrickBannerEl.style.borderColor = 'rgba(255,209,102,0.72)';
     this.speederTrickBannerEl.style.boxShadow = 'none';
+  }
+
+  private setOnFootStripVisible(show: boolean): void {
+    this.onFootHudVisible = show;
+    if (show !== this.lastOnFootVis) {
+      this.lastOnFootVis = show;
+      this.onFootStripEl.hidden = !show;
+      this.onFootStripEl.style.display = show ? 'flex' : 'none';
+    }
+    if (!show) {
+      if (this.lastOnFootVerbVis) {
+        this.lastOnFootVerbVis = false;
+        this.onFootVerbFlashEl.hidden = true;
+      }
+      if (this.lastOnFootInteractVis) {
+        this.lastOnFootInteractVis = false;
+        this.onFootInteractEl.hidden = true;
+      }
+    }
+  }
+
+  private setScanArcState(el: SVGPathElement, active: boolean, strong: boolean): void {
+    const cls = active
+      ? strong
+        ? 'onfoot-scan-arc strong'
+        : 'onfoot-scan-arc active'
+      : 'onfoot-scan-arc';
+    el.setAttribute('class', cls);
+  }
+
+  /**
+   * Update the Pure-Flow-compliant On-Foot / Parkour aerospace-glass HUD strip.
+   * Shown strictly when `mode === 'on_foot'`. Passive Harmonic Resonance Scanner
+   * exposes ONLY bearing cone (`AHEAD | LEFT | RIGHT | BEHIND | NONE`) and pulse bar
+   * — strictly zero distance, coordinates, secret ID, or secret name.
+   */
+  public updateOnFootHud(data: OnFootHudData | null): void {
+    if (data !== null && data.pureFlowDisabled !== undefined) {
+      this.setPureFlow(data.pureFlowDisabled);
+    }
+    const tel = data?.telemetry;
+    const effectiveMode: VehicleMode = tel?.mode ?? data?.mode ?? 'aircraft';
+    const show = data !== null && effectiveMode === 'on_foot';
+
+    if (!show || !data) {
+      const wasVisible = this.onFootHudVisible;
+      this.setOnFootStripVisible(false);
+      if (wasVisible && !this.lastSpeederVis) {
+        this.setSpeederModeActive(false);
+      }
+      return;
+    }
+
+    if (this.lastSpeederVis) {
+      this.lastSpeederVis = false;
+      this.speederStripEl.hidden = true;
+      this.speederStripEl.style.display = 'none';
+      this.resetSpeederTrickBannerDom();
+    }
+    this.setSpeederModeActive(true);
+    this.setOnFootStripVisible(true);
+
+    // 1. Mode & view tag (1P / 3P) + surface material badge
+    const isFp = data.firstPerson ?? tel?.firstPerson ?? data.cameraMode === 'first_person';
+    const modeTagStr = isFp ? 'ON\u00a0FOOT // 1P' : 'ON\u00a0FOOT // 3P';
+    if (modeTagStr !== this.lastOnFootModeTag) {
+      this.lastOnFootModeTag = modeTagStr;
+      this.onFootModeTagEl.textContent = modeTagStr;
+    }
+
+    const hydroSkipping = Boolean(data.hydroSkipping ?? tel?.hydroSkipping);
+    const swimming = Boolean(data.swimming ?? tel?.swimming);
+    const wading = Boolean(data.wading ?? tel?.wading);
+    const rawSurf: SurfaceMaterialKind = data.surfaceKind ?? tel?.surfaceKind ?? 'rock';
+    const surfKey: SurfaceMaterialKind =
+      rawSurf in SURFACE_BADGE_LABELS ? rawSurf : 'rock';
+    const surfLabel = hydroSkipping
+      ? 'HYDRO\u2011SKIP'
+      : swimming
+        ? 'SWIM'
+        : wading
+          ? 'WADE'
+          : SURFACE_BADGE_LABELS[surfKey];
+    if (surfLabel !== this.lastOnFootSurface) {
+      this.lastOnFootSurface = surfLabel;
+      const surfCol =
+        hydroSkipping || swimming || wading ? '#38e8f2' : SURFACE_BADGE_COLORS[surfKey];
+      this.onFootSurfaceEl.textContent = surfLabel;
+      this.onFootSurfaceEl.style.color = surfCol;
+      this.onFootSurfaceEl.style.borderColor = surfCol;
+    }
+
+    // 2. Runner's Flow speed, flow bar & chain multiplier badge
+    const rawSpeed = data.flowSpeed ?? data.speedMps ?? data.speedMs ?? tel?.flowSpeed ?? tel?.speedMps ?? 0;
+    const safeSpeed = Number.isFinite(rawSpeed) ? Math.max(0, rawSpeed) : 0;
+    const speedStr = safeSpeed.toFixed(1);
+    if (speedStr !== this.lastOnFootSpeedStr) {
+      this.lastOnFootSpeedStr = speedStr;
+      this.onFootSpeedEl.textContent = speedStr;
+    }
+
+    const rawChain = data.chainRank ?? tel?.chainRank ?? 0;
+    const chainRank = Number.isFinite(rawChain) ? clamp(Math.floor(rawChain), 0, 5) : 0;
+    if (chainRank !== this.lastOnFootChainRank) {
+      this.lastOnFootChainRank = chainRank;
+      const showChain = chainRank > 0;
+      this.onFootChainEl.hidden = !showChain;
+      if (showChain) {
+        this.onFootChainEl.textContent = `×${chainRank}`;
+        this.onFootChainEl.className =
+          chainRank >= 4 ? 'onfoot-chain-badge chain-gold' : 'onfoot-chain-badge';
+      }
+    }
+
+    const rawFlow = data.flowMeter ?? tel?.flowMeter ?? 0;
+    const flowPct = Math.round(clamp(Number.isFinite(rawFlow) ? rawFlow : 0, 0, 1) * 100);
+    if (flowPct !== this.lastOnFootFlowPct) {
+      this.lastOnFootFlowPct = flowPct;
+      this.onFootFlowFillEl.style.width = `${flowPct}%`;
+      this.onFootFlowFillEl.style.background =
+        flowPct >= 82 ? '#ffd166' : '#42ffd2';
+    }
+
+    // 3. Parkour verb flash pill (hidden when none)
+    const rawVerb = String(data.parkourVerb ?? tel?.parkourVerb ?? 'none');
+    const explicitLabel = (data.verbLabel ?? tel?.verbLabel ?? '').trim();
+    const verbText =
+      explicitLabel ||
+      (rawVerb !== 'none' ? ONFOOT_VERB_FALLBACK_LABELS[rawVerb] ?? '' : '');
+    const showVerb = verbText.length > 0 && rawVerb !== 'none';
+    if (showVerb !== this.lastOnFootVerbVis) {
+      this.lastOnFootVerbVis = showVerb;
+      this.onFootVerbFlashEl.hidden = !showVerb;
+    }
+    if (showVerb) {
+      const normalizedVerbText = verbText.toUpperCase().replace(/-/g, '\u2011');
+      if (normalizedVerbText !== this.lastOnFootVerbText) {
+        this.lastOnFootVerbText = normalizedVerbText;
+        this.onFootVerbFlashEl.textContent = normalizedVerbText;
+      }
+      const verbTone = resolveOnFootVerbTone(rawVerb);
+      if (verbTone !== this.lastOnFootVerbTone) {
+        this.lastOnFootVerbTone = verbTone;
+        this.onFootVerbFlashEl.className = verbTone
+          ? `onfoot-verb-flash ${verbTone}`
+          : 'onfoot-verb-flash';
+      }
+    }
+
+    // 4. Contextual [E] interact prompt (strictly hidden when empty; safe textContent only)
+    const promptClean = sanitizeInteractPrompt(data.interactPrompt ?? tel?.interactPrompt ?? '');
+    const showPrompt = promptClean.length > 0;
+    if (showPrompt !== this.lastOnFootInteractVis) {
+      this.lastOnFootInteractVis = showPrompt;
+      this.onFootInteractEl.hidden = !showPrompt;
+    }
+    if (showPrompt && promptClean !== this.lastOnFootInteractText) {
+      this.lastOnFootInteractText = promptClean;
+      this.onFootInteractTextEl.textContent = promptClean;
+    }
+
+    // 5. Stamina & thermal heat/frost slim bars
+    const rawStamina = data.stamina ?? tel?.stamina ?? 1;
+    const staminaPct = Math.round(clamp(Number.isFinite(rawStamina) ? rawStamina : 1, 0, 1) * 100);
+    if (staminaPct !== this.lastOnFootStaminaPct) {
+      this.lastOnFootStaminaPct = staminaPct;
+      this.onFootStaminaPctEl.textContent = `${staminaPct}%`;
+      this.onFootStaminaFillEl.style.width = `${staminaPct}%`;
+    }
+    const staminaColor =
+      staminaPct <= 24 ? '#ff5b78' : staminaPct <= 50 ? '#ffca58' : '#38f8b0';
+    if (staminaColor !== this.lastOnFootStaminaColor) {
+      this.lastOnFootStaminaColor = staminaColor;
+      this.onFootStaminaFillEl.style.background = staminaColor;
+    }
+
+    const heatVal = clamp(
+      Number.isFinite(data.heatLoad ?? tel?.heatLoad ?? 0) ? (data.heatLoad ?? tel?.heatLoad ?? 0) : 0,
+      0,
+      1
+    );
+    const frostVal = clamp(
+      Number.isFinite(data.frostLoad ?? tel?.frostLoad ?? 0)
+        ? (data.frostLoad ?? tel?.frostLoad ?? 0)
+        : 0,
+      0,
+      1
+    );
+    const isHeat = heatVal >= frostVal && heatVal >= 0.04;
+    const isFrost = frostVal > heatVal && frostVal >= 0.04;
+    const thermalLabel = isHeat ? 'HEAT' : isFrost ? 'FROST' : 'TEMP';
+    const thermalPct = Math.round((isHeat ? heatVal : isFrost ? frostVal : 0) * 100);
+    const thermalColor = isHeat
+      ? heatVal >= 0.72
+        ? '#ff4b72'
+        : '#ff9642'
+      : isFrost
+        ? '#7ee6ff'
+        : 'rgba(154,232,255,0.45)';
+    if (thermalLabel !== this.lastOnFootThermalLabel) {
+      this.lastOnFootThermalLabel = thermalLabel;
+      this.onFootThermalLabelEl.textContent = thermalLabel;
+    }
+    if (thermalPct !== this.lastOnFootThermalPct) {
+      this.lastOnFootThermalPct = thermalPct;
+      this.onFootThermalPctEl.textContent = `${thermalPct}%`;
+      this.onFootThermalFillEl.style.width = `${thermalPct}%`;
+    }
+    if (thermalColor !== this.lastOnFootThermalColor) {
+      this.lastOnFootThermalColor = thermalColor;
+      this.onFootThermalFillEl.style.background = thermalColor;
+    }
+
+    // 6. Passive Harmonic Resonance Scanner cone (strictly bearing cone + pulse bar — ZERO distance/coords!)
+    const scanObj = data.scanner;
+    const scanActive = scanObj ? Boolean(scanObj.active) : Boolean(data.scannerActive);
+    const rawCone = scanObj ? scanObj.bearingCone : (data.scannerBearingCone ?? 'NONE');
+    const cone: ScannerBearingCone =
+      scanActive && VALID_SCANNER_CONES.has(rawCone) ? (rawCone as ScannerBearingCone) : 'NONE';
+    const rawStrength = scanObj ? scanObj.signalStrength : (data.scannerSignalStrength ?? 0);
+    const strength =
+      scanActive && cone !== 'NONE' && Number.isFinite(rawStrength)
+        ? clamp(rawStrength, 0, 1)
+        : 0;
+    const strong = cone !== 'NONE' && strength >= 0.72;
+    const scanPct = Math.round(strength * 100);
+    const pulsing = scanActive && cone !== 'NONE' && scanPct > 4;
+    const rawPulseHz = scanObj ? scanObj.pulseRateHz : (data.scannerPulseRateHz ?? 0);
+    const safePulseHz = Number.isFinite(rawPulseHz) && rawPulseHz > 0 ? clamp(rawPulseHz, 0.4, 3.6) : 1.1;
+    const durStr = `${clamp(1 / safePulseHz, 0.28, 1.5).toFixed(2)}s`;
+
+    if (cone !== this.lastOnFootScanCone || strong !== this.lastOnFootScanStrong) {
+      this.lastOnFootScanCone = cone;
+      this.lastOnFootScanStrong = strong;
+      this.onFootScannerLabelEl.textContent = cone;
+      this.onFootScannerLabelEl.className =
+        cone === 'NONE'
+          ? 'onfoot-scan-cone'
+          : strong
+            ? 'onfoot-scan-cone strong'
+            : 'onfoot-scan-cone active';
+      this.setScanArcState(this.scanArcAheadEl, cone === 'AHEAD', strong);
+      this.setScanArcState(this.scanArcRightEl, cone === 'RIGHT', strong);
+      this.setScanArcState(this.scanArcBehindEl, cone === 'BEHIND', strong);
+      this.setScanArcState(this.scanArcLeftEl, cone === 'LEFT', strong);
+    }
+
+    if (scanPct !== this.lastOnFootScanPct) {
+      this.lastOnFootScanPct = scanPct;
+      this.onFootScannerPulseFillEl.style.width = `${scanPct}%`;
+      this.onFootScannerPulseFillEl.style.background = strong ? '#ffd166' : '#42ffd2';
+    }
+    if (pulsing !== this.lastOnFootScanPulsing) {
+      this.lastOnFootScanPulsing = pulsing;
+      this.onFootScannerPulseFillEl.className = pulsing
+        ? 'onfoot-scan-pulse-fill pulsing'
+        : 'onfoot-scan-pulse-fill';
+    }
+    if (pulsing && durStr !== this.lastOnFootScanDur) {
+      this.lastOnFootScanDur = durStr;
+      this.onFootScannerPulseFillEl.style.animationDuration = durStr;
+    }
+  }
+
+  /**
+   * Update aircraft-only Space / Reentry HUD cues explicitly from `sim.getSpaceDynamicsTelemetry()`.
+   * Passing `null` clears any external override so `hud.update()` falls back to automatic sim polling.
+   */
+  public updateSpaceDynamicsHud(data: SpaceDynamicsHudData | null): void {
+    if (data === null) {
+      this.spaceHudExternalOverride = false;
+      this.hideSpaceCuesDom();
+      return;
+    }
+    this.spaceHudExternalOverride = true;
+    if (data.pureFlowDisabled !== undefined) {
+      this.setPureFlow(data.pureFlowDisabled);
+    }
+    const mode: VehicleMode = data.mode ?? 'aircraft';
+    const tel = data.telemetry;
+    const isChorus = Boolean(data.isChorus ?? tel?.gatedByChorus);
+    const dt = Number.isFinite(data.dt) ? clamp(data.dt!, 0, 0.25) : 1 / 60;
+
+    this.applySpaceDynamicsDom(
+      mode,
+      dt,
+      isChorus,
+      data.machNumber ?? tel?.machNumber ?? 0,
+      Boolean(data.machBoomActive ?? tel?.machBoomActive),
+      Boolean(data.sonicBoomCrossedThisTick ?? tel?.sonicBoomCrossedThisTick),
+      data.maxQLoad ?? tel?.maxQ.normalizedLoad ?? 0,
+      Boolean(data.maxQOverstressed ?? tel?.maxQ.overstressed),
+      data.entryCorridor ?? '',
+      data.reentryHeatFactor ?? 0,
+      data.velY ?? 0,
+      data.karmanFraction ?? 0,
+      Boolean(
+        data.reentryActive ||
+          (tel && (tel.reentryForces.dragSurgeAccel > 0.5 || tel.reentryForces.skipLiftAccel > 0.5))
+      ),
+      Boolean(data.vhfBlackoutActive ?? tel?.vhfBlackout.blackoutActive),
+      data.cloudPunchEvent ?? tel?.cloudPunch.lastEvent ?? 'NONE',
+      Boolean(data.cloudPunchedOutThisTick ?? tel?.cloudPunch.punchedOutThisTick),
+      Boolean(data.cloudPunchedInThisTick ?? tel?.cloudPunch.punchedInThisTick),
+      data.cloudWhiteoutBloom ?? tel?.cloudPunch.whiteoutBloom ?? 0,
+      data.cloudBreakoutImpulse ?? tel?.cloudPunch.breakoutImpulse ?? 0
+    );
+  }
+
+  private hideSpaceCuesDom(): void {
+    this.vhfBlackoutActive = false;
+    this.machBoomFlashTimer = 0;
+    this.cloudPunchTimer = 0;
+    if (this.lastSpaceCuesVis) {
+      this.lastSpaceCuesVis = false;
+      this.spaceCuesEl.hidden = true;
+    }
+    if (this.lastMachVis) {
+      this.lastMachVis = false;
+      this.machFlashEl.hidden = true;
+    }
+    if (this.lastMaxQVis) {
+      this.lastMaxQVis = false;
+      this.maxQTickEl.hidden = true;
+    }
+    if (this.lastCorridorVis) {
+      this.lastCorridorVis = false;
+      this.corridorBadgeEl.hidden = true;
+    }
+    if (this.lastVhfBlackoutVis) {
+      this.lastVhfBlackoutVis = false;
+      this.vhfBlackoutEl.hidden = true;
+    }
+    if (this.lastCloudPunchVis) {
+      this.lastCloudPunchVis = false;
+      this.cloudPunchEl.hidden = true;
+    }
+  }
+
+  private applySpaceDynamicsDom(
+    mode: VehicleMode,
+    dt: number,
+    isChorus: boolean,
+    machNumber: number,
+    machBoomActive: boolean,
+    sonicBoomCrossedThisTick: boolean,
+    maxQLoad: number,
+    maxQOverstressed: boolean,
+    entryCorridor: 'OPTIMAL' | 'STEEP' | 'SHALLOW' | '',
+    reentryHeatFactor: number,
+    velY: number,
+    karmanFraction: number,
+    reentryActive: boolean,
+    rawVhfBlackout: boolean,
+    cloudPunchEvent: 'NONE' | 'ENTER_BASE' | 'EXIT_TOP' | 'EXIT_BASE' | 'ENTER_TOP',
+    cloudPunchedOutThisTick: boolean,
+    cloudPunchedInThisTick: boolean,
+    cloudWhiteoutBloom: number,
+    cloudBreakoutImpulse: number
+  ): void {
+    if (mode !== 'aircraft') {
+      this.hideSpaceCuesDom();
+      return;
+    }
+
+    const safeDt = Number.isFinite(dt) ? clamp(dt, 0, 0.25) : 1 / 60;
+    if (sonicBoomCrossedThisTick) {
+      this.machBoomFlashTimer = 1.8;
+    } else if (this.machBoomFlashTimer > 0) {
+      this.machBoomFlashTimer = Math.max(0, this.machBoomFlashTimer - safeDt);
+    }
+
+    if (cloudPunchedOutThisTick || cloudPunchedInThisTick) {
+      const nextLabel = resolveCloudPunchLabel(cloudPunchEvent);
+      if (nextLabel) {
+        this.cloudPunchActiveLabel = nextLabel;
+        this.cloudPunchTimer = 1.45;
+      }
+    } else if (this.cloudPunchTimer > 0) {
+      this.cloudPunchTimer = Math.max(0, this.cloudPunchTimer - safeDt);
+    }
+
+    // 1. MACH 1.0+ flash
+    const safeMach = Number.isFinite(machNumber) ? Math.max(0, machNumber) : 0;
+    const showMach = machBoomActive || safeMach >= 1.0 || this.machBoomFlashTimer > 0.02;
+    const machFlashOn = this.machBoomFlashTimer > 0.1;
+    if (showMach !== this.lastMachVis) {
+      this.lastMachVis = showMach;
+      this.machFlashEl.hidden = !showMach;
+    }
+    if (showMach && machFlashOn !== this.lastMachFlashOn) {
+      this.lastMachFlashOn = machFlashOn;
+      this.machFlashEl.className = machFlashOn
+        ? 'space-pill space-pill--mach boom-flash'
+        : 'space-pill space-pill--mach';
+    }
+
+    // 2. MAX-Q pressure tick (0..1.5 normalized scale; structural ref tick sits at 1.0 / 1.5 = 66.7%)
+    const safeMaxQ = Number.isFinite(maxQLoad) ? clamp(maxQLoad, 0, 1.5) : 0;
+    const showMaxQ = safeMaxQ >= 0.45;
+    if (showMaxQ !== this.lastMaxQVis) {
+      this.lastMaxQVis = showMaxQ;
+      this.maxQTickEl.hidden = !showMaxQ;
+    }
+    if (showMaxQ) {
+      const pct = Math.round(clamp(safeMaxQ / 1.5, 0, 1) * 100);
+      const qDisplayPct = Math.round(safeMaxQ * 100);
+      const qLabel = `MAX-Q ${qDisplayPct}%`;
+      if (qLabel !== this.lastMaxQLabel) {
+        this.lastMaxQLabel = qLabel;
+        this.maxQLabelEl.textContent = qLabel;
+      }
+      if (pct !== this.lastMaxQPct) {
+        this.lastMaxQPct = pct;
+        this.maxQFillEl.style.width = `${pct}%`;
+      }
+      const isCrit = maxQOverstressed || safeMaxQ > 1.0;
+      const isWarn = !isCrit && safeMaxQ >= 0.78;
+      const warnClass = isCrit
+        ? 'space-pill space-pill--maxq warn-crimson'
+        : isWarn
+          ? 'space-pill space-pill--maxq warn-amber'
+          : 'space-pill space-pill--maxq';
+      if (warnClass !== this.lastMaxQWarnClass) {
+        this.lastMaxQWarnClass = warnClass;
+        this.maxQTickEl.className = warnClass;
+      }
+      const fillColor = isCrit ? '#ff4b72' : isWarn ? '#ffca58' : '#42ffd2';
+      if (fillColor !== this.lastMaxQColor) {
+        this.lastMaxQColor = fillColor;
+        this.maxQFillEl.style.background = fillColor;
+      }
+    }
+
+    // 3. OPTIMAL / STEEP / SHALLOW reentry corridor indicator
+    const safeHeat = Number.isFinite(reentryHeatFactor) ? clamp(reentryHeatFactor, 0, 1) : 0;
+    const inReentryRegime =
+      safeHeat > 0.05 || reentryActive || (velY < -4 && karmanFraction > 0.12);
+    const showCorridor =
+      inReentryRegime &&
+      (entryCorridor === 'OPTIMAL' || entryCorridor === 'STEEP' || entryCorridor === 'SHALLOW');
+    if (showCorridor !== this.lastCorridorVis) {
+      this.lastCorridorVis = showCorridor;
+      this.corridorBadgeEl.hidden = !showCorridor;
+    }
+    if (showCorridor) {
+      const text =
+        entryCorridor === 'STEEP'
+          ? '▼ STEEP'
+          : entryCorridor === 'SHALLOW'
+            ? '▲ SHALLOW'
+            : 'OPTIMAL';
+      const cls =
+        entryCorridor === 'STEEP'
+          ? safeHeat > 0.3
+            ? 'space-pill space-pill--corridor corr-steep-hot'
+            : 'space-pill space-pill--corridor corr-steep'
+          : entryCorridor === 'SHALLOW'
+            ? 'space-pill space-pill--corridor corr-shallow'
+            : 'space-pill space-pill--corridor';
+      if (text !== this.lastCorridorText) {
+        this.lastCorridorText = text;
+        this.corridorBadgeEl.textContent = text;
+      }
+      if (cls !== this.lastCorridorClass) {
+        this.lastCorridorClass = cls;
+        this.corridorBadgeEl.className = cls;
+      }
+    }
+
+    // 4. VHF // PLASMA BLACKOUT amber-crimson warning pill (STRICTLY hidden when isChorus!)
+    const showVhfBlackout = !isChorus && rawVhfBlackout;
+    this.vhfBlackoutActive = showVhfBlackout;
+    if (showVhfBlackout !== this.lastVhfBlackoutVis) {
+      this.lastVhfBlackoutVis = showVhfBlackout;
+      this.vhfBlackoutEl.hidden = !showVhfBlackout;
+    }
+
+    // 5. Subtle cloud punch-through cue (NO white blob overlay!)
+    const punchPeak = Math.max(
+      this.cloudPunchTimer > 0.02 ? clamp(this.cloudPunchTimer / 1.45, 0, 1) : 0,
+      Number.isFinite(cloudWhiteoutBloom) ? clamp(cloudWhiteoutBloom, 0, 1) : 0,
+      Number.isFinite(cloudBreakoutImpulse) ? clamp(cloudBreakoutImpulse, 0, 1) : 0
+    );
+    const fallbackLabel =
+      this.cloudPunchActiveLabel || resolveCloudPunchLabel(cloudPunchEvent) || 'CLOUD BREAKOUT';
+    const showCloudPunch = punchPeak > 0.1 && fallbackLabel.length > 0;
+    if (showCloudPunch !== this.lastCloudPunchVis) {
+      this.lastCloudPunchVis = showCloudPunch;
+      this.cloudPunchEl.hidden = !showCloudPunch;
+    }
+    if (showCloudPunch) {
+      if (fallbackLabel !== this.lastCloudPunchText) {
+        this.lastCloudPunchText = fallbackLabel;
+        this.cloudPunchEl.textContent = fallbackLabel;
+      }
+      const opStr = clamp(0.28 + punchPeak * 0.68, 0.25, 0.96).toFixed(2);
+      if (opStr !== this.lastCloudPunchOpacity) {
+        this.lastCloudPunchOpacity = opStr;
+        this.cloudPunchEl.style.opacity = opStr;
+      }
+    }
+
+    const anySpaceCue = showMach || showMaxQ || showCorridor || showVhfBlackout || showCloudPunch;
+    if (anySpaceCue !== this.lastSpaceCuesVis) {
+      this.lastSpaceCuesVis = anySpaceCue;
+      this.spaceCuesEl.hidden = !anySpaceCue;
+    }
   }
 
   public update(
@@ -2163,6 +3008,44 @@ export class FlightHud {
       }
     }
 
+    // Aircraft-only Space / Reentry HUD cues (auto-driven from sim telemetry unless externally overridden)
+    if (!this.spaceHudExternalOverride) {
+      const spaceTel =
+        typeof sim.getSpaceDynamicsTelemetry === 'function'
+          ? sim.getSpaceDynamicsTelemetry()
+          : null;
+      const isChorusFlight = Boolean(flight?.chorus) || Boolean(spaceTel?.gatedByChorus);
+      const currentMode: VehicleMode =
+        typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
+      this.applySpaceDynamicsDom(
+        currentMode,
+        safeHudDt,
+        isChorusFlight,
+        spaceTel?.machNumber ?? mach,
+        Boolean(spaceTel?.machBoomActive),
+        Boolean(spaceTel?.sonicBoomCrossedThisTick),
+        spaceTel?.maxQ.normalizedLoad ?? maxQVal,
+        Boolean(spaceTel?.maxQ.overstressed),
+        entryCorridor === 'OPTIMAL' || entryCorridor === 'STEEP' || entryCorridor === 'SHALLOW'
+          ? entryCorridor
+          : '',
+        reentryHeat,
+        player.vel.y,
+        karmanFrac,
+        Boolean(
+          spaceTel &&
+            (spaceTel.reentryForces.dragSurgeAccel > 0.5 ||
+              spaceTel.reentryForces.skipLiftAccel > 0.5)
+        ),
+        Boolean(spaceTel?.vhfBlackout.blackoutActive),
+        spaceTel?.cloudPunch.lastEvent ?? 'NONE',
+        Boolean(spaceTel?.cloudPunch.punchedOutThisTick),
+        Boolean(spaceTel?.cloudPunch.punchedInThisTick),
+        spaceTel?.cloudPunch.whiteoutBloom ?? 0,
+        spaceTel?.cloudPunch.breakoutImpulse ?? 0
+      );
+    }
+
     // Minimal pure optical JEV LIVE micro-tag when live server is active
     const showJev = Boolean(jev.configured && jev.mode === 'live_jev');
     if (showJev !== this.lastJevVis) {
@@ -2331,16 +3214,17 @@ export class FlightHud {
       pureFlow, !!bearing || priority, !!timing);
     this.hoverAvailable = channel === 'ambient' || (channel === 'directive' && dirView.stage === 'docked');
     const glassOnly = channel === 'off' && priority && !timing && !hazardKind && !panel.hazard && !panel.recovering;
-    this.receiving = channel === 'radio' || !!bearing || (glassOnly && this.radio.transmitting);
+    const vhfBlocked = this.vhfBlackoutActive && !flight?.chorus;
+    this.receiving = !vhfBlocked && (channel === 'radio' || !!bearing || (glassOnly && this.radio.transmitting));
     if (this.receiving) {
       const recovery = stalled ? stallAction(player.aero.alpha, invertPitch) : 'STEADY PITCH';
       const text = bearing || 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
       if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
     } else if (caption && !glassOnly) {
-      // A hazard cancels the transmission rather than resuming half a message.
+      // A hazard or plasma blackout cancels the transmission rather than resuming half a message.
       this.radio.clear();
     }
-    this.radioEl.classList.toggle('visible', channel === 'radio');
+    this.radioEl.classList.toggle('visible', !vhfBlocked && channel === 'radio');
     const showDirective = channel === 'directive' &&
       (!flight?.chorus || dirView.category === 'EMERGENCY RECOVERY');
     const showInsight = channel === 'insight';
@@ -2903,7 +3787,10 @@ export class FlightHud {
     const topLeftInsetY = Math.max(56, Math.round(h * 0.078));
     const topLeftRight = Math.min(440, Math.max(92, w * 0.086) + Math.min(318, w * 0.27) + 12);
     const topLeftBottom =
-      topLeftInsetY + (this.submersionStripEl.hidden ? 56 : 94) + (this.lastOrbitalVis ? 18 : 0);
+      topLeftInsetY +
+      (this.submersionStripEl.hidden ? 56 : 94) +
+      (this.lastOrbitalVis ? 18 : 0) +
+      (this.lastSpaceCuesVis ? 28 : 0);
     if (m.x - m.halfW * 0.65 < topLeftRight && m.y - m.topExtent < topLeftBottom) {
       m.y = Math.max(m.y, topLeftBottom + m.topExtent + 6);
     }

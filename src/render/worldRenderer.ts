@@ -95,6 +95,80 @@ import { RegionPreparation } from './regionPreparation';
 import { unpack } from './regionScenery';
 import { surveyScenery } from './surveyScenery';
 import { SkyPhenomenaSystem } from './skyPhenomena';
+import {
+  AUTO_EXPOSURE_MAX,
+  AUTO_EXPOSURE_MIN,
+  AutoExposureController,
+  computeClimateAlbedoBrightness,
+  createAutoExposureInput,
+  type AutoExposureInput,
+} from './autoExposure';
+import {
+  createFootprintDecals,
+  type FootprintDecalSystem,
+  type FootprintStampInput,
+} from './footprintDecals';
+import {
+  createLivingEcosystems,
+  type LivingEcosystemsSystem,
+} from './livingEcosystems';
+import { PlanarReflectionController } from './planarReflection';
+import {
+  ReentryPlasmaVisual,
+  type ReentryPlasmaInput,
+} from './reentryPlasma';
+import {
+  buildSecretSitesVisual,
+  type SecretSitesVisualHandle,
+} from './secretSitesVisual';
+import type { SpeederScene } from './speederScene';
+import type { ContactOccludersInput } from './ambientOcclusion';
+import {
+  createPilot3DModel,
+  type Pilot3DModel,
+  type Pilot3DPoseParams,
+  type PilotLocomotionContext,
+} from '../pilot/pilot3dModel';
+import type { EntryCorridorStatus } from '../sim/passage';
+import { FLIGHT_WORLDS } from '../sim/flightMastery';
+import type {
+  LocomotionVisorTelemetry,
+  Pilot3DPoseKind,
+  QualityTier,
+} from '../sim/vehicleMode';
+
+export interface ExpeditionHorizonParams {
+  sinTheta?: number;
+  horizonDipRad?: number;
+  rayleighBlend?: number;
+  starfieldBlend?: number;
+  limbGlow?: number;
+  karmanFactor?: number;
+  planetRadiusM?: number;
+  scaleHeightM?: number;
+}
+
+export interface ActiveSceneStats {
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  qualityTier: QualityTier;
+  msaaSamples: number;
+  composerBypassed: boolean;
+  shadowTapCount: number;
+  planarReflectionActive: boolean;
+  planarReflectionWidth: number;
+  planarReflectionHeight: number;
+  exposure: number;
+  cockpitVisible: boolean;
+  visorVisible: boolean;
+  kineticStreaksVisible: boolean;
+  nearCascadeActive: boolean;
+  livingEcosystemDrawables: number;
+  secretSitesDrawables: number;
+  microDetailVisible: boolean;
+}
 
 type SimWithPlanetaryFields = FluidSimEngine & {
   terrain?: TerrainField;
@@ -334,11 +408,18 @@ export class WorldRenderer {
   private lastPerfNowMs = -1;
   private disposed = false;
   private cockpitVisible = true;
+  private visorVisible = false;
+  private kineticStreaksVisible = false;
   private extCamActive = false;
   private readonly extCamPos = new THREE.Vector3();
   private readonly extCamLookAt = new THREE.Vector3();
   private extCamHasFov = false;
   private extCamFovDeg = 72;
+  private extCamRollRad = 0;
+  private extCamHasQuat = false;
+  private readonly extCamQuat = new THREE.Quaternion();
+  private extCamNearPlane: number | null = null;
+  private cameraNearOverridden = false;
   private readonly prevExtLookAt = new THREE.Vector3();
   private hasPrevExtLookAt = false;
   private readonly extFocusVel = new THREE.Vector3();
@@ -349,9 +430,103 @@ export class WorldRenderer {
   private extFocusExplicitAgl: number | null = null;
   private extFocusExplicitOverWater: boolean | null = null;
 
+  private isWebGL2 = false;
+  private maxMsaaSamples = 0;
+  private activeComposerSamples = 0;
+  private lastAppliedQualityTier: QualityTier | null = null;
+  private renderFrameIndex = 0;
+  private lastRtSlot: 'none' | 'sunShadow' | 'mirrorRT' | 'planarReflRT' = 'none';
+  private sunLightBaseIntensity = 1.66;
+
+  private readonly planarReflection = new PlanarReflectionController();
+  private readonly autoExposure = new AutoExposureController(1.02);
+  private readonly autoExposureInput: AutoExposureInput = createAutoExposureInput();
+  private climateAlbedoBrightness = 0.28;
+  private readonly reentryPlasma = new ReentryPlasmaVisual();
+  private externalReentryPlasmaUpdated = false;
+  private readonly reentryPlasmaScratch: ReentryPlasmaInput = {
+    heatFactor: 0,
+    machNumber: 0,
+    corridorStatus: 'OPTIMAL',
+    isVhfBlackout: false,
+    dt: 1 / 60,
+    simTime: 0,
+    cockpitVisible: true,
+  };
+
+  private livingEcosystems: LivingEcosystemsSystem | null = null;
+  private secretSitesVisual: SecretSitesVisualHandle | null = null;
+  private lastDiscoveredSecretCount = -1;
+  private speederScene: SpeederScene | null = null;
+  private fallbackFootprintDecals: FootprintDecalSystem | null = null;
+  private pureFlowMode = false;
+  private microDetailVisible = true;
+  private expeditionHorizonOverride: ExpeditionHorizonParams | null = null;
+
+  private onFootPilot: Pilot3DModel | null = null;
+  private firstPersonPilotEnabled = false;
+  private pilotLocomotionCtx: PilotLocomotionContext | null = null;
+  private externalOnFootPilotUpdated = false;
+  private readonly defaultPilotPoseParams: Pilot3DPoseParams = {
+    leanX: 0,
+    leanZ: 0,
+    crouch: 0,
+    armReach: 0,
+    sailSide: 0,
+    windPull: 0,
+    walkPhase: 0,
+    breathRateHz: 0.25,
+    agsmActive: false,
+    boostLevel: 0,
+    airborne: false,
+  };
+
+  private readonly contactOccludersScratch: ContactOccludersInput = {
+    leftBoot: { x: 0, y: 0, z: 0, radius: 0, fade: 0 },
+    rightBoot: { x: 0, y: 0, z: 0, radius: 0, fade: 0 },
+    craftHull: { x: 0, y: 0, z: 0, radius: 0, fade: 0 },
+    secondaryBody: { x: 0, y: 0, z: 0, radius: 0, fade: 0 },
+  };
+  private readonly activeStatsScratch: ActiveSceneStats = {
+    drawCalls: 0,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+    qualityTier: 'ULTRA',
+    msaaSamples: 0,
+    composerBypassed: false,
+    shadowTapCount: 9,
+    planarReflectionActive: false,
+    planarReflectionWidth: 0,
+    planarReflectionHeight: 0,
+    exposure: 1.02,
+    cockpitVisible: true,
+    visorVisible: false,
+    kineticStreaksVisible: false,
+    nearCascadeActive: false,
+    livingEcosystemDrawables: 0,
+    secretSitesDrawables: 0,
+    microDetailVisible: true,
+  };
+
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
   private cockpitSunLight: THREE.DirectionalLight | null = null;
+  private cockpitSunLightMode: 'cockpit' | 'near_cascade' = 'cockpit';
+  private cockpitSunLightOrigParent: THREE.Object3D | null = null;
+  private cockpitSunLightTargetOrigParent: THREE.Object3D | null = null;
+  private readonly cockpitSunLightOrigPos = new THREE.Vector3(-1.1, 1.35, -1.45);
+  private readonly cockpitSunLightOrigTargetPos = new THREE.Vector3(0, -0.24, -0.46);
+  private cockpitSunLightOrigIntensity = 0.68;
+  private cockpitSunLightOrigColor = new THREE.Color(0xfff4dc);
+  private cockpitSunLightOrigLeft = -0.92;
+  private cockpitSunLightOrigRight = 0.92;
+  private cockpitSunLightOrigTop = 0.92;
+  private cockpitSunLightOrigBottom = -0.92;
+  private cockpitSunLightOrigNear = 0.22;
+  private cockpitSunLightOrigFar = 4.2;
+  private cockpitSunLightOrigBias = -0.0005;
+  private cockpitSunLightOrigNormalBias = 0.005;
   private readonly cockpitShadowLayerCam = new THREE.PerspectiveCamera();
   private readonly mirrorPropVisScratch: boolean[] = [];
   private readonly mirrorOuterVisScratch: boolean[] = [];
@@ -692,6 +867,7 @@ export class WorldRenderer {
     this.reentryBowGroup.add(reentryMesh, this.reentryBowLight);
     this.reentryBowGroup.visible = false;
     this.playerAnchor.add(this.reentryBowGroup);
+    this.playerAnchor.add(this.reentryPlasma.root);
 
     this.mountHelmetVisor('sol_drifter');
     this.scene.add(this.playerAnchor);
@@ -702,13 +878,30 @@ export class WorldRenderer {
     this.externalMountRoot.name = 'ExternalMountRoot';
     this.scene.add(this.externalMountRoot);
 
-    // Selective post-processing bloom (threshold > 1.0 eliminates cockpit specular whiteout blobs while keeping vivid accents crisp!)
-    this.composer = new EffectComposer(this.renderer);
+    // Selective post-processing bloom with WebGL2-safe MSAA (samples: 4 on ULTRA/HIGH, 0 on BALANCED/WebGL1;
+    // bypassed completely in PERF tier during render()). Threshold > 1.0 prevents cockpit specular blowout!
+    const caps = this.renderer.capabilities as { isWebGL2?: boolean; maxSamples?: number } | undefined;
+    this.isWebGL2 = Boolean(caps?.isWebGL2);
+    const rawMaxSamples =
+      typeof caps?.maxSamples === 'number' && Number.isFinite(caps.maxSamples) ? caps.maxSamples : 4;
+    this.maxMsaaSamples = this.isWebGL2 && rawMaxSamples >= 2 ? Math.min(4, Math.floor(rawMaxSamples)) : 0;
+    const initTier = this.frameGovernor.qualityTier;
+    const initSamples = initTier === 'ULTRA' || initTier === 'HIGH' ? this.maxMsaaSamples : 0;
+    const composerW = Math.max(1, Math.round(this.viewportWidth * initialDpr));
+    const composerH = Math.max(1, Math.round(this.viewportHeight * initialDpr));
+    const composerRT = new THREE.WebGLRenderTarget(composerW, composerH, {
+      type: THREE.HalfFloatType,
+      samples: initSamples,
+    });
+    composerRT.texture.name = 'EffectComposer.rt1';
+    this.activeComposerSamples = initSamples;
+
+    this.composer = new EffectComposer(this.renderer, composerRT);
     this.composer.setPixelRatio(initialDpr);
     this.composer.setSize(this.viewportWidth, this.viewportHeight);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(this.viewportWidth * initialDpr, this.viewportHeight * initialDpr),
+      new THREE.Vector2(composerW, composerH),
       0.24, // softer strength prevents cockpit whiteout orbs
       0.26, // tighter radius keeps accents crisp
       1.02  // threshold > 1.0 stops metallic/daylight specular blowout!
@@ -1332,6 +1525,7 @@ export class WorldRenderer {
 
   private applyClimateAtmosphere(climate: ClimateConfig, rebuildEnv = true, prepared?: THREE.WebGLRenderTarget): void {
     this.activeClimate = climate;
+    this.climateAlbedoBrightness = computeClimateAlbedoBrightness(climate);
 
     // 1. Update shared sun direction vector & Rayleigh+Mie atmospheric sky dome
     this.sunDir.set(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z);
@@ -1345,7 +1539,7 @@ export class WorldRenderer {
     const cid = climate.id as string;
     this.sunLight.position.copy(this.sunDir).multiplyScalar(1800);
     this.sunLight.color.set(climate.sunColorHex);
-    this.sunLight.intensity =
+    const baseSunIntensity =
       cid === 'arid_desert'
         ? 1.78
         : cid === 'tropical_jungle'
@@ -1357,6 +1551,15 @@ export class WorldRenderer {
               : cid === 'twilight_ridge'
                 ? 1.24
                 : 1.66;
+    this.sunLightBaseIntensity = baseSunIntensity;
+    if (this.cockpitSunLightMode === 'near_cascade' && this.cockpitSunLight) {
+      const nearShare = Math.min(0.45, baseSunIntensity * 0.3);
+      this.cockpitSunLight.color.copy(this.sunLight.color);
+      this.cockpitSunLight.intensity = nearShare;
+      this.sunLight.intensity = Math.max(0.2, baseSunIntensity - nearShare);
+    } else {
+      this.sunLight.intensity = baseSunIntensity;
+    }
 
     this.scratchColorA.set(climate.skyHorizonHex);
     this.scratchColorB.set(climate.skyZenithHex);
@@ -2213,7 +2416,7 @@ export class WorldRenderer {
       this.helmetVisor = null;
     }
     this.helmetVisor = createHelmetVisor(tier);
-    this.helmetVisor.root.visible = this.cockpitVisible;
+    this.helmetVisor.root.visible = this.cockpitVisible || this.visorVisible;
     this.camera.add(this.helmetVisor.root);
   }
 
@@ -2241,10 +2444,100 @@ export class WorldRenderer {
       }
     });
     this.cockpitSunLight = sunBounce;
+    this.cockpitSunLightMode = 'cockpit';
+    if (sunBounce !== null) {
+      const light = sunBounce as THREE.DirectionalLight;
+      this.cockpitSunLightOrigParent = light.parent;
+      this.cockpitSunLightTargetOrigParent = light.target?.parent ?? null;
+      this.cockpitSunLightOrigPos?.copy?.(light.position);
+      if (light.target) {
+        this.cockpitSunLightOrigTargetPos?.copy?.(light.target.position);
+      }
+      this.cockpitSunLightOrigIntensity = light.intensity;
+      this.cockpitSunLightOrigColor?.copy?.(light.color);
+      this.cockpitSunLightOrigLeft = light.shadow.camera.left;
+      this.cockpitSunLightOrigRight = light.shadow.camera.right;
+      this.cockpitSunLightOrigTop = light.shadow.camera.top;
+      this.cockpitSunLightOrigBottom = light.shadow.camera.bottom;
+      this.cockpitSunLightOrigNear = light.shadow.camera.near;
+      this.cockpitSunLightOrigFar = light.shadow.camera.far;
+      this.cockpitSunLightOrigBias = light.shadow.bias;
+      this.cockpitSunLightOrigNormalBias = light.shadow.normalBias;
+    } else {
+      this.cockpitSunLightOrigParent = null;
+      this.cockpitSunLightTargetOrigParent = null;
+    }
+    this.cockpitShadowForceRefresh = true;
+  }
+
+  private setCockpitSunLightMode(mode: 'cockpit' | 'near_cascade'): void {
+    const light = this.cockpitSunLight;
+    if (!light || this.cockpitSunLightMode === mode) return;
+    if (!this.cockpitSunLightOrigParent) {
+      this.cockpitSunLightMode = mode;
+      return;
+    }
+
+    if (mode === 'near_cascade') {
+      // Reparent existing 1024² cockpitSunLight into world scene and retarget to ±18m texel-snapped Near Cascade (3.5 cm texels)
+      this.scene.add(light);
+      if (light.target) {
+        this.scene.add(light.target);
+      }
+      light.layers.set(0);
+      light.shadow.camera.left = -18;
+      light.shadow.camera.right = 18;
+      light.shadow.camera.top = 18;
+      light.shadow.camera.bottom = -18;
+      light.shadow.camera.near = 0.5;
+      light.shadow.camera.far = 110;
+      light.shadow.bias = -0.0004;
+      light.shadow.normalBias = 0.02;
+      light.shadow.camera.updateProjectionMatrix();
+
+      const nearShare = Math.min(0.45, this.sunLightBaseIntensity * 0.3);
+      light.color.copy(this.sunLight.color);
+      light.intensity = nearShare;
+      light.castShadow = true;
+      if (this.sunLight) {
+        this.sunLight.intensity = Math.max(0.2, this.sunLightBaseIntensity - nearShare);
+      }
+    } else {
+      // Restore exact Layer-1 ±0.92m cockpit shadow frustum and parent
+      this.cockpitSunLightOrigParent.add(light);
+      if (light.target && this.cockpitSunLightTargetOrigParent) {
+        this.cockpitSunLightTargetOrigParent.add(light.target);
+      }
+      light.position.copy(this.cockpitSunLightOrigPos);
+      if (light.target) {
+        light.target.position.copy(this.cockpitSunLightOrigTargetPos);
+      }
+      light.color.copy(this.cockpitSunLightOrigColor);
+      light.intensity = this.cockpitSunLightOrigIntensity;
+      light.layers.set(1);
+      light.shadow.camera.left = this.cockpitSunLightOrigLeft;
+      light.shadow.camera.right = this.cockpitSunLightOrigRight;
+      light.shadow.camera.top = this.cockpitSunLightOrigTop;
+      light.shadow.camera.bottom = this.cockpitSunLightOrigBottom;
+      light.shadow.camera.near = this.cockpitSunLightOrigNear;
+      light.shadow.camera.far = this.cockpitSunLightOrigFar;
+      light.shadow.bias = this.cockpitSunLightOrigBias;
+      light.shadow.normalBias = this.cockpitSunLightOrigNormalBias;
+      light.shadow.camera.updateProjectionMatrix();
+      if (this.sunLight) {
+        this.sunLight.intensity = this.sunLightBaseIntensity;
+      }
+    }
+
+    this.cockpitSunLightMode = mode;
     this.cockpitShadowForceRefresh = true;
   }
 
   private disposeCockpit(cockpit: ActiveCockpit): void {
+    // Restore reparented cockpitSunLight back to its cockpit before traversing for disposal
+    if (this.cockpitSunLightMode === 'near_cascade') {
+      this.setCockpitSunLightMode('cockpit');
+    }
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     const insts = new Set<THREE.InstancedMesh>();
@@ -2271,6 +2564,9 @@ export class WorldRenderer {
     });
     for (const light of lights) light.dispose();
     this.cockpitSunLight = null;
+    this.cockpitSunLightOrigParent = null;
+    this.cockpitSunLightTargetOrigParent = null;
+    this.cockpitSunLightMode = 'cockpit';
     for (const inst of insts) inst.dispose();
     for (const geo of geos) geo.dispose();
     for (const mat of mats) mat.dispose();
@@ -2304,6 +2600,9 @@ export class WorldRenderer {
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
+    if (!this.cockpitVisible) {
+      this.setCockpitSunLightMode('near_cascade');
+    }
     this.aeroVisuals.setTier(tier);
     this.mountHelmetVisor(tier);
   }
@@ -2317,24 +2616,36 @@ export class WorldRenderer {
   }
 
   /**
-   * Override camera pose in world space for 3rd-person speeder riding and boarding transitions
-   * while keeping sky, terrain, water, clouds, lighting, and post-processing live.
+   * Override camera pose in world space for 3rd-person speeder riding, 1P on-foot parkour,
+   * and boarding transitions while keeping sky, terrain, water, clouds, lighting, and post-processing live.
+   * `nearPlane` is clamped >= 0.12 when provided in exterior/1P views and restored to 0.08 when cleared.
    */
   public setExternalCameraOverride(
     active: boolean,
     pos?: Vec3,
     lookAt?: Vec3,
-    fovDeg?: number
+    fovDeg?: number,
+    rollRad?: number,
+    quaternion?: THREE.Quaternion,
+    nearPlane?: number
   ): void {
     const nextActive = Boolean(active);
     if (!nextActive) {
       this.extCamActive = false;
       this.extCamHasFov = false;
+      this.extCamRollRad = 0;
+      this.extCamHasQuat = false;
+      this.extCamNearPlane = null;
       this.hasPrevExtLookAt = false;
       this.extFocusVel.set(0, 0, 0);
       this.extFocusExplicit = false;
       this.extFocusExplicitAgl = null;
       this.extFocusExplicitOverWater = null;
+      if (this.cameraNearOverridden || Math.abs(this.camera.near - 0.08) > 1e-4) {
+        this.camera.near = 0.08;
+        this.camera.updateProjectionMatrix();
+        this.cameraNearOverridden = false;
+      }
       return;
     }
     if (!this.extCamActive) {
@@ -2364,6 +2675,39 @@ export class WorldRenderer {
     } else {
       this.extCamHasFov = false;
     }
+    this.extCamRollRad = typeof rollRad === 'number' && Number.isFinite(rollRad) ? rollRad : 0;
+    if (
+      quaternion &&
+      Number.isFinite(quaternion.x) &&
+      Number.isFinite(quaternion.y) &&
+      Number.isFinite(quaternion.z) &&
+      Number.isFinite(quaternion.w)
+    ) {
+      this.extCamQuat.copy(quaternion);
+      if (this.extCamQuat.lengthSq() > 1e-8) {
+        this.extCamQuat.normalize();
+        this.extCamHasQuat = true;
+      } else {
+        this.extCamHasQuat = false;
+      }
+    } else {
+      this.extCamHasQuat = false;
+    }
+    if (typeof nearPlane === 'number' && Number.isFinite(nearPlane)) {
+      this.extCamNearPlane = Math.max(0.12, nearPlane);
+      this.cameraNearOverridden = true;
+      if (Math.abs(this.camera.near - this.extCamNearPlane) > 1e-4) {
+        this.camera.near = this.extCamNearPlane;
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      this.extCamNearPlane = null;
+      if (this.cameraNearOverridden) {
+        this.camera.near = 0.08;
+        this.camera.updateProjectionMatrix();
+        this.cameraNearOverridden = false;
+      }
+    }
   }
 
   /**
@@ -2391,19 +2735,359 @@ export class WorldRenderer {
     this.extFocusExplicitOverWater = typeof overWater === 'boolean' ? overWater : null;
   }
 
+  private syncVisorAndStreaksVisibility(): void {
+    if (this.helmetVisor) {
+      this.helmetVisor.root.visible = this.cockpitVisible || this.visorVisible;
+    }
+    if (this.aeroVisuals?.kineticStreaksGroup) {
+      this.aeroVisuals.kineticStreaksGroup.visible =
+        this.cockpitVisible || this.kineticStreaksVisible;
+    }
+  }
+
   /**
-   * Hide/restore interior cockpit, helmet visor, canopy probe streamlines, and cockpit kinetic streaks
-   * during exterior boarding / 3rd-person speeder views.
+   * Hide/restore interior cockpit and canopy probe streamlines during exterior views.
+   * Visor optics and kinetic speed streaks remain independently controllable via
+   * `setVisorVisible()` and `setKineticStreaksVisible()`.
    */
   public setCockpitVisible(visible: boolean): void {
     const next = Boolean(visible);
     this.cockpitVisible = next;
     this.activeCockpit.root.visible = next;
-    if (this.helmetVisor) {
-      this.helmetVisor.root.visible = next;
-    }
     this.probeLines.visible = next;
-    this.aeroVisuals.kineticStreaksGroup.visible = next;
+    this.syncVisorAndStreaksVisibility();
+    this.setCockpitSunLightMode(next ? 'cockpit' : 'near_cascade');
+  }
+
+  public setVisorVisible(visible: boolean): void {
+    this.visorVisible = Boolean(visible);
+    this.syncVisorAndStreaksVisibility();
+  }
+
+  public setKineticStreaksVisible(visible: boolean): void {
+    this.kineticStreaksVisible = Boolean(visible);
+    this.syncVisorAndStreaksVisibility();
+  }
+
+  public getHelmetVisor(): HelmetVisorSystem | null {
+    return this.helmetVisor;
+  }
+
+  public updateVisorFromLocomotion(
+    telemetry: LocomotionVisorTelemetry,
+    cameraWorldQuat: THREE.Quaternion,
+    dt: number,
+    simTime: number,
+    ambientTempC?: number
+  ): void {
+    if (!this.helmetVisor) return;
+    const tempC =
+      typeof ambientTempC === 'number' && Number.isFinite(ambientTempC)
+        ? ambientTempC
+        : this.activeClimate.seaLevelTempC;
+    this.helmetVisor.updateFromLocomotion(
+      telemetry,
+      cameraWorldQuat,
+      this.sunDir,
+      tempC,
+      dt,
+      simTime,
+      this.camera.fov,
+      this.camera.aspect
+    );
+  }
+
+  /**
+   * Attach the main app's `SpeederScene` so `WorldRenderer` avoids duplicating `LivingEcosystems`,
+   * auto-culls micro detail above 220m AGL in aircraft flight, and delegates `stampFootprint`/`setPureFlow`.
+   */
+  public attachSpeederScene(scene: SpeederScene | null): void {
+    this.speederScene = scene;
+    if (scene) {
+      if (this.livingEcosystems) {
+        this.livingEcosystems.dispose();
+        this.livingEcosystems = null;
+      }
+      scene.setPureFlow(this.pureFlowMode);
+      scene.setMicroDetailVisible(this.microDetailVisible);
+    }
+  }
+
+  private ensureOnFootPilot(): Pilot3DModel {
+    if (!this.onFootPilot) {
+      const pilot = createPilot3DModel();
+      pilot.group.visible = false;
+      pilot.setFirstPersonMode(this.firstPersonPilotEnabled);
+      if (this.pilotLocomotionCtx) {
+        pilot.setLocomotionContext(this.pilotLocomotionCtx);
+      }
+      this.externalMountRoot.add(pilot.group);
+      this.onFootPilot = pilot;
+    }
+    return this.onFootPilot;
+  }
+
+  public setFirstPersonPilot(enabled: boolean): void {
+    this.firstPersonPilotEnabled = Boolean(enabled);
+    if (this.onFootPilot) {
+      this.onFootPilot.setFirstPersonMode(this.firstPersonPilotEnabled);
+    } else if (this.firstPersonPilotEnabled) {
+      this.ensureOnFootPilot().setFirstPersonMode(true);
+    }
+  }
+
+  public setPilotLocomotionContext(ctx: PilotLocomotionContext | null): void {
+    this.pilotLocomotionCtx = ctx;
+    if (this.onFootPilot) {
+      this.onFootPilot.setLocomotionContext(ctx);
+    } else if (ctx) {
+      this.ensureOnFootPilot().setLocomotionContext(ctx);
+    }
+  }
+
+  public updateOnFootPilot(
+    pose: Pilot3DPoseKind,
+    params: Pilot3DPoseParams,
+    pos: Vec3,
+    yawRad: number,
+    dt: number,
+    simTime: number,
+    visible = true
+  ): void {
+    if (!visible) {
+      if (this.onFootPilot) {
+        this.onFootPilot.group.visible = false;
+      }
+      this.externalOnFootPilotUpdated = true;
+      return;
+    }
+    const pilot = this.ensureOnFootPilot();
+    pilot.group.position.set(pos.x, pos.y, pos.z);
+    pilot.group.rotation.set(0, Number.isFinite(yawRad) ? yawRad : 0, 0);
+    pilot.group.visible = true;
+    pilot.setFirstPersonMode(this.firstPersonPilotEnabled);
+    if (this.pilotLocomotionCtx) {
+      pilot.setLocomotionContext(this.pilotLocomotionCtx);
+    }
+    pilot.update(pose, params, dt, simTime);
+    this.externalOnFootPilotUpdated = true;
+  }
+
+  public stampFootprint(input: FootprintStampInput): number {
+    if (this.speederScene) {
+      return this.speederScene.stampFootprint(input);
+    }
+    if (!this.fallbackFootprintDecals) {
+      this.fallbackFootprintDecals = createFootprintDecals();
+      this.worldGroup.add(this.fallbackFootprintDecals.group);
+    }
+    return this.fallbackFootprintDecals.stamp(input);
+  }
+
+  public updateReentryPlasma(input: ReentryPlasmaInput): void {
+    this.reentryPlasma.update(input);
+    this.externalReentryPlasmaUpdated = true;
+    if (input.heatFactor > 0.03) {
+      this.reentryBowGroup.visible = false;
+      this.reentryBowLight.intensity = 0;
+    }
+  }
+
+  public setPureFlowMode(enabled: boolean): void {
+    const next = Boolean(enabled);
+    this.pureFlowMode = next;
+    this.livingEcosystems?.setPureFlow(next);
+    this.speederScene?.setPureFlow(next);
+  }
+
+  public setExpeditionHorizonParams(params: ExpeditionHorizonParams | null): void {
+    this.expeditionHorizonOverride = params ? { ...params } : null;
+    this.applyExpeditionHorizonOverride();
+  }
+
+  private applyExpeditionHorizonOverride(): void {
+    const override = this.expeditionHorizonOverride;
+    const mat = this.passageSky?.mesh?.material;
+    if (!override || !(mat instanceof THREE.ShaderMaterial)) return;
+    const u = mat.uniforms;
+    if (typeof override.sinTheta === 'number' && Number.isFinite(override.sinTheta) && u.uSinTheta) {
+      u.uSinTheta.value = override.sinTheta;
+    }
+    if (typeof override.horizonDipRad === 'number' && Number.isFinite(override.horizonDipRad) && u.uHorizonDip) {
+      u.uHorizonDip.value = override.horizonDipRad;
+    }
+    if (typeof override.rayleighBlend === 'number' && Number.isFinite(override.rayleighBlend) && u.uRayleighBlend) {
+      u.uRayleighBlend.value = override.rayleighBlend;
+    }
+    if (typeof override.starfieldBlend === 'number' && Number.isFinite(override.starfieldBlend) && u.uStarfieldBlend) {
+      u.uStarfieldBlend.value = override.starfieldBlend;
+    }
+    if (typeof override.limbGlow === 'number' && Number.isFinite(override.limbGlow) && u.uLimbGlow) {
+      u.uLimbGlow.value = override.limbGlow;
+    }
+    if (typeof override.karmanFactor === 'number' && Number.isFinite(override.karmanFactor) && u.uKarmanFactor) {
+      u.uKarmanFactor.value = override.karmanFactor;
+    }
+  }
+
+  private applyQualityTierSettings(tier: QualityTier): void {
+    const taps = tier === 'ULTRA' ? 9 : tier === 'HIGH' ? 5 : 4;
+    this.terrainHandle?.setShadowTapCount?.(taps);
+    this.waterHandle?.setShadowTapCount?.(taps);
+    this.biomePropsHandle?.setShadowTapCount?.(taps);
+    this.waterHandle?.setCausticsChromatic?.(tier === 'ULTRA');
+    this.lastAppliedQualityTier = tier;
+  }
+
+  private resolveWorldIdForSecrets(sim: FluidSimEngine): FlightWorld | null {
+    const candidate = sim.getPlayer()?.flight?.world;
+    if (candidate && (FLIGHT_WORLDS as readonly string[]).includes(candidate)) {
+      return candidate;
+    }
+    const encId = (sim.encounter as { encounterId?: string; id?: string }).encounterId
+      ?? (sim.encounter as { id?: string }).id;
+    if (encId && (FLIGHT_WORLDS as readonly string[]).includes(encId)) {
+      return encId as FlightWorld;
+    }
+    return null;
+  }
+
+  private updateContactOccludersForFrame(
+    sim: FluidSimEngine,
+    pPos: Vec3,
+    playerAgl: number
+  ): void {
+    const oc = this.contactOccludersScratch;
+    if (!oc) return;
+    const left = oc.leftBoot!;
+    const right = oc.rightBoot!;
+    const hull = oc.craftHull!;
+    const secondary = oc.secondaryBody!;
+
+    const vMode = typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
+    const ctx = this.pilotLocomotionCtx;
+    if (ctx?.footContactL) {
+      left.x = ctx.footContactL.x;
+      left.y = ctx.footContactL.y;
+      left.z = ctx.footContactL.z;
+      left.radius = 0.24;
+      left.fade = clamp(ctx.footLockL ?? 1, 0, 1);
+    } else if (vMode === 'on_foot' && typeof sim.getOnFootState === 'function') {
+      const ofs = sim.getOnFootState();
+      const cosY = Math.cos(ofs.yaw);
+      const sinY = Math.sin(ofs.yaw);
+      const footFade = ofs.grounded || ofs.wading ? 1 : 0;
+      left.x = ofs.pos.x - cosY * 0.16;
+      left.y = ofs.pos.y;
+      left.z = ofs.pos.z + sinY * 0.16;
+      left.radius = 0.24;
+      left.fade = footFade;
+      if (!ctx?.footContactR) {
+        right.x = ofs.pos.x + cosY * 0.16;
+        right.y = ofs.pos.y;
+        right.z = ofs.pos.z - sinY * 0.16;
+        right.radius = 0.24;
+        right.fade = footFade;
+      }
+    } else {
+      left.radius = 0;
+      left.fade = 0;
+    }
+
+    if (ctx?.footContactR) {
+      right.x = ctx.footContactR.x;
+      right.y = ctx.footContactR.y;
+      right.z = ctx.footContactR.z;
+      right.radius = 0.24;
+      right.fade = clamp(ctx.footLockR ?? 1, 0, 1);
+    } else if (vMode !== 'on_foot') {
+      right.radius = 0;
+      right.fade = 0;
+    }
+
+    secondary.radius = 0;
+    secondary.fade = 0;
+    const parkedPos = vMode !== 'aircraft' ? pPos : null;
+    if (vMode === 'hoverboard' && typeof sim.getHoverboardState === 'function') {
+      const hb = sim.getHoverboardState();
+      hull.x = hb.pos.x;
+      hull.y = hb.pos.y;
+      hull.z = hb.pos.z;
+      hull.radius = 1.25;
+      hull.fade = clamp(1 - hb.hoverHeightM / 3.0, 0, 1);
+      if (parkedPos) {
+        secondary.x = parkedPos.x;
+        secondary.y = parkedPos.y;
+        secondary.z = parkedPos.z;
+        secondary.radius = 3.8;
+        secondary.fade = 1;
+      }
+    } else if (vMode === 'windsurf' && typeof sim.getWindsurfState === 'function') {
+      const ws = sim.getWindsurfState();
+      hull.x = ws.pos.x;
+      hull.y = ws.pos.y;
+      hull.z = ws.pos.z;
+      hull.radius = 1.5;
+      hull.fade = 1;
+      if (parkedPos) {
+        secondary.x = parkedPos.x;
+        secondary.y = parkedPos.y;
+        secondary.z = parkedPos.z;
+        secondary.radius = 3.8;
+        secondary.fade = 1;
+      }
+    } else if (vMode === 'on_foot' || vMode === 'boarding') {
+      if (parkedPos) {
+        hull.x = parkedPos.x;
+        hull.y = parkedPos.y;
+        hull.z = parkedPos.z;
+        hull.radius = 3.8;
+        hull.fade = 1;
+      } else {
+        hull.radius = 0;
+        hull.fade = 0;
+      }
+    } else if (playerAgl < 16) {
+      hull.x = pPos.x;
+      hull.y = pPos.y;
+      hull.z = pPos.z;
+      hull.radius = 4.2;
+      hull.fade = clamp(1 - playerAgl / 16, 0, 1);
+    } else {
+      hull.radius = 0;
+      hull.fade = 0;
+    }
+
+    this.terrainHandle?.setContactOccluders?.(oc);
+    this.waterHandle?.setContactOccluders?.(oc);
+  }
+
+  public getActiveSceneStats(): ActiveSceneStats {
+    const out = this.activeStatsScratch;
+    const tier = this.frameGovernor?.qualityTier ?? 'ULTRA';
+    out.drawCalls = this.perfSnapshot.drawCalls;
+    out.triangles = this.perfSnapshot.triangles;
+    out.geometries = this.perfSnapshot.geometries;
+    out.textures = this.perfSnapshot.textures;
+    out.qualityTier = tier;
+    out.msaaSamples = tier === 'PERF' ? 0 : this.activeComposerSamples;
+    out.composerBypassed = tier === 'PERF';
+    out.shadowTapCount = tier === 'ULTRA' ? 9 : tier === 'HIGH' ? 5 : 4;
+    out.planarReflectionActive = this.planarReflection.hasValidReflection();
+    out.planarReflectionWidth = this.planarReflection.getWidth();
+    out.planarReflectionHeight = this.planarReflection.getHeight();
+    out.exposure = this.autoExposure.getExposure();
+    out.cockpitVisible = this.cockpitVisible;
+    out.visorVisible = this.visorVisible;
+    out.kineticStreaksVisible = this.kineticStreaksVisible;
+    out.nearCascadeActive = this.cockpitSunLightMode === 'near_cascade';
+    out.livingEcosystemDrawables =
+      this.livingEcosystems?.getDrawableCount() ??
+      this.speederScene?.getLivingEcosystems()?.getDrawableCount() ??
+      0;
+    out.secretSitesDrawables = this.secretSitesVisual?.getDrawableCount() ?? 0;
+    out.microDetailVisible = this.microDetailVisible;
+    return out;
   }
 
   /**
@@ -2472,6 +3156,25 @@ export class WorldRenderer {
       this.discVisualPool.push(vis);
     }
     this.disposeEncounterResources();
+    if (this.livingEcosystems) {
+      this.livingEcosystems.dispose();
+      this.livingEcosystems = null;
+    }
+    if (this.secretSitesVisual) {
+      this.secretSitesVisual.dispose();
+      this.secretSitesVisual = null;
+    }
+    if (this.fallbackFootprintDecals) {
+      this.fallbackFootprintDecals.dispose();
+      this.fallbackFootprintDecals = null;
+    }
+    this.lastDiscoveredSecretCount = -1;
+    this.reentryPlasma?.reset();
+    this.externalReentryPlasmaUpdated = false;
+    this.lastRtSlot = 'none';
+    if (this.planarReflection) {
+      this.planarReflection.uniforms.uHasPlanarReflection.value = 0;
+    }
     this.terrainHandle = null;
     this.waterHandle = null;
     this.outerTerrainMeshes = [];
@@ -3148,6 +3851,33 @@ export class WorldRenderer {
         this.encounterDisposables.push(obj);
       }
     });
+
+    // Mount self-disposing HC2 visual systems AFTER encounterDisposables traversal to prevent double-disposal.
+    if (hasReliefTerrain && terrain && !this.speederScene) {
+      this.livingEcosystems = createLivingEcosystems({
+        biome: terrain.config.biome,
+        terrain,
+        climate,
+      });
+      this.livingEcosystems.setPureFlow(this.pureFlowMode);
+      this.livingEcosystems.setMicroDetailVisible(this.microDetailVisible);
+      this.worldGroup.add(this.livingEcosystems.group);
+    }
+    const secretWorldId = this.resolveWorldIdForSecrets(sim);
+    if (hasReliefTerrain && terrain && secretWorldId) {
+      this.secretSitesVisual = buildSecretSitesVisual(secretWorldId, {
+        terrain,
+        enableReflections: true,
+      });
+      if (typeof sim.getDiscoveredSecrets === 'function') {
+        const discovered = sim.getDiscoveredSecrets();
+        this.secretSitesVisual.setDiscoveredMask(discovered);
+        this.lastDiscoveredSecretCount = discovered.size;
+      }
+      this.worldGroup.add(this.secretSitesVisual.group);
+    }
+
+    this.applyQualityTierSettings(this.frameGovernor?.qualityTier ?? 'ULTRA');
   }
 
   private createCalibrationGateVisual(ring: CalibrationRing): GateVisual {
@@ -4416,6 +5146,7 @@ export class WorldRenderer {
         if (frameMs > 0.1) {
           if (this.frameGovernor.recordFrame(frameMs)) {
             const nextDpr = this.frameGovernor.targetPixelRatio;
+            const nextTier = this.frameGovernor.qualityTier;
             if (Math.abs(this.renderer.getPixelRatio() - nextDpr) > 1e-3) {
               this.renderer.setPixelRatio(nextDpr);
               this.renderer.setSize(this.viewportWidth, this.viewportHeight);
@@ -4427,11 +5158,38 @@ export class WorldRenderer {
               );
               this.shadowForceRefresh = true;
             }
+            const desiredSamples =
+              this.isWebGL2 && (nextTier === 'ULTRA' || nextTier === 'HIGH')
+                ? this.maxMsaaSamples
+                : 0;
+            if (
+              desiredSamples !== this.activeComposerSamples &&
+              this.composer &&
+              typeof this.composer.reset === 'function'
+            ) {
+              const effDpr = this.renderer.getPixelRatio();
+              const nextRt = new THREE.WebGLRenderTarget(
+                Math.max(1, Math.round(this.viewportWidth * effDpr)),
+                Math.max(1, Math.round(this.viewportHeight * effDpr)),
+                { type: THREE.HalfFloatType, samples: desiredSamples }
+              );
+              nextRt.texture.name = 'EffectComposer.rt1';
+              this.composer.reset(nextRt);
+              this.composer.setPixelRatio(effDpr);
+              this.composer.setSize(this.viewportWidth, this.viewportHeight);
+              this.activeComposerSamples = desiredSamples;
+            }
             this.bloomPass.enabled = this.frameGovernor.bloomEnabled;
+            this.applyQualityTierSettings(nextTier);
           }
         }
       }
       this.lastPerfNowMs = nowMs;
+    }
+
+    const activeTier: QualityTier = this.frameGovernor?.qualityTier ?? 'ULTRA';
+    if (this.lastAppliedQualityTier !== activeTier) {
+      this.applyQualityTierSettings(activeTier);
     }
 
     const simExt = sim as SimWithPlanetaryFields;
@@ -4546,18 +5304,47 @@ export class WorldRenderer {
       this.scratchVecA.copy(this.extCamPos).applyMatrix4(this.scratchMat4);
       this.camera.position.copy(this.scratchVecA);
 
-      this.scratchVecB.subVectors(this.extCamLookAt, this.extCamPos);
-      if (this.scratchVecB.lengthSq() > 1e-6) {
-        this.scratchVecB.normalize();
-        const lookUp = Math.abs(this.scratchVecB.y) > 0.98 ? this.zAxis : this.worldUp;
-        this.scratchMat4.lookAt(this.extCamPos, this.extCamLookAt, lookUp);
-        this.scratchQuatA.setFromRotationMatrix(this.scratchMat4);
+      if (this.extCamHasQuat && this.extCamQuat) {
         this.playerAnchor.getWorldQuaternion(this.scratchQuatB).invert();
-        this.camera.quaternion.multiplyQuaternions(this.scratchQuatB, this.scratchQuatA);
+        this.camera.quaternion.multiplyQuaternions(this.scratchQuatB, this.extCamQuat);
+      } else {
+        this.scratchVecB.subVectors(this.extCamLookAt, this.extCamPos);
+        if (this.scratchVecB.lengthSq() > 1e-6) {
+          this.scratchVecB.normalize();
+          const baseUp = Math.abs(this.scratchVecB.y) > 0.98 ? this.zAxis : this.worldUp;
+          const rollRad = this.extCamRollRad ?? 0;
+          let lookUp = baseUp;
+          if (Math.abs(rollRad) > 1e-6 && this.scratchVecC && this.scratchVecD) {
+            // Rotate up around camera back axis (-forward) so +rollRad matches Euler('YXZ') Z-roll.
+            this.scratchVecD.copy(this.scratchVecB).negate();
+            this.scratchQuatA.setFromAxisAngle(this.scratchVecD, rollRad);
+            this.scratchVecC.copy(baseUp).applyQuaternion(this.scratchQuatA);
+            lookUp = this.scratchVecC;
+          }
+          this.scratchMat4.lookAt(this.extCamPos, this.extCamLookAt, lookUp);
+          this.scratchQuatA.setFromRotationMatrix(this.scratchMat4);
+          this.playerAnchor.getWorldQuaternion(this.scratchQuatB).invert();
+          this.camera.quaternion.multiplyQuaternions(this.scratchQuatB, this.scratchQuatA);
+        }
       }
 
+      let projDirty = false;
       if (this.extCamHasFov && Math.abs(this.camera.fov - this.extCamFovDeg) > 1e-3) {
         this.camera.fov = this.extCamFovDeg;
+        projDirty = true;
+      }
+      if (typeof this.extCamNearPlane === 'number' && Number.isFinite(this.extCamNearPlane)) {
+        const clampedNear = Math.max(0.12, this.extCamNearPlane);
+        if (Math.abs(this.camera.near - clampedNear) > 1e-4) {
+          this.camera.near = clampedNear;
+          projDirty = true;
+        }
+      } else if (this.cameraNearOverridden && Math.abs(this.camera.near - 0.08) > 1e-4) {
+        this.camera.near = 0.08;
+        this.cameraNearOverridden = false;
+        projDirty = true;
+      }
+      if (projDirty) {
         this.camera.updateProjectionMatrix();
       }
       this.scratchFocusPos.copy(this.extCamPos);
@@ -4615,12 +5402,36 @@ export class WorldRenderer {
         106
       );
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, safeDt * 6.5);
+      if (this.cameraNearOverridden && Math.abs(this.camera.near - 0.08) > 1e-4) {
+        this.camera.near = 0.08;
+        this.cameraNearOverridden = false;
+      }
       this.camera.updateProjectionMatrix();
       this.scratchFocusPos.set(pPos.x, pPos.y, pPos.z);
     }
 
-    // Subtle aerothermal re-entry plasma glow when descending fast through upper atmosphere
-    if (reentryHeat > 0.05 && this.cockpitVisible) {
+    // D8 multi-layer ionized re-entry plasma bow shock, ember streaks & pulsing cockpit glow light
+    // (replaces legacy single-shell reentryBowGroup so shells/lights never double-stack).
+    if (this.reentryPlasma) {
+      if (!this.externalReentryPlasmaUpdated) {
+        const spaceTel =
+          typeof sim.getSpaceDynamicsTelemetry === 'function'
+            ? sim.getSpaceDynamicsTelemetry()
+            : null;
+        const rp = this.reentryPlasmaScratch;
+        rp.heatFactor = reentryHeat;
+        rp.machNumber = player.aero.machNumber ?? 0;
+        rp.corridorStatus = (player.aero.entryCorridor ?? 'OPTIMAL') as EntryCorridorStatus;
+        rp.isVhfBlackout = Boolean(spaceTel?.vhfBlackout?.blackoutActive);
+        rp.dt = safeDt;
+        rp.simTime = simTimeNow;
+        rp.cockpitVisible = this.cockpitVisible;
+        this.reentryPlasma.update(rp);
+      }
+      this.externalReentryPlasmaUpdated = false;
+      this.reentryBowGroup.visible = false;
+      this.reentryBowLight.intensity = 0;
+    } else if (reentryHeat > 0.05 && this.cockpitVisible) {
       this.reentryBowGroup.visible = true;
       setUniformIfChanged(this.reentryBowMat.uniforms.uTime, simTimeNow);
       setUniformIfChanged(this.reentryBowMat.uniforms.uHeat, reentryHeat);
@@ -4704,6 +5515,7 @@ export class WorldRenderer {
     this.skyDome.update(signals.simTime);
     if (this.passageSky) {
       const atmosphere = this.passageSky.update(focusPos, sim.atmoProfile.breakoutStartM) < 1;
+      this.applyExpeditionHorizonOverride?.();
       this.worldGroup.visible = this.skyPhenomena.root.visible = atmosphere;
       this.skyDome.mesh.visible = atmosphere;
       if (this.starPoints) this.starPoints.visible = atmosphere;
@@ -4713,6 +5525,7 @@ export class WorldRenderer {
       this.waterHandle?.uniforms.uMeshCenterXZ.value.set(focusPos.x, focusPos.z);
     }
 
+    const vModeForFrame = typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
     const playerAgl =
       signals.playerAgl ??
       player.aero.agl ??
@@ -4720,6 +5533,11 @@ export class WorldRenderer {
     const focusAgl = this.extCamActive && simExt.terrain
       ? focusPos.y - simExt.terrain.heightAt(focusPos.x, focusPos.z)
       : playerAgl;
+    const nextMicroVisible = vModeForFrame !== 'aircraft' || focusAgl <= 220;
+    this.microDetailVisible = nextMicroVisible;
+    this.speederScene?.setMicroDetailVisible?.(nextMicroVisible);
+    this.livingEcosystems?.setMicroDetailVisible?.(nextMicroVisible);
+
     const groundEffect = signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0;
     const waterY =
       this.waterHandle && simExt.terrain && pPos.y < this.activeClimate.waterLevel + 45
@@ -4732,6 +5550,36 @@ export class WorldRenderer {
     const focusOverWater = this.extCamActive && waterY > -900 && simExt.terrain
       ? simExt.terrain.heightAt(focusPos.x, focusPos.z) < waterY - 0.05
       : overWater;
+
+    // CPU EV100 dynamic ACES auto-exposure (< 0.02 ms, zero gl.readPixels, clamped [0.78, 1.32]).
+    this.camera.getWorldPosition(this.scratchCamWorldPos);
+    const hasWaterInWorld =
+      Boolean(this.waterHandle) &&
+      (this.activeClimate.hasOcean || this.activeClimate.hasRiver) &&
+      waterY > -900;
+    const cameraSubmerged =
+      hasWaterInWorld &&
+      (this.scratchCamWorldPos.y <= waterY + 0.08 ||
+        (player.flight?.medium !== 'air' && overWater && pPos.y <= waterY + 0.25));
+    if (this.autoExposure && this.autoExposureInput) {
+      this.camera.getWorldDirection(this.scratchCamFwd);
+      const aeIn = this.autoExposureInput;
+      aeIn.sunDirY = this.sunDir.y;
+      aeIn.sunViewDot = this.scratchCamFwd.dot(this.sunDir);
+      aeIn.climateAlbedoBrightness = this.climateAlbedoBrightness;
+      aeIn.shadowProbe = 1.0 - clamp((this.activeClimate.cloudDensity ?? 0) * 0.22, 0, 0.35);
+      aeIn.underwaterDepth = hasWaterInWorld ? Math.max(0, waterY - this.scratchCamWorldPos.y) : 0;
+      aeIn.reentryHeatFactor = reentryHeat;
+      this.renderer.toneMappingExposure = clamp(
+        this.autoExposure.update(aeIn, safeDt),
+        AUTO_EXPOSURE_MIN,
+        AUTO_EXPOSURE_MAX
+      );
+    }
+
+    if (this.terrainHandle || this.waterHandle) {
+      this.updateContactOccludersForFrame?.(sim, pPos, playerAgl);
+    }
 
     if (this.terrainHandle) {
       this.terrainHandle.update(signals.simTime, focusPos, focusAgl, this.extCamActive ? 0 : groundEffect);
@@ -4750,11 +5598,10 @@ export class WorldRenderer {
               : focusOverWater);
           this.waterHandle.update(signals.simTime, exPos, this.extFocusExplicitVel, exAgl, exOverWater);
         } else {
-          const vMode = typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
-          if (vMode === 'hoverboard' && typeof sim.getHoverboardState === 'function') {
+          if (vModeForFrame === 'hoverboard' && typeof sim.getHoverboardState === 'function') {
             const hb = sim.getHoverboardState();
             this.waterHandle.update(signals.simTime, hb.pos, hb.vel, hb.hoverHeightM, hb.isOverWater);
-          } else if (vMode === 'windsurf' && typeof sim.getWindsurfState === 'function') {
+          } else if (vModeForFrame === 'windsurf' && typeof sim.getWindsurfState === 'function') {
             const ws = sim.getWindsurfState();
             const wsAgl = ws.foiling ? ws.foilHeightM : (ws.clearanceM ?? ws.foilHeightM);
             this.waterHandle.update(signals.simTime, ws.pos, ws.vel, wsAgl, ws.isOverWater);
@@ -4820,7 +5667,6 @@ export class WorldRenderer {
         | { update?: (camX: number, camY: number, camZ: number) => void }
         | undefined;
       if (cullRegistry && typeof cullRegistry.update === 'function') {
-        this.camera.getWorldPosition(this.scratchCamWorldPos);
         cullRegistry.update(
           this.scratchCamWorldPos.x,
           this.scratchCamWorldPos.y,
@@ -4838,6 +5684,60 @@ export class WorldRenderer {
       const rainAmt = signals.rainOnGlass ?? player.aero.rainOnGlass ?? this.activeClimate.rainIntensity;
       const dustAmt = signals.dustOnGlass ?? player.aero.dustOnGlass ?? this.activeClimate.dustIntensity;
       this.weatherParticlesHandle.update(signals.simTime, focusPos, focusAgl, focusOverWater, rainAmt, dustAmt);
+    }
+    if (this.livingEcosystems) {
+      const ecoWind = sim.flowField.sampleAmbientWindInto(
+        this.ambientWindProbePos,
+        signals.simTime,
+        this.ambientWindScratch
+      );
+      const weatherAmt = Math.max(
+        signals.rainOnGlass ?? player.aero.rainOnGlass ?? this.activeClimate.rainIntensity,
+        signals.dustOnGlass ?? player.aero.dustOnGlass ?? this.activeClimate.dustIntensity
+      );
+      this.livingEcosystems.update(
+        safeDt,
+        signals.simTime,
+        focusPos.x,
+        focusPos.y,
+        focusPos.z,
+        ecoWind.x,
+        ecoWind.z,
+        weatherAmt
+      );
+    }
+    if (this.secretSitesVisual) {
+      this.secretSitesVisual.update(signals.simTime, focusPos);
+      if (typeof sim.getDiscoveredSecrets === 'function') {
+        const discovered = sim.getDiscoveredSecrets();
+        if (discovered.size !== this.lastDiscoveredSecretCount) {
+          this.secretSitesVisual.setDiscoveredMask(discovered);
+          this.lastDiscoveredSecretCount = discovered.size;
+        }
+      }
+    }
+    if (this.fallbackFootprintDecals) {
+      this.fallbackFootprintDecals.update(safeDt);
+    }
+    if (this.onFootPilot) {
+      if (!this.externalOnFootPilotUpdated) {
+        if (vModeForFrame === 'on_foot' && typeof sim.getOnFootState === 'function') {
+          const ofs = sim.getOnFootState();
+          this.onFootPilot.group.position.set(ofs.pos.x, ofs.pos.y, ofs.pos.z);
+          this.onFootPilot.group.rotation.set(0, ofs.yaw, 0);
+          this.onFootPilot.group.visible = true;
+          this.onFootPilot.setFirstPersonMode(this.firstPersonPilotEnabled);
+          this.defaultPilotPoseParams.walkPhase = ofs.walkPhase;
+          this.defaultPilotPoseParams.breathRateHz = ofs.breathRateHz;
+          this.defaultPilotPoseParams.airborne = !ofs.grounded;
+          this.defaultPilotPoseParams.crouch =
+            ofs.parkourVerb === 'slide' || ofs.parkourVerb === 'coil_jump' ? 0.85 : 0;
+          this.onFootPilot.update('standing_idle', this.defaultPilotPoseParams, safeDt, signals.simTime);
+        } else {
+          this.onFootPilot.group.visible = false;
+        }
+      }
+      this.externalOnFootPilotUpdated = false;
     }
 
     if (this.ridgeWispUniforms) {
@@ -5459,13 +6359,87 @@ export class WorldRenderer {
       this.lockBeamMat.opacity = 0;
     }
 
-    // 12. Live Rear-View Mirror Pass (staggered off sun-shadow update frames on HIGH/BALANCED/PERF;
-    // alternates with 2048² sun-shadow updates on ULTRA so neither frame pays both passes simultaneously;
-    // hides heavy biome props, outer terrain rim meshes & weather particles)
+    // 12. 3-Slot Staggered Offscreen RT Scheduler (`sunShadow` / `mirrorRT` / `planarReflRT`):
+    // NEVER stacks planarReflRT with sunShadow or mirrorRT on the same frame!
+    // Dual-mode `cockpitSunLight` (1024²): Layer-1 ±0.92m in cockpit, Layer-0 ±18m texel-snapped Near Cascade (3.5 cm texels) exterior.
+    const isNearCascade =
+      !this.cockpitVisible &&
+      this.cockpitSunLight !== null &&
+      this.cockpitSunLightMode === 'near_cascade' &&
+      !aboveKarmanVacuum;
     const needsInitialShadow =
       (!aboveKarmanVacuum && this.sunLight.shadow.map === null) ||
-      (this.cockpitVisible && this.cockpitSunLight !== null && this.cockpitSunLight.shadow.map === null);
+      ((this.cockpitVisible || isNearCascade) &&
+        this.cockpitSunLight !== null &&
+        this.cockpitSunLight.shadow.map === null);
+
+    const planarEligible =
+      Boolean(this.planarReflection) &&
+      activeTier !== 'PERF' &&
+      hasWaterInWorld &&
+      !cameraSubmerged &&
+      !aboveKarmanVacuum &&
+      focusAgl <= 260;
+
+    const frameIdx = this.renderFrameIndex ?? 0;
+    this.renderFrameIndex = frameIdx + 1;
+    let ranPlanarThisFrame = false;
+    const reservePlanarSlot =
+      planarEligible &&
+      !needsInitialShadow &&
+      (this.lastRtSlot === 'mirrorRT' ||
+        (!this.cockpitVisible && this.lastRtSlot === 'sunShadow'));
+    if (this.planarReflection && reservePlanarSlot) {
+      const prevWeatherVis = this.weatherParticlesHandle
+        ? this.weatherParticlesHandle.mesh.visible
+        : false;
+      ranPlanarThisFrame = this.planarReflection.renderIfDue({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.camera,
+        tier: activeTier,
+        frameIndex: frameIdx,
+        waterLevel: waterY,
+        aglM: focusAgl,
+        hasWater: hasWaterInWorld && focusAgl <= 260,
+        submerged: cameraSubmerged,
+        aboveKarmanVacuum,
+        otherRtRanThisFrame: false,
+        sunShadowRanThisFrame: false,
+        mirrorRtRanThisFrame: false,
+        onBeforeRender: (reflCam) => {
+          if (this.weatherParticlesHandle) {
+            this.weatherParticlesHandle.mesh.visible = false;
+          }
+          if (this.worldGroup.visible) this.selectClouds?.(reflCam);
+        },
+        onAfterRender: () => {
+          if (this.weatherParticlesHandle) {
+            this.weatherParticlesHandle.mesh.visible = prevWeatherVis;
+          }
+        },
+      });
+    } else if (this.planarReflection && !planarEligible) {
+      // Ensure PERF releases RT and disabled states clear uHasPlanarReflection cleanly.
+      this.planarReflection.renderIfDue({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.camera,
+        tier: activeTier,
+        frameIndex: frameIdx,
+        waterLevel: waterY,
+        aglM: focusAgl,
+        hasWater: hasWaterInWorld && focusAgl <= 260,
+        submerged: cameraSubmerged,
+        aboveKarmanVacuum,
+        otherRtRanThisFrame: true,
+        sunShadowRanThisFrame: false,
+        mirrorRtRanThisFrame: false,
+      });
+    }
+
     const mirrorCadenceUnblocked =
+      !ranPlanarThisFrame &&
       !needsInitialShadow &&
       (!shadowNeedsUpdate ||
         this.frameGovernor.shadowRefreshEveryNFrames <= 1 ||
@@ -5544,12 +6518,13 @@ export class WorldRenderer {
       }
     }
 
-    // 12B. Layer-isolated cockpit shadow map pass via real renderer.render() into a 1×1 scratch target
-    // (keeps Three.js internal currentRenderState valid; overrideMaterial skips complex fragment shaders):
-    // - cockpitSunLight (1024²) renders strictly Layer-1 shadow-casting cockpit meshes (zero planet!)
-    // - sunLight (2048²) updates natively inside composer.render() (no extra full-scene scratch pass!)
+    // 12B. Layer-isolated shadow map pass via real renderer.render() into a 1×1 scratch target:
+    // - Cockpit mode: cockpitSunLight (1024²) renders strictly Layer-1 ±0.92m cockpit meshes.
+    // - Exterior mode: cockpitSunLight (1024²) retargets to Layer-0 ±18m texel-snapped Near Cascade (3.5 cm texels).
+    // - sunLight (2048²) updates natively inside composer.render() (or renderer.render() on PERF).
     const needsSunShadow =
       !aboveKarmanVacuum &&
+      !ranPlanarThisFrame &&
       (this.sunLight.shadow.map === null || (shadowNeedsUpdate && !ranMirrorThisFrame));
     if (!aboveKarmanVacuum && shadowNeedsUpdate && !needsSunShadow) {
       this.shadowForceRefresh = true;
@@ -5599,17 +6574,46 @@ export class WorldRenderer {
       }
     }
     const wantCockpitShadow = shadowNeedsUpdate || this.cockpitShadowForceRefresh;
+    const allowCockpitOrNear = this.cockpitVisible || isNearCascade;
     const needsCockpitShadow =
-      this.cockpitVisible &&
+      allowCockpitOrNear &&
+      !ranPlanarThisFrame &&
       this.cockpitSunLight !== null &&
       (this.cockpitSunLight.shadow.map === null || (wantCockpitShadow && !ranMirrorThisFrame));
-    if (this.cockpitVisible && this.cockpitSunLight !== null && wantCockpitShadow && !needsCockpitShadow) {
+    if (allowCockpitOrNear && this.cockpitSunLight !== null && wantCockpitShadow && !needsCockpitShadow) {
       this.cockpitShadowForceRefresh = true;
     } else if (needsCockpitShadow) {
       this.cockpitShadowForceRefresh = false;
     }
     const prevCockpitLight = this.cockpitSunLight;
     if (needsCockpitShadow && prevCockpitLight !== null) {
+      if (isNearCascade) {
+        const cascadeTarget = this.extFocusExplicit
+          ? this.extFocusExplicitPos
+          : this.scratchFocusPos;
+        const lightUpRef = Math.abs(this.sunDir.y) > 0.98 ? this.xAxis : this.worldUp;
+        this.scratchLightRight.crossVectors(lightUpRef, this.sunDir).normalize();
+        this.scratchLightUp.crossVectors(this.sunDir, this.scratchLightRight).normalize();
+        const nearTexelSize = 36 / 1024;
+        const nearSnapU =
+          Math.round(cascadeTarget.dot(this.scratchLightRight) / nearTexelSize) * nearTexelSize;
+        const nearSnapV =
+          Math.round(cascadeTarget.dot(this.scratchLightUp) / nearTexelSize) * nearTexelSize;
+        const nearAlongSun = cascadeTarget.dot(this.sunDir);
+        if (prevCockpitLight.target) {
+          prevCockpitLight.target.position
+            .set(0, 0, 0)
+            .addScaledVector(this.scratchLightRight, nearSnapU)
+            .addScaledVector(this.scratchLightUp, nearSnapV)
+            .addScaledVector(this.sunDir, nearAlongSun);
+          prevCockpitLight.position
+            .copy(prevCockpitLight.target.position)
+            .addScaledVector(this.sunDir, 52);
+          prevCockpitLight.target.updateMatrixWorld();
+        }
+        prevCockpitLight.updateMatrixWorld();
+        prevCockpitLight.shadow.updateMatrices(prevCockpitLight);
+      }
       const prevTarget = this.renderer.getRenderTarget();
       const prevOverride = this.scene.overrideMaterial;
       const prevSunCast = this.sunLight.castShadow;
@@ -5625,7 +6629,7 @@ export class WorldRenderer {
         prevCockpitLight.castShadow = true;
         prevCockpitLight.shadow.needsUpdate = true;
         this.cockpitShadowLayerCam.copy(this.camera, false);
-        this.cockpitShadowLayerCam.layers.set(1);
+        this.cockpitShadowLayerCam.layers.set(isNearCascade ? 0 : 1);
         this.renderer.shadowMap.needsUpdate = true;
         this.renderer.render(this.scene, this.cockpitShadowLayerCam);
       } finally {
@@ -5634,9 +6638,29 @@ export class WorldRenderer {
         this.renderer.autoClear = prevAutoClear;
         this.scene.overrideMaterial = prevOverride;
         this.sunLight.castShadow = prevSunCast;
-        prevCockpitLight.castShadow = prevCockpitCast;
+        prevCockpitLight.castShadow = isNearCascade ? true : prevCockpitCast;
         prevCockpitLight.shadow.needsUpdate = false;
       }
+    }
+
+    if (ranPlanarThisFrame) {
+      this.lastRtSlot = 'planarReflRT';
+    } else if (ranMirrorThisFrame) {
+      this.lastRtSlot = 'mirrorRT';
+    } else if (needsSunShadow || needsCockpitShadow) {
+      this.lastRtSlot = 'sunShadow';
+    }
+
+    if (this.waterHandle?.setPlanarReflection && this.planarReflection) {
+      const prTex = this.planarReflection.getTexture();
+      const prEnabled =
+        planarEligible && this.planarReflection.hasValidReflection() && prTex !== null;
+      this.waterHandle.setPlanarReflection(
+        prTex,
+        this.planarReflection.reflectionTextureMatrix,
+        prEnabled,
+        this.planarReflection.uniforms.uWaterClipY.value
+      );
     }
 
     this.sunLight.shadow.needsUpdate = needsSunShadow;
@@ -5646,7 +6670,12 @@ export class WorldRenderer {
     this.renderer.shadowMap.needsUpdate = needsSunShadow;
 
     if (this.worldGroup.visible) this.selectClouds?.(this.camera);
-    this.composer.render();
+    if (activeTier === 'PERF') {
+      // Complete EffectComposer bypass on PERF tier (zero bloom / post-FX overhead)
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render();
+    }
 
     if (needsSunShadow) {
       const updatedShadowTex = this.sunLight.shadow.map?.texture ?? null;
@@ -5661,7 +6690,7 @@ export class WorldRenderer {
     }
 
     // 13. Dedicated Real-Depth 3D Pilot Helmet & Optical Visor Pass (depthTest/depthWrite: true, zero bloom washout, never in mirrorRT!)
-    if (this.cockpitVisible) {
+    if (this.cockpitVisible || this.visorVisible) {
       this.helmetVisor?.renderPass(this.renderer, this.camera);
     }
 
@@ -5907,6 +6936,28 @@ export class WorldRenderer {
     this.lastPreparedTargetWorld = null;
     this.lastPreparedTargetPreset = null;
     this.disposeEncounterResources();
+    if (this.livingEcosystems) {
+      this.livingEcosystems.dispose();
+      this.livingEcosystems = null;
+    }
+    if (this.secretSitesVisual) {
+      this.secretSitesVisual.dispose();
+      this.secretSitesVisual = null;
+    }
+    if (this.fallbackFootprintDecals) {
+      this.fallbackFootprintDecals.dispose();
+      this.fallbackFootprintDecals = null;
+    }
+    if (this.onFootPilot) {
+      this.onFootPilot.group.removeFromParent();
+      this.onFootPilot.dispose();
+      this.onFootPilot = null;
+    }
+    if (this.reentryPlasma) {
+      this.reentryPlasma.root.removeFromParent();
+      this.reentryPlasma.dispose();
+    }
+    this.speederScene = null;
     this.outerTerrainMeshes = [];
     for (const vis of this.discVisuals.values()) {
       vis.trailGeo.dispose();
@@ -6065,6 +7116,7 @@ export class WorldRenderer {
 
     this.sunLight?.dispose?.();
     this.skyPhenomena.dispose();
+    this.planarReflection?.dispose();
     this.mirrorRT.dispose();
     this.shadowScratchRT.dispose();
     this.shadowDummyMat.dispose();
