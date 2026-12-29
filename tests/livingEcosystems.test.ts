@@ -118,22 +118,30 @@ describe('livingEcosystems', () => {
     expect(ECO_MARINE_FRAG).not.toContain('lagoonRim');
     expect(ECO_MARINE_FRAG).not.toContain('edgeRim');
     expect(ECO_MARINE_FRAG).toContain('innerCaustic * sunPen * 0.08');
-    expect(ECO_MARINE_VERT).toContain('aSwellScale > 0.005 ? 1.10 : 0.24');
+    expect(ECO_MARINE_FRAG).toContain('tailW = 0.022');
+    expect(ECO_MARINE_FRAG).toContain('float lobeT = clamp((f - 0.38) / 0.20');
+    expect(ECO_MARINE_VERT).toContain('aSwellScale > 0.005 ? 0.32 : 0.24');
 
     const { terrain, climate } = makeWorldFixtures('saturnia_spires');
     const eco = createLivingEcosystems({ biome: 'saturnia_spires', terrain, climate });
     try {
       expect(eco.counts.marine).toBe(18);
       const geo = eco.marineMesh!.geometry;
+      // 4x6 marine quad => 5 * 7 = 35 vertices
+      expect(geo.getAttribute('position').count).toBe(35);
       const aSwim = geo.getAttribute('aSwim') as THREE.BufferAttribute;
       const aKin = geo.getAttribute('aSwimKin') as THREE.BufferAttribute;
       const aSwell = geo.getAttribute('aSwellScale') as THREE.BufferAttribute;
 
-      // Verify all 5 heroPod lagoon lanes have depth >= 6m and unobstructed sightlines from Pelagia cockpit
+      // Verify all 5 heroPod lagoon lanes sit in the sunlit open lagoon with depth >= 6m and unobstructed sightlines from Pelagia cockpit
       const cam = { x: 96.5, y: 87.5, z: -45.8 };
       for (let i = 0; i < 5; i++) {
         const cx = aSwim.getX(i);
         const cz = aSwim.getZ(i);
+        expect(cx, `heroPod[${i}] x in sunlit lagoon`).toBeGreaterThanOrEqual(95);
+        expect(cx, `heroPod[${i}] x in sunlit lagoon`).toBeLessThanOrEqual(175);
+        expect(cz, `heroPod[${i}] z downrange`).toBeGreaterThanOrEqual(-345);
+        expect(cz, `heroPod[${i}] z downrange`).toBeLessThanOrEqual(-260);
         const wY = terrain.waterHeightAt(cx, cz);
         const depth = wY - terrain.heightAt(cx, cz);
         expect(depth, `heroPod[${i}] depth`).toBeGreaterThanOrEqual(6);
@@ -183,7 +191,7 @@ describe('livingEcosystems', () => {
         const rz = rx * 0.78;
         const sc = aKin.getZ(i);
         const sw = aSwell.getX(i);
-        const clearance = sw > 0.005 ? 1.1 : 0.24;
+        const clearance = sw > 0.005 ? 0.32 : 0.24;
         let clipped = false;
         for (let t = 0; t <= 40 && !clipped; t += 5) {
           for (let sIdx = 0; sIdx < 16 && !clipped; sIdx++) {

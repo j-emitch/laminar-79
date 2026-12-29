@@ -494,13 +494,19 @@ describe('secretSitesVisual', () => {
     const chime = aurelia.sites.find((s) => s.id === 'aurelia_glacier_chime')!;
     const aStatic = aurelia.group.children.find((c) => c.name.endsWith('_static'))!;
     aurelia.group.updateMatrixWorld(true);
-    let maxAboveGroundX = -Infinity;
+    let maxSolidX = -Infinity;
     let plinthSpanMinX = Infinity;
     let plinthSpanMaxX = -Infinity;
     let plinthSpanMinZ = Infinity;
     let plinthSpanMaxZ = -Infinity;
     let plinthSpanMinY = Infinity;
     let plinthSpanMaxY = -Infinity;
+    let midStepMinX = Infinity;
+    let midStepMaxX = -Infinity;
+    let midStepMinZ = Infinity;
+    let midStepMaxZ = -Infinity;
+    let footingMinYs = [Infinity, Infinity];
+    let footingMaxCantilever = 0;
     let bridgingTriCount = 0;
     const shardCenters: Array<[number, number]> = [
       [chime.pos.x - 1.8 - 1.3, chime.pos.z - 8.8],
@@ -528,8 +534,8 @@ describe('secretSitesVisual', () => {
       const idx = mesh.geometry.getIndex();
       for (let i = 0; i < pos.count; i++) {
         tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld);
-        if (Math.hypot(tmp.x - chime.pos.x, tmp.z - chime.pos.z) <= 30 && tmp.y >= chime.pos.y) {
-          if (tmp.x > maxAboveGroundX) maxAboveGroundX = tmp.x;
+        if (Math.hypot(tmp.x - chime.pos.x, tmp.z - chime.pos.z) <= 30 && tmp.y >= chime.pos.y - 0.80) {
+          if (tmp.x > maxSolidX) maxSolidX = tmp.x;
         }
         // Track deepest vertex near each corner quartz shard footprint
         if (isCrystal) {
@@ -542,6 +548,7 @@ describe('secretSitesVisual', () => {
         }
       }
       // Verify continuous stone plinth triangles spanning straight across the old [y-0.80, y] air gap
+      // and capture the middle step dais footprint for zero-cantilever pylon footing verification
       const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
       if (isStone) {
         for (let t = 0; t < triCount; t++) {
@@ -565,18 +572,56 @@ describe('secretSitesVisual', () => {
             plinthSpanMinY = Math.min(plinthSpanMinY, triMinY);
             plinthSpanMaxY = Math.max(plinthSpanMaxY, triMaxY);
           }
+          if (triMinY >= chime.pos.y + 1.90 && triMaxY <= chime.pos.y + 2.95) {
+            const maxAbsDz = Math.max(Math.abs(vA.z - chime.pos.z), Math.abs(vB.z - chime.pos.z), Math.abs(vC.z - chime.pos.z));
+            if (maxAbsDz >= 9.20 && maxAbsDz <= 9.45) {
+              midStepMinX = Math.min(midStepMinX, vA.x, vB.x, vC.x);
+              midStepMaxX = Math.max(midStepMaxX, vA.x, vB.x, vC.x);
+              midStepMinZ = Math.min(midStepMinZ, vA.z, vB.z, vC.z);
+              midStepMaxZ = Math.max(midStepMaxZ, vA.z, vB.z, vC.z);
+            }
+          }
+        }
+      }
+    });
+    // Check both pylon footings sit squarely inside middle step dais with bottom <= y + 1.72m (zero cantilever)
+    aStatic.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!(typeof mat.roughness === 'number' && mat.roughness > 0.7)) return;
+      const pos = mesh.geometry.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        tmp.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld);
+        const dz = tmp.z - chime.pos.z;
+        if (Math.abs(dz) >= 4.5 && tmp.y >= chime.pos.y + 1.55 && tmp.y <= chime.pos.y + 7.25) {
+          // Footing vertices are strictly narrower in Z than the dais/step core (|dz| <= 9.30)
+          if (Math.abs(dz) <= 9.28) {
+            const sideIdx = dz < 0 ? 0 : 1;
+            if (tmp.y < footingMinYs[sideIdx]) footingMinYs[sideIdx] = tmp.y;
+          }
+          if (tmp.y >= chime.pos.y + 2.95) {
+            const overZ = Math.max(midStepMinZ - tmp.z, tmp.z - midStepMaxZ, 0);
+            const overX = Math.max(midStepMinX - tmp.x, tmp.x - midStepMaxX, 0);
+            footingMaxCantilever = Math.max(footingMaxCantilever, overZ, overX);
+          }
         }
       }
     });
     expect(stoneMeshFound).toBe(true);
     expect(crystalMeshFound).toBe(true);
-    expect(-737 - maxAboveGroundX).toBeGreaterThanOrEqual(2.25);
+    expect(maxSolidX, 'all solid plinth + abovePlinth vertices <= -739.42').toBeLessThanOrEqual(-739.42);
+    expect(-737 - maxSolidX, 'clears sec_cal_chime_ledge >= 2.25m').toBeGreaterThanOrEqual(2.25);
     expect(bridgingTriCount, 'continuous plinth triangles crossing crown-pad gap').toBeGreaterThan(0);
     expect(plinthSpanMaxY, 'plinth top overlaps dais >= site.pos.y').toBeGreaterThanOrEqual(chime.pos.y);
     expect(plinthSpanMinY, 'plinth reaches skirtBottomY').toBeLessThanOrEqual(chime.skirtBottomY + 0.25);
     expect(plinthSpanMaxX - plinthSpanMinX, 'plinth covers dais widthX').toBeGreaterThanOrEqual(4.74);
-    expect(plinthSpanMaxZ - plinthSpanMinZ, 'plinth covers dais lengthZ').toBeGreaterThanOrEqual(17.40);
+    expect(plinthSpanMaxZ - plinthSpanMinZ, 'plinth covers extended dais lengthZ').toBeGreaterThanOrEqual(20.30);
     expect(-737 - plinthSpanMaxX, 'plinth clears sec_cal_chime_ledge >= 2.25m').toBeGreaterThanOrEqual(2.25);
+    expect(midStepMaxZ - midStepMinZ, 'middle step covers extended 18.6m Z span').toBeGreaterThanOrEqual(18.55);
+    expect(footingMinYs[0], 'north pylon footing seated <= y + 1.72').toBeLessThanOrEqual(chime.pos.y + 1.72);
+    expect(footingMinYs[1], 'south pylon footing seated <= y + 1.72').toBeLessThanOrEqual(chime.pos.y + 1.72);
+    expect(footingMaxCantilever, 'pylon footing zero cantilever outside dais').toBeLessThanOrEqual(0.0);
     for (let s = 0; s < shardMinYs.length; s++) {
       expect(shardMinYs[s], `chime corner shard ${s} embedded <= pos.y - 1.30`).toBeLessThanOrEqual(chime.pos.y - 1.30);
     }

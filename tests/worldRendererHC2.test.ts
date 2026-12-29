@@ -108,12 +108,14 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
 
   const frameGovernor = {
     qualityTier: initialTier,
+    isPinned: false,
     shadowRefreshEveryNFrames: initialTier === 'ULTRA' ? 1 : initialTier === 'HIGH' ? 2 : initialTier === 'BALANCED' ? 3 : 4,
     bloomEnabled: initialTier !== 'PERF',
     targetPixelRatio: 1,
     recordFrame: () => false,
-    setQualityTier: vi.fn((tier: QualityTier) => {
+    setQualityTier: vi.fn((tier: QualityTier, pinned?: boolean) => {
       frameGovernor.qualityTier = tier;
+      frameGovernor.isPinned = pinned === true;
       frameGovernor.shadowRefreshEveryNFrames =
         tier === 'ULTRA' ? 1 : tier === 'HIGH' ? 2 : tier === 'BALANCED' ? 3 : 4;
       frameGovernor.bloomEnabled = tier !== 'PERF';
@@ -2748,5 +2750,326 @@ describe('WorldRenderer HC2 Integration', () => {
     (WorldRenderer.prototype as unknown as { releaseComposer: () => void }).releaseComposer.call(rig.raw);
     expect(rebuiltComposerDisposeSpy).toHaveBeenCalledTimes(1);
     expect(rebuiltBloomDisposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Wave 10B D10: releases composer immediately on pinned PERF while keeping 120-frame hysteresis for unpinned drops', () => {
+    const rig = makeHC2RendererRig('HIGH');
+    const realGov = new FrameGovernor({ nativePixelRatio: 1, initialTier: 'HIGH' });
+    rig.raw.frameGovernor = realGov;
+    Object.assign((rig.raw.renderer as { info: Record<string, unknown> }).info, {
+      render: { calls: 0, triangles: 0 },
+      memory: { geometries: 0, textures: 0 },
+    });
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    signals.playerAgl = 60;
+
+    const makeComposerMocks = () => {
+      const highPassDispose = vi.fn();
+      const bloomPass = {
+        strength: 0.24,
+        enabled: true,
+        setSize: vi.fn(),
+        dispose: vi.fn(),
+        materialHighPassFilter: { dispose: highPassDispose },
+      };
+      const outputPass = { dispose: vi.fn() };
+      const composerDispose = vi.fn();
+      const composer = {
+        render: rig.composerRender,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        reset: vi.fn(),
+        passes: [bloomPass, outputPass],
+        dispose: composerDispose,
+      };
+      return { bloomPass, highPassDispose, outputPass, composer, composerDispose };
+    };
+
+    // Unpinned PERF still honors 120-frame dwell hysteresis
+    const first = makeComposerMocks();
+    rig.raw.bloomPass = first.bloomPass;
+    rig.raw.composer = first.composer;
+    rig.wr.setQualityTier('PERF', false);
+    expect(realGov.isPinned).toBe(false);
+    expect(first.composerDispose).not.toHaveBeenCalled();
+    expect(rig.raw.composer).not.toBeNull();
+    for (let i = 0; i < 119; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    }
+    expect(first.composerDispose).not.toHaveBeenCalled();
+    expect(rig.raw.perfDwellFrames).toBe(119);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(first.composerDispose).toHaveBeenCalledTimes(1);
+    expect(first.bloomPass.dispose).toHaveBeenCalledTimes(1);
+    expect(first.highPassDispose).toHaveBeenCalledTimes(1);
+    expect(first.outputPass.dispose).toHaveBeenCalledTimes(1);
+    expect(rig.raw.composer).toBeNull();
+    expect(rig.raw.bloomPass).toBeNull();
+
+    // Pinned PERF releases composer IMMEDIATELY inside setQualityTier (0 frames rendered)
+    const second = makeComposerMocks();
+    rig.raw.bloomPass = second.bloomPass;
+    rig.raw.composer = second.composer;
+    rig.raw.activeComposerSamples = 4;
+    rig.raw.perfDwellFrames = 7;
+    rig.wr.setQualityTier('PERF', true);
+    expect(realGov.isPinned).toBe(true);
+    expect(second.composerDispose).toHaveBeenCalledTimes(1);
+    expect(second.bloomPass.dispose).toHaveBeenCalledTimes(1);
+    expect(second.highPassDispose).toHaveBeenCalledTimes(1);
+    expect(second.outputPass.dispose).toHaveBeenCalledTimes(1);
+    expect(rig.raw.composer).toBeNull();
+    expect(rig.raw.bloomPass).toBeNull();
+    expect(rig.raw.activeComposerSamples).toBe(0);
+    expect(rig.raw.perfDwellFrames).toBe(0);
+
+    // Direct pinned-PERF state before render() also releases immediately without incrementing dwell
+    const third = makeComposerMocks();
+    rig.raw.bloomPass = third.bloomPass;
+    rig.raw.composer = third.composer;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(third.composerDispose).toHaveBeenCalledTimes(1);
+    expect(rig.raw.composer).toBeNull();
+    expect(rig.raw.perfDwellFrames).toBe(0);
+  });
+
+  it('Wave 10B D10: prewarmSubtree guards headless mocks, restores state on success/throw, and prewarms speeder/pilot/mounts once', () => {
+    const prewarmFn = (WorldRenderer.prototype as unknown as {
+      prewarmSubtree: (root: THREE.Object3D | null | undefined) => boolean;
+    }).prewarmSubtree;
+
+    // Headless mocks lacking render / setRenderTarget / getRenderTarget / shadowMap / shadowScratchRT return false safely
+    const bareGroup = new THREE.Group();
+    const bareMock = Object.create(WorldRenderer.prototype) as Record<string, unknown>;
+    expect(prewarmFn.call(bareMock, null)).toBe(false);
+    expect(prewarmFn.call(bareMock, bareGroup)).toBe(false);
+    expect(() =>
+      rigSafeAttach(() =>
+        WorldRenderer.prototype.setParkedCraftMount.call(bareMock, {
+          group: bareGroup,
+          setWeathering: vi.fn(),
+        })
+      )
+    ).not.toThrow();
+    expect(() =>
+      rigSafeAttach(() =>
+        WorldRenderer.prototype.attachSpeederScene.call(bareMock, {
+          root: bareGroup,
+          setPureFlow: vi.fn(),
+          setMicroDetailVisible: vi.fn(),
+        } as unknown as SpeederScene)
+      )
+    ).not.toThrow();
+
+    function rigSafeAttach(fn: () => void): void {
+      fn();
+    }
+
+    const rig = makeHC2RendererRig('ULTRA');
+    const rendererMock = rig.raw.renderer as {
+      autoClear: boolean;
+      shadowMap: { needsUpdate: boolean };
+      getRenderTarget: () => unknown;
+      setRenderTarget: (rt: unknown) => void;
+      render: { mockImplementation: (fn: () => void) => void; mockClear: () => void };
+    };
+    rendererMock.autoClear = true;
+    rendererMock.shadowMap.needsUpdate = true;
+    const prevRt = { tag: 'prevRT' };
+    rendererMock.setRenderTarget(prevRt);
+    const cam = rig.raw.cockpitShadowLayerCam as THREE.PerspectiveCamera;
+    cam.layers.set(2);
+    const prevCamMask = cam.layers.mask;
+
+    // Attached subtree under a hidden ancestor: enables hidden ancestor WITHOUT layer 31, enables subtree with layer 31
+    const hiddenAncestor = new THREE.Group();
+    hiddenAncestor.visible = false;
+    const sibling = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    sibling.layers.set(0);
+    const root = new THREE.Group();
+    root.visible = false;
+    const childMesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    childMesh.visible = false;
+    childMesh.frustumCulled = true;
+    childMesh.layers.set(0);
+    root.add(childMesh);
+    hiddenAncestor.add(sibling, root);
+    rig.scene.add(hiddenAncestor);
+
+    const scratchNodes: unknown[] = [];
+    rig.raw.prewarmSavedNodesScratch = scratchNodes;
+
+    let snap: Record<string, unknown> | null = null;
+    rendererMock.render.mockImplementation(() => {
+      snap = {
+        rt: rendererMock.getRenderTarget(),
+        autoClear: rendererMock.autoClear,
+        shadowNeedsUpdate: rendererMock.shadowMap.needsUpdate,
+        camMask: cam.layers.mask,
+        ancestorVis: hiddenAncestor.visible,
+        ancestorHas31: (hiddenAncestor.layers.mask & (1 << 31)) !== 0,
+        siblingHas31: (sibling.layers.mask & (1 << 31)) !== 0,
+        rootVis: root.visible,
+        childVis: childMesh.visible,
+        childCulled: childMesh.frustumCulled,
+        childHas31: (childMesh.layers.mask & (1 << 31)) !== 0,
+      };
+    });
+
+    expect(prewarmFn.call(rig.raw, root)).toBe(true);
+    expect(snap).toEqual({
+      rt: rig.raw.shadowScratchRT,
+      autoClear: false,
+      shadowNeedsUpdate: false,
+      camMask: (1 << 31) >>> 0,
+      ancestorVis: true,
+      ancestorHas31: false,
+      siblingHas31: false,
+      rootVis: true,
+      childVis: true,
+      childCulled: false,
+      childHas31: true,
+    });
+    expect(rendererMock.getRenderTarget()).toBe(prevRt);
+    expect(rendererMock.autoClear).toBe(true);
+    expect(rendererMock.shadowMap.needsUpdate).toBe(true);
+    expect(cam.layers.mask).toBe(prevCamMask);
+    expect(hiddenAncestor.visible).toBe(false);
+    expect(root.visible).toBe(false);
+    expect(childMesh.visible).toBe(false);
+    expect(childMesh.frustumCulled).toBe(true);
+    expect(childMesh.layers.mask).toBe(1);
+    expect(scratchNodes.length).toBe(0);
+
+    // Detached root (parent === null) is temporarily added to scene, then cleanly removed even when render() throws
+    const detachedRoot = new THREE.Group();
+    detachedRoot.visible = false;
+    const detachedChild = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    detachedChild.visible = false;
+    detachedChild.frustumCulled = true;
+    detachedChild.layers.set(0);
+    detachedRoot.add(detachedChild);
+    rendererMock.render.mockImplementation(() => {
+      expect(detachedRoot.parent).toBe(rig.scene);
+      expect(detachedChild.visible).toBe(true);
+      expect(detachedChild.frustumCulled).toBe(false);
+      throw new Error('simulated WebGL fault');
+    });
+    expect(() => prewarmFn.call(rig.raw, detachedRoot)).toThrow('simulated WebGL fault');
+    expect(detachedRoot.parent).toBeNull();
+    expect(detachedRoot.visible).toBe(false);
+    expect(detachedChild.visible).toBe(false);
+    expect(detachedChild.frustumCulled).toBe(true);
+    expect(detachedChild.layers.mask).toBe(1);
+    expect(rendererMock.getRenderTarget()).toBe(prevRt);
+    expect(rendererMock.autoClear).toBe(true);
+    expect(rendererMock.shadowMap.needsUpdate).toBe(true);
+    expect(cam.layers.mask).toBe(prevCamMask);
+    expect(scratchNodes.length).toBe(0);
+
+    // Root attached to an unrelated external parent returns false without touching renderer state
+    const externalParent = new THREE.Group();
+    const foreignChild = new THREE.Group();
+    externalParent.add(foreignChild);
+    rendererMock.render.mockClear();
+    expect(prewarmFn.call(rig.raw, foreignChild)).toBe(false);
+    expect(rendererMock.render).not.toHaveBeenCalled();
+
+    // attachSpeederScene prewarms speederScene.root (including hidden hoverboard/windsurf/pilot/footprintDecals)
+    rendererMock.render.mockImplementation(() => {
+      if (rendererMock.getRenderTarget() === rig.raw.shadowScratchRT) {
+        rig.passLog.push('shadowScratchRT');
+      }
+    });
+    const speederRoot = new THREE.Group();
+    const hiddenHover = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    hiddenHover.visible = false;
+    speederRoot.add(hiddenHover);
+    (rig.raw.externalMountRoot as THREE.Group).add(speederRoot);
+    rig.scene.add(rig.raw.externalMountRoot as THREE.Group);
+    rig.passLog.length = 0;
+    rig.wr.attachSpeederScene({
+      root: speederRoot,
+      setPureFlow: vi.fn(),
+      setMicroDetailVisible: vi.fn(),
+    } as unknown as SpeederScene);
+    expect(rig.passLog).toEqual(['shadowScratchRT']);
+    expect(hiddenHover.visible).toBe(false);
+
+    // setParkedCraftMount prewarms each distinct mount.group strictly once (WeakSet); failed attempt does not poison cache
+    const mount1Group = new THREE.Group();
+    const mount1 = { group: mount1Group, setWeathering: vi.fn() };
+    const savedScratchRT = rig.raw.shadowScratchRT;
+    rig.raw.shadowScratchRT = null;
+    rig.passLog.length = 0;
+    rig.wr.setParkedCraftMount(mount1);
+    expect(rig.passLog).toEqual([]);
+
+    rig.raw.shadowScratchRT = savedScratchRT;
+    rig.wr.setParkedCraftMount(mount1);
+    rig.wr.setParkedCraftMount(mount1);
+    rig.wr.setParkedCraftMount(mount1);
+    expect(rig.passLog).toEqual(['shadowScratchRT']);
+
+    const mount2Group = new THREE.Group();
+    const mount2 = { group: mount2Group, setWeathering: vi.fn() };
+    rig.wr.setParkedCraftMount(mount2);
+    rig.wr.setParkedCraftMount(mount2);
+    expect(rig.passLog).toEqual(['shadowScratchRT', 'shadowScratchRT']);
+
+    // ensureOnFootPilot prewarms onFootPilot.group once on creation
+    rig.passLog.length = 0;
+    rig.wr.setFirstPersonPilot(true);
+    expect(rig.passLog).toEqual(['shadowScratchRT']);
+    rig.wr.setFirstPersonPilot(false);
+    rig.wr.setFirstPersonPilot(true);
+    expect(rig.passLog).toEqual(['shadowScratchRT']);
+  });
+
+  it('Wave 10B: syncs fallback onFootPilot pose mapping for all 4 tools (<3.5 m/s) and 5.5 m/s sprint threshold', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    signals.playerAgl = 1;
+    sim.deployOnFoot();
+
+    const updateSpy = vi.fn();
+    rig.raw.onFootPilot = {
+      group: new THREE.Group(),
+      setFirstPersonMode: vi.fn(),
+      setLocomotionContext: vi.fn(),
+      update: updateSpy,
+      dispose: vi.fn(),
+    };
+    type OnFootStateSnapshot = ReturnType<typeof sim.getOnFootState>;
+    const ofs = sim.getOnFootState() as {
+      -readonly [K in keyof OnFootStateSnapshot]: OnFootStateSnapshot[K];
+    } & { isCrouching?: boolean };
+    const samplePose = (tool: OnFootStateSnapshot['activeTool'], speedX: number) => {
+      ofs.swimming = false;
+      ofs.wading = false;
+      ofs.grounded = true;
+      ofs.wallRunSide = 0;
+      ofs.parkourVerb = 'none';
+      ofs.ledgeGrabActive = false;
+      ofs.quickTurnTimer = 0;
+      ofs.activeTool = tool;
+      ofs.vel.x = speedX;
+      ofs.vel.y = 0;
+      ofs.vel.z = 0;
+      ofs.isCrouching = false;
+      rig.raw.externalOnFootPilotUpdated = false;
+      updateSpy.mockClear();
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+      return updateSpy.mock.calls.at(-1)?.[0];
+    };
+
+    for (const tool of ['scanner', 'repair', 'grapple', 'rangefinder'] as const) {
+      expect(samplePose(tool, 2.0)).toBe('scanning');
+      expect(samplePose(tool, 4.0)).toBe('jogging');
+    }
+
+    expect(samplePose('none', 5.49)).toBe('jogging');
+    expect(samplePose('none', 5.5)).toBe('sprinting');
+    expect(samplePose('none', 6.2)).toBe('sprinting');
   });
 });

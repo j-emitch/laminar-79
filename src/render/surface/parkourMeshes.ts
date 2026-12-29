@@ -938,7 +938,11 @@ function applyParkourShaderPatch(
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>\n${PARKOUR_CUE_VERTEX_PARS}`)
-      .replace('#include <color_vertex>', `#include <color_vertex>\n${PARKOUR_CUE_VERTEX_BODY}`);
+      .replace('#include <color_vertex>', `#include <color_vertex>\n${PARKOUR_CUE_VERTEX_BODY}`)
+      .replace(
+        '#include <project_vertex>',
+        /* glsl */ `#include <project_vertex>\nif (abs(projectionMatrix[2][3]) > 0.5 && gl_Position.z < -0.05 && abs(gl_Position.w) < 0.004) { gl_Position.w = gl_Position.w >= 0.0 ? 0.004 : -0.004; }`,
+      );
 
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -1108,19 +1112,24 @@ class UnitGeometryBuilder {
     cueMask: number,
   ): void {
     const n = ring.length;
+    if (n < 3) return;
     const ny = upward ? 1 : -1;
-    const center: Vec3Tuple = [0, y, 0];
-    for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      const p1: Vec3Tuple = [ring[i][0], y, ring[i][1]];
-      const p2: Vec3Tuple = [ring[j][0], y, ring[j][1]];
+    // Fan from perimeter ring[0] instead of [0, y, 0] so spawned players at deck
+    // centers cannot place a giant cap vertex directly on the camera w = 0 plane.
+    const p0: Vec3Tuple = [ring[0][0], y, ring[0][1]];
+    const uv0: readonly [number, number] = [ring[0][0] + 0.5, ring[0][1] + 0.5];
+    for (let i = 1; i < n - 1; i++) {
+      const i1 = upward ? i + 1 : i;
+      const i2 = upward ? i : i + 1;
+      const p1: Vec3Tuple = [ring[i1][0], y, ring[i1][1]];
+      const p2: Vec3Tuple = [ring[i2][0], y, ring[i2][1]];
       this.tri(
-        center,
-        upward ? p2 : p1,
-        upward ? p1 : p2,
-        [0.5, 0.5],
-        [ring[j][0] + 0.5, ring[j][1] + 0.5],
-        [ring[i][0] + 0.5, ring[i][1] + 0.5],
+        p0,
+        p1,
+        p2,
+        uv0,
+        [ring[i1][0] + 0.5, ring[i1][1] + 0.5],
+        [ring[i2][0] + 0.5, ring[i2][1] + 0.5],
         cueMask,
         [0, ny, 0],
       );

@@ -297,4 +297,49 @@ describe('main.ts Hill Climb II integration contracts', () => {
     expect(routeKeyDownInto(out, 'BracketRight', expiredCtx).action).toBe('cycle_tool');
     expect(routeKeyDownInto(out, 'KeyX', expiredCtx).action).toBe('cancel_tool');
   });
+
+  it('enforces Wave 10B parking, kinetic transfer, wet-step, loadHistory, sprint, HUD, and zero-delete contracts', () => {
+    // [P1-6a] Forward parking blocked near narrow piers / vine anchors with off-corridor fallback
+    expect(mainSource).toMatch(/private isNearVineAnchor\(/);
+    expect(mainSource).toMatch(/const allowForwardCandidate = !narrowPier && !nearVineAnchor;/);
+    expect(mainSource).toMatch(/const offCorridorDist = 12\.5;/);
+
+    // [P2-19a] 0.40m apron wingtip buffer at all three parking sites & setCraftTier re-clamp
+    const bufferMatches = mainSource.match(/widthM \* 0\.5 - halfSpan - 0\.40/g) ?? [];
+    expect(bufferMatches.length).toBeGreaterThanOrEqual(4);
+    expect(mainSource).toMatch(/app\.reclampParkedCraftLateral\(pPos, yHint\);/);
+    // Concrete arithmetic sanity: 13m apron with sol_drifter halfSpan=5.1 => 1.0m lateral offset (parkX=201.0)
+    expect(Math.min(3.6, Math.max(0, 13 * 0.5 - 5.1 - 0.4))).toBeCloseTo(1.0, 6);
+
+    // [P1-13a] Unified >= 4.0 m/s kinetic transfer & haptic gating across all 12 pairs
+    const kineticMatches =
+      mainSource.match(/this\.pendingHotSwapSpeed >= 4\.0 \|\| this\.pendingHotSwapChainRank > 0/g) ??
+      [];
+    expect(kineticMatches.length).toBe(3);
+    expect(mainSource).not.toMatch(/this\.pendingHotSwapFromMode === 'on_foot' && this\.pendingHotSwapSpeed >= 4/);
+
+    // [P0-3b] loadHistory reset inside teleportAircraft and setReentryState
+    expect(mainSource).toMatch(/import \{ loadHistory, recordLoad \} from '\.\/cockpit\/loadHistory';/);
+    const resetCalls = mainSource.match(/app\.resetLoadHistoryForPlayer\(player\);/g) ?? [];
+    expect(resetCalls.length).toBe(2);
+
+    // [P1-15c] 6th wet boot step event & live wave height sampling for water_ring decals
+    expect(mainSource).toMatch(/wetBootPrintThisTick/);
+    expect(mainSource).toMatch(/Boolean\(onFootEvents\?\.wetBootPrintThisTick\)/);
+    expect(mainSource).toMatch(/const liveWaterY = sampleWaterSurface\(/);
+
+    // [P2-18a] Unified sprint threshold in mapOnFootToPilotPose
+    expect(mainSource).toMatch(/if \(horizSpeedMs >= 5\.5\) return 'sprinting';/);
+    expect(mainSource).not.toMatch(/if \(horizSpeedMs >= 7\.2\) return 'sprinting';/);
+
+    // [P2-19c] Zero-GC parkedCraftDistM passed to updateOnFootHud when < 25m
+    expect(mainSource).toMatch(/hudOut\.parkedCraftDistM =/);
+    expect(mainSource).toMatch(/parkedDistM < 25 \? parkedDistM : undefined/);
+
+    // [P2-20a/c] Zero delete on inputsScratch and quiet speeder [F3] camera toggle
+    expect(mainSource).not.toMatch(/delete\s+(?:this\.)?inputs/);
+    expect(mainSource).toMatch(/this\.setInputScratch\(/);
+    expect(mainSource).toMatch(/this\.clearInputsScratch\(\);/);
+    expect(mainSource).not.toMatch(/SPEEDER CAM \/\//);
+  });
 });

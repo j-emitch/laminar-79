@@ -1436,6 +1436,96 @@ describe('JourneymanAudioEngine (D9)', () => {
       }
     }
   });
+
+  it('20. Smooths scanner pan/osc via setTargetAtTime(0.025) and avoids dual-bus underwater double-muffle', () => {
+    const dualMock = createMockAudioContext();
+    const taus = new Map<MockAudioParam, number[]>();
+    const wrapTau = (param?: MockAudioParam) => {
+      if (!param) return;
+      const orig = param.setTargetAtTime.bind(param);
+      const list: number[] = [];
+      taus.set(param, list);
+      param.setTargetAtTime = (value: number, time: number, tau: number) => {
+        list.push(tau);
+        orig(value, time, tau);
+      };
+    };
+
+    const dryDest = dualMock.ctx.createGain() as unknown as MockAudioNode;
+    const hsDest = dualMock.ctx.createGain() as unknown as MockAudioNode;
+    dryDest.connect(dualMock.ctx.destination as unknown as MockAudioNode);
+    hsDest.connect(dualMock.ctx.destination as unknown as MockAudioNode);
+
+    const engine = new JourneymanAudioEngine(null);
+    engine.attachContext(dualMock.ctx, dryDest as unknown as AudioNode, hsDest as unknown as AudioNode);
+
+    const biquads = dualMock.nodes.filter((n) => n.kind === 'biquad');
+    const oscs = dualMock.nodes.filter((n) => n.kind === 'oscillator');
+    const scannerPanner = dualMock.nodes.find((n) => n.kind === 'panner')!;
+    // Osc order in initGraph: [0]=maxQ, [1]=vac1, [2]=vac2, [3]=scannerOsc, [4]=scannerHarmonicOsc
+    const scannerOsc = oscs[3];
+    const scannerHarmonicOsc = oscs[4];
+    const waterMuffleFilter = biquads[8];
+    const bubbleFilter = biquads[9];
+
+    expect(scannerPanner).toBeDefined();
+    expect(scannerOsc).toBeDefined();
+    expect(scannerHarmonicOsc).toBeDefined();
+    expect(waterMuffleFilter).toBeDefined();
+    expect(bubbleFilter).toBeDefined();
+
+    wrapTau(scannerPanner.pan);
+    wrapTau(scannerOsc.frequency);
+    wrapTau(scannerHarmonicOsc.frequency);
+
+    // Rapid yaw pan updates must use setTargetAtTime(..., 0.025) with zero hard setValueAtTime snaps.
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.85, bearingCone: 'LEFT', resonanceFreqHz: 528 },
+        headYawRad: 0,
+      },
+      1 / 60
+    );
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.85, bearingCone: 'AHEAD', resonanceFreqHz: 528 },
+        headYawRad: Math.PI / 2,
+      },
+      1 / 60
+    );
+
+    for (const [label, param] of [
+      ['scannerPanner.pan', scannerPanner.pan!],
+      ['scannerOsc.frequency', scannerOsc.frequency!],
+      ['scannerHarmonicOsc.frequency', scannerHarmonicOsc.frequency!],
+    ] as const) {
+      expect(param.calls.some((c) => c.op === 'set'), `${label} no setValueAtTime`).toBe(false);
+      expect(param.calls.filter((c) => c.op === 'target').length, `${label} target calls`).toBe(2);
+      expect(taus.get(param), `${label} tau`).toEqual([0.025, 0.025]);
+    }
+
+    // In dual-bus mode, waterMuffleFilter stays wide open at MAX_AUDIO_FREQ_HZ (avoiding double-muffle)
+    // and bubbles route to headsetDryBus -> hsDest so 360-500 Hz bubbles bypass glocMuffleFilter.
+    expect(dualMock.canReach(bubbleFilter, hsDest)).toBe(true);
+    expect(dualMock.canReach(bubbleFilter, dryDest)).toBe(false);
+    expect(dualMock.canReach(bubbleFilter, waterMuffleFilter)).toBe(false);
+
+    engine.update({ underwaterDepthM: 4.5, speedMs: 3.0 }, 1 / 60);
+    expect(engine.getTelemetry().underwaterActive).toBe(true);
+    expect(engine.getTelemetry().underwaterMuffleFreqHz).toBeCloseTo(280, 0);
+    expect(engine.getTelemetry().underwaterBubbleGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+    expect(waterMuffleFilter.frequency?.value).toBe(MAX_AUDIO_FREQ_HZ);
+    for (const call of waterMuffleFilter.frequency!.calls) {
+      expect(call.value).toBe(MAX_AUDIO_FREQ_HZ);
+    }
+
+    // Surfacing still keeps waterMuffleFilter wide open and silences bubbles.
+    engine.update({ underwaterDepthM: 0, speedMs: 1.0 }, 1 / 60);
+    expect(waterMuffleFilter.frequency?.value).toBe(MAX_AUDIO_FREQ_HZ);
+    expect(engine.getTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
+
+    engine.dispose();
+  });
 });
 
 describe('FrameGovernor.setQualityTier (D10)', () => {

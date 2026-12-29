@@ -364,7 +364,7 @@ const VELVET_SHEAR_PIECES: readonly ParkourPieceDef[] = [
     width: 8.5,
     depth: 10,
     height: 1.0,
-    elevationOffset: 2.65,
+    elevationOffset: 2.45,
     cueColorHex: '#64dfdf',
     label: 'Waterfall Cat-Leap Ledge II',
   },

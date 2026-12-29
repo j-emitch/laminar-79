@@ -164,6 +164,7 @@ import type {
 } from '../sim/vehicleMode';
 
 export interface CraftWeatheringTarget {
+  readonly group?: THREE.Object3D;
   setWeathering?(
     scorch: number,
     frost: number,
@@ -558,6 +559,13 @@ export class WorldRenderer {
   private craftWeatheringInputScratch: CraftWeatheringInput | null = null;
   private craftWeatheringUniforms: CraftWeatheringUniforms | null = null;
   private activeParkedCraftMount: CraftWeatheringTarget | null = null;
+  private prewarmedMounts = new WeakSet<THREE.Object3D>();
+  private readonly prewarmSavedNodesScratch: Array<{
+    obj: THREE.Object3D;
+    visible: boolean;
+    frustumCulled: boolean;
+    mask: number;
+  }> = [];
   private underwaterHiddenActive = false;
   private prevDrySkyDomeVis = true;
   private prevDryHorizonPlanetVis = true;
@@ -1500,10 +1508,112 @@ export class WorldRenderer {
     this.buildHorizonPlanet(undefined);
   }
 
+  private prewarmSubtree(root: THREE.Object3D | null | undefined): boolean {
+    if (
+      !root ||
+      !this.scene ||
+      !this.camera ||
+      !this.cockpitShadowLayerCam ||
+      typeof this.renderer?.render !== 'function' ||
+      typeof this.renderer?.setRenderTarget !== 'function' ||
+      typeof this.renderer?.getRenderTarget !== 'function' ||
+      !this.renderer.shadowMap ||
+      !this.shadowScratchRT
+    ) {
+      return false;
+    }
+
+    let inScene = root === this.scene;
+    let ancestor: THREE.Object3D | null = root.parent;
+    while (ancestor) {
+      if (ancestor === this.scene) {
+        inScene = true;
+        break;
+      }
+      ancestor = ancestor.parent;
+    }
+    if (!inScene && root.parent !== null) {
+      return false;
+    }
+
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevAutoClear = this.renderer.autoClear;
+    const prevShadowNeedsUpdate = this.renderer.shadowMap.needsUpdate;
+    const prevCamMask = this.cockpitShadowLayerCam.layers.mask;
+    const savedNodes = this.prewarmSavedNodesScratch ?? [];
+    savedNodes.length = 0;
+    let tempAttached = false;
+
+    const saveAndEnableNode = (obj: THREE.Object3D): void => {
+      savedNodes.push({
+        obj,
+        visible: obj.visible,
+        frustumCulled: obj.frustumCulled,
+        mask: obj.layers.mask,
+      });
+      obj.visible = true;
+      obj.frustumCulled = false;
+      obj.layers.enable(31);
+    };
+
+    try {
+      if (inScene) {
+        let cur: THREE.Object3D | null = root.parent;
+        while (cur && cur !== this.scene) {
+          if (!cur.visible) {
+            savedNodes.push({
+              obj: cur,
+              visible: cur.visible,
+              frustumCulled: cur.frustumCulled,
+              mask: cur.layers.mask,
+            });
+            cur.visible = true;
+          }
+          cur = cur.parent;
+        }
+      } else {
+        this.scene.add(root);
+        tempAttached = true;
+      }
+
+      if (typeof root.traverse === 'function') {
+        root.traverse(saveAndEnableNode);
+      } else {
+        saveAndEnableNode(root);
+      }
+
+      this.cockpitShadowLayerCam.copy(this.camera, false);
+      this.cockpitShadowLayerCam.layers.set(31);
+      this.cockpitShadowLayerCam.updateMatrixWorld();
+      this.renderer.autoClear = false;
+      this.renderer.shadowMap.needsUpdate = false;
+      this.renderer.setRenderTarget(this.shadowScratchRT);
+      this.renderer.render(this.scene, this.cockpitShadowLayerCam);
+      return true;
+    } finally {
+      this.renderer.setRenderTarget(prevTarget);
+      this.renderer.autoClear = prevAutoClear;
+      this.renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate;
+      this.cockpitShadowLayerCam.layers.mask = prevCamMask;
+      for (let i = savedNodes.length - 1; i >= 0; i--) {
+        const saved = savedNodes[i];
+        saved.obj.visible = saved.visible;
+        saved.obj.frustumCulled = saved.frustumCulled;
+        saved.obj.layers.mask = saved.mask;
+      }
+      savedNodes.length = 0;
+      if (tempAttached) {
+        this.scene.remove(root);
+      }
+    }
+  }
+
   private prewarmPooledGpuObjects(): void {
     if (
       typeof this.renderer?.render !== 'function' ||
       typeof this.renderer?.setRenderTarget !== 'function' ||
+      typeof this.renderer?.getRenderTarget !== 'function' ||
+      !this.renderer.shadowMap ||
       !this.shadowScratchRT
     ) {
       return;
@@ -1523,12 +1633,8 @@ export class WorldRenderer {
     const prevBurstRingVis = sampleBurstRing ? sampleBurstRing.visible : false;
     const prevBurstRingCulled = sampleBurstRing ? sampleBurstRing.frustumCulled : true;
 
-    const savedSubtreeNodes: Array<{
-      obj: THREE.Object3D;
-      visible: boolean;
-      frustumCulled: boolean;
-      mask: number;
-    }> = [];
+    const savedSubtreeNodes = this.prewarmSavedNodesScratch ?? [];
+    savedSubtreeNodes.length = 0;
     const saveAndEnableSubtree = (root: THREE.Object3D | null | undefined): void => {
       if (!root) return;
       root.traverse((obj) => {
@@ -1591,6 +1697,8 @@ export class WorldRenderer {
         saveAndEnableSubtree(this.reentryPlasma.outerShellMesh);
         saveAndEnableSubtree(this.reentryPlasma.emberMesh);
       }
+      saveAndEnableSubtree(this.speederScene?.root);
+      saveAndEnableSubtree(this.onFootPilot?.group);
       for (let i = 0; i < this.discVisualPool.length; i++) {
         const vis = this.discVisualPool[i];
         vis.group.visible = true;
@@ -1638,6 +1746,7 @@ export class WorldRenderer {
         saved.obj.frustumCulled = saved.frustumCulled;
         saved.obj.layers.mask = saved.mask;
       }
+      savedSubtreeNodes.length = 0;
       for (let i = 0; i < this.discVisualPool.length; i++) {
         const vis = this.discVisualPool[i];
         vis.group.visible = false;
@@ -3298,6 +3407,7 @@ export class WorldRenderer {
       }
       scene.setPureFlow(this.pureFlowMode);
       scene.setMicroDetailVisible(this.microDetailVisible);
+      this.prewarmSubtree(scene.root);
     }
   }
 
@@ -3311,6 +3421,7 @@ export class WorldRenderer {
       }
       this.externalMountRoot.add(pilot.group);
       this.onFootPilot = pilot;
+      this.prewarmSubtree(pilot.group);
     }
     return this.onFootPilot;
   }
@@ -3449,6 +3560,15 @@ export class WorldRenderer {
     this.activeParkedCraftMount = mount;
     if (mount) {
       this.pushWeatheringToParkedMount();
+      const group = mount.group;
+      if (group) {
+        if (!this.prewarmedMounts) {
+          this.prewarmedMounts = new WeakSet<THREE.Object3D>();
+        }
+        if (!this.prewarmedMounts.has(group) && this.prewarmSubtree(group)) {
+          this.prewarmedMounts.add(group);
+        }
+      }
     }
   }
 
@@ -3664,7 +3784,8 @@ export class WorldRenderer {
         this.bloomPass?.setSize(compW, compH);
       }
     } else if (
-      (this.perfDwellFrames ?? 0) >= WorldRenderer.PERF_COMPOSER_RELEASE_FRAMES &&
+      (Boolean(this.frameGovernor?.isPinned) ||
+        (this.perfDwellFrames ?? 0) >= WorldRenderer.PERF_COMPOSER_RELEASE_FRAMES) &&
       (this.composer || this.bloomPass)
     ) {
       this.releaseComposer();
@@ -5881,10 +6002,14 @@ export class WorldRenderer {
     const activeTier: QualityTier = this.frameGovernor?.qualityTier ?? 'ULTRA';
     if (activeTier === 'PERF') {
       if (this.composer || this.bloomPass) {
-        const nextPerfDwell = (this.perfDwellFrames ?? 0) + 1;
-        this.perfDwellFrames = nextPerfDwell;
-        if (nextPerfDwell >= WorldRenderer.PERF_COMPOSER_RELEASE_FRAMES) {
+        if (this.frameGovernor?.isPinned) {
           this.releaseComposer();
+        } else {
+          const nextPerfDwell = (this.perfDwellFrames ?? 0) + 1;
+          this.perfDwellFrames = nextPerfDwell;
+          if (nextPerfDwell >= WorldRenderer.PERF_COMPOSER_RELEASE_FRAMES) {
+            this.releaseComposer();
+          }
         }
       }
     } else if ((this.perfDwellFrames ?? 0) !== 0) {
@@ -6647,11 +6772,18 @@ export class WorldRenderer {
           else if (ofs.parkourVerb === 'vine_swing') pose = 'vine_swing';
           else if (ofs.parkourVerb === 'slide') pose = 'sliding';
           else if (isCrouching) pose = 'crouching';
-          else if (ofs.activeTool === 'scanner' && horizSpeed < 3.5) pose = 'scanning';
-          else if (ofs.wading) pose = 'wading';
+          else if (
+            (ofs.activeTool === 'scanner' ||
+              ofs.activeTool === 'repair' ||
+              ofs.activeTool === 'grapple' ||
+              ofs.activeTool === 'rangefinder') &&
+            horizSpeed < 3.5
+          ) {
+            pose = 'scanning';
+          } else if (ofs.wading) pose = 'wading';
           else if (!ofs.grounded) pose = 'airborne_fall';
           else if (ofs.quickTurnTimer > 0.01) pose = 'turn_pivot';
-          else if (horizSpeed >= 7.2) pose = 'sprinting';
+          else if (horizSpeed >= 5.5) pose = 'sprinting';
           else if (horizSpeed >= 3.2) pose = 'jogging';
           else if (horizSpeed >= 0.45) pose = 'walking';
 

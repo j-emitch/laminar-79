@@ -349,9 +349,13 @@ export function computeReentryForces(
       ? Math.max(0, aeroNormalG)
       : (0.5 * safeRho * safeSpeed * safeSpeed) / 4800;
   const shallowNormalGScale =
-    estAeroNormalG > 1.5 ? clamp(1 - (estAeroNormalG - 1.5) * 0.5, 0.15, 1.0) : 1.0;
+    estAeroNormalG > 2.5
+      ? clamp(0.5 - (estAeroNormalG - 2.5) * 0.65, 0.0, 0.5)
+      : estAeroNormalG > 1.5
+        ? clamp(1 - (estAeroNormalG - 1.5) * 0.5, 0.5, 1.0)
+        : 1.0;
   const shallowSkipG =
-    (0.45 + 0.60 * smoothstep(55, 190, safeSpeed) * (0.5 + 0.5 * safeHeat)) *
+    (0.52 + 0.50 * smoothstep(55, 190, safeSpeed) * (0.5 + 0.5 * safeHeat)) *
     bankLift *
     shallowNormalGScale;
 

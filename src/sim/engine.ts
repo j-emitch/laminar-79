@@ -458,6 +458,7 @@ export class FluidSimEngine {
   private readonly _waterSample: WaterSurfaceSample = createEmptyWaterSample();
   private readonly _speederPrevPos: Vec3 = { x: 0, y: 0, z: 0 };
   private readonly _parkedCraftPos: Vec3 = { x: 0, y: 0, z: 0 };
+  private readonly _speederDeployPosScratch: Vec3 = vec3(0, 0, 0);
   private _parkedCraftYaw = 0;
   private _parkedOnWater = false;
   private _craftParked = false;
@@ -1983,9 +1984,10 @@ export class FluidSimEngine {
     if (!player) return;
 
     this._reentryTestActive = true;
-    // Reset stale trim, spin, and G-LOC state so reentry plasma previews render cleanly at 1–5G.
+    // Reset stale trim, tail downwash, spin, and G-LOC state so reentry plasma previews render cleanly at 1–5G.
     player.controls.trimPitch = 0;
     player.controls._holdEngaged = false;
+    player._tailDownwashRad = 0;
     player.omega.x = 0;
     player.omega.y = 0;
     player.omega.z = 0;
@@ -2044,18 +2046,24 @@ export class FluidSimEngine {
       const hasHeat = typeof opts.heatFactor === 'number' && Number.isFinite(opts.heatFactor);
       const isSteepAuto = hasHeat && opts.heatFactor! > 0.58 && !hasExplicitDir;
       const isShallowHeat = hasHeat && opts.heatFactor! > 0 && opts.heatFactor! <= 0.45;
+      const isShallowAuto = isShallowHeat && !hasExplicitDir;
       // Decouple visual Mach readout from injecting supersonic q into dense 900 m air:
       // STEEP uses 162 m/s (<= 165 m/s so chronos_dart/velvet_saucer/stardust stay strictly inside 4.0-5.8G with -58 m/s descent),
-      // SHALLOW caps at 115 m/s (exact full speedRamp = 1.0 threshold) so cambered Sol-Drifter wing lift holds ~2.5-3.0G (no 3.6-3.7G overshoot),
+      // SHALLOW caps at 115 m/s (exact full speedRamp = 1.0 threshold) when speedDir is explicit and otherwise solves wind-/density-compensated q_ref = 8300 Pa with vy = -4.5 m/s,
       // near-sonic low-heat collar tests (heat <= 0.01, M in [0.90, 1.25]) allow real supersonic speed up to 360 m/s,
       // and other regimes keep 155 m/s.
       const speedCap = isSteepAuto ? 162 : isShallowHeat ? 115 : 155;
-      const targetSpeed =
+      let targetSpeed =
         (opts.heatFactor ?? 0) <= 0.01 && mach >= 0.90 && mach <= 1.25
           ? Math.min(rawTargetSpeed, 360)
           : mach >= 1.0
             ? speedCap
             : Math.min(rawTargetSpeed, speedCap);
+      let velX = 0;
+      let velY = 0;
+      let velZ = 0;
+      let initAirspeed = targetSpeed;
+      let usedCompensatedShallow = false;
       if (hasExplicitDir) {
         const sLen = Math.hypot(sd!.x, sd!.y, sd!.z);
         if (sLen > 1e-4) {
@@ -2077,14 +2085,61 @@ export class FluidSimEngine {
           dy = fy / fLen;
           dz = fz / fLen;
         }
-        // Apply a gentle negative vertical component so OPTIMAL/STEEP reentry corridors engage,
-        // and level out a previously steep dive when switching back down to OPTIMAL/SHALLOW heat.
-        if (
+        if (isShallowAuto && mach >= 1.0) {
+          // Sample local flow & density after karmanFraction placement so all 8 worlds enter
+          // SHALLOW at uniform wind-relative dynamic pressure (~2.36–2.89G across f1..f6) with vy = -4.5.
+          const horizLen = Math.hypot(dx, dz);
+          const hx = horizLen > 1e-4 ? dx / horizLen : 0;
+          const hz = horizLen > 1e-4 ? dz / horizLen : -1;
+          const localFlow = this.flowField.sample(
+            player.pos,
+            this.simTime,
+            player.id,
+            this.terrain,
+            this.gravity,
+            this.climate
+          );
+          const space = player.flight?.expedition
+            ? spaceBlendForWorld(player.pos.y, this.atmoProfile)
+            : 0;
+          if (space > 0) thinAtmosphere(localFlow, space);
+          const SHALLOW_TEST_REF_Q_PA = 8300;
+          const safeRho = Math.max(0.05, localFlow.density);
+          const targetVair = Math.sqrt((2 * SHALLOW_TEST_REF_Q_PA) / safeRho);
+          const vy0 = -4.5;
+          const wx = localFlow.velocity.x;
+          const wy = localFlow.velocity.y;
+          const wz = localFlow.velocity.z;
+          const hDotW = hx * wx + hz * wz;
+          const crossSq = Math.max(0, wx * wx + wz * wz - hDotW * hDotW);
+          const vertSq = (vy0 - wy) * (vy0 - wy);
+          const disc = Math.max(0, targetVair * targetVair - vertSq - crossSq);
+          const vh = clamp(hDotW + Math.sqrt(disc), 96, 220);
+          velX = hx * vh;
+          velY = vy0;
+          velZ = hz * vh;
+          targetSpeed = Math.hypot(velX, velY, velZ);
+          const ax = velX - wx;
+          const ay = velY - wy;
+          const az = velZ - wz;
+          const aLen = Math.hypot(ax, ay, az);
+          if (aLen > 1e-4) {
+            dx = ax / aLen;
+            dy = ay / aLen;
+            dz = az / aLen;
+            initAirspeed = aLen;
+          } else {
+            initAirspeed = targetSpeed;
+          }
+          usedCompensatedShallow = true;
+        } else if (
           hasHeat &&
           opts.heatFactor! >= 0.15 &&
-          (dy > -0.04 || (opts.heatFactor! <= 0.58 && dy * targetSpeed < -38))
+          (isShallowAuto || dy > -0.04 || (opts.heatFactor! <= 0.58 && dy * targetSpeed < -38))
         ) {
-          const targetVy = opts.heatFactor! > 0.58 ? -58 : -14;
+          // Apply a gentle negative vertical component so SHALLOW/OPTIMAL/STEEP reentry corridors engage,
+          // and level out a previously steep dive when switching back down to OPTIMAL/SHALLOW heat.
+          const targetVy = opts.heatFactor! > 0.58 ? -58 : isShallowAuto ? -4.5 : -14;
           const minDy = opts.heatFactor! > 0.58 ? -0.45 : -0.35;
           const desiredDy = clamp(targetVy / Math.max(60, targetSpeed), minDy, -0.04);
           const horizScale = Math.sqrt(Math.max(1e-4, 1 - desiredDy * desiredDy));
@@ -2099,7 +2154,7 @@ export class FluidSimEngine {
           dy = desiredDy;
         }
       }
-      // Align nose pitch/yaw to the velocity vector (both explicit and implicit dirs) to avoid stale auto-trim alpha spikes.
+      // Align nose pitch/yaw to the velocity vector (or air-relative vector for compensated SHALLOW) to avoid stale alpha/beta spikes.
       const yawRad = Math.atan2(-dx, -dz);
       const pitchRad = Math.atan2(dy, Math.hypot(dx, dz));
       const alignedQuat = qMul(
@@ -2111,10 +2166,17 @@ export class FluidSimEngine {
       player.omega.x = 0;
       player.omega.y = 0;
       player.omega.z = 0;
-      player.vel.x = dx * targetSpeed;
-      player.vel.y = dy * targetSpeed;
-      player.vel.z = dz * targetSpeed;
-      player.aero.airspeed = targetSpeed;
+      if (usedCompensatedShallow) {
+        player.vel.x = velX;
+        player.vel.y = velY;
+        player.vel.z = velZ;
+        player.aero.airspeed = initAirspeed;
+      } else {
+        player.vel.x = dx * targetSpeed;
+        player.vel.y = dy * targetSpeed;
+        player.vel.z = dz * targetSpeed;
+        player.aero.airspeed = targetSpeed;
+      }
     }
     if (typeof opts.vhfBlackout === 'boolean') {
       this._reentryTestHasVhf = true;
@@ -3330,10 +3392,10 @@ export class FluidSimEngine {
 
     const srcSpeed = Math.hypot(srcVx, srcVy, srcVz);
     const retention = HOT_SWAP_MOMENTUM_RETENTION;
-    this._parkedCraftPos.x = srcX;
-    this._parkedCraftPos.y = srcY;
-    this._parkedCraftPos.z = srcZ;
-    this.deploySpeeder(kind, this._parkedCraftPos, srcYaw);
+    this._speederDeployPosScratch.x = srcX;
+    this._speederDeployPosScratch.y = srcY;
+    this._speederDeployPosScratch.z = srcZ;
+    this.deploySpeeder(kind, this._speederDeployPosScratch, srcYaw);
     this.onFootState.active = false;
     resetJourneymanToolState(this.journeymanTools);
 
@@ -3631,7 +3693,7 @@ export class FluidSimEngine {
         ofs.parkourVerb = 'slide';
       } else if (ps.mode === 'ground') {
         ofs.parkourVerb =
-          po.activeVerb === 'sprint_ramp' && po.horizSpeed >= 5.0 ? 'sprint_ramp' : 'none';
+          po.activeVerb === 'sprint_ramp' && po.horizSpeed >= 5.5 ? 'sprint_ramp' : 'none';
       }
 
       if (po.activePieceId !== '' && (po.grounded || po.wallSideSign !== 0)) {
@@ -3724,7 +3786,7 @@ export class FluidSimEngine {
         this.onFootAux.poseKind = 'airborne_fall';
       } else if (inp.crouchOrSlide) {
         this.onFootAux.poseKind = 'crouching';
-      } else if (po.horizSpeed >= 6.2) {
+      } else if (po.horizSpeed >= 5.5) {
         this.onFootAux.poseKind = 'sprinting';
       } else if (po.horizSpeed >= 3.2) {
         this.onFootAux.poseKind = 'jogging';

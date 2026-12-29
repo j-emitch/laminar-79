@@ -1,7 +1,7 @@
 import { glideStops } from './sim/soaring';
 import { HALF_SWELL_SECONDS } from './sim/surf';
 import { crewApproach, positionCrew, prepareCrew } from './campaign/crewLaunch';
-import { recordLoad } from './cockpit/loadHistory';
+import { loadHistory, recordLoad } from './cockpit/loadHistory';
 import { crewSwitchAvailable, hasContact, pressCrewSwitch } from './cockpit/formationScope';
 import { ChorusFlight, chorusInputs, chorusStep, interruptChorus } from './sim/chorus';
 import { crewCard, showCrewCard } from './campaign/crewCard';
@@ -97,6 +97,7 @@ import {
   nextLightingPreset,
 } from './sim/shadowProbe';
 import type { ClimateConfig, ClimateField, WorldClimateId } from './sim/climate';
+import { createEmptyRawKeys } from './sim/controlLaw';
 import { CRAFT_SPECS, CRAFT_TIER_IDS } from './sim/craftSpecs';
 import {
   formatSecretDisplayName,
@@ -331,7 +332,7 @@ function mapOnFootToPilotPose(
   if (!ofs.grounded) return 'airborne_fall';
   if (isCrouching) return 'crouching';
   if (ofs.quickTurnTimer > 0.01) return 'turn_pivot';
-  if (horizSpeedMs >= 7.2) return 'sprinting';
+  if (horizSpeedMs >= 5.5) return 'sprinting';
   if (horizSpeedMs >= 3.2) return 'jogging';
   if (horizSpeedMs >= 0.45) return 'walking';
   return 'standing_idle';
@@ -747,6 +748,8 @@ class LaminarApp {
     preserveFlow: true,
   };
   private readonly inputsScratch: Record<string, RawKeyState> = {};
+  private readonly inputsScratchKeys: string[] = [];
+  private readonly emptyRawKeysScratch: RawKeyState = createEmptyRawKeys();
   private inputsScratchDirty = false;
   private readonly aiParamsScratch: Parameters<typeof computeAiVirtualKeys>[0] = {
     enemy: undefined as unknown as AircraftState,
@@ -1318,6 +1321,117 @@ class LaminarApp {
   private getCraftHalfSpan(): number {
     const player = this.sim.getPlayer();
     return Math.max(2.6, (player?.wingspan ?? 10.2) * 0.5);
+  }
+
+  private isNearVineAnchor(x: number, z: number, radiusM = 12): boolean {
+    const pieces = this.sim.getParkourCourse()?.pieces;
+    if (!pieces || pieces.length === 0) return false;
+    const rSq = radiusM * radiusM;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.kind !== 'vine_anchor') continue;
+      const dx = p.obb.cx - x;
+      const dz = p.obb.cz - z;
+      if (dx * dx + dz * dz <= rSq) return true;
+    }
+    return false;
+  }
+
+  private reclampParkedCraftLateral(pPos: Vec3, yHint: number, maxAboveM = 2.5): void {
+    const halfSpan = this.getCraftHalfSpan();
+    const docks = this.sim.getLandingDocks();
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      const sinD = Math.sin(d.yawRad);
+      const cosD = Math.cos(d.yawRad);
+      const dx = pPos.x - d.pos.x;
+      const dz = pPos.z - d.pos.z;
+      const along = dx * sinD + dz * cosD;
+      const across = dx * cosD - dz * sinD;
+      if (
+        Math.abs(along) <= d.lengthM * 0.5 + 0.34 &&
+        Math.abs(across) <= d.widthM * 0.5 + 0.34 &&
+        Math.abs(yHint - d.deckY) <= maxAboveM
+      ) {
+        const maxLat =
+          d.widthM <= 8 ? 0 : Math.min(3.6, Math.max(0, d.widthM * 0.5 - halfSpan - 0.40));
+        const clampedAcross = clamp(across, -maxLat, maxLat);
+        if (clampedAcross !== across) {
+          const delta = clampedAcross - across;
+          pPos.x += cosD * delta;
+          pPos.z -= sinD * delta;
+        }
+        return;
+      }
+    }
+    const pieces = this.sim.getParkourCourse()?.pieces;
+    if (!pieces || pieces.length === 0) return;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard') {
+        continue;
+      }
+      const obbCount = p.extraObbs.length > 0 ? p.extraObbs.length : 1;
+      for (let j = 0; j < obbCount; j++) {
+        const obb = p.extraObbs.length > 0 ? p.extraObbs[j] : p.obb;
+        const relX = pPos.x - obb.cx;
+        const relZ = pPos.z - obb.cz;
+        const lx = relX * obb.rx + relZ * obb.rz;
+        const lz = relX * obb.fx + relZ * obb.fz;
+        const topY = obb.cy + obb.hy;
+        if (
+          Math.abs(lx) <= obb.hx + 0.34 &&
+          Math.abs(lz) <= obb.hz + 0.34 &&
+          Math.abs(yHint - topY) <= maxAboveM
+        ) {
+          const widthM = Math.min(obb.hx, obb.hz) * 2;
+          if (obb.hx <= obb.hz) {
+            const maxLat =
+              widthM <= 8 ? 0 : Math.min(3.6, Math.max(0, obb.hx - halfSpan - 0.40));
+            const clampedLx = clamp(lx, -maxLat, maxLat);
+            if (clampedLx !== lx) {
+              const delta = clampedLx - lx;
+              pPos.x += obb.rx * delta;
+              pPos.z += obb.rz * delta;
+            }
+          } else {
+            const maxLat =
+              widthM <= 8 ? 0 : Math.min(3.6, Math.max(0, obb.hz - halfSpan - 0.40));
+            const clampedLz = clamp(lz, -maxLat, maxLat);
+            if (clampedLz !== lz) {
+              const delta = clampedLz - lz;
+              pPos.x += obb.fx * delta;
+              pPos.z += obb.fz * delta;
+            }
+          }
+          return;
+        }
+      }
+    }
+  }
+
+  private resetLoadHistoryForPlayer(player: AircraftState): void {
+    const history = loadHistory(player.controls, player.flight);
+    if (history) {
+      history.count = 0;
+      history.head = 0;
+    }
+  }
+
+  private setInputScratch(id: string, state: RawKeyState): void {
+    if (this.inputsScratch[id] === undefined) {
+      this.inputsScratchKeys.push(id);
+    }
+    this.inputsScratch[id] = state;
+  }
+
+  private clearInputsScratch(): void {
+    if (!this.inputsScratchDirty) return;
+    const keys = this.inputsScratchKeys;
+    for (let i = 0; i < keys.length; i++) {
+      this.inputsScratch[keys[i]] = this.emptyRawKeysScratch;
+    }
+    this.inputsScratchDirty = false;
   }
 
   private isCraftFootprintSupported(
@@ -2881,12 +2995,7 @@ class LaminarApp {
     this.prevOnFootSlideActive = false;
     this.onFootBreathHoldSec = 0;
     this.lastTouchdownHapticTime = -10;
-    if (this.inputsScratchDirty) {
-      for (const key in this.inputsScratch) {
-        delete this.inputsScratch[key];
-      }
-      this.inputsScratchDirty = false;
-    }
+    this.clearInputsScratch();
     this.prevRcsPosX = false;
     this.prevRcsNegX = false;
     this.prevRcsPosY = false;
@@ -3399,6 +3508,9 @@ class LaminarApp {
       const rightZ = -Math.sin(facingYaw);
       const support = this.sampleSupportDeckInfo(fxPos, footY, fzPos);
       const narrowPier = support !== null && support.widthM <= 8;
+      const nearVineAnchor = this.isNearVineAnchor(fxPos, fzPos, 12);
+      const allowForwardCandidate = !narrowPier && !nearVineAnchor;
+      const offCorridorDist = 12.5;
       const rearDist = narrowPier
         ? Math.max(9.8, preferredParkDist)
         : Math.max(8.5, preferredParkDist);
@@ -3407,25 +3519,39 @@ class LaminarApp {
         support !== null
           ? narrowPier
             ? 0
-            : Math.min(3.6, Math.max(0, support.widthM * 0.5 - halfSpan))
+            : Math.min(3.6, Math.max(0, support.widthM * 0.5 - halfSpan - 0.40))
           : 3.6;
       const offsets: readonly [number, number][] =
         lateralOffset > 0
-          ? [
-              [-fwdX * rearDist + rightX * lateralOffset, -fwdZ * rearDist + rightZ * lateralOffset],
-              [-fwdX * rearDist - rightX * lateralOffset, -fwdZ * rearDist - rightZ * lateralOffset],
-              [-fwdX * rearDist, -fwdZ * rearDist],
-              [fwdX * rearDist, fwdZ * rearDist],
-              [rightX * rearDist, rightZ * rearDist],
-              [-rightX * rearDist, -rightZ * rearDist],
-              [fwdX * rearDist + rightX * lateralOffset, fwdZ * rearDist + rightZ * lateralOffset],
-            ]
-          : [
-              [-fwdX * rearDist, -fwdZ * rearDist],
-              [fwdX * rearDist, fwdZ * rearDist],
-              [rightX * rearDist, rightZ * rearDist],
-              [-rightX * rearDist, -rightZ * rearDist],
-            ];
+          ? allowForwardCandidate
+            ? [
+                [-fwdX * rearDist + rightX * lateralOffset, -fwdZ * rearDist + rightZ * lateralOffset],
+                [-fwdX * rearDist - rightX * lateralOffset, -fwdZ * rearDist - rightZ * lateralOffset],
+                [-fwdX * rearDist, -fwdZ * rearDist],
+                [fwdX * rearDist, fwdZ * rearDist],
+                [rightX * rearDist, rightZ * rearDist],
+                [-rightX * rearDist, -rightZ * rearDist],
+                [fwdX * rearDist + rightX * lateralOffset, fwdZ * rearDist + rightZ * lateralOffset],
+              ]
+            : [
+                [-fwdX * rearDist + rightX * lateralOffset, -fwdZ * rearDist + rightZ * lateralOffset],
+                [-fwdX * rearDist - rightX * lateralOffset, -fwdZ * rearDist - rightZ * lateralOffset],
+                [-fwdX * rearDist, -fwdZ * rearDist],
+                [rightX * offCorridorDist, rightZ * offCorridorDist],
+                [-rightX * offCorridorDist, -rightZ * offCorridorDist],
+              ]
+          : allowForwardCandidate
+            ? [
+                [-fwdX * rearDist, -fwdZ * rearDist],
+                [fwdX * rearDist, fwdZ * rearDist],
+                [rightX * rearDist, rightZ * rearDist],
+                [-rightX * rearDist, -rightZ * rearDist],
+              ]
+            : [
+                [-fwdX * rearDist, -fwdZ * rearDist],
+                [rightX * offCorridorDist, rightZ * offCorridorDist],
+                [-rightX * offCorridorDist, -rightZ * offCorridorDist],
+              ];
       let parkX = fxPos - fwdX * rearDist + rightX * lateralOffset;
       let parkZ = fzPos - fwdZ * rearDist + rightZ * lateralOffset;
       let parkY = footY;
@@ -3435,6 +3561,9 @@ class LaminarApp {
       for (let i = 0; i < offsets.length; i++) {
         const cx = fxPos + offsets[i][0];
         const cz = fzPos + offsets[i][1];
+        if (nearVineAnchor && this.isNearVineAnchor(cx, cz, 12)) {
+          continue;
+        }
         const resolved = this.sampleCraftParkingSurface(cx, footY, cz, s);
         if (!resolved.onWater) {
           if (!foundDryFallback) {
@@ -3455,6 +3584,10 @@ class LaminarApp {
         }
       }
       if (!foundSupportedDryPark && !foundDryFallback) {
+        if (nearVineAnchor || this.isNearVineAnchor(parkX, parkZ, 12)) {
+          parkX = fxPos + rightX * offCorridorDist;
+          parkZ = fzPos + rightZ * offCorridorDist;
+        }
         const resolved = this.sampleCraftParkingSurface(parkX, footY, parkZ, s);
         parkY = resolved.y;
         parkOnWater = resolved.onWater;
@@ -3498,7 +3631,7 @@ class LaminarApp {
         const halfSpan = this.getCraftHalfSpan();
         const parkLat = narrowDock
           ? 0
-          : Math.min(3.6, Math.max(0, bestDock.widthM * 0.5 - halfSpan));
+          : Math.min(3.6, Math.max(0, bestDock.widthM * 0.5 - halfSpan - 0.40));
         const craftYaw = bestDock.yawRad + Math.PI;
         let px = bestDock.pos.x + sinD * parkDist - cosD * parkLat;
         let pz = bestDock.pos.z + cosD * parkDist + sinD * parkLat;
@@ -3984,13 +4117,6 @@ class LaminarApp {
       this.pendingSpeederFpEnter = true;
     }
     this.playCockpitFoley('crt');
-    this.transmitRadioBark(
-      this.nonAircraftCameraMode === 'first_person'
-        ? 'SPEEDER CAM // 1ST-PERSON VISOR (F3 / \\ TOGGLE)'
-        : `SPEEDER CAM // ${this.speederCameraMode.replace('_', ' ').toUpperCase()}`,
-      2.2,
-      false
-    );
   }
 
   private handleCycleCameraKey(explicitNext?: CameraMode): void {
@@ -4442,7 +4568,7 @@ class LaminarApp {
         4.6,
         false
       );
-      if (this.pendingHotSwapSpeed >= 12 || this.pendingHotSwapChainRank > 0) {
+      if (this.pendingHotSwapSpeed >= 4.0 || this.pendingHotSwapChainRank > 0) {
         triggerHapticPulse('kinetic_transfer');
       }
       return;
@@ -4477,11 +4603,7 @@ class LaminarApp {
       this.hud.setSpeederModeActive(true);
       this.audio.setWorldAmbienceActive?.(true);
       this.audio.setAircraftAudioActive(false, true);
-      if (
-        this.pendingHotSwapSpeed >= 12 ||
-        this.pendingHotSwapChainRank > 0 ||
-        (this.pendingHotSwapFromMode === 'on_foot' && this.pendingHotSwapSpeed >= 4)
-      ) {
+      if (this.pendingHotSwapSpeed >= 4.0 || this.pendingHotSwapChainRank > 0) {
         triggerHapticPulse('kinetic_transfer');
       }
       return;
@@ -4489,7 +4611,7 @@ class LaminarApp {
 
     if (completedMode === 'aircraft') {
       const kineticSwap =
-        this.pendingHotSwapSpeed >= 12 || this.pendingHotSwapChainRank > 0;
+        this.pendingHotSwapSpeed >= 4.0 || this.pendingHotSwapChainRank > 0;
       if (kineticSwap) {
         this.sim.hotBoardAircraft({
           pos: this.pendingHotSwapPosScratch,
@@ -4499,9 +4621,6 @@ class LaminarApp {
         triggerHapticPulse('kinetic_transfer');
       } else {
         this.sim.setVehicleMode('aircraft');
-        if (this.pendingHotSwapFromMode === 'on_foot' && this.pendingHotSwapSpeed >= 4) {
-          triggerHapticPulse('kinetic_transfer');
-        }
       }
       const player = this.sim.getPlayer();
       if (player) {
@@ -4919,14 +5038,50 @@ class LaminarApp {
       if (stepIdx !== this.prevOnFootStepIdx) {
         this.prevOnFootStepIdx = stepIdx;
         const isLeft = (stepIdx & 1) === 0;
-        const wetBoot = ofs.wading || ofs.swimming || ofs.hydroSkipping || ofs.wetBootSteps > 0;
+        const simEv = this.sim as unknown as {
+          getOnFootEvents?: () => { wetBootPrintThisTick?: boolean } | undefined;
+          _onFootEvents?: { wetBootPrintThisTick?: boolean };
+        };
+        const onFootEvents = simEv.getOnFootEvents?.() ?? simEv._onFootEvents;
+        const wetBoot =
+          ofs.wading ||
+          ofs.swimming ||
+          ofs.hydroSkipping ||
+          ofs.wetBootSteps > 0 ||
+          Boolean(onFootEvents?.wetBootPrintThisTick);
         const intensity = clamp(horizSpeed / 9.5, 0.35, 1.0);
         this.audio.triggerFootstep?.(ofs.surfaceKind, intensity, wetBoot, isLeft);
         if (!ofs.swimming) {
           const fp = this.footprintStampScratch;
           const isWaterStamp = ofs.wading || ofs.hydroSkipping;
+          let stampY = ofs.pos.y;
+          if (isWaterStamp) {
+            const terrainWaterY = this.sim.terrain.waterHeightAt(ofs.pos.x, ofs.pos.z);
+            const climateWaterY = this.sim.climate.config.waterLevel;
+            const baseWaterY =
+              Number.isFinite(terrainWaterY) && terrainWaterY > -900
+                ? terrainWaterY
+                : Number.isFinite(climateWaterY) && climateWaterY > -900
+                  ? climateWaterY
+                  : ofs.waterHeight;
+            if (baseWaterY > -900) {
+              const liveWaterY = sampleWaterSurface(
+                this.sim.terrain.config.biome,
+                baseWaterY,
+                ofs.pos.x,
+                ofs.pos.z,
+                this.sim.simTime,
+                undefined,
+                this.waterWindScratch,
+                this.sim.terrain
+              ).waterY;
+              stampY = Number.isFinite(liveWaterY)
+                ? Math.max(ofs.waterHeight, liveWaterY)
+                : ofs.waterHeight;
+            }
+          }
           fp.x = ofs.pos.x;
-          fp.y = isWaterStamp && ofs.waterHeight > -900 ? ofs.waterHeight : ofs.pos.y;
+          fp.y = stampY;
           fp.z = ofs.pos.z;
           fp.nx = isWaterStamp ? 0 : ofs.lastSurfaceNormal.x;
           fp.ny = isWaterStamp ? 1 : ofs.lastSurfaceNormal.y;
@@ -5567,6 +5722,14 @@ class LaminarApp {
     hudOut.rangefinderLabel = toolOut.rangefinderTargetLabel;
     hudOut.pureFlowDisabled = Boolean(this.sim.encounter.hudDisabledPureFlow);
     hudOut.wrongModeHint = this.sim.getWrongModeHint();
+    const parkedPos = this.sim.getParkedCraftPos();
+    const parkedDistM = Math.hypot(
+      ofs.pos.x - parkedPos.x,
+      ofs.pos.y - parkedPos.y,
+      ofs.pos.z - parkedPos.z
+    );
+    hudOut.parkedCraftDistM =
+      Number.isFinite(parkedDistM) && parkedDistM < 25 ? parkedDistM : undefined;
     this.hud.updateOnFootHud?.(hudOut);
 
     if (this.atlasOpen) {
@@ -6354,6 +6517,7 @@ class LaminarApp {
         player.omega.x = 0;
         player.omega.y = 0;
         player.omega.z = 0;
+        app.resetLoadHistoryForPlayer(player);
         app.modalFrameRendered = false;
         app.renderer.resetFrameClock?.();
       },
@@ -6389,13 +6553,16 @@ class LaminarApp {
               : footSurf.effectiveSurfaceY;
         const support = app.sampleSupportDeckInfo(footX, footY, footZ);
         const narrowPier = support !== null && support.widthM <= 8;
+        const nearVineAnchor = app.isNearVineAnchor(footX, footZ, 12);
+        const allowForwardCandidate = !narrowPier && !nearVineAnchor;
+        const offCorridorDist = 12.5;
         const parkRear = narrowPier ? 9.8 : 8.5;
         const halfSpan = app.getCraftHalfSpan();
         const parkLat =
           support !== null
             ? narrowPier
               ? 0
-              : Math.min(3.6, Math.max(0, support.widthM * 0.5 - halfSpan))
+              : Math.min(3.6, Math.max(0, support.widthM * 0.5 - halfSpan - 0.40))
             : 3.6;
         let parkX = opts?.pos ? footX - fx * parkRear + rx * parkLat : spawn.parkX;
         let parkZ = opts?.pos ? footZ - fz * parkRear + rz * parkLat : spawn.parkZ;
@@ -6405,21 +6572,40 @@ class LaminarApp {
         if (opts?.pos) {
           const candidates: readonly [number, number][] =
             parkLat > 0
-              ? [
-                  [footX - fx * parkRear + rx * parkLat, footZ - fz * parkRear + rz * parkLat],
-                  [footX - fx * parkRear - rx * parkLat, footZ - fz * parkRear - rz * parkLat],
-                  [footX - fx * parkRear, footZ - fz * parkRear],
-                  [footX + fx * parkRear, footZ + fz * parkRear],
-                ]
-              : [
-                  [footX - fx * parkRear, footZ - fz * parkRear],
-                  [footX + fx * parkRear, footZ + fz * parkRear],
-                ];
+              ? allowForwardCandidate
+                ? [
+                    [footX - fx * parkRear + rx * parkLat, footZ - fz * parkRear + rz * parkLat],
+                    [footX - fx * parkRear - rx * parkLat, footZ - fz * parkRear - rz * parkLat],
+                    [footX - fx * parkRear, footZ - fz * parkRear],
+                    [footX + fx * parkRear, footZ + fz * parkRear],
+                  ]
+                : [
+                    [footX - fx * parkRear + rx * parkLat, footZ - fz * parkRear + rz * parkLat],
+                    [footX - fx * parkRear - rx * parkLat, footZ - fz * parkRear - rz * parkLat],
+                    [footX - fx * parkRear, footZ - fz * parkRear],
+                    [footX + rx * offCorridorDist, footZ + rz * offCorridorDist],
+                    [footX - rx * offCorridorDist, footZ - rz * offCorridorDist],
+                  ]
+              : allowForwardCandidate
+                ? [
+                    [footX - fx * parkRear, footZ - fz * parkRear],
+                    [footX + fx * parkRear, footZ + fz * parkRear],
+                    [footX + rx * offCorridorDist, footZ + rz * offCorridorDist],
+                    [footX - rx * offCorridorDist, footZ - rz * offCorridorDist],
+                  ]
+                : [
+                    [footX - fx * parkRear, footZ - fz * parkRear],
+                    [footX + rx * offCorridorDist, footZ + rz * offCorridorDist],
+                    [footX - rx * offCorridorDist, footZ - rz * offCorridorDist],
+                  ];
           let foundSupported = false;
           let foundDry = false;
           for (let i = 0; i < candidates.length; i++) {
             const cx = candidates[i][0];
             const cz = candidates[i][1];
+            if (nearVineAnchor && app.isNearVineAnchor(cx, cz, 12)) {
+              continue;
+            }
             const altResolved = app.sampleCraftParkingSurface(
               cx,
               footY,
@@ -6453,6 +6639,10 @@ class LaminarApp {
             }
           }
           if (!foundSupported && !foundDry) {
+            if (nearVineAnchor || app.isNearVineAnchor(parkX, parkZ, 12)) {
+              parkX = footX + rx * offCorridorDist;
+              parkZ = footZ + rz * offCorridorDist;
+            }
             parkResolved = app.sampleCraftParkingSurface(
               parkX,
               footY,
@@ -6622,6 +6812,7 @@ class LaminarApp {
           machNumber: opts.machNumber,
           vhfBlackout: opts.vhfBlackout,
         });
+        app.resetLoadHistoryForPlayer(player);
         if (opts.setAltitude === false) {
           player.pos.y = prevY;
           player.prevPos.y = prevPrevY;
@@ -6669,9 +6860,16 @@ class LaminarApp {
           const mount = app.orchestrator.getCraftMountVisual(tier);
           app.speederScene.setParkedCraftVisual(mount);
           app.renderer.setParkedCraftMount?.(mount);
-          if (mode === 'on_foot') {
+          if (mode === 'on_foot' || mode === 'hoverboard' || mode === 'windsurf') {
             const pPos = app.orchestrator.state.parkedCraftPos;
-            const yHint = Math.max(pPos.y, app.sim.getOnFootState().pos.y);
+            const activeY =
+              mode === 'on_foot'
+                ? app.sim.getOnFootState().pos.y
+                : mode === 'hoverboard'
+                  ? app.sim.getHoverboardState().pos.y
+                  : app.sim.getWindsurfState().pos.y;
+            const yHint = Math.max(pPos.y, activeY);
+            app.reclampParkedCraftLateral(pPos, yHint);
             const resolved = app.sampleCraftParkingSurface(
               pPos.x,
               yHint,
@@ -6679,6 +6877,9 @@ class LaminarApp {
               app.surfaceSampleScratch
             );
             pPos.y = resolved.y;
+            app.parkedCraftPosScratch.x = pPos.x;
+            app.parkedCraftPosScratch.y = pPos.y;
+            app.parkedCraftPosScratch.z = pPos.z;
             app.orchestrator.state.parkedOnWater = resolved.onWater;
             app.sim.parkPlayerCraftAt(pPos, app.orchestrator.state.parkedCraftYaw, resolved.onWater);
           }
@@ -6850,7 +7051,10 @@ class LaminarApp {
 
         if (player && inAircraftTick) {
           // End of this substep in browser time, including a partial tick carried from the last frame.
-          inputs[player.id] = this.samplePlayerRawKeys(nowMs - (this.accumulator - FIXED_DT) * 1000);
+          this.setInputScratch(
+            player.id,
+            this.samplePlayerRawKeys(nowMs - (this.accumulator - FIXED_DT) * 1000)
+          );
           this.inputsScratchDirty = true;
 
           // Every AI rival executes Jev's active contingency branch via VIRTUAL KEYS into the same control law!
@@ -6869,13 +7073,10 @@ class LaminarApp {
             const enemy = enemies[idx];
             aiParams.enemy = enemy;
             aiParams.enemyIndex = idx;
-            inputs[enemy.id] = computeAiVirtualKeys(aiParams);
+            this.setInputScratch(enemy.id, computeAiVirtualKeys(aiParams));
           }
-        } else if (this.inputsScratchDirty) {
-          for (const key in inputs) {
-            delete inputs[key];
-          }
-          this.inputsScratchDirty = false;
+        } else {
+          this.clearInputsScratch();
         }
 
         if (tickMode === 'on_foot' && !this.orchestrator.state.active) {

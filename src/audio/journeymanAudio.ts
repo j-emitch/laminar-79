@@ -1758,7 +1758,10 @@ export class JourneymanAudioEngine {
     // Underwater muffle & bubble bed: strictly zero param scheduling when dry (0/undefined).
     if (underwaterActive || this.underwaterWasActive) {
       if (this.waterMuffleFilter) {
-        setParamTarget(this.waterMuffleFilter.frequency, underwaterMuffleFreqHz, now, 0.08);
+        // In dual-bus mode DiscoSynthAudio's glocMuffleFilter performs the single 12 dB/oct
+        // underwater low-pass pass; keep waterMuffleFilter open to avoid 24 dB/oct double-muffle.
+        const muffleCutoff = this.dualBusMode ? MAX_AUDIO_FREQ_HZ : underwaterMuffleFreqHz;
+        setParamTarget(this.waterMuffleFilter.frequency, muffleCutoff, now, 0.08);
       }
       if (this.underwaterBubbleFilter) {
         setParamTarget(this.underwaterBubbleFilter.frequency, underwaterBubbleFreqHz, now, 0.06);
@@ -1770,16 +1773,16 @@ export class JourneymanAudioEngine {
     }
 
     if (this.scannerPanner) {
-      setParamValue(this.scannerPanner.pan, scanPan, now);
+      setParamTarget(this.scannerPanner.pan, scanPan, now, 0.025);
     }
     if (this.scannerFilter) {
       setParamTarget(this.scannerFilter.frequency, scanFilterFreq, now, 0.04);
     }
     if (this.scannerOsc) {
-      setParamValue(this.scannerOsc.frequency, scanFreq, now);
+      setParamTarget(this.scannerOsc.frequency, scanFreq, now, 0.025);
     }
     if (this.scannerHarmonicOsc) {
-      setParamValue(this.scannerHarmonicOsc.frequency, safeFreq(scanFreq * 1.5), now);
+      setParamTarget(this.scannerHarmonicOsc.frequency, safeFreq(scanFreq * 1.5), now, 0.025);
     }
 
     if (this.scannerGain) {
@@ -2083,7 +2086,7 @@ export class JourneymanAudioEngine {
     const underwaterBubbleGain = ctx.createGain();
     underwaterBubbleGain.gain.value = MIN_AUDIO_GAIN;
     underwaterBubbleFilter.connect(underwaterBubbleGain);
-    underwaterBubbleGain.connect(master);
+    underwaterBubbleGain.connect(dualBus ? headsetDryBus : master);
     this.underwaterBubbleFilter = underwaterBubbleFilter;
     this.underwaterBubbleGain = underwaterBubbleGain;
     this.underwaterBubbleSource = this.startLoopBuffer(ctx, this.brownBuf, underwaterBubbleFilter, now);

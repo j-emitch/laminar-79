@@ -74,6 +74,8 @@ describe('Item 6 — Inertial Pilot Head-Kinematics & Head-Tracked Binaural Spat
     }
     expect(state.camY).toBeGreaterThanOrEqual(BASE_HEAD_Y - 0.032);
     expect(state.offsetY).toBeGreaterThanOrEqual(-0.032);
+    expect(state.offsetZ).toBeGreaterThanOrEqual(-0.0285);
+    expect(state.rotX).toBeGreaterThan(-0.058);
 
     // -0.8G push-over -> floats pilot upward against shoulder straps
     const negG = makeHeadInput({ gLoad: -0.8 });

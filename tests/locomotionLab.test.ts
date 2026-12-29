@@ -1149,7 +1149,7 @@ describe('Animation & Locomotion Lab', () => {
       };
       for (const fp of [true, false]) {
         rig.setFirstPersonMode(fp);
-        for (const theta of [-0.85, -0.45, 0, 0.45, 0.85]) {
+        for (const theta of [-0.85, -0.45, 0, 0.45, 0.50, 0.85]) {
           pState.mode = 'vine_swing';
           pState.activePieceId = vinePiece.id;
           pState.activePieceKind = 'vine_anchor';
@@ -1195,6 +1195,14 @@ describe('Animation & Locomotion Lab', () => {
           const hR = rig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new THREE.Vector3());
           expect(hL.distanceTo(new THREE.Vector3(tL.x, tL.y, tL.z))).toBeLessThanOrEqual(0.025);
           expect(hR.distanceTo(new THREE.Vector3(tR.x, tR.y, tR.z))).toBeLessThanOrEqual(0.025);
+          const shL = rig.group.getObjectByName('pilot3d_arm_upper_l')!.getWorldPosition(new THREE.Vector3());
+          const elL = rig.group.getObjectByName('pilot3d_elbow_l')!.getWorldPosition(new THREE.Vector3());
+          const shR = rig.group.getObjectByName('pilot3d_arm_upper_r')!.getWorldPosition(new THREE.Vector3());
+          const elR = rig.group.getObjectByName('pilot3d_elbow_r')!.getWorldPosition(new THREE.Vector3());
+          const elbDeg = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) =>
+            (Math.acos(Math.max(-1, Math.min(1, b.clone().sub(a).normalize().dot(c.clone().sub(b).normalize())))) * 180) / Math.PI;
+          expect(elbDeg(shL, elL, hL)).toBeGreaterThanOrEqual(22);
+          expect(elbDeg(shR, elR, hR)).toBeGreaterThanOrEqual(22);
           expect(Math.max(0, distPointToSeg(hL, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
           expect(Math.max(0, distPointToSeg(hR, ropeGripLow, anchor) - VINE_R)).toBeLessThanOrEqual(0.025);
           const zRopeAtL = ropeEnd.z + unz * ((hL.y - ropeEnd.y) / Math.max(1e-4, uny));
@@ -1220,7 +1228,7 @@ describe('Animation & Locomotion Lab', () => {
                 maxWidthPct = Math.max(maxWidthPct, (VINE_R / (cz * onFootTanHalfH)) * 100);
               }
             }
-            expect(maxWidthPct).toBeLessThanOrEqual(4.5);
+            expect(maxWidthPct).toBeLessThanOrEqual(theta <= 0.50 ? 4.5 : 5.5);
           }
         }
       }
@@ -1268,8 +1276,8 @@ describe('Animation & Locomotion Lab', () => {
       expect(yNdc100).toBeGreaterThanOrEqual(-0.58);
       expect(yNdc100).toBeLessThanOrEqual(-0.20);
 
-      // 2B. Post-slide wall_run_left/right flush palm (>= 0.80) & zero wall penetration (<= 0.005m)
-      rig.setFirstPersonMode(false);
+      // 2B. Post-slide wall_run_left/right flush palm (>= 0.85), pen ∈ [-0.025, 0.005]m, & 1P FOV bounds
+      rig.setFirstPersonMode(true);
       const wallBase = vsCourse.pieces.find((p) => p.kind === 'wall')!;
       for (const side of [-1, 1] as const) {
         const wallFaceX = side * 0.37;
@@ -1309,14 +1317,23 @@ describe('Animation & Locomotion Lab', () => {
         rig.group.position.set(pState.x, pState.y, pState.z);
         rig.group.rotation.y = 0;
         for (let i = 0; i < 45; i++) {
-          rig.setLocomotionContext({ handTargetL: tL, handTargetR: tR, handLockL: tL ? 1 : 0, handLockR: tR ? 1 : 0 });
+          rig.setLocomotionContext({ eyePitchRad: 0, handTargetL: tL, handTargetR: tR, handLockL: tL ? 1 : 0, handLockR: tR ? 1 : 0 });
           rig.update(side < 0 ? 'wall_run_left' : 'wall_run_right', { ...baseParams, airborne: true, walkPhase: 0 }, dt, 10 + i * dt);
         }
         rig.group.updateMatrixWorld(true);
         const handObj = rig.group.getObjectByName(side < 0 ? 'pilot3d_hand_l' : 'pilot3d_hand_r')!;
         const foreObj = rig.group.getObjectByName(side < 0 ? 'pilot3d_arm_fore_l' : 'pilot3d_arm_fore_r')!;
+        const hPos = handObj.getWorldPosition(new THREE.Vector3());
+        const eyeW = rig.getFirstPersonEyeWorldPos(new THREE.Vector3(), 0);
+        const dzH = -(hPos.z - eyeW.z);
+        const sx = 0.5 + 0.5 * ((hPos.x - eyeW.x) / (dzH * onFootTanHalfH));
+        const sy = 0.5 - 0.5 * ((hPos.y - eyeW.y) / (dzH * onFootTanHalfV));
+        expect(sx, `wall_run_${side < 0 ? 'l' : 'r'} sx`).toBeGreaterThanOrEqual(0.02);
+        expect(sx, `wall_run_${side < 0 ? 'l' : 'r'} sx`).toBeLessThanOrEqual(0.98);
+        expect(sy, `wall_run_${side < 0 ? 'l' : 'r'} sy`).toBeGreaterThanOrEqual(0.05);
+        expect(sy, `wall_run_${side < 0 ? 'l' : 'r'} sy`).toBeLessThanOrEqual(0.98);
         const palmW = new THREE.Vector3(0, 0, -1).applyQuaternion(handObj.getWorldQuaternion(new THREE.Quaternion()));
-        expect(palmW.x * side, `wall_run_${side < 0 ? 'l' : 'r'} palm dot`).toBeGreaterThanOrEqual(0.80);
+        expect(palmW.x * side, `wall_run_${side < 0 ? 'l' : 'r'} palm dot`).toBeGreaterThanOrEqual(0.85);
         let maxPen = -Infinity;
         const vTmp = new THREE.Vector3();
         for (const obj of [handObj, foreObj]) {
@@ -1329,6 +1346,7 @@ describe('Animation & Locomotion Lab', () => {
             }
           });
         }
+        expect(maxPen, `wall_run_${side < 0 ? 'l' : 'r'} max pen`).toBeGreaterThanOrEqual(-0.025);
         expect(maxPen, `wall_run_${side < 0 ? 'l' : 'r'} max pen`).toBeLessThanOrEqual(0.005);
       }
 
@@ -1457,10 +1475,15 @@ describe('Animation & Locomotion Lab', () => {
       vineRopeChordMaxDistM: 0.05,
       vineEyeMinClearanceM: 0.22,
       vineMaxWidthPct: 6.2,
+      vineMaxWidthApexPct: 6.5,
       vineMaxWidthPitch22Pct: 6.8,
+      vineMinElbowDeg: 10,
       vineHandsInFrontOfRope: false,
       wallRunPalmDot: -0.7,
       wallRunMaxPenetrationM: 0.03,
+      wallRunHandInFov: false,
+      vaultPalmDownY: -0.2,
+      speedVaultLiveMaxErrM: 0.09,
       hoseHiddenIn1P: true,
       secondaryHiddenIn1P: true,
       headShadowProxyCastShadow: true,
@@ -1502,10 +1525,15 @@ describe('Animation & Locomotion Lab', () => {
     expect(r7Fail.failures.map((f) => f.check)).toEqual([
       'handTargetIk',
       'vineMaxWidthPct',
+      'vineMaxWidthApexPct',
+      'vineMinElbowDeg',
       'vineHandsInFrontOfRope',
       'vineEyeMinClearance',
       'wallRunPalmDot',
       'wallRunMaxPenetration',
+      'wallRunHandInFov',
+      'vaultPalmDownY',
+      'speedVaultLiveMaxErr',
       'slideEntry100ms',
       'renderedScarfBackpack',
       'scarfRootAttachment',

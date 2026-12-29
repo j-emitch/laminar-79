@@ -345,7 +345,7 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
       expect(Math.abs(bootWorldPos.z - startZ)).toBeLessThan(0.015);
     }
 
-    // Moving hand grab pin snaps immediately during vine_swing
+    // Moving hand grab pin converges smoothly under <= 23.2 rad/s arm slew during vine_swing
     const vineTarget = { x: 0.08, y: 1.95, z: -0.45 };
     pilot.group.position.set(0, 0, 0);
     pilot.setLocomotionContext({
@@ -354,12 +354,14 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
       handTargetR: vineTarget,
       handLockR: 1.0,
     });
-    pilot.update('vine_swing', makeBaseParams({ walkPhase: 0.4, airborne: true }), 1 / 60, 0.5);
+    for (let s = 0; s < 12; s++) {
+      pilot.update('vine_swing', makeBaseParams({ walkPhase: 0.4, airborne: true }), 1 / 60, 0.5 + s / 60);
+    }
     pilot.group.updateMatrixWorld(true);
     const handR = pilot.group.getObjectByName('pilot3d_hand_r')!;
     const handWorldPos = new THREE.Vector3();
     handR.getWorldPosition(handWorldPos);
-    // Right hand should track directly toward the pinned target (bounded only by max arm reach)
+    // Right hand should converge directly toward the pinned target (bounded only by max arm reach)
     expect(handWorldPos.y).toBeGreaterThan(1.7);
 
     pilot.dispose();
@@ -514,7 +516,9 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
       handTargetL: { x: -0.3, y: 1.5, z: -10.3 },
       handLockL: 1.0,
     });
-    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 2 / 60);
+    for (let s = 0; s < 12; s++) {
+      pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, (2 + s) / 60);
+    }
     pilot.group.updateMatrixWorld(true);
     handL.getWorldPosition(worldPos);
     expect(worldPos.distanceTo(new THREE.Vector3(-0.3, 1.5, -10.3))).toBeLessThan(0.01);
@@ -527,7 +531,9 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
       handTargetR: { x: 0.3, y: 1.5, z: -10.3 },
       handLockR: 1.0,
     });
-    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 3 / 60);
+    for (let s = 0; s < 12; s++) {
+      pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, (14 + s) / 60);
+    }
     pilot.group.updateMatrixWorld(true);
     handR.getWorldPosition(worldPos);
     expect(worldPos.distanceTo(new THREE.Vector3(0.3, 1.5, -10.3))).toBeLessThan(0.01);
@@ -538,7 +544,7 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
       handTargetR: { x: 0.3, y: 1.5, z: -10.3 },
       handLockR: 0.2,
     });
-    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 4 / 60);
+    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 26 / 60);
 
     pilot.group.position.set(0, 0, -20.0);
     pilot.setLocomotionContext({
@@ -547,7 +553,9 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
       handTargetR: { x: 0.3, y: 1.5, z: -20.3 },
       handLockR: 1.0,
     });
-    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 5 / 60);
+    for (let s = 0; s < 12; s++) {
+      pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, (27 + s) / 60);
+    }
     pilot.group.updateMatrixWorld(true);
     handR.getWorldPosition(worldPos);
     expect(worldPos.distanceTo(new THREE.Vector3(0.3, 1.5, -20.3))).toBeLessThan(0.01);

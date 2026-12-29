@@ -1114,13 +1114,13 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     };
 
     // Continuous rectangular stepped chamfered basalt foundation plinth spanning y+0.15 down into skirtBottomY
-    // (widthX = 4.76m -> maxX = cx + 2.38 = -739.42, preserving >= 2.25m clearance to sec_cal_chime_ledge; zero air gap).
+    // (widthX = 4.75m -> maxX = cx + 2.375 = -739.425 <= -739.42, preserving >= 2.25m clearance to sec_cal_chime_ledge; zero air gap).
     const plinthTopY = y + 0.15;
     const plinthHeight = Math.max(SECRET_SITES_MIN_SKIRT_DEPTH_M, plinthTopY - skirtBottomY);
     addStaticPart(
       ctx,
       'stone',
-      makeChamferedSlabGeo(4.76, plinthHeight, 17.6, 0.09),
+      makeChamferedSlabGeo(4.75, plinthHeight, 20.4, 0.09),
       cx,
       plinthTopY - plinthHeight * 0.5,
       z,
@@ -1132,11 +1132,11 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
       0.54,
       0.90
     );
-    // Stepped basalt ground-line collar wrapping crown pad (y-1.25..y-0.12; maxX = -739.37 -> >= 2.25m clearance)
+    // Stepped basalt ground-line collar wrapping crown pad (y-1.25..y-0.12; maxX = -739.425 -> >= 2.25m clearance)
     addStaticPart(
       ctx,
       'stone',
-      makeChamferedSlabGeo(4.86, 1.13, 17.68, 0.06),
+      makeChamferedSlabGeo(4.75, 1.13, 20.48, 0.06),
       cx,
       y - 0.685,
       z,
@@ -1168,22 +1168,22 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     );
 
     // Lower basalt step core + chamfered plinth, mid-riser molding, nosing cap, pilasters & bronze fillet
-    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.8, 1.8, 17.6, 0.09), cx, y + 0.9, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.58, 0.95);
-    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.94, 0.28, 17.74, 0.05), cx, y + 0.14, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.50, 0.88);
-    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.88, 0.18, 17.68, 0.04), cx, y + 0.92, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.66, 1.0);
-    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.96, 0.24, 17.76, 0.06), cx, y + 1.72, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.74, 1.04);
-    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(4.92, 0.08, 15.4), cx, y + 1.56, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, 0, 0, 0.76, 1.02);
-    for (const pzOff of [-5.2, -2.6, 0, 2.6, 5.2]) {
-      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.94, 1.24, 0.56, 0.04), cx, y + 0.88, z + pzOff, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0, 0, 0.62, 0.98);
+    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.68, 1.8, 20.4, 0.09), cx, y + 0.9, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.58, 0.95);
+    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.75, 0.28, 20.54, 0.05), cx, y + 0.14, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.50, 0.88);
+    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.72, 0.18, 20.48, 0.04), cx, y + 0.92, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.66, 1.0);
+    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.75, 0.24, 20.56, 0.06), cx, y + 1.72, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.74, 1.04);
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(4.73, 0.08, 18.2), cx, y + 1.56, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, 0, 0, 0.76, 1.02);
+    for (const pzOff of [-6.8, -3.4, 0, 3.4, 6.8]) {
+      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.74, 1.24, 0.56, 0.04), cx, y + 0.88, z + pzOff, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0, 0, 0.62, 0.98);
     }
 
-    // Middle basalt step core + chamfered relief band, nosing cap, pilasters & bronze fillet
-    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.2, 1.2, 15.6, 0.08), cx, y + 2.3, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
-    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.3, 0.16, 15.7, 0.04), cx, y + 2.28, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.72, 1.02);
-    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.36, 0.2, 15.76, 0.05), cx, y + 2.82, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.78, 1.04);
-    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(4.32, 0.07, 13.6), cx, y + 2.68, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, 0, 0, 0.78, 1.04);
-    for (const pzOff of [-3.2, 0, 3.2]) {
-      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.32, 0.78, 0.48, 0.04), cx, y + 2.26, z + pzOff, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.70, 1.02);
+    // Middle basalt step core (4.56m x 18.6m encloses 4.4m pylon footings with 0.00m cantilever in X and Z)
+    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.56, 1.2, 18.6, 0.08), cx, y + 2.3, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
+    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.62, 0.16, 18.7, 0.04), cx, y + 2.28, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.72, 1.02);
+    addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.66, 0.2, 18.76, 0.05), cx, y + 2.82, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.78, 1.04);
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(4.60, 0.07, 16.6), cx, y + 2.68, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, 0, 0, 0.78, 1.04);
+    for (const pzOff of [-3.8, 0, 3.8]) {
+      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.62, 0.78, 0.48, 0.04), cx, y + 2.26, z + pzOff, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.70, 1.02);
     }
 
     // Upper altar curb + bronze rim inlay
@@ -1193,9 +1193,9 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     // Twin carved multi-tier leaning basalt portal pylons flanking along Z (z ± 6.8), facing ±X
     for (const side of [-1, 1] as const) {
       const pz = z + side * 6.8;
-      // Chamfered lower carved plinth footing + beveled plinth cap molding (matches dais; >= 2.25m clearance)
-      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.4, 5.2, 4.4, 0.14), cx, y + 5.1, pz + side * 0.6, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, side * 0.04, 0, 0, 0.56, 0.92);
-      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.8, 0.72, 4.8, 0.10), cx, y + 7.75, pz + side * 0.55, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
+      // Chamfered lower carved plinth footing + beveled plinth cap molding seated flush inside dais down to y+1.70m (0.00m cantilever, maxX <= -739.42)
+      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.4, 6.0, 4.4, 0.14), cx, y + 4.7, pz + side * 0.15, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, side * 0.04, 0, 0, 0.56, 0.92);
+      addStaticPart(ctx, 'stone', makeChamferedSlabGeo(4.68, 0.72, 4.68, 0.10), cx, y + 7.75, pz + side * 0.15, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
       // Tapered chamfered basalt main shaft
       addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 16.5, 3.2), cx, y + 13.8, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, side * 0.08, 0, 0, 0.64, 0.98);
       // Carved vertical basalt rib buttresses flanking north/south faces + mid-shaft stone collar rib

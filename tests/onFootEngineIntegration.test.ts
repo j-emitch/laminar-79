@@ -1101,6 +1101,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
       heatFactor: 0.35,
       machNumber: 3.2,
       vhfBlackout: false,
+      speedDir: { x: 0, y: -14 / 115, z: -1 },
     });
     for (let i = 0; i < 30; i++) {
       sim.step({ player: rawKeys }, FIXED_DT);
@@ -1178,7 +1179,11 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     const sp = soloSim.getPlayer()!;
     flightOf(sp).reentryHeat = 0.12;
     sp.pos = { x: 0, y: soloSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
-    sp.vel = { x: 0, y: -4, z: -180 };
+    sp.vel = { x: 0, y: -4, z: -120 };
+    const shallowPitch = Math.atan2(-4, 120);
+    const shallowQ = qFromAxisAngle({ x: 1, y: 0, z: 0 }, shallowPitch);
+    sp.quat = qClone(shallowQ);
+    sp.prevQuat = qClone(shallowQ);
     soloSim.step({ player: createEmptyRawKeys() }, FIXED_DT);
     expect(sp.aero.entryCorridor).toBe('SHALLOW');
     expect(soloSim.getSpaceDynamicsTelemetry().reentryForces.skipLiftAccel).toBeGreaterThan(0);
@@ -1188,7 +1193,9 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     flightOf(cp).chorus = new ChorusFlight('rescue', 'calibration');
     flightOf(cp).reentryHeat = 0.12;
     cp.pos = { x: 0, y: chorusSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
-    cp.vel = { x: 0, y: -4, z: -180 };
+    cp.vel = { x: 0, y: -4, z: -120 };
+    cp.quat = qClone(shallowQ);
+    cp.prevQuat = qClone(shallowQ);
     chorusSim.step({ player: createEmptyRawKeys() }, FIXED_DT);
     expect(chorusSim.getSpaceDynamicsTelemetry().reentryForces.skipLiftAccel).toBe(0);
     expect(cp.aero.reentryHeatFactor).toBe(0);
@@ -1924,6 +1931,114 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     sim.step({ player: createEmptyRawKeys() }, FIXED_DT);
     expect(Number.isFinite(p.aero.gLoad)).toBe(true);
     expect(Number.isFinite(p.aero.cl)).toBe(true);
+  });
+
+  it('preserves getParkedCraftPos() unchanged after on_foot -> hoverboard and on_foot -> windsurf exits', () => {
+    for (const targetSpeeder of ['hoverboard', 'windsurf'] as const) {
+      const sim = createSimForWorld('calibration', true);
+      const parkPos = { x: 18, y: sim.terrain.heightAt(18, -24) + 1.1, z: -24 };
+      const footPos = { x: -42, y: sim.terrain.heightAt(-42, 36), z: 36 };
+
+      sim.parkPlayerCraftAt(parkPos, 0.65, false);
+      sim.deployOnFoot({
+        pos: footPos,
+        yaw: 0.25,
+        vel: { x: 0, y: 0, z: -8 },
+        preserveParkedCraftPos: true,
+      });
+
+      const beforePos = { ...sim.getParkedCraftPos() };
+      expect(beforePos.x).toBe(parkPos.x);
+      expect(beforePos.y).toBe(parkPos.y);
+      expect(beforePos.z).toBe(parkPos.z);
+
+      sim.exitOnFootToSpeeder(targetSpeeder);
+      expect(sim.getVehicleMode()).toBe(targetSpeeder);
+
+      const afterPos = sim.getParkedCraftPos();
+      expect(afterPos.x, `${targetSpeeder} parked x`).toBe(beforePos.x);
+      expect(afterPos.y, `${targetSpeeder} parked y`).toBe(beforePos.y);
+      expect(afterPos.z, `${targetSpeeder} parked z`).toBe(beforePos.z);
+
+      // Speeder deploys at the pilot's on-foot location, not the parked aircraft origin.
+      const speederPos =
+        targetSpeeder === 'hoverboard' ? sim.getHoverboardState().pos : sim.getWindsurfState().pos;
+      expect(speederPos.x, `${targetSpeeder} deploy x`).toBeCloseTo(footPos.x, 4);
+      expect(speederPos.z, `${targetSpeeder} deploy z`).toBeCloseTo(footPos.z, 4);
+    }
+  });
+
+  it('holds 8/8 SHALLOW (sol_drifter, f1..f6, [2.3, 3.0]G, dVy>0) and STEEP (chronos_dart, f1..f8, [4.3, 5.6]G) reentry corridors with zero G-LOC', () => {
+    const rawKeys = createEmptyRawKeys();
+    const makeTierSim = (world: FlightWorld, tier: 'sol_drifter' | 'chronos_dart') => {
+      const sim = new FluidSimEngine(1979);
+      sim.initWorld({
+        ...region(world),
+        encounterId: world,
+        expedition: true,
+        spawns: [
+          {
+            id: 'player',
+            name: 'SOL-79',
+            isPlayer: true,
+            tier,
+            upgrades: { ...createDefaultDossier().upgrades },
+            pos: { x: 0, y: 120, z: 0 },
+            vel: { x: 0, y: 0, z: -48 },
+            autoTrim: true,
+          },
+        ],
+      });
+      return sim;
+    };
+
+    for (const world of FLIGHT_WORLDS) {
+      // SHALLOW: sol_drifter, heatFactor 0.35, 0.72*karman, no explicit speedDir, f1..f6
+      const shallowSim = makeTierSim(world, 'sol_drifter');
+      shallowSim.applyReentryTestState({
+        karmanFraction: 0.72,
+        heatFactor: 0.35,
+        machNumber: 4.5,
+      });
+      const sp = shallowSim.getPlayer()!;
+      const vy0 = sp.vel.y;
+      expect(vy0, `${world} SHALLOW init vy`).toBeCloseTo(-4.5, 4);
+      for (let f = 1; f <= 6; f++) {
+        shallowSim.step({ player: rawKeys }, FIXED_DT);
+        const g = sp.aero.gLoad;
+        expect(sp.aero.entryCorridor, `${world} SHALLOW f${f} corridor`).toBe('SHALLOW');
+        expect(sp.aero.glocActive, `${world} SHALLOW f${f} gloc`).toBe(false);
+        expect(g, `${world} SHALLOW f${f} gLoad`).toBeGreaterThanOrEqual(2.3);
+        expect(g, `${world} SHALLOW f${f} gLoad`).toBeLessThanOrEqual(3.0);
+      }
+      expect(sp.vel.y - vy0, `${world} SHALLOW deltaVy`).toBeGreaterThan(0);
+
+      // STEEP: chronos_dart, heatFactor 0.88, 0.75*karman, M=5.5, vhfBlackout, f1..f8
+      const steepSim = makeTierSim(world, 'chronos_dart');
+      steepSim.applyReentryTestState({
+        karmanFraction: 0.75,
+        heatFactor: 0.88,
+        machNumber: 5.5,
+        vhfBlackout: true,
+      });
+      const tp = steepSim.getPlayer()!;
+      for (let f = 1; f <= 8; f++) {
+        steepSim.step({ player: rawKeys }, FIXED_DT);
+        const g = tp.flight?.pilotG ?? tp.aero.gLoad;
+        expect(tp.aero.entryCorridor, `${world} STEEP f${f} corridor`).toBe('STEEP');
+        expect(tp.aero.glocActive, `${world} STEEP f${f} gloc`).toBe(false);
+        expect(g, `${world} STEEP f${f} gLoad`).toBeGreaterThanOrEqual(4.3);
+        expect(g, `${world} STEEP f${f} gLoad`).toBeLessThanOrEqual(5.6);
+      }
+    }
+  });
+
+  it('unifies sprint_ramp badge and sprinting poseKind thresholds at 5.5 m/s in engine.ts', () => {
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'engine.ts'), 'utf8');
+    expect(engineSrc).toContain(
+      "po.activeVerb === 'sprint_ramp' && po.horizSpeed >= 5.5 ? 'sprint_ramp' : 'none';"
+    );
+    expect(engineSrc).toContain("} else if (po.horizSpeed >= 5.5) {\n        this.onFootAux.poseKind = 'sprinting';");
   });
 
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {

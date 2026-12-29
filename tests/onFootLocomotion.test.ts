@@ -24,6 +24,7 @@ import {
   createOnFootLocomotionAux,
   interpolateOnFootPose,
   stepOnFootLocomotion,
+  stepOnFootStridePhase,
   wrapAngleRad,
 } from '../src/sim/onFootLocomotion';
 import type { OnFootSurfaceProbe } from '../src/sim/onFootLocomotion';
@@ -330,6 +331,43 @@ describe('onFootLocomotion — strict ground vs water separation (no Jesus-walki
       stepOnFootLocomotion(state, aux, input, dryProbe, GRAVITY_TIERS.aurelia, DT, ev);
     }
     expect(state.wetBootSteps).toBe(0);
+  });
+
+  it('fires wetBootPrintThisTick on the 6th step (1 -> 0) and preserves sticky flag on stepOnFootStridePhase', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const ev = createEmptyOnFootStepEvents();
+    state.wetBootSteps = WET_BOOT_MAX_STEPS;
+    state.walkPhase = 0;
+
+    const history: number[] = [state.wetBootSteps];
+    let wetPrintTicks = 0;
+    let seventhStepWet = false;
+    let stepsSeen = 0;
+    for (let i = 0; i < 1000 && stepsSeen < 7; i++) {
+      ev.footstepThisTick = false;
+      ev.wetBootPrintThisTick = false;
+      stepOnFootStridePhase(state, aux, 4.4, GRAVITY_TIERS.aurelia, DT, false, 0, ev);
+      if (ev.footstepThisTick) {
+        stepsSeen++;
+        history.push(state.wetBootSteps);
+        if (stepsSeen <= 6) {
+          expect(ev.wetBootPrintThisTick, `step ${stepsSeen}`).toBe(true);
+          if (ev.wetBootPrintThisTick) wetPrintTicks++;
+        } else {
+          seventhStepWet = ev.wetBootPrintThisTick;
+        }
+        // Calling stepOnFootStridePhase again on the same tick without clearing must keep flag sticky.
+        if (stepsSeen === 6) {
+          stepOnFootStridePhase(state, aux, 4.4, GRAVITY_TIERS.aurelia, DT, false, 0, ev);
+          expect(ev.wetBootPrintThisTick).toBe(true);
+        }
+      }
+    }
+
+    expect(history).toEqual([6, 5, 4, 3, 2, 1, 0, 0]);
+    expect(wetPrintTicks).toBe(6);
+    expect(seventhStepWet).toBe(false);
   });
 
   it('wades on groundHeight with hydrodynamic drag and splash (never floats on waterHeight)', () => {

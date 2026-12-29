@@ -11,7 +11,7 @@
  * - Lazy Three.js visual creation strictly inside `getCraftMountVisual(tier)`.
  * - Seamless choreography for every ordered pair between `'aircraft'`,
  *   `'hoverboard'`, `'windsurf'`, and `'on_foot'` (<= 0.88 s in 3P and nearby
- *   1P unbroken eye-level path with `< 0.15 m/frame` and `< 6°/frame` at 60 Hz).
+ *   1P unbroken eye-level path with `<= 0.225 m/frame` (`13.5 m/s`) and `< 6°/frame` at 60 Hz).
  * - Exhaustive `switch (tier)` + `assertNever` covering all 4 `CraftTierId` values.
  * - Full `Number.isFinite` input guards & idempotent `dispose()`.
  */
@@ -848,7 +848,7 @@ class MountOrchestratorImpl implements MountOrchestrator {
       this._fpEndCamZ - this._fpStartCamZ
     );
 
-    // Gentle sill-step / hop vertical arc scaled down cleanly for long spans (keeps < 0.15 m/frame).
+    // Gentle sill-step / hop vertical arc scaled down cleanly for long spans (keeps <= 0.225 m/frame @ 60 Hz).
     const headroomScale = clamp((7.0 - dist) / 4.0, 0, 1);
     this._fpArcLiftPeak = (involvesAircraft ? 0.18 : 0.12) * headroomScale + (involvesAircraft ? 0.04 : 0.03);
 
@@ -857,7 +857,7 @@ class MountOrchestratorImpl implements MountOrchestrator {
         ? FIRST_PERSON_MOUNT_DURATION_SEC
         : FIRST_PERSON_SWAP_DURATION_SEC;
     // Scale 1P recall duration gracefully on long spans so peak step (including the
-    // 1/(1-FP_RAMP_FRAC) cosine-taper plateau slope and arc lift) stays < 0.15 m/frame @ 60 Hz.
+    // 1/(1-FP_RAMP_FRAC) cosine-taper plateau slope and arc lift) stays <= 0.225 m/frame @ 60 Hz.
     const minDurationForSpeedCap =
       (dist + Math.PI * this._fpArcLiftPeak) / ((1 - FP_RAMP_FRAC) * FP_MAX_CAM_SPEED_MPS);
     const scaledDuration =

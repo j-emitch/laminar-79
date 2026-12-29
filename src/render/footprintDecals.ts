@@ -7,6 +7,9 @@ export const DEFAULT_FOOTPRINT_MAX_COUNT = 256;
 /** Normal-axis offset (meters) preventing z-fighting with terrain triangles. */
 export const FOOTPRINT_NORMAL_BIAS_M = 0.015;
 
+/** Extra wave-crest clearance (meters) elevating wading water_ring stamps above ripples. */
+export const FOOTPRINT_WATER_WAVE_CLEARANCE_M = 0.045;
+
 /** Polygon offset settings paired with the normal bias for zero z-fighting. */
 export const FOOTPRINT_POLYGON_OFFSET_FACTOR = -2;
 export const FOOTPRINT_POLYGON_OFFSET_UNITS = -2;
@@ -167,8 +170,8 @@ export const FOOTPRINT_SURFACE_STYLES: Readonly<
     lengthM: 0.24,
     dryColor: [0.72, 0.88, 0.94],
     wetColor: [0.78, 0.92, 0.97],
-    baseOpacity: 0.42,
-    wetOpacity: 0.52,
+    baseOpacity: 0.60,
+    wetOpacity: 0.74,
     lifetimeSec: 1.8,
     fadeInFrac: 0.08,
     fadeOutStartFrac: 0.15,
@@ -397,12 +400,12 @@ export const FOOTPRINT_DECAL_FRAG = /* glsl */ `
       col = clamp(baseCol * mix(1.0, 0.68, isWet) + vec3(scratch * mix(0.055, 0.025, isWet)), vec3(0.0), vec3(0.92));
       mask = clamp(scratch + frostAura, 0.0, 1.0);
     } else if (vShape < 3.5) {
-      // Shape 3: subtle expanding water capillary ripple rings
+      // Shape 3: crisp expanding water capillary ripple rings
       float r = length(p);
       float outerRing = 1.0 - smoothstep(0.03, 0.15, abs(r - 0.76));
-      float innerRing = (1.0 - smoothstep(0.025, 0.13, abs(r - 0.50))) * 0.58;
+      float innerRing = (1.0 - smoothstep(0.025, 0.13, abs(r - 0.50))) * 0.68;
       float env = 1.0 - smoothstep(0.84, 0.98, r);
-      col = clamp(baseCol + vec3(outerRing * 0.035), vec3(0.0), vec3(0.92));
+      col = clamp(baseCol + vec3(outerRing * 0.08), vec3(0.0), vec3(0.92));
       mask = clamp((outerRing + innerRing) * env, 0.0, 1.0);
     } else {
       // Shape 4: fractured salt crust ring around sole impression
@@ -669,9 +672,12 @@ export class FootprintDecalSystem {
     const latY = rtz * nx - rtx * nz;
     const latZ = rtx * ny - rty * nx;
 
-    const px = x + nx * this.normalBiasM + latX * (lateralOffset * side);
-    const py = y + ny * this.normalBiasM + latY * (lateralOffset * side);
-    const pz = z + nz * this.normalBiasM + latZ * (lateralOffset * side);
+    const biasM = isWater
+      ? this.normalBiasM + FOOTPRINT_WATER_WAVE_CLEARANCE_M
+      : this.normalBiasM;
+    const px = x + nx * biasM + latX * (lateralOffset * side);
+    const py = y + ny * biasM + latY * (lateralOffset * side);
+    const pz = z + nz * biasM + latZ * (lateralOffset * side);
 
     const slot = this.writeCursor;
     this.writeCursor = (slot + 1) % this.maxCount;

@@ -353,9 +353,11 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       // shallowSkipG scales down cleanly when aeroNormalG > 1.5G and stays inside 0.45..1.05G when <= 1.5G
       const unscaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 1.2);
       const scaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 2.5);
+      const cappedHigh = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 3.4);
       expect(unscaled.skipLiftAccel / 9.81).toBeGreaterThanOrEqual(0.45);
       expect(unscaled.skipLiftAccel / 9.81).toBeLessThanOrEqual(1.05);
       expect(scaled.skipLiftAccel).toBeCloseTo(unscaled.skipLiftAccel * 0.5, 4);
+      expect(cappedHigh.skipLiftAccel).toBe(0);
     });
   });
 
@@ -785,6 +787,35 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       });
       expect(mp.aero.airspeed).toBeLessThanOrEqual(360);
       expect(mp.aero.airspeed).toBeGreaterThan(350);
+    });
+
+    it('eliminates the Chronos-X M=1.04 @ 0.465*karman lift spike (<6G) while leaving Chorus untouched', () => {
+      const rawKeys = createEmptyRawKeys();
+      const soloSim = createExpeditionSim('calibration');
+      soloSim.applyReentryTestState({
+        karmanFraction: 0.465,
+        heatFactor: 0,
+        machNumber: 1.04,
+      });
+      const soloP = soloSim.getPlayer()!;
+      let peakSoloG = 0;
+      for (let i = 0; i < 20; i++) {
+        soloSim.step({ player: rawKeys }, FIXED_DT);
+        peakSoloG = Math.max(peakSoloG, soloP.flight?.pilotG ?? soloP.aero.gLoad);
+      }
+      expect(peakSoloG).toBeLessThan(6.0);
+
+      // Chorus flight at the same supersonic state must NOT engage soloHypersonicGate
+      const chorusSim = createExpeditionSim('calibration');
+      const cp = chorusSim.getPlayer()!;
+      flightOf(cp).chorus = new ChorusFlight('rescue', 'calibration');
+      chorusSim.applyReentryTestState({
+        karmanFraction: 0.465,
+        heatFactor: 0,
+        machNumber: 1.04,
+      });
+      chorusSim.step({ player: rawKeys }, FIXED_DT);
+      expect(cp.flight?.pilotG ?? cp.aero.gLoad).toBeGreaterThan(10.0);
     });
   });
 });

@@ -322,7 +322,7 @@ export function stepPilotHeadKinematics(
   const reentryHarnessPress =
     reentryHeat * (0.008 + clamp(decelPress / 2.0, 0, 1) * 0.014);
   const reentrySurgePlungeZ = reentrySurgeG * 0.0055; // 0..0.0275 m forward at <=5G
-  const reentrySurgePitch = -reentrySurgeG * 0.0075; // 0..-0.0375 rad (~-2.15°) nose-down plunge
+  const reentrySurgePitch = -reentrySurgeG * 0.0045; // 0..-0.0225 rad (~-1.29°) nose-down plunge
   const targetOffZ =
     longAccelG >= 0
       ? clamp(
@@ -332,7 +332,7 @@ export function stepPilotHeadKinematics(
         )
       : clamp(
           -decelPress * 0.012 - reentryHarnessPress + whipPulse * 0.016 - reentrySurgePlungeZ,
-          -0.040,
+          -0.028,
           0.046
         );
 

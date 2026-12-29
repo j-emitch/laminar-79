@@ -345,7 +345,7 @@ function computeTrialAwareLawAug(
 /**
  * Returns a smooth [0, 1] guard factor strictly for solo expedition flights
  * (`expedition && !chorus`) in supersonic/hypersonic upper-atmosphere regimes:
- * - Upper band (`y > 0.55 * karman`): ramps smoothly across Mach 1.0..1.08.
+ * - Upper band (`y > 0.38 * karman`): ramps smoothly across Mach 1.0..1.08 (aligned with `computeHighAltMachAssist`).
  * - Mid-upper hypersonic (`y > 0.35 * karman && M > 2.2`): ramps across Mach 2.2..2.5.
  * Returns exact 0 for all low-altitude, subsonic/transonic (M <= 1.0), and Chorus flight
  * so existing aero physics remain 100% bit-identical.
@@ -359,7 +359,7 @@ function soloHypersonicGate(craft: AircraftState, machNumber: number): number {
     typeof rawKarman === 'number' && Number.isFinite(rawKarman) && rawKarman > 200
       ? rawKarman
       : 1200;
-  if (craft.pos.y > 0.55 * karman) {
+  if (craft.pos.y > 0.38 * karman) {
     return smoothstep(1.0, 1.08, machNumber);
   }
   if (craft.pos.y > 0.35 * karman && machNumber > 2.2) {
@@ -370,7 +370,7 @@ function soloHypersonicGate(craft: AircraftState, machNumber: number): number {
 
 /**
  * Caps effective dynamic pressure so peak upper-atmosphere supersonic/hypersonic
- * lift and drag stay in a controllable ~3-6G envelope instead of spiking to >70G G-LOC.
+ * lift and drag stay in a controllable ~3-6G envelope instead of spiking to >30G G-LOC.
  * Exact no-op when `gate <= 0` or `q <= qCap`.
  */
 function applySoloHypersonicQCap(
@@ -381,7 +381,9 @@ function applySoloHypersonicQCap(
   if (gate <= 0) return q;
   const qCap = (craft.mass * 9.80665 * 1.6) / Math.max(8, craft.wingArea);
   if (q <= qCap) return q;
-  return q + (qCap - q) * gate;
+  const t = 1 - clamp(gate, 0, 1);
+  const t2 = t * t;
+  return qCap + (q - qCap) * (t2 * t2);
 }
 
 function applySoloHypersonicWaveDragCap(rawWaveDrag: number, gate: number): number {

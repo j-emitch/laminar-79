@@ -2004,6 +2004,9 @@ export function buildWorldInteractionsVisual(
     if (disposed) return;
     disposed = true;
     unregisterPlanarClip();
+    grappleCueMesh?.dispose();
+    beaconMesh?.dispose();
+    kineticMesh?.dispose();
     for (const geo of ownedGeometries) geo.dispose();
     for (const mat of ownedMaterials) mat.dispose();
     group.clear();

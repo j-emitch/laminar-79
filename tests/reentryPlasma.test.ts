@@ -375,6 +375,12 @@ describe('ReentryPlasmaVisual', () => {
       expect(bound, `${pair.name} uniform key mismatch`).toEqual(declared);
     }
 
+    expect(REENTRY_INNER_SHELL_FRAG).toContain('length(vViewPos.xy) / max(length(vViewPos), 1e-4)');
+    expect(REENTRY_INNER_SHELL_FRAG).toContain('smoothstep(0.28, 0.72, offAxis)');
+    expect(REENTRY_OUTER_SHELL_FRAG).toContain('length(vViewPos.xy) / max(length(vViewPos), 1e-4)');
+    expect(REENTRY_OUTER_SHELL_FRAG).toContain('smoothstep(0.26, 0.70, offAxis)');
+    expect(REENTRY_OUTER_SHELL_FRAG).toContain('smoothstep(0.04, 0.24, vUv.y + uBlackout * 0.14)');
+
     visual.dispose();
   });
 
@@ -439,6 +445,7 @@ describe('ReentryPlasmaVisual', () => {
     const innerMatSpy = vi.spyOn(visual.innerMaterial, 'dispose');
     const outerMatSpy = vi.spyOn(visual.outerMaterial, 'dispose');
     const emberMatSpy = vi.spyOn(visual.emberMaterial, 'dispose');
+    const emberMeshSpy = vi.spyOn(visual.emberMesh, 'dispose');
 
     visual.dispose();
     visual.dispose();
@@ -456,6 +463,7 @@ describe('ReentryPlasmaVisual', () => {
     expect(innerMatSpy).toHaveBeenCalledTimes(1);
     expect(outerMatSpy).toHaveBeenCalledTimes(1);
     expect(emberMatSpy).toHaveBeenCalledTimes(1);
+    expect(emberMeshSpy).toHaveBeenCalledTimes(1);
 
     // Post-dispose calls must remain safe no-ops
     visual.update({ heatFactor: 1.0, machNumber: 8.0, corridorStatus: 'STEEP', isVhfBlackout: true });
@@ -512,7 +520,7 @@ describe('ReentryPlasmaVisual', () => {
             instMat.decompose(pos, quat, scale);
             dir.set(0, 0, 1).applyQuaternion(quat).normalize();
             const halfLen = scale.z * 0.5;
-            const wallRadius = 0.028 * scale.x;
+            const wallRadius = 0.075 * scale.x;
 
             // Check fore-tip (-halfLen), aft-tip (+halfLen), and interior axial samples
             for (let sIdx = 0; sIdx <= 10; sIdx++) {
@@ -525,7 +533,7 @@ describe('ReentryPlasmaVisual', () => {
                   minWallR = wallR;
                   worstDesc = `heat=${heatFactor} mach=${machNumber} bo=${isVhfBlackout} i=${i} s=${s} z=${samplePt.z.toFixed(3)}`;
                 }
-                if (wallR < 1.70) wallViolations++;
+                if (wallR < 1.75) wallViolations++;
               }
             }
 
@@ -536,7 +544,7 @@ describe('ReentryPlasmaVisual', () => {
               if (worldVert.z > REENTRY_CANOPY_EXCLUSION_Z) {
                 const vr = Math.hypot(worldVert.x, worldVert.y);
                 if (vr < minVertexR) minVertexR = vr;
-                if (vr < 1.70) vertexViolations++;
+                if (vr < 1.75) vertexViolations++;
               }
             }
           }
@@ -570,9 +578,9 @@ describe('ReentryPlasmaVisual', () => {
     expect(wallViolations, `Worst wall clearance: ${minWallR.toFixed(4)}m at ${worstDesc}`).toBe(0);
     expect(vertexViolations, `Worst vertex clearance: ${minVertexR.toFixed(4)}m`).toBe(0);
     expect(shellViolations, `Worst shell clearance: ${minShellR.toFixed(4)}m at ${worstShellDesc}`).toBe(0);
-    expect(minWallR).toBeGreaterThanOrEqual(1.70);
+    expect(minWallR).toBeGreaterThanOrEqual(1.75);
     expect(minWallR).toBeGreaterThan(REENTRY_CANOPY_EXCLUSION_RADIUS_M);
-    expect(minVertexR).toBeGreaterThanOrEqual(1.70);
+    expect(minVertexR).toBeGreaterThanOrEqual(1.75);
     expect(minShellR).toBeGreaterThanOrEqual(1.70);
 
     visual.dispose();

@@ -1095,4 +1095,74 @@ describe('parkourMeshes', () => {
     handle.dispose();
     control.dispose();
   });
+
+  it('avoids interior center-fan cap vertices at (0, y, 0), keeps exact convex cap areas/normals, and guards perspective w≈0', () => {
+    const pieces = makeAllKindsPieces({ copies: 1 });
+    const handle = buildParkourMeshes(pieces);
+
+    const expectNoCenterCapVertex = (kind: ParkourPieceKind, capY: number, expectedNy: number, expectedTris: number) => {
+      const geo = handle.getMeshForKind(kind)!.geometry;
+      const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+      const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
+      let triCount = 0;
+      let area = 0;
+      for (let i = 0; i < pos.count; i += 3) {
+        const y0 = pos.getY(i);
+        const y1 = pos.getY(i + 1);
+        const y2 = pos.getY(i + 2);
+        const ny = norm.getY(i);
+        if (Math.abs(y0 - capY) > 1e-4 || Math.abs(y1 - capY) > 1e-4 || Math.abs(y2 - capY) > 1e-4) continue;
+        if (Math.sign(ny) !== Math.sign(expectedNy) || Math.abs(ny) < 0.99) continue;
+        triCount++;
+        for (let k = 0; k < 3; k++) {
+          const x = pos.getX(i + k);
+          const z = pos.getZ(i + k);
+          expect(Math.hypot(x, z), `${kind} cap y=${capY} must not place a vertex at (0,y,0)`).toBeGreaterThan(0.1);
+        }
+        const ax = pos.getX(i + 1) - pos.getX(i);
+        const az = pos.getZ(i + 1) - pos.getZ(i);
+        const bx = pos.getX(i + 2) - pos.getX(i);
+        const bz = pos.getZ(i + 2) - pos.getZ(i);
+        // Signed area in XZ must have uniform sign (strictly convex, zero flipped/overlapping tris)
+        const crossY = az * bx - ax * bz;
+        expect(Math.sign(crossY), `${kind} cap y=${capY} winding matches normal`).toBe(Math.sign(expectedNy));
+        area += Math.abs(crossY) * 0.5;
+      }
+      expect(triCount, `${kind} cap y=${capY} triangle count`).toBe(expectedTris);
+      expect(area, `${kind} cap y=${capY} positive area`).toBeGreaterThan(0.05);
+      return area;
+    };
+
+    // ledge top cap: 2 triangles covering exact 0.976 x 0.976 copingTopRing
+    const ledgeArea = expectNoCenterCapVertex('ledge', 0.5, 1, 2);
+    expect(ledgeArea).toBeCloseTo(0.976 * 0.976, 5);
+
+    // hex_pillar crown & base: 6 - 2 = 4 tris each
+    expectNoCenterCapVertex('hex_pillar', 0.5, 1, 4);
+    expectNoCenterCapVertex('hex_pillar', -0.5, -1, 4);
+
+    // snow_cushion top & bottom: 8 - 2 = 6 tris each
+    expectNoCenterCapVertex('snow_cushion', 0.5, 1, 6);
+    expectNoCenterCapVertex('snow_cushion', -0.5, -1, 6);
+
+    // thermal_vent inner throat floor & outer bottom: 16 - 2 = 14 tris each
+    expectNoCenterCapVertex('thermal_vent', 0.18, 1, 14);
+    expectNoCenterCapVertex('thermal_vent', -0.5, -1, 14);
+
+    // Verify perspective-only w≈0 vertex guard is injected after #include <project_vertex>
+    const ledgeMat = handle.getMeshForKind('ledge')!.material as THREE.MeshStandardMaterial;
+    const stub = {
+      uniforms: {} as Record<string, THREE.IUniform>,
+      vertexShader: '#include <common>\n#include <color_vertex>\n#include <project_vertex>\nvoid main(){}',
+      fragmentShader:
+        '#include <common>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <emissivemap_fragment>\n#include <lights_fragment_begin>\nvoid main(){}',
+    };
+    ledgeMat.onBeforeCompile(stub as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+    expect(stub.vertexShader).toContain('#include <project_vertex>');
+    expect(stub.vertexShader).toContain('abs(projectionMatrix[2][3]) > 0.5');
+    expect(stub.vertexShader).toContain('abs(gl_Position.w) < 0.004');
+    expect(stub.vertexShader).not.toMatch(/defined\s*\(\s*NUM_[A-Z_]*LIGHTS\s*\)/);
+
+    handle.dispose();
+  });
 });

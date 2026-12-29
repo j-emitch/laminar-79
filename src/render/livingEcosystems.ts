@@ -592,7 +592,7 @@ ${SWELLS.map((w) => {
 
     vec3 localWorld = posWorld + sideDir * lp.x + vec3(0.0, lp.y, 0.0) + tangentDir * lp.z;
     float swellLift = evalMarineSwellY(localWorld.xz, uOceanGravity, uEcoTime, aSwellScale, aFlowDir, aRiverMask);
-    localWorld.y += swellLift + (aSwellScale > 0.005 ? 1.10 : 0.24);
+    localWorld.y += swellLift + (aSwellScale > 0.005 ? 0.32 : 0.24);
     vec4 wp = modelMatrix * vec4(localWorld, 1.0);
     vBodyUv = uv;
     vSpecies = species;
@@ -634,14 +634,16 @@ export const ECO_MARINE_FRAG = /* glsl */ `
       float wing = wingBand * spanEnv;
       float torso = 1.0 - smoothstep(0.68, 1.0, (ax * ax) / (0.19 * 0.19) + pow(max(abs(f - 0.12) / 0.38, 0.0001), 2.0));
       float pelvic = 1.0 - smoothstep(0.65, 1.0, (ax * ax) / (0.10 * 0.10) + pow(max(abs(f + 0.20) / 0.14, 0.0001), 2.0));
-      float lobeX = 0.125 - 0.02 * clamp((f - 0.42) / 0.28, 0.0, 1.0);
-      float lobeDist = abs(ax - lobeX) / 0.044;
-      float lobeEnv = smoothstep(0.38, 0.46, f) * (1.0 - smoothstep(0.64, 0.74, f));
-      float cephalic = (1.0 - smoothstep(0.50, 1.05, lobeDist)) * lobeEnv;
-      float mouthNotch = (1.0 - smoothstep(0.038, 0.082, ax)) * smoothstep(0.41, 0.48, f);
+      float lobeT = clamp((f - 0.38) / 0.20, 0.0, 1.0);
+      float lobeX = 0.122 - 0.048 * lobeT * lobeT;
+      float lobeHalfW = mix(0.040, 0.012, lobeT) * sqrt(max(1.0 - lobeT * lobeT * 0.85, 0.04));
+      float lobeDist = abs(ax - lobeX) / max(lobeHalfW, 0.008);
+      float lobeEnv = smoothstep(0.36, 0.42, f) * (1.0 - smoothstep(0.54, 0.59, f));
+      float cephalic = (1.0 - smoothstep(0.45, 1.0, lobeDist)) * lobeEnv;
+      float mouthNotch = (1.0 - smoothstep(0.032, 0.072, ax)) * smoothstep(0.40, 0.47, f);
       float tailT = clamp((-0.20 - f) / 0.76, 0.0, 1.0);
-      float tailW = 0.034 * (1.0 - 0.68 * tailT) + 0.011;
-      float tail = (1.0 - smoothstep(tailW * 0.50, tailW * 1.15, ax)) * smoothstep(-0.96, -0.84, f) * (1.0 - smoothstep(-0.22, -0.12, f));
+      float tailW = 0.022 * (1.0 - 0.68 * tailT) + 0.009;
+      float tail = (1.0 - smoothstep(tailW * 0.48, tailW * 1.12, ax)) * smoothstep(-0.96, -0.84, f) * (1.0 - smoothstep(-0.22, -0.12, f));
       mask = clamp(max(max(wing, torso * 0.96) * (1.0 - mouthNotch * 0.96), max(cephalic * 0.94, max(pelvic * 0.85, tail * 0.86))), 0.0, 1.0);
       core = (1.0 - smoothstep(0.0, 0.54, ax)) * (1.0 - smoothstep(0.0, 0.46, abs(f - 0.10))) * mask;
     } else {
@@ -1170,7 +1172,7 @@ function buildMarineMesh(
         if (pSw < swMin) swMin = pSw;
         if (pSw > swMax) swMax = pSw;
       }
-      if (!isHero && swMax - swMin > 0.14) return false;
+      if (!isHero && swMax - swMin > 0.045) return false;
     }
 
     let flowX = 0.72;
@@ -1198,13 +1200,13 @@ function buildMarineMesh(
     return true;
   };
 
-  // Seed 5 hero mantas/whales in the open forward windshield lagoon lane of 03_pelagia_low_caustics.png
+  // Seed 5 hero mantas/whales in the sunlit open lagoon lane of 03_pelagia_low_caustics.png (clear of dash & cliff shadows)
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [46, -225, 0],
-    [88, -245, 1],
-    [122, -218, 0],
-    [72, -295, 1],
-    [138, -278, 0],
+    [104, -268, 0],
+    [138, -292, 1],
+    [164, -274, 0],
+    [118, -334, 1],
+    [156, -322, 0],
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];
@@ -1224,7 +1226,7 @@ function buildMarineMesh(
     return { mesh: null, count: 0 };
   }
 
-  const geo = new THREE.PlaneGeometry(1, 1, 2, 4);
+  const geo = new THREE.PlaneGeometry(1, 1, 4, 6);
   geo.rotateX(-Math.PI / 2);
 
   const swimArr = new Float32Array(anchors.length * 4);

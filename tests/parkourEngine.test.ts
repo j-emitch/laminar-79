@@ -1091,7 +1091,7 @@ describe('parkourEngine — GR1 P0/P1 regression fixes', () => {
 });
 
 describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
-  it('emits wall-side hand IK locked 6.2cm off the wall face on both left and right wall runs', () => {
+  it('emits wall-side hand IK locked 4.1cm off the wall face on both left and right wall runs', () => {
     const wall = resolveCoursePiece(
       {
         id: 'ik_wall',
@@ -1122,7 +1122,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(oLeft.wallSideSign).toBe(-1);
       expect(oLeft.contactLockL).toBe(1);
       expect(oLeft.contactLockR).toBe(0);
-      expect(oLeft.handTargetLZ - southFaceZ).toBeCloseTo(0.062, 4);
+      expect(oLeft.handTargetLZ - southFaceZ).toBeCloseTo(0.041, 4);
     }
 
     // Running West (-X) along south face => wall is on RIGHT (-Z), wallSideSign = +1
@@ -1138,7 +1138,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       expect(oRight.wallSideSign).toBe(1);
       expect(oRight.contactLockL).toBe(0);
       expect(oRight.contactLockR).toBe(1);
-      expect(oRight.handTargetRZ - southFaceZ).toBeCloseTo(0.062, 4);
+      expect(oRight.handTargetRZ - southFaceZ).toBeCloseTo(0.041, 4);
     }
   });
 
@@ -1192,7 +1192,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(oBlock.contactLockR).toBe(1);
   });
 
-  it('advances wall-run bracing hand lead to 0.48m at y + 1.44m (6.2cm off wall face)', () => {
+  it('advances wall-run bracing hand lead to 0.60m at y + 1.46m (4.1cm off wall face)', () => {
     const wall = resolveCoursePiece(
       {
         id: 'ik_wall_lead',
@@ -1218,13 +1218,13 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     for (let i = 0; i < 8; i++) {
       stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [wall], flatGround, dryWater);
       expect(o.mode).toBe('wall_run');
-      expect(o.handTargetLX - o.x).toBeCloseTo(0.48, 3);
-      expect(o.handTargetLY - o.y).toBeCloseTo(1.44, 3);
-      expect(o.handTargetLZ - southFaceZ).toBeCloseTo(0.062, 4);
+      expect(o.handTargetLX - o.x).toBeCloseTo(0.60, 3);
+      expect(o.handTargetLY - o.y).toBeCloseTo(1.46, 3);
+      expect(o.handTargetLZ - southFaceZ).toBeCloseTo(0.041, 4);
     }
   });
 
-  it('unifies vine anchor Y (slabBottomY + 0.04), hangs pilot at (-0.45m fwd, -1.66m y), and places front-braid hands inside reach', () => {
+  it('unifies vine anchor Y (slabBottomY + 0.04), hangs pilot at (-0.40m fwd, -1.66m y), and places front-braid hands inside reach', () => {
     const vine = resolveCoursePiece(
       {
         id: 'ik_vine',
@@ -1265,8 +1265,8 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       const ropeEndY = s.vineAnchorY - L * cosT;
       const ropeEndZ = s.vineAnchorZ + s.vineDirZ * (L * sinT);
 
-      // Pilot sits 0.45m aft of ropeEnd (matches #802 feasible Euclidean geometry)
-      expect(ropeEndZ - o.z).toBeCloseTo(-0.45, 4);
+      // Pilot sits 0.40m aft of ropeEnd (matched with r10-pilot-rig-lab #842 for bent elbows + >=0.32m eye clearance)
+      expect(ropeEndZ - o.z).toBeCloseTo(-0.40, 4);
       expect(ropeEndX - o.x).toBeCloseTo(0, 4);
       expect(o.y).toBeCloseTo(ropeEndY - 1.66, 4);
 
@@ -1303,7 +1303,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
 
     checkVineGeometry();
 
-    // Extreme swing angles keep vine ahead of eye, hands on live rope, and inside 0.58m arm reach
+    // Extreme swing angles keep vine ahead of eye, hands on live rope, and inside 0.65m arm reach
     for (const extremeTheta of [-0.95, 0.95]) {
       s.vineTheta = extremeTheta;
       s.vineOmega = 0;
@@ -1323,7 +1323,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(o.activeVineDirZ).toBe(0);
   });
 
-  it('sweeps vault rail hand targets cleanly across t in [0.05, 0.65] and decays lock afterward', () => {
+  it('sweeps vault rail hand targets inside deckY + 0.02..0.05m and clamps entry forward reach', () => {
     const rail = resolveCoursePiece(
       {
         id: 'ik_sweep_rail',
@@ -1346,8 +1346,10 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(o.mode).toBe('vault');
     const initialZ = o.handTargetLZ;
     const initialY = o.handTargetLY;
-    expect(initialY).toBeCloseTo(rail.deckY + 0.04, 3);
+    expect(initialY).toBeCloseTo(rail.deckY + 0.02, 3);
     expect(o.contactLockL).toBe(1);
+    // Entry forward offset is clamped inside anatomical tucked-vault clavicle reach (<= 0.86m ahead of capsule)
+    expect(o.z - o.handTargetLZ).toBeLessThanOrEqual(0.86);
 
     let midSeen = false;
     let lateDecaySeen = false;
@@ -1355,12 +1357,13 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
       stepParkour(s, o, makeInput({ moveForward: 1 }), [rail], flatGround, dryWater);
       if (s.mode !== 'vault') break;
       const t = s.stateTimer / Math.max(0.08, s.vaultDuration);
+      expect(o.handTargetLY).toBeGreaterThanOrEqual(rail.deckY + 0.02 - 1e-4);
+      expect(o.handTargetLY).toBeLessThanOrEqual(rail.deckY + 0.05 + 1e-4);
       if (t >= 0.25 && t <= 0.45) {
         midSeen = true;
         expect(o.contactLockL).toBe(1);
         expect(o.handTargetLZ).toBeLessThan(initialZ);
         expect(o.handTargetLY).toBeGreaterThan(initialY);
-        expect(o.handTargetLY).toBeLessThanOrEqual(rail.deckY + 0.08);
       }
       if (t >= 0.75 && t < 0.98) {
         lateDecaySeen = true;
@@ -1370,6 +1373,19 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     }
     expect(midSeen).toBe(true);
     expect(lateDecaySeen).toBe(true);
+
+    // Triggering at max distance (0.99m from near face) still clamps pre-reach inside tucked clavicle range
+    const sFar = createParkourState(0, 0, -0.725 + 0.99, 0);
+    sFar.vz = -8.5;
+    const oFar = createParkourOutput();
+    stepParkour(sFar, oFar, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], flatGround, dryWater);
+    expect(oFar.mode).toBe('vault');
+    const clavDist0 = Math.hypot(
+      oFar.handTargetLX - (oFar.x - 0.124),
+      oFar.handTargetLY - (oFar.y + 0.888),
+      oFar.handTargetLZ - (oFar.z - 0.224),
+    );
+    expect(clavDist0).toBeLessThanOrEqual(0.65);
   });
 
   it('bounds vault arcLift to 0.18m and minimum vaultDuration to 0.22..0.30s', () => {

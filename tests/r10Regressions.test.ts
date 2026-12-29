@@ -1643,6 +1643,8 @@ describe('Round 10 regressions', () => {
     const onFootModeTagEl = new FakeElement('span');
     const onFootSurfaceEl = new FakeElement('span');
     const onFootToolBadgeEl = new FakeElement('span');
+    const onFootCraftDistEl = new FakeElement('span');
+    onFootCraftDistEl.hidden = true;
     const onFootSpeedEl = new FakeElement('span');
     const onFootChainEl = new FakeElement('span');
     const onFootFlowFillEl = new FakeElement('div');
@@ -1674,6 +1676,7 @@ describe('Round 10 regressions', () => {
       onFootModeTagEl,
       onFootSurfaceEl,
       onFootToolBadgeEl,
+      onFootCraftDistEl,
       onFootSpeedEl,
       onFootChainEl,
       onFootFlowFillEl,
@@ -1708,6 +1711,8 @@ describe('Round 10 regressions', () => {
       lastOnFootModeTag: '',
       lastOnFootSurface: '',
       lastOnFootToolLabel: '',
+      lastOnFootCraftDistVis: false,
+      lastOnFootCraftDistText: '',
       lastOnFootSpeedStr: '',
       lastOnFootChainRank: -1,
       lastOnFootFlowPct: -1,
@@ -1796,8 +1801,9 @@ describe('Round 10 regressions', () => {
     expect(mainSrc).toContain("ofs.activeTool === 'grapple'");
     expect(mainSrc).toContain("ofs.activeTool === 'rangefinder'");
 
-    // Wading ripple stamp uses waterHeight and flat up normal; bespoke interactable cues mapped.
-    expect(mainSrc).toContain('fp.y = isWaterStamp && ofs.waterHeight > -900 ? ofs.waterHeight : ofs.pos.y;');
+    // Wading ripple stamp uses live wave-surface waterHeight and flat up normal; bespoke interactable cues mapped.
+    expect(mainSrc).toContain('Math.max(ofs.waterHeight, liveWaterY)');
+    expect(mainSrc).toContain('fp.y = stampY;');
     expect(mainSrc).toContain('fp.ny = isWaterStamp ? 1 : ofs.lastSurfaceNormal.y;');
     for (const cue of ['gravity_monolith', 'aurora_beacon_tuner', 'biolum_flora', 'ice_core_beacon']) {
       expect(mainSrc).toContain(`triggerInteractableCue?.('${cue}')`);
@@ -1822,5 +1828,150 @@ describe('Round 10 regressions', () => {
 
     // No #if defined(NUM_*_LIGHTS) regressions in owned files.
     expect(mainSrc).not.toMatch(/#if defined\(NUM_.*_LIGHTS\)/);
+  });
+
+  it('13. [P2-20b/P2-19c] compacts .onfoot-hints to 1 desktop line and updates parkedCraftDistM zero-churn', () => {
+    const hudSrc = readFileSync('src/render/hud.ts', 'utf8');
+    const cssSrc = readFileSync('src/style.css', 'utf8');
+
+    // [P2-20b] Compact 1-line hints without duplicate [F2] ATLAS; wrap cleanly only <= 680px.
+    expect(hudSrc).toContain(
+      'id="hud-onfoot-hints">[7/O] CRAFT · [E] USE · [F] GRAPPLE · [C] SLIDE · [Q] 180° · [R] SCAN · [1-3/G/X] TOOL · [6/F3] CAM</div>'
+    );
+    expect(cssSrc).toMatch(/\.onfoot-hints\s*\{[^}]*white-space:\s*nowrap;/);
+    expect(cssSrc).toMatch(
+      /@media\s*\(max-width:\s*680px\)\s*\{[\s\S]*?\.onfoot-hints\s*\{[^}]*white-space:\s*normal;/
+    );
+
+    // [P2-19c] parkedCraftDistM chip gating (< 25m finite non-negative) & zero DOM churn.
+    let hiddenWrites = 0;
+    let textWrites = 0;
+    let hiddenVal = true;
+    let textVal = '';
+    const onFootCraftDistEl = {
+      get hidden() {
+        return hiddenVal;
+      },
+      set hidden(v: boolean) {
+        hiddenWrites++;
+        hiddenVal = v;
+      },
+      get textContent() {
+        return textVal;
+      },
+      set textContent(v: string) {
+        textWrites++;
+        textVal = v;
+      },
+    };
+    const hud = Object.create(FlightHud.prototype) as FlightHud & Record<string, unknown>;
+    Object.assign(hud, {
+      onFootStripEl: new FakeElement('div'),
+      onFootVerbFlashEl: new FakeElement('div'),
+      onFootInteractEl: new FakeElement('div'),
+      onFootInteractKeyEl: new FakeElement('span'),
+      onFootInteractTextEl: new FakeElement('span'),
+      onFootToolPromptEl: new FakeElement('div'),
+      onFootBreathBarEl: new FakeElement('div'),
+      onFootBreathFillEl: new FakeElement('div'),
+      onFootBreathPctEl: new FakeElement('span'),
+      onFootModeTagEl: new FakeElement('span'),
+      onFootSurfaceEl: new FakeElement('span'),
+      onFootToolBadgeEl: new FakeElement('span'),
+      onFootCraftDistEl,
+      onFootSpeedEl: new FakeElement('span'),
+      onFootChainEl: new FakeElement('span'),
+      onFootFlowFillEl: new FakeElement('div'),
+      onFootStaminaPctEl: new FakeElement('span'),
+      onFootStaminaFillEl: new FakeElement('div'),
+      onFootThermalLabelEl: new FakeElement('span'),
+      onFootThermalPctEl: new FakeElement('span'),
+      onFootThermalFillEl: new FakeElement('div'),
+      onFootScannerLabelEl: new FakeElement('span'),
+      onFootScannerPulseFillEl: new FakeElement('div'),
+      scanArcAheadEl: new FakeElement('path'),
+      scanArcRightEl: new FakeElement('path'),
+      scanArcBehindEl: new FakeElement('path'),
+      scanArcLeftEl: new FakeElement('path'),
+      rangefinderReticleEl: new FakeElement('div'),
+      rangefinderLabelEl: new FakeElement('span'),
+      onFootHudVisible: false,
+      lastSpeederVis: false,
+      lastOnFootVis: false,
+      lastOnFootVerbVis: false,
+      lastOnFootVerbText: '',
+      lastOnFootVerbTone: '',
+      lastOnFootInteractVis: false,
+      lastOnFootInteractKeyVis: true,
+      lastOnFootInteractTone: '',
+      lastOnFootInteractText: '',
+      lastOnFootToolPromptVis: false,
+      lastOnFootToolPromptText: '',
+      lastOnFootBreathVis: false,
+      lastOnFootBreathPct: -1,
+      lastOnFootBreathLow: false,
+      lastOnFootModeTag: '',
+      lastOnFootSurface: '',
+      lastOnFootToolLabel: '',
+      lastOnFootCraftDistVis: false,
+      lastOnFootCraftDistText: '',
+      lastOnFootSpeedStr: '',
+      lastOnFootChainRank: -1,
+      lastOnFootFlowPct: -1,
+      lastOnFootStaminaPct: -1,
+      lastOnFootStaminaColor: '',
+      lastOnFootThermalLabel: '',
+      lastOnFootThermalPct: -1,
+      lastOnFootThermalColor: '',
+      lastOnFootScanCone: '',
+      lastOnFootScanStrong: false,
+      lastOnFootScanPct: -1,
+      lastRangefinderVis: false,
+      lastRangefinderLabel: '',
+      lastRangefinderLocked: false,
+      setSpeederModeActive: vi.fn(),
+      setWrongModeHint: vi.fn(),
+      setPureFlow: vi.fn(),
+      setScanArcState: vi.fn(),
+    });
+
+    // Absent, non-finite, negative, or >= 25 stay hidden with zero writes.
+    hud.updateOnFootHud({ mode: 'on_foot' });
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: 25 });
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: 42.3 });
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: Number.NaN });
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: Number.POSITIVE_INFINITY });
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: -1 });
+    expect(onFootCraftDistEl.hidden).toBe(true);
+    expect(hiddenWrites).toBe(0);
+    expect(textWrites).toBe(0);
+
+    // Finite < 25 shows `CRAFT 8.6M`; unchanged rounded value produces zero extra writes.
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: 8.6 });
+    expect(onFootCraftDistEl.hidden).toBe(false);
+    expect(onFootCraftDistEl.textContent).toBe('CRAFT 8.6M');
+    expect(hiddenWrites).toBe(1);
+    expect(textWrites).toBe(1);
+
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: 8.62 });
+    expect(hiddenWrites).toBe(1);
+    expect(textWrites).toBe(1);
+
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: 24.9 });
+    expect(onFootCraftDistEl.textContent).toBe('CRAFT 24.9M');
+    expect(hiddenWrites).toBe(1);
+    expect(textWrites).toBe(2);
+
+    // Moving >= 25 hides chip without touching textContent.
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: 25.0 });
+    expect(onFootCraftDistEl.hidden).toBe(true);
+    expect(hiddenWrites).toBe(2);
+    expect(textWrites).toBe(2);
+
+    // Exiting on-foot mode hides chip when it was visible.
+    hud.updateOnFootHud({ mode: 'on_foot', parkedCraftDistM: 8.6 });
+    expect(onFootCraftDistEl.hidden).toBe(false);
+    hud.updateOnFootHud(null);
+    expect(onFootCraftDistEl.hidden).toBe(true);
   });
 });

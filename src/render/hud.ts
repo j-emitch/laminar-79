@@ -87,6 +87,8 @@ export interface OnFootHudData {
   telemetry?: Readonly<LocomotionVisorTelemetry>;
   /** Optional required claim mode when inside a secret radius in the wrong mode (zero spoiler leak). */
   wrongModeHint?: string | null;
+  /** Optional distance (m) to the parked aircraft while on foot; shows `CRAFT X.XM` chip when finite & < 25m. */
+  parkedCraftDistM?: number;
 }
 
 export interface SpaceDynamicsHudData {
@@ -844,6 +846,7 @@ export class FlightHud {
   private readonly onFootModeTagEl: HTMLElement;
   private readonly onFootSurfaceEl: HTMLElement;
   private readonly onFootToolBadgeEl: HTMLElement;
+  private readonly onFootCraftDistEl: HTMLElement;
   private readonly wrongModeHintEl: HTMLElement;
   private readonly onFootSpeedEl: HTMLElement;
   private readonly onFootChainEl: HTMLElement;
@@ -887,6 +890,8 @@ export class FlightHud {
   private lastOnFootModeTag = '';
   private lastOnFootSurface = '';
   private lastOnFootToolLabel = '';
+  private lastOnFootCraftDistVis = false;
+  private lastOnFootCraftDistText = '';
   private lastWrongModeHintVis = false;
   private lastWrongModeHintText = '';
   private lastOnFootSpeedStr = '';
@@ -1286,6 +1291,7 @@ export class FlightHud {
               <span class="onfoot-mode-tag" id="hud-onfoot-mode-tag">ON&nbsp;FOOT</span>
               <span class="onfoot-surface-badge" id="hud-onfoot-surface">ROCK</span>
               <span class="onfoot-tool-badge" id="hud-onfoot-tool" hidden></span>
+              <span class="onfoot-craft-badge" id="hud-onfoot-craft-dist" hidden></span>
             </div>
             <div class="onfoot-speed-row">
               <span class="onfoot-speed-val" id="hud-onfoot-speed">0.0</span>
@@ -1323,7 +1329,7 @@ export class FlightHud {
             </div>
           </div>
         </div>
-        <div class="onfoot-hints" id="hud-onfoot-hints">[7/O] CRAFT · [E] INTERACT · [F] GRAPPLE · [C] SLIDE/ROLL · [B] RECALL · [R] SCAN · [Q] TURN · [1-3/G/X] TOOL · [6/F3] CAM · [F2] ATLAS</div>
+        <div class="onfoot-hints" id="hud-onfoot-hints">[7/O] CRAFT · [E] USE · [F] GRAPPLE · [C] SLIDE · [Q] 180° · [R] SCAN · [1-3/G/X] TOOL · [6/F3] CAM</div>
       </div>
     `;
 
@@ -1348,6 +1354,7 @@ export class FlightHud {
     this.onFootModeTagEl = root.querySelector('#hud-onfoot-mode-tag')!;
     this.onFootSurfaceEl = root.querySelector('#hud-onfoot-surface')!;
     this.onFootToolBadgeEl = root.querySelector('#hud-onfoot-tool')!;
+    this.onFootCraftDistEl = root.querySelector('#hud-onfoot-craft-dist')!;
     this.wrongModeHintEl = root.querySelector('#hud-wrong-mode-hint')!;
     this.onFootSpeedEl = root.querySelector('#hud-onfoot-speed')!;
     this.onFootChainEl = root.querySelector('#hud-onfoot-chain')!;
@@ -2181,6 +2188,10 @@ export class FlightHud {
         this.lastOnFootBreathVis = false;
         this.onFootBreathBarEl.hidden = true;
       }
+      if (this.lastOnFootCraftDistVis) {
+        this.lastOnFootCraftDistVis = false;
+        this.onFootCraftDistEl.hidden = true;
+      }
       if (this.lastRangefinderVis) {
         this.lastRangefinderVis = false;
         this.rangefinderReticleEl.hidden = true;
@@ -2300,6 +2311,24 @@ export class FlightHud {
       this.lastOnFootToolLabel = toolLabel;
       this.onFootToolBadgeEl.hidden = toolLabel.length === 0;
       this.onFootToolBadgeEl.textContent = toolLabel;
+    }
+
+    const rawCraftDist = data.parkedCraftDistM;
+    const showCraftDist =
+      typeof rawCraftDist === 'number' &&
+      Number.isFinite(rawCraftDist) &&
+      rawCraftDist >= 0 &&
+      rawCraftDist < 25;
+    if (showCraftDist !== this.lastOnFootCraftDistVis) {
+      this.lastOnFootCraftDistVis = showCraftDist;
+      this.onFootCraftDistEl.hidden = !showCraftDist;
+    }
+    if (showCraftDist) {
+      const craftDistText = `CRAFT ${rawCraftDist.toFixed(1)}M`;
+      if (craftDistText !== this.lastOnFootCraftDistText) {
+        this.lastOnFootCraftDistText = craftDistText;
+        this.onFootCraftDistEl.textContent = craftDistText;
+      }
     }
 
     // 2. Runner's Flow speed (never let flowSpeed=0 shadow live speedMps!), flow bar & chain multiplier badge

@@ -2181,7 +2181,7 @@ select:focus-visible,
 .hud-onfoot-strip {
   position: fixed;
   left: 50%;
-  bottom: 10px;
+  bottom: 14px;
   transform: translateX(-50%);
   z-index: 26;
   display: flex;
@@ -2509,7 +2509,20 @@ select:focus-visible,
   white-space: nowrap;
 }
 
+.onfoot-craft-badge {
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  padding: 0.5px 4.5px;
+  border-radius: 2px;
+  border: 1px solid rgba(82, 247, 255, 0.52);
+  background: rgba(82, 247, 255, 0.12);
+  color: #a8f6ff;
+  white-space: nowrap;
+}
+
 .onfoot-tool-badge[hidden],
+.onfoot-craft-badge[hidden],
 .hud-wrong-mode-hint[hidden] {
   display: none !important;
 }
@@ -2655,17 +2668,16 @@ select:focus-visible,
 .onfoot-hints {
   font-size: 8px;
   font-weight: 700;
-  letter-spacing: 0.11em;
+  letter-spacing: 0.09em;
   color: rgba(214, 248, 244, 0.84);
   background: rgba(6, 13, 21, 0.54);
   border: 1px solid rgba(66, 255, 210, 0.14);
   border-radius: 3px;
-  padding: 1.5px 8px;
+  padding: 2px 9px;
   max-width: min(94vw, 760px);
   line-height: 1.25;
   text-align: center;
-  white-space: normal;
-  text-wrap: balance;
+  white-space: nowrap;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.94);
 }
 
@@ -2806,6 +2818,11 @@ select:focus-visible,
 @media (max-width: 680px) {
   .kb-list--two-col {
     grid-template-columns: 1fr;
+  }
+
+  .onfoot-hints {
+    white-space: normal;
+    text-wrap: balance;
   }
 }
 

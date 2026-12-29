@@ -13,6 +13,7 @@ import {
   FOOTPRINT_POLYGON_OFFSET_UNITS,
   FOOTPRINT_SURFACE_STYLES,
   FOOTPRINT_TOE_OUT_RAD,
+  FOOTPRINT_WATER_WAVE_CLEARANCE_M,
   FootprintDecalSystem,
   createFootprintDecals,
   createFootprintStampInput,
@@ -240,6 +241,13 @@ describe('FootprintDecalSystem', () => {
     expect(matArr[flatSlot * 16 + 13]).toBeCloseTo(12 + FOOTPRINT_NORMAL_BIAS_M, 5);
     expect(matArr[flatSlot * 16 + 14]).toBeCloseTo(-5, 5);
     expect(FOOTPRINT_NORMAL_BIAS_M).toBe(0.015);
+    expect(FOOTPRINT_WATER_WAVE_CLEARANCE_M).toBe(0.045);
+
+    // Water ring stamps add +0.045m wave-crest clearance and boosted 0.60/0.74 opacity
+    const waterSlot = sys.stamp({ x: 4, y: 1.5, z: -2, nx: 0, ny: 1, nz: 0, headingRad: 0, surface: 'water' });
+    expect(matArr[waterSlot * 16 + 13]).toBeCloseTo(1.5 + FOOTPRINT_NORMAL_BIAS_M + FOOTPRINT_WATER_WAVE_CLEARANCE_M, 5);
+    expect(FOOTPRINT_SURFACE_STYLES.water.baseOpacity).toBe(0.60);
+    expect(FOOTPRINT_SURFACE_STYLES.water.wetOpacity).toBe(0.74);
 
     // Tilted slope (unnormalized input normal verifies normalization)
     const rawN = new THREE.Vector3(2, 4, -1);
