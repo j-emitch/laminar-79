@@ -64,6 +64,8 @@ export interface SolExteriorOptions {
   weatheringUniforms?: CraftWeatheringUniforms;
   /** Optional override for procedural PBR maps (auto-probed in browser when omitted). */
   pbrMaps?: CockpitPbrLibrary | null;
+  /** Build detail level: `'hero'` (default, full interior/gear/hatch) or `'rival'` (~16 dc, no shadows). */
+  lod?: 'hero' | 'rival';
 }
 
 export interface SolExteriorNodes {
@@ -522,6 +524,7 @@ function countShadowCasters(root: THREE.Object3D): number {
  */
 export function createSolExterior(options: SolExteriorOptions = {}): SolExteriorRig {
   const spec = CRAFT_SPECS.sol_drifter;
+  const isRival = options.lod === 'rival';
   const weatheringUniforms = options.weatheringUniforms ?? createCraftWeatheringUniforms();
   const explicitPbr = options.pbrMaps !== undefined;
   const pbr = explicitPbr ? options.pbrMaps! : getSafePbrMaps();
@@ -652,9 +655,9 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     new THREE.MeshPhysicalMaterial({
       color: spec.canopyTintHex, // 0x28627a
       metalness: 0.14,
-      roughness: Math.max(MIN_ROUGHNESS, 0.44),
+      roughness: 0.18,
       clearcoat: 0.54,
-      clearcoatRoughness: Math.max(MIN_ROUGHNESS, 0.44),
+      clearcoatRoughness: 0.14,
       iridescence: 0.65,
       iridescenceIOR: 1.4,
       transparent: true,
@@ -712,7 +715,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     })
   );
 
-  // Helper keeping shadow flags disciplined inside the 2..6 budget
+  // Helper keeping shadow flags disciplined inside the 2..6 budget (0 in rival LOD)
   const addMesh = (
     parent: THREE.Object3D,
     geo: THREE.BufferGeometry,
@@ -721,7 +724,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     receiveShadow = true
   ): THREE.Mesh => {
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = castShadow;
+    mesh.castShadow = !isRival && castShadow;
     mesh.receiveShadow = receiveShadow;
     parent.add(mesh);
     return mesh;
@@ -802,31 +805,33 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   antiGlare.position.set(0, 1.39, -2.42);
   antiGlare.rotation.x = -0.14;
 
-  // Cockpit interior tub (bulkhead, seat shell, headrest, side consoles, glare-shield lip)
-  const seatBaseGeo = trackGeo(new THREE.BoxGeometry(0.56, 0.24, 0.52), 0.55);
-  const seatBase = addMesh(airframeRoot, seatBaseGeo, darkTrimMat, true, true);
-  seatBase.position.set(0, 0.84, -0.78);
-  const seatBackGeo = trackGeo(new THREE.BoxGeometry(0.54, 0.66, 0.14), 0.55);
-  const seatBack = addMesh(airframeRoot, seatBackGeo, darkTrimMat, true, true);
-  seatBack.position.set(0, 1.2, -0.5);
-  seatBack.rotation.x = -0.22;
-  const headrestGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.18, 0.12), 0.45);
-  const headrest = addMesh(airframeRoot, headrestGeo, darkTrimMat, true, true);
-  headrest.position.set(0, 1.56, -0.44);
-  const bulkheadGeo = trackGeo(new THREE.BoxGeometry(1.12, 0.72, 0.09), 0.55);
-  const bulkhead = addMesh(airframeRoot, bulkheadGeo, darkTrimMat, true, true);
-  bulkhead.position.set(0, 1.12, -1.78);
-  const coamingGeo = trackGeo(new THREE.BoxGeometry(1.06, 0.08, 0.28), 0.48);
-  const coaming = addMesh(airframeRoot, coamingGeo, darkTrimMat, true, true);
-  coaming.position.set(0, 1.44, -1.64);
-  const pocketGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.66, 0.64), 0.58);
-  const pocket = addMesh(airframeRoot, pocketGeo, darkTrimMat, true, true);
-  pocket.position.set(HATCH_HINGE_X + 0.02, 0.9, HATCH_HINGE_Z);
+  // Cockpit interior tub (omitted in rival LOD)
+  if (!isRival) {
+    const seatBaseGeo = trackGeo(new THREE.BoxGeometry(0.56, 0.24, 0.52), 0.55);
+    const seatBase = addMesh(airframeRoot, seatBaseGeo, darkTrimMat, true, true);
+    seatBase.position.set(0, 0.84, -0.78);
+    const seatBackGeo = trackGeo(new THREE.BoxGeometry(0.54, 0.66, 0.14), 0.55);
+    const seatBack = addMesh(airframeRoot, seatBackGeo, darkTrimMat, true, true);
+    seatBack.position.set(0, 1.2, -0.5);
+    seatBack.rotation.x = -0.22;
+    const headrestGeo = trackGeo(new THREE.BoxGeometry(0.32, 0.18, 0.12), 0.45);
+    const headrest = addMesh(airframeRoot, headrestGeo, darkTrimMat, true, true);
+    headrest.position.set(0, 1.56, -0.44);
+    const bulkheadGeo = trackGeo(new THREE.BoxGeometry(1.12, 0.72, 0.09), 0.55);
+    const bulkhead = addMesh(airframeRoot, bulkheadGeo, darkTrimMat, true, true);
+    bulkhead.position.set(0, 1.12, -1.78);
+    const coamingGeo = trackGeo(new THREE.BoxGeometry(1.06, 0.08, 0.28), 0.48);
+    const coaming = addMesh(airframeRoot, coamingGeo, darkTrimMat, true, true);
+    coaming.position.set(0, 1.44, -1.64);
+    const pocketGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.66, 0.64), 0.58);
+    const pocket = addMesh(airframeRoot, pocketGeo, darkTrimMat, true, true);
+    pocket.position.set(HATCH_HINGE_X + 0.02, 0.9, HATCH_HINGE_Z);
+  }
 
   // Signature Sol Drifter oiled walnut accent trim (exterior beltline + cockpit consoles + spine)
   const noseWalnutGeo = trackGeo(new THREE.BoxGeometry(0.032, 0.09, 1.72), 0.48);
   const sillWalnutGeo = trackGeo(new THREE.BoxGeometry(0.065, 0.044, 1.74), 0.48);
-  const consoleWalnutGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.12, 1.22), 0.52);
+  const consoleWalnutGeo = !isRival ? trackGeo(new THREE.BoxGeometry(0.18, 0.12, 1.22), 0.52) : null;
   const wingFilletWalnutGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.046, 2.2), 0.5);
   for (const side of [-1, 1] as const) {
     const noseWalnut = addMesh(airframeRoot, noseWalnutGeo, walnutMat, false, true);
@@ -836,8 +841,10 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     const sillWalnut = addMesh(airframeRoot, sillWalnutGeo, walnutMat, false, true);
     sillWalnut.position.set(side * 0.74, 1.44, -0.9);
 
-    const consoleWalnut = addMesh(airframeRoot, consoleWalnutGeo, walnutMat, false, true);
-    consoleWalnut.position.set(side * 0.42, 0.94, -0.98);
+    if (consoleWalnutGeo) {
+      const consoleWalnut = addMesh(airframeRoot, consoleWalnutGeo, walnutMat, false, true);
+      consoleWalnut.position.set(side * 0.42, 0.94, -0.98);
+    }
 
     const filletWalnut = addMesh(airframeRoot, wingFilletWalnutGeo, walnutMat, false, true);
     filletWalnut.position.set(side * 0.98, 1.02, 1.08);
@@ -1106,20 +1113,28 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     disposableGeometries: geometries,
   });
 
-  // Single merged pair mesh for twin telescoping hydraulic canopy actuators (1 drawable!)
-  const strutPairGroup = new THREE.Group();
-  const unitStrutGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.024, 1.0, 8), 0.35);
-  for (const side of [-1, 1] as const) {
-    const s = addMesh(strutPairGroup, unitStrutGeo, darkTrimMat, false, true);
-    s.position.set(side * STRUT_BASE_X, 0, 0);
+  let canopyStrutPair: THREE.Mesh;
+  if (!isRival) {
+    // Single merged pair mesh for twin telescoping hydraulic canopy actuators (1 drawable!)
+    const strutPairGroup = new THREE.Group();
+    const unitStrutGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.024, 1.0, 8), 0.35);
+    for (const side of [-1, 1] as const) {
+      const s = addMesh(strutPairGroup, unitStrutGeo, darkTrimMat, false, true);
+      s.position.set(side * STRUT_BASE_X, 0, 0);
+    }
+    const strutBatch = batchStaticSubtree(strutPairGroup, {
+      preserveVertexColors: true,
+      disposableGeometries: geometries,
+    });
+    canopyStrutPair = strutBatch.createdMeshes[0];
+    canopyStrutPair.name = 'sol_drifter_canopy_strut_pair';
+    group.add(canopyStrutPair);
+  } else {
+    canopyStrutPair = new THREE.Mesh(trackGeo(new THREE.BufferGeometry()), darkTrimMat);
+    canopyStrutPair.name = 'sol_drifter_canopy_strut_pair';
+    canopyStrutPair.visible = false;
+    group.add(canopyStrutPair);
   }
-  const strutBatch = batchStaticSubtree(strutPairGroup, {
-    preserveVertexColors: true,
-    disposableGeometries: geometries,
-  });
-  const canopyStrutPair = strutBatch.createdMeshes[0];
-  canopyStrutPair.name = 'sol_drifter_canopy_strut_pair';
-  group.add(canopyStrutPair);
 
   // =========================================================================
   // 5. Hinged Port Boarding Hatch with Warm Walnut Inner Frame & Step Cleats
@@ -1129,30 +1144,41 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   hatchPivot.position.set(HATCH_HINGE_X, HATCH_HINGE_Y, HATCH_HINGE_Z);
   group.add(hatchPivot);
 
-  const hatchSkinGeo = trackGeo(new THREE.BoxGeometry(0.044, 0.56, 0.62), 0.42);
-  const hatchSkin = addMesh(hatchPivot, hatchSkinGeo, brushedSilverMat, false, true);
-  hatchSkin.position.set(-0.024, -0.28, 0);
-  const hatchStepGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.026, 0.42), 0.4);
-  for (const sy of [-0.18, -0.4]) {
-    const step = addMesh(hatchPivot, hatchStepGeo, brushedSilverMat, false, true);
-    step.position.set(0.028, sy, 0);
-  }
+  if (!isRival) {
+    const hatchSkinGeo = trackGeo(new THREE.BoxGeometry(0.044, 0.56, 0.62), 0.42);
+    const hatchSkin = addMesh(hatchPivot, hatchSkinGeo, brushedSilverMat, false, true);
+    hatchSkin.position.set(-0.024, -0.28, 0);
+    const hatchStepGeo = trackGeo(new THREE.BoxGeometry(0.06, 0.026, 0.42), 0.4);
+    for (const sy of [-0.18, -0.4]) {
+      const step = addMesh(hatchPivot, hatchStepGeo, brushedSilverMat, false, true);
+      step.position.set(0.028, sy, 0);
+    }
 
-  const hatchFrameGeo = trackGeo(new THREE.BoxGeometry(0.036, 0.048, 0.58), 0.42);
-  const hatchFrameSideGeo = trackGeo(new THREE.BoxGeometry(0.036, 0.52, 0.048), 0.42);
-  const topTrim = addMesh(hatchPivot, hatchFrameGeo, walnutMat, false, true);
-  topTrim.position.set(0.018, -0.04, 0);
-  const botTrim = addMesh(hatchPivot, hatchFrameGeo, walnutMat, false, true);
-  botTrim.position.set(0.018, -0.52, 0);
-  for (const sz of [-0.27, 0.27]) {
-    const sideTrim = addMesh(hatchPivot, hatchFrameSideGeo, walnutMat, false, true);
-    sideTrim.position.set(0.018, -0.28, sz);
-  }
+    const hatchFrameGeo = trackGeo(new THREE.BoxGeometry(0.036, 0.048, 0.58), 0.42);
+    const hatchFrameSideGeo = trackGeo(new THREE.BoxGeometry(0.036, 0.52, 0.048), 0.42);
+    const topTrim = addMesh(hatchPivot, hatchFrameGeo, walnutMat, false, true);
+    topTrim.position.set(0.018, -0.04, 0);
+    const botTrim = addMesh(hatchPivot, hatchFrameGeo, walnutMat, false, true);
+    botTrim.position.set(0.018, -0.52, 0);
+    for (const sz of [-0.27, 0.27]) {
+      const sideTrim = addMesh(hatchPivot, hatchFrameSideGeo, walnutMat, false, true);
+      sideTrim.position.set(0.018, -0.28, sz);
+    }
 
-  batchStaticSubtree(hatchPivot, {
-    preserveVertexColors: true,
-    disposableGeometries: geometries,
-  });
+    batchStaticSubtree(hatchPivot, {
+      preserveVertexColors: true,
+      disposableGeometries: geometries,
+    });
+  } else {
+    // Closed hatch skin folded onto airframe so rival silhouette has zero port-side gap.
+    const hatchSkinGeo = trackGeo(new THREE.BoxGeometry(0.044, 0.56, 0.62), 0.42);
+    const hatchSkin = addMesh(airframeRoot, hatchSkinGeo, brushedSilverMat, false, true);
+    hatchSkin.position.set(HATCH_HINGE_X - 0.024, HATCH_HINGE_Y - 0.28, HATCH_HINGE_Z);
+    batchStaticSubtree(airframeRoot, {
+      preserveVertexColors: true,
+      disposableGeometries: geometries,
+    });
+  }
 
   // =========================================================================
   // 6. Articulated Terrain-Conforming Landing Skids (EXACT flush y = 0.000!)
@@ -1162,22 +1188,24 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   noseGearPivot.position.set(0, NOSE_GEAR_PIVOT_Y, NOSE_GEAR_PIVOT_Z);
   group.add(noseGearPivot);
 
-  const noseStrutGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.04, 0.62, 8), 0.48);
-  const noseStrut = addMesh(noseGearPivot, noseStrutGeo, brushedSilverMat, false, true);
-  noseStrut.position.set(0, -0.31, 0);
-
   const noseSkidFootPivot = new THREE.Group();
   noseSkidFootPivot.name = 'sol_drifter_nose_skid_foot';
   noseSkidFootPivot.position.set(0, NOSE_FOOT_DEPLOY_Y, 0);
   noseGearPivot.add(noseSkidFootPivot);
 
-  const noseSkiShoeGeo = trackGeo(new THREE.BoxGeometry(0.26, 0.04, 0.8), 0.54);
-  addMesh(noseSkidFootPivot, noseSkiShoeGeo, darkTrimMat, true, true); // Shadow caster #3
+  if (!isRival) {
+    const noseStrutGeo = trackGeo(new THREE.CylinderGeometry(0.048, 0.04, 0.62, 8), 0.48);
+    const noseStrut = addMesh(noseGearPivot, noseStrutGeo, brushedSilverMat, false, true);
+    noseStrut.position.set(0, -0.31, 0);
 
-  const noseWheelGeo = trackGeo(new THREE.CylinderGeometry(0.15, 0.15, 0.11, 12), 0.52);
-  noseWheelGeo.rotateZ(Math.PI * 0.5);
-  const noseWheel = addMesh(noseSkidFootPivot, noseWheelGeo, rubberMat, false, true);
-  noseWheel.position.set(0, 0.15, 0.03);
+    const noseSkiShoeGeo = trackGeo(new THREE.BoxGeometry(0.26, 0.04, 0.8), 0.54);
+    addMesh(noseSkidFootPivot, noseSkiShoeGeo, darkTrimMat, true, true); // Shadow caster #3
+
+    const noseWheelGeo = trackGeo(new THREE.CylinderGeometry(0.15, 0.15, 0.11, 12), 0.52);
+    noseWheelGeo.rotateZ(Math.PI * 0.5);
+    const noseWheel = addMesh(noseSkidFootPivot, noseWheelGeo, rubberMat, false, true);
+    noseWheel.position.set(0, 0.15, 0.03);
+  }
 
   const buildMainSkid = (side: -1 | 1): { pivot: THREE.Group; footPivot: THREE.Group } => {
     const label = side < 0 ? 'port' : 'stbd';
@@ -1186,48 +1214,50 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
     pivot.position.set(side * MAIN_GEAR_PIVOT_X, MAIN_GEAR_PIVOT_Y, MAIN_GEAR_PIVOT_Z);
     group.add(pivot);
 
-    const strutWrap = new THREE.Group();
-    pivot.add(strutWrap);
-    const mainStrutGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.046, 0.88, 8), 0.48);
-    const braceGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.028, 0.94, 6), 0.48);
-    const strutFwd = addMesh(strutWrap, mainStrutGeo, brushedSilverMat, false, true);
-    strutFwd.position.set(-side * 0.16, -0.4, -0.73);
-    strutFwd.rotation.z = side * -0.34;
-    const strutAft = addMesh(strutWrap, mainStrutGeo, brushedSilverMat, false, true);
-    strutAft.position.set(-side * 0.16, -0.4, 0.7);
-    strutAft.rotation.z = side * -0.34;
-    const brace = addMesh(strutWrap, braceGeo, brushedSilverMat, false, true);
-    brace.position.set(-side * 0.32, -0.32, -0.02);
-    brace.rotation.z = side * 0.72;
-    batchStaticSubtree(strutWrap, {
-      preserveVertexColors: true,
-      disposableGeometries: geometries,
-    });
-
     const footPivot = new THREE.Group();
     footPivot.name = `sol_drifter_${label}_skid_foot`;
     footPivot.position.set(0, MAIN_FOOT_DEPLOY_Y, 0);
     pivot.add(footPivot);
 
-    const skidBeamWrap = new THREE.Group();
-    footPivot.add(skidBeamWrap);
-    const skidBeamGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.072, 2.38), 0.56);
-    const skidTipGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.056, 0.38), 0.52);
-    addMesh(skidBeamWrap, skidBeamGeo, brushedSilverMat, true, true);
-    const tipFwd = addMesh(skidBeamWrap, skidTipGeo, brushedSilverMat, true, true);
-    tipFwd.position.set(0, 0.06, -1.3);
-    tipFwd.rotation.x = 0.34;
-    const tipAft = addMesh(skidBeamWrap, skidTipGeo, brushedSilverMat, true, true);
-    tipAft.position.set(0, 0.04, 1.3);
-    tipAft.rotation.x = -0.26;
-    batchStaticSubtree(skidBeamWrap, {
-      preserveVertexColors: true,
-      disposableGeometries: geometries,
-    }); // Shadow caster #4 (port) & #5 (starboard)
+    if (!isRival) {
+      const strutWrap = new THREE.Group();
+      pivot.add(strutWrap);
+      const mainStrutGeo = trackGeo(new THREE.CylinderGeometry(0.056, 0.046, 0.88, 8), 0.48);
+      const braceGeo = trackGeo(new THREE.CylinderGeometry(0.028, 0.028, 0.94, 6), 0.48);
+      const strutFwd = addMesh(strutWrap, mainStrutGeo, brushedSilverMat, false, true);
+      strutFwd.position.set(-side * 0.16, -0.4, -0.73);
+      strutFwd.rotation.z = side * -0.34;
+      const strutAft = addMesh(strutWrap, mainStrutGeo, brushedSilverMat, false, true);
+      strutAft.position.set(-side * 0.16, -0.4, 0.7);
+      strutAft.rotation.z = side * -0.34;
+      const brace = addMesh(strutWrap, braceGeo, brushedSilverMat, false, true);
+      brace.position.set(-side * 0.32, -0.32, -0.02);
+      brace.rotation.z = side * 0.72;
+      batchStaticSubtree(strutWrap, {
+        preserveVertexColors: true,
+        disposableGeometries: geometries,
+      });
 
-    const skidSoleGeo = trackGeo(new THREE.BoxGeometry(0.21, 0.024, 2.42), 0.52);
-    const sole = addMesh(footPivot, skidSoleGeo, rubberMat, false, true);
-    sole.position.set(0, -0.048, 0); // Bottom at -0.060 -> world y = 0.88 - 0.82 - 0.06 = 0.000
+      const skidBeamWrap = new THREE.Group();
+      footPivot.add(skidBeamWrap);
+      const skidBeamGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.072, 2.38), 0.56);
+      const skidTipGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.056, 0.38), 0.52);
+      addMesh(skidBeamWrap, skidBeamGeo, brushedSilverMat, true, true);
+      const tipFwd = addMesh(skidBeamWrap, skidTipGeo, brushedSilverMat, true, true);
+      tipFwd.position.set(0, 0.06, -1.3);
+      tipFwd.rotation.x = 0.34;
+      const tipAft = addMesh(skidBeamWrap, skidTipGeo, brushedSilverMat, true, true);
+      tipAft.position.set(0, 0.04, 1.3);
+      tipAft.rotation.x = -0.26;
+      batchStaticSubtree(skidBeamWrap, {
+        preserveVertexColors: true,
+        disposableGeometries: geometries,
+      }); // Shadow caster #4 (port) & #5 (starboard)
+
+      const skidSoleGeo = trackGeo(new THREE.BoxGeometry(0.21, 0.024, 2.42), 0.52);
+      const sole = addMesh(footPivot, skidSoleGeo, rubberMat, false, true);
+      sole.position.set(0, -0.048, 0); // Bottom at -0.060 -> world y = 0.88 - 0.82 - 0.06 = 0.000
+    }
 
     return { pivot, footPivot };
   };
@@ -1274,9 +1304,11 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   rudderTabPivot.position.set(0, -0.06, 0.38);
   rudderPivot.add(rudderTabPivot);
 
-  const tabGeo = trackGeo(new THREE.BoxGeometry(0.056, 0.86, 0.14), 0.35);
-  const tabMesh = addMesh(rudderTabPivot, tabGeo, goldAccentMat, false, true);
-  tabMesh.position.set(0, 0, 0.07);
+  if (!isRival) {
+    const tabGeo = trackGeo(new THREE.BoxGeometry(0.056, 0.86, 0.14), 0.35);
+    const tabMesh = addMesh(rudderTabPivot, tabGeo, goldAccentMat, false, true);
+    tabMesh.position.set(0, 0, 0.07);
+  }
 
   // =========================================================================
   // 8. Twin Coupled Gimbaled Thruster Nozzles (Vectoring Shrouds + Glow Cores)

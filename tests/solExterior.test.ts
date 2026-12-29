@@ -309,6 +309,10 @@ describe('solExterior', () => {
       if (mat.roughnessMap) {
         expect(mat.roughness).toBe(1.0);
         mappedColors.add(mat.color.getHex());
+      } else if (mat.transparent) {
+        const phys = mat as THREE.MeshPhysicalMaterial;
+        expect(phys.roughness).toBeCloseTo(0.18, 5);
+        expect(phys.clearcoatRoughness).toBeCloseTo(0.14, 5);
       } else {
         expect(mat.roughness).toBeGreaterThanOrEqual(0.42);
         expect(mat.roughness).toBeLessThan(1.0);
@@ -331,5 +335,48 @@ describe('solExterior', () => {
     expect(matsNoPbr.get(0x824c2a)?.roughness).toBeCloseTo(0.5, 5);
     expect(matsNoPbr.get(0x1a1c22)?.roughness).toBeCloseTo(0.86, 5);
     rigNoPbr.dispose();
+  });
+
+  it('supports rival LOD (12..18 visible dc, zero shadows, full PBR + weathering + clear unweathered glass)', () => {
+    const shared = createCraftWeatheringUniforms();
+    const rig = createSolExterior({ lod: 'rival', weatheringUniforms: shared });
+    const meshes = collectMeshes(rig.group);
+    const visibleMeshes = meshes.filter((m) => m.visible);
+
+    expect(visibleMeshes.length).toBeGreaterThanOrEqual(12);
+    expect(visibleMeshes.length).toBeLessThanOrEqual(18);
+    expect(rig.getShadowCasterCount()).toBe(0);
+    for (const m of meshes) {
+      expect(m.castShadow).toBe(false);
+    }
+
+    const uniqueMats = new Set<THREE.Material>();
+    for (const m of visibleMeshes) {
+      uniqueMats.add(m.material as THREE.Material);
+    }
+    let glassMat: THREE.MeshPhysicalMaterial | undefined;
+    let hasPbrHull = false;
+    for (const mat of uniqueMats) {
+      if (mat.transparent && mat instanceof THREE.MeshPhysicalMaterial) {
+        glassMat = mat;
+        expect(mat.roughness).toBeCloseTo(0.18, 5);
+        expect(mat.clearcoatRoughness).toBeCloseTo(0.14, 5);
+        expect(mat.customProgramCacheKey?.() ?? '').not.toBe(CRAFT_WEATHERING_CACHE_KEY);
+      } else {
+        expect(mat.customProgramCacheKey()).toBe(CRAFT_WEATHERING_CACHE_KEY);
+        const std = mat as THREE.MeshStandardMaterial;
+        if (std.map && std.normalMap && std.roughnessMap) hasPbrHull = true;
+      }
+    }
+    expect(glassMat).toBeDefined();
+    expect(hasPbrHull).toBe(true);
+
+    // Rival articulation setters remain safe no-ops and dispose is idempotent
+    rig.setGearDeploy(0);
+    rig.setHatchOpen(1);
+    rig.setControlSurfaces(0.4, -0.3, 0.2);
+    rig.update(0.016, 1.0, 0.5);
+    rig.dispose();
+    rig.dispose();
   });
 });

@@ -1,4 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { createDefaultDossier } from '../src/ai/dossier';
+import { region } from '../src/campaign/expedition';
+import { ChorusFlight } from '../src/sim/chorus';
+import { createEmptyRawKeys } from '../src/sim/controlLaw';
+import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
+import { FLIGHT_WORLDS, flightOf, type FlightWorld } from '../src/sim/flightMastery';
+import { qClone, qFromAxisAngle, qMul } from '../src/sim/math';
 import {
   computeCurvedHorizonParams,
   computeHighAltMachAssist,
@@ -481,6 +488,113 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       const largeWorld = computeCurvedHorizonParams(1200, 7_800_000, DEFAULT_SCALE_HEIGHT_M);
       expect(smallWorld.sinTheta).toBeLessThan(karman.sinTheta);
       expect(largeWorld.sinTheta).toBeGreaterThan(karman.sinTheta);
+    });
+  });
+
+  describe('FluidSimEngine reentry axial G coupling', () => {
+    function createExpeditionSim(world: FlightWorld = 'calibration'): FluidSimEngine {
+      const sim = new FluidSimEngine(1979);
+      const enc = region(world);
+      sim.initWorld({
+        ...enc,
+        encounterId: world,
+        expedition: true,
+        spawns: [
+          {
+            id: 'player',
+            name: 'SOL-79',
+            isPlayer: true,
+            tier: 'chronos_dart',
+            upgrades: { ...createDefaultDossier().upgrades },
+            pos: { x: 0, y: 120, z: 0 },
+            vel: { x: 0, y: 0, z: -48 },
+            autoTrim: true,
+          },
+        ],
+      });
+      return sim;
+    }
+
+    it('couples axial braking into SEAT G during solo STEEP entry (4.0-5.8G, zero G-LOC) across all 8 worlds', () => {
+      const rawKeys = createEmptyRawKeys();
+      for (const world of FLIGHT_WORLDS) {
+        const sim = createExpeditionSim(world);
+        sim.applyReentryTestState({
+          karmanFraction: 0.75,
+          heatFactor: 0.88,
+          machNumber: 5.5,
+          vhfBlackout: true,
+        });
+        for (let i = 0; i < 60; i++) {
+          sim.step({ player: rawKeys }, FIXED_DT);
+          const p = sim.getPlayer()!;
+          const seatG = p.flight?.pilotG ?? p.aero.gLoad;
+          expect(p.aero.entryCorridor).toBe('STEEP');
+          expect(seatG, `${world} tick ${i} pilotG`).toBeGreaterThanOrEqual(4.0);
+          expect(seatG, `${world} tick ${i} pilotG`).toBeLessThanOrEqual(5.8);
+          expect(p.aero.gLoad, `${world} tick ${i} aero.gLoad`).toBeGreaterThanOrEqual(4.0);
+          expect(p.aero.gLoad, `${world} tick ${i} aero.gLoad`).toBeLessThanOrEqual(5.8);
+          expect(p.aero.glocActive).toBe(false);
+          expect(p.aero.blackoutFactor).toBe(0);
+        }
+      }
+    });
+
+    it('keeps SHALLOW entry untouched (~2.4-3.2G after initial skip) with dragSurgeAccel below coupling gate', () => {
+      const rawKeys = createEmptyRawKeys();
+      const sim = createExpeditionSim('calibration');
+      const p = sim.getPlayer()!;
+      flightOf(p).reentryHeat = 0.35;
+      p.pos = { x: 0, y: sim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+      const vx = 0;
+      const vy = -4;
+      const vz = -155;
+      const len = Math.hypot(vx, vy, vz);
+      const yaw = Math.atan2(-vx / len, -vz / len);
+      const pitch = Math.atan2(vy / len, Math.hypot(vx / len, vz / len));
+      p.quat = qMul(qFromAxisAngle({ x: 0, y: 1, z: 0 }, yaw), qFromAxisAngle({ x: 1, y: 0, z: 0 }, pitch));
+      p.prevQuat = qClone(p.quat);
+      p.vel = { x: vx, y: vy, z: vz };
+      p.controls.trimPitch = 0;
+      p.omega = { x: 0, y: 0, z: 0 };
+
+      for (let i = 0; i <= 10; i++) {
+        sim.step({ player: rawKeys }, FIXED_DT);
+        const rf = sim.getSpaceDynamicsTelemetry().reentryForces;
+        expect(rf.dragSurgeAccel / 9.81).toBeLessThan(2.2);
+        expect(p.aero.entryCorridor).toBe('SHALLOW');
+        expect(p.aero.glocActive).toBe(false);
+      }
+      const seatG = p.flight?.pilotG ?? p.aero.gLoad;
+      expect(seatG).toBeGreaterThanOrEqual(2.4);
+      expect(seatG).toBeLessThanOrEqual(3.2);
+    });
+
+    it('keeps Chorus reentry forces strictly 0 and SEAT G bit-identical regardless of reentryHeat', () => {
+      const rawKeys = createEmptyRawKeys();
+      const runChorus = (heat: number) => {
+        const sim = createExpeditionSim('calibration');
+        const p = sim.getPlayer()!;
+        flightOf(p).chorus = new ChorusFlight('rescue', 'calibration');
+        flightOf(p).reentryHeat = heat;
+        p.pos = { x: 0, y: sim.atmoProfile.karmanAltitudeM * 0.75, z: 0 };
+        p.vel = { x: 0, y: -55, z: -220 };
+        sim.step({ player: rawKeys }, FIXED_DT);
+        return {
+          rf: sim.getSpaceDynamicsTelemetry().reentryForces,
+          pilotG: p.flight?.pilotG ?? 0,
+          gLoad: p.aero.gLoad,
+        };
+      };
+
+      const cold = runChorus(0);
+      const hot = runChorus(0.85);
+      expect(hot.rf.dragSurgeAccel).toBe(0);
+      expect(hot.rf.skipLiftAccel).toBe(0);
+      expect(hot.rf.heatDelta).toBe(0);
+      expect(hot.rf.gLoadHint).toBe(0);
+      expect(hot.pilotG).toBe(cold.pilotG);
+      expect(hot.gLoad).toBe(cold.gLoad);
     });
   });
 });

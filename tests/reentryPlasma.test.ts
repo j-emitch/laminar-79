@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { countSceneDrawables } from '../src/perf/geometryOptimizer';
 import { analyzeShaderSource } from '../src/perf/shaderOptimizer';
 import {
+  REENTRY_CANOPY_EXCLUSION_RADIUS_M,
+  REENTRY_CANOPY_EXCLUSION_Z,
   REENTRY_EMBER_FRAG,
   REENTRY_EMBER_VERT,
   REENTRY_INNER_SHELL_FRAG,
@@ -457,5 +459,93 @@ describe('ReentryPlasmaVisual', () => {
     visual.reset();
     expect(visual.isVisible()).toBe(false);
     expect(visual.cockpitLight.intensity).toBe(0);
+  });
+
+  it('keeps both ember endpoints, cylinder walls, and transformed vertices >= 1.70m outside canopy exclusion across all 216 (heat, mach, blackout) configs', () => {
+    const visual = new ReentryPlasmaVisual();
+    const heats = [0.04, 0.14, 0.28, 0.42, 0.56, 0.70, 0.82, 0.92, 1.0];
+    const machs = [0.0, 0.6, 1.0, 1.5, 2.2, 3.0, 4.0, 5.5, 7.0, 9.0, 11.5, 14.0];
+    const blackouts = [false, true];
+    const corridors: Array<'OPTIMAL' | 'STEEP' | 'SHALLOW'> = ['OPTIMAL', 'STEEP', 'SHALLOW'];
+
+    expect(heats.length * machs.length * blackouts.length).toBe(216);
+
+    const instMat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const samplePt = new THREE.Vector3();
+    const localVert = new THREE.Vector3();
+    const worldVert = new THREE.Vector3();
+    const posAttr = visual.emberMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+
+    let comboIdx = 0;
+    let minWallR = Infinity;
+    let minVertexR = Infinity;
+    let wallViolations = 0;
+    let vertexViolations = 0;
+    let checkedSamples = 0;
+    let worstDesc = '';
+
+    for (const heatFactor of heats) {
+      for (const machNumber of machs) {
+        for (const isVhfBlackout of blackouts) {
+          const corridorStatus = corridors[comboIdx % corridors.length];
+          comboIdx++;
+          visual.update({
+            heatFactor,
+            machNumber,
+            corridorStatus,
+            isVhfBlackout,
+            dt: 0.08,
+          });
+
+          for (let i = 0; i < visual.emberCount; i++) {
+            visual.emberMesh.getMatrixAt(i, instMat);
+            instMat.decompose(pos, quat, scale);
+            dir.set(0, 0, 1).applyQuaternion(quat).normalize();
+            const halfLen = scale.z * 0.5;
+            const wallRadius = 0.075 * scale.x;
+
+            // Check fore-tip (-halfLen), aft-tip (+halfLen), and interior axial samples
+            for (let sIdx = 0; sIdx <= 10; sIdx++) {
+              const s = -1 + (sIdx / 10) * 2;
+              samplePt.copy(pos).addScaledVector(dir, s * halfLen);
+              if (samplePt.z > REENTRY_CANOPY_EXCLUSION_Z) {
+                checkedSamples++;
+                const wallR = Math.hypot(samplePt.x, samplePt.y) - wallRadius;
+                if (wallR < minWallR) {
+                  minWallR = wallR;
+                  worstDesc = `heat=${heatFactor} mach=${machNumber} bo=${isVhfBlackout} i=${i} s=${s} z=${samplePt.z.toFixed(3)}`;
+                }
+                if (wallR < 1.70) wallViolations++;
+              }
+            }
+
+            // Check every actual transformed cylinder vertex (including tilted fore/aft endcaps)
+            for (let v = 0; v < posAttr.count; v++) {
+              localVert.fromBufferAttribute(posAttr, v);
+              worldVert.copy(localVert).applyMatrix4(instMat);
+              if (worldVert.z > REENTRY_CANOPY_EXCLUSION_Z) {
+                const vr = Math.hypot(worldVert.x, worldVert.y);
+                if (vr < minVertexR) minVertexR = vr;
+                if (vr < 1.70) vertexViolations++;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    expect(comboIdx).toBe(216);
+    expect(checkedSamples).toBeGreaterThan(10000);
+    expect(wallViolations, `Worst wall clearance: ${minWallR.toFixed(4)}m at ${worstDesc}`).toBe(0);
+    expect(vertexViolations, `Worst vertex clearance: ${minVertexR.toFixed(4)}m`).toBe(0);
+    expect(minWallR).toBeGreaterThanOrEqual(1.70);
+    expect(minWallR).toBeGreaterThan(REENTRY_CANOPY_EXCLUSION_RADIUS_M);
+    expect(minVertexR).toBeGreaterThanOrEqual(1.70);
+
+    visual.dispose();
   });
 });

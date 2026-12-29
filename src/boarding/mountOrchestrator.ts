@@ -1285,9 +1285,9 @@ class MountOrchestratorImpl implements MountOrchestrator {
       }
       case 'on_foot_to_windsurf': {
         this._isSinglePhase3P = true;
-        this._phase1DurationSec = WINDSURF_MOUNT_DURATION_SEC;
+        this._phase1DurationSec = ON_FOOT_AIRCRAFT_DURATION_SEC;
         this._phase2DurationSec = 0;
-        this._totalDurationSec = WINDSURF_MOUNT_DURATION_SEC;
+        this._totalDurationSec = ON_FOOT_AIRCRAFT_DURATION_SEC;
         this._savedCanopyOpen = this.state.canopyOpen;
         this._savedRampDeploy = this.state.rampDeploy;
         this._windsurfCtrl.start(this._speederScratch, {
@@ -1313,9 +1313,9 @@ class MountOrchestratorImpl implements MountOrchestrator {
       }
       case 'windsurf_to_on_foot': {
         this._isSinglePhase3P = true;
-        this._phase1DurationSec = WINDSURF_MOUNT_DURATION_SEC;
+        this._phase1DurationSec = ON_FOOT_AIRCRAFT_DURATION_SEC;
         this._phase2DurationSec = 0;
-        this._totalDurationSec = WINDSURF_MOUNT_DURATION_SEC;
+        this._totalDurationSec = ON_FOOT_AIRCRAFT_DURATION_SEC;
         this._savedCanopyOpen = this.state.canopyOpen;
         this._savedRampDeploy = this.state.rampDeploy;
         this._windsurfCtrl.start(this._speederScratch, {
@@ -1418,8 +1418,9 @@ class MountOrchestratorImpl implements MountOrchestrator {
         }
         case 'on_foot_to_windsurf':
         case 'windsurf_to_on_foot': {
+          const subDt = takeDt * (WINDSURF_MOUNT_DURATION_SEC / this._phase1DurationSec);
           this._speederScratch.active = true;
-          this._windsurfCtrl.step(this._speederScratch, takeDt);
+          this._windsurfCtrl.step(this._speederScratch, subDt);
           this._windsurfRigRaiseAlpha = this._windsurfCtrl.rigRaiseAlpha;
           copyPoseFromScratch(this.state, this._speederScratch);
           this.state.canopyOpen = this._savedCanopyOpen;

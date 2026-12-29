@@ -19,7 +19,8 @@ export interface JourneymanToolVisuals {
     grappleLatched: boolean,
     repairProgress: number,
     worldAnchorPos?: ToolVec3Like | null,
-    scannerPulseRadiusM?: number
+    scannerPulseRadiusM?: number,
+    pilotForwardQuat?: THREE.Quaternion | null
   ): void;
   setTierAccent(hex: number): void;
   dispose(): void;
@@ -961,6 +962,13 @@ export function createJourneymanToolVisuals(
   const tmpAnchorLocal = new THREE.Vector3();
   const tmpCableDelta = new THREE.Vector3();
   const tmpCableDir = new THREE.Vector3();
+  const tmpGroupWorldQuat = new THREE.Quaternion();
+  const tmpInvGroupQuat = new THREE.Quaternion();
+  const tmpPilotHorizQuat = new THREE.Quaternion();
+  const tmpSpinQuat = new THREE.Quaternion();
+  const tmpFwdVec = new THREE.Vector3();
+  const tmpVfxOffset = new THREE.Vector3();
+  const zAxis = new THREE.Vector3(0, 0, 1);
 
   let lastToolKind: JourneymanToolKind = 'none';
   let disposed = false;
@@ -998,7 +1006,8 @@ export function createJourneymanToolVisuals(
     grappleLatched: boolean,
     repairProgress: number,
     worldAnchorPos?: ToolVec3Like | null,
-    scannerPulseRadiusM?: number
+    scannerPulseRadiusM?: number,
+    pilotForwardQuat?: THREE.Quaternion | null
   ): void {
     if (disposed) return;
 
@@ -1051,7 +1060,7 @@ export function createJourneymanToolVisuals(
       const sweepWave = 0.5 + 0.5 * Math.sin(safeTime * 9.5);
       tmpColor.lerp(scanCyanColor, pulse * 0.45);
       emissiveLevel = 0.2 + idleWave * 0.1 + pulse * (0.2 + sweepWave * 0.05);
-      rotZ = pulse * 0.032 * Math.sin(safeTime * 7.2);
+      rotZ = pulse * 0.014 * Math.sin(safeTime * 6.0);
 
       // Expanding 3D scanner pulse wave ring driven by scannerPulseRadiusM or scanPulse alpha
       if (pulse > 0.02 && vfxRanges.scanner.count > 0) {
@@ -1059,8 +1068,28 @@ export function createJourneymanToolVisuals(
         applyDrawRange(vfxMesh, vfxRanges.scanner);
         const expandNorm = safePulseRadius > 0 ? clamp(safePulseRadius / 45.0, 0.08, 1.0) : 1.0 - pulse;
         const ringScale = 0.85 + expandNorm * 4.6;
-        vfxMesh.position.set(0, 0.05, -0.25 - expandNorm * 2.1);
-        vfxMesh.rotation.set(0, 0, safeTime * 2.2);
+        const travelZ = -0.25 - expandNorm * 2.1;
+        if (pilotForwardQuat) {
+          // Project pilot forward onto the horizontal XZ plane (zero pitch/roll tilt)
+          tmpFwdVec.set(0, 0, -1).applyQuaternion(pilotForwardQuat);
+          tmpFwdVec.y = 0;
+          const hLen = Math.hypot(tmpFwdVec.x, tmpFwdVec.z);
+          const horizYaw = hLen > 1e-4 ? Math.atan2(-tmpFwdVec.x, -tmpFwdVec.z) : 0;
+          tmpPilotHorizQuat.setFromAxisAngle(UP_AXIS, horizYaw);
+
+          group.updateWorldMatrix(true, false);
+          group.getWorldQuaternion(tmpGroupWorldQuat);
+          tmpInvGroupQuat.copy(tmpGroupWorldQuat).invert();
+
+          // Counter-rotate twisted wrist bone so the pulse ring travels level along pilot forward (-Z)
+          tmpSpinQuat.setFromAxisAngle(zAxis, safeTime * 1.4);
+          vfxMesh.quaternion.copy(tmpInvGroupQuat).multiply(tmpPilotHorizQuat).multiply(tmpSpinQuat);
+          tmpVfxOffset.set(0, 0.05, travelZ).applyQuaternion(tmpPilotHorizQuat).applyQuaternion(tmpInvGroupQuat);
+          vfxMesh.position.set(tmpVfxOffset.x, tmpVfxOffset.y, tmpVfxOffset.z);
+        } else {
+          vfxMesh.position.set(0, 0.05, travelZ);
+          vfxMesh.rotation.set(0, 0, safeTime * 2.2);
+        }
         vfxMesh.scale.set(ringScale, ringScale, 1.0);
         vfxMat.color.copy(scanCyanColor);
         vfxMat.emissive.copy(scanCyanColor);

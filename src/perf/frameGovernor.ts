@@ -369,5 +369,6 @@ export class FrameGovernor {
     this.downStreak = 0;
     this.upStreak = 0;
     this.severeDownStreak = 0;
+    this._pinned = false;
   }
 }

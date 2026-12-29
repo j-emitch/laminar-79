@@ -20,10 +20,11 @@ export const CHRONOS_EXTERIOR_MAX_SHADOW_CASTERS = 6;
 const WING_HALF_SPAN_M = CRAFT_SPECS.chronos_dart.wingspan * 0.5; // 5.10 m
 const CANOPY_SLIDE_DIST_M = 1.35;
 const AIRLOCK_HATCH_MAX_RAD = 0.78;
-const GEAR_NOSE_PIVOT_Y = 0.56;
-const GEAR_NOSE_PIVOT_Z = -3.10;
+const HULL_STANCE_LIFT_Y = 0.24;
+const GEAR_NOSE_PIVOT_Y = 0.80;
+const GEAR_NOSE_PIVOT_Z = -3.75;
 const GEAR_MAIN_PIVOT_X = 1.12;
-const GEAR_MAIN_PIVOT_Y = 0.56;
+const GEAR_MAIN_PIVOT_Y = 0.80;
 const GEAR_MAIN_PIVOT_Z = 1.18;
 
 const MAX_CANARD_PITCH_RAD = 0.34;
@@ -50,6 +51,11 @@ export interface ChronosExteriorOptions {
    * seam and underside occlusion. Defaults to `0.62`.
    */
   creviceAOStrength?: number;
+  /**
+   * Build detail level: `'hero'` (default, full cockpit/gear/hatch/louvers) or
+   * `'rival'` (~17 dc, `castShadow = false`, full PBR hull + weathering + glass).
+   */
+  lod?: 'hero' | 'rival';
 }
 
 /**
@@ -410,6 +416,7 @@ export function createChronosExterior(
   options: ChronosExteriorOptions = {}
 ): ChronosExteriorHandle {
   const spec = CRAFT_SPECS.chronos_dart;
+  const isRival = options.lod === 'rival';
   const weatheringUniforms = options.weatheringUniforms ?? createCraftWeatheringUniforms();
   const aoStrength = clamp(finiteOr(options.creviceAOStrength ?? 0.62, 0.62), 0, 1);
 
@@ -419,6 +426,13 @@ export function createChronosExterior(
   const hullRoot = new THREE.Group();
   hullRoot.name = 'chronos_hull_root';
   group.add(hullRoot);
+
+  // Lifts body/wings/canopy/fins/nozzles +0.24 m above y=0 while keeping hullRoot.position.y=0
+  // for mountChronosDart water-hover offsets and gear pivots grounded at y=0.00 m.
+  const hullLiftGroup = new THREE.Group();
+  hullLiftGroup.name = 'chronos_hull_lift';
+  hullLiftGroup.position.y = HULL_STANCE_LIFT_Y;
+  hullRoot.add(hullLiftGroup);
 
   const mats: THREE.Material[] = [];
   const weatheredMaterials: CraftWeatherableMaterial[] = [];
@@ -563,7 +577,7 @@ export function createChronosExterior(
     })
   );
 
-  // Helpers assigning exact shadow flags so static buckets merge tightly.
+  // Helpers assigning exact shadow flags so static buckets merge tightly (0 casters in rival LOD).
   const addHullMesh = (
     parent: THREE.Object3D,
     geo: THREE.BufferGeometry,
@@ -572,7 +586,7 @@ export function createChronosExterior(
     receiveShadow: boolean
   ): THREE.Mesh => {
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = castShadow;
+    mesh.castShadow = !isRival && castShadow;
     mesh.receiveShadow = receiveShadow;
     parent.add(mesh);
     return mesh;
@@ -634,7 +648,7 @@ export function createChronosExterior(
     ],
   ];
   addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(buildLoftedQuadStrip(noseSections, true, true, true)),
     carbonSlateMat,
     true,
@@ -643,7 +657,7 @@ export function createChronosExterior(
 
   // Dorsal titanium spine & supersonic pitot compression needle.
   const noseSpine = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(new THREE.BoxGeometry(0.14, 0.045, 1.85)),
     brushedTitaniumMat,
     true,
@@ -654,12 +668,12 @@ export function createChronosExterior(
 
   const pitotGeo = new THREE.ConeGeometry(0.032, 0.50, 6);
   pitotGeo.rotateX(-Math.PI * 0.5);
-  const pitot = addHullMesh(hullRoot, prepAO(pitotGeo), brushedTitaniumMat, true, true);
+  const pitot = addHullMesh(hullLiftGroup, prepAO(pitotGeo), brushedTitaniumMat, true, true);
   pitot.position.set(0, 0.72, -6.08);
 
   // Recessed canopy rail trough forward of cockpit bulkhead.
   const railTrough = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(new THREE.BoxGeometry(1.08, 0.05, 1.56)),
     satinCavityMat,
     false,
@@ -712,7 +726,7 @@ export function createChronosExterior(
     ],
   ];
   addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(buildLoftedQuadStrip(aftSections, true, true, true)),
     carbonSlateMat,
     true,
@@ -721,7 +735,7 @@ export function createChronosExterior(
 
   // Dorsal spine fairing + emerald accent line.
   const dorsalSpine = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(new THREE.BoxGeometry(0.28, 0.14, 3.85)),
     carbonSlateMat,
     true,
@@ -731,7 +745,7 @@ export function createChronosExterior(
   dorsalSpine.rotation.x = -0.04;
 
   const dorsalLine = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     new THREE.BoxGeometry(0.045, 0.024, 3.2),
     emeraldGlowMat,
     false,
@@ -742,7 +756,7 @@ export function createChronosExterior(
 
   // Recessed dorsal airlock service bay cavity sitting beneath the hinged hatch.
   const airlockBay = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(new THREE.BoxGeometry(0.56, 0.08, 0.72)),
     satinCavityMat,
     false,
@@ -750,9 +764,9 @@ export function createChronosExterior(
   );
   airlockBay.position.set(0, 1.41, 0.24);
 
-  // Belly bridge floor under cockpit + chin shock-compression wedge ramp.
+  // Belly bridge floor under cockpit + beveled recessed chin wedge (world y >= 0.72m -> exposes nose strut).
   const bellyBridge = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(new THREE.BoxGeometry(1.42, 0.18, 2.04)),
     carbonSlateMat,
     true,
@@ -760,20 +774,37 @@ export function createChronosExterior(
   );
   bellyBridge.position.set(0, 0.54, -1.30);
 
+  const chinShape = new THREE.Shape();
+  chinShape.moveTo(-0.32, -1.02);
+  chinShape.lineTo(0.32, -1.02);
+  chinShape.lineTo(0.42, 1.02);
+  chinShape.lineTo(-0.42, 1.02);
+  chinShape.closePath();
+  const chinGeo = new THREE.ExtrudeGeometry(chinShape, {
+    depth: 0.05,
+    bevelEnabled: true,
+    bevelSegments: 2,
+    steps: 1,
+    bevelSize: 0.022,
+    bevelThickness: 0.016,
+  });
+  chinGeo.rotateX(Math.PI * 0.5);
+  chinGeo.translate(0, 0.025, 0);
   const chinWedge = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.BoxGeometry(1.10, 0.12, 2.55)),
+    hullLiftGroup,
+    prepAO(chinGeo),
     brushedTitaniumMat,
     true,
     true
   );
-  chinWedge.position.set(0, 0.50, -3.45);
-  chinWedge.rotation.x = -0.06;
+  // Local y=0.58 => world y=0.82; tilts gently upward forward (+0.04 rad) so lowest corner stays >= 0.73m world.
+  chinWedge.position.set(0, 0.58, -3.52);
+  chinWedge.rotation.x = 0.04;
 
   // Cockpit cheek sills, beveled chines, supersonic diverterless intakes, thermal bays & fixed rails.
   for (const side of [-1, 1] as const) {
     const sill = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.42, 0.72, 2.06)),
       carbonSlateMat,
       true,
@@ -782,7 +813,7 @@ export function createChronosExterior(
     sill.position.set(side * 0.75, 0.87, -1.30);
 
     const chine = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.32, 0.22, 2.85)),
       carbonSlateMat,
       true,
@@ -792,7 +823,7 @@ export function createChronosExterior(
     chine.rotation.z = side * -0.32;
 
     const nacelle = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.68, 0.54, 4.95)),
       carbonSlateMat,
       true,
@@ -801,7 +832,7 @@ export function createChronosExterior(
     nacelle.position.set(side * 0.92, 0.78, 1.42);
 
     const lip = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.64, 0.44, 0.82)),
       brushedTitaniumMat,
       true,
@@ -811,7 +842,7 @@ export function createChronosExterior(
     lip.rotation.y = side * 0.08;
 
     const mouth = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.50, 0.30, 0.14)),
       satinCavityMat,
       false,
@@ -821,7 +852,7 @@ export function createChronosExterior(
     mouth.rotation.y = side * 0.08;
 
     const intakeTrim = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       new THREE.BoxGeometry(0.036, 0.32, 0.06),
       emeraldGlowMat,
       false,
@@ -830,7 +861,7 @@ export function createChronosExterior(
     intakeTrim.position.set(side * 1.24, 0.78, -1.72);
 
     const shoulderChevron = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.055, 0.035, 1.72)),
       emeraldTrimMat,
       false,
@@ -840,7 +871,7 @@ export function createChronosExterior(
 
     // Dark recessed dorsal thermal radiator bay underneath each articulating louver bank.
     const louverBay = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.52, 0.06, 1.44)),
       satinCavityMat,
       false,
@@ -851,7 +882,7 @@ export function createChronosExterior(
 
     // Fixed canopy guide rails + cyan track grooves.
     const guideRail = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.06, 0.055, 3.44)),
       brushedTitaniumMat,
       true,
@@ -860,7 +891,7 @@ export function createChronosExterior(
     guideRail.position.set(side * 0.56, 1.245, -1.98);
 
     const railGroove = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       new THREE.BoxGeometry(0.025, 0.02, 3.38),
       cyanGlowMat,
       false,
@@ -873,7 +904,7 @@ export function createChronosExterior(
   // 2. INTERIOR COCKPIT TUB, PRISM SEAT & BOOT-UP SWEEP BAR
   // =========================================================================
   const tubFloor = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(new THREE.BoxGeometry(1.06, 0.06, 1.92)),
     satinCavityMat,
     false,
@@ -881,66 +912,8 @@ export function createChronosExterior(
   );
   tubFloor.position.set(0, 0.66, -1.30);
 
-  for (const side of [-1, 1] as const) {
-    const consoleMesh = addHullMesh(
-      hullRoot,
-      prepAO(new THREE.BoxGeometry(0.14, 0.34, 1.65)),
-      carbonSlateMat,
-      true,
-      true
-    );
-    consoleMesh.position.set(side * 0.45, 0.86, -1.32);
-
-    const statusStrip = addHullMesh(
-      hullRoot,
-      new THREE.BoxGeometry(0.035, 0.022, 0.92),
-      cyanGlowMat,
-      false,
-      false
-    );
-    statusStrip.position.set(side * 0.44, 1.045, -1.38);
-  }
-
-  const seatBase = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.BoxGeometry(0.56, 0.14, 0.54)),
-    brushedTitaniumMat,
-    true,
-    true
-  );
-  seatBase.position.set(0, 0.78, -1.08);
-
-  const seatCushion = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.BoxGeometry(0.44, 0.08, 0.46)),
-    satinCavityMat,
-    false,
-    true
-  );
-  seatCushion.position.set(0, 0.86, -1.10);
-
-  const seatBack = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.BoxGeometry(0.48, 0.66, 0.12)),
-    brushedTitaniumMat,
-    true,
-    true
-  );
-  seatBack.position.set(0, 1.15, -0.82);
-  seatBack.rotation.x = -0.24;
-
-  const headrest = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.BoxGeometry(0.28, 0.18, 0.11)),
-    emeraldTrimMat,
-    false,
-    true
-  );
-  headrest.position.set(0, 1.50, -0.72);
-  headrest.rotation.x = -0.20;
-
   const dashCowl = addHullMesh(
-    hullRoot,
+    hullLiftGroup,
     prepAO(new THREE.BoxGeometry(0.88, 0.36, 0.38)),
     carbonSlateMat,
     true,
@@ -948,43 +921,104 @@ export function createChronosExterior(
   );
   dashCowl.position.set(0, 1.00, -2.06);
 
-  const yokeStem = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.CylinderGeometry(0.026, 0.036, 0.34, 8)),
-    brushedTitaniumMat,
-    true,
-    true
-  );
-  yokeStem.position.set(0, 0.90, -1.78);
-  yokeStem.rotation.x = -0.35;
+  let bootSweepHead: THREE.Mesh | null = null;
+  if (!isRival) {
+    for (const side of [-1, 1] as const) {
+      const consoleMesh = addHullMesh(
+        hullLiftGroup,
+        prepAO(new THREE.BoxGeometry(0.14, 0.34, 1.65)),
+        carbonSlateMat,
+        true,
+        true
+      );
+      consoleMesh.position.set(side * 0.45, 0.86, -1.32);
 
-  const yokeBar = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.BoxGeometry(0.38, 0.04, 0.05)),
-    emeraldTrimMat,
-    false,
-    true
-  );
-  yokeBar.position.set(0, 1.05, -1.72);
+      const statusStrip = addHullMesh(
+        hullLiftGroup,
+        new THREE.BoxGeometry(0.035, 0.022, 0.92),
+        cyanGlowMat,
+        false,
+        false
+      );
+      statusStrip.position.set(side * 0.44, 1.045, -1.38);
+    }
 
-  const bootBezel = addHullMesh(
-    hullRoot,
-    prepAO(new THREE.BoxGeometry(0.76, 0.045, 0.08)),
-    satinCavityMat,
-    false,
-    true
-  );
-  bootBezel.position.set(0, 1.195, -1.96);
+    const seatBase = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.BoxGeometry(0.56, 0.14, 0.54)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    seatBase.position.set(0, 0.78, -1.08);
 
-  const bootSweepHead = new THREE.Mesh(
-    new THREE.BoxGeometry(0.16, 0.026, 0.042),
-    emeraldGlowMat
-  );
-  bootSweepHead.name = 'chronos_boot_sweep_head';
-  bootSweepHead.castShadow = false;
-  bootSweepHead.receiveShadow = false;
-  bootSweepHead.position.set(0, 1.216, -1.94);
-  hullRoot.add(bootSweepHead);
+    const seatCushion = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.BoxGeometry(0.44, 0.08, 0.46)),
+      satinCavityMat,
+      false,
+      true
+    );
+    seatCushion.position.set(0, 0.86, -1.10);
+
+    const seatBack = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.BoxGeometry(0.48, 0.66, 0.12)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    seatBack.position.set(0, 1.15, -0.82);
+    seatBack.rotation.x = -0.24;
+
+    const headrest = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.BoxGeometry(0.28, 0.18, 0.11)),
+      emeraldTrimMat,
+      false,
+      true
+    );
+    headrest.position.set(0, 1.50, -0.72);
+    headrest.rotation.x = -0.20;
+
+    const yokeStem = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.CylinderGeometry(0.026, 0.036, 0.34, 8)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    yokeStem.position.set(0, 0.90, -1.78);
+    yokeStem.rotation.x = -0.35;
+
+    const yokeBar = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.BoxGeometry(0.38, 0.04, 0.05)),
+      emeraldTrimMat,
+      false,
+      true
+    );
+    yokeBar.position.set(0, 1.05, -1.72);
+
+    const bootBezel = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.BoxGeometry(0.76, 0.045, 0.08)),
+      satinCavityMat,
+      false,
+      true
+    );
+    bootBezel.position.set(0, 1.195, -1.96);
+
+    bootSweepHead = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.026, 0.042),
+      emeraldGlowMat
+    );
+    bootSweepHead.name = 'chronos_boot_sweep_head';
+    bootSweepHead.castShadow = false;
+    bootSweepHead.receiveShadow = false;
+    bootSweepHead.position.set(0, 1.216, -1.94);
+    hullLiftGroup.add(bootSweepHead);
+  }
 
   // =========================================================================
   // 3. FORWARD-SWEPT DELTA WINGS (wingspan = 10.2 m, drooped wingtip fences)
@@ -1010,12 +1044,12 @@ export function createChronosExterior(
     taperExtrudeThickness(wGeo, 'x', 0.88, WING_HALF_SPAN_M, 'y', -0.14, 1.0, 0.24);
     wGeo.translate(0, 0.14, 0);
 
-    const wing = addHullMesh(hullRoot, prepAO(wGeo), carbonSlateMat, true, true);
+    const wing = addHullMesh(hullLiftGroup, prepAO(wGeo), carbonSlateMat, true, true);
     wing.position.set(0, 0.96, 0);
     wing.rotation.z = side * -0.028;
 
     const rootPlate = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(new THREE.BoxGeometry(0.95, 0.24, 3.85)),
       brushedTitaniumMat,
       true,
@@ -1029,7 +1063,7 @@ export function createChronosExterior(
     const wleDz = -1.05 - 0.36;
     const wleLen = Math.hypot(wleDx, wleDz);
     const wle = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       new THREE.BoxGeometry(wleLen, 0.036, 0.06),
       emeraldGlowMat,
       false,
@@ -1055,13 +1089,13 @@ export function createChronosExterior(
     });
     wlGeo.rotateY(Math.PI * 0.5);
     taperExtrudeThickness(wlGeo, 'y', -0.46, 0.0, 'x', 0.03, 0.45, 1.0);
-    const winglet = addHullMesh(hullRoot, prepAO(wlGeo), brushedTitaniumMat, true, true);
+    const winglet = addHullMesh(hullLiftGroup, prepAO(wlGeo), brushedTitaniumMat, true, true);
     winglet.position.set(side * (WING_HALF_SPAN_M - 0.02), 0.84, -0.22);
     winglet.rotation.z = side * -0.22;
 
     // Wingtip nav beacon (port coral-red, starboard emerald).
     const nav = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       new THREE.BoxGeometry(0.06, 0.045, 0.24),
       side < 0 ? navPortMat : navStbdMat,
       false,
@@ -1095,7 +1129,7 @@ export function createChronosExterior(
     const finPivot = new THREE.Group();
     finPivot.position.set(side * 1.18, 1.18, 2.25);
     finPivot.rotation.z = side * -0.44;
-    hullRoot.add(finPivot);
+    hullLiftGroup.add(finPivot);
 
     addHullMesh(finPivot, prepAO(finGeo), carbonSlateMat, true, true);
 
@@ -1136,7 +1170,7 @@ export function createChronosExterior(
   linerGeo.rotateX(Math.PI * 0.5);
   for (const side of [-1, 1] as const) {
     const collar = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(collarGeo.clone()),
       brushedTitaniumMat,
       true,
@@ -1145,7 +1179,7 @@ export function createChronosExterior(
     collar.position.set(side * 0.62, 0.96, 4.64);
 
     const liner = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       prepAO(linerGeo.clone()),
       satinCavityMat,
       false,
@@ -1154,7 +1188,7 @@ export function createChronosExterior(
     liner.position.set(side * 0.62, 0.96, 4.92);
 
     const diffuser = addHullMesh(
-      hullRoot,
+      hullLiftGroup,
       diffuserRingGeo.clone(),
       emeraldGlowMat,
       false,
@@ -1171,7 +1205,8 @@ export function createChronosExterior(
   // =========================================================================
   const canopyGroup = new THREE.Group();
   canopyGroup.name = 'chronos_canopy_rail';
-  hullRoot.add(canopyGroup);
+  hullLiftGroup.add(canopyGroup);
+  const canopyFrameParent = isRival ? hullLiftGroup : canopyGroup;
 
   const canopySections: ReadonlyArray<ReadonlyArray<readonly [number, number, number]>> = [
     [
@@ -1214,7 +1249,7 @@ export function createChronosExterior(
   canopyGlass.renderOrder = 3;
 
   const canopySpine = addHullMesh(
-    canopyGroup,
+    canopyFrameParent,
     prepAO(new THREE.BoxGeometry(0.044, 0.044, 0.86)),
     brushedTitaniumMat,
     true,
@@ -1225,7 +1260,7 @@ export function createChronosExterior(
   for (const zPos of [-2.26, -1.62, -0.82, -0.32]) {
     const hPeak = zPos < -2.0 ? 1.33 : zPos < -0.5 ? 1.70 : 1.45;
     const bow = addHullMesh(
-      canopyGroup,
+      canopyFrameParent,
       prepAO(new THREE.BoxGeometry(0.044, 0.042, 0.055)),
       brushedTitaniumMat,
       true,
@@ -1235,7 +1270,7 @@ export function createChronosExterior(
   }
   for (const side of [-1, 1] as const) {
     const skirt = addHullMesh(
-      canopyGroup,
+      canopyFrameParent,
       prepAO(new THREE.BoxGeometry(0.075, 0.06, 2.02)),
       brushedTitaniumMat,
       true,
@@ -1244,7 +1279,7 @@ export function createChronosExterior(
     skirt.position.set(side * 0.56, 1.275, -1.30);
 
     const frontStrut = addHullMesh(
-      canopyGroup,
+      canopyFrameParent,
       prepAO(new THREE.BoxGeometry(0.042, 0.042, 0.90)),
       brushedTitaniumMat,
       true,
@@ -1255,7 +1290,7 @@ export function createChronosExterior(
     frontStrut.rotation.y = side * 0.22;
 
     const aftStrut = addHullMesh(
-      canopyGroup,
+      canopyFrameParent,
       prepAO(new THREE.BoxGeometry(0.042, 0.042, 0.66)),
       brushedTitaniumMat,
       true,
@@ -1267,7 +1302,7 @@ export function createChronosExterior(
 
     for (const bz of [-2.02, -0.58]) {
       const bogie = addHullMesh(
-        canopyGroup,
+        canopyFrameParent,
         prepAO(new THREE.BoxGeometry(0.11, 0.08, 0.16)),
         emeraldTrimMat,
         false,
@@ -1283,24 +1318,35 @@ export function createChronosExterior(
   const airlockHatchPivot = new THREE.Group();
   airlockHatchPivot.name = 'chronos_airlock_hatch';
   airlockHatchPivot.position.set(0, 1.49, 0.62);
-  hullRoot.add(airlockHatchPivot);
+  hullLiftGroup.add(airlockHatchPivot);
 
-  const hatchLid = addHullMesh(
-    airlockHatchPivot,
-    prepAO(new THREE.BoxGeometry(0.64, 0.055, 0.78)),
-    brushedTitaniumMat,
-    false,
-    true
-  );
-  hatchLid.position.set(0, 0.0, -0.39);
-  const hatchRib = addHullMesh(
-    airlockHatchPivot,
-    prepAO(new THREE.BoxGeometry(0.14, 0.035, 0.68)),
-    brushedTitaniumMat,
-    false,
-    true
-  );
-  hatchRib.position.set(0, 0.04, -0.39);
+  if (!isRival) {
+    const hatchLid = addHullMesh(
+      airlockHatchPivot,
+      prepAO(new THREE.BoxGeometry(0.64, 0.055, 0.78)),
+      brushedTitaniumMat,
+      false,
+      true
+    );
+    hatchLid.position.set(0, 0.0, -0.39);
+    const hatchRib = addHullMesh(
+      airlockHatchPivot,
+      prepAO(new THREE.BoxGeometry(0.14, 0.035, 0.68)),
+      brushedTitaniumMat,
+      false,
+      true
+    );
+    hatchRib.position.set(0, 0.04, -0.39);
+  } else {
+    const hatchLid = addHullMesh(
+      hullLiftGroup,
+      prepAO(new THREE.BoxGeometry(0.64, 0.055, 0.78)),
+      brushedTitaniumMat,
+      false,
+      true
+    );
+    hatchLid.position.set(0, 1.49, 0.23);
+  }
 
   const boardingRailLeft = new THREE.Group();
   boardingRailLeft.name = 'chronos_boarding_rail_left';
@@ -1308,39 +1354,41 @@ export function createChronosExterior(
   boardingRailRight.name = 'chronos_boarding_rail_right';
   hullRoot.add(boardingRailLeft, boardingRailRight);
 
-  const railArmGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.62, 0.065, 0.09)));
-  const railBeamGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.065, 0.06, 1.48)));
-  const railTreadGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.30, 0.035, 0.22)));
-  const railStanchionGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.032, 0.40, 0.032)));
-  const railHandrailGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.032, 0.032, 1.44)));
+  if (!isRival) {
+    const railArmGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.62, 0.065, 0.09)));
+    const railBeamGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.065, 0.06, 1.48)));
+    const railTreadGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.30, 0.035, 0.22)));
+    const railStanchionGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.032, 0.40, 0.032)));
+    const railHandrailGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.032, 0.032, 1.44)));
 
-  for (const [side, pivot] of [
-    [-1, boardingRailLeft],
-    [1, boardingRailRight],
-  ] as const) {
-    pivot.position.set(side * 0.92, 0.72, -1.16);
-    for (const az of [-0.52, 0.52]) {
-      const arm = addHullMesh(pivot, railArmGeo, brushedTitaniumMat, false, true);
-      arm.position.set(side * 0.28, -0.18, az);
-      arm.rotation.z = side * -0.58;
+    for (const [side, pivot] of [
+      [-1, boardingRailLeft],
+      [1, boardingRailRight],
+    ] as const) {
+      pivot.position.set(side * 0.92, 0.72, -1.16);
+      for (const az of [-0.52, 0.52]) {
+        const arm = addHullMesh(pivot, railArmGeo, brushedTitaniumMat, false, true);
+        arm.position.set(side * 0.28, -0.18, az);
+        arm.rotation.z = side * -0.58;
+      }
+      const beam = addHullMesh(pivot, railBeamGeo, brushedTitaniumMat, false, true);
+      beam.position.set(side * 0.56, -0.36, 0);
+      for (let i = 0; i < 4; i++) {
+        const t = i / 3;
+        const tread = addHullMesh(pivot, railTreadGeo, brushedTitaniumMat, false, true);
+        tread.position.set(
+          side * lerp(0.56, 0.14, t),
+          lerp(-0.34, 0.18, t),
+          lerp(0.44, -0.30, t)
+        );
+      }
+      for (const sz of [-0.60, 0.60]) {
+        const st = addHullMesh(pivot, railStanchionGeo, brushedTitaniumMat, false, true);
+        st.position.set(side * 0.62, -0.14, sz);
+      }
+      const rail = addHullMesh(pivot, railHandrailGeo, brushedTitaniumMat, false, true);
+      rail.position.set(side * 0.62, 0.06, 0);
     }
-    const beam = addHullMesh(pivot, railBeamGeo, brushedTitaniumMat, false, true);
-    beam.position.set(side * 0.56, -0.36, 0);
-    for (let i = 0; i < 4; i++) {
-      const t = i / 3;
-      const tread = addHullMesh(pivot, railTreadGeo, brushedTitaniumMat, false, true);
-      tread.position.set(
-        side * lerp(0.56, 0.14, t),
-        lerp(-0.34, 0.18, t),
-        lerp(0.44, -0.30, t)
-      );
-    }
-    for (const sz of [-0.60, 0.60]) {
-      const st = addHullMesh(pivot, railStanchionGeo, brushedTitaniumMat, false, true);
-      st.position.set(side * 0.62, -0.14, sz);
-    }
-    const rail = addHullMesh(pivot, railHandrailGeo, brushedTitaniumMat, false, true);
-    rail.position.set(side * 0.62, 0.06, 0);
   }
 
   // =========================================================================
@@ -1351,36 +1399,11 @@ export function createChronosExterior(
   noseGearPivot.position.set(0, GEAR_NOSE_PIVOT_Y, GEAR_NOSE_PIVOT_Z);
   hullRoot.add(noseGearPivot);
 
-  const noseStrut = addHullMesh(
-    noseGearPivot,
-    prepAO(new THREE.CylinderGeometry(0.044, 0.056, 0.54, 8)),
-    brushedTitaniumMat,
-    true,
-    true
-  );
-  noseStrut.position.set(0, -0.25, -0.04);
-  noseStrut.rotation.x = 0.12;
-  const noseBrace = addHullMesh(
-    noseGearPivot,
-    prepAO(new THREE.BoxGeometry(0.055, 0.045, 0.36)),
-    brushedTitaniumMat,
-    true,
-    true
-  );
-  noseBrace.position.set(0, -0.14, 0.12);
-  noseBrace.rotation.x = -0.62;
   const nosePadPivot = new THREE.Group();
   nosePadPivot.name = 'chronos_gear_nose_pad';
-  // Bottom strictly at y = GEAR_NOSE_PIVOT_Y - 0.525 - 0.035 = 0.000 m.
-  nosePadPivot.position.set(0, -0.525, -0.08);
+  // Bottom strictly at y = GEAR_NOSE_PIVOT_Y - 0.765 - 0.035 = 0.000 m.
+  nosePadPivot.position.set(0, -0.765, -0.08);
   noseGearPivot.add(nosePadPivot);
-  addHullMesh(
-    nosePadPivot,
-    prepAO(new THREE.BoxGeometry(0.24, 0.07, 0.66)),
-    satinCavityMat,
-    false,
-    true
-  );
 
   const mainGearLeftPivot = new THREE.Group();
   mainGearLeftPivot.name = 'chronos_gear_main_left';
@@ -1393,27 +1416,60 @@ export function createChronosExterior(
   const mainRightPadPivot = new THREE.Group();
   mainRightPadPivot.name = 'chronos_gear_main_right_pad';
 
-  const mainStrutGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.055, 0.068, 0.54, 8)));
-  const mainBraceGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.065, 0.055, 0.42)));
-  const mainPadGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.28, 0.08, 0.96)));
+  if (!isRival) {
+    const noseStrut = addHullMesh(
+      noseGearPivot,
+      prepAO(new THREE.CylinderGeometry(0.044, 0.056, 0.78, 8)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    noseStrut.position.set(0, -0.37, -0.04);
+    noseStrut.rotation.x = 0.12;
+    const noseBrace = addHullMesh(
+      noseGearPivot,
+      prepAO(new THREE.BoxGeometry(0.055, 0.045, 0.50)),
+      brushedTitaniumMat,
+      true,
+      true
+    );
+    noseBrace.position.set(0, -0.22, 0.16);
+    noseBrace.rotation.x = -0.68;
+    addHullMesh(
+      nosePadPivot,
+      prepAO(new THREE.BoxGeometry(0.24, 0.07, 0.66)),
+      satinCavityMat,
+      false,
+      true
+    );
 
-  for (const [side, pivot, padPivot] of [
-    [-1, mainGearLeftPivot, mainLeftPadPivot],
-    [1, mainGearRightPivot, mainRightPadPivot],
-  ] as const) {
-    pivot.position.set(side * GEAR_MAIN_PIVOT_X, GEAR_MAIN_PIVOT_Y, GEAR_MAIN_PIVOT_Z);
-    const strut = addHullMesh(pivot, mainStrutGeo, brushedTitaniumMat, true, true);
-    strut.position.set(side * 0.06, -0.25, 0);
-    strut.rotation.z = side * 0.22;
+    const mainStrutGeo = trackSharedGeo(prepAO(new THREE.CylinderGeometry(0.055, 0.068, 0.78, 8)));
+    const mainBraceGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.065, 0.055, 0.54)));
+    const mainPadGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.28, 0.08, 0.96)));
 
-    const brace = addHullMesh(pivot, mainBraceGeo, brushedTitaniumMat, true, true);
-    brace.position.set(side * 0.02, -0.16, -0.18);
-    brace.rotation.x = 0.65;
+    for (const [side, pivot, padPivot] of [
+      [-1, mainGearLeftPivot, mainLeftPadPivot],
+      [1, mainGearRightPivot, mainRightPadPivot],
+    ] as const) {
+      pivot.position.set(side * GEAR_MAIN_PIVOT_X, GEAR_MAIN_PIVOT_Y, GEAR_MAIN_PIVOT_Z);
+      const strut = addHullMesh(pivot, mainStrutGeo, brushedTitaniumMat, true, true);
+      strut.position.set(side * 0.06, -0.37, 0);
+      strut.rotation.z = side * 0.22;
 
-    // Bottom strictly at y = GEAR_MAIN_PIVOT_Y - 0.52 - 0.04 = 0.000 m.
-    padPivot.position.set(side * 0.12, -0.52, 0);
-    pivot.add(padPivot);
-    addHullMesh(padPivot, mainPadGeo, satinCavityMat, false, true);
+      const brace = addHullMesh(pivot, mainBraceGeo, brushedTitaniumMat, true, true);
+      brace.position.set(side * 0.05, -0.22, -0.18);
+      brace.rotation.x = 0.68;
+
+      // Bottom strictly at y = GEAR_MAIN_PIVOT_Y - 0.76 - 0.04 = 0.000 m.
+      padPivot.position.set(side * 0.14, -0.76, 0);
+      pivot.add(padPivot);
+      addHullMesh(padPivot, mainPadGeo, satinCavityMat, false, true);
+    }
+  } else {
+    mainGearLeftPivot.position.set(-GEAR_MAIN_PIVOT_X, GEAR_MAIN_PIVOT_Y, GEAR_MAIN_PIVOT_Z);
+    mainGearRightPivot.position.set(GEAR_MAIN_PIVOT_X, GEAR_MAIN_PIVOT_Y, GEAR_MAIN_PIVOT_Z);
+    mainGearLeftPivot.add(mainLeftPadPivot);
+    mainGearRightPivot.add(mainRightPadPivot);
   }
 
   // =========================================================================
@@ -1423,7 +1479,7 @@ export function createChronosExterior(
   canardLeftPivot.name = 'chronos_canard_left';
   const canardRightPivot = new THREE.Group();
   canardRightPivot.name = 'chronos_canard_right';
-  hullRoot.add(canardLeftPivot, canardRightPivot);
+  hullLiftGroup.add(canardLeftPivot, canardRightPivot);
 
   for (const [side, pivot] of [
     [-1, canardLeftPivot],
@@ -1459,7 +1515,7 @@ export function createChronosExterior(
   elevonLeftPivot.name = 'chronos_elevon_left';
   const elevonRightPivot = new THREE.Group();
   elevonRightPivot.name = 'chronos_elevon_right';
-  hullRoot.add(elevonLeftPivot, elevonRightPivot);
+  hullLiftGroup.add(elevonLeftPivot, elevonRightPivot);
 
   const elevonGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(2.65, 0.048, 0.28)));
   for (const [side, pivot] of [
@@ -1480,7 +1536,7 @@ export function createChronosExterior(
   hydrofoilLeftPivot.name = 'chronos_hydrofoil_strake_left';
   const hydrofoilRightPivot = new THREE.Group();
   hydrofoilRightPivot.name = 'chronos_hydrofoil_strake_right';
-  hullRoot.add(hydrofoilLeftPivot, hydrofoilRightPivot);
+  hullLiftGroup.add(hydrofoilLeftPivot, hydrofoilRightPivot);
 
   for (const [side, pivot] of [
     [-1, hydrofoilLeftPivot],
@@ -1529,24 +1585,26 @@ export function createChronosExterior(
   thermalLouverLeftPivot.name = 'chronos_thermal_louvers_left';
   const thermalLouverRightPivot = new THREE.Group();
   thermalLouverRightPivot.name = 'chronos_thermal_louvers_right';
-  hullRoot.add(thermalLouverLeftPivot, thermalLouverRightPivot);
+  hullLiftGroup.add(thermalLouverLeftPivot, thermalLouverRightPivot);
 
-  const louverVaneGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.46, 0.032, 0.18)));
-  const louverBarGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.04, 0.04, 1.38)));
-  for (const [side, pivot] of [
-    [-1, thermalLouverLeftPivot],
-    [1, thermalLouverRightPivot],
-  ] as const) {
-    // Hinged along forward edge (z = 1.82) so negative rotation.x swings aft edge upward (+Y).
-    pivot.position.set(side * 0.72, 1.355, 1.82);
-    pivot.rotation.z = side * -0.14;
-    for (let i = 0; i < 5; i++) {
-      const vane = addHullMesh(pivot, louverVaneGeo, brushedTitaniumMat, false, true);
-      vane.position.set(0, 0.02, 0.14 + i * 0.27);
-      vane.rotation.x = -0.18;
+  if (!isRival) {
+    const louverVaneGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.46, 0.032, 0.18)));
+    const louverBarGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.04, 0.04, 1.38)));
+    for (const [side, pivot] of [
+      [-1, thermalLouverLeftPivot],
+      [1, thermalLouverRightPivot],
+    ] as const) {
+      // Hinged along forward edge (z = 1.82) so negative rotation.x swings aft edge upward (+Y).
+      pivot.position.set(side * 0.72, 1.355, 1.82);
+      pivot.rotation.z = side * -0.14;
+      for (let i = 0; i < 5; i++) {
+        const vane = addHullMesh(pivot, louverVaneGeo, brushedTitaniumMat, false, true);
+        vane.position.set(0, 0.02, 0.14 + i * 0.27);
+        vane.rotation.x = -0.18;
+      }
+      const bar = addHullMesh(pivot, louverBarGeo, brushedTitaniumMat, false, true);
+      bar.position.set(side * 0.21, 0.015, 0.68);
     }
-    const bar = addHullMesh(pivot, louverBarGeo, brushedTitaniumMat, false, true);
-    bar.position.set(side * 0.21, 0.015, 0.68);
   }
 
   // =========================================================================
@@ -1556,7 +1614,7 @@ export function createChronosExterior(
   nozzleLeftPivot.name = 'chronos_nozzle_left';
   const nozzleRightPivot = new THREE.Group();
   nozzleRightPivot.name = 'chronos_nozzle_right';
-  hullRoot.add(nozzleLeftPivot, nozzleRightPivot);
+  hullLiftGroup.add(nozzleLeftPivot, nozzleRightPivot);
 
   const petalGeo = trackSharedGeo(prepAO(new THREE.BoxGeometry(0.16, 0.05, 0.76)));
   const exhaustConeGeoRaw = new THREE.ConeGeometry(0.13, 0.56, 10);
@@ -1602,8 +1660,8 @@ export function createChronosExterior(
     thermalLouverRightPivot,
     nozzleLeftPivot,
     nozzleRightPivot,
-    bootSweepHead,
   ]);
+  if (bootSweepHead) protectedFromHull.add(bootSweepHead);
 
   const batchOpts = {
     preserveVertexColors: true,
@@ -1813,11 +1871,13 @@ export function createChronosExterior(
   function update(_dt: number, simTime: number): void {
     if (disposed) return;
     const t = finiteOr(simTime, 0);
-    const sweepPhase = (t * 1.45) % 2.0;
-    const normPhase = sweepPhase < 0 ? sweepPhase + 2.0 : sweepPhase;
-    const pingPong = normPhase <= 1.0 ? normPhase : 2.0 - normPhase;
-    bootSweepHead.position.x = lerp(-0.25, 0.25, pingPong);
-    bootSweepHead.scale.x = lerp(0.55, 1.35, hatchOpen);
+    if (bootSweepHead) {
+      const sweepPhase = (t * 1.45) % 2.0;
+      const normPhase = sweepPhase < 0 ? sweepPhase + 2.0 : sweepPhase;
+      const pingPong = normPhase <= 1.0 ? normPhase : 2.0 - normPhase;
+      bootSweepHead.position.x = lerp(-0.25, 0.25, pingPong);
+      bootSweepHead.scale.x = lerp(0.55, 1.35, hatchOpen);
+    }
     emeraldGlowMat.emissiveIntensity = clamp(
       0.54 + (1 - gearDeploy) * 0.08 + hatchOpen * 0.06 + Math.sin(t * 3.4) * 0.04,
       0.42,

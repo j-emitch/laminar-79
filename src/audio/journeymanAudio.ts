@@ -12,6 +12,12 @@ export const MIN_AUDIO_FREQ_HZ = 20;
 export const MAX_AUDIO_FREQ_HZ = 20000;
 
 export type NoiseBufferKind = 'white' | 'pink' | 'brown' | 'crackle';
+export type InteractableCueKind =
+  | 'tidal_bell'
+  | 'alpine_windsock'
+  | 'solar_relay'
+  | 'biome_cairn'
+  | 'generic';
 
 export interface SurfaceFootstepRecipe {
   readonly kind: SurfaceMaterialKind;
@@ -272,6 +278,8 @@ export interface JourneymanAudioState {
   vacuumFactor?: number;
   /** Cavern / enclosed overhang reverb wetness factor (0..1) */
   cavernFactor?: number;
+  /** Camera/ear submersion depth in meters (> 0.1 enables low-pass underwater muffle & bubble bed) */
+  underwaterDepthM?: number;
   /** Max-Q aerodynamic structural load (0..1) */
   maxQFactor?: number;
   /** Atmospheric reentry thermal load (0..1) */
@@ -306,6 +314,8 @@ export interface JourneymanAudioState {
   scannerPulseRateHz?: number;
   scannerResonanceFreqHz?: number;
 }
+
+export type JourneymanAudioInput = JourneymanAudioState;
 
 /**
  * Pure helper computing clamped cavern / enclosed-space wetness factor (0..1)
@@ -370,6 +380,11 @@ export interface JourneymanAudioTelemetry {
   rcsJetLevel: number;
   rcsJetGain: number;
   rcsJetPan: number;
+  underwaterActive: boolean;
+  underwaterMuffleFreqHz: number;
+  underwaterBubbleGain: number;
+  interactableCueCount: number;
+  lastInteractableCueKind: InteractableCueKind | null;
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -552,11 +567,19 @@ export class JourneymanAudioEngine {
   private rcsGain: GainNode | null = null;
   private rcsPanner: StereoPannerNode | null = null;
 
+  // Persistent underwater low-pass muffle & bubble bed (placed after RCS bed to keep biquad indices intact)
+  private waterMuffleFilter: BiquadFilterNode | null = null;
+  private underwaterBubbleSource: AudioBufferSourceNode | null = null;
+  private underwaterBubbleFilter: BiquadFilterNode | null = null;
+  private underwaterBubbleGain: GainNode | null = null;
+
   // Deterministic phase / PRNG accumulators (primitive fields, zero GC)
   private lcgState = 0x51a7f3c9;
   private continuousTime = 0;
   private scannerPhase = 0;
   private creakPhase = 0;
+  private underwaterPhase = 0;
+  private underwaterWasActive = false;
   private lastCarrierReacquired = false;
 
   // Pre-allocated telemetry snapshot (mutated in place for zero-GC inspection)
@@ -599,6 +622,11 @@ export class JourneymanAudioEngine {
     rcsJetLevel: 0,
     rcsJetGain: MIN_AUDIO_GAIN,
     rcsJetPan: 0,
+    underwaterActive: false,
+    underwaterMuffleFreqHz: MAX_AUDIO_FREQ_HZ,
+    underwaterBubbleGain: MIN_AUDIO_GAIN,
+    interactableCueCount: 0,
+    lastInteractableCueKind: null,
   };
 
   constructor(ctx: AudioContext | null = null, options: JourneymanAudioOptions = {}) {
@@ -631,11 +659,15 @@ export class JourneymanAudioEngine {
     if (this.muted) {
       this.telemetry.slideGain = MIN_AUDIO_GAIN;
       this.telemetry.rcsJetGain = MIN_AUDIO_GAIN;
+      this.telemetry.underwaterBubbleGain = MIN_AUDIO_GAIN;
       if (this.ctx && this.slideGain) {
         setParamTarget(this.slideGain.gain, MIN_AUDIO_GAIN, this.now(), 0.025);
       }
       if (this.ctx && this.rcsGain) {
         setParamTarget(this.rcsGain.gain, MIN_AUDIO_GAIN, this.now(), 0.02);
+      }
+      if (this.ctx && this.underwaterBubbleGain) {
+        setParamTarget(this.underwaterBubbleGain.gain, MIN_AUDIO_GAIN, this.now(), 0.025);
       }
     }
   }
@@ -1383,6 +1415,72 @@ export class JourneymanAudioEngine {
   }
 
   /**
+   * Triggers a world interactable audio cue (`tidal_bell` bronze bell harmonic chord,
+   * distinct chimes/transponders for `alpine_windsock`, `solar_relay`, `biome_cairn`, `generic`).
+   * All ephemeral one-shot nodes automatically disconnect on `onended`.
+   */
+  public triggerInteractableCue(kind: InteractableCueKind): void {
+    const resolvedKind: InteractableCueKind =
+      kind === 'tidal_bell' ||
+      kind === 'alpine_windsock' ||
+      kind === 'solar_relay' ||
+      kind === 'biome_cairn'
+        ? kind
+        : 'generic';
+
+    this.telemetry.interactableCueCount += 1;
+    this.telemetry.lastInteractableCueKind = resolvedKind;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.dryBus ?? this.masterGain ?? ctx.destination;
+
+    switch (resolvedKind) {
+      case 'tidal_bell': {
+        // Struck bronze marine bell inharmonic chord + crisp clapper attack
+        this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass', 2400, 3.6, 0.24, 0.001, 0.038, now, 0, 0.55);
+        this.playToneEnv(ctx, dest, 'sine', 293.66, 292.2, 0.34, 0.004, 1.85, now, 0, 0.65);
+        this.playToneEnv(ctx, dest, 'sine', 351.2, 349.6, 0.22, 0.005, 1.45, now, -0.08, 0.62);
+        this.playToneEnv(ctx, dest, 'triangle', 587.33, 585.0, 0.18, 0.003, 1.15, now, 0.08, 0.60);
+        this.playToneEnv(ctx, dest, 'sine', 816.4, 811.0, 0.12, 0.002, 0.78, now, 0, 0.55);
+        break;
+      }
+      case 'alpine_windsock': {
+        // Ripstop nylon gust snap + dual-note brass wind-vane telemetry ping
+        this.playNoiseSweep(ctx, dest, this.pinkBuf, 'bandpass', 680, 1480, 1.4, 0.24, 0.014, 0.22, now, 0.35);
+        this.playToneEnv(ctx, dest, 'triangle', 523.25, 523.25, 0.18, 0.004, 0.24, now, -0.1, 0.32);
+        this.playToneEnv(ctx, dest, 'sine', 659.25, 659.25, 0.16, 0.004, 0.34, now + 0.085, 0.1, 0.35);
+        break;
+      }
+      case 'solar_relay': {
+        // Relay switch click + ascending crystalline RF transponder triad
+        this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass', 3100, 3.2, 0.18, 0.001, 0.022, now, 0, 0.18);
+        this.playToneEnv(ctx, dest, 'sine', 659.25, 659.25, 0.16, 0.003, 0.22, now, -0.06, 0.22);
+        this.playToneEnv(ctx, dest, 'sine', 880.0, 880.0, 0.15, 0.003, 0.24, now + 0.065, 0, 0.22);
+        this.playToneEnv(ctx, dest, 'triangle', 1318.5, 1318.5, 0.13, 0.003, 0.36, now + 0.13, 0.06, 0.24);
+        break;
+      }
+      case 'biome_cairn': {
+        // Resonant carved-stone knock + warm fifth singing chime
+        this.playNoiseBurst(ctx, dest, this.brownBuf, 'bandpass', 540, 2.4, 0.28, 0.002, 0.075, now, 0, 0.42);
+        this.playToneEnv(ctx, dest, 'triangle', 392.0, 390.5, 0.24, 0.006, 0.72, now, -0.05, 0.48);
+        this.playToneEnv(ctx, dest, 'sine', 587.33, 585.5, 0.16, 0.008, 0.58, now + 0.035, 0.05, 0.48);
+        break;
+      }
+      case 'generic':
+      default: {
+        // Clean single aerospace telemetry chime + soft tactile tick
+        this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass', 2100, 2.6, 0.14, 0.001, 0.024, now, 0, 0.18);
+        this.playToneEnv(ctx, dest, 'sine', 587.33, 587.33, 0.18, 0.003, 0.32, now, 0, 0.25);
+        this.playToneEnv(ctx, dest, 'sine', 1174.66, 1174.66, 0.08, 0.003, 0.22, now, 0, 0.22);
+        break;
+      }
+    }
+  }
+
+  /**
    * Continuous zero-allocation update modulating Runner's Flow wind-rush bandpass,
    * cavern reverb wet/dry mix, Max-Q structural hull creak, vacuum conduction hum,
    * reentry plasma roar + VHF blackout RF static, and passive Harmonic Resonance Scanner pulses.
@@ -1423,6 +1521,28 @@ export class JourneymanAudioEngine {
           : 0;
     const airFactor = 1 - vacuum;
     const cavern = finite01(cavernOverride !== undefined ? cavernOverride : state.cavernFactor);
+    const rawUnderwaterDepth = state.underwaterDepthM;
+    const underwaterDepthM =
+      rawUnderwaterDepth !== undefined && Number.isFinite(rawUnderwaterDepth) && rawUnderwaterDepth > 0
+        ? rawUnderwaterDepth
+        : 0;
+    const underwaterActive = underwaterDepthM > 0.1;
+    const uwDepthNorm = underwaterActive ? clamp((underwaterDepthM - 0.1) / 4.0, 0, 1) : 0;
+    if (underwaterActive) {
+      this.underwaterPhase += safeDt * (1.4 + uwDepthNorm * 0.9);
+      if (this.underwaterPhase > Math.PI * 20) {
+        this.underwaterPhase -= Math.PI * 20;
+      }
+    } else {
+      this.underwaterPhase = 0;
+    }
+    const bubbleLfo = 0.72 + 0.28 * Math.sin(this.underwaterPhase * 3.1 + Math.sin(this.underwaterPhase * 1.3));
+    const underwaterMuffleFreqHz = underwaterActive
+      ? safeFreq(1600 * Math.pow(280 / 1600, uwDepthNorm))
+      : MAX_AUDIO_FREQ_HZ;
+    const underwaterBubbleFreqHz = safeFreq(360 + uwDepthNorm * 140 + Math.sin(this.underwaterPhase * 5.7) * 140);
+    const underwaterBubbleGain =
+      underwaterActive && !this.muted ? safeGain((0.06 + uwDepthNorm * 0.14) * bubbleLfo) : MIN_AUDIO_GAIN;
     const maxQ = finite01(state.maxQFactor);
     const heat = finite01(state.reentryHeat !== undefined ? state.reentryHeat : state.reentryHeatFactor);
     const vhfBlackout = Boolean(state.isVhfBlackout || state.vhfBlackoutActive);
@@ -1516,6 +1636,9 @@ export class JourneymanAudioEngine {
     this.telemetry.scannerPan = scanPan;
     this.telemetry.scannerFreqHz = scanFreq;
     this.telemetry.scannerPulseRateHz = scanPulseRate;
+    this.telemetry.underwaterActive = underwaterActive;
+    this.telemetry.underwaterMuffleFreqHz = underwaterMuffleFreqHz;
+    this.telemetry.underwaterBubbleGain = underwaterBubbleGain;
 
     let shouldPulseScanner = false;
     if (scanPulseRate > 0) {
@@ -1568,6 +1691,20 @@ export class JourneymanAudioEngine {
     }
     if (this.vhfStaticGain) {
       setParamTarget(this.vhfStaticGain.gain, vhfStaticGain, now, 0.03);
+    }
+
+    // Underwater muffle & bubble bed: strictly zero param scheduling when dry (0/undefined).
+    if (underwaterActive || this.underwaterWasActive) {
+      if (this.waterMuffleFilter) {
+        setParamTarget(this.waterMuffleFilter.frequency, underwaterMuffleFreqHz, now, 0.08);
+      }
+      if (this.underwaterBubbleFilter) {
+        setParamTarget(this.underwaterBubbleFilter.frequency, underwaterBubbleFreqHz, now, 0.06);
+      }
+      if (this.underwaterBubbleGain) {
+        setParamTarget(this.underwaterBubbleGain.gain, underwaterBubbleGain, now, 0.08);
+      }
+      this.underwaterWasActive = underwaterActive;
     }
 
     if (this.scannerPanner) {
@@ -1668,10 +1805,9 @@ export class JourneymanAudioEngine {
 
     const dryBus = ctx.createGain();
     dryBus.gain.value = 1.0;
-    dryBus.connect(master);
     this.dryBus = dryBus;
 
-    // Sealed headset/suit dry bus (strictly bypasses cavernConvolver)
+    // Sealed headset/suit dry bus (strictly bypasses cavernConvolver and underwater muffle)
     const headsetDryBus = ctx.createGain();
     headsetDryBus.gain.value = 1.0;
     headsetDryBus.connect(master);
@@ -1684,14 +1820,13 @@ export class JourneymanAudioEngine {
     this.crackleBuf = this.buildNoiseBuffer(ctx, 'crackle', 0.9);
     this.cavernIrBuf = this.buildCavernImpulseBuffer(ctx, 1.35);
 
-    // Cavern reverb send -> convolver -> wet gain -> master
+    // Cavern reverb send -> convolver -> wet gain -> waterMuffleFilter -> master
     const reverbSend = ctx.createGain();
     reverbSend.gain.value = 1.0;
     this.reverbSend = reverbSend;
 
     const reverbWet = ctx.createGain();
     reverbWet.gain.value = 0.02;
-    reverbWet.connect(master);
     this.reverbWetGain = reverbWet;
 
     if (typeof ctx.createConvolver === 'function' && this.cavernIrBuf) {
@@ -1858,6 +1993,29 @@ export class JourneymanAudioEngine {
     this.rcsPanner = rcsPanner;
     this.rcsSource = this.startLoopBuffer(ctx, this.whiteBuf, rcsFilter, now);
 
+    // Continuous 9: Persistent underwater low-pass muffle & brown-noise bubble bed
+    // Placed after Continuous 8 RCS bed to preserve biquad/panner indices [0..7] and keep 5 noise buffers.
+    const waterMuffleFilter = ctx.createBiquadFilter();
+    waterMuffleFilter.type = 'lowpass';
+    waterMuffleFilter.frequency.value = MAX_AUDIO_FREQ_HZ;
+    waterMuffleFilter.Q.value = 0.7;
+    dryBus.connect(waterMuffleFilter);
+    reverbWet.connect(waterMuffleFilter);
+    waterMuffleFilter.connect(master);
+    this.waterMuffleFilter = waterMuffleFilter;
+
+    const underwaterBubbleFilter = ctx.createBiquadFilter();
+    underwaterBubbleFilter.type = 'bandpass';
+    underwaterBubbleFilter.frequency.value = 380;
+    underwaterBubbleFilter.Q.value = 2.6;
+    const underwaterBubbleGain = ctx.createGain();
+    underwaterBubbleGain.gain.value = MIN_AUDIO_GAIN;
+    underwaterBubbleFilter.connect(underwaterBubbleGain);
+    underwaterBubbleGain.connect(master);
+    this.underwaterBubbleFilter = underwaterBubbleFilter;
+    this.underwaterBubbleGain = underwaterBubbleGain;
+    this.underwaterBubbleSource = this.startLoopBuffer(ctx, this.brownBuf, underwaterBubbleFilter, now);
+
     this.initialized = true;
     this.telemetry.ready = true;
   }
@@ -1877,6 +2035,7 @@ export class JourneymanAudioEngine {
     stopSafe(this.slideBrownSource);
     stopSafe(this.slideCrackleSource);
     stopSafe(this.rcsSource);
+    stopSafe(this.underwaterBubbleSource);
 
     disconnectSafe(this.windSource);
     disconnectSafe(this.windFilter);
@@ -1916,6 +2075,10 @@ export class JourneymanAudioEngine {
     disconnectSafe(this.rcsFilter);
     disconnectSafe(this.rcsGain);
     disconnectSafe(this.rcsPanner);
+    disconnectSafe(this.waterMuffleFilter);
+    disconnectSafe(this.underwaterBubbleSource);
+    disconnectSafe(this.underwaterBubbleFilter);
+    disconnectSafe(this.underwaterBubbleGain);
     disconnectSafe(this.reverbSend);
     disconnectSafe(this.cavernConvolver);
     disconnectSafe(this.reverbWetGain);
@@ -1962,12 +2125,21 @@ export class JourneymanAudioEngine {
     this.rcsFilter = null;
     this.rcsGain = null;
     this.rcsPanner = null;
+    this.waterMuffleFilter = null;
+    this.underwaterBubbleSource = null;
+    this.underwaterBubbleFilter = null;
+    this.underwaterBubbleGain = null;
+    this.underwaterPhase = 0;
+    this.underwaterWasActive = false;
     this.telemetry.slideActive = false;
     this.telemetry.slideGain = MIN_AUDIO_GAIN;
     this.telemetry.rcsJetActive = false;
     this.telemetry.rcsJetLevel = 0;
     this.telemetry.rcsJetGain = MIN_AUDIO_GAIN;
     this.telemetry.rcsJetPan = 0;
+    this.telemetry.underwaterActive = false;
+    this.telemetry.underwaterMuffleFreqHz = MAX_AUDIO_FREQ_HZ;
+    this.telemetry.underwaterBubbleGain = MIN_AUDIO_GAIN;
     this.reverbSend = null;
     this.cavernConvolver = null;
     this.reverbWetGain = null;

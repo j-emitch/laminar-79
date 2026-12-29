@@ -7,11 +7,13 @@ import type { AircraftState, SimSignals } from '../sim/types';
 import type { SurfaceMaterialKind, VehicleMode } from '../sim/vehicleMode';
 import {
   JourneymanAudioEngine,
+  type InteractableCueKind,
+  type JourneymanAudioInput,
   type JourneymanAudioState,
   type JourneymanAudioTelemetry,
 } from './journeymanAudio';
 
-export type { JourneymanAudioState, JourneymanAudioTelemetry };
+export type { InteractableCueKind, JourneymanAudioInput, JourneymanAudioState, JourneymanAudioTelemetry };
 
 export interface FlightAcousticsContext {
   craft?: AircraftState;
@@ -1571,6 +1573,14 @@ export class DiscoSynthAudio {
    */
   public setRcsJetLevel(level: number, panX = 0): void {
     this.journeyman.setRcsJetLevel(level, panX);
+  }
+
+  /**
+   * Triggers a world interactable audio cue (tidal bell harmonic chord or telemetry chime).
+   * Forwards directly to `JourneymanAudioEngine.triggerInteractableCue`.
+   */
+  public triggerInteractableCue(kind: InteractableCueKind): void {
+    this.journeyman.triggerInteractableCue(kind);
   }
 
   public getJourneymanAudioTelemetry(): Readonly<JourneymanAudioTelemetry> {

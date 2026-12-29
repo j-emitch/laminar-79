@@ -5,7 +5,8 @@ import { createDefaultDossier } from '../src/ai/dossier';
 import { WorldRenderer } from '../src/render/worldRenderer';
 import { AutoExposureController, AUTO_EXPOSURE_MAX, AUTO_EXPOSURE_MIN, createAutoExposureInput } from '../src/render/autoExposure';
 import { FrameGovernor } from '../src/perf/frameGovernor';
-import { PlanarReflectionController } from '../src/render/planarReflection';
+import { PlanarReflectionController, REFLECTION_LAYER } from '../src/render/planarReflection';
+import { AeroVisualsSystem } from '../src/render/aeroVisuals';
 import { ReentryPlasmaVisual } from '../src/render/reentryPlasma';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { vec3 } from '../src/sim/math';
@@ -1451,7 +1452,24 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(probeLines.visible).toBe(false);
     expect(probeMat.opacity).toBe(0);
 
+    player.flowSample.turbulence = 0.30;
+    player.aero.energyRate = 5.0;
+    player.aero.ridgeLift = 4.0;
+    signals.playerRidgeLift = 4.0;
+    (WorldRenderer.prototype as unknown as {
+      updateLocalProbeStreamlines: (p: typeof player, s: typeof signals) => void;
+    }).updateLocalProbeStreamlines.call(rig.raw, player, signals);
+    expect(probeLines.visible).toBe(false);
+    expect(probeMat.opacity).toBe(0);
+
     player.flowSample.turbulence = 0.55;
+    (WorldRenderer.prototype as unknown as {
+      updateLocalProbeStreamlines: (p: typeof player, s: typeof signals) => void;
+    }).updateLocalProbeStreamlines.call(rig.raw, player, signals);
+    expect(probeLines.visible).toBe(true);
+    expect(probeMat.opacity).toBeCloseTo(0.36, 4);
+
+    player.flowSample.turbulence = 0.72;
     (WorldRenderer.prototype as unknown as {
       updateLocalProbeStreamlines: (p: typeof player, s: typeof signals) => void;
     }).updateLocalProbeStreamlines.call(rig.raw, player, signals);
@@ -1507,5 +1525,342 @@ describe('WorldRenderer HC2 Integration', () => {
     } as unknown as ReturnType<typeof sim.getSpaceDynamicsTelemetry>);
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
     expect((rig.raw.headInput as { reentrySurgeG?: number }).reentrySurgeG).toBeCloseTo(2.35, 5);
+  });
+
+  it('prewarms ribbons, leadInRings, aeroVisuals, and reentryPlasma on layer 31 and restores exact visibility/layers', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const aeroVisuals = new AeroVisualsSystem();
+    const reentryPlasma = new ReentryPlasmaVisual();
+    const leftRibbonMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    leftRibbonMesh.visible = false;
+    const rightRibbonMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    rightRibbonMesh.visible = false;
+    const leadRing0 = new THREE.Group();
+    const leadArc0 = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    leadRing0.add(leadArc0);
+    leadRing0.visible = false;
+    const leadRing1 = new THREE.Group();
+    const leadArc1 = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    leadRing1.add(leadArc1);
+    leadRing1.visible = false;
+    const lockBeamLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial());
+    lockBeamLine.visible = false;
+    const probeLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial());
+    probeLines.visible = false;
+    const vortexLineSegments = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial());
+    vortexLineSegments.visible = false;
+    const hitBurstMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    hitBurstMesh.visible = false;
+    const sampleResRing = new THREE.Mesh(new THREE.TorusGeometry(), new THREE.MeshBasicMaterial());
+    sampleResRing.visible = false;
+    const sampleBurstRing = new THREE.Mesh(new THREE.TorusGeometry(), new THREE.MeshBasicMaterial());
+    sampleBurstRing.visible = false;
+
+    rig.scene.add(
+      aeroVisuals.craftVaporGroup,
+      aeroVisuals.surfaceWakeGroup,
+      aeroVisuals.kineticStreaksGroup,
+      aeroVisuals.machConeGroup,
+      reentryPlasma.root,
+      leftRibbonMesh,
+      rightRibbonMesh,
+      leadRing0,
+      leadRing1,
+      lockBeamLine,
+      probeLines,
+      vortexLineSegments,
+      hitBurstMesh,
+      sampleResRing,
+      sampleBurstRing
+    );
+
+    Object.assign(rig.raw, {
+      aeroVisuals,
+      reentryPlasma,
+      leftRibbon: { mesh: leftRibbonMesh },
+      rightRibbon: { mesh: rightRibbonMesh },
+      leadInRings: [{ group: leadRing0 }, { group: leadRing1 }],
+      lockBeamLine,
+      probeLines,
+      vortexLineSegments,
+      hitBurstMesh,
+      resonanceRingPool: [sampleResRing],
+      hitBurstSlots: [{ ringMesh: sampleBurstRing }],
+      discVisualPool: [],
+      cockpitShadowLayerCam: new THREE.PerspectiveCamera(),
+    });
+
+    const prewarmSnapshot: Record<string, { visible: boolean; on31: boolean }> = {};
+    const shadowScratchRT = rig.raw.shadowScratchRT;
+    const rendererMock = rig.raw.renderer as {
+      setRenderTarget: ReturnType<typeof vi.fn>;
+      getRenderTarget: ReturnType<typeof vi.fn>;
+      render: ReturnType<typeof vi.fn>;
+    };
+    let currentTarget: unknown = null;
+    rendererMock.setRenderTarget.mockImplementation((rt: unknown) => {
+      currentTarget = rt;
+    });
+    rendererMock.getRenderTarget = vi.fn(() => currentTarget);
+    rendererMock.render.mockImplementation(() => {
+      if (currentTarget !== shadowScratchRT) return;
+      const layer31Check = new THREE.Layers();
+      layer31Check.set(31);
+      const check = (key: string, obj: THREE.Object3D) => {
+        prewarmSnapshot[key] = { visible: obj.visible, on31: obj.layers.test(layer31Check) };
+      };
+      check('leftRibbon', leftRibbonMesh);
+      check('rightRibbon', rightRibbonMesh);
+      check('leadArc0', leadArc0);
+      check('leadArc1', leadArc1);
+      check('rcsPuffMesh', aeroVisuals.rcsPuffMesh);
+      check('innerShell', reentryPlasma.innerShellMesh);
+      check('outerShell', reentryPlasma.outerShellMesh);
+      check('emberMesh', reentryPlasma.emberMesh);
+    });
+
+    (WorldRenderer.prototype as unknown as { prewarmPooledGpuObjects: () => void }).prewarmPooledGpuObjects.call(rig.raw);
+
+    expect(prewarmSnapshot.leftRibbon).toEqual({ visible: true, on31: true });
+    expect(prewarmSnapshot.rightRibbon).toEqual({ visible: true, on31: true });
+    expect(prewarmSnapshot.leadArc0).toEqual({ visible: true, on31: true });
+    expect(prewarmSnapshot.leadArc1).toEqual({ visible: true, on31: true });
+    expect(prewarmSnapshot.rcsPuffMesh).toEqual({ visible: true, on31: true });
+    expect(prewarmSnapshot.innerShell).toEqual({ visible: true, on31: true });
+    expect(prewarmSnapshot.outerShell).toEqual({ visible: true, on31: true });
+    expect(prewarmSnapshot.emberMesh).toEqual({ visible: true, on31: true });
+
+    const layer31 = new THREE.Layers();
+    layer31.set(31);
+    expect(leftRibbonMesh.visible).toBe(false);
+    expect(leftRibbonMesh.layers.test(layer31)).toBe(false);
+    expect(rightRibbonMesh.visible).toBe(false);
+    expect(leadRing0.visible).toBe(false);
+    expect(leadArc0.layers.test(layer31)).toBe(false);
+    expect(aeroVisuals.rcsPuffMesh.visible).toBe(false);
+    expect(aeroVisuals.rcsPuffMesh.layers.test(layer31)).toBe(false);
+    expect(reentryPlasma.innerShellMesh.visible).toBe(false);
+    expect(reentryPlasma.outerShellMesh.visible).toBe(false);
+    expect(reentryPlasma.emberMesh.visible).toBe(false);
+    expect(reentryPlasma.emberMesh.layers.test(layer31)).toBe(false);
+
+    aeroVisuals.dispose();
+    reentryPlasma.dispose();
+  });
+
+  it('passes real extCam depth to depths.update, hides/restores dry-air layers underwater, swaps reflectionMesh in mirrorRT, and culls biomeProps above 650m AGL', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const reflMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    reflMesh.layers.set(REFLECTION_LAYER);
+    reflMesh.visible = true;
+    const terrainWithRefl = Object.assign(rig.terrainHandle, { reflectionMesh: reflMesh });
+    const skyDomeMesh = new THREE.Mesh();
+    skyDomeMesh.visible = true;
+    const horizonRoot = new THREE.Group();
+    horizonRoot.visible = true;
+    const cloudStrata0 = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    cloudStrata0.visible = true;
+    const cloudStrata1 = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    cloudStrata1.visible = false;
+    const cloudMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    cloudMesh.visible = true;
+    const secretGroup = new THREE.Group();
+    secretGroup.visible = true;
+    const worldInteractGroup = new THREE.Group();
+    worldInteractGroup.visible = true;
+    const livingEcoGroup = new THREE.Group();
+    livingEcoGroup.visible = true;
+    const parkourGroup = new THREE.Group();
+    parkourGroup.visible = true;
+    const speederEcoGroup = new THREE.Group();
+    speederEcoGroup.visible = true;
+    const speederRoot = new THREE.Group();
+    speederRoot.visible = true;
+    const prop0 = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    prop0.visible = true;
+    const prop1 = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    prop1.visible = false;
+
+    const depthsRoot = new THREE.Group();
+    depthsRoot.visible = false;
+    const depthsUpdate = vi.fn((_pos, _t, depth: number) => {
+      depthsRoot.visible = depth > 0;
+    });
+
+    rig.biomePropsHandle.meshes = [prop0, prop1];
+    const baseClimate = (rig.raw.activeClimate as Record<string, unknown>) ?? {};
+    Object.assign(rig.raw, {
+      activeClimate: { ...baseClimate, hasOcean: true, waterLevel: 0 },
+      terrainHandle: terrainWithRefl,
+      depths: { root: depthsRoot, update: depthsUpdate },
+      skyDome: { mesh: skyDomeMesh, update: vi.fn() },
+      horizonPlanetVisual: { root: horizonRoot, planetMesh: new THREE.Mesh(), planetUniforms: { uTime: { value: 0 } }, ringUniforms: null, spinSpeed: 0 },
+      cloudDeckHandle: { mesh: cloudMesh, strataMeshes: [cloudStrata0, cloudStrata1], update: vi.fn() },
+      secretSitesVisual: { group: secretGroup, update: vi.fn(), setDiscoveredMask: vi.fn(), getDrawableCount: () => 1 },
+      worldInteractionsVisual: { group: worldInteractGroup, update: vi.fn(), getDrawableCount: () => 1 },
+      livingEcosystems: { group: livingEcoGroup, update: vi.fn(), setMicroDetailVisible: vi.fn(), getDrawableCount: () => 1 },
+      speederScene: {
+        root: speederRoot,
+        getParkourMeshes: () => ({ group: parkourGroup }),
+        getLivingEcosystems: () => ({ group: speederEcoGroup }),
+        setMicroDetailVisible: vi.fn(),
+      },
+      underwaterHiddenActive: false,
+      prevDryCloudStrataVis: [],
+      mesoPropsHiddenActive: false,
+      prevMesoPropVis: [],
+      mirrorCloudStrataVisScratch: [],
+    });
+
+    // 1. External camera underwater -> real camDepth passed, dry-air hidden, exact flags restored on surfacing
+    const extCamPos = rig.raw.extCamPos as THREE.Vector3;
+    const extCamLookAt = rig.raw.extCamLookAt as THREE.Vector3;
+    rig.raw.extCamActive = true;
+    extCamPos.set(12, -4.5, 8);
+    extCamLookAt.set(12, -4.5, 0);
+    rig.raw.extCamHasQuat = false;
+    rig.raw.extFocusExplicit = false;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(depthsUpdate).toHaveBeenCalled();
+    const lastDepthCall = depthsUpdate.mock.calls.at(-1)!;
+    expect(lastDepthCall[0].y).toBeCloseTo(-4.5, 3);
+    expect(lastDepthCall[2]).toBeGreaterThan(3.5);
+    expect(depthsRoot.visible).toBe(true);
+    expect(skyDomeMesh.visible).toBe(false);
+    expect(horizonRoot.visible).toBe(false);
+    expect(cloudMesh.visible).toBe(false);
+    expect(cloudStrata0.visible).toBe(false);
+    expect(cloudStrata1.visible).toBe(false);
+    expect(reflMesh.visible).toBe(false);
+
+    extCamPos.set(12, 12, 8);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(depthsRoot.visible).toBe(false);
+    expect(skyDomeMesh.visible).toBe(true);
+    expect(horizonRoot.visible).toBe(true);
+    expect(cloudMesh.visible).toBe(true);
+    expect(cloudStrata0.visible).toBe(true);
+    expect(cloudStrata1.visible).toBe(false);
+    expect(reflMesh.visible).toBe(true);
+
+    // 2. mirrorRT hides non-essential groups, swaps terrainHandle.mesh -> reflectionMesh (layer 0), restores REFLECTION_LAYER
+    rig.raw.extCamActive = false;
+    rig.raw.cockpitVisible = true;
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.lastRtSlot = 'none';
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.cockpitSunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.raw.shadowFrameCounter = 1;
+    rig.raw.shadowForceRefresh = false;
+    const mirrorSnap: Record<string, unknown> = {};
+    const layer0 = new THREE.Layers();
+    layer0.set(0);
+    const refLayer = new THREE.Layers();
+    refLayer.set(REFLECTION_LAYER);
+    const rendererMock = rig.raw.renderer as {
+      setRenderTarget: ReturnType<typeof vi.fn>;
+      getRenderTarget: ReturnType<typeof vi.fn>;
+      render: ReturnType<typeof vi.fn>;
+    };
+    let activeRt: unknown = null;
+    rendererMock.setRenderTarget.mockImplementation((rt: unknown) => { activeRt = rt; });
+    rendererMock.getRenderTarget = vi.fn(() => activeRt);
+    rendererMock.render.mockImplementation(() => {
+      if (activeRt !== rig.raw.mirrorRT) return;
+      mirrorSnap.terrainVis = rig.terrainHandle.mesh.visible;
+      mirrorSnap.reflVis = reflMesh.visible;
+      mirrorSnap.reflHas0 = reflMesh.layers.test(layer0);
+      mirrorSnap.waterVis = rig.waterHandle.mesh.visible;
+      mirrorSnap.cloudVis = cloudMesh.visible;
+      mirrorSnap.strata0Vis = cloudStrata0.visible;
+      mirrorSnap.landmarksVis = rig.scenicLandmarks.group.visible;
+      mirrorSnap.secretVis = secretGroup.visible;
+      mirrorSnap.interactVis = worldInteractGroup.visible;
+      mirrorSnap.ecoVis = livingEcoGroup.visible;
+      mirrorSnap.speederRootVis = speederRoot.visible;
+      mirrorSnap.parkourVis = parkourGroup.visible;
+      mirrorSnap.speederEcoVis = speederEcoGroup.visible;
+    });
+    signals.playerAgl = 300;
+    player.aero.reentryHeatFactor = 0.1;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mirrorSnap).toEqual({
+      terrainVis: false,
+      reflVis: true,
+      reflHas0: true,
+      waterVis: false,
+      cloudVis: false,
+      strata0Vis: false,
+      landmarksVis: false,
+      secretVis: false,
+      interactVis: false,
+      ecoVis: false,
+      speederRootVis: false,
+      parkourVis: false,
+      speederEcoVis: false,
+    });
+    expect(rig.terrainHandle.mesh.visible).toBe(true);
+    expect(reflMesh.layers.test(layer0)).toBe(false);
+    expect(reflMesh.layers.test(refLayer)).toBe(true);
+    expect(cloudStrata1.visible).toBe(false);
+
+    // 3. mirrorRT skipped entirely when reentryHeat > 0.35
+    rig.raw.mirrorHasRendered = false;
+    rendererMock.render.mockClear();
+    player.aero.reentryHeatFactor = 0.6;
+    signals.playerAgl = 700;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.raw.mirrorHasRendered).toBe(false);
+    // 4. Mesosphere reentry (>650m AGL, 1P) hides biomeProps and restores exact prior visibility below 650m
+    expect(prop0.visible).toBe(false);
+    expect(prop1.visible).toBe(false);
+    signals.playerAgl = 200;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(prop0.visible).toBe(true);
+    expect(prop1.visible).toBe(false);
+  });
+
+  it('builds all 4 rival tiers with PBR/LOD exterior rigs (0 casters, chained clipAirframe, idempotent dispose) and exposes telemetry getters', () => {
+    const { player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const rivalRig = makeHC2RendererRig('ULTRA');
+    Object.assign(rivalRig.raw, {
+      encounterDisposables: [],
+      rivalStrobeGeo: new THREE.TorusGeometry(7.2, 0.34, 4, 8),
+      rivalRimLightGeo: new THREE.OctahedronGeometry(0.42, 0),
+      rivalPlumeGeo: new THREE.ConeGeometry(1, 1, 6, 2, true),
+      aeroVisuals: { getActiveRcsPuffCount: vi.fn(() => 7) },
+      nearCascadeHasRendered: true,
+    });
+
+    const tiers = ['sol_drifter', 'velvet_saucer', 'stardust', 'chronos_dart'] as const;
+    for (const tier of tiers) {
+      const vis = (WorldRenderer.prototype as unknown as {
+        createRivalMesh: (e: typeof player) => {
+          group: THREE.Group;
+          exteriorRig?: { dispose(): void };
+          dispose: () => void;
+        };
+      }).createRivalMesh.call(rivalRig.raw, { ...player, id: `r_${tier}`, tier });
+      let casters = 0;
+      let chainedClip = 0;
+      vis.group.traverse((obj) => {
+        if (!(obj as THREE.Mesh).isMesh) return;
+        const m = obj as THREE.Mesh;
+        if (m.castShadow) casters++;
+        const mat = m.material as THREE.Material;
+        if (typeof mat.customProgramCacheKey === 'function' && mat.customProgramCacheKey().endsWith('-clip')) {
+          chainedClip++;
+        }
+      });
+      expect(casters, `${tier} casters`).toBe(0);
+      expect(chainedClip, `${tier} weathered+clipped mats`).toBeGreaterThan(0);
+      expect(vis.exteriorRig).toBeDefined();
+      vis.dispose();
+      vis.dispose();
+    }
+
+    expect(rivalRig.wr.getPerfMetrics().nearCascadeHasRendered).toBe(true);
+    expect(rivalRig.wr.getActiveRcsPuffCount()).toBe(7);
   });
 });

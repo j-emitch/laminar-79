@@ -474,7 +474,9 @@ export class FluidSimEngine {
 
   // On-foot locomotion, parkour, tools, world interactions, secret discovery & space dynamics
   private onFootState: OnFootState = createEmptyOnFootState();
-  private onFootAux: OnFootLocomotionAux = createOnFootLocomotionAux();
+  private onFootAux: OnFootLocomotionAux & {
+    activeVine?: { pieceId: string; theta: number; dirX: number; dirZ: number } | null;
+  } = createOnFootLocomotionAux();
   private parkourState: ParkourState = createParkourState();
   private parkourCourse: ParkourCourse | null = null;
   private secretApproachPieces: readonly ResolvedParkourPiece[] = EMPTY_PARKOUR_PIECES;
@@ -534,6 +536,12 @@ export class FluidSimEngine {
     sprintHeld: false,
   };
   private readonly _parkourOut: ParkourStepOutput = createParkourOutput();
+  private readonly _activeVineScratch: {
+    pieceId: string;
+    theta: number;
+    dirX: number;
+    dirZ: number;
+  } = { pieceId: '', theta: 0, dirX: 0, dirZ: 0 };
   private readonly _toolInput: JourneymanToolInput = {
     requestedTool: null,
     cycleNext: false,
@@ -912,6 +920,15 @@ export class FluidSimEngine {
     this.onFootState.firstPerson = this.firstPersonOnFoot;
     this.onFootState.comfortRoll = this.comfortRoll;
     resetOnFootLocomotionAux(this.onFootAux);
+    this.onFootAux.activeVine = null;
+    this._parkourOut.activeVinePieceId = '';
+    this._parkourOut.activeVineTheta = 0;
+    this._parkourOut.activeVineDirX = 0;
+    this._parkourOut.activeVineDirZ = 0;
+    this._activeVineScratch.pieceId = '';
+    this._activeVineScratch.theta = 0;
+    this._activeVineScratch.dirX = 0;
+    this._activeVineScratch.dirZ = 0;
     this.parkourState = createParkourState();
     this.parkourCourse = getParkourCourseByWorld(this.activeWorldId) ?? null;
     this.secretApproachPieces = getSecretApproachPieces(this.activeWorldId, this.terrain);
@@ -1839,6 +1856,18 @@ export class FluidSimEngine {
 
   public getParkourCourse(): ParkourCourse | null {
     return this.parkourCourse;
+  }
+
+  public getActiveVinePendulum(): { pieceId: string; theta: number; dirX: number; dirZ: number } | null {
+    if (this.vehicleMode !== 'on_foot') return null;
+    const po = this._parkourOut;
+    if (!this._prevUsedParkour || po.activeVinePieceId === '') return null;
+    const v = this._activeVineScratch;
+    v.pieceId = po.activeVinePieceId;
+    v.theta = po.activeVineTheta;
+    v.dirX = po.activeVineDirX;
+    v.dirZ = po.activeVineDirZ;
+    return v;
   }
 
   public getSecretApproachPieces(): readonly ResolvedParkourPiece[] {
@@ -2771,7 +2800,19 @@ export class FluidSimEngine {
     } else if (this.vehicleMode === 'windsurf') {
       const ws = this.windsurf;
       evaluateHarmonicScanner(this.scannerOut, ws.pos, ws.headingRad, worldId, secretFilter, includeOuterFrontier);
-      this._wrongModeHint = null;
+      const cCtx = this._secretClaimCtx;
+      cCtx.worldId = worldId;
+      cCtx.pos = ws.pos;
+      cCtx.activeMode = 'windsurf' as unknown as SecretClaimMode;
+      const groundH = this.terrain.heightAt(ws.pos.x, ws.pos.z);
+      const waterH = this.terrain.waterHeightAt(ws.pos.x, ws.pos.z);
+      const effY = waterH > -900 && waterH > groundH ? waterH : groundH;
+      cCtx.aglM = Math.max(0, ws.pos.y - effY);
+      cCtx.waterDepthM = waterH > -900 ? Math.max(0, waterH - groundH) : 0;
+      cCtx.discoveredSet = secretFilter;
+      cCtx.includeOuterFrontier = includeOuterFrontier;
+      checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
+      this._wrongModeHint = this._lastClaimResult.wrongModeHint;
     }
   }
 
@@ -2987,6 +3028,15 @@ export class FluidSimEngine {
     ofs.active = true;
 
     resetOnFootLocomotionAux(this.onFootAux);
+    this.onFootAux.activeVine = null;
+    this._parkourOut.activeVinePieceId = '';
+    this._parkourOut.activeVineTheta = 0;
+    this._parkourOut.activeVineDirX = 0;
+    this._parkourOut.activeVineDirZ = 0;
+    this._activeVineScratch.pieceId = '';
+    this._activeVineScratch.theta = 0;
+    this._activeVineScratch.dirX = 0;
+    this._activeVineScratch.dirZ = 0;
     this.onFootAux.prevYawForRate = srcYaw;
     this.onFootAux.wasGrounded = grounded;
     this.onFootAux.wasInWater = waterDepth > 0.05;
@@ -3486,7 +3536,18 @@ export class FluidSimEngine {
       } else {
         this.onFootAux.poseKind = 'standing_idle';
       }
+      if (po.activeVinePieceId !== '') {
+        const v = this._activeVineScratch;
+        v.pieceId = po.activeVinePieceId;
+        v.theta = po.activeVineTheta;
+        v.dirX = po.activeVineDirX;
+        v.dirZ = po.activeVineDirZ;
+        this.onFootAux.activeVine = v;
+      } else {
+        this.onFootAux.activeVine = null;
+      }
     } else {
+      this.onFootAux.activeVine = null;
       if (this._prevUsedParkour) {
         this._prevUsedParkour = false;
         ofs.parkourVerb = ofs.hydroSkipping ? 'hydro_skip' : 'none';
@@ -4427,6 +4488,7 @@ export class FluidSimEngine {
 
       // D8 Space Dynamics: strictly gated to solo expedition aircraft (!flight.chorus)
       // and high-altitude/reentry regimes so low-altitude flight & 26-leg crewJourney stay bit-identical.
+      let reentryAxialG = 0;
       if (craft.isPlayer && this.vehicleMode === 'aircraft' && expedition && !flight.chorus) {
         const preSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
         if (craft.pos.y > 0.38 * atmoProfile.karmanAltitudeM) {
@@ -4514,6 +4576,12 @@ export class FluidSimEngine {
               craft.vel.x -= craft.vel.x * invS * dragDv;
               craft.vel.y -= craft.vel.y * invS * dragDv;
               craft.vel.z -= craft.vel.z * invS * dragDv;
+              if (dt > 0) {
+                const rawDragG = (dragDv / dt) / GRAVITY;
+                // Couple a controlled fraction (0.86) of chest-to-back (+Gx) braking during steep entry
+                // so STEEP reports ~4.0-5.8G on SEAT G without false G-LOC while SHALLOW/OPTIMAL stay untouched.
+                reentryAxialG = rawDragG * 0.86 * smoothstep(2.2, 3.6, rawDragG);
+              }
             }
             if (skipDv > 0) {
               craft.vel.y += skipDv;
@@ -4774,9 +4842,13 @@ export class FluidSimEngine {
       const normalAccel = dt > 0
         ? (vDot(vSub(craft.vel, velocityBefore), axes.up) / dt - vDot(gSample.accel, axes.up)) / GRAVITY
         : craft.aero.gLoad;
+      const feltG =
+        reentryAxialG > 0 && normalAccel > -2.6
+          ? Math.hypot(normalAccel, reentryAxialG)
+          : normalAccel;
       const impactG = dt > 0 ? ((impactVelocity ? vDot(impactVelocity, axes.up) : 0)
         + (kick ? vDot(kick, axes.up) : 0)) / (GRAVITY * dt) : 0;
-      stepInertialSupport(flight, normalAccel, dt, impactG);
+      stepInertialSupport(flight, feltG, dt, impactG);
 
       // Pure aerodynamic separation stall (automatically scales V_stall ~ sqrt(W / (rho * S * Cl_max)) across planets,
       // and triggers earlier when alpine wing icing lowers effective stallAngle & Cl_max!)
@@ -5102,7 +5174,7 @@ export class FluidSimEngine {
         sIn.yawCmd = craft.controls.yaw;
         sIn.rollCmd = craft.controls.roll;
         sIn.pitchCmd = craft.controls.pitch;
-        sIn.gLoad = normalAccel;
+        sIn.gLoad = feltG;
         sIn.isStalled = isStalled;
         sIn.decohered = craft.decohered;
         sIn.glocActive = phys.glocActive;
@@ -5203,7 +5275,7 @@ export class FluidSimEngine {
         separationX: wrench.separationX,
         stallMargin: icedStallMargin,
         buffet: icedBuffet,
-        gLoad: normalAccel,
+        gLoad: feltG,
         energyBudget,
         specificEnergy,
         energyRate,

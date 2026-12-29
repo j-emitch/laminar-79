@@ -22,6 +22,7 @@ import {
   PARKOUR_THERMAL_PLUME_VERT,
   buildParkourMeshes,
   resolveDiegeticCue,
+  type ActiveVinePendulum,
 } from '../src/render/surface/parkourMeshes';
 import {
   BEACON_HALO_FRAG,
@@ -916,5 +917,155 @@ describe('parkourMeshes', () => {
 
       handle.dispose();
     }
+  });
+
+  it('syncs grabbed vineRopeMesh rotation to exact activeVine.theta, smoothly returns to idle on null, tapers grabTop, softens ice_wall band, and lifts stanchion albedo', () => {
+    const vineA = resolveCoursePiece(
+      {
+        id: 'vine_a',
+        kind: 'vine_anchor',
+        biomeTag: 'calypso_canyon',
+        x: -12,
+        z: -40,
+        yaw: 0.42,
+        width: 1.2,
+        depth: 1.2,
+        height: 0.45,
+        elevationOffset: 10.5,
+        ropeLength: 7.2,
+      },
+      () => 10,
+    );
+    const vineB = resolveCoursePiece(
+      {
+        id: 'vine_b',
+        kind: 'vine_anchor',
+        biomeTag: 'calypso_canyon',
+        x: -12,
+        z: -56,
+        yaw: -0.3,
+        width: 1.2,
+        depth: 1.2,
+        height: 0.45,
+        elevationOffset: 10.0,
+        ropeLength: 6.0,
+      },
+      () => 10,
+    );
+    const iceWall = resolveCoursePiece(
+      {
+        id: 'ice_soft_band',
+        kind: 'ice_wall',
+        biomeTag: 'aurora_fjord',
+        x: 6,
+        z: -20,
+        yaw: 0,
+        width: 6.0,
+        depth: 0.8,
+        height: 3.6,
+      },
+      () => 10,
+    );
+
+    const handle = buildParkourMeshes([vineA, vineB, iceWall]);
+    const control = buildParkourMeshes([vineA, vineB, iceWall]);
+    const ropeMesh = handle.vineRopeMesh!;
+    const controlRope = control.vineRopeMesh!;
+    const mat = new THREE.Matrix4();
+    const getTip = (mesh: THREE.InstancedMesh, index: number): THREE.Vector3 => {
+      mesh.getMatrixAt(index, mat);
+      return new THREE.Vector3(0, -1, 0).applyMatrix4(mat);
+    };
+
+    // 1) Slender grabTop / grabBot radii prevent top-center flat trapezoid clipping.
+    const rPos = ropeMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    let maxGrabTopR = 0;
+    let maxGrabBotR = 0;
+    for (let i = 0; i < rPos.count; i++) {
+      const y = rPos.getY(i);
+      const r = Math.hypot(rPos.getX(i), rPos.getZ(i));
+      if (Math.abs(y + 0.92) < 1e-4 && r > maxGrabTopR) maxGrabTopR = r;
+      if (Math.abs(y + 1.0) < 1e-4 && r > maxGrabBotR) maxGrabBotR = r;
+    }
+    expect(maxGrabTopR).toBeCloseTo(0.09, 4);
+    expect(maxGrabBotR).toBeLessThanOrEqual(0.09);
+
+    // 2) Exact physics pendulum sync across unnormalized non-axis-aligned dir and signed theta.
+    const anchorAX = vineA.obb.cx;
+    const anchorAY = vineA.obb.cy - vineA.obb.hy + 0.04;
+    const anchorAZ = vineA.obb.cz;
+    const dirX = 1.2;
+    const dirZ = -1.6; // length = 2.0 -> unit (0.6, -0.8)
+    const ndx = dirX / Math.hypot(dirX, dirZ);
+    const ndz = dirZ / Math.hypot(dirX, dirZ);
+
+    for (const theta of [0.72, -0.58]) {
+      const active: ActiveVinePendulum = { pieceId: 'vine_a', theta, dirX, dirZ };
+      handle.update(0.05, active);
+      control.update(0.05);
+
+      const tipA = getTip(ropeMesh, 0);
+      const expX = anchorAX + ndx * vineA.ropeLength * Math.sin(theta);
+      const expY = anchorAY - vineA.ropeLength * Math.cos(theta);
+      const expZ = anchorAZ + ndz * vineA.ropeLength * Math.sin(theta);
+      expect(tipA.x).toBeCloseTo(expX, 4);
+      expect(tipA.y).toBeCloseTo(expY, 4);
+      expect(tipA.z).toBeCloseTo(expZ, 4);
+
+      // Ungrabbed vine stays strictly in passive idle sway.
+      expect(getTip(ropeMesh, 1).distanceTo(getTip(controlRope, 1))).toBeLessThanOrEqual(1e-5);
+    }
+
+    // 3) Smooth return to idle when activeVine is cleared to null.
+    const lastActiveTip = getTip(ropeMesh, 0);
+    handle.update(0.016, null);
+    control.update(0.016);
+    const midReturnTip = getTip(ropeMesh, 0);
+    const idleMidTip = getTip(controlRope, 0);
+    const activeToIdle = lastActiveTip.distanceTo(idleMidTip);
+    expect(activeToIdle).toBeGreaterThan(2.0);
+    expect(midReturnTip.distanceTo(lastActiveTip)).toBeGreaterThan(0.1);
+    expect(midReturnTip.distanceTo(idleMidTip)).toBeGreaterThan(0.5);
+
+    for (let i = 0; i < 8; i++) {
+      handle.update(0.25, null);
+      control.update(0.25);
+    }
+    expect(getTip(ropeMesh, 0).distanceTo(getTip(controlRope, 0))).toBeLessThanOrEqual(1e-4);
+
+    // 4) Non-finite theta or zero direction never writes NaN matrices.
+    handle.update(0.016, { pieceId: 'vine_a', theta: Number.NaN, dirX: 1, dirZ: 0 });
+    handle.update(0.016, { pieceId: 'vine_a', theta: 0.4, dirX: 0, dirZ: 0 });
+    const safeTip = getTip(ropeMesh, 0);
+    expect(Number.isFinite(safeTip.x) && Number.isFinite(safeTip.y) && Number.isFinite(safeTip.z)).toBe(true);
+
+    // 5) ice_wall side aCueMask transitions continuously across 0.30 and 0.40 seams.
+    const iceGeo = handle.getMeshForKind('ice_wall')!.geometry;
+    const iPos = iceGeo.getAttribute('position') as THREE.BufferAttribute;
+    const iNorm = iceGeo.getAttribute('normal') as THREE.BufferAttribute;
+    const iCue = iceGeo.getAttribute('aCueMask') as THREE.BufferAttribute;
+    for (const seamY of [0.22, 0.30, 0.40]) {
+      const sideXMasks = new Set<number>();
+      const sideZMasks = new Set<number>();
+      for (let i = 0; i < iPos.count; i++) {
+        if (Math.abs(iPos.getY(i) - seamY) > 1e-4) continue;
+        if (Math.abs(iNorm.getY(i)) >= 0.5) continue;
+        const val = Number(iCue.getX(i).toFixed(4));
+        if (Math.abs(iNorm.getX(i)) > 0.5) sideXMasks.add(val);
+        else sideZMasks.add(val);
+      }
+      expect(sideXMasks.size, `ice_wall sideX seam y=${seamY}`).toBe(1);
+      expect(sideZMasks.size, `ice_wall sideZ seam y=${seamY}`).toBe(1);
+    }
+
+    // 6) Water portal stanchion/skirt base albedo lifted above old 0x565c62 charcoal.
+    const skirtMat = handle.skirtMesh!.material as THREE.MeshStandardMaterial;
+    const oldSkirt = new THREE.Color(0x565c62);
+    expect(skirtMat.color.r).toBeGreaterThan(oldSkirt.r);
+    expect(skirtMat.color.g).toBeGreaterThan(oldSkirt.g);
+    expect(skirtMat.color.b).toBeGreaterThan(oldSkirt.b);
+
+    handle.dispose();
+    control.dispose();
   });
 });

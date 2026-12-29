@@ -38,7 +38,7 @@ describe('Round-11 polish regressions', () => {
 
   it('applies ascending far-horizon alpine anti-speckle LOD in terrain fragment shader', () => {
     const envSrc = readSrc('src/render/environmentBuilders.ts');
-    expect(envSrc).toContain('float farAlpineLodW = 1.0 - smoothstep(1400.0, 2600.0, distToCam);');
+    expect(envSrc).toContain('float farAlpineLodW = 1.0 - smoothstep(1800.0, 3400.0, distToCam);');
     expect(envSrc).toContain('float alpCouloirCoarse = mix(0.5, triplanarCrag(couloirP, triW, 0.10), farAlpineLodW);');
     expect(envSrc).toContain(
       'float alpStrataA = mix(0.5, triplanarCrag(vec3(alpTiltP.x * 0.46, alpTiltP.y * 1.48, alpTiltP.z * 0.46), triW, 0.10), farAlpineLodW);'

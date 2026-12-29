@@ -1415,6 +1415,104 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(thinIce.progress).toBeCloseTo(thinIce.fractureLoad, 8);
   });
 
+  it('exposes zero-GC getActiveVinePendulum() and onFootAux.activeVine only during active on_foot vine_swing', () => {
+    const rawKeys = createEmptyRawKeys();
+    let testedVine = false;
+    for (const w of FLIGHT_WORLDS) {
+      const sim = createSimForWorld(w, false);
+      const vine = sim.getParkourCourse()?.pieces.find((p) => p.kind === 'vine_anchor');
+      if (!vine) continue;
+      const internal = sim as unknown as {
+        onFootAux: { activeVine?: { pieceId: string; theta: number; dirX: number; dirZ: number } | null };
+      };
+      sim.deployOnFoot({
+        pos: { x: vine.x, y: vine.deckY - vine.ropeLength - 0.6, z: vine.z + 0.4 },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: -5.0 },
+        initialInput: { forward: true, jump: true },
+      });
+      expect(sim.getActiveVinePendulum()).toBeNull();
+      expect(internal.onFootAux.activeVine ?? null).toBeNull();
+
+      let firstRef: { pieceId: string; theta: number; dirX: number; dirZ: number } | null = null;
+      let secondRef: { pieceId: string; theta: number; dirX: number; dirZ: number } | null = null;
+      for (let i = 0; i < 30; i++) {
+        sim.step({ player: rawKeys }, FIXED_DT);
+        const active = sim.getActiveVinePendulum();
+        if (active !== null) {
+          expect(active.pieceId).toBe(vine.id);
+          expect(Number.isFinite(active.theta)).toBe(true);
+          expect(Number.isFinite(active.dirX)).toBe(true);
+          expect(Number.isFinite(active.dirZ)).toBe(true);
+          expect(Math.hypot(active.dirX, active.dirZ)).toBeGreaterThan(0.5);
+          expect(internal.onFootAux.activeVine).toBe(active);
+          if (!firstRef) {
+            firstRef = active;
+          } else {
+            secondRef = active;
+            break;
+          }
+        }
+      }
+      expect(firstRef).not.toBeNull();
+      expect(secondRef).toBe(firstRef);
+
+      // Leaving on_foot masks the getter to null immediately
+      sim.setVehicleMode('aircraft');
+      expect(sim.getActiveVinePendulum()).toBeNull();
+
+      // Re-deploying on foot resets active vine back to null
+      sim.deployOnFoot({
+        pos: { x: 0, y: sim.terrain.heightAt(0, 0), z: 0 },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: 0 },
+      });
+      expect(sim.getActiveVinePendulum()).toBeNull();
+      expect(internal.onFootAux.activeVine ?? null).toBeNull();
+      testedVine = true;
+      break;
+    }
+    expect(testedVine).toBe(true);
+  });
+
+  it('emits spoiler-free wrongModeHint in windsurf mode near hoverboard and submerged secrets without claiming them', () => {
+    const hoverSecret = getSecretsForWorld('twin_mirrors').find(
+      (s) => s.id === 'pelagia_western_seamount_shrine'
+    )!;
+    const subSecret = getSecretsForWorld('twin_mirrors').find(
+      (s) => s.id === 'pelagia_sunken_astrolabe'
+    )!;
+    expect(hoverSecret.claimMode).toBe('hoverboard');
+    expect(subSecret.claimMode).toBe('submerged');
+
+    const sim = createSimForWorld('twin_mirrors', true);
+    sim.deploySpeeder('windsurf', { x: hoverSecret.pos.x, y: hoverSecret.pos.y, z: hoverSecret.pos.z }, 0);
+    sim.getWindsurfState().pos = { ...hoverSecret.pos };
+    sim.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
+    expect(sim.getWrongModeHint()).toBe('hoverboard');
+    expect(sim.getDiscoveredSecrets().has(hoverSecret.id)).toBe(false);
+
+    sim.deploySpeeder('windsurf', { x: subSecret.pos.x, y: subSecret.pos.y, z: subSecret.pos.z }, 0);
+    sim.getWindsurfState().pos = { ...subSecret.pos };
+    sim.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
+    expect(sim.getWrongModeHint()).toBe('submerged');
+    expect(sim.getDiscoveredSecrets().has(subSecret.id)).toBe(false);
+
+    // Riding far from any secret clears wrongModeHint back to null
+    sim.deploySpeeder('windsurf', { x: 0, y: 10, z: 0 }, 0);
+    sim.getWindsurfState().pos = { x: 0, y: 10, z: 0 };
+    sim.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
+    expect(sim.getWrongModeHint()).toBeNull();
+
+    // Sortie (expedition=false) suppresses requiresCrownPad wrongModeHint in windsurf mode
+    const sortie = createSimForWorld('twin_mirrors', false);
+    expect(hoverSecret.requiresCrownPad).toBe(true);
+    sortie.deploySpeeder('windsurf', { x: hoverSecret.pos.x, y: hoverSecret.pos.y, z: hoverSecret.pos.z }, 0);
+    sortie.getWindsurfState().pos = { ...hoverSecret.pos };
+    sortie.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
+    expect(sortie.getWrongModeHint()).toBeNull();
+  });
+
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {
     const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'engine.ts'), 'utf8');
     const seqSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'skillSequences.ts'), 'utf8');

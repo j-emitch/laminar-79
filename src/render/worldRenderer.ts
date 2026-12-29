@@ -119,6 +119,7 @@ import {
 import {
   getPlanarReflectionTierConfig,
   PlanarReflectionController,
+  REFLECTION_LAYER,
   type PlanarReflectionRenderInput,
 } from './planarReflection';
 import {
@@ -135,10 +136,17 @@ import {
 } from './worldInteractionsVisual';
 import {
   createCraftWeatheringState,
+  createCraftWeatheringUniforms,
   stepCraftWeatheringState,
+  syncCraftWeatheringUniforms,
   type CraftWeatheringInput,
   type CraftWeatheringState,
+  type CraftWeatheringUniforms,
 } from './crafts/craftWeathering';
+import { createChronosExterior } from './crafts/chronosExterior';
+import { createSolExterior } from './crafts/solExterior';
+import { createStardustExterior } from './crafts/stardustExterior';
+import { createVelvetExterior } from './crafts/velvetExterior';
 import type { SpeederScene } from './speederScene';
 import type { ContactOccludersInput } from './ambientOcclusion';
 import {
@@ -212,6 +220,7 @@ export interface WorldPerfMetricsSnapshot extends PerfMetricsSnapshot {
   renderPaused: boolean;
   activeDrawCalls: number;
   nearCascadeActive: boolean;
+  nearCascadeHasRendered: boolean;
   planarReflectionActive: boolean;
 }
 
@@ -221,10 +230,19 @@ type SimWithPlanetaryFields = FluidSimEngine & {
   climate?: ClimateField;
 };
 
+interface RivalExteriorRigLike {
+  readonly group: THREE.Group;
+  update(dt: number, simTime: number, throttle?: number): void;
+  setThrottle?(throttle01: number): void;
+  setGearDeploy(deploy: number): void;
+  dispose(): void;
+}
+
 interface RivalVisual {
   group: THREE.Group;
   strobeMat: THREE.MeshBasicMaterial;
   strobeHalo: THREE.Mesh;
+  exteriorRig?: RivalExteriorRigLike;
   spinPart?: THREE.Object3D;
   counterSpinPart?: THREE.Object3D;
   rimLightMats: THREE.MeshBasicMaterial[];
@@ -232,6 +250,7 @@ interface RivalVisual {
   plumeUniforms: Record<string, THREE.IUniform>[];
   basePlumeLengths: number[];
   basePlumeRadii: number[];
+  dispose: () => void;
 }
 
 interface DiscVisual {
@@ -463,6 +482,7 @@ export class WorldRenderer {
     renderPaused: false,
     activeDrawCalls: 0,
     nearCascadeActive: false,
+    nearCascadeHasRendered: false,
     planarReflectionActive: false,
   };
   private viewportWidth = 1;
@@ -527,7 +547,16 @@ export class WorldRenderer {
 
   private craftWeatheringState: CraftWeatheringState | null = null;
   private craftWeatheringInputScratch: CraftWeatheringInput | null = null;
+  private craftWeatheringUniforms: CraftWeatheringUniforms | null = null;
   private activeParkedCraftMount: CraftWeatheringTarget | null = null;
+  private underwaterHiddenActive = false;
+  private prevDrySkyDomeVis = true;
+  private prevDryHorizonPlanetVis = true;
+  private prevDryCloudMeshVis = true;
+  private readonly prevDryCloudStrataVis: boolean[] = [];
+  private prevDryReflMeshVis = true;
+  private mesoPropsHiddenActive = false;
+  private readonly prevMesoPropVis: boolean[] = [];
   private livingEcosystems: LivingEcosystemsSystem | null = null;
   private secretSitesVisual: SecretSitesVisualHandle | null = null;
   private worldInteractionsVisual: WorldInteractionsVisualHandle | null = null;
@@ -621,6 +650,7 @@ export class WorldRenderer {
   private readonly cockpitShadowLayerCam = new THREE.PerspectiveCamera();
   private readonly mirrorPropVisScratch: boolean[] = [];
   private readonly mirrorOuterVisScratch: boolean[] = [];
+  private readonly mirrorCloudStrataVisScratch: boolean[] = [];
   private readonly planarPrevOuterVisScratch: boolean[] = [];
   private readonly nearOuterVisScratch: boolean[] = [];
   private readonly nearStrataVisScratch: boolean[] = [];
@@ -916,7 +946,7 @@ export class WorldRenderer {
       depthWrite: false,
     });
 
-    this.activeCockpit = buildCockpitForTier('sol_drifter');
+    this.activeCockpit = buildCockpitForTier('sol_drifter', this.ensureCraftWeatheringUniforms());
     this.configureCockpitShadowLayer(this.activeCockpit);
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
@@ -1139,7 +1169,7 @@ export class WorldRenderer {
     const probeCount = 14;
     for (let i = 0; i < probeCount; i++) {
       this.probeOffsets.push({
-        angle: (i / probeCount) * Math.PI * 2,
+        angle: (i / probeCount) * Math.PI * 2 + Math.PI / 14,
         radius: 2.1 + (i % 3) * 0.85,
         zPhase: (i * 0.37) % 1,
       });
@@ -1588,6 +1618,27 @@ export class WorldRenderer {
     const prevBurstRingVis = sampleBurstRing ? sampleBurstRing.visible : false;
     const prevBurstRingCulled = sampleBurstRing ? sampleBurstRing.frustumCulled : true;
 
+    const savedSubtreeNodes: Array<{
+      obj: THREE.Object3D;
+      visible: boolean;
+      frustumCulled: boolean;
+      mask: number;
+    }> = [];
+    const saveAndEnableSubtree = (root: THREE.Object3D | null | undefined): void => {
+      if (!root) return;
+      root.traverse((obj) => {
+        savedSubtreeNodes.push({
+          obj,
+          visible: obj.visible,
+          frustumCulled: obj.frustumCulled,
+          mask: obj.layers.mask,
+        });
+        obj.visible = true;
+        obj.frustumCulled = false;
+        obj.layers.enable(31);
+      });
+    };
+
     try {
       this.lockBeamLine.visible = true;
       this.lockBeamLine.layers.enable(31);
@@ -1606,6 +1657,34 @@ export class WorldRenderer {
         sampleBurstRing.visible = true;
         sampleBurstRing.frustumCulled = false;
         sampleBurstRing.layers.enable(31);
+      }
+      saveAndEnableSubtree(this.leftRibbon?.mesh);
+      saveAndEnableSubtree(this.rightRibbon?.mesh);
+      if (this.leadInRings) {
+        const prewarmRings = Math.min(2, this.leadInRings.length);
+        for (let i = 0; i < prewarmRings; i++) {
+          saveAndEnableSubtree(this.leadInRings[i]?.group);
+        }
+      }
+      if (this.aeroVisuals) {
+        saveAndEnableSubtree(this.aeroVisuals.craftVaporGroup);
+        saveAndEnableSubtree(this.aeroVisuals.surfaceWakeGroup);
+        saveAndEnableSubtree(this.aeroVisuals.kineticStreaksGroup);
+        saveAndEnableSubtree(this.aeroVisuals.machConeGroup);
+      }
+      if (this.reentryPlasma) {
+        if (this.reentryPlasma.root) {
+          savedSubtreeNodes.push({
+            obj: this.reentryPlasma.root,
+            visible: this.reentryPlasma.root.visible,
+            frustumCulled: this.reentryPlasma.root.frustumCulled,
+            mask: this.reentryPlasma.root.layers.mask,
+          });
+          this.reentryPlasma.root.visible = true;
+        }
+        saveAndEnableSubtree(this.reentryPlasma.innerShellMesh);
+        saveAndEnableSubtree(this.reentryPlasma.outerShellMesh);
+        saveAndEnableSubtree(this.reentryPlasma.emberMesh);
       }
       for (let i = 0; i < this.discVisualPool.length; i++) {
         const vis = this.discVisualPool[i];
@@ -1647,6 +1726,12 @@ export class WorldRenderer {
         sampleBurstRing.visible = prevBurstRingVis;
         sampleBurstRing.frustumCulled = prevBurstRingCulled;
         sampleBurstRing.layers.disable(31);
+      }
+      for (let i = savedSubtreeNodes.length - 1; i >= 0; i--) {
+        const saved = savedSubtreeNodes[i];
+        saved.obj.visible = saved.visible;
+        saved.obj.frustumCulled = saved.frustumCulled;
+        saved.obj.layers.mask = saved.mask;
       }
       for (let i = 0; i < this.discVisualPool.length; i++) {
         const vis = this.discVisualPool[i];
@@ -2973,10 +3058,11 @@ export class WorldRenderer {
   public setCockpitTier(tier: CraftTierId): void {
     if (this.activeCockpit.tier === tier) return;
     const prevCockpit = this.activeCockpit;
-    const nextCockpit = buildCockpitForTier(tier);
+    const nextCockpit = buildCockpitForTier(tier, this.ensureCraftWeatheringUniforms());
     this.playerAnchor.remove(prevCockpit.root);
     this.disposeCockpit(prevCockpit);
     this.activeCockpit = nextCockpit;
+    this.pushWeatheringToParkedMount();
     this.configureCockpitShadowLayer(this.activeCockpit);
     this.activeCockpit.root.visible = this.cockpitVisible;
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
@@ -3310,6 +3396,13 @@ export class WorldRenderer {
     return this.craftWeatheringState;
   }
 
+  private ensureCraftWeatheringUniforms(): CraftWeatheringUniforms {
+    if (!this.craftWeatheringUniforms) {
+      this.craftWeatheringUniforms = createCraftWeatheringUniforms();
+    }
+    return this.craftWeatheringUniforms;
+  }
+
   private ensureCraftWeatheringInput(): CraftWeatheringInput {
     if (!this.craftWeatheringInputScratch) {
       this.craftWeatheringInputScratch = {
@@ -3331,9 +3424,15 @@ export class WorldRenderer {
   }
 
   private pushWeatheringToParkedMount(): void {
+    const w = this.ensureCraftWeatheringState();
+    const shared = this.ensureCraftWeatheringUniforms();
+    syncCraftWeatheringUniforms(shared, w);
+    const cockpitUniforms = this.activeCockpit?.weatheringUniforms;
+    if (cockpitUniforms && cockpitUniforms !== shared) {
+      syncCraftWeatheringUniforms(cockpitUniforms, w);
+    }
     const mount = this.activeParkedCraftMount;
     if (!mount?.setWeathering) return;
-    const w = this.ensureCraftWeatheringState();
     mount.setWeathering(w.scorch, w.frost, w.wetSalt, w.sand, w.scorchGlow);
   }
 
@@ -3735,8 +3834,14 @@ export class WorldRenderer {
     out.renderPaused = this.renderPaused;
     out.activeDrawCalls = this.renderPaused ? 0 : src.drawCalls;
     out.nearCascadeActive = this.nearCascadeActive;
+    out.nearCascadeHasRendered = this.nearCascadeHasRendered;
     out.planarReflectionActive = this.planarReflection.hasValidReflection();
     return out;
+  }
+
+  /** Return the current number of active cold-gas RCS puffs in `AeroVisualsSystem`. */
+  public getActiveRcsPuffCount(): number {
+    return this.aeroVisuals.getActiveRcsPuffCount();
   }
 
   public setRadioRxActive(active: boolean): void {
@@ -3835,6 +3940,10 @@ export class WorldRenderer {
     this.waterHandle = null;
     this.outerTerrainMeshes = [];
     this.depths = null;
+    this.underwaterHiddenActive = false;
+    this.prevDryCloudStrataVis.length = 0;
+    this.mesoPropsHiddenActive = false;
+    this.prevMesoPropVis.length = 0;
     this.waterfallHandle = null;
     this.scenicLandmarks = null;
     this.biomePropsHandle = null;
@@ -3905,6 +4014,14 @@ export class WorldRenderer {
     if (hasReliefTerrain && terrain) {
       this.terrainHandle = views?.land ?? buildHyperRealTerrain(terrain, climate, this.encounterDisposables, ready && unpack(ready.land));
       this.worldGroup.add(this.terrainHandle.mesh);
+      if (this.terrainHandle.reflectionMesh) {
+        const reflMesh = this.terrainHandle.reflectionMesh;
+        reflMesh.removeFromParent();
+        reflMesh.position.copy(this.terrainHandle.mesh.position);
+        reflMesh.quaternion.copy(this.terrainHandle.mesh.quaternion);
+        reflMesh.scale.copy(this.terrainHandle.mesh.scale);
+        this.worldGroup.add(reflMesh);
+      }
 
       this.waterHandle = views ? views.water : buildHyperRealWater(terrain, climate, this.encounterDisposables, ready?.water && unpack(ready.water));
       if (this.waterHandle) {
@@ -4846,7 +4963,8 @@ export class WorldRenderer {
 
   private createPlasmaPlumeMaterial(
     coreHex: number,
-    tipHex: number
+    tipHex: number,
+    trackInEncounter = true
   ): { mat: THREE.ShaderMaterial; uniforms: Record<string, THREE.IUniform> } {
     const uniforms: Record<string, THREE.IUniform> = {
       uTime: { value: 0 },
@@ -4898,7 +5016,9 @@ export class WorldRenderer {
         }
       `,
     });
-    this.encounterDisposables.push(mat);
+    if (trackInEncounter) {
+      this.encounterDisposables.push(mat);
+    }
     return { mat, uniforms };
   }
 
@@ -4907,20 +5027,7 @@ export class WorldRenderer {
     const spec = CRAFT_SPECS[enemy.tier];
     const accentHex = spec.accentColorHex;
     const secondaryHex = spec.secondaryColorHex;
-
-    const glowMat = new THREE.MeshStandardMaterial({
-      color: accentHex,
-      emissive: accentHex,
-      emissiveIntensity: 0.84,
-      roughness: 0.22,
-    });
-    const secondaryGlowMat = new THREE.MeshStandardMaterial({
-      color: secondaryHex,
-      emissive: secondaryHex,
-      emissiveIntensity: 0.78,
-      roughness: 0.24,
-    });
-    this.encounterDisposables.push(glowMat, secondaryGlowMat);
+    const weatheringUniforms = this.ensureCraftWeatheringUniforms();
 
     // UV-White Strobe Halo — strictly reserved for enemy lock/fire threats ONLY!
     const strobeMat = new THREE.MeshBasicMaterial({
@@ -4930,344 +5037,232 @@ export class WorldRenderer {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.encounterDisposables.push(strobeMat);
     const strobeHalo = new THREE.Mesh(this.rivalStrobeGeo, strobeMat);
     strobeHalo.rotation.x = Math.PI * 0.5;
     group.add(strobeHalo);
 
-    // 3 alternating disco rim-light materials sourced from CRAFT_SPECS (strictly non-white!)
-    const rimLightMats = spec.rimPalette.map((hex) => {
-      const m = new THREE.MeshBasicMaterial({
-        color: hex,
-        transparent: true,
-        opacity: 0.78,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      this.encounterDisposables.push(m);
-      return m;
-    });
-
+    const ownedMats: THREE.Material[] = [strobeMat];
+    const nonShadowMeshes = new Set<THREE.Mesh>([strobeHalo]);
     const plumes: THREE.Mesh[] = [];
     const plumeUniforms: Record<string, THREE.IUniform>[] = [];
     const basePlumeLengths: number[] = [];
     const basePlumeRadii: number[] = [];
-    let spinPart: THREE.Object3D | undefined;
-    let counterSpinPart: THREE.Object3D | undefined;
+    let exteriorRig: RivalExteriorRigLike;
 
     switch (enemy.tier) {
       case 'velvet_saucer': {
-        // Iconic Multi-Part Mirrored Faceted 70s Disco UFO Saucer (Studio 54-B / 54-C)!
-        const upperHull = new THREE.Mesh(this.rivalSaucerUpperGeo, this.rivalChromeMat);
-        upperHull.position.y = 0.58;
-        const lowerHull = new THREE.Mesh(this.rivalSaucerLowerGeo, this.rivalIridescentMat);
-        lowerHull.position.y = -0.52;
-        const dome = new THREE.Mesh(this.rivalSaucerDomeGeo, glowMat);
-        dome.scale.set(1, 0.52, 1);
-        dome.position.y = 1.15;
-        const collar = new THREE.Mesh(this.rivalSaucerCollarGeo, this.rivalChromeMat);
-        collar.rotation.x = Math.PI * 0.5;
-        collar.position.y = 1.2;
+        const rig = createVelvetExterior({
+          lod: 'rival',
+          initialGearDeploy: 0,
+          initialHatchOpen: 0,
+          weatheringUniforms,
+        });
+        rig.setGearDeploy(0);
+        rig.group.position.y = -1.24;
+        group.add(rig.group);
+        exteriorRig = rig;
 
-        // Spinning disco bumper rim studded with 12 alternating retro rim lights
-        const spinGroup = new THREE.Group();
-        const bumper = new THREE.Mesh(this.rivalSaucerBumperGeo, this.rivalIridescentMat);
-        bumper.rotation.x = Math.PI * 0.5;
-        const rimTrim = new THREE.Mesh(this.rivalSaucerRimTrimGeo, glowMat);
-        rimTrim.rotation.x = Math.PI * 0.5;
-        spinGroup.add(bumper, rimTrim);
-
-        for (let i = 0; i < 12; i++) {
-          const ang = (i / 12) * Math.PI * 2;
-          const bulb = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
-          bulb.position.set(Math.cos(ang) * 6.32, 0.08, Math.sin(ang) * 6.32);
-          bulb.scale.set(0.75, 0.55, 0.75);
-          spinGroup.add(bulb);
-        }
-
-        // Counter-spinning lower Coandă glowing intake ring
-        const intakeGroup = new THREE.Group();
-        const intakeRing = new THREE.Mesh(this.rivalSaucerIntakeGeo, secondaryGlowMat);
-        intakeRing.rotation.x = Math.PI * 0.5;
-        intakeRing.position.y = -1.02;
-        intakeGroup.add(intakeRing);
-        for (let i = 0; i < 6; i++) {
-          const ang = (i / 6) * Math.PI * 2;
-          const vane = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[(i + 1) % rimLightMats.length]);
-          vane.scale.set(0.45, 0.3, 1.2);
-          vane.position.set(Math.cos(ang) * 3.5, -1.02, Math.sin(ang) * 3.5);
-          vane.rotation.y = -ang;
-          intakeGroup.add(vane);
-        }
-
-        // Twin aft Coandă plasma vector plumes (Magenta core -> Gold plasma tip)
-        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        // Twin aft Coanda plasma vector plumes (Magenta core -> Gold plasma tip)
+        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(
+          accentHex,
+          secondaryHex,
+          false
+        );
+        ownedMats.push(plumeMat);
         for (const side of [-1, 1]) {
           const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
-          plume.position.set(side * 2.25, -0.15, 5.5);
+          plume.position.set(side * 2.25, -0.15, 4.65);
           plume.scale.set(1.05, 1.05, 11.5);
           group.add(plume);
           plumes.push(plume);
+          nonShadowMeshes.add(plume);
           basePlumeLengths.push(11.5);
           basePlumeRadii.push(1.05);
         }
         plumeUniforms.push(pUni);
 
         if (enemy.id === CHORUS) {
-          this.encounterDisposables.push(...attachFormationLights(group, this.rivalRimLightGeo));
+          ownedMats.push(...attachFormationLights(group, this.rivalRimLightGeo));
         }
-
-        group.add(upperHull, lowerHull, dome, collar, spinGroup, intakeGroup);
-        spinPart = spinGroup;
-        counterSpinPart = intakeGroup;
         break;
       }
       case 'stardust': {
-        // Apex Crystalline Golden UFO Prism (Grand Harmonic)!
-        const core = new THREE.Mesh(this.rivalStardustCoreGeo, this.rivalChromeMat);
-        core.scale.set(1.42, 0.54, 1.95);
-        const dorsalPrism = new THREE.Mesh(this.rivalStardustCoreGeo, this.rivalIridescentMat);
-        dorsalPrism.scale.set(0.85, 0.65, 1.35);
-        dorsalPrism.position.y = 0.72;
-
-        // Swept outboard crystal wing fins with gold leading accents
-        for (const side of [-1, 1]) {
-          const fin = new THREE.Mesh(this.rivalStardustWingGeo, this.rivalIridescentMat);
-          fin.scale.set(3.2, 0.38, 4.4);
-          fin.position.set(side * 4.5, 0, 1.1);
-          fin.rotation.y = side * -0.25;
-          const finTrim = new THREE.Mesh(this.rivalStardustWingGeo, glowMat);
-          finTrim.scale.set(3.35, 0.16, 0.55);
-          finTrim.position.set(side * 4.5, 0, -1.6);
-          finTrim.rotation.y = side * -0.25;
-          group.add(fin, finTrim);
-        }
-
-        // Spinning outer harmonic prism halo + 8 orbiting disco crystal nodes
-        const spinGroup = new THREE.Group();
-        const ring1 = new THREE.Mesh(this.rivalStardustOuterRingGeo, glowMat);
-        ring1.rotation.x = Math.PI * 0.5;
-        spinGroup.add(ring1);
-        for (let i = 0; i < 8; i++) {
-          const ang = (i / 8) * Math.PI * 2;
-          const node = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
-          node.position.set(Math.cos(ang) * 6.72, 0, Math.sin(ang) * 6.72);
-          node.scale.setScalar(1.05);
-          spinGroup.add(node);
-        }
-
-        // Counter-spinning inner tilted harmonic gyroscope ring
-        const innerGroup = new THREE.Group();
-        const ring2 = new THREE.Mesh(this.rivalStardustInnerRingGeo, secondaryGlowMat);
-        ring2.rotation.x = Math.PI * 0.25;
-        innerGroup.add(ring2);
+        const rig = createStardustExterior({
+          lod: 'rival',
+          weatheringUniforms,
+        });
+        rig.setGearDeploy(0);
+        rig.group.position.y = -1.96;
+        group.add(rig.group);
+        exteriorRig = rig;
 
         // Triple harmonic plasma plumes (large golden center + twin outboard cyan jets)
-        const { mat: mainPlumeMat, uniforms: mainUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        const { mat: mainPlumeMat, uniforms: mainUni } = this.createPlasmaPlumeMaterial(
+          accentHex,
+          secondaryHex,
+          false
+        );
+        ownedMats.push(mainPlumeMat);
         const mainPlume = new THREE.Mesh(this.rivalPlumeGeo, mainPlumeMat);
-        mainPlume.position.set(0, 0, 7.3);
-        mainPlume.scale.set(1.55, 1.55, 15.5);
+        mainPlume.position.set(0, 0, 3.45);
+        mainPlume.scale.set(1.35, 1.35, 14.5);
         group.add(mainPlume);
         plumes.push(mainPlume);
-        basePlumeLengths.push(15.5);
-        basePlumeRadii.push(1.55);
+        nonShadowMeshes.add(mainPlume);
+        basePlumeLengths.push(14.5);
+        basePlumeRadii.push(1.35);
         plumeUniforms.push(mainUni);
 
-        const { mat: sidePlumeMat, uniforms: sideUni } = this.createPlasmaPlumeMaterial(secondaryHex, accentHex);
+        const { mat: sidePlumeMat, uniforms: sideUni } = this.createPlasmaPlumeMaterial(
+          secondaryHex,
+          accentHex,
+          false
+        );
+        ownedMats.push(sidePlumeMat);
         for (const side of [-1, 1]) {
           const sp = new THREE.Mesh(this.rivalPlumeGeo, sidePlumeMat);
-          sp.position.set(side * 4.2, 0, 4.4);
-          sp.scale.set(0.75, 0.75, 9.5);
+          sp.position.set(side * 3.6, -0.25, 2.8);
+          sp.scale.set(0.72, 0.72, 9.2);
           group.add(sp);
           plumes.push(sp);
-          basePlumeLengths.push(9.5);
-          basePlumeRadii.push(0.75);
+          nonShadowMeshes.add(sp);
+          basePlumeLengths.push(9.2);
+          basePlumeRadii.push(0.72);
         }
         plumeUniforms.push(sideUni);
-
-        group.add(core, dorsalPrism, spinGroup, innerGroup);
-        spinPart = spinGroup;
-        counterSpinPart = innerGroup;
         break;
       }
       case 'chronos_dart': {
-        // Bespoke Tier 4 Chronos-X Forward-Swept Lifting-Body Waverider (NO circular gyro ring!)
-        const fuse = new THREE.Mesh(this.rivalChronosFuseGeo, this.rivalChromeMat);
-        fuse.rotation.x = -Math.PI * 0.5;
-        fuse.position.set(0, 0.08, -0.9);
-        fuse.scale.set(1.18, 1.0, 0.62);
-
-        const tailCone = new THREE.Mesh(this.rivalChronosTailConeGeo, this.rivalIridescentMat);
-        tailCone.rotation.x = Math.PI * 0.5;
-        tailCone.position.set(0, 0.04, 4.1);
-        tailCone.scale.set(1.22, 1.0, 0.58);
-
-        const canopy = new THREE.Mesh(this.rivalDrifterCanopyGeo, glowMat);
-        canopy.scale.set(0.72, 0.42, 2.55);
-        canopy.position.set(0, 0.58, -1.65);
-
-        // Central glowing prism chin shock-compression intake + recessed throat glow & splitter lip
-        const intake = new THREE.Mesh(this.rivalChronosIntakeGeo, this.rivalIridescentMat);
-        intake.position.set(0, -0.44, -0.65);
-        const intakeLip = new THREE.Mesh(this.rivalChronosIntakeGeo, glowMat);
-        intakeLip.scale.set(0.94, 0.32, 0.12);
-        intakeLip.position.set(0, -0.44, -2.56);
-        const intakeCore = new THREE.Mesh(this.rivalChronosIntakeGeo, secondaryGlowMat);
-        intakeCore.scale.set(0.76, 0.22, 0.34);
-        intakeCore.position.set(0, -0.44, -2.18);
-        const intakeSplitter = new THREE.Mesh(this.rivalChronosLeBarGeo, glowMat);
-        intakeSplitter.scale.set(0.32, 0.55, 0.52);
-        intakeSplitter.position.set(0, -0.44, -2.62);
-        const dorsalSpineGlow = new THREE.Mesh(this.rivalChronosLeBarGeo, secondaryGlowMat);
-        dorsalSpineGlow.rotation.y = Math.PI * 0.5;
-        dorsalSpineGlow.scale.set(0.82, 0.55, 0.72);
-        dorsalSpineGlow.position.set(0, 0.42, 1.55);
-
-        // Forward-swept delta main wings + glowing emerald leading edges + forward canards + twin canted fins
-        const spinGroup = new THREE.Group();
-        spinGroup.position.set(0, 0.02, 5.1);
-        for (const side of [-1, 1]) {
-          const wing = new THREE.Mesh(this.rivalChronosWingGeo, this.rivalChromeMat);
-          wing.position.set(0, side < 0 ? 0.12 : -0.10, 0.45);
-          if (side < 0) wing.rotation.z = Math.PI; // right-handed X mirror preserving outward normals & -Z sweep
-
-          const leEdge = new THREE.Mesh(this.rivalChronosLeBarGeo, glowMat);
-          leEdge.position.set(side * 3.35, -0.02, -2.18);
-          leEdge.rotation.y = side * -0.41;
-
-          const canard = new THREE.Mesh(this.rivalChronosCanardGeo, this.rivalIridescentMat);
-          canard.position.set(side * 0.45, side < 0 ? 0.16 : 0.02, -3.55);
-          if (side < 0) canard.rotation.z = Math.PI;
-
-          const fin = new THREE.Mesh(this.rivalChronosFinGeo, this.rivalIridescentMat);
-          fin.position.set(side * 1.12, 0.18, 1.45);
-          fin.rotation.z = side * -0.46;
-
-          const tipBeacon = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[side > 0 ? 0 : 1]);
-          tipBeacon.scale.set(0.44, 0.28, 0.95);
-          tipBeacon.position.set(side * 5.45, 0.0, -2.85);
-
-          const noz = new THREE.Mesh(this.rivalChronosNozzleGeo, secondaryGlowMat);
-          noz.position.set(side * 0.92, 0, 0);
-          spinGroup.add(noz);
-
-          group.add(wing, leEdge, canard, fin, tipBeacon);
-        }
+        const rig = createChronosExterior({
+          lod: 'rival',
+          weatheringUniforms,
+        });
+        rig.setGearDeploy(0);
+        rig.group.position.y = -1.16;
+        group.add(rig.group);
+        exteriorRig = rig;
 
         // Twin vectored emerald->cyan afterburner plumes + crisp emerald inner shock-diamond cores
-        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(
+          accentHex,
+          secondaryHex,
+          false
+        );
+        const corePlumeMat = new THREE.MeshStandardMaterial({
+          color: accentHex,
+          emissive: accentHex,
+          emissiveIntensity: 0.84,
+          roughness: 0.22,
+        });
+        ownedMats.push(plumeMat, corePlumeMat);
         for (const side of [-1, 1]) {
           const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
-          plume.position.set(side * 0.92, 0.02, 5.2);
-          plume.scale.set(0.72, 0.72, 13.8);
-          const corePlume = new THREE.Mesh(this.rivalPlumeGeo, glowMat);
-          corePlume.position.set(side * 0.92, 0.02, 5.16);
+          plume.position.set(side * 0.62, 0.04, 5.08);
+          plume.scale.set(0.70, 0.70, 13.8);
+          const corePlume = new THREE.Mesh(this.rivalPlumeGeo, corePlumeMat);
+          corePlume.position.set(side * 0.62, 0.04, 5.04);
           corePlume.scale.set(0.24, 0.24, 4.8);
           group.add(plume, corePlume);
           plumes.push(plume, corePlume);
+          nonShadowMeshes.add(plume);
+          nonShadowMeshes.add(corePlume);
           basePlumeLengths.push(13.8, 4.8);
-          basePlumeRadii.push(0.72, 0.24);
+          basePlumeRadii.push(0.70, 0.24);
         }
         plumeUniforms.push(pUni);
-
-        group.add(fuse, tailCone, canopy, intake, intakeLip, intakeCore, intakeSplitter, dorsalSpineGlow, spinGroup);
-        spinPart = spinGroup;
         break;
       }
       case 'sol_drifter': {
-        // Sleek Multi-Part Retro-1979 Alien Delta Skiff (Velvet Shear)!
-        const fuse = new THREE.Mesh(this.rivalDrifterFuseGeo, this.rivalChromeMat);
-        fuse.rotation.x = -Math.PI * 0.5;
-        const canopy = new THREE.Mesh(this.rivalDrifterCanopyGeo, glowMat);
-        canopy.scale.set(0.92, 0.52, 2.25);
-        canopy.position.set(0, 0.72, -1.1);
-        const wing = new THREE.Mesh(this.rivalDrifterWingGeo, this.rivalChromeMat);
-        wing.position.set(0, -0.05, 1.25);
-        const iridPanel = new THREE.Mesh(this.rivalDrifterPanelGeo, this.rivalIridescentMat);
-        iridPanel.position.set(0, 0.05, 1.25);
-        const leadEdge = new THREE.Mesh(this.rivalDrifterLeadEdgeGeo, glowMat);
-        leadEdge.position.set(0, -0.04, -0.42);
-
-        // Twin canted retro V-tail stabilizers
-        for (const side of [-1, 1]) {
-          const vTail = new THREE.Mesh(this.rivalDrifterTailGeo, this.rivalIridescentMat);
-          vTail.position.set(side * 1.45, 1.25, 4.1);
-          vTail.rotation.z = side * -0.42;
-          const tailTip = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[side > 0 ? 0 : 1]);
-          tailTip.scale.set(0.55, 0.55, 0.85);
-          tailTip.position.set(side * 5.45, 0.08, 1.4);
-          group.add(vTail, tailTip);
-        }
-
-        // Spinning rear turbo-disco intake ring with 8 pulsing Cyan/Gold rim lights
-        const spinGroup = new THREE.Group();
-        spinGroup.position.set(0, 0, 4.85);
-        const nacelle = new THREE.Mesh(this.rivalDrifterNacelleGeo, this.rivalChromeMat);
-        spinGroup.add(nacelle);
-        for (let i = 0; i < 8; i++) {
-          const ang = (i / 8) * Math.PI * 2;
-          const bulb = new THREE.Mesh(this.rivalRimLightGeo, rimLightMats[i % rimLightMats.length]);
-          bulb.scale.setScalar(0.58);
-          bulb.position.set(Math.cos(ang) * 1.72, Math.sin(ang) * 1.72, 0);
-          spinGroup.add(bulb);
-        }
+        const rig = createSolExterior({
+          lod: 'rival',
+          weatheringUniforms,
+        });
+        rig.setGearDeploy(0);
+        rig.group.position.y = -1.0;
+        group.add(rig.group);
+        exteriorRig = rig;
 
         // Twin aft laminar plasma plumes (Cyan core -> Gold overdrive tip)
-        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(accentHex, secondaryHex);
+        const { mat: plumeMat, uniforms: pUni } = this.createPlasmaPlumeMaterial(
+          accentHex,
+          secondaryHex,
+          false
+        );
+        ownedMats.push(plumeMat);
         for (const side of [-1, 1]) {
           const plume = new THREE.Mesh(this.rivalPlumeGeo, plumeMat);
-          plume.position.set(side * 1.05, -0.05, 5.4);
-          plume.scale.set(0.82, 0.82, 12.2);
+          plume.position.set(side * 0.52, -0.02, 4.26);
+          plume.scale.set(0.72, 0.72, 12.2);
           group.add(plume);
           plumes.push(plume);
+          nonShadowMeshes.add(plume);
           basePlumeLengths.push(12.2);
-          basePlumeRadii.push(0.82);
+          basePlumeRadii.push(0.72);
         }
         plumeUniforms.push(pUni);
-
-        group.add(fuse, canopy, wing, iridPanel, leadEdge, spinGroup);
-        spinPart = spinGroup;
         break;
       }
       default:
         assertNever(enemy.tier, 'WorldRenderer.createRivalMesh');
     }
 
-    // Solid rival aircraft hulls, wings & domes cast crisp real-time sun shadows onto terrain & water
-    // while keeping additive engine plumes, UV strobe halos, and rim bulbs out of the shadow map.
+    // Rival LOD hulls remain 0 shadow casters. Chain clipAirframe after any existing
+    // applyCraftWeathering onBeforeCompile hook so weathering and near-canopy clipping both hold.
+    const seenClipMats = new Set<THREE.Material>();
     group.traverse((obj) => {
       if (!(obj as THREE.Mesh).isMesh) return;
       const mesh = obj as THREE.Mesh;
-      const mat = mesh.material as THREE.Material;
-      // At crossed tracks the rim and exhaust can pass through the
-      // pilot's seat. Clip only the intruding fragments, never the craft.
-      mat.onBeforeCompile = clipAirframe;
-      if (
-        mesh === strobeHalo ||
-        plumes.includes(mesh) ||
-        rimLightMats.includes(mat as THREE.MeshBasicMaterial)
-      ) {
-        mesh.castShadow = false;
+      mesh.castShadow = false;
+      if (nonShadowMeshes.has(mesh)) {
         mesh.receiveShadow = false;
-      } else {
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
+      }
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (let i = 0; i < mats.length; i++) {
+        const mat = mats[i];
+        if (!mat || seenClipMats.has(mat)) continue;
+        seenClipMats.add(mat);
+        const origCompile = mat.onBeforeCompile;
+        const hasPrevHook =
+          typeof origCompile === 'function' &&
+          origCompile !== THREE.Material.prototype.onBeforeCompile;
+        if (hasPrevHook) {
+          mat.onBeforeCompile = (shader, renderer) => {
+            origCompile.call(mat, shader, renderer);
+            clipAirframe(shader);
+          };
+          const origKeyFn = mat.customProgramCacheKey;
+          mat.customProgramCacheKey = () =>
+            `${typeof origKeyFn === 'function' ? origKeyFn.call(mat) : ''}-clip`;
+        } else {
+          mat.onBeforeCompile = clipAirframe;
+        }
       }
     });
 
-    this.dynamicGroup.add(group);
-    return {
+    let disposed = false;
+    const vis: RivalVisual = {
       group,
       strobeMat,
       strobeHalo,
-      spinPart,
-      counterSpinPart,
-      rimLightMats,
+      exteriorRig,
+      rimLightMats: [],
       plumes,
       plumeUniforms,
       basePlumeLengths,
       basePlumeRadii,
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        group.removeFromParent();
+        exteriorRig.dispose();
+        for (let i = 0; i < ownedMats.length; i++) {
+          ownedMats[i].dispose();
+        }
+      },
     };
+    this.encounterDisposables.push(vis);
+    this.dynamicGroup.add(group);
+    return vis;
   }
 
   private spawnHitBurst(
@@ -6336,12 +6331,69 @@ export class WorldRenderer {
       }
       const immersed = player.flight?.medium !== 'air' && overWater;
       const chorus = player.flight?.chorus;
+      const camDepth =
+        hasWaterInWorld && this.scratchCamWorldPos.y < waterY
+          ? waterY - this.scratchCamWorldPos.y
+          : 0;
       this.depths?.update(
-        focusPos,
+        this.extCamActive ? this.scratchCamWorldPos : focusPos,
         signals.simTime,
-        this.extCamActive ? 0 : immersed ? Math.max(0, waterY - pPos.y) : 0,
+        this.extCamActive ? camDepth : immersed ? Math.max(0, waterY - pPos.y) : 0,
         !!chorus && chorus.mode !== 'reverse' && !chorus.surf && !chorus.recorder && !chorus.coupled
       );
+    }
+    const submergedActive = Boolean(this.depths?.root.visible);
+    if (submergedActive) {
+      if (!this.underwaterHiddenActive) {
+        this.underwaterHiddenActive = true;
+        this.prevDrySkyDomeVis = this.skyDome?.mesh ? this.skyDome.mesh.visible : true;
+        this.prevDryHorizonPlanetVis = this.horizonPlanetVisual?.root
+          ? this.horizonPlanetVisual.root.visible
+          : true;
+        this.prevDryCloudMeshVis = this.cloudDeckHandle?.mesh
+          ? this.cloudDeckHandle.mesh.visible
+          : true;
+        const strata = this.cloudDeckHandle?.strataMeshes;
+        if (strata && this.prevDryCloudStrataVis) {
+          this.prevDryCloudStrataVis.length = strata.length;
+          for (let i = 0; i < strata.length; i++) {
+            this.prevDryCloudStrataVis[i] = strata[i].visible;
+          }
+        } else if (this.prevDryCloudStrataVis) {
+          this.prevDryCloudStrataVis.length = 0;
+        }
+        this.prevDryReflMeshVis = this.terrainHandle?.reflectionMesh
+          ? this.terrainHandle.reflectionMesh.visible
+          : true;
+      }
+      if (this.skyDome?.mesh) this.skyDome.mesh.visible = false;
+      if (this.horizonPlanetVisual?.root) this.horizonPlanetVisual.root.visible = false;
+      if (this.cloudDeckHandle?.mesh) this.cloudDeckHandle.mesh.visible = false;
+      const strata = this.cloudDeckHandle?.strataMeshes;
+      if (strata) {
+        for (let i = 0; i < strata.length; i++) {
+          strata[i].visible = false;
+        }
+      }
+      if (this.terrainHandle?.reflectionMesh) {
+        this.terrainHandle.reflectionMesh.visible = false;
+      }
+    } else if (this.underwaterHiddenActive) {
+      this.underwaterHiddenActive = false;
+      if (this.skyDome?.mesh) this.skyDome.mesh.visible = this.prevDrySkyDomeVis;
+      if (this.horizonPlanetVisual?.root) {
+        this.horizonPlanetVisual.root.visible = this.prevDryHorizonPlanetVis;
+      }
+      if (this.cloudDeckHandle?.mesh) this.cloudDeckHandle.mesh.visible = this.prevDryCloudMeshVis;
+      const strata = this.cloudDeckHandle?.strataMeshes;
+      if (strata && this.prevDryCloudStrataVis) {
+        for (let i = 0; i < strata.length; i++) {
+          strata[i].visible = this.prevDryCloudStrataVis[i] ?? true;
+        }
+      }
+      if (this.terrainHandle?.reflectionMesh) {
+        this.terrainHandle.reflectionMesh.visible = this.prevDryReflMeshVis;
+      }
     }
     if (this.waterfallHandle) {
       const wfWind = sim.flowField.sampleAmbientWindInto(
@@ -6367,7 +6419,32 @@ export class WorldRenderer {
       }
     }
     if (this.biomePropsHandle) {
-      this.biomePropsHandle.update(signals.simTime);
+      const hidePropsForMeso = !this.extCamActive && playerAgl > 650;
+      const propMeshes = this.biomePropsHandle.meshes;
+      if (hidePropsForMeso) {
+        if (!this.mesoPropsHiddenActive) {
+          this.mesoPropsHiddenActive = true;
+          if (this.prevMesoPropVis) {
+            this.prevMesoPropVis.length = propMeshes.length;
+            for (let i = 0; i < propMeshes.length; i++) {
+              this.prevMesoPropVis[i] = propMeshes[i].visible;
+            }
+          }
+        }
+        for (let i = 0; i < propMeshes.length; i++) {
+          propMeshes[i].visible = false;
+        }
+      } else {
+        if (this.mesoPropsHiddenActive) {
+          this.mesoPropsHiddenActive = false;
+          if (this.prevMesoPropVis) {
+            for (let i = 0; i < propMeshes.length; i++) {
+              propMeshes[i].visible = this.prevMesoPropVis[i] ?? true;
+            }
+          }
+        }
+        this.biomePropsHandle.update(signals.simTime);
+      }
     }
     if (this.cloudDeckHandle) {
       this.cloudDeckHandle.update(signals.simTime, focusPos);
@@ -6935,6 +7012,11 @@ export class WorldRenderer {
 
       // A fast glide and an active burn should read differently in the mirror.
       const thrustNorm = drivePlume(enemy);
+      if (vis.exteriorRig) {
+        const rigThrottle = enemy.decohered ? 0 : clamp(thrustNorm, 0, 1);
+        vis.exteriorRig.setThrottle?.(rigThrottle);
+        vis.exteriorRig.update(enemy.decohered ? dt * 0.16 : dt, signals.simTime, rigThrottle);
+      }
       for (const pUni of vis.plumeUniforms) {
         pUni.uTime.value = signals.simTime;
         pUni.uThrust.value = thrustNorm;
@@ -7221,7 +7303,7 @@ export class WorldRenderer {
       this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
     }
     let ranMirrorThisFrame = false;
-    if (this.cockpitVisible && mirrorCadenceUnblocked && mirrorDue) {
+    if (this.cockpitVisible && reentryHeat <= 0.35 && mirrorCadenceUnblocked && mirrorDue) {
       const fov = player.flight?.chorus ? 46 : 58;
       if (this.mirrorCamera.fov !== fov) {
         this.mirrorCamera.fov = fov;
@@ -7235,6 +7317,30 @@ export class WorldRenderer {
       const prevWeatherVisible = this.weatherParticlesHandle
         ? this.weatherParticlesHandle.mesh.visible
         : false;
+      const prevWaterVisible = this.waterHandle?.mesh ? this.waterHandle.mesh.visible : false;
+      const prevCloudVisible = this.cloudDeckHandle?.mesh ? this.cloudDeckHandle.mesh.visible : false;
+      const cloudStrata = this.cloudDeckHandle?.strataMeshes;
+      const prevScenicVisible = this.scenicLandmarks?.group ? this.scenicLandmarks.group.visible : false;
+      const prevSecretVisible = this.secretSitesVisual?.group ? this.secretSitesVisual.group.visible : false;
+      const prevWorldInteractVisible = this.worldInteractionsVisual?.group
+        ? this.worldInteractionsVisual.group.visible
+        : false;
+      const prevLivingEcoVisible = this.livingEcosystems?.group
+        ? this.livingEcosystems.group.visible
+        : false;
+      const speederRoot = this.speederScene?.root ?? null;
+      const prevSpeederRootVisible = speederRoot ? speederRoot.visible : false;
+      const speederParkourGroup = this.speederScene?.getParkourMeshes?.()?.group ?? null;
+      const prevSpeederParkourVisible = speederParkourGroup ? speederParkourGroup.visible : false;
+      const speederEcoGroup = this.speederScene?.getLivingEcosystems?.()?.group ?? null;
+      const prevSpeederEcoVisible = speederEcoGroup ? speederEcoGroup.visible : false;
+      const terrainMesh = this.terrainHandle?.mesh ?? null;
+      const prevTerrainVisible = terrainMesh ? terrainMesh.visible : false;
+      const reflMesh = this.terrainHandle?.reflectionMesh ?? null;
+      const prevReflVisible = reflMesh ? reflMesh.visible : false;
+      const swapTerrainForRefl = Boolean(
+        terrainMesh && reflMesh && prevTerrainVisible && !this.underwaterHiddenActive
+      );
       const propMeshes = this.biomePropsHandle?.meshes;
       const outerMeshes = this.outerTerrainMeshes;
       try {
@@ -7245,6 +7351,45 @@ export class WorldRenderer {
         this.probeLines.visible = false;
         if (this.weatherParticlesHandle) {
           this.weatherParticlesHandle.mesh.visible = false;
+        }
+        if (this.waterHandle?.mesh) {
+          this.waterHandle.mesh.visible = false;
+        }
+        if (this.cloudDeckHandle?.mesh) {
+          this.cloudDeckHandle.mesh.visible = false;
+        }
+        if (cloudStrata && this.mirrorCloudStrataVisScratch) {
+          this.mirrorCloudStrataVisScratch.length = cloudStrata.length;
+          for (let i = 0; i < cloudStrata.length; i++) {
+            this.mirrorCloudStrataVisScratch[i] = cloudStrata[i].visible;
+            cloudStrata[i].visible = false;
+          }
+        }
+        if (this.scenicLandmarks?.group) {
+          this.scenicLandmarks.group.visible = false;
+        }
+        if (this.secretSitesVisual?.group) {
+          this.secretSitesVisual.group.visible = false;
+        }
+        if (this.worldInteractionsVisual?.group) {
+          this.worldInteractionsVisual.group.visible = false;
+        }
+        if (this.livingEcosystems?.group) {
+          this.livingEcosystems.group.visible = false;
+        }
+        if (speederRoot) {
+          speederRoot.visible = false;
+        }
+        if (speederParkourGroup) {
+          speederParkourGroup.visible = false;
+        }
+        if (speederEcoGroup) {
+          speederEcoGroup.visible = false;
+        }
+        if (swapTerrainForRefl && terrainMesh && reflMesh) {
+          terrainMesh.visible = false;
+          reflMesh.layers.enable(0);
+          reflMesh.visible = true;
         }
         if (propMeshes) {
           this.mirrorPropVisScratch.length = propMeshes.length;
@@ -7262,7 +7407,6 @@ export class WorldRenderer {
         }
         this.renderer.shadowMap.needsUpdate = false;
         this.renderer.setRenderTarget(this.mirrorRT);
-        if (this.worldGroup.visible) this.selectClouds?.(this.mirrorCamera);
         this.renderer.render(this.scene, this.mirrorCamera);
         this.mirrorHasRendered = true;
         ranMirrorThisFrame = true;
@@ -7276,6 +7420,45 @@ export class WorldRenderer {
         this.probeLines.visible = prevProbeVisible;
         if (this.weatherParticlesHandle) {
           this.weatherParticlesHandle.mesh.visible = prevWeatherVisible;
+        }
+        if (this.waterHandle?.mesh) {
+          this.waterHandle.mesh.visible = prevWaterVisible;
+        }
+        if (this.cloudDeckHandle?.mesh) {
+          this.cloudDeckHandle.mesh.visible = prevCloudVisible;
+        }
+        if (cloudStrata && this.mirrorCloudStrataVisScratch) {
+          for (let i = 0; i < cloudStrata.length; i++) {
+            cloudStrata[i].visible = this.mirrorCloudStrataVisScratch[i] ?? true;
+          }
+        }
+        if (this.scenicLandmarks?.group) {
+          this.scenicLandmarks.group.visible = prevScenicVisible;
+        }
+        if (this.secretSitesVisual?.group) {
+          this.secretSitesVisual.group.visible = prevSecretVisible;
+        }
+        if (this.worldInteractionsVisual?.group) {
+          this.worldInteractionsVisual.group.visible = prevWorldInteractVisible;
+        }
+        if (this.livingEcosystems?.group) {
+          this.livingEcosystems.group.visible = prevLivingEcoVisible;
+        }
+        if (speederRoot) {
+          speederRoot.visible = prevSpeederRootVisible;
+        }
+        if (speederParkourGroup) {
+          speederParkourGroup.visible = prevSpeederParkourVisible;
+        }
+        if (speederEcoGroup) {
+          speederEcoGroup.visible = prevSpeederEcoVisible;
+        }
+        if (terrainMesh) {
+          terrainMesh.visible = prevTerrainVisible;
+        }
+        if (reflMesh) {
+          reflMesh.visible = prevReflVisible;
+          reflMesh.layers.set(REFLECTION_LAYER);
         }
         if (propMeshes) {
           for (let i = 0; i < propMeshes.length; i++) {
@@ -7725,10 +7908,8 @@ export class WorldRenderer {
     const sep = player.aero.separationX;
 
     // Suppress/fade probeLines during calm clear cruise; reveal smoothly when turbulent or actively flowing.
-    const turbFactor = smoothstep(0.14, 0.45, player.flowSample.turbulence ?? 0);
+    const turbFactor = smoothstep(0.38, 0.72, player.flowSample.turbulence ?? 0);
     const sepFactor = 1 - smoothstep(0.45, 0.82, sep);
-    const energyFactor = smoothstep(2.5, 6.0, player.aero.energyRate ?? 0);
-    const liftFactor = smoothstep(1.5, 4.5, ridgeLift);
     const boostFactor = clamp(
       Math.max(
         venturiBoost * 1.15,
@@ -7741,7 +7922,7 @@ export class WorldRenderer {
     );
     const aoaFactor = smoothstep(0.14, 0.32, Math.abs(player.aero.alpha ?? 0));
     const probeRelevance = clamp(
-      Math.max(turbFactor, sepFactor, energyFactor, liftFactor, boostFactor, aoaFactor),
+      Math.max(turbFactor, sepFactor, boostFactor, aoaFactor),
       0,
       1
     );

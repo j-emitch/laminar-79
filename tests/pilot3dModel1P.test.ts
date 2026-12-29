@@ -622,7 +622,7 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
     expect(minR).toBeLessThan(0.0122);
     expect(maxR).toBeGreaterThan(0.0168);
 
-    // Scarf ribbon (5 segments starting at vert 72 after 4-sided x 3-seg antenna) must have no twist snap
+    // Scarf ribbon (16 Catmull-Rom segments starting at vert 72 after 4-sided x 3-seg antenna) must have no twist snap
     const secMesh = pilot.group.getObjectByName('pilot3d_secondary_chains') as THREE.Mesh;
     const secPos = secMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
     const scarfVertStart = 3 * 4 * 2 * 3;
@@ -630,7 +630,7 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
     const curSide = new THREE.Vector3();
     const vL = new THREE.Vector3();
     const vR = new THREE.Vector3();
-    for (let seg = 0; seg < 5; seg++) {
+    for (let seg = 0; seg < 16; seg++) {
       const base = scarfVertStart + seg * 6;
       vL.fromBufferAttribute(secPos, base);
       vR.fromBufferAttribute(secPos, base + 2);
@@ -638,7 +638,7 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
       expect(curSide.length()).toBeGreaterThan(0.02);
       curSide.normalize();
       if (seg > 0) {
-        expect(prevSide.dot(curSide)).toBeGreaterThan(0.8);
+        expect(prevSide.dot(curSide)).toBeGreaterThan(0.85);
       }
       prevSide.copy(curSide);
     }

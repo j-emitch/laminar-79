@@ -27,6 +27,11 @@ import {
   type CockpitLightRefs,
   type CockpitMicroRealismSystem,
 } from './cockpitMicroRealism';
+import {
+  applyCraftWeathering,
+  type CraftWeatherableMaterial,
+  type CraftWeatheringUniforms,
+} from '../render/crafts/craftWeathering';
 
 /** Unify cast/receive shadow flags across unprotected opaque static meshes sharing the exact same material. */
 function unifyStaticShadowFlags(
@@ -1755,6 +1760,7 @@ export interface ActiveCockpit {
   pilotRig: EmbodiedPilotRig;
   disposableTextures?: THREE.Texture[];
   microRealism?: CockpitMicroRealismSystem;
+  weatheringUniforms?: CraftWeatheringUniforms;
   setMirrorTexture?(tex: THREE.Texture): void;
   setRadioRxActive?(active: boolean): void;
   update(
@@ -1787,6 +1793,7 @@ interface SharedCockpitSystems {
   canopyGlass: CanopyGlassSystem;
   peripherals: PeripheralHardwareSystem;
   exteriorWings: DynamicCockpitSubsystem;
+  weatheringUniforms?: CraftWeatheringUniforms;
   pbr: CockpitPbrLibrary;
   protectedObjects: Set<THREE.Object3D>;
   disposableTextures: THREE.Texture[];
@@ -4200,7 +4207,8 @@ function createExteriorWings(
   root: THREE.Group,
   tier: CraftTierId,
   pbr: CockpitPbrLibrary,
-  protectedObjects: Set<THREE.Object3D>
+  protectedObjects: Set<THREE.Object3D>,
+  weathering?: CraftWeatheringUniforms
 ): DynamicCockpitSubsystem {
   switch (tier) {
     case 'sol_drifter':
@@ -4211,6 +4219,12 @@ function createExteriorWings(
     default:
       return assertNever(tier, 'CraftTierId');
   }
+  const weatherMat = <T extends CraftWeatherableMaterial>(mat: T): T => {
+    if (weathering && !mat.transparent) {
+      applyCraftWeathering(mat, weathering);
+    }
+    return mat;
+  };
   const wingRoot = new THREE.Group();
   root.add(wingRoot);
 
@@ -4239,30 +4253,36 @@ function createExteriorWings(
     emissiveIntensity: 0.12,
     roughness: 0.52,
   });
-  const navHousingMat = new THREE.MeshStandardMaterial({
-    color: 0x1d202a,
-    metalness: 0.65,
-    roughness: 0.58,
-    envMapIntensity: 0.36,
-  });
-  const seamAnodizedMat = new THREE.MeshStandardMaterial({
-    color: 0x1c212c,
-    map: pbr.brushedAluminum.map,
-    roughnessMap: pbr.brushedAluminum.roughnessMap,
-    metalness: 0.62,
-    roughness: 0.50,
-    envMapIntensity: 0.36,
-  });
-  const hatchContrastMat = new THREE.MeshStandardMaterial({
-    color: 0x7b889c,
-    map: pbr.brushedAluminum.map,
-    roughnessMap: pbr.brushedAluminum.roughnessMap,
-    bumpMap: pbr.brushedAluminum.bumpMap,
-    bumpScale: 0.0025,
-    metalness: 0.80,
-    roughness: 0.58,
-    envMapIntensity: 0.32,
-  });
+  const navHousingMat = weatherMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1d202a,
+      metalness: 0.65,
+      roughness: 0.58,
+      envMapIntensity: 0.36,
+    })
+  );
+  const seamAnodizedMat = weatherMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1c212c,
+      map: pbr.brushedAluminum.map,
+      roughnessMap: pbr.brushedAluminum.roughnessMap,
+      metalness: 0.62,
+      roughness: 0.50,
+      envMapIntensity: 0.36,
+    })
+  );
+  const hatchContrastMat = weatherMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x7b889c,
+      map: pbr.brushedAluminum.map,
+      roughnessMap: pbr.brushedAluminum.roughnessMap,
+      bumpMap: pbr.brushedAluminum.bumpMap,
+      bumpScale: 0.0025,
+      metalness: 0.80,
+      roughness: 0.58,
+      envMapIntensity: 0.32,
+    })
+  );
 
   // Realistic aviation wingtip double-flash strobe helper (zero allocations)
   const updateWingtipStrobes = (simTime: number) => {
@@ -4278,29 +4298,35 @@ function createExteriorWings(
   if (tier === 'velvet_saucer') {
     // --- TIER 2: Gleaming Circular Coandă Saucer Rim-Deck with Radial Louver Vents ---
     // Omit shiny roughnessMap (~0.41 base) so exterior saucer rim stays anti-glare matching chronos_dart!
-    const saucerDeckMat = new THREE.MeshStandardMaterial({
-      // Rich lilac-violet enamel along the full ring with anti-glare roughness.
-      color: 0x8a7ba8,
-      map: pbr.wingLivery.map,
-      bumpMap: pbr.wingLivery.bumpMap,
-      bumpScale: 0.004,
-      metalness: 0.19,
-      roughness: 0.79,
-      envMapIntensity: 0.44,
-    });
-    const plumBandMat = new THREE.MeshStandardMaterial({
-      color: 0x4b2272,
-      map: pbr.brushedAluminum.map,
-      metalness: 0.42,
-      roughness: 0.80,
-      envMapIntensity: 0.14,
-    });
-    const louverMat = new THREE.MeshStandardMaterial({
-      color: 0x1a1528,
-      metalness: 0.44,
-      roughness: 0.80,
-      envMapIntensity: 0.14,
-    });
+    const saucerDeckMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        // Rich lilac-violet enamel along the full ring with anti-glare roughness.
+        color: 0x8a7ba8,
+        map: pbr.wingLivery.map,
+        bumpMap: pbr.wingLivery.bumpMap,
+        bumpScale: 0.004,
+        metalness: 0.19,
+        roughness: 0.79,
+        envMapIntensity: 0.44,
+      })
+    );
+    const plumBandMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x4b2272,
+        map: pbr.brushedAluminum.map,
+        metalness: 0.42,
+        roughness: 0.80,
+        envMapIntensity: 0.14,
+      })
+    );
+    const louverMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1a1528,
+        metalness: 0.44,
+        roughness: 0.80,
+        envMapIntensity: 0.14,
+      })
+    );
 
     // Continuous 360° sculpted Coandă saucer hull cowling (dropped cleanly under forward dash nose so
     // ZERO open pie-slice cutout, ZERO floating black rail across the windshield, ZERO silver seam wedge!)
@@ -4498,22 +4524,26 @@ function createExteriorWings(
   if (tier === 'stardust') {
     // --- TIER 3: Sleek Swept Obsidian-Gold Plasma-Channel Delta Wings with Live Elevons ---
     // Omit shiny roughnessMap (~0.41 base) so exterior delta skin stays anti-glare matching chronos_dart!
-    const deltaSkinMat = new THREE.MeshStandardMaterial({
-      color: 0x201c34,
-      map: pbr.brushedAluminum.map,
-      bumpMap: pbr.brushedAluminum.bumpMap,
-      bumpScale: 0.0036,
-      metalness: 0.38,
-      roughness: 0.84,
-      envMapIntensity: 0.14,
-    });
-    const deltaGoldMat = new THREE.MeshStandardMaterial({
-      color: 0xc8a452,
-      map: pbr.brushedAluminum.map,
-      metalness: 0.48,
-      roughness: 0.80,
-      envMapIntensity: 0.14,
-    });
+    const deltaSkinMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x201c34,
+        map: pbr.brushedAluminum.map,
+        bumpMap: pbr.brushedAluminum.bumpMap,
+        bumpScale: 0.0036,
+        metalness: 0.38,
+        roughness: 0.84,
+        envMapIntensity: 0.14,
+      })
+    );
+    const deltaGoldMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc8a452,
+        map: pbr.brushedAluminum.map,
+        metalness: 0.48,
+        roughness: 0.80,
+        envMapIntensity: 0.14,
+      })
+    );
     const plasmaChannelMat = new THREE.MeshStandardMaterial({
       color: 0x00d8ec,
       emissive: 0x00d8ec,
@@ -4720,31 +4750,37 @@ function createExteriorWings(
   if (tier === 'chronos_dart') {
     // --- TIER 4: Forward-Swept Obsidian-Titanium & Emerald-Anodized Waverider Wings ---
     // Omit shiny brushedAluminum roughnessMap (~0.41 base) so effective roughness stays truly matte anti-glare!
-    const dartSkinMat = new THREE.MeshStandardMaterial({
-      color: 0x0f1c1a,
-      map: pbr.brushedAluminum.map,
-      bumpMap: pbr.brushedAluminum.bumpMap,
-      bumpScale: 0.0034,
-      metalness: 0.36,
-      roughness: 0.82,
-      envMapIntensity: 0.14,
-    });
-    const dartDeckMat = new THREE.MeshStandardMaterial({
-      color: 0x101918,
-      map: pbr.brushedAluminum.map,
-      bumpMap: pbr.brushedAluminum.bumpMap,
-      bumpScale: 0.0026,
-      metalness: 0.22,
-      roughness: 0.88,
-      envMapIntensity: 0.10,
-    });
-    const dartTrimMat = new THREE.MeshStandardMaterial({
-      color: 0x38f8b0,
-      map: pbr.brushedAluminum.map,
-      metalness: 0.48,
-      roughness: 0.76,
-      envMapIntensity: 0.14,
-    });
+    const dartSkinMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x0f1c1a,
+        map: pbr.brushedAluminum.map,
+        bumpMap: pbr.brushedAluminum.bumpMap,
+        bumpScale: 0.0034,
+        metalness: 0.36,
+        roughness: 0.82,
+        envMapIntensity: 0.14,
+      })
+    );
+    const dartDeckMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x101918,
+        map: pbr.brushedAluminum.map,
+        bumpMap: pbr.brushedAluminum.bumpMap,
+        bumpScale: 0.0026,
+        metalness: 0.22,
+        roughness: 0.88,
+        envMapIntensity: 0.10,
+      })
+    );
+    const dartTrimMat = weatherMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38f8b0,
+        map: pbr.brushedAluminum.map,
+        metalness: 0.48,
+        roughness: 0.76,
+        envMapIntensity: 0.14,
+      })
+    );
     const shockStripMat = new THREE.MeshStandardMaterial({
       color: 0x00f5ff,
       emissive: 0x38f8b0,
@@ -4940,36 +4976,44 @@ function createExteriorWings(
 
   // --- TIER 1: Sol-Drifter Brushed-Aluminum Retro-Livery Swept Laminar Wings + Live Ailerons ---
   // Omit shiny roughnessMap (~0.41 base) so exterior aluminum wings stay anti-glare matching chronos_dart!
-  const wingSkinMat = new THREE.MeshStandardMaterial({
-    // Crisp aerospace silver anti-glare enamel matching brushed alloy hardware.
-    color: 0x96a4b6,
-    map: pbr.wingLivery.map,
-    bumpMap: pbr.wingLivery.bumpMap,
-    bumpScale: 0.0042,
-    metalness: 0.19,
-    roughness: 0.86,
-    envMapIntensity: 0.36,
-  });
+  const wingSkinMat = weatherMat(
+    new THREE.MeshStandardMaterial({
+      // Crisp aerospace silver anti-glare enamel matching brushed alloy hardware.
+      color: 0x96a4b6,
+      map: pbr.wingLivery.map,
+      bumpMap: pbr.wingLivery.bumpMap,
+      bumpScale: 0.0042,
+      metalness: 0.19,
+      roughness: 0.86,
+      envMapIntensity: 0.36,
+    })
+  );
   // Non-reflective wing walk. This narrow horizontal strip sits on
   // the eye's specular path to the sun during a low bank.
-  const wingWalk = new THREE.MeshStandardMaterial({
-    color: 0x262c3a, map: pbr.brushedAluminum.map,
-    metalness: 0.08, roughness: 0.96, envMapIntensity: 0.28,
-  });
-  const wingTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x262c3a,
-    map: pbr.brushedAluminum.map,
-    metalness: 0.42,
-    roughness: 0.80,
-    envMapIntensity: 0.14,
-  });
-  const aileronMat = new THREE.MeshStandardMaterial({
-    color: 0x9aa6b8,
-    map: pbr.brushedAluminum.map,
-    metalness: 0.42,
-    roughness: 0.80,
-    envMapIntensity: 0.14,
-  });
+  const wingWalk = weatherMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x262c3a, map: pbr.brushedAluminum.map,
+      metalness: 0.08, roughness: 0.96, envMapIntensity: 0.28,
+    })
+  );
+  const wingTrimMat = weatherMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x262c3a,
+      map: pbr.brushedAluminum.map,
+      metalness: 0.42,
+      roughness: 0.80,
+      envMapIntensity: 0.14,
+    })
+  );
+  const aileronMat = weatherMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x9aa6b8,
+      map: pbr.brushedAluminum.map,
+      metalness: 0.42,
+      roughness: 0.80,
+      envMapIntensity: 0.14,
+    })
+  );
 
   const ailerons: Array<{ pivot: THREE.Group; side: -1 | 1 }> = [];
   const flaps: THREE.Group[] = [];
@@ -5848,7 +5892,10 @@ function makeRectFocusBezel(w: number, h: number, thickness: number, mat: THREE.
  * All controls and hands are framed cleanly in the lower third so the forward flight-path
  * marker is NEVER occluded.
  */
-export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
+export function buildCockpitForTier(
+  tier: CraftTierId,
+  weathering?: CraftWeatheringUniforms
+): ActiveCockpit {
   const root = new THREE.Group();
   const protectedObjects = new Set<THREE.Object3D>();
   const crt = new CockpitCrtDisplay();
@@ -5880,7 +5927,7 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
   const peripherals = createPeripheralCockpitHardware(root, tier, pbr, protectedObjects);
 
   // Tier-specific physical exterior wings / saucer-rim stubs visible on Z/M glance & free-look!
-  const exteriorWings = createExteriorWings(root, tier, pbr, protectedObjects);
+  const exteriorWings = createExteriorWings(root, tier, pbr, protectedObjects, weathering);
 
   // Common sculpted 1979 CRT binnacle placed cleanly in lower-center dash (zero reticle occlusion)
   const crtGroup = new THREE.Group();
@@ -6003,6 +6050,7 @@ export function buildCockpitForTier(tier: CraftTierId): ActiveCockpit {
     canopyGlass,
     peripherals,
     exteriorWings,
+    weatheringUniforms: weathering,
     pbr,
     protectedObjects,
     disposableTextures,
@@ -7111,6 +7159,7 @@ function buildSolDrifterCockpit(
     crt,
     pilotRig,
     disposableTextures: shared.disposableTextures,
+    weatheringUniforms: shared.weatheringUniforms,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -8226,6 +8275,7 @@ function buildVelvetSaucerCockpit(
     crt,
     pilotRig,
     disposableTextures: shared.disposableTextures,
+    weatheringUniforms: shared.weatheringUniforms,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -9319,6 +9369,7 @@ function buildStardustCockpit(
     crt,
     pilotRig,
     disposableTextures: shared.disposableTextures,
+    weatheringUniforms: shared.weatheringUniforms,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },
@@ -10278,6 +10329,7 @@ function buildChronosDartCockpit(
     crt,
     pilotRig,
     disposableTextures: shared.disposableTextures,
+    weatheringUniforms: shared.weatheringUniforms,
     setMirrorTexture(tex: THREE.Texture) {
       shared.peripherals.setMirrorTexture(tex);
     },

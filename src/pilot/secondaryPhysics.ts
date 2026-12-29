@@ -97,7 +97,7 @@ export interface VerletChainConfig {
  */
 export const DEFAULT_PILOT_ANCHORS: Readonly<Required<PilotSecondaryAnchors>> = {
   antenna: { x: -0.11, y: 0.488, z: 0.205 },
-  scarfTether: { x: 0.015, y: 0.436, z: 0.272 },
+  scarfTether: { x: 0.085, y: 0.438, z: 0.272 },
   strapL: { x: -0.088, y: 0.15, z: -0.148 },
   strapR: { x: 0.088, y: 0.15, z: -0.148 },
   o2HoseStart: { x: 0.072, y: 0.242, z: -0.173 },
@@ -155,8 +155,8 @@ export const PILOT_CHAIN_CONFIGS: Readonly<Record<SecondaryChainName, VerletChai
     maxStretchRatio: 1.05,
     maxAngleRad: 1.32,
     capsuleMargin: 0.016,
-    // Rests mostly downward with mild aft drape so cloth stiffness balances gravity.
-    restDirLocal: [0.05, -0.82, -0.57],
+    // Rests mostly downward with mild aft drape off-center to clear dorsal chevron.
+    restDirLocal: [0.08, -0.82, -0.57],
     fallbackPushLocal: [0.0, 0.12, -0.99],
     catenaryBowM: 0.0,
     phaseSeed: 1.15,
@@ -301,6 +301,11 @@ export interface PilotSecondaryInput {
    */
   backpackBox?: Readonly<BodyAABB> | null;
   /**
+   * Optional floor plane offset along `input.up` (`dot(p, up) >= floorOffset`).
+   * Keeps trailing scarf above ground (e.g., `y >= 0.06m` in root space) during reclined slides.
+   */
+  floorOffset?: number | null;
+  /**
    * Frame coupling mode: `'local'` applies full inertial `-acceleration` (default),
    * `'world'` scales extra acceleration impulse down because moving world anchors already impart inertia.
    */
@@ -325,6 +330,8 @@ let _capValid = false;
 let _boxMinX = 0, _boxMinY = 0, _boxMinZ = 0;
 let _boxMaxX = 0, _boxMaxY = 0, _boxMaxZ = 0;
 let _boxValid = false;
+let _floorOffset = 0;
+let _floorValid = false;
 let _lastPushAxis = -1; // 0=X, 1=Y, 2=Z
 let _lastPushFace = 0;
 
@@ -1352,23 +1359,38 @@ function stepSingleChainSubstep(
         }
       }
 
-      // Body-capsule & backpack-AABB push-out (keeps antenna, scarf, and straps outside chest/back/backpack).
+      // Body-capsule, backpack-AABB, & floor-plane push-out (keeps antenna, scarf, and straps outside body & ground).
+      const isScarf = chain.name === 'scarfTether';
+      const boxMargin = isScarf ? 0.042 : Math.min(cfg.capsuleMargin, 0.008);
       if (_capValid) {
         for (let i = 1; i <= lastFree; i++) {
           pushNodeOutOfScratchCapsule(pos, i * 3, cfg.capsuleMargin);
         }
       }
       if (_boxValid) {
-        const boxMargin = Math.min(cfg.capsuleMargin, 0.008);
         for (let i = 1; i <= lastFree; i++) {
-          pushNodeOutOfScratchBox(pos, i * 3, boxMargin);
+          const mI = isScarf ? 0.024 + 0.014 * (i / Math.max(1, n - 1)) + 0.006 : boxMargin;
+          pushNodeOutOfScratchBox(pos, i * 3, mI);
+        }
+      }
+      if (_floorValid && isScarf) {
+        for (let i = 1; i <= lastFree; i++) {
+          const k = i * 3;
+          const dFloor = pos[k] * _ux + pos[k + 1] * _uy + pos[k + 2] * _uz;
+          if (dFloor < _floorOffset) {
+            const lift = _floorOffset - dFloor;
+            pos[k] += _ux * lift;
+            pos[k + 1] += _uy * lift;
+            pos[k + 2] += _uz * lift;
+          }
         }
       }
     }
   }
 
   // Final exact endpoint pinning + residual distribution (dual-pinned) or forward projection (single-pinned).
-  const finalBoxMargin = Math.min(cfg.capsuleMargin, 0.008);
+  const isScarfFinal = chain.name === 'scarfTether';
+  const finalBoxMargin = isScarfFinal ? 0.042 : Math.min(cfg.capsuleMargin, 0.008);
   if (chain.dualPinned) {
     // Distribute tiny residual from last backward FABRIK pass linearly so both pins are exact
     // while segment lengths stay tightly conserved.
@@ -1401,19 +1423,71 @@ function stepSingleChainSubstep(
     for (let i = 0; i < n - 1; i++) {
       const pIdx = i * 3;
       const cIdx = (i + 1) * 3;
+      const nodeBoxMargin = isScarfFinal ? 0.024 + 0.014 * ((i + 1) / Math.max(1, n - 1)) + 0.006 : finalBoxMargin;
       solveDistancePair(pos, pIdx, cIdx, 0, 1, effectiveSegLen, maxAllowedSegLen);
       if (_capValid) {
         pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
       }
-      if (_boxValid && pushNodeOutOfScratchBox(pos, cIdx, finalBoxMargin)) {
-        const axis = _lastPushAxis;
-        const face = _lastPushFace;
-        projectNodeOutsideBoxTangent(pos, pIdx, cIdx, effectiveSegLen, axis, face, finalBoxMargin);
-        if (_capValid) {
-          pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
+      if (_boxValid) {
+        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + nodeBoxMargin) {
+          // Keep draped scarf + ribbon half-width strictly behind dorsal pack face so chords/edges never cut pack corners
+          pos[cIdx + 2] = _boxMaxZ + 0.064;
+          const dx = pos[cIdx] - pos[pIdx];
+          const dy = pos[cIdx + 1] - pos[pIdx + 1];
+          const dz = pos[cIdx + 2] - pos[pIdx + 2];
+          const remSq = effectiveSegLen * effectiveSegLen - dz * dz;
+          const xySq = dx * dx + dy * dy;
+          if (remSq > 0 && xySq > EPSILON) {
+            const sc = Math.sqrt(remSq / xySq);
+            pos[cIdx] = pos[pIdx] + dx * sc;
+            pos[cIdx + 1] = pos[pIdx + 1] + dy * sc;
+          }
         }
-        // Re-guarantee zero AABB penetration if capsule push moved node toward the box.
-        pushNodeOutOfScratchBox(pos, cIdx, finalBoxMargin);
+        if (pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin)) {
+          const axis = _lastPushAxis;
+          const face = _lastPushFace;
+          projectNodeOutsideBoxTangent(pos, pIdx, cIdx, effectiveSegLen, axis, face, nodeBoxMargin);
+          if (_capValid) {
+            pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
+          }
+          // Re-guarantee zero AABB penetration if capsule push moved node toward the box.
+          pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin);
+        }
+        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + nodeBoxMargin) {
+          pos[cIdx + 2] = _boxMaxZ + 0.064;
+        }
+      }
+      if (_floorValid && isScarfFinal) {
+        const dFloor = pos[cIdx] * _ux + pos[cIdx + 1] * _uy + pos[cIdx + 2] * _uz;
+        if (dFloor < _floorOffset) {
+          const lift = _floorOffset - dFloor;
+          pos[cIdx] += _ux * lift;
+          pos[cIdx + 1] += _uy * lift;
+          pos[cIdx + 2] += _uz * lift;
+          // Project radially onto exact segment sphere above floor when reachable
+          const dx = pos[cIdx] - pos[pIdx];
+          const dy = pos[cIdx + 1] - pos[pIdx + 1];
+          const dz = pos[cIdx + 2] - pos[pIdx + 2];
+          const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (dist > effectiveSegLen && dist > EPSILON) {
+            const pFloor = pos[pIdx] * _ux + pos[pIdx + 1] * _uy + pos[pIdx + 2] * _uz;
+            const hDiff = _floorOffset - pFloor;
+            if (Math.abs(hDiff) <= effectiveSegLen) {
+              const tx = dx - _ux * (dx * _ux + dy * _uy + dz * _uz);
+              const ty = dy - _uy * (dx * _ux + dy * _uy + dz * _uz);
+              const tz = dz - _uz * (dx * _ux + dy * _uy + dz * _uz);
+              const tLen = Math.sqrt(tx * tx + ty * ty + tz * tz);
+              const targetT = Math.sqrt(Math.max(0, effectiveSegLen * effectiveSegLen - hDiff * hDiff));
+              if (tLen > EPSILON) {
+                const s = targetT / tLen;
+                pos[cIdx] = pos[pIdx] + _ux * hDiff + tx * s;
+                pos[cIdx + 1] = pos[pIdx + 1] + _uy * hDiff + ty * s;
+                pos[cIdx + 2] = pos[pIdx + 2] + _uz * hDiff + tz * s;
+              }
+            }
+          }
+          if (_boxValid) pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin);
+        }
       }
     }
   }
@@ -1450,6 +1524,13 @@ export function stepPilotSecondaryPhysics(
         ? DEFAULT_PILOT_BACKPACK_AABB
         : null
   );
+  if (input.floorOffset !== undefined && input.floorOffset !== null && Number.isFinite(input.floorOffset)) {
+    _floorValid = true;
+    _floorOffset = input.floorOffset;
+  } else {
+    _floorValid = false;
+    _floorOffset = 0;
+  }
 
   const clampedDt = clamp(dt, 0, MAX_FRAME_DT_SEC);
   const substeps = clamp(Math.ceil(clampedDt / MAX_SUBSTEP_DT_SEC), 1, MAX_SUBSTEPS_PER_STEP);

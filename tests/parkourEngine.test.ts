@@ -30,6 +30,18 @@ import {
   computeGravityLocomotionProfile,
   createEmptyGravityProfile,
 } from '../src/sim/onFootLocomotion';
+import {
+  SECRET_SITES,
+  TIER1_LANDMARKS,
+  TIER2_POIS,
+} from '../src/sim/discoveryAtlas';
+import {
+  createJourneymanToolOutput,
+  createJourneymanToolState,
+  stepJourneymanTools,
+  type JourneymanToolInput,
+} from '../src/sim/journeymanTools';
+import { buildWorldInteractables } from '../src/sim/worldInteractions';
 
 const ALL_KINDS: readonly ParkourPieceKind[] = [
   'wall',
@@ -1178,7 +1190,7 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(oBlock.contactLockR).toBe(1);
   });
 
-  it('advances wall-run bracing hand lead to 0.50m at y + 1.42m (<= 2.5cm off wall face)', () => {
+  it('advances wall-run bracing hand lead to 0.48m at y + 1.44m (<= 2.5cm off wall face)', () => {
     const wall = resolveCoursePiece(
       {
         id: 'ik_wall_lead',
@@ -1204,13 +1216,13 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     for (let i = 0; i < 8; i++) {
       stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [wall], flatGround, dryWater);
       expect(o.mode).toBe('wall_run');
-      expect(o.handTargetLX - o.x).toBeCloseTo(0.50, 3);
-      expect(o.handTargetLY - o.y).toBeCloseTo(1.42, 3);
+      expect(o.handTargetLX - o.x).toBeCloseTo(0.48, 3);
+      expect(o.handTargetLY - o.y).toBeCloseTo(1.44, 3);
       expect(Math.abs(o.handTargetLZ - southFaceZ)).toBeLessThanOrEqual(0.025);
     }
   });
 
-  it('raises vine_swing hand targets to y + 1.78m and +0.28m forward in upper 1P FOV', () => {
+  it('raises vine_swing hand targets forward (+0.46..0.52m) at y + 1.90m with ±0.05m spread and exposes active vine pendulum fields', () => {
     const vine = resolveCoursePiece(
       {
         id: 'ik_vine',
@@ -1236,10 +1248,45 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(o.mode).toBe('vine_swing');
     expect(o.contactLockL).toBe(1);
     expect(o.contactLockR).toBe(1);
-    expect(o.handTargetLY - o.y).toBeCloseTo(1.78, 3);
-    // yaw = 0 faces -Z
-    expect(o.handTargetLZ - o.z).toBeCloseTo(-0.28, 3);
+    expect(o.handTargetLY - o.y).toBeCloseTo(1.90, 3);
+    // yaw = 0 faces -Z, right is +X
+    expect(o.handTargetLX - o.x).toBeCloseTo(-0.05, 3);
+    expect(o.handTargetRX - o.x).toBeCloseTo(0.05, 3);
+    const fwdL = o.z - o.handTargetLZ;
+    const fwdR = o.z - o.handTargetRZ;
+    expect(fwdL).toBeGreaterThanOrEqual(0.46);
+    expect(fwdL).toBeLessThanOrEqual(0.52);
+    expect(fwdR).toBeGreaterThanOrEqual(0.46);
+    expect(fwdR).toBeLessThanOrEqual(0.52);
     expect(o.handTargetRY).toBeGreaterThan(o.handTargetLY);
+    expect(o.activeVinePieceId).toBe('ik_vine');
+    expect(o.activeVineTheta).toBeCloseTo(s.vineTheta, 6);
+    expect(o.activeVineDirX).toBeCloseTo(s.vineDirX, 6);
+    expect(o.activeVineDirZ).toBeCloseTo(s.vineDirZ, 6);
+
+    // Extreme swing angles keep forward offsets strictly within +0.46..0.52m
+    for (const extremeTheta of [-0.95, 0.95]) {
+      s.vineTheta = extremeTheta;
+      s.vineOmega = 0;
+      stepParkour(s, o, makeInput({ upHeld: true }), [vine], flatGround, dryWater);
+      expect(o.mode).toBe('vine_swing');
+      const eFwdL = o.z - o.handTargetLZ;
+      const eFwdR = o.z - o.handTargetRZ;
+      expect(eFwdL).toBeGreaterThanOrEqual(0.46 - 1e-6);
+      expect(eFwdL).toBeLessThanOrEqual(0.52 + 1e-6);
+      expect(eFwdR).toBeGreaterThanOrEqual(0.46 - 1e-6);
+      expect(eFwdR).toBeLessThanOrEqual(0.52 + 1e-6);
+      expect(o.activeVinePieceId).toBe('ik_vine');
+      expect(o.activeVineTheta).toBeCloseTo(s.vineTheta, 6);
+    }
+
+    // Release clears active vine pendulum outputs back to '' / 0
+    stepParkour(s, o, makeInput({ downPressed: true, upHeld: false }), [vine], flatGround, dryWater);
+    expect(o.mode).not.toBe('vine_swing');
+    expect(o.activeVinePieceId).toBe('');
+    expect(o.activeVineTheta).toBe(0);
+    expect(o.activeVineDirX).toBe(0);
+    expect(o.activeVineDirZ).toBe(0);
   });
 
   it('sweeps vault rail hand targets cleanly across t in [0.05, 0.65] and decays lock afterward', () => {
@@ -1289,6 +1336,164 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     }
     expect(midSeen).toBe(true);
     expect(lateDecaySeen).toBe(true);
+  });
+});
+
+function makeRangefinderInput(overrides: Partial<JourneymanToolInput> = {}): JourneymanToolInput {
+  return {
+    requestedTool: 'rangefinder',
+    cycleNext: false,
+    cyclePrev: false,
+    primaryHeld: false,
+    primaryPressed: false,
+    cancelPressed: false,
+    playerPos: { x: 0, y: 20, z: 0 },
+    playerVel: { x: 0, y: 0, z: 0 },
+    eyePos: { x: 0, y: 21.62, z: 0 },
+    aimDir: { x: 0, y: 0, z: -1 },
+    surfaceGravity: STANDARD_GRAVITY,
+    stamina: 1,
+    craftPos: null,
+    craftIntegrity: 1,
+    isOnFoot: true,
+    ...overrides,
+  };
+}
+
+describe('journeymanTools rangefinder locks', () => {
+  it('locks TIER1_LANDMARKS and TIER2_POIS and formats activePrompt with uppercase target label', () => {
+    const reg = buildWorldInteractables('calibration', () => 0, () => -999);
+    const state = createJourneymanToolState();
+    const out = createJourneymanToolOutput();
+
+    const lm = TIER1_LANDMARKS.find((e) => e.worldId === 'calibration')!;
+    const lmEye = { x: lm.pos.x, y: lm.pos.y + 8, z: lm.pos.z + 184 };
+    const lmDx = lm.pos.x - lmEye.x;
+    const lmDy = lm.pos.y - lmEye.y;
+    const lmDz = lm.pos.z - lmEye.z;
+    const lmDist = Math.hypot(lmDx, lmDy, lmDz);
+    stepJourneymanTools(
+      state,
+      out,
+      makeRangefinderInput({
+        eyePos: lmEye,
+        aimDir: { x: lmDx / lmDist, y: lmDy / lmDist, z: lmDz / lmDist },
+      }),
+      0.016,
+      reg,
+      () => 0,
+    );
+    expect(out.rangefinderHasLock).toBe(true);
+    expect(out.rangefinderTargetLabel).toBe(lm.name);
+    expect(Math.abs(out.rangefinderDistM - lmDist)).toBeLessThan(0.5);
+    expect(out.activePrompt).toBe(`LOCK ${lmDist.toFixed(0)}m · ${lm.name.toUpperCase()}`);
+
+    const poi = TIER2_POIS.find((e) => e.worldId === 'calibration')!;
+    const poiEye = { x: poi.pos.x + 120, y: poi.pos.y + 10, z: poi.pos.z + 120 };
+    const poiDx = poi.pos.x - poiEye.x;
+    const poiDy = poi.pos.y - poiEye.y;
+    const poiDz = poi.pos.z - poiEye.z;
+    const poiDist = Math.hypot(poiDx, poiDy, poiDz);
+    stepJourneymanTools(
+      state,
+      out,
+      makeRangefinderInput({
+        eyePos: poiEye,
+        aimDir: { x: poiDx / poiDist, y: poiDy / poiDist, z: poiDz / poiDist },
+      }),
+      0.016,
+      reg,
+      () => 0,
+    );
+    expect(out.rangefinderHasLock).toBe(true);
+    expect(out.rangefinderTargetLabel).toBe(poi.name);
+    expect(out.activePrompt).toBe(`LOCK ${poiDist.toFixed(0)}m · ${poi.name.toUpperCase()}`);
+  });
+
+  it('never locks undiscovered Tier-3 secrets in rangefinder scan', () => {
+    const reg = buildWorldInteractables('calibration', () => 0, () => -999);
+    const state = createJourneymanToolState();
+    const out = createJourneymanToolOutput();
+    const secret = SECRET_SITES.find((s) => s.worldId === 'calibration')!;
+    const eye = { x: secret.pos.x, y: secret.pos.y + 20, z: secret.pos.z + 200 };
+    const dx = secret.pos.x - eye.x;
+    const dy = secret.pos.y - eye.y;
+    const dz = secret.pos.z - eye.z;
+    const d = Math.hypot(dx, dy, dz);
+
+    stepJourneymanTools(
+      state,
+      out,
+      makeRangefinderInput({
+        eyePos: eye,
+        aimDir: { x: dx / d, y: dy / d, z: dz / d },
+      }),
+      0.016,
+      reg,
+      () => 0,
+    );
+    expect(out.rangefinderTargetLabel).not.toBe(secret.name);
+    expect(out.rangefinderTargetLabel).not.toBe(secret.hintTitle);
+    expect(out.activePrompt).not.toContain(secret.name.toUpperCase());
+    expect(out.activePrompt).not.toContain(secret.hintTitle.toUpperCase());
+  });
+
+  it('locks water surface hits via explicit waterHeightAt and registry fallback, without underwater self-lock', () => {
+    const state = createJourneymanToolState();
+    const out = createJourneymanToolOutput();
+    const regWithWater = buildWorldInteractables('calibration', () => 8, () => 18);
+
+    // Above water looking down at water plane y=18 over lakebed y=8 (registry fallback, no 7th arg)
+    stepJourneymanTools(
+      state,
+      out,
+      makeRangefinderInput({
+        eyePos: { x: 0, y: 38, z: 0 },
+        aimDir: { x: 0, y: -0.5, z: -Math.sqrt(3) * 0.5 },
+      }),
+      0.016,
+      regWithWater,
+      () => 8,
+    );
+    expect(out.rangefinderHasLock).toBe(true);
+    expect(out.rangefinderTargetLabel).toBe('WATER');
+    expect(Math.abs(out.rangefinderDistM - 40)).toBeLessThan(0.5);
+    expect(out.activePrompt).toMatch(/^LOCK 40m · WATER$/);
+
+    // Explicit waterHeightAt without registry
+    stepJourneymanTools(
+      state,
+      out,
+      makeRangefinderInput({
+        eyePos: { x: 0, y: 50, z: 0 },
+        aimDir: { x: 0, y: -1, z: 0 },
+      }),
+      0.016,
+      undefined,
+      () => 0,
+      () => 20,
+    );
+    expect(out.rangefinderHasLock).toBe(true);
+    expect(out.rangefinderTargetLabel).toBe('WATER');
+    expect(Math.abs(out.rangefinderDistM - 30)).toBeLessThan(0.5);
+    expect(out.activePrompt).toBe('LOCK 30m · WATER');
+
+    // Underwater camera looking horizontally must not self-lock onto the water ceiling
+    stepJourneymanTools(
+      state,
+      out,
+      makeRangefinderInput({
+        eyePos: { x: 0, y: 12, z: 0 },
+        aimDir: { x: 0, y: 0, z: -1 },
+      }),
+      0.016,
+      undefined,
+      () => 8,
+      () => 18,
+    );
+    expect(out.rangefinderHasLock).toBe(false);
+    expect(out.rangefinderTargetLabel).toBe('');
+    expect(out.activePrompt).toBe('AIM RANGEFINDER');
   });
 });
 

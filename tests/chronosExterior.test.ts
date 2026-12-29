@@ -324,4 +324,98 @@ describe('chronosExterior', () => {
     for (const spy of geoSpies) expect(spy).toHaveBeenCalledTimes(1);
     for (const spy of matSpies) expect(spy).toHaveBeenCalledTimes(1);
   });
+
+  it('exposes the forward nose strut with >= 0.55m chin clearance and bevel-recessed chin >= 0.68m', () => {
+    const ext = createChronosExterior();
+    try {
+      ext.setGearDeploy(1);
+      ext.group.updateMatrixWorld(true);
+
+      const noseGear = ext.group.getObjectByName('chronos_gear_nose')!;
+      const leftGear = ext.group.getObjectByName('chronos_gear_main_left')!;
+      const rightGear = ext.group.getObjectByName('chronos_gear_main_right')!;
+      expect(noseGear.position.y).toBeGreaterThanOrEqual(0.78);
+      expect(noseGear.position.y).toBeLessThanOrEqual(0.84);
+      expect(noseGear.position.z).toBeLessThanOrEqual(-3.70);
+      expect(leftGear.position.y).toBeGreaterThanOrEqual(0.78);
+      expect(rightGear.position.y).toBeGreaterThanOrEqual(0.78);
+
+      const gearSet = new Set<THREE.Object3D>([noseGear, leftGear, rightGear]);
+      const hydroSet = new Set<THREE.Object3D>([
+        ext.group.getObjectByName('chronos_hydrofoil_strake_left')!,
+        ext.group.getObjectByName('chronos_hydrofoil_strake_right')!,
+      ]);
+      const isUnder = (obj: THREE.Object3D, set: Set<THREE.Object3D>): boolean => {
+        let cur: THREE.Object3D | null = obj;
+        while (cur) {
+          if (set.has(cur)) return true;
+          cur = cur.parent;
+        }
+        return false;
+      };
+
+      const v = new THREE.Vector3();
+      let minHullY = Infinity;
+      let minChinY = Infinity;
+      let minHydroY = Infinity;
+      ext.group.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.visible || isUnder(mesh, gearSet)) return;
+        const inHydro = isUnder(mesh, hydroSet);
+        const pos = mesh.geometry.getAttribute('position');
+        for (let i = 0; i < pos.count; i++) {
+          v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+          if (inHydro) {
+            if (v.y < minHydroY) minHydroY = v.y;
+          } else {
+            if (v.y < minHullY) minHullY = v.y;
+            if (v.z < -2.6 && Math.abs(v.x) < 0.7 && v.y < minChinY) {
+              minChinY = v.y;
+            }
+          }
+        }
+      });
+
+      expect(minHydroY).toBeGreaterThanOrEqual(0.35);
+      expect(minHullY).toBeGreaterThanOrEqual(0.55);
+      expect(minChinY).toBeGreaterThanOrEqual(0.68);
+    } finally {
+      ext.dispose();
+    }
+  });
+
+  it('supports rival LOD (12..18 dc, zero shadows, full PBR + weathering + unweathered transparent glass)', () => {
+    const shared = createCraftWeatheringUniforms();
+    const ext = createChronosExterior({ lod: 'rival', weatheringUniforms: shared });
+    const counts = countSceneDrawables(ext.group, false);
+    const totalDrawables = counts.meshes + counts.instancedMeshes;
+
+    expect(totalDrawables).toBeGreaterThanOrEqual(12);
+    expect(totalDrawables).toBeLessThanOrEqual(18);
+    expect(ext.shadowCasters.length).toBe(0);
+
+    let glassMat: THREE.MeshPhysicalMaterial | undefined;
+    let hasPbrHull = false;
+    ext.group.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      expect(mesh.castShadow).toBe(false);
+      const mat = mesh.material;
+      if (mat instanceof THREE.MeshPhysicalMaterial && mat.transparent) {
+        glassMat = mat;
+        expect(mat.customProgramCacheKey?.() ?? '').not.toBe(CRAFT_WEATHERING_CACHE_KEY);
+      } else if (mat instanceof THREE.MeshStandardMaterial) {
+        if (mat.map && mat.normalMap && mat.roughnessMap) hasPbrHull = true;
+      }
+    });
+    expect(glassMat).toBeDefined();
+    expect(hasPbrHull).toBe(true);
+    expect(ext.weatheredMaterials.length).toBeGreaterThanOrEqual(4);
+
+    ext.update(0.016, 1.5);
+    ext.setControlSurfaces(0.5, -0.4, 0.2, 0.6);
+    ext.dispose();
+    ext.dispose();
+    expect(ext.group.children.length).toBe(0);
+  });
 });

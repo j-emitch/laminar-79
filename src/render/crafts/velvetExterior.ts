@@ -102,6 +102,8 @@ export interface VelvetExteriorOptions {
   initialGearDeploy?: number;
   /** Initial ventral boarding ramp & hatch opening `[0..1]` (default `0`). */
   initialHatchOpen?: number;
+  /** Build detail level: `'hero'` (default, full interior/gear/ramp) or `'rival'` (~15 dc, no shadows). */
+  lod?: 'hero' | 'rival';
 }
 
 /**
@@ -379,6 +381,7 @@ function buildCoandaVaneGeometry(): THREE.BufferGeometry {
 
 /** Build the upgraded Tier 2 Velvet Saucer hero exterior rig. */
 export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExteriorRig {
+  const isRival = options?.lod === 'rival';
   const group = new THREE.Group();
   group.name = 'velvet_saucer_hero_exterior';
 
@@ -727,24 +730,26 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   bumperCore.receiveShadow = true;
   staticHullGroup.add(bumperCore);
 
-  const cabinBaseGeo = bakeVertexCreviceAO(new THREE.CylinderGeometry(1.30, 1.18, 0.24, 24), 0.65);
-  const cabinBase = new THREE.Mesh(cabinBaseGeo, darkChassisMat);
-  cabinBase.position.y = 2.16;
-  cabinBase.receiveShadow = true;
-  staticHullGroup.add(cabinBase);
+  if (!isRival) {
+    const cabinBaseGeo = bakeVertexCreviceAO(new THREE.CylinderGeometry(1.30, 1.18, 0.24, 24), 0.65);
+    const cabinBase = new THREE.Mesh(cabinBaseGeo, darkChassisMat);
+    cabinBase.position.y = 2.16;
+    cabinBase.receiveShadow = true;
+    staticHullGroup.add(cabinBase);
 
-  const seatBackGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.54, 0.58, 0.14), 0.52);
-  const seatBack = new THREE.Mesh(seatBackGeo, darkChassisMat);
-  seatBack.position.set(0, 2.52, 0.22);
-  seatBack.rotation.x = -0.18;
-  seatBack.receiveShadow = true;
-  staticHullGroup.add(seatBack);
+    const seatBackGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.54, 0.58, 0.14), 0.52);
+    const seatBack = new THREE.Mesh(seatBackGeo, darkChassisMat);
+    seatBack.position.set(0, 2.52, 0.22);
+    seatBack.rotation.x = -0.18;
+    seatBack.receiveShadow = true;
+    staticHullGroup.add(seatBack);
 
-  const dashGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.92, 0.22, 0.34), 0.50);
-  const dash = new THREE.Mesh(dashGeo, lilacTrimMat);
-  dash.position.set(0, 2.38, -0.58);
-  dash.receiveShadow = true;
-  staticHullGroup.add(dash);
+    const dashGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.92, 0.22, 0.34), 0.50);
+    const dash = new THREE.Mesh(dashGeo, lilacTrimMat);
+    dash.position.set(0, 2.38, -0.58);
+    dash.receiveShadow = true;
+    staticHullGroup.add(dash);
+  }
 
   // Upper Coanda rim glowing slit & ventral intake accent collar.
   const rimSlitGeo = new THREE.TorusGeometry(SAUCER_OUTER_RADIUS - 0.17, 0.024, 8, 56);
@@ -758,6 +763,14 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   const dorsalRingAccent = new THREE.Mesh(dorsalRingAccentGeo, coandaAccentMat);
   dorsalRingAccent.position.y = 2.31;
   staticHullGroup.add(dorsalRingAccent);
+
+  if (isRival) {
+    staticHullGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = false;
+      }
+    });
+  }
 
   // Merge all static hull sub-meshes by exact material & shadow flags, preserving baked vertex crevice AO.
   batchStaticSubtree(staticHullGroup, {
@@ -883,214 +896,222 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   // --- 6. Articulated Tri-Leg Mag-Pads (6 per-leg meshes + 1 pad glow InstancedMesh = 7 drawables, 3 shadow casters) ---
   const legUpperPivots: THREE.Group[] = [];
   const legPadPivots: THREE.Group[] = [];
-  const legGlowInst = trackInst(
-    new THREE.InstancedMesh(
-      new THREE.TorusGeometry(0.32, 0.024, 6, 20),
-      discoMats[0],
-      LEG_COUNT
-    )
-  );
-  legGlowInst.name = 'velvet_mag_pad_glow_rings';
-  legGlowInst.castShadow = false;
-  legGlowInst.receiveShadow = false;
-  group.add(legGlowInst);
+  let legGlowInst: THREE.InstancedMesh | null = null;
 
-  // Build reusable prototype geometries once per leg pair (each leg gets its own mesh for real Object3D articulation).
-  const createLegStrutMergedGeo = (): THREE.BufferGeometry => {
-    const tmp = new THREE.Group();
-    const beamGeo = bakeVertexCreviceAO(
-      tintGeometryColor(new THREE.BoxGeometry(0.22, 0.12, LEG_LENGTH), 0.92, 0.88, 0.98),
-      0.56
+  if (!isRival) {
+    legGlowInst = trackInst(
+      new THREE.InstancedMesh(
+        new THREE.TorusGeometry(0.32, 0.024, 6, 20),
+        discoMats[0],
+        LEG_COUNT
+      )
     );
-    const beam = new THREE.Mesh(beamGeo, plumHullMat);
-    beam.position.set(0, 0, LEG_LENGTH * 0.5);
-    tmp.add(beam);
+    legGlowInst.name = 'velvet_mag_pad_glow_rings';
+    legGlowInst.castShadow = false;
+    legGlowInst.receiveShadow = false;
+    group.add(legGlowInst);
 
-    const hydraulicGeo = bakeVertexCreviceAO(
-      tintGeometryColor(new THREE.CylinderGeometry(0.048, 0.058, LEG_LENGTH * 0.78, 10), 1.0, 0.95, 0.85),
-      0.42
-    );
-    hydraulicGeo.rotateX(Math.PI * 0.5);
-    const hydraulic = new THREE.Mesh(hydraulicGeo, plumHullMat);
-    hydraulic.position.set(0, 0.08, LEG_LENGTH * 0.44);
-    tmp.add(hydraulic);
+    // Build reusable prototype geometries once per leg pair (each leg gets its own mesh for real Object3D articulation).
+    const createLegStrutMergedGeo = (): THREE.BufferGeometry => {
+      const tmp = new THREE.Group();
+      const beamGeo = bakeVertexCreviceAO(
+        tintGeometryColor(new THREE.BoxGeometry(0.22, 0.12, LEG_LENGTH), 0.92, 0.88, 0.98),
+        0.56
+      );
+      const beam = new THREE.Mesh(beamGeo, plumHullMat);
+      beam.position.set(0, 0, LEG_LENGTH * 0.5);
+      tmp.add(beam);
 
-    const knuckleGeo = bakeVertexCreviceAO(new THREE.CylinderGeometry(0.09, 0.09, 0.28, 10), 0.45);
-    knuckleGeo.rotateZ(Math.PI * 0.5);
-    const knuckle = new THREE.Mesh(knuckleGeo, plumHullMat);
-    knuckle.position.set(0, 0, 0);
-    tmp.add(knuckle);
+      const hydraulicGeo = bakeVertexCreviceAO(
+        tintGeometryColor(new THREE.CylinderGeometry(0.048, 0.058, LEG_LENGTH * 0.78, 10), 1.0, 0.95, 0.85),
+        0.42
+      );
+      hydraulicGeo.rotateX(Math.PI * 0.5);
+      const hydraulic = new THREE.Mesh(hydraulicGeo, plumHullMat);
+      hydraulic.position.set(0, 0.08, LEG_LENGTH * 0.44);
+      tmp.add(hydraulic);
 
-    batchStaticSubtree(tmp, { preserveVertexColors: true, disposableGeometries: mergedGeos });
-    const mesh = tmp.children[0] as THREE.Mesh;
-    const geo = mesh.geometry;
-    tmp.remove(mesh);
-    return geo;
-  };
+      const knuckleGeo = bakeVertexCreviceAO(new THREE.CylinderGeometry(0.09, 0.09, 0.28, 10), 0.45);
+      knuckleGeo.rotateZ(Math.PI * 0.5);
+      const knuckle = new THREE.Mesh(knuckleGeo, plumHullMat);
+      knuckle.position.set(0, 0, 0);
+      tmp.add(knuckle);
 
-  const createLegPadMergedGeo = (): THREE.BufferGeometry => {
-    const tmp = new THREE.Group();
-    const dishGeo = bakeVertexCreviceAO(
-      new THREE.CylinderGeometry(0.32, 0.43, LEG_PAD_HEIGHT, 16),
-      0.62,
-      { baseWeight: 0.34, minAO: 0.30 }
-    );
-    const dish = new THREE.Mesh(dishGeo, darkChassisMat);
-    dish.position.set(0, -LEG_PAD_HEIGHT * 0.5, 0);
-    tmp.add(dish);
+      batchStaticSubtree(tmp, { preserveVertexColors: true, disposableGeometries: mergedGeos });
+      const mesh = tmp.children[0] as THREE.Mesh;
+      const geo = mesh.geometry;
+      tmp.remove(mesh);
+      return geo;
+    };
 
-    const collarGeo = bakeVertexCreviceAO(
-      tintGeometryColor(new THREE.TorusGeometry(0.34, 0.028, 6, 16), 1.0, 0.95, 0.82),
-      0.40
-    );
-    collarGeo.rotateX(Math.PI * 0.5);
-    const collar = new THREE.Mesh(collarGeo, darkChassisMat);
-    collar.position.set(0, -0.028, 0);
-    tmp.add(collar);
+    const createLegPadMergedGeo = (): THREE.BufferGeometry => {
+      const tmp = new THREE.Group();
+      const dishGeo = bakeVertexCreviceAO(
+        new THREE.CylinderGeometry(0.32, 0.43, LEG_PAD_HEIGHT, 16),
+        0.62,
+        { baseWeight: 0.34, minAO: 0.30 }
+      );
+      const dish = new THREE.Mesh(dishGeo, darkChassisMat);
+      dish.position.set(0, -LEG_PAD_HEIGHT * 0.5, 0);
+      tmp.add(dish);
 
-    batchStaticSubtree(tmp, { preserveVertexColors: true, disposableGeometries: mergedGeos });
-    const mesh = tmp.children[0] as THREE.Mesh;
-    const geo = mesh.geometry;
-    tmp.remove(mesh);
-    return geo;
-  };
+      const collarGeo = bakeVertexCreviceAO(
+        tintGeometryColor(new THREE.TorusGeometry(0.34, 0.028, 6, 16), 1.0, 0.95, 0.82),
+        0.40
+      );
+      collarGeo.rotateX(Math.PI * 0.5);
+      const collar = new THREE.Mesh(collarGeo, darkChassisMat);
+      collar.position.set(0, -0.028, 0);
+      tmp.add(collar);
 
-  const sharedLegStrutGeo = createLegStrutMergedGeo();
-  const sharedLegPadGeo = createLegPadMergedGeo();
+      batchStaticSubtree(tmp, { preserveVertexColors: true, disposableGeometries: mergedGeos });
+      const mesh = tmp.children[0] as THREE.Mesh;
+      const geo = mesh.geometry;
+      tmp.remove(mesh);
+      return geo;
+    };
 
-  for (let i = 0; i < LEG_COUNT; i++) {
-    const a = LEG_ANGLES_RAD[i];
-    const legRoot = new THREE.Group();
-    legRoot.name = `velvet_leg_root_${i}`;
-    legRoot.position.set(Math.sin(a) * LEG_HIP_RADIUS, LEG_HIP_Y, Math.cos(a) * LEG_HIP_RADIUS);
-    legRoot.rotation.y = a;
-    group.add(legRoot);
+    const sharedLegStrutGeo = createLegStrutMergedGeo();
+    const sharedLegPadGeo = createLegPadMergedGeo();
 
-    const upperPivot = new THREE.Group();
-    upperPivot.name = `velvet_leg_upper_${i}`;
-    legRoot.add(upperPivot);
+    for (let i = 0; i < LEG_COUNT; i++) {
+      const a = LEG_ANGLES_RAD[i];
+      const legRoot = new THREE.Group();
+      legRoot.name = `velvet_leg_root_${i}`;
+      legRoot.position.set(Math.sin(a) * LEG_HIP_RADIUS, LEG_HIP_Y, Math.cos(a) * LEG_HIP_RADIUS);
+      legRoot.rotation.y = a;
+      group.add(legRoot);
 
-    const strutMesh = new THREE.Mesh(sharedLegStrutGeo, plumHullMat);
-    strutMesh.castShadow = true; // casters #3, #4, #5
-    strutMesh.receiveShadow = true;
-    upperPivot.add(strutMesh);
+      const upperPivot = new THREE.Group();
+      upperPivot.name = `velvet_leg_upper_${i}`;
+      legRoot.add(upperPivot);
 
-    const padPivot = new THREE.Group();
-    padPivot.name = `velvet_leg_pad_${i}`;
-    padPivot.position.set(0, 0, LEG_LENGTH);
-    upperPivot.add(padPivot);
+      const strutMesh = new THREE.Mesh(sharedLegStrutGeo, plumHullMat);
+      strutMesh.castShadow = true; // casters #3, #4, #5
+      strutMesh.receiveShadow = true;
+      upperPivot.add(strutMesh);
 
-    const padMesh = new THREE.Mesh(sharedLegPadGeo, darkChassisMat);
-    padMesh.castShadow = false;
-    padMesh.receiveShadow = true;
-    padPivot.add(padMesh);
+      const padPivot = new THREE.Group();
+      padPivot.name = `velvet_leg_pad_${i}`;
+      padPivot.position.set(0, 0, LEG_LENGTH);
+      upperPivot.add(padPivot);
 
-    legUpperPivots.push(upperPivot);
-    legPadPivots.push(padPivot);
+      const padMesh = new THREE.Mesh(sharedLegPadGeo, darkChassisMat);
+      padMesh.castShadow = false;
+      padMesh.receiveShadow = true;
+      padPivot.add(padMesh);
+
+      legUpperPivots.push(upperPivot);
+      legPadPivots.push(padPivot);
+    }
   }
 
   // --- 7. Articulated Ventral Boarding Ramp & Clamshell Bay Doors (5 drawables, 1 shadow caster) ---
-  const hatchBayGroup = new THREE.Group();
-  hatchBayGroup.name = 'velvet_ventral_hatch_bay';
-  group.add(hatchBayGroup);
-
-  const doorHalfW = RAMP_WIDTH * 0.5 + 0.04;
-  const bayDoorGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(doorHalfW, 0.045, 1.56), 0.52);
   const bayDoorLeftPivot = new THREE.Group();
   bayDoorLeftPivot.name = 'velvet_bay_door_left';
-  bayDoorLeftPivot.position.set(-doorHalfW, 0.66, 2.75);
-  const bayDoorLeftMesh = new THREE.Mesh(bayDoorGeo, darkChassisMat);
-  bayDoorLeftMesh.position.set(doorHalfW * 0.5, 0, 0);
-  bayDoorLeftMesh.receiveShadow = true;
-  bayDoorLeftPivot.add(bayDoorLeftMesh);
-  hatchBayGroup.add(bayDoorLeftPivot);
-
   const bayDoorRightPivot = new THREE.Group();
   bayDoorRightPivot.name = 'velvet_bay_door_right';
-  bayDoorRightPivot.position.set(doorHalfW, 0.66, 2.75);
-  const bayDoorRightMesh = new THREE.Mesh(bayDoorGeo, darkChassisMat);
-  bayDoorRightMesh.position.set(-doorHalfW * 0.5, 0, 0);
-  bayDoorRightMesh.receiveShadow = true;
-  bayDoorRightPivot.add(bayDoorRightMesh);
-  hatchBayGroup.add(bayDoorRightPivot);
-
   const rampUpperPivot = new THREE.Group();
   rampUpperPivot.name = 'velvet_ramp_upper';
-  rampUpperPivot.position.set(0, RAMP_UPPER_HINGE_Y_STOW, RAMP_UPPER_HINGE_Z_STOW);
-  hatchBayGroup.add(rampUpperPivot);
-
-  // Batch upper ramp deck + side structural rails + traction ribs into 1 casting drawable (caster #6).
-  const rampUpperAssembly = new THREE.Group();
-  const rampUpperDeckMesh = new THREE.Mesh(
-    bakeVertexCreviceAO(buildRampDeckGeometry(RAMP_UPPER_LEN, RAMP_WIDTH, RAMP_DECK_THICKNESS), 0.54),
-    plumHullMat
-  );
-  rampUpperDeckMesh.castShadow = true;
-  rampUpperDeckMesh.receiveShadow = true;
-  rampUpperAssembly.add(rampUpperDeckMesh);
-
-  for (const side of [-1, 1]) {
-    const railGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.065, 0.14, RAMP_UPPER_LEN - 0.08), 0.45);
-    const rail = new THREE.Mesh(railGeo, plumHullMat);
-    rail.position.set(side * (RAMP_WIDTH * 0.5 + 0.02), 0.05, RAMP_UPPER_LEN * 0.5);
-    rail.castShadow = true;
-    rail.receiveShadow = true;
-    rampUpperAssembly.add(rail);
-  }
-  for (let r = 0; r < 5; r++) {
-    const ribGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(RAMP_WIDTH - 0.16, 0.018, 0.05), 0.42);
-    const rib = new THREE.Mesh(ribGeo, plumHullMat);
-    rib.position.set(0, 0.008, 0.24 + r * 0.30);
-    rib.receiveShadow = true;
-    rib.castShadow = true;
-    rampUpperAssembly.add(rib);
-  }
-  batchStaticSubtree(rampUpperAssembly, {
-    preserveVertexColors: true,
-    disposableGeometries: mergedGeos,
-  });
-  rampUpperPivot.add(rampUpperAssembly);
-
-  // Guide strips inside upper ramp rails (1 drawable, subtle non-bloom accent).
-  const rampGuideAssembly = new THREE.Group();
-  for (const side of [-1, 1]) {
-    const strip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.024, 0.02, RAMP_UPPER_LEN - 0.20),
-      coandaAccentMat
-    );
-    strip.position.set(side * (RAMP_WIDTH * 0.5 - 0.03), 0.095, RAMP_UPPER_LEN * 0.5);
-    rampGuideAssembly.add(strip);
-  }
-  batchStaticSubtree(rampGuideAssembly, { disposableGeometries: mergedGeos });
-  rampUpperPivot.add(rampGuideAssembly);
-
-  // Lower telescoping ramp segment (1 drawable, lilac metallic trim).
   const rampLowerPivot = new THREE.Group();
   rampLowerPivot.name = 'velvet_ramp_lower';
-  rampLowerPivot.position.set(0, -0.01, RAMP_LOWER_Z_STOW);
-  rampUpperPivot.add(rampLowerPivot);
+  let rampGuideAssembly: THREE.Group | null = null;
 
-  const rampLowerAssembly = new THREE.Group();
-  const rampLowerDeck = new THREE.Mesh(
-    bakeVertexCreviceAO(buildRampDeckGeometry(RAMP_LOWER_LEN, RAMP_WIDTH - 0.10, RAMP_DECK_THICKNESS * 0.85), 0.52),
-    lilacTrimMat
-  );
-  rampLowerDeck.receiveShadow = true;
-  rampLowerAssembly.add(rampLowerDeck);
-  for (const side of [-1, 1]) {
-    const guide = new THREE.Mesh(
-      bakeVertexCreviceAO(new THREE.BoxGeometry(0.05, 0.11, RAMP_LOWER_LEN - 0.12), 0.44),
+  if (!isRival) {
+    const hatchBayGroup = new THREE.Group();
+    hatchBayGroup.name = 'velvet_ventral_hatch_bay';
+    group.add(hatchBayGroup);
+
+    const doorHalfW = RAMP_WIDTH * 0.5 + 0.04;
+    const bayDoorGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(doorHalfW, 0.045, 1.56), 0.52);
+    bayDoorLeftPivot.position.set(-doorHalfW, 0.66, 2.75);
+    const bayDoorLeftMesh = new THREE.Mesh(bayDoorGeo, darkChassisMat);
+    bayDoorLeftMesh.position.set(doorHalfW * 0.5, 0, 0);
+    bayDoorLeftMesh.receiveShadow = true;
+    bayDoorLeftPivot.add(bayDoorLeftMesh);
+    hatchBayGroup.add(bayDoorLeftPivot);
+
+    bayDoorRightPivot.position.set(doorHalfW, 0.66, 2.75);
+    const bayDoorRightMesh = new THREE.Mesh(bayDoorGeo, darkChassisMat);
+    bayDoorRightMesh.position.set(-doorHalfW * 0.5, 0, 0);
+    bayDoorRightMesh.receiveShadow = true;
+    bayDoorRightPivot.add(bayDoorRightMesh);
+    hatchBayGroup.add(bayDoorRightPivot);
+
+    rampUpperPivot.position.set(0, RAMP_UPPER_HINGE_Y_STOW, RAMP_UPPER_HINGE_Z_STOW);
+    hatchBayGroup.add(rampUpperPivot);
+
+    // Batch upper ramp deck + side structural rails + traction ribs into 1 casting drawable (caster #6).
+    const rampUpperAssembly = new THREE.Group();
+    const rampUpperDeckMesh = new THREE.Mesh(
+      bakeVertexCreviceAO(buildRampDeckGeometry(RAMP_UPPER_LEN, RAMP_WIDTH, RAMP_DECK_THICKNESS), 0.54),
+      plumHullMat
+    );
+    rampUpperDeckMesh.castShadow = true;
+    rampUpperDeckMesh.receiveShadow = true;
+    rampUpperAssembly.add(rampUpperDeckMesh);
+
+    for (const side of [-1, 1]) {
+      const railGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(0.065, 0.14, RAMP_UPPER_LEN - 0.08), 0.45);
+      const rail = new THREE.Mesh(railGeo, plumHullMat);
+      rail.position.set(side * (RAMP_WIDTH * 0.5 + 0.02), 0.05, RAMP_UPPER_LEN * 0.5);
+      rail.castShadow = true;
+      rail.receiveShadow = true;
+      rampUpperAssembly.add(rail);
+    }
+    for (let r = 0; r < 5; r++) {
+      const ribGeo = bakeVertexCreviceAO(new THREE.BoxGeometry(RAMP_WIDTH - 0.16, 0.018, 0.05), 0.42);
+      const rib = new THREE.Mesh(ribGeo, plumHullMat);
+      rib.position.set(0, 0.008, 0.24 + r * 0.30);
+      rib.receiveShadow = true;
+      rib.castShadow = true;
+      rampUpperAssembly.add(rib);
+    }
+    batchStaticSubtree(rampUpperAssembly, {
+      preserveVertexColors: true,
+      disposableGeometries: mergedGeos,
+    });
+    rampUpperPivot.add(rampUpperAssembly);
+
+    // Guide strips inside upper ramp rails (1 drawable, subtle non-bloom accent).
+    rampGuideAssembly = new THREE.Group();
+    for (const side of [-1, 1]) {
+      const strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.024, 0.02, RAMP_UPPER_LEN - 0.20),
+        coandaAccentMat
+      );
+      strip.position.set(side * (RAMP_WIDTH * 0.5 - 0.03), 0.095, RAMP_UPPER_LEN * 0.5);
+      rampGuideAssembly.add(strip);
+    }
+    batchStaticSubtree(rampGuideAssembly, { disposableGeometries: mergedGeos });
+    rampUpperPivot.add(rampGuideAssembly);
+
+    // Lower telescoping ramp segment (1 drawable, lilac metallic trim).
+    rampLowerPivot.position.set(0, -0.01, RAMP_LOWER_Z_STOW);
+    rampUpperPivot.add(rampLowerPivot);
+
+    const rampLowerAssembly = new THREE.Group();
+    const rampLowerDeck = new THREE.Mesh(
+      bakeVertexCreviceAO(buildRampDeckGeometry(RAMP_LOWER_LEN, RAMP_WIDTH - 0.10, RAMP_DECK_THICKNESS * 0.85), 0.52),
       lilacTrimMat
     );
-    guide.position.set(side * ((RAMP_WIDTH - 0.10) * 0.5 + 0.01), 0.035, RAMP_LOWER_LEN * 0.5 - 0.04);
-    guide.receiveShadow = true;
-    rampLowerAssembly.add(guide);
+    rampLowerDeck.receiveShadow = true;
+    rampLowerAssembly.add(rampLowerDeck);
+    for (const side of [-1, 1]) {
+      const guide = new THREE.Mesh(
+        bakeVertexCreviceAO(new THREE.BoxGeometry(0.05, 0.11, RAMP_LOWER_LEN - 0.12), 0.44),
+        lilacTrimMat
+      );
+      guide.position.set(side * ((RAMP_WIDTH - 0.10) * 0.5 + 0.01), 0.035, RAMP_LOWER_LEN * 0.5 - 0.04);
+      guide.receiveShadow = true;
+      rampLowerAssembly.add(guide);
+    }
+    batchStaticSubtree(rampLowerAssembly, {
+      preserveVertexColors: true,
+      disposableGeometries: mergedGeos,
+    });
+    rampLowerPivot.add(rampLowerAssembly);
   }
-  batchStaticSubtree(rampLowerAssembly, {
-    preserveVertexColors: true,
-    disposableGeometries: mergedGeos,
-  });
-  rampLowerPivot.add(rampLowerAssembly);
 
   // --- Pre-allocated zero-GC scratch math objects ---
   const scratchMat = new THREE.Matrix4();
@@ -1123,6 +1144,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   let disposed = false;
 
   const syncLegPadGlow = (): void => {
+    if (!legGlowInst) return;
     const glowScale = lerp(0.001, 1.0, smoothstep(0.18, 0.85, gearDeploy));
     scratchScale.set(glowScale, glowScale, glowScale);
     scratchQuat.copy(scratchConformQuat).multiply(scratchRingBaseQuat);
@@ -1140,6 +1162,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
   };
 
   const applyGear = (): void => {
+    if (legUpperPivots.length === 0) return;
     const eased = smoothstep(0, 1, gearDeploy);
     const conformW = smoothstep(0.65, 1.0, gearDeploy);
     const pTilt = clamp(finiteOr(groundPitchRad, 0), -MAX_PAD_TILT_RAD, MAX_PAD_TILT_RAD) * conformW;
@@ -1193,6 +1216,7 @@ export function createVelvetExterior(options?: VelvetExteriorOptions): VelvetExt
     if (disposed) return;
     const clean = clamp(finiteOr(alpha, hatchOpen), 0, 1);
     hatchOpen = clean;
+    if (!rampGuideAssembly) return;
 
     const doorT = smoothstep(0.0, 0.38, clean);
     bayDoorLeftPivot.rotation.z = -doorT * 1.42;

@@ -95,6 +95,13 @@ export interface BuildParkourMeshesOptions {
   nearShadowUniforms?: Partial<ParkourNearShadowUniforms>;
 }
 
+export interface ActiveVinePendulum {
+  pieceId: string;
+  theta: number;
+  dirX: number;
+  dirZ: number;
+}
+
 export interface ParkourMeshesHandle {
   group: THREE.Group;
   meshesByKind: Partial<Record<ParkourPieceKind, THREE.InstancedMesh>>;
@@ -115,7 +122,7 @@ export interface ParkourMeshesHandle {
     center?: { x: number; y: number; z: number } | null,
     radiusM?: number
   ): void;
-  update(dtSec: number): void;
+  update(dtSec: number, activeVine?: ActiveVinePendulum | null): void;
   getMeshForKind(kind: ParkourPieceKind): THREE.InstancedMesh | undefined;
   getDrawableCount(): number;
   isDisposed(): boolean;
@@ -155,7 +162,7 @@ const ARCHETYPE_MATERIAL_SPECS: Record<ParkourPieceKind, ArchetypeMaterialSpec> 
 };
 
 const SKIRT_MATERIAL_SPEC: ArchetypeMaterialSpec = {
-  baseColor: 0x565c62,
+  baseColor: 0x6f777f,
   roughness: 0.88,
   metalness: 0.14,
   emissiveIntensity: 0.0,
@@ -376,12 +383,12 @@ vec3 pkEvalTrimColor(
   if (groundOffsetM >= -0.05) {
     float distFromBottomM = (localPos.y + 0.5) * heightM;
     float distFromGroundM = distFromBottomM - max(0.0, groundOffsetM);
-    float baseAO = mix(0.60, 1.0, smoothstep(0.0, 0.95, distFromGroundM));
+    float baseAO = mix(0.68, 1.0, smoothstep(0.0, 0.95, distFromGroundM));
     body *= baseAO;
   }
 
-  // Dampen body albedo near water lines.
-  body *= mix(1.0, 0.76, wetness * 0.62);
+  // Dampen body albedo near water lines without crushing shadowed bases to black.
+  body *= mix(1.0, 0.82, wetness * 0.56);
 
   // World-space multi-octave concrete/stone mineral grain + 2m/4m pier expansion joints.
   vec2 detail = pkEvalConcreteDetail(worldPos, worldNormal, baseRough);
@@ -1219,13 +1226,39 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
     case 'ice_wall': {
       // Crystalline faceted glacial wall keeping outer contact bounds strictly at ±0.5
       b.box(-0.5, 0.5, -0.5, -0.32, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0, false, true);
-      b.box(-0.5, 0.5, -0.32, 0.30, -0.5, 0.5, 0.22, 0.16, 0.0, 0.0, true, true);
-      b.box(-0.5, 0.5, 0.30, 0.40, -0.5, 0.5, 1.0, 0.88, 0.0, 0.0, true, true);
-      b.box(-0.5, 0.5, 0.40, 0.5, -0.5, 0.5, 0.55, 0.42, 0.46, 0.0, true, false);
-      // Tilt mid-band normals slightly in opposing facets for icy crystalline sheen
+      b.box(-0.5, 0.5, -0.32, 0.22, -0.5, 0.5, 0.18, 0.14, 0.0, 0.0, true, true);
+      b.box(-0.5, 0.5, 0.22, 0.30, -0.5, 0.5, 0.36, 0.30, 0.0, 0.0, true, true);
+      b.box(-0.5, 0.5, 0.30, 0.40, -0.5, 0.5, 0.78, 0.68, 0.0, 0.0, true, true);
+      b.box(-0.5, 0.5, 0.40, 0.5, -0.5, 0.5, 0.48, 0.44, 0.46, 0.0, true, false);
+      // Soften the 0.30..0.40 cue band edges continuously per vertex so no hard stripe appears.
       const geo = b.build();
       const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
       const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute;
+      const cueAttr = geo.getAttribute('aCueMask') as THREE.BufferAttribute;
+      const smooth01 = (t: number): number => {
+        const u = t < 0 ? 0 : t > 1 ? 1 : t;
+        return u * u * (3 - 2 * u);
+      };
+      for (let i = 0; i < posAttr.count; i++) {
+        const ny = normAttr.getY(i);
+        if (Math.abs(ny) >= 0.5) continue;
+        const y = posAttr.getY(i);
+        const isSideX = Math.abs(normAttr.getX(i)) > 0.5;
+        const midPeak = isSideX ? 0.18 : 0.14;
+        const bandPeak = isSideX ? 0.78 : 0.68;
+        const topEdge = isSideX ? 0.48 : 0.44;
+        let m = 0.0;
+        if (y > -0.32 && y <= 0.22) {
+          m = midPeak * smooth01((y + 0.32) / 0.54);
+        } else if (y > 0.22 && y <= 0.40) {
+          m = midPeak + (bandPeak - midPeak) * smooth01((y - 0.22) / 0.18);
+        } else if (y > 0.40) {
+          m = bandPeak + (topEdge - bandPeak) * smooth01((y - 0.40) / 0.10);
+        }
+        cueAttr.setX(i, m);
+      }
+      cueAttr.needsUpdate = true;
+      // Tilt mid-band normals slightly in opposing facets for icy crystalline sheen
       for (let i = 0; i < posAttr.count; i += 3) {
         const cy = (posAttr.getY(i) + posAttr.getY(i + 1) + posAttr.getY(i + 2)) / 3;
         const nx = normAttr.getX(i);
@@ -1273,8 +1306,8 @@ function buildVineRopeGeometry(): THREE.BufferGeometry {
   const stemMid = makeHexRing(0.078, 0.078);
   const knotB = makeHexRing(0.12, 0.12);
   const stemLow = makeHexRing(0.072, 0.072);
-  const grabTop = makeHexRing(0.155, 0.155);
-  const grabBot = makeHexRing(0.12, 0.12);
+  const grabTop = makeHexRing(0.090, 0.090);
+  const grabBot = makeHexRing(0.076, 0.076);
 
   b.ringBand(stemUpper, -0.24, topRing, 0.0, 0.45);
   b.capRing(topRing, 0.0, true, 0.4);
@@ -1421,7 +1454,12 @@ function makeMaterial(
 const _UP = new THREE.Vector3(0, 1, 0);
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _yawQuat = new THREE.Quaternion();
 const _swayQuat = new THREE.Quaternion();
+const _idleSwayQuat = new THREE.Quaternion();
+const _idleQuat = new THREE.Quaternion();
+const _activeQuat = new THREE.Quaternion();
+const _swingAxis = new THREE.Vector3();
 const _rightAxis = new THREE.Vector3(1, 0, 0);
 const _scale = new THREE.Vector3();
 const _mat4 = new THREE.Matrix4();
@@ -1493,6 +1531,7 @@ interface SkirtInstanceEntry {
 }
 
 interface VineRopeEntry {
+  pieceId: string;
   x: number;
   y: number;
   z: number;
@@ -1503,6 +1542,10 @@ interface VineRopeEntry {
   styleCode: number;
   wetness: number;
   colorHex: string;
+  releaseBlend: number;
+  lastTheta: number;
+  lastDirX: number;
+  lastDirZ: number;
 }
 
 interface ThermalPlumeEntry {
@@ -1516,12 +1559,63 @@ interface ThermalPlumeEntry {
   heatStrength: number;
 }
 
-function writeVineRopeMatrix(entry: VineRopeEntry, timeSec: number): void {
+const VINE_RELEASE_DECAY_PER_SEC = 4.5;
+
+function writeVineRopeMatrix(
+  entry: VineRopeEntry,
+  timeSec: number,
+  activeVine: ActiveVinePendulum | null | undefined,
+  dtSec: number,
+): void {
   _pos.set(entry.x, entry.y, entry.z);
-  _quat.setFromAxisAngle(_UP, entry.yaw);
-  const swayAngle = Math.sin(timeSec * 1.35 + entry.phase) * 0.045;
-  _swayQuat.setFromAxisAngle(_rightAxis, swayAngle);
-  _quat.multiply(_swayQuat);
+  _yawQuat.setFromAxisAngle(_UP, entry.yaw);
+
+  const dirLen =
+    activeVine != null &&
+    Number.isFinite(activeVine.dirX) &&
+    Number.isFinite(activeVine.dirZ)
+      ? Math.hypot(activeVine.dirX, activeVine.dirZ)
+      : 0;
+  const isGrabbed =
+    activeVine != null &&
+    activeVine.pieceId === entry.pieceId &&
+    Number.isFinite(activeVine.theta) &&
+    dirLen > 1e-5;
+
+  if (isGrabbed && activeVine != null) {
+    const ndx = activeVine.dirX / dirLen;
+    const ndz = activeVine.dirZ / dirLen;
+    entry.lastTheta = activeVine.theta;
+    entry.lastDirX = ndx;
+    entry.lastDirZ = ndz;
+    entry.releaseBlend = 1.0;
+    // Rotate world downward tip (0, -1, 0) around (-ndz, 0, ndx) by theta -> (ndx*sinT, -cosT, ndz*sinT).
+    _swingAxis.set(-ndz, 0, ndx);
+    _swayQuat.setFromAxisAngle(_swingAxis, activeVine.theta);
+    _quat.multiplyQuaternions(_swayQuat, _yawQuat);
+  } else {
+    const swayAngle = Math.sin(timeSec * 1.35 + entry.phase) * 0.045;
+    _idleSwayQuat.setFromAxisAngle(_rightAxis, swayAngle);
+    _idleQuat.multiplyQuaternions(_yawQuat, _idleSwayQuat);
+
+    if (entry.releaseBlend > 0) {
+      if (dtSec > 0) {
+        entry.releaseBlend *= Math.exp(-dtSec * VINE_RELEASE_DECAY_PER_SEC);
+        if (entry.releaseBlend < 0.002) entry.releaseBlend = 0;
+      }
+      if (entry.releaseBlend > 0) {
+        _swingAxis.set(-entry.lastDirZ, 0, entry.lastDirX);
+        _swayQuat.setFromAxisAngle(_swingAxis, entry.lastTheta);
+        _activeQuat.multiplyQuaternions(_swayQuat, _yawQuat);
+        _quat.slerpQuaternions(_idleQuat, _activeQuat, entry.releaseBlend);
+      } else {
+        _quat.copy(_idleQuat);
+      }
+    } else {
+      _quat.copy(_idleQuat);
+    }
+  }
+
   _scale.set(1.0, entry.length, 1.0);
   _mat4.compose(_pos, _quat, _scale);
 }
@@ -1654,6 +1748,7 @@ export function buildParkourMeshes(
           const slabBottomY = piece.obb.cy - piece.obb.hy;
           const ropeLen = Math.max(0.5, piece.ropeLength || 3.6);
           vineRopeEntries.push({
+            pieceId: piece.id,
             x: piece.obb.cx,
             y: slabBottomY + 0.04,
             z: piece.obb.cz,
@@ -1664,6 +1759,10 @@ export function buildParkourMeshes(
             styleCode: cue.styleCode,
             wetness: cue.wetness,
             colorHex: cue.colorHex,
+            releaseBlend: 0,
+            lastTheta: 0,
+            lastDirX: Math.sin(piece.yaw),
+            lastDirZ: Math.cos(piece.yaw),
           });
         } else if (kind === 'thermal_vent') {
           const updraft = piece.updraftVy || 8.5;
@@ -1809,7 +1908,7 @@ export function buildParkourMeshes(
     mesh.receiveShadow = receiveShadow;
     mesh.count = skirtEntries.length;
 
-    _color.setHex(0x60666c);
+    _color.setHex(0x727a82);
     for (let i = 0; i < skirtEntries.length; i++) {
       const e = skirtEntries[i];
       _pos.set(e.x, e.y, e.z);
@@ -1907,7 +2006,7 @@ export function buildParkourMeshes(
 
     for (let i = 0; i < vineRopeEntries.length; i++) {
       const e = vineRopeEntries[i];
-      writeVineRopeMatrix(e, 0);
+      writeVineRopeMatrix(e, 0, null, 0);
       mesh.setMatrixAt(i, _mat4);
       _color.set(e.colorHex);
       mesh.setColorAt(i, _color);
@@ -2034,14 +2133,15 @@ export function buildParkourMeshes(
       }
     },
 
-    update(dtSec: number): void {
+    update(dtSec: number, activeVine?: ActiveVinePendulum | null): void {
       if (disposed) return;
       if (!Number.isFinite(dtSec) || dtSec <= 0) return;
-      sharedUniforms.uParkourTime.value += Math.min(dtSec, 0.25);
+      const clampedDt = Math.min(dtSec, 0.25);
+      sharedUniforms.uParkourTime.value += clampedDt;
       if (vineRopeMesh && vineRopeEntries.length > 0) {
         const t = sharedUniforms.uParkourTime.value;
         for (let i = 0; i < vineRopeEntries.length; i++) {
-          writeVineRopeMatrix(vineRopeEntries[i], t);
+          writeVineRopeMatrix(vineRopeEntries[i], t, activeVine, clampedDt);
           vineRopeMesh.setMatrixAt(i, _mat4);
         }
         vineRopeMesh.instanceMatrix.needsUpdate = true;

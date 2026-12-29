@@ -58,6 +58,8 @@ export const STARDUST_EXTERIOR_BUDGET = {
 export interface StardustExteriorOptions {
   /** Optional shared uniform block so all craft share one dynamic weathering update. */
   weatheringUniforms?: CraftWeatheringUniforms;
+  /** Build detail level: `'hero'` (default, full interior/gear/hatch) or `'rival'` (~17 dc, no shadows). */
+  lod?: 'hero' | 'rival';
 }
 
 export interface StardustExteriorParts {
@@ -100,7 +102,7 @@ export interface StardustExteriorHandle {
 interface GearLegRig {
   readonly legPivot: THREE.Group;
   readonly footPivot: THREE.Group;
-  readonly strutMesh: THREE.Mesh;
+  readonly strutMesh: THREE.Mesh | null;
   readonly deployedLength: number;
   readonly invVertCos: number;
   readonly qDeployed: THREE.Quaternion;
@@ -469,6 +471,7 @@ function createLegStrutGroup(
 export function createStardustExterior(
   options?: StardustExteriorOptions
 ): StardustExteriorHandle {
+  const isRival = options?.lod === 'rival';
   const weatheringUniforms = options?.weatheringUniforms ?? createCraftWeatheringUniforms();
   const ownedGeos = new Set<THREE.BufferGeometry>();
   const ownedMats = new Set<THREE.Material>();
@@ -832,77 +835,79 @@ export function createStardustExterior(
     windshieldMesh
   );
 
-  // Cockpit interior tub (visible when dorsal prismatic hatch opens)
+  // Cockpit interior tub (minimal floor in rival LOD; full seat/dash/yoke/HUD in hero LOD)
   const floorMesh = new THREE.Mesh(unitBoxGeo, obsidianFrameMat);
   floorMesh.scale.set(2.14, 0.08, 2.1);
   floorMesh.position.set(0, 1.56, -0.35);
   floorMesh.castShadow = true;
   floorMesh.receiveShadow = true;
+  hullStaticGroup.add(floorMesh);
 
-  const dashMesh = new THREE.Mesh(unitBoxGeo, obsidianFrameMat);
-  dashMesh.scale.set(1.74, 0.34, 0.54);
-  dashMesh.position.set(0, 2.02, -1.24);
-  dashMesh.castShadow = true;
-  dashMesh.receiveShadow = true;
+  if (!isRival) {
+    const dashMesh = new THREE.Mesh(unitBoxGeo, obsidianFrameMat);
+    dashMesh.scale.set(1.74, 0.34, 0.54);
+    dashMesh.position.set(0, 2.02, -1.24);
+    dashMesh.castShadow = true;
+    dashMesh.receiveShadow = true;
 
-  const seatBase = new THREE.Mesh(unitBoxGeo, cockpitLeatherMat);
-  seatBase.scale.set(0.62, 0.24, 0.56);
-  seatBase.position.set(0, 1.7, -0.34);
-  seatBase.receiveShadow = true;
-  const seatBack = new THREE.Mesh(unitBoxGeo, cockpitLeatherMat);
-  seatBack.scale.set(0.58, 0.72, 0.14);
-  seatBack.position.set(0, 2.1, -0.02);
-  seatBack.rotation.x = -0.22;
-  seatBack.receiveShadow = true;
-  const headrest = new THREE.Mesh(unitBoxGeo, cockpitLeatherMat);
-  headrest.scale.set(0.32, 0.22, 0.14);
-  headrest.position.set(0, 2.52, 0.06);
-  headrest.rotation.x = -0.18;
-  headrest.receiveShadow = true;
+    const seatBase = new THREE.Mesh(unitBoxGeo, cockpitLeatherMat);
+    seatBase.scale.set(0.62, 0.24, 0.56);
+    seatBase.position.set(0, 1.7, -0.34);
+    seatBase.receiveShadow = true;
+    const seatBack = new THREE.Mesh(unitBoxGeo, cockpitLeatherMat);
+    seatBack.scale.set(0.58, 0.72, 0.14);
+    seatBack.position.set(0, 2.1, -0.02);
+    seatBack.rotation.x = -0.22;
+    seatBack.receiveShadow = true;
+    const headrest = new THREE.Mesh(unitBoxGeo, cockpitLeatherMat);
+    headrest.scale.set(0.32, 0.22, 0.14);
+    headrest.position.set(0, 2.52, 0.06);
+    headrest.rotation.x = -0.18;
+    headrest.receiveShadow = true;
 
-  const hudBarC = new THREE.Mesh(unitBoxGeo, cyanGlowMat);
-  hudBarC.scale.set(0.52, 0.16, 0.03);
-  hudBarC.position.set(0, 2.18, -1.16);
-  hudBarC.rotation.x = -0.45;
-  const hudBarL = new THREE.Mesh(unitBoxGeo, goldGlowMat);
-  hudBarL.scale.set(0.32, 0.115, 0.03);
-  hudBarL.position.set(-0.56, 2.14, -1.1);
-  hudBarL.rotation.set(-0.4, 0.35, 0);
-  const hudBarR = new THREE.Mesh(unitBoxGeo, goldGlowMat);
-  hudBarR.scale.set(0.32, 0.115, 0.03);
-  hudBarR.position.set(0.56, 2.14, -1.1);
-  hudBarR.rotation.set(-0.4, -0.35, 0);
+    const hudBarC = new THREE.Mesh(unitBoxGeo, cyanGlowMat);
+    hudBarC.scale.set(0.52, 0.16, 0.03);
+    hudBarC.position.set(0, 2.18, -1.16);
+    hudBarC.rotation.x = -0.45;
+    const hudBarL = new THREE.Mesh(unitBoxGeo, goldGlowMat);
+    hudBarL.scale.set(0.32, 0.115, 0.03);
+    hudBarL.position.set(-0.56, 2.14, -1.1);
+    hudBarL.rotation.set(-0.4, 0.35, 0);
+    const hudBarR = new THREE.Mesh(unitBoxGeo, goldGlowMat);
+    hudBarR.scale.set(0.32, 0.115, 0.03);
+    hudBarR.position.set(0.56, 2.14, -1.1);
+    hudBarR.rotation.set(-0.4, -0.35, 0);
 
-  const yokeStem = new THREE.Mesh(unitCylGeo, gunmetalMat);
-  yokeStem.position.set(0, 1.84, -0.96);
-  yokeStem.scale.set(0.036, 0.42, 0.036);
-  yokeStem.rotation.x = 0.25;
-  yokeStem.receiveShadow = true;
+    const yokeStem = new THREE.Mesh(unitCylGeo, gunmetalMat);
+    yokeStem.position.set(0, 1.84, -0.96);
+    yokeStem.scale.set(0.036, 0.42, 0.036);
+    yokeStem.rotation.x = 0.25;
+    yokeStem.receiveShadow = true;
 
-  const yokeBar = new THREE.Mesh(unitBoxGeo, liquidGoldMat);
-  yokeBar.position.set(0, 2.02, -0.9);
-  yokeBar.scale.set(0.36, 0.04, 0.05);
-  yokeBar.castShadow = true;
-  yokeBar.receiveShadow = true;
+    const yokeBar = new THREE.Mesh(unitBoxGeo, liquidGoldMat);
+    yokeBar.position.set(0, 2.02, -0.9);
+    yokeBar.scale.set(0.36, 0.04, 0.05);
+    yokeBar.castShadow = true;
+    yokeBar.receiveShadow = true;
 
-  hullStaticGroup.add(
-    floorMesh,
-    dashMesh,
-    seatBase,
-    seatBack,
-    headrest,
-    hudBarC,
-    hudBarL,
-    hudBarR,
-    yokeStem,
-    yokeBar
-  );
+    hullStaticGroup.add(
+      dashMesh,
+      seatBase,
+      seatBack,
+      headrest,
+      hudBarC,
+      hudBarL,
+      hudBarR,
+      yokeStem,
+      yokeBar
+    );
 
-  for (const side of [-1, 1] as const) {
-    const sillSeal = new THREE.Mesh(unitBoxGeo, cyanGlowMat);
-    sillSeal.scale.set(0.035, 0.035, 1.65);
-    sillSeal.position.set(side * 1.08, 2.07, -0.35);
-    hullStaticGroup.add(sillSeal);
+    for (const side of [-1, 1] as const) {
+      const sillSeal = new THREE.Mesh(unitBoxGeo, cyanGlowMat);
+      sillSeal.scale.set(0.035, 0.035, 1.65);
+      sillSeal.position.set(side * 1.08, 2.07, -0.35);
+      hullStaticGroup.add(sillSeal);
+    }
   }
 
   // Swept Delta Blades (9.6 m span) seated at y = 1.68 so outer gyro halo clears cleanly above
@@ -1013,6 +1018,45 @@ export function createStardustExterior(
   tailNav.position.set(0, 2.74, 2.18);
   hullStaticGroup.add(tailNav);
 
+  if (isRival) {
+    for (const side of [-1, 1] as const) {
+      const hGlassGeo = registerGeo(ownedGeos, createPrismaticHatchGlassGeometry(side));
+      const hGlassMesh = new THREE.Mesh(hGlassGeo, prismaticGlassMat);
+      hGlassMesh.position.set(side * HINGE_X, HINGE_Y, HINGE_Z);
+      hGlassMesh.renderOrder = 3;
+      hullStaticGroup.add(hGlassMesh);
+
+      const hF = new THREE.Vector3(side * 0.03 + side * HINGE_X, HINGE_Y, -1.04 + HINGE_Z);
+      const hFN = new THREE.Vector3(side * 0.03 + side * HINGE_X, HINGE_Y, -0.68 + HINGE_Z);
+      const hAN = new THREE.Vector3(side * 0.03 + side * HINGE_X, HINGE_Y, 0.68 + HINGE_Z);
+      const hA = new THREE.Vector3(side * 0.03 + side * HINGE_X, HINGE_Y, 1.04 + HINGE_Z);
+      const mFN = new THREE.Vector3(side * 0.62 + side * HINGE_X, -0.22 + HINGE_Y, -0.71 + HINGE_Z);
+      const mAN = new THREE.Vector3(side * 0.62 + side * HINGE_X, -0.22 + HINGE_Y, 0.71 + HINGE_Z);
+      const eF = new THREE.Vector3(side * 1.1 + side * HINGE_X, -0.84 + HINGE_Y, -0.94 + HINGE_Z);
+      const eA = new THREE.Vector3(side * 1.1 + side * HINGE_X, -0.84 + HINGE_Y, 0.94 + HINGE_Z);
+      const framePairs: Array<[THREE.Vector3, THREE.Vector3, number]> = [
+        [hF, hA, 0.045],
+        [eF, eA, 0.048],
+        [hF, eF, 0.042],
+        [hA, eA, 0.042],
+        [hFN, mFN, 0.036],
+        [mFN, eF, 0.032],
+        [hAN, mAN, 0.036],
+        [mAN, eA, 0.032],
+        [mFN, mAN, 0.038],
+      ];
+      for (let i = 0; i < framePairs.length; i++) {
+        const [a, b, r] = framePairs[i];
+        hullStaticGroup.add(makeStrutMesh(a, b, r, unitCylGeo, liquidGoldMat, upAxis, scratchDir));
+      }
+    }
+    hullStaticGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.castShadow = false;
+      }
+    });
+  }
+
   // Batch static hull once (preserving baked vertex AO colors & shadow flags)
   batchStaticSubtree(hullStaticGroup, {
     preserveVertexColors: true,
@@ -1027,6 +1071,7 @@ export function createStardustExterior(
     const pivot = new THREE.Group();
     pivot.name = side < 0 ? 'stardust_hatch_port' : 'stardust_hatch_starboard';
     pivot.position.set(side * HINGE_X, HINGE_Y, HINGE_Z);
+    if (isRival) return pivot;
 
     const glassGeo = registerGeo(ownedGeos, createPrismaticHatchGlassGeometry(side));
     const glassMesh = new THREE.Mesh(glassGeo, prismaticGlassMat);
@@ -1102,7 +1147,7 @@ export function createStardustExterior(
   outerShroudGeo.rotateX(HALF_PI);
   bakeAO(outerShroudGeo, 0.35, 0.1);
   const outerShroud = new THREE.Mesh(outerShroudGeo, liquidGoldMat);
-  outerShroud.castShadow = true;
+  outerShroud.castShadow = !isRival;
   outerShroud.receiveShadow = true;
   outerGyroPivot.add(outerShroud);
 
@@ -1113,7 +1158,7 @@ export function createStardustExterior(
     fin.scale.set(0.14, 0.18, 0.28);
     fin.position.set(Math.cos(ang) * 3.08, 0.0, Math.sin(ang) * 3.08);
     fin.rotation.y = -ang;
-    fin.castShadow = true;
+    fin.castShadow = !isRival;
     fin.receiveShadow = true;
     outerGyroPivot.add(fin);
   }
@@ -1162,13 +1207,6 @@ export function createStardustExterior(
   // ---------------------------------------------------------------------------
   // 5. Articulated Tri-Pod Magnetic Landing Feet (bottom flush at y = 0.0)
   // ---------------------------------------------------------------------------
-  const footPadGeo = registerGeo(ownedGeos, new THREE.CylinderGeometry(0.32, 0.42, 0.14, 6, 1));
-  footPadGeo.translate(0, -FOOTPAD_BOTTOM_OFFSET_M * 0.5, 0); // bottom sits at local y = -0.14
-  bakeAO(footPadGeo, 0.46, 0.42);
-
-  const magCoilGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(0.28, 0.032, 6, 16));
-  magCoilGeo.rotateX(HALF_PI);
-
   const localDown = new THREE.Vector3(0, -1, 0);
   const legDefs: Array<{
     name: string;
@@ -1197,63 +1235,93 @@ export function createStardustExterior(
   ];
 
   const gearLegs: GearLegRig[] = [];
-  for (let i = 0; i < legDefs.length; i++) {
-    const def = legDefs[i];
-    const legPivot = new THREE.Group();
-    legPivot.name = def.name;
-    legPivot.position.set(def.hipX, def.hipY, def.hipZ);
+  if (!isRival) {
+    const footPadGeo = registerGeo(ownedGeos, new THREE.CylinderGeometry(0.32, 0.42, 0.14, 6, 1));
+    footPadGeo.translate(0, -FOOTPAD_BOTTOM_OFFSET_M * 0.5, 0); // bottom sits at local y = -0.14
+    bakeAO(footPadGeo, 0.46, 0.42);
 
-    const dx = def.footX - def.hipX;
-    const dy = FOOTPAD_BOTTOM_OFFSET_M - def.hipY;
-    const dz = def.footZ - def.hipZ;
-    const deployedLength = Math.hypot(dx, dy, dz);
+    const magCoilGeo = registerGeo(ownedGeos, new THREE.TorusGeometry(0.28, 0.032, 6, 16));
+    magCoilGeo.rotateX(HALF_PI);
 
-    const deployedDir = new THREE.Vector3(dx, dy, dz).normalize();
-    const retractDir = new THREE.Vector3(
-      def.retractDir[0],
-      def.retractDir[1],
-      def.retractDir[2]
-    ).normalize();
+    for (let i = 0; i < legDefs.length; i++) {
+      const def = legDefs[i];
+      const legPivot = new THREE.Group();
+      legPivot.name = def.name;
+      legPivot.position.set(def.hipX, def.hipY, def.hipZ);
 
-    const qDeployed = new THREE.Quaternion().setFromUnitVectors(localDown, deployedDir);
-    const qRetracted = new THREE.Quaternion().setFromUnitVectors(localDown, retractDir);
+      const dx = def.footX - def.hipX;
+      const dy = FOOTPAD_BOTTOM_OFFSET_M - def.hipY;
+      const dz = def.footZ - def.hipZ;
+      const deployedLength = Math.hypot(dx, dy, dz);
 
-    const strutHolder = createLegStrutGroup(deployedLength, unitCylGeo, gunmetalMat);
-    batchStaticSubtree(strutHolder, {
-      preserveVertexColors: true,
-      disposableGeometries: ownedGeos,
-      sharedCacheGeometries: ownedGeos,
-    });
-    const strutMesh = strutHolder.children[0] as THREE.Mesh;
-    strutMesh.castShadow = false;
-    strutMesh.receiveShadow = true;
-    legPivot.add(strutMesh);
+      const deployedDir = new THREE.Vector3(dx, dy, dz).normalize();
+      const retractDir = new THREE.Vector3(
+        def.retractDir[0],
+        def.retractDir[1],
+        def.retractDir[2]
+      ).normalize();
 
-    const footPivot = new THREE.Group();
-    footPivot.name = `${def.name}_foot`;
-    footPivot.position.set(0, -deployedLength, 0);
+      const qDeployed = new THREE.Quaternion().setFromUnitVectors(localDown, deployedDir);
+      const qRetracted = new THREE.Quaternion().setFromUnitVectors(localDown, retractDir);
 
-    const footPad = new THREE.Mesh(footPadGeo, liquidGoldMat);
-    footPad.castShadow = false;
-    footPad.receiveShadow = true;
+      const strutHolder = createLegStrutGroup(deployedLength, unitCylGeo, gunmetalMat);
+      batchStaticSubtree(strutHolder, {
+        preserveVertexColors: true,
+        disposableGeometries: ownedGeos,
+        sharedCacheGeometries: ownedGeos,
+      });
+      const strutMesh = strutHolder.children[0] as THREE.Mesh;
+      strutMesh.castShadow = false;
+      strutMesh.receiveShadow = true;
+      legPivot.add(strutMesh);
 
-    const magCoil = new THREE.Mesh(magCoilGeo, cyanGlowMat);
-    magCoil.position.set(0, -FOOTPAD_BOTTOM_OFFSET_M + 0.036, 0);
+      const footPivot = new THREE.Group();
+      footPivot.name = `${def.name}_foot`;
+      footPivot.position.set(0, -deployedLength, 0);
 
-    footPivot.add(footPad, magCoil);
-    legPivot.add(footPivot);
-    hullGroup.add(legPivot);
+      const footPad = new THREE.Mesh(footPadGeo, liquidGoldMat);
+      footPad.castShadow = false;
+      footPad.receiveShadow = true;
 
-    const invVertCos = 1 / Math.max(0.35, -deployedDir.y);
-    gearLegs.push({
-      legPivot,
-      footPivot,
-      strutMesh,
-      deployedLength,
-      invVertCos,
-      qDeployed,
-      qRetracted,
-    });
+      const magCoil = new THREE.Mesh(magCoilGeo, cyanGlowMat);
+      magCoil.position.set(0, -FOOTPAD_BOTTOM_OFFSET_M + 0.036, 0);
+
+      footPivot.add(footPad, magCoil);
+      legPivot.add(footPivot);
+      hullGroup.add(legPivot);
+
+      const invVertCos = 1 / Math.max(0.35, -deployedDir.y);
+      gearLegs.push({
+        legPivot,
+        footPivot,
+        strutMesh,
+        deployedLength,
+        invVertCos,
+        qDeployed,
+        qRetracted,
+      });
+    }
+  } else {
+    for (let i = 0; i < legDefs.length; i++) {
+      const def = legDefs[i];
+      const legPivot = new THREE.Group();
+      legPivot.name = def.name;
+      legPivot.position.set(def.hipX, def.hipY, def.hipZ);
+      legPivot.visible = false;
+      const footPivot = new THREE.Group();
+      footPivot.name = `${def.name}_foot`;
+      legPivot.add(footPivot);
+      hullGroup.add(legPivot);
+      gearLegs.push({
+        legPivot,
+        footPivot,
+        strutMesh: null,
+        deployedLength: 1,
+        invVertCos: 1,
+        qDeployed: new THREE.Quaternion(),
+        qRetracted: new THREE.Quaternion(),
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1326,6 +1394,7 @@ export function createStardustExterior(
   let throttle = 0;
 
   const applyGear = (): void => {
+    if (isRival) return;
     const eased = smoothstep(0, 1, gearDeploy);
     const conformW = smoothstep(0.65, 1.0, gearDeploy);
     const lenScale = lerp(GEAR_RETRACT_SCALE, 1, eased);
@@ -1343,7 +1412,7 @@ export function createStardustExterior(
         1.35
       );
       leg.legPivot.quaternion.slerpQuaternions(leg.qRetracted, leg.qDeployed, eased);
-      leg.strutMesh.scale.y = adjScale;
+      if (leg.strutMesh) leg.strutMesh.scale.y = adjScale;
       leg.footPivot.position.y = -leg.deployedLength * adjScale;
       // Tilt magnetic footpad flush with craft-frame terrain slope
       leg.footPivot.quaternion.copy(leg.legPivot.quaternion).invert().multiply(scratchConformQuat);

@@ -844,8 +844,8 @@ export class ReentryPlasmaVisual {
     const streakLenBase = 0.85 + heat * 1.05 + machBoost * 1.25;
     const radialSlope = (innerRadius * 0.72) / Math.max(innerLength, 1.0);
     const activeEmberWeight = smoothstep(REENTRY_PLASMA_HEAT_THRESHOLD, 0.40, heat);
-    // Include 0.14m margin so the full ember cylinder clears 1.65m even on its inner wall.
-    const minClearR = REENTRY_CANOPY_EXCLUSION_RADIUS_M + 0.14;
+    // Include 0.14m margin so the full ember cylinder wall clears 1.65m (>= 1.79m > 1.70m).
+    const minWallClearR = REENTRY_CANOPY_EXCLUSION_RADIUS_M + 0.14;
 
     for (let i = 0; i < this.emberCount; i++) {
       let phase = this.emberPhases[i] + safeDt * emberTravelSpeed * this.emberSpeeds[i];
@@ -864,30 +864,68 @@ export class ReentryPlasmaVisual {
       const sinA = Math.sin(angle);
       const width = this.emberWidths[i] * (0.72 + 0.30 * heat);
       const length = streakLenBase * this.emberLengths[i];
+      const halfLen = length * 0.5;
+      const wallRadius = 0.075 * width;
       const emberZ = INNER_NOSE_Z + 0.25 + axialDist;
       let px = cosA * r;
       let py = sinA * r * 0.86 - 0.06;
 
-      // Smooth bow flare starting ahead of -2.5m so streaks curl organically around canopy & pillars.
-      const guardBlend = smoothstep(-3.15, REENTRY_CANOPY_EXCLUSION_Z, emberZ + length * 0.5);
+      // Align streak tangent outward along the shock cone slope and aft (+Z) BEFORE clamping
+      // so the fore-tip (-halfLen), aft-tip (+halfLen), and tilted cylinder wall are all guarded.
+      this.scratchDir.set(cosA * radialSlope, sinA * radialSlope * 0.86, 1.0).normalize();
+      const dx = this.scratchDir.x;
+      const dy = this.scratchDir.y;
+      const dz = this.scratchDir.z;
+      const dxy = Math.hypot(dx, dy);
+
+      // Account for the tilted fore-cap extent in Z plus a 0.02m slack margin.
+      const zEnter = REENTRY_CANOPY_EXCLUSION_Z - wallRadius * dxy - 0.02;
+      const foreZ = emberZ - dz * halfLen;
+      const aftZ = emberZ + dz * halfLen;
+      const guardBlend = smoothstep(zEnter - 0.90, zEnter, aftZ);
       if (guardBlend > 0) {
-        const curR = Math.hypot(px, py);
-        if (curR < minClearR) {
-          const targetR = curR + (minClearR - curR) * guardBlend;
-          if (curR > 1e-4) {
-            const s = targetR / curR;
-            px *= s;
-            py *= s;
-          } else {
-            px = cosA * targetR;
-            py = sinA * targetR;
+        const minClearCenterR = minWallClearR + wallRadius;
+        if (dxy > 1e-6) {
+          // Sub-segment s in [s0, 1] overlapping z >= zEnter; s0 = -1 checks full cylinder including p_fore.
+          const s0 =
+            foreZ >= zEnter
+              ? -1.0
+              : clamp((zEnter - emberZ) / Math.max(dz * halfLen, 1e-6), -1.0, 1.0);
+          const ux = dx / dxy;
+          const uy = dy / dxy;
+          const vx = -uy;
+          const vy = ux;
+          const cPerp = px * vx + py * vy;
+          if (Math.abs(cPerp) < minClearCenterR) {
+            // Because cPar(s) increases strictly with s along +u, ensuring cPar(s0) >= reqPar0
+            // guarantees hypot(p_xy(s)) >= minClearCenterR across every point on [s0, 1] (fore, mid, aft).
+            const p0x = px + dx * halfLen * s0;
+            const p0y = py + dy * halfLen * s0;
+            const cPar0 = p0x * ux + p0y * uy;
+            const reqPar0 = Math.sqrt(minClearCenterR * minClearCenterR - cPerp * cPerp);
+            if (cPar0 < reqPar0) {
+              const shift = (reqPar0 - cPar0) * guardBlend;
+              px += ux * shift;
+              py += uy * shift;
+            }
+          }
+        } else {
+          const curR = Math.hypot(px, py);
+          if (curR < minClearCenterR) {
+            const targetR = curR + (minClearCenterR - curR) * guardBlend;
+            if (curR > 1e-4) {
+              const s = targetR / curR;
+              px *= s;
+              py *= s;
+            } else {
+              px = cosA * targetR;
+              py = sinA * targetR;
+            }
           }
         }
       }
-      this.scratchPos.set(px, py, emberZ);
 
-      // Align streak tangent outward along the shock cone slope and aft (+Z).
-      this.scratchDir.set(cosA * radialSlope, sinA * radialSlope * 0.86, 1.0).normalize();
+      this.scratchPos.set(px, py, emberZ);
       this.scratchQuat.setFromUnitVectors(FORWARD_Z_AXIS, this.scratchDir);
 
       this.scratchScale.set(width, width, length);

@@ -58,20 +58,59 @@ const RCS_PUFF_FRAG = /* glsl */ `
   varying vec3 vLocalPos;
 
   void main() {
-    if (vAlpha < 0.008) discard;
+    if (vAlpha < 0.005) discard;
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
-    float softEdge = pow(max(ndotv, 1e-4), 1.15);
-    float throat = smoothstep(-0.45, 0.15, vLocalPos.z);
-    float shockBand = 0.86 + 0.14 * sin(vLocalPos.z * 14.0);
-    float coreHot = smoothstep(0.45, 0.95, vAlpha) * softEdge;
-    vec3 col = mix(vColor * 0.78, vec3(0.96, 0.99, 1.0), coreHot * 0.65);
-    float alpha = clamp(vAlpha * softEdge * (0.72 + 0.28 * throat) * shockBand, 0.0, 0.92);
-    if (alpha < 0.008) discard;
-    gl_FragColor = vec4(col * (0.95 + 0.65 * coreHot), alpha);
+    float softEdge = pow(max(ndotv, 1e-4), 1.55);
+    // Smooth axial taper from focused nozzle throat (-0.5) into wispy downstream mist (+0.5)
+    float axialIn = smoothstep(-0.50, -0.26, vLocalPos.z);
+    float axialOut = 1.0 - smoothstep(0.02, 0.50, vLocalPos.z);
+    float axialFade = axialIn * axialOut;
+    float wisp = 0.84 + 0.16 * sin(vLocalPos.z * 11.0);
+    float throatGlow =
+      smoothstep(-0.42, -0.10, vLocalPos.z) * (1.0 - smoothstep(-0.08, 0.25, vLocalPos.z));
+    // Keep RGB strictly below bloom threshold (1.02) and col * alpha <= 0.78
+    vec3 baseCol = clamp(vColor * 0.72, 0.0, 0.72);
+    vec3 col = clamp(mix(baseCol, vec3(0.68, 0.75, 0.78), throatGlow * 0.45), 0.0, 0.78);
+    float alpha = clamp(vAlpha * softEdge * axialFade * wisp, 0.0, 0.34);
+    if (alpha < 0.005) discard;
+    gl_FragColor = vec4(col, alpha);
   }
 `;
+
+/**
+ * Closed tapered cone-ellipsoid mist puff aligned along +Z (`-0.5` narrow throat to `+0.5` soft tail)
+ * so `FrontSide` shades every view angle at most once with zero hard polygon rims.
+ */
+function createRcsPuffGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(0.5, 12, 8);
+  geo.rotateX(Math.PI * 0.5);
+  const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const t = clamp(z + 0.5, 0, 1);
+    const taper = (0.24 + 0.76 * Math.pow(Math.max(t, 1e-4), 0.58)) * 0.42;
+    pos.setXYZ(i, x * taper, y * taper, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
+  for (let i = 0; i < norm.count; i++) {
+    const nx = norm.getX(i);
+    const ny = norm.getY(i);
+    const nz = norm.getZ(i);
+    const nLen = Math.hypot(nx, ny, nz);
+    if (nLen < 1e-4) {
+      norm.setXYZ(i, 0, 0, pos.getZ(i) < 0 ? -1 : 1);
+    }
+  }
+  norm.needsUpdate = true;
+  geo.computeBoundingSphere();
+  return geo;
+}
 
 interface RcsPuffSlot {
   inUse: boolean;
@@ -504,7 +543,7 @@ export class AeroVisualsSystem {
 
   // Single zero-GC InstancedMesh cold-gas 6-DOF RCS puff emitter (mounted inside machConeGroup, <= 1 DC)
   public readonly rcsPuffMesh: THREE.InstancedMesh;
-  private readonly rcsPuffGeo: THREE.SphereGeometry;
+  private readonly rcsPuffGeo: THREE.BufferGeometry;
   private readonly rcsPuffMat: THREE.ShaderMaterial;
   private readonly rcsAlphaArray = new Float32Array(MAX_RCS_PUFFS);
   private readonly rcsAlphaAttr: THREE.InstancedBufferAttribute;
@@ -703,7 +742,7 @@ export class AeroVisualsSystem {
     this.machConeGroup.add(this.machConeMesh);
 
     // Cold-gas 6-DOF nitrogen RCS puff emitter (single zero-GC InstancedMesh <= 1 DC inside machConeGroup)
-    this.rcsPuffGeo = new THREE.SphereGeometry(0.5, 8, 6);
+    this.rcsPuffGeo = createRcsPuffGeometry();
     this.rcsAlphaAttr = new THREE.InstancedBufferAttribute(this.rcsAlphaArray, 1);
     this.rcsAlphaAttr.setUsage(THREE.DynamicDrawUsage);
     this.rcsPuffGeo.setAttribute('aAlpha', this.rcsAlphaAttr);
@@ -713,7 +752,8 @@ export class AeroVisualsSystem {
       uniforms: {},
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      side: THREE.FrontSide,
+      blending: THREE.NormalBlending,
     });
     this.rcsPuffMesh = new THREE.InstancedMesh(this.rcsPuffGeo, this.rcsPuffMat, MAX_RCS_PUFFS);
     this.rcsPuffMesh.name = 'ColdGasRcsPuffs';
@@ -725,7 +765,7 @@ export class AeroVisualsSystem {
     this.scratchDummy.position.set(0, -9999, 0);
     this.scratchDummy.scale.set(0.001, 0.001, 0.001);
     this.scratchDummy.updateMatrix();
-    this.scratchColor.setRGB(0.86, 0.96, 1.0);
+    this.scratchColor.setRGB(0.84, 0.94, 1.0);
     for (let i = 0; i < MAX_RCS_PUFFS; i++) {
       this.rcsPuffMesh.setMatrixAt(i, this.scratchDummy.matrix);
       this.rcsPuffMesh.setColorAt(i, this.scratchColor);
@@ -733,7 +773,7 @@ export class AeroVisualsSystem {
       this.rcsPool.push({
         inUse: false,
         age: 0,
-        maxAge: 0.22,
+        maxAge: 0.28,
         px: 0,
         py: -9999,
         pz: 0,
@@ -743,9 +783,9 @@ export class AeroVisualsSystem {
         dx: 0,
         dy: 0,
         dz: 1,
-        baseRadius: 0.14,
-        baseLen: 0.36,
-        peakAlpha: 0.78,
+        baseRadius: 0.26,
+        baseLen: 1.0,
+        peakAlpha: 0.28,
       });
     }
     this.rcsPuffMesh.instanceMatrix.needsUpdate = true;
@@ -1426,7 +1466,7 @@ export class AeroVisualsSystem {
       this.spawnRcsPuff(px, py, pz, dx, dy, dz, demand);
       spawned++;
     }
-    const rate = 28 + demand * 34;
+    const rate = 16 + demand * 8;
     this.rcsEmitAccum[channel] += dt * rate;
     while (this.rcsEmitAccum[channel] >= 1 && spawned < 3) {
       this.rcsEmitAccum[channel] -= 1;
@@ -1454,29 +1494,29 @@ export class AeroVisualsSystem {
     const ndx = dx / len;
     const ndy = dy / len;
     const ndz = dz / len;
-    const jitter = 0.24;
-    const speed = (10.5 + intensity * 6.5) * (0.85 + this.nextRand() * 0.30);
+    const jitter = 0.16;
+    const speed = (7.2 + intensity * 4.2) * (0.88 + this.nextRand() * 0.24);
 
     slot.inUse = true;
     slot.age = 0;
-    slot.maxAge = 0.16 + this.nextRand() * 0.12 + intensity * 0.05;
-    slot.px = px + ndx * 0.14;
-    slot.py = py + ndy * 0.14;
-    slot.pz = pz + ndz * 0.14;
+    slot.maxAge = 0.22 + this.nextRand() * 0.10 + intensity * 0.04;
+    slot.px = px + ndx * 0.18;
+    slot.py = py + ndy * 0.18;
+    slot.pz = pz + ndz * 0.18;
     slot.dx = ndx;
     slot.dy = ndy;
     slot.dz = ndz;
     slot.vx = ndx * speed + (this.nextRand() - 0.5) * jitter;
     slot.vy = ndy * speed + (this.nextRand() - 0.5) * jitter;
     slot.vz = ndz * speed + (this.nextRand() - 0.5) * jitter;
-    slot.baseRadius = 0.12 + intensity * 0.08 + this.nextRand() * 0.03;
-    slot.baseLen = 0.34 + intensity * 0.24 + this.nextRand() * 0.08;
-    slot.peakAlpha = clamp(0.58 + intensity * 0.32, 0.45, 0.92);
+    slot.baseRadius = 0.24 + intensity * 0.12 + this.nextRand() * 0.04;
+    slot.baseLen = 0.92 + intensity * 0.56 + this.nextRand() * 0.16;
+    slot.peakAlpha = clamp(0.22 + intensity * 0.12, 0.22, 0.34);
 
     const tint = this.nextRand();
     this.scratchColor.setRGB(
-      0.84 + tint * 0.14,
-      0.95 + tint * 0.04,
+      0.82 + tint * 0.12,
+      0.92 + tint * 0.06,
       1.0
     );
     this.rcsPuffMesh.setColorAt(slotIdx, this.scratchColor);
@@ -1486,30 +1526,30 @@ export class AeroVisualsSystem {
   private updateRcsPuffs(player: AircraftState, safeDt: number): void {
     const jet = jetValve(player);
 
-    // Tier-aware craft-local nozzle coordinates strictly outside canopy glass & sills.
-    let noseX = 1.48;
-    let noseY = -0.10;
+    // Tier-aware craft-local nozzle coordinates strictly outside canopy glass & bow arch (noseX >= 1.85).
+    let noseX = 1.88;
+    let noseY = -0.08;
     let noseZ = -2.85;
     let wingX = 3.35;
     let wingY = -0.22;
     let wingZ = -0.45;
     if (this.currentTier === 'velvet_saucer') {
-      noseX = 1.56;
-      noseY = -0.16;
+      noseX = 1.94;
+      noseY = -0.14;
       noseZ = -3.15;
       wingX = 3.28;
       wingY = -0.26;
       wingZ = -0.78;
     } else if (this.currentTier === 'stardust') {
-      noseX = 1.46;
-      noseY = -0.12;
+      noseX = 1.86;
+      noseY = -0.10;
       noseZ = -2.92;
       wingX = 3.30;
       wingY = -0.24;
       wingZ = -0.12;
     } else if (this.currentTier === 'chronos_dart') {
-      noseX = 1.42;
-      noseY = -0.10;
+      noseX = 1.85;
+      noseY = -0.08;
       noseZ = -3.02;
       wingX = 3.55;
       wingY = -0.22;
@@ -1528,16 +1568,16 @@ export class AeroVisualsSystem {
       // 0: +x right (E) -> port pod fires -X; 1: -x left (Q) -> starboard pod fires +X
       this.emitRcsChannel(0, tx > 0 ? tx : 0, safeDt, -noseX, noseY, noseZ, -1, 0, 0);
       this.emitRcsChannel(1, tx < 0 ? -tx : 0, safeDt, noseX, noseY, noseZ, 1, 0, 0);
-      // 2: +y up (S) -> ventral pods fire -Y; 3: -y down (W) -> dorsal pods fire +Y
-      this.emitRcsChannel(2, ty > 0 ? ty : 0, safeDt, -noseX, noseY - 0.14, noseZ, -0.12, -1, 0);
-      this.emitRcsChannel(3, ty < 0 ? -ty : 0, safeDt, noseX, noseY + 0.12, noseZ, 0.12, 1, 0);
-      // Secondary opposing-flank vertical pulse paired to ±y so both sides read symmetrically
+      // 2: +y up (S) -> ventral pods angle outboard/forward; 3: -y down (W) -> dorsal pods angle outboard/forward
+      this.emitRcsChannel(2, ty > 0 ? ty : 0, safeDt, -noseX, noseY - 0.14, noseZ, -0.44, -0.86, -0.22);
+      this.emitRcsChannel(3, ty < 0 ? -ty : 0, safeDt, noseX, noseY + 0.12, noseZ, 0.44, 0.86, -0.22);
+      // Secondary opposing-flank vertical pulse paired to ±y so both sides frame the outer canopy cleanly
       if (ty > 0.06) {
-        this.emitRcsChannel(4, ty, safeDt, noseX, noseY - 0.14, noseZ, 0.12, -1, 0);
+        this.emitRcsChannel(4, ty, safeDt, noseX, noseY - 0.14, noseZ, 0.44, -0.86, -0.22);
         this.rcsEmitAccum[5] = 0;
         this.rcsPrevActive[5] = 0;
       } else if (ty < -0.06) {
-        this.emitRcsChannel(5, -ty, safeDt, -noseX, noseY + 0.12, noseZ, -0.12, 1, 0);
+        this.emitRcsChannel(5, -ty, safeDt, -noseX, noseY + 0.12, noseZ, -0.44, 0.86, -0.22);
         this.rcsEmitAccum[4] = 0;
         this.rcsPrevActive[4] = 0;
       } else {
@@ -1547,13 +1587,13 @@ export class AeroVisualsSystem {
         this.rcsPrevActive[5] = 0;
       }
       // 6: +z forward (Shift) -> twin aft-firing pods; 7: -z brake (Ctrl/0) -> twin forward-firing pods
-      const fwdSpawned = this.emitRcsChannel(6, tz > 0 ? tz : 0, safeDt, -1.66, -0.06, -2.55, -0.08, 0, 1);
+      const fwdSpawned = this.emitRcsChannel(6, tz > 0 ? tz : 0, safeDt, -noseX, noseY, -2.55, -0.14, 0, 1);
       for (let s = 0; s < fwdSpawned; s++) {
-        this.spawnRcsPuff(1.66, -0.06, -2.55, 0.08, 0, 1, tz);
+        this.spawnRcsPuff(noseX, noseY, -2.55, 0.14, 0, 1, tz);
       }
-      const revSpawned = this.emitRcsChannel(7, tz < 0 ? -tz : 0, safeDt, -1.56, -0.06, -2.95, -0.08, 0, -1);
+      const revSpawned = this.emitRcsChannel(7, tz < 0 ? -tz : 0, safeDt, -noseX, noseY, -2.95, -0.14, 0, -1);
       for (let s = 0; s < revSpawned; s++) {
-        this.spawnRcsPuff(1.56, -0.06, -2.95, 0.08, 0, -1, -tz);
+        this.spawnRcsPuff(noseX, noseY, -2.95, 0.14, 0, -1, -tz);
       }
 
       // Attitude couples (visible wingtip/nose pulses while RCS manifold is open)
@@ -1572,10 +1612,32 @@ export class AeroVisualsSystem {
         this.rcsPrevActive[9] = 0;
       }
 
-      // 10: pitch couple (+pitch up -> forward nose ventral -Y; -pitch down -> forward nose dorsal +Y)
+      // 10: pitch couple (+pitch up -> twin nose ventral; -pitch down -> twin nose dorsal, framing outer canopy)
       if (Math.abs(pitchCmd) > 0.06) {
+        const pMag = Math.abs(pitchCmd);
         const pSign = pitchCmd > 0 ? -1 : 1;
-        this.emitRcsChannel(10, Math.abs(pitchCmd), safeDt, 0, noseY + pSign * 0.24, noseZ - 0.18, 0, pSign, 0);
+        const pSpawned = this.emitRcsChannel(
+          10,
+          pMag,
+          safeDt,
+          -noseX,
+          noseY + pSign * 0.12,
+          noseZ - 0.18,
+          -0.44,
+          pSign * 0.86,
+          -0.22
+        );
+        for (let s = 0; s < pSpawned; s++) {
+          this.spawnRcsPuff(
+            noseX,
+            noseY + pSign * 0.12,
+            noseZ - 0.18,
+            0.44,
+            pSign * 0.86,
+            -0.22,
+            pMag
+          );
+        }
       } else {
         this.rcsEmitAccum[10] = 0;
         this.rcsPrevActive[10] = 0;
@@ -1627,11 +1689,11 @@ export class AeroVisualsSystem {
       p.pz += p.vz * safeDt;
 
       const t = p.age / p.maxAge;
-      const env = smoothstep(0.0, 0.08, t) * (1 - smoothstep(0.28, 1.0, t));
+      const env = smoothstep(0.0, 0.10, t) * (1 - smoothstep(0.22, 1.0, t));
       this.rcsAlphaArray[i] = p.peakAlpha * env;
 
-      const radScale = p.baseRadius * (1.0 + t * 2.75);
-      const lenScale = p.baseLen * (1.0 + t * 1.45);
+      const radScale = p.baseRadius * (1.0 + t * 2.15);
+      const lenScale = p.baseLen * (1.0 + t * 1.15);
       this.scratchRcsDir.set(p.dx, p.dy, p.dz);
       this.scratchQuat.setFromUnitVectors(RCS_AXIS_Z, this.scratchRcsDir);
       this.scratchDummy.position.set(p.px, p.py, p.pz);

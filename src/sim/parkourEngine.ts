@@ -277,6 +277,10 @@ export interface ParkourStepOutput {
   handTargetRZ: number;
   contactLockL: number;
   contactLockR: number;
+  activeVinePieceId: string;
+  activeVineTheta: number;
+  activeVineDirX: number;
+  activeVineDirZ: number;
 }
 
 interface FaceProbeScratch {
@@ -452,6 +456,10 @@ export function createParkourOutput(): ParkourStepOutput {
     handTargetRZ: 0,
     contactLockL: 0,
     contactLockR: 0,
+    activeVinePieceId: '',
+    activeVineTheta: 0,
+    activeVineDirX: 0,
+    activeVineDirZ: 0,
   };
 }
 
@@ -975,6 +983,10 @@ function resetOutput(out: ParkourStepOutput): void {
   out.obliqueLedgeRejectedThisTick = false;
   out.contactLockL = 0;
   out.contactLockR = 0;
+  out.activeVinePieceId = '';
+  out.activeVineTheta = 0;
+  out.activeVineDirX = 0;
+  out.activeVineDirZ = 0;
 }
 
 function finalizeOutput(
@@ -1068,12 +1080,12 @@ function finalizeOutput(
   } else if (state.mode === 'wall_run' && state.wallSideSign !== 0) {
     const nx = state.wallNormalX;
     const nz = state.wallNormalZ;
-    // Project capsule onto wall plane through wallFaceX/Z, lead 0.50m along run dir at y + 1.42m
+    // Project capsule onto wall plane through wallFaceX/Z, lead 0.48m along run dir at y + 1.44m
     // so gloved hand/forearm tracks clearly in 1P peripheral FOV, 1.5cm off wall face (<= 2.5cm).
     const distFromFace = (state.x - state.wallFaceX) * nx + (state.z - state.wallFaceZ) * nz;
-    const wallHandX = state.x - nx * distFromFace + state.wallDirX * 0.50 + nx * 0.015;
-    const wallHandY = state.y + 1.42;
-    const wallHandZ = state.z - nz * distFromFace + state.wallDirZ * 0.50 + nz * 0.015;
+    const wallHandX = state.x - nx * distFromFace + state.wallDirX * 0.48 + nx * 0.015;
+    const wallHandY = state.y + 1.44;
+    const wallHandZ = state.z - nz * distFromFace + state.wallDirZ * 0.48 + nz * 0.015;
     if (state.wallSideSign < 0) {
       out.handTargetLX = wallHandX;
       out.handTargetLY = wallHandY;
@@ -1108,13 +1120,22 @@ function finalizeOutput(
     out.contactLockL = 1;
     out.contactLockR = 1;
   } else if (state.mode === 'vine_swing') {
-    // Raise hands to overhead grip height (+1.78m) and forward (+0.28m) along facing
-    // so gloved hands visibly grip the vine in upper 1P FOV.
-    const handY = Math.min(state.y + 1.78, state.vineAnchorY - 0.08);
-    const fwdX = -Math.sin(state.yawRad);
-    const fwdZ = -Math.cos(state.yawRad);
-    const baseX = state.x + fwdX * 0.28;
-    const baseZ = state.z + fwdZ * 0.28;
+    out.activeVinePieceId = state.activePieceId;
+    out.activeVineTheta = state.vineTheta;
+    out.activeVineDirX = state.vineDirX;
+    out.activeVineDirZ = state.vineDirZ;
+    // Shift hands forward (+0.46..0.52m) and higher (+1.90m, capped below anchor) with ±0.05m
+    // lateral spread so gloved hands and forearms stay cleanly outside the 1P camera near plane.
+    const handY = Math.min(state.y + 1.90, state.vineAnchorY - 0.08);
+    const sinY = Math.sin(state.yawRad);
+    const cosY = Math.cos(state.yawRad);
+    const fwdX = -sinY;
+    const fwdZ = -cosY;
+    const rightX = cosY;
+    const rightZ = -sinY;
+    const baseFwd = 0.48;
+    const baseX = state.x + fwdX * baseFwd;
+    const baseZ = state.z + fwdZ * baseFwd;
     const dx = state.vineAnchorX - baseX;
     const dy = state.vineAnchorY - handY;
     const dz = state.vineAnchorZ - baseZ;
@@ -1123,12 +1144,14 @@ function finalizeOutput(
     const ux = invD > 0 ? dx * invD : 0;
     const uy = invD > 0 ? dy * invD : 1;
     const uz = invD > 0 ? dz * invD : 0;
-    out.handTargetLX = baseX;
+    const stepFwd = clampVal((ux * fwdX + uz * fwdZ) * 0.09, -0.02, 0.04);
+    const rFwd = baseFwd + stepFwd;
+    out.handTargetLX = baseX - rightX * 0.05;
     out.handTargetLY = handY;
-    out.handTargetLZ = baseZ;
-    out.handTargetRX = baseX + ux * 0.09;
-    out.handTargetRY = handY + uy * 0.09;
-    out.handTargetRZ = baseZ + uz * 0.09;
+    out.handTargetLZ = baseZ - rightZ * 0.05;
+    out.handTargetRX = state.x + fwdX * rFwd + rightX * 0.05;
+    out.handTargetRY = Math.min(handY + uy * 0.09, state.vineAnchorY - 0.01);
+    out.handTargetRZ = state.z + fwdZ * rFwd + rightZ * 0.05;
     out.contactLockL = 1;
     out.contactLockR = 1;
   } else {

@@ -590,7 +590,7 @@ ${SWELLS.slice(0, 3)
 
     vec3 localWorld = posWorld + sideDir * lp.x + vec3(0.0, lp.y, 0.0) + tangentDir * lp.z;
     float swellLift = evalMarineSwellY(localWorld.xz, uOceanGravity, uEcoTime, aSwellScale);
-    localWorld.y += swellLift + (aSwellScale > 0.005 ? 0.42 : 0.14);
+    localWorld.y += swellLift + (aSwellScale > 0.005 ? 0.56 : 0.18);
     vec4 wp = modelMatrix * vec4(localWorld, 1.0);
     vBodyUv = uv;
     vSpecies = species;
@@ -600,6 +600,7 @@ ${SWELLS.slice(0, 3)
 `;
 
 export const ECO_MARINE_FRAG = /* glsl */ `
+  uniform float uEcoTime;
   uniform vec3 uMarineTint;
   uniform float uMarineOpacity;
   uniform vec3 uSunDir;
@@ -640,16 +641,20 @@ export const ECO_MARINE_FRAG = /* glsl */ `
     float distToCam = length(toCam);
     float ndv = clamp(abs(toCam.y) / max(distToCam, 0.001), 0.0, 1.0);
     // Keep grazing low-flight silhouettes clearly readable over sunlit turquoise lagoon swells
-    float lookDownMod = mix(0.72, 1.0, smoothstep(0.08, 0.62, ndv));
+    float lookDownMod = mix(0.84, 1.0, smoothstep(0.06, 0.52, ndv));
     float alpha = mask * uMarineOpacity * lookDownMod;
     if (alpha < 0.02) discard;
 
     float sunPen = clamp(uSunDir.y * 0.5 + 0.22, 0.18, 0.75);
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
-    // Darker deep-indigo dorsal core edged subtly by refracted turquoise lagoon tint
-    vec3 lagoonRim = vec3(0.03, 0.26, 0.36);
-    vec3 dorsalCol = mix(lagoonRim, uMarineTint * 0.48, 0.58 + 0.42 * core);
-    vec3 lit = dorsalCol * mix(vec3(0.55, 0.68, 0.82), uSunColor * 0.62 + skyFill * 0.22, sunPen * 0.45);
+    // Deep-indigo dorsal core for crisp lagoon figure-ground contrast, edged by refracted turquoise caustic-rim shimmer
+    float edgeRim = clamp((1.0 - core) * smoothstep(0.15, 0.72, mask), 0.0, 1.0);
+    float causticWave = 0.55 + 0.45 * sin(vWorldPos.x * 0.85 + uEcoTime * 1.45) * cos(vWorldPos.z * 0.78 - uEcoTime * 1.15);
+    vec3 lagoonRim = mix(vec3(0.04, 0.34, 0.46), vec3(0.24, 0.86, 0.90), causticWave * 0.62);
+    vec3 dorsalCore = uMarineTint * 0.34;
+    vec3 dorsalCol = mix(lagoonRim, dorsalCore, smoothstep(0.18, 0.88, core));
+    vec3 lit = dorsalCol * mix(vec3(0.55, 0.70, 0.86), uSunColor * 0.64 + skyFill * 0.24, sunPen * 0.48);
+    lit += vec3(0.18, 0.72, 0.78) * edgeRim * causticWave * sunPen * 0.28;
     float farFade = 1.0 - smoothstep(420.0, 1100.0, distToCam);
     vec3 fogged = evalAerialVolumetricFog(
       min(lit, vec3(0.82)),
@@ -1087,7 +1092,7 @@ function buildMarineMesh(
     const wY = wRaw > -900 ? wRaw : climate.waterLevel > -900 ? climate.waterLevel : -999;
     if (wY <= -900) return false;
     const depth = wY - gY;
-    if (depth < 2.6) return false;
+    if (depth < 4.2) return false;
     const river = finiteOr(terrain.riverMaskAt(x, z), 0);
     const swell = finiteOr(swellScale(terrain, x, z, depth, river), 0);
 
@@ -1132,7 +1137,7 @@ function buildMarineMesh(
     return { mesh: null, count: 0 };
   }
 
-  const geo = new THREE.PlaneGeometry(1, 1);
+  const geo = new THREE.PlaneGeometry(1, 1, 2, 4);
   geo.rotateX(-Math.PI / 2);
 
   const swimArr = new Float32Array(anchors.length * 4);

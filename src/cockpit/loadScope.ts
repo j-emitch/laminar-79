@@ -453,21 +453,21 @@ export class LoadScope {
         label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
       }
 
-      // Upper-margin telemetry strip (y=37, size 12, span ~28..37 — clear of tab bar y=0..21 and HULL/SEAT cap top ~44)
+      // Upper-margin telemetry strip (y=37, size 13, span ~27..37 — clear of tab bar y=0..21 and HULL/SEAT cap top ~44)
       const showOrbitalScope = flight?.expedition !== false;
       if (flight) {
         const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
         const chain = flight.flowChain ?? 0;
         if (heat > 0.12) {
-          label(`HEAT ${Math.round(heat * 100)}%`, 16, 37, 12, heat > 0.55 ? red : gold, 94);
+          label(`HEAT ${Math.round(heat * 100)}%`, 16, 37, 13, heat > 0.55 ? red : gold, 94);
           ctx.fillStyle = 'rgba(255, 88, 144, 0.22)';
           ctx.fillRect(114, 29, 86, 5);
           ctx.fillStyle = heat > 0.65 ? '#ff5890' : heat > 0.35 ? amber : gold;
           ctx.fillRect(114, 29, 86 * heat, 5);
         } else if (chain >= 1) {
-          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 37, 12, cyan, 128);
+          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 37, 13, cyan, 128);
         } else if (showOrbitalScope && flight.karmanAltitudeM != null && data.air) {
-          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 37, 12, '#9eefff', 148);
+          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 37, 13, '#9eefff', 148);
         }
       }
 
@@ -480,7 +480,7 @@ export class LoadScope {
           `KRM ${karmanPct}% · ${layerTag}`,
           496,
           37,
-          12,
+          13,
           karmanPct >= 95 ? gold : '#9eefff',
           176
         );

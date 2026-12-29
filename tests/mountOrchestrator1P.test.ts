@@ -237,7 +237,7 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
           expect(orch.rollRad, label).toBe(0);
           expect(orch.state.fromMode, label).toBe(fromMode);
           expect(orch.state.toMode, label).toBe(toMode);
-          expect(orch.state.durationSec, label).toBeLessThanOrEqual(1.0);
+          expect(orch.state.durationSec, label).toBeLessThanOrEqual(0.86 + 1e-6);
 
           let elapsed = 0;
           let prevProgress = orch.state.progress;
@@ -638,5 +638,63 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
     } finally {
       scene.dispose();
     }
+  });
+
+  it('guarantees all 24/24 stationary 1P and 3P mode pairs have durationSec <= 0.86s and scales 3P windsurf <-> on_foot cleanly', () => {
+    const dt = 1 / 60;
+    const craftPos = { x: 0, y: 0, z: 0 };
+    const targetPos = realisticTargetPos('sol_drifter', craftPos, 0, false);
+    const orch = createMountOrchestrator('aircraft');
+    let pairCount = 0;
+
+    for (const firstPerson of [false, true] as const) {
+      for (const [fromMode, toMode] of ALL_12_ORDERED_PAIRS) {
+        orch.setActiveMode(fromMode);
+        const started = orch.startTransition(toMode, {
+          craftTier: 'sol_drifter',
+          craftPos,
+          craftYaw: 0,
+          targetPos,
+          targetYaw: 0,
+          onWater: false,
+          firstPerson,
+        });
+        const label = `${firstPerson ? '1P' : '3P'} ${fromMode}->${toMode}`;
+        expect(started, label).toBe(true);
+        expect(orch.state.durationSec, label).toBeLessThanOrEqual(0.86 + 1e-6);
+
+        let midRigAlpha: number | null = null;
+        let completed: VehicleMode | null = null;
+        for (let tick = 1; tick <= 55; tick++) {
+          const res = orch.step(dt, tick * dt);
+          if (tick === 26 && !firstPerson && (fromMode === 'on_foot' && toMode === 'windsurf')) {
+            midRigAlpha = orch.windsurfRigRaiseAlpha;
+          }
+          if (tick === 26 && !firstPerson && (fromMode === 'windsurf' && toMode === 'on_foot')) {
+            midRigAlpha = orch.windsurfRigRaiseAlpha;
+          }
+          if (res !== null) {
+            completed = res;
+            break;
+          }
+        }
+        expect(completed, label).toBe(toMode);
+        if (!firstPerson && fromMode === 'on_foot' && toMode === 'windsurf') {
+          expect(orch.state.durationSec).toBeCloseTo(0.86, 6);
+          expect(midRigAlpha).toBeGreaterThan(0.2);
+          expect(midRigAlpha).toBeLessThan(0.95);
+          expect(orch.windsurfRigRaiseAlpha).toBe(1);
+        } else if (!firstPerson && fromMode === 'windsurf' && toMode === 'on_foot') {
+          expect(orch.state.durationSec).toBeCloseTo(0.86, 6);
+          expect(midRigAlpha).toBeGreaterThan(0.05);
+          expect(midRigAlpha).toBeLessThan(0.8);
+          expect(orch.windsurfRigRaiseAlpha).toBe(0);
+        }
+        pairCount++;
+      }
+    }
+
+    expect(pairCount).toBe(24);
+    orch.dispose();
   });
 });

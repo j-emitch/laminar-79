@@ -69,6 +69,13 @@ export interface OnFootHudData {
   scannerBearingCone?: ScannerBearingCone;
   scannerSignalStrength?: number;
   scannerPulseRateHz?: number;
+  /** Active handheld scanner sweep pulse alpha (0..1) driving cyan bar sweep without leaking distance/coords. */
+  scannerPulseAlpha?: number;
+  /** Subtle 1P rangefinder reticle state (shown strictly in on_foot 1P with rangefinder equipped). */
+  rangefinderActive?: boolean;
+  rangefinderLocked?: boolean;
+  rangefinderDistM?: number;
+  rangefinderLabel?: string;
   pureFlowDisabled?: boolean;
   headingDeg?: number;
   elevationM?: number;
@@ -235,7 +242,7 @@ export interface SpeederHudData {
   trickTimer?: number;
   timingGrade?: string;
   pureFlowDisabled?: boolean;
-  cameraMode?: 'chase' | 'low_action' | 'orbit';
+  cameraMode?: CameraMode;
   transitionActive?: boolean;
   transitionLabel?: string;
   transitionProgress?: number;
@@ -274,7 +281,8 @@ const SURFACE_BADGE_COLORS: Record<SurfaceMaterialKind, string> = {
   dock: '#38f8b0',
 };
 
-const SPEEDER_CAM_TAG: Record<'chase' | 'low_action' | 'orbit', string> = {
+const SPEEDER_CAM_TAG: Record<CameraMode, string> = {
+  first_person: '1P',
   chase: 'CHASE',
   low_action: 'LOW',
   orbit: 'ORBIT',
@@ -811,6 +819,11 @@ export class FlightHud {
   private readonly speederScanArcRightEl: SVGPathElement;
   private readonly speederScanArcBehindEl: SVGPathElement;
   private readonly speederScanArcLeftEl: SVGPathElement;
+  private readonly aircraftScannerEl: HTMLElement;
+  private readonly aircraftScannerLabelEl: HTMLElement;
+  private readonly aircraftScannerPulseFillEl: HTMLElement;
+  private readonly rangefinderReticleEl: HTMLElement;
+  private readonly rangefinderLabelEl: HTMLElement;
   private onFootHudVisible = false;
   private lastOnFootVis = false;
   private lastOnFootVerbVis = false;
@@ -838,6 +851,8 @@ export class FlightHud {
   private lastOnFootScanCone: ScannerBearingCone = 'NONE';
   private lastOnFootScanStrong = false;
   private lastOnFootScanPct = -1;
+  private lastOnFootScanColor = '';
+  private lastOnFootScanShadow = '';
   private lastOnFootScanPulsing = false;
   private lastOnFootScanDur = '';
   private lastSpeederScanCone: ScannerBearingCone = 'NONE';
@@ -845,6 +860,15 @@ export class FlightHud {
   private lastSpeederScanPct = -1;
   private lastSpeederScanPulsing = false;
   private lastSpeederScanDur = '';
+  private lastAircraftScanVis = false;
+  private lastAircraftScanCone: ScannerBearingCone = 'NONE';
+  private lastAircraftScanStrong = false;
+  private lastAircraftScanPct = -1;
+  private lastAircraftScanPulsing = false;
+  private lastAircraftScanDur = '';
+  private lastRangefinderVis = false;
+  private lastRangefinderLocked = false;
+  private lastRangefinderText = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -1101,6 +1125,20 @@ export class FlightHud {
       <!-- Optional secret wrong-mode resonance cue (never leaks secret name, ID, or coords) -->
       <div class="hud-wrong-mode-hint hud-hideable" id="hud-wrong-mode-hint" hidden aria-live="polite"></div>
 
+      <!-- Compact active-only passive Harmonic Resonance Scanner indicator in aircraft mode (bearing cone + pulse bar ONLY) -->
+      <div class="hud-aircraft-scanner hud-hideable" id="hud-aircraft-scanner" hidden aria-label="Harmonic Resonance Scanner">
+        <span class="onfoot-scan-title">SCAN</span>
+        <span id="hud-aircraft-scanner-label">NONE</span>
+        <div class="onfoot-scan-pulse-track" aria-hidden="true">
+          <div class="onfoot-scan-pulse-fill" id="hud-aircraft-scanner-pulse-fill" style="width:0%;"></div>
+        </div>
+      </div>
+
+      <!-- Subtle 1P rangefinder optical reticle (shown strictly in on_foot 1P with rangefinder equipped) -->
+      <div class="hud-rangefinder-reticle hud-hideable" id="hud-rangefinder-reticle" hidden aria-hidden="true">
+        <span id="hud-rangefinder-label" style="margin-top:52px;"></span>
+      </div>
+
       <!-- Retro-1979 Amphibious Speeder Telemetry Strip (Pure-Flow-compliant, auto-hidden in aircraft mode) -->
       <div class="hud-speeder-strip hud-hideable" id="hud-speeder-strip" hidden style="position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;font-family:'JetBrains Mono','IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#d6f8f4;text-shadow:0 1px 2px rgba(0,0,0,0.92),0 0 8px rgba(56,248,176,0.28);z-index:26;max-width:min(94vw,790px);">
         <div id="hud-speeder-trick-banner" style="display:none;align-items:center;gap:8px;padding:3px 11px;border:1px solid rgba(255,209,102,0.72);border-radius:3px;background:rgba(16,14,8,0.52);letter-spacing:0.14em;font-size:11px;font-weight:800;color:#ffd166;text-shadow:0 0 10px rgba(255,209,102,0.68),0 1px 2px rgba(0,0,0,0.95);">
@@ -1212,7 +1250,7 @@ export class FlightHud {
               <div class="onfoot-bar-track"><div class="onfoot-bar-fill" id="hud-onfoot-thermal-fill" style="width:0%;"></div></div>
             </div>
           </div>
-          <div class="onfoot-scanner-group" aria-label="Harmonic Resonance Scanner">
+          <div class="onfoot-scanner-group" id="hud-onfoot-scanner" aria-label="Harmonic Resonance Scanner">
             <svg class="onfoot-scanner-svg" viewBox="-17 -17 34 34" aria-hidden="true">
               <path id="hud-scan-ahead" class="onfoot-scan-arc" d="${scanAheadPath}" />
               <path id="hud-scan-right" class="onfoot-scan-arc" d="${scanRightPath}" />
@@ -1272,6 +1310,11 @@ export class FlightHud {
     this.speederScanArcRightEl = root.querySelector('#hud-speeder-scan-right') as SVGPathElement;
     this.speederScanArcBehindEl = root.querySelector('#hud-speeder-scan-behind') as SVGPathElement;
     this.speederScanArcLeftEl = root.querySelector('#hud-speeder-scan-left') as SVGPathElement;
+    this.aircraftScannerEl = root.querySelector('#hud-aircraft-scanner')!;
+    this.aircraftScannerLabelEl = root.querySelector('#hud-aircraft-scanner-label')!;
+    this.aircraftScannerPulseFillEl = root.querySelector('#hud-aircraft-scanner-pulse-fill')!;
+    this.rangefinderReticleEl = root.querySelector('#hud-rangefinder-reticle')!;
+    this.rangefinderLabelEl = root.querySelector('#hud-rangefinder-label')!;
 
     this.vignetteEl = root.querySelector('#hud-vignette')!;
     this.targetMarkersEl = root.querySelector('#hud-targets')!;
@@ -1628,6 +1671,10 @@ export class FlightHud {
     if (next) {
       this.hideMarkerPoolFrom(0);
       this.hideSpaceCuesDom();
+      if (this.lastAircraftScanVis) {
+        this.lastAircraftScanVis = false;
+        this.aircraftScannerEl.hidden = true;
+      }
       // Clear stale cockpit VHF captions/bearings on dismount without wiping a fresh exterior bark.
       if (this.radioCaptionFromCockpit || this.bearingSource) {
         this.clearRadio();
@@ -1643,6 +1690,74 @@ export class FlightHud {
     if (next !== this.lastPureFlow) {
       this.lastPureFlow = next;
       this.root.classList.toggle('pure-flow-hud-off', next);
+      if (next && this.lastAircraftScanVis) {
+        this.lastAircraftScanVis = false;
+        this.aircraftScannerEl.hidden = true;
+      }
+    }
+  }
+
+  /**
+   * Update the compact, Pure-Flow-respecting aircraft passive Harmonic Resonance Scanner pill.
+   * Hidden when `bearingCone === 'NONE'`, scanner inactive, outside aircraft mode, or Pure Flow (`V`) is on.
+   * Strictly exposes bearing cone + pulse bar ONLY — zero distance, coordinates, secret ID, or name.
+   */
+  public updateAircraftScanner(
+    scanner: Readonly<HarmonicScannerOutput> | null | undefined,
+    activeInAircraft = true,
+    pureFlow?: boolean
+  ): void {
+    if (pureFlow !== undefined) {
+      this.setPureFlow(pureFlow);
+    }
+    const scanActive = Boolean(scanner?.active);
+    const rawCone = scanner?.bearingCone ?? 'NONE';
+    const cone: ScannerBearingCone =
+      scanActive && VALID_SCANNER_CONES.has(rawCone) ? (rawCone as ScannerBearingCone) : 'NONE';
+    const show =
+      Boolean(activeInAircraft) &&
+      !this.speederModeActive &&
+      !this.lastPureFlow &&
+      scanActive &&
+      cone !== 'NONE';
+    if (show !== this.lastAircraftScanVis) {
+      this.lastAircraftScanVis = show;
+      this.aircraftScannerEl.hidden = !show;
+    }
+    if (!show || !scanner) return;
+
+    const rawStrength = scanner.signalStrength;
+    const strength = Number.isFinite(rawStrength) ? clamp(rawStrength, 0, 1) : 0;
+    const strong = strength >= 0.72;
+    const scanPct = Math.round(strength * 100);
+    const pulsing = scanPct > 4;
+    const rawPulseHz = scanner.pulseRateHz;
+    const safePulseHz =
+      Number.isFinite(rawPulseHz) && rawPulseHz > 0 ? clamp(rawPulseHz, 0.4, 3.6) : 1.1;
+    const durStr = `${clamp(1 / safePulseHz, 0.28, 1.5).toFixed(2)}s`;
+
+    if (cone !== this.lastAircraftScanCone || strong !== this.lastAircraftScanStrong) {
+      this.lastAircraftScanCone = cone;
+      this.lastAircraftScanStrong = strong;
+      this.aircraftScannerLabelEl.textContent = cone;
+      this.aircraftScannerEl.className = strong
+        ? 'hud-aircraft-scanner hud-hideable strong'
+        : 'hud-aircraft-scanner hud-hideable';
+    }
+    if (scanPct !== this.lastAircraftScanPct) {
+      this.lastAircraftScanPct = scanPct;
+      this.aircraftScannerPulseFillEl.style.width = `${scanPct}%`;
+      this.aircraftScannerPulseFillEl.style.background = strong ? '#ffd166' : '#42ffd2';
+    }
+    if (pulsing !== this.lastAircraftScanPulsing) {
+      this.lastAircraftScanPulsing = pulsing;
+      this.aircraftScannerPulseFillEl.className = pulsing
+        ? 'onfoot-scan-pulse-fill pulsing'
+        : 'onfoot-scan-pulse-fill';
+    }
+    if (pulsing && durStr !== this.lastAircraftScanDur) {
+      this.lastAircraftScanDur = durStr;
+      this.aircraftScannerPulseFillEl.style.animationDuration = durStr;
     }
   }
 
@@ -1977,6 +2092,10 @@ export class FlightHud {
         this.lastOnFootToolPromptVis = false;
         this.onFootToolPromptEl.hidden = true;
       }
+      if (this.lastRangefinderVis) {
+        this.lastRangefinderVis = false;
+        this.rangefinderReticleEl.hidden = true;
+      }
     }
   }
 
@@ -2280,11 +2399,25 @@ export class FlightHud {
         ? clamp(rawStrength, 0, 1)
         : 0;
     const strong = cone !== 'NONE' && strength >= 0.72;
-    const scanPct = Math.round(strength * 100);
-    const pulsing = scanActive && cone !== 'NONE' && scanPct > 4;
+    const passivePct = Math.round(strength * 100);
+    const rawPulseAlpha =
+      typeof data.scannerPulseAlpha === 'number' && Number.isFinite(data.scannerPulseAlpha)
+        ? clamp(data.scannerPulseAlpha, 0, 1)
+        : 0;
+    const activeSweep = rawPulseAlpha > 0.01;
+    const sweepPct = activeSweep ? Math.max(24, Math.round(rawPulseAlpha * 100)) : 0;
+    const scanPct = Math.max(passivePct, sweepPct);
+    const pulsing = (scanActive && cone !== 'NONE' && passivePct > 4) || activeSweep;
     const rawPulseHz = scanObj ? scanObj.pulseRateHz : (data.scannerPulseRateHz ?? 0);
     const safePulseHz = Number.isFinite(rawPulseHz) && rawPulseHz > 0 ? clamp(rawPulseHz, 0.4, 3.6) : 1.1;
-    const durStr = `${clamp(1 / safePulseHz, 0.28, 1.5).toFixed(2)}s`;
+    const durStr = activeSweep
+      ? '0.45s'
+      : `${clamp(1 / safePulseHz, 0.28, 1.5).toFixed(2)}s`;
+    const fillColor = strong ? '#ffd166' : activeSweep ? '#52f7ff' : '#42ffd2';
+    const fillShadow =
+      activeSweep && !strong
+        ? `0 0 ${Math.round(4 + rawPulseAlpha * 8)}px rgba(82,247,255,${(0.35 + rawPulseAlpha * 0.55).toFixed(2)})`
+        : '';
 
     if (cone !== this.lastOnFootScanCone || strong !== this.lastOnFootScanStrong) {
       this.lastOnFootScanCone = cone;
@@ -2305,7 +2438,14 @@ export class FlightHud {
     if (scanPct !== this.lastOnFootScanPct) {
       this.lastOnFootScanPct = scanPct;
       this.onFootScannerPulseFillEl.style.width = `${scanPct}%`;
-      this.onFootScannerPulseFillEl.style.background = strong ? '#ffd166' : '#42ffd2';
+    }
+    if (fillColor !== this.lastOnFootScanColor) {
+      this.lastOnFootScanColor = fillColor;
+      this.onFootScannerPulseFillEl.style.background = fillColor;
+    }
+    if (fillShadow !== this.lastOnFootScanShadow) {
+      this.lastOnFootScanShadow = fillShadow;
+      this.onFootScannerPulseFillEl.style.boxShadow = fillShadow;
     }
     if (pulsing !== this.lastOnFootScanPulsing) {
       this.lastOnFootScanPulsing = pulsing;
@@ -2316,6 +2456,35 @@ export class FlightHud {
     if (pulsing && durStr !== this.lastOnFootScanDur) {
       this.lastOnFootScanDur = durStr;
       this.onFootScannerPulseFillEl.style.animationDuration = durStr;
+    }
+
+    // 7. Subtle 1P rangefinder optical reticle (with .locked class when locked)
+    const showRf = isFp && Boolean(data.rangefinderActive ?? activeTool === 'rangefinder');
+    const rfLocked = showRf && Boolean(data.rangefinderLocked);
+    if (showRf !== this.lastRangefinderVis) {
+      this.lastRangefinderVis = showRf;
+      this.rangefinderReticleEl.hidden = !showRf;
+    }
+    if (showRf) {
+      if (rfLocked !== this.lastRangefinderLocked) {
+        this.lastRangefinderLocked = rfLocked;
+        this.rangefinderReticleEl.className = rfLocked
+          ? 'hud-rangefinder-reticle hud-hideable locked'
+          : 'hud-rangefinder-reticle hud-hideable';
+      }
+      const rfDist = data.rangefinderDistM;
+      const rfLabelClean = (data.rangefinderLabel ?? '').trim().toUpperCase();
+      const rfText = rfLocked
+        ? rfDist !== undefined && Number.isFinite(rfDist)
+          ? rfLabelClean
+            ? `${Math.round(rfDist)}M \u00b7 ${rfLabelClean}`
+            : `${Math.round(rfDist)}M`
+          : rfLabelClean || 'LOCK'
+        : '';
+      if (rfText !== this.lastRangefinderText) {
+        this.lastRangefinderText = rfText;
+        this.rangefinderLabelEl.textContent = rfText;
+      }
     }
   }
 

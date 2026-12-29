@@ -140,12 +140,8 @@ describe('environmentBuilders 12-pillar integration', () => {
       skyDome.dispose?.();
 
       const tHandle = buildHyperRealTerrain(terrain, enc!.climateConfig, disposables);
-      expect(tHandle.mesh.layers.test(refLayerCheck), `terrain REFLECTION_LAYER on ${world}`).toBe(true);
-      tHandle.mesh.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          expect(child.layers.test(refLayerCheck), `terrain child ${child.name} REFLECTION_LAYER on ${world}`).toBe(true);
-        }
-      });
+      expect(tHandle.reflectionMesh.layers.test(refLayerCheck), `terrain reflectionMesh REFLECTION_LAYER on ${world}`).toBe(true);
+      expect(tHandle.mesh.layers.test(refLayerCheck), `terrain main mesh REFLECTION_LAYER off on ${world}`).toBe(false);
       auditObject(tHandle.mesh, `terrain:${world}`);
 
       const tMat = tHandle.mesh.material as THREE.ShaderMaterial;

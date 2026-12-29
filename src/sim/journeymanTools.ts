@@ -1,3 +1,4 @@
+import { TIER1_LANDMARKS, TIER2_POIS } from './discoveryAtlas';
 import { clamp, type Vec3 } from './math';
 import type { JourneymanToolKind } from './vehicleMode';
 import {
@@ -300,36 +301,100 @@ function setAimForward(
   outTarget.z = eyePos.z + az * distM;
 }
 
-function marchTerrainRange(
+interface RangeMarchResult {
+  dist: number;
+  hitWater: boolean;
+}
+
+const _rangeMarchScratch: RangeMarchResult = {
+  dist: RANGEFINDER_MAX_RANGE_M,
+  hitWater: false,
+};
+
+function getWaterHeightFromRegistry(registry: WorldInteractableRegistry | undefined): number {
+  if (!registry) return -999;
+  for (let i = 0; i < registry.items.length; i++) {
+    const wh = registry.items[i].waterHeight;
+    if (Number.isFinite(wh) && wh > -900) return wh;
+  }
+  return -999;
+}
+
+function queryWaterAt(
+  x: number,
+  z: number,
+  waterHeightAt: HeightQueryFn | undefined,
+  fallbackWaterY: number
+): number {
+  if (waterHeightAt) {
+    const w = waterHeightAt(x, z);
+    return Number.isFinite(w) && w > -900 ? w : -999;
+  }
+  return fallbackWaterY;
+}
+
+function marchSurfaceRange(
+  out: RangeMarchResult,
   eyePos: Vec3,
   ax: number,
   ay: number,
   az: number,
-  terrainHeightAt: HeightQueryFn
-): number {
+  terrainHeightAt: HeightQueryFn | undefined,
+  waterHeightAt: HeightQueryFn | undefined,
+  fallbackWaterY: number
+): void {
+  out.dist = RANGEFINDER_MAX_RANGE_M;
+  out.hitWater = false;
+
+  // Only detect water surfaces when starting above water so underwater cameras never self-lock.
+  const startWaterY = queryWaterAt(eyePos.x, eyePos.z, waterHeightAt, fallbackWaterY);
+  const aboveWaterAtStart = startWaterY > -900 && eyePos.y > startWaterY;
+
   let prevD = 0;
   for (let d = 4; d <= RANGEFINDER_MAX_RANGE_M; d += RANGEFINDER_MARCH_STEP_M) {
     const px = eyePos.x + ax * d;
     const py = eyePos.y + ay * d;
     const pz = eyePos.z + az * d;
-    const groundY = terrainHeightAt(px, pz);
-    if (Number.isFinite(groundY) && py <= groundY) {
+    const gRaw = terrainHeightAt ? terrainHeightAt(px, pz) : NaN;
+    const groundY = Number.isFinite(gRaw) ? gRaw : -Infinity;
+    const wRaw = aboveWaterAtStart ? queryWaterAt(px, pz, waterHeightAt, fallbackWaterY) : -999;
+    const hitGround = py <= groundY;
+    const hitWater = wRaw > -900 && py <= wRaw && (!hitGround || wRaw > groundY);
+
+    if (hitGround || hitWater) {
       let lo = prevD;
       let hi = d;
+      let hitIsWater = hitWater;
       for (let iter = 0; iter < 5; iter++) {
         const mid = (lo + hi) * 0.5;
-        const mGroundY = terrainHeightAt(eyePos.x + ax * mid, eyePos.z + az * mid);
-        if (Number.isFinite(mGroundY) && eyePos.y + ay * mid <= mGroundY) {
+        const mx = eyePos.x + ax * mid;
+        const my = eyePos.y + ay * mid;
+        const mz = eyePos.z + az * mid;
+        const mgRaw = terrainHeightAt ? terrainHeightAt(mx, mz) : NaN;
+        const mg = Number.isFinite(mgRaw) ? mgRaw : -Infinity;
+        const mwRaw = aboveWaterAtStart ? queryWaterAt(mx, mz, waterHeightAt, fallbackWaterY) : -999;
+        const mHitG = my <= mg;
+        const mHitW = mwRaw > -900 && my <= mwRaw && (!mHitG || mwRaw > mg);
+        if (mHitG || mHitW) {
           hi = mid;
+          hitIsWater = mHitW;
         } else {
           lo = mid;
         }
       }
-      return (lo + hi) * 0.5;
+      const hitDist = (lo + hi) * 0.5;
+      const hx = eyePos.x + ax * hitDist;
+      const hz = eyePos.z + az * hitDist;
+      const hgRaw = terrainHeightAt ? terrainHeightAt(hx, hz) : NaN;
+      const hg = Number.isFinite(hgRaw) ? hgRaw : -Infinity;
+      const hwRaw = aboveWaterAtStart ? queryWaterAt(hx, hz, waterHeightAt, fallbackWaterY) : -999;
+      out.dist = hitDist;
+      out.hitWater =
+        hwRaw > -900 && hwRaw > hg && (hitIsWater || eyePos.y + ay * hitDist <= hwRaw + 0.25);
+      return;
     }
     prevD = d;
   }
-  return RANGEFINDER_MAX_RANGE_M;
 }
 
 /**
@@ -342,7 +407,8 @@ export function stepJourneymanTools(
   input: JourneymanToolInput,
   dt: number,
   registry?: WorldInteractableRegistry,
-  terrainHeightAt?: HeightQueryFn
+  terrainHeightAt?: HeightQueryFn,
+  waterHeightAt?: HeightQueryFn
 ): JourneymanToolOutput {
   const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
   clearOutput(out, state.activeTool);
@@ -500,6 +566,7 @@ export function stepJourneymanTools(
         label = 'SURFACE';
       } else if (registry) {
         const items = registry.items;
+        const maxRangeSq = RANGEFINDER_MAX_RANGE_M * RANGEFINDER_MAX_RANGE_M;
         let bestDot = RANGEFINDER_MIN_AIM_DOT;
         for (let i = 0; i < items.length; i++) {
           const item = items[i];
@@ -508,7 +575,7 @@ export function stepJourneymanTools(
           const dy = item.anchorPos.y - input.eyePos.y;
           const dz = item.anchorPos.z - input.eyePos.z;
           const dSq = dx * dx + dy * dy + dz * dz;
-          if (dSq < 1 || dSq > RANGEFINDER_MAX_RANGE_M * RANGEFINDER_MAX_RANGE_M) continue;
+          if (dSq < 1 || dSq > maxRangeSq) continue;
           const d = Math.sqrt(dSq);
           const dot = (dx * ax + dy * ay + dz * az) / d;
           if (dot >= bestDot) {
@@ -518,12 +585,59 @@ export function stepJourneymanTools(
             label = item.label;
           }
         }
+        // Public Tier-1 macro landmarks and Tier-2 POIs only (never undiscovered Tier-3 secrets).
+        const worldId = registry.worldId;
+        for (let i = 0; i < TIER1_LANDMARKS.length; i++) {
+          const lm = TIER1_LANDMARKS[i];
+          if (lm.worldId !== worldId) continue;
+          const dx = lm.pos.x - input.eyePos.x;
+          const dy = lm.pos.y - input.eyePos.y;
+          const dz = lm.pos.z - input.eyePos.z;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq < 1 || dSq > maxRangeSq) continue;
+          const d = Math.sqrt(dSq);
+          const dot = (dx * ax + dy * ay + dz * az) / d;
+          if (dot > bestDot) {
+            bestDot = dot;
+            bestDist = d;
+            locked = true;
+            label = lm.name;
+          }
+        }
+        for (let i = 0; i < TIER2_POIS.length; i++) {
+          const poi = TIER2_POIS[i];
+          if (poi.worldId !== worldId) continue;
+          const dx = poi.pos.x - input.eyePos.x;
+          const dy = poi.pos.y - input.eyePos.y;
+          const dz = poi.pos.z - input.eyePos.z;
+          const dSq = dx * dx + dy * dy + dz * dz;
+          if (dSq < 1 || dSq > maxRangeSq) continue;
+          const d = Math.sqrt(dSq);
+          const dot = (dx * ax + dy * ay + dz * az) / d;
+          if (dot > bestDot) {
+            bestDot = dot;
+            bestDist = d;
+            locked = true;
+            label = poi.name;
+          }
+        }
       }
 
-      if (!locked && terrainHeightAt) {
-        bestDist = marchTerrainRange(input.eyePos, ax, ay, az, terrainHeightAt);
+      const fallbackWaterY = waterHeightAt ? -999 : getWaterHeightFromRegistry(registry);
+      if (!locked && (terrainHeightAt || waterHeightAt || fallbackWaterY > -900)) {
+        marchSurfaceRange(
+          _rangeMarchScratch,
+          input.eyePos,
+          ax,
+          ay,
+          az,
+          terrainHeightAt,
+          waterHeightAt,
+          fallbackWaterY
+        );
+        bestDist = _rangeMarchScratch.dist;
         locked = bestDist < RANGEFINDER_MAX_RANGE_M;
-        label = locked ? 'TERRAIN' : '';
+        label = locked ? (_rangeMarchScratch.hitWater ? 'WATER' : 'TERRAIN') : '';
       }
 
       state.rangefinderDistM = bestDist;
@@ -535,7 +649,11 @@ export function stepJourneymanTools(
       out.rangefinderDistM = bestDist;
       out.rangefinderHasLock = locked;
       out.rangefinderTargetLabel = label;
-      out.activePrompt = locked ? `LOCK ${bestDist.toFixed(0)}m` : 'AIM RANGEFINDER';
+      out.activePrompt = locked
+        ? label
+          ? `LOCK ${bestDist.toFixed(0)}m · ${label.toUpperCase()}`
+          : `LOCK ${bestDist.toFixed(0)}m`
+        : 'AIM RANGEFINDER';
       break;
     }
 

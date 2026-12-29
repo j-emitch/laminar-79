@@ -56,7 +56,13 @@ import {
   createLivingEcosystems,
   type LivingEcosystemsSystem,
 } from './livingEcosystems';
-import { buildParkourMeshes, type ParkourMeshesHandle } from './surface/parkourMeshes';
+import {
+  buildParkourMeshes,
+  type ActiveVinePendulum,
+  type ParkourMeshesHandle,
+} from './surface/parkourMeshes';
+
+export type { ActiveVinePendulum };
 
 export type SpeederCameraMode = 'chase' | 'low_action' | 'orbit';
 
@@ -108,6 +114,8 @@ export interface SpeederSceneUpdateParams {
   firstPerson?: boolean;
   /** Optional flag disabling transition camera smoothing (auto-enabled when transitioning with firstPerson=true). */
   instantFirstPersonCam?: boolean;
+  /** Optional active vine pendulum state syncing the grabbed vineRopeMesh to physics theta. */
+  activeVine?: ActiveVinePendulum | null;
 }
 
 export interface SpeederSceneCameraOut {
@@ -1039,7 +1047,7 @@ export function createSpeederScene(): SpeederScene {
         currentPropsUpdate(safeTime, windScratch);
       }
       if (parkourMeshes) {
-        parkourMeshes.update(safeDt);
+        parkourMeshes.update(safeDt, params.activeVine);
       }
     }
     footprintDecals.update(safeDt);

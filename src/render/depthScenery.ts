@@ -233,12 +233,18 @@ export function buildDepthScenery(
   return {
     root,
     includeRim(mesh: THREE.Mesh, surface: boolean) {
-      if (!live) return;
       outdoors.push(mesh);
       borrowed.add(mesh.geometry);
       mesh.visible = !root.visible;
-      const view = new THREE.Mesh(mesh.geometry, surface ? live : optics.floor);
-      view.name = surface ? 'Outer waterline' : 'Outer seabed';
+      if (surface) {
+        if (!live) return;
+        const view = new THREE.Mesh(mesh.geometry, live);
+        view.name = 'Outer waterline';
+        root.add(view);
+        return;
+      }
+      const view = new THREE.Mesh(mesh.geometry, optics.floor);
+      view.name = 'Outer seabed';
       root.add(view);
     },
     update(pos: Vec3, time: number, depth: number, search = false) {

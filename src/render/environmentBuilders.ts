@@ -38,6 +38,7 @@ import {
   computeWaterClipY,
   createPlanarClipUniforms,
   enableReflectionLayer,
+  REFLECTION_LAYER,
   registerPlanarClipTarget,
 } from './planarReflection';
 export { TERRAIN_SPAN, WATER_SEGMENTS, TERRAIN_CENTER_X, TERRAIN_CENTER_Z };
@@ -227,6 +228,7 @@ export interface SkyDomeHandle {
 
 export interface TerrainVisualHandle {
   mesh: THREE.Mesh;
+  reflectionMesh: THREE.Mesh;
   uniforms: Record<string, THREE.IUniform>;
   update(
     simTime: number,
@@ -1310,6 +1312,70 @@ export function* landSteps(
   return geo;
 }
 
+/**
+ * Subsample every `stride`-th vertex of the 256×256 terrain grid into a 64×64 (8,192-tri)
+ * geometry preserving exact world coordinates, normals, aSunVis, aBiome, aSlope/aDetail,
+ * aSaltPlaya, and aRiver attributes for Layer-2 planar reflections.
+ */
+function buildDecimatedTerrainReflectionGeometry(
+  source: THREE.BufferGeometry,
+  stride = 4
+): THREE.BufferGeometry {
+  const posAttr = source.getAttribute('position') as THREE.BufferAttribute | undefined;
+  if (!posAttr) return source;
+  const cols = Math.round(Math.sqrt(posAttr.count));
+  const segs = cols - 1;
+  if (cols * cols !== posAttr.count || segs < stride || segs % stride !== 0) {
+    return source;
+  }
+  const rSegs = segs / stride;
+  const rCols = rSegs + 1;
+  const rVertCount = rCols * rCols;
+
+  const reflGeo = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(source.attributes)) {
+    if (!(attr instanceof THREE.BufferAttribute)) continue;
+    const itemSize = attr.itemSize;
+    const srcArr = attr.array as Float32Array;
+    const dstArr = new Float32Array(rVertCount * itemSize);
+    let dstIdx = 0;
+    for (let rz = 0; rz < rCols; rz++) {
+      const srcRow = rz * stride * cols;
+      for (let rx = 0; rx < rCols; rx++) {
+        const srcBase = (srcRow + rx * stride) * itemSize;
+        for (let k = 0; k < itemSize; k++) {
+          dstArr[dstIdx++] = srcArr[srcBase + k];
+        }
+      }
+    }
+    reflGeo.setAttribute(name, new THREE.BufferAttribute(dstArr, itemSize));
+  }
+
+  const rIdxCount = rSegs * rSegs * 6;
+  const indices =
+    rVertCount > 65535 ? new Uint32Array(rIdxCount) : new Uint16Array(rIdxCount);
+  let ptr = 0;
+  for (let gz = 0; gz < rSegs; gz++) {
+    const rowA = gz * rCols;
+    const rowB = (gz + 1) * rCols;
+    for (let gx = 0; gx < rSegs; gx++) {
+      const a = rowA + gx;
+      const b = a + 1;
+      const c = rowB + gx;
+      const d = c + 1;
+      indices[ptr++] = a;
+      indices[ptr++] = c;
+      indices[ptr++] = b;
+      indices[ptr++] = b;
+      indices[ptr++] = c;
+      indices[ptr++] = d;
+    }
+  }
+  reflGeo.setIndex(new THREE.BufferAttribute(indices, 1));
+  reflGeo.computeBoundingSphere();
+  return reflGeo;
+}
+
 export function buildHyperRealTerrain(
   terrain: TerrainField,
   climate: ClimateConfig,
@@ -1642,8 +1708,8 @@ export function buildHyperRealTerrain(
           vec3 alpMeadow = mix(vec3(0.11, 0.23, 0.10), vec3(0.22, 0.35, 0.14), clamp(fFine * 0.62 + fBroad * 0.38, 0.0, 1.0));
           alpMeadow = mix(alpMeadow, vec3(0.09, 0.18, 0.10), smoothstep(64.0, 126.0, y));
 
-          // Smooth far-horizon alpine anti-aliasing (1400..2600m) prevents salt-and-pepper speckling on distant northWall ridges
-          float farAlpineLodW = 1.0 - smoothstep(1400.0, 2600.0, distToCam);
+          // Smooth far-horizon alpine anti-aliasing (1800..3400m) prevents salt-and-pepper speckling on distant northWall ridges
+          float farAlpineLodW = 1.0 - smoothstep(1800.0, 3400.0, distToCam);
           // Desaturate and break up flat low valley floors on the distant horizon (no flat olive-green strip!)
           vec3 farValleySlate = mix(vec3(0.18, 0.24, 0.25), vec3(0.32, 0.36, 0.39), smoothstep(0.35, 0.85, fBroad));
           alpMeadow = mix(alpMeadow, farValleySlate, (1.0 - farAlpineLodW) * 0.78);
@@ -2010,12 +2076,12 @@ export function buildHyperRealTerrain(
           float scoriaPocket = smoothstep(0.62, 0.90, fFine * 0.6 + obsConchoidB * 0.4);
 
           // Glossy jet-black volcanic obsidian glass vs cool gunmetal charcoal basalt (ZERO flat brown walls!)
-          vec3 obsidianJet = vec3(0.014, 0.015, 0.022);
-          vec3 obsidianBlueSheen = vec3(0.058, 0.062, 0.088);
-          vec3 obsidianWarmGlint = vec3(0.115, 0.068, 0.062);
-          vec3 basaltCrevice = vec3(0.022, 0.026, 0.035);
-          vec3 basaltGunmetal = vec3(0.105, 0.112, 0.132);
-          vec3 basaltIronEdge = vec3(0.195, 0.198, 0.218);
+          vec3 obsidianJet = vec3(0.024, 0.026, 0.036);
+          vec3 obsidianBlueSheen = vec3(0.082, 0.088, 0.120);
+          vec3 obsidianWarmGlint = vec3(0.145, 0.088, 0.078);
+          vec3 basaltCrevice = vec3(0.030, 0.035, 0.046);
+          vec3 basaltGunmetal = vec3(0.145, 0.152, 0.175);
+          vec3 basaltIronEdge = vec3(0.255, 0.258, 0.280);
           vec3 tephraAsh = vec3(0.135, 0.126, 0.128);
           vec3 sulfurCrust = vec3(0.48, 0.38, 0.09);
 
@@ -2346,6 +2412,7 @@ export function buildHyperRealTerrain(
             uHumidity,
             false
           );
+          obsSkyRefl *= mix(0.24, 1.0, realTimeSunShadow) * mix(0.45, 1.0, contactAO) * mix(0.72, 1.0, cloudShadow);
           float glossWeight = clamp(1.0 - volcanicGlassRough * 1.35, 0.0, 1.0);
           float obsFresnel = 0.08 + 0.82 * pow(oneMinusNdv, 3.2);
           // Subtle iridescent crimson-violet obsidian sheen
@@ -2495,9 +2562,20 @@ export function buildHyperRealTerrain(
   mesh.receiveShadow = true;
 
   const followShore = coastalPatch(terrain, mesh, disposables);
-  enableReflectionLayer(mesh);
+  const reflGeo = buildDecimatedTerrainReflectionGeometry(geo, 4);
+  if (reflGeo !== geo) {
+    disposables.push(reflGeo);
+  }
+  const reflectionMesh = new THREE.Mesh(reflGeo, mat);
+  reflectionMesh.name = 'Terrain reflection mesh';
+  reflectionMesh.frustumCulled = false;
+  reflectionMesh.castShadow = false;
+  reflectionMesh.receiveShadow = false;
+  reflectionMesh.layers.set(REFLECTION_LAYER);
+  mesh.add(reflectionMesh);
   return {
     mesh,
+    reflectionMesh,
     uniforms,
     update(simTime, playerPos, playerAgl, groundEffect): void {
       followShore?.(playerPos);
@@ -3199,13 +3277,15 @@ export function buildHyperRealWater(
         float calmTarnMask = 1.0 - oceanOpenMask;
         float tarnReflFloor = mix(0.30, 0.42, smoothstep(0.6, 2.5, depth));
         float deepOceanFloor = mix(0.28, 0.36, smoothstep(3.5, 9.0, depth)) * smoothstep(1.8, 2.8, depth);
-        float planarReflFloor = mix(deepOceanFloor, tarnReflFloor, calmTarnMask) * (1.0 - volcanicMask);
-        fresnel = max(fresnel, max(planarReflFloor, mix(0.0, 0.16, auroraWaterMask) + volcanicMask * 0.10));
+        float planarReflFloor = mix(deepOceanFloor, tarnReflFloor, calmTarnMask) * (1.0 - volcanicMask) * (1.0 - auroraWaterMask * 0.45);
+        fresnel = max(fresnel, max(planarReflFloor, mix(0.0, 0.14, auroraWaterMask) + volcanicMask * 0.10));
+        // Cap grazing polar sky-reflection washout so Borealis arctic blue-teal retains color depth
+        fresnel = min(fresnel, mix(0.92, 0.62, auroraWaterMask));
 
-        // Feather grazing water-surface Fresnel/specular/foam/alpha when camera eye sits within 1.2m of uWaterLevel
+        // Feather grazing water-surface Fresnel/specular/foam/alpha when camera eye sits within 2.2m of uWaterLevel
         // (gated to <55m foreground so far horizon water remains solid and seamless).
         float eyeHeightNear = abs(cameraPosition.y - uWaterLevel);
-        float meniscusHeightGate = 1.0 - smoothstep(0.05, 1.2, eyeHeightNear);
+        float meniscusHeightGate = 1.0 - smoothstep(0.05, 2.2, eyeHeightNear);
         float meniscusDistGate = 1.0 - smoothstep(8.0, 55.0, distToCam);
         float meniscusGrazing = 1.0 - smoothstep(0.0, 0.28, ndotv);
         float meniscusFeather = clamp(meniscusHeightGate * meniscusDistGate * (0.45 + 0.55 * meniscusGrazing), 0.0, 1.0);
@@ -4552,14 +4632,15 @@ function addDroopingBoughSkirt(
       pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], 1.0, hMax);
     }
     if (addUnderside) {
-      const innerR = Math.max(0.45, rOuter * 0.24);
       const uY = yRim + 1.05;
+      const phiA = (i / sides) * Math.PI * 2 + seed * 0.37;
+      const phiB = ((i + 1) / sides) * Math.PI * 2 + seed * 0.37;
       const phiMid = ((i + 0.5) / sides) * Math.PI * 2 + seed * 0.37;
       pushSmoothPropTri(
         b,
-        a0[0], a0[1], a0[2], 0, -0.85, 0,
-        b0[0], b0[1], b0[2], 0, -0.85, 0,
-        cx + Math.cos(phiMid) * innerR, uY, cz + Math.sin(phiMid) * innerR, 0, -0.95, 0,
+        a0[0], a0[1], a0[2], Math.cos(phiA) * 0.25, -0.82, Math.sin(phiA) * 0.25,
+        b0[0], b0[1], b0[2], Math.cos(phiB) * 0.25, -0.82, Math.sin(phiB) * 0.25,
+        cx, uY, cz, Math.cos(phiMid) * 0.25, -0.82, Math.sin(phiMid) * 0.25,
         1.0,
         hMax
       );
@@ -4726,13 +4807,13 @@ function createJungleEmergentGeometry(): THREE.BufferGeometry {
   return finalizePropGeometry(b);
 }
 
-/** Lightweight distant emergent canopy (48 tris) for outer non-shadow-casting rings. */
+/** Lightweight distant emergent canopy (40 tris) for outer non-shadow-casting rings. */
 function createJungleEmergentFarGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 37;
   addIrregularFrustum(b, 4, 0, -4.2, 0, 2.2, 2.0, 0.8, 22.8, -0.4, 0.72, 0.68, 0.0, hMax, 71, 0.14);
-  addSmoothCanopyDome(b, -3.2, 16.0, 2.2, 10.4, 5.4, 9.2, hMax, 83, 5, 3);
-  addSmoothCanopyDome(b, 1.4, 25.8, -1.0, 13.4, 6.2, 11.4, hMax, 131, 5, 3);
+  addSmoothCanopyDome(b, -3.2, 16.0, 2.2, 10.4, 5.4, 9.2, hMax, 83, 4, 3);
+  addSmoothCanopyDome(b, 1.4, 25.8, -1.0, 13.4, 6.2, 11.4, hMax, 131, 4, 3);
   return finalizePropGeometry(b);
 }
 
@@ -4751,12 +4832,12 @@ function createJungleMidstoryGeometry(): THREE.BufferGeometry {
   return finalizePropGeometry(b);
 }
 
-/** Lightweight distant mid-story canopy (28 tris) for outer non-shadow-casting rings. */
+/** Lightweight distant mid-story canopy (24 tris) for outer non-shadow-casting rings. */
 function createJungleMidstoryFarGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 25;
   addFrustum(b, 4, 0, -3.2, 0, 1.35, 0.3, 13.0, -0.2, 0.60, 0.0, hMax);
-  addSmoothCanopyDome(b, 0.2, 14.2, -0.1, 13.2, 6.2, 11.4, hMax, 211, 5, 3);
+  addSmoothCanopyDome(b, 0.2, 14.2, -0.1, 13.2, 6.2, 11.4, hMax, 211, 4, 3);
   return finalizePropGeometry(b);
 }
 
@@ -5121,7 +5202,10 @@ function createPropInstancedMesh(
           ? evalFoliageTranslucencySSS(N, -viewDir, uSunDir, albedo, uSunColor, mix(1.4, 0.32, vHFrac), vHFrac, branchAO, totalSunVis)
           : vec3(0.0);
         vec3 hemiFill = mix(uGroundBounce * 0.44, mix(uSkyHorizon, uSkyZenith, 0.44) * 0.68, N.y * 0.5 + 0.5);
-        vec3 lit = albedo * (hemiFill * (0.44 + 0.56 * vHFrac) * mix(0.54, 1.0, branchAO) + uSunColor * (wrapNdl * 1.48 * mix(0.60, 1.0, branchAO) * totalSunVis)) + leafSSS * 0.52;
+        float isRockPart = step(0.25, vPart) * (1.0 - step(0.75, vPart));
+        vec3 rockHemiFloor = max(hemiFill, mix(uGroundBounce, uSkyHorizon, 0.35) * 0.36 + vec3(0.055, 0.058, 0.070));
+        vec3 effectiveHemi = mix(hemiFill * (0.44 + 0.56 * vHFrac), rockHemiFloor * (0.68 + 0.32 * vHFrac), isRockPart);
+        vec3 lit = albedo * (effectiveHemi * mix(0.54, 1.0, branchAO) + uSunColor * (wrapNdl * 1.48 * mix(0.60, 1.0, branchAO) * totalSunVis)) + leafSSS * 0.52;
 
         // Height-stratified volumetric aerial fog matching terrain & water (onset > 420m)
         float aerialDensity = uHazeDensity * (0.68 + 0.32 * (1.0 - uDustFactor * 0.55));
@@ -5621,9 +5705,9 @@ export function* biomeSteps(
           z,
           scale: 0.62 + nextRand() * 1.15,
           yaw,
-          tintR: 0.095 * shade,
-          tintG: 0.095 * shade,
-          tintB: 0.115 * shade,
+          tintR: 0.145 * shade,
+          tintG: 0.142 * shade,
+          tintB: 0.168 * shade,
           snowAmt: 0,
         };
         if (steep > 0.24 && nextRand() < 0.42) {

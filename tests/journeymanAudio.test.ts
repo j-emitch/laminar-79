@@ -2,12 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   FOOTSTEP_ALTERNATE_PAN,
   JourneymanAudioEngine,
+  MAX_AUDIO_FREQ_HZ,
   MIN_AUDIO_GAIN,
   SCANNER_BEAR_PAN_MAX,
   SURFACE_FOOTSTEP_RECIPES,
   WALL_RUN_PAN_MAGNITUDE,
   computeCavernFactor,
+  type InteractableCueKind,
 } from '../src/audio/journeymanAudio';
+import { DiscoSynthAudio } from '../src/audio/discoSynth';
 import { ALL_SURFACE_MATERIALS } from '../src/sim/vehicleMode';
 import { FrameGovernor } from '../src/perf/frameGovernor';
 
@@ -821,6 +824,135 @@ describe('JourneymanAudioEngine (D9)', () => {
     expect(engine.getTelemetry().rcsJetActive).toBe(false);
     expect(engine.getTelemetry().rcsJetLevel).toBe(0);
     expect(engine.getTelemetry().rcsJetGain).toBe(MIN_AUDIO_GAIN);
+  });
+
+  it('12. Drives smooth underwater low-pass muffle and bubble bed only when underwaterDepthM > 0.1', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+    const convolver = mock.nodes.find((n) => n.kind === 'convolver')!;
+    const waterMuffleFilter = mock.nodes.filter((n) => n.kind === 'biquad')[8];
+    const bubbleFilter = mock.nodes.filter((n) => n.kind === 'biquad')[9];
+    expect(waterMuffleFilter).toBeDefined();
+    expect(bubbleFilter).toBeDefined();
+    expect(waterMuffleFilter.type).toBe('lowpass');
+    expect(waterMuffleFilter.frequency?.value).toBe(MAX_AUDIO_FREQ_HZ);
+    expect(bubbleFilter.type).toBe('bandpass');
+    expect(mock.canReach(bubbleFilter, convolver)).toBe(false);
+    expect(mock.getBuffersCreated()).toBe(5);
+
+    const nodesAfterInit = mock.nodes.length;
+    const buffersAfterInit = mock.getBuffersCreated();
+
+    // undefined / 0 / <= 0.1 / NaN / negative remain strictly dry with ZERO param calls on muffle/bubble nodes
+    for (const depth of [undefined, 0, -2, 0.05, 0.1, Number.NaN]) {
+      engine.update({ underwaterDepthM: depth, speedMs: 8 }, 1 / 60);
+      expect(engine.getTelemetry().underwaterActive).toBe(false);
+      expect(engine.getTelemetry().underwaterMuffleFreqHz).toBe(MAX_AUDIO_FREQ_HZ);
+      expect(engine.getTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
+    }
+    expect(waterMuffleFilter.frequency?.calls.length).toBe(0);
+    expect(bubbleFilter.frequency?.calls.length).toBe(0);
+
+    // Shallow submersion (0.5m) engages muffle + bubble bed smoothly
+    engine.update({ underwaterDepthM: 0.5, speedMs: 4 }, 1 / 60);
+    const shallowCutoff = engine.getTelemetry().underwaterMuffleFreqHz;
+    const shallowBubble = engine.getTelemetry().underwaterBubbleGain;
+    expect(engine.getTelemetry().underwaterActive).toBe(true);
+    expect(shallowCutoff).toBeLessThan(2000);
+    expect(shallowBubble).toBeGreaterThan(MIN_AUDIO_GAIN);
+    expect(waterMuffleFilter.frequency?.calls.length).toBeGreaterThan(0);
+
+    // Deeper submersion (4.5m) lowers cutoff further and boosts bubble bed
+    engine.update({ underwaterDepthM: 4.5, speedMs: 4 }, 0.25);
+    const deepCutoff = engine.getTelemetry().underwaterMuffleFreqHz;
+    expect(deepCutoff).toBeLessThan(shallowCutoff);
+    expect(deepCutoff).toBeCloseTo(280, 0);
+    expect(engine.getTelemetry().underwaterBubbleGain).toBeGreaterThan(shallowBubble * 0.7);
+
+    // Surfacing back to 0 restores dry 20kHz cutoff & silences bubble bed
+    engine.update({ underwaterDepthM: 0 }, 1 / 60);
+    expect(engine.getTelemetry().underwaterActive).toBe(false);
+    expect(engine.getTelemetry().underwaterMuffleFreqHz).toBe(MAX_AUDIO_FREQ_HZ);
+    expect(engine.getTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
+    expect(waterMuffleFilter.frequency?.value).toBe(MAX_AUDIO_FREQ_HZ);
+
+    // Subsequent dry frame issues zero extra muffle param calls
+    const muffleCallsAfterSurface = waterMuffleFilter.frequency!.calls.length;
+    engine.update({ underwaterDepthM: 0 }, 1 / 60);
+    expect(waterMuffleFilter.frequency!.calls.length).toBe(muffleCallsAfterSurface);
+
+    expect(mock.nodes.length).toBe(nodesAfterInit);
+    expect(mock.getBuffersCreated()).toBe(buffersAfterInit);
+
+    // Muting while submerged clamps bubble gain cleanly
+    engine.update({ underwaterDepthM: 2.0 }, 1 / 60);
+    expect(engine.getTelemetry().underwaterBubbleGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+    engine.setMuted(true);
+    expect(engine.getTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
+    engine.setMuted(false);
+
+    engine.dispose();
+    expect(engine.getTelemetry().underwaterActive).toBe(false);
+    expect(engine.getTelemetry().underwaterMuffleFreqHz).toBe(MAX_AUDIO_FREQ_HZ);
+    expect(engine.getTelemetry().underwaterBubbleGain).toBe(MIN_AUDIO_GAIN);
+  });
+
+  it('13. Triggers distinct interactable cues (bronze tidal_bell chord + chimes) with onended cleanup and DiscoSynth forwarding', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+    const kinds: readonly InteractableCueKind[] = [
+      'tidal_bell',
+      'alpine_windsock',
+      'solar_relay',
+      'biome_cairn',
+      'generic',
+    ];
+    const signatures = new Set<string>();
+
+    for (const kind of kinds) {
+      const startIdx = mock.nodes.length;
+      engine.triggerInteractableCue(kind);
+      const cueNodes = mock.nodes.slice(startIdx);
+      const sources = cueNodes.filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+      const oscs = cueNodes.filter((n) => n.kind === 'oscillator');
+      expect(sources.length).toBeGreaterThanOrEqual(3);
+      expect(engine.getTelemetry().lastInteractableCueKind).toBe(kind);
+
+      if (kind === 'tidal_bell') {
+        expect(oscs.length).toBe(4);
+      }
+
+      const freqs = oscs.map((o) => Math.round(o.frequency?.calls[0]?.value ?? o.frequency?.value ?? 0));
+      signatures.add(`${kind}:${freqs.join(',')}`);
+
+      for (const s of sources) {
+        expect(typeof s.onended).toBe('function');
+        s.onended?.();
+        expect(s.disconnected).toBe(true);
+      }
+      for (const node of cueNodes) {
+        expect(node.disconnected).toBe(true);
+      }
+    }
+
+    expect(signatures.size).toBe(5);
+    expect(engine.getTelemetry().interactableCueCount).toBe(5);
+
+    // Safe under null AudioContext and forwarded via DiscoSynthAudio
+    const nullEngine = new JourneymanAudioEngine(null);
+    nullEngine.triggerInteractableCue('tidal_bell');
+    expect(nullEngine.getTelemetry().interactableCueCount).toBe(1);
+    expect(nullEngine.getTelemetry().lastInteractableCueKind).toBe('tidal_bell');
+    nullEngine.dispose();
+
+    const synth = new DiscoSynthAudio();
+    expect(typeof synth.triggerInteractableCue).toBe('function');
+    synth.triggerInteractableCue('solar_relay');
+    expect(synth.getJourneymanAudioTelemetry().interactableCueCount).toBe(1);
+    expect(synth.getJourneymanAudioTelemetry().lastInteractableCueKind).toBe('solar_relay');
+    synth.dispose();
+
+    engine.dispose();
   });
 });
 

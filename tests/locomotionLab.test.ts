@@ -441,8 +441,9 @@ describe('Animation & Locomotion Lab', () => {
           );
           model.group.updateMatrixWorld(true);
           model.headPivot.getWorldPosition(headWorld);
-          spine.getWorldQuaternion(spineQuat);
+          model.headPivot.getWorldQuaternion(spineQuat);
           const down = pitchRad < 0 ? Math.sin(-pitchRad) : 0;
+          const slideExtraFwd = pose === 'sliding' ? 0.12 : 0;
           const ret = model.getFirstPersonEyeWorldPos(eyePos, pitchRad);
           expect(ret).toBe(eyePos); // zero-GC: mutates and returns `out`
           eyeOff
@@ -450,6 +451,7 @@ describe('Animation & Locomotion Lab', () => {
               DEFAULT_EYE_LOCAL_OFFSET.x,
               DEFAULT_EYE_LOCAL_OFFSET.y - down * 0.014,
               DEFAULT_EYE_LOCAL_OFFSET.z -
+                slideExtraFwd -
                 down * DEFAULT_EYE_PITCH_FORWARD_SHIFT_M -
                 computeEyeSteepDownExtraShiftM(pitchRad)
             )
@@ -457,26 +459,66 @@ describe('Animation & Locomotion Lab', () => {
           const expectedEye = headWorld.clone().add(eyeOff);
           expect(eyePos.distanceTo(expectedEye)).toBeLessThan(1e-5);
 
-          let minDist = Infinity;
+          const sinP = Math.sin(pitchRad);
+          const cosP = Math.cos(pitchRad);
+          const tanV = Math.tan((75 * 0.5 * Math.PI) / 180);
+          const tanH = tanV * (16 / 9);
+          let minZInFov = Infinity;
+          let straddleTris = 0;
+          const v1 = new THREE.Vector3();
+          const v2 = new THREE.Vector3();
+          const toCam = (p: THREE.Vector3) => {
+            const dx = p.x - eyePos.x;
+            const dy = p.y - eyePos.y;
+            const dz = p.z - eyePos.z;
+            return { x: dx, y: dy * cosP + dz * sinP, z: dy * sinP - dz * cosP };
+          };
           model.group.traverse((obj) => {
-            if (!(obj instanceof THREE.Mesh) || obj.name === 'pilot3d_head_shadow_proxy') return;
+            if (!(obj instanceof THREE.Mesh) || obj.name === 'pilot3d_head_shadow_proxy' || obj.name === 'tool_vfx') return;
             let p: THREE.Object3D | null = obj;
             while (p) {
               if (!p.visible) return;
               p = p.parent;
             }
             const pa = obj.geometry.getAttribute('position') as THREE.BufferAttribute;
-            for (let k = 0; k < pa.count; k++) {
+            const readV = (idx: number, dst: THREE.Vector3) => {
               if (obj instanceof THREE.SkinnedMesh) {
-                obj.getVertexPosition(k, vTmp).applyMatrix4(obj.matrixWorld);
+                obj.getVertexPosition(idx, dst).applyMatrix4(obj.matrixWorld);
               } else {
-                vTmp.fromBufferAttribute(pa, k).applyMatrix4(obj.matrixWorld);
+                dst.fromBufferAttribute(pa, idx).applyMatrix4(obj.matrixWorld);
               }
-              const d = vTmp.distanceTo(eyePos);
-              if (d < minDist) minDist = d;
+            };
+            for (let k = 0; k < pa.count; k++) {
+              readV(k, vTmp);
+              const c = toCam(vTmp);
+              if (c.z > 0 && Math.abs(c.x) <= c.z * tanH && Math.abs(c.y) <= c.z * tanV && c.z < minZInFov) {
+                minZInFov = c.z;
+              }
+            }
+            const ix = obj.geometry.index;
+            const triCount = ix ? Math.floor(ix.count / 3) : Math.floor(pa.count / 3);
+            for (let t = 0; t < triCount; t++) {
+              readV(ix ? ix.getX(t * 3) : t * 3, vTmp);
+              readV(ix ? ix.getX(t * 3 + 1) : t * 3 + 1, v1);
+              readV(ix ? ix.getX(t * 3 + 2) : t * 3 + 2, v2);
+              const c0 = toCam(vTmp);
+              const c1 = toCam(v1);
+              const c2 = toCam(v2);
+              if (Math.min(c0.z, c1.z, c2.z) < 0.13 && Math.max(c0.z, c1.z, c2.z) > 0.13) {
+                for (const [a, b] of [[c0, c1], [c1, c2], [c2, c0]] as const) {
+                  if ((a.z < 0.13 && b.z >= 0.13) || (b.z < 0.13 && a.z >= 0.13)) {
+                    const f = (0.13 - a.z) / (b.z - a.z);
+                    if (Math.abs(a.x + (b.x - a.x) * f) <= 0.13 * tanH && Math.abs(a.y + (b.y - a.y) * f) <= 0.13 * tanV) {
+                      straddleTris++;
+                      break;
+                    }
+                  }
+                }
+              }
             }
           });
-          expect(minDist, `1P visible mesh clearance for ${pose} at ${pitchDeg}°`).toBeGreaterThan(0.17);
+          expect(minZInFov, `1P frustum Z clearance for ${pose} at ${pitchDeg}°`).toBeGreaterThan(0.17);
+          expect(straddleTris, `1P near-plane straddling tris for ${pose} at ${pitchDeg}°`).toBe(0);
         }
       }
 

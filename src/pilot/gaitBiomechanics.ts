@@ -1,3 +1,4 @@
+import { SHARED_GAIT_DUTY, SHARED_GAIT_STRIDE_M } from '../sim/onFootLocomotion';
 import type { Pilot3DPoseKind } from '../sim/vehicleMode';
 
 /**
@@ -226,7 +227,7 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   idle: {
     cadenceHz: 0.28,
     strideLengthM: 0,
-    dutyFactor: 1.0,
+    dutyFactor: SHARED_GAIT_DUTY.idle,
     comBobM: 0.004,
     comSwayM: 0.006,
     comSurgeM: 0.002,
@@ -257,8 +258,8 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   },
   walk: {
     cadenceHz: 0.96,
-    strideLengthM: 1.46,
-    dutyFactor: 0.62,
+    strideLengthM: SHARED_GAIT_STRIDE_M.walk,
+    dutyFactor: SHARED_GAIT_DUTY.walk,
     comBobM: 0.026,
     comSwayM: 0.022,
     comSurgeM: 0.012,
@@ -289,8 +290,8 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   },
   jog: {
     cadenceHz: 1.38,
-    strideLengthM: 2.15,
-    dutyFactor: 0.39,
+    strideLengthM: SHARED_GAIT_STRIDE_M.jog,
+    dutyFactor: SHARED_GAIT_DUTY.jog,
     comBobM: 0.048,
     comSwayM: 0.018,
     comSurgeM: 0.022,
@@ -321,8 +322,8 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   },
   sprint: {
     cadenceHz: 2.3,
-    strideLengthM: 2.6,
-    dutyFactor: 0.26,
+    strideLengthM: SHARED_GAIT_STRIDE_M.sprint,
+    dutyFactor: SHARED_GAIT_DUTY.sprint,
     comBobM: 0.062,
     comSwayM: 0.014,
     comSurgeM: 0.036,
@@ -353,8 +354,8 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   },
   crouch: {
     cadenceHz: 0.74,
-    strideLengthM: 0.98,
-    dutyFactor: 0.68,
+    strideLengthM: SHARED_GAIT_STRIDE_M.crouch,
+    dutyFactor: SHARED_GAIT_DUTY.crouch,
     comBobM: 0.014,
     comSwayM: 0.026,
     comSurgeM: 0.008,
@@ -385,8 +386,8 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   },
   slide: {
     cadenceHz: 0.52,
-    strideLengthM: 0.32,
-    dutyFactor: 0.9,
+    strideLengthM: SHARED_GAIT_STRIDE_M.slide,
+    dutyFactor: SHARED_GAIT_DUTY.slide,
     comBobM: 0.008,
     comSwayM: 0.012,
     comSurgeM: 0.01,
@@ -417,8 +418,8 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   },
   wade: {
     cadenceHz: 0.64,
-    strideLengthM: 1.06,
-    dutyFactor: 0.66,
+    strideLengthM: SHARED_GAIT_STRIDE_M.wade,
+    dutyFactor: SHARED_GAIT_DUTY.wade,
     comBobM: 0.022,
     comSwayM: 0.036,
     comSurgeM: 0.016,
