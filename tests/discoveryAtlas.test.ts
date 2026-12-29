@@ -516,6 +516,59 @@ describe('discoveryAtlas', () => {
     }
   });
 
+  it('seats all 16 Tier-3 SECRET_SITES on/above RegionTerrain(extended = true) ground (2 submerged below waterLevel and above seabed)', () => {
+    expect(SECRET_SITES.length).toBe(16);
+    const submergedIds: string[] = [];
+
+    for (const s of SECRET_SITES) {
+      const biome = WORLD_BIOME[s.worldId];
+      const preset = getTerrainPreset(biome);
+      const rt = new RegionTerrain();
+      rt.extended = true;
+      rt.reset(preset);
+
+      const gY = rt.heightAt(s.pos.x, s.pos.z);
+      const wY = rt.waterHeightAt(s.pos.x, s.pos.z);
+      expect(Number.isFinite(gY), `${s.id} groundY must be finite`).toBe(true);
+
+      if (s.claimMode === 'submerged') {
+        submergedIds.push(s.id);
+        expect(wY, `${s.id} must lie in water`).toBeGreaterThan(-900);
+        expect(s.pos.y, `${s.id} must sit below waterLevel`).toBeLessThan(wY);
+        expect(s.pos.y, `${s.id} must sit at or above seabed`).toBeGreaterThanOrEqual(gY - 0.05);
+      } else {
+        expect(
+          wY <= -900 || gY > wY,
+          `${s.id} must sit over dry terrain (gY=${gY.toFixed(2)}, wY=${wY.toFixed(2)})`
+        ).toBe(true);
+        expect(
+          s.pos.y,
+          `${s.id} must sit at or above extended terrain ground (y=${s.pos.y}, gY=${gY.toFixed(2)})`
+        ).toBeGreaterThanOrEqual(gY - 0.05);
+        expect(
+          s.pos.y - gY,
+          `${s.id} must stay grounded on extended terrain (y=${s.pos.y}, gY=${gY.toFixed(2)})`
+        ).toBeLessThanOrEqual(1.5);
+      }
+
+      if (s.band === 'outer_frontier') {
+        let shelfSum = 0;
+        const samples = 24;
+        for (let i = 0; i < samples; i++) {
+          const a = (i / samples) * Math.PI * 2;
+          shelfSum += rt.heightAt(s.pos.x + Math.cos(a) * 550, s.pos.z + Math.sin(a) * 550);
+        }
+        const shelfAvg = shelfSum / samples;
+        expect(
+          Math.abs(s.pos.y - shelfAvg),
+          `${s.id} crown pad should stay harmonized with surrounding shelf (y=${s.pos.y}, shelfAvg=${shelfAvg.toFixed(1)})`
+        ).toBeLessThanOrEqual(100);
+      }
+    }
+
+    expect(submergedIds.sort()).toEqual(['gaia_pelagic_vault', 'pelagia_sunken_astrolabe']);
+  });
+
   it('formats secret display names as human titles and never raw snake_case IDs', () => {
     for (const id of SECRET_SITE_IDS) {
       const display = formatSecretDisplayName(id);

@@ -577,7 +577,7 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     for (const world of FLIGHT_WORLDS) {
       const secrets = getSecretsForWorld(world);
       for (const secret of secrets) {
-        const sim = createSimForWorld(world, false);
+        const sim = createSimForWorld(world, true);
         // Verify wrongModeHint when approaching a non-on_foot secret within radius on foot
         if (secret.claimMode === 'low_pass' || secret.claimMode === 'hoverboard') {
           sim.deployOnFoot({
@@ -656,9 +656,8 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
 
     expect(checkedWrongModeHints).toBeGreaterThanOrEqual(3);
     expect(claimedModes).toEqual(new Set(['on_foot', 'submerged', 'parkour', 'hoverboard', 'low_pass']));
-    expect(claimedIds.length + buriedIds.length).toBe(16);
-    // Known underground discoveryAtlas.ts Tier-3 coords flagged for Wave B unburying:
-    expect(buriedIds).toEqual(['calypso_tepui_sanctum', 'borealis_midnight_lighthouse']);
+    expect(buriedIds).toEqual([]);
+    expect(claimedIds).toHaveLength(16);
   });
 
   it('enforces expedition gating, per-world maxQDynamicPressurePa, Chorus boom/cloudPunch resets, heatDelta folding, and waveDragScale cd relief', () => {

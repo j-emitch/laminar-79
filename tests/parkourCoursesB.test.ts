@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   PARKOUR_COURSES_B,
-  PARKOUR_COURSE_DEFS_B,
   buildBorealisFjordCourse,
   buildFreeFlightCourse,
   buildParkourCoursesB,
@@ -91,6 +90,19 @@ describe('parkourCoursesB (worlds 5–8)', () => {
       const terrain = new TerrainField(getTerrainPreset(row.biome));
 
       expect(course.lengthM, `${course.id} lengthM`).toBeGreaterThanOrEqual(row.minLengthM);
+      const pts = [course.startPos, ...course.waypoints, course.finishPos];
+      let expectedLengthM = 0;
+      for (let i = 1; i < pts.length; i++) {
+        expectedLengthM += Math.hypot(
+          pts[i].x - pts[i - 1].x,
+          pts[i].y - pts[i - 1].y,
+          pts[i].z - pts[i - 1].z,
+        );
+      }
+      expect(course.lengthM, `${course.id} 3D lengthM includes start/finish`).toBeCloseTo(
+        expectedLengthM,
+        4,
+      );
       expect(course.pieces.length, `${course.id} pieces`).toBeGreaterThanOrEqual(row.minPieces);
       expect(course.waypoints.length, `${course.id} waypoints`).toBeGreaterThanOrEqual(6);
       expect(course.finishRadius).toBeGreaterThan(0);
@@ -314,10 +326,9 @@ describe('parkourCoursesB (worlds 5–8)', () => {
       expect(maxVy).toBeGreaterThanOrEqual(5.5);
     }
 
-    // Obsidian slide ramp friction & duck/slide archway clearance
-    const slideRamp = PARKOUR_COURSE_DEFS_B.vulcan_caldera.slideRamp!;
+    // Obsidian slide friction & duck/slide archway clearance
     expect(course.slideFriction).toBeCloseTo(SURFACE_PHYSICS_TABLE.obsidian.friction, 4);
-    expect(slideRamp.surfaceKind).toBe('obsidian');
+    expect(course.slideTargetSpeedMs).toBeGreaterThanOrEqual(11.0);
     const arch = course.pieces.find((p) => p.id === 'vc_obsidian_slide_arch')!;
     const clearance = arch.obb.cy - arch.obb.hy - course.heightAt!(arch.x, arch.z);
     expect(clearance).toBeGreaterThan(CAPSULE_SLIDE_HEIGHT + 0.25);
@@ -347,10 +358,10 @@ describe('parkourCoursesB (worlds 5–8)', () => {
     expect(course.finishPos.x).toBeCloseTo(-41, 1);
     expect(course.finishPos.z).toBeLessThan(-280);
 
-    // Low-friction ice slide ramp (friction: 0.08) + glacial arch clearance
-    const slideRamp = PARKOUR_COURSE_DEFS_B.borealis_fjord.slideRamp!;
+    // Low-friction ice slide friction (0.08) + glacial arch clearance over ice slide deck
     expect(course.slideFriction).toBeCloseTo(0.08, 4);
-    expect(slideRamp.friction).toBeCloseTo(SURFACE_PHYSICS_TABLE.ice.friction, 4);
+    expect(course.slideFriction).toBeCloseTo(SURFACE_PHYSICS_TABLE.ice.friction, 4);
+    expect(course.slideTargetSpeedMs).toBeGreaterThanOrEqual(12.0);
     const slideDeck = course.pieces.find((p) => p.id === 'bf_ice_slide_deck')!;
     const slideArch = course.pieces.find((p) => p.id === 'bf_ice_slide_arch')!;
     const clearance = slideArch.obb.cy - slideArch.obb.hy - slideDeck.deckY;

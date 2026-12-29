@@ -4,6 +4,7 @@ import { ENCOUNTERS } from '../src/campaign/encounters';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { WorldRenderer } from '../src/render/worldRenderer';
 import { AutoExposureController, AUTO_EXPOSURE_MAX, AUTO_EXPOSURE_MIN, createAutoExposureInput } from '../src/render/autoExposure';
+import { FrameGovernor } from '../src/perf/frameGovernor';
 import { PlanarReflectionController } from '../src/render/planarReflection';
 import { ReentryPlasmaVisual } from '../src/render/reentryPlasma';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -119,6 +120,8 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     update: vi.fn(),
     setSunShadow: vi.fn(),
     setShadowTapCount: vi.fn(),
+    setCausticsChromatic: vi.fn(),
+    setPlanarClipPass: vi.fn(),
     setContactOccluders: vi.fn(),
   };
   const waterHandle = {
@@ -138,6 +141,17 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     setSunShadow: vi.fn(),
     setShadowTapCount: vi.fn(),
   };
+  const scenicLandmarks = {
+    group: new THREE.Group(),
+    update: vi.fn(),
+    setSunShadow: vi.fn(),
+    setShadowTapCount: vi.fn(),
+    setPlanarClipPass: vi.fn(),
+  };
+  const outerTerrainClipSpy = vi.fn();
+  const outerTerrainMesh = new THREE.Mesh();
+  outerTerrainMesh.userData.setPlanarClipPass = outerTerrainClipSpy;
+  const selectClouds = vi.fn();
 
   const visorRoot = new THREE.Group();
   const helmetVisor = {
@@ -145,6 +159,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     update: vi.fn(),
     updateFromLocomotion: vi.fn(),
     renderPass: vi.fn(),
+    resetEnvSmoothers: vi.fn(),
     dispose: vi.fn(),
   };
   const kineticStreaksGroup = new THREE.Group();
@@ -185,8 +200,14 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     lastRtSlot: 'none',
     sunLightBaseIntensity: 1.66,
     planarReflection,
+    planarPrevWeatherVis: false,
+    planarRenderOpts: null,
+    planarOnBeforeRenderFn: null,
+    planarOnAfterRenderFn: null,
+    lastPlanarFade: 0,
     autoExposure: new AutoExposureController(1.02),
     autoExposureInput: createAutoExposureInput(),
+    smoothedShadowProbe: 1.0,
     climateAlbedoBrightness: 0.3,
     reentryPlasma,
     externalReentryPlasmaUpdated: false,
@@ -199,8 +220,13 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
       simTime: 0,
       cockpitVisible: true,
     },
+    craftWeatheringState: null,
+    craftWeatheringInputScratch: null,
+    activeParkedCraftMount: null,
     livingEcosystems: null,
     secretSitesVisual: null,
+    worldInteractionsVisual: null,
+    worldInteractWindScratch: null,
     lastDiscoveredSecretCount: -1,
     speederScene: null,
     fallbackFootprintDecals: null,
@@ -211,6 +237,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     firstPersonPilotEnabled: false,
     pilotLocomotionCtx: null,
     externalOnFootPilotUpdated: false,
+    lastFallbackWallRunSide: 1,
     defaultPilotPoseParams: {
       leanX: 0, leanZ: 0, crouch: 0, armReach: 0, sailSide: 0, windPull: 0,
       walkPhase: 0, breathRateHz: 0.25, agsmActive: false, boostLevel: 0, airborne: false,
@@ -225,8 +252,10 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
       drawCalls: 0, triangles: 0, geometries: 0, textures: 0,
       qualityTier: initialTier, msaaSamples: 4, composerBypassed: false, shadowTapCount: 9,
       planarReflectionActive: false, planarReflectionWidth: 0, planarReflectionHeight: 0,
+      planarReflectionFade: 0,
       exposure: 1.02, cockpitVisible: true, visorVisible: false, kineticStreaksVisible: false,
-      nearCascadeActive: false, livingEcosystemDrawables: 0, secretSitesDrawables: 0, microDetailVisible: true,
+      nearCascadeActive: false, livingEcosystemDrawables: 0, secretSitesDrawables: 0,
+      worldInteractionsDrawables: 0, microDetailVisible: true,
     },
     activeClimate: {
       ...ENCOUNTERS.find((e) => e.id === 'twin_mirrors')!.climateConfig,
@@ -263,6 +292,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     cockpitSunLightOrigBias: -0.0005,
     cockpitSunLightOrigNormalBias: 0.005,
     composer: { render: composerRender, setPixelRatio: noop, setSize: noop, reset: vi.fn(), passes: [], dispose: vi.fn() },
+    composerRtType: THREE.HalfFloatType,
     depths: null,
     discVisualPool: [],
     discVisuals: new Map(),
@@ -296,7 +326,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     mirrorPropVisScratch: [],
     mirrorRT,
     orbitingPlanetVisuals: [],
-    outerTerrainMeshes: [],
+    outerTerrainMeshes: [outerTerrainMesh],
     passageSky: null,
     perfSnapshot: {
       fps: 60, frameMs: 16.67, drawCalls: 120, triangles: 40000,
@@ -312,9 +342,6 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     prevTimingGrade: '',
     probeLines: new THREE.Group(),
     radioRxActive: false,
-    reentryBowGroup: new THREE.Group(),
-    reentryBowLight: { intensity: 0 },
-    reentryBowMat: { uniforms: { uTime: { value: 0 }, uHeat: { value: 0 } } },
     regions: { prepareTarget: vi.fn() },
     renderer: {
       toneMappingExposure: 1.02,
@@ -335,7 +362,8 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     ridgeWispUniforms: null,
     rivalVisuals: new Map(),
     scene,
-    scenicLandmarks: null,
+    scenicLandmarks,
+    selectClouds,
     scratchCamFwd: new THREE.Vector3(),
     scratchCamWorldPos: new THREE.Vector3(),
     scratchColorA: new THREE.Color(),
@@ -414,6 +442,9 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     terrainHandle,
     waterHandle,
     biomePropsHandle,
+    scenicLandmarks,
+    outerTerrainClipSpy,
+    selectClouds,
     helmetVisor,
     kineticStreaksGroup,
     passLog,
@@ -490,13 +521,13 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.kineticStreaksGroup.visible).toBe(false);
   });
 
-  it('retargets cockpitSunLight to ±18m texel-snapped Near Cascade exterior and restores ±0.92m Layer-1 in cockpit', () => {
+  it('retargets cockpitSunLight to ±18m without global energy leak, mutually excludes Layer-0 shadow passes, and restores ±0.92m Layer-1 in cockpit', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals } = createTestSim('twin_mirrors', vec3(12, 40, -18));
     signals.playerAgl = 40;
     const baseTotal = rig.sunLight.intensity;
 
-    // Switch to exterior -> near cascade
+    // Switch to exterior -> near cascade with zero flat energy leak outside ±18m
     rig.wr.setCockpitVisible(false);
     expect(rig.cockpitSunLight.parent).toBe(rig.scene);
     expect(rig.cockpitSunLight.shadow.camera.left).toBe(-18);
@@ -504,13 +535,27 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.cockpitSunLight.shadow.camera.top).toBe(18);
     expect(rig.cockpitSunLight.shadow.camera.bottom).toBe(-18);
     expect(rig.cockpitSunLight.layers.mask).toBe(1); // Layer 0 only
-    expect(rig.sunLight.intensity + rig.cockpitSunLight.intensity).toBeCloseTo(baseTotal, 4);
+    expect(rig.sunLight.intensity).toBeCloseTo(baseTotal, 4);
+    expect(rig.cockpitSunLight.intensity).toBe(0);
 
-    // Render frame to trigger near-cascade texel snap
+    // Frame 0: sunLight initializes alone (mutually excluded from Layer-0 near-cascade shadowScratchRT)
     rig.wr.setExternalCameraOverride(true, vec3(14.37, 2.0, -7.83), vec3(14.37, 2.0, -20), 75, 0, undefined, 0.13);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.passLog).not.toContain('shadowScratchRT');
+    expect(rig.sunLight.shadow.map).not.toBeNull();
+    expect(rig.cockpitSunLight.shadow.map).toBeNull();
+
+    // Frame 1: needsInitialNearCascade yields one slot -> shadowScratchRT runs alone and populates map
+    rig.passLog.length = 0;
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
     expect(rig.passLog).toContain('shadowScratchRT');
     expect(rig.cockpitSunLight.shadow.map).not.toBeNull();
+
+    // Frame 2: intensity is 0 in near_cascade -> skips redundant Layer-0 shadowScratchRT refresh
+    rig.passLog.length = 0;
+    rig.raw.cockpitShadowForceRefresh = true;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.passLog).not.toContain('shadowScratchRT');
 
     // Switch back to cockpit -> exact Layer-1 ±0.92m restore
     rig.wr.setCockpitVisible(true);
@@ -519,14 +564,16 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.cockpitSunLight.shadow.camera.right).toBeCloseTo(0.92, 4);
     expect(rig.cockpitSunLight.layers.mask).toBe(2); // Layer 1 only
     expect(rig.sunLight.intensity).toBeCloseTo(baseTotal, 4);
+    expect(rig.cockpitSunLight.intensity).toBeCloseTo(0.68, 4);
   });
 
-  it('staggers sunShadow, mirrorRT, and planarReflRT into separate frames and bypasses composer on PERF', () => {
+  it('staggers sunShadow, mirrorRT, and planarReflRT, clips Layer-2 targets, uses mean waterLevel, hoists opts, drops selectClouds(reflCam), and obeys tier maxAglM + 40m fade', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 80, 0));
     signals.playerAgl = 80;
     signals.overWater = true;
 
+    const renderIfDueSpy = vi.spyOn(rig.planarReflection, 'renderIfDue');
     const frameRtSets: string[][] = [];
     for (let i = 0; i < 6; i++) {
       rig.passLog.length = 0;
@@ -543,15 +590,50 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(frameRtSets.flat()).toContain('shadowScratchRT');
     expect(rig.waterHandle.setPlanarReflection).toHaveBeenCalled();
 
-    // Switch to > 260m AGL -> planar reflection disabled
+    // Verify Layer-2 clip pass toggled true -> false on terrain, scenicLandmarks, and outerTerrain
+    expect(rig.terrainHandle.setPlanarClipPass).toHaveBeenCalledWith(true, -0.5);
+    expect(rig.terrainHandle.setPlanarClipPass).toHaveBeenLastCalledWith(false, -0.5);
+    expect(rig.scenicLandmarks.setPlanarClipPass).toHaveBeenCalledWith(true, -0.5);
+    expect(rig.scenicLandmarks.setPlanarClipPass).toHaveBeenLastCalledWith(false, -0.5);
+    expect(rig.outerTerrainClipSpy).toHaveBeenCalledWith(true, -0.5);
+    expect(rig.outerTerrainClipSpy).toHaveBeenLastCalledWith(false, -0.5);
+
+    // Verify mean waterLevel (0), NEVER bobbing wave height, passed to renderIfDue
+    for (const [opts] of renderIfDueSpy.mock.calls) {
+      expect(opts.waterLevel).toBe(0);
+    }
+    // Verify hoisted opts object reused (zero per-frame heap allocs)
+    if (renderIfDueSpy.mock.calls.length >= 2) {
+      expect(renderIfDueSpy.mock.calls[0][0]).toBe(renderIfDueSpy.mock.calls[1][0]);
+    }
+    // Verify selectClouds is NEVER invoked with the planar reflection camera
+    for (const [camArg] of rig.selectClouds.mock.calls) {
+      expect(camArg).not.toBe(rig.planarReflection.reflectionCamera);
+    }
+
+    // ULTRA stays eligible above 260m AGL (maxAglM = Infinity)
+    signals.playerAgl = 320;
+    rig.passLog.length = 0;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.wr.getActiveSceneStats().planarReflectionFade).toBe(1);
+
+    // BALANCED applies 40m fade band [220..260m] and disables above 260m AGL
+    rig.frameGovernor.qualityTier = 'BALANCED';
+    signals.playerAgl = 240;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    const midFade = rig.wr.getActiveSceneStats().planarReflectionFade ?? 0;
+    expect(midFade).toBeGreaterThan(0.2);
+    expect(midFade).toBeLessThan(0.8);
+
     signals.playerAgl = 320;
     rig.passLog.length = 0;
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
     expect(rig.passLog).not.toContain('planarReflRT');
+    expect(rig.wr.getActiveSceneStats().planarReflectionFade).toBe(0);
     const lastReflCall = rig.waterHandle.setPlanarReflection.mock.calls.at(-1);
     expect(lastReflCall?.[2]).toBe(false);
 
-    // Switch to PERF -> bypass EffectComposer completely & release planar RT & set 4 shadow taps
+    // Switch to PERF -> bypass EffectComposer completely & release planar RT & forward 4 taps to all handles
     rig.frameGovernor.qualityTier = 'PERF';
     signals.playerAgl = 40;
     rig.passLog.length = 0;
@@ -563,29 +645,48 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(4);
     expect(rig.waterHandle.setShadowTapCount).toHaveBeenLastCalledWith(4);
     expect(rig.biomePropsHandle.setShadowTapCount).toHaveBeenLastCalledWith(4);
+    expect(rig.scenicLandmarks.setShadowTapCount).toHaveBeenLastCalledWith(4);
+    expect(rig.terrainHandle.setCausticsChromatic).toHaveBeenLastCalledWith(false);
     expect(rig.waterHandle.setCausticsChromatic).toHaveBeenLastCalledWith(false);
   });
 
-  it('drives clamped CPU EV100 auto-exposure without readPixels and maps quality tiers to shadow taps & caustics', () => {
+  it('drives clamped CPU EV100 auto-exposure from live solar occlusion without readPixels and maps quality tiers to shadow taps & caustics', () => {
     const rig = makeHC2RendererRig('ULTRA');
-    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 50, 0));
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 50, 0));
     signals.playerAgl = 50;
 
+    player.aero.directSunlight = 1.0;
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
-    expect(rig.raw.renderer && (rig.raw.renderer as { toneMappingExposure: number }).toneMappingExposure).toBeGreaterThanOrEqual(AUTO_EXPOSURE_MIN);
-    expect((rig.raw.renderer as { toneMappingExposure: number }).toneMappingExposure).toBeLessThanOrEqual(AUTO_EXPOSURE_MAX);
+    const brightExp = (rig.raw.renderer as { toneMappingExposure: number }).toneMappingExposure;
+    expect(brightExp).toBeGreaterThanOrEqual(AUTO_EXPOSURE_MIN);
+    expect(brightExp).toBeLessThanOrEqual(AUTO_EXPOSURE_MAX);
     expect((rig.raw.renderer as { readPixels: ReturnType<typeof vi.fn> }).readPixels).not.toHaveBeenCalled();
     expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(9);
+    expect(rig.scenicLandmarks.setShadowTapCount).toHaveBeenLastCalledWith(9);
+    expect(rig.terrainHandle.setCausticsChromatic).toHaveBeenLastCalledWith(true);
     expect(rig.waterHandle.setCausticsChromatic).toHaveBeenLastCalledWith(true);
+
+    // Move into deep canyon shade -> live shadowProbe adapts exposure upward smoothly
+    player.aero.directSunlight = 0.08;
+    for (let i = 0; i < 40; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 0.05);
+    }
+    const shadedExp = (rig.raw.renderer as { toneMappingExposure: number }).toneMappingExposure;
+    expect(shadedExp).toBeGreaterThan(brightExp);
+    expect(rig.raw.smoothedShadowProbe as number).toBeLessThan(0.25);
 
     rig.frameGovernor.qualityTier = 'HIGH';
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
     expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(5);
+    expect(rig.scenicLandmarks.setShadowTapCount).toHaveBeenLastCalledWith(5);
+    expect(rig.terrainHandle.setCausticsChromatic).toHaveBeenLastCalledWith(false);
     expect(rig.waterHandle.setCausticsChromatic).toHaveBeenLastCalledWith(false);
 
     rig.frameGovernor.qualityTier = 'BALANCED';
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
     expect(rig.terrainHandle.setShadowTapCount).toHaveBeenLastCalledWith(4);
+    expect(rig.scenicLandmarks.setShadowTapCount).toHaveBeenLastCalledWith(4);
+    expect(rig.terrainHandle.setCausticsChromatic).toHaveBeenLastCalledWith(false);
     expect(rig.waterHandle.setCausticsChromatic).toHaveBeenLastCalledWith(false);
   });
 
@@ -627,14 +728,213 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(createDefaultDossier()).toBeTruthy();
   });
 
-  it('reentryPlasma updates cleanly and hides legacy reentryBowGroup', () => {
+  it('reentryPlasma updates cleanly and legacy reentryBow* objects are removed', () => {
     const rig = makeHC2RendererRig('ULTRA');
     const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 600, 0));
     rig.wr.updateReentryPlasma({ heatFactor: 0.72, machNumber: 3.4, corridorStatus: 'STEEP', isVhfBlackout: true, dt: FIXED_DT, simTime: 2.0 });
     expect((rig.raw.reentryPlasma as ReentryPlasmaVisual).isVisible()).toBe(true);
-    expect((rig.raw.reentryBowGroup as THREE.Group).visible).toBe(false);
+    expect(rig.raw.reentryBowGroup).toBeUndefined();
+    expect(rig.raw.reentryBowMat).toBeUndefined();
+    expect(rig.raw.reentryBowLight).toBeUndefined();
     WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
-    expect((rig.raw.reentryBowGroup as THREE.Group).visible).toBe(false);
     (rig.raw.reentryPlasma as ReentryPlasmaVisual).dispose();
+  });
+
+  it('disposes light.shadow before light.dispose() in disposeCockpit() and WorldRenderer.dispose()', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const order: string[] = [];
+    const cockpitLight = rig.cockpitSunLight;
+    vi.spyOn(cockpitLight.shadow, 'dispose').mockImplementation(() => {
+      order.push('cockpit.shadow.dispose');
+    });
+    vi.spyOn(cockpitLight, 'dispose').mockImplementation(() => {
+      order.push('cockpit.light.dispose');
+    });
+    vi.spyOn(rig.sunLight.shadow, 'dispose').mockImplementation(() => {
+      order.push('sun.shadow.dispose');
+    });
+    vi.spyOn(rig.sunLight, 'dispose').mockImplementation(() => {
+      order.push('sun.light.dispose');
+    });
+
+    (WorldRenderer.prototype as unknown as {
+      disposeCockpit: (c: { root: THREE.Group }) => void;
+    }).disposeCockpit.call(rig.raw, { root: rig.cockpitRoot });
+    expect(order).toEqual(['cockpit.shadow.dispose', 'cockpit.light.dispose']);
+
+    const disposeRig = makeHC2RendererRig('ULTRA');
+    const fullOrder: string[] = [];
+    vi.spyOn(disposeRig.cockpitSunLight.shadow, 'dispose').mockImplementation(() => {
+      fullOrder.push('cockpit.shadow.dispose');
+    });
+    vi.spyOn(disposeRig.cockpitSunLight, 'dispose').mockImplementation(() => {
+      fullOrder.push('cockpit.light.dispose');
+    });
+    vi.spyOn(disposeRig.sunLight.shadow, 'dispose').mockImplementation(() => {
+      fullOrder.push('sun.shadow.dispose');
+    });
+    vi.spyOn(disposeRig.sunLight, 'dispose').mockImplementation(() => {
+      fullOrder.push('sun.light.dispose');
+    });
+    Object.assign(disposeRig.raw, {
+      regions: { dispose: vi.fn() },
+      arrivals: { dispose: vi.fn() },
+      disposeEncounterResources: vi.fn(),
+      envMapCache: { disposeAll: vi.fn() },
+      aeroVisuals: { dispose: vi.fn() },
+      skyDome: { dispose: vi.fn() },
+      skyPhenomena: { dispose: vi.fn() },
+      bloomPass: { dispose: vi.fn() },
+      renderer: { dispose: vi.fn() },
+      resonanceRingPool: [],
+      hitBurstSlots: [],
+      leadInRings: [],
+      perimeterPylons: [],
+      lockBeamMat: { dispose: vi.fn() },
+    });
+    WorldRenderer.prototype.dispose.call(disposeRig.raw);
+    expect(fullOrder).toEqual([
+      'cockpit.shadow.dispose',
+      'cockpit.light.dispose',
+      'sun.shadow.dispose',
+      'sun.light.dispose',
+    ]);
+  });
+
+  it('steps persistent CraftWeatheringState live, pushes to parked craft mounts, and exposes get/set API', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const setWeathering = vi.fn();
+    rig.wr.setParkedCraftMount({ setWeathering });
+
+    rig.wr.setCraftWeatheringState({ scorch: 1.4, frost: -0.2, sand: 0.35 });
+    expect(rig.wr.getCraftWeatheringState().scorch).toBe(1);
+    expect(rig.wr.getCraftWeatheringState().frost).toBe(0);
+    expect(rig.wr.getCraftWeatheringState().sand).toBeCloseTo(0.35, 5);
+    expect(setWeathering).toHaveBeenLastCalledWith(1, 0, 0, 0.35, 0);
+
+    // Step inside Borealis cold conditions -> frost builds live and pushes to mount
+    rig.raw.activeClimate = {
+      ...(rig.raw.activeClimate as Record<string, unknown>),
+      id: 'polar_aurora',
+      seaLevelTempC: -18,
+      baseHumidity: 0.85,
+      hasOcean: true,
+    };
+    signals.tempC = -18;
+    signals.humidity = 0.85;
+    signals.frostOnGlass = 0.8;
+    player.aero.reentryHeatFactor = 0;
+    for (let i = 0; i < 20; i++) {
+      WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, 0.2);
+    }
+    const afterFrost = rig.wr.getCraftWeatheringState();
+    expect(afterFrost.frost).toBeGreaterThan(0.25);
+    expect(setWeathering.mock.calls.at(-1)?.[1]).toBeCloseTo(afterFrost.frost, 5);
+  });
+
+  it('updates mounted worldInteractionsVisual and uses upgraded fallback on-foot pilot pose mapping', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+    const wiHandle = {
+      update: vi.fn(),
+      getDrawableCount: () => 5,
+      dispose: vi.fn(),
+    };
+    rig.raw.worldInteractionsVisual = wiHandle;
+    const mockPilot = {
+      group: new THREE.Group(),
+      setFirstPersonMode: vi.fn(),
+      setLocomotionContext: vi.fn(),
+      update: vi.fn(),
+      dispose: vi.fn(),
+    };
+    rig.raw.onFootPilot = mockPilot;
+    sim.deployOnFoot();
+    const ofs = sim.getOnFootState() as unknown as Record<string, unknown>;
+    ofs.wallRunSide = -1;
+    ofs.parkourVerb = 'wall_kick';
+
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(wiHandle.update).toHaveBeenCalledTimes(1);
+    expect(rig.wr.getActiveSceneStats().worldInteractionsDrawables).toBe(5);
+    expect(mockPilot.update).toHaveBeenLastCalledWith(
+      'wall_run_left',
+      expect.objectContaining({ tierAccentHex: 0x00f5ff }),
+      FIXED_DT,
+      signals.simTime
+    );
+
+    ofs.wallRunSide = 0;
+    ofs.parkourVerb = 'none';
+    ofs.isCrouching = true;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mockPilot.update).toHaveBeenLastCalledWith(
+      'crouching',
+      expect.objectContaining({ crouch: 0.85 }),
+      FIXED_DT,
+      signals.simTime
+    );
+  });
+
+  it('guards WebGL2 HalfFloat/MSAA composer allocation and forces renderTarget2 samples: 0', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const fakeComposer = {
+      renderTarget1: new THREE.WebGLRenderTarget(320, 180, { samples: 4 }),
+      renderTarget2: new THREE.WebGLRenderTarget(320, 180, { samples: 4 }),
+      readBuffer: null as unknown,
+      writeBuffer: null as unknown,
+    };
+    const rt2Dispose = vi.spyOn(fakeComposer.renderTarget2, 'dispose');
+    (WorldRenderer.prototype as unknown as {
+      ensureComposerRt2NonMsaa: (c: typeof fakeComposer, w: number, h: number) => void;
+    }).ensureComposerRt2NonMsaa.call(rig.raw, fakeComposer, 320, 180);
+    expect(rt2Dispose).toHaveBeenCalledTimes(1);
+    expect(fakeComposer.renderTarget2.samples).toBe(0);
+    expect(fakeComposer.readBuffer).toBe(fakeComposer.renderTarget1);
+    expect(fakeComposer.writeBuffer).toBe(fakeComposer.renderTarget2);
+    fakeComposer.renderTarget1.dispose();
+    fakeComposer.renderTarget2.dispose();
+
+    // Missing EXT_color_buffer_float/half_float falls back to UnsignedByteType
+    const glNoFloat = { getExtension: vi.fn(() => null) };
+    rig.raw.renderer = {
+      ...(rig.raw.renderer as Record<string, unknown>),
+      capabilities: { isWebGL2: true, maxSamples: 4 },
+      getContext: () => glNoFloat,
+    };
+    const support = (WorldRenderer.prototype as unknown as {
+      probeComposerTargetSupport: () => { isWebGL2: boolean; useHalfFloat: boolean; maxMsaaSamples: number };
+    }).probeComposerTargetSupport.call(rig.raw);
+    expect(support.useHalfFloat).toBe(false);
+    expect(support.isWebGL2).toBe(true);
+  });
+
+  it('FrameGovernor fast-steps down on 3 consecutive severe (>100 ms) frames while ignoring isolated hitches', () => {
+    const gov = new FrameGovernor({ nativePixelRatio: 2, downCooldownMs: 1500, upCooldownMs: 3500 });
+    expect(gov.qualityTier).toBe('ULTRA');
+
+    // Two isolated >100 ms frames followed by a normal frame never drop tier
+    expect(gov.recordFrame(180)).toBe(false);
+    expect(gov.recordFrame(180)).toBe(false);
+    expect(gov.recordFrame(16)).toBe(false);
+    expect(gov.qualityTier).toBe('ULTRA');
+
+    // 3 consecutive severe frames step down immediately even during warmup
+    expect(gov.recordFrame(150)).toBe(false);
+    expect(gov.recordFrame(150)).toBe(false);
+    expect(gov.recordFrame(150)).toBe(true);
+    expect(gov.qualityTier).toBe('HIGH');
+
+    // Next 3 severe frames step HIGH -> BALANCED, then BALANCED -> PERF (9 total!)
+    expect(gov.recordFrame(150)).toBe(false);
+    expect(gov.recordFrame(150)).toBe(false);
+    expect(gov.recordFrame(150)).toBe(true);
+    expect(gov.qualityTier).toBe('BALANCED');
+
+    expect(gov.recordFrame(150)).toBe(false);
+    expect(gov.recordFrame(150)).toBe(false);
+    expect(gov.recordFrame(150)).toBe(true);
+    expect(gov.qualityTier).toBe('PERF');
   });
 });

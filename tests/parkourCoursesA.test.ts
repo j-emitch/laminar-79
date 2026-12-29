@@ -87,6 +87,7 @@ function runCourseWithSimpleBot(course: ParkourCourse, maxTimeSec = 25) {
       break;
     }
 
+    const wpPiece = wp?.pieceId ? course.pieces.find((p) => p.id === wp.pieceId) : undefined;
     const modeMatchesWp = wp?.pieceId !== undefined && st.activePieceId === wp.pieceId;
     const effectiveRad =
       action === 'vault'
@@ -97,13 +98,16 @@ function runCourseWithSimpleBot(course: ParkourCourse, maxTimeSec = 25) {
             ? 2.2
             : (wp?.radius ?? 2.6);
 
+    const wallRunHold = action === 'wall_run' && wpPiece?.isWallRunnable;
+    const pastWallEnd = wallRunHold && wpPiece ? st.z <= wpPiece.z - wpPiece.depth * 0.5 + 1.0 : false;
     if (
       wp &&
-      (dist <= effectiveRad ||
-        (action === 'vault' && st.mode === 'vault' && modeMatchesWp) ||
-        (action === 'wall_run' && st.mode === 'wall_run' && modeMatchesWp) ||
-        (action === 'springboard' && out.springboardTriggeredThisTick && modeMatchesWp) ||
-        (action === 'springboard' && !st.grounded && st.z < wp.z - 2.0))
+      (wallRunHold
+        ? (st.mode === 'wall_run' && modeMatchesWp) || pastWallEnd
+        : dist <= effectiveRad ||
+          (action === 'vault' && st.mode === 'vault' && modeMatchesWp) ||
+          (action === 'springboard' && out.springboardTriggeredThisTick && modeMatchesWp) ||
+          (action === 'springboard' && !st.grounded && st.z < wp.z - 2.0))
     ) {
       if (action === 'jump') holdJumpTimer = 0.25;
       if (action === 'vault') holdVaultTimer = 0.22;
@@ -114,22 +118,48 @@ function runCourseWithSimpleBot(course: ParkourCourse, maxTimeSec = 25) {
     if (holdJumpTimer > 0) holdJumpTimer = Math.max(0, holdJumpTimer - PARKOUR_FIXED_DT);
     if (holdVaultTimer > 0) holdVaultTimer = Math.max(0, holdVaultTimer - PARKOUR_FIXED_DT);
 
+    let aimX = target.x;
+    let aimZ = target.z;
+    let wallRunReady = false;
+    if (wallRunHold && wpPiece) {
+      const side = st.x >= wpPiece.x ? 1 : -1;
+      const faceX = wpPiece.x + side * (wpPiece.width * 0.5);
+      const faceDist = Math.abs(st.x - faceX);
+      if (st.z > wpPiece.z + wpPiece.depth * 0.5 - 0.5) {
+        aimX = faceX + side * 1.25;
+        aimZ = Math.min(wpPiece.z + wpPiece.depth * 0.5 - 2.0, st.z - 2.8);
+      } else {
+        aimX = faceX - side * 0.35;
+        aimZ = Math.max(wpPiece.z - wpPiece.depth * 0.5 + 1.0, st.z - Math.max(0.85, faceDist * 0.92));
+        wallRunReady = faceDist <= 1.5;
+      }
+    }
+    const aimDx = aimX - st.x;
+    const aimDz = aimZ - st.z;
+    const ledgeFaceDist = wpPiece ? Math.max(0, dist - wpPiece.depth * 0.5) : dist;
+    const raisedRunLedge =
+      action === 'run' && wpPiece?.kind === 'ledge' && wpPiece.deckY > st.y + 0.35;
+    const wantRoll =
+      st.rollGraceTimer > 0 ||
+      (!st.grounded && st.vy <= ROLL_TRIGGER_VY + 0.5 && st.y - target.y <= 2.5);
     let wantUp = holdJumpTimer > 0 || holdVaultTimer > 0;
     if (action === 'vault') wantUp = wantUp || dist < 1.5;
     else if (action === 'jump') wantUp = wantUp || dist < 1.9;
-    else if (action === 'ledge_grab') wantUp = !st.grounded || (dist < 4.5 && !lastUp);
-    else if (action === 'wall_run') wantUp = wantUp || dist < 6.0 || st.mode === 'wall_run';
+    else if (action === 'ledge_grab' || raisedRunLedge) {
+      wantUp = !st.grounded || (ledgeFaceDist < 4.5 && !lastUp);
+    } else if (action === 'wall_run') wantUp = wantUp || wallRunReady || st.mode === 'wall_run';
     else if (action === 'wall_kick') wantUp = wantUp || (dist < 4.5 && st.mode === 'wall_run');
     else if (action === 'springboard') {
       wantUp = st.grounded && dist <= 4.3 && dist >= 2.8 && st.y < target.y + 0.05;
     }
 
-    const wantDown = action === 'slide' && st.grounded && out.horizSpeed >= 4.5;
+    if (wantRoll) wantUp = false;
+    const wantDown = wantRoll || (action === 'slide' && st.grounded && out.horizSpeed >= 4.5);
 
     const input: ParkourInput = {
       moveForward: 1,
       moveRight: 0,
-      yawRad: Math.atan2(-dx, -dz),
+      yawRad: Math.atan2(-aimDx, -aimDz),
       upHeld: wantUp,
       upPressed: wantUp && !lastUp,
       downHeld: wantDown,

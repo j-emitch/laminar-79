@@ -112,7 +112,11 @@ import {
   createLivingEcosystems,
   type LivingEcosystemsSystem,
 } from './livingEcosystems';
-import { PlanarReflectionController } from './planarReflection';
+import {
+  getPlanarReflectionTierConfig,
+  PlanarReflectionController,
+  type PlanarReflectionRenderInput,
+} from './planarReflection';
 import {
   ReentryPlasmaVisual,
   type ReentryPlasmaInput,
@@ -121,6 +125,16 @@ import {
   buildSecretSitesVisual,
   type SecretSitesVisualHandle,
 } from './secretSitesVisual';
+import {
+  buildWorldInteractionsVisual,
+  type WorldInteractionsVisualHandle,
+} from './worldInteractionsVisual';
+import {
+  createCraftWeatheringState,
+  stepCraftWeatheringState,
+  type CraftWeatheringInput,
+  type CraftWeatheringState,
+} from './crafts/craftWeathering';
 import type { SpeederScene } from './speederScene';
 import type { ContactOccludersInput } from './ambientOcclusion';
 import {
@@ -136,6 +150,16 @@ import type {
   Pilot3DPoseKind,
   QualityTier,
 } from '../sim/vehicleMode';
+
+export interface CraftWeatheringTarget {
+  setWeathering?(
+    scorch: number,
+    frost: number,
+    wetSalt: number,
+    sand: number,
+    scorchGlow: number
+  ): void;
+}
 
 export interface ExpeditionHorizonParams {
   sinTheta?: number;
@@ -160,6 +184,7 @@ export interface ActiveSceneStats {
   planarReflectionActive: boolean;
   planarReflectionWidth: number;
   planarReflectionHeight: number;
+  planarReflectionFade?: number;
   exposure: number;
   cockpitVisible: boolean;
   visorVisible: boolean;
@@ -167,6 +192,7 @@ export interface ActiveSceneStats {
   nearCascadeActive: boolean;
   livingEcosystemDrawables: number;
   secretSitesDrawables: number;
+  worldInteractionsDrawables?: number;
   microDetailVisible: boolean;
 }
 
@@ -381,8 +407,9 @@ export class WorldRenderer {
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
 
-  private readonly composer: EffectComposer;
-  private readonly bloomPass: UnrealBloomPass;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private composerRtType: THREE.TextureDataType = THREE.HalfFloatType;
   private readonly fog: THREE.FogExp2;
   private readonly playerAnchor = new THREE.Group();
   private readonly worldGroup = new THREE.Group();
@@ -439,8 +466,14 @@ export class WorldRenderer {
   private sunLightBaseIntensity = 1.66;
 
   private readonly planarReflection = new PlanarReflectionController();
+  private planarPrevWeatherVis = false;
+  private planarRenderOpts: PlanarReflectionRenderInput | null = null;
+  private planarOnBeforeRenderFn: ((reflCam: THREE.PerspectiveCamera) => void) | null = null;
+  private planarOnAfterRenderFn: (() => void) | null = null;
+  private lastPlanarFade = 0;
   private readonly autoExposure = new AutoExposureController(1.02);
   private readonly autoExposureInput: AutoExposureInput = createAutoExposureInput();
+  private smoothedShadowProbe = 1.0;
   private climateAlbedoBrightness = 0.28;
   private readonly reentryPlasma = new ReentryPlasmaVisual();
   private externalReentryPlasmaUpdated = false;
@@ -454,8 +487,13 @@ export class WorldRenderer {
     cockpitVisible: true,
   };
 
+  private craftWeatheringState: CraftWeatheringState | null = null;
+  private craftWeatheringInputScratch: CraftWeatheringInput | null = null;
+  private activeParkedCraftMount: CraftWeatheringTarget | null = null;
   private livingEcosystems: LivingEcosystemsSystem | null = null;
   private secretSitesVisual: SecretSitesVisualHandle | null = null;
+  private worldInteractionsVisual: WorldInteractionsVisualHandle | null = null;
+  private worldInteractWindScratch: { x: number; z: number } | null = null;
   private lastDiscoveredSecretCount = -1;
   private speederScene: SpeederScene | null = null;
   private fallbackFootprintDecals: FootprintDecalSystem | null = null;
@@ -467,6 +505,7 @@ export class WorldRenderer {
   private firstPersonPilotEnabled = false;
   private pilotLocomotionCtx: PilotLocomotionContext | null = null;
   private externalOnFootPilotUpdated = false;
+  private lastFallbackWallRunSide: -1 | 0 | 1 = 1;
   private readonly defaultPilotPoseParams: Pilot3DPoseParams = {
     leanX: 0,
     leanZ: 0,
@@ -499,6 +538,7 @@ export class WorldRenderer {
     planarReflectionActive: false,
     planarReflectionWidth: 0,
     planarReflectionHeight: 0,
+    planarReflectionFade: 0,
     exposure: 1.02,
     cockpitVisible: true,
     visorVisible: false,
@@ -506,6 +546,7 @@ export class WorldRenderer {
     nearCascadeActive: false,
     livingEcosystemDrawables: 0,
     secretSitesDrawables: 0,
+    worldInteractionsDrawables: 0,
     microDetailVisible: true,
   };
 
@@ -544,9 +585,6 @@ export class WorldRenderer {
   private readonly aeroVisuals = new AeroVisualsSystem();
   private perfectTimingFovPunch = 0;
   private prevTimingGrade: '' | 'CLEAN' | 'PERFECT' = '';
-  private readonly reentryBowGroup = new THREE.Group();
-  private readonly reentryBowMat: THREE.ShaderMaterial;
-  private readonly reentryBowLight: THREE.PointLight;
   private readonly skyPhenomena = new SkyPhenomenaSystem();
   private readonly ambientWindProbePos = { x: 0, y: 140, z: 0 };
   private readonly ambientWindScratch = { x: 0, y: 0, z: 0 };
@@ -826,47 +864,6 @@ export class WorldRenderer {
     this.playerAnchor.add(this.aeroVisuals.machConeGroup);
     this.playerAnchor.add(this.aeroVisuals.kineticStreaksGroup);
 
-    // Subtle aerothermal re-entry bow-shock plasma glow (strictly hidden unless reentryHeatFactor > 0.05)
-    const reentryGeo = new THREE.CylinderGeometry(0.65, 3.6, 5.2, 24, 1, true);
-    reentryGeo.rotateX(Math.PI * 0.5);
-    this.reentryBowMat = new THREE.ShaderMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-        uHeat: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform float uHeat;
-        varying vec2 vUv;
-        void main() {
-          if (uHeat <= 0.02) discard;
-          float axial = smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.42, 1.0, vUv.y));
-          float streak = 0.65 + 0.35 * sin(vUv.x * 38.0 + uTime * 22.0 + vUv.y * 14.0);
-          float alpha = axial * streak * clamp(uHeat * 0.34, 0.0, 0.34);
-          vec3 col = mix(vec3(1.0, 0.26, 0.05), vec3(1.0, 0.78, 0.34), smoothstep(0.15, 0.85, uHeat) * streak);
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
-    });
-    const reentryMesh = new THREE.Mesh(reentryGeo, this.reentryBowMat);
-    reentryMesh.position.set(0, -0.05, -2.55);
-    reentryMesh.renderOrder = 7;
-    this.reentryBowLight = new THREE.PointLight(0xff6b24, 0, 14, 1.6);
-    this.reentryBowLight.position.set(0, 0.45, -2.4);
-    this.reentryBowGroup.add(reentryMesh, this.reentryBowLight);
-    this.reentryBowGroup.visible = false;
-    this.playerAnchor.add(this.reentryBowGroup);
     this.playerAnchor.add(this.reentryPlasma.root);
 
     this.mountHelmetVisor('sol_drifter');
@@ -878,38 +875,17 @@ export class WorldRenderer {
     this.externalMountRoot.name = 'ExternalMountRoot';
     this.scene.add(this.externalMountRoot);
 
-    // Selective post-processing bloom with WebGL2-safe MSAA (samples: 4 on ULTRA/HIGH, 0 on BALANCED/WebGL1;
-    // bypassed completely in PERF tier during render()). Threshold > 1.0 prevents cockpit specular blowout!
-    const caps = this.renderer.capabilities as { isWebGL2?: boolean; maxSamples?: number } | undefined;
-    this.isWebGL2 = Boolean(caps?.isWebGL2);
-    const rawMaxSamples =
-      typeof caps?.maxSamples === 'number' && Number.isFinite(caps.maxSamples) ? caps.maxSamples : 4;
-    this.maxMsaaSamples = this.isWebGL2 && rawMaxSamples >= 2 ? Math.min(4, Math.floor(rawMaxSamples)) : 0;
+    // Probe WebGL2 HalfFloat + MSAA support safely; skip EffectComposer / RT allocation when starting in PERF tier.
+    const support = this.probeComposerTargetSupport();
+    this.isWebGL2 = support.isWebGL2;
+    this.composerRtType = support.useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    this.maxMsaaSamples = support.maxMsaaSamples;
     const initTier = this.frameGovernor.qualityTier;
-    const initSamples = initTier === 'ULTRA' || initTier === 'HIGH' ? this.maxMsaaSamples : 0;
-    const composerW = Math.max(1, Math.round(this.viewportWidth * initialDpr));
-    const composerH = Math.max(1, Math.round(this.viewportHeight * initialDpr));
-    const composerRT = new THREE.WebGLRenderTarget(composerW, composerH, {
-      type: THREE.HalfFloatType,
-      samples: initSamples,
-    });
-    composerRT.texture.name = 'EffectComposer.rt1';
-    this.activeComposerSamples = initSamples;
-
-    this.composer = new EffectComposer(this.renderer, composerRT);
-    this.composer.setPixelRatio(initialDpr);
-    this.composer.setSize(this.viewportWidth, this.viewportHeight);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(composerW, composerH),
-      0.24, // softer strength prevents cockpit whiteout orbs
-      0.26, // tighter radius keeps accents crisp
-      1.02  // threshold > 1.0 stops metallic/daylight specular blowout!
-    );
-    this.composer.addPass(this.bloomPass);
-    const outputPass = new OutputPass();
-    outputPass.renderToScreen = true;
-    this.composer.addPass(outputPass);
+    if (initTier !== 'PERF') {
+      this.ensureComposer(initTier, initialDpr);
+    } else {
+      this.activeComposerSamples = 0;
+    }
 
     // Initialize shared reusable geometries & materials
     this.planetSphereGeo = new THREE.SphereGeometry(1, 48, 32);
@@ -1523,6 +1499,144 @@ export class WorldRenderer {
     return climate.waterfalls;
   }
 
+  private probeComposerTargetSupport(): {
+    isWebGL2: boolean;
+    useHalfFloat: boolean;
+    maxMsaaSamples: number;
+  } {
+    const caps = this.renderer.capabilities as { isWebGL2?: boolean; maxSamples?: number } | undefined;
+    const isWebGL2 = Boolean(caps?.isWebGL2);
+    const rawMaxSamples =
+      typeof caps?.maxSamples === 'number' && Number.isFinite(caps.maxSamples) ? caps.maxSamples : 4;
+    let maxMsaaSamples = isWebGL2 && rawMaxSamples >= 2 ? Math.min(4, Math.floor(rawMaxSamples)) : 0;
+
+    let useHalfFloat = false;
+    const gl = typeof this.renderer.getContext === 'function' ? this.renderer.getContext() : null;
+    if (gl && typeof gl.getExtension === 'function') {
+      if (isWebGL2) {
+        const hasColorBufFloat = Boolean(gl.getExtension('EXT_color_buffer_float'));
+        const hasColorBufHalfFloat = Boolean(gl.getExtension('EXT_color_buffer_half_float'));
+        useHalfFloat = hasColorBufFloat || hasColorBufHalfFloat;
+      } else {
+        useHalfFloat = Boolean(gl.getExtension('EXT_color_buffer_half_float'));
+        maxMsaaSamples = 0;
+      }
+    } else {
+      useHalfFloat = isWebGL2;
+    }
+    return { isWebGL2, useHalfFloat, maxMsaaSamples };
+  }
+
+  private createSafeComposerRenderTarget(
+    width: number,
+    height: number,
+    desiredSamples: number
+  ): THREE.WebGLRenderTarget {
+    const w = Math.max(1, width);
+    const h = Math.max(1, height);
+    const rtType = this.composerRtType ?? THREE.UnsignedByteType;
+    const safeSamples = this.isWebGL2
+      ? Math.max(0, Math.min(this.maxMsaaSamples, desiredSamples))
+      : 0;
+
+    const tryCreate = (type: THREE.TextureDataType, samples: number): THREE.WebGLRenderTarget => {
+      const rt = new THREE.WebGLRenderTarget(w, h, { type, samples });
+      rt.texture.name = 'EffectComposer.rt1';
+      return rt;
+    };
+
+    const isComplete = (rt: THREE.WebGLRenderTarget): boolean => {
+      const gl = typeof this.renderer.getContext === 'function' ? this.renderer.getContext() : null;
+      if (!gl || typeof gl.checkFramebufferStatus !== 'function') return true;
+      const prevTarget =
+        typeof this.renderer.getRenderTarget === 'function' ? this.renderer.getRenderTarget() : null;
+      try {
+        if (typeof this.renderer.setRenderTarget === 'function') {
+          this.renderer.setRenderTarget(rt);
+        }
+        return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      } catch {
+        return false;
+      } finally {
+        if (typeof this.renderer.setRenderTarget === 'function') {
+          this.renderer.setRenderTarget(prevTarget);
+        }
+      }
+    };
+
+    let candidate = tryCreate(rtType, safeSamples);
+    if (isComplete(candidate)) {
+      this.activeComposerSamples = safeSamples;
+      return candidate;
+    }
+    candidate.dispose();
+
+    if (safeSamples > 0) {
+      this.maxMsaaSamples = 0;
+      candidate = tryCreate(rtType, 0);
+      if (isComplete(candidate)) {
+        this.activeComposerSamples = 0;
+        return candidate;
+      }
+      candidate.dispose();
+    }
+
+    this.composerRtType = THREE.UnsignedByteType;
+    this.maxMsaaSamples = 0;
+    this.activeComposerSamples = 0;
+    return tryCreate(THREE.UnsignedByteType, 0);
+  }
+
+  private ensureComposerRt2NonMsaa(
+    composer: EffectComposer,
+    width: number,
+    height: number
+  ): void {
+    const rt1 = composer.renderTarget1;
+    const rt2 = composer.renderTarget2;
+    if (!rt1 || !rt2 || rt2.samples === 0) return;
+    const nonMsaa = new THREE.WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
+      type: this.composerRtType ?? THREE.UnsignedByteType,
+      samples: 0,
+    });
+    nonMsaa.texture.name = 'EffectComposer.rt2';
+    rt2.dispose();
+    composer.renderTarget2 = nonMsaa;
+    // RenderPass writes to readBuffer; keep MSAA on renderTarget1 (readBuffer) and samples: 0 on renderTarget2 (writeBuffer).
+    composer.readBuffer = rt1;
+    composer.writeBuffer = nonMsaa;
+  }
+
+  private ensureComposer(tier: QualityTier, dpr: number): void {
+    if (this.composer) return;
+    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    const initSamples =
+      this.isWebGL2 && (tier === 'ULTRA' || tier === 'HIGH') ? this.maxMsaaSamples : 0;
+    const composerW = Math.max(1, Math.round(this.viewportWidth * safeDpr));
+    const composerH = Math.max(1, Math.round(this.viewportHeight * safeDpr));
+    const composerRT = this.createSafeComposerRenderTarget(composerW, composerH, initSamples);
+
+    const composer = new EffectComposer(this.renderer, composerRT);
+    this.ensureComposerRt2NonMsaa(composer, composerW, composerH);
+    composer.setPixelRatio(safeDpr);
+    composer.setSize(this.viewportWidth, this.viewportHeight);
+    composer.addPass(new RenderPass(this.scene, this.camera));
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(composerW, composerH),
+      0.24, // softer strength prevents cockpit whiteout orbs
+      0.26, // tighter radius keeps accents crisp
+      1.02  // threshold > 1.0 stops metallic/daylight specular blowout!
+    );
+    bloomPass.enabled = this.frameGovernor.bloomEnabled;
+    composer.addPass(bloomPass);
+    const outputPass = new OutputPass();
+    outputPass.renderToScreen = true;
+    composer.addPass(outputPass);
+
+    this.composer = composer;
+    this.bloomPass = bloomPass;
+  }
+
   private applyClimateAtmosphere(climate: ClimateConfig, rebuildEnv = true, prepared?: THREE.WebGLRenderTarget): void {
     this.activeClimate = climate;
     this.climateAlbedoBrightness = computeClimateAlbedoBrightness(climate);
@@ -1552,13 +1666,11 @@ export class WorldRenderer {
                 ? 1.24
                 : 1.66;
     this.sunLightBaseIntensity = baseSunIntensity;
+    // Keep full solar intensity on sunLight so far-cascade cliffs never suffer flat unshadowed energy leak from ±18m near-cascade light.
+    this.sunLight.intensity = baseSunIntensity;
     if (this.cockpitSunLightMode === 'near_cascade' && this.cockpitSunLight) {
-      const nearShare = Math.min(0.45, baseSunIntensity * 0.3);
       this.cockpitSunLight.color.copy(this.sunLight.color);
-      this.cockpitSunLight.intensity = nearShare;
-      this.sunLight.intensity = Math.max(0.2, baseSunIntensity - nearShare);
-    } else {
-      this.sunLight.intensity = baseSunIntensity;
+      this.cockpitSunLight.intensity = 0;
     }
 
     this.scratchColorA.set(climate.skyHorizonHex);
@@ -2495,12 +2607,12 @@ export class WorldRenderer {
       light.shadow.normalBias = 0.02;
       light.shadow.camera.updateProjectionMatrix();
 
-      const nearShare = Math.min(0.45, this.sunLightBaseIntensity * 0.3);
       light.color.copy(this.sunLight.color);
-      light.intensity = nearShare;
+      // Keep full base solar intensity on sunLight (2048² far shadow) so cliffs/arches outside ±18m get zero unshadowed light leak.
+      light.intensity = 0;
       light.castShadow = true;
       if (this.sunLight) {
-        this.sunLight.intensity = Math.max(0.2, this.sunLightBaseIntensity - nearShare);
+        this.sunLight.intensity = this.sunLightBaseIntensity;
       }
     } else {
       // Restore exact Layer-1 ±0.92m cockpit shadow frustum and parent
@@ -2562,7 +2674,11 @@ export class WorldRenderer {
         mats.add(rawMat);
       }
     });
-    for (const light of lights) light.dispose();
+    for (const light of lights) {
+      const shadowOwner = light as THREE.Light & { shadow?: { dispose?: () => void } };
+      shadowOwner.shadow?.dispose?.();
+      light.dispose();
+    }
     this.cockpitSunLight = null;
     this.cockpitSunLightOrigParent = null;
     this.cockpitSunLightTargetOrigParent = null;
@@ -2887,10 +3003,128 @@ export class WorldRenderer {
   public updateReentryPlasma(input: ReentryPlasmaInput): void {
     this.reentryPlasma.update(input);
     this.externalReentryPlasmaUpdated = true;
-    if (input.heatFactor > 0.03) {
-      this.reentryBowGroup.visible = false;
-      this.reentryBowLight.intensity = 0;
+  }
+
+  private ensureCraftWeatheringState(): CraftWeatheringState {
+    if (!this.craftWeatheringState) {
+      this.craftWeatheringState = createCraftWeatheringState();
     }
+    return this.craftWeatheringState;
+  }
+
+  private ensureCraftWeatheringInput(): CraftWeatheringInput {
+    if (!this.craftWeatheringInputScratch) {
+      this.craftWeatheringInputScratch = {
+        climateId: undefined,
+        tempC: 15,
+        humidity: 0.4,
+        reentryHeatFactor: 0,
+        rain: 0,
+        seaSpray: 0,
+        dust: 0,
+        frostCue: 0,
+        overWater: false,
+        aglMeters: 0,
+        speedMs: 0,
+        inVacuum: false,
+      };
+    }
+    return this.craftWeatheringInputScratch;
+  }
+
+  private pushWeatheringToParkedMount(): void {
+    const mount = this.activeParkedCraftMount;
+    if (!mount?.setWeathering) return;
+    const w = this.ensureCraftWeatheringState();
+    mount.setWeathering(w.scorch, w.frost, w.wetSalt, w.sand, w.scorchGlow);
+  }
+
+  /**
+   * Register the active parked craft mount so dynamic airframe weathering updates
+   * push to it each frame with zero heap allocations.
+   */
+  public setParkedCraftMount(mount: CraftWeatheringTarget | null): void {
+    this.activeParkedCraftMount = mount;
+    if (mount) {
+      this.pushWeatheringToParkedMount();
+    }
+  }
+
+  /** Return the persistent player airframe weathering state (read-only view). */
+  public getCraftWeatheringState(): Readonly<CraftWeatheringState> {
+    return this.ensureCraftWeatheringState();
+  }
+
+  /** Override one or more player airframe weathering channels (clamped [0..1]) and sync active parked mount. */
+  public setCraftWeatheringState(patch: Partial<CraftWeatheringState>): void {
+    const w = this.ensureCraftWeatheringState();
+    if (typeof patch.scorch === 'number' && Number.isFinite(patch.scorch)) {
+      w.scorch = clamp(patch.scorch, 0, 1);
+    }
+    if (typeof patch.scorchGlow === 'number' && Number.isFinite(patch.scorchGlow)) {
+      w.scorchGlow = clamp(patch.scorchGlow, 0, 1);
+    }
+    if (typeof patch.frost === 'number' && Number.isFinite(patch.frost)) {
+      w.frost = clamp(patch.frost, 0, 1);
+    }
+    if (typeof patch.wetSalt === 'number' && Number.isFinite(patch.wetSalt)) {
+      w.wetSalt = clamp(patch.wetSalt, 0, 1);
+    }
+    if (typeof patch.sand === 'number' && Number.isFinite(patch.sand)) {
+      w.sand = clamp(patch.sand, 0, 1);
+    }
+    this.pushWeatheringToParkedMount();
+  }
+
+  private applyPlanarClipTargets(enabled: boolean, clipY: number): void {
+    this.terrainHandle?.setPlanarClipPass?.(enabled, clipY);
+    this.scenicLandmarks?.setPlanarClipPass?.(enabled, clipY);
+    const outerMeshes = this.outerTerrainMeshes;
+    if (outerMeshes) {
+      for (let i = 0; i < outerMeshes.length; i++) {
+        const fn = outerMeshes[i]?.userData?.setPlanarClipPass;
+        if (typeof fn === 'function') {
+          (fn as (on: boolean, y: number) => void)(enabled, clipY);
+        }
+      }
+    }
+  }
+
+  private ensurePlanarRenderOpts(): PlanarReflectionRenderInput {
+    if (this.planarRenderOpts) return this.planarRenderOpts;
+    this.planarOnBeforeRenderFn = () => {
+      this.planarPrevWeatherVis = this.weatherParticlesHandle
+        ? this.weatherParticlesHandle.mesh.visible
+        : false;
+      if (this.weatherParticlesHandle) {
+        this.weatherParticlesHandle.mesh.visible = false;
+      }
+      this.applyPlanarClipTargets(true, this.planarReflection.uniforms.uWaterClipY.value);
+    };
+    this.planarOnAfterRenderFn = () => {
+      this.applyPlanarClipTargets(false, this.planarReflection.uniforms.uWaterClipY.value);
+      if (this.weatherParticlesHandle) {
+        this.weatherParticlesHandle.mesh.visible = this.planarPrevWeatherVis;
+      }
+    };
+    this.planarRenderOpts = {
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      tier: 'ULTRA',
+      frameIndex: 0,
+      waterLevel: 0,
+      aglM: 0,
+      hasWater: false,
+      submerged: false,
+      aboveKarmanVacuum: false,
+      otherRtRanThisFrame: false,
+      sunShadowRanThisFrame: false,
+      mirrorRtRanThisFrame: false,
+      onBeforeRender: this.planarOnBeforeRenderFn,
+      onAfterRender: this.planarOnAfterRenderFn,
+    };
+    return this.planarRenderOpts;
   }
 
   public setPureFlowMode(enabled: boolean): void {
@@ -2935,6 +3169,8 @@ export class WorldRenderer {
     this.terrainHandle?.setShadowTapCount?.(taps);
     this.waterHandle?.setShadowTapCount?.(taps);
     this.biomePropsHandle?.setShadowTapCount?.(taps);
+    this.scenicLandmarks?.setShadowTapCount?.(taps);
+    this.terrainHandle?.setCausticsChromatic?.(tier === 'ULTRA');
     this.waterHandle?.setCausticsChromatic?.(tier === 'ULTRA');
     this.lastAppliedQualityTier = tier;
   }
@@ -3076,6 +3312,7 @@ export class WorldRenderer {
     out.planarReflectionActive = this.planarReflection.hasValidReflection();
     out.planarReflectionWidth = this.planarReflection.getWidth();
     out.planarReflectionHeight = this.planarReflection.getHeight();
+    out.planarReflectionFade = this.lastPlanarFade ?? 0;
     out.exposure = this.autoExposure.getExposure();
     out.cockpitVisible = this.cockpitVisible;
     out.visorVisible = this.visorVisible;
@@ -3086,6 +3323,7 @@ export class WorldRenderer {
       this.speederScene?.getLivingEcosystems()?.getDrawableCount() ??
       0;
     out.secretSitesDrawables = this.secretSitesVisual?.getDrawableCount() ?? 0;
+    out.worldInteractionsDrawables = this.worldInteractionsVisual?.getDrawableCount() ?? 0;
     out.microDetailVisible = this.microDetailVisible;
     return out;
   }
@@ -3164,10 +3402,17 @@ export class WorldRenderer {
       this.secretSitesVisual.dispose();
       this.secretSitesVisual = null;
     }
+    if (this.worldInteractionsVisual) {
+      this.worldInteractionsVisual.dispose();
+      this.worldInteractionsVisual = null;
+    }
     if (this.fallbackFootprintDecals) {
       this.fallbackFootprintDecals.dispose();
       this.fallbackFootprintDecals = null;
     }
+    this.helmetVisor?.resetEnvSmoothers?.();
+    this.smoothedShadowProbe = 1.0;
+    this.lastPlanarFade = 0;
     this.lastDiscoveredSecretCount = -1;
     this.reentryPlasma?.reset();
     this.externalReentryPlasmaUpdated = false;
@@ -3524,7 +3769,7 @@ export class WorldRenderer {
     //    or Refined Atmospheric Convective Updraft Columns + Rising Sparkling Motes elsewhere!
     const isDesertClimate = climate.id === 'arid_desert';
     if (thermals.length > 0) {
-      const diamondsPerThermal = 68;
+      const diamondsPerThermal = 28;
       const totalDiamonds = thermals.length * diamondsPerThermal;
 
       const instGeo = this.thermalDiamondBaseGeo.clone();
@@ -3634,7 +3879,7 @@ export class WorldRenderer {
                 float helix2 = 0.5 + 0.5 * sin(angle * 4.0 - vUv.y * 16.0 + uTime * speed * 2.6 - uPhase * 1.4);
                 float wisps = pow(helix1, 2.6) * 0.55 + pow(helix2, 3.2) * 0.45;
                 vec3 col = mix(vec3(0.96, 0.92, 0.82), uSunColor, 0.55);
-                float alpha = clamp(wisps * edgeSoft * vertFade * 0.075, 0.0, 0.085);
+                float alpha = clamp(wisps * edgeSoft * vertFade * 0.045, 0.0, 0.055);
                 if (alpha < 0.004) discard;
                 gl_FragColor = vec4(min(col, vec3(0.85)), alpha);
               }
@@ -3653,7 +3898,7 @@ export class WorldRenderer {
           spinSpeed: (isDesertClimate ? 0.48 : 0.18) + updraftScale * 0.26,
         });
 
-        // Populate GPU-animated rising thermal particles (sunlit sand motes on desert, golden glints elsewhere)
+        // Populate GPU-animated rising thermal particles (sunlit sand motes on desert, subtle mist glints elsewhere)
         for (let k = 0; k < diamondsPerThermal; k++) {
           const i4 = dIdx * 4;
           aThermalOrigin[i4] = th.x;
@@ -3668,7 +3913,7 @@ export class WorldRenderer {
 
           aSeed[i4] = nextRand(); // vertical rise phase
           aSeed[i4 + 1] = (nextRand() > 0.5 ? 1 : -1) * (1.6 + nextRand() * 2.8); // tumble spin
-          aSeed[i4 + 2] = isDesertClimate ? 0.75 + nextRand() * 1.35 : 1.05 + nextRand() * 1.75;
+          aSeed[i4 + 2] = isDesertClimate ? 0.65 + nextRand() * 1.1 : 0.55 + nextRand() * 0.85;
           aSeed[i4 + 3] = nextRand(); // twinkle phase
           dIdx++;
         }
@@ -3718,7 +3963,7 @@ export class WorldRenderer {
               aThermalOrigin.z + sin(swirlAngle) * colRadius
             );
 
-            float moteScale = aSeed.z * (0.45 + 0.55 * env) * (uIsDesert > 0.5 ? 0.85 : 0.55);
+            float moteScale = aSeed.z * (0.45 + 0.55 * env) * (uIsDesert > 0.5 ? 0.70 : 0.34);
             vec3 worldPos = center + position * moteScale;
             vWorldPos = worldPos;
             vLocalNorm = normalize(normal);
@@ -3739,15 +3984,15 @@ export class WorldRenderer {
           void main() {
             vec3 toCam = cameraPosition - vWorldPos;
             float dist = length(toCam);
-            float nearFade = smoothstep(26.0, 82.0, dist);
+            float nearFade = smoothstep(48.0, 120.0, dist);
             if (vEnv * nearFade < 0.01) discard;
             vec3 v = toCam / max(dist, 0.001);
-            // Smooth feathered spherical dust/pollen/mist mote (ZERO floating white polygon quads!)
-            float radialSoft = pow(clamp(abs(dot(normalize(vLocalNorm), v)), 0.0, 1.0), 2.4);
+            // Smooth feathered spherical dust/pollen/mist mote (zero polka-dot bursts or hard polygon quads)
+            float radialSoft = pow(clamp(abs(dot(normalize(vLocalNorm), v)), 0.0, 1.0), 3.6);
 
             if (uIsDesert > 0.5) {
               vec3 sandCol = mix(vec3(0.76, 0.54, 0.30), vec3(0.92, 0.78, 0.54), vTwinkle);
-              float a = clamp(vEnv * nearFade * radialSoft * 0.44, 0.0, 0.48);
+              float a = clamp(vEnv * nearFade * radialSoft * 0.30, 0.0, 0.34);
               if (a < 0.006) discard;
               gl_FragColor = vec4(sandCol, a);
               return;
@@ -3757,9 +4002,9 @@ export class WorldRenderer {
             vec3 cWarm = vec3(0.98, 0.92, 0.76);
             vec3 cMist = vec3(0.84, 0.93, 0.98);
             vec3 col = mix(cMist, cWarm, vTwinkle);
-            float alpha = clamp(vEnv * nearFade * radialSoft * twinkle * 0.34, 0.0, 0.38);
-            if (alpha < 0.006) discard;
-            gl_FragColor = vec4(min(col, vec3(0.84)), alpha);
+            float alpha = clamp(vEnv * nearFade * radialSoft * twinkle * 0.11, 0.0, 0.13);
+            if (alpha < 0.005) discard;
+            gl_FragColor = vec4(min(col, vec3(0.80)), alpha);
           }
         `,
       });
@@ -3875,6 +4120,15 @@ export class WorldRenderer {
         this.lastDiscoveredSecretCount = discovered.size;
       }
       this.worldGroup.add(this.secretSitesVisual.group);
+    }
+    if (hasReliefTerrain && terrain && typeof sim.getWorldInteractables === 'function') {
+      const interactables = sim.getWorldInteractables();
+      if (interactables && Array.isArray(interactables.items) && interactables.items.length > 0) {
+        this.worldInteractionsVisual = buildWorldInteractionsVisual(interactables, {
+          enableReflections: true,
+        });
+        this.worldGroup.add(this.worldInteractionsVisual.group);
+      }
     }
 
     this.applyQualityTierSettings(this.frameGovernor?.qualityTier ?? 'ULTRA');
@@ -5147,39 +5401,40 @@ export class WorldRenderer {
           if (this.frameGovernor.recordFrame(frameMs)) {
             const nextDpr = this.frameGovernor.targetPixelRatio;
             const nextTier = this.frameGovernor.qualityTier;
-            if (Math.abs(this.renderer.getPixelRatio() - nextDpr) > 1e-3) {
+            const dprChanged = Math.abs(this.renderer.getPixelRatio() - nextDpr) > 1e-3;
+            if (dprChanged) {
               this.renderer.setPixelRatio(nextDpr);
               this.renderer.setSize(this.viewportWidth, this.viewportHeight);
-              this.composer.setPixelRatio(nextDpr);
-              this.composer.setSize(this.viewportWidth, this.viewportHeight);
-              this.bloomPass.setSize(
-                Math.max(1, Math.round(this.viewportWidth * nextDpr)),
-                Math.max(1, Math.round(this.viewportHeight * nextDpr))
-              );
               this.shadowForceRefresh = true;
             }
-            const desiredSamples =
-              this.isWebGL2 && (nextTier === 'ULTRA' || nextTier === 'HIGH')
-                ? this.maxMsaaSamples
-                : 0;
-            if (
-              desiredSamples !== this.activeComposerSamples &&
-              this.composer &&
-              typeof this.composer.reset === 'function'
-            ) {
+            if (nextTier !== 'PERF') {
               const effDpr = this.renderer.getPixelRatio();
-              const nextRt = new THREE.WebGLRenderTarget(
-                Math.max(1, Math.round(this.viewportWidth * effDpr)),
-                Math.max(1, Math.round(this.viewportHeight * effDpr)),
-                { type: THREE.HalfFloatType, samples: desiredSamples }
-              );
-              nextRt.texture.name = 'EffectComposer.rt1';
-              this.composer.reset(nextRt);
-              this.composer.setPixelRatio(effDpr);
-              this.composer.setSize(this.viewportWidth, this.viewportHeight);
-              this.activeComposerSamples = desiredSamples;
+              const compW = Math.max(1, Math.round(this.viewportWidth * effDpr));
+              const compH = Math.max(1, Math.round(this.viewportHeight * effDpr));
+              const desiredSamples =
+                this.isWebGL2 && (nextTier === 'ULTRA' || nextTier === 'HIGH')
+                  ? this.maxMsaaSamples
+                  : 0;
+              if (!this.composer) {
+                this.ensureComposer(nextTier, effDpr);
+              } else if (
+                desiredSamples !== this.activeComposerSamples &&
+                typeof this.composer.reset === 'function'
+              ) {
+                const nextRt = this.createSafeComposerRenderTarget(compW, compH, desiredSamples);
+                this.composer.reset(nextRt);
+                this.ensureComposerRt2NonMsaa(this.composer, compW, compH);
+                this.composer.setPixelRatio(effDpr);
+                this.composer.setSize(this.viewportWidth, this.viewportHeight);
+              } else if (dprChanged) {
+                this.composer.setPixelRatio(effDpr);
+                this.composer.setSize(this.viewportWidth, this.viewportHeight);
+                this.bloomPass?.setSize(compW, compH);
+              }
             }
-            this.bloomPass.enabled = this.frameGovernor.bloomEnabled;
+            if (this.bloomPass) {
+              this.bloomPass.enabled = this.frameGovernor.bloomEnabled;
+            }
             this.applyQualityTierSettings(nextTier);
           }
         }
@@ -5410,8 +5665,7 @@ export class WorldRenderer {
       this.scratchFocusPos.set(pPos.x, pPos.y, pPos.z);
     }
 
-    // D8 multi-layer ionized re-entry plasma bow shock, ember streaks & pulsing cockpit glow light
-    // (replaces legacy single-shell reentryBowGroup so shells/lights never double-stack).
+    // D8 multi-layer ionized re-entry plasma bow shock, ember streaks & pulsing cockpit glow light.
     if (this.reentryPlasma) {
       if (!this.externalReentryPlasmaUpdated) {
         const spaceTel =
@@ -5429,16 +5683,6 @@ export class WorldRenderer {
         this.reentryPlasma.update(rp);
       }
       this.externalReentryPlasmaUpdated = false;
-      this.reentryBowGroup.visible = false;
-      this.reentryBowLight.intensity = 0;
-    } else if (reentryHeat > 0.05 && this.cockpitVisible) {
-      this.reentryBowGroup.visible = true;
-      setUniformIfChanged(this.reentryBowMat.uniforms.uTime, simTimeNow);
-      setUniformIfChanged(this.reentryBowMat.uniforms.uHeat, reentryHeat);
-      this.reentryBowLight.intensity = reentryHeat * 2.2;
-    } else {
-      this.reentryBowGroup.visible = false;
-      this.reentryBowLight.intensity = 0;
     }
 
     // Disciplined bloom pulse tuned above threshold 1.02 so metallic cockpit hardware never blows out
@@ -5453,7 +5697,9 @@ export class WorldRenderer {
         this.perfectTimingFovPunch * 0.65
       ) *
         0.08;
-    this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, safeDt * 8);
+    if (this.bloomPass) {
+      this.bloomPass.strength += (targetBloom - this.bloomPass.strength) * Math.min(1, safeDt * 8);
+    }
     this.playerAnchor.updateMatrixWorld(true);
     this.camera.updateMatrixWorld();
 
@@ -5539,10 +5785,17 @@ export class WorldRenderer {
     this.livingEcosystems?.setMicroDetailVisible?.(nextMicroVisible);
 
     const groundEffect = signals.playerGroundEffect ?? player.aero.groundEffectFactor ?? 0;
+    const rawMeanWater = this.activeClimate.waterLevel;
+    const meanWaterLevel =
+      rawMeanWater > -900
+        ? rawMeanWater
+        : simExt.terrain && typeof simExt.terrain.waterHeightAt === 'function'
+          ? simExt.terrain.waterHeightAt(0, 0)
+          : rawMeanWater;
     const waterY =
-      this.waterHandle && simExt.terrain && pPos.y < this.activeClimate.waterLevel + 45
+      this.waterHandle && simExt.terrain && pPos.y < meanWaterLevel + 45
         ? surfaceAt(simExt.terrain, pPos.x, pPos.z, signals.simTime).height
-        : this.activeClimate.waterLevel;
+        : meanWaterLevel;
     const overWater =
       signals.overWater ??
       player.aero.overWater ??
@@ -5551,12 +5804,30 @@ export class WorldRenderer {
       ? simExt.terrain.heightAt(focusPos.x, focusPos.z) < waterY - 0.05
       : overWater;
 
+    // Step persistent dynamic airframe weathering (zero-GC) and push to any active parked craft mount.
+    const wState = this.ensureCraftWeatheringState();
+    const wIn = this.ensureCraftWeatheringInput();
+    wIn.climateId = this.activeClimate.id;
+    wIn.tempC = signals.tempC ?? player.aero.tempC ?? this.activeClimate.seaLevelTempC ?? 15;
+    wIn.humidity = signals.humidity ?? player.aero.humidity ?? this.activeClimate.baseHumidity ?? 0.4;
+    wIn.reentryHeatFactor = reentryHeat;
+    wIn.rain = signals.rainOnGlass ?? player.aero.rainOnGlass ?? this.activeClimate.rainIntensity ?? 0;
+    wIn.seaSpray = signals.seaSprayOnGlass ?? player.aero.seaSprayOnGlass ?? 0;
+    wIn.dust = signals.dustOnGlass ?? player.aero.dustOnGlass ?? this.activeClimate.dustIntensity ?? 0;
+    wIn.frostCue = signals.frostOnGlass ?? player.aero.frostOnGlass ?? 0;
+    wIn.overWater = overWater;
+    wIn.aglMeters = playerAgl;
+    wIn.speedMs = player.aero.airspeed ?? 0;
+    wIn.inVacuum = aboveKarmanVacuum;
+    stepCraftWeatheringState(wState, wIn, safeDt);
+    this.pushWeatheringToParkedMount();
+
     // CPU EV100 dynamic ACES auto-exposure (< 0.02 ms, zero gl.readPixels, clamped [0.78, 1.32]).
     this.camera.getWorldPosition(this.scratchCamWorldPos);
     const hasWaterInWorld =
       Boolean(this.waterHandle) &&
       (this.activeClimate.hasOcean || this.activeClimate.hasRiver) &&
-      waterY > -900;
+      meanWaterLevel > -900;
     const cameraSubmerged =
       hasWaterInWorld &&
       (this.scratchCamWorldPos.y <= waterY + 0.08 ||
@@ -5567,7 +5838,16 @@ export class WorldRenderer {
       aeIn.sunDirY = this.sunDir.y;
       aeIn.sunViewDot = this.scratchCamFwd.dot(this.sunDir);
       aeIn.climateAlbedoBrightness = this.climateAlbedoBrightness;
-      aeIn.shadowProbe = 1.0 - clamp((this.activeClimate.cloudDensity ?? 0) * 0.22, 0, 0.35);
+      const rawSolarProbe =
+        typeof player.aero.directSunlight === 'number' && Number.isFinite(player.aero.directSunlight)
+          ? clamp(player.aero.directSunlight, 0, 1)
+          : 1.0 - clamp((this.activeClimate.cloudDensity ?? 0) * 0.22, 0, 0.35);
+      const prevProbe =
+        typeof this.smoothedShadowProbe === 'number' && Number.isFinite(this.smoothedShadowProbe)
+          ? this.smoothedShadowProbe
+          : rawSolarProbe;
+      this.smoothedShadowProbe = prevProbe + (rawSolarProbe - prevProbe) * (1 - Math.exp(-safeDt * 4.5));
+      aeIn.shadowProbe = this.smoothedShadowProbe;
       aeIn.underwaterDepth = hasWaterInWorld ? Math.max(0, waterY - this.scratchCamWorldPos.y) : 0;
       aeIn.reentryHeatFactor = reentryHeat;
       this.renderer.toneMappingExposure = clamp(
@@ -5716,6 +5996,41 @@ export class WorldRenderer {
         }
       }
     }
+    if (this.worldInteractionsVisual) {
+      let activeInteractableId: string | null = null;
+      let activeGrappleAnchorId: string | null = null;
+      if (vModeForFrame === 'on_foot') {
+        if (typeof sim.getNearestInteractable === 'function') {
+          const ni = sim.getNearestInteractable();
+          if (ni && ni.found && ni.canInteract && ni.item) {
+            activeInteractableId = ni.item.id;
+          }
+        }
+        if (typeof sim.getJourneymanToolState === 'function') {
+          const jt = sim.getJourneymanToolState();
+          if (jt && jt.grappleAnchorId) {
+            activeGrappleAnchorId = jt.grappleAnchorId;
+          }
+        }
+      }
+      if (!this.worldInteractWindScratch) {
+        this.worldInteractWindScratch = { x: 0, z: 0 };
+      }
+      const wiWind = sim.flowField.sampleAmbientWindInto(
+        this.ambientWindProbePos,
+        signals.simTime,
+        this.ambientWindScratch
+      );
+      this.worldInteractWindScratch.x = wiWind.x;
+      this.worldInteractWindScratch.z = wiWind.z;
+      this.worldInteractionsVisual.update(
+        signals.simTime,
+        focusPos,
+        activeInteractableId,
+        activeGrappleAnchorId,
+        this.worldInteractWindScratch
+      );
+    }
     if (this.fallbackFootprintDecals) {
       this.fallbackFootprintDecals.update(safeDt);
     }
@@ -5727,12 +6042,50 @@ export class WorldRenderer {
           this.onFootPilot.group.rotation.set(0, ofs.yaw, 0);
           this.onFootPilot.group.visible = true;
           this.onFootPilot.setFirstPersonMode(this.firstPersonPilotEnabled);
+
+          const horizSpeed = Math.hypot(ofs.vel.x, ofs.vel.z);
+          const isCrouching = Boolean(
+            (ofs as { isCrouching?: boolean }).isCrouching ||
+              ofs.parkourVerb === 'slide' ||
+              ofs.parkourVerb === 'coil_jump'
+          );
+          if (ofs.wallRunSide !== 0) {
+            this.lastFallbackWallRunSide = ofs.wallRunSide;
+          }
+          const kickSide = ofs.wallRunSide !== 0 ? ofs.wallRunSide : (this.lastFallbackWallRunSide ?? 1);
+          let pose: Pilot3DPoseKind = 'standing_idle';
+          if (ofs.swimming) pose = 'swimming';
+          else if (ofs.parkourVerb === 'skill_roll') pose = 'skill_roll';
+          else if (ofs.parkourVerb === 'stumble') pose = 'stumble';
+          else if (ofs.parkourVerb === 'wall_kick') {
+            pose = kickSide < 0 ? 'wall_run_left' : 'wall_run_right';
+          } else if (ofs.parkourVerb === 'horiz_wall_run_l' || ofs.wallRunSide < 0) pose = 'wall_run_left';
+          else if (ofs.parkourVerb === 'horiz_wall_run_r' || ofs.wallRunSide > 0) pose = 'wall_run_right';
+          else if (ofs.parkourVerb === 'vert_wall_climb') pose = 'wall_climb';
+          else if (
+            ofs.parkourVerb === 'speed_vault' ||
+            ofs.parkourVerb === 'kong_vault' ||
+            ofs.parkourVerb === 'thermal_vault'
+          ) {
+            pose = 'vaulting';
+          } else if (ofs.parkourVerb === 'ledge_mantle' || ofs.ledgeGrabActive) pose = 'mantling';
+          else if (ofs.parkourVerb === 'vine_swing') pose = 'vine_swing';
+          else if (ofs.parkourVerb === 'slide') pose = 'sliding';
+          else if (isCrouching) pose = 'crouching';
+          else if (ofs.activeTool === 'scanner' && horizSpeed < 3.5) pose = 'scanning';
+          else if (ofs.wading) pose = 'wading';
+          else if (!ofs.grounded) pose = 'airborne_fall';
+          else if (ofs.quickTurnTimer > 0.01) pose = 'turn_pivot';
+          else if (horizSpeed >= 7.2) pose = 'sprinting';
+          else if (horizSpeed >= 3.2) pose = 'jogging';
+          else if (horizSpeed >= 0.45) pose = 'walking';
+
           this.defaultPilotPoseParams.walkPhase = ofs.walkPhase;
           this.defaultPilotPoseParams.breathRateHz = ofs.breathRateHz;
           this.defaultPilotPoseParams.airborne = !ofs.grounded;
-          this.defaultPilotPoseParams.crouch =
-            ofs.parkourVerb === 'slide' || ofs.parkourVerb === 'coil_jump' ? 0.85 : 0;
-          this.onFootPilot.update('standing_idle', this.defaultPilotPoseParams, safeDt, signals.simTime);
+          this.defaultPilotPoseParams.crouch = isCrouching ? 0.85 : 0;
+          this.defaultPilotPoseParams.tierAccentHex = CRAFT_SPECS[player.tier]?.accentColorHex;
+          this.onFootPilot.update(pose, this.defaultPilotPoseParams, safeDt, signals.simTime);
         } else {
           this.onFootPilot.group.visible = false;
         }
@@ -6373,13 +6726,21 @@ export class WorldRenderer {
         this.cockpitSunLight !== null &&
         this.cockpitSunLight.shadow.map === null);
 
+    const planarTierCfg = getPlanarReflectionTierConfig(activeTier);
+    const planarMaxAgl = planarTierCfg.maxAglM;
+    const planarFade = Number.isFinite(planarMaxAgl)
+      ? 1 - smoothstep(Math.max(0, planarMaxAgl - 40), planarMaxAgl, focusAgl)
+      : 1;
+    this.lastPlanarFade = planarTierCfg.enabled && hasWaterInWorld && !cameraSubmerged && !aboveKarmanVacuum
+      ? planarFade
+      : 0;
     const planarEligible =
       Boolean(this.planarReflection) &&
-      activeTier !== 'PERF' &&
+      planarTierCfg.enabled &&
       hasWaterInWorld &&
       !cameraSubmerged &&
       !aboveKarmanVacuum &&
-      focusAgl <= 260;
+      focusAgl <= planarMaxAgl;
 
     const frameIdx = this.renderFrameIndex ?? 0;
     this.renderFrameIndex = frameIdx + 1;
@@ -6390,52 +6751,42 @@ export class WorldRenderer {
       (this.lastRtSlot === 'mirrorRT' ||
         (!this.cockpitVisible && this.lastRtSlot === 'sunShadow'));
     if (this.planarReflection && reservePlanarSlot) {
-      const prevWeatherVis = this.weatherParticlesHandle
-        ? this.weatherParticlesHandle.mesh.visible
-        : false;
-      ranPlanarThisFrame = this.planarReflection.renderIfDue({
-        renderer: this.renderer,
-        scene: this.scene,
-        camera: this.camera,
-        tier: activeTier,
-        frameIndex: frameIdx,
-        waterLevel: waterY,
-        aglM: focusAgl,
-        hasWater: hasWaterInWorld && focusAgl <= 260,
-        submerged: cameraSubmerged,
-        aboveKarmanVacuum,
-        otherRtRanThisFrame: false,
-        sunShadowRanThisFrame: false,
-        mirrorRtRanThisFrame: false,
-        onBeforeRender: (reflCam) => {
-          if (this.weatherParticlesHandle) {
-            this.weatherParticlesHandle.mesh.visible = false;
-          }
-          if (this.worldGroup.visible) this.selectClouds?.(reflCam);
-        },
-        onAfterRender: () => {
-          if (this.weatherParticlesHandle) {
-            this.weatherParticlesHandle.mesh.visible = prevWeatherVis;
-          }
-        },
-      });
+      const opts = this.ensurePlanarRenderOpts();
+      opts.renderer = this.renderer;
+      opts.scene = this.scene;
+      opts.camera = this.camera;
+      opts.tier = activeTier;
+      opts.frameIndex = frameIdx;
+      opts.waterLevel = meanWaterLevel;
+      opts.aglM = focusAgl;
+      opts.hasWater = hasWaterInWorld && focusAgl <= planarMaxAgl;
+      opts.submerged = cameraSubmerged;
+      opts.aboveKarmanVacuum = aboveKarmanVacuum;
+      opts.otherRtRanThisFrame = false;
+      opts.sunShadowRanThisFrame = false;
+      opts.mirrorRtRanThisFrame = false;
+      opts.onBeforeRender = this.planarOnBeforeRenderFn ?? undefined;
+      opts.onAfterRender = this.planarOnAfterRenderFn ?? undefined;
+      ranPlanarThisFrame = this.planarReflection.renderIfDue(opts);
     } else if (this.planarReflection && !planarEligible) {
-      // Ensure PERF releases RT and disabled states clear uHasPlanarReflection cleanly.
-      this.planarReflection.renderIfDue({
-        renderer: this.renderer,
-        scene: this.scene,
-        camera: this.camera,
-        tier: activeTier,
-        frameIndex: frameIdx,
-        waterLevel: waterY,
-        aglM: focusAgl,
-        hasWater: hasWaterInWorld && focusAgl <= 260,
-        submerged: cameraSubmerged,
-        aboveKarmanVacuum,
-        otherRtRanThisFrame: true,
-        sunShadowRanThisFrame: false,
-        mirrorRtRanThisFrame: false,
-      });
+      // Ensure PERF releases RT and disabled states clear uHasPlanarReflection cleanly (zero heap allocs).
+      const opts = this.ensurePlanarRenderOpts();
+      opts.renderer = this.renderer;
+      opts.scene = this.scene;
+      opts.camera = this.camera;
+      opts.tier = activeTier;
+      opts.frameIndex = frameIdx;
+      opts.waterLevel = meanWaterLevel;
+      opts.aglM = focusAgl;
+      opts.hasWater = hasWaterInWorld && focusAgl <= planarMaxAgl;
+      opts.submerged = cameraSubmerged;
+      opts.aboveKarmanVacuum = aboveKarmanVacuum;
+      opts.otherRtRanThisFrame = true;
+      opts.sunShadowRanThisFrame = false;
+      opts.mirrorRtRanThisFrame = false;
+      opts.onBeforeRender = undefined;
+      opts.onAfterRender = undefined;
+      this.planarReflection.renderIfDue(opts);
     }
 
     const mirrorCadenceUnblocked =
@@ -6520,11 +6871,18 @@ export class WorldRenderer {
 
     // 12B. Layer-isolated shadow map pass via real renderer.render() into a 1×1 scratch target:
     // - Cockpit mode: cockpitSunLight (1024²) renders strictly Layer-1 ±0.92m cockpit meshes.
-    // - Exterior mode: cockpitSunLight (1024²) retargets to Layer-0 ±18m texel-snapped Near Cascade (3.5 cm texels).
+    // - Exterior mode: cockpitSunLight (1024²) retargets to Layer-0 ±18m texel-snapped Near Cascade (3.5 cm texels)
+    //   and is strictly mutually excluded from sunLight shadow refreshes on the same frame.
     // - sunLight (2048²) updates natively inside composer.render() (or renderer.render() on PERF).
+    const isNearCascadeActive = isNearCascade && this.cockpitSunLight !== null;
+    const needsInitialNearCascade =
+      isNearCascadeActive &&
+      this.sunLight.shadow.map !== null &&
+      this.cockpitSunLight!.shadow.map === null;
     const needsSunShadow =
       !aboveKarmanVacuum &&
       !ranPlanarThisFrame &&
+      !needsInitialNearCascade &&
       (this.sunLight.shadow.map === null || (shadowNeedsUpdate && !ranMirrorThisFrame));
     if (!aboveKarmanVacuum && shadowNeedsUpdate && !needsSunShadow) {
       this.shadowForceRefresh = true;
@@ -6578,8 +6936,12 @@ export class WorldRenderer {
     const needsCockpitShadow =
       allowCockpitOrNear &&
       !ranPlanarThisFrame &&
+      !(isNearCascadeActive && needsSunShadow) &&
       this.cockpitSunLight !== null &&
-      (this.cockpitSunLight.shadow.map === null || (wantCockpitShadow && !ranMirrorThisFrame));
+      (this.cockpitSunLight.shadow.map === null ||
+        ((!isNearCascadeActive || this.cockpitSunLight.intensity > 0.001) &&
+          wantCockpitShadow &&
+          !ranMirrorThisFrame));
     if (allowCockpitOrNear && this.cockpitSunLight !== null && wantCockpitShadow && !needsCockpitShadow) {
       this.cockpitShadowForceRefresh = true;
     } else if (needsCockpitShadow) {
@@ -6619,6 +6981,9 @@ export class WorldRenderer {
       const prevSunCast = this.sunLight.castShadow;
       const prevCockpitCast = prevCockpitLight.castShadow;
       const prevAutoClear = this.renderer.autoClear;
+      const prevWorldVis = this.worldGroup.visible;
+      const prevSkyVis = this.skyPhenomena?.root ? this.skyPhenomena.root.visible : false;
+      const prevDynVis = this.dynamicGroup.visible;
       try {
         this.scene.updateMatrixWorld();
         this.scene.overrideMaterial = this.shadowDummyMat;
@@ -6630,6 +6995,14 @@ export class WorldRenderer {
         prevCockpitLight.shadow.needsUpdate = true;
         this.cockpitShadowLayerCam.copy(this.camera, false);
         this.cockpitShadowLayerCam.layers.set(isNearCascade ? 0 : 1);
+        if (isNearCascade) {
+          // Optimize Layer-0 ±18m near-cascade pass: restrict frustum far plane and exclude macro distant worldGroup meshes.
+          this.cockpitShadowLayerCam.far = 55;
+          this.cockpitShadowLayerCam.updateProjectionMatrix();
+          this.worldGroup.visible = false;
+          this.dynamicGroup.visible = false;
+          if (this.skyPhenomena?.root) this.skyPhenomena.root.visible = false;
+        }
         this.renderer.shadowMap.needsUpdate = true;
         this.renderer.render(this.scene, this.cockpitShadowLayerCam);
       } finally {
@@ -6640,6 +7013,11 @@ export class WorldRenderer {
         this.sunLight.castShadow = prevSunCast;
         prevCockpitLight.castShadow = isNearCascade ? true : prevCockpitCast;
         prevCockpitLight.shadow.needsUpdate = false;
+        if (isNearCascade) {
+          this.worldGroup.visible = prevWorldVis;
+          this.dynamicGroup.visible = prevDynVis;
+          if (this.skyPhenomena?.root) this.skyPhenomena.root.visible = prevSkyVis;
+        }
       }
     }
 
@@ -6654,13 +7032,20 @@ export class WorldRenderer {
     if (this.waterHandle?.setPlanarReflection && this.planarReflection) {
       const prTex = this.planarReflection.getTexture();
       const prEnabled =
-        planarEligible && this.planarReflection.hasValidReflection() && prTex !== null;
+        planarEligible &&
+        planarFade > 0.001 &&
+        this.planarReflection.hasValidReflection() &&
+        prTex !== null;
       this.waterHandle.setPlanarReflection(
         prTex,
         this.planarReflection.reflectionTextureMatrix,
         prEnabled,
         this.planarReflection.uniforms.uWaterClipY.value
       );
+      const uFade = this.waterHandle.uniforms?.uPlanarReflectionFade;
+      if (uFade) {
+        uFade.value = prEnabled ? planarFade : 0;
+      }
     }
 
     this.sunLight.shadow.needsUpdate = needsSunShadow;
@@ -6674,7 +7059,10 @@ export class WorldRenderer {
       // Complete EffectComposer bypass on PERF tier (zero bloom / post-FX overhead)
       this.renderer.render(this.scene, this.camera);
     } else {
-      this.composer.render();
+      if (!this.composer) {
+        this.ensureComposer(activeTier, this.renderer.getPixelRatio());
+      }
+      this.composer!.render();
     }
 
     if (needsSunShadow) {
@@ -6916,12 +7304,12 @@ export class WorldRenderer {
     if (typeof window !== 'undefined' && this.frameGovernor.setNativePixelRatio(window.devicePixelRatio)) {
       const nextDpr = this.frameGovernor.targetPixelRatio;
       this.renderer.setPixelRatio(nextDpr);
-      this.composer.setPixelRatio(nextDpr);
+      this.composer?.setPixelRatio(nextDpr);
     }
     const activeDpr = this.renderer.getPixelRatio();
     this.renderer.setSize(this.viewportWidth, this.viewportHeight);
-    this.composer.setSize(this.viewportWidth, this.viewportHeight);
-    this.bloomPass.setSize(
+    this.composer?.setSize(this.viewportWidth, this.viewportHeight);
+    this.bloomPass?.setSize(
       Math.max(1, Math.round(this.viewportWidth * activeDpr)),
       Math.max(1, Math.round(this.viewportHeight * activeDpr))
     );
@@ -6944,10 +7332,15 @@ export class WorldRenderer {
       this.secretSitesVisual.dispose();
       this.secretSitesVisual = null;
     }
+    if (this.worldInteractionsVisual) {
+      this.worldInteractionsVisual.dispose();
+      this.worldInteractionsVisual = null;
+    }
     if (this.fallbackFootprintDecals) {
       this.fallbackFootprintDecals.dispose();
       this.fallbackFootprintDecals = null;
     }
+    this.activeParkedCraftMount = null;
     if (this.onFootPilot) {
       this.onFootPilot.group.removeFromParent();
       this.onFootPilot.dispose();
@@ -7001,10 +7394,6 @@ export class WorldRenderer {
       }
     };
 
-    this.reentryBowGroup.traverse(obj => {
-      if (obj instanceof THREE.Mesh) addGeo(obj.geometry);
-    });
-    addMat(this.reentryBowMat);
     this.skyDome?.dispose?.();
     if (this.starPoints) {
       addGeo(this.starPoints.geometry);
@@ -7114,6 +7503,7 @@ export class WorldRenderer {
     for (const geo of geosToDispose) geo.dispose();
     for (const mat of matsToDispose) mat.dispose();
 
+    this.sunLight?.shadow?.dispose?.();
     this.sunLight?.dispose?.();
     this.skyPhenomena.dispose();
     this.planarReflection?.dispose();
@@ -7121,13 +7511,15 @@ export class WorldRenderer {
     this.shadowScratchRT.dispose();
     this.shadowDummyMat.dispose();
     disposeSharedPrimitiveCache();
-    this.bloomPass.dispose();
-    for (const pass of this.composer.passes) {
-      if (pass !== this.bloomPass && typeof (pass as { dispose?: unknown }).dispose === 'function') {
-        (pass as { dispose(): void }).dispose();
+    this.bloomPass?.dispose();
+    if (this.composer) {
+      for (const pass of this.composer.passes) {
+        if (pass !== this.bloomPass && typeof (pass as { dispose?: unknown }).dispose === 'function') {
+          (pass as { dispose(): void }).dispose();
+        }
       }
+      this.composer.dispose();
     }
-    this.composer.dispose();
     this.renderer.dispose();
   }
 }

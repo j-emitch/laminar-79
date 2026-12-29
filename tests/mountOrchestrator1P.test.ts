@@ -5,9 +5,14 @@ import {
   FIRST_PERSON_MOUNT_DURATION_SEC,
   FIRST_PERSON_SWAP_DURATION_SEC,
 } from '../src/boarding/mountOrchestrator';
+import { createSpeederScene, type SpeederSceneCameraOut } from '../src/render/speederScene';
+import { ENCOUNTERS } from '../src/campaign/encounters';
 import { CRAFT_TIER_IDS } from '../src/sim/craftSpecs';
+import { RegionTerrain } from '../src/sim/regionTerrain';
 import type { CraftTierId } from '../src/sim/types';
-import type { VehicleMode } from '../src/sim/vehicleMode';
+import { createEmptyBoardingState, type VehicleMode } from '../src/sim/vehicleMode';
+import { createHoverboardState } from '../src/speeders/hoverboardDynamics';
+import { createWindsurfState } from '../src/speeders/windsurfDynamics';
 
 type RestingMode = Exclude<VehicleMode, 'boarding'>;
 
@@ -419,5 +424,219 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
     expect(orch.rollRad).toBe(0);
     expect(orch.activeMode).toBe('aircraft');
     orch.dispose();
+  });
+
+  it('scales 1P recall boarding duration on distances > 8.4m so step delta stays strictly < 0.15 m/frame @ 60 Hz', () => {
+    const dt = 1 / 60;
+    const orch = createMountOrchestrator('on_foot');
+    const craftPos = { x: 0, y: 0, z: 0 };
+    const cases: Array<{ from: RestingMode; to: RestingMode; distX: number; tier: CraftTierId }> = [
+      { from: 'on_foot', to: 'aircraft', distX: 8.4, tier: 'sol_drifter' },
+      { from: 'on_foot', to: 'aircraft', distX: 12.0, tier: 'sol_drifter' },
+      { from: 'on_foot', to: 'aircraft', distX: 25.0, tier: 'stardust' },
+      { from: 'on_foot', to: 'aircraft', distX: 45.0, tier: 'chronos_dart' },
+      { from: 'on_foot', to: 'hoverboard', distX: 15.0, tier: 'velvet_saucer' },
+    ];
+
+    for (const c of cases) {
+      const label = `recall ${c.tier} ${c.from}->${c.to} distX=${c.distX}`;
+      orch.setActiveMode(c.from);
+      const started = orch.startTransition(c.to, {
+        craftTier: c.tier,
+        craftPos,
+        craftYaw: 0,
+        targetPos: { x: c.distX, y: 0, z: 0 },
+        targetYaw: 0.4,
+        onWater: false,
+        firstPerson: true,
+        startCameraPos:
+          c.to === 'aircraft'
+            ? { x: c.distX, y: 1.62, z: 0 }
+            : { x: 0, y: 1.62, z: 0 },
+        startCameraRollRad: 0.05,
+        targetCameraRollRad: -0.04,
+      });
+      expect(started, label).toBe(true);
+      expect(orch.state.durationSec, `${label} scaled duration`).toBeGreaterThan(
+        FIRST_PERSON_MOUNT_DURATION_SEC
+      );
+
+      let prevCam = { ...orch.state.cameraPos };
+      let prevLook = { ...orch.state.cameraLookAt };
+      let worstPosDelta = 0;
+      let worstLookDeg = 0;
+      let completed: VehicleMode | null = null;
+      const maxTicks = Math.ceil(orch.state.durationSec * 60) + 10;
+
+      for (let tick = 1; tick <= maxTicks; tick++) {
+        const res = orch.step(dt, tick * dt);
+        const posDelta = Math.hypot(
+          orch.state.cameraPos.x - prevCam.x,
+          orch.state.cameraPos.y - prevCam.y,
+          orch.state.cameraPos.z - prevCam.z
+        );
+        const lookDeg = lookAngleDeg(prevCam, prevLook, orch.state.cameraPos, orch.state.cameraLookAt);
+        if (posDelta > worstPosDelta) worstPosDelta = posDelta;
+        if (lookDeg > worstLookDeg) worstLookDeg = lookDeg;
+        expect(posDelta, `${label} posDelta@${tick}`).toBeLessThan(0.15);
+        expect(lookDeg, `${label} lookDeg@${tick}`).toBeLessThan(6.0);
+        prevCam = { ...orch.state.cameraPos };
+        prevLook = { ...orch.state.cameraLookAt };
+        if (res !== null) {
+          completed = res;
+          break;
+        }
+      }
+
+      expect(completed, label).toBe(c.to);
+      expect(orch.state.progress, label).toBe(1);
+      expect(orch.rollRad, label).toBeCloseTo(-0.04, 6);
+      expect(worstPosDelta, label).toBeLessThan(0.15);
+      expect(worstLookDeg, label).toBeLessThan(6.0);
+    }
+
+    orch.dispose();
+  });
+
+  it('hides rider head/neck/hose/chains in speeder & boarding 1P and disables transition camera lag', () => {
+    const enc = ENCOUNTERS.find((e) => e.id === 'calibration');
+    if (!enc) throw new Error('calibration encounter missing');
+    const terrain = new RegionTerrain(enc.terrainConfig);
+    const scene = createSpeederScene();
+    scene.syncWorld(enc.terrainConfig.biome, terrain, enc.climateConfig, []);
+
+    const groundY = terrain.heightAt(0, 0);
+    const hb = createHoverboardState({ x: 0, y: groundY + 0.5, z: 0 }, 0);
+    hb.active = true;
+    const ws = createWindsurfState({ x: 0, y: groundY + 0.5, z: 0 }, 0);
+    ws.active = true;
+    const trans = createEmptyBoardingState();
+    const camOut: SpeederSceneCameraOut = {
+      active: false,
+      pos: { x: 0, y: 0, z: 0 },
+      lookAt: { x: 0, y: 0, z: 0 },
+      fovDeg: 64,
+    };
+
+    const getPilotPart = (name: string): THREE.Object3D | undefined =>
+      scene.root.getObjectByName(name);
+
+    const baseParams = {
+      mode: 'hoverboard' as VehicleMode,
+      transition: trans,
+      hoverboard: hb,
+      windsurf: ws,
+      hoverDeployAlpha: 1,
+      windsurfRigRaiseAlpha: 0,
+      tierAccentHex: 0x38bdf8,
+      biome: enc.terrainConfig.biome,
+      terrain,
+      climate: enc.climateConfig,
+      docks: [],
+      cameraMode: 'chase' as const,
+      dt: 1 / 60,
+      simTime: 1.0,
+    };
+
+    try {
+      // Hoverboard 3P keeps full helmet/head/neck/hose/chains visible.
+      scene.update({ ...baseParams, mode: 'hoverboard', firstPerson: false }, camOut);
+      expect(getPilotPart('pilot3d_head_visual')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_neck_visual')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_o2_hose')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_secondary_chains')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_head_shadow_proxy')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_head_shadow_proxy')?.castShadow).toBe(true);
+
+      // Hoverboard 1P hides opaque head/neck/hose/chains while preserving shadow proxy.
+      scene.update({ ...baseParams, mode: 'hoverboard', firstPerson: true }, camOut);
+      expect(getPilotPart('pilot3d_head_visual')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_neck_visual')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_o2_hose')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_secondary_chains')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_head_shadow_proxy')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_head_shadow_proxy')?.castShadow).toBe(true);
+
+      // Windsurf 1P also keeps them hidden; switching back to 3P restores them.
+      scene.update(
+        { ...baseParams, mode: 'windsurf', hoverDeployAlpha: 0, windsurfRigRaiseAlpha: 1, firstPerson: true },
+        camOut
+      );
+      expect(getPilotPart('pilot3d_head_visual')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_neck_visual')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_o2_hose')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_secondary_chains')?.visible).toBe(false);
+
+      scene.update(
+        { ...baseParams, mode: 'windsurf', hoverDeployAlpha: 0, windsurfRigRaiseAlpha: 1, firstPerson: false },
+        camOut
+      );
+      expect(getPilotPart('pilot3d_head_visual')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_neck_visual')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_o2_hose')?.visible).toBe(true);
+      expect(getPilotPart('pilot3d_secondary_chains')?.visible).toBe(true);
+
+      // setFirstPersonMode(true) applies to boarding transitions even when params.firstPerson is omitted.
+      const safeCamY = (x: number, z: number): number =>
+        Math.max(terrain.heightAt(x, z), enc.climateConfig.waterLevel) + 4.0;
+      trans.active = true;
+      trans.fromMode = 'aircraft';
+      trans.toMode = 'hoverboard';
+      trans.progress = 0.4;
+      trans.pilotWorldPos = { x: 0, y: groundY, z: 0 };
+      const p1Y = safeCamY(2.0, 3.0);
+      trans.cameraPos = { x: 2.0, y: p1Y, z: 3.0 };
+      trans.cameraLookAt = { x: 2.0, y: p1Y - 0.2, z: -7.0 };
+
+      scene.resetCamera({ x: 0, y: groundY, z: 0 }, 0);
+      scene.setFirstPersonMode(true);
+      scene.update({ ...baseParams, mode: 'boarding' }, camOut);
+      expect(getPilotPart('pilot3d_head_visual')?.visible).toBe(false);
+      expect(getPilotPart('pilot3d_o2_hose')?.visible).toBe(false);
+      // Zero exp(-14*dt) lag during 1P boarding.
+      expect(camOut.pos.x).toBeCloseTo(trans.cameraPos.x, 6);
+      expect(camOut.pos.y).toBeCloseTo(trans.cameraPos.y, 6);
+      expect(camOut.pos.z).toBeCloseTo(trans.cameraPos.z, 6);
+      expect(camOut.lookAt.x).toBeCloseTo(trans.cameraLookAt.x, 6);
+      expect(camOut.lookAt.y).toBeCloseTo(trans.cameraLookAt.y, 6);
+      expect(camOut.lookAt.z).toBeCloseTo(trans.cameraLookAt.z, 6);
+
+      // Subsequent 1P boarding step tracks exactly with zero lag.
+      const p2Y = safeCamY(5.5, -1.5);
+      trans.cameraPos = { x: 5.5, y: p2Y, z: -1.5 };
+      trans.cameraLookAt = { x: 1.5, y: p2Y - 0.2, z: -11.0 };
+      scene.update({ ...baseParams, mode: 'boarding', firstPerson: true }, camOut);
+      expect(camOut.pos.x).toBeCloseTo(trans.cameraPos.x, 6);
+      expect(camOut.pos.y).toBeCloseTo(trans.cameraPos.y, 6);
+      expect(camOut.pos.z).toBeCloseTo(trans.cameraPos.z, 6);
+      expect(camOut.lookAt.x).toBeCloseTo(trans.cameraLookAt.x, 6);
+      expect(camOut.lookAt.y).toBeCloseTo(trans.cameraLookAt.y, 6);
+      expect(camOut.lookAt.z).toBeCloseTo(trans.cameraLookAt.z, 6);
+
+      // instantFirstPersonCam=true disables lag even if firstPerson=false.
+      const p3Y = safeCamY(-1.2, 4.0);
+      trans.cameraPos = { x: -1.2, y: p3Y, z: 4.0 };
+      trans.cameraLookAt = { x: -1.2, y: p3Y - 0.2, z: -6.0 };
+      scene.update(
+        { ...baseParams, mode: 'boarding', firstPerson: false, instantFirstPersonCam: true },
+        camOut
+      );
+      expect(getPilotPart('pilot3d_head_visual')?.visible).toBe(true);
+      expect(camOut.pos.x).toBeCloseTo(trans.cameraPos.x, 6);
+      expect(camOut.pos.y).toBeCloseTo(trans.cameraPos.y, 6);
+      expect(camOut.pos.z).toBeCloseTo(trans.cameraPos.z, 6);
+
+      // Standard 3P boarding retains exp(-14*dt) smoothing.
+      const prevX = camOut.pos.x;
+      trans.cameraPos = { x: prevX + 4.0, y: safeCamY(prevX + 4.0, 4.0), z: 4.0 };
+      scene.update(
+        { ...baseParams, mode: 'boarding', firstPerson: false, instantFirstPersonCam: false },
+        camOut
+      );
+      expect(camOut.pos.x).toBeGreaterThan(prevX);
+      expect(camOut.pos.x).toBeLessThan(trans.cameraPos.x - 1.0);
+    } finally {
+      scene.dispose();
+    }
   });
 });

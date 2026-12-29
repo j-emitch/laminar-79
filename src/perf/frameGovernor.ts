@@ -81,6 +81,9 @@ const MIN_MANAGED_DPR = 0.85;
 const MAX_MANAGED_DPR = 1.5;
 const MIN_SAMPLE_MS = 0.25;
 const MAX_SAMPLE_MS = 250;
+const SEVERE_FRAME_MS = 100;
+const SEVERE_DOWN_STREAK_FRAMES = 3;
+const SEVERE_DOWN_COOLDOWN_CAP_MS = 300;
 const DOWN_STREAK_FRAMES = 10;
 const UP_STREAK_FRAMES = 24;
 const INITIAL_WARMUP_SAMPLES = 10;
@@ -132,6 +135,7 @@ export class FrameGovernor {
   private cooldownRemainingMs = 0;
   private downStreak = 0;
   private upStreak = 0;
+  private severeDownStreak = 0;
 
   private readonly reusableSnapshot: PerfMetricsSnapshot = {
     fps: 60,
@@ -227,6 +231,23 @@ export class FrameGovernor {
       this.cooldownRemainingMs = Math.max(0, this.cooldownRemainingMs - sample);
     }
 
+    if (sample > SEVERE_FRAME_MS) {
+      this.severeDownStreak++;
+      if (this.severeDownStreak >= SEVERE_DOWN_STREAK_FRAMES && this.tierIdx < TIER_ORDER.length - 1) {
+        const prevTierIdx = this.tierIdx;
+        const prevDpr = this._targetPixelRatio;
+        this.tierIdx++;
+        this.severeDownStreak = 0;
+        this.downStreak = 0;
+        this.upStreak = 0;
+        this.cooldownRemainingMs = Math.min(this.downCooldownMs, SEVERE_DOWN_COOLDOWN_CAP_MS);
+        this._targetPixelRatio = clampDprForProfile(TIER_ORDER[this.tierIdx].maxDpr, this.nativePixelRatio);
+        return this.tierIdx !== prevTierIdx || Math.abs(this._targetPixelRatio - prevDpr) > 1e-4;
+      }
+    } else {
+      this.severeDownStreak = 0;
+    }
+
     if (this.sampleCount < INITIAL_WARMUP_SAMPLES) {
       return false;
     }
@@ -306,5 +327,6 @@ export class FrameGovernor {
     this.cooldownRemainingMs = 0;
     this.downStreak = 0;
     this.upStreak = 0;
+    this.severeDownStreak = 0;
   }
 }

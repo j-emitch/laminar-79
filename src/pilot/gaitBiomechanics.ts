@@ -320,9 +320,9 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
     isCyclic: true,
   },
   sprint: {
-    cadenceHz: 1.88,
-    strideLengthM: 3.18,
-    dutyFactor: 0.27,
+    cadenceHz: 2.3,
+    strideLengthM: 2.6,
+    dutyFactor: 0.26,
     comBobM: 0.062,
     comSwayM: 0.014,
     comSurgeM: 0.036,
@@ -512,9 +512,9 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
     isCyclic: true,
   },
   wall_run_left: {
-    cadenceHz: 1.62,
-    strideLengthM: 2.65,
-    dutyFactor: 0.34,
+    cadenceHz: 2.2,
+    strideLengthM: 1.952,
+    dutyFactor: 0.26,
     comBobM: 0.042,
     comSwayM: 0.018,
     comSurgeM: 0.028,
@@ -544,9 +544,9 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
     isCyclic: true,
   },
   wall_run_right: {
-    cadenceHz: 1.62,
-    strideLengthM: 2.65,
-    dutyFactor: 0.34,
+    cadenceHz: 2.2,
+    strideLengthM: 1.952,
+    dutyFactor: 0.26,
     comBobM: 0.042,
     comSwayM: 0.018,
     comSurgeM: 0.028,
@@ -610,7 +610,7 @@ const REGIME_SPECS: Record<GaitRegime, BaseRegimeSpec> = {
   vault: {
     cadenceHz: 1.48,
     strideLengthM: 2.35,
-    dutyFactor: 0.18,
+    dutyFactor: 0.4,
     comBobM: 0.11,
     comSwayM: 0.014,
     comSurgeM: 0.038,
@@ -1094,8 +1094,9 @@ function evaluateFootFrame(
   const liftY = (1 - stanceWeight) * params.strideHeightM * swingArch;
 
   // Forefoot/toe-roll heel-strike → flat → toe-off weights (C2-smooth on S¹).
-  const heelHalfW = Math.min(0.22, Math.max(0.06, duty * 0.28));
-  const toeHalfW = Math.min(0.24, Math.max(0.07, duty * 0.3));
+  // Floors prevent ultra-narrow push-off bells from snapping ankles on short-duty running gaits.
+  const heelHalfW = Math.min(0.22, Math.max(0.14, duty * 0.28));
+  const toeHalfW = Math.min(0.24, Math.max(0.18, duty * 0.3));
   const heelCenter = Math.min(0.14, duty * 0.14);
   const toeCenter = Math.max(duty - toeHalfW * 0.55, duty * 0.84);
 

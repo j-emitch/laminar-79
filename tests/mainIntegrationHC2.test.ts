@@ -222,4 +222,79 @@ describe('main.ts Hill Climb II integration contracts', () => {
     expect(out.fovDeg).toBeLessThanOrEqual(ON_FOOT_MAX_FOV_DEG);
     expect(Number.isFinite(out.rollRad)).toBe(true);
   });
+
+  it('wires Round-2 GR1 hub fixes cleanly across main.ts and jevClient.ts', () => {
+    const jevSource = readFileSync(resolve(process.cwd(), 'src/ai/jevClient.ts'), 'utf8');
+    const r2Patterns = [
+      /launchDirectlyIntoOnFoot\(/,
+      /mode === 'on_foot'/,
+      /cam\.updateMatrixWorld\(true\)/,
+      /cam\.getWorldPosition\(/,
+      /cam\.getWorldQuaternion\(/,
+      /sp\.firstPerson\s*=/,
+      /sp\.instantFirstPersonCam\s*=/,
+      /setParkedCraftMount\?\.\(/,
+      /ON_FOOT_EYE_LOCAL_OFFSET_Z = -0\.125/,
+      /ON_FOOT_EYE_PITCH_FORWARD_SHIFT_M = 0\.032/,
+      /return 'crouching'/,
+      /hi\.dutyFactor\s*=/,
+      /hi\.landingEventSeq\s*=/,
+      /fp\.lateralOffsetM = 0\.11/,
+      /sys\?\.planetRadiusMeters/,
+      /sys\?\.atmosphereScaleHeight/,
+      /this\.sim\.hotBoardAircraft\(\{/,
+      /scannerYawAlreadyApplied\s*=\s*true/,
+      /advanceRadioOverlay\?\.\(/,
+      /formatSecretDisplayName\(/,
+      /recordPoiSpotted\(/,
+      /consumeDiscoveryEvents\(/,
+      /consumeInteractableEvents\(/,
+      /getWrongModeHint\(/,
+      /case 'select_tool':/,
+      /case 'cycle_tool':/,
+      /case 'cancel_tool':/,
+      /lastPointerLockExitMs/,
+      /computeCavernFactor\(/,
+      /worldVolcanicFactor/,
+      /worldAuroraFactor/,
+      /this\.audio\.isMuted\(\) \|\| this\.paused/,
+      /__laminarTestHooks/,
+      /setQualityTier\(/,
+      /setReentryState\(/,
+      /setWeathering\(/,
+      /deployOnFootGrounded\(/,
+    ];
+    for (const pattern of r2Patterns) {
+      expect(mainSource).toMatch(pattern);
+    }
+    expect(mainSource).not.toMatch(/planetRadiusM\s*:/);
+    expect(mainSource).not.toMatch(/headOut\.rollRad \* 0\.35/);
+    expect(jevSource).toMatch(/\.env\?\.PROD/);
+  });
+
+  it('guards Escape within 120ms after pointer lock exit and routes on-foot tool actions', () => {
+    const out = createEmptyInputRouteResult();
+    const graceCtx = createDefaultInputRouterContext({
+      mode: 'on_foot',
+      pointerLockActive: false,
+      lastPointerLockExitMs: 1000,
+      nowMs: 1080,
+    });
+    expect(routeKeyDownInto(out, 'Escape', graceCtx).action).toBe('release_pointer_lock');
+
+    const expiredCtx = createDefaultInputRouterContext({
+      mode: 'on_foot',
+      pointerLockActive: false,
+      lastPointerLockExitMs: 1000,
+      nowMs: 1200,
+    });
+    expect(routeKeyDownInto(out, 'Escape', expiredCtx).action).toBe('open_hangar');
+
+    expect(routeKeyDownInto(out, 'Digit1', expiredCtx).action).toBe('select_tool');
+    expect(routeKeyDownInto(out, 'Digit2', expiredCtx).tool).toBe('rangefinder');
+    expect(routeKeyDownInto(out, 'Digit3', expiredCtx).tool).toBe('grapple');
+    expect(routeKeyDownInto(out, 'KeyG', expiredCtx).tool).toBe('repair');
+    expect(routeKeyDownInto(out, 'BracketRight', expiredCtx).action).toBe('cycle_tool');
+    expect(routeKeyDownInto(out, 'KeyX', expiredCtx).action).toBe('cancel_tool');
+  });
 });

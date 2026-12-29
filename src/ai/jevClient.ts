@@ -102,6 +102,8 @@ export class JevCortexClient {
     if (this.statusChecked) return;
     this.statusChecked = true;
     if (globalThis.location?.protocol === 'file:') return;
+    // jevProxyMiddleware runs only on Vite's dev server; skip probing in static dist/ builds.
+    if (Boolean((import.meta as { env?: { PROD?: boolean } }).env?.PROD)) return;
     try {
       const res = await fetch('/api/jev-status');
       if (!res.ok) return;

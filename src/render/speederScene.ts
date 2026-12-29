@@ -102,6 +102,10 @@ export interface SpeederSceneUpdateParams {
   weatherIntensity?: number;
   /** Optional Pure Flow (V) mode toggle dimming diegetic parkour edge cues & weather drift. */
   pureFlow?: boolean;
+  /** Optional first-person mode flag hiding rider head/neck/hose/chains during speeder & boarding 1P. */
+  firstPerson?: boolean;
+  /** Optional flag disabling transition camera smoothing (auto-enabled when transitioning with firstPerson=true). */
+  instantFirstPersonCam?: boolean;
 }
 
 export interface SpeederSceneCameraOut {
@@ -124,6 +128,7 @@ export interface SpeederScene {
   setMicroDetailVisible(visible: boolean): void;
   isMicroDetailVisible(): boolean;
   setPureFlow(enabled: boolean): void;
+  setFirstPersonMode(enabled: boolean): void;
   stampFootprint(input: FootprintStampInput): number;
   getParkourMeshes(): ParkourMeshesHandle | null;
   getFootprintDecals(): FootprintDecalSystem;
@@ -223,6 +228,8 @@ export function createSpeederScene(): SpeederScene {
   let waveSpray: WaveSpraySystem | null = null;
   let microDetailVisible = true;
   let pureFlowEnabled = false;
+  let firstPersonMode = false;
+  let appliedPilotFirstPerson = false;
   let hasSyncedWorld = false;
   let sprayEmitAccum = 0;
   let disposed = false;
@@ -307,6 +314,19 @@ export function createSpeederScene(): SpeederScene {
     pureFlowEnabled = next;
     if (parkourMeshes) parkourMeshes.setPureFlow(next);
     if (livingEcosystems) livingEcosystems.setPureFlow(next);
+  }
+
+  function applyPilotFirstPerson(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (appliedPilotFirstPerson === next) return;
+    appliedPilotFirstPerson = next;
+    pilot3d.setFirstPersonMode(next);
+  }
+
+  function setFirstPersonMode(enabled: boolean): void {
+    if (disposed) return;
+    firstPersonMode = Boolean(enabled);
+    applyPilotFirstPerson(firstPersonMode);
   }
 
   function stampFootprint(input: FootprintStampInput): number {
@@ -778,6 +798,9 @@ export function createSpeederScene(): SpeederScene {
 
     const trans = params.transition;
     const isTransitioning = Boolean(trans.active || params.mode === 'boarding');
+    const isFirstPerson =
+      params.firstPerson !== undefined ? Boolean(params.firstPerson) : firstPersonMode;
+    applyPilotFirstPerson(isFirstPerson);
 
     // Auto-cull micro props (docks/ramps/props/parkour/footprints/flora/drift) in high-altitude flight (>220m AGL).
     if (typeof params.aglM === 'number' && Number.isFinite(params.aglM)) {
@@ -1174,7 +1197,8 @@ export function createSpeederScene(): SpeederScene {
     if (isTransitioning) {
       const tPos = trans.cameraPos;
       const tLook = trans.cameraLookAt;
-      const followAlpha = camInitialized ? 1 - Math.exp(-14 * safeDt) : 1;
+      const instantFirstPersonCam = Boolean(params.instantFirstPersonCam || isFirstPerson);
+      const followAlpha = instantFirstPersonCam || !camInitialized ? 1 : 1 - Math.exp(-14 * safeDt);
       camPos.x = lerpNum(camPos.x, finiteOr(tPos.x, camPos.x), followAlpha);
       camPos.y = lerpNum(camPos.y, finiteOr(tPos.y, camPos.y), followAlpha);
       camPos.z = lerpNum(camPos.z, finiteOr(tPos.z, camPos.z), followAlpha);
@@ -1461,6 +1485,7 @@ export function createSpeederScene(): SpeederScene {
     setMicroDetailVisible,
     isMicroDetailVisible,
     setPureFlow,
+    setFirstPersonMode,
     stampFootprint,
     getParkourMeshes,
     getFootprintDecals,

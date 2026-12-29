@@ -1,4 +1,5 @@
 import type { FlightWorld } from '../flightMastery';
+import { computeUnifiedJumpVelocity } from '../onFootLocomotion';
 import { TerrainField, getTerrainPreset, type TerrainBiomeId } from '../terrain';
 import {
   FOUNDATION_EMBED_DEPTH_M,
@@ -106,14 +107,15 @@ export interface ParkourCourseDef {
   slideTargetSpeedMs?: number;
 }
 
-const STANDARD_GRAVITY = 9.80665;
 const SPRINT_BASE_SPEED = 8.8;
-const JUMP_SPEED_1G = 5.45;
 
-/** Flat-ground sprint jump reach matching parkourEngine.ts computeJumpSpeed(g). */
+/**
+ * Flat-ground sprint jump reach matching onFootLocomotion.ts computeUnifiedJumpVelocity(g)
+ * and parkourEngine.ts computeJumpSpeed(g) (`5.0 * clamp((9.81 / g) ** 0.08, 0.9, 1.12)`).
+ */
 export function computeFlatSprintJumpReachM(gravityMs2: number): number {
   const g = Math.max(1.0, gravityMs2);
-  const vj = JUMP_SPEED_1G * Math.pow(g / STANDARD_GRAVITY, 0.18);
+  const vj = computeUnifiedJumpVelocity(g);
   const airTime = (2 * vj) / g;
   return SPRINT_BASE_SPEED * airTime;
 }
@@ -1114,7 +1116,7 @@ export function buildRocheSlingshotCourse(terrain?: TerrainField): ParkourCourse
     wpOnTerrain(tf, 298.5, -111, 'wall_run', 2.8, wallW.id, -1),
     wpOnTerrain(tf, 300, -128, 'run', 2.8),
     wpOnPiece(spring, 'springboard', 0, 0, 2.8),
-    wpOnPiece(ledge, 'run', 0, 0, 5.2),
+    wpOnPiece(ledge, 'ledge_grab', 0, 0, 5.2),
     wpOnTerrain(tf, 300, -172, 'run', 2.8),
     wpOnTerrain(tf, 300, -178, 'vault', 2.8, dv3.id),
     wpOnTerrain(tf, 300, -188, 'vault', 2.8, dv4.id),

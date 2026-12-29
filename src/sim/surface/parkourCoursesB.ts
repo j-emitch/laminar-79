@@ -71,18 +71,6 @@ export interface ParkourCourse {
   biomeSequence?: readonly TerrainBiomeId[];
 }
 
-export interface ParkourSlideRampSpec {
-  id: string;
-  surfaceKind: 'ice' | 'obsidian';
-  friction: number;
-  startX: number;
-  startZ: number;
-  endX: number;
-  endZ: number;
-  width: number;
-  clearanceM: number;
-}
-
 export interface ParkourCourseDefB {
   id: string;
   name: string;
@@ -103,7 +91,6 @@ export interface ParkourCourseDefB {
   wallRunBonusMult?: number;
   slideTargetSpeedMs?: number;
   slideFriction?: number;
-  slideRamp?: ParkourSlideRampSpec;
   vineReleaseLaunchMs?: number;
   thermalUpdraftVyMs?: number;
   maxGapReachM?: number;
@@ -128,14 +115,24 @@ function yawFromTo(x0: number, z0: number, x1: number, z1: number): number {
   return Math.atan2(-(x1 - x0), -(z1 - z0));
 }
 
-function computePolylineLength(points: readonly ParkourVec3[]): number {
-  let sum = 0;
-  for (let i = 1; i < points.length; i++) {
-    const dx = points[i].x - points[i - 1].x;
-    const dz = points[i].z - points[i - 1].z;
-    sum += Math.hypot(dx, dz);
+function computePolylineLengthM(
+  start: ParkourVec3,
+  waypoints: readonly ParkourWaypoint[],
+  finish: ParkourVec3,
+): number {
+  let total = 0;
+  let px = start.x;
+  let py = start.y;
+  let pz = start.z;
+  for (let i = 0; i < waypoints.length; i++) {
+    const wp = waypoints[i];
+    total += Math.hypot(wp.x - px, wp.y - py, wp.z - pz);
+    px = wp.x;
+    py = wp.y;
+    pz = wp.z;
   }
-  return sum;
+  total += Math.hypot(finish.x - px, finish.y - py, finish.z - pz);
+  return total;
 }
 
 // ---------------------------------------------------------------------------
@@ -1142,17 +1139,6 @@ export const PARKOUR_COURSE_DEFS_B: Record<
     thermalUpdraftVyMs: 8.6,
     slideFriction: SURFACE_PHYSICS_TABLE.obsidian.friction,
     slideTargetSpeedMs: 11.5,
-    slideRamp: {
-      id: 'vc_obsidian_slide_ramp',
-      surfaceKind: 'obsidian',
-      friction: SURFACE_PHYSICS_TABLE.obsidian.friction,
-      startX: -24,
-      startZ: 368,
-      endX: -24,
-      endZ: 384,
-      width: 7.5,
-      clearanceM: 1.27,
-    },
     maxGapReachM: 8.5,
   },
   borealis_fjord: {
@@ -1179,17 +1165,6 @@ export const PARKOUR_COURSE_DEFS_B: Record<
     wallRunBonusMult: 1.25,
     slideFriction: SURFACE_PHYSICS_TABLE.ice.friction,
     slideTargetSpeedMs: 12.2,
-    slideRamp: {
-      id: 'bf_ice_slide_ramp',
-      surfaceKind: 'ice',
-      friction: SURFACE_PHYSICS_TABLE.ice.friction,
-      startX: -41,
-      startZ: -210,
-      endX: -41,
-      endZ: -234,
-      width: 9.5,
-      clearanceM: 1.27,
-    },
     maxGapReachM: 10.5,
   },
   free_flight: {
@@ -1262,7 +1237,7 @@ function resolveCourseFromDef(
     };
   });
 
-  const lengthM = computePolylineLength(waypoints);
+  const lengthM = computePolylineLengthM(startPos, waypoints, finishPos);
 
   return {
     id: def.id,

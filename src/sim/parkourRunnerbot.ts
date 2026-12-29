@@ -391,6 +391,165 @@ interface BotMemory {
   lastProgressTimer: number;
   chimneyKickTimer: number;
   vineHoldTimer: number;
+  wpWallRunHit: boolean;
+  wpWallKickHit: boolean;
+}
+
+function getLocalAlongWall(
+  x: number,
+  z: number,
+  obb: WorldOBB,
+  nextX: number,
+  nextZ: number,
+): {
+  lx: number;
+  lz: number;
+  alongSign: 1 | -1;
+  sLocal: number;
+  faceDist: number;
+  side: 1 | -1;
+} {
+  const relX = x - obb.cx;
+  const relZ = z - obb.cz;
+  const lx = relX * obb.rx + relZ * obb.rz;
+  const lz = relX * obb.fx + relZ * obb.fz;
+  const alongDot = (nextX - obb.cx) * obb.fx + (nextZ - obb.cz) * obb.fz;
+  const alongSign: 1 | -1 = alongDot >= 0 ? 1 : -1;
+  const sLocal = lz * alongSign;
+  const side: 1 | -1 = lx >= 0 ? 1 : -1;
+  const faceDist = Math.abs(lx) - obb.hx;
+  return { lx, lz, alongSign, sLocal, faceDist, side };
+}
+
+function clampNum(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function hasLowCeilingAbove(
+  x: number,
+  y: number,
+  z: number,
+  pieces: readonly ResolvedParkourPiece[],
+): boolean {
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.kind !== 'ledge') continue;
+    const bottomY = p.obb.cy - p.obb.hy;
+    if (bottomY <= y + 0.35 || bottomY >= y + 1.95) continue;
+    if (isPointInsideOBBXZ(x, z, p.obb, CAPSULE_RADIUS + 0.25)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function advanceWaypoints(
+  mem: BotMemory,
+  state: ParkourState,
+  course: RunnableParkourCourse,
+  pieceById: Map<string, ResolvedParkourPiece>,
+): void {
+  const waypoints = course.waypoints;
+  const totalWaypoints = waypoints.length;
+  const bumpWp = (): void => {
+    mem.wpIndex += 1;
+    mem.lastProgressWp = mem.wpIndex;
+    mem.lastProgressTimer = 0;
+    mem.wpWallRunHit = false;
+    mem.wpWallKickHit = false;
+  };
+
+  while (mem.wpIndex < totalWaypoints) {
+    const wp = waypoints[mem.wpIndex];
+    const wpPiece = wp.pieceId ? pieceById.get(wp.pieceId) ?? null : null;
+    const wpRadius = wp.radius ?? (wp.action === 'springboard' || wp.action === 'thermal_vent' ? 1.85 : 2.35);
+    const hDist = Math.hypot(wp.x - state.x, wp.z - state.z);
+    const vDiff = state.y - wp.y;
+
+    // Hold wall_run waypoints until the bot actually latches a wall-run on that piece
+    // (unless it has already run past the far end of the wall).
+    if (wp.action === 'wall_run' && wpPiece?.isWallRunnable) {
+      const nextTarget = mem.wpIndex + 1 < totalWaypoints ? waypoints[mem.wpIndex + 1] : course.finishPos;
+      const loc = getLocalAlongWall(state.x, state.z, wpPiece.obb, nextTarget.x, nextTarget.z);
+      if (mem.wpWallRunHit) {
+        if (state.mode !== 'wall_run' || loc.sLocal >= wpPiece.obb.hz - 2.2) {
+          bumpWp();
+          continue;
+        }
+        break;
+      }
+      if (loc.sLocal > wpPiece.obb.hz - 1.0) {
+        bumpWp();
+        continue;
+      }
+      break;
+    }
+
+    // Hold chimney_pair wall_kick waypoints until a wall_kick_180 fires (or past far edge).
+    if (wp.action === 'wall_kick' && wpPiece?.kind === 'chimney_pair') {
+      const nextTarget = mem.wpIndex + 1 < totalWaypoints ? waypoints[mem.wpIndex + 1] : course.finishPos;
+      const loc = getLocalAlongWall(state.x, state.z, wpPiece.obb, nextTarget.x, nextTarget.z);
+      if (mem.wpWallKickHit || loc.sLocal > wpPiece.obb.hz + 0.5) {
+        bumpWp();
+        continue;
+      }
+      break;
+    }
+
+    const isFinalWp = mem.wpIndex === totalWaypoints - 1;
+    const needsElevated =
+      wp.action === 'wall_climb' || wp.action === 'ledge_grab';
+    const maxVertWindow = isFinalWp ? 6.2 : 5.5;
+    const verticalOk = needsElevated
+      ? vDiff >= -1.85 && vDiff <= 4.5
+      : Math.abs(vDiff) <= maxVertWindow ||
+        wp.action === 'vine_swing' ||
+        wp.action === 'thermal_vent' ||
+        wp.action === 'springboard' ||
+        wp.action === 'wall_run';
+
+    if (hDist <= wpRadius && verticalOk) {
+      bumpWp();
+      continue;
+    }
+
+    // Allow clean forward pass-through on run/drop/jump/vault waypoints (or ledge_grab when already above its deck!)
+    // when flying/overshooting past toward wp+1 — real players never do a 180° loop back to touch a cleared ledge/rail!
+    const isClearedLedge =
+      wp.action === 'ledge_grab' && state.y >= (wp.y - 0.1);
+    if (
+      mem.wpIndex + 1 < totalWaypoints &&
+      (wp.action === undefined ||
+        wp.action === 'run' ||
+        wp.action === 'drop' ||
+        wp.action === 'jump' ||
+        wp.action === 'vault' ||
+        isClearedLedge)
+    ) {
+      const nextWp = waypoints[mem.wpIndex + 1];
+      const segX = nextWp.x - wp.x;
+      const segZ = nextWp.z - wp.z;
+      const segLen = Math.hypot(segX, segZ);
+      if (segLen > 0.5) {
+        const pastDot = ((state.x - wp.x) * segX + (state.z - wp.z) * segZ) / segLen;
+        const distNext = Math.hypot(nextWp.x - state.x, nextWp.z - state.z);
+        const finDistNow = Math.hypot(course.finishPos.x - state.x, course.finishPos.z - state.z);
+        const finDistWp = Math.hypot(course.finishPos.x - wp.x, course.finishPos.z - wp.z);
+        const minPast = wp.action === 'vault' ? 1.0 : 0.2;
+        const maxPassDist =
+          wp.action === 'vault'
+            ? Math.max(wpRadius * 2.4, 6.5)
+            : wp.action === 'jump' || isClearedLedge
+              ? Math.max(wpRadius * 2.6, 8.5)
+              : Math.max(wpRadius * 2.8, 12.0);
+        if (pastDot > minPast && hDist <= maxPassDist && (distNext < segLen || distNext < hDist || finDistNow < finDistWp)) {
+          bumpWp();
+          continue;
+        }
+      }
+    }
+    break;
+  }
 }
 
 function resolveStartY(
@@ -473,6 +632,8 @@ export function runCourseWithBot(
     lastProgressTimer: 0,
     chimneyKickTimer: 0,
     vineHoldTimer: 0,
+    wpWallRunHit: false,
+    wpWallKickHit: false,
   };
 
   const maxSteps = Math.max(1, Math.ceil(safeMaxTime / safeDt));
@@ -504,69 +665,98 @@ export function runCourseWithBot(
     mem.stuckHopCooldown = Math.max(0, mem.stuckHopCooldown - safeDt);
 
     // Advance waypoints using proximity + vertical alignment + safe pass-through
-    while (mem.wpIndex < totalWaypoints) {
-      const wp = waypoints[mem.wpIndex];
-      const wpRadius = wp.radius ?? (wp.action === 'springboard' || wp.action === 'thermal_vent' ? 1.85 : 2.35);
-      const hDist = Math.hypot(wp.x - state.x, wp.z - state.z);
-      const vDiff = state.y - wp.y;
-      const needsElevated =
-        wp.action === 'wall_climb' || wp.action === 'ledge_grab';
-      const verticalOk = needsElevated
-        ? vDiff >= -1.85 && vDiff <= 4.5
-        : Math.abs(vDiff) <= 5.5 ||
-          wp.action === 'vine_swing' ||
-          wp.action === 'thermal_vent' ||
-          wp.action === 'springboard' ||
-          wp.action === 'wall_run';
-
-      if (hDist <= wpRadius && verticalOk) {
-        mem.wpIndex += 1;
-        mem.lastProgressWp = mem.wpIndex;
-        mem.lastProgressTimer = 0;
-        continue;
-      }
-
-      // Allow clean forward pass-through on run/drop/jump waypoints (or ledge_grab when already above its deck!)
-      // when flying/overshooting past toward wp+1 — real players never do a 180° loop back to touch a cleared ledge!
-      const isClearedLedge =
-        wp.action === 'ledge_grab' && state.y >= (wp.y - 0.1);
-      if (
-        mem.wpIndex + 1 < totalWaypoints &&
-        (wp.action === undefined ||
-          wp.action === 'run' ||
-          wp.action === 'drop' ||
-          wp.action === 'jump' ||
-          isClearedLedge)
-      ) {
-        const nextWp = waypoints[mem.wpIndex + 1];
-        const segX = nextWp.x - wp.x;
-        const segZ = nextWp.z - wp.z;
-        const segLen = Math.hypot(segX, segZ);
-        if (segLen > 0.5) {
-          const pastDot = ((state.x - wp.x) * segX + (state.z - wp.z) * segZ) / segLen;
-          const distNext = Math.hypot(nextWp.x - state.x, nextWp.z - state.z);
-          const finDistNow = Math.hypot(course.finishPos.x - state.x, course.finishPos.z - state.z);
-          const finDistWp = Math.hypot(course.finishPos.x - wp.x, course.finishPos.z - wp.z);
-          const maxPassDist =
-            wp.action === 'jump' || isClearedLedge
-              ? Math.max(wpRadius * 2.6, 8.5)
-              : Math.max(wpRadius * 2.8, 12.0);
-          if (pastDot > 0.2 && hDist <= maxPassDist && (distNext < segLen || distNext < hDist || finDistNow < finDistWp)) {
-            mem.wpIndex += 1;
-            mem.lastProgressWp = mem.wpIndex;
-            mem.lastProgressTimer = 0;
-            continue;
-          }
-        }
-      }
-      break;
-    }
+    advanceWaypoints(mem, state, course, pieceById);
 
     const activeWp: ParkourWaypoint | null = mem.wpIndex < totalWaypoints ? waypoints[mem.wpIndex] : null;
-    const targetX = activeWp ? activeWp.x : course.finishPos.x;
-    const targetY = activeWp ? activeWp.y : course.finishPos.y;
-    const targetZ = activeWp ? activeWp.z : course.finishPos.z;
     const wpPiece = activeWp?.pieceId ? pieceById.get(activeWp.pieceId) ?? null : null;
+    const nextWpAfterActive =
+      mem.wpIndex + 1 < totalWaypoints ? waypoints[mem.wpIndex + 1] : course.finishPos;
+
+    let targetX = activeWp ? activeWp.x : course.finishPos.x;
+    let targetY = activeWp ? activeWp.y : course.finishPos.y;
+    let targetZ = activeWp ? activeWp.z : course.finishPos.z;
+    let wallRunReadyToJump = false;
+    let chimneyReadyToJump = false;
+
+    // Guide grazing entry (~40–50° into wall face, strictly inside 25°–72°) for wall_run waypoints
+    if (
+      activeWp?.action === 'wall_run' &&
+      wpPiece?.isWallRunnable &&
+      !mem.wpWallRunHit &&
+      (state.mode === 'ground' || state.mode === 'air' || state.mode === 'slide')
+    ) {
+      const obb = wpPiece.obb;
+      const loc = getLocalAlongWall(state.x, state.z, obb, nextWpAfterActive.x, nextWpAfterActive.z);
+      let lxTarget: number;
+      let sTarget: number;
+      if (loc.sLocal < -obb.hz + 0.5) {
+        // Stage slightly outside the near corner so we never slam perpendicularly into the end face
+        lxTarget = loc.side * (obb.hx + 1.25);
+        sTarget = Math.max(-obb.hz + 2.0, loc.sLocal + 2.8);
+      } else {
+        // Turn on the ground first, angling ~42° into the wall face before jumping so AIR_ACCEL never flattens it >72°
+        lxTarget = loc.side * Math.max(0, obb.hx - 0.55);
+        sTarget = clampNum(
+          loc.sLocal + Math.max(0.85, loc.faceDist * 0.92),
+          -obb.hz + 1.5,
+          obb.hz - 1.0,
+        );
+        wallRunReadyToJump = loc.faceDist <= 1.5 && loc.sLocal <= obb.hz - 1.2;
+      }
+      const lzTarget = sTarget * loc.alongSign;
+      targetX = obb.cx + obb.rx * lxTarget + obb.fx * lzTarget;
+      targetZ = obb.cz + obb.rz * lxTarget + obb.fz * lzTarget;
+      targetY = state.y;
+    }
+
+    // Guide chimney_pair entry into one inner wall face on the ground, then hop into climb/wall_kick_180
+    if (
+      activeWp?.action === 'wall_kick' &&
+      wpPiece?.kind === 'chimney_pair' &&
+      !mem.wpWallKickHit &&
+      (state.mode === 'ground' || state.mode === 'air')
+    ) {
+      const obb = wpPiece.obb;
+      const loc = getLocalAlongWall(state.x, state.z, obb, nextWpAfterActive.x, nextWpAfterActive.z);
+      const innerHalf = wpPiece.chimneyGap * 0.5;
+      let lxTarget: number;
+      let sTarget: number;
+      if (loc.sLocal < -obb.hz + 0.8) {
+        // Enter cleanly through the chimney mouth centerline
+        lxTarget = 0;
+        sTarget = -obb.hz + 2.2;
+      } else {
+        const wallSide: 1 | -1 = loc.lx >= 0 ? 1 : -1;
+        lxTarget = wallSide * (innerHalf + 0.35);
+        sTarget = clampNum(loc.sLocal + 0.25, -obb.hz + 1.5, obb.hz - 1.2);
+        const distToInnerFace = Math.abs(wallSide * innerHalf - loc.lx);
+        chimneyReadyToJump = distToInnerFace <= 0.95 && loc.sLocal <= obb.hz - 0.8;
+      }
+      const lzTarget = sTarget * loc.alongSign;
+      targetX = obb.cx + obb.rx * lxTarget + obb.fx * lzTarget;
+      targetZ = obb.cz + obb.rz * lxTarget + obb.fz * lzTarget;
+      targetY = wpPiece.deckY;
+    }
+
+    // Aim perpendicularly into a ledge_grab face once already within its lateral span
+    // so oblique wall-run/skill-roll drifts never trigger >70° oblique rejection on the lip.
+    if (
+      activeWp?.action === 'ledge_grab' &&
+      wpPiece?.isLedgeGrabable &&
+      !isPointInsideOBBXZ(state.x, state.z, wpPiece.obb, 0.1) &&
+      (state.mode === 'ground' || state.mode === 'air' || state.mode === 'skill_roll')
+    ) {
+      const obb = wpPiece.obb;
+      const relX = state.x - obb.cx;
+      const relZ = state.z - obb.cz;
+      const lx = relX * obb.rx + relZ * obb.rz;
+      const lz = relX * obb.fx + relZ * obb.fz;
+      if (Math.abs(lx) <= obb.hx - 0.45 && Math.abs(lz) > obb.hz && Math.abs(lz) <= obb.hz + 10.0) {
+        const zSign: 1 | -1 = lz >= 0 ? 1 : -1;
+        targetX = obb.cx + obb.rx * lx + obb.fx * (zSign * (obb.hz - 0.5));
+        targetZ = obb.cz + obb.rz * lx + obb.fz * (zSign * (obb.hz - 0.5));
+      }
+    }
 
     const toX = targetX - state.x;
     const toZ = targetZ - state.z;
@@ -594,6 +784,9 @@ export function runCourseWithBot(
 
     const fwdX = -Math.sin(state.yawRad);
     const fwdZ = -Math.cos(state.yawRad);
+    const underLowCeiling =
+      hasLowCeilingAbove(state.x, state.y, state.z, course.pieces) ||
+      hasLowCeilingAbove(state.x + fwdX * 1.15, state.y, state.z + fwdZ * 1.15, course.pieces);
 
     // ------------------------------------------------------------------
     // Mode-specific 2-button grammar reflexes
@@ -619,19 +812,46 @@ export function runCourseWithBot(
         moveForward = 1;
       }
     } else if (state.mode === 'wall_run') {
-      upHeld = true;
-      moveForward = 1;
-      const awayDot = toUnitX * state.wallNormalX + toUnitZ * state.wallNormalZ;
-      const endOfWall = state.stateTimer >= state.wallRunMaxDuration - 0.14;
-      const kickForTarget =
-        state.stateTimer >= 0.24 && awayDot > 0.58 && toDist < 14 && activeWp?.action !== 'wall_run';
-      if (kickForTarget && awayDot > 0.85 && mem.quickTurnCooldown <= 0) {
-        quickTurnPressed = true;
-        mem.quickTurnCooldown = 0.28;
-        nextYaw = state.yawRad;
-      } else if (kickForTarget || (endOfWall && toDist > 1.8 && targetY >= state.y - 1.5)) {
-        upPressed = true;
+      const activeP = pieceById.get(state.activePieceId) ?? wpPiece;
+      const isChimney = activeP?.kind === 'chimney_pair';
+      let tooHighAboveDeck = false;
+      if (!isChimney && activeP?.kind !== 'ice_wall' && state.stateTimer >= 0.6 && state.y > nextWpAfterActive.y + 2.4) {
+        const belowNow = sampleSupportFloorY(
+          state.x,
+          state.y,
+          state.z,
+          course.pieces,
+          heightAt,
+          CAPSULE_RADIUS,
+        );
+        const belowAhead = sampleSupportFloorY(
+          state.x + state.vx * 0.35,
+          state.y,
+          state.z + state.vz * 0.35,
+          course.pieces,
+          heightAt,
+          CAPSULE_RADIUS,
+        );
+        tooHighAboveDeck =
+          belowNow.piece !== null &&
+          belowAhead.piece !== null &&
+          belowNow.piece.id === belowAhead.piece.id &&
+          belowNow.floorY >= nextWpAfterActive.y - 0.5;
       }
+      upHeld = !tooHighAboveDeck;
+      moveForward = 1;
+      if (
+        isChimney &&
+        activeWp?.action === 'wall_kick' &&
+        !mem.wpWallKickHit &&
+        state.stateTimer >= 0.06 &&
+        mem.quickTurnCooldown <= 0
+      ) {
+        quickTurnPressed = true;
+        mem.quickTurnCooldown = 0.22;
+        nextYaw = state.yawRad;
+      }
+      // On single-wall runs, let momentum carry forward naturally off the wall end (never kick 180° off narrow piers)
     } else if (state.mode === 'wall_climb') {
       upHeld = true;
       moveForward = 1;
@@ -645,16 +865,18 @@ export function runCourseWithBot(
         const lx = relX * activeP.obb.rx + relZ * activeP.obb.rz;
         const lz = relX * activeP.obb.fx + relZ * activeP.obb.fz;
         insideChimneySlot =
-          Math.abs(lx) <= activeP.chimneyGap * 0.5 + 0.25 &&
+          Math.abs(lx) <= activeP.chimneyGap * 0.5 + 0.35 &&
           Math.abs(lz) <= activeP.obb.hz;
       }
       const remainingToTop = activeP ? activeP.deckY - state.y : 0;
       const nearMaxClimb = state.y >= state.climbStartY + state.climbMaxReach - 0.22;
-      const awayDot = toUnitX * state.wallNormalX + toUnitZ * state.wallNormalZ;
+      const wantChimneyKickNow =
+        isChimney && activeWp?.action === 'wall_kick' && !mem.wpWallKickHit && mem.chimneyKickTimer >= 0.06;
       if (
         mem.quickTurnCooldown <= 0 &&
-        ((insideChimneySlot && remainingToTop > 2.05 && mem.chimneyKickTimer >= 0.24) ||
-          (nearMaxClimb && (insideChimneySlot || awayDot > 0.25)))
+        (wantChimneyKickNow ||
+          (insideChimneySlot && remainingToTop > 2.05 && mem.chimneyKickTimer >= 0.24) ||
+          (nearMaxClimb && insideChimneySlot))
       ) {
         quickTurnPressed = true;
         mem.quickTurnCooldown = 0.22;
@@ -676,20 +898,24 @@ export function runCourseWithBot(
       if (readyToRelease) mem.vineHoldTimer = 0;
     } else if (state.mode === 'slide') {
       const keepSlidingForWp = activeWp?.action === 'slide' && toDist > 2.2 && state.stateTimer < 1.1;
-      const aheadHit = findNearestPieceAhead(state, fwdX, fwdZ, course.pieces, 3.2);
+      const aheadHit = findNearestPieceAhead(state, fwdX, fwdZ, course.pieces, 3.6);
+      const vaultSoon =
+        !underLowCeiling &&
+        (activeWp?.action === 'vault' || (aheadHit !== null && aheadHit.piece.isVaultable && aheadHit.dist <= 3.2));
       const mustJump =
-        activeWp?.action === 'jump' ||
-        activeWp?.action === 'vault' ||
-        activeWp?.action === 'wall_run' ||
-        activeWp?.action === 'wall_climb' ||
-        (aheadHit !== null &&
-          (aheadHit.piece.isVaultable || aheadHit.piece.isWallRunnable) &&
-          aheadHit.dist <= 2.3);
-      if (mustJump && state.grounded) {
+        !underLowCeiling &&
+        (activeWp?.action === 'jump' ||
+          (activeWp?.action === 'wall_run' && wallRunReadyToJump) ||
+          activeWp?.action === 'wall_climb' ||
+          (aheadHit !== null && aheadHit.piece.isWallRunnable && aheadHit.dist <= 2.3));
+      if (vaultSoon && state.grounded) {
+        downHeld = false;
+        upHeld = true;
+      } else if (mustJump && state.grounded) {
         upPressed = true;
         upHeld = true;
         downHeld = false;
-      } else if (keepSlidingForWp || state.stateTimer < 0.36) {
+      } else if (underLowCeiling || keepSlidingForWp || state.stateTimer < 0.36) {
         downHeld = true;
       } else {
         downHeld = false;
@@ -733,22 +959,47 @@ export function runCourseWithBot(
 
       // Explicit waypoint action cues (mirroring visual Runner's Vision markers)
       const action = activeWp?.action;
-      if (action === 'slide' && state.grounded && curHorizSpeed >= 4.0 && toDist <= 7.5 && mem.slideCooldown <= 0 && !downPressed) {
+      if (
+        state.grounded &&
+        !downPressed &&
+        ((underLowCeiling && curHorizSpeed >= 1.5) ||
+          (action === 'slide' && curHorizSpeed >= 4.0 && toDist <= 7.5 && mem.slideCooldown <= 0))
+      ) {
         downPressed = true;
         downHeld = true;
-        mem.slideCooldown = 0.7;
+        mem.slideCooldown = 0.55;
       } else if (action === 'jump' && state.grounded && toDist <= Math.max(2.0, curHorizSpeed * 0.22)) {
         upPressed = true;
         upHeld = true;
       } else if (action === 'wall_run' || action === 'wall_climb' || action === 'wall_kick') {
         const wallTarget = wpPiece ?? ahead?.piece ?? null;
         const distToWall = wallTarget ? horizontalDistToPiece(state.x, state.z, wallTarget) : toDist;
-        const jumpTrigDist = action === 'wall_run' ? Math.max(3.6, curHorizSpeed * 0.34) : 2.6;
-        if (state.grounded && distToWall <= jumpTrigDist) {
-          upPressed = true;
-          upHeld = true;
-        } else if (!state.grounded && distToWall <= 4.2) {
-          upHeld = true;
+        if (action === 'wall_run' && wpPiece?.isWallRunnable && !mem.wpWallRunHit) {
+          if (wallRunReadyToJump) {
+            if (state.grounded) {
+              upPressed = true;
+              upHeld = true;
+            } else {
+              upHeld = true;
+            }
+          }
+        } else if (action === 'wall_kick' && wpPiece?.kind === 'chimney_pair' && !mem.wpWallKickHit) {
+          if (chimneyReadyToJump) {
+            if (state.grounded) {
+              upPressed = true;
+              upHeld = true;
+            } else {
+              upHeld = true;
+            }
+          }
+        } else {
+          const jumpTrigDist = action === 'wall_run' ? Math.max(3.6, curHorizSpeed * 0.34) : 2.6;
+          if (state.grounded && distToWall <= jumpTrigDist) {
+            upPressed = true;
+            upHeld = true;
+          } else if (!state.grounded && distToWall <= 4.2) {
+            upHeld = true;
+          }
         }
       } else if (action === 'vine_swing') {
         const vineTarget = wpPiece?.kind === 'vine_anchor' ? wpPiece : (ahead?.piece.kind === 'vine_anchor' ? ahead.piece : null);
@@ -801,8 +1052,12 @@ export function runCourseWithBot(
             upHeld = true;
           }
         } else if (piece.isWallRunnable && relTop > 0.6 && dist <= 2.6) {
-          // Only jump onto a wall/ice_wall if the active waypoint targets it (avoid jumping early off flanking walls we are passing)
+          // Only jump onto a wall/ice_wall if not already managed by the grazing wall_run / chimney staging logic
+          const managedByWallRun = action === 'wall_run' && wpPiece?.isWallRunnable && !mem.wpWallRunHit;
+          const managedByChimney = action === 'wall_kick' && wpPiece?.kind === 'chimney_pair' && !mem.wpWallKickHit;
           const targetedWall =
+            !managedByWallRun &&
+            !managedByChimney &&
             (action === 'wall_run' || action === 'wall_climb' || action === 'wall_kick') &&
             (!wpPiece || wpPiece.id === piece.id);
           if (state.grounded && targetedWall) {
@@ -857,12 +1112,19 @@ export function runCourseWithBot(
         }
       }
 
-      // Unstick hop if grounded against a lip/curb without horizontal progress
+      // Unstick hop if grounded against a lip/curb without horizontal progress (duck under low arches!)
       if (mem.stuckTimer >= 0.6 && state.grounded && mem.stuckHopCooldown <= 0 && !downHeld) {
-        upPressed = true;
-        upHeld = true;
-        mem.stuckHopCooldown = 0.75;
-        mem.stuckTimer = 0;
+        if (underLowCeiling) {
+          downPressed = true;
+          downHeld = true;
+          mem.stuckHopCooldown = 0.45;
+          mem.stuckTimer = 0;
+        } else {
+          upPressed = true;
+          upHeld = true;
+          mem.stuckHopCooldown = 0.75;
+          mem.stuckTimer = 0;
+        }
       }
 
       // Never hold `down` in mid-air unless sliding/rolling so ledge grabs stay enabled
@@ -936,6 +1198,20 @@ export function runCourseWithBot(
       }
     }
 
+    if (
+      activeWp?.action === 'wall_run' &&
+      (out.wallRunStartedThisTick || state.mode === 'wall_run') &&
+      (!activeWp.pieceId || state.activePieceId === activeWp.pieceId)
+    ) {
+      mem.wpWallRunHit = true;
+    }
+    if (
+      activeWp?.action === 'wall_kick' &&
+      (out.wallKickTriggeredThisTick || out.activeVerb === 'wall_kick_180')
+    ) {
+      mem.wpWallKickHit = true;
+    }
+
     // Track local movement progress for unstick hops and dead-end detection
     if (Math.hypot(out.x - prevX, out.z - prevZ) < 1.2 * safeDt && state.mode !== 'vine_swing' && state.mode !== 'wall_climb') {
       mem.stuckTimer += safeDt;
@@ -951,6 +1227,9 @@ export function runCourseWithBot(
       mem.anchorTimer += safeDt;
     }
     mem.lastProgressTimer += safeDt;
+
+    // Advance waypoints after stepping so final waypoint inside finishRadius is credited
+    advanceWaypoints(mem, state, course, pieceById);
 
     // Check finish zone arrival (horizontal radius with bounded vertical window)
     const finHoriz = Math.hypot(course.finishPos.x - out.x, course.finishPos.z - out.z);

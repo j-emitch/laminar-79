@@ -89,11 +89,11 @@ describe('parkourRunnerbot — unified 8-world catalog & headless physics verifi
     expect(report.invalidNumberPieces).toEqual(['nan_piece']);
   });
 
-  it('completes all 8 worlds via real stepParkour() 120 Hz physics in <= 25 s with zero cheats/NaN', () => {
+  it('completes all 8 worlds via real stepParkour() 120 Hz physics in <= 24.5 s with 100% waypoints and signature verbs', () => {
     const results: RunnerbotResult[] = [];
 
     for (const course of allCourses) {
-      const result = runCourseWithBot(course, PARKOUR_FIXED_DT, 25);
+      const result = runCourseWithBot(course, PARKOUR_FIXED_DT, 24.5);
       results.push(result);
 
       expect(result.hadNaN, `${course.world}: NaN encountered (${result.failureReason})`).toBe(false);
@@ -106,9 +106,36 @@ describe('parkourRunnerbot — unified 8-world catalog & headless physics verifi
         `${course.world}: failed to finish (${result.failureReason}, dist=${result.distanceToFinishM.toFixed(1)}m, wp=${result.waypointsReached}/${result.totalWaypoints})`,
       ).toBe(true);
       expect(result.completionTimeSec).toBeGreaterThan(0);
-      expect(result.completionTimeSec).toBeLessThanOrEqual(25);
+      expect(result.completionTimeSec).toBeLessThanOrEqual(24.5);
+      expect(
+        result.waypointsReached,
+        `${course.world}: missed waypoints (${result.waypointsReached}/${result.totalWaypoints})`,
+      ).toBe(result.totalWaypoints);
       expect(result.peakHorizSpeedMs).toBeGreaterThan(0);
       expect(result.distanceTraveledM).toBeGreaterThanOrEqual(course.lengthM * 0.65);
+
+      expect(
+        result.distinctVerbs.includes('horiz_wall_run'),
+        `${course.world}: expected horiz_wall_run, got [${result.distinctVerbs.join(',')}]`,
+      ).toBe(true);
+
+      if (course.world === 'twin_mirrors' || course.world === 'grand_harmonic') {
+        expect(
+          result.distinctVerbs.includes('wall_kick_180'),
+          `${course.world}: expected wall_kick_180 on chimney course, got [${result.distinctVerbs.join(',')}]`,
+        ).toBe(true);
+      }
+
+      if (
+        course.world === 'borealis_fjord' ||
+        course.world === 'grand_harmonic' ||
+        course.world === 'vulcan_caldera'
+      ) {
+        expect(
+          result.distinctVerbs.includes('slide'),
+          `${course.world}: expected slide, got [${result.distinctVerbs.join(',')}]`,
+        ).toBe(true);
+      }
     }
 
     // Emit structured summary table for Wave B verification logs
