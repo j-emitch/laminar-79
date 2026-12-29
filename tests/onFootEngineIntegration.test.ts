@@ -10,6 +10,7 @@ import { createEmptyRawKeys } from '../src/sim/controlLaw';
 import { getSecretsForWorld } from '../src/sim/discoveryAtlas';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
 import { FLIGHT_WORLDS, flightOf, type FlightWorld } from '../src/sim/flightMastery';
+import { qClone, qFromAxisAngle, qMul } from '../src/sim/math';
 import { getParkourCourseByWorld } from '../src/sim/parkourRunnerbot';
 import {
   createSkillSequenceState,
@@ -1511,6 +1512,190 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     sortie.getWindsurfState().pos = { ...hoverSecret.pos };
     sortie.stepSpeeder(createEmptySpeederControl(), FIXED_DT);
     expect(sortie.getWrongModeHint()).toBeNull();
+  });
+
+  it('preserves parked craft position when deployOnFoot receives preserveParkedCraftPos: true', () => {
+    const sim = createSimForWorld('calibration', true);
+    const groundY = sim.terrain.heightAt(12, -20);
+    const parkPos = { x: 12, y: groundY + 1.2, z: -20 };
+    const footPos = { x: 20, y: sim.terrain.heightAt(20, -10), z: -10 };
+
+    sim.parkPlayerCraftAt(parkPos, 0.4, false);
+    sim.deployOnFoot({
+      pos: footPos,
+      yaw: 0.4,
+      vel: { x: 0, y: 0, z: 0 },
+      preserveParkedCraftPos: true,
+    });
+    expect(sim.getParkedCraftPos().x).toBeCloseTo(parkPos.x, 6);
+    expect(sim.getParkedCraftPos().y).toBeCloseTo(parkPos.y, 6);
+    expect(sim.getParkedCraftPos().z).toBeCloseTo(parkPos.z, 6);
+    expect(sim.getPlayer()!.pos.x).toBeCloseTo(parkPos.x, 6);
+    expect(sim.getPlayer()!.pos.y).toBeCloseTo(parkPos.y, 6);
+    expect(sim.getPlayer()!.pos.z).toBeCloseTo(parkPos.z, 6);
+    expect(sim.getOnFootState().pos.x).toBeCloseTo(footPos.x, 6);
+    expect(sim.getOnFootState().pos.z).toBeCloseTo(footPos.z, 6);
+
+    // Without preserveParkedCraftPos, deploying from aircraft re-parks at the deploy origin as before
+    const simDefault = createSimForWorld('calibration', true);
+    simDefault.parkPlayerCraftAt(parkPos, 0.4, false);
+    simDefault.deployOnFoot({
+      pos: footPos,
+      yaw: 0.4,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    expect(simDefault.getParkedCraftPos().x).toBeCloseTo(footPos.x, 6);
+    expect(simDefault.getParkedCraftPos().z).toBeCloseTo(footPos.z, 6);
+  });
+
+  it('requires >= 2.0m player submersion to claim submerged secrets and emits wrongModeHint while surface-swimming', () => {
+    const rawKeys = createEmptyRawKeys();
+    const cases: Array<{ world: FlightWorld; id: string }> = [
+      { world: 'twin_mirrors', id: 'pelagia_sunken_astrolabe' },
+      { world: 'free_flight', id: 'gaia_pelagic_vault' },
+    ];
+
+    for (const { world, id } of cases) {
+      const sim = createSimForWorld(world, true);
+      const secret = getSecretsForWorld(world).find((s) => s.id === id)!;
+      expect(secret.claimMode).toBe('submerged');
+      const waterH = sim.terrain.waterHeightAt(secret.pos.x, secret.pos.z);
+      const groundH = sim.terrain.heightAt(secret.pos.x, secret.pos.z);
+      expect(waterH - groundH).toBeGreaterThanOrEqual(8);
+
+      // Surface swim (< 2.0m submersion) despite deep seabed must NOT claim and must emit wrongModeHint='submerged'
+      sim.deployOnFoot({
+        pos: { x: secret.pos.x, y: waterH - 0.5, z: secret.pos.z },
+        yaw: 0,
+        vel: { x: 0, y: 0, z: 0 },
+      });
+      sim.setOnFootInput({ crouchOrSlide: false, jump: false, forward: false, sprint: false });
+      for (let i = 0; i < 90; i++) {
+        sim.step({ player: rawKeys }, FIXED_DT);
+      }
+      const surfaceOfs = sim.getOnFootState();
+      expect(surfaceOfs.swimming).toBe(true);
+      expect(waterH - surfaceOfs.pos.y).toBeLessThan(2.0);
+      expect(sim.getDiscoveredSecrets().has(id)).toBe(false);
+      expect(sim.getWrongModeHint()).toBe('submerged');
+
+      // Active free-dive (crouchOrSlide held) reaching >= 2.0m submersion claims the secret cleanly
+      sim.setOnFootInput({ crouchOrSlide: true, jump: false, forward: false, sprint: false });
+      let claimedAtSubmersion = 0;
+      for (let i = 0; i < 240; i++) {
+        sim.step({ player: rawKeys }, FIXED_DT);
+        if (sim.getDiscoveredSecrets().has(id)) {
+          claimedAtSubmersion = waterH - sim.getOnFootState().pos.y;
+          break;
+        }
+      }
+      expect(sim.getDiscoveredSecrets().has(id)).toBe(true);
+      expect(claimedAtSubmersion).toBeGreaterThanOrEqual(2.0);
+      expect(sim.getWrongModeHint()).toBeNull();
+    }
+
+    const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'engine.ts'), 'utf8');
+    expect(engineSrc).not.toContain('as unknown as SecretClaimMode');
+  });
+
+  it('defaults STEEP reentry test vy=-34, gates engine reentry at 95 m/s, holds unforced STEEP >= 6 frames without G-LOC, and keeps SHALLOW below STEEP', () => {
+    const rawKeys = createEmptyRawKeys();
+    const alignPrograde = (sim: FluidSimEngine, vy: number, speed: number) => {
+      const p = sim.getPlayer()!;
+      const vz = -Math.sqrt(speed * speed - vy * vy);
+      p.vel = { x: 0, y: vy, z: vz };
+      const pitchRad = Math.atan2(vy, Math.abs(vz));
+      const q = qMul(
+        qFromAxisAngle({ x: 0, y: 1, z: 0 }, 0),
+        qFromAxisAngle({ x: 1, y: 0, z: 0 }, pitchRad)
+      );
+      p.quat = q;
+      p.prevQuat = qClone(q);
+      p.omega = { x: 0, y: 0, z: 0 };
+      p.controls.trimPitch = 0;
+      p.controls._holdEngaged = false;
+    };
+
+    // 1. applyReentryTestState default STEEP entry vy = -34
+    const testSim = createSimForWorld('calibration', true);
+    testSim.applyReentryTestState({
+      karmanFraction: 0.72,
+      heatFactor: 0.78,
+      machNumber: 3.2,
+      vhfBlackout: false,
+    });
+    expect(testSim.getPlayer()!.vel.y).toBeCloseTo(-34, 1);
+
+    // 2. Engine reentry guard matches spaceDynamics.ts speedRamp (95 m/s), Chorus untouched
+    const belowSim = createSimForWorld('calibration', true);
+    flightOf(belowSim.getPlayer()!).reentryHeat = 0.78;
+    belowSim.getPlayer()!.pos = { x: 0, y: belowSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    alignPrograde(belowSim, -34, 94);
+    belowSim.step({ player: rawKeys }, FIXED_DT);
+    expect(belowSim.getSpaceDynamicsTelemetry().reentryForces.dragSurgeAccel).toBe(0);
+
+    const bandSim = createSimForWorld('calibration', true);
+    flightOf(bandSim.getPlayer()!).reentryHeat = 0.78;
+    bandSim.getPlayer()!.pos = { x: 0, y: bandSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    alignPrograde(bandSim, -34, 102);
+    bandSim.step({ player: rawKeys }, FIXED_DT);
+    expect(bandSim.getSpaceDynamicsTelemetry().reentryForces.dragSurgeAccel).toBeGreaterThan(0);
+
+    const chorusBandSim = createSimForWorld('calibration', true);
+    flightOf(chorusBandSim.getPlayer()!).chorus = new ChorusFlight('rescue', 'calibration');
+    flightOf(chorusBandSim.getPlayer()!).reentryHeat = 0.78;
+    chorusBandSim.getPlayer()!.pos = { x: 0, y: chorusBandSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    alignPrograde(chorusBandSim, -34, 102);
+    chorusBandSim.step({ player: rawKeys }, FIXED_DT);
+    expect(chorusBandSim.getSpaceDynamicsTelemetry().reentryForces.dragSurgeAccel).toBe(0);
+    expect(chorusBandSim.getSpaceDynamicsTelemetry().reentryForces.skipLiftAccel).toBe(0);
+
+    // 3. Unforced STEEP holds 4.0-5.8G for >= 6 consecutive frames (0 G-LOC) and SHALLOW rebounds strictly below STEEP across all 8 worlds
+    for (const world of FLIGHT_WORLDS) {
+      const steepSim = createSimForWorld(world, true);
+      const sp = steepSim.getPlayer()!;
+      flightOf(sp).reentryHeat = 0.78;
+      sp.pos = { x: 0, y: steepSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+      alignPrograde(steepSim, -34, 155);
+      let consec = 0;
+      let maxConsec = 0;
+      let steepPeakG = 0;
+      let steepGloc = false;
+      for (let i = 0; i < 60; i++) {
+        steepSim.step({ player: rawKeys }, FIXED_DT);
+        const g = sp.flight?.pilotG ?? sp.aero.gLoad;
+        steepPeakG = Math.max(steepPeakG, g);
+        if (sp.aero.glocActive) steepGloc = true;
+        if (g >= 4.0 && g <= 5.8) {
+          consec++;
+          maxConsec = Math.max(maxConsec, consec);
+        } else {
+          consec = 0;
+        }
+      }
+      expect(maxConsec, `${world} STEEP consecutive 4.0-5.8G frames`).toBeGreaterThanOrEqual(6);
+      expect(steepGloc, `${world} STEEP gloc`).toBe(false);
+
+      const shallowSim = createSimForWorld(world, true);
+      const lp = shallowSim.getPlayer()!;
+      flightOf(lp).reentryHeat = 0.35;
+      lp.pos = { x: 0, y: shallowSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+      alignPrograde(shallowSim, -4, 155);
+      let shallowPeakG = 0;
+      let shallowGloc = false;
+      let skip0 = 0;
+      for (let i = 0; i < 12; i++) {
+        shallowSim.step({ player: rawKeys }, FIXED_DT);
+        const g = lp.flight?.pilotG ?? lp.aero.gLoad;
+        if (i === 0) skip0 = shallowSim.getSpaceDynamicsTelemetry().reentryForces.skipLiftAccel;
+        shallowPeakG = Math.max(shallowPeakG, g);
+        if (lp.aero.glocActive) shallowGloc = true;
+      }
+      expect(skip0, `${world} SHALLOW skipLiftAccel`).toBeGreaterThan(0);
+      expect(lp.vel.y - -4, `${world} SHALLOW deltaVy`).toBeGreaterThan(0);
+      expect(shallowGloc, `${world} SHALLOW gloc`).toBe(false);
+      expect(shallowPeakG, `${world} SHALLOW peakG < STEEP peakG`).toBeLessThan(steepPeakG);
+    }
   });
 
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {

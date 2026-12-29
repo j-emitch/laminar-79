@@ -133,7 +133,7 @@ export interface HarmonicScannerOutput {
 export interface SecretClaimContext {
   worldId: FlightWorld;
   pos: Readonly<Vec3>;
-  activeMode: SecretClaimMode;
+  activeMode: SecretClaimMode | 'windsurf';
   aglM?: number;
   waterDepthM?: number;
   discoveredSet?: ReadonlySet<string>;
@@ -1068,6 +1068,10 @@ export function checkSecretDiscoveryClaim(
       continue;
     }
     if (site.claimMode === 'low_pass' && ctx.aglM !== undefined && ctx.aglM > 95) {
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        wrongHint = 'low_pass';
+      }
       continue;
     }
 

@@ -96,6 +96,7 @@ export interface SpaceDynamicsHudData {
   entryCorridor?: 'OPTIMAL' | 'STEEP' | 'SHALLOW' | '';
   reentryHeatFactor?: number;
   velY?: number;
+  speedMs?: number;
   karmanFraction?: number;
   reentryActive?: boolean;
   vhfBlackoutActive?: boolean;
@@ -194,7 +195,7 @@ function formatWrongModeHint(
   switch (cleaned) {
     case 'on_foot':
       return onFoot
-        ? 'RESONANCE DETECTED · CHAIN PARKOUR VERB [SPACE/C]'
+        ? 'RESONANCE DETECTED · STEP ONTO DRY LAND'
         : 'RESONANCE DETECTED · SWITCH TO ON FOOT [7]';
     case 'parkour':
       return onFoot
@@ -205,7 +206,9 @@ function formatWrongModeHint(
     case 'windsurf':
       return 'RESONANCE DETECTED · SWITCH TO WINDSURF [5]';
     case 'low_pass':
-      return 'RESONANCE DETECTED · LOW PASS IN AIRCRAFT [O]';
+      return mode === 'aircraft'
+        ? 'RESONANCE DETECTED · DESCEND FOR LOW PASS (<95M)'
+        : 'RESONANCE DETECTED · LOW PASS IN AIRCRAFT [O]';
     case 'submerged':
       return onFoot
         ? 'RESONANCE DETECTED · DIVE [C]'
@@ -1136,7 +1139,7 @@ export class FlightHud {
 
       <!-- Subtle 1P rangefinder optical reticle (shown strictly in on_foot 1P with rangefinder equipped) -->
       <div class="hud-rangefinder-reticle hud-hideable" id="hud-rangefinder-reticle" hidden aria-hidden="true">
-        <span id="hud-rangefinder-label" style="margin-top:52px;"></span>
+        <span id="hud-rangefinder-label"></span>
       </div>
 
       <!-- Retro-1979 Amphibious Speeder Telemetry Strip (Pure-Flow-compliant, auto-hidden in aircraft mode) -->
@@ -2529,7 +2532,8 @@ export class FlightHud {
       Boolean(data.cloudPunchedOutThisTick ?? tel?.cloudPunch.punchedOutThisTick),
       Boolean(data.cloudPunchedInThisTick ?? tel?.cloudPunch.punchedInThisTick),
       data.cloudWhiteoutBloom ?? tel?.cloudPunch.whiteoutBloom ?? 0,
-      data.cloudBreakoutImpulse ?? tel?.cloudPunch.breakoutImpulse ?? 0
+      data.cloudBreakoutImpulse ?? tel?.cloudPunch.breakoutImpulse ?? 0,
+      data.speedMs ?? 0
     );
   }
 
@@ -2582,7 +2586,8 @@ export class FlightHud {
     cloudPunchedOutThisTick: boolean,
     cloudPunchedInThisTick: boolean,
     cloudWhiteoutBloom: number,
-    cloudBreakoutImpulse: number
+    cloudBreakoutImpulse: number,
+    speed = 0
   ): void {
     if (mode !== 'aircraft') {
       this.hideSpaceCuesDom();
@@ -2662,8 +2667,13 @@ export class FlightHud {
 
     // 3. OPTIMAL / STEEP / SHALLOW reentry corridor indicator
     const safeHeat = Number.isFinite(reentryHeatFactor) ? clamp(reentryHeatFactor, 0, 1) : 0;
+    const safeSpeed = Number.isFinite(speed) ? Math.max(0, speed) : 0;
+    const inVacuumCold = karmanFraction >= 1.02 && safeHeat <= 0.05;
     const inReentryRegime =
-      safeHeat > 0.05 || reentryActive || (velY < -4 && karmanFraction > 0.12);
+      !inVacuumCold &&
+      (safeHeat > 0.05 ||
+        reentryActive ||
+        (velY < -4 && karmanFraction >= 0.48 && karmanFraction < 1.02 && safeSpeed >= 80));
     const showCorridor =
       inReentryRegime &&
       (entryCorridor === 'OPTIMAL' || entryCorridor === 'STEEP' || entryCorridor === 'SHALLOW');
@@ -3471,7 +3481,8 @@ export class FlightHud {
         Boolean(spaceTel?.cloudPunch.punchedOutThisTick),
         Boolean(spaceTel?.cloudPunch.punchedInThisTick),
         spaceTel?.cloudPunch.whiteoutBloom ?? 0,
-        spaceTel?.cloudPunch.breakoutImpulse ?? 0
+        spaceTel?.cloudPunch.breakoutImpulse ?? 0,
+        Math.hypot(player.vel.x, player.vel.y, player.vel.z)
       );
     }
 

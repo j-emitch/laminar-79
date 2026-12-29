@@ -270,9 +270,9 @@ export function createReentryForcesResult(): ReentryForcesResult {
 /**
  * Computes solo atmospheric reentry braking surge and Apollo-style bank-modulated skip lift.
  * Strictly zeroed when `isChorus` is true, in vacuum, climbing, or below entry thresholds.
- * - Drag surge / heating / steep reentry: requires `heatFactor >= 0.15 && speed >= 110`.
- * - `STEEP` entry (`vy < -42`, or `heatFactor > 0.58 && vy < -20`): 4–6G braking surge at `heat >= 0.35 && speed >= 120`.
- * - `SHALLOW` entry (`vy > -8 && vy < 0 && speed >= 110 && heatFactor >= 0.10`): roll-bank-modulated upward skip cushion, independent of `dragSurgeAccel`.
+ * - Drag surge / heating / steep reentry: requires `heatFactor >= 0.15 && speed >= 95`.
+ * - `STEEP` entry (`vy < -42`, or `heatFactor > 0.58 && vy < -20`): 4–6G braking surge at `heat >= 0.35 && speed >= 115`.
+ * - `SHALLOW` entry (`vy > -8 && vy < 0 && speed >= 95 && heatFactor >= 0.10`): roll-bank-modulated upward skip cushion, independent of `dragSurgeAccel`, scaled down when aero normal G exceeds `1.5G`.
  */
 export function computeReentryForces(
   vy: number,
@@ -281,7 +281,8 @@ export function computeReentryForces(
   bankAbsRad: number,
   heatFactor: number,
   isChorus: boolean,
-  out?: ReentryForcesResult
+  out?: ReentryForcesResult,
+  aeroNormalG?: number
 ): ReentryForcesResult {
   const target = out ?? createReentryForcesResult();
   if (isChorus) {
@@ -301,7 +302,7 @@ export function computeReentryForces(
   const atmoGate = smoothstep(0.01, 0.25, safeRho);
   const descentGate = safeVy < 0 ? smoothstep(0, 1.5, -safeVy) : 0;
 
-  if (atmoGate <= 0 || descentGate <= 0 || safeSpeed < 110 || safeHeat < 0.10) {
+  if (atmoGate <= 0 || descentGate <= 0 || safeSpeed < 95 || safeHeat < 0.10) {
     target.dragSurgeAccel = 0;
     target.skipLiftAccel = 0;
     target.heatDelta = 0;
@@ -309,7 +310,7 @@ export function computeReentryForces(
     return target;
   }
 
-  const speedRamp = smoothstep(110, 120, safeSpeed);
+  const speedRamp = smoothstep(95, 115, safeSpeed);
   const reentryGate =
     safeHeat >= 0.15
       ? atmoGate * descentGate * smoothstep(0.15, 0.35, safeHeat) * speedRamp
@@ -319,7 +320,7 @@ export function computeReentryForces(
   // Matches evaluateEntryCorridor() thresholds in src/sim/passage.ts without importing passage.ts.
   const steepVyBlend = smoothstep(38, 42, -safeVy);
   const steepHeatBlend =
-    safeHeat > 0.5 ? smoothstep(0.50, 0.58, safeHeat) * smoothstep(18, 22, -safeVy) : 0;
+    safeHeat > 0.5 ? smoothstep(0.50, 0.58, safeHeat) * smoothstep(14, 20, -safeVy) : 0;
   const steepBlend = Math.max(steepVyBlend, steepHeatBlend);
 
   const shallowBlend = (1 - steepBlend) * (1 - smoothstep(6, 10, -safeVy));
@@ -340,10 +341,19 @@ export function computeReentryForces(
   const steepDragG = 4.0 + 1.85 * steepIntensity;
   const steepSkipG = 0.15 * bankLift;
 
-  // SHALLOW entry: gentle drag, prominent bank-modulated Apollo skip-rebound cushion.
+  // SHALLOW entry: gentle drag, restrained bank-modulated Apollo skip-rebound cushion scaled down
+  // when aero normal G (explicit or dynamic-pressure proxy) exceeds 1.5G so entry stays in 2.2–3.1G.
   const shallowDragG = 0.35 + 0.35 * safeHeat;
+  const estAeroNormalG =
+    aeroNormalG !== undefined && Number.isFinite(aeroNormalG)
+      ? Math.max(0, aeroNormalG)
+      : (0.5 * safeRho * safeSpeed * safeSpeed) / 4800;
+  const shallowNormalGScale =
+    estAeroNormalG > 1.5 ? clamp(1 - (estAeroNormalG - 1.5) * 0.5, 0.15, 1.0) : 1.0;
   const shallowSkipG =
-    (0.85 + 1.15 * smoothstep(55, 190, safeSpeed) * (0.5 + 0.5 * safeHeat)) * bankLift;
+    (0.45 + 0.60 * smoothstep(55, 190, safeSpeed) * (0.5 + 0.5 * safeHeat)) *
+    bankLift *
+    shallowNormalGScale;
 
   // OPTIMAL corridor: balanced deceleration and mild bank-steerable lift.
   const optT = smoothstep(8, 38, -safeVy);

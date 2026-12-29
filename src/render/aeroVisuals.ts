@@ -63,17 +63,17 @@ const RCS_PUFF_FRAG = /* glsl */ `
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
     float softEdge = pow(max(ndotv, 1e-4), 1.55);
-    // Smooth axial taper from focused nozzle throat (-0.5) into wispy downstream mist (+0.5)
-    float axialIn = smoothstep(-0.50, -0.26, vLocalPos.z);
-    float axialOut = 1.0 - smoothstep(0.02, 0.50, vLocalPos.z);
+    // Smooth axial taper from sharp nozzle throat (-0.5) into translucent flared N2 fan (+0.5)
+    float axialIn = smoothstep(-0.50, -0.34, vLocalPos.z);
+    float axialOut = 1.0 - smoothstep(-0.08, 0.50, vLocalPos.z);
     float axialFade = axialIn * axialOut;
     float wisp = 0.84 + 0.16 * sin(vLocalPos.z * 11.0);
-    float throatGlow =
-      smoothstep(-0.42, -0.10, vLocalPos.z) * (1.0 - smoothstep(-0.08, 0.25, vLocalPos.z));
-    // Keep RGB strictly below bloom threshold (1.02) and col * alpha <= 0.78
-    vec3 baseCol = clamp(vColor * 0.72, 0.0, 0.72);
-    vec3 col = clamp(mix(baseCol, vec3(0.68, 0.75, 0.78), throatGlow * 0.45), 0.0, 0.78);
-    float alpha = clamp(vAlpha * softEdge * axialFade * wisp, 0.0, 0.34);
+    float throatCore =
+      smoothstep(-0.48, -0.30, vLocalPos.z) * (1.0 - smoothstep(-0.24, 0.06, vLocalPos.z));
+    // Keep RGB strictly below bloom threshold (1.02) and prevent bow-bar blowout
+    vec3 baseCol = clamp(vColor * 0.64, 0.0, 0.64);
+    vec3 col = clamp(mix(baseCol, vec3(0.70, 0.76, 0.79), throatCore * 0.50), 0.0, 0.74);
+    float alpha = clamp(vAlpha * softEdge * axialFade * wisp, 0.0, 0.31);
     if (alpha < 0.005) discard;
     gl_FragColor = vec4(col, alpha);
   }
@@ -92,7 +92,7 @@ function createRcsPuffGeometry(): THREE.BufferGeometry {
     const y = pos.getY(i);
     const z = pos.getZ(i);
     const t = clamp(z + 0.5, 0, 1);
-    const taper = (0.24 + 0.76 * Math.pow(Math.max(t, 1e-4), 0.58)) * 0.42;
+    const taper = (0.14 + 0.86 * Math.pow(Math.max(t, 1e-4), 0.78)) * 0.46;
     pos.setXYZ(i, x * taper, y * taper, z);
   }
   pos.needsUpdate = true;
@@ -1466,7 +1466,7 @@ export class AeroVisualsSystem {
       this.spawnRcsPuff(px, py, pz, dx, dy, dz, demand);
       spawned++;
     }
-    const rate = 16 + demand * 8;
+    const rate = 14 + demand * 7;
     this.rcsEmitAccum[channel] += dt * rate;
     while (this.rcsEmitAccum[channel] >= 1 && spawned < 3) {
       this.rcsEmitAccum[channel] -= 1;
@@ -1494,24 +1494,24 @@ export class AeroVisualsSystem {
     const ndx = dx / len;
     const ndy = dy / len;
     const ndz = dz / len;
-    const jitter = 0.16;
-    const speed = (7.2 + intensity * 4.2) * (0.88 + this.nextRand() * 0.24);
+    const jitter = 0.22;
+    const speed = (5.2 + intensity * 2.8) * (0.88 + this.nextRand() * 0.24);
 
     slot.inUse = true;
     slot.age = 0;
-    slot.maxAge = 0.22 + this.nextRand() * 0.10 + intensity * 0.04;
-    slot.px = px + ndx * 0.18;
-    slot.py = py + ndy * 0.18;
-    slot.pz = pz + ndz * 0.18;
+    slot.maxAge = 0.14 + this.nextRand() * 0.06 + intensity * 0.02;
+    slot.px = px + ndx * 0.14;
+    slot.py = py + ndy * 0.14;
+    slot.pz = pz + ndz * 0.14;
     slot.dx = ndx;
     slot.dy = ndy;
     slot.dz = ndz;
     slot.vx = ndx * speed + (this.nextRand() - 0.5) * jitter;
     slot.vy = ndy * speed + (this.nextRand() - 0.5) * jitter;
     slot.vz = ndz * speed + (this.nextRand() - 0.5) * jitter;
-    slot.baseRadius = 0.24 + intensity * 0.12 + this.nextRand() * 0.04;
-    slot.baseLen = 0.92 + intensity * 0.56 + this.nextRand() * 0.16;
-    slot.peakAlpha = clamp(0.22 + intensity * 0.12, 0.22, 0.34);
+    slot.baseRadius = 0.18 + intensity * 0.09 + this.nextRand() * 0.03;
+    slot.baseLen = 0.42 + intensity * 0.22 + this.nextRand() * 0.08;
+    slot.peakAlpha = clamp(0.20 + intensity * 0.11, 0.20, 0.31);
 
     const tint = this.nextRand();
     this.scratchColor.setRGB(
@@ -1689,11 +1689,11 @@ export class AeroVisualsSystem {
       p.pz += p.vz * safeDt;
 
       const t = p.age / p.maxAge;
-      const env = smoothstep(0.0, 0.10, t) * (1 - smoothstep(0.22, 1.0, t));
+      const env = smoothstep(0.0, 0.07, t) * (1 - smoothstep(0.18, 1.0, t));
       this.rcsAlphaArray[i] = p.peakAlpha * env;
 
-      const radScale = p.baseRadius * (1.0 + t * 2.15);
-      const lenScale = p.baseLen * (1.0 + t * 1.15);
+      const radScale = p.baseRadius * (1.0 + t * 3.4);
+      const lenScale = p.baseLen * (1.0 + t * 0.45);
       this.scratchRcsDir.set(p.dx, p.dy, p.dz);
       this.scratchQuat.setFromUnitVectors(RCS_AXIS_Z, this.scratchRcsDir);
       this.scratchDummy.position.set(p.px, p.py, p.pz);

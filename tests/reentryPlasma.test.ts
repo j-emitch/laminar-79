@@ -506,7 +506,7 @@ describe('ReentryPlasmaVisual', () => {
             instMat.decompose(pos, quat, scale);
             dir.set(0, 0, 1).applyQuaternion(quat).normalize();
             const halfLen = scale.z * 0.5;
-            const wallRadius = 0.075 * scale.x;
+            const wallRadius = 0.028 * scale.x;
 
             // Check fore-tip (-halfLen), aft-tip (+halfLen), and interior axial samples
             for (let sIdx = 0; sIdx <= 10; sIdx++) {

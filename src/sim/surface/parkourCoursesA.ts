@@ -244,7 +244,7 @@ const CALIBRATION_DEF: ParkourCourseDef = {
   gravityMs2: 9.81,
   startXZ: [200, 74],
   startYaw: 0,
-  finishXZ: [200, -92],
+  finishXZ: [200, -100],
   finishRadius: 6.5,
   pureFlowAccentHex: '#7ae7ff',
   wallRunBonusMult: 1.25,
@@ -382,12 +382,12 @@ const CALIBRATION_DEF: ParkourCourseDef = {
       kind: 'ledge',
       biomeTag: 'aurelia_mesa',
       x: 200,
-      z: -62,
+      z: -68,
       yaw: 0,
       width: 6.8,
-      depth: 70.0,
+      depth: 82.0,
       height: 0.55,
-      elevationOffset: 0.6, // deckY = 18.60, extends south beneath drop zone (-27..-97)
+      elevationOffset: 0.6, // deckY = 18.60, extends north beneath drop & climb-wall roll zone (-27..-109)
       materialTag: 'concrete',
       cueColorHex: '#b8f2ff',
       label: 'North Tarn Finish Pier',
@@ -1050,6 +1050,7 @@ export function buildCalibrationCourse(terrain?: TerrainField): ParkourCourse {
     wpAtY(200, deckFin.deckY, -66, 'run', 2.8, deckFin.id),
     wpAtY(200, rail2.deckY, -72, 'vault', 2.8, rail2.id),
     wpAtY(200, climbWall.deckY, -79, 'wall_climb', 2.6, climbWall.id),
+    wpAtY(200, deckFin.deckY, -90, 'roll', 3.4, deckFin.id),
   ];
 
   const snowDropHeightM = Math.max(0, dropLedge.deckY - snowPad.deckY);

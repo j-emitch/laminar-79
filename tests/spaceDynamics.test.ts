@@ -293,28 +293,41 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       expect(lowHeatSteep.heatDelta).toBe(0);
       expect(lowHeatSteep.gLoadHint).toBe(0);
 
-      // High-heat sub-110 m/s dive stays strictly zero
-      const slowHot = computeReentryForces(-55, 105, 0.7, 0, 0.85, false);
+      // High-heat sub-95 m/s dive stays strictly zero
+      const slowHot = computeReentryForces(-55, 90, 0.7, 0, 0.85, false);
       expect(slowHot.dragSurgeAccel).toBe(0);
       expect(slowHot.skipLiftAccel).toBe(0);
       expect(slowHot.heatDelta).toBe(0);
       expect(slowHot.gLoadHint).toBe(0);
 
-      // Steep plunge right at (heat=0.35, speed=120, vy=-45) still delivers crisp 4–6G braking surge
-      const crispSteep = computeReentryForces(-45, 120, 0.6, 0, 0.35, false);
+      // Widened speedRamp [95, 115] ramps smoothly above 95 m/s and saturates at 115 m/s
+      const rampMid = computeReentryForces(-55, 105, 0.7, 0, 0.85, false);
+      expect(rampMid.dragSurgeAccel).toBeGreaterThan(0);
+      expect(rampMid.gLoadHint).toBeLessThan(4.0);
+
+      // Widened steepHeatBlend [14, 20] holds STEEP cleanly at vy=-20 and blends across -14..-20
+      const steepVy14 = computeReentryForces(-14, 130, 0.7, 0, 0.85, false);
+      const steepVy17 = computeReentryForces(-17, 130, 0.7, 0, 0.85, false);
+      const steepVy20 = computeReentryForces(-20, 130, 0.7, 0, 0.85, false);
+      expect(steepVy17.gLoadHint).toBeGreaterThan(steepVy14.gLoadHint);
+      expect(steepVy20.gLoadHint).toBeGreaterThanOrEqual(4.0);
+      expect(steepVy20.gLoadHint).toBeLessThanOrEqual(5.8);
+
+      // Steep plunge right at (heat=0.35, speed=115, vy=-45) still delivers crisp 4–6G braking surge
+      const crispSteep = computeReentryForces(-45, 115, 0.6, 0, 0.35, false);
       expect(crispSteep.gLoadHint).toBeGreaterThanOrEqual(4.0);
       expect(crispSteep.gLoadHint).toBeLessThanOrEqual(6.0);
       expect(crispSteep.dragSurgeAccel).toBeGreaterThan(39);
       expect(crispSteep.heatDelta).toBeGreaterThan(0.1);
     });
 
-    it('delivers smooth independent skipLiftAccel for shallow bank=0 skips at speed >= 110 && heatFactor >= 0.10', () => {
+    it('delivers smooth independent skipLiftAccel for shallow bank=0 skips at speed >= 95 && heatFactor >= 0.10', () => {
       // At exact onset boundaries, outputs start smoothly at zero
       const heatEdge = computeReentryForces(-4, 140, 0.5, 0, 0.10, false);
       expect(heatEdge.skipLiftAccel).toBe(0);
       expect(heatEdge.dragSurgeAccel).toBe(0);
 
-      const speedEdge = computeReentryForces(-4, 110, 0.5, 0, 0.25, false);
+      const speedEdge = computeReentryForces(-4, 95, 0.5, 0, 0.25, false);
       expect(speedEdge.skipLiftAccel).toBe(0);
       expect(speedEdge.dragSurgeAccel).toBe(0);
 
@@ -335,6 +348,13 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       expect(dragOnset.dragSurgeAccel).toBe(0);
       expect(dragOnset.heatDelta).toBe(0);
       expect(dragOnset.skipLiftAccel).toBeGreaterThan(shallowSkipOnly.skipLiftAccel);
+
+      // shallowSkipG scales down cleanly when aeroNormalG > 1.5G and stays inside 0.45..1.05G when <= 1.5G
+      const unscaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 1.2);
+      const scaled = computeReentryForces(-4, 155, 0.4, 0, 0.35, false, undefined, 2.5);
+      expect(unscaled.skipLiftAccel / 9.81).toBeGreaterThanOrEqual(0.45);
+      expect(unscaled.skipLiftAccel / 9.81).toBeLessThanOrEqual(1.05);
+      expect(scaled.skipLiftAccel).toBeCloseTo(unscaled.skipLiftAccel * 0.5, 4);
     });
   });
 
@@ -540,7 +560,7 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       }
     });
 
-    it('keeps SHALLOW entry untouched (~2.4-3.2G after initial skip) with dragSurgeAccel below coupling gate', () => {
+    it('keeps SHALLOW entry within 2.2-3.1G with positive skip-rebound Δvy > 0 and dragSurgeAccel below coupling gate', () => {
       const rawKeys = createEmptyRawKeys();
       const sim = createExpeditionSim('calibration');
       const p = sim.getPlayer()!;
@@ -566,8 +586,9 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
         expect(p.aero.glocActive).toBe(false);
       }
       const seatG = p.flight?.pilotG ?? p.aero.gLoad;
-      expect(seatG).toBeGreaterThanOrEqual(2.4);
-      expect(seatG).toBeLessThanOrEqual(3.2);
+      expect(seatG).toBeGreaterThanOrEqual(2.2);
+      expect(seatG).toBeLessThanOrEqual(3.1);
+      expect(p.vel.y - vy).toBeGreaterThan(0);
     });
 
     it('keeps Chorus reentry forces strictly 0 and SEAT G bit-identical regardless of reentryHeat', () => {

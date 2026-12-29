@@ -1732,19 +1732,22 @@ export function buildHyperRealTerrain(
           float alpStrataB = midLodW > 0.005
             ? mix(alpStrataA, triplanarCrag(vec3(alpTiltP.x * 0.74, alpTiltP.y * 1.98, alpTiltP.z * 0.74), triW, 0.26), midLodW)
             : alpStrataA;
-          float alpCragSharp = clamp(alpStrataA * 0.55 + alpStrataB * 0.45, 0.0, 1.0);
+          float alpStrataC = midLodW > 0.005 && cliffSteep > 0.16
+            ? mix(0.5, triplanarCrag(vec3(alpTiltP.x * 1.42, alpTiltP.y * 3.85, alpTiltP.z * 1.42), triW, 0.34), midLodW * smoothstep(0.16, 0.40, cliffSteep))
+            : 0.5;
+          float alpCragSharp = clamp(alpStrataA * 0.46 + alpStrataB * 0.36 + alpStrataC * 0.18, 0.0, 1.0);
           float alpDihedral = smoothstep(0.44, 0.88, alpCragSharp);
-          float alpCrevice = smoothstep(0.68, 0.95, max(alpCouloirFine, alpStrataB));
+          float alpCrevice = smoothstep(0.66, 0.94, max(alpCouloirFine, max(alpStrataB, alpStrataC * 0.96)));
 
           vec3 alpGraniteCharcoal = vec3(0.11, 0.13, 0.16);
           vec3 alpGraniteSlate = vec3(0.28, 0.30, 0.34);
           vec3 alpGranitePale = vec3(0.55, 0.54, 0.51);
           vec3 alpGraniteDolomite = vec3(0.69, 0.66, 0.61);
-          vec3 alpCliff = mix(alpGraniteCharcoal, alpGraniteSlate, smoothstep(0.16, 0.72, alpStrataA * 0.62 + alpCouloirCoarse * 0.38));
+          vec3 alpCliff = mix(alpGraniteCharcoal, alpGraniteSlate, smoothstep(0.16, 0.72, alpStrataA * 0.54 + alpCouloirCoarse * 0.30 + alpStrataC * 0.16));
           alpCliff = mix(alpCliff, alpGranitePale, alpDihedral * 0.64);
           alpCliff = mix(alpCliff, alpGraniteDolomite, smoothstep(0.60, 0.92, alpStrataB) * 0.44);
-          alpCliff *= 1.0 - alpCrevice * 0.48;
-          alpCliff *= 0.84 + 0.24 * smoothstep(0.30, 0.84, alpCouloir);
+          alpCliff *= 1.0 - alpCrevice * 0.50;
+          alpCliff *= 0.82 + 0.26 * smoothstep(0.28, 0.84, alpCouloir);
 
           float alpCliffMask = smoothstep(0.19, 0.33, cliffSteep + (alpCragSharp - 0.52) * 0.10);
           // Above alpine treeline (118..152m), exposed flat ridges & promontories transition cleanly
@@ -1820,7 +1823,7 @@ export function buildHyperRealTerrain(
             smoothstep(0.56, 0.84, 1.0 - rockScour) *
             smoothstep(0.28, 0.72, 1.0 - alpCragSharp * 0.62);
           float scouredSlopeSnow = mix(slopeSnow, slopeSnow * (0.12 + 0.78 * snowDriftRibs), exposedMidShelf * 0.88);
-          scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.26, mix(0.44, 0.58, polarSnowShift), rawSlope)));
+          scouredSlopeSnow = max(scouredSlopeSnow, highSummitMantle * (1.0 - smoothstep(0.22, mix(0.40, 0.50, polarSnowShift), rawSlope + (alpCragSharp - 0.5) * 0.12)));
 
           float strataLedgeSnow =
             smoothstep(0.54, 0.78, 1.0 - alpStrataA) *
@@ -2111,6 +2114,8 @@ export function buildHyperRealTerrain(
           float basinElevMask = (1.0 - smoothstep(-0.5, 24.0, aboveWater)) * isWaterActive;
           float calderaZone = clamp(max(basinElevMask, coneProximity * (1.0 - smoothstep(12.0, 42.0, aboveWater))), 0.0, 1.0);
 
+          // Smooth far-horizon Vulcan anti-aliasing past ~1800m prevents sparkling lava-seam stippling
+          float farVolcLod = 1.0 - smoothstep(1600.0, 2400.0, distToCam);
           // Multi-scale domain-warped dendritic fissure cracks radiating from the volcanic cone
           float crackMajor = 0.0;
           float crackBranch = 0.0;
@@ -2118,18 +2123,19 @@ export function buildHyperRealTerrain(
           if (calderaZone > 0.005 || shorelineMelt > 0.005) {
             vec2 fissureWarp = vec2(fbm2Fast(pXZ * 0.035 + vec2(3.1, 7.4)), fbm2Fast(pXZ * 0.035 + vec2(11.3, 2.7))) - 0.5;
             vec2 qFissure = pXZ * 0.095 + fissureWarp * 2.1;
-            crackMajor = smoothstep(0.76, 0.95, ridgedNoise2(qFissure));
+            crackMajor = mix(0.22, smoothstep(0.76, 0.95, ridgedNoise2(qFissure)), farVolcLod);
             crackBranch = midLodW > 0.005
-              ? smoothstep(0.79, 0.96, ridgedNoise2(qFissure * 2.15 + vec2(fMed * 1.8, -fBroad * 1.5))) * midLodW
+              ? smoothstep(0.79, 0.96, ridgedNoise2(qFissure * 2.15 + vec2(fMed * 1.8, -fBroad * 1.5))) * midLodW * farVolcLod
               : 0.0;
           }
-          float crackCliff = smoothstep(0.74, 0.93, triFracture) * (0.45 + 0.55 * hexVertJoint);
+          float crackCliff = smoothstep(0.74, 0.93, triFracture) * (0.45 + 0.55 * hexVertJoint) * farVolcLod;
           float magmaCrack = clamp(max(max(crackMajor, crackBranch * 0.78), crackCliff * 0.65 * (0.3 + 0.7 * coneProximity)), 0.0, 1.0);
 
           // Outward convective thermal pulse sweeping away from central vent cone
           float radialWave = sin(coneDist * 0.048 - uTime * 2.1 + fBroad * 5.2);
           float pulse = 0.74 + 0.26 * (0.55 * radialWave + 0.45 * sin(uTime * 1.7 + pXZ.x * 0.032 - pXZ.y * 0.028));
           float magmaMask = clamp(max(calderaZone * magmaCrack * (0.72 + 0.42 * coneProximity), shorelineMelt * (0.42 + 0.58 * magmaCrack)), 0.0, 1.0);
+          magmaMask *= mix(0.24, 1.0, farVolcLod);
 
           // Physical blackbody magma temperature ramp + Beer-Lambert cooled basalt subsurface crust glow
           float crustThickness = clamp(1.25 - calderaZone * 0.65 - magmaCrack * 0.95 - shorelineMelt * 0.55, 0.05, 1.4);
@@ -2137,7 +2143,7 @@ export function buildHyperRealTerrain(
           volcanicMagmaGlow = magmaCol * magmaMask;
 
           // Subtle warm incandescent rim bounce directly illuminating adjacent cooled basalt crack edges
-          float rockRimHeat = smoothstep(0.28, 0.78, max(crackMajor, crackBranch * 0.7)) * calderaZone * (1.0 - magmaMask * 0.75);
+          float rockRimHeat = smoothstep(0.28, 0.78, max(crackMajor, crackBranch * 0.7)) * calderaZone * (1.0 - magmaMask * 0.75) * farVolcLod;
           vCol += vec3(0.26, 0.055, 0.012) * rockRimHeat * pulse;
 
           // Dramatic obsidian glass vs dull scoria/ash roughness & specular contrast
@@ -2321,8 +2327,8 @@ export function buildHyperRealTerrain(
         ));
         float closeSlopeBoost = mix(0.68, 0.85, clamp(cliffWeight * 0.75 + uVolcanicFactor * 0.45, 0.0, 1.0));
         float closeMicroBump = closeSlopeBoost * (1.0 - saltPlayaMask * 0.85) * (1.0 - obsidianGlossMask * 0.30);
-        if (distToCam < 45.0 && closeMicroBump > 0.002) {
-          N = pmTriplanarPerturbNormal(vWorldPos, N, 2.6, closeMicroBump, 4.0, distToCam, 16.0, 45.0);
+        if (distToCam < 120.0 && closeMicroBump > 0.002) {
+          N = pmTriplanarPerturbNormal(vWorldPos, N, 2.6, closeMicroBump, 4.0, distToCam, 36.0, 120.0);
         }
 
         // ---- True Physical Daylight PBR Lighting + Precomputed Sun-Horizon, Dual-Cascade CSM & Live Cloud Shadows ----
@@ -2412,7 +2418,7 @@ export function buildHyperRealTerrain(
             uHumidity,
             false
           );
-          obsSkyRefl *= mix(0.24, 1.0, realTimeSunShadow) * mix(0.45, 1.0, contactAO) * mix(0.72, 1.0, cloudShadow);
+          obsSkyRefl *= mix(0.14, 1.0, realTimeSunShadow) * mix(0.45, 1.0, contactAO) * mix(0.72, 1.0, cloudShadow);
           float glossWeight = clamp(1.0 - volcanicGlassRough * 1.35, 0.0, 1.0);
           float obsFresnel = 0.08 + 0.82 * pow(oneMinusNdv, 3.2);
           // Subtle iridescent crimson-violet obsidian sheen
@@ -2639,7 +2645,9 @@ export function* waterSteps(
     return null;
   }
 
-  const segs = WATER_SEGMENTS;
+  const isOceanSwellBiome =
+    terrain.config.biome === 'saturnia_spires' || terrain.config.biome === 'orrery_lab';
+  const segs = isOceanSwellBiome ? WATER_SEGMENTS : 128;
   const cols = segs + 1;
   const vertCount = cols * cols;
   const halfSpan = TERRAIN_SPAN * 0.5;
@@ -3194,16 +3202,17 @@ export function buildHyperRealWater(
 
         // Deep Glassy Emerald-Sapphire Beer-Lambert Ocean Troughs + Glowing Bora-Bora Turquoise Coral Shoals!
         float depth = max(vSignedDepth, 0.0);
-        float absorb = 1.0 - exp(-depth * (0.13 + 0.05 * vRiverMask));
+        float absorb = 1.0 - exp(-depth * (0.13 + 0.05 * vRiverMask + 0.14 * auroraWaterMask));
         vec3 beerTrans = exp(-vec3(0.42, 0.14, 0.065) * depth);
         vec3 deepSapphire = mix(uWaterDeep, vec3(0.006, 0.048, 0.160), oceanOpenMask * 0.64 * (1.0 - auroraWaterMask));
         vec3 emeraldDepthTint = vec3(0.015, 0.24, 0.34);
         deepSapphire = mix(deepSapphire, emeraldDepthTint, clamp(beerTrans.g * 0.42 * oceanOpenMask * (1.0 - auroraWaterMask), 0.0, 0.42));
-        // Borealis-9 dark glassy arctic indigo-slate water so cyan rim-lit icebergs & aurora reflections pop dramatically
-        vec3 arcticDeep = vec3(0.006, 0.026, 0.072);
-        deepSapphire = mix(deepSapphire, arcticDeep, auroraWaterMask * 0.86);
+        // Borealis-9 dark frigid arctic teal-slate water so cyan rim-lit icebergs & aurora reflections pop dramatically
+        vec3 arcticDeep = vec3(0.004, 0.032, 0.058);
+        deepSapphire = mix(deepSapphire, arcticDeep, auroraWaterMask * 0.94);
         deepSapphire *= mix(1.0, 0.66, vWaveTrough * openOceanCalm);
-        vec3 waterBody = mix(uWaterShallow, deepSapphire, smoothstep(0.0, 0.90, absorb));
+        vec3 shallowTint = mix(uWaterShallow, vec3(0.016, 0.16, 0.24), auroraWaterMask * 0.70);
+        vec3 waterBody = mix(shallowTint, deepSapphire, smoothstep(0.0, 0.90, absorb));
 
         // Preserve luminous turquoise coral shoal lagoons on classic ocean worlds while letting seabed caustics read through
         float depthShoal = smoothstep(0.15, 1.8, depth) * (1.0 - smoothstep(7.5, 15.5, depth));
@@ -3211,17 +3220,18 @@ export function buildHyperRealWater(
         float shoalBand = clamp(max(depthShoal, distShoal * 0.96), 0.0, 1.0);
         float reefMottle = fbm2Fast(pXZ * 0.045 + vec2(n1C * 0.85, -n2C * 0.65));
         vec3 coralTurquoise = mix(vec3(0.02, 0.54, 0.64), vec3(0.14, 0.84, 0.80), reefMottle);
-        vec3 glacialShelfTint = mix(vec3(0.02, 0.20, 0.36), vec3(0.10, 0.56, 0.72), reefMottle * 0.75 + (1.0 - smoothstep(0.3, 6.5, depth)) * 0.25);
+        vec3 glacialShelfTint = mix(vec3(0.012, 0.11, 0.20), vec3(0.05, 0.30, 0.40), reefMottle * 0.75 + (1.0 - smoothstep(0.3, 6.5, depth)) * 0.25);
         vec3 shoalCol = mix(coralTurquoise, glacialShelfTint, auroraWaterMask);
-        float shoalStrength = mix(0.50, 0.52, auroraWaterMask);
+        float shoalStrength = mix(0.50, 0.38, auroraWaterMask);
         waterBody = mix(waterBody, shoalCol, shoalBand * oceanOpenMask * shoalStrength * (1.0 - volcanicMask));
 
         if (volcanicMask > 0.01) {
+          float farVolcWaterLod = 1.0 - smoothstep(1400.0, 2200.0, distToCam);
           float coneDistW = length(pXZ - vec2(10.0, -460.0));
           float coneHeatW = exp(-(coneDistW * coneDistW) / (245.0 * 245.0));
           float rimGlow = clamp(1.0 - smoothstep(0.3, 9.2, depth), 0.0, 1.0);
           vec2 veinWarp = vec2(fbm2Fast(pXZ * 0.04 + vec2(uTime * 0.03, -n1C * 0.8)), fbm2Fast(pXZ * 0.04 + vec2(-uTime * 0.025, n2C * 0.8))) - 0.5;
-          float veinMajor = smoothstep(0.58, 0.92, ridgedNoise2(pXZ * 0.095 + veinWarp * 1.9 + vec2(uTime * 0.045, 0.0)));
+          float veinMajor = smoothstep(0.58, 0.92, ridgedNoise2(pXZ * 0.095 + veinWarp * 1.9 + vec2(uTime * 0.045, 0.0))) * (0.20 + 0.80 * farVolcWaterLod);
           float veinFine = waterMicroLodW > 0.01
             ? smoothstep(0.64, 0.94, ridgedNoise2(pXZ * 0.19 - veinWarp * 1.4 + vec2(0.0, -uTime * 0.06))) * waterMicroLodW
             : 0.0;
@@ -3230,7 +3240,7 @@ export function buildHyperRealWater(
           // Deep dark volcanic crater lake contrasting against molten crimson-amber shoreline veins
           vec3 thermalDeep = mix(vec3(0.018, 0.014, 0.018), vec3(0.14, 0.038, 0.016), reefMottle * 0.65 + coneHeatW * 0.35);
           vec3 magmaRim = mix(vec3(0.86, 0.20, 0.025), vec3(1.38, 0.62, 0.10), vein) * pulse;
-          float meltFactor = clamp(rimGlow * (0.48 + 0.52 * vein) + vein * (0.20 + 0.36 * coneHeatW), 0.0, 1.0);
+          float meltFactor = clamp(rimGlow * (0.48 + 0.52 * vein) + vein * (0.20 + 0.36 * coneHeatW), 0.0, 1.0) * (0.35 + 0.65 * farVolcWaterLod);
           vec3 volWater = mix(thermalDeep, magmaRim, meltFactor);
           waterBody = mix(waterBody, volWater, volcanicMask);
         }
@@ -3280,7 +3290,7 @@ export function buildHyperRealWater(
         float planarReflFloor = mix(deepOceanFloor, tarnReflFloor, calmTarnMask) * (1.0 - volcanicMask) * (1.0 - auroraWaterMask * 0.45);
         fresnel = max(fresnel, max(planarReflFloor, mix(0.0, 0.14, auroraWaterMask) + volcanicMask * 0.10));
         // Cap grazing polar sky-reflection washout so Borealis arctic blue-teal retains color depth
-        fresnel = min(fresnel, mix(0.92, 0.62, auroraWaterMask));
+        fresnel = min(fresnel, mix(0.92, 0.42, auroraWaterMask));
 
         // Feather grazing water-surface Fresnel/specular/foam/alpha when camera eye sits within 2.2m of uWaterLevel
         // (gated to <55m foreground so far horizon water remains solid and seamless).
@@ -3289,7 +3299,12 @@ export function buildHyperRealWater(
         float meniscusDistGate = 1.0 - smoothstep(8.0, 55.0, distToCam);
         float meniscusGrazing = 1.0 - smoothstep(0.0, 0.28, ndotv);
         float meniscusFeather = clamp(meniscusHeightGate * meniscusDistGate * (0.45 + 0.55 * meniscusGrazing), 0.0, 1.0);
-        fresnel *= 1.0 - meniscusFeather * 0.88;
+        // Extend low-camera polar grazing Fresnel damping up to eyeHeightNear < 6.5m so 3P swim foreground stays dark arctic teal
+        float polarLowCamGate = auroraWaterMask * (1.0 - smoothstep(0.5, 6.5, eyeHeightNear));
+        float polarLowDistGate = 1.0 - smoothstep(14.0, 95.0, distToCam);
+        float polarLowGrazing = 1.0 - smoothstep(0.04, 0.44, ndotv);
+        float polarGrazingDamp = clamp(polarLowCamGate * polarLowDistGate * (0.40 + 0.60 * polarLowGrazing), 0.0, 1.0);
+        fresnel *= (1.0 - meniscusFeather * 0.88) * (1.0 - polarGrazingDamp * 0.64);
 
         vec3 R = reflect(-V, N);
         R.y = max(R.y, 0.015);
@@ -3316,13 +3331,14 @@ export function buildHyperRealWater(
           float rays = 0.56 + 0.44 * vnoise2(vec2(rUv.x * 14.0 + uTime * 0.34, pXZ.y * 0.02 + uTime * 0.12));
           vec3 aurCol = mix(vec3(0.08, 1.00, 0.58), vec3(0.60, 0.20, 0.98), smoothstep(0.10, 0.48, R.y)) * cA
                       + mix(vec3(0.08, 0.84, 0.98), vec3(0.58, 0.22, 0.96), smoothstep(0.08, 0.44, R.y)) * cB * 0.78;
-          skyRefl += aurCol * rays * auroraWaterMask * 0.84;
+          skyRefl += aurCol * rays * auroraWaterMask * 0.68;
           // Broad, distance-attenuated emerald-violet ripple sheen avoids noisy salt-and-pepper shimmer
           float nUp = max(dot(N, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5, 0.0001);
           float rippleShimmer = pow(max(max(cA, cB * 0.92), 0.0001), 1.5) * (nUp * nUp);
           float softSpec = smoothstep(0.38, 0.88, n1C * 0.78 + n2C * 0.22) * (0.20 + 0.80 * waterMidLodW);
-          auroraRippleGlint = mix(vec3(0.12, 0.96, 0.66), vec3(0.58, 0.28, 0.96), wB) * rippleShimmer * softSpec * auroraWaterMask * 0.34;
+          auroraRippleGlint = mix(vec3(0.12, 0.96, 0.66), vec3(0.58, 0.28, 0.96), wB) * rippleShimmer * softSpec * auroraWaterMask * 0.22;
         }
+        skyRefl *= mix(1.0, 0.52 + 0.48 * smoothstep(0.02, 0.36, R.y), auroraWaterMask);
         skyRefl *= mix(0.76, 1.0, cloudShadow);
         if (uHasPlanarReflection > 0.5 && uPlanarReflectionFade > 0.001) {
           vec4 reflProj = uPlanarReflectionMatrix * vec4(vWorldPos, 1.0);
@@ -4597,28 +4613,37 @@ function addDroopingBoughSkirt(
   addUnderside = false
 ): void {
   const slopeNy = (rOuter - rInner) / Math.max(0.5, yApex - yRim);
+  const tipHash = (idx: number, salt: number): number => {
+    const v = Math.sin(idx * 17.31 + seed * 43.17 + salt * 9.73) * 43758.5453;
+    return (v - Math.floor(v)) * 2.0 - 1.0;
+  };
   const rimVert = (i: number): [number, number, number, number, number, number] => {
     const idx = i % sides;
-    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37;
+    const jR = tipHash(idx, 1.0);
+    const jY = tipHash(idx, 2.0);
+    const jAng = tipHash(idx, 3.0) * (0.14 / Math.max(sides, 4));
+    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37 + jAng;
     const lobeWave = Math.cos(idx * Math.PI + seed) * 0.52 + Math.sin(phi * 3.0 + seed * 1.3) * 0.48;
-    const r = rOuter * (1.0 + lobeWave * scallopAmp);
-    const py = yRim - Math.max(0, lobeWave) * droopM + Math.max(0, -lobeWave) * droopM * 0.42;
+    const r = rOuter * (1.0 + lobeWave * scallopAmp + jR * 0.085);
+    const py = yRim - Math.max(0, lobeWave) * droopM + Math.max(0, -lobeWave) * droopM * 0.42 + jY * droopM * 0.16;
     const c = Math.cos(phi);
     const s = Math.sin(phi);
-    const nx = c * 0.92;
-    const ny = Math.max(0.18, Math.min(0.68, slopeNy * 0.52 + 0.14 - lobeWave * 0.12));
-    const nz = s * 0.92;
+    // Soft radial normal blend eliminates faceted flat-cone highlights on close-up spruces
+    const nx = c * 0.78 + (-s) * jR * 0.14;
+    const ny = Math.max(0.24, Math.min(0.76, slopeNy * 0.58 + 0.22 - lobeWave * 0.10 + jY * 0.06));
+    const nz = s * 0.78 + c * jR * 0.14;
     const nLen = Math.hypot(nx, ny, nz) || 1;
     return [cx + c * r, py, cz + s * r, nx / nLen, ny / nLen, nz / nLen];
   };
   const topVert = (i: number): [number, number, number, number, number, number] => {
     const idx = i % sides;
-    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37;
+    const jAng = tipHash(idx, 3.0) * (0.08 / Math.max(sides, 4));
+    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37 + jAng;
     const c = Math.cos(phi);
     const s = Math.sin(phi);
-    const nx = c * 0.72;
-    const ny = Math.max(0.45, Math.min(0.88, slopeNy * 0.65 + 0.35));
-    const nz = s * 0.72;
+    const nx = c * 0.62;
+    const ny = Math.max(0.54, Math.min(0.92, slopeNy * 0.65 + 0.42));
+    const nz = s * 0.62;
     const nLen = Math.hypot(nx, ny, nz) || 1;
     return [cx + c * rInner, yApex, cz + s * rInner, nx / nLen, ny / nLen, nz / nLen];
   };
@@ -4913,20 +4938,21 @@ function createSandstoneCliffFinGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Desert Geology 3: Clustered angular Navajo sandstone talus boulders / scree outcrop
- * anchored naturally along canyon & mesa talus aprons (60 tris per cluster).
+ * Desert Geology 3: Clustered beveled sandstone / basalt talus boulders / scree outcrop
+ * anchored naturally along canyon & mesa talus aprons (57 tris per cluster; -3 vs legacy 60).
  */
 function createSandstoneTalusBoulderGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 14;
-  const rocks: Array<[number, number, number, number, number, number, number]> = [
-    [0.0, 0.0, 0.0, 5.8, 4.2, 8.4, 503],
-    [4.8, -0.6, 2.6, 4.2, 3.4, 5.6, 521],
-    [-4.2, -0.4, -2.4, 3.8, 4.6, 6.2, 541],
+  const rocks: Array<[number, number, number, number, number, number, number, number]> = [
+    [0.0, 0.0, 0.0, 5.8, 4.2, 7.6, 503, 7],
+    [4.8, -0.6, 2.6, 4.2, 3.4, 5.4, 521, 6],
+    [-4.2, -0.4, -2.4, 3.8, 4.6, 5.8, 541, 6],
   ];
-  for (const [rx, ry, rz, wx, wz, rh, sd] of rocks) {
-    addIrregularFrustum(b, 5, rx, ry - 3.2, rz, wx * 1.15, wz * 1.15, rx + 0.4, ry + rh * 0.48, rz - 0.3, wx * 0.92, wz * 0.85, 0.5, hMax, sd, 0.32);
-    addIrregularFrustum(b, 5, rx + 0.4, ry + rh * 0.48, rz - 0.3, wx * 0.92, wz * 0.85, rx + 0.8, ry + rh, rz - 0.5, wx * 0.22, wz * 0.18, 0.5, hMax, sd + 9, 0.30);
+  for (const [rx, ry, rz, wx, wz, rh, sd, sides] of rocks) {
+    // Broad anchored 6-7 sided plinth -> chamfered low beveled mesa-boulder cap (zero pointy pyramids)
+    addIrregularFrustum(b, sides, rx, ry - 3.2, rz, wx * 1.15, wz * 1.15, rx + 0.3, ry + rh * 0.56, rz - 0.2, wx * 0.86, wz * 0.82, 0.5, hMax, sd, 0.25);
+    addIrregularFrustum(b, sides, rx + 0.3, ry + rh * 0.56, rz - 0.2, wx * 0.86, wz * 0.82, rx + 0.55, ry + rh * 0.78, rz - 0.32, 0.01, 0.01, 0.5, hMax, sd + 9, 0.20);
   }
   return finalizePropGeometry(b);
 }
@@ -6493,7 +6519,7 @@ export function buildVolumetricCloudDeck(
 
   const deckSpan = CLOUD_FIELD_SPAN;
   const halfSpan = deckSpan * 0.5;
-  const baseGeo = createSculptedCumulusPuffGeometry(8, 5);
+  const baseGeo = createSculptedCumulusPuffGeometry(10, 6);
   // Use slightly lighter 7x4 / 6x4 puffs on high thin distant alto/cirrus strata
   const altoGeo = createSculptedCumulusPuffGeometry(7, 4);
   const cirrusGeo = createSculptedCumulusPuffGeometry(6, 4);
@@ -6688,7 +6714,7 @@ export function buildVolumetricCloudDeck(
         float billow = fbm3Fast(vWorldPos * 0.017 + vec3(vSeed * 0.27));
         float fineBillow = vnoise3(vWorldPos * 0.056 - vec3(vSeed * 0.19));
         float wispErode = 0.42 + 0.38 * billow + 0.20 * fineBillow;
-        float softSilhouette = pow(ndotv, 1.78) * smoothstep(0.10, 0.50, ndotv * wispErode);
+        float softSilhouette = pow(ndotv, 1.8) * smoothstep(0.14, 0.56, ndotv * wispErode);
 
         float nearDissolve = smoothstep(14.0, 62.0, distToCam);
         float farFade = 1.0 - smoothstep(1550.0, 2180.0, distToCam);

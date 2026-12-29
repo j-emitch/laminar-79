@@ -82,21 +82,24 @@ describe('createJourneymanToolVisuals', () => {
       progress: number;
       anchor?: { x: number; y: number; z: number } | null;
       pulseRadius?: number;
+      repairActive?: boolean;
     }> = [
       { kind: 'scanner', t: 0.4, pulse: 1, latched: false, progress: 0, pulseRadius: 12 },
       { kind: 'scanner', t: 12.3, pulse: 99, latched: false, progress: 0, pulseRadius: 40 },
       { kind: 'rangefinder', t: 3.1, pulse: 0, latched: false, progress: 0 },
       { kind: 'grapple', t: 7.7, pulse: 0, latched: true, progress: 0, anchor: { x: 0, y: 2, z: -15 } },
-      { kind: 'repair', t: 5.5, pulse: 0, latched: false, progress: 0.5 },
-      { kind: 'repair', t: 9.2, pulse: 0, latched: false, progress: 4.0 },
+      { kind: 'repair', t: 5.5, pulse: 0, latched: false, progress: 0.5, repairActive: true },
+      { kind: 'repair', t: 5.6, pulse: 0, latched: false, progress: 0.5, repairActive: false },
+      { kind: 'repair', t: 5.7, pulse: 0, latched: false, progress: 0.5 },
+      { kind: 'repair', t: 9.2, pulse: 0, latched: false, progress: 4.0, repairActive: false },
       { kind: 'repair', t: Number.NaN, pulse: Number.POSITIVE_INFINITY, latched: false, progress: Number.NaN },
     ];
 
     for (const s of states) {
-      tools.update(s.kind, s.t, s.pulse, s.latched, s.progress, s.anchor, s.pulseRadius);
+      tools.update(s.kind, s.t, s.pulse, s.latched, s.progress, s.anchor, s.pulseRadius, null, s.repairActive);
       if (s.kind === 'scanner' && s.pulse > 0.02) {
         expect(vfx.visible).toBe(true);
-      } else if (s.kind === 'repair' && s.progress > 0 && s.progress < 1) {
+      } else if (s.kind === 'repair' && s.repairActive === true) {
         expect(vfx.visible).toBe(true);
       } else {
         expect(vfx.visible).toBe(false);
@@ -109,6 +112,36 @@ describe('createJourneymanToolVisuals', () => {
         expect(mat.emissiveIntensity).toBeLessThan(0.94);
       }
     }
+
+    // Scanner wavefront normalized against SCANNER_MAX_RADIUS_M (650m) expands cleanly across t1->t2->t3 without saturating at 45m
+    const scalesWave1: number[] = [];
+    for (const r of [50, 150, 250]) {
+      tools.update('scanner', 1.0, 0.8, false, 0, null, r);
+      expect(vfx.visible).toBe(true);
+      scalesWave1.push(vfx.scale.x);
+    }
+    expect(scalesWave1[1]).toBeGreaterThan(scalesWave1[0] + 1.0);
+    expect(scalesWave1[2]).toBeGreaterThan(scalesWave1[1] + 1.0);
+
+    const scalesWave2: number[] = [];
+    for (const r of [300, 400, 500]) {
+      tools.update('scanner', 2.0, 0.6, false, 0, null, r);
+      expect(vfx.visible).toBe(true);
+      scalesWave2.push(vfx.scale.x);
+    }
+    expect(scalesWave2[1]).toBeGreaterThan(scalesWave2[0] + 1.0);
+    expect(scalesWave2[2]).toBeGreaterThan(scalesWave2[1] + 1.0);
+
+    // Thicker grapple cable (0.009m radius) with calibrated emissive <= 0.55
+    const grappleLine = tools.group.getObjectByName('grapple_line') as THREE.Mesh;
+    const gPos = grappleLine.geometry.getAttribute('position');
+    let maxCableR = 0;
+    for (let i = 0; i < gPos.count; i++) {
+      maxCableR = Math.max(maxCableR, Math.hypot(gPos.getX(i), gPos.getZ(i)));
+    }
+    expect(maxCableR).toBeCloseTo(0.009, 4);
+    tools.update('grapple', 1.0, 0, true, 0, { x: 0, y: 2, z: -12 });
+    expect((grappleLine.material as THREE.MeshStandardMaterial).emissiveIntensity).toBeLessThanOrEqual(0.55);
 
     tools.dispose();
   });

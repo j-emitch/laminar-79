@@ -328,8 +328,8 @@ export class SkyPhenomenaSystem {
   public readonly root = new THREE.Group();
 
   // Shared immutable base geometries (reused across encounter rebuilds)
-  private readonly lensSphereGeo = new THREE.SphereGeometry(1.0, 28, 16);
-  private readonly puffSphereGeo = new THREE.SphereGeometry(1.0, 16, 12);
+  private readonly lensSphereGeo = new THREE.SphereGeometry(1.0, 14, 8);
+  private readonly puffSphereGeo = new THREE.SphereGeometry(1.0, 8, 6);
   private readonly birdGeo = buildSoaringBirdGeometry();
   private readonly dustConeGeo = new THREE.CylinderGeometry(1.35, 0.32, 1.0, 18, 10, true);
 

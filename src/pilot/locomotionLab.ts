@@ -595,6 +595,9 @@ export interface RealRigChecksSummary {
   totalDrawables: number;
   maxBoneLengthErrorM: number;
   handRegrabErrorM: number;
+  handTargetIkPassed?: boolean;
+  maxHandTargetIkErrorM?: number;
+  vineRopeChordMaxDistM?: number;
   hoseHiddenIn1P: boolean;
   secondaryHiddenIn1P: boolean;
   headShadowProxyCastShadow: boolean;
@@ -606,6 +609,7 @@ export interface RealRigChecksSummary {
   shaderMacrosValid: boolean;
   independentIndexPivots: boolean;
   liveTreadmillPassed: boolean;
+  trackedLiveJointCount?: number;
   liveWalkMaxSlideM: number;
   liveWalkMaxSkateMs: number;
   liveWalkMaxSoleGapM: number;
@@ -617,6 +621,7 @@ export interface RealRigChecksSummary {
   liveSprintMaxSoleGapM: number;
   liveMaxKneeAngVelRadS?: number;
   liveMaxJointAngVelRadS?: number;
+  liveWorstJoint?: string;
   liveRomViolations?: number;
   multiGravityTreadmillPassed?: boolean;
   pelagiaMaxSlideM?: number;
@@ -628,6 +633,9 @@ export interface RealRigChecksSummary {
   slideCrouchParityPassed?: boolean;
   slideEyeYM?: number;
   slideBootLZ?: number;
+  slideEntry100msPassed?: boolean;
+  slideEntry100msEyeYM?: number;
+  slideEntry100msBootLYNdc?: number;
   slideScarfMinYM?: number;
   spineSplitPassed?: boolean;
   lumbarYawRad?: number;
@@ -637,6 +645,8 @@ export interface RealRigChecksSummary {
   scannerPulseMonotonicPassed?: boolean;
   backpackViolations?: number;
   scarfEdgeViolations?: number;
+  renderedScarfBackpackViolations?: number;
+  liveTransitionsPassed?: boolean;
   idleYawTurnPassed: boolean;
   idleYawBootLLocalX: number;
   idleYawBootRLocalX: number;
@@ -2699,6 +2709,46 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
         `realRig scarfEdgeViolations ${rrc.scarfEdgeViolations} > 0`
       );
     }
+    if (rrc.handTargetIkPassed !== undefined) {
+      recordRealRig(
+        'handTargetIk',
+        rrc.handTargetIkPassed,
+        Math.max(rrc.maxHandTargetIkErrorM ?? 0, rrc.vineRopeChordMaxDistM ?? 0),
+        0.025,
+        'm',
+        `realRig handTargetIk failed (maxHandErr=${rrc.maxHandTargetIkErrorM}, vineChordDist=${rrc.vineRopeChordMaxDistM})`
+      );
+    }
+    if (rrc.slideEntry100msPassed !== undefined) {
+      recordRealRig(
+        'slideEntry100ms',
+        rrc.slideEntry100msPassed,
+        rrc.slideEntry100msEyeYM ?? 0,
+        0.82,
+        'm',
+        `realRig 100ms sprint->slide failed (eyeY=${rrc.slideEntry100msEyeYM}, bootLYNdc=${rrc.slideEntry100msBootLYNdc})`
+      );
+    }
+    if (rrc.renderedScarfBackpackViolations !== undefined) {
+      recordRealRig(
+        'renderedScarfBackpack',
+        rrc.renderedScarfBackpackViolations === 0,
+        rrc.renderedScarfBackpackViolations,
+        0,
+        'penetrations',
+        `realRig renderedScarfBackpackViolations ${rrc.renderedScarfBackpackViolations} > 0`
+      );
+    }
+    if (rrc.liveTransitionsPassed !== undefined) {
+      recordRealRig(
+        'liveTransitions',
+        rrc.liveTransitionsPassed,
+        rrc.liveTransitionsPassed ? 1 : 0,
+        1,
+        'bool',
+        'realRig live transitions (sprint->pivot, hard landing->skill_roll, wade->swim) failed'
+      );
+    }
   }
 
   const passedRegimes = regimes.filter((r) => r.passed).length;
@@ -2906,13 +2956,17 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         for (const pose of frustumPoses) {
           const vineThetas = pose === 'vine_swing' ? [-1, -0.5, 0, 0.5, 1] : [0];
           for (const theta of vineThetas) {
+            const uY = Math.cos(theta);
+            const uZ = Math.sin(theta);
+            const vineTL = { x: -0.018, y: 1.62 - uY * 0.045, z: -0.36 - uZ * 0.045 };
+            const vineTR = { x: 0.018, y: 1.62 + uY * 0.045, z: -0.36 + uZ * 0.045 };
             for (let i = 0; i < 45; i++) {
               simTime += dt;
               if (pose === 'vine_swing') {
                 model.setLocomotionContext({
                   eyePitchRad: 0,
-                  handTargetL: { x: -0.05, y: 1.90, z: -0.48 },
-                  handTargetR: { x: 0.05, y: 1.90, z: -0.48 },
+                  handTargetL: vineTL,
+                  handTargetR: vineTR,
                   handLockL: 1,
                   handLockR: 1,
                 });
@@ -2940,8 +2994,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               if (pose === 'vine_swing') {
                 model.setLocomotionContext({
                   eyePitchRad: pRad,
-                  handTargetL: { x: -0.05, y: 1.90, z: -0.48 },
-                  handTargetR: { x: 0.05, y: 1.90, z: -0.48 },
+                  handTargetL: vineTL,
+                  handTargetR: vineTR,
                   handLockL: 1,
                   handLockR: 1,
                 });
@@ -3236,7 +3290,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         }
         const idleYawTurnPassed = idleYawBootLLocalX < -0.05 && idleYawBootRLocalX > 0.05;
 
-        // Live stepOnFootLocomotion -> Pilot3DModel treadmill check (all 8 configs, all live joints, strict 0.04m / 0.35 / 0.015)
+        // Live stepOnFootLocomotion -> Pilot3DModel treadmill check (all 8 configs, all 16 live joints, full ROM, strict 0.04m / 0.35 / 0.015)
         const measureLiveTreadmill = (mode: 'walk' | 'jog' | 'sprint', gravityMs2: number, slopeDeg = 0) => {
           const ofs = createEmptyOnFootState();
           ofs.grounded = true;
@@ -3255,12 +3309,27 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           let maxGap = 0;
           let maxKneeAngVel = 0;
           let maxJointAngVel = 0;
+          let worstJoint = 'none';
           let romViol = 0;
           let prevKneeL: number | null = null;
           let prevKneeR: number | null = null;
           let prevElbowL: number | null = null;
           let prevElbowR: number | null = null;
           const prevJointQuats = new Map<string, ReturnType<typeof rig.group.quaternion.clone>>();
+          const trackedQuatJoints = [
+            'pilot3d_thigh_l',
+            'pilot3d_thigh_r',
+            'pilot3d_boot_l',
+            'pilot3d_boot_r',
+            'pilot3d_toe_l',
+            'pilot3d_toe_r',
+            'pilot3d_arm_upper_l',
+            'pilot3d_arm_upper_r',
+            'pilot3d_hand_l',
+            'pilot3d_hand_r',
+            'pilot3d_lumbar',
+            'pilot3d_thoracic',
+          ] as const;
           let pinL: { x: number; z: number } | null = null;
           let pinR: { x: number; z: number } | null = null;
           let prevL: { x: number; z: number } | null = null;
@@ -3271,6 +3340,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           const tmpU = new threeMod.Vector3();
           const tmpV = new threeMod.Vector3();
           const invQ = new threeMod.Quaternion();
+          const qRel = new threeMod.Quaternion();
+          const qInvFore = new threeMod.Quaternion();
+          const eRel = new threeMod.Euler(0, 0, 0, 'YXZ');
           const ankleLocal = new threeMod.Vector3();
           const anchorWorld = new threeMod.Vector3();
           const hingeAngleOf = (aN: string, bN: string, cN: string) => {
@@ -3287,10 +3359,18 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             if (prev) {
               const dot = clamp(Math.abs(q.dot(prev)), 0, 1);
               const w = (2 * Math.acos(dot)) / ON_FOOT_FIXED_DT;
-              if (w > maxJointAngVel) maxJointAngVel = w;
+              if (w > maxJointAngVel) {
+                maxJointAngVel = w;
+                worstJoint = objName;
+              }
               prev.copy(q);
             } else {
               prevJointQuats.set(objName, q.clone());
+            }
+          };
+          const checkRomRange = (val: number, lo: number, hi: number) => {
+            if (!Number.isFinite(val) || val < lo - ROM_EPS_RAD || val > hi + ROM_EPS_RAD) {
+              romViol++;
             }
           };
           const groundAt = (z: number) => (slopeDeg === 0 ? 0 : -z * Math.tan(sRad));
@@ -3360,30 +3440,86 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
               const kR = hingeAngleOf('pilot3d_thigh_r', 'pilot3d_knee_r', 'pilot3d_boot_r');
               const eL = hingeAngleOf('pilot3d_arm_upper_l', 'pilot3d_elbow_l', 'pilot3d_hand_l');
               const eR = hingeAngleOf('pilot3d_arm_upper_r', 'pilot3d_elbow_r', 'pilot3d_hand_r');
-              if (kL < -ROM_EPS_RAD || kL > ANATOMICAL_ROM_RAD.kneeFlexMax + ROM_EPS_RAD) romViol++;
-              if (kR < -ROM_EPS_RAD || kR > ANATOMICAL_ROM_RAD.kneeFlexMax + ROM_EPS_RAD) romViol++;
+              checkRomRange(kL, 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
+              checkRomRange(kR, 0, ANATOMICAL_ROM_RAD.kneeFlexMax);
+              checkRomRange(eL, 0, ANATOMICAL_ROM_RAD.elbowFlexMax);
+              checkRomRange(eR, 0, ANATOMICAL_ROM_RAD.elbowFlexMax);
+              const toeL = rig.group.getObjectByName('pilot3d_toe_l')!;
+              const toeR = rig.group.getObjectByName('pilot3d_toe_r')!;
+              checkRomRange(toeL.rotation.x, -ANATOMICAL_ROM_RAD.toeFlexionMax, ANATOMICAL_ROM_RAD.toeExtensionMax);
+              checkRomRange(toeR.rotation.x, -ANATOMICAL_ROM_RAD.toeFlexionMax, ANATOMICAL_ROM_RAD.toeExtensionMax);
+              const lum = rig.group.getObjectByName('pilot3d_lumbar')!;
+              const tho = rig.group.getObjectByName('pilot3d_thoracic')!;
+              checkRomRange(lum.rotation.x, -ANATOMICAL_ROM_RAD.lumbarFlexMax, ANATOMICAL_ROM_RAD.lumbarExtMax);
+              checkRomRange(lum.rotation.y, -ANATOMICAL_ROM_RAD.lumbarYawMax, ANATOMICAL_ROM_RAD.lumbarYawMax);
+              checkRomRange(lum.rotation.z, -ANATOMICAL_ROM_RAD.lumbarLateralMax, ANATOMICAL_ROM_RAD.lumbarLateralMax);
+              checkRomRange(tho.rotation.x, -ANATOMICAL_ROM_RAD.thoracicFlexMax, ANATOMICAL_ROM_RAD.thoracicExtMax);
+              checkRomRange(tho.rotation.y, -ANATOMICAL_ROM_RAD.thoracicYawMax, ANATOMICAL_ROM_RAD.thoracicYawMax);
+              checkRomRange(tho.rotation.z, -ANATOMICAL_ROM_RAD.thoracicLateralMax, ANATOMICAL_ROM_RAD.thoracicLateralMax);
+              const bootLObj = rig.group.getObjectByName('pilot3d_boot_l')!;
+              const bootRObj = rig.group.getObjectByName('pilot3d_boot_r')!;
+              checkRomRange(
+                bootLObj.rotation.x - sRad,
+                -ANATOMICAL_ROM_RAD.anklePlantarflexMax,
+                ANATOMICAL_ROM_RAD.ankleDorsiflexMax
+              );
+              checkRomRange(
+                bootRObj.rotation.x - sRad,
+                -ANATOMICAL_ROM_RAD.anklePlantarflexMax,
+                ANATOMICAL_ROM_RAD.ankleDorsiflexMax
+              );
+              for (const [foreName, handName] of [
+                ['pilot3d_fore_l', 'pilot3d_hand_l'],
+                ['pilot3d_fore_r', 'pilot3d_hand_r'],
+              ] as const) {
+                const foreObj = rig.group.getObjectByName(foreName);
+                const handObj = rig.group.getObjectByName(handName);
+                if (foreObj && handObj) {
+                  qInvFore.copy(foreObj.quaternion).invert();
+                  qRel.multiplyQuaternions(qInvFore, handObj.quaternion);
+                  eRel.setFromQuaternion(qRel, 'YXZ');
+                  checkRomRange(eRel.x, -ANATOMICAL_ROM_RAD.wristExtMax, ANATOMICAL_ROM_RAD.wristFlexMax);
+                  checkRomRange(eRel.y, -ANATOMICAL_ROM_RAD.wristTwistMax, ANATOMICAL_ROM_RAD.wristTwistMax);
+                  checkRomRange(eRel.z, -ANATOMICAL_ROM_RAD.wristDeviationMax, ANATOMICAL_ROM_RAD.wristDeviationMax);
+                }
+              }
               if (prevKneeL !== null) {
                 const w = Math.abs(kL - prevKneeL) / ON_FOOT_FIXED_DT;
                 maxKneeAngVel = Math.max(maxKneeAngVel, w);
-                maxJointAngVel = Math.max(maxJointAngVel, w);
+                if (w > maxJointAngVel) {
+                  maxJointAngVel = w;
+                  worstJoint = 'pilot3d_knee_l';
+                }
               }
               if (prevKneeR !== null) {
                 const w = Math.abs(kR - prevKneeR) / ON_FOOT_FIXED_DT;
                 maxKneeAngVel = Math.max(maxKneeAngVel, w);
-                maxJointAngVel = Math.max(maxJointAngVel, w);
+                if (w > maxJointAngVel) {
+                  maxJointAngVel = w;
+                  worstJoint = 'pilot3d_knee_r';
+                }
               }
-              if (prevElbowL !== null) maxJointAngVel = Math.max(maxJointAngVel, Math.abs(eL - prevElbowL) / ON_FOOT_FIXED_DT);
-              if (prevElbowR !== null) maxJointAngVel = Math.max(maxJointAngVel, Math.abs(eR - prevElbowR) / ON_FOOT_FIXED_DT);
+              if (prevElbowL !== null) {
+                const w = Math.abs(eL - prevElbowL) / ON_FOOT_FIXED_DT;
+                if (w > maxJointAngVel) {
+                  maxJointAngVel = w;
+                  worstJoint = 'pilot3d_elbow_l';
+                }
+              }
+              if (prevElbowR !== null) {
+                const w = Math.abs(eR - prevElbowR) / ON_FOOT_FIXED_DT;
+                if (w > maxJointAngVel) {
+                  maxJointAngVel = w;
+                  worstJoint = 'pilot3d_elbow_r';
+                }
+              }
               prevKneeL = kL;
               prevKneeR = kR;
               prevElbowL = eL;
               prevElbowR = eR;
-              trackQuatAngVel('pilot3d_boot_l');
-              trackQuatAngVel('pilot3d_boot_r');
-              trackQuatAngVel('pilot3d_hand_l');
-              trackQuatAngVel('pilot3d_hand_r');
-              trackQuatAngVel('pilot3d_lumbar');
-              trackQuatAngVel('pilot3d_thoracic');
+              for (const jName of trackedQuatJoints) {
+                trackQuatAngVel(jName);
+              }
 
               const cL = evalContactPoint('pilot3d_boot_l');
               if (ofs.footLockL > 0.5) {
@@ -3415,7 +3551,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           } finally {
             rig.dispose();
           }
-          return { maxSlide, maxSkate, maxGap, maxKneeAngVel, maxJointAngVel, romViol };
+          return { maxSlide, maxSkate, maxGap, maxKneeAngVel, maxJointAngVel, worstJoint, romViol };
         };
         const liveWalk = measureLiveTreadmill('walk', 9.81);
         const liveJog = measureLiveTreadmill('jog', 9.81);
@@ -3425,35 +3561,27 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         const liveSahara = measureLiveTreadmill('sprint', 12.6);
         const liveSlope20 = measureLiveTreadmill('walk', 9.81, 20);
         const liveSlope20Sprint = measureLiveTreadmill('sprint', 9.81, 20);
-        const liveMaxKneeAngVelRadS = Math.max(
-          liveWalk.maxKneeAngVel,
-          liveJog.maxKneeAngVel,
-          liveSprint.maxKneeAngVel,
-          livePelagia.maxKneeAngVel,
-          livePelagiaSprint.maxKneeAngVel,
-          liveSahara.maxKneeAngVel,
-          liveSlope20.maxKneeAngVel,
-          liveSlope20Sprint.maxKneeAngVel
-        );
-        const liveMaxJointAngVelRadS = Math.max(
-          liveWalk.maxJointAngVel,
-          liveJog.maxJointAngVel,
-          liveSprint.maxJointAngVel,
-          livePelagia.maxJointAngVel,
-          livePelagiaSprint.maxJointAngVel,
-          liveSahara.maxJointAngVel,
-          liveSlope20.maxJointAngVel,
-          liveSlope20Sprint.maxJointAngVel
-        );
-        const liveRomViolations =
-          liveWalk.romViol +
-          liveJog.romViol +
-          liveSprint.romViol +
-          livePelagia.romViol +
-          livePelagiaSprint.romViol +
-          liveSahara.romViol +
-          liveSlope20.romViol +
-          liveSlope20Sprint.romViol;
+        const allTreadmills = [
+          liveWalk,
+          liveJog,
+          liveSprint,
+          livePelagia,
+          livePelagiaSprint,
+          liveSahara,
+          liveSlope20,
+          liveSlope20Sprint,
+        ];
+        const trackedLiveJointCount = 16;
+        const liveMaxKneeAngVelRadS = Math.max(...allTreadmills.map((t) => t.maxKneeAngVel));
+        let liveMaxJointAngVelRadS = 0;
+        let liveWorstJoint = 'none';
+        for (const t of allTreadmills) {
+          if (t.maxJointAngVel > liveMaxJointAngVelRadS) {
+            liveMaxJointAngVelRadS = t.maxJointAngVel;
+            liveWorstJoint = t.worstJoint;
+          }
+        }
+        const liveRomViolations = allTreadmills.reduce((acc, t) => acc + t.romViol, 0);
         const liveTreadmillPassed =
           liveWalk.maxSlide < 0.015 && liveWalk.maxSkate < 0.35 && liveWalk.maxGap <= 0.04 &&
           liveJog.maxSlide < 0.015 && liveJog.maxSkate < 0.35 && liveJog.maxGap <= 0.04 &&
@@ -3465,10 +3593,99 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           liveSlope20.maxSlide < 0.015 && liveSlope20.maxSkate < 0.35 && liveSlope20.maxGap <= 0.04 &&
           liveSlope20Sprint.maxSlide < 0.015 && liveSlope20Sprint.maxSkate < 0.35 && liveSlope20Sprint.maxGap <= 0.04;
 
-        // Live stepOnFootLocomotion slide & crouch pose parity -> Pilot3DModel 1P slide eye + extended boot + 3P scarf floor y >= 0
+        // Hand-to-target IK accuracy gate (<= 0.025m) on vine_swing (1P & 3P, θ ∈ [-1, 1]), wall_run_r, vaulting, mantling + rope-chord proximity
+        const ikRig = pilotMod.createPilot3DModel();
+        let maxHandTargetIkErrorM = 0;
+        let vineRopeChordMaxDistM = 0;
+        try {
+          const distPointToSeg = (
+            p: { x: number; y: number; z: number },
+            a: { x: number; y: number; z: number },
+            b: { x: number; y: number; z: number }
+          ) => {
+            const abx = b.x - a.x;
+            const aby = b.y - a.y;
+            const abz = b.z - a.z;
+            const abLenSq = abx * abx + aby * aby + abz * abz;
+            const t = abLenSq > 1e-12
+              ? clamp(((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / abLenSq, 0, 1)
+              : 0;
+            return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t), p.z - (a.z + abz * t));
+          };
+          for (const fp of [true, false]) {
+            ikRig.setFirstPersonMode(fp);
+            for (const theta of [-1, -0.5, 0, 0.5, 1]) {
+              const ropeEnd = { x: 0, y: 1.62, z: -0.36 };
+              const uY = Math.cos(theta);
+              const uZ = Math.sin(theta);
+              const anchor = { x: 0, y: ropeEnd.y + 3.5 * uY, z: ropeEnd.z + 3.5 * uZ };
+              const ropeLow = { x: 0, y: ropeEnd.y - 0.5 * uY, z: ropeEnd.z - 0.5 * uZ };
+              const tL = { x: -0.018, y: ropeEnd.y - uY * 0.045, z: ropeEnd.z - uZ * 0.045 };
+              const tR = { x: 0.018, y: ropeEnd.y + uY * 0.045, z: ropeEnd.z + uZ * 0.045 };
+              for (let i = 0; i < 45; i++) {
+                ikRig.setLocomotionContext({
+                  eyePitchRad: 0,
+                  handTargetL: tL,
+                  handTargetR: tR,
+                  handLockL: 1,
+                  handLockR: 1,
+                });
+                ikRig.update('vine_swing', { ...baseParams, walkPhase: theta * 1.2, airborne: true }, dt, 10 + i * dt);
+              }
+              ikRig.group.updateMatrixWorld(true);
+              const hL = ikRig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(new threeMod.Vector3());
+              const hR = ikRig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new threeMod.Vector3());
+              maxHandTargetIkErrorM = Math.max(
+                maxHandTargetIkErrorM,
+                Math.hypot(hL.x - tL.x, hL.y - tL.y, hL.z - tL.z),
+                Math.hypot(hR.x - tR.x, hR.y - tR.y, hR.z - tR.z)
+              );
+              vineRopeChordMaxDistM = Math.max(
+                vineRopeChordMaxDistM,
+                distPointToSeg(hL, ropeLow, anchor),
+                distPointToSeg(hR, ropeLow, anchor)
+              );
+            }
+          }
+          ikRig.setFirstPersonMode(false);
+          const parkourHandCases = [
+            { pose: 'wall_run_right' as const, tL: null, tR: { x: 0.46, y: 1.18, z: -0.22 }, phase: 0, airborne: true },
+            { pose: 'vaulting' as const, tL: { x: -0.23, y: 1.12, z: -0.40 }, tR: { x: 0.23, y: 1.12, z: -0.40 }, phase: 0.35 * TWO_PI, airborne: true },
+            { pose: 'mantling' as const, tL: { x: -0.24, y: 0.85, z: -0.42 }, tR: { x: 0.24, y: 0.85, z: -0.42 }, phase: 0, airborne: false },
+          ];
+          for (const pc of parkourHandCases) {
+            ikRig.resetContactPinState();
+            for (let i = 0; i < 45; i++) {
+              ikRig.setLocomotionContext({
+                handTargetL: pc.tL,
+                handTargetR: pc.tR,
+                handLockL: pc.tL ? 1 : 0,
+                handLockR: pc.tR ? 1 : 0,
+              });
+              ikRig.update(pc.pose, { ...baseParams, walkPhase: pc.phase, airborne: pc.airborne }, dt, 20 + i * dt);
+            }
+            ikRig.group.updateMatrixWorld(true);
+            if (pc.tL) {
+              const hL = ikRig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(new threeMod.Vector3());
+              maxHandTargetIkErrorM = Math.max(maxHandTargetIkErrorM, Math.hypot(hL.x - pc.tL.x, hL.y - pc.tL.y, hL.z - pc.tL.z));
+            }
+            if (pc.tR) {
+              const hR = ikRig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new threeMod.Vector3());
+              maxHandTargetIkErrorM = Math.max(maxHandTargetIkErrorM, Math.hypot(hR.x - pc.tR.x, hR.y - pc.tR.y, hR.z - pc.tR.z));
+            }
+          }
+        } finally {
+          ikRig.dispose();
+        }
+        const handTargetIkPassed = maxHandTargetIkErrorM <= 0.025 && vineRopeChordMaxDistM <= 0.025;
+
+        // Live stepOnFootLocomotion slide & crouch pose parity + 100ms post-entry sprint->slide gate + 3P scarf floor y >= 0
         const scRig = pilotMod.createPilot3DModel();
         let slideEyeYM = 0;
         let slideBootLZ = 0;
+        let slideEntry100msEyeYM = 0;
+        let slideEntry100msBootLYNdc = 0;
+        let slideEntry100msPassed = false;
         let slideScarfMinYM = Infinity;
         let slideCrouchParityPassed = false;
         try {
@@ -3487,15 +3704,49 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           const ctrl = createEmptyOnFootControl();
           ctrl.forward = true;
           ctrl.sprint = true;
-          for (let i = 0; i < 120; i++) stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+          scRig.setFirstPersonMode(true);
+          for (let i = 0; i < 120; i++) {
+            stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+            scRig.setLocomotionContext({
+              eyePitchRad: 0,
+              surfaceGravity: 9.81,
+              grounded: ofs.grounded,
+              forwardSpeedMps: Math.hypot(ofs.vel.x, ofs.vel.z),
+            });
+            if (i % 2 === 0) {
+              scRig.update(aux.poseKind, { ...baseParams, walkPhase: ofs.walkPhase }, dt, (i / 2) * dt);
+            }
+          }
           ctrl.crouchOrSlide = true;
           ctrl.sprint = false;
-          for (let i = 0; i < 6; i++) stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+          for (let k = 1; k <= 6; k++) {
+            stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+            stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+            scRig.setLocomotionContext({
+              eyePitchRad: 0,
+              surfaceGravity: 9.81,
+              grounded: ofs.grounded,
+              forwardSpeedMps: Math.hypot(ofs.vel.x, ofs.vel.z),
+            });
+            scRig.update(aux.poseKind, { ...baseParams, crouch: 0.8, walkPhase: ofs.walkPhase }, dt, 1 + k * dt);
+          }
           const gotSlidePose = aux.poseKind === 'sliding';
+          scRig.group.updateMatrixWorld(true);
+          const e100 = scRig.getFirstPersonEyeWorldPos(new threeMod.Vector3(), 0);
+          const b100 = scRig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new threeMod.Vector3());
+          slideEntry100msEyeYM = e100.y;
+          slideEntry100msBootLYNdc = (b100.y - e100.y) / (Math.max(1e-4, -(b100.z - e100.z)) * tanHalfV);
+          slideEntry100msPassed =
+            gotSlidePose &&
+            slideEntry100msEyeYM >= 0.72 &&
+            slideEntry100msEyeYM <= 0.82 &&
+            slideEntry100msBootLYNdc >= -0.72 &&
+            slideEntry100msBootLYNdc <= -0.20;
+
           // Check 3P reclined slide scarf floor clearance y >= 0
           scRig.setFirstPersonMode(false);
-          scRig.setLocomotionContext(null);
-          for (let i = 0; i < 120; i++) scRig.update('sliding', { ...baseParams, crouch: 0.8 }, dt, i * dt);
+          scRig.setLocomotionContext({ surfaceGravity: 9.81, grounded: true });
+          for (let i = 0; i < 120; i++) scRig.update('sliding', { ...baseParams, crouch: 0.8 }, dt, 2 + i * dt);
           scRig.group.updateMatrixWorld(true);
           const secMesh = scRig.group.getObjectByName('pilot3d_secondary_chains') as {
             geometry?: { getAttribute: (n: string) => { getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number } | undefined };
@@ -3511,7 +3762,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             }
           }
           scRig.setFirstPersonMode(true);
-          for (let i = 0; i < 30; i++) scRig.update('sliding', { ...baseParams, crouch: 0.8 }, dt, 2 + i * dt);
+          scRig.setLocomotionContext({ eyePitchRad: 0, surfaceGravity: 9.81, grounded: true });
+          for (let i = 0; i < 30; i++) scRig.update('sliding', { ...baseParams, crouch: 0.8 }, dt, 4 + i * dt);
           scRig.group.updateMatrixWorld(true);
           const sEye = scRig.getFirstPersonEyeWorldPos(new threeMod.Vector3(), 0);
           const sBootL = scRig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new threeMod.Vector3());
@@ -3524,9 +3776,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           const ctrlC = createEmptyOnFootControl();
           ctrlC.crouchOrSlide = true;
           for (let i = 0; i < 20; i++) stepOnFootLocomotion(ofsC, auxC, ctrlC, flatSurf, 9.81, ON_FOOT_FIXED_DT);
-          for (let i = 0; i < 40; i++) scRig.update('standing_idle', baseParams, dt, 3 + i * dt);
+          for (let i = 0; i < 40; i++) scRig.update('standing_idle', baseParams, dt, 5 + i * dt);
           const standPelvisY = scRig.group.getObjectByName('pilot3d_pelvis')!.position.y;
-          for (let i = 0; i < 40; i++) scRig.update(auxC.poseKind, { ...baseParams, crouch: 0.8 }, dt, 4 + i * dt);
+          for (let i = 0; i < 40; i++) scRig.update(auxC.poseKind, { ...baseParams, crouch: 0.8 }, dt, 6 + i * dt);
           const crouchPelvisY = scRig.group.getObjectByName('pilot3d_pelvis')!.position.y;
           slideCrouchParityPassed =
             gotSlidePose &&
@@ -3541,7 +3793,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
         }
         if (!Number.isFinite(slideScarfMinYM)) slideScarfMinYM = 0;
 
-        // Backpack AABB collider 0-violation stress check on nodes, segment midpoints, AND ribbon half-widths
+        // Backpack AABB collider 0-violation stress check on physics nodes, segment midpoints, ribbon half-widths,
+        // AND actual rendered Catmull-Rom scarf vertices from pilot3d_secondary_chains
         const secState = createPilotSecondaryState(DEFAULT_PILOT_ANCHORS);
         const secNode = { x: 0, y: 0, z: 0 };
         const secNodeB = { x: 0, y: 0, z: 0 };
@@ -3603,6 +3856,126 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             if (isPointInsideAABB(secEdge, DEFAULT_PILOT_BACKPACK_AABB, 0)) scarfEdgeViolations++;
           }
         }
+        let renderedScarfBackpackViolations = 0;
+        const scarfRig = pilotMod.createPilot3DModel();
+        try {
+          scarfRig.setFirstPersonMode(false);
+          const secMeshObj = scarfRig.group.getObjectByName('pilot3d_secondary_chains') as {
+            geometry?: { getAttribute: (n: string) => { getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number } | undefined };
+          } | undefined;
+          const sPa = secMeshObj?.geometry?.getAttribute('position');
+          const scarfVertStart = 3 * 4 * 2 * 3;
+          const scarfVertCount = 16 * 6;
+          for (let i = 0; i < 300; i++) {
+            const isSlide = i >= 240;
+            const wind = isSlide
+              ? { x: 0, y: 0, z: -20 }
+              : i < 80
+                ? { x: 0, y: 0, z: -35 }
+                : i < 160
+                  ? { x: 35, y: 0, z: -12 }
+                  : { x: -35, y: 0, z: -12 };
+            const accel = i >= 180 && !isSlide ? { x: 0, y: 0, z: 32 } : { x: 0, y: 0, z: 0 };
+            scarfRig.setLocomotionContext({
+              surfaceGravity: 9.81,
+              wind,
+              velocity: i >= 180 && !isSlide ? { x: 0, y: 0, z: -12 } : { x: 0, y: 0, z: 0 },
+              acceleration: accel,
+            });
+            scarfRig.update(isSlide ? 'sliding' : 'standing_idle', { ...baseParams, crouch: isSlide ? 0.8 : 0 }, dt, i * dt);
+            if (sPa) {
+              for (let k = scarfVertStart; k < scarfVertStart + scarfVertCount; k++) {
+                secNode.x = sPa.getX(k);
+                secNode.y = sPa.getY(k);
+                secNode.z = sPa.getZ(k);
+                if (isPointInsideAABB(secNode, DEFAULT_PILOT_BACKPACK_AABB, 0)) {
+                  renderedScarfBackpackViolations++;
+                }
+              }
+            }
+          }
+        } finally {
+          scarfRig.dispose();
+        }
+
+        // Live transition checks on real Pilot3DModel: sprint->180° pivot, hard landing->skill_roll, wade->swim
+        let liveTransitionsPassed = true;
+        const trRig = pilotMod.createPilot3DModel();
+        try {
+          const checkBoneAndFinite = () => {
+            trRig.group.updateMatrixWorld(true);
+            const gP = (n: string) => trRig.group.getObjectByName(n)!.getWorldPosition(new threeMod.Vector3());
+            const bErr = Math.max(
+              Math.abs(gP('pilot3d_thigh_l').distanceTo(gP('pilot3d_knee_l')) - PILOT_RIG_METRICS.thighLen),
+              Math.abs(gP('pilot3d_knee_l').distanceTo(gP('pilot3d_boot_l')) - PILOT_RIG_METRICS.shinLen),
+              Math.abs(gP('pilot3d_thigh_r').distanceTo(gP('pilot3d_knee_r')) - PILOT_RIG_METRICS.thighLen),
+              Math.abs(gP('pilot3d_knee_r').distanceTo(gP('pilot3d_boot_r')) - PILOT_RIG_METRICS.shinLen),
+              Math.abs(gP('pilot3d_arm_upper_l').distanceTo(gP('pilot3d_elbow_l')) - PILOT_RIG_METRICS.upperArmLen),
+              Math.abs(gP('pilot3d_elbow_l').distanceTo(gP('pilot3d_hand_l')) - PILOT_RIG_METRICS.foreArmLen),
+              Math.abs(gP('pilot3d_arm_upper_r').distanceTo(gP('pilot3d_elbow_r')) - PILOT_RIG_METRICS.upperArmLen),
+              Math.abs(gP('pilot3d_elbow_r').distanceTo(gP('pilot3d_hand_r')) - PILOT_RIG_METRICS.foreArmLen)
+            );
+            if (!Number.isFinite(bErr) || bErr > 0.001) liveTransitionsPassed = false;
+            const pel = trRig.group.getObjectByName('pilot3d_pelvis')!;
+            if (!Number.isFinite(pel.position.y) || !Number.isFinite(pel.rotation.x)) liveTransitionsPassed = false;
+          };
+          // 1) sprint -> 180° pivot
+          trRig.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, forwardSpeedMps: 8.8 });
+          for (let i = 0; i < 40; i++) {
+            trRig.update('sprinting', { ...baseParams, walkPhase: i * 0.14 }, dt, i * dt);
+            checkBoneAndFinite();
+          }
+          trRig.group.rotation.y = Math.PI;
+          for (let i = 0; i < 30; i++) {
+            trRig.setLocomotionContext({
+              surfaceGravity: 9.81,
+              grounded: true,
+              quickTurnTriggered: i === 0,
+              pivotDirectionSign: 1,
+            });
+            trRig.update('turn_pivot', { ...baseParams, walkPhase: i * 0.1 }, dt, 1 + i * dt);
+            checkBoneAndFinite();
+          }
+          const invPivotQ = trRig.group.quaternion.clone().invert();
+          const pBootL = trRig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new threeMod.Vector3()).sub(trRig.group.position).applyQuaternion(invPivotQ);
+          const pBootR = trRig.group.getObjectByName('pilot3d_boot_r')!.getWorldPosition(new threeMod.Vector3()).sub(trRig.group.position).applyQuaternion(invPivotQ);
+          if (!(pBootL.x < -0.05 && pBootR.x > 0.05)) liveTransitionsPassed = false;
+          // 2) hard landing -> skill_roll
+          trRig.group.rotation.y = 0;
+          trRig.setLocomotionContext({ surfaceGravity: 9.81, grounded: false });
+          for (let i = 0; i < 20; i++) {
+            trRig.update('airborne_fall', { ...baseParams, airborne: true }, dt, 2 + i * dt);
+            checkBoneAndFinite();
+          }
+          let rollMinPelY = Infinity;
+          for (let i = 0; i < 40; i++) {
+            trRig.setLocomotionContext({
+              surfaceGravity: 9.81,
+              grounded: true,
+              landingImpulseVy: i < 2 ? -12.0 : 0,
+            });
+            trRig.update('skill_roll', { ...baseParams, crouch: 0.9, walkPhase: i * 0.16 }, dt, 3 + i * dt);
+            checkBoneAndFinite();
+            rollMinPelY = Math.min(rollMinPelY, trRig.group.getObjectByName('pilot3d_pelvis')!.position.y);
+          }
+          if (!(rollMinPelY < 0.6)) liveTransitionsPassed = false;
+          // 3) wade -> swim
+          trRig.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, forwardSpeedMps: 2.0 });
+          for (let i = 0; i < 30; i++) {
+            trRig.update('wading', { ...baseParams, walkPhase: i * 0.1 }, dt, 4 + i * dt);
+            checkBoneAndFinite();
+          }
+          trRig.setLocomotionContext({ surfaceGravity: 9.81, grounded: false, forwardSpeedMps: 3.2 });
+          for (let i = 0; i < 40; i++) {
+            trRig.update('swimming', { ...baseParams, walkPhase: i * 0.14 }, dt, 5 + i * dt);
+            checkBoneAndFinite();
+          }
+          if (!(trRig.group.getObjectByName('pilot3d_pelvis')!.rotation.x < -0.8)) {
+            liveTransitionsPassed = false;
+          }
+        } finally {
+          trRig.dispose();
+        }
 
         // Slope ankle alignment across yaws {0, +90°, 180°, -90°}
         const slopeRad = 20 * DEG_TO_RAD;
@@ -3644,6 +4017,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             stats.totalDrawables <= 36 &&
             maxBoneErr <= 0.001 &&
             handRegrabErrorM < 0.01 &&
+            handTargetIkPassed &&
             hoseHiddenIn1P &&
             secondaryHiddenIn1P &&
             headShadowProxy?.castShadow === true &&
@@ -3658,18 +4032,24 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
             liveRomViolations === 0 &&
             multiGravityTreadmillPassed &&
             slideCrouchParityPassed &&
+            slideEntry100msPassed &&
             slideScarfMinYM >= 0 &&
             spineSplitPassed &&
             toeRollPassed &&
             scannerPulseMonotonicPassed &&
             backpackViolations === 0 &&
             scarfEdgeViolations === 0 &&
+            renderedScarfBackpackViolations === 0 &&
+            liveTransitionsPassed &&
             idleYawTurnPassed &&
             bootSightlinePassed &&
             slopeYawAlignedPassed,
           totalDrawables: stats.totalDrawables,
           maxBoneLengthErrorM: roundMetric(maxBoneErr),
           handRegrabErrorM: roundMetric(handRegrabErrorM),
+          handTargetIkPassed,
+          maxHandTargetIkErrorM: roundMetric(maxHandTargetIkErrorM),
+          vineRopeChordMaxDistM: roundMetric(vineRopeChordMaxDistM),
           hoseHiddenIn1P,
           secondaryHiddenIn1P,
           headShadowProxyCastShadow: headShadowProxy?.castShadow === true,
@@ -3681,6 +4061,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           shaderMacrosValid,
           independentIndexPivots,
           liveTreadmillPassed,
+          trackedLiveJointCount,
           liveWalkMaxSlideM: roundMetric(liveWalk.maxSlide),
           liveWalkMaxSkateMs: roundMetric(liveWalk.maxSkate),
           liveWalkMaxSoleGapM: roundMetric(liveWalk.maxGap),
@@ -3692,6 +4073,7 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           liveSprintMaxSoleGapM: roundMetric(liveSprint.maxGap),
           liveMaxKneeAngVelRadS: roundMetric(liveMaxKneeAngVelRadS),
           liveMaxJointAngVelRadS: roundMetric(liveMaxJointAngVelRadS),
+          liveWorstJoint,
           liveRomViolations,
           multiGravityTreadmillPassed,
           pelagiaMaxSlideM: roundMetric(livePelagia.maxSlide),
@@ -3703,6 +4085,9 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           slideCrouchParityPassed,
           slideEyeYM: roundMetric(slideEyeYM),
           slideBootLZ: roundMetric(slideBootLZ),
+          slideEntry100msPassed,
+          slideEntry100msEyeYM: roundMetric(slideEntry100msEyeYM),
+          slideEntry100msBootLYNdc: roundMetric(slideEntry100msBootLYNdc),
           slideScarfMinYM: roundMetric(slideScarfMinYM),
           spineSplitPassed,
           lumbarYawRad: roundMetric(lumbarYawRad),
@@ -3712,6 +4097,8 @@ if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.
           scannerPulseMonotonicPassed,
           backpackViolations,
           scarfEdgeViolations,
+          renderedScarfBackpackViolations,
+          liveTransitionsPassed,
           idleYawTurnPassed,
           idleYawBootLLocalX: roundMetric(idleYawBootLLocalX),
           idleYawBootRLocalX: roundMetric(idleYawBootRLocalX),

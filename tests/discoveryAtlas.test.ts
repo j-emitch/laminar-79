@@ -421,7 +421,7 @@ describe('discoveryAtlas', () => {
     expect(out.claimed).toBe(true);
     expect(out.secretId).toBe(subSite.id);
 
-    // Low-pass AGL guard
+    // Low-pass AGL guard emits wrongModeHint='low_pass' instead of silent miss
     const lowPassSite = SECRET_SITE_BY_ID.orion_lagrange_monolith!;
     checkSecretDiscoveryClaim(
       {
@@ -433,6 +433,7 @@ describe('discoveryAtlas', () => {
       out
     );
     expect(out.claimed).toBe(false);
+    expect(out.wrongModeHint).toBe('low_pass');
 
     checkSecretDiscoveryClaim(
       {
@@ -445,6 +446,20 @@ describe('discoveryAtlas', () => {
     );
     expect(out.claimed).toBe(true);
     expect(out.secretId).toBe(lowPassSite.id);
+    expect(out.wrongModeHint).toBeNull();
+
+    // 'windsurf' is accepted directly by SecretClaimContext.activeMode and hints required claimMode
+    checkSecretDiscoveryClaim(
+      {
+        worldId: 'roche_slingshot',
+        pos: lowPassSite.pos,
+        activeMode: 'windsurf',
+        aglM: 20,
+      },
+      out
+    );
+    expect(out.claimed).toBe(false);
+    expect(out.wrongModeHint).toBe('low_pass');
 
     // NaN safety
     checkSecretDiscoveryClaim(

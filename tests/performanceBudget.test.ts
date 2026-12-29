@@ -554,6 +554,32 @@ describe('R9 FrameGovernor', () => {
       expect(gov.recordFrame(60)).toBe(false);
     }
     expect(gov.qualityTier).toBe('HIGH');
+
+    // Pin to PERF, verify suppression, then reset() clears pin, syncs reusableSnapshot, and resumes adaptive stepping.
+    gov.setQualityTier('PERF', true);
+    expect(gov.isPinned).toBe(true);
+    expect(gov.qualityTier).toBe('PERF');
+    expect(snapA.qualityTier).toBe('PERF');
+    expect(snapA.pixelRatio).toBe(0.85);
+    for (let i = 0; i < 120; i++) {
+      expect(gov.recordFrame(8)).toBe(false);
+    }
+    expect(gov.qualityTier).toBe('PERF');
+
+    gov.reset();
+    expect(gov.isPinned).toBe(false);
+    expect(gov.qualityTier).toBe('HIGH');
+    expect(gov.targetPixelRatio).toBe(1.25);
+    // Verify reusableSnapshot synced inside reset() even before calling getPerfSnapshot().
+    expect(snapA.qualityTier).toBe('HIGH');
+    expect(snapA.pixelRatio).toBe(1.25);
+
+    let steppedAfterReset = false;
+    for (let i = 0; i < 60; i++) {
+      if (gov.recordFrame(60)) steppedAfterReset = true;
+    }
+    expect(steppedAfterReset).toBe(true);
+    expect(gov.qualityTier).not.toBe('HIGH');
   });
 });
 

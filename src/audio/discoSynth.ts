@@ -249,6 +249,7 @@ export class DiscoSynthAudio {
   private aircraftAudioActive = true;
   private aircraftAudioSilenced = false;
   private worldAmbienceActive = false;
+  private exteriorUnderwaterCutoffHz = 20000;
   private readonly journeyman = new JourneymanAudioEngine(null);
 
   // D Dorian 1979 cosmic-disco bassline (16 steps, Hz)
@@ -1383,7 +1384,7 @@ export class DiscoSynthAudio {
     if (this.worldAmbienceActive && !this.paused) {
       this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
       if (!this.aircraftAudioActive) {
-        this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, this.exteriorUnderwaterCutoffHz, now, 0.08);
       }
     } else if (!this.aircraftAudioActive) {
       this.safeSetTarget(this.worldAmbienceBus?.gain, 0.0001, now, 0.06);
@@ -1410,6 +1411,9 @@ export class DiscoSynthAudio {
     } else if (active) {
       this.worldAmbienceActive = false;
     }
+    if (active) {
+      this.exteriorUnderwaterCutoffHz = 20000;
+    }
     if (!this.initialized || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!Number.isFinite(now)) return;
@@ -1420,7 +1424,7 @@ export class DiscoSynthAudio {
       if (this.aircraftAudioSilenced) {
         if (preserveWorld && !this.paused) {
           this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
-          this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+          this.safeSetTarget(this.glocMuffleFilter?.frequency, this.exteriorUnderwaterCutoffHz, now, 0.08);
         }
         return;
       }
@@ -1447,7 +1451,7 @@ export class DiscoSynthAudio {
         if (!this.paused) {
           this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
         }
-        this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, this.exteriorUnderwaterCutoffHz, now, 0.08);
       } else {
         this.safeSetTarget(this.worldAmbienceBus?.gain, 0.0001, now, 0.06);
         this.safeSetTarget(this.calderaGain?.gain, 0.0001, now, 0.06);
@@ -1496,6 +1500,28 @@ export class DiscoSynthAudio {
     const cavernOverride =
       state.cavernFactor !== undefined ? state.cavernFactor : this.cavernFactor;
     this.journeyman.update(state, dt, effectiveMuted, cavernOverride);
+
+    const rawUnderwaterDepth = state.underwaterDepthM;
+    const underwaterDepthM =
+      rawUnderwaterDepth !== undefined && Number.isFinite(rawUnderwaterDepth) && rawUnderwaterDepth > 0
+        ? rawUnderwaterDepth
+        : 0;
+    this.exteriorUnderwaterCutoffHz =
+      underwaterDepthM > 0.1
+        ? 1600 * Math.pow(280 / 1600, clamp((underwaterDepthM - 0.1) / 4.0, 0, 1))
+        : 20000;
+    if (
+      !this.aircraftAudioActive &&
+      !this.paused &&
+      this.initialized &&
+      this.ctx &&
+      this.ctx.state === 'running'
+    ) {
+      const now = this.ctx.currentTime;
+      if (Number.isFinite(now)) {
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, this.exteriorUnderwaterCutoffHz, now, 0.08);
+      }
+    }
   }
 
   public triggerFootstep(
@@ -1636,7 +1662,7 @@ export class DiscoSynthAudio {
     if (!this.paused) {
       this.safeSetTarget(this.worldAmbienceBus?.gain, 1.0, now, 0.08);
       if (!this.aircraftAudioActive) {
-        this.safeSetTarget(this.glocMuffleFilter?.frequency, 20000, now, 0.08);
+        this.safeSetTarget(this.glocMuffleFilter?.frequency, this.exteriorUnderwaterCutoffHz, now, 0.08);
       }
     }
     this.updateWorldAmbienceLayers(
@@ -4783,6 +4809,7 @@ export class DiscoSynthAudio {
     this.aircraftAudioActive = true;
     this.aircraftAudioSilenced = false;
     this.worldAmbienceActive = false;
+    this.exteriorUnderwaterCutoffHz = 20000;
 
     this.speederBus = null;
     this.hbHumOsc1 = null;

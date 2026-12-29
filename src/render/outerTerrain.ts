@@ -163,8 +163,12 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
           { endRadius: extent, rows: 2, step: 4 },
         ]
     : [
-        { endRadius: Math.min(extent, 4100), rows: 40, step: 1 },
-        { endRadius: Math.min(extent, 6480), rows: 30, step: 2 },
+        // Tightest uniform-step band layout keeping outerTerrain centroid sag < 1m across all 8/8 worlds
+        // (maxErr = 0.979m vs 1.672m for 28/22/4; saves 14,336 tris/world vs 40/30/1).
+        { endRadius: Math.min(extent, 3300), rows: 24, step: 1 },
+        { endRadius: Math.min(extent, 3900), rows: 9, step: 1 },
+        { endRadius: Math.min(extent, 4100), rows: 2, step: 1 },
+        { endRadius: Math.min(extent, 6480), rows: 26, step: 2 },
         { endRadius: extent, rows: 1, step: 4 },
       ];
 

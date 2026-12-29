@@ -954,6 +954,75 @@ describe('JourneymanAudioEngine (D9)', () => {
 
     engine.dispose();
   });
+
+  it('14. Applies exterior underwater cutoff to DiscoSynthAudio glocMuffleFilter in both updateJourneymanAudio and updateWorldAmbience when !aircraftAudioActive', () => {
+    const mock = createMockAudioContext();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const synth = new DiscoSynthAudio();
+    try {
+      (globalThis as { window?: unknown }).window = {
+        AudioContext: function MockAudioContext() {
+          return mock.ctx;
+        },
+      };
+      synth.unlock();
+      const glocMuffleFilter = mock.nodes.find((n) => n.kind === 'biquad');
+      expect(glocMuffleFilter).toBeDefined();
+      expect(glocMuffleFilter!.type).toBe('lowpass');
+      expect(glocMuffleFilter!.frequency!.value).toBe(20000);
+
+      // While aircraftAudioActive is true, updateJourneymanAudio must not overwrite glocMuffleFilter.
+      const callsBeforeAircraft = glocMuffleFilter!.frequency!.calls.length;
+      synth.updateJourneymanAudio({ underwaterDepthM: 4.5, speedMs: 3 }, 1 / 60);
+      expect(glocMuffleFilter!.frequency!.calls.length).toBe(callsBeforeAircraft);
+
+      // Switch to exterior world ambience (!aircraftAudioActive).
+      synth.setWorldAmbienceActive(true);
+      synth.setAircraftAudioActive(false, true);
+
+      // Deep submersion (> 4.1m) drives cutoff down to ~280 Hz (< 500 Hz) and stays muffled after updateWorldAmbience().
+      const emptySignals = {
+        playerAirspeed: 3,
+        simTime: 10,
+      } as Parameters<DiscoSynthAudio['updateWorldAmbience']>[0];
+      synth.updateJourneymanAudio({ underwaterDepthM: 4.5, speedMs: 3 }, 1 / 60);
+      expect(glocMuffleFilter!.frequency!.value).toBeLessThan(500);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+
+      synth.updateWorldAmbience(emptySignals);
+      expect(glocMuffleFilter!.frequency!.value).toBeLessThan(500);
+      expect(glocMuffleFilter!.frequency!.value).toBeCloseTo(280, 0);
+
+      // Shallow submersion (0.5m) sits between 280 Hz and 1600 Hz.
+      synth.updateJourneymanAudio({ underwaterDepthM: 0.5, speedMs: 2 }, 1 / 60);
+      expect(glocMuffleFilter!.frequency!.value).toBeGreaterThan(500);
+      expect(glocMuffleFilter!.frequency!.value).toBeLessThan(1600);
+      synth.updateWorldAmbience(emptySignals);
+      expect(glocMuffleFilter!.frequency!.value).toBeLessThan(1600);
+
+      // Boundary/dry depths restore transparent 20000 Hz on both update paths.
+      for (const depth of [0.1, 0, -1, Number.NaN, undefined]) {
+        synth.updateJourneymanAudio({ underwaterDepthM: depth, speedMs: 2 }, 1 / 60);
+        expect(glocMuffleFilter!.frequency!.value).toBe(20000);
+        synth.updateWorldAmbience(emptySignals);
+        expect(glocMuffleFilter!.frequency!.value).toBe(20000);
+      }
+
+      // Returning to aircraft resets tracked exterior cutoff so re-exit starts dry at 20000 Hz.
+      synth.updateJourneymanAudio({ underwaterDepthM: 4.5, speedMs: 2 }, 1 / 60);
+      expect(glocMuffleFilter!.frequency!.value).toBeLessThan(500);
+      synth.setAircraftAudioActive(true);
+      synth.setAircraftAudioActive(false, true);
+      expect(glocMuffleFilter!.frequency!.value).toBe(20000);
+    } finally {
+      synth.dispose();
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
+  });
 });
 
 describe('FrameGovernor.setQualityTier (D10)', () => {

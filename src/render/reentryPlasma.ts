@@ -136,17 +136,18 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
 
     float machScale = clamp((uMach - 1.0) * 0.14, 0.0, 1.0);
     float speed = 11.0 + machScale * 15.0;
-    // Organic softly feathered striations curling around the canopy bow.
-    vec2 flowUv = vec2(vUv.x * 13.0 + sin(vUv.y * 7.5 - uTime * 6.5) * 0.65, vUv.y * 2.4 - uTime * speed * 0.36);
+    // Organic domain-warped striations curling around the canopy bow.
+    float swirl = sin(vUv.y * 9.0 - uTime * 7.2 + cos(vUv.x * 12.5663706) * 0.85);
+    vec2 flowUv = vec2(vUv.x * 13.0 + sin(vUv.y * 7.5 - uTime * 6.5) * 0.72 + swirl * 0.46, vUv.y * 2.4 - uTime * speed * 0.36);
     float nA = plasmaNoise(flowUv);
-    float nB = plasmaNoise(vec2(vUv.x * 24.0 - 2.3 + sin(vUv.y * 5.0 - uTime * 4.5) * 0.45, vUv.y * 3.8 - uTime * speed * 0.50));
+    float nB = plasmaNoise(vec2(vUv.x * 24.0 - 2.3 + sin(vUv.y * 5.6 - uTime * 4.9) * 0.58 - swirl * 0.34, vUv.y * 3.8 - uTime * speed * 0.50));
     float ridgeA = 1.0 - abs(nA * 2.0 - 1.0);
     float ridgeB = 1.0 - abs(nB * 2.0 - 1.0);
-    float ribbonA = smoothstep(0.32, 0.94, ridgeA);
-    float ribbonB = smoothstep(0.40, 0.96, ridgeB);
-    float bandWave = 0.5 + 0.5 * sin(vUv.x * 37.69911 + nA * 4.4 + vUv.y * 4.5 + uTime * 8.0);
-    float ribbon = clamp(ribbonA * (0.48 + 0.52 * bandWave) + ribbonB * 0.52, 0.0, 1.0);
-    float hotCore = smoothstep(0.62, 0.98, ribbon);
+    float ribbonA = smoothstep(0.30, 0.92, ridgeA);
+    float ribbonB = smoothstep(0.38, 0.95, ridgeB);
+    float bandWave = 0.5 + 0.5 * sin(vUv.x * 37.69911 + nA * 5.2 + vUv.y * 5.8 + uTime * 8.6);
+    float ribbon = clamp(ribbonA * (0.44 + 0.56 * bandWave) + ribbonB * 0.56, 0.0, 1.0);
+    float hotCore = smoothstep(0.56, 0.96, ribbon);
 
     // Taper smoothly past the forward canopy bow with zero milky stagnation floor.
     float tipFade = smoothstep(0.02, 0.22, vUv.y);
@@ -158,19 +159,20 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
     float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.85);
     // Soft peripheral canopy-frame wrap; clean center sightline framed by curling bow tongues.
-    float rimWrap = smoothstep(0.14, 0.78, fresnel);
+    float rimWrap = smoothstep(0.16, 0.76, fresnel);
     float rimGate = mix(0.03 + 0.97 * rimWrap, 0.10 + 0.90 * fresnel, noseHot * 0.45);
 
     float rfPulse = 1.0 + uBlackout * (0.28 * sin(vUv.y * 44.0 - uTime * 52.0));
-    float energy = (0.95 + 0.85 * hotCore) * (0.82 + 0.36 * uFlicker) * rfPulse;
+    float energy = (0.95 + 0.92 * hotCore) * (0.82 + 0.36 * uFlicker) * rfPulse;
 
-    float coreMix = clamp(hotCore * 0.72 + noseHot * 0.36 * heatNorm + fresnel * 0.18 * machScale, 0.0, 1.0);
-    vec3 col = mix(uMidColor, uCoreColor, coreMix);
-    col *= (1.15 + 0.75 * heatNorm + 0.25 * machScale) * energy;
+    float coreMix = clamp(hotCore * 0.76 + noseHot * 0.38 * heatNorm + fresnel * 0.20 * machScale, 0.0, 1.0);
+    vec3 hotAmber = mix(uCoreColor, vec3(1.0, 0.95, 0.80), hotCore * 0.42 * heatNorm);
+    vec3 col = mix(uMidColor * 0.90, hotAmber, coreMix);
+    col *= (1.16 + 0.78 * heatNorm + 0.28 * machScale) * energy;
 
     float heatGate = smoothstep(0.03, 0.32, heatNorm);
-    float alpha = tipFade * tailFade * rimGate * ribbon * heatGate * (0.48 + 0.44 * heatNorm);
-    alpha = clamp(alpha, 0.0, 0.92);
+    float alpha = tipFade * tailFade * rimGate * ribbon * heatGate * (0.50 + 0.42 * heatNorm);
+    alpha = clamp(alpha, 0.0, 0.90);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -240,18 +242,19 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
 
     float machFactor = clamp((uMach - 0.8) * 0.12, 0.0, 1.0);
     float flowSpeed = 9.0 + machFactor * 13.0;
-    vec2 streakUv = vec2(vUv.x * 14.0 + sin(vUv.y * 5.8 + uTime * 4.8) * 0.72, vUv.y * 2.8 - uTime * flowSpeed * 0.34);
+    float curl = sin(vUv.y * 7.4 + uTime * 5.2 + sin(vUv.x * 12.5663706 - uTime * 3.1) * 1.1);
+    vec2 streakUv = vec2(vUv.x * 14.0 + sin(vUv.y * 6.2 + uTime * 4.8) * 0.78 + curl * 0.52, vUv.y * 2.8 - uTime * flowSpeed * 0.34);
     float n1 = sheathNoise(streakUv);
-    float n2 = sheathNoise(vec2(vUv.x * 26.0 + 3.7 - sin(vUv.y * 4.4 + uTime * 3.6) * 0.48, vUv.y * 4.4 - uTime * flowSpeed * 0.48));
+    float n2 = sheathNoise(vec2(vUv.x * 26.0 + 3.7 - sin(vUv.y * 4.9 + uTime * 3.9) * 0.62 - curl * 0.38, vUv.y * 4.4 - uTime * flowSpeed * 0.48));
     float ridge1 = 1.0 - abs(n1 * 2.0 - 1.0);
     float ridge2 = 1.0 - abs(n2 * 2.0 - 1.0);
     // Softly feathered striated slipstream tongues curling organically around the bow.
-    float wisp = clamp(smoothstep(0.34, 0.95, ridge1) + smoothstep(0.44, 0.97, ridge2) * 0.48, 0.0, 1.0);
+    float wisp = clamp(smoothstep(0.32, 0.94, ridge1) + smoothstep(0.42, 0.96, ridge2) * 0.54, 0.0, 1.0);
 
     // Leading vermilion-amber bow lip transitions swiftly into electric violet ionization wake.
     float tipFade = smoothstep(0.02, 0.20, vUv.y);
     float tailFade = 1.0 - smoothstep(0.46, 1.0, vUv.y);
-    float wakeMix = smoothstep(0.10, 0.62, vUv.y + uBlackout * 0.22);
+    float wakeMix = smoothstep(0.08, 0.56, vUv.y + uBlackout * 0.24);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
@@ -260,13 +263,14 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
     float limbMask = smoothstep(0.12, 0.72, limb);
 
     vec3 col = mix(uLeadingColor, uWakeColor, wakeMix);
-    float ionArc = uBlackout * smoothstep(0.55, 0.95, sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0) * 0.5 + 0.5);
-    col += vec3(0.42, 0.10, 0.95) * ionArc;
-    col *= (1.05 + 0.65 * heatNorm + 0.22 * uFlicker + 0.18 * machFactor);
+    float ionWeight = 0.28 + 0.72 * uBlackout;
+    float ionArc = ionWeight * smoothstep(0.52, 0.95, sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0 + curl * 1.4) * 0.5 + 0.5);
+    col += vec3(0.48, 0.14, 1.0) * ionArc * wakeMix;
+    col *= (1.06 + 0.68 * heatNorm + 0.24 * uFlicker + 0.20 * machFactor);
 
     float heatGate = smoothstep(0.03, 0.34, heatNorm);
-    float alpha = tipFade * tailFade * limbMask * wisp * heatGate * (0.42 + 0.44 * heatNorm + 0.16 * uBlackout);
-    alpha = clamp(alpha, 0.0, 0.85);
+    float alpha = tipFade * tailFade * limbMask * wisp * heatGate * (0.44 + 0.44 * heatNorm + 0.16 * uBlackout);
+    alpha = clamp(alpha, 0.0, 0.86);
     if (alpha < 0.008) discard;
 
     gl_FragColor = vec4(col, alpha);
@@ -307,10 +311,10 @@ export const REENTRY_EMBER_FRAG = /* glsl */ `
     if (heatNorm <= 0.03 || vAlpha <= 0.005) discard;
 
     // uv.y = 0 at hot forward head, 1 at trailing aft tail (cylinder rotated along +Z).
-    float taper = smoothstep(0.0, 0.10, vUv.y) * (1.0 - smoothstep(0.28, 1.0, vUv.y));
-    float headBias = pow(max(1.0 - vUv.y, 1e-4), 1.35);
+    float taper = smoothstep(0.0, 0.08, vUv.y) * pow(max(1.0 - smoothstep(0.16, 1.0, vUv.y), 1e-4), 1.45);
+    float headBias = pow(max(1.0 - vUv.y, 1e-4), 1.65);
     vec3 baseCol = mix(uEmberTail, uEmberCore, headBias) * vInstanceTint;
-    vec3 finalCol = baseCol * (1.45 + 1.15 * heatNorm);
+    vec3 finalCol = baseCol * (1.55 + 1.25 * heatNorm);
 
     float alpha = clamp(taper * vAlpha * smoothstep(0.03, 0.22, heatNorm), 0.0, 1.0);
     if (alpha < 0.005) discard;
@@ -518,6 +522,9 @@ export class ReentryPlasmaVisual {
   private readonly emberLengths: Float32Array;
   private readonly emberWidths: Float32Array;
   private readonly emberHotWeights: Float32Array;
+  private readonly emberWobbleFreqs: Float32Array;
+  private readonly emberWobbleAmps: Float32Array;
+  private readonly emberAlphaScales: Float32Array;
 
   // Pre-allocated scratch math objects for zero-GC update()
   private readonly scratchCoreColor = new THREE.Color();
@@ -608,7 +615,7 @@ export class ReentryPlasmaVisual {
     this.outerShellMesh.visible = false;
 
     // 3. Trailing incandescent ember streaks (single InstancedMesh draw call)
-    const emberGeo = new THREE.CylinderGeometry(0.028, 0.075, 1.0, 6, 1, false);
+    const emberGeo = new THREE.CylinderGeometry(0.010, 0.028, 1.0, 6, 1, false);
     // Cylinder top (+Y, uv.y=1) maps to +Z (aft tail); bottom (-Y, uv.y=0) maps to -Z (hot nose head).
     emberGeo.rotateX(Math.PI * 0.5);
     this.emberGeo = emberGeo;
@@ -644,6 +651,9 @@ export class ReentryPlasmaVisual {
     this.emberLengths = new Float32Array(safeCount);
     this.emberWidths = new Float32Array(safeCount);
     this.emberHotWeights = new Float32Array(safeCount);
+    this.emberWobbleFreqs = new Float32Array(safeCount);
+    this.emberWobbleAmps = new Float32Array(safeCount);
+    this.emberAlphaScales = new Float32Array(safeCount);
 
     let seed = 0xd8a79c31 >>> 0;
     const nextRand = (): number => {
@@ -652,13 +662,16 @@ export class ReentryPlasmaVisual {
     };
 
     for (let i = 0; i < safeCount; i++) {
-      this.emberAngles[i] = (i / safeCount) * TAU + (nextRand() - 0.5) * 0.24;
-      this.emberRadialOffsets[i] = 0.62 + nextRand() * 0.42;
+      this.emberAngles[i] = (i / safeCount) * TAU + (nextRand() - 0.5) * 0.28;
+      this.emberRadialOffsets[i] = 0.58 + nextRand() * 0.50;
       this.emberPhases[i] = nextRand();
-      this.emberSpeeds[i] = 0.72 + nextRand() * 0.86;
-      this.emberLengths[i] = 0.82 + nextRand() * 1.05;
-      this.emberWidths[i] = 0.58 + nextRand() * 0.42;
+      this.emberSpeeds[i] = 0.68 + nextRand() * 0.98;
+      this.emberLengths[i] = 0.36 + nextRand() * 1.22;
+      this.emberWidths[i] = 0.45 + nextRand() * 0.72;
       this.emberHotWeights[i] = nextRand();
+      this.emberWobbleFreqs[i] = 7.0 + nextRand() * 11.0;
+      this.emberWobbleAmps[i] = 0.04 + nextRand() * 0.14;
+      this.emberAlphaScales[i] = 0.45 + nextRand() * 0.55;
 
       this.scratchEmberTint.setRGB(1, 0.85, 0.7);
       this.emberMesh.setColorAt(i, this.scratchEmberTint);
@@ -841,7 +854,7 @@ export class ReentryPlasmaVisual {
     // Update trailing incandescent ember streaks curling cleanly outside the canopy exclusion zone.
     const emberTravelSpeed = (1.15 + heat * 1.45 + machBoost * 1.3) * (1.0 + blackoutFactor * 0.24);
     const emberTrailSpan = innerLength * 1.15;
-    const streakLenBase = 0.85 + heat * 1.05 + machBoost * 1.25;
+    const streakLenBase = 0.48 + heat * 0.68 + machBoost * 0.82;
     const radialSlope = (innerRadius * 0.72) / Math.max(innerLength, 1.0);
     const activeEmberWeight = smoothstep(REENTRY_PLASMA_HEAT_THRESHOLD, 0.40, heat);
     // Include 0.14m margin so the full ember cylinder wall clears 1.65m (>= 1.79m > 1.70m).
@@ -852,12 +865,17 @@ export class ReentryPlasmaVisual {
       phase -= Math.floor(phase);
       this.emberPhases[i] = phase;
 
-      const angle = this.emberAngles[i] + Math.sin(t * 2.1 + i * 0.73) * 0.08;
+      const angle =
+        this.emberAngles[i] +
+        Math.sin(t * (1.8 + 0.3 * (i % 5)) + phase * TAU + i * 0.73) * (0.06 + 0.12 * phase);
       const axialDist = phase * emberTrailSpan;
       const shellNorm = Math.pow(Math.max(phase, 0.02), 0.62);
       const radialBase =
         innerRadius * (0.48 + 0.56 * shellNorm) * this.emberRadialOffsets[i];
-      const wobble = Math.sin(phase * 12.0 - t * 9.0 + i * 1.9) * (0.04 + 0.09 * phase);
+      const wobble =
+        Math.sin(phase * this.emberWobbleFreqs[i] - t * 9.5 + i * 1.9) *
+        this.emberWobbleAmps[i] *
+        (0.45 + 0.9 * phase);
       const r = radialBase + wobble;
 
       const cosA = Math.cos(angle);
@@ -865,7 +883,7 @@ export class ReentryPlasmaVisual {
       const width = this.emberWidths[i] * (0.72 + 0.30 * heat);
       const length = streakLenBase * this.emberLengths[i];
       const halfLen = length * 0.5;
-      const wallRadius = 0.075 * width;
+      const wallRadius = 0.028 * width;
       const emberZ = INNER_NOSE_Z + 0.25 + axialDist;
       let px = cosA * r;
       let py = sinA * r * 0.86 - 0.06;
@@ -933,7 +951,12 @@ export class ReentryPlasmaVisual {
       this.emberMesh.setMatrixAt(i, this.scratchMatrix);
 
       const lifeEnvelope = Math.sin(phase * Math.PI);
-      this.emberAlphaArray[i] = clamp(lifeEnvelope * lifeEnvelope * activeEmberWeight, 0, 1);
+      const sparkPulse = 0.78 + 0.22 * Math.sin(t * 24.0 + i * 3.17);
+      this.emberAlphaArray[i] = clamp(
+        lifeEnvelope * lifeEnvelope * activeEmberWeight * this.emberAlphaScales[i] * sparkPulse,
+        0,
+        1
+      );
 
       const hotW = this.emberHotWeights[i];
       if (isBlackout && hotW > 0.74) {

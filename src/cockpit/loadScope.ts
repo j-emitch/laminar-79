@@ -453,25 +453,25 @@ export class LoadScope {
         label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
       }
 
-      // Upper-margin telemetry strip (y=37, size 13, span ~27..37 — clear of tab bar y=0..21 and HULL/SEAT cap top ~44)
+      // Upper-margin telemetry strip (y=38, size 17 bold, span ~26..38 — clear of tab bar y=0..21 and HULL/SEAT cap top ~44)
       const showOrbitalScope = flight?.expedition !== false;
       if (flight) {
         const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
         const chain = flight.flowChain ?? 0;
         if (heat > 0.12) {
-          label(`HEAT ${Math.round(heat * 100)}%`, 16, 37, 13, heat > 0.55 ? red : gold, 94);
-          ctx.fillStyle = 'rgba(255, 88, 144, 0.22)';
+          label(`HEAT ${Math.round(heat * 100)}%`, 16, 38, 17, heat > 0.55 ? '#ff94b4' : gold, 94);
+          ctx.fillStyle = 'rgba(255, 148, 180, 0.24)';
           ctx.fillRect(114, 29, 86, 5);
-          ctx.fillStyle = heat > 0.65 ? '#ff5890' : heat > 0.35 ? amber : gold;
+          ctx.fillStyle = heat > 0.65 ? '#ff94b4' : heat > 0.35 ? amber : gold;
           ctx.fillRect(114, 29, 86 * heat, 5);
         } else if (chain >= 1) {
-          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 37, 13, cyan, 128);
+          label(`CHAIN x${Math.min(10, Math.round(chain))}`, 16, 38, 17, '#b8f6ff', 152);
         } else if (showOrbitalScope && flight.karmanAltitudeM != null && data.air) {
-          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 37, 13, '#9eefff', 148);
+          label(`KARM ${Math.round(flight.karmanAltitudeM)}m`, 16, 38, 17, '#b8f6ff', 168);
         }
       }
 
-      // Upper-margin right Karman % & atmospheric layer context chip (y=37, clear of tab bar y=0..21, HULL/SEAT cap top ~44, and motion box)
+      // Upper-margin right Karman % & atmospheric layer context chip (y=38, clear of tab bar y=0..21, HULL/SEAT cap top ~44, and motion box)
       const karmanPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1) * 100);
       if (showOrbitalScope && !motion && (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12)) {
         const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');
@@ -479,10 +479,10 @@ export class LoadScope {
         label(
           `KRM ${karmanPct}% · ${layerTag}`,
           496,
-          37,
-          13,
-          karmanPct >= 95 ? gold : '#9eefff',
-          176
+          38,
+          17,
+          karmanPct >= 95 ? gold : '#b8f6ff',
+          224
         );
         ctx.textAlign = 'left';
       }

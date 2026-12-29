@@ -135,30 +135,41 @@ export function depthOptics(terrain: TerrainField, sun: THREE.Vector3) {
         #endif
         vec3 sky = refract(ray, n, 1.333);
         float sheen = caustic(p*.62);
-        vec3 light = haze * (1.6 + ray.y + sheen*1.4);
-        if (sky.y > 0.) {
+        vec3 tirLight = haze * (mix(1.15, 0.72, polar) + max(ray.y, 0.0) * 0.45 + sheen * 0.78);
+        if (polar > 0.1) {
+          // Deep dark-sapphire total-internal-reflection under-ice crystalline rim & faint fracture sheen
+          float iceFacet = caustic(p * 0.28 + vec2(0.0, 1.4));
+          tirLight += vec3(0.04, 0.24, 0.52) * (0.20 + 0.45 * iceFacet) * (1.0 - smoothstep(-0.35, 0.12, ray.y)) * 0.42 * polar;
+        }
+        float tirValid = smoothstep(0.0001, 0.01, dot(sky, sky));
+        float tirEdge = smoothstep(-0.04, 0.18, sky.y) * tirValid;
+        float tirFresnel = 0.02 + 0.98 * pow(clamp(1.0 - max(sky.y, 0.0), 0.0, 1.0), 5.0);
+        float snellTrans = tirEdge * (1.0 - tirFresnel * 0.85);
+        vec3 skyLight = tirLight;
+        if (snellTrans > 0.001) {
           vec3 windowTint = mix(vec3(.39, .97, 1.08), vec3(1.25, .48, .18), volcanic);
           windowTint = mix(windowTint, vec3(.22, .78, 1.05), polar);
-          light += windowTint * (.45+sky.y);
+          skyLight += windowTint * (.45 + max(sky.y, 0.0));
           vec3 sunTint = mix(vec3(3.3, 3.1, 2.3), vec3(3.4, 1.4, .5), volcanic);
-          light += sunTint * pow(max(0.,dot(sky,sun)), 38.);
+          skyLight += sunTint * pow(max(0., dot(sky, sun)), 38.);
           // Crisp emerald-violet aurora ribbons streaming through glacial Snell's window
           if (polar > 0.1) {
             float aurA = 0.5 + 0.5 * sin(sky.x * 8.0 + t * 0.95 + sin(sky.z * 5.2 - t * 0.45));
             float aurB = 0.5 + 0.5 * cos(sky.z * 11.0 - t * 0.72 + sky.x * 3.5);
             float curtain = pow(aurA * 0.65 + aurB * 0.35, 1.8);
-            light += mix(vec3(0.08, 0.98, 0.68), vec3(0.48, 0.24, 1.0), aurB) * (0.28 + 0.72 * curtain) * smoothstep(0.0, 0.42, sky.y) * 0.62 * polar;
+            skyLight += mix(vec3(0.08, 0.98, 0.68), vec3(0.48, 0.24, 1.0), aurB) * (0.28 + 0.72 * curtain) * smoothstep(0.0, 0.42, sky.y) * 0.62 * polar;
           }
-        } else if (polar > 0.1) {
-          // Sapphire total-internal-reflection under-ice crystalline rim & faint fracture sheen
-          float iceFacet = caustic(p * 0.28 + vec2(0.0, 1.4));
-          light += vec3(0.08, 0.42, 0.78) * (0.25 + 0.55 * iceFacet) * (1.0 - smoothstep(-0.35, 0.0, ray.y - 0.12)) * 0.52 * polar;
         }
+        vec3 light = mix(tirLight, skyLight, snellTrans);
         float shaft = pow(.5+.5*sin(ray.x*35. + wave(ray.xz*8.)*.42 + ray.y*5.),6.);
         vec3 shaftCol = mix(haze, vec3(1.15, 0.48, 0.14), volcanic * 0.65);
         shaftCol = mix(shaftCol, mix(vec3(0.14, 0.88, 1.0), vec3(0.42, 0.28, 0.98), 0.5 + 0.5 * sin(ray.x * 6.0 + t * 0.45)), polar * 0.85);
-        float polarShaft = polar * pow(0.5 + 0.5 * sin(ray.x * 16.0 - ray.z * 12.0 + t * 0.4), 5.0) * smoothstep(-0.08, 0.72, ray.y);
-        vec3 col = scatter(light,path) + shaftCol * (shaft * 0.40 + polarShaft * 0.48) * smoothstep(-.18,.65,ray.y);
+        float coneGate = smoothstep(0.05, 0.35, ray.y) * snellTrans;
+        float polarShaft = polar * pow(0.5 + 0.5 * sin(ray.x * 16.0 - ray.z * 12.0 + t * 0.4), 5.0) * smoothstep(0.05, 0.35, ray.y) * snellTrans;
+        vec3 shaftAbs = mix(vec3(0.046, 0.018, 0.014), vec3(0.018, 0.036, 0.052), volcanic);
+        shaftAbs = mix(shaftAbs, vec3(0.052, 0.016, 0.010), polar);
+        vec3 shaftFade = exp(-shaftAbs * path);
+        vec3 col = scatter(light, path) + shaftCol * (shaft * 0.36 + polarShaft * 0.48) * coneGate * shaftFade;
         // Rising warm amber thermal vent haze veil looking across the obsidian caldera water column
         if (volcanic > 0.1) {
           vec2 toVent = vent - cameraPosition.xz;

@@ -36,7 +36,7 @@ export const GRAPPLE_MAX_DURATION_SEC = 4.5;
 export const GRAPPLE_COOLDOWN_SEC = 0.45;
 export const GRAPPLE_STAMINA_COST = 0.14;
 
-export const REPAIR_MAX_DIST_M = 4.5;
+export const REPAIR_MAX_DIST_M = 6.8;
 export const REPAIR_RATE_PER_SEC = 0.28;
 
 export type GrapplePhase = 'idle' | 'casting' | 'pulling' | 'releasing' | 'cooldown';
@@ -822,14 +822,15 @@ export function stepJourneymanTools(
         inRange = dx * dx + dy * dy + dz * dz <= REPAIR_MAX_DIST_M * REPAIR_MAX_DIST_M;
       }
 
+      const damaged = integrity < 0.999;
       if (state.repairPhase === 'idle' || (state.repairPhase === 'complete' && !input.primaryHeld)) {
         state.repairProgress = integrity;
-        if (integrity < 0.999) {
+        if (damaged) {
           state.repairPhase = 'idle';
         }
       }
 
-      if (inRange && craftPos && integrity < 0.999) {
+      if (inRange && craftPos && damaged) {
         const alreadyDone = state.repairPhase === 'complete' && state.repairProgress >= 1;
         const weldJitter = input.primaryHeld && !alreadyDone ? Math.sin(state.repairProgress * 95) * 0.06 : 0;
         state.ikAimTarget.x = craftPos.x + weldJitter;
@@ -845,7 +846,7 @@ export function stepJourneymanTools(
           const nextProgress = clamp(baseProgress + REPAIR_RATE_PER_SEC * safeDt, 0, 1);
           const delta = Math.max(0, nextProgress - baseProgress);
           state.repairProgress = nextProgress;
-          out.repairActive = true;
+          out.repairActive = inRange && input.primaryHeld && damaged && !alreadyDone;
           out.repairDelta = delta;
           out.activePrompt = `REPAIRING ${Math.round(nextProgress * 100)}%`;
 

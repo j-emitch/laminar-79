@@ -234,6 +234,7 @@ interface RivalExteriorRigLike {
   readonly group: THREE.Group;
   update(dt: number, simTime: number, throttle?: number): void;
   setThrottle?(throttle01: number): void;
+  setControlSurfaces?(pitch: number, roll: number, yaw: number): void;
   setGearDeploy(deploy: number): void;
   dispose(): void;
 }
@@ -490,6 +491,7 @@ export class WorldRenderer {
   private shadowFrameCounter = 0;
   private shadowForceRefresh = true;
   private cockpitShadowForceRefresh = true;
+  private lastShadowKind: 'sun' | 'cockpit' = 'cockpit';
   private lastPerfNowMs = -1;
   private disposed = false;
   private cockpitVisible = true;
@@ -651,10 +653,13 @@ export class WorldRenderer {
   private readonly mirrorPropVisScratch: boolean[] = [];
   private readonly mirrorOuterVisScratch: boolean[] = [];
   private readonly mirrorCloudStrataVisScratch: boolean[] = [];
+  private readonly mirrorThermalVisScratch: boolean[] = [];
   private readonly planarPrevOuterVisScratch: boolean[] = [];
   private readonly nearOuterVisScratch: boolean[] = [];
   private readonly nearStrataVisScratch: boolean[] = [];
   private readonly nearPropVisScratch: boolean[] = [];
+  private readonly nearThermalVisScratch: boolean[] = [];
+  private readonly cockpitShadowHiddenScratch: THREE.Object3D[] = [];
   private activeCanopyUniforms: Record<string, THREE.IUniform> | null = null;
   private outerTerrainMeshes: THREE.Mesh[] = [];
   private passageSky?: ReturnType<typeof expeditionSky>;
@@ -729,6 +734,10 @@ export class WorldRenderer {
   private readonly mirrorCamera: THREE.PerspectiveCamera;
   private mirrorFrameCounter = 0;
   private mirrorHasRendered = false;
+  private mirrorPlasmaUniforms: {
+    uReentryVeil: { value: number };
+    uReentryTime: { value: number };
+  } | null = null;
   private readonly shadowScratchRT: THREE.WebGLRenderTarget;
   private readonly shadowDummyMat: THREE.MeshBasicMaterial;
 
@@ -759,9 +768,9 @@ export class WorldRenderer {
   private readonly planetSphereGeo: THREE.SphereGeometry;
   private readonly planetHaloGeo: THREE.SphereGeometry;
   private readonly periapsisShellGeo: THREE.SphereGeometry;
-  private readonly ridgeWispBaseGeo: THREE.SphereGeometry;
+  private readonly ridgeWispBaseGeo: THREE.OctahedronGeometry;
   private readonly thermalCylGeo: THREE.CylinderGeometry;
-  private readonly thermalDiamondBaseGeo: THREE.SphereGeometry;
+  private readonly thermalDiamondBaseGeo: THREE.OctahedronGeometry;
   private readonly gateOuterChromeGeo: THREE.TorusGeometry;
   private readonly gatePrimaryPrismGeo: THREE.TorusGeometry;
   private readonly gateInnerRingGeo: THREE.TorusGeometry;
@@ -771,37 +780,9 @@ export class WorldRenderer {
   private readonly gateLeadInGeo: THREE.TorusGeometry;
   private readonly gateLeadInPipGeo: THREE.ConeGeometry;
 
-  private readonly rivalChromeMat: THREE.MeshStandardMaterial;
-  private readonly rivalIridescentMat: THREE.MeshPhysicalMaterial;
   private readonly rivalPlumeGeo: THREE.ConeGeometry;
   private readonly rivalRimLightGeo: THREE.OctahedronGeometry;
   private readonly rivalStrobeGeo: THREE.TorusGeometry;
-  private readonly rivalSaucerUpperGeo: THREE.CylinderGeometry;
-  private readonly rivalSaucerLowerGeo: THREE.CylinderGeometry;
-  private readonly rivalSaucerDomeGeo: THREE.IcosahedronGeometry;
-  private readonly rivalSaucerCollarGeo: THREE.TorusGeometry;
-  private readonly rivalSaucerBumperGeo: THREE.TorusGeometry;
-  private readonly rivalSaucerRimTrimGeo: THREE.TorusGeometry;
-  private readonly rivalSaucerIntakeGeo: THREE.TorusGeometry;
-  private readonly rivalStardustCoreGeo: THREE.OctahedronGeometry;
-  private readonly rivalStardustWingGeo: THREE.OctahedronGeometry;
-  private readonly rivalStardustOuterRingGeo: THREE.TorusGeometry;
-  private readonly rivalStardustInnerRingGeo: THREE.TorusGeometry;
-  private readonly rivalDrifterFuseGeo: THREE.ConeGeometry;
-  private readonly rivalDrifterCanopyGeo: THREE.SphereGeometry;
-  private readonly rivalDrifterWingGeo: THREE.BoxGeometry;
-  private readonly rivalDrifterPanelGeo: THREE.BoxGeometry;
-  private readonly rivalDrifterLeadEdgeGeo: THREE.BoxGeometry;
-  private readonly rivalDrifterTailGeo: THREE.BoxGeometry;
-  private readonly rivalDrifterNacelleGeo: THREE.TorusGeometry;
-  private readonly rivalChronosFuseGeo: THREE.ConeGeometry;
-  private readonly rivalChronosTailConeGeo: THREE.ConeGeometry;
-  private readonly rivalChronosWingGeo: THREE.ExtrudeGeometry;
-  private readonly rivalChronosCanardGeo: THREE.ExtrudeGeometry;
-  private readonly rivalChronosLeBarGeo: THREE.BoxGeometry;
-  private readonly rivalChronosFinGeo: THREE.ExtrudeGeometry;
-  private readonly rivalChronosIntakeGeo: THREE.BoxGeometry;
-  private readonly rivalChronosNozzleGeo: THREE.TorusGeometry;
 
   private readonly discTorusGeo: THREE.TorusGeometry;
   private readonly discInnerGeo: THREE.CircleGeometry;
@@ -949,6 +930,7 @@ export class WorldRenderer {
     this.activeCockpit = buildCockpitForTier('sol_drifter', this.ensureCraftWeatheringUniforms());
     this.configureCockpitShadowLayer(this.activeCockpit);
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
+    this.attachMirrorPlasmaVeil(this.activeCockpit.root);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
     this.playerAnchor.add(this.aeroVisuals.craftVaporGroup);
@@ -982,10 +964,10 @@ export class WorldRenderer {
     this.planetSphereGeo = new THREE.SphereGeometry(1, 48, 32);
     this.planetHaloGeo = new THREE.SphereGeometry(1, 36, 24);
     this.periapsisShellGeo = new THREE.SphereGeometry(1, 36, 24);
-    this.ridgeWispBaseGeo = new THREE.SphereGeometry(0.55, 10, 8);
+    this.ridgeWispBaseGeo = new THREE.OctahedronGeometry(0.55, 0);
 
     this.thermalCylGeo = new THREE.CylinderGeometry(0.45, 0.72, 1.0, 28, 14, true);
-    this.thermalDiamondBaseGeo = new THREE.SphereGeometry(0.42, 10, 8);
+    this.thermalDiamondBaseGeo = new THREE.OctahedronGeometry(0.42, 0);
 
     // Ultra-sleek minimalist vista-clear collimated gate perimeter arcs & corner brackets (zero heavy hoops!)
     this.gateOuterChromeGeo = new THREE.TorusGeometry(1.012, 0.0036, 6, 18, Math.PI * 0.24);
@@ -997,22 +979,6 @@ export class WorldRenderer {
     this.gateLeadInGeo = new THREE.TorusGeometry(1.03, 0.0032, 6, 10, Math.PI * 0.10);
     this.gateLeadInPipGeo = new THREE.ConeGeometry(0.016, 0.048, 6);
 
-    this.rivalChromeMat = new THREE.MeshStandardMaterial({
-      color: 0xe6e0ff,
-      metalness: 0.94,
-      roughness: 0.11,
-    });
-    this.rivalIridescentMat = new THREE.MeshPhysicalMaterial({
-      color: 0x3b2a6e,
-      metalness: 0.84,
-      roughness: 0.16,
-      iridescence: 1.0,
-      iridescenceIOR: 1.45,
-      iridescenceThicknessRange: [200, 540],
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.1,
-    });
-
     // Plume geometry pre-oriented along +Z (nozzle at z=0, plasma tail tip at z=+1)
     this.rivalPlumeGeo = new THREE.ConeGeometry(1.0, 1.0, 12, 6, true);
     this.rivalPlumeGeo.translate(0, 0.5, 0);
@@ -1020,76 +986,6 @@ export class WorldRenderer {
 
     this.rivalRimLightGeo = new THREE.OctahedronGeometry(0.42, 0);
     this.rivalStrobeGeo = new THREE.TorusGeometry(7.2, 0.34, 8, 32);
-    this.rivalSaucerUpperGeo = new THREE.CylinderGeometry(2.5, 6.1, 1.35, 16);
-    this.rivalSaucerLowerGeo = new THREE.CylinderGeometry(6.1, 2.9, 1.1, 16);
-    this.rivalSaucerDomeGeo = new THREE.IcosahedronGeometry(2.35, 1);
-    this.rivalSaucerCollarGeo = new THREE.TorusGeometry(2.65, 0.24, 6, 16);
-    this.rivalSaucerBumperGeo = new THREE.TorusGeometry(6.15, 0.3, 6, 16);
-    this.rivalSaucerRimTrimGeo = new THREE.TorusGeometry(5.85, 0.16, 8, 28);
-    this.rivalSaucerIntakeGeo = new THREE.TorusGeometry(3.5, 0.22, 6, 18);
-
-    this.rivalStardustCoreGeo = new THREE.OctahedronGeometry(4.2, 0);
-    this.rivalStardustWingGeo = new THREE.OctahedronGeometry(1.0, 0);
-    this.rivalStardustOuterRingGeo = new THREE.TorusGeometry(6.6, 0.26, 6, 16);
-    this.rivalStardustInnerRingGeo = new THREE.TorusGeometry(4.85, 0.18, 6, 20);
-
-    this.rivalDrifterFuseGeo = new THREE.ConeGeometry(1.5, 11.2, 10);
-    this.rivalDrifterCanopyGeo = new THREE.SphereGeometry(1.0, 12, 8);
-    this.rivalDrifterWingGeo = new THREE.BoxGeometry(10.8, 0.26, 3.4);
-    this.rivalDrifterPanelGeo = new THREE.BoxGeometry(8.6, 0.32, 2.1);
-    this.rivalDrifterLeadEdgeGeo = new THREE.BoxGeometry(10.9, 0.12, 0.24);
-    this.rivalDrifterTailGeo = new THREE.BoxGeometry(0.24, 2.7, 2.3);
-    this.rivalDrifterNacelleGeo = new THREE.TorusGeometry(1.55, 0.22, 6, 16);
-
-    // Bespoke forward-swept Chronos-X lifting-body waverider geometries (nose points -Z)
-    this.rivalChronosFuseGeo = new THREE.ConeGeometry(1.38, 12.6, 6);
-    this.rivalChronosTailConeGeo = new THREE.ConeGeometry(1.32, 3.8, 6);
-    const wingShape = new THREE.Shape();
-    // Shape +Y rotates to -Z (forward) under rotateX(-PI/2)
-    wingShape.moveTo(0, -1.6);   // root trailing edge (aft +Z)
-    wingShape.lineTo(1.25, -2.0);
-    wingShape.lineTo(5.6, 2.85); // wingtip trailing edge sweeps FORWARD (-Z)!
-    wingShape.lineTo(5.35, 3.65);// sharp forward-swept tip leading edge
-    wingShape.lineTo(1.35, 1.85);// wing root strake leading edge
-    wingShape.lineTo(0, 1.9);
-    wingShape.closePath();
-    this.rivalChronosWingGeo = new THREE.ExtrudeGeometry(wingShape, {
-      depth: 0.22,
-      bevelEnabled: true,
-      bevelThickness: 0.04,
-      bevelSize: 0.04,
-      bevelSegments: 1,
-    });
-    this.rivalChronosWingGeo.rotateX(-Math.PI * 0.5);
-
-    const canardShape = new THREE.Shape();
-    canardShape.moveTo(0, -0.4);
-    canardShape.lineTo(2.1, -0.95);
-    canardShape.lineTo(1.9, 0.05);
-    canardShape.lineTo(0, 0.95);
-    canardShape.closePath();
-    this.rivalChronosCanardGeo = new THREE.ExtrudeGeometry(canardShape, {
-      depth: 0.14,
-      bevelEnabled: false,
-    });
-    this.rivalChronosCanardGeo.rotateX(-Math.PI * 0.5);
-
-    this.rivalChronosLeBarGeo = new THREE.BoxGeometry(4.55, 0.12, 0.22);
-
-    const finShape = new THREE.Shape();
-    finShape.moveTo(0, 0);
-    finShape.lineTo(3.4, 0);
-    finShape.lineTo(4.2, 2.35);
-    finShape.lineTo(2.85, 2.35);
-    finShape.closePath();
-    this.rivalChronosFinGeo = new THREE.ExtrudeGeometry(finShape, {
-      depth: 0.16,
-      bevelEnabled: false,
-    });
-    this.rivalChronosFinGeo.rotateY(-Math.PI * 0.5); // +X -> +Z aft
-
-    this.rivalChronosIntakeGeo = new THREE.BoxGeometry(1.75, 0.62, 3.8);
-    this.rivalChronosNozzleGeo = new THREE.TorusGeometry(0.68, 0.13, 6, 16);
 
     this.discTorusGeo = new THREE.TorusGeometry(0.72, 0.11, 8, 22);
     this.discInnerGeo = new THREE.CircleGeometry(0.52, 16);
@@ -1992,7 +1888,7 @@ export class WorldRenderer {
 
     if (candidates.length === 0) return;
 
-    const maxWisps = candidates.length;
+    const maxWisps = Math.min(candidates.length, 180);
     const instGeo = this.ridgeWispBaseGeo.clone();
     const aOrigin = new Float32Array(maxWisps * 4);
     const aSeed = new Float32Array(maxWisps * 4);
@@ -2004,7 +1900,10 @@ export class WorldRenderer {
     };
 
     for (let i = 0; i < maxWisps; i++) {
-      const c = candidates[i];
+      const c =
+        maxWisps < candidates.length
+          ? candidates[Math.floor((i * candidates.length) / maxWisps)]
+          : candidates[i];
       const i4 = i * 4;
       aOrigin[i4] = c.x + (nextRand() - 0.5) * 44;
       aOrigin[i4 + 1] = c.y + 4;
@@ -3055,6 +2954,50 @@ export class WorldRenderer {
     cockpitExt.pilotRig?.dispose?.();
   }
 
+  private attachMirrorPlasmaVeil(root: THREE.Group): void {
+    this.mirrorPlasmaUniforms = null;
+    root.traverse((obj) => {
+      if (this.mirrorPlasmaUniforms || !(obj as THREE.Mesh).isMesh) return;
+      const mat = (obj as THREE.Mesh).material;
+      if (!(mat instanceof THREE.ShaderMaterial) || !mat.uniforms?.uMirrorTex) return;
+      if (!mat.uniforms.uReentryVeil) {
+        mat.uniforms.uReentryVeil = { value: 0 };
+      }
+      if (!mat.uniforms.uReentryTime) {
+        mat.uniforms.uReentryTime = { value: 0 };
+      }
+      const frag = mat.fragmentShader;
+      const outputLine = 'gl_FragColor = vec4(clamp(col, 0.0, 0.70), 1.0);';
+      if (
+        typeof frag === 'string' &&
+        !frag.includes('uReentryVeil') &&
+        frag.includes(outputLine) &&
+        frag.includes('void main()')
+      ) {
+        mat.fragmentShader = frag
+          .replace(
+            'void main()',
+            'uniform float uReentryVeil;\nuniform float uReentryTime;\n\nvoid main()'
+          )
+          .replace(
+            outputLine,
+            `if (uReentryVeil > 0.001) {
+      float wave = 0.5 + 0.5 * sin(vMirrorUv.x * 11.0 + uReentryTime * 9.0 + sin(vMirrorUv.y * 7.0 - uReentryTime * 5.0) * 1.4);
+      vec3 veilCol = mix(vec3(0.62, 0.24, 0.09), vec3(0.69, 0.43, 0.18), wave * 0.65);
+      float veilMix = uReentryVeil * (0.28 + 0.16 * (1.0 - edgeMask) + 0.08 * wave);
+      col = mix(col, veilCol, clamp(veilMix, 0.0, 0.52));
+    }
+    ${outputLine}`
+          );
+        mat.needsUpdate = true;
+      }
+      this.mirrorPlasmaUniforms = {
+        uReentryVeil: mat.uniforms.uReentryVeil as { value: number },
+        uReentryTime: mat.uniforms.uReentryTime as { value: number },
+      };
+    });
+  }
+
   public setCockpitTier(tier: CraftTierId): void {
     if (this.activeCockpit.tier === tier) return;
     const prevCockpit = this.activeCockpit;
@@ -3066,6 +3009,7 @@ export class WorldRenderer {
     this.configureCockpitShadowLayer(this.activeCockpit);
     this.activeCockpit.root.visible = this.cockpitVisible;
     this.activeCockpit.setMirrorTexture?.(this.mirrorRT.texture);
+    this.attachMirrorPlasmaVeil(this.activeCockpit.root);
     this.activeCockpit.setRadioRxActive?.(this.radioRxActive);
     this.playerAnchor.add(this.activeCockpit.root);
     if (!this.cockpitVisible) {
@@ -5027,7 +4971,7 @@ export class WorldRenderer {
     const spec = CRAFT_SPECS[enemy.tier];
     const accentHex = spec.accentColorHex;
     const secondaryHex = spec.secondaryColorHex;
-    const weatheringUniforms = this.ensureCraftWeatheringUniforms();
+    const weatheringUniforms = createCraftWeatheringUniforms();
 
     // UV-White Strobe Halo — strictly reserved for enemy lock/fire threats ONLY!
     const strobeMat = new THREE.MeshBasicMaterial({
@@ -7015,6 +6959,11 @@ export class WorldRenderer {
       if (vis.exteriorRig) {
         const rigThrottle = enemy.decohered ? 0 : clamp(thrustNorm, 0, 1);
         vis.exteriorRig.setThrottle?.(rigThrottle);
+        vis.exteriorRig.setControlSurfaces?.(
+          enemy.decohered ? 0 : clamp(enemy.controls?.pitch ?? 0, -1, 1),
+          enemy.decohered ? 0 : clamp(enemy.controls?.roll ?? 0, -1, 1),
+          enemy.decohered ? 0 : clamp(enemy.controls?.yaw ?? 0, -1, 1)
+        );
         vis.exteriorRig.update(enemy.decohered ? dt * 0.16 : dt, signals.simTime, rigThrottle);
       }
       for (const pUni of vis.plumeUniforms) {
@@ -7302,6 +7251,10 @@ export class WorldRenderer {
     if (mirrorCadenceUnblocked) {
       this.mirrorFrameCounter = (this.mirrorFrameCounter + 1) & 1;
     }
+    if (this.mirrorPlasmaUniforms) {
+      this.mirrorPlasmaUniforms.uReentryVeil.value = smoothstep(0.45, 0.85, reentryHeat);
+      this.mirrorPlasmaUniforms.uReentryTime.value = signals.simTime;
+    }
     let ranMirrorThisFrame = false;
     if (this.cockpitVisible && reentryHeat <= 0.35 && mirrorCadenceUnblocked && mirrorDue) {
       const fov = player.flight?.chorus ? 46 : 58;
@@ -7328,6 +7281,17 @@ export class WorldRenderer {
       const prevLivingEcoVisible = this.livingEcosystems?.group
         ? this.livingEcosystems.group.visible
         : false;
+      const prevRidgeWispsVisible = this.ridgeWispsMesh ? this.ridgeWispsMesh.visible : false;
+      const prevThermalDiamondsVisible = this.thermalDiamondsMesh
+        ? this.thermalDiamondsMesh.visible
+        : false;
+      const prevSkyPhenomenaVisible = this.skyPhenomena?.root
+        ? this.skyPhenomena.root.visible
+        : false;
+      const prevWaterfallVisible = this.waterfallHandle?.group
+        ? this.waterfallHandle.group.visible
+        : false;
+      const thermalVisuals = this.thermalVisuals;
       const speederRoot = this.speederScene?.root ?? null;
       const prevSpeederRootVisible = speederRoot ? speederRoot.visible : false;
       const speederParkourGroup = this.speederScene?.getParkourMeshes?.()?.group ?? null;
@@ -7376,6 +7340,25 @@ export class WorldRenderer {
         }
         if (this.livingEcosystems?.group) {
           this.livingEcosystems.group.visible = false;
+        }
+        if (this.ridgeWispsMesh) {
+          this.ridgeWispsMesh.visible = false;
+        }
+        if (this.thermalDiamondsMesh) {
+          this.thermalDiamondsMesh.visible = false;
+        }
+        if (this.skyPhenomena?.root) {
+          this.skyPhenomena.root.visible = false;
+        }
+        if (this.waterfallHandle?.group) {
+          this.waterfallHandle.group.visible = false;
+        }
+        if (thermalVisuals && thermalVisuals.length > 0 && this.mirrorThermalVisScratch) {
+          this.mirrorThermalVisScratch.length = thermalVisuals.length;
+          for (let i = 0; i < thermalVisuals.length; i++) {
+            this.mirrorThermalVisScratch[i] = thermalVisuals[i].mesh.visible;
+            thermalVisuals[i].mesh.visible = false;
+          }
         }
         if (speederRoot) {
           speederRoot.visible = false;
@@ -7444,6 +7427,23 @@ export class WorldRenderer {
         if (this.livingEcosystems?.group) {
           this.livingEcosystems.group.visible = prevLivingEcoVisible;
         }
+        if (this.ridgeWispsMesh) {
+          this.ridgeWispsMesh.visible = prevRidgeWispsVisible;
+        }
+        if (this.thermalDiamondsMesh) {
+          this.thermalDiamondsMesh.visible = prevThermalDiamondsVisible;
+        }
+        if (this.skyPhenomena?.root) {
+          this.skyPhenomena.root.visible = prevSkyPhenomenaVisible;
+        }
+        if (this.waterfallHandle?.group) {
+          this.waterfallHandle.group.visible = prevWaterfallVisible;
+        }
+        if (thermalVisuals && thermalVisuals.length > 0 && this.mirrorThermalVisScratch) {
+          for (let i = 0; i < thermalVisuals.length; i++) {
+            thermalVisuals[i].mesh.visible = this.mirrorThermalVisScratch[i] ?? true;
+          }
+        }
         if (speederRoot) {
           speederRoot.visible = prevSpeederRootVisible;
         }
@@ -7479,14 +7479,26 @@ export class WorldRenderer {
     //   and is strictly mutually excluded from sunLight shadow refreshes on the same frame.
     // - sunLight (2048²) updates natively inside composer.render() (or renderer.render() on PERF).
     const isNearCascadeActive = isNearCascade && this.cockpitSunLight !== null;
+    const allowCockpitOrNear = this.cockpitVisible || isNearCascade;
     const needsInitialNearCascade =
       isNearCascadeActive &&
       this.sunLight.shadow.map !== null &&
       (this.cockpitSunLight!.shadow.map === null || !this.nearCascadeHasRendered);
+    const deferSunForCockpitShadow =
+      allowCockpitOrNear &&
+      !isNearCascadeActive &&
+      !ranMirrorThisFrame &&
+      !ranPlanarThisFrame &&
+      this.sunLight.shadow.map !== null &&
+      this.cockpitSunLight !== null &&
+      this.cockpitShadowForceRefresh &&
+      this.frameGovernor.shadowRefreshEveryNFrames <= 1 &&
+      this.lastShadowKind === 'sun';
     const needsSunShadow =
       !aboveKarmanVacuum &&
       !ranPlanarThisFrame &&
       !needsInitialNearCascade &&
+      !deferSunForCockpitShadow &&
       (this.sunLight.shadow.map === null || (shadowNeedsUpdate && !ranMirrorThisFrame));
     if (!aboveKarmanVacuum && shadowNeedsUpdate && !needsSunShadow) {
       this.shadowForceRefresh = true;
@@ -7536,7 +7548,6 @@ export class WorldRenderer {
       }
     }
     const wantCockpitShadow = shadowNeedsUpdate || this.cockpitShadowForceRefresh;
-    const allowCockpitOrNear = this.cockpitVisible || isNearCascade;
     const needsCockpitShadow =
       allowCockpitOrNear &&
       !ranPlanarThisFrame &&
@@ -7544,11 +7555,16 @@ export class WorldRenderer {
       this.cockpitSunLight !== null &&
       (this.cockpitSunLight.shadow.map === null ||
         (isNearCascadeActive && !this.nearCascadeHasRendered) ||
-        (wantCockpitShadow && !ranMirrorThisFrame));
+        (wantCockpitShadow && !ranMirrorThisFrame && !needsSunShadow));
     if (allowCockpitOrNear && this.cockpitSunLight !== null && wantCockpitShadow && !needsCockpitShadow) {
       this.cockpitShadowForceRefresh = true;
     } else if (needsCockpitShadow) {
       this.cockpitShadowForceRefresh = false;
+    }
+    if (needsSunShadow) {
+      this.lastShadowKind = 'sun';
+    } else if (needsCockpitShadow) {
+      this.lastShadowKind = 'cockpit';
     }
     const prevCockpitLight = this.cockpitSunLight;
     if (needsCockpitShadow && prevCockpitLight !== null) {
@@ -7591,9 +7607,23 @@ export class WorldRenderer {
       const prevInnerWaterVis = this.waterHandle?.mesh ? this.waterHandle.mesh.visible : false;
       const prevScenicVis = this.scenicLandmarks?.group ? this.scenicLandmarks.group.visible : false;
       const prevCloudMeshVis = this.cloudDeckHandle?.mesh ? this.cloudDeckHandle.mesh.visible : false;
+      const prevNearRidgeWispsVis = this.ridgeWispsMesh ? this.ridgeWispsMesh.visible : false;
+      const prevNearThermalDiamondsVis = this.thermalDiamondsMesh ? this.thermalDiamondsMesh.visible : false;
+      const prevNearWaterfallVis = this.waterfallHandle?.group ? this.waterfallHandle.group.visible : false;
+      const prevNearSkyDomeVis = this.skyDome?.mesh ? this.skyDome.mesh.visible : false;
+      const prevNearHorizonPlanetVis = this.horizonPlanetVisual?.root
+        ? this.horizonPlanetVisual.root.visible
+        : false;
+      const prevNearLivingEcoVis = this.livingEcosystems?.group ? this.livingEcosystems.group.visible : false;
+      const prevNearSurveyVis = this.surveyVisual?.root ? this.surveyVisual.root.visible : false;
+      const nearThermals = this.thermalVisuals;
       const outerMeshes = this.outerTerrainMeshes;
       const cloudStrata = this.cloudDeckHandle?.strataMeshes;
       const propMeshes = this.biomePropsHandle?.meshes;
+      const cockpitHidden = this.cockpitShadowHiddenScratch;
+      if (cockpitHidden) {
+        cockpitHidden.length = 0;
+      }
       try {
         this.scene.updateMatrixWorld();
         this.scene.overrideMaterial = this.shadowDummyMat;
@@ -7609,7 +7639,8 @@ export class WorldRenderer {
           // Keep Pilot3D, parked craft, parkourMeshes, worldInteractionsVisual, and nearby shadow-casting
           // biomeProps visible for crisp ±18m shadows, while culling non-occluding large/distant meshes
           // (innerTerrain, innerWater, outerTerrainMeshes, scenicLandmarks, distant/non-casting biomeProps,
-          // clouds, weather, sky, and distant dynamic rivals) from the 1x1 shadowScratchRT render pass.
+          // clouds, weather, sky, wisps, thermals, waterfalls, ecosystems, survey, and distant dynamic rivals)
+          // from the 1x1 shadowScratchRT render pass.
           this.cockpitShadowLayerCam.far = 55;
           this.cockpitShadowLayerCam.updateProjectionMatrix();
           this.dynamicGroup.visible = false;
@@ -7618,6 +7649,20 @@ export class WorldRenderer {
           if (this.terrainHandle?.mesh) this.terrainHandle.mesh.visible = false;
           if (this.waterHandle?.mesh) this.waterHandle.mesh.visible = false;
           if (this.scenicLandmarks?.group) this.scenicLandmarks.group.visible = false;
+          if (this.ridgeWispsMesh) this.ridgeWispsMesh.visible = false;
+          if (this.thermalDiamondsMesh) this.thermalDiamondsMesh.visible = false;
+          if (this.waterfallHandle?.group) this.waterfallHandle.group.visible = false;
+          if (this.skyDome?.mesh) this.skyDome.mesh.visible = false;
+          if (this.horizonPlanetVisual?.root) this.horizonPlanetVisual.root.visible = false;
+          if (this.livingEcosystems?.group) this.livingEcosystems.group.visible = false;
+          if (this.surveyVisual?.root) this.surveyVisual.root.visible = false;
+          if (nearThermals && nearThermals.length > 0 && this.nearThermalVisScratch) {
+            this.nearThermalVisScratch.length = nearThermals.length;
+            for (let i = 0; i < nearThermals.length; i++) {
+              this.nearThermalVisScratch[i] = nearThermals[i].mesh.visible;
+              nearThermals[i].mesh.visible = false;
+            }
+          }
           if (outerMeshes.length > 0 && this.nearOuterVisScratch) {
             this.nearOuterVisScratch.length = outerMeshes.length;
             for (let i = 0; i < outerMeshes.length; i++) {
@@ -7642,6 +7687,31 @@ export class WorldRenderer {
             }
           }
           if (this.cloudDeckHandle?.mesh) this.cloudDeckHandle.mesh.visible = false;
+        } else if (
+          this.activeCockpit?.root &&
+          typeof this.activeCockpit.root.traverse === 'function' &&
+          cockpitHidden
+        ) {
+          const layer1 = this.cockpitShadowLayerCam.layers;
+          const hasVisibleCaster = (node: THREE.Object3D): boolean => {
+            if (!node.visible) return false;
+            if ((node as THREE.Mesh).isMesh && node.castShadow && node.layers.test(layer1)) {
+              return true;
+            }
+            for (let i = 0; i < node.children.length; i++) {
+              if (hasVisibleCaster(node.children[i])) return true;
+            }
+            return false;
+          };
+          this.activeCockpit.root.traverse((obj) => {
+            if (!(obj as THREE.Mesh).isMesh || !obj.visible || obj.castShadow) return;
+            if (!obj.layers.test(layer1)) return;
+            for (let i = 0; i < obj.children.length; i++) {
+              if (hasVisibleCaster(obj.children[i])) return;
+            }
+            cockpitHidden.push(obj);
+            obj.visible = false;
+          });
         }
         this.renderer.shadowMap.needsUpdate = true;
         this.renderer.render(this.scene, this.cockpitShadowLayerCam);
@@ -7656,6 +7726,12 @@ export class WorldRenderer {
         this.sunLight.castShadow = prevSunCast;
         prevCockpitLight.castShadow = isNearCascade ? true : prevCockpitCast;
         prevCockpitLight.shadow.needsUpdate = false;
+        if (cockpitHidden && cockpitHidden.length > 0) {
+          for (let i = 0; i < cockpitHidden.length; i++) {
+            cockpitHidden[i].visible = true;
+          }
+          cockpitHidden.length = 0;
+        }
         if (isNearCascade) {
           this.dynamicGroup.visible = prevDynVis;
           if (this.skyPhenomena?.root) this.skyPhenomena.root.visible = prevSkyVis;
@@ -7663,6 +7739,18 @@ export class WorldRenderer {
           if (this.terrainHandle?.mesh) this.terrainHandle.mesh.visible = prevInnerTerrainVis;
           if (this.waterHandle?.mesh) this.waterHandle.mesh.visible = prevInnerWaterVis;
           if (this.scenicLandmarks?.group) this.scenicLandmarks.group.visible = prevScenicVis;
+          if (this.ridgeWispsMesh) this.ridgeWispsMesh.visible = prevNearRidgeWispsVis;
+          if (this.thermalDiamondsMesh) this.thermalDiamondsMesh.visible = prevNearThermalDiamondsVis;
+          if (this.waterfallHandle?.group) this.waterfallHandle.group.visible = prevNearWaterfallVis;
+          if (this.skyDome?.mesh) this.skyDome.mesh.visible = prevNearSkyDomeVis;
+          if (this.horizonPlanetVisual?.root) this.horizonPlanetVisual.root.visible = prevNearHorizonPlanetVis;
+          if (this.livingEcosystems?.group) this.livingEcosystems.group.visible = prevNearLivingEcoVis;
+          if (this.surveyVisual?.root) this.surveyVisual.root.visible = prevNearSurveyVis;
+          if (nearThermals && nearThermals.length > 0 && this.nearThermalVisScratch) {
+            for (let i = 0; i < nearThermals.length; i++) {
+              nearThermals[i].mesh.visible = this.nearThermalVisScratch[i] ?? true;
+            }
+          }
           if (outerMeshes.length > 0 && this.nearOuterVisScratch) {
             for (let i = 0; i < outerMeshes.length; i++) {
               outerMeshes[i].visible = this.nearOuterVisScratch[i] ?? true;
@@ -8190,37 +8278,9 @@ export class WorldRenderer {
     addGeo(this.rivalPlumeGeo);
     addGeo(this.rivalRimLightGeo);
     addGeo(this.rivalStrobeGeo);
-    addGeo(this.rivalSaucerUpperGeo);
-    addGeo(this.rivalSaucerLowerGeo);
-    addGeo(this.rivalSaucerDomeGeo);
-    addGeo(this.rivalSaucerCollarGeo);
-    addGeo(this.rivalSaucerBumperGeo);
-    addGeo(this.rivalSaucerRimTrimGeo);
-    addGeo(this.rivalSaucerIntakeGeo);
-    addGeo(this.rivalStardustCoreGeo);
-    addGeo(this.rivalStardustWingGeo);
-    addGeo(this.rivalStardustOuterRingGeo);
-    addGeo(this.rivalStardustInnerRingGeo);
-    addGeo(this.rivalDrifterFuseGeo);
-    addGeo(this.rivalDrifterCanopyGeo);
-    addGeo(this.rivalDrifterWingGeo);
-    addGeo(this.rivalDrifterPanelGeo);
-    addGeo(this.rivalDrifterLeadEdgeGeo);
-    addGeo(this.rivalDrifterTailGeo);
-    addGeo(this.rivalDrifterNacelleGeo);
-    addGeo(this.rivalChronosFuseGeo);
-    addGeo(this.rivalChronosTailConeGeo);
-    addGeo(this.rivalChronosWingGeo);
-    addGeo(this.rivalChronosCanardGeo);
-    addGeo(this.rivalChronosLeBarGeo);
-    addGeo(this.rivalChronosFinGeo);
-    addGeo(this.rivalChronosIntakeGeo);
-    addGeo(this.rivalChronosNozzleGeo);
     addGeo(this.discTorusGeo);
     addGeo(this.discInnerGeo);
 
-    addMat(this.rivalChromeMat);
-    addMat(this.rivalIridescentMat);
     if (this.discMats) {
       for (const mat of Object.values(this.discMats)) addMat(mat);
     }

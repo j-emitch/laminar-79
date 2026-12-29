@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { batchStaticSubtree } from '../perf/geometryOptimizer';
 import { bakeVertexCreviceAO } from '../render/ambientOcclusion';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
+import { SCANNER_MAX_RADIUS_M } from '../sim/journeymanTools';
 import type { JourneymanToolKind } from '../sim/vehicleMode';
 
 export interface ToolVec3Like {
@@ -20,7 +21,8 @@ export interface JourneymanToolVisuals {
     repairProgress: number,
     worldAnchorPos?: ToolVec3Like | null,
     scannerPulseRadiusM?: number,
-    pilotForwardQuat?: THREE.Quaternion | null
+    pilotForwardQuat?: THREE.Quaternion | null,
+    repairActive?: boolean
   ): void;
   setTierAccent(hex: number): void;
   dispose(): void;
@@ -49,7 +51,7 @@ const ACTIVE_TOOLS: readonly ActiveToolKind[] = [
 // Strictly calibrated PBR caps (zero bloom blowout below 0.94 threshold)
 const MIN_ROUGHNESS = 0.35;
 const MAX_EMISSIVE = 0.55;
-const GRAPPLE_MAX_EMISSIVE = 0.38;
+const GRAPPLE_MAX_EMISSIVE = 0.52;
 
 const DEFAULT_ACCENT_HEX = CRAFT_SPECS.sol_drifter.accentColorHex;
 const LATCH_GOLD_HEX = 0xf4c868;
@@ -749,12 +751,12 @@ export function createJourneymanToolVisuals(
     toneMapped: true,
   });
   const grappleLineMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4450,
+    color: 0x90a2b4,
     emissive: initialAccentHex,
-    emissiveIntensity: 0.2,
-    metalness: 0.55,
-    roughness: Math.max(MIN_ROUGHNESS, 0.52),
-    envMapIntensity: 0.45,
+    emissiveIntensity: 0.34,
+    metalness: 0.42,
+    roughness: Math.max(MIN_ROUGHNESS, 0.44),
+    envMapIntensity: 0.65,
     toneMapped: true,
   });
 
@@ -906,7 +908,7 @@ export function createJourneymanToolVisuals(
   };
 
   // Unit-length braided grapple tether cable anchored at base (0,0,0) -> tip (0,1,0)
-  const grappleLineGeo = new THREE.CylinderGeometry(0.0045, 0.0045, 1.0, 6, 1);
+  const grappleLineGeo = new THREE.CylinderGeometry(0.009, 0.009, 1.0, 6, 1);
   grappleLineGeo.translate(0, 0.5, 0);
   grappleLineGeo.computeBoundingBox();
   grappleLineGeo.computeBoundingSphere();
@@ -1007,7 +1009,8 @@ export function createJourneymanToolVisuals(
     repairProgress: number,
     worldAnchorPos?: ToolVec3Like | null,
     scannerPulseRadiusM?: number,
-    pilotForwardQuat?: THREE.Quaternion | null
+    pilotForwardQuat?: THREE.Quaternion | null,
+    repairActive?: boolean
   ): void {
     if (disposed) return;
 
@@ -1062,11 +1065,19 @@ export function createJourneymanToolVisuals(
       emissiveLevel = 0.2 + idleWave * 0.1 + pulse * (0.2 + sweepWave * 0.05);
       rotZ = pulse * 0.014 * Math.sin(safeTime * 6.0);
 
-      // Expanding 3D scanner pulse wave ring driven by scannerPulseRadiusM or scanPulse alpha
+      // Expanding 3D scanner pulse wave ring normalized to SCANNER_MAX_RADIUS_M (650 m) with 2.5 repeating wavefronts
       if (pulse > 0.02 && vfxRanges.scanner.count > 0) {
         showVfx = true;
         applyDrawRange(vfxMesh, vfxRanges.scanner);
-        const expandNorm = safePulseRadius > 0 ? clamp(safePulseRadius / 45.0, 0.08, 1.0) : 1.0 - pulse;
+        let expandNorm: number;
+        if (safePulseRadius > 0) {
+          const norm = clamp(safePulseRadius / SCANNER_MAX_RADIUS_M, 0, 1);
+          const wave = norm * 2.5;
+          const frac = wave - Math.floor(wave);
+          expandNorm = 0.08 + frac * 0.92;
+        } else {
+          expandNorm = 1.0 - pulse;
+        }
         const ringScale = 0.85 + expandNorm * 4.6;
         const travelZ = -0.25 - expandNorm * 2.1;
         if (pilotForwardQuat) {
@@ -1109,7 +1120,8 @@ export function createJourneymanToolVisuals(
         emissiveLevel = 0.18 + 0.08 * (0.5 + 0.5 * Math.sin(safeTime * 2.2));
       }
     } else if (toolKind === 'repair') {
-      const welding = progress > 0 && progress < 1;
+      // Weld sparks fire strictly when caller asserts active in-range repair (never idle on damaged craft)
+      const welding = repairActive === true;
       tmpColor.lerp(arcAmberColor, clamp(0.25 + progress * 0.65, 0, 1));
       if (welding) {
         const flicker = 0.5 + 0.5 * Math.sin(safeTime * 37.0);
@@ -1178,7 +1190,7 @@ export function createJourneymanToolVisuals(
           grappleLineMesh.visible = true;
           grappleLineMat.emissive.copy(tmpColor);
           grappleLineMat.emissiveIntensity = clamp(
-            0.22 + 0.14 * (0.5 + 0.5 * Math.sin(safeTime * 11.0)),
+            0.34 + 0.16 * (0.5 + 0.5 * Math.sin(safeTime * 11.0)),
             0,
             GRAPPLE_MAX_EMISSIVE
           );
@@ -1186,19 +1198,19 @@ export function createJourneymanToolVisuals(
           grappleLineMesh.visible = false;
           grappleLineMesh.scale.set(1, 1, 1);
           grappleLineMat.emissive.copy(accentColor);
-          grappleLineMat.emissiveIntensity = 0.2;
+          grappleLineMat.emissiveIntensity = 0.28;
         }
       } else {
         grappleLineMesh.visible = false;
         grappleLineMesh.scale.set(1, 1, 1);
         grappleLineMat.emissive.copy(accentColor);
-        grappleLineMat.emissiveIntensity = 0.2;
+        grappleLineMat.emissiveIntensity = 0.28;
       }
     } else {
       grappleLineMesh.visible = false;
       grappleLineMesh.scale.set(1, 1, 1);
       grappleLineMat.emissive.copy(accentColor);
-      grappleLineMat.emissiveIntensity = 0.2;
+      grappleLineMat.emissiveIntensity = 0.28;
     }
   }
 

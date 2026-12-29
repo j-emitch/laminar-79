@@ -72,9 +72,9 @@ export function buildSpeederPropsGroup(
   const tmpColor = new THREE.Color();
   const dummy = new THREE.Object3D();
 
-  // Slightly cooler dark hull tone in polar/volcanic climates; warm anodized slate elsewhere.
+  // Weathered anodized slate hull tone (readable metallic form over water and shadow).
   const isCold = climate.seaLevelTempC <= 4;
-  const hullColor = isCold ? 0x202b38 : 0x22262c;
+  const hullColor = isCold ? 0x5a6878 : 0x646b72;
   const frameColor = isCold ? 0x9ab0c4 : 0x9aa3ad;
 
   const hullMat = trackDisposable(
@@ -82,8 +82,8 @@ export function buildSpeederPropsGroup(
     new THREE.MeshStandardMaterial({
       color: hullColor,
       emissiveIntensity: 0,
-      roughness: 0.44,
-      metalness: 0.65,
+      roughness: 0.52,
+      metalness: 0.38,
     })
   );
   const alloyMat = trackDisposable(
@@ -241,6 +241,7 @@ export function buildSpeederPropsGroup(
   let gatePylonLInst: THREE.InstancedMesh | null = null;
   let gatePylonRInst: THREE.InstancedMesh | null = null;
   let gateBeamInst: THREE.InstancedMesh | null = null;
+  let gateCollarInst: THREE.InstancedMesh | null = null;
   let gateGlowLInst: THREE.InstancedMesh | null = null;
   let gateGlowRInst: THREE.InstancedMesh | null = null;
   let gateGlowTopInst: THREE.InstancedMesh | null = null;
@@ -252,6 +253,35 @@ export function buildSpeederPropsGroup(
     const pylonGeo = trackDisposable(disposables, new THREE.BoxGeometry(0.95, 1, 1.55));
     pylonGeo.translate(0, 0.5, 0);
     const beamGeo = trackDisposable(disposables, new THREE.BoxGeometry(1, 0.9, 1.45));
+    // Chamfered painted cuff wrapping both lower and upper boost_gate stanchions in 1 draw call.
+    const collarShape = new THREE.Shape();
+    const cw = 0.58;
+    const cd = 0.88;
+    const ch = 0.16;
+    collarShape.moveTo(-cw + ch, -cd);
+    collarShape.lineTo(cw - ch, -cd);
+    collarShape.lineTo(cw, -cd + ch);
+    collarShape.lineTo(cw, cd - ch);
+    collarShape.lineTo(cw - ch, cd);
+    collarShape.lineTo(-cw + ch, cd);
+    collarShape.lineTo(-cw, cd - ch);
+    collarShape.lineTo(-cw, -cd + ch);
+    collarShape.closePath();
+    const collarGeo = trackDisposable(
+      disposables,
+      new THREE.ExtrudeGeometry(collarShape, { depth: 0.42, bevelEnabled: false })
+    );
+    collarGeo.rotateX(Math.PI * 0.5);
+    collarGeo.center();
+    const collarMat = trackDisposable(
+      disposables,
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissiveIntensity: 0,
+        roughness: 0.54,
+        metalness: 0.20,
+      })
+    );
     const glowVGeo = trackDisposable(disposables, new THREE.BoxGeometry(0.28, 0.92, 0.42));
     glowVGeo.translate(0, 0.5, 0);
     const glowHGeo = trackDisposable(disposables, new THREE.BoxGeometry(0.94, 0.28, 0.42));
@@ -263,6 +293,7 @@ export function buildSpeederPropsGroup(
     gatePylonLInst = new THREE.InstancedMesh(pylonGeo, hullMat, gates.length);
     gatePylonRInst = new THREE.InstancedMesh(pylonGeo, hullMat, gates.length);
     gateBeamInst = new THREE.InstancedMesh(beamGeo, alloyMat, gates.length);
+    gateCollarInst = new THREE.InstancedMesh(collarGeo, collarMat, gates.length * 4);
     gateGlowLInst = new THREE.InstancedMesh(glowVGeo, gateGlowMat, gates.length);
     gateGlowRInst = new THREE.InstancedMesh(glowVGeo, gateGlowMat, gates.length);
     gateGlowTopInst = new THREE.InstancedMesh(glowHGeo, gateGlowMat, gates.length);
@@ -272,16 +303,26 @@ export function buildSpeederPropsGroup(
     gatePylonLInst.name = 'speeder_gate_pylons_l';
     gatePylonRInst.name = 'speeder_gate_pylons_r';
     gateBeamInst.name = 'speeder_gate_beams';
+    gateCollarInst.name = 'speeder_gate_collars';
     gateGlowLInst.name = 'speeder_gate_glow_l';
     gateGlowRInst.name = 'speeder_gate_glow_r';
     gateGlowTopInst.name = 'speeder_gate_glow_top';
 
+    const slateBase = new THREE.Color(hullColor);
     for (let i = 0; i < gates.length; i++) {
       tmpColor.set(gates[i].accentHex);
       gateGlowLInst.setColorAt(i, tmpColor);
       gateGlowRInst.setColorAt(i, tmpColor);
       gateGlowTopInst.setColorAt(i, tmpColor);
+      // Muted painted accent collar (blended toward anodized slate so it stays grounded).
+      tmpColor.lerp(slateBase, 0.44);
+      const baseIdx = i * 4;
+      gateCollarInst.setColorAt(baseIdx, tmpColor);
+      gateCollarInst.setColorAt(baseIdx + 1, tmpColor);
+      gateCollarInst.setColorAt(baseIdx + 2, tmpColor);
+      gateCollarInst.setColorAt(baseIdx + 3, tmpColor);
     }
+    if (gateCollarInst.instanceColor) gateCollarInst.instanceColor.needsUpdate = true;
     if (gateGlowLInst.instanceColor) gateGlowLInst.instanceColor.needsUpdate = true;
     if (gateGlowRInst.instanceColor) gateGlowRInst.instanceColor.needsUpdate = true;
     if (gateGlowTopInst.instanceColor) gateGlowTopInst.instanceColor.needsUpdate = true;
@@ -292,6 +333,7 @@ export function buildSpeederPropsGroup(
       gatePylonLInst,
       gatePylonRInst,
       gateBeamInst,
+      gateCollarInst,
       gateGlowLInst,
       gateGlowRInst,
       gateGlowTopInst
@@ -302,6 +344,7 @@ export function buildSpeederPropsGroup(
       gatePylonLInst,
       gatePylonRInst,
       gateBeamInst,
+      gateCollarInst,
       gateGlowLInst,
       gateGlowRInst,
       gateGlowTopInst
@@ -553,6 +596,7 @@ export function buildSpeederPropsGroup(
       gatePylonLInst &&
       gatePylonRInst &&
       gateBeamInst &&
+      gateCollarInst &&
       gateGlowLInst &&
       gateGlowRInst &&
       gateGlowTopInst
@@ -572,7 +616,9 @@ export function buildSpeederPropsGroup(
           const by = p.pos.y + heave;
 
           // Left foot & pylon (local -X)
-          dummy.position.set(p.pos.x - rx * halfSpan, by, p.pos.z - rz * halfSpan);
+          const lx = p.pos.x - rx * halfSpan;
+          const lz = p.pos.z - rz * halfSpan;
+          dummy.position.set(lx, by, lz);
           dummy.rotation.set(0, p.yawRad, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
@@ -592,7 +638,9 @@ export function buildSpeederPropsGroup(
           gateGlowLInst.setMatrixAt(i, dummy.matrix);
 
           // Right foot & pylon (local +X)
-          dummy.position.set(p.pos.x + rx * halfSpan, by, p.pos.z + rz * halfSpan);
+          const rpx = p.pos.x + rx * halfSpan;
+          const rpz = p.pos.z + rz * halfSpan;
+          dummy.position.set(rpx, by, rpz);
           dummy.rotation.set(0, p.yawRad, 0);
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
@@ -601,6 +649,24 @@ export function buildSpeederPropsGroup(
           dummy.scale.set(1, height, 1);
           dummy.updateMatrix();
           gatePylonRInst.setMatrixAt(i, dummy.matrix);
+
+          // Lower and upper painted collar cuffs on both stanchions
+          const collarBase = i * 4;
+          const lowCollarY = by + 1.24;
+          const highCollarY = by + height - 0.95;
+          dummy.scale.set(1, 1, 1);
+          dummy.position.set(lx, lowCollarY, lz);
+          dummy.updateMatrix();
+          gateCollarInst.setMatrixAt(collarBase, dummy.matrix);
+          dummy.position.set(lx, highCollarY, lz);
+          dummy.updateMatrix();
+          gateCollarInst.setMatrixAt(collarBase + 1, dummy.matrix);
+          dummy.position.set(rpx, lowCollarY, rpz);
+          dummy.updateMatrix();
+          gateCollarInst.setMatrixAt(collarBase + 2, dummy.matrix);
+          dummy.position.set(rpx, highCollarY, rpz);
+          dummy.updateMatrix();
+          gateCollarInst.setMatrixAt(collarBase + 3, dummy.matrix);
 
           dummy.position.set(
             p.pos.x + rx * (halfSpan - 0.52),
@@ -628,6 +694,7 @@ export function buildSpeederPropsGroup(
         gatePylonLInst.instanceMatrix.needsUpdate = true;
         gatePylonRInst.instanceMatrix.needsUpdate = true;
         gateBeamInst.instanceMatrix.needsUpdate = true;
+        gateCollarInst.instanceMatrix.needsUpdate = true;
         gateGlowLInst.instanceMatrix.needsUpdate = true;
         gateGlowRInst.instanceMatrix.needsUpdate = true;
         gateGlowTopInst.instanceMatrix.needsUpdate = true;

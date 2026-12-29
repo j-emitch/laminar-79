@@ -55,15 +55,17 @@ function buildFronds(terrain: TerrainField, optics: Optics, rng: SeededRNG) {
   const node = new THREE.Object3D();
   const tint = new THREE.Color();
   let count = 0;
-  const kLimit = volcanic ? 180 : polar ? 260 : orion ? 280 : 720;
+  const kLimit = volcanic ? 180 : polar ? 360 : orion ? 280 : 720;
   for (let k = 0; k < kLimit; k++) {
     const passage = ocean && k < 180;
+    const polarGrove = polar && k < 120;
     const reef = biome === 'orrery_lab' && k < 200;
-    const z = passage ? 85 + rng.next() * 320 : reef ? 705 + rng.next() * 410
+    const z = passage ? 85 + rng.next() * 320 : polarGrove ? 290 + rng.next() * 100 : reef ? 705 + rng.next() * 410
       : volcanic ? -460 + rng.signed() * 260
       : orion ? -420 + rng.signed() * 380
       : delta ? rng.signed() * 1150 : 740 + rng.signed() * 710;
     const x = passage || reef ? (k % 2 ? 1 : -1) * (reef ? 13 + rng.next() * 27 : 21 + rng.next() * 18)
+      : polarGrove ? rng.signed() * 40
       : volcanic ? 10 + rng.signed() * 240
       : orion ? rng.signed() * 220
       : delta ? terrain.riverCenterX(z) + rng.signed() * 52 : rng.signed() * 1150;

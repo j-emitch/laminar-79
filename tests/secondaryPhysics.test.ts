@@ -6,8 +6,10 @@ import {
   computePilotTorsoCapsule,
   createPilotSecondaryState,
   DEFAULT_PILOT_ANCHORS,
+  DEFAULT_PILOT_BACKPACK_AABB,
   DEFAULT_PILOT_TORSO_CAPSULE,
   isChainFinite,
+  isPointInsideAABB,
   PELAGIA_GRAVITY,
   AURELIA_GRAVITY,
   SAHARA_GRAVITY,
@@ -384,5 +386,43 @@ describe('secondaryPhysics — pilot damped Verlet soft/trailing props', () => {
     resetPilotSecondaryState(dropState);
     expect(dropState.simTime).toBe(0);
     expect(isChainFinite(dropState.o2Hose)).toBe(true);
+  });
+
+  it('keeps scarf anchor at {0.145, 0.448, 0.292} with zero backpack AABB corner penetrations', () => {
+    expect(DEFAULT_PILOT_ANCHORS.scarfTether).toEqual({ x: 0.145, y: 0.448, z: 0.292 });
+    const state = createPilotSecondaryState(DEFAULT_PILOT_ANCHORS);
+    const nA: Vec3 = { x: 0, y: 0, z: 0 };
+    const nB: Vec3 = { x: 0, y: 0, z: 0 };
+    let violations = 0;
+    for (let i = 0; i < 240; i++) {
+      const wind: Vec3 =
+        i < 80 ? { x: 0, y: 0, z: -35 } : i < 160 ? { x: 35, y: 0, z: -12 } : { x: -35, y: 0, z: -12 };
+      const accel: Vec3 = i >= 180 ? { x: 0, y: 0, z: 32 } : { x: 0, y: 0, z: 0 };
+      stepPilotSecondaryPhysics(
+        state,
+        {
+          anchors: DEFAULT_PILOT_ANCHORS,
+          wind,
+          velocity: i >= 180 ? { x: 0, y: 0, z: -12 } : { x: 0, y: 0, z: 0 },
+          acceleration: accel,
+          surfaceGravity: AURELIA_GRAVITY,
+          bodyCapsule: DEFAULT_PILOT_TORSO_CAPSULE,
+          backpackBox: DEFAULT_PILOT_BACKPACK_AABB,
+        },
+        1 / 60
+      );
+      for (let k = 0; k < state.scarfTether.nodeCount - 1; k++) {
+        readChainNode(state.scarfTether, k, nA);
+        readChainNode(state.scarfTether, k + 1, nB);
+        if (k >= 1 && isPointInsideAABB(nA, DEFAULT_PILOT_BACKPACK_AABB, 0)) violations++;
+        const mid: Vec3 = {
+          x: 0.5 * (nA.x + nB.x),
+          y: 0.5 * (nA.y + nB.y),
+          z: 0.5 * (nA.z + nB.z),
+        };
+        if (isPointInsideAABB(mid, DEFAULT_PILOT_BACKPACK_AABB, 0)) violations++;
+      }
+    }
+    expect(violations).toBe(0);
   });
 });

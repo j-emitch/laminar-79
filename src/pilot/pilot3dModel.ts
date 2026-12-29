@@ -61,6 +61,7 @@ import {
   DEFAULT_PILOT_ANCHORS,
   DEFAULT_PILOT_BACKPACK_AABB,
   DEFAULT_SURFACE_GRAVITY,
+  pushPointOutOfAABB,
   resetPilotSecondaryState,
   stepPilotSecondaryPhysics,
   type BodyCapsule,
@@ -129,6 +130,8 @@ export interface PilotLocomotionContext {
   eyePitchRad?: number;
   grappleLatched?: boolean;
   repairProgress?: number;
+  /** Strictly gates repair weld spark VFX; sparks fire only when repairActive === true. */
+  repairActive?: boolean;
   toolAnchorWorldPos?: { x: number; y: number; z: number } | null;
   ikAimTarget?: { x: number; y: number; z: number } | null;
   ikAimWeight?: number;
@@ -579,6 +582,7 @@ interface LocomotionInternalState {
   eyePitchRad: number;
   grappleLatched: boolean;
   repairProgress: number;
+  repairActive: boolean;
   hasToolAnchor: boolean;
   toolAnchorWorldPos: { x: number; y: number; z: number };
   hasIkAimTarget: boolean;
@@ -644,6 +648,7 @@ function createLocomotionInternalState(): LocomotionInternalState {
     eyePitchRad: 0,
     grappleLatched: false,
     repairProgress: 0,
+    repairActive: false,
     hasToolAnchor: false,
     toolAnchorWorldPos: { x: 0, y: 0, z: 0 },
     hasIkAimTarget: false,
@@ -696,6 +701,7 @@ function resetLocomotionInternalState(dst: LocomotionInternalState): void {
   dst.eyePitchRad = 0;
   dst.grappleLatched = false;
   dst.repairProgress = 0;
+  dst.repairActive = false;
   dst.hasToolAnchor = false;
   dst.hasIkAimTarget = false;
   dst.ikAimWeight = 0;
@@ -2075,6 +2081,10 @@ export function createPilot3DModel(
   let prevAnklePitchR = 0;
   let prevAnkleValidL = false;
   let prevAnkleValidR = false;
+  let prevToeExtL = 0;
+  let prevToeExtR = 0;
+  let prevToeExtValidL = false;
+  let prevToeExtValidR = false;
   let relWeightL = 0;
   let relWeightR = 0;
   let prevPoseKind: Pilot3DPoseKind | null = null;
@@ -2573,9 +2583,9 @@ export function createPilot3DModel(
         targetPose.pelvisRot.set(0.56, 0.12, -0.1 - leanX * 0.16);
         targetPose.spineRot.set(0.40 + breath * 0.015, -0.16, 0.08 - leanX * 0.1);
         targetPose.headRot.set(-0.86, 0.06, 0.04);
-        targetPose.leftFootPos.set(-0.20, 0.24, -0.88);
+        targetPose.leftFootPos.set(-0.23, 0.30, -0.88);
         targetPose.rightFootPos.set(0.17, 0.12, -0.32);
-        targetPose.leftFootRot.set(0.32, 0.14, 0.05);
+        targetPose.leftFootRot.set(0.42, 0.14, 0.05);
         targetPose.rightFootRot.set(-0.15, -0.35, 0);
         targetPose.leftHandPos.set(-0.42, 0.02 + s * 0.03, 0.12);
         targetPose.rightHandPos.set(0.44, 0.16 - s * 0.03, -0.26);
@@ -2656,7 +2666,7 @@ export function createPilot3DModel(
         const phaseU = (((safePhase % TWO_PI) + TWO_PI) % TWO_PI) / TWO_PI;
         const sweepT = clamp((phaseU - 0.05) / 0.6, 0, 1);
         const sweepBell = Math.sin(sweepT * Math.PI);
-        targetPose.pelvisPos.set(0, 0.88 + Math.abs(s) * 0.12, 0.05);
+        targetPose.pelvisPos.set(0, 0.64 + Math.abs(s) * 0.06, 0.05);
         targetPose.pelvisRot.set(-0.28, 0.1, 0.08);
         targetPose.spineRot.set(-0.12, -0.08, -0.05);
         targetPose.headRot.set(0.22, 0, 0);
@@ -2775,7 +2785,7 @@ export function createPilot3DModel(
 
       case 'vine_swing': {
         const s = Math.sin(safePhase);
-        targetPose.pelvisPos.set(0, (firstPersonMode ? 1.13 : 0.88) + Math.abs(s) * 0.025, -0.06 + s * 0.02);
+        targetPose.pelvisPos.set(0, (firstPersonMode ? 1.15 : 0.88) + Math.abs(s) * 0.025, -0.06 + s * 0.02);
         targetPose.pelvisRot.set(0.02 + s * 0.04, 0, 0);
         targetPose.spineRot.set(0.02 + s * 0.03, 0, 0);
         targetPose.headRot.set(0.10, 0, 0);
@@ -2783,12 +2793,12 @@ export function createPilot3DModel(
         targetPose.rightFootPos.set(0.11, (firstPersonMode ? 0.49 : 0.24) + Math.max(0, -s) * 0.08, 0.28 + s * 0.14);
         targetPose.leftFootRot.set(-0.48, 0.04, 0);
         targetPose.rightFootRot.set(-0.45, -0.04, 0);
-        targetPose.leftHandPos.set(firstPersonMode ? -0.27 : -0.06, firstPersonMode ? 0.47 : 0.72, -0.38);
-        targetPose.rightHandPos.set(firstPersonMode ? 0.27 : 0.06, firstPersonMode ? 0.50 : 0.75, -0.38);
+        targetPose.leftHandPos.set(-0.05, firstPersonMode ? 0.50 : 0.72, -0.38);
+        targetPose.rightHandPos.set(0.05, firstPersonMode ? 0.53 : 0.75, -0.38);
         targetPose.leftHandRot.set(1.35, 0.1, -0.08);
         targetPose.rightHandRot.set(1.35, -0.1, 0.08);
-        targetPose.leftElbowPole.set(-0.85, -0.45, -0.25);
-        targetPose.rightElbowPole.set(0.85, -0.45, -0.25);
+        targetPose.leftElbowPole.set(-0.90, -0.45, 0.25);
+        targetPose.rightElbowPole.set(0.90, -0.45, 0.25);
         targetPose.leftKneePole.set(-0.14, 0.15, -0.97);
         targetPose.rightKneePole.set(0.14, 0.15, -0.97);
         targetPose.fingerCurlL = 0.98;
@@ -2953,8 +2963,9 @@ export function createPilot3DModel(
 
     if (!locState.active) return;
 
+    const minPelvisY = pose === 'sliding' ? 0.16 : 0.28;
     targetPose.pelvisPos.x += expressiveOut.pelvisOffset.x;
-    targetPose.pelvisPos.y = Math.max(0.28, targetPose.pelvisPos.y + expressiveOut.pelvisOffset.y);
+    targetPose.pelvisPos.y = Math.max(minPelvisY, targetPose.pelvisPos.y + expressiveOut.pelvisOffset.y);
     targetPose.pelvisPos.z += expressiveOut.pelvisOffset.z;
 
     targetPose.pelvisRot.x += expressiveOut.pelvisRotOffset.x;
@@ -3405,7 +3416,7 @@ export function createPilot3DModel(
               : 0;
         const slopeSprintDrop =
           pose === 'sprinting' && locState.slopeDeg > 5
-            ? clamp((locState.slopeDeg - 5) / 20, 0, 1) * 0.095
+            ? clamp((locState.slopeDeg - 5) / 20, 0, 1) * 0.135
             : 0;
         const envHalfSpan = clamp(0.32 * gScale, 0.28, 0.5);
         const envMaxY =
@@ -3656,12 +3667,18 @@ export function createPilot3DModel(
       false
     );
 
-    // Pin boot origins strictly to solved ankle endpoints (0.000 m bone error) + drive MTP toe hinges
-    const leftToeExt = toeRollActiveL
+    // Pin boot origins strictly to solved ankle endpoints (0.000 m bone error) + rate-limited MTP toe hinges (<= 16 rad/s)
+    let leftToeExt = toeRollActiveL
       ? clamp(toeExtTargetL, 0, Math.PI / 3)
       : isGroundGait && sAnkleAnglesL.pitchRad < 0
         ? clamp(-sAnkleAnglesL.pitchRad, 0, Math.PI / 3)
         : 0;
+    if (prevToeExtValidL && dt > 0) {
+      const maxToeStep = 15.8 * dt;
+      leftToeExt = clamp(leftToeExt, prevToeExtL - maxToeStep, prevToeExtL + maxToeStep);
+    }
+    prevToeExtL = leftToeExt;
+    prevToeExtValidL = true;
     leftLeg.bootGroup.position.set(ikOutLegL.endPos.x, ikOutLegL.endPos.y, ikOutLegL.endPos.z);
     leftLeg.bootGroup.rotation.order = 'YXZ';
     leftLeg.bootGroup.rotation.set(
@@ -3671,11 +3688,17 @@ export function createPilot3DModel(
     );
     leftLeg.toePivot.rotation.set(leftToeExt, 0, 0);
 
-    const rightToeExt = toeRollActiveR
+    let rightToeExt = toeRollActiveR
       ? clamp(toeExtTargetR, 0, Math.PI / 3)
       : isGroundGait && sAnkleAnglesR.pitchRad < 0
         ? clamp(-sAnkleAnglesR.pitchRad, 0, Math.PI / 3)
         : 0;
+    if (prevToeExtValidR && dt > 0) {
+      const maxToeStep = 15.8 * dt;
+      rightToeExt = clamp(rightToeExt, prevToeExtR - maxToeStep, prevToeExtR + maxToeStep);
+    }
+    prevToeExtR = rightToeExt;
+    prevToeExtValidR = true;
     rightLeg.bootGroup.position.set(ikOutLegR.endPos.x, ikOutLegR.endPos.y, ikOutLegR.endPos.z);
     rightLeg.bootGroup.rotation.order = 'YXZ';
     rightLeg.bootGroup.rotation.set(
@@ -3819,12 +3842,6 @@ export function createPilot3DModel(
       tmpBoomR.set(params.boomRightLocal!.x, params.boomRightLocal!.y, params.boomRightLocal!.z);
       currentPose.leftHandPos.copy(tmpBoomL).sub(tmpSpineOrigin).applyQuaternion(tmpSpineInvQuat);
       currentPose.rightHandPos.copy(tmpBoomR).sub(tmpSpineOrigin).applyQuaternion(tmpSpineInvQuat);
-    }
-
-    // In 1P vine_swing, keep upper arms/elbows clear of the 0.13m near plane around cheeks
-    if (firstPersonMode && pose === 'vine_swing') {
-      if (currentPose.leftHandPos.x > -0.27) currentPose.leftHandPos.x = -0.27;
-      if (currentPose.rightHandPos.x < 0.27) currentPose.rightHandPos.x = 0.27;
     }
 
     // Scapulohumeral clavicle elevation/protraction feeding shoulder sockets in spine space
@@ -4099,7 +4116,17 @@ export function createPilot3DModel(
     writeAntennaChain(secondaryState.antenna, antVertStart);
     const scarfChain = secondaryState.scarfTether;
     for (let i = 0; i <= SCARF_SEGMENTS; i++) {
-      sampleChainCatmullRom(scarfChain.positions, scarfChain.nodeCount, i / SCARF_SEGMENTS, scarfCenters, i * 3);
+      const cOff = i * 3;
+      sampleChainCatmullRom(scarfChain.positions, scarfChain.nodeCount, i / SCARF_SEGMENTS, scarfCenters, cOff);
+      pushPointOutOfAABB(
+        scarfCenters[cOff],
+        scarfCenters[cOff + 1],
+        scarfCenters[cOff + 2],
+        DEFAULT_PILOT_BACKPACK_AABB,
+        0.038,
+        scarfCenters,
+        cOff
+      );
     }
     writeRibbonChain(scarfCenters, SCARF_SEGMENTS + 1, scarfVertStart, 0.048, 0.072);
     writeRibbonChain(secondaryState.strapL.positions, secondaryState.strapL.nodeCount, strapLVertStart, 0.036, 0.026);
@@ -4313,6 +4340,10 @@ export function createPilot3DModel(
     prevAnklePitchR = 0;
     prevAnkleValidL = false;
     prevAnkleValidR = false;
+    prevToeExtL = 0;
+    prevToeExtR = 0;
+    prevToeExtValidL = false;
+    prevToeExtValidR = false;
     prevPelvisY = NOMINAL_PELVIS_Y;
   }
 
@@ -4400,6 +4431,7 @@ export function createPilot3DModel(
         : 0;
     locState.grappleLatched = Boolean(ctx.grappleLatched);
     locState.repairProgress = clamp(finiteOr(ctx.repairProgress, 0), 0, 1);
+    locState.repairActive = ctx.repairActive === true;
     locState.hasToolAnchor = copyFiniteVec3(locState.toolAnchorWorldPos, ctx.toolAnchorWorldPos);
     locState.hasIkAimTarget = copyFiniteVec3(locState.ikAimTarget, ctx.ikAimTarget);
     locState.ikAimWeight = clamp(finiteOr(ctx.ikAimWeight, 0), 0, 1);
@@ -4507,7 +4539,13 @@ export function createPilot3DModel(
       }
       firstUpdate = false;
     } else {
-      const alpha = 1 - Math.exp(-9.0 * safeDt);
+      const blendRate =
+        pose === 'sliding'
+          ? -32.0
+          : pose === 'vaulting' || pose === 'skill_roll'
+            ? -24.0
+            : -9.0;
+      const alpha = 1 - Math.exp(blendRate * safeDt);
       blendPoseState(currentPose, targetPose, alpha);
       if (isCyclicGaitPose(pose)) {
         const footAlpha = pose === prevPoseKind ? 1.0 : 1 - Math.exp(-32.0 * safeDt);
@@ -4585,7 +4623,8 @@ export function createPilot3DModel(
       locState.repairProgress,
       locState.hasToolAnchor ? locState.toolAnchorWorldPos : null,
       locState.scannerPulseRadiusM > 0 ? locState.scannerPulseRadiusM : undefined,
-      tmpToolRefQuat
+      tmpToolRefQuat,
+      locState.repairActive
     );
   }
 

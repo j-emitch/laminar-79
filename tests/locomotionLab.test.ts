@@ -1084,6 +1084,223 @@ describe('Animation & Locomotion Lab', () => {
     }
   });
 
+  it('passes R7 vine chord IK, 100ms sprint->slide entry, rendered scarf vertices, toe rate limit, transitions, and scorecard gates', () => {
+    const dt = 1 / 60;
+    const DEG = Math.PI / 180;
+    const baseParams = {
+      leanX: 0,
+      leanZ: 0,
+      crouch: 0,
+      armReach: 0.15,
+      sailSide: 1,
+      windPull: 0,
+      walkPhase: 0,
+      breathRateHz: 0.3,
+      agsmActive: false,
+      boostLevel: 0,
+      airborne: false,
+    };
+
+    const rig = createPilot3DModel();
+    try {
+      // 1. vine_swing 1P & 3P hand-to-target IK <= 0.025m and rope-chord distance <= 0.025m across theta ∈ [-1, 1]
+      const distPointToSeg = (
+        p: { x: number; y: number; z: number },
+        a: { x: number; y: number; z: number },
+        b: { x: number; y: number; z: number }
+      ) => {
+        const abx = b.x - a.x;
+        const aby = b.y - a.y;
+        const abz = b.z - a.z;
+        const lenSq = abx * abx + aby * aby + abz * abz;
+        const t = lenSq > 1e-12
+          ? Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby + (p.z - a.z) * abz) / lenSq))
+          : 0;
+        return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t), p.z - (a.z + abz * t));
+      };
+      for (const fp of [true, false]) {
+        rig.setFirstPersonMode(fp);
+        for (const theta of [-1, -0.5, 0, 0.5, 1]) {
+          const ropeEnd = { x: 0, y: 1.62, z: -0.36 };
+          const uY = Math.cos(theta);
+          const uZ = Math.sin(theta);
+          const anchor = { x: 0, y: ropeEnd.y + 3.5 * uY, z: ropeEnd.z + 3.5 * uZ };
+          const ropeLow = { x: 0, y: ropeEnd.y - 0.5 * uY, z: ropeEnd.z - 0.5 * uZ };
+          const tL = { x: -0.018, y: ropeEnd.y - uY * 0.045, z: ropeEnd.z - uZ * 0.045 };
+          const tR = { x: 0.018, y: ropeEnd.y + uY * 0.045, z: ropeEnd.z + uZ * 0.045 };
+          for (let i = 0; i < 30; i++) {
+            rig.setLocomotionContext({ eyePitchRad: 0, handTargetL: tL, handTargetR: tR, handLockL: 1, handLockR: 1 });
+            rig.update('vine_swing', { ...baseParams, walkPhase: theta * 1.2, airborne: true }, dt, i * dt);
+          }
+          rig.group.updateMatrixWorld(true);
+          const hL = rig.group.getObjectByName('pilot3d_hand_l')!.getWorldPosition(new THREE.Vector3());
+          const hR = rig.group.getObjectByName('pilot3d_hand_r')!.getWorldPosition(new THREE.Vector3());
+          expect(hL.distanceTo(new THREE.Vector3(tL.x, tL.y, tL.z))).toBeLessThanOrEqual(0.025);
+          expect(hR.distanceTo(new THREE.Vector3(tR.x, tR.y, tR.z))).toBeLessThanOrEqual(0.025);
+          expect(distPointToSeg(hL, ropeLow, anchor)).toBeLessThanOrEqual(0.025);
+          expect(distPointToSeg(hR, ropeLow, anchor)).toBeLessThanOrEqual(0.025);
+        }
+      }
+
+      // 2. 100ms post-entry sprint -> slide framing (eyeY ∈ [0.72, 0.82]m and bootL yNdc ∈ [-0.72, -0.20])
+      const flatSurf = {
+        kind: 'dock' as const,
+        friction: 1.0,
+        dragCoeff: 0,
+        tempC: 18,
+        groundHeight: 0,
+        waterHeight: -5,
+        normal: { x: 0, y: 1, z: 0 },
+      };
+      const ofs = createEmptyOnFootState();
+      ofs.grounded = true;
+      const aux = createOnFootLocomotionAux();
+      const ctrl = createEmptyOnFootControl();
+      ctrl.forward = true;
+      ctrl.sprint = true;
+      rig.setFirstPersonMode(true);
+      rig.resetContactPinState();
+      for (let i = 0; i < 120; i++) {
+        stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+        rig.setLocomotionContext({ eyePitchRad: 0, surfaceGravity: 9.81, grounded: ofs.grounded, forwardSpeedMps: Math.hypot(ofs.vel.x, ofs.vel.z) });
+        if (i % 2 === 0) rig.update(aux.poseKind, { ...baseParams, walkPhase: ofs.walkPhase }, dt, (i / 2) * dt);
+      }
+      ctrl.crouchOrSlide = true;
+      ctrl.sprint = false;
+      for (let k = 1; k <= 6; k++) {
+        stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+        stepOnFootLocomotion(ofs, aux, ctrl, flatSurf, 9.81, ON_FOOT_FIXED_DT);
+        rig.setLocomotionContext({ eyePitchRad: 0, surfaceGravity: 9.81, grounded: ofs.grounded, forwardSpeedMps: Math.hypot(ofs.vel.x, ofs.vel.z) });
+        rig.update(aux.poseKind, { ...baseParams, crouch: 0.8, walkPhase: ofs.walkPhase }, dt, 1 + k * dt);
+      }
+      expect(aux.poseKind).toBe('sliding');
+      rig.group.updateMatrixWorld(true);
+      const eye100 = rig.getFirstPersonEyeWorldPos(new THREE.Vector3(), 0);
+      const bootL100 = rig.group.getObjectByName('pilot3d_boot_l')!.getWorldPosition(new THREE.Vector3());
+      const yNdc100 = (bootL100.y - eye100.y) / (-(bootL100.z - eye100.z) * Math.tan(37.5 * DEG));
+      expect(eye100.y).toBeGreaterThanOrEqual(0.72);
+      expect(eye100.y).toBeLessThanOrEqual(0.82);
+      expect(yNdc100).toBeGreaterThanOrEqual(-0.72);
+      expect(yNdc100).toBeLessThanOrEqual(-0.20);
+
+      // 3. Rendered Catmull-Rom scarf mesh vertices stay outside DEFAULT_PILOT_BACKPACK_AABB (0 hits)
+      rig.setFirstPersonMode(false);
+      const secMesh = rig.group.getObjectByName('pilot3d_secondary_chains') as THREE.Mesh;
+      const sPa = secMesh.geometry.getAttribute('position');
+      let renderedHits = 0;
+      for (let i = 0; i < 240; i++) {
+        const wind = i < 80 ? { x: 0, y: 0, z: -35 } : i < 160 ? { x: 35, y: 0, z: -12 } : { x: -35, y: 0, z: -12 };
+        const accel = i >= 180 ? { x: 0, y: 0, z: 32 } : { x: 0, y: 0, z: 0 };
+        rig.setLocomotionContext({
+          surfaceGravity: 9.81,
+          wind,
+          velocity: i >= 180 ? { x: 0, y: 0, z: -12 } : { x: 0, y: 0, z: 0 },
+          acceleration: accel,
+        });
+        rig.update('standing_idle', baseParams, dt, 2 + i * dt);
+        for (let k = 72; k < 72 + 16 * 6; k++) {
+          if (isPointInsideAABB({ x: sPa.getX(k), y: sPa.getY(k), z: sPa.getZ(k) }, DEFAULT_PILOT_BACKPACK_AABB, 0)) {
+            renderedHits++;
+          }
+        }
+      }
+      expect(renderedHits).toBe(0);
+
+      // 4. Rate-limited MTP toe hinges stay <= 16 rad/s even on steep 20° uphill sprint
+      const slopeRad = 20 * DEG;
+      const slopeN = { x: 0, y: Math.cos(slopeRad), z: Math.sin(slopeRad) };
+      const sOfs = createEmptyOnFootState();
+      sOfs.grounded = true;
+      const sAux = createOnFootLocomotionAux();
+      const sCtrl = createEmptyOnFootControl();
+      sCtrl.forward = true;
+      sCtrl.sprint = true;
+      let prevToeL: number | null = null;
+      let prevToeR: number | null = null;
+      let maxToeRate = 0;
+      rig.resetContactPinState();
+      for (let i = 0; i < 420; i++) {
+        stepOnFootLocomotion(sOfs, sAux, sCtrl, { ...flatSurf, groundHeight: -sOfs.pos.z * Math.tan(slopeRad), normal: slopeN }, 9.81, ON_FOOT_FIXED_DT);
+        rig.group.position.set(sOfs.pos.x, sOfs.pos.y, sOfs.pos.z);
+        rig.setLocomotionContext({
+          surfaceGravity: 9.81,
+          grounded: true,
+          slopeDeg: 20,
+          forwardSpeedMps: Math.hypot(sOfs.vel.x, sOfs.vel.z),
+          footContactL: sOfs.footLockL > 0 ? sOfs.footContactL : null,
+          footContactR: sOfs.footLockR > 0 ? sOfs.footContactR : null,
+          footLockL: sOfs.footLockL,
+          footLockR: sOfs.footLockR,
+          footNormalL: sOfs.lastSurfaceNormal,
+          footNormalR: sOfs.lastSurfaceNormal,
+        });
+        rig.update(sAux.poseKind, { ...baseParams, walkPhase: sOfs.walkPhase }, ON_FOOT_FIXED_DT, i * ON_FOOT_FIXED_DT);
+        if (i < 240) continue;
+        const tl = rig.group.getObjectByName('pilot3d_toe_l')!.rotation.x;
+        const tr = rig.group.getObjectByName('pilot3d_toe_r')!.rotation.x;
+        if (prevToeL !== null) maxToeRate = Math.max(maxToeRate, Math.abs(tl - prevToeL) / ON_FOOT_FIXED_DT);
+        if (prevToeR !== null) maxToeRate = Math.max(maxToeRate, Math.abs(tr - prevToeR) / ON_FOOT_FIXED_DT);
+        prevToeL = tl;
+        prevToeR = tr;
+      }
+      expect(maxToeRate).toBeLessThanOrEqual(16.01);
+    } finally {
+      rig.dispose();
+    }
+
+    // 5. New realRigChecks fields fail scorecard honestly when violated
+    const badR7: RealRigChecksSummary = {
+      passed: false,
+      totalDrawables: 36,
+      maxBoneLengthErrorM: 0,
+      handRegrabErrorM: 0,
+      handTargetIkPassed: false,
+      maxHandTargetIkErrorM: 0.08,
+      vineRopeChordMaxDistM: 0.05,
+      hoseHiddenIn1P: true,
+      secondaryHiddenIn1P: true,
+      headShadowProxyCastShadow: true,
+      minEyeClearanceM: 0.2,
+      shaderMacrosValid: true,
+      independentIndexPivots: true,
+      liveTreadmillPassed: true,
+      liveWalkMaxSlideM: 0,
+      liveWalkMaxSkateMs: 0,
+      liveWalkMaxSoleGapM: 0,
+      liveJogMaxSlideM: 0,
+      liveJogMaxSkateMs: 0,
+      liveJogMaxSoleGapM: 0,
+      liveSprintMaxSlideM: 0,
+      liveSprintMaxSkateMs: 0,
+      liveSprintMaxSoleGapM: 0,
+      slideEntry100msPassed: false,
+      slideEntry100msEyeYM: 0.9,
+      slideEntry100msBootLYNdc: -0.95,
+      renderedScarfBackpackViolations: 2,
+      liveTransitionsPassed: false,
+      idleYawTurnPassed: true,
+      idleYawBootLLocalX: -0.138,
+      idleYawBootRLocalX: 0.138,
+      bootSightlinePassed: true,
+      bootSightlineHits: {
+        bootL: 'pilot3d_boot_mesh_l',
+        bootR: 'pilot3d_boot_mesh_r',
+        bootLBlockedByTorso: false,
+        bootRBlockedByTorso: false,
+      },
+      slopeYawAlignedPassed: true,
+      slopeYawMaxErrDeg: 2.0,
+    };
+    const r7Fail = runLocomotionLabReport({ regimes: ['walk'], realRigChecks: badR7 });
+    expect(r7Fail.passed).toBe(false);
+    expect(r7Fail.failures.map((f) => f.check)).toEqual([
+      'handTargetIk',
+      'slideEntry100ms',
+      'renderedScarfBackpack',
+      'liveTransitions',
+    ]);
+  });
+
   it('keeps locomotionLab.ts pure TypeScript (zero Three.js, DOM, Math.random, or Date.now)', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'src', 'pilot', 'locomotionLab.ts'), 'utf8');
     expect(src).not.toMatch(/from\s+['"]three(?:\/|['"])/);

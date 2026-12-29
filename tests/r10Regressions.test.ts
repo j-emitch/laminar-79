@@ -5,9 +5,14 @@ import { computeSolDrifterKeyframes, createSolDrifterMount } from '../src/boardi
 import { computeStardustKeyframes, createStardustMount } from '../src/boarding/mountStardust';
 import { ENCOUNTERS, type EncounterDefinition } from '../src/campaign/encounters';
 import { region } from '../src/campaign/expedition';
+import { buildCockpitForTier } from '../src/cockpit/cockpitBuilder';
 import { CockpitCrtDisplay } from '../src/cockpit/crtDisplay';
 import { instruments } from '../src/cockpit/flightInstruments';
 import { LoadScope } from '../src/cockpit/loadScope';
+import {
+  CRAFT_WEATHERING_CACHE_KEY,
+  createCraftWeatheringUniforms,
+} from '../src/render/crafts/craftWeathering';
 import { WorldRenderer } from '../src/render/worldRenderer';
 import { createAeroModel } from '../src/sim/aero';
 import { FIXED_DT, FluidSimEngine } from '../src/sim/engine';
@@ -998,7 +1003,7 @@ describe('Round 10 regressions', () => {
     expect(spSeq!.timingGradeTimer).toBeCloseTo(4.2, 1);
   });
 
-  it('4. LoadScope Sortie gating hides KARM/KRM, clears at y=23 below CRT header y=3..22, and draws strip at y=37 (heat bar y=29..34)', () => {
+  it('4. LoadScope Sortie gating hides KARM/KRM, clears at y=29 below CRT header y=0..21, and draws strip at y=38 (17px bold, heat bar y=29..34)', () => {
     const { craft, signals } = createSimForTier('sol_drifter', 'calibration', { expedition: true });
     const baseInst = instruments(signals, craft);
     const scope = new LoadScope();
@@ -1034,7 +1039,7 @@ describe('Round 10 regressions', () => {
     expect(sortieRec.textDraws.some((d) => d.text.startsWith('KRM '))).toBe(false);
     expect(sortieRec.rectDraws[0]).toMatchObject({ x: 0, y: 29, w: 512, h: 291 });
 
-    // Expedition (expedition: true) shows KARM and KRM at y = 37
+    // Expedition (expedition: true) shows KARM and KRM at y = 38 in 17px bold #b8f6ff
     const expKarmRec = drawWith({
       flight: { ...baseInst.flight!, expedition: true, karmanAltitudeM: 1200, flowChain: 0, reentryHeat: 0 },
       reentryHeat: 0,
@@ -1043,19 +1048,25 @@ describe('Round 10 regressions', () => {
     const karmDraw = expKarmRec.textDraws.find((d) => d.text === 'KARM 1200m');
     const krmDraw = expKarmRec.textDraws.find((d) => d.text.startsWith('KRM 65%'));
     expect(karmDraw).toBeDefined();
-    expect(karmDraw!.y).toBe(37);
+    expect(karmDraw!.y).toBe(38);
+    expect(karmDraw!.font).toBe('bold 17px monospace');
+    expect(karmDraw!.fillStyle).toBe('#b8f6ff');
     expect(krmDraw).toBeDefined();
-    expect(krmDraw!.y).toBe(37);
+    expect(krmDraw!.y).toBe(38);
+    expect(krmDraw!.font).toBe('bold 17px monospace');
+    expect(krmDraw!.fillStyle).toBe('#b8f6ff');
 
-    // Heat bar draws at y = 29..34 (cleanly below CRT header y=3..22 and above HULL/SEAT y=64)
+    // Heat bar draws at y = 29..34 (cleanly below CRT header y=0..21 and above HULL/SEAT y=60)
     const heatRec = drawWith({
-      flight: { ...baseInst.flight!, expedition: true, karmanAltitudeM: 1200, flowChain: 0, reentryHeat: 0.5 },
-      reentryHeat: 0.5,
+      flight: { ...baseInst.flight!, expedition: true, karmanAltitudeM: 1200, flowChain: 0, reentryHeat: 0.8 },
+      reentryHeat: 0.8,
       karmanFraction: 0.65,
     });
-    const heatLabel = heatRec.textDraws.find((d) => d.text === 'HEAT 50%');
+    const heatLabel = heatRec.textDraws.find((d) => d.text === 'HEAT 80%');
     expect(heatLabel).toBeDefined();
-    expect(heatLabel!.y).toBe(37);
+    expect(heatLabel!.y).toBe(38);
+    expect(heatLabel!.font).toBe('bold 17px monospace');
+    expect(heatLabel!.fillStyle).toBe('#ff94b4');
     const heatBarRects = heatRec.rectDraws.filter((r) => r.x === 114 && r.h === 5);
     expect(heatBarRects.length).toBe(2);
     for (const r of heatBarRects) {
@@ -1464,5 +1475,73 @@ describe('Round 10 regressions', () => {
     expect(starEndPt.x, 'stardust cam outboard past port wingtip').toBeLessThan(starHullBox.min.x - 1.0);
     expect(starEndPt.y, 'stardust cam elevated well above wing height').toBeGreaterThan(2.5);
     starMount.visual.dispose();
+  });
+
+  it('8. All 4 tiers opaque 1P exterior wings preserve craft-weather-pbr-v1 after static PBR consolidation', () => {
+    const mkCtx = () => {
+      const grad = () => ({ addColorStop() {} });
+      return new Proxy(
+        {
+          createLinearGradient: grad,
+          createRadialGradient: grad,
+          createImageData: (w: number, h: number) => ({
+            width: Math.max(1, w),
+            height: Math.max(1, h),
+            data: new Uint8ClampedArray(Math.max(1, w) * Math.max(1, h) * 4),
+          }),
+          getImageData: (_x: number, _y: number, w: number, h: number) => ({
+            width: Math.max(1, w),
+            height: Math.max(1, h),
+            data: new Uint8ClampedArray(Math.max(1, w) * Math.max(1, h) * 4),
+          }),
+          measureText: (t: string) => ({ width: String(t).length * 6 }),
+          getLineDash: () => [],
+        },
+        { get: (t, k) => Reflect.get(t, k) ?? (() => {}) }
+      );
+    };
+    vi.stubGlobal('document', {
+      createElement: () => ({ width: 512, height: 320, style: {}, getContext: mkCtx }),
+    });
+
+    const tiers: CraftTierId[] = ['sol_drifter', 'velvet_saucer', 'stardust', 'chronos_dart'];
+    for (const tier of tiers) {
+      const weathering = createCraftWeatheringUniforms();
+      const cockpit = buildCockpitForTier(tier, weathering);
+      cockpit.root.updateMatrixWorld(true);
+
+      let exteriorWingMeshes = 0;
+      const missing: string[] = [];
+      const box = new THREE.Box3();
+
+      cockpit.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || (obj as THREE.InstancedMesh).isInstancedMesh) return;
+        const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+        if (mat.transparent || mat.emissiveMap || mat.emissive.getHex() !== 0) return;
+
+        box.setFromObject(mesh);
+        const maxAbsX = Math.max(Math.abs(box.min.x), Math.abs(box.max.x));
+        if (maxAbsX <= 1.2) return;
+
+        exteriorWingMeshes++;
+        const cacheKey =
+          typeof mat.customProgramCacheKey === 'function'
+            ? String(mat.customProgramCacheKey() ?? '')
+            : '';
+        if (!cacheKey.includes(CRAFT_WEATHERING_CACHE_KEY)) {
+          missing.push(
+            `${tier} boxX=[${box.min.x.toFixed(2)},${box.max.x.toFixed(2)}] col=${mat.color.getHexString()} key=${cacheKey}`
+          );
+        }
+      });
+
+      expect(exteriorWingMeshes, `${tier} should have opaque 1P exterior wing meshes`).toBeGreaterThanOrEqual(2);
+      expect(missing, `${tier} exterior wings missing ${CRAFT_WEATHERING_CACHE_KEY}`).toEqual([]);
+
+      cockpit.crt.texture.dispose();
+      cockpit.pilotRig.dispose();
+    }
   });
 });

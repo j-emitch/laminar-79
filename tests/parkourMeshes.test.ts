@@ -672,15 +672,24 @@ describe('parkourMeshes', () => {
     expect(sawTopUp).toBe(true);
     expect(sawBotDown).toBe(true);
 
-    // Check thermal_vent has top rim vertices at exact +0.5 pointing +Y
+    // Check thermal_vent has top rim vertices at exact +0.5 pointing +Y, strict [-0.5, +0.5] bounds, and beveled collar facets
     const ventGeo = handle.getMeshForKind('thermal_vent')!.geometry;
     const vPos = ventGeo.getAttribute('position') as THREE.BufferAttribute;
     const vNorm = ventGeo.getAttribute('normal') as THREE.BufferAttribute;
     let sawRimUp = false;
+    let sawBevelCollar = false;
     for (let i = 0; i < vPos.count; i++) {
-      if (Math.abs(vPos.getY(i) - 0.5) < 1e-4 && vNorm.getY(i) > 0.99) sawRimUp = true;
+      expect(Math.abs(vPos.getX(i))).toBeLessThanOrEqual(0.5001);
+      expect(Math.abs(vPos.getY(i))).toBeLessThanOrEqual(0.5001);
+      expect(Math.abs(vPos.getZ(i))).toBeLessThanOrEqual(0.5001);
+      const ny = vNorm.getY(i);
+      if (Math.abs(vPos.getY(i) - 0.5) < 1e-4 && ny > 0.99) sawRimUp = true;
+      if (vPos.getY(i) > 0.14 && vPos.getY(i) < 0.5 && Math.abs(ny) > 0.15 && Math.abs(ny) < 0.95) {
+        sawBevelCollar = true;
+      }
     }
     expect(sawRimUp).toBe(true);
+    expect(sawBevelCollar).toBe(true);
 
     handle.dispose();
   });
@@ -977,18 +986,36 @@ describe('parkourMeshes', () => {
       return new THREE.Vector3(0, -1, 0).applyMatrix4(mat);
     };
 
-    // 1) Slender grabTop / grabBot radii prevent top-center flat trapezoid clipping.
+    // 1) Slender 10-sided braided liana (r in [0.036, 0.050] m) with muted bark/moss shading.
     const rPos = ropeMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const ropeMat = ropeMesh.material as THREE.MeshStandardMaterial;
     let maxGrabTopR = 0;
     let maxGrabBotR = 0;
+    let minSideR = Infinity;
+    let maxSideR = 0;
+    const topRingAngles = new Set<string>();
     for (let i = 0; i < rPos.count; i++) {
+      const x = rPos.getX(i);
       const y = rPos.getY(i);
-      const r = Math.hypot(rPos.getX(i), rPos.getZ(i));
+      const z = rPos.getZ(i);
+      const r = Math.hypot(x, z);
+      if (r < 1e-4) continue;
+      if (r < minSideR) minSideR = r;
+      if (r > maxSideR) maxSideR = r;
+      if (Math.abs(y) < 1e-4) {
+        topRingAngles.add(Math.atan2(z, x).toFixed(3));
+      }
       if (Math.abs(y + 0.92) < 1e-4 && r > maxGrabTopR) maxGrabTopR = r;
       if (Math.abs(y + 1.0) < 1e-4 && r > maxGrabBotR) maxGrabBotR = r;
     }
-    expect(maxGrabTopR).toBeCloseTo(0.09, 4);
-    expect(maxGrabBotR).toBeLessThanOrEqual(0.09);
+    expect(topRingAngles.size).toBe(10);
+    expect(minSideR).toBeGreaterThanOrEqual(0.036 - 1e-4);
+    expect(maxSideR).toBeLessThanOrEqual(0.050 + 1e-4);
+    expect(maxGrabTopR).toBeGreaterThanOrEqual(0.036);
+    expect(maxGrabTopR).toBeLessThanOrEqual(0.050 + 1e-4);
+    expect(maxGrabBotR).toBeLessThanOrEqual(0.050 + 1e-4);
+    expect(ropeMat.roughness).toBeGreaterThanOrEqual(0.90);
+    expect(ropeMat.emissiveIntensity).toBeLessThanOrEqual(0.22);
 
     // 2) Exact physics pendulum sync across unnormalized non-axis-aligned dir and signed theta.
     const anchorAX = vineA.obb.cx;

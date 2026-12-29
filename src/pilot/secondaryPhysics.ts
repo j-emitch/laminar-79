@@ -97,7 +97,7 @@ export interface VerletChainConfig {
  */
 export const DEFAULT_PILOT_ANCHORS: Readonly<Required<PilotSecondaryAnchors>> = {
   antenna: { x: -0.11, y: 0.488, z: 0.205 },
-  scarfTether: { x: 0.085, y: 0.438, z: 0.272 },
+  scarfTether: { x: 0.145, y: 0.448, z: 0.292 },
   strapL: { x: -0.088, y: 0.15, z: -0.148 },
   strapR: { x: 0.088, y: 0.15, z: -0.148 },
   o2HoseStart: { x: 0.072, y: 0.242, z: -0.173 },
@@ -1429,7 +1429,7 @@ function stepSingleChainSubstep(
         pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
       }
       if (_boxValid) {
-        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + nodeBoxMargin) {
+        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + 0.085) {
           // Keep draped scarf + ribbon half-width strictly behind dorsal pack face so chords/edges never cut pack corners
           pos[cIdx + 2] = _boxMaxZ + 0.064;
           const dx = pos[cIdx] - pos[pIdx];
@@ -1453,7 +1453,7 @@ function stepSingleChainSubstep(
           // Re-guarantee zero AABB penetration if capsule push moved node toward the box.
           pushNodeOutOfScratchBox(pos, cIdx, nodeBoxMargin);
         }
-        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + nodeBoxMargin) {
+        if (isScarfFinal && pos[cIdx + 2] < _boxMaxZ + 0.064 && pos[cIdx + 1] < _boxMaxY + 0.044 && Math.abs(pos[cIdx]) < _boxMaxX + 0.085) {
           pos[cIdx + 2] = _boxMaxZ + 0.064;
         }
       }

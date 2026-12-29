@@ -1124,34 +1124,34 @@ function finalizeOutput(
     out.activeVineTheta = state.vineTheta;
     out.activeVineDirX = state.vineDirX;
     out.activeVineDirZ = state.vineDirZ;
-    // Shift hands forward (+0.46..0.52m) and higher (+1.90m, capped below anchor) with ±0.05m
-    // lateral spread so gloved hands and forearms stay cleanly outside the 1P camera near plane.
-    const handY = Math.min(state.y + 1.90, state.vineAnchorY - 0.08);
+    // Place hand targets directly on the live pendulum rope segment (ropePt ± 0.045m stacked
+    // along rope tangent, ±0.035m lateral, y ≈ state.y + 1.56 / 1.65) inside 0.58m arm reach.
+    const L = Math.max(1.5, state.vineLength);
+    const sinT = Math.sin(state.vineTheta);
+    const cosT = Math.cos(state.vineTheta);
+    const ropeEndX = state.vineAnchorX + state.vineDirX * (L * sinT);
+    const ropeEndY = state.vineAnchorY - L * cosT;
+    const ropeEndZ = state.vineAnchorZ + state.vineDirZ * (L * sinT);
     const sinY = Math.sin(state.yawRad);
     const cosY = Math.cos(state.yawRad);
-    const fwdX = -sinY;
-    const fwdZ = -cosY;
     const rightX = cosY;
     const rightZ = -sinY;
-    const baseFwd = 0.48;
-    const baseX = state.x + fwdX * baseFwd;
-    const baseZ = state.z + fwdZ * baseFwd;
-    const dx = state.vineAnchorX - baseX;
-    const dy = state.vineAnchorY - handY;
-    const dz = state.vineAnchorZ - baseZ;
+    const dx = state.vineAnchorX - ropeEndX;
+    const dy = state.vineAnchorY - ropeEndY;
+    const dz = state.vineAnchorZ - ropeEndZ;
     const dLen = Math.hypot(dx, dy, dz);
     const invD = dLen > 1e-4 ? 1 / dLen : 0;
     const ux = invD > 0 ? dx * invD : 0;
     const uy = invD > 0 ? dy * invD : 1;
     const uz = invD > 0 ? dz * invD : 0;
-    const stepFwd = clampVal((ux * fwdX + uz * fwdZ) * 0.09, -0.02, 0.04);
-    const rFwd = baseFwd + stepFwd;
-    out.handTargetLX = baseX - rightX * 0.05;
-    out.handTargetLY = handY;
-    out.handTargetLZ = baseZ - rightZ * 0.05;
-    out.handTargetRX = state.x + fwdX * rFwd + rightX * 0.05;
-    out.handTargetRY = Math.min(handY + uy * 0.09, state.vineAnchorY - 0.01);
-    out.handTargetRZ = state.z + fwdZ * rFwd + rightZ * 0.05;
+    const gripHalfStack = 0.045;
+    const gripLateral = 0.035;
+    out.handTargetLX = ropeEndX - ux * gripHalfStack - rightX * gripLateral;
+    out.handTargetLY = Math.min(ropeEndY - uy * gripHalfStack, state.vineAnchorY - 0.08);
+    out.handTargetLZ = ropeEndZ - uz * gripHalfStack - rightZ * gripLateral;
+    out.handTargetRX = ropeEndX + ux * gripHalfStack + rightX * gripLateral;
+    out.handTargetRY = Math.min(ropeEndY + uy * gripHalfStack, state.vineAnchorY - 0.01);
+    out.handTargetRZ = ropeEndZ + uz * gripHalfStack + rightZ * gripLateral;
     out.contactLockL = 1;
     out.contactLockR = 1;
   } else {
@@ -1291,7 +1291,7 @@ export function stepParkour(
   if (state.mode === 'vault') {
     state.stateTimer += safeDt;
     const t = clampVal(state.stateTimer / Math.max(0.08, state.vaultDuration), 0, 1);
-    const arcLift = Math.sin(t * Math.PI) * 0.42;
+    const arcLift = Math.sin(t * Math.PI) * 0.18;
     const nextX = state.vaultStartX + (state.vaultTargetX - state.vaultStartX) * t;
     const nextZ = state.vaultStartZ + (state.vaultTargetZ - state.vaultStartZ) * t;
     const rawNextTerrainY = heightAt(nextX, nextZ);
@@ -1533,9 +1533,9 @@ export function stepParkour(
     const ropeEndY = state.vineAnchorY - L * cosT;
     const ropeEndZ = state.vineAnchorZ + state.vineDirZ * (L * sinT);
 
-    state.x = ropeEndX;
-    state.y = ropeEndY - CAPSULE_STANDING_HEIGHT * 0.72;
-    state.z = ropeEndZ;
+    state.x = ropeEndX - fwdX * 0.36;
+    state.y = ropeEndY - 1.62;
+    state.z = ropeEndZ - fwdZ * 0.36;
 
     const tangSpeed = L * state.vineOmega;
     state.vx = state.vineDirX * tangSpeed * cosT;
@@ -2060,9 +2060,13 @@ export function stepParkour(
         state.vineAnchorZ = az;
         state.vineDirX = sdx;
         state.vineDirZ = sdz;
+        const sinT = Math.sin(theta);
         state.vineLength = L;
         state.vineTheta = theta;
         state.vineOmega = tangDot / L;
+        state.x = ax + sdx * (L * sinT) - fwdX * 0.36;
+        state.y = ay - L * cosT - 1.62;
+        state.z = az + sdz * (L * sinT) - fwdZ * 0.36;
         state.upBufferTimer = 0;
         out.vineAttachedThisTick = true;
         awardFlow(state, out, 'vine_swing', 0.28);
@@ -2142,7 +2146,7 @@ export function stepParkour(
         state.vaultTargetX = tx;
         state.vaultTargetY = Math.max(p.deckY + 0.08, safeTargetTerrainY + 0.05);
         state.vaultTargetZ = tz;
-        state.vaultDuration = clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.14, 0.30);
+        state.vaultDuration = clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.22, 0.30);
         state.vaultExitVx = dirX * exitSpeed;
         state.vaultExitVz = dirZ * exitSpeed;
         state.vaultHandX = _faceScratch.faceX + dirX * Math.min(0.22, thickness * 0.45);

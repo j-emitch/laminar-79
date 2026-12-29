@@ -278,6 +278,8 @@ export interface DeployOnFootOptions {
   initialInput?: Partial<OnFootControlInput>;
   /** Velocity retention ratio on kinetic hot-swap, clamped to [0.85, 1.0]. Defaults to 0.92. */
   momentumRetention?: number;
+  /** When true, keep the already-parked aircraft position unchanged when deploying from aircraft to on_foot. */
+  preserveParkedCraftPos?: boolean;
 }
 
 export interface SpaceDynamicsTelemetry {
@@ -1924,6 +1926,10 @@ export class FluidSimEngine {
     return this._spaceTelemetry;
   }
 
+  public getParkedCraftPos(): Readonly<Vec3> {
+    return this._parkedCraftPos;
+  }
+
   public clearReentryTestState(): void {
     this._reentryTestActive = false;
     this._reentryTestHasKarman = false;
@@ -2035,7 +2041,7 @@ export class FluidSimEngine {
         }
         // Apply a gentle negative vertical component so OPTIMAL/STEEP reentry corridors engage.
         if (typeof opts.heatFactor === 'number' && Number.isFinite(opts.heatFactor) && opts.heatFactor >= 0.15 && dy > -0.04) {
-          const targetVy = opts.heatFactor > 0.58 ? -28 : -14;
+          const targetVy = opts.heatFactor > 0.58 ? -34 : -14;
           const desiredDy = clamp(targetVy / Math.max(60, targetSpeed), -0.35, -0.04);
           const horizScale = Math.sqrt(Math.max(1e-4, 1 - desiredDy * desiredDy));
           const horizLen = Math.hypot(dx, dz);
@@ -2803,7 +2809,7 @@ export class FluidSimEngine {
       const cCtx = this._secretClaimCtx;
       cCtx.worldId = worldId;
       cCtx.pos = ws.pos;
-      cCtx.activeMode = 'windsurf' as unknown as SecretClaimMode;
+      cCtx.activeMode = 'windsurf';
       const groundH = this.terrain.heightAt(ws.pos.x, ws.pos.z);
       const waterH = this.terrain.waterHeightAt(ws.pos.x, ws.pos.z);
       const effY = waterH > -900 && waterH > groundH ? waterH : groundH;
@@ -2977,7 +2983,7 @@ export class FluidSimEngine {
       }
     }
 
-    if (prevMode === 'aircraft' && player) {
+    if (prevMode === 'aircraft' && player && !input?.preserveParkedCraftPos) {
       this._parkedCraftPos.x = srcX;
       this._parkedCraftPos.y = Math.max(srcY, surf.groundHeight + 0.5);
       this._parkedCraftPos.z = srcZ;
@@ -3708,13 +3714,14 @@ export class FluidSimEngine {
 
     // Tier-3 hidden secret physical discovery claim (on_foot, submerged, and parkour)
     const cCtx = this._secretClaimCtx;
+    const submersionM = ofs.waterHeight > -900 ? Math.max(0, ofs.waterHeight - ofs.pos.y) : 0;
     const primaryMode: SecretClaimMode =
-      ofs.swimming && ofs.waterDepth >= 1.5 ? 'submerged' : 'on_foot';
+      ofs.swimming && submersionM >= 2.0 ? 'submerged' : 'on_foot';
     cCtx.worldId = worldId;
     cCtx.pos = ofs.pos;
     cCtx.activeMode = primaryMode;
     cCtx.aglM = Math.max(0, ofs.pos.y - ofs.groundHeight);
-    cCtx.waterDepthM = ofs.waterDepth;
+    cCtx.waterDepthM = submersionM;
     cCtx.discoveredSet = secretFilter;
     cCtx.includeOuterFrontier = includeOuterFrontier;
     checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
@@ -4553,8 +4560,25 @@ export class FluidSimEngine {
           craft.vel.y < 0 &&
           prevHeat >= 0.10 &&
           craft.pos.y >= 0.55 * atmoProfile.karmanAltitudeM &&
-          curSpeed >= 110
+          curSpeed >= 95
         ) {
+          // Compute non-gravity body-up load inline (zero-GC) so SHALLOW skip lift scales against actual aero normal G.
+          const qx = craft.quat.x;
+          const qy = craft.quat.y;
+          const qz = craft.quat.z;
+          const qw = craft.quat.w;
+          const upX = 2 * (qx * qy - qw * qz);
+          const upY = 1 - 2 * (qx * qx + qz * qz);
+          const upZ = 2 * (qy * qz + qw * qx);
+          const estAeroNormalG =
+            dt > 0
+              ? (((craft.vel.x - velocityBefore.x) * upX +
+                  (craft.vel.y - velocityBefore.y) * upY +
+                  (craft.vel.z - velocityBefore.z) * upZ) /
+                  dt -
+                  (gSample.accel.x * upX + gSample.accel.y * upY + gSample.accel.z * upZ)) /
+                GRAVITY
+              : undefined;
           computeReentryForces(
             craft.vel.y,
             curSpeed,
@@ -4562,7 +4586,8 @@ export class FluidSimEngine {
             pBankAbs,
             prevHeat,
             false,
-            this._reentryForcesOut
+            this._reentryForcesOut,
+            estAeroNormalG
           );
           const dragDv =
             this._reentryForcesOut.dragSurgeAccel > 0 && curSpeed > 1

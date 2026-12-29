@@ -718,6 +718,7 @@ class LaminarApp {
   private wasOnFootRendered = false;
   private parkourRunActive = false;
   private parkourRunElapsedSec = 0;
+  private parkourRunWaypointHit = false;
   private parkourRunWorldId: FlightWorld = 'calibration';
   private speederInterpInitialized = false;
   private hbPrevYaw = 0;
@@ -883,6 +884,7 @@ class LaminarApp {
     scannerPulseRadiusM: 0,
     eyePitchRad: 0,
     grappleLatched: false,
+    repairActive: false,
     repairProgress: 0,
     toolAnchorWorldPos: null,
     pilotWorldPos: { x: 0, y: 0, z: 0 },
@@ -1216,6 +1218,124 @@ class LaminarApp {
       onWater: outSample.isOverWater && outSample.kind !== 'dock',
       onDeck: false,
     };
+  }
+
+  private sampleSupportDeckInfo(
+    x: number,
+    yHint: number,
+    z: number,
+    maxAboveM = 2.5
+  ): { topY: number; widthM: number } | null {
+    let bestTop: number | null = null;
+    let bestWidth = 0;
+    let bestDelta = maxAboveM;
+    const docks = this.sim.getLandingDocks();
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      const sinD = Math.sin(d.yawRad);
+      const cosD = Math.cos(d.yawRad);
+      const dx = x - d.pos.x;
+      const dz = z - d.pos.z;
+      const along = dx * sinD + dz * cosD;
+      const across = dx * cosD - dz * sinD;
+      if (
+        Math.abs(along) <= d.lengthM * 0.5 + 0.34 &&
+        Math.abs(across) <= d.widthM * 0.5 + 0.34
+      ) {
+        const dy = Math.abs(yHint - d.deckY);
+        if (dy <= bestDelta) {
+          bestDelta = dy;
+          bestTop = d.deckY;
+          bestWidth = d.widthM;
+        }
+      }
+    }
+    const pieces = this.sim.getParkourCourse()?.pieces;
+    if (pieces && pieces.length > 0) {
+      for (let i = 0; i < pieces.length; i++) {
+        const p = pieces[i];
+        if (p.kind === 'vine_anchor' || p.kind === 'thermal_vent' || p.kind === 'springboard') {
+          continue;
+        }
+        const obbCount = p.extraObbs.length > 0 ? p.extraObbs.length : 1;
+        for (let j = 0; j < obbCount; j++) {
+          const obb = p.extraObbs.length > 0 ? p.extraObbs[j] : p.obb;
+          const relX = x - obb.cx;
+          const relZ = z - obb.cz;
+          const lx = relX * obb.rx + relZ * obb.rz;
+          const lz = relX * obb.fx + relZ * obb.fz;
+          if (Math.abs(lx) <= obb.hx + 0.34 && Math.abs(lz) <= obb.hz + 0.34) {
+            const topY = obb.cy + obb.hy;
+            const dy = Math.abs(yHint - topY);
+            if (dy <= bestDelta) {
+              bestDelta = dy;
+              bestTop = topY;
+              bestWidth = Math.min(obb.hx, obb.hz) * 2;
+            }
+          }
+        }
+      }
+    }
+    return bestTop !== null ? { topY: bestTop, widthM: bestWidth } : null;
+  }
+
+  private isCraftFootprintSupported(
+    cx: number,
+    yHint: number,
+    cz: number,
+    yaw: number,
+    centerY: number,
+    outSample: SurfaceMaterialSample,
+    halfExtent = 2.4
+  ): boolean {
+    const fx = -Math.sin(yaw);
+    const fz = -Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    for (let sx = -1; sx <= 1; sx += 2) {
+      for (let sz = -1; sz <= 1; sz += 2) {
+        const px = cx + rx * (sx * halfExtent) + fx * (sz * halfExtent);
+        const pz = cz + rz * (sx * halfExtent) + fz * (sz * halfExtent);
+        const corner = this.sampleCraftParkingSurface(px, yHint, pz, outSample);
+        if (corner.onWater || Math.abs(corner.y - centerY) > 1.25) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private resolveSpeederHudSurfaceKind(
+    pos: Vec3,
+    clearanceM: number,
+    rawKind: SurfaceMaterialSample['kind']
+  ): SurfaceMaterialSample['kind'] {
+    if (rawKind !== 'water') return rawKind;
+    const footY = pos.y - Math.max(0, clearanceM);
+    const activeWaterY = this.sim.terrain.waterHeightAt(pos.x, pos.z);
+    const deckTopY = this.sampleParkourDeckSupport(pos.x, footY, pos.z, 2.5);
+    if (deckTopY !== null && (activeWaterY <= -900 || deckTopY >= activeWaterY - 0.1)) {
+      return 'dock';
+    }
+    const docks = this.sim.getLandingDocks();
+    for (let i = 0; i < docks.length; i++) {
+      const d = docks[i];
+      const sinD = Math.sin(d.yawRad);
+      const cosD = Math.cos(d.yawRad);
+      const dx = pos.x - d.pos.x;
+      const dz = pos.z - d.pos.z;
+      const along = dx * sinD + dz * cosD;
+      const across = dx * cosD - dz * sinD;
+      if (
+        Math.abs(along) <= d.lengthM * 0.5 &&
+        Math.abs(across) <= d.widthM * 0.5 &&
+        footY >= d.deckY - 0.35 &&
+        (activeWaterY <= -900 || d.deckY >= activeWaterY - 0.15)
+      ) {
+        return 'dock';
+      }
+    }
+    return rawKind;
   }
 
   private pushOut1PCameraFromParkourWalls(pos: Vec3): void {
@@ -2726,6 +2846,7 @@ class LaminarApp {
     this.modalFrameRendered = false;
     this.parkourRunActive = false;
     this.parkourRunElapsedSec = 0;
+    this.parkourRunWaypointHit = false;
     this.parkourRunWorldId = this.sim.getActiveWorldId();
     this.speederInterpInitialized = false;
     this.prevMachBoomCount = this.sim.getSpaceDynamicsTelemetry().boomCount;
@@ -3214,34 +3335,63 @@ class LaminarApp {
       const fwdZ = -Math.cos(facingYaw);
       const rightX = Math.cos(facingYaw);
       const rightZ = -Math.sin(facingYaw);
-      const rearDist = Math.max(8.5, preferredParkDist);
-      const lateralOffset = 3.6;
-      const offsets: readonly [number, number][] = [
-        [-fwdX * rearDist + rightX * lateralOffset, -fwdZ * rearDist + rightZ * lateralOffset],
-        [-fwdX * rearDist - rightX * lateralOffset, -fwdZ * rearDist - rightZ * lateralOffset],
-        [rightX * rearDist, rightZ * rearDist],
-        [-rightX * rearDist, -rightZ * rearDist],
-        [fwdX * rearDist + rightX * lateralOffset, fwdZ * rearDist + rightZ * lateralOffset],
-      ];
+      const support = this.sampleSupportDeckInfo(fxPos, footY, fzPos);
+      const narrowPier = support !== null && support.widthM <= 8;
+      const rearDist = narrowPier
+        ? Math.max(9.8, preferredParkDist)
+        : Math.max(8.5, preferredParkDist);
+      const lateralOffset =
+        support !== null
+          ? narrowPier
+            ? 0
+            : Math.min(3.6, Math.max(0, support.widthM * 0.5 - 2.6))
+          : 3.6;
+      const offsets: readonly [number, number][] =
+        lateralOffset > 0
+          ? [
+              [-fwdX * rearDist + rightX * lateralOffset, -fwdZ * rearDist + rightZ * lateralOffset],
+              [-fwdX * rearDist - rightX * lateralOffset, -fwdZ * rearDist - rightZ * lateralOffset],
+              [-fwdX * rearDist, -fwdZ * rearDist],
+              [fwdX * rearDist, fwdZ * rearDist],
+              [rightX * rearDist, rightZ * rearDist],
+              [-rightX * rearDist, -rightZ * rearDist],
+              [fwdX * rearDist + rightX * lateralOffset, fwdZ * rearDist + rightZ * lateralOffset],
+            ]
+          : [
+              [-fwdX * rearDist, -fwdZ * rearDist],
+              [fwdX * rearDist, fwdZ * rearDist],
+              [rightX * rearDist, rightZ * rearDist],
+              [-rightX * rearDist, -rightZ * rearDist],
+            ];
       let parkX = fxPos - fwdX * rearDist + rightX * lateralOffset;
       let parkZ = fzPos - fwdZ * rearDist + rightZ * lateralOffset;
       let parkY = footY;
       let parkOnWater = false;
-      let foundDryPark = false;
+      let foundSupportedDryPark = false;
+      let foundDryFallback = false;
       for (let i = 0; i < offsets.length; i++) {
         const cx = fxPos + offsets[i][0];
         const cz = fzPos + offsets[i][1];
         const resolved = this.sampleCraftParkingSurface(cx, footY, cz, s);
         if (!resolved.onWater) {
-          parkX = cx;
-          parkZ = cz;
-          parkY = resolved.y;
-          parkOnWater = false;
-          foundDryPark = true;
-          break;
+          if (!foundDryFallback) {
+            parkX = cx;
+            parkZ = cz;
+            parkY = resolved.y;
+            parkOnWater = false;
+            foundDryFallback = true;
+          }
+          if (this.isCraftFootprintSupported(cx, footY, cz, facingYaw, resolved.y, s)) {
+            parkX = cx;
+            parkZ = cz;
+            parkY = resolved.y;
+            parkOnWater = false;
+            foundSupportedDryPark = true;
+            break;
+          }
         }
       }
-      if (!foundDryPark) {
+      if (!foundSupportedDryPark && !foundDryFallback) {
         const resolved = this.sampleCraftParkingSurface(parkX, footY, parkZ, s);
         parkY = resolved.y;
         parkOnWater = resolved.onWater;
@@ -3275,12 +3425,26 @@ class LaminarApp {
         }
         const sinD = Math.sin(bestDock.yawRad);
         const cosD = Math.cos(bestDock.yawRad);
-        const parkDist = -Math.min(4.8, bestDock.lengthM * 0.22);
+        const narrowDock = bestDock.widthM <= 8;
         const footDist = Math.min(4.8, bestDock.lengthM * 0.24);
+        const maxRear = Math.max(4.8, bestDock.lengthM * 0.5 - 2.6);
+        const parkDist = narrowDock
+          ? -Math.min(maxRear, Math.max(4.8, 9.8 - footDist))
+          : -Math.min(4.8, bestDock.lengthM * 0.22);
         // Pilot yaw = bestDock.yawRad + PI -> pilot right = (-cosD, sinD). Offset laterally so 3P cam clears craft nose.
-        const parkLat = Math.min(3.6, Math.max(0, bestDock.widthM * 0.5 - 4.0));
-        const px = bestDock.pos.x + sinD * parkDist - cosD * parkLat;
-        const pz = bestDock.pos.z + cosD * parkDist + sinD * parkLat;
+        const parkLat = narrowDock
+          ? 0
+          : Math.min(3.6, Math.max(0, bestDock.widthM * 0.5 - 2.6));
+        const craftYaw = bestDock.yawRad + Math.PI;
+        let px = bestDock.pos.x + sinD * parkDist - cosD * parkLat;
+        let pz = bestDock.pos.z + cosD * parkDist + sinD * parkLat;
+        if (
+          parkLat > 0 &&
+          !this.isCraftFootprintSupported(px, bestDock.deckY, pz, craftYaw, bestDock.deckY, s)
+        ) {
+          px = bestDock.pos.x + sinD * parkDist;
+          pz = bestDock.pos.z + cosD * parkDist;
+        }
         const fxPos = bestDock.pos.x + sinD * footDist;
         const fzPos = bestDock.pos.z + cosD * footDist;
         sampleSurfaceMaterial(biome, terrain, climate, docks, fxPos, fzPos, this.sim.simTime, s);
@@ -3292,7 +3456,7 @@ class LaminarApp {
             footX: fxPos,
             footY: s.kind === 'dock' ? bestDock.deckY : s.effectiveSurfaceY,
             footZ: fzPos,
-            yaw: bestDock.yawRad + Math.PI,
+            yaw: craftYaw,
             parkOnWater: false,
           };
         }
@@ -3379,7 +3543,9 @@ class LaminarApp {
       pos: this.pendingHotSwapPosScratch,
       yaw: spawn.yaw,
       vel: this.pendingHotSwapVelScratch,
+      preserveParkedCraftPos: true,
     });
+    this.sim.parkPlayerCraftAt(this.parkedCraftPosScratch, spawn.yaw, spawn.parkOnWater);
     const ofs = this.sim.getOnFootState() as OnFootState;
     ofs.grounded = true;
     ofs.swimming = false;
@@ -3403,6 +3569,7 @@ class LaminarApp {
     this.prevQuickTurnActive = false;
     this.parkourRunActive = false;
     this.parkourRunElapsedSec = 0;
+    this.parkourRunWaypointHit = false;
 
     this.orchestrator.setActiveMode('on_foot');
     this.orchestrator.state.craftTier = player.tier;
@@ -3456,6 +3623,7 @@ class LaminarApp {
     this.sim.deploySpeeder(kind, this.speederTargetPosScratch, spawn.yaw);
     this.parkourRunActive = false;
     this.parkourRunElapsedSec = 0;
+    this.parkourRunWaypointHit = false;
     this.speederInterpInitialized = false;
     this.orchestrator.setActiveMode(kind);
     this.orchestrator.state.craftTier = player.tier;
@@ -3814,7 +3982,11 @@ class LaminarApp {
           : next === 'low_action'
             ? 'LOW ACTION'
             : 'ORBIT';
-    this.transmitRadioBark(`CAMERA // ${label} ([6] CYCLE · [F3] 1P/3P)`, 2.2, false);
+    const activeParkourVerb =
+      mode === 'on_foot' && this.sim.getOnFootState().parkourVerb !== 'none';
+    if (!activeParkourVerb) {
+      this.transmitRadioBark(`CAMERA // ${label} ([6] CYCLE · [F3] 1P/3P)`, 2.2, false);
+    }
   }
 
   private beginVehicleTransition(toMode: Exclude<VehicleMode, 'boarding'>): void {
@@ -3830,6 +4002,7 @@ class LaminarApp {
     if (fromMode === 'on_foot' || toMode === 'on_foot') {
       this.parkourRunActive = false;
       this.parkourRunElapsedSec = 0;
+      this.parkourRunWaypointHit = false;
       this.lastWallRunSide = 0;
       this.prevPilotVelValid = false;
       this.prevQuickTurnActive = false;
@@ -4156,7 +4329,13 @@ class LaminarApp {
         pos: this.pendingHotSwapPosScratch,
         yaw: this.pendingHotSwapYaw,
         vel: this.pendingHotSwapVelScratch,
+        preserveParkedCraftPos: true,
       });
+      this.sim.parkPlayerCraftAt(
+        this.orchestrator.state.parkedCraftPos,
+        this.orchestrator.state.parkedCraftYaw,
+        this.orchestrator.state.parkedOnWater
+      );
       this.sim.setFirstPersonOnFoot(this.onFootFirstPerson);
       this.sim.setComfortRoll(this.comfortRoll);
       resetOnFootHeadState(this.onFootHeadState);
@@ -4177,6 +4356,7 @@ class LaminarApp {
       this.prevQuickTurnActive = false;
       this.parkourRunActive = false;
       this.parkourRunElapsedSec = 0;
+      this.parkourRunWaypointHit = false;
       this.speederScene.setFirstPersonMode?.(this.onFootFirstPerson);
       this.renderer.setCockpitVisible(false);
       this.renderer.setFirstPersonPilot?.(this.onFootFirstPerson);
@@ -4206,6 +4386,7 @@ class LaminarApp {
       }
       this.parkourRunActive = false;
       this.parkourRunElapsedSec = 0;
+      this.parkourRunWaypointHit = false;
       this.speederInterpInitialized = false;
       this.speederScene.setFirstPersonMode?.(keepSpeederFp);
       this.speederScene.resetCamera(this.speederTargetPosScratch, this.speederTargetYaw);
@@ -4288,6 +4469,7 @@ class LaminarApp {
       }
       this.parkourRunActive = false;
       this.parkourRunElapsedSec = 0;
+      this.parkourRunWaypointHit = false;
       this.lastWallRunSide = 0;
       this.headLookLocked = false;
       this.headLookTargetYaw = 0;
@@ -4721,6 +4903,7 @@ class LaminarApp {
       this.parkourRunWorldId = worldId;
       this.parkourRunActive = false;
       this.parkourRunElapsedSec = 0;
+      this.parkourRunWaypointHit = false;
     }
     if (course) {
       const dStart = Math.hypot(
@@ -4734,10 +4917,30 @@ class LaminarApp {
       if (!this.parkourRunActive && dStart <= Math.max(8, course.finishRadius * 1.4) && horizSpeed > 0.8) {
         this.parkourRunActive = true;
         this.parkourRunElapsedSec = 0;
+        this.parkourRunWaypointHit = false;
       } else if (this.parkourRunActive) {
         this.parkourRunElapsedSec += dt;
-        if (dFinish <= Math.max(4.5, course.finishRadius)) {
-          const elapsedMs = Math.round(this.parkourRunElapsedSec * 1000);
+        let hasInteriorWaypoint = false;
+        const wps = course.waypoints;
+        for (let i = 0; i < wps.length; i++) {
+          const wp = wps[i];
+          const fromStart = Math.hypot(wp.x - course.startPos.x, wp.z - course.startPos.z);
+          const fromFinish = Math.hypot(wp.x - course.finishPos.x, wp.z - course.finishPos.z);
+          if (fromStart < 10 || fromFinish < 10) continue;
+          hasInteriorWaypoint = true;
+          if (!this.parkourRunWaypointHit) {
+            const wpR = Math.max(10, wp.radius ?? 8);
+            if (Math.hypot(ofs.pos.x - wp.x, ofs.pos.z - wp.z) <= wpR) {
+              this.parkourRunWaypointHit = true;
+            }
+          }
+        }
+        const elapsedMs = Math.round(this.parkourRunElapsedSec * 1000);
+        if (
+          dFinish <= Math.max(4.5, course.finishRadius) &&
+          elapsedMs >= 3000 &&
+          (!hasInteriorWaypoint || this.parkourRunWaypointHit)
+        ) {
           const updated = recordParkourBestMs(this.dossier, course.id, elapsedMs);
           if (updated !== this.dossier) {
             this.dossier = updated;
@@ -4752,6 +4955,7 @@ class LaminarApp {
           this.audio.playGateAdvance();
           this.parkourRunActive = false;
           this.parkourRunElapsedSec = 0;
+          this.parkourRunWaypointHit = false;
         }
       }
     }
@@ -4961,6 +5165,7 @@ class LaminarApp {
     pCtx.scannerPulseRadiusM = toolOut.scannerPulseRadiusM;
     pCtx.eyePitchRad = headOut.pitchRad;
     pCtx.grappleLatched = grappleLatched;
+    pCtx.repairActive = toolOut.repairActive;
     pCtx.repairProgress = toolOut.repairProgress;
     pCtx.toolAnchorWorldPos = hasToolAnchor ? this.pilotToolAnchorScratch : null;
     const hasIkAim =
@@ -5284,6 +5489,7 @@ class LaminarApp {
     sh.entryCorridor = corridorStatus;
     sh.reentryHeatFactor = heatFactor;
     sh.velY = player?.vel.y ?? 0;
+    sh.speedMs = player ? Math.hypot(player.vel.x, player.vel.y, player.vel.z) : 0;
     sh.karmanFraction = player?.aero.karmanFraction ?? 0;
     sh.reentryActive = heatFactor > 0.03;
     sh.vhfBlackoutActive = vhfBlackoutActive;
@@ -5690,7 +5896,11 @@ class LaminarApp {
       const hudOut = this.speederHudScratch;
       hudOut.mode = 'hoverboard';
       hudOut.speedMs = speedMs;
-      hudOut.surfaceKind = hb.surfaceKind;
+      hudOut.surfaceKind = this.resolveSpeederHudSurfaceKind(
+        hb.pos,
+        hb.hoverHeightM,
+        hb.surfaceKind
+      );
       hudOut.clearanceM = hb.hoverHeightM;
       hudOut.boostCharge = hb.boostCharge;
       hudOut.boostLevel = hb.boostLevel;
@@ -5750,7 +5960,11 @@ class LaminarApp {
     const hudOut = this.speederHudScratch;
     hudOut.mode = 'windsurf';
     hudOut.speedMs = speedMs;
-    hudOut.surfaceKind = ws.surfaceKind;
+    hudOut.surfaceKind = this.resolveSpeederHudSurfaceKind(
+      ws.pos,
+      ws.foiling ? ws.foilHeightM : (ws.clearanceM ?? 0),
+      ws.surfaceKind
+    );
     hudOut.clearanceM = ws.foiling ? ws.foilHeightM : (ws.clearanceM ?? 0);
     hudOut.boostCharge = ws.boostCharge;
     hudOut.boostLevel = ws.boostLevel;
@@ -5966,26 +6180,76 @@ class LaminarApp {
         );
         const footY =
           opts?.pos && Number.isFinite(opts.pos.y) ? opts.pos.y : footSurf.effectiveSurfaceY;
-        const parkRear = 8.5;
-        const parkLat = 3.6;
+        const support = app.sampleSupportDeckInfo(footX, footY, footZ);
+        const narrowPier = support !== null && support.widthM <= 8;
+        const parkRear = narrowPier ? 9.8 : 8.5;
+        const parkLat =
+          support !== null
+            ? narrowPier
+              ? 0
+              : Math.min(3.6, Math.max(0, support.widthM * 0.5 - 2.6))
+            : 3.6;
         let parkX = opts?.pos ? footX - fx * parkRear + rx * parkLat : spawn.parkX;
         let parkZ = opts?.pos ? footZ - fz * parkRear + rz * parkLat : spawn.parkZ;
         let parkResolved = opts?.pos
           ? app.sampleCraftParkingSurface(parkX, footY, parkZ, app.surfaceSampleScratch)
           : { y: spawn.parkY, onWater: spawn.parkOnWater, onDeck: false };
-        if (opts?.pos && parkResolved.onWater) {
-          const altX = footX - fx * parkRear - rx * parkLat;
-          const altZ = footZ - fz * parkRear - rz * parkLat;
-          const altResolved = app.sampleCraftParkingSurface(
-            altX,
-            footY,
-            altZ,
-            app.surfaceSampleScratch
-          );
-          if (!altResolved.onWater) {
-            parkX = altX;
-            parkZ = altZ;
-            parkResolved = altResolved;
+        if (opts?.pos) {
+          const candidates: readonly [number, number][] =
+            parkLat > 0
+              ? [
+                  [footX - fx * parkRear + rx * parkLat, footZ - fz * parkRear + rz * parkLat],
+                  [footX - fx * parkRear - rx * parkLat, footZ - fz * parkRear - rz * parkLat],
+                  [footX - fx * parkRear, footZ - fz * parkRear],
+                  [footX + fx * parkRear, footZ + fz * parkRear],
+                ]
+              : [
+                  [footX - fx * parkRear, footZ - fz * parkRear],
+                  [footX + fx * parkRear, footZ + fz * parkRear],
+                ];
+          let foundSupported = false;
+          let foundDry = false;
+          for (let i = 0; i < candidates.length; i++) {
+            const cx = candidates[i][0];
+            const cz = candidates[i][1];
+            const altResolved = app.sampleCraftParkingSurface(
+              cx,
+              footY,
+              cz,
+              app.surfaceSampleScratch
+            );
+            if (!altResolved.onWater) {
+              if (!foundDry) {
+                parkX = cx;
+                parkZ = cz;
+                parkResolved = altResolved;
+                foundDry = true;
+              }
+              if (
+                app.isCraftFootprintSupported(
+                  cx,
+                  footY,
+                  cz,
+                  yaw,
+                  altResolved.y,
+                  app.surfaceSampleScratch
+                )
+              ) {
+                parkX = cx;
+                parkZ = cz;
+                parkResolved = altResolved;
+                foundSupported = true;
+                break;
+              }
+            }
+          }
+          if (!foundSupported && !foundDry) {
+            parkResolved = app.sampleCraftParkingSurface(
+              parkX,
+              footY,
+              parkZ,
+              app.surfaceSampleScratch
+            );
           }
         }
         const parkY = parkResolved.y;
@@ -6010,7 +6274,9 @@ class LaminarApp {
           pos: app.pendingHotSwapPosScratch,
           yaw,
           vel: app.pendingHotSwapVelScratch,
+          preserveParkedCraftPos: true,
         });
+        app.sim.parkPlayerCraftAt(app.parkedCraftPosScratch, yaw, parkOnWater);
         const ofs = app.sim.getOnFootState() as OnFootState;
         ofs.grounded = true;
         ofs.swimming = false;
@@ -6037,6 +6303,7 @@ class LaminarApp {
         app.prevQuickTurnActive = false;
         app.parkourRunActive = false;
         app.parkourRunElapsedSec = 0;
+        app.parkourRunWaypointHit = false;
         app.lastWallRunSide = 0;
         app.renderer.setCockpitVisible(false);
         app.renderer.setFirstPersonPilot?.(app.onFootFirstPerson);

@@ -1863,4 +1863,439 @@ describe('WorldRenderer HC2 Integration', () => {
     expect(rivalRig.wr.getPerfMetrics().nearCascadeHasRendered).toBe(true);
     expect(rivalRig.wr.getActiveRcsPuffCount()).toBe(7);
   });
+
+  it('Wave R7-B: hides heavy meshes in mirrorRT & shadowScratchRT, excludes steady-state sun/cockpit shadow stacking, caps ridge wisps at 180, isolates rival weathering, drives control surfaces, and tints mirror plasma veil', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 60, 0));
+
+    // 1. mirrorRT hides ridgeWisps, thermalDiamonds, skyPhenomena, waterfall, and thermalVisuals with exact restore
+    const ridgeWisps = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.55, 0), new THREE.MeshBasicMaterial(), 1);
+    const thermalDiamonds = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.42, 0), new THREE.MeshBasicMaterial(), 1);
+    const skyPhenomRoot = new THREE.Group();
+    const waterfallGroup = new THREE.Group();
+    const thermalMeshA = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    const thermalMeshB = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    thermalMeshB.visible = false;
+    const skyDomeMesh = new THREE.Mesh();
+    const horizonRoot = new THREE.Group();
+    const ecoGroup = new THREE.Group();
+    const surveyRoot = new THREE.Group();
+    Object.assign(rig.raw, {
+      ridgeWispsMesh: ridgeWisps,
+      thermalDiamondsMesh: thermalDiamonds,
+      skyPhenomena: { root: skyPhenomRoot, update: vi.fn(), dispose: vi.fn() },
+      waterfallHandle: { group: waterfallGroup, update: vi.fn() },
+      thermalVisuals: [
+        { mesh: thermalMeshA, uniforms: { uTime: { value: 0 } }, spinSpeed: 0 },
+        { mesh: thermalMeshB, uniforms: { uTime: { value: 0 } }, spinSpeed: 0 },
+      ],
+      skyDome: { mesh: skyDomeMesh, update: vi.fn() },
+      horizonPlanetVisual: { root: horizonRoot, planetMesh: new THREE.Mesh(), planetUniforms: { uTime: { value: 0 } }, ringUniforms: null, spinSpeed: 0 },
+      livingEcosystems: { group: ecoGroup, update: vi.fn(), setMicroDetailVisible: vi.fn(), getDrawableCount: () => 1 },
+      surveyVisual: { root: surveyRoot, update: vi.fn(), dispose: vi.fn() },
+      mirrorThermalVisScratch: [],
+      nearThermalVisScratch: [],
+      cockpitShadowHiddenScratch: [],
+      lastShadowKind: 'cockpit',
+    });
+
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.cockpitSunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.raw.mirrorHasRendered = false;
+    rig.raw.lastRtSlot = 'none';
+    const rendererMock = rig.raw.renderer as {
+      setRenderTarget: ReturnType<typeof vi.fn>;
+      getRenderTarget: ReturnType<typeof vi.fn>;
+      render: ReturnType<typeof vi.fn>;
+    };
+    let activeRt: unknown = null;
+    rendererMock.setRenderTarget.mockImplementation((rt: unknown) => { activeRt = rt; });
+    rendererMock.getRenderTarget = vi.fn(() => activeRt);
+    const mirrorVisSnap: Record<string, boolean> = {};
+    const shadowVisSnap: Record<string, boolean> = {};
+    rendererMock.render.mockImplementation(() => {
+      if (activeRt === rig.raw.mirrorRT) {
+        mirrorVisSnap.ridgeWisps = ridgeWisps.visible;
+        mirrorVisSnap.thermalDiamonds = thermalDiamonds.visible;
+        mirrorVisSnap.skyPhenom = skyPhenomRoot.visible;
+        mirrorVisSnap.waterfall = waterfallGroup.visible;
+        mirrorVisSnap.thermalA = thermalMeshA.visible;
+        mirrorVisSnap.thermalB = thermalMeshB.visible;
+      } else if (activeRt === rig.raw.shadowScratchRT) {
+        shadowVisSnap.ridgeWisps = ridgeWisps.visible;
+        shadowVisSnap.thermalDiamonds = thermalDiamonds.visible;
+        shadowVisSnap.waterfall = waterfallGroup.visible;
+        shadowVisSnap.thermalA = thermalMeshA.visible;
+        shadowVisSnap.skyDome = skyDomeMesh.visible;
+        shadowVisSnap.horizon = horizonRoot.visible;
+        shadowVisSnap.eco = ecoGroup.visible;
+        shadowVisSnap.survey = surveyRoot.visible;
+      }
+    });
+
+    // Attach mirror plasma veil shader and verify reentryHeat <= 0.45 -> 0 vs > 0.45 -> > 0
+    const mirrorMat = new THREE.ShaderMaterial({
+      uniforms: { uMirrorTex: { value: null } },
+      vertexShader: 'varying vec2 vMirrorUv; void main() { vMirrorUv = uv; gl_Position = vec4(position, 1.0); }',
+      fragmentShader: 'uniform sampler2D uMirrorTex; varying vec2 vMirrorUv; void main() { vec3 col = vec3(0.2); float edgeMask = 1.0; gl_FragColor = vec4(clamp(col, 0.0, 0.70), 1.0); }',
+    });
+    const mirrorGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.03), mirrorMat);
+    mirrorGlass.layers.set(1);
+    const cockpitRoot = (rig.raw.activeCockpit as { root: THREE.Group }).root;
+    const casterMesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    casterMesh.castShadow = true;
+    casterMesh.layers.set(1);
+    const nonCasterParent = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    nonCasterParent.castShadow = false;
+    nonCasterParent.layers.set(1);
+    const nestedCaster = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    nestedCaster.castShadow = true;
+    nestedCaster.layers.set(1);
+    nonCasterParent.add(nestedCaster);
+    const hiddenNonCaster = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
+    hiddenNonCaster.castShadow = false;
+    hiddenNonCaster.layers.set(1);
+    hiddenNonCaster.visible = false;
+    cockpitRoot.add(mirrorGlass, casterMesh, nonCasterParent, hiddenNonCaster);
+    (WorldRenderer.prototype as unknown as { attachMirrorPlasmaVeil: (r: THREE.Group) => void })
+      .attachMirrorPlasmaVeil.call(rig.raw, cockpitRoot);
+    expect(mirrorMat.fragmentShader).toContain('uReentryVeil');
+    expect(mirrorMat.fragmentShader).toContain('clamp(col, 0.0, 0.70)');
+
+    player.aero.reentryHeatFactor = 0.2;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mirrorVisSnap).toEqual({
+      ridgeWisps: false,
+      thermalDiamonds: false,
+      skyPhenom: false,
+      waterfall: false,
+      thermalA: false,
+      thermalB: false,
+    });
+    expect(ridgeWisps.visible).toBe(true);
+    expect(thermalDiamonds.visible).toBe(true);
+    expect(skyPhenomRoot.visible).toBe(true);
+    expect(waterfallGroup.visible).toBe(true);
+    expect(thermalMeshA.visible).toBe(true);
+    expect(thermalMeshB.visible).toBe(false);
+    expect(mirrorMat.uniforms.uReentryVeil.value).toBe(0);
+
+    // 2. Cockpit shadowScratchRT hides non-castShadow Layer-1 meshes (never parents of casters), restores exact flags, and excludes sunShadow stacking
+    const cockpitShadowSnap: Record<string, boolean> = {};
+    rendererMock.render.mockImplementation(() => {
+      if (activeRt !== rig.raw.shadowScratchRT) return;
+      cockpitShadowSnap.mirrorGlass = mirrorGlass.visible;
+      cockpitShadowSnap.casterMesh = casterMesh.visible;
+      cockpitShadowSnap.nonCasterParent = nonCasterParent.visible;
+      cockpitShadowSnap.nestedCaster = nestedCaster.visible;
+      cockpitShadowSnap.hiddenNonCaster = hiddenNonCaster.visible;
+      cockpitShadowSnap.sunShadowNeedsUpdate = rig.sunLight.shadow.needsUpdate;
+    });
+    rig.raw.mirrorHasRendered = true;
+    rig.raw.mirrorFrameCounter = 1;
+    rig.raw.shadowForceRefresh = true;
+    rig.raw.cockpitShadowForceRefresh = true;
+    rig.raw.lastShadowKind = 'sun';
+    rig.raw.lastRtSlot = 'planarReflRT';
+    player.aero.reentryHeatFactor = 0.65;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(mirrorMat.uniforms.uReentryVeil.value).toBeGreaterThan(0);
+    expect(cockpitShadowSnap).toEqual({
+      mirrorGlass: false,
+      casterMesh: true,
+      nonCasterParent: true,
+      nestedCaster: true,
+      hiddenNonCaster: false,
+      sunShadowNeedsUpdate: false,
+    });
+    expect(mirrorGlass.visible).toBe(true);
+    expect(hiddenNonCaster.visible).toBe(false);
+    expect(rig.sunLight.shadow.needsUpdate).toBe(false);
+    expect(rig.raw.lastShadowKind).toBe('cockpit');
+
+    // Next off-mirror frame updates sunShadow and defers cockpitShadow (mutual exclusion)
+    rig.raw.mirrorFrameCounter = 1;
+    rig.raw.shadowForceRefresh = true;
+    rig.raw.cockpitShadowForceRefresh = true;
+    rendererMock.render.mockClear();
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.sunLight.shadow.needsUpdate).toBe(true);
+    expect(rig.raw.cockpitShadowForceRefresh).toBe(true);
+    expect(rig.raw.lastShadowKind).toBe('sun');
+
+    // 3. isNearCascade shadowScratchRT hides all heavy secondary visuals and restores exact flags
+    rig.wr.setCockpitVisible(false);
+    rig.raw.lastRtSlot = 'planarReflRT';
+    rig.raw.nearCascadeHasRendered = false;
+    rendererMock.render.mockImplementation(() => {
+      if (activeRt !== rig.raw.shadowScratchRT) return;
+      shadowVisSnap.ridgeWisps = ridgeWisps.visible;
+      shadowVisSnap.thermalDiamonds = thermalDiamonds.visible;
+      shadowVisSnap.waterfall = waterfallGroup.visible;
+      shadowVisSnap.thermalA = thermalMeshA.visible;
+      shadowVisSnap.skyDome = skyDomeMesh.visible;
+      shadowVisSnap.horizon = horizonRoot.visible;
+      shadowVisSnap.eco = ecoGroup.visible;
+      shadowVisSnap.survey = surveyRoot.visible;
+    });
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(shadowVisSnap).toEqual({
+      ridgeWisps: false,
+      thermalDiamonds: false,
+      waterfall: false,
+      thermalA: false,
+      skyDome: false,
+      horizon: false,
+      eco: false,
+      survey: false,
+    });
+    expect(ridgeWisps.visible).toBe(true);
+    expect(thermalDiamonds.visible).toBe(true);
+    expect(waterfallGroup.visible).toBe(true);
+    expect(thermalMeshA.visible).toBe(true);
+    expect(thermalMeshB.visible).toBe(false);
+    expect(skyDomeMesh.visible).toBe(true);
+    expect(horizonRoot.visible).toBe(true);
+    expect(ecoGroup.visible).toBe(true);
+    expect(surveyRoot.visible).toBe(true);
+
+    // 4. buildRidgeLiftWisps caps at 180 instances using OctahedronGeometry (8 tris)
+    const wispGeo = new THREE.OctahedronGeometry(0.55, 0);
+    const wispHost: Record<string, unknown> = {
+      ridgeWispBaseGeo: wispGeo,
+      encounterDisposables: [],
+      scratchMat4: new THREE.Matrix4(),
+      worldGroup: new THREE.Group(),
+      ridgeWispsMesh: null,
+      ridgeWispUniforms: null,
+    };
+    const candidates = Array.from({ length: 420 }, (_, i) => ({
+      x: i * 10,
+      y: 120,
+      z: i * -5,
+      strength: 0.7,
+    }));
+    (WorldRenderer.prototype as unknown as {
+      buildRidgeLiftWisps: (t: { config: { maxRelief: number; seed: number } }, c: typeof candidates) => void;
+    }).buildRidgeLiftWisps.call(wispHost, { config: { maxRelief: 120, seed: 79 } }, candidates);
+    const builtWisps = wispHost.ridgeWispsMesh as THREE.InstancedMesh;
+    expect(builtWisps.count).toBe(180);
+    expect(builtWisps.geometry.attributes.position.count / 3).toBe(8);
+
+    // 5. Rival control surfaces driven from enemy.controls (zero when decohered) & weathering isolated from player scorchGlow
+    const rivalRig = makeHC2RendererRig('ULTRA');
+    Object.assign(rivalRig.raw, {
+      encounterDisposables: [],
+      rivalStrobeGeo: new THREE.TorusGeometry(7.2, 0.34, 4, 8),
+      rivalRimLightGeo: new THREE.OctahedronGeometry(0.42, 0),
+      rivalPlumeGeo: new THREE.ConeGeometry(1, 1, 6, 2, true),
+    });
+    const rivalVis = (WorldRenderer.prototype as unknown as {
+      createRivalMesh: (e: typeof player) => {
+        group: THREE.Group;
+        exteriorRig?: { dispose(): void; setControlSurfaces?: (p: number, r: number, y: number) => void };
+        dispose: () => void;
+      };
+    }).createRivalMesh.call(rivalRig.raw, { ...player, id: 'r_iso', isPlayer: false, tier: 'sol_drifter' });
+    rivalRig.wr.setCraftWeatheringState({ scorch: 1, scorchGlow: 1, frost: 0.9, wetSalt: 0.7, sand: 0.5 });
+    let capturedRivalGlow: number | undefined;
+    let capturedRivalWeathering: THREE.Vector4 | undefined;
+    rivalVis.group.traverse((obj) => {
+      if (!(obj as THREE.Mesh).isMesh || capturedRivalGlow !== undefined) return;
+      const mat = (obj as THREE.Mesh).material as THREE.Material;
+      if (typeof mat.customProgramCacheKey === 'function' && mat.customProgramCacheKey().includes('craft-weather')) {
+        const shaderStub = { uniforms: {} as Record<string, { value: unknown }>, vertexShader: '', fragmentShader: '' };
+        mat.onBeforeCompile(shaderStub as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+        if (shaderStub.uniforms.uScorchGlow && shaderStub.uniforms.uWeathering) {
+          capturedRivalGlow = shaderStub.uniforms.uScorchGlow.value as number;
+          capturedRivalWeathering = shaderStub.uniforms.uWeathering.value as THREE.Vector4;
+        }
+      }
+    });
+    expect(capturedRivalGlow).toBe(0);
+    expect(capturedRivalWeathering?.toArray()).toEqual([0, 0, 0, 0]);
+    rivalVis.dispose();
+
+    const setCtrlSpy = vi.fn();
+    const rivalEnemy = {
+      ...player,
+      id: 'rival_ctrl',
+      isPlayer: false,
+      decohered: false,
+      controls: { ...player.controls, pitch: 0.65, roll: -0.45, yaw: 1.4 },
+    };
+    sim.aircraft.push(rivalEnemy);
+    (rig.raw.rivalVisuals as Map<string, unknown>).set('rival_ctrl', {
+      group: new THREE.Group(),
+      strobeMat: new THREE.MeshBasicMaterial(),
+      strobeHalo: new THREE.Mesh(),
+      exteriorRig: { group: new THREE.Group(), update: vi.fn(), setThrottle: vi.fn(), setControlSurfaces: setCtrlSpy, setGearDeploy: vi.fn(), dispose: vi.fn() },
+      rimLightMats: [],
+      plumes: [],
+      plumeUniforms: [],
+      basePlumeLengths: [],
+      basePlumeRadii: [],
+      dispose: vi.fn(),
+    });
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(setCtrlSpy).toHaveBeenLastCalledWith(0.65, -0.45, 1);
+    rivalEnemy.decohered = true;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(setCtrlSpy).toHaveBeenLastCalledWith(0, 0, 0);
+  });
+
+  it('Wave R7-B: runs real constructor-order prewarmPooledGpuObjects() smoke test after ribbons, disc pool, and hit bursts exist', async () => {
+    const makeGradient = () => ({ addColorStop: vi.fn() });
+    const mockCtx2d = {
+      canvas: { width: 512, height: 320 },
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '12px monospace',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      shadowColor: 'transparent',
+      shadowBlur: 0,
+      shadowOffsetX: 0,
+      shadowOffsetY: 0,
+      imageSmoothingEnabled: true,
+      save: vi.fn(),
+      restore: vi.fn(),
+      beginPath: vi.fn(),
+      closePath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      bezierCurveTo: vi.fn(),
+      arc: vi.fn(),
+      ellipse: vi.fn(),
+      rect: vi.fn(),
+      roundRect: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
+      clip: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      clearRect: vi.fn(),
+      fillText: vi.fn(),
+      strokeText: vi.fn(),
+      measureText: (t: string) => ({ width: t.length * 6 }),
+      createLinearGradient: vi.fn(makeGradient),
+      createRadialGradient: vi.fn(makeGradient),
+      createPattern: vi.fn(() => null),
+      setLineDash: vi.fn(),
+      getLineDash: vi.fn(() => []),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      scale: vi.fn(),
+      setTransform: vi.fn(),
+      resetTransform: vi.fn(),
+      drawImage: vi.fn(),
+      putImageData: vi.fn(),
+      createImageData: (w: number, h: number) => ({
+        width: Math.max(1, w),
+        height: Math.max(1, h),
+        data: new Uint8ClampedArray(Math.max(1, w) * Math.max(1, h) * 4),
+      }),
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        width: Math.max(1, w),
+        height: Math.max(1, h),
+        data: new Uint8ClampedArray(Math.max(1, w) * Math.max(1, h) * 4),
+      }),
+    };
+    const fakeDom = { style: {}, width: 1280, height: 720, getContext: () => null };
+    vi.stubGlobal('document', {
+      createElement: () => ({ width: 512, height: 320, style: {}, getContext: () => mockCtx2d }),
+    });
+    const setRtLog: unknown[] = [];
+    const renderSpy = vi.fn();
+    let currentRt: unknown = null;
+    const FakeWebGLRenderer = class {
+      domElement = fakeDom;
+      toneMapping = 0;
+      toneMappingExposure = 1;
+      shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false, type: 0 };
+      info = { autoReset: true, render: { calls: 0, triangles: 0 }, memory: { geometries: 0, textures: 0 } };
+      capabilities = { isWebGL2: false, maxSamples: 0 };
+      autoClear = true;
+      setPixelRatio = vi.fn();
+      getPixelRatio = vi.fn(() => 1);
+      setSize = vi.fn();
+      getRenderTarget = vi.fn(() => currentRt);
+      setRenderTarget = vi.fn((rt: unknown) => {
+        currentRt = rt;
+        setRtLog.push(rt);
+      });
+      getContext = vi.fn(() => ({ getExtension: () => null }));
+      render = renderSpy;
+      dispose = vi.fn();
+    };
+
+    try {
+      vi.resetModules();
+      vi.doMock('three', async () => {
+        const actual = await vi.importActual<typeof import('three')>('three');
+        return { ...actual, WebGLRenderer: FakeWebGLRenderer };
+      });
+      vi.doMock('../src/render/environmentBuilders', async () => {
+        const actual = await vi.importActual<typeof import('../src/render/environmentBuilders')>(
+          '../src/render/environmentBuilders'
+        );
+        return {
+          ...actual,
+          createClimateEnvironmentMap: () => ({ texture: new THREE.Texture(), dispose: vi.fn() }),
+        };
+      });
+      const mod = await import('../src/render/worldRenderer');
+      const proto = mod.WorldRenderer.prototype as unknown as { prewarmPooledGpuObjects: () => void };
+      const origPrewarm = proto.prewarmPooledGpuObjects;
+      let orderSnap: {
+        hasLeftRibbon: boolean;
+        hasRightRibbon: boolean;
+        discPoolLen: number;
+        hitBurstLen: number;
+        wispTris: number;
+        diamondTris: number;
+      } | null = null;
+      const prewarmSpy = vi.spyOn(proto, 'prewarmPooledGpuObjects').mockImplementation(function (this: Record<string, unknown>) {
+        const wispGeo = this.ridgeWispBaseGeo as THREE.BufferGeometry;
+        const diamondGeo = this.thermalDiamondBaseGeo as THREE.BufferGeometry;
+        orderSnap = {
+          hasLeftRibbon: Boolean((this.leftRibbon as { mesh?: unknown } | undefined)?.mesh),
+          hasRightRibbon: Boolean((this.rightRibbon as { mesh?: unknown } | undefined)?.mesh),
+          discPoolLen: (this.discVisualPool as unknown[]).length,
+          hitBurstLen: (this.hitBurstSlots as unknown[]).length,
+          wispTris: wispGeo.attributes.position.count / 3,
+          diamondTris: diamondGeo.attributes.position.count / 3,
+        };
+        origPrewarm.call(this);
+      });
+
+      const container = { clientWidth: 1280, clientHeight: 720, appendChild: vi.fn() } as unknown as HTMLElement;
+      const instance = new mod.WorldRenderer(container);
+      expect(prewarmSpy).toHaveBeenCalledTimes(1);
+      expect(orderSnap).toEqual({
+        hasLeftRibbon: true,
+        hasRightRibbon: true,
+        discPoolLen: 24,
+        hitBurstLen: 8,
+        wispTris: 8,
+        diamondTris: 8,
+      });
+      const shadowScratchRT = (instance as unknown as { shadowScratchRT: unknown }).shadowScratchRT;
+      expect(setRtLog).toContain(shadowScratchRT);
+      expect(setRtLog.at(-1)).toBeNull();
+      expect(renderSpy).toHaveBeenCalled();
+      instance.dispose();
+    } finally {
+      vi.doUnmock('three');
+      vi.doUnmock('../src/render/environmentBuilders');
+      vi.resetModules();
+      vi.unstubAllGlobals();
+    }
+  });
 });

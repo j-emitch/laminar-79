@@ -363,6 +363,8 @@ export class FrameGovernor {
     this.tierIdx = this.initialTierIdx;
     this._emaFrameMs = 16.67;
     this._targetPixelRatio = clampDprForProfile(TIER_ORDER[this.tierIdx].maxDpr, this.nativePixelRatio);
+    this.reusableSnapshot.qualityTier = TIER_ORDER[this.tierIdx].tier;
+    this.reusableSnapshot.pixelRatio = this._targetPixelRatio;
     this.hasSample = false;
     this.sampleCount = 0;
     this.cooldownRemainingMs = 0;

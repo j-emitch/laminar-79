@@ -28,6 +28,7 @@ import {
   type CockpitMicroRealismSystem,
 } from './cockpitMicroRealism';
 import {
+  CRAFT_WEATHERING_CACHE_KEY,
   applyCraftWeathering,
   type CraftWeatherableMaterial,
   type CraftWeatheringUniforms,
@@ -267,7 +268,8 @@ function consolidateStaticCockpitPbr(
   root: THREE.Object3D,
   protectedObjects: ReadonlySet<THREE.Object3D>,
   mutableMats: ReadonlySet<THREE.Material>,
-  ignorePreservedHexes = false
+  ignorePreservedHexes = false,
+  weathering?: CraftWeatheringUniforms
 ): void {
   root.updateMatrixWorld(true);
   const rootDet = root.matrixWorld.determinant();
@@ -276,6 +278,7 @@ function consolidateStaticCockpitPbr(
 
   interface Bucket {
     repMat: THREE.MeshStandardMaterial;
+    repCacheKey: string;
     castShadow: boolean;
     receiveShadow: boolean;
     renderOrder: number;
@@ -314,11 +317,16 @@ function consolidateStaticCockpitPbr(
         const mat = m.material;
         const matteBucket = mat.roughness >= 0.8 ? 1 : 0;
         const metalBucket = mat.metalness >= 0.45 ? 1 : 0;
+        const cacheKey =
+          typeof mat.customProgramCacheKey === 'function'
+            ? String(mat.customProgramCacheKey() ?? '')
+            : '';
         const key = [
           mat.map?.uuid ?? '',
           mat.roughnessMap?.uuid ?? '',
           mat.bumpMap?.uuid ?? '',
           mat.normalMap?.uuid ?? '',
+          cacheKey,
           metalBucket,
           matteBucket,
           ignorePreservedHexes ? 0 : mat.side,
@@ -337,6 +345,7 @@ function consolidateStaticCockpitPbr(
           if (!b) {
             b = {
               repMat: mat,
+              repCacheKey: cacheKey,
               castShadow: m.castShadow,
               receiveShadow: m.receiveShadow,
               renderOrder: m.renderOrder,
@@ -464,6 +473,9 @@ function consolidateStaticCockpitPbr(
       if (mm.side === THREE.DoubleSide) anyDoubleSide = true;
     }
     if (anyDoubleSide) mergedMat.side = THREE.DoubleSide;
+    if (weathering && b.repCacheKey.includes(CRAFT_WEATHERING_CACHE_KEY)) {
+      applyCraftWeathering(mergedMat, weathering);
+    }
 
     const mergedMesh = new THREE.Mesh(mergedGeo, mergedMat);
     mergedMesh.castShadow = b.castShadow;
@@ -1329,10 +1341,10 @@ const T1_VHF_SPEC: CockpitHotspotBoxSpec = {
 };
 const T234_VHF_SPEC: CockpitHotspotBoxSpec = {
   id: 'vhf',
-  center: [0.518, -0.216, -0.448],
+  center: [0.556, -0.16, -0.448],
   halfSize: [0.092, 0.056, 0.046],
-  rotX: -0.22,
-  rotY: -0.78,
+  rotX: -0.24,
+  rotY: -0.84,
   rotZ: 0.04,
 };
 const CWP_LEFT_WIDE: CockpitHotspotBoxSpec = {
@@ -3772,7 +3784,7 @@ function createPeripheralCockpitHardware(
     );
     lockTip.position.set(-side * 0.029, -0.055, 0.016);
     lockTip.rotation.z = side * 0.24;
-    lockTip.castShadow = true;
+    lockTip.castShadow = false;
     lockTip.receiveShadow = true;
 
     latchGroup.add(strikerPlate, boss, handleArm, lockTip);
@@ -3781,21 +3793,18 @@ function createPeripheralCockpitHardware(
 
   // --- 6. Physical 1979 Cockpit VHF Headset Radio Stack (Forward-Right Console / Lower A-Pillar Rail) ---
   // On Sol the yoke horn and fingertips sweep higher than the other controls; carry the radio on a taller starboard post above them.
-  // Tier 4 (chronos_dart): shifted +0.024m outboard & +0.016m higher and angled toward eye to clear the wide yoke & right wrist.
-  const isWideYokeVhf = tier === 'sol_drifter' || tier === 'chronos_dart';
+  // Velvet & Stardust sit outboard/up at (0.556, -0.160, -0.448) so the right pilot cuff never overlaps 243.00.
+  // Chronos-X sits at (0.542, -0.200, -0.448) to clear its wide yoke & right wrist.
   const isSolDrifterVhf = tier === 'sol_drifter';
+  const isChronosVhf = tier === 'chronos_dart';
   const vhfGroup = new THREE.Group();
   vhfGroup.rotation.order = 'YXZ';
   vhfGroup.position.set(
-    isSolDrifterVhf ? 0.566 : isWideYokeVhf ? 0.542 : 0.518,
-    isSolDrifterVhf ? -0.151 : isWideYokeVhf ? -0.2 : -0.216,
+    isSolDrifterVhf ? 0.566 : isChronosVhf ? 0.542 : 0.556,
+    isSolDrifterVhf ? -0.151 : isChronosVhf ? -0.2 : -0.16,
     -0.448
   );
-  vhfGroup.rotation.set(
-    isWideYokeVhf ? -0.24 : -0.22,
-    isWideYokeVhf ? -0.84 : -0.78,
-    0.04
-  );
+  vhfGroup.rotation.set(-0.24, -0.84, 0.04);
   periphGroup.add(vhfGroup);
 
   const vhfW = 0.138;
@@ -3815,12 +3824,12 @@ function createPeripheralCockpitHardware(
 
   // Solid mounting support brackets anchoring VHF radio rack into right sill & A-pillar
   const vhfMountPost = new THREE.Mesh(
-    new THREE.BoxGeometry(0.016, isSolDrifterVhf ? 0.158 : isWideYokeVhf ? 0.106 : 0.088, 0.018),
+    new THREE.BoxGeometry(0.016, isSolDrifterVhf ? 0.158 : isChronosVhf ? 0.106 : 0.148, 0.018),
     darkAnodizedMat
   );
   vhfMountPost.position.set(
     0.022,
-    isSolDrifterVhf ? -0.086 : isWideYokeVhf ? -0.06 : -0.052,
+    isSolDrifterVhf ? -0.086 : isChronosVhf ? -0.06 : -0.08,
     -0.012
   );
   vhfMountPost.rotation.z = -0.18;
@@ -4266,6 +4275,8 @@ function createExteriorWings(
       color: 0x1c212c,
       map: pbr.brushedAluminum.map,
       roughnessMap: pbr.brushedAluminum.roughnessMap,
+      bumpMap: pbr.brushedAluminum.bumpMap,
+      bumpScale: 0.0025,
       metalness: 0.62,
       roughness: 0.50,
       envMapIntensity: 0.36,
@@ -4714,7 +4725,7 @@ function createExteriorWings(
     const t3WingLedSyncs: Array<() => void> = [];
     for (const w of deltaWingGroups) {
       batchStaticSubtree(w.group, { protectedObjects: t3WingDynamic, preserveNamed: true });
-      consolidateStaticCockpitPbr(w.group, t3WingDynamic, new Set<THREE.Material>());
+      consolidateStaticCockpitPbr(w.group, t3WingDynamic, new Set<THREE.Material>(), false, weathering);
       t3WingLedSyncs.push(packStationaryEmissiveLeds(w.group, t3WingDynamic));
       protectedObjects.add(w.group);
     }
@@ -4935,12 +4946,12 @@ function createExteriorWings(
       ...dartCanards.map((c) => c.pivot),
     ]);
     for (const c of dartCanards) {
-      consolidateStaticCockpitPbr(c.pivot, new Set<THREE.Object3D>(), new Set<THREE.Material>(), true);
+      consolidateStaticCockpitPbr(c.pivot, new Set<THREE.Object3D>(), new Set<THREE.Material>(), true, weathering);
     }
     const t4WingLedSyncs: Array<() => void> = [];
     for (const w of dartWings) {
       batchStaticSubtree(w.group, { protectedObjects: t4WingDynamic, preserveNamed: true });
-      consolidateStaticCockpitPbr(w.group, t4WingDynamic, new Set<THREE.Material>(), true);
+      consolidateStaticCockpitPbr(w.group, t4WingDynamic, new Set<THREE.Material>(), true, weathering);
       t4WingLedSyncs.push(packStationaryEmissiveLeds(w.group, t4WingDynamic));
       protectedObjects.add(w.group);
     }
@@ -5195,7 +5206,7 @@ function createExteriorWings(
   const t1WingLedSyncs: Array<() => void> = [];
   for (const w of t1WingGroups) {
     batchStaticSubtree(w.group, { protectedObjects: t1WingDynamic, preserveNamed: true });
-    consolidateStaticCockpitPbr(w.group, t1WingDynamic, new Set<THREE.Material>());
+    consolidateStaticCockpitPbr(w.group, t1WingDynamic, new Set<THREE.Material>(), false, weathering);
     t1WingLedSyncs.push(packStationaryEmissiveLeds(w.group, t1WingDynamic));
     protectedObjects.add(w.group);
   }
@@ -6627,6 +6638,7 @@ function buildSolDrifterCockpit(
   root.add(throttleConsole);
 
   const throttleTrack = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.044, 0.255), hullMat);
+  throttleTrack.castShadow = true;
   throttleTrack.receiveShadow = true;
   const throttleSlot = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.012, 0.218), darkRecessMat);
   throttleSlot.position.set(0, 0.021, 0);
@@ -7710,10 +7722,12 @@ function buildVelvetSaucerCockpit(
     map: segmentedLedTex,
     color: 0xffffff,
   });
-  const eqBarInstL = new THREE.InstancedMesh(eqCrystalGeo, eqBarInstMat, 4);
-  const eqBarInstR = new THREE.InstancedMesh(eqCrystalGeo, eqBarInstMat, 4);
-  const eqCapInstL = new THREE.InstancedMesh(eqCapGeo, eqCapMat, 4);
-  const eqCapInstR = new THREE.InstancedMesh(eqCapGeo, eqCapMat, 4);
+  eqBankL.updateMatrix();
+  eqBankR.updateMatrix();
+  const t2EqBankMatL = eqBankL.matrix.clone();
+  const t2EqBankMatR = eqBankR.matrix.clone();
+  const eqBarInst = new THREE.InstancedMesh(eqCrystalGeo, eqBarInstMat, 8);
+  const eqCapInst = new THREE.InstancedMesh(eqCapGeo, eqCapMat, 8);
   const t2EqMat4 = new THREE.Matrix4();
   const t2EqPos = new THREE.Vector3();
   const t2EqQuat = new THREE.Quaternion();
@@ -7724,6 +7738,7 @@ function buildVelvetSaucerCockpit(
     const isRight = i >= 4;
     const localIdx = isRight ? i - 4 : i;
     const localX = -0.051 + localIdx * 0.034;
+    const bankMat = isRight ? t2EqBankMatR : t2EqBankMatL;
 
     const pedestal = new THREE.Mesh(eqBaseGeo, eqHousingMat);
     pedestal.position.set(localX, 0.005, 0.0);
@@ -7731,21 +7746,19 @@ function buildVelvetSaucerCockpit(
 
     t2EqPos.set(localX, 0.012, 0.0);
     t2EqScale.set(1, 0.65, 1);
-    t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale);
-    (isRight ? eqBarInstR : eqBarInstL).setMatrixAt(localIdx, t2EqMat4);
-    (isRight ? eqBarInstR : eqBarInstL).setColorAt(localIdx, t2EqCol);
+    t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale).premultiply(bankMat);
+    eqBarInst.setMatrixAt(i, t2EqMat4);
+    eqBarInst.setColorAt(i, t2EqCol);
 
     t2EqPos.set(localX, 0.08, 0.001);
     t2EqScale.set(1, 1, 1);
-    t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale);
-    (isRight ? eqCapInstR : eqCapInstL).setMatrixAt(localIdx, t2EqMat4);
+    t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale).premultiply(bankMat);
+    eqCapInst.setMatrixAt(i, t2EqMat4);
   }
-  for (const inst of [eqBarInstL, eqBarInstR, eqCapInstL, eqCapInstR]) {
-    inst.instanceMatrix.needsUpdate = true;
-    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-  }
-  eqBankL.add(eqBarInstL, eqCapInstL);
-  eqBankR.add(eqBarInstR, eqCapInstR);
+  eqBarInst.instanceMatrix.needsUpdate = true;
+  if (eqBarInst.instanceColor) eqBarInst.instanceColor.needsUpdate = true;
+  eqCapInst.instanceMatrix.needsUpdate = true;
+  root.add(eqBarInst, eqCapInst);
 
   // --- Twin Articulated Gimbal Levers + Animated Concentric Radial Vector Rings ---
   const wellBaseGeo = new THREE.CylinderGeometry(0.056, 0.072, 0.036, 16);
@@ -8243,10 +8256,8 @@ function buildVelvetSaucerCockpit(
   shared.protectedObjects.add(rightGimbal.rMid);
   shared.protectedObjects.add(rightGimbal.rOuter);
   if (rightGimbal.triggerCap) shared.protectedObjects.add(rightGimbal.triggerCap);
-  shared.protectedObjects.add(eqBarInstL);
-  shared.protectedObjects.add(eqBarInstR);
-  shared.protectedObjects.add(eqCapInstL);
-  shared.protectedObjects.add(eqCapInstR);
+  shared.protectedObjects.add(eqBarInst);
+  shared.protectedObjects.add(eqCapInst);
   shared.protectedObjects.add(rotorSpinGroup);
   shared.protectedObjects.add(rotorGimbalTilt);
   shared.protectedObjects.add(slipJewel);
@@ -8373,32 +8384,28 @@ function buildVelvetSaucerCockpit(
           ((localIdx - 1.5) / 1.5) * (craft.controls.pitch * 0.14 + (thr - 0.35) * 0.16);
         const level = clamp(0.32 + att * 0.46 + aeroBias + sectorWave + sig * 0.18, 0.14, 0.96);
         const localX = -0.051 + localIdx * 0.034;
-        const barInst = isRight ? eqBarInstR : eqBarInstL;
-        const capInst = isRight ? eqCapInstR : eqCapInstL;
+        const bankMat = isRight ? t2EqBankMatR : t2EqBankMatL;
 
         t2EqPos.set(localX, 0.012, 0.0);
         t2EqScale.set(1, level, 1);
-        t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale);
-        barInst.setMatrixAt(localIdx, t2EqMat4);
+        t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale).premultiply(bankMat);
+        eqBarInst.setMatrixAt(i, t2EqMat4);
 
         const capY = Math.min(0.104, 0.012 + level * 0.088 + 0.004);
         t2EqPos.set(localX, capY, 0.001);
         t2EqScale.set(1, 1, 1);
-        t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale);
-        capInst.setMatrixAt(localIdx, t2EqMat4);
+        t2EqMat4.compose(t2EqPos, t2EqQuat, t2EqScale).premultiply(bankMat);
+        eqCapInst.setMatrixAt(i, t2EqMat4);
 
         const eqInt = clamp(0.42 + (1 - signals.beatPhase) * 0.12 + sig * 0.18, 0.4, 0.72);
         t2EqCol
           .setHex(att > 0.65 ? (sig > 0.28 ? 0xffe4a0 : 0xffffff) : 0xff5a98)
           .multiplyScalar(eqInt);
-        barInst.setColorAt(localIdx, t2EqCol);
+        eqBarInst.setColorAt(i, t2EqCol);
       }
-      eqBarInstL.instanceMatrix.needsUpdate = true;
-      eqBarInstR.instanceMatrix.needsUpdate = true;
-      eqCapInstL.instanceMatrix.needsUpdate = true;
-      eqCapInstR.instanceMatrix.needsUpdate = true;
-      if (eqBarInstL.instanceColor) eqBarInstL.instanceColor.needsUpdate = true;
-      if (eqBarInstR.instanceColor) eqBarInstR.instanceColor.needsUpdate = true;
+      eqBarInst.instanceMatrix.needsUpdate = true;
+      eqCapInst.instanceMatrix.needsUpdate = true;
+      if (eqBarInst.instanceColor) eqBarInst.instanceColor.needsUpdate = true;
 
       // 3. Glowing Avrocar Rotor-Precession Indicator Ring
       const rotorSpeed = isGliding ? 1.35 : 3.5 + thr * 9.5;

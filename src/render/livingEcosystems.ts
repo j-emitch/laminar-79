@@ -532,30 +532,32 @@ export const ECO_MARINE_VERT = /* glsl */ `
   attribute vec4 aSwim;
   attribute vec4 aSwimKin;
   attribute float aSwellScale;
+  attribute vec2 aFlowDir;
+  attribute float aRiverMask;
   uniform float uEcoTime;
   uniform float uOceanGravity;
   varying vec2 vBodyUv;
   varying float vSpecies;
   varying vec3 vWorldPos;
 
-  float evalMarineSwellY(vec2 pXZ, float gravity, float t, float scale) {
+  float evalMarineSwellY(vec2 pXZ, float gravity, float t, float scale, vec2 flowDir, float riverMask) {
     if (gravity <= 0.001 || scale <= 0.005) return 0.0;
     float wt = t + ${SWELL_EPOCH.toFixed(2)};
     float groupSpd = sqrt(gravity * ${SWELL_DOM.length.toFixed(1)} * 0.15915494) * ${SWELL_DOM.speed.toFixed(2)} * 0.5;
     float pktPhase = ${SWELL_PKT_RATE.toFixed(6)} * (dot(pXZ, vec2(${SWELL_DOM.dx.toFixed(2)}, ${SWELL_DOM.dz.toFixed(2)})) - ${SWELL_PKT_OFFSET.toFixed(2)} - groupSpd * wt);
     float pkt = smoothstep(-0.35, 0.85, -cos(pktPhase));
     float dispY = 0.0;
-${SWELLS.slice(0, 3)
-  .map((w) => {
-    const k = (Math.PI * 2) / w.length;
-    return `    {
+${SWELLS.map((w) => {
+  const k = (Math.PI * 2) / w.length;
+  const dirExpr = w.dx !== 0 ? `vec2(${w.dx.toFixed(2)}, ${w.dz.toFixed(2)})` : 'flowDir';
+  const ampScaleExpr = w.dx !== 0 ? 'scale' : 'scale * (0.45 + 0.55 * riverMask)';
+  return `    {
       float kW = ${k.toFixed(6)};
       float omegaW = sqrt(gravity * kW) * ${w.speed.toFixed(2)};
-      float phaseW = kW * dot(pXZ, vec2(${w.dx.toFixed(2)}, ${w.dz.toFixed(2)})) - omegaW * wt;
-      dispY += (${(w.steep / k).toFixed(4)} * scale * pkt) * sin(phaseW);
+      float phaseW = kW * dot(pXZ, ${dirExpr}) - omegaW * wt;
+      dispY += (${(w.steep / k).toFixed(4)} * ${ampScaleExpr} * pkt) * sin(phaseW);
     }`;
-  })
-  .join('\n')}
+}).join('\n')}
     return dispY;
   }
 
@@ -589,8 +591,8 @@ ${SWELLS.slice(0, 3)
     lp.y += sin(uEcoTime * 1.8 + phase) * 0.10 * abs(position.x) * (species < 0.5 ? 1.0 : 0.3);
 
     vec3 localWorld = posWorld + sideDir * lp.x + vec3(0.0, lp.y, 0.0) + tangentDir * lp.z;
-    float swellLift = evalMarineSwellY(localWorld.xz, uOceanGravity, uEcoTime, aSwellScale);
-    localWorld.y += swellLift + (aSwellScale > 0.005 ? 0.56 : 0.18);
+    float swellLift = evalMarineSwellY(localWorld.xz, uOceanGravity, uEcoTime, aSwellScale, aFlowDir, aRiverMask);
+    localWorld.y += swellLift + (aSwellScale > 0.005 ? 0.75 : 0.24);
     vec4 wp = modelMatrix * vec4(localWorld, 1.0);
     vBodyUv = uv;
     vSpecies = species;
@@ -1085,6 +1087,9 @@ function buildMarineMesh(
     scale: number;
     species: number;
     swell: number;
+    river: number;
+    flowX: number;
+    flowZ: number;
   }> = [];
   const tryAddMarine = (x: number, z: number, species: number, rMin: number, rSpan: number): boolean => {
     const gY = finiteOr(terrain.heightAt(x, z), 0);
@@ -1095,8 +1100,16 @@ function buildMarineMesh(
     if (depth < 4.2) return false;
     const river = finiteOr(terrain.riverMaskAt(x, z), 0);
     const swell = finiteOr(swellScale(terrain, x, z, depth, river), 0);
+    let flowX = 0.72;
+    let flowZ = 0.69;
+    if (river > 0.08) {
+      const rxDiff = finiteOr(terrain.riverCenterX(z + 12) - terrain.riverCenterX(z - 12), 0);
+      const invLen = 1 / (Math.hypot(rxDiff, 24) || 1);
+      flowX = rxDiff * invLen;
+      flowZ = 24 * invLen;
+    }
 
-    // Place silhouette pass at mean water Y; ECO_MARINE_VERT lifts it by synced swell height + clearance.
+    // Place silhouette pass at mean water Y; ECO_MARINE_VERT lifts it by synced 4-wave swell height + crest clearance.
     anchors.push({
       x,
       y: wY + 0.04,
@@ -1105,23 +1118,24 @@ function buildMarineMesh(
       scale: species > 0.5 ? 21.0 + rng() * 5.0 : 11.5 + rng() * 3.5,
       species,
       swell,
+      river,
+      flowX,
+      flowZ,
     });
     return true;
   };
 
-  // Seed hero manta/whale pod directly inside the Pelagia forward lagoon channel (x=45..95, z=-95..-175)
+  // Seed 5 hero mantas/whales in the wide open sunlit turquoise lagoon lanes visible in 03_pelagia_low_caustics.png
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [62, -108, 1],
-    [48, -122, 0],
-    [82, -118, 0],
-    [74, -142, 1],
-    [54, -152, 0],
-    [88, -162, 0],
-    [66, -172, 1],
+    [28, -162, 1],
+    [35, -196, 0],
+    [24, -228, 0],
+    [130, -160, 1],
+    [144, -206, 0],
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];
-    tryAddMarine(px, pz, sp, sp > 0.5 ? 12 : 9, sp > 0.5 ? 6 : 5);
+    tryAddMarine(px, pz, sp, sp > 0.5 ? 6 : 5, sp > 0.5 ? 4 : 4);
   }
 
   for (let attempt = 0; attempt < 280 && anchors.length < profile.marineCount; attempt++) {
@@ -1143,6 +1157,8 @@ function buildMarineMesh(
   const swimArr = new Float32Array(anchors.length * 4);
   const kinArr = new Float32Array(anchors.length * 4);
   const swellArr = new Float32Array(anchors.length);
+  const flowArr = new Float32Array(anchors.length * 2);
+  const riverArr = new Float32Array(anchors.length);
   for (let i = 0; i < anchors.length; i++) {
     const a = anchors[i];
     const o = i * 4;
@@ -1156,10 +1172,16 @@ function buildMarineMesh(
     kinArr[o + 2] = a.scale;
     kinArr[o + 3] = a.species;
     swellArr[i] = a.swell;
+    const f2 = i * 2;
+    flowArr[f2] = a.flowX;
+    flowArr[f2 + 1] = a.flowZ;
+    riverArr[i] = a.river;
   }
   geo.setAttribute('aSwim', new THREE.InstancedBufferAttribute(swimArr, 4));
   geo.setAttribute('aSwimKin', new THREE.InstancedBufferAttribute(kinArr, 4));
   geo.setAttribute('aSwellScale', new THREE.InstancedBufferAttribute(swellArr, 1));
+  geo.setAttribute('aFlowDir', new THREE.InstancedBufferAttribute(flowArr, 2));
+  geo.setAttribute('aRiverMask', new THREE.InstancedBufferAttribute(riverArr, 1));
 
   const marineBiome = terrain.config.biome;
   const marineGravity =
@@ -1177,6 +1199,9 @@ function buildMarineMesh(
     fragmentShader: ECO_MARINE_FRAG,
     transparent: true,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     side: THREE.DoubleSide,
   });
 

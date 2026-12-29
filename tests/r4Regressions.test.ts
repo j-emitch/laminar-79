@@ -1733,19 +1733,9 @@ describe('R9 Disposal & Batching regressions', () => {
       'thermalCylGeo', 'thermalDiamondBaseGeo', 'gateOuterChromeGeo', 'gatePrimaryPrismGeo',
       'gateInnerRingGeo', 'gateWingTabGeo', 'gateMirrorBallGeo', 'gateMirrorOrbitGeo',
       'gateLeadInGeo', 'gateLeadInPipGeo', 'rivalPlumeGeo', 'rivalRimLightGeo',
-      'rivalStrobeGeo', 'rivalSaucerUpperGeo', 'rivalSaucerLowerGeo', 'rivalSaucerDomeGeo',
-      'rivalSaucerCollarGeo', 'rivalSaucerBumperGeo', 'rivalSaucerRimTrimGeo',
-      'rivalSaucerIntakeGeo', 'rivalStardustCoreGeo', 'rivalStardustWingGeo',
-      'rivalStardustOuterRingGeo', 'rivalStardustInnerRingGeo', 'rivalDrifterFuseGeo',
-      'rivalDrifterCanopyGeo', 'rivalDrifterWingGeo', 'rivalDrifterPanelGeo',
-      'rivalDrifterLeadEdgeGeo', 'rivalDrifterTailGeo', 'rivalDrifterNacelleGeo',
-      'rivalChronosFuseGeo', 'rivalChronosTailConeGeo', 'rivalChronosWingGeo',
-      'rivalChronosCanardGeo', 'rivalChronosLeBarGeo', 'rivalChronosFinGeo',
-      'rivalChronosIntakeGeo', 'rivalChronosNozzleGeo', 'discTorusGeo', 'discInnerGeo',
+      'rivalStrobeGeo', 'discTorusGeo', 'discInnerGeo',
     ];
     const sharedGeoSpies = Object.fromEntries(sharedGeoNames.map((n) => [n, makeSpy()]));
-    const rivalChromeMat = makeSpy();
-    const rivalIridescentMat = makeSpy();
     const discMats = { gold: makeSpy(), cyan: makeSpy(), uv: makeSpy() };
     const discInnerMats = { gold: makeSpy(), cyan: makeSpy(), uv: makeSpy() };
     const bloomPass = makeSpy();
@@ -1812,8 +1802,6 @@ describe('R9 Disposal & Batching regressions', () => {
       composer: { passes: [bloomPass, outputPass], dispose: vi.fn() },
       renderer: makeSpy(),
       ...sharedGeoSpies,
-      rivalChromeMat,
-      rivalIridescentMat,
       discMats,
       discInnerMats,
     };
@@ -1838,8 +1826,6 @@ describe('R9 Disposal & Batching regressions', () => {
     expect(leadInMat.dispose).toHaveBeenCalledTimes(1);
     expect(pylonGeo.dispose).toHaveBeenCalledTimes(1);
     expect(pylonMat.dispose).toHaveBeenCalledTimes(1);
-    expect(rivalChromeMat.dispose).toHaveBeenCalledTimes(1);
-    expect(rivalIridescentMat.dispose).toHaveBeenCalledTimes(1);
     for (const m of Object.values(discMats)) expect(m.dispose).toHaveBeenCalledTimes(1);
     for (const m of Object.values(discInnerMats)) expect(m.dispose).toHaveBeenCalledTimes(1);
     for (const [name, spy] of Object.entries(sharedGeoSpies)) {

@@ -169,10 +169,10 @@ const SKIRT_MATERIAL_SPEC: ArchetypeMaterialSpec = {
 };
 
 const VINE_ROPE_MATERIAL_SPEC: ArchetypeMaterialSpec = {
-  baseColor: 0x3b6e3c,
-  roughness: 0.88,
-  metalness: 0.02,
-  emissiveIntensity: 0.34,
+  baseColor: 0x524b3a,
+  roughness: 0.93,
+  metalness: 0.01,
+  emissiveIntensity: 0.16,
 };
 
 interface BiomePalette {
@@ -1186,40 +1186,71 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
       break;
     }
     case 'thermal_vent': {
-      // Octagonal dark basalt volcanic cone with subtle recessed ember throat & exact +0.5 flat lip
-      const outerBot = makeOctRing(0.5, 0.5);
-      const outerMid = makeOctRing(0.46, 0.46);
-      const outerTop = makeOctRing(0.40, 0.40);
-      const innerTop = makeOctRing(0.24, 0.24);
-      const innerBot = makeOctRing(0.15, 0.15);
+      // Chamfered 16-vertex basalt volcanic collar with undercut shadow shelf, angled bevel ribs,
+      // recessed ember throat & exact +0.5 flat lip strictly bounded in [-0.5, +0.5].
+      const makeBeveledOctRing = (radius: number, bevelFrac = 0.10, altScale = 1.0): [number, number][] => {
+        const pts: [number, number][] = [];
+        const halfStep = Math.PI / 8;
+        const offset = halfStep * bevelFrac * 2.2;
+        const invMax = 1 / Math.cos(halfStep - offset);
+        for (let i = 0; i < 8; i++) {
+          const center = (i * Math.PI) / 4 + halfStep;
+          const r = Math.min(0.5, radius * (i % 2 === 0 ? 1.0 : altScale));
+          pts.push([Math.cos(center - offset) * invMax * r, Math.sin(center - offset) * invMax * r]);
+          pts.push([Math.cos(center + offset) * invMax * r, Math.sin(center + offset) * invMax * r]);
+        }
+        return pts;
+      };
 
-      b.ringBand(outerBot, -0.5, outerMid, 0.28, 0.0);
-      b.ringBand(outerMid, 0.28, outerTop, 0.5, 0.12);
-      // Flat basalt rim ring between outerTop and innerTop at exact y = +0.5 (low cue prevents orange pancake!)
+      const outerBot = makeBeveledOctRing(0.5, 0.09, 1.0);
+      const outerSkirt = makeBeveledOctRing(0.49, 0.09, 0.985);
+      const collarNeck = makeBeveledOctRing(0.425, 0.10, 0.97);
+      const collarLow = makeBeveledOctRing(0.488, 0.10, 0.962);
+      const collarHigh = makeBeveledOctRing(0.472, 0.10, 0.968);
+      const outerTop = makeBeveledOctRing(0.395, 0.10, 0.985);
+      const innerRimOuter = makeBeveledOctRing(0.285, 0.10, 0.985);
+      const innerTop = makeBeveledOctRing(0.235, 0.10, 0.98);
+      const innerBot = makeBeveledOctRing(0.145, 0.10, 0.98);
+
+      b.ringBand(outerBot, -0.5, outerSkirt, 0.06, 0.0);
+      b.ringBand(outerSkirt, 0.06, collarNeck, 0.16, 0.03);
+      b.ringBand(collarNeck, 0.16, collarLow, 0.25, 0.11);
+      b.ringBand(collarLow, 0.25, collarHigh, 0.39, 0.16);
+      b.ringBand(collarHigh, 0.39, outerTop, 0.5, 0.20);
+      // Flat basalt rim ring between outerTop and innerRimOuter at exact y = +0.5 (low cue prevents orange pancake!)
       const n = outerTop.length;
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
         b.quad(
           [outerTop[i][0], 0.5, outerTop[i][1]],
           [outerTop[j][0], 0.5, outerTop[j][1]],
-          [innerTop[j][0], 0.5, innerTop[j][1]],
-          [innerTop[i][0], 0.5, innerTop[i][1]],
+          [innerRimOuter[j][0], 0.5, innerRimOuter[j][1]],
+          [innerRimOuter[i][0], 0.5, innerRimOuter[i][1]],
           0.22,
           [0, 1, 0],
         );
-        // Recessed inner throat sloping down toward subtle glowing caldera core
-        const midX = (innerTop[i][0] + innerTop[j][0]) * 0.5;
-        const midZ = (innerTop[i][1] + innerTop[j][1]) * 0.5;
+        // Chamfered inner lip bevel descending into recessed volcanic throat
+        const midX = (innerRimOuter[i][0] + innerRimOuter[j][0]) * 0.5;
+        const midZ = (innerRimOuter[i][1] + innerRimOuter[j][1]) * 0.5;
         b.quad(
-          [innerTop[i][0], 0.5, innerTop[i][1]],
-          [innerTop[j][0], 0.5, innerTop[j][1]],
-          [innerBot[j][0], 0.20, innerBot[j][1]],
-          [innerBot[i][0], 0.20, innerBot[i][1]],
-          0.32,
+          [innerRimOuter[i][0], 0.5, innerRimOuter[i][1]],
+          [innerRimOuter[j][0], 0.5, innerRimOuter[j][1]],
+          [innerTop[j][0], 0.44, innerTop[j][1]],
+          [innerTop[i][0], 0.44, innerTop[i][1]],
+          0.28,
+          [-midX, 0.55, -midZ],
+        );
+        // Recessed inner throat sloping down toward subtle glowing caldera core
+        b.quad(
+          [innerTop[i][0], 0.44, innerTop[i][1]],
+          [innerTop[j][0], 0.44, innerTop[j][1]],
+          [innerBot[j][0], 0.18, innerBot[j][1]],
+          [innerBot[i][0], 0.18, innerBot[i][1]],
+          0.34,
           [-midX, 0.4, -midZ],
         );
       }
-      b.capRing(innerBot, 0.20, true, 0.35);
+      b.capRing(innerBot, 0.18, true, 0.36);
       b.capRing(outerBot, -0.5, false, 0.0);
       break;
     }
@@ -1297,28 +1328,172 @@ function buildSkirtGeometry(): THREE.BufferGeometry {
   return b.build();
 }
 
-/** Hanging braided vine stem spanning y ∈ [-1.0, 0.0] from anchor center down by ropeLength. */
+/** Hanging slender 10-sided braided liana spanning y ∈ [-1.0, 0.0] (r ∈ [0.036, 0.050] m). */
 function buildVineRopeGeometry(): THREE.BufferGeometry {
-  const b = new UnitGeometryBuilder();
-  const topRing = makeHexRing(0.11, 0.11);
-  const stemUpper = makeHexRing(0.085, 0.085);
-  const knotA = makeHexRing(0.125, 0.125);
-  const stemMid = makeHexRing(0.078, 0.078);
-  const knotB = makeHexRing(0.12, 0.12);
-  const stemLow = makeHexRing(0.072, 0.072);
-  const grabTop = makeHexRing(0.090, 0.090);
-  const grabBot = makeHexRing(0.076, 0.076);
+  const VINE_SIDES = 10;
+  const R_MIN = 0.036;
+  const R_MAX = 0.050;
 
-  b.ringBand(stemUpper, -0.24, topRing, 0.0, 0.45);
-  b.capRing(topRing, 0.0, true, 0.4);
-  b.ringBand(knotA, -0.31, stemUpper, -0.24, 0.90);
-  b.ringBand(stemMid, -0.56, knotA, -0.31, 0.36);
-  b.ringBand(knotB, -0.63, stemMid, -0.56, 0.92);
-  b.ringBand(stemLow, -0.84, knotB, -0.63, 0.38);
-  b.ringBand(grabTop, -0.92, stemLow, -0.84, 1.0);
-  b.ringBand(grabBot, -1.0, grabTop, -0.92, 1.0);
-  b.capRing(grabBot, -1.0, false, 1.0);
-  return b.build();
+  interface VineStation {
+    y: number;
+    baseR: number;
+    twist: number;
+    lobe: number;
+    cue: number;
+  }
+
+  // Smoothly tapered stems and subtle hand-hold/knot swells with restrained moss cues.
+  const stations: readonly VineStation[] = [
+    { y: 0.0, baseR: 0.044, twist: 0.0, lobe: 0.04, cue: 0.22 },
+    { y: -0.09, baseR: 0.039, twist: 0.9, lobe: 0.06, cue: 0.13 },
+    { y: -0.20, baseR: 0.039, twist: 2.0, lobe: 0.07, cue: 0.11 },
+    { y: -0.26, baseR: 0.043, twist: 2.6, lobe: 0.07, cue: 0.24 },
+    { y: -0.30, baseR: 0.046, twist: 3.0, lobe: 0.08, cue: 0.36 },
+    { y: -0.34, baseR: 0.042, twist: 3.4, lobe: 0.07, cue: 0.21 },
+    { y: -0.46, baseR: 0.039, twist: 4.6, lobe: 0.07, cue: 0.12 },
+    { y: -0.58, baseR: 0.043, twist: 5.8, lobe: 0.07, cue: 0.26 },
+    { y: -0.62, baseR: 0.046, twist: 6.2, lobe: 0.08, cue: 0.38 },
+    { y: -0.66, baseR: 0.042, twist: 6.6, lobe: 0.07, cue: 0.19 },
+    { y: -0.78, baseR: 0.039, twist: 7.8, lobe: 0.07, cue: 0.14 },
+    { y: -0.87, baseR: 0.042, twist: 8.7, lobe: 0.06, cue: 0.30 },
+    { y: -0.92, baseR: 0.046, twist: 9.2, lobe: 0.07, cue: 0.46 },
+    { y: -0.96, baseR: 0.042, twist: 9.6, lobe: 0.05, cue: 0.42 },
+    { y: -1.0, baseR: 0.038, twist: 10.0, lobe: 0.03, cue: 0.34 },
+  ];
+
+  const evalRadiusAndSlope = (s: VineStation, angle: number): [number, number] => {
+    const raw =
+      s.baseR *
+      (1 + s.lobe * (Math.cos(2 * angle - s.twist) * 0.72 + Math.sin(3 * angle + s.twist * 0.6) * 0.28));
+    const r = Math.min(R_MAX, Math.max(R_MIN, raw));
+    const drda =
+      raw <= R_MIN || raw >= R_MAX
+        ? 0
+        : s.baseR *
+          s.lobe *
+          (-2 * Math.sin(2 * angle - s.twist) * 0.72 + 3 * Math.cos(3 * angle + s.twist * 0.6) * 0.28);
+    return [r, drda];
+  };
+
+  const ringPts: Array<Array<[number, number, number]>> = [];
+  const ringRadii: number[][] = [];
+  const ringDrda: number[][] = [];
+
+  for (let sIdx = 0; sIdx < stations.length; sIdx++) {
+    const s = stations[sIdx];
+    const pts: Array<[number, number, number]> = [];
+    const rs: number[] = [];
+    const drs: number[] = [];
+    for (let i = 0; i < VINE_SIDES; i++) {
+      const a = (i / VINE_SIDES) * Math.PI * 2;
+      const [r, drda] = evalRadiusAndSlope(s, a);
+      pts.push([Math.cos(a) * r, s.y, Math.sin(a) * r]);
+      rs.push(r);
+      drs.push(drda);
+    }
+    ringPts.push(pts);
+    ringRadii.push(rs);
+    ringDrda.push(drs);
+  }
+
+  const ringNorms: Array<Array<[number, number, number]>> = [];
+  for (let sIdx = 0; sIdx < stations.length; sIdx++) {
+    const prevIdx = Math.max(0, sIdx - 1);
+    const nextIdx = Math.min(stations.length - 1, sIdx + 1);
+    const dy = stations[nextIdx].y - stations[prevIdx].y || -1;
+    const norms: Array<[number, number, number]> = [];
+    for (let i = 0; i < VINE_SIDES; i++) {
+      const a = (i / VINE_SIDES) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const r = ringRadii[sIdx][i];
+      const drda = ringDrda[sIdx][i];
+      const drdy = (ringRadii[nextIdx][i] - ringRadii[prevIdx][i]) / dy;
+      // Tangents: tTheta = d(pos)/da, tDown = -d(pos)/dy so cross(tTheta, tDown) points outward.
+      const tx = -sa * r + ca * drda;
+      const tz = ca * r + sa * drda;
+      const dx = -ca * drdy;
+      const dyv = -1;
+      const dz = -sa * drdy;
+      const nx = -tz * dyv;
+      const ny = tz * dx - tx * dz;
+      const nz = tx * dyv;
+      const inv = 1 / Math.max(1e-6, Math.hypot(nx, ny, nz));
+      norms.push([nx * inv, ny * inv, nz * inv]);
+    }
+    ringNorms.push(norms);
+  }
+
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uv: number[] = [];
+  const cue: number[] = [];
+
+  const pushVert = (
+    p: [number, number, number],
+    n: [number, number, number],
+    u: number,
+    v: number,
+    c: number,
+  ) => {
+    pos.push(p[0], p[1], p[2]);
+    norm.push(n[0], n[1], n[2]);
+    uv.push(u, v);
+    cue.push(c);
+  };
+
+  for (let sIdx = 0; sIdx < stations.length - 1; sIdx++) {
+    const v0 = -stations[sIdx].y;
+    const v1 = -stations[sIdx + 1].y;
+    const c0 = stations[sIdx].cue;
+    const c1 = stations[sIdx + 1].cue;
+    for (let i = 0; i < VINE_SIDES; i++) {
+      const j = (i + 1) % VINE_SIDES;
+      const u0 = i / VINE_SIDES;
+      const u1 = (i + 1) / VINE_SIDES;
+      const p00 = ringPts[sIdx][i];
+      const p10 = ringPts[sIdx][j];
+      const p11 = ringPts[sIdx + 1][j];
+      const p01 = ringPts[sIdx + 1][i];
+      const n00 = ringNorms[sIdx][i];
+      const n10 = ringNorms[sIdx][j];
+      const n11 = ringNorms[sIdx + 1][j];
+      const n01 = ringNorms[sIdx + 1][i];
+      pushVert(p00, n00, u0, v0, c0);
+      pushVert(p10, n10, u1, v0, c0);
+      pushVert(p11, n11, u1, v1, c1);
+      pushVert(p00, n00, u0, v0, c0);
+      pushVert(p11, n11, u1, v1, c1);
+      pushVert(p01, n01, u0, v1, c1);
+    }
+  }
+
+  // Flat tie-off cap at y = 0.0 (+Y) and tip cap at y = -1.0 (-Y).
+  const topPts = ringPts[0];
+  const topCue = stations[0].cue;
+  for (let i = 0; i < VINE_SIDES; i++) {
+    const j = (i + 1) % VINE_SIDES;
+    pushVert([0, 0, 0], [0, 1, 0], 0.5, 0.5, topCue);
+    pushVert(topPts[j], [0, 1, 0], 0.5 + topPts[j][0] * 10, 0.5 + topPts[j][2] * 10, topCue);
+    pushVert(topPts[i], [0, 1, 0], 0.5 + topPts[i][0] * 10, 0.5 + topPts[i][2] * 10, topCue);
+  }
+  const botPts = ringPts[stations.length - 1];
+  const botCue = stations[stations.length - 1].cue;
+  for (let i = 0; i < VINE_SIDES; i++) {
+    const j = (i + 1) % VINE_SIDES;
+    pushVert([0, -1, 0], [0, -1, 0], 0.5, 0.5, botCue);
+    pushVert(botPts[i], [0, -1, 0], 0.5 + botPts[i][0] * 10, 0.5 + botPts[i][2] * 10, botCue);
+    pushVert(botPts[j], [0, -1, 0], 0.5 + botPts[j][0] * 10, 0.5 + botPts[j][2] * 10, botCue);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('aCueMask', new THREE.Float32BufferAttribute(cue, 1));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
 }
 
 /** Hollow tapered cylinder + crossed inner fins rising y ∈ [0.0, 1.0] for thermal fumarole plumes. */
