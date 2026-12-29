@@ -1,0 +1,936 @@
+/**
+ * D8 multi-layer ionized plasma bow shock, trailing incandescent ember streaks,
+ * and pulsing cockpit glow light system (`ReentryPlasmaVisual`).
+ *
+ * Draw budget (strictly <= 4 total drawables, <= 4 scene-graph children):
+ * - 1 additive inner white-amber compression nose shell (`Mesh`)
+ * - 1 additive outer orange-violet ionization slipstream sheath (`Mesh`)
+ * - 1 instanced incandescent ember streak mesh (`InstancedMesh`)
+ * - 1 cockpit fill `PointLight` (non-drawable illumination)
+ *
+ * Design guarantees:
+ * - Strictly hidden (root, meshes, light) when `heatFactor <= 0.03`.
+ * - Zero GLSL ES reserved words in shaders.
+ * - Zero inverted numeric `smoothstep(a, b, x)` bounds.
+ * - Zero dead uniforms (every declared uniform is referenced inside its own shader stage).
+ * - Zero per-frame heap allocations inside `update()`.
+ * - Clean, idempotent `dispose()`.
+ */
+
+import * as THREE from 'three';
+import { setUniformIfChanged } from '../perf/shaderOptimizer';
+import { clamp, smoothstep } from '../sim/math';
+import type { EntryCorridorStatus } from '../sim/passage';
+
+export const REENTRY_PLASMA_HEAT_THRESHOLD = 0.03;
+export const REENTRY_PLASMA_DEFAULT_EMBER_COUNT = 72;
+export const REENTRY_PLASMA_MAX_DRAWABLES = 4;
+
+const MIN_EMBER_COUNT = 1;
+const MAX_EMBER_COUNT = 160;
+const INNER_NOSE_Z = -3.65;
+const OUTER_NOSE_Z = -4.05;
+const LIGHT_POS_X = 0;
+const LIGHT_POS_Y = 0.42;
+const LIGHT_POS_Z = -2.35;
+const LIGHT_DISTANCE = 16;
+const LIGHT_DECAY = 1.6;
+const TAU = Math.PI * 2;
+
+export interface ReentryPlasmaInput {
+  /** Normalized aerothermal reentry heating factor (`0..1`). Hidden at `<= 0.03`. */
+  heatFactor: number;
+  /** Local flight Mach number (`>= 0`). Drives shock cone opening angle and ember stretch. */
+  machNumber?: number;
+  /** Atmospheric entry corridor classification driving color temperature and glow intensity. */
+  corridorStatus?: EntryCorridorStatus;
+  /** Hysteresis-guarded VHF plasma blackout flag boosting violet ionization and flicker. */
+  isVhfBlackout?: boolean;
+  /** Frame delta time in seconds (sanitized to `[0, 0.25]`). */
+  dt?: number;
+  /** Optional monotonic simulation clock in seconds (otherwise advances internally by `dt`). */
+  simTime?: number;
+  /** Optional cockpit visibility gate for the interior fill light (defaults to `true`). */
+  cockpitVisible?: boolean;
+}
+
+export interface ReentryPlasmaStats {
+  visible: boolean;
+  heatFactor: number;
+  machNumber: number;
+  corridorStatus: EntryCorridorStatus;
+  isVhfBlackout: boolean;
+  shockConeAngleRad: number;
+  flicker: number;
+  lightIntensity: number;
+  emberCount: number;
+}
+
+// ---------------------------------------------------------------------------
+// GLSL Shaders (GLSL ES 1.00 compatible, zero reserved words, zero dead uniforms)
+// ---------------------------------------------------------------------------
+
+export const REENTRY_INNER_SHELL_VERT = /* glsl */ `
+  uniform float uTime;
+  uniform float uHeat;
+  uniform float uFlicker;
+
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  void main() {
+    vUv = uv;
+    vec3 displaced = position;
+    float aftFrac = smoothstep(0.05, 1.0, uv.y);
+    float rippleA = sin(uv.y * 18.0 - uTime * 28.0 + uv.x * 12.5663706);
+    float rippleB = cos(uv.y * 31.0 - uTime * 42.0 - uv.x * 18.8495559);
+    float amp = (0.014 + 0.026 * uHeat) * aftFrac * (0.75 + 0.45 * uFlicker);
+    displaced += normal * ((rippleA * 0.65 + rippleB * 0.35) * amp);
+
+    vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
+    vViewPos = -mvPos.xyz;
+    vec3 nRaw = normalMatrix * normal;
+    float nLen = length(nRaw);
+    vNormalView = nLen > 1e-4 ? nRaw / nLen : vec3(0.0, 0.0, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uHeat;
+  uniform float uMach;
+  uniform float uBlackout;
+  uniform float uFlicker;
+  uniform vec3 uCoreColor;
+  uniform vec3 uMidColor;
+
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  float plasmaHash21(vec2 p) {
+    vec2 q = fract(p * vec2(127.1, 311.7));
+    q += dot(q, q + 34.23);
+    return fract(q.x * q.y);
+  }
+
+  float plasmaNoise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = plasmaHash21(cell);
+    float b = plasmaHash21(cell + vec2(1.0, 0.0));
+    float c = plasmaHash21(cell + vec2(0.0, 1.0));
+    float d = plasmaHash21(cell + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  void main() {
+    float heatNorm = clamp(uHeat, 0.0, 1.0);
+    if (heatNorm <= 0.03) discard;
+
+    float machScale = clamp((uMach - 1.0) * 0.14, 0.0, 1.0);
+    float speed = 10.0 + machScale * 14.0;
+    vec2 flowUv = vec2(vUv.x * 9.0, vUv.y * 4.2 - uTime * speed * 0.42);
+    float nA = plasmaNoise(flowUv);
+    float nB = plasmaNoise(flowUv * 2.15 + vec2(4.7, -uTime * 3.1));
+    float filament = mix(nA, nB, 0.44);
+
+    // Rounded stagnation nose glow tapering sharply past the forward canopy edge.
+    float tipFade = smoothstep(0.0, 0.07, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.36, 1.0, vUv.y);
+    float noseHot = pow(max(1.0 - vUv.y, 1e-4), 1.65);
+
+    vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
+    vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
+    float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
+    float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.55);
+    float rimGate = mix(0.32 + 0.68 * fresnel, 0.85 + 0.15 * fresnel, noseHot);
+
+    float rfPulse = 1.0 + uBlackout * (0.18 * sin(vUv.y * 44.0 - uTime * 52.0));
+    float energy = (0.58 + 0.42 * filament) * (0.78 + 0.34 * uFlicker) * rfPulse;
+
+    float coreMix = clamp(noseHot * (0.68 + 0.32 * heatNorm) + fresnel * 0.18 * machScale, 0.0, 1.0);
+    vec3 col = mix(uMidColor, uCoreColor, coreMix);
+    col *= (0.85 + 0.42 * heatNorm + 0.16 * machScale) * energy;
+
+    float heatGate = smoothstep(0.03, 0.35, heatNorm);
+    float alpha = tipFade * tailFade * rimGate * (0.45 + 0.55 * filament) * heatGate * (0.28 + 0.44 * heatNorm);
+    alpha = clamp(alpha, 0.0, 0.72);
+    if (alpha < 0.006) discard;
+
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+export const REENTRY_OUTER_SHELL_VERT = /* glsl */ `
+  uniform float uTime;
+  uniform float uHeat;
+  uniform float uBlackout;
+
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  void main() {
+    vUv = uv;
+    vec3 displaced = position;
+    float aftMask = smoothstep(0.04, 1.0, uv.y);
+    float waveA = sin(uv.y * 13.0 - uTime * 19.0 + uv.x * 18.8495559);
+    float waveB = sin(uv.y * 23.0 - uTime * 29.0 - uv.x * 12.5663706);
+    float amp = (0.032 + 0.055 * uHeat + 0.028 * uBlackout) * aftMask;
+    displaced += normal * ((waveA * 0.6 + waveB * 0.4) * amp);
+
+    vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
+    vViewPos = -mvPos.xyz;
+    vec3 nRaw = normalMatrix * normal;
+    float nLen = length(nRaw);
+    vNormalView = nLen > 1e-4 ? nRaw / nLen : vec3(0.0, 0.0, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
+  uniform float uTime;
+  uniform float uHeat;
+  uniform float uMach;
+  uniform float uBlackout;
+  uniform float uFlicker;
+  uniform vec3 uLeadingColor;
+  uniform vec3 uWakeColor;
+
+  varying vec2 vUv;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+
+  float sheathHash21(vec2 p) {
+    vec2 q = fract(p * vec2(269.5, 183.3));
+    q += dot(q, q + 19.19);
+    return fract(q.x * q.y);
+  }
+
+  float sheathNoise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = sheathHash21(cell);
+    float b = sheathHash21(cell + vec2(1.0, 0.0));
+    float c = sheathHash21(cell + vec2(0.0, 1.0));
+    float d = sheathHash21(cell + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+
+  void main() {
+    float heatNorm = clamp(uHeat, 0.0, 1.0);
+    if (heatNorm <= 0.03) discard;
+
+    float machFactor = clamp((uMach - 0.8) * 0.12, 0.0, 1.0);
+    float flowSpeed = 7.5 + machFactor * 11.0;
+    vec2 streakUv = vec2(vUv.x * 11.0, vUv.y * 5.0 - uTime * flowSpeed * 0.36);
+    float n1 = sheathNoise(streakUv);
+    float n2 = sheathNoise(streakUv * 2.0 + vec2(-3.1, -uTime * 2.4));
+    float wisp = smoothstep(0.14, 0.86, mix(n1, n2, 0.48));
+
+    // Leading orange-crimson bow lip transitions into violet ionization slipstream wake.
+    float tipFade = smoothstep(0.0, 0.11, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.42, 1.0, vUv.y);
+    float wakeMix = smoothstep(0.08, 0.78, vUv.y + uBlackout * 0.16);
+
+    vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
+    vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
+    float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
+    float limb = pow(max(1.0 - ndotv, 1e-4), 1.35);
+    float limbMask = 0.16 + 0.84 * limb;
+
+    vec3 col = mix(uLeadingColor, uWakeColor, wakeMix);
+    float ionArc = uBlackout * pow(max(sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 12.0) * 0.5 + 0.5, 1e-4), 4.0);
+    col += vec3(0.28, 0.12, 0.52) * ionArc;
+    col *= (0.72 + 0.32 * heatNorm + 0.18 * uFlicker + 0.14 * machFactor);
+
+    float heatGate = smoothstep(0.03, 0.38, heatNorm);
+    float alpha = tipFade * tailFade * limbMask * (0.28 + 0.72 * wisp) * heatGate * (0.22 + 0.36 * heatNorm + 0.12 * uBlackout);
+    alpha = clamp(alpha, 0.0, 0.58);
+    if (alpha < 0.005) discard;
+
+    gl_FragColor = vec4(col, alpha);
+  }
+`;
+
+export const REENTRY_EMBER_VERT = /* glsl */ `
+  attribute float aAlpha;
+
+  varying vec2 vUv;
+  varying float vAlpha;
+  varying vec3 vInstanceTint;
+
+  void main() {
+    vUv = uv;
+    vAlpha = aAlpha;
+    #ifdef USE_INSTANCING_COLOR
+      vInstanceTint = instanceColor;
+    #else
+      vInstanceTint = vec3(1.0);
+    #endif
+    vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+export const REENTRY_EMBER_FRAG = /* glsl */ `
+  uniform float uHeat;
+  uniform vec3 uEmberCore;
+  uniform vec3 uEmberTail;
+
+  varying vec2 vUv;
+  varying float vAlpha;
+  varying vec3 vInstanceTint;
+
+  void main() {
+    float heatNorm = clamp(uHeat, 0.0, 1.0);
+    if (heatNorm <= 0.03 || vAlpha <= 0.005) discard;
+
+    // uv.y = 0 at hot forward head, 1 at trailing aft tail (cylinder rotated along +Z).
+    float taper = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.32, 1.0, vUv.y));
+    float headBias = pow(max(1.0 - vUv.y, 1e-4), 1.5);
+    vec3 baseCol = mix(uEmberTail, uEmberCore, headBias) * vInstanceTint;
+    vec3 finalCol = baseCol * (0.85 + 0.65 * heatNorm);
+
+    float alpha = clamp(taper * vAlpha * smoothstep(0.03, 0.25, heatNorm), 0.0, 0.92);
+    if (alpha < 0.005) discard;
+
+    gl_FragColor = vec4(finalCol, alpha);
+  }
+`;
+
+// ---------------------------------------------------------------------------
+// Palette constants (immutable; copied into scratch colors in update())
+// ---------------------------------------------------------------------------
+
+interface CorridorPalette {
+  coreLow: THREE.Color;
+  coreHigh: THREE.Color;
+  midLow: THREE.Color;
+  midHigh: THREE.Color;
+  leadLow: THREE.Color;
+  leadHigh: THREE.Color;
+  wakeLow: THREE.Color;
+  wakeHigh: THREE.Color;
+  emberCore: THREE.Color;
+  emberTail: THREE.Color;
+  lightLow: THREE.Color;
+  lightHigh: THREE.Color;
+  lightScale: number;
+}
+
+const PALETTE_OPTIMAL: CorridorPalette = {
+  coreLow: new THREE.Color(0xffbe6b),
+  coreHigh: new THREE.Color(0xfff5e0),
+  midLow: new THREE.Color(0xff621a),
+  midHigh: new THREE.Color(0xffab4d),
+  leadLow: new THREE.Color(0xff4a12),
+  leadHigh: new THREE.Color(0xff8028),
+  wakeLow: new THREE.Color(0x6c2bd9),
+  wakeHigh: new THREE.Color(0xa855f7),
+  emberCore: new THREE.Color(0xfff0c2),
+  emberTail: new THREE.Color(0xff5b1a),
+  lightLow: new THREE.Color(0xff7b29),
+  lightHigh: new THREE.Color(0xffd28a),
+  lightScale: 1.0,
+};
+
+const PALETTE_STEEP: CorridorPalette = {
+  coreLow: new THREE.Color(0xff4b3a),
+  coreHigh: new THREE.Color(0xfff2f0),
+  midLow: new THREE.Color(0xd9142c),
+  midHigh: new THREE.Color(0xff5a45),
+  leadLow: new THREE.Color(0xe01628),
+  leadHigh: new THREE.Color(0xff4832),
+  wakeLow: new THREE.Color(0x941b8a),
+  wakeHigh: new THREE.Color(0xe048f0),
+  emberCore: new THREE.Color(0xfff4f2),
+  emberTail: new THREE.Color(0xff1e36),
+  lightLow: new THREE.Color(0xff3b29),
+  lightHigh: new THREE.Color(0xffdcd4),
+  lightScale: 1.38,
+};
+
+const PALETTE_SHALLOW: CorridorPalette = {
+  coreLow: new THREE.Color(0xffa42e),
+  coreHigh: new THREE.Color(0xfff1ba),
+  midLow: new THREE.Color(0xde780c),
+  midHigh: new THREE.Color(0xffc94f),
+  leadLow: new THREE.Color(0xff8c1a),
+  leadHigh: new THREE.Color(0xffc240),
+  wakeLow: new THREE.Color(0x803c7e),
+  wakeHigh: new THREE.Color(0xc46d5e),
+  emberCore: new THREE.Color(0xfff4c8),
+  emberTail: new THREE.Color(0xff9914),
+  lightLow: new THREE.Color(0xff9e24),
+  lightHigh: new THREE.Color(0xffe699),
+  lightScale: 0.82,
+};
+
+const BLACKOUT_CORE_TINT = new THREE.Color(0xf6eeff);
+const BLACKOUT_WAKE_TINT = new THREE.Color(0xb066ff);
+const BLACKOUT_LIGHT_TINT = new THREE.Color(0xe899ff);
+const FORWARD_Z_AXIS = new THREE.Vector3(0, 0, 1);
+
+function sanitizeFinite(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function getCorridorPalette(status: EntryCorridorStatus): CorridorPalette {
+  if (status === 'STEEP') return PALETTE_STEEP;
+  if (status === 'SHALLOW') return PALETTE_SHALLOW;
+  return PALETTE_OPTIMAL;
+}
+
+/**
+ * Compute detached bow-shock half-angle in radians from flight Mach number.
+ * Monotonically decreases from a broad subsonic/transonic detached bow (`~0.74 rad`)
+ * down toward a tight hypersonic shock cone (`~0.28 rad`) following `asin(1 / M)`.
+ */
+export function computeShockConeAngleRad(machNumber: number): number {
+  const safeMach = Math.max(0, sanitizeFinite(machNumber, 0));
+  const sinMu = safeMach > 1.0 ? clamp(1.0 / safeMach, 0.08, 1.0) : 1.0;
+  const machAngle = Math.asin(sinMu);
+  return 0.28 + (machAngle / (Math.PI * 0.5)) * 0.46;
+}
+
+/**
+ * Build a smooth blunt-nosed unit hyperboloid bow-shock shell facing `-Z`
+ * (stagnation nose at `z = 0`, trailing aft rim at `z = 1`, outer rim radius `1`).
+ */
+function createBowShockShellGeometry(
+  radialSegments: number,
+  axialSegments: number,
+  tipRadius: number,
+  flarePower: number
+): THREE.BufferGeometry {
+  const cols = radialSegments + 1;
+  const rows = axialSegments + 1;
+  const vertexCount = cols * rows;
+  const positions = new Float32Array(vertexCount * 3);
+  const normals = new Float32Array(vertexCount * 3);
+  const uvs = new Float32Array(vertexCount * 2);
+  const indices: number[] = [];
+
+  for (let row = 0; row < rows; row++) {
+    const v = row / axialSegments;
+    const z = v;
+    const rFactor = Math.pow(Math.max(v, 1e-4), flarePower);
+    const r = tipRadius + (1.0 - tipRadius) * rFactor;
+    // Analytical dr/dv derivative with safe clamp near nose cap to guarantee unit normals.
+    const drdv = (1.0 - tipRadius) * flarePower * Math.pow(Math.max(v, 0.015), flarePower - 1.0);
+    const nRad = 1.0;
+    const nZ = -drdv * 0.65;
+    const nLen = Math.hypot(nRad, nZ) || 1.0;
+    const nrUnit = nRad / nLen;
+    const nzUnit = nZ / nLen;
+
+    for (let col = 0; col < cols; col++) {
+      const u = col / radialSegments;
+      const theta = u * TAU;
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+      const idx = row * cols + col;
+      const p3 = idx * 3;
+      const p2 = idx * 2;
+
+      positions[p3] = r * cosT;
+      positions[p3 + 1] = r * sinT;
+      positions[p3 + 2] = z;
+
+      normals[p3] = nrUnit * cosT;
+      normals[p3 + 1] = nrUnit * sinT;
+      normals[p3 + 2] = nzUnit;
+
+      uvs[p2] = u;
+      uvs[p2 + 1] = v;
+    }
+  }
+
+  for (let row = 0; row < axialSegments; row++) {
+    for (let col = 0; col < radialSegments; col++) {
+      const a = row * cols + col;
+      const b = a + 1;
+      const c = (row + 1) * cols + col;
+      const d = c + 1;
+      indices.push(a, c, b);
+      indices.push(b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+// ---------------------------------------------------------------------------
+// ReentryPlasmaVisual
+// ---------------------------------------------------------------------------
+
+export class ReentryPlasmaVisual {
+  public readonly root: THREE.Group;
+  public readonly innerShellMesh: THREE.Mesh;
+  public readonly outerShellMesh: THREE.Mesh;
+  public readonly emberMesh: THREE.InstancedMesh;
+  public readonly cockpitLight: THREE.PointLight;
+
+  public readonly innerMaterial: THREE.ShaderMaterial;
+  public readonly outerMaterial: THREE.ShaderMaterial;
+  public readonly emberMaterial: THREE.ShaderMaterial;
+
+  public readonly emberCount: number;
+
+  private readonly innerGeo: THREE.BufferGeometry;
+  private readonly outerGeo: THREE.BufferGeometry;
+  private readonly emberGeo: THREE.BufferGeometry;
+  private readonly emberAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly emberAlphaArray: Float32Array;
+
+  // Deterministic per-ember parameters (allocated once at construction)
+  private readonly emberAngles: Float32Array;
+  private readonly emberRadialOffsets: Float32Array;
+  private readonly emberPhases: Float32Array;
+  private readonly emberSpeeds: Float32Array;
+  private readonly emberLengths: Float32Array;
+  private readonly emberWidths: Float32Array;
+  private readonly emberHotWeights: Float32Array;
+
+  // Pre-allocated scratch math objects for zero-GC update()
+  private readonly scratchCoreColor = new THREE.Color();
+  private readonly scratchMidColor = new THREE.Color();
+  private readonly scratchLeadColor = new THREE.Color();
+  private readonly scratchWakeColor = new THREE.Color();
+  private readonly scratchEmberCoreColor = new THREE.Color();
+  private readonly scratchEmberTailColor = new THREE.Color();
+  private readonly scratchLightColor = new THREE.Color();
+  private readonly scratchEmberTint = new THREE.Color();
+  private readonly scratchPos = new THREE.Vector3();
+  private readonly scratchDir = new THREE.Vector3();
+  private readonly scratchScale = new THREE.Vector3();
+  private readonly scratchQuat = new THREE.Quaternion();
+  private readonly scratchMatrix = new THREE.Matrix4();
+
+  // Internal state
+  private clockSec = 0;
+  private disposed = false;
+  private currentHeat = 0;
+  private currentMach = 0;
+  private currentCorridor: EntryCorridorStatus = 'OPTIMAL';
+  private currentBlackout = false;
+  private currentShockConeAngleRad = computeShockConeAngleRad(0);
+  private currentFlicker = 0;
+
+  constructor(emberCount = REENTRY_PLASMA_DEFAULT_EMBER_COUNT) {
+    const safeCount = Number.isFinite(emberCount)
+      ? Math.round(clamp(emberCount, MIN_EMBER_COUNT, MAX_EMBER_COUNT))
+      : REENTRY_PLASMA_DEFAULT_EMBER_COUNT;
+    this.emberCount = safeCount;
+
+    this.root = new THREE.Group();
+    this.root.name = 'ReentryPlasmaVisual';
+    this.root.visible = false;
+
+    // 1. Inner white-amber compression nose shell
+    this.innerGeo = createBowShockShellGeometry(28, 12, 0.08, 0.56);
+    this.innerMaterial = new THREE.ShaderMaterial({
+      vertexShader: REENTRY_INNER_SHELL_VERT,
+      fragmentShader: REENTRY_INNER_SHELL_FRAG,
+      uniforms: {
+        uTime: { value: 0 },
+        uHeat: { value: 0 },
+        uMach: { value: 0 },
+        uBlackout: { value: 0 },
+        uFlicker: { value: 0 },
+        uCoreColor: { value: PALETTE_OPTIMAL.coreLow.clone() },
+        uMidColor: { value: PALETTE_OPTIMAL.midLow.clone() },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.innerShellMesh = new THREE.Mesh(this.innerGeo, this.innerMaterial);
+    this.innerShellMesh.name = 'ReentryInnerBowShock';
+    this.innerShellMesh.position.set(0, -0.06, INNER_NOSE_Z);
+    this.innerShellMesh.renderOrder = 8;
+    this.innerShellMesh.frustumCulled = false;
+    this.innerShellMesh.visible = false;
+
+    // 2. Outer orange-violet ionization slipstream sheath
+    this.outerGeo = createBowShockShellGeometry(28, 14, 0.14, 0.62);
+    this.outerMaterial = new THREE.ShaderMaterial({
+      vertexShader: REENTRY_OUTER_SHELL_VERT,
+      fragmentShader: REENTRY_OUTER_SHELL_FRAG,
+      uniforms: {
+        uTime: { value: 0 },
+        uHeat: { value: 0 },
+        uMach: { value: 0 },
+        uBlackout: { value: 0 },
+        uFlicker: { value: 0 },
+        uLeadingColor: { value: PALETTE_OPTIMAL.leadLow.clone() },
+        uWakeColor: { value: PALETTE_OPTIMAL.wakeLow.clone() },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.outerShellMesh = new THREE.Mesh(this.outerGeo, this.outerMaterial);
+    this.outerShellMesh.name = 'ReentryOuterIonSheath';
+    this.outerShellMesh.position.set(0, -0.06, OUTER_NOSE_Z);
+    this.outerShellMesh.renderOrder = 7;
+    this.outerShellMesh.frustumCulled = false;
+    this.outerShellMesh.visible = false;
+
+    // 3. Trailing incandescent ember streaks (single InstancedMesh draw call)
+    const emberGeo = new THREE.CylinderGeometry(0.012, 0.044, 1.0, 5, 1, false);
+    // Cylinder top (+Y, uv.y=1) maps to +Z (aft tail); bottom (-Y, uv.y=0) maps to -Z (hot nose head).
+    emberGeo.rotateX(Math.PI * 0.5);
+    this.emberGeo = emberGeo;
+
+    this.emberAlphaArray = new Float32Array(safeCount);
+    this.emberAlphaAttr = new THREE.InstancedBufferAttribute(this.emberAlphaArray, 1);
+    this.emberAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.emberGeo.setAttribute('aAlpha', this.emberAlphaAttr);
+
+    this.emberMaterial = new THREE.ShaderMaterial({
+      vertexShader: REENTRY_EMBER_VERT,
+      fragmentShader: REENTRY_EMBER_FRAG,
+      uniforms: {
+        uHeat: { value: 0 },
+        uEmberCore: { value: PALETTE_OPTIMAL.emberCore.clone() },
+        uEmberTail: { value: PALETTE_OPTIMAL.emberTail.clone() },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    this.emberMesh = new THREE.InstancedMesh(this.emberGeo, this.emberMaterial, safeCount);
+    this.emberMesh.name = 'ReentryEmberStreaks';
+    this.emberMesh.renderOrder = 9;
+    this.emberMesh.frustumCulled = false;
+    this.emberMesh.visible = false;
+
+    this.emberAngles = new Float32Array(safeCount);
+    this.emberRadialOffsets = new Float32Array(safeCount);
+    this.emberPhases = new Float32Array(safeCount);
+    this.emberSpeeds = new Float32Array(safeCount);
+    this.emberLengths = new Float32Array(safeCount);
+    this.emberWidths = new Float32Array(safeCount);
+    this.emberHotWeights = new Float32Array(safeCount);
+
+    let seed = 0xd8a79c31 >>> 0;
+    const nextRand = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < safeCount; i++) {
+      this.emberAngles[i] = (i / safeCount) * TAU + (nextRand() - 0.5) * 0.24;
+      this.emberRadialOffsets[i] = 0.86 + nextRand() * 0.58;
+      this.emberPhases[i] = nextRand();
+      this.emberSpeeds[i] = 0.72 + nextRand() * 0.86;
+      this.emberLengths[i] = 0.72 + nextRand() * 0.96;
+      this.emberWidths[i] = 0.75 + nextRand() * 0.9;
+      this.emberHotWeights[i] = nextRand();
+
+      this.scratchEmberTint.setRGB(1, 0.85, 0.7);
+      this.emberMesh.setColorAt(i, this.scratchEmberTint);
+      this.emberAlphaArray[i] = 0;
+      this.emberMesh.setMatrixAt(i, this.scratchMatrix);
+    }
+    if (this.emberMesh.instanceColor) {
+      this.emberMesh.instanceColor.needsUpdate = true;
+    }
+    this.emberMesh.instanceMatrix.needsUpdate = true;
+
+    // 4. Pulsing cockpit plasma glow light
+    this.cockpitLight = new THREE.PointLight(0xff7b29, 0, LIGHT_DISTANCE, LIGHT_DECAY);
+    this.cockpitLight.name = 'ReentryCockpitGlowLight';
+    this.cockpitLight.position.set(LIGHT_POS_X, LIGHT_POS_Y, LIGHT_POS_Z);
+    this.cockpitLight.visible = false;
+
+    this.root.add(this.innerShellMesh, this.outerShellMesh, this.emberMesh, this.cockpitLight);
+  }
+
+  public isVisible(): boolean {
+    return this.root.visible;
+  }
+
+  public isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  public getShockConeAngleRad(): number {
+    return this.currentShockConeAngleRad;
+  }
+
+  public getLightIntensity(): number {
+    return this.cockpitLight.intensity;
+  }
+
+  public getStats(out?: ReentryPlasmaStats): ReentryPlasmaStats {
+    if (out) {
+      out.visible = this.root.visible;
+      out.heatFactor = this.currentHeat;
+      out.machNumber = this.currentMach;
+      out.corridorStatus = this.currentCorridor;
+      out.isVhfBlackout = this.currentBlackout;
+      out.shockConeAngleRad = this.currentShockConeAngleRad;
+      out.flicker = this.currentFlicker;
+      out.lightIntensity = this.cockpitLight.intensity;
+      out.emberCount = this.emberCount;
+      return out;
+    }
+    return {
+      visible: this.root.visible,
+      heatFactor: this.currentHeat,
+      machNumber: this.currentMach,
+      corridorStatus: this.currentCorridor,
+      isVhfBlackout: this.currentBlackout,
+      shockConeAngleRad: this.currentShockConeAngleRad,
+      flicker: this.currentFlicker,
+      lightIntensity: this.cockpitLight.intensity,
+      emberCount: this.emberCount,
+    };
+  }
+
+  /**
+   * Update plasma bow shock shells, trailing embers, and cockpit glow light in place
+   * with strictly zero heap allocations per frame.
+   */
+  public update(input: ReentryPlasmaInput): void {
+    if (this.disposed) return;
+
+    const heat = clamp(sanitizeFinite(input.heatFactor, 0), 0, 1);
+    const mach = Math.max(0, sanitizeFinite(input.machNumber, 0));
+    const corridor: EntryCorridorStatus =
+      input.corridorStatus === 'STEEP' || input.corridorStatus === 'SHALLOW'
+        ? input.corridorStatus
+        : 'OPTIMAL';
+    const isBlackout = input.isVhfBlackout === true;
+    const blackoutFactor = isBlackout ? 1 : 0;
+    const cockpitVisible = input.cockpitVisible !== false;
+    const safeDt = clamp(sanitizeFinite(input.dt, 1 / 60), 0, 0.25);
+
+    if (typeof input.simTime === 'number' && Number.isFinite(input.simTime)) {
+      this.clockSec = input.simTime;
+    } else {
+      this.clockSec += safeDt;
+    }
+
+    this.currentHeat = heat;
+    this.currentMach = mach;
+    this.currentCorridor = corridor;
+    this.currentBlackout = isBlackout;
+    const coneAngleRad = computeShockConeAngleRad(mach);
+    this.currentShockConeAngleRad = coneAngleRad;
+
+    if (heat <= REENTRY_PLASMA_HEAT_THRESHOLD) {
+      this.currentFlicker = 0;
+      this.root.visible = false;
+      this.innerShellMesh.visible = false;
+      this.outerShellMesh.visible = false;
+      this.emberMesh.visible = false;
+      this.cockpitLight.visible = false;
+      this.cockpitLight.intensity = 0;
+      setUniformIfChanged(this.innerMaterial.uniforms.uHeat, 0);
+      setUniformIfChanged(this.outerMaterial.uniforms.uHeat, 0);
+      setUniformIfChanged(this.emberMaterial.uniforms.uHeat, 0);
+      return;
+    }
+
+    this.root.visible = true;
+    this.innerShellMesh.visible = true;
+    this.outerShellMesh.visible = true;
+    this.emberMesh.visible = true;
+
+    const heatTemp = smoothstep(REENTRY_PLASMA_HEAT_THRESHOLD, 0.96, heat);
+    const machBoost = smoothstep(1.0, 6.0, mach);
+    const palette = getCorridorPalette(corridor);
+
+    // Deterministic multi-harmonic flicker amplified during STEEP corridor & VHF blackout.
+    const t = this.clockSec;
+    const flickerFreq = 11.0 + machBoost * 6.0 + blackoutFactor * 14.0;
+    const rawFlicker =
+      0.5 +
+      0.30 * Math.sin(t * flickerFreq) +
+      0.20 * Math.sin(t * flickerFreq * 1.73 + 1.37);
+    const corridorFlickerAmp = corridor === 'STEEP' ? 0.34 : corridor === 'SHALLOW' ? 0.16 : 0.24;
+    const flickerAmp = clamp(corridorFlickerAmp + blackoutFactor * 0.22, 0, 0.65);
+    const flicker = (rawFlicker * 2.0 - 1.0) * flickerAmp * heatTemp;
+    this.currentFlicker = flicker;
+
+    // Color temperature blending (zero allocation via scratch Colors).
+    this.scratchCoreColor.lerpColors(palette.coreLow, palette.coreHigh, heatTemp);
+    this.scratchMidColor.lerpColors(palette.midLow, palette.midHigh, heatTemp);
+    this.scratchLeadColor.lerpColors(palette.leadLow, palette.leadHigh, heatTemp);
+    this.scratchWakeColor.lerpColors(palette.wakeLow, palette.wakeHigh, heatTemp);
+    this.scratchEmberCoreColor.copy(palette.emberCore);
+    this.scratchEmberTailColor.copy(palette.emberTail);
+    this.scratchLightColor.lerpColors(palette.lightLow, palette.lightHigh, heatTemp);
+
+    if (isBlackout) {
+      this.scratchCoreColor.lerp(BLACKOUT_CORE_TINT, 0.28);
+      this.scratchWakeColor.lerp(BLACKOUT_WAKE_TINT, 0.55);
+      this.scratchLightColor.lerp(BLACKOUT_LIGHT_TINT, 0.18);
+    }
+
+    // Shock cone opening angle -> physical shell radius & axial elongation.
+    const tanCone = Math.tan(coneAngleRad);
+    const innerRadius = 1.9 + 2.4 * tanCone;
+    const innerLength = 5.4 + 0.9 * heat + 0.08 * clamp(mach, 0, 14);
+    this.innerShellMesh.scale.set(innerRadius, innerRadius * 0.86, innerLength);
+
+    const outerRadius = innerRadius * (1.46 + 0.08 * blackoutFactor);
+    const outerLength = 8.4 + 2.8 * heat + 0.26 * clamp(mach, 0, 14);
+    this.outerShellMesh.scale.set(outerRadius, outerRadius * 0.9, outerLength);
+
+    // Update shader uniforms without redundant dirty flags.
+    const innerUniforms = this.innerMaterial.uniforms;
+    setUniformIfChanged(innerUniforms.uTime, t);
+    setUniformIfChanged(innerUniforms.uHeat, heat);
+    setUniformIfChanged(innerUniforms.uMach, mach);
+    setUniformIfChanged(innerUniforms.uBlackout, blackoutFactor);
+    setUniformIfChanged(innerUniforms.uFlicker, flicker);
+    (innerUniforms.uCoreColor.value as THREE.Color).copy(this.scratchCoreColor);
+    (innerUniforms.uMidColor.value as THREE.Color).copy(this.scratchMidColor);
+
+    const outerUniforms = this.outerMaterial.uniforms;
+    setUniformIfChanged(outerUniforms.uTime, t);
+    setUniformIfChanged(outerUniforms.uHeat, heat);
+    setUniformIfChanged(outerUniforms.uMach, mach);
+    setUniformIfChanged(outerUniforms.uBlackout, blackoutFactor);
+    setUniformIfChanged(outerUniforms.uFlicker, flicker);
+    (outerUniforms.uLeadingColor.value as THREE.Color).copy(this.scratchLeadColor);
+    (outerUniforms.uWakeColor.value as THREE.Color).copy(this.scratchWakeColor);
+
+    const emberUniforms = this.emberMaterial.uniforms;
+    setUniformIfChanged(emberUniforms.uHeat, heat);
+    (emberUniforms.uEmberCore.value as THREE.Color).copy(this.scratchEmberCoreColor);
+    (emberUniforms.uEmberTail.value as THREE.Color).copy(this.scratchEmberTailColor);
+
+    // Update trailing incandescent ember streaks in place.
+    const emberTravelSpeed = (1.1 + heat * 1.45 + machBoost * 1.25) * (1.0 + blackoutFactor * 0.22);
+    const emberTrailSpan = outerLength * 1.18;
+    const streakLenBase = 0.72 + heat * 0.95 + machBoost * 1.15;
+    const radialSlope = (outerRadius * 0.92) / Math.max(outerLength, 1.0);
+    const activeEmberWeight = smoothstep(REENTRY_PLASMA_HEAT_THRESHOLD, 0.45, heat);
+
+    for (let i = 0; i < this.emberCount; i++) {
+      let phase = this.emberPhases[i] + safeDt * emberTravelSpeed * this.emberSpeeds[i];
+      phase -= Math.floor(phase);
+      this.emberPhases[i] = phase;
+
+      const angle = this.emberAngles[i] + Math.sin(t * 2.1 + i * 0.73) * 0.08;
+      const axialDist = phase * emberTrailSpan;
+      const shellNorm = Math.pow(Math.max(phase, 0.02), 0.62);
+      const radialBase =
+        (0.45 + shellNorm * outerRadius * 0.94) * this.emberRadialOffsets[i];
+      const wobble = Math.sin(phase * 12.0 - t * 9.0 + i * 1.9) * (0.08 + 0.16 * phase);
+      const r = radialBase + wobble;
+
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      this.scratchPos.set(cosA * r, sinA * r * 0.88 - 0.06, OUTER_NOSE_Z + 0.45 + axialDist);
+
+      // Align streak tangent outward along the shock cone slope and aft (+Z).
+      this.scratchDir.set(cosA * radialSlope, sinA * radialSlope * 0.88, 1.0).normalize();
+      this.scratchQuat.setFromUnitVectors(FORWARD_Z_AXIS, this.scratchDir);
+
+      const width = this.emberWidths[i] * (0.75 + 0.45 * heat);
+      const length = streakLenBase * this.emberLengths[i];
+      this.scratchScale.set(width, width, length);
+      this.scratchMatrix.compose(this.scratchPos, this.scratchQuat, this.scratchScale);
+      this.emberMesh.setMatrixAt(i, this.scratchMatrix);
+
+      const lifeEnvelope = Math.sin(phase * Math.PI);
+      this.emberAlphaArray[i] = clamp(lifeEnvelope * lifeEnvelope * activeEmberWeight * 0.95, 0, 1);
+
+      const hotW = this.emberHotWeights[i];
+      if (isBlackout && hotW > 0.78) {
+        this.scratchEmberTint.lerpColors(this.scratchEmberCoreColor, BLACKOUT_WAKE_TINT, 0.42);
+      } else {
+        this.scratchEmberTint.lerpColors(this.scratchEmberTailColor, this.scratchEmberCoreColor, hotW);
+      }
+      this.emberMesh.setColorAt(i, this.scratchEmberTint);
+    }
+
+    this.emberMesh.instanceMatrix.needsUpdate = true;
+    this.emberAlphaAttr.needsUpdate = true;
+    if (this.emberMesh.instanceColor) {
+      this.emberMesh.instanceColor.needsUpdate = true;
+    }
+
+    // Pulsing cockpit plasma glow light.
+    if (cockpitVisible) {
+      const blackoutBoost = isBlackout ? 1.16 : 1.0;
+      const baseIntensity =
+        heatTemp * 2.4 * palette.lightScale * (1.0 + 0.18 * machBoost) * blackoutBoost;
+      const pulsedIntensity = Math.max(0, baseIntensity * (1.0 + flicker * 0.55));
+      this.cockpitLight.visible = true;
+      this.cockpitLight.color.copy(this.scratchLightColor);
+      this.cockpitLight.intensity = pulsedIntensity;
+    } else {
+      this.cockpitLight.visible = false;
+      this.cockpitLight.intensity = 0;
+    }
+  }
+
+  /**
+   * Hide plasma effects and reset timers/intensity without reallocating resources.
+   */
+  public reset(): void {
+    if (this.disposed) return;
+    this.clockSec = 0;
+    this.currentHeat = 0;
+    this.currentMach = 0;
+    this.currentCorridor = 'OPTIMAL';
+    this.currentBlackout = false;
+    this.currentShockConeAngleRad = computeShockConeAngleRad(0);
+    this.currentFlicker = 0;
+    this.root.visible = false;
+    this.innerShellMesh.visible = false;
+    this.outerShellMesh.visible = false;
+    this.emberMesh.visible = false;
+    this.cockpitLight.visible = false;
+    this.cockpitLight.intensity = 0;
+    setUniformIfChanged(this.innerMaterial.uniforms.uHeat, 0);
+    setUniformIfChanged(this.outerMaterial.uniforms.uHeat, 0);
+    setUniformIfChanged(this.emberMaterial.uniforms.uHeat, 0);
+  }
+
+  /**
+   * Idempotently dispose all geometries and materials and silence the glow light.
+   */
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    this.root.visible = false;
+    this.innerShellMesh.visible = false;
+    this.outerShellMesh.visible = false;
+    this.emberMesh.visible = false;
+    this.cockpitLight.visible = false;
+    this.cockpitLight.intensity = 0;
+
+    this.innerGeo.dispose();
+    this.outerGeo.dispose();
+    this.emberGeo.dispose();
+    this.innerMaterial.dispose();
+    this.outerMaterial.dispose();
+    this.emberMaterial.dispose();
+
+    this.root.remove(this.innerShellMesh, this.outerShellMesh, this.emberMesh, this.cockpitLight);
+  }
+}

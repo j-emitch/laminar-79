@@ -1,0 +1,368 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  PARKOUR_FIXED_DT,
+  ROLL_TRIGGER_VY,
+  createParkourOutput,
+  createParkourState,
+  stepParkour,
+  type ParkourInput,
+} from '../src/sim/parkourEngine';
+import {
+  FOUNDATION_EMBED_DEPTH_M,
+  PARKOUR_COURSES_A,
+  buildParkourCoursesA,
+  computeFlatSprintJumpReachM,
+  getParkourCourseA,
+  type ParkourCourse,
+} from '../src/sim/surface/parkourCoursesA';
+import { TerrainField, getTerrainPreset } from '../src/sim/terrain';
+
+function rotateCorners(
+  x: number,
+  z: number,
+  width: number,
+  depth: number,
+  yaw: number,
+): Array<[number, number]> {
+  const rx = Math.cos(yaw);
+  const rz = -Math.sin(yaw);
+  const fx = Math.sin(yaw);
+  const fz = Math.cos(yaw);
+  const hw = width * 0.5;
+  const hd = depth * 0.5;
+  return [
+    [x - rx * hw - fx * hd, z - rz * hw - fz * hd],
+    [x + rx * hw - fx * hd, z + rz * hw - fz * hd],
+    [x + rx * hw + fx * hd, z + rz * hw + fz * hd],
+    [x - rx * hw + fx * hd, z - rz * hw + fz * hd],
+  ];
+}
+
+function assertFiniteVec3(v: { x: number; y: number; z: number }, label: string): void {
+  expect(Number.isFinite(v.x), `${label}.x finite`).toBe(true);
+  expect(Number.isFinite(v.y), `${label}.y finite`).toBe(true);
+  expect(Number.isFinite(v.z), `${label}.z finite`).toBe(true);
+}
+
+function runCourseWithSimpleBot(course: ParkourCourse, maxTimeSec = 25) {
+  const hFn = course.heightAt!;
+  const wFn = course.waterHeightAt!;
+  const st = createParkourState(
+    course.startPos.x,
+    course.startPos.y,
+    course.startPos.z,
+    course.startYaw,
+  );
+  const out = createParkourOutput();
+
+  let wpIdx = 0;
+  let elapsed = 0;
+  let finished = false;
+  let sawNaN = false;
+  let lastUp = false;
+  let lastDown = false;
+  let holdJumpTimer = 0;
+  let holdVaultTimer = 0;
+  let maxWaterDist = 0;
+  let curWaterDist = 0;
+  let lastX = st.x;
+  let lastZ = st.z;
+  let snowImpactVy = 0;
+  let peakHorizSpeed = 0;
+  const verbs = new Set<string>();
+
+  const maxTicks = Math.ceil(maxTimeSec / PARKOUR_FIXED_DT);
+  for (let tick = 0; tick < maxTicks; tick++) {
+    const wp = wpIdx < course.waypoints.length ? course.waypoints[wpIdx] : null;
+    const target = wp ?? course.finishPos;
+    const dx = target.x - st.x;
+    const dz = target.z - st.z;
+    const dist = Math.hypot(dx, dz);
+    const action = wp ? (wp.action ?? 'run') : 'run';
+
+    if (!wp && dist <= course.finishRadius) {
+      finished = true;
+      break;
+    }
+
+    const modeMatchesWp = wp?.pieceId !== undefined && st.activePieceId === wp.pieceId;
+    const effectiveRad =
+      action === 'vault'
+        ? 0.9
+        : action === 'jump'
+          ? 1.4
+          : action === 'springboard'
+            ? 2.2
+            : (wp?.radius ?? 2.6);
+
+    if (
+      wp &&
+      (dist <= effectiveRad ||
+        (action === 'vault' && st.mode === 'vault' && modeMatchesWp) ||
+        (action === 'wall_run' && st.mode === 'wall_run' && modeMatchesWp) ||
+        (action === 'springboard' && out.springboardTriggeredThisTick && modeMatchesWp) ||
+        (action === 'springboard' && !st.grounded && st.z < wp.z - 2.0))
+    ) {
+      if (action === 'jump') holdJumpTimer = 0.25;
+      if (action === 'vault') holdVaultTimer = 0.22;
+      wpIdx++;
+      continue;
+    }
+
+    if (holdJumpTimer > 0) holdJumpTimer = Math.max(0, holdJumpTimer - PARKOUR_FIXED_DT);
+    if (holdVaultTimer > 0) holdVaultTimer = Math.max(0, holdVaultTimer - PARKOUR_FIXED_DT);
+
+    let wantUp = holdJumpTimer > 0 || holdVaultTimer > 0;
+    if (action === 'vault') wantUp = wantUp || dist < 1.5;
+    else if (action === 'jump') wantUp = wantUp || dist < 1.9;
+    else if (action === 'ledge_grab') wantUp = !st.grounded || (dist < 4.5 && !lastUp);
+    else if (action === 'wall_run') wantUp = wantUp || dist < 6.0 || st.mode === 'wall_run';
+    else if (action === 'wall_kick') wantUp = wantUp || (dist < 4.5 && st.mode === 'wall_run');
+    else if (action === 'springboard') {
+      wantUp = st.grounded && dist <= 4.3 && dist >= 2.8 && st.y < target.y + 0.05;
+    }
+
+    const wantDown = action === 'slide' && st.grounded && out.horizSpeed >= 4.5;
+
+    const input: ParkourInput = {
+      moveForward: 1,
+      moveRight: 0,
+      yawRad: Math.atan2(-dx, -dz),
+      upHeld: wantUp,
+      upPressed: wantUp && !lastUp,
+      downHeld: wantDown,
+      downPressed: wantDown && !lastDown,
+      quickTurnPressed: false,
+      sprintHeld: true,
+    };
+    lastUp = wantUp;
+    lastDown = wantDown;
+
+    const prevVy = st.vy;
+    const prevGrounded = st.grounded;
+    stepParkour(st, out, input, course.pieces, hFn, wFn, course.gravityMs2, PARKOUR_FIXED_DT);
+    elapsed += PARKOUR_FIXED_DT;
+
+    if (
+      !Number.isFinite(out.x) ||
+      !Number.isFinite(out.y) ||
+      !Number.isFinite(out.z) ||
+      !Number.isFinite(out.vx) ||
+      !Number.isFinite(out.vy) ||
+      !Number.isFinite(out.vz)
+    ) {
+      sawNaN = true;
+      break;
+    }
+
+    if (out.activeVerb === 'snow_cushion' && !prevGrounded && out.grounded && prevVy < snowImpactVy) {
+      snowImpactVy = prevVy;
+    }
+
+    const stepD = Math.hypot(out.x - lastX, out.z - lastZ);
+    lastX = out.x;
+    lastZ = out.z;
+    if (out.inWater && out.waterDepth >= 0.05 && out.waterDepth <= 2.2) {
+      curWaterDist += stepD;
+      if (curWaterDist > maxWaterDist) maxWaterDist = curWaterDist;
+    } else if (!out.inWater) {
+      curWaterDist = 0;
+    }
+
+    if (out.horizSpeed > peakHorizSpeed) peakHorizSpeed = out.horizSpeed;
+    if (out.activeVerb !== 'none') verbs.add(out.activeVerb);
+  }
+
+  return {
+    finished,
+    elapsed,
+    sawNaN,
+    wpIdx,
+    totalWps: course.waypoints.length,
+    maxWaterDist,
+    snowImpactVy,
+    peakHorizSpeed,
+    verbs,
+  };
+}
+
+describe('parkourCoursesA (Worlds 1–4)', () => {
+  it('stays pure-TS with zero Three.js or DOM imports', () => {
+    const src = fs.readFileSync(
+      path.resolve(__dirname, '../src/sim/surface/parkourCoursesA.ts'),
+      'utf8',
+    );
+    expect(src).not.toMatch(/from\s+['"]three['"]/);
+    expect(src).not.toMatch(/\bTHREE\b|\bwindow\b|\bdocument\b|\bHTMLCanvasElement\b/);
+  });
+
+  it('exports all 4 canonical worlds with expected gravities and lengths >= 120m', () => {
+    const expected: Array<[string, number]> = [
+      ['calibration', 9.81],
+      ['twin_mirrors', 5.6],
+      ['roche_slingshot', 6.67],
+      ['grand_harmonic', 12.6],
+    ];
+    expect(PARKOUR_COURSES_A).toHaveLength(4);
+    expect(buildParkourCoursesA()).toHaveLength(4);
+
+    for (const [world, gravity] of expected) {
+      const course = getParkourCourseA(world as Parameters<typeof getParkourCourseA>[0]);
+      expect(course, `missing course ${world}`).toBeDefined();
+      expect(course!.gravityMs2).toBeCloseTo(gravity, 4);
+      expect(course!.lengthM).toBeGreaterThanOrEqual(120);
+      expect(course!.pieces.length).toBeGreaterThanOrEqual(6);
+      expect(course!.waypoints.length).toBeGreaterThanOrEqual(6);
+      expect(course!.finishRadius).toBeGreaterThan(0);
+      expect(typeof course!.heightAt).toBe('function');
+      expect(typeof course!.waterHeightAt).toBe('function');
+      assertFiniteVec3(course!.startPos, `${world}.startPos`);
+      assertFiniteVec3(course!.finishPos, `${world}.finishPos`);
+    }
+  });
+
+  it('grounds every piece against real TerrainField presets inside the dense inner grid', () => {
+    for (const course of PARKOUR_COURSES_A) {
+      const tf = new TerrainField(getTerrainPreset(course.biome));
+      expect(Math.abs(course.startPos.x)).toBeLessThan(1200);
+      expect(Math.abs(course.startPos.z + 250)).toBeLessThan(1200);
+      expect(Math.abs(course.finishPos.x)).toBeLessThan(1200);
+      expect(Math.abs(course.finishPos.z + 250)).toBeLessThan(1200);
+
+      const seenIds = new Set<string>();
+      for (const p of course.pieces) {
+        expect(seenIds.has(p.id), `duplicate piece id ${p.id}`).toBe(false);
+        seenIds.add(p.id);
+
+        // Dense inner terrain grid bounds
+        expect(Math.abs(p.x)).toBeLessThan(1200);
+        expect(Math.abs(p.z + 250)).toBeLessThan(1200);
+
+        // Zero NaN / Infinity
+        for (const v of [p.x, p.z, p.yaw, p.width, p.depth, p.deckY, p.foundationBottomY, p.supportSurfaceY, p.centerHeight]) {
+          expect(Number.isFinite(v), `${p.id} finite`).toBe(true);
+        }
+
+        // Exact 4-corner + center probe parity with real TerrainField
+        const corners = rotateCorners(p.x, p.z, p.width, p.depth, p.yaw);
+        const cornerHs = corners.map(([cx, cz]) => tf.heightAt(cx, cz));
+        const cornerWs = corners.map(([cx, cz]) => tf.waterHeightAt(cx, cz));
+        const centerH = tf.heightAt(p.x, p.z);
+        const centerW = tf.waterHeightAt(p.x, p.z);
+        const maxTerrain = Math.max(...cornerHs, centerH);
+        const minTerrain = Math.min(...cornerHs, centerH);
+        const maxWater = Math.max(...cornerWs, centerW);
+        const maxSupport = maxWater > -500 ? Math.max(maxTerrain, maxWater) : maxTerrain;
+
+        for (let i = 0; i < 4; i++) {
+          expect(p.cornerHeights[i]).toBeCloseTo(cornerHs[i], 4);
+        }
+        expect(p.centerHeight).toBeCloseTo(centerH, 4);
+        expect(p.deckY, `${p.id} deckY >= max(terrain,water)`).toBeGreaterThanOrEqual(maxSupport - 1e-6);
+        expect(p.foundationBottomY, `${p.id} foundationBottomY <= minTerrain - 3.0`).toBeLessThanOrEqual(
+          minTerrain - FOUNDATION_EMBED_DEPTH_M + 1e-6,
+        );
+
+        // OBB basis sanity
+        expect(Math.hypot(p.obb.rx, p.obb.rz)).toBeCloseTo(1, 5);
+        expect(Math.hypot(p.obb.fx, p.obb.fz)).toBeCloseTo(1, 5);
+        expect(p.obb.rx * p.obb.fx + p.obb.rz * p.obb.fz).toBeCloseTo(0, 5);
+
+        if (p.kind === 'chimney_pair') {
+          expect(p.extraObbs).toHaveLength(2);
+          expect(p.chimneyGap).toBeGreaterThanOrEqual(1.8);
+        }
+      }
+
+      // Every waypoint referencing a pieceId points to a real piece in the course
+      for (const wp of course.waypoints) {
+        assertFiniteVec3(wp, `${course.world}.wp`);
+        if (wp.pieceId) {
+          expect(seenIds.has(wp.pieceId), `${course.world} missing wp piece ${wp.pieceId}`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('authors world-specific signature mechanics and gravity-calibrated reach', () => {
+    // 1. Aurelia (calibration): ice_wall, vault_rail, cat-leap ledge, ~5.5m snow_cushion drop
+    const cal = getParkourCourseA('calibration')!;
+    expect(cal.pieces.some((p) => p.kind === 'ice_wall')).toBe(true);
+    expect(cal.pieces.some((p) => p.kind === 'vault_rail')).toBe(true);
+    expect(cal.pieces.some((p) => p.kind === 'snow_cushion')).toBe(true);
+    expect(cal.snowDropHeightM).toBeGreaterThanOrEqual(5.4);
+    expect(cal.snowDropHeightM).toBeLessThanOrEqual(5.7);
+    const calDropVy = -Math.sqrt(2 * cal.gravityMs2 * cal.snowDropHeightM!);
+    expect(calDropVy).toBeLessThanOrEqual(ROLL_TRIGGER_VY);
+
+    // 2. Pelagia (twin_mirrors): 0.57g super-leaps, chimney_pair, >= 12m shallow lagoon hydro-skip
+    const tm = getParkourCourseA('twin_mirrors')!;
+    expect(tm.pieces.some((p) => p.kind === 'chimney_pair')).toBe(true);
+    expect(tm.hydroSkipLengthM).toBeGreaterThanOrEqual(12);
+    const super1 = tm.pieces.find((p) => p.id === 'tm_super_ledge_1')!;
+    const super2 = tm.pieces.find((p) => p.id === 'tm_super_ledge_2')!;
+    const superGapM = Math.abs(super1.z - super2.z) - (super1.depth + super2.depth) * 0.5;
+    expect(superGapM).toBeGreaterThanOrEqual(9.5);
+    expect(superGapM).toBeLessThan(computeFlatSprintJumpReachM(tm.gravityMs2));
+
+    // Verify shallow water depth directly on TerrainField across >= 12m
+    const tfP = new TerrainField(getTerrainPreset(tm.biome));
+    let shallowMeters = 0;
+    for (let z = -296; z >= -328; z -= 1) {
+      const depth = tfP.waterHeightAt(378, z) - tfP.heightAt(378, z);
+      if (depth >= 0.05 && depth <= 2.2) shallowMeters += 1;
+    }
+    expect(shallowMeters).toBeGreaterThanOrEqual(12);
+
+    // 3. Orion (roche_slingshot): +35% low-G wall-run chains, double-vault arcs, twilight cues
+    const ori = getParkourCourseA('roche_slingshot')!;
+    expect(ori.wallRunBonusMult).toBeCloseTo(1.35, 2);
+    expect(ori.pieces.filter((p) => p.kind === 'wall' || p.kind === 'ice_wall').length).toBeGreaterThanOrEqual(3);
+    expect(ori.pieces.filter((p) => p.kind === 'vault_rail' || p.kind === 'vault_block').length).toBeGreaterThanOrEqual(4);
+
+    // 4. Sahara (grand_harmonic): high-G punchy ledges (NO impossible gaps), chimney_pair, >= 25° dune slide, springboards
+    const gh = getParkourCourseA('grand_harmonic')!;
+    const ghReach = computeFlatSprintJumpReachM(gh.gravityMs2);
+    expect(gh.maxGapReachM).toBeCloseTo(ghReach, 2);
+    expect(gh.slideTargetSpeedMs).toBeGreaterThanOrEqual(14);
+    expect(gh.pieces.some((p) => p.kind === 'chimney_pair')).toBe(true);
+    expect(gh.pieces.filter((p) => p.kind === 'springboard').length).toBeGreaterThanOrEqual(2);
+
+    const punch1 = gh.pieces.find((p) => p.id === 'gh_punch_ledge_1')!;
+    const punch2 = gh.pieces.find((p) => p.id === 'gh_punch_ledge_2')!;
+    const punchGapM = Math.abs(punch1.z - punch2.z) - (punch1.depth + punch2.depth) * 0.5;
+    expect(punchGapM).toBeGreaterThan(0);
+    expect(punchGapM).toBeLessThan(ghReach - 2.0); // comfortable punchy high-G gap
+
+    // Verify steep dune-crest downhill slope >= 20° on TerrainField
+    const tfS = new TerrainField(getTerrainPreset(gh.biome));
+    let maxSlopeDeg = 0;
+    for (let z = 10; z >= -70; z -= 5) {
+      const slopeDeg = Math.atan2(tfS.heightAt(340, z) - tfS.heightAt(340, z - 5), 5) * (180 / Math.PI);
+      if (slopeDeg > maxSlopeDeg) maxSlopeDeg = slopeDeg;
+    }
+    expect(maxSlopeDeg).toBeGreaterThanOrEqual(25);
+  });
+
+  it('allows a real 2-button stepParkour runnerbot to complete all 4 courses within 25s', () => {
+    for (const course of PARKOUR_COURSES_A) {
+      const res = runCourseWithSimpleBot(course, 25);
+      expect(res.sawNaN, `${course.world} produced NaN`).toBe(false);
+      expect(res.finished, `${course.world} did not finish (${res.wpIdx}/${res.totalWps} in ${res.elapsed.toFixed(2)}s)`).toBe(true);
+      expect(res.elapsed).toBeLessThanOrEqual(25);
+      expect(res.peakHorizSpeed).toBeGreaterThanOrEqual(11.5);
+      expect(res.verbs.size).toBeGreaterThanOrEqual(2);
+
+      if (course.world === 'calibration') {
+        expect(res.verbs.has('snow_cushion')).toBe(true);
+        expect(res.snowImpactVy).toBeLessThanOrEqual(ROLL_TRIGGER_VY);
+      } else if (course.world === 'twin_mirrors') {
+        expect(res.maxWaterDist).toBeGreaterThanOrEqual(12);
+      } else if (course.world === 'grand_harmonic') {
+        expect(res.verbs.has('slide')).toBe(true);
+      }
+    }
+  });
+});

@@ -1,0 +1,1885 @@
+import { rotateBinauralPan } from '../cockpit/headKinematics';
+import type { ScannerBearingCone } from '../sim/discoveryAtlas';
+import { clamp } from '../sim/math';
+import { ALL_SURFACE_MATERIALS, type SurfaceMaterialKind } from '../sim/vehicleMode';
+
+export const WALL_RUN_PAN_MAGNITUDE = 0.72;
+export const SCANNER_BEAR_PAN_MAX = 0.72;
+export const FOOTSTEP_ALTERNATE_PAN = 0.14;
+export const MIN_AUDIO_GAIN = 0.0001;
+export const MIN_AUDIO_FREQ_HZ = 20;
+export const MAX_AUDIO_FREQ_HZ = 20000;
+
+export type NoiseBufferKind = 'white' | 'pink' | 'brown' | 'crackle';
+
+export interface SurfaceFootstepRecipe {
+  readonly kind: SurfaceMaterialKind;
+  readonly label: string;
+  readonly noiseBufferKind: NoiseBufferKind;
+  readonly filterType: BiquadFilterType;
+  readonly noiseFreqHz: number;
+  readonly noiseQ: number;
+  readonly noiseGain: number;
+  readonly attackSec: number;
+  readonly decaySec: number;
+  readonly bodyFreqHz: number;
+  readonly bodyEndFreqHz: number;
+  readonly bodyGain: number;
+  readonly bodyDecaySec: number;
+  readonly toneType: OscillatorType | null;
+  readonly toneFreqHz: number;
+  readonly toneEndFreqHz: number;
+  readonly toneGain: number;
+  readonly toneDecaySec: number;
+  readonly reverbSendGain: number;
+  /** Secondary grain impulse offset in seconds (0 = none, >0 = snow/salt/ice multi-grain crunch) */
+  readonly grainOffsetSec: number;
+  readonly grainGainRatio: number;
+}
+
+/**
+ * Exhaustive spectral and envelope recipes for all 9 SurfaceMaterialKind surfaces.
+ * Every surface has a distinct filter center, Q resonance, buffer texture, body pitch,
+ * optional tonal signature, and envelope decay.
+ */
+export const SURFACE_FOOTSTEP_RECIPES: Readonly<Record<SurfaceMaterialKind, SurfaceFootstepRecipe>> = {
+  snow: {
+    kind: 'snow',
+    label: 'snow_crunch',
+    noiseBufferKind: 'crackle',
+    filterType: 'bandpass',
+    noiseFreqHz: 1180,
+    noiseQ: 1.35,
+    noiseGain: 0.42,
+    attackSec: 0.008,
+    decaySec: 0.145,
+    bodyFreqHz: 82,
+    bodyEndFreqHz: 46,
+    bodyGain: 0.16,
+    bodyDecaySec: 0.075,
+    toneType: null,
+    toneFreqHz: 0,
+    toneEndFreqHz: 0,
+    toneGain: 0,
+    toneDecaySec: 0,
+    reverbSendGain: 0.22,
+    grainOffsetSec: 0.032,
+    grainGainRatio: 0.62,
+  },
+  sand: {
+    kind: 'sand',
+    label: 'sand_grit',
+    noiseBufferKind: 'pink',
+    filterType: 'bandpass',
+    noiseFreqHz: 1760,
+    noiseQ: 0.92,
+    noiseGain: 0.38,
+    attackSec: 0.012,
+    decaySec: 0.175,
+    bodyFreqHz: 68,
+    bodyEndFreqHz: 42,
+    bodyGain: 0.14,
+    bodyDecaySec: 0.085,
+    toneType: null,
+    toneFreqHz: 0,
+    toneEndFreqHz: 0,
+    toneGain: 0,
+    toneDecaySec: 0,
+    reverbSendGain: 0.18,
+    grainOffsetSec: 0.044,
+    grainGainRatio: 0.45,
+  },
+  obsidian: {
+    kind: 'obsidian',
+    label: 'obsidian_glassy_click',
+    noiseBufferKind: 'white',
+    filterType: 'highpass',
+    noiseFreqHz: 3450,
+    noiseQ: 4.8,
+    noiseGain: 0.34,
+    attackSec: 0.0015,
+    decaySec: 0.044,
+    bodyFreqHz: 310,
+    bodyEndFreqHz: 155,
+    bodyGain: 0.20,
+    bodyDecaySec: 0.034,
+    toneType: 'sine',
+    toneFreqHz: 2140,
+    toneEndFreqHz: 1620,
+    toneGain: 0.19,
+    toneDecaySec: 0.052,
+    reverbSendGain: 0.38,
+    grainOffsetSec: 0,
+    grainGainRatio: 0,
+  },
+  ice: {
+    kind: 'ice',
+    label: 'ice_crampon_bite',
+    noiseBufferKind: 'crackle',
+    filterType: 'bandpass',
+    noiseFreqHz: 2680,
+    noiseQ: 3.6,
+    noiseGain: 0.44,
+    attackSec: 0.002,
+    decaySec: 0.095,
+    bodyFreqHz: 185,
+    bodyEndFreqHz: 95,
+    bodyGain: 0.22,
+    bodyDecaySec: 0.05,
+    toneType: 'triangle',
+    toneFreqHz: 1460,
+    toneEndFreqHz: 1120,
+    toneGain: 0.16,
+    toneDecaySec: 0.072,
+    reverbSendGain: 0.44,
+    grainOffsetSec: 0.021,
+    grainGainRatio: 0.58,
+  },
+  grass: {
+    kind: 'grass',
+    label: 'grass_brush',
+    noiseBufferKind: 'pink',
+    filterType: 'bandpass',
+    noiseFreqHz: 1420,
+    noiseQ: 0.72,
+    noiseGain: 0.31,
+    attackSec: 0.016,
+    decaySec: 0.155,
+    bodyFreqHz: 64,
+    bodyEndFreqHz: 38,
+    bodyGain: 0.13,
+    bodyDecaySec: 0.08,
+    toneType: null,
+    toneFreqHz: 0,
+    toneEndFreqHz: 0,
+    toneGain: 0,
+    toneDecaySec: 0,
+    reverbSendGain: 0.16,
+    grainOffsetSec: 0,
+    grainGainRatio: 0,
+  },
+  rock: {
+    kind: 'rock',
+    label: 'rock_boot_clack',
+    noiseBufferKind: 'white',
+    filterType: 'bandpass',
+    noiseFreqHz: 980,
+    noiseQ: 2.35,
+    noiseGain: 0.38,
+    attackSec: 0.0025,
+    decaySec: 0.068,
+    bodyFreqHz: 225,
+    bodyEndFreqHz: 92,
+    bodyGain: 0.28,
+    bodyDecaySec: 0.058,
+    toneType: 'triangle',
+    toneFreqHz: 520,
+    toneEndFreqHz: 310,
+    toneGain: 0.09,
+    toneDecaySec: 0.036,
+    reverbSendGain: 0.34,
+    grainOffsetSec: 0,
+    grainGainRatio: 0,
+  },
+  salt: {
+    kind: 'salt',
+    label: 'salt_dry_crust',
+    noiseBufferKind: 'crackle',
+    filterType: 'bandpass',
+    noiseFreqHz: 2320,
+    noiseQ: 2.85,
+    noiseGain: 0.41,
+    attackSec: 0.003,
+    decaySec: 0.112,
+    bodyFreqHz: 118,
+    bodyEndFreqHz: 62,
+    bodyGain: 0.15,
+    bodyDecaySec: 0.048,
+    toneType: 'sine',
+    toneFreqHz: 3180,
+    toneEndFreqHz: 2540,
+    toneGain: 0.07,
+    toneDecaySec: 0.028,
+    reverbSendGain: 0.24,
+    grainOffsetSec: 0.026,
+    grainGainRatio: 0.7,
+  },
+  water: {
+    kind: 'water',
+    label: 'water_splash',
+    noiseBufferKind: 'pink',
+    filterType: 'bandpass',
+    noiseFreqHz: 1040,
+    noiseQ: 1.08,
+    noiseGain: 0.48,
+    attackSec: 0.006,
+    decaySec: 0.245,
+    bodyFreqHz: 175,
+    bodyEndFreqHz: 90,
+    bodyGain: 0.22,
+    bodyDecaySec: 0.11,
+    toneType: 'sine',
+    toneFreqHz: 280,
+    toneEndFreqHz: 520,
+    toneGain: 0.08,
+    toneDecaySec: 0.065,
+    reverbSendGain: 0.30,
+    grainOffsetSec: 0.048,
+    grainGainRatio: 0.52,
+  },
+  dock: {
+    kind: 'dock',
+    label: 'dock_hollow_plank',
+    noiseBufferKind: 'brown',
+    filterType: 'bandpass',
+    noiseFreqHz: 430,
+    noiseQ: 2.75,
+    noiseGain: 0.32,
+    attackSec: 0.003,
+    decaySec: 0.132,
+    bodyFreqHz: 148,
+    bodyEndFreqHz: 76,
+    bodyGain: 0.36,
+    bodyDecaySec: 0.115,
+    toneType: 'triangle',
+    toneFreqHz: 262,
+    toneEndFreqHz: 178,
+    toneGain: 0.24,
+    toneDecaySec: 0.125,
+    reverbSendGain: 0.42,
+    grainOffsetSec: 0.018,
+    grainGainRatio: 0.42,
+  },
+};
+
+export interface JourneymanScannerInput {
+  active: boolean;
+  signalStrength: number;
+  bearingCone: ScannerBearingCone;
+  pulseRateHz?: number;
+  resonanceFreqHz?: number;
+}
+
+export interface JourneymanAudioState {
+  /** Linear speed in m/s driving Runner's Flow wind-rush bandpass */
+  speedMs?: number;
+  /** Normalized Runner's Flow intensity (0..1) */
+  flowFactor?: number;
+  /** Explicit vacuum flag (derives vacuumFactor = 1 if omitted) */
+  inVacuum?: boolean;
+  /** Continuous vacuum transition factor (0..1) */
+  vacuumFactor?: number;
+  /** Cavern / enclosed overhang reverb wetness factor (0..1) */
+  cavernFactor?: number;
+  /** Max-Q aerodynamic structural load (0..1) */
+  maxQFactor?: number;
+  /** Atmospheric reentry thermal load (0..1) */
+  reentryHeat?: number;
+  /** Alias for AeroState / engine reentryHeatFactor (0..1) */
+  reentryHeatFactor?: number;
+  /** Active VHF plasma ionization blackout state */
+  isVhfBlackout?: boolean;
+  /** Alias for vhfBlackoutActive */
+  vhfBlackoutActive?: boolean;
+  /** One-tick carrier reacquisition edge; triggers squelch pop automatically */
+  carrierReacquired?: boolean;
+  /** Optional head yaw (rad, + = looking left) for binaural scanner panning */
+  headYawRad?: number;
+  /** Optional mute override */
+  muted?: boolean;
+  /** Passive Harmonic Resonance Scanner output (compatible with HarmonicScannerOutput) */
+  scanner?: JourneymanScannerInput | null;
+  /** Zero-allocation flat scanner fields (used if `scanner` object is omitted) */
+  scannerActive?: boolean;
+  scannerSignalStrength?: number;
+  scannerBearingCone?: ScannerBearingCone;
+  scannerPulseRateHz?: number;
+  scannerResonanceFreqHz?: number;
+}
+
+export interface JourneymanAudioOptions {
+  /** Optional explicit destination node (defaults to ctx.destination) */
+  destination?: AudioNode;
+  /** Initial master gain (0..1, default 0.75) */
+  masterGain?: number;
+  /** Start muted (default false) */
+  muted?: boolean;
+}
+
+export interface JourneymanAudioTelemetry {
+  ready: boolean;
+  muted: boolean;
+  stepCount: number;
+  lastSurface: SurfaceMaterialKind | null;
+  lastWetBoot: boolean;
+  lastStepPan: number;
+  wallTapCount: number;
+  lastWallTapPan: number;
+  vaultSlapCount: number;
+  landingCount: number;
+  lastLandingRolledClean: boolean;
+  hydraulicCount: number;
+  lastHydraulicDeploying: boolean;
+  machBoomCount: number;
+  vhfCarrierPopCount: number;
+  scannerPulseCount: number;
+  windFreqHz: number;
+  windGain: number;
+  reverbWetGain: number;
+  dryGain: number;
+  maxQGain: number;
+  vacuumGain: number;
+  reentryGain: number;
+  vhfStaticGain: number;
+  scannerPan: number;
+  scannerFreqHz: number;
+  scannerPulseRateHz: number;
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+function finite01(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  return clamp(value, 0, 1);
+}
+
+function safeFreq(hz: number): number {
+  if (!Number.isFinite(hz)) return 440;
+  return clamp(hz, MIN_AUDIO_FREQ_HZ, MAX_AUDIO_FREQ_HZ);
+}
+
+function safeGain(g: number): number {
+  if (!Number.isFinite(g)) return MIN_AUDIO_GAIN;
+  return clamp(g, MIN_AUDIO_GAIN, 1.5);
+}
+
+function setParamValue(param: AudioParam | null | undefined, value: number, now: number): void {
+  if (!param || !Number.isFinite(value)) return;
+  if (typeof param.setValueAtTime === 'function' && Number.isFinite(now)) {
+    param.setValueAtTime(value, now);
+  }
+  param.value = value;
+}
+
+function setParamTarget(param: AudioParam | null | undefined, value: number, now: number, tau: number): void {
+  if (!param || !Number.isFinite(value)) return;
+  if (
+    typeof param.setTargetAtTime === 'function' &&
+    Number.isFinite(now) &&
+    Number.isFinite(tau) &&
+    tau > 0
+  ) {
+    param.setTargetAtTime(value, now, tau);
+  }
+  param.value = value;
+}
+
+function rampParamExp(param: AudioParam | null | undefined, value: number, endTime: number): void {
+  if (!param || !Number.isFinite(value)) return;
+  const clamped = Math.max(MIN_AUDIO_GAIN, value);
+  if (typeof param.exponentialRampToValueAtTime === 'function' && Number.isFinite(endTime)) {
+    param.exponentialRampToValueAtTime(clamped, endTime);
+  }
+}
+
+function rampParamLin(param: AudioParam | null | undefined, value: number, endTime: number): void {
+  if (!param || !Number.isFinite(value)) return;
+  if (typeof param.linearRampToValueAtTime === 'function' && Number.isFinite(endTime)) {
+    param.linearRampToValueAtTime(value, endTime);
+  }
+}
+
+function cancelParam(param: AudioParam | null | undefined, now: number): void {
+  if (!param) return;
+  if (typeof param.cancelScheduledValues === 'function' && Number.isFinite(now)) {
+    param.cancelScheduledValues(now);
+  }
+}
+
+function disconnectSafe(node: AudioNode | null | undefined): void {
+  if (!node || typeof node.disconnect !== 'function') return;
+  try {
+    node.disconnect();
+  } catch {
+    // Already disconnected or torn down
+  }
+}
+
+function stopSafe(node: AudioScheduledSourceNode | null | undefined): void {
+  if (!node || typeof node.stop !== 'function') return;
+  try {
+    node.stop();
+  } catch {
+    // Already stopped or never started
+  }
+}
+
+function getContextCtor(): (new () => AudioContext) | null {
+  const win = (globalThis as { window?: { AudioContext?: new () => AudioContext; webkitAudioContext?: new () => AudioContext } }).window;
+  if (win) {
+    if (typeof win.AudioContext === 'function') return win.AudioContext;
+    if (typeof win.webkitAudioContext === 'function') return win.webkitAudioContext;
+  }
+  const globalCtor = (globalThis as { AudioContext?: new () => AudioContext }).AudioContext;
+  return typeof globalCtor === 'function' ? globalCtor : null;
+}
+
+export function getSurfaceFootstepRecipe(kind: SurfaceMaterialKind): SurfaceFootstepRecipe {
+  return SURFACE_FOOTSTEP_RECIPES[kind] ?? SURFACE_FOOTSTEP_RECIPES.rock;
+}
+
+export function getAllSurfaceMaterialKinds(): readonly SurfaceMaterialKind[] {
+  return ALL_SURFACE_MATERIALS;
+}
+
+/**
+ * D9 Procedural Binaural Spatial WebAudio Subsystem for Journeyman Surface,
+ * Parkour, Max-Q / Vacuum / Reentry / VHF Blackout, and Harmonic Resonance Scanner audio.
+ *
+ * Safe to instantiate and drive in Node/Vitest with `null` or minimal mock `AudioContext`.
+ * `update(state, dt)` performs strictly zero heap allocations.
+ */
+export class JourneymanAudioEngine {
+  private ctx: AudioContext | null = null;
+  private ownsContext = false;
+  private destinationOverride: AudioNode | null = null;
+  private initialized = false;
+  private disposed = false;
+  private muted = false;
+  private masterGainLevel = 0.75;
+
+  // Core routing buses
+  private compressor: DynamicsCompressorNode | null = null;
+  private masterGain: GainNode | null = null;
+  private dryBus: GainNode | null = null;
+  private headsetDryBus: GainNode | null = null;
+  private reverbSend: GainNode | null = null;
+  private cavernConvolver: ConvolverNode | null = null;
+  private reverbWetGain: GainNode | null = null;
+
+  // Pre-generated procedural noise buffers (created once on init)
+  private whiteBuf: AudioBuffer | null = null;
+  private pinkBuf: AudioBuffer | null = null;
+  private brownBuf: AudioBuffer | null = null;
+  private crackleBuf: AudioBuffer | null = null;
+  private cavernIrBuf: AudioBuffer | null = null;
+
+  // Persistent continuous beds (zero-GC modulation inside update())
+  private windSource: AudioBufferSourceNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+
+  private maxQNoiseSource: AudioBufferSourceNode | null = null;
+  private maxQBandpass: BiquadFilterNode | null = null;
+  private maxQOsc: OscillatorNode | null = null;
+  private maxQGain: GainNode | null = null;
+
+  private vacuumOsc1: OscillatorNode | null = null;
+  private vacuumOsc2: OscillatorNode | null = null;
+  private vacuumLowpass: BiquadFilterNode | null = null;
+  private vacuumGain: GainNode | null = null;
+
+  private reentrySource: AudioBufferSourceNode | null = null;
+  private reentryFilter: BiquadFilterNode | null = null;
+  private reentryGain: GainNode | null = null;
+
+  private vhfStaticSource: AudioBufferSourceNode | null = null;
+  private vhfStaticFilter: BiquadFilterNode | null = null;
+  private vhfStaticGain: GainNode | null = null;
+
+  // Persistent Harmonic Resonance Scanner pulse voice (zero-GC pulse triggering)
+  private scannerOsc: OscillatorNode | null = null;
+  private scannerHarmonicOsc: OscillatorNode | null = null;
+  private scannerHarmonicGain: GainNode | null = null;
+  private scannerFilter: BiquadFilterNode | null = null;
+  private scannerPanner: StereoPannerNode | null = null;
+  private scannerGain: GainNode | null = null;
+
+  // Deterministic phase / PRNG accumulators (primitive fields, zero GC)
+  private lcgState = 0x51a7f3c9;
+  private continuousTime = 0;
+  private scannerPhase = 0;
+  private creakPhase = 0;
+  private lastCarrierReacquired = false;
+
+  // Pre-allocated telemetry snapshot (mutated in place for zero-GC inspection)
+  private readonly telemetry: JourneymanAudioTelemetry = {
+    ready: false,
+    muted: false,
+    stepCount: 0,
+    lastSurface: null,
+    lastWetBoot: false,
+    lastStepPan: 0,
+    wallTapCount: 0,
+    lastWallTapPan: 0,
+    vaultSlapCount: 0,
+    landingCount: 0,
+    lastLandingRolledClean: false,
+    hydraulicCount: 0,
+    lastHydraulicDeploying: false,
+    machBoomCount: 0,
+    vhfCarrierPopCount: 0,
+    scannerPulseCount: 0,
+    windFreqHz: 260,
+    windGain: MIN_AUDIO_GAIN,
+    reverbWetGain: 0.02,
+    dryGain: 1,
+    maxQGain: MIN_AUDIO_GAIN,
+    vacuumGain: MIN_AUDIO_GAIN,
+    reentryGain: MIN_AUDIO_GAIN,
+    vhfStaticGain: MIN_AUDIO_GAIN,
+    scannerPan: 0,
+    scannerFreqHz: 440,
+    scannerPulseRateHz: 0,
+  };
+
+  constructor(ctx: AudioContext | null = null, options: JourneymanAudioOptions = {}) {
+    if (options.masterGain !== undefined && Number.isFinite(options.masterGain)) {
+      this.masterGainLevel = clamp(options.masterGain, 0, 1);
+    }
+    this.muted = Boolean(options.muted);
+    this.telemetry.muted = this.muted;
+    this.destinationOverride = options.destination ?? null;
+    if (ctx) {
+      this.attachContext(ctx, options.destination);
+    }
+  }
+
+  public isReady(): boolean {
+    return this.initialized && !this.disposed && this.ctx !== null;
+  }
+
+  public isMuted(): boolean {
+    return this.muted;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.muted = Boolean(muted);
+    this.telemetry.muted = this.muted;
+    if (this.ctx && this.masterGain) {
+      const target = this.muted ? MIN_AUDIO_GAIN : Math.max(MIN_AUDIO_GAIN, this.masterGainLevel);
+      setParamTarget(this.masterGain.gain, target, this.now(), 0.025);
+    }
+  }
+
+  public setMasterGain(gain: number): void {
+    if (!Number.isFinite(gain)) return;
+    this.masterGainLevel = clamp(gain, 0, 1);
+    if (this.ctx && this.masterGain && !this.muted) {
+      setParamTarget(this.masterGain.gain, Math.max(MIN_AUDIO_GAIN, this.masterGainLevel), this.now(), 0.025);
+    }
+  }
+
+  /**
+   * Attaches a live or mock AudioContext and initializes the persistent audio graph.
+   * Passing `null` safely detaches and switches back to silent no-op mode.
+   */
+  public attachContext(ctx: AudioContext | null, destination?: AudioNode): void {
+    if (this.initialized) {
+      this.teardownGraph(this.ownsContext);
+    }
+    this.disposed = false;
+    this.ownsContext = false;
+    this.destinationOverride = destination ?? this.destinationOverride;
+    this.ctx = ctx;
+    if (!ctx) {
+      this.telemetry.ready = false;
+      return;
+    }
+    this.initGraph(ctx);
+  }
+
+  /**
+   * Browser-friendly lazy unlock. Safely returns `false` in Node/Vitest when
+   * `AudioContext` is unavailable on `window` / `globalThis`.
+   */
+  public unlock(): boolean {
+    if (this.disposed) return false;
+    if (this.initialized && this.ctx) {
+      if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        const res = this.ctx.resume();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          void (res as Promise<void>).catch(() => {});
+        }
+      }
+      return true;
+    }
+    const Ctor = getContextCtor();
+    if (!Ctor) return false;
+    try {
+      const ctx = new Ctor();
+      this.ctx = ctx;
+      this.ownsContext = true;
+      this.initGraph(ctx);
+      return this.initialized;
+    } catch {
+      this.ctx = null;
+      this.ownsContext = false;
+      this.telemetry.ready = false;
+      return false;
+    }
+  }
+
+  /**
+   * Returns the pre-allocated telemetry snapshot (mutated in place; zero GC).
+   */
+  public getTelemetry(): Readonly<JourneymanAudioTelemetry> {
+    return this.telemetry;
+  }
+
+  /**
+   * Triggers a surface-distinct procedural footstep for all 9 `SurfaceMaterialKind` values,
+   * with alternating left/right stereo micro-pan & pitch variation plus optional wet boot slap overlay.
+   */
+  public triggerFootstep(
+    surfaceKind: SurfaceMaterialKind,
+    intensity = 0.8,
+    wetBoot = false,
+    isLeft = true
+  ): void {
+    const recipe = getSurfaceFootstepRecipe(surfaceKind);
+    const level = clamp(finiteOr(intensity, 0.8), 0.05, 1.4);
+    const pan = isLeft ? -FOOTSTEP_ALTERNATE_PAN : FOOTSTEP_ALTERNATE_PAN;
+    const pitchBias = (isLeft ? 0.965 : 1.035) * (0.97 + this.nextRand() * 0.06);
+
+    this.telemetry.stepCount += 1;
+    this.telemetry.lastSurface = recipe.kind;
+    this.telemetry.lastWetBoot = Boolean(wetBoot);
+    this.telemetry.lastStepPan = pan;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.dryBus ?? this.masterGain ?? ctx.destination;
+
+    // 1. Primary filtered surface texture burst (with optional secondary grain for snow/salt/ice/water/dock)
+    this.playNoiseBurst(
+      ctx,
+      dest,
+      this.getBuffer(recipe.noiseBufferKind),
+      recipe.filterType,
+      safeFreq(recipe.noiseFreqHz * pitchBias),
+      recipe.noiseQ,
+      recipe.noiseGain * level,
+      recipe.attackSec,
+      recipe.decaySec,
+      now,
+      pan,
+      recipe.reverbSendGain
+    );
+
+    if (recipe.grainOffsetSec > 0 && recipe.grainGainRatio > 0) {
+      this.playNoiseBurst(
+        ctx,
+        dest,
+        this.getBuffer(recipe.noiseBufferKind),
+        recipe.filterType,
+        safeFreq(recipe.noiseFreqHz * pitchBias * 1.16),
+        Math.max(0.6, recipe.noiseQ * 1.15),
+        recipe.noiseGain * level * recipe.grainGainRatio,
+        Math.max(0.002, recipe.attackSec * 0.8),
+        Math.max(0.025, recipe.decaySec * 0.65),
+        now + recipe.grainOffsetSec,
+        pan,
+        recipe.reverbSendGain * 0.65
+      );
+    }
+
+    // 2. Low-frequency heel/sole body thump
+    this.playToneEnv(
+      ctx,
+      dest,
+      'sine',
+      safeFreq(recipe.bodyFreqHz * pitchBias),
+      safeFreq(recipe.bodyEndFreqHz * pitchBias),
+      recipe.bodyGain * level,
+      0.002,
+      recipe.bodyDecaySec,
+      now,
+      pan,
+      recipe.reverbSendGain * 0.5
+    );
+
+    // 3. Optional surface tonal transient (obsidian glass ping, ice ring, dock hollow knock, water bubble)
+    if (recipe.toneType && recipe.toneGain > 0 && recipe.toneDecaySec > 0) {
+      this.playToneEnv(
+        ctx,
+        dest,
+        recipe.toneType,
+        safeFreq(recipe.toneFreqHz * pitchBias),
+        safeFreq(recipe.toneEndFreqHz * pitchBias),
+        recipe.toneGain * level,
+        0.0015,
+        recipe.toneDecaySec,
+        now,
+        pan,
+        recipe.reverbSendGain * 0.9
+      );
+    }
+
+    // 4. Wet boot slap overlay (sticky suction pop + high-mid water film splash)
+    if (wetBoot) {
+      this.playNoiseBurst(
+        ctx,
+        dest,
+        this.pinkBuf,
+        'bandpass',
+        safeFreq(1680 * pitchBias),
+        1.4,
+        0.26 * level,
+        0.003,
+        0.105,
+        now + 0.004,
+        pan,
+        0.25
+      );
+      this.playToneEnv(
+        ctx,
+        dest,
+        'sine',
+        safeFreq(310 * pitchBias),
+        safeFreq(140 * pitchBias),
+        0.14 * level,
+        0.002,
+        0.055,
+        now + 0.006,
+        pan,
+        0.18
+      );
+    }
+  }
+
+  /**
+   * Triggers a lateral wall-run foot tap strictly stereo-panned to
+   * `-0.72` (left wall, `side === -1`) or `+0.72` (right wall, `side === 1`).
+   */
+  public triggerWallRunTap(side: -1 | 1, intensity = 0.85): void {
+    const pan = side < 0 ? -WALL_RUN_PAN_MAGNITUDE : WALL_RUN_PAN_MAGNITUDE;
+    const level = clamp(finiteOr(intensity, 0.85), 0.05, 1.4);
+
+    this.telemetry.wallTapCount += 1;
+    this.telemetry.lastWallTapPan = pan;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.dryBus ?? this.masterGain ?? ctx.destination;
+    const pitchBias = 0.96 + this.nextRand() * 0.08;
+
+    // Grippy sole shear scrape
+    this.playNoiseBurst(
+      ctx,
+      dest,
+      this.whiteBuf,
+      'bandpass',
+      safeFreq(1320 * pitchBias),
+      2.1,
+      0.34 * level,
+      0.002,
+      0.072,
+      now,
+      pan,
+      0.32
+    );
+
+    // Subtle high-traction scuff
+    this.playNoiseBurst(
+      ctx,
+      dest,
+      this.crackleBuf,
+      'bandpass',
+      safeFreq(2280 * pitchBias),
+      2.6,
+      0.20 * level,
+      0.003,
+      0.048,
+      now + 0.012,
+      pan,
+      0.2
+    );
+
+    // Vertical masonry/rock wall thump
+    this.playToneEnv(
+      ctx,
+      dest,
+      'triangle',
+      safeFreq(142 * pitchBias),
+      safeFreq(64 * pitchBias),
+      0.30 * level,
+      0.002,
+      0.068,
+      now,
+      pan,
+      0.26
+    );
+  }
+
+  /**
+   * Triggers a crisp palm-on-ledge vault slap and brief gear-brush slide.
+   */
+  public triggerVaultSlap(intensity = 0.85): void {
+    const level = clamp(finiteOr(intensity, 0.85), 0.05, 1.4);
+    this.telemetry.vaultSlapCount += 1;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.dryBus ?? this.masterGain ?? ctx.destination;
+
+    // Crisp palm contact transient
+    this.playNoiseBurst(
+      ctx,
+      dest,
+      this.whiteBuf,
+      'bandpass',
+      1620,
+      1.6,
+      0.38 * level,
+      0.0015,
+      0.058,
+      now,
+      0,
+      0.24
+    );
+
+    // Muted palm body thump
+    this.playToneEnv(
+      ctx,
+      dest,
+      'sine',
+      225,
+      92,
+      0.28 * level,
+      0.002,
+      0.056,
+      now,
+      0,
+      0.2
+    );
+
+    // Brief sleeve / hip vault brush
+    this.playNoiseBurst(
+      ctx,
+      dest,
+      this.pinkBuf,
+      'bandpass',
+      780,
+      0.85,
+      0.18 * level,
+      0.012,
+      0.115,
+      now + 0.028,
+      0.08,
+      0.12
+    );
+  }
+
+  /**
+   * Triggers a vertical landing impact scaled by vertical speed `vy` (m/s),
+   * tinted by `surfaceKind`, and differentiated between clean shoulder-roll recovery
+   * and heavy heel-strike slam.
+   */
+  public triggerLandingImpact(
+    vy: number,
+    surfaceKind: SurfaceMaterialKind,
+    rolledClean: boolean
+  ): void {
+    const recipe = getSurfaceFootstepRecipe(surfaceKind);
+    const speed = Math.abs(finiteOr(vy, 0));
+    const impact = clamp((speed - 0.6) / 13.5, 0.16, 1.15);
+
+    this.telemetry.landingCount += 1;
+    this.telemetry.lastSurface = recipe.kind;
+    this.telemetry.lastLandingRolledClean = Boolean(rolledClean);
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.dryBus ?? this.masterGain ?? ctx.destination;
+
+    if (rolledClean) {
+      // Smooth athletic shoulder-roll energy dissipation
+      this.playToneEnv(
+        ctx,
+        dest,
+        'sine',
+        Math.max(48, recipe.bodyFreqHz * 0.72),
+        38,
+        0.30 * impact,
+        0.004,
+        0.115,
+        now,
+        0,
+        recipe.reverbSendGain * 0.5
+      );
+      this.playNoiseBurst(
+        ctx,
+        dest,
+        this.getBuffer(recipe.noiseBufferKind),
+        recipe.filterType,
+        safeFreq(recipe.noiseFreqHz * 0.85),
+        Math.max(0.7, recipe.noiseQ * 0.8),
+        0.28 * impact,
+        0.006,
+        0.165,
+        now,
+        -0.12,
+        recipe.reverbSendGain * 0.7
+      );
+      // Roll-across fabric whoosh
+      this.playNoiseBurst(
+        ctx,
+        dest,
+        this.pinkBuf,
+        'bandpass',
+        560,
+        0.9,
+        0.22 * impact,
+        0.025,
+        0.21,
+        now + 0.04,
+        0.16,
+        0.15
+      );
+    } else {
+      // Heavy unrolled heel-strike slam
+      this.playToneEnv(
+        ctx,
+        dest,
+        'sine',
+        98,
+        34,
+        0.58 * impact,
+        0.002,
+        0.19,
+        now,
+        0,
+        recipe.reverbSendGain * 0.7
+      );
+      this.playNoiseBurst(
+        ctx,
+        dest,
+        this.getBuffer(recipe.noiseBufferKind),
+        recipe.filterType,
+        safeFreq(recipe.noiseFreqHz * 0.95),
+        recipe.noiseQ,
+        0.54 * impact,
+        0.002,
+        Math.max(0.14, recipe.decaySec * 1.45),
+        now,
+        0,
+        recipe.reverbSendGain
+      );
+      // Extra gear-jolt secondary scuff
+      this.playNoiseBurst(
+        ctx,
+        dest,
+        this.whiteBuf,
+        'bandpass',
+        1850,
+        1.5,
+        0.22 * impact,
+        0.005,
+        0.09,
+        now + 0.025,
+        0,
+        0.22
+      );
+    }
+
+    if (recipe.kind === 'water') {
+      this.playNoiseBurst(
+        ctx,
+        dest,
+        this.pinkBuf,
+        'bandpass',
+        820,
+        0.75,
+        0.48 * impact,
+        0.008,
+        0.38,
+        now + 0.015,
+        0,
+        0.35
+      );
+    }
+  }
+
+  /**
+   * Triggers hydraulic landing-gear / hatch actuation foley.
+   */
+  public triggerHydraulicGear(deploying: boolean): void {
+    this.telemetry.hydraulicCount += 1;
+    this.telemetry.lastHydraulicDeploying = Boolean(deploying);
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.headsetDryBus ?? this.dryBus ?? this.masterGain ?? ctx.destination;
+
+    if (deploying) {
+      // Pressurized actuator hiss rising
+      this.playNoiseSweep(ctx, dest, this.whiteBuf, 'bandpass', 880, 2380, 2.2, 0.24, 0.015, 0.21, now, 0);
+      // Hydraulic pump whine upward
+      this.playToneEnv(ctx, dest, 'sawtooth', 176, 332, 0.14, 0.018, 0.22, now, 0, 0);
+      // Down-lock metallic latch clunk
+      this.playToneEnv(ctx, dest, 'triangle', 490, 138, 0.34, 0.002, 0.075, now + 0.21, 0, 0.15);
+      this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass', 1420, 3.2, 0.26, 0.002, 0.048, now + 0.21, 0, 0.12);
+    } else {
+      // Pressure bleed hiss dropping
+      this.playNoiseSweep(ctx, dest, this.whiteBuf, 'bandpass', 2160, 720, 2.0, 0.22, 0.012, 0.19, now, 0);
+      // Servo pitch-down
+      this.playToneEnv(ctx, dest, 'sawtooth', 308, 128, 0.13, 0.015, 0.20, now, 0, 0);
+      // Flush bay-door thump
+      this.playToneEnv(ctx, dest, 'triangle', 224, 74, 0.30, 0.003, 0.085, now + 0.19, 0, 0.14);
+    }
+  }
+
+  /**
+   * Triggers a classic dual-shock N-wave sonic boom (bow shock crack + ~88ms tail shock thump).
+   */
+  public triggerMachBoom(intensity = 1.0): void {
+    const level = clamp(finiteOr(intensity, 1.0), 0.1, 1.5);
+    this.telemetry.machBoomCount += 1;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dryDest = this.dryBus ?? this.masterGain ?? ctx.destination;
+    const masterDest = this.masterGain ?? dryDest;
+
+    // Shock 1: Bow shock compression snap + sub-bass N-wave drop
+    this.playToneEnv(ctx, masterDest, 'sine', 118, 28, 0.68 * level, 0.002, 0.24, now, 0, 0);
+    this.playNoiseBurst(ctx, dryDest, this.whiteBuf, 'highpass', 1200, 1.1, 0.56 * level, 0.001, 0.075, now, 0, 0.32);
+
+    // Shock 2: Trailing tail shock (~88 ms N-wave separation) + echoing low pressure crack
+    const tailTime = now + 0.088;
+    this.playToneEnv(ctx, masterDest, 'sine', 94, 24, 0.58 * level, 0.002, 0.34, tailTime, 0, 0);
+    this.playNoiseSweep(
+      ctx,
+      dryDest,
+      this.brownBuf,
+      'bandpass',
+      860,
+      165,
+      1.05,
+      0.48 * level,
+      0.003,
+      0.52,
+      tailTime,
+      0.38
+    );
+  }
+
+  /**
+   * Triggers dry VHF squelch-reacquisition carrier pop + narrowband FM lock chirp.
+   * Always bypasses cavern reverb so it sounds sealed inside helmet/cockpit radio.
+   */
+  public triggerVhfCarrierPop(intensity = 0.85): void {
+    const level = clamp(finiteOr(intensity, 0.85), 0.05, 1.4);
+    this.telemetry.vhfCarrierPopCount += 1;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.headsetDryBus ?? this.masterGain ?? ctx.destination;
+
+    // Crisp carrier-open RF click
+    this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass', 1650, 3.8, 0.36 * level, 0.001, 0.026, now, 0, 0);
+    // Brief squelch tail burst
+    this.playNoiseBurst(ctx, dest, this.whiteBuf, 'bandpass', 1980, 2.2, 0.24 * level, 0.002, 0.088, now + 0.014, 0, 0);
+    // Carrier lock tone chirp
+    this.playToneEnv(ctx, dest, 'sine', 1240, 1520, 0.16 * level, 0.002, 0.036, now + 0.006, 0, 0);
+  }
+
+  /**
+   * Continuous zero-allocation update modulating Runner's Flow wind-rush bandpass,
+   * cavern reverb wet/dry mix, Max-Q structural hull creak, vacuum conduction hum,
+   * reentry plasma roar + VHF blackout RF static, and passive Harmonic Resonance Scanner pulses.
+   */
+  public update(state: JourneymanAudioState, dt: number): void {
+    const safeDt = Number.isFinite(dt) && dt > 0 ? clamp(dt, 0, 0.25) : 0;
+    this.continuousTime += safeDt;
+
+    if (state.muted !== undefined) {
+      const nextMuted = Boolean(state.muted);
+      if (nextMuted !== this.muted) {
+        this.setMuted(nextMuted);
+      }
+    }
+
+    // One-tick VHF carrier reacquisition edge detection
+    const reacquired = Boolean(state.carrierReacquired);
+    if (reacquired && !this.lastCarrierReacquired) {
+      this.triggerVhfCarrierPop();
+    }
+    this.lastCarrierReacquired = reacquired;
+
+    const speedMs = Math.max(0, finiteOr(state.speedMs, 0));
+    const flow = finite01(state.flowFactor);
+    const vacuum =
+      state.vacuumFactor !== undefined
+        ? finite01(state.vacuumFactor)
+        : state.inVacuum
+          ? 1
+          : 0;
+    const airFactor = 1 - vacuum;
+    const cavern = finite01(state.cavernFactor);
+    const maxQ = finite01(state.maxQFactor);
+    const heat = finite01(state.reentryHeat !== undefined ? state.reentryHeat : state.reentryHeatFactor);
+    const vhfBlackout = Boolean(state.isVhfBlackout || state.vhfBlackoutActive);
+    const headYaw = finiteOr(state.headYawRad, 0);
+
+    // 1. Runner's Flow wind-rush bandpass (attenuates cleanly in vacuum)
+    const speedNorm = clamp(speedMs / 18, 0, 1);
+    const windMix = clamp(speedNorm * 0.55 + flow * 0.65, 0, 1) * airFactor;
+    const windFreq = safeFreq(260 + windMix * 1940);
+    const windQ = 0.65 + flow * 1.1;
+    const windGain = windMix > 0.01 ? safeGain(windMix * 0.34) : MIN_AUDIO_GAIN;
+
+    // 2. Cavern reverb wet/dry crossfade
+    const reverbWet = clamp(0.02 + cavern * 0.70, 0.02, 0.78);
+    const dryGain = clamp(1.0 - cavern * 0.28, 0.65, 1.0);
+
+    // 3. Max-Q hull creak (deterministic modulation, zero allocations)
+    this.creakPhase += safeDt * (1.8 + maxQ * 4.4);
+    if (this.creakPhase > Math.PI * 2) {
+      this.creakPhase -= Math.PI * 2;
+    }
+    const creakPulse = 0.55 + 0.45 * Math.sin(this.creakPhase * 2.0 + Math.sin(this.creakPhase));
+    const maxQActive = maxQ > 0.08 ? clamp((maxQ - 0.08) / 0.92, 0, 1) : 0;
+    const maxQGain = maxQActive > 0 ? safeGain(maxQActive * maxQActive * 0.24 * creakPulse) : MIN_AUDIO_GAIN;
+    const maxQFreq = safeFreq(190 + maxQActive * 420 + Math.sin(this.creakPhase) * 85 * maxQActive);
+
+    // 4. Vacuum internal conduction hum
+    const vacuumGain = vacuum > 0.02 ? safeGain(vacuum * 0.16) : MIN_AUDIO_GAIN;
+
+    // 5. Reentry plasma roar + VHF blackout RF static
+    const roarRipple = 0.86 + 0.14 * Math.sin(this.continuousTime * 19.3);
+    const reentryActive = heat > 0.03 ? clamp((heat - 0.03) / 0.97, 0, 1) : 0;
+    const reentryGain = reentryActive > 0 ? safeGain(reentryActive * 0.36 * roarRipple) : MIN_AUDIO_GAIN;
+    const reentryFreq = safeFreq(320 + reentryActive * 1240);
+
+    let vhfStaticGain = MIN_AUDIO_GAIN;
+    if (vhfBlackout) {
+      vhfStaticGain = 0.20;
+    } else if (heat > 0.24) {
+      vhfStaticGain = safeGain(clamp((heat - 0.24) / 0.18, 0, 1) * 0.055);
+    }
+
+    // 6. Passive Harmonic Resonance Scanner pulse
+    const scannerObj = state.scanner;
+    const scanActive = scannerObj ? Boolean(scannerObj.active) : Boolean(state.scannerActive);
+    const scanStrength = finite01(scannerObj ? scannerObj.signalStrength : state.scannerSignalStrength);
+    const scanCone: ScannerBearingCone = scannerObj
+      ? scannerObj.bearingCone
+      : (state.scannerBearingCone ?? 'NONE');
+    const scanPulseRaw = scannerObj ? scannerObj.pulseRateHz : state.scannerPulseRateHz;
+    const scanPulseRate =
+      scanActive && scanStrength > 0.001 && scanCone !== 'NONE'
+        ? clamp(finiteOr(scanPulseRaw, 0.6 + scanStrength * 5.9), 0.4, 8.0)
+        : 0;
+    const scanFreqBase = safeFreq(
+      finiteOr(scannerObj ? scannerObj.resonanceFreqHz : state.scannerResonanceFreqHz, 440)
+    );
+
+    let scanPan = 0;
+    let scanFilterFreq = 2200;
+    let scanFreq = scanFreqBase;
+    if (scanCone === 'LEFT') {
+      scanPan = rotateBinauralPan(-1, 0, headYaw, SCANNER_BEAR_PAN_MAX);
+      scanFilterFreq = 1950;
+    } else if (scanCone === 'RIGHT') {
+      scanPan = rotateBinauralPan(1, 0, headYaw, SCANNER_BEAR_PAN_MAX);
+      scanFilterFreq = 1950;
+    } else if (scanCone === 'AHEAD') {
+      scanPan = rotateBinauralPan(0, 1, headYaw, SCANNER_BEAR_PAN_MAX);
+      scanFilterFreq = 2600;
+    } else if (scanCone === 'BEHIND') {
+      scanPan = rotateBinauralPan(0, -1, headYaw, SCANNER_BEAR_PAN_MAX);
+      scanFilterFreq = 880;
+      scanFreq = safeFreq(scanFreqBase * 0.94);
+    }
+
+    // Update pre-allocated telemetry fields (zero heap alloc)
+    this.telemetry.windFreqHz = windFreq;
+    this.telemetry.windGain = windGain;
+    this.telemetry.reverbWetGain = reverbWet;
+    this.telemetry.dryGain = dryGain;
+    this.telemetry.maxQGain = maxQGain;
+    this.telemetry.vacuumGain = vacuumGain;
+    this.telemetry.reentryGain = reentryGain;
+    this.telemetry.vhfStaticGain = vhfStaticGain;
+    this.telemetry.scannerPan = scanPan;
+    this.telemetry.scannerFreqHz = scanFreq;
+    this.telemetry.scannerPulseRateHz = scanPulseRate;
+
+    let shouldPulseScanner = false;
+    if (scanPulseRate > 0) {
+      this.scannerPhase += safeDt * scanPulseRate;
+      if (this.scannerPhase >= 1) {
+        this.scannerPhase -= Math.floor(this.scannerPhase);
+        shouldPulseScanner = true;
+        this.telemetry.scannerPulseCount += 1;
+      }
+    } else {
+      this.scannerPhase = 0;
+    }
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed) return;
+
+    const now = this.now();
+    const tau = 0.05;
+
+    if (this.windFilter) {
+      setParamTarget(this.windFilter.frequency, windFreq, now, tau);
+      setParamTarget(this.windFilter.Q, windQ, now, tau);
+    }
+    if (this.windGain) {
+      setParamTarget(this.windGain.gain, windGain, now, tau);
+    }
+    if (this.reverbWetGain) {
+      setParamTarget(this.reverbWetGain.gain, reverbWet, now, 0.08);
+    }
+    if (this.dryBus) {
+      setParamTarget(this.dryBus.gain, dryGain, now, 0.08);
+    }
+    if (this.maxQBandpass) {
+      setParamTarget(this.maxQBandpass.frequency, maxQFreq, now, 0.04);
+    }
+    if (this.maxQOsc) {
+      setParamTarget(this.maxQOsc.frequency, safeFreq(72 + maxQActive * 44), now, 0.05);
+    }
+    if (this.maxQGain) {
+      setParamTarget(this.maxQGain.gain, maxQGain, now, 0.045);
+    }
+    if (this.vacuumGain) {
+      setParamTarget(this.vacuumGain.gain, vacuumGain, now, 0.09);
+    }
+    if (this.reentryFilter) {
+      setParamTarget(this.reentryFilter.frequency, reentryFreq, now, 0.045);
+    }
+    if (this.reentryGain) {
+      setParamTarget(this.reentryGain.gain, reentryGain, now, 0.045);
+    }
+    if (this.vhfStaticGain) {
+      setParamTarget(this.vhfStaticGain.gain, vhfStaticGain, now, 0.03);
+    }
+
+    if (this.scannerPanner) {
+      setParamValue(this.scannerPanner.pan, scanPan, now);
+    }
+    if (this.scannerFilter) {
+      setParamTarget(this.scannerFilter.frequency, scanFilterFreq, now, 0.04);
+    }
+    if (this.scannerOsc) {
+      setParamValue(this.scannerOsc.frequency, scanFreq, now);
+    }
+    if (this.scannerHarmonicOsc) {
+      setParamValue(this.scannerHarmonicOsc.frequency, safeFreq(scanFreq * 1.5), now);
+    }
+
+    if (this.scannerGain) {
+      if (scanPulseRate <= 0 || this.muted) {
+        setParamTarget(this.scannerGain.gain, MIN_AUDIO_GAIN, now, 0.03);
+      } else if (shouldPulseScanner) {
+        const peak = safeGain(0.06 + scanStrength * 0.20);
+        const pulseDur = clamp(0.18 / Math.sqrt(Math.max(0.6, scanPulseRate)), 0.055, 0.22);
+        cancelParam(this.scannerGain.gain, now);
+        setParamValue(this.scannerGain.gain, MIN_AUDIO_GAIN, now);
+        rampParamLin(this.scannerGain.gain, peak, now + 0.008);
+        rampParamExp(this.scannerGain.gain, MIN_AUDIO_GAIN, now + pulseDur);
+      }
+    }
+  }
+
+  /**
+   * Idempotent teardown disconnecting all persistent nodes.
+   * Only closes the AudioContext if this engine created it via `unlock()`.
+   */
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.teardownGraph(this.ownsContext);
+    this.ctx = null;
+    this.ownsContext = false;
+    this.telemetry.ready = false;
+  }
+
+  private now(): number {
+    if (!this.ctx || !Number.isFinite(this.ctx.currentTime)) return 0;
+    return this.ctx.currentTime;
+  }
+
+  private nextRand(): number {
+    // Deterministic 32-bit xorshift/LCG
+    this.lcgState = (Math.imul(this.lcgState, 1664525) + 1013904223) >>> 0;
+    return this.lcgState / 0x100000000;
+  }
+
+  private getBuffer(kind: NoiseBufferKind): AudioBuffer | null {
+    switch (kind) {
+      case 'white':
+        return this.whiteBuf;
+      case 'pink':
+        return this.pinkBuf;
+      case 'brown':
+        return this.brownBuf;
+      case 'crackle':
+        return this.crackleBuf;
+      default:
+        return this.whiteBuf;
+    }
+  }
+
+  private createPanner(ctx: AudioContext, pan: number): StereoPannerNode | null {
+    if (typeof ctx.createStereoPanner !== 'function') return null;
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = Number.isFinite(pan) ? clamp(pan, -1, 1) : 0;
+    return panner;
+  }
+
+  private initGraph(ctx: AudioContext): void {
+    const dest = this.destinationOverride ?? ctx.destination;
+    const now = this.now();
+
+    // Optional master dynamics compressor prevents clipping during layered impacts & booms
+    let masterDest: AudioNode = dest;
+    if (typeof ctx.createDynamicsCompressor === 'function') {
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -12;
+      comp.knee.value = 16;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.16;
+      comp.connect(dest);
+      this.compressor = comp;
+      masterDest = comp;
+    }
+
+    const master = ctx.createGain();
+    master.gain.value = this.muted ? MIN_AUDIO_GAIN : Math.max(MIN_AUDIO_GAIN, this.masterGainLevel);
+    master.connect(masterDest);
+    this.masterGain = master;
+
+    const dryBus = ctx.createGain();
+    dryBus.gain.value = 1.0;
+    dryBus.connect(master);
+    this.dryBus = dryBus;
+
+    // Sealed headset/suit dry bus (strictly bypasses cavernConvolver)
+    const headsetDryBus = ctx.createGain();
+    headsetDryBus.gain.value = 1.0;
+    headsetDryBus.connect(master);
+    this.headsetDryBus = headsetDryBus;
+
+    // Generate shared procedural buffers once
+    this.whiteBuf = this.buildNoiseBuffer(ctx, 'white', 1.2);
+    this.pinkBuf = this.buildNoiseBuffer(ctx, 'pink', 1.5);
+    this.brownBuf = this.buildNoiseBuffer(ctx, 'brown', 1.5);
+    this.crackleBuf = this.buildNoiseBuffer(ctx, 'crackle', 0.9);
+    this.cavernIrBuf = this.buildCavernImpulseBuffer(ctx, 1.35);
+
+    // Cavern reverb send -> convolver -> wet gain -> master
+    const reverbSend = ctx.createGain();
+    reverbSend.gain.value = 1.0;
+    this.reverbSend = reverbSend;
+
+    const reverbWet = ctx.createGain();
+    reverbWet.gain.value = 0.02;
+    reverbWet.connect(master);
+    this.reverbWetGain = reverbWet;
+
+    if (typeof ctx.createConvolver === 'function' && this.cavernIrBuf) {
+      const convolver = ctx.createConvolver();
+      convolver.buffer = this.cavernIrBuf;
+      reverbSend.connect(convolver);
+      convolver.connect(reverbWet);
+      this.cavernConvolver = convolver;
+    } else {
+      reverbSend.connect(reverbWet);
+    }
+
+    // Continuous 1: Runner's Flow wind-rush bandpass
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 260;
+    windFilter.Q.value = 0.75;
+    const windGain = ctx.createGain();
+    windGain.gain.value = MIN_AUDIO_GAIN;
+    windFilter.connect(windGain);
+    windGain.connect(dryBus);
+    this.windFilter = windFilter;
+    this.windGain = windGain;
+    this.windSource = this.startLoopBuffer(ctx, this.pinkBuf, windFilter, now);
+
+    // Continuous 2: Max-Q structural hull creak
+    const maxQBandpass = ctx.createBiquadFilter();
+    maxQBandpass.type = 'bandpass';
+    maxQBandpass.frequency.value = 220;
+    maxQBandpass.Q.value = 3.2;
+    const maxQGain = ctx.createGain();
+    maxQGain.gain.value = MIN_AUDIO_GAIN;
+    maxQBandpass.connect(maxQGain);
+    maxQGain.connect(dryBus);
+    this.maxQBandpass = maxQBandpass;
+    this.maxQGain = maxQGain;
+    this.maxQNoiseSource = this.startLoopBuffer(ctx, this.brownBuf, maxQBandpass, now);
+    this.maxQOsc = this.startOsc(ctx, 'sawtooth', 72, maxQBandpass, now);
+
+    // Continuous 3: Vacuum conduction hum (headsetDryBus — internal body/hull transmission)
+    const vacuumLowpass = ctx.createBiquadFilter();
+    vacuumLowpass.type = 'lowpass';
+    vacuumLowpass.frequency.value = 220;
+    vacuumLowpass.Q.value = 1.1;
+    const vacuumGain = ctx.createGain();
+    vacuumGain.gain.value = MIN_AUDIO_GAIN;
+    vacuumLowpass.connect(vacuumGain);
+    vacuumGain.connect(headsetDryBus);
+    this.vacuumLowpass = vacuumLowpass;
+    this.vacuumGain = vacuumGain;
+    this.vacuumOsc1 = this.startOsc(ctx, 'sine', 58, vacuumLowpass, now);
+    this.vacuumOsc2 = this.startOsc(ctx, 'triangle', 116.5, vacuumLowpass, now);
+
+    // Continuous 4: Reentry plasma roar
+    const reentryFilter = ctx.createBiquadFilter();
+    reentryFilter.type = 'lowpass';
+    reentryFilter.frequency.value = 360;
+    reentryFilter.Q.value = 1.4;
+    const reentryGain = ctx.createGain();
+    reentryGain.gain.value = MIN_AUDIO_GAIN;
+    reentryFilter.connect(reentryGain);
+    reentryGain.connect(dryBus);
+    this.reentryFilter = reentryFilter;
+    this.reentryGain = reentryGain;
+    this.reentrySource = this.startLoopBuffer(ctx, this.brownBuf, reentryFilter, now);
+
+    // Continuous 5: VHF blackout RF static (headsetDryBus)
+    const vhfFilter = ctx.createBiquadFilter();
+    vhfFilter.type = 'bandpass';
+    vhfFilter.frequency.value = 1850;
+    vhfFilter.Q.value = 1.85;
+    const vhfGain = ctx.createGain();
+    vhfGain.gain.value = MIN_AUDIO_GAIN;
+    vhfFilter.connect(vhfGain);
+    vhfGain.connect(headsetDryBus);
+    this.vhfStaticFilter = vhfFilter;
+    this.vhfStaticGain = vhfGain;
+    this.vhfStaticSource = this.startLoopBuffer(ctx, this.whiteBuf, vhfFilter, now);
+
+    // Continuous 6: Persistent Harmonic Resonance Scanner voice (headsetDryBus)
+    const scannerFilter = ctx.createBiquadFilter();
+    scannerFilter.type = 'lowpass';
+    scannerFilter.frequency.value = 2200;
+    scannerFilter.Q.value = 1.6;
+    const scannerGain = ctx.createGain();
+    scannerGain.gain.value = MIN_AUDIO_GAIN;
+    const scannerPanner = this.createPanner(ctx, 0);
+    scannerFilter.connect(scannerGain);
+    if (scannerPanner) {
+      scannerGain.connect(scannerPanner);
+      scannerPanner.connect(headsetDryBus);
+    } else {
+      scannerGain.connect(headsetDryBus);
+    }
+
+    const harmonicGain = ctx.createGain();
+    harmonicGain.gain.value = 0.25;
+    harmonicGain.connect(scannerFilter);
+
+    this.scannerFilter = scannerFilter;
+    this.scannerGain = scannerGain;
+    this.scannerPanner = scannerPanner;
+    this.scannerHarmonicGain = harmonicGain;
+    this.scannerOsc = this.startOsc(ctx, 'sine', 440, scannerFilter, now);
+    this.scannerHarmonicOsc = this.startOsc(ctx, 'triangle', 660, harmonicGain, now);
+
+    this.initialized = true;
+    this.telemetry.ready = true;
+  }
+
+  private teardownGraph(closeCtx: boolean): void {
+    stopSafe(this.windSource);
+    stopSafe(this.maxQNoiseSource);
+    stopSafe(this.maxQOsc);
+    stopSafe(this.vacuumOsc1);
+    stopSafe(this.vacuumOsc2);
+    stopSafe(this.reentrySource);
+    stopSafe(this.vhfStaticSource);
+    stopSafe(this.scannerOsc);
+    stopSafe(this.scannerHarmonicOsc);
+
+    disconnectSafe(this.windSource);
+    disconnectSafe(this.windFilter);
+    disconnectSafe(this.windGain);
+    disconnectSafe(this.maxQNoiseSource);
+    disconnectSafe(this.maxQOsc);
+    disconnectSafe(this.maxQBandpass);
+    disconnectSafe(this.maxQGain);
+    disconnectSafe(this.vacuumOsc1);
+    disconnectSafe(this.vacuumOsc2);
+    disconnectSafe(this.vacuumLowpass);
+    disconnectSafe(this.vacuumGain);
+    disconnectSafe(this.reentrySource);
+    disconnectSafe(this.reentryFilter);
+    disconnectSafe(this.reentryGain);
+    disconnectSafe(this.vhfStaticSource);
+    disconnectSafe(this.vhfStaticFilter);
+    disconnectSafe(this.vhfStaticGain);
+    disconnectSafe(this.scannerOsc);
+    disconnectSafe(this.scannerHarmonicOsc);
+    disconnectSafe(this.scannerHarmonicGain);
+    disconnectSafe(this.scannerFilter);
+    disconnectSafe(this.scannerPanner);
+    disconnectSafe(this.scannerGain);
+    disconnectSafe(this.reverbSend);
+    disconnectSafe(this.cavernConvolver);
+    disconnectSafe(this.reverbWetGain);
+    disconnectSafe(this.dryBus);
+    disconnectSafe(this.headsetDryBus);
+    disconnectSafe(this.masterGain);
+    disconnectSafe(this.compressor);
+
+    this.windSource = null;
+    this.windFilter = null;
+    this.windGain = null;
+    this.maxQNoiseSource = null;
+    this.maxQOsc = null;
+    this.maxQBandpass = null;
+    this.maxQGain = null;
+    this.vacuumOsc1 = null;
+    this.vacuumOsc2 = null;
+    this.vacuumLowpass = null;
+    this.vacuumGain = null;
+    this.reentrySource = null;
+    this.reentryFilter = null;
+    this.reentryGain = null;
+    this.vhfStaticSource = null;
+    this.vhfStaticFilter = null;
+    this.vhfStaticGain = null;
+    this.scannerOsc = null;
+    this.scannerHarmonicOsc = null;
+    this.scannerHarmonicGain = null;
+    this.scannerFilter = null;
+    this.scannerPanner = null;
+    this.scannerGain = null;
+    this.reverbSend = null;
+    this.cavernConvolver = null;
+    this.reverbWetGain = null;
+    this.dryBus = null;
+    this.headsetDryBus = null;
+    this.masterGain = null;
+    this.compressor = null;
+
+    this.whiteBuf = null;
+    this.pinkBuf = null;
+    this.brownBuf = null;
+    this.crackleBuf = null;
+    this.cavernIrBuf = null;
+
+    if (closeCtx && this.ctx && typeof this.ctx.close === 'function') {
+      try {
+        const res = this.ctx.close();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          void (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // Ignore teardown close errors
+      }
+    }
+    this.initialized = false;
+  }
+
+  private startLoopBuffer(
+    ctx: AudioContext,
+    buf: AudioBuffer | null,
+    dest: AudioNode,
+    now: number
+  ): AudioBufferSourceNode | null {
+    if (!buf || typeof ctx.createBufferSource !== 'function') return null;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    src.connect(dest);
+    if (typeof src.start === 'function') src.start(now);
+    return src;
+  }
+
+  private startOsc(
+    ctx: AudioContext,
+    type: OscillatorType,
+    freqHz: number,
+    dest: AudioNode,
+    now: number
+  ): OscillatorNode | null {
+    if (typeof ctx.createOscillator !== 'function') return null;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.value = safeFreq(freqHz);
+    osc.connect(dest);
+    if (typeof osc.start === 'function') osc.start(now);
+    return osc;
+  }
+
+  private buildNoiseBuffer(
+    ctx: AudioContext,
+    kind: NoiseBufferKind,
+    durationSec: number
+  ): AudioBuffer | null {
+    if (typeof ctx.createBuffer !== 'function') return null;
+    const sr = Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 48000;
+    const length = Math.max(128, Math.floor(sr * durationSec));
+    const buf = ctx.createBuffer(1, length, sr);
+    const data = buf.getChannelData(0);
+
+    let pink0 = 0;
+    let pink1 = 0;
+    let pink2 = 0;
+    let brown = 0;
+
+    for (let i = 0; i < length; i++) {
+      const white = this.nextRand() * 2 - 1;
+      if (kind === 'white') {
+        data[i] = white * 0.85;
+      } else if (kind === 'pink') {
+        pink0 = 0.997 * pink0 + white * 0.029;
+        pink1 = 0.985 * pink1 + white * 0.032;
+        pink2 = 0.950 * pink2 + white * 0.048;
+        data[i] = clamp((pink0 + pink1 + pink2 + white * 0.18) * 1.4, -0.98, 0.98);
+      } else if (kind === 'brown') {
+        brown = clamp((brown + white * 0.06) * 0.985, -1, 1);
+        data[i] = brown * 1.4;
+      } else {
+        // Sparse granular crackle (snow crystals, salt crust, ice crampon chips)
+        const spike = this.nextRand() > 0.945 ? (this.nextRand() * 2 - 1) * 1.25 : 0;
+        pink0 = 0.97 * pink0 + white * 0.06;
+        data[i] = clamp(pink0 * 0.55 + spike, -0.98, 0.98);
+      }
+    }
+    return buf;
+  }
+
+  private buildCavernImpulseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer | null {
+    if (typeof ctx.createBuffer !== 'function') return null;
+    const sr = Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0 ? ctx.sampleRate : 48000;
+    const length = Math.max(256, Math.floor(sr * durationSec));
+    const buf = ctx.createBuffer(2, length, sr);
+
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buf.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        const t = i / length;
+        const env = Math.pow(1 - t, 2.35);
+        // Subtle early stone-wall reflections
+        let reflection = 0;
+        if (i === Math.floor(sr * (0.019 + ch * 0.004))) reflection = 0.55;
+        else if (i === Math.floor(sr * (0.043 + ch * 0.006))) reflection = 0.36;
+        else if (i === Math.floor(sr * (0.078 + ch * 0.005))) reflection = 0.22;
+        data[i] = clamp((this.nextRand() * 2 - 1) * env * 0.72 + reflection, -1, 1);
+      }
+    }
+    return buf;
+  }
+
+  private playNoiseBurst(
+    ctx: AudioContext,
+    dest: AudioNode,
+    buf: AudioBuffer | null,
+    filterType: BiquadFilterType,
+    freqHz: number,
+    Q: number,
+    gainPeak: number,
+    attackSec: number,
+    decaySec: number,
+    startTime: number,
+    pan: number,
+    reverbSendAmt: number
+  ): void {
+    if (!buf || typeof ctx.createBufferSource !== 'function') return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    setParamValue(filter.frequency, safeFreq(freqHz), startTime);
+    setParamValue(filter.Q, Math.max(0.2, Q), startTime);
+
+    const env = ctx.createGain();
+    const peak = safeGain(gainPeak);
+    const atk = Math.max(0.001, attackSec);
+    const dec = Math.max(0.015, decaySec);
+    setParamValue(env.gain, MIN_AUDIO_GAIN, startTime);
+    rampParamLin(env.gain, peak, startTime + atk);
+    rampParamExp(env.gain, MIN_AUDIO_GAIN, startTime + atk + dec);
+
+    const panner = this.createPanner(ctx, pan);
+    if (panner) {
+      setParamValue(panner.pan, clamp(pan, -1, 1), startTime);
+    }
+
+    src.connect(filter);
+    filter.connect(env);
+    let sendTap: GainNode | null = null;
+    if (panner) {
+      env.connect(panner);
+      panner.connect(dest);
+      if (reverbSendAmt > 0 && this.reverbSend) {
+        sendTap = ctx.createGain();
+        sendTap.gain.value = clamp(reverbSendAmt, 0, 1);
+        panner.connect(sendTap);
+        sendTap.connect(this.reverbSend);
+      }
+    } else {
+      env.connect(dest);
+      if (reverbSendAmt > 0 && this.reverbSend) {
+        sendTap = ctx.createGain();
+        sendTap.gain.value = clamp(reverbSendAmt, 0, 1);
+        env.connect(sendTap);
+        sendTap.connect(this.reverbSend);
+      }
+    }
+
+    src.onended = () => {
+      disconnectSafe(src);
+      disconnectSafe(filter);
+      disconnectSafe(env);
+      disconnectSafe(panner);
+      disconnectSafe(sendTap);
+    };
+
+    const endTime = startTime + atk + dec + 0.04;
+    if (typeof src.start === 'function') src.start(startTime);
+    if (typeof src.stop === 'function') src.stop(endTime);
+  }
+
+  private playNoiseSweep(
+    ctx: AudioContext,
+    dest: AudioNode,
+    buf: AudioBuffer | null,
+    filterType: BiquadFilterType,
+    startFreqHz: number,
+    endFreqHz: number,
+    Q: number,
+    gainPeak: number,
+    attackSec: number,
+    decaySec: number,
+    startTime: number,
+    reverbSendAmt: number
+  ): void {
+    if (!buf || typeof ctx.createBufferSource !== 'function') return;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    setParamValue(filter.frequency, safeFreq(startFreqHz), startTime);
+    rampParamExp(filter.frequency, safeFreq(endFreqHz), startTime + Math.max(0.02, attackSec + decaySec));
+    setParamValue(filter.Q, Math.max(0.2, Q), startTime);
+
+    const env = ctx.createGain();
+    const peak = safeGain(gainPeak);
+    const atk = Math.max(0.001, attackSec);
+    const dec = Math.max(0.02, decaySec);
+    setParamValue(env.gain, MIN_AUDIO_GAIN, startTime);
+    rampParamLin(env.gain, peak, startTime + atk);
+    rampParamExp(env.gain, MIN_AUDIO_GAIN, startTime + atk + dec);
+
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(dest);
+
+    let sendTap: GainNode | null = null;
+    if (reverbSendAmt > 0 && this.reverbSend) {
+      sendTap = ctx.createGain();
+      sendTap.gain.value = clamp(reverbSendAmt, 0, 1);
+      env.connect(sendTap);
+      sendTap.connect(this.reverbSend);
+    }
+
+    src.onended = () => {
+      disconnectSafe(src);
+      disconnectSafe(filter);
+      disconnectSafe(env);
+      disconnectSafe(sendTap);
+    };
+
+    const endTime = startTime + atk + dec + 0.04;
+    if (typeof src.start === 'function') src.start(startTime);
+    if (typeof src.stop === 'function') src.stop(endTime);
+  }
+
+  private playToneEnv(
+    ctx: AudioContext,
+    dest: AudioNode,
+    type: OscillatorType,
+    startFreqHz: number,
+    endFreqHz: number,
+    gainPeak: number,
+    attackSec: number,
+    decaySec: number,
+    startTime: number,
+    pan: number,
+    reverbSendAmt: number
+  ): void {
+    if (typeof ctx.createOscillator !== 'function') return;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    setParamValue(osc.frequency, safeFreq(startFreqHz), startTime);
+    const atk = Math.max(0.001, attackSec);
+    const dec = Math.max(0.015, decaySec);
+    rampParamExp(osc.frequency, safeFreq(endFreqHz), startTime + atk + dec);
+
+    const env = ctx.createGain();
+    const peak = safeGain(gainPeak);
+    setParamValue(env.gain, MIN_AUDIO_GAIN, startTime);
+    rampParamLin(env.gain, peak, startTime + atk);
+    rampParamExp(env.gain, MIN_AUDIO_GAIN, startTime + atk + dec);
+
+    const panner = this.createPanner(ctx, pan);
+    if (panner) {
+      setParamValue(panner.pan, clamp(pan, -1, 1), startTime);
+    }
+
+    osc.connect(env);
+    let sendTap: GainNode | null = null;
+    if (panner) {
+      env.connect(panner);
+      panner.connect(dest);
+      if (reverbSendAmt > 0 && this.reverbSend) {
+        sendTap = ctx.createGain();
+        sendTap.gain.value = clamp(reverbSendAmt, 0, 1);
+        panner.connect(sendTap);
+        sendTap.connect(this.reverbSend);
+      }
+    } else {
+      env.connect(dest);
+      if (reverbSendAmt > 0 && this.reverbSend) {
+        sendTap = ctx.createGain();
+        sendTap.gain.value = clamp(reverbSendAmt, 0, 1);
+        env.connect(sendTap);
+        sendTap.connect(this.reverbSend);
+      }
+    }
+
+    osc.onended = () => {
+      disconnectSafe(osc);
+      disconnectSafe(env);
+      disconnectSafe(panner);
+      disconnectSafe(sendTap);
+    };
+
+    const endTime = startTime + atk + dec + 0.03;
+    if (typeof osc.start === 'function') osc.start(startTime);
+    if (typeof osc.stop === 'function') osc.stop(endTime);
+  }
+}

@@ -1,0 +1,597 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  FOOTSTEP_ALTERNATE_PAN,
+  JourneymanAudioEngine,
+  MIN_AUDIO_GAIN,
+  SCANNER_BEAR_PAN_MAX,
+  SURFACE_FOOTSTEP_RECIPES,
+  WALL_RUN_PAN_MAGNITUDE,
+} from '../src/audio/journeymanAudio';
+import { ALL_SURFACE_MATERIALS } from '../src/sim/vehicleMode';
+
+interface ParamCall {
+  op: 'set' | 'target' | 'lin' | 'exp' | 'cancel';
+  value: number;
+  time: number;
+}
+
+interface MockAudioParam {
+  value: number;
+  calls: ParamCall[];
+  setValueAtTime: (value: number, startTime: number) => void;
+  setTargetAtTime: (target: number, startTime: number, timeConstant: number) => void;
+  linearRampToValueAtTime: (value: number, endTime: number) => void;
+  exponentialRampToValueAtTime: (value: number, endTime: number) => void;
+  cancelScheduledValues: (cancelTime: number) => void;
+}
+
+interface MockAudioNode {
+  kind: string;
+  id: number;
+  connections: MockAudioNode[];
+  disconnected: boolean;
+  connect: (dest: MockAudioNode) => MockAudioNode;
+  disconnect: () => void;
+  onended: (() => void) | null;
+  gain?: MockAudioParam;
+  frequency?: MockAudioParam;
+  Q?: MockAudioParam;
+  pan?: MockAudioParam;
+  type?: string;
+  buffer?: unknown;
+  loop?: boolean;
+  startTimes?: number[];
+  stopTimes?: number[];
+  started?: boolean;
+  stopped?: boolean;
+  start?: (when?: number) => void;
+  stop?: (when?: number) => void;
+  threshold?: MockAudioParam;
+  knee?: MockAudioParam;
+  ratio?: MockAudioParam;
+  attack?: MockAudioParam;
+  release?: MockAudioParam;
+}
+
+function createMockAudioContext(options: { minimal?: boolean } = {}) {
+  let nextId = 1;
+  const nodes: MockAudioNode[] = [];
+  let buffersCreated = 0;
+  let closed = false;
+
+  const makeParam = (initial = 0): MockAudioParam => {
+    const param: MockAudioParam = {
+      value: initial,
+      calls: [],
+      setValueAtTime(value: number, time: number) {
+        this.value = value;
+        this.calls.push({ op: 'set', value, time });
+      },
+      setTargetAtTime(value: number, time: number) {
+        this.value = value;
+        this.calls.push({ op: 'target', value, time });
+      },
+      linearRampToValueAtTime(value: number, time: number) {
+        this.calls.push({ op: 'lin', value, time });
+      },
+      exponentialRampToValueAtTime(value: number, time: number) {
+        this.calls.push({ op: 'exp', value, time });
+      },
+      cancelScheduledValues(time: number) {
+        this.calls.push({ op: 'cancel', value: 0, time });
+      },
+    };
+    return param;
+  };
+
+  const makeNode = (kind: string, extra: Partial<MockAudioNode> = {}): MockAudioNode => {
+    const node: MockAudioNode = {
+      kind,
+      id: nextId++,
+      connections: [],
+      disconnected: false,
+      onended: null,
+      connect(dest: MockAudioNode) {
+        this.connections.push(dest);
+        return dest;
+      },
+      disconnect() {
+        this.disconnected = true;
+      },
+      ...extra,
+    };
+    nodes.push(node);
+    return node;
+  };
+
+  const ctx = {
+    state: 'running' as AudioContextState,
+    sampleRate: 48000,
+    currentTime: 10.0,
+    destination: makeNode('destination'),
+    resume: vi.fn(() => Promise.resolve()),
+    close: vi.fn(() => {
+      closed = true;
+      return Promise.resolve();
+    }),
+    createGain: () => makeNode('gain', { gain: makeParam(1) }),
+    createBiquadFilter: () =>
+      makeNode('biquad', {
+        type: 'lowpass',
+        frequency: makeParam(800),
+        Q: makeParam(1),
+        gain: makeParam(0),
+      }),
+    createOscillator: () => {
+      const startTimes: number[] = [];
+      const stopTimes: number[] = [];
+      return makeNode('oscillator', {
+        type: 'sine',
+        frequency: makeParam(440),
+        startTimes,
+        stopTimes,
+        started: false,
+        stopped: false,
+        start(when = 0) {
+          this.started = true;
+          startTimes.push(when);
+        },
+        stop(when = 0) {
+          this.stopped = true;
+          stopTimes.push(when);
+        },
+      });
+    },
+    createBuffer: (channels: number, length: number, sampleRate: number) => {
+      buffersCreated += 1;
+      const chData = Array.from({ length: channels }, () => new Float32Array(length));
+      return {
+        numberOfChannels: channels,
+        length,
+        sampleRate,
+        duration: length / sampleRate,
+        getChannelData: (c: number) => chData[c],
+      };
+    },
+    createBufferSource: () => {
+      const startTimes: number[] = [];
+      const stopTimes: number[] = [];
+      return makeNode('bufferSource', {
+        buffer: null,
+        loop: false,
+        startTimes,
+        stopTimes,
+        started: false,
+        stopped: false,
+        start(when = 0) {
+          this.started = true;
+          startTimes.push(when);
+        },
+        stop(when = 0) {
+          this.stopped = true;
+          stopTimes.push(when);
+        },
+      });
+    },
+  } as Record<string, unknown>;
+
+  if (!options.minimal) {
+    ctx.createStereoPanner = () => makeNode('panner', { pan: makeParam(0) });
+    ctx.createConvolver = () => makeNode('convolver', { buffer: null });
+    ctx.createDynamicsCompressor = () =>
+      makeNode('compressor', {
+        threshold: makeParam(-12),
+        knee: makeParam(16),
+        ratio: makeParam(4),
+        attack: makeParam(0.004),
+        release: makeParam(0.16),
+      });
+  }
+
+  return {
+    ctx: ctx as unknown as AudioContext,
+    nodes,
+    getBuffersCreated: () => buffersCreated,
+    isClosed: () => closed,
+    setTime: (t: number) => {
+      (ctx as { currentTime: number }).currentTime = t;
+    },
+    canReach: (start: MockAudioNode, target: MockAudioNode): boolean => {
+      const seen = new Set<MockAudioNode>();
+      const stack = [start];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        if (cur === target) return true;
+        if (seen.has(cur)) continue;
+        seen.add(cur);
+        for (const next of cur.connections) stack.push(next);
+      }
+      return false;
+    },
+  };
+}
+
+describe('JourneymanAudioEngine (D9)', () => {
+  it('1. Operates safely with null AudioContext and unavailable window.AudioContext in Node', () => {
+    const engine = new JourneymanAudioEngine(null);
+    expect(engine.isReady()).toBe(false);
+    expect(engine.unlock()).toBe(false);
+
+    for (const kind of ALL_SURFACE_MATERIALS) {
+      engine.triggerFootstep(kind, 0.9, true, true);
+      engine.triggerFootstep(kind, 0.7, false, false);
+    }
+    engine.triggerWallRunTap(-1, 0.9);
+    engine.triggerWallRunTap(1, 0.9);
+    engine.triggerVaultSlap();
+    engine.triggerLandingImpact(-8.5, 'rock', false);
+    engine.triggerLandingImpact(-12, 'water', true);
+    engine.triggerHydraulicGear(true);
+    engine.triggerHydraulicGear(false);
+    engine.triggerMachBoom();
+    engine.triggerVhfCarrierPop();
+    engine.update(
+      {
+        speedMs: Number.NaN,
+        flowFactor: Number.POSITIVE_INFINITY,
+        cavernFactor: -1,
+        maxQFactor: 4,
+        reentryHeat: Number.NaN,
+        scanner: {
+          active: true,
+          signalStrength: 0.9,
+          bearingCone: 'LEFT',
+        },
+      },
+      Number.NaN
+    );
+    engine.update({ carrierReacquired: true }, 1 / 60);
+    engine.setMuted(true);
+    engine.setMasterGain(0.5);
+    expect(engine.getTelemetry().stepCount).toBe(18);
+    expect(engine.getTelemetry().wallTapCount).toBe(2);
+    expect(engine.getTelemetry().machBoomCount).toBe(1);
+    expect(engine.getTelemetry().vhfCarrierPopCount).toBe(2);
+    expect(Number.isFinite(engine.getTelemetry().windFreqHz)).toBe(true);
+
+    // Idempotent dispose
+    engine.dispose();
+    engine.dispose();
+    expect(engine.isReady()).toBe(false);
+  });
+
+  it('2. Wires persistent WebAudio graph with dry headset bypass of cavernConvolver and cleans up one-shots', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+    expect(engine.isReady()).toBe(true);
+
+    const convolvers = mock.nodes.filter((n) => n.kind === 'convolver');
+    expect(convolvers.length).toBe(1);
+    const convolver = convolvers[0];
+    expect(convolver.buffer).toBeTruthy();
+
+    // All 4 procedural noise buffers + 1 stereo cavern IR buffer built once
+    expect(mock.getBuffersCreated()).toBe(5);
+    const initNodeCount = mock.nodes.length;
+
+    // VHF carrier pop must strictly bypass cavernConvolver (sealed dry radio path)
+    engine.triggerVhfCarrierPop(0.9);
+    const popNodes = mock.nodes.slice(initNodeCount);
+    expect(popNodes.length).toBeGreaterThanOrEqual(6);
+    const popSources = popNodes.filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+    expect(popSources.length).toBe(3); // RF click + squelch tail + lock chirp
+    for (const s of popSources) {
+      expect(mock.canReach(s, convolver)).toBe(false);
+      expect(mock.canReach(s, mock.ctx.destination as unknown as MockAudioNode)).toBe(true);
+      expect(typeof s.onended).toBe('function');
+      s.onended?.();
+      expect(s.disconnected).toBe(true);
+    }
+
+    // Minimal mock without StereoPanner / Convolver / DynamicsCompressor must still run cleanly
+    const minimalMock = createMockAudioContext({ minimal: true });
+    const minEngine = new JourneymanAudioEngine(minimalMock.ctx);
+    expect(minEngine.isReady()).toBe(true);
+    minEngine.triggerFootstep('ice', 0.8, true, true);
+    minEngine.triggerWallRunTap(-1, 0.9);
+    minEngine.triggerMachBoom();
+    minEngine.triggerVhfCarrierPop();
+    minEngine.update({ cavernFactor: 0.7, scannerActive: true, scannerSignalStrength: 0.8, scannerBearingCone: 'RIGHT' }, 0.5);
+    minEngine.dispose();
+    engine.dispose();
+    // External AudioContext is NOT closed by dispose()
+    expect(mock.isClosed()).toBe(false);
+  });
+
+  it('3. Stereo wall-run tap panning is strictly -0.72 (left wall) and +0.72 (right wall)', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+
+    const beforeLeft = mock.nodes.length;
+    engine.triggerWallRunTap(-1, 0.9);
+    const leftPanners = mock.nodes.slice(beforeLeft).filter((n) => n.kind === 'panner');
+    expect(leftPanners.length).toBeGreaterThanOrEqual(3);
+    for (const p of leftPanners) {
+      expect(p.pan?.value).toBeCloseTo(-WALL_RUN_PAN_MAGNITUDE, 6);
+      expect(p.pan?.value).toBeCloseTo(-0.72, 6);
+    }
+    expect(engine.getTelemetry().lastWallTapPan).toBeCloseTo(-0.72, 6);
+
+    const beforeRight = mock.nodes.length;
+    engine.triggerWallRunTap(1, 0.9);
+    const rightPanners = mock.nodes.slice(beforeRight).filter((n) => n.kind === 'panner');
+    expect(rightPanners.length).toBeGreaterThanOrEqual(3);
+    for (const p of rightPanners) {
+      expect(p.pan?.value).toBeCloseTo(WALL_RUN_PAN_MAGNITUDE, 6);
+      expect(p.pan?.value).toBeCloseTo(0.72, 6);
+    }
+    expect(engine.getTelemetry().lastWallTapPan).toBeCloseTo(0.72, 6);
+    engine.dispose();
+  });
+
+  it('4. Covers all 9 SurfaceMaterialKind recipes with distinct spectral signatures, L/R pan, and wetBoot overlay', () => {
+    expect(ALL_SURFACE_MATERIALS).toHaveLength(9);
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+
+    const labels = new Set<string>();
+    const signatures = new Set<string>();
+
+    for (const kind of ALL_SURFACE_MATERIALS) {
+      const recipe = SURFACE_FOOTSTEP_RECIPES[kind];
+      expect(recipe).toBeDefined();
+      expect(recipe.kind).toBe(kind);
+      labels.add(recipe.label);
+      signatures.add(
+        `${recipe.noiseBufferKind}:${recipe.filterType}:${recipe.noiseFreqHz}:${recipe.bodyFreqHz}:${recipe.decaySec}:${recipe.toneType ?? 'none'}`
+      );
+
+      const startIdx = mock.nodes.length;
+      engine.triggerFootstep(kind, 0.85, false, true);
+      const dryStepNodes = mock.nodes.slice(startIdx);
+      const drySources = dryStepNodes.filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+      const dryPanners = dryStepNodes.filter((n) => n.kind === 'panner');
+      expect(drySources.length).toBeGreaterThanOrEqual(2);
+      for (const p of dryPanners) {
+        expect(p.pan?.value).toBeCloseTo(-FOOTSTEP_ALTERNATE_PAN, 6);
+      }
+
+      // Wet boot overlay adds extra splash noise burst + suction pop oscillator
+      const wetStartIdx = mock.nodes.length;
+      engine.triggerFootstep(kind, 0.85, true, false);
+      const wetStepNodes = mock.nodes.slice(wetStartIdx);
+      const wetSources = wetStepNodes.filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+      const wetPanners = wetStepNodes.filter((n) => n.kind === 'panner');
+      expect(wetSources.length).toBe(drySources.length + 2);
+      for (const p of wetPanners) {
+        expect(p.pan?.value).toBeCloseTo(FOOTSTEP_ALTERNATE_PAN, 6);
+      }
+    }
+
+    expect(labels.size).toBe(9);
+    expect(signatures.size).toBe(9);
+    engine.dispose();
+  });
+
+  it('5. Differentiates vault slap, landing impact (clean roll vs slam + water splash), and hydraulic gear', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+
+    const v0 = mock.nodes.length;
+    engine.triggerVaultSlap();
+    expect(mock.nodes.slice(v0).filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator').length).toBe(3);
+
+    const rollStart = mock.nodes.length;
+    engine.triggerLandingImpact(-10, 'rock', true);
+    const rollOscPeak = Math.max(
+      ...mock.nodes
+        .slice(rollStart)
+        .filter((n) => n.kind === 'gain')
+        .flatMap((n) => n.gain?.calls.filter((c) => c.op === 'lin').map((c) => c.value) ?? [])
+    );
+
+    const slamStart = mock.nodes.length;
+    engine.triggerLandingImpact(-10, 'rock', false);
+    const slamOscPeak = Math.max(
+      ...mock.nodes
+        .slice(slamStart)
+        .filter((n) => n.kind === 'gain')
+        .flatMap((n) => n.gain?.calls.filter((c) => c.op === 'lin').map((c) => c.value) ?? [])
+    );
+    expect(slamOscPeak).toBeGreaterThan(rollOscPeak);
+
+    const waterLandStart = mock.nodes.length;
+    engine.triggerLandingImpact(-9, 'water', false);
+    expect(
+      mock.nodes.slice(waterLandStart).filter((n) => n.kind === 'bufferSource').length
+    ).toBeGreaterThanOrEqual(3);
+
+    // Hydraulic gear deploy sweeps filter UP; retract sweeps filter DOWN
+    const deployStart = mock.nodes.length;
+    engine.triggerHydraulicGear(true);
+    const deploySweep = mock.nodes
+      .slice(deployStart)
+      .filter((n) => n.kind === 'biquad')
+      .find((n) => n.frequency?.calls.some((c) => c.op === 'exp'));
+    expect(deploySweep).toBeDefined();
+    const dStart = deploySweep!.frequency!.calls.find((c) => c.op === 'set')!.value;
+    const dEnd = deploySweep!.frequency!.calls.find((c) => c.op === 'exp')!.value;
+    expect(dEnd).toBeGreaterThan(dStart);
+
+    const retractStart = mock.nodes.length;
+    engine.triggerHydraulicGear(false);
+    const retractSweep = mock.nodes
+      .slice(retractStart)
+      .filter((n) => n.kind === 'biquad')
+      .find((n) => n.frequency?.calls.some((c) => c.op === 'exp'));
+    expect(retractSweep).toBeDefined();
+    const rStart = retractSweep!.frequency!.calls.find((c) => c.op === 'set')!.value;
+    const rEnd = retractSweep!.frequency!.calls.find((c) => c.op === 'exp')!.value;
+    expect(rEnd).toBeLessThan(rStart);
+    engine.dispose();
+  });
+
+  it('6. Mach boom emits dual-shock N-wave sub-bass crack and VHF squelch auto-triggers on rising edge', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+
+    const boomStart = mock.nodes.length;
+    engine.triggerMachBoom(1.0);
+    const boomNodes = mock.nodes.slice(boomStart);
+    const subOscs = boomNodes.filter((n) => n.kind === 'oscillator');
+    expect(subOscs.length).toBe(2); // bow shock + tail shock
+    const t0 = subOscs[0].startTimes![0];
+    const t1 = subOscs[1].startTimes![0];
+    expect(t1 - t0).toBeCloseTo(0.088, 3);
+    // Both sub-bass drops sweep downward cleanly
+    for (const osc of subOscs) {
+      const fStart = osc.frequency!.calls.find((c) => c.op === 'set')!.value;
+      const fEnd = osc.frequency!.calls.find((c) => c.op === 'exp')!.value;
+      expect(fStart).toBeLessThan(150);
+      expect(fEnd).toBeLessThan(40);
+    }
+
+    // Rising-edge carrierReacquired inside update() triggers squelch pop exactly once
+    expect(engine.getTelemetry().vhfCarrierPopCount).toBe(0);
+    engine.update({ carrierReacquired: true }, 1 / 60);
+    expect(engine.getTelemetry().vhfCarrierPopCount).toBe(1);
+    engine.update({ carrierReacquired: true }, 1 / 60);
+    expect(engine.getTelemetry().vhfCarrierPopCount).toBe(1);
+    engine.update({ carrierReacquired: false }, 1 / 60);
+    engine.update({ carrierReacquired: true }, 1 / 60);
+    expect(engine.getTelemetry().vhfCarrierPopCount).toBe(2);
+    engine.dispose();
+  });
+
+  it('7. Modulates continuous beds (flow wind, cavern wet/dry, Max-Q, vacuum, reentry, VHF static, scanner)', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+
+    // Calm atmosphere
+    engine.update({ speedMs: 0, flowFactor: 0, cavernFactor: 0, maxQFactor: 0, reentryHeat: 0 }, 1 / 60);
+    const calmWind = engine.getTelemetry().windGain;
+    const calmFreq = engine.getTelemetry().windFreqHz;
+    const calmWet = engine.getTelemetry().reverbWetGain;
+    const calmDry = engine.getTelemetry().dryGain;
+    expect(calmWind).toBe(MIN_AUDIO_GAIN);
+    expect(engine.getTelemetry().vacuumGain).toBe(MIN_AUDIO_GAIN);
+    expect(engine.getTelemetry().reentryGain).toBe(MIN_AUDIO_GAIN);
+    expect(engine.getTelemetry().vhfStaticGain).toBe(MIN_AUDIO_GAIN);
+
+    // High-speed Runner's Flow inside cavern + Max-Q stress
+    engine.update({ speedMs: 16, flowFactor: 0.9, cavernFactor: 0.95, maxQFactor: 0.85 }, 0.1);
+    expect(engine.getTelemetry().windGain).toBeGreaterThan(calmWind);
+    expect(engine.getTelemetry().windFreqHz).toBeGreaterThan(calmFreq + 800);
+    expect(engine.getTelemetry().reverbWetGain).toBeGreaterThan(calmWet + 0.5);
+    expect(engine.getTelemetry().dryGain).toBeLessThan(calmDry);
+    expect(engine.getTelemetry().maxQGain).toBeGreaterThan(0.05);
+
+    // Vacuum silences aerodynamic wind-rush and engages internal conduction hum
+    engine.update({ speedMs: 500, flowFactor: 1, inVacuum: true }, 1 / 60);
+    expect(engine.getTelemetry().windGain).toBe(MIN_AUDIO_GAIN);
+    expect(engine.getTelemetry().vacuumGain).toBeGreaterThan(0.1);
+
+    // Reentry plasma roar + VHF blackout RF static
+    engine.update({ reentryHeatFactor: 0.85, isVhfBlackout: true }, 1 / 60);
+    expect(engine.getTelemetry().reentryGain).toBeGreaterThan(0.2);
+    expect(engine.getTelemetry().vhfStaticGain).toBeGreaterThan(0.15);
+
+    // Passive Harmonic Resonance Scanner stereo pan + pulse rate scaling + head yaw rotation
+    const scannerPanner = mock.nodes.find((n) => n.kind === 'panner')!;
+    const scannerFilter = mock.nodes.filter((n) => n.kind === 'biquad')[5];
+
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.9, bearingCone: 'LEFT', resonanceFreqHz: 528 },
+        headYawRad: 0,
+      },
+      0.2
+    );
+    expect(scannerPanner.pan?.value).toBeCloseTo(-SCANNER_BEAR_PAN_MAX, 5);
+    const fastRate = engine.getTelemetry().scannerPulseRateHz;
+    expect(engine.getTelemetry().scannerPulseCount).toBeGreaterThanOrEqual(1);
+
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.2, bearingCone: 'RIGHT', resonanceFreqHz: 528 },
+        headYawRad: 0,
+      },
+      0.01
+    );
+    expect(scannerPanner.pan?.value).toBeCloseTo(SCANNER_BEAR_PAN_MAX, 5);
+    expect(engine.getTelemetry().scannerPulseRateHz).toBeLessThan(fastRate);
+
+    // AHEAD brighter than BEHIND; head turned +90° left shifts AHEAD into RIGHT ear
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.5, bearingCone: 'AHEAD', resonanceFreqHz: 440 },
+        headYawRad: 0,
+      },
+      0.01
+    );
+    const aheadFilter = scannerFilter.frequency!.value;
+    expect(scannerPanner.pan?.value).toBeCloseTo(0, 5);
+
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.5, bearingCone: 'BEHIND', resonanceFreqHz: 440 },
+        headYawRad: 0,
+      },
+      0.01
+    );
+    const behindFilter = scannerFilter.frequency!.value;
+    expect(behindFilter).toBeLessThan(aheadFilter);
+
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.5, bearingCone: 'AHEAD', resonanceFreqHz: 440 },
+        headYawRad: Math.PI / 2,
+      },
+      0.01
+    );
+    expect(scannerPanner.pan?.value).toBeCloseTo(SCANNER_BEAR_PAN_MAX, 5);
+
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.5, bearingCone: 'NONE', resonanceFreqHz: 440 },
+      },
+      1.0
+    );
+    expect(engine.getTelemetry().scannerPulseRateHz).toBe(0);
+    engine.dispose();
+  });
+
+  it('8. update() performs zero node/buffer allocations across 1000 ticks and reuses telemetry snapshot', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+
+    const nodesBefore = mock.nodes.length;
+    const buffersBefore = mock.getBuffersCreated();
+    const telemetryRef = engine.getTelemetry();
+
+    const state = {
+      speedMs: 14,
+      flowFactor: 0.8,
+      cavernFactor: 0.4,
+      maxQFactor: 0.6,
+      reentryHeat: 0.55,
+      isVhfBlackout: true,
+      scannerActive: true,
+      scannerSignalStrength: 0.75,
+      scannerBearingCone: 'LEFT' as const,
+      scannerResonanceFreqHz: 480,
+      headYawRad: 0.25,
+    };
+
+    for (let i = 0; i < 1000; i++) {
+      mock.setTime(10 + i * (1 / 60));
+      engine.update(state, 1 / 60);
+    }
+
+    expect(mock.nodes.length).toBe(nodesBefore);
+    expect(mock.getBuffersCreated()).toBe(buffersBefore);
+    expect(engine.getTelemetry()).toBe(telemetryRef);
+    expect(telemetryRef.scannerPulseCount).toBeGreaterThan(50);
+    engine.dispose();
+  });
+});
