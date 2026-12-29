@@ -4,6 +4,9 @@ import type { QualityTier } from '../sim/vehicleMode';
 /** Three.js layer reserved for objects rendered into the planar water reflection pass. */
 export const REFLECTION_LAYER = 2;
 
+/** Maximum altitude above ground/water (m) where ULTRA/HIGH tiers render planar reflections. */
+export const PLANAR_REFLECTION_HIGH_MAX_AGL_M = 450;
+
 /** Maximum altitude above ground/water (m) where BALANCED tier renders planar reflections. */
 export const PLANAR_REFLECTION_BALANCED_MAX_AGL_M = 260;
 
@@ -26,8 +29,8 @@ export interface PlanarReflectionTierConfig {
 
 /**
  * Tier-governed half-resolution planar water reflection budgets:
- * - ULTRA:    512x256 every 2 frames
- * - HIGH:     384x192 every 3 frames
+ * - ULTRA:    512x256 every 2 frames, skipped above 450m AGL
+ * - HIGH:     384x192 every 3 frames, skipped above 450m AGL
  * - BALANCED: 256x128 every 4 frames, skipped above 260m AGL
  * - PERF:     OFF (0 draw calls, 0 RT allocations, 0 RT binds)
  */
@@ -37,14 +40,14 @@ export const PLANAR_REFLECTION_TIERS: Readonly<Record<QualityTier, PlanarReflect
     width: 512,
     height: 256,
     cadenceFrames: 2,
-    maxAglM: Number.POSITIVE_INFINITY,
+    maxAglM: PLANAR_REFLECTION_HIGH_MAX_AGL_M,
   },
   HIGH: {
     enabled: true,
     width: 384,
     height: 192,
     cadenceFrames: 3,
-    maxAglM: Number.POSITIVE_INFINITY,
+    maxAglM: PLANAR_REFLECTION_HIGH_MAX_AGL_M,
   },
   BALANCED: {
     enabled: true,

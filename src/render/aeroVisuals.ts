@@ -12,12 +12,84 @@
  */
 
 import * as THREE from 'three';
+import { jetValve } from '../cockpit/jetValve';
 import { assertNever } from '../sim/craftSpecs';
 import { clamp, smoothstep } from '../sim/math';
 import type { AircraftState, CraftTierId, SurfaceWakeKind } from '../sim/types';
 
 const MAX_WAKE_PUFFS = 144;
 const KINETIC_STREAK_COUNT = 48;
+const MAX_RCS_PUFFS = 72;
+const RCS_CHANNEL_COUNT = 12;
+const RCS_AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+const RCS_PUFF_VERT = /* glsl */ `
+  attribute float aAlpha;
+  varying float vAlpha;
+  varying vec3 vColor;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  varying vec3 vLocalPos;
+
+  void main() {
+    vAlpha = aAlpha;
+    #ifdef USE_INSTANCING_COLOR
+      vColor = instanceColor;
+    #else
+      vColor = vec3(0.84, 0.96, 1.0);
+    #endif
+    vLocalPos = position;
+    vec4 instPos = instanceMatrix * vec4(position, 1.0);
+    vec4 mvPos = modelViewMatrix * instPos;
+    vViewPos = -mvPos.xyz;
+    vec3 nWorld = mat3(instanceMatrix) * normal;
+    vec3 nRaw = normalMatrix * nWorld;
+    float nLen = length(nRaw);
+    vNormalView = nLen > 1e-4 ? nRaw / nLen : vec3(0.0, 0.0, 1.0);
+    gl_Position = projectionMatrix * mvPos;
+  }
+`;
+
+const RCS_PUFF_FRAG = /* glsl */ `
+  varying float vAlpha;
+  varying vec3 vColor;
+  varying vec3 vNormalView;
+  varying vec3 vViewPos;
+  varying vec3 vLocalPos;
+
+  void main() {
+    if (vAlpha < 0.008) discard;
+    vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
+    vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
+    float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
+    float softEdge = pow(max(ndotv, 1e-4), 1.15);
+    float throat = smoothstep(-0.45, 0.15, vLocalPos.z);
+    float shockBand = 0.86 + 0.14 * sin(vLocalPos.z * 14.0);
+    float coreHot = smoothstep(0.45, 0.95, vAlpha) * softEdge;
+    vec3 col = mix(vColor * 0.78, vec3(0.96, 0.99, 1.0), coreHot * 0.65);
+    float alpha = clamp(vAlpha * softEdge * (0.72 + 0.28 * throat) * shockBand, 0.0, 0.92);
+    if (alpha < 0.008) discard;
+    gl_FragColor = vec4(col * (0.95 + 0.65 * coreHot), alpha);
+  }
+`;
+
+interface RcsPuffSlot {
+  inUse: boolean;
+  age: number;
+  maxAge: number;
+  px: number;
+  py: number;
+  pz: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+  baseRadius: number;
+  baseLen: number;
+  peakAlpha: number;
+}
 
 const VAPOR_CONE_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -429,6 +501,20 @@ export class AeroVisualsSystem {
   private readonly wakePool: WakePuffSlot[] = [];
   private wakeCursor = 0;
   private wakeColorDirty = false;
+
+  // Single zero-GC InstancedMesh cold-gas 6-DOF RCS puff emitter (mounted inside machConeGroup, <= 1 DC)
+  public readonly rcsPuffMesh: THREE.InstancedMesh;
+  private readonly rcsPuffGeo: THREE.SphereGeometry;
+  private readonly rcsPuffMat: THREE.ShaderMaterial;
+  private readonly rcsAlphaArray = new Float32Array(MAX_RCS_PUFFS);
+  private readonly rcsAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly rcsPool: RcsPuffSlot[] = [];
+  private readonly rcsEmitAccum = new Float32Array(RCS_CHANNEL_COUNT);
+  private readonly rcsPrevActive = new Uint8Array(RCS_CHANNEL_COUNT);
+  private rcsCursor = 0;
+  private rcsColorDirty = false;
+  private activeRcsPuffCount = 0;
+
   private emitAccum = 0;
   private flowPhase = 0;
   private currentTier: CraftTierId = 'sol_drifter';
@@ -440,6 +526,7 @@ export class AeroVisualsSystem {
   private readonly scratchQuat = new THREE.Quaternion();
   private readonly scratchRight = new THREE.Vector3();
   private readonly scratchFwd = new THREE.Vector3();
+  private readonly scratchRcsDir = new THREE.Vector3();
   private readonly scratchSunWorld = new THREE.Vector3(0, 1, 0);
   private readonly scratchColor = new THREE.Color();
   private prevPosValid = false;
@@ -611,8 +698,61 @@ export class AeroVisualsSystem {
     this.machConeMesh.position.set(0, -0.18, 1.15);
     this.machConeMesh.frustumCulled = false;
     this.machConeMesh.renderOrder = 4;
+    this.machConeMesh.visible = false;
     this.machConeGroup.visible = false;
     this.machConeGroup.add(this.machConeMesh);
+
+    // Cold-gas 6-DOF nitrogen RCS puff emitter (single zero-GC InstancedMesh <= 1 DC inside machConeGroup)
+    this.rcsPuffGeo = new THREE.SphereGeometry(0.5, 8, 6);
+    this.rcsAlphaAttr = new THREE.InstancedBufferAttribute(this.rcsAlphaArray, 1);
+    this.rcsAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    this.rcsPuffGeo.setAttribute('aAlpha', this.rcsAlphaAttr);
+    this.rcsPuffMat = new THREE.ShaderMaterial({
+      vertexShader: RCS_PUFF_VERT,
+      fragmentShader: RCS_PUFF_FRAG,
+      uniforms: {},
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.rcsPuffMesh = new THREE.InstancedMesh(this.rcsPuffGeo, this.rcsPuffMat, MAX_RCS_PUFFS);
+    this.rcsPuffMesh.name = 'ColdGasRcsPuffs';
+    this.rcsPuffMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.rcsPuffMesh.frustumCulled = false;
+    this.rcsPuffMesh.renderOrder = 5;
+    this.rcsPuffMesh.visible = false;
+
+    this.scratchDummy.position.set(0, -9999, 0);
+    this.scratchDummy.scale.set(0.001, 0.001, 0.001);
+    this.scratchDummy.updateMatrix();
+    this.scratchColor.setRGB(0.86, 0.96, 1.0);
+    for (let i = 0; i < MAX_RCS_PUFFS; i++) {
+      this.rcsPuffMesh.setMatrixAt(i, this.scratchDummy.matrix);
+      this.rcsPuffMesh.setColorAt(i, this.scratchColor);
+      this.rcsAlphaArray[i] = 0;
+      this.rcsPool.push({
+        inUse: false,
+        age: 0,
+        maxAge: 0.22,
+        px: 0,
+        py: -9999,
+        pz: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        dx: 0,
+        dy: 0,
+        dz: 1,
+        baseRadius: 0.14,
+        baseLen: 0.36,
+        peakAlpha: 0.78,
+      });
+    }
+    this.rcsPuffMesh.instanceMatrix.needsUpdate = true;
+    if (this.rcsPuffMesh.instanceColor) {
+      this.rcsPuffMesh.instanceColor.needsUpdate = true;
+    }
+    this.machConeGroup.add(this.rcsPuffMesh);
 
     // Volumetric ground-effect downwash surface wake pool (single InstancedMesh draw call)
     this.wakeGeo = new THREE.SphereGeometry(1.0, 9, 7);
@@ -676,6 +816,10 @@ export class AeroVisualsSystem {
     this.applyTierVisibility('sol_drifter');
   }
 
+  public getActiveRcsPuffCount(): number {
+    return this.activeRcsPuffCount;
+  }
+
   public setTier(tier: CraftTierId): void {
     if (tier === this.currentTier) return;
     this.currentTier = tier;
@@ -696,10 +840,22 @@ export class AeroVisualsSystem {
     this.wakeAlphaAttr.needsUpdate = true;
     this.wakeMesh.instanceMatrix.needsUpdate = true;
     this.wakeMesh.visible = false;
+    for (let i = 0; i < MAX_RCS_PUFFS; i++) {
+      this.rcsPool[i].inUse = false;
+      this.rcsAlphaArray[i] = 0;
+      this.rcsPuffMesh.setMatrixAt(i, this.scratchDummy.matrix);
+    }
+    this.rcsEmitAccum.fill(0);
+    this.rcsPrevActive.fill(0);
+    this.activeRcsPuffCount = 0;
+    this.rcsAlphaAttr.needsUpdate = true;
+    this.rcsPuffMesh.instanceMatrix.needsUpdate = true;
+    this.rcsPuffMesh.visible = false;
     this.streakIntensitySmooth = 0;
     this.warpIntensitySmooth = 0;
     this.kineticStreaksGroup.visible = false;
     this.machIntensitySmooth = 0;
+    this.machConeMesh.visible = false;
     this.machConeGroup.visible = false;
     this.perfectStreakFlash = 0;
     this.prevTimingGrade = '';
@@ -789,8 +945,9 @@ export class AeroVisualsSystem {
         ? clamp(transonicRise * supersonicTaper * (0.72 + shockComp * 0.35 + (cond * 0.25)), 0, 1)
         : 0;
     this.machIntensitySmooth += (targetMachCone - this.machIntensitySmooth) * Math.min(1, safeDt * 6.5);
-    if (this.machIntensitySmooth > 0.015) {
-      this.machConeGroup.visible = true;
+    const showMach = this.machIntensitySmooth > 0.015;
+    this.machConeMesh.visible = showMach;
+    if (showMach) {
       this.machConeUniforms.uFlowPhase.value = this.flowPhase;
       this.machConeUniforms.uIntensity.value = this.machIntensitySmooth;
       this.machConeUniforms.uMach.value = clamp(mach, 0.62, 2.2);
@@ -808,9 +965,8 @@ export class AeroVisualsSystem {
       const coneScaleXY = clamp(1.08 - smoothstep(0.85, 1.45, mach) * 0.16, 0.88, 1.12);
       const coneScaleZ = clamp(0.95 + smoothstep(0.75, 1.35, mach) * 0.32, 0.95, 1.32);
       this.machConeMesh.scale.set(coneScaleXY, coneScaleXY, coneScaleZ);
-    } else {
-      this.machConeGroup.visible = false;
     }
+    this.machConeGroup.visible = showMach || this.activeRcsPuffCount > 0;
 
     // 1B. Dynamic Color-Shifting Peripheral Mach / Speed-Line Streaks (Apex sensation, visible in Pure Flow, zero GC!)
     const rawTimingGrade = opts?.timingGrade ?? player.aero.timingGrade ?? '';
@@ -1092,6 +1248,10 @@ export class AeroVisualsSystem {
         this.wakeColorDirty = false;
       }
     }
+
+    // 5. Cold-gas 6-DOF nitrogen RCS puff emitter (zero GC, single InstancedMesh draw call)
+    this.updateRcsPuffs(player, safeDt);
+    this.machConeGroup.visible = this.machConeMesh.visible || this.activeRcsPuffCount > 0;
   }
 
   public dispose(): void {
@@ -1106,6 +1266,9 @@ export class AeroVisualsSystem {
     this.streakMat.dispose();
     this.machConeGeo.dispose();
     this.machConeMat.dispose();
+    this.rcsPuffMesh.dispose();
+    this.rcsPuffGeo.dispose();
+    this.rcsPuffMat.dispose();
     this.wakeMesh.dispose();
     this.wakeGeo.dispose();
     this.wakeMat.dispose();
@@ -1235,6 +1398,258 @@ export class AeroVisualsSystem {
       this.scratchColor.setRGB(slot.r, slot.g, slot.b);
       this.wakeMesh.setColorAt(slotIdx, this.scratchColor);
       this.wakeColorDirty = true;
+    }
+  }
+
+  private emitRcsChannel(
+    channel: number,
+    demand: number,
+    dt: number,
+    px: number,
+    py: number,
+    pz: number,
+    dx: number,
+    dy: number,
+    dz: number
+  ): number {
+    const active = demand > 0.06;
+    if (!active) {
+      this.rcsEmitAccum[channel] = 0;
+      this.rcsPrevActive[channel] = 0;
+      return 0;
+    }
+    const rising = this.rcsPrevActive[channel] === 0;
+    this.rcsPrevActive[channel] = 1;
+    // Instant throat burst on solenoid opening edge, plus continuous high-rate vacuum plume stream.
+    let spawned = 0;
+    if (rising) {
+      this.spawnRcsPuff(px, py, pz, dx, dy, dz, demand);
+      spawned++;
+    }
+    const rate = 28 + demand * 34;
+    this.rcsEmitAccum[channel] += dt * rate;
+    while (this.rcsEmitAccum[channel] >= 1 && spawned < 3) {
+      this.rcsEmitAccum[channel] -= 1;
+      spawned++;
+      this.spawnRcsPuff(px, py, pz, dx, dy, dz, demand);
+    }
+    if (this.rcsEmitAccum[channel] > 2) this.rcsEmitAccum[channel] = 0;
+    return spawned;
+  }
+
+  private spawnRcsPuff(
+    px: number,
+    py: number,
+    pz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    intensity: number
+  ): void {
+    const slotIdx = this.rcsCursor;
+    const slot = this.rcsPool[slotIdx];
+    this.rcsCursor = (this.rcsCursor + 1) % MAX_RCS_PUFFS;
+
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const ndx = dx / len;
+    const ndy = dy / len;
+    const ndz = dz / len;
+    const jitter = 0.24;
+    const speed = (10.5 + intensity * 6.5) * (0.85 + this.nextRand() * 0.30);
+
+    slot.inUse = true;
+    slot.age = 0;
+    slot.maxAge = 0.16 + this.nextRand() * 0.12 + intensity * 0.05;
+    slot.px = px + ndx * 0.14;
+    slot.py = py + ndy * 0.14;
+    slot.pz = pz + ndz * 0.14;
+    slot.dx = ndx;
+    slot.dy = ndy;
+    slot.dz = ndz;
+    slot.vx = ndx * speed + (this.nextRand() - 0.5) * jitter;
+    slot.vy = ndy * speed + (this.nextRand() - 0.5) * jitter;
+    slot.vz = ndz * speed + (this.nextRand() - 0.5) * jitter;
+    slot.baseRadius = 0.12 + intensity * 0.08 + this.nextRand() * 0.03;
+    slot.baseLen = 0.34 + intensity * 0.24 + this.nextRand() * 0.08;
+    slot.peakAlpha = clamp(0.58 + intensity * 0.32, 0.45, 0.92);
+
+    const tint = this.nextRand();
+    this.scratchColor.setRGB(
+      0.84 + tint * 0.14,
+      0.95 + tint * 0.04,
+      1.0
+    );
+    this.rcsPuffMesh.setColorAt(slotIdx, this.scratchColor);
+    this.rcsColorDirty = true;
+  }
+
+  private updateRcsPuffs(player: AircraftState, safeDt: number): void {
+    const jet = jetValve(player);
+
+    // Tier-aware craft-local nozzle coordinates strictly outside canopy glass & sills.
+    let noseX = 1.48;
+    let noseY = -0.10;
+    let noseZ = -2.85;
+    let wingX = 3.35;
+    let wingY = -0.22;
+    let wingZ = -0.45;
+    if (this.currentTier === 'velvet_saucer') {
+      noseX = 1.56;
+      noseY = -0.16;
+      noseZ = -3.15;
+      wingX = 3.28;
+      wingY = -0.26;
+      wingZ = -0.78;
+    } else if (this.currentTier === 'stardust') {
+      noseX = 1.46;
+      noseY = -0.12;
+      noseZ = -2.92;
+      wingX = 3.30;
+      wingY = -0.24;
+      wingZ = -0.12;
+    } else if (this.currentTier === 'chronos_dart') {
+      noseX = 1.42;
+      noseY = -0.10;
+      noseZ = -3.02;
+      wingX = 3.55;
+      wingY = -0.22;
+      wingZ = -1.15;
+    }
+
+    if (jet) {
+      const tx = Number.isFinite(jet.x) ? clamp(jet.x, -1, 1) : 0;
+      const ty = Number.isFinite(jet.y) ? clamp(jet.y, -1, 1) : 0;
+      const tz = Number.isFinite(jet.z) ? clamp(jet.z, -1, 1) : 0;
+      const rollCmd = Number.isFinite(player.controls.roll) ? clamp(player.controls.roll, -1, 1) : 0;
+      const pitchCmd = Number.isFinite(player.controls.pitch) ? clamp(player.controls.pitch, -1, 1) : 0;
+      const yawCmd = Number.isFinite(player.controls.yaw) ? clamp(player.controls.yaw, -1, 1) : 0;
+
+      // Translation thrusters (Newton's 3rd law: exhaust fires opposite acceleration vector)
+      // 0: +x right (E) -> port pod fires -X; 1: -x left (Q) -> starboard pod fires +X
+      this.emitRcsChannel(0, tx > 0 ? tx : 0, safeDt, -noseX, noseY, noseZ, -1, 0, 0);
+      this.emitRcsChannel(1, tx < 0 ? -tx : 0, safeDt, noseX, noseY, noseZ, 1, 0, 0);
+      // 2: +y up (S) -> ventral pods fire -Y; 3: -y down (W) -> dorsal pods fire +Y
+      this.emitRcsChannel(2, ty > 0 ? ty : 0, safeDt, -noseX, noseY - 0.14, noseZ, -0.12, -1, 0);
+      this.emitRcsChannel(3, ty < 0 ? -ty : 0, safeDt, noseX, noseY + 0.12, noseZ, 0.12, 1, 0);
+      // Secondary opposing-flank vertical pulse paired to ±y so both sides read symmetrically
+      if (ty > 0.06) {
+        this.emitRcsChannel(4, ty, safeDt, noseX, noseY - 0.14, noseZ, 0.12, -1, 0);
+        this.rcsEmitAccum[5] = 0;
+        this.rcsPrevActive[5] = 0;
+      } else if (ty < -0.06) {
+        this.emitRcsChannel(5, -ty, safeDt, -noseX, noseY + 0.12, noseZ, -0.12, 1, 0);
+        this.rcsEmitAccum[4] = 0;
+        this.rcsPrevActive[4] = 0;
+      } else {
+        this.rcsEmitAccum[4] = 0;
+        this.rcsPrevActive[4] = 0;
+        this.rcsEmitAccum[5] = 0;
+        this.rcsPrevActive[5] = 0;
+      }
+      // 6: +z forward (Shift) -> twin aft-firing pods; 7: -z brake (Ctrl/0) -> twin forward-firing pods
+      const fwdSpawned = this.emitRcsChannel(6, tz > 0 ? tz : 0, safeDt, -1.66, -0.06, -2.55, -0.08, 0, 1);
+      for (let s = 0; s < fwdSpawned; s++) {
+        this.spawnRcsPuff(1.66, -0.06, -2.55, 0.08, 0, 1, tz);
+      }
+      const revSpawned = this.emitRcsChannel(7, tz < 0 ? -tz : 0, safeDt, -1.56, -0.06, -2.95, -0.08, 0, -1);
+      for (let s = 0; s < revSpawned; s++) {
+        this.spawnRcsPuff(1.56, -0.06, -2.95, 0.08, 0, -1, -tz);
+      }
+
+      // Attitude couples (visible wingtip/nose pulses while RCS manifold is open)
+      // 8: roll right (+roll) -> right wing dorsal +Y, left wing ventral -Y
+      // 9: roll left  (-roll) -> left wing dorsal +Y, right wing ventral -Y
+      if (rollCmd > 0.06) {
+        this.emitRcsChannel(8, rollCmd, safeDt, wingX, wingY + 0.12, wingZ, 0.12, 1, 0);
+        this.emitRcsChannel(9, rollCmd, safeDt, -wingX, wingY - 0.12, wingZ, -0.12, -1, 0);
+      } else if (rollCmd < -0.06) {
+        this.emitRcsChannel(8, -rollCmd, safeDt, -wingX, wingY + 0.12, wingZ, -0.12, 1, 0);
+        this.emitRcsChannel(9, -rollCmd, safeDt, wingX, wingY - 0.12, wingZ, 0.12, -1, 0);
+      } else {
+        this.rcsEmitAccum[8] = 0;
+        this.rcsPrevActive[8] = 0;
+        this.rcsEmitAccum[9] = 0;
+        this.rcsPrevActive[9] = 0;
+      }
+
+      // 10: pitch couple (+pitch up -> forward nose ventral -Y; -pitch down -> forward nose dorsal +Y)
+      if (Math.abs(pitchCmd) > 0.06) {
+        const pSign = pitchCmd > 0 ? -1 : 1;
+        this.emitRcsChannel(10, Math.abs(pitchCmd), safeDt, 0, noseY + pSign * 0.24, noseZ - 0.18, 0, pSign, 0);
+      } else {
+        this.rcsEmitAccum[10] = 0;
+        this.rcsPrevActive[10] = 0;
+      }
+
+      // 11: yaw couple (+yaw right -> port nose fires -X; -yaw left -> starboard nose fires +X)
+      if (Math.abs(yawCmd) > 0.06) {
+        const yDir = yawCmd > 0 ? -1 : 1;
+        this.emitRcsChannel(11, Math.abs(yawCmd), safeDt, yDir * noseX, noseY + 0.04, noseZ - 0.22, yDir, 0, 0);
+      } else {
+        this.rcsEmitAccum[11] = 0;
+        this.rcsPrevActive[11] = 0;
+      }
+    } else {
+      for (let c = 0; c < RCS_CHANNEL_COUNT; c++) {
+        this.rcsEmitAccum[c] = 0;
+        this.rcsPrevActive[c] = 0;
+      }
+    }
+
+    // Advance & upload active cold-gas puffs (zero allocations!)
+    let activeCount = 0;
+    let dirty = false;
+    for (let i = 0; i < MAX_RCS_PUFFS; i++) {
+      const p = this.rcsPool[i];
+      if (!p.inUse) {
+        if (this.rcsAlphaArray[i] !== 0) {
+          this.rcsAlphaArray[i] = 0;
+          dirty = true;
+        }
+        continue;
+      }
+      p.age += safeDt;
+      if (p.age >= p.maxAge) {
+        p.inUse = false;
+        this.rcsAlphaArray[i] = 0;
+        this.scratchDummy.position.set(0, -9999, 0);
+        this.scratchDummy.scale.set(0.001, 0.001, 0.001);
+        this.scratchDummy.updateMatrix();
+        this.rcsPuffMesh.setMatrixAt(i, this.scratchDummy.matrix);
+        dirty = true;
+        continue;
+      }
+
+      activeCount++;
+      dirty = true;
+      p.px += p.vx * safeDt;
+      p.py += p.vy * safeDt;
+      p.pz += p.vz * safeDt;
+
+      const t = p.age / p.maxAge;
+      const env = smoothstep(0.0, 0.08, t) * (1 - smoothstep(0.28, 1.0, t));
+      this.rcsAlphaArray[i] = p.peakAlpha * env;
+
+      const radScale = p.baseRadius * (1.0 + t * 2.75);
+      const lenScale = p.baseLen * (1.0 + t * 1.45);
+      this.scratchRcsDir.set(p.dx, p.dy, p.dz);
+      this.scratchQuat.setFromUnitVectors(RCS_AXIS_Z, this.scratchRcsDir);
+      this.scratchDummy.position.set(p.px, p.py, p.pz);
+      this.scratchDummy.quaternion.copy(this.scratchQuat);
+      this.scratchDummy.scale.set(radScale, radScale, lenScale);
+      this.scratchDummy.updateMatrix();
+      this.rcsPuffMesh.setMatrixAt(i, this.scratchDummy.matrix);
+    }
+
+    this.activeRcsPuffCount = activeCount;
+    this.rcsPuffMesh.visible = activeCount > 0;
+    if (dirty || this.rcsColorDirty) {
+      this.rcsPuffMesh.instanceMatrix.needsUpdate = true;
+      this.rcsAlphaAttr.needsUpdate = true;
+      if (this.rcsColorDirty && this.rcsPuffMesh.instanceColor) {
+        this.rcsPuffMesh.instanceColor.needsUpdate = true;
+        this.rcsColorDirty = false;
+      }
     }
   }
 }

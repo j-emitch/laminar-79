@@ -14,6 +14,7 @@ import {
   PARKOUR_CUE_VERTEX_PARS,
   PARKOUR_MAX_DRAWABLES,
   PARKOUR_MAX_EMISSIVE_INTENSITY,
+  PARKOUR_NEAR_SHADOW_AND_AO_PARS,
   PARKOUR_PIECE_KINDS,
   PARKOUR_PROGRAM_CACHE_KEY,
   PARKOUR_PURE_FLOW_DIM_FACTOR,
@@ -418,7 +419,7 @@ describe('parkourMeshes', () => {
         uniforms: {} as Record<string, THREE.IUniform>,
         vertexShader: '#include <common>\n#include <color_vertex>\nvoid main(){}',
         fragmentShader:
-          '#include <common>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <emissivemap_fragment>\nvoid main(){}',
+          '#include <common>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <emissivemap_fragment>\n#include <lights_fragment_begin>\n#include <opaque_fragment>\nvoid main(){}',
       };
       mat.onBeforeCompile(fakeShader as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
       expect(fakeShader.uniforms.uPureFlowDim).toBe(handle.uniforms.uPureFlowDim);
@@ -428,6 +429,10 @@ describe('parkourMeshes', () => {
       expect(fakeShader.fragmentShader).toContain('pkEvalTrimColor(');
       expect(fakeShader.fragmentShader).toContain('pkEvalRoughness(');
       expect(fakeShader.fragmentShader).toContain('pkEvalCueEmissive(');
+      expect(fakeShader.fragmentShader).toContain('pkEvalEffectiveCueMask(');
+      expect(fakeShader.fragmentShader).toContain('reflectedLight.directDiffuse *= mix(0.20, 1.0, pkNearSunVis);');
+      expect(fakeShader.fragmentShader).toContain('reflectedLight.directSpecular *= pkNearSunVis;');
+      expect(fakeShader.fragmentShader).not.toMatch(/outgoingLight\s*\*=\s*mix\([^)]*pkEvalNearSunShadow/);
     }
     expect(keys.size).toBe(1);
     expect([...keys][0]).toBe(PARKOUR_PROGRAM_CACHE_KEY);
@@ -440,6 +445,7 @@ describe('parkourMeshes', () => {
       { name: 'PARKOUR_CUE_VERTEX_PARS', src: PARKOUR_CUE_VERTEX_PARS },
       { name: 'PARKOUR_CUE_VERTEX_BODY', src: PARKOUR_CUE_VERTEX_BODY },
       { name: 'PARKOUR_CUE_FRAGMENT_PARS', src: PARKOUR_CUE_FRAGMENT_PARS },
+      { name: 'PARKOUR_NEAR_SHADOW_AND_AO_PARS', src: PARKOUR_NEAR_SHADOW_AND_AO_PARS },
       { name: 'PARKOUR_THERMAL_PLUME_VERT', src: PARKOUR_THERMAL_PLUME_VERT },
       { name: 'PARKOUR_THERMAL_PLUME_FRAG', src: PARKOUR_THERMAL_PLUME_FRAG },
     ];
@@ -469,6 +475,165 @@ describe('parkourMeshes', () => {
         expect(refs.length, `${block.name} uniform ${name} must be referenced`).toBeGreaterThan(1);
       }
     }
+  });
+
+  it('uses exact UnpackFactors4 shadow unpack order, rotated Vogel PCF, direct-light modulation, fore/aft deep ledge stanchions, world-meter top cues, and smooth ice veining', () => {
+    const cleanShadow = stripGlslComments(PARKOUR_NEAR_SHADOW_AND_AO_PARS);
+    const unpackMatch = /const\s+vec4\s+PK_SHADOW_UNPACK\s*=\s*vec4\s*\(([^)]+)\)\s*;/.exec(cleanShadow);
+    expect(unpackMatch).not.toBeNull();
+    const parts = unpackMatch![1].split(',').map((s) => s.trim());
+    expect(parts).toHaveLength(4);
+    const vals = parts.map((expr) => {
+      const m = /^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(expr);
+      expect(m, `expected numeric fraction, got: ${expr}`).not.toBeNull();
+      return Number(m![1]) / Number(m![2]);
+    });
+    // Exact Three.js ShaderChunk.packing UnpackFactors4 order (MSB=R -> LSB=A), summing to 1.0
+    const unpackDownscale = 255 / 256;
+    const expectedUnpack = [
+      unpackDownscale / 1,
+      unpackDownscale / 256,
+      unpackDownscale / (256 * 256),
+      1 / (256 * 256 * 256),
+    ];
+    for (let i = 0; i < 4; i++) {
+      expect(vals[i]).toBeCloseTo(expectedUnpack[i], 12);
+    }
+    expect(vals[0]).toBeGreaterThan(vals[1]);
+    expect(vals[1]).toBeGreaterThan(vals[2]);
+    expect(vals[2]).toBeGreaterThan(vals[3]);
+    expect(vals.reduce((a, b) => a + b, 0)).toBeCloseTo(1.0, 12);
+
+    // Rotated 9-tap Vogel/Poisson PCF + slope-scaled normal/depth bias (no fixed 0.0012 bias)
+    expect(cleanShadow).toContain('2.39996323');
+    expect(cleanShadow).toContain('52.9829189');
+    expect(cleanShadow).toContain('slopeTan');
+    expect(cleanShadow).not.toContain('0.0012');
+
+    // No opaque_fragment outgoingLight shadow darkening
+    const dummyHandle = buildParkourMeshes(makeAllKindsPieces({ copies: 1 }));
+    const wallMat = dummyHandle.getMeshForKind('wall')!.material as THREE.MeshStandardMaterial;
+    const stub = {
+      uniforms: {} as Record<string, THREE.IUniform>,
+      vertexShader: '#include <common>\n#include <color_vertex>\nvoid main(){}',
+      fragmentShader:
+        '#include <common>\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <emissivemap_fragment>\n#include <lights_fragment_begin>\n#include <opaque_fragment>\nvoid main(){}',
+    };
+    wallMat.onBeforeCompile(stub as unknown as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+    expect(stub.fragmentShader).toContain('reflectedLight.directDiffuse *= mix(0.20, 1.0, pkNearSunVis);');
+    expect(stub.fragmentShader).toContain('reflectedLight.directSpecular *= pkNearSunVis;');
+    expect(stub.fragmentShader).not.toContain('outgoingLight *=');
+
+    // Smooth glacial fracture veining without blocky facetMicro hash
+    const cleanFrag = stripGlslComments(PARKOUR_CUE_FRAGMENT_PARS);
+    expect(cleanFrag).toContain('pkRotFbm3');
+    expect(cleanFrag).not.toContain('facetMicro');
+    expect(cleanFrag).toContain('1.0 - iceWeight');
+    expect(cleanFrag).toContain('smoothstep(0.18, 0.24, topDistM)');
+
+    // World-meter top edge-cue flag (> 1.5) applied strictly to vault_block, wall, and hex_pillar upper sides
+    for (const kind of ['vault_block', 'wall', 'hex_pillar'] as const) {
+      const geo = dummyHandle.getMeshForKind(kind)!.geometry;
+      const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+      const norm = geo.getAttribute('normal') as THREE.BufferAttribute;
+      const mask = geo.getAttribute('aCueMask') as THREE.BufferAttribute;
+      let sawTopBandSide = false;
+      for (let i = 0; i < pos.count; i++) {
+        const m = mask.getX(i);
+        const ny = norm.getY(i);
+        if (ny > 0.85) {
+          expect(m, `${kind} top face cue stays restrained`).toBeLessThanOrEqual(0.31);
+        } else if (m > 1.5) {
+          sawTopBandSide = true;
+          expect(m - 2.0, `${kind} decoded side cue in [0, 1]`).toBeGreaterThanOrEqual(0);
+          expect(m - 2.0, `${kind} decoded side cue in [0, 1]`).toBeLessThanOrEqual(1);
+        }
+      }
+      expect(sawTopBandSide, `${kind} must flag upper side band in world meters`).toBe(true);
+    }
+    dummyHandle.dispose();
+
+    // Elevated ledges with depth >= 6m emit fore/aft stanchion pairs along yaw forward axis
+    const deepLedge = resolveCoursePiece(
+      {
+        id: 'cal_cat_leap_ledge_test',
+        kind: 'ledge',
+        biomeTag: 'aurelia_mesa',
+        x: 200,
+        z: 3,
+        yaw: 0,
+        width: 6.0,
+        depth: 16.0,
+        height: 0.55,
+        elevationOffset: 1.9,
+      },
+      () => 10,
+      () => 18,
+    );
+    const rotatedDeepLedge = resolveCoursePiece(
+      {
+        id: 'rot_deep_ledge_test',
+        kind: 'ledge',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: 0,
+        yaw: Math.PI / 3,
+        width: 5.0,
+        depth: 10.0,
+        height: 0.55,
+        elevationOffset: 2.0,
+      },
+      () => 5,
+    );
+    const shortLedge = resolveCoursePiece(
+      {
+        id: 'short_ledge_test',
+        kind: 'ledge',
+        biomeTag: 'aurelia_mesa',
+        x: 40,
+        z: 0,
+        yaw: 0,
+        width: 4.0,
+        depth: 5.9,
+        height: 0.55,
+        elevationOffset: 2.0,
+      },
+      () => 5,
+    );
+    const ledgeHandle = buildParkourMeshes([deepLedge, rotatedDeepLedge, shortLedge]);
+    const skirts = ledgeHandle.skirtMesh!;
+    expect(skirts.count).toBe(4 + 4 + 2);
+
+    const checkLedgeStanchions = (piece: ResolvedParkourPiece, startIdx: number, count: number) => {
+      const m = new THREE.Matrix4();
+      const fx = Math.sin(piece.yaw);
+      const fz = Math.cos(piece.yaw);
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (let k = 0; k < count; k++) {
+        skirts.getMatrixAt(startIdx + k, m);
+        const p = new THREE.Vector3().setFromMatrixPosition(m);
+        const relZ = (p.x - piece.obb.cx) * fx + (p.z - piece.obb.cz) * fz;
+        if (relZ < minZ) minZ = relZ;
+        if (relZ > maxZ) maxZ = relZ;
+        const sBounds = getInstanceWorldYBounds(skirts, startIdx + k);
+        expect(Math.abs(sBounds.minY - piece.foundationBottomY)).toBeLessThanOrEqual(0.02);
+      }
+      if (count === 4) {
+        const overhang = piece.obb.hz - maxZ;
+        expect(maxZ).toBeGreaterThan(piece.obb.hz * 0.5);
+        expect(minZ).toBeLessThan(-piece.obb.hz * 0.5);
+        expect(Math.abs(minZ + maxZ)).toBeLessThanOrEqual(1e-4);
+        expect(overhang).toBeLessThanOrEqual(1.5);
+      } else {
+        expect(Math.abs(minZ)).toBeLessThanOrEqual(1e-4);
+        expect(Math.abs(maxZ)).toBeLessThanOrEqual(1e-4);
+      }
+    };
+    checkLedgeStanchions(deepLedge, 0, 4);
+    checkLedgeStanchions(rotatedDeepLedge, 4, 4);
+    checkLedgeStanchions(shortLedge, 8, 2);
+    ledgeHandle.dispose();
   });
 
   it('keeps outward face normals on vault_rail and thermal_vent and handles chimney_pair fallback', () => {
@@ -588,6 +753,7 @@ describe('parkourMeshes', () => {
       PARKOUR_CUE_VERTEX_PARS,
       PARKOUR_CUE_VERTEX_BODY,
       PARKOUR_CUE_FRAGMENT_PARS,
+      PARKOUR_NEAR_SHADOW_AND_AO_PARS,
       PARKOUR_THERMAL_PLUME_VERT,
       PARKOUR_THERMAL_PLUME_FRAG,
     ]) {

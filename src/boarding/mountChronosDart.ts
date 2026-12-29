@@ -189,6 +189,7 @@ function enforceMountPbrAndRenderOrder(
       if (m.transparent) hasTransparent = true;
       if (seen.has(m)) continue;
       seen.add(m);
+      if (m.transparent) continue;
       if (m instanceof THREE.MeshStandardMaterial) {
         if (m.roughness < MIN_ROUGHNESS) {
           m.roughness = MIN_ROUGHNESS;

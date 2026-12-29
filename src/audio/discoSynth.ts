@@ -1557,6 +1557,22 @@ export class DiscoSynthAudio {
     this.journeyman.triggerSlideScrape(surfaceKind, speedMs, durationSec);
   }
 
+  /**
+   * One-shot cold-gas nitrogen RCS puff transient on the dry headset bus.
+   * Forwards directly to `JourneymanAudioEngine.triggerRcsPuff`.
+   */
+  public triggerRcsPuff(panX = 0, intensity = 0.85): void {
+    this.journeyman.triggerRcsPuff(panX, intensity);
+  }
+
+  /**
+   * Modulates the persistent zero-GC binaural cold-gas RCS hiss bed.
+   * Forwards directly to `JourneymanAudioEngine.setRcsJetLevel`.
+   */
+  public setRcsJetLevel(level: number, panX = 0): void {
+    this.journeyman.setRcsJetLevel(level, panX);
+  }
+
   public getJourneymanAudioTelemetry(): Readonly<JourneymanAudioTelemetry> {
     return this.journeyman.getTelemetry();
   }

@@ -136,6 +136,7 @@ export class FrameGovernor {
   private downStreak = 0;
   private upStreak = 0;
   private severeDownStreak = 0;
+  private _pinned = false;
 
   private readonly reusableSnapshot: PerfMetricsSnapshot = {
     fps: 60,
@@ -210,12 +211,18 @@ export class FrameGovernor {
     return false;
   }
 
+  public get isPinned(): boolean {
+    return this._pinned;
+  }
+
   /**
-   * Manually pin the active quality tier, recomputing `targetPixelRatio` and resetting
+   * Manually select the active quality tier, recomputing `targetPixelRatio` and resetting
    * adaptive hysteresis streaks/samples so the requested tier takes effect immediately.
+   * When `pinned` is `true`, adaptive tier stepping is suppressed (useful for deterministic
+   * captures/benchmarks); defaults to `false` to preserve adaptive gameplay scaling.
    * Unknown tier strings are safely ignored.
    */
-  public setQualityTier(tier: QualityTier): void {
+  public setQualityTier(tier: QualityTier, pinned?: boolean): void {
     let idx = -1;
     for (let i = 0; i < TIER_ORDER.length; i++) {
       if (TIER_ORDER[i].tier === tier) {
@@ -225,6 +232,7 @@ export class FrameGovernor {
     }
     if (idx < 0) return;
     this.tierIdx = idx;
+    this._pinned = pinned === true;
     this._targetPixelRatio = clampDprForProfile(TIER_ORDER[idx].maxDpr, this.nativePixelRatio);
     this.downStreak = 0;
     this.upStreak = 0;
@@ -255,6 +263,13 @@ export class FrameGovernor {
 
     if (this.cooldownRemainingMs > 0) {
       this.cooldownRemainingMs = Math.max(0, this.cooldownRemainingMs - sample);
+    }
+
+    if (this._pinned) {
+      this.downStreak = 0;
+      this.upStreak = 0;
+      this.severeDownStreak = 0;
+      return false;
     }
 
     if (sample > SEVERE_FRAME_MS) {

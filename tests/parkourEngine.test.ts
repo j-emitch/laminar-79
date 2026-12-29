@@ -1177,5 +1177,118 @@ describe('parkourEngine — R4 wall-run hand IK & vault distinction', () => {
     expect(oBlock.contactLockL).toBe(1);
     expect(oBlock.contactLockR).toBe(1);
   });
+
+  it('advances wall-run bracing hand lead to 0.50m at y + 1.42m (<= 2.5cm off wall face)', () => {
+    const wall = resolveCoursePiece(
+      {
+        id: 'ik_wall_lead',
+        kind: 'wall',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 40,
+        depth: 0.5, // south face sits at z = +0.25
+        height: 5.0,
+      },
+      flatGround,
+      dryWater,
+    );
+    const southFaceZ = 0.25;
+    const s = createParkourState(0, 1.0, southFaceZ + CAPSULE_RADIUS + 0.25, -Math.PI / 2);
+    s.grounded = false;
+    s.mode = 'air';
+    s.vx = 6.2;
+    s.vz = -6.2;
+    const o = createParkourOutput();
+    for (let i = 0; i < 8; i++) {
+      stepParkour(s, o, makeInput({ moveForward: 1, upHeld: true }), [wall], flatGround, dryWater);
+      expect(o.mode).toBe('wall_run');
+      expect(o.handTargetLX - o.x).toBeCloseTo(0.50, 3);
+      expect(o.handTargetLY - o.y).toBeCloseTo(1.42, 3);
+      expect(Math.abs(o.handTargetLZ - southFaceZ)).toBeLessThanOrEqual(0.025);
+    }
+  });
+
+  it('raises vine_swing hand targets to y + 1.78m and +0.28m forward in upper 1P FOV', () => {
+    const vine = resolveCoursePiece(
+      {
+        id: 'ik_vine',
+        kind: 'vine_anchor',
+        biomeTag: 'calypso_canyon',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 0.6,
+        depth: 0.6,
+        elevationOffset: 7.5,
+        ropeLength: 4.0,
+      },
+      flatGround,
+      dryWater,
+    );
+    const s = createParkourState(0, 7.5 - 4.0 - CAPSULE_STANDING_HEIGHT * 0.72, 0.8, 0);
+    s.grounded = false;
+    s.mode = 'air';
+    s.vz = -1.0;
+    const o = createParkourOutput();
+    stepParkour(s, o, makeInput({ upHeld: true, upPressed: true }), [vine], flatGround, dryWater);
+    expect(o.mode).toBe('vine_swing');
+    expect(o.contactLockL).toBe(1);
+    expect(o.contactLockR).toBe(1);
+    expect(o.handTargetLY - o.y).toBeCloseTo(1.78, 3);
+    // yaw = 0 faces -Z
+    expect(o.handTargetLZ - o.z).toBeCloseTo(-0.28, 3);
+    expect(o.handTargetRY).toBeGreaterThan(o.handTargetLY);
+  });
+
+  it('sweeps vault rail hand targets cleanly across t in [0.05, 0.65] and decays lock afterward', () => {
+    const rail = resolveCoursePiece(
+      {
+        id: 'ik_sweep_rail',
+        kind: 'vault_rail',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -0.9,
+        yaw: 0,
+        width: 4.0,
+        depth: 0.35,
+        height: 0.16,
+      },
+      flatGround,
+      dryWater,
+    );
+    const s = createParkourState(0, 0, 0, 0);
+    s.vz = -8.5;
+    const o = createParkourOutput();
+    stepParkour(s, o, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], flatGround, dryWater);
+    expect(o.mode).toBe('vault');
+    const initialZ = o.handTargetLZ;
+    const initialY = o.handTargetLY;
+    expect(initialY).toBeCloseTo(rail.deckY + 0.04, 3);
+    expect(o.contactLockL).toBe(1);
+
+    let midSeen = false;
+    let lateDecaySeen = false;
+    for (let i = 0; i < 60 && s.mode === 'vault'; i++) {
+      stepParkour(s, o, makeInput({ moveForward: 1 }), [rail], flatGround, dryWater);
+      if (s.mode !== 'vault') break;
+      const t = s.stateTimer / Math.max(0.08, s.vaultDuration);
+      if (t >= 0.25 && t <= 0.45) {
+        midSeen = true;
+        expect(o.contactLockL).toBe(1);
+        expect(o.handTargetLZ).toBeLessThan(initialZ);
+        expect(o.handTargetLY).toBeGreaterThan(initialY);
+        expect(o.handTargetLY).toBeLessThanOrEqual(rail.deckY + 0.08);
+      }
+      if (t >= 0.75 && t < 0.98) {
+        lateDecaySeen = true;
+        expect(o.contactLockL).toBeLessThan(1);
+        expect(o.contactLockL).toBeGreaterThan(0);
+      }
+    }
+    expect(midSeen).toBe(true);
+    expect(lateDecaySeen).toBe(true);
+  });
 });
 

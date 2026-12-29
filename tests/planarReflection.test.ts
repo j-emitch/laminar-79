@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   PLANAR_REFLECTION_BALANCED_MAX_AGL_M,
   PLANAR_REFLECTION_CLIP_OFFSET_M,
+  PLANAR_REFLECTION_HIGH_MAX_AGL_M,
   PLANAR_REFLECTION_TIERS,
   PlanarReflectionController,
   REFLECTION_LAYER,
@@ -53,6 +54,7 @@ function createCamera(
 describe('planarReflection constants & layer isolation', () => {
   it('exports REFLECTION_LAYER = 2 and tier configurations matching the budget table', () => {
     expect(REFLECTION_LAYER).toBe(2);
+    expect(PLANAR_REFLECTION_HIGH_MAX_AGL_M).toBe(450);
     expect(PLANAR_REFLECTION_BALANCED_MAX_AGL_M).toBe(260);
     expect(PLANAR_REFLECTION_CLIP_OFFSET_M).toBe(0.5);
 
@@ -61,14 +63,14 @@ describe('planarReflection constants & layer isolation', () => {
       width: 512,
       height: 256,
       cadenceFrames: 2,
-      maxAglM: Number.POSITIVE_INFINITY,
+      maxAglM: 450,
     });
     expect(PLANAR_REFLECTION_TIERS.HIGH).toEqual({
       enabled: true,
       width: 384,
       height: 192,
       cadenceFrames: 3,
-      maxAglM: Number.POSITIVE_INFINITY,
+      maxAglM: 450,
     });
     expect(PLANAR_REFLECTION_TIERS.BALANCED).toEqual({
       enabled: true,
@@ -135,7 +137,7 @@ describe('shouldRenderPlanarReflection stagger scheduler', () => {
     expect(runFrames('PERF', 16)).toEqual([]);
   });
 
-  it('skips BALANCED strictly above 260m AGL while keeping ULTRA/HIGH active', () => {
+  it('skips BALANCED strictly above 260m AGL and ULTRA/HIGH strictly above 450m AGL', () => {
     expect(
       shouldRenderPlanarReflection({ ...baseInput, tier: 'BALANCED', frameIndex: 2, aglM: 260 })
     ).toBe(true);
@@ -150,11 +152,20 @@ describe('shouldRenderPlanarReflection stagger scheduler', () => {
     ).toBe(false);
 
     expect(
+      shouldRenderPlanarReflection({ ...baseInput, tier: 'ULTRA', frameIndex: 0, aglM: 450 })
+    ).toBe(true);
+    expect(
+      shouldRenderPlanarReflection({ ...baseInput, tier: 'ULTRA', frameIndex: 0, aglM: 450.01 })
+    ).toBe(false);
+    expect(
       shouldRenderPlanarReflection({ ...baseInput, tier: 'ULTRA', frameIndex: 0, aglM: 600 })
+    ).toBe(false);
+    expect(
+      shouldRenderPlanarReflection({ ...baseInput, tier: 'HIGH', frameIndex: 2, aglM: 450 })
     ).toBe(true);
     expect(
       shouldRenderPlanarReflection({ ...baseInput, tier: 'HIGH', frameIndex: 2, aglM: 600 })
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('skips when hasWater is false, submerged, aboveKarmanVacuum, or another RT ran', () => {

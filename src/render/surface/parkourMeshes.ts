@@ -271,6 +271,32 @@ float pkFbm3(vec2 p) {
   return acc;
 }
 
+float pkRotFbm3(vec2 p) {
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  float acc = pkNoise2(p) * 0.54;
+  p = rot * p * 2.07 + vec2(13.7, 29.3);
+  acc += pkNoise2(p) * 0.30;
+  p = rot * p * 2.11 + vec2(7.9, 41.2);
+  acc += pkNoise2(p) * 0.16;
+  return acc;
+}
+
+const float PK_WORLD_TOP_BAND_FLAG = 2.0;
+
+float pkEvalEffectiveCueMask(float rawMask, vec3 localPos, vec3 worldNormal, vec4 cueState) {
+  if (rawMask > 1.5) {
+    float baseMask = clamp(rawMask - PK_WORLD_TOP_BAND_FLAG, 0.0, 1.0);
+    float heightM = max(cueState.w, 0.2);
+    // Compute top edge-cue band strictly in world meters below deckY (0.18–0.24m),
+    // independent of deep underground/underwater foundationBottomY.
+    float topDistM = max(0.0, (0.5 - localPos.y) * heightM);
+    float sideBand = 1.0 - smoothstep(0.18, 0.24, topDistM);
+    float isTopFace = smoothstep(0.55, 0.85, worldNormal.y);
+    return baseMask * max(sideBand * (1.0 - isTopFace), isTopFace);
+  }
+  return clamp(rawMask, 0.0, 1.0);
+}
+
 vec3 pkTriplanarWeights(vec3 wn) {
   vec3 aw = abs(wn);
   vec3 w = aw * aw * aw * aw;
@@ -341,6 +367,7 @@ vec3 pkEvalTrimColor(
   float styleCode = cueState.y;
   float wetness = clamp(cueState.z, 0.0, 1.0);
   float heightM = max(cueState.w, 0.2);
+  float effCueMask = pkEvalEffectiveCueMask(cueMask, localPos, worldNormal, cueState);
 
   vec3 body = pkBiomeBodyTint(bodyBase, styleCode);
 
@@ -361,23 +388,37 @@ vec3 pkEvalTrimColor(
   float grain = detail.x;
   float joint = detail.y;
   float concreteWeight = smoothstep(0.42, 0.78, baseRough);
+  float iceWeight = 1.0 - smoothstep(0.26, 0.34, baseRough);
 
-  body *= mix(0.91, 1.09, grain);
+  // Suppress coarse concrete mineral grain on crystalline ice so close-ups stay silky smooth.
+  body *= mix(1.0, mix(0.91, 1.09, grain), 1.0 - iceWeight);
   body *= mix(1.0, 0.80, joint * 0.72);
 
-  // Crystalline ice micro-grain & frost veining independent of concreteWeight (prevents flat painted stripes).
-  float iceWeight = 1.0 - smoothstep(0.26, 0.34, baseRough);
+  // Smooth rotated domain-warped multi-octave glacial fracture veining (no blocky hash cells).
   if (iceWeight > 0.02) {
     vec3 tw = pkTriplanarWeights(normalize(worldNormal + vec3(0.0, 1e-6, 0.0)));
-    float veinX = abs(pkFbm3(worldPos.zy * 2.1 + vec2(3.1, -1.7)) - 0.5);
-    float veinY = abs(pkFbm3(worldPos.xz * 2.1 + vec2(-2.4, 4.3)) - 0.5);
-    float veinZ = abs(pkFbm3(worldPos.xy * 2.1 + vec2(1.9, 2.8)) - 0.5);
-    float veinField = veinX * tw.x + veinY * tw.y + veinZ * tw.z;
-    float frostVein = 1.0 - smoothstep(0.02, 0.14, veinField);
-    float facetMicro = pkNoise2(worldPos.xy * 7.5 + worldPos.zy * 4.3);
-    vec3 deepGlacier = body * vec3(0.68, 0.88, 1.04);
-    vec3 frostTint = vec3(0.76, 0.91, 0.97);
-    body = mix(body, mix(deepGlacier, frostTint, frostVein * 0.72 + facetMicro * 0.22), iceWeight * 0.68);
+    vec2 wpX = worldPos.zy;
+    vec2 wpY = worldPos.xz;
+    vec2 wpZ = worldPos.xy;
+    float warp = pkRotFbm3(wpX * 0.9 + vec2(3.1, -1.7)) * tw.x
+               + pkRotFbm3(wpY * 0.9 + vec2(-2.4, 4.3)) * tw.y
+               + pkRotFbm3(wpZ * 0.9 + vec2(1.9, 2.8)) * tw.z;
+
+    vec2 wShift = vec2(warp * 0.65, -warp * 0.48);
+    float macroV = abs(pkRotFbm3(wpX * 1.15 + wShift) - 0.5) * tw.x
+                 + abs(pkRotFbm3(wpY * 1.15 + wShift) - 0.5) * tw.y
+                 + abs(pkRotFbm3(wpZ * 1.15 + wShift) - 0.5) * tw.z;
+    float fineV = abs(pkRotFbm3(wpX * 3.1 - wShift * 1.4 + vec2(5.2, -3.4)) - 0.5) * tw.x
+                + abs(pkRotFbm3(wpY * 3.1 - wShift * 1.4 + vec2(-4.1, 2.7)) - 0.5) * tw.y
+                + abs(pkRotFbm3(wpZ * 3.1 - wShift * 1.4 + vec2(2.6, 6.1)) - 0.5) * tw.z;
+    float macroVein = 1.0 - smoothstep(0.015, 0.11, macroV);
+    float fineVein = 1.0 - smoothstep(0.012, 0.085, fineV);
+    float frostCloud = smoothstep(0.28, 0.78, warp);
+    float veinMix = clamp(macroVein * 0.58 + fineVein * 0.34 + frostCloud * 0.18, 0.0, 1.0);
+
+    vec3 deepGlacier = body * vec3(0.66, 0.87, 1.05);
+    vec3 frostTint = vec3(0.76, 0.92, 0.98);
+    body = mix(body, mix(deepGlacier, frostTint, veinMix), iceWeight * 0.64);
   }
 
   // Organic weathered edge bevel wear along slab/pier arrises (modulated by world-space noise).
@@ -394,7 +435,7 @@ vec3 pkEvalTrimColor(
   body = mix(body, body * 1.12 + vec3(0.03), edgeWear * 0.55);
 
   float dimMix = mix(0.42, 1.0, clamp(uPureFlowDim, 0.0, 1.0));
-  float trimWeight = clamp(cueMask * (0.38 + 0.56 * cueStrength) * dimMix, 0.0, 0.92);
+  float trimWeight = clamp(effCueMask * (0.38 + 0.56 * cueStrength) * dimMix, 0.0, 0.92);
 
   // Subtle style-specific patina modulation on the trim strip (world-space phase).
   float shimmer = 0.94 + 0.06 * sin(uParkourTime * 2.1 + worldPos.x * 1.4 + worldPos.z * 1.4);
@@ -413,27 +454,28 @@ vec3 pkEvalTrimColor(
   return clamp(mix(body, naturalEdge, trimWeight), 0.0, 1.0);
 }
 
-float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask, vec3 worldPos, vec3 worldNormal) {
+float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask, vec3 localPos, vec3 worldPos, vec3 worldNormal) {
   float styleCode = cueState.y;
   float wetness = clamp(cueState.z, 0.0, 1.0);
+  float effCueMask = pkEvalEffectiveCueMask(cueMask, localPos, worldNormal, cueState);
   vec2 detail = pkEvalConcreteDetail(worldPos, worldNormal, baseRough);
-  float r = baseRough + (detail.x - 0.5) * 0.14 + detail.y * 0.08;
   float iceWeight = 1.0 - smoothstep(0.26, 0.34, baseRough);
+  float r = baseRough + ((detail.x - 0.5) * 0.14 + detail.y * 0.08) * (1.0 - iceWeight);
   if (iceWeight > 0.02) {
-    float frostMicro = pkFbm3(worldPos.xz * 2.6 + worldPos.xy * 1.7);
-    r += (smoothstep(0.48, 0.82, frostMicro) * 0.24) * iceWeight;
+    float frostMicro = pkRotFbm3(worldPos.xz * 2.2 + worldPos.xy * 1.5);
+    r += (smoothstep(0.46, 0.82, frostMicro) * 0.20) * iceWeight;
   }
   r = mix(r, max(0.18, r * 0.48), wetness * 0.72);
-  if (cueMask > 0.05) {
+  if (effCueMask > 0.05) {
     if (styleCode < 0.5) {
       // Matte mineral oxide chalk edge lip.
-      r = mix(r, 0.90, clamp(cueMask * 0.75, 0.0, 1.0));
+      r = mix(r, 0.90, clamp(effCueMask * 0.75, 0.0, 1.0));
     } else if (styleCode < 1.5) {
       // Glacier ice sheen stays crisp and glossy.
-      r = mix(r, 0.20, clamp(cueMask * 0.70, 0.0, 1.0));
+      r = mix(r, 0.20, clamp(effCueMask * 0.70, 0.0, 1.0));
     } else if (styleCode > 2.5 && styleCode < 3.5) {
       // Sea-foam cushion lip.
-      r = mix(r, 0.34, clamp(cueMask * 0.55, 0.0, 1.0));
+      r = mix(r, 0.34, clamp(effCueMask * 0.55, 0.0, 1.0));
     }
   }
   return clamp(r, 0.08, 1.0);
@@ -473,11 +515,13 @@ uniform float uHasNearSunShadow;
 uniform float uNearShadowRadius;
 uniform vec3 uNearShadowCenter;
 
+// Exact Three.js ShaderChunk.packing UnpackFactors4 byte order (MSB=R -> LSB=A),
+// matching environmentBuilders.ts unpackShadowDepthRGBA.
 const vec4 PK_SHADOW_UNPACK = vec4(
-  1.0 / (256.0 * 256.0 * 256.0),
-  1.0 / (256.0 * 256.0),
-  1.0 / 256.0,
-  1.0
+  255.0 / 256.0,
+  255.0 / 65536.0,
+  255.0 / 16777216.0,
+  1.0 / 16777216.0
 );
 
 float pkEvalNearSunShadow(vec3 worldPos, vec3 worldNormal) {
@@ -485,26 +529,45 @@ float pkEvalNearSunShadow(vec3 worldPos, vec3 worldNormal) {
   float rad = max(uNearShadowRadius, 4.0);
   float distXZ = length(worldPos.xz - uNearShadowCenter.xz);
   if (distXZ >= rad) return 1.0;
+
+  // Recover normalized sun direction (+Z axis of the ortho shadow camera) from row 2 of uNearSunShadowMatrix.
+  vec3 sunRaw = -vec3(uNearSunShadowMatrix[0].z, uNearSunShadowMatrix[1].z, uNearSunShadowMatrix[2].z);
+  float sunLen = length(sunRaw);
+  vec3 sunDir = sunLen > 1e-6 ? (sunRaw / sunLen) : vec3(0.0, 1.0, 0.0);
+
+  vec3 wn = normalize(worldNormal + vec3(0.0, 1e-6, 0.0));
+  float ndl = clamp(dot(wn, sunDir), 0.0, 1.0);
+  float ndlFade = smoothstep(0.06, 0.24, ndl);
+  if (ndlFade <= 0.001) return 1.0;
+
+  float safeNdl = clamp(ndl, 0.06, 0.9995);
+  float slopeTan = clamp(sqrt(max(0.0, 1.0 - safeNdl * safeNdl)) / safeNdl, 0.0, 5.0);
+
   float edgeFade = 1.0 - smoothstep(rad * 0.78, rad, distXZ);
-  vec3 offsetPos = worldPos + worldNormal * 0.045;
+  vec3 offsetPos = worldPos + wn * (0.045 + 0.035 * min(slopeTan, 3.0)) + sunDir * 0.03;
   vec4 sc = uNearSunShadowMatrix * vec4(offsetPos, 1.0);
   vec3 proj = sc.xyz / max(sc.w, 0.0001);
   vec2 ndc = proj.xy * 2.0 - 1.0;
   float maxEdge = max(max(abs(ndc.x), abs(ndc.y)), abs(proj.z * 2.0 - 1.0));
   if (maxEdge >= 0.99) return 1.0;
   float boxFade = 1.0 - smoothstep(0.84, 0.99, maxEdge);
-  float bias = 0.0012;
-  float d0 = dot(texture2D(uNearSunShadowMap, proj.xy), PK_SHADOW_UNPACK);
-  float d1 = dot(texture2D(uNearSunShadowMap, proj.xy + vec2(0.0011, 0.0)), PK_SHADOW_UNPACK);
-  float d2 = dot(texture2D(uNearSunShadowMap, proj.xy + vec2(-0.0011, 0.0011)), PK_SHADOW_UNPACK);
-  float d3 = dot(texture2D(uNearSunShadowMap, proj.xy + vec2(0.0, -0.0011)), PK_SHADOW_UNPACK);
-  float lit = (
-    step(proj.z - bias, d0) +
-    step(proj.z - bias, d1) +
-    step(proj.z - bias, d2) +
-    step(proj.z - bias, d3)
-  ) * 0.25;
-  return mix(1.0, lit, edgeFade * boxFade);
+
+  float bias = 0.00035 + 0.00030 * slopeTan;
+  float currentDepth = proj.z - bias;
+  float spread = 1.45 / 1024.0;
+
+  // Low-discrepancy interleaved gradient rotation removes fixed-tap checkerboard acne.
+  float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float litSum = 0.0;
+  for (int i = 0; i < 9; i++) {
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / 9.0);
+    float theta = fi * 2.39996323 + rotAng;
+    vec2 offset = vec2(cos(theta), sin(theta)) * (r * spread);
+    float d = dot(texture2D(uNearSunShadowMap, proj.xy + offset), PK_SHADOW_UNPACK);
+    litSum += step(currentDepth, d);
+  }
+  return mix(1.0, litSum / 9.0, ndlFade * edgeFade * boxFade);
 }
 `;
 
@@ -783,15 +846,15 @@ function applyParkourShaderPatch(
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        /* glsl */ `#include <roughnessmap_fragment>\nroughnessFactor = pkEvalRoughness(roughnessFactor, vPkCueState, vPkCueMask, vPkWorldPos, vPkWorldNormal);`,
+        /* glsl */ `#include <roughnessmap_fragment>\nroughnessFactor = pkEvalRoughness(roughnessFactor, vPkCueState, vPkCueMask, vPkLocalPos, vPkWorldPos, vPkWorldNormal);`,
       )
       .replace(
         '#include <emissivemap_fragment>',
-        /* glsl */ `#include <emissivemap_fragment>\ntotalEmissiveRadiance = pkEvalCueEmissive(totalEmissiveRadiance, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos);`,
+        /* glsl */ `#include <emissivemap_fragment>\ntotalEmissiveRadiance = pkEvalCueEmissive(totalEmissiveRadiance, vPkInstColor, vPkCueState, pkEvalEffectiveCueMask(vPkCueMask, vPkLocalPos, vPkWorldNormal, vPkCueState), vPkLocalPos);`,
       )
       .replace(
-        '#include <opaque_fragment>',
-        /* glsl */ `outgoingLight *= mix(0.36, 1.0, pkEvalNearSunShadow(vPkWorldPos, vPkWorldNormal));\n#include <opaque_fragment>`,
+        '#include <lights_fragment_begin>',
+        /* glsl */ `#include <lights_fragment_begin>\nfloat pkNearSunVis = pkEvalNearSunShadow(vPkWorldPos, vPkWorldNormal);\nreflectedLight.directDiffuse *= mix(0.20, 1.0, pkNearSunVis);\nreflectedLight.directSpecular *= pkNearSunVis;`,
       );
   };
   mat.needsUpdate = true;
@@ -1002,18 +1065,17 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
 
   switch (kind) {
     case 'wall': {
-      // Foundation plinth + mid wall + diegetic horizontal runner stripe + crisp upper lip
+      // Foundation plinth + mid wall + upper cue shell (side cue trimmed to 0.18–0.24m below deckY in world meters)
       b.box(-0.5, 0.5, -0.5, -0.34, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0, false, true);
       b.box(-0.5, 0.5, -0.34, 0.28, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0, true, true);
-      b.box(-0.5, 0.5, 0.28, 0.37, -0.5, 0.5, 1.0, 0.85, 0.0, 0.0, true, true);
-      b.box(-0.5, 0.5, 0.37, 0.5, -0.5, 0.5, 0.0, 0.0, 0.38, 0.0, true, false);
+      b.box(-0.5, 0.5, 0.28, 0.5, -0.5, 0.5, 2.0 + 1.0, 2.0 + 0.85, 0.30, 0.0, true, false);
       break;
     }
     case 'vault_block': {
-      // Solid grounded pedestal with recessed mid waist and vivid top vault grab band
+      // Solid grounded pedestal with recessed mid waist and world-meter top vault grab lip (0.18–0.24m below deckY)
       b.box(-0.5, 0.5, -0.5, -0.30, -0.5, 0.5, 0.0, 0.0, 0.0, 0.0, false, true);
       b.box(-0.48, 0.48, -0.30, 0.30, -0.48, 0.48, 0.0, 0.0, 0.0, 0.0, true, true);
-      b.box(-0.5, 0.5, 0.30, 0.5, -0.5, 0.5, 0.72, 1.0, 0.34, 0.0, true, false);
+      b.box(-0.5, 0.5, 0.30, 0.5, -0.5, 0.5, 2.0 + 0.72, 2.0 + 1.0, 0.22, 0.0, true, false);
       break;
     }
     case 'vault_rail': {
@@ -1093,7 +1155,7 @@ function buildArchetypeGeometry(kind: ParkourPieceKind): THREE.BufferGeometry {
       const baseRing = makeHexRing(0.5, 0.5 * invZ);
       const crownRing = makeHexRing(0.49, 0.49 * invZ);
       b.ringBand(baseRing, -0.5, baseRing, 0.36, 0.0);
-      b.ringBand(baseRing, 0.36, crownRing, 0.5, 1.0);
+      b.ringBand(baseRing, 0.36, crownRing, 0.5, 2.0 + 1.0);
       b.capRing(crownRing, 0.5, true, 0.24);
       b.capRing(baseRing, -0.5, false, 0.0);
       break;
@@ -1629,6 +1691,8 @@ export function buildParkourMeshes(
             const halfD = piece.obb.hz;
             const rx = Math.cos(piece.yaw);
             const rz = -Math.sin(piece.yaw);
+            const fx = Math.sin(piece.yaw);
+            const fz = Math.cos(piece.yaw);
             const isVine = kind === 'vine_anchor';
             const postW = isVine
               ? Math.min(0.34, Math.max(0.22, halfW * 0.24))
@@ -1638,37 +1702,46 @@ export function buildParkourMeshes(
               : Math.min(0.32, Math.max(0.08, Math.min(halfD * 0.85, postW * 1.15)));
             const cy = (skirtBotY + skirtTopY) * 0.5;
             const skirtGroundOffset = Math.max(0, piece.supportSurfaceY - skirtBotY);
+            const needsForeAftPairs = kind === 'ledge' && halfD * 2 >= 6.0;
+            const insetZ = needsForeAftPairs
+              ? Math.max(postD * 0.55 + 0.35, Math.min(1.4, halfD * 0.22))
+              : 0;
+            const zOffsets = needsForeAftPairs ? [-(halfD - insetZ), halfD - insetZ] : [0];
             if (isVine || halfW >= 0.42) {
               // Widen vine_anchor arch stanchions cleanly outside the pendulum swing lane.
               const inset = isVine
                 ? Math.max(halfW - postW * 0.55, 1.95)
                 : Math.max(0.0, Math.min(halfW * 0.68, halfW - postW * 0.55));
-              skirtEntries.push(
-                {
-                  x: piece.obb.cx - rx * inset,
-                  y: cy,
-                  z: piece.obb.cz - rz * inset,
-                  sx: postW,
-                  sy: skirtH,
-                  sz: postD,
-                  yaw: piece.yaw,
-                  styleCode: cue.styleCode,
-                  wetness: cue.wetness,
-                  groundOffsetM: skirtGroundOffset,
-                },
-                {
-                  x: piece.obb.cx + rx * inset,
-                  y: cy,
-                  z: piece.obb.cz + rz * inset,
-                  sx: postW,
-                  sy: skirtH,
-                  sz: postD,
-                  yaw: piece.yaw,
-                  styleCode: cue.styleCode,
-                  wetness: cue.wetness,
-                  groundOffsetM: skirtGroundOffset,
-                },
-              );
+              for (const zOff of zOffsets) {
+                const ox = fx * zOff;
+                const oz = fz * zOff;
+                skirtEntries.push(
+                  {
+                    x: piece.obb.cx - rx * inset + ox,
+                    y: cy,
+                    z: piece.obb.cz - rz * inset + oz,
+                    sx: postW,
+                    sy: skirtH,
+                    sz: postD,
+                    yaw: piece.yaw,
+                    styleCode: cue.styleCode,
+                    wetness: cue.wetness,
+                    groundOffsetM: skirtGroundOffset,
+                  },
+                  {
+                    x: piece.obb.cx + rx * inset + ox,
+                    y: cy,
+                    z: piece.obb.cz + rz * inset + oz,
+                    sx: postW,
+                    sy: skirtH,
+                    sz: postD,
+                    yaw: piece.yaw,
+                    styleCode: cue.styleCode,
+                    wetness: cue.wetness,
+                    groundOffsetM: skirtGroundOffset,
+                  },
+                );
+              }
               if (isVine && inset + postW * 0.5 > halfW + 0.02) {
                 const beamSpan = (inset + postW * 0.5) * 2;
                 vineArchEntries.push({
@@ -1685,18 +1758,20 @@ export function buildParkourMeshes(
                 });
               }
             } else {
-              skirtEntries.push({
-                x: piece.obb.cx,
-                y: cy,
-                z: piece.obb.cz,
-                sx: postW,
-                sy: skirtH,
-                sz: postD,
-                yaw: piece.yaw,
-                styleCode: cue.styleCode,
-                wetness: cue.wetness,
-                groundOffsetM: skirtGroundOffset,
-              });
+              for (const zOff of zOffsets) {
+                skirtEntries.push({
+                  x: piece.obb.cx + fx * zOff,
+                  y: cy,
+                  z: piece.obb.cz + fz * zOff,
+                  sx: postW,
+                  sy: skirtH,
+                  sz: postD,
+                  yaw: piece.yaw,
+                  styleCode: cue.styleCode,
+                  wetness: cue.wetness,
+                  groundOffsetM: skirtGroundOffset,
+                });
+              }
             }
           }
         }

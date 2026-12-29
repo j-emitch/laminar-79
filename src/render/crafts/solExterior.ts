@@ -129,6 +129,210 @@ function getSafePbrMaps(): CockpitPbrLibrary | null {
   return getCockpitPbrMaps();
 }
 
+interface SolMaterialTextures {
+  albedoTex: THREE.DataTexture;
+  roughnessTex: THREE.DataTexture;
+  normalTex: THREE.DataTexture;
+}
+
+interface SolPanelTextureSet {
+  aluminum: SolMaterialTextures;
+  walnut: SolMaterialTextures;
+}
+
+let cachedSolTexSet: SolPanelTextureSet | null = null;
+let solTexRefCount = 0;
+
+function hash2i(x: number, y: number): number {
+  let n = (x * 374761393 + y * 668265263) | 0;
+  n = ((n ^ (n >> 13)) * 1274126177) | 0;
+  return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+}
+
+function configureSolDataTexture(
+  tex: THREE.DataTexture,
+  isColor: boolean,
+  repeatX: number,
+  repeatY: number
+): THREE.DataTexture {
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.repeat.set(repeatX, repeatY);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function bakeNormalData(heights: Float32Array, size: number, strength: number): Uint8Array {
+  const normalData = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const yUp = (y + size - 1) % size;
+    const yDn = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xLt = (x + size - 1) % size;
+      const xRt = (x + 1) % size;
+      const nx = (heights[y * size + xLt] - heights[y * size + xRt]) * strength;
+      const ny = (heights[yUp * size + x] - heights[yDn * size + x]) * strength;
+      const invLen = 1 / Math.hypot(nx, ny, 1.0);
+      const idx = (y * size + x) * 4;
+      normalData[idx] = clamp(Math.round((nx * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 1] = clamp(Math.round((ny * invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 2] = clamp(Math.round((invLen * 0.5 + 0.5) * 255), 0, 255);
+      normalData[idx + 3] = 255;
+    }
+  }
+  return normalData;
+}
+
+/** DOM-free 256×256 brushed aerospace aluminum panel maps calibrated for scalar roughness = 1.0. */
+function createSolAluminumTextures(): SolMaterialTextures {
+  const size = 256;
+  const cell = 64;
+  const albedoData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const heights = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const py = y % cell;
+    const tileY = (y / cell) | 0;
+    for (let x = 0; x < size; x++) {
+      const px = x % cell;
+      const tileX = (x / cell) | 0;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const panelHash = hash2i(tileX + 17, tileY + 31);
+      const brush =
+        Math.sin((y * 1.15 + panelHash * 6.283) + Math.sin((x / size) * Math.PI * 4) * 0.35) * 0.5 + 0.5;
+      const micro = (hash2i(x, y) - 0.5) * 0.04;
+      const onSeam = px === 0 || py === 0;
+      const onBevel = px === 1 || py === 1;
+      const edgeDistX = Math.min(px, cell - px);
+      const edgeDistY = Math.min(py, cell - py);
+      const isRivet =
+        (edgeDistX === 4 && py % 16 === 8) || (edgeDistY === 4 && px % 16 === 8);
+
+      let lum = 0.90 + (panelHash - 0.5) * 0.06 + (brush - 0.5) * 0.06 + micro;
+      let rough = 0.45 + (panelHash - 0.5) * 0.04 + (1 - brush) * 0.06;
+      let h = 0.58 + (panelHash - 0.5) * 0.05 + (brush - 0.5) * 0.05 + micro * 0.25;
+
+      if (onSeam) {
+        lum = 0.48;
+        rough = 0.64;
+        h = 0.10;
+      } else if (onBevel) {
+        lum = Math.min(1.0, lum + 0.06);
+        rough = 0.42;
+        h = 0.74;
+      } else if (isRivet) {
+        lum = 0.68;
+        rough = 0.56;
+        h = 0.26;
+      }
+
+      heights[pIdx] = h;
+      albedoData[idx] = clamp(Math.round(lum * 246), 0, 255);
+      albedoData[idx + 1] = clamp(Math.round(lum * 250), 0, 255);
+      albedoData[idx + 2] = clamp(Math.round(lum * 255), 0, 255);
+      albedoData[idx + 3] = 255;
+
+      const rg = clamp(Math.round(clamp(rough, MIN_ROUGHNESS, 1.0) * 255), 0, 255);
+      roughData[idx] = rg;
+      roughData[idx + 1] = rg;
+      roughData[idx + 2] = rg;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const normalData = bakeNormalData(heights, size, 2.6);
+  return {
+    albedoTex: configureSolDataTexture(new THREE.DataTexture(albedoData, size, size, THREE.RGBAFormat), true, 2, 2),
+    roughnessTex: configureSolDataTexture(new THREE.DataTexture(roughData, size, size, THREE.RGBAFormat), false, 2, 2),
+    normalTex: configureSolDataTexture(new THREE.DataTexture(normalData, size, size, THREE.RGBAFormat), false, 2, 2),
+  };
+}
+
+/** DOM-free 256×256 oiled walnut veneer grain maps calibrated for scalar roughness = 1.0. */
+function createSolWalnutTextures(): SolMaterialTextures {
+  const size = 256;
+  const twoPi = Math.PI * 2;
+  const albedoData = new Uint8Array(size * size * 4);
+  const roughData = new Uint8Array(size * size * 4);
+  const heights = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const onPlankSeam = y % 64 === 0;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const pIdx = y * size + x;
+      const idx = pIdx * 4;
+
+      const warp = Math.sin(u * twoPi * 2.0) * 0.14 + Math.cos(u * twoPi * 5.0 + v * twoPi) * 0.04;
+      const ring = Math.sin((v * 10.0 + warp) * twoPi) * 0.5 + 0.5;
+      const fiber = Math.sin(v * twoPi * 36.0 + u * twoPi * 3.0) * 0.5 + 0.5;
+      const micro = (hash2i(x + 9, y + 43) - 0.5) * 0.03;
+
+      let lum = 0.78 + ring * 0.16 + (fiber - 0.5) * 0.07 + micro;
+      let rough = 0.46 + (1 - ring) * 0.10 + (1 - fiber) * 0.06;
+      let h = 0.54 + ring * 0.14 + (fiber - 0.5) * 0.08 + micro * 0.2;
+
+      if (onPlankSeam) {
+        lum = 0.52;
+        rough = 0.66;
+        h = 0.16;
+      }
+
+      heights[pIdx] = h;
+      albedoData[idx] = clamp(Math.round(lum * 255), 0, 255);
+      albedoData[idx + 1] = clamp(Math.round(lum * 234), 0, 255);
+      albedoData[idx + 2] = clamp(Math.round(lum * 204), 0, 255);
+      albedoData[idx + 3] = 255;
+
+      const rg = clamp(Math.round(clamp(rough, MIN_ROUGHNESS, 1.0) * 255), 0, 255);
+      roughData[idx] = rg;
+      roughData[idx + 1] = rg;
+      roughData[idx + 2] = rg;
+      roughData[idx + 3] = 255;
+    }
+  }
+
+  const normalData = bakeNormalData(heights, size, 2.2);
+  return {
+    albedoTex: configureSolDataTexture(new THREE.DataTexture(albedoData, size, size, THREE.RGBAFormat), true, 2, 2),
+    roughnessTex: configureSolDataTexture(new THREE.DataTexture(roughData, size, size, THREE.RGBAFormat), false, 2, 2),
+    normalTex: configureSolDataTexture(new THREE.DataTexture(normalData, size, size, THREE.RGBAFormat), false, 2, 2),
+  };
+}
+
+function acquireSolPanelTextures(): SolPanelTextureSet {
+  if (!cachedSolTexSet) {
+    cachedSolTexSet = {
+      aluminum: createSolAluminumTextures(),
+      walnut: createSolWalnutTextures(),
+    };
+  }
+  solTexRefCount++;
+  return cachedSolTexSet;
+}
+
+function releaseSolPanelTextures(): void {
+  if (solTexRefCount <= 0) return;
+  solTexRefCount--;
+  if (solTexRefCount === 0 && cachedSolTexSet) {
+    cachedSolTexSet.aluminum.albedoTex.dispose();
+    cachedSolTexSet.aluminum.roughnessTex.dispose();
+    cachedSolTexSet.aluminum.normalTex.dispose();
+    cachedSolTexSet.walnut.albedoTex.dispose();
+    cachedSolTexSet.walnut.roughnessTex.dispose();
+    cachedSolTexSet.walnut.normalTex.dispose();
+    cachedSolTexSet = null;
+  }
+}
+
 /** Closed cross-section ring wound CCW looking toward -Z so loft normals face outward. */
 function chinedFuseRing(
   halfW: number,
@@ -319,7 +523,12 @@ function countShadowCasters(root: THREE.Object3D): number {
 export function createSolExterior(options: SolExteriorOptions = {}): SolExteriorRig {
   const spec = CRAFT_SPECS.sol_drifter;
   const weatheringUniforms = options.weatheringUniforms ?? createCraftWeatheringUniforms();
-  const pbr = options.pbrMaps !== undefined ? options.pbrMaps : getSafePbrMaps();
+  const explicitPbr = options.pbrMaps !== undefined;
+  const pbr = explicitPbr ? options.pbrMaps! : getSafePbrMaps();
+  const solTex = !explicitPbr ? acquireSolPanelTextures() : null;
+  const aluNormalScale = new THREE.Vector2(0.55, 0.55);
+  const trimNormalScale = new THREE.Vector2(0.45, 0.45);
+  const walnutNormalScale = new THREE.Vector2(0.5, 0.5);
 
   const materials = new Set<THREE.Material>();
   const geometries = new Set<THREE.BufferGeometry>();
@@ -349,12 +558,14 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const brushedSilverMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xb6bec8,
-      map: pbr ? pbr.brushedAluminum.map : null,
-      roughnessMap: pbr ? pbr.brushedAluminum.roughnessMap : null,
-      bumpMap: pbr ? pbr.brushedAluminum.bumpMap : null,
+      map: solTex ? solTex.aluminum.albedoTex : pbr ? pbr.brushedAluminum.map : null,
+      roughnessMap: solTex ? solTex.aluminum.roughnessTex : pbr ? pbr.brushedAluminum.roughnessMap : null,
+      normalMap: solTex ? solTex.aluminum.normalTex : null,
+      normalScale: aluNormalScale,
+      bumpMap: !solTex && pbr ? pbr.brushedAluminum.bumpMap : null,
       bumpScale: 0.0042,
       metalness: 0.78,
-      roughness: pbr ? 1.0 : Math.max(MIN_ROUGHNESS, 0.43),
+      roughness: solTex || pbr ? 1.0 : Math.max(MIN_ROUGHNESS, 0.43),
       envMapIntensity: 0.58,
       vertexColors: true,
       emissive: 0x000000,
@@ -365,12 +576,14 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const darkTrimMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: spec.shellColorHex, // 0x222634
-      map: pbr ? pbr.brushedAluminum.map : null,
-      roughnessMap: pbr ? pbr.brushedAluminum.roughnessMap : null,
-      bumpMap: pbr ? pbr.brushedAluminum.bumpMap : null,
+      map: solTex ? solTex.aluminum.albedoTex : pbr ? pbr.brushedAluminum.map : null,
+      roughnessMap: solTex ? solTex.aluminum.roughnessTex : pbr ? pbr.brushedAluminum.roughnessMap : null,
+      normalMap: solTex ? solTex.aluminum.normalTex : null,
+      normalScale: trimNormalScale,
+      bumpMap: !solTex && pbr ? pbr.brushedAluminum.bumpMap : null,
       bumpScale: 0.0034,
       metalness: 0.62,
-      roughness: pbr ? 1.0 : Math.max(MIN_ROUGHNESS, 0.48),
+      roughness: solTex || pbr ? 1.0 : Math.max(MIN_ROUGHNESS, 0.48),
       envMapIntensity: 0.46,
       vertexColors: true,
       emissive: 0x000000,
@@ -382,12 +595,14 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   const walnutMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x824c2a,
-      map: pbr ? pbr.walnutVeneer.map : null,
-      roughnessMap: pbr ? pbr.walnutVeneer.roughnessMap : null,
-      bumpMap: pbr ? pbr.walnutVeneer.bumpMap : null,
+      map: solTex ? solTex.walnut.albedoTex : pbr ? pbr.walnutVeneer.map : null,
+      roughnessMap: solTex ? solTex.walnut.roughnessTex : pbr ? pbr.walnutVeneer.roughnessMap : null,
+      normalMap: solTex ? solTex.walnut.normalTex : null,
+      normalScale: walnutNormalScale,
+      bumpMap: !solTex && pbr ? pbr.walnutVeneer.bumpMap : null,
       bumpScale: 0.0038,
       metalness: 0.12,
-      roughness: pbr ? 1.0 : 0.5,
+      roughness: solTex || pbr ? 1.0 : 0.5,
       envMapIntensity: 0.4,
       vertexColors: true,
       emissive: 0x000000,
@@ -1311,6 +1526,9 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       }
       for (const mat of materials) {
         mat.dispose();
+      }
+      if (solTex) {
+        releaseSolPanelTextures();
       }
       geometries.clear();
       materials.clear();

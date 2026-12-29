@@ -11,6 +11,8 @@ import {
   ON_FOOT_FIXED_DT,
   ON_FOOT_GRAVITY_REF,
   ROLL_BUFFER_SEC,
+  SHARED_GAIT_DUTY,
+  SHARED_GAIT_STRIDE_M,
   SPRINT_MAX_SPEED_MPS,
   SPRINT_RAMP_SEC,
   SWIM_SUBMERSION_OFFSET_M,
@@ -467,13 +469,13 @@ describe('onFootLocomotion — strict ground vs water separation (no Jesus-walki
     expect(aux.poseKind).toBe('swimming');
     assertAllFinite(state);
 
-    // Hysteresis: staying at 1.12m (between 1.10 and 1.15) keeps swimming without flicker.
-    const hysteresisWater = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 1.12 });
+    // Hysteresis: approaching shoreline at 1.12m depth (between 1.10 and 1.15) keeps swimming without flicker.
+    const hysteresisWater = makeProbe({ kind: 'water', groundHeight: 0.88, waterHeight: 2.0 });
     stepOnFootLocomotion(state, aux, input, hysteresisWater, GRAVITY_TIERS.aurelia, DT, ev);
     expect(state.swimming).toBe(true);
 
-    // Stepping into 1.05m exits swimming into wading.
-    const exitWater = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 1.05 });
+    // Stepping into 1.05m depth exits swimming into wading.
+    const exitWater = makeProbe({ kind: 'water', groundHeight: 0.95, waterHeight: 2.0 });
     stepOnFootLocomotion(state, aux, input, exitWater, GRAVITY_TIERS.aurelia, DT, ev);
     expect(state.swimming).toBe(false);
   });
@@ -1086,6 +1088,101 @@ describe('onFootLocomotion — R4 stance reach sync & terrain mesh parity', () =
     // Outside inner grid span falls back cleanly to analytic heightAt()
     const aurelia = new TerrainField(getTerrainPreset('aurelia_mesa'));
     expect(sampleRenderedInnerGridHeight(aurelia, 3000, -3000)).toBe(aurelia.heightAt(3000, -3000));
+  });
+});
+
+describe('onFootLocomotion — R5 free-dive, surface swim offset, shared gait constants & manualJets', () => {
+  it('floats prone surface-swim equilibrium at waterHeight - 0.90m and free-dives 5-10m+ while crouchHeld', () => {
+    expect(SWIM_SUBMERSION_OFFSET_M).toBe(0.9);
+    const deepOcean = makeProbe({ kind: 'water', groundHeight: -15, waterHeight: 2.0 });
+
+    for (const [label, g] of [
+      ['pelagia', GRAVITY_TIERS.pelagia],
+      ['gaia', GRAVITY_TIERS.gaia],
+    ] as const) {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      state.pos.y = deepOcean.waterHeight - 0.2;
+      state.swimming = true;
+      state.grounded = false;
+
+      // Settle at surface swim equilibrium without crouch.
+      for (let i = 0; i < 360; i++) {
+        stepOnFootLocomotion(state, aux, input, deepOcean, g, DT);
+      }
+      expect(state.pos.y, `${label} surface equilibrium`).toBeCloseTo(
+        deepOcean.waterHeight - 0.9,
+        1
+      );
+
+      // Hold C/Ctrl to free-dive well past old ~1.47m stall down into 5-10m+ depth band.
+      input.crouchOrSlide = true;
+      for (let i = 0; i < 960; i++) {
+        stepOnFootLocomotion(state, aux, input, deepOcean, g, DT);
+      }
+      const diveDepth = deepOcean.waterHeight - state.pos.y;
+      expect(diveDepth, `${label} diveDepth`).toBeGreaterThanOrEqual(8.0);
+      expect(state.pos.y, `${label} above seafloor`).toBeGreaterThanOrEqual(deepOcean.groundHeight);
+
+      // Release C/Ctrl to buoy smoothly back toward surface swim equilibrium.
+      input.crouchOrSlide = false;
+      for (let i = 0; i < 720; i++) {
+        stepOnFootLocomotion(state, aux, input, deepOcean, g, DT);
+      }
+      expect(state.pos.y, `${label} return equilibrium`).toBeCloseTo(
+        deepOcean.waterHeight - 0.9,
+        1
+      );
+    }
+  });
+
+  it('exports SHARED_GAIT_DUTY and SHARED_GAIT_STRIDE_M as single source of truth', () => {
+    expect(SHARED_GAIT_DUTY).toEqual({
+      idle: 1.0,
+      walk: 0.62,
+      jog: 0.36,
+      sprint: 0.25,
+      crouch: 0.68,
+      wade: 0.64,
+      slide: 0.9,
+    });
+    expect(SHARED_GAIT_STRIDE_M).toEqual({
+      walk: 1.42,
+      jog: 2.15,
+      sprint: 2.6,
+      crouch: 0.98,
+      wade: 1.06,
+      slide: 0.32,
+      nominalStanceHalfSpan1g: 0.305,
+    });
+  });
+
+  it('manualJets defaults preserveBoost=false (Chorus bit-identical) and keeps boost when preserveBoost=true', async () => {
+    const { manualJets } = await import('../src/sim/rendezvous');
+    const { createEmptyRawKeys } = await import('../src/sim/controlLaw');
+    const raw = {
+      ...createEmptyRawKeys(),
+      signature: true,
+      boost: true,
+      yawRight: true,
+      throttleUp: true,
+    };
+    const prev = { x: 0, y: 0, z: 0 };
+
+    const chorusOut = manualJets(raw, prev);
+    expect(chorusOut.boost).toBe(false);
+    expect(chorusOut.signature).toBe(false);
+    expect(chorusOut.jets).toEqual({ x: 1, y: 0, z: 1 });
+
+    const explicitFalse = manualJets(raw, prev, false);
+    expect(explicitFalse.boost).toBe(false);
+    expect(explicitFalse).toEqual(chorusOut);
+
+    const soloOut = manualJets(raw, prev, true);
+    expect(soloOut.boost).toBe(true);
+    expect(soloOut.signature).toBe(false);
+    expect(soloOut.jets).toEqual({ x: 1, y: 0, z: 1 });
   });
 });
 

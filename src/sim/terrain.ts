@@ -604,6 +604,8 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
     { cx: -1420, cz: -680, targetY: 189, padR: 76, skirtR: 155, outerOnly: false },
     // aurelia_glacier_chime & secret parkour approach corridor (x=-740..-713.5, z=-1020)
     { cx: -726, cz: -1020, targetY: 140.2, padR: 40, skirtR: 84, outerOnly: false },
+    // aurelia_east_ridge_beacon / windsock / ice_core cluster (mesh parity <= 0.35m)
+    { cx: 400, cz: -220, targetY: 117.85, padR: 12, skirtR: 28, outerOnly: false },
   ],
   calypso_canyon: [],
   saturnia_spires: [],
@@ -632,6 +634,8 @@ const POI_CROWN_PADS: Readonly<Record<TerrainBiomeId, readonly PoiCrownPadDef[]>
     { cx: -2720, cz: 1980, targetY: 76, padR: 36, skirtR: 115, outerOnly: true },
     // vulcan_basalt_organ (inner_mid secret)
     { cx: 840, cz: -720, targetY: 214.6, padR: 30, skirtR: 70, outerOnly: false },
+    // vulcan_cinder_jetty / vulcan_north_dock shoreline seating (mesh parity <= 0.35m)
+    { cx: 62.5, cz: -561.5, targetY: 16.07, padR: 12, skirtR: 26, outerOnly: false },
   ],
   aurora_fjord: [
     // borealis_solar_outer_s

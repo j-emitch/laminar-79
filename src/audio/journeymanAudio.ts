@@ -5,6 +5,7 @@ import { ALL_SURFACE_MATERIALS, type SurfaceMaterialKind } from '../sim/vehicleM
 
 export const WALL_RUN_PAN_MAGNITUDE = 0.72;
 export const SCANNER_BEAR_PAN_MAX = 0.72;
+export const RCS_PAN_MAX = 0.8;
 export const FOOTSTEP_ALTERNATE_PAN = 0.14;
 export const MIN_AUDIO_GAIN = 0.0001;
 export const MIN_AUDIO_FREQ_HZ = 20;
@@ -363,6 +364,12 @@ export interface JourneymanAudioTelemetry {
   slideFreqHz: number;
   slideGain: number;
   slideTriggerCount: number;
+  rcsPuffCount: number;
+  lastRcsPan: number;
+  rcsJetActive: boolean;
+  rcsJetLevel: number;
+  rcsJetGain: number;
+  rcsJetPan: number;
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -539,6 +546,12 @@ export class JourneymanAudioEngine {
   private slideGain: GainNode | null = null;
   private slideReverbTap: GainNode | null = null;
 
+  // Persistent binaural cold-gas RCS hiss bed (zero-GC modulation via setRcsJetLevel)
+  private rcsSource: AudioBufferSourceNode | null = null;
+  private rcsFilter: BiquadFilterNode | null = null;
+  private rcsGain: GainNode | null = null;
+  private rcsPanner: StereoPannerNode | null = null;
+
   // Deterministic phase / PRNG accumulators (primitive fields, zero GC)
   private lcgState = 0x51a7f3c9;
   private continuousTime = 0;
@@ -580,6 +593,12 @@ export class JourneymanAudioEngine {
     slideFreqHz: 1180,
     slideGain: MIN_AUDIO_GAIN,
     slideTriggerCount: 0,
+    rcsPuffCount: 0,
+    lastRcsPan: 0,
+    rcsJetActive: false,
+    rcsJetLevel: 0,
+    rcsJetGain: MIN_AUDIO_GAIN,
+    rcsJetPan: 0,
   };
 
   constructor(ctx: AudioContext | null = null, options: JourneymanAudioOptions = {}) {
@@ -611,8 +630,12 @@ export class JourneymanAudioEngine {
     }
     if (this.muted) {
       this.telemetry.slideGain = MIN_AUDIO_GAIN;
+      this.telemetry.rcsJetGain = MIN_AUDIO_GAIN;
       if (this.ctx && this.slideGain) {
         setParamTarget(this.slideGain.gain, MIN_AUDIO_GAIN, this.now(), 0.025);
+      }
+      if (this.ctx && this.rcsGain) {
+        setParamTarget(this.rcsGain.gain, MIN_AUDIO_GAIN, this.now(), 0.02);
       }
     }
   }
@@ -1259,6 +1282,107 @@ export class JourneymanAudioEngine {
   }
 
   /**
+   * Triggers a binaural cold-gas RCS solenoid valve click + filtered pressurized nitrogen burst.
+   * Bypasses cavern reverb (hull-conducted impulse inside sealed cockpit/space frame) and
+   * automatically disconnects all one-shot nodes on `onended`.
+   * @param panX Stereo pan in `[-1, 1]` (left nozzle `-`, right nozzle `+`; clamped safely).
+   * @param intensity Normalized burst intensity in `[0.05, 1.4]` (default `0.85`).
+   */
+  public triggerRcsPuff(panX = 0, intensity = 0.85): void {
+    const pan = clamp(finiteOr(panX, 0), -1, 1);
+    const level = clamp(finiteOr(intensity, 0.85), 0.05, 1.4);
+
+    this.telemetry.rcsPuffCount += 1;
+    this.telemetry.lastRcsPan = pan;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed || this.muted) return;
+
+    const now = this.now();
+    const dest = this.headsetDryBus ?? this.masterGain ?? ctx.destination;
+    const pitchJitter = 0.94 + this.nextRand() * 0.12;
+
+    // 1. Crisp metallic solenoid pop
+    this.playToneEnv(
+      ctx,
+      dest,
+      'triangle',
+      safeFreq(1680 * pitchJitter),
+      safeFreq(420 * pitchJitter),
+      0.24 * level,
+      0.001,
+      0.018,
+      now,
+      pan,
+      0
+    );
+    // 2. Micro valve-seat mechanical snap
+    this.playNoiseBurst(
+      ctx,
+      dest,
+      this.whiteBuf,
+      'highpass',
+      safeFreq(3200 * pitchJitter),
+      2.4,
+      0.22 * level,
+      0.001,
+      0.016,
+      now,
+      pan,
+      0
+    );
+    // 3. Pressurized cold-gas nitrogen hiss burst
+    this.playNoiseBurst(
+      ctx,
+      dest,
+      this.whiteBuf,
+      'bandpass',
+      safeFreq(2450 * pitchJitter),
+      0.95,
+      0.36 * level,
+      0.003,
+      0.115,
+      now + 0.002,
+      pan,
+      0
+    );
+  }
+
+  /**
+   * Modulates the persistent zero-GC binaural cold-gas RCS hiss bed (zero node/heap allocations).
+   * Bypasses cavern reverb for dry hull-conducted pneumatic feedback during sustained thruster holds.
+   * @param level Normalized thruster manifold flow `[0, 1]`.
+   * @param panX Stereo pan in `[-1, 1]` (left nozzle `-`, right nozzle `+`; clamped safely).
+   */
+  public setRcsJetLevel(level: number, panX = 0): void {
+    const safeLevel = finite01(level);
+    const safePan = clamp(finiteOr(panX, 0), -1, 1);
+    const isActive = safeLevel > 0.015;
+    const targetGain =
+      isActive && !this.muted ? safeGain(safeLevel * 0.28) : MIN_AUDIO_GAIN;
+    const freqHz = safeFreq(1650 + safeLevel * 1850);
+
+    this.telemetry.rcsJetActive = isActive;
+    this.telemetry.rcsJetLevel = safeLevel;
+    this.telemetry.rcsJetGain = targetGain;
+    this.telemetry.rcsJetPan = safePan;
+
+    const ctx = this.ctx;
+    if (!ctx || !this.initialized || this.disposed) return;
+
+    const now = this.now();
+    if (this.rcsPanner) {
+      setParamTarget(this.rcsPanner.pan, safePan, now, 0.018);
+    }
+    if (this.rcsFilter) {
+      setParamTarget(this.rcsFilter.frequency, freqHz, now, 0.018);
+    }
+    if (this.rcsGain) {
+      setParamTarget(this.rcsGain.gain, targetGain, now, 0.018);
+    }
+  }
+
+  /**
    * Continuous zero-allocation update modulating Runner's Flow wind-rush bandpass,
    * cavern reverb wet/dry mix, Max-Q structural hull creak, vacuum conduction hum,
    * reentry plasma roar + VHF blackout RF static, and passive Harmonic Resonance Scanner pulses.
@@ -1713,6 +1837,27 @@ export class JourneymanAudioEngine {
     this.slideBrownSource = this.startLoopBuffer(ctx, this.brownBuf, slideBrownGain, now);
     this.slideCrackleSource = this.startLoopBuffer(ctx, this.crackleBuf, slideCrackleGain, now);
 
+    // Continuous 8: Persistent binaural cold-gas RCS nitrogen hiss bed (headsetDryBus, zero GC)
+    // Placed after Continuous 7 slide bed to keep existing biquad/panner graph indices intact.
+    const rcsFilter = ctx.createBiquadFilter();
+    rcsFilter.type = 'bandpass';
+    rcsFilter.frequency.value = 1950;
+    rcsFilter.Q.value = 0.9;
+    const rcsGain = ctx.createGain();
+    rcsGain.gain.value = MIN_AUDIO_GAIN;
+    const rcsPanner = this.createPanner(ctx, 0);
+    rcsFilter.connect(rcsGain);
+    if (rcsPanner) {
+      rcsGain.connect(rcsPanner);
+      rcsPanner.connect(headsetDryBus);
+    } else {
+      rcsGain.connect(headsetDryBus);
+    }
+    this.rcsFilter = rcsFilter;
+    this.rcsGain = rcsGain;
+    this.rcsPanner = rcsPanner;
+    this.rcsSource = this.startLoopBuffer(ctx, this.whiteBuf, rcsFilter, now);
+
     this.initialized = true;
     this.telemetry.ready = true;
   }
@@ -1731,6 +1876,7 @@ export class JourneymanAudioEngine {
     stopSafe(this.slidePinkSource);
     stopSafe(this.slideBrownSource);
     stopSafe(this.slideCrackleSource);
+    stopSafe(this.rcsSource);
 
     disconnectSafe(this.windSource);
     disconnectSafe(this.windFilter);
@@ -1766,6 +1912,10 @@ export class JourneymanAudioEngine {
     disconnectSafe(this.slideFilter);
     disconnectSafe(this.slideGain);
     disconnectSafe(this.slideReverbTap);
+    disconnectSafe(this.rcsSource);
+    disconnectSafe(this.rcsFilter);
+    disconnectSafe(this.rcsGain);
+    disconnectSafe(this.rcsPanner);
     disconnectSafe(this.reverbSend);
     disconnectSafe(this.cavernConvolver);
     disconnectSafe(this.reverbWetGain);
@@ -1808,8 +1958,16 @@ export class JourneymanAudioEngine {
     this.slideFilter = null;
     this.slideGain = null;
     this.slideReverbTap = null;
+    this.rcsSource = null;
+    this.rcsFilter = null;
+    this.rcsGain = null;
+    this.rcsPanner = null;
     this.telemetry.slideActive = false;
     this.telemetry.slideGain = MIN_AUDIO_GAIN;
+    this.telemetry.rcsJetActive = false;
+    this.telemetry.rcsJetLevel = 0;
+    this.telemetry.rcsJetGain = MIN_AUDIO_GAIN;
+    this.telemetry.rcsJetPan = 0;
     this.reverbSend = null;
     this.cavernConvolver = null;
     this.reverbWetGain = null;

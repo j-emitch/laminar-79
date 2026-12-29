@@ -308,6 +308,7 @@ interface OrbitingPlanetVisual {
   planetUniforms: Record<string, THREE.IUniform>;
   ringUniforms: Record<string, THREE.IUniform> | null;
   shellUniforms: Record<string, THREE.IUniform>;
+  shellMesh?: THREE.Mesh;
   periapsisRingMat: THREE.MeshBasicMaterial;
   periapsisRingMesh: THREE.Mesh;
   orbitLoop?: THREE.LineLoop;
@@ -407,6 +408,7 @@ const FALLBACK_HORIZON_PLANET: HorizonPlanetDef = {
 };
 
 const MAX_DISC_TRAIL_PTS = 26;
+const DISC_POOL_SIZE = 24;
 const MAX_HIT_BURSTS = 8;
 const SHARDS_PER_BURST = 32;
 const TOTAL_BURST_SHARDS = MAX_HIT_BURSTS * SHARDS_PER_BURST;
@@ -606,6 +608,7 @@ export class WorldRenderer {
   private cockpitSunLightOrigBias = -0.0005;
   private cockpitSunLightOrigNormalBias = 0.005;
   private nearCascadeActive = false;
+  private nearCascadeHasRendered = false;
   private readonly lastNearShadowMatrix = new THREE.Matrix4();
   private readonly lastNearShadowCenter = new THREE.Vector3();
   private readonly nearSunShadowStateOut: NearSunShadowState = {
@@ -621,6 +624,7 @@ export class WorldRenderer {
   private readonly planarPrevOuterVisScratch: boolean[] = [];
   private readonly nearOuterVisScratch: boolean[] = [];
   private readonly nearStrataVisScratch: boolean[] = [];
+  private readonly nearPropVisScratch: boolean[] = [];
   private activeCanopyUniforms: Record<string, THREE.IUniform> | null = null;
   private outerTerrainMeshes: THREE.Mesh[] = [];
   private passageSky?: ReturnType<typeof expeditionSky>;
@@ -1154,12 +1158,13 @@ export class WorldRenderer {
       new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       })
     );
     this.probeLines.frustumCulled = false;
+    this.probeLines.visible = false;
     this.playerAnchor.add(this.probeLines);
 
     // Subtle Resonance Lock Harmonic Tether Beam
@@ -1175,6 +1180,7 @@ export class WorldRenderer {
     });
     this.lockBeamLine = new THREE.Line(beamGeo, this.lockBeamMat);
     this.lockBeamLine.frustumCulled = false;
+    this.lockBeamLine.visible = false;
     this.scene.add(this.lockBeamLine);
 
     // Pool of glowing Crow-pinched / Stardust sculpted neon vortex rings
@@ -1242,6 +1248,35 @@ export class WorldRenderer {
         originX: 0,
         originY: 0,
         originZ: 0,
+      });
+    }
+
+    // Fixed pre-allocated Harmonic Disc Projectile & Trail pool (zero lazy BufferGeometry allocs!)
+    for (let i = 0; i < DISC_POOL_SIZE; i++) {
+      const g = new THREE.Group();
+      const torus = new THREE.Mesh(this.discTorusGeo, this.discMats.cyan);
+      torus.rotation.x = Math.PI * 0.5;
+      const inner = new THREE.Mesh(this.discInnerGeo, this.discInnerMats.cyan);
+      inner.rotation.x = Math.PI * 0.5;
+      g.add(torus, inner);
+      g.visible = false;
+
+      const trailPosArr = new Float32Array(MAX_DISC_TRAIL_PTS * 3);
+      const trailGeo = new THREE.BufferGeometry();
+      trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPosArr, 3));
+      trailGeo.setDrawRange(0, 0);
+      const trailLine = new THREE.Line(trailGeo, this.discTrailMats.cyan);
+      trailLine.frustumCulled = false;
+      trailLine.visible = false;
+
+      this.discVisualPool.push({
+        group: g,
+        torus,
+        inner,
+        trailLine,
+        trailGeo,
+        trailPosArr,
+        matKey: 'cyan',
       });
     }
 
@@ -1527,6 +1562,104 @@ export class WorldRenderer {
     // Apply initial climate lighting & default ringed gas giant before first syncEncounterWorld()
     this.applyClimateAtmosphere(this.activeClimate, false);
     this.buildHorizonPlanet(undefined);
+    this.prewarmPooledGpuObjects();
+  }
+
+  private prewarmPooledGpuObjects(): void {
+    if (
+      typeof this.renderer?.render !== 'function' ||
+      typeof this.renderer?.setRenderTarget !== 'function' ||
+      !this.shadowScratchRT
+    ) {
+      return;
+    }
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevAutoClear = this.renderer.autoClear;
+    const prevShadowNeedsUpdate = this.renderer.shadowMap.needsUpdate;
+    const prevCamMask = this.cockpitShadowLayerCam.layers.mask;
+    const prevLockVis = this.lockBeamLine.visible;
+    const prevProbeVis = this.probeLines.visible;
+    const prevVortexVis = this.vortexLineSegments.visible;
+    const prevBurstMeshVis = this.hitBurstMesh.visible;
+    const sampleResRing = this.resonanceRingPool[0];
+    const prevResRingVis = sampleResRing ? sampleResRing.visible : false;
+    const prevResRingCulled = sampleResRing ? sampleResRing.frustumCulled : true;
+    const sampleBurstRing = this.hitBurstSlots[0]?.ringMesh;
+    const prevBurstRingVis = sampleBurstRing ? sampleBurstRing.visible : false;
+    const prevBurstRingCulled = sampleBurstRing ? sampleBurstRing.frustumCulled : true;
+
+    try {
+      this.lockBeamLine.visible = true;
+      this.lockBeamLine.layers.enable(31);
+      this.probeLines.visible = true;
+      this.probeLines.layers.enable(31);
+      this.vortexLineSegments.visible = true;
+      this.vortexLineSegments.layers.enable(31);
+      this.hitBurstMesh.visible = true;
+      this.hitBurstMesh.layers.enable(31);
+      if (sampleResRing) {
+        sampleResRing.visible = true;
+        sampleResRing.frustumCulled = false;
+        sampleResRing.layers.enable(31);
+      }
+      if (sampleBurstRing) {
+        sampleBurstRing.visible = true;
+        sampleBurstRing.frustumCulled = false;
+        sampleBurstRing.layers.enable(31);
+      }
+      for (let i = 0; i < this.discVisualPool.length; i++) {
+        const vis = this.discVisualPool[i];
+        vis.group.visible = true;
+        vis.torus.frustumCulled = false;
+        vis.inner.frustumCulled = false;
+        vis.torus.layers.enable(31);
+        vis.inner.layers.enable(31);
+        vis.trailLine.visible = true;
+        vis.trailLine.layers.enable(31);
+        this.dynamicGroup.add(vis.group, vis.trailLine);
+      }
+      this.cockpitShadowLayerCam.copy(this.camera, false);
+      this.cockpitShadowLayerCam.layers.set(31);
+      this.cockpitShadowLayerCam.updateMatrixWorld();
+      this.renderer.autoClear = false;
+      this.renderer.shadowMap.needsUpdate = false;
+      this.renderer.setRenderTarget(this.shadowScratchRT);
+      this.renderer.render(this.scene, this.cockpitShadowLayerCam);
+    } finally {
+      this.renderer.setRenderTarget(prevTarget);
+      this.renderer.autoClear = prevAutoClear;
+      this.renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate;
+      this.cockpitShadowLayerCam.layers.mask = prevCamMask;
+      this.lockBeamLine.visible = prevLockVis;
+      this.lockBeamLine.layers.disable(31);
+      this.probeLines.visible = prevProbeVis;
+      this.probeLines.layers.disable(31);
+      this.vortexLineSegments.visible = prevVortexVis;
+      this.vortexLineSegments.layers.disable(31);
+      this.hitBurstMesh.visible = prevBurstMeshVis;
+      this.hitBurstMesh.layers.disable(31);
+      if (sampleResRing) {
+        sampleResRing.visible = prevResRingVis;
+        sampleResRing.frustumCulled = prevResRingCulled;
+        sampleResRing.layers.disable(31);
+      }
+      if (sampleBurstRing) {
+        sampleBurstRing.visible = prevBurstRingVis;
+        sampleBurstRing.frustumCulled = prevBurstRingCulled;
+        sampleBurstRing.layers.disable(31);
+      }
+      for (let i = 0; i < this.discVisualPool.length; i++) {
+        const vis = this.discVisualPool[i];
+        vis.group.visible = false;
+        vis.torus.frustumCulled = true;
+        vis.inner.frustumCulled = true;
+        vis.torus.layers.disable(31);
+        vis.inner.layers.disable(31);
+        vis.trailLine.visible = false;
+        vis.trailLine.layers.disable(31);
+        this.dynamicGroup.remove(vis.group, vis.trailLine);
+      }
+    }
   }
 
   private resolveClimateConfig(simExt: SimWithPlanetaryFields): ClimateConfig {
@@ -2290,6 +2423,7 @@ export class WorldRenderer {
       uBeat: { value: 0 },
       uSlingshotIntensity: { value: 0 },
       uGravityPull: { value: 0 },
+      uVisibility: { value: 0 },
       uAccentCol: { value: new THREE.Color(accentHex) },
     };
 
@@ -2317,6 +2451,7 @@ export class WorldRenderer {
         uniform float uBeat;
         uniform float uSlingshotIntensity;
         uniform float uGravityPull;
+        uniform float uVisibility;
         uniform vec3 uAccentCol;
 
         varying vec3 vLocalDir;
@@ -2367,7 +2502,7 @@ export class WorldRenderer {
           float limbHalo = fresnelRim * 0.26 + outerLimbHalo * 0.38;
           float shellMask = clamp(weightedGrid * 0.72 + limbHalo, 0.0, 1.0);
           float peakOpacity = mix(0.12, 0.34, activeMix);
-          float alpha = clamp(shellMask * peakOpacity * pulse, 0.0, 0.34);
+          float alpha = clamp(shellMask * peakOpacity * pulse * uVisibility, 0.0, 0.34);
           if (alpha < 0.005) discard;
 
           gl_FragColor = vec4(min(baseCol * (0.64 + activeMix * 0.34), vec3(0.72)), alpha);
@@ -2517,6 +2652,7 @@ export class WorldRenderer {
     );
     const shellMesh = new THREE.Mesh(this.periapsisShellGeo, shellMat);
     shellMesh.scale.setScalar(shellRadius);
+    shellMesh.visible = false;
     root.add(shellMesh);
 
     // Readable Equatorial Periapsis Slingshot Target Ring (guides pilot into exact tangent Oberth burn altitude!)
@@ -2524,13 +2660,14 @@ export class WorldRenderer {
     const periapsisRingMat = new THREE.MeshBasicMaterial({
       color: COLOR_CYAN,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const periapsisRingMesh = new THREE.Mesh(periapsisRingGeo, periapsisRingMat);
     periapsisRingMesh.rotation.x = Math.PI * 0.5;
     periapsisRingMesh.frustumCulled = false;
+    periapsisRingMesh.visible = false;
     root.add(periapsisRingMesh);
     this.encounterDisposables.push(periapsisRingGeo, periapsisRingMat);
 
@@ -2577,6 +2714,7 @@ export class WorldRenderer {
       planetUniforms,
       ringUniforms,
       shellUniforms,
+      shellMesh,
       periapsisRingMat,
       periapsisRingMesh,
       orbitLoop,
@@ -2636,6 +2774,7 @@ export class WorldRenderer {
     this.activeCanopyUniforms = canopyUniforms;
     this.cockpitSunLight = sunBounce;
     this.cockpitSunLightMode = 'cockpit';
+    this.nearCascadeHasRendered = false;
     if (sunBounce !== null) {
       const light = sunBounce as THREE.DirectionalLight;
       this.cockpitSunLightOrigParent = light.parent;
@@ -2666,6 +2805,7 @@ export class WorldRenderer {
     if (!light || this.cockpitSunLightMode === mode) return;
     if (!this.cockpitSunLightOrigParent) {
       this.cockpitSunLightMode = mode;
+      this.nearCascadeHasRendered = false;
       return;
     }
 
@@ -2698,6 +2838,8 @@ export class WorldRenderer {
         this.sunLight.intensity = this.sunLightBaseIntensity;
       }
       this.nearCascadeActive = false;
+      this.nearCascadeHasRendered = false;
+      this.pushNearSunShadowTargets(null, this.lastNearShadowMatrix, false, this.lastNearShadowCenter, 18.0);
     } else {
       // Restore exact Layer-1 ±0.92m cockpit shadow frustum and parent
       this.cockpitSunLightOrigParent.add(light);
@@ -2725,6 +2867,7 @@ export class WorldRenderer {
         this.sunLight.intensity = this.sunLightBaseIntensity;
       }
       this.nearCascadeActive = false;
+      this.nearCascadeHasRendered = false;
       this.pushNearSunShadowTargets(null, this.lastNearShadowMatrix, false, this.lastNearShadowCenter, 18.0);
     }
 
@@ -2993,7 +3136,8 @@ export class WorldRenderer {
     const next = Boolean(visible);
     this.cockpitVisible = next;
     this.activeCockpit.root.visible = next;
-    this.probeLines.visible = next;
+    const probeMat = this.probeLines.material as THREE.LineBasicMaterial | undefined;
+    this.probeLines.visible = next && ((probeMat?.opacity ?? 0) > 0.01);
     this.syncVisorAndStreaksVisibility();
     this.setCockpitSunLightMode(next ? 'cockpit' : 'near_cascade');
   }
@@ -3390,8 +3534,12 @@ export class WorldRenderer {
    * Explicitly override the adaptive quality tier (e.g. Graphics settings or benchmark harness)
    * and immediately propagate DPR, composer/MSAA, bloom, shadow taps, caustics, god-rays, and PMREM gating.
    */
-  public setQualityTier(tier: QualityTier): void {
-    this.frameGovernor.setQualityTier(tier);
+  public setQualityTier(tier: QualityTier, pinned?: boolean): void {
+    if (pinned === undefined) {
+      this.frameGovernor.setQualityTier(tier);
+    } else {
+      this.frameGovernor.setQualityTier(tier, pinned);
+    }
     this.syncQualityTierResources(this.frameGovernor.qualityTier);
   }
 
@@ -3674,6 +3822,7 @@ export class WorldRenderer {
     this.externalReentryPlasmaUpdated = false;
     this.lastRtSlot = 'none';
     this.nearCascadeActive = false;
+    this.nearCascadeHasRendered = false;
     this.pushNearSunShadowTargets(null, this.lastNearShadowMatrix, false, this.lastNearShadowCenter, 18.0);
     if (this.planarReflection) {
       if (typeof this.planarReflection.reset === 'function') {
@@ -5810,6 +5959,11 @@ export class WorldRenderer {
     }
     this.prevTimingGrade = timingGrade;
 
+    const spaceTel =
+      typeof sim.getSpaceDynamicsTelemetry === 'function'
+        ? sim.getSpaceDynamicsTelemetry()
+        : null;
+
     if (this.extCamActive) {
       // Transform world-space external camera override into playerAnchor's local frame (zero reparenting).
       this.playerAnchor.updateMatrixWorld(true);
@@ -5874,6 +6028,7 @@ export class WorldRenderer {
       this.headInput.buffet = inAir ? player.aero.buffet ?? 0 : 0;
       this.headInput.rotorTurbulence = player.aero.rotorTurbulence ?? 0;
       this.headInput.reentryHeatFactor = reentryHeat;
+      this.headInput.reentrySurgeG = spaceTel?.reentryForces?.gLoadHint ?? 0;
       this.headInput.maxQFactor = maxQVal;
       this.headInput.agsmActive = Boolean(player.aero.agsmActive);
       this.headInput.breathRateHz = player.aero.pilotBreathRateHz;
@@ -5922,11 +6077,6 @@ export class WorldRenderer {
       this.camera.updateProjectionMatrix();
       this.scratchFocusPos.set(pPos.x, pPos.y, pPos.z);
     }
-
-    const spaceTel =
-      typeof sim.getSpaceDynamicsTelemetry === 'function'
-        ? sim.getSpaceDynamicsTelemetry()
-        : null;
 
     // D8 multi-layer ionized re-entry plasma bow shock, ember streaks & pulsing cockpit glow light.
     if (this.reentryPlasma) {
@@ -5995,7 +6145,7 @@ export class WorldRenderer {
 
     // 1A. Throttled 2048² Texel-Snapped Exterior Sun Shadows (paused above Karman vacuum;
     // sunLight transform/matrix update is deferred until step 12B once mirror stagger resolves needsSunShadow)
-    const aboveKarmanVacuum = !this.extCamActive && pPos.y > karmanAltitudeM + 250;
+    const aboveKarmanVacuum = !this.extCamActive && pPos.y > karmanAltitudeM;
 
     let shadowNeedsUpdate = false;
     if (aboveKarmanVacuum) {
@@ -6440,22 +6590,31 @@ export class WorldRenderer {
           1
         );
 
+        const markerFade = Math.max(orbitAltFactor, zoneProximity);
+        if (vis.shellMesh) {
+          vis.shellMesh.visible = markerFade > 0.01;
+        }
+        if (vis.shellUniforms.uVisibility) {
+          vis.shellUniforms.uVisibility.value = markerFade;
+        }
         vis.shellUniforms.uTime.value = signals.simTime;
         vis.shellUniforms.uBeat.value = signals.beatPhase;
         vis.shellUniforms.uSlingshotIntensity.value = shellGold;
         vis.shellUniforms.uGravityPull.value = shellPull;
 
         // Equatorial Periapsis Slingshot Target Ring glows Cyan -> luminous Gold ONLY for the approached/slung moon!
+        vis.periapsisRingMesh.visible = markerFade > 0.01;
         vis.periapsisRingMesh.rotation.z = signals.simTime * 0.14;
         const ringHot = clamp(Math.max(bodySlingshotPulse, zoneProximity), 0, 1);
         vis.periapsisRingMat.color
           .setHex(COLOR_CYAN)
           .lerp(this.scratchColorA.setHex(COLOR_GOLD), ringHot);
-        vis.periapsisRingMat.opacity = clamp(
-          0.16 + zoneProximity * 0.34 + bodySlingshotPulse * 0.32,
-          0.14,
-          0.78
-        );
+        vis.periapsisRingMat.opacity =
+          clamp(
+            0.16 + zoneProximity * 0.34 + bodySlingshotPulse * 0.32,
+            0.14,
+            0.78
+          ) * markerFade;
       }
 
       // Position & animate Tidal Zero-G Saddle Shimmer Ring ONLY at a physically verified terrain-clear micro-G saddle!
@@ -6820,42 +6979,24 @@ export class WorldRenderer {
             : 'uv';
 
         const pooled = this.discVisualPool.pop();
-        if (pooled) {
-          vis = pooled;
-          if (vis.matKey !== matKey) {
-            vis.torus.material = this.discMats[matKey];
-            vis.inner.material = this.discInnerMats[matKey];
-            vis.trailLine.material = this.discTrailMats[matKey];
-            vis.matKey = matKey;
-          }
-          vis.torus.scale.setScalar(disc.radius);
-          vis.inner.scale.setScalar(disc.radius);
-          vis.group.rotation.y = 0;
-          vis.group.visible = true;
-          vis.trailLine.visible = true;
-          vis.trailGeo.setDrawRange(0, 0);
-          if (vis.group.parent !== this.dynamicGroup) this.dynamicGroup.add(vis.group);
-          if (vis.trailLine.parent !== this.dynamicGroup) this.dynamicGroup.add(vis.trailLine);
-        } else {
-          const g = new THREE.Group();
-          const torus = new THREE.Mesh(this.discTorusGeo, this.discMats[matKey]);
-          torus.rotation.x = Math.PI * 0.5;
-          torus.scale.setScalar(disc.radius);
-          const inner = new THREE.Mesh(this.discInnerGeo, this.discInnerMats[matKey]);
-          inner.rotation.x = Math.PI * 0.5;
-          inner.scale.setScalar(disc.radius);
-          g.add(torus, inner);
-          this.dynamicGroup.add(g);
-
-          const trailPosArr = new Float32Array(MAX_DISC_TRAIL_PTS * 3);
-          const trailGeo = new THREE.BufferGeometry();
-          trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPosArr, 3));
-          trailGeo.setDrawRange(0, 0);
-          const trailLine = new THREE.Line(trailGeo, this.discTrailMats[matKey]);
-          trailLine.frustumCulled = false;
-          this.dynamicGroup.add(trailLine);
-          vis = { group: g, torus, inner, trailLine, trailGeo, trailPosArr, matKey };
+        if (!pooled) {
+          continue;
         }
+        vis = pooled;
+        if (vis.matKey !== matKey) {
+          vis.torus.material = this.discMats[matKey];
+          vis.inner.material = this.discInnerMats[matKey];
+          vis.trailLine.material = this.discTrailMats[matKey];
+          vis.matKey = matKey;
+        }
+        vis.torus.scale.setScalar(disc.radius);
+        vis.inner.scale.setScalar(disc.radius);
+        vis.group.rotation.y = 0;
+        vis.group.visible = true;
+        vis.trailLine.visible = true;
+        vis.trailGeo.setDrawRange(0, 0);
+        if (vis.group.parent !== this.dynamicGroup) this.dynamicGroup.add(vis.group);
+        if (vis.trailLine.parent !== this.dynamicGroup) this.dynamicGroup.add(vis.trailLine);
         this.discVisuals.set(disc.id, vis);
       }
 
@@ -6975,12 +7116,17 @@ export class WorldRenderer {
         posAttr.setXYZ(0, pPos.x, pPos.y - 0.6, pPos.z);
         posAttr.setXYZ(1, target.pos.x, target.pos.y, target.pos.z);
         posAttr.needsUpdate = true;
+        this.lockBeamLine.visible = true;
         this.lockBeamMat.opacity = 0.25 + player.lockProgress * 0.65;
         this.lockBeamMat.color.setHex(
           player.aero.laminarFlowScore > 0.78 ? COLOR_GOLD : COLOR_CYAN
         );
+      } else {
+        this.lockBeamLine.visible = false;
+        this.lockBeamMat.opacity = 0;
       }
     } else {
+      this.lockBeamLine.visible = false;
       this.lockBeamMat.opacity = 0;
     }
 
@@ -6999,18 +7145,22 @@ export class WorldRenderer {
 
     const planarTierCfg = getPlanarReflectionTierConfig(activeTier);
     const planarMaxAgl = planarTierCfg.maxAglM;
+    const planarKarmanBlocked =
+      aboveKarmanVacuum ||
+      Math.max(this.scratchCamWorldPos.y, pPos.y) > karmanAltitudeM * 0.85;
     const planarFade = Number.isFinite(planarMaxAgl)
       ? 1 - smoothstep(Math.max(0, planarMaxAgl - 40), planarMaxAgl, focusAgl)
       : 1;
-    this.lastPlanarFade = planarTierCfg.enabled && hasWaterInWorld && !cameraSubmerged && !aboveKarmanVacuum
-      ? planarFade
-      : 0;
+    this.lastPlanarFade =
+      planarTierCfg.enabled && hasWaterInWorld && !cameraSubmerged && !planarKarmanBlocked
+        ? planarFade
+        : 0;
     const planarEligible =
       Boolean(this.planarReflection) &&
       planarTierCfg.enabled &&
       hasWaterInWorld &&
       !cameraSubmerged &&
-      !aboveKarmanVacuum &&
+      !planarKarmanBlocked &&
       focusAgl <= planarMaxAgl;
 
     const frameIdx = this.renderFrameIndex ?? 0;
@@ -7030,7 +7180,7 @@ export class WorldRenderer {
       opts.frameIndex = frameIdx;
       opts.waterLevel = meanWaterLevel;
       opts.aglM = focusAgl;
-      opts.hasWater = hasWaterInWorld && focusAgl <= planarMaxAgl;
+      opts.hasWater = hasWaterInWorld && !planarKarmanBlocked && focusAgl <= planarMaxAgl;
       opts.submerged = cameraSubmerged;
       opts.aboveKarmanVacuum = aboveKarmanVacuum;
       opts.otherRtRanThisFrame = false;
@@ -7049,7 +7199,7 @@ export class WorldRenderer {
       opts.frameIndex = frameIdx;
       opts.waterLevel = meanWaterLevel;
       opts.aglM = focusAgl;
-      opts.hasWater = hasWaterInWorld && focusAgl <= planarMaxAgl;
+      opts.hasWater = hasWaterInWorld && !planarKarmanBlocked && focusAgl <= planarMaxAgl;
       opts.submerged = cameraSubmerged;
       opts.aboveKarmanVacuum = aboveKarmanVacuum;
       opts.otherRtRanThisFrame = true;
@@ -7149,7 +7299,7 @@ export class WorldRenderer {
     const needsInitialNearCascade =
       isNearCascadeActive &&
       this.sunLight.shadow.map !== null &&
-      this.cockpitSunLight!.shadow.map === null;
+      (this.cockpitSunLight!.shadow.map === null || !this.nearCascadeHasRendered);
     const needsSunShadow =
       !aboveKarmanVacuum &&
       !ranPlanarThisFrame &&
@@ -7210,6 +7360,7 @@ export class WorldRenderer {
       !(isNearCascadeActive && needsSunShadow) &&
       this.cockpitSunLight !== null &&
       (this.cockpitSunLight.shadow.map === null ||
+        (isNearCascadeActive && !this.nearCascadeHasRendered) ||
         (wantCockpitShadow && !ranMirrorThisFrame));
     if (allowCockpitOrNear && this.cockpitSunLight !== null && wantCockpitShadow && !needsCockpitShadow) {
       this.cockpitShadowForceRefresh = true;
@@ -7253,8 +7404,13 @@ export class WorldRenderer {
       const prevSkyVis = this.skyPhenomena?.root ? this.skyPhenomena.root.visible : false;
       const prevDynVis = this.dynamicGroup.visible;
       const prevWeatherVis = this.weatherParticlesHandle ? this.weatherParticlesHandle.mesh.visible : false;
+      const prevInnerTerrainVis = this.terrainHandle?.mesh ? this.terrainHandle.mesh.visible : false;
+      const prevInnerWaterVis = this.waterHandle?.mesh ? this.waterHandle.mesh.visible : false;
+      const prevScenicVis = this.scenicLandmarks?.group ? this.scenicLandmarks.group.visible : false;
+      const prevCloudMeshVis = this.cloudDeckHandle?.mesh ? this.cloudDeckHandle.mesh.visible : false;
       const outerMeshes = this.outerTerrainMeshes;
       const cloudStrata = this.cloudDeckHandle?.strataMeshes;
+      const propMeshes = this.biomePropsHandle?.meshes;
       try {
         this.scene.updateMatrixWorld();
         this.scene.overrideMaterial = this.shadowDummyMat;
@@ -7267,19 +7423,32 @@ export class WorldRenderer {
         this.cockpitShadowLayerCam.copy(this.camera, false);
         this.cockpitShadowLayerCam.layers.set(isNearCascade ? 0 : 1);
         if (isNearCascade) {
-          // Keep worldGroup visible so nearby trees, cliffs, secrets, and interactions cast crisp ±18m shadows
-          // into the near cascade (matching evalDualCascadeSunShadow's mix(far, near, nearWeight)).
-          // Hide non-caster sky/cloud/weather/outer rings and distant dynamic rival entities.
+          // Keep Pilot3D, parked craft, parkourMeshes, worldInteractionsVisual, and nearby shadow-casting
+          // biomeProps visible for crisp ±18m shadows, while culling non-occluding large/distant meshes
+          // (innerTerrain, innerWater, outerTerrainMeshes, scenicLandmarks, distant/non-casting biomeProps,
+          // clouds, weather, sky, and distant dynamic rivals) from the 1x1 shadowScratchRT render pass.
           this.cockpitShadowLayerCam.far = 55;
           this.cockpitShadowLayerCam.updateProjectionMatrix();
           this.dynamicGroup.visible = false;
           if (this.skyPhenomena?.root) this.skyPhenomena.root.visible = false;
           if (this.weatherParticlesHandle) this.weatherParticlesHandle.mesh.visible = false;
+          if (this.terrainHandle?.mesh) this.terrainHandle.mesh.visible = false;
+          if (this.waterHandle?.mesh) this.waterHandle.mesh.visible = false;
+          if (this.scenicLandmarks?.group) this.scenicLandmarks.group.visible = false;
           if (outerMeshes.length > 0 && this.nearOuterVisScratch) {
             this.nearOuterVisScratch.length = outerMeshes.length;
             for (let i = 0; i < outerMeshes.length; i++) {
               this.nearOuterVisScratch[i] = outerMeshes[i].visible;
               outerMeshes[i].visible = false;
+            }
+          }
+          if (propMeshes && this.nearPropVisScratch) {
+            this.nearPropVisScratch.length = propMeshes.length;
+            for (let i = 0; i < propMeshes.length; i++) {
+              this.nearPropVisScratch[i] = propMeshes[i].visible;
+              if (!propMeshes[i].castShadow) {
+                propMeshes[i].visible = false;
+              }
             }
           }
           if (cloudStrata && this.nearStrataVisScratch) {
@@ -7289,9 +7458,13 @@ export class WorldRenderer {
               cloudStrata[i].visible = false;
             }
           }
+          if (this.cloudDeckHandle?.mesh) this.cloudDeckHandle.mesh.visible = false;
         }
         this.renderer.shadowMap.needsUpdate = true;
         this.renderer.render(this.scene, this.cockpitShadowLayerCam);
+        if (isNearCascade) {
+          this.nearCascadeHasRendered = true;
+        }
       } finally {
         this.renderer.shadowMap.needsUpdate = false;
         this.renderer.setRenderTarget(prevTarget);
@@ -7304,9 +7477,17 @@ export class WorldRenderer {
           this.dynamicGroup.visible = prevDynVis;
           if (this.skyPhenomena?.root) this.skyPhenomena.root.visible = prevSkyVis;
           if (this.weatherParticlesHandle) this.weatherParticlesHandle.mesh.visible = prevWeatherVis;
+          if (this.terrainHandle?.mesh) this.terrainHandle.mesh.visible = prevInnerTerrainVis;
+          if (this.waterHandle?.mesh) this.waterHandle.mesh.visible = prevInnerWaterVis;
+          if (this.scenicLandmarks?.group) this.scenicLandmarks.group.visible = prevScenicVis;
           if (outerMeshes.length > 0 && this.nearOuterVisScratch) {
             for (let i = 0; i < outerMeshes.length; i++) {
               outerMeshes[i].visible = this.nearOuterVisScratch[i] ?? true;
+            }
+          }
+          if (propMeshes && this.nearPropVisScratch) {
+            for (let i = 0; i < propMeshes.length; i++) {
+              propMeshes[i].visible = this.nearPropVisScratch[i] ?? true;
             }
           }
           if (cloudStrata && this.nearStrataVisScratch) {
@@ -7314,6 +7495,7 @@ export class WorldRenderer {
               cloudStrata[i].visible = this.nearStrataVisScratch[i] ?? true;
             }
           }
+          if (this.cloudDeckHandle?.mesh) this.cloudDeckHandle.mesh.visible = prevCloudMeshVis;
         }
       }
     }
@@ -7321,7 +7503,8 @@ export class WorldRenderer {
     const nearShadowTex = isNearCascadeActive
       ? (this.cockpitSunLight!.shadow.map?.texture ?? null)
       : null;
-    const nearReady = isNearCascadeActive && nearShadowTex !== null;
+    const nearReady =
+      isNearCascadeActive && this.nearCascadeHasRendered && nearShadowTex !== null;
     if (nearReady) {
       if (needsCockpitShadow && this.cockpitSunLight) {
         this.lastNearShadowMatrix.copy(this.cockpitSunLight.shadow.matrix);
@@ -7535,17 +7718,50 @@ export class WorldRenderer {
 
   private updateLocalProbeStreamlines(player: AircraftState, signals: SimSignals): void {
     const simTime = signals.simTime;
+    const venturiBoost = clamp(signals.playerVenturiBoost ?? player.aero.venturiBoost ?? 0, 0, 1);
+    const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
+    const ridgeLift = Math.max(0, signals.playerRidgeLift ?? player.aero.ridgeLift ?? 0);
+    const boostLevel = clamp(signals.playerBoostLevel ?? player.aero.boostLevel ?? 0, 0, 1);
+    const sep = player.aero.separationX;
+
+    // Suppress/fade probeLines during calm clear cruise; reveal smoothly when turbulent or actively flowing.
+    const turbFactor = smoothstep(0.14, 0.45, player.flowSample.turbulence ?? 0);
+    const sepFactor = 1 - smoothstep(0.45, 0.82, sep);
+    const energyFactor = smoothstep(2.5, 6.0, player.aero.energyRate ?? 0);
+    const liftFactor = smoothstep(1.5, 4.5, ridgeLift);
+    const boostFactor = clamp(
+      Math.max(
+        venturiBoost * 1.15,
+        slingshotPulse * 1.25,
+        clamp(player.aero.soarBoostPulse ?? 0, 0, 1) * 1.15,
+        boostLevel * 0.9
+      ),
+      0,
+      1
+    );
+    const aoaFactor = smoothstep(0.14, 0.32, Math.abs(player.aero.alpha ?? 0));
+    const probeRelevance = clamp(
+      Math.max(turbFactor, sepFactor, energyFactor, liftFactor, boostFactor, aoaFactor),
+      0,
+      1
+    );
+    const probeOpacity = 0.72 * probeRelevance;
+    const probeMat = this.probeLines.material as THREE.LineBasicMaterial | undefined;
+    if (probeMat && typeof probeMat.opacity === 'number') {
+      probeMat.opacity = probeOpacity;
+    }
+    const shouldShowProbes = this.cockpitVisible && probeOpacity > 0.01;
+    this.probeLines.visible = shouldShowProbes;
+    if (!shouldShowProbes) {
+      return;
+    }
+
     const posArr = (this.probeGeo.getAttribute('position') as THREE.BufferAttribute)
       .array as Float32Array;
     const colArr = (this.probeGeo.getAttribute('color') as THREE.BufferAttribute)
       .array as Float32Array;
 
-    const venturiBoost = clamp(signals.playerVenturiBoost ?? player.aero.venturiBoost ?? 0, 0, 1);
-    const slingshotPulse = clamp(signals.playerSlingshotPulse ?? player.aero.slingshotPulse ?? 0, 0, 1);
-    const ridgeLift = Math.max(0, signals.playerRidgeLift ?? player.aero.ridgeLift ?? 0);
-
     const speedNorm = clamp(player.aero.airspeed / 110 + venturiBoost * 0.45, 0.2, 1.85);
-    const sep = player.aero.separationX;
     const jitterAmp = (1 - sep) * 0.32 + player.flowSample.turbulence * 0.22;
 
     // Color Grammar: Cyan (laminar/Venturi), Gold (energy soar/ridge lift/slingshot), Magenta (stall separation!)
@@ -7701,6 +7917,7 @@ export class WorldRenderer {
     this.activeCanopyUniforms = null;
     this.cockpitSunLight = null;
     this.nearCascadeActive = false;
+    this.nearCascadeHasRendered = false;
     if (this.nearSunShadowStateOut) {
       this.nearSunShadowStateOut.shadowMap = null;
       this.nearSunShadowStateOut.enabled = false;

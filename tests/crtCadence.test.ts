@@ -714,7 +714,7 @@ describe('the physical display between ordinary repaints', () => {
     pressCrewSwitch(f, s.simTime, 'U');
     frame(1);
     expect(rows.filter(r => r.text === 'TAIL LIVE')).toEqual([
-      { text: 'TAIL LIVE', x: 434, y: 24, width: 123, font: 'bold 27px monospace' },
+      { text: 'TAIL LIVE', x: 435, y: 17, width: 118, font: 'bold 19px monospace' },
     ]);
     expect(rows).toContainEqual(peak);
     for (const item of ['SEAT 1.0g', 'HULL 1.0g']) {
@@ -739,11 +739,11 @@ describe('the physical display between ordinary repaints', () => {
       rows.length = 0;
       const signals = sim.step({});
       display.update(p, signals.beatPhase, 0.04, signals, true);
-      const tabs = rows.filter(r => r.y === (mode === 'aero' ? 24 : 19));
+      const tabs = rows.filter(r => r.y === 17);
       expect(tabs.slice(0, 4).map(t => t.text)).toEqual([
         '1 AERO', '2 NAV', '3 ORBIT', mode === 'orbit' ? 'BITE 10CH' : 'VHF 243',
       ]);
-      expect(tabs.slice(0, 4).every(t => t.font === (mode === 'aero' ? 'bold 27px monospace' : 'bold 23px monospace'))).toBe(true);
+      expect(tabs.slice(0, 4).every(t => t.font === (mode === 'aero' ? 'bold 19px monospace' : 'bold 18px monospace'))).toBe(true);
     }
   });
 

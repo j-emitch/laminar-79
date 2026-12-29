@@ -10,8 +10,8 @@
  * - Zero heap allocations inside `startTransition()`, `step()`, and `cancel()`.
  * - Lazy Three.js visual creation strictly inside `getCraftMountVisual(tier)`.
  * - Seamless choreography for every ordered pair between `'aircraft'`,
- *   `'hoverboard'`, `'windsurf'`, and `'on_foot'` (<= 1.1 s in 3P; <= 0.95 s
- *   unbroken eye-level path in 1P with `< 0.15 m/frame` and `< 6°/frame` at 60 Hz).
+ *   `'hoverboard'`, `'windsurf'`, and `'on_foot'` (<= 0.88 s in 3P and nearby
+ *   1P unbroken eye-level path with `< 0.15 m/frame` and `< 6°/frame` at 60 Hz).
  * - Exhaustive `switch (tier)` + `assertNever` covering all 4 `CraftTierId` values.
  * - Full `Number.isFinite` input guards & idempotent `dispose()`.
  */
@@ -47,8 +47,8 @@ import {
 
 export type CraftMountVisualLike = CraftMountVisual;
 
-/** Maximum 1P boarding transition duration (strictly <= 0.95 s, completes at 56 ticks @ 60 Hz). */
-export const FIRST_PERSON_MOUNT_DURATION_SEC = 0.93;
+/** Maximum 1P boarding transition duration (<= 0.88 s, completes at 52 ticks @ 60 Hz for nearby craft). */
+export const FIRST_PERSON_MOUNT_DURATION_SEC = 0.86;
 /** Snappy 1P swap duration for nearby speeder <-> on_foot / speeder <-> speeder transitions. */
 export const FIRST_PERSON_SWAP_DURATION_SEC = 0.80;
 
@@ -107,14 +107,14 @@ type TransitionPlan =
   | 'on_foot_to_windsurf'
   | 'windsurf_to_on_foot';
 
-// Blended total durations (strictly <= 1.1 s across all 3P transitions).
-const AIRCRAFT_TO_SPEEDER_PHASE1_SEC = 0.62;
-const AIRCRAFT_TO_SPEEDER_PHASE2_SEC = 0.48;
-const SPEEDER_TO_AIRCRAFT_PHASE1_SEC = 0.48;
-const SPEEDER_TO_AIRCRAFT_PHASE2_SEC = 0.62;
-const SPEEDER_SWITCH_PHASE1_SEC = 0.46;
-const SPEEDER_SWITCH_PHASE2_SEC = 0.49;
-const ON_FOOT_AIRCRAFT_DURATION_SEC = 0.92;
+// Blended total durations (strictly <= 0.88 s across all grounded craft<->on_foot/speeder transitions).
+const AIRCRAFT_TO_SPEEDER_PHASE1_SEC = 0.49;
+const AIRCRAFT_TO_SPEEDER_PHASE2_SEC = 0.37;
+const SPEEDER_TO_AIRCRAFT_PHASE1_SEC = 0.37;
+const SPEEDER_TO_AIRCRAFT_PHASE2_SEC = 0.49;
+const SPEEDER_SWITCH_PHASE1_SEC = 0.42;
+const SPEEDER_SWITCH_PHASE2_SEC = 0.44;
+const ON_FOOT_AIRCRAFT_DURATION_SEC = 0.86;
 
 // 1P camera constants (eye height matches headKinematics ON_FOOT_STANDING_EYE_HEIGHT_M).
 const ON_FOOT_EYE_HEIGHT_M = 1.62;

@@ -1772,7 +1772,7 @@ describe('R8 Speeders & mounts regressions', () => {
     }
     const orchState = orch.state;
     const directOut = createEmptyBoardingState();
-    const pCraft = clamp(elapsed / 0.62, 0, 1);
+    const pCraft = clamp(elapsed / 0.49, 0, 1);
     const src = createEmptyBoardingState();
     src.active = true;
     src.direction = 'dismount';

@@ -150,20 +150,22 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   const isOceanSwellBiome =
     field.config.biome === 'saturnia_spires' || field.config.biome === 'orrery_lab';
 
-  // Water rims on ocean swell worlds MUST match swell.ts OUTER_ROWS linear spacing for exact CPU/GPU wave triangle intersection.
+  // Water rims on ocean swell worlds MUST match swell.ts OUTER_ROWS linear spacing for exact CPU/GPU wave triangle intersection
+  // (changing step/rows on ocean-swell outerWater without updating src/sim/swell.ts breaks tests/swell.test.ts 0.001m parity).
   // Non-ocean flat water (swellScale === 0) and outer land use multi-band rings with 2:1 T-junction-free collapse,
-  // preserving exact perimeter sharing and <1m terrain sag inside REGION_RADIUS while cutting ~190k tris on non-ocean worlds.
+  // preserving exact perimeter sharing and <1m terrain sag inside REGION_RADIUS while trimming ~44k tris per world.
   const bands: readonly OuterBandSpec[] = water
     ? isOceanSwellBiome
       ? [{ endRadius: extent, rows: OUTER_ROWS, step: 1 }]
       : [
-          { endRadius: Math.min(extent, 5200), rows: 16, step: 1 },
-          { endRadius: extent, rows: 4, step: 1 },
+          { endRadius: Math.min(extent, 2700), rows: 2, step: 1 },
+          { endRadius: Math.min(extent, 4800), rows: 4, step: 2 },
+          { endRadius: extent, rows: 2, step: 4 },
         ]
     : [
-        { endRadius: Math.min(extent, 4100), rows: 44, step: 1 },
+        { endRadius: Math.min(extent, 4100), rows: 40, step: 1 },
         { endRadius: Math.min(extent, 6480), rows: 30, step: 2 },
-        { endRadius: extent, rows: 2, step: 4 },
+        { endRadius: extent, rows: 1, step: 4 },
       ];
 
   const rowRadii: number[] = [half];

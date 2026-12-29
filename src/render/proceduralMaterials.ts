@@ -234,17 +234,28 @@ vec3 pmTriplanarPerturbNormal(
   vec3 w = pmTriplanarWeights(n, sharpness);
   float s = max(scale, 1e-4);
 
+  float fineOctW = (1.0 - smoothstep(0.0, hi * 0.65, distToCam)) * 0.24;
+
   vec3 gx0 = pmValueNoise2Deriv(worldPos.zy * s);
   vec3 gx1 = pmValueNoise2Deriv(worldPos.zy * (s * 2.43) + vec2(17.2, 8.9));
-  vec2 dX = gx0.yz * 0.65 + gx1.yz * 0.35;
+  vec2 dX = gx0.yz * 0.56 + gx1.yz * 0.34;
 
   vec3 gy0 = pmValueNoise2Deriv(worldPos.xz * s);
   vec3 gy1 = pmValueNoise2Deriv(worldPos.xz * (s * 2.43) + vec2(5.1, 21.4));
-  vec2 dY = gy0.yz * 0.65 + gy1.yz * 0.35;
+  vec2 dY = gy0.yz * 0.56 + gy1.yz * 0.34;
 
   vec3 gz0 = pmValueNoise2Deriv(worldPos.xy * s);
   vec3 gz1 = pmValueNoise2Deriv(worldPos.xy * (s * 2.43) + vec2(13.6, 3.7));
-  vec2 dZ = gz0.yz * 0.65 + gz1.yz * 0.35;
+  vec2 dZ = gz0.yz * 0.56 + gz1.yz * 0.34;
+
+  if (fineOctW > 0.01) {
+    vec3 gx2 = pmValueNoise2Deriv(worldPos.zy * (s * 5.71) + vec2(29.3, 4.7));
+    vec3 gy2 = pmValueNoise2Deriv(worldPos.xz * (s * 5.71) + vec2(11.8, 33.1));
+    vec3 gz2 = pmValueNoise2Deriv(worldPos.xy * (s * 5.71) + vec2(7.4, 19.6));
+    dX += gx2.yz * fineOctW;
+    dY += gy2.yz * fineOctW;
+    dZ += gz2.yz * fineOctW;
+  }
 
   // Tangent-plane height derivatives projected into world space per triplanar axis
   vec3 gradX = vec3(0.0, dX.y, dX.x);

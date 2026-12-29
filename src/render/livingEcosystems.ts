@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CLOUD_WIND_VX, CLOUD_WIND_VZ, type ClimateConfig } from '../sim/climate';
 import { PARKOUR_COURSES_A } from '../sim/surface/parkourCoursesA';
 import { PARKOUR_COURSES_B } from '../sim/surface/parkourCoursesB';
+import { SWELLS, SWELL_EPOCH, oceanGravity, swellScale } from '../sim/swell';
 import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
 import { AERIAL_FOG_GLSL } from './atmosphericFog';
 
@@ -522,13 +523,41 @@ export const ECO_FLOCK_FRAG = /* glsl */ `
   }
 `;
 
+const SWELL_DOM = SWELLS[0];
+const SWELL_PKT_WIDTH = SWELL_DOM.length * 7;
+const SWELL_PKT_RATE = (Math.PI * 2) / SWELL_PKT_WIDTH;
+const SWELL_PKT_OFFSET = 0.16 * SWELL_PKT_WIDTH;
+
 export const ECO_MARINE_VERT = /* glsl */ `
   attribute vec4 aSwim;
   attribute vec4 aSwimKin;
+  attribute float aSwellScale;
   uniform float uEcoTime;
+  uniform float uOceanGravity;
   varying vec2 vBodyUv;
   varying float vSpecies;
   varying vec3 vWorldPos;
+
+  float evalMarineSwellY(vec2 pXZ, float gravity, float t, float scale) {
+    if (gravity <= 0.001 || scale <= 0.005) return 0.0;
+    float wt = t + ${SWELL_EPOCH.toFixed(2)};
+    float groupSpd = sqrt(gravity * ${SWELL_DOM.length.toFixed(1)} * 0.15915494) * ${SWELL_DOM.speed.toFixed(2)} * 0.5;
+    float pktPhase = ${SWELL_PKT_RATE.toFixed(6)} * (dot(pXZ, vec2(${SWELL_DOM.dx.toFixed(2)}, ${SWELL_DOM.dz.toFixed(2)})) - ${SWELL_PKT_OFFSET.toFixed(2)} - groupSpd * wt);
+    float pkt = smoothstep(-0.35, 0.85, -cos(pktPhase));
+    float dispY = 0.0;
+${SWELLS.slice(0, 3)
+  .map((w) => {
+    const k = (Math.PI * 2) / w.length;
+    return `    {
+      float kW = ${k.toFixed(6)};
+      float omegaW = sqrt(gravity * kW) * ${w.speed.toFixed(2)};
+      float phaseW = kW * dot(pXZ, vec2(${w.dx.toFixed(2)}, ${w.dz.toFixed(2)})) - omegaW * wt;
+      dispY += (${(w.steep / k).toFixed(4)} * scale * pkt) * sin(phaseW);
+    }`;
+  })
+  .join('\n')}
+    return dispY;
+  }
 
   void main() {
     float cx = aSwim.x;
@@ -560,6 +589,8 @@ export const ECO_MARINE_VERT = /* glsl */ `
     lp.y += sin(uEcoTime * 1.8 + phase) * 0.10 * abs(position.x) * (species < 0.5 ? 1.0 : 0.3);
 
     vec3 localWorld = posWorld + sideDir * lp.x + vec3(0.0, lp.y, 0.0) + tangentDir * lp.z;
+    float swellLift = evalMarineSwellY(localWorld.xz, uOceanGravity, uEcoTime, aSwellScale);
+    localWorld.y += swellLift + (aSwellScale > 0.005 ? 0.42 : 0.14);
     vec4 wp = modelMatrix * vec4(localWorld, 1.0);
     vBodyUv = uv;
     vSpecies = species;
@@ -608,16 +639,16 @@ export const ECO_MARINE_FRAG = /* glsl */ `
     vec3 toCam = cameraPosition - vWorldPos;
     float distToCam = length(toCam);
     float ndv = clamp(abs(toCam.y) / max(distToCam, 0.001), 0.0, 1.0);
-    // Depth/grazing modulation keeps surface-skimming silhouettes looking submerged beneath turquoise lagoon water
-    float lookDownMod = mix(0.46, 1.0, smoothstep(0.08, 0.62, ndv));
+    // Keep grazing low-flight silhouettes clearly readable over sunlit turquoise lagoon swells
+    float lookDownMod = mix(0.72, 1.0, smoothstep(0.08, 0.62, ndv));
     float alpha = mask * uMarineOpacity * lookDownMod;
     if (alpha < 0.02) discard;
 
     float sunPen = clamp(uSunDir.y * 0.5 + 0.22, 0.18, 0.75);
     vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
     // Darker deep-indigo dorsal core edged subtly by refracted turquoise lagoon tint
-    vec3 lagoonRim = vec3(0.04, 0.24, 0.34);
-    vec3 dorsalCol = mix(lagoonRim, uMarineTint * 0.58, 0.55 + 0.45 * core);
+    vec3 lagoonRim = vec3(0.03, 0.26, 0.36);
+    vec3 dorsalCol = mix(lagoonRim, uMarineTint * 0.48, 0.58 + 0.42 * core);
     vec3 lit = dorsalCol * mix(vec3(0.55, 0.68, 0.82), uSunColor * 0.62 + skyFill * 0.22, sunPen * 0.45);
     float farFade = 1.0 - smoothstep(420.0, 1100.0, distToCam);
     vec3 fogged = evalAerialVolumetricFog(
@@ -919,24 +950,51 @@ function buildFlockMesh(
   const baseAngles = [-Math.PI * 0.5, -2.02, 0.72];
   for (let f = 0; f < flockCount; f++) {
     const isHeroAurelia = biome === 'aurelia_mesa' && f === 0;
-    const angle = f === 0 ? baseAngles[0] + (rng() - 0.5) * 0.14 : baseAngles[f] + (rng() - 0.5) * 0.36;
-    const dist = isHeroAurelia ? 55 + rng() * 30 : f === 0 ? 92 + rng() * 34 : 190 + f * 145 + rng() * 95;
+    const isMidAurelia = biome === 'aurelia_mesa' && f === 1;
+    const angle = isMidAurelia
+      ? -1.2 + (rng() - 0.5) * 0.16
+      : f === 0
+        ? baseAngles[0] + (rng() - 0.5) * 0.14
+        : baseAngles[f] + (rng() - 0.5) * 0.36;
+    const dist = isHeroAurelia
+      ? 34 + rng() * 14
+      : isMidAurelia
+        ? 88 + rng() * 26
+        : f === 0
+          ? 92 + rng() * 34
+          : 190 + f * 145 + rng() * 95;
     const cx = Math.cos(angle) * dist;
-    const cz = isHeroAurelia ? Math.sin(angle) * dist - 65 : Math.sin(angle) * dist - (f === 0 ? 115 : 140);
+    const cz = isHeroAurelia
+      ? Math.sin(angle) * dist - 52
+      : isMidAurelia
+        ? Math.sin(angle) * dist - 78
+        : Math.sin(angle) * dist - (f === 0 ? 115 : 140);
     const gY = finiteOr(terrain.heightAt(cx, cz), 0);
     const wY = finiteOr(terrain.waterHeightAt(cx, cz), -999);
     const floorY = Math.max(gY, wY > -900 ? wY : climate.waterLevel > -900 ? climate.waterLevel : gY);
     const baseY = isHeroAurelia
-      ? floorY + 80
-      : floorY + profile.flockBaseAglM * (f === 0 ? 0.62 : 0.88) + f * 22;
-    const radiusM = isHeroAurelia ? 20 + rng() * 7 : f === 0 ? 28 + rng() * 10 : 34 + f * 11 + rng() * 16;
+      ? floorY + 46
+      : isMidAurelia
+        ? floorY + 62
+        : floorY + profile.flockBaseAglM * (f === 0 ? 0.62 : 0.88) + f * 22;
+    const radiusM = isHeroAurelia
+      ? 17 + rng() * 6
+      : isMidAurelia
+        ? 23 + rng() * 6
+        : f === 0
+          ? 28 + rng() * 10
+          : 34 + f * 11 + rng() * 16;
     cues.push({
       id: `eco_thermal_${f}`,
       x: cx,
       y: baseY,
       z: cz,
       radiusM,
-      heightM: isHeroAurelia ? 26 : profile.flockHeightSpanM * (f === 0 ? 0.72 : 1.0),
+      heightM: isHeroAurelia
+        ? 20
+        : isMidAurelia
+          ? 24
+          : profile.flockHeightSpanM * (f === 0 ? 0.72 : 1.0),
       birdCount: birdsPerFlock,
       birdKind: profile.birdKind,
     });
@@ -971,6 +1029,8 @@ function buildFlockMesh(
   for (let f = 0; f < cues.length; f++) {
     const cue = cues[f];
     const dir = f % 2 === 0 ? 1 : -1;
+    const flockBoost =
+      biome === 'aurelia_mesa' ? (f === 0 ? 2.08 : f === 1 ? 1.88 : 1.48) : f === 0 ? 1.68 : 1.48;
     for (let b = 0; b < cue.birdCount; b++) {
       const o = idx * 4;
       orbitArr[o] = cue.x;
@@ -981,7 +1041,7 @@ function buildFlockMesh(
       kinArr[o] = dir * profile.birdSpeed * (0.82 + rng() * 0.36);
       kinArr[o + 1] = (b / cue.birdCount) * Math.PI * 2 + rng() * 0.7;
       kinArr[o + 2] = 4.2 + rng() * 2.4;
-      kinArr[o + 3] = profile.birdScale * (f === 0 ? 1.68 : 1.48) * (0.86 + rng() * 0.34);
+      kinArr[o + 3] = profile.birdScale * flockBoost * (0.86 + rng() * 0.34);
 
       scratchCol.copy(primary).lerp(secondary, rng());
       mesh.setMatrixAt(idx, ident);
@@ -1012,7 +1072,15 @@ function buildMarineMesh(
     return { mesh: null, count: 0 };
   }
 
-  const anchors: Array<{ x: number; y: number; z: number; r: number; scale: number; species: number }> = [];
+  const anchors: Array<{
+    x: number;
+    y: number;
+    z: number;
+    r: number;
+    scale: number;
+    species: number;
+    swell: number;
+  }> = [];
   const tryAddMarine = (x: number, z: number, species: number, rMin: number, rSpan: number): boolean => {
     const gY = finiteOr(terrain.heightAt(x, z), 0);
     const wRaw = finiteOr(terrain.waterHeightAt(x, z), -999);
@@ -1020,32 +1088,35 @@ function buildMarineMesh(
     if (wY <= -900) return false;
     const depth = wY - gY;
     if (depth < 2.6) return false;
+    const river = finiteOr(terrain.riverMaskAt(x, z), 0);
+    const swell = finiteOr(swellScale(terrain, x, z, depth, river), 0);
 
-    // Place silhouette pass just above the water plane at renderOrder=2 so water alpha never crushes pod contrast.
+    // Place silhouette pass at mean water Y; ECO_MARINE_VERT lifts it by synced swell height + clearance.
     anchors.push({
       x,
       y: wY + 0.04,
       z,
       r: rMin + rng() * rSpan,
-      scale: species > 0.5 ? 19.5 + rng() * 5.5 : 10.2 + rng() * 3.4,
+      scale: species > 0.5 ? 21.0 + rng() * 5.0 : 11.5 + rng() * 3.5,
       species,
+      swell,
     });
     return true;
   };
 
-  // Seed foreground lagoon pods (mantas + baleen whales) clearly visible in low-altitude reef/lagoon sightlines
+  // Seed hero manta/whale pod directly inside the Pelagia forward lagoon channel (x=45..95, z=-95..-175)
   const heroPod: ReadonlyArray<readonly [number, number, number]> = [
-    [12, -124, 1],
-    [-14, -138, 0],
-    [14, -148, 1],
-    [-18, -162, 0],
-    [32, -172, 0],
-    [-8, -196, 1],
-    [22, -214, 0],
+    [62, -108, 1],
+    [48, -122, 0],
+    [82, -118, 0],
+    [74, -142, 1],
+    [54, -152, 0],
+    [88, -162, 0],
+    [66, -172, 1],
   ];
   for (let i = 0; i < heroPod.length && anchors.length < profile.marineCount; i++) {
     const [px, pz, sp] = heroPod[i];
-    tryAddMarine(px, pz, sp, sp > 0.5 ? 20 : 14, sp > 0.5 ? 10 : 8);
+    tryAddMarine(px, pz, sp, sp > 0.5 ? 12 : 9, sp > 0.5 ? 6 : 5);
   }
 
   for (let attempt = 0; attempt < 280 && anchors.length < profile.marineCount; attempt++) {
@@ -1066,6 +1137,7 @@ function buildMarineMesh(
 
   const swimArr = new Float32Array(anchors.length * 4);
   const kinArr = new Float32Array(anchors.length * 4);
+  const swellArr = new Float32Array(anchors.length);
   for (let i = 0; i < anchors.length; i++) {
     const a = anchors[i];
     const o = i * 4;
@@ -1078,13 +1150,20 @@ function buildMarineMesh(
     kinArr[o + 1] = rng() * Math.PI * 2;
     kinArr[o + 2] = a.scale;
     kinArr[o + 3] = a.species;
+    swellArr[i] = a.swell;
   }
   geo.setAttribute('aSwim', new THREE.InstancedBufferAttribute(swimArr, 4));
   geo.setAttribute('aSwimKin', new THREE.InstancedBufferAttribute(kinArr, 4));
+  geo.setAttribute('aSwellScale', new THREE.InstancedBufferAttribute(swellArr, 1));
+
+  const marineBiome = terrain.config.biome;
+  const marineGravity =
+    marineBiome === 'saturnia_spires' || marineBiome === 'orrery_lab' ? oceanGravity(terrain) : 0;
 
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uEcoTime: { value: 0 },
+      uOceanGravity: { value: marineGravity },
       uMarineTint: { value: new THREE.Color(profile.marineTintHex) },
       uMarineOpacity: { value: Math.min(0.78, profile.marineOpacity + 0.12) },
       ...makeEcoAtmoUniforms(atmo),

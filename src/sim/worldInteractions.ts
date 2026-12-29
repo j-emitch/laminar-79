@@ -672,7 +672,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           kind: 'thin_ice_patch',
           category: 'hazard',
           label: 'Thin-Ice Fracture Zone I',
-          actionVerb: 'CROSS',
+          actionVerb: '',
           x: -14,
           z: -102,
           anchorOffsetY: 0.1,
@@ -686,7 +686,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           kind: 'thin_ice_patch',
           category: 'hazard',
           label: 'Thin-Ice Fracture Zone II',
-          actionVerb: 'CROSS',
+          actionVerb: '',
           x: 26,
           z: -214,
           anchorOffsetY: 0.1,
@@ -812,6 +812,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           grappleable: true,
           grappleRangeM: 46,
           colorHex: 0xf4a261,
+          requiresTool: 'grapple',
         },
         {
           id: 'gaia_weather_relay_e',
@@ -826,6 +827,7 @@ function seedsForWorld(worldId: FlightWorld): readonly InteractableSeed[] {
           grappleable: true,
           grappleRangeM: 46,
           colorHex: 0xf4a261,
+          requiresTool: 'grapple',
         },
       ];
   }
@@ -878,6 +880,12 @@ export function getRequiredToolHint(tool: JourneymanToolKind): string {
  */
 export function getInteractablePromptText(res: Readonly<NearestInteractableResult>): string {
   if (!res.found) return '';
+  if (res.item?.category === 'hazard') {
+    const pct = Math.round(clamp(res.holdProgress, 0, 1) * 100);
+    return pct > 0 && pct < 100
+      ? `THIN ICE · FRACTURE ${pct}%`
+      : res.promptLabel;
+  }
   if (res.requiredToolMissing && res.requiredToolHint) {
     return `${res.requiredToolHint} · ${res.promptLabel}`;
   }
@@ -937,6 +945,7 @@ export function createNearestGrappleAnchorResult(): NearestGrappleAnchorResult {
 /**
  * Zero-GC proximity query writing the nearest interactable into `out`.
  * Prefers actionable in-radius items over merely visible nearby items.
+ * Excludes `category === 'hazard'` from `[E]` actionability.
  * When `activeTool` is provided, populates `requiredToolMissing` and
  * `requiredToolHint` so callers can auto-equip or display an equip hint
  * instead of silently failing `[E]` presses.
@@ -980,7 +989,12 @@ export function findNearestInteractable(
     if (distSq > maxRangeM * maxRangeM) continue;
 
     const dist = Math.sqrt(distSq);
-    const canAct = dist <= item.interactRadius && item.cooldownSec <= 0 && (!item.completed || repeatable);
+    const isHazard = item.category === 'hazard';
+    const canAct =
+      !isHazard &&
+      dist <= item.interactRadius &&
+      item.cooldownSec <= 0 &&
+      (!item.completed || repeatable);
 
     if (canAct && dist < bestActionDist) {
       bestActionDist = dist;
@@ -1014,7 +1028,9 @@ export function findNearestInteractable(
   const chosen = items[chosenIdx];
   const chosenDist = bestActionIdx >= 0 ? bestActionDist : bestAnyDist;
   const repeatable = isRepeatableKind(chosen.kind);
+  const isChosenHazard = chosen.category === 'hazard';
   const requiredToolMissing =
+    !isChosenHazard &&
     activeTool !== undefined &&
     chosen.requiresTool !== 'none' &&
     activeTool !== chosen.requiresTool;
@@ -1024,11 +1040,12 @@ export function findNearestInteractable(
   out.index = chosenIdx;
   out.distM = chosenDist;
   out.promptLabel = chosen.label;
-  out.actionVerb = chosen.actionVerb;
+  out.actionVerb = isChosenHazard ? '' : chosen.actionVerb;
   out.progress = chosen.progress;
   out.holdProgress = chosen.progress;
   out.completed = chosen.completed;
   out.canInteract =
+    !isChosenHazard &&
     chosenDist <= chosen.interactRadius &&
     chosen.cooldownSec <= 0 &&
     (!chosen.completed || repeatable);
@@ -1142,7 +1159,7 @@ export function stepInteractableAction(
   if (item.cooldownSec > 0) {
     item.cooldownSec = Math.max(0, item.cooldownSec - safeDt);
   }
-  if (!item.active || item.cooldownSec > 0) return false;
+  if (!item.active || item.cooldownSec > 0 || item.category === 'hazard') return false;
 
   const repeatable = isRepeatableKind(item.kind);
   if (item.completed && !repeatable) return false;

@@ -339,7 +339,7 @@ export class LoadScope {
     // At 720p the two columns need an eight-pixel gutter or the
     // load units can appear to run directly into the track numbers.
     const loadWidth = partOfHeader ? 153 : motion ? 210 : 222;
-    const loadSize = expanded ? 28 : 25;
+    const loadSize = expanded ? 28 : 22;
     label('HULL ' + hull.toFixed(1) + 'g', 16, 60, loadSize, gold, loadWidth);
     label('SEAT ' + seat.toFixed(1) + 'g', expanded ? 16 : partOfHeader ? 180 : 267,
       expanded ? 100 : 60, loadSize, data.overload ? red : cyan, loadWidth);
@@ -359,14 +359,14 @@ export class LoadScope {
     const showFactor = stacked && !checking && factor > 1;
     if (peak) {
       const x = expanded ? 12 : partOfHeader ? 343 : 245;
-      const topY = expanded ? 108 : partOfHeader ? 40 : 67;
+      const topY = expanded ? 108 : partOfHeader ? 42 : 67;
       const w = expanded ? 222 : partOfHeader ? 158 : showFactor ? 186 : 251;
       ctx.fillStyle = '#491627';
-      ctx.fillRect(x, topY, w, partOfHeader ? 25 : 37);
+      ctx.fillRect(x, topY, w, partOfHeader ? 22 : 37);
       ctx.fillStyle = red;
-      ctx.fillRect(x, topY, 6, partOfHeader ? 25 : 37);
+      ctx.fillRect(x, topY, 6, partOfHeader ? 22 : 37);
       label('PK ' + (peak > 0 ? '+' : '') + peak.toFixed(1) + 'g',
-        x + 10, expanded ? 139 : partOfHeader ? 60 : 98, partOfHeader ? 24 : 37, white, w - 14);
+        x + 10, expanded ? 139 : partOfHeader ? 59 : 98, partOfHeader ? 21 : 37, white, w - 14);
     }
     const best = this.best;
     if (best && !compact && !expanded) {
@@ -453,7 +453,7 @@ export class LoadScope {
         label('AGSM', ax + 11, 93, 21, '#e8fff5', 56);
       }
 
-      // Upper-margin telemetry strip (y=37, size 12, span ~28..37 — clear of tab fill y=0..25 and HULL/SEAT cap top ~42)
+      // Upper-margin telemetry strip (y=37, size 12, span ~28..37 — clear of tab bar y=0..21 and HULL/SEAT cap top ~44)
       const showOrbitalScope = flight?.expedition !== false;
       if (flight) {
         const heat = clamp(data.reentryHeat ?? flight.reentryHeat ?? 0, 0, 1);
@@ -471,7 +471,7 @@ export class LoadScope {
         }
       }
 
-      // Upper-margin right Karman % & atmospheric layer context chip (y=37, clear of tab fill y=0..25, HULL/SEAT cap top ~42, and motion box)
+      // Upper-margin right Karman % & atmospheric layer context chip (y=37, clear of tab bar y=0..21, HULL/SEAT cap top ~44, and motion box)
       const karmanPct = Math.round(clamp(data.karmanFraction ?? 0, 0, 1) * 100);
       if (showOrbitalScope && !motion && (karmanPct >= 20 || (data.reentryHeat ?? 0) > 0.12)) {
         const layerTag = data.atmosphereLayer === 'EXOSPHERE' ? 'EXO' : (data.atmosphereLayer ?? 'TROPO');

@@ -52,6 +52,7 @@ export interface OnFootHudData {
   cameraMode?: CameraMode;
   firstPerson?: boolean;
   interactPrompt?: string;
+  interactCategory?: string;
   interactActionVerb?: string;
   interactLabel?: string;
   interactRequiredTool?: JourneymanToolKind;
@@ -175,15 +176,23 @@ function resolveCloudPunchLabel(
   }
 }
 
-function formatWrongModeHint(raw: string | null | undefined): string {
+function formatWrongModeHint(
+  raw: string | null | undefined,
+  mode: VehicleMode = 'aircraft'
+): string {
   if (!raw) return '';
   const cleaned = raw.trim().toLowerCase();
   if (!cleaned) return '';
+  const onFoot = mode === 'on_foot';
   switch (cleaned) {
     case 'on_foot':
-      return 'RESONANCE DETECTED · SWITCH TO ON FOOT [7]';
+      return onFoot
+        ? 'RESONANCE DETECTED · CHAIN PARKOUR VERB [SPACE/C]'
+        : 'RESONANCE DETECTED · SWITCH TO ON FOOT [7]';
     case 'parkour':
-      return 'RESONANCE DETECTED · USE PARKOUR CHAIN [7 · SPACE/C]';
+      return onFoot
+        ? 'RESONANCE DETECTED · CHAIN PARKOUR VERB [SPACE/C]'
+        : 'RESONANCE DETECTED · USE PARKOUR CHAIN [7 · SPACE/C]';
     case 'hoverboard':
       return 'RESONANCE DETECTED · SWITCH TO HOVERBOARD [4]';
     case 'windsurf':
@@ -191,7 +200,9 @@ function formatWrongModeHint(raw: string | null | undefined): string {
     case 'low_pass':
       return 'RESONANCE DETECTED · LOW PASS IN AIRCRAFT [O]';
     case 'submerged':
-      return 'RESONANCE DETECTED · DIVE ON FOOT [7]';
+      return onFoot
+        ? 'RESONANCE DETECTED · DIVE [C]'
+        : 'RESONANCE DETECTED · DIVE ON FOOT [7]';
     default:
       return `RESONANCE DETECTED · ${raw.trim().toUpperCase()}`;
   }
@@ -229,6 +240,12 @@ export interface SpeederHudData {
   transitionLabel?: string;
   transitionProgress?: number;
   transitionTargetMode?: VehicleMode;
+  /** Passive Harmonic Resonance Scanner readout (bearing cone & strength only — zero distance/coords). */
+  scanner?: Readonly<HarmonicScannerOutput> | null;
+  scannerActive?: boolean;
+  scannerBearingCone?: ScannerBearingCone;
+  scannerSignalStrength?: number;
+  scannerPulseRateHz?: number;
   /** Optional required claim mode when inside a secret radius in the wrong mode (zero spoiler leak). */
   wrongModeHint?: string | null;
 }
@@ -788,6 +805,12 @@ export class FlightHud {
   private readonly scanArcRightEl: SVGPathElement;
   private readonly scanArcBehindEl: SVGPathElement;
   private readonly scanArcLeftEl: SVGPathElement;
+  private readonly speederScannerLabelEl: HTMLElement;
+  private readonly speederScannerPulseFillEl: HTMLElement;
+  private readonly speederScanArcAheadEl: SVGPathElement;
+  private readonly speederScanArcRightEl: SVGPathElement;
+  private readonly speederScanArcBehindEl: SVGPathElement;
+  private readonly speederScanArcLeftEl: SVGPathElement;
   private onFootHudVisible = false;
   private lastOnFootVis = false;
   private lastOnFootVerbVis = false;
@@ -795,7 +818,7 @@ export class FlightHud {
   private lastOnFootVerbTone = '';
   private lastOnFootInteractVis = false;
   private lastOnFootInteractKeyVis = true;
-  private lastOnFootInteractWarn = false;
+  private lastOnFootInteractTone: '' | 'warn' | 'hazard' = '';
   private lastOnFootInteractText = '';
   private lastOnFootToolPromptVis = false;
   private lastOnFootToolPromptText = '';
@@ -817,6 +840,11 @@ export class FlightHud {
   private lastOnFootScanPct = -1;
   private lastOnFootScanPulsing = false;
   private lastOnFootScanDur = '';
+  private lastSpeederScanCone: ScannerBearingCone = 'NONE';
+  private lastSpeederScanStrong = false;
+  private lastSpeederScanPct = -1;
+  private lastSpeederScanPulsing = false;
+  private lastSpeederScanDur = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -1074,7 +1102,7 @@ export class FlightHud {
       <div class="hud-wrong-mode-hint hud-hideable" id="hud-wrong-mode-hint" hidden aria-live="polite"></div>
 
       <!-- Retro-1979 Amphibious Speeder Telemetry Strip (Pure-Flow-compliant, auto-hidden in aircraft mode) -->
-      <div class="hud-speeder-strip hud-hideable" id="hud-speeder-strip" hidden style="position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;font-family:'JetBrains Mono','IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#d6f8f4;text-shadow:0 1px 2px rgba(0,0,0,0.92),0 0 8px rgba(56,248,176,0.28);z-index:26;max-width:min(94vw,680px);">
+      <div class="hud-speeder-strip hud-hideable" id="hud-speeder-strip" hidden style="position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;font-family:'JetBrains Mono','IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#d6f8f4;text-shadow:0 1px 2px rgba(0,0,0,0.92),0 0 8px rgba(56,248,176,0.28);z-index:26;max-width:min(94vw,790px);">
         <div id="hud-speeder-trick-banner" style="display:none;align-items:center;gap:8px;padding:3px 11px;border:1px solid rgba(255,209,102,0.72);border-radius:3px;background:rgba(16,14,8,0.52);letter-spacing:0.14em;font-size:11px;font-weight:800;color:#ffd166;text-shadow:0 0 10px rgba(255,209,102,0.68),0 1px 2px rgba(0,0,0,0.95);">
           <span id="hud-speeder-trick-grade" style="display:none;font-size:9px;font-weight:900;letter-spacing:0.14em;padding:1px 5px;border-radius:2px;border:1px solid rgba(255,209,102,0.92);background:rgba(255,209,102,0.26);color:#fff6cc;box-shadow:0 0 10px rgba(255,209,102,0.85),inset 0 0 5px rgba(255,244,194,0.45);"></span>
           <span id="hud-speeder-trick-label"></span>
@@ -1119,7 +1147,7 @@ export class FlightHud {
                 <div id="hud-speeder-boost-fill" style="width:100%;height:100%;background:#42ffd2;"></div>
               </div>
             </div>
-            <div style="display:flex;flex-direction:column;gap:3px;min-width:86px;">
+            <div style="display:flex;flex-direction:column;gap:3px;min-width:86px;padding-right:10px;border-right:1px solid rgba(66,255,210,0.2);">
               <div style="display:flex;justify-content:space-between;align-items:center;font-size:7.5px;font-weight:700;letter-spacing:0.12em;">
                 <span id="hud-speeder-trim-label" style="color:rgba(214,248,244,0.72);">CARVE</span>
                 <span id="hud-speeder-trim-meta" style="color:#7ee6ff;">0°</span>
@@ -1127,6 +1155,22 @@ export class FlightHud {
               <div style="position:relative;width:100%;height:4px;background:rgba(255,255,255,0.14);border-radius:2px;">
                 <div style="position:absolute;left:50%;top:-1px;width:1px;height:6px;background:rgba(214,248,244,0.55);transform:translateX(-50%);"></div>
                 <div id="hud-speeder-trim-pip" style="position:absolute;left:50%;top:-1.5px;width:5px;height:7px;border-radius:1px;background:#42ffd2;box-shadow:0 0 6px rgba(66,255,210,0.85);transform:translateX(-50%);"></div>
+              </div>
+            </div>
+            <div class="onfoot-scanner-group" aria-label="Harmonic Resonance Scanner">
+              <svg class="onfoot-scanner-svg" viewBox="-17 -17 34 34" aria-hidden="true">
+                <path id="hud-speeder-scan-ahead" class="onfoot-scan-arc" d="${scanAheadPath}" />
+                <path id="hud-speeder-scan-right" class="onfoot-scan-arc" d="${scanRightPath}" />
+                <path id="hud-speeder-scan-behind" class="onfoot-scan-arc" d="${scanBehindPath}" />
+                <path id="hud-speeder-scan-left" class="onfoot-scan-arc" d="${scanLeftPath}" />
+                <circle class="onfoot-scan-dot" cx="0" cy="0" r="1.8" />
+              </svg>
+              <div class="onfoot-scan-meta">
+                <span class="onfoot-scan-title">SCAN</span>
+                <span class="onfoot-scan-cone" id="hud-speeder-scanner-label">NONE</span>
+                <div class="onfoot-scan-pulse-track" aria-hidden="true">
+                  <div class="onfoot-scan-pulse-fill" id="hud-speeder-scanner-pulse-fill" style="width:0%;"></div>
+                </div>
               </div>
             </div>
           </div>
@@ -1222,6 +1266,12 @@ export class FlightHud {
     this.scanArcRightEl = root.querySelector('#hud-scan-right') as SVGPathElement;
     this.scanArcBehindEl = root.querySelector('#hud-scan-behind') as SVGPathElement;
     this.scanArcLeftEl = root.querySelector('#hud-scan-left') as SVGPathElement;
+    this.speederScannerLabelEl = root.querySelector('#hud-speeder-scanner-label')!;
+    this.speederScannerPulseFillEl = root.querySelector('#hud-speeder-scanner-pulse-fill')!;
+    this.speederScanArcAheadEl = root.querySelector('#hud-speeder-scan-ahead') as SVGPathElement;
+    this.speederScanArcRightEl = root.querySelector('#hud-speeder-scan-right') as SVGPathElement;
+    this.speederScanArcBehindEl = root.querySelector('#hud-speeder-scan-behind') as SVGPathElement;
+    this.speederScanArcLeftEl = root.querySelector('#hud-speeder-scan-left') as SVGPathElement;
 
     this.vignetteEl = root.querySelector('#hud-vignette')!;
     this.targetMarkersEl = root.querySelector('#hud-targets')!;
@@ -1526,8 +1576,8 @@ export class FlightHud {
   /**
    * Show or hide a spoiler-free cue when the player enters a secret radius in the wrong mode.
    */
-  public setWrongModeHint(hint: string | null | undefined): void {
-    const formatted = formatWrongModeHint(hint);
+  public setWrongModeHint(hint: string | null | undefined, mode?: VehicleMode): void {
+    const formatted = formatWrongModeHint(hint, mode ?? 'aircraft');
     const show = formatted.length > 0;
     if (show !== this.lastWrongModeHintVis) {
       this.lastWrongModeHintVis = show;
@@ -1606,7 +1656,7 @@ export class FlightHud {
       this.setPureFlow(data.pureFlowDisabled);
     }
     if (data !== null && data.wrongModeHint !== undefined) {
-      this.setWrongModeHint(data.wrongModeHint);
+      this.setWrongModeHint(data.wrongModeHint, data.mode);
     }
     const isOnFoot = data !== null && data.mode === 'on_foot';
     const isAircraft = data !== null && data.mode === 'aircraft';
@@ -1845,6 +1895,56 @@ export class FlightHud {
     } else if (this.lastSpeederTrickGrade !== '' || this.speederTrickGradeEl.textContent !== '') {
       this.resetSpeederTrickBannerDom();
     }
+
+    // Passive Harmonic Resonance Scanner cone on speeder HUD (strictly bearing cone + pulse bar — ZERO distance/coords!)
+    const scanObj = data.scanner;
+    const scanActive = scanObj ? Boolean(scanObj.active) : Boolean(data.scannerActive);
+    const rawCone = scanObj ? scanObj.bearingCone : (data.scannerBearingCone ?? 'NONE');
+    const cone: ScannerBearingCone =
+      scanActive && VALID_SCANNER_CONES.has(rawCone) ? (rawCone as ScannerBearingCone) : 'NONE';
+    const rawStrength = scanObj ? scanObj.signalStrength : (data.scannerSignalStrength ?? 0);
+    const strength =
+      scanActive && cone !== 'NONE' && Number.isFinite(rawStrength)
+        ? clamp(rawStrength, 0, 1)
+        : 0;
+    const strong = cone !== 'NONE' && strength >= 0.72;
+    const scanPct = Math.round(strength * 100);
+    const pulsing = scanActive && cone !== 'NONE' && scanPct > 4;
+    const rawPulseHz = scanObj ? scanObj.pulseRateHz : (data.scannerPulseRateHz ?? 0);
+    const safePulseHz =
+      Number.isFinite(rawPulseHz) && rawPulseHz > 0 ? clamp(rawPulseHz, 0.4, 3.6) : 1.1;
+    const durStr = `${clamp(1 / safePulseHz, 0.28, 1.5).toFixed(2)}s`;
+
+    if (cone !== this.lastSpeederScanCone || strong !== this.lastSpeederScanStrong) {
+      this.lastSpeederScanCone = cone;
+      this.lastSpeederScanStrong = strong;
+      this.speederScannerLabelEl.textContent = cone;
+      this.speederScannerLabelEl.className =
+        cone === 'NONE'
+          ? 'onfoot-scan-cone'
+          : strong
+            ? 'onfoot-scan-cone strong'
+            : 'onfoot-scan-cone active';
+      this.setScanArcState(this.speederScanArcAheadEl, cone === 'AHEAD', strong);
+      this.setScanArcState(this.speederScanArcRightEl, cone === 'RIGHT', strong);
+      this.setScanArcState(this.speederScanArcBehindEl, cone === 'BEHIND', strong);
+      this.setScanArcState(this.speederScanArcLeftEl, cone === 'LEFT', strong);
+    }
+    if (scanPct !== this.lastSpeederScanPct) {
+      this.lastSpeederScanPct = scanPct;
+      this.speederScannerPulseFillEl.style.width = `${scanPct}%`;
+      this.speederScannerPulseFillEl.style.background = strong ? '#ffd166' : '#42ffd2';
+    }
+    if (pulsing !== this.lastSpeederScanPulsing) {
+      this.lastSpeederScanPulsing = pulsing;
+      this.speederScannerPulseFillEl.className = pulsing
+        ? 'onfoot-scan-pulse-fill pulsing'
+        : 'onfoot-scan-pulse-fill';
+    }
+    if (pulsing && durStr !== this.lastSpeederScanDur) {
+      this.lastSpeederScanDur = durStr;
+      this.speederScannerPulseFillEl.style.animationDuration = durStr;
+    }
   }
 
   private resetSpeederTrickBannerDom(): void {
@@ -1923,7 +2023,7 @@ export class FlightHud {
 
     // 1. Mode & view tag (1P / 3P) + surface material badge + active tool badge
     if (data.wrongModeHint !== undefined) {
-      this.setWrongModeHint(data.wrongModeHint);
+      this.setWrongModeHint(data.wrongModeHint, 'on_foot');
     }
     const isFp = data.firstPerson ?? tel?.firstPerson ?? data.cameraMode === 'first_person';
     const modeTagStr = isFp ? 'ON\u00a0FOOT // 1P' : 'ON\u00a0FOOT // 3P';
@@ -2042,18 +2142,31 @@ export class FlightHud {
       this.onFootToolPromptEl.textContent = toolPromptClean;
     }
 
-    // 4b. Contextual [E] interact prompt (supports missing-tool hints & ACTION · LABEL (XX%) hold progress)
+    // 4b. Contextual [E] interact prompt (supports non-[E] hazard warnings, missing-tool hints & ACTION · LABEL (XX%) hold progress)
     const rawHold = data.interactHoldProgress ?? 0;
     const holdProg = Number.isFinite(rawHold) ? clamp(rawHold, 0, 1) : 0;
-    const missingTool = Boolean(data.interactRequiredToolMissing);
+    const isHazard = data.interactCategory === 'hazard';
+    const missingTool = !isHazard && Boolean(data.interactRequiredToolMissing);
     const missingHint = (data.interactRequiredToolHint ?? '').trim();
     const verbClean = (data.interactActionVerb ?? '').trim().toUpperCase();
     const labelClean = (data.interactLabel ?? '').trim().toUpperCase();
     const basePromptClean = sanitizeInteractPrompt(data.interactPrompt ?? tel?.interactPrompt ?? '');
     let promptClean = '';
     let showKeycapE = true;
-    if (missingTool) {
-      promptClean = missingHint || basePromptClean || 'EQUIP TOOL';
+    if (isHazard) {
+      const pct = Math.round(holdProg * 100);
+      const hazardTitle =
+        !labelClean || labelClean.includes('ICE') || basePromptClean.toUpperCase().includes('ICE')
+          ? 'THIN ICE'
+          : labelClean;
+      promptClean = `${hazardTitle} \u00b7 FRACTURE ${pct}%`;
+      showKeycapE = false;
+    } else if (missingTool) {
+      const hintText = missingHint || basePromptClean || 'EQUIP TOOL';
+      promptClean =
+        labelClean && !hintText.toUpperCase().includes(labelClean)
+          ? `${hintText} \u00b7 ${labelClean}`
+          : hintText;
       showKeycapE = false;
     } else if (holdProg > 0 && holdProg < 1) {
       const pct = Math.round(holdProg * 100);
@@ -2080,12 +2193,22 @@ export class FlightHud {
         this.lastOnFootInteractKeyVis = showKeycapE;
         this.onFootInteractKeyEl.hidden = !showKeycapE;
       }
-      if (missingTool !== this.lastOnFootInteractWarn) {
-        this.lastOnFootInteractWarn = missingTool;
-        this.onFootInteractEl.style.borderColor = missingTool
-          ? 'rgba(255,209,102,0.82)'
-          : 'rgba(66,255,210,0.54)';
-        this.onFootInteractEl.style.color = missingTool ? '#ffe59e' : '#ecfffa';
+      const nextTone: '' | 'warn' | 'hazard' = isHazard ? 'hazard' : missingTool ? 'warn' : '';
+      if (nextTone !== this.lastOnFootInteractTone) {
+        this.lastOnFootInteractTone = nextTone;
+        if (nextTone === 'hazard') {
+          this.onFootInteractEl.style.borderColor = 'rgba(255,190,68,0.88)';
+          this.onFootInteractEl.style.background = 'rgba(42,26,4,0.72)';
+          this.onFootInteractEl.style.color = '#ffe59e';
+        } else if (nextTone === 'warn') {
+          this.onFootInteractEl.style.borderColor = 'rgba(255,209,102,0.82)';
+          this.onFootInteractEl.style.background = '';
+          this.onFootInteractEl.style.color = '#ffe59e';
+        } else {
+          this.onFootInteractEl.style.borderColor = 'rgba(66,255,210,0.54)';
+          this.onFootInteractEl.style.background = '';
+          this.onFootInteractEl.style.color = '#ecfffa';
+        }
       }
       if (promptClean !== this.lastOnFootInteractText) {
         this.lastOnFootInteractText = promptClean;
@@ -2314,9 +2437,11 @@ export class FlightHud {
       this.cloudPunchTimer = Math.max(0, this.cloudPunchTimer - safeDt);
     }
 
-    // 1. MACH 1.0+ flash
+    // 1. MACH 1.0+ flash (suppressed in vacuum above Kármán)
     const safeMach = Number.isFinite(machNumber) ? Math.max(0, machNumber) : 0;
-    const showMach = machBoomActive || safeMach >= 1.0 || this.machBoomFlashTimer > 0.02;
+    const showMach =
+      karmanFraction < 1.0 &&
+      (machBoomActive || safeMach >= 1.0 || this.machBoomFlashTimer > 0.02);
     const machFlashOn = this.machBoomFlashTimer > 0.1;
     if (showMach !== this.lastMachVis) {
       this.lastMachVis = showMach;
@@ -2505,9 +2630,17 @@ export class FlightHud {
       this.speedEl.classList.toggle('warn-crimson', panel.tooFast);
     }
 
+    const aboveKarmanVac =
+      through === null && (isOrbitalSpeed || (player.aero.karmanFraction ?? 0) >= 1.0);
     const mach = player.aero.machNumber ?? iasMs / 340.3;
-    const info = through === null ? 'M ' + clamp(Number.isFinite(mach) ? mach : 0, 0, 9.99).toFixed(2)
-      : panel.couplingLimit === null ? 'M/S' : 'TOW <' + panel.couplingLimit + ' M/S';
+    const info =
+      through !== null
+        ? panel.couplingLimit === null
+          ? 'M/S'
+          : 'TOW <' + panel.couplingLimit + ' M/S'
+        : aboveKarmanVac
+          ? 'M — · VAC'
+          : 'M ' + clamp(Number.isFinite(mach) ? mach : 0, 0, 9.99).toFixed(2);
     if (info !== this.lastSpeedInfo) this.machEl.textContent = this.lastSpeedInfo = info;
 
     const thrSpool = clamp(player.controls.throttle ?? 0, 0, 1);
@@ -3148,7 +3281,7 @@ export class FlightHud {
         currentMode,
         safeHudDt,
         isChorusFlight,
-        spaceTel?.machNumber ?? mach,
+        karmanFrac >= 1.0 ? 0 : (spaceTel?.machNumber ?? mach),
         Boolean(spaceTel?.machBoomActive),
         Boolean(spaceTel?.sonicBoomCrossedThisTick),
         spaceTel?.maxQ.normalizedLoad ?? maxQVal,

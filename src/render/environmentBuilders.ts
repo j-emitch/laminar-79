@@ -2109,11 +2109,21 @@ export function buildHyperRealTerrain(
           specStrength = mix(specStrength, playaSpec, saltPlayaMask);
         }
 
-        // Shared proceduralMaterials micro-detail grain (P1-P4) fading smoothly past 210m + decimeter close grain (<45m)
+        // Shared proceduralMaterials micro-detail grain (P1-P4) fading smoothly past 210m + decimeter triplanar close grain (<45m)
         float pmGrain = pmMicroDetail2(pXZ * 0.42, distToCam, 35.0, 210.0);
-        float pmCloseGrain = pmMicroDetail2(pXZ * 3.2, distToCam, 14.0, 45.0);
-        albedo *= 1.0 + pmGrain * (0.065 * (1.0 - saltPlayaMask * 0.85) * (1.0 - alpSnowMask * 0.55));
-        albedo *= 1.0 + pmCloseGrain * (0.085 * (1.0 - saltPlayaMask * 0.88) * (1.0 - alpSnowMask * 0.45));
+        float closeGrainMask = (1.0 - saltPlayaMask * 0.88) * (1.0 - alpSnowMask * 0.48);
+        albedo *= 1.0 + pmGrain * (0.075 * (1.0 - saltPlayaMask * 0.85) * (1.0 - alpSnowMask * 0.55));
+        float pmCloseFade = 1.0 - smoothstep(14.0, 45.0, distToCam);
+        if (pmCloseFade > 0.005) {
+          float pmTriMineral = pmTriplanarMicroNoise(vWorldPos, baseN, 1.35, 4.0) * 2.0 - 1.0;
+          float pmDeciGrit = pmFbm2(pXZ * 3.6 + vec2(y * 1.45, -y * 1.15), 2) * 2.0 - 1.0;
+          float pmCragFleck = pmRidged2(pXZ * 2.4 + vec2(y * 1.8, -y * 1.3), 2) * 2.0 - 1.0;
+          float pmCloseDetail = (pmTriMineral * 0.46 + pmDeciGrit * 0.34 + pmCragFleck * 0.20) * pmCloseFade;
+          albedo *= clamp(1.0 + pmCloseDetail * (0.18 * closeGrainMask), 0.72, 1.28);
+          float closeRoughMask = (1.0 - saltPlayaMask * 0.85) * (1.0 - alpSnowMask * 0.40);
+          roughness = clamp(roughness + pmCloseDetail * (0.16 * closeRoughMask), 0.05, 0.98);
+          specStrength = clamp(specStrength - pmCloseDetail * (0.14 * closeRoughMask * (0.5 + 0.5 * uVolcanicFactor)), 0.03, 0.98);
+        }
         float wetShore = 0.0;
         if (uWaterLevel > -500.0) {
           wetShore = pmWetnessFactor(y, uWaterLevel, baseN.y, 2.8, 0.22);
@@ -2243,9 +2253,10 @@ export function buildHyperRealTerrain(
           -cragUp * triBumpAmp * 0.85,
           -(microGrad.y * bumpAmp + cragSideZ * triBumpAmp + sandRippleGrad.y + playaRidgeGrad.y + sastrugiGrad.y)
         ));
-        float closeMicroBump = 0.35 * (1.0 - saltPlayaMask * 0.85) * (1.0 - obsidianGlossMask * 0.45);
+        float closeSlopeBoost = mix(0.68, 0.85, clamp(cliffWeight * 0.75 + uVolcanicFactor * 0.45, 0.0, 1.0));
+        float closeMicroBump = closeSlopeBoost * (1.0 - saltPlayaMask * 0.85) * (1.0 - obsidianGlossMask * 0.30);
         if (distToCam < 45.0 && closeMicroBump > 0.002) {
-          N = pmTriplanarPerturbNormal(vWorldPos, N, 2.2, closeMicroBump, 4.0, distToCam, 16.0, 45.0);
+          N = pmTriplanarPerturbNormal(vWorldPos, N, 2.6, closeMicroBump, 4.0, distToCam, 16.0, 45.0);
         }
 
         // ---- True Physical Daylight PBR Lighting + Precomputed Sun-Horizon, Dual-Cascade CSM & Live Cloud Shadows ----
@@ -2479,7 +2490,8 @@ export function buildHyperRealTerrain(
   disposables.push(geo, mat, { dispose: unregisterPlanarClip });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
-  mesh.castShadow = true;
+  // Terrain already carries precomputed horizon vSunVis + macroShadow; skipping shadow-map rasterization saves 131k tris/pass.
+  mesh.castShadow = false;
   mesh.receiveShadow = true;
 
   const followShore = coastalPatch(terrain, mesh, disposables);
@@ -3190,6 +3202,15 @@ export function buildHyperRealWater(
         float planarReflFloor = mix(deepOceanFloor, tarnReflFloor, calmTarnMask) * (1.0 - volcanicMask);
         fresnel = max(fresnel, max(planarReflFloor, mix(0.0, 0.16, auroraWaterMask) + volcanicMask * 0.10));
 
+        // Feather grazing water-surface Fresnel/specular/foam/alpha when camera eye sits within 1.2m of uWaterLevel
+        // (gated to <55m foreground so far horizon water remains solid and seamless).
+        float eyeHeightNear = abs(cameraPosition.y - uWaterLevel);
+        float meniscusHeightGate = 1.0 - smoothstep(0.05, 1.2, eyeHeightNear);
+        float meniscusDistGate = 1.0 - smoothstep(8.0, 55.0, distToCam);
+        float meniscusGrazing = 1.0 - smoothstep(0.0, 0.28, ndotv);
+        float meniscusFeather = clamp(meniscusHeightGate * meniscusDistGate * (0.45 + 0.55 * meniscusGrazing), 0.0, 1.0);
+        fresnel *= 1.0 - meniscusFeather * 0.88;
+
         vec3 R = reflect(-V, N);
         R.y = max(R.y, 0.015);
         vec3 skyRefl = evalRayleighMieSky(
@@ -3252,7 +3273,7 @@ export function buildHyperRealWater(
         float tightGain = mix(1.90, 1.25, auroraWaterMask) * (0.32 + 0.68 * waterMidLodW) * specDistDamp;
         float glintTight = pow(ndoth, tightExp) * tightGain;
         float glintPath = pow(ndoth, 46.0) * mix(0.34, 0.26, auroraWaterMask) * (0.22 + 0.78 * specDistDamp);
-        col += uSunColor * (glintTight + glintPath) * (0.55 + 0.45 * fresnel) * cloudShadow;
+        col += uSunColor * (glintTight + glintPath) * (0.55 + 0.45 * fresnel) * cloudShadow * (1.0 - meniscusFeather * 0.85);
 
         // Crisp Frothy Surf Collars Hugging Islands & Arches (footprint/distance rolled off to prevent confetti aliasing!)
         vec2 shoreFoamUv = pXZ * 0.22 - flow * uTime * 0.62 + vec2(n2C * 0.9, -n1C * 0.75);
@@ -3339,7 +3360,7 @@ export function buildHyperRealWater(
         }
 
         float nearAndWakeFoam = clamp(max(shoreFoam * mix(0.88, 0.52, auroraWaterMask), max(riverRapidFoam, wakeFoamTotal * 0.88)), 0.0, 0.90);
-        float foamAlpha = clamp(max(nearAndWakeFoam, openOceanFoam), 0.0, 0.90);
+        float foamAlpha = clamp(max(nearAndWakeFoam, openOceanFoam), 0.0, 0.90) * (1.0 - meniscusFeather * 0.78);
 
         vec3 foamClassic = mix(vec3(0.84, 0.92, 0.98), vec3(0.98, 0.99, 1.0), 0.45 + 0.55 * max(dot(N, uSunDir), 0.0) * cloudShadow) * mix(vec3(0.76), uSunColor, 0.52);
         vec3 foamArctic = mix(vec3(0.58, 0.79, 0.92), vec3(0.82, 0.91, 0.97), 0.52 + 0.36 * (shoreNoise * 0.68 + shoreLace * 0.32));
@@ -3397,7 +3418,7 @@ export function buildHyperRealWater(
         float stdAlpha = mix(mix(0.84, 0.54, shallowClear), 0.98, clamp(absorb + fresnel * 0.65 + foamAlpha * 0.55, 0.0, 1.0));
         float lagoonAlpha = mix(0.48, 0.58, clamp(depth / 8.0, 0.0, 1.0));
         lagoonAlpha = mix(lagoonAlpha, 0.96, clamp(foamAlpha * 0.85, 0.0, 1.0));
-        float baseAlpha = coverage * mix(stdAlpha, lagoonAlpha, lagoonClear);
+        float baseAlpha = coverage * mix(stdAlpha, lagoonAlpha, lagoonClear) * (1.0 - meniscusFeather * 0.82);
         float alpha = mix(baseAlpha, 1.0, edgeMelt);
         gl_FragColor = vec4(col, alpha);
       }
@@ -4405,17 +4426,172 @@ function finalizePropGeometry(b: RawMeshBuilder): THREE.BufferGeometry {
   return geo;
 }
 
+function pushSmoothPropTri(
+  b: RawMeshBuilder,
+  ax: number,
+  ay: number,
+  az: number,
+  anx: number,
+  any: number,
+  anz: number,
+  bx: number,
+  by: number,
+  bz: number,
+  bnx: number,
+  bny: number,
+  bnz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  cnx: number,
+  cny: number,
+  cnz: number,
+  part: number,
+  hMax: number
+): void {
+  b.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+  b.norm.push(anx, any, anz, bnx, bny, bnz, cnx, cny, cnz);
+  b.part.push(part, part, part);
+  b.hFrac.push(
+    clamp(ay / hMax, 0, 1),
+    clamp(by / hMax, 0, 1),
+    clamp(cy / hMax, 0, 1)
+  );
+  b.leafStyle.push(0.0, 0.0, 0.0);
+}
+
+function addSmoothBarkFrustum(
+  b: RawMeshBuilder,
+  sides: number,
+  x0: number,
+  y0: number,
+  z0: number,
+  r0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  r1: number,
+  hMax: number,
+  seed: number,
+  fluteAmp = 0.0
+): void {
+  const slopeY = (r0 - r1) / Math.max(0.25, y1 - y0);
+  const ring = (i: number, top: boolean): [number, number, number, number, number, number] => {
+    const phi = ((i % sides) / sides) * Math.PI * 2;
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+    const flute = top ? 1.0 : 1.0 + fluteAmp * (Math.cos(phi * 3.0 + seed) * 0.55 + Math.sin(phi * 5.0 - seed * 0.7) * 0.45);
+    const r = (top ? r1 : r0) * flute;
+    const px = (top ? x1 : x0) + c * r;
+    const py = top ? y1 : y0;
+    const pz = (top ? z1 : z0) + s * r;
+    const nx = c;
+    const ny = Math.max(0.08, Math.min(0.42, slopeY));
+    const nz = s;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    return [px, py, pz, nx / nLen, ny / nLen, nz / nLen];
+  };
+  for (let i = 0; i < sides; i++) {
+    const a0 = ring(i, false);
+    const b0 = ring(i + 1, false);
+    const a1 = ring(i, true);
+    const b1 = ring(i + 1, true);
+    pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], b0[0], b0[1], b0[2], b0[3], b0[4], b0[5], 0.0, hMax);
+    pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], 0.0, hMax);
+  }
+}
+
+function addDroopingBoughSkirt(
+  b: RawMeshBuilder,
+  sides: number,
+  cx: number,
+  yRim: number,
+  cz: number,
+  rOuter: number,
+  yApex: number,
+  rInner: number,
+  hMax: number,
+  seed: number,
+  scallopAmp: number,
+  droopM: number,
+  addUnderside = false
+): void {
+  const slopeNy = (rOuter - rInner) / Math.max(0.5, yApex - yRim);
+  const rimVert = (i: number): [number, number, number, number, number, number] => {
+    const idx = i % sides;
+    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37;
+    const lobeWave = Math.cos(idx * Math.PI + seed) * 0.52 + Math.sin(phi * 3.0 + seed * 1.3) * 0.48;
+    const r = rOuter * (1.0 + lobeWave * scallopAmp);
+    const py = yRim - Math.max(0, lobeWave) * droopM + Math.max(0, -lobeWave) * droopM * 0.42;
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+    const nx = c * 0.92;
+    const ny = Math.max(0.18, Math.min(0.68, slopeNy * 0.52 + 0.14 - lobeWave * 0.12));
+    const nz = s * 0.92;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    return [cx + c * r, py, cz + s * r, nx / nLen, ny / nLen, nz / nLen];
+  };
+  const topVert = (i: number): [number, number, number, number, number, number] => {
+    const idx = i % sides;
+    const phi = (idx / sides) * Math.PI * 2 + seed * 0.37;
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+    const nx = c * 0.72;
+    const ny = Math.max(0.45, Math.min(0.88, slopeNy * 0.65 + 0.35));
+    const nz = s * 0.72;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    return [cx + c * rInner, yApex, cz + s * rInner, nx / nLen, ny / nLen, nz / nLen];
+  };
+  for (let i = 0; i < sides; i++) {
+    const a0 = rimVert(i);
+    const b0 = rimVert(i + 1);
+    const a1 = topVert(i);
+    const b1 = topVert(i + 1);
+    pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], b0[0], b0[1], b0[2], b0[3], b0[4], b0[5], 1.0, hMax);
+    if (rInner > 0.08) {
+      pushSmoothPropTri(b, a0[0], a0[1], a0[2], a0[3], a0[4], a0[5], a1[0], a1[1], a1[2], a1[3], a1[4], a1[5], b1[0], b1[1], b1[2], b1[3], b1[4], b1[5], 1.0, hMax);
+    }
+    if (addUnderside) {
+      const innerR = Math.max(0.45, rOuter * 0.24);
+      const uY = yRim + 1.05;
+      const phiMid = ((i + 0.5) / sides) * Math.PI * 2 + seed * 0.37;
+      pushSmoothPropTri(
+        b,
+        a0[0], a0[1], a0[2], 0, -0.85, 0,
+        b0[0], b0[1], b0[2], 0, -0.85, 0,
+        cx + Math.cos(phiMid) * innerR, uY, cz + Math.sin(phiMid) * innerR, 0, -0.95, 0,
+        1.0,
+        hMax
+      );
+    }
+  }
+}
+
 function createAlpinePineGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
-  const hMax = 24;
-  // Flared irregular root buttress (-2.5m..1.4m) + gently leaning tapered bark trunk (1.4m..9.2m)
-  addIrregularFrustum(b, 6, 0, -2.5, 0, 1.38, 1.32, 0.02, 1.4, -0.01, 0.72, 0.68, 0.0, hMax, 3, 0.18);
-  addIrregularFrustum(b, 5, 0.02, 1.4, -0.01, 0.72, 0.68, 0.08, 9.2, -0.05, 0.36, 0.34, 0.0, hMax, 7, 0.09);
-  // 4 stacked irregular conifer foliage tiers with ragged lower branch-skirt silhouette
-  addIrregularFrustum(b, 7, 0.03, 4.4, -0.02, 5.2, 5.1, 0.05, 11.8, -0.03, 0.48, 0.46, 1.0, hMax, 11, 0.22);
-  addIrregularFrustum(b, 7, 0.05, 9.1, -0.03, 4.3, 4.2, 0.06, 16.5, -0.04, 0.36, 0.35, 1.0, hMax, 23, 0.19);
-  addIrregularFrustum(b, 6, 0.06, 13.8, -0.04, 3.1, 3.1, 0.07, 20.6, -0.05, 0.22, 0.22, 1.0, hMax, 37, 0.16);
-  addIrregularFrustum(b, 6, 0.07, 18.0, -0.05, 1.9, 1.9, 0.08, 24.0, -0.05, 0.06, 0.06, 1.0, hMax, 53, 0.13);
+  const hMax = 24.5;
+  // Flared fluted root buttress (9 smooth segs) + gently bowed tapered bark trunk (8 smooth segs)
+  addSmoothBarkFrustum(b, 9, 0, -2.6, 0, 1.36, 0.02, 1.5, -0.01, 0.68, hMax, 1.7, 0.22);
+  addSmoothBarkFrustum(b, 9, 0.02, 1.5, -0.01, 0.68, 0.06, 6.8, -0.04, 0.45, hMax, 3.1, 0.06);
+  addSmoothBarkFrustum(b, 8, 0.06, 6.8, -0.04, 0.45, 0.09, 14.5, -0.05, 0.24, hMax, 4.9, 0.03);
+  // 5 layered drooping scalloped bough whorl skirts (+ spire apex) with underside tuck on lowest 2 whorls
+  addDroopingBoughSkirt(b, 10, 0.04, 4.5, -0.02, 5.4, 9.6, 0.62, hMax, 1.1, 0.24, 1.35, true);
+  addDroopingBoughSkirt(b, 9, 0.05, 7.8, -0.03, 4.8, 12.8, 0.54, hMax, 2.3, 0.22, 1.18, true);
+  addDroopingBoughSkirt(b, 9, 0.06, 11.1, -0.04, 4.0, 16.0, 0.44, hMax, 3.7, 0.20, 0.96, false);
+  addDroopingBoughSkirt(b, 8, 0.07, 14.2, -0.04, 3.1, 18.8, 0.32, hMax, 5.2, 0.19, 0.78, false);
+  addDroopingBoughSkirt(b, 7, 0.08, 17.2, -0.05, 2.15, 21.4, 0.18, hMax, 6.8, 0.17, 0.55, false);
+  addDroopingBoughSkirt(b, 6, 0.09, 19.9, -0.05, 1.25, 24.5, 0.04, hMax, 8.1, 0.14, 0.32, false);
+  return finalizePropGeometry(b);
+}
+
+/** Compact distant alpine pine silhouette (46 tris) for non-shadow-casting far batches (> 520m). */
+function createAlpinePineFarGeometry(): THREE.BufferGeometry {
+  const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
+  const hMax = 24.5;
+  addSmoothBarkFrustum(b, 6, 0, -2.5, 0, 0.92, 0.05, 8.6, -0.03, 0.42, hMax, 2.0, 0.10);
+  addDroopingBoughSkirt(b, 6, 0.04, 4.6, -0.02, 5.2, 12.2, 0.48, hMax, 1.4, 0.20, 0.95, false);
+  addDroopingBoughSkirt(b, 6, 0.06, 9.8, -0.04, 3.9, 18.0, 0.32, hMax, 3.8, 0.18, 0.72, false);
+  addDroopingBoughSkirt(b, 5, 0.08, 15.2, -0.05, 2.4, 24.5, 0.05, hMax, 6.2, 0.15, 0.42, false);
   return finalizePropGeometry(b);
 }
 
@@ -4628,15 +4804,15 @@ function createSandstoneSpireGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 30;
   // Wide angular talus base embedded deeply into slope
-  addIrregularFrustum(b, 7, 0, -5.0, 0, 7.4, 5.2, 0.8, 3.8, -0.5, 5.4, 3.6, 0.5, hMax, 307, 0.32);
+  addIrregularFrustum(b, 6, 0, -5.0, 0, 7.4, 5.2, 0.8, 3.8, -0.5, 5.4, 3.6, 0.5, hMax, 307, 0.32);
   // Stepped mid-strata sandstone column with canted lean
-  addIrregularFrustum(b, 7, 0.8, 3.8, -0.5, 5.4, 3.6, -0.6, 12.6, 0.4, 3.8, 2.3, 0.5, hMax, 313, 0.34);
+  addIrregularFrustum(b, 6, 0.8, 3.8, -0.5, 5.4, 3.6, -0.6, 12.6, 0.4, 3.8, 2.3, 0.5, hMax, 313, 0.34);
   // Sheared upper spire rib + fractured pinnacle peak
-  addIrregularFrustum(b, 6, -0.6, 12.6, 0.4, 3.8, 2.3, -1.4, 21.8, 0.9, 2.1, 1.3, 0.5, hMax, 331, 0.36);
+  addIrregularFrustum(b, 5, -0.6, 12.6, 0.4, 3.8, 2.3, -1.4, 21.8, 0.9, 2.1, 1.3, 0.5, hMax, 331, 0.36);
   addIrregularFrustum(b, 5, -1.4, 21.8, 0.9, 2.1, 1.3, -1.9, 28.6, 1.2, 0.28, 0.22, 0.5, hMax, 347, 0.30);
   // Secondary jagged shoulder buttress flanking the main spire
   addIrregularFrustum(b, 5, 3.2, -3.5, 1.4, 4.2, 3.1, 2.8, 8.2, 1.1, 2.6, 1.9, 0.5, hMax, 359, 0.32);
-  addIrregularFrustum(b, 5, 2.8, 8.2, 1.1, 2.6, 1.9, 2.1, 14.4, 0.7, 0.35, 0.28, 0.5, hMax, 373, 0.28);
+  addIrregularFrustum(b, 4, 2.8, 8.2, 1.1, 2.6, 1.9, 2.1, 14.4, 0.7, 0.35, 0.28, 0.5, hMax, 373, 0.28);
   return finalizePropGeometry(b);
 }
 
@@ -4648,16 +4824,16 @@ function createSandstoneCliffFinGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
   const hMax = 24;
   // Elongated blade-like sandstone fin (wide along X, narrow fractured rib along Z)
-  addIrregularFrustum(b, 7, 0, -4.5, 0, 10.2, 3.4, -0.8, 5.2, 0.3, 8.6, 2.5, 0.5, hMax, 409, 0.28);
-  addIrregularFrustum(b, 7, -0.8, 5.2, 0.3, 8.6, 2.5, -1.6, 13.8, 0.6, 6.2, 1.7, 0.5, hMax, 419, 0.32);
-  addIrregularFrustum(b, 6, -1.6, 13.8, 0.6, 6.2, 1.7, -2.5, 20.5, 0.9, 2.6, 0.75, 0.5, hMax, 431, 0.34);
+  addIrregularFrustum(b, 6, 0, -4.5, 0, 10.2, 3.4, -0.8, 5.2, 0.3, 8.6, 2.5, 0.5, hMax, 409, 0.28);
+  addIrregularFrustum(b, 6, -0.8, 5.2, 0.3, 8.6, 2.5, -1.6, 13.8, 0.6, 6.2, 1.7, 0.5, hMax, 419, 0.32);
+  addIrregularFrustum(b, 5, -1.6, 13.8, 0.6, 6.2, 1.7, -2.5, 20.5, 0.9, 2.6, 0.75, 0.5, hMax, 431, 0.34);
   addIrregularFrustum(b, 5, -2.5, 20.5, 0.9, 2.6, 0.75, -3.1, 23.2, 1.0, 0.35, 0.18, 0.5, hMax, 443, 0.26);
   return finalizePropGeometry(b);
 }
 
 /**
  * Desert Geology 3: Clustered angular Navajo sandstone talus boulders / scree outcrop
- * anchored naturally along canyon & mesa talus aprons.
+ * anchored naturally along canyon & mesa talus aprons (60 tris per cluster).
  */
 function createSandstoneTalusBoulderGeometry(): THREE.BufferGeometry {
   const b: RawMeshBuilder = { pos: [], norm: [], part: [], hFrac: [], leafStyle: [] };
@@ -4666,11 +4842,10 @@ function createSandstoneTalusBoulderGeometry(): THREE.BufferGeometry {
     [0.0, 0.0, 0.0, 5.8, 4.2, 8.4, 503],
     [4.8, -0.6, 2.6, 4.2, 3.4, 5.6, 521],
     [-4.2, -0.4, -2.4, 3.8, 4.6, 6.2, 541],
-    [1.6, -0.8, -4.1, 3.2, 2.8, 4.4, 557],
   ];
   for (const [rx, ry, rz, wx, wz, rh, sd] of rocks) {
-    addIrregularFrustum(b, 6, rx, ry - 3.2, rz, wx * 1.15, wz * 1.15, rx + 0.4, ry + rh * 0.48, rz - 0.3, wx * 0.92, wz * 0.85, 0.5, hMax, sd, 0.32);
-    addIrregularFrustum(b, 6, rx + 0.4, ry + rh * 0.48, rz - 0.3, wx * 0.92, wz * 0.85, rx + 0.8, ry + rh, rz - 0.5, wx * 0.22, wz * 0.18, 0.5, hMax, sd + 9, 0.30);
+    addIrregularFrustum(b, 5, rx, ry - 3.2, rz, wx * 1.15, wz * 1.15, rx + 0.4, ry + rh * 0.48, rz - 0.3, wx * 0.92, wz * 0.85, 0.5, hMax, sd, 0.32);
+    addIrregularFrustum(b, 5, rx + 0.4, ry + rh * 0.48, rz - 0.3, wx * 0.92, wz * 0.85, rx + 0.8, ry + rh, rz - 0.5, wx * 0.22, wz * 0.18, 0.5, hMax, sd + 9, 0.30);
   }
   return finalizePropGeometry(b);
 }
@@ -4844,15 +5019,27 @@ function createPropInstancedMesh(
         vec3 albedo;
         float branchAO = 1.0;
         if (vPart < 0.25) {
-          // Triplanar-safe furrowed vertical bark ridges, root-collar AO & close-up normal relief
+          // Triplanar-safe furrowed vertical bark plates, root-collar AO, subtle lichen & close-up normal relief
           vec2 barkUV = abs(baseN.x) > abs(baseN.z) ? vWorldPos.zy : vWorldPos.xy;
-          float barkFurrow = ridgedNoise2(vec2(barkUV.x * 3.8, barkUV.y * 0.65));
-          float barkGrain = fbm2Fast(vec2(barkUV.x * 1.9, barkUV.y * 1.1));
+          float barkPlate = ridgedNoise2(vec2(barkUV.x * 4.2, barkUV.y * 0.58));
+          float barkFissure = ridgedNoise2(vec2(barkUV.x * 9.5 + barkPlate * 0.85, barkUV.y * 1.45));
+          float barkGrain = fbm2Fast(vec2(barkUV.x * 2.2, barkUV.y * 1.25));
           float rootAO = smoothstep(0.0, 0.24, vHFrac);
-          albedo = mix(vec3(0.10, 0.068, 0.044), vec3(0.27, 0.185, 0.118), barkFurrow * 0.55 + barkGrain * 0.45) * (0.60 + 0.40 * rootAO);
-          float barkRelief = 1.0 - smoothstep(20.0, 65.0, distToCam);
+          vec3 deepFurrow = vec3(0.068, 0.044, 0.028);
+          vec3 warmPlate = vec3(0.30, 0.20, 0.125);
+          albedo = mix(deepFurrow, warmPlate, clamp(barkPlate * 0.48 + barkFissure * 0.26 + barkGrain * 0.26, 0.0, 1.0));
+          float lichenPatch = smoothstep(0.62, 0.84, barkGrain) * (1.0 - smoothstep(0.35, 0.72, barkPlate)) * (1.0 - vHFrac * 0.6);
+          albedo = mix(albedo, vec3(0.18, 0.22, 0.15), lichenPatch * 0.34);
+          albedo *= 0.58 + 0.42 * rootAO;
+          float barkRelief = 1.0 - smoothstep(18.0, 62.0, distToCam);
           if (barkRelief > 0.01) {
-            N = normalize(baseN + vec3(barkFurrow - 0.5, 0.0, barkGrain - 0.5) * (0.28 * barkRelief));
+            float bEps = 0.09;
+            float hBx = ridgedNoise2(vec2((barkUV.x + bEps) * 4.2, barkUV.y * 0.58)) - barkPlate;
+            float hBy = ridgedNoise2(vec2(barkUV.x * 4.2, (barkUV.y + bEps) * 0.58)) - barkPlate;
+            vec3 barkTan = abs(baseN.x) > abs(baseN.z)
+              ? vec3(0.0, -hBy, -hBx)
+              : vec3(-hBx, -hBy, 0.0);
+            N = normalize(baseN + barkTan * (1.85 * barkRelief) + vec3(barkFissure - 0.5, 0.0, barkGrain - 0.5) * (0.28 * barkRelief));
           }
         } else if (vPart < 0.75) {
           // Warped stratified Navajo sandstone spires, cliff-fins & talus boulders (NO sin(y) stripes!)
@@ -5726,20 +5913,30 @@ export function buildInstancedBiomeProps(
 
   const [nearPines, farPines] = splitNearFar(pines, 520);
   addPropBatch(createAlpinePineGeometry, nearPines, false, true);
-  addPropBatch(createAlpinePineGeometry, farPines, false, false);
+  addPropBatch(createAlpinePineFarGeometry, farPines, false, false);
 
-  const [nearEmergents, farEmergents] = splitNearFar(jungleEmergents, 480);
+  const [nearEmergents, farEmergents] = splitNearFar(jungleEmergents, 360);
   addPropBatch(createJungleEmergentGeometry, nearEmergents, true, true);
   addPropBatch(createJungleEmergentFarGeometry, farEmergents, true, false);
 
-  const [nearMidstory, farMidstory] = splitNearFar(jungleMidstory, 480);
+  const [nearMidstory, farMidstory] = splitNearFar(jungleMidstory, 360);
   addPropBatch(createJungleMidstoryGeometry, nearMidstory, true, true);
   addPropBatch(createJungleMidstoryFarGeometry, farMidstory, true, false);
 
-  addPropBatch(createCoastalPalmGeometry, palms, false, true);
-  addPropBatch(createSandstoneSpireGeometry, sandstoneSpires, false, true);
-  addPropBatch(createSandstoneCliffFinGeometry, sandstoneFins, false, true);
-  addPropBatch(createSandstoneTalusBoulderGeometry, sandstoneTalus, false, true);
+  const [nearPalms, farPalms] = splitNearFar(palms, 360);
+  addPropBatch(createCoastalPalmGeometry, nearPalms, false, true);
+  addPropBatch(createCoastalPalmGeometry, farPalms, false, false);
+
+  const [nearSpires, farSpires] = splitNearFar(sandstoneSpires, 360);
+  addPropBatch(createSandstoneSpireGeometry, nearSpires, false, true);
+  addPropBatch(createSandstoneSpireGeometry, farSpires, false, false);
+
+  const [nearFins, farFins] = splitNearFar(sandstoneFins, 360);
+  addPropBatch(createSandstoneCliffFinGeometry, nearFins, false, true);
+  addPropBatch(createSandstoneCliffFinGeometry, farFins, false, false);
+
+  // Low rock/talus clusters sit flush on slopes and dominate shadow triangle counts in rocky worlds; skip castShadow.
+  addPropBatch(createSandstoneTalusBoulderGeometry, sandstoneTalus, false, false);
 
   if (meshes.length === 0) return null;
 
@@ -5778,7 +5975,7 @@ export function buildInstancedBiomeProps(
  * cauliflower cumulus turret puff (indexed geometry guarantees silky smooth interpolated normals
  * with ZERO flat-shaded crystal triangles!).
  */
-function createSculptedCumulusPuffGeometry(segW = 12, segH = 7): THREE.BufferGeometry {
+function createSculptedCumulusPuffGeometry(segW = 8, segH = 5): THREE.BufferGeometry {
   const geo = new THREE.SphereGeometry(1.0, segW, segH);
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
 
@@ -6212,10 +6409,10 @@ export function buildVolumetricCloudDeck(
 
   const deckSpan = CLOUD_FIELD_SPAN;
   const halfSpan = deckSpan * 0.5;
-  const baseGeo = createSculptedCumulusPuffGeometry(12, 7);
-  // Use slightly lighter 10x6 puffs on high thin distant alto/cirrus strata
-  const altoGeo = createSculptedCumulusPuffGeometry(10, 6);
-  const cirrusGeo = createSculptedCumulusPuffGeometry(10, 6);
+  const baseGeo = createSculptedCumulusPuffGeometry(8, 5);
+  // Use slightly lighter 7x4 / 6x4 puffs on high thin distant alto/cirrus strata
+  const altoGeo = createSculptedCumulusPuffGeometry(7, 4);
+  const cirrusGeo = createSculptedCumulusPuffGeometry(6, 4);
   const ident = new THREE.Matrix4();
 
   let rng = ((seed | 0) * 1103515245 + 7919) >>> 0;

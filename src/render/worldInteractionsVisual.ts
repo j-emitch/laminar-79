@@ -23,6 +23,7 @@ import {
 } from '../perf/geometryOptimizer';
 import { setUniformIfChanged } from '../perf/shaderOptimizer';
 import type { ClimateConfig } from '../sim/climate';
+import { TIER2_POIS, type Tier2PoiEntry } from '../sim/discoveryAtlas';
 import type { FlightWorld } from '../sim/flightMastery';
 import { clamp } from '../sim/math';
 import type {
@@ -431,7 +432,7 @@ export const THIN_ICE_VERT = /* glsl */ `
     vec3 displaced = position;
     float isWarning = smoothstep(0.5, 1.5, stateCode) * (1.0 - smoothstep(2.5, 3.0, stateCode));
     float jitter = sin(stressT * 26.0 + position.x * 1.9 + position.z * 2.3) * 0.045 * loadVal * isWarning;
-    float sag = -0.14 * loadVal * loadVal * (1.0 - clamp(length(vLocalXZ), 0.0, 1.0));
+    float sag = -0.02 * loadVal * loadVal * (1.0 - clamp(length(vLocalXZ), 0.0, 1.0));
     displaced.y += jitter + sag;
 
     vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
@@ -954,6 +955,98 @@ function buildPropGeometry(
   }
 }
 
+const BARE_TIER2_POI_IDS = new Set<string>([
+  'aurelia_tarn_shore',
+  'pelagia_reef_shelf',
+  'orion_tarn_overlook',
+  'orion_slate_shelf',
+  'sahara_salt_flats',
+  'calypso_mist_alcove',
+  'borealis_ice_cove',
+]);
+
+function buildBareTier2PoiPropGeometry(
+  poi: Tier2PoiEntry,
+  solidParts: THREE.BufferGeometry[]
+): void {
+  const x = poi.pos.x;
+  const y = poi.pos.y;
+  const z = poi.pos.z;
+  const baseDrop = SKIRT_DEPTH_M;
+
+  switch (poi.id) {
+    case 'aurelia_tarn_shore': {
+      // Alpine shore camp: stone hearth ring, canvas A-frame bivouac, timber bench & survey tripod
+      addPart(solidParts, new THREE.CylinderGeometry(1.15, 1.35, baseDrop + 0.25, 8), 0x5c6268, x, y - baseDrop * 0.5 + 0.12, z, 0, 0, 0, 0.62, 0.96, MAT_STONE);
+      addPart(solidParts, new THREE.TorusGeometry(0.68, 0.14, 5, 8), 0x767d84, x, y + 0.24, z, Math.PI * 0.5, 0, 0, 0.68, 1.0, MAT_STONE);
+      addPart(solidParts, new THREE.BoxGeometry(2.6, 0.12, 2.2), 0xc8b391, x + 2.2, y + 0.95, z - 0.8, 0.62, 0.25, 0, 0.78, 1.0, MAT_CANVAS);
+      addPart(solidParts, new THREE.BoxGeometry(2.6, 0.12, 2.2), 0xb8a27f, x + 2.2, y + 0.95, z + 0.65, -0.62, 0.25, 0, 0.74, 0.98, MAT_CANVAS);
+      addPart(solidParts, new THREE.CylinderGeometry(0.06, 0.08, 2.4, 6), 0x6f5238, x - 1.8, y + 1.15, z + 1.0, 0.12, 0, -0.1, 0.68, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.BoxGeometry(1.8, 0.16, 0.48), 0x7a5b3e, x - 1.0, y + 0.48, z - 1.4, 0, 0.4, 0, 0.72, 1.0, MAT_WOOD);
+      break;
+    }
+    case 'pelagia_reef_shelf': {
+      // Coral rim overlook: stone plinth, twin timber lookout posts, brass azimuth dial & bollard
+      addPart(solidParts, new THREE.CylinderGeometry(2.1, 2.6, baseDrop + 0.45, 8), 0x6b7069, x, y - baseDrop * 0.5 + 0.22, z, 0, 0, 0, 0.62, 0.98, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.24, 0.34, 1.35, 8), 0xc29944, x, y + 1.1, z, 0, 0, 0, 0.78, 1.0, MAT_BRASS_BRONZE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.46, 0.46, 0.14, 10), 0x9b7a38, x, y + 1.8, z, 0.22, 0, 0, 0.80, 1.0, MAT_BRASS_BRONZE);
+      for (const side of [-1, 1] as const) {
+        addPart(solidParts, new THREE.CylinderGeometry(0.11, 0.14, 1.45, 6), 0x6f4f37, x + side * 1.4, y + 1.05, z - 0.9, 0, 0, 0, 0.68, 1.0, MAT_WOOD);
+      }
+      addPart(solidParts, new THREE.BoxGeometry(3.0, 0.14, 0.16), 0x7f5c41, x, y + 1.65, z - 0.9, 0, 0, 0, 0.76, 1.0, MAT_WOOD);
+      break;
+    }
+    case 'orion_tarn_overlook': {
+      // Slate overlook terrace: stepped slate curb, brushed titanium azimuth lectern & bollards
+      addPart(solidParts, new THREE.CylinderGeometry(2.0, 2.5, baseDrop + 0.4, 6), 0x454a57, x, y - baseDrop * 0.5 + 0.2, z, 0, 0, 0, 0.62, 0.96, MAT_STONE);
+      addPart(solidParts, new THREE.BoxGeometry(0.32, 1.25, 0.32), 0x8f99aa, x, y + 0.95, z, 0, 0.35, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+      addPart(solidParts, new THREE.BoxGeometry(0.95, 0.1, 0.62), 0xb8c3d4, x, y + 1.62, z, 0.35, 0.35, 0, 0.82, 1.0, MAT_BRUSHED_METAL);
+      for (const side of [-1, 1] as const) {
+        addPart(solidParts, new THREE.CylinderGeometry(0.22, 0.28, 0.95, 6), 0x575d6d, x + side * 1.45, y + 0.78, z + 0.7, 0, 0, 0, 0.68, 1.0, MAT_STONE);
+      }
+      break;
+    }
+    case 'orion_slate_shelf': {
+      // Hexagonal anchor tie-down pad with 3 brushed metal bollards & survey wind mast
+      addPart(solidParts, new THREE.CylinderGeometry(2.8, 3.2, baseDrop + 0.35, 6), 0x404552, x, y - baseDrop * 0.5 + 0.17, z, 0, 0.25, 0, 0.62, 0.98, MAT_STONE);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + 0.4;
+        const bx = x + Math.cos(a) * 1.95;
+        const bz = z + Math.sin(a) * 1.95;
+        addPart(solidParts, new THREE.CylinderGeometry(0.16, 0.22, 0.82, 6), 0x9aa5b8, bx, y + 0.72, bz, 0, 0, 0, 0.76, 1.0, MAT_BRUSHED_METAL);
+        addPart(solidParts, new THREE.TorusGeometry(0.24, 0.05, 5, 10), 0xc2ccd9, bx, y + 1.06, bz, Math.PI * 0.5, 0, 0, 0.82, 1.0, MAT_BRUSHED_METAL);
+      }
+      addPart(solidParts, new THREE.CylinderGeometry(0.06, 0.09, 2.8, 6), 0xb8c4d4, x, y + 1.7, z, 0, 0, 0, 0.78, 1.0, MAT_BRUSHED_METAL);
+      break;
+    }
+    case 'sahara_salt_flats': {
+      // Playa meridian marker: stepped sandstone obelisk, brass disc & shade post
+      addPart(solidParts, new THREE.CylinderGeometry(1.6, 2.2, baseDrop + 0.4, 8), 0xb8966b, x, y - baseDrop * 0.5 + 0.2, z, 0, 0, 0, 0.66, 0.98, MAT_STONE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.26, 0.62, 3.2, 4), 0xcba87d, x, y + 1.95, z, 0, Math.PI * 0.25, 0, 0.72, 1.02, MAT_STONE);
+      addPart(solidParts, new THREE.TorusGeometry(0.72, 0.07, 6, 14), 0xc79a44, x, y + 3.05, z, 0, 0.6, 0, 0.82, 1.0, MAT_BRASS_BRONZE);
+      addPart(solidParts, new THREE.BoxGeometry(1.6, 0.09, 0.14), 0x8a6b48, x, y + 2.35, z, 0, 0.6, 0, 0.76, 1.0, MAT_WOOD);
+      break;
+    }
+    case 'calypso_mist_alcove': {
+      // Misty canyon overlook: mossy stone bench, twin timber balusters & brass compass plinth
+      addPart(solidParts, new THREE.BoxGeometry(3.4, baseDrop + 0.35, 2.2), 0x5c6854, x, y - baseDrop * 0.5 + 0.17, z, 0, 0.3, 0, 0.64, 0.98, MAT_STONE);
+      addPart(solidParts, new THREE.BoxGeometry(2.2, 0.24, 0.58), 0x6b5038, x, y + 0.62, z + 0.25, 0, 0.3, 0, 0.72, 1.0, MAT_WOOD);
+      addPart(solidParts, new THREE.CylinderGeometry(0.18, 0.26, 1.32, 8), 0xb89146, x - 1.15, y + 0.98, z - 0.55, 0, 0, 0, 0.78, 1.0, MAT_BRASS_BRONZE);
+      addPart(solidParts, new THREE.CylinderGeometry(0.1, 0.13, 1.25, 6), 0x5c4632, x + 1.25, y + 0.95, z - 0.55, 0, 0, 0, 0.70, 1.0, MAT_WOOD);
+      break;
+    }
+    case 'borealis_ice_cove': {
+      // Polar cove marker: basalt cairn plinth, twin glacial ice ribs, windbreak & brass pole
+      addPart(solidParts, new THREE.CylinderGeometry(1.55, 2.1, baseDrop + 0.4, 7), 0x45505c, x, y - baseDrop * 0.5 + 0.2, z, 0, 0, 0, 0.62, 0.98, MAT_STONE);
+      addPart(solidParts, new THREE.ConeGeometry(0.52, 2.6, 5), 0x8cc2dc, x - 0.72, y + 1.6, z - 0.35, 0.14, 0.4, -0.18, 0.74, 1.02, MAT_ICE);
+      addPart(solidParts, new THREE.ConeGeometry(0.4, 1.9, 5), 0xa4d3ea, x + 0.65, y + 1.25, z + 0.3, -0.18, 0, 0.22, 0.76, 1.02, MAT_ICE);
+      addPart(solidParts, new THREE.BoxGeometry(1.85, 1.1, 0.14), 0x4f687a, x + 0.1, y + 0.92, z - 0.95, 0, -0.25, 0, 0.72, 1.0, MAT_PAINTED_METAL);
+      addPart(solidParts, new THREE.CylinderGeometry(0.06, 0.08, 2.45, 6), 0xc49f52, x, y + 1.55, z + 0.55, 0, 0, 0, 0.80, 1.0, MAT_BRASS_BRONZE);
+      break;
+    }
+  }
+}
+
 function buildThinIceGeometry(
   patchItem: WorldInteractable,
   patchIndex: number,
@@ -962,9 +1055,10 @@ function buildThinIceGeometry(
   cursor: { value: number }
 ): void {
   const radius = Math.max(4.0, patchItem.interactRadius * 0.95);
+  const topY = patchItem.pos.y + 0.14;
   const raw = new THREE.CircleGeometry(radius, 28);
   raw.rotateX(-Math.PI * 0.5);
-  raw.translate(patchItem.pos.x, patchItem.pos.y + 0.06, patchItem.pos.z);
+  raw.translate(patchItem.pos.x, topY, patchItem.pos.z);
 
   const stateCode = fractureStateToCode(patchItem.fractureState);
   const painted = paintGeometry(
@@ -974,14 +1068,39 @@ function buildThinIceGeometry(
     1.0,
     [patchItem.fractureLoad, stateCode, patchItem.stressTimer, radius]
   );
-  const vertCount = painted.getAttribute('position').count;
+  let totalVerts = painted.getAttribute('position').count;
   outGeos.push(painted);
+
+  // Solid translucent ice-slab rim skirt anchoring the floating floe down through mean water level.
+  const skirtHeight = 0.55;
+  const skirtRaw = new THREE.CylinderGeometry(radius * 0.9, radius * 0.96, skirtHeight, 28, 1, true);
+  const skPos = skirtRaw.getAttribute('position');
+  const skUv = skirtRaw.getAttribute('uv');
+  for (let i = 0; i < skPos.count; i++) {
+    const vx = skPos.getX(i);
+    const vz = skPos.getZ(i);
+    const len = Math.hypot(vx, vz) || 1;
+    // Map skirt UVs to rNorm=0.82 so discAlpha stays 1.0 and rim survives cavity rupture.
+    skUv.setXY(i, 0.5 + (vx / len) * 0.41, 0.5 + (vz / len) * 0.41);
+  }
+  skUv.needsUpdate = true;
+  skirtRaw.translate(patchItem.pos.x, topY - skirtHeight * 0.5, patchItem.pos.z);
+  const paintedSkirt = paintGeometry(
+    skirtRaw,
+    patchItem.colorHex,
+    0.45,
+    0.92,
+    [patchItem.fractureLoad, stateCode, patchItem.stressTimer, radius]
+  );
+  totalVerts += paintedSkirt.getAttribute('position').count;
+  outGeos.push(paintedSkirt);
+
   spans.push({
     itemIndex: patchIndex,
     startVert: cursor.value,
-    vertCount,
+    vertCount: totalVerts,
   });
-  cursor.value += vertCount;
+  cursor.value += totalVerts;
 }
 
 // ---------------------------------------------------------------------------
@@ -1440,6 +1559,13 @@ export function buildWorldInteractionsVisual(
     if (item.kind !== 'recorder_buoy') beaconItems.push(item);
   }
 
+  for (let i = 0; i < TIER2_POIS.length; i++) {
+    const poi = TIER2_POIS[i];
+    if (poi.worldId === registry.worldId && BARE_TIER2_POI_IDS.has(poi.id)) {
+      buildBareTier2PoiPropGeometry(poi, solidParts);
+    }
+  }
+
   const ownedGeometries: THREE.BufferGeometry[] = [];
   const ownedMaterials: THREE.Material[] = [];
 
@@ -1672,6 +1798,7 @@ export function buildWorldInteractionsVisual(
     });
     const iceMesh = new THREE.Mesh(mergedIce, thinIceMaterial);
     iceMesh.name = 'world_interactables_thin_ice';
+    iceMesh.renderOrder = 2;
     group.add(iceMesh);
     ownedGeometries.push(mergedIce);
     ownedMaterials.push(thinIceMaterial);

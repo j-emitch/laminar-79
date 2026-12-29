@@ -1010,26 +1010,38 @@ function finalizeOutput(
   // Populate world-space hand IK targets & lock weights (zero-GC flat fields)
   if (state.mode === 'vault') {
     const t = clampVal(state.stateTimer / Math.max(0.08, state.vaultDuration), 0, 1);
-    const lock = t <= 0.85 ? 1 : clampVal((1 - t) / 0.15, 0, 1);
+    const lock = t <= 0.65 ? 1 : clampVal((1 - t) / 0.35, 0, 1);
     const isKong = state.lastVerb === 'kong_vault';
     const rx = state.vaultHandRightX;
     const rz = state.vaultHandRightZ;
+    // Recover forward vault unit direction from right = (-dirZ, dirX)
+    const fwdX = rz;
+    const fwdZ = -rx;
+    // Sweep hands cleanly across the rail/block top through plant & push-off (t ∈ [0.05, 0.65])
+    // while keeping palm/wrist pivot flush above deckY so hands contact rail inside lower 1P FOV.
+    const pushU = clampVal((t - 0.05) / 0.60, 0, 1);
+    const maxPushFwd = state.activePieceKind === 'vault_rail' ? 0.12 : 0.28;
+    const pushFwd = pushU * maxPushFwd;
+    const pushLift = 0.02 + Math.sin(pushU * Math.PI) * 0.03;
+    const hx = state.vaultHandX + fwdX * pushFwd;
+    const hy = state.vaultHandY + pushLift;
+    const hz = state.vaultHandZ + fwdZ * pushFwd;
     if (isKong) {
-      out.handTargetLX = state.vaultHandX - rx * 0.22;
-      out.handTargetLY = state.vaultHandY;
-      out.handTargetLZ = state.vaultHandZ - rz * 0.22;
-      out.handTargetRX = state.vaultHandX + rx * 0.22;
-      out.handTargetRY = state.vaultHandY;
-      out.handTargetRZ = state.vaultHandZ + rz * 0.22;
+      out.handTargetLX = hx - rx * 0.22;
+      out.handTargetLY = hy;
+      out.handTargetLZ = hz - rz * 0.22;
+      out.handTargetRX = hx + rx * 0.22;
+      out.handTargetRY = hy;
+      out.handTargetRZ = hz + rz * 0.22;
       out.contactLockL = lock;
       out.contactLockR = lock;
     } else {
-      out.handTargetLX = state.vaultHandX - rx * 0.18;
-      out.handTargetLY = state.vaultHandY;
-      out.handTargetLZ = state.vaultHandZ - rz * 0.18;
-      out.handTargetRX = state.vaultHandX + rx * 0.18;
-      out.handTargetRY = state.vaultHandY;
-      out.handTargetRZ = state.vaultHandZ + rz * 0.18;
+      out.handTargetLX = hx - rx * 0.18;
+      out.handTargetLY = hy;
+      out.handTargetLZ = hz - rz * 0.18;
+      out.handTargetRX = hx + rx * 0.18;
+      out.handTargetRY = hy;
+      out.handTargetRZ = hz + rz * 0.18;
       out.contactLockL = lock;
       out.contactLockR = 0;
     }
@@ -1056,12 +1068,12 @@ function finalizeOutput(
   } else if (state.mode === 'wall_run' && state.wallSideSign !== 0) {
     const nx = state.wallNormalX;
     const nz = state.wallNormalZ;
-    // Project capsule onto wall plane through wallFaceX/Z, lead slightly along run dir,
-    // and offset 1.5cm outward from wall face (strictly <= 2.5cm off wall face).
+    // Project capsule onto wall plane through wallFaceX/Z, lead 0.50m along run dir at y + 1.42m
+    // so gloved hand/forearm tracks clearly in 1P peripheral FOV, 1.5cm off wall face (<= 2.5cm).
     const distFromFace = (state.x - state.wallFaceX) * nx + (state.z - state.wallFaceZ) * nz;
-    const wallHandX = state.x - nx * distFromFace + state.wallDirX * 0.26 + nx * 0.015;
-    const wallHandY = state.y + 1.24;
-    const wallHandZ = state.z - nz * distFromFace + state.wallDirZ * 0.26 + nz * 0.015;
+    const wallHandX = state.x - nx * distFromFace + state.wallDirX * 0.50 + nx * 0.015;
+    const wallHandY = state.y + 1.42;
+    const wallHandZ = state.z - nz * distFromFace + state.wallDirZ * 0.50 + nz * 0.015;
     if (state.wallSideSign < 0) {
       out.handTargetLX = wallHandX;
       out.handTargetLY = wallHandY;
@@ -1096,21 +1108,27 @@ function finalizeOutput(
     out.contactLockL = 1;
     out.contactLockR = 1;
   } else if (state.mode === 'vine_swing') {
-    const handY = state.y + CAPSULE_STANDING_HEIGHT * 0.72;
-    const dx = state.vineAnchorX - state.x;
+    // Raise hands to overhead grip height (+1.78m) and forward (+0.28m) along facing
+    // so gloved hands visibly grip the vine in upper 1P FOV.
+    const handY = Math.min(state.y + 1.78, state.vineAnchorY - 0.08);
+    const fwdX = -Math.sin(state.yawRad);
+    const fwdZ = -Math.cos(state.yawRad);
+    const baseX = state.x + fwdX * 0.28;
+    const baseZ = state.z + fwdZ * 0.28;
+    const dx = state.vineAnchorX - baseX;
     const dy = state.vineAnchorY - handY;
-    const dz = state.vineAnchorZ - state.z;
+    const dz = state.vineAnchorZ - baseZ;
     const dLen = Math.hypot(dx, dy, dz);
     const invD = dLen > 1e-4 ? 1 / dLen : 0;
     const ux = invD > 0 ? dx * invD : 0;
     const uy = invD > 0 ? dy * invD : 1;
     const uz = invD > 0 ? dz * invD : 0;
-    out.handTargetLX = state.x;
+    out.handTargetLX = baseX;
     out.handTargetLY = handY;
-    out.handTargetLZ = state.z;
-    out.handTargetRX = state.x + ux * 0.09;
+    out.handTargetLZ = baseZ;
+    out.handTargetRX = baseX + ux * 0.09;
     out.handTargetRY = handY + uy * 0.09;
-    out.handTargetRZ = state.z + uz * 0.09;
+    out.handTargetRZ = baseZ + uz * 0.09;
     out.contactLockL = 1;
     out.contactLockR = 1;
   } else {

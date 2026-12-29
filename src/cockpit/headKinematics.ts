@@ -74,6 +74,7 @@ export interface PilotHeadInput {
   glocActive?: boolean; // Unconscious G-LOC head droop
   glocRecoveryFactor?: number; // 0..1 wake-up recovery progress (1 = just woke up -> crisp lift)
   reentryHeatFactor?: number; // 0..1 atmospheric re-entry high-frequency cabin tremor
+  reentrySurgeG?: number; // Atmospheric re-entry deceleration G surge (>=0; smoothly plunges head forward -Z & nose-down)
   maxQFactor?: number; // 0..1 Max-Q dynamic pressure structural cabin tremor
   agsmActive?: boolean; // Active AGSM brace neck stiffness
   breathRateHz?: number; // Pilot respiration cycle frequency (Hz)
@@ -211,6 +212,9 @@ export function stepPilotHeadKinematics(
   const reentryHeat = Number.isFinite(input.reentryHeatFactor)
     ? clamp(input.reentryHeatFactor!, 0, 1)
     : 0;
+  const reentrySurgeG = Number.isFinite(input.reentrySurgeG)
+    ? clamp(input.reentrySurgeG!, 0, 5)
+    : 0;
   const maxQ = Number.isFinite(input.maxQFactor) ? clamp(input.maxQFactor!, 0, 1) : 0;
   const agsmActive = Boolean(input.agsmActive) && !glocActive;
   const breathRateHz = Number.isFinite(input.breathRateHz)
@@ -317,10 +321,20 @@ export function stepPilotHeadKinematics(
   const decelPress = longAccelG < 0 ? -longAccelG : 0;
   const reentryHarnessPress =
     reentryHeat * (0.008 + clamp(decelPress / 2.0, 0, 1) * 0.014);
+  const reentrySurgePlungeZ = reentrySurgeG * 0.0055; // 0..0.0275 m forward at <=5G
+  const reentrySurgePitch = -reentrySurgeG * 0.0075; // 0..-0.0375 rad (~-2.15°) nose-down plunge
   const targetOffZ =
     longAccelG >= 0
-      ? clamp(longAccelG * 0.014 + whipPulse * 0.016 - reentryHeat * 0.004, -0.020, 0.046)
-      : clamp(-decelPress * 0.012 - reentryHarnessPress + whipPulse * 0.016, -0.036, 0.046);
+      ? clamp(
+          longAccelG * 0.014 + whipPulse * 0.016 - reentryHeat * 0.004 - reentrySurgePlungeZ,
+          -0.036,
+          0.046
+        )
+      : clamp(
+          -decelPress * 0.012 - reentryHarnessPress + whipPulse * 0.016 - reentrySurgePlungeZ,
+          -0.040,
+          0.046
+        );
 
   // 3. Semi-implicit 2nd-order spring-mass-damper step (stiffened when AGSM neck brace engaged)
   if (dt > 0) {
@@ -372,7 +386,8 @@ export function stepPilotHeadKinematics(
       gDelta * 0.004 +
       apexLookPitch +
       agsmChinTuck +
-      whipPitchKick,
+      whipPitchKick +
+      reentrySurgePitch,
     -0.065,
     0.085
   );
@@ -494,6 +509,9 @@ export const ON_FOOT_MAX_FOV_DEG = 100;
 export const ON_FOOT_FOV_PUNCH_MIN_DEG = 2.5;
 export const ON_FOOT_FOV_PUNCH_MAX_DEG = 4.0;
 export const ON_FOOT_FOV_PUNCH_DECAY_SEC = 0.35;
+export const ON_FOOT_VAULT_PITCH_DIP_MIN_RAD = (10 * Math.PI) / 180; // ~0.1745 rad (-10°)
+export const ON_FOOT_VAULT_PITCH_DIP_MAX_RAD = (14 * Math.PI) / 180; // ~0.2443 rad (-14°)
+export const ON_FOOT_VAULT_PITCH_DIP_SEC = 0.40;
 export const ON_FOOT_REFERENCE_GRAVITY = 9.81;
 
 const TWO_PI = Math.PI * 2;
@@ -589,6 +607,10 @@ export interface OnFootHeadState {
   flowFovBoostDeg: number;
   fovPunchPeakDeg: number;
   fovPunchTimerSec: number;
+  // Smooth comfort-safe vault pitch dip state (rad, <= 0 downward glance)
+  vaultPitchPeakRad: number;
+  vaultPitchTimerSec: number;
+  vaultPitchRad: number;
   // Edge detection state
   prevLandingImpactSpeed: number;
   prevLandingEventSeq: number;
@@ -655,6 +677,9 @@ export function createOnFootHeadState(): OnFootHeadState {
     flowFovBoostDeg: 0,
     fovPunchPeakDeg: 0,
     fovPunchTimerSec: 0,
+    vaultPitchPeakRad: 0,
+    vaultPitchTimerSec: 0,
+    vaultPitchRad: 0,
     prevLandingImpactSpeed: 0,
     prevLandingEventSeq: 0,
     prevVaultKickPulse: 0,
@@ -705,6 +730,9 @@ export function resetOnFootHeadState(state: OnFootHeadState): OnFootHeadState {
   state.flowFovBoostDeg = 0;
   state.fovPunchPeakDeg = 0;
   state.fovPunchTimerSec = 0;
+  state.vaultPitchPeakRad = 0;
+  state.vaultPitchTimerSec = 0;
+  state.vaultPitchRad = 0;
   state.prevLandingImpactSpeed = 0;
   state.prevLandingEventSeq = 0;
   state.prevVaultKickPulse = 0;
@@ -794,6 +822,9 @@ export function stepOnFootHeadKinematics(
   if (!Number.isFinite(state.flowFovBoostDeg)) state.flowFovBoostDeg = 0;
   if (!Number.isFinite(state.fovPunchPeakDeg)) state.fovPunchPeakDeg = 0;
   if (!Number.isFinite(state.fovPunchTimerSec)) state.fovPunchTimerSec = 0;
+  if (!Number.isFinite(state.vaultPitchPeakRad)) state.vaultPitchPeakRad = 0;
+  if (!Number.isFinite(state.vaultPitchTimerSec)) state.vaultPitchTimerSec = 0;
+  if (!Number.isFinite(state.vaultPitchRad)) state.vaultPitchRad = 0;
   if (!Number.isFinite(state.prevLandingImpactSpeed)) state.prevLandingImpactSpeed = 0;
   if (!Number.isFinite(state.prevLandingEventSeq)) state.prevLandingEventSeq = 0;
   if (!Number.isFinite(state.prevVaultKickPulse)) state.prevVaultKickPulse = 0;
@@ -1031,6 +1062,13 @@ export function stepOnFootHeadKinematics(
       ON_FOOT_FOV_PUNCH_MAX_DEG
     );
     state.fovPunchTimerSec = ON_FOOT_FOV_PUNCH_DECAY_SEC;
+    state.vaultPitchPeakRad = clamp(
+      ON_FOOT_VAULT_PITCH_DIP_MIN_RAD +
+        (ON_FOOT_VAULT_PITCH_DIP_MAX_RAD - ON_FOOT_VAULT_PITCH_DIP_MIN_RAD) * vaultKickPulse,
+      ON_FOOT_VAULT_PITCH_DIP_MIN_RAD,
+      ON_FOOT_VAULT_PITCH_DIP_MAX_RAD
+    );
+    state.vaultPitchTimerSec = ON_FOOT_VAULT_PITCH_DIP_SEC;
     triggeredPunchThisTick = true;
   }
   state.prevVaultKickPulse = vaultKickPulse;
@@ -1043,6 +1081,25 @@ export function stepOnFootHeadKinematics(
     const rem = clamp(state.fovPunchTimerSec / ON_FOOT_FOV_PUNCH_DECAY_SEC, 0, 1);
     fovPunchDeg = state.fovPunchPeakDeg * rem * rem;
     if (state.fovPunchTimerSec === 0) state.fovPunchPeakDeg = 0;
+  }
+
+  let targetVaultPitchRad = 0;
+  if (state.vaultPitchTimerSec > 0) {
+    if (safeDt > 0 && !triggeredPunchThisTick) {
+      state.vaultPitchTimerSec = Math.max(0, state.vaultPitchTimerSec - safeDt);
+    }
+    const u = clamp(1 - state.vaultPitchTimerSec / ON_FOOT_VAULT_PITCH_DIP_SEC, 0, 1);
+    // Asymmetric C1 smoothstep bell: ease-in to peak (-10°..-14°) at u=0.40, ease-out to 0 at u=1.0
+    const s = u < 0.4 ? u / 0.4 : (1 - u) / 0.6;
+    const dipEnv = s * s * (3 - 2 * s);
+    targetVaultPitchRad = inActiveRoll ? 0 : -state.vaultPitchPeakRad * dipEnv;
+    if (state.vaultPitchTimerSec === 0) state.vaultPitchPeakRad = 0;
+  }
+  if (inActiveRoll) {
+    const rollSuppressAlpha = safeDt > 0 ? 1 - Math.exp(-safeDt * 18.0) : 1;
+    state.vaultPitchRad += (0 - state.vaultPitchRad) * rollSuppressAlpha;
+  } else {
+    state.vaultPitchRad = targetVaultPitchRad;
   }
 
   const fovDeg = clamp(
@@ -1064,7 +1121,8 @@ export function stepOnFootHeadKinematics(
   out.offsetX = state.bobOffsetX;
   out.bobOffsetY = state.bobOffsetY;
   out.impactOffsetY = state.impactOffsetY;
-  out.pitchRad = lookPitchRad + state.bobPitchRad + state.impactPitchRad + state.rollPitchRad;
+  out.pitchRad =
+    lookPitchRad + state.bobPitchRad + state.impactPitchRad + state.rollPitchRad + state.vaultPitchRad;
   out.yawRad = totalHeadYawRad;
   out.rollRad = state.cantRad;
   out.rollPitchOffsetRad = state.rollPitchRad;

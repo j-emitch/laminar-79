@@ -261,15 +261,17 @@ const WATER_WAVE_PROFILES: Record<TerrainBiomeId, Readonly<WaterWaveProfile>> = 
     0.42
   ),
 
-  // Borealis-9 Polar Twilight Fjord — crisp punchy polar chop riding cold katabatic groundswell
+  // Borealis-9 Polar Twilight Fjord — calm glassy polar fjord chop riding below thin-ice freeboard
+  // (maxAmplitude ≈ 0.119m so floating Voronoi thin-ice floes at meanWaterY + 0.14m stay proud of crests
+  // across both CPU sampleWaterSurface and GPU environmentBuilders Gerstner shader)
   aurora_fjord: makeProfile(
     'aurora_fjord',
     'Polar Katabatic Chop',
     [
-      makeComponent(-0.84, 0.54, 62.0, 0.095, 1.12, 0.8, 0.32),
-      makeComponent(0.58, 0.81, 26.0, 0.148, 1.28, 2.2, 0.72),
-      makeComponent(-0.92, 0.39, 14.0, 0.142, 1.38, 3.9, 0.92),
-      makeComponent(-0.44, 0.9, 7.8, 0.115, 1.52, 5.4, 1.0),
+      makeComponent(-0.84, 0.54, 62.0, 0.0055, 1.12, 0.8, 0.32),
+      makeComponent(0.58, 0.81, 26.0, 0.0085, 1.28, 2.2, 0.72),
+      makeComponent(-0.92, 0.39, 14.0, 0.009, 1.38, 3.9, 0.92),
+      makeComponent(-0.44, 0.9, 7.8, 0.008, 1.52, 5.4, 1.0),
     ],
     -0.85,
     0.53,

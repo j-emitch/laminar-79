@@ -1294,6 +1294,127 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(gaia.getJourneymanToolOutput().repairDelta).toBe(0);
   });
 
+  it('propagates parkour deck slide into ofs.parkourVerb, visor telemetry, onFootAux.poseKind, and onFootAux.sliding', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('calibration', false);
+    const deck = sim.getParkourCourse()!.pieces.find((p) => p.id === 'cal_deck_start')!;
+    expect(deck).toBeDefined();
+
+    // Start sprinting on cal_deck_start (avoiding vault rail) with crouchOrSlide released so the next tick sees downPressed
+    sim.deployOnFoot({
+      pos: { x: deck.x, y: deck.deckY, z: deck.z + 10 },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: -7.5 },
+      initialInput: { forward: true, sprint: true, crouchOrSlide: false },
+    });
+    sim.step({ player: rawKeys }, FIXED_DT);
+
+    // Trigger slide via rising edge on crouchOrSlide
+    sim.setOnFootInput({ forward: true, sprint: true, crouchOrSlide: true });
+    sim.step({ player: rawKeys }, FIXED_DT);
+
+    const internal = sim as unknown as {
+      parkourState: { mode: string };
+      onFootAux: { poseKind: string; sliding: boolean };
+    };
+    expect(internal.parkourState.mode).toBe('slide');
+    expect(sim.getOnFootState().parkourVerb).toBe('slide');
+    expect(sim.getLocomotionVisorTelemetry().parkourVerb).toBe('slide');
+    expect(sim.getLocomotionVisorTelemetry().verbLabel).toBe('SLIDE');
+    expect(internal.onFootAux.poseKind).toBe('sliding');
+    expect(internal.onFootAux.sliding).toBe(true);
+
+    // Hold crouch past slide threshold then release; parkourVerb clears back to 'none'
+    for (let i = 0; i < 40; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+    }
+    sim.setOnFootInput({ forward: false, sprint: false, crouchOrSlide: false });
+    for (let i = 0; i < 10; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+    }
+    expect(sim.getOnFootState().parkourVerb).toBe('none');
+    expect(internal.onFootAux.sliding).toBe(false);
+  });
+
+  it('preserves boost under solo KeyN + Space via manualJets(..., true) and exposes reentryForces.gLoadHint on spaceTelemetry', () => {
+    // 1. Solo RCS above 0.92 * karman preserves boostRequested when Space (signature) and KeyN/boost are both held
+    const soloRcsSim = createSimForWorld('calibration', true);
+    const sp = soloRcsSim.getPlayer()!;
+    sp.pos = { x: 0, y: soloRcsSim.atmoProfile.karmanAltitudeM * 0.95, z: 0 };
+    sp.vel = { x: 0, y: 0, z: -40 };
+    const rcsBoostKeys = {
+      ...createEmptyRawKeys(),
+      signature: true,
+      boost: true,
+      yawRight: true,
+      throttleUp: true,
+    };
+    soloRcsSim.step({ player: rcsBoostKeys }, FIXED_DT);
+    const soloFlight = flightOf(sp) as { orbitJets?: boolean; jetFlow?: { x: number; y: number; z: number } };
+    expect(soloFlight.orbitJets).toBe(true);
+    expect(soloFlight.jetFlow?.x).toBeGreaterThan(0);
+    expect(soloFlight.jetFlow?.z).toBeGreaterThan(0);
+    expect(sp.controls.boostRequested).toBe(true);
+
+    // 2. Solo reentry populates reentryForces.gLoadHint > 0 on getSpaceDynamicsTelemetry(); Chorus keeps it 0
+    const reentrySim = createSimForWorld('calibration', true);
+    const rp = reentrySim.getPlayer()!;
+    flightOf(rp).reentryHeat = 0.65;
+    rp.pos = { x: 0, y: reentrySim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    rp.vel = { x: 0, y: -55, z: -320 };
+    reentrySim.step({ player: createEmptyRawKeys() }, FIXED_DT);
+    expect(reentrySim.getSpaceDynamicsTelemetry().reentryForces.gLoadHint).toBeGreaterThan(0);
+
+    const chorusReentrySim = createSimForWorld('calibration', true);
+    const cp = chorusReentrySim.getPlayer()!;
+    flightOf(cp).chorus = new ChorusFlight('rescue', 'calibration');
+    flightOf(cp).reentryHeat = 0.65;
+    cp.pos = { x: 0, y: chorusReentrySim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    cp.vel = { x: 0, y: -55, z: -320 };
+    chorusReentrySim.step({ player: createEmptyRawKeys() }, FIXED_DT);
+    expect(chorusReentrySim.getSpaceDynamicsTelemetry().reentryForces.gLoadHint).toBe(0);
+  });
+
+  it('excludes category=hazard thin ice from [E] interaction, completion, and discovery awards', () => {
+    const rawKeys = createEmptyRawKeys();
+    const sim = createSimForWorld('borealis_fjord', false);
+    const thinIce = sim
+      .getWorldInteractables()
+      .items.find((it) => it.category === 'hazard' && it.id === 'borealis_thin_ice_1')!;
+    expect(thinIce).toBeDefined();
+
+    sim.deployOnFoot({
+      pos: { x: thinIce.pos.x, y: thinIce.pos.y, z: thinIce.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    sim.setOnFootInput({ interact: true, sprint: false });
+    const preDiscoveries = sim.getDiscoveredSecrets().size;
+
+    for (let i = 0; i < 60; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      const near = sim.getNearestInteractable();
+      if (near.item?.category === 'hazard') {
+        expect(near.canInteract).toBe(false);
+        expect(near.actionVerb).toBe('');
+      }
+      expect(sim.getLocomotionVisorTelemetry().interactPrompt).not.toContain('[E]');
+      expect(thinIce.completed).toBe(false);
+      // stepThinIcePatches mirrors foot-weight fractureLoad into item.progress; [E] adds zero extra progress.
+      expect(thinIce.progress).toBeCloseTo(thinIce.fractureLoad, 8);
+    }
+
+    const events = sim.consumeInteractableEvents();
+    for (const ev of events) {
+      if (ev.id === thinIce.id) {
+        expect(ev.thinIceFractureState).toBeDefined();
+      }
+    }
+    expect(sim.getDiscoveredSecrets().size).toBe(preDiscoveries);
+    expect(thinIce.completed).toBe(false);
+    expect(thinIce.progress).toBeCloseTo(thinIce.fractureLoad, 8);
+  });
+
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {
     const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'engine.ts'), 'utf8');
     const seqSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'skillSequences.ts'), 'utf8');

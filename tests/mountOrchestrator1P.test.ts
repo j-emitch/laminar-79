@@ -397,7 +397,7 @@ describe('MountOrchestrator 1P unbroken boarding & on_foot transitions', () => {
     ).toBe(true);
     expect(orch.isFirstPerson).toBe(false);
     expect(orch.rollRad).toBe(0);
-    expect(orch.state.durationSec).toBeCloseTo(1.1, 6);
+    expect(orch.state.durationSec).toBeCloseTo(0.86, 6);
     orch.cancel();
 
     expect(

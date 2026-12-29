@@ -235,11 +235,15 @@ describe('secretSitesVisual', () => {
         );
       }
 
-      // Discovered mask gently calms emissive glow only when all sites in world are discovered
+      // Discovered mask gently calms emissive glow per site via uSiteFade (x = site 0, y = site 1)
       handle.setDiscoveredMask(new Set([expectedSites[0].id]));
-      expect(handle.emissiveMaterial.uniforms.uGlobalFade.value).toBe(1.0);
+      const partialSiteFade = handle.emissiveMaterial.uniforms.uSiteFade.value as THREE.Vector2;
+      expect(partialSiteFade.x).toBeCloseTo(0.45, 5);
+      expect(partialSiteFade.y).toBeCloseTo(1.0, 5);
       handle.setDiscoveredMask(new Set(expectedSites.map((s) => s.id)));
-      expect(handle.emissiveMaterial.uniforms.uGlobalFade.value).toBeCloseTo(0.45, 5);
+      const allSiteFade = handle.emissiveMaterial.uniforms.uSiteFade.value as THREE.Vector2;
+      expect(allSiteFade.x).toBeCloseTo(0.45, 5);
+      expect(allSiteFade.y).toBeCloseTo(0.45, 5);
 
       handle.dispose();
     }

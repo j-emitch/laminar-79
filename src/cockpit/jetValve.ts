@@ -27,8 +27,9 @@ type JetFeed = Readonly<ChorusFlight> & {
  *   `craft.flight?.expedition && !craft.flight.chorus && craft.pos.y >= SOLO_RCS_KARMAN_FRAC * karman && rawKeys.signature`,
  *   run `manualJets(rawKeys, prevFlow)` (from `src/sim/rendezvous.ts`) and mirror `orbitJets` / `jetFlow`
  *   onto `craft.flight` (reusing a scratch `{ x, y, z }` object for zero GC).
- * - Cold-gas puff emitters and `journeymanAudio.ts` pneumatic hiss can then read `jetValve(player)` directly
- *   (`undefined` when inactive, below threshold, or during G-LOC).
+ * - Consumed by `src/render/aeroVisuals.ts` (single InstancedMesh cold-gas RCS puff emitter) and
+ *   binaural pneumatic RCS voice controls in `src/audio/journeymanAudio.ts` (`undefined` when
+ *   inactive, below threshold, or during G-LOC).
  */
 export type SoloJetFeed = Readonly<NonNullable<AircraftState['flight']>> & {
   readonly orbitJets?: boolean;

@@ -194,6 +194,9 @@ function createChronosPanelTextures(): ChronosPanelTextureSet {
     tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
     tex.repeat.set(3, 3);
     tex.needsUpdate = true;
     return tex;

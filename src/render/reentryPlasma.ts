@@ -25,6 +25,9 @@ import type { EntryCorridorStatus } from '../sim/passage';
 export const REENTRY_PLASMA_HEAT_THRESHOLD = 0.03;
 export const REENTRY_PLASMA_DEFAULT_EMBER_COUNT = 72;
 export const REENTRY_PLASMA_MAX_DRAWABLES = 4;
+/** Minimum radial clearance (m) enforced for all plasma shells and embers where `z > REENTRY_CANOPY_EXCLUSION_Z`. */
+export const REENTRY_CANOPY_EXCLUSION_RADIUS_M = 1.65;
+export const REENTRY_CANOPY_EXCLUSION_Z = -2.5;
 
 const MIN_EMBER_COUNT = 1;
 const MAX_EMBER_COUNT = 160;
@@ -133,31 +136,30 @@ export const REENTRY_INNER_SHELL_FRAG = /* glsl */ `
 
     float machScale = clamp((uMach - 1.0) * 0.14, 0.0, 1.0);
     float speed = 11.0 + machScale * 15.0;
-    // High-frequency azimuthal striations streaming rapidly aft along vUv.y.
-    vec2 flowUv = vec2(vUv.x * 16.0 + sin(vUv.y * 8.0 - uTime * 7.0) * 0.35, vUv.y * 2.6 - uTime * speed * 0.38);
+    // Organic softly feathered striations curling around the canopy bow.
+    vec2 flowUv = vec2(vUv.x * 13.0 + sin(vUv.y * 7.5 - uTime * 6.5) * 0.65, vUv.y * 2.4 - uTime * speed * 0.36);
     float nA = plasmaNoise(flowUv);
-    float nB = plasmaNoise(vec2(vUv.x * 29.0 - 2.3, vUv.y * 4.4 - uTime * speed * 0.54));
+    float nB = plasmaNoise(vec2(vUv.x * 24.0 - 2.3 + sin(vUv.y * 5.0 - uTime * 4.5) * 0.45, vUv.y * 3.8 - uTime * speed * 0.50));
     float ridgeA = 1.0 - abs(nA * 2.0 - 1.0);
     float ridgeB = 1.0 - abs(nB * 2.0 - 1.0);
-    // Crisp striated plasma tongues dropping strictly to 0.0 in the valleys between ribbons.
-    float ribbonA = smoothstep(0.56, 0.90, ridgeA);
-    float ribbonB = smoothstep(0.62, 0.94, ridgeB);
-    float bandWave = 0.5 + 0.5 * sin(vUv.x * 50.26548 + nA * 3.8 + uTime * 9.0);
-    float ribbon = clamp(ribbonA * (0.45 + 0.55 * bandWave) + ribbonB * 0.65, 0.0, 1.0);
-    float hotCore = smoothstep(0.68, 0.96, ribbon);
+    float ribbonA = smoothstep(0.32, 0.94, ridgeA);
+    float ribbonB = smoothstep(0.40, 0.96, ridgeB);
+    float bandWave = 0.5 + 0.5 * sin(vUv.x * 37.69911 + nA * 4.4 + vUv.y * 4.5 + uTime * 8.0);
+    float ribbon = clamp(ribbonA * (0.48 + 0.52 * bandWave) + ribbonB * 0.52, 0.0, 1.0);
+    float hotCore = smoothstep(0.62, 0.98, ribbon);
 
     // Taper smoothly past the forward canopy bow with zero milky stagnation floor.
-    float tipFade = smoothstep(0.02, 0.14, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.50, 1.0, vUv.y);
+    float tipFade = smoothstep(0.02, 0.22, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.46, 1.0, vUv.y);
     float noseHot = pow(max(1.0 - vUv.y, 1e-4), 1.45);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
     float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.85);
-    // Strong peripheral canopy-frame wrap; cleaner center sightline framed by grazing bow tongues.
-    float rimWrap = smoothstep(0.08, 0.65, fresnel);
-    float rimGate = mix(0.06 + 0.94 * rimWrap, 0.14 + 0.86 * fresnel, noseHot * 0.55);
+    // Soft peripheral canopy-frame wrap; clean center sightline framed by curling bow tongues.
+    float rimWrap = smoothstep(0.14, 0.78, fresnel);
+    float rimGate = mix(0.03 + 0.97 * rimWrap, 0.10 + 0.90 * fresnel, noseHot * 0.45);
 
     float rfPulse = 1.0 + uBlackout * (0.28 * sin(vUv.y * 44.0 - uTime * 52.0));
     float energy = (0.95 + 0.85 * hotCore) * (0.82 + 0.36 * uFlicker) * rfPulse;
@@ -238,24 +240,24 @@ export const REENTRY_OUTER_SHELL_FRAG = /* glsl */ `
 
     float machFactor = clamp((uMach - 0.8) * 0.12, 0.0, 1.0);
     float flowSpeed = 9.0 + machFactor * 13.0;
-    vec2 streakUv = vec2(vUv.x * 18.0 + sin(vUv.y * 6.0 + uTime * 5.0) * 0.4, vUv.y * 3.0 - uTime * flowSpeed * 0.36);
+    vec2 streakUv = vec2(vUv.x * 14.0 + sin(vUv.y * 5.8 + uTime * 4.8) * 0.72, vUv.y * 2.8 - uTime * flowSpeed * 0.34);
     float n1 = sheathNoise(streakUv);
-    float n2 = sheathNoise(vec2(vUv.x * 31.0 + 3.7, vUv.y * 5.2 - uTime * flowSpeed * 0.52));
+    float n2 = sheathNoise(vec2(vUv.x * 26.0 + 3.7 - sin(vUv.y * 4.4 + uTime * 3.6) * 0.48, vUv.y * 4.4 - uTime * flowSpeed * 0.48));
     float ridge1 = 1.0 - abs(n1 * 2.0 - 1.0);
     float ridge2 = 1.0 - abs(n2 * 2.0 - 1.0);
-    // Sharp striated slipstream tongues dropping cleanly to 0.0 between wisps.
-    float wisp = clamp(smoothstep(0.58, 0.91, ridge1) + smoothstep(0.66, 0.95, ridge2) * 0.58, 0.0, 1.0);
+    // Softly feathered striated slipstream tongues curling organically around the bow.
+    float wisp = clamp(smoothstep(0.34, 0.95, ridge1) + smoothstep(0.44, 0.97, ridge2) * 0.48, 0.0, 1.0);
 
     // Leading vermilion-amber bow lip transitions swiftly into electric violet ionization wake.
-    float tipFade = smoothstep(0.02, 0.12, vUv.y);
-    float tailFade = 1.0 - smoothstep(0.52, 1.0, vUv.y);
+    float tipFade = smoothstep(0.02, 0.20, vUv.y);
+    float tailFade = 1.0 - smoothstep(0.46, 1.0, vUv.y);
     float wakeMix = smoothstep(0.10, 0.62, vUv.y + uBlackout * 0.22);
 
     vec3 nView = length(vNormalView) > 1e-4 ? normalize(vNormalView) : vec3(0.0, 0.0, 1.0);
     vec3 vDir = length(vViewPos) > 1e-4 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
     float ndotv = clamp(abs(dot(nView, vDir)), 0.0, 1.0);
     float limb = pow(max(1.0 - ndotv, 1e-4), 1.65);
-    float limbMask = smoothstep(0.06, 0.58, limb);
+    float limbMask = smoothstep(0.12, 0.72, limb);
 
     vec3 col = mix(uLeadingColor, uWakeColor, wakeMix);
     float ionArc = uBlackout * smoothstep(0.55, 0.95, sin(vUv.x * 37.69911 + uTime * 26.0 + vUv.y * 14.0) * 0.5 + 0.5);
@@ -552,8 +554,8 @@ export class ReentryPlasmaVisual {
     this.root.name = 'ReentryPlasmaVisual';
     this.root.visible = false;
 
-    // 1. Inner white-amber compression nose shell
-    this.innerGeo = createBowShockShellGeometry(28, 12, 0.08, 0.56);
+    // 1. Inner white-amber compression nose shell (blunt flare guarantees r >= 1.65m for z > -2.5)
+    this.innerGeo = createBowShockShellGeometry(28, 12, 0.22, 0.34);
     this.innerMaterial = new THREE.ShaderMaterial({
       vertexShader: REENTRY_INNER_SHELL_VERT,
       fragmentShader: REENTRY_INNER_SHELL_FRAG,
@@ -580,7 +582,7 @@ export class ReentryPlasmaVisual {
     this.innerShellMesh.visible = false;
 
     // 2. Outer orange-violet ionization slipstream sheath
-    this.outerGeo = createBowShockShellGeometry(28, 14, 0.14, 0.62);
+    this.outerGeo = createBowShockShellGeometry(28, 14, 0.26, 0.38);
     this.outerMaterial = new THREE.ShaderMaterial({
       vertexShader: REENTRY_OUTER_SHELL_VERT,
       fragmentShader: REENTRY_OUTER_SHELL_FRAG,
@@ -651,7 +653,7 @@ export class ReentryPlasmaVisual {
 
     for (let i = 0; i < safeCount; i++) {
       this.emberAngles[i] = (i / safeCount) * TAU + (nextRand() - 0.5) * 0.24;
-      this.emberRadialOffsets[i] = 0.38 + nextRand() * 0.54;
+      this.emberRadialOffsets[i] = 0.62 + nextRand() * 0.42;
       this.emberPhases[i] = nextRand();
       this.emberSpeeds[i] = 0.72 + nextRand() * 0.86;
       this.emberLengths[i] = 0.82 + nextRand() * 1.05;
@@ -801,12 +803,14 @@ export class ReentryPlasmaVisual {
     }
 
     // Shock cone opening angle -> physical shell radius & axial elongation.
+    // Blunt-flared radius keeps both shells strictly >= 1.65m from centerline for all z > -2.5
+    // (even after vertex displacement and -0.06m vertical offset) while narrowing with Mach.
     const tanCone = Math.tan(coneAngleRad);
-    const innerRadius = 1.9 + 2.4 * tanCone;
+    const innerRadius = 2.55 + 2.2 * tanCone;
     const innerLength = 5.4 + 0.9 * heat + 0.08 * clamp(mach, 0, 14);
     this.innerShellMesh.scale.set(innerRadius, innerRadius * 0.86, innerLength);
 
-    const outerRadius = innerRadius * (1.46 + 0.08 * blackoutFactor);
+    const outerRadius = innerRadius * (1.38 + 0.08 * blackoutFactor);
     const outerLength = 8.4 + 2.8 * heat + 0.26 * clamp(mach, 0, 14);
     this.outerShellMesh.scale.set(outerRadius, outerRadius * 0.9, outerLength);
 
@@ -834,12 +838,14 @@ export class ReentryPlasmaVisual {
     (emberUniforms.uEmberCore.value as THREE.Color).copy(this.scratchEmberCoreColor);
     (emberUniforms.uEmberTail.value as THREE.Color).copy(this.scratchEmberTailColor);
 
-    // Update trailing incandescent ember streaks inside cockpit forward cone (0.38..0.92 * innerRadius).
+    // Update trailing incandescent ember streaks curling cleanly outside the canopy exclusion zone.
     const emberTravelSpeed = (1.15 + heat * 1.45 + machBoost * 1.3) * (1.0 + blackoutFactor * 0.24);
     const emberTrailSpan = innerLength * 1.15;
     const streakLenBase = 0.85 + heat * 1.05 + machBoost * 1.25;
     const radialSlope = (innerRadius * 0.72) / Math.max(innerLength, 1.0);
     const activeEmberWeight = smoothstep(REENTRY_PLASMA_HEAT_THRESHOLD, 0.40, heat);
+    // Include 0.14m margin so the full ember cylinder clears 1.65m even on its inner wall.
+    const minClearR = REENTRY_CANOPY_EXCLUSION_RADIUS_M + 0.14;
 
     for (let i = 0; i < this.emberCount; i++) {
       let phase = this.emberPhases[i] + safeDt * emberTravelSpeed * this.emberSpeeds[i];
@@ -850,20 +856,40 @@ export class ReentryPlasmaVisual {
       const axialDist = phase * emberTrailSpan;
       const shellNorm = Math.pow(Math.max(phase, 0.02), 0.62);
       const radialBase =
-        innerRadius * (0.28 + 0.72 * shellNorm) * this.emberRadialOffsets[i];
+        innerRadius * (0.48 + 0.56 * shellNorm) * this.emberRadialOffsets[i];
       const wobble = Math.sin(phase * 12.0 - t * 9.0 + i * 1.9) * (0.04 + 0.09 * phase);
       const r = radialBase + wobble;
 
       const cosA = Math.cos(angle);
       const sinA = Math.sin(angle);
-      this.scratchPos.set(cosA * r, sinA * r * 0.86 - 0.06, INNER_NOSE_Z + 0.25 + axialDist);
+      const width = this.emberWidths[i] * (0.72 + 0.30 * heat);
+      const length = streakLenBase * this.emberLengths[i];
+      const emberZ = INNER_NOSE_Z + 0.25 + axialDist;
+      let px = cosA * r;
+      let py = sinA * r * 0.86 - 0.06;
+
+      // Smooth bow flare starting ahead of -2.5m so streaks curl organically around canopy & pillars.
+      const guardBlend = smoothstep(-3.15, REENTRY_CANOPY_EXCLUSION_Z, emberZ + length * 0.5);
+      if (guardBlend > 0) {
+        const curR = Math.hypot(px, py);
+        if (curR < minClearR) {
+          const targetR = curR + (minClearR - curR) * guardBlend;
+          if (curR > 1e-4) {
+            const s = targetR / curR;
+            px *= s;
+            py *= s;
+          } else {
+            px = cosA * targetR;
+            py = sinA * targetR;
+          }
+        }
+      }
+      this.scratchPos.set(px, py, emberZ);
 
       // Align streak tangent outward along the shock cone slope and aft (+Z).
       this.scratchDir.set(cosA * radialSlope, sinA * radialSlope * 0.86, 1.0).normalize();
       this.scratchQuat.setFromUnitVectors(FORWARD_Z_AXIS, this.scratchDir);
 
-      const width = this.emberWidths[i] * (0.72 + 0.30 * heat);
-      const length = streakLenBase * this.emberLengths[i];
       this.scratchScale.set(width, width, length);
       this.scratchMatrix.compose(this.scratchPos, this.scratchQuat, this.scratchScale);
       this.emberMesh.setMatrixAt(i, this.scratchMatrix);

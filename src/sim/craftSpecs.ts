@@ -131,7 +131,7 @@ export const CRAFT_SPECS: Record<CraftTierId, CraftPhysicalSpec> = {
     audioResonance: 1.32,
     canopyTierStyle: 2.0,
     visorTierStyle: 2.0,
-    canopyTintHex: 0x6e5a34,
+    canopyTintHex: 0xd4b472,
     shellColorHex: 0x151224,
     accentTrimHex: 0xc6a252,
     tailDownwashInit: 0,

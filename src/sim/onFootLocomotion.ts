@@ -39,9 +39,35 @@ export const HYDRO_SKIP_EXIT_SPEED_MPS = 6.7;
 export const HYDRO_SKIP_MAX_DEPTH_M = 0.6;
 export const WADE_EXIT_DEPTH_M = 1.1;
 export const SWIM_ENTER_DEPTH_M = 1.15;
-export const SWIM_SUBMERSION_OFFSET_M = 1.18;
+export const SWIM_SUBMERSION_OFFSET_M = 0.90;
 export const SWIM_SPEED_MPS = 2.6;
 export const SWIM_SPRINT_SPEED_MPS = 3.8;
+
+/**
+ * Shared pure-TS gait duty factors & base stride constants exported so
+ * `src/pilot/gaitBiomechanics.ts` can import them in a future wave to
+ * eliminate constant drift (preserving current `onFootLocomotion` phase tuning
+ * so `onFootEngineIntegration.test.ts:816` stays inside `(4.0, 2π)`).
+ */
+export const SHARED_GAIT_DUTY = {
+  idle: 1.0,
+  walk: 0.62,
+  jog: 0.36,
+  sprint: 0.25,
+  crouch: 0.68,
+  wade: 0.64,
+  slide: 0.9,
+} as const;
+
+export const SHARED_GAIT_STRIDE_M = {
+  walk: 1.42,
+  jog: 2.15,
+  sprint: 2.6,
+  crouch: 0.98,
+  wade: 1.06,
+  slide: 0.32,
+  nominalStanceHalfSpan1g: 0.305,
+} as const;
 
 export const MAX_WALKABLE_SLOPE_DEG = 35;
 export const SLIDE_BACK_SLOPE_DEG = 42;
@@ -50,7 +76,7 @@ export const WET_BOOT_MAX_STEPS = 6;
 export const BASE_JUMP_VEL_MPS = 5.0;
 const BASE_AIR_ACCEL_MPS2 = 16.5;
 const BASE_FALL_THRESHOLD_MPS = 7.5;
-const BASE_STRIDE_LENGTH_M = 1.42;
+const BASE_STRIDE_LENGTH_M = SHARED_GAIT_STRIDE_M.walk;
 const QUICK_TURN_DURATION_SEC = 0.22;
 const PIVOT_DURATION_SEC = 0.24;
 const STICK_DOWN_MAX_M = 0.12;
@@ -642,13 +668,17 @@ export function stepOnFootLocomotion(
       splashIntensity = clamp(Math.abs(state.vel.y) / 8 + horizSpeedPre / 10, 0.35, 1.0);
     }
 
-    // Target submerged buoyancy level: feet ~1.18m below surface (clamped above seafloor).
+    // Target submerged buoyancy level: feet ~0.90m below surface (clamped above seafloor)
+    // so pilot helmet crown/visor rides above waterline during surface swim.
     const targetSwimY = Math.max(groundH + 0.04, waterH - SWIM_SUBMERSION_OFFSET_M);
     const submergeDepth = waterH - state.pos.y;
     const buoyancyError = targetSwimY - state.pos.y;
     const buoyancyAccel =
       submergeDepth > 0
-        ? clamp(buoyancyError * 18.0 - state.vel.y * 5.2, -g, g * 3.2)
+        ? crouchHeld
+          // Active free-dive: near-neutral buoyancy so C/Ctrl dives smoothly 5-10m+ toward seafloor.
+          ? clamp(buoyancyError * 0.15 - state.vel.y * 2.0, -g, 0.8)
+          : clamp(buoyancyError * 18.0 - state.vel.y * 5.2, -g, g * 3.2)
         : -g;
     let swimVerticalInput = 0;
     if (jumpHeld) swimVerticalInput = 2.8;
@@ -1203,7 +1233,7 @@ const MAX_STANCE_HALF_SPAN_M = Math.min(
   0.92 * Math.sqrt(PILOT_LEG_MAX_REACH_M * PILOT_LEG_MAX_REACH_M - PILOT_LOWERED_PELVIS_DY_M * PILOT_LOWERED_PELVIS_DY_M)
 );
 /** Nominal 1g stance half-span (m): keeps Pelagia (1.61x) < 0.50m while matching upright gait. */
-const NOMINAL_STANCE_HALF_SPAN_1G_M = 0.305;
+const NOMINAL_STANCE_HALF_SPAN_1G_M = SHARED_GAIT_STRIDE_M.nominalStanceHalfSpan1g;
 
 function resolveGaitPoseForStride(
   horizSpeed: number,
@@ -1305,23 +1335,23 @@ function computeStanceLockWeight(u: number, dutyFactor: number): number {
 function resolveGaitDutyFactor(pose: Pilot3DPoseKind, speed: number): number {
   switch (pose) {
     case 'standing_idle':
-      return 1.0;
+      return SHARED_GAIT_DUTY.idle;
     case 'crouching':
-      return 0.68;
+      return SHARED_GAIT_DUTY.crouch;
     case 'wading':
-      return 0.64;
+      return SHARED_GAIT_DUTY.wade;
     case 'walking':
     case 'turn_pivot':
-      return 0.62;
+      return SHARED_GAIT_DUTY.walk;
     case 'jogging':
-      return 0.36;
+      return SHARED_GAIT_DUTY.jog;
     case 'sprinting':
-      return 0.25;
+      return SHARED_GAIT_DUTY.sprint;
     default:
-      if (speed < 0.25) return 1.0;
-      if (speed < 3.2) return 0.62;
-      if (speed < 6.2) return 0.36;
-      return 0.25;
+      if (speed < 0.25) return SHARED_GAIT_DUTY.idle;
+      if (speed < 3.2) return SHARED_GAIT_DUTY.walk;
+      if (speed < 6.2) return SHARED_GAIT_DUTY.jog;
+      return SHARED_GAIT_DUTY.sprint;
   }
 }
 

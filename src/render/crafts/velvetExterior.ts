@@ -265,6 +265,9 @@ function createVelvetPanelTextures(): VelvetPanelTextureSet {
   albedoTex.colorSpace = THREE.SRGBColorSpace;
   albedoTex.wrapS = THREE.RepeatWrapping;
   albedoTex.wrapT = THREE.RepeatWrapping;
+  albedoTex.magFilter = THREE.LinearFilter;
+  albedoTex.minFilter = THREE.LinearMipmapLinearFilter;
+  albedoTex.generateMipmaps = true;
   albedoTex.repeat.set(3, 1);
   albedoTex.needsUpdate = true;
 
@@ -272,6 +275,9 @@ function createVelvetPanelTextures(): VelvetPanelTextureSet {
   roughnessTex.colorSpace = THREE.NoColorSpace;
   roughnessTex.wrapS = THREE.RepeatWrapping;
   roughnessTex.wrapT = THREE.RepeatWrapping;
+  roughnessTex.magFilter = THREE.LinearFilter;
+  roughnessTex.minFilter = THREE.LinearMipmapLinearFilter;
+  roughnessTex.generateMipmaps = true;
   roughnessTex.repeat.set(3, 1);
   roughnessTex.needsUpdate = true;
 
@@ -279,6 +285,9 @@ function createVelvetPanelTextures(): VelvetPanelTextureSet {
   normalTex.colorSpace = THREE.NoColorSpace;
   normalTex.wrapS = THREE.RepeatWrapping;
   normalTex.wrapT = THREE.RepeatWrapping;
+  normalTex.magFilter = THREE.LinearFilter;
+  normalTex.minFilter = THREE.LinearMipmapLinearFilter;
+  normalTex.generateMipmaps = true;
   normalTex.repeat.set(3, 1);
   normalTex.needsUpdate = true;
 

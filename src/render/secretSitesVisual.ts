@@ -208,16 +208,19 @@ export interface SecretSitesVisualHandle {
 
 export const SECRET_TELL_EMISSIVE_VERT = /* glsl */ `
   attribute vec2 aTellPulse;
+  attribute float aSiteIdx;
 
   varying vec3 vTint;
   varying vec2 vPulse;
   varying float vLocalY;
+  varying float vSiteIdx;
   varying vec3 vWorldPos;
 
   void main() {
     vTint = color;
     vPulse = aTellPulse;
     vLocalY = position.y;
+    vSiteIdx = aSiteIdx;
     vec4 wp = modelMatrix * vec4(position, 1.0);
     vWorldPos = wp.xyz;
     gl_Position = projectionMatrix * viewMatrix * wp;
@@ -227,7 +230,7 @@ export const SECRET_TELL_EMISSIVE_VERT = /* glsl */ `
 export const SECRET_TELL_EMISSIVE_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
-  uniform float uGlobalFade;
+  uniform vec2 uSiteFade;
   uniform float uIsPlanarPass;
   uniform float uWaterClipY;
   uniform vec3 uSunDir;
@@ -241,6 +244,7 @@ export const SECRET_TELL_EMISSIVE_FRAG = /* glsl */ `
   varying vec3 vTint;
   varying vec2 vPulse;
   varying float vLocalY;
+  varying float vSiteIdx;
   varying vec3 vWorldPos;
 
   ${AERIAL_FOG_GLSL}
@@ -250,7 +254,8 @@ export const SECRET_TELL_EMISSIVE_FRAG = /* glsl */ `
     float wave = 0.5 + 0.5 * sin(uTime * vPulse.y * 6.2831853 + vPulse.x + vLocalY * 0.14);
     float shimmer = 0.42 + 0.52 * wave;
     float cap = clamp(uMaxEmissive, 0.0, 0.90);
-    float fade = clamp(uGlobalFade, 0.15, 1.0);
+    float siteFade = vSiteIdx < 0.5 ? uSiteFade.x : uSiteFade.y;
+    float fade = clamp(siteFade, 0.15, 1.0);
     vec3 col = clamp(vTint * shimmer * cap * fade, vec3(0.0), vec3(0.90));
     vec3 fogged = evalAerialVolumetricFog(
       col,
@@ -322,6 +327,7 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
   uniform vec2 uDistFade;
+  uniform vec2 uSiteFade;
   uniform float uIsPlanarPass;
   uniform float uWaterClipY;
   uniform float uHazeDensity;
@@ -358,8 +364,9 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
     float phase = vMeta.y;
     float alphaScale = vMeta.w;
     float cap = clamp(uMaxEmissive, 0.0, 0.90);
-    float siteFade = vSiteIdx < 0.5 ? uDistFade.x : uDistFade.y;
-    float fade = clamp(siteFade, 0.0, 1.0);
+    float distFade = vSiteIdx < 0.5 ? uDistFade.x : uDistFade.y;
+    float discFade = vSiteIdx < 0.5 ? uSiteFade.x : uSiteFade.y;
+    float fade = clamp(distFade, 0.0, 1.0) * clamp(discFade, 0.15, 1.0);
 
     float edgeX = smoothstep(0.0, 0.24, vUv.x) * (1.0 - smoothstep(0.76, 1.0, vUv.x));
     float edgeY = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.72, 1.0, vUv.y));
@@ -572,6 +579,7 @@ interface SiteBuildContext {
   readonly ownedGeos: Set<THREE.BufferGeometry>;
   readonly motes: MoteSpec[];
   readonly rng: () => number;
+  currentSiteIdx: number;
 }
 
 const _tmpColorA = new THREE.Color();
@@ -666,15 +674,18 @@ function addEmissivePart(
   _tmpColorA.setHex(colorHex);
   const colors = new Float32Array(pos.count * 3);
   const pulses = new Float32Array(pos.count * 2);
+  const siteIndices = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     colors[i * 3] = _tmpColorA.r;
     colors[i * 3 + 1] = _tmpColorA.g;
     colors[i * 3 + 2] = _tmpColorA.b;
     pulses[i * 2] = phase;
     pulses[i * 2 + 1] = speedHz;
+    siteIndices[i] = ctx.currentSiteIdx;
   }
   nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   nonIndexed.setAttribute('aTellPulse', new THREE.BufferAttribute(pulses, 2));
+  nonIndexed.setAttribute('aSiteIdx', new THREE.BufferAttribute(siteIndices, 1));
   ctx.emissiveGeos.push(nonIndexed);
 }
 
@@ -1011,71 +1022,105 @@ function addTellVisuals(
 type SiteGeometryFn = (ctx: SiteBuildContext, site: SecretSiteDef, skirtBottomY: number) => number;
 
 const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
-  // 1A. Aurelia-79 inner_mid — Glacier Tuning Chime (carved stepped basalt frame + suspended bronze resonance plates)
+  // 1A. Aurelia-79 inner_mid — Glacier Tuning Chime (rotated 90° around Y facing +X toward east-west approach)
   aurelia_glacier_chime(ctx, site, skirtBottomY) {
     const { x, y, z } = site.pos;
-    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 13.5, 8, 6);
+    // Offset portal slightly west so every above-ground stone/metal/crystal piece clears
+    // sec_cal_chime_ledge (x in [-737, -731]) by >= 2.2m while remaining centered over its crown pad.
+    const cx = x - 1.8;
+    const skirtTopY = y - 0.8;
+    const skirtHeight = Math.max(SECRET_SITES_MIN_SKIRT_DEPTH_M, skirtTopY - skirtBottomY);
+    addStaticPart(
+      ctx,
+      'stone',
+      new THREE.CylinderGeometry(4.4, 9.6, skirtHeight, 8, 1),
+      cx,
+      skirtTopY - skirtHeight * 0.5,
+      z,
+      ctx.palette.stoneSkirt,
+      ctx.palette.stonePrimary,
+      0,
+      Math.PI / 8,
+      0,
+      0.56,
+      0.92
+    );
 
-    // Carved stepped basalt sanctuary dais & altar curb
-    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(8.8, 10.6, 1.8, 8), x, y + 1.4, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, Math.PI / 8, 0, 0.62, 0.96);
-    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(15.6, 1.2, 4.8), x, y + 2.6, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.70, 1.0);
+    // Carved stepped basalt sanctuary dais & beveled altar curb elongated along Z
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.8, 1.8, 17.6), cx, y + 0.9, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.58, 0.95);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.2, 1.2, 15.6), cx, y + 2.3, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 0.45, 13.8), cx, y + 3.0, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.74, 1.02);
 
-    // Twin carved multi-tier leaning basalt portal pylons with shoulder pilasters & cornice brackets
+    // Twin carved multi-tier leaning basalt portal pylons flanking along Z (z ± 6.8), facing ±X
     for (const side of [-1, 1] as const) {
-      const px = x + side * 6.8;
-      // Lower carved plinth footing
-      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.4, 5.2, 4.6), px + side * 0.6, y + 5.1, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, -side * 0.04, 0.56, 0.92);
+      const pz = z + side * 6.8;
+      // Lower carved plinth footing + beveled plinth cap molding
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.4, 5.2, 4.4), cx, y + 5.1, pz + side * 0.6, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, side * 0.04, 0, 0, 0.56, 0.92);
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.8, 0.72, 4.8), cx, y + 7.75, pz + side * 0.55, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.68, 1.0);
       // Tapered chamfered basalt main shaft
-      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.2, 16.5, 3.6), px, y + 13.8, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, 0, 0, -side * 0.08, 0.66, 0.98);
-      // Carved vertical basalt rib buttresses flanking inner & outer faces
-      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(1.1, 13.0, 4.4), px + side * 1.4, y + 12.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, -side * 0.08, 0.62, 0.96);
-      // Stepped cornice capital bracket
-      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.6, 1.8, 4.8), px - side * 0.4, y + 21.8, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.74, 1.02);
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 16.5, 3.2), cx, y + 13.8, pz, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary, side * 0.08, 0, 0, 0.64, 0.98);
+      // Carved vertical basalt rib buttresses flanking north/south faces + mid-shaft stone collar rib
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.2, 13.0, 1.1), cx, y + 12.2, pz + side * 1.4, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, side * 0.08, 0, 0, 0.60, 0.96);
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.9, 0.62, 3.7), cx, y + 14.0, pz + side * 0.1, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.72, 1.02);
+      // Stepped cornice capital bracket & beveled frieze course
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.6, 1.8, 4.6), cx, y + 21.8, pz - side * 0.4, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.74, 1.02);
+      addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.1, 0.55, 4.1), cx, y + 20.6, pz - side * 0.35, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.68, 0.98);
       // Tall finial stone crest tooth
-      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(0.65, 1.55, 5.6, 6), px + side * 0.2, y + 25.0, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, side * 0.35, -side * 0.14, 0.72, 1.04);
-      // Cast bronze collar clamp binding pylon to crossbeam
-      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(3.8, 0.75, 4.1), px - side * 0.3, y + 19.6, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(0.65, 1.5, 5.6, 6), cx, y + 25.0, pz + side * 0.2, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, side * 0.14, side * 0.35, 0, 0.72, 1.04);
+      // Cast bronze collar clamp + twin rivet ribs binding pylon to crossbeam
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(4.0, 0.75, 3.8), cx, y + 19.6, pz - side * 0.3, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, 0, 0, 0.78, 1.02);
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(4.2, 0.22, 4.0), cx, y + 19.25, pz - side * 0.3, ctx.palette.metalPrimary, 0xd9b36b, 0, 0, 0, 0.84, 1.04);
     }
 
-    // Carved basalt lintel beam & central keystone wedge spanning the portal
-    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(16.8, 2.2, 3.8), x, y + 22.8, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.72, 1.0);
-    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.4, 3.8, 4.4), x, y + 23.6, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.78, 1.04);
-    addEmissivePart(ctx, new THREE.BoxGeometry(0.55, 2.4, 4.55), x, y + 23.6, z, 0x7fd6ea, 0.5, 0.22);
+    // Carved basalt lintel beam, stepped molding & central keystone wedge spanning along Z
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(3.6, 2.2, 16.8), cx, y + 22.8, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.70, 1.0);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.1, 0.52, 15.2), cx, y + 21.55, z, ctx.palette.stoneSkirt, ctx.palette.stonePrimary, 0, 0, 0, 0.64, 0.96);
+    addStaticPart(ctx, 'stone', new THREE.BoxGeometry(4.2, 3.8, 3.4), cx, y + 23.6, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary, 0, 0, 0, 0.78, 1.04);
+    addEmissivePart(ctx, new THREE.BoxGeometry(4.35, 2.4, 0.55), cx, y + 23.6, z, 0x7fd6ea, 0.5, 0.22);
 
-    // Bronze suspension crossbar & diagonal tie-rods
-    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(13.8, 0.9, 1.2), x, y + 19.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
-    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(13.4, 0.32, 0.32), x, y + 18.6, z, ctx.palette.metalPrimary, ctx.palette.metalPrimary);
+    // Bronze suspension crossbar, bevel flange & tie-rod running along Z
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(1.2, 0.9, 13.8), cx, y + 19.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, 0, 0, 0.76, 1.02);
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(1.5, 0.24, 13.2), cx, y + 19.3, z, ctx.palette.metalPrimary, 0xd9b36b, 0, 0, 0, 0.82, 1.04);
+    addStaticPart(ctx, 'metal', new THREE.BoxGeometry(0.32, 0.32, 13.4), cx, y + 18.6, z, ctx.palette.metalPrimary, ctx.palette.metalPrimary, 0, 0, 0, 0.78, 1.0);
 
-    // 5 graduated suspended flat bronze resonance plates with raised tuning bosses & hanger rods
+    // 5 graduated suspended beveled bronze resonance plates strung along Z facing +X approach
     for (let i = 0; i < 5; i++) {
       const distMid = Math.abs(i - 2);
       const plateW = 1.65 - distMid * 0.14;
       const plateH = 9.4 - distMid * 1.45;
       const plateD = 0.28;
-      const cx = x - 4.4 + i * 2.2;
+      const cz = z - 4.4 + i * 2.2;
       const topAnchorY = y + 18.6;
       const hangerH = 1.25 + distMid * 0.28;
       const plateCenterY = topAnchorY - hangerH - plateH * 0.5;
       const twistY = (i - 2) * 0.11;
-      // Twin slender bronze hanger straps
-      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.08, 0.08, hangerH + 0.35, 6), cx - plateW * 0.28, topAnchorY - hangerH * 0.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
-      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.08, 0.08, hangerH + 0.35, 6), cx + plateW * 0.28, topAnchorY - hangerH * 0.5, z, ctx.palette.metalPatina, ctx.palette.metalPrimary);
-      // Flat beveled bronze resonance plate
-      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateW, plateH, plateD), cx, plateCenterY, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, twistY, 0);
-      // Central raised harmonic boss disc on front/back faces
-      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(plateW * 0.28, plateW * 0.32, plateD + 0.18, 10), cx, plateCenterY + plateH * 0.12, z, ctx.palette.metalPrimary, 0xd9b36b, Math.PI * 0.5, twistY, 0);
-      // Subtle patina frame lip at bottom of each plate
-      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateW * 1.08, 0.32, plateD + 0.12), cx, plateCenterY - plateH * 0.46, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, twistY, 0);
-      // Faint harmonic inlay slit on central resonant plate
+      // Twin slender bronze hanger straps & shackle collars
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.08, 0.08, hangerH + 0.35, 6), cx, topAnchorY - hangerH * 0.5, cz - plateW * 0.28, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.08, 0.08, hangerH + 0.35, 6), cx, topAnchorY - hangerH * 0.5, cz + plateW * 0.28, ctx.palette.metalPatina, ctx.palette.metalPrimary);
+      // Flat beveled bronze resonance plate facing +X / -X
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateD, plateH, plateW), cx, plateCenterY, cz, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, twistY, 0, 0.74, 1.04);
+      // Beveled side frame ribs and horizontal harmonic tuning bands
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateD + 0.12, 0.32, plateW * 1.08), cx, plateCenterY + plateH * 0.44, cz, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, twistY, 0, 0.78, 1.04);
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateD + 0.12, 0.26, plateW * 1.04), cx, plateCenterY - plateH * 0.16, cz, ctx.palette.metalPrimary, 0xd9b36b, 0, twistY, 0, 0.80, 1.04);
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(plateD + 0.12, 0.32, plateW * 1.08), cx, plateCenterY - plateH * 0.46, cz, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0, twistY, 0, 0.76, 1.02);
+      // Central raised harmonic boss disc facing +X / -X
+      addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(plateW * 0.28, plateW * 0.32, plateD + 0.18, 10), cx, plateCenterY + plateH * 0.12, cz, ctx.palette.metalPrimary, 0xd9b36b, 0, twistY, Math.PI * 0.5, 0.82, 1.06);
+      // Faint harmonic inlay slit on central resonant plate facing +X / -X
       if (i === 2) {
-        addEmissivePart(ctx, new THREE.BoxGeometry(0.18, plateH * 0.52, plateD + 0.22), cx, plateCenterY - 0.6, z, 0x8adcf0, 0.9, 0.25);
+        addEmissivePart(ctx, new THREE.BoxGeometry(plateD + 0.22, plateH * 0.52, 0.18), cx, plateCenterY - 0.6, cz, 0x8adcf0, 0.9, 0.25);
       }
     }
 
-    // Cold glacial quartz shards wedged along the stepped basalt podium corners
-    for (let i = 0; i < 4; i++) {
-      const a = i * 1.57 + 0.58;
-      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.5, 5.4 + (i % 2) * 2.4, 5), x + Math.cos(a) * 8.6, y + 3.6, z + Math.sin(a) * 8.6, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, (i % 2 ? 0.28 : -0.22), a, 0.18);
+    // Cold glacial quartz shards wedged along the stepped basalt podium corners (strictly <= x - 2.6 - 1.2)
+    const shardOffsets: ReadonlyArray<readonly [number, number, number, number]> = [
+      [-1.3, -8.8, 0.22, 5.4],
+      [-2.1, 8.6, -0.24, 6.8],
+      [-1.1, 9.2, 0.18, 4.6],
+      [-2.2, -9.0, -0.18, 6.0],
+    ];
+    for (let i = 0; i < shardOffsets.length; i++) {
+      const [ox, oz, tilt, sh] = shardOffsets[i];
+      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.15, sh, 5), cx + ox, y + 2.8, z + oz, ctx.palette.stonePrimary, ctx.palette.crystalPrimary, tilt, i * 1.35, -0.16);
     }
     return y + 27.6;
   },
@@ -1501,8 +1546,8 @@ export function buildSecretSitesVisual(
     uDustFactor: { value: atmoCfg?.dustFactor ?? atmoBase.dustFactor },
   };
 
-  const applySecretSolidFogClipPatch = (mat: THREE.MeshStandardMaterial): void => {
-    mat.customProgramCacheKey = () => SECRET_SITES_SOLID_CACHE_KEY;
+  const applySecretSolidFogClipPatch = (mat: THREE.MeshStandardMaterial, matKind: 0 | 1 | 2 | 3): void => {
+    mat.customProgramCacheKey = () => `${SECRET_SITES_SOLID_CACHE_KEY}-k${matKind}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uIsPlanarPass = planarClipUniforms.uIsPlanarPass;
       shader.uniforms.uWaterClipY = planarClipUniforms.uWaterClipY;
@@ -1513,18 +1558,24 @@ export function buildSecretSitesVisual(
       shader.uniforms.uHazeDensity = sharedAtmoUniforms.uHazeDensity;
       shader.uniforms.uValleyBaseY = sharedAtmoUniforms.uValleyBaseY;
       shader.uniforms.uDustFactor = sharedAtmoUniforms.uDustFactor;
+      shader.uniforms.uMatKind = { value: matKind };
 
-      const vertPars = /* glsl */ `varying vec3 vSecWorldPos;`;
+      const vertPars = /* glsl */ `
+varying vec3 vSecWorldPos;
+varying vec3 vSecWorldNorm;
+`;
       const vertBody = /* glsl */ `
 mat4 secWorldMat = modelMatrix;
 #ifdef USE_INSTANCING
   secWorldMat = modelMatrix * instanceMatrix;
 #endif
 vSecWorldPos = (secWorldMat * vec4(transformed, 1.0)).xyz;
+vSecWorldNorm = normalize(mat3(secWorldMat) * objectNormal);
 `;
       const fragPars = /* glsl */ `
 uniform float uIsPlanarPass;
 uniform float uWaterClipY;
+uniform float uMatKind;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uHazeColor;
@@ -1533,8 +1584,72 @@ uniform float uHazeDensity;
 uniform float uValleyBaseY;
 uniform float uDustFactor;
 varying vec3 vSecWorldPos;
+varying vec3 vSecWorldNorm;
 
 ${AERIAL_FOG_GLSL}
+
+float secHash21(vec2 p) {
+  vec2 q = fract(p * vec2(127.1, 311.7));
+  q += dot(q, q + 34.23);
+  return fract(q.x * q.y);
+}
+
+float secNoise2(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(secHash21(cell), secHash21(cell + vec2(1.0, 0.0)), u.x),
+    mix(secHash21(cell + vec2(0.0, 1.0)), secHash21(cell + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float secTriplanarNoise(vec3 wp, vec3 wn, float freq) {
+  vec3 w = abs(wn);
+  w = pow(w, vec3(3.0));
+  w /= max(w.x + w.y + w.z, 1e-4);
+  float nx = secNoise2(wp.yz * freq);
+  float ny = secNoise2(wp.xz * freq);
+  float nz = secNoise2(wp.xy * freq);
+  return nx * w.x + ny * w.y + nz * w.z;
+}
+
+vec3 secModulateColor(vec3 rgb, vec3 wp, vec3 wn) {
+  vec3 secN = normalize(wn + vec3(0.0, 1e-5, 0.0));
+  if (uMatKind < 0.5) {
+    // Carved stratified stone: triplanar mineral grain + horizontal ashlar bevel seams
+    float coarse = secTriplanarNoise(wp, secN, 0.42);
+    float fine = secTriplanarNoise(wp, secN, 2.65);
+    float strata = 0.5 + 0.5 * sin(wp.y * 2.1 + coarse * 3.2);
+    float seam = smoothstep(0.86, 0.99, abs(sin(wp.y * 1.65)));
+    rgb *= mix(0.78, 1.14, coarse * 0.48 + fine * 0.30 + strata * 0.22);
+    rgb *= mix(1.0, 0.72, seam * 0.55);
+  } else if (uMatKind < 1.5) {
+    // Cast bronze/metal: fine anisotropic patina brushing + slight rim bevel highlight
+    float brush = secTriplanarNoise(wp * vec3(1.0, 3.8, 1.0), secN, 2.2);
+    float patina = secTriplanarNoise(wp, secN, 0.85);
+    rgb *= mix(0.86, 1.16, brush * 0.65 + patina * 0.35);
+  } else if (uMatKind < 2.5) {
+    // Mineral crystal: subtle internal facet banding
+    float vein = secTriplanarNoise(wp, secN, 1.85);
+    rgb *= mix(0.88, 1.18, vein);
+  }
+  return rgb;
+}
+
+float secModulateRoughness(float rough, vec3 wp, vec3 wn) {
+  vec3 secRN = normalize(wn + vec3(0.0, 1e-5, 0.0));
+  if (uMatKind < 0.5) {
+    float rGrain = secTriplanarNoise(wp, secRN, 2.1);
+    return clamp(rough + (rGrain - 0.5) * 0.16, 0.52, 0.98);
+  }
+  if (uMatKind < 1.5) {
+    float rPat = secTriplanarNoise(wp, secRN, 1.4);
+    return clamp(rough + (rPat - 0.5) * 0.20, 0.18, 0.62);
+  }
+  return rough;
+}
 
 bool secShouldClipPlanar(float worldY) {
   return uIsPlanarPass > 0.5 && worldY < uWaterClipY;
@@ -1559,6 +1674,12 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
   );
 }
 `;
+      const colorFragPatch = /* glsl */ `#include <color_fragment>
+diffuseColor.rgb = secModulateColor(diffuseColor.rgb, vSecWorldPos, vSecWorldNorm);
+`;
+      const roughFragPatch = /* glsl */ `#include <roughnessmap_fragment>
+roughnessFactor = secModulateRoughness(roughnessFactor, vSecWorldPos, vSecWorldNorm);
+`;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\n${vertPars}`)
         .replace('#include <project_vertex>', `${vertBody}\n#include <project_vertex>`);
@@ -1568,6 +1689,8 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
           '#include <clipping_planes_fragment>',
           `#include <clipping_planes_fragment>\nif (secShouldClipPlanar(vSecWorldPos.y)) discard;`
         )
+        .replace('#include <color_fragment>', colorFragPatch)
+        .replace('#include <roughnessmap_fragment>', roughFragPatch)
         .replace(
           '#include <opaque_fragment>',
           `outgoingLight = secApplyAerialFog(outgoingLight, vSecWorldPos);\n#include <opaque_fragment>`
@@ -1616,9 +1739,9 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
     emissive: new THREE.Color(palette.crystalEmissive),
     emissiveIntensity: Math.min(0.24, maxEmissive),
   });
-  applySecretSolidFogClipPatch(stoneMat);
-  applySecretSolidFogClipPatch(metalMat);
-  applySecretSolidFogClipPatch(crystalMat);
+  applySecretSolidFogClipPatch(stoneMat, 0);
+  applySecretSolidFogClipPatch(metalMat, 1);
+  applySecretSolidFogClipPatch(crystalMat, 2);
 
   const ownedGeos = new Set<THREE.BufferGeometry>();
   const ctx: SiteBuildContext = {
@@ -1635,12 +1758,15 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
     ownedGeos,
     motes: [],
     rng: makeRng(hashId(worldId) ^ 0x51a7e3),
+    currentSiteIdx: 0,
   };
 
   const metas: SecretSiteMeta[] = [];
 
   for (let i = 0; i < sites.length; i++) {
     const site = sites[i];
+    const siteIdx = Math.min(1, i);
+    ctx.currentSiteIdx = siteIdx;
     const groundMinY = sampleSiteGroundMinY(site, terrain);
     const skirtBottomY = Math.min(
       site.pos.y - SECRET_SITES_MIN_SKIRT_DEPTH_M,
@@ -1648,7 +1774,7 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
     );
     const builder = SITE_BUILDERS[site.id];
     const topY = builder(ctx, site, skirtBottomY);
-    addTellVisuals(ctx, site, topY, hashId(site.id), Math.min(1, i));
+    addTellVisuals(ctx, site, topY, hashId(site.id), siteIdx);
     metas.push(
       Object.freeze({
         id: site.id,
@@ -1684,7 +1810,12 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
   });
   group.add(staticGroup);
 
-  // Shared emissive tell material (clamped <= 0.90) with aerial fog + planar clip
+  const sharedTellTime = { value: 0 };
+  const sharedTellMaxEmissive = { value: maxEmissive };
+  const sharedDistFade = { value: new THREE.Vector2(1.0, 1.0) };
+  const sharedSiteFade = { value: new THREE.Vector2(1.0, 1.0) };
+
+  // Shared emissive tell material (clamped <= 0.90) with per-site uSiteFade + aerial fog + planar clip
   const emissiveMaterial = new THREE.ShaderMaterial({
     vertexShader: SECRET_TELL_EMISSIVE_VERT,
     fragmentShader: SECRET_TELL_EMISSIVE_FRAG,
@@ -1692,7 +1823,7 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
     uniforms: {
       uTime: { value: 0 },
       uMaxEmissive: { value: maxEmissive },
-      uGlobalFade: { value: 1.0 },
+      uSiteFade: sharedSiteFade,
       uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
       uWaterClipY: planarClipUniforms.uWaterClipY,
       uSunDir: sharedAtmoUniforms.uSunDir,
@@ -1784,7 +1915,7 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
     return merged;
   };
 
-  const emissiveGeo = mergeWithCustomAttr(ctx.emissiveGeos, 'aTellPulse', 2);
+  const emissiveGeo = mergeWithCustomAttr(ctx.emissiveGeos, 'aTellPulse', 2, true);
   if (emissiveGeo) {
     ownedGeos.add(emissiveGeo);
     const emissiveMesh = new THREE.Mesh(emissiveGeo, emissiveMaterial);
@@ -1794,10 +1925,6 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
     if (enableReflections) enableReflectionLayer(emissiveMesh, false);
     group.add(emissiveMesh);
   }
-
-  const sharedTellTime = { value: 0 };
-  const sharedTellMaxEmissive = { value: maxEmissive };
-  const sharedDistFade = { value: new THREE.Vector2(1.0, 1.0) };
 
   const volumetricMaterial = new THREE.ShaderMaterial({
     vertexShader: SECRET_TELL_VOLUMETRIC_VERT,
@@ -1811,6 +1938,7 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
       uTime: sharedTellTime,
       uMaxEmissive: sharedTellMaxEmissive,
       uDistFade: sharedDistFade,
+      uSiteFade: sharedSiteFade,
       uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
       uWaterClipY: planarClipUniforms.uWaterClipY,
       uHazeDensity: sharedAtmoUniforms.uHazeDensity,
@@ -1845,6 +1973,7 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
         uTime: sharedTellTime,
         uMaxEmissive: sharedTellMaxEmissive,
         uDistFade: sharedDistFade,
+        uSiteFade: sharedSiteFade,
         uIsPlanarPass: planarClipUniforms.uIsPlanarPass,
         uWaterClipY: planarClipUniforms.uWaterClipY,
         uHazeDensity: sharedAtmoUniforms.uHazeDensity,
@@ -1872,7 +2001,7 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
       emissiveIntensity: Math.min(0.14, maxEmissive),
       side: THREE.DoubleSide,
     });
-    applySecretSolidFogClipPatch(moteMat);
+    applySecretSolidFogClipPatch(moteMat, 3);
     tellInstancedMesh = new THREE.InstancedMesh(moteGeo, moteMat, ctx.motes.length);
     tellInstancedMesh.name = `${group.name}_kinetic_tells`;
     tellInstancedMesh.castShadow = false;
@@ -1942,15 +2071,13 @@ vec3 secApplyAerialFog(vec3 col, vec3 worldPos) {
     },
     setDiscoveredMask(discoveredIds: ReadonlySet<string>): void {
       if (disposed) return;
-      let allDiscovered = metas.length > 0;
-      for (let i = 0; i < metas.length; i++) {
-        if (!discoveredIds.has(metas[i].id)) {
-          allDiscovered = false;
-          break;
-        }
+      // Gently calm each site's tell immediately upon discovery while keeping undiscovered sites at 1.0
+      const f0 = metas.length > 0 && discoveredIds.has(metas[0].id) ? 0.45 : 1.0;
+      const f1 = metas.length > 1 ? (discoveredIds.has(metas[1].id) ? 0.45 : 1.0) : f0;
+      const cur = sharedSiteFade.value;
+      if (Math.abs(cur.x - f0) > 1e-6 || Math.abs(cur.y - f1) > 1e-6) {
+        cur.set(f0, f1);
       }
-      // Gently calm tell glow once all sites in the world have been discovered
-      setUniformIfChanged(emissiveMaterial.uniforms.uGlobalFade, allDiscovered ? 0.45 : 1.0);
     },
     getDrawableCount(): number {
       return drawableCount;

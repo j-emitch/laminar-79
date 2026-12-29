@@ -130,68 +130,68 @@ vec3 cwApplyWeathering(inout vec4 cwDiffuse, inout float cwRoughness, inout floa
     vec3 cwP = vWeatherLocalPos;
     vec3 cwFlowP = vec3(cwP.x * 3.6, cwP.y * 3.6, cwP.z * 0.72);
     float cwForward = smoothstep(0.15, 0.88, -cwN.z);
-    float cwScorchForward = smoothstep(0.45, 0.92, -cwN.z);
+    float cwScorchForward = smoothstep(0.68, 0.96, -cwN.z);
     float cwBelly = smoothstep(0.10, 0.88, -cwN.y);
-    float cwScorchBelly = smoothstep(0.45, 0.92, -cwN.y);
+    float cwScorchBelly = smoothstep(0.68, 0.96, -cwN.y);
     float cwDorsal = smoothstep(0.08, 0.78, cwN.y);
     float cwFlank = 1.0 - smoothstep(0.32, 0.94, abs(cwN.y));
 
     if (cwSandAmt > 0.002) {
       float cwSandNoise = cwFbm2(cwFlowP * 1.45 + vec3(4.1, 2.3, 1.7));
       float cwSandMask = cwSandAmt * (0.10 + 0.42 * cwForward + 0.22 * cwFlank + 0.14 * cwBelly);
-      cwSandMask *= smoothstep(0.32, 0.84, cwSandNoise);
-      cwSandMask = clamp(cwSandMask, 0.0, 0.48);
+      cwSandMask *= smoothstep(0.34, 0.84, cwSandNoise);
+      cwSandMask = clamp(cwSandMask, 0.0, 0.36);
       vec3 cwSandAlbedo = vec3(0.68, 0.52, 0.34);
-      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwSandAlbedo, cwSandMask * 0.30);
-      cwRoughness = mix(cwRoughness, 0.82, cwSandMask * 0.65);
-      cwMetalness = mix(cwMetalness, 0.32, cwSandMask * 0.55);
+      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwSandAlbedo, cwSandMask * 0.24);
+      cwRoughness = mix(cwRoughness, 0.78, cwSandMask * 0.52);
+      cwMetalness = mix(cwMetalness, 0.44, cwSandMask * 0.36);
     }
 
     if (cwWetSaltAmt > 0.002) {
       float cwStreakNoise = cwFbm2(cwFlowP * 1.9 + vec3(-6.4, 3.2, 0.8));
       float cwWetMask = cwWetSaltAmt * (0.24 + 0.50 * cwFlank + 0.30 * cwBelly);
       cwWetMask *= (0.45 + 0.55 * cwStreakNoise);
-      cwWetMask = clamp(cwWetMask, 0.0, 0.82);
-      cwDiffuse.rgb *= mix(1.0, 0.80, cwWetMask * 0.55);
+      cwWetMask = clamp(cwWetMask, 0.0, 0.72);
+      cwDiffuse.rgb *= mix(1.0, 0.88, cwWetMask * 0.50);
       cwRoughness = mix(cwRoughness, 0.18, cwWetMask);
 
       float cwSaltNoise = cwFbm2(cwFlowP * 2.8 + vec3(11.3, -2.7, 5.9));
-      float cwSaltEdge = cwWetSaltAmt * smoothstep(0.50, 0.88, cwSaltNoise) * (0.20 + 0.70 * cwFlank);
-      cwSaltEdge = clamp(cwSaltEdge, 0.0, 0.48);
+      float cwSaltEdge = cwWetSaltAmt * smoothstep(0.52, 0.88, cwSaltNoise) * (0.20 + 0.70 * cwFlank);
+      cwSaltEdge = clamp(cwSaltEdge, 0.0, 0.38);
       vec3 cwSaltAlbedo = vec3(0.80, 0.84, 0.86);
-      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwSaltAlbedo, cwSaltEdge * 0.36);
-      cwRoughness = mix(cwRoughness, 0.76, cwSaltEdge * 0.85);
-      cwMetalness = mix(cwMetalness, 0.18, cwSaltEdge * 0.70);
+      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwSaltAlbedo, cwSaltEdge * 0.28);
+      cwRoughness = mix(cwRoughness, 0.74, cwSaltEdge * 0.72);
+      cwMetalness = mix(cwMetalness, 0.38, cwSaltEdge * 0.45);
     }
 
     if (cwFrostAmt > 0.002) {
       float cwFrostNoise = cwFbm2(cwP * 2.65 + vec3(2.5, 9.1, -4.3));
       float cwFrostMask = cwFrostAmt * (0.14 + 0.62 * cwDorsal + 0.36 * cwForward);
-      cwFrostMask *= smoothstep(0.30, 0.84, cwFrostNoise);
-      cwFrostMask = clamp(cwFrostMask, 0.0, 0.72);
+      cwFrostMask *= smoothstep(0.32, 0.84, cwFrostNoise);
+      cwFrostMask = clamp(cwFrostMask, 0.0, 0.56);
       float cwRimeGlint = smoothstep(0.62, 0.92, cwFrostNoise);
       vec3 cwFrostAlbedo = mix(vec3(0.76, 0.87, 0.97), vec3(0.92, 0.97, 1.0), cwRimeGlint * 0.55);
-      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwFrostAlbedo, cwFrostMask * 0.48);
-      cwRoughness = mix(cwRoughness, mix(0.64, 0.28, cwRimeGlint), cwFrostMask * 0.82);
-      cwMetalness = mix(cwMetalness, 0.20, cwFrostMask * 0.72);
+      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwFrostAlbedo, cwFrostMask * 0.36);
+      cwRoughness = mix(cwRoughness, mix(0.64, 0.28, cwRimeGlint), cwFrostMask * 0.75);
+      cwMetalness = mix(cwMetalness, 0.36, cwFrostMask * 0.46);
     }
 
     if (cwScorchAmt > 0.002 || cwGlowAmt > 0.002) {
       float cwCharNoise = cwFbm2(cwFlowP * 1.15 + vec3(-3.7, -5.1, 2.9));
-      float cwLeadingBias = clamp(0.68 * cwScorchForward + 0.42 * cwScorchBelly, 0.0, 1.0);
-      float cwCharMask = cwScorchAmt * cwLeadingBias * smoothstep(0.30, 0.82, cwCharNoise);
-      cwCharMask = clamp(cwCharMask, 0.0, 0.62);
+      float cwLeadingBias = clamp(0.65 * cwScorchForward + 0.35 * cwScorchBelly, 0.0, 1.0);
+      float cwCharMask = cwScorchAmt * cwLeadingBias * smoothstep(0.34, 0.84, cwCharNoise);
+      cwCharMask = clamp(cwCharMask, 0.0, 0.44);
       vec3 cwCharAlbedo = vec3(0.05, 0.04, 0.036);
-      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwCharAlbedo, cwCharMask * 0.68);
-      cwRoughness = mix(cwRoughness, 0.84, cwCharMask);
-      cwMetalness = mix(cwMetalness, 0.22, cwCharMask);
+      cwDiffuse.rgb = mix(cwDiffuse.rgb, cwCharAlbedo, cwCharMask * 0.48);
+      cwRoughness = mix(cwRoughness, 0.80, cwCharMask * 0.72);
+      cwMetalness = mix(cwMetalness, 0.40, cwCharMask * 0.48);
 
       if (cwGlowAmt > 0.002) {
-        float cwHeatZone = clamp(pow(max(cwScorchForward, 0.0), 1.45) + 0.35 * pow(max(cwScorchBelly, 0.0), 1.8), 0.0, 1.0);
+        float cwHeatZone = clamp(pow(max(cwScorchForward, 0.0), 1.85) + 0.24 * pow(max(cwScorchBelly, 0.0), 2.2), 0.0, 1.0);
         float cwHeatStreak = 0.55 + 0.45 * smoothstep(0.28, 0.84, cwCharNoise);
         float cwHotCore = cwGlowAmt * cwHeatZone * cwHeatStreak;
         vec3 cwEmberColor = mix(vec3(0.95, 0.26, 0.05), vec3(1.0, 0.68, 0.28), smoothstep(0.32, 0.92, cwHotCore));
-        cwScorchEmissive = min(cwEmberColor * cwHotCore * 0.72, vec3(0.75));
+        cwScorchEmissive = min(cwEmberColor * cwHotCore * 0.56, vec3(0.65));
       }
     }
 

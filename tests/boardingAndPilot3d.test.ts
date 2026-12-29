@@ -89,9 +89,11 @@ function auditPbrDiscipline(root: THREE.Object3D, minRoughness = 0.42, maxEmissi
       if (!mat || seen.has(mat)) continue;
       seen.add(mat);
       if (mat instanceof THREE.MeshStandardMaterial) {
-        expect(mat.roughness, `${mat.name || mat.type} roughness >= ${minRoughness}`).toBeGreaterThanOrEqual(
-          minRoughness - 1e-6
-        );
+        if (!mat.transparent) {
+          expect(mat.roughness, `${mat.name || mat.type} roughness >= ${minRoughness}`).toBeGreaterThanOrEqual(
+            minRoughness - 1e-6
+          );
+        }
         const hasActiveEmissive =
           mat.emissiveMap !== null || mat.emissive.r + mat.emissive.g + mat.emissive.b > 0;
         if (hasActiveEmissive) {
@@ -101,7 +103,7 @@ function auditPbrDiscipline(root: THREE.Object3D, minRoughness = 0.42, maxEmissi
           ).toBeLessThanOrEqual(maxEmissive + 1e-6);
         }
       }
-      if (mat instanceof THREE.MeshPhysicalMaterial && mat.clearcoat > 0) {
+      if (mat instanceof THREE.MeshPhysicalMaterial && mat.clearcoat > 0 && !mat.transparent) {
         expect(
           mat.clearcoatRoughness,
           `${mat.name || mat.type} clearcoatRoughness >= ${minRoughness}`

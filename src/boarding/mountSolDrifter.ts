@@ -208,6 +208,7 @@ function enforceMountPbrAndRenderOrder(
       if (m.transparent) hasTransparent = true;
       if (seen.has(m)) continue;
       seen.add(m);
+      if (m.transparent) continue;
       if (m instanceof THREE.MeshStandardMaterial) {
         if (m.roughness < MIN_ROUGHNESS) {
           m.roughness = MIN_ROUGHNESS;
@@ -459,11 +460,32 @@ export function createSolDrifterMount(): CraftMountSequence {
   );
 
   const lightPoolMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xffb44c,
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0xffb44c) },
+        uOpacity: { value: 0.025 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        void main() {
+          float r = clamp(length(vUv - vec2(0.5)) * 2.0, 0.0, 1.0);
+          float falloff = pow(max(1.0 - r, 0.0), 2.5);
+          float alpha = falloff * uOpacity;
+          gl_FragColor = vec4(uColor * alpha, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.11,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     })
   );
@@ -565,14 +587,16 @@ export function createSolDrifterMount(): CraftMountSequence {
     lowerRungs.push(rung);
   }
 
-  // Soft amber ground landing light pools (visible on land, renderOrder > 1 for water sorting)
-  const poolGeo = trackGeo(new THREE.CircleGeometry(0.88, 14));
+  // Soft amber ground landing light pools (radially feathered, gated low in dry-dock daylight)
+  const poolGeo = trackGeo(new THREE.CircleGeometry(0.88, 24));
   poolGeo.rotateX(-Math.PI * 0.5);
   const lightPools: THREE.Mesh[] = [];
   for (const side of [-1, 1] as const) {
     const pool = new THREE.Mesh(poolGeo, lightPoolMat);
     pool.position.set(side * 1.62, 0.015, -1.75);
     pool.scale.set(0.82, 1.0, 1.55);
+    pool.castShadow = false;
+    pool.receiveShadow = false;
     pool.renderOrder = 3;
     parkedRoot.add(pool);
     lightPools.push(pool);
@@ -580,6 +604,8 @@ export function createSolDrifterMount(): CraftMountSequence {
   const nosePool = new THREE.Mesh(poolGeo, lightPoolMat);
   nosePool.position.set(0, 0.014, -4.15);
   nosePool.scale.set(0.65, 1.0, 1.35);
+  nosePool.castShadow = false;
+  nosePool.receiveShadow = false;
   nosePool.renderOrder = 3;
   parkedRoot.add(nosePool);
   lightPools.push(nosePool);
@@ -661,6 +687,16 @@ export function createSolDrifterMount(): CraftMountSequence {
     lastRampDeploy = r;
   }
 
+  function updateLightPools(): void {
+    const boarding = clamp(Math.max(lastCanopyOpen, lastRampDeploy), 0, 1);
+    const poolOpacity = currentOnWater ? 0.0 : boarding > 0.02 ? 0.02 + boarding * 0.04 : 0.0;
+    const showPools = poolOpacity > 0.002;
+    lightPoolMat.uniforms.uOpacity.value = poolOpacity;
+    for (let i = 0; i < lightPools.length; i++) {
+      lightPools[i].visible = showPools;
+    }
+  }
+
   function applyWaterFloat(dt: number, simTime: number, onWater: boolean): void {
     if (onWater && !wasOnWater) {
       waterReboundY = -0.09;
@@ -693,19 +729,14 @@ export function createSolDrifterMount(): CraftMountSequence {
       parkedRoot.position.y = heave;
       parkedRoot.rotation.x = Math.sin(simTime * 1.05 + 0.4) * 0.014;
       parkedRoot.rotation.z = Math.cos(simTime * 0.88) * 0.018;
-      for (let i = 0; i < lightPools.length; i++) {
-        lightPools[i].visible = false;
-      }
     } else {
       waterReboundY = 0;
       waterReboundVel = 0;
       parkedRoot.position.y = 0;
       parkedRoot.rotation.x = 0;
       parkedRoot.rotation.z = 0;
-      for (let i = 0; i < lightPools.length; i++) {
-        lightPools[i].visible = true;
-      }
     }
+    updateLightPools();
   }
 
   // Initialize cleanly to sealed, stowed resting pose at y = 0
@@ -742,6 +773,8 @@ export function createSolDrifterMount(): CraftMountSequence {
       }
       if (onWater !== currentOnWater) {
         applyWaterFloat(0, 0, onWater);
+      } else {
+        updateLightPools();
       }
     },
 

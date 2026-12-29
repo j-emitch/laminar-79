@@ -485,6 +485,7 @@ function enforceMountPbrAndRenderOrder(
       if (m.transparent) hasTransparent = true;
       if (seen.has(m)) continue;
       seen.add(m);
+      if (m.transparent) continue;
       if (m instanceof THREE.MeshStandardMaterial) {
         if (m.roughness < MIN_ROUGHNESS) {
           m.roughness = MIN_ROUGHNESS;
@@ -701,22 +702,57 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
   );
 
   const cushionGlowMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0x7b6dff,
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uInnerColor: { value: new THREE.Color(0x9b82ff) },
+        uOuterColor: { value: new THREE.Color(0x5e4bff) },
+        uOpacity: { value: 0.0 },
+        uTime: { value: 0.0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uInnerColor;
+        uniform vec3 uOuterColor;
+        uniform float uOpacity;
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = (vUv - vec2(0.5)) * 2.0;
+          float r = clamp(length(p), 0.0, 1.0);
+          vec2 pSafe = length(p) > 1e-4 ? p : vec2(1e-4, 0.0);
+          float ang = atan(pSafe.y, pSafe.x);
+          float ring = smoothstep(0.20, 0.54, r) * pow(max(1.0 - smoothstep(0.48, 1.0, r), 0.0), 2.2);
+          float core = pow(max(1.0 - r, 0.0), 2.4) * 0.22;
+          float ripple = 0.86 + 0.14 * sin(ang * 6.0 - uTime * 2.8 + r * 6.0);
+          float edgeFade = 1.0 - smoothstep(0.86, 1.0, r);
+          float alpha = clamp((ring + core) * ripple * edgeFade * uOpacity, 0.0, 1.0);
+          vec3 col = mix(uInnerColor, uOuterColor, smoothstep(0.35, 0.95, r)) * alpha;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.24,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
     })
   );
 
-  // Ground-cushion glow halo (stays at ground/water surface beneath hullGroup)
-  const cushionRingGeo = trackGeo(new THREE.RingGeometry(1.35, 3.65, 48));
+  // Soft radial plasma ground-cushion halo (gated to active hover/water/boarding)
+  const cushionRingGeo = trackGeo(new THREE.CircleGeometry(3.85, 48));
   const cushionGlow = new THREE.Mesh(cushionRingGeo, cushionGlowMat);
   cushionGlow.name = 'velvet_saucer_ground_cushion_halo';
   cushionGlow.rotation.x = -Math.PI * 0.5;
   cushionGlow.position.y = 0.04;
+  cushionGlow.castShadow = false;
+  cushionGlow.receiveShadow = false;
   cushionGlow.renderOrder = 3;
+  cushionGlow.visible = false;
   group.add(cushionGlow);
 
   // Interior glowing violet cabin tub & ring revealed when iris opens
@@ -795,6 +831,30 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
   group.userData.landingPadsGroup = landingPadsGroup;
 
   let disposed = false;
+  let currentGearDeploy = 1;
+  let currentOnWater = false;
+  let currentCanopyOpen = 0;
+  let currentRampDeploy = 0;
+  let currentSimTime = 0;
+
+  function updateCushionGlow(): void {
+    const hoverActive = currentGearDeploy < 0.95;
+    const boardingFactor = clamp(Math.max(currentCanopyOpen, currentRampDeploy), 0, 1);
+    const boardingActive = boardingFactor > 0.02;
+    const active = currentOnWater || hoverActive || boardingActive;
+    cushionGlow.visible = active;
+    if (!active) {
+      cushionGlowMat.uniforms.uOpacity.value = 0.0;
+      return;
+    }
+    const cushionScale = 1.0 + Math.sin(currentSimTime * 2.2) * 0.025 + (currentOnWater ? 0.05 : 0);
+    cushionGlow.scale.set(cushionScale, cushionScale, 1);
+    cushionGlowMat.uniforms.uTime.value = currentSimTime;
+    const waterOpacity = currentOnWater ? 0.24 + Math.sin(currentSimTime * 2.6) * 0.04 : 0;
+    const hoverOpacity = hoverActive ? clamp((0.95 - currentGearDeploy) / 0.35, 0, 1) * 0.24 : 0;
+    const boardingOpacity = boardingActive ? boardingFactor * 0.1 : 0;
+    cushionGlowMat.uniforms.uOpacity.value = Math.max(waterOpacity, hoverOpacity, boardingOpacity);
+  }
 
   function applyArticulation(
     canopyRaw: number,
@@ -806,6 +866,10 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     const r = clamp(finiteOr(rampRaw, 0), 0, 1);
     const t = finiteOr(simTime, 0);
     const waterMode = Boolean(onWater);
+    currentCanopyOpen = c;
+    currentRampDeploy = r;
+    currentOnWater = waterMode;
+    currentSimTime = t;
 
     // Ground-cushion subtle settle on land vs gentle buoyant bob on water
     if (waterMode) {
@@ -820,12 +884,8 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
       landingPadsGroup.position.y = 0;
     }
 
-    // Ground-cushion halo gentle breath (never whiteout)
-    const cushionScale = 1.0 + Math.sin(t * 2.2) * 0.025 + (waterMode ? 0.05 : 0);
-    cushionGlow.scale.set(cushionScale, cushionScale, 1);
-    cushionGlowMat.opacity = waterMode
-      ? 0.28 + Math.sin(t * 2.6) * 0.05
-      : 0.16 + Math.sin(t * 2.0) * 0.03;
+    // Soft radial plasma cushion halo gated to active hover/water/boarding
+    updateCushionGlow();
 
     // 6 radial dorsal iris petals pivot + tangential iris swirl + slide radially outward
     const easedC = smoothstep(0, 1, c);
@@ -885,11 +945,13 @@ export function createVelvetSaucerMount(): VelvetSaucerMount {
     setGearDeploy(t: number): void {
       if (disposed) return;
       const clean = clamp(finiteOr(t, 1), 0, 1);
+      currentGearDeploy = clean;
       exterior.setGearDeploy(clean);
       const showGlow = clean > 0.12;
       for (let i = 0; i < padGlowMeshes.length; i++) {
         padGlowMeshes[i].visible = showGlow;
       }
+      updateCushionGlow();
     },
 
     setControlSurfaces(pitch: number, roll: number, yaw: number): void {

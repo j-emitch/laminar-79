@@ -40,6 +40,20 @@ export interface BodyCapsule {
   radius: number;
 }
 
+export interface BodyAABB {
+  min: Vec3;
+  max: Vec3;
+}
+
+/**
+ * Default backpack collision AABB in pilot3dModel.ts spinePivot space.
+ * Matches backpack shell + side ribs + dorsal stripe ([±0.175, 0.085..0.44, 0.12..0.268]).
+ */
+export const DEFAULT_PILOT_BACKPACK_AABB: Readonly<BodyAABB> = {
+  min: { x: -0.175, y: 0.085, z: 0.12 },
+  max: { x: 0.175, y: 0.44, z: 0.268 },
+};
+
 export interface VerletChainConfig {
   readonly name: SecondaryChainName;
   readonly nodeCount: number;
@@ -281,6 +295,12 @@ export interface PilotSecondaryInput {
    */
   bodyCapsule?: Readonly<BodyCapsule> | null;
   /**
+   * Optional dorsal backpack collision AABB preventing scarf/chain penetration.
+   * Defaults to `DEFAULT_PILOT_BACKPACK_AABB` when `bodyCapsule` is active and omitted;
+   * pass `null` to disable.
+   */
+  backpackBox?: Readonly<BodyAABB> | null;
+  /**
    * Frame coupling mode: `'local'` applies full inertial `-acceleration` (default),
    * `'world'` scales extra acceleration impulse down because moving world anchors already impart inertia.
    */
@@ -302,6 +322,11 @@ let _capAx = 0, _capAy = 0, _capAz = 0;
 let _capBx = 0, _capBy = 0, _capBz = 0;
 let _capRad = 0;
 let _capValid = false;
+let _boxMinX = 0, _boxMinY = 0, _boxMinZ = 0;
+let _boxMaxX = 0, _boxMaxY = 0, _boxMaxZ = 0;
+let _boxValid = false;
+let _lastPushAxis = -1; // 0=X, 1=Y, 2=Z
+let _lastPushFace = 0;
 
 function finiteOr(v: number | undefined, fallback: number): number {
   return v !== undefined && Number.isFinite(v) ? v : fallback;
@@ -409,6 +434,30 @@ function loadCapsule(capsule: Readonly<BodyCapsule> | null | undefined): void {
   _capBx = bx; _capBy = by; _capBz = bz;
   _capRad = clamp(rad, 0.01, 2.0);
   _capValid = true;
+}
+
+function loadBackpackBox(box: Readonly<BodyAABB> | null | undefined): void {
+  if (!box) {
+    _boxValid = false;
+    return;
+  }
+  const minX = finiteOr(box.min?.x, NaN);
+  const minY = finiteOr(box.min?.y, NaN);
+  const minZ = finiteOr(box.min?.z, NaN);
+  const maxX = finiteOr(box.max?.x, NaN);
+  const maxY = finiteOr(box.max?.y, NaN);
+  const maxZ = finiteOr(box.max?.z, NaN);
+  if (
+    !Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(minZ) ||
+    !Number.isFinite(maxX) || !Number.isFinite(maxY) || !Number.isFinite(maxZ) ||
+    maxX <= minX || maxY <= minY || maxZ <= minZ
+  ) {
+    _boxValid = false;
+    return;
+  }
+  _boxMinX = minX; _boxMinY = minY; _boxMinZ = minZ;
+  _boxMaxX = maxX; _boxMaxY = maxY; _boxMaxZ = maxZ;
+  _boxValid = true;
 }
 
 function sanitizeVec3IntoStart(v: Readonly<Vec3> | undefined, fb: Readonly<Vec3>): void {
@@ -691,6 +740,192 @@ export function pushPointOutOfCapsule(
     _fbX = 0; _fbY = 0; _fbZ = 1;
   }
   return pushNodeOutOfScratchCapsule(outPos, outIdx, Math.max(0, finiteOr(margin, 0)));
+}
+
+export function isPointInsideAABB(
+  p: Readonly<Vec3>,
+  box: Readonly<BodyAABB>,
+  margin = 0
+): boolean {
+  const m = Math.max(0, finiteOr(margin, 0));
+  return (
+    p.x > box.min.x - m &&
+    p.x < box.max.x + m &&
+    p.y > box.min.y - m &&
+    p.y < box.max.y + m &&
+    p.z > box.min.z - m &&
+    p.z < box.max.z + m
+  );
+}
+
+function pushNodeOutOfScratchBox(
+  pos: Float64Array,
+  idx: number,
+  margin: number
+): boolean {
+  _lastPushAxis = -1;
+  if (!_boxValid) return false;
+  const minX = _boxMinX - margin;
+  const maxX = _boxMaxX + margin;
+  const minY = _boxMinY - margin;
+  const maxY = _boxMaxY + margin;
+  const minZ = _boxMinZ - margin;
+  const maxZ = _boxMaxZ + margin;
+
+  const px = pos[idx];
+  const py = pos[idx + 1];
+  const pz = pos[idx + 2];
+
+  if (px <= minX || px >= maxX || py <= minY || py >= maxY || pz <= minZ || pz >= maxZ) {
+    return false;
+  }
+
+  // Compute exit distances to all 6 faces; prefer +Z (aft of backpack) on ties so dorsal cloth drapes rearward.
+  const dPosZ = maxZ - pz;
+  const dNegX = px - minX;
+  const dPosX = maxX - px;
+  const dPosY = maxY - py;
+  const dNegY = py - minY;
+  const dNegZ = pz - minZ;
+
+  let bestD = dPosZ;
+  let axis = 2;
+  let face = maxZ;
+
+  if (dNegX < bestD) { bestD = dNegX; axis = 0; face = minX; }
+  if (dPosX < bestD) { bestD = dPosX; axis = 0; face = maxX; }
+  if (dPosY < bestD) { bestD = dPosY; axis = 1; face = maxY; }
+  if (dNegY < bestD) { bestD = dNegY; axis = 1; face = minY; }
+  // Slight preference against pushing forward (-Z) into the torso gap unless strongly closer.
+  if (dNegZ + 0.015 < bestD) { bestD = dNegZ; axis = 2; face = minZ; }
+
+  if (axis === 0) pos[idx] = face;
+  else if (axis === 1) pos[idx + 1] = face;
+  else pos[idx + 2] = face;
+
+  _lastPushAxis = axis;
+  _lastPushFace = face;
+  return true;
+}
+
+/**
+ * Slides a node pushed onto an AABB exit face tangentially so it preserves `targetLen`
+ * from parent `pIdx` without re-entering the box.
+ */
+function projectNodeOutsideBoxTangent(
+  pos: Float64Array,
+  pIdx: number,
+  cIdx: number,
+  targetLen: number,
+  axis: number,
+  face: number,
+  margin: number
+): void {
+  const px = pos[pIdx];
+  const py = pos[pIdx + 1];
+  const pz = pos[pIdx + 2];
+
+  if (axis === 0 && Math.abs(face - px) >= targetLen - 1e-5) {
+    axis = 2;
+    face = _boxMaxZ + margin;
+  } else if (axis === 1 && Math.abs(face - py) >= targetLen - 1e-5) {
+    axis = 2;
+    face = _boxMaxZ + margin;
+  }
+
+  if (axis === 2) {
+    const dz = face - pz;
+    const remSq = targetLen * targetLen - dz * dz;
+    if (remSq <= 1e-10) {
+      // Face plane is at or beyond reach from parent; keep node on face as close as possible.
+      pos[cIdx] = px;
+      pos[cIdx + 1] = py;
+      pos[cIdx + 2] = face;
+      return;
+    }
+    const r = Math.sqrt(remSq);
+    let tx = pos[cIdx] - px;
+    let ty = pos[cIdx + 1] - py;
+    const tl = Math.sqrt(tx * tx + ty * ty);
+    if (tl > 1e-8) {
+      tx /= tl; ty /= tl;
+    } else {
+      tx = _restDirX; ty = _restDirY;
+      const rl = Math.sqrt(tx * tx + ty * ty);
+      if (rl > 1e-8) { tx /= rl; ty /= rl; } else { tx = 0; ty = -1; }
+    }
+    pos[cIdx] = px + tx * r;
+    pos[cIdx + 1] = py + ty * r;
+    pos[cIdx + 2] = face;
+    return;
+  }
+
+  if (axis === 0) {
+    const dx = face - px;
+    const remSq = targetLen * targetLen - dx * dx;
+    if (remSq <= 1e-10) {
+      pos[cIdx] = face;
+      pos[cIdx + 1] = py;
+      pos[cIdx + 2] = pz;
+      return;
+    }
+    const r = Math.sqrt(remSq);
+    let ty = pos[cIdx + 1] - py;
+    let tz = pos[cIdx + 2] - pz;
+    const tl = Math.sqrt(ty * ty + tz * tz);
+    if (tl > 1e-8) {
+      ty /= tl; tz /= tl;
+    } else {
+      ty = _restDirY; tz = _restDirZ;
+      const rl = Math.sqrt(ty * ty + tz * tz);
+      if (rl > 1e-8) { ty /= rl; tz /= rl; } else { ty = -1; tz = 0; }
+    }
+    pos[cIdx] = face;
+    pos[cIdx + 1] = py + ty * r;
+    pos[cIdx + 2] = pz + tz * r;
+    return;
+  }
+
+  if (axis === 1) {
+    const dy = face - py;
+    const remSq = targetLen * targetLen - dy * dy;
+    if (remSq <= 1e-10) {
+      pos[cIdx] = px;
+      pos[cIdx + 1] = face;
+      pos[cIdx + 2] = pz;
+      return;
+    }
+    const r = Math.sqrt(remSq);
+    let tx = pos[cIdx] - px;
+    let tz = pos[cIdx + 2] - pz;
+    const tl = Math.sqrt(tx * tx + tz * tz);
+    if (tl > 1e-8) {
+      tx /= tl; tz /= tl;
+    } else {
+      tx = _restDirX; tz = _restDirZ;
+      const rl = Math.sqrt(tx * tx + tz * tz);
+      if (rl > 1e-8) { tx /= rl; tz /= rl; } else { tx = 0; tz = 1; }
+    }
+    pos[cIdx] = px + tx * r;
+    pos[cIdx + 1] = face;
+    pos[cIdx + 2] = pz + tz * r;
+  }
+}
+
+export function pushPointOutOfAABB(
+  px: number,
+  py: number,
+  pz: number,
+  box: Readonly<BodyAABB>,
+  margin: number,
+  outPos: Float64Array,
+  outIdx: number
+): boolean {
+  outPos[outIdx] = px;
+  outPos[outIdx + 1] = py;
+  outPos[outIdx + 2] = pz;
+  loadBackpackBox(box);
+  return pushNodeOutOfScratchBox(outPos, outIdx, Math.max(0, finiteOr(margin, 0)));
 }
 
 function clampSegmentToCone(
@@ -1074,10 +1309,16 @@ function stepSingleChainSubstep(
         }
       }
 
-      // Body-capsule push-out before reaching solve on final pass (keeps distance exact when clear).
+      // Body-capsule & backpack-AABB push-out before reaching solve on final pass (keeps distance exact when clear).
       if (_capValid) {
         for (let i = 1; i <= lastFree; i++) {
           pushNodeOutOfScratchCapsule(pos, i * 3, cfg.capsuleMargin);
+        }
+      }
+      if (_boxValid) {
+        const boxMargin = Math.min(cfg.capsuleMargin, 0.008);
+        for (let i = 1; i <= lastFree; i++) {
+          pushNodeOutOfScratchBox(pos, i * 3, boxMargin);
         }
       }
 
@@ -1111,16 +1352,23 @@ function stepSingleChainSubstep(
         }
       }
 
-      // Body-capsule push-out (keeps antenna, scarf, and straps outside chest/back).
+      // Body-capsule & backpack-AABB push-out (keeps antenna, scarf, and straps outside chest/back/backpack).
       if (_capValid) {
         for (let i = 1; i <= lastFree; i++) {
           pushNodeOutOfScratchCapsule(pos, i * 3, cfg.capsuleMargin);
+        }
+      }
+      if (_boxValid) {
+        const boxMargin = Math.min(cfg.capsuleMargin, 0.008);
+        for (let i = 1; i <= lastFree; i++) {
+          pushNodeOutOfScratchBox(pos, i * 3, boxMargin);
         }
       }
     }
   }
 
   // Final exact endpoint pinning + residual distribution (dual-pinned) or forward projection (single-pinned).
+  const finalBoxMargin = Math.min(cfg.capsuleMargin, 0.008);
   if (chain.dualPinned) {
     // Distribute tiny residual from last backward FABRIK pass linearly so both pins are exact
     // while segment lengths stay tightly conserved.
@@ -1143,12 +1391,29 @@ function stepSingleChainSubstep(
         pushNodeOutOfScratchCapsule(pos, i * 3, cfg.capsuleMargin);
       }
     }
+    if (_boxValid) {
+      for (let i = 1; i <= lastFree; i++) {
+        pushNodeOutOfScratchBox(pos, i * 3, finalBoxMargin);
+      }
+    }
   } else {
     pos[0] = _spx; pos[1] = _spy; pos[2] = _spz;
     for (let i = 0; i < n - 1; i++) {
-      solveDistancePair(pos, i * 3, (i + 1) * 3, 0, 1, effectiveSegLen, maxAllowedSegLen);
+      const pIdx = i * 3;
+      const cIdx = (i + 1) * 3;
+      solveDistancePair(pos, pIdx, cIdx, 0, 1, effectiveSegLen, maxAllowedSegLen);
       if (_capValid) {
-        pushNodeOutOfScratchCapsule(pos, (i + 1) * 3, cfg.capsuleMargin);
+        pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
+      }
+      if (_boxValid && pushNodeOutOfScratchBox(pos, cIdx, finalBoxMargin)) {
+        const axis = _lastPushAxis;
+        const face = _lastPushFace;
+        projectNodeOutsideBoxTangent(pos, pIdx, cIdx, effectiveSegLen, axis, face, finalBoxMargin);
+        if (_capValid) {
+          pushNodeOutOfScratchCapsule(pos, cIdx, cfg.capsuleMargin);
+        }
+        // Re-guarantee zero AABB penetration if capsule push moved node toward the box.
+        pushNodeOutOfScratchBox(pos, cIdx, finalBoxMargin);
       }
     }
   }
@@ -1178,6 +1443,13 @@ export function stepPilotSecondaryPhysics(
 
   setBasis(input.right, input.up, input.forward);
   loadCapsule(input.bodyCapsule);
+  loadBackpackBox(
+    input.backpackBox !== undefined
+      ? input.backpackBox
+      : input.bodyCapsule
+        ? DEFAULT_PILOT_BACKPACK_AABB
+        : null
+  );
 
   const clampedDt = clamp(dt, 0, MAX_FRAME_DT_SEC);
   const substeps = clamp(Math.ceil(clampedDt / MAX_SUBSTEP_DT_SEC), 1, MAX_SUBSTEPS_PER_STEP);

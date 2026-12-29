@@ -1054,24 +1054,25 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
     tailTab: boolean,
     craft?: AircraftState
   ): void {
-    const height = loadPage ? 25 : 22;
+    const height = 21;
     ctx.save();
     ctx.fillStyle = '#071520';
-    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, loadPage ? 29 : height);
+    ctx.fillRect(HEADER_X, HEADER_Y, HEADER_W, height);
     ctx.textAlign = 'center';
-    ctx.font = loadPage ? 'bold 27px monospace' : 'bold 23px monospace';
+    ctx.font = loadPage ? 'bold 19px monospace' : 'bold 18px monospace';
     const tab = (x: number, w: number, text: string, active: boolean, tint: string) => {
       if (active) {
         ctx.fillStyle = tint;
         ctx.fillRect(x, HEADER_Y, w, height);
       }
       ctx.fillStyle = active ? '#00111d' : '#bef5ff';
-      ctx.fillText(text, x + w / 2, loadPage ? 24 : 19, w - 5);
+      ctx.fillText(text, x + w / 2, 17, w - 8);
     };
-    // Clear the two projecting brow bolts at the left edge of Sol's glass.
-    tab(63, 100, polar ? '1 POLAR' : '1 AERO', mode === 'aero', '#5af4ff');
-    tab(165, 87, '2 NAV', mode === 'nav', '#42ffd2');
-    tab(254, 114, '3 ORBIT', mode === 'orbit', '#ffd166');
+    // Clear the two projecting brow bolts at the left edge of Sol's glass,
+    // with 7px inter-tab gutters so tabs remain distinct at 720p.
+    tab(63, 96, polar ? '1 POLAR' : '1 AERO', mode === 'aero', '#5af4ff');
+    tab(166, 82, '2 NAV', mode === 'nav', '#42ffd2');
+    tab(255, 110, '3 ORBIT', mode === 'orbit', '#ffd166');
     const flowChain = Math.min(
       10,
       Math.max(0, Math.round(craft?.aero.flowChainRank ?? craft?.flight?.flowChain ?? 0))
@@ -1102,7 +1103,7 @@ export class CockpitCrtDisplay implements CrtDisplaySystem {
           : flowChain >= 1 && !radioRxActive
             ? '#38f8b0'
             : '#ffbf59';
-    tab(370, 128, rightLabel, rightActive, rightTint);
+    tab(372, 126, rightLabel, rightActive, rightTint);
     ctx.restore();
   }
 

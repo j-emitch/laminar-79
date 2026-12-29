@@ -326,6 +326,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     cockpitSunLightOrigBias: -0.0005,
     cockpitSunLightOrigNormalBias: 0.005,
     nearCascadeActive: false,
+    nearCascadeHasRendered: false,
     lastNearShadowMatrix: new THREE.Matrix4(),
     lastNearShadowCenter: new THREE.Vector3(),
     nearSunShadowStateOut: {
@@ -337,6 +338,7 @@ function makeHC2RendererRig(initialTier: QualityTier = 'ULTRA') {
     },
     nearOuterVisScratch: [],
     nearStrataVisScratch: [],
+    nearPropVisScratch: [],
     composer: { render: composerRender, setPixelRatio: noop, setSize: noop, reset: vi.fn(), passes: [], dispose: vi.fn() },
     composerRtType: THREE.HalfFloatType,
     depths: null,
@@ -1215,5 +1217,295 @@ describe('WorldRenderer HC2 Integration', () => {
     for (const rimMat of rivalVis.rimLightMats) {
       expect(rimMat.opacity).toBeLessThanOrEqual(0.85);
     }
+  });
+
+  it('gates nearCascadeActive/uHasNearSunShadow on nearCascadeHasRendered and culls large non-occluders during shadowScratchRT pass with exact restore', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals } = createTestSim('twin_mirrors', vec3(0, 40, 0));
+    signals.playerAgl = 40;
+
+    // Pre-populate both shadow maps to simulate returning from cockpit mode with a stale Layer-1 shadow map!
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+    rig.cockpitSunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+
+    const nearCasterProp = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    nearCasterProp.castShadow = true;
+    nearCasterProp.visible = true;
+    const farProp = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    farProp.castShadow = false;
+    farProp.visible = true;
+    const alreadyHiddenProp = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 1);
+    alreadyHiddenProp.castShadow = false;
+    alreadyHiddenProp.visible = false;
+    rig.biomePropsHandle.meshes = [nearCasterProp, farProp, alreadyHiddenProp];
+
+    const cloudStratum = new THREE.Mesh();
+    cloudStratum.visible = true;
+    rig.cloudDeckHandle.mesh.visible = true;
+    rig.cloudDeckHandle.strataMeshes = [cloudStratum];
+
+    const outerMesh = (rig.raw.outerTerrainMeshes as THREE.Mesh[])[0];
+    outerMesh.visible = true;
+    rig.terrainHandle.mesh.visible = true;
+    rig.waterHandle.mesh.visible = true;
+    rig.scenicLandmarks.group.visible = true;
+
+    const pilotGroup = new THREE.Group();
+    pilotGroup.visible = true;
+    rig.raw.onFootPilot = { group: pilotGroup, setFirstPersonMode: vi.fn(), setLocomotionContext: vi.fn(), update: vi.fn(), dispose: vi.fn() };
+    sim.deployOnFoot();
+
+    // Capture exact .visible flags during shadowScratchRT render pass
+    const visSnapshot: Record<string, boolean> = {};
+    rig.rendererRender.mockImplementationOnce(() => {
+      visSnapshot.innerTerrain = rig.terrainHandle.mesh.visible;
+      visSnapshot.innerWater = rig.waterHandle.mesh.visible;
+      visSnapshot.outerTerrain = outerMesh.visible;
+      visSnapshot.scenicLandmarks = rig.scenicLandmarks.group.visible;
+      visSnapshot.cloudMesh = rig.cloudDeckHandle.mesh.visible;
+      visSnapshot.cloudStratum = cloudStratum.visible;
+      visSnapshot.farProp = farProp.visible;
+      visSnapshot.nearCasterProp = nearCasterProp.visible;
+      visSnapshot.pilot = pilotGroup.visible;
+      rig.passLog.push('shadowScratchRT');
+    });
+
+    // Switching to exterior resets nearCascadeHasRendered -> false even with non-null shadow.map!
+    rig.wr.setCockpitVisible(false);
+    expect(rig.raw.nearCascadeHasRendered).toBe(false);
+    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(false);
+    expect(rig.wr.getNearSunShadowState().enabled).toBe(false);
+
+    // Block shadowScratchRT via planar reflection on frame 0 -> nearCascadeActive MUST remain false!
+    vi.spyOn(rig.planarReflection, 'renderIfDue').mockReturnValueOnce(true);
+    rig.raw.lastRtSlot = 'sunShadow';
+    rig.raw.cockpitShadowForceRefresh = false;
+    rig.raw.shadowForceRefresh = false;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.raw.nearCascadeHasRendered).toBe(false);
+    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(false);
+    expect(rig.terrainHandle.setNearSunShadow).toHaveBeenLastCalledWith(
+      null,
+      expect.any(THREE.Matrix4),
+      false,
+      expect.anything(),
+      18
+    );
+
+    // Next frame runs shadowScratchRT -> culls non-occluders, keeps near casters & pilot, restores exact flags, enables near cascade!
+    rig.passLog.length = 0;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.passLog).toContain('shadowScratchRT');
+    expect(visSnapshot).toEqual({
+      innerTerrain: false,
+      innerWater: false,
+      outerTerrain: false,
+      scenicLandmarks: false,
+      cloudMesh: false,
+      cloudStratum: false,
+      farProp: false,
+      nearCasterProp: true,
+      pilot: true,
+    });
+    expect(rig.terrainHandle.mesh.visible).toBe(true);
+    expect(rig.waterHandle.mesh.visible).toBe(true);
+    expect(outerMesh.visible).toBe(true);
+    expect(rig.scenicLandmarks.group.visible).toBe(true);
+    expect(rig.cloudDeckHandle.mesh.visible).toBe(true);
+    expect(cloudStratum.visible).toBe(true);
+    expect(farProp.visible).toBe(true);
+    expect(alreadyHiddenProp.visible).toBe(false);
+    expect(nearCasterProp.visible).toBe(true);
+    expect(rig.raw.nearCascadeHasRendered).toBe(true);
+    expect(rig.wr.getActiveSceneStats().nearCascadeActive).toBe(true);
+    expect(rig.wr.getNearSunShadowState().enabled).toBe(true);
+  });
+
+  it('tightens aboveKarmanVacuum to pPos.y > karmanAltitudeM and gates planarReflection off above karmanAltitudeM * 0.85', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 1080, 0));
+    if (player.flight) {
+      player.flight.karmanAltitudeM = 1200;
+    }
+    signals.playerAgl = 80;
+    signals.overWater = true;
+    rig.sunLight.shadow.map = { texture: new THREE.Texture(), dispose: vi.fn() } as unknown as THREE.WebGLRenderTarget;
+
+    // 1080m > 0.85 * 1200 (1020m), but <= 1200m: NOT vacuum (sunShadow ready), planar gated OFF!
+    rig.raw.lastRtSlot = 'mirrorRT';
+    rig.passLog.length = 0;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.terrainHandle.setSunShadow).toHaveBeenLastCalledWith(
+      rig.sunLight.shadow.map.texture,
+      expect.any(THREE.Matrix4),
+      true
+    );
+    expect(rig.passLog).not.toContain('planarReflRT');
+    expect(rig.wr.getActiveSceneStats().planarReflectionFade).toBe(0);
+    expect(rig.waterHandle.setPlanarReflection.mock.calls.at(-1)?.[2]).toBe(false);
+
+    // 1250m > 1200m (tightened from old 1450m): IS vacuum -> sunShadow disabled cleanly!
+    player.pos.y = 1250;
+    player.prevPos.y = 1250;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(rig.terrainHandle.setSunShadow).toHaveBeenLastCalledWith(
+      rig.sunLight.shadow.map.texture,
+      expect.any(THREE.Matrix4),
+      false
+    );
+    expect(rig.wr.getActiveSceneStats().planarReflectionFade).toBe(0);
+  });
+
+  it('fades orbital periapsis ring/shell by max(orbitAltFactor, zoneProximity), suppresses calm-cruise probeLines, pins setQualityTier, uses fixed discVisualPool, and forwards reentrySurgeG', () => {
+    const rig = makeHC2RendererRig('ULTRA');
+    const { sim, signals, player } = createTestSim('twin_mirrors', vec3(0, 120, 0));
+    if (player.flight) {
+      player.flight.karmanAltitudeM = 1200;
+    }
+
+    // Attach mock gravity body + orbitingPlanetVisual with shellMesh & uVisibility
+    const bodyPos = { x: 0, y: 1200, z: -800 };
+    (sim as unknown as { gravity: { bodies: Array<{ id: string; name: string; pos: typeof bodyPos }> } }).gravity = {
+      bodies: [{ id: 'pyre_79', name: 'PYRE-79', pos: bodyPos }],
+    };
+    const shellMesh = new THREE.Mesh();
+    const shellUniforms = {
+      uTime: { value: 0 },
+      uBeat: { value: 0 },
+      uSlingshotIntensity: { value: 0 },
+      uGravityPull: { value: 0 },
+      uVisibility: { value: 1 },
+    };
+    const periapsisRingMat = new THREE.MeshBasicMaterial({ opacity: 0.5, transparent: true });
+    const periapsisRingMesh = new THREE.Mesh(new THREE.BufferGeometry(), periapsisRingMat);
+    rig.raw.orbitingPlanetVisuals = [
+      {
+        bodyId: 'pyre_79',
+        root: new THREE.Group(),
+        planetMesh: new THREE.Mesh(),
+        planetUniforms: { uTime: { value: 0 }, uPlanetCenter: { value: new THREE.Vector3() } },
+        ringUniforms: null,
+        shellUniforms,
+        shellMesh,
+        periapsisRingMat,
+        periapsisRingMesh,
+        radius: 60,
+        periapsisShellRadius: 100,
+        spinSpeed: 0.1,
+      },
+    ];
+
+    // Low altitude + far from body -> both ring & shell hidden with 0 opacity/visibility
+    (rig.raw.scratchCamWorldPos as THREE.Vector3).set(0, 120, 0);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(shellMesh.visible).toBe(false);
+    expect(shellUniforms.uVisibility.value).toBe(0);
+    expect(periapsisRingMesh.visible).toBe(false);
+    expect(periapsisRingMat.opacity).toBe(0);
+
+    // Low altitude + approaching body inside periapsis shell -> zoneProximity drives smooth fade in
+    bodyPos.y = 120;
+    bodyPos.z = -50;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(shellMesh.visible).toBe(true);
+    expect(shellUniforms.uVisibility.value).toBeCloseTo(1, 3);
+    expect(periapsisRingMesh.visible).toBe(true);
+    expect(periapsisRingMat.opacity).toBeGreaterThan(0.4);
+
+    // High altitude + far from body -> orbitAltFactor drives full visibility
+    bodyPos.y = 2000;
+    bodyPos.z = -2000;
+    player.pos.y = 1080;
+    player.prevPos.y = 1080;
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect(shellMesh.visible).toBe(true);
+    expect(shellUniforms.uVisibility.value).toBeCloseTo(1, 3);
+    expect(periapsisRingMesh.visible).toBe(true);
+    expect(periapsisRingMat.opacity).toBeGreaterThan(0.14);
+
+    // Calm clear cruise suppresses probeLines; turbulence reveals them smoothly
+    const probeGeo = new THREE.BufferGeometry();
+    probeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(2 * 3), 3));
+    probeGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(2 * 3), 3));
+    const probeMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.72 });
+    const probeLines = new THREE.LineSegments(probeGeo, probeMat);
+    rig.raw.probeGeo = probeGeo;
+    rig.raw.probeLines = probeLines;
+    rig.raw.probeOffsets = [{ angle: 0, radius: 2.5, zPhase: 0.1 }];
+    player.flowSample.turbulence = 0.02;
+    player.aero.separationX = 1.0;
+    player.aero.energyRate = 0.0;
+    player.aero.ridgeLift = 0.0;
+    player.aero.venturiBoost = 0.0;
+    player.aero.slingshotPulse = 0.0;
+    player.aero.soarBoostPulse = 0.0;
+    player.aero.boostLevel = 0.0;
+    player.aero.alpha = 0.02;
+    signals.playerRidgeLift = 0;
+    signals.playerVenturiBoost = 0;
+    signals.playerSlingshotPulse = 0;
+    signals.playerBoostLevel = 0;
+    (WorldRenderer.prototype as unknown as {
+      updateLocalProbeStreamlines: (p: typeof player, s: typeof signals) => void;
+    }).updateLocalProbeStreamlines.call(rig.raw, player, signals);
+    expect(probeLines.visible).toBe(false);
+    expect(probeMat.opacity).toBe(0);
+
+    player.flowSample.turbulence = 0.55;
+    (WorldRenderer.prototype as unknown as {
+      updateLocalProbeStreamlines: (p: typeof player, s: typeof signals) => void;
+    }).updateLocalProbeStreamlines.call(rig.raw, player, signals);
+    expect(probeLines.visible).toBe(true);
+    expect(probeMat.opacity).toBeCloseTo(0.72, 4);
+
+    // setQualityTier forwards pinned flag (both mock spy and real FrameGovernor)
+    rig.wr.setQualityTier('ULTRA', true);
+    expect(rig.frameGovernor.setQualityTier).toHaveBeenLastCalledWith('ULTRA', true);
+    rig.wr.setQualityTier('HIGH', false);
+    expect(rig.frameGovernor.setQualityTier).toHaveBeenLastCalledWith('HIGH', false);
+    const realGov = new FrameGovernor({ nativePixelRatio: 1 });
+    rig.raw.frameGovernor = realGov;
+    rig.wr.setQualityTier('ULTRA', true);
+    expect(realGov.isPinned).toBe(true);
+    for (let i = 0; i < 6; i++) {
+      expect(realGov.recordFrame(250)).toBe(false);
+    }
+    expect(realGov.qualityTier).toBe('ULTRA');
+
+    // Empty fixed discVisualPool never allocates lazy BufferGeometry
+    rig.raw.frameGovernor = rig.frameGovernor;
+    rig.raw.discVisualPool = [];
+    rig.raw.discVisuals = new Map();
+    sim.projectiles.push({
+      id: 99,
+      ownerId: player.id,
+      pos: vec3(0, 100, -10),
+      prevPos: vec3(0, 100, -10),
+      vel: vec3(0, 0, -50),
+      spinAxis: vec3(0, 1, 0),
+      spinRate: 12,
+      radius: 1.5,
+      age: 0,
+      maxAge: 4,
+      overdrive: false,
+      trail: [],
+    } as unknown as (typeof sim.projectiles)[number]);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect((rig.raw.discVisuals as Map<number, unknown>).size).toBe(0);
+    sim.projectiles.length = 0;
+
+    // reentrySurgeG forwarded from spaceTel.reentryForces.gLoadHint into headInput
+    vi.spyOn(sim, 'getSpaceDynamicsTelemetry').mockReturnValue({
+      maxQ: { normalizedLoad: 0.1, structuralRumble: 0, condensationCollar: 0, overstressed: false },
+      cloudPunch: {
+        initialized: true, prevInCloudFactor: 0, prevAltM: 500, inCloudRate: 0,
+        whiteoutBloom: 0, canopyMoistureBurst: 0, breakoutImpulse: 0,
+        punchedOutThisTick: false, punchedInThisTick: false, lastEvent: 'NONE', cooldownSec: 0,
+      },
+      vhfBlackout: { blackoutActive: false, signalLoss: 0, radioStatic: 0, navDrift: 0, plasmaIntensity: 0 },
+      reentryForces: { dragSurgeAccel: 18, skipLiftAccel: 6, heatDelta: 0.2, gLoadHint: 2.35 },
+    } as unknown as ReturnType<typeof sim.getSpaceDynamicsTelemetry>);
+    WorldRenderer.prototype.render.call(rig.raw, sim, signals, 1, FIXED_DT);
+    expect((rig.raw.headInput as { reentrySurgeG?: number }).reentrySurgeG).toBeCloseTo(2.35, 5);
   });
 });

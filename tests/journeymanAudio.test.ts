@@ -724,6 +724,104 @@ describe('JourneymanAudioEngine (D9)', () => {
     expect(engine.getTelemetry().slideActive).toBe(false);
     expect(engine.getTelemetry().slideGain).toBe(MIN_AUDIO_GAIN);
   });
+
+  it('11. Triggers dry binaural RCS solenoid+nitrogen puff with onended cleanup and modulates zero-GC RCS hiss bed', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+    const convolver = mock.nodes.find((n) => n.kind === 'convolver')!;
+    const nodesAfterInit = mock.nodes.length;
+    const buffersAfterInit = mock.getBuffersCreated();
+
+    // One-shot triggerRcsPuff: solenoid triangle click + highpass seat snap + bandpass nitrogen hiss
+    engine.triggerRcsPuff(-0.72, 0.95);
+    expect(mock.getBuffersCreated()).toBe(buffersAfterInit);
+    expect(engine.getTelemetry().rcsPuffCount).toBe(1);
+    expect(engine.getTelemetry().lastRcsPan).toBeCloseTo(-0.72, 6);
+    const puffNodes = mock.nodes.slice(nodesAfterInit);
+    const puffSources = puffNodes.filter((n) => n.kind === 'bufferSource' || n.kind === 'oscillator');
+    const puffPanners = puffNodes.filter((n) => n.kind === 'panner');
+    expect(puffSources.length).toBe(3);
+    expect(puffPanners.length).toBe(3);
+    for (const p of puffPanners) {
+      expect(p.pan?.value).toBeCloseTo(-0.72, 6);
+    }
+    for (const s of puffSources) {
+      expect(mock.canReach(s, convolver)).toBe(false);
+      expect(mock.canReach(s, mock.ctx.destination as unknown as MockAudioNode)).toBe(true);
+      expect(typeof s.onended).toBe('function');
+      s.onended?.();
+      expect(s.disconnected).toBe(true);
+    }
+    for (const node of puffNodes) {
+      expect(node.disconnected).toBe(true);
+    }
+
+    // Clamp extreme/non-finite panX inputs safely
+    engine.triggerRcsPuff(2.5, 1.0);
+    expect(engine.getTelemetry().lastRcsPan).toBe(1);
+    engine.triggerRcsPuff(Number.NaN, 0.8);
+    expect(engine.getTelemetry().lastRcsPan).toBe(0);
+
+    // Zero-GC continuous hiss bed modulation
+    const nodesBeforeBed = mock.nodes.length;
+    const buffersBeforeBed = mock.getBuffersCreated();
+    engine.setRcsJetLevel(0.25, -0.6);
+    const lowGain = engine.getTelemetry().rcsJetGain;
+    expect(engine.getTelemetry().rcsJetActive).toBe(true);
+    expect(engine.getTelemetry().rcsJetPan).toBeCloseTo(-0.6, 6);
+    expect(lowGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+
+    engine.setRcsJetLevel(0.95, 0.72);
+    const highGain = engine.getTelemetry().rcsJetGain;
+    expect(highGain).toBeGreaterThan(lowGain);
+    expect(engine.getTelemetry().rcsJetPan).toBeCloseTo(0.72, 6);
+
+    const rcsFilter = mock.nodes.filter((n) => n.kind === 'biquad')[7];
+    const rcsPanner = mock.nodes.filter((n) => n.kind === 'panner')[1];
+    expect(rcsFilter).toBeDefined();
+    expect(rcsPanner).toBeDefined();
+    expect(rcsPanner.pan?.value).toBeCloseTo(0.72, 6);
+    expect(mock.canReach(rcsPanner, convolver)).toBe(false);
+
+    // Repeated modulation creates zero nodes/buffers
+    for (let i = 0; i < 120; i++) {
+      engine.setRcsJetLevel(Math.abs(Math.sin(i * 0.1)), Math.cos(i * 0.1));
+    }
+    expect(mock.nodes.length).toBe(nodesBeforeBed);
+    expect(mock.getBuffersCreated()).toBe(buffersBeforeBed);
+
+    // Low level & mute clamp cleanly to MIN_AUDIO_GAIN
+    engine.setRcsJetLevel(0.005, 0);
+    expect(engine.getTelemetry().rcsJetActive).toBe(false);
+    expect(engine.getTelemetry().rcsJetGain).toBe(MIN_AUDIO_GAIN);
+
+    engine.setRcsJetLevel(0.8, 0.4);
+    expect(engine.getTelemetry().rcsJetGain).toBeGreaterThan(MIN_AUDIO_GAIN);
+    engine.setMuted(true);
+    expect(engine.getTelemetry().rcsJetGain).toBe(MIN_AUDIO_GAIN);
+    engine.setMuted(false);
+
+    // Safe with minimal mock (no StereoPanner / Convolver) and null AudioContext
+    const minimalMock = createMockAudioContext({ minimal: true });
+    const minEngine = new JourneymanAudioEngine(minimalMock.ctx);
+    minEngine.triggerRcsPuff(-0.5, 0.7);
+    minEngine.setRcsJetLevel(0.6, 0.5);
+    expect(minEngine.getTelemetry().rcsPuffCount).toBe(1);
+    expect(minEngine.getTelemetry().rcsJetActive).toBe(true);
+    minEngine.dispose();
+
+    const nullEngine = new JourneymanAudioEngine(null);
+    nullEngine.triggerRcsPuff(0.4, 0.9);
+    nullEngine.setRcsJetLevel(0.5, -0.3);
+    expect(nullEngine.getTelemetry().rcsPuffCount).toBe(1);
+    expect(nullEngine.getTelemetry().rcsJetLevel).toBeCloseTo(0.5, 6);
+    nullEngine.dispose();
+
+    engine.dispose();
+    expect(engine.getTelemetry().rcsJetActive).toBe(false);
+    expect(engine.getTelemetry().rcsJetLevel).toBe(0);
+    expect(engine.getTelemetry().rcsJetGain).toBe(MIN_AUDIO_GAIN);
+  });
 });
 
 describe('FrameGovernor.setQualityTier (D10)', () => {

@@ -271,6 +271,9 @@ function createStardustPanelTextures(): StardustPanelTextureSet {
     tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
     tex.repeat.set(2, 2);
     tex.needsUpdate = true;
     return tex;
@@ -547,19 +550,19 @@ export function createStardustExterior(
   const prismaticGlassMat = new THREE.MeshPhysicalMaterial({
     color: SPEC.canopyTintHex,
     transparent: true,
-    opacity: 0.44,
-    metalness: 0.18,
-    roughness: 0.12,
-    clearcoat: 1.0,
+    opacity: 0.28,
+    metalness: 0.12,
+    roughness: 0.10,
+    clearcoat: 0.9,
     clearcoatRoughness: 0.06,
-    iridescence: 0.85,
-    iridescenceIOR: 1.48,
+    iridescence: 0.72,
+    iridescenceIOR: 1.46,
     iridescenceThicknessRange: [180, 520],
-    reflectivity: 0.88,
+    reflectivity: 0.86,
     side: THREE.DoubleSide,
     depthWrite: false,
-    emissive: 0x382d14,
-    emissiveIntensity: safeEmissive(0.16),
+    emissive: 0x5c461e,
+    emissiveIntensity: safeEmissive(0.05),
   });
   const goldGlowMat = new THREE.MeshStandardMaterial({
     color: SPEC.accentColorHex,

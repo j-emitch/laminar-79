@@ -3343,7 +3343,8 @@ export class FluidSimEngine {
       ps.mode === 'ledge_mantle' ||
       ps.mode === 'vine_swing' ||
       ps.mode === 'skill_roll' ||
-      ps.mode === 'stumble';
+      ps.mode === 'stumble' ||
+      ps.mode === 'slide';
     const useParkour =
       !inWater && (po.activePieceId !== '' || hasParkourEvent || hasActiveParkourMode);
 
@@ -3379,6 +3380,8 @@ export class FluidSimEngine {
 
       if ((hasActiveParkourMode || hasParkourEvent) && po.activeVerb !== 'none') {
         ofs.parkourVerb = mapParkourVerbToKind(po.activeVerb, po.wallSideSign);
+      } else if (ps.mode === 'slide') {
+        ofs.parkourVerb = 'slide';
       } else if (ps.mode === 'ground') {
         ofs.parkourVerb =
           po.activeVerb === 'sprint_ramp' && po.horizSpeed >= 5.0 ? 'sprint_ramp' : 'none';
@@ -3451,6 +3454,7 @@ export class FluidSimEngine {
           ps.mode !== 'vine_swing'
         );
         this.onFootAux.wasGrounded = po.grounded;
+        this.onFootAux.sliding = ps.mode === 'slide';
       }
 
       if (ps.mode === 'wall_run') {
@@ -3779,9 +3783,13 @@ export class FluidSimEngine {
     const items = this.worldInteractables.items;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
+      const isHazard = item.category === 'hazard';
       const isInteracting =
-        item === nearestItem && inp.interact && this._nearestInteractableOut.canInteract;
-      if (stepInteractableAction(item, dt, isInteracting, ofs.activeTool)) {
+        !isHazard &&
+        item === nearestItem &&
+        inp.interact &&
+        this._nearestInteractableOut.canInteract;
+      if (stepInteractableAction(item, dt, isInteracting, ofs.activeTool) && !isHazard) {
         if (item.kind === 'oasis_well') {
           ofs.heatLoad = Math.max(0, ofs.heatLoad - 0.55);
           ofs.stamina = Math.min(1, ofs.stamina + 0.35);
@@ -4058,7 +4066,7 @@ export class FluidSimEngine {
         !playerBlackedOut;
       let effectiveRawKeys = rawKeys;
       if (soloRcsActive && soloFlight) {
-        effectiveRawKeys = manualJets(rawKeys, this._soloJetFlowScratch);
+        effectiveRawKeys = manualJets(rawKeys, this._soloJetFlowScratch, true);
         const j = effectiveRawKeys.jets;
         this._soloJetFlowScratch.x = j ? j.x : 0;
         this._soloJetFlowScratch.y = j ? j.y : 0;
