@@ -2,17 +2,21 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  BASE_JUMP_VEL_MPS,
   COYOTE_TIME_SEC,
   GRAVITY_TIERS,
+  HYDRO_SKIP_EXIT_SPEED_MPS,
   HYDRO_SKIP_MIN_SPEED_MPS,
   JUMP_BUFFER_SEC,
   ON_FOOT_FIXED_DT,
+  ON_FOOT_GRAVITY_REF,
   ROLL_BUFFER_SEC,
   SPRINT_MAX_SPEED_MPS,
   SPRINT_RAMP_SEC,
   SWIM_SUBMERSION_OFFSET_M,
   WET_BOOT_MAX_STEPS,
   computeGravityLocomotionProfile,
+  computeUnifiedJumpVelocity,
   createEmptyGravityProfile,
   createEmptyOnFootStepEvents,
   createOnFootLocomotionAux,
@@ -22,6 +26,7 @@ import {
 } from '../src/sim/onFootLocomotion';
 import type { OnFootSurfaceProbe } from '../src/sim/onFootLocomotion';
 import {
+  createEmptyLocomotionVisorTelemetry,
   createEmptyOnFootControl,
   createEmptyOnFootState,
 } from '../src/sim/vehicleMode';
@@ -74,6 +79,7 @@ function assertAllFinite(state: ReturnType<typeof createEmptyOnFootState>): void
     state.heartRateBpm,
     state.walkPhase,
     state.quickTurnTimer,
+    state.lastLandingSeq ?? 0,
   ];
   for (const n of nums) {
     expect(Number.isFinite(n)).toBe(true);
@@ -358,10 +364,10 @@ describe('onFootLocomotion — strict ground vs water separation (no Jesus-walki
     expect(wade.wetBootSteps).toBe(WET_BOOT_MAX_STEPS);
   });
 
-  it('triggers hydro-skip only when depth < 0.60m, speed >= 8.5 m/s, and slide held, and allows jumping out', () => {
+  it('triggers hydro-skip only when depth < 0.60m, speed >= 7.4 m/s, and slide held, and allows jumping out', () => {
     const lagoon = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.35 });
 
-    // Too slow (8.4 m/s): must wade, not hydro-skip.
+    // Too slow (7.3 m/s): must wade, not hydro-skip.
     const slowState = createEmptyOnFootState();
     const slowAux = createOnFootLocomotionAux();
     const slowInput = createEmptyOnFootControl();
@@ -372,6 +378,23 @@ describe('onFootLocomotion — strict ground vs water separation (no Jesus-walki
     stepOnFootLocomotion(slowState, slowAux, slowInput, lagoon, GRAVITY_TIERS.aurelia, DT);
     expect(slowState.hydroSkipping).toBe(false);
     expect(slowState.wading).toBe(true);
+
+    // At 7.4 m/s (widened sprint margin): enters hydro-skip and holds down to > 6.7 m/s.
+    const threshState = createEmptyOnFootState();
+    const threshAux = createOnFootLocomotionAux();
+    const threshInput = createEmptyOnFootControl();
+    threshState.pos.y = 0;
+    threshState.vel.z = -HYDRO_SKIP_MIN_SPEED_MPS;
+    threshState.grounded = true;
+    threshInput.crouchOrSlide = true;
+    stepOnFootLocomotion(threshState, threshAux, threshInput, lagoon, GRAVITY_TIERS.aurelia, DT);
+    expect(threshState.hydroSkipping).toBe(true);
+    threshState.vel.z = -(HYDRO_SKIP_EXIT_SPEED_MPS + 0.1);
+    stepOnFootLocomotion(threshState, threshAux, threshInput, lagoon, GRAVITY_TIERS.aurelia, DT);
+    expect(threshState.hydroSkipping).toBe(true);
+    threshState.vel.z = -(HYDRO_SKIP_EXIT_SPEED_MPS - 0.1);
+    stepOnFootLocomotion(threshState, threshAux, threshInput, lagoon, GRAVITY_TIERS.aurelia, DT);
+    expect(threshState.hydroSkipping).toBe(false);
 
     // Too deep (0.65m): must wade, not hydro-skip.
     const deepLagoon = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.65 });
@@ -795,5 +818,149 @@ describe('onFootLocomotion — interpolation, physiology, and NaN safety', () =>
     assertAllFinite(state);
     stepOnFootLocomotion(state, aux, input, badProbe, 0, Number.NaN);
     assertAllFinite(state);
+  });
+});
+
+describe('onFootLocomotion — GR1 R2-FIX-A regressions', () => {
+  it('defaults comfortRoll to true and initializes optional telemetry/control fields', () => {
+    const state = createEmptyOnFootState();
+    const visor = createEmptyLocomotionVisorTelemetry();
+    const input = createEmptyOnFootControl();
+    expect(state.comfortRoll).toBe(true);
+    expect(visor.comfortRoll).toBe(true);
+    expect(state.lastLandingSeq).toBe(0);
+    expect(visor.worldAuroraFactor).toBe(0);
+    expect(input.toolCycleDelta).toBe(0);
+    expect(input.toolCancel).toBe(false);
+    expect(input.toolSelect).toBeUndefined();
+  });
+
+  it('exports computeUnifiedJumpVelocity matching 5.0 * (9.81 / g) ** 0.08 across all tiers', () => {
+    const prof = createEmptyGravityProfile();
+    for (const g of Object.values(GRAVITY_TIERS)) {
+      const expected = BASE_JUMP_VEL_MPS * Math.pow(ON_FOOT_GRAVITY_REF / g, 0.08);
+      expect(computeUnifiedJumpVelocity(g)).toBeCloseTo(expected, 10);
+      computeGravityLocomotionProfile(g, prof);
+      expect(prof.jumpVelocityMps).toBeCloseTo(expected, 10);
+    }
+  });
+
+  it('never sky-swims when spawning or dropping above deep water (including airtimeSec=0 or stale flags)', () => {
+    const deepWater = makeProbe({ kind: 'water', groundHeight: -5, waterHeight: 2.0 });
+    const scenarios = [
+      { label: 'airborne airtime=0', grounded: false, swimming: false, startY: 205 },
+      { label: 'stale grounded=true', grounded: true, swimming: false, startY: 205 },
+      { label: 'stale swimming=true', grounded: false, swimming: true, startY: 50 },
+    ];
+
+    for (const sc of scenarios) {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const ev = createEmptyOnFootStepEvents();
+      state.pos.y = sc.startY;
+      state.grounded = sc.grounded;
+      state.swimming = sc.swimming;
+      aux.airtimeSec = 0;
+
+      stepOnFootLocomotion(state, aux, input, deepWater, GRAVITY_TIERS.aurelia, DT, ev);
+      expect(state.swimming, sc.label).toBe(false);
+      expect(state.grounded, sc.label).toBe(false);
+      expect(aux.poseKind, sc.label).toBe('airborne_fall');
+      expect(state.vel.y, sc.label).toBeLessThan(0);
+
+      // Fall ballistically until reaching waterH - 0.12, then enter swimming cleanly.
+      let enteredTick = -1;
+      for (let i = 1; i < 1200; i++) {
+        const preY = state.pos.y;
+        stepOnFootLocomotion(state, aux, input, deepWater, GRAVITY_TIERS.aurelia, DT, ev);
+        if (preY > deepWater.waterHeight - 0.12) {
+          expect(state.swimming, `${sc.label} tick ${i}`).toBe(false);
+        }
+        if (state.swimming) {
+          enteredTick = i;
+          break;
+        }
+      }
+      expect(enteredTick, sc.label).toBeGreaterThan(0);
+      expect(state.pos.y, sc.label).toBeLessThanOrEqual(deepWater.waterHeight - 0.12);
+    }
+  });
+
+  it('never hydro-skips in mid-air above shallow water even with stale grounded=true', () => {
+    const lagoon = makeProbe({ kind: 'water', groundHeight: 0, waterHeight: 0.35 });
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    state.pos.y = 205;
+    state.grounded = true;
+    state.vel.z = -8.8;
+    input.crouchOrSlide = true;
+    stepOnFootLocomotion(state, aux, input, lagoon, GRAVITY_TIERS.aurelia, DT);
+    expect(state.hydroSkipping).toBe(false);
+    expect(state.grounded).toBe(false);
+    expect(aux.poseKind).toBe('airborne_fall');
+  });
+
+  it('snaps airborne descent landing immediately on contact tick with exact contact speed and monotonic lastLandingSeq', () => {
+    const state = createEmptyOnFootState();
+    const aux = createOnFootLocomotionAux();
+    const input = createEmptyOnFootControl();
+    const probe = makeProbe({ groundHeight: 0, waterHeight: -10 });
+    const ev = createEmptyOnFootStepEvents();
+
+    state.grounded = false;
+    state.pos.y = 0.04;
+    state.vel.y = -6.0;
+    aux.airtimeSec = 0.5;
+
+    stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+    const exactSpeed = Math.sqrt(36 + 2 * GRAVITY_TIERS.aurelia * 0.04);
+    expect(ev.landedThisTick).toBe(true);
+    expect(state.grounded).toBe(true);
+    expect(state.pos.y).toBe(0);
+    expect(state.vel.y).toBe(0);
+    expect(state.lastLandingSeq).toBe(1);
+    expect(ev.impactSpeedMps).toBeCloseTo(exactSpeed, 4);
+    expect(aux.poseKind).not.toBe('airborne_fall');
+
+    // Back-to-back hops increment lastLandingSeq monotonically.
+    input.jump = true;
+    stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+    input.jump = false;
+    expect(ev.jumpedThisTick).toBe(true);
+    for (let i = 0; i < 300; i++) {
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+      if (ev.landedThisTick) break;
+    }
+    expect(state.lastLandingSeq).toBe(2);
+    expect(state.grounded).toBe(true);
+  });
+
+  it('does not skip hard-landing stumble via same-tick buffered jump', () => {
+    for (const startY of [0.01, 0.05]) {
+      const state = createEmptyOnFootState();
+      const aux = createOnFootLocomotionAux();
+      const input = createEmptyOnFootControl();
+      const probe = makeProbe({ groundHeight: 0, waterHeight: -10 });
+      const ev = createEmptyOnFootStepEvents();
+
+      state.grounded = false;
+      state.pos.y = startY;
+      state.vel.y = -10.0;
+      state.vel.z = -8.0;
+      aux.airtimeSec = 0.8;
+      input.jump = true;
+
+      stepOnFootLocomotion(state, aux, input, probe, GRAVITY_TIERS.aurelia, DT, ev);
+      expect(ev.landedThisTick).toBe(true);
+      expect(ev.stumbleThisTick).toBe(true);
+      expect(ev.jumpedThisTick).toBe(false);
+      expect(state.grounded).toBe(true);
+      expect(state.parkourVerb).toBe('stumble');
+      const retention = Math.hypot(state.vel.x, state.vel.z) / 8.0;
+      expect(retention).toBeGreaterThanOrEqual(0.45);
+      expect(retention).toBeLessThanOrEqual(0.5);
+    }
   });
 });

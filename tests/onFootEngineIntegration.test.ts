@@ -325,6 +325,406 @@ describe('Hill Climb II On-Foot & Space Dynamics Engine Integration', () => {
     expect(highTelem.maxQ.normalizedLoad).toBeGreaterThan(0);
   });
 
+  it('defaults comfortRoll to true, treats analog moveZ=+1 as forward, and exits parkour cleanly after sprinting', () => {
+    const sim = createSimForWorld('calibration', false);
+    const ofsInit = sim.getOnFootState();
+    expect(ofsInit.comfortRoll).toBe(true);
+    expect(sim.getLocomotionVisorTelemetry().comfortRoll).toBe(true);
+
+    const rawKeys = createEmptyRawKeys();
+    const x0 = 0;
+    const z0 = 0;
+    const y0 = sim.terrain.heightAt(x0, z0);
+    sim.deployOnFoot({ pos: { x: x0, y: y0, z: z0 }, yaw: 0, vel: { x: 0, y: 0, z: 0 } });
+    expect(sim.getOnFootState().comfortRoll).toBe(true);
+
+    // Analog moveZ=+1 with yaw=0 moves forward (-Z)
+    sim.setOnFootInput({ moveZ: 1, moveX: 0, forward: false, back: false, sprint: true });
+    for (let i = 0; i < 60; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+    }
+    expect(sim.getOnFootState().pos.z).toBeLessThan(z0 - 1.0);
+
+    // Stop moving; parkour must not stay hijacked on stale lastVerb
+    sim.setOnFootInput({ moveZ: 0, moveX: 0, forward: false, back: false, sprint: false });
+    for (let i = 0; i < 180; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+    }
+    expect(sim.getOnFootState().parkourVerb).toBe('none');
+  });
+
+  it('cycles all 4 tools, stops KeyE from misfiring scanner/grapple, repairs harmony, and ungrounds low-angle grapple pull', () => {
+    const sim = createSimForWorld('free_flight', false);
+    const player = sim.getPlayer()!;
+    const rawKeys = createEmptyRawKeys();
+    const repairBeacon = sim
+      .getWorldInteractables()
+      .items.find((it) => it.id === 'gaia_field_repair_beacon')!;
+    expect(repairBeacon).toBeDefined();
+
+    // Place pilot at repair beacon with damaged craft
+    player.harmony = 42;
+    sim.deployOnFoot({
+      pos: { x: repairBeacon.pos.x, y: repairBeacon.pos.y, z: repairBeacon.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+
+    // Cycle through all 4 tools: none -> scanner -> rangefinder -> grapple -> repair -> none
+    const seen: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      sim.setOnFootInput({ toolCycleDelta: 1 });
+      sim.step({ player: rawKeys }, FIXED_DT);
+      seen.push(sim.getJourneymanToolOutput().activeTool);
+    }
+    expect(seen).toEqual(['scanner', 'rangefinder', 'grapple', 'repair', 'none']);
+
+    // KeyE while holding scanner must not misfire scanner pulse
+    sim.setOnFootInput({ toolSelect: 'scanner', interact: false, scanner: false });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    expect(sim.getJourneymanToolOutput().activeTool).toBe('scanner');
+    sim.setOnFootInput({ interact: true, scanner: false });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    expect(sim.getJourneymanToolOutput().scannerTriggeredThisTick).toBe(false);
+    expect(sim.getJourneymanToolState().scannerPhase).toBe('idle');
+
+    // toolCancel stows active tool cleanly
+    sim.setOnFootInput({ interact: false, toolCancel: true });
+    sim.step({ player: rawKeys }, FIXED_DT);
+    expect(sim.getJourneymanToolOutput().activeTool).toBe('none');
+    sim.setOnFootInput({ toolCancel: false });
+
+    // Repair tool completes gaia_field_repair_beacon and heals craft harmony to 100
+    sim.setOnFootInput({ toolSelect: 'repair', interact: true });
+    for (let i = 0; i < 420 && !repairBeacon.completed && player.harmony < 100; i++) {
+      sim.step({ player: rawKeys }, FIXED_DT);
+      if (repairBeacon.completed) break;
+    }
+    expect(player.harmony).toBe(100);
+    expect(sim.getLastInteractableEvent()?.id).toBe('gaia_field_repair_beacon');
+    expect(sim.consumeInteractableEvents().some((e) => e.id === 'gaia_field_repair_beacon')).toBe(true);
+
+    // Direct repair tool on parked damaged craft also raises harmony via repairDelta * 100
+    const farSim = createSimForWorld('calibration', false);
+    const farPlayer = farSim.getPlayer()!;
+    farPlayer.harmony = 55;
+    const fy = farSim.terrain.heightAt(0, 0);
+    farSim.deployOnFoot({ pos: { x: 0, y: fy, z: 0 }, yaw: 0, vel: { x: 0, y: 0, z: 0 } });
+    farSim.setOnFootInput({ toolSelect: 'repair', interact: true });
+    for (let i = 0; i < 60; i++) {
+      farSim.step({ player: rawKeys }, FIXED_DT);
+    }
+    expect(farPlayer.harmony).toBeGreaterThan(55);
+    expect(farPlayer.harmony).toBeLessThanOrEqual(100);
+
+    // Low-angle uphill grapple ungrounds pilot cleanly (placed on dry ground at sahara solar relay)
+    const grapSim = createSimForWorld('grand_harmonic', false);
+    const anchor = grapSim.getWorldInteractables().grappleAnchors[0];
+    expect(anchor).toBeDefined();
+    const gx = anchor.pos.x;
+    const gz = anchor.pos.z + 20;
+    const gy = grapSim.terrain.heightAt(gx, gz);
+    anchor.anchorPos.x = gx;
+    anchor.anchorPos.y = gy + 2.8;
+    anchor.anchorPos.z = gz - 20;
+    anchor.pos.x = gx;
+    anchor.pos.y = grapSim.terrain.heightAt(gx, gz - 20);
+    anchor.pos.z = gz - 20;
+    anchor.grappleRangeM = 54;
+    grapSim.deployOnFoot({
+      pos: { x: gx, y: gy, z: gz },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    expect(grapSim.getOnFootState().grounded).toBe(true);
+    grapSim.setOnFootInput({ grapple: true });
+    let sawPullUngrounded = false;
+    for (let i = 0; i < 90; i++) {
+      grapSim.step({ player: rawKeys }, FIXED_DT);
+      const tOut = grapSim.getJourneymanToolOutput();
+      if (tOut.grapplePhase === 'pulling' && tOut.grappleAccel.y > 2) {
+        expect(grapSim.getOnFootState().grounded).toBe(false);
+        sawPullUngrounded = true;
+        break;
+      }
+    }
+    expect(sawPullUngrounded).toBe(true);
+  });
+
+  it('ticks cooldowns across all interactables, applies oasis/shelter/wipe/bell events, and ruptures Borealis thin ice', () => {
+    const rawKeys = createEmptyRawKeys();
+
+    // Sahara oasis_well cools heatLoad and non-nearest interactable cooldown/progress decay
+    const sahara = createSimForWorld('grand_harmonic', false);
+    const oasis = sahara.getWorldInteractables().items.find((it) => it.id === 'sahara_mirage_oasis_well')!;
+    const nonNearest = sahara.getWorldInteractables().items.filter((it) => it.id !== 'sahara_mirage_oasis_well');
+    const relayCooldown = nonNearest[0];
+    const relayProgress = nonNearest[1];
+    relayCooldown.cooldownSec = 2.0;
+    relayProgress.cooldownSec = 0;
+    relayProgress.progress = 0.5;
+    sahara.deployOnFoot({
+      pos: { x: oasis.pos.x, y: oasis.pos.y, z: oasis.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    (sahara.getOnFootState() as { heatLoad: number }).heatLoad = 0.9;
+    sahara.setOnFootInput({ interact: true });
+    for (let i = 0; i < 180; i++) {
+      sahara.step({ player: rawKeys }, FIXED_DT);
+      if (sahara.getLastInteractableEvent()?.id === 'sahara_mirage_oasis_well') break;
+    }
+    expect(sahara.getOnFootState().heatLoad).toBeLessThan(0.9);
+    expect(relayCooldown.cooldownSec).toBeLessThan(2.0);
+    expect(relayProgress.progress).toBeLessThan(0.5);
+
+    // Visor wipe & tidal bell flags emitted
+    const calypso = createSimForWorld('velvet_shear', false);
+    const wiper = calypso.getWorldInteractables().items.find((it) => it.id === 'calypso_visor_wipe_station')!;
+    calypso.deployOnFoot({ pos: { x: wiper.pos.x, y: wiper.pos.y, z: wiper.pos.z }, yaw: 0, vel: { x: 0, y: 0, z: 0 } });
+    calypso.setOnFootInput({ interact: true });
+    for (let i = 0; i < 120; i++) {
+      calypso.step({ player: rawKeys }, FIXED_DT);
+      if (calypso.getLastInteractableEvent()?.visorWipe) break;
+    }
+    expect(calypso.getLastInteractableEvent()?.visorWipe).toBe(true);
+
+    const pelagia = createSimForWorld('twin_mirrors', false);
+    const bell = pelagia.getWorldInteractables().items.find((it) => it.id === 'pelagia_tidal_bell')!;
+    pelagia.deployOnFoot({ pos: { x: bell.pos.x, y: bell.pos.y, z: bell.pos.z }, yaw: 0, vel: { x: 0, y: 0, z: 0 } });
+    pelagia.setOnFootInput({ interact: true });
+    for (let i = 0; i < 120; i++) {
+      pelagia.step({ player: rawKeys }, FIXED_DT);
+      if (pelagia.getLastInteractableEvent()?.tidalBell) break;
+    }
+    expect(pelagia.getLastInteractableEvent()?.tidalBell).toBe(true);
+
+    // Borealis thin-ice rupture exposes active patch, drops pilot, spikes frostLoad & dips stamina
+    const borealis = createSimForWorld('borealis_fjord', false);
+    const ice = borealis.getWorldInteractables().thinIcePatches[0];
+    expect(ice).toBeDefined();
+    borealis.deployOnFoot({
+      pos: { x: ice.pos.x, y: ice.pos.y, z: ice.pos.z },
+      yaw: 0,
+      vel: { x: 0, y: 0, z: 0 },
+    });
+    borealis.setOnFootInput({ sprint: true });
+    const preFrost = borealis.getOnFootState().frostLoad;
+    const preStam = borealis.getOnFootState().stamina;
+    let rupturedEv = false;
+    for (let i = 0; i < 240; i++) {
+      borealis.step({ player: rawKeys }, FIXED_DT);
+      const activePatch = borealis.getActiveThinIcePatch();
+      if (activePatch && activePatch.fractureState === 'ruptured') {
+        rupturedEv = true;
+        break;
+      }
+    }
+    expect(rupturedEv).toBe(true);
+    expect(borealis.getOnFootState().grounded).toBe(false);
+    expect(borealis.getOnFootState().frostLoad).toBeGreaterThan(preFrost);
+    expect(borealis.getOnFootState().stamina).toBeLessThan(preStam);
+    expect(borealis.getLastInteractableEvent()?.thinIceRuptured).toBe(true);
+    expect(borealis.getLocomotionVisorTelemetry()).toHaveProperty('worldAuroraFactor');
+    expect((borealis.getLocomotionVisorTelemetry() as { worldAuroraFactor?: number }).worldAuroraFactor).toBeGreaterThan(0.5);
+  });
+
+  it('preserves hoverboard/windsurf pose during boarding hotBoardAircraft, honors override, and clamps airborne aircraft dismount', () => {
+    // 1. Hoverboard -> boarding -> hotBoardAircraft() must NOT copy stale onFootState (0,0,0)
+    const sim = createSimForWorld('twin_mirrors', false);
+    const player = sim.getPlayer()!;
+    sim.deploySpeeder('hoverboard', { x: 420, y: 60, z: -310 }, 0.7);
+    const hb = sim.getHoverboardState();
+    hb.vel = { x: 12, y: 0, z: -18 };
+    sim.setVehicleMode('boarding');
+    sim.hotBoardAircraft();
+    expect(sim.getVehicleMode()).toBe('aircraft');
+    expect(player.pos.x).toBeCloseTo(420, 1);
+    expect(player.pos.z).toBeCloseTo(-310, 1);
+    expect(Math.hypot(player.vel.x, player.vel.z)).toBeGreaterThan(15);
+
+    // 2. Windsurf -> boarding -> hotBoardAircraft() preserves windsurf pose
+    sim.deploySpeeder('windsurf', { x: -250, y: 50, z: 180 }, 1.1);
+    const ws = sim.getWindsurfState();
+    ws.vel = { x: -8, y: 0, z: -14 };
+    sim.setVehicleMode('boarding');
+    sim.hotBoardAircraft();
+    expect(player.pos.x).toBeCloseTo(-250, 1);
+    expect(player.pos.z).toBeCloseTo(180, 1);
+
+    // 3. Explicit override wins
+    sim.setVehicleMode('boarding');
+    sim.hotBoardAircraft({ pos: { x: 111, y: 140, z: -222 }, vel: { x: 0, y: 0, z: -30 }, yaw: 0.4 });
+    expect(player.pos.x).toBeCloseTo(111, 1);
+    expect(player.pos.z).toBeCloseTo(-222, 1);
+    expect(Math.hypot(player.vel.x, player.vel.z)).toBeGreaterThanOrEqual(27);
+
+    // 4. Airborne aircraft dismount without explicit input.vel clamps horiz speed <= 14 m/s
+    player.pos = { x: 0, y: sim.terrain.heightAt(0, 0) + 120, z: 0 };
+    player.vel = { x: 30, y: -2, z: -60 };
+    sim.deployOnFoot();
+    const hSpeed = Math.hypot(sim.getOnFootState().vel.x, sim.getOnFootState().vel.z);
+    expect(hSpeed).toBeLessThanOrEqual(14.0001);
+  });
+
+  it('claims all surface-reachable Tier-3 secrets across all 5 claim modes and emits discovery/wrongModeHint events', () => {
+    const rawKeys = createEmptyRawKeys();
+    const claimedIds: string[] = [];
+    const claimedModes = new Set<string>();
+    const buriedIds: string[] = [];
+    let checkedWrongModeHints = 0;
+
+    for (const world of FLIGHT_WORLDS) {
+      const secrets = getSecretsForWorld(world);
+      for (const secret of secrets) {
+        const sim = createSimForWorld(world, false);
+        // Verify wrongModeHint when approaching a non-on_foot secret within radius on foot
+        if (secret.claimMode === 'low_pass' || secret.claimMode === 'hoverboard') {
+          sim.deployOnFoot({
+            pos: { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z },
+            yaw: 0,
+            vel: { x: 0, y: 0, z: 0 },
+          });
+          sim.step({ player: rawKeys }, FIXED_DT);
+          const ofsPos = sim.getOnFootState().pos;
+          const postDist = Math.hypot(
+            ofsPos.x - secret.pos.x,
+            ofsPos.y - secret.pos.y,
+            ofsPos.z - secret.pos.z
+          );
+          if (postDist <= secret.claimRadiusM) {
+            expect(sim.getWrongModeHint()).toBe(secret.claimMode);
+            checkedWrongModeHints += 1;
+          }
+          expect(sim.getDiscoveredSecrets().has(secret.id)).toBe(false);
+        }
+
+        if (secret.claimMode === 'low_pass') {
+          const p = sim.getPlayer()!;
+          sim.setVehicleMode('aircraft');
+          p.pos = { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z };
+          p.vel = { x: 0, y: 0, z: -45 };
+          sim.step({ player: rawKeys }, FIXED_DT);
+        } else if (secret.claimMode === 'hoverboard') {
+          sim.deploySpeeder('hoverboard', { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z }, 0);
+          sim.getHoverboardState().pos.y = secret.pos.y;
+          sim.step({ player: rawKeys }, FIXED_DT);
+        } else if (secret.claimMode === 'submerged') {
+          sim.deployOnFoot({
+            pos: { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z },
+            yaw: 0,
+            vel: { x: 0, y: 0, z: 0 },
+          });
+          const ofs = sim.getOnFootState() as { swimming: boolean; waterDepth: number; pos: { y: number } };
+          ofs.pos.y = secret.pos.y;
+          ofs.swimming = true;
+          ofs.waterDepth = 4.0;
+          sim.step({ player: rawKeys }, FIXED_DT);
+        } else if (secret.claimMode === 'parkour') {
+          const p = sim.getPlayer()!;
+          const seq = sim.getSkillSequenceState(p.id)!;
+          recordExternalSequence(seq, 'SPEED VAULT', 'CLEAN');
+          sim.restoreSkillSequenceState(p.id, seq);
+          sim.deployOnFoot({
+            pos: { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z },
+            yaw: 0,
+            vel: { x: 0, y: 0, z: 0 },
+          });
+          sim.step({ player: rawKeys }, FIXED_DT);
+        } else {
+          sim.deployOnFoot({
+            pos: { x: secret.pos.x, y: secret.pos.y, z: secret.pos.z },
+            yaw: 0,
+            vel: { x: 0, y: 0, z: 0 },
+          });
+          sim.step({ player: rawKeys }, FIXED_DT);
+        }
+
+        if (sim.getDiscoveredSecrets().has(secret.id)) {
+          claimedIds.push(secret.id);
+          claimedModes.add(secret.claimMode);
+          expect(sim.getLastDiscoveryEvent()?.secretId).toBe(secret.id);
+          expect(sim.consumeDiscoveryEvents().map((e) => e.secretId)).toContain(secret.id);
+        } else {
+          const gH = sim.terrain.heightAt(secret.pos.x, secret.pos.z);
+          if (gH - secret.pos.y > secret.claimRadiusM - 2) {
+            buriedIds.push(secret.id);
+          }
+        }
+      }
+    }
+
+    expect(checkedWrongModeHints).toBeGreaterThanOrEqual(3);
+    expect(claimedModes).toEqual(new Set(['on_foot', 'submerged', 'parkour', 'hoverboard', 'low_pass']));
+    expect(claimedIds.length + buriedIds.length).toBe(16);
+    // Known underground discoveryAtlas.ts Tier-3 coords flagged for Wave B unburying:
+    expect(buriedIds).toEqual(['calypso_tepui_sanctum', 'borealis_midnight_lighthouse']);
+  });
+
+  it('enforces expedition gating, per-world maxQDynamicPressurePa, Chorus boom/cloudPunch resets, heatDelta folding, and waveDragScale cd relief', () => {
+    const rawKeys = createEmptyRawKeys();
+
+    // 1. Non-expedition supersonic aircraft must keep D8 telemetry zeroed
+    const trialSim = createSimForWorld('calibration', false);
+    const trialPlayer = trialSim.getPlayer()!;
+    trialPlayer.pos = { x: 0, y: trialSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    trialPlayer.vel = { x: 0, y: -50, z: -420 };
+    trialSim.step({ player: { ...rawKeys, boost: true } }, FIXED_DT);
+    const trialTelem = trialSim.getSpaceDynamicsTelemetry();
+    expect(trialTelem.gatedByChorus).toBe(false);
+    expect(trialTelem.machBoomActive).toBe(false);
+    expect(trialTelem.sonicBoomCrossedThisTick).toBe(false);
+    expect(trialTelem.boomCount).toBe(0);
+    expect(trialTelem.maxQ.normalizedLoad).toBe(0);
+    expect(trialTelem.cloudPunch.whiteoutBloom).toBe(0);
+
+    // 2. Solo boom followed by Chorus switch clears boomCount & cloudPunch envelopes
+    const chorusSwitchSim = createSimForWorld('calibration', true);
+    const cp = chorusSwitchSim.getPlayer()!;
+    cp.pos = { x: 0, y: chorusSwitchSim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    cp.vel = { x: 0, y: -50, z: -420 };
+    chorusSwitchSim.step({ player: { ...rawKeys, boost: true } }, FIXED_DT);
+    expect(chorusSwitchSim.getSpaceDynamicsTelemetry().boomCount).toBeGreaterThan(0);
+    const soloCd = cp.aero.cd;
+    expect(chorusSwitchSim.getSpaceDynamicsTelemetry().highAltAssist.waveDragScale).toBeLessThan(1);
+    expect(soloCd).toBeGreaterThan(0);
+
+    flightOf(cp).chorus = new ChorusFlight('rescue', 'calibration');
+    chorusSwitchSim.step({ player: rawKeys }, FIXED_DT);
+    const cTelem = chorusSwitchSim.getSpaceDynamicsTelemetry();
+    expect(cTelem.gatedByChorus).toBe(true);
+    expect(cTelem.boomCount).toBe(0);
+    expect(cTelem.cloudPunch.whiteoutBloom).toBe(0);
+    expect(cTelem.cloudPunch.canopyMoistureBurst).toBe(0);
+    expect(cTelem.cloudPunch.breakoutImpulse).toBe(0);
+
+    // 3. maxQ.normalizedLoad scales with per-world atmoProfile.maxQDynamicPressurePa
+    const pelagia = createSimForWorld('twin_mirrors', true);
+    const vulcan = createSimForWorld('vulcan_caldera', true);
+    pelagia.getPlayer()!.pos = { x: 0, y: 200, z: 0 };
+    pelagia.getPlayer()!.vel = { x: 0, y: 0, z: -120 };
+    vulcan.getPlayer()!.pos = { x: 0, y: 200, z: 0 };
+    vulcan.getPlayer()!.vel = { x: 0, y: 0, z: -120 };
+    pelagia.step({ player: rawKeys }, FIXED_DT);
+    vulcan.step({ player: rawKeys }, FIXED_DT);
+    if (pelagia.atmoProfile.maxQDynamicPressurePa !== vulcan.atmoProfile.maxQDynamicPressurePa) {
+      expect(pelagia.getSpaceDynamicsTelemetry().maxQ.normalizedLoad).not.toBeCloseTo(
+        vulcan.getSpaceDynamicsTelemetry().maxQ.normalizedLoad,
+        4
+      );
+    }
+
+    // 4. Steep reentry folds heatDelta into reentryHeatFactor driving VHF blackout
+    const reentrySim = createSimForWorld('calibration', true);
+    const rp = reentrySim.getPlayer()!;
+    flightOf(rp).reentryHeat = 0.25;
+    rp.pos = { x: 0, y: reentrySim.atmoProfile.karmanAltitudeM * 0.72, z: 0 };
+    rp.vel = { x: 0, y: -60, z: -320 };
+    reentrySim.step({ player: rawKeys }, FIXED_DT);
+    expect(reentrySim.getSpaceDynamicsTelemetry().reentryForces.heatDelta).toBeGreaterThan(0);
+    expect(rp.aero.reentryHeatFactor).toBeGreaterThan(0.25);
+  });
+
   it('keeps engine.ts and skillSequences.ts free of three imports (simPurity sanity)', () => {
     const engineSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'engine.ts'), 'utf8');
     const seqSrc = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sim', 'skillSequences.ts'), 'utf8');

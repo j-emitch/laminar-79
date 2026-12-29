@@ -139,10 +139,20 @@ vec3 evalAerialVolumetricFog(
   float sunVis = clamp(cloudShadow, 0.0, 1.0);
   float sunElevVis = smoothstep(-0.08, 0.12, safeSun.y);
   float horizonBoost = 1.0 - smoothstep(0.05, 0.55, abs(rayDir.y));
-  float mieStrength = (0.14 + 0.24 * safeDust) * (0.55 + 0.45 * horizonBoost) * sunElevVis;
+  float mieStrength = (0.13 + 0.12 * safeDust) * (0.55 + 0.45 * horizonBoost) * sunElevVis;
   vec3 scatterBase = mix(fogBaseColor, horizonSkyColor, smoothstep(0.25, 0.90, fogFactor));
-  vec3 mieInScatter = sunColor * (miePhase * mieStrength * (0.16 + 0.84 * sunVis));
-  vec3 fogColor = scatterBase + mieInScatter;
+  vec3 rawMie = sunColor * (miePhase * mieStrength * (0.16 + 0.84 * sunVis));
+  float dustCap = mix(0.52, 0.26, safeDust);
+  vec3 mieInScatter = rawMie / (vec3(1.0) + rawMie * (1.0 / max(dustCap, 0.05)));
+  float miePeak = max(mieInScatter.r, max(mieInScatter.g, mieInScatter.b));
+  vec3 fogColor = scatterBase * (1.0 - min(miePeak, 0.36) * (0.28 + 0.52 * safeDust)) + mieInScatter;
+  float fogCeil = mix(0.96, 0.86, safeDust);
+  float fogMaxCh = max(fogColor.r, max(fogColor.g, fogColor.b));
+  if (fogMaxCh > fogCeil * 0.78) {
+    float fExcess = fogMaxCh - fogCeil * 0.78;
+    float fHead = fogCeil * 0.22;
+    fogColor *= (fogCeil * 0.78 + fHead * (fExcess / (fExcess + fHead))) / max(fogMaxCh, 1e-4);
+  }
   return mix(baseCol, fogColor, fogFactor);
 }
 `;
@@ -257,6 +267,6 @@ export function evalAerialFogScatterWeight(
   const miePhase = evalDualLobeMie(cosTheta, 0.68, 0.88, 0.28 + 0.14 * safeDust);
   const sunElevVis = smoothstep(-0.08, 0.12, safeSunY);
   const horizonBoost = 1 - smoothstep(0.05, 0.55, safeRayY);
-  const mieStrength = (0.14 + 0.24 * safeDust) * (0.55 + 0.45 * horizonBoost) * sunElevVis;
+  const mieStrength = (0.13 + 0.12 * safeDust) * (0.55 + 0.45 * horizonBoost) * sunElevVis;
   return miePhase * mieStrength * (0.16 + 0.84 * sunVis);
 }

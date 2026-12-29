@@ -6,6 +6,7 @@ import {
   SCANNER_BEAR_PAN_MAX,
   SURFACE_FOOTSTEP_RECIPES,
   WALL_RUN_PAN_MAGNITUDE,
+  computeCavernFactor,
 } from '../src/audio/journeymanAudio';
 import { ALL_SURFACE_MATERIALS } from '../src/sim/vehicleMode';
 
@@ -592,6 +593,60 @@ describe('JourneymanAudioEngine (D9)', () => {
     expect(mock.getBuffersCreated()).toBe(buffersBefore);
     expect(engine.getTelemetry()).toBe(telemetryRef);
     expect(telemetryRef.scannerPulseCount).toBeGreaterThan(50);
+    engine.dispose();
+  });
+
+  it('9. Prevents double-rotated scanner panning, paused unmute spikes, and computes cavernFactor reverb wetness', () => {
+    const mock = createMockAudioContext();
+    const engine = new JourneymanAudioEngine(mock.ctx);
+    const scannerPanner = mock.nodes.find((n) => n.kind === 'panner')!;
+
+    // Cumulative world yaw +90 deg passed in headYawRad MUST be ignored when scannerLookYawRad=0 or scannerYawAlreadyApplied=true
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.8, bearingCone: 'AHEAD', resonanceFreqHz: 528 },
+        headYawRad: Math.PI / 2,
+        scannerLookYawRad: 0,
+      },
+      0.01
+    );
+    expect(scannerPanner.pan?.value).toBeCloseTo(0, 5);
+
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.8, bearingCone: 'LEFT', resonanceFreqHz: 528 },
+        headYawRad: Math.PI / 2,
+        scannerYawAlreadyApplied: true,
+      },
+      0.01
+    );
+    expect(scannerPanner.pan?.value).toBeCloseTo(-SCANNER_BEAR_PAN_MAX, 5);
+
+    engine.update(
+      {
+        scanner: { active: true, signalStrength: 0.8, bearingCone: 'RIGHT', resonanceFreqHz: 528 },
+        headYawRad: -Math.PI / 2,
+        scannerYawAlreadyApplied: true,
+      },
+      0.01
+    );
+    expect(scannerPanner.pan?.value).toBeCloseTo(SCANNER_BEAR_PAN_MAX, 5);
+
+    // Paused forceMuted=true MUST NEVER invoke setMuted(false) even if state.muted is false
+    engine.setMuted(true);
+    const muteSpy = vi.spyOn(engine, 'setMuted');
+    engine.update({ muted: false, speedMs: 12 }, 1 / 60, true);
+    expect(muteSpy).not.toHaveBeenCalledWith(false);
+    expect(engine.isMuted()).toBe(true);
+    muteSpy.mockRestore();
+
+    // computeCavernFactor & cavernOverride drive reverbWetGain > 0.25 inside arch/overhang/cenote
+    const cavern = computeCavernFactor(0.4, 0.55, 0.6);
+    expect(cavern).toBeCloseTo(0.55, 5);
+    expect(computeCavernFactor(0, 0, 0.8)).toBeCloseTo(0.68, 5);
+    engine.update({ cavernFactor: 0 }, 1 / 60, false, cavern);
+    expect(engine.getTelemetry().reverbWetGain).toBeGreaterThan(0.25);
+
     engine.dispose();
   });
 });

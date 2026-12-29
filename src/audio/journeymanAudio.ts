@@ -283,8 +283,17 @@ export interface JourneymanAudioState {
   vhfBlackoutActive?: boolean;
   /** One-tick carrier reacquisition edge; triggers squelch pop automatically */
   carrierReacquired?: boolean;
-  /** Optional head yaw (rad, + = looking left) for binaural scanner panning */
+  /**
+   * Optional head yaw (rad, + = looking left) for binaural scanner panning.
+   * NOTE: `evaluateHarmonicScanner` outputs `bearingCone` in the player's facing frame (`ofs.yaw`).
+   * Pass ONLY relative head-look offset (never cumulative world `totalHeadYawRad`), or prefer
+   * `scannerLookYawRad` / `scannerYawAlreadyApplied: true` to prevent double-rotation.
+   */
   headYawRad?: number;
+  /** Explicit relative head-look yaw (rad, + = looking left) for scanner panning; overrides `headYawRad`. */
+  scannerLookYawRad?: number;
+  /** When `true`, forces scanner pan rotation angle to `0` even if `headYawRad` carries world yaw. */
+  scannerYawAlreadyApplied?: boolean;
   /** Optional mute override */
   muted?: boolean;
   /** Passive Harmonic Resonance Scanner output (compatible with HarmonicScannerOutput) */
@@ -295,6 +304,21 @@ export interface JourneymanAudioState {
   scannerBearingCone?: ScannerBearingCone;
   scannerPulseRateHz?: number;
   scannerResonanceFreqHz?: number;
+}
+
+/**
+ * Pure helper computing clamped cavern / enclosed-space wetness factor (0..1)
+ * from arch, overhang, and cenote proximity cues for `cavernFactor`.
+ */
+export function computeCavernFactor(
+  overhangProximity: number,
+  cenoteDepthFactor = 0,
+  archProximity = 0
+): number {
+  const o = finite01(overhangProximity);
+  const c = finite01(cenoteDepthFactor);
+  const a = finite01(archProximity);
+  return clamp(Math.max(o, c, a * 0.85), 0, 1);
 }
 
 export interface JourneymanAudioOptions {
@@ -1106,15 +1130,23 @@ export class JourneymanAudioEngine {
    * cavern reverb wet/dry mix, Max-Q structural hull creak, vacuum conduction hum,
    * reentry plasma roar + VHF blackout RF static, and passive Harmonic Resonance Scanner pulses.
    */
-  public update(state: JourneymanAudioState, dt: number): void {
+  public update(
+    state: JourneymanAudioState,
+    dt: number,
+    forceMuted?: boolean,
+    cavernOverride?: number
+  ): void {
     const safeDt = Number.isFinite(dt) && dt > 0 ? clamp(dt, 0, 0.25) : 0;
     this.continuousTime += safeDt;
 
-    if (state.muted !== undefined) {
-      const nextMuted = Boolean(state.muted);
-      if (nextMuted !== this.muted) {
-        this.setMuted(nextMuted);
-      }
+    const resolvedMuted =
+      forceMuted !== undefined
+        ? Boolean(forceMuted)
+        : state.muted !== undefined
+          ? Boolean(state.muted)
+          : undefined;
+    if (resolvedMuted !== undefined && resolvedMuted !== this.muted) {
+      this.setMuted(resolvedMuted);
     }
 
     // One-tick VHF carrier reacquisition edge detection
@@ -1133,11 +1165,16 @@ export class JourneymanAudioEngine {
           ? 1
           : 0;
     const airFactor = 1 - vacuum;
-    const cavern = finite01(state.cavernFactor);
+    const cavern = finite01(cavernOverride !== undefined ? cavernOverride : state.cavernFactor);
     const maxQ = finite01(state.maxQFactor);
     const heat = finite01(state.reentryHeat !== undefined ? state.reentryHeat : state.reentryHeatFactor);
     const vhfBlackout = Boolean(state.isVhfBlackout || state.vhfBlackoutActive);
-    const headYaw = finiteOr(state.headYawRad, 0);
+    const headYaw = state.scannerYawAlreadyApplied
+      ? 0
+      : finiteOr(
+          state.scannerLookYawRad !== undefined ? state.scannerLookYawRad : state.headYawRad,
+          0
+        );
 
     // 1. Runner's Flow wind-rush bandpass (attenuates cleanly in vacuum)
     const speedNorm = clamp(speedMs / 18, 0, 1);

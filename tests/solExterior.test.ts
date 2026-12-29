@@ -283,4 +283,52 @@ describe('solExterior', () => {
     rig.update(0.1, 10, 1);
     expect(rig.nodes.rudderPivot.rotation.y).toBe(rotBefore);
   });
+
+  it('sets roughness to 1.0 on PBR-mapped materials so roughnessMap is not double-multiplied', () => {
+    const makeTex = () => new THREE.Texture();
+    const makeMaps = () => ({
+      map: makeTex(),
+      roughnessMap: makeTex(),
+      bumpMap: makeTex(),
+    });
+    const mockPbr = {
+      brushedAluminum: makeMaps(),
+      walnutVeneer: makeMaps(),
+      rubberGasket: makeMaps(),
+    } as unknown as import('../src/cockpit/pbrTextures').CockpitPbrLibrary;
+
+    const rigWithPbr = createSolExterior({ pbrMaps: mockPbr });
+    const matsWithPbr = new Set<THREE.MeshStandardMaterial>();
+    for (const mesh of collectMeshes(rigWithPbr.group)) {
+      matsWithPbr.add(mesh.material as THREE.MeshStandardMaterial);
+    }
+
+    const mappedColors = new Set<number>();
+    for (const mat of matsWithPbr) {
+      if (mat.roughnessMap) {
+        expect(mat.roughness).toBe(1.0);
+        mappedColors.add(mat.color.getHex());
+      } else {
+        expect(mat.roughness).toBeGreaterThanOrEqual(0.42);
+        expect(mat.roughness).toBeLessThan(1.0);
+      }
+    }
+    expect(mappedColors.has(0xb6bec8)).toBe(true); // brushedSilverMat
+    expect(mappedColors.has(CRAFT_SPECS.sol_drifter.shellColorHex)).toBe(true); // darkTrimMat
+    expect(mappedColors.has(0x824c2a)).toBe(true); // walnutMat
+    expect(mappedColors.has(0x1a1c22)).toBe(true); // rubberMat
+    rigWithPbr.dispose();
+
+    const rigNoPbr = createSolExterior({ pbrMaps: null });
+    const matsNoPbr = new Map<number, THREE.MeshStandardMaterial>();
+    for (const mesh of collectMeshes(rigNoPbr.group)) {
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      matsNoPbr.set(mat.color.getHex(), mat);
+    }
+    expect(matsNoPbr.get(0xb6bec8)?.roughness).toBeCloseTo(0.43, 5);
+    expect(matsNoPbr.get(CRAFT_SPECS.sol_drifter.shellColorHex)?.roughness).toBeCloseTo(0.48, 5);
+    expect(matsNoPbr.get(0x824c2a)?.roughness).toBeCloseTo(0.5, 5);
+    expect(matsNoPbr.get(0x1a1c22)?.roughness).toBeCloseTo(0.86, 5);
+    rigNoPbr.dispose();
+  });
 });

@@ -14,7 +14,20 @@ function readAsset(name: string): string {
 const html = readAsset('index.html');
 const entry = html.match(/<script type="module" crossorigin src="\/(assets\/index-[\w-]+\.js)"><\/script>/);
 const style = html.match(/<link rel="stylesheet" crossorigin href="\/(assets\/index-[\w-]+\.css)">/);
-if (!entry || !style || /\s(?:src|href|srcset)\s*=/i.test(html.replace(entry[0], '').replace(style[0], ''))) {
+const favicon = html.match(
+  /<link\s+rel="icon"\s+type="image\/svg\+xml"\s+href="data:image\/svg\+xml,[^"<>]*"\s*\/?>/i
+);
+if (favicon) {
+  const iconData = favicon[0].slice(favicon[0].indexOf(',') + 1);
+  if (/(?:href|src|srcset)\s*=|url\s*\(|https?:\/\/(?!www\.w3\.org\/2000\/svg\b)/i.test(iconData)) {
+    throw new Error('Unsupported assets in dist/index.html');
+  }
+}
+const remainingHtml = html
+  .replace(entry?.[0] ?? '', '')
+  .replace(style?.[0] ?? '', '')
+  .replace(favicon?.[0] ?? '', '');
+if (!entry || !style || /\s(?:src|href|srcset)\s*=/i.test(remainingHtml)) {
   throw new Error('Unsupported assets in dist/index.html');
 }
 

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { getCockpitPbrMaps, type CockpitPbrLibrary } from '../cockpit/pbrTextures';
 import { batchStaticSubtree, countSceneDrawables } from '../perf/geometryOptimizer';
 import { bakeVertexCreviceAO } from '../render/ambientOcclusion';
+import { SUBSURFACE_SCATTER_GLSL } from '../render/subsurfaceShaders';
 import { CRAFT_SPECS } from '../sim/craftSpecs';
 import type { JourneymanToolKind, Pilot3DPoseKind } from '../sim/vehicleMode';
 import {
@@ -168,8 +169,8 @@ const COL_GLOVE = 0x9aa9c0;
 const COL_GRIP_PAD = 0x252436;
 const COL_HELMET = 0xc8ced8;
 
-// Dynamic Verlet mesh topology constants
-const HOSE_RINGS = 17;
+// Dynamic Verlet mesh topology constants (4 samples per rib + end ring = 0 aliasing)
+const HOSE_RINGS = 65;
 const HOSE_RADIAL = 8;
 const HOSE_BASE_RADIUS = 0.0145;
 const HOSE_RING_COUNT = 16;
@@ -190,6 +191,82 @@ function clamp(v: number, min: number, max: number): number {
 
 function finiteOr(v: number | undefined, fallback: number): number {
   return v !== undefined && Number.isFinite(v) ? v : fallback;
+}
+
+function hasFiniteBoomTargets(params: Pilot3DPoseParams): boolean {
+  const bL = params.boomLeftLocal;
+  const bR = params.boomRightLocal;
+  return (
+    bL !== undefined &&
+    bR !== undefined &&
+    Number.isFinite(bL.x) &&
+    Number.isFinite(bL.y) &&
+    Number.isFinite(bL.z) &&
+    Number.isFinite(bR.x) &&
+    Number.isFinite(bR.y) &&
+    Number.isFinite(bR.z)
+  );
+}
+
+const PILOT_RIM_SHADER_KEY_SUIT = 'pilot3d-suit-fresnel-v1';
+const PILOT_RIM_SHADER_KEY_VISOR = 'pilot3d-visor-fresnel-v1';
+
+/**
+ * Wires Pillar 9 `evalSuitVisorFresnelRim` onto pilot suit/visor materials via `onBeforeCompile`.
+ * Declares only `uRimAccentColor` (actively consumed -> 0 dead uniforms) and uses 0 GLSL ES reserved words.
+ */
+function applySuitVisorFresnelRim(
+  mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
+  accentColorUniform: { value: THREE.Color },
+  cacheKey: string,
+  iridescenceAmount: number,
+  rimGain: number
+): void {
+  const iridLit = iridescenceAmount.toFixed(3);
+  const gainLit = rimGain.toFixed(3);
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimAccentColor = accentColorUniform;
+    if (!shader.fragmentShader.includes('evalSuitVisorFresnelRim')) {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>\nuniform vec3 uRimAccentColor;\n${SUBSURFACE_SCATTER_GLSL}`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          /* glsl */ `#include <emissivemap_fragment>
+{
+  float pilotRimNLen = length(normal);
+  vec3 pilotRimN = pilotRimNLen > 1e-4 ? normal / pilotRimNLen : vec3(0.0, 0.0, 1.0);
+  float pilotRimVLen = length(vViewPosition);
+  vec3 pilotRimV = pilotRimVLen > 1e-4 ? vViewPosition / pilotRimVLen : vec3(0.0, 0.0, 1.0);
+  #if defined(NUM_DIR_LIGHTS) && NUM_DIR_LIGHTS > 0
+    float pilotRimLLen = length(directionalLights[0].direction);
+    vec3 pilotRimL = pilotRimLLen > 1e-4 ? directionalLights[0].direction / pilotRimLLen : normalize(vec3(0.35, 0.72, 0.58));
+  #else
+    vec3 pilotRimL = normalize(vec3(0.35, 0.72, 0.58));
+  #endif
+  #if defined(NUM_HEMI_LIGHTS) && NUM_HEMI_LIGHTS > 0
+    vec3 pilotRimSky = clamp(hemisphereLights[0].skyColor, vec3(0.18), vec3(1.10));
+  #else
+    vec3 pilotRimSky = vec3(0.56, 0.74, 0.96);
+  #endif
+  vec3 pilotFresnelRim = evalSuitVisorFresnelRim(
+    pilotRimN,
+    pilotRimV,
+    pilotRimL,
+    pilotRimSky,
+    uRimAccentColor,
+    roughnessFactor,
+    ${iridLit},
+    metalnessFactor
+  );
+  totalEmissiveRadiance += min(pilotFresnelRim * ${gainLit}, vec3(0.85));
+}`
+        );
+    }
+  };
 }
 
 function lerp(a: number, b: number, t: number): number {
@@ -673,6 +750,11 @@ export function createPilot3DModel(
       emissiveIntensity: 0.08,
     })
   );
+
+  // Pillar 9 grazing Fresnel rim wired to shared live tier accent color (zero per-frame alloc)
+  const rimAccentUniform = { value: accentColor };
+  applySuitVisorFresnelRim(bodyBatchMat, rimAccentUniform, PILOT_RIM_SHADER_KEY_SUIT, 0.0, 0.36);
+  applySuitVisorFresnelRim(visorMat, rimAccentUniform, PILOT_RIM_SHADER_KEY_VISOR, 0.92, 0.62);
 
   const accentStripeMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -1654,6 +1736,16 @@ export function createPilot3DModel(
   const sSlopeFootR: IkVec3 = { x: 0, y: 0, z: 0 };
   const sFootGroundL: IkVec3 = { x: 0, y: 0, z: 0 };
   const sFootGroundR: IkVec3 = { x: 0, y: 0, z: 0 };
+  const sSpineAngles = { pitch: 0, yaw: 0, roll: 0 };
+  let lastWindsurfSide = 0;
+  let slopeHasDrop = false;
+  let slopePelvisY: number = NOMINAL_PELVIS_Y;
+  let slopePelvisPitch = 0;
+  let slopePelvisRoll = 0;
+  let slopeAnkleLPitch = 0;
+  let slopeAnkleLRoll = 0;
+  let slopeAnkleRPitch = 0;
+  let slopeAnkleRRoll = 0;
 
   const hoseCenters = new Float64Array(HOSE_RINGS * 3);
   const sWorldVec = new THREE.Vector3();
@@ -1969,15 +2061,7 @@ export function createPilot3DModel(
       case 'windsurf_stance': {
         const sideSign = params.sailSide < 0 ? -1 : 1;
         const pull = Math.max(0.15, windPull);
-        const hasBoomTargets =
-          params.boomLeftLocal !== undefined &&
-          params.boomRightLocal !== undefined &&
-          Number.isFinite(params.boomLeftLocal.x) &&
-          Number.isFinite(params.boomLeftLocal.y) &&
-          Number.isFinite(params.boomLeftLocal.z) &&
-          Number.isFinite(params.boomRightLocal.x) &&
-          Number.isFinite(params.boomRightLocal.y) &&
-          Number.isFinite(params.boomRightLocal.z);
+        const hasBoomTargets = hasFiniteBoomTargets(params);
 
         if (hasBoomTargets) {
           tmpBoomL.set(params.boomLeftLocal!.x, params.boomLeftLocal!.y, params.boomLeftLocal!.z);
@@ -2433,7 +2517,8 @@ export function createPilot3DModel(
     expressiveInput.sliding = pose === 'sliding';
     expressiveInput.wallRunning = isWallRun;
     expressiveInput.surfaceGravityMs2 = locState.surfaceGravity;
-    expressiveInput.landingImpulseVy = locState.landingImpulseVy;
+    const landImpulseMag = Math.abs(locState.landingImpulseVy);
+    expressiveInput.landingImpulseVy = landImpulseMag > 0 ? -landImpulseMag : 0;
     expressiveInput.slopeDeg = locState.slopeDeg;
     expressiveInput.slopeSideSign = locState.hasSlopeSideSign ? locState.slopeSideSign : undefined;
     expressiveInput.slopeUpDirLocalX = locState.slopeUpDirLocalX;
@@ -2488,6 +2573,14 @@ export function createPilot3DModel(
   }
 
   function applyContactPinningAndSlope(pose: Pilot3DPoseKind, dt: number): void {
+    slopeHasDrop = false;
+    slopePelvisY = NOMINAL_PELVIS_Y;
+    slopePelvisPitch = 0;
+    slopePelvisRoll = 0;
+    slopeAnkleLPitch = 0;
+    slopeAnkleLRoll = 0;
+    slopeAnkleRPitch = 0;
+    slopeAnkleRRoll = 0;
     if (!locState.active) return;
 
     tmpGroupInvQuat.copy(group.quaternion).invert();
@@ -2503,10 +2596,11 @@ export function createPilot3DModel(
         tmpVecA.set(pinFootL.worldPos.x, pinFootL.worldPos.y, pinFootL.worldPos.z)
           .sub(group.position)
           .applyQuaternion(tmpGroupInvQuat);
-        currentPose.leftFootPos.set(tmpVecA.x, Math.max(0, tmpVecA.y) + ANKLE_HEIGHT, tmpVecA.z);
+        // Allow downhill foot to drop below pilot root Y on slopes (no Math.max(0, ...) clamp)
+        currentPose.leftFootPos.set(tmpVecA.x, tmpVecA.y + ANKLE_HEIGHT, tmpVecA.z);
       }
     } else if (pinFootL.initialized) {
-      pinFootL.isPinned = false;
+      stepContactPinning(pinFootL, pinFootL.worldPos, false, dt, false);
     }
 
     const pinActiveR = locState.hasFootContactR && locState.footLockR > 0.5;
@@ -2519,13 +2613,14 @@ export function createPilot3DModel(
         tmpVecA.set(pinFootR.worldPos.x, pinFootR.worldPos.y, pinFootR.worldPos.z)
           .sub(group.position)
           .applyQuaternion(tmpGroupInvQuat);
-        currentPose.rightFootPos.set(tmpVecA.x, Math.max(0, tmpVecA.y) + ANKLE_HEIGHT, tmpVecA.z);
+        // Allow downhill foot to drop below pilot root Y on slopes (no Math.max(0, ...) clamp)
+        currentPose.rightFootPos.set(tmpVecA.x, tmpVecA.y + ANKLE_HEIGHT, tmpVecA.z);
       }
     } else if (pinFootR.initialized) {
-      pinFootR.isPinned = false;
+      stepContactPinning(pinFootR, pinFootR.worldPos, false, dt, false);
     }
 
-    // Slope pelvis drop + ankle alignment when surface normals are provided
+    // Slope pelvis drop + ankle alignment when surface normals are provided (non-accumulating per-frame offsets)
     if (locState.hasFootNormalL && locState.hasFootNormalR && (pinActiveL || pinActiveR || isCyclicGaitPose(pose))) {
       sSlopeFootL.x = currentPose.leftFootPos.x;
       sSlopeFootL.y = currentPose.leftFootPos.y - ANKLE_HEIGHT;
@@ -2545,69 +2640,40 @@ export function createPilot3DModel(
         ANKLE_HEIGHT
       );
       if (slopeResult.footHeightDeltaY > 0.01) {
-        currentPose.pelvisPos.y = Math.min(currentPose.pelvisPos.y, slopeResult.pelvisY);
-        currentPose.pelvisRot.x += slopeResult.pelvisTiltPitchRad;
-        currentPose.pelvisRot.z += slopeResult.pelvisTiltRollRad;
+        slopeHasDrop = true;
+        slopePelvisY = slopeResult.pelvisY;
+        slopePelvisPitch = slopeResult.pelvisTiltPitchRad;
+        slopePelvisRoll = slopeResult.pelvisTiltRollRad;
       }
-      currentPose.leftFootRot.x += slopeResult.ankleAnglesL.pitchRad;
-      currentPose.leftFootRot.z += slopeResult.ankleAnglesL.rollRad;
-      currentPose.rightFootRot.x += slopeResult.ankleAnglesR.pitchRad;
-      currentPose.rightFootRot.z += slopeResult.ankleAnglesR.rollRad;
-    }
-
-    // Hand contact pins bypass exp(-9*dt) blend for vine swing, ledge grab, and climbing!
-    const pinHandActiveL = locState.hasHandTargetL && locState.handLockL > 0.5;
-    const pinHandActiveR = locState.hasHandTargetR && locState.handLockR > 0.5;
-    if (pinHandActiveL || pinHandActiveR) {
-      tmpEuler.set(currentPose.pelvisRot.x, currentPose.pelvisRot.y, currentPose.pelvisRot.z, 'YXZ');
-      tmpQuatPelvis.setFromEuler(tmpEuler);
-      tmpEuler.set(currentPose.spineRot.x, currentPose.spineRot.y, currentPose.spineRot.z, 'YXZ');
-      tmpQuatSpine.setFromEuler(tmpEuler);
-      tmpSpineOrigin.set(0, SPINE_OFFSET_Y, 0).applyQuaternion(tmpQuatPelvis).add(currentPose.pelvisPos);
-      tmpSpineWorldQuat.multiplyQuaternions(tmpQuatPelvis, tmpQuatSpine);
-      tmpWorldSpineQuat.multiplyQuaternions(group.quaternion, tmpSpineWorldQuat);
-      tmpWorldSpineInvQuat.copy(tmpWorldSpineQuat).invert();
-
-      const followMoving = pose === 'vine_swing';
-      if (pinHandActiveL) {
-        sTargetIk.x = locState.handTargetL.x;
-        sTargetIk.y = locState.handTargetL.y;
-        sTargetIk.z = locState.handTargetL.z;
-        stepContactPinning(pinHandL, sTargetIk, true, dt, followMoving);
-        tmpVecB.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
-        tmpVecA.set(pinHandL.worldPos.x, pinHandL.worldPos.y, pinHandL.worldPos.z)
-          .sub(tmpVecB)
-          .applyQuaternion(tmpWorldSpineInvQuat);
-        currentPose.leftHandPos.copy(tmpVecA);
-      }
-      if (pinHandActiveR) {
-        sTargetIk.x = locState.handTargetR.x;
-        sTargetIk.y = locState.handTargetR.y;
-        sTargetIk.z = locState.handTargetR.z;
-        stepContactPinning(pinHandR, sTargetIk, true, dt, followMoving);
-        tmpVecB.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
-        tmpVecA.set(pinHandR.worldPos.x, pinHandR.worldPos.y, pinHandR.worldPos.z)
-          .sub(tmpVecB)
-          .applyQuaternion(tmpWorldSpineInvQuat);
-        currentPose.rightHandPos.copy(tmpVecA);
-      }
+      slopeAnkleLPitch = slopeResult.ankleAnglesL.pitchRad;
+      slopeAnkleLRoll = slopeResult.ankleAnglesL.rollRad;
+      slopeAnkleRPitch = slopeResult.ankleAnglesR.pitchRad;
+      slopeAnkleRRoll = slopeResult.ankleAnglesR.rollRad;
     }
   }
 
-  function applyPoseAndKinematics(pose: Pilot3DPoseKind, params: Pilot3DPoseParams): void {
-    // Anatomical lumbar + thoracic spine split
-    sRootIk.x = currentPose.spineRot.x;
-    sRootIk.y = currentPose.spineRot.y;
-    sRootIk.z = currentPose.spineRot.z;
+  function applyPoseAndKinematics(pose: Pilot3DPoseKind, params: Pilot3DPoseParams, dt: number): void {
+    // Anatomical lumbar + thoracic spine split (zero per-frame alloc)
+    sSpineAngles.pitch = currentPose.spineRot.x;
+    sSpineAngles.yaw = currentPose.spineRot.y;
+    sSpineAngles.roll = currentPose.spineRot.z;
     splitSpineCounterRotation(
       spineSplit,
-      { pitch: sRootIk.x, yaw: sRootIk.y, roll: sRootIk.z },
+      sSpineAngles,
       currentPose.pelvisRot.y
     );
 
-    pelvisPivot.position.copy(currentPose.pelvisPos);
+    pelvisPivot.position.set(
+      currentPose.pelvisPos.x,
+      slopeHasDrop ? Math.min(currentPose.pelvisPos.y, slopePelvisY) : currentPose.pelvisPos.y,
+      currentPose.pelvisPos.z
+    );
     pelvisPivot.rotation.order = 'YXZ';
-    pelvisPivot.rotation.set(currentPose.pelvisRot.x, currentPose.pelvisRot.y, currentPose.pelvisRot.z);
+    pelvisPivot.rotation.set(
+      currentPose.pelvisRot.x + slopePelvisPitch,
+      currentPose.pelvisRot.y,
+      currentPose.pelvisRot.z + slopePelvisRoll
+    );
 
     spinePivot.rotation.order = 'YXZ';
     // Apply achieved anatomical spine total when within ordinary locomotion; allow full pitch for swimming/roll
@@ -2625,10 +2691,10 @@ export function createPilot3DModel(
     headPivot.rotation.set(currentPose.headRot.x, currentPose.headRot.y, currentPose.headRot.z);
 
     // Direct hip positions in pilot.group space (zero GC)
-    tmpEuler.set(currentPose.pelvisRot.x, currentPose.pelvisRot.y, currentPose.pelvisRot.z, 'YXZ');
+    tmpEuler.set(pelvisPivot.rotation.x, pelvisPivot.rotation.y, pelvisPivot.rotation.z, 'YXZ');
     tmpQuatPelvis.setFromEuler(tmpEuler);
-    tmpHipL.set(-HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis).add(currentPose.pelvisPos);
-    tmpHipR.set(HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis).add(currentPose.pelvisPos);
+    tmpHipL.set(-HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis).add(pelvisPivot.position);
+    tmpHipR.set(HIP_HALF_W, 0, 0).applyQuaternion(tmpQuatPelvis).add(pelvisPivot.position);
 
     // Limited pole-stabilized 2-bone IK for legs (strict 0..145 deg knee ROM, zero hyperextension)
     applySolvedTwoBone(
@@ -2663,11 +2729,91 @@ export function createPilot3DModel(
     // Pin boot origins strictly to solved ankle endpoints so ankle never separates at max reach
     leftLeg.bootGroup.position.set(ikOutLegL.endPos.x, ikOutLegL.endPos.y, ikOutLegL.endPos.z);
     leftLeg.bootGroup.rotation.order = 'YXZ';
-    leftLeg.bootGroup.rotation.set(currentPose.leftFootRot.x, currentPose.leftFootRot.y, currentPose.leftFootRot.z);
+    leftLeg.bootGroup.rotation.set(
+      currentPose.leftFootRot.x + slopeAnkleLPitch,
+      currentPose.leftFootRot.y,
+      currentPose.leftFootRot.z + slopeAnkleLRoll
+    );
 
     rightLeg.bootGroup.position.set(ikOutLegR.endPos.x, ikOutLegR.endPos.y, ikOutLegR.endPos.z);
     rightLeg.bootGroup.rotation.order = 'YXZ';
-    rightLeg.bootGroup.rotation.set(currentPose.rightFootRot.x, currentPose.rightFootRot.y, currentPose.rightFootRot.z);
+    rightLeg.bootGroup.rotation.set(
+      currentPose.rightFootRot.x + slopeAnkleRPitch,
+      currentPose.rightFootRot.y,
+      currentPose.rightFootRot.z + slopeAnkleRRoll
+    );
+
+    // Resolve hand contact pins & windsurf boom targets strictly in the final solved pelvisPivot/spinePivot frame
+    const applyBoomTargets = pose === 'windsurf_stance' && hasFiniteBoomTargets(params);
+    const pinHandActiveL = locState.active && locState.hasHandTargetL && locState.handLockL > 0.5;
+    const pinHandActiveR = locState.active && locState.hasHandTargetR && locState.handLockR > 0.5;
+    if (pinHandActiveL || pinHandActiveR || applyBoomTargets) {
+      tmpEuler.set(spinePivot.rotation.x, spinePivot.rotation.y, spinePivot.rotation.z, 'YXZ');
+      tmpQuatSpine.setFromEuler(tmpEuler);
+      tmpSpineOrigin.set(0, SPINE_OFFSET_Y, 0).applyQuaternion(tmpQuatPelvis).add(pelvisPivot.position);
+      tmpSpineWorldQuat.multiplyQuaternions(tmpQuatPelvis, tmpQuatSpine);
+      tmpSpineInvQuat.copy(tmpSpineWorldQuat).invert();
+    }
+
+    if (locState.active) {
+      if (pinHandActiveL || pinHandActiveR) {
+        tmpWorldSpineQuat.multiplyQuaternions(group.quaternion, tmpSpineWorldQuat);
+        tmpWorldSpineInvQuat.copy(tmpWorldSpineQuat).invert();
+      }
+      const followMoving = pose === 'vine_swing';
+      if (pinHandActiveL) {
+        sTargetIk.x = locState.handTargetL.x;
+        sTargetIk.y = locState.handTargetL.y;
+        sTargetIk.z = locState.handTargetL.z;
+        stepContactPinning(pinHandL, sTargetIk, true, dt, followMoving);
+        tmpVecB.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
+        tmpVecA.set(pinHandL.worldPos.x, pinHandL.worldPos.y, pinHandL.worldPos.z)
+          .sub(tmpVecB)
+          .applyQuaternion(tmpWorldSpineInvQuat);
+        currentPose.leftHandPos.copy(tmpVecA);
+      } else if (locState.hasHandTargetL) {
+        sTargetIk.x = locState.handTargetL.x;
+        sTargetIk.y = locState.handTargetL.y;
+        sTargetIk.z = locState.handTargetL.z;
+        stepContactPinning(pinHandL, sTargetIk, false, dt, false);
+      } else if (pinHandL.initialized) {
+        stepContactPinning(pinHandL, pinHandL.worldPos, false, dt, false);
+      }
+
+      if (pinHandActiveR) {
+        sTargetIk.x = locState.handTargetR.x;
+        sTargetIk.y = locState.handTargetR.y;
+        sTargetIk.z = locState.handTargetR.z;
+        stepContactPinning(pinHandR, sTargetIk, true, dt, followMoving);
+        tmpVecB.copy(tmpSpineOrigin).applyQuaternion(group.quaternion).add(group.position);
+        tmpVecA.set(pinHandR.worldPos.x, pinHandR.worldPos.y, pinHandR.worldPos.z)
+          .sub(tmpVecB)
+          .applyQuaternion(tmpWorldSpineInvQuat);
+        currentPose.rightHandPos.copy(tmpVecA);
+      } else if (locState.hasHandTargetR) {
+        sTargetIk.x = locState.handTargetR.x;
+        sTargetIk.y = locState.handTargetR.y;
+        sTargetIk.z = locState.handTargetR.z;
+        stepContactPinning(pinHandR, sTargetIk, false, dt, false);
+      } else if (pinHandR.initialized) {
+        stepContactPinning(pinHandR, pinHandR.worldPos, false, dt, false);
+      }
+    } else {
+      if (pinHandL.initialized) {
+        stepContactPinning(pinHandL, pinHandL.worldPos, false, dt, false);
+      }
+      if (pinHandR.initialized) {
+        stepContactPinning(pinHandR, pinHandR.worldPos, false, dt, false);
+      }
+    }
+
+    // Windsurf direct boom-lock transformed into final solved pelvisPivot/spinePivot frame (bypasses blend gap)
+    if (applyBoomTargets) {
+      tmpBoomL.set(params.boomLeftLocal!.x, params.boomLeftLocal!.y, params.boomLeftLocal!.z);
+      tmpBoomR.set(params.boomRightLocal!.x, params.boomRightLocal!.y, params.boomRightLocal!.z);
+      currentPose.leftHandPos.copy(tmpBoomL).sub(tmpSpineOrigin).applyQuaternion(tmpSpineInvQuat);
+      currentPose.rightHandPos.copy(tmpBoomR).sub(tmpSpineOrigin).applyQuaternion(tmpSpineInvQuat);
+    }
 
     // Scapulohumeral clavicle elevation/protraction feeding shoulder sockets in spine space
     sFootGroundL.x = currentPose.leftHandPos.x;
@@ -2685,12 +2831,6 @@ export function createPilot3DModel(
     if (locState.active && expressiveOut.coldShiverActive) {
       tmpShL.y += expressiveOut.shoulderElevationOffsetM;
       tmpShR.y += expressiveOut.shoulderElevationOffsetM;
-    }
-
-    // Windsurf direct boom-lock bypasses global blend gap
-    if (pose === 'windsurf_stance' && params.boomLeftLocal && params.boomRightLocal) {
-      currentPose.leftHandPos.copy(targetPose.leftHandPos);
-      currentPose.rightHandPos.copy(targetPose.rightHandPos);
     }
 
     // Limited pole-stabilized 2-bone IK for arms (strict 0..142 deg elbow ROM)
@@ -2745,6 +2885,9 @@ export function createPilot3DModel(
     const pos = chain.positions;
     const n = chain.nodeCount;
     let vCursor = vertStart;
+    let sx = -1, sy = 0, sz = 0;
+    let prevTx = 0, prevTy = -1, prevTz = 0;
+
     for (let i = 0; i < n - 1; i++) {
       const a = i * 3;
       const b = a + 3;
@@ -2758,19 +2901,56 @@ export function createPilot3DModel(
       if (tLen > 1e-6) {
         tx /= tLen; ty /= tLen; tz /= tLen;
       } else {
-        tx = 0; ty = -1; tz = 0;
+        tx = prevTx; ty = prevTy; tz = prevTz;
       }
 
-      // Cross tangent with spine forward/outward (+Z) to keep ribbon broadside visible from rear chase
-      let sx = ty * 1 - tz * 0;
-      let sy = tz * 0 - tx * 1;
-      let sz = 0;
-      let sLen = Math.hypot(sx, sy, sz);
-      if (sLen < 1e-4) {
-        sx = 1; sy = 0; sz = 0; sLen = 1;
+      if (i === 0) {
+        // Project broadside shoulder axis (-X) orthogonal to root tangent so ribbons
+        // stay broadside hanging down (0,-1,0) AND streaming back (0,0,+1) without +Z snap
+        if (Math.abs(tx) < 0.92) {
+          sx = -1 + tx * tx;
+          sy = tx * ty;
+          sz = tx * tz;
+        } else {
+          // Near pure ±X tangent: project outward +Z orthogonal to tangent
+          sx = -tz * tx;
+          sy = -tz * ty;
+          sz = 1 - tz * tz;
+        }
+        const sl = Math.hypot(sx, sy, sz) || 1;
+        sx /= sl; sy /= sl; sz /= sl;
       } else {
-        sx /= sLen; sy /= sLen; sz /= sLen;
+        // Minimal-twist Rodrigues parallel transport from prevT -> T (no hardcoded +Z snap)
+        const dot = clamp(prevTx * tx + prevTy * ty + prevTz * tz, -1, 1);
+        if (dot < 0.9999) {
+          const kax = prevTy * tz - prevTz * ty;
+          const kay = prevTz * tx - prevTx * tz;
+          const kaz = prevTx * ty - prevTy * tx;
+          const kal = Math.hypot(kax, kay, kaz);
+          if (kal > 1e-6) {
+            const kkx = kax / kal, kky = kay / kal, kkz = kaz / kal;
+            const cA = dot;
+            const sA = Math.sqrt(Math.max(0, 1 - cA * cA));
+            const kDotS = kkx * sx + kky * sy + kkz * sz;
+            const cx1 = kky * sz - kkz * sy;
+            const cy1 = kkz * sx - kkx * sz;
+            const cz1 = kkx * sy - kky * sx;
+            sx = sx * cA + cx1 * sA + kkx * kDotS * (1 - cA);
+            sy = sy * cA + cy1 * sA + kky * kDotS * (1 - cA);
+            sz = sz * cA + cz1 * sA + kkz * kDotS * (1 - cA);
+          }
+          // For exact 180-deg reversal (dot ~ -1), rotating pi around s leaves s unchanged
+        }
+        // Re-orthogonalize side axis against tangent
+        const sDotT = sx * tx + sy * ty + sz * tz;
+        sx -= tx * sDotT; sy -= ty * sDotT; sz -= tz * sDotT;
+        const sl = Math.hypot(sx, sy, sz);
+        if (sl > 1e-6) {
+          sx /= sl; sy /= sl; sz /= sl;
+        }
       }
+      prevTx = tx; prevTy = ty; prevTz = tz;
+
       // Face normal = tangent x side
       let nx = ty * sz - tz * sy;
       let ny = tz * sx - tx * sz;
@@ -3030,7 +3210,7 @@ export function createPilot3DModel(
     secondaryInput.surfaceGravity = locState.surfaceGravity;
     secondaryInput.airDensity = locState.airDensity;
     secondaryInput.flowRatio = locState.flowRatio;
-    secondaryInput.landingDropImpulse = Math.max(0, -locState.landingImpulseVy);
+    secondaryInput.landingDropImpulse = Math.max(0, Math.abs(locState.landingImpulseVy));
 
     if (isReset) {
       resetPilotSecondaryState(secondaryState, secondaryAnchors, secRight, secUp, secFwd);
@@ -3064,9 +3244,11 @@ export function createPilot3DModel(
   function setFirstPersonMode(enabled: boolean): void {
     if (disposed) return;
     firstPersonMode = Boolean(enabled);
-    // Hide ONLY visual head/helmet/neck interior meshes; keep shadow-casting head proxy alive!
+    // Hide head/helmet/neck visuals, severed O2 hose, and secondary chains in 1P mode; keep shadow proxy casting!
     headVisualGroup.visible = !firstPersonMode;
     neckVisualGroup.visible = !firstPersonMode;
+    hoseMesh.visible = !firstPersonMode;
+    secondaryChainsMesh.visible = !firstPersonMode;
     headShadowProxy.visible = true;
     headShadowProxy.castShadow = true;
   }
@@ -3076,6 +3258,10 @@ export function createPilot3DModel(
     if (!ctx) {
       resetLocomotionInternalState(locState);
       resetExpressiveMotionState(expressiveState);
+      pinFootL.isPinned = false;
+      pinFootR.isPinned = false;
+      pinHandL.isPinned = false;
+      pinHandR.isPinned = false;
       return;
     }
     locState.active = true;
@@ -3170,8 +3356,19 @@ export function createPilot3DModel(
     computeTargetPose(pose, params, safeTime);
     applyExpressiveOverlays(pose, safeDt, safeTime);
 
+    const isWindsurfTackFlip =
+      pose === 'windsurf_stance' &&
+      hasFiniteBoomTargets(params) &&
+      lastWindsurfSide !== 0 &&
+      (params.sailSide < 0 ? -1 : 1) !== lastWindsurfSide;
+    if (pose === 'windsurf_stance') {
+      lastWindsurfSide = params.sailSide < 0 ? -1 : 1;
+    } else {
+      lastWindsurfSide = 0;
+    }
+
     const wasFirst = firstUpdate;
-    if (firstUpdate || safeDt <= 0) {
+    if (firstUpdate || safeDt <= 0 || isWindsurfTackFlip) {
       copyPoseState(currentPose, targetPose);
       if (firstUpdate) {
         resetContactPinState(pinFootL, ZERO_VEC3);
@@ -3191,7 +3388,7 @@ export function createPilot3DModel(
 
     // Contact-pinned feet/hands strictly overwrite AFTER global exp(-9*dt) blend!
     applyContactPinningAndSlope(pose, safeDt);
-    applyPoseAndKinematics(pose, params);
+    applyPoseAndKinematics(pose, params, safeDt);
     stepSecondary(safeDt, params, wasFirst);
 
     // Subtle breathing chest expansion
@@ -3279,7 +3476,7 @@ export function createPilot3DModel(
     agsmActive: false,
     boostLevel: 0,
     airborne: false,
-  });
+  }, 0);
   stepSecondary(
     0,
     {

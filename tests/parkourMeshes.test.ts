@@ -17,6 +17,8 @@ import {
   PARKOUR_PIECE_KINDS,
   PARKOUR_PROGRAM_CACHE_KEY,
   PARKOUR_PURE_FLOW_DIM_FACTOR,
+  PARKOUR_THERMAL_PLUME_FRAG,
+  PARKOUR_THERMAL_PLUME_VERT,
   buildParkourMeshes,
   resolveDiegeticCue,
 } from '../src/render/surface/parkourMeshes';
@@ -115,9 +117,12 @@ describe('parkourMeshes', () => {
 
     expect(PARKOUR_PIECE_KINDS).toHaveLength(11);
     expect(handle.drawableCount).toBeLessThanOrEqual(PARKOUR_MAX_DRAWABLES);
-    expect(handle.drawableCount).toBe(12); // 11 archetypes + 1 shared elevated skirt mesh
-    expect(handle.group.children).toHaveLength(12);
+    expect(handle.drawableCount).toBe(15); // 11 archetypes + skirt + vine_arches + vine_ropes + thermal_plumes
+    expect(handle.group.children).toHaveLength(15);
     expect(handle.skirtMesh).not.toBeNull();
+    expect(handle.vineArchMesh).not.toBeNull();
+    expect(handle.vineRopeMesh).not.toBeNull();
+    expect(handle.thermalPlumeMesh).not.toBeNull();
 
     for (const kind of PARKOUR_PIECE_KINDS) {
       const mesh = handle.getMeshForKind(kind);
@@ -127,11 +132,77 @@ describe('parkourMeshes', () => {
       expect(mesh?.instanceColor).not.toBeNull();
       expect(mesh?.geometry.getAttribute('aCueMask')?.itemSize).toBe(1);
       expect(mesh?.geometry.getAttribute('aCueState')?.itemSize).toBe(4);
+      expect(mesh?.geometry.getAttribute('aGroundOffsetM')?.itemSize).toBe(1);
     }
 
     // Elevated pieces: ledge (3) + vault_rail (3) + vine_anchor (3) => 9 * 2 = 18 stanchions
     expect(handle.skirtMesh?.count).toBe(18);
-    expect(handle.instanceCount).toBe(36 + 18);
+    expect(handle.vineArchMesh?.count).toBe(3);
+    expect(handle.vineRopeMesh?.count).toBe(3);
+    expect(handle.thermalPlumeMesh?.count).toBe(3);
+    expect(handle.instanceCount).toBe(36 + 18 + 3 + 3 + 3);
+
+    handle.dispose();
+  });
+
+  it('renders hanging vine ropes of exact ropeLength, widens narrow vine arch stanchions clear of swing lane, and adds thermal plumes', () => {
+    const narrowVine = resolveCoursePiece(
+      {
+        id: 'vs_vine_test',
+        kind: 'vine_anchor',
+        biomeTag: 'calypso_canyon',
+        x: -38,
+        z: -89.2,
+        yaw: 0,
+        width: 1.2,
+        depth: 1.2,
+        height: 0.45,
+        elevationOffset: 10.9,
+        ropeLength: 7.2,
+      },
+      () => 10,
+    );
+    const vent = resolveCoursePiece(
+      {
+        id: 'vc_vent_test',
+        kind: 'thermal_vent',
+        biomeTag: 'obsidian_caldera',
+        x: -24,
+        z: 320,
+        yaw: Math.PI,
+        width: 5.8,
+        depth: 5.8,
+        height: 0.4,
+        deckClearance: 0.15,
+        updraftVy: 9.0,
+      },
+      () => 5,
+    );
+    const handle = buildParkourMeshes([narrowVine, vent]);
+    expect(handle.drawableCount).toBe(6); // vine_anchor + thermal_vent + skirt + vine_arches + vine_ropes + thermal_plumes
+    expect(handle.vineRopeMesh?.count).toBe(1);
+    expect(handle.vineArchMesh?.count).toBe(1);
+    expect(handle.thermalPlumeMesh?.count).toBe(1);
+
+    // Rope hangs down by exact ropeLength from anchor underside
+    const ropeBounds = getInstanceWorldYBounds(handle.vineRopeMesh!, 0);
+    const beamBottomY = narrowVine.obb.cy - narrowVine.obb.hy;
+    expect(ropeBounds.maxY).toBeGreaterThanOrEqual(beamBottomY);
+    expect(ropeBounds.maxY).toBeLessThanOrEqual(narrowVine.deckY);
+    expect(Math.abs(ropeBounds.maxY - ropeBounds.minY - narrowVine.ropeLength)).toBeLessThanOrEqual(0.02);
+
+    // Widened stanchions clear the swing lane (>= 3.5m inner clear gap)
+    const m0 = new THREE.Matrix4();
+    const m1 = new THREE.Matrix4();
+    handle.skirtMesh!.getMatrixAt(0, m0);
+    handle.skirtMesh!.getMatrixAt(1, m1);
+    const sep = Math.abs(new THREE.Vector3().setFromMatrixPosition(m1).x - new THREE.Vector3().setFromMatrixPosition(m0).x);
+    expect(sep).toBeGreaterThanOrEqual(3.8);
+
+    // Thermal plume rises well above the vent deck
+    const plumeBounds = getInstanceWorldYBounds(handle.thermalPlumeMesh!, 0);
+    expect(plumeBounds.minY).toBeLessThanOrEqual(vent.deckY);
+    expect(plumeBounds.maxY - vent.deckY).toBeGreaterThanOrEqual(4.5);
 
     handle.dispose();
   });
@@ -172,19 +243,25 @@ describe('parkourMeshes', () => {
         const centerSep = Math.abs(p1.clone().sub(p0).dot(rx));
         const innerGap = centerSep - (piece.extraObbs[0].hx + piece.extraObbs[1].hx);
         expect(Math.abs(innerGap - piece.chimneyGap)).toBeLessThanOrEqual(0.02);
+
+        // Contact AO offset matches supportSurfaceY - foundationBottomY (not underground bottom)
+        const gOff = mesh.geometry.getAttribute('aGroundOffsetM') as THREE.InstancedBufferAttribute;
+        expect(gOff.getX(0)).toBeCloseTo(piece.supportSurfaceY - (piece.extraObbs[0].cy - piece.extraObbs[0].hy), 4);
       } else {
         const bounds = getInstanceWorldYBounds(mesh, 0);
         // Deck top parity <= 2 cm
         expect(Math.abs(bounds.maxY - piece.deckY), `${piece.kind} deckY`).toBeLessThanOrEqual(0.02);
         expect(Math.abs(bounds.maxY - (piece.obb.cy + piece.obb.hy)), `${piece.kind} obb top`).toBeLessThanOrEqual(0.02);
 
+        const gOff = mesh.geometry.getAttribute('aGroundOffsetM') as THREE.InstancedBufferAttribute;
         if (elevatedKinds.has(piece.kind)) {
           // Slab underside matches collider obb bottom precisely
           const slabBottom = piece.obb.cy - piece.obb.hy;
           expect(Math.abs(bounds.minY - slabBottom), `${piece.kind} slab bottom`).toBeLessThanOrEqual(0.02);
+          expect(gOff.getX(0)).toBeLessThan(0);
 
           // Twin foundation stanchions span foundationBottomY up into slab underside (no floating, no gap)
-          const stanchionCount = piece.obb.hx >= 0.42 ? 2 : 1;
+          const stanchionCount = piece.kind === 'vine_anchor' || piece.obb.hx >= 0.42 ? 2 : 1;
           for (let s = 0; s < stanchionCount; s++) {
             const sBounds = getInstanceWorldYBounds(skirtMesh, skirtCursor++);
             expect(Math.abs(sBounds.minY - piece.foundationBottomY), `${piece.kind} skirt bottom`).toBeLessThanOrEqual(0.02);
@@ -194,6 +271,7 @@ describe('parkourMeshes', () => {
         } else {
           // Full-height piece anchors straight down to foundationBottomY
           expect(Math.abs(bounds.minY - piece.foundationBottomY), `${piece.kind} foundation`).toBeLessThanOrEqual(0.02);
+          expect(gOff.getX(0)).toBeCloseTo(piece.supportSurfaceY - (piece.obb.cy - piece.obb.hy), 4);
         }
       }
     }
@@ -202,7 +280,7 @@ describe('parkourMeshes', () => {
     handle.dispose();
   });
 
-  it('caps emissiveIntensity <= 0.45 (< 0.94 bloom) and toggles Pure Flow cleanly', () => {
+  it('caps emissiveIntensity <= 0.45 (< 0.94 bloom) and toggles Pure Flow via single uPureFlowDim (no double dim)', () => {
     const pieces = makeAllKindsPieces();
     const handle = buildParkourMeshes(pieces);
 
@@ -214,51 +292,46 @@ describe('parkourMeshes', () => {
     const baseline = new Map<string, number>();
     for (const child of handle.group.children) {
       const mesh = child as THREE.InstancedMesh;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      expect(mat.emissiveIntensity).toBeLessThanOrEqual(0.45);
-      expect(mat.emissiveIntensity).toBeLessThan(PARKOUR_BLOOM_THRESHOLD);
-      baseline.set(mesh.name, mat.emissiveIntensity);
+      if (!(mesh.material instanceof THREE.MeshStandardMaterial)) continue;
+      expect(mesh.material.emissiveIntensity).toBeLessThanOrEqual(0.45);
+      expect(mesh.material.emissiveIntensity).toBeLessThan(PARKOUR_BLOOM_THRESHOLD);
+      baseline.set(mesh.name, mesh.material.emissiveIntensity);
     }
     expect((handle.skirtMesh!.material as THREE.MeshStandardMaterial).emissiveIntensity).toBe(0);
 
-    // Activate Pure Flow (V) -> dims subtle edge cue glint
+    // Activate Pure Flow (V) -> dims once via uPureFlowDim=0.16 without double-multiplying mat.emissiveIntensity
     handle.setPureFlow(true);
     expect(handle.pureFlowEnabled).toBe(true);
     expect(handle.uniforms.uPureFlowDim.value).toBeCloseTo(PARKOUR_PURE_FLOW_DIM_FACTOR, 6);
     for (const child of handle.group.children) {
       const mesh = child as THREE.InstancedMesh;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!(mesh.material instanceof THREE.MeshStandardMaterial)) continue;
       const base = baseline.get(mesh.name)!;
-      if (base > 0) {
-        expect(mat.emissiveIntensity).toBeLessThan(base);
-        expect(mat.emissiveIntensity).toBeCloseTo(base * PARKOUR_PURE_FLOW_DIM_FACTOR, 6);
-      } else {
-        expect(mat.emissiveIntensity).toBe(0);
-      }
+      expect(mesh.material.emissiveIntensity).toBeCloseTo(base, 6);
     }
 
-    // Restore Pure Flow OFF -> exact original emissiveIntensity
+    // Restore Pure Flow OFF -> uPureFlowDim back to 1.0, emissiveIntensity unchanged
     handle.setPureFlow(false);
     expect(handle.pureFlowEnabled).toBe(false);
     expect(handle.uniforms.uPureFlowDim.value).toBe(1.0);
     for (const child of handle.group.children) {
       const mesh = child as THREE.InstancedMesh;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
-      expect(mat.emissiveIntensity).toBeCloseTo(baseline.get(mesh.name)!, 6);
+      if (!(mesh.material instanceof THREE.MeshStandardMaterial)) continue;
+      expect(mesh.material.emissiveIntensity).toBeCloseTo(baseline.get(mesh.name)!, 6);
     }
 
     handle.dispose();
 
-    // Initial pureFlow: true starts dimmed
+    // Initial pureFlow: true starts dimmed once via uPureFlowDim only
     const dimHandle = buildParkourMeshes(pieces, { pureFlow: true });
     expect(dimHandle.pureFlowEnabled).toBe(true);
     expect(dimHandle.uniforms.uPureFlowDim.value).toBeCloseTo(PARKOUR_PURE_FLOW_DIM_FACTOR, 6);
     const wallMat = dimHandle.getMeshForKind('wall')!.material as THREE.MeshStandardMaterial;
-    expect(wallMat.emissiveIntensity).toBeCloseTo(baseline.get('parkour_wall')! * PARKOUR_PURE_FLOW_DIM_FACTOR, 6);
+    expect(wallMat.emissiveIntensity).toBeCloseTo(baseline.get('parkour_wall')!, 6);
     dimHandle.dispose();
   });
 
-  it('produces biome-authentic Runner Vision cue styles and shares 1 WebGL2 program cache key', () => {
+  it('produces high-contrast Runner Vision cue styles on snow/Aurelia and shares 1 WebGL2 program cache key', () => {
     const pieces = makeAllKindsPieces({ water: () => 5.5 });
     const styles = new Set<string>();
     for (const p of pieces) {
@@ -276,6 +349,21 @@ describe('parkourMeshes', () => {
     expect(styles).toContain('foam');
     expect(styles).toContain('lichen');
 
+    // Verify Aurelia vermilion & snow_cushion glacier-cyan hues stay saturated against snow (not pale white)
+    const aureliaWall = resolveCoursePiece(
+      { id: 'au_w', kind: 'wall', biomeTag: 'aurelia_mesa', x: 0, z: 0, yaw: 0, width: 3, depth: 0.8 },
+      () => 10,
+    );
+    const auCol = new THREE.Color(resolveDiegeticCue(aureliaWall).colorHex);
+    expect(auCol.r).toBeGreaterThan(auCol.b + 0.3);
+
+    const snowPad = resolveCoursePiece(
+      { id: 'sn_p', kind: 'snow_cushion', biomeTag: 'aurora_fjord', x: 0, z: 0, yaw: 0, width: 3, depth: 3 },
+      () => 10,
+    );
+    const snCol = new THREE.Color(resolveDiegeticCue(snowPad).colorHex);
+    expect(snCol.b).toBeGreaterThan(snCol.r + 0.25);
+
     // Verify wetness rises sharply when near/above water vs dry ridge
     const dryWall = resolveCoursePiece(
       { id: 'dry', kind: 'wall', biomeTag: 'saturnia_spires', x: 0, z: 0, yaw: 0, width: 3, depth: 0.8 },
@@ -292,7 +380,8 @@ describe('parkourMeshes', () => {
     const handle = buildParkourMeshes(pieces);
     const keys = new Set<string>();
     for (const child of handle.group.children) {
-      const mat = (child as THREE.InstancedMesh).material as THREE.MeshStandardMaterial;
+      const mat = (child as THREE.InstancedMesh).material;
+      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
       keys.add(mat.customProgramCacheKey());
       // Exercise onBeforeCompile against Three.js 0.174 MeshStandardMaterial chunks
       const fakeShader = {
@@ -305,6 +394,7 @@ describe('parkourMeshes', () => {
       expect(fakeShader.uniforms.uPureFlowDim).toBe(handle.uniforms.uPureFlowDim);
       expect(fakeShader.uniforms.uParkourTime).toBe(handle.uniforms.uParkourTime);
       expect(fakeShader.vertexShader).toContain('vPkInstColor = instanceColor.xyz;');
+      expect(fakeShader.vertexShader).toContain('vPkGroundOffsetM = aGroundOffsetM;');
       expect(fakeShader.fragmentShader).toContain('pkEvalTrimColor(');
       expect(fakeShader.fragmentShader).toContain('pkEvalRoughness(');
       expect(fakeShader.fragmentShader).toContain('pkEvalCueEmissive(');
@@ -320,6 +410,8 @@ describe('parkourMeshes', () => {
       { name: 'PARKOUR_CUE_VERTEX_PARS', src: PARKOUR_CUE_VERTEX_PARS },
       { name: 'PARKOUR_CUE_VERTEX_BODY', src: PARKOUR_CUE_VERTEX_BODY },
       { name: 'PARKOUR_CUE_FRAGMENT_PARS', src: PARKOUR_CUE_FRAGMENT_PARS },
+      { name: 'PARKOUR_THERMAL_PLUME_VERT', src: PARKOUR_THERMAL_PLUME_VERT },
+      { name: 'PARKOUR_THERMAL_PLUME_FRAG', src: PARKOUR_THERMAL_PLUME_FRAG },
     ];
     const reservedRe = new RegExp(`\\b(${GLSL_RESERVED_WORDS.join('|')})\\b`, 'g');
     const smoothstepRe = /\bsmoothstep\s*\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,/g;

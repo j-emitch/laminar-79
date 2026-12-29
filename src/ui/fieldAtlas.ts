@@ -213,7 +213,21 @@ function formatCourseLabel(courseKey: string): string {
   return courseKey.replace(/[_:-]+/g, ' ').toUpperCase();
 }
 
+const PARKOUR_COURSE_TO_WORLD: Readonly<Record<string, FlightWorld>> = Object.freeze({
+  aurelia_glacier_flow: 'calibration',
+  pelagia_mirror_skip: 'twin_mirrors',
+  orion_twilight_shear: 'roche_slingshot',
+  sahara_playa_cascade: 'grand_harmonic',
+  velvet_shear: 'velvet_shear',
+  vulcan_caldera: 'vulcan_caldera',
+  borealis_fjord: 'borealis_fjord',
+  free_flight: 'free_flight',
+});
+
 function isCourseForWorld(courseKey: string, worldId: FlightWorld): boolean {
+  if (Object.prototype.hasOwnProperty.call(PARKOUR_COURSE_TO_WORLD, courseKey)) {
+    return PARKOUR_COURSE_TO_WORLD[courseKey] === worldId;
+  }
   return courseKey === worldId || courseKey.startsWith(`${worldId}_`) || courseKey.startsWith(`${worldId}:`);
 }
 

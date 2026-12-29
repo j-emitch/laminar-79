@@ -445,8 +445,14 @@ export function createCockpitMicroRealism(
         const mixStrength = bounceSample.bounceMix;
         const bankShift = Math.sin(bounceSample.bankRollRad);
         if (mixStrength > 0.005) {
-          lights.hemiBounce.color.lerp(bounceSample.skyTint, mixStrength * 0.42);
-          lights.hemiBounce.groundColor.lerp(bounceSample.groundTint, mixStrength * 0.52);
+          lights.hemiBounce.color.lerp(
+            bounceSample.skyTint,
+            1 - Math.exp(-safeDt * 4.0 * mixStrength * 0.42)
+          );
+          lights.hemiBounce.groundColor.lerp(
+            bounceSample.groundTint,
+            1 - Math.exp(-safeDt * 4.0 * mixStrength * 0.52)
+          );
 
           targetAccentTint.copy(baseAccentColor).lerp(bounceSample.accentTint, mixStrength * 0.34);
           lights.warmAccentLight.color.lerp(targetAccentTint, 1 - Math.exp(-safeDt * 4.0));

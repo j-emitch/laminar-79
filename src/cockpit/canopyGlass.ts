@@ -648,6 +648,7 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       const safeDt = clamp(dt, 0.001, 0.05);
 
       // Resolve active climate preset (zero-alloc cache when climateId hasn't changed)
+      const prevClimateId = cachedClimateId;
       const activeId = climate?.id ?? signals.climateId ?? craft.aero.climateId ?? 'alpine_mountains';
       if (climate) {
         cachedPreset = climate;
@@ -655,6 +656,15 @@ export function createCanopyGlass(tier: CraftTierId): CanopyGlassSystem {
       } else if (activeId !== cachedClimateId) {
         cachedPreset = getClimatePreset(activeId);
         cachedClimateId = activeId;
+      }
+      if (prevClimateId !== null && cachedClimateId !== prevClimateId) {
+        frostSmooth = 0;
+        icingSmooth = 0;
+        rainSmooth = 0;
+        dustSmooth = 0;
+        mistSmooth = 0;
+        spraySmooth = 0;
+        heatShimmerSmooth = 0;
       }
 
       // Smoothly damp environmental channels

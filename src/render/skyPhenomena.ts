@@ -208,18 +208,48 @@ const CUMULUS_CAP_FRAG = /* glsl */ `
   uniform vec3 uSunColor;
   uniform vec3 uHazeColor;
 
+  float capHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float capNoise2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = capHash(i);
+    float b = capHash(i + vec2(1.0, 0.0));
+    float c = capHash(i + vec2(0.0, 1.0));
+    float d = capHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+
+  float capFbm2(vec2 p) {
+    float v = 0.56 * capNoise2(p);
+    p = mat2(1.6, -1.2, 1.2, 1.6) * p + vec2(5.1, -3.7);
+    v += 0.29 * capNoise2(p);
+    p = mat2(1.6, -1.2, 1.2, 1.6) * p + vec2(-4.2, 8.3);
+    v += 0.15 * capNoise2(p);
+    return v;
+  }
+
   void main() {
     vec3 nW = normalize(vNormalWorld);
     vec3 nV = normalize(vNormalView);
     vec3 vDir = normalize(vViewPos);
-    float edgeSoft = pow(clamp(abs(dot(nV, vDir)), 0.0, 1.0), 1.5);
-    float puffNoise = 0.86 + 0.14 * sin(vLocalPos.x * 5.2 + vLocalPos.y * 4.4) * cos(vLocalPos.z * 5.7);
-    float sunWrap = clamp(dot(nW, normalize(uSunDirWorld)) * 0.5 + 0.56, 0.18, 1.0);
+    float ndotv = clamp(abs(dot(nV, vDir)), 0.0, 1.0);
+    float edgeSoft = pow(ndotv, 2.25);
+    float wispMacro = capFbm2(vLocalPos.xz * 1.9 + vec2(vLocalPos.y * 1.1, -vLocalPos.y * 0.7));
+    float wispDetail = capNoise2(vLocalPos.xz * 4.1 + vec2(-vLocalPos.y * 1.6, vLocalPos.y * 1.3));
+    float wisp = mix(wispMacro, wispDetail, 0.34);
+    float bottomFade = smoothstep(-0.85, -0.10, vLocalPos.y + (wisp - 0.5) * 0.22);
+    float wispMask = smoothstep(0.18, 0.72, ndotv * (0.58 + 0.62 * wisp));
+    float sunWrap = clamp(dot(nW, normalize(uSunDirWorld)) * 0.5 + 0.54 + (wisp - 0.5) * 0.16, 0.20, 1.0);
 
-    vec3 baseShadow = mix(uHazeColor * 0.78, vec3(0.64, 0.72, 0.82), 0.5);
-    vec3 litCol = mix(baseShadow, mix(vec3(0.96, 0.98, 1.0), uSunColor * 1.1, 0.45), sunWrap);
-    float alpha = clamp(edgeSoft * puffNoise * 0.68, 0.0, 0.74);
-    if (alpha < 0.01) discard;
+    vec3 baseShadow = mix(uHazeColor * 0.84, vec3(0.66, 0.73, 0.82), 0.44);
+    vec3 litCol = mix(baseShadow, mix(vec3(0.95, 0.97, 0.99), uSunColor * 1.04, 0.40), sunWrap);
+    litCol = mix(uHazeColor, litCol, 0.42 + 0.58 * edgeSoft);
+    float alpha = clamp(edgeSoft * bottomFade * wispMask * 0.44, 0.0, 0.52);
+    if (alpha < 0.008) discard;
     gl_FragColor = vec4(litCol, alpha);
   }
 `;
@@ -299,7 +329,7 @@ export class SkyPhenomenaSystem {
 
   // Shared immutable base geometries (reused across encounter rebuilds)
   private readonly lensSphereGeo = new THREE.SphereGeometry(1.0, 28, 16);
-  private readonly puffSphereGeo = new THREE.SphereGeometry(1.0, 12, 9);
+  private readonly puffSphereGeo = new THREE.SphereGeometry(1.0, 16, 12);
   private readonly birdGeo = buildSoaringBirdGeometry();
   private readonly dustConeGeo = new THREE.CylinderGeometry(1.35, 0.32, 1.0, 18, 10, true);
 

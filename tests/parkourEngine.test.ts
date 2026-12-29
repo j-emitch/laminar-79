@@ -26,6 +26,10 @@ import {
   type ParkourPieceKind,
   type ResolvedParkourPiece,
 } from '../src/sim/surface/parkourTypes';
+import {
+  computeGravityLocomotionProfile,
+  createEmptyGravityProfile,
+} from '../src/sim/onFootLocomotion';
 
 const ALL_KINDS: readonly ParkourPieceKind[] = [
   'wall',
@@ -579,11 +583,15 @@ describe('parkourEngine — all 9 Mirror’s Edge verbs', () => {
     sSnow.vy = -12.0;
     sSnow.vz = -8.0;
     const oSnow = createParkourOutput();
-    for (let i = 0; i < 40; i++) {
+    let sawSnowCushion = false;
+    for (let i = 0; i < 45; i++) {
       stepParkour(sSnow, oSnow, makeInput(), [cushion], flatGround, dryWater);
       expect(oSnow.stumbleTriggeredThisTick).toBe(false);
+      if (oSnow.activeVerb === 'snow_cushion') sawSnowCushion = true;
     }
-    expect(sSnow.lastVerb).toBe('snow_cushion');
+    expect(sawSnowCushion).toBe(true);
+    expect(oSnow.activeVerb).toBe('none');
+    expect(sSnow.lastVerb).toBe('none');
   });
 });
 
@@ -823,5 +831,247 @@ describe('parkourEngine — strict oblique rejection, buffer/coyote, pendulum, t
     }
     expect(o.horizSpeed).toBeGreaterThanOrEqual(SPRINT_FLOW_MIN_SPEED);
     expect(o.horizSpeed).toBeLessThanOrEqual(SPRINT_FLOW_MAX_SPEED + 0.01);
+  });
+});
+
+describe('parkourEngine — GR1 P0/P1 regression fixes', () => {
+  it('clears lastVerb and reports activeVerb === "none" when grounded/idle after sprinting', () => {
+    const s = createParkourState(0, 0, 0, 0);
+    const o = createParkourOutput();
+    for (let i = 0; i < 60; i++) {
+      stepParkour(s, o, makeInput({ moveForward: 1 }), [], flatGround, dryWater);
+    }
+    expect(o.activeVerb).toBe('sprint_ramp');
+
+    // Stop moving on ground -> immediately clears activeVerb & lastVerb
+    stepParkour(s, o, makeInput({ moveForward: 0 }), [], flatGround, dryWater);
+    expect(o.activeVerb).toBe('none');
+    expect(s.lastVerb).toBe('none');
+  });
+
+  it('projects vault thickness along approach dir, clamps rising terrain, and aborts on behind-rail wall', () => {
+    // Wide thin rail: 8m x 0.3m (hx=4, hz=0.15)
+    const rail = resolveCoursePiece(
+      {
+        id: 'wide_rail',
+        kind: 'vault_rail',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -0.9,
+        yaw: 0,
+        width: 8.0,
+        depth: 0.3,
+        height: 0.9,
+      },
+      flatGround,
+      dryWater,
+    );
+    const sPerp = createParkourState(0, 0, 0, 0);
+    sPerp.vz = -8.0;
+    const oPerp = createParkourOutput();
+    stepParkour(sPerp, oPerp, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], flatGround, dryWater);
+    expect(oPerp.vaultTriggeredThisTick).toBe(true);
+    const farFaceZ = rail.obb.cz - rail.obb.hz; // -1.05
+    const pastFarFace = farFaceZ - sPerp.vaultTargetZ;
+    // Previously ~5.49m past near face; now cleanly ~0.9-1.5m past far face!
+    expect(pastFarFace).toBeGreaterThan(0.75);
+    expect(pastFarFace).toBeLessThan(1.5);
+
+    // Diagonal 45° vault across wide rail must not warp sideways along the 8m axis
+    const sDiag = createParkourState(0, 0, 0, Math.PI / 4);
+    sDiag.vx = -8.0 * Math.SQRT1_2;
+    sDiag.vz = -8.0 * Math.SQRT1_2;
+    const oDiag = createParkourOutput();
+    stepParkour(sDiag, oDiag, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], flatGround, dryWater);
+    expect(oDiag.vaultTriggeredThisTick).toBe(true);
+    const diagDist = Math.hypot(sDiag.vaultTargetX - sDiag.vaultStartX, sDiag.vaultTargetZ - sDiag.vaultStartZ);
+    expect(diagDist).toBeLessThan(2.5);
+
+    // Rising slope behind rail clamps vaultTargetY and every arc frame >= heightAt(x,z) + 0.05
+    const risingSlope = (_x: number, z: number) => (z < -1.0 ? 2.4 : 0);
+    const sSlope = createParkourState(0, 0, 0, 0);
+    sSlope.vz = -7.0;
+    const oSlope = createParkourOutput();
+    stepParkour(sSlope, oSlope, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail], risingSlope, dryWater);
+    expect(oSlope.vaultTriggeredThisTick).toBe(true);
+    expect(sSlope.vaultTargetY).toBeGreaterThanOrEqual(risingSlope(sSlope.vaultTargetX, sSlope.vaultTargetZ) + 0.05 - 1e-6);
+    for (let i = 0; i < 30; i++) {
+      stepParkour(sSlope, oSlope, makeInput({ moveForward: 1 }), [rail], risingSlope, dryWater);
+      expect(sSlope.y).toBeGreaterThanOrEqual(risingSlope(sSlope.x, sSlope.z) - 1e-4);
+    }
+
+    // Solid wall right behind rail blocks clip-through and aborts vault to 'air'
+    const backWall = resolveCoursePiece(
+      {
+        id: 'back_wall',
+        kind: 'wall',
+        biomeTag: 'aurelia_mesa',
+        x: 0,
+        z: -1.6,
+        yaw: 0,
+        width: 8.0,
+        depth: 0.5,
+        height: 4.5,
+      },
+      flatGround,
+      dryWater,
+    );
+    const wallFrontZ = backWall.obb.cz + backWall.obb.hz; // -1.35
+    const sWall = createParkourState(0, 0, 0, 0);
+    sWall.vz = -8.0;
+    const oWall = createParkourOutput();
+    stepParkour(sWall, oWall, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [rail, backWall], flatGround, dryWater);
+    expect(oWall.vaultTriggeredThisTick).toBe(true);
+    let abortedToAir = false;
+    for (let i = 0; i < 40; i++) {
+      stepParkour(sWall, oWall, makeInput({ moveForward: 1 }), [rail, backWall], flatGround, dryWater);
+      if (i < 15 && sWall.mode === 'air') abortedToAir = true;
+      expect(sWall.z).toBeGreaterThanOrEqual(wallFrontZ + CAPSULE_RADIUS - 0.01);
+    }
+    expect(abortedToAir).toBe(true);
+  });
+
+  it('caps zero-flow AIR_ACCEL to SPRINT_BASE_SPEED across gravities instead of inflating to 13.5 m/s', () => {
+    const profile = createEmptyGravityProfile();
+    const gravities = [5.6, 9.81, 12.6];
+
+    for (const g of gravities) {
+      computeGravityLocomotionProfile(g, profile);
+      const s = createParkourState(0, 0, 0, 0);
+      s.vz = -SPRINT_BASE_SPEED;
+      s.sprintRampTimer = 2.5;
+      s.flowLevel = 0;
+      const o = createParkourOutput();
+
+      // Jump straight forward holding W with zero flow
+      stepParkour(s, o, makeInput({ moveForward: 1, upPressed: true, upHeld: true }), [], flatGround, dryWater, g);
+      let maxHoriz = o.horizSpeed;
+      for (let i = 0; i < 300; i++) {
+        stepParkour(s, o, makeInput({ moveForward: 1 }), [], flatGround, dryWater, g);
+        if (o.horizSpeed > maxHoriz) maxHoriz = o.horizSpeed;
+        if (o.grounded) break;
+      }
+      expect(maxHoriz).toBeLessThanOrEqual(SPRINT_BASE_SPEED + 1e-4);
+      const expectedReach = SPRINT_BASE_SPEED * ((2 * profile.jumpVelocityMps) / g);
+      const measuredReach = Math.abs(s.z);
+      expect(Math.abs(measuredReach - expectedReach) / expectedReach).toBeLessThan(0.05);
+    }
+  });
+
+  it('releases vine swing cleanly after pre-latch Space tap (no buffer-latch trap)', () => {
+    const vine = resolveCoursePiece(
+      {
+        id: 'trap_vine',
+        kind: 'vine_anchor',
+        biomeTag: 'calypso_canyon',
+        x: 0,
+        z: 0,
+        yaw: 0,
+        width: 0.6,
+        depth: 0.6,
+        elevationOffset: 7.5,
+        ropeLength: 4.0,
+      },
+      flatGround,
+      dryWater,
+    );
+    const s = createParkourState(0, 7.5 - 4.0 - CAPSULE_STANDING_HEIGHT * 0.72, 3.7, 0);
+    s.grounded = false;
+    s.mode = 'air';
+    s.coyoteTimer = 0;
+    s.vy = 1.0;
+    s.vz = -10.0;
+    const o = createParkourOutput();
+
+    // Tap Space briefly before entering latch radius (dist ~5.45m > 5.4m) so upBufferTimer stays armed after release
+    stepParkour(s, o, makeInput({ upPressed: true, upHeld: true }), [vine], flatGround, dryWater);
+    expect(o.vineAttachedThisTick).toBe(false);
+
+    let attached = false;
+    let releasedTick = -1;
+    for (let i = 0; i < 40; i++) {
+      stepParkour(s, o, makeInput({ upHeld: false }), [vine], flatGround, dryWater);
+      if (o.vineAttachedThisTick) attached = true;
+      if (attached && s.mode === 'air') {
+        releasedTick = i;
+        break;
+      }
+    }
+    expect(attached).toBe(true);
+    expect(releasedTick).toBeGreaterThanOrEqual(0);
+    expect(releasedTick * PARKOUR_FIXED_DT).toBeLessThanOrEqual(0.25);
+  });
+
+  it('blocks jump-cancel stumble exploit during post-impact roll grace and on landing tick 1', () => {
+    // Case A: press jump within 0.12s after hard drop landing
+    const sPost = createParkourState(0, 0.05, 0, 0);
+    sPost.grounded = false;
+    sPost.mode = 'air';
+    sPost.vy = -10.0;
+    sPost.vz = -10.0;
+    const oPost = createParkourOutput();
+    stepParkour(sPost, oPost, makeInput(), [], flatGround, dryWater);
+    expect(sPost.rollGraceTimer).toBeGreaterThan(0);
+
+    // Press jump during grace window without pressing crouch
+    stepParkour(sPost, oPost, makeInput({ upPressed: true, upHeld: true }), [], flatGround, dryWater);
+    expect(oPost.jumpedThisTick).toBe(false);
+    expect(sPost.rollGraceTimer).toBeGreaterThan(0);
+
+    let stumbledPost = false;
+    for (let i = 0; i < 30; i++) {
+      stepParkour(sPost, oPost, makeInput({ upHeld: true }), [], flatGround, dryWater);
+      if (oPost.stumbleTriggeredThisTick) {
+        stumbledPost = true;
+        break;
+      }
+    }
+    expect(stumbledPost).toBe(true);
+    const dropPost = 1 - oPost.horizSpeed / 10.0;
+    expect(dropPost).toBeGreaterThanOrEqual(0.45);
+    expect(dropPost).toBeLessThanOrEqual(0.60);
+
+    // Case B: buffer jump just before landing hard
+    const sBuf = createParkourState(0, 0.05, 0, 0);
+    sBuf.grounded = false;
+    sBuf.mode = 'air';
+    sBuf.coyoteTimer = 0;
+    sBuf.vy = -10.0;
+    sBuf.vz = -10.0;
+    const oBuf = createParkourOutput();
+    stepParkour(sBuf, oBuf, makeInput({ upPressed: true, upHeld: true }), [], flatGround, dryWater);
+    expect(oBuf.jumpedThisTick).toBe(false);
+    let stumbledBuf = false;
+    for (let i = 0; i < 30; i++) {
+      stepParkour(sBuf, oBuf, makeInput({ upHeld: true }), [], flatGround, dryWater);
+      if (oBuf.stumbleTriggeredThisTick) {
+        stumbledBuf = true;
+        break;
+      }
+    }
+    expect(stumbledBuf).toBe(true);
+  });
+
+  it('matches onFootLocomotion.ts jump velocity & apex within < 2% at 0.57g, 1.0g, and 1.28g', () => {
+    const profile = createEmptyGravityProfile();
+    const gravities = [5.6, 9.81, 12.6];
+
+    for (const g of gravities) {
+      computeGravityLocomotionProfile(g, profile);
+      const s = createParkourState(0, 0, 0, 0);
+      const o = createParkourOutput();
+      stepParkour(s, o, makeInput({ upPressed: true, upHeld: true }), [], flatGround, dryWater, g);
+      expect(Math.abs(o.vy - profile.jumpVelocityMps) / profile.jumpVelocityMps).toBeLessThan(0.005);
+
+      let maxApex = o.y;
+      for (let i = 0; i < 400; i++) {
+        stepParkour(s, o, makeInput(), [], flatGround, dryWater, g);
+        if (o.y > maxApex) maxApex = o.y;
+        if (o.grounded) break;
+      }
+      // Both solvers use identical tick-0 jump + semi-implicit Euler integration (v0 * dt / 2 offset vs continuous v0²/2g)
+      const eulerExpectedApex = profile.expectedApexM + profile.jumpVelocityMps * (PARKOUR_FIXED_DT * 0.5);
+      expect(Math.abs(maxApex - eulerExpectedApex) / eulerExpectedApex).toBeLessThan(0.02);
+    }
   });
 });

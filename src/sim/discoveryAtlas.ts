@@ -1,5 +1,14 @@
+import { getClimatePreset } from './climate';
 import { FLIGHT_WORLDS, type FlightWorld } from './flightMastery';
 import { clamp, type Vec3 } from './math';
+import { getWorldLandingDocks, type LandingDockDef } from './surface/shoreDocksData';
+import {
+  TerrainField,
+  getClimateIdForBiome,
+  getTerrainPreset,
+  type ScenicLandmarkDef,
+  type TerrainBiomeId,
+} from './terrain';
 
 export type AtlasTier = 1 | 2 | 3;
 
@@ -225,75 +234,204 @@ function t3(def: {
   });
 }
 
-/**
- * Tier-1 macro landmarks mirrored from terrain definitions for Atlas orientation.
- * Always visible in both the World Atlas and navigation lists.
- */
-export const TIER1_LANDMARKS: readonly Tier1LandmarkEntry[] = Object.freeze([
+const WORLD_TO_TERRAIN_BIOME: Readonly<Record<FlightWorld, TerrainBiomeId>> = Object.freeze({
+  calibration: 'aurelia_mesa',
+  twin_mirrors: 'saturnia_spires',
+  roche_slingshot: 'orion_ridge',
+  grand_harmonic: 'hyperion_trench',
+  velvet_shear: 'calypso_canyon',
+  vulcan_caldera: 'obsidian_caldera',
+  borealis_fjord: 'aurora_fjord',
+  free_flight: 'orrery_lab',
+});
+
+interface Tier1Spec {
+  readonly id: string;
+  readonly worldId: FlightWorld;
+  readonly regionLabel: string;
+}
+
+const TIER1_SPECS: readonly Tier1Spec[] = [
   // Aurelia-79 (calibration)
-  t1('aurelia_ice_arch_1', 'calibration', 'Aurelia Sky-Arch', 'Central Cirque', 'ARCH', -18, 18, -415),
-  t1('aurelia_observatory_1', 'calibration', 'East Cirque Dome', 'East Rim', 'OBS', 325, 118, -385),
-  t1('aurelia_ice_arch_2', 'calibration', 'Glacier Gate Arch', 'Upper Tarn', 'ARCH', 32, 18, -770),
+  { id: 'aurelia_ice_arch_1', worldId: 'calibration', regionLabel: 'Central Cirque' },
+  { id: 'aurelia_observatory_1', worldId: 'calibration', regionLabel: 'East Rim' },
+  { id: 'aurelia_ice_arch_2', worldId: 'calibration', regionLabel: 'Upper Tarn' },
   // Pelagia-54 (twin_mirrors)
-  t1('pelagia_sea_arch_1', 'twin_mirrors', 'East Coral Arch', 'Outer Lagoon', 'ARCH', 185, 42, -195),
-  t1('pelagia_sea_arch_2', 'twin_mirrors', 'Lagoon Mirror Arch', 'Mirror Channel', 'ARCH', -135, 42, -245),
-  t1('pelagia_ocean_rig_1', 'twin_mirrors', 'Atoll Platform 54', 'Inner Atoll', 'RIG', 140, 42, -35),
+  { id: 'pelagia_sea_arch_1', worldId: 'twin_mirrors', regionLabel: 'Outer Lagoon' },
+  { id: 'pelagia_sea_arch_2', worldId: 'twin_mirrors', regionLabel: 'Mirror Channel' },
+  { id: 'pelagia_ocean_rig_1', worldId: 'twin_mirrors', regionLabel: 'Inner Atoll' },
   // Orion-79 (roche_slingshot)
-  t1('orion_ice_arch_1', 'roche_slingshot', 'Roche Spire Arch', 'Crater Rift', 'ARCH', 18, 24, -510),
-  t1('orion_solar_w', 'roche_slingshot', 'Castor Relay Array', 'West Flank', 'SOLAR', -445, 128, -180),
-  t1('orion_observatory_e', 'roche_slingshot', 'Pollux Watch Dome', 'East Flank', 'OBS', 445, 132, -720),
+  { id: 'orion_ice_arch_1', worldId: 'roche_slingshot', regionLabel: 'Crater Rift' },
+  { id: 'orion_solar_w', worldId: 'roche_slingshot', regionLabel: 'West Flank' },
+  { id: 'orion_observatory_e', worldId: 'roche_slingshot', regionLabel: 'East Flank' },
   // Sahara-Prime (grand_harmonic)
-  t1('sahara_desert_arch_1', 'grand_harmonic', 'East Erg Arch', 'Sunlit Erg', 'ARCH', 145, 48, -150),
-  t1('sahara_desert_arch_2', 'grand_harmonic', 'Oasis Gateway', 'Artesian Cove', 'ARCH', -220, 44, -185),
-  t1('sahara_solar_array_1', 'grand_harmonic', 'Playa Helios Tower', 'Salt Pan', 'SOLAR', 325, 22, -235),
+  { id: 'sahara_desert_arch_1', worldId: 'grand_harmonic', regionLabel: 'Sunlit Erg' },
+  { id: 'sahara_desert_arch_2', worldId: 'grand_harmonic', regionLabel: 'Artesian Cove' },
+  { id: 'sahara_solar_array_1', worldId: 'grand_harmonic', regionLabel: 'Salt Pan' },
   // Calypso-4 (velvet_shear)
-  t1('calypso_karst_bridge_1', 'velvet_shear', 'Emerald Span', 'Venturi Portal', 'BRIDGE', 12, 24, -185),
-  t1('calypso_karst_bridge_2', 'velvet_shear', 'Cenote Vault', 'Flooded Delta', 'BRIDGE', -18, 24, -515),
-  t1('calypso_tepui_observatory', 'velvet_shear', 'Roraima Dome', 'West Tepui', 'OBS', -210, 142, -350),
+  { id: 'calypso_karst_bridge_1', worldId: 'velvet_shear', regionLabel: 'Venturi Portal' },
+  { id: 'calypso_karst_bridge_2', worldId: 'velvet_shear', regionLabel: 'Flooded Delta' },
+  { id: 'calypso_tepui_observatory', worldId: 'velvet_shear', regionLabel: 'West Tepui' },
   // Vulcan-79 (vulcan_caldera)
-  t1('vulcan_caldera_vent', 'vulcan_caldera', 'Central Obsidian Vent', 'Caldera Island', 'VENT', 10, 56, -460),
-  t1('vulcan_obsidian_arch_1', 'vulcan_caldera', 'Basalt Rift Arch', 'East Breach', 'ARCH', 365, 62, -20),
-  t1('vulcan_observatory_rim', 'vulcan_caldera', 'Caldera Rim Station', 'West Rim', 'OBS', -465, 148, -640),
+  { id: 'vulcan_caldera_vent', worldId: 'vulcan_caldera', regionLabel: 'Caldera Island' },
+  { id: 'vulcan_obsidian_arch_1', worldId: 'vulcan_caldera', regionLabel: 'East Breach' },
+  { id: 'vulcan_observatory_rim', worldId: 'vulcan_caldera', regionLabel: 'West Rim' },
   // Borealis-9 (borealis_fjord)
-  t1('borealis_ice_arch_1', 'borealis_fjord', 'Aurora Sky-Arch', 'Fjord Narrows', 'ARCH', 0, 20, -320),
-  t1('borealis_observatory_1', 'borealis_fjord', 'Fjord Cliff Dome', 'West Shelf', 'OBS', -380, 118, -420),
-  t1('borealis_ocean_rig_1', 'borealis_fjord', 'Ice-Sea Research Rig', 'North Bay', 'RIG', 0, 20, -820),
+  { id: 'borealis_ice_arch_1', worldId: 'borealis_fjord', regionLabel: 'Fjord Narrows' },
+  { id: 'borealis_observatory_1', worldId: 'borealis_fjord', regionLabel: 'West Shelf' },
+  { id: 'borealis_ocean_rig_1', worldId: 'borealis_fjord', regionLabel: 'North Bay' },
   // Gaia-79 (free_flight)
-  t1('gaia_ice_arch_north', 'free_flight', 'Alpine Cirque Arch', 'North Divide', 'ARCH', 0, 26, -490),
-  t1('gaia_karst_bridge_west', 'free_flight', 'Tepui Jungle Span', 'West Canopy', 'BRIDGE', -220, 26, -265),
-  t1('gaia_desert_arch_east', 'free_flight', 'Red-Erg Arch', 'East Erg', 'ARCH', 268, 52, -295),
-  t1('gaia_sea_arch_south', 'free_flight', 'Coral Atoll Arch', 'South Ocean', 'ARCH', 35, 26, 340),
-]);
+  { id: 'gaia_ice_arch_north', worldId: 'free_flight', regionLabel: 'North Divide' },
+  { id: 'gaia_karst_bridge_west', worldId: 'free_flight', regionLabel: 'West Canopy' },
+  { id: 'gaia_desert_arch_east', worldId: 'free_flight', regionLabel: 'East Erg' },
+  { id: 'gaia_sea_arch_south', worldId: 'free_flight', regionLabel: 'South Ocean' },
+];
+
+type Tier2Spec =
+  | {
+      readonly id: string;
+      readonly worldId: FlightWorld;
+      readonly name: string;
+      readonly regionLabel: string;
+      readonly poiKind: string;
+      readonly dockId: string;
+    }
+  | {
+      readonly id: string;
+      readonly worldId: FlightWorld;
+      readonly name: string;
+      readonly regionLabel: string;
+      readonly poiKind: string;
+      readonly x: number;
+      readonly z: number;
+    };
+
+const TIER2_SPECS: readonly Tier2Spec[] = [
+  // Aurelia-79
+  { id: 'aurelia_tarn_shore', worldId: 'calibration', name: 'Alpine Tarn Landing', regionLabel: 'Lower Basin', poiKind: 'shore_camp', x: -240, z: -160 },
+  { id: 'aurelia_east_ridge_beacon', worldId: 'calibration', name: 'East Cirque Windsock', regionLabel: 'East Ridge', poiKind: 'beacon', x: 400, z: -220 },
+  // Pelagia-54
+  { id: 'pelagia_atoll_dock', worldId: 'twin_mirrors', name: 'Atoll Timber Jetty', regionLabel: 'Lagoon Inner', poiKind: 'dock', dockId: 'pelagia_lagoon_dock' },
+  { id: 'pelagia_reef_shelf', worldId: 'twin_mirrors', name: 'Mirror Reef Overlook', regionLabel: 'Coral Rim', poiKind: 'overlook', x: 350, z: -100 },
+  // Orion-79
+  { id: 'orion_tarn_overlook', worldId: 'roche_slingshot', name: 'Sapphire Tarn Terrace', regionLabel: 'Crater Floor', poiKind: 'overlook', x: 300, z: -240 },
+  { id: 'orion_slate_shelf', worldId: 'roche_slingshot', name: 'Castor Tether Pad', regionLabel: 'West Wall', poiKind: 'anchor_pad', x: -360, z: -340 },
+  // Sahara-Prime
+  { id: 'sahara_oasis_well', worldId: 'grand_harmonic', name: 'Artesian Spring Cove', regionLabel: 'West Oasis', poiKind: 'spring', x: 52, z: -416 },
+  { id: 'sahara_salt_flats', worldId: 'grand_harmonic', name: 'Mirror Playa Marker', regionLabel: 'Playa Basin', poiKind: 'marker', x: 220, z: -200 },
+  // Calypso-4
+  { id: 'calypso_mist_alcove', worldId: 'velvet_shear', name: 'Cataract Mist Bench', regionLabel: 'Portal Wall', poiKind: 'overlook', x: 120, z: -120 },
+  { id: 'calypso_delta_landing', worldId: 'velvet_shear', name: 'Emerald Delta Quay', regionLabel: 'South Delta', poiKind: 'dock', dockId: 'calypso_west_dock' },
+  // Vulcan-79
+  { id: 'vulcan_thermal_shelter', worldId: 'vulcan_caldera', name: 'Obsidian Shelter Bay', regionLabel: 'South Rim', poiKind: 'shelter', x: -240, z: 80 },
+  { id: 'vulcan_cinder_jetty', worldId: 'vulcan_caldera', name: 'Crater Moat Landing', regionLabel: 'Inner Moat', poiKind: 'dock', dockId: 'vulcan_north_dock' },
+  // Borealis-9
+  { id: 'borealis_fjord_quay', worldId: 'borealis_fjord', name: 'Twilight Fjord Quay', regionLabel: 'South Narrows', poiKind: 'dock', dockId: 'borealis_west_ramp' },
+  { id: 'borealis_ice_cove', worldId: 'borealis_fjord', name: 'Rime Fracture Cove', regionLabel: 'East Wall', poiKind: 'cove', x: 200, z: -520 },
+  // Gaia-79
+  { id: 'gaia_divide_cairn', worldId: 'free_flight', name: 'Continental Divide Cairn', regionLabel: 'Central Pass', poiKind: 'cairn', x: 15, z: -165 },
+  { id: 'gaia_atoll_shore', worldId: 'free_flight', name: 'Coral Shallows Pier', regionLabel: 'South Shore', poiKind: 'dock', dockId: 'gaia_atoll_east_apron' },
+];
+
+function buildGroundedAtlasTiers(): {
+  tier1: readonly Tier1LandmarkEntry[];
+  tier2: readonly Tier2PoiEntry[];
+} {
+  const fields = new Map<FlightWorld, TerrainField>();
+  const landmarksByWorld = new Map<FlightWorld, Map<string, ScenicLandmarkDef>>();
+  const docksByWorld = new Map<FlightWorld, Map<string, LandingDockDef>>();
+
+  for (const worldId of FLIGHT_WORLDS) {
+    const biome = WORLD_TO_TERRAIN_BIOME[worldId];
+    const preset = getTerrainPreset(biome);
+    const field = new TerrainField(preset);
+    fields.set(worldId, field);
+
+    const lmMap = new Map<string, ScenicLandmarkDef>();
+    for (const lm of field.placeLandmarksForBiome()) {
+      lmMap.set(lm.id, lm);
+    }
+    landmarksByWorld.set(worldId, lmMap);
+
+    const climate = getClimatePreset(preset.climateId ?? getClimateIdForBiome(biome));
+    const dockMap = new Map<string, LandingDockDef>();
+    for (const dock of getWorldLandingDocks(biome, field, climate)) {
+      dockMap.set(dock.id, dock);
+    }
+    docksByWorld.set(worldId, dockMap);
+  }
+
+  const tier1 = TIER1_SPECS.map((spec) => {
+    const lm = landmarksByWorld.get(spec.worldId)?.get(spec.id);
+    if (!lm || !lm.name || !lm.poiTag) {
+      throw new Error(
+        `discoveryAtlas: Tier-1 landmark "${spec.id}" missing name/poiTag/def from TerrainField.placeLandmarksForBiome() for world "${spec.worldId}"`
+      );
+    }
+    return t1(
+      spec.id,
+      spec.worldId,
+      lm.name,
+      spec.regionLabel,
+      lm.poiTag,
+      lm.pos.x,
+      lm.pos.y,
+      lm.pos.z
+    );
+  });
+
+  const tier2 = TIER2_SPECS.map((spec) => {
+    if ('dockId' in spec) {
+      const dock = docksByWorld.get(spec.worldId)?.get(spec.dockId);
+      if (!dock) {
+        throw new Error(
+          `discoveryAtlas: Tier-2 dock "${spec.dockId}" missing from getWorldLandingDocks() for world "${spec.worldId}"`
+        );
+      }
+      return t2(
+        spec.id,
+        spec.worldId,
+        spec.name,
+        spec.regionLabel,
+        spec.poiKind,
+        dock.pos.x,
+        dock.deckY,
+        dock.pos.z
+      );
+    }
+    const field = fields.get(spec.worldId)!;
+    const groundY = field.heightAt(spec.x, spec.z);
+    return t2(
+      spec.id,
+      spec.worldId,
+      spec.name,
+      spec.regionLabel,
+      spec.poiKind,
+      spec.x,
+      groundY,
+      spec.z
+    );
+  });
+
+  return {
+    tier1: Object.freeze(tier1),
+    tier2: Object.freeze(tier2),
+  };
+}
+
+const _groundedTiers = buildGroundedAtlasTiers();
 
 /**
- * Tier-2 walkable POIs suitable for ground exploration and short outings.
+ * Tier-1 macro landmarks derived directly from `TerrainField.placeLandmarksForBiome()`.
+ * Always visible in both the World Atlas and navigation lists.
  */
-export const TIER2_POIS: readonly Tier2PoiEntry[] = Object.freeze([
-  // Aurelia-79
-  t2('aurelia_tarn_shore', 'calibration', 'Alpine Tarn Landing', 'Lower Basin', 'shore_camp', -88, 20, -140),
-  t2('aurelia_east_ridge_beacon', 'calibration', 'East Cirque Windsock', 'East Ridge', 'beacon', 240, 84, -290),
-  // Pelagia-54
-  t2('pelagia_atoll_dock', 'twin_mirrors', 'Atoll Timber Jetty', 'Lagoon Inner', 'dock', 42, 43, -95),
-  t2('pelagia_reef_shelf', 'twin_mirrors', 'Mirror Reef Overlook', 'Coral Rim', 'overlook', -110, 44, 65),
-  // Orion-79
-  t2('orion_tarn_overlook', 'roche_slingshot', 'Sapphire Tarn Terrace', 'Crater Floor', 'overlook', 85, 28, -260),
-  t2('orion_slate_shelf', 'roche_slingshot', 'Castor Tether Pad', 'West Wall', 'anchor_pad', -290, 96, -340),
-  // Sahara-Prime
-  t2('sahara_oasis_well', 'grand_harmonic', 'Artesian Spring Cove', 'West Oasis', 'spring', -120, 16, -420),
-  t2('sahara_salt_flats', 'grand_harmonic', 'Mirror Playa Marker', 'Playa Basin', 'marker', 210, 16, -210),
-  // Calypso-4
-  t2('calypso_mist_alcove', 'velvet_shear', 'Cataract Mist Bench', 'Portal Wall', 'overlook', 96, 36, -120),
-  t2('calypso_delta_landing', 'velvet_shear', 'Emerald Delta Quay', 'South Delta', 'dock', -55, 25, 190),
-  // Vulcan-79
-  t2('vulcan_thermal_shelter', 'vulcan_caldera', 'Obsidian Shelter Bay', 'South Rim', 'shelter', -145, 42, -90),
-  t2('vulcan_cinder_jetty', 'vulcan_caldera', 'Crater Moat Landing', 'Inner Moat', 'dock', 165, 18, -380),
-  // Borealis-9
-  t2('borealis_fjord_quay', 'borealis_fjord', 'Twilight Fjord Quay', 'South Narrows', 'dock', -120, 21, -110),
-  t2('borealis_ice_cove', 'borealis_fjord', 'Rime Fracture Cove', 'East Wall', 'cove', 180, 24, -520),
-  // Gaia-79
-  t2('gaia_divide_cairn', 'free_flight', 'Continental Divide Cairn', 'Central Pass', 'cairn', 15, 62, -165),
-  t2('gaia_atoll_shore', 'free_flight', 'Coral Shallows Pier', 'South Shore', 'dock', 80, 27, 215),
-]);
+export const TIER1_LANDMARKS: readonly Tier1LandmarkEntry[] = _groundedTiers.tier1;
+
+/**
+ * Tier-2 walkable POIs grounded directly on verified `TerrainField` dry terrain
+ * or rendered `getWorldLandingDocks()` deck elevations.
+ */
+export const TIER2_POIS: readonly Tier2PoiEntry[] = _groundedTiers.tier2;
 
 /**
  * Tier-3 canonical hidden secrets (16 total: 2 per world).
@@ -669,6 +807,23 @@ export const SECRET_SITES_BY_WORLD: Readonly<Record<FlightWorld, readonly Secret
 
 export function isSecretSiteId(id: string): id is SecretSiteId {
   return Object.prototype.hasOwnProperty.call(_secretById, id);
+}
+
+/**
+ * Returns the canonical human-readable title for a Tier-3 secret site ID so
+ * toasts/HUD banners never display raw snake_case identifiers.
+ */
+export function formatSecretDisplayName(secretId: string): string {
+  if (isSecretSiteId(secretId)) {
+    return _secretById[secretId].name;
+  }
+  const cleaned = secretId.trim();
+  if (!cleaned) return 'Unknown Signal';
+  return cleaned
+    .split(/[_:-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
 }
 
 export function getSecretsForWorld(worldId: FlightWorld): readonly SecretSiteDef[] {

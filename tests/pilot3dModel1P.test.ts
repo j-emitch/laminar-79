@@ -161,12 +161,14 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
     pilot.dispose();
   });
 
-  it('hides ONLY visual head/helmet/neck meshes in 1P mode while keeping shadow-casting head proxy active', () => {
+  it('hides head/helmet/neck, O2 hose, and secondary chains in 1P mode while keeping shadow-casting head proxy active', () => {
     const pilot = createPilot3DModel(0x42ffd2);
     pilot.update('standing_idle', makeBaseParams(), 0, 0);
 
     const headVisual = pilot.group.getObjectByName('pilot3d_head_visual')!;
     const neckVisual = pilot.group.getObjectByName('pilot3d_neck_visual')!;
+    const hoseMesh = pilot.group.getObjectByName('pilot3d_o2_hose') as THREE.Mesh;
+    const secMesh = pilot.group.getObjectByName('pilot3d_secondary_chains') as THREE.Mesh;
     const headProxy = pilot.group.getObjectByName('pilot3d_head_shadow_proxy') as THREE.Mesh;
     const chest = pilot.group.getObjectByName('pilot3d_chest_armor')!;
     const handL = pilot.group.getObjectByName('pilot3d_hand_l')!;
@@ -177,12 +179,16 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
 
     expect(headVisual).toBeDefined();
     expect(neckVisual).toBeDefined();
+    expect(hoseMesh).toBeDefined();
+    expect(secMesh).toBeDefined();
     expect(headProxy).toBeDefined();
     expect(wristLed).toBeDefined();
 
-    // 3P default: visual head & neck visible, proxy shadow-only
+    // 3P default: visual head, neck, O2 hose & secondary chains visible, proxy shadow-only
     expect(headVisual.visible).toBe(true);
     expect(neckVisual.visible).toBe(true);
+    expect(hoseMesh.visible).toBe(true);
+    expect(secMesh.visible).toBe(true);
     expect(headProxy.visible).toBe(true);
     expect(headProxy.castShadow).toBe(true);
     expect(headProxy.receiveShadow).toBe(false);
@@ -190,10 +196,12 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
     expect(proxyMat.colorWrite).toBe(false);
     expect(proxyMat.depthWrite).toBe(false);
 
-    // 1P enabled: hide head/neck visuals ONLY; keep body + limbs + wrist LED + shadow proxy visible
+    // 1P enabled: hide head/neck visuals + severed O2 hose + secondary chains; keep body + limbs + wrist LED + shadow proxy
     pilot.setFirstPersonMode(true);
     expect(headVisual.visible).toBe(false);
     expect(neckVisual.visible).toBe(false);
+    expect(hoseMesh.visible).toBe(false);
+    expect(secMesh.visible).toBe(false);
     expect(headProxy.visible).toBe(true);
     expect(headProxy.castShadow).toBe(true);
     expect(chest.visible).toBe(true);
@@ -207,10 +215,12 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
     expect(stats1P.visibleShadowCasters).toBeGreaterThanOrEqual(4);
     expect(stats1P.visibleShadowCasters).toBeLessThanOrEqual(8);
 
-    // Restoring 3P restores visual head/neck cleanly
+    // Restoring 3P restores visual head/neck/hose/chains cleanly
     pilot.setFirstPersonMode(false);
     expect(headVisual.visible).toBe(true);
     expect(neckVisual.visible).toBe(true);
+    expect(hoseMesh.visible).toBe(true);
+    expect(secMesh.visible).toBe(true);
 
     pilot.dispose();
   });
@@ -466,5 +476,306 @@ describe('Pilot3DModel 1P & D1/D12 fidelity upgrade', () => {
     expect(() => pilot.setFirstPersonMode(true)).not.toThrow();
     expect(() => pilot.setLocomotionContext(null)).not.toThrow();
     expect(() => pilot.setTierAccent(0x00ff00)).not.toThrow();
+  });
+
+  it('clears stale hand contact pins on release (null target or lock <= 0.5) and re-grabs within < 0.01 m', () => {
+    const pilot = createPilot3DModel(0x42ffd2);
+    const handL = pilot.group.getObjectByName('pilot3d_hand_l')!;
+    const handR = pilot.group.getObjectByName('pilot3d_hand_r')!;
+    const worldPos = new THREE.Vector3();
+
+    // 1. Grab left hand at (-0.3, 1.5, -0.3)
+    pilot.group.position.set(0, 0, 0);
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      grounded: false,
+      handTargetL: { x: -0.3, y: 1.5, z: -0.3 },
+      handLockL: 1.0,
+    });
+    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 0.0);
+    pilot.group.updateMatrixWorld(true);
+    handL.getWorldPosition(worldPos);
+    expect(worldPos.distanceTo(new THREE.Vector3(-0.3, 1.5, -0.3))).toBeLessThan(0.01);
+
+    // Release via null target + lock = 0
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      grounded: false,
+      handTargetL: null,
+      handLockL: 0.0,
+    });
+    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 1 / 60);
+
+    // Move pilot 10m forward and re-grab (-0.3, 1.5, -10.3): must NOT stick at -0.3!
+    pilot.group.position.set(0, 0, -10.0);
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      grounded: false,
+      handTargetL: { x: -0.3, y: 1.5, z: -10.3 },
+      handLockL: 1.0,
+    });
+    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 2 / 60);
+    pilot.group.updateMatrixWorld(true);
+    handL.getWorldPosition(worldPos);
+    expect(worldPos.distanceTo(new THREE.Vector3(-0.3, 1.5, -10.3))).toBeLessThan(0.01);
+
+    // 2. Grab right hand, release via handLockR <= 0.5 with non-null target, then re-grab 10m further
+    pilot.group.position.set(0, 0, -10.0);
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      grounded: false,
+      handTargetR: { x: 0.3, y: 1.5, z: -10.3 },
+      handLockR: 1.0,
+    });
+    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 3 / 60);
+    pilot.group.updateMatrixWorld(true);
+    handR.getWorldPosition(worldPos);
+    expect(worldPos.distanceTo(new THREE.Vector3(0.3, 1.5, -10.3))).toBeLessThan(0.01);
+
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      grounded: false,
+      handTargetR: { x: 0.3, y: 1.5, z: -10.3 },
+      handLockR: 0.2,
+    });
+    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 4 / 60);
+
+    pilot.group.position.set(0, 0, -20.0);
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      grounded: false,
+      handTargetR: { x: 0.3, y: 1.5, z: -20.3 },
+      handLockR: 1.0,
+    });
+    pilot.update('wall_climb', makeBaseParams({ airborne: true }), 1 / 60, 5 / 60);
+    pilot.group.updateMatrixWorld(true);
+    handR.getWorldPosition(worldPos);
+    expect(worldPos.distanceTo(new THREE.Vector3(0.3, 1.5, -20.3))).toBeLessThan(0.01);
+
+    pilot.dispose();
+  });
+
+  it('allows downhill boot to drop below pilot root Y on slopes', () => {
+    const pilot = createPilot3DModel(0x42ffd2);
+    pilot.group.position.set(0, 0, 0);
+    const slopeNormal = { x: 0.4226, y: 0.9063, z: 0 };
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      grounded: true,
+      slopeDeg: 25,
+      footContactL: { x: -0.15, y: -0.22, z: 0 },
+      footContactR: { x: 0.15, y: 0.12, z: 0 },
+      footLockL: 1.0,
+      footLockR: 1.0,
+      footNormalL: slopeNormal,
+      footNormalR: slopeNormal,
+    });
+    for (let f = 0; f < 10; f++) {
+      pilot.update('standing_idle', makeBaseParams(), 1 / 60, f / 60);
+    }
+    const bootL = pilot.group.getObjectByName('pilot3d_boot_l')!;
+    const bootR = pilot.group.getObjectByName('pilot3d_boot_r')!;
+    const pelvis = pilot.group.getObjectByName('pilot3d_pelvis')!;
+    // Downhill ankle sits at ~-0.22 + 0.095 = -0.125 (sole drops to -0.22, well below root Y=0)
+    expect(bootL.position.y).toBeLessThan(0.0);
+    expect(Math.abs(bootL.position.y - (-0.22 + 0.095))).toBeLessThan(0.02);
+    expect(bootR.position.y).toBeGreaterThan(bootL.position.y + 0.25);
+    expect(pelvis.position.y).toBeLessThan(0.8);
+    pilot.dispose();
+  });
+
+  it('samples un-aliased O2 hose corrugation ribs and transports ribbon frames cleanly through +Z', () => {
+    const pilot = createPilot3DModel(0x42ffd2);
+    pilot.setLocomotionContext({
+      surfaceGravity: 9.81,
+      wind: { x: 0, y: 1.5, z: 18 },
+      grounded: true,
+    });
+    for (let f = 0; f < 45; f++) {
+      pilot.update('standing_idle', makeBaseParams(), 1 / 60, f / 60);
+    }
+
+    const hoseMesh = pilot.group.getObjectByName('pilot3d_o2_hose') as THREE.Mesh;
+    const hosePos = hoseMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const radial = 8;
+    const rings = hosePos.count / radial;
+    expect(rings).toBeGreaterThanOrEqual(65);
+
+    let minR = Infinity;
+    let maxR = -Infinity;
+    for (let i = 11; i < rings - 11; i++) {
+      let cx = 0, cy = 0, cz = 0;
+      for (let j = 0; j < radial; j++) {
+        const idx = i * radial + j;
+        cx += hosePos.getX(idx);
+        cy += hosePos.getY(idx);
+        cz += hosePos.getZ(idx);
+      }
+      cx /= radial; cy /= radial; cz /= radial;
+      for (let j = 0; j < radial; j++) {
+        const idx = i * radial + j;
+        const r = Math.hypot(hosePos.getX(idx) - cx, hosePos.getY(idx) - cy, hosePos.getZ(idx) - cz);
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+      }
+    }
+    expect(minR).toBeLessThan(0.0122);
+    expect(maxR).toBeGreaterThan(0.0168);
+
+    // Scarf ribbon (5 segments starting at vert 72 after 4-sided x 3-seg antenna) must have no twist snap
+    const secMesh = pilot.group.getObjectByName('pilot3d_secondary_chains') as THREE.Mesh;
+    const secPos = secMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const scarfVertStart = 3 * 4 * 2 * 3;
+    const prevSide = new THREE.Vector3();
+    const curSide = new THREE.Vector3();
+    const vL = new THREE.Vector3();
+    const vR = new THREE.Vector3();
+    for (let seg = 0; seg < 5; seg++) {
+      const base = scarfVertStart + seg * 6;
+      vL.fromBufferAttribute(secPos, base);
+      vR.fromBufferAttribute(secPos, base + 2);
+      curSide.subVectors(vR, vL);
+      expect(curSide.length()).toBeGreaterThan(0.02);
+      curSide.normalize();
+      if (seg > 0) {
+        expect(prevSide.dot(curSide)).toBeGreaterThan(0.8);
+      }
+      prevSide.copy(curSide);
+    }
+
+    assertAllFinite(pilot.group);
+    pilot.dispose();
+  });
+
+  it('triggers identical landing compression squat for both positive and negative landingImpulseVy', () => {
+    const runImpulse = (vy: number): number => {
+      const pilot = createPilot3DModel(0x42ffd2);
+      pilot.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, landingImpulseVy: 0 });
+      pilot.update('standing_idle', makeBaseParams(), 1 / 60, 0);
+      const idlePelvisY = pilot.group.getObjectByName('pilot3d_pelvis')!.position.y;
+
+      pilot.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, landingImpulseVy: vy });
+      let minPelvisY = idlePelvisY;
+      for (let f = 1; f <= 18; f++) {
+        pilot.update('standing_idle', makeBaseParams(), 1 / 60, f / 60);
+        const y = pilot.group.getObjectByName('pilot3d_pelvis')!.position.y;
+        if (y < minPelvisY) minPelvisY = y;
+        if (f === 2) {
+          pilot.setLocomotionContext({ surfaceGravity: 9.81, grounded: true, landingImpulseVy: 0 });
+        }
+      }
+      pilot.dispose();
+      return idlePelvisY - minPelvisY;
+    };
+
+    const negSquat = runImpulse(-9.5);
+    const posSquat = runImpulse(9.5);
+    expect(negSquat).toBeGreaterThan(0.03);
+    expect(Math.abs(posSquat - negSquat)).toBeLessThan(1e-4);
+  });
+
+  it('keeps windsurf hands locked to boom grips (< 0.02 m) on frame-1 tack flip', () => {
+    const pilot = createPilot3DModel(0x42ffd2);
+    const handL = pilot.group.getObjectByName('pilot3d_hand_l')!;
+    const handR = pilot.group.getObjectByName('pilot3d_hand_r')!;
+    const posL = new THREE.Vector3();
+    const posR = new THREE.Vector3();
+
+    const starboardBoomL = { x: 0.24, y: 1.24, z: -0.32 };
+    const starboardBoomR = { x: 0.24, y: 1.24, z: 0.04 };
+    const portBoomL = { x: -0.24, y: 1.24, z: 0.04 };
+    const portBoomR = { x: -0.24, y: 1.24, z: -0.32 };
+
+    for (let f = 0; f < 10; f++) {
+      pilot.update(
+        'windsurf_stance',
+        makeBaseParams({
+          sailSide: 1,
+          windPull: 0.55,
+          boomLeftLocal: starboardBoomL,
+          boomRightLocal: starboardBoomR,
+        }),
+        1 / 60,
+        f / 60
+      );
+    }
+
+    // Immediate frame-1 tack flip 1 -> -1 with non-zero dt
+    pilot.update(
+      'windsurf_stance',
+      makeBaseParams({
+        sailSide: -1,
+        windPull: 0.55,
+        boomLeftLocal: portBoomL,
+        boomRightLocal: portBoomR,
+      }),
+      1 / 60,
+      10 / 60
+    );
+    pilot.group.updateMatrixWorld(true);
+    handL.getWorldPosition(posL);
+    handR.getWorldPosition(posR);
+    expect(posL.distanceTo(new THREE.Vector3(portBoomL.x, portBoomL.y, portBoomL.z))).toBeLessThan(0.02);
+    expect(posR.distanceTo(new THREE.Vector3(portBoomR.x, portBoomR.y, portBoomR.z))).toBeLessThan(0.02);
+
+    pilot.dispose();
+  });
+
+  it('wires evalSuitVisorFresnelRim onto suit & visor materials with 0 dead uniforms and 0 reserved words', () => {
+    const pilot = createPilot3DModel(0x42ffd2);
+    let bodyMat: THREE.MeshStandardMaterial | null = null;
+    let visorMat: THREE.MeshPhysicalMaterial | null = null;
+
+    pilot.group.getObjectByName('pilot3d_pelvis')!.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && m.material instanceof THREE.MeshStandardMaterial) {
+        bodyMat = m.material;
+      }
+    });
+    pilot.group.getObjectByName('pilot3d_head_visual')!.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && m.material instanceof THREE.MeshPhysicalMaterial) {
+        visorMat = m.material;
+      }
+    });
+
+    expect(bodyMat).not.toBeNull();
+    expect(visorMat).not.toBeNull();
+    expect(bodyMat!.customProgramCacheKey()).not.toBe(visorMat!.customProgramCacheKey());
+
+    const forbiddenRe = /\b(active|input|output|filter|sample|half|fixed)\b/g;
+    const dummyRenderer = {} as THREE.WebGLRenderer;
+    for (const mat of [bodyMat!, visorMat!]) {
+      const shader = {
+        uniforms: {} as Record<string, { value: unknown }>,
+        vertexShader: '#include <common>',
+        fragmentShader: '#include <common>\n#include <emissivemap_fragment>',
+      };
+      mat.onBeforeCompile(shader as unknown as THREE.WebGLProgramParametersWithUniforms, dummyRenderer);
+      expect(shader.fragmentShader).toContain('vec3 evalSuitVisorFresnelRim(');
+      expect(shader.fragmentShader).toContain('evalSuitVisorFresnelRim(');
+
+      // Every declared uniform must appear in fragmentShader body (0 dead uniforms)
+      for (const uniformName of Object.keys(shader.uniforms)) {
+        const declRe = new RegExp(`uniform\\s+\\w+\\s+${uniformName}\\s*;`);
+        expect(shader.fragmentShader).toMatch(declRe);
+        const strippedDecl = shader.fragmentShader.replace(declRe, '');
+        expect(strippedDecl).toContain(uniformName);
+      }
+
+      // Live accent color sync
+      const uAccent = shader.uniforms.uRimAccentColor?.value as THREE.Color;
+      expect(uAccent).toBeInstanceOf(THREE.Color);
+      pilot.setTierAccent(0xff5890);
+      expect(uAccent.getHex()).toBe(0xff5890);
+
+      // 0 GLSL ES reserved words outside comments
+      const glslNoComments = shader.fragmentShader
+        .replace(/\/\*[\s\S]*?\*\//g, ' ')
+        .replace(/\/\/[^\n]*/g, ' ');
+      expect(glslNoComments.match(forbiddenRe)).toBeNull();
+    }
+
+    pilot.dispose();
   });
 });

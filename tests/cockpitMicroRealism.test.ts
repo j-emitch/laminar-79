@@ -3,10 +3,12 @@ import * as THREE from 'three';
 import { createDefaultDossier } from '../src/ai/dossier';
 import { region } from '../src/campaign/expedition';
 import { buildCockpitForTier, disposeCockpitStaticTextureCaches } from '../src/cockpit/cockpitBuilder';
+import { createCanopyGlass } from '../src/cockpit/canopyGlass';
 import {
   attachCanopyMicroSheen,
   computeExteriorAmbientBounce,
   createAmbientBounceSample,
+  createCockpitMicroRealism,
   createTactileSwitchRecoil,
   resetSwitchRecoil,
   stepSwitchRecoil,
@@ -450,5 +452,80 @@ describe('D5 cockpit micro-realism', () => {
     expect(lawPivot!.rotation.x).toBeCloseTo(-0.44, 3);
 
     disposeCockpitResources(cockpit);
+  });
+
+  it('converges hemiBounce color and groundColor identically at 60 Hz and 144 Hz', () => {
+    const runAtRate = (hz: number) => {
+      const { craft, signals } = createSimForTier('sol_drifter');
+      const volcano = getClimatePreset('volcanic_caldera');
+      craft.aero.reentryHeatFactor = 0.8;
+      const lights = {
+        dashLight: new THREE.PointLight(0x6de4ff, 0.34, 1.5),
+        warmAccentLight: new THREE.PointLight(0xe88a58, 0.16, 1.5),
+        hemiBounce: new THREE.HemisphereLight(0xb0cfe8, 0x5c6e7c, 0.3),
+        sunBounceLight: new THREE.DirectionalLight(0xfff4dc, 0.5),
+      };
+      const sys = createCockpitMicroRealism({ tier: 'sol_drifter', lights });
+      const steps = hz; // exactly 1.0 s simulated
+      const dt = 1 / hz;
+      for (let i = 0; i < steps; i++) {
+        signals.simTime = i * dt;
+        sys.update(craft, signals, dt, volcano);
+      }
+      return {
+        sky: lights.hemiBounce.color.clone(),
+        ground: lights.hemiBounce.groundColor.clone(),
+      };
+    };
+
+    const at60 = runAtRate(60);
+    const at144 = runAtRate(144);
+    expect(Math.abs(at60.sky.r - at144.sky.r)).toBeLessThan(1e-4);
+    expect(Math.abs(at60.sky.g - at144.sky.g)).toBeLessThan(1e-4);
+    expect(Math.abs(at60.sky.b - at144.sky.b)).toBeLessThan(1e-4);
+    expect(Math.abs(at60.ground.r - at144.ground.r)).toBeLessThan(1e-4);
+    expect(Math.abs(at60.ground.g - at144.ground.g)).toBeLessThan(1e-4);
+    expect(Math.abs(at60.ground.b - at144.ground.b)).toBeLessThan(1e-4);
+    // Starting groundColor 0x5c6e7c has linear r ~ 0.107; 1.0 s exponential blend climbs past 0.35 (~0.453)
+    expect(at60.ground.r).toBeGreaterThan(0.35);
+  });
+
+  it('resets canopyGlass frost, icing, rain, and dust smoothers immediately on climate change', () => {
+    const canopy = createCanopyGlass('sol_drifter');
+    const mat = canopy.mesh.material as THREE.ShaderMaterial;
+    const { craft, signals } = createSimForTier('sol_drifter');
+    const borealis = getClimatePreset('polar_aurora');
+    const vulcan = getClimatePreset('volcanic_caldera');
+
+    craft.aero.frostOnGlass = 0.9;
+    craft.aero.icingFactor = 0.8;
+    craft.aero.rainOnGlass = 0.7;
+    craft.aero.dustOnGlass = 0.6;
+    craft.aero.tempC = -18;
+    craft.aero.humidity = 0.9;
+    for (let i = 0; i < 60; i++) {
+      signals.simTime = i * 0.04;
+      canopy.update(craft, { ...signals, frostOnGlass: 0.9, icingFactor: 0.8, rainOnGlass: 0.7, dustOnGlass: 0.6 }, 0.04, borealis);
+    }
+    expect(Number(mat.uniforms.uFrost.value)).toBeGreaterThan(0.7);
+    expect(Number(mat.uniforms.uIcing.value)).toBeGreaterThan(0.6);
+    expect(Number(mat.uniforms.uRain.value)).toBeGreaterThan(0.6);
+    expect(Number(mat.uniforms.uDust.value)).toBeGreaterThan(0.5);
+
+    // Switch directly to Vulcan (+48°C, clear glass): zero Borealis frost bleed on frame 1!
+    craft.aero.frostOnGlass = 0;
+    craft.aero.icingFactor = 0;
+    craft.aero.rainOnGlass = 0;
+    craft.aero.dustOnGlass = 0;
+    craft.aero.tempC = 48;
+    craft.aero.humidity = 0.1;
+    canopy.update(craft, { ...signals, frostOnGlass: 0, icingFactor: 0, rainOnGlass: 0, dustOnGlass: 0, tempC: 48 }, 0.016, vulcan);
+    expect(Number(mat.uniforms.uFrost.value)).toBe(0);
+    expect(Number(mat.uniforms.uIcing.value)).toBe(0);
+    expect(Number(mat.uniforms.uRain.value)).toBe(0);
+    expect(Number(mat.uniforms.uDust.value)).toBe(0);
+
+    canopy.mesh.geometry.dispose();
+    mat.dispose();
   });
 });

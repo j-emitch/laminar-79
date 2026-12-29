@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { CLOUD_WIND_VX, CLOUD_WIND_VZ, type ClimateConfig } from '../sim/climate';
+import { PARKOUR_COURSES_A } from '../sim/surface/parkourCoursesA';
+import { PARKOUR_COURSES_B } from '../sim/surface/parkourCoursesB';
 import type { TerrainBiomeId, TerrainField } from '../sim/terrain';
+import { AERIAL_FOG_GLSL } from './atmosphericFog';
 
 /** Hard drawable budget for the entire living-ecosystems layer. */
 export const ECOSYSTEM_MAX_DRAWABLES = 6;
@@ -353,12 +356,62 @@ function finiteOr(v: number | undefined, fallback: number): number {
 // GLSL Shaders (strictly zero reserved words, zero dead uniforms, edge0 < edge1)
 // ---------------------------------------------------------------------------
 
+function resolveEcoHazeDensity(climate: ClimateConfig): number {
+  if (typeof climate.hazeDensity === 'number' && Number.isFinite(climate.hazeDensity) && climate.hazeDensity > 0) {
+    return climate.hazeDensity;
+  }
+  return 0.00018 + climate.baseHumidity * 0.0001 + climate.dustIntensity * 0.00014;
+}
+
+interface EcoAtmosphereUniforms {
+  sunDir: THREE.Vector3;
+  sunColor: THREE.Color;
+  skyZenith: THREE.Color;
+  skyHorizon: THREE.Color;
+  hazeColor: THREE.Color;
+  hazeDensity: number;
+  valleyBaseY: number;
+  dustFactor: number;
+}
+
+function buildEcoAtmosphere(climate: ClimateConfig, terrain: TerrainField): EcoAtmosphereUniforms {
+  const waterLevel = climate.waterLevel > -900 ? climate.waterLevel : terrain.waterHeightAt(0, 0);
+  return {
+    sunDir: new THREE.Vector3(climate.sunDir.x, climate.sunDir.y, climate.sunDir.z).normalize(),
+    sunColor: new THREE.Color(climate.sunColorHex),
+    skyZenith: new THREE.Color(climate.skyZenithHex),
+    skyHorizon: new THREE.Color(climate.skyHorizonHex),
+    hazeColor: new THREE.Color(climate.hazeColorHex),
+    hazeDensity: resolveEcoHazeDensity(climate),
+    valleyBaseY: waterLevel > -900 ? waterLevel : terrain.config.baseAltitude,
+    dustFactor: climate.dustIntensity,
+  };
+}
+
+function getBiomeParkourAnchors(biome: TerrainBiomeId): Array<{ x: number; z: number }> {
+  const anchors: Array<{ x: number; z: number }> = [];
+  const allCourses = [...PARKOUR_COURSES_A, ...PARKOUR_COURSES_B];
+  for (let i = 0; i < allCourses.length; i++) {
+    const course = allCourses[i];
+    if (course.biome !== biome) continue;
+    anchors.push({ x: course.startPos.x, z: course.startPos.z });
+    for (let j = 0; j < course.pieces.length; j++) {
+      const p = course.pieces[j];
+      anchors.push({ x: p.x, z: p.z });
+    }
+    anchors.push({ x: course.finishPos.x, z: course.finishPos.z });
+  }
+  return anchors;
+}
+
 export const ECO_FLOCK_VERT = /* glsl */ `
   attribute vec4 aOrbit;
   attribute vec4 aKin;
   uniform float uEcoTime;
   varying vec3 vTint;
-  varying float vShade;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying float vWingSpan;
 
   void main() {
     float cx = aOrbit.x;
@@ -371,6 +424,7 @@ export const ECO_FLOCK_VERT = /* glsl */ `
     float flapFreq = aKin.z;
     float birdScale = aKin.w;
 
+    float dirSign = speed < 0.0 ? -1.0 : 1.0;
     float ang = phase + uEcoTime * speed;
     float cosA = cos(ang);
     float sinA = sin(ang);
@@ -381,8 +435,9 @@ export const ECO_FLOCK_VERT = /* glsl */ `
     float r = radius * radWobble;
 
     vec3 centerPos = vec3(cx + cosA * r, cy + climb, cz + sinA * r);
-    vec3 forwardDir = normalize(vec3(-sinA, 0.0, cosA));
+    vec3 forwardDir = normalize(vec3(-sinA, 0.0, cosA)) * dirSign;
     vec3 radialOut = vec3(cosA, 0.0, sinA);
+    vec3 rightBase = radialOut * dirSign;
 
     // Gentle wingbeat concentrated in outer wingtips (|position.x|)
     float wingSpan = abs(position.x);
@@ -390,33 +445,79 @@ export const ECO_FLOCK_VERT = /* glsl */ `
     float glideMod = 0.35 + 0.65 * smoothstep(0.15, 0.85, abs(sin(uEcoTime * 0.18 + phase)));
     float wingY = position.y + wingSpan * wingSpan * flapWave * glideMod;
 
-    // Gentle inward thermal bank
-    float bankAngle = 0.26 + 0.08 * sin(uEcoTime * 0.45 + phase);
+    // Inward thermal bank matched to orbit travel direction (always tilts upBank toward -radialOut)
+    float bankAngle = (0.28 + 0.08 * sin(uEcoTime * 0.45 + phase)) * dirSign;
     float cb = cos(bankAngle);
     float sb = sin(bankAngle);
 
     vec3 lp = vec3(position.x, wingY, position.z) * birdScale;
-    vec3 upBank = vec3(0.0, cb, 0.0) - radialOut * sb;
-    vec3 rightBank = radialOut * cb + vec3(0.0, sb, 0.0);
+    vec3 upBank = vec3(0.0, cb, 0.0) - rightBase * sb;
+    vec3 rightBank = rightBase * cb + vec3(0.0, sb, 0.0);
 
-    vec3 worldPos = centerPos + rightBank * lp.x + upBank * lp.y + forwardDir * lp.z;
+    vec3 localWorld = centerPos + rightBank * lp.x + upBank * lp.y + forwardDir * lp.z;
+    vec4 wp = modelMatrix * vec4(localWorld, 1.0);
+    vec3 nWorld = normalize(rightBank * normal.x + upBank * normal.y + forwardDir * normal.z);
 
     #ifdef USE_INSTANCING_COLOR
       vTint = instanceColor;
     #else
       vTint = vec3(0.82, 0.84, 0.86);
     #endif
-    vShade = clamp(0.76 + 0.24 * (0.5 + 0.5 * upBank.y) + 0.10 * wingSpan, 0.6, 1.08);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(worldPos, 1.0);
+    vWorldPos = wp.xyz;
+    vWorldNormal = normalize(mat3(modelMatrix) * nWorld);
+    vWingSpan = wingSpan;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
 export const ECO_FLOCK_FRAG = /* glsl */ `
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uSkyZenith;
+  uniform vec3 uSkyHorizon;
+  uniform vec3 uHazeColor;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
+  uniform float uDustFactor;
   varying vec3 vTint;
-  varying float vShade;
+  varying vec3 vWorldPos;
+  varying vec3 vWorldNormal;
+  varying float vWingSpan;
+
+  ${AERIAL_FOG_GLSL}
 
   void main() {
-    gl_FragColor = vec4(clamp(vTint * vShade, 0.0, 0.94), 1.0);
+    vec3 N = normalize(vWorldNormal);
+    if (!gl_FrontFacing) N = -N;
+    vec3 toCam = cameraPosition - vWorldPos;
+    float distToCam = length(toCam);
+    vec3 V = toCam / max(distToCam, 0.001);
+
+    float ndl = max(dot(N, uSunDir), 0.0);
+    vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
+    vec3 hemi = mix(uSkyHorizon * 0.46, skyFill * 0.84, N.y * 0.5 + 0.5);
+    float rim = pow(clamp(1.0 - abs(dot(N, V)), 0.0, 1.0), 2.4);
+    float tipAccent = 0.88 + 0.16 * clamp(vWingSpan, 0.0, 1.4);
+    vec3 lit = vTint * tipAccent * (hemi + uSunColor * (ndl * 1.18 + 0.10));
+    lit += mix(uSkyHorizon, uSunColor, 0.35) * rim * 0.14;
+
+    vec3 fogged = evalAerialVolumetricFog(
+      min(lit, vec3(0.94)),
+      cameraPosition,
+      vWorldPos,
+      uSunDir,
+      uSunColor,
+      uHazeColor,
+      skyFill,
+      uHazeDensity,
+      uValleyBaseY,
+      115.0,
+      420.0,
+      0.85,
+      uDustFactor,
+      0.78
+    );
+    gl_FragColor = vec4(clamp(fogged, 0.0, 0.94), 1.0);
   }
 `;
 
@@ -426,6 +527,7 @@ export const ECO_MARINE_VERT = /* glsl */ `
   uniform float uEcoTime;
   varying vec2 vBodyUv;
   varying float vSpecies;
+  varying vec3 vWorldPos;
 
   void main() {
     float cx = aSwim.x;
@@ -438,6 +540,7 @@ export const ECO_MARINE_VERT = /* glsl */ `
     float bodyScale = aSwimKin.z;
     float species = aSwimKin.w;
 
+    float dirSign = speed < 0.0 ? -1.0 : 1.0;
     float ang = phase + uEcoTime * speed;
     float cosA = cos(ang);
     float sinA = sin(ang);
@@ -445,28 +548,41 @@ export const ECO_MARINE_VERT = /* glsl */ `
     float rz = radius * 0.78;
 
     vec3 posWorld = vec3(cx + cosA * rx, waterDepthY, cz + sinA * rz);
-    vec3 tangentDir = normalize(vec3(-sinA * rx, 0.0, cosA * rz));
+    vec3 tangentDir = normalize(vec3(-sinA * rx, 0.0, cosA * rz)) * dirSign;
     vec3 sideDir = vec3(-tangentDir.z, 0.0, tangentDir.x);
 
-    // Subtle sinusoidal swimming fluke / pectoral glide
+    // Sinusoidal swimming fluke / pectoral glide weighted strictly onto the trailing tail (-lp.z)
     vec3 lp = position * bodyScale;
-    float alongTail = smoothstep(-0.2, 1.0, lp.z / max(bodyScale, 0.01));
-    float sway = sin(uEcoTime * (species < 0.5 ? 2.1 : 1.4) + phase * 2.0 + lp.z * 0.35);
-    lp.x += sway * (species < 0.5 ? 0.14 : 0.42) * alongTail * bodyScale;
+    float alongTail = smoothstep(-0.2, 0.55, -lp.z / max(bodyScale, 0.01));
+    float sway = sin(uEcoTime * (species < 0.5 ? 2.1 : 1.4) + phase * 2.0 - lp.z * 0.35);
+    lp.x += sway * (species < 0.5 ? 0.12 : 0.36) * alongTail * bodyScale;
     lp.y += sin(uEcoTime * 1.8 + phase) * 0.10 * abs(position.x) * (species < 0.5 ? 1.0 : 0.3);
 
-    vec3 finalPos = posWorld + sideDir * lp.x + vec3(0.0, lp.y, 0.0) + tangentDir * lp.z;
+    vec3 localWorld = posWorld + sideDir * lp.x + vec3(0.0, lp.y, 0.0) + tangentDir * lp.z;
+    vec4 wp = modelMatrix * vec4(localWorld, 1.0);
     vBodyUv = uv;
     vSpecies = species;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(finalPos, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
 export const ECO_MARINE_FRAG = /* glsl */ `
   uniform vec3 uMarineTint;
   uniform float uMarineOpacity;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uSkyZenith;
+  uniform vec3 uSkyHorizon;
+  uniform vec3 uHazeColor;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
+  uniform float uDustFactor;
   varying vec2 vBodyUv;
   varying float vSpecies;
+  varying vec3 vWorldPos;
+
+  ${AERIAL_FOG_GLSL}
 
   void main() {
     vec2 q = (vBodyUv - 0.5) * 2.0;
@@ -485,7 +601,29 @@ export const ECO_MARINE_FRAG = /* glsl */ `
     }
     float alpha = mask * uMarineOpacity;
     if (alpha < 0.015) discard;
-    gl_FragColor = vec4(uMarineTint, alpha);
+
+    float sunPen = clamp(uSunDir.y * 0.7 + 0.35, 0.25, 1.0);
+    vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
+    vec3 lit = uMarineTint * mix(vec3(0.68, 0.78, 0.86), uSunColor * 1.08 + skyFill * 0.18, sunPen * 0.55);
+    float distToCam = length(cameraPosition - vWorldPos);
+    float farFade = 1.0 - smoothstep(420.0, 1100.0, distToCam);
+    vec3 fogged = evalAerialVolumetricFog(
+      min(lit, vec3(0.88)),
+      cameraPosition,
+      vWorldPos,
+      uSunDir,
+      uSunColor,
+      uHazeColor,
+      skyFill,
+      uHazeDensity,
+      uValleyBaseY,
+      115.0,
+      420.0,
+      0.85,
+      uDustFactor,
+      0.78
+    );
+    gl_FragColor = vec4(fogged, alpha * max(farFade, 0.08));
   }
 `;
 
@@ -495,6 +633,7 @@ export const ECO_FLORA_VERT = /* glsl */ `
   uniform vec2 uWindXZ;
   varying float vBladeH;
   varying float vTintMix;
+  varying vec3 vWorldPos;
 
   void main() {
     float wx = aFlora.x;
@@ -513,24 +652,58 @@ export const ECO_FLORA_VERT = /* glsl */ `
     instWorld.x += windDir.x * bendAmt;
     instWorld.z += windDir.y * bendAmt;
     instWorld.y -= abs(bendAmt) * 0.16;
+    vec4 wp = modelMatrix * instWorld;
     vBladeH = hNorm;
     vTintMix = fract(sin(wx * 12.9898 + wz * 78.233) * 43758.5453);
-    gl_Position = projectionMatrix * modelViewMatrix * instWorld;
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
 export const ECO_FLORA_FRAG = /* glsl */ `
   uniform vec3 uFloraBase;
   uniform vec3 uFloraTip;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uSkyZenith;
+  uniform vec3 uSkyHorizon;
+  uniform vec3 uHazeColor;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
+  uniform float uDustFactor;
   varying float vBladeH;
   varying float vTintMix;
+  varying vec3 vWorldPos;
+
+  ${AERIAL_FOG_GLSL}
 
   void main() {
-    vec3 col = mix(uFloraBase, uFloraTip, smoothstep(0.05, 0.96, vBladeH));
+    vec3 albedo = mix(uFloraBase, uFloraTip, smoothstep(0.05, 0.96, vBladeH));
     // Ground contact AO near soil root
-    float rootAo = mix(0.58, 1.0, smoothstep(0.0, 0.42, vBladeH));
-    col *= rootAo * (0.90 + 0.18 * vTintMix);
-    gl_FragColor = vec4(clamp(col, 0.0, 0.92), 1.0);
+    float rootAo = mix(0.56, 1.0, smoothstep(0.0, 0.44, vBladeH));
+    vec3 viewDir = normalize(vWorldPos - cameraPosition);
+    float sunWrap = max((uSunDir.y * 0.65 + 0.52) / 1.17, 0.22);
+    float sss = pow(max(dot(viewDir, uSunDir), 0.0), 2.6) * vBladeH * 0.30;
+    vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
+    vec3 lit = albedo * rootAo * (0.90 + 0.18 * vTintMix) * (skyFill * 0.52 + uSunColor * (sunWrap * 0.88 + sss));
+
+    vec3 fogged = evalAerialVolumetricFog(
+      min(lit, vec3(0.92)),
+      cameraPosition,
+      vWorldPos,
+      uSunDir,
+      uSunColor,
+      uHazeColor,
+      skyFill,
+      uHazeDensity,
+      uValleyBaseY,
+      115.0,
+      420.0,
+      0.85,
+      uDustFactor,
+      0.78
+    );
+    gl_FragColor = vec4(clamp(fogged, 0.0, 0.92), 1.0);
   }
 `;
 
@@ -545,6 +718,7 @@ export const ECO_DRIFT_VERT = /* glsl */ `
   uniform float uDriftLength;
   varying vec2 vUv;
   varying float vFade;
+  varying vec3 vWorldPos;
 
   void main() {
     float spanXZ = uBoxSpan.x;
@@ -580,9 +754,11 @@ export const ECO_DRIFT_VERT = /* glsl */ `
     float sideLen = length(sideDir);
     sideDir = sideLen > 1e-4 ? sideDir / sideLen : vec3(1.0, 0.0, 0.0);
 
-    vec3 worldPos = center + sideDir * (position.x * uDriftWidth) + velDir * (position.y * uDriftLength);
+    vec3 localWorld = center + sideDir * (position.x * uDriftWidth) + velDir * (position.y * uDriftLength);
+    vec4 wp = modelMatrix * vec4(localWorld, 1.0);
     vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(worldPos, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
   }
 `;
 
@@ -591,15 +767,44 @@ export const ECO_DRIFT_FRAG = /* glsl */ `
   uniform float uDriftOpacity;
   uniform float uWeatherScale;
   uniform float uPureFlowDim;
+  uniform vec3 uSunDir;
+  uniform vec3 uSunColor;
+  uniform vec3 uSkyZenith;
+  uniform vec3 uSkyHorizon;
+  uniform vec3 uHazeColor;
+  uniform float uHazeDensity;
+  uniform float uValleyBaseY;
+  uniform float uDustFactor;
   varying vec2 vUv;
   varying float vFade;
+  varying vec3 vWorldPos;
+
+  ${AERIAL_FOG_GLSL}
 
   void main() {
     float across = 1.0 - smoothstep(0.0, 0.5, abs(vUv.x - 0.5));
     float along = 1.0 - smoothstep(0.0, 0.5, abs(vUv.y - 0.5));
     float alpha = across * along * vFade * uDriftOpacity * uWeatherScale * uPureFlowDim;
     if (alpha < 0.004) discard;
-    gl_FragColor = vec4(uDriftColor, clamp(alpha, 0.0, 0.28));
+    vec3 skyFill = mix(uSkyHorizon, uSkyZenith, 0.45);
+    vec3 tinted = mix(uDriftColor, uDriftColor * (0.65 + 0.35 * uSunColor), 0.55);
+    vec3 fogged = evalAerialVolumetricFog(
+      tinted,
+      cameraPosition,
+      vWorldPos,
+      uSunDir,
+      uSunColor,
+      uHazeColor,
+      skyFill,
+      uHazeDensity,
+      uValleyBaseY,
+      115.0,
+      420.0,
+      0.85,
+      uDustFactor,
+      0.78
+    );
+    gl_FragColor = vec4(clamp(fogged, 0.0, 0.94), clamp(alpha, 0.0, 0.28));
   }
 `;
 
@@ -654,10 +859,24 @@ function buildFloraTuftGeometry(widthM: number, heightM: number): THREE.BufferGe
   return geo;
 }
 
+function makeEcoAtmoUniforms(atmo: EcoAtmosphereUniforms): Record<string, THREE.IUniform> {
+  return {
+    uSunDir: { value: atmo.sunDir.clone() },
+    uSunColor: { value: atmo.sunColor.clone() },
+    uSkyZenith: { value: atmo.skyZenith.clone() },
+    uSkyHorizon: { value: atmo.skyHorizon.clone() },
+    uHazeColor: { value: atmo.hazeColor.clone() },
+    uHazeDensity: { value: atmo.hazeDensity },
+    uValleyBaseY: { value: atmo.valleyBaseY },
+    uDustFactor: { value: atmo.dustFactor },
+  };
+}
+
 function buildFlockMesh(
   profile: BiomeEcosystemProfile,
   terrain: TerrainField,
   climate: ClimateConfig,
+  atmo: EcoAtmosphereUniforms,
   rng: () => number
 ): { mesh: THREE.InstancedMesh; cues: LivingEcosystemThermalCue[]; birdCount: number } {
   const cues: LivingEcosystemThermalCue[] = [];
@@ -665,18 +884,18 @@ function buildFlockMesh(
   const birdsPerFlock = 12;
   const totalBirds = flockCount * birdsPerFlock;
 
-  // Deterministic well-separated thermal anchors inside inner terrain bowl (200..850m)
-  const baseAngles = [0.6, 2.7, 4.7];
+  // Well-separated thermal anchors keeping flock 0 visible across the hero valley sightline
+  const baseAngles = [-1.18, -2.02, 0.72];
   for (let f = 0; f < flockCount; f++) {
-    const angle = baseAngles[f] + (rng() - 0.5) * 0.45;
-    const dist = 240 + f * 185 + rng() * 140;
+    const angle = baseAngles[f] + (rng() - 0.5) * 0.36;
+    const dist = 190 + f * 145 + rng() * 95;
     const cx = Math.cos(angle) * dist;
     const cz = Math.sin(angle) * dist - 140;
     const gY = finiteOr(terrain.heightAt(cx, cz), 0);
     const wY = finiteOr(terrain.waterHeightAt(cx, cz), -999);
     const floorY = Math.max(gY, wY > -900 ? wY : climate.waterLevel > -900 ? climate.waterLevel : gY);
-    const baseY = floorY + profile.flockBaseAglM + f * 24;
-    const radiusM = 34 + f * 11 + rng() * 18;
+    const baseY = floorY + profile.flockBaseAglM * 0.88 + f * 22;
+    const radiusM = 34 + f * 11 + rng() * 16;
     cues.push({
       id: `eco_thermal_${f}`,
       x: cx,
@@ -698,7 +917,10 @@ function buildFlockMesh(
 
   const uEcoTime = { value: 0 };
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uEcoTime },
+    uniforms: {
+      uEcoTime,
+      ...makeEcoAtmoUniforms(atmo),
+    },
     vertexShader: ECO_FLOCK_VERT,
     fragmentShader: ECO_FLOCK_FRAG,
     side: THREE.DoubleSide,
@@ -725,7 +947,7 @@ function buildFlockMesh(
       kinArr[o] = dir * profile.birdSpeed * (0.82 + rng() * 0.36);
       kinArr[o + 1] = (b / cue.birdCount) * Math.PI * 2 + rng() * 0.7;
       kinArr[o + 2] = 4.2 + rng() * 2.4;
-      kinArr[o + 3] = profile.birdScale * (0.82 + rng() * 0.38);
+      kinArr[o + 3] = profile.birdScale * 1.48 * (0.86 + rng() * 0.34);
 
       scratchCol.copy(primary).lerp(secondary, rng());
       mesh.setMatrixAt(idx, ident);
@@ -745,6 +967,7 @@ function buildMarineMesh(
   profile: BiomeEcosystemProfile,
   terrain: TerrainField,
   climate: ClimateConfig,
+  atmo: EcoAtmosphereUniforms,
   rng: () => number
 ): { mesh: THREE.InstancedMesh | null; count: number } {
   if (!profile.marineEnabled || profile.marineCount <= 0) {
@@ -756,9 +979,9 @@ function buildMarineMesh(
   }
 
   const anchors: Array<{ x: number; y: number; z: number; r: number; scale: number; species: number }> = [];
-  for (let attempt = 0; attempt < 260 && anchors.length < profile.marineCount; attempt++) {
+  for (let attempt = 0; attempt < 280 && anchors.length < profile.marineCount; attempt++) {
     const angle = attempt * 2.39996 + rng() * 0.5;
-    const dist = 90 + (attempt / 260) * 860;
+    const dist = 55 + (attempt / 280) * 760;
     const x = Math.cos(angle) * dist;
     const z = Math.sin(angle) * dist - 180;
     const gY = finiteOr(terrain.heightAt(x, z), 0);
@@ -768,14 +991,14 @@ function buildMarineMesh(
     const depth = wY - gY;
     if (depth < 2.6) continue;
 
-    const subDepth = Math.min(3.2, Math.max(1.2, depth * 0.48));
+    const subDepth = Math.min(2.6, Math.max(0.95, depth * 0.42));
     const species = attempt % 3 === 0 ? 1 : 0; // Manta rays + gentle baleen whale silhouettes
     anchors.push({
       x,
       y: wY - subDepth,
       z,
       r: species > 0.5 ? 52 + rng() * 34 : 26 + rng() * 22,
-      scale: species > 0.5 ? 12.5 + rng() * 4.5 : 5.4 + rng() * 2.4,
+      scale: species > 0.5 ? 16.5 + rng() * 5.5 : 7.8 + rng() * 2.8,
       species,
     });
   }
@@ -809,7 +1032,8 @@ function buildMarineMesh(
     uniforms: {
       uEcoTime: { value: 0 },
       uMarineTint: { value: new THREE.Color(profile.marineTintHex) },
-      uMarineOpacity: { value: profile.marineOpacity },
+      uMarineOpacity: { value: Math.min(0.64, profile.marineOpacity + 0.14) },
+      ...makeEcoAtmoUniforms(atmo),
     },
     vertexShader: ECO_MARINE_VERT,
     fragmentShader: ECO_MARINE_FRAG,
@@ -834,9 +1058,11 @@ function buildMarineMesh(
 }
 
 function buildFloraMesh(
+  biome: TerrainBiomeId,
   profile: BiomeEcosystemProfile,
   terrain: TerrainField,
   climate: ClimateConfig,
+  atmo: EcoAtmosphereUniforms,
   rng: () => number
 ): { mesh: THREE.InstancedMesh | null; count: number } {
   if (profile.floraCount <= 0) {
@@ -844,25 +1070,19 @@ function buildFloraMesh(
   }
 
   const placements: Array<{ x: number; y: number; z: number; yaw: number; scale: number }> = [];
-  const maxAttempts = profile.floraCount * 8;
-  for (let i = 0; i < maxAttempts && placements.length < profile.floraCount; i++) {
-    const angle = i * 2.39996 + rng() * 0.4;
-    const dist = 16 + Math.sqrt((i + 1) / maxAttempts) * 420;
-    const x = Math.cos(angle) * dist;
-    const z = Math.sin(angle) * dist - 140;
-
+  const tryPlaceFlora = (x: number, z: number, maxGrad: number): boolean => {
     const gY = finiteOr(terrain.heightAt(x, z), NaN);
-    if (!Number.isFinite(gY)) continue;
+    if (!Number.isFinite(gY)) return false;
 
     const wRaw = finiteOr(terrain.waterHeightAt(x, z), -999);
     const wY = wRaw > -900 ? wRaw : climate.waterLevel > -900 ? climate.waterLevel : -999;
-    if (wY > -900 && gY < wY + 0.45) continue;
+    if (wY > -900 && gY < wY + 0.45) return false;
 
     // Gentle slope filter so blades don't float on cliff faces
     const hx = finiteOr(terrain.heightAt(x + 1.5, z), gY);
     const hz = finiteOr(terrain.heightAt(x, z + 1.5), gY);
     const grad = Math.hypot((hx - gY) / 1.5, (hz - gY) / 1.5);
-    if (grad > 0.72) continue;
+    if (grad > maxGrad) return false;
 
     placements.push({
       x,
@@ -871,6 +1091,41 @@ function buildFloraMesh(
       yaw: rng() * Math.PI * 2,
       scale: (0.78 + rng() * 0.65) * profile.floraHeightM,
     });
+    return true;
+  };
+
+  // Pass 1: Seed flora directly around actual biome parkour courses (start, pieces, finish)
+  const courseAnchors = getBiomeParkourAnchors(biome);
+  if (courseAnchors.length > 0) {
+    const courseTarget = Math.floor(profile.floraCount * 0.6);
+    const courseAttempts = courseTarget * 10;
+    for (let i = 0; i < courseAttempts && placements.length < courseTarget; i++) {
+      const anchor = courseAnchors[i % courseAnchors.length];
+      const angle = i * 2.39996 + rng() * 0.65;
+      const dist = 5 + rng() * 82;
+      tryPlaceFlora(anchor.x + Math.cos(angle) * dist, anchor.z + Math.sin(angle) * dist, 0.78);
+    }
+  }
+
+  // Pass 2: Populate landing-zone basin & outer dry islands so aquatic worlds (saturnia_spires) hit >=90% target
+  const landingAttempts = profile.floraCount * 10;
+  for (let i = 0; i < landingAttempts && placements.length < profile.floraCount; i++) {
+    const angle = i * 2.39996 + rng() * 0.4;
+    const dist = 16 + Math.sqrt((i + 1) / landingAttempts) * 980;
+    tryPlaceFlora(Math.cos(angle) * dist, Math.sin(angle) * dist - 140, 0.78);
+  }
+
+  // Pass 3: Wide relaxed-slope dry-land search around parkour anchors + landing for steep sea-stack archipelagos
+  if (placements.length < profile.floraCount) {
+    const fallbackAttempts = profile.floraCount * 18;
+    const anchors = courseAnchors.length > 0 ? courseAnchors : [{ x: 0, z: -140 }];
+    for (let i = 0; i < fallbackAttempts && placements.length < profile.floraCount; i++) {
+      const useAnchor = i % 2 === 0;
+      const a = useAnchor ? anchors[i % anchors.length] : { x: 0, z: -140 };
+      const angle = i * 2.39996 + rng() * 0.9;
+      const dist = useAnchor ? 4 + rng() * 210 : 40 + Math.sqrt((i + 1) / fallbackAttempts) * 1250;
+      tryPlaceFlora(a.x + Math.cos(angle) * dist, a.z + Math.sin(angle) * dist, 0.96);
+    }
   }
 
   if (placements.length === 0) {
@@ -886,6 +1141,7 @@ function buildFloraMesh(
       uWindXZ: { value: new THREE.Vector2(CLOUD_WIND_VX, CLOUD_WIND_VZ) },
       uFloraBase: { value: new THREE.Color(profile.floraBaseHex) },
       uFloraTip: { value: new THREE.Color(profile.floraTipHex) },
+      ...makeEcoAtmoUniforms(atmo),
     },
     vertexShader: ECO_FLORA_VERT,
     fragmentShader: ECO_FLORA_FRAG,
@@ -925,6 +1181,7 @@ function buildFloraMesh(
 
 function buildDriftShaftsMesh(
   profile: BiomeEcosystemProfile,
+  atmo: EcoAtmosphereUniforms,
   rng: () => number
 ): { mesh: THREE.InstancedMesh | null; count: number } {
   if (profile.driftCount <= 0) {
@@ -955,6 +1212,7 @@ function buildDriftShaftsMesh(
       uDriftOpacity: { value: profile.driftOpacity },
       uWeatherScale: { value: 1.0 },
       uPureFlowDim: { value: 1.0 },
+      ...makeEcoAtmoUniforms(atmo),
     },
     vertexShader: ECO_DRIFT_VERT,
     fragmentShader: ECO_DRIFT_FRAG,
@@ -982,7 +1240,7 @@ function buildDriftShaftsMesh(
  * Compact D6 living-ecosystem layer strictly bounded to <= 4 instanced drawables (cap <= 6):
  * 1. Biome-tailored soaring bird flocks (thermal cues)
  * 2. Underwater marine silhouettes (manta rays & whales where deep water exists)
- * 3. Grounded wind-swayed flora strips
+ * 3. Grounded wind-swayed flora strips around parkour courses & landing basin
  * 4. Camera-local subtle weather drift shafts
  *
  * Strictly zero per-frame heap allocations in `update()`, zero REFLECTION_LAYER flags,
@@ -992,14 +1250,15 @@ export function createLivingEcosystems(options: LivingEcosystemsOptions): Living
   const { biome, terrain, climate } = options;
   const profile = BIOME_PROFILES[biome] ?? BIOME_PROFILES.aurelia_mesa;
   const rng = makeRng(profile.seed + Math.trunc(finiteOr(options.seedOffset, 0)));
+  const atmo = buildEcoAtmosphere(climate, terrain);
 
   const group = new THREE.Group();
   group.name = `living_ecosystems_${biome}`;
 
-  const flockBuilt = buildFlockMesh(profile, terrain, climate, rng);
-  const marineBuilt = buildMarineMesh(profile, terrain, climate, rng);
-  const floraBuilt = buildFloraMesh(profile, terrain, climate, rng);
-  const driftBuilt = buildDriftShaftsMesh(profile, rng);
+  const flockBuilt = buildFlockMesh(profile, terrain, climate, atmo, rng);
+  const marineBuilt = buildMarineMesh(profile, terrain, climate, atmo, rng);
+  const floraBuilt = buildFloraMesh(biome, profile, terrain, climate, atmo, rng);
+  const driftBuilt = buildDriftShaftsMesh(profile, atmo, rng);
 
   const ownedMeshes: THREE.InstancedMesh[] = [];
   const registerMesh = (m: THREE.InstancedMesh | null): void => {

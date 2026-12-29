@@ -64,6 +64,7 @@ export interface JourneymanToolInput {
 export interface JourneymanToolState {
   activeTool: JourneymanToolKind;
   prevTool: JourneymanToolKind;
+  pendingTool: JourneymanToolKind | null;
   equipBlend: number;
   grapplePhase: GrapplePhase;
   grappleTimer: number;
@@ -121,6 +122,7 @@ export function createJourneymanToolState(): JourneymanToolState {
   return {
     activeTool: 'none',
     prevTool: 'none',
+    pendingTool: null,
     equipBlend: 0,
     grapplePhase: 'idle',
     grappleTimer: 0,
@@ -180,6 +182,7 @@ export function createJourneymanToolOutput(): JourneymanToolOutput {
 export function resetJourneymanToolState(state: JourneymanToolState): void {
   state.activeTool = 'none';
   state.prevTool = 'none';
+  state.pendingTool = null;
   state.equipBlend = 0;
   state.grapplePhase = 'idle';
   state.grappleTimer = 0;
@@ -304,14 +307,27 @@ function marchTerrainRange(
   az: number,
   terrainHeightAt: HeightQueryFn
 ): number {
+  let prevD = 0;
   for (let d = 4; d <= RANGEFINDER_MAX_RANGE_M; d += RANGEFINDER_MARCH_STEP_M) {
     const px = eyePos.x + ax * d;
     const py = eyePos.y + ay * d;
     const pz = eyePos.z + az * d;
     const groundY = terrainHeightAt(px, pz);
     if (Number.isFinite(groundY) && py <= groundY) {
-      return d;
+      let lo = prevD;
+      let hi = d;
+      for (let iter = 0; iter < 5; iter++) {
+        const mid = (lo + hi) * 0.5;
+        const mGroundY = terrainHeightAt(eyePos.x + ax * mid, eyePos.z + az * mid);
+        if (Number.isFinite(mGroundY) && eyePos.y + ay * mid <= mGroundY) {
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      return (lo + hi) * 0.5;
     }
+    prevD = d;
   }
   return RANGEFINDER_MAX_RANGE_M;
 }
@@ -388,17 +404,24 @@ export function stepJourneymanTools(
   // Cancel / emergency stow always releases an active grapple first.
   let desiredTool: JourneymanToolKind | null = null;
   if (input.cancelPressed) {
+    state.pendingTool = null;
     if (state.grapplePhase === 'casting' || state.grapplePhase === 'pulling') {
       releaseGrapple(state, out);
     } else if (state.activeTool !== 'none') {
       desiredTool = 'none';
     }
   } else if (input.requestedTool !== null) {
+    state.pendingTool = null;
     desiredTool = input.requestedTool;
   } else if (input.cycleNext) {
+    state.pendingTool = null;
     desiredTool = cycleJourneymanTool(state.activeTool, 1);
   } else if (input.cyclePrev) {
+    state.pendingTool = null;
     desiredTool = cycleJourneymanTool(state.activeTool, -1);
+  } else if (state.pendingTool !== null && state.grapplePhase === 'idle') {
+    desiredTool = state.pendingTool;
+    state.pendingTool = null;
   }
 
   if (desiredTool !== null && desiredTool !== state.activeTool) {
@@ -414,8 +437,14 @@ export function stepJourneymanTools(
       state.rangefinderLocked = false;
       out.toolTransitionedThisTick = true;
     } else {
-      // Blocked mid-pull: safely release cable to cooldown and stow instead of corrupting state.
+      // Blocked mid-cast/pull: safely release cable, stow immediately, and queue requested tool until recoil completes.
       releaseGrapple(state, out);
+      state.prevTool = state.activeTool;
+      state.activeTool = 'none';
+      state.pendingTool = desiredTool;
+      state.repairPhase = 'idle';
+      state.rangefinderLocked = false;
+      out.toolTransitionedThisTick = true;
     }
   }
 

@@ -641,4 +641,37 @@ describe('fieldAtlas UI & passive Harmonic Resonance Scanner', () => {
 
     atlas.destroy();
   });
+
+  it('matches, highlights, and sorts authored parkour course IDs first for ALL 8 worlds', () => {
+    const worldCourses: ReadonlyArray<{ worldId: FlightWorld; courseId: string }> = [
+      { worldId: 'calibration', courseId: 'aurelia_glacier_flow' },
+      { worldId: 'twin_mirrors', courseId: 'pelagia_mirror_skip' },
+      { worldId: 'roche_slingshot', courseId: 'orion_twilight_shear' },
+      { worldId: 'grand_harmonic', courseId: 'sahara_playa_cascade' },
+      { worldId: 'velvet_shear', courseId: 'velvet_shear' },
+      { worldId: 'vulcan_caldera', courseId: 'vulcan_caldera' },
+      { worldId: 'borealis_fjord', courseId: 'borealis_fjord' },
+      { worldId: 'free_flight', courseId: 'free_flight' },
+    ];
+    const parkourBestMs: Record<string, number> = {};
+    worldCourses.forEach(({ courseId }, idx) => {
+      parkourBestMs[courseId] = 20000 + idx * 1000;
+    });
+
+    const atlas = createFieldAtlas(root as unknown as HTMLElement);
+    atlas.update({ activeWorldId: 'calibration', parkourBestMs });
+    atlas.show();
+
+    for (const { worldId, courseId } of worldCourses) {
+      atlas.selectWorld(worldId);
+      const rows = root.querySelectorAll('.fa-parkour-row');
+      expect(rows.length).toBe(worldCourses.length);
+      expect(rows[0].dataset.courseId).toBe(courseId);
+      expect(rows[0].classList.contains('is-current-world')).toBe(true);
+      const highlighted = rows.filter((r) => r.classList.contains('is-current-world'));
+      expect(highlighted.length).toBe(1);
+    }
+
+    atlas.destroy();
+  });
 });

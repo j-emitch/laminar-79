@@ -21,7 +21,7 @@ export const SPRINT_RAMP_SEC = 2.5; // inside [2.2, 2.8] s
 export const GROUND_ACCEL = 28.0;
 export const GROUND_DECEL = 24.0;
 export const AIR_ACCEL = 8.5;
-export const JUMP_SPEED_1G = 5.45; // ~1.51m vertical pop at 1g (scales with sqrt(g/g0))
+export const JUMP_SPEED_1G = 5.0; // ~1.27m vertical pop at 1g; matches onFootLocomotion.ts: 5.0 * clamp((g0/g)^0.08, 0.9, 1.12)
 export const COIL_JUMP_BONUS = 1.08;
 
 // Buffers & timing windows
@@ -447,8 +447,9 @@ function computeLowGWallRunMult(gravity: number): number {
 
 function computeJumpSpeed(gravity: number): number {
   const g = Math.max(1.0, gravity);
-  // Scales jump velocity modestly with sqrt(g / g0) so low-G arcs soar higher without feeling weightless forever.
-  return JUMP_SPEED_1G * Math.pow(g / STANDARD_GRAVITY, 0.18);
+  // Matches onFootLocomotion.ts computeGravityLocomotionProfile: slight pushoff-work advantage in low-G
+  // (constant muscle stroke against lighter weight) using clamped (g0 / g)^0.08.
+  return JUMP_SPEED_1G * clampVal(Math.pow(STANDARD_GRAVITY / g, 0.08), 0.9, 1.12);
 }
 
 function computeClimbMaxReach(gravity: number): number {
@@ -973,9 +974,6 @@ function finalizeOutput(
   out.activePieceId = state.activePieceId;
   out.waterDepth = depth;
   out.inWater = depth > 0.05 && state.y <= safeW + 0.05;
-  if (out.activeVerb === 'none') {
-    out.activeVerb = state.lastVerb;
-  }
 }
 
 function resolveLandingImpact(
@@ -1099,14 +1097,110 @@ export function stepParkour(
   // vine_swing, wall_run, wall_climb, skill_roll, stumble
   // ------------------------------------------------------------------
 
-  // 1) Active vault arc interpolation (zero clipping over blocks/rails)
+  // 1) Active vault arc interpolation (zero clipping over blocks/rails or behind-rail walls)
   if (state.mode === 'vault') {
     state.stateTimer += safeDt;
     const t = clampVal(state.stateTimer / Math.max(0.08, state.vaultDuration), 0, 1);
     const arcLift = Math.sin(t * Math.PI) * 0.42;
-    state.x = state.vaultStartX + (state.vaultTargetX - state.vaultStartX) * t;
-    state.y = state.vaultStartY + (state.vaultTargetY - state.vaultStartY) * t + arcLift;
-    state.z = state.vaultStartZ + (state.vaultTargetZ - state.vaultStartZ) * t;
+    const nextX = state.vaultStartX + (state.vaultTargetX - state.vaultStartX) * t;
+    const nextZ = state.vaultStartZ + (state.vaultTargetZ - state.vaultStartZ) * t;
+    const rawNextTerrainY = heightAt(nextX, nextZ);
+    const nextTerrainY = Number.isFinite(rawNextTerrainY) ? rawNextTerrainY : 0;
+    const rawNextY = state.vaultStartY + (state.vaultTargetY - state.vaultStartY) * t + arcLift;
+    const nextY = Math.max(rawNextY, nextTerrainY + 0.05);
+    const dx = nextX - state.x;
+    const dy = nextY - state.y;
+    const dz = nextZ - state.z;
+
+    // Swept-capsule obstruction check against all solid pieces other than the vaulted rail/block itself
+    let obstructed = false;
+    let hitToi = 1.0001;
+    let hitNx = 0;
+    let hitNy = 0;
+    let hitNz = 0;
+    let hitPen = 0;
+    for (let i = 0; i < pieces.length; i++) {
+      const piece = pieces[i];
+      if (piece.id === state.activePieceId || piece.kind === 'vine_anchor' || piece.kind === 'thermal_vent') continue;
+      if (piece.extraObbs.length > 0) {
+        for (let j = 0; j < piece.extraObbs.length; j++) {
+          if (
+            sweepCapsuleVsOBB(
+              state.x,
+              state.y,
+              state.z,
+              dx,
+              dy,
+              dz,
+              CAPSULE_RADIUS,
+              CAPSULE_COIL_HEIGHT,
+              piece.extraObbs[j],
+              _hitScratch,
+            ) &&
+            _hitScratch.ny <= 0.65 &&
+            _hitScratch.toi < hitToi
+          ) {
+            obstructed = true;
+            hitToi = _hitScratch.toi;
+            hitNx = _hitScratch.nx;
+            hitNy = _hitScratch.ny;
+            hitNz = _hitScratch.nz;
+            hitPen = _hitScratch.penetration;
+          }
+        }
+      } else if (
+        sweepCapsuleVsOBB(
+          state.x,
+          state.y,
+          state.z,
+          dx,
+          dy,
+          dz,
+          CAPSULE_RADIUS,
+          CAPSULE_COIL_HEIGHT,
+          piece.obb,
+          _hitScratch,
+        ) &&
+        _hitScratch.ny <= 0.65 &&
+        _hitScratch.toi < hitToi
+      ) {
+        obstructed = true;
+        hitToi = _hitScratch.toi;
+        hitNx = _hitScratch.nx;
+        hitNy = _hitScratch.ny;
+        hitNz = _hitScratch.nz;
+        hitPen = _hitScratch.penetration;
+      }
+    }
+
+    if (obstructed) {
+      if (hitPen > 0) {
+        state.x += hitNx * (hitPen + 1e-4);
+        state.y += hitNy * (hitPen + 1e-4);
+        state.z += hitNz * (hitPen + 1e-4);
+      } else {
+        const moveFrac = Math.max(0, hitToi - 1e-4);
+        state.x += dx * moveFrac;
+        state.y += dy * moveFrac;
+        state.z += dz * moveFrac;
+      }
+      const vn = state.vaultExitVx * hitNx + state.vaultExitVz * hitNz;
+      state.vx = vn < 0 ? state.vaultExitVx - vn * hitNx : state.vaultExitVx;
+      state.vz = vn < 0 ? state.vaultExitVz - vn * hitNz : state.vaultExitVz;
+      state.vy = 0;
+      state.mode = 'air';
+      state.grounded = false;
+      state.stateTimer = 0;
+      state.capsuleHeight = CAPSULE_STANDING_HEIGHT;
+      state.lastVerb = 'none';
+      state.lastUpHeld = input.upHeld;
+      finalizeOutput(state, out, waterHeightAt, heightAt);
+      return;
+    }
+
+    state.x = nextX;
+    state.y = nextY;
+    state.z = nextZ;
     state.vx = state.vaultExitVx;
     state.vz = state.vaultExitVz;
     state.vy = 0;
@@ -1118,6 +1212,9 @@ export function stepParkour(
       state.stateTimer = 0;
       state.capsuleHeight = CAPSULE_STANDING_HEIGHT;
       state.sprintRampTimer = Math.max(state.sprintRampTimer, SPRINT_RAMP_SEC * 0.75);
+      state.lastVerb = 'none';
+    } else {
+      out.activeVerb = state.lastVerb === 'kong_vault' ? 'kong_vault' : 'speed_vault';
     }
     state.lastUpHeld = input.upHeld;
     finalizeOutput(state, out, waterHeightAt, heightAt);
@@ -1140,6 +1237,7 @@ export function stepParkour(
       state.vy = -1.5;
       state.x += state.wallNormalX * 0.28;
       state.z += state.wallNormalZ * 0.28;
+      state.lastVerb = 'none';
       out.ledgeDroppedThisTick = true;
       state.lastUpHeld = input.upHeld;
       finalizeOutput(state, out, waterHeightAt, heightAt);
@@ -1166,6 +1264,7 @@ export function stepParkour(
       awardFlow(state, out, 'wall_kick_180', 0.26);
       out.wallKickTriggeredThisTick = true;
       out.ledgeDroppedThisTick = true;
+      out.activeVerb = 'wall_kick_180';
       state.lastUpHeld = input.upHeld;
       finalizeOutput(state, out, waterHeightAt, heightAt);
       return;
@@ -1187,6 +1286,7 @@ export function stepParkour(
       return;
     }
 
+    out.activeVerb = state.lastVerb === 'cat_leap' ? 'cat_leap' : 'ledge_mantle';
     state.lastUpHeld = input.upHeld;
     finalizeOutput(state, out, waterHeightAt, heightAt);
     return;
@@ -1217,6 +1317,9 @@ export function stepParkour(
       state.coyoteTimer = COYOTE_SEC;
       state.stateTimer = 0;
       state.capsuleHeight = CAPSULE_STANDING_HEIGHT;
+      state.lastVerb = 'none';
+    } else {
+      out.activeVerb = 'ledge_mantle';
     }
     state.lastUpHeld = input.upHeld;
     finalizeOutput(state, out, waterHeightAt, heightAt);
@@ -1250,7 +1353,10 @@ export function stepParkour(
     state.vz = state.vineDirZ * tangSpeed * cosT;
     state.grounded = false;
 
-    const releasePressed = input.downPressed || input.quickTurnPressed || (!input.upHeld && state.lastUpHeld && state.stateTimer >= 0.08);
+    const releasePressed =
+      input.downPressed ||
+      input.quickTurnPressed ||
+      (!input.upHeld && state.stateTimer >= (state.lastUpHeld ? 0.08 : 0.12));
     if (releasePressed) {
       state.mode = 'air';
       state.stateTimer = 0;
@@ -1263,6 +1369,9 @@ export function stepParkour(
       }
       state.airTime = 0;
       state.airDistHoriz = 0;
+      state.lastVerb = 'none';
+    } else {
+      out.activeVerb = 'vine_swing';
     }
     state.lastUpHeld = input.upHeld;
     finalizeOutput(state, out, waterHeightAt, heightAt);
@@ -1283,6 +1392,7 @@ export function stepParkour(
       state.wallCooldownNormalX = state.wallNormalX;
       state.wallCooldownNormalZ = state.wallNormalZ;
       state.stateTimer = 0;
+      state.lastVerb = 'none';
       state.lastUpHeld = input.upHeld;
       finalizeOutput(state, out, waterHeightAt, heightAt);
       return;
@@ -1339,6 +1449,7 @@ export function stepParkour(
       state.wallCooldownPieceId = state.activePieceId;
       state.wallCooldownNormalX = state.wallNormalX;
       state.wallCooldownNormalZ = state.wallNormalZ;
+      state.lastVerb = 'none';
     } else {
       const targetSpeed = (WALL_RUN_BASE_SPEED + state.flowLevel * 2.8) * state.wallRunSpeedMult;
       state.vx = state.wallDirX * targetSpeed;
@@ -1356,6 +1467,7 @@ export function stepParkour(
         state.x -= _faceScratch.nx * err;
         state.z -= _faceScratch.nz * err;
       }
+      out.activeVerb = 'horiz_wall_run';
       state.lastUpHeld = input.upHeld;
       finalizeOutput(state, out, waterHeightAt, heightAt);
       return;
@@ -1374,6 +1486,7 @@ export function stepParkour(
       state.wallCooldownPieceId = state.activePieceId;
       state.wallCooldownNormalX = state.wallNormalX;
       state.wallCooldownNormalZ = state.wallNormalZ;
+      state.lastVerb = 'none';
       state.lastUpHeld = input.upHeld;
       finalizeOutput(state, out, waterHeightAt, heightAt);
       return;
@@ -1456,7 +1569,9 @@ export function stepParkour(
       state.wallClimbExhaustedPieceId = state.activePieceId;
       state.wallClimbExhaustedNormalX = state.wallNormalX;
       state.wallClimbExhaustedNormalZ = state.wallNormalZ;
+      state.lastVerb = 'none';
     } else {
+      out.activeVerb = 'vert_wall_climb';
       state.lastUpHeld = input.upHeld;
       finalizeOutput(state, out, waterHeightAt, heightAt);
       return;
@@ -1527,6 +1642,9 @@ export function stepParkour(
       state.mode = state.grounded ? 'ground' : 'air';
       state.stateTimer = 0;
       state.capsuleHeight = CAPSULE_STANDING_HEIGHT;
+      state.lastVerb = 'none';
+    } else {
+      out.activeVerb = 'timed_skill_roll';
     }
   } else if (state.mode === 'stumble') {
     state.stateTimer += safeDt;
@@ -1535,6 +1653,9 @@ export function stepParkour(
       state.mode = state.grounded ? 'ground' : 'air';
       state.stateTimer = 0;
       state.capsuleHeight = CAPSULE_STANDING_HEIGHT;
+      state.lastVerb = 'none';
+    } else {
+      out.activeVerb = 'stumble';
     }
   } else if (state.mode === 'slide') {
     state.stateTimer += safeDt;
@@ -1560,6 +1681,9 @@ export function stepParkour(
       state.mode = state.grounded ? 'ground' : 'air';
       state.stateTimer = 0;
       state.capsuleHeight = input.downHeld ? CAPSULE_CROUCH_HEIGHT : CAPSULE_STANDING_HEIGHT;
+      state.lastVerb = 'none';
+    } else {
+      out.activeVerb = 'slide';
     }
   } else if (state.grounded) {
     state.coyoteTimer = COYOTE_SEC;
@@ -1583,11 +1707,24 @@ export function stepParkour(
     } else {
       state.capsuleHeight = input.downHeld ? CAPSULE_CROUCH_HEIGHT : CAPSULE_STANDING_HEIGHT;
       if (hasWish && sprintIntent && !input.downHeld) {
+        const wasRamping = state.sprintRampTimer < SPRINT_RAMP_SEC;
         state.sprintRampTimer = Math.min(SPRINT_RAMP_SEC, state.sprintRampTimer + safeDt);
-        state.lastVerb = state.lastVerb === 'none' ? 'sprint_ramp' : state.lastVerb;
-      } else if (!hasWish) {
-        state.sprintRampTimer = Math.max(0, state.sprintRampTimer - safeDt * 2.5);
-        state.flowLevel = Math.max(0, state.flowLevel - safeDt * 0.22);
+        if (out.activeVerb === 'none') {
+          if (wasRamping) {
+            state.lastVerb = 'sprint_ramp';
+            out.activeVerb = 'sprint_ramp';
+          } else if (state.rollGraceTimer <= 0) {
+            state.lastVerb = 'none';
+          }
+        }
+      } else {
+        if (!hasWish) {
+          state.sprintRampTimer = Math.max(0, state.sprintRampTimer - safeDt * 2.5);
+          state.flowLevel = Math.max(0, state.flowLevel - safeDt * 0.22);
+        }
+        if (out.activeVerb === 'none' && state.rollGraceTimer <= 0) {
+          state.lastVerb = 'none';
+        }
       }
 
       const rampT = state.sprintRampTimer / SPRINT_RAMP_SEC;
@@ -1618,20 +1755,22 @@ export function stepParkour(
       }
     }
 
-    // Consume buffered/immediate jump (including coil jump when downHeld)
-    if (state.upBufferTimer > 0 && state.mode !== 'slide') {
+    // Consume buffered/immediate jump (including coil jump when downHeld).
+    // Never allow jump to clear rollGraceTimer without resolving the pending roll/stumble.
+    if (state.upBufferTimer > 0 && state.mode !== 'slide' && state.rollGraceTimer <= 0) {
       const isCoil = input.downHeld;
       state.vy = computeJumpSpeed(g) * (isCoil ? COIL_JUMP_BONUS : 1.0);
       state.grounded = false;
       state.mode = 'air';
       state.coyoteTimer = 0;
       state.upBufferTimer = 0;
-      state.rollGraceTimer = 0;
       state.capsuleHeight = isCoil ? CAPSULE_COIL_HEIGHT : CAPSULE_STANDING_HEIGHT;
       out.jumpedThisTick = true;
       if (isCoil) {
         awardFlow(state, out, 'coil_jump', 0.24);
         out.activeVerb = 'coil_jump';
+      } else {
+        state.lastVerb = 'none';
       }
     }
   } else {
@@ -1664,7 +1803,8 @@ export function stepParkour(
       state.vx += wishX * AIR_ACCEL * safeDt;
       state.vz += wishZ * AIR_ACCEL * safeDt;
       const newH = Math.hypot(state.vx, state.vz);
-      const airCap = Math.max(curHorizSpeed, SPRINT_FLOW_MAX_SPEED);
+      const flowCap = SPRINT_BASE_SPEED + state.flowLevel * (SPRINT_FLOW_MAX_SPEED - SPRINT_BASE_SPEED);
+      const airCap = Math.max(curHorizSpeed, flowCap);
       if (newH > airCap && newH > 1e-6) {
         state.vx = (state.vx / newH) * airCap;
         state.vz = (state.vz / newH) * airCap;
@@ -1773,7 +1913,29 @@ export function stepParkour(
         const dirX = state.vx / entrySpeed;
         const dirZ = state.vz / entrySpeed;
         const obb = _faceScratch.obb!;
-        const clearDist = Math.max(obb.hx, obb.hz) * 1.15 + CAPSULE_RADIUS + 0.55;
+        const projHalfThick =
+          Math.abs(dirX * obb.rx + dirZ * obb.rz) * obb.hx +
+          Math.abs(dirX * obb.fx + dirZ * obb.fz) * obb.hz;
+        // Clamp by exact horizontal ray-OBB exit distance from near face so diagonal vaults across wide rails never warp sideways.
+        const flx = (_faceScratch.faceX - obb.cx) * obb.rx + (_faceScratch.faceZ - obb.cz) * obb.rz;
+        const flz = (_faceScratch.faceX - obb.cx) * obb.fx + (_faceScratch.faceZ - obb.cz) * obb.fz;
+        const dlx = dirX * obb.rx + dirZ * obb.rz;
+        const dlz = dirX * obb.fx + dirZ * obb.fz;
+        let rayExit = Infinity;
+        if (Math.abs(dlx) > 1e-6) {
+          const txRay = ((dlx > 0 ? obb.hx : -obb.hx) - flx) / dlx;
+          if (txRay > 0 && txRay < rayExit) rayExit = txRay;
+        }
+        if (Math.abs(dlz) > 1e-6) {
+          const tzRay = ((dlz > 0 ? obb.hz : -obb.hz) - flz) / dlz;
+          if (tzRay > 0 && tzRay < rayExit) rayExit = tzRay;
+        }
+        const thickness = Math.min(2 * projHalfThick, Number.isFinite(rayExit) ? rayExit : 2 * projHalfThick);
+        const clearDist = thickness * 1.15 + CAPSULE_RADIUS + 0.55;
+        const tx = _faceScratch.faceX + dirX * clearDist;
+        const tz = _faceScratch.faceZ + dirZ * clearDist;
+        const rawTargetTerrainY = heightAt(tx, tz);
+        const safeTargetTerrainY = Number.isFinite(rawTargetTerrainY) ? rawTargetTerrainY : 0;
 
         state.mode = 'vault';
         state.stateTimer = 0;
@@ -1784,9 +1946,9 @@ export function stepParkour(
         state.vaultStartX = state.x;
         state.vaultStartY = state.y;
         state.vaultStartZ = state.z;
-        state.vaultTargetX = _faceScratch.faceX + dirX * clearDist;
-        state.vaultTargetY = p.deckY + 0.08;
-        state.vaultTargetZ = _faceScratch.faceZ + dirZ * clearDist;
+        state.vaultTargetX = tx;
+        state.vaultTargetY = Math.max(p.deckY + 0.08, safeTargetTerrainY + 0.05);
+        state.vaultTargetZ = tz;
         state.vaultDuration = clampVal(clearDist / Math.max(exitSpeed, 5.0), 0.14, 0.30);
         state.vaultExitVx = dirX * exitSpeed;
         state.vaultExitVz = dirZ * exitSpeed;
@@ -2167,20 +2329,26 @@ export function stepParkour(
     if (state.mode === 'air') state.mode = 'ground';
     resolveLandingImpact(state, out, preImpactVy, preImpactHorizSpeed, landedOnPiece, input.downPressed);
 
-    // Fire buffered jump on landing tick 1 when not locked in stumble!
-    if (state.upBufferTimer > 0 && state.mode !== 'stumble' && state.mode !== 'skill_roll') {
+    // Fire buffered jump on landing tick 1 when not locked in stumble, roll, or pending roll grace!
+    if (
+      state.upBufferTimer > 0 &&
+      state.mode !== 'stumble' &&
+      state.mode !== 'skill_roll' &&
+      state.rollGraceTimer <= 0
+    ) {
       const isCoil = input.downHeld;
       state.vy = computeJumpSpeed(g) * (isCoil ? COIL_JUMP_BONUS : 1.0);
       state.grounded = false;
       state.mode = 'air';
       state.coyoteTimer = 0;
       state.upBufferTimer = 0;
-      state.rollGraceTimer = 0;
       state.capsuleHeight = isCoil ? CAPSULE_COIL_HEIGHT : CAPSULE_STANDING_HEIGHT;
       out.jumpedThisTick = true;
       if (isCoil) {
         awardFlow(state, out, 'coil_jump', 0.24);
         out.activeVerb = 'coil_jump';
+      } else {
+        state.lastVerb = 'none';
       }
     }
   } else if (!hitGroundDeck && state.mode === 'ground') {

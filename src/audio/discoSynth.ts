@@ -37,6 +37,10 @@ export interface FlightAcousticsContext {
   ridgeLift?: number;
   /** Canyon Venturi speedup factor (0..1) */
   venturiBoost?: number;
+  /** Fallback volcanic magma ambience factor (0..1) when exterior mode lacks a live aircraft reference */
+  worldVolcanicFactor?: number;
+  /** Fallback polar aurora shimmer ambience factor (0..1) when exterior mode lacks a live aircraft reference */
+  worldAuroraFactor?: number;
 }
 
 /**
@@ -1465,16 +1469,31 @@ export class DiscoSynthAudio {
     return this.muted;
   }
 
+  private cavernFactor = 0;
+
+  /**
+   * Set enclosed overhang / arch / cenote reverb wetness factor (0..1) used as fallback
+   * when `state.cavernFactor` is omitted from `updateJourneymanAudio`.
+   */
+  public setCavernFactor(factor: number): void {
+    this.cavernFactor = Number.isFinite(factor) ? clamp(factor, 0, 1) : 0;
+  }
+
   /**
    * D9 Journeyman continuous spatial audio update (Runner's Flow wind, cavern reverb,
    * Max-Q creak, vacuum hum, reentry plasma roar, VHF blackout static, Harmonic Scanner pulses).
-   * Pass cumulative 1P `totalHeadYawRad` via `state.headYawRad` for binaural scanner panning.
+   * NOTE: `evaluateHarmonicScanner` outputs `bearingCone` in the player's facing frame (`ofs.yaw`).
+   * Pass ONLY relative look yaw via `state.scannerLookYawRad` (or `state.scannerYawAlreadyApplied: true`),
+   * never cumulative world `totalHeadYawRad`, to avoid double-rotating binaural scanner panning.
    */
   public updateJourneymanAudio(state: JourneymanAudioState, dt: number): void {
-    this.journeyman.update(state, dt);
-    if ((this.muted || this.paused) && !this.journeyman.isMuted()) {
-      this.journeyman.setMuted(true);
+    const effectiveMuted = this.muted || this.paused || Boolean(state.muted);
+    if (effectiveMuted !== this.journeyman.isMuted()) {
+      this.journeyman.setMuted(effectiveMuted);
     }
+    const cavernOverride =
+      state.cavernFactor !== undefined ? state.cavernFactor : this.cavernFactor;
+    this.journeyman.update(state, dt, effectiveMuted, cavernOverride);
   }
 
   public triggerFootstep(
@@ -1631,7 +1650,7 @@ export class DiscoSynthAudio {
     }
 
     // World-Specific Volcanic Magma Rumble + Sparse Cinder Crackle (worldAmbienceBus, independent of musicEnabled!)
-    const rawVolcanic = craft?.aero.worldVolcanicFactor ?? 0;
+    const rawVolcanic = craft?.aero.worldVolcanicFactor ?? acousticsCtx?.worldVolcanicFactor ?? 0;
     const safeVolcanic = Number.isFinite(rawVolcanic) ? clamp(rawVolcanic, 0, 1) : 0;
     if (this.volcanicGain && this.volcanicSubFilter && this.volcanicMidFilter) {
       if (safeVolcanic > 0.02 && (panelAir || panelWet) && !this.muted && !this.paused) {
@@ -1652,7 +1671,7 @@ export class DiscoSynthAudio {
     }
 
     // World-Specific Aurora Ethereal Harmonic Pad + Polar Fjord Wind (worldAmbienceBus, head-tracked & independent of musicEnabled!)
-    const rawAurora = craft?.aero.worldAuroraFactor ?? 0;
+    const rawAurora = craft?.aero.worldAuroraFactor ?? acousticsCtx?.worldAuroraFactor ?? 0;
     const safeAurora = Number.isFinite(rawAurora) ? clamp(rawAurora, 0, 1) : 0;
     if (
       this.auroraGain &&

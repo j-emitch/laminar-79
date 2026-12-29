@@ -902,16 +902,14 @@ export function expeditionSky(
           }
         }
       }
-      // At 18 m the transit veil occluded the real companion. During
-      // approach clear the close formation envelope, then place the sky
-      // behind the orbital traffic once the scenery is fully masked.
-      if (f.chorus) {
-        const vacuum = uniforms.uBlend.value === 1;
-        mesh.scale.setScalar(vacuum ? 180 : 12);
-        // Transparent halo, jet plumes and cockpit glass need a background
-        // before blending. In air the veil instead covers the distant water.
-        mesh.renderOrder = vacuum ? -1 : 20;
-      }
+      // At 18 m the transit veil can occlude close traffic and reentry plasma.
+      // Once the sky is opaque in vacuum (uBlend >= 0.99) for any flight (solo
+      // or chorus), push the sphere outward and render it behind transparent
+      // reentry plasma (7/8/9), jet plumes, and canopy glass (4). In air,
+      // keep the veil over distant water/clouds while clearing Chorus space.
+      const vacuum = uniforms.uBlend.value >= 0.99;
+      mesh.scale.setScalar(vacuum ? 180 : f.chorus ? 12 : 1);
+      mesh.renderOrder = vacuum ? -1 : 20;
       mesh.visible = uniforms.uBlend.value > 0;
       return uniforms.uBlend.value;
     },

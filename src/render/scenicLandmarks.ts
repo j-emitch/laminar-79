@@ -4,6 +4,8 @@ import { WAVE_TIME_GLSL, oceanGravity } from '../sim/swell';
 import type { TerrainField } from '../sim/terrain';
 import type { ClimateConfig, ScenicLandmarkDef } from '../sim/types';
 import { NOISE_GLSL, SKY_SCATTER_GLSL } from './environmentBuilders';
+import { AERIAL_FOG_GLSL } from './atmosphericFog';
+import { SUBSURFACE_SCATTER_GLSL } from './subsurfaceShaders';
 import {
   DistanceCullRegistry,
   batchStaticSubtree,
@@ -17,6 +19,8 @@ export interface ScenicLandmarksHandle {
   group: THREE.Group;
   update(simTime: number, playerPos: THREE.Vector3): void;
   setSunShadow?: (shadowMap: THREE.Texture | null, shadowMatrix: THREE.Matrix4, enabled: boolean) => void;
+  setShadowTapCount?: (count: number) => void;
+  setPlanarClipPass?: (enabled: boolean, clipY: number) => void;
 }
 
 // ============================================================================
@@ -31,6 +35,8 @@ function resolveHazeDensity(climate: ClimateConfig): number {
 }
 
 const LANDMARK_AERIAL_HAZE_GLSL = /* glsl */ `
+${AERIAL_FOG_GLSL}
+
 vec3 applyLandmarkAerialHaze(
   vec3 baseCol,
   vec3 worldPos,
@@ -48,11 +54,8 @@ vec3 applyLandmarkAerialHaze(
   float dustFactor,
   float humidity
 ) {
-  float effDist = max(0.0, distToCam - 420.0);
-  float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-  float valleyMist = exp(-max(0.0, worldPos.y - valleyBaseY) / 115.0) * (1.0 - dustFactor * 0.55);
-  float opticalDist = effDist * distScale * hazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-  float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+  float safeDist = max(distToCam, 0.0);
+  if (safeDist <= 420.0 || strength <= 0.001) return baseCol;
   vec3 skyAerial = evalRayleighMieSky(
     vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
     sunDir,
@@ -66,8 +69,23 @@ vec3 applyLandmarkAerialHaze(
     false
   );
   vec3 midAerialTint = mix(hazeColor * 0.80, mix(skyZenith, hazeColor, 0.48), 0.44 * (1.0 - dustFactor * 0.72));
-  vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-  return mix(baseCol, hazeCol, totalHaze * strength);
+  vec3 fogged = evalAerialVolumetricFog(
+    baseCol,
+    cameraPosition,
+    worldPos,
+    sunDir,
+    sunColor,
+    midAerialTint,
+    skyAerial,
+    hazeDensity * 0.82,
+    valleyBaseY,
+    115.0,
+    420.0,
+    0.85,
+    dustFactor,
+    0.78
+  );
+  return mix(baseCol, fogged, clamp(strength, 0.0, 1.0));
 }
 `;
 
@@ -173,6 +191,7 @@ interface LandmarkMaterialCaches {
   solarHaloMat: THREE.ShaderMaterial | null;
   surfCollarMat: THREE.ShaderMaterial | null;
   reflectionMacroMats: Set<THREE.Material>;
+  planarClipUniforms: Array<Record<string, THREE.IUniform>>;
 }
 
 function createLandmarkMaterialCaches(): LandmarkMaterialCaches {
@@ -184,6 +203,7 @@ function createLandmarkMaterialCaches(): LandmarkMaterialCaches {
     solarHaloMat: null,
     surfCollarMat: null,
     reflectionMacroMats: new Set(),
+    planarClipUniforms: [],
   };
 }
 
@@ -562,13 +582,14 @@ function createSharedEnvUniforms(
 }
 
 /**
- * Shared 3x3 PCF Real-Time Sun Shadow Sampler with smooth frustum-edge fade (0.85..1.0).
- * Unpacks Three.js RGBADepthPacking shadow map texels cleanly without reserved GLSL ES words.
+ * Tier-scaled single-fetch rotated Vogel-disk PCF real-time sun shadow sampler
+ * (ULTRA=9, HIGH=5, BALANCED/PERF=4; gated > 360m) matching environmentBuilders.ts.
  */
 const SUN_SHADOW_PCF_GLSL = /* glsl */ `
 uniform sampler2D uSunShadowMap;
 uniform mat4 uSunShadowMatrix;
 uniform float uHasSunShadow;
+uniform float uShadowTapCount;
 
 float unpackSunShadowDepth(const in vec4 rgba) {
   const float UnpackDownscale = 255.0 / 256.0;
@@ -577,29 +598,45 @@ float unpackSunShadowDepth(const in vec4 rgba) {
   return dot(rgba, UnpackFactors4);
 }
 
-float evalRealSunShadowPCF(vec3 worldPos, vec3 worldNorm, vec3 sunDir) {
-  if (uHasSunShadow < 0.5) return 1.0;
-  float cosTheta = clamp(dot(worldNorm, sunDir), 0.0, 1.0);
-  vec3 biasedPos = worldPos + worldNorm * mix(1.05, 0.32, cosTheta);
+float evalRealSunShadowPCF(vec3 worldPos, vec3 worldNorm, vec3 sunDir, float distToCam) {
+  if (uHasSunShadow < 0.5 || distToCam > 360.0) return 1.0;
+
+  float ndl = clamp(dot(worldNorm, sunDir), 0.0, 1.0);
+  float ndlFade = smoothstep(0.08, 0.28, ndl);
+  if (ndlFade <= 0.001) return 1.0;
+
+  float safeNdl = clamp(ndl, 0.08, 0.9995);
+  float slopeTan = clamp(tan(acos(safeNdl)), 0.0, 6.0);
+
+  vec3 biasedPos = worldPos + worldNorm * (0.44 + 0.36 * min(slopeTan, 3.0)) + sunDir * 0.26;
   vec4 sc4 = uSunShadowMatrix * vec4(biasedPos, 1.0);
   vec3 sc = sc4.xyz / max(sc4.w, 0.0001);
   vec2 ndcAbs = abs(sc.xy * 2.0 - 1.0);
   float maxEdge = max(ndcAbs.x, max(ndcAbs.y, abs(sc.z * 2.0 - 1.0)));
   if (maxEdge >= 0.995) return 1.0;
-  float edgeFade = smoothstep(0.85, 0.99, maxEdge);
-  float depthBias = mix(0.0018, 0.00045, cosTheta);
+  float edgeFade = 1.0 - smoothstep(0.85, 0.995, maxEdge);
+  float distFade = 1.0 - smoothstep(260.0, 360.0, distToCam);
+
+  float depthBias = 0.00085 + 0.00068 * slopeTan;
   float refDepth = sc.z - depthBias;
-  float texel = 1.0 / 2048.0;
+  float spread = 1.85 / 2048.0;
+
+  float rotAng = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float tapF = clamp(floor(uShadowTapCount + 0.5), 1.0, 9.0);
+  int tapCount = int(tapF);
+
   float litSum = 0.0;
-  for (int dy = -1; dy <= 1; dy++) {
-    for (int dx = -1; dx <= 1; dx++) {
-      vec2 uvOff = sc.xy + vec2(float(dx), float(dy)) * texel;
-      float mapDepth = unpackSunShadowDepth(texture2D(uSunShadowMap, uvOff));
-      litSum += (refDepth <= mapDepth) ? 1.0 : 0.0;
-    }
+  for (int i = 0; i < 9; i++) {
+    if (i >= tapCount) break;
+    float fi = float(i);
+    float r = sqrt((fi + 0.5) / tapF);
+    float theta = fi * 2.39996323 + rotAng;
+    vec2 uvOff = sc.xy + vec2(cos(theta), sin(theta)) * (r * spread);
+    float mapDepth = unpackSunShadowDepth(texture2D(uSunShadowMap, uvOff));
+    litSum += step(refDepth, mapDepth);
   }
-  float pcf = litSum / 9.0;
-  return mix(pcf, 1.0, edgeFade);
+  float pcf = litSum / tapF;
+  return mix(1.0, pcf, ndlFade * edgeFade * distFade);
 }
 `;
 
@@ -625,6 +662,8 @@ function createGeologicalLandmarkMaterial(
     uTime: { value: 0 },
     uStyle: { value: styleId },
     uWaterLevel: { value: env.waterLevel },
+    uWaterClipY: { value: env.waterLevel - 0.5 },
+    uIsPlanarPass: { value: 0.0 },
     uSunDir: { value: env.sunDir.clone() },
     uSunColor: { value: env.sunColor.clone() },
     uSkyZenith: { value: env.skyZenith.clone() },
@@ -640,6 +679,7 @@ function createGeologicalLandmarkMaterial(
     uSunShadowMap: { value: env.fallbackShadowTex },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uShadowTapCount: { value: 9.0 },
     uAuroraIntensity: { value: env.auroraIntensity },
     uTwilightIce: { value: env.isTwilightRidge ? 1.0 : 0.0 },
     uEmberIntensity: { value: env.emberIntensity },
@@ -673,6 +713,8 @@ function createGeologicalLandmarkMaterial(
       uniform float uTime;
       uniform float uStyle;
       uniform float uWaterLevel;
+      uniform float uWaterClipY;
+      uniform float uIsPlanarPass;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyZenith;
@@ -697,6 +739,8 @@ function createGeologicalLandmarkMaterial(
 
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
+      ${AERIAL_FOG_GLSL}
+      ${SUBSURFACE_SCATTER_GLSL}
       ${SUN_SHADOW_PCF_GLSL}
 
       float triFbm(vec3 wp, vec3 tw, float sc) {
@@ -752,6 +796,7 @@ function createGeologicalLandmarkMaterial(
       }
 
       void main() {
+        if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
         vec3 smoothN = normalize(vWorldNormal);
         vec3 dPdx = dFdx(vWorldPos);
         vec3 dPdy = dFdy(vWorldPos);
@@ -1026,9 +1071,9 @@ function createGeologicalLandmarkMaterial(
         vec3 N = normalize(baseN - vec3(dX, dY, dZ) * bumpScale + extraNormalBias * detailFade);
         N = perturbNormalDeriv(vWorldPos, N, derivHeight, derivStrength * detailFade);
 
-        // ---- Daylight PBR Lighting + Live Cloud Shadow + 3x3 PCF Real Sun Shadow + Ambient Occlusion ----
+        // ---- Daylight PBR Lighting + Live Cloud Shadow + Vogel PCF Real Sun Shadow + Ambient Occlusion ----
         float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
-        float sunShadow = evalRealSunShadowPCF(vWorldPos, baseN, uSunDir);
+        float sunShadow = evalRealSunShadowPCF(vWorldPos, baseN, uSunDir, distToCam);
         float totalSunVis = cloudShadow * sunShadow;
         float ndl = max(dot(N, uSunDir), 0.0);
         float macroVis = smoothstep(-0.18, 0.26, dot(baseN, uSunDir));
@@ -1047,30 +1092,28 @@ function createGeologicalLandmarkMaterial(
         lit += mix(uSkyHorizon, uHazeColor, 0.45) * fresnel * fresnelBoost * ao;
         lit += waterBounceLight * (0.14 + 0.24 * fresnel);
 
-        // Glacial ice internal forward-scattered turquoise subsurface radiance & Borealis aurora rim shimmer
+        // Glacial ice physical turquoise Beer-Lambert SSS (toned down Borealis aurora rim, zero neon magenta)
         if (sssWeight > 0.01) {
-          float backScatter = pow(max(dot(viewDir, uSunDir), 0.0), 2.8) * 0.55 + (1.0 - ndl) * 0.32;
-          lit += sssTint * sssWeight * backScatter * uSunColor * (0.45 + 0.55 * totalSunVis);
+          float iceThick = mix(2.5, 0.42, clamp(vPart * 0.78 + crevice * 0.22, 0.0, 1.0));
+          float aurWeight = uAuroraIntensity * mix(0.32, 0.08, uTwilightIce);
+          vec3 iceSSS = evalGlacierIceSSS(N, V, uSunDir, uSunColor, iceThick, clamp(1.0 - crevice * 0.65, 0.15, 1.0), totalSunVis, aurWeight);
+          lit += mix(sssTint * 0.18, iceSSS, 0.88) * sssWeight * (0.72 + 0.28 * ao);
         }
         if (uAuroraIntensity > 0.01 && uStyle < 0.5) {
           float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.015 + uTime * 0.52 + sin(vWorldPos.z * 0.012 - uTime * 0.22));
-          vec3 aurCol = mix(vec3(0.10, 0.96, 0.64), vec3(0.56, 0.26, 0.98), aurWave);
-          vec3 twilightQuartzRim = mix(vec3(0.46, 0.54, 0.78), vec3(0.72, 0.76, 0.92), aurWave);
+          vec3 aurCol = mix(vec3(0.08, 0.76, 0.58), vec3(0.22, 0.42, 0.68), aurWave);
+          vec3 twilightQuartzRim = mix(vec3(0.42, 0.52, 0.72), vec3(0.64, 0.70, 0.86), aurWave);
           vec3 iceRimCol = mix(aurCol, twilightQuartzRim, uTwilightIce);
-          float rimStrength = mix(0.42, 0.18, uTwilightIce);
-          lit += iceRimCol * (0.24 + 0.62 * fresnel + 0.32 * max(N.y, 0.0)) * uAuroraIntensity * rimStrength;
+          float rimStrength = mix(0.11, 0.07, uTwilightIce);
+          lit += iceRimCol * (0.14 + 0.48 * fresnel + 0.22 * max(N.y, 0.0)) * uAuroraIntensity * rimStrength;
         }
         if (uEmberIntensity > 0.01 && (uStyle > 3.5 || (uStyle > 2.5 && uStyle < 3.5))) {
           float emberPart = (uStyle > 2.5 && uStyle < 3.5) ? max(vPart, 0.55) : vPart;
           lit += vec3(0.95, 0.34, 0.08) * (0.25 + 0.75 * (1.0 - smoothstep(-0.5, 0.35, N.y))) * uEmberIntensity * 0.24 * emberPart;
         }
 
-        // Crisp Exponential Valley Mist & Aerial Perspective (onset > 420m, matching terrain/water!)
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+        // Unified analytical height-stratified volumetric aerial fog (onset > 420m, matching terrain/water)
+        float totalHaze = clamp(1.0 - exp(-evalAerialOpticalDepth(cameraPosition.y, vWorldPos.y, distToCam, 420.0, uHazeDensity * 0.82, uValleyBaseY, 115.0)), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -1084,8 +1127,22 @@ function createGeologicalLandmarkMaterial(
           false
         );
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-        vec3 finalCol = mix(lit, hazeCol, totalHaze);
+        vec3 finalCol = evalAerialVolumetricFog(
+          min(lit, vec3(0.93)),
+          cameraPosition,
+          vWorldPos,
+          uSunDir,
+          uSunColor,
+          midAerialTint,
+          skyAerial,
+          uHazeDensity * 0.82,
+          uValleyBaseY,
+          115.0,
+          420.0,
+          cloudShadow,
+          uDustFactor,
+          0.78
+        );
         // Disciplined daylight ceiling (< 0.94) + controlled volcanic caldera ember vein warmth
         finalCol = min(finalCol, vec3(0.93)) + extraGlow * (1.0 - totalHaze * 0.65);
         gl_FragColor = vec4(finalCol, 1.0);
@@ -1098,6 +1155,7 @@ function createGeologicalLandmarkMaterial(
   shadowUniforms.push(uniforms);
   if (caches) {
     caches.geoMats.set(styleId, mat);
+    caches.planarClipUniforms.push(uniforms);
   }
   return mat;
 }
@@ -1160,6 +1218,8 @@ function createArchitecturalLandmarkMaterial(
     uEmissive: { value: emissiveColor },
     uWeatherMode: { value: weatherMode },
     uWaterLevel: { value: env.waterLevel },
+    uWaterClipY: { value: env.waterLevel - 0.5 },
+    uIsPlanarPass: { value: 0.0 },
     uSunDir: { value: env.sunDir.clone() },
     uSunColor: { value: env.sunColor.clone() },
     uSkyZenith: { value: env.skyZenith.clone() },
@@ -1175,6 +1235,7 @@ function createArchitecturalLandmarkMaterial(
     uSunShadowMap: { value: env.fallbackShadowTex },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uShadowTapCount: { value: 9.0 },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -1218,6 +1279,8 @@ function createArchitecturalLandmarkMaterial(
       uniform vec3 uEmissive;
       uniform float uWeatherMode;
       uniform float uWaterLevel;
+      uniform float uWaterClipY;
+      uniform float uIsPlanarPass;
       uniform vec3 uSunDir;
       uniform vec3 uSunColor;
       uniform vec3 uSkyZenith;
@@ -1236,9 +1299,11 @@ function createArchitecturalLandmarkMaterial(
 
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
+      ${AERIAL_FOG_GLSL}
       ${SUN_SHADOW_PCF_GLSL}
 
       void main() {
+        if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
         vec3 N = normalize(vWorldNormal);
         if (!gl_FrontFacing) N = -N;
         vec3 toCam = cameraPosition - vWorldPos;
@@ -1358,7 +1423,7 @@ function createArchitecturalLandmarkMaterial(
         }
 
         float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
-        float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir);
+        float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir, distToCam);
         float totalSunVis = cloudShadow * sunShadow;
 
         float ndl = max(dot(N, uSunDir), 0.0);
@@ -1394,12 +1459,8 @@ function createArchitecturalLandmarkMaterial(
 
         vec3 lit = diffuseCol * (hemiFill + sunKey) + envRefl + uSunColor * F * specLobe;
 
-        // Crisp Exponential Valley Mist & Aerial Perspective (onset > 200m, 100% matched to terrain!)
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+        // Unified analytical height-stratified volumetric aerial fog (onset > 420m, matched to terrain!)
+        float totalHaze = clamp(1.0 - exp(-evalAerialOpticalDepth(cameraPosition.y, vWorldPos.y, distToCam, 420.0, uHazeDensity * 0.82, uValleyBaseY, 115.0)), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -1413,8 +1474,22 @@ function createArchitecturalLandmarkMaterial(
           false
         );
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-        vec3 finalCol = mix(lit, hazeCol, totalHaze);
+        vec3 finalCol = evalAerialVolumetricFog(
+          min(lit, vec3(0.93)),
+          cameraPosition,
+          vWorldPos,
+          uSunDir,
+          uSunColor,
+          midAerialTint,
+          skyAerial,
+          uHazeDensity * 0.82,
+          uValleyBaseY,
+          115.0,
+          420.0,
+          cloudShadow,
+          uDustFactor,
+          0.78
+        );
         finalCol = min(finalCol, vec3(0.93)) + uEmissive * (1.0 - totalHaze * 0.78);
         gl_FragColor = vec4(finalCol, 1.0);
       }
@@ -1426,6 +1501,7 @@ function createArchitecturalLandmarkMaterial(
   shadowUniforms.push(uniforms);
   if (caches) {
     caches.archMats.set(cacheKey, mat);
+    caches.planarClipUniforms.push(uniforms);
   }
   return mat;
 }
@@ -1478,16 +1554,12 @@ function createHazeFadedEmissiveMaterial(
       varying vec3 vWorldPos;
 
       ${SKY_SCATTER_GLSL}
+      ${AERIAL_FOG_GLSL}
 
       void main() {
         vec3 toCam = cameraPosition - vWorldPos;
         float distToCam = length(toCam);
         vec3 viewDir = -toCam / max(distToCam, 0.001);
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -1501,8 +1573,23 @@ function createHazeFadedEmissiveMaterial(
           false
         );
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-        vec3 finalCol = mix(uGlowColor, hazeCol, totalHaze * 0.86);
+        vec3 fogged = evalAerialVolumetricFog(
+          uGlowColor,
+          cameraPosition,
+          vWorldPos,
+          uSunDir,
+          uSunColor,
+          midAerialTint,
+          skyAerial,
+          uHazeDensity * 0.82,
+          uValleyBaseY,
+          115.0,
+          420.0,
+          0.85,
+          uDustFactor,
+          0.78
+        );
+        vec3 finalCol = mix(uGlowColor, fogged, 0.86);
         gl_FragColor = vec4(finalCol, 1.0);
       }
     `,
@@ -1648,7 +1735,10 @@ function evalArchSpine(spec: ArchSculptSpec, u: number): ArchCenterSample {
 
   // Cross-section thickness profile: wide buttressed footings tapering gracefully to sculpted keystone
   const distFromCenter = Math.abs(u - 0.5) * 2.0; // 0 at keystone, 1 at buried foot
-  const footFlare = smoothstep(0.32, 0.95, distFromCenter);
+  const footFlare =
+    spec.partMode === 'ice'
+      ? Math.pow(smoothstep(0.16, 0.96, distFromCenter), 1.18)
+      : smoothstep(0.32, 0.95, distFromCenter);
   const radN = spec.crownThicknessY + (spec.pierThicknessX - spec.crownThicknessY) * footFlare;
   const radB = spec.depthZCrown + (spec.depthZBase - spec.depthZCrown) * footFlare;
 
@@ -1763,20 +1853,30 @@ function buildSculptedArchGeometry(spec: ArchSculptSpec): {
           rN *= 0.88 - ribRecess * soffitW;
         }
       } else if (isIce) {
-        // Faceted crystalline glacial serac & chiseled granite cross-section
-        const hexSector = Math.PI / 3;
-        const localAng = ((ang % hexSector) + hexSector) % hexSector;
-        const crystalFacet = 0.89 / Math.max(0.79, Math.cos(localAng - hexSector * 0.5));
-        shapedCos = (cosA >= 0 ? 1 : -1) * Math.pow(Math.abs(cosA), 0.88) * crystalFacet;
-        shapedSin = (sinA >= 0 ? 1 : -1) * Math.pow(Math.abs(sinA), 0.82) * crystalFacet;
-        if (cosA > 0.18 && archSpanWeight > 0.05) {
-          // Jagged asymmetric alpine serac crest rising cleanly along top ridge
-          const seracPeak = Math.exp(-Math.pow((u - peakU) / 0.14, 2)) * 8.2;
-          const seracTeeth = (Math.floor(ridged3D(u * 13.0 + seedX, 1.4, seedZ) * 3.0) * 1.5);
-          crownVerticalLift = (seracPeak + seracTeeth) * archSpanWeight * smoothstep(0.18, 0.78, cosA);
+        // Bold angular glacial serac & cleaved granite buttress cross-section (zero smooth pool-noodle tubes!)
+        const facetSector = Math.PI / 2.5;
+        const localAng = ((ang % facetSector) + facetSector) % facetSector;
+        const crystalFacet = 0.83 / Math.max(0.70, Math.cos(localAng - facetSector * 0.5));
+        const slabStep = Math.floor(ridged3D(u * 11.0 + seedX * 0.8, cosA * 1.6, sinA * 1.6 + seedZ) * 3.0) / 3.0;
+        shapedCos = (cosA >= 0 ? 1 : -1) * Math.pow(Math.abs(cosA), 0.78) * crystalFacet * (0.94 + 0.16 * slabStep);
+        shapedSin = (sinA >= 0 ? 1 : -1) * Math.pow(Math.abs(sinA), 0.72) * crystalFacet * (0.96 + 0.14 * slabStep);
+        if (cosA > 0.12) {
+          // Dramatic jagged asymmetric alpine serac pinnacles rising along extrados & haunch shoulders
+          const extradosW = smoothstep(0.12, 0.74, cosA);
+          const seracPeak = Math.exp(-Math.pow((u - peakU) / 0.115, 2)) * 13.5;
+          const seracSub = Math.exp(-Math.pow((u - subPeakU) / 0.09, 2)) * 8.4;
+          const seracTeeth = Math.floor(ridged3D(u * 15.0 + seedX, 1.4, seedZ) * 4.0) * 2.1;
+          const ridgeCarve = 1.0 - 0.30 * Math.abs(sinA);
+          crownVerticalLift = (seracPeak + seracSub + seracTeeth) * (0.28 + 0.72 * archSpanWeight) * extradosW * ridgeCarve;
         }
         if (cosA < -0.15) {
-          rN *= 0.90;
+          const soffitW = smoothstep(-0.15, -0.72, cosA) * archSpanWeight;
+          const iceRib = Math.abs(((u * 14.0 + seedX * 0.4) % 1.0) - 0.5) * 2.0;
+          rN *= 0.86 - (iceRib > 0.5 ? 0.14 : -0.02) * soffitW;
+        }
+        // Broad chiseled granite-and-ice haunch flare near both abutments
+        if (pierWeight > 0.05) {
+          rB *= 1.0 + pierWeight * 0.22;
         }
       } else if (isSandstone) {
         // Flat weathered caprock shelf + recessed wind-carved Navajo sandstone soffit
@@ -2503,9 +2603,9 @@ function buildIcicleFringeMesh(
         vec3 col = iceBase * mix(vec3(0.75, 0.86, 0.96), uSunColor, 0.50) + uSunColor * (spec + backGlow);
         if (uAuroraIntensity > 0.01) {
           float aurWave = 0.5 + 0.5 * sin(vWorldPos.x * 0.025 + uTime * 0.65 + vWorldPos.z * 0.018);
-          vec3 aurCol = mix(vec3(0.12, 0.98, 0.68), vec3(0.56, 0.28, 1.0), aurWave);
-          vec3 twilightCol = mix(vec3(0.48, 0.56, 0.80), vec3(0.74, 0.78, 0.94), aurWave);
-          col += mix(aurCol, twilightCol, uTwilightIce) * (0.28 + 0.55 * fres + 0.25 * vTipFrac) * uAuroraIntensity * mix(0.45, 0.18, uTwilightIce);
+          vec3 aurCol = mix(vec3(0.08, 0.78, 0.60), vec3(0.24, 0.46, 0.72), aurWave);
+          vec3 twilightCol = mix(vec3(0.42, 0.52, 0.72), vec3(0.66, 0.72, 0.88), aurWave);
+          col += mix(aurCol, twilightCol, uTwilightIce) * (0.14 + 0.34 * fres + 0.14 * vTipFrac) * uAuroraIntensity * mix(0.16, 0.08, uTwilightIce);
         }
 
         col = applyLandmarkAerialHaze(
@@ -3137,6 +3237,7 @@ function buildSurfFoamCollarMesh(
 
         ${NOISE_GLSL}
         ${SKY_SCATTER_GLSL}
+        ${AERIAL_FOG_GLSL}
 
         void main() {
           float rawT = clamp(vRadialT, 0.0, 1.0);
@@ -3191,12 +3292,7 @@ function buildSurfFoamCollarMesh(
           vec3 foamBase = mix(aquaCol, crispWhite, smoothstep(0.16, 0.66, whiteCrest));
           vec3 litFoam = foamBase * mix(vec3(0.84, 0.90, 0.94), uSunColor * 1.04, 0.54);
 
-          // Unified terrain-matched distance aerial perspective
-          float effDist = max(0.0, distToCam - 420.0);
-          float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-          float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-          float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-          float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+          // Unified terrain-matched analytical volumetric aerial perspective
           vec3 skyAerial = evalRayleighMieSky(
             vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
             uSunDir,
@@ -3210,8 +3306,22 @@ function buildSurfFoamCollarMesh(
             false
           );
           vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-          vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-          vec3 finalCol = mix(litFoam, hazeCol, totalHaze);
+          vec3 finalCol = evalAerialVolumetricFog(
+            litFoam,
+            cameraPosition,
+            vWorldPos,
+            uSunDir,
+            uSunColor,
+            midAerialTint,
+            skyAerial,
+            uHazeDensity * 0.82,
+            uValleyBaseY,
+            115.0,
+            420.0,
+            0.85,
+            uDustFactor,
+            0.78
+          );
           finalCol = min(finalCol, vec3(0.94));
 
           float alpha = clamp(max(whiteCrest * 0.94, aquaChurn * 0.52) * outerFeather, 0.0, 0.92);
@@ -3276,20 +3386,30 @@ function buildNaturalArchLandmark(
     caches
   );
 
+  const iceCrownY = clamp(lm.height * 0.088, 7.6, 11.8);
+  const iceCrownZ = clamp(lm.span * 0.105, 10.0, 16.0);
   const spec: ArchSculptSpec = {
     span: lm.span,
     height: lm.height,
     leftBottomY,
     rightBottomY,
     seed,
-    pierThicknessX: clamp(lm.span * (isSea ? 0.128 : 0.145), 13.5, 21),
-    crownThicknessY: clamp(lm.height * (isIce ? 0.095 : isKarst ? 0.115 : isSea ? 0.102 : 0.105), 8.0, 13.0),
-    depthZBase: clamp(lm.span * (isKarst ? 0.175 : isSea ? 0.165 : 0.155), 16, 24),
-    depthZCrown: clamp(lm.span * (isKarst ? 0.125 : isSea ? 0.108 : 0.095), 9.5, 16.5),
-    cragAmp: isIce ? 4.4 : isSea ? 5.6 : 4.8,
-    fluteFreq: isSea ? 12.0 : isIce ? 6.0 : isKarst ? 5.0 : 7.0,
+    pierThicknessX: isIce
+      ? iceCrownY * 2.55
+      : clamp(lm.span * (isSea ? 0.128 : 0.145), 13.5, 21),
+    crownThicknessY: isIce
+      ? iceCrownY
+      : clamp(lm.height * (isKarst ? 0.115 : isSea ? 0.102 : 0.105), 8.0, 13.0),
+    depthZBase: isIce
+      ? iceCrownZ * 2.45
+      : clamp(lm.span * (isKarst ? 0.175 : isSea ? 0.165 : 0.155), 16, 24),
+    depthZCrown: isIce
+      ? iceCrownZ
+      : clamp(lm.span * (isKarst ? 0.125 : isSea ? 0.108 : 0.095), 9.5, 16.5),
+    cragAmp: isIce ? 7.4 : isSea ? 5.6 : 4.8,
+    fluteFreq: isSea ? 12.0 : isIce ? 7.5 : isKarst ? 5.0 : 7.0,
     partMode: isIce ? 'ice' : isKarst ? 'karst' : isSea ? 'basalt' : 'sandstone',
-    flatTopCrown: isKarst ? 0.85 : isIce ? 0.12 : isSea ? 0.20 : 0.45,
+    flatTopCrown: isKarst ? 0.85 : isIce ? 0.08 : isSea ? 0.20 : 0.45,
   };
 
   const archBatcher = new StaticMeshBatcher(disposables);
@@ -3330,17 +3450,17 @@ function buildNaturalArchLandmark(
     const moundMat4 = new THREE.Matrix4();
     for (const s of shoulderSides) {
       const moundGeo = buildSculptedRockMoundGeometry(
-        spec.pierThicknessX * 1.18,
-        lm.height * (isKarst ? 0.42 : 0.36),
+        spec.pierThicknessX * (isIce ? 0.96 : 1.18),
+        lm.height * (isKarst ? 0.42 : isIce ? 0.46 : 0.36),
         Math.max(26, Math.abs(s.bottomY) + 12),
-        spec.depthZBase * 1.24,
+        spec.depthZBase * (isIce ? 1.08 : 1.24),
         seed + s.sdOff,
         0.0,
-        isIce ? 0.30 : 0.28,
+        isIce ? 0.42 : 0.28,
         moundMode
       );
       disposables.push(moundGeo);
-      moundMat4.makeTranslation(s.sign * halfSpan * 1.18, 0, s.sign * 2.5);
+      moundMat4.makeTranslation(s.sign * halfSpan * 1.16, 0, s.sign * 2.5);
       archBatcher.add(root, rockMat, true, true, moundGeo, moundMat4);
     }
   }
@@ -4949,6 +5069,7 @@ function buildOceanRigLandmark(
 
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
+      ${AERIAL_FOG_GLSL}
 
       void main() {
         float axial = clamp(vLocalPos.z / max(uBeamLen, 1.0), 0.0, 1.0);
@@ -4966,12 +5087,8 @@ function buildOceanRigLandmark(
         float angleGlint = 0.42 + 0.58 * pow(clamp(abs(dot(V, normalize(vBeamAxis))), 0.0, 1.0), 1.6);
         float mistMotes = 0.80 + 0.20 * fbm3Fast(vWorldPos * 0.032 + vec3(uTime * 0.30, 0.0, uTime * 0.20));
 
-        // Unified terrain-matched skyAerial distance-haze fade
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+        // Unified terrain-matched analytical volumetric aerial fog attenuation
+        float totalHaze = clamp(1.0 - exp(-evalAerialOpticalDepth(cameraPosition.y, vWorldPos.y, distToCam, 420.0, uHazeDensity * 0.82, uValleyBaseY, 115.0)), 0.0, 0.78);
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -5145,6 +5262,8 @@ function buildSolarArrayLandmark(
   if (!collectorMat) {
     const collectorUniforms: Record<string, THREE.IUniform> = {
       uTime: { value: 0 },
+      uWaterClipY: { value: env.waterLevel - 0.5 },
+      uIsPlanarPass: { value: 0.0 },
       uSunDir: { value: env.sunDir.clone() },
       uSunColor: { value: env.sunColor.clone() },
       uSkyZenith: { value: env.skyZenith.clone() },
@@ -5173,6 +5292,8 @@ function buildSolarArrayLandmark(
       `,
       fragmentShader: /* glsl */ `
         uniform float uTime;
+        uniform float uWaterClipY;
+        uniform float uIsPlanarPass;
         uniform vec3 uSunDir;
         uniform vec3 uSunColor;
         uniform vec3 uSkyZenith;
@@ -5188,8 +5309,10 @@ function buildSolarArrayLandmark(
         varying vec3 vWorldNormal;
 
         ${SKY_SCATTER_GLSL}
+        ${AERIAL_FOG_GLSL}
 
         void main() {
+          if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;
           vec3 N = normalize(vWorldNormal);
           vec3 toCam = cameraPosition - vWorldPos;
           float distToCam = length(toCam);
@@ -5204,11 +5327,6 @@ function buildSolarArrayLandmark(
 
           vec3 hotGold = mix(vec3(0.92, 0.56, 0.16), vec3(1.52, 1.24, 0.76), verticalHeat * centerGlow) * ribs * shimmer;
 
-          float effDist = max(0.0, distToCam - 420.0);
-          float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-          float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-          float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-          float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
           vec3 skyAerial = evalRayleighMieSky(
             vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
             uSunDir,
@@ -5222,8 +5340,23 @@ function buildSolarArrayLandmark(
             false
           );
           vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-          vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-          vec3 col = mix(hotGold, hazeCol, totalHaze * 0.82);
+          vec3 fogged = evalAerialVolumetricFog(
+            hotGold,
+            cameraPosition,
+            vWorldPos,
+            uSunDir,
+            uSunColor,
+            midAerialTint,
+            skyAerial,
+            uHazeDensity * 0.82,
+            uValleyBaseY,
+            115.0,
+            420.0,
+            0.85,
+            uDustFactor,
+            0.78
+          );
+          vec3 col = mix(hotGold, fogged, 0.82);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -5231,6 +5364,7 @@ function buildSolarArrayLandmark(
     disposables.push(collectorMat);
     timeUniforms.push(collectorUniforms);
     caches.solarCollectorMat = collectorMat;
+    caches.planarClipUniforms.push(collectorUniforms);
   }
   caches.reflectionMacroMats.add(collectorMat);
   const collectorMesh = new THREE.Mesh(collectorGeo, collectorMat);
@@ -5286,6 +5420,7 @@ function buildSolarArrayLandmark(
         varying vec3 vWorldNormal;
 
         ${SKY_SCATTER_GLSL}
+        ${AERIAL_FOG_GLSL}
 
         void main() {
           vec3 N = normalize(vWorldNormal);
@@ -5296,12 +5431,8 @@ function buildSolarArrayLandmark(
 
           float core = pow(clamp(abs(dot(N, V)), 0.0, 1.0), 3.2);
 
-          // Unified terrain-matched skyAerial distance-haze fade so halo dissolves naturally into atmospheric mist!
-          float effDist = max(0.0, distToCam - 420.0);
-          float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-          float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-          float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-          float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+          // Unified terrain-matched analytical volumetric aerial fog attenuation
+          float totalHaze = clamp(1.0 - exp(-evalAerialOpticalDepth(cameraPosition.y, vWorldPos.y, distToCam, 420.0, uHazeDensity * 0.82, uValleyBaseY, 115.0)), 0.0, 0.78);
           vec3 skyAerial = evalRayleighMieSky(
             vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
             uSunDir,
@@ -5365,6 +5496,7 @@ function buildSolarArrayLandmark(
     uSunShadowMap: { value: env.fallbackShadowTex },
     uSunShadowMatrix: { value: new THREE.Matrix4() },
     uHasSunShadow: { value: 0.0 },
+    uShadowTapCount: { value: 9.0 },
   };
   const mirrorMat = new THREE.ShaderMaterial({
     fog: false,
@@ -5410,6 +5542,7 @@ function buildSolarArrayLandmark(
 
       ${NOISE_GLSL}
       ${SKY_SCATTER_GLSL}
+      ${AERIAL_FOG_GLSL}
       ${SUN_SHADOW_PCF_GLSL}
 
       void main() {
@@ -5420,7 +5553,7 @@ function buildSolarArrayLandmark(
         vec3 viewDir = -V;
 
         float cloudShadow = evalCloudShadow(vWorldPos.xz, vWorldPos.y, uSunDir, uTime, uCloudDensity, uCloudBaseY);
-        float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir);
+        float sunShadow = evalRealSunShadowPCF(vWorldPos, N, uSunDir, distToCam);
         float totalSunVis = cloudShadow * sunShadow;
 
         // Panel mullion frame seams (4x2 mirror sub-panes)
@@ -5454,12 +5587,7 @@ function buildSolarArrayLandmark(
         vec3 mirrorCol = skyRefl * (0.58 + 0.28 * cloudShadow) + uSunColor * sunGlint;
         vec3 lit = mix(frameCol, mirrorCol, isMirror);
 
-        // Unified terrain-matched valleyMist + skyAerial perspective
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float totalHaze = clamp(1.0 - exp(-opticalDist), 0.0, 0.78);
+        // Unified terrain-matched analytical volumetric aerial fog
         vec3 skyAerial = evalRayleighMieSky(
           vec3(viewDir.x, max(viewDir.y, 0.015), viewDir.z),
           uSunDir,
@@ -5473,8 +5601,22 @@ function buildSolarArrayLandmark(
           false
         );
         vec3 midAerialTint = mix(uHazeColor * 0.80, mix(uSkyZenith, uHazeColor, 0.48), 0.44 * (1.0 - uDustFactor * 0.72));
-        vec3 hazeCol = mix(midAerialTint, skyAerial, smoothstep(0.28, 0.94, totalHaze));
-        vec3 col = mix(lit, hazeCol, totalHaze);
+        vec3 col = evalAerialVolumetricFog(
+          lit,
+          cameraPosition,
+          vWorldPos,
+          uSunDir,
+          uSunColor,
+          midAerialTint,
+          skyAerial,
+          uHazeDensity * 0.82,
+          uValleyBaseY,
+          115.0,
+          420.0,
+          cloudShadow,
+          uDustFactor,
+          0.78
+        );
         // Allow crisp heliostat sun glints slightly above 0.94 while base mirror stays disciplined!
         col = min(col, vec3(1.18));
         gl_FragColor = vec4(col, 1.0);
@@ -5890,9 +6032,9 @@ function buildVolcanoVentLandmark(
   disposables.push(magmaDiscGeo, magmaMat);
   timeUniforms.push(magmaUniforms);
 
-  // 2. Tall, Billowing Geothermal Steam / Volcanic Ash Plumes (60 smooth INDEXED spheres!)
+  // 2. Tall, Billowing Geothermal Steam / Volcanic Ash Plumes (60 feathered spheres @ 10x7 ~120 tris!)
   const puffCount = 60;
-  const puffGeo = new THREE.SphereGeometry(1.0, 22, 16);
+  const puffGeo = new THREE.SphereGeometry(1.0, 10, 7);
   const aOrigin = new Float32Array(puffCount * 4); // lx, ly, lz, baseRadius
   const aMotion = new Float32Array(puffCount * 4); // riseHeight, driftX, driftZ, speed
   const aSeed = new Float32Array(puffCount * 4); // phase, swirlAmp, spinOff, opacity
@@ -6132,17 +6274,15 @@ function buildVolcanoVentLandmark(
       varying float vLife;
       varying float vSeed;
       varying vec3 vWorldPos;
+      ${AERIAL_FOG_GLSL}
       void main() {
         float flicker = 0.65 + 0.35 * sin(uTime * 10.5 + vSeed * 21.0);
         float fade = smoothstep(0.0, 0.10, vLife) * (1.0 - smoothstep(0.58, 1.0, vLife));
         // Additive blending cannot mix toward haze color without brightening distant silhouettes,
-        // so attenuate radiance & alpha with the exact optical depth curve of applyLandmarkAerialHaze.
+        // so attenuate radiance & alpha with analytical volumetric aerial optical depth.
         float distToCam = length(cameraPosition - vWorldPos);
-        float effDist = max(0.0, distToCam - 420.0);
-        float distScale = 0.48 + 0.52 * smoothstep(420.0, 1850.0, distToCam);
-        float valleyMist = exp(-max(0.0, vWorldPos.y - uValleyBaseY) / 115.0) * (1.0 - uDustFactor * 0.55);
-        float opticalDist = effDist * distScale * uHazeDensity * (0.28 + 0.52 * valleyMist) * 0.82;
-        float hazeVis = 1.0 - clamp(1.0 - exp(-opticalDist), 0.0, 0.85);
+        float opticalDist = evalAerialOpticalDepth(cameraPosition.y, vWorldPos.y, distToCam, 420.0, uHazeDensity * 0.82, uValleyBaseY, 115.0);
+        float hazeVis = 1.0 - clamp(1.0 - exp(-opticalDist * (0.72 + 0.28 * clamp(uDustFactor, 0.0, 1.0))), 0.0, 0.85);
         vec3 col = mix(vec3(1.85, 0.96, 0.24), vec3(1.32, 0.26, 0.04), vLife) * flicker * hazeVis;
         gl_FragColor = vec4(col, fade * 0.95 * hazeVis);
       }
@@ -6952,12 +7092,12 @@ function buildAlpineSpindriftPlumes(
       aSeed[i4] = w / wispsPerEmitter + rng() * 0.1;
       aSeed[i4 + 1] = 5.5 + rng() * 6.5;
       aSeed[i4 + 2] = rng() * Math.PI * 2;
-      aSeed[i4 + 3] = 0.24 + rng() * 0.18;
+      aSeed[i4 + 3] = 0.16 + rng() * 0.14;
       idx++;
     }
   }
 
-  const baseGeo = new THREE.SphereGeometry(1.0, 16, 12);
+  const baseGeo = new THREE.SphereGeometry(1.0, 10, 7);
   baseGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(aOrigin, 4));
   baseGeo.setAttribute('aStream', new THREE.InstancedBufferAttribute(aStream, 4));
   baseGeo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(aSeed, 4));
@@ -7080,7 +7220,7 @@ function buildAlpineSpindriftPlumes(
         );
         col = min(col, vec3(0.92));
 
-        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity, 0.0, 0.34);
+        float alpha = clamp(vEnv * softEdge * nearFade * vOpacity, 0.0, 0.24);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -7381,6 +7521,29 @@ export function buildScenicLandmarksAndLife(
         u.uSunShadowMap.value = resolvedTex;
         (u.uSunShadowMatrix.value as THREE.Matrix4).copy(shadowMatrix);
         u.uHasSunShadow.value = enabledFlag;
+      }
+    },
+    setShadowTapCount(count: number): void {
+      const clamped = Number.isFinite(count) ? clamp(Math.round(count), 1, 9) : 9;
+      for (let i = 0; i < shadowUniforms.length; i++) {
+        const u = shadowUniforms[i];
+        if (u.uShadowTapCount) {
+          u.uShadowTapCount.value = clamped;
+        }
+      }
+    },
+    setPlanarClipPass(enabled: boolean, clipY: number): void {
+      const flag = enabled ? 1.0 : 0.0;
+      const validY = Number.isFinite(clipY);
+      const list = caches.planarClipUniforms;
+      for (let i = 0; i < list.length; i++) {
+        const u = list[i];
+        if (u.uIsPlanarPass) {
+          u.uIsPlanarPass.value = flag;
+        }
+        if (validY && u.uWaterClipY) {
+          u.uWaterClipY.value = clipY;
+        }
       }
     },
   };

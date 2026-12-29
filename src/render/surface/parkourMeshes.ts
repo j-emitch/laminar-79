@@ -80,6 +80,9 @@ export interface ParkourMeshesHandle {
   group: THREE.Group;
   meshesByKind: Partial<Record<ParkourPieceKind, THREE.InstancedMesh>>;
   skirtMesh: THREE.InstancedMesh | null;
+  vineRopeMesh: THREE.InstancedMesh | null;
+  vineArchMesh: THREE.InstancedMesh | null;
+  thermalPlumeMesh: THREE.InstancedMesh | null;
   drawableCount: number;
   instanceCount: number;
   readonly pureFlowEnabled: boolean;
@@ -111,17 +114,17 @@ const ELEVATED_KINDS = new Set<ParkourPieceKind>([
  * All emissiveIntensity values stay strictly <= 0.42 (<= 0.45 cap, << 0.94 bloom).
  */
 const ARCHETYPE_MATERIAL_SPECS: Record<ParkourPieceKind, ArchetypeMaterialSpec> = {
-  wall: { baseColor: 0x9b968e, roughness: 0.86, metalness: 0.04, emissiveIntensity: 0.30 },
-  vault_block: { baseColor: 0xa29c92, roughness: 0.82, metalness: 0.05, emissiveIntensity: 0.36 },
-  vault_rail: { baseColor: 0x6f7780, roughness: 0.36, metalness: 0.72, emissiveIntensity: 0.38 },
-  ledge: { baseColor: 0x948d83, roughness: 0.84, metalness: 0.05, emissiveIntensity: 0.36 },
-  springboard: { baseColor: 0x566470, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0.42 },
-  hex_pillar: { baseColor: 0x4f4b48, roughness: 0.88, metalness: 0.08, emissiveIntensity: 0.34 },
-  vine_anchor: { baseColor: 0x6b5842, roughness: 0.90, metalness: 0.02, emissiveIntensity: 0.34 },
-  snow_cushion: { baseColor: 0xdce6ee, roughness: 0.90, metalness: 0.0, emissiveIntensity: 0.28 },
-  thermal_vent: { baseColor: 0x423c3a, roughness: 0.91, metalness: 0.06, emissiveIntensity: 0.42 },
-  ice_wall: { baseColor: 0x9ec8d8, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.36 },
-  chimney_pair: { baseColor: 0x878079, roughness: 0.87, metalness: 0.05, emissiveIntensity: 0.32 },
+  wall: { baseColor: 0x9b968e, roughness: 0.86, metalness: 0.04, emissiveIntensity: 0.34 },
+  vault_block: { baseColor: 0xa29c92, roughness: 0.82, metalness: 0.05, emissiveIntensity: 0.40 },
+  vault_rail: { baseColor: 0x6f7780, roughness: 0.36, metalness: 0.72, emissiveIntensity: 0.40 },
+  ledge: { baseColor: 0x948d83, roughness: 0.84, metalness: 0.05, emissiveIntensity: 0.38 },
+  springboard: { baseColor: 0x566470, roughness: 0.38, metalness: 0.62, emissiveIntensity: 0.44 },
+  hex_pillar: { baseColor: 0x4f4b48, roughness: 0.88, metalness: 0.08, emissiveIntensity: 0.36 },
+  vine_anchor: { baseColor: 0x6b5842, roughness: 0.90, metalness: 0.02, emissiveIntensity: 0.36 },
+  snow_cushion: { baseColor: 0x8fb8cc, roughness: 0.88, metalness: 0.0, emissiveIntensity: 0.36 },
+  thermal_vent: { baseColor: 0x423c3a, roughness: 0.91, metalness: 0.06, emissiveIntensity: 0.44 },
+  ice_wall: { baseColor: 0x66a9c2, roughness: 0.24, metalness: 0.08, emissiveIntensity: 0.40 },
+  chimney_pair: { baseColor: 0x878079, roughness: 0.87, metalness: 0.05, emissiveIntensity: 0.34 },
 };
 
 const SKIRT_MATERIAL_SPEC: ArchetypeMaterialSpec = {
@@ -131,6 +134,13 @@ const SKIRT_MATERIAL_SPEC: ArchetypeMaterialSpec = {
   emissiveIntensity: 0.0,
 };
 
+const VINE_ROPE_MATERIAL_SPEC: ArchetypeMaterialSpec = {
+  baseColor: 0x3b6e3c,
+  roughness: 0.88,
+  metalness: 0.02,
+  emissiveIntensity: 0.34,
+};
+
 interface BiomePalette {
   style: ParkourCueStyleId;
   cueHex: string;
@@ -138,14 +148,15 @@ interface BiomePalette {
 }
 
 const BIOME_PALETTES: Record<TerrainBiomeId, BiomePalette> = {
-  aurelia_mesa: { style: 'chalk', cueHex: '#ede5d5', baseWetness: 0.05 },
-  calypso_canyon: { style: 'lichen', cueHex: '#94d491', baseWetness: 0.14 },
-  saturnia_spires: { style: 'amber-rim', cueHex: '#e6b16a', baseWetness: 0.0 },
-  hyperion_trench: { style: 'foam', cueHex: '#86dfd4', baseWetness: 0.34 },
-  orrery_lab: { style: 'chalk', cueHex: '#d9d3c4', baseWetness: 0.04 },
-  obsidian_caldera: { style: 'amber-rim', cueHex: '#eb9a4a', baseWetness: 0.0 },
-  aurora_fjord: { style: 'glacier-sheen', cueHex: '#9ee8f5', baseWetness: 0.16 },
-  orion_ridge: { style: 'glacier-sheen', cueHex: '#b8e1f0', baseWetness: 0.08 },
+  // Crisp vermilion oxide chalk contrasts sharply against sunlit Aurelia snow and granite.
+  aurelia_mesa: { style: 'chalk', cueHex: '#d94426', baseWetness: 0.05 },
+  calypso_canyon: { style: 'lichen', cueHex: '#6dd17f', baseWetness: 0.14 },
+  saturnia_spires: { style: 'amber-rim', cueHex: '#e6a345', baseWetness: 0.0 },
+  hyperion_trench: { style: 'foam', cueHex: '#2fc9ba', baseWetness: 0.34 },
+  orrery_lab: { style: 'chalk', cueHex: '#d45a30', baseWetness: 0.04 },
+  obsidian_caldera: { style: 'amber-rim', cueHex: '#eb8b34', baseWetness: 0.0 },
+  aurora_fjord: { style: 'glacier-sheen', cueHex: '#1eb9d9', baseWetness: 0.16 },
+  orion_ridge: { style: 'glacier-sheen', cueHex: '#2aa6d4', baseWetness: 0.08 },
 };
 
 /**
@@ -156,8 +167,10 @@ const BIOME_PALETTES: Record<TerrainBiomeId, BiomePalette> = {
 export const PARKOUR_CUE_VERTEX_PARS = /* glsl */ `
 attribute float aCueMask;
 attribute vec4 aCueState;
+attribute float aGroundOffsetM;
 varying float vPkCueMask;
 varying vec4 vPkCueState;
+varying float vPkGroundOffsetM;
 varying vec3 vPkLocalPos;
 varying vec3 vPkInstColor;
 `;
@@ -165,6 +178,7 @@ varying vec3 vPkInstColor;
 export const PARKOUR_CUE_VERTEX_BODY = /* glsl */ `
 vPkCueMask = aCueMask;
 vPkCueState = aCueState;
+vPkGroundOffsetM = aGroundOffsetM;
 vPkLocalPos = position;
 vPkInstColor = vec3(1.0);
 #ifdef USE_INSTANCING_COLOR
@@ -183,6 +197,7 @@ uniform float uPureFlowDim;
 uniform float uParkourTime;
 varying float vPkCueMask;
 varying vec4 vPkCueState;
+varying float vPkGroundOffsetM;
 varying vec3 vPkLocalPos;
 varying vec3 vPkInstColor;
 
@@ -194,13 +209,13 @@ float pkHash21(vec2 p) {
 
 vec3 pkBiomeBodyTint(vec3 baseRgb, float styleCode) {
   if (styleCode < 0.5) return baseRgb;
-  if (styleCode < 1.5) return mix(baseRgb, baseRgb * vec3(0.84, 0.96, 1.06), 0.34);
+  if (styleCode < 1.5) return mix(baseRgb, baseRgb * vec3(0.76, 0.90, 1.04), 0.38);
   if (styleCode < 2.5) return mix(baseRgb, baseRgb * vec3(0.76, 0.70, 0.64), 0.32);
-  if (styleCode < 3.5) return mix(baseRgb, baseRgb * vec3(0.78, 0.92, 0.94), 0.28);
-  return mix(baseRgb, baseRgb * vec3(0.86, 0.95, 0.80), 0.30);
+  if (styleCode < 3.5) return mix(baseRgb, baseRgb * vec3(0.74, 0.90, 0.92), 0.30);
+  return mix(baseRgb, baseRgb * vec3(0.84, 0.94, 0.78), 0.30);
 }
 
-vec3 pkEvalTrimColor(vec3 bodyBase, vec3 cueTint, vec4 cueState, float cueMask, vec3 localPos) {
+vec3 pkEvalTrimColor(vec3 bodyBase, vec3 cueTint, vec4 cueState, float cueMask, vec3 localPos, float groundOffsetM) {
   float cueStrength = clamp(cueState.x, 0.0, 1.0);
   float styleCode = cueState.y;
   float wetness = clamp(cueState.z, 0.0, 1.0);
@@ -208,10 +223,14 @@ vec3 pkEvalTrimColor(vec3 bodyBase, vec3 cueTint, vec4 cueState, float cueMask, 
 
   vec3 body = pkBiomeBodyTint(bodyBase, styleCode);
 
-  // Subtle world-scale foundation contact darkening (zero floating seam).
-  float distFromBottomM = (localPos.y + 0.5) * heightM;
-  float baseAO = mix(0.68, 1.0, smoothstep(0.0, 0.95, distFromBottomM));
-  body *= baseAO;
+  // Contact AO measured from the visible ground seam (supportSurfaceY), not underground foundationBottomY.
+  // Negative sentinel disables ground contact darkening on elevated horizontal slabs/bars.
+  if (groundOffsetM >= -0.05) {
+    float distFromBottomM = (localPos.y + 0.5) * heightM;
+    float distFromGroundM = distFromBottomM - max(0.0, groundOffsetM);
+    float baseAO = mix(0.60, 1.0, smoothstep(0.0, 0.95, distFromGroundM));
+    body *= baseAO;
+  }
 
   // Dampen body albedo near water lines.
   body *= mix(1.0, 0.76, wetness * 0.62);
@@ -220,21 +239,21 @@ vec3 pkEvalTrimColor(vec3 bodyBase, vec3 cueTint, vec4 cueState, float cueMask, 
   float grain = pkHash21(floor((localPos.xz + vec2(localPos.y * 1.73, localPos.y * 0.91)) * 22.0));
   body *= 0.95 + 0.08 * grain;
 
-  float dimMix = mix(0.45, 1.0, clamp(uPureFlowDim, 0.0, 1.0));
-  float trimWeight = clamp(cueMask * (0.28 + 0.64 * cueStrength) * dimMix, 0.0, 0.90);
+  float dimMix = mix(0.42, 1.0, clamp(uPureFlowDim, 0.0, 1.0));
+  float trimWeight = clamp(cueMask * (0.38 + 0.56 * cueStrength) * dimMix, 0.0, 0.92);
 
   // Subtle style-specific patina modulation on the trim strip.
   float shimmer = 0.94 + 0.06 * sin(uParkourTime * 2.1 + localPos.x * 6.0 + localPos.z * 6.0);
   vec3 naturalEdge = cueTint;
   if (styleCode > 1.5 && styleCode < 2.5) {
     // Amber rim gets gentle volcanic warmth breathing.
-    naturalEdge = mix(cueTint, vec3(0.96, 0.68, 0.34), 0.20 * shimmer);
+    naturalEdge = mix(cueTint, vec3(0.95, 0.58, 0.22), 0.22 * shimmer);
   } else if (styleCode > 0.5 && styleCode < 1.5) {
-    // Glacier sheen shifts cooler toward crisp skylight cyan.
-    naturalEdge = mix(cueTint, vec3(0.76, 0.95, 1.0), 0.22 * shimmer);
+    // Glacier sheen shifts toward crisp saturated glacier cyan (readable against snow).
+    naturalEdge = mix(cueTint, vec3(0.10, 0.72, 0.88), 0.24 * shimmer);
   } else if (styleCode > 2.5 && styleCode < 3.5) {
     // Sea-foam edge shimmer.
-    naturalEdge = mix(cueTint, vec3(0.72, 0.96, 0.92), 0.25 * shimmer);
+    naturalEdge = mix(cueTint, vec3(0.22, 0.86, 0.80), 0.24 * shimmer);
   }
 
   return clamp(mix(body, naturalEdge, trimWeight), 0.0, 1.0);
@@ -246,8 +265,8 @@ float pkEvalRoughness(float baseRough, vec4 cueState, float cueMask) {
   float r = mix(baseRough, max(0.18, baseRough * 0.48), wetness * 0.72);
   if (cueMask > 0.05) {
     if (styleCode < 0.5) {
-      // Matte mineral chalk edge lip.
-      r = mix(r, 0.92, clamp(cueMask * 0.75, 0.0, 1.0));
+      // Matte mineral oxide chalk edge lip.
+      r = mix(r, 0.90, clamp(cueMask * 0.75, 0.0, 1.0));
     } else if (styleCode < 1.5) {
       // Glacier ice sheen stays crisp and glossy.
       r = mix(r, 0.20, clamp(cueMask * 0.70, 0.0, 1.0));
@@ -275,9 +294,76 @@ vec3 pkEvalCueEmissive(vec3 baseEmissive, vec3 cueTint, vec4 cueState, float cue
   } else if (styleCode > 0.5 && styleCode < 1.5) {
     stylePulse = 0.84 + 0.12 * (0.5 + 0.5 * sin(uParkourTime * 1.4 + localPos.x * 5.0));
   }
-  // Strict cap <= 1.0 * material.emissiveIntensity (always <= 0.45, << 0.94 bloom).
+  // Single Pure Flow dim multiply via uPureFlowDim (material.emissiveIntensity stays fixed <= 0.45).
   float weight = clamp(mask * strength * flowDim * stylePulse, 0.0, 1.0);
   return baseEmissive * cueTint * weight;
+}
+`;
+
+export const PARKOUR_THERMAL_PLUME_VERT = /* glsl */ `
+attribute vec4 aPlumeMeta;
+uniform float uParkourTime;
+varying vec2 vPlumeUv;
+varying vec4 vPlumeMeta;
+
+void main() {
+  vPlumeUv = uv;
+  vPlumeMeta = aPlumeMeta;
+  vec3 pos = position;
+  float phase = aPlumeMeta.x;
+  float sway = aPlumeMeta.y;
+  float rise = smoothstep(0.0, 1.0, uv.y);
+  pos.x += sin(uv.y * 5.2 - uParkourTime * 2.1 + phase) * sway * rise;
+  pos.z += cos(uv.y * 4.4 - uParkourTime * 1.7 + phase * 1.3) * sway * rise;
+  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(pos, 1.0);
+}
+`;
+
+export const PARKOUR_THERMAL_PLUME_FRAG = /* glsl */ `
+uniform float uPureFlowDim;
+uniform float uParkourTime;
+varying vec2 vPlumeUv;
+varying vec4 vPlumeMeta;
+
+float tpHash21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+float tpNoise2(vec2 p) {
+  vec2 cell = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = tpHash21(cell);
+  float b = tpHash21(cell + vec2(1.0, 0.0));
+  float c = tpHash21(cell + vec2(0.0, 1.0));
+  float d = tpHash21(cell + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+void main() {
+  float phase = vPlumeMeta.x;
+  float heatStrength = clamp(vPlumeMeta.z, 0.0, 1.0);
+  float flowDim = clamp(uPureFlowDim, 0.0, 1.0);
+  float dimGain = mix(0.28, 1.0, flowDim);
+
+  float rise = clamp(vPlumeUv.y, 0.0, 1.0);
+  float fadeBottom = smoothstep(0.0, 0.14, rise);
+  float fadeTop = 1.0 - smoothstep(0.55, 1.0, rise);
+  float n1 = tpNoise2(vec2(vPlumeUv.x * 5.0 + phase, rise * 3.8 - uParkourTime * 1.45));
+  float n2 = tpNoise2(vec2(vPlumeUv.x * 9.0 - phase * 0.7, rise * 7.2 - uParkourTime * 2.35));
+  float wisp = smoothstep(0.22, 0.88, n1 * 0.62 + n2 * 0.38);
+
+  vec3 baseEmber = vec3(0.45, 0.21, 0.07);
+  vec3 warmSteam = vec3(0.38, 0.33, 0.30);
+  vec3 col = mix(baseEmber, warmSteam, smoothstep(0.08, 0.68, rise));
+  float flicker = 0.84 + 0.16 * sin(uParkourTime * 4.2 + phase * 3.0);
+  col = clamp(col * flicker * mix(0.55, 1.0, flowDim), vec3(0.0), vec3(0.45));
+
+  float alpha = clamp(fadeBottom * fadeTop * (0.34 + 0.66 * wisp) * heatStrength * 0.56 * dimGain, 0.0, 0.62);
+  if (alpha < 0.01) discard;
+  gl_FragColor = vec4(col, alpha);
 }
 `;
 
@@ -314,8 +400,8 @@ export function resolveDiegeticCue(
       break;
     case 'snow_cushion':
       style = 'glacier-sheen';
-      cueStrength = 0.58;
-      tintBlend = 0.22;
+      cueStrength = 0.80;
+      tintBlend = 0.20;
       break;
     case 'thermal_vent':
       style = 'amber-rim';
@@ -334,34 +420,34 @@ export function resolveDiegeticCue(
       break;
     case 'vine_anchor':
       style = 'lichen';
-      cueStrength = 0.80;
+      cueStrength = 0.82;
       tintBlend = 0.36;
       break;
     case 'vault_rail':
       style = palette.style === 'glacier-sheen' ? 'glacier-sheen' : 'chalk';
-      cueStrength = 0.82;
+      cueStrength = 0.84;
       tintBlend = 0.38;
       break;
     case 'vault_block':
-      cueStrength = 0.80;
+      cueStrength = 0.82;
       tintBlend = 0.36;
       break;
     case 'ledge':
-      cueStrength = 0.78;
+      cueStrength = 0.80;
       tintBlend = 0.34;
       break;
     case 'chimney_pair':
-      cueStrength = 0.74;
+      cueStrength = 0.76;
       tintBlend = 0.30;
       break;
     case 'wall':
     default:
-      cueStrength = 0.68;
+      cueStrength = 0.72;
       tintBlend = 0.28;
       break;
   }
 
-  _tmpColorA.set(palette.cueHex);
+  _tmpColorA.set(piece.kind === 'snow_cushion' ? '#18a8d1' : palette.cueHex);
   if (typeof piece.cueColorHex === 'string' && piece.cueColorHex.length >= 4) {
     try {
       _tmpColorB.set(piece.cueColorHex);
@@ -373,8 +459,8 @@ export function resolveDiegeticCue(
 
   // Clamp peak luminance slightly so even strong cues stay organic and diegetic.
   const maxC = Math.max(_tmpColorA.r, _tmpColorA.g, _tmpColorA.b);
-  if (maxC > 0.92) {
-    const scale = 0.92 / maxC;
+  if (maxC > 0.90) {
+    const scale = 0.90 / maxC;
     _tmpColorA.r *= scale;
     _tmpColorA.g *= scale;
     _tmpColorA.b *= scale;
@@ -417,7 +503,7 @@ function applyParkourShaderPatch(
       .replace('#include <common>', `#include <common>\n${PARKOUR_CUE_FRAGMENT_PARS}`)
       .replace(
         '#include <color_fragment>',
-        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos);`,
+        /* glsl */ `diffuseColor.rgb = pkEvalTrimColor(diffuseColor.rgb, vPkInstColor, vPkCueState, vPkCueMask, vPkLocalPos, vPkGroundOffsetM);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -836,18 +922,110 @@ function buildSkirtGeometry(): THREE.BufferGeometry {
   return b.build();
 }
 
+/** Hanging braided vine stem spanning y ∈ [-1.0, 0.0] from anchor center down by ropeLength. */
+function buildVineRopeGeometry(): THREE.BufferGeometry {
+  const b = new UnitGeometryBuilder();
+  const topRing = makeHexRing(0.11, 0.11);
+  const stemUpper = makeHexRing(0.085, 0.085);
+  const knotA = makeHexRing(0.125, 0.125);
+  const stemMid = makeHexRing(0.078, 0.078);
+  const knotB = makeHexRing(0.12, 0.12);
+  const stemLow = makeHexRing(0.072, 0.072);
+  const grabTop = makeHexRing(0.155, 0.155);
+  const grabBot = makeHexRing(0.12, 0.12);
+
+  b.ringBand(stemUpper, -0.24, topRing, 0.0, 0.45);
+  b.capRing(topRing, 0.0, true, 0.4);
+  b.ringBand(knotA, -0.31, stemUpper, -0.24, 0.90);
+  b.ringBand(stemMid, -0.56, knotA, -0.31, 0.36);
+  b.ringBand(knotB, -0.63, stemMid, -0.56, 0.92);
+  b.ringBand(stemLow, -0.84, knotB, -0.63, 0.38);
+  b.ringBand(grabTop, -0.92, stemLow, -0.84, 1.0);
+  b.ringBand(grabBot, -1.0, grabTop, -0.92, 1.0);
+  b.capRing(grabBot, -1.0, false, 1.0);
+  return b.build();
+}
+
+/** Hollow tapered cylinder + crossed inner fins rising y ∈ [0.0, 1.0] for thermal fumarole plumes. */
+function buildThermalPlumeGeometry(): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const segs = 10;
+  const rings = 4;
+  const rBase = 0.42;
+  const rTop = 0.88;
+
+  for (let r = 0; r < rings; r++) {
+    const v0 = r / rings;
+    const v1 = (r + 1) / rings;
+    const rad0 = rBase + (rTop - rBase) * v0;
+    const rad1 = rBase + (rTop - rBase) * v1;
+    for (let i = 0; i < segs; i++) {
+      const u0 = i / segs;
+      const u1 = (i + 1) / segs;
+      const a0 = u0 * Math.PI * 2;
+      const a1 = u1 * Math.PI * 2;
+      const x00 = Math.cos(a0) * rad0;
+      const z00 = Math.sin(a0) * rad0;
+      const x10 = Math.cos(a1) * rad0;
+      const z10 = Math.sin(a1) * rad0;
+      const x11 = Math.cos(a1) * rad1;
+      const z11 = Math.sin(a1) * rad1;
+      const x01 = Math.cos(a0) * rad1;
+      const z01 = Math.sin(a0) * rad1;
+
+      pos.push(
+        x00, v0, z00, x10, v0, z10, x11, v1, z11,
+        x00, v0, z00, x11, v1, z11, x01, v1, z01,
+      );
+      uv.push(
+        u0, v0, u1, v0, u1, v1,
+        u0, v0, u1, v1, u0, v1,
+      );
+    }
+  }
+
+  // Two crossed vertical core fins keep plume readable from top-down and sprint angles.
+  for (let p = 0; p < 2; p++) {
+    const ang = p * Math.PI * 0.5 + 0.35;
+    const dx = Math.cos(ang);
+    const dz = Math.sin(ang);
+    for (let r = 0; r < rings; r++) {
+      const v0 = r / rings;
+      const v1 = (r + 1) / rings;
+      const w0 = 0.34 + 0.28 * v0;
+      const w1 = 0.34 + 0.28 * v1;
+      pos.push(
+        -dx * w0, v0, -dz * w0, dx * w0, v0, dz * w0, dx * w1, v1, dz * w1,
+        -dx * w0, v0, -dz * w0, dx * w1, v1, dz * w1, -dx * w1, v1, -dz * w1,
+      );
+      uv.push(
+        0, v0, 1, v0, 1, v1,
+        0, v0, 1, v1, 0, v1,
+      );
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 function makeMaterial(
   spec: ArchetypeMaterialSpec,
   sharedUniforms: ParkourCueUniforms,
-  initialPureFlow: boolean,
 ): THREE.MeshStandardMaterial {
   const baseEmissive = Math.min(PARKOUR_MAX_EMISSIVE_INTENSITY, Math.max(0, spec.emissiveIntensity));
+  // Keep emissiveIntensity constant; uPureFlowDim applies the single Pure Flow dim factor in GLSL.
   const mat = new THREE.MeshStandardMaterial({
     color: spec.baseColor,
     roughness: spec.roughness,
     metalness: spec.metalness,
     emissive: 0xffffff,
-    emissiveIntensity: initialPureFlow ? baseEmissive * PARKOUR_PURE_FLOW_DIM_FACTOR : baseEmissive,
+    emissiveIntensity: baseEmissive,
     vertexColors: false,
     side: spec.side ?? THREE.FrontSide,
   });
@@ -859,6 +1037,8 @@ function makeMaterial(
 const _UP = new THREE.Vector3(0, 1, 0);
 const _pos = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _swayQuat = new THREE.Quaternion();
+const _rightAxis = new THREE.Vector3(1, 0, 0);
 const _scale = new THREE.Vector3();
 const _mat4 = new THREE.Matrix4();
 const _color = new THREE.Color();
@@ -925,12 +1105,47 @@ interface SkirtInstanceEntry {
   yaw: number;
   styleCode: number;
   wetness: number;
+  groundOffsetM: number;
+}
+
+interface VineRopeEntry {
+  x: number;
+  y: number;
+  z: number;
+  length: number;
+  yaw: number;
+  phase: number;
+  cueStrength: number;
+  styleCode: number;
+  wetness: number;
+  colorHex: string;
+}
+
+interface ThermalPlumeEntry {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  height: number;
+  phase: number;
+  sway: number;
+  heatStrength: number;
+}
+
+function writeVineRopeMatrix(entry: VineRopeEntry, timeSec: number): void {
+  _pos.set(entry.x, entry.y, entry.z);
+  _quat.setFromAxisAngle(_UP, entry.yaw);
+  const swayAngle = Math.sin(timeSec * 1.35 + entry.phase) * 0.045;
+  _swayQuat.setFromAxisAngle(_rightAxis, swayAngle);
+  _quat.multiply(_swayQuat);
+  _scale.set(1.0, entry.length, 1.0);
+  _mat4.compose(_pos, _quat, _scale);
 }
 
 /**
  * Build an ultra-lean instanced parkour renderer for a resolved course/world piece set.
  * Emits at most 11 archetype `InstancedMesh`es + 1 shared elevated-skirt `InstancedMesh`
- * (max 12 drawables, strictly `<= 18`).
+ * + optional `vineRopeMesh`, `vineArchMesh`, and `thermalPlumeMesh` (max 15 drawables, `<= 18`).
  */
 export function buildParkourMeshes(
   pieces: readonly ResolvedParkourPiece[],
@@ -961,8 +1176,11 @@ export function buildParkourMeshes(
 
   const meshesByKind: Partial<Record<ParkourPieceKind, THREE.InstancedMesh>> = {};
   const ownedMeshes: THREE.InstancedMesh[] = [];
-  const ownedMaterials: THREE.MeshStandardMaterial[] = [];
+  const ownedMaterials: THREE.Material[] = [];
   const skirtEntries: SkirtInstanceEntry[] = [];
+  const vineArchEntries: SkirtInstanceEntry[] = [];
+  const vineRopeEntries: VineRopeEntry[] = [];
+  const thermalPlumeEntries: ThermalPlumeEntry[] = [];
   let totalInstances = 0;
 
   for (const kind of PARKOUR_PIECE_KINDS) {
@@ -982,10 +1200,13 @@ export function buildParkourMeshes(
     if (instTotal === 0) continue;
 
     const geo = buildArchetypeGeometry(kind);
-    const mat = makeMaterial(ARCHETYPE_MATERIAL_SPECS[kind], sharedUniforms, initialPureFlow);
+    const mat = makeMaterial(ARCHETYPE_MATERIAL_SPECS[kind], sharedUniforms);
     const cueStateArray = new Float32Array(instTotal * 4);
     const cueStateAttr = new THREE.InstancedBufferAttribute(cueStateArray, 4);
+    const groundOffsetArray = new Float32Array(instTotal);
+    const groundOffsetAttr = new THREE.InstancedBufferAttribute(groundOffsetArray, 1);
     geo.setAttribute('aCueState', cueStateAttr);
+    geo.setAttribute('aGroundOffsetM', groundOffsetAttr);
 
     const mesh = new THREE.InstancedMesh(geo, mat, instTotal);
     mesh.name = `parkour_${kind}`;
@@ -1009,6 +1230,7 @@ export function buildParkourMeshes(
           cueStateArray[off + 1] = cue.styleCode;
           cueStateArray[off + 2] = cue.wetness;
           cueStateArray[off + 3] = wallObb.hy * 2;
+          groundOffsetArray[cursor] = Math.max(0, piece.supportSurfaceY - (wallObb.cy - wallObb.hy));
           cursor++;
         }
       } else {
@@ -1020,7 +1242,40 @@ export function buildParkourMeshes(
         cueStateArray[off + 1] = cue.styleCode;
         cueStateArray[off + 2] = cue.wetness;
         cueStateArray[off + 3] = piece.obb.hy * 2;
+        groundOffsetArray[cursor] = isElevated
+          ? -1.0
+          : Math.max(0, piece.supportSurfaceY - (piece.obb.cy - piece.obb.hy));
         cursor++;
+
+        if (kind === 'vine_anchor') {
+          const slabBottomY = piece.obb.cy - piece.obb.hy;
+          const ropeLen = Math.max(0.5, piece.ropeLength || 3.6);
+          vineRopeEntries.push({
+            x: piece.obb.cx,
+            y: slabBottomY + 0.04,
+            z: piece.obb.cz,
+            length: ropeLen,
+            yaw: piece.yaw,
+            phase: vineRopeEntries.length * 1.7 + piece.x * 0.13 + piece.z * 0.11,
+            cueStrength: cue.cueStrength,
+            styleCode: cue.styleCode,
+            wetness: cue.wetness,
+            colorHex: cue.colorHex,
+          });
+        } else if (kind === 'thermal_vent') {
+          const updraft = piece.updraftVy || 8.5;
+          const plumeH = Math.max(4.8, Math.min(11.0, updraft * 0.72));
+          thermalPlumeEntries.push({
+            x: piece.obb.cx,
+            y: piece.deckY - 0.08,
+            z: piece.obb.cz,
+            radius: Math.max(1.2, piece.obb.hx * 0.74),
+            height: plumeH,
+            phase: thermalPlumeEntries.length * 2.1 + piece.x * 0.17,
+            sway: 0.18 + Math.min(0.24, updraft * 0.015),
+            heatStrength: clamp01(Math.max(0.68, updraft / 10.0)),
+          });
+        }
 
         // Collect structural foundation stanchions for elevated kinds so zero pieces float.
         if (isElevated) {
@@ -1033,11 +1288,20 @@ export function buildParkourMeshes(
             const halfD = piece.obb.hz;
             const rx = Math.cos(piece.yaw);
             const rz = -Math.sin(piece.yaw);
-            const postW = Math.min(0.32, Math.max(0.08, halfW * 0.24));
-            const postD = Math.min(0.32, Math.max(0.08, Math.min(halfD * 0.85, postW * 1.15)));
+            const isVine = kind === 'vine_anchor';
+            const postW = isVine
+              ? Math.min(0.34, Math.max(0.22, halfW * 0.24))
+              : Math.min(0.32, Math.max(0.08, halfW * 0.24));
+            const postD = isVine
+              ? Math.min(0.34, Math.max(0.22, Math.min(halfD * 0.85, postW * 1.15)))
+              : Math.min(0.32, Math.max(0.08, Math.min(halfD * 0.85, postW * 1.15)));
             const cy = (skirtBotY + skirtTopY) * 0.5;
-            if (halfW >= 0.42) {
-              const inset = Math.max(0.0, Math.min(halfW * 0.68, halfW - postW * 0.55));
+            const skirtGroundOffset = Math.max(0, piece.supportSurfaceY - skirtBotY);
+            if (isVine || halfW >= 0.42) {
+              // Widen vine_anchor arch stanchions cleanly outside the pendulum swing lane.
+              const inset = isVine
+                ? Math.max(halfW - postW * 0.55, 1.95)
+                : Math.max(0.0, Math.min(halfW * 0.68, halfW - postW * 0.55));
               skirtEntries.push(
                 {
                   x: piece.obb.cx - rx * inset,
@@ -1049,6 +1313,7 @@ export function buildParkourMeshes(
                   yaw: piece.yaw,
                   styleCode: cue.styleCode,
                   wetness: cue.wetness,
+                  groundOffsetM: skirtGroundOffset,
                 },
                 {
                   x: piece.obb.cx + rx * inset,
@@ -1060,8 +1325,24 @@ export function buildParkourMeshes(
                   yaw: piece.yaw,
                   styleCode: cue.styleCode,
                   wetness: cue.wetness,
+                  groundOffsetM: skirtGroundOffset,
                 },
               );
+              if (isVine && inset + postW * 0.5 > halfW + 0.02) {
+                const beamSpan = (inset + postW * 0.5) * 2;
+                vineArchEntries.push({
+                  x: piece.obb.cx,
+                  y: piece.obb.cy,
+                  z: piece.obb.cz,
+                  sx: beamSpan,
+                  sy: Math.max(0.28, piece.obb.hy * 1.48),
+                  sz: Math.max(0.24, Math.min(halfD * 0.72, postD * 1.05)),
+                  yaw: piece.yaw,
+                  styleCode: cue.styleCode,
+                  wetness: cue.wetness,
+                  groundOffsetM: -1.0,
+                });
+              }
             } else {
               skirtEntries.push({
                 x: piece.obb.cx,
@@ -1073,6 +1354,7 @@ export function buildParkourMeshes(
                 yaw: piece.yaw,
                 styleCode: cue.styleCode,
                 wetness: cue.wetness,
+                groundOffsetM: skirtGroundOffset,
               });
             }
           }
@@ -1083,6 +1365,7 @@ export function buildParkourMeshes(
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     cueStateAttr.needsUpdate = true;
+    groundOffsetAttr.needsUpdate = true;
     mesh.computeBoundingBox();
     mesh.computeBoundingSphere();
 
@@ -1096,10 +1379,13 @@ export function buildParkourMeshes(
   let skirtMesh: THREE.InstancedMesh | null = null;
   if (skirtEntries.length > 0) {
     const skirtGeo = buildSkirtGeometry();
-    const skirtMat = makeMaterial(SKIRT_MATERIAL_SPEC, sharedUniforms, initialPureFlow);
+    const skirtMat = makeMaterial(SKIRT_MATERIAL_SPEC, sharedUniforms);
     const skirtCueArray = new Float32Array(skirtEntries.length * 4);
     const skirtCueAttr = new THREE.InstancedBufferAttribute(skirtCueArray, 4);
+    const skirtGroundArray = new Float32Array(skirtEntries.length);
+    const skirtGroundAttr = new THREE.InstancedBufferAttribute(skirtGroundArray, 1);
     skirtGeo.setAttribute('aCueState', skirtCueAttr);
+    skirtGeo.setAttribute('aGroundOffsetM', skirtGroundAttr);
 
     const mesh = new THREE.InstancedMesh(skirtGeo, skirtMat, skirtEntries.length);
     mesh.name = 'parkour_foundation_skirts';
@@ -1121,11 +1407,13 @@ export function buildParkourMeshes(
       skirtCueArray[off + 1] = e.styleCode;
       skirtCueArray[off + 2] = e.wetness;
       skirtCueArray[off + 3] = e.sy;
+      skirtGroundArray[i] = e.groundOffsetM;
     }
 
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     skirtCueAttr.needsUpdate = true;
+    skirtGroundAttr.needsUpdate = true;
     mesh.computeBoundingBox();
     mesh.computeBoundingSphere();
 
@@ -1136,6 +1424,152 @@ export function buildParkourMeshes(
     totalInstances += skirtEntries.length;
   }
 
+  let vineArchMesh: THREE.InstancedMesh | null = null;
+  if (vineArchEntries.length > 0) {
+    const archGeo = buildSkirtGeometry();
+    const archMat = makeMaterial(SKIRT_MATERIAL_SPEC, sharedUniforms);
+    const archCueArray = new Float32Array(vineArchEntries.length * 4);
+    const archCueAttr = new THREE.InstancedBufferAttribute(archCueArray, 4);
+    const archGroundArray = new Float32Array(vineArchEntries.length);
+    const archGroundAttr = new THREE.InstancedBufferAttribute(archGroundArray, 1);
+    archGeo.setAttribute('aCueState', archCueAttr);
+    archGeo.setAttribute('aGroundOffsetM', archGroundAttr);
+
+    const mesh = new THREE.InstancedMesh(archGeo, archMat, vineArchEntries.length);
+    mesh.name = 'parkour_vine_arches';
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    mesh.count = vineArchEntries.length;
+
+    _color.setHex(0x6b5842);
+    for (let i = 0; i < vineArchEntries.length; i++) {
+      const e = vineArchEntries[i];
+      _pos.set(e.x, e.y, e.z);
+      _quat.setFromAxisAngle(_UP, e.yaw);
+      _scale.set(e.sx, e.sy, e.sz);
+      _mat4.compose(_pos, _quat, _scale);
+      mesh.setMatrixAt(i, _mat4);
+      mesh.setColorAt(i, _color);
+      const off = i * 4;
+      archCueArray[off] = 0.0;
+      archCueArray[off + 1] = e.styleCode;
+      archCueArray[off + 2] = e.wetness;
+      archCueArray[off + 3] = e.sy;
+      archGroundArray[i] = -1.0;
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    archCueAttr.needsUpdate = true;
+    archGroundAttr.needsUpdate = true;
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
+
+    group.add(mesh);
+    vineArchMesh = mesh;
+    ownedMeshes.push(mesh);
+    ownedMaterials.push(archMat);
+    totalInstances += vineArchEntries.length;
+  }
+
+  let vineRopeMesh: THREE.InstancedMesh | null = null;
+  if (vineRopeEntries.length > 0) {
+    const ropeGeo = buildVineRopeGeometry();
+    const ropeMat = makeMaterial(VINE_ROPE_MATERIAL_SPEC, sharedUniforms);
+    const ropeCueArray = new Float32Array(vineRopeEntries.length * 4);
+    const ropeCueAttr = new THREE.InstancedBufferAttribute(ropeCueArray, 4);
+    const ropeGroundArray = new Float32Array(vineRopeEntries.length);
+    const ropeGroundAttr = new THREE.InstancedBufferAttribute(ropeGroundArray, 1);
+    ropeGeo.setAttribute('aCueState', ropeCueAttr);
+    ropeGeo.setAttribute('aGroundOffsetM', ropeGroundAttr);
+
+    const mesh = new THREE.InstancedMesh(ropeGeo, ropeMat, vineRopeEntries.length);
+    mesh.name = 'parkour_vine_ropes';
+    mesh.castShadow = castShadow;
+    mesh.receiveShadow = receiveShadow;
+    mesh.count = vineRopeEntries.length;
+
+    for (let i = 0; i < vineRopeEntries.length; i++) {
+      const e = vineRopeEntries[i];
+      writeVineRopeMatrix(e, 0);
+      mesh.setMatrixAt(i, _mat4);
+      _color.set(e.colorHex);
+      mesh.setColorAt(i, _color);
+      const off = i * 4;
+      ropeCueArray[off] = e.cueStrength;
+      ropeCueArray[off + 1] = e.styleCode;
+      ropeCueArray[off + 2] = e.wetness;
+      ropeCueArray[off + 3] = e.length;
+      ropeGroundArray[i] = -1.0;
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    ropeCueAttr.needsUpdate = true;
+    ropeGroundAttr.needsUpdate = true;
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
+
+    group.add(mesh);
+    vineRopeMesh = mesh;
+    ownedMeshes.push(mesh);
+    ownedMaterials.push(ropeMat);
+    totalInstances += vineRopeEntries.length;
+  }
+
+  let thermalPlumeMesh: THREE.InstancedMesh | null = null;
+  if (thermalPlumeEntries.length > 0) {
+    const plumeGeo = buildThermalPlumeGeometry();
+    const plumeMetaArray = new Float32Array(thermalPlumeEntries.length * 4);
+    const plumeMetaAttr = new THREE.InstancedBufferAttribute(plumeMetaArray, 4);
+    plumeGeo.setAttribute('aPlumeMeta', plumeMetaAttr);
+
+    const plumeMat = new THREE.ShaderMaterial({
+      vertexShader: PARKOUR_THERMAL_PLUME_VERT,
+      fragmentShader: PARKOUR_THERMAL_PLUME_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending,
+      uniforms: {
+        uPureFlowDim: sharedUniforms.uPureFlowDim,
+        uParkourTime: sharedUniforms.uParkourTime,
+      },
+    });
+
+    const mesh = new THREE.InstancedMesh(plumeGeo, plumeMat, thermalPlumeEntries.length);
+    mesh.name = 'parkour_thermal_plumes';
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.renderOrder = 3;
+    mesh.count = thermalPlumeEntries.length;
+
+    for (let i = 0; i < thermalPlumeEntries.length; i++) {
+      const e = thermalPlumeEntries[i];
+      _pos.set(e.x, e.y, e.z);
+      _quat.identity();
+      _scale.set(e.radius, e.height, e.radius);
+      _mat4.compose(_pos, _quat, _scale);
+      mesh.setMatrixAt(i, _mat4);
+      const off = i * 4;
+      plumeMetaArray[off] = e.phase;
+      plumeMetaArray[off + 1] = e.sway;
+      plumeMetaArray[off + 2] = e.heatStrength;
+      plumeMetaArray[off + 3] = e.height;
+    }
+
+    mesh.instanceMatrix.needsUpdate = true;
+    plumeMetaAttr.needsUpdate = true;
+    mesh.computeBoundingBox();
+    mesh.computeBoundingSphere();
+
+    group.add(mesh);
+    thermalPlumeMesh = mesh;
+    ownedMeshes.push(mesh);
+    ownedMaterials.push(plumeMat);
+    totalInstances += thermalPlumeEntries.length;
+  }
+
   let pureFlowEnabled = initialPureFlow;
   let disposed = false;
 
@@ -1143,6 +1577,9 @@ export function buildParkourMeshes(
     group,
     meshesByKind,
     skirtMesh,
+    vineRopeMesh,
+    vineArchMesh,
+    thermalPlumeMesh,
     drawableCount: ownedMeshes.length,
     instanceCount: totalInstances,
     get pureFlowEnabled() {
@@ -1153,22 +1590,22 @@ export function buildParkourMeshes(
     setPureFlow(enabled: boolean): void {
       if (disposed) return;
       pureFlowEnabled = Boolean(enabled);
-      const factor = pureFlowEnabled ? PARKOUR_PURE_FLOW_DIM_FACTOR : 1.0;
-      sharedUniforms.uPureFlowDim.value = factor;
-      for (let i = 0; i < ownedMaterials.length; i++) {
-        const mat = ownedMaterials[i];
-        const base =
-          typeof mat.userData.baseEmissiveIntensity === 'number'
-            ? mat.userData.baseEmissiveIntensity
-            : 0;
-        mat.emissiveIntensity = Math.min(PARKOUR_MAX_EMISSIVE_INTENSITY, base * factor);
-      }
+      // Single dim multiplier via uPureFlowDim (never double-multiply mat.emissiveIntensity).
+      sharedUniforms.uPureFlowDim.value = pureFlowEnabled ? PARKOUR_PURE_FLOW_DIM_FACTOR : 1.0;
     },
 
     update(dtSec: number): void {
       if (disposed) return;
       if (!Number.isFinite(dtSec) || dtSec <= 0) return;
       sharedUniforms.uParkourTime.value += Math.min(dtSec, 0.25);
+      if (vineRopeMesh && vineRopeEntries.length > 0) {
+        const t = sharedUniforms.uParkourTime.value;
+        for (let i = 0; i < vineRopeEntries.length; i++) {
+          writeVineRopeMatrix(vineRopeEntries[i], t);
+          vineRopeMesh.setMatrixAt(i, _mat4);
+        }
+        vineRopeMesh.instanceMatrix.needsUpdate = true;
+      }
     },
 
     getMeshForKind(kind: ParkourPieceKind): THREE.InstancedMesh | undefined {
@@ -1195,8 +1632,15 @@ export function buildParkourMeshes(
       }
       ownedMeshes.length = 0;
       ownedMaterials.length = 0;
+      vineRopeEntries.length = 0;
       skirtMesh = null;
+      vineRopeMesh = null;
+      vineArchMesh = null;
+      thermalPlumeMesh = null;
       handle.skirtMesh = null;
+      handle.vineRopeMesh = null;
+      handle.vineArchMesh = null;
+      handle.thermalPlumeMesh = null;
       handle.drawableCount = 0;
       handle.instanceCount = 0;
       for (const kind of PARKOUR_PIECE_KINDS) {

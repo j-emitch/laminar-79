@@ -234,6 +234,12 @@ export interface OnFootControlInput {
   /** Optional analog movement axes (-1..1) overriding WASD booleans when provided. */
   moveX?: number;
   moveZ?: number;
+  /** Optional tool cycle delta (-1 previous, +1 next). */
+  toolCycleDelta?: number;
+  /** Optional cancel/stow action for the active Journeyman tool. */
+  toolCancel?: boolean;
+  /** Optional direct tool selection overriding cycle delta. */
+  toolSelect?: JourneymanToolKind | null;
 }
 
 export interface OnFootState {
@@ -291,6 +297,8 @@ export interface OnFootState {
   active: boolean;
   walkPhase: number;
   quickTurnTimer: number;
+  /** Monotonic counter incremented each time a ground landing resolves. */
+  lastLandingSeq?: number;
 }
 
 export interface LocomotionVisorTelemetry {
@@ -322,6 +330,8 @@ export interface LocomotionVisorTelemetry {
   scannerRangeM: number;
   interactPrompt: string;
   verbLabel: string;
+  /** Active world polar aurora intensity factor (0..1) for visor rim lighting. */
+  worldAuroraFactor?: number;
 }
 
 /** Zero-GC out-param factory for surface material sampling. */
@@ -406,6 +416,8 @@ export function createEmptyOnFootControl(): OnFootControlInput {
     lookPitchDelta: 0,
     moveX: 0,
     moveZ: 0,
+    toolCycleDelta: 0,
+    toolCancel: false,
   };
 }
 
@@ -454,7 +466,7 @@ export function createEmptyOnFootState(): OnFootState {
     footLockR: 0,
     headLookTarget: { x: 0, y: 0, z: 0 },
     firstPerson: false,
-    comfortRoll: false,
+    comfortRoll: true,
     activeTool: 'none',
     heatLoad: 0,
     frostLoad: 0,
@@ -465,6 +477,7 @@ export function createEmptyOnFootState(): OnFootState {
     active: false,
     walkPhase: 0,
     quickTurnTimer: 0,
+    lastLandingSeq: 0,
   };
 }
 
@@ -492,12 +505,13 @@ export function createEmptyLocomotionVisorTelemetry(): LocomotionVisorTelemetry 
     breathRateHz: 0.25,
     heartRateBpm: 68,
     firstPerson: false,
-    comfortRoll: false,
+    comfortRoll: true,
     headingDeg: 0,
     elevationM: 0,
     waterDepthM: 0,
     scannerRangeM: 0,
     interactPrompt: '',
     verbLabel: '',
+    worldAuroraFactor: 0,
   };
 }

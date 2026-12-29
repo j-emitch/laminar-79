@@ -63,6 +63,8 @@ export interface OnFootHudData {
   elevationM?: number;
   /** Optional direct pass-through of `sim.getLocomotionVisorTelemetry()`. */
   telemetry?: Readonly<LocomotionVisorTelemetry>;
+  /** Optional required claim mode when inside a secret radius in the wrong mode (zero spoiler leak). */
+  wrongModeHint?: string | null;
 }
 
 export interface SpaceDynamicsHudData {
@@ -163,6 +165,36 @@ function resolveCloudPunchLabel(
   }
 }
 
+function formatWrongModeHint(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return '';
+  switch (cleaned) {
+    case 'on_foot':
+      return 'RESONANCE DETECTED · SWITCH TO ON FOOT [7]';
+    case 'parkour':
+      return 'RESONANCE DETECTED · USE PARKOUR CHAIN [7 · SPACE/C]';
+    case 'hoverboard':
+      return 'RESONANCE DETECTED · SWITCH TO HOVERBOARD [4]';
+    case 'windsurf':
+      return 'RESONANCE DETECTED · SWITCH TO WINDSURF [5]';
+    case 'low_pass':
+      return 'RESONANCE DETECTED · LOW PASS IN AIRCRAFT [O]';
+    case 'submerged':
+      return 'RESONANCE DETECTED · DIVE ON FOOT [7]';
+    default:
+      return `RESONANCE DETECTED · ${raw.trim().toUpperCase()}`;
+  }
+}
+
+const ONFOOT_TOOL_LABELS: Readonly<Record<JourneymanToolKind, string>> = Object.freeze({
+  none: '',
+  scanner: 'SCANNER',
+  rangefinder: 'RANGE',
+  grapple: 'GRAPPLE',
+  repair: 'REPAIR',
+});
+
 export interface SpeederHudData {
   mode: VehicleMode;
   speedMs: number;
@@ -187,6 +219,8 @@ export interface SpeederHudData {
   transitionLabel?: string;
   transitionProgress?: number;
   transitionTargetMode?: VehicleMode;
+  /** Optional required claim mode when inside a secret radius in the wrong mode (zero spoiler leak). */
+  wrongModeHint?: string | null;
 }
 
 const SURFACE_BADGE_LABELS: Record<SurfaceMaterialKind, string> = {
@@ -616,6 +650,8 @@ export class FlightHud {
   private readonly radio = new RadioCaption();
   private receiving = false;
   private hoverAvailable = false;
+  private radioCaptionFromCockpit = false;
+  private lastRadioText = '';
   private readonly altitudeLabelEl: HTMLElement;
   private readonly supportEl: HTMLElement;
   private lastWet = false;
@@ -723,6 +759,8 @@ export class FlightHud {
   private readonly onFootInteractTextEl: HTMLElement;
   private readonly onFootModeTagEl: HTMLElement;
   private readonly onFootSurfaceEl: HTMLElement;
+  private readonly onFootToolBadgeEl: HTMLElement;
+  private readonly wrongModeHintEl: HTMLElement;
   private readonly onFootSpeedEl: HTMLElement;
   private readonly onFootChainEl: HTMLElement;
   private readonly onFootFlowFillEl: HTMLElement;
@@ -746,6 +784,9 @@ export class FlightHud {
   private lastOnFootInteractText = '';
   private lastOnFootModeTag = '';
   private lastOnFootSurface = '';
+  private lastOnFootToolLabel = '';
+  private lastWrongModeHintVis = false;
+  private lastWrongModeHintText = '';
   private lastOnFootSpeedStr = '';
   private lastOnFootChainRank = -1;
   private lastOnFootFlowPct = -1;
@@ -1012,6 +1053,9 @@ export class FlightHud {
         <span class="radio-rx-text" id="hud-radio-text"></span>
       </div>
 
+      <!-- Optional secret wrong-mode resonance cue (never leaks secret name, ID, or coords) -->
+      <div class="hud-wrong-mode-hint hud-hideable" id="hud-wrong-mode-hint" hidden aria-live="polite"></div>
+
       <!-- Retro-1979 Amphibious Speeder Telemetry Strip (Pure-Flow-compliant, auto-hidden in aircraft mode) -->
       <div class="hud-speeder-strip hud-hideable" id="hud-speeder-strip" hidden style="position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:none;flex-direction:column;align-items:center;gap:5px;pointer-events:none;font-family:'JetBrains Mono','IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#d6f8f4;text-shadow:0 1px 2px rgba(0,0,0,0.92),0 0 8px rgba(56,248,176,0.28);z-index:26;max-width:min(94vw,680px);">
         <div id="hud-speeder-trick-banner" style="display:none;align-items:center;gap:8px;padding:3px 11px;border:1px solid rgba(255,209,102,0.72);border-radius:3px;background:rgba(16,14,8,0.52);letter-spacing:0.14em;font-size:11px;font-weight:800;color:#ffd166;text-shadow:0 0 10px rgba(255,209,102,0.68),0 1px 2px rgba(0,0,0,0.95);">
@@ -1070,7 +1114,7 @@ export class FlightHud {
             </div>
           </div>
         </div>
-        <div id="hud-speeder-hint" style="font-size:8.5px;font-weight:700;letter-spacing:0.14em;color:rgba(214,248,244,0.86);background:rgba(7,14,20,0.56);border-radius:3px;padding:2px 8px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM</div>
+        <div id="hud-speeder-hint" style="font-size:8.5px;font-weight:700;letter-spacing:0.13em;color:rgba(214,248,244,0.86);background:rgba(7,14,20,0.56);border-radius:3px;padding:2px 8px;white-space:nowrap;">[O] CRAFT • [4] BOARD • [5] SAIL • [7] FOOT • [6] CAM • [F3] 1P • [F2] ATLAS</div>
       </div>
 
       <!-- On-Foot / Parkour Aerospace-Glass HUD Strip (Pure-Flow-compliant, shown strictly when mode === 'on_foot') -->
@@ -1085,6 +1129,7 @@ export class FlightHud {
             <div class="onfoot-meta-row">
               <span class="onfoot-mode-tag" id="hud-onfoot-mode-tag">ON&nbsp;FOOT</span>
               <span class="onfoot-surface-badge" id="hud-onfoot-surface">ROCK</span>
+              <span class="onfoot-tool-badge" id="hud-onfoot-tool" hidden></span>
             </div>
             <div class="onfoot-speed-row">
               <span class="onfoot-speed-val" id="hud-onfoot-speed">0.0</span>
@@ -1122,7 +1167,7 @@ export class FlightHud {
             </div>
           </div>
         </div>
-        <div class="onfoot-hints" id="hud-onfoot-hints">7&nbsp;FOOT · 6/F3&nbsp;CAM · F2&nbsp;ATLAS · Q&nbsp;TURN · R&nbsp;SCAN</div>
+        <div class="onfoot-hints" id="hud-onfoot-hints">[7/O] CRAFT · [E] INTERACT · [F] GRAPPLE · [C] SLIDE/ROLL · [B] RECALL · [R] SCAN · [Q] TURN · [1-3/G/X] TOOL · [6/F3] CAM · [F2] ATLAS</div>
       </div>
     `;
 
@@ -1141,6 +1186,8 @@ export class FlightHud {
     this.onFootInteractTextEl = root.querySelector('#hud-onfoot-interact-text')!;
     this.onFootModeTagEl = root.querySelector('#hud-onfoot-mode-tag')!;
     this.onFootSurfaceEl = root.querySelector('#hud-onfoot-surface')!;
+    this.onFootToolBadgeEl = root.querySelector('#hud-onfoot-tool')!;
+    this.wrongModeHintEl = root.querySelector('#hud-wrong-mode-hint')!;
     this.onFootSpeedEl = root.querySelector('#hud-onfoot-speed')!;
     this.onFootChainEl = root.querySelector('#hud-onfoot-chain')!;
     this.onFootFlowFillEl = root.querySelector('#hud-onfoot-flow-fill')!;
@@ -1393,6 +1440,12 @@ export class FlightHud {
     this.bearingSource = undefined;
     this.radio.clear();
     this.receiving = false;
+    this.radioCaptionFromCockpit = false;
+    this.lastRadioText = '';
+    if (this.radioTextEl.textContent !== '') {
+      this.radioTextEl.textContent = '';
+    }
+    this.radioEl.classList.remove('visible');
   }
 
   public transmissionLine(flight?: Readonly<FlightState>) {
@@ -1401,14 +1454,63 @@ export class FlightHud {
 
   public showRadioBark(text: string, durationSec = 5.2, squelch = true, source?: Readonly<FlightState>): void {
     if (source && !this.bearingSource && isTransmission(source.chorus, text)) {
+      this.radioCaptionFromCockpit = true;
       this.radio.transmit(source, text, durationSec);
       return;
     }
+    this.radioCaptionFromCockpit = false;
     this.radio.tune(instructorTemplate(text), durationSec, squelch);
   }
 
   public showRequestedReport(text: string, durationSec: number, squelch = true, source?: Readonly<FlightState>): void {
+    this.radioCaptionFromCockpit = Boolean(source);
     this.radio.tune(text, durationSec, squelch, true, source);
+  }
+
+  /**
+   * Advance and render radio / toast barks outside aircraft mode (`on_foot`, `hoverboard`,
+   * `windsurf`, `boarding`). Respects VHF plasma blackout and Pure Flow (`V`) suppression.
+   */
+  public advanceRadioOverlay(dt: number, vhfBlackout = false, pureFlow?: boolean): void {
+    if (pureFlow !== undefined) {
+      this.setPureFlow(pureFlow);
+    }
+    this.vhfBlackoutActive = Boolean(vhfBlackout);
+    const safeDt = Number.isFinite(dt) && dt > 0 ? clamp(dt, 0, 0.25) : 0;
+    const caption = this.radio.advance(safeDt);
+    const show = Boolean(caption) && !this.vhfBlackoutActive && !this.lastPureFlow;
+    this.receiving = show;
+    if (show) {
+      const text = this.radio.squelch ? `VHF 243 • ${caption}` : caption;
+      if (text !== this.lastRadioText || this.radioTextEl.textContent !== text) {
+        this.lastRadioText = text;
+        this.radioTextEl.textContent = text;
+      }
+    } else if (!caption && (this.lastRadioText !== '' || this.radioTextEl.textContent !== '')) {
+      this.lastRadioText = '';
+      this.radioTextEl.textContent = '';
+      this.radioCaptionFromCockpit = false;
+    }
+    this.radioEl.classList.toggle('visible', show);
+  }
+
+  /**
+   * Show or hide a spoiler-free cue when the player enters a secret radius in the wrong mode.
+   */
+  public setWrongModeHint(hint: string | null | undefined): void {
+    const formatted = formatWrongModeHint(hint);
+    const show = formatted.length > 0;
+    if (show !== this.lastWrongModeHintVis) {
+      this.lastWrongModeHintVis = show;
+      this.wrongModeHintEl.hidden = !show;
+    }
+    if (show && formatted !== this.lastWrongModeHintText) {
+      this.lastWrongModeHintText = formatted;
+      this.wrongModeHintEl.textContent = formatted;
+    } else if (!show && this.lastWrongModeHintText !== '') {
+      this.lastWrongModeHintText = '';
+      this.wrongModeHintEl.textContent = '';
+    }
   }
 
   public canShowHover(): boolean {
@@ -1447,6 +1549,10 @@ export class FlightHud {
     if (next) {
       this.hideMarkerPoolFrom(0);
       this.hideSpaceCuesDom();
+      // Clear stale cockpit VHF captions/bearings on dismount without wiping a fresh exterior bark.
+      if (this.radioCaptionFromCockpit || this.bearingSource) {
+        this.clearRadio();
+      }
     }
   }
 
@@ -1469,6 +1575,9 @@ export class FlightHud {
   public updateSpeederHud(data: SpeederHudData | null): void {
     if (data !== null && data.pureFlowDisabled !== undefined) {
       this.setPureFlow(data.pureFlowDisabled);
+    }
+    if (data !== null && data.wrongModeHint !== undefined) {
+      this.setWrongModeHint(data.wrongModeHint);
     }
     const isOnFoot = data !== null && data.mode === 'on_foot';
     const isAircraft = data !== null && data.mode === 'aircraft';
@@ -1514,8 +1623,8 @@ export class FlightHud {
       this.speederLiveMetricsEl.style.display = isTransition ? 'none' : 'flex';
       this.speederTransferEl.style.display = isTransition ? 'flex' : 'none';
       this.speederHintEl.textContent = isTransition
-        ? 'TRANSFER IN PROGRESS • [6] CAM'
-        : '[O] CRAFT • [4] BOARD • [5] SAIL • [6] CAM';
+        ? 'TRANSFER IN PROGRESS • [6] CAM • [F3] 1P'
+        : '[O] CRAFT • [4] BOARD • [5] SAIL • [7] FOOT • [6] CAM • [F3] 1P • [F2] ATLAS';
       if (isTransition) {
         this.resetSpeederTrickBannerDom();
       }
@@ -1779,7 +1888,10 @@ export class FlightHud {
     this.setSpeederModeActive(true);
     this.setOnFootStripVisible(true);
 
-    // 1. Mode & view tag (1P / 3P) + surface material badge
+    // 1. Mode & view tag (1P / 3P) + surface material badge + active tool badge
+    if (data.wrongModeHint !== undefined) {
+      this.setWrongModeHint(data.wrongModeHint);
+    }
     const isFp = data.firstPerson ?? tel?.firstPerson ?? data.cameraMode === 'first_person';
     const modeTagStr = isFp ? 'ON\u00a0FOOT // 1P' : 'ON\u00a0FOOT // 3P';
     if (modeTagStr !== this.lastOnFootModeTag) {
@@ -1809,9 +1921,20 @@ export class FlightHud {
       this.onFootSurfaceEl.style.borderColor = surfCol;
     }
 
-    // 2. Runner's Flow speed, flow bar & chain multiplier badge
-    const rawSpeed = data.flowSpeed ?? data.speedMps ?? data.speedMs ?? tel?.flowSpeed ?? tel?.speedMps ?? 0;
-    const safeSpeed = Number.isFinite(rawSpeed) ? Math.max(0, rawSpeed) : 0;
+    const activeTool: JourneymanToolKind = data.activeTool ?? tel?.activeTool ?? 'none';
+    const toolLabel = ONFOOT_TOOL_LABELS[activeTool] ?? '';
+    if (toolLabel !== this.lastOnFootToolLabel) {
+      this.lastOnFootToolLabel = toolLabel;
+      this.onFootToolBadgeEl.hidden = toolLabel.length === 0;
+      this.onFootToolBadgeEl.textContent = toolLabel;
+    }
+
+    // 2. Runner's Flow speed (never let flowSpeed=0 shadow live speedMps!), flow bar & chain multiplier badge
+    const flowSpdRaw = data.flowSpeed ?? tel?.flowSpeed ?? 0;
+    const trueSpdRaw = data.speedMps ?? data.speedMs ?? tel?.speedMps ?? 0;
+    const safeFlowSpd = Number.isFinite(flowSpdRaw) ? Math.max(0, flowSpdRaw) : 0;
+    const safeTrueSpd = Number.isFinite(trueSpdRaw) ? Math.max(0, trueSpdRaw) : 0;
+    const safeSpeed = Math.max(safeFlowSpd, safeTrueSpd);
     const speedStr = safeSpeed.toFixed(1);
     if (speedStr !== this.lastOnFootSpeedStr) {
       this.lastOnFootSpeedStr = speedStr;
@@ -2920,6 +3043,44 @@ export class FlightHud {
     const targetWorldLabel = targetWorld ? WORLD_SHORT_TAG[targetWorld] : '';
     const routeShownInMeta = Boolean(flight && route);
     const showTargetInOrbitalPill = Boolean(targetWorldLabel) && !routeShownInMeta;
+    // Aircraft-only Space / Reentry HUD cues run FIRST so #hud-orbital-pill deduplicates MAX-Q / corridor on the same frame.
+    if (!this.spaceHudExternalOverride) {
+      const spaceTel =
+        typeof sim.getSpaceDynamicsTelemetry === 'function'
+          ? sim.getSpaceDynamicsTelemetry()
+          : null;
+      const isChorusFlight = Boolean(flight?.chorus) || Boolean(spaceTel?.gatedByChorus);
+      const currentMode: VehicleMode =
+        typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
+      this.applySpaceDynamicsDom(
+        currentMode,
+        safeHudDt,
+        isChorusFlight,
+        spaceTel?.machNumber ?? mach,
+        Boolean(spaceTel?.machBoomActive),
+        Boolean(spaceTel?.sonicBoomCrossedThisTick),
+        spaceTel?.maxQ.normalizedLoad ?? maxQVal,
+        Boolean(spaceTel?.maxQ.overstressed),
+        entryCorridor === 'OPTIMAL' || entryCorridor === 'STEEP' || entryCorridor === 'SHALLOW'
+          ? entryCorridor
+          : '',
+        reentryHeat,
+        player.vel.y,
+        karmanFrac,
+        Boolean(
+          spaceTel &&
+            (spaceTel.reentryForces.dragSurgeAccel > 0.5 ||
+              spaceTel.reentryForces.skipLiftAccel > 0.5)
+        ),
+        Boolean(spaceTel?.vhfBlackout.blackoutActive),
+        spaceTel?.cloudPunch.lastEvent ?? 'NONE',
+        Boolean(spaceTel?.cloudPunch.punchedOutThisTick),
+        Boolean(spaceTel?.cloudPunch.punchedInThisTick),
+        spaceTel?.cloudPunch.whiteoutBloom ?? 0,
+        spaceTel?.cloudPunch.breakoutImpulse ?? 0
+      );
+    }
+
     let baseStr = '';
     if (isExpedition && karmanFrac >= 1.0) {
       baseStr = 'ORBITAL BREAKOUT';
@@ -2932,13 +3093,14 @@ export class FlightHud {
     if (reentryHeat > 0.08) {
       const heatPct = Math.round(reentryHeat * 100);
       baseStr = baseStr ? `${baseStr} • HEAT ${heatPct}%` : `RE-ENTRY ${heatPct}%`;
-    } else if (maxQVal > 0.55) {
+    } else if (maxQVal > 0.55 && !this.lastMaxQVis) {
       const maxQPct = Math.round(maxQVal * 100);
       baseStr = baseStr ? `${baseStr} • MAX-Q ${maxQPct}%` : `MAX-Q ${maxQPct}%`;
     }
 
     const showCorridor =
       Boolean(entryCorridor) &&
+      !this.lastCorridorVis &&
       (player.vel.y < -4 || reentryHeat > 0.06);
     const corrStr =
       showCorridor && entryCorridor
@@ -3006,44 +3168,6 @@ export class FlightHud {
         this.lastOrbitalColor = orbitalColor;
         this.orbitalPillEl.style.color = orbitalColor;
       }
-    }
-
-    // Aircraft-only Space / Reentry HUD cues (auto-driven from sim telemetry unless externally overridden)
-    if (!this.spaceHudExternalOverride) {
-      const spaceTel =
-        typeof sim.getSpaceDynamicsTelemetry === 'function'
-          ? sim.getSpaceDynamicsTelemetry()
-          : null;
-      const isChorusFlight = Boolean(flight?.chorus) || Boolean(spaceTel?.gatedByChorus);
-      const currentMode: VehicleMode =
-        typeof sim.getVehicleMode === 'function' ? sim.getVehicleMode() : 'aircraft';
-      this.applySpaceDynamicsDom(
-        currentMode,
-        safeHudDt,
-        isChorusFlight,
-        spaceTel?.machNumber ?? mach,
-        Boolean(spaceTel?.machBoomActive),
-        Boolean(spaceTel?.sonicBoomCrossedThisTick),
-        spaceTel?.maxQ.normalizedLoad ?? maxQVal,
-        Boolean(spaceTel?.maxQ.overstressed),
-        entryCorridor === 'OPTIMAL' || entryCorridor === 'STEEP' || entryCorridor === 'SHALLOW'
-          ? entryCorridor
-          : '',
-        reentryHeat,
-        player.vel.y,
-        karmanFrac,
-        Boolean(
-          spaceTel &&
-            (spaceTel.reentryForces.dragSurgeAccel > 0.5 ||
-              spaceTel.reentryForces.skipLiftAccel > 0.5)
-        ),
-        Boolean(spaceTel?.vhfBlackout.blackoutActive),
-        spaceTel?.cloudPunch.lastEvent ?? 'NONE',
-        Boolean(spaceTel?.cloudPunch.punchedOutThisTick),
-        Boolean(spaceTel?.cloudPunch.punchedInThisTick),
-        spaceTel?.cloudPunch.whiteoutBloom ?? 0,
-        spaceTel?.cloudPunch.breakoutImpulse ?? 0
-      );
     }
 
     // Minimal pure optical JEV LIVE micro-tag when live server is active
@@ -3219,10 +3343,16 @@ export class FlightHud {
     if (this.receiving) {
       const recovery = stalled ? stallAction(player.aero.alpha, invertPitch) : 'STEADY PITCH';
       const text = bearing || 'VHF 243 • ' + pitchText(caption, invertPitch).replace('{recover}', recovery);
-      if (this.radioTextEl.textContent !== text) this.radioTextEl.textContent = text;
+      this.radioCaptionFromCockpit = true;
+      if (this.radioTextEl.textContent !== text) {
+        this.lastRadioText = text;
+        this.radioTextEl.textContent = text;
+      }
     } else if (caption && !glassOnly) {
       // A hazard or plasma blackout cancels the transmission rather than resuming half a message.
       this.radio.clear();
+      this.radioCaptionFromCockpit = false;
+      this.lastRadioText = '';
     }
     this.radioEl.classList.toggle('visible', !vhfBlocked && channel === 'radio');
     const showDirective = channel === 'directive' &&
@@ -3790,7 +3920,7 @@ export class FlightHud {
       topLeftInsetY +
       (this.submersionStripEl.hidden ? 56 : 94) +
       (this.lastOrbitalVis ? 18 : 0) +
-      (this.lastSpaceCuesVis ? 28 : 0);
+      (this.lastSpaceCuesVis ? 56 : 0);
     if (m.x - m.halfW * 0.65 < topLeftRight && m.y - m.topExtent < topLeftBottom) {
       m.y = Math.max(m.y, topLeftBottom + m.topExtent + 6);
     }
@@ -3957,7 +4087,9 @@ export class FlightHud {
       const hpPct = Math.round((enemy.harmony / enemy.maxHarmony) * 100);
       const enemyTitle = enemy.name.toUpperCase();
       const stallTag = enemy.aero.isStalled ? ' [STL]' : '';
-      const estHalfW = clamp(Math.max(54, enemyTitle.length * 3.9 + 14), 54, 88);
+      const secondaryText = `${dist}M • ${hpPct}%${stallTag}`;
+      const maxLabelChars = Math.max(enemyTitle.length, secondaryText.length);
+      const estHalfW = clamp(Math.max(54, maxLabelChars * 4.0 + 16), 54, 118);
 
       const d = this.markerDescriptors[count++];
       d.priority = isLocked ? 260 : 210;
@@ -3967,7 +4099,7 @@ export class FlightHud {
       d.y = my;
       d.halfW = estHalfW;
       d.topExtent = 14;
-      d.botExtent = 38;
+      d.botExtent = 44;
       d.rootClass = `target-diamond${isLocked ? ' locked' : ''}${onScreen ? '' : ' offscreen'}`;
       d.shapeClass = 'diamond-box';
       d.shapeVisible = true;
@@ -3976,7 +4108,7 @@ export class FlightHud {
       d.secondaryClass = '';
       d.secondaryVisible = true;
       d.primaryText = enemyTitle;
-      d.secondaryText = `${dist}M • ${hpPct}%${stallTag}`;
+      d.secondaryText = secondaryText;
       d.scale = 1;
       d.opacity = 1;
     }
@@ -4080,7 +4212,7 @@ export class FlightHud {
       const pullTag = isNearby && pullPct >= 2 ? ` • ${pullPct}%G` : '';
       const titleText = `${body.name.toUpperCase()} • ${surfaceDist}M${pullTag}`;
       const labelChars = Math.max(titleText.length, slingshotReady ? 24 : 0);
-      const estHalfW = clamp(Math.max(76, labelChars * 3.6 + 12), 76, 118);
+      const estHalfW = clamp(Math.max(76, labelChars * 4.0 + 18) * markerScale, 76, 126);
 
       const d = this.markerDescriptors[count++];
       d.priority = slingshotReady ? 175 : isNearby ? 130 : 85;
@@ -4089,8 +4221,8 @@ export class FlightHud {
       d.x = mx;
       d.y = my;
       d.halfW = estHalfW;
-      d.topExtent = 18;
-      d.botExtent = slingshotReady ? 66 : 48;
+      d.topExtent = 18 * markerScale;
+      d.botExtent = (slingshotReady ? 66 : 44) * markerScale;
       d.rootClass = `grav-well-marker${inPeriapsis ? ' in-periapsis' : ''}${
         slingshotReady ? ' slingshot-ready' : ''
       } ${isNearby ? 'nearby' : 'distant'}${onScreen ? '' : ' offscreen'}`;
@@ -4129,7 +4261,7 @@ export class FlightHud {
       this.markerDescriptors[j + 1] = cur;
     }
 
-    // 6. Deterministic vertical de-overlap pass (synced 1:1 with applyMarkerExclusionZones!)
+    // 6. Deterministic 2D AABB de-overlap pass (synced 1:1 with applyMarkerExclusionZones, zero-alloc!)
     const mirrorLeft = w * 0.26;
     const mirrorRight = w * 0.74;
     const heroActive = this.lastDirVis && this.lastDirStage === 'hero' && !this.lastDirSuppressed;
@@ -4138,18 +4270,23 @@ export class FlightHud {
     const alertRight = w * 0.76;
     const baseMinY = Math.max(56, Math.round(h * 0.076));
     const baseAlertY = heroActive ? Math.max(286, Math.round(h * 0.375)) : Math.max(242, Math.round(h * 0.305));
-    for (let pass = 0; pass < 6; pass++) {
+    const padX = 12;
+    const padY = 10;
+    for (let pass = 0; pass < 10; pass++) {
       let moved = false;
       for (let i = 0; i < count; i++) {
         const a = this.markerDescriptors[i];
         for (let j = i + 1; j < count; j++) {
           const b = this.markerDescriptors[j];
-          const horizThresh = Math.max(142, a.halfW + b.halfW + 16);
-          if (Math.abs(a.x - b.x) >= horizThresh) continue;
+          const horizThresh = a.halfW + b.halfW + padX;
+          const dx = b.x - a.x;
+          if (Math.abs(dx) >= horizThresh) continue;
 
-          const minVertSep = Math.max(36, Math.min(86, a.botExtent + b.topExtent + 12));
           const dy = b.y - a.y;
-          if (Math.abs(dy) >= minVertSep) continue;
+          const sepDown = a.botExtent + b.topExtent + padY;
+          const sepUp = b.botExtent + a.topExtent + padY;
+          const reqVertSep = dy >= 0 ? sepDown : sepUp;
+          if (Math.abs(dy) >= reqVertSep) continue;
 
           const maxEdgeY = Math.max(
             baseMinY + b.topExtent + 40,
@@ -4166,20 +4303,91 @@ export class FlightHud {
           if (inAlertX) {
             floorY = Math.max(floorY, baseAlertY + Math.max(0, b.topExtent - 14));
           }
-          const downY = a.y + minVertSep;
-          const upY = a.y - minVertSep;
 
-          if (dy < 0 && upY >= floorY) {
-            b.y = upY;
-          } else if (downY <= maxEdgeY) {
+          const origBx = b.x;
+          const origBy = b.y;
+          let bestX = origBx;
+          let bestY = origBy;
+          let bestCost = Infinity;
+
+          // Candidate 0: push down below `a`
+          const downY = a.y + sepDown;
+          if (downY <= maxEdgeY) {
+            b.x = origBx;
             b.y = downY;
-          } else if (upY >= floorY) {
-            b.y = upY;
-          } else {
-            b.x += b.x >= a.x ? 26 : -26;
+            this.applyMarkerExclusionZones(b, w, h, baseMirrorY);
+            const clearY = Math.abs(b.y - a.y) >= (b.y >= a.y ? sepDown : sepUp);
+            const clearX = Math.abs(b.x - a.x) >= horizThresh;
+            if (clearX || clearY) {
+              const cost = Math.hypot(b.x - b.origX, b.y - b.origY);
+              if (cost < bestCost) {
+                bestCost = cost;
+                bestX = b.x;
+                bestY = b.y;
+              }
+            }
           }
+
+          // Candidate 1: push up above `a`
+          const upY = a.y - sepUp;
+          if (upY >= floorY) {
+            b.x = origBx;
+            b.y = upY;
+            this.applyMarkerExclusionZones(b, w, h, baseMirrorY);
+            const clearY = Math.abs(b.y - a.y) >= (b.y >= a.y ? sepDown : sepUp);
+            const clearX = Math.abs(b.x - a.x) >= horizThresh;
+            if (clearX || clearY) {
+              const cost = Math.hypot(b.x - b.origX, b.y - b.origY) + (dy >= 0 ? 12 : 0);
+              if (cost < bestCost) {
+                bestCost = cost;
+                bestX = b.x;
+                bestY = b.y;
+              }
+            }
+          }
+
+          // Candidate 2: shift fully right past `a`
+          b.x = a.x + horizThresh + 2;
+          b.y = origBy;
           this.applyMarkerExclusionZones(b, w, h, baseMirrorY);
-          moved = true;
+          if (
+            Math.abs(b.x - a.x) >= horizThresh ||
+            Math.abs(b.y - a.y) >= (b.y >= a.y ? sepDown : sepUp)
+          ) {
+            const cost = Math.hypot(b.x - b.origX, b.y - b.origY) + 8;
+            if (cost < bestCost) {
+              bestCost = cost;
+              bestX = b.x;
+              bestY = b.y;
+            }
+          }
+
+          // Candidate 3: shift fully left past `a`
+          b.x = a.x - horizThresh - 2;
+          b.y = origBy;
+          this.applyMarkerExclusionZones(b, w, h, baseMirrorY);
+          if (
+            Math.abs(b.x - a.x) >= horizThresh ||
+            Math.abs(b.y - a.y) >= (b.y >= a.y ? sepDown : sepUp)
+          ) {
+            const cost = Math.hypot(b.x - b.origX, b.y - b.origY) + 8;
+            if (cost < bestCost) {
+              bestCost = cost;
+              bestX = b.x;
+              bestY = b.y;
+            }
+          }
+
+          if (bestCost < Infinity) {
+            b.x = bestX;
+            b.y = bestY;
+            moved = true;
+          } else {
+            // Absolute fallback when corner-clamped: stack below/above without re-clamping X onto `a`
+            b.x = origBx;
+            b.y = dy < 0 ? upY : downY;
+            moved = true;
+          }
         }
       }
       if (!moved) break;

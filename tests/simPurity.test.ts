@@ -37,7 +37,8 @@ function collectTsFiles(dir: string, out: string[] = []): string[] {
  * so comment text mentioning `three` never triggers false positives.
  */
 function stripComments(source: string): string {
-  let out = '';
+  const chunks: string[] = [];
+  let start = 0;
   let i = 0;
   const len = source.length;
   while (i < len) {
@@ -46,13 +47,10 @@ function stripComments(source: string): string {
 
     if (ch === "'" || ch === '"' || ch === '`') {
       const quote = ch;
-      out += ch;
       i++;
       while (i < len) {
         const sc = source[i];
-        out += sc;
         if (sc === '\\' && i + 1 < len) {
-          out += source[i + 1];
           i += 2;
           continue;
         }
@@ -63,23 +61,28 @@ function stripComments(source: string): string {
     }
 
     if (ch === '/' && next === '/') {
+      if (i > start) chunks.push(source.slice(start, i));
       i += 2;
       while (i < len && source[i] !== '\n') i++;
+      start = i;
       continue;
     }
 
     if (ch === '/' && next === '*') {
+      if (i > start) chunks.push(source.slice(start, i));
       i += 2;
       while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i++;
       i += 2;
-      out += ' ';
+      chunks.push(' ');
+      start = i;
       continue;
     }
 
-    out += ch;
     i++;
   }
-  return out;
+  if (start === 0) return source;
+  if (start < len) chunks.push(source.slice(start));
+  return chunks.join('');
 }
 
 function extractImportSpecifiers(source: string): string[] {
@@ -87,7 +90,8 @@ function extractImportSpecifiers(source: string): string[] {
   const specifiers: string[] = [];
 
   // Static import/export ... from 'spec' (multiline safe, covers `import type` and `export type`)
-  const fromRe = /\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+  // Restrict clause wildcard to `[^;'"]*` so statements without `from` never backtrack across the file.
+  const fromRe = /\b(?:import|export)\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
   for (const match of clean.matchAll(fromRe)) {
     const full = match[0];
     // Reject accidental matches like `export const foo = 'bar'` where there is no `from`
@@ -112,9 +116,19 @@ function isThreeSpecifier(specifier: string): boolean {
   return specifier === 'three' || specifier.startsWith('three/');
 }
 
-function resolveRelativeModule(fromFile: string, specifier: string): string | null {
+function resolveRelativeModule(
+  fromFile: string,
+  specifier: string,
+  resolveCache: Map<string, string | null>
+): string | null {
   if (!specifier.startsWith('./') && !specifier.startsWith('../')) return null;
-  const base = path.resolve(path.dirname(fromFile), specifier);
+  const dir = path.dirname(fromFile);
+  const cacheKey = `${dir}\0${specifier}`;
+  if (resolveCache.has(cacheKey)) {
+    return resolveCache.get(cacheKey)!;
+  }
+
+  const base = path.resolve(dir, specifier);
   const candidates = [
     base,
     `${base}.ts`,
@@ -122,42 +136,79 @@ function resolveRelativeModule(fromFile: string, specifier: string): string | nu
     base.endsWith('.js') ? `${base.slice(0, -3)}.ts` : '',
     base.endsWith('.mjs') ? `${base.slice(0, -4)}.ts` : '',
     path.join(base, 'index.ts'),
-  ].filter(Boolean);
+  ];
 
+  let resolved: string | null = null;
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      return candidate;
+    if (!candidate) continue;
+    if (fs.statSync(candidate, { throwIfNoEntry: false })?.isFile()) {
+      resolved = candidate;
+      break;
     }
   }
-  return null;
+  resolveCache.set(cacheKey, resolved);
+  return resolved;
 }
+
+type FileGraphEdges = {
+  threeSpecs: string[];
+  deps: string[];
+};
 
 function findThreeLeaks(entryFiles: readonly string[]): string[] {
   const leaks: string[] = [];
   const seenLeakKey = new Set<string>();
+  const resolveCache = new Map<string, string | null>();
+  const fileEdgesCache = new Map<string, FileGraphEdges>();
+
+  const getFileEdges = (file: string): FileGraphEdges => {
+    const cached = fileEdgesCache.get(file);
+    if (cached) return cached;
+
+    const source = fs.readFileSync(file, 'utf8');
+    const specifiers = extractImportSpecifiers(source);
+    const threeSpecs: string[] = [];
+    const deps: string[] = [];
+    const seenDeps = new Set<string>();
+
+    for (const spec of specifiers) {
+      if (isThreeSpecifier(spec)) {
+        threeSpecs.push(spec);
+        continue;
+      }
+      const resolved = resolveRelativeModule(file, spec, resolveCache);
+      if (resolved && !seenDeps.has(resolved)) {
+        seenDeps.add(resolved);
+        deps.push(resolved);
+      }
+    }
+
+    const edges: FileGraphEdges = { threeSpecs, deps };
+    fileEdgesCache.set(file, edges);
+    return edges;
+  };
 
   for (const entry of entryFiles) {
     const visited = new Set<string>([entry]);
     const queue: Array<{ file: string; chain: string[] }> = [
       { file: entry, chain: [path.relative(REPO_ROOT, entry)] },
     ];
+    let head = 0;
 
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      const source = fs.readFileSync(current.file, 'utf8');
-      const specifiers = extractImportSpecifiers(source);
+    while (head < queue.length) {
+      const current = queue[head++];
+      const edges = getFileEdges(current.file);
 
-      for (const spec of specifiers) {
-        if (isThreeSpecifier(spec)) {
-          const chainText = `${current.chain.join(' -> ')} -> ${spec}`;
-          if (!seenLeakKey.has(chainText)) {
-            seenLeakKey.add(chainText);
-            leaks.push(chainText);
-          }
-          continue;
+      for (const spec of edges.threeSpecs) {
+        const chainText = `${current.chain.join(' -> ')} -> ${spec}`;
+        if (!seenLeakKey.has(chainText)) {
+          seenLeakKey.add(chainText);
+          leaks.push(chainText);
         }
-        const resolved = resolveRelativeModule(current.file, spec);
-        if (!resolved || visited.has(resolved)) continue;
+      }
+
+      for (const resolved of edges.deps) {
+        if (visited.has(resolved)) continue;
         visited.add(resolved);
         queue.push({
           file: resolved,

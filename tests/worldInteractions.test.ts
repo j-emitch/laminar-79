@@ -1,5 +1,9 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { countSceneDrawables } from '../src/perf/geometryOptimizer';
 import { FLIGHT_WORLDS, type FlightWorld } from '../src/sim/flightMastery';
+import { RegionTerrain } from '../src/sim/regionTerrain';
+import { getTerrainPreset, type TerrainBiomeId } from '../src/sim/terrain';
 import {
   buildWorldInteractables,
   createNearestGrappleAnchorResult,
@@ -15,6 +19,7 @@ import {
   createJourneymanToolOutput,
   createJourneymanToolState,
   cycleJourneymanTool,
+  GRAPPLE_COOLDOWN_SEC,
   GRAPPLE_MAX_ACCEL_MPS2,
   GRAPPLE_RELEASE_DIST_M,
   GRAPPLE_STAMINA_COST,
@@ -27,6 +32,38 @@ import {
   stepJourneymanTools,
   type JourneymanToolInput,
 } from '../src/sim/journeymanTools';
+import {
+  BEACON_HALO_FRAG,
+  BEACON_HALO_VERT,
+  buildWorldInteractionsVisual,
+  GRAPPLE_CUE_FRAG,
+  GRAPPLE_CUE_VERT,
+  INTERACTABLE_EMISSIVE_FRAG,
+  INTERACTABLE_EMISSIVE_VERT,
+  THIN_ICE_FRAG,
+  THIN_ICE_VERT,
+  WORLD_INTERACTIONS_MAX_DRAWABLES,
+  WORLD_INTERACTIONS_MAX_EMISSIVE,
+} from '../src/render/worldInteractionsVisual';
+
+const WORLD_TO_BIOME: Record<FlightWorld, TerrainBiomeId> = {
+  calibration: 'aurelia_mesa',
+  twin_mirrors: 'saturnia_spires',
+  roche_slingshot: 'orion_ridge',
+  grand_harmonic: 'hyperion_trench',
+  velvet_shear: 'calypso_canyon',
+  vulcan_caldera: 'obsidian_caldera',
+  borealis_fjord: 'aurora_fjord',
+  free_flight: 'orrery_lab',
+};
+
+const INTENTIONAL_WATER_IDS = new Set([
+  'pelagia_buoy_channel',
+  'pelagia_buoy_lagoon',
+  'pelagia_tidal_bell',
+  'borealis_thin_ice_1',
+  'borealis_thin_ice_2',
+]);
 
 const EXPECTED_KINDS_BY_WORLD: Record<FlightWorld, InteractableKind[]> = {
   calibration: ['crampon_anchor', 'ice_core_beacon', 'alpine_windsock'],
@@ -71,7 +108,7 @@ function baseToolInput(overrides: Partial<JourneymanToolInput> = {}): Journeyman
 }
 
 describe('worldInteractions registry', () => {
-  it('builds deterministic, grounded interactables and >= 2 grapple anchors for all 8 worlds', () => {
+  it('builds deterministic, grounded interactables and keeps dry props at groundHeight even with water above terrain', () => {
     for (const worldId of FLIGHT_WORLDS) {
       const waterFn = mockWaterForWorld(worldId);
       const regA = buildWorldInteractables(worldId, mockTerrain, waterFn);
@@ -103,13 +140,58 @@ describe('worldInteractions registry', () => {
           expect(item.submerged).toBe(true);
           expect(item.pos.y).toBeGreaterThanOrEqual(expectedGround);
           expect(item.pos.y).toBeLessThan(expectedWater);
-        } else if (expectedWater > -900 && expectedWater > expectedGround + 0.15) {
+        } else if (
+          (item.kind === 'tidal_bell' || item.kind === 'thin_ice_patch') &&
+          expectedWater > -900 &&
+          expectedWater > expectedGround + 0.15
+        ) {
           expect(item.pos.y).toBeCloseTo(expectedWater, 5);
+          expect(item.submerged).toBe(false);
         } else {
+          // Dry-land props must NEVER float onto the water surface.
           expect(item.pos.y).toBeCloseTo(expectedGround, 5);
+          expect(item.submerged).toBe(false);
         }
       }
     }
+  });
+
+  it('places ZERO dry-land interactables over water across all 8 worlds on RegionTerrain(extended = true)', () => {
+    let drownedDryCount = 0;
+    const drownedDetails: string[] = [];
+
+    for (const worldId of FLIGHT_WORLDS) {
+      const terrain = new RegionTerrain(getTerrainPreset(WORLD_TO_BIOME[worldId]));
+      terrain.extended = true;
+      const reg = buildWorldInteractables(
+        worldId,
+        (x, z) => terrain.heightAt(x, z),
+        (x, z) => terrain.waterHeightAt(x, z)
+      );
+
+      for (const item of reg.items) {
+        const gY = terrain.heightAt(item.pos.x, item.pos.z);
+        const wY = terrain.waterHeightAt(item.pos.x, item.pos.z);
+        const hasWater = wY > -900;
+
+        if (INTENTIONAL_WATER_IDS.has(item.id)) {
+          expect(hasWater && wY > gY + 0.5, `${worldId}/${item.id} should sit over water`).toBe(true);
+          continue;
+        }
+
+        if (hasWater && gY <= wY + 0.5) {
+          drownedDryCount++;
+          drownedDetails.push(`${worldId}/${item.id}: gY=${gY.toFixed(2)} wY=${wY.toFixed(2)}`);
+        }
+
+        expect(item.pos.y).toBeCloseTo(gY, 5);
+        expect(item.submerged).toBe(false);
+        const sample = terrain.sample({ x: item.pos.x, y: gY, z: item.pos.z });
+        expect(sample.normal.y, `${worldId}/${item.id} slope`).toBeGreaterThanOrEqual(0.7);
+      }
+    }
+
+    expect(drownedDryCount, drownedDetails.join('\n')).toBe(0);
   });
 
   it('finds nearest interactable zero-GC with prompt label, action verb, and progress', () => {
@@ -508,4 +590,208 @@ describe('journeymanTools state machine', () => {
     );
     expect(out.repairCompletedThisTick).toBe(false);
   });
+
+  it('refines terrain rangefinder ray-march with 5-step binary search to < 0.5m precision', () => {
+    const state = createJourneymanToolState();
+    const out = createJourneymanToolOutput();
+
+    // Flat plane at y=0 probed from several non-grid altitudes.
+    for (const h of [50, 123.7, 317.4, 612.8]) {
+      stepJourneymanTools(
+        state,
+        out,
+        baseToolInput({
+          requestedTool: 'rangefinder',
+          eyePos: { x: 0, y: h, z: 0 },
+          aimDir: { x: 0, y: -1, z: 0 },
+        }),
+        0.016,
+        undefined,
+        () => 0
+      );
+      expect(out.rangefinderHasLock).toBe(true);
+      expect(out.rangefinderTargetLabel).toBe('TERRAIN');
+      expect(Math.abs(out.rangefinderDistM - h)).toBeLessThan(0.5);
+    }
+
+    // Sloped ridge: ground rises to y=20 at z=-100 along a pitched ray.
+    const slopeZ = 100;
+    const slopeY = 20;
+    const expectedDist = Math.hypot(slopeZ, slopeY);
+    const invLen = 1 / expectedDist;
+    stepJourneymanTools(
+      state,
+      out,
+      baseToolInput({
+        requestedTool: 'rangefinder',
+        eyePos: { x: 0, y: 0, z: 0 },
+        aimDir: { x: 0, y: slopeY * invLen, z: -slopeZ * invLen },
+      }),
+      0.016,
+      undefined,
+      (_x, z) => (z <= -slopeZ ? 80 : 0)
+    );
+    expect(out.rangefinderHasLock).toBe(true);
+    expect(Math.abs(out.rangefinderDistM - expectedDist)).toBeLessThan(0.5);
+  });
+
+  it('releases, stows immediately, and queues requested tool on blocked mid-grapple switch', () => {
+    const reg = buildWorldInteractables('vulcan_caldera', () => 10, () => -999);
+    const post = reg.grappleAnchors[0];
+    const state = createJourneymanToolState();
+    const out = createJourneymanToolOutput();
+
+    const startPos = { x: post.anchorPos.x, y: 10, z: post.anchorPos.z + 24 };
+    const aimDir = { x: 0, y: (post.anchorPos.y - (startPos.y + 1.62)) / 24, z: -1 };
+
+    // Cast grapple toward anchor.
+    stepJourneymanTools(
+      state,
+      out,
+      baseToolInput({
+        requestedTool: 'grapple',
+        primaryPressed: true,
+        primaryHeld: true,
+        playerPos: startPos,
+        eyePos: { x: startPos.x, y: startPos.y + 1.62, z: startPos.z },
+        aimDir,
+      }),
+      0.016,
+      reg
+    );
+    expect(state.grapplePhase).toBe('casting');
+
+    // Request scanner while casting (blocked transition): releases cable, stows to 'none', queues 'scanner'.
+    stepJourneymanTools(
+      state,
+      out,
+      baseToolInput({ requestedTool: 'scanner', primaryHeld: true, playerPos: startPos, aimDir }),
+      0.016,
+      reg
+    );
+    expect(out.grappleReleasedThisTick).toBe(true);
+    expect(out.activeTool).toBe('none');
+    expect(out.toolTransitionedThisTick).toBe(true);
+    expect(state.pendingTool).toBe('scanner');
+    expect(state.grapplePhase).toBe('cooldown');
+
+    // Advance past grapple cooldown; queued scanner auto-equips cleanly.
+    const ticks = Math.ceil((GRAPPLE_COOLDOWN_SEC + 0.1) / 0.05);
+    let autoEquipped = false;
+    for (let i = 0; i < ticks; i++) {
+      stepJourneymanTools(state, out, baseToolInput({ playerPos: startPos, aimDir }), 0.05, reg);
+      if (out.activeTool === 'scanner' && out.toolTransitionedThisTick) {
+        autoEquipped = true;
+        break;
+      }
+    }
+    expect(autoEquipped).toBe(true);
+    expect(state.pendingTool).toBeNull();
+    expect(state.activeTool).toBe('scanner');
+  });
 });
+
+describe('worldInteractionsVisual renderer', () => {
+  it('stays <= 6 drawables across all 8 worlds, enforces emissive <= 0.65, updates Borealis thin-ice states, and disposes idempotently', () => {
+    for (const worldId of FLIGHT_WORLDS) {
+      const terrain = new RegionTerrain(getTerrainPreset(WORLD_TO_BIOME[worldId]));
+      terrain.extended = true;
+      const reg = buildWorldInteractables(
+        worldId,
+        (x, z) => terrain.heightAt(x, z),
+        (x, z) => terrain.waterHeightAt(x, z)
+      );
+      const handle = buildWorldInteractionsVisual(reg, { maxEmissive: 1.5 });
+
+      const counts = countSceneDrawables(handle.group);
+      const total = counts.meshes + counts.instancedMeshes;
+      expect(total, `${worldId} drawable count`).toBeLessThanOrEqual(WORLD_INTERACTIONS_MAX_DRAWABLES);
+      expect(handle.getDrawableCount()).toBe(total);
+      expect(handle.maxEmissive).toBe(WORLD_INTERACTIONS_MAX_EMISSIVE);
+
+      handle.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+          const mat = obj.material;
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            expect(mat.emissiveIntensity).toBeLessThanOrEqual(WORLD_INTERACTIONS_MAX_EMISSIVE);
+          } else if (mat instanceof THREE.ShaderMaterial && mat.uniforms.uMaxEmissive) {
+            expect(mat.uniforms.uMaxEmissive.value).toBeLessThanOrEqual(
+              WORLD_INTERACTIONS_MAX_EMISSIVE
+            );
+          }
+        }
+      });
+
+      const firstAnchor = reg.grappleAnchors[0];
+      const firstItem = reg.items[0];
+      handle.update(1.25, firstItem.pos, firstItem.id, firstAnchor?.id ?? null, { x: 1, z: 0 });
+
+      if (firstAnchor) {
+        const cueMesh = handle.group.getObjectByName(
+          'world_interactables_grapple_cues'
+        ) as THREE.InstancedMesh | null;
+        expect(cueMesh).not.toBeNull();
+        const cueAttr = cueMesh!.geometry.getAttribute('aInstanceCue') as THREE.InstancedBufferAttribute;
+        expect(cueAttr.array[3]).toBeCloseTo(1.0, 4);
+      }
+
+      if (worldId === 'borealis_fjord') {
+        expect(handle.thinIceCount).toBeGreaterThanOrEqual(2);
+        expect(handle.thinIceMaterial).not.toBeNull();
+        const patch = reg.thinIcePatches[0];
+        expect(handle.getThinIceFractureState(patch.id)).toBe('intact');
+
+        for (let i = 0; i < 60; i++) {
+          stepThinIcePatches(reg, patch.pos, 0.4, 0.05, true);
+        }
+        handle.update(2.5, patch.pos);
+        expect(handle.getThinIceFractureState(patch.id)).toBe('ruptured');
+      } else {
+        expect(handle.thinIceCount).toBe(0);
+      }
+
+      // Idempotent disposal check.
+      expect(handle.isDisposed()).toBe(false);
+      handle.dispose();
+      expect(handle.isDisposed()).toBe(true);
+      expect(handle.group.children.length).toBe(0);
+      expect(() => handle.dispose()).not.toThrow();
+    }
+  });
+
+  it('keeps all exported GLSL shaders free of reserved words, dead uniforms, and inverted smoothsteps', () => {
+    const shaders: Array<[string, string]> = [
+      ['INTERACTABLE_EMISSIVE_VERT', INTERACTABLE_EMISSIVE_VERT],
+      ['INTERACTABLE_EMISSIVE_FRAG', INTERACTABLE_EMISSIVE_FRAG],
+      ['GRAPPLE_CUE_VERT', GRAPPLE_CUE_VERT],
+      ['GRAPPLE_CUE_FRAG', GRAPPLE_CUE_FRAG],
+      ['BEACON_HALO_VERT', BEACON_HALO_VERT],
+      ['BEACON_HALO_FRAG', BEACON_HALO_FRAG],
+      ['THIN_ICE_VERT', THIN_ICE_VERT],
+      ['THIN_ICE_FRAG', THIN_ICE_FRAG],
+    ];
+    const reservedRe = /\b(active|input|output|filter|sample|half|fixed|flat|centroid|patch)\b/g;
+    const smoothRe = /\bsmoothstep\s*\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,/g;
+    const uniformRe = /\buniform\s+\w+\s+(\w+)\s*;/g;
+
+    for (const [label, src] of shaders) {
+      const clean = src.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ');
+      expect(clean.match(reservedRe) ?? [], `${label} reserved words`).toEqual([]);
+
+      smoothRe.lastIndex = 0;
+      let sm: RegExpExecArray | null;
+      while ((sm = smoothRe.exec(clean)) !== null) {
+        expect(Number(sm[1]), `${label} smoothstep(${sm[1]}, ${sm[2]})`).toBeLessThan(Number(sm[2]));
+      }
+
+      uniformRe.lastIndex = 0;
+      let um: RegExpExecArray | null;
+      while ((um = uniformRe.exec(clean)) !== null) {
+        const name = um[1];
+        const refs = clean.match(new RegExp(`\\b${name}\\b`, 'g')) ?? [];
+        expect(refs.length, `${label} dead uniform ${name}`).toBeGreaterThan(1);
+      }
+    }
+  });
+});
+

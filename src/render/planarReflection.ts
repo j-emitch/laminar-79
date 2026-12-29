@@ -101,11 +101,19 @@ export interface PlanarReflectionScheduleInput {
   slotOffset?: number;
 }
 
+export const PLANAR_PASS_UNIFORM_NAME = 'uIsPlanarPass' as const;
+
+export interface PlanarClipUniforms {
+  uIsPlanarPass: { value: number };
+  uWaterClipY: { value: number };
+}
+
 export interface PlanarReflectionUniforms {
   uPlanarReflectionMap: { value: THREE.Texture | null };
   uPlanarReflectionMatrix: { value: THREE.Matrix4 };
   uWaterClipY: { value: number };
   uHasPlanarReflection: { value: number };
+  uIsPlanarPass: { value: number };
 }
 
 /**
@@ -158,6 +166,47 @@ export function getFrameRtSlot(frameIndex: number): RenderTargetSlot {
 /** Compute the oblique-safe horizontal water clip threshold `waterLevel - 0.5`. */
 export function computeWaterClipY(waterLevel: number): number {
   return waterLevel - PLANAR_REFLECTION_CLIP_OFFSET_M;
+}
+
+const registeredPlanarClipTargets = new Set<PlanarClipUniforms>();
+
+/** Allocate a zero-churn `{ uIsPlanarPass, uWaterClipY }` uniform pair for Layer-2 shaders. */
+export function createPlanarClipUniforms(waterLevel = 0): PlanarClipUniforms {
+  return {
+    uIsPlanarPass: { value: 0 },
+    uWaterClipY: { value: computeWaterClipY(waterLevel) },
+  };
+}
+
+/** Toggle `uIsPlanarPass` (and optionally update `uWaterClipY`) on a Layer-2 shader material's uniforms. */
+export function applyPlanarClipPass(
+  uniforms: PlanarClipUniforms,
+  enabled: boolean,
+  clipY?: number
+): void {
+  uniforms.uIsPlanarPass.value = enabled ? 1 : 0;
+  if (typeof clipY === 'number' && Number.isFinite(clipY)) {
+    uniforms.uWaterClipY.value = clipY;
+  }
+}
+
+/**
+ * Register a Layer-2 shader's `{ uIsPlanarPass, uWaterClipY }` uniforms so
+ * `PlanarReflectionController.renderIfDue` automatically enables clipping during
+ * its reflection render pass and restores `0` in `finally`. Returns an unregister fn.
+ */
+export function registerPlanarClipTarget(uniforms: PlanarClipUniforms): () => void {
+  registeredPlanarClipTargets.add(uniforms);
+  return () => {
+    registeredPlanarClipTargets.delete(uniforms);
+  };
+}
+
+function setRegisteredPlanarClipTargets(enabled: boolean, clipY?: number): void {
+  if (registeredPlanarClipTargets.size === 0) return;
+  for (const target of registeredPlanarClipTargets) {
+    applyPlanarClipPass(target, enabled, clipY);
+  }
 }
 
 /**
@@ -411,6 +460,7 @@ export class PlanarReflectionController {
       uPlanarReflectionMatrix: { value: this.reflectionTextureMatrix },
       uWaterClipY: { value: computeWaterClipY(0) },
       uHasPlanarReflection: { value: 0 },
+      uIsPlanarPass: { value: 0 },
     };
   }
 
@@ -576,6 +626,9 @@ export class PlanarReflectionController {
       if (renderer.shadowMap) {
         renderer.shadowMap.needsUpdate = false;
       }
+      const clipY = this.uniforms.uWaterClipY.value;
+      this.uniforms.uIsPlanarPass.value = 1;
+      setRegisteredPlanarClipTargets(true, clipY);
       input.onBeforeRender?.(this.reflectionCamera);
       renderer.setRenderTarget(rt);
       if (renderer.autoClear === false && renderer.clear) {
@@ -588,6 +641,8 @@ export class PlanarReflectionController {
       this.uniforms.uHasPlanarReflection.value = 1;
       return true;
     } finally {
+      this.uniforms.uIsPlanarPass.value = 0;
+      setRegisteredPlanarClipTargets(false);
       renderer.setRenderTarget(prevTarget);
       if (renderer.shadowMap) {
         renderer.shadowMap.needsUpdate = prevShadowNeedsUpdate;

@@ -14,6 +14,7 @@ import {
   createEmptyScannerOutput,
   evaluateHarmonicScanner,
   filterVisibleForNav,
+  formatSecretDisplayName,
   getAtlasEntriesForWorld,
   getCrownPadSitesForWorld,
   getSecretsForWorld,
@@ -22,7 +23,27 @@ import {
   type SecretClaimMode,
   type WorldTellKind,
 } from '../src/sim/discoveryAtlas';
+import { getClimatePreset } from '../src/sim/climate';
 import { FLIGHT_WORLDS, type FlightWorld } from '../src/sim/flightMastery';
+import { RegionTerrain } from '../src/sim/regionTerrain';
+import { getWorldLandingDocks, sampleDockSurface } from '../src/sim/surface/shoreDocksData';
+import {
+  TerrainField,
+  getClimateIdForBiome,
+  getTerrainPreset,
+  type TerrainBiomeId,
+} from '../src/sim/terrain';
+
+const WORLD_BIOME: Readonly<Record<FlightWorld, TerrainBiomeId>> = {
+  calibration: 'aurelia_mesa',
+  twin_mirrors: 'saturnia_spires',
+  roche_slingshot: 'orion_ridge',
+  grand_harmonic: 'hyperion_trench',
+  velvet_shear: 'calypso_canyon',
+  vulcan_caldera: 'obsidian_caldera',
+  borealis_fjord: 'aurora_fjord',
+  free_flight: 'orrery_lab',
+};
 
 const DOSSIER_ID_REGEX = /^[a-z0-9_:-]{1,64}$/;
 const EXPECTED_TELLS: readonly WorldTellKind[] = [
@@ -424,5 +445,86 @@ describe('discoveryAtlas', () => {
     );
     expect(out.claimed).toBe(false);
     expect(out.secretId).toBeNull();
+  });
+
+  it('derives all 25 TIER1_LANDMARKS within <= 1.0 m XZ & Y of placeLandmarksForBiome()', () => {
+    expect(TIER1_LANDMARKS.length).toBe(25);
+    for (const lm of TIER1_LANDMARKS) {
+      const biome = WORLD_BIOME[lm.worldId];
+      const preset = getTerrainPreset(biome);
+      const tf = new TerrainField(preset);
+      const rt = new RegionTerrain();
+      rt.extended = true;
+      rt.reset(preset);
+
+      const tfMatch = tf.placeLandmarksForBiome().find((item) => item.id === lm.id);
+      const rtMatch = rt.placeLandmarksForBiome().find((item) => item.id === lm.id);
+      expect(tfMatch, `missing ${lm.id} in TerrainField`).toBeDefined();
+      expect(rtMatch, `missing ${lm.id} in RegionTerrain`).toBeDefined();
+
+      expect(lm.name).toBe(tfMatch!.name);
+      expect(lm.landmarkTag).toBe(tfMatch!.poiTag);
+      expect(Math.hypot(lm.pos.x - tfMatch!.pos.x, lm.pos.z - tfMatch!.pos.z)).toBeLessThanOrEqual(1.0);
+      expect(Math.abs(lm.pos.y - tfMatch!.pos.y)).toBeLessThanOrEqual(1.0);
+      expect(Math.hypot(lm.pos.x - rtMatch!.pos.x, lm.pos.z - rtMatch!.pos.z)).toBeLessThanOrEqual(1.0);
+      expect(Math.abs(lm.pos.y - rtMatch!.pos.y)).toBeLessThanOrEqual(1.0);
+    }
+  });
+
+  it('grounds all 16 TIER2_POIS on verified dry terrain or rendered dock decks (0 underground, 0 over deep water)', () => {
+    expect(TIER2_POIS.length).toBe(16);
+    for (const worldId of FLIGHT_WORLDS) {
+      const biome = WORLD_BIOME[worldId];
+      const preset = getTerrainPreset(biome);
+      const rt = new RegionTerrain();
+      rt.extended = true;
+      rt.reset(preset);
+      const climate = getClimatePreset(preset.climateId ?? getClimateIdForBiome(biome));
+      const docks = getWorldLandingDocks(biome, rt, climate);
+      const worldPois = TIER2_POIS.filter((p) => p.worldId === worldId);
+      expect(worldPois.length).toBe(2);
+
+      const sep = Math.hypot(
+        worldPois[0].pos.x - worldPois[1].pos.x,
+        worldPois[0].pos.z - worldPois[1].pos.z
+      );
+      expect(sep).toBeGreaterThanOrEqual(100);
+
+      for (const poi of worldPois) {
+        const gY = rt.heightAt(poi.pos.x, poi.pos.z);
+        const wY = rt.waterHeightAt(poi.pos.x, poi.pos.z);
+        const dockSample = sampleDockSurface(docks, poi.pos.x, poi.pos.z);
+
+        if (poi.poiKind === 'dock') {
+          expect(dockSample?.onDock, `${poi.id} must sit on a landing dock deck`).toBe(true);
+          expect(Math.abs(poi.pos.y - dockSample!.deckY), `${poi.id} deckY mismatch`).toBeLessThanOrEqual(0.05);
+        } else {
+          expect(
+            wY <= -900 || gY > wY,
+            `${poi.id} must be on dry terrain (gY=${gY.toFixed(2)}, wY=${wY.toFixed(2)})`
+          ).toBe(true);
+          expect(Math.abs(poi.pos.y - gY), `${poi.id} groundY mismatch`).toBeLessThanOrEqual(0.05);
+        }
+
+        for (const lm of TIER1_LANDMARKS.filter((l) => l.worldId === worldId)) {
+          expect(Math.hypot(poi.pos.x - lm.pos.x, poi.pos.z - lm.pos.z)).toBeGreaterThanOrEqual(60);
+        }
+        for (const s of SECRET_SITES.filter((sec) => sec.worldId === worldId)) {
+          expect(Math.hypot(poi.pos.x - s.pos.x, poi.pos.z - s.pos.z)).toBeGreaterThanOrEqual(200);
+        }
+      }
+    }
+  });
+
+  it('formats secret display names as human titles and never raw snake_case IDs', () => {
+    for (const id of SECRET_SITE_IDS) {
+      const display = formatSecretDisplayName(id);
+      expect(display).toBe(SECRET_SITE_BY_ID[id]!.name);
+      expect(display).not.toContain('_');
+      expect(display).not.toBe(id);
+    }
+    expect(formatSecretDisplayName('custom_ridge_beacon')).toBe('Custom Ridge Beacon');
+    expect(formatSecretDisplayName('   ')).toBe('Unknown Signal');
+    expect(formatSecretDisplayName('__proto__')).not.toContain('_');
   });
 });

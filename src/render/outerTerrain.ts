@@ -19,13 +19,19 @@ export function outerGrid(source: THREE.BufferGeometry, field: TerrainField, wat
   return finishSampling(outerSteps(source, field, water));
 }
 
-let scratchPerimeterDx = new Float64Array(0);
-let scratchPerimeterDz = new Float64Array(0);
-
-function ensurePerimeterScratch(stride: number): void {
-  if (scratchPerimeterDx.length < stride) {
-    scratchPerimeterDx = new Float64Array(stride);
-    scratchPerimeterDz = new Float64Array(stride);
+/** Sets uIsPlanarPass and uWaterClipY on an outer terrain mesh material when declared by the parent shader. */
+export function setOuterTerrainPlanarClipPass(
+  mesh: THREE.Mesh,
+  enabled: boolean,
+  clipY: number
+): void {
+  const mat = mesh.material;
+  if (!(mat instanceof THREE.ShaderMaterial) || !mat.uniforms) return;
+  if (mat.uniforms.uIsPlanarPass) {
+    mat.uniforms.uIsPlanarPass.value = enabled ? 1.0 : 0.0;
+  }
+  if (mat.uniforms.uWaterClipY && Number.isFinite(clipY)) {
+    mat.uniforms.uWaterClipY.value = clipY;
   }
 }
 
@@ -147,9 +153,8 @@ export function* outerSteps(source: THREE.BufferGeometry, field: TerrainField, w
   const sunVisArr = !water ? (attrs.aSunVis.array as Float32Array) : null;
   const detailArr = !water ? (attrs.aDetail.array as Float32Array) : null;
 
-  ensurePerimeterScratch(stride);
-  const baseDx = scratchPerimeterDx;
-  const baseDz = scratchPerimeterDz;
+  const baseDx = new Float64Array(stride);
+  const baseDz = new Float64Array(stride);
   for (let i = 0; i < stride; i++) {
     const i3 = i * 3;
     baseDx[i] = posArr[i3] - TERRAIN_CENTER_X;
@@ -272,11 +277,17 @@ export function outerTerrain(
     if (mat.uniforms.uWorldCenterXZ?.value instanceof THREE.Vector2) {
       mat.uniforms.uWorldCenterXZ.value.set(TERRAIN_CENTER_X, TERRAIN_CENTER_Z);
     }
+    if (!water && mat.uniforms.uIsPlanarPass) {
+      mat.uniforms.uIsPlanarPass.value = 0.0;
+    }
   }
   const mesh = new THREE.Mesh(geo, inner.material);
   mesh.renderOrder = inner.renderOrder;
   if (!water) {
     enableReflectionLayer(mesh, false);
+    mesh.userData.setPlanarClipPass = (enabled: boolean, clipY: number) => {
+      setOuterTerrainPlanarClipPass(mesh, enabled, clipY);
+    };
   }
   return mesh;
 }

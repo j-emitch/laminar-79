@@ -213,6 +213,7 @@ totalEmissiveRadiance += cwScorchEmissive;
 type WeatherHookEntry = {
   uniforms: CraftWeatheringUniforms;
   prevOnBeforeCompile: THREE.Material['onBeforeCompile'];
+  cacheKeyFn: () => string;
 };
 
 const appliedMaterials = new WeakMap<THREE.Material, WeatherHookEntry>();
@@ -429,10 +430,20 @@ export function stepCraftWeatheringState(
 
 const getCraftWeatheringCacheKey = (): string => CRAFT_WEATHERING_CACHE_KEY;
 
+function hasWeatheringCacheToken(key: string): boolean {
+  return (
+    key === CRAFT_WEATHERING_CACHE_KEY ||
+    key.startsWith(`${CRAFT_WEATHERING_CACHE_KEY}|`) ||
+    key.endsWith(`|${CRAFT_WEATHERING_CACHE_KEY}`) ||
+    key.includes(`|${CRAFT_WEATHERING_CACHE_KEY}|`)
+  );
+}
+
 /**
  * Patch a PBR craft material (`MeshStandardMaterial` or `MeshPhysicalMaterial`)
  * with the shared dynamic weathering shader under one program cache key
- * (`'craft-weather-pbr-v1'`). Safe to call repeatedly with the same material.
+ * (`'craft-weather-pbr-v1'`), chaining any prior `customProgramCacheKey` or
+ * `onBeforeCompile` hook key. Safe to call repeatedly with the same material.
  */
 export function applyCraftWeathering(
   mat: CraftWeatherableMaterial,
@@ -440,7 +451,7 @@ export function applyCraftWeathering(
 ): void {
   const existing = appliedMaterials.get(mat);
   if (existing) {
-    mat.customProgramCacheKey = getCraftWeatheringCacheKey;
+    mat.customProgramCacheKey = existing.cacheKeyFn;
     if (existing.uniforms !== sharedUniforms) {
       existing.uniforms = sharedUniforms;
       mat.needsUpdate = true;
@@ -448,13 +459,38 @@ export function applyCraftWeathering(
     return;
   }
 
+  const prevOnBeforeCompile = mat.onBeforeCompile;
+  const prevCacheKey = mat.customProgramCacheKey;
+  const hasPriorCustomCacheKey =
+    typeof prevCacheKey === 'function' &&
+    prevCacheKey !== THREE.Material.prototype.customProgramCacheKey &&
+    prevCacheKey !== getCraftWeatheringCacheKey;
+  const hasPriorOnBeforeCompile =
+    typeof prevOnBeforeCompile === 'function' &&
+    prevOnBeforeCompile !== THREE.Material.prototype.onBeforeCompile;
+
+  const cacheKeyFn: () => string = hasPriorCustomCacheKey
+    ? () => {
+        const base = String(prevCacheKey.call(mat) ?? '');
+        if (!base) return CRAFT_WEATHERING_CACHE_KEY;
+        return hasWeatheringCacheToken(base) ? base : `${base}|${CRAFT_WEATHERING_CACHE_KEY}`;
+      }
+    : hasPriorOnBeforeCompile
+      ? () => {
+          const base = prevOnBeforeCompile.toString();
+          if (!base) return CRAFT_WEATHERING_CACHE_KEY;
+          return hasWeatheringCacheToken(base) ? base : `${base}|${CRAFT_WEATHERING_CACHE_KEY}`;
+        }
+      : getCraftWeatheringCacheKey;
+
   const entry: WeatherHookEntry = {
     uniforms: sharedUniforms,
-    prevOnBeforeCompile: mat.onBeforeCompile,
+    prevOnBeforeCompile,
+    cacheKeyFn,
   };
   appliedMaterials.set(mat, entry);
 
-  mat.customProgramCacheKey = getCraftWeatheringCacheKey;
+  mat.customProgramCacheKey = cacheKeyFn;
   mat.onBeforeCompile = (shader, renderer) => {
     const prev = entry.prevOnBeforeCompile;
     if (typeof prev === 'function' && prev !== THREE.Material.prototype.onBeforeCompile) {

@@ -213,9 +213,9 @@ describe('Global camera, optics, Wing-Glance M, and Atlas routing', () => {
       expect(routeKeyDown('KeyV', ctx).action).toBe('toggle_pure_flow');
       expect(routeKeyDown('KeyV', ctx).action).not.toBe('toggle_first_person');
 
-      // Pure Flow remains global even when Atlas is open.
+      // Pure Flow MUST NOT toggle behind open Atlas; F3/Backslash remain available.
       const atlasCtx = createDefaultInputRouterContext({ mode, atlasOpen: true });
-      expect(routeKeyDown('KeyV', atlasCtx).action).toBe('toggle_pure_flow');
+      expect(routeKeyDown('KeyV', atlasCtx).action).toBe('none');
       expect(routeKeyDown('F3', atlasCtx).action).toBe('toggle_first_person');
       expect(routeKeyDown('Backslash', atlasCtx).action).toBe('toggle_first_person');
 
@@ -229,7 +229,7 @@ describe('Global camera, optics, Wing-Glance M, and Atlas routing', () => {
     }
   });
 
-  it('preserves aircraft Wing-Glance Right M while using F2 globally and M outside aircraft for Atlas', () => {
+  it('preserves aircraft Wing-Glance Right M while using F2 globally and M outside aircraft/boarding for Atlas', () => {
     for (const mode of ALL_MODES) {
       expect(routeKeyDown('F2', createDefaultInputRouterContext({ mode })).action).toBe('toggle_atlas');
       expect(
@@ -253,7 +253,15 @@ describe('Global camera, optics, Wing-Glance M, and Atlas routing', () => {
 
     expect(routeKeyDown('KeyZ', airCtx).action).toBe('wing_glance_left');
 
-    for (const mode of NON_AIRCRAFT_MODES) {
+    // Boarding MUST NOT open modal Atlas via KeyM mid-transition.
+    expect(routeKeyDown('KeyM', createDefaultInputRouterContext({ mode: 'boarding' })).action).toBe(
+      'none'
+    );
+    expect(routeKeyDown('KeyZ', createDefaultInputRouterContext({ mode: 'boarding' })).action).toBe(
+      'none'
+    );
+
+    for (const mode of ['hoverboard', 'windsurf', 'on_foot'] as const) {
       expect(routeKeyDown('KeyM', createDefaultInputRouterContext({ mode })).action).toBe(
         'toggle_atlas'
       );
@@ -363,22 +371,31 @@ describe('Mode-gated aircraft keys vs speeder vs on-foot Journeyman bindings', (
     expect(routeKeyDown('BracketLeft', airCtx).worldDelta).toBe(-1);
     expect(routeKeyDown('BracketRight', airCtx).worldDelta).toBe(1);
 
-    const gatedCodes = [
-      'KeyY',
-      'Backquote',
+    const strictlyAircraftCodes = ['KeyY', 'Backquote', 'Tab'];
+    for (const mode of NON_AIRCRAFT_MODES) {
+      const ctx = createDefaultInputRouterContext({ mode });
+      for (const code of strictlyAircraftCodes) {
+        const res = routeKeyDown(code, ctx);
+        expect(res.action).toBe('none');
+        expect(res.passToFlightKeys).toBe(false);
+      }
+    }
+
+    const toolHijackedFromAircraft = [
       'Digit1',
       'Digit2',
       'Digit3',
       'Numpad1',
       'Numpad2',
       'Numpad3',
-      'Tab',
       'BracketLeft',
       'BracketRight',
+      'KeyG',
+      'KeyX',
     ];
-    for (const mode of NON_AIRCRAFT_MODES) {
+    for (const mode of ['hoverboard', 'windsurf', 'boarding'] as const) {
       const ctx = createDefaultInputRouterContext({ mode });
-      for (const code of gatedCodes) {
+      for (const code of toolHijackedFromAircraft) {
         const res = routeKeyDown(code, ctx);
         expect(res.action).toBe('none');
         expect(res.passToFlightKeys).toBe(false);
@@ -386,7 +403,7 @@ describe('Mode-gated aircraft keys vs speeder vs on-foot Journeyman bindings', (
     }
   });
 
-  it('routes all on-foot Journeyman & parkour verbs without leaking to FlightKeys', () => {
+  it('routes all on-foot Journeyman, parkour, and tool select/cycle/cancel verbs without leaking to FlightKeys', () => {
     const footCtx = createDefaultInputRouterContext({ mode: 'on_foot' });
     expect(routeKeyDown('Space', footCtx).action).toBe('parkour_up');
     expect(routeKeyDown('KeyC', footCtx).action).toBe('parkour_down');
@@ -400,6 +417,26 @@ describe('Mode-gated aircraft keys vs speeder vs on-foot Journeyman bindings', (
     expect(routeKeyDown('KeyW', footCtx).action).toBe('on_foot_move');
     expect(routeKeyDown('ShiftLeft', footCtx).action).toBe('on_foot_sprint');
 
+    // Tool select / cycle / cancel (Digit4 remains deploy_hoverboard!)
+    const out = createEmptyInputRouteResult();
+    expect(routeKeyDownInto(out, 'Digit1', footCtx).action).toBe('select_tool');
+    expect(out.tool).toBe('scanner');
+    expect(routeKeyDownInto(out, 'Numpad1', footCtx).tool).toBe('scanner');
+    expect(routeKeyDownInto(out, 'Digit2', footCtx).tool).toBe('rangefinder');
+    expect(routeKeyDownInto(out, 'Numpad2', footCtx).tool).toBe('rangefinder');
+    expect(routeKeyDownInto(out, 'Digit3', footCtx).tool).toBe('grapple');
+    expect(routeKeyDownInto(out, 'Numpad3', footCtx).tool).toBe('grapple');
+    expect(routeKeyDownInto(out, 'KeyG', footCtx).tool).toBe('repair');
+    expect(routeKeyDownInto(out, 'BracketLeft', footCtx).action).toBe('cycle_tool');
+    expect(out.toolDelta).toBe(-1);
+    expect(out.tool).toBeUndefined();
+    expect(routeKeyDownInto(out, 'BracketRight', footCtx).action).toBe('cycle_tool');
+    expect(out.toolDelta).toBe(1);
+    expect(routeKeyDownInto(out, 'KeyX', footCtx).action).toBe('cancel_tool');
+    expect(out.tool).toBe('none');
+    expect(out.toolDelta).toBeUndefined();
+    expect(routeKeyDown('Digit4', footCtx).action).toBe('deploy_hoverboard');
+
     for (const code of [
       'Space',
       'KeyC',
@@ -411,13 +448,38 @@ describe('Mode-gated aircraft keys vs speeder vs on-foot Journeyman bindings', (
       'KeyB',
       'KeyW',
       'ShiftLeft',
+      'Digit1',
+      'Digit2',
+      'Digit3',
+      'KeyG',
+      'BracketLeft',
+      'BracketRight',
+      'KeyX',
     ]) {
       expect(routeKeyDown(code, footCtx).passToFlightKeys).toBe(false);
     }
 
-    // Edge-triggered on-foot verbs suppress auto-repeat.
-    for (const code of ['KeyQ', 'KeyR', 'KeyE', 'KeyF', 'KeyB']) {
+    // Edge-triggered on-foot verbs and tool keys suppress auto-repeat and modifier chords.
+    for (const code of [
+      'KeyQ',
+      'KeyR',
+      'KeyE',
+      'KeyF',
+      'KeyB',
+      'Digit1',
+      'Digit2',
+      'Digit3',
+      'KeyG',
+      'BracketLeft',
+      'BracketRight',
+      'KeyX',
+    ]) {
       expect(routeKeyDown(code, footCtx, { repeat: true }).action).toBe('none');
+    }
+    for (const code of ['Digit1', 'Digit2', 'Digit3', 'KeyG', 'BracketLeft', 'BracketRight', 'KeyX']) {
+      expect(routeKeyDown(code, { ...footCtx, isCtrlHeld: true }).action).toBe('none');
+      expect(routeKeyDown(code, { ...footCtx, isAltHeld: true }).action).toBe('none');
+      expect(routeKeyDown(code, footCtx, { metaKey: true }).action).toBe('none');
     }
 
     // KeyR stays radio in aircraft and none on speeders.
@@ -430,6 +492,27 @@ describe('Mode-gated aircraft keys vs speeder vs on-foot Journeyman bindings', (
     expect(routeKeyDown('KeyR', createDefaultInputRouterContext({ mode: 'windsurf' })).action).toBe(
       'none'
     );
+  });
+
+  it('guards against Pointer Lock Escape race via lastPointerLockExitMs grace window', () => {
+    const router = new InputRouter('first_person');
+    const raceCtx = createDefaultInputRouterContext({
+      mode: 'on_foot',
+      pointerLockActive: false,
+      lastPointerLockExitMs: 1000,
+    });
+    expect(router.route('Escape', raceCtx, { nowMs: 1040 }).action).toBe('release_pointer_lock');
+    expect(router.route('Escape', raceCtx, { nowMs: 1120 }).action).toBe('release_pointer_lock');
+    expect(router.route('Escape', raceCtx, { nowMs: 1160 }).action).toBe('open_hangar');
+    expect(router.route('Escape', { ...raceCtx, atlasOpen: true }, { nowMs: 1160 }).action).toBe(
+      'close_atlas'
+    );
+    // Negative delta or missing exit timestamp falls through normally
+    expect(router.route('Escape', raceCtx, { nowMs: 950 }).action).toBe('open_hangar');
+    expect(
+      routeKeyDown('Escape', createDefaultInputRouterContext({ mode: 'on_foot' }), { nowMs: 1040 })
+        .action
+    ).toBe('open_hangar');
   });
 
   it('keeps speeder controls isolated from FlightKeys', () => {

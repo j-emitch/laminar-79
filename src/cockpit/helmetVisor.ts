@@ -39,6 +39,7 @@ export interface HelmetVisorSystem {
     aspect?: number
   ): void;
   renderPass(renderer: THREE.WebGLRenderer, mainCamera: THREE.PerspectiveCamera): void;
+  resetEnvSmoothers(): void;
   dispose(): void;
 }
 
@@ -923,6 +924,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
 
   // --- 3. Extreme Bottom-Left Contoured Oxygen-Mask Boom-Mic Silhouette + Live RX Micro-LED ---
   const micGroup = new THREE.Group();
+  micGroup.name = 'PilotHelmetBoomMicGroup';
   inertialRig.add(micGroup);
 
   const boomTipX = BOOM_TIP_NDC_X * (-BOOM_TIP_Z * BASE_TAN_H);
@@ -941,9 +943,10 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   swivelMesh.frustumCulled = false;
   micGroup.add(swivelMesh);
 
-  // Flexible matte-anodized gooseneck arm curving cleanly from left cheek swivel to boom-mic tip (-0.74, -0.88 NDC)
+  // Flexible matte-anodized gooseneck arm anchored deep past the lower-left cheek bezel to boom-mic tip (-0.74, -0.88 NDC)
   const boomCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.91 * (0.182 * BASE_TAN_H), -0.78 * (0.182 * BASE_TAN_V), -0.182),
+    new THREE.Vector3(-1.08 * (0.182 * BASE_TAN_H), -0.825 * (0.182 * BASE_TAN_V), -0.182),
+    new THREE.Vector3(-0.96 * (0.182 * BASE_TAN_H), -0.82 * (0.182 * BASE_TAN_V), -0.182),
     new THREE.Vector3(swivelX, swivelY, -0.182),
     new THREE.Vector3(-0.80 * (0.184 * BASE_TAN_H), -0.86 * (0.184 * BASE_TAN_V), -0.184),
     new THREE.Vector3(boomTipX, boomTipY, BOOM_TIP_Z),
@@ -1035,8 +1038,26 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
   const advisoryColorUniform = visorUniforms.uAdvisoryColor.value as THREE.Color;
   const viewportSizeUniform = visorUniforms.uViewportSize.value as THREE.Vector2;
 
+  const resetEnvSmoothers = (): void => {
+    photochromicSmooth = 0;
+    breathCondenseSmooth = 0;
+    breathFogSmooth = 0;
+    auroraSmooth = 0;
+    volcanicSmooth = 0;
+    reentrySmooth = 0;
+    flowStreakSmooth = 0;
+    visorUniforms.uPhotochromic.value = 0;
+    visorUniforms.uBreathCondense.value = 0;
+    visorUniforms.uBreathWave.value = 0;
+    visorUniforms.uAuroraFactor.value = 0;
+    visorUniforms.uVolcanicFactor.value = 0;
+    visorUniforms.uReentryHeat.value = 0;
+    visorUniforms.uFlowStreaks.value = 0;
+  };
+
   return {
     root,
+    resetEnvSmoothers,
     update(
       craft: AircraftState,
       signals: SimSignals,
@@ -1049,6 +1070,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
     ) {
       const safeDt = clamp(dt, 0.001, 0.05);
       const simTime = signals.simTime ?? 0;
+      micGroup.visible = true;
 
       // 0. Lock helmet rig scale & visor shader projection uniforms to live camera FOV & aspect
       const parentCam = (root.parent as THREE.PerspectiveCamera | null)?.isPerspectiveCamera
@@ -1058,7 +1080,8 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       const resolvedAspect = aspect ?? parentCam?.aspect ?? currentAspect;
       syncProjectionAndScale(resolvedFov, resolvedAspect);
 
-      // 1. Resolve active climate preset (zero-alloc cache)
+      // 1. Resolve active climate preset (zero-alloc cache) & clear stale env smoothers on switch
+      const prevClimateId = cachedClimateId;
       const activeId = climate?.id ?? signals.climateId ?? craft.aero.climateId ?? 'alpine_mountains';
       if (climate) {
         cachedPreset = climate;
@@ -1066,6 +1089,9 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       } else if (activeId !== cachedClimateId) {
         cachedPreset = getClimatePreset(activeId);
         cachedClimateId = activeId;
+      }
+      if (prevClimateId !== null && cachedClimateId !== prevClimateId) {
+        resetEnvSmoothers();
       }
 
       // 2. Transform world sunDir into body-local frame, then camera head-look frame (zero-alloc!)
@@ -1168,7 +1194,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       );
 
       // 4. Photochromic Automatic Glare Adaptation (desert sun / snow glare / direct sun look)
-      const tempC = craft.aero.tempC ?? signals.tempC ?? 8;
+      const tempC = finiteOr(craft.aero.tempC ?? signals.tempC, 8);
       const forwardSunGlare = clamp((-scratchSunDir.z - 0.15) / 0.85, 0, 1);
       const desertGlare = cachedPreset.id === 'arid_desert' ? 0.62 : 0.0;
       const alpineSnowGlare =
@@ -1196,23 +1222,36 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       );
       photochromicSmooth += (photoTarget - photochromicSmooth) * (1 - Math.exp(-safeDt * 1.35));
 
-      // 5. Oxygen-Mask Breath Micro-Condensation (high-G > 3.2G, freezing air < 0°C, thermal stress, or high altitude)
+      // 5. Oxygen-Mask Breath Micro-Condensation (high-G > 3.2G, freezing air < 0°C, cold thermal stress, or high altitude)
+      //    Strictly gated off at/above 20°C so hot worlds (e.g., Vulcan +48°C) show zero white frost-like mist smears.
+      const warmCondenseGate = clamp((20 - tempC) / 2.0, 0, 1);
       const coldFactor = clamp(-tempC / 10.0, 0, 1);
       const highAltFactor = clamp((craft.pos.y - 360) / 260, 0, 1);
       const thermalStress = clamp(craft.aero.pilotThermalStress ?? 0, 0, 1);
-      const condenseTarget = clamp(
-        Math.max(gExert * 0.92, coldFactor * 0.72, highAltFactor * 0.56, thermalStress * 0.48) +
-          coldFactor * gExert * 0.28,
-        0,
-        1
-      );
-      breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 1.8));
-      const cycleExhale =
-        panel.cycle > 0.44 ? Math.sin(((panel.cycle - 0.44) / 0.56) * Math.PI) ** 2 : 0;
-      const phaseExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
-      const rawExhale = craft._physiology?.breathCycle !== undefined ? cycleExhale : phaseExhale;
-      const fogRate = rawExhale > breathFogSmooth ? 9.5 + breathHz * 4.0 : 2.6 + breathHz * 1.4;
-      breathFogSmooth += (rawExhale - breathFogSmooth) * (1 - Math.exp(-safeDt * fogRate));
+      if (warmCondenseGate <= 0) {
+        breathCondenseSmooth = 0;
+        breathFogSmooth = 0;
+      } else {
+        const condenseTarget = clamp(
+          (Math.max(
+            gExert * 0.92,
+            coldFactor * 0.72,
+            highAltFactor * 0.56,
+            thermalStress * 0.48 * coldFactor
+          ) +
+            coldFactor * gExert * 0.28) *
+            warmCondenseGate,
+          0,
+          1
+        );
+        breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 1.8));
+        const cycleExhale =
+          panel.cycle > 0.44 ? Math.sin(((panel.cycle - 0.44) / 0.56) * Math.PI) ** 2 : 0;
+        const phaseExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
+        const rawExhale = craft._physiology?.breathCycle !== undefined ? cycleExhale : phaseExhale;
+        const fogRate = rawExhale > breathFogSmooth ? 9.5 + breathHz * 4.0 : 2.6 + breathHz * 1.4;
+        breathFogSmooth += (rawExhale - breathFogSmooth) * (1 - Math.exp(-safeDt * fogRate));
+      }
       const breathExhale = clamp(breathFogSmooth, 0, 1);
 
       // 6. Two-Stage Visceral High-G Adrenaline vs Ultra-High-G (>7.5G) Greyout & Full G-LOC Blackout
@@ -1362,6 +1401,7 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
     ) {
       const safeDt = clamp(finiteOr(dt, 1 / 60), 0.001, 0.05);
       const safeTime = finiteOr(simTime, 0);
+      micGroup.visible = telemetry.mode === 'aircraft';
 
       // 0. Lock helmet rig scale & visor shader projection uniforms to live camera FOV & aspect
       const parentCam = (root.parent as THREE.PerspectiveCamera | null)?.isPerspectiveCamera
@@ -1472,28 +1512,40 @@ export function createHelmetVisor(tier: CraftTierId): HelmetVisorSystem {
       photochromicSmooth += (photoTarget - photochromicSmooth) * (1 - Math.exp(-safeDt * 1.8));
 
       // 5. Breath condensation responds to Borealis cold (< 0°C), frostLoad, and breathRateHz
-      const condenseTarget = clamp(
-        Math.max(
-          coldFactor * 0.92,
-          frostLoad * 0.85,
-          exertionFromBreath * 0.78,
-          exertionFromStamina * 0.40
-        ) +
-          coldFactor * exertionFromBreath * 0.25,
-        0,
-        1
-      );
-      breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 2.2));
-      const rawExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
-      const fogRate = rawExhale > breathFogSmooth ? 9.5 + breathHz * 4.0 : 2.6 + breathHz * 1.4;
-      breathFogSmooth += (rawExhale - breathFogSmooth) * (1 - Math.exp(-safeDt * fogRate));
+      //    Strictly gated off at/above 20°C so hot worlds (e.g., Vulcan +48°C) show zero white frost-like mist smears.
+      const warmCondenseGate = clamp((20 - safeTempC) / 2.0, 0, 1);
+      if (warmCondenseGate <= 0) {
+        breathCondenseSmooth = 0;
+        breathFogSmooth = 0;
+      } else {
+        const condenseTarget = clamp(
+          (Math.max(
+            coldFactor * 0.92,
+            frostLoad * 0.85,
+            exertionFromBreath * 0.78,
+            exertionFromStamina * 0.40
+          ) +
+            coldFactor * exertionFromBreath * 0.25) *
+            warmCondenseGate,
+          0,
+          1
+        );
+        breathCondenseSmooth += (condenseTarget - breathCondenseSmooth) * (1 - Math.exp(-safeDt * 2.2));
+        const rawExhale = Math.pow(Math.max(0, Math.sin(breathPhase)), 1.55);
+        const fogRate = rawExhale > breathFogSmooth ? 9.5 + breathHz * 4.0 : 2.6 + breathHz * 1.4;
+        breathFogSmooth += (rawExhale - breathFogSmooth) * (1 - Math.exp(-safeDt * fogRate));
+      }
       const breathExhale = clamp(breathFogSmooth, 0, 1);
 
-      // 6. Thermal rim shimmer responds to Vulcan heat / heatLoad; decay unrelated aircraft env uniforms
+      // 6. Thermal rim shimmer responds to Vulcan heat / heatLoad; preserve optional aurora rim on foot
       const thermalTarget = clamp(Math.max(heatLoad, hotFactor * 0.85), 0, 1);
+      const rawAurora = (
+        telemetry as LocomotionVisorTelemetry & { worldAuroraFactor?: number }
+      ).worldAuroraFactor;
+      const auroraTarget = clamp(finiteOr(rawAurora, 0), 0, 1);
       const envBlend = 1 - Math.exp(-safeDt * 3.2);
       volcanicSmooth += (thermalTarget - volcanicSmooth) * envBlend;
-      auroraSmooth += (0 - auroraSmooth) * envBlend;
+      auroraSmooth += (auroraTarget - auroraSmooth) * envBlend;
       reentrySmooth += (0 - reentrySmooth) * (1 - Math.exp(-safeDt * 6.0));
 
       // 7. Heartbeat vignette pulse reads live heartRateBpm (> 125 bpm stress band)

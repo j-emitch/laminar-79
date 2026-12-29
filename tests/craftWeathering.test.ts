@@ -187,6 +187,32 @@ describe('craftWeathering', () => {
     const shaderB = makeMockShader(false);
     mat.onBeforeCompile(shaderB, {} as THREE.WebGLRenderer);
     expect(shaderB.uniforms.uWeathering).toBe(sharedB.uWeathering);
+
+    // Material with a prior onBeforeCompile hook keeps a distinct chained cache key.
+    expect(mat.customProgramCacheKey()).toContain('gl_FragCoord.w > 1.0 / 1.75');
+    expect(mat.customProgramCacheKey()).toContain(CRAFT_WEATHERING_CACHE_KEY);
+
+    // Explicit prior customProgramCacheKey is preserved, receives `this === mat`, and survives repeat calls.
+    const keyedMat = new THREE.MeshStandardMaterial();
+    keyedMat.name = 'custom-shell';
+    keyedMat.customProgramCacheKey = function (this: THREE.Material) {
+      return `${this.name}-v2`;
+    };
+    applyCraftWeathering(keyedMat, sharedA);
+    expect(keyedMat.customProgramCacheKey()).toBe(`custom-shell-v2|${CRAFT_WEATHERING_CACHE_KEY}`);
+    applyCraftWeathering(keyedMat, sharedB);
+    expect(keyedMat.customProgramCacheKey()).toBe(`custom-shell-v2|${CRAFT_WEATHERING_CACHE_KEY}`);
+
+    // Empty prior key collapses to CRAFT_WEATHERING_CACHE_KEY; pre-tagged key is not duplicated.
+    const emptyKeyMat = new THREE.MeshStandardMaterial();
+    emptyKeyMat.customProgramCacheKey = () => '';
+    applyCraftWeathering(emptyKeyMat, sharedA);
+    expect(emptyKeyMat.customProgramCacheKey()).toBe(CRAFT_WEATHERING_CACHE_KEY);
+
+    const dupKeyMat = new THREE.MeshStandardMaterial();
+    dupKeyMat.customProgramCacheKey = () => `base|${CRAFT_WEATHERING_CACHE_KEY}`;
+    applyCraftWeathering(dupKeyMat, sharedA);
+    expect(dupKeyMat.customProgramCacheKey()).toBe(`base|${CRAFT_WEATHERING_CACHE_KEY}`);
   });
 
   it('passes strict GLSL hygiene: zero reserved words, zero inverted smoothsteps, zero dead uniforms', () => {

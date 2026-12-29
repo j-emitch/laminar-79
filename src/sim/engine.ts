@@ -80,6 +80,7 @@ import {
   createEmptyOnFootState,
   createEmptySurfaceSample,
   type HoverboardState,
+  type JourneymanToolKind,
   type LocomotionVisorTelemetry,
   type OnFootControlInput,
   type OnFootState,
@@ -115,6 +116,9 @@ import {
   findNearestInteractable,
   stepInteractableAction,
   stepThinIcePatches,
+  type IceFractureState,
+  type InteractableCategory,
+  type InteractableKind,
   type NearestInteractableResult,
   type WorldInteractable,
   type WorldInteractableRegistry,
@@ -135,6 +139,7 @@ import {
   evaluateHarmonicScanner,
   type HarmonicScannerOutput,
   type SecretClaimContext,
+  type SecretClaimMode,
   type SecretClaimResult,
 } from './discoveryAtlas';
 import {
@@ -147,7 +152,6 @@ import {
   createMaxQEnvelopeResult,
   createReentryForcesResult,
   createVhfPlasmaBlackoutState,
-  DEFAULT_MAX_Q_REF_PA,
   resetCloudPunchThroughState,
   resetMachBoomDetectorState,
   resetVhfPlasmaBlackoutState,
@@ -282,8 +286,46 @@ export interface SpaceDynamicsTelemetry {
   gatedByChorus: boolean;
 }
 
+export interface InteractableEvent {
+  id: string;
+  kind: InteractableKind;
+  category: InteractableCategory;
+  label: string;
+  actionVerb: string;
+  pos: Vec3;
+  tick: number;
+  simTime: number;
+  visorWipe?: boolean;
+  tidalBell?: boolean;
+  thinIceRuptured?: boolean;
+  thinIceFractureState?: IceFractureState;
+}
+
+export interface DiscoveryEvent {
+  secretId: string;
+  name: string;
+  worldId: FlightWorld;
+  claimMode: SecretClaimMode;
+  pos: Vec3;
+  tick: number;
+  simTime: number;
+}
+
+export type OnFootControlInputExt = OnFootControlInput & {
+  toolCycleDelta?: number;
+  toolCancel?: boolean;
+  toolSelect?: JourneymanToolKind | null;
+};
+
+type LocomotionVisorTelemetryExt = LocomotionVisorTelemetry & {
+  worldAuroraFactor?: number;
+};
+
 const HOT_SWAP_MOMENTUM_RETENTION = 0.92;
+const PARKOUR_SECRET_PROXIMITY_SQ = 60 * 60;
 const EMPTY_PARKOUR_PIECES: readonly ResolvedParkourPiece[] = Object.freeze([]);
+const EMPTY_INTERACTABLE_EVENTS: InteractableEvent[] = [];
+const EMPTY_DISCOVERY_EVENTS: DiscoveryEvent[] = [];
 
 const PARKOUR_VERB_LABELS: Readonly<Record<ParkourVerbKind, string>> = Object.freeze({
   none: '',
@@ -396,9 +438,23 @@ export class FluidSimEngine {
   private vhfBlackoutState: VhfPlasmaBlackoutState = createVhfPlasmaBlackoutState();
   private cloudPunchState: CloudPunchThroughState = createCloudPunchThroughState();
   private discoveredSecrets: Set<string> = new Set<string>();
-  private comfortRoll = false;
+  private comfortRoll = true;
   private firstPersonOnFoot = false;
-  private readonly _onFootInput: OnFootControlInput = createEmptyOnFootControl();
+  private prevExteriorMode: Exclude<VehicleMode, 'boarding'> = 'aircraft';
+  private _prevUsedParkour = false;
+  private _lastInteractableEvent: InteractableEvent | null = null;
+  private _interactableEvents: InteractableEvent[] = [];
+  private _lastDiscoveryEvent: DiscoveryEvent | null = null;
+  private _discoveryEvents: DiscoveryEvent[] = [];
+  private _wrongModeHint: SecretClaimMode | null = null;
+  private _prevThinIcePatchId = '';
+  private _prevThinIceFractureState: IceFractureState = 'intact';
+  private readonly _onFootInput: OnFootControlInputExt = {
+    ...createEmptyOnFootControl(),
+    toolCycleDelta: 0,
+    toolCancel: false,
+    toolSelect: null,
+  };
   private readonly _onFootEvents: OnFootStepEvents = createEmptyOnFootStepEvents();
   private readonly _parkourInput: ParkourInput = {
     moveForward: 0,
@@ -467,6 +523,7 @@ export class FluidSimEngine {
   private _prevToolPrimaryHeld = false;
   private _prevToolScannerHeld = false;
   private _prevToolGrappleHeld = false;
+  private _prevToolCancelHeld = false;
   private readonly _terrainHeightQuery = (x: number, z: number): number =>
     this.terrain.heightAt(x, z);
   private readonly _waterHeightQuery = (x: number, z: number): number =>
@@ -748,6 +805,8 @@ export class FluidSimEngine {
     this.atmoProfile = computeWorldAtmosphereProfile(this.gravity.system);
 
     this.vehicleMode = 'aircraft';
+    this.prevExteriorMode = 'aircraft';
+    this._prevUsedParkour = false;
     this._craftParked = false;
     this._parkedCraftYaw = 0;
     this._parkedOnWater = false;
@@ -839,6 +898,9 @@ export class FluidSimEngine {
     this._onFootInput.lookPitchDelta = 0;
     this._onFootInput.moveX = 0;
     this._onFootInput.moveZ = 0;
+    this._onFootInput.toolCycleDelta = 0;
+    this._onFootInput.toolCancel = false;
+    this._onFootInput.toolSelect = null;
     this._nearestInteractableOut.found = false;
     this._nearestInteractableOut.item = null;
     this._nearestInteractableOut.index = -1;
@@ -854,12 +916,20 @@ export class FluidSimEngine {
     this._lastClaimResult.entry = null;
     this._lastClaimResult.wrongModeHint = null;
     this._lastThinIcePatch = null;
+    this._prevThinIcePatchId = '';
+    this._prevThinIceFractureState = 'intact';
+    this._lastInteractableEvent = null;
+    this._interactableEvents.length = 0;
+    this._lastDiscoveryEvent = null;
+    this._discoveryEvents.length = 0;
+    this._wrongModeHint = null;
     this._prevParkourUpHeld = false;
     this._prevParkourDownHeld = false;
     this._prevParkourQuickTurnHeld = false;
     this._prevToolPrimaryHeld = false;
     this._prevToolScannerHeld = false;
     this._prevToolGrappleHeld = false;
+    this._prevToolCancelHeld = false;
     // Synthesize geothermal updraft plumes above volcano_vent landmarks only when no encounter
     // thermal already sits within 90 m horizontally (prevents double-stacking on Vulcan-79).
     const geothermalThermals: ThermalColumnDef[] = this.landmarks
@@ -1622,6 +1692,11 @@ export class FluidSimEngine {
   }
 
   public setVehicleMode(mode: VehicleMode): void {
+    if (this.vehicleMode !== 'boarding' && mode === 'boarding') {
+      this.prevExteriorMode = this.vehicleMode;
+    } else if (mode !== 'boarding') {
+      this.prevExteriorMode = mode;
+    }
     this.vehicleMode = mode;
     this._lastSpeederTrickLabel = '';
     if (mode === 'aircraft') {
@@ -1686,12 +1761,46 @@ export class FluidSimEngine {
     return this.worldInteractables;
   }
 
+  public getActiveThinIcePatch(): Readonly<WorldInteractable> | null {
+    return this._lastThinIcePatch;
+  }
+
+  public getLastInteractableEvent(): Readonly<InteractableEvent> | null {
+    return this._lastInteractableEvent;
+  }
+
+  public consumeInteractableEvents(): InteractableEvent[] {
+    if (this._interactableEvents.length === 0) return EMPTY_INTERACTABLE_EVENTS;
+    const out = this._interactableEvents;
+    this._interactableEvents = [];
+    return out;
+  }
+
   public getJourneymanToolState(): Readonly<JourneymanToolState> {
     return this.journeymanTools;
   }
 
+  public getJourneymanToolOutput(): Readonly<JourneymanToolOutput> {
+    return this._toolOut;
+  }
+
   public getScannerOutput(): Readonly<HarmonicScannerOutput> {
     return this.scannerOut;
+  }
+
+  public getLastDiscoveryEvent(): Readonly<DiscoveryEvent> | null {
+    return this._lastDiscoveryEvent;
+  }
+
+  public consumeDiscoveryEvents(): DiscoveryEvent[] {
+    if (this._discoveryEvents.length === 0) return EMPTY_DISCOVERY_EVENTS;
+    const out = this._discoveryEvents;
+    this._discoveryEvents = [];
+    return out;
+  }
+
+  public getWrongModeHint(): SecretClaimMode | null {
+    return this._wrongModeHint;
   }
 
   public getSpaceDynamicsTelemetry(): Readonly<SpaceDynamicsTelemetry> {
@@ -1732,7 +1841,7 @@ export class FluidSimEngine {
     this.onFootState.comfortRoll = this.comfortRoll;
   }
 
-  public setOnFootInput(input: Partial<OnFootControlInput>): void {
+  public setOnFootInput(input: Partial<OnFootControlInputExt>): void {
     if (input.forward !== undefined) this._onFootInput.forward = Boolean(input.forward);
     if (input.back !== undefined) this._onFootInput.back = Boolean(input.back);
     if (input.left !== undefined) this._onFootInput.left = Boolean(input.left);
@@ -1757,10 +1866,19 @@ export class FluidSimEngine {
     if (input.moveZ !== undefined && Number.isFinite(input.moveZ)) {
       this._onFootInput.moveZ = clamp(input.moveZ, -1, 1);
     }
+    if (typeof input.toolCycleDelta === 'number' && Number.isFinite(input.toolCycleDelta)) {
+      this._onFootInput.toolCycleDelta = (this._onFootInput.toolCycleDelta ?? 0) + input.toolCycleDelta;
+    }
+    if (input.toolCancel !== undefined) {
+      this._onFootInput.toolCancel = Boolean(input.toolCancel);
+    }
+    if (input.toolSelect !== undefined) {
+      this._onFootInput.toolSelect = input.toolSelect;
+    }
   }
 
   public getLocomotionVisorTelemetry(): Readonly<LocomotionVisorTelemetry> {
-    const out = this._visorTelemetry;
+    const out = this._visorTelemetry as LocomotionVisorTelemetryExt;
     const player = this.getPlayer();
     const seq = player ? this.skillSequences.get(player.id) : undefined;
     const ofs = this.onFootState;
@@ -1819,6 +1937,9 @@ export class FluidSimEngine {
         ? this._nearestInteractableOut.promptLabel
         : this._toolOut.activePrompt;
     out.verbLabel = PARKOUR_VERB_LABELS[ofs.parkourVerb] ?? '';
+    out.worldAuroraFactor =
+      this.climate.config.auroraIntensity ??
+      (this.climate.config.id === 'polar_aurora' ? 0.94 : 0);
     return out;
   }
 
@@ -1894,6 +2015,7 @@ export class FluidSimEngine {
       hb.sprayIntensity = 0;
       this.windsurf.active = false;
       this.vehicleMode = 'hoverboard';
+      this.prevExteriorMode = 'hoverboard';
       this._lastSpeederTrickLabel = '';
     } else {
       const waterClearance = surf.isOverWater ? 0.14 : 0.18;
@@ -1913,6 +2035,7 @@ export class FluidSimEngine {
       this.windsurf = ws;
       this.hoverboard.active = false;
       this.vehicleMode = 'windsurf';
+      this.prevExteriorMode = 'windsurf';
       this._lastSpeederTrickLabel = '';
     }
   }
@@ -2153,7 +2276,70 @@ export class FluidSimEngine {
       player.aero.timingGrade = seq.timingGrade;
     }
 
+    this.evaluateSpeederDiscovery();
+
     return this._speederStepResult;
+  }
+
+  private recordDiscoveryFromClaim(fallbackPos: Vec3, fallbackMode: SecretClaimMode): boolean {
+    const id = this._lastClaimResult.secretId;
+    if (!this._lastClaimResult.claimed || !id) return false;
+    const entry = this._lastClaimResult.entry;
+    this.discoveredSecrets.add(id);
+    const ev: DiscoveryEvent = {
+      secretId: id,
+      name: entry ? entry.name : id,
+      worldId: this.getActiveWorldId(),
+      claimMode: entry ? entry.claimMode : fallbackMode,
+      pos: entry
+        ? { x: entry.pos.x, y: entry.pos.y, z: entry.pos.z }
+        : { x: fallbackPos.x, y: fallbackPos.y, z: fallbackPos.z },
+      tick: this.tickCount,
+      simTime: this.simTime,
+    };
+    this._lastDiscoveryEvent = ev;
+    this._discoveryEvents.push(ev);
+    this._wrongModeHint = null;
+    return true;
+  }
+
+  private isNearParkourPiece(x: number, z: number): boolean {
+    const pieces = this.parkourCourse ? this.parkourCourse.pieces : EMPTY_PARKOUR_PIECES;
+    for (let i = 0; i < pieces.length; i++) {
+      const obb = pieces[i].obb;
+      const dx = obb.cx - x;
+      const dz = obb.cz - z;
+      if (dx * dx + dz * dz <= PARKOUR_SECRET_PROXIMITY_SQ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private evaluateSpeederDiscovery(): void {
+    const worldId = this.getActiveWorldId();
+    if (this.vehicleMode === 'hoverboard') {
+      const hb = this.hoverboard;
+      evaluateHarmonicScanner(this.scannerOut, hb.pos, hb.yaw, worldId, this.discoveredSecrets);
+      const cCtx = this._secretClaimCtx;
+      cCtx.worldId = worldId;
+      cCtx.pos = hb.pos;
+      cCtx.activeMode = 'hoverboard';
+      const groundH = this.terrain.heightAt(hb.pos.x, hb.pos.z);
+      const waterH = this.terrain.waterHeightAt(hb.pos.x, hb.pos.z);
+      const effY = waterH > -900 && waterH > groundH ? waterH : groundH;
+      cCtx.aglM = Math.max(0, hb.pos.y - effY);
+      cCtx.waterDepthM = waterH > -900 ? Math.max(0, waterH - groundH) : 0;
+      cCtx.discoveredSet = this.discoveredSecrets;
+      checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
+      if (!this.recordDiscoveryFromClaim(hb.pos, 'hoverboard')) {
+        this._wrongModeHint = this._lastClaimResult.wrongModeHint;
+      }
+    } else if (this.vehicleMode === 'windsurf') {
+      const ws = this.windsurf;
+      evaluateHarmonicScanner(this.scannerOut, ws.pos, ws.headingRad, worldId, this.discoveredSecrets);
+      this._wrongModeHint = null;
+    }
   }
 
   private getOrCreateSkillSequence(craftId: string): SkillSequenceState {
@@ -2276,6 +2462,7 @@ export class FluidSimEngine {
     );
 
     const waterDepth = Math.max(0, surf.waterHeight - surf.groundHeight);
+    const aglBeforeDismount = Math.max(0, srcY - surf.effectiveSurfaceY);
     let spawnY = srcY;
     let grounded = false;
     if (spawnY < surf.groundHeight) {
@@ -2284,6 +2471,18 @@ export class FluidSimEngine {
     } else if (Math.abs(spawnY - surf.effectiveSurfaceY) <= 2.5 && Math.abs(srcVy) < 1.5) {
       spawnY = surf.effectiveSurfaceY;
       grounded = waterDepth < 1.15;
+    }
+
+    let outVx = srcVx * retention;
+    let outVy = srcVy * retention;
+    let outVz = srcVz * retention;
+    if (prevMode === 'aircraft' && !input?.vel && aglBeforeDismount > 4.5) {
+      const outHoriz = Math.hypot(outVx, outVz);
+      if (outHoriz > 14) {
+        const scale = 14 / outHoriz;
+        outVx *= scale;
+        outVz *= scale;
+      }
     }
 
     if (prevMode === 'aircraft' && player) {
@@ -2300,9 +2499,9 @@ export class FluidSimEngine {
     ofs.prevPos.x = srcX;
     ofs.prevPos.y = spawnY;
     ofs.prevPos.z = srcZ;
-    ofs.vel.x = srcVx * retention;
-    ofs.vel.y = srcVy * retention;
-    ofs.vel.z = srcVz * retention;
+    ofs.vel.x = outVx;
+    ofs.vel.y = outVy;
+    ofs.vel.z = outVz;
     ofs.yaw = srcYaw;
     ofs.prevYaw = srcYaw;
     ofs.pitch = 0;
@@ -2353,16 +2552,23 @@ export class FluidSimEngine {
     ps.lastVerb = 'none';
 
     resetJourneymanToolState(this.journeymanTools);
+    this._prevUsedParkour = false;
     this._prevParkourUpHeld = false;
     this._prevParkourDownHeld = false;
     this._prevParkourQuickTurnHeld = false;
     this._prevToolPrimaryHeld = false;
     this._prevToolScannerHeld = false;
     this._prevToolGrappleHeld = false;
+    this._prevToolCancelHeld = false;
+    this._onFootInput.toolCycleDelta = 0;
+    this._onFootInput.toolCancel = false;
+    this._onFootInput.toolSelect = null;
+    this._wrongModeHint = null;
 
     this.hoverboard.active = false;
     this.windsurf.active = false;
     this.vehicleMode = 'on_foot';
+    this.prevExteriorMode = 'on_foot';
     this._lastSpeederTrickLabel = '';
 
     if (input?.initialInput) {
@@ -2457,9 +2663,11 @@ export class FluidSimEngine {
    * preserving the unified x1..x5 flow chain (chainTimer >= 6.0 s).
    * Leaves stationary <= 0.9 s boarding transitions untouched.
    */
-  public hotBoardAircraft(): void {
-    const prevMode = this.vehicleMode;
-    if (prevMode === 'aircraft') return;
+  public hotBoardAircraft(override?: { pos?: Vec3; vel?: Vec3; yaw?: number }): void {
+    const rawMode = this.vehicleMode;
+    if (rawMode === 'aircraft') return;
+    const prevMode = rawMode === 'boarding' ? this.prevExteriorMode : rawMode;
+    if (prevMode === 'aircraft' && !override) return;
 
     let srcX = this.onFootState.pos.x;
     let srcY = this.onFootState.pos.y;
@@ -2485,6 +2693,34 @@ export class FluidSimEngine {
       srcVy = this.windsurf.vel.y;
       srcVz = this.windsurf.vel.z;
       srcYaw = this.windsurf.headingRad;
+    } else if (prevMode === 'aircraft') {
+      const p = this.getPlayer();
+      if (p) {
+        srcX = p.pos.x;
+        srcY = p.pos.y;
+        srcZ = p.pos.z;
+        srcVx = p.vel.x;
+        srcVy = p.vel.y;
+        srcVz = p.vel.z;
+        const axes = bodyAxes(p.quat);
+        if (Math.hypot(axes.forward.x, axes.forward.z) > 1e-4) {
+          srcYaw = Math.atan2(-axes.forward.x, -axes.forward.z);
+        }
+      }
+    }
+
+    if (override?.pos) {
+      if (Number.isFinite(override.pos.x)) srcX = override.pos.x;
+      if (Number.isFinite(override.pos.y)) srcY = override.pos.y;
+      if (Number.isFinite(override.pos.z)) srcZ = override.pos.z;
+    }
+    if (override?.vel) {
+      if (Number.isFinite(override.vel.x)) srcVx = override.vel.x;
+      if (Number.isFinite(override.vel.y)) srcVy = override.vel.y;
+      if (Number.isFinite(override.vel.z)) srcVz = override.vel.z;
+    }
+    if (override?.yaw !== undefined && Number.isFinite(override.yaw)) {
+      srcYaw = override.yaw;
     }
 
     const srcSpeed = Math.hypot(srcVx, srcVy, srcVz);
@@ -2494,6 +2730,7 @@ export class FluidSimEngine {
     this.windsurf.active = false;
     this._craftParked = false;
     this.vehicleMode = 'aircraft';
+    this.prevExteriorMode = 'aircraft';
     this._lastSpeederTrickLabel = '';
     resetJourneymanToolState(this.journeymanTools);
 
@@ -2575,7 +2812,7 @@ export class FluidSimEngine {
     const pIn = this._parkourInput;
     const moveFwd =
       inp.moveZ !== undefined && Math.abs(inp.moveZ) > 0.01
-        ? -inp.moveZ
+        ? inp.moveZ
         : (inp.forward ? 1 : 0) - (inp.back ? 1 : 0);
     const moveRight =
       inp.moveX !== undefined && Math.abs(inp.moveX) > 0.01
@@ -2617,30 +2854,31 @@ export class FluidSimEngine {
 
     const po = this._parkourOut;
     const inWater = ofs.wading || ofs.swimming || ofs.hydroSkipping;
+    const hasParkourEvent =
+      po.vaultTriggeredThisTick ||
+      po.wallRunStartedThisTick ||
+      po.wallClimbStartedThisTick ||
+      po.wallKickTriggeredThisTick ||
+      po.ledgeGrabbedThisTick ||
+      po.rollTriggeredThisTick ||
+      po.stumbleTriggeredThisTick ||
+      po.springboardTriggeredThisTick ||
+      po.thermalVaultTriggeredThisTick ||
+      po.vineAttachedThisTick;
+    const hasActiveParkourMode =
+      ps.mode === 'vault' ||
+      ps.mode === 'wall_run' ||
+      ps.mode === 'wall_climb' ||
+      ps.mode === 'ledge_hang' ||
+      ps.mode === 'ledge_mantle' ||
+      ps.mode === 'vine_swing' ||
+      ps.mode === 'skill_roll' ||
+      ps.mode === 'stumble';
     const useParkour =
-      !inWater &&
-      (po.activePieceId !== '' ||
-        po.activeVerb !== 'none' ||
-        po.vaultTriggeredThisTick ||
-        po.wallRunStartedThisTick ||
-        po.wallClimbStartedThisTick ||
-        po.wallKickTriggeredThisTick ||
-        po.ledgeGrabbedThisTick ||
-        po.rollTriggeredThisTick ||
-        po.stumbleTriggeredThisTick ||
-        po.springboardTriggeredThisTick ||
-        po.thermalVaultTriggeredThisTick ||
-        po.vineAttachedThisTick ||
-        ps.mode === 'vault' ||
-        ps.mode === 'wall_run' ||
-        ps.mode === 'wall_climb' ||
-        ps.mode === 'ledge_hang' ||
-        ps.mode === 'ledge_mantle' ||
-        ps.mode === 'vine_swing' ||
-        ps.mode === 'skill_roll' ||
-        ps.mode === 'stumble');
+      !inWater && (po.activePieceId !== '' || hasParkourEvent || hasActiveParkourMode);
 
     if (useParkour) {
+      this._prevUsedParkour = true;
       ofs.pos.x = po.x;
       ofs.pos.y = po.y;
       ofs.pos.z = po.z;
@@ -2653,10 +2891,19 @@ export class FluidSimEngine {
       ofs.flowSpeed = po.horizSpeed;
       ofs.wallRunSide = po.wallSideSign < 0 ? -1 : po.wallSideSign > 0 ? 1 : 0;
       ofs.ledgeGrabActive = ps.mode === 'ledge_hang' || ps.mode === 'ledge_mantle';
-      if (po.activeVerb !== 'none') {
+      if ((hasActiveParkourMode || hasParkourEvent) && po.activeVerb !== 'none') {
         ofs.parkourVerb = mapParkourVerbToKind(po.activeVerb, po.wallSideSign);
+      } else if (ps.mode === 'ground') {
+        ofs.parkourVerb =
+          po.activeVerb === 'sprint_ramp' && po.horizSpeed >= 5.0 ? 'sprint_ramp' : 'none';
       }
     } else {
+      if (this._prevUsedParkour) {
+        this._prevUsedParkour = false;
+        ofs.parkourVerb = ofs.hydroSkipping ? 'hydro_skip' : 'none';
+      }
+      ofs.wallRunSide = 0;
+      ofs.ledgeGrabActive = false;
       ps.x = ofs.pos.x;
       ps.y = ofs.pos.y;
       ps.z = ofs.pos.z;
@@ -2665,6 +2912,10 @@ export class FluidSimEngine {
       ps.vz = ofs.vel.z;
       ps.grounded = ofs.grounded;
       ps.mode = ofs.grounded ? 'ground' : 'air';
+      ps.activePieceId = '';
+      ps.activePieceKind = '';
+      ps.wallSideSign = 0;
+      ps.lastVerb = 'none';
     }
 
     // Unified x1..x5 Flow Chain update across parkour verbs
@@ -2700,21 +2951,39 @@ export class FluidSimEngine {
 
     const scannerPressed = inp.scanner && !this._prevToolScannerHeld;
     const grapplePressed = inp.grapple && !this._prevToolGrappleHeld;
-    const primaryHeld = inp.scanner || inp.grapple || inp.interact;
+    const toolCancelHeld = Boolean(inp.toolCancel);
+    const toolCancelPressed = toolCancelHeld && !this._prevToolCancelHeld;
+    const toolCycleDelta = inp.toolCycleDelta ?? 0;
+    const toolSelect = inp.toolSelect ?? null;
+
+    let requestedTool: JourneymanToolKind | null = null;
+    if (toolSelect !== null) {
+      requestedTool = toolSelect;
+    } else if (scannerPressed) {
+      requestedTool = 'scanner';
+    } else if (grapplePressed) {
+      requestedTool = 'grapple';
+    }
+
+    const effectiveTool = requestedTool ?? this.journeymanTools.activeTool;
+    // KeyE (inp.interact) only fires primary action on 'repair' so it never misfires scanner/grapple.
+    const primaryHeld =
+      (inp.scanner && effectiveTool === 'scanner') ||
+      (inp.grapple && effectiveTool === 'grapple') ||
+      (inp.interact && effectiveTool === 'repair');
     const primaryPressed = primaryHeld && !this._prevToolPrimaryHeld;
     this._prevToolScannerHeld = inp.scanner;
     this._prevToolGrappleHeld = inp.grapple;
+    this._prevToolCancelHeld = toolCancelHeld;
     this._prevToolPrimaryHeld = primaryHeld;
 
     const tIn = this._toolInput;
-    if (scannerPressed) tIn.requestedTool = 'scanner';
-    else if (grapplePressed) tIn.requestedTool = 'grapple';
-    else tIn.requestedTool = null;
-    tIn.cycleNext = false;
-    tIn.cyclePrev = false;
+    tIn.requestedTool = requestedTool;
+    tIn.cycleNext = toolCycleDelta > 0;
+    tIn.cyclePrev = toolCycleDelta < 0;
     tIn.primaryHeld = primaryHeld;
     tIn.primaryPressed = primaryPressed;
-    tIn.cancelPressed = false;
+    tIn.cancelPressed = toolCancelPressed;
     tIn.playerPos = ofs.pos;
     tIn.playerVel = ofs.vel;
     tIn.eyePos = this._eyePosScratch;
@@ -2738,6 +3007,14 @@ export class FluidSimEngine {
       ofs.vel.x += this._toolOut.grappleAccel.x * dt;
       ofs.vel.y += this._toolOut.grappleAccel.y * dt;
       ofs.vel.z += this._toolOut.grappleAccel.z * dt;
+      if (this._toolOut.grappleAccel.y > 2) {
+        if (ofs.grounded && ofs.vel.y <= 0.25) {
+          ofs.vel.y = Math.max(ofs.vel.y, 0.35);
+          ofs.pos.y += 0.04;
+        }
+        ofs.grounded = false;
+        ps.grounded = false;
+      }
       ps.vx = ofs.vel.x;
       ps.vy = ofs.vel.y;
       ps.vz = ofs.vel.z;
@@ -2745,46 +3022,166 @@ export class FluidSimEngine {
     if (this._toolOut.grappleStaminaDrain > 0) {
       ofs.stamina = clamp(ofs.stamina - this._toolOut.grappleStaminaDrain, 0, 1);
     }
+    if (this._toolOut.repairDelta > 0 && player) {
+      player.harmony = clamp(player.harmony + this._toolOut.repairDelta * 100, 0, 100);
+    }
 
     // Passive Harmonic Resonance Scanner (strictly anti-spoiler)
     evaluateHarmonicScanner(this.scannerOut, ofs.pos, ofs.yaw, worldId, this.discoveredSecrets);
 
-    // Tier-3 hidden secret physical discovery claim
+    // Tier-3 hidden secret physical discovery claim (on_foot, submerged, and parkour)
     const cCtx = this._secretClaimCtx;
+    const primaryMode: SecretClaimMode =
+      ofs.swimming && ofs.waterDepth >= 1.5 ? 'submerged' : 'on_foot';
     cCtx.worldId = worldId;
     cCtx.pos = ofs.pos;
-    cCtx.activeMode = ofs.swimming && ofs.waterDepth >= 1.5 ? 'submerged' : 'on_foot';
+    cCtx.activeMode = primaryMode;
     cCtx.aglM = Math.max(0, ofs.pos.y - ofs.groundHeight);
     cCtx.waterDepthM = ofs.waterDepth;
     cCtx.discoveredSet = this.discoveredSecrets;
     checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
-    if (this._lastClaimResult.claimed && this._lastClaimResult.secretId) {
-      this.discoveredSecrets.add(this._lastClaimResult.secretId);
+    let claimedSecret = this.recordDiscoveryFromClaim(ofs.pos, primaryMode);
+    let pendingWrongModeHint = claimedSecret ? null : this._lastClaimResult.wrongModeHint;
+
+    if (!claimedSecret && primaryMode !== 'submerged') {
+      const parkourEligible =
+        ofs.parkourVerb !== 'none' ||
+        hasActiveParkourMode ||
+        (ofs.chainRank > 0 && ofs.chainTimer > 0) ||
+        this.isNearParkourPiece(ofs.pos.x, ofs.pos.z);
+      if (parkourEligible) {
+        cCtx.activeMode = 'parkour';
+        checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
+        claimedSecret = this.recordDiscoveryFromClaim(ofs.pos, 'parkour');
+        if (claimedSecret) {
+          pendingWrongModeHint = null;
+        } else if (!pendingWrongModeHint) {
+          pendingWrongModeHint = this._lastClaimResult.wrongModeHint;
+        }
+      }
+    }
+    if (!claimedSecret) {
+      this._wrongModeHint = pendingWrongModeHint;
     }
 
-    // Thin-ice patch fracture state + nearest world interactable action
-    this._lastThinIcePatch = stepThinIcePatches(
+    // Thin-ice patch fracture state & rupture drop
+    const icePatch = stepThinIcePatches(
       this.worldInteractables,
       ofs.pos,
       0.34,
       dt,
       inp.sprint
     );
-    findNearestInteractable(this._nearestInteractableOut, this.worldInteractables, ofs.pos);
-    if (this._nearestInteractableOut.item) {
-      stepInteractableAction(
-        this._nearestInteractableOut.item,
-        dt,
-        inp.interact && this._nearestInteractableOut.canInteract,
-        ofs.activeTool
-      );
+    this._lastThinIcePatch = icePatch;
+    if (icePatch) {
+      const prevIceState: IceFractureState =
+        icePatch.id === this._prevThinIcePatchId ? this._prevThinIceFractureState : 'intact';
+      const curIceState = icePatch.fractureState;
+      if (curIceState !== prevIceState) {
+        if (curIceState === 'ruptured') {
+          const dropY =
+            icePatch.waterHeight > -900
+              ? icePatch.waterHeight - 1.15
+              : icePatch.pos.y - 1.35;
+          ofs.pos.y = Math.min(ofs.pos.y, Math.max(icePatch.groundHeight, dropY));
+          ofs.vel.y = Math.min(ofs.vel.y, -4.5);
+          ofs.grounded = false;
+          ofs.swimming = icePatch.waterHeight > icePatch.groundHeight + 0.5;
+          ofs.wading = !ofs.swimming && icePatch.waterHeight > icePatch.groundHeight + 0.05;
+          ofs.waterDepth =
+            icePatch.waterHeight > -900
+              ? Math.max(0, icePatch.waterHeight - icePatch.groundHeight)
+              : ofs.waterDepth;
+          ofs.frostLoad = clamp(ofs.frostLoad + 0.42, 0, 1);
+          ofs.stamina = clamp(ofs.stamina - 0.25, 0, 1);
+          ps.y = ofs.pos.y;
+          ps.vy = ofs.vel.y;
+          ps.grounded = false;
+          const ev: InteractableEvent = {
+            id: icePatch.id,
+            kind: icePatch.kind,
+            category: icePatch.category,
+            label: icePatch.label,
+            actionVerb: 'ICE RUPTURED',
+            pos: { x: icePatch.pos.x, y: icePatch.pos.y, z: icePatch.pos.z },
+            tick: this.tickCount,
+            simTime: this.simTime,
+            thinIceRuptured: true,
+            thinIceFractureState: curIceState,
+          };
+          this._lastInteractableEvent = ev;
+          this._interactableEvents.push(ev);
+        } else if (curIceState === 'warning' || curIceState === 'cracking') {
+          const ev: InteractableEvent = {
+            id: icePatch.id,
+            kind: icePatch.kind,
+            category: icePatch.category,
+            label: icePatch.label,
+            actionVerb: curIceState === 'cracking' ? 'ICE CRACKING' : 'ICE WARNING',
+            pos: { x: icePatch.pos.x, y: icePatch.pos.y, z: icePatch.pos.z },
+            tick: this.tickCount,
+            simTime: this.simTime,
+            thinIceRuptured: false,
+            thinIceFractureState: curIceState,
+          };
+          this._lastInteractableEvent = ev;
+          this._interactableEvents.push(ev);
+        }
+      }
+      this._prevThinIcePatchId = icePatch.id;
+      this._prevThinIceFractureState = curIceState;
+    } else {
+      this._prevThinIcePatchId = '';
+      this._prevThinIceFractureState = 'intact';
     }
 
-    // Keep accessibility/camera toggles synchronized & clear per-tick look deltas
+    // Step ALL world interactables so cooldowns and partial hold progress decay everywhere
+    findNearestInteractable(this._nearestInteractableOut, this.worldInteractables, ofs.pos);
+    const nearestItem = this._nearestInteractableOut.item;
+    const items = this.worldInteractables.items;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const isInteracting =
+        item === nearestItem && inp.interact && this._nearestInteractableOut.canInteract;
+      if (stepInteractableAction(item, dt, isInteracting, ofs.activeTool)) {
+        if (item.kind === 'oasis_well') {
+          ofs.heatLoad = Math.max(0, ofs.heatLoad - 0.55);
+          ofs.stamina = Math.min(1, ofs.stamina + 0.35);
+        } else if (item.kind === 'thermal_shelter') {
+          ofs.heatLoad = Math.max(0, ofs.heatLoad - 0.65);
+          ofs.frostLoad = Math.max(0, ofs.frostLoad - 0.65);
+          ofs.stamina = Math.min(1, ofs.stamina + 0.25);
+        } else if (item.kind === 'geothermal_vent') {
+          ofs.frostLoad = Math.max(0, ofs.frostLoad - 0.5);
+          ofs.heatLoad = Math.min(1, ofs.heatLoad + 0.15);
+        } else if (item.kind === 'field_repair_beacon' && player) {
+          player.harmony = 100;
+        }
+        const ev: InteractableEvent = {
+          id: item.id,
+          kind: item.kind,
+          category: item.category,
+          label: item.label,
+          actionVerb: item.actionVerb,
+          pos: { x: item.pos.x, y: item.pos.y, z: item.pos.z },
+          tick: this.tickCount,
+          simTime: this.simTime,
+          visorWipe: item.kind === 'visor_wipe_station',
+          tidalBell: item.kind === 'tidal_bell',
+        };
+        this._lastInteractableEvent = ev;
+        this._interactableEvents.push(ev);
+      }
+    }
+
+    // Keep accessibility/camera toggles synchronized & clear per-tick look/tool pulse deltas
     ofs.firstPerson = this.firstPersonOnFoot;
     ofs.comfortRoll = this.comfortRoll;
     inp.lookYawDelta = 0;
     inp.lookPitchDelta = 0;
+    inp.toolSelect = null;
+    if (toolCycleDelta > 0) inp.toolCycleDelta = Math.max(0, toolCycleDelta - 1);
+    else if (toolCycleDelta < 0) inp.toolCycleDelta = Math.min(0, toolCycleDelta + 1);
   }
 
   public getBeatInfo(): { beatPhase: number; barIndex: number; isDownbeatWindow: boolean } {
@@ -3291,7 +3688,8 @@ export class FluidSimEngine {
             prop.boostActive,
             craft.tier === 'chronos_dart',
             craft.vel.y,
-            this._highAltMachOut
+            this._highAltMachOut,
+            preSpeed
           );
           if (
             this._highAltMachOut.active &&
@@ -3308,8 +3706,27 @@ export class FluidSimEngine {
             const maxStepDv = this._highAltMachOut.targetSpeedMs - preSpeed;
             const dv = Math.min(this._highAltMachOut.extraAccelMs2 * dt, maxStepDv);
             const beforeMach = kinetic(craft.vel);
-            craft.vel = vAddScaled(craft.vel, vec3(fx, fy, fz), dv);
+            craft.vel.x += fx * dv;
+            craft.vel.y += fy * dv;
+            craft.vel.z += fz * dv;
             energyBudget.thrust += kinetic(craft.vel) - beforeMach;
+          }
+          const waveDragScale = clamp(this._highAltMachOut.waveDragScale, 0.25, 1.0);
+          if (waveDragScale < 0.999 && wrench.dragTotal > 0 && preSpeed > 2) {
+            const relVx = craft.vel.x - centerFlow.velocity.x;
+            const relVy = craft.vel.y - centerFlow.velocity.y;
+            const relVz = craft.vel.z - centerFlow.velocity.z;
+            const relSpeed = Math.hypot(relVx, relVy, relVz);
+            if (relSpeed > 2) {
+              const reliefMag = wrench.dragTotal * (1 - waveDragScale);
+              const reliefDv = Math.min((reliefMag / craft.mass) * dt, relSpeed * 0.25);
+              const invRel = 1 / relSpeed;
+              const beforeWave = kinetic(craft.vel);
+              craft.vel.x += relVx * invRel * reliefDv;
+              craft.vel.y += relVy * invRel * reliefDv;
+              craft.vel.z += relVz * invRel * reliefDv;
+              energyBudget.aerodynamics += kinetic(craft.vel) - beforeWave;
+            }
           }
         } else {
           this._highAltMachOut.assistFactor = 0;
@@ -3321,12 +3738,13 @@ export class FluidSimEngine {
         }
 
         const prevHeat = flight.reentryHeat ?? 0;
+        const curSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
         if (
           craft.vel.y < 0 &&
-          prevHeat > 0.01 &&
-          craft.pos.y > 0.25 * atmoProfile.karmanAltitudeM
+          prevHeat >= 0.15 &&
+          craft.pos.y >= 0.55 * atmoProfile.karmanAltitudeM &&
+          curSpeed >= 110
         ) {
-          const curSpeed = Math.hypot(craft.vel.x, craft.vel.y, craft.vel.z);
           computeReentryForces(
             craft.vel.y,
             curSpeed,
@@ -3336,15 +3754,22 @@ export class FluidSimEngine {
             false,
             this._reentryForcesOut
           );
-          if (this._reentryForcesOut.dragSurgeAccel > 0 && curSpeed > 1) {
-            const invS = 1 / curSpeed;
-            const brakeDv = Math.min(this._reentryForcesOut.dragSurgeAccel * dt, curSpeed * 0.25);
+          const dragDv =
+            this._reentryForcesOut.dragSurgeAccel > 0 && curSpeed > 1
+              ? Math.min(this._reentryForcesOut.dragSurgeAccel * dt, curSpeed * 0.25)
+              : 0;
+          const skipDv = this._reentryForcesOut.skipLiftAccel * dt;
+          if (dragDv > 0 || skipDv > 0) {
             const beforeReentry = kinetic(craft.vel);
-            craft.vel = {
-              x: craft.vel.x - craft.vel.x * invS * brakeDv,
-              y: craft.vel.y - craft.vel.y * invS * brakeDv + this._reentryForcesOut.skipLiftAccel * dt,
-              z: craft.vel.z - craft.vel.z * invS * brakeDv,
-            };
+            if (dragDv > 0) {
+              const invS = 1 / curSpeed;
+              craft.vel.x -= craft.vel.x * invS * dragDv;
+              craft.vel.y -= craft.vel.y * invS * dragDv;
+              craft.vel.z -= craft.vel.z * invS * dragDv;
+            }
+            if (skipDv > 0) {
+              craft.vel.y += skipDv;
+            }
             energyBudget.aerodynamics += kinetic(craft.vel) - beforeReentry;
           }
         } else {
@@ -3718,7 +4143,11 @@ export class FluidSimEngine {
           (this.terrain.config.maxRelief > 0 && craft.vel.y < -6 &&
             forwardTerrainProfile.slice(0, 5).some((relH) => relH > 2));
 
-      const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor);
+      const activeWaveDragScale =
+        craft.isPlayer && this.vehicleMode === 'aircraft' && expedition && !flight.chorus
+          ? clamp(this._highAltMachOut.waveDragScale, 0.25, 1.0)
+          : 1.0;
+      const icedCd = wrench.effectiveCd * (1 + 0.18 * icingFactor) * activeWaveDragScale;
       const icedStallMargin = clamp(wrench.stallMargin, 0, 1);
       const icedBuffet = (1 - space) * clamp(wrench.buffet + 0.08 * icingFactor, 0, 1);
 
@@ -3773,6 +4202,17 @@ export class FluidSimEngine {
           aeroBreakout.karmanFraction = 0.95;
         }
         aeroBreakout.reentryHeatFactor = 0;
+      } else if (
+        craft.isPlayer &&
+        this.vehicleMode === 'aircraft' &&
+        !flight.chorus &&
+        this._reentryForcesOut.heatDelta > 0
+      ) {
+        aeroBreakout.reentryHeatFactor = clamp(
+          aeroBreakout.reentryHeatFactor + this._reentryForcesOut.heatDelta,
+          0,
+          1
+        );
       }
       const rawAtmosphereLayer = classifyAtmosphereLayer(craft.pos.y, atmoProfile);
       const atmosphereLayer =
@@ -3799,9 +4239,9 @@ export class FluidSimEngine {
       flight.maxQFactor = aeroBreakout.maxQFactor;
 
       if (craft.isPlayer && this.vehicleMode === 'aircraft') {
-        if (!flight.chorus) {
+        if (expedition && !flight.chorus) {
           stepMachBoomDetector(this.machBoomState, wrench.machNumber, centerFlow.density);
-          computeMaxQEnvelope(qDyn, DEFAULT_MAX_Q_REF_PA, this._maxQEnvOut);
+          computeMaxQEnvelope(qDyn, atmoProfile.maxQDynamicPressurePa, this._maxQEnvOut);
           stepVhfPlasmaBlackout(this.vhfBlackoutState, aeroBreakout.reentryHeatFactor, false);
           stepCloudPunchThrough(
             this.cloudPunchState,
@@ -3821,9 +4261,16 @@ export class FluidSimEngine {
           this.machBoomState.sonicBoomCrossedThisTick = false;
           this.machBoomState.boomStrength = 0;
           this.machBoomState.supersonic = false;
-          stepVhfPlasmaBlackout(this.vhfBlackoutState, 0, true);
+          if (flight.chorus) {
+            stepVhfPlasmaBlackout(this.vhfBlackoutState, 0, true);
+          } else {
+            resetVhfPlasmaBlackoutState(this.vhfBlackoutState);
+          }
           this.cloudPunchState.punchedInThisTick = false;
           this.cloudPunchState.punchedOutThisTick = false;
+          this.cloudPunchState.whiteoutBloom = 0;
+          this.cloudPunchState.canopyMoistureBurst = 0;
+          this.cloudPunchState.breakoutImpulse = 0;
           this._maxQEnvOut.normalizedLoad = 0;
           this._maxQEnvOut.structuralRumble = 0;
           this._maxQEnvOut.condensationCollar = 0;
@@ -3832,8 +4279,8 @@ export class FluidSimEngine {
           this._spaceTelemetry.machBoomActive = false;
           this._spaceTelemetry.sonicBoomCrossedThisTick = false;
           this._spaceTelemetry.boomStrength = 0;
-          this._spaceTelemetry.boomCount = this.machBoomState.boomCount;
-          this._spaceTelemetry.gatedByChorus = true;
+          this._spaceTelemetry.boomCount = 0;
+          this._spaceTelemetry.gatedByChorus = Boolean(flight.chorus);
         }
       }
 
@@ -4106,6 +4553,38 @@ export class FluidSimEngine {
 
     if (this.vehicleMode === 'on_foot') {
       this.stepOnFootMode(dt);
+    } else if (this.vehicleMode === 'hoverboard' || this.vehicleMode === 'windsurf') {
+      this.evaluateSpeederDiscovery();
+    } else if (this.vehicleMode === 'aircraft') {
+      const pDisc = this.getPlayer();
+      if (pDisc) {
+        const qx = pDisc.quat.x;
+        const qy = pDisc.quat.y;
+        const qz = pDisc.quat.z;
+        const qw = pDisc.quat.w;
+        const fwdX = -2 * (qx * qz + qw * qy);
+        const fwdZ = -(1 - 2 * (qx * qx + qy * qy));
+        const yawRad = Math.atan2(-fwdX, -fwdZ);
+        const worldId = this.getActiveWorldId();
+        evaluateHarmonicScanner(
+          this.scannerOut,
+          pDisc.pos,
+          yawRad,
+          worldId,
+          this.discoveredSecrets
+        );
+        const cCtx = this._secretClaimCtx;
+        cCtx.worldId = worldId;
+        cCtx.pos = pDisc.pos;
+        cCtx.activeMode = 'low_pass';
+        cCtx.aglM = Math.max(0, pDisc.aero.agl ?? 0);
+        cCtx.waterDepthM = pDisc.aero.waterDepth ?? 0;
+        cCtx.discoveredSet = this.discoveredSecrets;
+        checkSecretDiscoveryClaim(cCtx, this._lastClaimResult);
+        if (!this.recordDiscoveryFromClaim(pDisc.pos, 'low_pass')) {
+          this._wrongModeHint = this._lastClaimResult.wrongModeHint;
+        }
+      }
     }
 
     // 3. Step fluid-integrated Harmonic Disc projectiles

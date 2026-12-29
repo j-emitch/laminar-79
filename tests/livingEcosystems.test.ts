@@ -94,7 +94,25 @@ describe('livingEcosystems', () => {
     }
   });
 
-  it('builds <= 6 instanced drawables across all 8 biomes with marine silhouettes on Pelagia/Gaia and zero REFLECTION_LAYER flags', () => {
+  it('fixes backwards motion, inward banking, and uses evalAerialVolumetricFog in all ecosystem shaders', () => {
+    expect(ECO_FLOCK_VERT).toContain('speed < 0.0 ? -1.0 : 1.0');
+    expect(ECO_FLOCK_VERT).toMatch(/forwardDir\s*=.*dirSign/);
+    expect(ECO_FLOCK_VERT).toMatch(/bankAngle\s*=.*dirSign/);
+    expect(ECO_MARINE_VERT).toContain('speed < 0.0 ? -1.0 : 1.0');
+    expect(ECO_MARINE_VERT).toMatch(/tangentDir\s*=.*dirSign/);
+    for (const [label, frag] of [
+      ['ECO_FLOCK_FRAG', ECO_FLOCK_FRAG],
+      ['ECO_MARINE_FRAG', ECO_MARINE_FRAG],
+      ['ECO_FLORA_FRAG', ECO_FLORA_FRAG],
+      ['ECO_DRIFT_FRAG', ECO_DRIFT_FRAG],
+    ] as const) {
+      expect(frag, `${label} must route through evalAerialVolumetricFog`).toContain(
+        'evalAerialVolumetricFog('
+      );
+    }
+  });
+
+  it('builds <= 6 instanced drawables across all 8 biomes with marine silhouettes on Pelagia/Gaia, parkour flora coverage, and zero REFLECTION_LAYER flags', () => {
     const reflProbe = new THREE.Layers();
     reflProbe.set(REFLECTION_LAYER);
 
@@ -112,7 +130,31 @@ describe('livingEcosystems', () => {
         expect(eco.counts.flora).toBeGreaterThan(0);
         expect(eco.counts.driftShafts).toBeGreaterThan(0);
 
-        if (biome === 'saturnia_spires' || biome === 'calypso_canyon') {
+        if (biome === 'saturnia_spires') {
+          // >= 90% of target 120 tufts even on steep sea-stack archipelago
+          expect(eco.counts.flora, 'saturnia_spires >= 90% target flora').toBeGreaterThanOrEqual(108);
+          expect(eco.counts.marine, `${biome} marine silhouettes`).toBeGreaterThan(0);
+          expect(eco.marineMesh).not.toBeNull();
+          const aFlora = eco.floraMesh!.geometry.getAttribute('aFlora') as THREE.BufferAttribute;
+          let nearParkour = 0;
+          for (let i = 0; i < aFlora.count; i++) {
+            const dx = aFlora.getX(i) - 388;
+            const dz = aFlora.getZ(i) + 385;
+            if (Math.hypot(dx, dz) < 160) nearParkour++;
+          }
+          expect(nearParkour, 'Pelagia parkour flora coverage').toBeGreaterThan(0);
+        }
+        if (biome === 'obsidian_caldera') {
+          const aFlora = eco.floraMesh!.geometry.getAttribute('aFlora') as THREE.BufferAttribute;
+          let nearParkour = 0;
+          for (let i = 0; i < aFlora.count; i++) {
+            const dx = aFlora.getX(i) + 24;
+            const dz = aFlora.getZ(i) - 340;
+            if (Math.hypot(dx, dz) < 160) nearParkour++;
+          }
+          expect(nearParkour, 'Vulcan parkour flora coverage').toBeGreaterThan(0);
+        }
+        if (biome === 'calypso_canyon') {
           expect(eco.counts.marine, `${biome} marine silhouettes`).toBeGreaterThan(0);
           expect(eco.marineMesh).not.toBeNull();
         }

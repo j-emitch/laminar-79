@@ -145,6 +145,45 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       expect(steepReentry.regime).toBe('STEEP_REENTRY');
       expect(steepReentry.targetSpeedMs).toBeGreaterThanOrEqual(295);
       expect(steepReentry.targetSpeedMs).toBeLessThanOrEqual(330);
+
+      const steepWithSpeed = computeHighAltMachAssist(1020, 1200, false, false, -60, undefined, 180);
+      expect(steepWithSpeed.active).toBe(true);
+      expect(steepWithSpeed.regime).toBe('STEEP_REENTRY');
+      expect(steepWithSpeed.targetSpeedMs).toBeGreaterThanOrEqual(295);
+      expect(steepWithSpeed.targetSpeedMs).toBeLessThanOrEqual(330);
+    });
+
+    it('never triggers STEEP_REENTRY during <= 0.55 * karman dives or subsonic high-altitude descents', () => {
+      // Unconscious climb/descent trace peak (0.475 * karman, subsonic vy/speed)
+      const unconscious = computeHighAltMachAssist(570.4, 1200, false, false, -45, undefined, 95);
+      expect(unconscious.active).toBe(false);
+      expect(unconscious.regime).toBe('NONE');
+      expect(unconscious.extraAccelMs2).toBe(0);
+      expect(unconscious.waveDragScale).toBe(1);
+
+      // Even supersonic steep dive at 0.55 * karman or exact 0.60 * karman boundary stays inactive
+      const below60 = computeHighAltMachAssist(660, 1200, false, false, -60, undefined, 180);
+      expect(below60.active).toBe(false);
+      expect(below60.regime).toBe('NONE');
+
+      const edge60 = computeHighAltMachAssist(720, 1200, false, false, -60, undefined, 180);
+      expect(edge60.active).toBe(false);
+      expect(edge60.extraAccelMs2).toBe(0);
+
+      // High-altitude subsonic dive (< 110 m/s) stays inactive when speedMs is passed
+      const subsonicHigh = computeHighAltMachAssist(1020, 1200, false, false, -60, undefined, 95);
+      expect(subsonicHigh.active).toBe(false);
+      expect(subsonicHigh.regime).toBe('NONE');
+      expect(subsonicHigh.extraAccelMs2).toBe(0);
+      expect(subsonicHigh.waveDragScale).toBe(1);
+
+      const speedEdge = computeHighAltMachAssist(1020, 1200, false, false, -60, undefined, 110);
+      expect(speedEdge.active).toBe(false);
+      expect(speedEdge.extraAccelMs2).toBe(0);
+
+      // NaN speedMs stays safely inactive
+      const nanSpeed = computeHighAltMachAssist(1020, 1200, false, false, -60, undefined, Number.NaN);
+      expect(nanSpeed.active).toBe(false);
     });
   });
 
@@ -214,15 +253,81 @@ describe('D8 spaceDynamics pure-TS physics helpers', () => {
       );
     });
 
-    it('returns zero in vacuum or while climbing', () => {
+    it('returns zero in vacuum, while climbing, or below real reentry heat/speed thresholds', () => {
       const vacuum = computeReentryForces(-60, 220, 0.0, 0, 0.8, false);
       expect(vacuum.dragSurgeAccel).toBe(0);
       expect(vacuum.skipLiftAccel).toBe(0);
       expect(vacuum.heatDelta).toBe(0);
+      expect(vacuum.gLoadHint).toBe(0);
 
       const climb = computeReentryForces(15, 220, 0.8, 0, 0.5, false);
       expect(climb.dragSurgeAccel).toBe(0);
       expect(climb.skipLiftAccel).toBe(0);
+      expect(climb.heatDelta).toBe(0);
+      expect(climb.gLoadHint).toBe(0);
+
+      // Exact loadContinuity.test.ts:248 unconscious-dive regime (heat=0.012..0.066, speed=74..95)
+      for (const [vy, speed, heat] of [
+        [-45, 74.9, 0.012],
+        [-50, 85.0, 0.04],
+        [-55, 95.2, 0.066],
+      ] as const) {
+        const subsonic = computeReentryForces(vy, speed, 0.9, 0, heat, false);
+        expect(subsonic.dragSurgeAccel).toBe(0);
+        expect(subsonic.skipLiftAccel).toBe(0);
+        expect(subsonic.heatDelta).toBe(0);
+        expect(subsonic.gLoadHint).toBe(0);
+      }
+
+      // High-speed low-heat steep dive (< 0.15) stays strictly zero
+      const lowHeatSteep = computeReentryForces(-55, 220, 0.7, 0, 0.14, false);
+      expect(lowHeatSteep.dragSurgeAccel).toBe(0);
+      expect(lowHeatSteep.skipLiftAccel).toBe(0);
+      expect(lowHeatSteep.heatDelta).toBe(0);
+      expect(lowHeatSteep.gLoadHint).toBe(0);
+
+      // High-heat sub-110 m/s dive stays strictly zero
+      const slowHot = computeReentryForces(-55, 105, 0.7, 0, 0.85, false);
+      expect(slowHot.dragSurgeAccel).toBe(0);
+      expect(slowHot.skipLiftAccel).toBe(0);
+      expect(slowHot.heatDelta).toBe(0);
+      expect(slowHot.gLoadHint).toBe(0);
+
+      // Steep plunge right at (heat=0.35, speed=120, vy=-45) still delivers crisp 4–6G braking surge
+      const crispSteep = computeReentryForces(-45, 120, 0.6, 0, 0.35, false);
+      expect(crispSteep.gLoadHint).toBeGreaterThanOrEqual(4.0);
+      expect(crispSteep.gLoadHint).toBeLessThanOrEqual(6.0);
+      expect(crispSteep.dragSurgeAccel).toBeGreaterThan(39);
+      expect(crispSteep.heatDelta).toBeGreaterThan(0.1);
+    });
+
+    it('delivers smooth independent skipLiftAccel for shallow bank=0 skips at speed >= 110 && heatFactor >= 0.10', () => {
+      // At exact onset boundaries, outputs start smoothly at zero
+      const heatEdge = computeReentryForces(-4, 140, 0.5, 0, 0.10, false);
+      expect(heatEdge.skipLiftAccel).toBe(0);
+      expect(heatEdge.dragSurgeAccel).toBe(0);
+
+      const speedEdge = computeReentryForces(-4, 110, 0.5, 0, 0.25, false);
+      expect(speedEdge.skipLiftAccel).toBe(0);
+      expect(speedEdge.dragSurgeAccel).toBe(0);
+
+      // In [0.10, 0.15) shallow bank=0 skip regime, skipLiftAccel fires while drag/heat remain strictly zero
+      const shallowSkipOnly = computeReentryForces(-4, 140, 0.5, 0, 0.12, false);
+      expect(shallowSkipOnly.dragSurgeAccel).toBe(0);
+      expect(shallowSkipOnly.heatDelta).toBe(0);
+      expect(shallowSkipOnly.skipLiftAccel).toBeGreaterThan(0);
+      expect(shallowSkipOnly.gLoadHint).toBeGreaterThan(0);
+
+      const bankedKnife = computeReentryForces(-4, 140, 0.5, Math.PI / 2, 0.12, false);
+      expect(bankedKnife.skipLiftAccel).toBeCloseTo(0, 6);
+      expect(bankedKnife.dragSurgeAccel).toBe(0);
+      expect(bankedKnife.gLoadHint).toBeCloseTo(0, 6);
+
+      // At heat=0.15 drag/heat begin smoothly at 0 while shallow skipLiftAccel remains continuous
+      const dragOnset = computeReentryForces(-4, 140, 0.5, 0, 0.15, false);
+      expect(dragOnset.dragSurgeAccel).toBe(0);
+      expect(dragOnset.heatDelta).toBe(0);
+      expect(dragOnset.skipLiftAccel).toBeGreaterThan(shallowSkipOnly.skipLiftAccel);
     });
   });
 

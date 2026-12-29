@@ -1,10 +1,13 @@
-import type { CameraMode, VehicleMode } from './vehicleMode';
+import type { CameraMode, JourneymanToolKind, VehicleMode } from './vehicleMode';
 
-export type { CameraMode, VehicleMode };
+export type { CameraMode, JourneymanToolKind, VehicleMode };
 
 export type CrtTargetMode = 'aero' | 'nav' | 'orbit';
 
 export type FlightSchoolDetentStop = 4 | 5 | 6 | 7 | 8 | 9;
+
+/** Grace period (ms) after Pointer Lock exits during which Escape releases lock rather than opening Hangar. */
+export const POINTER_LOCK_ESCAPE_GRACE_MS = 120;
 
 export const CAMERA_CYCLE_ORDER: readonly CameraMode[] = [
   'first_person',
@@ -79,6 +82,9 @@ export type InputAction =
   | 'toggle_scanner'
   | 'interact_context'
   | 'toggle_grapple_tool'
+  | 'select_tool'
+  | 'cycle_tool'
+  | 'cancel_tool'
   | 'craft_recall';
 
 export interface InputRouterContext {
@@ -95,12 +101,18 @@ export interface InputRouterContext {
   isChorus: boolean;
   isMetaHeld?: boolean;
   kneeboardOpen?: boolean;
+  /** Timestamp (ms) when Pointer Lock most recently exited (same clock as `nowMs`). */
+  lastPointerLockExitMs?: number;
+  /** Current input timestamp (ms) paired with `lastPointerLockExitMs` for Escape race protection. */
+  nowMs?: number;
 }
 
 export interface RouteKeyOptions {
   repeat?: boolean;
   metaKey?: boolean;
   cameraMode?: CameraMode;
+  /** Optional per-event timestamp (ms) overriding `ctx.nowMs`. */
+  nowMs?: number;
 }
 
 export interface InputRouteResult {
@@ -112,6 +124,8 @@ export interface InputRouteResult {
   crtMode?: CrtTargetMode;
   worldDelta?: -1 | 1;
   nextCameraMode?: CameraMode;
+  tool?: JourneymanToolKind;
+  toolDelta?: -1 | 1;
 }
 
 /**
@@ -149,6 +163,30 @@ export function createEmptyInputRouteResult(): InputRouteResult {
 }
 
 /**
+ * Returns `true` when Pointer Lock is currently active OR exited within `graceMs`,
+ * protecting against browsers firing `pointerlockchange(null)` right before `Escape`.
+ */
+export function isPointerLockEscapeGraceActive(
+  ctx: Pick<InputRouterContext, 'pointerLockActive' | 'lastPointerLockExitMs' | 'nowMs'>,
+  nowMsOverride?: number,
+  graceMs = POINTER_LOCK_ESCAPE_GRACE_MS
+): boolean {
+  if (ctx.pointerLockActive) return true;
+  const exitMs = ctx.lastPointerLockExitMs;
+  const nowMs = nowMsOverride ?? ctx.nowMs;
+  if (
+    typeof exitMs !== 'number' ||
+    typeof nowMs !== 'number' ||
+    !Number.isFinite(exitMs) ||
+    !Number.isFinite(nowMs)
+  ) {
+    return false;
+  }
+  const elapsed = nowMs - exitMs;
+  return elapsed >= 0 && elapsed <= graceMs;
+}
+
+/**
  * Guard for speeder & on-foot mode keys (`Digit4/5/6/7`, `KeyO`).
  * Never steals Formation Flight School detents unless Alt is held.
  */
@@ -177,6 +215,8 @@ function resetResult(out: InputRouteResult): InputRouteResult {
   out.crtMode = undefined;
   out.worldDelta = undefined;
   out.nextCameraMode = undefined;
+  out.tool = undefined;
+  out.toolDelta = undefined;
   return out;
 }
 
@@ -302,10 +342,10 @@ export function routeKeyDownInto(
   const cameraMode: CameraMode = options?.cameraMode ?? 'first_person';
 
   // 1. Escape & Hangar toggle have absolute top priority.
-  //    CRITICAL: When pointerLockActive is true, Escape MUST emit release_pointer_lock
-  //    ONLY and NEVER open_hangar or close overlays.
+  //    CRITICAL: When pointerLockActive is true OR exited within the grace period,
+  //    Escape MUST emit release_pointer_lock ONLY and NEVER open_hangar or close overlays.
   if (code === 'Escape') {
-    if (ctx.pointerLockActive) {
+    if (isPointerLockEscapeGraceActive(ctx, options?.nowMs)) {
       return setResult(out, 'release_pointer_lock', true, true, false);
     }
     if (ctx.atlasOpen) {
@@ -330,15 +370,10 @@ export function routeKeyDownInto(
     return out;
   }
 
-  // 3. Global camera / optics / atlas toggles (never conflict with aircraft Wing-Glance or Pure Flow).
+  // 3. Global camera / atlas toggles (never conflict with aircraft Wing-Glance or Pure Flow).
   if (code === 'F3' || (code === 'Backslash' && unmodified)) {
     if (repeat) return setResult(out, 'none', true, true, false);
     return setResult(out, 'toggle_first_person', true, true, false);
-  }
-
-  if (code === 'KeyV' && unmodified) {
-    if (repeat) return out;
-    return setResult(out, 'toggle_pure_flow', false, false, false);
   }
 
   if (code === 'F2') {
@@ -346,15 +381,21 @@ export function routeKeyDownInto(
     return setResult(out, 'toggle_atlas', true, true, false);
   }
 
-  // KeyM toggles Atlas ONLY outside aircraft so aircraft Wing-Glance Right (M) is 100% preserved!
-  if (code === 'KeyM' && unmodified && ctx.mode !== 'aircraft') {
+  // KeyM toggles Atlas ONLY outside aircraft & boarding so aircraft Wing-Glance Right (M) is preserved
+  // and modal Atlas cannot open mid-transition!
+  if (code === 'KeyM' && unmodified && ctx.mode !== 'aircraft' && ctx.mode !== 'boarding') {
     if (repeat) return setResult(out, 'none', true, true, false);
     return setResult(out, 'toggle_atlas', true, true, false);
   }
 
-  // 4. When Atlas is open, block all remaining gameplay/mode/flight keys.
+  // 4. When Atlas is open, block all remaining gameplay/mode/flight/Pure-Flow keys.
   if (ctx.atlasOpen) {
     return out;
+  }
+
+  if (code === 'KeyV' && unmodified) {
+    if (repeat) return out;
+    return setResult(out, 'toggle_pure_flow', false, false, false);
   }
 
   if (code === 'F1' || (code === 'Slash' && unmodified)) {
@@ -425,7 +466,7 @@ export function routeKeyDownInto(
     case 'windsurf':
       return routeSpeederKey(out, code);
     case 'on_foot':
-      return routeOnFootKey(out, code, repeat, altHeld, metaHeld);
+      return routeOnFootKey(out, code, repeat, ctrlHeld, altHeld, metaHeld);
     case 'boarding':
       return out;
   }
@@ -593,6 +634,7 @@ function routeOnFootKey(
   out: InputRouteResult,
   code: string,
   repeat: boolean,
+  ctrlHeld: boolean,
   altHeld: boolean,
   metaHeld: boolean
 ): InputRouteResult {
@@ -631,6 +673,40 @@ function routeOnFootKey(
   if (code === 'KeyB' && !altHeld && !metaHeld) {
     if (repeat) return setResult(out, 'none', true, true, false);
     return setResult(out, 'craft_recall', true, true, false);
+  }
+
+  // Conflict-free Journeyman tool selection / cycle / cancel (Digit4 stays hoverboard!).
+  if (!ctrlHeld && !altHeld && !metaHeld) {
+    if (code === 'Digit1' || code === 'Numpad1') {
+      if (repeat) return setResult(out, 'none', true, true, false);
+      out.tool = 'scanner';
+      return setResult(out, 'select_tool', true, true, false);
+    }
+    if (code === 'Digit2' || code === 'Numpad2') {
+      if (repeat) return setResult(out, 'none', true, true, false);
+      out.tool = 'rangefinder';
+      return setResult(out, 'select_tool', true, true, false);
+    }
+    if (code === 'Digit3' || code === 'Numpad3') {
+      if (repeat) return setResult(out, 'none', true, true, false);
+      out.tool = 'grapple';
+      return setResult(out, 'select_tool', true, true, false);
+    }
+    if (code === 'KeyG') {
+      if (repeat) return setResult(out, 'none', true, true, false);
+      out.tool = 'repair';
+      return setResult(out, 'select_tool', true, true, false);
+    }
+    if (code === 'BracketLeft' || code === 'BracketRight') {
+      if (repeat) return setResult(out, 'none', true, true, false);
+      out.toolDelta = code === 'BracketRight' ? 1 : -1;
+      return setResult(out, 'cycle_tool', true, true, false);
+    }
+    if (code === 'KeyX') {
+      if (repeat) return setResult(out, 'none', true, true, false);
+      out.tool = 'none';
+      return setResult(out, 'cancel_tool', true, true, false);
+    }
   }
 
   return out;
@@ -677,6 +753,7 @@ export class InputRouter {
   ): InputRouteResult {
     this.optsScratch.repeat = options?.repeat;
     this.optsScratch.metaKey = options?.metaKey;
+    this.optsScratch.nowMs = options?.nowMs;
     this.optsScratch.cameraMode = this.cameraMode;
     const res = routeKeyDownInto(this.scratch, code, ctx, this.optsScratch);
     if (res.action === 'cycle_camera' && res.nextCameraMode) {

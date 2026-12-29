@@ -34,8 +34,8 @@ export const WALK_SPEED_MPS = 4.4;
 export const CROUCH_SPEED_MPS = 2.1;
 
 export const DRY_DEPTH_THRESHOLD_M = 0.05;
-export const HYDRO_SKIP_MIN_SPEED_MPS = 8.5;
-export const HYDRO_SKIP_EXIT_SPEED_MPS = 7.8;
+export const HYDRO_SKIP_MIN_SPEED_MPS = 7.4;
+export const HYDRO_SKIP_EXIT_SPEED_MPS = 6.7;
 export const HYDRO_SKIP_MAX_DEPTH_M = 0.6;
 export const WADE_EXIT_DEPTH_M = 1.1;
 export const SWIM_ENTER_DEPTH_M = 1.15;
@@ -47,7 +47,7 @@ export const MAX_WALKABLE_SLOPE_DEG = 35;
 export const SLIDE_BACK_SLOPE_DEG = 42;
 export const WET_BOOT_MAX_STEPS = 6;
 
-const BASE_JUMP_VEL_MPS = 5.0;
+export const BASE_JUMP_VEL_MPS = 5.0;
 const BASE_AIR_ACCEL_MPS2 = 16.5;
 const BASE_FALL_THRESHOLD_MPS = 7.5;
 const BASE_STRIDE_LENGTH_M = 1.42;
@@ -266,6 +266,21 @@ export function wrapAngleRad(rad: number): number {
 }
 
 /**
+ * Unified jump launch velocity (m/s) shared across on-foot locomotion and parkour:
+ * `v0 = 5.0 * clamp((9.81 / g) ** 0.08, 0.9, 1.12)`.
+ */
+export function computeUnifiedJumpVelocity(surfaceGravity: number): number {
+  const g =
+    Number.isFinite(surfaceGravity) && surfaceGravity >= MIN_GRAVITY_MPS2
+      ? surfaceGravity
+      : Number.isFinite(surfaceGravity) && surfaceGravity > 0
+        ? MIN_GRAVITY_MPS2
+        : ON_FOOT_GRAVITY_REF;
+  const invRatio = ON_FOOT_GRAVITY_REF / g;
+  return BASE_JUMP_VEL_MPS * clamp(Math.pow(invRatio, 0.08), 0.9, 1.12);
+}
+
+/**
  * Compute biomechanical & ballistic parameters coupled directly to `surfaceGravity`.
  * Zero heap allocations: writes into `out` and returns it.
  */
@@ -285,7 +300,7 @@ export function computeGravityLocomotionProfile(
   const strideCadenceScale = clamp(Math.sqrt(gRatio), 0.72, 1.2);
   const strideLengthScale = clamp(Math.pow(invRatio, 0.35), 0.85, 1.32);
   // Slight pushoff-work advantage in low-G (constant muscle stroke against lighter weight).
-  const jumpVelocityMps = BASE_JUMP_VEL_MPS * clamp(Math.pow(invRatio, 0.08), 0.9, 1.12);
+  const jumpVelocityMps = computeUnifiedJumpVelocity(g);
   const expectedApexM = (jumpVelocityMps * jumpVelocityMps) / (2 * g);
   const expectedHangTimeSec = (2 * jumpVelocityMps) / g;
   const airAccelMps2 = BASE_AIR_ACCEL_MPS2 * clamp(Math.pow(invRatio, 0.35), 0.82, 1.3);
@@ -327,6 +342,72 @@ export function interpolateOnFootPose(
 
 // Module-private scratch profile (no cross-call retention, zero per-tick allocation).
 const _scratchProfile: OnFootGravityProfile = createEmptyGravityProfile();
+
+/**
+ * Shared zero-GC ground contact landing resolver used by both the grounded-on-entry
+ * path and the airborne descent contact tick so landing resolves immediately on contact.
+ * Returns splash intensity produced when landing in the wading band.
+ */
+function resolveGroundLanding(
+  state: OnFootState,
+  aux: OnFootLocomotionAux,
+  prof: OnFootGravityProfile,
+  inWadeBand: boolean,
+  impactSpeed: number,
+  events?: OnFootStepEvents
+): number {
+  let splash = 0;
+  aux.lastImpactSpeedMps = impactSpeed;
+  state.lastLandingSeq = (state.lastLandingSeq ?? 0) + 1;
+  if (events) {
+    events.landedThisTick = true;
+    events.impactSpeedMps = impactSpeed;
+  }
+  if (aux.airtimeSec >= 0.05 || impactSpeed >= MIN_IMPACT_COMPRESS_MPS) {
+    const isHardLanding = !inWadeBand && impactSpeed >= prof.fallThresholdMps;
+    if (isHardLanding) {
+      if (state.rollBufferTimer > 0) {
+        // Timed skill roll retains >= 85% horizontal speed.
+        state.vel.x *= 0.9;
+        state.vel.z *= 0.9;
+        state.parkourVerb = 'skill_roll';
+        state.verbTimer = SKILL_ROLL_DURATION_SEC;
+        state.rollBufferTimer = 0;
+        aux.landingCompression = clamp(
+          (impactSpeed / 14.0) * prof.landingCompressionScale * 0.72,
+          0,
+          1
+        );
+        if (events) events.skillRollThisTick = true;
+      } else {
+        // Missed roll stumble drops horizontal speed by 52% (0.48 retained).
+        state.vel.x *= 0.48;
+        state.vel.z *= 0.48;
+        state.parkourVerb = 'stumble';
+        state.verbTimer = STUMBLE_DURATION_SEC;
+        aux.sprintRampTimer = 0;
+        aux.sprintRampFrac = 0;
+        aux.landingCompression = clamp(
+          (impactSpeed / 11.0) * prof.landingCompressionScale * 1.12,
+          0,
+          1
+        );
+        if (events) events.stumbleThisTick = true;
+      }
+    } else {
+      aux.landingCompression = clamp(
+        (impactSpeed / 12.0) * prof.landingCompressionScale,
+        0,
+        1
+      );
+    }
+    if (inWadeBand) {
+      splash = clamp(impactSpeed / 7.5, 0.25, 1.0);
+    }
+  }
+  aux.airtimeSec = 0;
+  return splash;
+}
 
 /**
  * Advance the 120 Hz pure-TS On-Foot Journeyman Locomotion physics by `dt` seconds.
@@ -496,10 +577,9 @@ export function stepOnFootLocomotion(
     ? waterDepth >= WADE_EXIT_DEPTH_M
     : waterDepth >= SWIM_ENTER_DEPTH_M;
   const isWetZone = waterDepth > DRY_DEPTH_THRESHOLD_M;
-  const isAirborneAboveWater =
-    !state.grounded && !state.swimming && state.pos.y > waterH - 0.12 && aux.airtimeSec > 0;
+  const isAirborneAboveWater = state.pos.y > waterH - 0.12;
 
-  // Evaluate hydro-skip eligibility in shallow lagoons (depth < 0.60m, >= 8.5 m/s, slide held).
+  // Evaluate hydro-skip eligibility in shallow lagoons (depth < 0.60m, >= 7.4 m/s, slide held).
   const canEnterHydroSkip =
     isWetZone &&
     !isDeepWater &&
@@ -534,7 +614,7 @@ export function stepOnFootLocomotion(
   let splashIntensity = 0;
 
   // Check swimming vs wading vs hydro-skip vs dry land.
-  if (isDeepWater && (!isAirborneAboveWater || state.pos.y <= waterH - 0.12)) {
+  if (isDeepWater && !isAirborneAboveWater) {
     // === SWIMMING ===
     state.swimming = true;
     state.wading = false;
@@ -601,7 +681,8 @@ export function stepOnFootLocomotion(
     state.walkPhase = (state.walkPhase + (swimSpeed / 1.6) * Math.PI * h) % TWO_PI;
   } else if (
     wantHydroSkip &&
-    (wasHydroSkipping || ((wasGrounded || state.pos.y <= waterH + 0.25) && state.vel.y <= 0.15))
+    state.pos.y <= waterH + 0.25 &&
+    (wasHydroSkipping || state.vel.y <= 0.15)
   ) {
     // === HYDRO-SKIP SLIDE (shallow lagoon) ===
     state.hydroSkipping = true;
@@ -665,55 +746,15 @@ export function stepOnFootLocomotion(
     if (feetAtOrBelowGround && state.vel.y <= 0.15) {
       // Grounded on bed (dry land or wading on groundHeight — never floating on water).
       if (!wasGrounded) {
-        const impactSpeed = Math.max(0, -state.vel.y);
-        aux.lastImpactSpeedMps = impactSpeed;
-        if (events) {
-          events.landedThisTick = true;
-          events.impactSpeedMps = impactSpeed;
-        }
-        if (aux.airtimeSec >= 0.05 || impactSpeed >= MIN_IMPACT_COMPRESS_MPS) {
-          const isHardLanding = !inWadeBand && impactSpeed >= prof.fallThresholdMps;
-          if (isHardLanding) {
-            if (state.rollBufferTimer > 0) {
-              // Timed skill roll retains >= 85% horizontal speed.
-              state.vel.x *= 0.9;
-              state.vel.z *= 0.9;
-              state.parkourVerb = 'skill_roll';
-              state.verbTimer = SKILL_ROLL_DURATION_SEC;
-              state.rollBufferTimer = 0;
-              aux.landingCompression = clamp(
-                (impactSpeed / 14.0) * prof.landingCompressionScale * 0.72,
-                0,
-                1
-              );
-              if (events) events.skillRollThisTick = true;
-            } else {
-              // Missed roll stumble drops horizontal speed by 52% (0.48 retained).
-              state.vel.x *= 0.48;
-              state.vel.z *= 0.48;
-              state.parkourVerb = 'stumble';
-              state.verbTimer = STUMBLE_DURATION_SEC;
-              aux.sprintRampTimer = 0;
-              aux.sprintRampFrac = 0;
-              aux.landingCompression = clamp(
-                (impactSpeed / 11.0) * prof.landingCompressionScale * 1.12,
-                0,
-                1
-              );
-              if (events) events.stumbleThisTick = true;
-            }
-          } else {
-            aux.landingCompression = clamp(
-              (impactSpeed / 12.0) * prof.landingCompressionScale,
-              0,
-              1
-            );
-          }
-          if (inWadeBand) {
-            splashIntensity = Math.max(splashIntensity, clamp(impactSpeed / 7.5, 0.25, 1.0));
-          }
-        }
-        aux.airtimeSec = 0;
+        const landSplash = resolveGroundLanding(
+          state,
+          aux,
+          prof,
+          inWadeBand,
+          Math.max(0, -state.vel.y),
+          events
+        );
+        if (landSplash > splashIntensity) splashIntensity = landSplash;
       }
 
       state.grounded = true;
@@ -900,8 +941,8 @@ export function stepOnFootLocomotion(
         }
       }
 
-      // Jump execution via input buffer + coyote time (blocked on > 42° slide-back slopes).
-      if (!slidingBack && state.jumpBufferTimer > 0 && state.coyoteTimer > 0) {
+      // Jump execution via input buffer + coyote time (blocked on > 42° slide-back slopes or stumble).
+      if (!slidingBack && state.parkourVerb !== 'stumble' && state.jumpBufferTimer > 0 && state.coyoteTimer > 0) {
         state.vel.y = prof.jumpVelocityMps;
         state.grounded = false;
         state.coyoteTimer = 0;
@@ -954,7 +995,8 @@ export function stepOnFootLocomotion(
       aux.slopeSlidingBack = false;
       state.coyoteTimer = Math.max(0, state.coyoteTimer - h);
 
-      if (wasInWater && events) events.waterExitedThisTick = true;
+      // Emit waterExitedThisTick only if we don't immediately land back in wade band below.
+      let emitWaterExit = wasInWater;
 
       // Coyote-window jump allowed if buffered before leaving ledge window.
       if (state.jumpBufferTimer > 0 && state.coyoteTimer > 0) {
@@ -986,15 +1028,50 @@ export function stepOnFootLocomotion(
       state.vel.z *= airDamp;
 
       // Ballistic integration under surfaceGravity.
+      const prePosY = state.pos.y;
+      const preVelY = state.vel.y;
       state.vel.y -= g * h;
       state.pos.x += state.vel.x * h;
       state.pos.y += state.vel.y * h;
       state.pos.z += state.vel.z * h;
 
-      // Prevent tunneling under groundHeight on descent.
-      if (state.pos.y < groundH) {
+      // Snap and resolve landing immediately on contact tick (no 1-tick delay).
+      if (state.pos.y <= groundH && state.vel.y <= 0) {
+        const contactSpeed =
+          prePosY > groundH
+            ? Math.sqrt(Math.max(0, preVelY * preVelY + 2 * g * (prePosY - groundH)))
+            : Math.max(0, -state.vel.y);
+        const landSplash = resolveGroundLanding(state, aux, prof, inWadeBand, contactSpeed, events);
+        if (landSplash > splashIntensity) splashIntensity = landSplash;
+
+        state.grounded = true;
         state.pos.y = groundH;
+        state.vel.y = 0;
+        state.wading = inWadeBand;
+        if (inWadeBand) {
+          state.wetBootSteps = WET_BOOT_MAX_STEPS;
+          emitWaterExit = false;
+          if (!wasInWater && events) events.waterEnteredThisTick = true;
+        }
+        const slidingBack = !inWadeBand && slopeDeg > SLIDE_BACK_SLOPE_DEG;
+        aux.slopeSlidingBack = slidingBack;
+        state.coyoteTimer = slidingBack ? 0 : COYOTE_TIME_SEC;
+
+        // Execute buffered jump on exact contact tick (unless sliding back or stumbling).
+        if (!slidingBack && state.parkourVerb !== 'stumble' && state.jumpBufferTimer > 0) {
+          state.vel.y = prof.jumpVelocityMps;
+          state.grounded = false;
+          state.coyoteTimer = 0;
+          state.jumpBufferTimer = 0;
+          aux.sliding = false;
+          aux.crouching = false;
+          justJumped = true;
+          state.pos.y += state.vel.y * h;
+          if (events) events.jumpedThisTick = true;
+        }
       }
+
+      if (emitWaterExit && events) events.waterExitedThisTick = true;
     }
   }
 

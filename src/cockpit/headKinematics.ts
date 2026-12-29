@@ -535,6 +535,10 @@ export interface OnFootHeadInput {
   veteranRoll?: boolean;
   /** Vertical speed at landing impact (m/s; magnitude used; 0 when no landing impact). */
   landingImpactVy?: number;
+  /** Optional monotonic landing event sequence counter so back-to-back hops fire shock even while impact speed decays. */
+  landingEventSeq?: number;
+  /** Optional gait duty factor [0, 1] from `gaitBiomechanics.ts` to align sprint bob phase (`-cos(2*(phi - pi*duty))`). */
+  dutyFactor?: number;
   /** Local surface gravity (m/s²; default 9.81). Scales landing compression shock. */
   surfaceGravity?: number;
   /** Runner's Flow intensity [0, 1] driving +4°..+10° FOV kick and slight stride energy. */
@@ -587,6 +591,7 @@ export interface OnFootHeadState {
   fovPunchTimerSec: number;
   // Edge detection state
   prevLandingImpactSpeed: number;
+  prevLandingEventSeq: number;
   prevVaultKickPulse: number;
   // Combined head yaw (rad, wrapped [-π, π])
   totalHeadYawRad: number;
@@ -651,6 +656,7 @@ export function createOnFootHeadState(): OnFootHeadState {
     fovPunchPeakDeg: 0,
     fovPunchTimerSec: 0,
     prevLandingImpactSpeed: 0,
+    prevLandingEventSeq: 0,
     prevVaultKickPulse: 0,
     totalHeadYawRad: 0,
   };
@@ -700,6 +706,7 @@ export function resetOnFootHeadState(state: OnFootHeadState): OnFootHeadState {
   state.fovPunchPeakDeg = 0;
   state.fovPunchTimerSec = 0;
   state.prevLandingImpactSpeed = 0;
+  state.prevLandingEventSeq = 0;
   state.prevVaultKickPulse = 0;
   state.totalHeadYawRad = 0;
   return state;
@@ -741,6 +748,12 @@ export function stepOnFootHeadKinematics(
   const impactSpeed = Number.isFinite(input.landingImpactVy)
     ? clamp(Math.abs(input.landingImpactVy!), 0, 45)
     : 0;
+  const hasLandingSeq =
+    input.landingEventSeq !== undefined && Number.isFinite(input.landingEventSeq);
+  const landingEventSeq = hasLandingSeq ? Math.floor(input.landingEventSeq!) : 0;
+  const hasDutyFactor =
+    input.dutyFactor !== undefined && Number.isFinite(input.dutyFactor);
+  const dutyFactor = hasDutyFactor ? clamp(input.dutyFactor!, 0, 1) : 1;
   const surfaceGravity = Number.isFinite(input.surfaceGravity)
     ? clamp(input.surfaceGravity!, 1.0, 25.0)
     : ON_FOOT_REFERENCE_GRAVITY;
@@ -782,6 +795,7 @@ export function stepOnFootHeadKinematics(
   if (!Number.isFinite(state.fovPunchPeakDeg)) state.fovPunchPeakDeg = 0;
   if (!Number.isFinite(state.fovPunchTimerSec)) state.fovPunchTimerSec = 0;
   if (!Number.isFinite(state.prevLandingImpactSpeed)) state.prevLandingImpactSpeed = 0;
+  if (!Number.isFinite(state.prevLandingEventSeq)) state.prevLandingEventSeq = 0;
   if (!Number.isFinite(state.prevVaultKickPulse)) state.prevVaultKickPulse = 0;
 
   // 1. Respiration phase (exact same formula as aircraft stepPilotHeadKinematics)
@@ -879,7 +893,16 @@ export function stepOnFootHeadKinematics(
 
   // 4. Landing compression shock scaled by impact vy & surfaceGravity (2nd-order spring-damper)
   if (safeDt > 0) {
-    if (impactSpeed > 0.25 && state.prevLandingImpactSpeed <= 0.25) {
+    let shouldTriggerLanding = false;
+    if (hasLandingSeq) {
+      if (landingEventSeq > state.prevLandingEventSeq && impactSpeed > 0.25) {
+        shouldTriggerLanding = true;
+      }
+      state.prevLandingEventSeq = landingEventSeq;
+    } else if (impactSpeed > 0.25 && state.prevLandingImpactSpeed <= 0.25) {
+      shouldTriggerLanding = true;
+    }
+    if (shouldTriggerLanding) {
       const gravScale = clamp(surfaceGravity / ON_FOOT_REFERENCE_GRAVITY, 0.45, 2.0);
       const speedFactor = clamp(impactSpeed / 10.0, 0, 1.8);
       state.impactVelY -= (0.55 + 1.45 * speedFactor) * gravScale;
@@ -941,16 +964,27 @@ export function stepOnFootHeadKinematics(
   const breathSwayPitch =
     Math.cos(state.breathPhase) * (0.0014 + effortBreath * 0.0012) * idleBreathScale;
 
-  // At 2× stride frequency: lowest on double-support/heel-strike, highest at single-leg mid-stance
-  const rawBobY = -Math.cos(walkPhase * 2) * state.bobAmpSmooth + breathSwayY;
+  // Match gaitBiomechanics.ts comBobY phase:
+  // - duty <= 0: sin(2 * phi)
+  // - 0 < duty <= 0.5 (jog/sprint spring-mass bounce): -cos(2 * (phi - pi * duty))
+  // - duty > 0.5 or omitted (walk inverted-pendulum): -cos(2 * phi)
+  let bobWave: number;
+  if (hasDutyFactor && dutyFactor <= 0) {
+    bobWave = Math.sin(walkPhase * 2);
+  } else if (hasDutyFactor && dutyFactor <= 0.5) {
+    bobWave = -Math.cos(2 * (walkPhase - Math.PI * dutyFactor));
+  } else {
+    bobWave = -Math.cos(walkPhase * 2);
+  }
+  const rawBobY = bobWave * state.bobAmpSmooth + breathSwayY;
   state.bobOffsetY = clamp(
     rawBobY,
     -ON_FOOT_MAX_VERTICAL_BOB_M * 0.5,
     ON_FOOT_MAX_VERTICAL_BOB_M * 0.5
   );
   state.bobOffsetX = Math.sin(walkPhase) * state.bobAmpSmooth * 0.45;
-  // Subtle VOR counter-pitch keeps the horizon retinal image steady
-  state.bobPitchRad = Math.cos(walkPhase * 2) * state.bobAmpSmooth * 0.25 + breathSwayPitch;
+  // Subtle VOR counter-pitch keeps the horizon retinal image steady (opposes vertical bob)
+  state.bobPitchRad = -bobWave * state.bobAmpSmooth * 0.25 + breathSwayPitch;
 
   // 6. Rate-limited horizon cant (wall-run 8°–14°, slide subtle cant, roll ±18°/±8°, capped <= 120°/s)
   const rollDrivingCant = inActiveRoll || (rollActive && hasExplicitRollProgress && rollU < 1);

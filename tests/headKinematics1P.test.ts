@@ -20,6 +20,12 @@ import {
   stepPilotHeadKinematics,
   type OnFootHeadInput,
 } from '../src/cockpit/headKinematics';
+import {
+  createEmptyGaitFrame,
+  createEmptyGaitParams,
+  evaluateGaitFrame,
+  getGaitRegimeParams,
+} from '../src/pilot/gaitBiomechanics';
 
 const DEG = Math.PI / 180;
 
@@ -449,6 +455,7 @@ describe('On-Foot 1P Head Kinematics (Mirror\'s Edge anti-nausea)', () => {
     state.fovPunchPeakDeg = Number.NaN;
     state.fovPunchTimerSec = Number.NaN;
     state.prevLandingImpactSpeed = Number.NaN;
+    state.prevLandingEventSeq = Number.NaN;
     state.prevVaultKickPulse = Number.NaN;
 
     stepOnFootHeadKinematics(
@@ -465,6 +472,8 @@ describe('On-Foot 1P Head Kinematics (Mirror\'s Edge anti-nausea)', () => {
         rollDurationSec: Number.NaN,
         rollDirection: Number.NaN,
         landingImpactVy: Number.NEGATIVE_INFINITY,
+        landingEventSeq: Number.NaN,
+        dutyFactor: Number.NaN,
         surfaceGravity: Number.NaN,
         flowFactor: Number.NaN,
         vaultKickPulse: Number.NaN,
@@ -506,5 +515,138 @@ describe('On-Foot 1P Head Kinematics (Mirror\'s Edge anti-nausea)', () => {
     });
     expect(airState.camY).toBeCloseTo(BASE_HEAD_Y, 5);
     expect(airState.camZ).toBeCloseTo(BASE_HEAD_Z, 5);
+  });
+
+  it('10. Sprint bob phase aligns with gaitBiomechanics comBobY when dutyFactor is supplied', () => {
+    const dt = 1 / 120;
+    const state = createOnFootHeadState();
+    const out = createOnFootHeadOutput();
+    const gp = createEmptyGaitParams();
+    getGaitRegimeParams('sprint', 9.81, gp);
+    const gf = createEmptyGaitFrame();
+
+    // Warm up sprint bob amplitude
+    for (let i = 0; i < 180; i++) {
+      stepOnFootHeadKinematics(
+        state,
+        out,
+        makeInput({
+          speedMs: 8.8,
+          isSprinting: true,
+          dutyFactor: gp.dutyFactor,
+          walkPhase: i * 0.08,
+          grounded: true,
+        }),
+        dt
+      );
+    }
+
+    // Verify exact phase correlation across the full [0, 2π) sprint cycle
+    let dot = 0;
+    let normHead = 0;
+    let normGait = 0;
+    for (let k = 0; k < 64; k++) {
+      const phi = (k / 64) * Math.PI * 2;
+      evaluateGaitFrame(gf, gp, phi);
+      stepOnFootHeadKinematics(
+        state,
+        out,
+        makeInput({
+          speedMs: 8.8,
+          isSprinting: true,
+          dutyFactor: gp.dutyFactor,
+          walkPhase: phi,
+          grounded: true,
+        }),
+        0
+      );
+      dot += out.bobOffsetY * gf.comBobY;
+      normHead += out.bobOffsetY * out.bobOffsetY;
+      normGait += gf.comBobY * gf.comBobY;
+    }
+    const corr = dot / Math.sqrt(normHead * normGait);
+    expect(corr).toBeGreaterThan(0.999);
+
+    // Explicitly check mid-stance trough (phi = pi * duty) vs flight crest (+pi/2)
+    stepOnFootHeadKinematics(
+      state,
+      out,
+      makeInput({
+        speedMs: 8.8,
+        isSprinting: true,
+        dutyFactor: gp.dutyFactor,
+        walkPhase: Math.PI * gp.dutyFactor,
+        grounded: true,
+      }),
+      0
+    );
+    const troughY = out.bobOffsetY;
+    const troughPitch = out.pitchRad;
+    stepOnFootHeadKinematics(
+      state,
+      out,
+      makeInput({
+        speedMs: 8.8,
+        isSprinting: true,
+        dutyFactor: gp.dutyFactor,
+        walkPhase: Math.PI * gp.dutyFactor + Math.PI * 0.5,
+        grounded: true,
+      }),
+      0
+    );
+    expect(out.bobOffsetY).toBeGreaterThan(troughY);
+    expect(out.pitchRad).toBeLessThan(troughPitch);
+  });
+
+  it('11. Monotonic landingEventSeq triggers back-to-back hop shocks even while landingImpactVy is still decaying', () => {
+    const dt = 1 / 120;
+    const state = createOnFootHeadState();
+    const out = createOnFootHeadOutput();
+
+    // First landing: seq 0 -> 1, vy = -10 m/s
+    stepOnFootHeadKinematics(
+      state,
+      out,
+      makeInput({ grounded: true, landingImpactVy: -10.0, landingEventSeq: 1 }),
+      dt
+    );
+    const v1 = state.impactVelY;
+    expect(v1).toBeLessThan(-1.5);
+
+    // Next 20 frames (~0.17s): impact speed decays linearly, still well above 0.25 m/s, seq unchanged = 1
+    let minVelWithoutIncrement = 0;
+    for (let i = 0; i < 20; i++) {
+      const decayingVy = -(10.0 - (i + 1) * 8 * dt);
+      expect(Math.abs(decayingVy)).toBeGreaterThan(5.0);
+      stepOnFootHeadKinematics(
+        state,
+        out,
+        makeInput({ grounded: true, landingImpactVy: decayingVy, landingEventSeq: 1 }),
+        dt
+      );
+      if (state.impactVelY < minVelWithoutIncrement) minVelWithoutIncrement = state.impactVelY;
+    }
+    // No duplicate trigger while seq stays at 1
+    expect(minVelWithoutIncrement).toBeGreaterThan(v1);
+
+    // Second hop while decayingVy is still ~8.6 m/s (would have been swallowed without seq!)
+    const velBeforeSecond = state.impactVelY;
+    stepOnFootHeadKinematics(
+      state,
+      out,
+      makeInput({ grounded: true, landingImpactVy: -9.5, landingEventSeq: 2 }),
+      dt
+    );
+    expect(state.impactVelY).toBeLessThan(velBeforeSecond - 1.5);
+
+    // Sequence reset (e.g., respawn) without resetOnFootHeadState must not fire phantom shock
+    const velBeforeReset = state.impactVelY;
+    stepOnFootHeadKinematics(
+      state,
+      out,
+      makeInput({ grounded: true, landingImpactVy: -9.5, landingEventSeq: 0 }),
+      dt
+    );
+    expect(state.impactVelY).toBeGreaterThan(velBeforeReset);
   });
 });

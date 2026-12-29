@@ -341,6 +341,8 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
   };
 
   // --- Retro-1979 Aerospace Brushed-Silver + Oiled Walnut Signature Palette ---
+  // Keep scalar roughness at 1.0 whenever roughnessMap is attached so Three.js
+  // does not double-multiply roughness * roughnessMap into mirror glare.
   const brushedSilverMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xb6bec8,
@@ -349,7 +351,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       bumpMap: pbr ? pbr.brushedAluminum.bumpMap : null,
       bumpScale: 0.0042,
       metalness: 0.78,
-      roughness: Math.max(MIN_ROUGHNESS, 0.43),
+      roughness: pbr ? 1.0 : Math.max(MIN_ROUGHNESS, 0.43),
       envMapIntensity: 0.58,
       vertexColors: true,
       emissive: 0x000000,
@@ -365,7 +367,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       bumpMap: pbr ? pbr.brushedAluminum.bumpMap : null,
       bumpScale: 0.0034,
       metalness: 0.62,
-      roughness: Math.max(MIN_ROUGHNESS, 0.48),
+      roughness: pbr ? 1.0 : Math.max(MIN_ROUGHNESS, 0.48),
       envMapIntensity: 0.46,
       vertexColors: true,
       emissive: 0x000000,
@@ -382,7 +384,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       bumpMap: pbr ? pbr.walnutVeneer.bumpMap : null,
       bumpScale: 0.0038,
       metalness: 0.12,
-      roughness: 0.5,
+      roughness: pbr ? 1.0 : 0.5,
       envMapIntensity: 0.4,
       vertexColors: true,
       emissive: 0x000000,
@@ -420,7 +422,7 @@ export function createSolExterior(options: SolExteriorOptions = {}): SolExterior
       map: pbr ? pbr.rubberGasket.map : null,
       roughnessMap: pbr ? pbr.rubberGasket.roughnessMap : null,
       metalness: 0.08,
-      roughness: 0.86,
+      roughness: pbr ? 1.0 : 0.86,
       envMapIntensity: 0.24,
       vertexColors: true,
       emissive: 0x000000,

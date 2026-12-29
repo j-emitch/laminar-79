@@ -90,6 +90,7 @@ export interface SecretSitesVisualHandle {
   readonly maxEmissive: number;
   readonly emissiveMaterial: THREE.ShaderMaterial;
   readonly volumetricMaterial: THREE.ShaderMaterial;
+  readonly sunGlintMaterial: THREE.ShaderMaterial | null;
   readonly tellInstancedMesh: THREE.InstancedMesh | null;
   update(simTime: number, playerPos?: THREE.Vector3): void;
   setDiscoveredMask(discoveredIds: ReadonlySet<string>): void;
@@ -139,17 +140,20 @@ export const SECRET_TELL_EMISSIVE_FRAG = /* glsl */ `
 
 export const SECRET_TELL_VOLUMETRIC_VERT = /* glsl */ `
   attribute vec4 aTellMeta;
+  attribute float aSiteIdx;
 
   uniform float uTime;
 
   varying vec2 vUv;
   varying vec3 vTint;
   varying vec4 vMeta;
+  varying float vSiteIdx;
 
   void main() {
     vUv = uv;
     vTint = color;
     vMeta = aTellMeta;
+    vSiteIdx = aSiteIdx;
 
     vec3 pos = position;
     float kind = aTellMeta.x;
@@ -180,11 +184,12 @@ export const SECRET_TELL_VOLUMETRIC_VERT = /* glsl */ `
 export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uMaxEmissive;
-  uniform float uDistFade;
+  uniform vec2 uDistFade;
 
   varying vec2 vUv;
   varying vec3 vTint;
   varying vec4 vMeta;
+  varying float vSiteIdx;
 
   float secretHash21(vec2 p) {
     vec2 q = fract(p * vec2(127.1, 311.7));
@@ -208,12 +213,14 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
     float phase = vMeta.y;
     float alphaScale = vMeta.w;
     float cap = clamp(uMaxEmissive, 0.0, 0.90);
-    float fade = clamp(uDistFade, 0.0, 1.0);
+    float siteFade = vSiteIdx < 0.5 ? uDistFade.x : uDistFade.y;
+    float fade = clamp(siteFade, 0.0, 1.0);
 
     float edgeX = smoothstep(0.0, 0.24, vUv.x) * (1.0 - smoothstep(0.76, 1.0, vUv.x));
     float edgeY = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.72, 1.0, vUv.y));
     float mask = 0.0;
     float lum = 0.72;
+    float maxAlpha = 0.70;
 
     if (kind < 0.5) {
       // Aurora pillar: delicate vertical striations with gentle drift
@@ -229,17 +236,20 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
       mask = edgeX * edgeY * wisp * 0.46;
       lum = 0.76;
     } else if (kind < 2.5) {
-      // Sun glint: subtle four-point star diamond flash
+      // Sun glint: high-contrast additive four-point star diamond flash (strictly capped <= 0.90)
       vec2 c = vUv - vec2(0.5);
       float ax = abs(c.x);
       float ay = abs(c.y);
       float dist = length(c);
-      float core = 1.0 - smoothstep(0.0, 0.24, dist);
-      float spikeH = (1.0 - smoothstep(0.0, 0.48, ax)) * (1.0 - smoothstep(0.0, 0.08, ay));
-      float spikeV = (1.0 - smoothstep(0.0, 0.08, ax)) * (1.0 - smoothstep(0.0, 0.48, ay));
-      float twinkle = 0.58 + 0.42 * sin(uTime * 2.3 + phase);
-      mask = clamp(core * 0.7 + (spikeH + spikeV) * 0.48, 0.0, 1.0) * twinkle * 0.58;
+      float core = pow(max(1.0 - smoothstep(0.0, 0.28, dist), 0.0), 1.35);
+      float spikeH = (1.0 - smoothstep(0.0, 0.50, ax)) * (1.0 - smoothstep(0.0, 0.065, ay));
+      float spikeV = (1.0 - smoothstep(0.0, 0.065, ax)) * (1.0 - smoothstep(0.0, 0.50, ay));
+      float diag = abs(ax - ay);
+      float spikeD = (1.0 - smoothstep(0.0, 0.34, dist)) * (1.0 - smoothstep(0.0, 0.055, diag)) * 0.52;
+      float twinkle = 0.72 + 0.28 * sin(uTime * 2.5 + phase);
+      mask = clamp(core * 0.92 + (spikeH + spikeV) * 0.78 + spikeD, 0.0, 1.0) * twinkle;
       lum = 0.90;
+      maxAlpha = 0.85;
     } else if (kind < 3.5) {
       // Magma glow: restrained warm breathing shimmer above basalt vents
       float n = secretNoise2(vec2(vUv.x * 4.5 + phase, vUv.y * 4.8 - uTime * 0.9));
@@ -258,7 +268,7 @@ export const SECRET_TELL_VOLUMETRIC_FRAG = /* glsl */ `
       lum = 0.84;
     }
 
-    float finalAlpha = clamp(mask * alphaScale * fade, 0.0, 0.70);
+    float finalAlpha = clamp(mask * alphaScale * fade, 0.0, maxAlpha);
     if (finalAlpha < 0.008) discard;
     vec3 col = clamp(vTint * lum * cap, vec3(0.0), vec3(0.90));
     gl_FragColor = vec4(col, finalAlpha);
@@ -403,6 +413,7 @@ interface SiteBuildContext {
   readonly crystalMat: THREE.MeshStandardMaterial;
   readonly emissiveGeos: THREE.BufferGeometry[];
   readonly volumetricGeos: THREE.BufferGeometry[];
+  readonly sunGlintGeos: THREE.BufferGeometry[];
   readonly ownedGeos: Set<THREE.BufferGeometry>;
   readonly motes: MoteSpec[];
   readonly rng: () => number;
@@ -525,7 +536,9 @@ function addVolumetricPart(
   alphaScale: number,
   rotX = 0,
   rotY = 0,
-  rotZ = 0
+  rotZ = 0,
+  siteIdx = 0,
+  additive = false
 ): void {
   const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
   if (nonIndexed !== geo) geo.dispose();
@@ -537,6 +550,7 @@ function addVolumetricPart(
   _tmpColorA.setHex(colorHex);
   const colors = new Float32Array(pos.count * 3);
   const meta = new Float32Array(pos.count * 4);
+  const siteIndices = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     colors[i * 3] = _tmpColorA.r;
     colors[i * 3 + 1] = _tmpColorA.g;
@@ -545,10 +559,16 @@ function addVolumetricPart(
     meta[i * 4 + 1] = phase;
     meta[i * 4 + 2] = swayAmp;
     meta[i * 4 + 3] = alphaScale;
+    siteIndices[i] = siteIdx;
   }
   nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   nonIndexed.setAttribute('aTellMeta', new THREE.BufferAttribute(meta, 4));
-  ctx.volumetricGeos.push(nonIndexed);
+  nonIndexed.setAttribute('aSiteIdx', new THREE.BufferAttribute(siteIndices, 1));
+  if (additive) {
+    ctx.sunGlintGeos.push(nonIndexed);
+  } else {
+    ctx.volumetricGeos.push(nonIndexed);
+  }
 }
 
 /**
@@ -705,7 +725,8 @@ function addCrossedRibbonPillar(
   tellCode: number,
   phase: number,
   swayAmp: number,
-  alphaScale: number
+  alphaScale: number,
+  siteIdx: number
 ): void {
   for (let p = 0; p < 2; p++) {
     const plane = new THREE.PlaneGeometry(width, height, 3, 10);
@@ -723,7 +744,9 @@ function addCrossedRibbonPillar(
       alphaScale,
       0,
       p * Math.PI * 0.5 + 0.38,
-      0
+      0,
+      siteIdx,
+      false
     );
   }
 }
@@ -732,19 +755,36 @@ function addTellVisuals(
   ctx: SiteBuildContext,
   site: SecretSiteDef,
   topY: number,
-  siteSeed: number
+  siteSeed: number,
+  siteIdx: number
 ): void {
   const { x, y, z } = site.pos;
   const phase = (siteSeed % 1000) * 0.006283;
   switch (site.tellKind) {
     case 'sun_glint': {
-      // Crossed subtle four-point star flare near reflective apex
+      // High-contrast additive crossed four-point star flares readable at 0.9–3.8 km (<= 0.90 cap).
       const flareY = topY - 1.5;
-      for (let i = 0; i < 2; i++) {
-        const card = new THREE.PlaneGeometry(14, 14, 1, 1);
-        addVolumetricPart(ctx, card, x, flareY, z, 0xffeed2, 2.0, phase + i * 0.7, 0, 0.78, 0, i * Math.PI * 0.5 + 0.25, 0);
+      for (let i = 0; i < 3; i++) {
+        const card = new THREE.PlaneGeometry(36, 36, 1, 1);
+        addVolumetricPart(
+          ctx,
+          card,
+          x,
+          flareY,
+          z,
+          0xffe6ba,
+          2.0,
+          phase + i * 0.65,
+          0,
+          0.88,
+          0,
+          (i * Math.PI) / 3 + 0.25,
+          0,
+          siteIdx,
+          true
+        );
       }
-      addEmissivePart(ctx, new THREE.OctahedronGeometry(1.15, 0), x, flareY, z, 0xffe4b8, phase, 0.45);
+      addEmissivePart(ctx, new THREE.OctahedronGeometry(1.25, 0), x, flareY, z, 0xffe4b8, phase, 0.45);
       addMoteCluster(ctx, x, topY - 8, z, 8, 'glint', 0xf6e6c8, 4, 18, 2, 10, 0.22, 0.45, 0.55);
       break;
     }
@@ -755,27 +795,45 @@ function addTellVisuals(
           : site.worldId === 'borealis_fjord'
             ? 0x5be0c1
             : 0x82d8e8;
-      addCrossedRibbonPillar(ctx, x, topY - 2, z, 18, 72, tint, 0.0, phase, 3.2, 0.68);
+      addCrossedRibbonPillar(ctx, x, topY - 2, z, 18, 72, tint, 0.0, phase, 3.2, 0.68, siteIdx);
       addMoteCluster(ctx, x, topY, z, 9, 'aurora', tint, 4, 16, 4, 26, 0.18, 0.36, 0.65);
       break;
     }
     case 'vapor_plume': {
       const tint = site.worldId === 'grand_harmonic' ? 0xd9e8e6 : 0xe4eef4;
-      addCrossedRibbonPillar(ctx, x, topY - 1, z, 14, 44, tint, 1.0, phase, 2.4, 0.64);
+      addCrossedRibbonPillar(ctx, x, topY - 1, z, 14, 44, tint, 1.0, phase, 2.4, 0.64, siteIdx);
       addMoteCluster(ctx, x, topY + 2, z, 10, 'vapor', tint, 2, 12, 0, 22, 0.25, 0.55, 1.15);
       break;
     }
     case 'magma_glow': {
-      addCrossedRibbonPillar(ctx, x, y + 4, z, 15, 22, 0xe87b35, 3.0, phase, 1.4, 0.62);
+      addCrossedRibbonPillar(ctx, x, y + 4, z, 15, 22, 0xe87b35, 3.0, phase, 1.4, 0.62, siteIdx);
       addMoteCluster(ctx, x, y + 3, z, 12, 'ember', 0xf08c42, 3, 14, 2, 18, 0.32, 0.68, 0.58);
       break;
     }
     case 'coral_beacon': {
-      // Gentle underwater caustic pulse disc hovering near crown
+      // Underwater caustic pulse disc & ring shimmer cleanly beneath the wave surface (<= topY).
+      const discY = Math.min(topY - 0.5, Math.max(y + 1.5, topY - 2.0));
       const disc = new THREE.PlaneGeometry(34, 34, 1, 1);
-      addVolumetricPart(ctx, disc, x, Math.max(y + 2.5, topY - 6), z, 0x4fdad2, 4.0, phase, 0, 0.72, -Math.PI * 0.5, 0, 0);
-      addEmissivePart(ctx, new THREE.TorusGeometry(4.2, 0.24, 6, 20), x, y + 4.5, z, 0x45cec6, phase, 0.35, Math.PI * 0.5, 0, 0);
-      addMoteCluster(ctx, x, y + 2, z, 10, 'coral', 0x6ce3dc, 5, 16, 0, 12, 0.28, 0.56, 0.62);
+      addVolumetricPart(
+        ctx,
+        disc,
+        x,
+        discY,
+        z,
+        0x4fdad2,
+        4.0,
+        phase,
+        0,
+        0.72,
+        -Math.PI * 0.5,
+        0,
+        0,
+        siteIdx,
+        false
+      );
+      const ringY = Math.max(y + 0.8, Math.min(topY - 2.5, discY - 3.5));
+      addEmissivePart(ctx, new THREE.TorusGeometry(4.2, 0.24, 6, 20), x, ringY, z, 0x45cec6, phase, 0.35, Math.PI * 0.5, 0, 0);
+      addMoteCluster(ctx, x, Math.min(topY - 4.0, y + 1.0), z, 10, 'coral', 0x6ce3dc, 5, 16, 0, 4.5, 0.28, 0.56, 0.62);
       break;
     }
     case 'wildlife_line': {
@@ -839,22 +897,24 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     return y + 45.0;
   },
 
-  // 2A. Pelagia-54 inner_mid — Sunken Reef Astrolabe
+  // 2A. Pelagia-54 inner_mid — Sunken Reef Astrolabe (fully submerged beneath waterLevel=42)
   pelagia_sunken_astrolabe(ctx, site, skirtBottomY) {
     const { x, y, z } = site.pos;
-    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 15, 10, 6);
-    // Concentric tilted brass astrolabe armillary rings
-    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(9.6, 0.65, 10, 28), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.48, 0.32, 0);
-    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(7.2, 0.52, 10, 24), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, -0.62, 0.9, 0.2);
-    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(4.8, 0.38, 8, 20), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 1.15, 0.15, -0.4);
+    const baseY = Math.min(24.5, y - 6.5);
+    const armillaryCenterY = baseY + 7.5; // 32.0m; outer ring max Y = 32.0 + 7.36 = 39.36m <= 40.5m
+    addFoundationSkirt(ctx, x, baseY, z, skirtBottomY, 15, 10, 6);
+    // Concentric tilted brass astrolabe armillary rings seated beneath waves
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(6.8, 0.56, 10, 28), x, armillaryCenterY, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.48, 0.32, 0);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(5.1, 0.44, 10, 24), x, armillaryCenterY, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, -0.62, 0.9, 0.2);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(3.4, 0.34, 8, 20), x, armillaryCenterY, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 1.15, 0.15, -0.4);
     // Central alidade sighting bar & cardinal cradle pillars
-    addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.35, 0.35, 22, 8), x, y + 8.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.48, 0.32, Math.PI * 0.5);
+    addStaticPart(ctx, 'metal', new THREE.CylinderGeometry(0.32, 0.32, 15.6, 8), x, armillaryCenterY, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.48, 0.32, Math.PI * 0.5);
     for (let i = 0; i < 4; i++) {
       const a = i * Math.PI * 0.5 + 0.4;
-      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.1, 1.8, 7.5, 6), x + Math.cos(a) * 9.8, y + 3.8, z + Math.sin(a) * 9.8, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
-      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.2, 4.4, 5), x + Math.cos(a + 0.35) * 11.2, y + 2.4, z + Math.sin(a + 0.35) * 11.2, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.2, a, 0.18);
+      addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(1.0, 1.7, 6.2, 6), x + Math.cos(a) * 8.2, baseY + 3.2, z + Math.sin(a) * 8.2, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.1, 4.0, 5), x + Math.cos(a + 0.35) * 9.8, baseY + 2.2, z + Math.sin(a + 0.35) * 9.8, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.2, a, 0.18);
     }
-    return y + 18.0;
+    return 39.8;
   },
 
   // 2B. Pelagia-54 outer_frontier — Western Seamount Shrine
@@ -1083,22 +1143,25 @@ const SITE_BUILDERS: Readonly<Record<SecretSiteId, SiteGeometryFn>> = {
     return curY + 12.5;
   },
 
-  // 8B. Gaia-79 outer_frontier — Southern Pelagic Vault
+  // 8B. Gaia-79 outer_frontier — Southern Pelagic Vault (fully submerged beneath waterLevel=26)
   gaia_pelagic_vault(ctx, site, skirtBottomY) {
     const { x, y, z } = site.pos;
-    addFoundationSkirt(ctx, x, y, z, skirtBottomY, 18, 10, 6);
-    // Domed hexagonal pressure sanctum / buried pelagic observatory vault
-    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(11.4, 14.2, 6.2, 8), x, y + 3.4, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
-    addStaticPart(ctx, 'stone', new THREE.SphereGeometry(9.6, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), x, y + 6.2, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
+    const baseY = y - 1.0; // 17.0m on seabed y=18; skirt embedded down to y=2 (16m deep)
+    addFoundationSkirt(ctx, x, baseY, z, skirtBottomY, 18, 10, 6);
+    // Low-profile domed hexagonal pressure sanctum submerged cleanly beneath waves
+    addStaticPart(ctx, 'stone', new THREE.CylinderGeometry(11.4, 14.2, 2.8, 8), x, y + 0.6, z, ctx.palette.stoneSkirt, ctx.palette.stoneSecondary);
+    const domeGeo = new THREE.SphereGeometry(9.6, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    domeGeo.scale(1.0, 0.44, 1.0); // height 4.22m -> reaches y + 5.82 = 23.82m <= 24.5m
+    addStaticPart(ctx, 'stone', domeGeo, x, y + 1.6, z, ctx.palette.stonePrimary, ctx.palette.stoneSecondary);
     // Heavy bronze collar ring + 6 radial buttresses
-    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(10.2, 0.85, 8, 24), x, y + 6.4, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
+    addStaticPart(ctx, 'metal', new THREE.TorusGeometry(10.2, 0.68, 8, 24), x, y + 1.8, z, ctx.palette.metalPatina, ctx.palette.metalPrimary, Math.PI * 0.5, 0, 0);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
-      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(1.1, 10.5, 4.2), x + Math.cos(a) * 8.4, y + 9.2, z + Math.sin(a) * 8.4, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.32, -a + Math.PI * 0.5, 0);
-      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(1.0, 3.8, 5), x + Math.cos(a + 0.52) * 12.6, y + 3.2, z + Math.sin(a + 0.52) * 12.6, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.16, a, 0.12);
+      addStaticPart(ctx, 'metal', new THREE.BoxGeometry(1.1, 5.2, 4.2), x + Math.cos(a) * 8.4, y + 2.6, z + Math.sin(a) * 8.4, ctx.palette.metalPatina, ctx.palette.metalPrimary, 0.45, -a + Math.PI * 0.5, 0);
+      addStaticPart(ctx, 'crystal', new THREE.ConeGeometry(0.95, 2.6, 5), x + Math.cos(a + 0.52) * 12.6, y + 1.4, z + Math.sin(a + 0.52) * 12.6, ctx.palette.stoneSkirt, ctx.palette.crystalPrimary, 0.16, a, 0.12);
     }
-    addStaticPart(ctx, 'crystal', new THREE.CylinderGeometry(2.8, 3.6, 2.2, 8), x, y + 15.8, z, ctx.palette.stonePrimary, ctx.palette.crystalPrimary);
-    return y + 17.5;
+    addStaticPart(ctx, 'crystal', new THREE.CylinderGeometry(2.8, 3.6, 1.0, 8), x, y + 5.65, z, ctx.palette.stonePrimary, ctx.palette.crystalPrimary);
+    return y + 6.2; // 24.2m <= 24.5m
   },
 };
 
@@ -1253,6 +1316,7 @@ export function buildSecretSitesVisual(
     crystalMat,
     emissiveGeos: [],
     volumetricGeos: [],
+    sunGlintGeos: [],
     ownedGeos,
     motes: [],
     rng: makeRng(hashId(worldId) ^ 0x51a7e3),
@@ -1269,7 +1333,7 @@ export function buildSecretSitesVisual(
     );
     const builder = SITE_BUILDERS[site.id];
     const topY = builder(ctx, site, skirtBottomY);
-    addTellVisuals(ctx, site, topY, hashId(site.id));
+    addTellVisuals(ctx, site, topY, hashId(site.id), Math.min(1, i));
     metas.push(
       Object.freeze({
         id: site.id,
@@ -1317,11 +1381,12 @@ export function buildSecretSitesVisual(
     },
   });
 
-  // Merge custom-attribute emissive & volumetric geometries cleanly
+  // Merge custom-attribute emissive & volumetric/glint geometries cleanly
   const mergeWithCustomAttr = (
     geos: THREE.BufferGeometry[],
     attrName: string,
-    itemSize: number
+    itemSize: number,
+    includeSiteIdx = false
   ): THREE.BufferGeometry | null => {
     if (geos.length === 0) return null;
     let totalVerts = 0;
@@ -1338,6 +1403,7 @@ export function buildSecretSitesVisual(
     const outPos = new Float32Array(totalVerts * 3);
     const outCol = new Float32Array(totalVerts * 3);
     const outCustom = new Float32Array(totalVerts * itemSize);
+    const outSiteIdx = includeSiteIdx ? new Float32Array(totalVerts) : null;
     const outUv = anyUv ? new Float32Array(totalVerts * 2) : null;
     let offset = 0;
     for (let i = 0; i < geos.length; i++) {
@@ -1345,6 +1411,7 @@ export function buildSecretSitesVisual(
       const p = g.getAttribute('position');
       const c = g.getAttribute('color');
       const a = g.getAttribute(attrName);
+      const s = outSiteIdx ? g.getAttribute('aSiteIdx') : null;
       const u = outUv ? g.getAttribute('uv') : null;
       if (!p) {
         g.dispose();
@@ -1371,6 +1438,9 @@ export function buildSecretSitesVisual(
           if (itemSize >= 3) outCustom[dstA + 2] = a.getZ(v);
           if (itemSize >= 4) outCustom[dstA + 3] = a.getW(v);
         }
+        if (outSiteIdx && s) {
+          outSiteIdx[offset + v] = s.getX(v);
+        }
         if (outUv && u) {
           const dst2 = (offset + v) * 2;
           outUv[dst2] = u.getX(v);
@@ -1384,6 +1454,7 @@ export function buildSecretSitesVisual(
     merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
     merged.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
     merged.setAttribute(attrName, new THREE.BufferAttribute(outCustom, itemSize));
+    if (outSiteIdx) merged.setAttribute('aSiteIdx', new THREE.BufferAttribute(outSiteIdx, 1));
     if (outUv) merged.setAttribute('uv', new THREE.BufferAttribute(outUv, 2));
     merged.computeBoundingSphere();
     return merged;
@@ -1400,6 +1471,10 @@ export function buildSecretSitesVisual(
     group.add(emissiveMesh);
   }
 
+  const sharedTellTime = { value: 0 };
+  const sharedTellMaxEmissive = { value: maxEmissive };
+  const sharedDistFade = { value: new THREE.Vector2(1.0, 1.0) };
+
   const volumetricMaterial = new THREE.ShaderMaterial({
     vertexShader: SECRET_TELL_VOLUMETRIC_VERT,
     fragmentShader: SECRET_TELL_VOLUMETRIC_FRAG,
@@ -1409,13 +1484,13 @@ export function buildSecretSitesVisual(
     side: THREE.DoubleSide,
     blending: THREE.NormalBlending,
     uniforms: {
-      uTime: { value: 0 },
-      uMaxEmissive: { value: maxEmissive },
-      uDistFade: { value: 1.0 },
+      uTime: sharedTellTime,
+      uMaxEmissive: sharedTellMaxEmissive,
+      uDistFade: sharedDistFade,
     },
   });
 
-  const volumetricGeo = mergeWithCustomAttr(ctx.volumetricGeos, 'aTellMeta', 4);
+  const volumetricGeo = mergeWithCustomAttr(ctx.volumetricGeos, 'aTellMeta', 4, true);
   if (volumetricGeo) {
     ownedGeos.add(volumetricGeo);
     const volMesh = new THREE.Mesh(volumetricGeo, volumetricMaterial);
@@ -1424,6 +1499,32 @@ export function buildSecretSitesVisual(
     volMesh.receiveShadow = false;
     volMesh.renderOrder = 3;
     group.add(volMesh);
+  }
+
+  let sunGlintMaterial: THREE.ShaderMaterial | null = null;
+  const sunGlintGeo = mergeWithCustomAttr(ctx.sunGlintGeos, 'aTellMeta', 4, true);
+  if (sunGlintGeo) {
+    ownedGeos.add(sunGlintGeo);
+    sunGlintMaterial = new THREE.ShaderMaterial({
+      vertexShader: SECRET_TELL_VOLUMETRIC_VERT,
+      fragmentShader: SECRET_TELL_VOLUMETRIC_FRAG,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      uniforms: {
+        uTime: sharedTellTime,
+        uMaxEmissive: sharedTellMaxEmissive,
+        uDistFade: sharedDistFade,
+      },
+    });
+    const glintMesh = new THREE.Mesh(sunGlintGeo, sunGlintMaterial);
+    glintMesh.name = `${group.name}_sun_glint_tells`;
+    glintMesh.castShadow = false;
+    glintMesh.receiveShadow = false;
+    glintMesh.renderOrder = 4;
+    group.add(glintMesh);
   }
 
   let tellInstancedMesh: THREE.InstancedMesh | null = null;
@@ -1455,6 +1556,7 @@ export function buildSecretSitesVisual(
 
   const finalGeos = new Set<THREE.BufferGeometry>(ownedGeos);
   const finalMats = new Set<THREE.Material>([stoneMat, metalMat, crystalMat, emissiveMaterial, volumetricMaterial]);
+  if (sunGlintMaterial) finalMats.add(sunGlintMaterial);
   if (moteMat) finalMats.add(moteMat);
   group.traverse((obj) => {
     const asMesh = obj as THREE.Mesh;
@@ -1467,6 +1569,14 @@ export function buildSecretSitesVisual(
 
   let disposed = false;
 
+  const computeDistFadeForSite = (idx: number, p: THREE.Vector3): number => {
+    if (idx < 0 || idx >= metas.length) return 1.0;
+    const s = metas[idx].pos;
+    const d = Math.hypot(p.x - s.x, p.y - s.y, p.z - s.z);
+    // Subtle atmospheric distance fade beyond 2.8 km while staying visible as horizon tells
+    return d <= 2800 ? 1.0 : clamp(1.0 - (d - 2800) / 3600, 0.25, 1.0);
+  };
+
   const handle: SecretSitesVisualHandle = {
     worldId,
     group,
@@ -1476,23 +1586,21 @@ export function buildSecretSitesVisual(
     maxEmissive,
     emissiveMaterial,
     volumetricMaterial,
+    sunGlintMaterial,
     tellInstancedMesh,
     update(simTime: number, playerPos?: THREE.Vector3): void {
       if (disposed) return;
       const safeTime = Number.isFinite(simTime) ? simTime : 0;
       setUniformIfChanged(emissiveMaterial.uniforms.uTime, safeTime);
-      setUniformIfChanged(volumetricMaterial.uniforms.uTime, safeTime);
+      setUniformIfChanged(sharedTellTime, safeTime);
 
       if (playerPos) {
-        let minDist = Infinity;
-        for (let i = 0; i < metas.length; i++) {
-          const s = metas[i].pos;
-          const d = Math.hypot(playerPos.x - s.x, playerPos.y - s.y, playerPos.z - s.z);
-          if (d < minDist) minDist = d;
+        const f0 = metas.length > 0 ? computeDistFadeForSite(0, playerPos) : 1.0;
+        const f1 = metas.length > 1 ? computeDistFadeForSite(1, playerPos) : f0;
+        const cur = sharedDistFade.value;
+        if (Math.abs(cur.x - f0) > 1e-6 || Math.abs(cur.y - f1) > 1e-6) {
+          cur.set(f0, f1);
         }
-        // Subtle atmospheric distance fade beyond 2.8 km while staying visible as horizon tells
-        const distFade = minDist <= 2800 ? 1.0 : clamp(1.0 - (minDist - 2800) / 3600, 0.25, 1.0);
-        setUniformIfChanged(volumetricMaterial.uniforms.uDistFade, distFade);
       }
 
       if (tellInstancedMesh) {

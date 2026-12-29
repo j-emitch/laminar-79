@@ -2,7 +2,7 @@ import './landingScreen.css';
 import type { FlightWorld } from '../sim/flightMastery';
 import type { CraftTierId } from '../sim/types';
 
-export type LandingMode = 'expedition' | 'sortie' | 'hoverboard' | 'windsurf';
+export type LandingMode = 'expedition' | 'sortie' | 'hoverboard' | 'windsurf' | 'on_foot';
 
 export interface LandingWorldCard {
   id: FlightWorld;
@@ -109,6 +109,12 @@ const MODE_SPECS: readonly ModeSpec[] = [
     label: 'WINDSURF',
     desc: 'Hydro-foil & mag-skate free-ride',
     ctaSub: 'ENTER // RIG HYDRO-SAIL',
+  },
+  {
+    id: 'on_foot',
+    label: 'ON FOOT',
+    desc: 'Parkour, tools & scanner trek',
+    ctaSub: 'ENTER // DEPLOY ON FOOT',
   },
 ];
 
@@ -274,9 +280,10 @@ export function createLandingScreen(
   // --- Lower Command Stack ---
   const lower = el('div', 'ls-lower');
 
-  // 4-Mode Launcher Strip + Primary Launch Button
+  // 5-Mode Launcher Strip + Primary Launch Button
   const launchRow = el('div', 'ls-launch-row');
   const modeStrip = el('div', 'ls-mode-strip');
+  modeStrip.id = 'landing-mode-strip';
   modeStrip.setAttribute('role', 'radiogroup');
   modeStrip.setAttribute('aria-label', 'Flight or free-ride mode');
 

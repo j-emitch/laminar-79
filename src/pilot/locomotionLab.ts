@@ -66,8 +66,10 @@ import {
 
 export const LOCOMOTION_LAB_SCHEMA_VERSION = '1.0.0';
 export const DEFAULT_LAB_SAMPLE_RATE_HZ = 120;
-export const DEFAULT_NEAR_PLANE_M = 0.08; // Matches src/render/worldRenderer.ts main PerspectiveCamera
+export const DEFAULT_NEAR_PLANE_M = 0.13; // Matches src/main.ts ON_FOOT_NEAR_PLANE = 0.13
 export const DEFAULT_EYE_CLEARANCE_MARGIN_M = 0.04;
+export const DEFAULT_EYE_LOCAL_OFFSET: Readonly<Vec3> = { x: 0, y: 0.165, z: -0.125 };
+export const DEFAULT_EYE_PITCH_FORWARD_SHIFT_M = 0.032;
 export const DEFAULT_EYE_PITCH_MIN_DEG = -82;
 export const DEFAULT_EYE_PITCH_MAX_DEG = 82;
 export const DEFAULT_GUST_SPEED_MS = 35;
@@ -118,7 +120,6 @@ export interface LabRegimeSpec {
   triggerPivot?: boolean;
   dustIntensity?: number;
   tempC?: number;
-  maxAngularVelMultiplier?: number;
 }
 
 export const LAB_REGIME_SPECS: Readonly<Record<LabRegimeId, LabRegimeSpec>> = {
@@ -169,7 +170,6 @@ export const LAB_REGIME_SPECS: Readonly<Record<LabRegimeId, LabRegimeSpec>> = {
     slopeDeg: 0,
     yawRateRadSec: 0,
     cycles: 2,
-    maxAngularVelMultiplier: 1.5,
   },
   crouch: {
     id: 'crouch',
@@ -266,7 +266,6 @@ export const LAB_REGIME_SPECS: Readonly<Record<LabRegimeId, LabRegimeSpec>> = {
     slopeDeg: 0,
     yawRateRadSec: 0,
     cycles: 1,
-    maxAngularVelMultiplier: 1.25,
   },
   mantle: {
     id: 'mantle',
@@ -428,6 +427,9 @@ export interface RegimeLabReport {
   cadenceHz: number;
   strideLengthM: number;
   dutyFactor: number;
+  travelSpeedMs: number;
+  minPelvisYM: number;
+  maxPelvisYM: number;
   passed: boolean;
   maxFootSlideM: number;
   maxSkateSpeedMs: number;
@@ -485,9 +487,20 @@ export interface SecondaryPhysicsLabReport {
   };
 }
 
+export type EyeClearancePoseId = 'standing' | 'crouch' | 'slide' | 'skill_roll';
+
 export interface EyeClearanceSample {
   pitchDeg: number;
   minClearanceM: number;
+  closestPart: string;
+}
+
+export interface EyeClearancePoseReport {
+  pose: EyeClearancePoseId;
+  spinePitchDeg: number;
+  passed: boolean;
+  minClearanceM: number;
+  worstPitchDeg: number;
   closestPart: string;
 }
 
@@ -495,12 +508,15 @@ export interface EyeClearanceLabReport {
   passed: boolean;
   nearPlaneM: number;
   requiredClearanceM: number;
+  hoseHiddenIn1P: boolean;
   pitchMinDeg: number;
   pitchMaxDeg: number;
   sampleCount: number;
   minClearanceM: number;
   worstPitchDeg: number;
+  worstPose: EyeClearancePoseId;
   closestPart: string;
+  poses: EyeClearancePoseReport[];
   samples: EyeClearanceSample[];
 }
 
@@ -578,6 +594,10 @@ export interface RunLocomotionLabOptions {
   eyeLocalOffset?: Readonly<Vec3>;
   /** Optional downward-pitch forward neck lean offset (m). */
   eyePitchForwardShiftM?: number;
+  /** Optional flag indicating whether `pilot3d_o2_hose` is left visible in 1P (fails audit if true). */
+  hoseMeshVisible?: boolean;
+  /** Optional subset of 1P poses to audit (defaults to standing, crouch, slide, skill_roll). */
+  eyePoses?: readonly EyeClearancePoseId[];
   gustWindMs?: number;
   dropImpulseMs?: number;
   regimes?: readonly LabRegimeId[];
@@ -627,8 +647,9 @@ function roundMetric(v: number): number {
 }
 
 // ── 1P Eye-to-Body Mesh Clearance Evaluator ──────────────────────────
-// Geometry envelopes copied directly from `src/pilot/pilot3dModel.ts` in `spinePivot` space:
-// facing -Z, +Y up, +X right. Head mesh itself is hidden in 1P view.
+// Visible-only geometry envelopes copied from `src/pilot/pilot3dModel.ts` in `spinePivot` space:
+// facing -Z, +Y up, +X right. Head/neck visual groups (`headVisualGroup`, `neckVisualGroup`)
+// and `pilot3d_o2_hose` are expected to be hidden in 1P view.
 
 interface BodyEllipsoidVolume {
   name: string;
@@ -650,22 +671,12 @@ interface BodyBoxVolume {
   maxZ: number;
 }
 
-interface BodyTorusRingYVolume {
-  name: string;
-  cy: number;
-  cz: number;
-  majorR: number;
-  minorR: number;
-}
-
 const PILOT_TORSO_VOLUMES: readonly BodyEllipsoidVolume[] = [
   // Torso lathe shell (max radius 0.205 * scale(1.13, 1.0, 0.72) centered near y = 0.28)
   { name: 'torso_shell', cx: 0, cy: 0.275, cz: 0, rx: 0.232, ry: 0.163, rz: 0.148 },
   // Left/right shoulder armor pads near SHOULDER_OFFSET_X = 0.232, SHOULDER_OFFSET_Y = 0.372
   { name: 'shoulder_pad_l', cx: -0.232, cy: 0.372, cz: 0, rx: 0.085, ry: 0.075, rz: 0.078 },
   { name: 'shoulder_pad_r', cx: 0.232, cy: 0.372, cz: 0, rx: 0.085, ry: 0.075, rz: 0.078 },
-  // Neck bellows cylinder upper cap approximation (r = 0.106..0.088, y = 0.418..0.486)
-  { name: 'neck_bellows', cx: 0, cy: 0.452, cz: -0.004, rx: 0.106, ry: 0.034, rz: 0.106 },
 ];
 
 const PILOT_CHEST_BOX_VOLUMES: readonly BodyBoxVolume[] = [
@@ -677,12 +688,31 @@ const PILOT_CHEST_BOX_VOLUMES: readonly BodyBoxVolume[] = [
   { name: 'backpack_shell', minX: -0.145, maxX: 0.145, minY: 0.09, maxY: 0.42, minZ: 0.115, maxZ: 0.235 },
 ];
 
-const PILOT_COLLAR_RING_VOLUMES: readonly BodyTorusRingYVolume[] = [
-  // Collar ring torus (radius 0.112, tube 0.016 at y = 0.436, z = -0.004)
-  { name: 'collar_ring', cy: 0.436, cz: -0.004, majorR: 0.112, minorR: 0.016 },
-  // Brass collar trim ring (radius 0.114, tube 0.0048 at y = 0.448, z = -0.004)
-  { name: 'collar_trim', cy: 0.448, cz: -0.004, majorR: 0.114, minorR: 0.0048 },
+// Bounds of `pilot3d_o2_hose` in `spinePivot` local space when improperly left visible in 1P
+const PILOT_O2_HOSE_VOLUME: BodyBoxVolume = {
+  name: 'pilot3d_o2_hose',
+  minX: 0.054,
+  maxX: 0.177,
+  minY: 0.221,
+  maxY: 0.550,
+  minZ: -0.213,
+  maxZ: -0.094,
+};
+
+export const DEFAULT_EYE_CLEARANCE_POSES: readonly EyeClearancePoseId[] = [
+  'standing',
+  'crouch',
+  'slide',
+  'skill_roll',
 ];
+
+// Spine world pitch angles (deg) measured from `createPilot3DModel()` for each audited 1P pose
+const EYE_CLEARANCE_POSE_SPINE_PITCH_DEG: Readonly<Record<EyeClearancePoseId, number>> = {
+  standing: 0,
+  crouch: -21.7,
+  slide: 42.0,
+  skill_roll: -72.4,
+};
 
 /** Conservative signed distance from point to axis-aligned box (negative = inside). */
 function sdfPointToBox(px: number, py: number, pz: number, b: BodyBoxVolume): number {
@@ -711,14 +741,12 @@ function sdfPointToEllipsoid(px: number, py: number, pz: number, e: BodyEllipsoi
   return (k0 * (k0 - 1)) / Math.max(k1, 1e-9);
 }
 
-/** Exact signed distance from point to horizontal torus lying in the XZ plane. */
-function sdfPointToTorusY(px: number, py: number, pz: number, t: BodyTorusRingYVolume): number {
-  const qx = Math.hypot(px, pz - t.cz) - t.majorR;
-  const qy = py - t.cy;
-  return Math.hypot(qx, qy) - t.minorR;
-}
-
-function closestBodyDistance(px: number, py: number, pz: number): { dist: number; part: string } {
+function closestVisible1PBodyDistance(
+  px: number,
+  py: number,
+  pz: number,
+  includeO2Hose: boolean
+): { dist: number; part: string } {
   let minDist = Infinity;
   let part = 'none';
 
@@ -736,19 +764,27 @@ function closestBodyDistance(px: number, py: number, pz: number): { dist: number
       part = PILOT_CHEST_BOX_VOLUMES[i].name;
     }
   }
-  for (let i = 0; i < PILOT_COLLAR_RING_VOLUMES.length; i++) {
-    const d = sdfPointToTorusY(px, py, pz, PILOT_COLLAR_RING_VOLUMES[i]);
+  if (includeO2Hose) {
+    const d = sdfPointToBox(px, py, pz, PILOT_O2_HOSE_VOLUME);
     if (d < minDist) {
       minDist = d;
-      part = PILOT_COLLAR_RING_VOLUMES[i].name;
+      part = PILOT_O2_HOSE_VOLUME.name;
     }
   }
   return { dist: minDist, part };
 }
 
+export interface EyeClearanceAuditOptions {
+  /** True if `pilot3d_o2_hose` is left visible in 1P view (explicitly fails the audit). */
+  hoseMeshVisible?: boolean;
+  /** Poses to audit (default: standing, crouch, slide, skill_roll). */
+  poses?: readonly EyeClearancePoseId[];
+}
+
 /**
- * Evaluates 1P eye-to-body mesh clearance across camera pitch `[pitchMinDeg, pitchMaxDeg]`,
- * ensuring the near clipping plane never intersects neck collar, shoulders, or chest armor.
+ * Evaluates 1P eye-to-visible-body mesh clearance across camera pitch `[pitchMinDeg, pitchMaxDeg]`
+ * and across standing, crouch, slide, and skill_roll poses, failing if `nearPlane + margin` is violated
+ * or if `pilot3d_o2_hose` is left visible in 1P.
  */
 export function evaluateFirstPersonEyeClearance(
   nearPlaneM: number = DEFAULT_NEAR_PLANE_M,
@@ -756,64 +792,107 @@ export function evaluateFirstPersonEyeClearance(
   pitchMinDeg: number = DEFAULT_EYE_PITCH_MIN_DEG,
   pitchMaxDeg: number = DEFAULT_EYE_PITCH_MAX_DEG,
   pitchStepDeg: number = 2,
-  eyeLocalOffset: Readonly<Vec3> = { x: 0, y: 0.165, z: -0.092 },
-  eyePitchForwardShiftM: number = 0.032
+  eyeLocalOffset: Readonly<Vec3> = DEFAULT_EYE_LOCAL_OFFSET,
+  eyePitchForwardShiftM: number = DEFAULT_EYE_PITCH_FORWARD_SHIFT_M,
+  options: EyeClearanceAuditOptions = {}
 ): EyeClearanceLabReport {
   const safeNear = Number.isFinite(nearPlaneM) ? Math.max(0.01, nearPlaneM) : DEFAULT_NEAR_PLANE_M;
   const safeMargin = Number.isFinite(marginM) ? Math.max(0, marginM) : DEFAULT_EYE_CLEARANCE_MARGIN_M;
   const requiredClearanceM = safeNear + safeMargin;
   const step = Math.max(0.5, Number.isFinite(pitchStepDeg) ? pitchStepDeg : 2);
+  const hoseMeshVisible = Boolean(options.hoseMeshVisible);
+  const hoseHiddenIn1P = !hoseMeshVisible;
+  const poseIds: readonly EyeClearancePoseId[] =
+    options.poses && options.poses.length > 0 ? options.poses : DEFAULT_EYE_CLEARANCE_POSES;
 
   const samples: EyeClearanceSample[] = [];
+  const poses: EyeClearancePoseReport[] = [];
   let minClearanceM = Infinity;
   let worstPitchDeg = 0;
+  let worstPose: EyeClearancePoseId = poseIds[0];
   let closestPart = 'none';
 
-  for (let pitchDeg = pitchMinDeg; pitchDeg <= pitchMaxDeg + 1e-6; pitchDeg += step) {
-    const clampedPitchDeg = Math.min(pitchDeg, pitchMaxDeg);
-    const pitchRad = clampedPitchDeg * DEG_TO_RAD;
-    // Slight forward cranial shift when pitching downward to look at boots / footing.
-    const downFactor = clampedPitchDeg < 0 ? Math.sin(-pitchRad) : 0;
-    const eyeX = eyeLocalOffset.x;
-    const eyeY = PILOT_RIG_METRICS.headPivotY + eyeLocalOffset.y - downFactor * 0.014;
-    const eyeZ = eyeLocalOffset.z - downFactor * eyePitchForwardShiftM;
+  for (let pIdx = 0; pIdx < poseIds.length; pIdx++) {
+    const pose = poseIds[pIdx];
+    const spinePitchDeg = EYE_CLEARANCE_POSE_SPINE_PITCH_DEG[pose];
+    let poseMinClearance = Infinity;
+    let poseWorstPitch = 0;
+    let poseClosestPart = 'none';
 
-    // Sample both the eye socket point and the forward near-plane arc center along view ray.
-    const eyeDist = closestBodyDistance(eyeX, eyeY, eyeZ);
-    const rayY = -Math.sin(pitchRad); // pitch < 0 looks down toward -Y
-    const rayZ = -Math.cos(pitchRad); // pitch = 0 looks forward toward -Z
-    const nearCheck = closestBodyDistance(
-      eyeX,
-      eyeY + rayY * (safeNear * 0.5),
-      eyeZ + rayZ * (safeNear * 0.5)
-    );
-    // Use the tighter clearance between eye origin and forward near-plane offset.
-    const effective =
-      eyeDist.dist <= nearCheck.dist ? eyeDist : { dist: nearCheck.dist, part: nearCheck.part };
+    for (let pitchDeg = pitchMinDeg; pitchDeg <= pitchMaxDeg + 1e-6; pitchDeg += step) {
+      const clampedPitchDeg = Math.min(pitchDeg, pitchMaxDeg);
+      // Transform world look pitch into spine-relative neck pitch envelope
+      const relPitchDeg = clamp(clampedPitchDeg - spinePitchDeg, pitchMinDeg, pitchMaxDeg);
+      const pitchRad = relPitchDeg * DEG_TO_RAD;
+      // Slight forward cranial shift when pitching downward to look at boots / footing.
+      const downFactor = relPitchDeg < 0 ? Math.sin(-pitchRad) : 0;
+      const eyeX = eyeLocalOffset.x;
+      const eyeY = PILOT_RIG_METRICS.headPivotY + eyeLocalOffset.y - downFactor * 0.014;
+      const eyeZ = eyeLocalOffset.z - downFactor * eyePitchForwardShiftM;
 
-    samples.push({
-      pitchDeg: roundMetric(clampedPitchDeg),
-      minClearanceM: roundMetric(effective.dist),
-      closestPart: effective.part,
-    });
-    if (effective.dist < minClearanceM) {
-      minClearanceM = effective.dist;
-      worstPitchDeg = clampedPitchDeg;
-      closestPart = effective.part;
+      // Sample both eye origin and forward near-plane midpoint along view ray.
+      const eyeDist = closestVisible1PBodyDistance(eyeX, eyeY, eyeZ, hoseMeshVisible);
+      const rayY = Math.sin(pitchRad); // pitch < 0 looks DOWN toward -Y
+      const rayZ = -Math.cos(pitchRad); // pitch = 0 looks forward toward -Z
+      const nearCheck = closestVisible1PBodyDistance(
+        eyeX,
+        eyeY + rayY * (safeNear * 0.5),
+        eyeZ + rayZ * (safeNear * 0.5),
+        hoseMeshVisible
+      );
+      const effective =
+        eyeDist.dist <= nearCheck.dist ? eyeDist : { dist: nearCheck.dist, part: nearCheck.part };
+
+      if (pIdx === 0) {
+        samples.push({
+          pitchDeg: roundMetric(clampedPitchDeg),
+          minClearanceM: roundMetric(effective.dist),
+          closestPart: effective.part,
+        });
+      }
+      if (effective.dist < poseMinClearance) {
+        poseMinClearance = effective.dist;
+        poseWorstPitch = clampedPitchDeg;
+        poseClosestPart = effective.part;
+      }
+      if (effective.dist < minClearanceM) {
+        minClearanceM = effective.dist;
+        worstPitchDeg = clampedPitchDeg;
+        worstPose = pose;
+        closestPart = effective.part;
+      }
+      if (clampedPitchDeg >= pitchMaxDeg) break;
     }
-    if (clampedPitchDeg >= pitchMaxDeg) break;
+
+    poses.push({
+      pose,
+      spinePitchDeg,
+      passed:
+        hoseHiddenIn1P &&
+        Number.isFinite(poseMinClearance) &&
+        poseMinClearance > requiredClearanceM,
+      minClearanceM: roundMetric(poseMinClearance),
+      worstPitchDeg: roundMetric(poseWorstPitch),
+      closestPart: poseClosestPart,
+    });
   }
 
   return {
-    passed: Number.isFinite(minClearanceM) && minClearanceM > requiredClearanceM,
+    passed:
+      hoseHiddenIn1P &&
+      Number.isFinite(minClearanceM) &&
+      minClearanceM > requiredClearanceM,
     nearPlaneM: roundMetric(safeNear),
     requiredClearanceM: roundMetric(requiredClearanceM),
+    hoseHiddenIn1P,
     pitchMinDeg,
     pitchMaxDeg,
     sampleCount: samples.length,
     minClearanceM: roundMetric(minClearanceM),
     worstPitchDeg: roundMetric(worstPitchDeg),
+    worstPose,
     closestPart,
+    poses,
     samples,
   };
 }
@@ -1331,19 +1410,14 @@ function evaluateSingleRegime(
   const maxLegReach = (PILOT_RIG_METRICS.thighLen + PILOT_RIG_METRICS.shinLen) * 0.992;
   const maxArmReach = (PILOT_RIG_METRICS.upperArmLen + PILOT_RIG_METRICS.foreArmLen) * 0.97;
 
-  // Athletic pelvis travel speed & stance span kept strictly inside human hip-to-ankle reach
-  // so planted boots never hit the singular full-extension cliff or drag off their world pins.
+  // Measure true runtime gait speeds and stance spans directly from gaitBiomechanics (no 0.96/4.32 speed clamps).
   const effectiveCadenceHz =
     spec.id === 'turn_pivot' ? Math.max(gaitParams.cadenceHz, 0.95) : Math.max(gaitParams.cadenceHz, 0.5);
   const clampedDuty = clamp(gaitParams.dutyFactor, 0.18, 0.85);
   const stanceDurationSec = clampedDuty / effectiveCadenceHz;
-  const maxReachableStanceSpanM = spec.contactPlane === 'wall_front' ? 0.38 : 0.62;
-  const rawTravelSpeedMs =
-    gaitParams.speedRefMps > 0.1 ? Math.min(gaitParams.speedRefMps, spec.nominalSpeedMs) : spec.nominalSpeedMs;
-  const travelSpeedMs = spec.stanceLockActive
-    ? Math.min(rawTravelSpeedMs, maxReachableStanceSpanM / Math.max(0.12, stanceDurationSec))
-    : rawTravelSpeedMs;
-  const stanceSpanM = Math.min(travelSpeedMs * stanceDurationSec, maxReachableStanceSpanM);
+  const travelSpeedMs =
+    gaitParams.speedRefMps > 0.1 ? gaitParams.speedRefMps : spec.nominalSpeedMs;
+  const stanceSpanM = travelSpeedMs * stanceDurationSec;
   const cycleDurationSec = 1 / effectiveCadenceHz;
   const sampleCount = Math.max(48, Math.round((cycleDurationSec * spec.cycles) / dt));
 
@@ -1356,6 +1430,8 @@ function evaluateSingleRegime(
 
   let pilotZ = 0;
   let pilotY = 0;
+  let minPelvisYM = Infinity;
+  let maxPelvisYM = -Infinity;
   let prevContactL = false;
   let prevContactR = false;
   let stanceStartAL = 0;
@@ -1652,10 +1728,10 @@ function evaluateSingleRegime(
       ankleTargetR.z = pinR.worldPos.z;
     }
 
-    // Athletic pelvis heights keep both stance knees comfortably bent (< 94% extension)
-    // across the full stride with zero singular extension snaps and zero foot drag.
+    // Derive pelvis height from true rig nominalPelvisHeight (0.892 m) and stance triangle geometry
+    // (no hardcoded 0.74 m clamp). Keeps knees inside 95% reach across the full stride span.
     let pelvisX = clamp(gaitFrame.comSwayX, -0.03, 0.03);
-    let pelvisY = 0.74;
+    let pelvisY: number = PILOT_RIG_METRICS.nominalPelvisHeight;
     let pelvisZ = pilotZ;
 
     if (spec.contactPlane === 'wall_left') {
@@ -1669,9 +1745,41 @@ function evaluateSingleRegime(
       pelvisY = pilotY;
       pelvisZ = 0.18;
     } else {
-      const crouchOffset = spec.crouching ? 0.10 : spec.sliding ? 0.16 : spec.id === 'skill_roll' ? 0.12 : 0;
-      const landingDrop = Math.max(-0.06, exprOut.landingPelvisDropM * 0.25);
-      pelvisY = Math.max(0.46, 0.74 - crouchOffset + gaitFrame.comBobY * 0.45 + landingDrop);
+      const crouchOffset =
+        spec.id === 'crouch'
+          ? 0.24
+          : spec.id === 'wade'
+            ? 0.10
+            : spec.id === 'sprint'
+              ? 0.05
+              : spec.id === 'jog'
+                ? 0.025
+                : spec.sliding
+                  ? 0.32
+                  : spec.id === 'skill_roll'
+                    ? 0.28
+                    : spec.id === 'mantle'
+                      ? 0.18
+                      : spec.id === 'vault'
+                        ? 0.16
+                        : spec.id === 'swim'
+                          ? 0.12
+                          : 0;
+      const nominalPoseY = PILOT_RIG_METRICS.nominalPelvisHeight - crouchOffset;
+      const halfSpan = spec.stanceLockActive ? stanceSpanM * 0.5 : 0;
+      const geomReachY =
+        halfSpan > 0
+          ? PILOT_RIG_METRICS.ankleHeight +
+            Math.sqrt(
+              Math.max(
+                0.04,
+                (maxLegReach * 0.95) * (maxLegReach * 0.95) -
+                  Math.min(maxLegReach * 0.85, halfSpan) * Math.min(maxLegReach * 0.85, halfSpan)
+              )
+            )
+          : nominalPoseY;
+      const landingDrop = Math.max(-0.08, exprOut.landingPelvisDropM * 0.35);
+      pelvisY = Math.max(0.46, Math.min(nominalPoseY, geomReachY) + gaitFrame.comBobY * 0.65 + landingDrop);
       // Continuous soft vertical headroom ceiling only (never teleports Z!)
       if (contactL) {
         const hL = Math.hypot(ankleTargetL.x - (pelvisX - PILOT_RIG_METRICS.hipHalfW), ankleTargetL.z - pelvisZ);
@@ -1688,6 +1796,8 @@ function evaluateSingleRegime(
         }
       }
     }
+    if (pelvisY < minPelvisYM) minPelvisYM = pelvisY;
+    if (pelvisY > maxPelvisYM) maxPelvisYM = pelvisY;
 
     hipL.x = pelvisX - PILOT_RIG_METRICS.hipHalfW;
     hipL.y = pelvisY;
@@ -1931,7 +2041,7 @@ function evaluateSingleRegime(
     ? compareGaitFramesC1(gaitParams, c1A, c1B, c1Ap, c1Bm)
     : { posError: 0, derivError: 0, worstChannel: 'n/a_non_cyclic' };
 
-  const angVelLimit = thresholds.maxJointAngularVelRadS * (spec.maxAngularVelMultiplier ?? 1);
+  const angVelLimit = thresholds.maxJointAngularVelRadS;
 
   const checks = {
     footSlide: {
@@ -2007,6 +2117,9 @@ function evaluateSingleRegime(
     cadenceHz: roundMetric(gaitParams.cadenceHz),
     strideLengthM: roundMetric(gaitParams.strideLengthM),
     dutyFactor: roundMetric(gaitParams.dutyFactor),
+    travelSpeedMs: roundMetric(travelSpeedMs),
+    minPelvisYM: roundMetric(Number.isFinite(minPelvisYM) ? minPelvisYM : 0),
+    maxPelvisYM: roundMetric(Number.isFinite(maxPelvisYM) ? maxPelvisYM : 0),
     passed,
     maxFootSlideM: roundMetric(maxFootSlideM),
     maxSkateSpeedMs: roundMetric(maxSkateSpeedMs),
@@ -2125,19 +2238,21 @@ export function runLocomotionLabReport(options: RunLocomotionLabOptions = {}): L
     eyePitchMaxDeg,
     eyePitchStepDeg,
     options.eyeLocalOffset,
-    options.eyePitchForwardShiftM
+    options.eyePitchForwardShiftM,
+    { hoseMeshVisible: options.hoseMeshVisible, poses: options.eyePoses }
   );
   totalChecks++;
   if (eyeClearance.passed) {
     passedChecks++;
   } else {
+    const hoseNote = eyeClearance.hoseHiddenIn1P ? '' : ' [pilot3d_o2_hose visible in 1P]';
     failures.push({
       scope: 'eyeClearance1P',
-      check: 'minClearance',
+      check: eyeClearance.hoseHiddenIn1P ? 'minClearance' : 'hoseHiddenIn1P',
       measured: eyeClearance.minClearanceM,
       limit: eyeClearance.requiredClearanceM,
       unit: 'm',
-      message: `eyeClearance1P failed at pitch ${eyeClearance.worstPitchDeg}° (${eyeClearance.closestPart}): ${eyeClearance.minClearanceM} m <= ${eyeClearance.requiredClearanceM} m`,
+      message: `eyeClearance1P failed in pose ${eyeClearance.worstPose} at pitch ${eyeClearance.worstPitchDeg}° (${eyeClearance.closestPart}): ${eyeClearance.minClearanceM} m <= ${eyeClearance.requiredClearanceM} m${hoseNote}`,
     });
   }
 
@@ -2214,3 +2329,13 @@ export function serializeLocomotionLabReport(report: LocomotionLabReport): strin
 }
 
 export { RAD_TO_DEG };
+
+// Node-safe CLI entry point (`npm run lab:locomotion` / `npx tsx src/pilot/locomotionLab.ts`)
+const cliProc = (globalThis as { process?: { argv?: string[]; exitCode?: number } }).process;
+if (cliProc?.argv?.[1] && /[\\/]locomotionLab\.(?:ts|mts|js|mjs)$/.test(cliProc.argv[1])) {
+  const cliReport = runLocomotionLabReport();
+  console.log(serializeLocomotionLabReport(cliReport));
+  if (!cliReport.passed) {
+    cliProc.exitCode = 1;
+  }
+}

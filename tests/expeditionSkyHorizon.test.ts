@@ -133,6 +133,19 @@ describe('expeditionSky D8 analytic Rayleigh/Mie curved horizon', () => {
     expect(mat.uniforms.uDirection.value).toBe(-1);
     expect(mat.uniforms.uProgress.value).toBe(1);
 
+    // Solo flight vacuum renderOrder=-1 and scale=180 above Kármán so reentryPlasma (7/8/9) & canopyGlass (4) stay visible
+    expect(f.chorus).toBeFalsy();
+    sky.update(vec3(0, 1400, 0));
+    expect(mat.uniforms.uBlend.value).toBeGreaterThanOrEqual(0.99);
+    expect(sky.mesh.renderOrder).toBe(-1);
+    expect(sky.mesh.scale.x).toBe(180);
+
+    // Below Kármán (uBlend < 0.99), solo sky stays in veil order=20, scale=1
+    sky.update(vec3(0, 800, 0));
+    expect(mat.uniforms.uBlend.value).toBeLessThan(0.99);
+    expect(sky.mesh.renderOrder).toBe(20);
+    expect(sky.mesh.scale.x).toBe(1);
+
     disposeSky(sky);
   });
 

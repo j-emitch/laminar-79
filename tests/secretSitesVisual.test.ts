@@ -203,8 +203,37 @@ describe('secretSitesVisual', () => {
       // NaN time & far playerPos stay safe and finite
       handle.update(Number.NaN, new THREE.Vector3(9000, 100, 9000));
       expect(handle.volumetricMaterial.uniforms.uTime.value).toBe(0);
-      expect(handle.volumetricMaterial.uniforms.uDistFade.value).toBeGreaterThanOrEqual(0.25);
-      expect(handle.volumetricMaterial.uniforms.uDistFade.value).toBeLessThanOrEqual(1.0);
+      const farFade = handle.volumetricMaterial.uniforms.uDistFade.value as THREE.Vector2;
+      expect(farFade.x).toBeGreaterThanOrEqual(0.25);
+      expect(farFade.x).toBeLessThanOrEqual(1.0);
+      expect(farFade.y).toBeGreaterThanOrEqual(0.25);
+      expect(farFade.y).toBeLessThanOrEqual(1.0);
+
+      // Per-site uDistFade updates site 0 and site 1 independently
+      const p0 = handle.sites[0].pos;
+      handle.update(1.0, new THREE.Vector3(p0.x, p0.y, p0.z));
+      const nearSite0Fade = handle.volumetricMaterial.uniforms.uDistFade.value as THREE.Vector2;
+      expect(nearSite0Fade.x).toBeCloseTo(1.0, 5);
+      const d01 = Math.hypot(
+        handle.sites[1].pos.x - p0.x,
+        handle.sites[1].pos.y - p0.y,
+        handle.sites[1].pos.z - p0.z
+      );
+      if (d01 > 2800) {
+        expect(nearSite0Fade.y).toBeLessThan(1.0);
+      }
+
+      if (handle.sites.some((s) => s.tellKind === 'sun_glint')) {
+        expect(handle.sunGlintMaterial).not.toBeNull();
+        expect(handle.sunGlintMaterial!.blending).toBe(THREE.AdditiveBlending);
+        expect(handle.sunGlintMaterial!.depthWrite).toBe(false);
+        expect(handle.sunGlintMaterial!.uniforms.uMaxEmissive.value).toBeLessThanOrEqual(
+          SECRET_SITES_MAX_EMISSIVE
+        );
+        expect(handle.sunGlintMaterial!.uniforms.uDistFade).toBe(
+          handle.volumetricMaterial.uniforms.uDistFade
+        );
+      }
 
       // Discovered mask gently calms emissive glow only when all sites in world are discovered
       handle.setDiscoveredMask(new Set([expectedSites[0].id]));
@@ -219,7 +248,12 @@ describe('secretSitesVisual', () => {
     expect(seenIds.size).toBe(16);
   });
 
-  it('grounds every foundation skirt mesh strictly below surrounding sampled terrain', () => {
+  it('grounds every foundation skirt mesh strictly below surrounding sampled terrain and keeps submerged monuments underwater', () => {
+    const submergedCaps: Record<string, { waterLevel: number; maxTopY: number }> = {
+      pelagia_sunken_astrolabe: { waterLevel: 42, maxTopY: 40.5 },
+      gaia_pelagic_vault: { waterLevel: 26, maxTopY: 24.5 },
+    };
+
     for (const world of FLIGHT_WORLDS) {
       const terrain = makeTerrain(world);
       const handle = buildSecretSitesVisual(world, { terrain });
@@ -265,9 +299,25 @@ describe('secretSitesVisual', () => {
           }
         }
         expect(actualMinY, `${site.id} actual geometry skirt bottom`).toBeLessThan(sampledMin);
-        expect(actualMaxY, `${site.id} hero silhouette rises above pos.y`).toBeGreaterThan(
-          site.pos.y + 12
-        );
+
+        const sub = submergedCaps[site.id];
+        if (sub) {
+          expect(site.topY, `${site.id} submerged topY`).toBeLessThanOrEqual(sub.maxTopY);
+          expect(actualMaxY, `${site.id} submerged vertex maxY`).toBeLessThanOrEqual(sub.maxTopY);
+          expect(actualMaxY, `${site.id} below wave surface`).toBeLessThanOrEqual(
+            sub.waterLevel - 1.5
+          );
+          expect(site.skirtBottomY, `${site.id} seabed embed >= 10m`).toBeLessThanOrEqual(
+            site.groundMinY - 10
+          );
+          expect(actualMaxY, `${site.id} submerged monument rises above pos.y`).toBeGreaterThan(
+            site.pos.y + 5.0
+          );
+        } else {
+          expect(actualMaxY, `${site.id} hero silhouette rises above pos.y`).toBeGreaterThan(
+            site.pos.y + 12
+          );
+        }
       }
 
       handle.dispose();

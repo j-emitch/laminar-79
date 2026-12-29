@@ -640,4 +640,191 @@ describe('HelmetVisor D12 Full-Body 1P Mode', () => {
       visor.dispose();
     }
   });
+
+  it('hides boom-mic group outside aircraft mode and anchors boom arm past left cheek bezel', () => {
+    const visor = createHelmetVisor('sol_drifter');
+    try {
+      const helmetScene = visor.root.userData.helmetScene as THREE.Scene;
+      const micGroup = helmetScene.getObjectByName('PilotHelmetBoomMicGroup');
+      expect(micGroup).toBeDefined();
+
+      // Verify gooseneck boom tube starts past -1.0 NDC at z=-0.182 (no floating gap in aircraft mode)
+      const baseTanH = Math.tan((86 * Math.PI) / 360) * 1.6;
+      const tubeMesh = micGroup!.children.find(
+        (c) => c instanceof THREE.Mesh && c.geometry instanceof THREE.TubeGeometry
+      ) as THREE.Mesh | undefined;
+      expect(tubeMesh).toBeDefined();
+      const posAttr = tubeMesh!.geometry.getAttribute('position') as THREE.BufferAttribute;
+      let minRootNdcX = Infinity;
+      for (let i = 0; i < posAttr.count; i++) {
+        const ndcX = posAttr.getX(i) / (Math.max(0.04, -posAttr.getZ(i)) * baseTanH);
+        if (ndcX < minRootNdcX) minRootNdcX = ndcX;
+      }
+      expect(minRootNdcX).toBeLessThanOrEqual(-1.0);
+
+      const quat = new THREE.Quaternion();
+      const sun = new THREE.Vector3(0, 0.5, -0.85).normalize();
+      for (const mode of ['on_foot', 'hoverboard', 'windsurf', 'boarding'] as const) {
+        visor.updateFromLocomotion(
+          makeLocomotionTelemetry({ mode, firstPerson: true }),
+          quat,
+          sun,
+          15,
+          0.016,
+          1.0
+        );
+        expect(micGroup!.visible, `micGroup hidden in ${mode}`).toBe(false);
+      }
+
+      // Restores boom-mic inside aircraft cockpit update()
+      const sim = new FluidSimEngine(1979);
+      sim.initWorld({
+        encounterId: 'visor_mic_restore',
+        title: 'Mic Restore',
+        subtitle: '',
+        bpm: 120,
+        shearLayers: [],
+        thermals: [],
+        spawns: [
+          {
+            id: 'player',
+            name: 'Pilot',
+            isPlayer: true,
+            tier: 'sol_drifter',
+            upgrades: {
+              governorStripped: false,
+              counterRotatingRotor: false,
+              harmonicCapacitor: false,
+              vortexSculptor: false,
+            },
+            pos: vec3(0, 200, 0),
+            vel: vec3(0, 0, -50),
+          },
+        ],
+      });
+      const signals = sim.step({}, FIXED_DT);
+      visor.update(sim.getPlayer()!, signals, 0.016);
+      expect(micGroup!.visible).toBe(true);
+    } finally {
+      visor.dispose();
+    }
+  });
+
+  it('preserves optional worldAuroraFactor on foot and gates breath condensation strictly off >= 20°C', () => {
+    const visor = createHelmetVisor('sol_drifter');
+    try {
+      const mat = getVisorShaderMaterial(visor);
+      const quat = new THREE.Quaternion();
+      const sun = new THREE.Vector3(0, 0.5, -0.85).normalize();
+
+      // Borealis on-foot with optional worldAuroraFactor keeps subtle aurora rim & cold breath mist
+      const borealisTel = {
+        ...makeLocomotionTelemetry({
+          mode: 'on_foot',
+          firstPerson: true,
+          frostLoad: 0.4,
+          breathRateHz: 0.9,
+          stamina: 0.4,
+        }),
+        worldAuroraFactor: 0.85,
+      } as LocomotionVisorTelemetry;
+      for (let i = 0; i < 60; i++) {
+        visor.updateFromLocomotion(borealisTel, quat, sun, -14, 0.04, i * 0.04);
+      }
+      expect(Number(mat.uniforms.uAuroraFactor.value)).toBeGreaterThan(0.7);
+      expect(Number(mat.uniforms.uBreathCondense.value)).toBeGreaterThan(0.7);
+
+      // Instant jump to Vulcan (+48°C) with heavy breathing & stale frostLoad zeroes breath mist immediately
+      const vulcanTel = {
+        ...makeLocomotionTelemetry({
+          mode: 'on_foot',
+          firstPerson: true,
+          frostLoad: 0.5,
+          heatLoad: 0.7,
+          breathRateHz: 1.25,
+          stamina: 0.1,
+        }),
+        worldAuroraFactor: 0,
+      } as LocomotionVisorTelemetry;
+      visor.updateFromLocomotion(vulcanTel, quat, sun, 48, 0.016, 3.0);
+      expect(Number(mat.uniforms.uBreathCondense.value)).toBe(0);
+      expect(Number(mat.uniforms.uBreathWave.value)).toBe(0);
+
+      // Boundary 20°C stays strictly zero even under exertion
+      visor.updateFromLocomotion(vulcanTel, quat, sun, 20, 0.05, 3.1);
+      expect(Number(mat.uniforms.uBreathCondense.value)).toBe(0);
+
+      // Omitting worldAuroraFactor decays aurora smoothly to zero (backwards compatible)
+      for (let i = 0; i < 50; i++) {
+        visor.updateFromLocomotion(
+          makeLocomotionTelemetry({ mode: 'on_foot', firstPerson: true }),
+          quat,
+          sun,
+          48,
+          0.04,
+          3.2 + i * 0.04
+        );
+      }
+      expect(Number(mat.uniforms.uAuroraFactor.value)).toBeLessThan(0.05);
+
+      // Aircraft mode: climate switch clears Borealis aurora/breath AND pilotThermalStress at +48°C produces zero mist
+      const sim = new FluidSimEngine(1979);
+      sim.initWorld({
+        encounterId: 'visor_climate_reset',
+        title: 'Climate Reset',
+        subtitle: '',
+        bpm: 120,
+        shearLayers: [],
+        thermals: [],
+        spawns: [
+          {
+            id: 'player',
+            name: 'Pilot',
+            isPlayer: true,
+            tier: 'sol_drifter',
+            upgrades: {
+              governorStripped: false,
+              counterRotatingRotor: false,
+              harmonicCapacitor: false,
+              vortexSculptor: false,
+            },
+            pos: vec3(0, 500, 0),
+            vel: vec3(0, 0, -60),
+          },
+        ],
+      });
+      const signals = sim.step({}, FIXED_DT);
+      const craft = sim.getPlayer()!;
+      craft.aero.tempC = -16;
+      craft.aero.worldAuroraFactor = 0.9;
+      for (let i = 0; i < 50; i++) {
+        visor.update(craft, { ...signals, climateId: 'polar_aurora', tempC: -16 }, 0.04);
+      }
+      expect(Number(mat.uniforms.uAuroraFactor.value)).toBeGreaterThan(0.7);
+      expect(Number(mat.uniforms.uBreathCondense.value)).toBeGreaterThan(0.5);
+
+      // Switch to Vulcan (+48°C, pilotThermalStress = 1.0): env smoothers reset & breath mist stays strictly 0
+      craft.aero.tempC = 48;
+      craft.aero.pilotThermalStress = 1.0;
+      craft.aero.worldAuroraFactor = 0;
+      visor.update(craft, { ...signals, climateId: 'volcanic_caldera', tempC: 48 }, 0.016);
+      expect(Number(mat.uniforms.uAuroraFactor.value)).toBe(0);
+      expect(Number(mat.uniforms.uBreathCondense.value)).toBe(0);
+      expect(Number(mat.uniforms.uBreathWave.value)).toBe(0);
+
+      // Explicit resetEnvSmoothers() clears photochromic/volcanic/reentry immediately
+      craft.aero.reentryHeatFactor = 0.9;
+      for (let i = 0; i < 30; i++) {
+        visor.update(craft, { ...signals, climateId: 'volcanic_caldera', tempC: 48 }, 0.04);
+      }
+      expect(Number(mat.uniforms.uReentryHeat.value)).toBeGreaterThan(0.6);
+      visor.resetEnvSmoothers();
+      expect(Number(mat.uniforms.uReentryHeat.value)).toBe(0);
+      expect(Number(mat.uniforms.uVolcanicFactor.value)).toBe(0);
+      expect(Number(mat.uniforms.uPhotochromic.value)).toBe(0);
+      expect(Number(mat.uniforms.uBreathCondense.value)).toBe(0);
+    } finally {
+      visor.dispose();
+    }
+  });
 });

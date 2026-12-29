@@ -9,7 +9,8 @@
     "build:portable": "npm run build && node scripts/build-portable.ts",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "lab:locomotion": "npx tsx src/pilot/locomotionLab.ts"
   },
   "dependencies": {
     "three": "^0.174.0"

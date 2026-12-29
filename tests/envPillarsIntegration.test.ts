@@ -11,9 +11,15 @@ import {
   buildWaterfallsAndMist,
   createAtmosphericSkyDome,
   disposeEnvironmentStaticCaches,
+  SKY_SCATTER_GLSL,
 } from '../src/render/environmentBuilders';
+import { AERIAL_FOG_GLSL } from '../src/render/atmosphericFog';
 import { getSharedCausticsTexture } from '../src/render/causticsShader';
-import { REFLECTION_LAYER, computeWaterClipY } from '../src/render/planarReflection';
+import {
+  PlanarReflectionController,
+  REFLECTION_LAYER,
+  computeWaterClipY,
+} from '../src/render/planarReflection';
 import { FLIGHT_WORLDS } from '../src/sim/flightMastery';
 import { RegionTerrain } from '../src/sim/regionTerrain';
 import { SWELL_EPOCH } from '../src/sim/swell';
@@ -149,6 +155,22 @@ describe('environmentBuilders 12-pillar integration', () => {
       expect(tMat.fragmentShader).toContain('evalGlacierIceSSS');
       expect(tMat.fragmentShader).toContain('evalMagmaCrustGlowSSS');
       expect(tMat.fragmentShader).toContain('aoEvalContactOccluders');
+      expect(tMat.fragmentShader).toContain('if (uIsPlanarPass > 0.5 && vWorldPos.y < uWaterClipY) discard;');
+      expect(tMat.fragmentShader).toContain('pmMicroDetail2');
+      expect(tMat.fragmentShader).toContain('pmWetnessFactor');
+      expect(tMat.fragmentShader).toContain('pmApplyShorelineWetness');
+      expect(tMat.fragmentShader).toContain('evalVoronoiCaustics');
+      expect(tHandle.uniforms.uIsPlanarPass.value).toBe(0);
+      expect(tHandle.uniforms.uCausticsTex.value).toBe(getSharedCausticsTexture());
+      tHandle.setPlanarClipPass?.(true, 12.5);
+      expect(tHandle.uniforms.uIsPlanarPass.value).toBe(1);
+      expect(tHandle.uniforms.uWaterClipY.value).toBe(12.5);
+      tHandle.setPlanarClipPass?.(false);
+      expect(tHandle.uniforms.uIsPlanarPass.value).toBe(0);
+      tHandle.setCausticsChromatic?.(true);
+      expect(tHandle.uniforms.uCausticsChromatic.value).toBe(1.0);
+      tHandle.setCausticsChromatic?.(false);
+      expect(tHandle.uniforms.uCausticsChromatic.value).toBe(0.0);
       expect(tHandle.uniforms.uShadowTapCount.value).toBe(9.0);
       tHandle.setShadowTapCount?.(5);
       expect(tHandle.uniforms.uShadowTapCount.value).toBe(5);
@@ -183,6 +205,9 @@ describe('environmentBuilders 12-pillar integration', () => {
         expect(wMat.fragmentShader).not.toMatch(/\bcaust[AB]\b/);
         expect(wMat.fragmentShader).toContain('evalVoronoiCaustics');
         expect(wMat.fragmentShader).toContain('depth > 0.0 && depth < 14.0 && distToCam < 420.0');
+        expect(wMat.fragmentShader).toContain('tarnDistFade');
+        expect(wMat.fragmentShader).toContain('pxFootprint');
+        expect(wMat.fragmentShader).not.toContain('vec3(mix(0.94, 1.24, volcanicMask))');
         expect(wMat.fragmentShader).toContain('evalWaveCrestBeerLambertSSS');
         expect(wMat.fragmentShader).toContain('evalAerialVolumetricFog');
         expect(wMat.fragmentShader).toContain('aoEvalContactOccluders');
@@ -264,6 +289,76 @@ describe('environmentBuilders 12-pillar integration', () => {
     expect(inverted).toEqual([]);
     expect(reserved).toEqual([]);
   }, 30_000);
+
+  it('toggles terrain uIsPlanarPass/uWaterClipY automatically during PlanarReflectionController.renderIfDue and unregisters on dispose', () => {
+    const enc = ENCOUNTERS.find((e) => e.id === 'calibration')!;
+    const terrain = new RegionTerrain(enc.terrainConfig);
+    const disposables: Array<{ dispose(): void }> = [];
+    const tHandle = buildHyperRealTerrain(terrain, enc.climateConfig, disposables);
+    const ctrl = new PlanarReflectionController();
+    const cam = new THREE.PerspectiveCamera(60, 16 / 9, 0.2, 6500);
+    cam.position.set(0, 45, 0);
+    cam.updateMatrixWorld(true);
+    let sawPlanarPass = 0;
+    let sawClipY = Number.NaN;
+    let currentTarget: THREE.WebGLRenderTarget | null = null;
+    const mockRenderer = {
+      getRenderTarget: () => currentTarget,
+      setRenderTarget: (rt: THREE.WebGLRenderTarget | null) => {
+        currentTarget = rt;
+      },
+      render: () => {
+        sawPlanarPass = tHandle.uniforms.uIsPlanarPass.value;
+        sawClipY = tHandle.uniforms.uWaterClipY.value;
+      },
+    };
+    const ran = ctrl.renderIfDue({
+      renderer: mockRenderer,
+      scene: new THREE.Scene(),
+      camera: cam,
+      tier: 'ULTRA',
+      frameIndex: 0,
+      waterLevel: 18,
+      aglM: 27,
+      hasWater: true,
+      submerged: false,
+      aboveKarmanVacuum: false,
+      otherRtRanThisFrame: false,
+    });
+    expect(ran).toBe(true);
+    expect(sawPlanarPass).toBe(1);
+    expect(sawClipY).toBeCloseTo(computeWaterClipY(18), 5);
+    expect(tHandle.uniforms.uIsPlanarPass.value).toBe(0);
+    expect(ctrl.uniforms.uIsPlanarPass.value).toBe(0);
+
+    disposeAll(disposables);
+    // After disposal, terrain target is unregistered and unaffected by later passes.
+    tHandle.uniforms.uIsPlanarPass.value = 0;
+    tHandle.uniforms.uWaterClipY.value = -77;
+    ctrl.renderIfDue({
+      renderer: mockRenderer,
+      scene: new THREE.Scene(),
+      camera: cam,
+      tier: 'ULTRA',
+      frameIndex: 2,
+      waterLevel: 30,
+      aglM: 27,
+      hasWater: true,
+      submerged: false,
+      aboveKarmanVacuum: false,
+      otherRtRanThisFrame: false,
+    });
+    expect(tHandle.uniforms.uIsPlanarPass.value).toBe(0);
+    expect(tHandle.uniforms.uWaterClipY.value).toBe(-77);
+    ctrl.dispose();
+  });
+
+  it('energy-conserves Mie scatter in AERIAL_FOG_GLSL and SKY_SCATTER_GLSL for high dustFactor', () => {
+    expect(AERIAL_FOG_GLSL).toContain('dustCap');
+    expect(AERIAL_FOG_GLSL).toContain('fogCeil');
+    expect(SKY_SCATTER_GLSL).toContain('skyMie = skyMie /');
+    expect(SKY_SCATTER_GLSL).toContain('maxSkyCh');
+  });
 
   it('disposes and recreates the shared Voronoi caustics texture cleanly via disposeEnvironmentStaticCaches', () => {
     const texA = getSharedCausticsTexture();
